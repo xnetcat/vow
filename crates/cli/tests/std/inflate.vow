@@ -1,0 +1,74 @@
+// `std/inflate.vow` below the formats: going on when there was no room or no input. The data is tested in `gzip.vow` and in
+// `peer/gzip.mjs`.
+import "std/inflate.vow";
+import "std/deflate.vow";
+
+fn lines(n: i64, out: Str) -> Str decreases n {
+  if 0 < n {
+    lines(n - 1, text.append_range(std.push_i64(out, n * n), " and so on\n", 0, 11))
+  } else {
+    out
+  }
+}
+
+// With room for `step` more bytes at each turn, and `more` more bytes of input when they are wanted.
+proc by_steps(ref z: Str, ref want: Str, step: i64, more: i64) -> Bool
+  where Str.len(want) < 1000000 {
+  let cap = Str.len(want) + 640;
+  let n = Str.len(z);
+  let went(st, b, at, _, why) = loop (
+    st: inflate.State = inflate.start(), b: Bytes(cap) = Bytes.new(cap, 0), at: i64 = 0, p: i64 = 0,
+    stop: i64 = 0, given: i64 = 0
+  ) -> inflate.Went(cap) {
+    let stop = if stop <= cap - 640 { stop } else { cap - 640 };
+    let part = text.slice(z, 0, given);
+    if 0 <= stop && 0 <= p && Str.len(part) < 1000000 {
+      let went(st, b, at, p, why) = inflate.go(cap, b, st, part, 0, at, stop, p);
+      Str.drop(part);
+      if why == 1 && stop < cap - 640 {
+        continue(st, b, at, p, stop + step, given)
+      } else {
+        if why == 2 && given < n {
+          continue(st, b, at, p, stop, given + more)
+        } else {
+          break(inflate.Went.went(st, b, at, p, why))
+        }
+      }
+    } else {
+      Str.drop(part);
+      break(inflate.Went.went(st, b, at, p, 99))
+    }
+  };
+  inflate.free(st);
+  let got = text.truncate(Bytes.to_str(b), at);
+  let good = why == 0 && Str.eq(got, want);
+  Str.drop(got);
+  good
+}
+
+proc test.going_on() -> Bool {
+  let s = lines(4000, "");
+  let z = deflate.push("", s, 6);
+  let good = Str.len(s) < 1000000 && by_steps(z, s, 1000000, 1000000) && by_steps(z, s, 11, 1000)
+    && by_steps(z, s, 1000, 7) && by_steps(z, s, 9973, 97);
+  Str.drop(s);
+  Str.drop(z);
+  good
+}
+
+// Stored blocks in the same way.
+proc test.stored() -> Bool {
+  let s = "stored as it is, twice: \x00\x01\x02";
+  let n = Str.len(s);
+  let head = $"\x00";
+  let z = deflate.push_bytes(head, n + 65536 * (65535 - n), 4);
+  let z = text.push_byte(text.append_range(z, s, 0, n), 1);
+  let z = text.append_range(deflate.push_bytes(z, n + 65536 * (65535 - n), 4), s, 0, n);
+  let want = Str.concat(text.slice(s, 0, n), s);
+  let good = Str.len(want) < 1000000 && by_steps(z, want, 1, 1) && by_steps(z, want, 5, 3)
+    && by_steps(z, want, 1000, 1000);
+  Str.drop(s);
+  Str.drop(z);
+  Str.drop(want);
+  good
+}

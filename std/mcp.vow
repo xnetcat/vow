@@ -1480,17 +1480,7 @@ proc mcp.differs(ref s: mcp.Server, ref hs: http.Headers, ref q: mcp.Request) ->
 
 // Whether the request came under a name of the server and, when a page made it, from a page of the server.
 proc mcp.is_for(ref s: mcp.Server, ref w: http.Waiting, ref q: http.Request) -> Bool {
-  let host = http.get(q.headers, "host", "");
-  // What is behind the name is the port; an address of IPv6 has colons of its own, in brackets.
-  let from = if text.byte_at(host, 0) == '[' {
-    option.or(text.find_byte(host, ']', 0), Str.len(host))
-  } else {
-    0
-  };
-  let name = text.slice(host, 0, option.or(text.find_byte(host, ':', from), Str.len(host)));
-  Str.drop(host);
-  let known = http.lists(s.hosts, name);
-  known && http.is_own(w, q)
+  http.is_asked_as(q, s.hosts) && http.is_own(w, q)
 }
 
 fn mcp.is_wrong(status: i64) -> http.Response { http.Response.mk(status, http.Headers.nil, "") }

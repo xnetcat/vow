@@ -1,7 +1,6 @@
-//! `vow test`: every `proc test.NAME(..) -> Bool` of the given files is built into an
-//! executable of its own and run in its own process, with limits on time and memory and
-//! its output captured. One with parameters is run for many values (`property.rs`), and with `--schedules` one with
-//! threads in many orders of them (`orders.rs`). One that passed before and can only pass again is not run
+//! `vow test`: every `proc test.NAME(..) -> Bool` of the given files runs in a process of its own, with limits on time and
+//! memory and its output captured. The tests of a file share an executable (`build`). One with parameters is run for many
+//! values (`property.rs`), and with `--schedules` one with threads in many orders of them (`orders.rs`). One that passed before and can only pass again is not run
 //! (`remember.rs`).
 
 use std::io::{Read, Write};
@@ -17,11 +16,11 @@ use vow_syntax::PROPERTY;
 
 use super::{orders, property, Failure};
 use crate::effects::Effects;
-use crate::host::{self, Watch};
+use crate::host::{self, Program, Watch};
 use crate::json::Json;
 use crate::load::{self, is_package, package_dir};
-use crate::remember::{Contents, Key, Passed, Store};
-use crate::{build_test, cache_dir, check_tests, codes, new_checker, render, Checked, Target, FIRST_USER_FILE, NO_HOST};
+use crate::remember::{Always, Contents, Passed, Since, Store, Under};
+use crate::{build_test, build_tests, cache_dir, check_tests, codes, new_checker, render, Checked, Target, FIRST_USER_FILE, NO_HOST};
 
 /// What a test program exits with when the test returns `true` and `false`. Not 0 and 1,
 /// so that a program that stops in some other way never counts as a verdict.
@@ -37,6 +36,7 @@ struct Args {
     files: Vec<String>,
     json: bool,
     filter: Option<String>,
+    exact: bool,
     /// `--timeout`; without it a test with parameters gets less for each case than one without gets.
     seconds: Option<u64>,
     memory: u64,
@@ -75,12 +75,16 @@ fn choices_text(tape: &[u64]) -> String {
     }
 }
 
+/// What is wrong with `--exact` alone.
+pub(super) const EXACT_ALONE: &str = "--exact is about the name that --filter gives";
+
 fn parse(argv: &[String]) -> Result<Args, Failure> {
     let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
     let mut a = Args {
         files: Vec::new(),
         json: false,
         filter: None,
+        exact: false,
         seconds: None,
         memory: DEFAULT_MEMORY_MIB,
         jobs: cpus.clamp(1, 4),
@@ -114,6 +118,7 @@ fn parse(argv: &[String]) -> Result<Args, Failure> {
             "--no-opt" => a.no_opt = true,
             "--rerun" => a.rerun = true,
             "--filter" => a.filter = Some(value(&mut it, arg)?),
+            "--exact" => a.exact = true,
             "--timeout" => a.seconds = Some(number(&mut it, arg, 86_400)?),
             "--memory" => a.memory = number(&mut it, arg, 1 << 20)?,
             "--jobs" => a.jobs = number(&mut it, arg, 256)? as usize,
@@ -131,12 +136,15 @@ fn parse(argv: &[String]) -> Result<Args, Failure> {
             s => a.files.push(s.to_string()),
         }
     }
+    if a.exact && a.filter.is_none() {
+        return Err(Failure::Usage(EXACT_ALONE.into()));
+    }
     Ok(a)
 }
 
-/// The `.vow` files of the package at `dir` that declare tests, sorted: not those of
+/// The `.vow` files of the package at `dir` whose text is `wanted`, sorted: not those of
 /// nested packages or hidden directories.
-fn package_tests(dir: &Path) -> Result<Vec<String>, Failure> {
+pub(super) fn package_files(dir: &Path, wanted: impl Fn(&str) -> bool) -> Result<Vec<String>, Failure> {
     let cwd = std::env::current_dir().and_then(std::fs::canonicalize).ok();
     let mut found = Vec::new();
     let mut todo = vec![dir.to_path_buf()];
@@ -155,7 +163,7 @@ fn package_tests(dir: &Path) -> Result<Vec<String>, Failure> {
                 }
             } else if kind.is_file() && path.extension().is_some_and(|x| x == "vow") {
                 let text = crate::disk::read(&path).map_err(|e| Failure::Io(format!("cannot read {}: {e}", path.display())))?;
-                if vow_syntax::declares_tests(&String::from_utf8_lossy(&text)) {
+                if wanted(&String::from_utf8_lossy(&text)) {
                     let shown = cwd.as_ref().and_then(|c| path.strip_prefix(c).ok()).unwrap_or(&path);
                     found.push(shown.display().to_string());
                 }
@@ -232,18 +240,88 @@ struct Outcome {
     unchanged: bool,
 }
 
+/// Why a test ran.
+enum Why {
+    /// It was asked for: `--rerun`, `--replay`, `--schedules`, `--no-cache`.
+    Asked,
+    Since(Since),
+    Always(Always),
+}
+
+impl Why {
+    /// The word for `--json`, and what it is about.
+    fn json(&self) -> (&'static str, Vec<String>) {
+        match self {
+            Why::Asked => ("asked", Vec::new()),
+            Why::Since(Since::New | Since::Nothing) => ("new", Vec::new()),
+            Why::Since(Since::Failed) => ("failed", Vec::new()),
+            Why::Since(Since::Conditions) => ("conditions", Vec::new()),
+            Why::Since(Since::Changed(names)) => ("changed", names.clone()),
+            Why::Always(Always::Reaches(k)) => ("always", k.iter().map(|k| k.word().to_string()).collect()),
+            Why::Always(Always::Hashes) => ("always", vec!["hashes".into()]),
+            Why::Always(Always::Unchecked) => ("always", Vec::new()),
+        }
+    }
+
+    /// The reason in the words of the report, for those that are worth a word there.
+    fn text(&self) -> Option<(bool, String)> {
+        Some(match self {
+            Why::Since(Since::Failed) => (false, "the last time it failed".into()),
+            Why::Since(Since::Conditions) => (false, "the compiler, the options or the limits are others".into()),
+            Why::Since(Since::Changed(names)) => {
+                let shown: Vec<String> = names.iter().take(3).map(|n| format!("`{n}`")).collect();
+                let more = if names.len() > 3 { format!(" and {} more", names.len() - 3) } else { String::new() };
+                (false, format!("{}{more} changed", shown.join(", ")))
+            }
+            Why::Always(Always::Reaches(k)) => (true, format!("it reaches {}", k.iter().map(|k| k.word()).collect::<Vec<_>>().join(", "))),
+            Why::Always(Always::Hashes) => (true, "it can have a hash in its hands, which is another one in each process".into()),
+            _ => return None,
+        })
+    }
+}
+
+/// The lines that say why tests ran although there was a run before: one for each reason, with the tests.
+fn reasons(outcomes: &[Outcome], jobs: &[Job]) -> Vec<String> {
+    let known = |j: &Job| !matches!(j.why, Why::Asked | Why::Since(Since::New) | Why::Always(_));
+    if !outcomes.iter().any(|o| o.unchanged) && !jobs.iter().any(known) {
+        return Vec::new();
+    }
+    let mut out: Vec<(bool, String, Vec<&str>)> = Vec::new();
+    for (o, j) in outcomes.iter().zip(jobs).filter(|(o, _)| !o.unchanged) {
+        let Some((always, why)) = j.why.text() else { continue };
+        match out.iter_mut().find(|(_, w, _)| *w == why) {
+            Some((.., names)) => names.push(&o.name),
+            None => out.push((always, why, vec![&o.name])),
+        }
+    }
+    let line = |(always, why, names): (bool, String, Vec<&str>)| {
+        let who = match &names[..] {
+            [one] => one.to_string(),
+            [one, two] => format!("{one}, {two}"),
+            [one, rest @ ..] => format!("{one} and {} more", rest.len()),
+            [] => String::new(),
+        };
+        format!("{} {who}: {why}", if always { "always runs:" } else { "ran again:" })
+    };
+    out.into_iter().map(line).collect()
+}
+
 struct Job {
     file: usize,
     name: String,
     property: bool,
     /// What the result is remembered under, if it can be.
-    key: Option<Key>,
+    under: Option<Under>,
+    /// Why it runs, when it does.
+    why: Why,
     what: What,
 }
 
 /// What there is to do for a test.
 enum What {
-    Run(PathBuf),
+    Run(Program),
+    /// Its program is not there yet, or could not be built.
+    Unbuilt,
     /// In many orders of its threads.
     Order(Box<orders::Program>),
     /// It passed before.
@@ -258,16 +336,46 @@ fn conditions(args: &Args, checked: &Checked, target: Target, options: &vow_back
     format!("{} {options:?} {} {limits:?} {:?} {cases:?} {PASS} {FAIL}", target.name(), checked.declares_axioms(), args.limit(property))
 }
 
-/// A directory for the executables, removed when dropped.
-struct Scratch(PathBuf);
+/// A directory of its own for files that nobody needs later, removed when dropped.
+pub(super) struct Scratch(PathBuf);
+
+/// What the names of these directories begin with, before the process and 32 random digits.
+const SCRATCH: &str = "vow-";
+
+/// A new directory that only this user can look into, with a name that nobody can know before.
+pub(super) fn scratch() -> Result<Scratch, Failure> {
+    use std::io::Read;
+    use std::os::unix::fs::DirBuilderExt;
+    let mut random = [0; 16];
+    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut random));
+    read.map_err(|e| Failure::Io(format!("cannot read /dev/urandom: {e}")))?;
+    let dir = std::env::temp_dir().join(format!("{SCRATCH}{}-{}", std::process::id(), super::remote::hex(&random)));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| Failure::Io(format!("cannot create {}: {e}", dir.display())))?;
+    Ok(Scratch(dir))
+}
+
+/// The process that made the directory with this name.
+fn scratch_of(name: &str) -> Option<u32> {
+    let (pid, random) = name.strip_prefix(SCRATCH)?.split_once('-')?;
+    let random = random.len() == 32 && random.bytes().all(|b| b.is_ascii_hexdigit());
+    pid.parse().ok().filter(|_| random)
+}
+
+/// Removes such directories of this user whose process was killed.
+pub(super) fn sweep_scratch() {
+    let dir = std::env::temp_dir();
+    let own = |m: &std::fs::Metadata| m.is_dir() && super::update::is_own(m);
+    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let gone = entry.file_name().to_str().and_then(scratch_of).is_some_and(super::update::has_ended);
+        if gone && entry.path().symlink_metadata().is_ok_and(|m| own(&m)) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
 
 impl Scratch {
-    fn new() -> Result<Scratch, Failure> {
-        use std::os::unix::fs::DirBuilderExt;
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("vow-tests-{}-{nanos}", std::process::id()));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| Failure::Io(format!("cannot create {}: {e}", dir.display())))?;
-        Ok(Scratch(dir))
+    pub(super) fn path(&self) -> &Path {
+        &self.0
     }
 }
 
@@ -277,6 +385,46 @@ impl Drop for Scratch {
     }
 }
 
+/// Builds the programs of the jobs in `waiting`, which are of one file: whether each has threads, its place in `jobs`, and
+/// what its program calls. They share an executable, those with threads another one; if that cannot be built, each gets
+/// its own, so that an error is one of the test that has it. Returns these errors.
+fn build(
+    checked: &Checked,
+    target: Target,
+    options: &vow_backend::Options,
+    dir: &Path,
+    waiting: Vec<(bool, usize, String)>,
+    jobs: &mut [Job],
+) -> Result<Vec<Diag>, Failure> {
+    let mut diags = Vec::new();
+    let write = |bytes: &[u8], job: usize| {
+        let exe = dir.join(format!("t{job}"));
+        crate::files::write_file(&exe, bytes, 0o700).map_err(|e| Failure::Io(format!("cannot write {}: {e}", exe.display())))?;
+        Ok(exe)
+    };
+    let (threaded, others): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|(threads, ..)| *threads);
+    for group in [threaded, others] {
+        let entries: Vec<&str> = group.iter().map(|(.., entry)| entry.as_str()).collect();
+        if let [(_, first, _), _, ..] = group[..] {
+            if let Ok(bytes) = build_tests(checked, target, &entries, (PASS, FAIL), options) {
+                let exe = write(&bytes, first)?;
+                for (n, (_, job, _)) in group.iter().enumerate() {
+                    let which = Program::number(dir, n).map_err(|e| Failure::Io(format!("cannot write in {}: {e}", dir.display())))?;
+                    jobs[*job].what = What::Run(Program { exe: exe.clone(), which: Some(which.into()) });
+                }
+                continue;
+            }
+        }
+        for (_, job, entry) in &group {
+            match build_test(checked, target, entry, (PASS, FAIL), options) {
+                Ok(bytes) => jobs[*job].what = What::Run(Program { exe: write(&bytes, *job)?, which: None }),
+                Err(ds) => diags.extend(ds.into_iter().map(|d| d.note(format!("while building the test `{}`", jobs[*job].name)))),
+            }
+        }
+    }
+    Ok(diags)
+}
+
 pub fn test(argv: &[String]) -> Result<u8, Failure> {
     let mut args = parse(argv)?;
     if args.files.is_empty() {
@@ -284,7 +432,7 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
         if let Some(why) = load::refused(&dir) {
             return Err(Failure::Io(format!("cannot read the package {}: {why}", dir.display())));
         }
-        args.files = package_tests(&dir)?;
+        args.files = package_files(&dir, vow_syntax::declares_tests)?;
     } else {
         // A file of the package above: say so early when there is none.
         for f in &args.files {
@@ -295,15 +443,20 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
         }
     }
     let target = Target::host().ok_or_else(|| Failure::Io(NO_HOST.into()))?;
-    let scratch = Scratch::new()?;
+    // Before any file is opened that a test process gets.
+    let _numbers = property::Numbers::hold().map_err(|e| Failure::Io(format!("cannot open /dev/null: {e}")))?;
+    let scratch = scratch()?;
     let most_memory = (!host::LIMITS_MEMORY).then_some(args.memory.saturating_mul(1 << 20));
     let options = vow_backend::Options { optimize: !args.no_opt, most_memory, ..Default::default() };
     let store = (!args.no_cache && args.replay.is_none()).then(|| Store::open(&cache_dir())).flatten();
     let mut jobs = Vec::new();
+    // The files as `Store::ran` names them.
+    let mut places: Vec<PathBuf> = Vec::new();
     let mut broken: Vec<(String, Checked, Vec<Diag>)> = Vec::new();
     let mut filtered = 0;
     for (index, file) in args.files.iter().enumerate() {
         let loaded = load::load(file, None, FIRST_USER_FILE).map_err(|e| Failure::Io(format!("cannot read {file}: {e}")))?;
+        places.push(loaded.files.first().map(|f| f.canon.clone()).unwrap_or_default());
         let checked = check_tests(new_checker(args.no_cache, !args.no_recheck), &loaded);
         if !checked.ok() {
             let diags = checked.diags.clone();
@@ -315,7 +468,9 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
         // A line to replay a case names one test, though the name may be a part of others.
         let contents = Contents::new(&checked, &loaded);
         let effects = (args.schedules.is_some() || args.order.is_some()).then(|| Effects::new(&checked, &loaded));
-        let exactly = (args.replay.is_some() || args.order.is_some()) && tests.iter().any(|t| Some(&t.name) == args.filter.as_ref());
+        let mut waiting = Vec::new();
+        let one = (args.replay.is_some() || args.order.is_some()) && tests.iter().any(|t| Some(&t.name) == args.filter.as_ref());
+        let exactly = args.exact || one;
         for Test { name, property } in tests {
             if args.filter.as_ref().is_some_and(|f| if exactly { name != *f } else { !name.contains(f.as_str()) }) {
                 filtered += 1;
@@ -324,7 +479,7 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
             if let Some(effects) = effects.as_ref().filter(|_| !property) {
                 match orders::prepare(&checked, effects, &name) {
                     Ok(Some(p)) => {
-                        jobs.push(Job { file: index, name, property, key: None, what: What::Order(Box::new(p)) });
+                        jobs.push(Job { file: index, name, property, under: None, why: Why::Asked, what: What::Order(Box::new(p)) });
                         continue;
                     }
                     Ok(None) => {}
@@ -335,42 +490,45 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
                 }
             }
             let entry = if property { driver(&name) } else { name.clone() };
-            let key = store.as_ref().and_then(|_| contents.key(&entry, property, &conditions(&args, &checked, target, &options, property)));
-            let known = store.as_ref().zip(key.as_ref()).filter(|_| !args.rerun).and_then(|(s, k)| s.get(k));
+            let found = store.as_ref().map(|_| contents.key(&entry, property, &conditions(&args, &checked, target, &options, property)));
+            let (under, always) = match found {
+                Some(Ok(u)) => (Some(u), None),
+                Some(Err(a)) => (None, Some(a)),
+                None => (None, None),
+            };
+            let known = store.as_ref().zip(under.as_ref()).filter(|_| !args.rerun).and_then(|(s, u)| s.get(&u.key));
             if let Some(passed) = known.filter(|p| p.cases.is_some() == property) {
-                jobs.push(Job { file: index, name, property, key, what: What::Known(passed) });
+                jobs.push(Job { file: index, name, property, under, why: Why::Since(Since::Nothing), what: What::Known(passed) });
                 continue;
             }
-            match build_test(&checked, target, &entry, (PASS, FAIL), &options) {
-                Ok(bytes) => {
-                    let exe = scratch.0.join(format!("t{}", jobs.len()));
-                    crate::files::write_file(&exe, &bytes, 0o700)
-                        .map_err(|e| Failure::Io(format!("cannot write {}: {e}", exe.display())))?;
-                    jobs.push(Job { file: index, name, property, key, what: What::Run(exe) });
-                }
-                Err(ds) => {
-                    diags.extend(ds.into_iter().map(|d| d.note(format!("while building the test `{name}`"))));
-                }
-            }
+            let why = match (&store, &under, always) {
+                _ if args.rerun => Why::Asked,
+                (_, _, Some(a)) => Why::Always(a),
+                (Some(s), Some(u), None) => Why::Since(s.since(&loaded.files[0].canon, &name, u)),
+                _ => Why::Asked,
+            };
+            waiting.push((contents.threads(&entry), jobs.len(), entry));
+            jobs.push(Job { file: index, name, property, under, why, what: What::Unbuilt });
         }
+        diags.extend(build(&checked, target, &options, &scratch.0, waiting, &mut jobs)?);
         drop((contents, effects));
         if !diags.is_empty() {
             broken.push((file.clone(), checked, diags));
         }
     }
+    jobs.retain(|j| !matches!(j.what, What::Unbuilt));
     if args.replay.is_some() && broken.is_empty() && !(jobs.len() == 1 && jobs[0].property) {
         return Err(Failure::Usage("--replay runs one test with parameters: name it with --filter".into()));
     }
     if args.order.is_some() && broken.is_empty() && !matches!(&*jobs, [Job { what: What::Order(_), .. }]) {
         return Err(Failure::Usage("--order runs one test with threads: name it with --filter".into()));
     }
-    let _numbers = property::Numbers::hold().map_err(|e| Failure::Io(format!("cannot open /dev/null: {e}")))?;
-    let outcomes = run_all(&jobs, &args, store.as_ref());
-    Ok(report(&args, &outcomes, &broken, filtered))
+    let outcomes = run_all(&jobs, &args, store.as_ref(), &places);
+    Ok(report(&args, &outcomes, &jobs, &broken, filtered))
 }
 
 /// Runs the jobs, `args.jobs` at a time; the results are in the order of the jobs.
-fn run_all(jobs: &[Job], args: &Args, store: Option<&Store>) -> Vec<Outcome> {
+fn run_all(jobs: &[Job], args: &Args, store: Option<&Store>, places: &[PathBuf]) -> Vec<Outcome> {
     let next = AtomicUsize::new(0);
     let done: Mutex<Vec<(usize, Outcome)>> = Mutex::new(Vec::new());
     let watch = Watch::new();
@@ -381,11 +539,13 @@ fn run_all(jobs: &[Job], args: &Args, store: Option<&Store>) -> Vec<Outcome> {
                 let Some(job) = jobs.get(i) else { break };
                 let outcome = match &job.what {
                     What::Known(passed) => known(job, passed),
-                    What::Run(exe) => run_one(job, exe, args, &watch),
+                    What::Run(program) => run_one(job, program, args, &watch),
                     What::Order(p) => run_orders(job, p, args),
+                    // They are taken out before.
+                    What::Unbuilt => continue,
                 };
-                if let (Some(store), Some(key), false) = (store, &job.key, outcome.unchanged) {
-                    keep(store, key, &outcome);
+                if let (Some(store), Some(under), false) = (store, &job.under, outcome.unchanged) {
+                    keep(store, under, &places[job.file], &outcome);
                 }
                 if let Ok(mut d) = done.lock() {
                     d.push((i, outcome));
@@ -415,12 +575,13 @@ fn known(job: &Job, passed: &Passed) -> Outcome {
 }
 
 /// Remembers a test that passed, and forgets one that did not.
-fn keep(store: &Store, key: &Key, o: &Outcome) {
+fn keep(store: &Store, under: &Under, place: &Path, o: &Outcome) {
+    store.ran(place, &o.name, under, o.failure.is_some());
     if o.failure.is_some() {
-        return store.forget(key);
+        return store.forget(&under.key);
     }
     let cases = o.property.as_ref().map(|r| [r.cases, r.without, r.refused]);
-    store.put(key, &Passed { stdout: o.stdout.clone(), stderr: o.stderr.clone(), cases });
+    store.put(&under.key, &Passed { stdout: o.stdout.clone(), stderr: o.stderr.clone(), cases });
 }
 
 /// Reads a stream to its end, keeping the first [`MAX_OUTPUT`] bytes.
@@ -462,7 +623,7 @@ pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
     }
 }
 
-fn run_property(job: &Job, exe: &Path, args: &Args, watch: &Watch) -> Outcome {
+fn run_property(job: &Job, program: &Program, args: &Args, watch: &Watch) -> Outcome {
     let start = Instant::now();
     let settings = property::Settings {
         cases: args.cases,
@@ -472,7 +633,7 @@ fn run_property(job: &Job, exe: &Path, args: &Args, watch: &Watch) -> Outcome {
         memory: args.memory.saturating_mul(1 << 20),
         replay: args.replay.clone(),
     };
-    let property::Outcome { failure, stdout, stderr, report } = property::run(exe, &settings, watch);
+    let property::Outcome { failure, stdout, stderr, report } = property::run(program, &settings, watch);
     let millis = start.elapsed().as_millis() as u64;
     Outcome {
         file: job.file,
@@ -503,13 +664,13 @@ fn run_orders(job: &Job, p: &orders::Program, args: &Args) -> Outcome {
     Outcome { file: job.file, name, failure, stdout, stderr: String::new(), millis, property: None, orders: Some(report), unchanged: false }
 }
 
-fn run_one(job: &Job, exe: &Path, args: &Args, watch: &Watch) -> Outcome {
+fn run_one(job: &Job, program: &Program, args: &Args, watch: &Watch) -> Outcome {
     if job.property {
-        return run_property(job, exe, args, watch);
+        return run_property(job, program, args, watch);
     }
     let start = Instant::now();
     let seconds = args.limit(false);
-    let mut command = Command::new(exe);
+    let mut command = program.command();
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     host::limit(&mut command, args.memory.saturating_mul(1 << 20), seconds);
     let outcome = |failure: Option<String>, stdout, stderr| Outcome {
@@ -717,7 +878,7 @@ fn orders_json(args: &Args, file: &str, name: &str, r: &orders::Report) -> Json 
     ])
 }
 
-fn report(args: &Args, outcomes: &[Outcome], broken: &[(String, Checked, Vec<Diag>)], filtered: usize) -> u8 {
+fn report(args: &Args, outcomes: &[Outcome], jobs: &[Job], broken: &[(String, Checked, Vec<Diag>)], filtered: usize) -> u8 {
     let failed = outcomes.iter().filter(|o| o.failure.is_some()).count();
     let passed = outcomes.len() - failed;
     let unchanged = outcomes.iter().filter(|o| o.unchanged).count();
@@ -727,7 +888,9 @@ fn report(args: &Args, outcomes: &[Outcome], broken: &[(String, Checked, Vec<Dia
     if args.json {
         let tests = outcomes
             .iter()
-            .map(|o| {
+            .zip(jobs)
+            .map(|(o, j)| {
+                let (why, about) = if o.unchanged { ("unchanged", Vec::new()) } else { j.why.json() };
                 Json::Obj(vec![
                     ("file", Json::str(file(o.file))),
                     ("name", Json::str(o.name.clone())),
@@ -737,6 +900,8 @@ fn report(args: &Args, outcomes: &[Outcome], broken: &[(String, Checked, Vec<Dia
                     ("stderr", Json::str(o.stderr.clone())),
                     ("millis", Json::Num(o.millis as i64)),
                     ("unchanged", Json::Bool(o.unchanged)),
+                    ("why", Json::str(why)),
+                    ("because", Json::Arr(about.into_iter().map(Json::str).collect())),
                     ("property", o.property.as_ref().map_or(Json::Null, |r| property_json(args, file(o.file), &o.name, r))),
                     ("orders", o.orders.as_ref().map_or(Json::Null, |r| orders_json(args, file(o.file), &o.name, r))),
                 ])
@@ -803,6 +968,9 @@ fn report(args: &Args, outcomes: &[Outcome], broken: &[(String, Checked, Vec<Dia
                 }
             }
         }
+    }
+    for line in reasons(outcomes, jobs) {
+        let _ = writeln!(out, "{line}");
     }
     let mut summary = format!("{passed} passed, {failed} failed");
     if unchanged > 0 {

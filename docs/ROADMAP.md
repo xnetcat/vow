@@ -15,11 +15,11 @@ links. The order within a part is not a schedule.
   declaration at a time and accepts the call (LANGUAGE.md 7.2, rule 9).
 - **Lowering and the backends are tested, not proved.** They are tested against a reference interpreter
   with random programs; optimised code has no bounds checks, so a mistake can corrupt memory.
-- **The laws of arrays, strings and vectors are axioms.** Tests evaluate them in a model; proving them
-  from a definition of memory would take them out of the trusted base.
-- **Some properties of the library are only tested.** That a key in a map is found, and that
-  `sort.stable` keeps the order of equal elements, are not proved, nor that `heap` and `ordmap` keep
-  their order, that a regex finds the leftmost match, and that unpacking gives back what was packed.
+- **What a load, a store and a vector instruction do is taken as true**: 38 axioms. Tests evaluate them in a model or run both sides.
+- **Some properties of the library are only tested**: that `ordmap` keeps its order when a key is put in or taken out, what
+  `map.change` does, that a regex finds the leftmost match, that base64, hex, UTF-8, varints and JSON read back what was written, that
+  unpacking gives back what was packed (`gzip.checked` proves it for one text, by unpacking it), that a `deque` is a list, and that
+  products and quotients of `bigint` are right.
 
 ## Proving
 
@@ -48,8 +48,6 @@ links. The order within a part is not a schedule.
 ## The library
 
 - **`regex` knows no letters beyond ASCII** in the classes `\w` and `(?i)`. `std/unicode.vow` has what it needs for them.
-- **`gzip` packs and unpacks whole texts.** A stream that does not fit into memory needs a version that
-  goes on from where it stopped, as `csv` does.
 - **`regex` reads forwards only.** Where every match ends at the end of the text (`\s+$`), Rust's crate begins there and takes a hundredth of
   the time. Expressions without a word, with bytes at the beginning that are everywhere (`[0-9]+`), take up to 1.9 times what Rust's take.
 - **`deque` is two vectors back to back**, not a ring, and takes 1.2 to 1.4 times what Rust's takes for a queue. A ring has empty places, and
@@ -59,6 +57,9 @@ links. The order within a part is not a schedule.
 - **`sort.vec` for numbers** compares two at a time and takes 1.1 to 1.7 times what `sort_unstable` of Rust takes.
 - **The search for several words** (`std/search.vow`) looks up tables of 16 bytes, which is one instruction with AVX2, NEON and `simd128` and a
   loop on x86-64 without AVX2: `unlikely|likely|barrier` takes 60 times as long there. Few words could be compared without tables.
+- **`std/fs.vow` opens files by their whole path**, not below an open directory (`openat`, `O_NOFOLLOW`). So
+  `archive.create` cannot keep out a process that puts a link in the place of a directory while an archive is
+  unpacked, nor can a program that packs a directory.
 
 ## Safety
 
@@ -74,15 +75,13 @@ links. The order within a part is not a schedule.
 - **Libraries for C** ([`FFI.md`](FFI.md#calling-vow-from-c)) have no threads, and there are none for Intel Macs.
   An `export` has no structs, arrays or calls back. For more than one linear parameter there is no form either.
 - **32 GiB of memory at most on Intel Macs** ([`internals/macos-x86.md`](internals/macos-x86.md)).
+- **Programs for WASI have neither threads nor sockets**, because preview 1 has no way to start or open them, and **components have no
+  streams, files or clocks**: they are for functions. Both would come with the interfaces of WASI 0.2 and 0.3.
+- **WebAssembly is not tested in Firefox**, and Safari only as Playwright's WebKit on a Mac.
 - **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without 0-RTT, a server
   has one certificate, and a client learns that a certificate was revoked only from the server's own answer.
-- **No sockets in WebAssembly.**
-- **A page that never ends stops its tab.** The playground ends a program with a `main` after ten seconds, but one that draws a
-  page runs where the page does.
-- **Threads in WebAssembly need a host that can stop them.** Bun and Deno do not end a worker that computes without ever
-  waiting, so such a thread runs on after `app.stop()` until the process ends. The stack of a worker is chosen by the
-  engine everywhere but in Node. Bun 1.4 can stand still for ever, inside of the engine, when a process starts and ends several such
-  programs at the same time (about once in 700); one after the other works.
+- **The stack of a thread in WebAssembly** is chosen by the engine everywhere but in Node. Bun 1.4 can stand still for ever, inside of the engine,
+  when a process starts and ends several programs with threads at the same time (about once in 700); one after the other works.
 
 ## Speed
 
@@ -98,5 +97,5 @@ links. The order within a part is not a schedule.
   free space of 1 MiB in one piece goes back to the system. WebAssembly gives nothing back.
 - **`view` of `std/ui.vow` builds the whole page again.** A small change on a large page costs five to ten times what
   hand-written DOM code costs. `std/ui/draw.vow` skips parts that did not change; `std/html.vow` has no way to say so.
-- **The controls of `std/ui/` are only on pages.** There is no window of an operating system for them, no first picture from the server, and
+- **Interfaces of `std/ui/` have windows on macOS and Linux only.** There is no first picture from the server, and
   no field for formatted text or for files ([`UI.md`](UI.md#limits)).

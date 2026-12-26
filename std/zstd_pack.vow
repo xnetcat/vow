@@ -1,0 +1,1100 @@
+// Packs the blocks of zstd (RFC 8878). `std/zstd.vow` has the frames around them and is what programs import;
+// `std/zstd_unpack.vow` says what a block looks like.
+//
+// Proved: that all places are in bounds and that every call ends. Tested: that unpacking gives the input back, by
+// `std/zstd_unpack.vow` and by libzstd.
+
+import "std/text.vow";
+import "std/lz.vow";
+import "std/deflate.vow";
+import "std/zstd_unpack.vow";
+
+// ----- Finding matches -----
+
+// `h` has the last place with each hash of eight bytes, and from 65536 on with each hash of five: the lowest 24 bits of its number in
+// the whole input and eight bits more of the hash. What it leads to is compared before it is used. `q`: the sequences that were found, `n` of them: how
+// many literals, from bit 20 on the length of the copy, from bit 40 on its distance. The literals behind the last one begin at `from`.
+type zstd_pack.Scan : Own { scan(h: I32s(131072), q: Array(i64, 43776), n: i64, from: i64) }
+
+fn zstd_pack.hash5(x: i64) -> i64 { i64.shl(x, 24) * -7046029254386353131 }
+
+fn zstd_pack.hash8(x: i64) -> i64 { x * -7046029254386353131 }
+
+// Where the hash `p` stands: in 65536 entries for eight bytes, in as many for five, or in 32768 if there are only those for five.
+fn zstd_pack.slot8(p: i64) -> i64 { i64.and(i64.shr_u(p, 48), 65535) }
+
+fn zstd_pack.slot5(p: i64, long: Bool) -> i64 {
+  65536 + i64.and(i64.shr_u(p, if long { 48 } else { 49 }), 65535)
+}
+
+// The place `x` and eight more bits of its hash `p`. Entries of the same bits have a difference that ends with eight zeros, so most of
+// the places that would be compared in vain are never read.
+fn zstd_pack.marked(x: i64, p: i64) -> i64 { 256 * x + i64.and(i64.shr_u(p, 40), 255) }
+
+// The lowest 32 bits of `x` as an entry has them.
+fn zstd_pack.short(x: i64) -> i64 { i64.and(x, 0xffffffff) - 0x80000000 }
+
+// The distance between what the entry `e` says and `x`, times 256.
+fn zstd_pack.far(x: i64, e: i64) -> i64 { i64.and(x - e - 0x80000000, 0xffffffff) }
+
+fn zstd_pack.enter5(h: I32s(131072), x: i64, me: i64, long: Bool) -> I32s(131072) {
+  let p = zstd_pack.hash5(x);
+  I32s.set(h, zstd_pack.slot5(p, long), zstd_pack.short(zstd_pack.marked(me, p)))
+}
+
+fn zstd_pack.enter8(h: I32s(131072), x: i64, me: i64) -> I32s(131072) {
+  let p = zstd_pack.hash8(x);
+  I32s.set(h, zstd_pack.slot8(p), zstd_pack.short(zstd_pack.marked(me, p)))
+}
+
+fn zstd_pack.same4(x: i64, y: i64) -> Bool { i64.shl(i64.xor(x, y), 32) == 0 }
+
+// How many bytes before `i`, down to `from`, are the same as those before `j`.
+fn zstd_pack.back(ref s: Str, j: i64, i: i64, from: i64, n: i64) -> i64
+  where 0 <= n, 0 <= from, 0 <= i decreases i - from - n {
+  let a = i - n - 1;
+  let b = j - n - 1;
+  if from <= a && 0 <= b && b < a && a < Str.len(s) {
+    if s[a] == s[b] { zstd_pack.back(s, j, i, from, n + 1) } else { n }
+  } else {
+    n
+  }
+}
+
+// How many bytes from `j` and from `i` on are the same, `most` at the most; the first four are.
+fn zstd_pack.length(ref s: Str, j: i64, i: i64, most: i64) -> i64
+  where 0 <= j, j <= i, i <= Str.len(s) - 8 {
+  let x = i64.xor(text.word(s, j), text.word(s, i));
+  if x != 0 {
+    let n = i64.shr_u(i64.ctz(x), 3);
+    if n < most { n } else { most }
+  } else {
+    if 0 <= most && most <= Str.len(s) - i { text.common(s, j, s, i, most) } else { 0 }
+  }
+}
+
+fn zstd_pack.sequence(plain: i64, length: i64, distance: i64) -> i64 {
+  plain + i64.shl(length, 20) + i64.shl(distance, 40)
+}
+
+// A match at `at` with the distance `d`, or `d` is 0.
+type zstd_pack.Found : Own { found(h: I32s(131072), at: i64, d: i64) }
+
+// Eight bytes that are the same at `i`; if there are only four, eight at the next place, or these four.
+fn zstd_pack.longer(
+  ref s: Str, base: i64, window: i64, i: i64, x: i64, y: i64, h: I32s(131072), near: Bool, far: i64
+) -> zstd_pack.Found
+  where 0 <= i, i <= Str.len(s) - 9 {
+  let me = base + i;
+  let p = zstd_pack.hash8(x);
+  let k = zstd_pack.slot8(p);
+  let e = zstd_pack.marked(me, p);
+  let d = zstd_pack.far(e, h[k]);
+  let d = if i64.and(d, 255) == 0 { i64.shr_u(d, 8) } else { 0 };
+  let h = I32s.set(h, k, zstd_pack.short(e));
+  let good = if 0 < d && d <= window && d <= i { text.word(s, i - d) == x } else { false };
+  if good {
+    zstd_pack.Found.found(h, i, d)
+  } else {
+    let good = if near && 0 < far && far <= i {
+      zstd_pack.same4(text.word(s, i - far), x)
+    } else {
+      false
+    };
+    if good {
+      let p = zstd_pack.hash8(y);
+      let k = zstd_pack.slot8(p);
+      let e = zstd_pack.marked(me + 1, p);
+      let d = zstd_pack.far(e, h[k]);
+      let d = if i64.and(d, 255) == 0 { i64.shr_u(d, 8) } else { 0 };
+      let h = I32s.set(h, k, zstd_pack.short(e));
+      let better = if 0 < d && d <= window && d <= i {
+        text.word(s, i + 1 - d) == y
+      } else {
+        false
+      };
+      if better { zstd_pack.Found.found(h, i + 1, d) } else { zstd_pack.Found.found(h, i, far) }
+    } else {
+      zstd_pack.Found.found(h, i, 0)
+    }
+  }
+}
+
+// `s[i .. end]`, a block, in one pass: `long` says whether hashes of eight bytes are used as well. `base` is the number of the first byte
+// of `s` in the whole input; `d1` and `d2` are the last two distances; a copy reaches back `window` bytes at the most.
+fn zstd_pack.scan(
+  ref s: Str, long: Bool, base: i64, window: i64, i: i64, end: i64, h: I32s(131072),
+  q: Array(i64, 43776), n: i64, from: i64, d1: i64, d2: i64
+) -> zstd_pack.Scan
+  where 0 <= i, 0 <= from, 0 <= n, 0 <= end, end <= Str.len(s),
+    end <= 0x1000000000000000 decreases end - i + 1024 {
+  if i <= end - 12 && n < 43776 {
+    let x = text.word(s, i);
+    let y = text.word(s, i + 1);
+    let me = base + i;
+    let p5 = zstd_pack.hash5(x);
+    let k = zstd_pack.slot5(p5, long);
+    let e = zstd_pack.marked(me, p5);
+    let far = zstd_pack.far(e, h[k]);
+    let h = I32s.set(h, k, zstd_pack.short(e));
+    if from == i && 0 < d2 && d2 <= i && zstd_pack.same4(text.word(s, i - d2), x) {
+      let m = zstd_pack.length(s, i - d2, i, end - i);
+      if 0 < m && m <= end - i {
+        zstd_pack.scan(
+          s, long, base, window, i + m, end, h, Array.set(q, n, zstd_pack.sequence(0, m, d2)),
+          n + 1, i + m, d2, d1
+        )
+      } else {
+        zstd_pack.Scan.scan(h, q, n, from)
+      }
+    } else if 0 < d1 && d1 <= i && zstd_pack.same4(text.word(s, i + 1 - d1), y) {
+      let p = i + 1;
+      let m = zstd_pack.length(s, p - d1, p, end - p);
+      if 0 < m && m <= end - p {
+        let q = Array.set(q, n, zstd_pack.sequence(p - from, m, d1));
+        zstd_pack.scan(s, long, base, window, p + m, end, h, q, n + 1, p + m, d1, d2)
+      } else {
+        zstd_pack.Scan.scan(h, q, n, from)
+      }
+    } else {
+      let marked = i64.and(far, 255) == 0;
+      let far = i64.shr_u(far, 8);
+      let near = marked && far <= window && far <= i && 0 < far;
+      let found(h, p, d) = if long {
+        zstd_pack.longer(s, base, window, i, x, y, h, near, far)
+      } else {
+        let good = if near { zstd_pack.same4(text.word(s, i - far), x) } else { false };
+        zstd_pack.Found.found(h, i, if good { far } else { 0 })
+      };
+      if d <= 0 || p < i || end - 12 < p - 1 || p < d {
+        zstd_pack.scan(
+          s, long, base, window,
+          i + 1 + i64.and(i64.shr_u(i - from, if long { 8 } else { 7 }), 1023), end, h, q, n, from,
+          d1, d2
+        )
+      } else {
+        let m = zstd_pack.length(s, p - d, p, end - p);
+        let more = zstd_pack.back(s, p - d, p, from, 0);
+        let to = p + m;
+        if i < to && to <= end && 0 <= more {
+          let q = Array.set(q, n, zstd_pack.sequence(p - more - from, m + more, d));
+          // Two places inside of the match and one at its end are entered, too.
+          let h = if to <= Str.len(s) - 8 && i <= end - 12 {
+            let x = text.word(s, i + 2);
+            let y = text.word(s, to - 1);
+            let h = zstd_pack.enter5(h, x, me + 2, long);
+            let h = zstd_pack.enter5(h, y, base + to - 1, long);
+            if long {
+              zstd_pack.enter8(zstd_pack.enter8(h, x, me + 2), y, base + to - 1)
+            } else {
+              h
+            }
+          } else {
+            h
+          };
+          zstd_pack.scan(s, long, base, window, to, end, h, q, n + 1, to, d, d1)
+        } else {
+          zstd_pack.Scan.scan(h, q, n, from)
+        }
+      }
+    }
+  } else {
+    zstd_pack.Scan.scan(h, q, n, from)
+  }
+}
+
+// ----- Numbers and their symbols -----
+
+fn zstd_pack.length_symbol(n: i64) -> i64 {
+  if n < 64 {
+    Str.byte(
+      "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x10\x11\x11\x12\x12\x13\x13\x14\x14\x14\x14\x15\x15\x15\x15\x16\x16\x16\x16\x16\x16\x16\x16\x17\x17\x17\x17\x17\x17\x17\x17\x18\x18\x18\x18\x18\x18\x18\x18\x18\x18\x18\x18\x18\x18\x18\x18",
+      i64.and(n, 63)
+    )
+  } else {
+    zstd_unpack.high(n) + 19
+  }
+}
+
+// `n`: the length of a copy less 3.
+fn zstd_pack.copy_symbol(n: i64) -> i64 {
+  if n < 128 {
+    Str.byte(
+      "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x20\x20\x21\x21\x22\x22\x23\x23\x24\x24\x24\x24\x25\x25\x25\x25\x26\x26\x26\x26\x26\x26\x26\x26\x27\x27\x27\x27\x27\x27\x27\x27\x28\x28\x28\x28\x28\x28\x28\x28\x28\x28\x28\x28\x28\x28\x28\x28\x29\x29\x29\x29\x29\x29\x29\x29\x29\x29\x29\x29\x29\x29\x29\x29\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a\x2a",
+      i64.and(n, 127)
+    )
+  } else {
+    zstd_unpack.high(n) + 36
+  }
+}
+
+fn zstd_pack.one_more(c: I32s(320), k: i64) -> I32s(320) {
+  if 0 <= k && k < 320 {
+    let v = c[k];
+    if v < 1000000 { I32s.set(c, k, v + 1) } else { c }
+  } else {
+    c
+  }
+}
+
+// The literals one after the other, the sequences with the number that stands for the distance: how many literals, from bit 17 on the
+// length of the copy less 3, from bit 34 on the number. `symbols`: three for each. `c`: how often each symbol occurs, those of lengths
+// from 0 on, of copies from 64 on, of distances from 128 on.
+type zstd_pack.Numbered : Own {
+  numbered(
+    q: Array(i64, 43776), lits: Bytes(131200), at: i64, symbols: Bytes(131400), c: I32s(320),
+    d1: i64, d2: i64, d3: i64
+  ),
+}
+
+fn zstd_pack.numbered(
+  ref s: Str, from: i64, q: Array(i64, 43776), k: i64, n: i64, lits: Bytes(131200), at: i64,
+  symbols: Bytes(131400), c: I32s(320), d1: i64, d2: i64, d3: i64
+) -> zstd_pack.Numbered
+  where 0 <= k, n <= 43776, 0 <= at, 0 <= from decreases n - k {
+  if k < n {
+    let x = q[k];
+    let plain = i64.and(x, 0xfffff);
+    let copy = i64.and(i64.shr_u(x, 20), 0xfffff) - 3;
+    let d = i64.shr_u(x, 40);
+    let near = if plain == 0 {
+      if d == d2 { 1 } else { if d == d3 { 2 } else { if d == d1 - 1 { 3 } else { 0 } } }
+    } else {
+      if d == d1 { 1 } else { if d == d2 { 2 } else { if d == d3 { 3 } else { 0 } } }
+    };
+    let last(d1, d2, d3) = if near == 0 {
+      zstd_unpack.Last.last(d, d1, d2)
+    } else {
+      zstd_unpack.last(if plain == 0 { near + 1 } else { near }, d1, d2, d3)
+    };
+    let number = if near == 0 { d + 3 } else { near };
+    if at <= 131072 - plain && from <= Str.len(s) - plain && from <= 0x1000000000000000
+      && 0 <= copy {
+      let lits = lz.bring(lits, s, from, at, plain);
+      let a = zstd_pack.length_symbol(plain);
+      let b = zstd_pack.copy_symbol(copy);
+      let o = zstd_unpack.high(number);
+      let symbols = Bytes.set(symbols, 3 * k, i64.and(a, 63));
+      let symbols = Bytes.set(symbols, 3 * k + 1, i64.and(b, 63));
+      let symbols = Bytes.set(symbols, 3 * k + 2, i64.and(o, 63));
+      let c = zstd_pack.one_more(zstd_pack.one_more(zstd_pack.one_more(c, a), 64 + b), 128 + o);
+      let q = Array.set(q, k, plain + i64.shl(copy, 17) + i64.shl(number, 34));
+      zstd_pack.numbered(
+        s, from + plain + copy + 3, q, k + 1, n, lits, at + plain, symbols, c, d1, d2, d3
+      )
+    } else {
+      zstd_pack.Numbered.numbered(q, lits, at, symbols, c, d1, d2, d3)
+    }
+  } else {
+    zstd_pack.Numbered.numbered(q, lits, at, symbols, c, d1, d2, d3)
+  }
+}
+
+// ----- Tables of states -----
+
+// 256 times the logarithm of `x` to the base 2, nearly.
+fn zstd_pack.log(x: i64) -> i64 {
+  if x <= 0 {
+    0
+  } else {
+    let k = zstd_unpack.high(x);
+    let part = i64.shr_u(i64.shl(x, 32), k) - 0x100000000;
+    let f = i64.shr_u(part, 24);
+    256 * k + f + i64.shr_u(f * (256 - f) * 88, 16)
+  }
+}
+
+// What has to be written, in 256ths of a bit, if symbol `k` has `norm[k]` of 2^`log` places; -1 if one has none.
+fn zstd_pack.cost(
+  ref c: I32s(320), from: i64, ref norm: I16s(512), log: i64, k: i64, n: i64, sum: i64
+) -> i64
+  where 0 <= k, n <= 256, 0 <= from, from <= 128, n <= 320 - from decreases n - k {
+  if k < n {
+    let v = c[from + k];
+    let p = norm[k];
+    if v == 0 {
+      zstd_pack.cost(c, from, norm, log, k + 1, n, sum)
+    } else if p == 0 {
+      -1
+    } else {
+      zstd_pack.cost(c, from, norm, log, k + 1, n, sum + v * (256 * log - zstd_pack.log(p)))
+    }
+  } else {
+    sum
+  }
+}
+
+// `norm[k]` becomes the share of symbol `k` of `size` places, of which each one that occurs has one at least. `given`: how many were
+// given away, `best`: the symbol that has most.
+type zstd_pack.Shares : Own { shares(norm: I16s(512), given: i64, best: i64) }
+
+fn zstd_pack.shares(
+  ref c: I32s(320), from: i64, total: i64, size: i64, norm: I16s(512), k: i64, n: i64, given: i64,
+  best: i64
+) -> zstd_pack.Shares
+  where 0 <= k, n <= 256, 0 <= from, from <= 128, n <= 320 - from, 0 < total, 0 <= best,
+    best <= 256 decreases n - k {
+  if k < n {
+    let v = c[from + k];
+    let p = if v == 0 { 0 } else { i64.div(v * size + i64.shr_u(total, 1), total) };
+    let p = if 0 < v && p <= 0 { 1 } else { p };
+    let norm = if 0 <= p && p < 32768 { I16s.set(norm, k, p) } else { norm };
+    let best = if norm[best] < p { k } else { best };
+    zstd_pack.shares(c, from, total, size, norm, k + 1, n, given + p, best)
+  } else {
+    zstd_pack.Shares.shares(norm, given, best)
+  }
+}
+
+fn zstd_pack.largest(ref norm: I16s(512), k: i64, n: i64, best: i64) -> i64
+  where 0 <= k, n <= 256, 0 <= best, best <= 256 decreases n - k {
+  if k < n {
+    zstd_pack.largest(norm, k + 1, n, if norm[best] < norm[k] { k } else { best })
+  } else {
+    best
+  }
+}
+
+// Takes `over` places back, a quarter at a time from whoever has most.
+fn zstd_pack.take(norm: I16s(512), n: i64, over: i64) -> I16s(512) where n <= 256 decreases over {
+  if 0 < over {
+    let best = zstd_pack.largest(norm, 0, n, 0);
+    if 0 <= best && best < 256 {
+      let v = norm[best];
+      let part = i64.shr_u(v, 2) + 1;
+      let part = if part < over { part } else { over };
+      if 0 < part && 0 < v - part && v - part < 32768 {
+        zstd_pack.take(I16s.set(norm, best, v - part), n, over - part)
+      } else {
+        norm
+      }
+    } else {
+      norm
+    }
+  } else {
+    norm
+  }
+}
+
+fn zstd_pack.normal(
+  ref c: I32s(320), from: i64, total: i64, log: i64, norm: I16s(512), n: i64
+) -> I16s(512)
+  where 0 <= n, n <= 256, 0 <= from, from <= 128, n <= 320 - from {
+  if 0 < total {
+    let size = i64.shl(1, log);
+    let shares(norm, given, best) = zstd_pack.shares(c, from, total, size, norm, 0, n, 0, 0);
+    if given <= size && 0 <= best && best <= 256 {
+      let v = norm[best] + size - given;
+      if 0 <= v && v < 32768 { I16s.set(norm, best, v) } else { norm }
+    } else {
+      zstd_pack.take(norm, n, given - size)
+    }
+  } else {
+    norm
+  }
+}
+
+// How the shares stand in the file, behind four bits for the number of places. `left`: how many are not given away; `none`: the one
+// before has no place, and `skipped` more behind it have none.
+fn zstd_pack.write_shares(
+  ref norm: I16s(512), k: i64, n: i64, left: i64, none: Bool, w: deflate.Writer
+) -> deflate.Writer
+  where 0 <= k, n <= 256 decreases 2 * (n - k) + (if none { 1 } else { 0 }) {
+  if n <= k || left <= 0 {
+    w
+  } else if none {
+    if norm[k] == 0 && norm[k + 1] == 0 && norm[k + 2] == 0 {
+      if k < n - 3 {
+        zstd_pack.write_shares(norm, k + 3, n, left, true, deflate.write(w, 3, 2))
+      } else {
+        w
+      }
+    } else {
+      let r = if norm[k] != 0 { 0 } else { if norm[k + 1] != 0 { 1 } else { 2 } };
+      if r == 0 {
+        zstd_pack.write_shares(norm, k, n, left, false, deflate.write(w, 0, 2))
+      } else {
+        if k < n - r {
+          zstd_pack.write_shares(norm, k + r, n, left, false, deflate.write(w, r, 2))
+        } else {
+          w
+        }
+      }
+    }
+  } else {
+    let v = norm[k];
+    let bits = zstd_unpack.high(left + 1) + 1;
+    let half = i64.shl(1, bits - 1);
+    let short = 2 * half - 2 - left;
+    let x = v + 1;
+    let w = if x < short {
+      deflate.write(w, x, bits - 1)
+    } else {
+      deflate.write(w, if half <= x { x + short } else { x }, bits)
+    };
+    zstd_pack.write_shares(norm, k + 1, n, left - (if v < 0 { 1 } else { v }), v == 0, w)
+  }
+}
+
+// How many bits follow the symbol `k`: `kind` 0 for lengths of literals, 1 for copies, 2 for distances.
+fn zstd_pack.extra(kind: i64, k: i64) -> i64 {
+  if kind == 0 {
+    if 0 <= k && k < 36 {
+      Str.byte(
+        "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x01\x01\x01\x02\x02\x03\x03\x04\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10",
+        k
+      )
+    } else {
+      0
+    }
+  } else if kind == 1 {
+    if 0 <= k && k < 53 {
+      Str.byte(
+        "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x01\x01\x01\x02\x02\x03\x03\x04\x04\x05\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10",
+        k
+      )
+    } else {
+      0
+    }
+  } else {
+    if kind == 2 { i64.and(k, 31) } else { 0 }
+  }
+}
+
+// What packing with states needs. `next`: for each of the four kinds 512 states; `t`: for each symbol, 64 for each kind, from bit 32 on
+// where its states begin, 1024 more, in the lowest 24 bits what says how many bits go out, and from bit 24 on how many follow it; `spread` is for making them.
+// That a state plus one number has the count of bits from bit 16 on is an idea of Y. Collet, from FSE.
+type zstd_pack.Coder : Own {
+  coder(spread: Array(i64, 2048), next: I16s(2048), t: Array(i64, 256), norm: I16s(512)),
+}
+
+fn zstd_pack.new_coder() -> zstd_pack.Coder {
+  zstd_pack.Coder.coder(Array.new(2048, 0), I16s.new(2048, 0), Array.new(256, 0), I16s.new(512, 0))
+}
+
+fn zstd_pack.free_coder(c: zstd_pack.Coder) -> Unit {
+  let coder(spread, next, t, norm) = c;
+  let _ = Array.drop(spread);
+  let _ = I16s.drop(next);
+  let _ = Array.drop(t);
+  I16s.drop(norm)
+}
+
+type zstd_pack.Symbols : Own { symbols(t: Array(i64, 256), norm: I16s(512)) }
+
+// For symbols that have places: where their states begin, also in `norm[256 + k]`.
+fn zstd_pack.symbols(
+  t: Array(i64, 256), norm: I16s(512), kind: i64, log: i64, k: i64, n: i64, at: i64
+) -> zstd_pack.Symbols
+  where 0 <= k, n <= 64, 0 <= kind, kind <= 3 decreases n - k {
+  if k < n {
+    let v = norm[k];
+    let v = if v < 0 { 1 } else { v };
+    let norm = if 0 <= at && at < 32768 { I16s.set(norm, 256 + k, at) } else { norm };
+    let bits = if v <= 1 { log } else { log - zstd_unpack.high(v - 1) };
+    let out = if v <= 1 {
+      i64.shl(log, 16) - i64.shl(1, log)
+    } else {
+      i64.shl(bits, 16) - i64.shl(v, bits)
+    };
+    let e = i64.and(out, 0xffffff) + i64.shl(zstd_pack.extra(kind, k), 24)
+      + i64.shl(at - v + 1024, 32);
+    let t = Array.set(t, 64 * kind + k, e);
+    zstd_pack.symbols(t, norm, kind, log, k + 1, n, at + v)
+  } else {
+    zstd_pack.Symbols.symbols(t, norm)
+  }
+}
+
+type zstd_pack.States : Own { states(next: I16s(2048), norm: I16s(512)) }
+
+fn zstd_pack.states(
+  ref spread: Array(i64, 2048), next: I16s(2048), norm: I16s(512), kind: i64, i: i64, size: i64
+) -> zstd_pack.States
+  where 0 <= i, size <= 512, 0 <= kind, kind <= 3 decreases size - i {
+  if i < size {
+    let k = 256 + i64.and(spread[i], 255);
+    let at = norm[k];
+    let next = if 0 <= at && at < 512 { I16s.set(next, 512 * kind + at, size + i) } else { next };
+    zstd_pack.states(
+      spread, next, if 0 <= at && at < 512 { I16s.set(norm, k, at + 1) } else { norm }, kind, i + 1,
+      size
+    )
+  } else {
+    zstd_pack.States.states(next, norm)
+  }
+}
+
+// Makes the tables of one kind from `norm`, whose symbols have 2^`log` places together.
+fn zstd_pack.make(c: zstd_pack.Coder, kind: i64, log: i64, n: i64) -> zstd_pack.Coder
+  where 0 <= n, n <= 64, 0 <= kind, kind <= 3 {
+  let coder(spread, next, t, norm) = c;
+  let size = i64.shl(1, log);
+  let rare(spread, norm, high) = zstd_unpack.rare(spread, 0, norm, 0, n, size - 1);
+  let step = i64.shr_u(size, 1) + i64.shr_u(size, 3) + 3;
+  let spread = zstd_unpack.spread(
+    spread, 0, norm, 0, n, norm[0], 0, step, size - 1, high, 3 * size + n
+  );
+  let symbols(t, norm) = zstd_pack.symbols(t, norm, kind, log, 0, n, 0);
+  if size <= 512 {
+    let states(next, norm) = zstd_pack.states(spread, next, norm, kind, 0, size);
+    zstd_pack.Coder.coder(spread, next, t, norm)
+  } else {
+    zstd_pack.Coder.coder(spread, next, t, norm)
+  }
+}
+
+// The state that the last symbol, the first to be packed, gives.
+fn zstd_pack.first(ref next: I16s(2048), kind: i64, e: i64) -> i64 {
+  let out = i64.and(e, 0xffffff);
+  let bits = i64.shr_u(out + 32768, 16);
+  let v = i64.shl(bits, 16) - out;
+  next[i64.and(512 * kind + i64.shr_u(v, bits) + i64.shr_u(e, 32) - 1024, 2047)]
+}
+
+fn zstd_pack.after(ref next: I16s(2048), kind: i64, e: i64, state: i64, bits: i64) -> i64 {
+  next[i64.and(512 * kind + i64.shr_u(state, bits) + i64.shr_u(e, 32) - 1024, 2047)]
+}
+
+fn zstd_pack.low(x: i64, bits: i64) -> i64 { i64.and(x, i64.shl(1, bits) - 1) }
+
+// ----- Literals -----
+
+fn zstd_pack.tally(ref b: Bytes(131200), i: i64, end: i64, c: I32s(320)) -> I32s(320)
+  where 0 <= i, end <= 131072 decreases end - i {
+  if i < end { zstd_pack.tally(b, i + 1, end, zstd_pack.one_more(c, b[i])) } else { c }
+}
+
+fn zstd_pack.clear(c: I32s(320), k: i64) -> I32s(320) where 0 <= k decreases 320 - k {
+  if k < 320 { zstd_pack.clear(I32s.set(c, k, 0), k + 1) } else { c }
+}
+
+// Of the counts below 256: how many are not 0, the last symbol that has one, and the largest.
+type zstd_pack.Counted { counted(some: i64, last: i64, most: i64) }
+
+fn zstd_pack.counted(
+  ref c: I32s(320), k: i64, n: i64, some: i64, last: i64, most: i64
+) -> zstd_pack.Counted
+  where 0 <= k, n <= 320 decreases n - k {
+  if k < n {
+    let v = c[k];
+    if v == 0 {
+      zstd_pack.counted(c, k + 1, n, some, last, most)
+    } else {
+      zstd_pack.counted(c, k + 1, n, some + 1, k, if most < v { v } else { most })
+    }
+  } else {
+    zstd_pack.Counted.counted(some, last, most)
+  }
+}
+
+fn zstd_pack.longest(ref l: Bytes(320), k: i64, most: i64) -> i64 where 0 <= k decreases 256 - k {
+  if k < 256 { zstd_pack.longest(l, k + 1, if most < l[k] { l[k] } else { most }) } else { most }
+}
+
+// `w[k]` becomes the weight of symbol `k`: `log` + 1 less the length of its word.
+fn zstd_pack.weights(ref l: Bytes(320), log: i64, k: i64, n: i64, w: I16s(512)) -> I16s(512)
+  where 0 <= k, n <= 256, 0 <= log, log <= 11 decreases n - k {
+  if k < n {
+    let v = l[k];
+    zstd_pack.weights(l, log, k + 1, n, I16s.set(w, k, if v == 0 { 0 } else { log + 1 - v }))
+  } else {
+    w
+  }
+}
+
+type zstd_pack.Words : Own { words(w: I16s(512), words: I32s(320)) }
+
+// The words of the code, with their lengths from bit 16 on. `w` has weights, and from 256 on where the words of each begin, of 2^11.
+fn zstd_pack.words(w: I16s(512), log: i64, k: i64, n: i64, words: I32s(320)) -> zstd_pack.Words
+  where 0 <= k, n <= 256, 1 <= log, log <= 11 decreases n - k {
+  if k < n {
+    let v = i64.and(w[k], 15);
+    if v == 0 {
+      zstd_pack.words(w, log, k + 1, n, I32s.set(words, k, 0))
+    } else {
+      let at = w[256 + v];
+      let bits = i64.and(log + 1 - v, 15);
+      let to = at + i64.shl(1, 11 - bits);
+      let w = if to < 32768 && 0 <= to { I16s.set(w, 256 + v, to) } else { w };
+      let word = i64.and(i64.shr_u(at, 11 - bits), 65535) + 65536 * bits;
+      zstd_pack.words(w, log, k + 1, n, I32s.set(words, k, word))
+    }
+  } else {
+    zstd_pack.Words.words(w, words)
+  }
+}
+
+// `lits[i .. k]` as one stream, from the last one to the first.
+fn zstd_pack.stream(
+  ref lits: Bytes(131200), ref words: I32s(320), i: i64, k: i64, out: Str, bits: i64, have: i64
+) -> Str
+  where 0 <= i, 0 <= k, k <= 131072 decreases k {
+  if i <= k - 4 {
+    let a = words[lits[k - 1]];
+    let b = words[lits[k - 2]];
+    let c = words[lits[k - 3]];
+    let d = words[lits[k - 4]];
+    let na = i64.shr_u(a, 16);
+    let nb = na + i64.shr_u(b, 16);
+    let nc = nb + i64.shr_u(c, 16);
+    let n = nc + i64.shr_u(d, 16);
+    let x = i64.or(
+      i64.or(i64.and(a, 65535), i64.shl(i64.and(b, 65535), na)),
+      i64.or(i64.shl(i64.and(c, 65535), nb), i64.shl(i64.and(d, 65535), nc))
+    );
+    let all = i64.or(bits, i64.shl(x, have));
+    if have + n < 64 {
+      zstd_pack.stream(lits, words, i, k - 4, out, all, have + n)
+    } else {
+      zstd_pack.stream(
+        lits, words, i, k - 4, text.push_word(out, all), i64.shr_u(x, 64 - have), have + n - 64
+      )
+    }
+  } else if i < k {
+    let a = words[lits[k - 1]];
+    let writer(out, bits, have) = deflate.write(
+      deflate.Writer.writer(out, bits, have), i64.and(a, 65535), i64.shr_u(a, 16)
+    );
+    zstd_pack.stream(lits, words, i, k - 1, out, bits, have)
+  } else {
+    // A bit that says where the stream begins.
+    deflate.flush(deflate.write(deflate.Writer.writer(out, bits, have), 1, 1))
+  }
+}
+
+// Weights as numbers of four bits.
+fn zstd_pack.halves(ref w: I16s(512), k: i64, n: i64, out: Str) -> Str
+  where 0 <= k, n <= 256 decreases n - k + 1 {
+  if k < n {
+    zstd_pack.halves(
+      w, k + 2, n, text.push_byte(out, 16 * w[k] + (if k + 1 < n { w[k + 1] } else { 0 }))
+    )
+  } else {
+    out
+  }
+}
+
+// Weights packed with two states that take turns, those of even places with the first.
+fn zstd_pack.write_weights(
+  ref w: I16s(512), ref c: zstd_pack.Coder, k: i64, n: i64, one: i64, two: i64, log: i64,
+  o: deflate.Writer
+) -> deflate.Writer
+  where n <= 256 decreases k {
+  if 0 < k && k <= n {
+    let j = k - 1;
+    let e = c.t[192 + i64.and(w[j], 15)];
+    let mine = if i64.and(j, 1) == 0 { one } else { two };
+    let bits = if n - 2 <= j { 0 } else { i64.shr_u(mine + i64.and(e, 0xffffff), 16) };
+    let next = if n - 2 <= j {
+      zstd_pack.first(c.next, 3, e)
+    } else {
+      zstd_pack.after(c.next, 3, e, mine, bits)
+    };
+    let o = deflate.write(o, zstd_pack.low(mine, bits), bits);
+    if i64.and(j, 1) == 0 {
+      zstd_pack.write_weights(w, c, j, n, next, two, log, o)
+    } else {
+      zstd_pack.write_weights(w, c, j, n, one, next, log, o)
+    }
+  } else {
+    let o = deflate.write(o, zstd_pack.low(two, log), log);
+    deflate.write(deflate.write(o, zstd_pack.low(one, log), log), 1, 1)
+  }
+}
+
+fn zstd_pack.tally_weights(ref w: I16s(512), k: i64, n: i64, c: I32s(320)) -> I32s(320)
+  where 0 <= k, n <= 256 decreases n - k {
+  if k < n { zstd_pack.tally_weights(w, k + 1, n, zstd_pack.one_more(c, w[k])) } else { c }
+}
+
+// The description of a code: a byte that says how, and `n` weights. Empty if there is none.
+type zstd_pack.Described : Own { described(c: zstd_pack.Coder, text: Str) }
+
+fn zstd_pack.describe(ref w: I16s(512), n: i64, c: zstd_pack.Coder) -> zstd_pack.Described
+  where 0 <= n, n <= 256 {
+  let counts = zstd_pack.tally_weights(w, 0, n, I32s.new(320, 0));
+  let counted(some, last, _) = zstd_pack.counted(counts, 0, 16, 0, 0, 0);
+  let log = if n < 40 { 5 } else { 6 };
+  if some < 2 || n < 3 || last < 0 || 15 < last {
+    let _ = I32s.drop(counts);
+    zstd_pack.Described.described(
+      c, if n <= 128 && 0 < n { zstd_pack.halves(w, 0, n, text.push_byte("", 127 + n)) } else { "" }
+    )
+  } else {
+    let coder(spread, next, t, norm) = c;
+    let norm = zstd_pack.normal(counts, 0, n, log, norm, last + 1);
+    let _ = I32s.drop(counts);
+    let head = zstd_pack.write_shares(
+      norm, 0, last + 1, i64.shl(1, log), false,
+      deflate.write(deflate.Writer.writer("", 0, 0), log - 5, 4)
+    );
+    let head = deflate.flush(head);
+    let c = zstd_pack.make(zstd_pack.Coder.coder(spread, next, t, norm), 3, log, last + 1);
+    let body = deflate.flush(
+      zstd_pack.write_weights(w, c, n, n, 0, 0, log, deflate.Writer.writer("", 0, 0))
+    );
+    let size = Str.len(head) + Str.len(body);
+    let out = if n <= 128 && i64.shr_u(n + 1, 1) <= size {
+      zstd_pack.halves(w, 0, n, text.push_byte("", 127 + n))
+    } else {
+      if size < 128 { Str.concat(Str.concat(text.push_byte("", size), head), body) } else { "" }
+    };
+    let _ = Str.drop(head);
+    let _ = Str.drop(body);
+    zstd_pack.Described.described(c, out)
+  }
+}
+
+type zstd_pack.Tools : Own {
+  tools(
+    h: I32s(131072), q: Array(i64, 43776), lits: Bytes(131200), symbols: Bytes(131400),
+    c: I32s(320), coder: zstd_pack.Coder, w: I16s(512), l: Bytes(320), words: I32s(320), d1: i64,
+    d2: i64, d3: i64
+  ),
+}
+
+fn zstd_pack.new() -> zstd_pack.Tools {
+  zstd_pack.Tools.tools(
+    I32s.new(131072, 0), Array.new(43776, 0), Bytes.new(131200, 0), Bytes.new(131400, 0),
+    I32s.new(320, 0), zstd_pack.new_coder(), I16s.new(512, 0), Bytes.new(320, 0), I32s.new(320, 0),
+    1, 4, 8
+  )
+}
+
+fn zstd_pack.free(t: zstd_pack.Tools) -> Unit {
+  let tools(h, q, lits, symbols, c, coder, w, l, words, _, _, _) = t;
+  let _ = I32s.drop(h);
+  let _ = Array.drop(q);
+  let _ = Bytes.drop(lits);
+  let _ = Bytes.drop(symbols);
+  let _ = I32s.drop(c);
+  let _ = zstd_pack.free_coder(coder);
+  let _ = I16s.drop(w);
+  let _ = Bytes.drop(l);
+  I32s.drop(words)
+}
+
+fn zstd_pack.push(out: Str, s: Str) -> Str {
+  let out = Str.concat(out, s);
+  let _ = Str.drop(s);
+  out
+}
+
+type zstd_pack.Section : Own {
+  section(
+    c: I32s(320), coder: zstd_pack.Coder, w: I16s(512), l: Bytes(320), words: I32s(320), text: Str
+  ),
+}
+
+// Literals as they are, or the same one `n` times.
+fn zstd_pack.plain(ref lits: Bytes(131200), n: i64, same: Bool) -> Str {
+  let kind = if same { 1 } else { 0 };
+  let head = if n < 32 {
+    text.push_byte("", kind + 8 * n)
+  } else {
+    if n < 4096 {
+      deflate.push_bytes("", kind + 4 + 16 * n, 2)
+    } else {
+      deflate.push_bytes("", kind + 12 + 16 * n, 3)
+    }
+  };
+  let m = if same { 1 } else { n };
+  if 0 <= m && m <= 131072 { text.append_bytes(head, 131200, lits, 0, m) } else { head }
+}
+
+// The section with the `n` literals.
+fn zstd_pack.literals(
+  c: I32s(320), coder: zstd_pack.Coder, w: I16s(512), l: Bytes(320), words: I32s(320),
+  ref lits: Bytes(131200), n: i64
+) -> zstd_pack.Section
+  where 0 <= n, n <= 131072 {
+  let c = zstd_pack.tally(lits, 0, n, zstd_pack.clear(c, 0));
+  let counted(some, last, most) = zstd_pack.counted(c, 0, 256, 0, 0, 0);
+  if some <= 1 || n < 32 || most <= i64.shr_u(n, 7) + 4 || last < 0 || 255 < last {
+    zstd_pack.Section.section(c, coder, w, l, words, zstd_pack.plain(lits, n, some == 1 && 3 < n))
+  } else {
+    let l = deflate.lengths_for(c, l, 0, 256, 11);
+    let log = zstd_pack.longest(l, 0, 0);
+    if log < 1 || 11 < log {
+      zstd_pack.Section.section(c, coder, w, l, words, zstd_pack.plain(lits, n, false))
+    } else {
+      let w = zstd_unpack.zeros(zstd_pack.weights(l, log, 0, last + 1, w), 256, 272);
+      let described(coder, table) = zstd_pack.describe(w, last, coder);
+      let w = zstd_unpack.places(zstd_unpack.tally(w, 0, last + 1), 1, 0, log);
+      let words(w, words) = zstd_pack.words(w, log, 0, last + 1, words);
+      let many = 256 <= n;
+      let size = i64.shr_u(n + 3, 2);
+      let body = if many && 0 < size && 3 * size <= n {
+        let a = zstd_pack.stream(lits, words, 0, size, "", 0, 0);
+        let b = zstd_pack.stream(lits, words, size, 2 * size, "", 0, 0);
+        let d = zstd_pack.stream(lits, words, 2 * size, 3 * size, "", 0, 0);
+        let e = zstd_pack.stream(lits, words, 3 * size, n, "", 0, 0);
+        let jumps = Str.len(a) + i64.shl(Str.len(b), 16) + i64.shl(Str.len(d), 32);
+        let r = zstd_pack.push(deflate.push_bytes("", jumps, 6), a);
+        zstd_pack.push(zstd_pack.push(zstd_pack.push(r, b), d), e)
+      } else {
+        zstd_pack.stream(lits, words, 0, n, "", 0, 0)
+      };
+      let good = 0 < Str.len(table);
+      let body = zstd_pack.push(table, body);
+      let k = Str.len(body);
+      if good && k < n - i64.shr_u(n, 6) - 2 {
+        let head = if !many {
+          deflate.push_bytes("", 2 + 16 * n + i64.shl(k, 14), 3)
+        } else if n < 1024 {
+          deflate.push_bytes("", 6 + 16 * n + i64.shl(k, 14), 3)
+        } else {
+          if n < 16384 {
+            deflate.push_bytes("", 10 + 16 * n + i64.shl(k, 18), 4)
+          } else {
+            deflate.push_bytes("", 14 + 16 * n + i64.shl(k, 22), 5)
+          }
+        };
+        zstd_pack.Section.section(c, coder, w, l, words, zstd_pack.push(head, body))
+      } else {
+        let _ = Str.drop(body);
+        zstd_pack.Section.section(c, coder, w, l, words, zstd_pack.plain(lits, n, false))
+      }
+    }
+  }
+}
+
+// ----- Sequences -----
+
+// The table for one kind: `how` 0 the usual one, 1 a single symbol, 2 the one in `head`; its states have `log` bits.
+type zstd_pack.Chosen : Own { chosen(coder: zstd_pack.Coder, how: i64, log: i64, head: Str) }
+
+fn zstd_pack.choose(
+  coder: zstd_pack.Coder, ref c: I32s(320), kind: i64, total: i64
+) -> zstd_pack.Chosen
+  where 0 <= kind, kind <= 2 {
+  let from = 64 * kind;
+  let counted(some, last, _) = zstd_pack.counted(c, from, from + 64, 0, 0, 0);
+  let last = last - from;
+  let coder(spread, next, t, norm) = coder;
+  if some == 1 && 2 < total && 0 <= last && last < 64 {
+    let e = i64.shl(1024, 32) + i64.shl(zstd_pack.extra(kind, last), 24);
+    let t = Array.set(t, from + last, e);
+    let next = I16s.set(next, 512 * kind, 0);
+    zstd_pack.Chosen.chosen(
+      zstd_pack.Coder.coder(spread, next, t, norm), 1, 0, text.push_byte("", last)
+    )
+  } else {
+    let usual = if kind == 0 {
+      zstd_unpack.usual_lengths_text()
+    } else {
+      if kind == 1 { zstd_unpack.usual_copies_text() } else { zstd_unpack.usual_distances_text() }
+    };
+    let usual_log = if kind == 2 { 5 } else { 6 };
+    let many = Str.len(usual);
+    let norm = zstd_unpack.put_counts(usual, norm, 0);
+    let first = if last < many && 0 <= last && last < 64 {
+      zstd_pack.cost(c, from, norm, usual_log, 0, last + 1, 0)
+    } else {
+      -1
+    };
+    let most = if kind == 2 { 8 } else { 9 };
+    let log = zstd_unpack.high(total) - 2;
+    let least = zstd_unpack.high(some) + 1;
+    let log = if log < least { least } else { log };
+    let log = if log < 5 { 5 } else { if most < log { most } else { log } };
+    if 0 <= last && last < 64 {
+      let norm = zstd_pack.normal(c, from, total, log, norm, last + 1);
+      let head = deflate.flush(
+        zstd_pack.write_shares(
+          norm, 0, last + 1, i64.shl(1, log), false,
+          deflate.write(deflate.Writer.writer("", 0, 0), log - 5, 4)
+        ),
+      );
+      let second = zstd_pack.cost(c, from, norm, log, 0, last + 1, 2048 * Str.len(head));
+      if 0 <= first && first <= second {
+        let _ = Str.drop(head);
+        let norm = zstd_unpack.put_counts(usual, norm, 0);
+        let _ = Str.drop(usual);
+        let coder = zstd_pack.Coder.coder(spread, next, t, norm);
+        let coder = if 0 <= many && many <= 64 {
+          zstd_pack.make(coder, kind, usual_log, many)
+        } else {
+          coder
+        };
+        zstd_pack.Chosen.chosen(coder, 0, usual_log, "")
+      } else {
+        let _ = Str.drop(usual);
+        let coder = zstd_pack.make(
+          zstd_pack.Coder.coder(spread, next, t, norm), kind, log, last + 1
+        );
+        zstd_pack.Chosen.chosen(coder, 2, log, head)
+      }
+    } else {
+      let _ = Str.drop(usual);
+      zstd_pack.Chosen.chosen(zstd_pack.Coder.coder(spread, next, t, norm), 0, usual_log, "")
+    }
+  }
+}
+
+type zstd_pack.Written : Own { written(out: Str, bits: i64, have: i64, sl: i64, sm: i64, so: i64) }
+
+// The sequences before the `k`th, from the last one to the first. `sl`, `sm`, `so`: the states.
+fn zstd_pack.write_sequences(
+  ref q: Array(i64, 43776), ref symbols: Bytes(131400), ref next: I16s(2048),
+  ref t: Array(i64, 256), k: i64, sl: i64, sm: i64, so: i64, out: Str, bits: i64, have: i64
+) -> zstd_pack.Written
+  where k <= 43776 decreases k {
+  if 0 < k {
+    let j = k - 1;
+    let el = t[i64.and(symbols[3 * j], 63)];
+    let em = t[64 + i64.and(symbols[3 * j + 1], 63)];
+    let eo = t[128 + i64.and(symbols[3 * j + 2], 63)];
+    let v = q[j];
+    let bo = i64.shr_u(so + i64.and(eo, 0xffffff), 16);
+    let bm = i64.shr_u(sm + i64.and(em, 0xffffff), 16);
+    let bl = i64.shr_u(sl + i64.and(el, 0xffffff), 16);
+    let xl = i64.and(i64.shr_u(el, 24), 63);
+    let xm = i64.and(i64.shr_u(em, 24), 63);
+    let xo = i64.and(i64.shr_u(eo, 24), 63);
+    let a = i64.or(zstd_pack.low(so, bo), i64.shl(zstd_pack.low(sm, bm), bo));
+    let a = i64.or(a, i64.shl(zstd_pack.low(sl, bl), bo + bm));
+    let n = bo + bm + bl;
+    let b = i64.or(zstd_pack.low(v, xl), i64.shl(zstd_pack.low(i64.shr_u(v, 17), xm), xl));
+    let x = i64.or(a, i64.shl(b, n));
+    let n = n + xl + xm;
+    let y = zstd_pack.low(i64.shr_u(v, 34), xo);
+    let writer(out, bits, have) = deflate.write(deflate.Writer.writer(out, bits, have), x, n);
+    let writer(out, bits, have) = deflate.write(deflate.Writer.writer(out, bits, have), y, xo);
+    zstd_pack.write_sequences(
+      q, symbols, next, t, j, zstd_pack.after(next, 0, el, sl, bl),
+      zstd_pack.after(next, 1, em, sm, bm), zstd_pack.after(next, 2, eo, so, bo), out, bits, have
+    )
+  } else {
+    zstd_pack.Written.written(out, bits, have, sl, sm, so)
+  }
+}
+
+type zstd_pack.Sequences : Own { sequences(coder: zstd_pack.Coder, text: Str) }
+
+fn zstd_pack.sequences(
+  coder: zstd_pack.Coder, ref c: I32s(320), ref q: Array(i64, 43776), ref symbols: Bytes(131400),
+  n: i64
+) -> zstd_pack.Sequences {
+  if n <= 0 || 43776 < n {
+    zstd_pack.Sequences.sequences(coder, "\x00")
+  } else {
+    let head = if n < 128 {
+      text.push_byte("", n)
+    } else {
+      if n < 0x7f00 {
+        text.push_byte(text.push_byte("", 128 + i64.shr_u(n, 8)), n)
+      } else {
+        deflate.push_bytes("\xff", n - 0x7f00, 2)
+      }
+    };
+    let chosen(coder, how1, log1, head1) = zstd_pack.choose(coder, c, 0, n);
+    let chosen(coder, how2, log2, head2) = zstd_pack.choose(coder, c, 1, n);
+    let chosen(coder, how3, log3, head3) = zstd_pack.choose(coder, c, 2, n);
+    let head = text.push_byte(head, 64 * how1 + 16 * how3 + 4 * how2);
+    let head = zstd_pack.push(zstd_pack.push(zstd_pack.push(head, head1), head3), head2);
+    let coder(spread, next, t, norm) = coder;
+    let j = n - 1;
+    let el = t[i64.and(symbols[3 * j], 63)];
+    let em = t[64 + i64.and(symbols[3 * j + 1], 63)];
+    let eo = t[128 + i64.and(symbols[3 * j + 2], 63)];
+    let v = q[j];
+    let w = deflate.Writer.writer(head, 0, 0);
+    let xl = i64.and(i64.shr_u(el, 24), 63);
+    let xm = i64.and(i64.shr_u(em, 24), 63);
+    let xo = i64.and(i64.shr_u(eo, 24), 63);
+    let w = deflate.write(w, zstd_pack.low(v, xl), xl);
+    let w = deflate.write(w, zstd_pack.low(i64.shr_u(v, 17), xm), xm);
+    let writer(out, bits, have) = deflate.write(w, zstd_pack.low(i64.shr_u(v, 34), xo), xo);
+    let written(out, bits, have, sl, sm, so) = zstd_pack.write_sequences(
+      q, symbols, next, t, j, zstd_pack.first(next, 0, el), zstd_pack.first(next, 1, em),
+      zstd_pack.first(next, 2, eo), out, bits, have
+    );
+    let w = deflate.write(deflate.Writer.writer(out, bits, have), zstd_pack.low(sm, log2), log2);
+    let w = deflate.write(
+      deflate.write(w, zstd_pack.low(so, log3), log3), zstd_pack.low(sl, log1), log1
+    );
+    let out = deflate.flush(deflate.write(w, 1, 1));
+    zstd_pack.Sequences.sequences(zstd_pack.Coder.coder(spread, next, t, norm), out)
+  }
+}
+
+// ----- Blocks -----
+
+type zstd_pack.Packed : Own { packed(t: zstd_pack.Tools, out: Str) }
+
+// The head of a block: whether it is the last one, its kind and its size.
+fn zstd_pack.head(out: Str, last: Bool, kind: i64, size: i64) -> Str {
+  deflate.push_bytes(out, (if last { 1 } else { 0 }) + 2 * kind + 8 * size, 3)
+}
+
+// The block `s[from .. end]`, of 128 kB at the most, behind `out`. `base`, `window` and `long` as for `scan`.
+fn zstd_pack.block(
+  t: zstd_pack.Tools, ref s: Str, long: Bool, base: i64, window: i64, from: i64, end: i64,
+  last: Bool, out: Str
+) -> zstd_pack.Packed
+  where 0 <= from, from <= end, end <= Str.len(s), end <= from + 131072, end <= 0x1000000000000000 {
+  let n = end - from;
+  let same = 4 < n && from <= Str.len(s) - n && text.common(s, from, s, from + 1, n - 1) == n - 1;
+  if same {
+    zstd_pack.Packed.packed(
+      t, text.push_byte(zstd_pack.head(out, last, 1, n), text.byte_at(s, from))
+    )
+  } else {
+    let tools(h, q, lits, symbols, c, coder, w, l, words, d1, d2, d3) = t;
+    let scan(h, q, m, rest) = zstd_pack.scan(
+      s, long, base, window, from, end, h, q, 0, from, d1, d2
+    );
+    let m = if m <= 43776 { m } else { 0 };
+    let numbered(q, lits, at, symbols, c, e1, e2, e3) = zstd_pack.numbered(
+      s, from, q, 0, m, lits, 0, symbols, zstd_pack.clear(c, 0), d1, d2, d3
+    );
+    let left = end - rest;
+    let fits = 0 <= at && 0 <= rest && 0 <= left && left <= 131072 - at && left <= 131072
+      && rest <= Str.len(s) - left;
+    let lits = if fits { lz.bring(lits, s, rest, at, left) } else { lits };
+    let all = at + left;
+    let sequences(coder, second) = zstd_pack.sequences(coder, c, q, symbols, m);
+    let section(c, coder, w, l, words, first) = if 0 <= all && all <= 131072 {
+      zstd_pack.literals(c, coder, w, l, words, lits, all)
+    } else {
+      zstd_pack.Section.section(c, coder, w, l, words, "")
+    };
+    let size = Str.len(first) + Str.len(second);
+    let good = fits && size < n - i64.shr_u(n, 8);
+    let out = if good {
+      let out = Str.concat(Str.concat(zstd_pack.head(out, last, 2, size), first), second);
+      out
+    } else {
+      text.append_range(zstd_pack.head(out, last, 0, n), s, from, end)
+    };
+    let _ = Str.drop(first);
+    let _ = Str.drop(second);
+    // Nobody who unpacks sees the distances of a block that stays as it is.
+    let t = if good {
+      zstd_pack.Tools.tools(h, q, lits, symbols, c, coder, w, l, words, e1, e2, e3)
+    } else {
+      zstd_pack.Tools.tools(h, q, lits, symbols, c, coder, w, l, words, d1, d2, d3)
+    };
+    zstd_pack.Packed.packed(t, out)
+  }
+}
+
+// `s[from .. end]` in blocks. `last`: whether the last of them is the last one of the frame; then there is one even if nothing is left.
+fn zstd_pack.blocks(
+  t: zstd_pack.Tools, ref s: Str, long: Bool, base: i64, window: i64, from: i64, end: i64,
+  last: Bool, out: Str
+) -> zstd_pack.Packed
+  where 0 <= from, from <= end, end <= Str.len(s), end <= 0x1000000000000000 decreases end - from {
+  if from < end - 131072 {
+    let packed(t, out) = zstd_pack.block(t, s, long, base, window, from, from + 131072, false, out);
+    zstd_pack.blocks(t, s, long, base, window, from + 131072, end, last, out)
+  } else {
+    if from < end || last {
+      zstd_pack.block(t, s, long, base, window, from, end, last, out)
+    } else {
+      zstd_pack.Packed.packed(t, out)
+    }
+  }
+}
