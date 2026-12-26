@@ -164,6 +164,9 @@ pub fn remove_read_only(dir: &Path) -> std::io::Result<()> {
             let e = e?;
             if e.file_type()?.is_dir() {
                 todo.push(e.path());
+            } else if cfg!(windows) {
+                // Elsewhere only the directory decides whether a file can be removed.
+                set_mode(&e.path(), 0o644)?;
             }
         }
     }

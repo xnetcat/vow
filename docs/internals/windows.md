@@ -26,7 +26,7 @@ A program does the same as on the other targets. What of Windows shows through:
 | Name servers and certificates | are those of the system. Windows downloads some roots only when a program of its own needs them; those that it has not downloaded yet are missing. |
 | Renaming over an empty directory | takes two steps, and another program can see that there is none for a moment |
 
-Calls of C and libraries for C do not exist for Windows yet (`E4070`).
+Calls of C and libraries for C do not exist for Windows yet (`E4070`), and neither do windows for `std/ui` (`--window` is refused).
 
 ## How it works
 
@@ -64,6 +64,13 @@ A routine of `x86win.rs` leads from the registers of Vow to those of the Microso
 - Libraries are loaded only from the directory of the system, so a `ws2_32.dll` next to the program is not used.
 - Every function has unwind data, so a debugger or a profiler can walk the stack. The hand-written routines of `x86rt.rs` and `x86par.rs` have none; a
   walk that begins inside of one of them goes wrong.
+
+## `vow` on Windows
+
+- `vow run` starts the program as a child in a job, which ends it with `vow`. Ctrl-C reaches the program.
+- `vow test` cannot give a program files with the numbers 3 to 5. The program finds the ends of two pipes as handles in its standard input when
+  `VOW_TEST_FILES` is set, and the number of its test in `VOW_TEST_NUMBER`, which it removes before the test starts (`given_files` and `test_number` in `system.rt`).
+- `vow bench` counts the time and the memory of a program without those that it starts, and no instructions. `vow profile` is for Linux only.
 
 ## Tests
 

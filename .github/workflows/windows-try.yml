@@ -14,7 +14,7 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
 jobs:
-  # Round 5: as the job of ci.yml.
+  # Round 6: as the job of ci.yml, with main merged.
   platform:
     runs-on: windows-2025
     timeout-minutes: 90
@@ -34,46 +34,3 @@ jobs:
           node-version: 22
           package-manager-cache: false
       - run: python3 ci/test.py --shard ${{ matrix.shard }}/3 --require node,git
-  # How much memory the threads of a WebAssembly program take in Node.
-  workers:
-    runs-on: windows-2025
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust
-        with:
-          cache: windows-x86_64-workers
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          package-manager-cache: false
-      - run: cargo build --release -p vow-cli
-      - shell: pwsh
-        run: |
-          ./target/release/vow.exe build crates/cli/tests/wasm_threads.vow --target wasm --threads -o target/m.wasm
-          Get-CimInstance Win32_OperatingSystem | Format-List TotalVisibleMemorySize, TotalVirtualMemorySize, FreeVirtualMemory
-          foreach ($mb in 32, 4) {
-            $source = (Get-Content -Raw web/vow-threads.js).Replace("stackSizeMb: 32", "stackSizeMb: $mb")
-            New-Item -ItemType Directory -Force target/web | Out-Null
-            Copy-Item web/*.js target/web/
-            Set-Content target/web/vow-threads.js $source
-            $env:VOW_WEB = (Resolve-Path target/web).Path
-            foreach ($case in "a_hundred_programs_leave_no_worker", "a_crowd") {
-              $p = Start-Process node -ArgumentList "crates/cli/tests/wasm_threads.mjs", "target/m.wasm", $case -PassThru -NoNewWindow -RedirectStandardError target/err.txt
-              $null = $p.Handle
-              $least = 1e12; $threads = 0; $private = 0
-              while (-not $p.HasExited) {
-                $free = (Get-CimInstance Win32_OperatingSystem).FreeVirtualMemory
-                if ($free -lt $least) { $least = $free }
-                $p.Refresh()
-                if ($p.Threads.Count -gt $threads) { $threads = $p.Threads.Count }
-                if ($p.PrivateMemorySize64 -gt $private) { $private = $p.PrivateMemorySize64 }
-                Start-Sleep -Milliseconds 100
-              }
-              "stack $mb MiB, ${case}: status $($p.ExitCode), least free $([int]($least / 1024)) MiB, private $([int]($private / 1MB)) MiB, threads $threads"
-              Get-Content target/err.txt | Select-Object -First 5
-            }
-          }
-          exit 0

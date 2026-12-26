@@ -368,7 +368,7 @@ A window does things for the program that it calls no proc for: it connects to a
 kind `window` for all of that together ([LANGUAGE.md 4.4](LANGUAGE.md)); `vow effects --window FILE` shows it.
 
 The program is one file, which needs nothing that has to be installed. `vow` draws the window itself, as `picture.of` does, and only what has changed.
-Windows exist on macOS and Linux, for ARM64 and x86-64.
+Windows exist on macOS and Linux, for ARM64 and x86-64. The system Windows has none yet: there `--window` is refused, and the page runs in a browser.
 
 | | On macOS | On Linux |
 |---|---|---|

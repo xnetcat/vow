@@ -37,7 +37,7 @@ pub fn write_file(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
 }
 
 /// The permissions of a file, as [`write_file`] takes them. Windows has other ones, which a new file gets from its
-/// directory: there every mode is the same, and nothing is changed.
+/// directory. There a mode says only whether the owner may write a file, and nothing about a directory.
 #[cfg(unix)]
 mod modes {
     use std::fs::{DirBuilder, Metadata, OpenOptions, Permissions};
@@ -88,20 +88,27 @@ mod modes {
     use std::fs::{File, Metadata, OpenOptions};
     use std::hash::{BuildHasher, RandomState};
     use std::io::Result;
-    use std::os::windows::fs::MetadataExt;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::io::AsRawHandle;
     use std::path::Path;
 
-    pub fn with_mode(options: &mut OpenOptions, _mode: u32) -> &mut OpenOptions {
-        options
+    pub fn with_mode(options: &mut OpenOptions, mode: u32) -> &mut OpenOptions {
+        // FILE_ATTRIBUTE_READONLY: whoever makes such a file can write it as long as it is open.
+        options.attributes(u32::from(mode & 0o200 == 0))
     }
 
-    pub fn set_mode(_path: &Path, _mode: u32) -> Result<()> {
-        Ok(())
+    pub fn set_mode(path: &Path, mode: u32) -> Result<()> {
+        let m = std::fs::metadata(path)?;
+        let mut permissions = m.permissions();
+        if m.is_dir() || permissions.readonly() == (mode & 0o200 == 0) {
+            return Ok(());
+        }
+        permissions.set_readonly(mode & 0o200 == 0);
+        std::fs::set_permissions(path, permissions)
     }
 
     pub fn mode_of(path: &Path) -> Result<u32> {
-        std::fs::metadata(path).map(|_| 0o644)
+        std::fs::metadata(path).map(|m| if m.permissions().readonly() { 0o444 } else { 0o644 })
     }
 
     /// Bytes that nobody can know before: the system chooses the keys of a `RandomState`.
