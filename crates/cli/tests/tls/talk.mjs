@@ -914,8 +914,8 @@ const web = async () => {
   });
   const version = (await run("curl", ["--version"])).out.toString().split("\n")[0];
   const checksEd25519 = offered.includes(0x0807);
-  // The curl of macOS has LibreSSL, which has no Ed25519 in TLS.
-  check("https: which signatures curl knows", offered.includes(0x0403) && offered.includes(0x0804) && (checksEd25519 || /LibreSSL/.test(version)), `${version}: ${offered.map((n) => n.toString(16))}`);
+  // The curl of macOS has LibreSSL and that of Windows has Schannel, which have no Ed25519 in TLS.
+  check("https: which signatures curl knows", offered.includes(0x0403) && offered.includes(0x0804) && (checksEd25519 || /LibreSSL|Schannel/.test(version)), `${version}: ${offered.map((n) => n.toString(16))}`);
 
   // Our server; one kind of key after the other.
   for (const id of Object.values(ids)) {
@@ -927,7 +927,7 @@ const web = async () => {
       const hello = await curl("-w", "%{ssl_verify_result} %{http_version} %{num_connects}\n", `${url}/`, `${url}/`);
       if (id === ids.ed25519 && !checksEd25519) {
         // The server has no other certificate, so it has to refuse, and the next client gets its answer.
-        check("https, ed25519: a client that does not know it is refused", hello.code === 35 && !hello.out.includes("Hello") && /alert handshake failure/.test(hello.err), `${hello.code} ${hello.out}${hello.err}`);
+        check("https, ed25519: a client that does not know it is refused", hello.code === 35 && !hello.out.includes("Hello") && /alert handshake failure|SEC_E_ILLEGAL_MESSAGE/.test(hello.err), `${hello.code} ${hello.out}${hello.err}`);
         const next = await ask(port, "/", { agent: false });
         check("https, ed25519: the next client", next.status === 200 && next.body.toString() === "Hello from Vow, over TLS.\n", next.status);
         return;
