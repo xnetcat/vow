@@ -166,10 +166,38 @@ proc main() -> i64 { io.print_i64(work(100, 1)); 0 }"#;
     let program = lowered(&check(src), host());
     let rounds = program.funcs.iter().position(|f| f.name.ends_with(".rounds")).expect("the loop");
     assert_eq!(joined(src).len(), 1);
-    // It calls itself and says what comes next, so nothing else calls it but the one that several are.
+    // It calls itself and says what comes next. The one that several are calls it, and what has its old name.
     let calls = |f: &vow_ir::Func, to: usize| format!("{:?}", f.body).contains(&format!("FuncId({to})"));
     let from: Vec<&str> = program.funcs.iter().filter(|f| calls(f, rounds)).map(|f| f.name.as_str()).collect();
-    assert_eq!(from.len(), 2, "{from:?}");
+    assert_eq!(from.len(), 3, "{from:?}");
+    assert!(from.iter().any(|f| f.contains('+')), "{from:?}");
+}
+
+/// Two loops that go on with each other: what has the old name of one runs its loop first, and may not go on with the old name of the
+/// other, or each step would take stack.
+#[test]
+fn attack_two_loops_in_turn() {
+    let src = r#"
+type Pair { pair(a: i64, b: i64) }
+rec {
+  proc left(n: i64, p: Pair, up: Bool) -> i64 {
+    if n <= 0 { match p { pair(a, b) => i64.xor(a, b) } }
+    else if i64.rem(n, 3) != 0 { left(n - 1, match p { pair(a, b) => Pair.pair(b + n, a) }, !up) }
+    else { right(match p { pair(a, b) => if up { a } else { b } }, n - 1) }
+  }
+  proc right(s: i64, n: i64) -> i64 {
+    if n <= 0 { s } else if i64.rem(n, 5) != 0 { right(s * 3 + n, n - 1) } else { left(n - 1, Pair.pair(s, n), s < n) }
+  }
+}
+proc main() -> i64 { io.print_i64(left(STEPS, Pair.pair(1, 2), true)); io.print_i64(right(5, STEPS)); io.print_i64(left(0, Pair.pair(8, 1), true)); 0 }"#;
+    same(&src.replace("STEPS", "1000"));
+    compiled(&check(&src.replace("STEPS", "9_000_001")));
+    let program = lowered(&check(src.replace("STEPS", "1000").as_str()), host());
+    let at = |name: &str| program.funcs.iter().position(|f| f.name == name).unwrap_or_else(|| panic!("{name}"));
+    let [left, right, a, b, whole] = ["left", "right", "left.rounds", "right.rounds", "left+right"].map(at);
+    let calls = |f: usize, to: usize| format!("{:?}", program.funcs[f].body).contains(&format!("FuncId({to})"));
+    assert!(calls(left, a) && calls(left, whole) && calls(right, b) && calls(right, whole));
+    assert!([left, right, a, b, whole].iter().all(|f| !calls(*f, left) && !calls(*f, right)), "a step takes stack");
 }
 
 /// The allocator's functions call each other last, a bounded number of times. They are as they were.

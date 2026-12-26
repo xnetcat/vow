@@ -271,9 +271,11 @@ fn outer(n: i64) -> i64 where n <= 4 decreases n {
 }
 proc main() -> i64 { outer(4) }
 "#]);
-    assert!(all.iter().any(|(f, ..)| f.contains(".rounds")), "{all:#?}");
+    // A call that waits is one of the loop: what has the old name runs it first.
+    let (n, d) = of(&all, "inner.rounds");
+    assert!(d > 4 * 5 && n >= d, "{all:#?}");
     let (_, n, d) = all.iter().find(whole).expect("they are one function");
-    assert!(*d > 4 * 5 && n >= d, "{all:#?}");
+    assert!(*d > 1 && n >= d, "{all:#?}");
 }
 
 /// What the library does with sorting has a bound for vectors of any length.
