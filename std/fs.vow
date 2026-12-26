@@ -5,6 +5,7 @@
 // error `io.invalid()`, never a shorter path.
 
 import "std/io.vow";
+import "std/path.vow";
 
 // ----- Paths -----
 
@@ -91,6 +92,19 @@ builtin proc fs.entries_once(
   ghost n: i64, ref h: io.Handle, b: Bytes(n), len: i64
 ) -> io.Read(n, len)
   where 0 <= len, len <= n;
+
+// `getcwd`: the name of the directory in which the program runs and a zero behind it, at most `len` bytes. Safe: the first `len` bytes of `b`
+// exist.
+builtin proc fs.current_once(ghost n: i64, b: Bytes(n), len: i64) -> io.Read(n, len)
+  where 0 <= len, len <= n;
+
+// `readlink`: at most `len` bytes of the path to which a symbolic link leads. Safe: the first `len` bytes of `b` exist, and the path ends as in
+// `fs.open_once`.
+builtin proc fs.read_link_once(
+  ghost n: i64, ref path: Str, b: Bytes(n), len: i64, ghost last: i64
+) -> io.Read(n, len)
+  where 0 <= len, len <= n, lo: 0 <= last, hi: last < Str.len(path),
+    Str.byte(path, last, lo, hi) == 0;
 
 // ----- Opening -----
 
@@ -377,6 +391,192 @@ proc fs.create_dir(ref path: Str) -> io.Done {
       Str.drop(p);
       r
     },
+  }
+}
+
+// The directory in which the program runs, from the root on and without links. It comes from the system and not from the variable `PWD`,
+// which whoever started the program may have left as it was. On Windows it begins with the disk, as in `C:/a`, or with the machine, as in
+// `\\server/share/a`. An error when the directory was removed, when its name is longer than 4095 bytes,
+// and where there is none, as in a browser and on a host of WASI.
+proc fs.current_dir() -> io.Text {
+  let b = Bytes.new(4096, 0);
+  match fs.current_once(b, 4096) {
+    error(b, code) => {
+      Bytes.drop(b);
+      io.Text.error(code)
+    },
+    ok(b, count) => {
+      // Linux gives a name that does not begin with `/` for a directory outside of what the program can see.
+      let dir = text.append_bytes("", 4096, b, 0, count - 1);
+      Bytes.drop(b);
+      if text.byte_at(dir, 0) == '/' || 0 < fs.disk_end(dir) {
+        io.Text.ok(dir)
+      } else {
+        Str.drop(dir);
+        io.Text.error(io.not_found())
+      }
+    },
+  }
+}
+
+// Where a symbolic link leads, as it is written in the link. `io.invalid()` for what is no link.
+proc fs.read_link(ref path: Str) -> io.Text {
+  match fs.path(path) {
+    bad => io.Text.error(io.invalid()),
+    ok(p, last, lo, hi) => {
+      let r = match fs.read_link_once(4096, p, Bytes.new(4096, 0), 4096, last) {
+        error(b, code) => {
+          Bytes.drop(b);
+          io.Text.error(code)
+        },
+        ok(b, count) => {
+          // A path as long as this one is cut off; no system lets one be used.
+          let r = if count < 4096 {
+            io.Text.ok(text.append_bytes("", 4096, b, 0, count))
+          } else {
+            io.Text.error(36)
+          };
+          Bytes.drop(b);
+          r
+        },
+      };
+      Str.drop(p);
+      r
+    },
+  }
+}
+
+// The end of the disk or the machine with which a path from the root on begins on Windows: 2 for `C:/a`, and for `\\server/share/a` the last
+// `/`. 0 for any other path, and so for all that `fs.current_dir` and `fs.real_path` give elsewhere.
+fn fs.disk_end(ref p: Str) -> i64 {
+  let first = text.lower_byte(text.byte_at(p, 0));
+  if 'a' <= first && first <= 'z' && text.byte_at(p, 1) == ':' {
+    2
+  } else if text.starts_with(p, "\\\\") {
+    let n = Str.len(p);
+    option.or(text.find_byte(p, '/', option.or(text.find_byte(p, '/', 2), n) + 1), n)
+  } else {
+    0
+  }
+}
+
+// `r` and `p` from byte `i` on, with a `/` for each `\`.
+fn fs.turned(ref p: Str, i: i64, r: Str) -> Str where 0 <= i decreases Str.len(p) - i {
+  if i < Str.len(p) {
+    fs.turned(p, i + 1, text.push_byte(r, if p[i] == '\\' { '/' } else { p[i] }))
+  } else {
+    r
+  }
+}
+
+// `p` as Windows reads it: `\` separates names, too, `\\?\` in front says nothing, and `a/..` is nothing, whatever `a` is.
+fn fs.for_windows(p: Str) -> Str {
+  let q = if text.starts_with(p, "\\\\") { fs.turned(p, 2, "\\\\") } else { fs.turned(p, 0, "") };
+  let _ = Str.drop(p);
+  let n = Str.len(q);
+  let r = if text.starts_with(q, "\\\\?/UNC/") {
+    text.append_range("\\\\", q, 8, n)
+  } else {
+    text.slice(q, if text.starts_with(q, "\\\\?/") { 4 } else { 0 }, n)
+  };
+  let _ = Str.drop(q);
+  let end = fs.disk_end(r);
+  let names = text.slice(r, end, Str.len(r));
+  let clean = path.normal(names);
+  let _ = Str.drop(names);
+  let r = Str.concat(text.truncate(r, end), clean);
+  let _ = Str.drop(clean);
+  r
+}
+
+fn fs.last_slash(ref s: Str, n: i64) -> i64 decreases n {
+  if 0 < n && n <= Str.len(s) {
+    if s[n - 1] == '/' { n - 1 } else { fs.last_slash(s, n - 1) }
+  } else {
+    0
+  }
+}
+
+// `path` from the root on, without links, `.` and `..`. An error if nothing is there, and where `fs.current_dir` gives one for a path that does not
+// begin with `/`. On Windows it begins as `fs.current_dir` does, and the names have the capitals of `path`.
+proc fs.real_path(ref path: Str) -> io.Text {
+  match fs.metadata(path) {
+    error(code) => io.Text.error(code),
+    ok(_, _, _, _) => match fs.current_dir() {
+      error(code) => if text.byte_at(path, 0) == '/' {
+        fs.without_links("", 0, Str.clone(path))
+      } else {
+        io.Text.error(code)
+      },
+      ok(dir) => {
+        let disk = fs.disk_end(dir);
+        let left = Str.clone(path);
+        fs.without_links(dir, disk, if 0 < disk { fs.for_windows(left) } else { left })
+      },
+    },
+  }
+}
+
+// What `left` is in the directory `dir`, of which the first `disk` bytes are those of `fs.disk_end`.
+proc fs.without_links(dir: Str, disk: i64, left: Str) -> io.Text {
+  let n = Str.len(dir);
+  loop (
+    // The directory so far, without a `/` at its end: the root of `disk` is `disk` bytes long. `left` begins at `i`.
+    done: Str = if text.byte_at(dir, n - 1) == '/' { text.truncate(dir, n - 1) } else { dir },
+    root: i64 = disk, left: Str = left, i: i64 = 0, links: i64 = 0
+  ) -> io.Text {
+    let n = Str.len(left);
+    let other = if i == 0 && 0 < disk { fs.disk_end(left) } else { 0 };
+    if 0 < other {
+      Str.drop(done);
+      continue(text.slice(left, 0, other), other, left, other, links)
+    } else if i == 0 && text.byte_at(left, 0) == '/' {
+      continue(text.truncate(done, root), root, left, 1, links)
+    } else if n <= i {
+      Str.drop(left);
+      break(io.Text.ok(if Str.len(done) <= root { Str.push(done, '/') } else { done }))
+    } else {
+      let end = option.or(text.find_byte(left, '/', i), n);
+      let name = text.slice(left, i, end);
+      if Str.len(name) == 0 || name == "." {
+        Str.drop(name);
+        continue(done, root, left, end + 1, links)
+      } else if name == ".." {
+        Str.drop(name);
+        let k = std.max(root, fs.last_slash(done, Str.len(done)));
+        continue(text.truncate(done, k), root, left, end + 1, links)
+      } else {
+        let here = Str.concat(Str.push(Str.clone(done), '/'), name);
+        Str.drop(name);
+        match fs.read_link(here) {
+          ok(to) => {
+            Str.drop(here);
+            let rest = text.slice(left, end, n);
+            Str.drop(left);
+            let left = Str.concat(to, rest);
+            Str.drop(rest);
+            if 40 <= links {
+              Str.drop(done);
+              Str.drop(left);
+              break(io.Text.error(40))
+            } else {
+              let left = if 0 < disk { fs.for_windows(left) } else { left };
+              continue(done, root, left, 0, links + 1)
+            }
+          },
+          error(code) => {
+            Str.drop(done);
+            if code == io.invalid() {
+              continue(here, root, left, end + 1, links)
+            } else {
+              Str.drop(here);
+              Str.drop(left);
+              break(io.Text.error(code))
+            }
+          },
+        }
+      }
+    }
   }
 }
 

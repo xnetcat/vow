@@ -1,0 +1,975 @@
+// Picks, changes and prints values of JSON with the language of `jq`:
+//
+//   vow build apps/vjq/main.vow -o vjq
+//   ./vjq [OPTION...] FILTER [FILE...]
+//
+// filter.vow reads a program, with what is defined in the language itself; eval.vow runs it; run.vow and more.vow have the operators and the
+// functions; read.vow and print.vow read and write JSON. README.md says what is different from `jq`.
+//
+// Texts have to be JSON as RFC 8259 has it: `jq` also takes `nan`, `01` and `.5`. The status is 5 after an error with the last value
+// or if a text is not JSON, 2 if a file cannot be read or an option is wrong, 3 if the filter is wrong, that of `halt_error`, and else 0.
+//
+// A text whose values stand on lines of their own is read on all processors, in pieces of whole lines. That a piece begins where a
+// value begins is not known before all pieces in front of it were read; if it does not, it is thrown away.
+import "eval.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/par.vow";
+
+// `end`, `raw`, `indent`, `style`: see `vjq.print.value`.
+type vjq.Options {
+  options(
+    end: i64, raw: Bool, indent: i64, style: i64, nothing: Bool, slurp: Bool, lines: Bool,
+    status: Bool
+  ),
+}
+
+// A program, and the values of its names that were given with options.
+type vjq.Program : Own { program(g: vjq.filter.Program, values: vec.Vec(i64)) }
+
+// ----- What went wrong -----
+
+proc vjq.with_out(m: vjq.value.Memory, o: vjq.value.Out) -> vjq.value.Memory {
+  let memory(pool, tape, stack, error, run) = m;
+  let running(
+    frames, past, level, kept, labels, calls, next, regexes, old, files, raw, index, hits
+  ) = run;
+  vjq.value.free_out(old);
+  vjq.value.Memory.memory(
+    pool, tape, stack, error,
+    vjq.value.Running.running(
+      frames, past, level, kept, labels, calls, next, regexes, o, files, raw, index, hits
+    ),
+  )
+}
+
+proc vjq.flush(m: vjq.value.Memory) -> vjq.value.Memory {
+  let memory(pool, tape, stack, error, run) = m;
+  let running(
+    frames, past, level, kept, labels, calls, next, regexes, o, files, raw, index, hits
+  ) = run;
+  let o = vjq.print.flush(o);
+  vjq.value.Memory.memory(
+    pool, tape, stack, error,
+    vjq.value.Running.running(
+      frames, past, level, kept, labels, calls, next, regexes, o, files, raw, index, hits
+    ),
+  )
+}
+
+// `vjq: error (at NAME:N)` and `why`, where N is the number of lines up to the end of the one with the byte before `at`.
+proc vjq.complain(
+  m: vjq.value.Memory, ref src: Str, at: i64, status: i64, why: Str
+) -> vjq.value.Memory {
+  let file = vjq.value.file_at(m.run.files, at - 1, 0);
+  let from = vjq.value.file_from(m.run.files, file);
+  let name = vjq.value.file_name(m.run.files, file);
+  let end = match text.find_byte(src, 10, at) {
+    some(k) => k + 1,
+    none => Str.len(src),
+  };
+  let n = vjq.more.feeds(src, m, from, end);
+  let line = if Str.len(name) == 0 {
+    json.push_all("vjq: error (at <unknown>)", name)
+  } else {
+    let line = json.push_all("vjq: error (at ", name);
+    Str.push(std.push_i64(Str.push(line, ':'), n), ')')
+  };
+  let line = Str.push(json.push_all(line, why), 10);
+  let m = vjq.more.complain(m, line);
+  vjq.flush(
+    m with {
+      run = m.run with { out = m.run.out with { status = status, feeds = n, counted = end } },
+    },
+  )
+}
+
+// ----- Values -----
+
+// What was read of a text: up to `at`. `wrong`: that is not JSON.
+type vjq.Ran : Own { ran(m: vjq.value.Memory, at: i64, wrong: Bool) }
+
+// The frame that prints, and behind it the names of the options.
+proc vjq.prepared(ref p: vjq.Program, how: vjq.Options, m: vjq.value.Memory) -> vjq.value.Memory {
+  let m = vjq.eval.frame(
+    m, 0, how.end, if how.raw { 1 } else { 0 }, how.indent, how.style, 0, 0, 0
+  );
+  loop (i: i64 = 0, m: vjq.value.Memory = vjq.eval.name(m, -1, 0, -2)) -> vjq.value.Memory {
+    if vec.len(p.values) <= i {
+      break(m)
+    } else {
+      let v = vjq.read.stacked(p.values, i);
+      let up = vjq.eval.top(m) - 3;
+      continue(i + 1, vjq.eval.name(m, up, v, -2))
+    }
+  }
+}
+
+// Prints the results of the program for `x`.
+proc vjq.emit(ref p: vjq.Program, ref src: Str, m: vjq.value.Memory, x: i64) -> vjq.value.Memory {
+  let m = m with { run = m.run with { out = m.run.out with { status = 0 } } };
+  let e = vjq.eval.top(m) - 3;
+  let m = vjq.eval.stream(p.g, src, m, p.g.root, e, x, 0, 0);
+  if m.error == 0 || vjq.value.tag(m.error) == vjq.value.leave() {
+    m
+  } else {
+    let v = vjq.more.raised(m.error);
+    let s = vjq.value.push("", src, m, v, 0);
+    let why = if vjq.value.is_string(v) {
+      Str.drop(s);
+      let s = vjq.more.text(src, m, v);
+      let why = Str.concat(": ", s);
+      Str.drop(s);
+      why
+    } else {
+      json.push_all(" (not a string): ", s)
+    };
+    // Behind a line there is its line feed already.
+    let at = if m.run.raw { m.run.next - 1 } else { m.run.next };
+    let at = if at < 0 { 0 } else { at };
+    vjq.complain(m, src, at, 5, why)
+  }
+}
+
+// Forgets all that a value left behind.
+proc vjq.cleared(m: vjq.value.Memory, pool: i64, tape: i64, top: i64) -> vjq.value.Memory {
+  let m = vjq.eval.calm(vjq.eval.cut(vjq.read.cut_stack(m, 0), top));
+  let m = m with { run = m.run with { level = 0, kept = 0, calls = 0 } };
+  vjq.eval.forget(m, pool, tape)
+}
+
+proc vjq.start_of(ref src: Str, ref m: vjq.value.Memory, at: i64) -> i64 {
+  if m.run.raw { at } else { vjq.read.blank(src, at) }
+}
+
+proc vjq.not_json(m: vjq.value.Memory, ref src: Str, at: i64, wrong: i64) -> vjq.value.Memory {
+  let why = json.push_all(": ", vjq.print.placed(vjq.read.reason(wrong), src, at));
+  vjq.complain(m, src, at, 5, why)
+}
+
+// Runs the program for each value from `from` on that begins before `to`. If what is there is not JSON, it says so, unless it is only `tried`.
+proc vjq.run(
+  ref p: vjq.Program, ref src: Str, m: vjq.value.Memory, from: i64, to: i64, tried: Bool
+) -> vjq.Ran {
+  let pool = vjq.value.pool_size(m);
+  let tape = vjq.value.tape_size(m);
+  let top = vjq.eval.top(m);
+  let first = vjq.start_of(src, m, from);
+  loop (i: i64 = first, m: vjq.value.Memory = m) -> vjq.Ran {
+    if to <= i || m.run.out.lost != 0 || m.run.out.halted {
+      break(vjq.Ran.ran(m, i, false))
+    } else {
+      let step(m, v, at, wrong) = vjq.print.next(src, m, i);
+      if wrong != 0 {
+        break(vjq.Ran.ran(if tried { m } else { vjq.not_json(m, src, at, wrong) }, at, true))
+      } else {
+        let m = vjq.emit(p, src, m with { run = m.run with { next = at } }, v);
+        let next = vjq.start_of(src, m, m.run.next);
+        continue(next, vjq.cleared(m, pool, tape, top))
+      }
+    }
+  }
+}
+
+// The program once, for all of the text.
+proc vjq.together(ref p: vjq.Program, ref src: Str, m: vjq.value.Memory) -> vjq.Ran {
+  let step(m, v, at, wrong) = vjq.print.whole(src, m);
+  if wrong != 0 {
+    vjq.Ran.ran(vjq.not_json(m, src, at, wrong), at, true)
+  } else {
+    let n = Str.len(src);
+    vjq.Ran.ran(vjq.emit(p, src, m with { run = m.run with { next = n } }, v), n, false)
+  }
+}
+
+// ----- Pieces -----
+
+// What a piece of a text gave. `whole`: it ended where the next piece begins, and all of it was JSON.
+type vjq.Piece : Own { piece(text: Str, errors: Str, status: i64, whole: Bool) }
+
+fn vjq.free_piece(p: vjq.Piece) -> Unit {
+  let piece(s, errors, _, _) = p;
+  let _ = Str.drop(s);
+  Str.drop(errors)
+}
+
+// The first place behind a line feed from `i` on, or the end.
+fn vjq.line_after(ref s: Str, i: i64) -> i64 {
+  if i <= 0 {
+    0
+  } else {
+    match text.find_byte(s, 10, i - 1) {
+      some(k) => k + 1,
+      none => Str.len(s),
+    }
+  }
+}
+
+proc vjq.try_piece(
+  ref p: vjq.Program, how: vjq.Options, ref src: Str, ref name: Str, ref pool: Str,
+  ref tape: vec.Vec(i64), from: i64, to: i64
+) -> vjq.Piece {
+  if to <= from {
+    vjq.Piece.piece("", "", -1, true)
+  } else {
+    let files = vec.push(vjq.value.File, vec.new(), vjq.value.File.file(Str.clone(name), 0));
+    let m = vjq.value.new(
+      Str.clone(pool), vec.clone(tape, fn(x) => x), vjq.value.new_out(vjq.value.Sink.keep), files
+    );
+    let ran(m, at, wrong) = vjq.run(p, src, vjq.prepared(p, how, m), from, to, true);
+    let out(s, errors, sink, status, _, _, _, _) = vjq.value.free(m);
+    vjq.value.free_out(vjq.value.new_out(sink));
+    // Behind the last value there may be nothing but white space.
+    let next = vjq.read.blank(src, to);
+    vjq.Piece.piece(s, errors, status, !wrong && at == next)
+  }
+}
+
+// The pieces from `lo` up to `hi`, each of `size` bytes and up to the end of the line there, from `start` on.
+proc vjq.try_pieces(
+  ref p: vjq.Program, how: vjq.Options, ref src: Str, ref name: Str, ref pool: Str,
+  ref tape: vec.Vec(i64), start: i64, size: i64, lo: i64, hi: i64
+) -> vec.Vec(vjq.Piece) {
+  if par.whole(lo, hi, 1) {
+    let from = if lo == 0 { start } else { vjq.line_after(src, start + lo * size) };
+    let to = vjq.line_after(src, start + (lo + 1) * size);
+    vec.push(vjq.Piece, vec.new(), vjq.try_piece(p, how, src, name, pool, tape, from, to))
+  } else {
+    let mid = par.middle(lo, hi);
+    par let a = vjq.try_pieces(p, how, src, name, pool, tape, start, size, lo, mid),
+      b = vjq.try_pieces(p, how, src, name, pool, tape, start, size, mid, hi);
+    let r = loop (b: vec.Vec(vjq.Piece) = b, back: vec.Vec(vjq.Piece) = vec.new()) -> vec.Vec(
+      vjq.Piece
+    ) {
+      if 0 < vec.len(b) {
+        let taken(b, x) = vec.pop(b);
+        continue(b, vec.push(back, x))
+      } else {
+        vec.free(b);
+        break(back)
+      }
+    };
+    loop (a: vec.Vec(vjq.Piece) = a, back: vec.Vec(vjq.Piece) = r) -> vec.Vec(vjq.Piece) {
+      if 0 < vec.len(back) {
+        let taken(back, x) = vec.pop(back);
+        continue(vec.push(a, x), back)
+      } else {
+        vec.free(back);
+        break(a)
+      }
+    }
+  }
+}
+
+// All of the text of a file.
+proc vjq.text(ref p: vjq.Program, how: vjq.Options, ref src: Str, m: vjq.value.Memory) -> vjq.Ran {
+  let n = Str.len(src);
+  let first = if text.matches_at(src, "\u{feff}", 0) { 3 } else { 0 };
+  let size = 131072;
+  let count = 64;
+  let name = vjq.value.file_name(m.run.files, 0);
+  let split = 2 * size < n && p.g.uses == 0 && !how.lines && !how.status
+    && i64.and(how.style, 8) == 0;
+  // `at`: all before is done.
+  let r = loop (at: i64 = first, m: vjq.value.Memory = m, pieces: Bool = split) -> vjq.Ran {
+    // One piece shows whether there are lines at all.
+    let line = if pieces { vjq.line_after(src, at + 1) } else { 0 };
+    let probe = if pieces && line < at + size {
+      let m = vjq.value.new("", vec.new(), vjq.value.new_out(vjq.value.Sink.keep), vec.new());
+      // Only this line is read here: what begins in it may be the rest of the file.
+      let s = text.slice(src, at, line);
+      let step(x, _, _, wrong) = vjq.read.value(s, m, vjq.read.blank(s, 0));
+      vjq.value.free_out(vjq.value.free(x));
+      Str.drop(s);
+      wrong == 0
+    } else {
+      false
+    };
+    if !probe {
+      let m = if pieces { vjq.value.reserve(m, i64.div(n, 8)) } else { m };
+      break(vjq.run(p, src, m, at, n, false))
+    } else {
+      let hi = if i64.div(n - at, size) + 1 < count { i64.div(n - at, size) + 1 } else { count };
+      let v = vjq.try_pieces(p, how, src, name, m.pool, m.tape, at, size, 0, hi);
+      // Takes the pieces in their order, up to the first that is not whole.
+      let done = loop (i: i64 = 0) -> i64 {
+        if 0 <= i && i < vec.len(v) && v[i].whole { continue(i + 1) } else { break(i) }
+      };
+      let m = loop (i: i64 = 0, m: vjq.value.Memory = m) -> vjq.value.Memory {
+        if 0 <= i && i < done && i < vec.len(v) {
+          let m = vjq.more.complain(m, Str.clone(v[i].errors));
+          let status = if v[i].status < 0 { m.run.out.status } else { v[i].status };
+          let m = m with {
+            run = m.run with {
+              out = m.run.out with {
+                text = Str.concat(m.run.out.text, v[i].text),
+                status = status,
+              },
+            },
+          };
+          continue(i + 1, vjq.flush(m))
+        } else {
+          break(m)
+        }
+      };
+      vec.drain(v, proc(p) => vjq.free_piece(p));
+      let next = if done == 0 { at } else { vjq.line_after(src, at + done * size) };
+      if m.run.out.lost != 0 || n <= next {
+        break(vjq.Ran.ran(m, next, false))
+      } else {
+        continue(next, m, done == hi)
+      }
+    }
+  };
+  Str.drop(name);
+  r
+}
+
+// ----- Files -----
+
+proc vjq.with_files(m: vjq.value.Memory, files: vec.Vec(vjq.value.File)) -> vjq.value.Memory {
+  let memory(pool, tape, stack, error, run) = m;
+  let running(
+    frames, past, level, kept, labels, calls, next, regexes, o, old, raw, index, hits
+  ) = run;
+  vjq.value.free_files(old);
+  vjq.value.Memory.memory(
+    pool, tape, stack, error,
+    vjq.value.Running.running(
+      frames, past, level, kept, labels, calls, next, regexes, o with { feeds = 0, counted = 0 },
+      files, raw, index, hits
+    ),
+  )
+}
+
+proc vjq.read_file(ref path: Str) -> io.Text {
+  if Str.len(path) == 0 { io.read_stdin() } else { fs.read(path) }
+}
+
+// `r`, and a line that says why a file could not be read.
+proc vjq.unread_too(r: Str, ref path: Str, code: i64) -> Str {
+  let s = if Str.len(path) == 0 { "the standard input" } else { Str.clone(path) };
+  let line = json.push_all(json.push_all(json.push_all(r, "vjq: error: could not open "), s), ": ");
+  Str.push(json.push_all(line, io.message(code)), 10)
+}
+
+proc vjq.unread(ref path: Str, code: i64) {
+  let s = vjq.unread_too("", path, code);
+  io.eprint_str(s);
+  Str.drop(s);
+}
+
+// `missing`: a file in front of the others could not be read. `later`: what there is to say about those that cannot be read behind some text,
+// if the program gets that far.
+type vjq.Read : Own { read(s: Str, files: vec.Vec(vjq.value.File), missing: Bool, later: Str) }
+
+fn vjq.shown(ref path: Str) -> Str { if Str.len(path) == 0 { "<stdin>" } else { Str.clone(path) } }
+
+// The texts of all files, one after the other. `files`: what stands before the first of them.
+proc vjq.read_all(ref paths: vec.Vec(Str), files: vec.Vec(vjq.value.File)) -> vjq.Read {
+  loop (
+    i: i64 = 0, s: Str = "", files: vec.Vec(vjq.value.File) = files, missing: Bool = false,
+    later: Str = ""
+  ) -> vjq.Read {
+    if 0 <= i && i < vec.len(paths) {
+      match vjq.read_file(paths[i]) {
+        error(code) => if Str.len(s) == 0 {
+          vjq.unread(paths[i], code);
+          continue(i + 1, s, files, true, later)
+        } else {
+          let later = vjq.unread_too(later, paths[i], code);
+          continue(i + 1, s, files, missing, later)
+        },
+        ok(t) => {
+          let s = if 0 < Str.len(s) && text.byte_at(s, Str.len(s) - 1) != 10 {
+            Str.push(s, 10)
+          } else {
+            s
+          };
+          let file = vjq.value.File.file(vjq.shown(paths[i]), Str.len(s));
+          let mark = if text.matches_at(t, "\u{feff}", 0) { 3 } else { 0 };
+          let r = if Str.len(s) == 0 && mark == 0 {
+            Str.drop(s);
+            t
+          } else {
+            let r = text.append_range(s, t, mark, Str.len(t));
+            Str.drop(t);
+            r
+          };
+          continue(i + 1, r, vec.push(files, file), missing, later)
+        },
+      }
+    } else {
+      break(vjq.Read.read(s, files, missing, later))
+    }
+  }
+}
+
+// Runs the program for all files, up to the first that is not JSON. The status is 2 if one of them could not be read.
+proc vjq.files(
+  ref p: vjq.Program, how: vjq.Options, ref paths: vec.Vec(Str), m: vjq.value.Memory
+) -> vjq.value.Memory {
+  let pool = vjq.value.pool_size(m);
+  let tape = vjq.value.tape_size(m);
+  let top = vjq.eval.top(m);
+  if how.nothing || how.slurp || p.g.uses != 0 {
+    // With `-n` nothing was read before the first `input`, and there is no name.
+    let first = if how.nothing {
+      vec.push(vjq.value.File, vec.new(), vjq.value.File.file("", -1))
+    } else {
+      vec.new()
+    };
+    // Without `input` and its like nobody reads what `-n` leaves out.
+    let read(s, files, missing, later) = if how.nothing && p.g.uses == 0 {
+      vjq.Read.read("", first, false, "")
+    } else {
+      vjq.read_all(paths, first)
+    };
+    let m = vjq.with_files(m, files);
+    let n = Str.len(s);
+    let ran(m, at, wrong) = if how.nothing {
+      let next = if how.slurp { -1 } else { 0 };
+      let m = vjq.emit(p, s, m with { run = m.run with { next = next } }, 0);
+      let at = m.run.next;
+      vjq.Ran.ran(m, at, false)
+    } else if how.slurp {
+      vjq.together(p, s, m)
+    } else {
+      vjq.run(p, s, m, 0, n, false)
+    };
+    Str.drop(s);
+    // As in jq, a file is not looked for when the program ended before it.
+    let all = !wrong && !m.run.out.halted && n <= at;
+    let missing = missing || all && 0 < Str.len(later);
+    let m = if all {
+      let m = vjq.flush(m);
+      io.eprint_str(later);
+      m
+    } else {
+      m
+    };
+    Str.drop(later);
+    if missing { m with { run = m.run with { out = m.run.out with { status = 2 } } } } else { m }
+  } else {
+    loop (i: i64 = 0, m: vjq.value.Memory = m, missing: Bool = false) -> vjq.value.Memory {
+      if 0 <= i && i < vec.len(paths) && m.run.out.lost == 0 && !m.run.out.halted {
+        match vjq.read_file(paths[i]) {
+          error(code) => {
+            let m = vjq.flush(m);
+            vjq.unread(paths[i], code);
+            continue(i + 1, m, true)
+          },
+          ok(s) => {
+            let files = vec.push(
+              vjq.value.File, vec.new(), vjq.value.File.file(vjq.shown(paths[i]), 0)
+            );
+            let ran(m, _, wrong) = vjq.text(p, how, s, vjq.with_files(m, files));
+            Str.drop(s);
+            // Nobody knows what the values behind the mistake are, and the other files do not count.
+            continue(
+              if wrong { vec.len(paths) } else { i + 1 }, vjq.cleared(m, pool, tape, top), missing
+            )
+          },
+        }
+      } else {
+        break(
+          if missing {
+            m with { run = m.run with { out = m.run.out with { status = 2 } } }
+          } else {
+            m
+          }
+        )
+      }
+    }
+  }
+}
+
+// ----- Options -----
+
+proc vjq.usage() -> Str { r"""
+  usage: vjq [OPTION...] FILTER [FILE...]
+         vjq [OPTION...] -f FILE [FILE...]
+  Prints what FILTER, a program in the language of jq, makes of each value of JSON in the files or in the standard input.
+
+    -n, --null-input            runs once, for null; `input` and `inputs` read the values
+    -s, --slurp                 runs once, for an array of all values
+    -R, --raw-input             every line is a string
+    -r, --raw-output            strings without quotes and escapes
+    -j, --join-output           the same, without a line feed behind each result
+        --raw-output0           the same, with a zero byte behind each result
+    -a, --ascii-output          only ASCII, the rest as \uXXXX
+    -c, --compact-output        each result on one line
+        --tab, --indent N       a tab, or 0 to 7 spaces, for each level
+    -S, --sort-keys             the names of every object in their order
+    -C, --color-output          in colours; it is so on a screen, if NO_COLOR is not set
+    -M, --monochrome-output     without colours
+        --unbuffered            writes each result at once
+    -f, --from-file FILE        reads the program from a file
+    -e, --exit-status           status 1 if the last result is false or null, 4 if there is none
+        --arg NAME TEXT         $NAME is a string
+        --argjson NAME JSON     $NAME is a value
+        --slurpfile NAME FILE   $NAME is an array of the values in a file
+        --rawfile NAME FILE     $NAME is the text of a file
+        --args, --jsonargs      what follows are strings or values for $ARGS.positional, not files
+    -h, --help
+  """ }
+
+// `texts`: the names of the program that were given, each with a `$`-less name behind a space. `values`: what they are.
+type vjq.Given : Own {
+  given(
+    m: vjq.value.Memory, how: vjq.Options, names: vec.Vec(Str), values: vec.Vec(i64),
+    files: vec.Vec(Str), filter: vec.Vec(Str), positional: vec.Vec(i64), from: Bool, rest: i64,
+    wrong: Str
+  ),
+}
+
+proc vjq.on_screen() -> Bool {
+  match io.stdout() {
+    error(_) => false,
+    ok(h) => {
+      let r = match fs.metadata_of_handle(h) {
+        ok(kind, _, _, _) => kind == fs.character_device() && match fs.leads_elsewhere(
+          "/dev/null", h
+        ) {
+          ok => true,
+          error(_) => false,
+        },
+        error(_) => false,
+      };
+      io.close(h);
+      r
+    },
+  }
+}
+
+fn vjq.refuse(g: vjq.Given, why: Str) -> vjq.Given {
+  let given(m, how, names, values, files, filter, positional, from, rest, wrong) = g;
+  let wrong = if 0 < Str.len(wrong) {
+    let _ = Str.drop(why);
+    wrong
+  } else {
+    let _ = Str.drop(wrong);
+    why
+  };
+  vjq.Given.given(m, how, names, values, files, filter, positional, from, rest, wrong)
+}
+
+fn vjq.with_style(how: vjq.Options, bit: i64) -> vjq.Options {
+  how with { style = i64.or(how.style, bit) }
+}
+
+// An option without a value. `letter` is that of a short one, or a number for one that has no letter.
+fn vjq.flag(how: vjq.Options, letter: i64) -> vjq.Options {
+  match letter {
+    'n' => how with { nothing = true },
+    's' => how with { slurp = true },
+    'R' => how with { lines = true },
+    'r' => how with { raw = true },
+    'j' => how with { raw = true, end = -1 },
+    'a' => vjq.with_style(how, 2),
+    'c' => how with { indent = 0 },
+    'S' => vjq.with_style(how, 1),
+    'C' => vjq.with_style(how, 4),
+    'M' => how with { style = i64.and(how.style, 11) },
+    'e' => how with { status = true },
+    1 => how with { raw = true, end = 0 },
+    2 => how with { indent = 8 },
+    3 => vjq.with_style(how, 8),
+    _ => how,
+  }
+}
+
+// The letter of a long option, or 0.
+proc vjq.letter(ref a: Str) -> i64 {
+  let table = " --null-input n --slurp s --raw-input R --raw-output r --join-output j --ascii-output a --compact-output c --sort-keys S --color-output C --monochrome-output M --exit-status e --from-file f --help h --raw-output0 \x01 --tab \x02 --unbuffered \x03 --arg \x04 --argjson \x05 --slurpfile \x06 --rawfile \x07 --args \x08 --jsonargs \x0b --indent \x0c ";
+  let key = Str.push(Str.concat(" ", a), ' ');
+  let r = match text.find(table, key, 0) {
+    some(i) => text.byte_at(table, i + Str.len(key)),
+    none => 0,
+  };
+  Str.drop(table);
+  Str.drop(key);
+  r
+}
+
+fn vjq.with_name(g: vjq.Given, ref name: Str, v: i64) -> vjq.Given {
+  let given(m, how, names, values, files, filter, positional, from, rest, wrong) = g;
+  vjq.Given.given(
+    m, how, vec.push(names, Str.clone(name)), vec.push(values, v), files, filter, positional, from,
+    rest, wrong
+  )
+}
+
+type vjq.Value : Own { value(m: vjq.value.Memory, v: i64, good: Bool) }
+
+// All values of a text: the only one, or an array of them if `many`.
+proc vjq.read_values(m: vjq.value.Memory, ref s: Str, many: Bool) -> vjq.Value {
+  let ran(m, _, wrong) = loop (i: i64 = vjq.read.blank(s, 0), m: vjq.value.Memory = m) -> vjq.Ran {
+    if Str.len(s) <= i {
+      break(vjq.Ran.ran(m, i, false))
+    } else {
+      let step(m, v, at, wrong) = vjq.more.read_text(m, s, i);
+      if wrong != 0 {
+        break(vjq.Ran.ran(m, at, true))
+      } else {
+        continue(vjq.read.blank(s, at), vjq.read.push(m, v))
+      }
+    }
+  };
+  if many && !wrong {
+    let made(m, v) = vjq.read.pack(m, 0, false);
+    vjq.Value.value(m, v, true)
+  } else {
+    let n = vjq.run.height(m);
+    let v = vjq.run.get(m, 0);
+    vjq.Value.value(vjq.read.cut_stack(m, 0), v, !wrong && n == 1)
+  }
+}
+
+// `--arg`, `--argjson`, `--slurpfile` and `--rawfile`.
+proc vjq.named(g: vjq.Given, kind: i64, ref name: Str, ref value: Str) -> vjq.Given {
+  let given(m, how, names, values, files, filter, positional, from, rest, wrong) = g;
+  let read = if kind == 4 || kind == 5 { io.Text.ok(Str.clone(value)) } else { fs.read(value) };
+  let value(m, v, good) = match read {
+    error(code) => vjq.Value.value(m, 0, false),
+    ok(s) => {
+      let r = if kind == 4 || kind == 7 {
+        let made(m, v) = vjq.value.of_text(m, vjq.more.clean(Str.clone(s)));
+        vjq.Value.value(m, v, true)
+      } else {
+        vjq.read_values(m, s, kind == 6)
+      };
+      Str.drop(s);
+      r
+    },
+  };
+  let g = vjq.Given.given(m, how, names, values, files, filter, positional, from, rest, wrong);
+  if good {
+    vjq.with_name(g, name, v)
+  } else if kind == 5 {
+    vjq.refuse(g, $"invalid JSON text passed to --argjson: {value}")
+  } else {
+    vjq.refuse(g, $"the file {value} for ${name} cannot be read, or is not JSON")
+  }
+}
+
+// An argument that is no option.
+proc vjq.operand(g: vjq.Given, ref a: Str) -> vjq.Given {
+  let given(m, how, names, values, files, filter, positional, from, rest, wrong) = g;
+  if vec.len(filter) == 0 {
+    vjq.Given.given(
+      m, how, names, values, files, vec.push(filter, Str.clone(a)), positional, from, rest, wrong
+    )
+  } else if rest == 0 {
+    vjq.Given.given(
+      m, how, names, values, vec.push(files, Str.clone(a)), filter, positional, from, rest, wrong
+    )
+  } else if rest == 8 {
+    let made(m, v) = vjq.value.of_text(m, vjq.more.clean(Str.clone(a)));
+    vjq.Given.given(
+      m, how, names, values, files, filter, vec.push(positional, v), from, rest, wrong
+    )
+  } else {
+    let value(m, v, good) = vjq.read_values(m, a, false);
+    let g = vjq.Given.given(
+      m, how, names, values, files, filter, vec.push(positional, v), from, rest, wrong
+    );
+    if good { g } else { vjq.refuse(g, $"invalid JSON text passed to --jsonargs: {a}") }
+  }
+}
+
+fn vjq.argument(ref l: vec.Vec(Str), i: i64) -> Str {
+  if 0 <= i && i < vec.len(l) { Str.clone(l[i]) } else { "" }
+}
+
+type vjq.Next : Own { next(g: vjq.Given, i: i64) }
+
+// The option with this letter, whose values begin at `i`.
+proc vjq.option(g: vjq.Given, letter: i64, ref l: vec.Vec(Str), i: i64, ref a: Str) -> vjq.Next {
+  let left = vec.len(l) - i;
+  if letter == 0 {
+    vjq.Next.next(vjq.refuse(g, $"there is no option {a}"), i)
+  } else if letter == 'h' {
+    vjq.Next.next(vjq.refuse(g, "help"), i)
+  } else if letter == 'f' {
+    if left < 1 {
+      vjq.Next.next(vjq.refuse(g, $"{a} needs a file"), i)
+    } else {
+      vjq.Next.next(g with { from = true }, i)
+    }
+  } else if letter == 8 || letter == 11 {
+    vjq.Next.next(g with { rest = letter }, i)
+  } else if letter == 12 {
+    let s = vjq.argument(l, i);
+    let b = text.byte_at(s, 0);
+    let good = Str.len(s) == 1 && '0' <= b && b <= '7';
+    Str.drop(s);
+    vjq.Next.next(
+      if good {
+        g with { how = g.how with { indent = b - '0' } }
+      } else {
+        vjq.refuse(g, "--indent needs a number from 0 to 7")
+      },
+      i + 1
+    )
+  } else if 4 <= letter && letter < 8 {
+    if left < 2 {
+      vjq.Next.next(vjq.refuse(g, $"{a} needs a name and a value"), i)
+    } else {
+      let name = vjq.argument(l, i);
+      let value = vjq.argument(l, i + 1);
+      let g = vjq.named(g, letter, name, value);
+      Str.drop(name);
+      Str.drop(value);
+      vjq.Next.next(g, i + 2)
+    }
+  } else {
+    vjq.Next.next(g with { how = vjq.flag(g.how, letter) }, i)
+  }
+}
+
+fn vjq.may_name(b: i64) -> Bool { b == '-' || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' }
+
+proc vjq.options(g: vjq.Given, ref l: vec.Vec(Str)) -> vjq.Given {
+  loop (g: vjq.Given = g, i: i64 = 0, only: Bool = false) -> vjq.Given {
+    if vec.len(l) <= i || 0 < Str.len(g.wrong) {
+      break(g)
+    } else {
+      let a = vjq.argument(l, i);
+      // `-1` and `-.` are programs.
+      let operand = Str.len(a) < 2 || text.byte_at(a, 0) != '-'
+        || !vjq.may_name(text.byte_at(a, 1));
+      if only || operand {
+        let g = vjq.operand(g, a);
+        Str.drop(a);
+        continue(g, i + 1, only)
+      } else if text.byte_at(a, 1) == '-' {
+        if Str.len(a) == 2 {
+          Str.drop(a);
+          continue(g, i + 1, true)
+        } else {
+          let next(g, i) = vjq.option(g, vjq.letter(a), l, i + 1, a);
+          Str.drop(a);
+          continue(g, i, false)
+        }
+      } else {
+        let next(g, i) = loop (j: i64 = 1, x: vjq.Next = vjq.Next.next(g, i + 1)) -> vjq.Next {
+          if Str.len(a) <= j {
+            break(x)
+          } else {
+            let next(g, i) = x;
+            let b = text.byte_at(a, j);
+            let known = match text.find_byte("nsRrjacSCMefh", b, 0) {
+              some(_) => b,
+              none => 0,
+            };
+            continue(j + 1, vjq.option(g, known, l, i, a))
+          }
+        };
+        Str.drop(a);
+        continue(g, i, false)
+      }
+    }
+  }
+}
+
+// ----- The program -----
+
+// `$ARGS`, as the value of the last name.
+proc vjq.with_all(g: vjq.Given) -> vjq.Given {
+  let given(m, how, names, values, files, filter, positional, from, rest, wrong) = g;
+  let base = vjq.run.height(m);
+  let m = loop (i: i64 = 0, m: vjq.value.Memory = m) -> vjq.value.Memory {
+    if 0 <= i && i < vec.len(names) {
+      let made(m, name) = vjq.value.of_text(m, Str.clone(names[i]));
+      continue(i + 1, vjq.read.push(vjq.read.push(m, name), vjq.read.stacked(values, i)))
+    } else {
+      break(m)
+    }
+  };
+  let made(m, all) = vjq.read.pack(vjq.read.unique("", m, base), base, true);
+  let m = loop (i: i64 = 0, m: vjq.value.Memory = m) -> vjq.value.Memory {
+    if i < vec.len(positional) {
+      continue(i + 1, vjq.read.push(m, vjq.read.stacked(positional, i)))
+    } else {
+      break(m)
+    }
+  };
+  let made(m, list) = vjq.read.pack(m, base, false);
+  let m = vjq.more.member(vjq.more.member(m, "positional", list), "named", all);
+  let made(m, v) = vjq.read.pack(m, base, true);
+  vjq.with_name(
+    vjq.Given.given(m, how, names, values, files, filter, positional, from, rest, wrong), "ARGS", v
+  )
+}
+
+// Reads the program and runs it.
+proc vjq.start(g: vjq.Given) -> i64 {
+  let given(m, how, names, values, files, filter, positional, from, rest, wrong) = vjq.with_all(g);
+  vec.drop(positional);
+  Str.drop(wrong);
+  // The names stand in front of the program.
+  let front = loop (i: i64 = 0, s: Str = "") -> Str {
+    if 0 <= i && i < vec.len(names) {
+      continue(i + 1, Str.push(Str.concat(Str.push(s, '$'), names[i]), ' '))
+    } else {
+      break(s)
+    }
+  };
+  let known = loop (i: i64 = 0, at: i64 = 0, v: vec.Vec(vjq.filter.Name) = vec.new()) -> vec.Vec(
+    vjq.filter.Name
+  ) {
+    if 0 <= i && i < vec.len(names) {
+      let end = at + 1 + Str.len(names[i]);
+      continue(i + 1, end + 1, vec.push(v, vjq.filter.Name.name(1, at, end, 0)))
+    } else {
+      break(v)
+    }
+  };
+  let start = Str.len(front);
+  let first = if 0 < vec.len(filter) { Str.clone(filter[0]) } else { "" };
+  // With `-f` the first operand is a file.
+  let read = if from { fs.read(first) } else { io.Text.ok(Str.clone(first)) };
+  let status = match read {
+    error(code) => {
+      vjq.unread(first, code);
+      vjq.value.free_out(vjq.value.free(m));
+      vec.drop(known);
+      vec.drop(values);
+      vec.free_all(files, fn(s) => Str.drop(s));
+      Str.drop(front);
+      2
+    },
+    ok(program) => {
+      let s = json.push_all(front, program);
+      let parser(m, nodes, single, all, binds, knows, wrong, at, _, f, uses) = vjq.filter.parse(
+        s, m, known, start
+      );
+      vec.drop(all);
+      vec.drop(binds);
+      vec.drop(knows);
+      Str.drop(s);
+      let p = vjq.Program.program(vjq.filter.Program.program(nodes, single, f, uses), values);
+      let status = if 0 < Str.len(wrong) {
+        io.eprint_line(Str.concat($"vjq: error in the filter at byte {at - start}: ", wrong));
+        vjq.value.free_out(vjq.value.free(m));
+        3
+      } else {
+        match io.stdout() {
+          error(code) => {
+            io.eprint_line(json.push_all("vjq: error: ", io.message(code)));
+            vjq.value.free_out(vjq.value.free(m));
+            2
+          },
+          ok(h) => {
+            let paths = if 0 < vec.len(files) {
+              vec.clone(files, fn(ref s) => Str.clone(s))
+            } else {
+              vec.push(vec.new(Str), "")
+            };
+            let m = vjq.with_out(m, vjq.value.new_out(vjq.value.Sink.write(h)));
+            let m = m with { run = m.run with { raw = how.lines } };
+            let m = vjq.files(p, how, paths, vjq.prepared(p, how, m));
+            vec.free_all(paths, fn(s) => Str.drop(s));
+            let last = vjq.eval.at(m, 8);
+            let o = vjq.print.flush(vjq.value.free(m));
+            let lost = o.lost;
+            let status = o.status;
+            let halted = o.halted;
+            vjq.value.free_out(o);
+            // Nobody has to read all of it, but a full disk is an error.
+            if lost != 0 && lost != io.broken_pipe() {
+              io.eprint_line(
+                json.push_all("vjq: error: writing the results failed: ", io.message(lost))
+              );
+              2
+            } else if how.status && status == 0 && !halted {
+              if last == 0 { 4 } else { 2 - last }
+            } else {
+              status
+            }
+          },
+        }
+      };
+      let program(g, values) = p;
+      let program(nodes, single, _, _) = g;
+      vec.drop(nodes);
+      vec.drop(single);
+      vec.drop(values);
+      vec.free_all(files, fn(s) => Str.drop(s));
+      Str.drop(wrong);
+      status
+    },
+  };
+  Str.drop(first);
+  vec.free_all(names, fn(s) => Str.drop(s));
+  vec.free_all(filter, fn(s) => Str.drop(s));
+  status
+}
+
+proc vjq.arguments(l: text.List) -> vec.Vec(Str) {
+  loop (l: text.List = l, v: vec.Vec(Str) = vec.new()) -> vec.Vec(Str) {
+    match l {
+      nil => break(v),
+      cons(s, l) => continue(l, vec.push(v, s)),
+    }
+  }
+}
+
+proc vjq.no_colour() -> Bool {
+  match env.var("NO_COLOR") {
+    value(s) => {
+      let r = 0 < Str.len(s);
+      Str.drop(s);
+      r
+    },
+    missing => false,
+    error(_) => false,
+  }
+}
+
+proc main() -> i64 {
+  match env.args() {
+    error(code) => {
+      io.eprint_line(json.push_all("vjq: error: ", io.message(code)));
+      2
+    },
+    ok(l) => {
+      let l = vjq.arguments(l);
+      let how = vjq.Options.options(10, false, 2, 0, false, false, false, false);
+      let how = if vjq.on_screen() && !vjq.no_colour() { vjq.with_style(how, 4) } else { how };
+      let m = vjq.value.new("", vec.new(), vjq.value.new_out(vjq.value.Sink.keep), vec.new());
+      let g = vjq.options(
+        vjq.Given.given(
+          m, how, vec.new(), vec.new(), vec.new(), vec.new(), vec.new(), false, 0, ""
+        ),
+        l
+      );
+      vec.free_all(l, fn(s) => Str.drop(s));
+      if 0 < Str.len(g.wrong) || vec.len(g.filter) == 0 {
+        let status = if g.wrong == "help" { 0 } else { 2 };
+        let given(m, _, names, values, files, filter, positional, _, _, wrong) = g;
+        let usage = vjq.usage();
+        if status == 0 {
+          io.print_str(usage);
+          Str.drop(wrong)
+        } else if 0 < Str.len(wrong) {
+          io.eprint_line(json.push_all("vjq: error: ", wrong))
+        } else {
+          io.eprint_str(usage);
+          Str.drop(wrong)
+        }
+        Str.drop(usage);
+        vjq.value.free_out(vjq.value.free(m));
+        vec.free_all(names, fn(s) => Str.drop(s));
+        vec.free_all(files, fn(s) => Str.drop(s));
+        vec.free_all(filter, fn(s) => Str.drop(s));
+        vec.drop(values);
+        vec.drop(positional);
+        status
+      } else {
+        vjq.start(g)
+      }
+    },
+  }
+}

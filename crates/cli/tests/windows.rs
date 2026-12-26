@@ -231,6 +231,7 @@ fn a_program_that_calls_c_is_refused() {
 mod here {
     use super::outside::*;
     use std::io::Write;
+    use std::path::Path;
     use std::process::{Command, Stdio};
 
     fn files(input: &str, dir: &std::path::Path) -> [String; 2] {
@@ -320,6 +321,100 @@ mod here {
                     std::fs::remove_dir_all(path).expect("remove");
                 } else {
                     std::fs::remove_file(path).expect("remove");
+                }
+            }
+        }
+    }
+
+    /// Where a program runs, where links lead, and paths without links are what Rust's library says, with a `/` between the names.
+    #[test]
+    fn paths_without_links() {
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+        let dir = Dir::new("paths");
+        let ours = |p: &Path| {
+            let p = p.to_str().expect("a text");
+            let p = p.replace(r"\\?\UNC\", r"\\");
+            let p = p.strip_prefix(r"\\?\").unwrap_or(&p);
+            match p.strip_prefix(r"\\") {
+                Some(rest) => format!(r"\\{}", rest.replace('\\', "/")),
+                None => p.replace('\\', "/"),
+            }
+        };
+        let here = std::fs::canonicalize(&dir.0).expect("a path");
+        let here = std::path::PathBuf::from(ours(&here).replace('/', "\\"));
+        std::fs::create_dir_all(here.join(r"a\b\c")).expect("directories");
+        std::fs::create_dir_all(here.join(r"x\y")).expect("directories");
+        std::fs::write(here.join(r"a\b\f"), "").expect("a file");
+        symlink_dir(r"..\..\x\y", here.join(r"a\b\far")).expect("a link");
+        symlink_dir(r"..\..\a\b\far", here.join(r"x\y\back")).expect("a link");
+        symlink_dir(r"..\a\\b\", here.join(r"x\slash")).expect("a link");
+        symlink_dir(here.join(r"a\b\..\b\c"), here.join(r"x\root")).expect("a link");
+        symlink_dir(r"a\b", here.join("link")).expect("a link");
+        symlink_dir(r"far\..\c", here.join(r"a\b\through")).expect("a link");
+        symlink_file(r"b\f", here.join(r"a\file")).expect("a link");
+        symlink_file("nowhere", here.join(r"x\none")).expect("a link");
+        symlink_dir("round", here.join(r"x\round")).expect("a link");
+        let made = Command::new("cmd").args(["/c", "mklink", "/J", r"x\junction", r"a\b"]).current_dir(&here).output().expect("start");
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        let (full, marked) = (here.join(r"link\far"), format!(r"\\?\{}", here.join("link").display()));
+        let names = [
+            ".",
+            "..",
+            "",
+            "/",
+            "\\",
+            "C:",
+            r"C:\",
+            "C:/.",
+            "a/b/f",
+            r"a\b\f",
+            "a/b/f/",
+            "a/b/f/..",
+            r"a\b\far",
+            "a/b/far/..",
+            "a/b/far/back",
+            "link",
+            "link/",
+            "link/..",
+            r"link\c",
+            r"x\slash\c",
+            "x/root",
+            "x/root/..",
+            "x/junction/far",
+            "x/junction",
+            "a/file",
+            "x/none",
+            "x/round",
+            "a/b/through",
+            "missing",
+            "missing/..",
+            r"a\b\c\..\..\..\x",
+            r"..\..\..\..\..\..\..\..\..\..\..\..\..",
+            full.to_str().expect("a text"),
+            &marked,
+            r"\\localhost\C$\Windows",
+        ];
+        let p = program("crates/cli/tests/outside/paths.vow");
+        for run_in in [here.clone(), here.join("x")] {
+            for target in [Target::Native, Target::Plain] {
+                let ran = run(p.command(target).args(names).current_dir(&run_in).env("PWD", "/"), b"");
+                assert_eq!(ran.status, Some(0), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+                let got: Vec<&str> = ran.text().lines().collect();
+                assert_eq!((got.len(), got[0]), (1 + 2 * names.len(), &ours(&run_in)[..]), "{target:?}");
+                for (name, got) in names.iter().zip(got[1..].chunks(2)) {
+                    // `C:` alone is the directory that was used last on that disk for Windows, and the disk here.
+                    let full = if *name == "C:" { r"C:\".into() } else { run_in.join(name) };
+                    // Windows takes `f/..` for nothing, whatever `f` is.
+                    let gone = ["", "a/b/f/..", "missing/.."].contains(name);
+                    let place = format!("{name:?} in {}, {target:?}: {got:?}", run_in.display());
+                    match std::fs::canonicalize(&full) {
+                        Ok(p) if !gone => assert_eq!(got[0], ours(&p), "{place}"),
+                        _ => assert!(got[0].starts_with("error "), "{place}"),
+                    }
+                    match std::fs::read_link(&full) {
+                        Ok(p) if !gone && !name.ends_with('/') => assert_eq!(got[1], ours(&p), "{place}"),
+                        _ => assert!(got[1].starts_with("error "), "{place}"),
+                    }
                 }
             }
         }

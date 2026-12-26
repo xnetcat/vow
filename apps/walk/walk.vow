@@ -1,0 +1,603 @@
+// Goes through directories on all processors, and calls a proc for each file in them. The results are put together in the order of
+// the names, as if one processor had gone through them, whatever is faster.
+//
+// What is left out is decided as in ripgrep: first by the globs of the command line, then by the rules of `.gitignore`,
+// `.ignore` and `.rgignore`, then by the types of files, and at last because a name begins with a dot.
+import "ignore.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/par.vow";
+import "std/sort.vow";
+import "std/task.vow";
+
+// What to go through. `hidden`: names with a dot, too. `rules`: whether files with rules are read; `around`: those of the directories
+// above, too; `git`: those of git; `dot`: `.ignore` and `.rgignore`. `follow`: links are what they lead to. `depth`: how many
+// directories deep. `down`: in the opposite order of the names. `globs`: those of the command line, of which one that fits lets a file in, or leaves it out if it began with
+// `!`; `folded`: the same in small letters, for names in any. `only`: whether a file has to fit one of them. `types`: names of files
+// to take, `not`: names to leave out. `extra`: the rules of `--ignore-file`. `own`: the name of the files with rules for this tool alone.
+// `dead`: a link that leads nowhere is an entry like others, also when links are followed. `front`: how many bytes of
+// the paths the globs of the command line and `extra` do not see. `root`: those globs see what is below it from there on; empty if all.
+type walk.Options : Own {
+  options(
+    hidden: Bool, rules: Bool, around: Bool, git: Bool, dot: Bool, follow: Bool, depth: i64,
+    down: Bool, globs: vec.Vec(walk.ignore.Rule), folded: vec.Vec(walk.ignore.Rule), only: Bool,
+    types: vec.Vec(walk.ignore.Rule), not: vec.Vec(walk.ignore.Rule),
+    extra: vec.Vec(walk.ignore.Rule), own: Str, dead: Bool, stop: task.Stop, front: i64, root: Str
+  ),
+}
+
+proc walk.free_options(o: walk.Options) {
+  let options(_, _, _, _, _, _, _, _, a, b, _, c, d, e, own, _, stop, _, root) = o;
+  Str.drop(own);
+  Str.drop(root);
+  vec.free_all(a, walk.ignore.free_rule);
+  vec.free_all(b, walk.ignore.free_rule);
+  vec.free_all(c, walk.ignore.free_rule);
+  vec.free_all(d, walk.ignore.free_rule);
+  vec.free_all(e, walk.ignore.free_rule);
+  task.drop(stop);
+}
+
+// ----- Directories -----
+
+// `kind` as in `fs.Metadata`; 0 if the file system does not say.
+type walk.Entry : Own { entry(name: Str, kind: i64) } derive (free)
+
+// Puts the entries in the first `count` bytes of `b` behind `v`. Their form is that of `fs.entry_names`.
+proc walk.entries_in(ref b: Bytes(32768), count: i64, v: vec.Vec(walk.Entry)) -> vec.Vec(walk.Entry)
+  where 0 <= count, count <= 32768 {
+  loop (at: i64 = 0, v: vec.Vec(walk.Entry) = v) -> vec.Vec(walk.Entry) where 0 <= at {
+    if at < count - 19 {
+      let size = fs.number(b, at + 16, at + 18, 0);
+      let kind = b[at + 18];
+      let name = fs.entry_name(b, at + 19, count);
+      let v = if fs.is_dots(name) {
+        Str.drop(name);
+        v
+      } else {
+        vec.push(v, walk.Entry.entry(name, kind))
+      };
+      if 0 < size && size < 65536 { continue(at + size, v) } else { break(v) }
+    } else {
+      break(v)
+    }
+  }
+}
+
+type walk.Listed : Own { ok(v: vec.Vec(walk.Entry)), error(code: i64) }
+
+// What is in a directory, in the order of the names, or with `down` in the opposite one.
+proc walk.entries(ref path: Str, down: Bool) -> walk.Listed {
+  // 65536: the path must lead to a directory.
+  let ok(h) = fs.open_with(path, 65536, 0) else { error(code) => walk.Listed.error(code) };
+  let r = loop (
+    b: Bytes(32768) = Bytes.new(32768, 0), v: vec.Vec(walk.Entry) = vec.new()
+  ) -> walk.Listed {
+    match fs.entries_once(h, b, 32768) {
+      error(b, code) => {
+        Bytes.drop(b);
+        vec.free_all(v, walk.Entry.free);
+        break(walk.Listed.error(code))
+      },
+      ok(b, count) => {
+        if count == 0 {
+          Bytes.drop(b);
+          break(
+            walk.Listed.ok(
+              sort.vec(
+                v,
+                fn(ref a, ref b) => if down {
+                  sort.str_le(b.name, a.name)
+                } else {
+                  sort.str_le(a.name, b.name)
+                },
+              ),
+            )
+          )
+        } else {
+          let v = walk.entries_in(b, count, v);
+          continue(b, v)
+        }
+      },
+    }
+  };
+  io.close(h);
+  r
+}
+
+fn walk.has(ref v: vec.Vec(walk.Entry), ref name: Str, i: i64) -> Bool
+  where 0 <= i decreases vec.len(v) - i {
+  i < vec.len(v) && (Str.eq(v[i].name, name) || walk.has(v, name, i + 1))
+}
+
+// ----- Rules in files -----
+
+// The most bytes that a file with rules may have.
+fn walk.max_rules() -> i64 { 16777216 }
+
+// What the file `path` of a directory holds, which can be anything: a pipe that nobody writes to, or a link to `/dev/zero`. Only a file of
+// ordinary size is read.
+proc walk.small_file(ref path: Str) -> io.Text {
+  match fs.metadata(path) {
+    error(code) => io.Text.error(code),
+    ok(kind, size, _, _) => if kind != fs.file() || walk.max_rules() < size {
+      io.Text.error(io.invalid())
+    } else {
+      // Something else can have taken its place since, so this does not wait (`O_NONBLOCK`), and does not trust the size.
+      match fs.open_with(path, 2048, 0) {
+        error(code) => io.Text.error(code),
+        ok(h) => {
+          let r = loop (s: Str = "") -> io.Text {
+            match io.read_text_once(h, s, if Str.len(s) == 0 { 4096 } else { 65536 }) {
+              error(s, code) => if code == io.interrupted() {
+                continue(s)
+              } else {
+                Str.drop(s);
+                break(io.Text.error(code))
+              },
+              ok(s, count) => if count == 0 {
+                break(io.Text.ok(s))
+              } else if walk.max_rules() < Str.len(s) {
+                Str.drop(s);
+                break(io.Text.error(io.invalid()))
+              } else {
+                continue(s)
+              },
+            }
+          };
+          io.close(h);
+          r
+        },
+      }
+    },
+  }
+}
+
+// `rules` with those of the file `name` in `dir`, if it can be read.
+proc walk.more_rules(
+  v: vec.Vec(walk.ignore.Rule), ref dir: Str, ref name: Str, base: i64, ref above: Str
+) -> vec.Vec(walk.ignore.Rule) {
+  let path = fs.join(dir, name);
+  let read = walk.small_file(path);
+  Str.drop(path);
+  match read {
+    error(_) => v,
+    ok(s) => {
+      let v = walk.ignore.add(v, s, 0, base, above);
+      Str.drop(s);
+      v
+    },
+  }
+}
+
+// The rules that git has for all repositories of a user.
+proc walk.user_rules(base: i64) -> vec.Vec(walk.ignore.Rule) {
+  let v = vec.new(walk.ignore.Rule);
+  match env.var("XDG_CONFIG_HOME") {
+    value(dir) => {
+      let v = walk.more_rules(v, dir, "git/ignore", base, "");
+      Str.drop(dir);
+      v
+    },
+    missing => match env.var("HOME") {
+      value(dir) => {
+        let v = walk.more_rules(v, dir, ".config/git/ignore", base, "");
+        Str.drop(dir);
+        v
+      },
+      missing => v,
+      error(_) => v,
+    },
+    error(_) => v,
+  }
+}
+
+// The first line of the file `name` in `dir` after `front`, as a path from `dir` on; an empty text if there is none.
+proc walk.leads_to(ref dir: Str, ref name: Str, ref front: Str) -> Str {
+  let path = fs.join(dir, name);
+  let read = walk.small_file(path);
+  Str.drop(path);
+  match read {
+    error(_) => "",
+    ok(s) => {
+      let end = option.or(text.find_byte(s, 10, 0), Str.len(s));
+      let end = if text.byte_at(s, end - 1) == 13 { end - 1 } else { end };
+      let n = Str.len(front);
+      let to = if n < end && text.starts_with(s, front) { text.slice(s, n, end) } else { "" };
+      Str.drop(s);
+      if Str.len(to) == 0 || text.byte_at(to, 0) == '/' || 0 < fs.disk_end(to) {
+        to
+      } else {
+        let r = fs.join(dir, to);
+        Str.drop(to);
+        r
+      }
+    },
+  }
+}
+
+// The rules in `info/exclude` of the repository that begins in `dir`. In a worktree of git, `.git` is a file that names a directory, and
+// a file in that one names the directory of the repository.
+proc walk.excluded(
+  v: vec.Vec(walk.ignore.Rule), ref dir: Str, base: i64, ref above: Str
+) -> vec.Vec(walk.ignore.Rule) {
+  let own = walk.leads_to(dir, ".git", "gitdir: ");
+  if Str.len(own) == 0 {
+    Str.drop(own);
+    walk.more_rules(v, dir, ".git/info/exclude", base, above)
+  } else {
+    let common = walk.leads_to(own, "commondir", "");
+    let v = if Str.len(common) == 0 {
+      v
+    } else {
+      walk.more_rules(v, common, "info/exclude", base, above)
+    };
+    Str.drop(common);
+    Str.drop(own);
+    v
+  }
+}
+
+// The rules for what is in `dir`, whose names stand in paths from byte `base` on, after `above`. `git`: a repository begins here, and
+// what git is told around it does not count.
+proc walk.rules_in(
+  ref o: walk.Options, r: walk.ignore.Rules, ref dir: Str, base: i64, ref above: Str, git: Bool
+) -> walk.ignore.Rules {
+  let rules(own, plain, old, repository) = r;
+  let old = if git {
+    vec.free_all(old, walk.ignore.free_rule);
+    let v = walk.user_rules(base);
+    if o.git { walk.excluded(v, dir, base, above) } else { v }
+  } else {
+    old
+  };
+  let own = if o.dot { walk.more_rules(own, dir, o.own, base, above) } else { own };
+  let plain = if o.dot { walk.more_rules(plain, dir, ".ignore", base, above) } else { plain };
+  let old = if o.git { walk.more_rules(old, dir, ".gitignore", base, above) } else { old };
+  walk.ignore.Rules.rules(own, plain, old, repository || git)
+}
+
+// The bytes of a path in front of the names in the directory `dir`.
+fn walk.base_of(ref dir: Str) -> i64 {
+  let n = Str.len(dir);
+  if n == 0 || text.byte_at(dir, n - 1) == '/' { n } else { n + 1 }
+}
+
+// The place of the last `/` before `n`, or 0.
+fn walk.last_slash(ref s: Str, n: i64) -> i64 decreases n {
+  if 0 < n && n <= Str.len(s) {
+    if s[n - 1] == '/' { n - 1 } else { walk.last_slash(s, n - 1) }
+  } else {
+    0
+  }
+}
+
+// `path` from the root of the file system on, without `.`, `..` and links, as the system says it; the current directory for an empty one.
+proc walk.absolute(ref path: Str) -> io.Text {
+  if Str.len(path) == 0 { fs.real_path(".") } else { fs.real_path(path) }
+}
+
+type walk.Around : Own { ok(r: walk.ignore.Rules), error(code: i64) }
+
+// The rules of the directories around `path`, from the outermost one on.
+proc walk.rules_around(ref o: walk.Options, ref path: Str) -> walk.Around {
+  if !o.rules || !o.around {
+    walk.Around.ok(walk.ignore.nothing())
+  } else {
+    match walk.absolute(path) {
+      error(code) => walk.Around.error(code),
+      ok(full) => {
+        let base = walk.base_of(path);
+        // On Windows the root is that of a disk, as in `C:/`. Nothing is around it.
+        let root = fs.disk_end(full);
+        let n = if Str.len(full) <= root + 1 { 0 } else { Str.len(full) };
+        let r = loop (
+          i: i64 = root, r: walk.ignore.Rules = walk.ignore.nothing()
+        ) -> walk.ignore.Rules {
+          if i < n {
+            let dir = if i == 0 { "/" } else { text.slice(full, 0, i) };
+            let above = Str.push(text.slice(full, i + 1, n), '/');
+            let mark = fs.join(dir, ".git");
+            let git = fs.exists(mark);
+            Str.drop(mark);
+            let r = walk.rules_in(o, r, dir, base, above, git);
+            Str.drop(dir);
+            Str.drop(above);
+            continue(option.or(text.find_byte(full, '/', i + 1), n), r)
+          } else {
+            break(r)
+          }
+        };
+        Str.drop(full);
+        walk.Around.ok(r)
+      },
+    }
+  }
+}
+
+// ----- What is left out -----
+
+fn walk.lower_from(ref s: Str, i: i64, r: Str) -> Str where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    walk.lower_from(s, i + 1, text.push_byte(r, text.lower_byte(s[i])))
+  } else {
+    r
+  }
+}
+
+fn walk.lower(ref s: Str) -> Str { walk.lower_from(s, 0, "") }
+
+// Where the part of `path` begins that the globs of the command line and `extra` see.
+fn walk.seen_from(ref o: walk.Options, ref path: Str) -> i64 {
+  o.front + (if text.matches_at(path, "./", o.front) { 2 } else { 0 })
+}
+
+// What the globs of the command line say: 1 the path is left out, 2 it is taken, 0 nothing.
+fn walk.by_globs(ref o: walk.Options, ref path: Str, name: i64, dir: Bool) -> i64 {
+  let base = walk.seen_from(o, path);
+  let end = base + Str.len(o.root);
+  // As in fd, a path of one name is not cut.
+  let base = if base < end && base < name && text.matches_at(path, o.root, base) {
+    if text.byte_at(path, end) == '/' { end + 1 } else { end }
+  } else {
+    base
+  };
+  // The name is cut, too, where the walk begins above `root` and comes to it.
+  let name = std.max(name, base);
+  let a = walk.ignore.last_at(o.globs, vec.len(o.globs), path, name, base, dir);
+  let a = if a == 0 && 0 < vec.len(o.folded) {
+    let small = walk.lower(path);
+    let a = walk.ignore.last_at(o.folded, vec.len(o.folded), small, name, base, dir);
+    let _ = Str.drop(small);
+    a
+  } else {
+    a
+  };
+  // A rule leaves out what it fits, and a glob takes it.
+  if a == 1 { 2 } else if a == 2 || o.only && !dir { 1 } else { 0 }
+}
+
+// Whether `path`, whose last name begins at `name`, is left out.
+fn walk.leaves_out(
+  ref o: walk.Options, ref r: walk.ignore.Rules, ref path: Str, name: i64, dir: Bool
+) -> Bool {
+  let a = if vec.len(o.globs) == 0 && vec.len(o.folded) == 0 {
+    0
+  } else {
+    walk.by_globs(o, path, name, dir)
+  };
+  if a != 0 {
+    a == 1
+  } else {
+    let b = if o.rules { walk.ignore.asked(r, path, name, dir) } else { 0 };
+    let base = walk.seen_from(o, path);
+    let b = if b == 0 && 0 < vec.len(o.extra) {
+      walk.ignore.last_at(o.extra, vec.len(o.extra), path, name, base, dir)
+    } else {
+      b
+    };
+    let c = if b == 1 || dir {
+      b
+    } else {
+      let no = 0 < vec.len(o.not)
+        && walk.ignore.last_at(o.not, vec.len(o.not), path, name, 0, dir) != 0;
+      let yes = 0 < vec.len(o.types)
+        && walk.ignore.last_at(o.types, vec.len(o.types), path, name, 0, dir) != 0;
+      if no { 1 } else if yes { 2 } else if 0 < vec.len(o.types) { 1 } else { b }
+    };
+    c == 1 || c == 0 && !o.hidden && text.byte_at(path, name) == '.'
+  }
+}
+
+// ----- Going through -----
+
+// What a proc is told about a file: its kind as in `fs.Metadata`, how deep it is below the path where the walk began, and whether it is
+// that path itself. `link`: whether a link was followed to it.
+type walk.Place { place(kind: i64, depth: i64, link: Bool) }
+
+type walk.Id { id(device: i64, number: i64) }
+
+proc walk.identity(ref path: Str) -> fs.Identity {
+  match fs.path(path) {
+    bad => fs.Identity.error(io.invalid()),
+    ok(p, last, lo, hi) => {
+      let i = fs.identity(fs.stat_once(p, fs.stat_buffer(), last, lo, hi));
+      Str.drop(p);
+      i
+    },
+  }
+}
+
+fn walk.seen(ref v: vec.Vec(walk.Id), device: i64, number: i64, i: i64) -> Bool
+  where 0 <= i decreases vec.len(v) - i {
+  i < vec.len(v)
+    && (v[i].device == device && v[i].number == number || walk.seen(v, device, number, i + 1))
+}
+
+// Whether all entries from `i` up to `hi` are files.
+fn walk.only_files(ref v: vec.Vec(walk.Entry), i: i64, hi: i64) -> Bool
+  where 0 <= i decreases hi - i {
+  if i < hi && i < vec.len(v) { v[i].kind == 8 && walk.only_files(v, i + 1, hi) } else { true }
+}
+
+// The code that `fail` gets for a link to a directory in which it is itself.
+fn walk.in_circles() -> i64 { 40 }
+
+// The procs below call each other: a directory has entries, each of which can be a directory. `c` is what all calls of `visit` read. `r` is
+// what was made so far, and each branch begins with a `fresh` one. `into` says whether to go into a directory that was visited.
+rec {
+  // Everything in the directory `path`, which is the current one if it is empty. `ids`: the directories around it, if links are
+  // followed.
+  proc walk.directory(
+    ghost C: Own, ghost R: Own, ref c: C, ref o: walk.Options, r: R, ref rules: walk.ignore.Rules,
+    ref ids: vec.Vec(walk.Id), ref path: Str, depth: i64, fresh: proc(ref c: C) -> R,
+    visit: proc(ref c: C, r: R, ref path: Str, at: walk.Place) -> R,
+    into: proc(ref c: C, ref path: Str, at: walk.Place) -> Bool,
+    fail: proc(r: R, ref path: Str, code: i64) -> R, join: proc(a: R, b: R) -> R
+  ) -> R {
+    let place = if Str.len(path) == 0 { "." } else { Str.clone(path) };
+    match if o.depth <= depth { walk.Listed.ok(vec.new()) } else { walk.entries(place, o.down) } {
+      error(code) => {
+        let r = fail(r, place, code);
+        Str.drop(place);
+        r
+      },
+      ok(v) => {
+        let git = o.rules && walk.has(v, ".git", 0);
+        let r = if o.rules
+          && (
+            git || walk.has(v, ".gitignore", 0) || walk.has(v, ".ignore", 0)
+              || walk.has(v, o.own, 0)
+          ) {
+          let rules = walk.rules_in(o, walk.ignore.copy(rules), place, walk.base_of(path), "", git);
+          let r = walk.each(
+            c, o, r, rules, ids, path, v, 0, vec.len(v), depth + 1, fresh, visit, into, fail, join
+          );
+          walk.ignore.free(rules);
+          r
+        } else {
+          walk.each(
+            c, o, r, rules, ids, path, v, 0, vec.len(v), depth + 1, fresh, visit, into, fail, join
+          )
+        };
+        Str.drop(place);
+        vec.free_all(v, walk.Entry.free);
+        r
+      },
+    }
+  }
+
+  // The entries from `lo` up to `hi`, one half at the same time as the other.
+  proc walk.each(
+    ghost C: Own, ghost R: Own, ref c: C, ref o: walk.Options, r: R, ref rules: walk.ignore.Rules,
+    ref ids: vec.Vec(walk.Id), ref path: Str, ref v: vec.Vec(walk.Entry), lo: i64, hi: i64,
+    depth: i64, fresh: proc(ref c: C) -> R,
+    visit: proc(ref c: C, r: R, ref path: Str, at: walk.Place) -> R,
+    into: proc(ref c: C, ref path: Str, at: walk.Place) -> Bool,
+    fail: proc(r: R, ref path: Str, code: i64) -> R, join: proc(a: R, b: R) -> R
+  ) -> R {
+    if par.whole(lo, hi, 1) || 0 <= lo && hi - lo <= 12 && walk.only_files(v, lo, hi) {
+      loop (i: i64 = lo, r: R = r) -> R {
+        if 0 <= i && i < hi && i < vec.len(v) && !task.stopped(o.stop) {
+          let r = walk.entry(
+            c, o, r, rules, ids, path, v[i].name, v[i].kind, depth, fresh, visit, into, fail, join
+          );
+          continue(i + 1, r)
+        } else {
+          break(r)
+        }
+      }
+    } else {
+      let mid = par.middle(lo, hi);
+      par let a = walk.each(
+        c, o, r, rules, ids, path, v, lo, mid, depth, fresh, visit, into, fail, join
+      ),
+        b = walk.each(
+          c, o, fresh(c), rules, ids, path, v, mid, hi, depth, fresh, visit, into, fail, join
+        );
+      join(a, b)
+    }
+  }
+
+  proc walk.entry(
+    ghost C: Own, ghost R: Own, ref c: C, ref o: walk.Options, r: R, ref rules: walk.ignore.Rules,
+    ref ids: vec.Vec(walk.Id), ref dir: Str, ref name: Str, kind: i64, depth: i64,
+    fresh: proc(ref c: C) -> R, visit: proc(ref c: C, r: R, ref path: Str, at: walk.Place) -> R,
+    into: proc(ref c: C, ref path: Str, at: walk.Place) -> Bool,
+    fail: proc(r: R, ref path: Str, code: i64) -> R, join: proc(a: R, b: R) -> R
+  ) -> R {
+    let path = fs.join(dir, name);
+    let kind = if kind == 0 {
+      match fs.link_metadata(path) {
+        ok(kind, _, _, _) => kind,
+        error(_) => 0,
+      }
+    } else {
+      kind
+    };
+    let link = o.follow && kind == fs.link();
+    let found = if link {
+      match fs.metadata(path) {
+        ok(kind, _, _, _) => io.Value.ok(kind),
+        error(code) => if o.dead { io.Value.ok(kind) } else { io.Value.error(code) },
+      }
+    } else {
+      io.Value.ok(kind)
+    };
+    let base = walk.base_of(dir);
+    let is_dir = match found {
+      ok(kind) => kind == fs.directory(),
+      error(_) => false,
+    };
+    let r = if walk.leaves_out(o, rules, path, base, is_dir) {
+      r
+    } else {
+      match found {
+        error(code) => fail(r, path, code),
+        ok(kind) => {
+          let place = walk.Place.place(kind, depth, link);
+          if kind != fs.directory() {
+            visit(c, r, path, place)
+          } else if !o.follow {
+            let r = visit(c, r, path, place);
+            if into(c, path, place) {
+              walk.directory(c, o, r, rules, ids, path, depth, fresh, visit, into, fail, join)
+            } else {
+              r
+            }
+          } else {
+            match walk.identity(path) {
+              error(code) => fail(r, path, code),
+              some(device, number) => if walk.seen(ids, device, number, 0) {
+                fail(r, path, walk.in_circles())
+              } else {
+                let ids = vec.push(
+                  vec.fold(ids, vec.new(walk.Id), fn(v, x) => vec.push(v, x)),
+                  walk.Id.id(device, number)
+                );
+                let r = visit(c, r, path, place);
+                let r = if into(c, path, place) {
+                  walk.directory(c, o, r, rules, ids, path, depth, fresh, visit, into, fail, join)
+                } else {
+                  r
+                };
+                vec.drop(ids);
+                r
+              },
+            }
+          }
+        },
+      }
+    };
+    Str.drop(path);
+    r
+  }
+}
+
+// Everything below the directory `path`, which is the current one if it is empty.
+proc walk.below(
+  ghost C: Own, ghost R: Own, ref c: C, ref o: walk.Options, r: R, ref path: Str,
+  fresh: proc(ref c: C) -> R, visit: proc(ref c: C, r: R, ref path: Str, at: walk.Place) -> R,
+  into: proc(ref c: C, ref path: Str, at: walk.Place) -> Bool,
+  fail: proc(r: R, ref path: Str, code: i64) -> R, join: proc(a: R, b: R) -> R
+) -> R {
+  let place = if Str.len(path) == 0 { "." } else { Str.clone(path) };
+  match walk.rules_around(o, path) {
+    error(code) => {
+      let r = fail(r, place, code);
+      Str.drop(place);
+      r
+    },
+    ok(rules) => {
+      let ids = match if o.follow { walk.identity(place) } else { fs.Identity.error(0) } {
+        some(device, number) => vec.push(vec.new(walk.Id), walk.Id.id(device, number)),
+        error(_) => vec.new(walk.Id),
+      };
+      Str.drop(place);
+      let r = walk.directory(c, o, r, rules, ids, path, 0, fresh, visit, into, fail, join);
+      vec.drop(ids);
+      walk.ignore.free(rules);
+      r
+    },
+  }
+}

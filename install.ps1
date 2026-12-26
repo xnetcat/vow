@@ -11,6 +11,8 @@
 #   $env:VOW_INSTALL_DIR  where to put `vow.exe`
 #   $env:VOW_BASE_URL     where the two files are, instead of the release on GitHub
 #   $env:VOW_KEEP_PATH    set to 1, PATH stays as it is
+#   $env:VOW_TOOLS        set to 1, the tools that are written in Vow come with it: vgrep, vjq and the others of apps/.
+#                         A program of another origin that has the name of one stays. `force` replaces it, too.
 #
 # Everything is in a function that the last line calls, so that a script that arrives only in
 # part does nothing. It runs in Windows PowerShell 5.1 and in PowerShell 7.
@@ -33,7 +35,9 @@ function Install-Vow {
   $tar = Join-Path ([Environment]::SystemDirectory) 'tar.exe'
   if (-not (Test-Path -LiteralPath $tar)) { Fail 'needs `tar.exe`, which Windows has since version 1803' }
 
-  $archive = 'vow-x86_64-pc-windows-msvc.tar.gz'
+  $target = 'x86_64-pc-windows-msvc'
+  $with = "$($env:VOW_TOOLS)"
+  if ($with -and $with -notin '1', 'force') { Fail "VOW_TOOLS is $with, and only 1 and force mean something" }
   if ($env:VOW_BASE_URL) {
     $base = $env:VOW_BASE_URL.TrimEnd('/')
   } elseif ($env:VOW_VERSION) {
@@ -59,46 +63,97 @@ function Install-Vow {
   $staged = $null
   try {
     & $download 'SHA256SUMS' "$work\SHA256SUMS"
-    $want = $null
+    $sums = @{}
     foreach ($line in Get-Content -LiteralPath "$work\SHA256SUMS") {
-      if ($line -match '^([0-9a-fA-F]{64}) [ *](.+)$' -and $Matches[2] -ceq $archive) { $want = $Matches[1] }
+      if ($line -match '^([0-9a-fA-F]{64}) [ *](.+)$') { $sums[$Matches[2]] = $Matches[1] }
     }
-    if (-not $want) { Fail "this release has no $archive; build from source: https://github.com/xnetcat/vow" }
-    & $download $archive "$work\$archive"
-    $have = (Get-FileHash -Algorithm SHA256 -LiteralPath "$work\$archive").Hash
-    if ($have -ne $want) { Fail "the checksum of $archive is $($have.ToLower()), not $($want.ToLower()); nothing was installed" }
-
-    & $tar -xzf "$work\$archive" -C $work vow.exe
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath "$work\vow.exe" -PathType Leaf)) { Fail "$archive does not hold the file ``vow.exe``" }
+    # Downloads an archive, checks its sum and unpacks it into a directory of its own.
+    $fetch = {
+      param($archive, $into)
+      $want = $sums[$archive]
+      if (-not $want) { Fail "this release has no $archive; build from source: https://github.com/xnetcat/vow" }
+      & $download $archive "$work\$archive"
+      $have = (Get-FileHash -Algorithm SHA256 -LiteralPath "$work\$archive").Hash
+      if ($have -ne $want) { Fail "the checksum of $archive is $($have.ToLower()), not $($want.ToLower()); nothing was installed" }
+      $null = New-Item -ItemType Directory -Path "$work\$into"
+      & $tar -xzf "$work\$archive" -C "$work\$into"
+      if ($LASTEXITCODE -ne 0) { Fail "cannot unpack $archive; nothing was installed" }
+    }
+    # Both are there and right before anything is installed.
+    & $fetch "vow-$target.tar.gz" 'vow'
+    if ($with) { & $fetch "vow-tools-$target.tar.gz" 'tools' }
 
     $null = New-Item -ItemType Directory -Force -Path $dir
-    $to = Join-Path $dir 'vow.exe'
-    if (Test-Path -LiteralPath $to -PathType Container) { Fail "$to is a directory" }
-    # Copied next to the target first and then renamed: an install that is interrupted never leaves half of a file.
-    $staged = Join-Path $dir (".vow-" + [Guid]::NewGuid().ToString('N') + '.exe')
-    Copy-Item -LiteralPath "$work\vow.exe" -Destination $staged
-    $null = & $staged --version
-    if ($LASTEXITCODE -ne 0) { Fail 'the downloaded `vow.exe` does not run on this system' }
-    # A `vow` that is running can be renamed but not replaced; the next install removes it.
+    # Copied next to their places and tried there before the first one is replaced, and then renamed: an install that is
+    # interrupted never leaves half of a file.
+    $staged = Join-Path $dir ('.vow-' + [Guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType Directory -Path $staged
+    $stage = {
+      param($from, $try)
+      $name = Split-Path -Leaf $from
+      if (-not (Test-Path -LiteralPath $from -PathType Leaf)) { Fail "the archive does not hold the file ``$name``" }
+      if (Test-Path -LiteralPath (Join-Path $dir $name) -PathType Container) { Fail "$(Join-Path $dir $name) is a directory" }
+      Copy-Item -LiteralPath $from -Destination (Join-Path $staged $name)
+      $null = & (Join-Path $staged $name) $try
+      if ($LASTEXITCODE -ne 0) { Fail "the downloaded ``$name`` does not run on this system" }
+    }
+    # A program that is running can be renamed but not replaced; the next install removes it.
     Get-ChildItem -LiteralPath $dir -Filter '.vow-*.old' -Force | Remove-Item -Force -ErrorAction SilentlyContinue
-    $old = $null
-    if (Test-Path -LiteralPath $to) {
-      $old = Join-Path $dir (".vow-" + [Guid]::NewGuid().ToString('N') + '.old')
-      Move-Item -LiteralPath $to -Destination $old
+    $put = {
+      param($name)
+      $to = Join-Path $dir $name
+      $old = $null
+      if (Test-Path -LiteralPath $to) {
+        $old = Join-Path $dir ('.vow-' + [Guid]::NewGuid().ToString('N') + '.old')
+        Move-Item -LiteralPath $to -Destination $old
+      }
+      try {
+        Move-Item -LiteralPath (Join-Path $staged $name) -Destination $to
+      } catch {
+        if ($old) { Move-Item -LiteralPath $old -Destination $to }
+        throw
+      }
+      if ($old) { Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue }
     }
-    try {
-      Move-Item -LiteralPath $staged -Destination $to
-    } catch {
-      if ($old) { Move-Item -LiteralPath $old -Destination $to }
-      throw
+
+    & $stage "$work\vow\vow.exe" '--version'
+    # The sums of the tools that this script has installed, as in SHA256SUMS. Any other program is somebody else's.
+    $list = '.vow-tools'
+    $known = @()
+    if (Test-Path -LiteralPath (Join-Path $dir $list) -PathType Leaf) { $known = @(Get-Content -LiteralPath (Join-Path $dir $list)) }
+    $sum = { param($at) (Get-FileHash -Algorithm SHA256 -LiteralPath $at).Hash.ToLower() + '  ' + (Split-Path -Leaf $at) }
+    $tools = @()
+    $left = @()
+    if ($with) {
+      foreach ($tool in @(Get-ChildItem -LiteralPath "$work\tools" -Filter '*.exe' | Sort-Object Name)) {
+        & $stage $tool.FullName '--help'
+        $there = Join-Path $dir $tool.Name
+        if ($with -ne 'force' -and (Test-Path -LiteralPath $there) -and $known -cnotcontains (& $sum $there)) {
+          $left += $tool.Name
+        } else {
+          $tools += $tool.Name
+        }
+      }
+      if ($tools.Count + $left.Count -eq 0) { Fail 'the archive holds no tools; nothing was installed' }
+      $new = @($tools | ForEach-Object { & $sum (Join-Path $staged $_) })
+      $new += @($known | Where-Object { $tools -cnotcontains ($_ -replace '^\S+  ', '') })
+      Set-Content -LiteralPath (Join-Path $staged $list) -Value $new -Encoding ascii
     }
-    $staged = $null
-    if ($old) { Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue }
+    & $put 'vow.exe'
+    Write-Output "installed $(Join-Path $dir 'vow.exe')"
+    if ($with) {
+      # The list first: a tool that is not replaced after all is only taken for one of somebody else.
+      & $put $list
+      foreach ($name in $tools) { & $put $name }
+      if ($tools) { Write-Output "installed $($tools -join ' ') in $dir" }
+      foreach ($name in $left) {
+        Write-Output "left $(Join-Path $dir $name) as it is: this script did not install it; VOW_TOOLS=force replaces it"
+      }
+    }
   } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
-    if ($staged) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
+    if ($staged) { Remove-Item -LiteralPath $staged -Recurse -Force -ErrorAction SilentlyContinue }
   }
-  Write-Output "installed $to"
 
   $has = { param($path) @("$path" -split ';' | ForEach-Object { $_.TrimEnd('\') }) -contains $dir.TrimEnd('\') }
   if (& $has $env:Path) { return }

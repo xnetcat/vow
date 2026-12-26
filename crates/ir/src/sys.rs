@@ -72,6 +72,10 @@ pub enum SysOp {
     /// `madvise` with `MADV_DONTNEED`: nobody needs what is in these pages, which may hold anything afterwards and take
     /// no memory until they are written. The address and the number of bytes are multiples of 64 KiB.
     Discard,
+    /// `getcwd`: the directory in which the program runs, with a zero byte behind it, and how many bytes that is.
+    Getcwd,
+    /// `readlink`: where a symbolic link leads, without a zero byte behind it.
+    Readlink,
 }
 
 /// What an operand is.
@@ -197,6 +201,8 @@ pub const SYS_TABLE: &[Row] = &[
     quiet(SysOp::Sigmask, "rt_sigprocmask", 14, &[Int, Reads(Bytes(SIGNALS)), Is(0), Is(SIGNALS)]),
     row(SysOp::Sigwait, "rt_sigtimedwait", 128, &[Reads(Bytes(SIGNALS)), Is(0), Is(0), Is(SIGNALS)]),
     quiet(SysOp::Discard, "madvise", 28, &[Writes(Operand(1)), Int, Is(DISCARD)]),
+    quiet(SysOp::Getcwd, "getcwd", 79, &[Writes(Operand(1)), Int]),
+    row(SysOp::Readlink, "readlink", 89, &[Text, Writes(Operand(2)), Int]),
 ];
 
 impl SysOp {

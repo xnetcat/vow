@@ -52,6 +52,73 @@ fn spans(ref p: Str, ref s: Str) -> Str {
 
 fn found(ref p: Str, ref s: Str, ref want: Str) -> Bool { is(spans(p, s), want) }
 
+proc test.half_boundaries() -> Bool {
+  found("\\b{start}\\w", "ab -c", "0-1 4-5") && found("\\w\\b{end}", "ab -c", "1-2 4-5")
+    && found("\\b{start-half}(?:-c)\\b{end-half}", "a-c -c -cd (-c)", "4-6 12-14")
+    && found("\\b{start-half}b|c\\b{end-half}", "ab b ac cd", "3-4 6-7")
+    && found("\\b{2}", "a", "bad 2 nothing here can be repeated") == false
+    && found("\\b{x}", "a", "") == false
+}
+
+proc test.named_classes() -> Bool {
+  found("[[:upper:][:digit:]_]+", "aB1_é", "1-4") && found("[[:^space:]]+", " ab c", "1-3 4-5")
+    && found("(?i)[[:lower:]]+", "aB1", "0-2") && found("[^[:alpha:]]", "a1b", "1-2")
+    && found("[[:punct:]x]+", "a-x!b", "1-4") && found("[[:word:]]+", "é a_1", "3-6")
+    && found(
+      "[[:nope:]]", "a", "bad 1 there is no such class of characters; write \\[ for the character ["
+    )
+}
+
+// Classes in classes, and what is in both, in the first alone, in one of them. What must be found is what the crate `regex` of Rust finds.
+proc test.sets() -> Bool {
+  found("[a-z&&[^aeiou]]+", "abcde", "1-4") && found("[\\w--[a-z]]+", "abC1_d", "2-5")
+    && found("[a-c~~b-d]+", "abcd", "0-1 3-4") && found("[a[bc]]+", "xabcx", "1-4")
+    && found("[^[b]]+", "abc", "0-1 2-3") && found("[^a-c&&b-d]+", "abcd", "0-1 3-4")
+    && found("[a-z--b--d]+", "abcde", "0-1 2-3 4-5") && found("[[a-d]&&[c-z]x]+", "abcdx", "2-4")
+    && found("[&&]", "&a", "") && found("[a&]+", "a&b", "0-2") && found("[a-]+", "a-b", "0-2")
+    && found("[]-a]+", "]^_`ab", "0-1 4-5") && found("(?i)[a-z&&[^b]]+", "aBc", "0-1 2-3")
+}
+
+// The matches from byte `from` on, the next one from the beginning of the next line.
+fn first_of_lines(ref p: Str, ref s: Str, from: i64) -> Str {
+  let r = made(p);
+  let out = regex.each_after(r, s, from, "", fn(out: Str, ref s: Str, from: i64, to: i64) => {
+    let n = match text.find_from(s, "\n", if 0 <= to { to } else { 0 }) {
+      some(at) => at + 1,
+      none => Str.len(s) + 1,
+    };
+    regex.On.on(Str.push(std.push_i64(out, from), ' '), n)
+  });
+  let _ = regex.free(r);
+  out
+}
+
+fn groups_of(ref p: Str, ref s: Str, from: i64) -> Str {
+  let r = made(p);
+  let out = regex.each_groups(
+    r, s, from, "",
+    fn(out: Str, ref s: Str, ref g: vec.Vec(i64)) => if 3 < vec.len(g) {
+      regex.On.on(
+        Str.push(std.push_i64(Str.push(std.push_i64(out, g[2]), '-'), g[3]), ' '),
+        if g[1] == g[0] { g[1] + 1 } else { g[1] }
+      )
+    } else {
+      regex.On.on(out, Str.len(s) + 1)
+    },
+  );
+  let _ = regex.free(r);
+  out
+}
+
+proc test.each() -> Bool {
+  is(first_of_lines("a+", "aa a\nba a\nc\na", 0), "0 6 12 ")
+    && is(first_of_lines("a+", "aa a\nba a\nc\na", 1), "1 6 12 ")
+    && is(first_of_lines("\\ba", "aa a\nba a\nc\na", 1), "3 8 12 ")
+    && is(first_of_lines("a", "aa", 9), "") && is(first_of_lines("^", "a\nb", 0), "0 ")
+    && is(groups_of("(a)|(b)", "aba", 0), "0-1 -1--1 2-3 ")
+    && is(groups_of("x(a*)", "xaxxaa", 1), "3-3 4-6 ") && is(groups_of("(b)", "aaa", 0), "")
+}
+
 proc test.simple() -> Bool {
   found("abc", "xabcabc", "1-4 4-7") && found("a|ab|b", "abb", "0-1 1-2 2-3")
     && found("ab|a", "abba", "0-2 3-4") && found("", "ab", "0-0 1-1 2-2")
@@ -258,12 +325,30 @@ proc refused(p: Str) -> Bool {
   bad
 }
 
+// A class that is not closed is a mistake and never one with a `[` in it.
+proc test.sets_not_closed() -> Bool {
+  let bad = fn(ref p: Str) => {
+    let s = spans(p, "[");
+    let r = text.starts_with(s, "bad ");
+    let u = Str.drop(s);
+    r
+  };
+  bad("[[]") && bad("[a[b]") && bad("[a&&[b]") && bad("[[[a]") && found("[\\[]", "a[", "1-2")
+}
+
 proc test.hostile_syntax() -> Bool {
   let deep = Str.concat(times("(", 2000), "a");
   let closed = times(")*", 2000);
   let deep = Str.concat(deep, closed);
   Str.drop(closed);
-  !refused(deep) && refused(times("(", 300000)) && refused(times("[", 300000))
+  let ends = times("]", 251);
+  let most = text.append_range(times("[a", 250), ends, 0, 250);
+  let more = Str.concat(times("[a", 251), ends);
+  Str.drop(ends);
+  let depth = !refused(most);
+  let depth = refused(more) && depth;
+  !refused(deep) && depth && refused(times("(", 300000)) && refused(times("[", 300000))
+    && refused(times("[a&&", 300000)) && refused(times("[^", 300000))
     && refused(times("a|", 300000)) && refused(times("(?i", 100000)) && refused(times("\\", 300001))
     && refused(times("(?:a{9}){9}", 100000)) && refused(times("x{99999}", 1000))
     && refused(times("[^é]", 100000)) && !refused(times("(?<a>b)", 1))

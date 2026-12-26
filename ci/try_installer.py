@@ -4,7 +4,8 @@
     cargo build --release -p vow-cli && python3 ci/try_installer.py
 
 It installs into an empty directory, once more over that while the installed `vow` runs, and must refuse an archive
-with another checksum and a release without an archive for this system. PATH and everything else outside of a
+with another checksum and a release without an archive for this system. On Windows it also installs a tool of apps/
+(for install.sh that is in crates/cli/tests/apps/install.rs). PATH and everything else outside of a
 temporary directory stays as it is. Standard library only."""
 
 import functools
@@ -41,8 +42,8 @@ def shells():
     return [[shell, "-NoProfile", "-NonInteractive", "-Command", text] for shell in ("powershell", "pwsh")]
 
 
-def attempt(shell, site, into):
-    env = dict(os.environ, VOW_BASE_URL=site, VOW_INSTALL_DIR=into, VOW_KEEP_PATH="1")
+def attempt(shell, site, into, **more):
+    env = dict(os.environ, VOW_BASE_URL=site, VOW_INSTALL_DIR=into, VOW_KEEP_PATH="1", **more)
     # PowerShell 7 names its modules there, and Windows PowerShell cannot load them.
     env = {k: v for k, v in env.items() if k.upper() != "PSMODULEPATH"}
     done = subprocess.run(shell, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
@@ -81,8 +82,38 @@ def try_with(shell, tmp, site, sums):
     # And what was in use is gone the next time.
     assert attempt(shell, site, into)[0] == 0
     assert os.listdir(into) == [VOW], os.listdir(into)
+    if WINDOWS:
+        try_tools(shell, site, into)
     os.remove(installed)
     print(f"ok   {shell[0]}")
+
+
+def try_tools(shell, site, into):
+    tool = os.path.join(into, "vwc.exe")
+
+    def content():
+        with open(tool, "rb") as f:
+            return f.read()
+
+    def install(how, says):
+        status, out = attempt(shell, site, into, VOW_TOOLS=how)
+        assert status == 0 and says in out, f"{shell[0]}, VOW_TOOLS={how}: status {status}, {out}"
+        assert sorted(os.listdir(into)) == [".vow-tools", VOW, "vwc.exe"], os.listdir(into)
+
+    with open(tool, "wb") as f:
+        f.write(b"of somebody else")
+    install("1", "did not install it")
+    assert content() == b"of somebody else"
+    install("force", "installed vwc.exe")
+    good = content()
+    assert subprocess.run([tool, "-c"], input=b"four", capture_output=True, check=True).stdout.strip() == b"4"
+    # It is known now.
+    install("1", "installed vwc.exe")
+    assert content() == good
+    status, out = attempt(shell, site, into, VOW_TOOLS="yes")
+    assert status != 0 and "VOW_TOOLS" in out, out
+    os.remove(tool)
+    os.remove(os.path.join(into, ".vow-tools"))
 
 
 def main():
@@ -91,12 +122,19 @@ def main():
         sys.exit("there is no release for this system")
     with tempfile.TemporaryDirectory() as tmp:
         os.mkdir(os.path.join(tmp, "site"))
-        archive = f"vow-{target}.tar.gz"
-        path = os.path.join(tmp, "site", archive)
-        with tarfile.open(path, "w:gz") as tar:
-            tar.add(os.path.join(ROOT, "target", "release", VOW), VOW)
-        with open(path, "rb") as f:
-            sums = f"{hashlib.sha256(f.read()).hexdigest()}  {archive}\n"
+        vow = os.path.join(ROOT, "target", "release", VOW)
+        archives = {f"vow-{target}.tar.gz": (vow, VOW)}
+        if WINDOWS:
+            tool = os.path.join(tmp, "vwc.exe")
+            subprocess.run([vow, "build", os.path.join(ROOT, "apps", "vwc", "main.vow"), "-o", tool], check=True, stdout=subprocess.DEVNULL)
+            archives[f"vow-tools-{target}.tar.gz"] = (tool, "vwc.exe")
+        sums = ""
+        for archive, (file, name) in archives.items():
+            path = os.path.join(tmp, "site", archive)
+            with tarfile.open(path, "w:gz") as tar:
+                tar.add(file, name)
+            with open(path, "rb") as f:
+                sums += f"{hashlib.sha256(f.read()).hexdigest()}  {archive}\n"
         handler = functools.partial(Quiet, directory=os.path.join(tmp, "site"))
         with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
