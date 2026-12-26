@@ -89,9 +89,10 @@ fn name(field: &str) -> std::ffi::OsString {
     std::os::unix::ffi::OsStringExt::from_vec(plain(field))
 }
 
+/// The same. Windows has no names with the end of a line: `~` stands for it, in what is expected, too.
 #[cfg(windows)]
 fn name(field: &str) -> std::ffi::OsString {
-    String::from_utf8(plain(field)).expect("a name").into()
+    String::from_utf8(plain(field)).expect("a name").replace('\n', "~").into()
 }
 
 /// Makes the link `path`.
@@ -119,8 +120,8 @@ fn cases(tool: &str, dir: &Path) -> Vec<Case> {
             let (path, content) = rest.split_once('\t').expect("a path and a text");
             let path = dir.join(name(path));
             std::fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
-            // Windows has no names with the end of a line.
-            if !(cfg!(windows) && path.to_string_lossy().contains('\n')) {
+            // Nor does it have names with a space at their end.
+            if !(cfg!(windows) && path.to_string_lossy().ends_with(' ')) {
                 std::fs::write(path, plain(content)).expect("a file");
             }
         } else if kind == "dir" {
@@ -202,11 +203,22 @@ fn build(tool: &str, exe: &Path, options: &[&str]) {
     assert_eq!(out.status, Some(0), "{}", out.stderr);
 }
 
+/// Whether a case expects what Windows cannot have: see `the_cases_on_windows`.
+fn of_linux(tool: &str, case: &Case) -> bool {
+    let out = String::from_utf8_lossy(&case.out);
+    let link = tool == "vfd" && matches!(&case.args[..], [size, limit] if size == "-S" && limit.ends_with("1b"));
+    link || out.lines().any(|l| l == "sp " || l.ends_with("/sp "))
+}
+
 /// What is wrong when a tool runs a case. `errors`: what is printed about errors is compared, too.
 fn fault(tool: &str, dir: &Path, errors: bool, case: &Case, command: &mut Command) -> Option<String> {
+    if cfg!(windows) && of_linux(tool, case) {
+        return None;
+    }
     command.envs(case.env.iter().map(|(name, value)| (name, value)));
     let ran = run(command, &case.args, &case.input, dir);
     let [out, err, wanted] = [&ran.out, &ran.err, &case.out].map(|b| String::from_utf8_lossy(b).into_owned());
+    let wanted = if cfg!(windows) && tool == "vfd" { wanted.replace("n\nl", "n~l") } else { wanted };
     let place = format!("apps/{tool}/cases.txt:{}: {:?}", case.line, case.args);
     if (out.as_str(), ran.status) != (&wanted, Some(case.status)) {
         return Some(format!("{place}:\n{out:?}, status {:?}, where\n{wanted:?}, status {} is expected: {err}", ran.status, case.status));
@@ -255,11 +267,12 @@ fn place(tag: &str) -> (TempDir, PathBuf) {
     (top, files)
 }
 
-/// The cases of every tool, on Windows.
+/// The cases of every tool, on Windows, but for those that look at what is different there: the size of a link, which is 0, and
+/// a file with a space at the end of its name.
 #[cfg(windows)]
 #[test]
 fn the_cases_on_windows() {
-    let mut all = Vec::new();
+    let (mut all, mut left_out) = (Vec::new(), 0);
     for tool in tools() {
         let top = TempDir::new(&tool);
         let files = top.path("files");
@@ -267,6 +280,8 @@ fn the_cases_on_windows() {
         let exe = top.path(&format!("{tool}.exe"));
         build(&tool, &exe, &[]);
         all.extend(faults(&tool, &files, tool == "vjq", 1, || Command::new(&exe)));
+        left_out += cases(&tool, &files).iter().filter(|c| of_linux(&tool, c)).count();
     }
     assert!(all.is_empty(), "{} faults\n{}", all.len(), all.join("\n"));
+    assert!(left_out < 6, "{left_out} cases are left out");
 }
