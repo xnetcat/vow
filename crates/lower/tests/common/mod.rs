@@ -118,6 +118,7 @@ const OPTS: Options = Options {
     most_memory: None,
     deletes_itself: false,
     validate: true,
+    counts: None,
     threads: false,
     small: false,
     stoppable: false,
