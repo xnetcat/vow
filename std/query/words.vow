@@ -1,8 +1,8 @@
 // The words of a text of SQL, for std/query.vow: `import "std/query/words.vow";`
 //
 // All of this is computed while a program is compiled. The compiler computes a recursive function only if each call takes a piece of a
-// value apart, so a loop here goes along a tree: `query.Tree`, which has as many leaves as the loop may have rounds. A name is a number for
-// each eight letters, so that two names are compared at once.
+// value apart, so a loop here goes along a tree: `query.Tree`, which has as many leaves as the loop may have rounds. Where a round is short,
+// it goes along `query.Few`. A name is a number for each eight letters, so that two names are compared at once.
 
 // ----- Loops -----
 
@@ -15,9 +15,37 @@ fn query.grown(t: query.Tree) -> query.Tree {
   query.twice(query.twice(query.twice(query.twice(query.twice(t)))))
 }
 
-fn query.thousand() -> query.Tree { query.grown(query.grown(query.Tree.leaf)) }
+// Rounds one after the other, `query.Few.end` is none.
+type query.Few { end, more(rest: query.Few) }
 
-fn query.million() -> query.Tree { query.grown(query.grown(query.thousand())) }
+fn query.eight() -> query.Few {
+  let two = query.Few.more(query.Few.more(query.Few.end));
+  query.Few.more(query.Few.more(query.Few.more(query.Few.more(query.Few.more(query.Few.more(two))))))
+}
+
+fn query.times(t: query.Tree, n: query.Few) -> query.Few {
+  match t {
+    leaf => query.Few.more(n),
+    two(a, b) => query.times(a, query.times(b, n)),
+  }
+}
+
+// 256 of them.
+fn query.few() -> query.Few {
+  query.times(query.grown(query.twice(query.twice(query.twice(query.Tree.leaf)))), query.Few.end)
+}
+
+fn query.growing(n: query.Few, t: query.Tree) -> query.Tree {
+  match n {
+    end => t,
+    more(n) => query.Tree.two(t, query.growing(n, query.twice(t))),
+  }
+}
+
+// 65,536 leaves, the first ones near the top: a loop that ends soon does not go down far for them.
+fn query.rounds() -> query.Tree {
+  query.growing(query.Few.more(query.Few.more(query.Few.more(query.Few.more(query.Few.more(query.Few.more(query.Few.more(query.Few.more(query.eight())))))))), query.Tree.leaf)
+}
 
 // ----- Bytes -----
 
@@ -65,70 +93,89 @@ fn query.same(a: query.Word, b: query.Word) -> Bool {
   if a.key == b.key { query.same_parts(a.more, b.more) } else { false }
 }
 
-// Reading one. `i`: the next byte. `part`: the letters since the last eight, `n` of them. `first`: the first eight when there are more.
-type query.Name {
-  name(i: i64, part: i64, n: i64, first: i64, more: query.Parts, over: Bool),
-}
+// Letters or digits in one number. `i`: the next byte, `over`: it is behind the last one.
+type query.Eaten { eaten(i: i64, n: i64, over: Bool) }
 
-fn query.letter(st: query.Name, b: i64, next: i64) -> query.Name {
-  let name(i, part, n, first, more, over) = st;
-  if n < 8 {
-    query.Name.name(next, part * 256 + b, n + 1, first, more, false)
-  } else if first == 0 {
-    query.Name.name(next, b, 1, part, more, false)
+// The letter of a name without quotes for the byte `b`, a small one for a capital one, or 0.
+fn query.small(b: i64) -> i64 {
+  if 96 < b && b < 123 {
+    b
+  } else if query.in_name(b) {
+    query.lower(b)
   } else {
-    query.Name.name(next, b, 1, first, query.Parts.part(part, more), false)
+    0
   }
 }
 
-fn query.name_ends(st: query.Name, i: i64) -> query.Name {
-  query.Name.name(i, st.part, st.n, st.first, st.more, true)
+// The letters of a name without quotes from `i` on, at most eight.
+fn query.letters(ref s: Str, f: query.Few, i: i64, n: i64) -> query.Eaten {
+  match f {
+    end => query.Eaten.eaten(i, n, false),
+    more(f) => {
+      let c = query.small(query.at(s, i));
+      if c == 0 { query.Eaten.eaten(i, n, true) } else { query.letters(s, f, i + 1, n * 256 + c) }
+    },
+  }
 }
 
-// `quote`: 0 for a name without quotes, otherwise the byte that ends it, which stands twice where it is meant. `fold`: capital letters
-// become small ones. The end is at -1 when the quote is missing or a byte is 0.
-fn query.name_step(ref s: Str, quote: i64, fold: Bool, st: query.Name) -> query.Name {
-  let b = query.at(s, st.i);
+// The same for a name that the byte `quote` ends, which stands twice where it is meant. `fold`: capital letters become small ones. The end
+// is at -1 when the quote is missing or a byte is 0.
+fn query.quoted(
+  ref s: Str, quote: i64, fold: Bool, f: query.Few, i: i64, n: i64
+) -> query.Eaten {
+  match f {
+    end => query.Eaten.eaten(i, n, false),
+    more(f) => {
+      let b = query.at(s, i);
+      if b < 1 {
+        query.Eaten.eaten(-1, n, true)
+      } else if b != quote {
+        query.quoted(s, quote, fold, f, i + 1, n * 256 + (if fold { query.lower(b) } else { b }))
+      } else if quote != ']' && query.at(s, i + 1) == quote {
+        query.quoted(s, quote, fold, f, i + 2, n * 256 + b)
+      } else {
+        query.Eaten.eaten(i + 1, n, true)
+      }
+    },
+  }
+}
+
+// `quote`: 0 for a name without quotes.
+fn query.eat(ref s: Str, quote: i64, fold: Bool, i: i64) -> query.Eaten {
   if quote == 0 {
-    if query.in_name(b) {
-      query.letter(st, query.lower(b), st.i + 1)
-    } else {
-      query.name_ends(st, st.i)
-    }
-  } else if b < 1 {
-    query.name_ends(st, -1)
-  } else if b != quote {
-    query.letter(st, if fold { query.lower(b) } else { b }, st.i + 1)
-  } else if query.at(s, st.i + 1) == quote && quote != ']' {
-    query.letter(st, b, st.i + 2)
+    query.letters(s, query.eight(), i, 0)
   } else {
-    query.name_ends(st, st.i + 1)
+    query.quoted(s, quote, fold, query.eight(), i, 0)
   }
 }
 
-fn query.name_steps(
-  ref s: Str, quote: i64, fold: Bool, t: query.Tree, st: query.Name
+// `i`: the first byte behind it. Not `over`: it is too long.
+type query.Name { name(i: i64, word: query.Word, over: Bool) }
+
+// What comes behind the first eight letters `key`. `more`: the numbers so far, the last one first.
+fn query.name_rest(
+  ref s: Str, quote: i64, fold: Bool, f: query.Few, i: i64, key: i64, more: query.Parts
 ) -> query.Name {
-  match t {
-    leaf => query.name_step(s, quote, fold, st),
-    two(a, b) => {
-      let st = query.name_steps(s, quote, fold, a, st);
-      if st.over { st } else { query.name_steps(s, quote, fold, b, st) }
+  match f {
+    end => query.Name.name(i, query.Word.word(key, more), false),
+    more(f) => {
+      let r = query.eat(s, quote, fold, i);
+      let more = if r.n == 0 { more } else { query.Parts.part(r.n, more) };
+      if r.over {
+        query.Name.name(r.i, query.Word.word(key, more), true)
+      } else {
+        query.name_rest(s, quote, fold, f, r.i, key, more)
+      }
     },
   }
 }
 
 fn query.name_at(ref s: Str, i: i64, quote: i64, fold: Bool) -> query.Name {
-  query.name_steps(
-    s, quote, fold, query.thousand(), query.Name.name(i, 0, 0, 0, query.Parts.nil, false)
-  )
-}
-
-fn query.word_of(st: query.Name) -> query.Word {
-  if st.first == 0 {
-    query.Word.word(st.part, query.Parts.nil)
+  let r = query.eat(s, quote, fold, i);
+  if r.over {
+    query.Name.name(r.i, query.Word.word(r.n, query.Parts.nil), true)
   } else {
-    query.Word.word(st.first, query.Parts.part(st.part, st.more))
+    query.name_rest(s, quote, fold, query.few(), r.i, r.n, query.Parts.nil)
   }
 }
 
@@ -171,33 +218,26 @@ fn query.add_word(d: query.Dict, mixed: i64, w: query.Word, code: i64, held: Boo
   }
 }
 
-fn query.digits_step(ref s: Str, st: query.Name) -> query.Name {
-  let b = query.at(s, st.i);
-  if query.is_digit(b) {
-    // `n` is 1 when the number is too large.
-    let big = 922337203685477580 < st.part || st.part == 922337203685477580 && 55 < b;
-    query.Name.name(
-      st.i + 1, st.part * 10 + b - 48, if big { 1 } else { st.n }, 0, query.Parts.nil, false
-    )
-  } else {
-    query.name_ends(st, st.i)
-  }
-}
+// A number. `i`: the first byte behind it, `big`: it has more than 64 bits, `over`: not so many digits that it is not read to the end.
+type query.Digits { digits(i: i64, n: i64, big: Bool, over: Bool) }
 
-fn query.digits_steps(ref s: Str, t: query.Tree, st: query.Name) -> query.Name {
-  match t {
-    leaf => query.digits_step(s, st),
-    two(a, b) => {
-      let st = query.digits_steps(s, a, st);
-      if st.over { st } else { query.digits_steps(s, b, st) }
+fn query.digit(ref s: Str, f: query.Few, i: i64, n: i64, big: Bool) -> query.Digits {
+  match f {
+    end => query.Digits.digits(i, n, big, false),
+    more(f) => {
+      let b = query.at(s, i);
+      if !query.is_digit(b) {
+        query.Digits.digits(i, n, big, true)
+      } else if n < 922337203685477580 {
+        query.digit(s, f, i + 1, n * 10 + b - 48, big)
+      } else {
+        query.digit(s, f, i + 1, n * 10 + b - 48, big || n != 922337203685477580 || 55 < b)
+      }
     },
   }
 }
 
-// The digits from `i` on: `part` is the number.
-fn query.digits(ref s: Str, i: i64) -> query.Name {
-  query.digits_steps(s, query.thousand(), query.Name.name(i, 0, 0, 0, query.Parts.nil, false))
-}
+fn query.digits(ref s: Str, i: i64) -> query.Digits { query.digit(s, query.few(), i, 0, false) }
 
 // Reads `s`: words with a space behind each, and with a code after a word that has one.
 type query.Reading { reading(i: i64, d: query.Dict) }
@@ -207,10 +247,10 @@ fn query.dict_step(ref s: Str, held: Bool, st: query.Reading) -> query.Reading {
     let name = query.name_at(s, st.i, 0, true);
     let coded = query.is_digit(query.at(s, name.i + 1));
     let code = query.digits(s, name.i + 1);
-    let w = query.word_of(name);
+    let w = name.word;
     query.Reading.reading(
       if coded { code.i + 1 } else { name.i + 1 },
-      query.add_word(st.d, query.mix(w.key), w, if coded { code.part } else { 0 }, held)
+      query.add_word(st.d, query.mix(w.key), w, if coded { code.n } else { 0 }, held)
     )
   } else {
     st
@@ -228,7 +268,7 @@ fn query.dict_steps(ref s: Str, held: Bool, t: query.Tree, st: query.Reading) ->
 }
 
 fn query.with_words(d: query.Dict, held: Bool, ref s: Str) -> query.Dict {
-  query.dict_steps(s, held, query.thousand(), query.Reading.reading(0, d)).d
+  query.dict_steps(s, held, query.rounds(), query.Reading.reading(0, d)).d
 }
 
 // Each word with its code, if it has one. A word can stand in two of these texts: the first one counts.
@@ -477,25 +517,30 @@ type query.Skip { skip(i: i64, over: Bool) }
 
 // `end`: the first byte that ends it; it is left behind. `then`: the byte that must follow it, or -1. `twice`: two of `end` do not end it.
 // At -1 it does not end. `never`: two bytes that must not stand in it, as one number.
-fn query.skip_step(
-  ref s: Str, end: i64, then: i64, twice: Bool, never: i64, st: query.Skip
+fn query.skip_few(
+  ref s: Str, end: i64, then: i64, twice: Bool, never: i64, f: query.Few, i: i64
 ) -> query.Skip {
-  let b = query.at(s, st.i);
-  let c = query.at(s, st.i + 1);
-  if b == end {
-    if twice && c == end {
-      query.Skip.skip(st.i + 2, false)
-    } else if then == -1 {
-      query.Skip.skip(st.i + 1, true)
-    } else if c == then {
-      query.Skip.skip(st.i + 2, true)
-    } else {
-      query.Skip.skip(st.i + 1, false)
-    }
-  } else if b < 1 || b * 256 + c == never {
-    query.Skip.skip(-1, true)
-  } else {
-    query.Skip.skip(st.i + 1, false)
+  match f {
+    end => query.Skip.skip(i, false),
+    more(f) => {
+      let b = query.at(s, i);
+      let c = query.at(s, i + 1);
+      if b == end {
+        if twice && c == end {
+          query.skip_few(s, end, then, twice, never, f, i + 2)
+        } else if then == -1 {
+          query.Skip.skip(i + 1, true)
+        } else if c == then {
+          query.Skip.skip(i + 2, true)
+        } else {
+          query.skip_few(s, end, then, twice, never, f, i + 1)
+        }
+      } else if b < 1 || b * 256 + c == never {
+        query.Skip.skip(-1, true)
+      } else {
+        query.skip_few(s, end, then, twice, never, f, i + 1)
+      }
+    },
   }
 }
 
@@ -503,7 +548,7 @@ fn query.skip_steps(
   ref s: Str, end: i64, then: i64, twice: Bool, never: i64, t: query.Tree, st: query.Skip
 ) -> query.Skip {
   match t {
-    leaf => query.skip_step(s, end, then, twice, never, st),
+    leaf => query.skip_few(s, end, then, twice, never, query.few(), st.i),
     two(a, b) => {
       let st = query.skip_steps(s, end, then, twice, never, a, st);
       if st.over { st } else { query.skip_steps(s, end, then, twice, never, b, st) }
@@ -511,9 +556,20 @@ fn query.skip_steps(
   }
 }
 
+// Behind the blanks from `i` on, or in the middle of many.
+fn query.blanks(ref s: Str, f: query.Few, i: i64) -> i64 {
+  match f {
+    end => i,
+    more(f) => {
+      let b = query.at(s, i);
+      if b == 32 || b == 10 || query.class(b) == 'w' { query.blanks(s, f, i + 1) } else { i }
+    },
+  }
+}
+
 fn query.skip(ref s: Str, i: i64, end: i64, then: i64, twice: Bool, never: i64) -> i64 {
   let st = query.skip_steps(
-    s, end, then, twice, never, query.million(), query.Skip.skip(i, false)
+    s, end, then, twice, never, query.rounds(), query.Skip.skip(i, false)
   );
   if st.over { st.i } else { -1 }
 }
@@ -541,7 +597,7 @@ fn query.cut_or(st: query.Lex, kind: i64, to: i64) -> query.Lex {
 
 fn query.cut_word(ref s: Str, d: query.Dict, st: query.Lex) -> query.Lex {
   let name = query.name_at(s, st.i, 0, true);
-  let w = query.word_of(name);
+  let w = name.word;
   let known(code, held) = query.look_up(d, query.mix(w.key), w);
   if !name.over || query.at(s, name.i) == 39 {
     // `e'..'` and its like are texts with rules of their own.
@@ -553,10 +609,10 @@ fn query.cut_word(ref s: Str, d: query.Dict, st: query.Lex) -> query.Lex {
 
 fn query.cut_quoted(ref s: Str, quote: i64, fold: Bool, st: query.Lex) -> query.Lex {
   let name = query.name_at(s, st.i + 1, quote, fold);
-  if !name.over || name.i < 0 || name.n == 0 {
+  if !name.over || name.i < 0 || name.word.key == 0 {
     query.spoilt(st)
   } else {
-    query.cut(st, query.QUOTED, 0, name.i, query.word_of(name))
+    query.cut(st, query.QUOTED, 0, name.i, name.word)
   }
 }
 
@@ -590,14 +646,14 @@ fn query.cut_digits(ref s: Str, st: query.Lex) -> query.Lex {
     query.cut_power(s, st, all.i)
   } else {
     // A whole number of more than 64 bits is a real one.
-    query.cut_number(s, st, if all.n == 0 { query.WHOLE } else { query.POINT }, all.part, all.i)
+    query.cut_number(s, st, if all.big { query.POINT } else { query.WHOLE }, all.n, all.i)
   }
 }
 
 fn query.cut_param(ref s: Str, post: Bool, st: query.Lex) -> query.Lex {
   let digits = query.digits(s, st.i + 1);
-  let own = if digits.i == st.i + 1 { st.params + 1 } else { digits.part };
-  if own < 1 || 32000 < own || digits.n != 0 || query.in_name(query.at(s, digits.i))
+  let own = if digits.i == st.i + 1 { st.params + 1 } else { digits.n };
+  if own < 1 || 32000 < own || digits.big || query.in_name(query.at(s, digits.i))
     || query.at(s, digits.i) == '?' {
     query.spoilt(st)
   } else if post && own != st.params + 1 {
@@ -633,13 +689,12 @@ fn query.hex_steps(ref s: Str, end: i64, t: query.Tree, st: query.Skip) -> query
 
 fn query.cut_blob(ref s: Str, st: query.Lex) -> query.Lex {
   let end = query.skip(s, st.i + 2, 39, -1, false, -1);
-  let hex = query.hex_steps(s, end, query.million(), query.Skip.skip(st.i + 2, false));
+  let hex = query.hex_steps(s, end, query.rounds(), query.Skip.skip(st.i + 2, false));
   query.cut_or(st, query.HEX, if end < 0 || !hex.over { -1 } else { hex.i })
 }
 
 // `<=`, `<>`, `!=`, `||` and so on are one sign. PostgreSQL makes `%-` and the like one sign, too, which it does not know.
-fn query.cut_sign(ref s: Str, post: Bool, st: query.Lex) -> query.Lex {
-  let b = query.at(s, st.i);
+fn query.cut_long(ref s: Str, post: Bool, b: i64, st: query.Lex) -> query.Lex {
   let c = query.at(s, st.i + 1);
   let both = (b == '<' || b == '>' || b == '!' || b == '=') && c == '=' || b == '<' && c == '>'
     || b == '|' && c == '|';
@@ -652,6 +707,15 @@ fn query.cut_sign(ref s: Str, post: Bool, st: query.Lex) -> query.Lex {
     query.spoilt(st)
   } else {
     query.cut(st, query.SIGN, if both { b * 256 + c } else { b }, to, query.no_word())
+  }
+}
+
+// Brackets, `*`, `+`, `,`, `-`, `.` and `/` stand alone.
+fn query.cut_sign(ref s: Str, post: Bool, b: i64, st: query.Lex) -> query.Lex {
+  if 39 < b && b < 48 {
+    query.cut(st, query.SIGN, b, st.i + 1, query.no_word())
+  } else {
+    query.cut_long(s, post, b, st)
   }
 }
 
@@ -676,13 +740,11 @@ fn query.end_of_line(ref s: Str, t: query.Tree, st: query.Skip) -> query.Skip {
   }
 }
 
-// One piece, one byte between two pieces, or one comment.
-fn query.lex_step(ref s: Str, post: Bool, d: query.Dict, st: query.Lex) -> query.Lex {
+// One piece or one comment. `st.i` is at no blank.
+fn query.lex_piece(ref s: Str, post: Bool, d: query.Dict, st: query.Lex) -> query.Lex {
   let b = query.at(s, st.i);
   let c = query.class(b);
-  if c == 'w' {
-    query.Lex.lex(st.i + 1, st.params, st.out, false)
-  } else if c == 'a' {
+  if c == 'a' {
     if (b == 'x' || b == 'X') && query.at(s, st.i + 1) == 39 && !post {
       query.cut_blob(s, st)
     } else {
@@ -694,13 +756,13 @@ fn query.lex_step(ref s: Str, post: Bool, d: query.Dict, st: query.Lex) -> query
     let next = query.at(s, st.i + 1);
     if b == '-' && next == '-' {
       query.go_on(
-        st, query.end_of_line(s, query.million(), query.Skip.skip(st.i, false)).i
+        st, query.end_of_line(s, query.rounds(), query.Skip.skip(st.i, false)).i
       )
     } else if b == '/' && next == '*' {
       // One comment in another ends in different places in the two dialects.
       query.go_on(st, query.skip(s, st.i + 2, '*', '/', false, 12074))
     } else {
-      query.cut_sign(s, post, st)
+      query.cut_sign(s, post, b, st)
     }
   } else if b == 39 {
     query.cut_or(st, query.QUOTE, query.skip(s, st.i + 1, 39, -1, true, -1))
@@ -717,6 +779,15 @@ fn query.lex_step(ref s: Str, post: Bool, d: query.Dict, st: query.Lex) -> query
     query.cut(st, query.SIGN, b, st.i + 1, query.no_word())
   } else {
     query.spoilt(st)
+  }
+}
+
+fn query.lex_step(ref s: Str, post: Bool, d: query.Dict, st: query.Lex) -> query.Lex {
+  let i = query.blanks(s, query.few(), st.i);
+  if query.class(query.at(s, i)) == 'w' {
+    query.Lex.lex(i, st.params, st.out, false)
+  } else {
+    query.lex_piece(s, post, d, query.Lex.lex(i, st.params, st.out, false))
   }
 }
 
@@ -759,11 +830,11 @@ type query.Pieces { pieces(all: query.Toks, params: i64) }
 fn query.pieces(ref s: Str, post: Bool) -> query.Pieces {
   let d = if post { query.post_words() } else { query.lite_words() };
   let st = query.lex_steps(
-    s, post, d, query.million(), query.Lex.lex(0, 0, query.Toks.end(0), false)
+    s, post, d, query.rounds(), query.Lex.lex(0, 0, query.Toks.end(0), false)
   );
   let st = if st.over { st } else { query.spoilt(st) };
   let last = query.Toks.end(st.i);
   query.Pieces.pieces(
-    query.turn_steps(query.million(), query.Turn.turn(st.out, last)).out, st.params
+    query.turn_steps(query.rounds(), query.Turn.turn(st.out, last)).out, st.params
   )
 }

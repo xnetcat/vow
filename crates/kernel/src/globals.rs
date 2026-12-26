@@ -83,11 +83,42 @@ pub(crate) struct Global {
     pub checked: bool,
 }
 
+pub(crate) type Table = HashMap<Name, Global, Fast>;
+
+/// Hashing for the names of the globals, which every step of an evaluation looks up: eight letters at a time, and the same in every run.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Fast;
+
+#[derive(Default)]
+pub(crate) struct FastHasher(u64);
+
+impl std::hash::BuildHasher for Fast {
+    type Hasher = FastHasher;
+    fn build_hasher(&self) -> FastHasher {
+        FastHasher::default()
+    }
+}
+
+impl std::hash::Hasher for FastHasher {
+    fn finish(&self) -> u64 {
+        // The table goes by the low bits, and the high ones are mixed best.
+        self.0.rotate_left(26)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        let mut take = |n: u64| self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+        for c in &mut chunks {
+            take(u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]));
+        }
+        take(chunks.remainder().iter().fold(1, |n, b| n << 8 | u64::from(*b)));
+    }
+}
+
 /// The globals by name: those that were declared here, and those that are read from elsewhere when they are first asked
 /// for ([`Later`]). A clone shares the table until one of the two declares something.
 #[derive(Clone, Default)]
 pub(crate) struct Globals {
-    here: Rc<HashMap<Name, Global>>,
+    here: Rc<Table>,
     before: Option<Before>,
 }
 
@@ -96,7 +127,7 @@ pub(crate) struct Globals {
 struct Before {
     /// What every environment has from the start and, while a declaration is registered, what was declared here so far: it
     /// can stand on both. Of the declarations that wait for this one it knows nothing: they come after it.
-    around: Vec<Rc<HashMap<Name, Global>>>,
+    around: Vec<Rc<Table>>,
     from: Rc<dyn Later>,
     /// By place. `None` in a cell: it cannot be read.
     read: Rc<[OnceCell<Option<Global>>]>,
@@ -115,7 +146,7 @@ impl Before {
 
     /// The global at `place`. The first time its declaration is read and registered as [`crate::Env::assume_decl`]
     /// does it, in an environment that has all but this declaration.
-    fn get(&self, place: usize, here: &Rc<HashMap<Name, Global>>) -> Option<&Global> {
+    fn get(&self, place: usize, here: &Rc<Table>) -> Option<&Global> {
         let cell = self.read.get(place)?;
         if cell.get().is_none() {
             for (p, g) in self.register(place, here).unwrap_or_default() {
@@ -126,7 +157,7 @@ impl Before {
         cell.get_or_init(|| None).as_ref()
     }
 
-    fn register(&self, place: usize, here: &Rc<HashMap<Name, Global>>) -> Option<Vec<(usize, Global)>> {
+    fn register(&self, place: usize, here: &Rc<Table>) -> Option<Vec<(usize, Global)>> {
         let decl = self.from.decl(place)?;
         let places: Vec<usize> = brings(&decl).iter().filter_map(|n| self.from.place(n)).collect();
         // A long chain of declarations gets here once for each, one in the other.

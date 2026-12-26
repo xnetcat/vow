@@ -37,6 +37,23 @@ pub(crate) struct Clo {
     pub body: TermRef,
 }
 
+/// The values of the variables of a term that is evaluated: those that it was given and, behind them, those that were bound on the way.
+struct Here<'e> {
+    outer: &'e [V],
+    own: Vec<V>,
+}
+
+impl Here<'_> {
+    /// The value of the variable with de Bruijn index `idx`.
+    fn get(&self, idx: usize) -> Option<&V> {
+        let from_end = |of: &[V], i: usize| of.len().checked_sub(i + 1);
+        match idx.checked_sub(self.own.len()) {
+            None => self.own.get(from_end(&self.own, idx)?),
+            Some(idx) => self.outer.get(from_end(self.outer, idx)?),
+        }
+    }
+}
+
 pub(crate) enum Val {
     Type(u32),
     /// The sort of linear types.
@@ -123,9 +140,8 @@ pub(crate) const QUOTE_LIMIT: usize = 1_000_000;
 type Memo = (HashSet<(usize, usize)>, Vec<(V, V)>);
 
 /// Steps that one declaration may take: one per call of `eval`, `conv` and `quote` on a
-/// value, and one per environment entry copied into a closure or an extended
-/// environment (so the memory those copies can hold is bounded by the budget too: a step
-/// that copies a thousand-entry environment costs a thousand). Evaluation terminates on well-typed terms, but it can take astronomically long
+/// value, and one per environment entry copied into a closure (so the memory those copies can hold is bounded by the budget
+/// too: a step that copies a thousand-entry environment costs a thousand). Evaluation terminates on well-typed terms, but it can take astronomically long
 /// (comparing two numerals of size `2^40`), so the kernel counts work deterministically
 /// and gives up, rejecting the declaration with `E2038`, when it runs out.
 pub(crate) const STEP_LIMIT: u64 = 20_000_000;
@@ -246,6 +262,8 @@ pub(crate) struct Ev<'g> {
     /// of the variable. Its caller keeps those values alive.
     named: RefCell<Option<HashMap<usize, usize>>>,
     pub budget: Rc<Budget>,
+    /// `false` and `true`.
+    bools: [Name; 2],
 }
 
 /// The most `let`s that [`only_auto`] looks behind, more than a proof by the solver has laws. A longer proof is evaluated as it stands.
@@ -271,11 +289,16 @@ impl<'g> Ev<'g> {
 
     /// An evaluator drawing on `budget`, shared with others working on one declaration.
     pub fn with_budget(g: &'g Globals, budget: Rc<Budget>) -> Self {
-        Ev { g, memo: RefCell::new((HashSet::new(), Vec::new())), fuel: Cell::new(0), named: RefCell::new(None), budget }
+        let bools = [BOOL_FALSE.into(), BOOL_TRUE.into()];
+        Ev { g, memo: RefCell::new((HashSet::new(), Vec::new())), fuel: Cell::new(0), named: RefCell::new(None), budget, bools }
     }
 
     /// The value of `t`; an ill-formed value once the budget is spent.
     pub fn eval(&self, env: &[V], t: &Term) -> V {
+        self.eval_in(&mut Here { outer: env, own: Vec::new() }, t)
+    }
+
+    fn eval_in(&self, env: &mut Here, t: &Term) -> V {
         if !self.budget.enter() {
             return vbad();
         }
@@ -284,88 +307,128 @@ impl<'g> Ev<'g> {
         v
     }
 
-    fn eval_here(&self, env: &[V], t: &Term) -> V {
+    fn eval_here(&self, env: &mut Here, t: &Term) -> V {
         match t {
-            Term::Var { idx, .. } => {
-                let i = *idx as usize;
-                if i < env.len() {
-                    env[env.len() - 1 - i].clone()
-                } else {
-                    vbad()
-                }
-            }
+            Term::Var { idx, .. } => env.get(*idx as usize).cloned().unwrap_or_else(vbad),
             Term::Global { name, .. } => self.unfold(name.clone(), Vec::new()),
-            Term::Type { level, .. } => Rc::new(Val::Type(*level)),
-            Term::Pi { mult, name, dom, cod, .. } => {
-                Rc::new(Val::Pi(*mult, name.clone(), self.eval(env, dom), Clo { env: self.capture(env), body: cod.clone() }))
-            }
-            Term::Lam { mult, name, dom, body, .. } => {
-                Rc::new(Val::Lam(*mult, name.clone(), self.eval(env, dom), Clo { env: self.capture(env), body: body.clone() }))
-            }
-            Term::App { fun, arg, .. } => {
-                let f = self.eval(env, fun);
-                let a = self.eval(env, arg);
-                self.apply(&f, a)
-            }
+            Term::App { fun, arg, .. } => self.eval_call(env, fun, arg),
+            Term::Int { value, .. } => Rc::new(Val::Int(*value)),
+            Term::Str { bytes, .. } => Rc::new(Val::Str(bytes.clone())),
             Term::Auto { .. } => Rc::new(Val::Neu(Head::Auto, Vec::new())),
             // The laws, which may be long proofs themselves, are not evaluated for that.
             Term::Let { .. } if only_auto(t) => Rc::new(Val::Neu(Head::Auto, Vec::new())),
             Term::Let { val, body, .. } => {
-                let v = self.eval(env, val);
-                self.eval(&self.extend(env, [v]), body)
+                let v = self.eval_in(env, val);
+                let before = env.own.len();
+                env.own.push(v);
+                let v = self.eval_in(env, body);
+                env.own.truncate(before);
+                v
             }
-            Term::Int { value, .. } => Rc::new(Val::Int(*value)),
-            Term::Eq { ty, lhs, rhs, .. } => Rc::new(Val::Eq(self.eval(env, ty), self.eval(env, lhs), self.eval(env, rhs))),
-            Term::Refl { ty, val, .. } => Rc::new(Val::Refl(self.eval(env, ty), self.eval(env, val))),
-            Term::EqElim { ty, lhs, rhs, motive, proof, base, .. } => {
-                let h = self.eval(env, proof);
-                if let Val::Refl(..) = &*h {
-                    return self.eval(env, base);
-                }
-                let parts = [self.eval(env, ty), self.eval(env, lhs), self.eval(env, rhs), self.eval(env, motive), h, self.eval(env, base)];
-                Rc::new(Val::Neu(Head::Elim(Rc::new(parts)), Vec::new()))
-            }
-            Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, .. } => {
-                let s = self.eval(env, scrut);
-                if let Some(v) = self.reduce_match(env, &s, eq_name.is_some(), arms) {
+            Term::Match { scrut, eq_name, arms, .. } => {
+                let s = self.eval_in(env, scrut);
+                let before = env.own.len();
+                if let Some(body) = self.reduce_match(env, &s, eq_name.is_some(), arms) {
+                    drop(s);
+                    let v = self.eval_in(env, body);
+                    env.own.truncate(before);
                     return v;
                 }
-                let (Some(st), Some(m)) = (scrut_ty, motive) else {
-                    // Only unelaborated input lacks these; the checker never evaluates it.
-                    return vbad();
-                };
-                let stuck = Stuck {
-                    call: None,
-                    borrow: *borrow,
-                    scrut: s,
-                    scrut_ty: self.eval(env, st),
-                    eq_name: eq_name.clone(),
-                    motive_name: m.name.clone(),
-                    motive: Clo { env: self.capture(env), body: m.body.clone() },
-                    arms: arms
-                        .iter()
-                        .map(|a| StuckArm {
-                            ctor: a.ctor.clone(),
-                            binders: a.binders.clone(),
-                            mults: a.mults.clone(),
-                            span: a.span,
-                            body: Clo { env: self.capture(env), body: a.body.clone() },
-                        })
-                        .collect(),
-                };
-                Rc::new(Val::Neu(Head::Match(Rc::new(stuck)), Vec::new()))
+                self.stuck_match(env, s, t)
+            }
+            _ => self.eval_other(env, t),
+        }
+    }
+
+    /// The call `fun(arg)`. The arguments of a global are gathered before it is looked at, so that a call of five arguments does not
+    /// go by way of five values.
+    fn eval_call(&self, env: &mut Here, fun: &Term, arg: &Term) -> V {
+        let (mut head, mut count) = (fun, 1);
+        while let Term::App { fun, .. } = head {
+            (head, count) = (&**fun, count + 1);
+        }
+        let Term::Global { name, .. } = head else {
+            let f = self.eval_in(env, fun);
+            let a = self.eval_in(env, arg);
+            return self.apply(&f, a);
+        };
+        let mut args = Vec::with_capacity(count);
+        args.push(self.eval_in(env, arg));
+        let mut rest = fun;
+        while let Term::App { fun, arg, .. } = rest {
+            args.push(self.eval_in(env, arg));
+            rest = fun;
+        }
+        args.reverse();
+        let arity = match self.g.get(name).map(|g| &g.kind) {
+            Some(Kind::Fn { arity, .. }) => *arity,
+            Some(Kind::Builtin(op)) => op.arity(),
+            _ => count,
+        };
+        if arity >= count {
+            return self.unfold(name.clone(), args);
+        }
+        let more = args.split_off(arity);
+        more.into_iter().fold(self.unfold(name.clone(), args), |f, a| self.apply(&f, a))
+    }
+
+    /// The terms that a computation seldom meets.
+    #[inline(never)]
+    fn eval_other(&self, env: &mut Here, t: &Term) -> V {
+        match t {
+            Term::Type { level, .. } => Rc::new(Val::Type(*level)),
+            Term::Pi { mult, name, dom, cod, .. } => {
+                Rc::new(Val::Pi(*mult, name.clone(), self.eval_in(env, dom), Clo { env: self.capture_here(env), body: cod.clone() }))
+            }
+            Term::Lam { mult, name, dom, body, .. } => {
+                Rc::new(Val::Lam(*mult, name.clone(), self.eval_in(env, dom), Clo { env: self.capture_here(env), body: body.clone() }))
+            }
+            Term::Eq { ty, lhs, rhs, .. } => {
+                Rc::new(Val::Eq(self.eval_in(env, ty), self.eval_in(env, lhs), self.eval_in(env, rhs)))
+            }
+            Term::Refl { ty, val, .. } => Rc::new(Val::Refl(self.eval_in(env, ty), self.eval_in(env, val))),
+            Term::EqElim { ty, lhs, rhs, motive, proof, base, .. } => {
+                let h = self.eval_in(env, proof);
+                if let Val::Refl(..) = &*h {
+                    return self.eval_in(env, base);
+                }
+                let [ty, lhs, rhs, motive] = [ty, lhs, rhs, motive].map(|t| self.eval_in(env, t));
+                Rc::new(Val::Neu(Head::Elim(Rc::new([ty, lhs, rhs, motive, h, self.eval_in(env, base)])), Vec::new()))
             }
             Term::Hole { .. } => Rc::new(Val::Neu(Head::Hole, Vec::new())),
             Term::Own { .. } => Rc::new(Val::Own),
-            Term::Str { bytes, .. } => Rc::new(Val::Str(bytes.clone())),
             Term::Float { bits, .. } => Rc::new(Val::Float(canonical_f64(*bits))),
-            Term::Loop { .. }
-            | Term::Continue { .. }
-            | Term::Break { .. }
-            | Term::Field { .. }
-            | Term::LeftOut { .. }
-            | Term::ByType { .. } => vbad(),
+            _ => vbad(),
         }
+    }
+
+    /// The value of the match `t`, whose scrutinee has the value `scrut`, which is no constructor.
+    #[inline(never)]
+    fn stuck_match(&self, env: &mut Here, scrut: V, t: &Term) -> V {
+        let Term::Match { scrut_ty: Some(st), eq_name, motive: Some(m), arms, borrow, .. } = t else {
+            // Only unelaborated input lacks these; the checker never evaluates it.
+            return vbad();
+        };
+        let stuck = Stuck {
+            call: None,
+            borrow: *borrow,
+            scrut,
+            scrut_ty: self.eval_in(env, st),
+            eq_name: eq_name.clone(),
+            motive_name: m.name.clone(),
+            motive: Clo { env: self.capture_here(env), body: m.body.clone() },
+            arms: arms
+                .iter()
+                .map(|a| StuckArm {
+                    ctor: a.ctor.clone(),
+                    binders: a.binders.clone(),
+                    mults: a.mults.clone(),
+                    span: a.span,
+                    body: Clo { env: self.capture_here(env), body: a.body.clone() },
+                })
+                .collect(),
+        };
+        Rc::new(Val::Neu(Head::Match(Rc::new(stuck)), Vec::new()))
     }
 
     /// The constructor of a fully applied constructor value: its data type, bare name
@@ -384,34 +447,33 @@ impl<'g> Ev<'g> {
         env.to_vec()
     }
 
-    /// `env` followed by `extra`, charged to the budget.
-    fn extend(&self, env: &[V], extra: impl IntoIterator<Item = V>) -> Vec<V> {
-        let mut e = self.capture(env);
-        e.extend(extra);
-        e
+    fn capture_here(&self, env: &Here) -> Vec<V> {
+        self.budget.copied(env.outer.len() + env.own.len());
+        env.outer.iter().chain(&env.own).cloned().collect()
     }
 
     pub fn is_ctor_app(&self, v: &Val) -> bool {
         self.as_ctor(v).is_some()
     }
 
-    fn reduce_match(&self, env: &[V], s: &V, has_eq: bool, arms: &[Arm]) -> Option<V> {
+    /// The body of the arm for the constructor `s`, whose fields are put into `env`.
+    fn reduce_match<'t>(&self, env: &mut Here, s: &V, has_eq: bool, arms: &'t [Arm]) -> Option<&'t Term> {
         let (data, bare, params, args) = self.as_ctor(s)?;
         let arm = arms.iter().find(|a| a.ctor == *bare)?;
-        let mut e = self.extend(env, args[params..].iter().cloned());
+        env.own.extend(args[params..].iter().cloned());
         if has_eq {
             let dty = Rc::new(Val::Neu(Head::Global(data.clone()), args[..params].to_vec()));
-            e.push(Rc::new(Val::Refl(dty, s.clone())));
+            env.own.push(Rc::new(Val::Refl(dty, s.clone())));
         }
-        Some(self.eval(&e, &arm.body))
+        Some(&arm.body)
     }
 
     pub fn inst(&self, c: &Clo, v: V) -> V {
-        self.eval(&self.extend(&c.env, [v]), &c.body)
+        self.eval_in(&mut Here { outer: &c.env, own: vec![v] }, &c.body)
     }
 
     pub fn inst_n(&self, c: &Clo, vs: &[V]) -> V {
-        self.eval(&self.extend(&c.env, vs.iter().cloned()), &c.body)
+        self.eval_in(&mut Here { outer: &c.env, own: vs.to_vec() }, &c.body)
     }
 
     pub fn apply(&self, f: &V, a: V) -> V {
@@ -456,7 +518,7 @@ impl<'g> Ev<'g> {
                 }
             }
             Some(Kind::Builtin(op)) if sp.len() == op.arity() => {
-                if let Some(v) = compute(*op, &sp) {
+                if let Some(v) = self.compute(*op, &sp) {
                     return v;
                 }
             }
@@ -482,6 +544,39 @@ impl<'g> Ev<'g> {
             _ => {}
         }
         Rc::new(Val::Neu(Head::Global(name), sp))
+    }
+
+    /// Computes a saturated `i64` builtin on literals. Division and remainder by zero stay
+    /// stuck: they are only reachable with a false proof of non-zeroness.
+    fn compute(&self, op: Op, sp: &[V]) -> Option<V> {
+        let int = |n: i64| Some(Rc::new(Val::Int(n)));
+        let truth = |b: bool| Rc::new(Val::Neu(Head::Global(self.bools[usize::from(b)].clone()), Vec::new()));
+        if let (Op::Ctz, [a]) = (op, sp) {
+            // 64 for 0.
+            return if let Val::Int(a) = &**a { int(i64::from(a.trailing_zeros())) } else { None };
+        }
+        let (Val::Int(a), Val::Int(b)) = (&*sp[0], &*sp[1]) else { return None };
+        let (a, b) = (*a, *b);
+        match op {
+            Op::Add => int(a.wrapping_add(b)),
+            Op::Sub => int(a.wrapping_sub(b)),
+            Op::Mul => int(a.wrapping_mul(b)),
+            Op::Div if b != 0 => int(a.wrapping_div(b)),
+            Op::Rem if b != 0 => int(a.wrapping_rem(b)),
+            Op::Div | Op::Rem => None,
+            Op::And => int(a & b),
+            Op::Or => int(a | b),
+            Op::Xor => int(a ^ b),
+            // The count modulo 64: `as u32` keeps its low 32 bits, and `wrapping_sh*` the low
+            // six of those.
+            Op::Shl => int(a.wrapping_shl(b as u32)),
+            Op::ShrU => int((a as u64).wrapping_shr(b as u32) as i64),
+            Op::ShrS => int(a.wrapping_shr(b as u32)),
+            Op::Eq => Some(truth(a == b)),
+            Op::Lt => Some(truth(a < b)),
+            Op::Le => Some(truth(a <= b)),
+            Op::Ctz => None,
+        }
     }
 
     /// The value of a function without parameters and with this body, if that is a value of data alone and not too large to
@@ -801,10 +896,6 @@ impl<'g> Ev<'g> {
     }
 }
 
-fn vbool(b: bool) -> V {
-    vglobal(if b { BOOL_TRUE } else { BOOL_FALSE })
-}
-
 /// Whether `g`, declared as `Str.len`, is the builtin of that name: `(ref s: Str) -> i64`. A
 /// literal exists only where `Str` is the builtin type.
 fn measures_strings(g: &Global) -> bool {
@@ -824,38 +915,6 @@ fn reads_strings(g: &Global) -> bool {
             e.link == Link::Builtin && named(&s.ty, STR) && named(&i.ty, I64) && named(&e.ret, I64)
         }
         _ => false,
-    }
-}
-
-/// Computes a saturated `i64` builtin on literals. Division and remainder by zero stay
-/// stuck: they are only reachable with a false proof of non-zeroness.
-fn compute(op: Op, sp: &[V]) -> Option<V> {
-    let int = |n: i64| Some(Rc::new(Val::Int(n)));
-    if let (Op::Ctz, [a]) = (op, sp) {
-        // 64 for 0.
-        return if let Val::Int(a) = &**a { int(i64::from(a.trailing_zeros())) } else { None };
-    }
-    let (Val::Int(a), Val::Int(b)) = (&*sp[0], &*sp[1]) else { return None };
-    let (a, b) = (*a, *b);
-    match op {
-        Op::Add => int(a.wrapping_add(b)),
-        Op::Sub => int(a.wrapping_sub(b)),
-        Op::Mul => int(a.wrapping_mul(b)),
-        Op::Div if b != 0 => int(a.wrapping_div(b)),
-        Op::Rem if b != 0 => int(a.wrapping_rem(b)),
-        Op::Div | Op::Rem => None,
-        Op::And => int(a & b),
-        Op::Or => int(a | b),
-        Op::Xor => int(a ^ b),
-        // The count modulo 64: `as u32` keeps its low 32 bits, and `wrapping_sh*` the low
-        // six of those.
-        Op::Shl => int(a.wrapping_shl(b as u32)),
-        Op::ShrU => int((a as u64).wrapping_shr(b as u32) as i64),
-        Op::ShrS => int(a.wrapping_shr(b as u32)),
-        Op::Eq => Some(vbool(a == b)),
-        Op::Lt => Some(vbool(a < b)),
-        Op::Le => Some(vbool(a <= b)),
-        Op::Ctz => None,
     }
 }
 

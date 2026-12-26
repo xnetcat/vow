@@ -130,7 +130,7 @@ fn query.pass_steps(stop: i64, t: query.Tree, st: query.Pass) -> query.Pass {
 }
 
 fn query.pass(i: query.Toks, stop: i64) -> query.Toks {
-  query.pass_steps(stop, query.million(), query.Pass.pass(i, 0, false)).i
+  query.pass_steps(stop, query.rounds(), query.Pass.pass(i, 0, false)).i
 }
 
 // Behind the bracket that closes the one before `i`.
@@ -344,7 +344,7 @@ fn query.read_col(ref s: Str, post: Bool, name: query.Tok, st: query.Body) -> qu
   let serial = post && (typed.code == 97 || typed.code == 98);
   let kind = if post { query.post_type(typed.code) } else { query.lite_type(typed.bits) };
   let c = query.col_steps(
-    post, exact, query.thousand(),
+    post, exact, query.rounds(),
     query.Col.col(typed.i, kind, !serial, serial, false, false, false, false)
   );
   query.add_col(name.word, c, exact, st)
@@ -474,7 +474,7 @@ fn query.read_table(ref s: Str, post: Bool, i: query.Toks, st: query.Read) -> qu
     query.Read.read(open.here, st.tables, 2)
   } else {
     let body = query.body_steps(
-      s, post, query.thousand(), query.Body.body(open.next, query.Cols.nil, query.Keys.nil, 0, 1, 0)
+      s, post, query.rounds(), query.Body.body(open.next, query.Cols.nil, query.Keys.nil, 0, 1, 0)
     );
     let after = query.tok(body.i);
     if body.state != 1 || query.is(after, query.INHERITS) || query.is(after, query.WITHOUT)
@@ -555,7 +555,7 @@ fn query.read_steps(ref s: Str, post: Bool, t: query.Tree, st: query.Read) -> qu
 
 fn query.read(ref s: Str, post: Bool) -> query.Told {
   let st = query.read_steps(
-    s, post, query.million(), query.Read.read(query.pieces(s, post).all, query.Tables.nil, 0)
+    s, post, query.rounds(), query.Read.read(query.pieces(s, post).all, query.Tables.nil, 0)
   );
   if st.state == 1 {
     query.Told.told(query.turn_tables(st.tables, query.Tables.nil))

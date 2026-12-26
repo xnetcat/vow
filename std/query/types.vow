@@ -196,8 +196,26 @@ fn query.letters_steps(
   }
 }
 
+// The same by the code of a word that is known, or -1.
+fn query.known_bits(code: i64) -> i64 {
+  if 79 < code && code < 84 {
+    1
+  } else if code == 84 || code == 85 {
+    8
+  } else if code == 86 || code == 87 {
+    2
+  } else {
+    -1
+  }
+}
+
 fn query.type_bits(ref s: Str, t: query.Tok) -> i64 {
-  query.letters_steps(s, t.to, query.thousand(), query.Letters.letters(0, t.from, 0)).bits
+  let known = query.known_bits(t.code);
+  if known < 0 {
+    query.letters_steps(s, t.to, query.rounds(), query.Letters.letters(0, t.from, 0)).bits
+  } else {
+    known
+  }
 }
 
 fn query.has_bit(bits: i64, b: i64) -> Bool { i64.and(bits, b) != 0 }

@@ -1390,7 +1390,7 @@ fn query.is_there(i: query.Toks) -> Bool { query.last(i) != -1 }
 // `end`: where to stop, or -1 for the end of the select.
 fn query.peek(i: query.Toks, end: i64) -> query.Peek {
   query.peek_steps(
-    query.million(), end, query.Peek.peek(i, 0, query.nowhere(), false, query.nowhere(), false)
+    query.rounds(), end, query.Peek.peek(i, 0, query.nowhere(), false, query.nowhere(), false)
   )
 }
 
@@ -1547,7 +1547,7 @@ fn query.do_picked(
     )
   } else if e.post && query.is_there(s.group) {
     let by = query.list_steps(
-      sc, outs, query.thousand(),
+      sc, outs, query.rounds(),
       query.List.list(s.group, query.Groups.nil, query.Verdict.good, false)
     );
     if query.is_good(by.v) {
@@ -2077,7 +2077,7 @@ fn query.do_conflict(
   } else {
     let word = query.name_at("excluded", 0, 0, true);
     let both = query.plain(
-      query.Scope.entry(query.word_of(word), cols, main, false, 1, !e.post, sc)
+      query.Scope.entry(word.word, cols, main, false, 1, !e.post, sc)
     );
     query.go(
       set.next, 0, seen,
@@ -2303,7 +2303,7 @@ fn query.insert(e: query.Env, name: query.Tok) -> query.St {
       let own = query.own_cols(cols);
       let picks = if named {
         query.pick_steps(
-          cols, query.thousand(),
+          cols, query.rounds(),
           query.Picks.picks(a.next, query.Cols.nil, query.Verdict.good, false)
         )
       } else {
@@ -2444,7 +2444,7 @@ fn query.ended(asked: i64, given: i64, w: query.Toks, st: query.St) -> query.Ver
     } else if query.is_good(v) {
       let have = query.in_order(outs, query.Cols.nil);
       let r = query.want_steps(
-        have, query.thousand(), query.Wants.wants(w, query.Verdict.good, false)
+        have, query.rounds(), query.Wants.wants(w, query.Verdict.good, false)
       );
       if r.over { r.v } else { query.Verdict.long }
     } else {
@@ -2464,7 +2464,7 @@ fn query.verdict(
       let e = query.Env.env(post, tables, kinds);
       query.ended(
         p.params, query.size(kinds), query.pieces(w, post).all,
-        query.steps(e, query.million(), query.begin(e, p.all))
+        query.steps(e, query.rounds(), query.begin(e, p.all))
       )
     },
   }

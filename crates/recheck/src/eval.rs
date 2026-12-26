@@ -80,14 +80,24 @@ struct Scope {
     outer: usize,
 }
 
+/// The variables that were bound at one place: `last` is the innermost one, if it stands alone, and `before` are the others, the innermost
+/// last.
 struct Bound {
-    value: Later,
+    last: Option<Later>,
+    before: Vec<Later>,
     rest: Option<Rc<Bound>>,
 }
 
 impl Scope {
-    fn with(&self, value: Later) -> Scope {
-        Scope { bound: Some(Rc::new(Bound { value, rest: self.bound.clone() })), outer: self.outer }
+    fn with(self, value: Later) -> Scope {
+        Scope { bound: Some(Rc::new(Bound { last: Some(value), before: Vec::new(), rest: self.bound })), outer: self.outer }
+    }
+
+    fn with_all(self, before: Vec<Later>) -> Scope {
+        if before.is_empty() {
+            return self;
+        }
+        Scope { bound: Some(Rc::new(Bound { last: None, before, rest: self.bound })), outer: self.outer }
     }
 }
 
@@ -108,6 +118,8 @@ struct Eval<'m, 'g> {
     ctx: &'m Ctx,
     /// The values of the variables of the context, by their number from the outside.
     outer: RefCell<HashMap<usize, Later, Fast>>,
+    /// `false` and `true`, once they were asked for.
+    truth: [OnceCell<Val>; 2],
 }
 
 /// The value of `t`, a call of a function or a `match` that gives a whole number or a truth value, if all variables in it have
@@ -116,7 +128,7 @@ pub(crate) fn value(m: &Machine, ctx: &Ctx, t: &TermRef) -> R<Option<TermRef>> {
     if m.stuck.get() >= MOST_STUCK || !gives_literal(m, t) || !known(m, ctx, t)? {
         return Ok(None);
     }
-    let e = Eval { m, ctx, outer: RefCell::default() };
+    let e = Eval { m, ctx, outer: RefCell::default(), truth: Default::default() };
     match e.eval(Scope { bound: None, outer: ctx.len() }, t.clone()) {
         Ok(Val::Int(value)) => Ok(Some(mk(Term::Int { value, span: Span::NONE }))),
         Ok(Val::Ctor { data, index, .. }) if &*data.name == BOOL => {
@@ -185,7 +197,7 @@ fn constant(m: &Machine, body: &TermRef, kept: &Kept) -> Option<Later> {
     // It has steps of its own, so that it is the same whoever asks first. The stack is that of the one who asks.
     let mut own = Machine::new(m.g, FUEL, m.span.get());
     own.depth = m.depth.clone();
-    let e = Eval { m: &own, ctx: &Ctx::default(), outer: RefCell::default() };
+    let e = Eval { m: &own, ctx: &Ctx::default(), outer: RefCell::default(), truth: Default::default() };
     let v = match e.eval(Scope::default(), body.clone()) {
         Ok(v) => Some(is(v)).filter(|v| e.finish(v, 0, &Cell::new(0))),
         Err(Stop::Out(d)) if d.code == E_TOO_DEEP => return None,
@@ -209,10 +221,16 @@ impl Eval<'_, '_> {
         let mut at = &scope.bound;
         let mut left = idx as usize;
         while let Some(b) = at {
-            if left == 0 {
-                return Ok(b.value.clone());
+            if let Some(v) = &b.last {
+                if left == 0 {
+                    return Ok(v.clone());
+                }
+                left -= 1;
             }
-            left -= 1;
+            match b.before.len().checked_sub(left + 1) {
+                Some(i) => return b.before.get(i).cloned().ok_or(Stop::Stuck),
+                None => left -= b.before.len(),
+            }
             at = &b.rest;
         }
         let level = scope.outer.checked_sub(left + 1).ok_or(Stop::Stuck)?;
@@ -250,10 +268,14 @@ impl Eval<'_, '_> {
     }
 
     fn boolean(&self, b: bool) -> V<Val> {
+        if let Some(v) = self.truth[usize::from(b)].get() {
+            return Ok(v.clone());
+        }
         let Some(Kind::Ctor { data, index }) = self.m.g.get(if b { BOOL_TRUE } else { BOOL_FALSE }).map(|g| &g.kind) else {
             return Err(Stop::Stuck);
         };
-        Ok(Val::Ctor { data: data.clone(), index: *index, fields: Rc::new([]) })
+        let v = Val::Ctor { data: data.clone(), index: *index, fields: Rc::new([]) };
+        Ok(self.truth[usize::from(b)].get_or_init(|| v).clone())
     }
 
     /// The value of `t`. `args` are the arguments that `t` is applied to, the last one first.
@@ -278,20 +300,22 @@ impl Eval<'_, '_> {
                     if self.m.acts(val)? {
                         return Err(Stop::Stuck);
                     }
-                    scope = scope.with(self.later(&scope, val)?);
+                    let v = self.later(&scope, val)?;
+                    scope = scope.with(v);
                     body.clone()
                 }
                 Term::Match { scrut, eq_name, arms, .. } => {
-                    let v = self.eval(scope.clone(), scrut.clone())?;
+                    let v = match &**scrut {
+                        Term::Var { idx, .. } => self.force(&self.variable(&scope, *idx)?)?,
+                        _ => self.eval(scope.clone(), scrut.clone())?,
+                    };
                     let Val::Ctor { data, index, fields } = v else { return Err(Stop::Stuck) };
                     let ctor = data.ctors.get(index).ok_or(Stop::Stuck)?;
                     let arm = arms.iter().find(|a| a.ctor == ctor.name).ok_or(Stop::Stuck)?;
                     if arm.binders.len() != fields.len() {
                         return Err(Stop::Stuck);
                     }
-                    for f in fields.iter() {
-                        scope = scope.with(f.clone());
-                    }
+                    scope = scope.with_all(fields.to_vec());
                     if eq_name.is_some() {
                         scope = scope.with(is(Val::Refl));
                     }
@@ -311,7 +335,7 @@ impl Eval<'_, '_> {
                         }
                     }
                 }
-                Term::Global { name, .. } => match self.apply(Val::Part(name.clone(), Rc::default()), &mut args)? {
+                Term::Global { name, .. } => match self.call(name, &[], &mut args)? {
                     Applied::Done(v) => return Ok(v),
                     Applied::Body(s, body) => {
                         scope = s;
@@ -343,7 +367,7 @@ impl Eval<'_, '_> {
         }
     }
 
-    fn call(&self, name: &Name, given: &Rc<Vec<Later>>, args: &mut Vec<Later>) -> V<Applied> {
+    fn call(&self, name: &Name, given: &[Later], args: &mut Vec<Later>) -> V<Applied> {
         let kind = &self.m.g.get(name).ok_or(Stop::Stuck)?.kind;
         let arity = match kind {
             Kind::Fn { arity, body: Some(_), .. } => *arity,
@@ -364,7 +388,12 @@ impl Eval<'_, '_> {
             return Ok(Applied::Done(Val::Part(name.clone(), Rc::new(all))));
         }
         let from = args.len() - missing;
-        let mine: Vec<Later> = given.iter().cloned().chain(args.drain(from..).rev()).collect();
+        let mine: Vec<Later> = if given.is_empty() && from == 0 {
+            args.reverse();
+            std::mem::take(args)
+        } else {
+            given.iter().cloned().chain(args.drain(from..).rev()).collect()
+        };
         let int = |n: i64| Ok(Val::Int(n));
         let v = match kind {
             Kind::Fn { body: Some(body), rec_arg, kept, .. } => {
@@ -377,8 +406,7 @@ impl Eval<'_, '_> {
                         return self.force(&v).and_then(|v| self.apply(v, args));
                     }
                 }
-                let scope = mine.into_iter().fold(Scope::default(), |s, a| s.with(a));
-                return Ok(Applied::Body(scope, body.clone()));
+                return Ok(Applied::Body(Scope::default().with_all(mine), body.clone()));
             }
             Kind::Ctor { data, index } => {
                 Ok(Val::Ctor { data: data.clone(), index: *index, fields: mine[data.params.len()..].iter().cloned().collect() })
