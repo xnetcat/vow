@@ -239,6 +239,38 @@ fn what_depends_on_the_outside_always_runs() {
     assert_eq!(said(&test_in(&dir, &["t.vow"]))[1], "FAIL t.vow: test.stat: returned false");
 }
 
+/// Some operations have no kind in `vow effects`, because they do nothing to anything: they only ask. What they say can be another thing the next time.
+/// The ciphers of the library ask what the processor can do and give the same either way, so tests with them are remembered.
+#[test]
+fn what_only_asks_the_system_always_runs() {
+    let dir = TempDir::new("remembered-asks");
+    let text = r#"import "std/process.vow";
+import "std/pty.vow";
+import "std/term.vow";
+import "std/crypto/hard.vow";
+import "std/crypto/sha2.vow";
+proc mine() -> i64 { process.id() }
+proc test.number() -> Bool { mine() > 1 }
+proc test.processor() -> Bool { let has = hard.has(1); has || !has }
+proc test.pair() -> Bool { match pty.open(80, 24) { ok(outside, inside) => { io.close(outside); io.close(inside); true }, error(_) => true } }
+proc test.starts() -> Bool { match process.run(process.command("true")) { exited(n) => n == 0, _ => true } }
+proc test.digest() -> Bool { let s = sha2.of(256, "abc"); let n = Str.len(s); Str.drop(s); n > 0 }
+proc test.plain() -> Bool { 1 + 1 == 2 }
+"#;
+    write(&dir, "t.vow", text);
+    let first = test_in(&dir, &["t.vow"]);
+    assert_eq!(first.status, Some(0), "{}{}", first.stdout, first.stderr);
+    let mut want = said(&first);
+    for (line, name) in want[4..].iter_mut().zip(["digest", "plain"]) {
+        assert!(line.contains(&format!("test.{name} ")), "{line}");
+        *line = line.replace(" ran", " unchanged");
+    }
+    let second = test_in(&dir, &["t.vow"]);
+    assert_eq!(said(&second), want);
+    let why = "it asks the system or the processor something that can be answered in another way each time";
+    assert!(second.stdout.lines().any(|l| l.starts_with("always runs: ") && l.ends_with(why)), "{}", second.stdout);
+}
+
 /// `std/model.vow` keeps the hashes that it asks for to itself, so what it finds does not depend on them, but
 /// only when values that are equal have equal hashes. `derive` sees to that; whoever writes `eq` or `hash` by hand may not.
 const MODELS: &str = r#"import "std/model.vow";
@@ -461,7 +493,7 @@ fn several_processes_at_once() {
 #[test]
 fn a_failure_removes_the_entry() {
     let dir = TempDir::new("remembered-store");
-    let store = Store::open(&dir.0).expect("a store");
+    let store = Store::open(&dir.path("cache")).expect("a store");
     let (key, other) = ([1; 32], [2; 32]);
     let passed = Passed { stdout: "a".into(), stderr: String::new(), cases: None };
     store.put(&key, &passed);
@@ -605,7 +637,7 @@ fn the_reason_why_a_test_runs_is_told() {
     write(&dir, "f.vow", "import \"std/fs.vow\";\nproc test.x() -> Bool { fs.exists(\"f.vow\") }\nproc test.y() -> Bool { true }\n");
     test_in(&dir, &["f.vow"]);
     // What is damaged is as good as nothing.
-    for entry in std::fs::read_dir(dir.path("cache").join("runs-1")).expect("entries") {
+    for entry in std::fs::read_dir(dir.path("cache").join("last-1")).expect("entries") {
         let path = entry.expect("entry").path();
         let mut bytes = std::fs::read(&path).expect("read");
         bytes[20] ^= 1;

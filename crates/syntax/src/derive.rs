@@ -733,7 +733,7 @@ impl<'a> Gen<'a> {
     fn header(&self, name: &str, first: &[String], ret: &str) -> String {
         // A generator tests what the type says of its parameters, so it needs their values.
         // Reading JSON tests the conditions of the fields, too.
-        let read_with = self.globals.type_info(self.data).map_or(&[][..], |t| &t.read_with);
+        let read_with = self.globals.type_info(self.data, self.vis).map_or(&[][..], |t| &t.read_with);
         let there = |i: usize, sort: ParamSort| match self.op {
             Op::Gen | Op::Check => sort == ParamSort::Value,
             Op::FromJson => sort == ParamSort::Value && read_with.contains(&i),
@@ -786,7 +786,7 @@ impl<'a> Gen<'a> {
         match self.params.iter().find(|p| p.0 == h) {
             Some((_, _, sort)) => *sort == ParamSort::Owned,
             None if h == self.data => self.linear,
-            None => self.globals.type_info(h).is_some_and(|i| i.linear),
+            None => self.globals.type_info(h, self.vis).is_some_and(|i| i.linear),
         }
     }
 
@@ -898,7 +898,7 @@ impl<'a> Gen<'a> {
         // The functions for the type arguments, unless the function for this type wants none.
         let mut sorts = match h == self.data {
             true => self.params.iter().map(|p| p.2).collect(),
-            false => self.globals.type_info(h).map(|i| i.params.clone()).unwrap_or_default(),
+            false => self.globals.type_info(h, self.vis).map(|i| i.params.clone()).unwrap_or_default(),
         };
         if h != self.data {
             let name = library(h, op).map_or_else(|| format!("{h}.{}", op.name()), |n| n.0);

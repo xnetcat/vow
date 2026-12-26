@@ -140,7 +140,7 @@ pub mod hold {
 pub const HOLD_TEXT: i64 = 1024;
 
 /// What an operand is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SysArg {
     /// A number, passed as it is.
     Int,
@@ -162,7 +162,7 @@ pub enum SysArg {
 }
 
 /// How many bytes an operand's address stands for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Extent {
     Bytes(i64),
     /// As many as this operand, a number, says.
@@ -172,7 +172,7 @@ pub enum Extent {
 }
 
 /// One row of the table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Row {
     pub op: SysOp,
     /// The name of the system call.

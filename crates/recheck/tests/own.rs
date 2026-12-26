@@ -707,6 +707,29 @@ fn what_is_copied_makes_no_view() {
     views(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
 }
 
+/// A field may have the name of a constructor. A view of it, and the match that both checkers make for `b.left`, is no pattern that somebody wrote.
+#[test]
+fn a_field_with_the_name_of_a_constructor() {
+    const DECLS: &str =
+        "type Way { left, right }\ntype Box : Own { box(left: Way, s: Str) }\ntype Two : Own { two(left: Str, right: Box) }\n";
+    let cases = [
+        ("ok", "fn f(ref b: Box) -> ref Str { b.s }"),
+        ("ok", "fn f(ref b: Box) -> Way { b.left }"),
+        ("ok", "fn f(ref b: Box) -> ref Str { match b { box(w, s) => match w { left => s, right => \"r\" } } }"),
+        ("ok", "fn f(ref b: Box) -> i64 { let x = b; let s = x.s; match x.left { left => Str.len(s), right => 0 } }"),
+        ("ok", "fn f(ref b: Box) -> ref Box { Box.box(Way.right, b.s) }"),
+        ("ok", "fn f(ref t: Two) -> ref Str { let l = t.left; if Str.len(l) < 3 { l } else { t.right.s } }"),
+        ("ok", "fn f(ref t: Two) -> ref Box { let r = t.right; match r.left { left => r, right => Box.box(Way.left, t.left) } }"),
+        ("ok", "fn f(ref t: Two) -> Maybe(Way) { let x = Maybe.some(t.right.left); x }"),
+        ("ok", "proc f(ref t: Two) -> ref Str { loop (ref x: Box = t.right, i: i64 = 0) -> Str { if i < 2 { continue(Box.box(x.left, t.left), i + 1) } else { break(x.s) } } }"),
+        ("E4100", "fn f(b: Box) -> i64 { let x = b.s; let box(w, s) = b; Str.drop(s); Str.len(x) }"),
+        ("E4100", "fn f(t: Two) -> i64 { let x = t.left; let two(l, r) = t; let box(w, s) = r; Str.drop(l); Str.drop(s); Str.len(x) }"),
+        ("E4103", "fn f(ref t: Two) -> Str { let x = t.left; x }"),
+    ];
+    let cases = cases.map(|(c, s)| (c, format!("{DECLS}{s}")));
+    views(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
+}
+
 #[test]
 fn a_loop_variable_is_a_part_of_the_same_in_every_round() {
     views(&[

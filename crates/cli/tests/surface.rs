@@ -921,3 +921,75 @@ fn small(n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> i64 { if n < 9 with k { hal
     accepted(&last("1"));
     rejected(&last("2"), "E2035");
 }
+
+/// `t.Way.left` is a constructor and `left` a field of this type.
+const FIELD: &str = "type t.Way { left, right }\ntype t.Box { box(n: i64, left: t.Way) }\n";
+
+/// The matches that the compiler makes for `x.f`, `x with { .. }`, `e?` and proofs have the names of fields as variables. There such a
+/// name never means a constructor, also when the terms are checked again as parts of types.
+#[test]
+fn a_field_may_have_the_name_of_a_constructor_of_its_type() {
+    let ok = |text: &str| accepted(&format!("{FIELD}{text}\n"));
+    ok("fn t.n(b: t.Box) -> i64 { b.n }\nfn t.w(b: t.Box) -> t.Way { b.left }");
+    ok("type t.Deep { deep(right: t.Way, b: t.Box) }\nfn t.n(d: t.Deep) -> i64 { d.b.n }");
+    ok("type t.Any(A: Type) { none, any(none: t.Any(A), v: A) }\ntype t.One { one(none: t.Any(i64), v: i64) }\nfn t.v(o: t.One) -> i64 { o.v }");
+    ok("type t.Low { low(n: i64, ghost left: t.Way, h: 0 < n) }\nfn t.f(b: t.Low) -> 0 < b.n { b.h }\nfn t.g(b: t.Low) -> t.Low { b with { left = t.Way.right } }");
+    ok("fn t.f(b: t.Box) -> i64 where 0 < b.n { b.n }\nfn t.g(b: t.Box, h: 0 < b.n) -> i64 { t.f(b) }");
+    ok("fn t.up(b: t.Box) -> t.Box { b with { n = b.n + 1 } }\nfn t.turn(b: t.Box) -> t.Box { b with { left = t.Way.right } }\nfn t.same(b: t.Box) -> Eq(i64, t.turn(b).n, b.n) { auto }");
+    // Several constructors in a proof: they are different, and equal ones have equal fields.
+    let two = "type t.Two { a(n: i64, left: t.Way), c }\n";
+    ok(&format!("{two}fn t.p(w: t.Way, h: Eq(t.Two, t.Two.a(1, w), t.Two.c)) -> Eq(i64, 1, 2) {{ auto }}"));
+    ok(&format!("{two}fn t.p(w: t.Way, k: i64, h: Eq(t.Two, t.Two.a(k, w), t.Two.a(3, w))) -> Eq(i64, k, 3) {{ auto }}"));
+    // The variable of a `let` with a `?`.
+    let r = "type t.R { ok(w: t.Way), error(left: t.Way) }\nfn t.g(n: i64) -> t.R { if 0 < n { t.R.ok(t.Way.left) } else { t.R.error(t.Way.left) } }\n";
+    ok(&format!("{r}fn t.f(n: i64) -> t.R {{ let left = t.g(n)?; t.R.ok(t.Way.right) }}\nfn t.q(n: i64) -> Eq(t.R, t.f(n), t.f(n)) {{ match t.g(n) as z {{ ok(_) => refl(t.R, t.f(n)), error(_) => refl(t.R, t.f(n)) }} }}"));
+    // With an owner, and run.
+    let (status, out) = runs(
+        "type t.Way { left, right }\ntype t.Box : Own { box(n: i64, left: t.Way, s: Str) }\n\
+         proc t.turn(b: t.Box) -> t.Box { b with { left = t.Way.right } }\n\
+         fn t.side(ref b: t.Box) -> i64 { match b.left { left => 1, right => 2 } }\n\
+         proc main() -> i64 { let b = t.turn(t.Box.box(5, t.Way.left, Str.clone(\"ab\"))); io.print_str(b.s); let k = b.n * 10 + t.side(b); match b { box(_, _, s) => { Str.drop(s); k } } }\n",
+    );
+    assert_eq!((status, out.as_str()), (52, "ab"));
+}
+
+/// A pattern of the program is still refused when an unused variable in it has the name of a constructor, and mistakes in the matches
+/// that the compiler makes are told with the name of the field.
+#[test]
+fn a_written_pattern_with_the_name_of_a_constructor() {
+    let no = |text: &str, code: &str| rejected(&format!("{FIELD}{text}\n"), code);
+    let e = no("fn t.f(b: t.Box) -> i64 { match b { box(n, left) => n } }", "E2083");
+    assert!(e.contains("write `left()`"), "{e}");
+    no("fn t.f(b: t.Box) -> i64 { let box(n, left) = b; n }", "E2083");
+    no("fn t.f(b: t.Box) -> i64 { match b { box(1, left) => 1, box(n, _) => n } }", "E2083");
+    no("type t.D { d(b: t.Box) }\nfn t.f(d: t.D) -> i64 { match d { d(box(n, left)) => n } }", "E2083");
+    // The same name with `()` is the constructor.
+    let (status, _) = runs(&format!(
+        "{FIELD}fn t.f(b: t.Box) -> i64 {{ match b {{ box(n, left()) => n, _ => 1 }} }}\n\
+         proc main() -> i64 {{ t.f(t.Box.box(7, t.Way.left)) * 10 + t.f(t.Box.box(7, t.Way.right)) }}\n"
+    ));
+    assert_eq!(status, 71);
+    let own = "type t.Way : Own { left, right(s: Str) }\ntype t.Box : Own { box(n: i64, left: t.Way) }\ntype t.R : Own { ok(w: t.Way), error(k: i64) }\n";
+    let e = rejected(&format!("{own}proc t.f(b: t.Box) -> t.Box {{ b with {{ left = t.Way.left }} }}\n"), "E2503");
+    assert!(e.contains("`left` is never consumed"), "{e}");
+    let g = "proc t.g(n: i64) -> t.R { t.R.error(n) }\n";
+    let e = rejected(&format!("{own}{g}proc t.f(n: i64) -> t.R {{ let left = t.g(n)?; t.R.error(2) }}\n"), "E2503");
+    assert!(e.contains("`left` is never consumed"), "{e}");
+    let r = "type t.R { ok(w: t.Way), error(k: i64) }\nfn t.g(n: i64) -> t.R { t.R.error(n) }\n";
+    let e = no(&format!("{r}fn t.f(n: i64) -> t.R {{ let left = t.g(n)?; ? }}"), "E2001");
+    assert!(e.contains("left: t.Way"), "{e}");
+}
+
+/// The patterns that messages propose can be written: they have no name that a pattern may not have.
+#[test]
+fn a_proposed_pattern_can_be_written() {
+    let types = "type t.Way { left, right }\ntype t.S { none, some(left1: i64, left: t.Way) }\n";
+    let text = |more: &str| format!("{types}fn t.f(s: t.S) -> i64 {{ match s {{ none => 0{more} }} }}\n");
+    let e = rejected(&text(""), "E2017");
+    assert!(e.contains("add the arm `some(left1, left2) => ..`"), "{e}");
+    accepted(&text(", some(left1, left2) => 1"));
+    rejected(&text(", some(left1, left) => 1"), "E2083");
+    let e =
+        rejected("const size: i64 = 3;\ntype t.S { none, some(size: i64) }\nfn t.f(s: t.S) -> i64 { match s { none => 0 } }\n", "E2017");
+    assert!(e.contains("add the arm `some(size1) => ..`"), "{e}");
+}

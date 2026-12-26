@@ -77,7 +77,7 @@ fn body_of(m: &Machine, name: &str) -> Option<(TermRef, usize)> {
     if let Kind::Fn { arity, body: Some(body), .. } = &m.g.get(name)?.kind {
         return Some((body.clone(), *arity));
     }
-    let mut ty = m.g.get(&*format!("{name}{}", crate::UNFOLD_SUFFIX))?.ty.clone();
+    let mut ty = m.g.get(&format!("{name}{}", crate::UNFOLD_SUFFIX))?.ty.clone();
     let mut n = 0;
     loop {
         let next = match &*ty {
