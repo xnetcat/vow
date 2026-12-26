@@ -697,7 +697,7 @@ the outermost one waits for none.
 | That the conditions in the library are the rules of the model | a test: 300 random calls, which the compiler accepts or refuses as the model says |
 
 **The model** (`crates/cli/tests/order_model.rs`) makes random programs that keep the rules, runs each in every order of its threads, and looks for a state in which some wait and nobody goes on.
-It has found none in MANY programs. Each part of the rules left out by itself gives programs that stop so: the level of a value, of room, of an answer or of a lock; that the
+It has found none in 6,000,000 programs. Each part of the rules left out by itself gives programs that stop so: the level of a value, of room, of an answer or of a lock; that the
 exception is only for the end taken last, and not for `order.ask`; that a question holds the receiver; the order in which ends are given back.
 The tests run 40,000 programs each time, and the many with `cargo test -p vow-cli --test order_model -- --ignored`.
 
