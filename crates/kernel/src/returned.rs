@@ -30,7 +30,7 @@ impl Checker<'_> {
         let named = match head {
             Term::Var { idx, .. } if !ctx.functions.contains(&(ctx.depth() - 1 - *idx as usize)) => usize::MAX,
             Term::Global { name, .. } => match self.ev.g.get(name).map(|g| &g.kind) {
-                Some(Kind::Fn { arity, .. } | Kind::Proc { arity }) => *arity,
+                Some(Kind::Fn { arity, .. } | Kind::Proc { arity, .. }) => *arity,
                 Some(Kind::Ctor { params, fields, .. }) => params + fields,
                 Some(Kind::Builtin(op)) => op.arity(),
                 _ => usize::MAX,

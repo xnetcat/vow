@@ -968,7 +968,7 @@ fn vec.free_all(ghost T: Own, v: vec.Vec(T), drop: (x: T) -> Unit) -> Unit decre
 // The same with a proc: for elements such as files, channels and stored functions, which have to
 // be given back with one, and for whatever else should become of each element.
 proc vec.drain(ghost T: Own, v: vec.Vec(T), run: proc(x: T)) {
-  loop (v: vec.Vec(T) = v) -> Unit {
+  loop (v: vec.Vec(T) = v) -> Unit ends by vec.len(v) {
     if 0 < vec.len(v) {
       let removed(rest, x) = vec.take_last(v);
       run(x);
@@ -1070,7 +1070,8 @@ fn vec.table_join(
 proc vec.clone_sized_with(ghost T: Own, ref v: vec.Vec(T), clone: proc(ref x: T) -> T) -> vec.Sized(
   T, vec.len(v)
 ) {
-  loop (out: vec.Vec(T) = vec.new()) -> vec.Sized(T, vec.len(v)) where vec.len(out) <= vec.len(v) {
+  loop (out: vec.Vec(T) = vec.new()) -> vec.Sized(T, vec.len(v))
+    where vec.len(out) <= vec.len(v) ends by vec.len(v) - vec.len(out) {
     if vec.len(out) < vec.len(v) {
       let x = clone(v[vec.len(out)]);
       continue(vec.push(out, x))

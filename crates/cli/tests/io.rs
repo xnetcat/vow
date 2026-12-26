@@ -1261,3 +1261,47 @@ fn misuse_does_not_check() {
         assert!(said.contains(&format!("error[{code}")), "{code} expected: {said}\n{text}");
     }
 }
+
+/// Every second operation is interrupted, and each moves one byte. All is written, however many interruptions that makes: only those in a row
+/// count (`io.tries`, which is 3 here).
+#[test]
+fn interruptions_are_counted_since_the_last_part() {
+    let text = r#"import "std/io.vow"; import "std/random.vow";
+proc main() -> i64 {
+  match io.stdout() {
+    ok(out) => {
+      match io.write_all(out, "twenty bytes of text") { ok => Unit.unit, error(code) => io.print_i64(code) }
+      let b = Bytes.new(20, 65);
+      match io.write(out, b, 0, 20) { ok => Unit.unit, error(code) => io.print_i64(code) }
+      Bytes.drop(b);
+      let _ = io.close(out);
+    },
+    error(code) => io.print_i64(code),
+  }
+  match random.fill(20, Bytes.new(20, 0)) { ok(b) => { Bytes.drop(b); 0 }, error(b, code) => { Bytes.drop(b); code } }
+}
+"#;
+    let ir = vow_kernel::with_big_stack(move || {
+        let mut loaded = vow_cli::load::load("t.vow", Some(text.into()), vow_cli::FIRST_USER_FILE).expect("loads");
+        for f in &mut loaded.files {
+            f.text = f.text.replace("fn io.tries() -> i64 { 1000000 }", "fn io.tries() -> i64 { 3 }");
+        }
+        assert!(loaded.files.iter().any(|f| f.text.contains("fn io.tries() -> i64 { 3 }")));
+        let checked = vow_cli::check_loaded(vow_cli::new_checker(true, false), &loaded);
+        assert!(checked.ok(), "{:?}", checked.diags);
+        vow_lower::lower(checked.checker.env()).expect("lowers")
+    });
+    let run = |failures: &mut dyn Iterator<Item = u64>| {
+        let mut it = vow_backend::Interpreter::new(&ir).expect("valid");
+        it.world_mut().limit_transfers(1);
+        failures.for_each(|at| it.world_mut().fail_at(at, 4));
+        let exit = it.run_main();
+        (format!("{exit:?}"), String::from_utf8_lossy(it.output()).into_owned())
+    };
+    let all = "twenty bytes of textAAAAAAAAAAAAAAAAAAAA";
+    let (good, said) = run(&mut std::iter::empty());
+    assert_eq!(said, all);
+    assert_eq!(run(&mut (0..2000).step_by(2)), (good, said));
+    // Always interrupted: it gives up.
+    assert_ne!(run(&mut (0..2000)).1, all);
+}

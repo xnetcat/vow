@@ -129,6 +129,7 @@ pub enum ExprKind {
     Loop {
         vars: Vec<LoopVar>,
         ret: Box<Expr>,
+        ends: Rounds,
         body: Box<Expr>,
     },
     Continue {
@@ -412,6 +413,31 @@ pub struct Arm {
     pub span: Span,
 }
 
+/// What a `loop` says about how often it goes round.
+#[derive(Clone, Debug)]
+pub enum Rounds {
+    Unsaid,
+    /// `ends by m`.
+    By(Box<Expr>),
+    Forever,
+}
+
+impl Rounds {
+    pub fn measure(&self) -> Option<&Expr> {
+        match self {
+            Rounds::By(m) => Some(m),
+            Rounds::Unsaid | Rounds::Forever => None,
+        }
+    }
+
+    pub fn measure_mut(&mut self) -> Option<&mut Expr> {
+        match self {
+            Rounds::By(m) => Some(m),
+            Rounds::Unsaid | Rounds::Forever => None,
+        }
+    }
+}
+
 /// `ghost? name: ty = init`.
 #[derive(Clone, Debug)]
 pub struct LoopVar {
@@ -484,8 +510,10 @@ pub enum Decl {
         name: Ident,
         params: Vec<Param>,
         ret: Expr,
-        /// `decreases m`; the parser accepts it only on a `fn`.
+        /// `decreases m` of a `fn`, or the `m` of `ends by m` of a `proc`.
         decreases: Option<Expr>,
+        /// `ends` or `forever`, only of a `proc`.
+        ends: vow_core::Ends,
         body: Expr,
         export: bool,
         /// The services after `needs`; the parser accepts them only on a `proc`.

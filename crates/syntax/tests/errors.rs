@@ -343,6 +343,13 @@ fn version_1_syntax_errors() {
     only("E0105", "proc t() -> i64 { loop (ref i: i64 = 0) -> i64 { break(i) } }");
     let m = only("E0106", "proc t(n: i64) -> i64 decreases n { 0 }");
     assert!(m.contains("only a `fn`"), "{m}");
+    only("E2704", "fn t(n: i64) -> i64 ends { 0 }");
+    only("E2704", "fn t(n: i64) -> i64 where 0 <= n ends by n { 0 }");
+    only("E2704", "fn t(n: i64) -> i64 forever { 0 }");
+    only("E2705", "proc t() -> i64 { loop (i: i64 = 0) -> i64 ends { break(i) } }");
+    only("E0100", "proc t() -> i64 ends forever { 0 }");
+    only("E0100", "proc t() -> i64 forever by 3 { 0 }");
+    only("E0100", "proc t() -> i64 { loop (i: i64 = 0) -> i64 ends by { break(i) } }");
     only("E0107", "import \"a.vow\";");
     only("E0108", "extern proc e() -> i64 = \"\\xff\" \"n\";");
     only("E0108", "extern proc e() -> i64 = \"m\" \"\\xc3\";");
@@ -412,9 +419,7 @@ fn every_code_is_documented_and_unique() {
         assert!(!desc.is_empty() && !desc.contains('\n'));
         assert!(
             code.len() == 5
-                && (code.starts_with("E0")
-                    || code.starts_with("E1")
-                    || code.starts_with("E404")
+                && (["E0", "E1", "E27", "E404"].iter().any(|c| code.starts_with(c))
                     || [codes::PAR_EARLIER_RESULT, codes::BENCH_NAME].contains(code))
         );
     }
@@ -445,6 +450,9 @@ fn par_let_errors() {
     // One error, also where the name is moved in front of the statement.
     only("E2531", "proc t() -> i64 { par let a = q(), b = p(p(a)); b }");
     only("E2531", "proc t() -> i64 { par let a = q(), b: Eq(i64, a, a) = p(1); 1 }");
+    // The names in the type of a loop variable are read once, also when there is a measure: twice for each of these is more than the age of the world.
+    let ty = (0..60).fold("i64".to_string(), |t, _| format!("loop (x: {t} = 0) -> i64 ends by 0 {{ break(0) }}"));
+    assert!(!errs(&format!("{PRELUDE}\nproc t() -> i64 {{ par let a = q(), b = {ty}; 1 }}")).is_empty());
     only("E0100", "proc t() -> i64 { par let a = q(); a }");
     only("E0100", "proc t() -> i64 { par let a = q(), ; a }");
     only("E0100", "proc t() -> i64 { par a = q(), b = q(); a }");

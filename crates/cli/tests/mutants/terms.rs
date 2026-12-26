@@ -71,13 +71,14 @@ fn map(t: &TermRef, f: &mut dyn FnMut(&TermRef, u32, bool) -> TermRef) -> TermRe
             borrow: *borrow,
             span: *span,
         },
-        Term::Loop { vars, ret, body, span } => Term::Loop {
+        Term::Loop { vars, ret, ends, body, span } => Term::Loop {
             vars: vars
                 .iter()
                 .enumerate()
                 .map(|(i, v)| LoopVar { ty: f(&v.ty, n(i), false), init: f(&v.init, 0, v.mult != Mult::Ghost), ..v.clone() })
                 .collect(),
             ret: f(ret, 0, false),
+            ends: ends.map(|m| f(m, n(vars.len()), false)),
             body: f(body, n(vars.len()), true),
             span: *span,
         },

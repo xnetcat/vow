@@ -279,7 +279,7 @@ impl Builder {
                 }
                 let body = self.term(body);
                 self.scope.truncate(self.scope.len() - vars.len());
-                Term::Loop { vars: vs, ret: hole(), body, span }
+                Term::Loop { vars: vs, ret: hole(), ends: vow_core::Rounds::Unsaid, body, span }
             }
             N::Cont(args) => Term::Continue { args: args.iter().map(|a| self.term(a)).collect(), span },
             N::Brk(x) => Term::Break { value: self.term(x), span },
@@ -326,6 +326,7 @@ pub fn fn_decl(params: &[(&'static str, Mult)], body: TermRef) -> Decl {
         export: false,
         constant: false,
         decreases: None,
+        ends: vow_core::Ends::Unsaid,
         span: Span::NONE,
     })
 }

@@ -151,6 +151,26 @@ fn parameters_conditions_and_results() {
                 "fn down(n: i64) -> i64 decreases n + 1 { if n <= 0 { 0 } else { down(n - 1) } }",
             ],
         ),
+        (
+            "proc f(n: i64) -> i64 ends { n }",
+            &["proc f(n: i64) -> i64 forever { n }", "proc f(n: i64) -> i64 ends by n { n }", "fn f(n: i64) -> i64 { n }"],
+        ),
+        (
+            "proc f(n: i64) -> i64 ends by n { if n <= 0 { 0 } else { f(n - 1) } }",
+            &[
+                "proc f(n: i64) -> i64 { if n <= 0 { 0 } else { f(n - 1) } }",
+                "proc f(n: i64) -> i64 ends { if n <= 0 { 0 } else { f(n - 1) } }",
+                "proc f(n: i64) -> i64 ends by n + 1 { if n <= 0 { 0 } else { f(n - 1) } }",
+                "proc f(n: i64) -> i64 forever { if n <= 0 { 0 } else { f(n - 1) } }",
+            ],
+        ),
+        (
+            "proc f() forever { loop () -> Unit forever { continue() } }",
+            &[
+                "proc f() ends { loop () -> Unit forever { continue() } }",
+                "proc f() -> i64 forever { loop () -> Unit forever { continue() } }",
+            ],
+        ),
     ]);
 }
 
@@ -1472,4 +1492,30 @@ fn a_strange_declaration_for_c_is_named() {
         let mut s = Statements::default();
         s.read(0, &FOREIGN[..end]);
     }
+}
+
+/// Only the result of a `main` without one is not as in the file: the status 0.
+#[test]
+fn a_main_without_a_result() {
+    pairs(&[
+        ("proc main() ends { }", &["proc main() forever { }", "proc main() ends by 1 { }", "proc main() -> Bool ends { true }"]),
+        ("proc main() ends by 1 { }", &["proc main() ends by 2 { }", "proc main() ends { }", "proc main() { }"]),
+        (
+            "proc main(n: i64) { }",
+            &["proc main(n: Bool) { }", "proc main(k: i64) { }", "proc main() { }", "proc main(n: i64) where 0 <= n { }"],
+        ),
+    ]);
+}
+
+/// A comma may stand after the last condition.
+#[test]
+fn a_comma_after_the_last_condition() {
+    pairs(&[
+        ("fn f(n: i64) -> i64 where 0 <= n, { n }", &["fn f(n: i64) -> i64 where 1 <= n, { n }"]),
+        ("fn f(n: i64) -> i64 where 0 <= n, decreases n { n }", &["fn f(n: i64) -> i64 where 0 <= n, decreases n + 1 { n }"]),
+        ("proc f(n: i64) -> i64 where 0 <= n, ends by n { n }", &["proc f(n: i64) -> i64 where 0 <= n, ends by n + 1 { n }"]),
+        ("proc f(n: i64) -> i64 where 0 <= n, ends { n }", &["proc f(n: i64) -> i64 where 0 <= n, forever { n }"]),
+        ("proc f(n: i64) -> i64 where 0 <= n, forever { n }", &["proc f(n: i64) -> i64 where 0 <= n, ends { n }"]),
+        ("fn f(ends: i64) -> i64 where 0 <= ends, ends < 9, { ends }", &["fn f(ends: i64) -> i64 where 0 <= ends, ends < 8, { ends }"]),
+    ]);
 }

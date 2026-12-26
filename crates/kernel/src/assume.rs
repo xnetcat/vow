@@ -157,16 +157,13 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
         }
         Decl::Fn(f) => {
             let arity = f.params.len();
-            let lemma = f.decreases.as_ref().map(|_| unfold_name(&f.name));
-            if f.decreases.is_some() && f.kind != FnKind::Total {
-                return Err(refuse(E_DECREASES, span, "only a fn may have a `decreases` measure"));
-            }
+            let lemma = f.has_unfold().then(|| unfold_name(&f.name));
             if let Some(l) = lemma.as_ref().filter(|l| env.globals.contains_key(l)) {
                 return Err(redeclared(l, span));
             }
             let ty = eval_type(env, span, &pis(&f.params, false, f.ret.clone()))?;
             let kind = match f.kind {
-                FnKind::Proc => Kind::Proc { arity },
+                FnKind::Proc => Kind::Proc { arity, group: None },
                 FnKind::Total if lemma.is_some() => Kind::Fn { arity, body: None, rec_arg: None, kept: Kept::default() },
                 FnKind::Total => match structural::find_rec_arg(&f.name, arity, &f.body) {
                     Ok(rec_arg) => Kind::Fn { arity, body: Some(f.body.clone()), rec_arg, kept: Kept::default() },
@@ -193,12 +190,13 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
             }
         }
         Decl::Rec(r) => {
-            if let Some(f) = r.members().find(|f| f.kind != FnKind::Proc || f.decreases.is_some()) {
+            if let Some(f) = r.members().find(|f| f.kind != FnKind::Proc) {
                 return Err(refuse(E_REC_MEMBER, f.span, format!("`{}` in a `rec` group is no proc", f.name)));
             }
             let types = r.members().map(|f| eval_type(env, span, &pis(&f.params, false, f.ret.clone())));
+            let group = Rc::new(crate::ends::Group::new(&r.members().collect::<Vec<_>>()));
             for (f, ty) in r.members().zip(types.collect::<Result<Vec<_>, _>>()?) {
-                let kind = Kind::Proc { arity: f.params.len() };
+                let kind = Kind::Proc { arity: f.params.len(), group: Some(group.clone()) };
                 let g = Global { ty, kind, decl: Some(Rc::new(Decl::Fn(f.clone()))), checked: true };
                 env.globals.insert(f.name.clone(), g);
             }
@@ -211,7 +209,7 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
             let ty = eval_type(env, span, &pis(&e.params, false, e.ret.clone()))?;
             let kind = match e.kind {
                 FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None, kept: Kept::default() },
-                FnKind::Proc => Kind::Proc { arity },
+                FnKind::Proc => Kind::Proc { arity, group: None },
             };
             let g = Global { ty, kind, decl: Some(Rc::new(decl.clone())), checked: true };
             env.globals.insert(e.name.clone(), g);

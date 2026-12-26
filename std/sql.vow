@@ -13,12 +13,13 @@
 //
 // A type `T` is a row when it has these three, which one writes by hand or gets from `derive (row)`:
 //
-//   fn T.columns() -> Str                                 // "id integer not null, name text not null, score real"
+//   fn T.columns() -> Str                                 // "\"id\" integer not null, \"name\" text not null, \"score\" real"
 //   proc T.to_row(ref x: T) -> vec.Vec(sql.Value)         // the fields in the order of `T.columns`
 //   proc T.of_row(ref r: sql.Rows, row: i64) -> sql.As(T) // row number `row` of `r`
 //
-// `T.columns` has for each field its name, its type (`integer`, `real`, `text`, `blob` or `any`) and `not null` unless
-// it may be null, with commas between them: it can stand in a `create table`, and a query is checked against it. A
+// `T.columns` has for each field its name, in quotes or not, its type (`integer`, `real`, `text` or `blob`, and none for a
+// `sql.Value`, which SQLite then keeps as it is) and `not null` unless it may be null, with commas between them: it can
+// stand in a `create table` of SQLite, and a query is checked against it. Its names go for every database, its types do not. A
 // field number `k` of a type `F` is read by `sql.field(r, row, k, F.of_value)`, and written by `F.to_value(x.f)`, where
 //
 //   fn F.to_value(ref x: F) -> sql.Value,  fn F.of_value(ref v: sql.Value) -> sql.As(F)
@@ -313,13 +314,38 @@ fn sql.name_end(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i
   if i < Str.len(s) { if sql.in_name(s[i]) { sql.name_end(s, i + 1) } else { i } } else { i }
 }
 
-// The names in the text of `T.columns()`: the first word of each part.
+// A name and the place behind it.
+type sql.Named : Own { named(name: Str, next: i64) }
+
+// The name at `from`: a word, or `"a ""b"""`, as `sql.quoted` writes it.
+proc sql.name_at(ref s: Str, from: i64) -> sql.Named where 0 <= from {
+  if text.byte_at(s, from) != '"' {
+    let to = sql.name_end(s, from);
+    sql.Named.named(text.slice(s, from, to), to)
+  } else {
+    loop (i: i64 = from + 1, out: Str = "") -> sql.Named {
+      let b = text.byte_at(s, i);
+      if b < 0 {
+        break(sql.Named.named(out, i))
+      } else if b != '"' {
+        continue(i + 1, text.push_byte(out, b))
+      } else if text.byte_at(s, i + 1) == '"' {
+        continue(i + 2, text.push_byte(out, b))
+      } else {
+        break(sql.Named.named(out, i + 1))
+      }
+    }
+  }
+}
+
+// The names in the text of `T.columns()`: what each part begins with.
 proc sql.names(ref columns: Str) -> vec.Vec(Str) {
   loop (i: i64 = 0, out: vec.Vec(Str) = vec.new()) -> vec.Vec(Str) where 0 <= i {
     let from = text.skip(columns, i, false);
     if from in 0..Str.len(columns) {
-      let out = vec.push(out, text.slice(columns, from, sql.name_end(columns, from)));
-      match text.find_byte(columns, ',', from) {
+      let named(name, next) = sql.name_at(columns, from);
+      let out = vec.push(out, name);
+      match text.find_byte(columns, ',', next) {
         some(at) => if 0 <= at && at < Str.len(columns) {
           continue(at + 1, out)
         } else {
