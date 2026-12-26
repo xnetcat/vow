@@ -73,7 +73,7 @@ fn real_programs_pass_for_every_target_and_the_check_changes_no_byte() {
 
 /// Programs with what the examples have little of: sums that do not fit, products of 128 bits, and procs that end with a call
 /// of another one.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 fn more_programs(dir: &TempDir) -> Vec<PathBuf> {
     const SIZE: &str = "proc size(s: Str) -> i64 { let n = Str.len(s); Str.drop(s); n }\n";
     // `n` is 5, which the compiler does not know.
@@ -121,10 +121,10 @@ proc main() {
 
 /// A program that waits for something that does not come is stopped after this. One that computes without end is stopped
 /// much earlier, by the processor time it has used: that does not depend on what else the machine does.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 const LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 #[test]
 fn it_finds_mistakes_of_the_compiler() {
     let most = std::env::var("VOW_FAULTS").map_or(8, |n| n.parse().expect("a number"));
@@ -243,8 +243,16 @@ fn the_commands_say_what_was_compared_and_leave_it_out() {
     // The second time it could take the program from the cache, and nothing would be compared.
     assert_eq!(build(&["--target", "linux-arm64"]), build(&["--target", "linux-arm64"]));
     let without = "the machine code was not compared with the program";
-    assert!(build(&["--target", "linux-x86_64", "--no-validate"]).contains(without));
-    assert!(build(&["--target", "linux-x86_64", "--no-opt"]).contains(without));
+    for (more, why) in [
+        (&["--target", "linux-x86_64", "--no-validate"][..], "--no-validate leaves that out"),
+        (&["--target", "linux-x86_64", "--no-opt"], "on the stack only"),
+        (&["--target", "wasm"], "WebAssembly has no registers"),
+    ] {
+        let said = build(more);
+        assert!(said.contains(without) && said.contains(why), "{said}");
+    }
+    let page = vow(&["build", s(&root().join("examples/web/queens.vow")), "--target", "web", "--counts", "-o", s(&dir.path("page"))]);
+    assert!(page.status == Some(0) && page.stdout.contains(without), "{}{}", page.stdout, page.stderr);
     // What the message of E4120 names is there for tests, too.
     let test = dir.path("t.vow");
     std::fs::write(&test, "proc test.one() -> Bool {\n  true\n}\n").expect("write");

@@ -13,7 +13,7 @@ links. The order within a part is not a schedule.
   the types fit it (LANGUAGE.md 9.6).
 - **Lowering and the optimiser are tested, not proved.** They are tested against a reference interpreter
   with random programs; optimised code has no bounds checks, so a mistake can corrupt memory. The allocation of registers, the addresses in memory and the conditions are
-  [checked in every build](internals/validate.md). The passes before it, what other machine instructions compute, and that each load and store is in bounds are not yet.
+  [checked in nearly all builds](internals/validate.md#the-check-of-the-machine-code). The passes before it, what other machine instructions compute, and that each load and store is in bounds are not yet.
 - **What a load, a store and a vector instruction do is taken as true**: 38 axioms. Tests evaluate them in a model or run both sides.
 - **Some properties of the library are only tested**: that `ordmap` keeps its order when a key is put in or taken out, what
   `map.change` does, that a regex finds the leftmost match, that base64, hex, UTF-8, varints and JSON read back what was written, that

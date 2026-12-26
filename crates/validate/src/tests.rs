@@ -1140,3 +1140,115 @@ fn what_is_below_where_the_stack_pointer_was_belongs_to_the_code() {
     fails(sum(Arch::X86_64, reads, [RDI, RSI, RAX]), "it reads r15, where no operand is");
     fails(windows(&format!("{reads} 49 89 ff")), "r15 belongs to the caller and is not given back");
 }
+
+/// A function without parameters whose only block has these instructions and gives back `gives` at `at`. The code in front
+/// of the last instruction is moves.
+fn made_of(
+    insts: Vec<Inst>,
+    words: u8,
+    gives: Arg,
+    at: Place,
+    parts: &[(&str, bool)],
+    places: Vec<[Vec<Place>; 2]>,
+) -> Result<Report, Fault> {
+    let c = code(ORIGIN, parts);
+    let count = insts.len() as u32 + 1;
+    let source = Function { name: "made".into(), words: vec![words; 3], params: vec![], blocks: vec![block(insts, End::Ret(vec![gives]))] };
+    let mut f = simple(0, ORIGIN, &c, source, [vec![], vec![at]], places);
+    // Constants have no code, so the parts are of the last ones.
+    let without = count - f.points.len() as u32;
+    f.points.iter_mut().for_each(|p| p.first += without);
+    check(&image(Arch::X86_64, &c.bytes, vec![f]))
+}
+
+#[test]
+fn both_words_of_a_constant_are_in_the_code() {
+    // The sum of [1, 5] and [1, 6], which are 24 and 40 bytes behind the start.
+    let sum = |text: &str, more: [u64; 2]| {
+        let first = "f3 0f 6f 05 10 00 00 00"; // movdqu xmm0, [rip + 16]
+        let mut data = vec![0u8; 24 - hex(first).len() - hex(text).len() - 1];
+        [1, 5, more[0], more[1]].iter().for_each(|k: &u64| data.extend(k.to_le_bytes()));
+        let data = data.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
+        let insts = vec![inst(Does::Const([1, 5]), &[], &[0]), inst(Does::Const([1, 6]), &[], &[1]), inst(Does::Compute, &[0, 1], &[2])];
+        let at = vec![Place::Const([1, 5]), Place::Const([1, 6])];
+        let places = vec![[at, reg(&[16])], [vec![], vec![]]];
+        made_of(insts, 2, Arg::Value(2), Place::Reg(16), &[(&format!("{first} {text}"), true), ("c3", true), (&data, false)], places)
+    };
+    // paddq xmm0, [rip + 24]
+    let second = "66 0f d4 05 18 00 00 00";
+    sum(second, [1, 6]).unwrap();
+    // The first one twice: paddq xmm0, xmm0. Another second word. And only the first word: movq xmm1, [rip + 24], and
+    // paddq xmm0, xmm1.
+    fails(sum("66 0f d4 c0", [1, 6]), "does not use operand 1");
+    fails(sum(second, [1, 7]), "does not use operand 1");
+    fails(sum("f3 0f 7e 0d 18 00 00 00 66 0f d4 c1", [1, 6]), "does not use operand 1");
+}
+
+#[test]
+fn a_result_on_the_stack_is_written_on_every_way() {
+    // rdi is no operand. The parameter and the result are 8 bytes above the stack pointer.
+    let turned = |text: &str, same| {
+        let c = code(ORIGIN, &[(text, true), ("c3", true)]);
+        let i = Inst { same, ..inst(Does::Compute, &[0], &[1]) };
+        let source = Function {
+            name: "turned".into(),
+            words: vec![1; 2],
+            params: vec![0],
+            blocks: vec![block(vec![i], End::Ret(vec![Arg::Value(1)]))],
+        };
+        let at = || vec![Place::Stack(8)];
+        let f = simple(0, ORIGIN, &c, source, [at(), at()], vec![[at(), at()], [vec![], vec![]]]);
+        check(&image(Arch::X86_64, &c.bytes, vec![f]))
+    };
+    // neg qword [rsp + 8]
+    turned("48 f7 5c 24 08", None).unwrap();
+    // Nothing, which is right only if the result is the operand; half of it; and only if it is not 0.
+    fails(turned("", None), "it does not write its result to the word 8 bytes above the stack pointer on every way");
+    turned("", Some(0)).unwrap();
+    fails(turned("f7 5c 24 08", None), "it does not write its result");
+    fails(turned("48 83 7c 24 08 00 74 05 48 f7 5c 24 08", None), "it does not write its result");
+}
+
+#[test]
+fn half_a_word_is_at_one_of_its_halves() {
+    let word = |parts: &str| {
+        // mov rax, [rsp - 8]
+        let text = format!("{parts} 48 8b 44 24 f8");
+        let places = vec![[vec![], vec![]]];
+        made_of(vec![], 1, Arg::Const(0x2_0000_0001), Place::Reg(RAX), &[(&text, false), ("c3", true)], places)
+    };
+    // mov dword [rsp - 8], 1; mov dword [rsp - 4], 2, and the other way round.
+    word("c7 44 24 f8 01 00 00 00 c7 44 24 fc 02 00 00 00").unwrap();
+    word("c7 44 24 fc 02 00 00 00 c7 44 24 f8 01 00 00 00").unwrap();
+    // The first one two bytes further, and the second one two bytes before, over a part of the first.
+    fails(word("c7 44 24 fa 01 00 00 00 c7 44 24 fc 02 00 00 00"), "is not in rax");
+    fails(word("c7 44 24 f8 01 00 00 00 c7 44 24 fa 02 00 00 00"), "is not in rax");
+}
+
+#[test]
+fn a_routine_for_arm64_returns_to_its_caller() {
+    let follow = |text: &str| crate::routine::follow(&image(Arch::Arm64, &hex(text), vec![]), ORIGIN).map(|_| ());
+    // mov x30, x0; ret, and the same with str x30, [sp, #-16]! in front and ldr x30, [sp], #16 behind the move.
+    let (moves, ret) = ("fe 03 00 aa", "c0 03 5f d6");
+    let error = follow(&format!("{moves} {ret}")).unwrap_err();
+    assert_eq!(error, (ORIGIN + 4, "it returns to something else than its caller".into()));
+    follow(&format!("fe 0f 1f f8 {moves} fe 07 41 f8 {ret}")).unwrap();
+}
+
+#[test]
+fn what_stands_behind_0f_ae_is_known() {
+    let decode = |text: &str| {
+        let mut s = crate::machine::Step::default();
+        crate::x86::decode(&hex(text), ORIGIN, false, &mut s).map(|()| (s.load.map(|l| l.1), s.writes.first().map(|w| w.bytes), s.len))
+    };
+    // ldmxcsr and stmxcsr at [rsp + 8]; lfence, mfence, sfence
+    assert_eq!(decode("0f ae 54 24 08"), Ok((Some(4), None, 5)));
+    assert_eq!(decode("0f ae 5c 24 08"), Ok((None, Some(4), 5)));
+    for fence in ["0f ae e8", "0f ae f0", "0f ae f8"] {
+        assert_eq!(decode(fence), Ok((None, None, 3)));
+    }
+    // fxsave, xsave and clflush, which write more or are not made; rdfsbase and wrgsbase; clflushopt
+    for other in ["0f ae 44 24 08", "0f ae 64 24 08", "0f ae 7c 24 08", "f3 48 0f ae c0", "f3 48 0f ae de", "66 0f ae 7c 24 08"] {
+        assert!(decode(other).is_err(), "{other}");
+    }
+}

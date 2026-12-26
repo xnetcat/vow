@@ -177,6 +177,9 @@ pub(crate) fn follow(image: &Image, start: u64) -> Result<Kept, (u64, String)> {
             if here.room != 0 || here.aligned {
                 return Err((at, "it returns with another stack pointer".into()));
             }
+            if image.arch == Arch::Arm64 && !here.kept.has(arm64::LR as usize * LANES) {
+                return Err((at, "it returns to something else than its caller".into()));
+            }
             kept = kept.and(here.kept);
             continue;
         }

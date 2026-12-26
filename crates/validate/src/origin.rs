@@ -30,6 +30,8 @@ struct Word {
     from: Set,
     /// What it is, if it is a constant that the code has made.
     is: Option<u64>,
+    /// Which of its bytes the code has written on every way, one bit each. Kept for words of the stack.
+    wrote: u8,
 }
 
 /// An operand that is a constant.
@@ -70,11 +72,11 @@ impl Origins {
 
     /// This word of a register is of these operands.
     pub(crate) fn operand(&mut self, r: u8, lane: u8, from: Set) {
-        self.add(cell(r, lane), from, None);
+        self.add(cell(r, lane), from, 0);
     }
 
     pub(crate) fn on_stack(&mut self, at: i64, from: Set) {
-        self.add(STACK + at, from, None);
+        self.add(STACK + at, from, 0);
     }
 
     /// The flags are of these, from a comparison before the code.
@@ -82,17 +84,17 @@ impl Origins {
         self.flags |= from;
     }
 
-    fn add(&mut self, cell: Cell, from: Set, is: Option<u64>) {
+    fn add(&mut self, cell: Cell, from: Set, wrote: u8) {
         match self.words.iter_mut().find(|w| w.cell == cell) {
-            Some(w) => w.from |= from,
-            None => self.words.push(Word { cell, from, is }),
+            Some(w) => (w.from, w.is, w.wrote) = (w.from | from, None, w.wrote | wrote),
+            None => self.words.push(Word { cell, from, is: None, wrote }),
         }
     }
 
     fn put(&mut self, cell: Cell, from: Set, is: Option<u64>) {
         match self.words.iter_mut().find(|w| w.cell == cell) {
-            Some(w) => (w.from, w.is) = (from, is),
-            None => self.words.push(Word { cell, from, is }),
+            Some(w) => (w.from, w.is, w.wrote) = (from, is, u8::MAX),
+            None => self.words.push(Word { cell, from, is, wrote: u8::MAX }),
         }
     }
 
@@ -124,6 +126,11 @@ impl Origins {
         self.spread != 0 || (at & !7..at + i64::from(bytes)).step_by(8).all(|at| self.word(STACK + at).is_some())
     }
 
+    /// Whether the code has written all of these bytes on every way.
+    pub(crate) fn wrote(&self, at: i64, bytes: i64) -> bool {
+        (at & !7..at + bytes).step_by(8).all(|at| self.word(STACK + at).is_some_and(|w| w.wrote == u8::MAX))
+    }
+
     /// All words of the stack that are known.
     fn whole_stack(&self) -> Set {
         self.words.iter().filter(|w| on_stack(w.cell)).fold(self.spread, |x, w| x | w.from)
@@ -144,7 +151,9 @@ impl Origins {
             from |= match near(a) {
                 Some(at) => self.stack(at, bytes),
                 None if a.base == Some(SP) => self.whole_stack(),
-                None => word(a).map_or(0, equal),
+                None => {
+                    (0..i64::from(bytes)).step_by(8).filter_map(|k| word(Address { disp: a.disp + k, ..a })).fold(0, |x, k| x | equal(k))
+                }
             };
         }
         if s.tests {
@@ -196,7 +205,10 @@ impl Origins {
                 }
                 Slot::At(a) => match near(a) {
                     Some(at) if *bytes == 8 => self.put(STACK + at, set, is),
-                    Some(at) => self.add(STACK + (at & !7), set, None),
+                    Some(at) => {
+                        let part = ((1u16 << (*bytes).min(8)) - 1) << (at & 7);
+                        self.add(STACK + (at & !7), set, part as u8);
+                    }
                     None if a.base == Some(SP) => self.spread |= from | set,
                     None => {
                         self.stored |= from | set;
@@ -220,6 +232,7 @@ impl Origins {
             let Some(o) = other.word(w.cell) else { return false };
             w.from |= o.from;
             w.is = w.is.filter(|_| w.is == o.is);
+            w.wrote &= o.wrote;
             true
         });
         self.spread |= other.spread;

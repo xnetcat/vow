@@ -545,8 +545,17 @@ impl Decoder<'_, '_> {
                 self.read(rm, size);
                 Ok(())
             }
-            // Fences, and the control word of the floats.
-            0xAE => self.modrm(0).map(|_| ()),
+            // `ldmxcsr` and `stmxcsr` for the control word of the floats, and `lfence`, `mfence` and `sfence`.
+            0xAE => match self.modrm(0)? {
+                _ if self.p.operand || self.p.rep || self.p.repne => Err(self.unknown(op)),
+                (2, rm @ Rm::M(_)) => {
+                    self.read(rm, 4);
+                    Ok(())
+                }
+                (3, rm @ Rm::M(_)) => self.write(rm, 4, Item::Unknown),
+                (5..=7, Rm::R(_)) => Ok(()),
+                _ => Err(self.unknown(op)),
+            },
             // `imul`, `bsf`, `bsr`, `tzcnt`
             0xAF | 0xBC | 0xBD => {
                 let (reg, rm) = self.modrm(0)?;

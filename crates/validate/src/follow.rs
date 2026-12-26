@@ -49,6 +49,20 @@ fn own_above(params: &[Place], results: &[Place], arch: Arch) -> (i64, i64) {
     (pushed(arch), end.unwrap_or(0).max(pushed(arch)))
 }
 
+/// The bits of operands in a [`Set`], and from where on those are for the second words of constants.
+const SECOND: usize = 31;
+const OPERANDS: Set = (1 << SECOND) - 1;
+
+/// The bit of operand `k`, of which there are at most [`SECOND`].
+fn operand(k: usize) -> Set {
+    1 << k
+}
+
+/// The one for the second word of operand `k`, if that is a constant.
+fn second(k: usize) -> Set {
+    operand(k) << SECOND
+}
+
 struct Program<'a> {
     image: &'a Image<'a>,
     at: HashMap<u64, usize>,
@@ -997,6 +1011,8 @@ impl<'a> Follower<'a> {
         // What a call does is not of its operands: it has them where they belong, and the result is new.
         if call.is_some() {
             from.by_ref().for_each(drop);
+        } else if p.args.len() > SECOND {
+            return Err("it has more operands than this check knows".into());
         }
         self.begin(&mut from, &p.args, about);
         for i in insts {
@@ -1030,17 +1046,28 @@ impl<'a> Follower<'a> {
         let mut all = std::mem::take(&mut self.all);
         all.clear();
         all.extend(args.zip(places).map(|(a, p)| (a, *p, self.arg(a, 0))));
+        // Only a constant of two words has a second one that the code has to have, too.
+        let bit =
+            |k: usize, p: &Place| if matches!(p, Place::Const([_, more]) if *more != 0) { operand(k) | second(k) } else { operand(k) };
         for (k, (a, place, t)) in all.iter().enumerate() {
-            let one = 1 << k;
+            let one = operand(k);
             // The same value may be read where another operand has it.
-            let bits = (0..).zip(&all).filter(|(_, o)| o.2 == *t).fold(one, |m, (k, _)| m | 1 << k);
+            let mut bits = one;
+            for (j, (b, p, u)) in all.iter().enumerate() {
+                if j != k && t == u && self.alike(*a, *b) {
+                    bits |= bit(j, p);
+                }
+            }
             match *place {
                 Place::Reg(r) => (0..self.words(*a)).for_each(|lane| made.operand(r, lane, bits)),
                 Place::Stack(at) => (0..self.words(*a)).for_each(|lane| made.on_stack(self.state.sp + at + 8 * i64::from(lane), bits)),
                 // Nothing says that nothing is there.
-                Place::Const([0, _]) if loose >> k & 1 == 1 => continue,
-                Place::Const([is, _]) => {
+                Place::Const([0, 0]) if loose >> k & 1 == 1 => continue,
+                Place::Const([is, more]) => {
                     self.known.push(Known { is, bit: one, about: compares && k < 2 });
+                    if more != 0 {
+                        self.known.push(Known { is: more, bit: second(k), about: false });
+                    }
                     if let Some(bits) = count.filter(|_| k == 1) {
                         self.known.push(Known { is: is & bits, bit: one, about: false });
                     }
@@ -1092,7 +1119,7 @@ impl<'a> Follower<'a> {
 
     /// Refuses code whose outcome is made of `from`, as [`Follower::uses`] does, and counts the constants.
     fn whole(&mut self, from: Set, loose: u32, args: &[Arg]) -> Result<(), String> {
-        let constants = self.known.iter().fold(0, |m, c| m | c.bit);
+        let constants = self.known.iter().fold(0, |m, c| m | c.bit) & OPERANDS;
         self.seen.0 += (constants & from).count_ones() as usize;
         self.seen.1 += (constants & !from).count_ones() as usize;
         self.uses(from, loose, args)
@@ -1107,10 +1134,11 @@ impl<'a> Follower<'a> {
         let constants = self.known.iter().fold(0, |m, c| m | c.bit);
         let unseen = constants & !from;
         // Of a comparison in front of the code nobody knows here with which constant it was.
-        let loose = Set::from(loose) | if from & BEFORE != 0 { 0b11 & constants } else { 0 };
+        let loose = Set::from(loose);
+        let loose = loose | loose << SECOND | if from & BEFORE != 0 { 0b11 & constants } else { 0 };
         let left = (self.needs & !from | unseen) & !loose;
         if left != 0 {
-            let k = left.trailing_zeros() as usize;
+            let k = left.trailing_zeros() as usize % SECOND;
             return Err(format!("the code does not use operand {k}, {}", args.get(k).map_or(String::new(), |a| name(*a))));
         }
         Ok(())
@@ -1150,7 +1178,14 @@ impl<'a> Follower<'a> {
                     return Err(format!("it does not write its result to {}{on}", register(self.p.image.arch, r)));
                 }
                 Place::Stack(at) => {
-                    from |= words.fold(0, |m, lane| m | made.stack(self.state.sp + at + 8 * i64::from(lane), 8));
+                    let at = self.state.sp + at;
+                    if made.wrote(at, 8 * i64::from(words.end)) {
+                        from |= words.fold(0, |m, lane| m | made.stack(at + 8 * i64::from(lane), 8));
+                    } else if i.same.and_then(|k| p.args.get(k as usize)) == Some(place) {
+                        return Ok(());
+                    } else {
+                        return Err(format!("it does not write its result to {} on every way", self.place(*place)));
+                    }
                 }
                 _ => {}
             }
@@ -1366,6 +1401,11 @@ impl<'a> Follower<'a> {
             }
         }
         Err(NOT.into())
+    }
+
+    /// Whether two operands of which the first words are the same are so in all words.
+    fn alike(&mut self, a: Arg, b: Arg) -> bool {
+        self.words(a) == self.words(b) && (1..self.words(a)).all(|lane| self.arg(a, lane) == self.arg(b, lane))
     }
 
     /// The operands that are in registers, with what is in them.

@@ -749,7 +749,13 @@ static COUNTS: vow_backend::Counts = vow_backend::Counts::new(vow_backend::Compa
 fn say_counts(args: &Args) {
     let Some(c) = COUNTS.lock().ok().filter(|_| args.counts && !args.json) else { return };
     if c.functions == 0 {
-        return say!("the machine code was not compared with the program");
+        let why = match args.target {
+            _ if args.no_validate => "--no-validate leaves that out",
+            Some(target) if target.is_wasm() => "WebAssembly has no registers, which is what the check is for",
+            _ if args.no_opt => "with --no-opt the values of a program for x86-64 are on the stack only",
+            _ => "a function is too large for the optimising code generator, so all of it is made as with --no-opt",
+        };
+        return say!("the machine code was not compared with the program: {why}");
     }
     let constants = c.constants + c.unseen;
     say!("compared {} instructions in {} functions with {} of the machine", c.instructions, c.functions, c.steps);
@@ -857,6 +863,7 @@ fn deliver(args: &Args, ran: &Ran, there: Option<usize>) -> ExitCode {
                     say!("wrote {} ({} bytes)", dir.join(name).display(), bytes.len());
                 }
             }
+            say_counts(args);
         }
         (Cmd::Build, Some(target)) => {
             return match (args.emit, ran.files.as_slice()) {
