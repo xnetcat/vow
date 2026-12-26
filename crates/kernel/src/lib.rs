@@ -517,6 +517,12 @@ impl Env {
         r
     }
 
+    /// A proc `name` that takes a value of the closed type `ty` and frees it as a `?` would (LANGUAGE.md 6.9), or why nothing is known
+    /// that does. It is not checked: it is for [`Env::check_decl`], like one of the parser.
+    pub fn freeing(&self, name: &str, ty: &TermRef, at: Span) -> Result<Decl, String> {
+        stack::on_big_stack(|| Checker::new(&self.globals, false).freeing(name, ty, at))
+    }
+
     /// Puts what is kept of `checked`, which [`Env::check_decl`] accepted, at `at`: each position in it is that one then. Nothing else
     /// changes.
     pub fn place(&mut self, checked: &Decl, at: Span) {

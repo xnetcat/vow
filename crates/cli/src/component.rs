@@ -1,11 +1,11 @@
 //! `vow build --target component`: the module of `vow_lower::lower_component` inside of a component, and the `.wit` file that says what
 //! this has. (<https://github.com/WebAssembly/component-model>: `Binary.md`, `CanonicalABI.md`, `WIT.md`.)
 
-use vow_lower::component::{Wit, WitFunc, World, RANDOM};
+use vow_lower::component::{destructor_of, Wit, WitFunc, World, RANDOM};
 
 use crate::{emit_module, Checked, Target};
 use std::collections::HashMap;
-use vow_core::Diag;
+use vow_core::{Diag, Name};
 
 /// A program as a component.
 pub struct Component {
@@ -15,15 +15,48 @@ pub struct Component {
     pub wit: String,
 }
 
-/// Builds the exports of a checked program as the component `name`.
-pub fn build(checked: &Checked, name: &str, options: &vow_backend::Options) -> Result<Component, Vec<Diag>> {
+/// Builds the exports of a checked program as the component `name`. What frees the values of its resources is declared in the program
+/// for that, and checked like the rest.
+pub fn build(checked: &mut Checked, name: &str, options: &vow_backend::Options) -> Result<Component, Vec<Diag>> {
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let (program, world) = vow_lower::lower_component(checked.given(), name)?;
+    let drops = destructors(checked)?;
+    let (program, world) = vow_lower::lower_component(checked.given(), name, &drops)?;
     let module = emit_module(checked, &program, Target::Component, options)?;
     let bytes = encode(&module, &world);
     Ok(Component { module, bytes, wit: wit(&world) })
+}
+
+/// Declares a proc for each resource that frees a value of it, as `?` would.
+fn destructors(checked: &mut Checked) -> Result<Vec<Name>, Vec<Diag>> {
+    let (mut names, mut wrong) = (Vec::new(), Vec::new());
+    for (i, r) in vow_lower::resources(checked.checker.env()).into_iter().enumerate() {
+        // No name of a program has a bracket.
+        let name = Name::from(format!("[dtor]{i}"));
+        if !checked.checker.env().is_checked(&name) {
+            let made = checked.checker.env().freeing(&name, &r.ty, r.at);
+            let made = made.map_err(|why| vec![no_destructor(&r, why)]).and_then(|d| {
+                checked.declarations += 1;
+                checked.checker.check_decl(&d)
+            });
+            if let Err(diags) = made {
+                wrong.extend(diags);
+                continue;
+            }
+        }
+        names.push(name);
+    }
+    if wrong.is_empty() {
+        Ok(names)
+    } else {
+        Err(wrong)
+    }
+}
+
+fn no_destructor(r: &vow_lower::Resource, why: String) -> Diag {
+    let msg = format!("`{}` cannot be a resource of a component: its host may drop a value at any time, and nothing would free it", r.name);
+    Diag::new(vow_lower::codes::E_NOT_THERE, r.at, msg).note(why)
 }
 
 // ----- Text -----
@@ -224,6 +257,21 @@ impl Writer {
         self.core_funcs - 1
     }
 
+    /// An instance of the module `module` inside, which gets these instances for the modules it imports from.
+    fn core_instance(&mut self, module: usize, given: &[(&str, usize)]) -> usize {
+        let mut b = vec![0];
+        uleb(&mut b, module);
+        uleb(&mut b, given.len());
+        for (from, instance) in given {
+            name(&mut b, from);
+            b.push(0x12);
+            uleb(&mut b, *instance);
+        }
+        self.item(section::CORE_INSTANCE, &b);
+        self.core_instances += 1;
+        self.core_instances - 1
+    }
+
     fn canon(&mut self, bytes: &[u8], more: usize) {
         let mut b = bytes.to_vec();
         uleb(&mut b, more);
@@ -349,6 +397,75 @@ fn outside(module: &[u8]) -> (Vec<(String, String)>, bool) {
     (imports, memory)
 }
 
+/// The name of the table between the functions of [`through_table`] and those that [`fill_table`] puts there.
+const TABLE: &str = "$imports";
+/// What [`fill_table`] calls the modules that it imports the functions and the table from.
+const DESTRUCTORS: &str = "actual";
+const SHIM: &str = "shim";
+
+/// A module of these sections, each with its kind, how many things are in it, and these.
+fn core_module(sections: &[(u8, usize, Vec<u8>)]) -> Vec<u8> {
+    let mut out = b"\0asm\x01\0\0\0".to_vec();
+    for (kind, n, bytes) in sections {
+        let mut body = Vec::new();
+        uleb(&mut body, *n);
+        body.extend(bytes);
+        out.push(*kind);
+        uleb(&mut out, body.len());
+        out.extend(body);
+    }
+    out
+}
+
+/// The type of a destructor in a module: `(func (param i32))`.
+const DESTRUCTOR: [u8; 4] = [0x60, 1, 0x7F, 0];
+
+/// The type of a table of `n` functions.
+fn table_of(n: usize) -> Vec<u8> {
+    let mut b = vec![0x70, 1];
+    uleb(&mut b, n);
+    uleb(&mut b, n);
+    b
+}
+
+/// A module with `n` functions called `0`, `1`, .. Each calls the one at its place in the table [`TABLE`].
+fn through_table(n: usize) -> Vec<u8> {
+    let (mut exports, mut code) = (Vec::new(), Vec::new());
+    for i in 0..n {
+        name(&mut exports, &i.to_string());
+        exports.push(0);
+        uleb(&mut exports, i);
+        // No locals; local.get 0, i32.const i, call_indirect of the type 0 in the table 0.
+        let mut body = vec![0, 0x20, 0, 0x41];
+        body.extend(number_of_type(i));
+        body.extend([0x11, 0, 0, 0x0B]);
+        uleb(&mut code, body.len());
+        code.extend(body);
+    }
+    name(&mut exports, TABLE);
+    exports.extend([1, 0]);
+    core_module(&[(1, 1, DESTRUCTOR.to_vec()), (3, n, vec![0; n]), (4, 1, table_of(n)), (7, n + 1, exports), (10, n, code)])
+}
+
+/// A module that puts the `n` functions that it gets into the table [`TABLE`].
+fn fill_table(n: usize) -> Vec<u8> {
+    let mut imports = Vec::new();
+    // In the table 0, from `i32.const 0` on.
+    let mut elements = vec![0, 0x41, 0, 0x0B];
+    uleb(&mut elements, n);
+    for i in 0..n {
+        name(&mut imports, DESTRUCTORS);
+        name(&mut imports, &i.to_string());
+        imports.extend([0, 0]);
+        uleb(&mut elements, i);
+    }
+    name(&mut imports, SHIM);
+    name(&mut imports, TABLE);
+    imports.push(1);
+    imports.extend(table_of(n));
+    core_module(&[(1, 1, DESTRUCTOR.to_vec()), (2, n + 1, imports), (9, 1, elements)])
+}
+
 /// The component around `module`: it gets the functions that it imports, and its exports become functions of the component. That
 /// is laid out as `wit-component` of the Bytecode Alliance does it, so that the two can be compared.
 fn encode(module: &[u8], world: &World) -> Vec<u8> {
@@ -392,7 +509,19 @@ fn encode(module: &[u8], world: &World) -> Vec<u8> {
         w.item(section::IMPORT, &import);
     }
     w.sections.push((section::MODULE, 1, module.to_vec()));
-    let resources: Vec<usize> = world.resources.iter().map(|_| w.ty(&[0x3F, 0x7F, 0])).collect();
+    // A resource needs its destructor before there is the instance of the module that has it, because that imports functions for the
+    // resource. So a small module comes first, whose functions call through a table, and another one fills the table at the end.
+    let shim = (!world.resources.is_empty()).then(|| {
+        w.sections.push((section::MODULE, 1, through_table(world.resources.len())));
+        w.core_instance(1, &[])
+    });
+    let mut resources: Vec<usize> = Vec::new();
+    for i in 0..world.resources.len() {
+        let mut b = vec![0x3F, 0x7F, 1];
+        let destructor = w.core_func(shim.unwrap_or_default(), &i.to_string());
+        uleb(&mut b, destructor);
+        resources.push(w.ty(&b));
+    }
 
     // What the module imports, by its modules.
     let (imports, memory) = outside(module);
@@ -437,21 +566,28 @@ fn encode(module: &[u8], world: &World) -> Vec<u8> {
         given.push((*from, w.core_instances));
         w.core_instances += 1;
     }
-    let mut b = vec![0, 0];
-    uleb(&mut b, given.len());
-    for (from, instance) in given {
-        name(&mut b, from);
-        b.push(0x12);
-        uleb(&mut b, instance);
-    }
-    w.item(section::CORE_INSTANCE, &b);
-    let main = w.core_instances;
+    let main = w.core_instance(0, &given);
     if memory {
         w.core_alias(CORE_MEMORY, main, "memory");
     }
+    let place = world.path().map_or(String::new(), |p| p + "#");
+    if let Some(shim) = shim {
+        w.sections.push((section::MODULE, 1, fill_table(world.resources.len())));
+        let mut b = vec![1];
+        uleb(&mut b, world.resources.len());
+        for (i, r) in world.resources.iter().enumerate() {
+            let destructor = w.core_func(main, &format!("{place}{}", destructor_of(r)));
+            name(&mut b, &i.to_string());
+            b.push(CORE_FUNC[1]);
+            uleb(&mut b, destructor);
+        }
+        w.item(section::CORE_INSTANCE, &b);
+        w.core_instances += 1;
+        let destructors = w.core_instances - 1;
+        w.core_instance(2, &[(DESTRUCTORS, destructors), (SHIM, shim)]);
+    }
 
     // The functions.
-    let place = world.path().map_or(String::new(), |p| p + "#");
     let mut types = Types::new(resources.clone());
     let mut realloc = None;
     let mut lifted = Vec::new();

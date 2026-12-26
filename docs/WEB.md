@@ -877,7 +877,7 @@ host has to give it. `--small` works as above.
 ## A component
 
 ```text
-type Tally : Own { mk(name: Str, n: i64) }
+type Tally : Own { mk(name: Str, n: i64) } derive (free)
 
 export fn new(name: Str) -> Tally { Tally.mk(name, 0) }
 export fn add(t: Tally, n: i64) -> Tally { match t { mk(name, m) => Tally.mk(name, m + n) } }
@@ -915,7 +915,11 @@ world tally {
 
 - Without a linear type among the exports there is no interface, and the world exports the functions: `wasmtime run --invoke 'add(1, 2)' prog.wasm`.
 - WIT has small letters and `-`: `half.of` and `halfOf` are `half-of`. Two names that become one are `E3900`, also those of an `extern proc` and its host.
-- A host that drops a resource without giving it to a function that takes it leaks its memory, as with `loadVow`. Export a function that ends it.
+- A resource has a destructor. When a host drops a value that it owns, the value is freed as `?` would do it ([`LANGUAGE.md`](LANGUAGE.md#69-passing-a-failure-on)):
+  with `T.free`, `Bytes.drop`, `vec.free_all` and the like. A value that an export takes (`t: Tally`) belongs to the program, and the destructor does not free it.
+  Dropping a `borrow<t>` frees nothing.
+- A type of an export that nothing frees is `E3900`, because its host may drop a value at any time. Write `derive (free)` at the type, or a `T.free` of your
+  own, which may be a `proc` and call the host.
 - A `Str` that is not UTF-8 ends the component when it is a result.
 - An export tests its conditions (`where`), which stand above it in the `.wit` file, and traps if one is false. One that cannot be tested is `E4048`.
 - The exports may use hash maps, whose secret is from `wasi:random`. Streams, files, clocks and threads are `E3900`, and so are more than 16 parameters

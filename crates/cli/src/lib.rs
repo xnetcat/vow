@@ -1215,6 +1215,8 @@ pub const NO_HOST: &str =
 /// proofs otherwise make unnecessary (`Options::bounds_checks`), whatever `options` says:
 /// an access outside the program's memory then stops it. (The checks know nothing about
 /// single blocks: a false axiom can still let a program overwrite its own data.)
+///
+/// [`component::build`] makes components, for which it adds to the program.
 pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
     if !checked.ok() {
         return Err(checked.diags.clone());
@@ -1223,7 +1225,8 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
         return build_wasm(checked, options);
     }
     if target == Target::Component {
-        return component::build(checked, "program", options).map(|c| c.bytes);
+        let msg = "internal error: a component is built by `component::build`, which declares what frees its resources";
+        return Err(vec![Diag::new(vow_lower::codes::E_INTERNAL, Span::NONE, msg)]);
     }
     if target == Target::Wasi {
         let program = vow_lower::lower_wasi(checked.given())?;

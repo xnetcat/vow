@@ -373,7 +373,7 @@ fn run() -> ExitCode {
             web::explain_window(&mut checked, &loaded);
         }
         checked.code = again.as_ref().and_then(|_| vow_cli::code::Code::open(&cache_dir()));
-        let mut made = make(&args, &checked, page.as_ref())?;
+        let mut made = make(&args, &mut checked, page.as_ref())?;
         let mut found = Found::default();
         if (args.stack || args.waits) && checked.ok() {
             let (diags, all) = find(&args, &checked)?;
@@ -741,7 +741,7 @@ fn output_stem(args: &Args, target: Target) -> String {
 }
 
 /// The program, and the files that belong beside it.
-fn program(args: &Args, c: &Checked, target: Target) -> Result<Files, Vec<Diag>> {
+fn program(args: &Args, c: &mut Checked, target: Target) -> Result<Files, Vec<Diag>> {
     let options = vow_backend::Options { deletes_itself: args.cmd == Cmd::Run, ..options(args) };
     let mut beside = Vec::new();
     let bytes = if target == Target::Component {
@@ -764,7 +764,7 @@ fn program(args: &Args, c: &Checked, target: Target) -> Result<Files, Vec<Diag>>
 }
 
 /// What `vow build` and `vow run` make of a program, or what is wrong with it. An error of another kind has been said.
-fn make(args: &Args, c: &Checked, page: Option<&(Part, Part)>) -> Result<Result<Files, Vec<Diag>>, ExitCode> {
+fn make(args: &Args, c: &mut Checked, page: Option<&(Part, Part)>) -> Result<Result<Files, Vec<Diag>>, ExitCode> {
     let Some(target) = args.target.or(if args.cmd == Cmd::Run { Target::host() } else { None }).filter(|_| args.cmd != Cmd::Check) else {
         if args.cmd == Cmd::Run {
             complain!("vow: {NO_HOST}");

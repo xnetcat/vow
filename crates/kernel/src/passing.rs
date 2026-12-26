@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 use vow_core::builtins::{IO_CLOSE, IO_HANDLE, UNIT, UNIT_UNIT, VEC, VEC_DROP};
 use vow_core::passing::{free as library, FAILURE, SUCCESS, SUCCESSES};
-use vow_core::{Arm, CtorDecl, DataDecl, Decl, Diag, Mult, Name, Run, Span, Term, TermRef};
+use vow_core::{Arm, CtorDecl, DataDecl, Decl, Diag, Ends, FnDecl, FnKind, Mult, Name, Param, Run, Span, Term, TermRef};
 
 use crate::check::{pattern_names, written_ctor, Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
@@ -379,6 +379,30 @@ impl Checker<'_> {
         d.notes.extend(notes);
         let d = d.note("consume it before, or write `let .. else` and consume it in its arms");
         self.diags.push(d);
+    }
+
+    /// See [`crate::Env::freeing`].
+    pub(crate) fn freeing(&mut self, name: &str, ty: &TermRef, at: Span) -> Result<Decl, String> {
+        let mut ctx = Ctx::default();
+        let unknown = |_| "its type is too large".to_string();
+        let (written, _) = self.check_type(&mut ctx, ty).map_err(unknown)?;
+        let ty = self.ev.eval(&[], &written);
+        ctx.push_var(Name::from("x"), Mult::Linear, ty.clone());
+        let free = self.free(&mut ctx, &ty, at).map_err(unknown)??;
+        Ok(Decl::Fn(FnDecl {
+            kind: FnKind::Proc,
+            name: name.into(),
+            params: vec![Param { mult: Mult::Many, name: Name::from("x"), ty: written, span: at }],
+            ret: global(UNIT, at),
+            lends: None,
+            body: free.term(0, &|v| v),
+            export: false,
+            constant: false,
+            decreases: None,
+            ends: Ends::Unsaid,
+            member: None,
+            span: at,
+        }))
     }
 
     /// How a value of the type `ty` is freed.
