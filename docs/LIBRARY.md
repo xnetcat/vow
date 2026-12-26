@@ -2056,6 +2056,9 @@ An `archive.Entry` has the fields `name` (a `Str`, as it stands in the archive),
 | `tar.directory(w, name, mode, modified)`, `tar.link(w, name, target, modified)`, `tar.finish(w)` | Like `file` they need a writer that lacks nothing. `finish` gives the last bytes. |
 | `tar.take(w)` | What was made so far, as `taken(w, piece)`. |
 
+Links, directories, devices and pipes have no data, whatever length their header has. `bad(why)` answers where Python's tarfile, GNU tar and others read different things: a pax
+header that gives one of these a length, a file with data whose name ends with `/`, and two headers in front of one entry that give it two names.
+
 ustar, pax and the headers of GNU for long names are read. Files with holes in GNU's format are refused.
 
 ```vow

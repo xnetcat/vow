@@ -15,11 +15,9 @@ import "std/archive.vow";
 
 // ----- Reading -----
 
-// What headers of their own say about the next entry, if `about`: `size` is -1 and `modified` is `tar.none()` if they do not say it, and there
+// What headers of their own say about the next entry; `about`: 0 if there was none, 1 if there was one, 3 if one was a pax header. `size` is -1 and `modified` is `tar.none()` if they do not say it, and there
 // may be no name. `all`: the time for all entries without one of their own, or `tar.none()`.
-type tar.More : Own {
-  more(name: Str, target: Str, size: i64, modified: i64, all: i64, about: Bool),
-}
+type tar.More : Own { more(name: Str, target: Str, size: i64, modified: i64, all: i64, about: i64) }
 
 // `phase`: 0 in front of a header, 1 in the data of an entry, 2 behind the end of the archive, 3 to 5 in a header about the next entry
 // (pax, a long name, a long target), 6 in one about all that follow. `left`: how many bytes of it are to come, `pad`: how many zeros
@@ -44,7 +42,7 @@ fn tar.none() -> i64 { -9223372036854775808 }
 // In the place of a time: that of the header itself counts, whatever was said for all entries.
 fn tar.its_own() -> i64 { -9223372036854775807 }
 
-fn tar.nothing(all: i64) -> tar.More { tar.More.more("", "", -1, tar.none(), all, false) }
+fn tar.nothing(all: i64) -> tar.More { tar.More.more("", "", -1, tar.none(), all, 0) }
 
 fn tar.reader() -> tar.Reader { tar.Reader.reader("", 0, false, 0, 0, 0, tar.nothing(tar.none())) }
 
@@ -176,6 +174,8 @@ fn tar.reason(why: i64) -> Str {
   } else {
     if why == 2 {
       "a pax header for all entries that is not read here"
+    } else if why == 4 {
+      "two headers about one entry say different things"
     } else {
       "a file with holes in the format of GNU"
     }
@@ -305,6 +305,13 @@ fn tar.kind(t: i64, ref name: Str) -> archive.Kind {
   }
 }
 
+fn tar.is_directory(k: archive.Kind) -> Bool {
+  match k {
+    directory => true,
+    _ => false,
+  }
+}
+
 fn tar.up(n: i64) -> i64 { i64.and(0 -% n, 511) }
 
 // How long a header about the next entry may be.
@@ -313,20 +320,21 @@ fn tar.most() -> i64 { 1048576 }
 fn tar.at_header(r: tar.Reader) -> tar.Turned {
   let reader(input, i, ended, phase, left, pad, m) = r;
   let have = Str.len(input) - i;
-  if have <= 0 && ended && !m.about {
+  if have <= 0 && ended && m.about == 0 {
     let _ = tar.free(tar.Reader.reader(input, i, ended, phase, left, pad, m));
     tar.Turned.gives(tar.Event.done)
   } else if have < 512 || i < 0 {
     tar.lacks(tar.Reader.reader(input, i, ended, phase, left, pad, m))
   } else if text.byte_at(input, i) == 0 && tar.zeros(input, i, i + 512) {
-    let early = m.about;
+    let early = m.about != 0;
     let r = tar.Reader.reader(input, i + 512, ended, 2, 0, 0, m);
     if early { tar.wrong(r, "the data ends too early") } else { tar.Turned.again(r) }
   } else {
     let sum = tar.octal(input, i + 148, i + 156, 0, false);
     let size = tar.number(input, i + 124, i + 136);
     let t = text.byte_at(input, i + 156);
-    let t = if t == 0 { '0' } else { t };
+    // Solaris wrote `X` for `x`.
+    let t = if t == 0 { '0' } else if t == 'X' { 'x' } else { t };
     if sum != tar.sum(input, i, 0, 0, false) && sum != tar.sum(input, i, 0, 0, true) {
       tar.wrong(
         tar.Reader.reader(input, i, ended, phase, left, pad, m),
@@ -365,12 +373,12 @@ fn tar.at_header(r: tar.Reader) -> tar.Turned {
       };
       let kind = tar.kind(t, name);
       let size = if size2 == -1 { size } else { size2 };
-      // Only a file has data. Old archives give a length for a directory, too, or for a link that of the file.
-      let left = match kind {
-        file => size,
-        other => size,
-        _ => 0,
-      };
+      // Links, devices, directories and pipes have no data. Old archives give a length for them all the same, for a link that of the file.
+      let none = '1' <= t && t <= '6';
+      let left = if none { 0 } else { size };
+      // Whether data follows is not the same for all programs if a pax header has the length of what has none, or if only its name makes
+      // something a directory. The next header would be at two places, and what is behind it hidden from some.
+      let unclear = 0 < size && (if none { size2 != -1 } else { tar.is_directory(kind) });
       let mode = tar.number(input, i + 100, i + 108);
       let time = tar.number(input, i + 136, i + 148);
       let time = if modified == tar.none() && all != tar.none() {
@@ -385,6 +393,9 @@ fn tar.at_header(r: tar.Reader) -> tar.Turned {
       if size < 0 || 0x4000000000000000 < size {
         let _ = archive.free(e);
         tar.wrong(r, "a length is wrong")
+      } else if unclear {
+        let _ = archive.free(e);
+        tar.wrong(r, "a length for something that has no data")
       } else {
         tar.Turned.gives(tar.Event.entry(r, e))
       }
@@ -423,20 +434,32 @@ fn tar.in_more(r: tar.Reader) -> tar.Turned {
   if Str.len(input) - i < left + pad {
     tar.lacks(tar.Reader.reader(input, i, ended, phase, left, pad, m))
   } else {
+    // Of two headers some programs believe the first and some the last.
+    let name = Str.clone(m.name);
+    let target = Str.clone(m.target);
+    let twice = phase == 3 && m.about == 3;
     let told(m, why) = if phase == 3 {
       tar.records(input, i, i + left, m, false)
     } else if phase == 6 {
       tar.records(input, i, i + left, m, true)
     } else {
-      let name = tar.text(input, i, i + left);
+      let long = tar.text(input, i, i + left);
       if phase == 4 {
-        tar.told(m, "path", name, false)
+        tar.told(m, "path", long, false)
       } else {
-        tar.told(m, "linkpath", name, false)
+        tar.told(m, "linkpath", long, false)
       }
     };
+    let same = (Str.len(name) == 0 || Str.eq(name, m.name))
+      && (Str.len(target) == 0 || Str.eq(target, m.target));
+    let _ = Str.drop(name);
+    let _ = Str.drop(target);
+    let why = if why == 0 && (twice || !same) { 4 } else { why };
     let more(name, target, size, modified, all, about) = m;
-    let m = tar.More.more(name, target, size, modified, all, about || phase != 6);
+    let m = tar.More.more(
+      name, target, size, modified, all,
+      if phase == 6 { about } else { i64.or(about, if phase == 3 { 3 } else { 1 }) }
+    );
     let r = tar.Reader.reader(input, i + left + pad, ended, 0, 0, 0, m);
     if why == 0 { tar.Turned.again(r) } else { tar.wrong(r, tar.reason(why)) }
   }
