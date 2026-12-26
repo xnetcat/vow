@@ -62,7 +62,7 @@ A test that reads files, starts threads or can have a hash in its hands always r
 | `new` | nothing is known of an earlier run |
 | `failed` | it failed the last time |
 | `conditions` | the compiler, the options or the limits are others |
-| `always` | what is in `because` can make it end differently each time |
+| `always` | what is in `because` can make it end differently each time: a word of `vow effects`, `hashes`, or `system` |
 | `asked` | `--rerun`, `--no-cache`, `--replay` or `--schedules` asked for it |
 
 The site of Vow is the largest package here: 3700 lines, 1770 declarations with those of the library, 26 tests, of which 9 read files. On a machine with

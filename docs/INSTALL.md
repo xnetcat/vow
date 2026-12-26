@@ -79,11 +79,13 @@ cargo install --path crates/cli
 
 ```sh
 rm ~/.local/bin/vow
-rm -rf ~/.cache/vow
+rm -rf ~/.cache/vow ~/.local/state/vow
+rm -rf ~/Library/Application\ Support/vow  # on macOS
 ```
 
-`~/.cache/vow` has the packages that were fetched and a copy of the library for editors. If you built Vow from source, the first line is
-`cargo uninstall vow-cli`. On Windows the two are `%LOCALAPPDATA%\Programs\Vow` and
-`%LOCALAPPDATA%\vow`. The directory `.vow-cache` where you ran `vow` remembers what was checked; you can delete it at any time.
+`~/.cache/vow` has the packages that were fetched and a copy of the library for editors. `~/.local/state/vow`, on macOS `~/Library/Application Support/vow`, has the key that your
+`.vow-cache` directories are written with ([TRUST.md](TRUST.md)). If you built Vow from source, the first line is
+`cargo uninstall vow-cli`. On Windows the program is in `%LOCALAPPDATA%\Programs\Vow` and the packages in
+`%LOCALAPPDATA%\vow`. The directory `.vow-cache` where you ran `vow` remembers what was checked; you can delete it at any time. Windows has neither the key nor, without `VOW_CACHE_KEY`, that directory.
 
 Next: [A first program](FIRST.md), [editors](EDITORS.md), or [setting up an agent](AGENT_SETUP.md).

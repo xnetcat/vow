@@ -1313,6 +1313,8 @@ impl Runtime {
             }
             SysOp::Processor | SysOp::Cipher | SysOp::Multiply | SysOp::Digest => unreachable!("instructions, of `crypt.rs`"),
             SysOp::Discard => self.svc(asm, 233),
+            SysOp::Truncate => self.svc(asm, 46),
+            SysOp::Lock | SysOp::FindLock => self.svc(asm, 25),
             SysOp::Wait => self.svc(asm, 260),
             SysOp::Kill => self.svc(asm, 129),
             SysOp::Getpid => self.svc(asm, 172),

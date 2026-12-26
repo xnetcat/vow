@@ -528,7 +528,10 @@ impl<W: Write> Server<'_, W> {
         }
         self.session.folders = folders.iter().map(|f| identity(f)).collect();
         let cache = self.session.engine.host().cache_dir(self.session.folders.first().map(PathBuf::as_path));
-        self.session.engine.set_cache(cache.as_deref());
+        if let Err(why) = self.session.engine.set_cache(cache.as_deref()) {
+            let text = Json::Str(format!("vow: {why}"));
+            self.notify("window/logMessage", obj(vec![("type", Json::Num(2)), ("message", text)]));
+        }
 
         let yes = || Json::Bool(true);
         let list = |items: &[&str]| Json::Arr(items.iter().map(|i| Json::str(*i)).collect());

@@ -161,8 +161,8 @@ mod sys;
 
 pub use simd::{Lanes, Simd, SimdOp};
 pub use sys::{
-    hold, spawn, Extent, Row, SysArg, SysOp, DISCARD, FIRST_HANDLE, HOLD_TEXT, MAX_SYS_ARGS, NONBLOCK, POLL_BYTES, ROUND_KEYS, SPAWN_WORDS,
-    STAT_BYTES, SYS_TABLE, TIMESPEC_BYTES,
+    hold, spawn, Extent, Row, SysArg, SysOp, DISCARD, FIRST_HANDLE, GET_LOCK, HOLD_TEXT, LOCK_BYTES, MAX_SYS_ARGS, NONBLOCK, POLL_BYTES,
+    ROUND_KEYS, SET_LOCK, SPAWN_WORDS, STAT_BYTES, SYS_TABLE, TIMESPEC_BYTES,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -189,7 +189,7 @@ pub enum Ty {
     V256,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Program {
     /// Indexed by `TypeId`.
     pub types: Vec<TypeDef>,
@@ -232,7 +232,7 @@ impl Program {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ImportId(pub u32);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Import {
     pub module: String,
     pub name: String,
@@ -245,26 +245,26 @@ pub struct Import {
     pub c: Option<Box<foreign::Foreign>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Export {
     pub name: String,
     pub func: FuncId,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TypeDef {
     pub name: String,
     /// At least one constructor. Types with none never reach the backend.
     pub ctors: Vec<CtorDef>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CtorDef {
     pub name: String,
     pub fields: Vec<Ty>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Func {
     pub name: String,
     /// The number of parameters; their types are `locals[0..params]`.
@@ -399,7 +399,7 @@ pub enum PrimOp {
 /// How many words the secret of a process has.
 pub const SECRET_WORDS: u8 = 5;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Expr {
     Local(LocalId),
     Int(i64),
@@ -465,14 +465,14 @@ pub enum Expr {
 
 /// One call of a [`Expr::Par`] and the local that gets its result, assigned like that of a
 /// `Let`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ParCall {
     pub local: LocalId,
     pub func: FuncId,
     pub args: Vec<Expr>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MatchArm {
     /// One local per field of the constructor, in order.
     pub binders: Vec<LocalId>,

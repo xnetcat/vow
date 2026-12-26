@@ -250,6 +250,54 @@ fn files_in_the_world_and_on_linux_agree() {
     });
 }
 
+/// Random locks by two handles of one file: what each operation says, and which lock is found, with every way to name the bytes.
+#[cfg(target_os = "linux")]
+#[test]
+fn locks_in_the_world_and_on_linux_agree() {
+    let locks = |rng: &mut Rng| {
+        let mut s = Steps::new();
+        let name = s.text("f");
+        let words = s.bytes(b"some words");
+        s.sys(SysOp::Open, &[name, 0o102, 0o644]);
+        s.sys(SysOp::Open, &[name, [0, 2][rng.below(2)], 0]);
+        s.sys(SysOp::Write, &[3, words, 10]);
+        for _ in 0..60 {
+            let h = 3 + rng.below(2) as i64;
+            let odd = rng.chance(10);
+            let find = rng.chance(40);
+            let kind = if odd { [3, 8, 65535][rng.below(3)] } else { rng.below(if find { 2 } else { 3 }) as i64 };
+            let whence = if rng.chance(5) { 7 } else { [0, 0, 0, 1, 2][rng.below(5)] };
+            let far = [i64::MAX, i64::MAX - 1, i64::MAX - 5, i64::MIN, -11, -10, -1];
+            let start = if rng.chance(15) { far[rng.below(far.len())] } else { rng.below(14) as i64 };
+            // Of two locks that are in the way, each side may find another one, so one byte is asked for.
+            let len = if find { 1 } else { [0, 1, 2, 3, 5, 9, -1, -2, i64::MAX, i64::MIN][rng.below(10)] };
+            let pid = i64::from(rng.chance(4));
+            for (i, word) in [kind | whence << 16, start, len, pid].into_iter().enumerate() {
+                s.push(store64(int(BUF + 8 * i as i64), int(word)));
+            }
+            s.sys(if find { SysOp::FindLock } else { SysOp::Lock }, &[h, if find { 36 } else { 37 }, BUF]);
+            (0..4).for_each(|i| s.push(print(load64(int(BUF + 8 * i)))));
+            if rng.chance(3) {
+                // Every lock of a handle goes with it.
+                s.sys(SysOp::Close, &[4]);
+                s.sys(SysOp::Open, &[name, 2, 0]);
+            }
+        }
+        s.program(int(0))
+    };
+    let seeds: Vec<u64> = (0..1000).collect();
+    parallel(&seeds, |seed| {
+        let p = locks(&mut Rng(*seed));
+        let (said, ..) = interp(&p, |_| {});
+        let dir = temp_dir();
+        let got = output(Command::new(&install(&p, NATIVE_MODES[*seed as usize % NATIVE_MODES.len()]).0).current_dir(&dir));
+        std::fs::remove_dir_all(&dir).expect("remove temp dir");
+        let (want, got) = (String::from_utf8_lossy(&got.stdout).into_owned(), String::from_utf8_lossy(&said).into_owned());
+        let line = want.lines().zip(got.lines()).position(|(a, b)| a != b);
+        assert!(want == got, "seed {seed}, line {line:?}: {:?}", line.map(|i| (want.lines().nth(i), got.lines().nth(i))));
+    });
+}
+
 /// Operations on names of every kind: files, directories, nothing, and those with a slash or
 /// dots at the end. What a system says about them differs more than anything else, so each
 /// answer is compared, and each operation has files of its own.

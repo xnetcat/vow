@@ -257,6 +257,7 @@ impl Why {
             Why::Since(Since::Conditions) => ("conditions", Vec::new()),
             Why::Since(Since::Changed(names)) => ("changed", names.clone()),
             Why::Always(Always::Reaches(k)) => ("always", k.iter().map(|k| k.word().to_string()).collect()),
+            Why::Always(Always::System) => ("always", vec!["system".into()]),
             Why::Always(Always::Hashes) => ("always", vec!["hashes".into()]),
             Why::Always(Always::Unchecked) => ("always", Vec::new()),
         }
@@ -273,6 +274,9 @@ impl Why {
                 (false, format!("{}{more} changed", shown.join(", ")))
             }
             Why::Always(Always::Reaches(k)) => (true, format!("it reaches {}", k.iter().map(|k| k.word()).collect::<Vec<_>>().join(", "))),
+            Why::Always(Always::System) => {
+                (true, "it asks the system or the processor something that can be answered in another way each time".into())
+            }
             Why::Always(Always::Hashes) => (true, "it can have a hash in its hands, which is another one in each process".into()),
             _ => return None,
         })

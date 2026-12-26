@@ -19,9 +19,7 @@ pub fn write_file(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
         let mut f = std::fs::OpenOptions::new().write(true).truncate(true).open(path)?;
         return f.write_all(bytes);
     }
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let name = path.file_name().ok_or_else(|| std::io::Error::other("output path has no file name"))?;
-    let tmp = dir.join(format!(".{}.{}.tmp", name.to_string_lossy(), std::process::id()));
+    let tmp = beside(path)?;
     let r = (|| {
         let mut f = with_mode(std::fs::OpenOptions::new().write(true).create_new(true), mode).open(&tmp)?;
         f.write_all(bytes)?;
@@ -36,14 +34,48 @@ pub fn write_file(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     r
 }
 
+/// Whether [`write_file`] may put a file in the place of `path`, which is one.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn can_replace(path: &Path) -> bool {
+    beside(path).and_then(|tmp| std::fs::File::create_new(&tmp).and_then(|_| std::fs::remove_file(tmp))).is_ok()
+}
+
+/// The name of the temporary file for `path`.
+#[cfg(not(target_arch = "wasm32"))]
+fn beside(path: &Path) -> std::io::Result<std::path::PathBuf> {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let name = path.file_name().ok_or_else(|| std::io::Error::other("output path has no file name"))?;
+    Ok(dir.join(format!(".{}.{}.tmp", name.to_string_lossy(), std::process::id())))
+}
+
 /// The permissions of a file, as [`write_file`] takes them. Windows has other ones, which a new file gets from its
 /// directory. There a mode says only whether the owner may write a file, and nothing about a directory.
 #[cfg(unix)]
 mod modes {
     use std::fs::{DirBuilder, Metadata, OpenOptions, Permissions};
     use std::io::{Read, Result};
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+
+    /// All of a path, for a file that [`path_of`] reads on the same system.
+    pub fn bytes_of(path: &Path) -> Vec<u8> {
+        path.as_os_str().as_bytes().to_vec()
+    }
+
+    pub fn path_of(bytes: &[u8]) -> PathBuf {
+        std::ffi::OsStr::from_bytes(bytes).into()
+    }
+
+    /// Whether [`write_file`](super::write_file) with this mode leaves such a file.
+    pub fn has_mode(m: &Metadata, mode: u32) -> bool {
+        m.permissions().mode() & 0o7777 == mode
+    }
+
+    /// The file `path` counts as written now.
+    pub fn renew(path: &Path) -> Result<()> {
+        std::fs::File::open(path)?.set_modified(std::time::SystemTime::now())
+    }
 
     pub fn with_mode(options: &mut OpenOptions, mode: u32) -> &mut OpenOptions {
         options.mode(mode)
@@ -88,9 +120,30 @@ mod modes {
     use std::fs::{File, Metadata, OpenOptions};
     use std::hash::{BuildHasher, RandomState};
     use std::io::Result;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::io::AsRawHandle;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+
+    /// All of a path, for a file that [`path_of`] reads on the same system.
+    pub fn bytes_of(path: &Path) -> Vec<u8> {
+        path.as_os_str().encode_wide().flat_map(u16::to_le_bytes).collect()
+    }
+
+    pub fn path_of(bytes: &[u8]) -> PathBuf {
+        let units: Vec<u16> = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+        std::ffi::OsString::from_wide(&units).into()
+    }
+
+    /// Whether [`write_file`](super::write_file) with this mode leaves such a file.
+    pub fn has_mode(m: &Metadata, mode: u32) -> bool {
+        m.permissions().readonly() == (mode & 0o200 == 0)
+    }
+
+    /// The file `path` counts as written now. Only its attributes are written: FILE_WRITE_ATTRIBUTES.
+    pub fn renew(path: &Path) -> Result<()> {
+        OpenOptions::new().access_mode(0x100).open(path)?.set_modified(std::time::SystemTime::now())
+    }
 
     pub fn with_mode(options: &mut OpenOptions, mode: u32) -> &mut OpenOptions {
         // FILE_ATTRIBUTE_READONLY: whoever makes such a file can write it as long as it is open.
@@ -152,4 +205,4 @@ mod modes {
 }
 
 #[cfg(any(unix, windows))]
-pub use modes::{mode_of, number_of, private_dir, random, same_file, set_mode, with_mode};
+pub use modes::{bytes_of, has_mode, mode_of, number_of, path_of, private_dir, random, renew, same_file, set_mode, with_mode};

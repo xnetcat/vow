@@ -277,8 +277,13 @@ fn git_package(name: &str, url: &str, rev: &str, lock: Option<&Lock>, mode: Mode
         let dir = cache.join(sha);
         if dir.is_dir() {
             match Tree::read(&dir) {
-                Ok(t) if t.hash() == *sha => return Ok((dir, t)),
+                Ok(t) if t.hash() == *sha => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    disk::asked(|| disk::Asked::Package(dir.clone(), sha.clone()));
+                    return Ok((dir, t));
+                }
                 found if mode == Mode::Offline => {
+                    disk::not_again();
                     let (what, files) = match found {
                         Ok(t) => (format!("their SHA-256 is {}", t.hash()), t.describe()),
                         Err(e) => (e, Vec::new()),
@@ -296,6 +301,8 @@ fn git_package(name: &str, url: &str, rev: &str, lock: Option<&Lock>, mode: Mode
         }
     }
     if mode == Mode::Offline {
+        // Whether it was fetched since is no question that is recorded.
+        disk::not_again();
         return Err(match locked {
             Some(_) => {
                 fail(codes::E_NOT_FETCHED, format!("`{name}` has not been fetched: run `vow fetch` (a build never uses the network)"))
