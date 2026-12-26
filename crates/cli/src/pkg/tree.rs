@@ -4,8 +4,8 @@
 //! **What counts.** Every regular file below the package directory, except anything named
 //! `.git` or `.vow-cache` and every subdirectory that has its own `vow.pkg` (another
 //! package). Empty directories and permissions do not count. A symbolic link or a special
-//! file is not allowed, and neither is a name that is not UTF-8 or has a control
-//! character.
+//! file is not allowed, and neither is a name that is not UTF-8, has a control
+//! character, or is `vow.pkg` in other capitals.
 //!
 //! **The hash** is the SHA-256 of `vow-package-1\n`, the number of files, and then for
 //! each file, in ascending byte order of its path relative to the package directory
@@ -41,6 +41,10 @@ pub fn is_excluded_name(name: &str) -> bool {
 pub fn component_error(name: &str) -> Option<&'static str> {
     if name.is_empty() || name == "." || name == ".." || name.contains('/') {
         return Some("is not a file name");
+    }
+    // There it would be the manifest of another package, whose files do not count.
+    if name != MANIFEST && name.eq_ignore_ascii_case(MANIFEST) {
+        return Some("differs from `vow.pkg` only in its capitals, which Windows and macOS take for the same name");
     }
     if cfg!(windows) && !fits_windows(name) {
         return Some("cannot be the name of a file on Windows");
@@ -253,6 +257,14 @@ mod tests {
         for good in ["a.vow", "vow.pkg", ".a", "com", "com10", "console.vow", "nulls", "a b", "ü"] {
             assert!(fits_windows(good), "{good}");
         }
+    }
+
+    #[test]
+    fn a_manifest_has_one_way_to_be_written() {
+        for bad in ["VOW.PKG", "Vow.pkg", "vow.PKG"] {
+            assert!(component_error(bad).is_some_and(|e| e.contains("capitals")), "{bad}");
+        }
+        assert_eq!([MANIFEST, "vow.pkgs", "VOW_PKG"].map(component_error), [None; 3]);
     }
 
     fn tree(files: &[(&str, &str)]) -> Tree {

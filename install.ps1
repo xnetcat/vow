@@ -53,16 +53,32 @@ function Install-Vow {
 
   # Windows PowerShell on an old .NET would offer only TLS 1.0.
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  # The two directories can have any name, also `[x]` or one with letters that the code page of the system has not. Many commands of
+  # PowerShell take the first for a pattern, and `tar.exe` cannot open the second. So files are copied and moved with .NET, and
+  # programs start in the directory itself and get only names in it.
   $download = {
-    param($name, $to)
-    try { Invoke-WebRequest -UseBasicParsing -Uri "$base/$name" -OutFile $to } catch { Fail "cannot download $base/${name}: $_" }
+    param($name)
+    try {
+      (New-Object Net.WebClient).DownloadFile("$base/$name", "$work\$name")
+    } catch {
+      Fail "cannot download $base/$name to ${work}: $($_.Exception.GetBaseException().Message)"
+    }
+  }
+  # Runs a program there, and gives what it said.
+  $run = {
+    param($where, $program, $arguments)
+    $ErrorActionPreference = 'Continue'
+    # Stays so if the program does not even start.
+    $global:LASTEXITCODE = $null
+    Push-Location -LiteralPath $where
+    try { (& $program $arguments 2>&1 | ForEach-Object { "$_" }) -join ' ' } finally { Pop-Location }
   }
 
   $work = Join-Path ([IO.Path]::GetTempPath()) ('vow-install-' + [Guid]::NewGuid().ToString('N'))
-  $null = New-Item -ItemType Directory -Path $work
+  $null = [IO.Directory]::CreateDirectory($work)
   $staged = $null
   try {
-    & $download 'SHA256SUMS' "$work\SHA256SUMS"
+    & $download 'SHA256SUMS'
     $sums = @{}
     foreach ($line in Get-Content -LiteralPath "$work\SHA256SUMS") {
       if ($line -match '^([0-9a-fA-F]{64}) [ *](.+)$') { $sums[$Matches[2]] = $Matches[1] }
@@ -72,30 +88,30 @@ function Install-Vow {
       param($archive, $into)
       $want = $sums[$archive]
       if (-not $want) { Fail "this release has no $archive; build from source: https://github.com/xnetcat/vow" }
-      & $download $archive "$work\$archive"
+      & $download $archive
       $have = (Get-FileHash -Algorithm SHA256 -LiteralPath "$work\$archive").Hash
       if ($have -ne $want) { Fail "the checksum of $archive is $($have.ToLower()), not $($want.ToLower()); nothing was installed" }
-      $null = New-Item -ItemType Directory -Path "$work\$into"
-      & $tar -xzf "$work\$archive" -C "$work\$into"
-      if ($LASTEXITCODE -ne 0) { Fail "cannot unpack $archive; nothing was installed" }
+      $null = [IO.Directory]::CreateDirectory("$work\$into")
+      $said = & $run $work $tar @('-xzf', $archive, '-C', $into)
+      if ($LASTEXITCODE -ne 0) { Fail "cannot unpack $archive in ${work}: tar.exe ended with the status $LASTEXITCODE and said: $said" }
     }
     # Both are there and right before anything is installed.
     & $fetch "vow-$target.tar.gz" 'vow'
     if ($with) { & $fetch "vow-tools-$target.tar.gz" 'tools' }
 
-    $null = New-Item -ItemType Directory -Force -Path $dir
+    $null = [IO.Directory]::CreateDirectory($dir)
     # Copied next to their places and tried there before the first one is replaced, and then renamed: an install that is
     # interrupted never leaves half of a file.
     $staged = Join-Path $dir ('.vow-' + [Guid]::NewGuid().ToString('N'))
-    $null = New-Item -ItemType Directory -Path $staged
+    $null = [IO.Directory]::CreateDirectory($staged)
     $stage = {
       param($from, $try)
       $name = Split-Path -Leaf $from
       if (-not (Test-Path -LiteralPath $from -PathType Leaf)) { Fail "the archive does not hold the file ``$name``" }
       if (Test-Path -LiteralPath (Join-Path $dir $name) -PathType Container) { Fail "$(Join-Path $dir $name) is a directory" }
-      Copy-Item -LiteralPath $from -Destination (Join-Path $staged $name)
-      $null = & (Join-Path $staged $name) $try
-      if ($LASTEXITCODE -ne 0) { Fail "the downloaded ``$name`` does not run on this system" }
+      [IO.File]::Copy($from, (Join-Path $staged $name))
+      $said = & $run $staged ".\$name" @($try)
+      if ($LASTEXITCODE -ne 0) { Fail "the downloaded ``$name`` does not run on this system: $said" }
     }
     # A program that is running can be renamed but not replaced; the next install removes it.
     Get-ChildItem -LiteralPath $dir -Filter '.vow-*.old' -Force | Remove-Item -Force -ErrorAction SilentlyContinue
@@ -105,12 +121,12 @@ function Install-Vow {
       $old = $null
       if (Test-Path -LiteralPath $to) {
         $old = Join-Path $dir ('.vow-' + [Guid]::NewGuid().ToString('N') + '.old')
-        Move-Item -LiteralPath $to -Destination $old
+        [IO.File]::Move($to, $old)
       }
       try {
-        Move-Item -LiteralPath (Join-Path $staged $name) -Destination $to
+        [IO.File]::Move((Join-Path $staged $name), $to)
       } catch {
-        if ($old) { Move-Item -LiteralPath $old -Destination $to }
+        if ($old) { [IO.File]::Move($old, $to) }
         throw
       }
       if ($old) { Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue }

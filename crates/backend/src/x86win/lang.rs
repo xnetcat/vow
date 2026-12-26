@@ -101,7 +101,7 @@ fn tokens(text: &str) -> Vec<(Token, usize)> {
 
 /// What of a word counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Width {
+pub(super) enum Width {
     U8,
     U16,
     U32,
@@ -123,7 +123,7 @@ impl Width {
 }
 
 #[derive(Clone, Debug)]
-enum Expr {
+pub(super) enum Expr {
     Number(i64),
     Name(String),
     Text(Vec<u8>),
@@ -136,7 +136,7 @@ enum Expr {
 }
 
 #[derive(Clone, Debug)]
-enum Statement {
+pub(super) enum Statement {
     Let(String, Expr),
     Bytes(String, i64),
     Set(String, Expr),
@@ -149,17 +149,17 @@ enum Statement {
     Do(Expr),
 }
 
-struct Function {
-    params: Vec<String>,
-    body: Vec<Statement>,
+pub(super) struct Function {
+    pub(super) params: Vec<String>,
+    pub(super) body: Vec<Statement>,
     line: usize,
 }
 
 /// A function of a library of Windows.
-struct Foreign {
+pub(super) struct Foreign {
     library: String,
-    result: Width,
-    params: usize,
+    pub(super) result: Width,
+    pub(super) params: usize,
 }
 
 /// `system.rt`, read.
@@ -168,8 +168,8 @@ pub(crate) struct Module {
     /// Where each piece of the state is.
     state: HashMap<String, u64>,
     pub(crate) state_size: u64,
-    foreign: HashMap<String, Foreign>,
-    functions: HashMap<String, Function>,
+    pub(super) foreign: HashMap<String, Foreign>,
+    pub(super) functions: HashMap<String, Function>,
 }
 
 struct Parser {

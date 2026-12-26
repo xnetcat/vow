@@ -154,6 +154,8 @@ enum Mem {
 
 impl Asm {
     pub(crate) fn bytes(&mut self, b: &[u8]) {
+        // Windows would take the numbers of Linux for calls of its own, which are others in every version.
+        assert!(self.windows.is_none() || b != [0x0F, 0x05], "a `syscall` in a program for Windows");
         self.code.extend_from_slice(b);
     }
 

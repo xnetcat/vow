@@ -6,3 +6,12 @@
 - `vow` itself runs on Windows. `irm https://raw.githubusercontent.com/xnetcat/vow/main/install.ps1 | iex` installs it, and `vow run` and `vow test` make
   programs for Windows there. The default name of an executable for Windows ends in `.exe`.
   `--window` is refused for Windows: the windows of `std/ui` exist on macOS and Linux only.
+
+### The standard library
+
+- `path.is_local`, and with it `archive.name`, refuses a name with a `\` or with a disk in front (`C:/a`, `c:a`), on every system. Such a name in an archive
+  led out of the directory on Windows. A program that packs or unpacks files that are called so on Linux leaves them out now.
+
+### The compiler and the tools
+
+- `vow fetch` and `vow add` refuse a package with a file that is called `vow.pkg` in other capitals. On Windows and macOS it passed there and failed in `vow check`.

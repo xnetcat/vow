@@ -83,6 +83,9 @@ const client = (port, { host = "localhost", trust = roots, protocol = "", data =
   run(PEER, ["client", String(port), host, trust, protocol, data, String(limit), String(wait)], { ...rest, limit: 20000 + 4 * limit });
 
 let last = 21000 + (process.pid * 7) % 9000;
+// What OpenSSL says when it cannot have a port. On Windows it has no text for the errors of sockets: 10048, somebody has the port, and
+// 10013, the system keeps it for itself.
+const taken = /in use|error:8000(2740|271D):/i;
 // OpenSSL's server, which must be listening before this ends. If something else has the port, it takes the next one.
 const openssl = async (id, args, use) => {
   for (let attempt = 0; attempt < 20; attempt++) {
@@ -97,7 +100,7 @@ const openssl = async (id, args, use) => {
       // On a busy machine it may take seconds.
       for (let i = 0; i < 6000 && !ended && !said.includes("ACCEPT"); i++) await sleep(10);
       if (said.includes("ACCEPT")) return await use(port, p, () => said);
-      if (!said.includes("in use")) throw new Error(`openssl s_server ${args.join(" ")} does not listen: ${said}`);
+      if (!taken.test(said)) throw new Error(`openssl s_server ${args.join(" ")} does not listen: ${said}`);
     } finally { p.kill("SIGKILL"); running.delete(p); }
   }
   throw new Error("no port for openssl s_server");
