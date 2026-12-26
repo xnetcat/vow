@@ -266,6 +266,12 @@ def dates(rnd):
         d = (epoch + datetime.timedelta(seconds=t, microseconds=us)).astimezone(datetime.timezone(datetime.timedelta(minutes=off)))
         return t, us, off, d
 
+    def strftime(d, pattern):
+        """That of Windows refuses the last two digits of a year before 1900."""
+        if sys.platform == "win32":
+            pattern = pattern.replace("%D", "%m/%d/%y").replace("%y", f"{d.year % 100:02}")
+        return d.strftime(pattern)
+
     def written(d, t, pattern):
         """C has no `%s` for a moment elsewhere, and leaves codes that it does not know in its own way."""
         out, rest = "", list(pattern)
@@ -274,8 +280,11 @@ def dates(rnd):
                 out += p
             elif p == "%s":
                 out += str(t)
+            elif sys.platform == "win32" and p[:2] in ("%-", "%_"):
+                # The C library of Windows does not know these.
+                out += strftime(d, "%" + p[2:]).lstrip("0").rjust(2 if p[1] == "_" else 1, " " if p[1] == "_" else "0")
             else:
-                out += d.strftime(p)
+                out += strftime(d, p)
         return out
 
     for _ in range(12000):
@@ -295,7 +304,7 @@ def dates(rnd):
         plain = pattern
         for a, b in short.items():
             plain = plain.replace(a, b)
-        s = d.strftime(pattern.replace("%:z", "%z") if rnd.random() < 0.5 else pattern)
+        s = strftime(d, pattern.replace("%:z", "%z") if rnd.random() < 0.5 else pattern)
         # Python tries other ways to part digits without anything between them, where this module reads as many as there may be.
         packed = "%m%d" in pattern or "%H%M" in pattern
         if rnd.random() < 0.3 and not packed:

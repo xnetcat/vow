@@ -2,6 +2,8 @@
 //! `E4xxx` errors, visibility, the standard library's `builtin` declarations, the
 //! version 1 fixtures with and without a warm cache, `--no-opt`, exit statuses, and the
 //! documentation of every diagnostic code.
+// Not on Windows: this looks at signals.
+#![cfg(unix)]
 
 mod common;
 use common::*;

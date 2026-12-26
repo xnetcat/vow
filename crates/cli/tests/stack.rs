@@ -240,6 +240,12 @@ fn a_window_has_no_bound() {
         mac.join()
     });
     assert!(mac.is_ok());
+    // There are no windows of `std/ui` on Windows yet.
+    if cfg!(windows) {
+        let out = vow(&["check", "--window", "--stack", page]);
+        assert!(out.status == Some(2) && out.stdout.is_empty() && out.stderr.contains("--window is for macOS and Linux"), "{}", out.stderr);
+        return;
+    }
     // By the command: the window has an answer, and a page without a `main` is no library for C.
     let out = vow(&["check", "--window", "--stack", page]);
     assert!(

@@ -159,7 +159,17 @@ fn killing_vow_test_kills_its_tests() {
     std::fs::write(dir.path("t.vow"), source).expect("write");
     // The processes there are, as (number, that of the parent, name).
     let processes = || -> Vec<(u32, u32, String)> {
-        let out = Command::new("ps").args(["-A", "-o", "pid=,ppid=,comm="]).output().expect("ps");
+        let mut list = if cfg!(windows) {
+            let all = "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $($_.Name)\" }";
+            let mut c = Command::new("powershell");
+            c.args(["-NoProfile", "-NonInteractive", "-Command", all]);
+            c
+        } else {
+            let mut c = Command::new("ps");
+            c.args(["-A", "-o", "pid=,ppid=,comm="]);
+            c
+        };
+        let out = list.output().expect("a list of the processes");
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         let row = |l: &str| -> Option<(u32, u32, String)> {
             let mut words = l.split_whitespace();
@@ -167,7 +177,7 @@ fn killing_vow_test_kills_its_tests() {
         };
         text.lines().filter_map(row).collect()
     };
-    if Command::new("ps").output().is_err() {
+    if cfg!(unix) && Command::new("ps").output().is_err() {
         println!("skipped: `ps` is not installed");
         return;
     }
@@ -188,7 +198,8 @@ fn killing_vow_test_kills_its_tests() {
     };
     let mut tests: Vec<u32> = Vec::new();
     within("the tests do not start", &mut || {
-        let children = processes().into_iter().filter(|p| p.1 == child.id() && !p.2.ends_with("sh") && !p.2.ends_with("vow"));
+        let other = |name: &str| ["sh", "vow", "vow.exe", "conhost.exe"].iter().any(|end| name.ends_with(end));
+        let children = processes().into_iter().filter(|p| p.1 == child.id() && !other(&p.2));
         tests = children.map(|p| p.0).collect();
         tests.len() == 2
     });

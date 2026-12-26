@@ -93,6 +93,27 @@ pub(crate) struct Sources {
     pub(crate) written_in: Vec<BTreeSet<FuncId>>,
 }
 
+impl Sources {
+    /// The declarations in whose text `f` is.
+    pub(crate) fn decls(&self, f: FuncId) -> BTreeSet<Name> {
+        let (mut out, mut seen, mut left) = (BTreeSet::new(), HashSet::new(), vec![f]);
+        while let Some(f) = left.pop() {
+            if !seen.insert(f) {
+                continue;
+            }
+            match self.made.get(&f) {
+                None | Some(Made::Runtime(_)) => {}
+                Some(Made::For(name, _)) => {
+                    out.insert(name.clone());
+                }
+                Some(Made::Loop(of)) => left.push(*of),
+                Some(Made::Lambda(t)) => left.extend(&self.written_in[*t]),
+            }
+        }
+        out
+    }
+}
+
 struct Nest<'a> {
     env: &'a Env,
     sources: &'a Sources,
@@ -148,7 +169,7 @@ impl Lowerer<'_> {
             joined,
             nested: vec![1; n],
         };
-        nest.text = (0..n).map(|i| nest.decls(FuncId(i as u32), &mut HashSet::new()).into_iter().collect()).collect();
+        nest.text = (0..n).map(|i| sources_of.decls(FuncId(i as u32)).into_iter().collect()).collect();
         let all: Vec<u32> = (0..n as u32).collect();
         nest.count(&all, 1);
         let origins = (0..n).map(|i| nest.origin(i)).collect();
@@ -157,19 +178,6 @@ impl Lowerer<'_> {
 }
 
 impl Nest<'_> {
-    /// The declarations in whose text `f` is.
-    fn decls(&self, f: FuncId, seen: &mut HashSet<FuncId>) -> BTreeSet<Name> {
-        if !seen.insert(f) {
-            return BTreeSet::new();
-        }
-        match self.sources.made.get(&f) {
-            None | Some(Made::Runtime(_)) => BTreeSet::new(),
-            Some(Made::For(name, _)) => BTreeSet::from([name.clone()]),
-            Some(Made::Loop(of)) => self.decls(*of, seen),
-            Some(Made::Lambda(t)) => self.sources.written_in[*t].iter().flat_map(|g| self.decls(*g, seen)).collect(),
-        }
-    }
-
     /// The function of the program before the jumps that says where `i` comes from. Of the members of a whole it is one without a bound, if there is one:
     /// that is the reason why the whole has none.
     fn first_was(&self, i: usize) -> usize {

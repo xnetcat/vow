@@ -21,10 +21,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXAMPLES = os.path.join(ROOT, "examples")
-VOW = os.path.abspath(os.environ.get("VOW", os.path.join(ROOT, "target", "release", "vow")))
+EXE = ".exe" if os.name == "nt" else ""
+VOW = os.path.abspath(os.environ.get("VOW", os.path.join(ROOT, "target", "release", "vow" + EXE)))
 RUNNER = os.path.join(ROOT, "crates", "cli", "tests", "run_wasm.mjs")
 TARGETS = {("Linux", "x86_64"): "linux-x86_64", ("Linux", "aarch64"): "linux-arm64", ("Darwin", "arm64"): "macos-arm64",
-           ("Darwin", "x86_64"): "macos-x86_64"}
+           ("Darwin", "x86_64"): "macos-x86_64", ("Windows", "AMD64"): "windows-x86_64"}
 NATIVE = TARGETS.get((platform.system(), platform.machine()))
 
 failures = []
@@ -76,7 +77,9 @@ def refused(path, target, out, env):
     codes = {d["code"] for d in json.loads(done.stdout)["diagnostics"]} if done.returncode == 1 else set()
     name = os.path.relpath(path, EXAMPLES)
     # A call of C in WebAssembly, and a library that the system does not have.
-    expect(codes == {"E3900" if target == "wasm" else "E4046"}, f"{name}: must be refused for {target}, has {codes}", done)
+    # And a program for Windows cannot call C yet.
+    code = {"wasm": "E3900", "windows-x86_64": "E4070"}.get(target, "E4046")
+    expect(codes == {code}, f"{name}: must be refused for {target}, has {codes}", done)
 
 
 def try_program(path, env):
@@ -100,7 +103,7 @@ def try_program(path, env):
             done = command(["node", RUNNER, wasm], env)
             expect(done.returncode == 0 and done.stdout == want, f"{name}: wasm output", done)
         # The other native targets build here too; the last one is the one that runs here.
-        exe = os.path.join(tmp, "program")
+        exe = os.path.join(tmp, "program" + EXE)
         here = NATIVE or "linux-x86_64"
         targets = [t for t in TARGETS.values() if t != here] + [here]
         built = here in meant
@@ -120,6 +123,7 @@ def try_program(path, env):
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if not os.path.isfile(VOW):
         sys.exit(f"no compiler at {VOW}: cargo build --release -p vow-cli, or set VOW")
     if not shutil.which("node"):

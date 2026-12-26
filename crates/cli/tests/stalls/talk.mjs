@@ -16,6 +16,7 @@ const check = (what, yes, saw) => { checks++; if (process.env.LOUD) console.erro
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const freePort = () => new Promise((r) => { const s = net.createServer(); s.listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => r(port)); }); });
 
+const windows = process.platform === "win32";
 const cert = `${dir}/cert.pem`, key = `${dir}/key.pem`;
 execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "30", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", cert], { stdio: "ignore" });
 
@@ -295,6 +296,8 @@ if (parts.includes("goodbye")) {
       s.stop();
     })(),
     (async () => {
+      // On Windows this ends the program at once: it has no signal that one program sends to another.
+      if (windows) return;
       const s = await serve({ until: true });
       const all = await Promise.all(Array.from({ length: 5 }, () => idle(s.port)));
       const old = open(s.port, HELLO1), blank = open(s.port, "\r\n");
@@ -322,7 +325,7 @@ if (parts.includes("goodbye")) {
 // The most memory that a server has while `run` goes on.
 async function peak(s, run) {
   let most = 0;
-  const t = setInterval(() => { most = Math.max(most, memory(s.p)); }, 50);
+  const t = setInterval(() => { most = Math.max(most, memory(s.p)); }, windows ? 1000 : 50); // asking takes long there
   await run();
   clearInterval(t);
   return Math.max(most, memory(s.p));

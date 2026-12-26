@@ -38,7 +38,7 @@ fn noise() {
 #[test]
 fn a_page_that_talks() {
     let dir = Dir::new("chat");
-    let (site, server) = (dir.0.join("site"), dir.0.join("server"));
+    let (site, server) = (dir.0.join("site"), dir.0.join(format!("server{}", std::env::consts::EXE_SUFFIX)));
     for args in [&["--target", "web", "--base", "/", "-o"][..], &["-o"]] {
         let out = if args.len() == 1 { &server } else { &site };
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_vow"));

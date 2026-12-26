@@ -93,10 +93,10 @@ use crate::ra::*;
 use crate::simd::lanewise::{self, Has};
 use crate::stack::{self, Frames, Native, Nested, StackUse};
 use crate::state::x86 as state;
-use crate::x86::{self, Asm, Label};
+use crate::x86::{self, Asm, Label, System};
 use crate::x86par::{self, Around, Records, Threads};
 use crate::x86rt::{self, Labels};
-use crate::{foreign, large, slp, split, symbols, vector, x86c, x86mac, BackendError, Options, Vectors};
+use crate::{foreign, large, slp, split, symbols, vector, x86c, x86mac, x86win, BackendError, Options, Vectors};
 use vow_ir::Program;
 
 pub(crate) mod lanes;
@@ -163,6 +163,19 @@ pub(crate) fn based(base: u8, disp: i32) -> Rm {
     Rm::M { base: Some(base), index: None, disp }
 }
 
+/// Where the memory and the state are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// At the addresses that the code has for them.
+    #[default]
+    Fixed,
+    /// As far from there as the segment register `gs` says: in a library for Linux (`x86c.rs`).
+    Gs,
+    /// `r15` has the real address of [`HEAP`]: on Windows, which has a page of its own at 2 GiB, and `gs` for itself.
+    /// An access has room for one more register only ([`one_register`]), and no function changes `r15`.
+    R15,
+}
+
 /// Code under construction: the program's `Asm`, or one function's.
 pub(crate) trait Code {
     fn put(&mut self, b: &[u8]);
@@ -175,8 +188,17 @@ pub(crate) trait Code {
         None
     }
 
-    /// Whether the memory and the state are relative to the segment register `gs`.
-    fn gs(&self) -> bool;
+    /// How instructions reach the memory and the state.
+    fn reach(&self) -> Reach;
+
+    fn gs(&self) -> bool {
+        self.reach() == Reach::Gs
+    }
+
+    /// Whether they are where the system found room for them, relative to `r15` ([`Reach::R15`]).
+    fn r15(&self) -> bool {
+        self.reach() == Reach::R15
+    }
 
     /// Whether this is the code of a function of the program. That has no pointers: what it reads and writes is the memory,
     /// the state, its stack and its constants.
@@ -194,8 +216,14 @@ impl Code for Asm {
         unreachable!("only functions have a pool of constants")
     }
 
-    fn gs(&self) -> bool {
-        x86c::is_library(self)
+    fn reach(&self) -> Reach {
+        if self.windows.is_some() {
+            Reach::R15
+        } else if x86c::is_library(self) {
+            Reach::Gs
+        } else {
+            Reach::Fixed
+        }
     }
 }
 
@@ -204,7 +232,9 @@ impl Code for Asm {
 ///
 /// Nothing but a library would show that an access to the memory lacks it, so it is an error of the compiler in any program
 /// if one in a function does not say what it is.
-fn segment(a: &mut impl Code, rm: Rm, address: bool) {
+///
+/// The operand is the one to encode: another one where the memory is relative to `r15`.
+fn segment(a: &mut impl Code, rm: Rm, address: bool) -> Rm {
     if let Rm::M { base, .. } = rm {
         assert!(address || !a.no_pointers() || base == Some(RSP), "an access to the memory has to be an `Rm::Heap`: {rm:?}");
     }
@@ -212,18 +242,28 @@ fn segment(a: &mut impl Code, rm: Rm, address: bool) {
         assert!(!address, "the address of {rm:?} is not that in the process");
         a.put(&[0x65]);
     }
+    if !a.r15() {
+        return rm;
+    }
+    match rm {
+        Rm::Abs(at) => based(R15, at - HEAP),
+        Rm::Heap { base: None, index, disp } => Rm::M { base: Some(R15), index, disp: disp - HEAP },
+        Rm::Heap { base: Some(b), index: None, disp } => Rm::M { base: Some(R15), index: Some((b, 0)), disp: disp - HEAP },
+        Rm::Heap { .. } => panic!("an address of two registers beside r15: {rm:?}"),
+        other => other,
+    }
 }
 
 /// `[rex] opcode modrm [sib] [disp]` with `reg` in the ModRM reg field. If an immediate follows a
 /// constant from the pool, [`Body::imm`] writes it.
 pub(crate) fn enc(a: &mut impl Code, w: bool, byte_regs: bool, opcode: &[u8], reg: u8, rm: Rm) {
+    let rm = segment(a, rm, opcode == [LEA]);
     let (x, b) = match rm {
         // The numbers of the registers for floats have one bit more.
         Rm::R(r) => (0, (r >> 3) & 1),
         Rm::M { base, index, .. } | Rm::Heap { base, index, .. } => (index.map_or(0, |i| i.0 >> 3), base.map_or(0, |b| b >> 3)),
         Rm::Abs(_) | Rm::Pool(_) => (0, 0),
     };
-    segment(a, rm, opcode == [LEA]);
     let rex = 0x40 | (u8::from(w) << 3) | (((reg >> 3) & 1) << 2) | (x << 1) | b;
     if rex != 0x40 || byte_regs {
         a.put(&[rex]);
@@ -294,12 +334,12 @@ pub(crate) struct Form(pub(crate) u8, pub(crate) u8, pub(crate) u8);
 /// 64-bit integers.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn vex(a: &mut impl Code, wide: bool, w: bool, Form(pp, map, op): Form, reg: u8, v: u8, rm: Rm) {
+    let rm = segment(a, rm, false);
     let (x, b) = match rm {
         Rm::R(r) => (0, (r >> 3) & 1),
         Rm::M { base, index, .. } | Rm::Heap { base, index, .. } => (index.map_or(0, |i| i.0 >> 3), base.map_or(0, |b| b >> 3)),
         Rm::Abs(_) | Rm::Pool(_) => (0, 0),
     };
-    segment(a, rm, false);
     let not = |bit: u8| (bit & 1) ^ 1;
     let last = (!v & 15) << 3 | u8::from(wide) << 2 | pp;
     if x == 0 && b == 0 && !w && map == 1 {
@@ -435,6 +475,17 @@ pub(crate) enum Mark {
     /// Where an entry of the pool is, relative to the end of the instruction, which has so many
     /// bytes more after these four.
     Pool(u32, u8),
+    /// On Windows, which wants to know where it can find the return address: from here on it is as before the prologue,
+    /// as the prologue that starts here leaves it, or as it is behind that.
+    Stack(Stack),
+}
+
+/// [`Mark::Stack`]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stack {
+    Bare,
+    Prologue,
+    Framed,
 }
 
 /// One function's code: bytes, and between them the jumps, whose encoding depends on
@@ -451,12 +502,18 @@ pub(crate) struct Body {
     /// All instructions on the registers for floats have a VEX prefix, for a processor with AVX2.
     /// `Some(true)`: some of these registers may hold 32 bytes here (`x86opt/lanes.rs`), so copies are of all of them.
     vex: Option<bool>,
-    /// [`Code::gs`]
-    pub(crate) gs: bool,
+    /// [`Code::reach`]
+    pub(crate) reach: Reach,
+    /// Its registers may hold pointers, as those of a vector loop do where the memory is relative to `r15`.
+    pub(crate) pointers: bool,
+    /// The instructions of the prologue, by where each one ends in it, for [`Mark::Stack`].
+    steps: Vec<(u8, x86win::Step)>,
 }
 
 impl Code for Body {
     fn put(&mut self, b: &[u8]) {
+        // As in `Asm::bytes`: only Windows has this reach.
+        assert!(self.reach != Reach::R15 || b != [0x0F, 0x05], "a `syscall` in a program for Windows");
         self.code.extend_from_slice(b);
     }
 
@@ -468,12 +525,12 @@ impl Code for Body {
         self.vex
     }
 
-    fn gs(&self) -> bool {
-        self.gs
+    fn reach(&self) -> Reach {
+        self.reach
     }
 
     fn no_pointers(&self) -> bool {
-        true
+        !self.pointers
     }
 }
 
@@ -525,7 +582,7 @@ fn length(m: &Mark, long: bool, here: u64, size: u64) -> u64 {
         Mark::Jump { cc: None, .. } | Mark::Call { .. } => 5,
         Mark::Pool(..) | Mark::TableAt(_) => 4,
         Mark::Jump { cc: Some(_), .. } | Mark::Far { .. } => 6,
-        Mark::Here(_) => 0,
+        Mark::Here(_) | Mark::Stack(_) => 0,
         Mark::Align { .. } => padding(here, size),
         Mark::Table { index, .. } => 7 + u64::from(*index >= 8),
     }
@@ -661,6 +718,8 @@ impl Body {
             }
         }
         let mut done = 0;
+        // Where the stack last changed.
+        let mut since = (asm.code.len(), Stack::Bare);
         for (i, (p, m)) in self.marks.iter().enumerate() {
             asm.bytes(&self.code[done..*p]);
             done = *p;
@@ -684,12 +743,16 @@ impl Body {
                     }
                 }
                 Mark::Here(_) => {}
+                Mark::Stack(s) => {
+                    x86win::region(asm, since, &self.steps);
+                    since = (asm.code.len(), s);
+                }
                 Mark::Call { to, tail: false } => asm.call(to),
                 Mark::Call { to, tail: true } => asm.jmp(to),
                 Mark::Far { cc, to } => asm.jcc(cc, to),
                 Mark::Align { .. } => pad(asm, padding(here, sizes[i]) as usize),
                 Mark::Table { index, table } => {
-                    assert!(!self.gs, "the address of a table in a library");
+                    assert!(self.reach == Reach::Fixed, "the address of a table in code that may be anywhere");
                     let to = table_at[table as usize] as i32;
                     enc(asm, false, false, &[0xFF], 4, Rm::M { base: None, index: Some((index, 3)), disp: to });
                 }
@@ -698,6 +761,7 @@ impl Body {
             }
         }
         asm.bytes(&self.code[done..]);
+        x86win::region(asm, since, &self.steps);
         let fill = |asm: &mut Asm, to: u64| {
             while !(origin + asm.code.len() as u64).is_multiple_of(to) {
                 asm.bytes(&[0xCC]);
@@ -706,8 +770,8 @@ impl Body {
         if !self.tables.is_empty() {
             fill(asm, 8);
             for (table, base) in self.tables.iter().zip(&table_at) {
-                // In a library an entry is how far its target is from the table.
-                let base = if self.gs { *base } else { 0 };
+                // In code that may be anywhere an entry is how far its target is from the table.
+                let base = if self.reach == Reach::Fixed { 0 } else { *base };
                 table.iter().for_each(|t| asm.bytes(&at[*t as usize].wrapping_sub(base).to_le_bytes()));
             }
         }
@@ -785,8 +849,9 @@ struct Runtime {
     prints: bool,
     /// Whether the program is for macOS.
     mac: bool,
-    /// Whether it is a library.
-    library: bool,
+    /// Where its memory is. If that is not fixed, neither is its code, and its stack is touched before it is used:
+    /// a library, or a program for Windows.
+    reach: Reach,
     grow: Label,
     fill: Label,
     fault: Label,
@@ -834,6 +899,9 @@ struct Gen<'a> {
 }
 
 type Move = (Src, Src);
+
+/// The bytes behind the end of the stack that code uses without a call.
+const BEHIND: i32 = 128;
 
 fn in_reg(s: Src) -> u8 {
     match s {
@@ -1032,8 +1100,9 @@ impl Gen<'_> {
     /// Puts what is in `d` out of the way for the moves that read it. A register for floats may hold a pair, and
     /// then all of it is needed. It goes behind the end of the stack, where signals leave 128 bytes as they are
     /// and the `push` in [`Gen::mov`] uses the first 8.
-    fn aside(&mut self, d: Src, pending: &mut [Move], free: Set) {
-        const AT: i32 = -64;
+    /// The stack pointer is `lowered` by so much.
+    fn aside(&mut self, d: Src, pending: &mut [Move], lowered: i32, free: Set) {
+        let at = lowered - 64;
         // As much of it as there may be, and of that what goes to `to`: a register may be the place of any.
         let all = self.a.vex == Some(true);
         let size = |x: Src| match x {
@@ -1049,9 +1118,9 @@ impl Gen<'_> {
             _ => 1,
         };
         let place = |n: u8| match n {
-            4 => Src::Q(AT),
-            2 => Src::W(AT),
-            _ => Src::M(AT),
+            4 => Src::Q(at),
+            2 => Src::W(at),
+            _ => Src::M(at),
         };
         self.mov(place(size(d)), d, free);
         for (to, x) in pending.iter_mut().filter(|(_, x)| *x == d) {
@@ -1062,6 +1131,8 @@ impl Gen<'_> {
     /// Does all of `moves` (destination, source) at once. `free` are registers that hold
     /// nothing before or after (those among the moves are left out here).
     fn moves(&mut self, moves: impl IntoIterator<Item = Move>, mut free: Set) {
+        // Whether the stack pointer is lower while a value is out of the way.
+        let mut lowered = false;
         let mut pending: Vec<Move> = moves.into_iter().filter(|(d, s)| d != s).collect();
         free &= self.scratch;
         for (d, s) in &pending {
@@ -1083,7 +1154,18 @@ impl Gen<'_> {
                     // before the next one begins.
                     let (d, s) = pending[0];
                     if !self.swap(d, s) {
-                        self.aside(d, &mut pending, free);
+                        if self.rt.reach == Reach::R15 && !lowered {
+                            // On Windows nothing behind the end of the stack is safe.
+                            lowered = true;
+                            enc(&mut self.a, true, false, &[LEA], RSP, stack(-BEHIND));
+                            for x in pending.iter_mut().flat_map(|(d, s)| [d, s]) {
+                                if let Src::M(at) | Src::W(at) | Src::Q(at) = x {
+                                    *at += BEHIND;
+                                }
+                            }
+                            continue;
+                        }
+                        self.aside(d, &mut pending, if lowered { BEHIND } else { 0 }, free);
                         continue;
                     }
                     pending.remove(0);
@@ -1097,6 +1179,9 @@ impl Gen<'_> {
                     pending.retain(|(d, s)| d != s);
                 }
             }
+        }
+        if lowered {
+            enc(&mut self.a, true, false, &[LEA], RSP, stack(BEHIND));
         }
     }
 
@@ -1129,18 +1214,33 @@ impl Gen<'_> {
     }
 
     fn prologue(&mut self) {
+        let bytes = self.slot(self.alloc.slots);
+        if self.rt.reach == Reach::R15 {
+            // First, so that what follows is as short as Windows wants a prologue to be.
+            self.a.put(&x86c::touches(self.frame()));
+            self.stands(Stack::Prologue);
+        }
+        let start = self.a.code.len();
         for r in self.saved.clone() {
             if r >= 8 {
                 self.a.put(&[0x41]);
             }
             self.a.put(&[0x50 | (r & 7)]); // push r
+            self.a.steps.push(((self.a.code.len() - start) as u8, x86win::Step::Push(r)));
         }
-        let bytes = self.slot(self.alloc.slots);
         if bytes > 0 {
-            if self.rt.library {
+            if self.rt.reach == Reach::Gs {
                 self.a.put(&x86c::touches(bytes));
             }
             alu_imm(&mut self.a, 5, Rm::R(RSP), bytes);
+            self.a.steps.push(((self.a.code.len() - start) as u8, x86win::Step::Lower(bytes)));
+        }
+    }
+
+    /// How the stack is from here on ([`Mark::Stack`]).
+    fn stands(&mut self, s: Stack) {
+        if self.rt.reach == Reach::R15 {
+            self.a.mark(Mark::Stack(s));
         }
     }
 
@@ -1968,6 +2068,7 @@ impl Gen<'_> {
     /// `aligned`: which blocks to align, each with the last block of the loop it starts, or
     /// `NONE` if it starts none.
     fn generate(&mut self, cfg: &Cfg, order: &[B], aligned: &[Option<B>]) {
+        let mut framed = !self.bare[0];
         // The marks behind the last blocks of aligned loops.
         let mut ends = vec![NONE; self.f.blocks.len()];
         // What the flags hold at the end of each block.
@@ -2005,6 +2106,10 @@ impl Gen<'_> {
             if self.bare[0] && self.prologue_at == b {
                 self.prologue();
                 self.flags = None;
+                framed = true;
+            } else if framed == self.bare[b as usize] {
+                framed = !framed;
+                self.stands(if framed { Stack::Framed } else { Stack::Bare });
             }
             self.at = b;
             let used = self.upper.used.get(b as usize) == Some(&true);
@@ -2117,7 +2222,7 @@ impl Gen<'_> {
                 }
                 let table = self.a.tables.len() as u32;
                 self.a.tables.push(to);
-                if self.a.gs {
+                if self.a.reach != Reach::Fixed {
                     return self.jump_anywhere(v, table, self.alloc.free_at(4 * number));
                 }
                 self.a.mark(Mark::Table { index: v, table });
@@ -2176,14 +2281,15 @@ struct Versions {
     wide: Option<Fun>,
 }
 
-/// The executable, for macOS if `mac` says how, or the library that `options` describe.
+/// The executable, or the library that `options` describe.
 pub(crate) fn emit(
     program: &Program,
     validated: &Validated,
     options: &Options,
-    mac: Option<x86mac::Settings>,
+    system: System,
     nested: &Nested,
 ) -> Result<Native, BackendError> {
+    let (mac, windows) = (system.mac(), matches!(system, System::Windows(_)));
     let library = options.library.as_ref();
     mopt::start_checks();
     symbols::restart();
@@ -2195,7 +2301,8 @@ pub(crate) fn emit(
     let vectors = if options.bounds_checks { Vectors::Off } else { options.vectors };
     let traits = Traits { pairs: vectors != Vectors::Off, ..Traits::x86(options.bounds_checks, ARG_REGS.len()) };
     let mut module = middle(program, validated, &records, &traits, &[program.main.0])?;
-    let detect = vector::run(&mut module, vector::x86_isas(vectors));
+    // On Windows a vector loop has one register less for what it is given.
+    let detect = vector::run(&mut module, vector::x86_isas(vectors), vector::MAX_ARGS - usize::from(windows));
     // A function with operations on vectors, or with four numbers that go the same way, has a second
     // body, for processors with AVX2; or its only one is for them.
     let only = vectors == Vectors::Avx2;
@@ -2225,6 +2332,9 @@ pub(crate) fn emit(
     }
     let detect = detect || only || ready.iter().any(|v| v.wide.is_some());
     let mut asm = Asm::default();
+    if let System::Windows(settings) = system {
+        x86win::start(&mut asm, &uses, settings, program.initial_memory());
+    }
     if program.calls_c() || mac.is_some() {
         x86c::start(&mut asm, program, (false, mac.is_some()), library);
     }
@@ -2241,9 +2351,9 @@ pub(crate) fn emit(
     func_labels.extend((0..foreign::stubs(program)).map(|_| asm.label()));
     let rt = Runtime {
         io: Labels::new(&mut asm, threads.is_some()),
-        prints: uses.prints() || uses.holds() || uses.foreign || mac.is_some(),
+        prints: uses.prints() || uses.holds() || uses.foreign || mac.is_some() || windows,
         mac: mac.is_some(),
-        library: library.is_some(),
+        reach: asm.reach(),
         grow: asm.label(),
         fill: asm.label(),
         fault: asm.label(),
@@ -2254,9 +2364,15 @@ pub(crate) fn emit(
     let around = Around { uses: &uses, io: &rt.io, place: x86rt::Place::Fixed, fault: rt.fault, handler: true, records: &records };
     let (on_fault, end_of_handler) = (asm.label(), asm.label());
     let mut data = Vec::new();
-    let moves = asm.foreign.is_none() && mac.is_none();
+    let moves = asm.foreign.is_none() && mac.is_none() && !windows;
     let segment = x86rt::segment(&uses, uses.memory || uses.crypt() || uses.secret != 0 || threads.is_some());
-    let origin = if asm.foreign.is_some() { x86c::code_address(&asm, segment.is_some()) } else { x86::code_address(segment.is_some()) };
+    let origin = if windows {
+        x86win::ORIGIN
+    } else if asm.foreign.is_some() {
+        x86c::code_address(&asm, segment.is_some())
+    } else {
+        x86::code_address(segment.is_some())
+    };
 
     if library.is_some() {
         x86c::setup(&mut asm, &uses, &rt.io, uses.memory.then(|| program.initial_memory()));
@@ -2270,6 +2386,8 @@ pub(crate) fn emit(
     if uses.memory {
         if mac.is_some() {
             x86mac::memory_setup(&mut asm, x86rt::Place::Fixed, abort_134, program.initial_memory());
+        } else if windows {
+            x86win::memory_setup(&mut asm, x86rt::Place::Fixed, program.initial_memory());
         } else {
             emit_memory_setup(&mut asm, abort_134, program.initial_memory());
         }
@@ -2384,10 +2502,16 @@ pub(crate) fn emit(
     if mac.is_some() {
         x86mac::routines(&mut asm, &uses, &records, threads.map(|t| (t, &around)));
     }
+    if windows {
+        x86win::routines(&mut asm, &uses, &rt.io, threads.map(|t| (t, &around)));
+    }
     // Functions no longer called have no code; nothing refers to them either.
     x86::emit_data_bytes(&mut asm, program, &data, moves.then_some(origin));
-    let need = nested.need(&frames, program, routines(mac.is_some() || library.is_some()));
+    let need = nested.need(&frames, program, routines(&asm, library.is_some()));
     emit_thread_stack(&mut asm, &need, threads);
+    if windows {
+        return Ok((x86win::finish(asm, &need)?, need));
+    }
     if let Some(library) = library {
         return Ok((x86c::finish_library(asm, library)?, need));
     }
@@ -2469,7 +2593,9 @@ fn function(
     let freq = freq::frequencies(&f, &cfg, asks);
     place::turn_loops(&f, &cfg, &freq, &mut order);
     asks[index] = freq::of_function(&f, &cfg, &freq, asks);
-    if !bounds_checks {
+    if rt.reach == Reach::R15 {
+        one_register(&mut f);
+    } else if !bounds_checks {
         near::run(&mut f, &cfg, &freq);
     }
     let f = &f;
@@ -2484,7 +2610,8 @@ fn function(
         Inst::Vector { args, .. } => VECTOR_ARGS[..args.len()].iter().fold(vector::x86::CLOBBERS, |m, r| m | 1 << r),
         _ => CALLER_SAVED,
     };
-    let (named, alloc) = split::allocate(f, &cfg, &order, &freq, frame, &X86, &destroyed);
+    let (named, alloc) =
+        split::allocate(f, &cfg, &order, &freq, frame, if rt.reach == Reach::R15 { &X86_WITHOUT_R15 } else { &X86 }, &destroyed);
     let f = named.as_ref().unwrap_or(f);
 
     let mut out = 0usize;
@@ -2512,7 +2639,7 @@ fn function(
         match &b.term {
             Term::Ret(vals) => writes |= registers(&op_places(f, vals)),
             Term::Tail { func, args } => writes |= destroys[*func as usize] | registers(&op_places(f, args)),
-            Term::Switch { .. } if rt.library => writes |= CALLER_SAVED_INT,
+            Term::Switch { .. } if rt.reach != Reach::Fixed => writes |= CALLER_SAVED_INT,
             _ => {}
         }
     }
@@ -2563,7 +2690,7 @@ fn function(
     // A block without instructions whose jump needs no moves is never entered: its
     // predecessors go to where it goes.
     let mut gen = Gen {
-        a: Body { labels: f.blocks.len() as u32, vex, gs: rt.library, ..Body::default() },
+        a: Body { labels: f.blocks.len() as u32, vex, reach: rt.reach, ..Body::default() },
         f,
         alloc,
         func_labels,
@@ -2649,6 +2776,34 @@ fn function(
     Ok(8 * slots)
 }
 
+/// For [`Reach::R15`]: no access to the memory has an address of two registers. A sum that several
+/// accesses of a block have is computed once.
+fn one_register(f: &mut Fun) {
+    for b in 0..f.blocks.len() {
+        let insts = std::mem::take(&mut f.blocks[b].insts);
+        let mut out = Vec::with_capacity(insts.len());
+        let mut sums: Vec<((Op, Op, u8), V)> = Vec::new();
+        for mut i in insts {
+            if let Some(a) = near::access(&mut i).filter(|a| a.base != Op::I(0) && a.index != Op::I(0)) {
+                let key = (a.base, a.index, a.shift);
+                let sum = match sums.iter().find(|(k, _)| *k == key) {
+                    Some((_, v)) => *v,
+                    None => {
+                        let dst = f.fresh();
+                        out.push(Inst::Lea { dst, addr: Addr { disp: 0, ..*a } });
+                        sums.push((key, dst));
+                        dst
+                    }
+                };
+                *a = Addr { base: Op::V(sum), index: Op::I(0), shift: 0, disp: a.disp };
+            }
+            out.push(i);
+        }
+        f.blocks[b].insts = out;
+    }
+    mopt::check(f, "one register");
+}
+
 // ---------------------------------------------------------------------------------------
 // Runtime
 
@@ -2665,6 +2820,9 @@ const NEAR_STACK: i32 = 64 << 10;
 /// With `threads`, `SIGSEGV` stays handled until the handler ends: a second thread may be about to
 /// have the same fault, and must not end the program before the first has said why.
 pub(crate) fn emit_handle_faults(asm: &mut Asm, handler: Label, end: Label, threads: bool) {
+    if asm.windows.is_some() {
+        return; // `x86win.rs` has done it.
+    }
     if x86mac::is_mac(asm) {
         return x86mac::handle_faults(asm, handler, threads);
     }
@@ -2697,9 +2855,12 @@ pub(crate) fn emit_handle_faults(asm: &mut Asm, handler: Label, end: Label, thre
     alu_imm(asm, 0, Rm::R(RSP), 7 * 8); // add rsp, 56
 }
 
-/// What the runtime takes below a function that calls it; `system`: it calls functions of the system or of C.
-pub(crate) fn routines(system: bool) -> u64 {
-    if system {
+/// What the runtime takes below a function that calls it, once its code is there. In a `library` and on macOS it calls functions of the system or
+/// of C.
+pub(crate) fn routines(asm: &Asm, library: bool) -> u64 {
+    if asm.windows.is_some() {
+        x86win::needs(asm)
+    } else if library || x86mac::is_mac(asm) {
         stack::ROUTINES_SYSTEM
     } else {
         stack::ROUTINES_X86
@@ -2761,6 +2922,9 @@ pub(crate) fn emit_fault_handler(
     io: &Labels,
     threads: Option<&Threads>,
 ) {
+    if asm.windows.is_some() {
+        return;
+    }
     if x86mac::is_mac(asm) {
         return x86mac::fault_handler(asm, handler, uses, io, threads);
     }
@@ -2838,6 +3002,9 @@ fn emit_reserve(asm: &mut Asm) {
 
 /// `r` = the pointer to what is at `at`, an address as the code has it.
 pub(crate) fn address(asm: &mut Asm, r: u8, at: i64) {
+    if asm.r15() {
+        return enc(asm, true, false, &[LEA], r, based(R15, (at - i64::from(HEAP)) as i32));
+    }
     mov_r_imm(asm, r, at, false);
     x86c::moved(asm, r);
 }
@@ -2924,7 +3091,7 @@ fn emit_grow(asm: &mut Asm, abort_134: Label) {
     enc(asm, true, false, &[0x85], RAX, Rm::R(RAX));
     asm.jcc(CC_NE, abort_134);
     mov_rm_r(asm, COMMITTED, R9);
-    if !x86mac::is_mac(asm) {
+    if !x86mac::is_mac(asm) && asm.windows.is_none() {
         large::look(asm, WISH, RESERVED);
     }
     asm.bind(set_size);
@@ -2953,7 +3120,7 @@ mod tests {
     fn a_library_reaches_its_memory_through_gs() {
         const HERE: Rm = Rm::Heap { base: Some(R9), index: None, disp: 0x10 };
         let here = |gs: bool, f: &dyn Fn(&mut Body)| {
-            let mut b = Body { gs, ..Body::default() };
+            let mut b = Body { reach: if gs { Reach::Gs } else { Reach::Fixed }, ..Body::default() };
             f(&mut b);
             b.code
         };
@@ -3178,7 +3345,7 @@ mod tests {
                 io: Labels::new(&mut asm, false),
                 prints: false,
                 mac: false,
-                library: false,
+                reach: Reach::Fixed,
                 grow: asm.label(),
                 fill: asm.label(),
                 fault: asm.label(),
@@ -3215,5 +3382,12 @@ mod tests {
             assert_eq!(status.code(), Some(0), "seed {seed}: {}", file.display());
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[should_panic(expected = "a `syscall` in a program for Windows")]
+    fn a_function_calls_only_libraries() {
+        Body::default().put(&[0x0F, 0x05]);
+        Body { reach: Reach::R15, ..Body::default() }.put(&[0x0F, 0x05]);
     }
 }

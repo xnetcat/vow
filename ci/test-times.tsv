@@ -63,6 +63,7 @@ vow-cache:test:equivalence	33
 vow-lower:test:passing	31
 vow-lower:test:sorting	31
 vow-backend:test:turns	31
+vow-cli:test:order	36
 vow-cli:test:websocket	31
 vow-cli:test:v1	30
 vow-cli:test:window	55
@@ -96,6 +97,7 @@ vow-cli:test:passing	13
 vow-arith:test:fuzz	12
 vow-backend:test:halves	12
 vow-lower:test:texts	12
+vow-cli:test:windows	12
 vow-backend:test:bench	11
 vow-backend:test:ends	11
 vow-cli:test:fmt_comments	11
@@ -115,6 +117,7 @@ vow-recheck:test:rejection	8
 vow-cli:test:lsp_hints	8
 vow-backend:lib:vow_backend	7
 vow-backend:test:floats	7
+vow-cli:test:archives	5
 vow-cli:test:net	7
 vow-lower:test:borrowing	7
 vow-lower:test:linear	7

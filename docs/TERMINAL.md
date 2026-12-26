@@ -1,7 +1,8 @@
 # Programs and terminals
 
 Starting other programs, asking the person at the keyboard, and programs that fill the terminal. All of it works on Linux (x86-64, ARM64) and on macOS
-(ARM64, Intel). In WebAssembly everything here is the error `io.unsupported()`, except `std/vt.vow` and `std/cells.vow`, which need no system.
+(ARM64, Intel). In WebAssembly everything here is the error `io.unsupported()`, except `std/vt.vow` and `std/cells.vow`, which need no system. So it is on
+Windows for now ([what is missing there](internals/windows.md#what-is-missing)).
 
 | Import | Has |
 |---|---|

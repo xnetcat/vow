@@ -131,6 +131,7 @@ pub fn host() -> Target {
 
 /// Writes an executable that can be started at once. Written by this process, it could not: another thread may start a process while the
 /// file is open for writing, and that child holds it until its own program begins (`ETXTBSY`). `cp` is never forked again.
+#[cfg(unix)]
 pub fn write_executable(path: &Path, bytes: &[u8]) {
     use std::os::unix::fs::PermissionsExt;
     let temp = path.with_extension("tmp");
@@ -139,6 +140,12 @@ pub fn write_executable(path: &Path, bytes: &[u8]) {
     assert!(Command::new("cp").arg(&temp).arg(path).status().expect("cp").success());
     let _ = std::fs::remove_file(&temp);
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+/// The same on Windows, where a file has no such mode and starting a process copies no handles that are not meant for it.
+#[cfg(windows)]
+pub fn write_executable(path: &Path, bytes: &[u8]) {
+    std::fs::write(path, bytes).expect("write");
 }
 
 /// Builds and runs the native executable. The exit is `Return(status)` (low eight bits).

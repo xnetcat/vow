@@ -8,44 +8,50 @@ use crate::term::{Arm, LoopVar, Motive, Rounds, Term, TermRef};
 
 /// `d` with `span` in the place of every position in it.
 pub fn at(d: &Decl, span: Span) -> Decl {
+    moved(d, &|_| span)
+}
+
+/// `d` with `to` of each position in the place of that.
+pub fn moved(d: &Decl, to: &dyn Fn(Span) -> Span) -> Decl {
     // Its terms are as deep as the source of a program can make them.
     let work = || match d {
         Decl::Data(d) => Decl::Data(DataDecl {
-            params: params(&d.params, span),
-            ctors: d.ctors.iter().map(|c| CtorDecl { name: c.name.clone(), fields: params(&c.fields, span), span }).collect(),
-            span,
+            params: params(&d.params, to),
+            ctors: d.ctors.iter().map(|c| CtorDecl { name: c.name.clone(), fields: params(&c.fields, to), span: to(c.span) }).collect(),
+            span: to(d.span),
             ..d.clone()
         }),
-        Decl::Fn(f) => Decl::Fn(function(f, span)),
+        Decl::Fn(f) => Decl::Fn(function(f, to)),
         Decl::Rec(r) => {
-            Decl::Rec(RecDecl { first: function(&r.first, span), rest: r.rest.iter().map(|f| function(f, span)).collect(), span })
+            Decl::Rec(RecDecl { first: function(&r.first, to), rest: r.rest.iter().map(|f| function(f, to)).collect(), span: to(r.span) })
         }
-        Decl::Axiom(a) => Decl::Axiom(AxiomDecl { name: a.name.clone(), ty: term(&a.ty, span), span }),
-        Decl::Extern(e) => Decl::Extern(ExternDecl { params: params(&e.params, span), ret: term(&e.ret, span), span, ..e.clone() }),
-        Decl::TypeConst(t) => Decl::TypeConst(TypeConstDecl { params: params(&t.params, span), span, ..t.clone() }),
+        Decl::Axiom(a) => Decl::Axiom(AxiomDecl { name: a.name.clone(), ty: term(&a.ty, to), span: to(a.span) }),
+        Decl::Extern(e) => Decl::Extern(ExternDecl { params: params(&e.params, to), ret: term(&e.ret, to), span: to(e.span), ..e.clone() }),
+        Decl::TypeConst(t) => Decl::TypeConst(TypeConstDecl { params: params(&t.params, to), span: to(t.span), ..t.clone() }),
     };
     // SAFETY: the closure only copies terms, and the caller waits for it.
     unsafe { crate::stack::on_big_stack(work) }
 }
 
-fn function(f: &FnDecl, span: Span) -> FnDecl {
+fn function(f: &FnDecl, to: &dyn Fn(Span) -> Span) -> FnDecl {
     FnDecl {
-        params: params(&f.params, span),
-        ret: term(&f.ret, span),
-        body: term(&f.body, span),
-        decreases: f.decreases.as_ref().map(|t| term(t, span)),
-        span,
+        params: params(&f.params, to),
+        ret: term(&f.ret, to),
+        body: term(&f.body, to),
+        decreases: f.decreases.as_ref().map(|t| term(t, to)),
+        span: to(f.span),
         ..f.clone()
     }
 }
 
-fn params(p: &[Param], span: Span) -> Vec<Param> {
-    p.iter().map(|p| Param { mult: p.mult, name: p.name.clone(), ty: term(&p.ty, span), span }).collect()
+fn params(p: &[Param], to: &dyn Fn(Span) -> Span) -> Vec<Param> {
+    p.iter().map(|p| Param { mult: p.mult, name: p.name.clone(), ty: term(&p.ty, to), span: to(p.span) }).collect()
 }
 
-fn term(t: &TermRef, span: Span) -> TermRef {
-    let on = |t: &TermRef| term(t, span);
+fn term(t: &TermRef, to: &dyn Fn(Span) -> Span) -> TermRef {
+    let on = |t: &TermRef| term(t, to);
     let all = |ts: &[TermRef]| ts.iter().map(on).collect::<Vec<_>>();
+    let span = to(t.span());
     Rc::new(match &**t {
         Term::Var { idx, .. } => Term::Var { idx: *idx, span },
         Term::Global { name, .. } => Term::Global { name: name.clone(), span },
@@ -69,7 +75,13 @@ fn term(t: &TermRef, span: Span) -> TermRef {
             motive: motive.as_ref().map(|m| Motive { name: m.name.clone(), body: on(&m.body) }),
             arms: arms
                 .iter()
-                .map(|a| Arm { ctor: a.ctor.clone(), binders: a.binders.clone(), mults: a.mults.clone(), body: on(&a.body), span })
+                .map(|a| Arm {
+                    ctor: a.ctor.clone(),
+                    binders: a.binders.clone(),
+                    mults: a.mults.clone(),
+                    body: on(&a.body),
+                    span: to(a.span),
+                })
                 .collect(),
             borrow: *borrow,
             span,
@@ -79,7 +91,10 @@ fn term(t: &TermRef, span: Span) -> TermRef {
         Term::Str { bytes, .. } => Term::Str { bytes: bytes.clone(), span },
         Term::Auto { .. } => Term::Auto { span },
         Term::Loop { vars, ret, ends, body, .. } => Term::Loop {
-            vars: vars.iter().map(|v| LoopVar { mult: v.mult, name: v.name.clone(), ty: on(&v.ty), init: on(&v.init), span }).collect(),
+            vars: vars
+                .iter()
+                .map(|v| LoopVar { mult: v.mult, name: v.name.clone(), ty: on(&v.ty), init: on(&v.init), span: to(v.span) })
+                .collect(),
             ret: on(ret),
             ends: match ends {
                 Rounds::By(m) => Rounds::By(on(m)),

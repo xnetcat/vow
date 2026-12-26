@@ -443,8 +443,9 @@ impl World {
                 self.handle(open)
             }
             SysOp::Truncate => {
-                let Kind::File { file, write: true, .. } = *self.kind(a[0])? else { return Err(EINVAL) };
+                // Linux looks at the size before the handle.
                 let size = usize::try_from(a[1]).map_err(|_| EINVAL)?;
+                let Kind::File { file, write: true, .. } = *self.kind(a[0])? else { return Err(EINVAL) };
                 if size > FILE_LIMIT {
                     return Err(EFBIG);
                 }

@@ -1,4 +1,6 @@
 //! `vow lsp`, spoken to as an editor does.
+// Not on Windows: this makes symbolic links.
+#![cfg(unix)]
 
 #[path = "lsp/client.rs"]
 mod client;

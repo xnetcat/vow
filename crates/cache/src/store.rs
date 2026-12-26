@@ -22,7 +22,7 @@ use crate::shelf;
 /// The number of the entry format and of how keys are made: a change of either is a new one.
 macro_rules! format_number {
     () => {
-        "16"
+        "17"
     };
 }
 
