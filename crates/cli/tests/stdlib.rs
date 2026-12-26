@@ -185,7 +185,7 @@ fn the_library_text_names_what_is_there() {
         let mut source = std::fs::read_to_string(root().join(format!("std/{module}.vow"))).expect("read");
         source += &std::fs::read_to_string(root().join(format!("std/laws/{module}.vow"))).unwrap_or_default();
         let item = item.split('.').next().unwrap_or(item);
-        let declared = ["fn", "proc", "type", "service", "const"].iter().any(|k| {
+        let declared = ["fn", "proc", "type", "service", "const", "interface"].iter().any(|k| {
             source.lines().any(|l| {
                 l.strip_prefix(&format!("{k} {module}.{item}"))
                     .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
