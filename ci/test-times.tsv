@@ -31,7 +31,7 @@ vow-backend:test:vector_shapes	74
 vow-cli:test:made	45
 vow-cli:test:guide	71
 vow-cli:test:units	100
-vow-cli:test:again	30
+vow-cli:test:again	80
 vow-cli:test:short	67
 vow-backend:test:simd	61
 vow-cli:test:fmt	61
