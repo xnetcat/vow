@@ -858,6 +858,11 @@ fn a_type_is_another_one_with_other_arguments() {
         type Same : Type { same(p: A(1), q: A(1), r: A(2 - 1)) }
         type Far : Type { far(p: A(1), q: In(In(A(0)))) }
         type Deep : Type { deep(k: i64, p: In(A(1)), q: A(1)) }
+        rec {
+          fn Fun(n: i64) -> Type decreases n { if n <= 0 { (a: i64) -> i64 } else { Num(n - 1) } }
+          fn Num(n: i64) -> Type decreases n { if n <= 0 { i64 } else { Fun(n - 1) } }
+        }
+        type Turn(n: i64) : Type { turn(x: Fun(n)) }
         type Lists : Type { lists(p: In(i64), q: In(Bool), r: In(In(i64))) }";
     let call = |ty: &str| {
         format!("{decls} proc g(f: (a: i64) -> i64) -> {ty} {{ g(f) }} proc f(ref s: Str) -> i64 {{ let r = g(fn(a: i64) => a + Str.len(s)); 0 }}")
@@ -865,6 +870,8 @@ fn a_type_is_another_one_with_other_arguments() {
     let cases = [
         ("E4107", call("A(0)")),
         ("ok", call("A(1)")),
+        // Computed by functions of a group.
+        ("E4107", call("Turn(2)")),
         ("E4107", call("Two")),
         ("E4107", call("Far")),
         ("ok", call("Same")),

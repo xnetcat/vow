@@ -8,12 +8,12 @@
 //
 // It listens on 127.0.0.1 only: this machine can reach it, others cannot. `/` greets,
 // `/hello?name=..` greets by name, `POST /echo` sends the body back, `/count?to=..` counts
-// in an answer sent piece by piece, `/visits` says how many requests came, a number that all
-// threads share, and `POST /stop` ends the server.
+// in an answer sent piece by piece, `/visits` says how many requests came, a number that a
+// thread of its own keeps for all, and `POST /stop` ends the server.
 
 import "std/http.vow";
 import "std/env.vow";
-import "std/shared.vow";
+import "std/order.vow";
 
 proc server.hello(w: http.Waiting, ref target: Str) -> http.Conn {
   let some(name) = http.query(target, "name") else {
@@ -78,13 +78,11 @@ proc server.route(w: http.Waiting, ref q: http.Request, ref path: Str, visits: i
   }
 }
 
-// What each thread has: a handle to the number of requests.
-fn server.Visits() -> Own { shared.Cell(i64) }
-
-proc server.answer(visits: server.Visits(), w: http.Waiting, q: http.Request) -> http.Turn(
-  server.Visits()
-) {
-  let n = shared.use(visits, 1, proc(n, one) => shared.Did.did(n + one, n + one));
+// Answers a request. `visits` is asked for the number of requests, this one included.
+proc server.answer(
+  ref visits: order.Server(Unit, i64), w: http.Waiting, q: http.Request
+) -> http.Step {
+  let n = order.call(visits, Unit.unit);
   let path = http.path(q.target);
   let right = server.method(path);
   let same = Str.eq(q.method, right) || Str.eq(q.method, "HEAD") && Str.eq(right, "GET");
@@ -108,14 +106,8 @@ proc server.answer(visits: server.Visits(), w: http.Waiting, q: http.Request) ->
   Str.drop(right);
   Str.drop(path);
   http.drop_request(q);
-  if stop {
-    http.Turn.stop(server.Visits(), visits, c)
-  } else {
-    http.Turn.go(server.Visits(), visits, c)
-  }
+  if stop { http.Step.stop(c) } else { http.Step.go(c) }
 }
-
-proc server.leave(visits: server.Visits()) { shared.drop(visits, proc(n) => Unit.unit) }
 
 proc server.fail(what: Str, code: i64) -> i64 {
   io.eprint_line(http.put(what, io.message(code)));
@@ -148,12 +140,13 @@ proc main() -> i64 {
       },
       ok(a) => std.print_line(http.put("listening on http://", net.show(a))),
     }
-    let visits = shared.new(0);
-    let r = http.serve_with(
-      server.Visits(), server.Visits(), l, threads, http.limits(), visits,
-      proc(ref v: server.Visits()) => shared.clone(v), server.answer, server.leave
+    // A thread of its own counts the requests: its state is their number, and so is its answer.
+    let r = order.serve(
+      0, proc(n, u: Unit) => order.Answer.answer(n + 1, n + 1), proc(n) => Unit.unit, l,
+      proc(l, ref visits) => http.serve(
+        l, threads, http.limits(), proc(w, q) => server.answer(visits, w, q)
+      ),
     );
-    server.leave(visits);
     match r {
       ok => 0,
       error(code) => server.fail("accepting: ", code),

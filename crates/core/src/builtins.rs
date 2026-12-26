@@ -2,6 +2,8 @@
 //! the kernel (which gives them types and reduction rules). Types are in
 //! `docs/LANGUAGE.md` section 5.2.
 
+use crate::term::Arith;
+
 /// What a global name refers to. The parser keeps one of these per known global.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlobalKind {
@@ -43,6 +45,35 @@ pub const I64_LT: &str = "i64.lt";
 pub const I64_LE: &str = "i64.le";
 /// How many zeros are below the lowest bit that is set; 64 for 0.
 pub const I64_CTZ: &str = "i64.ctz";
+
+/// Whether the exact result of `+`, `-` or `*` is an `i64`.
+pub const I64_ADD_FITS: &str = "i64.add_fits";
+pub const I64_SUB_FITS: &str = "i64.sub_fits";
+pub const I64_MUL_FITS: &str = "i64.mul_fits";
+/// `i64.add` and its like with a proof, the third argument, that the exact result fits.
+pub const I64_ADD_EXACT: &str = "i64.add_exact";
+pub const I64_SUB_EXACT: &str = "i64.sub_exact";
+pub const I64_MUL_EXACT: &str = "i64.mul_exact";
+/// The same without one: a program that computes a result that does not fit stops there. For the
+/// logic the value is that of `i64.add`, since nothing after the stop runs.
+pub const I64_ADD_OR_STOP: &str = "i64.add_or_stop";
+pub const I64_SUB_OR_STOP: &str = "i64.sub_or_stop";
+pub const I64_MUL_OR_STOP: &str = "i64.mul_or_stop";
+
+/// The four functions of each operator on `i64`.
+pub struct Overflowing {
+    pub op: Arith,
+    pub wraps: &'static str,
+    pub fits: &'static str,
+    pub exact: &'static str,
+    pub or_stop: &'static str,
+}
+
+pub const OVERFLOWING: [Overflowing; 3] = [
+    Overflowing { op: Arith::Add, wraps: I64_ADD, fits: I64_ADD_FITS, exact: I64_ADD_EXACT, or_stop: I64_ADD_OR_STOP },
+    Overflowing { op: Arith::Sub, wraps: I64_SUB, fits: I64_SUB_FITS, exact: I64_SUB_EXACT, or_stop: I64_SUB_OR_STOP },
+    Overflowing { op: Arith::Mul, wraps: I64_MUL, fits: I64_MUL_FITS, exact: I64_MUL_EXACT, or_stop: I64_MUL_OR_STOP },
+];
 
 pub const IO_PRINT_I64: &str = "io.print_i64";
 
@@ -252,6 +283,15 @@ pub const BUILTINS: &[(&str, GlobalKind)] = &[
     (I64_LT, GlobalKind::Fn { params: 2 }),
     (I64_LE, GlobalKind::Fn { params: 2 }),
     (I64_CTZ, GlobalKind::Fn { params: 1 }),
+    (I64_ADD_FITS, GlobalKind::Fn { params: 2 }),
+    (I64_SUB_FITS, GlobalKind::Fn { params: 2 }),
+    (I64_MUL_FITS, GlobalKind::Fn { params: 2 }),
+    (I64_ADD_EXACT, GlobalKind::Fn { params: 3 }),
+    (I64_SUB_EXACT, GlobalKind::Fn { params: 3 }),
+    (I64_MUL_EXACT, GlobalKind::Fn { params: 3 }),
+    (I64_ADD_OR_STOP, GlobalKind::Fn { params: 2 }),
+    (I64_SUB_OR_STOP, GlobalKind::Fn { params: 2 }),
+    (I64_MUL_OR_STOP, GlobalKind::Fn { params: 2 }),
     (IO_PRINT_I64, GlobalKind::Proc { params: 1 }),
     (PROC, GlobalKind::TypeConst { params: 1 }),
 ];

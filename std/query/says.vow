@@ -28,7 +28,7 @@ fn query.say_cols(cols: query.Cols, n: i64, end: said.Text) -> said.Text {
     } else if query.same(name, query.no_word()) {
       query.say_cols(rest, n, end)
     } else {
-      let more = query.say_word(name, query.say_cols(rest, n + 1, end));
+      let more = query.say_word(name, query.say_cols(rest, n +% 1, end));
       if n == 0 { more } else { said.Text.text(", ", more) }
     },
   }
@@ -40,7 +40,7 @@ fn query.say_tables(ts: query.Tables, n: i64) -> said.Text {
     table(name, cols, keys, main, rest) => if n == 20 {
       said.Text.text(", ..", said.Text.end)
     } else {
-      let more = query.say_word(name, query.say_tables(rest, n + 1));
+      let more = query.say_word(name, query.say_tables(rest, n +% 1));
       if n == 0 { more } else { said.Text.text(", ", more) }
     },
   }
@@ -63,7 +63,7 @@ fn query.entries(sc: query.Scope) -> i64 {
     nil => 0,
     alias(name, kind, sums, deep, more) => query.entries(more),
     mark(what, deep, by, more) => query.entries(more),
-    entry(name, cols, main, null, deep, apart, more) => query.entries(more) + 1,
+    entry(name, cols, main, null, deep, apart, more) => query.entries(more) +% 1,
   }
 }
 

@@ -44,6 +44,31 @@ proc main() -> i64 {
     assert_eq!(out, "0\n1\n6\n3\n0\n2\n6\n");
 }
 
+/// `fn`s with measures, one of which borrows and one of which owns: all rounds of a chain that is long.
+#[test]
+fn total_members_call_each_other() {
+    let out = run("
+rec {
+  fn even(n: i64) -> Bool decreases n { if n <= 0 { true } else { odd(n - 1) } }
+  fn odd(n: i64) -> Bool decreases n { if n <= 0 { false } else { even(n - 1) } }
+}
+rec {
+  fn eat(s: Str, n: i64) -> Str where n < 1000 decreases 2 * n { if n <= 0 { s } else { let k = look(s, n - 1); if k in 0..256 { Str.push(s, k) } else { s } } }
+  fn look(ref s: Str, n: i64) -> i64 where n < 1000 decreases 2 * n + 1 {
+    if n <= 0 { 'x' } else { let t = eat(Str.clone(s), n); let k = 48 + Str.len(t); Str.drop(t); k }
+  }
+}
+proc main() -> i64 {
+  io.print_i64(if even(1000000) { 1 } else { 0 });
+  io.print_i64(if odd(1000000) { 1 } else { 0 });
+  let s = eat(\"ab\", 5);
+  io.print_str(s);
+  Str.drop(s);
+  0
+}");
+    assert_eq!(out, "1\n0\nab3");
+}
+
 /// A call whose result nobody uses still happens: the procs may never return, or print.
 #[test]
 fn an_unused_call_of_a_group_stays() {

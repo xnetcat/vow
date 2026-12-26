@@ -109,7 +109,7 @@ fn query.same(a: query.Word, b: query.Word) -> Bool {
 // Eight letters with small ones for the capital ones, all at once: a byte from 65 to 90 gets the bit 32.
 fn query.small_letters(n: i64) -> i64 {
   let low = i64.and(n, 9187201950435737471);
-  let capital = i64.xor(low + 4557430888798830399, low + 2676586395008836901);
+  let capital = i64.xor(low +% 4557430888798830399, low +% 2676586395008836901);
   let plain = i64.xor(i64.and(n, -9187201950435737472), -9187201950435737472);
   i64.or(n, i64.shr_u(i64.and(i64.and(capital, plain), -9187201950435737472), 2))
 }
@@ -139,7 +139,7 @@ fn query.letters(ref s: Str, f: query.Few, i: i64, n: i64) -> query.Eaten {
     end => query.Eaten.eaten(i, n, false),
     more(f) => {
       let c = query.small(query.at(s, i));
-      if c == 0 { query.Eaten.eaten(i, n, true) } else { query.letters(s, f, i + 1, n * 256 + c) }
+      if c == 0 { query.Eaten.eaten(i, n, true) } else { query.letters(s, f, i + 1, n *% 256 +% c) }
     },
   }
 }
@@ -154,9 +154,9 @@ fn query.quoted(ref s: Str, quote: i64, fold: Bool, f: query.Few, i: i64, n: i64
       if b < 1 {
         query.Eaten.eaten(-1, n, true)
       } else if b != quote {
-        query.quoted(s, quote, fold, f, i + 1, n * 256 + (if fold { query.lower(b) } else { b }))
+        query.quoted(s, quote, fold, f, i + 1, n *% 256 + (if fold { query.lower(b) } else { b }))
       } else if quote != ']' && query.at(s, i + 1) == quote {
-        query.quoted(s, quote, fold, f, i + 2, n * 256 + b)
+        query.quoted(s, quote, fold, f, i + 2, n *% 256 +% b)
       } else {
         query.Eaten.eaten(i + 1, n, true)
       }
@@ -214,7 +214,7 @@ type query.Dict {
 type query.Known { known(code: i64, held: Bool) }
 
 // Makes neighbours in the alphabet stand far from each other, so that the tree is no list. No two numbers become the same one.
-fn query.mix(n: i64) -> i64 { i64.xor(n, i64.shr_u(n, 29)) * -7046029254386353131 }
+fn query.mix(n: i64) -> i64 { i64.xor(n, i64.shr_u(n, 29)) *% -7046029254386353131 }
 
 fn query.look_up(d: query.Dict, mixed: i64, w: query.Word) -> query.Known {
   match d {
@@ -251,9 +251,9 @@ fn query.digit(ref s: Str, f: query.Few, i: i64, n: i64, big: Bool) -> query.Dig
       if !query.is_digit(b) {
         query.Digits.digits(i, n, big, true)
       } else if n < 922337203685477580 {
-        query.digit(s, f, i + 1, n * 10 + b - 48, big)
+        query.digit(s, f, i + 1, n *% 10 +% b -% 48, big)
       } else {
-        query.digit(s, f, i + 1, n * 10 + b - 48, big || n != 922337203685477580 || 55 < b)
+        query.digit(s, f, i + 1, n *% 10 +% b -% 48, big || n != 922337203685477580 || 55 < b)
       }
     },
   }
@@ -267,11 +267,11 @@ type query.Reading { reading(i: i64, d: query.Dict) }
 fn query.dict_step(ref s: Str, held: Bool, st: query.Reading) -> query.Reading {
   if query.in_name(query.at(s, st.i)) {
     let name = query.name_at(s, st.i, 0, true);
-    let coded = query.is_digit(query.at(s, name.i + 1));
-    let code = query.digits(s, name.i + 1);
+    let coded = query.is_digit(query.at(s, name.i +% 1));
+    let code = query.digits(s, name.i +% 1);
     let w = name.word;
     query.Reading.reading(
-      if coded { code.i + 1 } else { name.i + 1 },
+      if coded { code.i +% 1 } else { name.i +% 1 },
       query.add_word(st.d, query.mix(w.key), w, if coded { code.n } else { 0 }, held)
     )
   } else {
@@ -580,16 +580,16 @@ fn query.skip_few(
     end => query.Skip.skip(i, false),
     more(f) => {
       let b = query.at(s, i);
-      let c = query.at(s, i + 1);
+      let c = query.at(s, i +% 1);
       if b == end {
         if twice && c == end {
-          query.skip_few(s, end, then, twice, never, f, i + 2)
+          query.skip_few(s, end, then, twice, never, f, i +% 2)
         } else if then == -1 {
-          query.Skip.skip(i + 1, true)
+          query.Skip.skip(i +% 1, true)
         } else if c == then {
           query.Skip.skip(i + 2, true)
         } else {
-          query.skip_few(s, end, then, twice, never, f, i + 1)
+          query.skip_few(s, end, then, twice, never, f, i +% 1)
         }
       } else if b < 1 || b * 256 + c == never {
         query.Skip.skip(-1, true)
@@ -646,7 +646,7 @@ fn query.cut(st: query.Lex, kind: i64, code: i64, to: i64, word: query.Word) -> 
 // behind it.
 fn query.spoilt(st: query.Lex) -> query.Lex {
   query.Lex.lex(
-    st.i, st.params, query.Toks.piece(query.BAD, 0, st.i, st.i + 1, query.no_word(), st.out), true
+    st.i, st.params, query.Toks.piece(query.BAD, 0, st.i, st.i +% 1, query.no_word(), st.out), true
   )
 }
 
@@ -661,7 +661,7 @@ fn query.sign_end(ref s: Str, f: query.Few, i: i64) -> i64 {
     end => i,
     more(f) => {
       let b = query.at(s, i);
-      let c = query.at(s, i + 1);
+      let c = query.at(s, i +% 1);
       // A comment ends the sign.
       if !query.in_sign(b) || b == '-' && c == '-' || b == '/' && c == '*' {
         i
@@ -674,7 +674,7 @@ fn query.sign_end(ref s: Str, f: query.Few, i: i64) -> i64 {
 
 // The same for a sign, which the message shows whole.
 fn query.strange_sign(ref s: Str, st: query.Lex) -> query.Lex {
-  query.cut(st, query.BAD, 1, query.sign_end(s, query.eight(), st.i + 1), query.no_word())
+  query.cut(st, query.BAD, 1, query.sign_end(s, query.eight(), st.i +% 1), query.no_word())
 }
 
 // `->` and `->>`, a sign of three bytes.
@@ -683,8 +683,8 @@ const query.ARROW: i64 = 11582;
 const query.ARROW_TEXT: i64 = 2965054;
 
 fn query.cut_arrow(ref s: Str, post: Bool, st: query.Lex) -> query.Lex {
-  let long = query.at(s, st.i + 2) == '>';
-  let to = if long { st.i + 3 } else { st.i + 2 };
+  let long = query.at(s, st.i +% 2) == '>';
+  let to = if long { st.i +% 3 } else { st.i +% 2 };
   let d = query.at(s, to);
   if !post || query.in_sign(d) && d != '+' && d != '-' {
     query.strange_sign(s, st)
@@ -713,7 +713,7 @@ fn query.cut_word(ref s: Str, d: query.Dict, st: query.Lex) -> query.Lex {
 }
 
 fn query.cut_quoted(ref s: Str, quote: i64, fold: Bool, st: query.Lex) -> query.Lex {
-  let name = query.name_at(s, st.i + 1, quote, fold);
+  let name = query.name_at(s, st.i +% 1, quote, fold);
   if !name.over || name.i < 0 || name.word.key == 0 {
     query.spoilt(st)
   } else {
@@ -731,8 +731,8 @@ fn query.cut_number(ref s: Str, st: query.Lex, kind: i64, code: i64, to: i64) ->
 }
 
 fn query.cut_power(ref s: Str, st: query.Lex, i: i64) -> query.Lex {
-  let sign = query.at(s, i + 1);
-  let from = if sign == '+' || sign == '-' { i + 2 } else { i + 1 };
+  let sign = query.at(s, i +% 1);
+  let from = if sign == '+' || sign == '-' { i +% 2 } else { i +% 1 };
   if query.lower(query.at(s, i)) == 'e' && query.is_digit(query.at(s, from)) {
     query.cut_number(s, st, query.POINT, 0, query.digits(s, from).i)
   } else {
@@ -746,7 +746,7 @@ fn query.cut_digits(ref s: Str, st: query.Lex) -> query.Lex {
   if !all.over {
     query.spoilt(st)
   } else if b == '.' {
-    query.cut_power(s, st, query.digits(s, all.i + 1).i)
+    query.cut_power(s, st, query.digits(s, all.i +% 1).i)
   } else if query.lower(b) == 'e' {
     query.cut_power(s, st, all.i)
   } else {
@@ -756,12 +756,12 @@ fn query.cut_digits(ref s: Str, st: query.Lex) -> query.Lex {
 }
 
 fn query.cut_param(ref s: Str, post: Bool, st: query.Lex) -> query.Lex {
-  let digits = query.digits(s, st.i + 1);
-  let own = if digits.i == st.i + 1 { st.params + 1 } else { digits.n };
+  let digits = query.digits(s, st.i +% 1);
+  let own = if digits.i == st.i +% 1 { st.params +% 1 } else { digits.n };
   if own < 1 || 32000 < own || digits.big || query.in_name(query.at(s, digits.i))
     || query.at(s, digits.i) == '?' {
     query.spoilt(st)
-  } else if post && own != st.params + 1 {
+  } else if post && own != st.params +% 1 {
     // PostgreSQL gives a parameter the type of the first place where it stands.
     query.cut(st, query.PARAM, 0, digits.i, query.no_word())
   } else {
@@ -777,7 +777,7 @@ fn query.is_hex(b: i64) -> Bool { query.is_digit(b) || 97 <= b && b <= 102 }
 // Whether two digits of a blob stand from `i` on, and so on up to the quote before `end`.
 fn query.hex_steps(ref s: Str, end: i64, t: query.Tree, st: query.Skip) -> query.Skip {
   match t {
-    leaf => if st.i == end - 1 {
+    leaf => if st.i == end -% 1 {
       query.Skip.skip(end, true)
     } else if query.is_hex(query.lower(query.at(s, st.i)))
       && query.is_hex(query.lower(query.at(s, st.i + 1))) {
@@ -793,17 +793,17 @@ fn query.hex_steps(ref s: Str, end: i64, t: query.Tree, st: query.Skip) -> query
 }
 
 fn query.cut_blob(ref s: Str, st: query.Lex) -> query.Lex {
-  let end = query.skip(s, st.i + 2, 39, -1, false, -1);
-  let hex = query.hex_steps(s, end, query.rounds(), query.Skip.skip(st.i + 2, false));
+  let end = query.skip(s, st.i +% 2, 39, -1, false, -1);
+  let hex = query.hex_steps(s, end, query.rounds(), query.Skip.skip(st.i +% 2, false));
   query.cut_or(st, query.HEX, if end < 0 || !hex.over { -1 } else { hex.i })
 }
 
 // `<=`, `<>`, `!=`, `||` and so on are one sign. PostgreSQL makes `%-` and the like one sign, too, which it does not know.
 fn query.cut_long(ref s: Str, post: Bool, b: i64, st: query.Lex) -> query.Lex {
-  let c = query.at(s, st.i + 1);
+  let c = query.at(s, st.i +% 1);
   let both = (b == '<' || b == '>' || b == '!' || b == '=') && c == '=' || b == '<' && c == '>'
     || b == '|' && c == '|';
-  let to = if both { st.i + 2 } else { st.i + 1 };
+  let to = if both { st.i +% 2 } else { st.i +% 1 };
   let d = query.at(s, to);
   if b == '|' && !both || b == '!' && !both || d == '<' || d == '>'
     || post
@@ -824,10 +824,10 @@ fn query.cut_long(ref s: Str, post: Bool, b: i64, st: query.Lex) -> query.Lex {
 
 // Brackets, `*`, `+`, `,`, `-`, `.` and `/` stand alone.
 fn query.cut_sign(ref s: Str, post: Bool, b: i64, st: query.Lex) -> query.Lex {
-  if b == '-' && query.at(s, st.i + 1) == '>' {
+  if b == '-' && query.at(s, st.i +% 1) == '>' {
     query.cut_arrow(s, post, st)
   } else if 39 < b && b < 48 {
-    query.cut(st, query.SIGN, b, st.i + 1, query.no_word())
+    query.cut(st, query.SIGN, b, st.i +% 1, query.no_word())
   } else {
     query.cut_long(s, post, b, st)
   }
@@ -858,7 +858,7 @@ fn query.end_of_line(ref s: Str, t: query.Tree, st: query.Skip) -> query.Skip {
 fn query.lex_piece(ref s: Str, post: Bool, d: query.Dict, b: i64, st: query.Lex) -> query.Lex {
   let c = query.class(b);
   if c == 'a' {
-    if (b == 'x' || b == 'X') && query.at(s, st.i + 1) == 39 && !post {
+    if (b == 'x' || b == 'X') && query.at(s, st.i +% 1) == 39 && !post {
       query.cut_blob(s, st)
     } else {
       query.cut_word(s, d, st)
@@ -866,7 +866,7 @@ fn query.lex_piece(ref s: Str, post: Bool, d: query.Dict, b: i64, st: query.Lex)
   } else if c == 'd' {
     query.cut_digits(s, st)
   } else if c == 's' {
-    let next = query.at(s, st.i + 1);
+    let next = query.at(s, st.i +% 1);
     if b == '-' && next == '-' {
       query.go_on(st, query.end_of_line(s, query.rounds(), query.Skip.skip(st.i, false)).i)
     } else if b == '/' && next == '*' {
@@ -876,7 +876,7 @@ fn query.lex_piece(ref s: Str, post: Bool, d: query.Dict, b: i64, st: query.Lex)
       query.cut_sign(s, post, b, st)
     }
   } else if b == 39 {
-    query.cut_or(st, query.QUOTE, query.skip(s, st.i + 1, 39, -1, true, -1))
+    query.cut_or(st, query.QUOTE, query.skip(s, st.i +% 1, 39, -1, true, -1))
   } else if b == '"' {
     query.cut_quoted(s, b, !post, st)
   } else if (b == '`' || b == '[') && !post {
@@ -887,7 +887,7 @@ fn query.lex_piece(ref s: Str, post: Bool, d: query.Dict, b: i64, st: query.Lex)
     query.Lex.lex(st.i, st.params, st.out, true)
   } else if post && (b == '[' || b == ']' || b == ':') {
     // `x::text`, and in schemas `integer[]`.
-    query.cut(st, query.SIGN, b, st.i + 1, query.no_word())
+    query.cut(st, query.SIGN, b, st.i +% 1, query.no_word())
   } else if query.in_sign(b) {
     query.strange_sign(s, st)
   } else {

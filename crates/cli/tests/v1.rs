@@ -541,8 +541,8 @@ fn optimisation_and_programs_that_never_end() {
             Never,
         ),
         ("call", "proc f(n: i64) -> i64 { if n == 5 { 7 } else { f(n) } }", "let x = f(3); io.print_i64(2); 0", Never, Never),
-        ("sum", "proc f(n: i64) -> i64 { 1 + f(n + 1) }", "f(0)", Overflow, Never),
-        ("unused", "proc f(n: i64) -> i64 { 1 + f(n + 1) }", "let x = f(0); 0", Overflow, Never),
+        ("sum", "proc f(n: i64) -> i64 { 1 + f(n +% 1) }", "f(0)", Overflow, Never),
+        ("unused", "proc f(n: i64) -> i64 { 1 + f(n +% 1) }", "let x = f(0); 0", Overflow, Never),
         ("both", "proc f(n: i64) -> i64 { let a = f(n + 1); let b = f(n + 2); i64.xor(a, b) }", "f(0)", Overflow, Overflow),
         (
             "deep",

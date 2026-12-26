@@ -36,9 +36,9 @@ links. The order within a part is not a schedule.
   type for its environment in the logic, and has not been needed.
 - **Constants are numbers, texts, data and tables.** There is no list in a list and no `Array`. On ARM64, and below 32 KiB on every processor, a
   table is copied when the program starts. The compiler takes about 22 KB of memory for each element of one.
-- **`fn`s that call each other.** Procs do so in a group, `rec { .. }`. For `fn`s it needs one measure for all of them; one
-  function with a parameter that says which one is meant does the same today.
-- **Universe polymorphism, indexed families, traits, other integer types.** Each
+- **Narrow numbers in 64 bits.** A field with the type `u8` takes as much room as an `i64`; only `Bytes`, `I16s` and `I32s` hold them in less. `f32` is only in arrays of
+  vectors.
+- **Universe polymorphism, indexed families, traits.** Each
   makes some programs longer or not expressible; none was needed by the programs so far.
 - **An explicit heap cell, and a shared one that counts its owners,** are not in the library. Recursive data types and `std/arena.vow` cover most of
   their uses.
@@ -61,8 +61,8 @@ links. The order within a part is not a schedule.
 
 ## Safety
 
-- **Arithmetic wraps.** An overflow that only makes a number wrong is accepted unless the program states
-  a bound, so a program is exactly as safe from it as its specification.
+- **A test is no fact.** `a + b` that may not fit ends the program, but `auto` does not know after it that the sum did fit: say so with
+  `if i64.add_fits(a, b)`. A loop that counts something without a bound keeps its test in each round.
 - **A `proc` may loop for ever unless it says `ends`, may deadlock, and recursion without a bound may overflow the stack.** `vow check --ends`,
   `--waits` and `--stack` name what has no reason. Locks of `std/order.vow` cannot be waited for in a circle; channels, cells and tokens have no order. Of the 3,453 procs of the library 2,262 have no known end: 682 of them, most in parsers (Markdown, HTTP, SQL, YAML, XML), have a
   loop without a measure or call themselves, and the others call these. Freeing a channel is among them, so no program with channels ends by proof, and nothing says that a
@@ -92,6 +92,7 @@ links. The order within a part is not a schedule.
   memory accesses.
 - **Straight-line code is vectorised four numbers at a time only with AVX2.** AVX-512 is not used. Divisions by unknown numbers are
   not vectorised, and floats are only added in another order by `std/sums.vow`.
+- **A quotient of 128 bits takes 64 steps** (`i128.divided`, also for `i128.mul_div`), where x86-64 has one instruction for 128 bits by 64.
 - **The register allocator parts a value's life only at calls.** Between them a value is in one place, and
   what memory holds is read again where two ways meet, if only one of them knows it: the length of a
   string after an append that may have made room.

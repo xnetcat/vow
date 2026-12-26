@@ -413,6 +413,19 @@ impl Names {
         out
     }
 
+    /// The word `self` at `at` in the condition of a type, and the type.
+    pub fn itself(&self, at: usize) -> Option<(Range<usize>, &Site)> {
+        let word = self.words.iter().find(|w| w.start <= at && at <= w.end && self.text[(*w).clone()] == *"self")?;
+        let around = |s: &&Site| s.kind == SiteKind::Type && self.items[s.item].span.contains(&word.start);
+        Some((word.clone(), self.sites.iter().find(around)?))
+    }
+
+    /// `T` of the declaration `type NAME = T where ..`, by its index in [`Names::items`].
+    pub(crate) fn refined(&self, item: usize) -> Option<String> {
+        let own = &self.tokens[self.items[item].tokens.clone()];
+        own.iter().find(|t| t.tok == Tok::Assign).map(|t| self.typed(range(t).end))
+    }
+
     /// The type that follows the `:` or `->` at or behind byte `at`, on one line.
     pub(crate) fn typed(&self, at: usize) -> String {
         let first = self.tokens.partition_point(|t| range(t).start < at);
@@ -545,16 +558,16 @@ impl Names {
     /// The declaration `item` without its body, and a type or a service with what it has.
     pub fn signature(&self, item: usize) -> &str {
         let item = &self.items[item];
-        let body = matches!(item.kind, outline::Kind::Fn | outline::Kind::Proc | outline::Kind::Bench);
+        let tokens = &self.tokens[item.rest..item.tokens.end];
+        let function = matches!(item.kind, outline::Kind::Fn | outline::Kind::Proc | outline::Kind::Bench);
+        if let Some(body) = outline::body(tokens).filter(|_| function) {
+            return self.text[item.span.start..range(&tokens[body]).start].trim_end();
+        }
         let mut end = item.span.end;
         let mut depth = 0usize;
         // What follows can be of a form that the server does not know.
-        for t in &self.tokens[item.rest..item.tokens.end] {
+        for t in tokens {
             match t.tok {
-                Tok::LBrace if depth == 0 && body => {
-                    end = range(t).start;
-                    break;
-                }
                 Tok::Semi if depth == 0 => {
                     end = range(t).start;
                     break;
@@ -567,7 +580,7 @@ impl Names {
                 Tok::RParen | Tok::RBrace => depth = depth.saturating_sub(1),
                 _ => {}
             }
-            if t.tok == Tok::RBrace && depth == 0 {
+            if t.tok == Tok::RBrace && depth == 0 && !function {
                 end = range(t).end;
                 break;
             }

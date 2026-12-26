@@ -294,6 +294,8 @@ struct Runtime {
     fault: Label,
     /// Ends the program as out of memory, in a program with a memory.
     no_memory: Option<Label>,
+    /// Ends the program with the message at `rdi`: a sum did not fit.
+    overflow: Label,
     /// Only in a program with threads.
     threads: Option<Threads>,
 }
@@ -354,6 +356,7 @@ pub(crate) fn emit(
         fill: asm.label(),
         fault: asm.label(),
         no_memory: uses.memory.then_some(abort_134),
+        overflow: asm.label(),
         threads,
     };
     let threads = threads.as_ref();
@@ -422,6 +425,10 @@ pub(crate) fn emit(
         asm.bind(rt.fault);
         x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
         asm.bytes(&[0x0F, 0x0B]); // ud2
+    }
+    if uses.stops {
+        asm.bind(rt.overflow);
+        x86rt::emit_overflow(&mut asm, &uses, &rt.io, Place::Registers, threads);
     }
     if uses.grow {
         let grow = threads.map_or(rt.grow, |t| x86par::emit_grow(&mut asm, t, &around, rt.grow));
@@ -1397,6 +1404,16 @@ impl<'a> FuncGen<'a> {
             PrimOp::Add => self.asm.bytes(&[0x48, 0x01, 0xC8]),       // add rax, rcx
             PrimOp::Sub => self.asm.bytes(&[0x48, 0x29, 0xC8]),       // sub rax, rcx
             PrimOp::Mul => self.asm.bytes(&[0x48, 0x0F, 0xAF, 0xC1]), // imul rax, rcx
+            PrimOp::AddOrStop | PrimOp::SubOrStop | PrimOp::MulOrStop => {
+                self.asm.bytes(match op {
+                    PrimOp::AddOrStop => &[0x48, 0x01, 0xC8],
+                    PrimOp::SubOrStop => &[0x48, 0x29, 0xC8],
+                    _ => &[0x48, 0x0F, 0xAF, 0xC1],
+                });
+                let text = self.temp(d + 2)?;
+                self.asm.load(RDI, text);
+                self.asm.jcc(CC_O, self.rt.overflow);
+            }
             PrimOp::Div | PrimOp::Rem => {
                 // `idiv` faults on MIN / -1, so divisor -1 is handled apart:
                 // a / -1 = -a (wrapping) and a % -1 = 0.

@@ -206,8 +206,9 @@ impl<'a> Process<'a> {
                 Err(RecvTimeoutError::Disconnected) => return Err(self.end(Duration::from_secs(1))),
                 Err(RecvTimeoutError::Timeout) => {
                     if let Ok(Some(status)) = self.child.try_wait() {
-                        // Said just before it ended.
-                        return self.replies.recv_timeout(Duration::from_millis(50)).map_err(|_| ended(status));
+                        // Said before it ended. The channel closes behind the last reply, so the time counts only where
+                        // something else holds the pipe; a short one takes the wrong case for the one that failed.
+                        return self.replies.recv_timeout(Duration::from_secs(5)).map_err(|_| ended(status));
                     }
                     if left.is_zero() {
                         return Err(self.stop(End::TimedOut));
@@ -509,4 +510,27 @@ fn replay(asking: &mut Asking, choices: &[u64], mut report: Report) -> Outcome {
         report.failed = Some(failed);
     }
     Outcome { failure, stdout, stderr, report }
+}
+
+// Without `sh`, as on Windows, there is nothing here to start.
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    /// On a busy machine the end of the process is seen before its last replies are.
+    #[test]
+    fn replies_that_come_after_the_end() {
+        let watch = Watch::new();
+        let child = Command::new("sh").args(["-c", "exit 134"]).spawn().expect("sh");
+        let (say, replies) = channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            let _ = say.send(Reply::Passed(0));
+        });
+        let mut process = Process { child, to: None, replies, output: None, watch: &watch };
+        let limit = Duration::from_secs(20);
+        assert!(matches!(process.reply(limit), Ok(Reply::Passed(0))));
+        assert!(matches!(process.reply(limit), Err(End::Status(134))));
+    }
 }

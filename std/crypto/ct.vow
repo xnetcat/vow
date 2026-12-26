@@ -8,7 +8,7 @@
 import "std/crypto/word.vow";
 
 // -1 if `x` is 0, else 0.
-fn ct.is_zero(x: i64) -> i64 { i64.shr_s(i64.and(i64.xor(x, -1), x - 1), 63) }
+fn ct.is_zero(x: i64) -> i64 { i64.shr_s(i64.and(i64.xor(x, -1), x -% 1), 63) }
 
 // -1 if `a` is `b`, else 0.
 fn ct.same(a: i64, b: i64) -> i64 { ct.is_zero(i64.xor(a, b)) }

@@ -52,6 +52,7 @@ pub const RULES: &[Rule] = &[
     Rule { name: "needless-copy", about: "a copy where the value itself could be lent", asked: false },
     Rule { name: "allocates-in-loop", about: "a value that each round makes, always the same, and frees", asked: false },
     Rule { name: "could-be-fn", about: "a `proc` that does nothing that a `fn` cannot", asked: false },
+    Rule { name: "condition-may-wrap", about: "a sum in the condition of a type that wraps for some values", asked: false },
     Rule { name: "unused-field", about: "a name in a pattern that nothing uses", asked: true },
     Rule { name: "may-wrap", about: "a sum or a product that may be too large for an `i64`", asked: true },
     Rule { name: "unused-allow", about: "a comment that allows what nothing does", asked: false },

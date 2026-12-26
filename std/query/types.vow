@@ -193,7 +193,7 @@ fn query.settled(post: Bool, k: i64) -> i64 {
 type query.Letters { letters(last: i64, i: i64, bits: i64) }
 
 fn query.letters_step(ref s: Str, st: query.Letters) -> query.Letters {
-  let last = i64.and(st.last * 256 + query.lower(query.at(s, st.i)), 4294967295);
+  let last = i64.and(st.last *% 256 +% query.lower(query.at(s, st.i)), 4294967295);
   let bit = if i64.and(last, 16777215) == 6909556 {
     1
   } else if last == 1667785074 || last == 1668050786 || last == 1952807028 {
@@ -207,7 +207,7 @@ fn query.letters_step(ref s: Str, st: query.Letters) -> query.Letters {
   } else {
     0
   };
-  query.Letters.letters(last, st.i + 1, i64.or(st.bits, bit))
+  query.Letters.letters(last, st.i +% 1, i64.or(st.bits, bit))
 }
 
 fn query.letters_steps(ref s: Str, to: i64, t: query.Tree, st: query.Letters) -> query.Letters {

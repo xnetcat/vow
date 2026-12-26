@@ -230,7 +230,7 @@ pub(crate) fn callees(e: &Expr, out: &mut Vec<u32>) {
     for_each_child(e, |c| callees(c, out));
 }
 
-/// Whether `op` has an effect: output, a store, growth, an abort or anything outside.
+/// Whether `op` has an effect: output, a store, growth, an abort, even one that may not happen, or anything outside.
 fn effectful(op: PrimOp) -> bool {
     matches!(
         op,
@@ -241,6 +241,9 @@ fn effectful(op: PrimOp) -> bool {
             | PrimOp::Fill64
             | PrimOp::MemGrow
             | PrimOp::Abort
+            | PrimOp::AddOrStop
+            | PrimOp::SubOrStop
+            | PrimOp::MulOrStop
             | PrimOp::FStore
             | PrimOp::Sys(_)
             | PrimOp::Lock
@@ -406,7 +409,7 @@ pub(crate) fn fold_constants(e: &mut Expr) -> bool {
     let mut changed = false;
     for_each_child_mut(e, |c| changed |= fold_constants(c));
     if let Expr::Prim { op, args } = e {
-        if let Some(r) = fold_prim(*op, args).or_else(|| fold_float(*op, args)) {
+        if let Some(r) = fold_prim(*op, args).or_else(|| fold_float(*op, args)).or_else(|| fold_or_stop(*op, args)) {
             *e = r;
             changed = true;
         }
@@ -462,6 +465,24 @@ fn fold_prim(op: PrimOp, args: &mut [Expr]) -> Option<Expr> {
         (PrimOp::Lt, ..) if same_local => Bool(false),
         _ => return None,
     })
+}
+
+/// Sums that certainly fit. One that certainly does not stays, to end the program when it is its turn.
+fn fold_or_stop(op: PrimOp, args: &mut [Expr]) -> Option<Expr> {
+    let exact = match op {
+        PrimOp::AddOrStop => i64::checked_add,
+        PrimOp::SubOrStop => i64::checked_sub,
+        PrimOp::MulOrStop => i64::checked_mul,
+        _ => return None,
+    };
+    match (&args[0], &args[1]) {
+        (Expr::Int(x), Expr::Int(y)) => exact(*x, *y).map(Expr::Int),
+        (_, Expr::Int(0)) if op != PrimOp::MulOrStop => Some(take(&mut args[0])),
+        (Expr::Int(0), _) if op == PrimOp::AddOrStop => Some(take(&mut args[1])),
+        (_, Expr::Int(1)) if op == PrimOp::MulOrStop => Some(take(&mut args[0])),
+        (Expr::Int(1), _) if op == PrimOp::MulOrStop => Some(take(&mut args[1])),
+        _ => None,
+    }
 }
 
 /// Folding of the primitives on floats. The identities hold bit for bit for every number,

@@ -64,7 +64,7 @@
 <section id="errors" class="wide">
   <div class="title"><h2>Errors with numbers</h2><p>When a proof fails, the compiler looks for numbers that break the program and shows them where it breaks. You can change this code.</p></div>
   <div class="bar"><div class="tabs" role="group" aria-label="The mistake">
-    <button type="button" data-file="window" data-id="overflow_index" aria-pressed="true">Sum wraps around</button>
+    <button type="button" data-file="window" data-id="overflow_index" aria-pressed="true">Sum too large</button>
     <button type="button" data-file="divide" data-id="div_zero" aria-pressed="false">Division by zero</button>
     <button type="button" data-file="freed" data-id="use_after_free" aria-pressed="false">Used after free</button>
     <button type="button" data-file="leak" data-id="leak" aria-pressed="false">Never freed</button>
@@ -172,16 +172,16 @@
 </div>
 
 <section id="trust" class="wide">
-  <div class="title"><h2>What you have to trust</h2><p>The code generators are tested, not proved. Nobody outside has audited any of it. A number that overflows is no error unless you state a bound.</p></div>
+  <div class="title"><h2>What you have to trust</h2><p>The code generators are tested, not proved. Nobody outside has audited any of it. A sum that is too large stops the program, unless the package asks for proofs that all of them fit.</p></div>
   <div class="half">
   <table>
     <thead><tr><th scope="col">Part</th><th scope="col">Size</th><th scope="col">What a mistake in it could do</th></tr></thead>
     <tbody>
-      <tr><th scope="row">The checker</th><td>9,834 lines</td><td>Accept a false proof, if the second checker does too</td></tr>
-      <tr><th scope="row">The search for proofs</th><td>2,470 lines</td><td>Miss a proof. It is not trusted: both checkers check what it finds</td></tr>
+      <tr><th scope="row">The checker</th><td>10,273 lines</td><td>Accept a false proof, if the second checker does too</td></tr>
+      <tr><th scope="row">The search for proofs</th><td>2,498 lines</td><td>Miss a proof. It is not trusted: both checkers check what it finds</td></tr>
       <tr><th scope="row">Short forms</th><td>434 lines</td><td>Change what a program means. No false proof: both checkers check what they stand for</td></tr>
-      <tr><th scope="row">The second checker</th><td>7,667 lines</td><td>Nothing alone: both have to agree</td></tr>
-      <tr><th scope="row">The arithmetic solver</th><td>3,380 lines</td><td>Accept a false fact. Both checkers take its word</td></tr>
+      <tr><th scope="row">The second checker</th><td>7,850 lines</td><td>Nothing alone: both have to agree</td></tr>
+      <tr><th scope="row">The arithmetic solver</th><td>3,443 lines</td><td>Accept a false fact. Both checkers take its word</td></tr>
       <tr><th scope="row">The ownership checker</th><td>1,555 lines</td><td>Let memory be freed twice, or used after that, if the second ownership checker does too</td></tr>
       <tr><th scope="row">The second ownership checker</th><td>1,331 lines</td><td>Nothing alone: both have to agree</td></tr>
       <tr><th scope="row">Laws of arrays, text and vectors</th><td>38 axioms</td><td>State something about memory that is not so</td></tr>

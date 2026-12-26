@@ -127,19 +127,9 @@ fn names_parameter(names: &Names, at: usize) -> bool {
     list && matches!(before, Some(Tok::LParen | Tok::Comma | Tok::Ghost | Tok::Ref))
 }
 
-/// Whether a value can end with `t`, so that a `{` after it is a body and not a block that is a value.
-fn ends_value(t: &Tok) -> bool {
-    match t {
-        Tok::Ident(w) => w != "in" && w != "where",
-        Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::TextClose(_) | Tok::True | Tok::False | Tok::Question => true,
-        Tok::RParen | Tok::RBracket | Tok::RBrace | Tok::Own | Tok::Universe | Tok::Auto => true,
-        _ => false,
-    }
-}
-
 /// `text` up to `cut`, the end of a value in its last declaration, and then what is missing so that
 /// this declaration parses. What follows is left out: nothing before it depends on it, but for the
-/// other procs of a group, which stay with their signatures. A `match` with a number or a string in a
+/// other members of a group, which stay with their signatures. A `match` with a number or a string in a
 /// pattern gets an arm for all others with `others`. It needs one, unless the arms with constructors
 /// around those cover everything; then there must be none.
 pub fn closed(text: &str, cut: usize, others: bool) -> String {
@@ -150,7 +140,8 @@ pub fn closed(text: &str, cut: usize, others: bool) -> String {
     // What is open, and whether a `let` has begun in it.
     let mut open: Vec<(Open, bool)> = Vec::new();
     // Whether the result type and the body have begun.
-    let (mut arrow, mut body) = (false, false);
+    let mut arrow = false;
+    let body = outline::body(&tokens[item.rest..item.tokens.end]).is_some();
     for (i, t) in tokens[..item.tokens.end].iter().enumerate().skip(item.rest) {
         let outside = open.is_empty();
         if let Tok::Int(_) | Tok::Float(_) | Tok::Str(_) = t.tok {
@@ -201,20 +192,17 @@ pub fn closed(text: &str, cut: usize, others: bool) -> String {
                     arms.pattern = false;
                 }
             }
-            Tok::LBrace => {
-                body |= outside;
-                match open.last_mut() {
-                    Some(o) if o.0 == Open::Match => *o = (Open::Arms(Arms { pattern: true, literal: false }), false),
-                    Some(o) if o.0 == Open::Loop || (o.0 == Open::For && ends_value(&tokens[i - 1].tok)) => *o = (Open::Block, false),
-                    Some(o) if o.0 == Open::If => *o = (Open::Then, false),
-                    Some(o) if *o == (Open::Provide, true) => *o = (Open::Block, false),
-                    Some(o) if o.0 == Open::Provide => {
-                        o.1 = true;
-                        open.push((Open::Given, false));
-                    }
-                    _ => open.push((Open::Block, false)),
+            Tok::LBrace => match open.last_mut() {
+                Some(o) if o.0 == Open::Match => *o = (Open::Arms(Arms { pattern: true, literal: false }), false),
+                Some(o) if o.0 == Open::Loop || (o.0 == Open::For && outline::ends_value(&tokens[i - 1].tok)) => *o = (Open::Block, false),
+                Some(o) if o.0 == Open::If => *o = (Open::Then, false),
+                Some(o) if *o == (Open::Provide, true) => *o = (Open::Block, false),
+                Some(o) if o.0 == Open::Provide => {
+                    o.1 = true;
+                    open.push((Open::Given, false));
                 }
-            }
+                _ => open.push((Open::Block, false)),
+            },
             Tok::RBrace => {
                 open.pop();
             }
@@ -529,7 +517,7 @@ fn globals(view: &View, prefix: &str, at: usize, written: Written) -> Vec<Comple
         }
         for site in &names.sites {
             // What is declared further down cannot be used yet, but for a function in its own body,
-            // and the procs of a group.
+            // and the members of a group.
             let item = &names.items[site.item];
             let own = item.span.contains(&at) && matches!(site.kind, SiteKind::Fn | SiteKind::Proc | SiteKind::Type);
             let own = own || item.group.as_ref().is_some_and(|g| g.contains(&at));
@@ -742,6 +730,30 @@ mod tests {
         let whole = closed(text, text.find("o.x").unwrap_or_default() + 1, true);
         assert_eq!(whole, "rec {\n  proc a(n: i64) -> i64 { let o = c(n); o } export proc c(n: i64) -> P { ? } }");
         assert!(vow_syntax::tree_text(&whole).is_ok());
+        let text = "rec {\n  fn a(n: i64) -> i64 decreases n { let o = c(n); o.x\n  }\n  fn c(n: i64) -> P decreases n { a(n) }\n}\nfn d() -> i64 { 1 }";
+        let whole = closed(text, text.find("o.x").unwrap_or_default() + 1, true);
+        assert_eq!(whole, "rec {\n  fn a(n: i64) -> i64 decreases n { let o = c(n); o } fn c(n: i64) -> P decreases n { ? } }");
+        assert!(vow_syntax::tree_text(&whole).is_ok());
+        // A measure can have braces of its own.
+        let text = "rec {\n  fn a(n: i64) -> i64 decreases n { let o = c(n); o.x\n  }\n  fn c(n: i64) -> P decreases if n < 0 { 0 } else { n } { a(n) }\n}";
+        let whole = closed(text, text.find("o.x").unwrap_or_default() + 1, true);
+        let c = "fn c(n: i64) -> P decreases if n < 0 { 0 } else { n } { ? } }";
+        assert_eq!(whole, format!("rec {{\n  fn a(n: i64) -> i64 decreases n {{ let o = c(n); o }} {c}"));
+        assert!(vow_syntax::tree_text(&whole).is_ok());
+    }
+
+    #[test]
+    fn a_measure_with_braces_is_not_the_body() {
+        for (text, rest) in [
+            ("fn f(p: P) -> i64 decreases if p.n < 0 { p", " } else { ? } { ? }"),
+            ("fn f(p: P) -> i64 decreases if p.n < 0 { 0 } else { p", " } { ? }"),
+            ("fn f(p: P) -> i64 decreases match p { P(a) => p", " } { ? }"),
+            ("fn f(p: P) -> i64 decreases if p.n < 0 { 0 } else { p.n } { p", " }"),
+        ] {
+            let whole = closed(text, text.len(), false);
+            assert_eq!(whole, format!("{text}{rest}"));
+            assert!(vow_syntax::tree_text(&whole).is_ok(), "{whole}");
+        }
     }
 
     #[test]

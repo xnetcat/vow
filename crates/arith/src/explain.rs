@@ -144,6 +144,7 @@ impl Values {
                     Rel::Eq => a == b,
                     Rel::Lt => a < b,
                     Rel::Le => a <= b,
+                    Rel::Fits(op) => op.fits(a, b, 64),
                 },
         )
     }
@@ -491,7 +492,7 @@ fn missing(hyps: &[Fact], goal: &Fact, samples: &[Values]) -> Vec<Fact> {
     let small = |x: &Expr| fact(Rel::Le, x, &Expr::Const(SMALL), true);
     let mut sums = Vec::new();
     // A test of a sum that may wrap says less than one of a difference that does not.
-    for f in hyps.iter().filter(|f| f.rel != Rel::Eq) {
+    for f in hyps.iter().filter(|f| matches!(f.rel, Rel::Lt | Rel::Le)) {
         let less = |a: &Expr, b: &Expr| Expr::Sub(Box::new(a.clone()), Box::new(b.clone()));
         let (sum, other, left) = match (&f.lhs, &f.rhs) {
             (Expr::Add(a, b), c) => ((a, b), c, true),
@@ -509,7 +510,8 @@ fn missing(hyps: &[Fact], goal: &Fact, samples: &[Values]) -> Vec<Fact> {
     let mut steps_on: Vec<Vec<Fact>> = Vec::new();
     for (x, y) in [&goal.lhs, &goal.rhs].into_iter().filter_map(|e| if let Expr::Add(a, b) = e { Some((&**a, &**b)) } else { None }) {
         for (x, y) in [(x, y), (y, x)].into_iter().filter(|(x, y)| matches!((x, y), (Expr::Atom(_), Expr::Atom(_)))) {
-            for n in hyps.iter().filter(|f| f.holds && f.rel != Rel::Eq && f.lhs == *x && simple(&f.rhs)).map(|f| &f.rhs) {
+            for n in hyps.iter().filter(|f| f.holds && matches!(f.rel, Rel::Lt | Rel::Le) && f.lhs == *x && simple(&f.rhs)).map(|f| &f.rhs)
+            {
                 let room = fact(Rel::Le, y, &Expr::Sub(Box::new(n.clone()), Box::new(x.clone())), true);
                 steps_on.extend([vec![room.clone()], vec![fact(Rel::Le, &zero, y, true), room]]);
             }
@@ -518,7 +520,9 @@ fn missing(hyps: &[Fact], goal: &Fact, samples: &[Values]) -> Vec<Fact> {
     let mut facts: Vec<Fact> = Vec::new();
     facts.extend(atoms.iter().map(|x| fact(Rel::Le, &zero, x, true)));
     let signs = facts.len();
-    if samples.iter().any(|v| v.wraps(goal).is_some()) {
+    // What fits is asked for the sake of a sum that would wrap.
+    let fits = matches!(goal.rel, Rel::Fits(_));
+    if fits || samples.iter().any(|v| v.wraps(goal).is_some()) {
         facts.extend(atoms.iter().map(small));
     }
     for rel in [Rel::Lt, Rel::Le] {
@@ -546,9 +550,14 @@ fn missing(hyps: &[Fact], goal: &Fact, samples: &[Values]) -> Vec<Fact> {
     );
     let mut facts: Vec<Vec<Fact>> = facts.into_iter().map(|f| vec![f]).collect();
     let factors = [&goal.lhs, &goal.rhs].into_iter().flat_map(products).filter(|(x, y)| simple(x) && simple(y));
-    let pairs: Vec<Vec<Fact>> = factors.map(|(x, y)| vec![small(x), small(y)]).collect();
+    let mut pairs: Vec<Vec<Fact>> = factors.map(|(x, y)| vec![small(x), small(y)]).collect();
+    if let (true, Expr::Atom(_), Expr::Atom(_)) = (fits, &goal.lhs, &goal.rhs) {
+        let (x, y) = (&goal.lhs, &goal.rhs);
+        pairs.push(vec![small(x), small(y)]);
+        pairs.push(vec![fact(Rel::Le, &zero, x, true), small(x), fact(Rel::Le, &zero, y, true), small(y)]);
+    }
     facts.splice(signs..signs, sums.into_iter().map(|f| vec![f]).chain(steps_on).chain(pairs));
-    if simple(&goal.lhs) && simple(&goal.rhs) {
+    if !fits && simple(&goal.lhs) && simple(&goal.rhs) {
         facts.retain(|f| f.iter().any(|f| !simple(&f.lhs) || !simple(&f.rhs)));
     }
     let mut left = STEPS_FOR_FACTS;

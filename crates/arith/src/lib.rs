@@ -53,6 +53,10 @@
 //!    variable `q` between the numbers that can bring `l` into range; under `s`,
 //!    `q = (l - wrap(l)) / 2^bits` is one. (Without that constraint `u` is merely unknown: a
 //!    weakening, used as a retry when it makes the solver's own numbers too large.)
+//!    A fact that the result of `a + b`, `a - b` or `a b` **fits** is `min <= l <= max` for the exact
+//!    `l` of the forms of `a` and `b`, which have the values of these terms under `s`; that it does
+//!    not is `l >= max + 1 or l <= min - 1`, a disjunction as in step 10. A product that is too large
+//!    to be multiplied out says nothing.
 //! 5. **Products.** `x y` for two variables is a variable for the exact product over the
 //!    integers, with the least and greatest product of their bounds as its bounds (a square is
 //!    not negative). What is known of the factors is multiplied:
@@ -208,9 +212,49 @@ pub enum Rel {
     Lt,
     /// Signed less than or equal.
     Le,
+    /// The exact result of this operation on the two values is in the range of the width, so that
+    /// wrapping does not change it (`i64.add_fits` and its like).
+    Fits(Exact),
 }
 
-/// `lhs rel rhs` when `holds`, and its negation otherwise.
+/// The operations whose exact result may leave the width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Exact {
+    Add,
+    Sub,
+    Mul,
+}
+
+impl Exact {
+    /// The result over the integers. That of two numbers of 64 bits always fits.
+    pub fn of(self, a: i64, b: i64) -> i128 {
+        let (a, b) = (i128::from(a), i128::from(b));
+        match self {
+            Exact::Add => a.saturating_add(b),
+            Exact::Sub => a.saturating_sub(b),
+            Exact::Mul => a.saturating_mul(b),
+        }
+    }
+
+    /// Whether it is a number of `bits` bits.
+    pub fn fits(self, a: i64, b: i64, bits: u32) -> bool {
+        let half = 1i128.checked_shl(bits.saturating_sub(1)).unwrap_or(0);
+        let r = self.of(a, b);
+        half.checked_neg().is_some_and(|min| min <= r) && r < half
+    }
+
+    /// The operation as a term, which wraps.
+    pub fn wrapping(self, a: Expr, b: Expr) -> Expr {
+        let (a, b) = (Box::new(a), Box::new(b));
+        match self {
+            Exact::Add => Expr::Add(a, b),
+            Exact::Sub => Expr::Sub(a, b),
+            Exact::Mul => Expr::Mul(a, b),
+        }
+    }
+}
+
+/// `lhs rel rhs` when `holds`, and its negation otherwise. For [`Rel::Fits`] the two sides are the operands.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Fact {
     pub rel: Rel,

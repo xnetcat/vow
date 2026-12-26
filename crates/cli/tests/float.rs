@@ -38,8 +38,8 @@ import "std/float.vow";
 fn space(s: Str) -> Str {{ Str.push(s, 32, auto, auto) }}
 
 fn mix(x: i64) -> i64 {{
-  let a = (i64.xor(x, i64.shr_u(x, 30))) * -4658895280553007687;
-  let b = (i64.xor(a, i64.shr_u(a, 27))) * -7723592293110705685;
+  let a = (i64.xor(x, i64.shr_u(x, 30))) *% -4658895280553007687;
+  let b = (i64.xor(a, i64.shr_u(a, 27))) *% -7723592293110705685;
   i64.xor(b, i64.shr_u(b, 31))
 }}
 
@@ -47,7 +47,7 @@ fn value(kind: i64, r: i64) -> f64 {{
   let exponent = i64.and(r, -4503599627370496);
   if kind == 0 {{ f64.from_bits(r) }} else {{
   if kind == 1 {{ f64.from_bits(i64.or(exponent, i64.shl(i64.and(r, 7), 49))) }} else {{
-  if kind == 2 {{ f64.from_bits(exponent + (i64.and(r, 7) - 3)) }} else {{
+  if kind == 2 {{ f64.from_bits(exponent +% (i64.and(r, 7) - 3)) }} else {{
   if kind == 3 {{
     let p = f64.from_i64(float.ten(i64.shr_u(r, 60)));
     let d = f64.from_i64(i64.shr_s(i64.shl(r, 8), 32 + i64.and(r, 31)));
@@ -67,9 +67,9 @@ proc main() -> i64 {{
       if i64.and(i, 255) == 255 {{
         io.print_str(t);
         Str.drop(t);
-        continue(i + 1, state + -7046029254386353131, "")
+        continue(i + 1, state +% -7046029254386353131, "")
       }} else {{
-        continue(i + 1, state + -7046029254386353131, t)
+        continue(i + 1, state +% -7046029254386353131, t)
       }}
     }} else {{
       io.print_str(s);
@@ -204,7 +204,7 @@ fn text_of_any_length_reads_as_the_nearest_value() {
     let items = r#"
 fn digits(s: Str, n: i64, r: i64) -> Str decreases n {
   if 0 < n with more {
-    digits(Str.push(s, 48 + i64.rem(i64.shr_u(r, 8), 10, refl(Bool, false)), auto, auto), n - 1, (r * 6364136223846793005) + 1442695040888963407)
+    digits(Str.push(s, 48 + i64.rem(i64.shr_u(r, 8), 10, refl(Bool, false)), auto, auto), n - 1, (r *% 6364136223846793005) +% 1442695040888963407)
   } else { s }
 }
 

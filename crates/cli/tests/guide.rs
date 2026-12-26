@@ -311,7 +311,7 @@ fn the_guide_lists_the_functions_of_a_module() {
     assert!(out(&["Str.len"]).starts_with("fn Str.len(") || out(&["Str.len"]).contains("\nfn Str.len("));
     // Numbers and the other types that are always there, whichever file declares their functions.
     let numbers = out(&["i64"]);
-    assert_eq!(numbers.lines().filter(|l| l.starts_with("fn i64.")).count(), 10, "{numbers}");
+    assert_eq!(numbers.lines().filter(|l| l.starts_with("fn i64.")).count(), 12, "{numbers}");
     for l in numbers.lines().filter(|l| l.starts_with("fn ")) {
         let name = l[3..].split('(').next().unwrap_or("");
         assert!(

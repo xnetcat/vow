@@ -4,7 +4,7 @@
 use crate::form::{when, Form};
 use crate::linear::{Answer, Deps, Linear, Row, ALWAYS};
 use crate::num::{clip, div_ceil, div_floor, inverse, is_infinite, scale_bound, Lin, Map, Poly, Set, INF};
-use crate::{Budget, Expr, Fact, Rel};
+use crate::{Budget, Exact, Expr, Fact, Rel};
 use std::collections::BTreeMap;
 
 mod search;
@@ -594,6 +594,9 @@ impl<'b> Solver<'b> {
 
     fn fact(&mut self, f: &Fact) -> Option<Option<Con>> {
         let (lhs, rhs) = (self.term(&f.lhs)?, self.term(&f.rhs)?);
+        if let Rel::Fits(op) = f.rel {
+            return self.fits(op, lhs, rhs, f.holds);
+        }
         // Every number here is a value of the width with small coefficients, or the form is
         // left out.
         let Some(d) = lhs.add_scaled(&rhs, -1) else { return Some(None) };
@@ -631,8 +634,32 @@ impl<'b> Solver<'b> {
             (Rel::Lt, true) => d.plus(1).map(Con::Le),                            // d <= -1
             (Rel::Le, false) => d.scale(-1).and_then(|n| n.plus(1)).map(Con::Le), // d >= 1
             (Rel::Lt, false) => d.scale(-1).map(Con::Le),                         // d >= 0
+            (Rel::Fits(_), _) => None,
         };
         Some(c)
+    }
+
+    /// That the exact result of `op` on the values of `a` and `b` is in the range of the width, or
+    /// (not `holds`) that it is not.
+    fn fits(&mut self, op: Exact, a: Lin, b: Lin, holds: bool) -> Option<Option<Con>> {
+        let exact = match op {
+            Exact::Add => a.add_scaled(&b, 1),
+            Exact::Sub => a.add_scaled(&b, -1),
+            Exact::Mul => self.exact_product(&a, &b),
+        };
+        let Some(l) = exact else { return Some(None) };
+        let sides = if holds {
+            // l <= max and min <= l
+            (l.plus(self.max.checked_neg()?), l.scale(-1).and_then(|n| n.plus(self.min)))
+        } else {
+            // max + 1 <= l or l <= min - 1
+            (l.scale(-1).and_then(|n| n.plus(self.max.checked_add(1)?)), l.plus(1i128.checked_sub(self.min)?))
+        };
+        Some(match sides {
+            (Some(x), Some(y)) if holds => Some(Con::All(vec![Con::Le(x), Con::Le(y)])),
+            (Some(x), Some(y)) => Some(Con::Any(vec![Con::Le(x), Con::Le(y)])),
+            _ => None,
+        })
     }
 
     // ---- terms ----
@@ -949,12 +976,7 @@ impl<'b> Solver<'b> {
     // ---- products ----
 
     fn product(&mut self, a: Lin, b: Lin) -> Option<Lin> {
-        let exact = match (a.as_const(), b.as_const()) {
-            (Some(c), _) => b.scale(c),
-            (_, Some(c)) => a.scale(c),
-            _ => self.expand(&a, &b),
-        };
-        if let Some(exact) = exact {
+        if let Some(exact) = self.exact_product(&a, &b) {
             return self.fit(exact);
         }
         self.open = true;
@@ -964,6 +986,15 @@ impl<'b> Solver<'b> {
                 let key = if a <= b { Key::WrapProduct(a, b) } else { Key::WrapProduct(b, a) };
                 self.unknown(key, (self.min, self.max))
             }
+        }
+    }
+
+    /// The product of the values of two forms over the integers, if it is not too large.
+    fn exact_product(&mut self, a: &Lin, b: &Lin) -> Option<Lin> {
+        match (a.as_const(), b.as_const()) {
+            (Some(c), _) => b.scale(c),
+            (_, Some(c)) => a.scale(c),
+            _ => self.expand(a, b),
         }
     }
 

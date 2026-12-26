@@ -1,7 +1,16 @@
-create table t(a integer, b text, c integer); insert into t values (1,'x',5),(1,'y',5),(2,'x',6);
-select *, count(*) from t group by 1 order by 1;
-select *, count(*) from t group by 2 order by 2;
-select a, t.*, count(*) from t group by 4 order by 4;
-select t.*, count(*) from t group by 5;
-select count(*), * from t group by 3 order by 3;
-select *, c + 1 from t group by 4 order by 4;
+-- Numbers at the ends of 64 bits, where a sum in std/sqlite would not fit.
+create table t(a integer);
+insert into t values(3),(1),(2),(9223372036854775807),(-9223372036854775808);
+select a from t order by a limit 9223372036854775807 offset 1;
+select a from t order by a limit 2 offset 9223372036854775807;
+select a from t limit 9223372036854775807 offset 4;
+select a from t order by a limit -9223372036854775808 offset -9223372036854775808;
+select printf('%x %X %o %u', -1, -9223372036854775808, -1, -1);
+select printf('%d %,d', -9223372036854775808, 9223372036854775807);
+select date('9223372036854775807', 'unixepoch'), date(9223372036854775807, 'unixepoch', '+1 day');
+select datetime('-9223372036854775808', 'unixepoch', '-9223372036854775808 days', '+1 month');
+select date('2000-01-01', '+9223372036854775807 days'), date('2000-01-01', '-9223372036854775808 months');
+select 9223372036854775807 + 1, -9223372036854775808 - 1, 9223372036854775807 * -9223372036854775808;
+select -(-9223372036854775808), -9223372036854775808 / -1, -9223372036854775808 % -1;
+select sum(a) from t where a < 9;
+select round(-9.3e18), round(9.3e18, 2);

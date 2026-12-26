@@ -27,7 +27,7 @@
 //! atoms that are equal may be written differently in one that is not normal, so when both
 //! fail the normal forms decide. No two forms are mixed in one attempt.
 
-use vow_arith::{Expr, Fact, Rel};
+use vow_arith::{Exact, Expr, Fact, Rel};
 use vow_core::builtins::*;
 use vow_core::{Term, TermRef};
 
@@ -120,6 +120,10 @@ fn relation(name: &str) -> Option<Rel> {
         I64_EQ => Some(Rel::Eq),
         I64_LT => Some(Rel::Lt),
         I64_LE => Some(Rel::Le),
+        // That the sum, difference or product over the integers is an `i64`.
+        I64_ADD_FITS => Some(Rel::Fits(Exact::Add)),
+        I64_SUB_FITS => Some(Rel::Fits(Exact::Sub)),
+        I64_MUL_FITS => Some(Rel::Fits(Exact::Mul)),
         _ => None,
     }
 }
@@ -243,9 +247,38 @@ fn truth(t: &Term) -> Option<bool> {
     }
 }
 
+/// The operation that `name` is another name for, and how many arguments that takes.
+fn same_as(name: &str) -> Option<(&'static str, usize)> {
+    Some(match name {
+        I64_ADD_EXACT => (I64_ADD, 3),
+        I64_SUB_EXACT => (I64_SUB, 3),
+        I64_MUL_EXACT => (I64_MUL, 3),
+        I64_ADD_OR_STOP => (I64_ADD, 2),
+        I64_SUB_OR_STOP => (I64_SUB, 2),
+        I64_MUL_OR_STOP => (I64_MUL, 2),
+        _ => return None,
+    })
+}
+
 /// Whether `t` is one of the operations and comparisons above, with its arguments.
 fn is_arithmetic(t: &TermRef) -> bool {
-    const BINARY: [&str; 12] = [I64_ADD, I64_SUB, I64_MUL, I64_AND, I64_OR, I64_XOR, I64_SHL, I64_SHR_U, I64_SHR_S, I64_EQ, I64_LT, I64_LE];
+    const BINARY: [&str; 15] = [
+        I64_ADD_FITS,
+        I64_SUB_FITS,
+        I64_MUL_FITS,
+        I64_ADD,
+        I64_SUB,
+        I64_MUL,
+        I64_AND,
+        I64_OR,
+        I64_XOR,
+        I64_SHL,
+        I64_SHR_U,
+        I64_SHR_S,
+        I64_EQ,
+        I64_LT,
+        I64_LE,
+    ];
     binary(t).is_some_and(|(op, _, _)| BINARY.contains(&op.as_str())) || division(t).is_some()
 }
 
@@ -275,10 +308,17 @@ fn light(m: &Machine, ctx: &Ctx, t: &TermRef, inner: u32) -> R<TermRef> {
             span: *span,
         }));
     }
-    if !is_arithmetic(t) {
+    let (mut h, mut args) = spine(t);
+    // The operation itself, with a proof or a test.
+    if let Some((of, given)) = global_name(&h).and_then(same_as) {
+        if args.len() == given {
+            args.truncate(2);
+            h = crate::env::global(of);
+        }
+    }
+    if !is_arithmetic(&apps(h.clone(), &args)) {
         return Ok(t.clone());
     }
-    let (h, mut args) = spine(t);
     for a in args.iter_mut().take(2) {
         *a = light(m, ctx, a, inner)?;
     }

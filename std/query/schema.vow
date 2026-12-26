@@ -106,11 +106,11 @@ fn query.pass_step(stop: i64, st: query.Pass) -> query.Pass {
   } else if t.kind != query.SIGN {
     query.Pass.pass(t.next, st.deep, false)
   } else if t.code == '(' {
-    query.Pass.pass(t.next, st.deep + 1, false)
+    query.Pass.pass(t.next, st.deep +% 1, false)
   } else if st.deep == 0 && (t.code == ')' && 0 < stop || t.code == ',' && stop == 2) {
     query.Pass.pass(st.i, 0, true)
   } else {
-    query.Pass.pass(t.next, if t.code == ')' { st.deep - 1 } else { st.deep }, false)
+    query.Pass.pass(t.next, if t.code == ')' { st.deep -% 1 } else { st.deep }, false)
   }
 }
 
@@ -279,7 +279,7 @@ fn query.type_steps(ref s: Str, t: query.Tree, st: query.Typed) -> query.Typed {
       let w = query.tok(st.i);
       if query.is_name(w) && w.code != query.GENERATED {
         query.Typed.typed(
-          w.next, st.n + 1, if st.n == 0 { w.code } else { st.code },
+          w.next, st.n +% 1, if st.n == 0 { w.code } else { st.code },
           i64.or(st.bits, query.type_bits(s, w)), false
         )
       } else {
@@ -574,6 +574,6 @@ fn query.read(ref s: Str, post: Bool) -> query.Told {
     query.Told.told(query.turn_tables(st.tables, query.Tables.nil))
   } else {
     let t = query.tok(st.i);
-    query.Told.bad(t.word, t.from, st.state - 2)
+    query.Told.bad(t.word, t.from, st.state -% 2)
   }
 }

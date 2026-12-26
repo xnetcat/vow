@@ -30,6 +30,7 @@ mod hash;
 mod hidden;
 mod laws;
 mod look;
+mod overflow;
 mod passing;
 mod place;
 mod pretty;
@@ -169,6 +170,50 @@ fn sort_name(s: Sort) -> String {
 /// The name of the lemma declared beside a `decreases` function.
 pub(crate) fn unfold_name(f: &str) -> Name {
     format!("{f}.unfold").into()
+}
+
+/// Refuses `f` in the group `r` if it is a `fn` without a measure, or not the same as the others.
+pub(crate) fn group_member(r: &RecDecl, f: &FnDecl) -> Result<(), Diag> {
+    if f.kind != r.first.kind {
+        let msg =
+            format!("`{}` and `{}` in one `rec` group are a proc and a fn: only the same kind may call each other", r.first.name, f.name);
+        return Err(Diag::new(E_REC_MEMBER, f.span, msg));
+    }
+    if f.kind == FnKind::Total && (f.decreases.is_none() || f.constant) {
+        let msg = format!("the fn `{}` in a `rec` group has no measure, so nothing shows that the calls end", f.name);
+        let hint = "hint: write `decreases m` before the body, with an `i64` that is smaller at each call of a member";
+        let depth =
+            "hint: a `fn` alone may take a value apart instead, those of a group may not: give each how deep it may go, `d: i64` with \
+             `decreases d`, and call with `d - 1`";
+        return Err(Diag::new(E_REC_MEMBER, f.span, msg).note(hint).note(depth));
+    }
+    Ok(())
+}
+
+/// What is said of the name `n` that nothing declares.
+pub(crate) fn unknown_global(n: &str) -> String {
+    format!("unknown global `{n}`")
+}
+
+/// `diags` of the group `r`, with a hint where it is a member or its lemma that is not known yet.
+fn known_after(r: &RecDecl, mut diags: Vec<Diag>) -> Vec<Diag> {
+    for d in diags.iter_mut().filter(|d| d.code == E_UNKNOWN_GLOBAL) {
+        let hint = r.members().find_map(|f| {
+            let lemma = unfold_name(&f.name);
+            if d.message == unknown_global(&f.name) {
+                Some(format!(
+                    "hint: a type or a measure in a group mentions no member: what is said about `{}` goes after the group",
+                    f.name
+                ))
+            } else if d.message == unknown_global(&lemma) {
+                Some(format!("hint: `{lemma}` is there after the group: a proof that needs it goes there"))
+            } else {
+                None
+            }
+        });
+        d.notes.extend(hint);
+    }
+    diags
 }
 
 /// `(ghost params) -> Eq(R, f(params), body)`, the unfolding lemma of a `decreases`
@@ -353,6 +398,15 @@ impl Env {
             span: Span::NONE,
         });
         let divop = pi(Mult::Many, "a", i64t(), pi(Mult::Many, "b", i64t(), pi(Mult::Ghost, "nz", nz, i64t())));
+        // `fits : Eq(Bool, i64.add_fits(a, b), true)`.
+        let exact = |fits: &str| {
+            let fits = app(app(global(fits), var(1)), var(0));
+            let fits = mk(Term::Eq { ty: global(BOOL), lhs: fits, rhs: global(BOOL_TRUE), span: Span::NONE });
+            pi(Mult::Many, "a", i64t(), pi(Mult::Many, "b", i64t(), pi(Mult::Ghost, "fits", fits, i64t())))
+        };
+        let overflowing = OVERFLOWING.iter().flat_map(|o| {
+            [(o.fits, Op::Fits(o.op), binop(BOOL)), (o.exact, Op::Exact(o.op), exact(o.fits)), (o.or_stop, Op::OrStop(o.op), binop(I64))]
+        });
         let ops = [
             (I64_ADD, Op::Add, binop(I64)),
             (I64_SUB, Op::Sub, binop(I64)),
@@ -370,7 +424,7 @@ impl Env {
             (I64_LE, Op::Le, binop(BOOL)),
             (I64_CTZ, Op::Ctz, pi(Mult::Many, "a", i64t(), i64t())),
         ];
-        for (name, op, ty) in ops {
+        for (name, op, ty) in ops.into_iter().chain(overflowing) {
             let ty = Ev::new(&env.globals).eval(&[], &ty);
             env.globals.insert(name.into(), Global { ty, kind: Kind::Builtin(op), decl: None, checked: true });
         }
@@ -706,7 +760,7 @@ impl Env {
         ck.lent_result(&ctx, (&f.lends, &params, f.export), &retv, f.ret.span().to(f.span))?;
         let kind = match f.kind {
             FnKind::Proc => Kind::Proc { arity, group: None },
-            FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None },
+            FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None, group: None },
         };
         self.within_budget(f.span)?;
         let sig = FnDecl { params, ret, decreases: measure, ..f.clone() };
@@ -778,6 +832,7 @@ impl Env {
         ck.quiet = how.quiet;
         ck.in_constant = f.constant;
         ck.again = how.again;
+        ck.states = !is_proc && matches!(**ret, Val::Eq(..));
         ck.passing.known = alive;
         ck.passing.shown = self.watch.as_ref().map(|_| Vec::new());
         ck.rec = f
@@ -929,16 +984,7 @@ impl Env {
         let rc = Rc::new(Decl::Fn(elab.clone()));
         self.within_budget(f.span)?;
         if let Some(lemma) = lemma {
-            let ty = unfold_lemma(&elab);
-            let mut ck = Checker::with_budget(&self.globals, false, self.budget.clone());
-            let r = ck.check_type(&mut Ctx::default(), &ty);
-            if r.is_err() || !ck.diags.is_empty() {
-                let mut diags = vec![Diag::new(E_INTERNAL, f.span, format!("the lemma `{lemma}` does not type-check"))];
-                diags.extend(ck.diags);
-                return Err(diags);
-            }
-            let ty = ck.ev.eval(&[], &ty);
-            self.within_budget(f.span)?;
+            let ty = self.lemma_type(&elab)?;
             let g = Global { ty, kind: Kind::Opaque, decl: Some(rc.clone()), checked: true };
             self.globals.insert(lemma.clone(), g);
             self.derived.insert(lemma);
@@ -947,12 +993,27 @@ impl Env {
             if !is_proc {
                 // A `decreases` function never unfolds.
                 let body = if elab.decreases.is_some() { None } else { Some(elab.body.clone()) };
-                g.kind = Kind::Fn { arity, body, rec_arg };
+                g.kind = Kind::Fn { arity, body, rec_arg, group: None };
             }
             g.decl = Some(rc);
             g.checked = true;
         }
         Ok(Decl::Fn(elab))
+    }
+
+    /// The type of the lemma `f.unfold` of the checked function `f`, whose name is declared.
+    fn lemma_type(&self, f: &FnDecl) -> Result<V, Vec<Diag>> {
+        let ty = unfold_lemma(f);
+        let mut ck = Checker::with_budget(&self.globals, false, self.budget.clone());
+        let r = ck.check_type(&mut Ctx::default(), &ty);
+        if r.is_err() || !ck.diags.is_empty() {
+            let mut diags = vec![Diag::new(E_INTERNAL, f.span, format!("the lemma `{}` does not type-check", unfold_name(&f.name)))];
+            diags.extend(ck.diags);
+            return Err(diags);
+        }
+        let ty = ck.ev.eval(&[], &ty);
+        self.within_budget(f.span)?;
+        Ok(ty)
     }
 
     /// `f`, a function that checked, with what is known about its end (LANGUAGE.md 5.12). `group` is that of `f`, or empty.
@@ -981,16 +1042,21 @@ impl Env {
         ends::endless(&self.globals, f, group)
     }
 
-    /// `rec { .. }` (LANGUAGE.md 5.9): procs whose bodies may call every member of the group.
+    /// `rec { .. }` (LANGUAGE.md 5.9): functions whose bodies may call every member of the group.
     ///
-    /// Sound for the reason a proc may call itself. A proc never unfolds and no type, proof or
+    /// Procs are sound for the reason a proc may call itself. A proc never unfolds and no type, proof or
     /// `fn` can call one, so its signature is only the claim "when a call returns, the result
     /// has this type". A result comes from a run with finitely many calls in it; by induction
     /// on their number each of those returned what its signature claims, because each body
     /// was checked with nothing assumed but these signatures. What needs care is that
     ///
-    /// - every member is a proc: a `fn` that calls itself through another one would prove
-    ///   anything without the termination check;
+    /// - every member is a proc, or every member is a `fn` with a measure. A `fn` that calls itself through
+    ///   another one would prove anything if nothing decreased: where `f` calls `g`, from which calls lead
+    ///   back to `f`, the measure of `g` at the arguments is at least 0 and less than that of `f`. An endless
+    ///   chain of calls would stay on one such circle at last, so there is none. An `==` and a `?` may
+    ///   call a member that nobody names, so the bodies are checked until all calls in what was made of
+    ///   them were known. The second checker reads the circles from these same bodies, and finds the same.
+    ///   No member unfolds, and the lemmas `f.unfold` come after all bodies;
     /// - the signatures are checked while no member is declared, so none depends on a claim
     ///   that is not established yet;
     /// - no member counts as checked before all bodies and their ownership are: a failure
@@ -998,12 +1064,11 @@ impl Env {
     fn check_rec(&mut self, r: &RecDecl) -> Result<Decl, Vec<Diag>> {
         let mut names = HashSet::new();
         for f in r.members() {
-            if f.kind != FnKind::Proc {
-                let msg = format!("`{}` in a `rec` group is no proc: only procs may call each other", f.name);
-                return Err(vec![Diag::new(E_REC_MEMBER, f.span, msg)]);
-            }
-            if !names.insert(&f.name) || self.globals.contains_key(&f.name) {
-                return Err(vec![redeclared(&f.name, f.span)]);
+            group_member(r, f).map_err(|d| vec![d])?;
+            for n in std::iter::once(f.name.clone()).chain(f.has_unfold().then(|| unfold_name(&f.name))) {
+                if self.globals.contains_key(&n) || !names.insert(n.clone()) {
+                    return Err(vec![redeclared(&n, f.span)]);
+                }
             }
         }
         let (mut signed, mut diags) = (Vec::new(), Vec::new());
@@ -1016,22 +1081,28 @@ impl Env {
         let complete = diags.is_empty();
         let open: Vec<Open> = signed.into_iter().map(|s| self.register(s)).collect();
         if !complete {
-            return Err(once(diags));
+            return Err(known_after(r, once(diags)));
         }
         let measured = open.iter().filter_map(|o| Some((o.sig.name.clone(), o.sig.params.len(), o.sig.decreases.clone()?)));
         let measured: Vec<(Name, usize, TermRef)> = measured.collect();
-        // Only a call that can come back needs a smaller measure. Which can is read from the bodies as they were written; but what a `?` frees
-        // is a call that is only there afterwards. So the bodies are checked again until no member calls another one that nobody knew of.
-        // Each time there is a call more, and there are finitely many.
+        // Only a call that can come back needs a smaller measure. Which can is read from the bodies as they were written; but `x == y`
+        // may be a call of `A.eq` and a `?` one of `H.free`, which are only there afterwards. So the bodies are checked again until
+        // all measures were asked for that the calls in them need. Each time it is one more, and there are finitely many.
         let mut calls = ends::Group::new(&r.members().collect::<Vec<_>>());
+        let asked = |calls: &ends::Group| -> Vec<Vec<(Name, usize, TermRef)>> {
+            let others = |o: &Open| {
+                let circle = if o.sig.decreases.is_some() { calls.circle(&o.sig.name) } else { HashSet::new() };
+                measured.iter().filter(|(n, ..)| *n != o.sig.name && circle.contains(n)).cloned().collect()
+            };
+            open.iter().map(others).collect()
+        };
+        let mut others = asked(&calls);
         let shown = self.watch.as_ref().map_or(0, |w| w.passed.borrow().len());
         let (mut members, mut group) = loop {
             let mut members = Vec::new();
-            for o in &open {
+            for (o, others) in open.iter().zip(&others) {
                 let checked = self.on_own_budget(o.sig.span, |env| {
-                    let circle = calls.circle(&o.sig.name);
-                    let others = measured.iter().filter(|(n, ..)| *n != o.sig.name && circle.contains(n)).cloned().collect();
-                    let elab = env.check_body(o.clone(), Attempt { group: others, ..Attempt::new(env.budget.clone()) })?;
+                    let elab = env.check_body(o.clone(), Attempt { group: others.clone(), ..Attempt::new(env.budget.clone()) })?;
                     env.check_ownership(&elab)?;
                     Ok(elab)
                 });
@@ -1040,14 +1111,20 @@ impl Env {
                     Err(ds) => diags.extend(ds),
                 }
             }
-            if !diags.is_empty() {
-                break (members, calls);
-            }
             // As everybody reads it who gets the finished group.
             let group = ends::Group::new(&members.iter().collect::<Vec<_>>());
-            if !calls.add(&group) {
+            calls.add(&group);
+            if !diags.is_empty() {
+                // One failed. What the others say about their end is looked at with all calls that are known.
+                break (members, calls);
+            }
+            let now = asked(&calls);
+            let many = |all: &[Vec<(Name, usize, TermRef)>]| all.iter().map(|o| o.len()).collect::<Vec<_>>();
+            // There are only more calls than before, so as many are the same.
+            if many(&now) == many(&others) {
                 break (members, group);
             }
+            others = now;
             // The next time finds the same `?` again.
             if let Some(w) = &self.watch {
                 w.passed.borrow_mut().truncate(shown);
@@ -1064,13 +1141,28 @@ impl Env {
             }
         }
         if !diags.is_empty() {
-            return Err(once(diags));
+            return Err(known_after(r, once(diags)));
         }
+        let mut lemmas = Vec::new();
+        for elab in members.iter().filter(|f| f.has_unfold()) {
+            lemmas.push(self.on_own_budget(elab.span, |env| env.lemma_type(elab))?);
+        }
+        let mut lemmas = lemmas.into_iter();
         let group = Rc::new(group);
         for elab in &members {
+            let decl = Some(Rc::new(Decl::Fn(elab.clone())));
+            if let Some(ty) = elab.has_unfold().then(|| lemmas.next()).flatten() {
+                let lemma = unfold_name(&elab.name);
+                self.globals.insert(lemma.clone(), Global { ty, kind: Kind::Opaque, decl: decl.clone(), checked: true });
+                self.derived.insert(lemma);
+            }
             if let Some(g) = self.globals.get_mut(&elab.name) {
-                g.kind = Kind::Proc { arity: elab.params.len(), group: Some(group.clone()) };
-                g.decl = Some(Rc::new(Decl::Fn(elab.clone())));
+                let (arity, group) = (elab.params.len(), Some(group.clone()));
+                g.kind = match elab.kind {
+                    FnKind::Proc => Kind::Proc { arity, group },
+                    FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None, group },
+                };
+                g.decl = decl;
                 g.checked = true;
             }
         }
@@ -1105,7 +1197,7 @@ impl Env {
         // Neither kind ever unfolds: a total one is a `fn` without a body. `Ev::unfold` computes the
         // length of a string literal.
         let kind = match e.kind {
-            FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None },
+            FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None, group: None },
             FnKind::Proc => Kind::Proc { arity, group: None },
         };
         let elab = Decl::Extern(ExternDecl { params, ret, ..e.clone() });

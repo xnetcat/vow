@@ -63,7 +63,7 @@ fn mistakes_are_shown_with_small_values() {
     let expected = [
         "sort_keeps_all returned false: [0, 0]",
         "a_field_more_than_commas returned false: \",\"",
-        "middle_is_between returned false: 1 | 9223372036854775807",
+        "middle_is_between wrong.vow:61:19: the sum does not fit into an `i64` (status 134): 1 | 9223372036854775807",
         "cache_has_the_last_two returned false: [put(0, 0), put(-1, 0), put(1, 0), get(-1)]",
         "search_finds_all returned false: [0]",
         "cut_is_text returned false: text(\"é\") | 1",
@@ -334,11 +334,11 @@ fn what_must_hold_for_the_library() {
 fn a_test_with_values_may_need_a_service() {
     let dir = TempDir::new("properties-needs");
     let text = "import \"std/fake.vow\";\nimport \"std/fs.vow\";\nimport \"std/gen.vow\";\n\
-                proc double(n: i64) -> i64 { n * 2 }\nservice Bank { rate(n: i64) -> i64 = double }\n\
-                proc total(n: i64) -> i64 needs Bank { Bank.rate(n) + 1 }\n\
-                proc test.real(n: i64) -> Bool needs Bank { total(n) == n * 2 + 1 }\n\
-                proc test.real_text(ref s: Str, n: i64) -> Bool needs Bank { 0 <= Str.len(s) && total(n) == n * 2 + 1 }\n\
-                proc test.given(n: i64, k: i64) -> Bool { provide Bank { rate(x) => x + k } { total(n) } == n + k + 1 }\n\
+                proc double(n: i64) -> i64 { n *% 2 }\nservice Bank { rate(n: i64) -> i64 = double }\n\
+                proc total(n: i64) -> i64 needs Bank { Bank.rate(n) +% 1 }\n\
+                proc test.real(n: i64) -> Bool needs Bank { total(n) == n *% 2 +% 1 }\n\
+                proc test.real_text(ref s: Str, n: i64) -> Bool needs Bank { 0 <= Str.len(s) && total(n) == n *% 2 +% 1 }\n\
+                proc test.given(n: i64, k: i64) -> Bool { provide Bank { rate(x) => x +% k } { total(n) } == n +% k +% 1 }\n\
                 proc test.wrong(n: i64) -> Bool needs Bank, fs.Files { total(n) != 21 }\n";
     std::fs::write(dir.path("t.vow"), text).expect("write");
     let out = run_in(&dir.0, &["t.vow", "--no-cache"]);

@@ -12,7 +12,8 @@
 // It makes what std/sql.vow reads and writes a row with: `User.columns()`, `User.to_row(x)` and `User.of_row(rows, i)`.
 //
 // A field is a column with its name: `i64` and `Bool` are `integer`, `f64` is `real`, `Str` is `text`, `sql.Blob` is `blob`, and `option.Option` and
-// `option.Owned` may be null. A `sql.Value` may be, too, and its column has no type, so that SQLite keeps each value as it is. A type of choices, whose
+// `option.Owned` may be null. `u8`, `u16`, `u32`, `usize`, `i8`, `i16` and `i32` are `integer`, too, and a cell outside of their bounds is no value of
+// them; `u64` and `i128` are none, because an `integer` has 64 bits with a sign. A `sql.Value` may be, too, and its column has no type, so that SQLite keeps each value as it is. A type of choices, whose
 // constructors have no fields, is a text, and a type `T = i64 where ..` is a number that is tested; they have `derive (row)`, too, which gives them
 // `T.to_value(x)` and `T.of_value(v)`. Another type can be a field when it has these two and says by the name of a function what its column is:
 // `T.column_integer`, `T.column_real`, `T.column_text` or `T.column_blob`. A `derive` sees of another type only what functions it has, and
@@ -31,6 +32,29 @@ import "std/text.vow";
 import "std/vec.vow";
 
 fn row.value(ref v: sql.Value) -> sql.As(sql.Value) { sql.As.ok(sql.Value.clone(v)) }
+
+// A whole number that `check` accepts: how `u8` and the like are read, whose name is `what`.
+proc row.within(
+  ghost T: Type, ref v: sql.Value, what: Str, check: proc(n: i64) -> option.Option(T)
+) -> sql.As(T) {
+  match v {
+    int(n) => match check(n) {
+      some(x) => {
+        Str.drop(what);
+        sql.As.ok(x)
+      },
+      none => {
+        let why = $"a number of `{what}` is expected and {n} is there";
+        Str.drop(what);
+        sql.As.error(why)
+      },
+    },
+    _ => {
+      Str.drop(what);
+      sql.expected(v, "a whole number")
+    },
+  }
+}
 
 // ----- The derive -----
 
@@ -80,7 +104,8 @@ proc row.wrong_more(ref s: Str) -> Str {
   }
 }
 
-// How one value of a type goes into a cell and out of it: the type of the column and three functions, of which `drop` may be nothing.
+// How one value of a type goes into a cell and out of it: the type of the column and three functions, of which `drop` may be nothing. `read` is
+// the name of a function, or a call with `@` where the cell goes.
 type row.Way : Own { way(kind: Str, write: Str, read: Str, drop: Str), bad(why: Str) }
 
 // The type of the column for the type `name` of the program, by the function that says it, or nothing.
@@ -98,6 +123,57 @@ proc row.kind(ref d: derive.Data, ref name: Str) -> Str {
   }
 }
 
+// The call of `read` with the cell `v`.
+proc row.reading(ref read: Str, ref v: Str) -> Str {
+  match text.find_byte(read, '@', 0) {
+    none => $"{read}({v})",
+    some(i) => {
+      let before = text.slice(read, 0, i);
+      let after = text.slice(read, i + 1, Str.len(read));
+      let r = $"{before}{v}{after}";
+      Str.drop(before);
+      Str.drop(after);
+      r
+    },
+  }
+}
+
+// `read` as a value: its name, or a proc with the parameter `v`.
+proc row.reader(ref read: Str, ref v: Str) -> Str {
+  if !option.is_some(text.find_byte(read, '@', 0)) {
+    Str.clone(read)
+  } else {
+    let call = row.reading(read, v);
+    let r = $"proc(ref {v}: sql.Value) => {call}";
+    Str.drop(call);
+    r
+  }
+}
+
+// Whether `name` is one of the numbers of the library that refine `i64`.
+fn row.is_narrow(ref name: Str) -> Bool {
+  match name {
+    "u8" => true,
+    "u16" => true,
+    "u32" => true,
+    "usize" => true,
+    "i8" => true,
+    "i16" => true,
+    "i32" => true,
+    _ => false,
+  }
+}
+
+// Whether the program itself declares a type `name`. Of the types of the library a `derive` is told nothing.
+fn row.is_own(ref v: vec.Vec(derive.Known), ref name: Str, i: i64) -> Bool
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if v[i].name == name { true } else { row.is_own(v, name, i + 1) }
+  } else {
+    false
+  }
+}
+
 proc row.way(ref d: derive.Data, ref t: derive.Term) -> row.Way {
   match t.name {
     "i64" => row.Way.way("integer", "sql.of_int", "sql.read_int", ""),
@@ -108,9 +184,21 @@ proc row.way(ref d: derive.Data, ref t: derive.Term) -> row.Way {
     "sql.Value" => row.Way.way("", "sql.Value.clone", "row.value", "sql.Value.free"),
     _ => if 0 < vec.len(t.args) || !derive.can(d, t.name, "to_value")
       || !derive.can(d, t.name, "of_value") {
-      row.Way.bad(
-        $"a value of `{t.text}` is no cell of a row: write `row` in the `derive` of the type, or functions `{t.name}.to_value` and `{t.name}.of_value`",
-      )
+      let own = d.name == t.name || row.is_own(d.known, t.name, 0);
+      if row.is_narrow(t.name) && (!own || derive.can(d, t.name, "check")) {
+        row.Way.way(
+          "integer", "sql.of_int",
+          $"row.within({t.name}, @, \"{t.name}\", proc(n: i64) => {t.name}.check(n))", ""
+        )
+      } else if !own && (t.name == "u64" || t.name == "i128") {
+        row.Way.bad(
+          $"a value of `{t.name}` is no cell of a row, because a column `integer` holds an `i64`: store its text{if t.name == "u64" { ", or `x.bits`" } else { "" }}",
+        )
+      } else {
+        row.Way.bad(
+          $"a value of `{t.text}` is no cell of a row: write `row` in the `derive` of the type, or functions `{t.name}.to_value` and `{t.name}.of_value`",
+        )
+      }
     } else if t.owned && !derive.can(d, t.name, "free") {
       row.Way.bad($"`{t.name}` has no `free`: write it in the `derive` of the type")
     } else {
@@ -242,14 +330,19 @@ proc row.field(
         let writes = std.append(writes, $"  let {v.out} = vec.push({v.out}, {value});\n");
         Str.drop(value);
         let from = if maybe {
-          $"proc(ref {v.v}: sql.Value) => sql.read_{of}({ty}, {v.v}, {read})"
+          let one = row.reader(read, v.v);
+          let r = $"proc(ref {v.v}: sql.Value) => sql.read_{of}({ty}, {v.v}, {one})";
+          Str.drop(one);
+          r
         } else if has_default {
+          let one = row.reading(read, v.v);
           let preset = derive.code(f.attrs, "default", "");
-          let r = $"proc(ref {v.v}: sql.Value) => if sql.is_null({v.v}) {{ sql.As.ok({ty}, {preset}) }} else {{ {read}({v.v}) }}";
+          let r = $"proc(ref {v.v}: sql.Value) => if sql.is_null({v.v}) {{ sql.As.ok({ty}, {preset}) }} else {{ {one} }}";
           Str.drop(preset);
+          Str.drop(one);
           r
         } else {
-          Str.clone(read)
+          row.reader(read, v.v)
         };
         let reads = std.append(
           reads, $"  let {x0} = sql.field({f.ty.text}, {v.rows}, {v.row}, {j}, {from})?;\n"
@@ -428,6 +521,7 @@ proc row.refined(ref d: derive.Data, ref c: derive.Ctor, ref v: row.Names) -> de
       bad(why) => derive.Made.wrong(d.at, why),
       way(kind, write, read, drop) => {
         let why = derive.quote(c.fact);
+        let one = row.reading(read, v.v);
         let lent = if d.owned { "ref " } else { "" };
         // What the program wrote for the type itself can be a `proc`.
         let how = if text.starts_with(write, "sql.") { "fn" } else { "proc" };
@@ -437,7 +531,7 @@ proc row.refined(ref d: derive.Data, ref c: derive.Ctor, ref v: row.Names) -> de
         {how} {d.name}.to_value({lent}{v.x}: {d.name}) -> sql.Value {{ {write}({v.x}.self) }}
 
         proc {d.name}.of_value(ref {v.v}: sql.Value) -> sql.As({d.name}) {{
-          let {v.x} = {read}({v.v})?;
+          let {v.x} = {one}?;
           match {d.name}.check({v.x}) {{
             some({v.out}) => sql.As.ok({d.name}, {v.out}),
             none => sql.As.error({d.name}, Str.concat("this does not hold: ", {why})),
@@ -446,6 +540,7 @@ proc row.refined(ref d: derive.Data, ref c: derive.Ctor, ref v: row.Names) -> de
 
         """;
         Str.drop(why);
+        Str.drop(one);
         Str.drop(lent);
         Str.drop(how);
         Str.drop(kind);

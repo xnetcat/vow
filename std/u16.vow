@@ -1,0 +1,20 @@
+// The whole numbers of 16 bits without a sign, from 0 to 65535, as a type that refines `i64`. `import "std/u16.vow";`
+//
+// It is an `i64` for which the compiler knows the bounds. An `i64` goes in where they are proved, and `u16` goes in wherever an `i64` is
+// expected. The other ways in have names: `u16.check(x)` tests and gives an `option.Option(u16)`, `u16.wrap(x)` keeps the lowest
+// bits, and `u16.sat(x)` takes the nearest number there is. The result of `a + b` is an `i64`.
+//
+// It takes 64 bits, like any number. `Bytes`, `I16s` and `I32s` hold many small ones in less.
+
+import "std/option.vow";
+
+type u16 = i64 where self in 0..=65535
+
+// The number that the lowest 16 bits of `x` are: `u16.wrap(-1)` is 65535.
+fn u16.wrap(x: i64) -> u16 { i64.and(x, 65535) }
+
+// The number of the type that is nearest to `x`.
+fn u16.sat(x: i64) -> u16 { if x < 0 { 0 } else if 65535 < x { 65535 } else { x } }
+
+// The two bytes of `x` in the other order: from the order of the network to that of the machine, and back.
+fn u16.swap(x: u16) -> u16 { i64.or(i64.shl(i64.and(x, 255), 8), i64.shr_u(x, 8)) }

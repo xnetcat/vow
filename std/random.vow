@@ -73,9 +73,9 @@ fn random.from(seed: i64) -> random.Rng { random.Rng.mk(seed) }
 // Any `i64`, and the generator to go on with.
 fn random.next(rng: random.Rng) -> random.Next {
   let mk(state) = rng;
-  let s = state - 7046029254386353131;
-  let a = i64.xor(s, i64.shr_u(s, 30)) * (0 - 4658895280553007687);
-  let b = i64.xor(a, i64.shr_u(a, 27)) * (0 - 7723592293110705685);
+  let s = state -% 7046029254386353131;
+  let a = i64.xor(s, i64.shr_u(s, 30)) *% (0 - 4658895280553007687);
+  let b = i64.xor(a, i64.shr_u(a, 27)) *% (0 - 7723592293110705685);
   random.Next.mk(i64.xor(b, i64.shr_u(b, 31)), random.Rng.mk(s))
 }
 

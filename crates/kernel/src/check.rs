@@ -8,7 +8,7 @@ use std::rc::Rc;
 use vow_arith::{Expr, Fact, Rel};
 use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, EACH, F64, I64, I64_EQ, I64_LE, I64_LT, LENGTH, OPERAND, STR, WITH};
 use vow_core::rewrite::Slot;
-use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, Name, Rounds, Run, Sort, Span, Term, TermRef};
+use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, Form, LoopVar, Motive, Mult, Name, Rounds, Run, Sort, Span, Term, TermRef};
 
 use crate::auto::{self, Atoms};
 use crate::bound::Deep;
@@ -159,7 +159,7 @@ pub(crate) struct RecInfo {
     pub measure: TermRef,
     /// The body checked before, and this is about how deep the recursion goes (`bound.rs`).
     pub deep: Option<Rc<Deep>>,
-    /// The other members of its group that have a measure, with the number of their parameters.
+    /// The others that are on a circle of calls with it (5.9) and have a measure, with the number of their parameters.
     pub others: Vec<(Name, usize, TermRef)>,
 }
 
@@ -286,6 +286,13 @@ pub(crate) struct Checker<'g> {
     pub(crate) searching: bool,
     /// Whether this only finds out if the declaration checks: an `auto` that fails then needs no notes.
     pub(crate) quiet: bool,
+    /// Whether what is being checked is a proof: it does not run, so no number in it can be too large.
+    pub(crate) states: bool,
+    /// The last sum that was tested or proved to fit, as it was elaborated, and its value: it may be an operand of the next one, which
+    /// stands under the same variables.
+    pub(crate) sum: Option<(TermRef, V)>,
+    /// What became of the first argument of the next call, if it was checked before the call (`overflow.rs`).
+    pub(crate) checked: Option<R<TermRef>>,
     /// Whether the declaration was tried before (`Env::check_proof`).
     pub(crate) again: bool,
     /// The questions of a search that the solver did not answer with the work it may do.
@@ -380,6 +387,9 @@ impl<'g> Checker<'g> {
             in_laws: 0,
             searching: false,
             quiet: false,
+            states: false,
+            sum: None,
+            checked: None,
             again: false,
             open_questions: Cell::new(0),
             tried: None,
@@ -787,6 +797,7 @@ impl<'g> Checker<'g> {
             Term::Loop { .. } => self.loop_(ctx, t, mode, pos),
             Term::Continue { .. } | Term::Break { .. } => self.jump(ctx, t, None, mode),
             Term::Field { scrut, field, span } => self.field(ctx, scrut, field, *span, mode, pos),
+            Term::ByType { form: Form::Arith { op, prove }, args, span } => self.arithmetic(ctx, (*op, *prove), args, *span, mode, pos),
             Term::ByType { form, args, span } => self.by_type(ctx, *form, args, *span, mode, pos),
             // The parser writes it only as an argument and as the type of a parameter of a lambda.
             Term::LeftOut { span } => self.err(E_LEFT_OUT, *span, "nothing says what is left out here"),
@@ -949,6 +960,7 @@ impl<'g> Checker<'g> {
     /// with their types (short.rs).
     pub(crate) fn infer_call(&mut self, ctx: &mut Ctx, t: &Term, given: Vec<(TermRef, V)>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         let goal = self.expected.take();
+        let mut first = self.checked.take();
         let (head, args) = spine(t);
         let nargs = args.len();
         let rec = match head {
@@ -957,10 +969,11 @@ impl<'g> Checker<'g> {
         };
         if let Some((called, (arity, _))) = &rec {
             if args.len() < *arity {
+                let place = if self.rec.as_ref().is_some_and(|r| r.name == *called) { "body" } else { "group" };
                 return self.err(
                     E_DECREASES,
                     t.span(),
-                    format!("`{called}` may occur in its own body only as a call with all {arity} arguments"),
+                    format!("`{called}` may occur in its own {place} only as a call with all {arity} arguments"),
                 );
             }
         }
@@ -973,7 +986,7 @@ impl<'g> Checker<'g> {
         let (mut fe, mut fty) = match head {
             Term::Global { name, span } => {
                 let Some(g) = self.ev.g.get(name) else {
-                    return self.err(E_UNKNOWN_GLOBAL, *span, format!("unknown global `{name}`"));
+                    return self.err(E_UNKNOWN_GLOBAL, *span, crate::unknown_global(name));
                 };
                 if let Kind::Proc { arity, .. } = g.kind {
                     if mode == Mode::Ghost {
@@ -1034,9 +1047,10 @@ impl<'g> Checker<'g> {
                     }
                     let am = if *m == Mult::Ghost { Mode::Ghost } else { mode };
                     let apos = if *m == Mult::Ref || (assembles && *m == Mult::Linear) { Pos::Place } else { Pos::Other };
-                    let checked = match ready.get(i) {
-                        Some(e) => Ok(e.clone()),
-                        None => self.check_arg(ctx, arg, dom, am, apos),
+                    let checked = match (first.take(), ready.get(i)) {
+                        (Some(r), _) => r,
+                        (None, Some(e)) => Ok(e.clone()),
+                        (None, None) => self.check_arg(ctx, arg, dom, am, apos),
                     };
                     let ae = match checked {
                         Ok(ae) => {
@@ -2062,8 +2076,23 @@ impl<'g> Checker<'g> {
             return self.deepened(ctx, deep, now, next, span).map(|()| Vec::new());
         }
         let goals = [holds(I64_LT, next.clone(), now.clone()), holds(I64_LE, Rc::new(Val::Int(0)), next.clone())];
-        let failed = (E_DECREASES_UNPROVED, format!("cannot show that the measure of `{called}` decreases at this recursive call"));
-        self.gets_smaller(ctx, &goals, (&now, &next), failed, span)
+        let failed = if *rec.name == *called {
+            format!("cannot show that the measure of `{called}` decreases at this recursive call")
+        } else {
+            format!("cannot show that the measure of `{called}` is smaller here than that of `{}`, which calls it", rec.name)
+        };
+        let failed = (E_DECREASES_UNPROVED, failed);
+        let r = self.gets_smaller(ctx, &goals, (&now, &next), failed, span);
+        if r.is_err() && *rec.name != *called && self.conv(ctx, &now, &next) {
+            if let Some(d) = self.diags.last_mut() {
+                d.notes.push(format!(
+                    "hint: both measures are the same number here; for a call with the same `n` give `{}` the measure `2 * n + 1` and \
+                     `{called}` `2 * n`, and both a `where` that says how large `n` can be",
+                    rec.name
+                ));
+            }
+        }
+        r
     }
 
     /// Proves `goals`, of which the first is `next < now` and the second, if there is one, `0 <= next`, from the facts in scope.

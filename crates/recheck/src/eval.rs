@@ -14,7 +14,7 @@ use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, I64};
 use vow_core::{DataDecl, Diag, Name, Span, Term, TermRef};
 
 use crate::env::*;
-use crate::machine::{Ctx, Machine, R};
+use crate::machine::{in_range, Ctx, Machine, R};
 
 /// The most parts of all values of constants that are kept, for a machine and for all, and the deepest nesting of one.
 const MOST_PARTS: u32 = 400_000;
@@ -479,6 +479,14 @@ impl<'g> Eval<'_, 'g> {
             Prim::Eq => self.boolean(a == b),
             Prim::Lt => self.boolean(a < b),
             Prim::Le => self.boolean(a <= b),
+            Prim::SumFits => self.boolean(in_range(i128::from(a) + i128::from(b))),
+            Prim::DifferenceFits => self.boolean(in_range(i128::from(a) - i128::from(b))),
+            Prim::ProductFits => self.boolean(in_range(i128::from(a) * i128::from(b))),
+            // `of` is one of the operations above and never such a name itself.
+            Prim::Same { of, .. } => match self.m.g.get(of).map(|g| &g.kind) {
+                Some(Kind::Prim(op)) if !matches!(op, Prim::Same { .. }) => self.compute(*op, a, b),
+                _ => Err(Stop::Stuck),
+            },
             Prim::TrailingZeros => Err(Stop::Stuck),
         }
     }

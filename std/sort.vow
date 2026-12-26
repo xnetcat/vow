@@ -1498,7 +1498,7 @@ fn sort.finish(
 // `left` and `2 * n` for each time that `k` can be halved: about `2 n log2 n` for `k = n`, twice
 // what `sort.quick` needs when its pivots are good. (A sum that wraps would only make it stop.)
 fn sort.budget(n: i64, k: i64, left: i64) -> i64 decreases k {
-  if 0 < k { sort.budget(n, i64.shr_s(k, 1), left + n + n) } else { left }
+  if 0 < k { sort.budget(n, i64.shr_s(k, 1), left +% n +% n) } else { left }
 }
 
 // Exchanges elements of `c0`, whose neighbours are not all in order, until they should be.

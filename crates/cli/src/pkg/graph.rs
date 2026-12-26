@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use vow_core::{Diag, Span};
+use vow_core::{Diag, Overflow, Span};
 
 use super::manifest::{self, LibraryFile, Limit, Lock, Locked, Manifest, Source, MANIFEST};
 use super::tree::{self, Tree};
@@ -40,6 +40,8 @@ pub struct Package {
     pub version: String,
     /// The canonical directory; of a git package, its entry in the cache.
     pub dir: PathBuf,
+    /// What its manifest says about sums that may not fit.
+    pub overflow: Overflow,
     /// The direct dependencies, sorted.
     pub deps: Vec<String>,
     /// The verified contents of a git package: what is compiled is what was hashed.
@@ -122,6 +124,7 @@ pub fn resolve(root_dir: &Path, root: &Manifest, lock: Option<&Lock>, mode: Mode
             name: root.name.clone(),
             version: root.version.clone(),
             dir: root_dir.to_path_buf(),
+            overflow: root.overflow,
             deps: root.deps.iter().map(|d| d.name.clone()).collect(),
             files: None,
             source: Source::Path(root_dir.display().to_string()),
@@ -223,6 +226,7 @@ pub fn resolve(root_dir: &Path, root: &Manifest, lock: Option<&Lock>, mode: Mode
                     name: dep.name.clone(),
                     version: found.version.clone(),
                     dir,
+                    overflow: found.overflow,
                     deps: found.deps.iter().map(|d| d.name.clone()).collect(),
                     files,
                     source,

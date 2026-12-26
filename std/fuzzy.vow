@@ -110,7 +110,7 @@ fn fuzzy.columns(
   if j < vec.len(b) {
     let same = fuzzy.same_as(a, b[j], 0, 0);
     let x = i64.or(same, minus);
-    let y = i64.or(i64.xor(i64.and(same, plus) + plus, plus), same);
+    let y = i64.or(i64.xor(i64.and(same, plus) +% plus, plus), same);
     let up = i64.or(minus, i64.xor(i64.or(y, plus), -1));
     let down = i64.and(plus, y);
     let last = i64.shl(1, i64.and(vec.len(a) - 1, 63));

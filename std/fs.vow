@@ -173,7 +173,7 @@ fn fs.block_device() -> i64 { 6 }
 // The number in the `count` bytes of `b` that end before `end`, the lowest byte first.
 fn fs.number(ghost n: i64, ref b: Bytes(n), from: i64, at: i64, more: i64) -> i64
   where 0 <= from, from <= at, at <= n decreases at {
-  if from < at { fs.number(b, from, at - 1, more * 256 + b[at - 1]) } else { more }
+  if from < at { fs.number(b, from, at - 1, more *% 256 +% b[at - 1]) } else { more }
 }
 
 // The fields of a `struct stat`.

@@ -857,6 +857,8 @@ struct Runtime {
     fault: Label,
     /// Ends the program for lack of memory; only where memory is used.
     no_memory: Option<Label>,
+    /// Ends the program with the message at `rdi`: a sum did not fit.
+    overflow: Label,
     /// Only in a program with threads.
     threads: Option<Threads>,
 }
@@ -896,6 +898,8 @@ struct Gen<'a> {
     flags: Option<(bool, Op, Op)>,
     /// What goes behind the last block.
     far: Vec<Far>,
+    /// Where sums that do not fit go, and their messages; behind that.
+    stopping: Vec<(u32, i64)>,
 }
 
 type Move = (Src, Src);
@@ -1517,6 +1521,11 @@ impl Gen<'_> {
             }
             self.a.jmp(back);
         }
+        for (from, text) in std::mem::take(&mut self.stopping) {
+            self.a.bind(from);
+            mov_r_imm(&mut self.a, RDI, text, false);
+            self.a.mark(Mark::Call { to: self.rt.overflow, tail: true });
+        }
     }
 
     fn convert(&mut self, op: ConvOp, d: u8, a: Src) {
@@ -1551,12 +1560,17 @@ impl Gen<'_> {
                 let Some(d) = self.dst(*dst) else { return };
                 self.bin(*op, d, self.src(*a), self.src(*b));
             }
-            Inst::BinMem { op, dst, a, addr } => {
-                let Some(d) = self.dst(*dst) else { return };
+            Inst::BinMem { op, dst, a, addr, text } => {
+                let d = match self.dst(*dst) {
+                    Some(d) => d,
+                    None if text.is_none() => return,
+                    None => RAX,
+                };
                 let m = self.heap(*addr);
                 let sa = self.src(*a);
                 self.load(d, sa, false);
                 self.alu(*op, d, m);
+                text.iter().for_each(|t| self.stops(*t));
             }
             Inst::Div { rem, dst, a, b } => {
                 let Some(d) = self.dst(*dst) else { return };
@@ -1717,19 +1731,35 @@ impl Gen<'_> {
                     (Elem::U8 | Elem::Word, _) => unreachable!("an `Inst::Store`"),
                 }
             }
-            Inst::Update { op, addr, val } => {
+            Inst::Update { op, addr, val, text } => {
                 let m = self.heap(*addr);
                 let ext = alu_number(*op);
                 match self.src(*val) {
                     Src::I(k) => alu_imm(&mut self.a, ext, m, k as i32),
                     s => enc(&mut self.a, true, false, &[ext << 3 | 1], in_reg(s), m),
                 }
+                text.iter().for_each(|t| self.stops(*t));
             }
             Inst::Check { wide, addr } => {
                 let r = self.reg(*addr);
                 enc(&mut self.a, true, false, &[CMP], r, if *wide { SIZE_7 } else { SIZE });
                 let to = self.rt.fault;
                 self.a.mark(Mark::Far { cc: CC_AE, to });
+            }
+            Inst::Exact { op, dst, a, b, text } if self.dst(*dst).is_some() => {
+                let d = self.dst(*dst).expect("tested above");
+                self.exact(*op, d, self.src(*a), self.src(*b));
+                self.stops(*text);
+            }
+            // The test alone, also of a sum that nothing needs after all.
+            Inst::Fits { op, a, b, text } | Inst::Exact { op, a, b, text, .. } => {
+                let (a, b) = (self.src(*a), self.src(*b));
+                match (op, b) {
+                    (BinOp::Sub, Src::I(k)) => alu_imm(&mut self.a, 7, a.rm(), k as i32),
+                    (BinOp::Sub, b) => enc(&mut self.a, true, false, &[CMP], in_reg(a), b.rm()),
+                    _ => self.exact(*op, RAX, a, b),
+                }
+                self.stops(*text);
             }
             Inst::MemSize { dst } => {
                 if let Some(d) = self.dst(*dst) {
@@ -1987,6 +2017,35 @@ impl Gen<'_> {
             Src::I(c) => alu_imm(&mut self.a, alu_number(op), Rm::R(d), c as i32),
             other => self.alu(op, d, other.rm()),
         }
+    }
+
+    /// `bin` in a form that says in the overflow flag whether the result is the exact one. `b` is not in `d` for `Sub`.
+    fn exact(&mut self, op: BinOp, d: u8, mut a: Src, mut b: Src) {
+        if op.commutes() && (matches!(a, Src::I(_)) || (b == Src::R(d) && a != b)) {
+            std::mem::swap(&mut a, &mut b);
+        }
+        match (op, a, b) {
+            (BinOp::Mul, Src::R(_) | Src::M(_), Src::I(_)) => self.bin(op, d, a, b),
+            (_, a, Src::I(c)) => {
+                debug_assert!(i32::try_from(c).is_ok(), "a constant for a register");
+                self.load(d, a, false);
+                if op == BinOp::Mul {
+                    return self.bin(op, d, Src::R(d), b);
+                }
+                alu_imm(&mut self.a, alu_number(op), Rm::R(d), c as i32);
+            }
+            (_, a, b) => {
+                self.load(d, a, false);
+                self.alu(op, d, b.rm());
+            }
+        }
+    }
+
+    /// Ends the program with the message at `text` if the last instruction overflowed.
+    fn stops(&mut self, text: i64) {
+        let from = self.a.label();
+        self.a.jcc(CC_O, from);
+        self.stopping.push((from, text));
     }
 
     /// Division by a variable. The 64-bit instruction takes several times as long as the
@@ -2358,6 +2417,7 @@ pub(crate) fn emit(
         fill: asm.label(),
         fault: asm.label(),
         no_memory: uses.memory.then_some(abort_134),
+        overflow: asm.label(),
         threads,
     };
     let threads = threads.as_ref();
@@ -2440,6 +2500,10 @@ pub(crate) fn emit(
         asm.bind(rt.fault);
         x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
         asm.bytes(&[0x0F, 0x0B]); // ud2
+    }
+    if uses.stops {
+        asm.bind(rt.overflow);
+        x86rt::emit_overflow(&mut asm, &uses, &rt.io, x86rt::Place::Fixed, threads);
     }
     if uses.grow {
         let grow = threads.map_or(rt.grow, |t| x86par::emit_grow(&mut asm, t, &around, rt.grow));
@@ -2625,6 +2689,8 @@ fn function(
             }
             Inst::Vector { .. } => writes |= destroyed(f, i),
             Inst::Rt { .. } => writes |= CALLER_SAVED,
+            // Also a sum whose result nothing reads (`ra::tested_only`).
+            Inst::Fits { .. } | Inst::Exact { .. } | Inst::BinMem { text: Some(_), .. } => writes |= 1 << RAX,
             Inst::Div { .. } | Inst::MulHi { .. } | Inst::MulHigh { .. } => writes |= 1 << RAX | 1 << RDX,
             Inst::Bin { op, .. } if op.is_shift() => writes |= 1 << RCX,
             Inst::FBin { op: FBinOp::Min | FBinOp::Max, .. } | Inst::StoreAs { elem: Elem::F32, .. } | Inst::Wide { .. } => {
@@ -2709,6 +2775,7 @@ fn function(
         scratch: CALLER_SAVED,
         flags: None,
         far: Vec::new(),
+        stopping: Vec::new(),
     };
     let skipped: Vec<Option<B>> = f
         .blocks
@@ -3350,6 +3417,7 @@ mod tests {
                 fill: asm.label(),
                 fault: asm.label(),
                 no_memory: None,
+                overflow: asm.label(),
                 threads: None,
             };
             asm.bind(main);

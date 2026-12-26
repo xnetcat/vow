@@ -57,7 +57,7 @@ proc ecdsa.check(w: Array(i64, 1280), c: ec.Curve) -> ecdsa.Checked where ec.sou
 proc ecdsa.verify(bits: i64, ref point: Str, ref hash: Str, ref sig: Str) -> Bool {
   let c = ec.curve(bits);
   let size = ec.size(bits);
-  if Str.len(sig) == 2 * size {
+  if Str.len(sig) == 2 *% size {
     match ec.read(ec.space(bits), c, 184, point) {
       ok(w) => {
         let w = mont.load(w, c.n.k, 208, sig, 0, size);
@@ -179,7 +179,7 @@ proc ecdsa.sign(kind: i64, bits: i64, ref key: Str, ref hash: Str) -> ecdsa.Sign
   if fit == -1 {
     let short = ecdsa.short_hash(bits, hash);
     let seed = text.append(
-      text.append(text.with_capacity(2 * size), key, 0, Str.len(key)), short, 0, Str.len(short)
+      text.append(text.with_capacity(2 *% size), key, 0, Str.len(key)), short, 0, Str.len(short)
     );
     Str.drop(short);
     let v = ecdsa.repeated(sha2.size(kind), 1);
@@ -189,7 +189,7 @@ proc ecdsa.sign(kind: i64, bits: i64, ref key: Str, ref hash: Str) -> ecdsa.Sign
     let v = ecdsa.next_value(kind, key1, v);
     ct.wipe_text(seed);
     loop (gen: Str = key1, v: Str = v) -> ecdsa.Signed {
-      let mk(v, k) = loop (v: Str = v, t: Str = text.with_capacity(size + 64)) -> ecdsa.Drawn {
+      let mk(v, k) = loop (v: Str = v, t: Str = text.with_capacity(size +% 64)) -> ecdsa.Drawn {
         if Str.len(t) < size {
           let v = ecdsa.next_value(kind, gen, v);
           let t = text.append(t, v, 0, Str.len(v));

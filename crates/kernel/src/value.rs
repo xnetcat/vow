@@ -20,8 +20,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, I64, STR, STR_BYTE, STR_LEN};
-use vow_core::{canonical_f64, Arm, Decl, Link, Motive, Mult, Name, Span, Term, TermRef};
+use vow_core::builtins::{Overflowing, BOOL, BOOL_FALSE, BOOL_TRUE, I64, OVERFLOWING, STR, STR_BYTE, STR_LEN};
+use vow_core::{canonical_f64, Arith, Arm, Decl, Link, Motive, Mult, Name, Span, Term, TermRef};
 
 use crate::globals::{Constant, Global, Globals, Kind, Op};
 use crate::look::{Finds, Watch};
@@ -287,6 +287,8 @@ pub(crate) struct Ev<'g> {
     memo: RefCell<Memo>,
     /// Term nodes `quote` may still produce.
     fuel: Cell<usize>,
+    /// How deep (`Budget::depth`) `quote_small` may go now.
+    deepest: Cell<u32>,
     /// Set during `folding`: the values that have a name, by address, with the level
     /// of the variable. Its caller keeps those values alive.
     named: RefCell<Option<HashMap<usize, usize>>>,
@@ -337,6 +339,7 @@ impl<'g> Ev<'g> {
             g,
             memo: RefCell::new((HashSet::new(), Vec::new())),
             fuel: Cell::new(0),
+            deepest: Cell::new(u32::MAX),
             named: RefCell::new(None),
             budget,
             bools,
@@ -502,6 +505,18 @@ impl<'g> Ev<'g> {
                 }
                 args.extend([self.boxed(a), self.boxed(b)]);
             }
+            (Some(Kind::Builtin(op)), Term::App { fun: rest, arg: second, .. }) if arity == 3 && count == 3 => {
+                let Term::App { arg: first, .. } = &**rest else { return Got::Other(vbad()) };
+                let (a, b) = (self.got(env, first), self.got(env, second));
+                // It does not rely on the proof.
+                if let (Some(a), Some(b)) = (a.number(), b.number()) {
+                    if let Some(v) = computed(*op, a, b) {
+                        self.done(args);
+                        return v;
+                    }
+                }
+                args.extend([self.boxed(a), self.boxed(b), self.eval_in(env, arg)]);
+            }
             (Some(Kind::Fn { body: None, .. }), _) if count == 1 && &**name == STR_LEN => {
                 let s = self.eval_in(env, arg);
                 if let Some(n) = self.length(name, &s) {
@@ -658,7 +673,7 @@ impl<'g> Ev<'g> {
     /// `name` applied to `sp`, unfolded when the rules allow it.
     fn unfold(&self, name: Name, sp: Vec<V>) -> V {
         match self.global(&name).map(|g| &g.kind) {
-            Some(Kind::Fn { arity, body: Some(body), rec_arg }) if sp.len() == *arity => {
+            Some(Kind::Fn { arity, body: Some(body), rec_arg, .. }) if sp.len() == *arity => {
                 let go = match rec_arg {
                     None => true,
                     Some(i) => sp.get(*i).is_some_and(|a| self.is_ctor_app(a)),
@@ -677,6 +692,13 @@ impl<'g> Ev<'g> {
                     self.done(sp);
                     return v;
                 }
+            }
+            // Both are the operation itself: the one has a proof beside it, which no value depends on, and when
+            // the other stops the program there is no value to speak of.
+            Some(Kind::Builtin(op @ (Op::Exact(of) | Op::OrStop(of)))) if sp.len() == op.arity() => {
+                let mut operands = sp;
+                operands.truncate(2);
+                return self.unfold(overflowing(*of).wraps.into(), operands);
             }
             Some(Kind::Builtin(op)) if sp.len() == op.arity() => {
                 let number = |v: &V| if let Val::Int(n) = &**v { Some(*n) } else { None };
@@ -809,6 +831,15 @@ impl<'g> Ev<'g> {
         r
     }
 
+    /// `quote_max` for a value that is nested at most `levels` deep: a look at one that may be large, from somewhere with little stack
+    /// left.
+    pub fn quote_small(&self, d: usize, v: &V, limit: usize, levels: u32) -> Option<TermRef> {
+        let saved = self.deepest.replace(self.budget.depth.get().saturating_add(levels));
+        let r = self.quote_max(d, v, limit);
+        self.deepest.set(saved);
+        r
+    }
+
     /// The stuck match `m` as a `match`, also when it is the value of a call and `quote` writes that during `folding`.
     pub fn quote_opened(&self, d: usize, m: &Rc<Stuck>, limit: usize) -> Option<TermRef> {
         let saved = self.fuel.replace(limit);
@@ -876,7 +907,7 @@ impl<'g> Ev<'g> {
     }
 
     fn q(&self, d: usize, v: &V) -> Option<TermRef> {
-        if !self.budget.enter() {
+        if self.budget.depth.get() > self.deepest.get() || !self.budget.enter() {
             return None;
         }
         let t = self.q_here(d, v);
@@ -1097,9 +1128,9 @@ impl Got {
 /// non-zeroness.
 fn computed(op: Op, a: i64, b: i64) -> Option<Got> {
     Some(match op {
-        Op::Add => Got::Int(a.wrapping_add(b)),
-        Op::Sub => Got::Int(a.wrapping_sub(b)),
-        Op::Mul => Got::Int(a.wrapping_mul(b)),
+        Op::Add | Op::Exact(Arith::Add) | Op::OrStop(Arith::Add) => Got::Int(a.wrapping_add(b)),
+        Op::Sub | Op::Exact(Arith::Sub) | Op::OrStop(Arith::Sub) => Got::Int(a.wrapping_sub(b)),
+        Op::Mul | Op::Exact(Arith::Mul) | Op::OrStop(Arith::Mul) => Got::Int(a.wrapping_mul(b)),
         Op::Div if b != 0 => Got::Int(a.wrapping_div(b)),
         Op::Rem if b != 0 => Got::Int(a.wrapping_rem(b)),
         Op::And => Got::Int(a & b),
@@ -1112,6 +1143,9 @@ fn computed(op: Op, a: i64, b: i64) -> Option<Got> {
         Op::Eq => Got::Truth(a == b),
         Op::Lt => Got::Truth(a < b),
         Op::Le => Got::Truth(a <= b),
+        Op::Fits(Arith::Add) => Got::Truth(a.checked_add(b).is_some()),
+        Op::Fits(Arith::Sub) => Got::Truth(a.checked_sub(b).is_some()),
+        Op::Fits(Arith::Mul) => Got::Truth(a.checked_mul(b).is_some()),
         Op::Div | Op::Rem | Op::Ctz => return None,
     })
 }
@@ -1136,6 +1170,15 @@ fn reads_strings(g: &Global) -> bool {
         }
         _ => false,
     }
+}
+
+/// The functions of `op`.
+pub(crate) fn overflowing(op: Arith) -> &'static Overflowing {
+    &OVERFLOWING[match op {
+        Arith::Add => 0,
+        Arith::Sub => 1,
+        Arith::Mul => 2,
+    }]
 }
 
 #[cfg(test)]

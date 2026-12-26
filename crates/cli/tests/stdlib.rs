@@ -69,6 +69,16 @@ macro_rules! modules {
 
 modules! { deque heap set intset ordmap encoding url args cli row regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc checksum blake3 inflate deflate lz4 snappy zstd brotli xz archive tar zip image png jpeg gif sort map api soa cells vt tui arena }
 
+/// The numbers of a fixed width.
+#[test]
+fn widths() {
+    for module in ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i128", "usize"] {
+        adds_nothing_to_trust(module);
+    }
+    passes("widths");
+    passes("widths_ends");
+}
+
 /// What `auto` knows of `vec.Vec`, whose laws are part of what is trusted.
 #[test]
 fn vec() {
@@ -81,6 +91,12 @@ fn vec() {
 #[test]
 fn term() {
     passes("term");
+}
+
+/// What makes values for tests, which talks to `vow test` through two functions that are built in.
+#[test]
+fn gen() {
+    passes("gen");
 }
 
 /// Compares `std/NAME.vow` with Node: `tests/std/peer/NAME.mjs` makes random and damaged inputs and knows

@@ -87,7 +87,7 @@ import "std/vec.vow";
 
 proc mixed(n: i64) -> vec.Vec(i64) {
   loop (i: i64 = 0, x: i64 = 1, v: vec.Vec(i64) = vec.with_capacity(n)) -> vec.Vec(i64) {
-    if i < n { continue(i + 1, x * 6364136223846793005 + 1, vec.push(v, x)) } else { break(v) }
+    if i < n { continue(i + 1, x *% 6364136223846793005 +% 1, vec.push(v, x)) } else { break(v) }
   }
 }
 
@@ -314,7 +314,8 @@ main.vow:10:14: warning[needless-copy]: this copies `s` only to look at it: `s` 
 | `could-be-fn` | a `proc` whose body is one of a `fn`; not of what a package has for others | writes `fn` |
 | `unused-allow` | a comment that allows what nothing does | removes it |
 | `unused-field` | a name in a pattern that nothing uses; only with `--rule` | writes `_` |
-| `may-wrap` | `+`, `-` or `*` of `i64` that nothing shows to stay in range; only with `--rule` | |
+| `condition-may-wrap` | `+`, `-` or `*` in the condition of a type that wraps around for some values, so that the condition holds for them (docs/LANGUAGE.md 5.13) | |
+| `may-wrap` | `+`, `-` or `*` of `i64` in a program that nothing shows to fit: it ends the program then, or wraps around with `overflow wrap`; only with `--rule` | |
 
 `--rule NAME,NAME` looks only for these, and `--rule all` for all of them.
 

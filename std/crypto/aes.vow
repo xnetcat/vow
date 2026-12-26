@@ -221,7 +221,7 @@ proc aes.sub(ref x: I32s(1024), y: I32s(2048), r: i64) -> I32s(2048) where 0 <= 
 }
 
 // Where row `r` begins that is turned by `r` columns.
-fn aes.turned(r: i64) -> i64 { if r < 4 { 72 * r } else { 72 * (r - 4) } }
+fn aes.turned(r: i64) -> i64 { if r < 4 { 72 *% r } else { 72 *% (r - 4) } }
 
 // Row `r` after the columns of the turned rows are mixed, combined with the round key from `from` on.
 proc aes.mix(
@@ -235,45 +235,45 @@ proc aes.mix(
   let to = from + 32 * r;
   loop (j: i64 = 0, x: I32s(1024) = x) -> I32s(1024) where 0 <= j {
     if j < 32 {
-      let a0 = y[a + j];
-      let b0 = y[b + j];
-      let c0 = y[c + j];
-      let d0 = y[d + j];
+      let a0 = y[a +% j];
+      let b0 = y[b +% j];
+      let c0 = y[c +% j];
+      let d0 = y[d +% j];
       let t0 = i64.xor(a0, b0);
-      let a1 = y[256 + a + j];
-      let b1 = y[256 + b + j];
-      let c1 = y[256 + c + j];
-      let d1 = y[256 + d + j];
+      let a1 = y[256 +% a +% j];
+      let b1 = y[256 +% b +% j];
+      let c1 = y[256 +% c +% j];
+      let d1 = y[256 +% d +% j];
       let t1 = i64.xor(a1, b1);
-      let a2 = y[512 + a + j];
-      let b2 = y[512 + b + j];
-      let c2 = y[512 + c + j];
-      let d2 = y[512 + d + j];
+      let a2 = y[512 +% a +% j];
+      let b2 = y[512 +% b +% j];
+      let c2 = y[512 +% c +% j];
+      let d2 = y[512 +% d +% j];
       let t2 = i64.xor(a2, b2);
-      let a3 = y[768 + a + j];
-      let b3 = y[768 + b + j];
-      let c3 = y[768 + c + j];
-      let d3 = y[768 + d + j];
+      let a3 = y[768 +% a +% j];
+      let b3 = y[768 +% b +% j];
+      let c3 = y[768 +% c +% j];
+      let d3 = y[768 +% d +% j];
       let t3 = i64.xor(a3, b3);
-      let a4 = y[1024 + a + j];
-      let b4 = y[1024 + b + j];
-      let c4 = y[1024 + c + j];
-      let d4 = y[1024 + d + j];
+      let a4 = y[1024 +% a +% j];
+      let b4 = y[1024 +% b +% j];
+      let c4 = y[1024 +% c +% j];
+      let d4 = y[1024 +% d +% j];
       let t4 = i64.xor(a4, b4);
-      let a5 = y[1280 + a + j];
-      let b5 = y[1280 + b + j];
-      let c5 = y[1280 + c + j];
-      let d5 = y[1280 + d + j];
+      let a5 = y[1280 +% a +% j];
+      let b5 = y[1280 +% b +% j];
+      let c5 = y[1280 +% c +% j];
+      let d5 = y[1280 +% d +% j];
       let t5 = i64.xor(a5, b5);
-      let a6 = y[1536 + a + j];
-      let b6 = y[1536 + b + j];
-      let c6 = y[1536 + c + j];
-      let d6 = y[1536 + d + j];
+      let a6 = y[1536 +% a +% j];
+      let b6 = y[1536 +% b +% j];
+      let c6 = y[1536 +% c +% j];
+      let d6 = y[1536 +% d +% j];
       let t6 = i64.xor(a6, b6);
-      let a7 = y[1792 + a + j];
-      let b7 = y[1792 + b + j];
-      let c7 = y[1792 + c + j];
-      let d7 = y[1792 + d + j];
+      let a7 = y[1792 +% a +% j];
+      let b7 = y[1792 +% b +% j];
+      let c7 = y[1792 +% c +% j];
+      let d7 = y[1792 +% d +% j];
       let t7 = i64.xor(a7, b7);
       let k0 = key[to + j];
       let x = aes.put(x, 32 * r + j, i64.xor(i64.xor(i64.xor(b0, i64.xor(c0, d0)), t7), k0));
@@ -409,12 +409,12 @@ proc aes.expand(s: aes.Work, w: I32s(60), size: i64, end: i64) -> aes.Words
       let t = if part == 0 { i64.xor(t, round) } else { t };
       // 2, 4, .. in the field of AES, of which no more than ten are used.
       let round = if part == 0 {
-        if round == 128 { 27 } else { i64.and(2 * round, 255) }
+        if round == 128 { 27 } else { i64.and(2 *% round, 255) }
       } else {
         round
       };
       let y = chacha.fit(i64.xor(t, w[i - size]));
-      continue(i + 1, I32s.set(w, i, y), s, if part + 1 == size { 0 } else { part + 1 }, round)
+      continue(i + 1, I32s.set(w, i, y), s, if part +% 1 == size { 0 } else { part +% 1 }, round)
     } else {
       break(aes.Words.mk(s, w))
     }
@@ -493,7 +493,7 @@ proc aes.fill(x: I32s(1024), nonce: chacha.Nonce, count: i64) -> I32s(1024) {
           let x = I32s.set(x, 32 * i + j, a);
           let x = I32s.set(x, 32 * i + 8 + j, b);
           let x = I32s.set(x, 32 * i + 16 + j, c);
-          continue(j + 1, I32s.set(x, 32 * i + 24 + j, aes.big(count + 8 * i + j)))
+          continue(j + 1, I32s.set(x, 32 * i + 24 + j, aes.big(count +% 8 * i +% j)))
         } else {
           break(x)
         }
@@ -520,7 +520,7 @@ proc aes.stream(s: aes.Work, ref key: aes.Key, nonce: chacha.Nonce, count: i64) 
   };
   loop (r: i64 = 1, x: I32s(1024) = x, y: I32s(2048) = y) -> aes.Work where 1 <= r {
     let y = aes.sub(x, aes.sub(x, aes.sub(x, aes.sub(x, y, 0), 1), 2), 3);
-    let k = 1024 * r;
+    let k = 1024 *% r;
     if r < rounds {
       let x = aes.mix(
         aes.mix(aes.mix(aes.mix(x, y, 0, bits, k), y, 1, bits, k), y, 2, bits, k), y, 3, bits, k

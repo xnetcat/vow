@@ -455,7 +455,8 @@ pub(crate) fn assemble(
     let print_bytes = builtin(uses.print_bytes, "print_bytes", vec![op::I32, op::I32], vec![], &mut imports);
     let exit = if threads.is_none() { abi::exit(program) } else { None };
     let component = abi::is_canonical(program);
-    let mut abort = builtin((uses.abort || uses.grow) && exit.is_none() && !component, "abort", vec![op::I64], vec![], &mut imports);
+    let mut abort =
+        builtin((uses.abort || uses.grow || uses.stops) && exit.is_none() && !component, "abort", vec![op::I64], vec![], &mut imports);
     let sys = builtin(uses.sys != 0, "sys", vec![op::I64; 1 + MAX_SYS_ARGS], vec![op::I64], &mut imports);
     let tick = builtin(uses.turns, "tick", vec![], vec![], &mut imports);
     if let Some(t) = &mut threads {
@@ -495,7 +496,9 @@ pub(crate) fn assemble(
             extra += 1;
         }
     }
-    if let Some(i) = exit {
+    if let Some(stop) = abi::stop(program) {
+        abort = funcs[stop.0 as usize];
+    } else if let Some(i) = exit {
         abort = hosts[i];
     } else if component {
         adapters.push((types.index(1, 0), vec![0, op::UNREACHABLE, op::END]));
@@ -563,8 +566,9 @@ pub(crate) fn assemble(
     }
     // What the host calls for each export: the function, or its entry function.
     let mut entries: HashMap<FuncId, u32> = HashMap::new();
-    let mut export_index = Vec::with_capacity(program.exports.len());
-    for export in &program.exports {
+    let exports: Vec<_> = program.exports.iter().filter(|e| e.name != abi::STOP).collect();
+    let mut export_index = Vec::with_capacity(exports.len());
+    for export in &exports {
         let func = &program.funcs[export.func.0 as usize];
         let params = &func.locals[..func.params as usize];
         let target = idx.funcs[export.func.0 as usize];
@@ -688,13 +692,13 @@ pub(crate) fn assemble(
 
     let mut sec = Vec::new();
     let thread = idx.threads.as_ref().filter(|t| t.starts()).map(|t| t.function(Part::Thread));
-    uleb(&mut sec, u64::from(!component) + program.exports.len() as u64 + u64::from(memory) + u64::from(thread.is_some()));
+    uleb(&mut sec, u64::from(!component) + exports.len() as u64 + u64::from(memory) + u64::from(thread.is_some()));
     if !component {
         name(&mut sec, "main");
         sec.push(0x00);
         uleb(&mut sec, u64::from(idx.funcs[program.main.0 as usize]));
     }
-    for (export, index) in program.exports.iter().zip(&export_index) {
+    for (export, index) in exports.iter().zip(&export_index) {
         name(&mut sec, abi::plain(&export.name));
         sec.push(0x00);
         uleb(&mut sec, u64::from(*index));
@@ -1454,6 +1458,7 @@ impl<'a> FuncGen<'a> {
             PrimOp::Fill64 => self.call(self.idx.fill),
             PrimOp::Sys(_) => unreachable!("compiled by `expr`"),
             PrimOp::MulHigh => unreachable!("`wide::in_halves` replaced it"),
+            PrimOp::AddOrStop | PrimOp::SubOrStop | PrimOp::MulOrStop => unreachable!("`overflow::by_tests` replaced it"),
             PrimOp::Lock => self.call(self.idx.threads().routine(Routine::Lock)),
             PrimOp::Unlock => self.call(self.idx.threads().routine(Routine::Unlock)),
             PrimOp::Wait => self.call(self.idx.threads().routine(Routine::Wait)),

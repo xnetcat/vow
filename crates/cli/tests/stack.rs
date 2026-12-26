@@ -81,8 +81,8 @@ proc main() -> i64 { again(3) }
 #[test]
 fn a_jump_takes_the_frame_of_the_largest() {
     let names = |f: &dyn Fn(usize) -> String, by: &str| (0..40).map(f).collect::<Vec<_>>().join(by);
-    let lets = names(&|i| format!("let a{i} = i64.xor(n * {}, m);", 2 * i + 3), " ");
-    let sum = names(&|i| format!("a{i} * r"), " + ");
+    let lets = names(&|i| format!("let a{i} = i64.xor(n *% {}, m);", 2 * i + 3), " ");
+    let sum = names(&|i| format!("a{i} *% r"), " +% ");
     let machine = format!(
         "{FIB}rec {{
 proc small(n: i64, m: i64) -> i64 {{ if n <= 0 {{ m }} else {{ large(n - 1, m) }} }}
@@ -337,10 +337,9 @@ proc main() -> i64 {{ io.print_i64(even(99)); 0 }}
         (" ends by n", "odd(n - 1)", None, "ends"),
         ("", "odd(n - 1)", None, "unknown"),
         (" ends by n", "let r = odd(n - 1); r", None, "ends"),
-        (" ends by n", "1 + odd(n - 1)", Some("other"), "ends"),
+        (" ends by n", "1 + odd(n - 1)", None, "ends"),
         ("", "1 + odd(n - 1)", Some("proc"), "unknown"),
-        // `even` alone has a bound, and it says nothing about the circle.
-        (" ends by n", "1 + even(n - 1) + odd(n - 1)", Some("other"), "ends"),
+        (" ends by n", "1 + even(n - 1) + odd(n - 1)", None, "ends"),
     ];
     for (measure, call, why, end) in cases {
         let text = group(measure, call);
@@ -349,4 +348,8 @@ proc main() -> i64 {{ io.print_i64(even(99)); 0 }}
         assert_eq!(doc.at(&["stack", "main", "bytes"]).as_int().is_some(), why.is_none(), "{text}");
         assert_eq!(ends(&doc)[..2], [said(end), said(end)], "{text}");
     }
+    // They end, and nothing says how large `n` can be.
+    let text = group(" ends by n", "1 + odd(n - 1)").replace(" where n <= 100", "");
+    let doc = json(&text, &["--ends"]);
+    assert_eq!((unbounded(&doc), &ends(&doc)[..2]), (vec![said("measure")], &[said("ends"), said("ends")][..]), "{text}");
 }

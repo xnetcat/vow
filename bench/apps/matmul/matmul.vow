@@ -26,7 +26,9 @@ proc add_row(
     if j < 400 {
       let x = b[bk + j];
       let y = d[ci + j];
-      continue(j + 1, Array.set(d, ci + j, y + f * x))
+      // The elements are below 1009, which their type does not say. A test of each sum would keep the processor
+      // from adding four at a time.
+      continue(j + 1, Array.set(d, ci + j, y +% f *% x))
     } else {
       break(d)
     }

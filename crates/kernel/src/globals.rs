@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use vow_core::builtins::{HANDLES, VEC};
 use vow_core::later::{brings, Later};
-use vow_core::{DataDecl, Decl, Name, TermRef};
+use vow_core::{Arith, DataDecl, Decl, Name, TermRef};
 
 use crate::ends::Group;
 use crate::structural::Former;
@@ -30,12 +30,17 @@ pub(crate) enum Op {
     Lt,
     Le,
     Ctz,
+    /// Whether the exact result fits.
+    Fits(Arith),
+    /// The operation with a proof that it does, or that stops the program when it does not.
+    Exact(Arith),
+    OrStop(Arith),
 }
 
 impl Op {
     pub fn arity(self) -> usize {
         match self {
-            Op::Div | Op::Rem => 3,
+            Op::Div | Op::Rem | Op::Exact(_) => 3,
             Op::Ctz => 1,
             _ => 2,
         }
@@ -52,11 +57,18 @@ pub(crate) enum Kind {
     /// A total function. `body` is `None` while the body is being checked or when it
     /// failed to check: then the function never unfolds. `rec_arg` is the structurally
     /// decreasing parameter of a recursive function.
-    Fn { arity: usize, body: Option<TermRef>, rec_arg: Option<usize> },
+    Fn {
+        arity: usize,
+        body: Option<TermRef>,
+        rec_arg: Option<usize>,
+        /// As of a [`Kind::Proc`].
+        group: Option<Rc<Group>>,
+    },
     /// A procedure. Never unfolds.
     Proc {
         arity: usize,
-        /// Of a member of a `rec` that checked: which members call which, for [`crate::Env::endless`].
+        /// Of a member of a `rec` that checked: which members call which, for [`crate::Env::endless`] and
+        /// [`crate::Env::depth`].
         group: Option<Rc<Group>>,
     },
     /// A user axiom.
