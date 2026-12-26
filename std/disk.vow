@@ -260,16 +260,16 @@ proc disk.in_place(path: Str) -> Str {
 // Where `path` leads when its last part is a symbolic link, also when nothing is there yet. The other files of a database are beside
 // the file itself: somebody who opens it by its other name has to find them.
 proc disk.resolved(ref path: Str) -> Str {
-  // Linux follows no more than 40 links. After that `path` is as it was, and the system says what is wrong when it opens it. A name half
+  // Linux follows no more than 40 links, and Windows 63. After that `path` is as it was, and the system says what is wrong when it opens it. A name half
   // way would open, and the files beside it would not be those that others look for.
-  loop (at: Str = Str.clone(path), left: i64 = 40) -> Str {
+  loop (at: Str = Str.clone(path), left: i64 = if fs.has_disks() { 64 } else { 40 }) -> Str {
     match fs.read_link(at) {
       error(code) => break(disk.in_place(at)),
       ok(to) => if left == 0 {
         Str.drop(to);
         Str.drop(at);
         break(Str.clone(path))
-      } else if text.starts_with(to, "/") {
+      } else if text.starts_with(to, "/") || (0 < fs.disk_end(to) && fs.has_disks()) {
         Str.drop(at);
         continue(to, left - 1)
       } else {
@@ -283,7 +283,10 @@ proc disk.resolved(ref path: Str) -> Str {
 }
 
 proc disk.real(ref base: Str) -> disk.Disk {
-  disk.Disk.disk(disk.resolved(base), disk.Where.system, vec.new())
+  let base = fs.from_system(Str.clone(base));
+  let path = disk.resolved(base);
+  Str.drop(base);
+  disk.Disk.disk(path, disk.Where.system, vec.new())
 }
 
 // The same files for everybody who asks the same world, as if each were a program of its own.
@@ -818,19 +821,19 @@ proc disk.lock(ref d: disk.Disk, file: i64, kind: fs.Lock, first: i64, count: i6
   }
 }
 
-// Whether somebody else has a lock on one of these bytes, without taking one.
+// Whether somebody else has a `write` lock on one of these bytes, without taking one.
 proc disk.locked(ref d: disk.Disk, file: i64, first: i64, count: i64) -> io.Value {
   if file in 0..vec.len(d.slots) {
     match d.slots[file] {
       closed => io.Value.error(io.bad_handle()),
-      real(h) => fs.find_lock(h, fs.Lock.write, first, count),
+      real(h) => fs.find_lock(h, fs.Lock.read, first, count),
       fake(i, who) => match d.place {
         system => io.Value.error(io.bad_handle()),
         memory(s) => match disk.range(first, count) {
           wrong(code) => io.Value.error(code),
           range(from, to) => shared.read(s, Unit.unit, proc(ref s, u) => {
             let b = vec.fold(
-              s.locks, false, fn(b, h) => b || disk.excludes(h, who, i, true, from, to)
+              s.locks, false, fn(b, h) => b || disk.excludes(h, who, i, false, from, to)
             );
             if s.left == 0 {
               io.Value.error(disk.off())

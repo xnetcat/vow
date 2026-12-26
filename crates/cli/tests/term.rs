@@ -1,12 +1,14 @@
 //! Programs that start others, and programs in a terminal: `std/process.vow`, `std/term.vow` and `std/pty.vow` as executables. What
-//! needs no other program is in `tests/std/term.vow`, `vt.vow` and `cells.vow`. What Windows says to it is in `windows.rs`.
-#![cfg(unix)]
+//! needs no other program is in `tests/std/term.vow`, `vt.vow` and `cells.vow`. What needs a shell, signals or `stty` is for Unix alone, and `windows.rs` has
+//! tests of its own for that.
 
 mod outside;
 
 use outside::*;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
+#[cfg(unix)]
+use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const NATIVE: [Target; 2] = [Target::Native, Target::Plain];
@@ -18,6 +20,7 @@ fn processes(what: &str, want: &str, status: i32) {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn how_programs_end_and_why_they_do_not_start() {
     let want = "exited(0)\nexited(3)\nkilled(9)\nerror(2)\nerror(13)\nerror(13)\nerror(2)\nerror(2)\nerror(22)\nerror(22)\nerror(22)\n\
@@ -25,6 +28,7 @@ fn how_programs_end_and_why_they_do_not_start() {
     processes("ends", want, 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn what_programs_get() {
     let want = "exited(0) [2:a;b $(id) \"':\n] [err\n]\nexited(0) [new\n/usr\nfed] []\nexited(0) [ONLY=this one\n] []\n\
@@ -32,28 +36,33 @@ fn what_programs_get() {
     processes("gets", want, 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn more_than_a_pipe_holds() {
     processes("much", "exited(0) true 300000\nexited(0)\nexited(0) 40951\n", 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn programs_are_stopped() {
     let want = "killed(15)\n0\nkilled(9)\n22\nfalse\nstill runs\nkilled(15)\ntrue\nexited(1) [0\n] []\n";
     processes("stops", want, 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_thousand_programs_leave_nothing_open() {
     processes("many", "500 600\n", 0);
 }
 
 /// No number means a group, or everybody, because the system reads less of it.
+#[cfg(unix)]
 #[test]
 fn a_signal_goes_to_one_process() {
     processes("numbers", "0\n3\n22\n22\n22\n22\n", 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn nobody_waits_for_what_others_write() {
     processes("waits", "error 2\nexited(4)\nstill runs, killed(15)\nstill runs, killed(15)\ntrue\n", 0);
@@ -61,6 +70,7 @@ fn nobody_waits_for_what_others_write() {
 }
 
 /// Files that this program got from the one that started it stay with it, also those whose numbers are above its limit.
+#[cfg(unix)]
 #[test]
 fn a_program_gets_three_files() {
     let opens = "ulimit -n 2000 && exec 5</etc/passwd 200</etc/passwd 1100</etc/passwd && ulimit -n 256 && exec \"$0\" files";
@@ -109,6 +119,7 @@ fn a_program_gets_three_files_from_an_older_system() {
 }
 
 /// A directory of `PATH` that is relative is one of the place where the program starts.
+#[cfg(unix)]
 #[test]
 fn a_relative_path_begins_where_the_program_starts() {
     use std::os::unix::fs::PermissionsExt;
@@ -129,10 +140,12 @@ fn a_program_ends_with_its_status() {
     processes("exit", "written first\n", 307 & 255);
 }
 
+#[cfg(unix)]
 fn terminal(what: &str, want: &str) {
     terminal_with("held", what, want);
 }
 
+#[cfg(unix)]
 fn terminal_with(held: &str, what: &str, want: &str) {
     for target in NATIVE {
         let held = program(&format!("crates/cli/tests/outside/{held}.vow")).build(target);
@@ -141,6 +154,7 @@ fn terminal_with(held: &str, what: &str, want: &str) {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_program_is_told_what_happens_in_its_terminal() {
     let open = "screen true, mouse true, cursor false, paste true, wraps false, keys 1";
@@ -154,6 +168,7 @@ fn a_program_is_told_what_happens_in_its_terminal() {
 }
 
 /// Returned, ended, with a full stack, and by a signal, of which the first cannot be noticed by the program.
+#[cfg(unix)]
 #[test]
 fn the_terminal_is_what_it_was_after_every_end() {
     let want =
@@ -164,22 +179,26 @@ fn the_terminal_is_what_it_was_after_every_end() {
 
 /// Three threads hold it by turns; the last words go into a pipe that is full, which keeps nobody waiting for ever; and a program ends
 /// because nobody reads its output.
+#[cfg(unix)]
 #[test]
 fn a_terminal_is_held_by_threads_and_without_a_reader() {
     terminal_with("hold", "holds", "race true\nfull true\nbroken true\nexited(0)\n");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_terminal_of_one_cell_and_bytes_that_are_nothing() {
     terminal("small", "true\nexited(0)\ntrue\nexited(0)\n");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_terminal_that_goes_away_ends_the_program() {
     terminal("gone", "true\n");
 }
 
 /// Without a terminal, in the world in memory and in WebAssembly there is an error, and nothing else happens.
+#[cfg(unix)]
 #[test]
 fn elsewhere_it_is_an_error() {
     let text = "import \"std/pty.vow\";\n\
@@ -261,6 +280,7 @@ fn questions_of_a_script() {
 }
 
 /// `Ctrl+z` stops every program of the job, so that the shell has the terminal, and `fg` has all of them go on.
+#[cfg(unix)]
 #[test]
 fn a_job_of_two_programs_is_stopped() {
     let dir = folder("job");
@@ -317,7 +337,9 @@ fn an_interface_that_is_disturbed() {
     }
     let files = program("examples/tui/files.vow").build(Target::Native);
     let at = dir.to_str().expect("a path");
-    for (signal, end) in [("!9", "killed(9)\n"), ("!15", "killed(15)\n"), ("!1", "killed(1)\n")] {
+    // On Windows nothing of a program runs any more when another one ends it, so the terminal stays as it is.
+    let signals = if cfg!(windows) { &[][..] } else { &[("!9", "killed(9)\n"), ("!15", "killed(15)\n"), ("!1", "killed(1)\n")] };
+    for &(signal, end) in signals {
         let shown = driven("60x14", &["+file0", signal], &files, &[at], &dir);
         // This program leads its session. When such a one ends, macOS takes the terminal away from everybody, and nobody can do
         // anything between that and `kill -9`.
@@ -344,7 +366,9 @@ fn the_example_with_files() {
     std::fs::create_dir(&dir).expect("directory");
     std::fs::write(dir.join("a.txt"), "first\n\x1b[2Jsecond \x1b]0;title\x07").expect("write");
     std::fs::write(dir.join("b.txt"), "other").expect("write");
-    std::fs::write(dir.join("c\x1b[31md"), b"no\0text").expect("write");
+    // Windows has no control characters in names.
+    let odd = if cfg!(windows) { "c[31md" } else { "c\x1b[31md" };
+    std::fs::write(dir.join(odd), b"no\0text").expect("write");
     let files = program("examples/tui/files.vow").build(Target::Native);
     let steps = [
         "+a.txt",
@@ -395,7 +419,7 @@ fn the_example_with_files() {
     let mut names: Vec<String> =
         std::fs::read_dir(&dir).expect("read").map(|e| e.expect("entry").file_name().into_string().expect("text")).collect();
     names.sort();
-    assert_eq!(names, ["a.txt", "c\x1b[31md", "e.txt"], "{shown}");
+    assert_eq!(names, ["a.txt", odd, "e.txt"], "{shown}");
     assert_eq!(std::fs::read(dir.join("e.txt")).expect("read"), b"other");
     std::fs::remove_dir_all(all).expect("remove");
 }
@@ -431,6 +455,7 @@ fn the_example_with_two_people() {
 }
 
 /// `examples/tui/processes.vow` finds a program that this test has started, and stops it.
+#[cfg(unix)]
 #[test]
 fn the_example_that_stops_a_program() {
     let dir = folder("processes");
@@ -478,6 +503,7 @@ fn the_examples_pass_their_tests() {
 
 /// `SIGSEGV` from outside ends a program, though the handler for a full stack gets it first and there is no access that fails again: on
 /// ARM64 the program went on, with the terminal let go. With threads, and while it waits.
+#[cfg(unix)]
 #[test]
 fn a_signal_for_a_fault_ends_a_program_that_has_none() {
     use std::io::Read;
@@ -507,5 +533,23 @@ fn a_signal_for_a_fault_ends_a_program_that_has_none() {
             };
             assert_eq!(end.signal(), Some(11), "{name} {target:?}: {end}");
         }
+    }
+}
+
+/// Where `ui.store` keeps a text in a terminal: only in a folder with a path from the root on.
+#[test]
+fn the_folder_of_what_is_kept() {
+    let p = program("crates/cli/tests/outside/state.vow");
+    let (root, local) = if cfg!(windows) { ("C:\\u\\me", "C:/u/me/app/a%20b") } else { ("/u/me", "") };
+    let at = root.replace('\\', "/");
+    for (vars, want) in [
+        (vec![("XDG_STATE_HOME", root), ("HOME", "/other")], format!("{at}/app/a%20b")),
+        (vec![("HOME", root), ("LOCALAPPDATA", "/other")], format!("{at}/.local/state/app/a%20b")),
+        (vec![("XDG_STATE_HOME", "here"), ("HOME", "there"), ("LOCALAPPDATA", root)], local.to_string()),
+        (vec![], String::new()),
+    ] {
+        let mut c = p.command(Target::Native);
+        c.env_remove("XDG_STATE_HOME").env_remove("HOME").env_remove("LOCALAPPDATA").envs(vars.iter().copied());
+        assert_eq!(run(&mut c, b"").text(), format!("[{want}]\n"), "{vars:?}");
     }
 }

@@ -15,6 +15,8 @@ use vow_core::sha256::{hex, sha256, Sha256};
 use crate::shelf;
 #[cfg(unix)]
 use crate::shelf::user;
+#[cfg(windows)]
+use crate::windows::{self, home, identity};
 
 /// The environment variable with a key as text, in the place of the file.
 pub const KEY_VAR: &str = "VOW_CACHE_KEY";
@@ -88,21 +90,22 @@ fn of_text(text: &[u8]) -> Result<Key, String> {
 }
 
 /// Where programs keep what they remember, below a home.
-const STATE: &str = if cfg!(target_os = "macos") { "Library/Application Support" } else { ".local/state" };
-
-/// Whether there can be a key: on Windows only the one in [`KEY_VAR`], since nothing here asks there who made a file and who can read it.
-pub fn possible() -> bool {
-    cfg!(unix) || std::env::var_os(KEY_VAR).is_some_and(|v| !v.is_empty())
-}
+const STATE: &str = if cfg!(target_os = "macos") {
+    "Library/Application Support"
+} else if cfg!(windows) {
+    "AppData/Local"
+} else {
+    ".local/state"
+};
+/// The directory for the key there. On Windows `vow` has the programs of the installer, which others may read.
+const NAME: &str = if cfg!(windows) { "vow-key" } else { "vow" };
 
 /// Where the key of this user is, in the place for what programs remember on this system.
 fn file() -> Result<PathBuf, String> {
     let named = |var: &str| std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute());
-    if !possible() {
-        return Err(format!("vow keeps no key in a file on this system; {KEY_VAR} can have one"));
-    }
-    let state = named("XDG_STATE_HOME").or_else(|| Some(named("HOME")?.join(STATE)));
-    state.map(|s| s.join("vow").join("key")).ok_or_else(|| format!("no home directory is set to keep a key in, and no {KEY_VAR}"))
+    let usual = || if cfg!(windows) { named("LOCALAPPDATA") } else { Some(named("HOME")?.join(STATE)) };
+    let state = named("XDG_STATE_HOME").or_else(usual);
+    state.map(|s| s.join(NAME).join("key")).ok_or_else(|| format!("no home directory is set to keep a key in, and no {KEY_VAR}"))
 }
 
 fn of_file(path: &Path, holder: &Path) -> Result<Key, String> {
@@ -140,27 +143,21 @@ fn real(path: &Path) -> io::Result<(PathBuf, PathBuf)> {
 /// place in the user's `home` counts always, so a program can be in the home itself, and a container can work in `/`. This is not
 /// about `$HOME`, which may be set to where the program is.
 fn not_of_the_program(dir: &Path, there: &Path, holder: &Path, home: impl FnOnce() -> Option<PathBuf>) -> io::Result<()> {
-    let program = [fs::metadata(holder)?, fs::metadata(".")?];
-    let with = there.ancestors().find(|at| {
-        fs::symlink_metadata(at.join("vow.pkg")).is_ok() || fs::metadata(at).is_ok_and(|m| program.iter().any(|p| is_same(p, &m)))
-    });
+    let program = [identity(holder)?, identity(Path::new("."))?];
+    let with =
+        there.ancestors().find(|at| fs::symlink_metadata(at.join("vow.pkg")).is_ok() || identity(at).is_ok_and(|i| program.contains(&i)));
     let Some(with) = with else { return Ok(()) };
-    if home().and_then(|h| real(&h.join(STATE).join("vow")).ok()).is_some_and(|(usual, _)| usual == dir) {
+    if home().and_then(|h| real(&h.join(STATE).join(NAME)).ok()).is_some_and(|(usual, _)| usual == dir) {
         return Ok(());
     }
     Err(io::Error::other(format!("it is in {}, so it can have come with the program", with.display())))
 }
 
+/// What names a file on this computer: its disk and its number there.
 #[cfg(unix)]
-fn is_same(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    (a.dev(), a.ino()) == (b.dev(), b.ino())
-}
-
-/// Nobody can say, so no key in a file is believed.
-#[cfg(not(unix))]
-fn is_same(_: &fs::Metadata, _: &fs::Metadata) -> bool {
-    true
+fn identity(path: &Path) -> io::Result<(u64, u64)> {
+    let m = fs::metadata(path)?;
+    Ok((std::os::unix::fs::MetadataExt::dev(&m), std::os::unix::fs::MetadataExt::ino(&m)))
 }
 
 /// The home of the user that this process acts for, as the system has it in its list of users. `None` if it is not there.
@@ -208,11 +205,6 @@ fn home() -> Option<PathBuf> {
     None
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn home() -> Option<PathBuf> {
-    None
-}
-
 /// Makes the directory `dir` for the key, of which `there` is there already, for the user alone. Not in one of another user: with
 /// `sudo` and the home of who called it, root would own the key of that user, who had none then.
 fn private(dir: &Path, there: &Path) -> io::Result<()> {
@@ -220,9 +212,21 @@ fn private(dir: &Path, there: &Path) -> io::Result<()> {
     if std::os::unix::fs::MetadataExt::uid(&fs::metadata(there)?) != user() {
         return Err(io::Error::other(format!("{} belongs to another user", there.display())));
     }
-    #[cfg(not(unix))]
-    let _ = there;
+    #[cfg(windows)]
+    if windows::is_of_another(there)? {
+        return Err(io::Error::other(format!("{} belongs to another user", there.display())));
+    }
     fs::create_dir_all(dir.parent().unwrap_or(dir))?;
+    #[cfg(windows)]
+    {
+        match windows::create_dir(dir) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+        if !windows::is_mine_alone(&windows::directory(dir)?)? {
+            return Err(io::Error::other(format!("{} is not for its user alone", dir.display())));
+        }
+    }
     shelf::private(dir)
 }
 
@@ -241,6 +245,10 @@ fn read(path: &Path) -> io::Result<Option<[u8; SIZE]>> {
             return refuse("it is not for its user alone");
         }
     }
+    #[cfg(windows)]
+    if !windows::is_mine_alone(&file)? {
+        return refuse("it is not for its user alone");
+    }
     let mut secret = Vec::with_capacity(SIZE + 1);
     file.take(SIZE as u64 + 1).read_to_end(&mut secret)?;
     match secret.try_into() {
@@ -254,11 +262,11 @@ fn make(dir: &Path, path: &Path) -> io::Result<()> {
     let secret = random()?;
     // Not the number of the process: two containers with one home can have the same.
     let new = dir.join(format!(".new-{}", hex(&random()?)));
-    let mut options = File::options();
-    options.write(true).create_new(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let written = options.open(&new).and_then(|mut f| f.write_all(&secret).and_then(|()| f.sync_all()));
+    let file = std::os::unix::fs::OpenOptionsExt::mode(File::options().write(true).create_new(true), 0o600).open(&new);
+    #[cfg(windows)]
+    let file = windows::create(&new);
+    let written = file.and_then(|mut f| f.write_all(&secret).and_then(|()| f.sync_all()));
     // Not `rename`: that would replace the key of a process that was faster, which has written entries with it.
     let made = written.and_then(|()| match fs::hard_link(&new, path) {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
@@ -284,8 +292,12 @@ fn random() -> io::Result<[u8; SIZE]> {
         source.read_exact(&mut secret)?;
         Ok(secret)
     }
-    #[cfg(not(unix))]
-    Err(io::Error::other("vow makes none on this system"))
+    #[cfg(windows)]
+    {
+        let mut secret = [0; SIZE];
+        windows::random(&mut secret)?;
+        Ok(secret)
+    }
 }
 
 #[cfg(test)]
@@ -335,11 +347,10 @@ mod tests {
     }
 
     /// The home that counts is the one that the system says, and only the usual place in it.
-    #[cfg(unix)]
     #[test]
     fn a_key_with_the_program_counts_only_in_the_home_of_the_system() {
         let d = Dir::new("home");
-        let (home, usual) = (d.0.clone(), d.0.join(STATE).join("vow"));
+        let (home, usual) = (d.0.clone(), d.0.join(STATE).join(NAME));
         let refused = |state: &Path, holder: &Path, system: Option<&Path>| {
             let (dir, there) = real(state).expect("a place");
             not_of_the_program(&dir, &there, holder, || system.map(Path::to_path_buf)).map_err(|e| e.to_string()).err()
@@ -363,11 +374,19 @@ mod tests {
         let (dir, there) = real(&home.join(".state/vow")).expect("a place");
         assert!(not_of_the_program(&dir, &there, &home.join("program"), || panic!("asked")).is_ok());
         // A link into the program.
+        #[cfg(unix)]
         std::os::unix::fs::symlink(home.join("program"), home.join("state")).expect("link");
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J", "state", "program"])
+            .current_dir(std::env::temp_dir().join(home.file_name().expect("a name")))
+            .status()
+            .expect("cmd")
+            .success());
         assert!(refused(&home.join("state/vow"), &home.join("program"), Some(&home)).is_some());
         // In a package, wherever the cache is.
         fs::write(home.join("program/vow.pkg"), "").expect("write");
-        assert!(refused(&home.join("program/deep/state/vow"), Path::new("/usr"), Some(&home)).is_some());
+        assert!(refused(&home.join("program/deep/state/vow"), Path::new("/"), Some(&home)).is_some());
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -379,12 +398,14 @@ mod tests {
         assert_eq!(home().as_deref(), Some(Path::new(said.trim_end())));
     }
 
-    #[cfg(unix)]
     #[test]
     fn no_key_is_made_in_a_directory_of_another_user() {
-        if user() != 0 {
-            let e = private(Path::new("/vow-none/state/vow"), Path::new("/")).expect_err("not of this user");
-            assert_eq!(e.to_string(), "/ belongs to another user");
+        #[cfg(unix)]
+        if user() == 0 {
+            return;
         }
+        let of = if cfg!(windows) { "C:\\Windows" } else { "/" };
+        let e = private(&Path::new(of).join("vow-none/state/vow"), Path::new(of)).expect_err("not of this user");
+        assert_eq!(e.to_string(), format!("{of} belongs to another user"));
     }
 }

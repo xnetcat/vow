@@ -8,12 +8,17 @@
 // gets the three standard streams and no other file of this one. That it cannot be started is an error of `process.start`,
 // also when the reason shows late, such as a file that is no program.
 //
+// Windows gives a program one text and not a list. It is written so that programs that take it apart by the rules of Microsoft's C library, which
+// are nearly all, get each argument as it is here. A batch file (`.bat`, `.cmd`) goes through `cmd.exe`, which would take orders out of an
+// argument: one with a `"`, a `%` or the end of a line is `io.invalid()`, and so is one that ends with `\` and has a blank or a sign in it.
+//
 // Every child is waited for exactly once: a `process.Child` is owned. Works in native programs; elsewhere everything here is the
 // error `io.unsupported()`.
 
 import "std/env.vow";
 import "std/fs.vow";
 import "std/option.vow";
+import "std/path.vow";
 import "std/task.vow";
 import "std/time.vow";
 import "std/vec.vow";
@@ -64,7 +69,8 @@ type process.Command : Own {
   ),
 }
 
-// A program by its name, which is looked for in the directories of `PATH`, or by its path if there is a `/` in it.
+// A program by its name, which is looked for in the directories of `PATH`, or by its path if there is a `/` in it. On Windows `tool` is also
+// `tool.exe`, `tool.com`, `tool.bat` or `tool.cmd`, a path may have a `\`, and the current directory is not searched.
 proc process.command(program: Str) -> process.Command {
   process.Command.command(
     program, vec.new(), "", vec.new(), false, process.Stream.same, process.Stream.same,
@@ -76,7 +82,7 @@ proc process.arg(c: process.Command, s: Str) -> process.Command {
   c with { args = vec.push(c.args, s) }
 }
 
-// A line for `/bin/sh`. Text from outside does not belong in there: it could be a command. Give it with `process.arg` after
+// A line for `/bin/sh`, which Windows does not have. Text from outside does not belong in there: it could be a command. Give it with `process.arg` after
 // this, and write "$1" where it goes.
 proc process.shell(line: Str) -> process.Command {
   let c = process.arg(process.arg(process.command("/bin/sh"), "-c"), line);
@@ -196,10 +202,113 @@ proc process.is_program(ref path: Str) -> Bool {
   }
 }
 
+// The endings of what Windows starts, in the order of its `PATHEXT`.
+fn process.ending(i: i64) -> Str {
+  match i {
+    0 => ".com",
+    1 => ".exe",
+    2 => ".bat",
+    _ => ".cmd",
+  }
+}
+
+// `p` if it ends as a program of Windows and is there, or with the first ending with which it is. `inside` as in `process.find`.
+proc process.with_ending(p: Str, ref inside: Str) -> option.Owned(Str) {
+  let n = Str.len(p);
+  let last = text.slice(p, n - 4, n);
+  let has = for i in 0..4 with has: Bool = false {
+    let one = process.ending(i);
+    let same = text.same_ignoring_case(last, one);
+    Str.drop(one);
+    has || same
+  };
+  Str.drop(last);
+  let r = loop (i: i64 = if has { 4 } else { 0 }) -> option.Owned(Str) {
+    let whole = if i < 4 {
+      let end = process.ending(i);
+      let whole = $"{p}{end}";
+      Str.drop(end);
+      whole
+    } else {
+      Str.clone(p)
+    };
+    let c = text.byte_at(whole, 0);
+    let rooted = c == '/' || c == '\\' || path.has_disk(whole);
+    let from_here = if Str.len(inside) == 0 || rooted {
+      Str.clone(whole)
+    } else {
+      $"{inside}/{whole}"
+    };
+    let is = match fs.metadata(from_here) {
+      ok(kind, size, mode, modified) => kind == fs.file(),
+      // The name of a program from Microsoft's store, which can be started but not opened.
+      error(code) => if code == 13 {
+        match fs.link_metadata(from_here) {
+          ok(kind, size, mode, modified) => kind == fs.file(),
+          error(code) => false,
+        }
+      } else {
+        false
+      },
+    };
+    Str.drop(from_here);
+    if is {
+      break(option.Owned.some(whole))
+    } else {
+      Str.drop(whole);
+      if i < 3 { continue(i + 1) } else { break(option.Owned.none()) }
+    }
+  };
+  Str.drop(p);
+  r
+}
+
+// As `process.find`. Its `PATH` has a `;` between the directories, and one with a `;` in its name is in quotation marks.
+proc process.find_on_windows(ref name: Str, ref inside: Str) -> option.Owned(Str) {
+  if path.has(name, '/') || path.has(name, '\\') || path.has_disk(name) {
+    match process.with_ending(Str.clone(name), inside) {
+      some(p) => option.Owned.some(p),
+      none => option.Owned.some(Str.clone(name)),
+    }
+  } else {
+    let paths = match env.var("PATH") {
+      value(s) => s,
+      missing => "",
+      error(code) => "",
+    };
+    let r = loop (i: i64 = 0, quoted: Bool = false, dir: Str = "") -> option.Owned(Str)
+      where 0 <= i {
+      let more = i < Str.len(paths);
+      let c = if i < Str.len(paths) { paths[i] } else { ';' };
+      if c == '"' {
+        continue(i + 1, !quoted, dir)
+      } else if more && (quoted || c != ';') {
+        continue(i + 1, quoted, text.push_byte(dir, c))
+      } else {
+        // An empty one is the current directory: whoever wants that writes `./name`.
+        let found = if Str.len(dir) == 0 {
+          option.Owned.none(Str)
+        } else {
+          process.with_ending($"{dir}/{name}", inside)
+        };
+        Str.drop(dir);
+        match found {
+          some(p) => break(option.Owned.some(p)),
+          none => if more { continue(i + 1, false, "") } else { break(option.Owned.none()) },
+        }
+      }
+    };
+    Str.drop(paths);
+    r
+  }
+}
+
 // The path of the program `name`: the first in the directories of `PATH`. One of those that is relative is looked for from `inside`, where the program
 // starts, unless that is empty.
 proc process.find(ref name: Str, ref inside: Str) -> option.Owned(Str) {
-  if option.is_some(text.find_byte(name, '/', 0)) {
+  if fs.has_disks() {
+    process.find_on_windows(name, inside)
+  } else if option.is_some(text.find_byte(name, '/', 0)) {
     option.Owned.some(Str.clone(name))
   } else {
     let paths = match env.var("PATH") {
@@ -254,19 +363,24 @@ proc process.is_name(ref name: Str) -> Bool {
     && !option.is_some(text.find_byte(name, 0, 0))
 }
 
-// Whether `entry` is `name`, or `name` and a `=` and more.
-fn process.names(ref entry: Str, ref name: Str) -> Bool {
-  text.starts_with(entry, name)
-    && (Str.len(entry) == Str.len(name) || text.byte_at(entry, Str.len(name)) == '=')
+// Whether `entry` is `name`, or `name` and a `=` and more. For Windows `Path` and `PATH` are one variable (`any_case`).
+fn process.names(ref entry: Str, ref name: Str, any_case: Bool) -> Bool {
+  let n = Str.len(name);
+  let front = text.slice(entry, 0, n);
+  let same = if any_case { text.same_ignoring_case(front, name) } else { front == name };
+  let _ = Str.drop(front);
+  same && (Str.len(entry) == n || text.byte_at(entry, n) == '=')
 }
 
 // Whether one of the settings from `from` on is about this variable. `entry` has the name and then a `=`, or is the name.
-proc process.is_set(ref settings: vec.Vec(process.Setting), from: i64, ref entry: Str) -> Bool {
+proc process.is_set(
+  ref settings: vec.Vec(process.Setting), from: i64, ref entry: Str, any_case: Bool
+) -> Bool {
   loop (i: i64 = from) -> Bool {
     if 0 <= i && i < vec.len(settings) {
       let same = match settings[i] {
-        set(name, value) => process.names(entry, name),
-        unset(name) => process.names(entry, name),
+        set(name, value) => process.names(entry, name, any_case),
+        unset(name) => process.names(entry, name, any_case),
       };
       if same { break(true) } else { continue(i + 1) }
     } else {
@@ -296,6 +410,7 @@ proc process.describe(
   let offsets = vec.push(offsets, -1);
   let around = 2 + vec.len(offsets);
   let w = process.Words.words(offsets, texts, bad);
+  let any_case = 0 < vec.len(settings) && fs.has_disks();
   let own = if clear {
     fs.Names.ok(text.List.nil)
   } else {
@@ -316,7 +431,11 @@ proc process.describe(
         match list {
           nil => break(w),
           cons(entry, rest) => {
-            let w = if process.is_set(settings, 0, entry) { w } else { process.add(w, "", entry) };
+            let w = if process.is_set(settings, 0, entry, any_case) {
+              w
+            } else {
+              process.add(w, "", entry)
+            };
             Str.drop(entry);
             continue(rest, w)
           },
@@ -328,7 +447,7 @@ proc process.describe(
             unset(name) => w,
             set(name, value) => {
               // The last one about a name counts.
-              let w = if process.is_set(settings, i + 1, name) {
+              let w = if process.is_set(settings, i + 1, name, any_case) {
                 w
               } else {
                 process.add(w, name, value)
@@ -532,7 +651,8 @@ proc process.start(c: process.Command) -> process.Started {
   }
 }
 
-// How a program ended: by itself, with a status that is 0 when all went well; by a signal; or not known.
+// How a program ended: by itself, with a status that is 0 when all went well; by a signal; or not known. The status is at most 255, on Windows
+// 16777215; one that is larger there, and -1, is 255. The exceptions that end a program there are the signals that they are elsewhere.
 type process.End { exited(status: i64), killed(signal: i64), error(code: i64) } derive (eq, show)
 
 // Whether it ended by itself and says that all went well.
@@ -550,7 +670,7 @@ proc process.ask(pid: i64, options: i64) -> process.Waited {
   loop (b: Bytes(4) = Bytes.new(4, 0)) -> process.Waited {
     match process.wait_once(pid, b, options) {
       ok(b, who) => {
-        let status = b[0] + 256 * b[1];
+        let status = b[0] + 256 * b[1] + 65536 * b[2] + 16777216 * b[3];
         Bytes.drop(b);
         break(
           if who == 0 {
@@ -726,7 +846,8 @@ fn process.terminate() -> i64 { 15 }
 
 fn process.kill() -> i64 { 9 }
 
-// Sends a signal to a child. It cannot hit another program: the number stays that of the child until it was waited for.
+// Sends a signal to a child. On Windows one that would end a program that does not wait for it ends it, whether it waits or not: programs cannot
+// be asked there. A group can (`process.signal_group`). It cannot hit another program: the number stays that of the child until it was waited for.
 proc process.signal(ref c: process.Child, signal: i64) -> io.Done {
   process.signal_once(c.pid, signal)
 }
@@ -938,7 +1059,8 @@ fn process.signal_name(n: i64) -> Str {
   }
 }
 
-// Sends a signal to the group that a child has begun (`process.group`, `process.session`).
+// Sends a signal to the group that a child has begun (`process.group`, `process.session`). On Windows the signals 1, 2, 3 and 15 are a Ctrl-Break for a
+// `process.group` in the terminal of this program, which it can wait for as signal 2; all others, and all for a `process.session`, end the group.
 proc process.signal_group(ref c: process.Child, signal: i64) -> io.Done {
   if 1 < c.pid { process.signal_once(0 - c.pid, signal) } else { io.Done.error(io.invalid()) }
 }

@@ -11,7 +11,7 @@ A program does the same as on the other targets. What of Windows shows through:
 | Names of files | are UTF-8; one that is not gives the error 84. A `/` and a `\` both separate. Capitals do not matter, as the disk has it. A name may have half of a character of UTF-16, which has no UTF-8: it is written as three bytes (`ED A0 80` to `ED BF BF`), also in arguments, and these lead to the file. |
 | `nul`, `com1.txt`, `a.`, `a `, `a:b` | give the error 22. Windows takes them for devices, for `a`, and for data that is hidden in `a`; a program that puts a name from elsewhere behind a directory would not get the file that it asked for. |
 | `a/..` | gives an error if `a` is no directory, as on Linux. If `a` is a link, it is the directory that the link is in, and on Linux the one above its target. |
-| `std/path.vow` | takes names apart only at `/`. A `\` in an argument is a character like any other for it: `fs.open` opens `src\main.vow`, and `path.name` of it is all of it. `path.is_absolute` of `C:/x` and `C:\x` is false, and `path.resolve("D:/w", "C:/x")` is `D:/w/C:/x`, which gives the error 22 when it is opened. `path.is_local` refuses names with `\` or a disk, on every system. |
+| `std/path.vow` | takes names apart only at `/`. A `\` in an argument is a character like any other for it: `fs.open` opens `src\main.vow`, and `path.name` of it is all of it. `fs.from_system` gives `src/main.vow` for it, and on other systems what it was given. `path.is_absolute` of `C:/x` and `C:\x` is false, and `path.resolve("D:/w", "C:/x")` is `D:/w/C:/x`, which gives the error 22 when it is opened. `path.is_local` refuses names with `\` or a disk, on every system. |
 | `/dev/null`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr` | work as elsewhere |
 | `/a` | is `a` on the disk that the program runs on, and `//a` is the same. `\\server\share\a` is on another machine. |
 | Permissions | only one: whether the owner may write, which is the attribute "read-only". A file has the mode 0644 or 0444, a directory 0755. `fs.set_mode` sets the attribute by the bit 0200 and does not keep the other bits; for a directory it is the error 1. All files belong to 0: `fs.set_owner` does nothing for 0 and -1, and gives the error 1 for any other number. `fs.sync_path` of a file that is read-only gives the error 13: Windows lets only those store a file who may write to it. Sync it before, by the handle that wrote it (`fs.sync`). |
@@ -21,8 +21,14 @@ A program does the same as on the other targets. What of Windows shows through:
 | Arguments | are split as `CommandLineToArgvW` and the C library do; no `*` is replaced |
 | `C:` | is `C:\`, and `C:a` gives the error 22: for Windows it is in the directory that a program used last on this disk |
 | `net.stop_listening` | wakes all that wait, as elsewhere. Who connects between that and the end of the listener is not refused at once; the connection ends when the listener is closed. |
-| The console | shows UTF-8 and colours. A line that is typed arrives as UTF-8. The settings of the terminal stay as they are. |
-| `task.ready` | says of a console that it is ready when a line is complete. Moves of the mouse and keys before Enter do not count. |
+| The console | shows UTF-8 and colours. A line that is typed arrives as UTF-8. `std/term.vow` and `std/tui.vow` get its keys, its mouse and its size; `term.resize` of it is the error 95, because the window belongs to the user. The settings are those from before when the program ends. |
+| `task.ready` | says of a console that it is ready when a line is complete, or a key while `std/term.vow` has it. Before that, moves of the mouse and keys before Enter do not count. |
+| Locks of files | `fs.lock` is `LockFileEx`, on the same bytes as SQLite. Others get the error 16 when they read bytes that have a `write` lock or write bytes that have any. A part of a `write` lock cannot be given back or become `read`: that is the error 38, and nothing changes. A `read` lock is given back for a moment while it becomes `write`; if another program takes the bytes just then, that is the error 37 and the lock is gone. `fs.find_lock` takes the lock for a moment to see whether it can. |
+| Arguments of programs | `std/process.vow` writes the one text that Windows gives a program so that `CommandLineToArgvW` and the C library find each argument in it as it was. A program that takes the text apart in another way may find others. |
+| `.bat` and `.cmd` | run in `cmd.exe`, which would take orders out of an argument. One with a `"`, a `%` or the end of a line is the error 22, and so is one that ends with `\` and has a blank or a sign in it. All others arrive as they are. |
+| How a program ended | is `exited(status)`. The status is at most 16777215; a larger one, and -1, is 255. An exception is the signal that it is elsewhere, such as `killed(11)`. `process.signal` with 9 or 15 ends it, and `killed(n)` says so. Of the group of a `process.group`, 1, 2, 3 and 15 are a Ctrl-Break, which the programs in it can wait for; others end them. |
+| `process.shell` | needs a `/bin/sh`, which Windows does not have. `process.command("cmd")` with `/c` starts a line for `cmd.exe`. |
+| `std/pty.vow` | is a ConPTY. Windows draws anew what the program wrote, so the bytes differ from those of the program and the picture is the same. |
 | 0.0.0.0 and `::` | are this machine for whoever connects or sends there, as on Linux |
 | Signals | Ctrl-C and Ctrl-Break are `SIGINT`; closing the window, logging off and shutting down are `SIGTERM`, and the system then waits some seconds |
 | The status | is that of `main` from 0 to 255. A full stack ends with `0xC00000FD`, a check that fails with `0xC000001D`. |
@@ -33,17 +39,12 @@ A program does the same as on the other targets. What of Windows shows through:
 ## What is missing
 
 - Calls of C and libraries for C (`E4070`), and windows for `std/ui` (`--window` is refused).
-- Locks of files: a program that reaches `fs.lock` or `fs.find_lock` is refused when it is built (`E3900`), and with them `std/sqlite.vow` and `std/kv.vow`. An error while it
-  runs would come too late for a program that ignores it and writes. `LockFileEx` cannot take their place as it is: it keeps others from reading the bytes, and has no
-  question who has a lock. (`Lock`, `FindLock`)
-- The cache of `vow` itself, `.vow-cache`, without a key in `VOW_CACHE_KEY` ([TRUST.md](../TRUST.md#what-is-remembered)).
-- Other programs: everything in `std/process.vow` that starts one or sends a signal gives `io.unsupported()` (38), as in WebAssembly. `process.id()` is 0. `process.exit`
-  works. In the operations of the system these are `Spawn`, `Wait`, `Kill` and `Getpid`.
-- The console as a terminal of `std/term.vow`: `term.open`, `term.hold` and `term.resize` give `io.unsupported()`, `term.is_terminal` is false and `term.size_of` unknown, so
-  `std/tui.vow` does not run there. `term.shows` is false. `prompt.secret` does not ask at a console, where what is typed would be seen; it reads a secret from a file or a
-  pipe. The other questions of `std/prompt.vow` work, with `prompt.choose` as for an input that is no terminal. (`Screen`, `Hold`, `Release`)
-- A terminal for another program: `pty.open` and `pty.start` give `io.unsupported()`. (`Pty`)
-- `path` functions for names as Windows writes them. `path.name` of `src\main.vow` is all of it, and `path.resolve(dir, "C:/x")` is a path in `dir`.
+- Of locks of files, what `LockFileEx` cannot do: see the table above.
+- What a process that is ended from outside with `TerminateProcess`, as by the task manager, leaves at a console: its settings stay as `std/term.vow` made them. Every other
+  end restores them, also a panic and a full stack.
+- `term.suspend` (`Ctrl+z`): Windows has no jobs of a shell that stop and go on.
+- `path` functions for names as Windows writes them. `path.name` of `src\main.vow` is all of it, and `path.resolve(dir, "C:/x")` is a path in `dir`. `fs.from_system` turns
+  the `\` of an argument into `/` first.
 
 ## How it works
 
@@ -62,7 +63,7 @@ The first thread has 8 MiB, or more if `main` may need more (`vow check --stack`
 starts. Every other thread gets what the calls of the program take, if that has a bound, and as much as the first one if not. The sum has three parts:
 
 - the frames of the program. They are the same as on Linux: Vow calls its own functions with its own convention.
-- the runtime, 70 to 145 KiB by what the program asks of the system. Its way to Windows is a call of `system.rt`, whose frames `x86win.rs` adds up along the deepest way that the program can
+- the runtime, 70 to 150 KiB by what the program asks of the system. Its way to Windows is a call of `system.rt`, whose frames `x86win.rs` adds up along the deepest way that the program can
   reach (a path takes up to 16 KiB), with the registers that are saved and the 32 bytes that a function of Windows may use above its return address. 64 KiB are for the functions of
   Windows. They keep `xmm6` to `xmm15` themselves, in that part. No document says how much they take; a test on Windows measures files, sockets, processes and threads.
 - 128 KiB on top, which `--stack` does not name, since no call of the program can use them: 64 KiB that Windows keeps to report an overflow, its guard pages,
@@ -73,7 +74,7 @@ were full.
 
 **What the program asks of the system.** The numbers, the structs and many rules differ from Linux: a socket is no file there, a console wants UTF-16,
 a file that is open cannot be removed, and a name can be a device. All of that is in
-`x86win/system.rt`, 3000 lines in a small language with functions, `if`, `while`, 64-bit numbers and memory. `x86win/lang.rs` describes it and
+`x86win/system.rt`, 4600 lines in a small language with functions, `if`, `while`, 64-bit numbers and memory. `x86win/lang.rs` describes it and
 translates the functions that a program reaches. Every operation gives the numbers that Linux gives, so the library in Vow is the same.
 A routine of `x86win.rs` leads from the registers of Vow to those of the Microsoft convention.
 
@@ -84,7 +85,15 @@ A routine of `x86win.rs` leads from the registers of Vow to those of the Microso
   would wait for ever. So `shutdown` sends a byte to the second socket, and all that wait in `select` for the listener also wait for that one.
 - *Sending* on a stream is in pieces of 64 KiB. Windows takes any `send` whole, however slowly the other side reads, and keeps it in memory.
 - *Threads* sleep with `RtlWaitOnAddress`. The address of a thread's block is in a slot of `TlsAlloc`.
-- *A pipe* between threads of a program is a pair of sockets on this machine, because Windows can wait for those with a time limit.
+- *A pipe* between threads of a program is a pair of sockets on this machine, because Windows can wait for those with a time limit. A pipe to another program is one of
+  `CreatePipe`, since many programs cannot read from a socket.
+- *Other programs* start with `CreateProcessW` and a list of the three handles that they get. No other handle of the program goes to them. The first
+  one of a group starts in a job, by which the group is ended. The error of a program that cannot be started is known at once.
+- *Locks of files.* Windows gives back only what was taken in one piece, and Linux any bytes. `system.rt` keeps a list of the pieces that each open file has, and cuts a `read`
+  lock by taking the parts before it gives back the whole.
+- *The console* has two handles, for keys and for the screen, and `/dev/tty` opens both. The settings are kept when `term.open` changes them, and `quit`, the handler of faults and
+  the handler of Ctrl-Break and of the window that closes write them back.
+- *A terminal for a program* is a ConPTY between two pipes. A thread waits for each program in it and closes the ConPTY after the last one, since only then the output ends.
 
 **The file.** `x86win/pe.rs` writes it. `.text` has no address that the loader would change, and nothing that can be written can be run.
 

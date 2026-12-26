@@ -2300,7 +2300,8 @@ Lowering (`crates/lower`) does this:
 |---|---|---|---|---|---|
 | Streams, arguments, environment | yes | yes | yes | yes | those given to `loadVow` |
 | Files and directories | yes | yes | yes | yes | `io.unsupported()` |
-| Locks of files: `fs.lock`, so `std/sqlite.vow` and `std/kv.vow` | yes | yes | `E3900` when reached | `io.unsupported()` | `io.unsupported()` |
+| Locks of files: `fs.lock`, so `std/sqlite.vow` and `std/kv.vow` | yes | yes | yes, with [differences](internals/windows.md) | `io.unsupported()` | `io.unsupported()` |
+| Other programs and terminals: `std/process.vow`, `std/term.vow`, `std/pty.vow` | yes | yes | yes | `io.unsupported()` | `io.unsupported()` |
 | Clocks, random bytes | yes | yes | yes | yes | yes |
 | Waiting | yes | yes | yes | yes | in a worker |
 | Sockets, so `net` and `http` | yes | yes | yes | in workers | `io.unsupported()` |
@@ -2486,7 +2487,7 @@ stack of main (linux-x86_64): at most 4728 bytes
 ```
 
 `fib 24 x 26`: one call takes 24 bytes, and at most 26 are active at once. The 4096 bytes that the runtime may take are in the
-sum; on ARM64 Linux it is 18 KB, on macOS 64 KB, and on Windows 70 to 145 KB by what the program does, for functions of the system. A program that also adds up a tree has no bound, and `x ?` stands where nobody knows how many calls there are:
+sum; on ARM64 Linux it is 18 KB, on macOS 64 KB, and on Windows 70 to 150 KB by what the program does, for functions of the system. A program that also adds up a tree has no bound, and `x ?` stands where nobody knows how many calls there are:
 
 ```text
 stack of main (linux-x86_64): no bound
@@ -3035,7 +3036,7 @@ code is missing here):
 | `E3057` | An `export` function with a name that belongs to the runtime (`vow.*`) |
 | `E3058` | A program without the exports `page.start`, `page.step` and `page.stop`, or with ones that do not fit together, built with `--target web` |
 | `E3060` | A page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait |
-| `E3900` | Something that the target does not have: an `extern proc` in a native program, an `extern "C" proc` in WebAssembly, a socket or thread for WASI, the outside world in a component, locks of files for Windows |
+| `E3900` | Something that the target does not have: an `extern proc` in a native program, an `extern "C" proc` in WebAssembly, a socket or thread for WASI, the outside world in a component |
 | `E3999` | Lowering produced an invalid program (a compiler bug) |
 | `E4001` | An import cycle |
 | `E4002` | An imported file that does not exist or cannot be read |

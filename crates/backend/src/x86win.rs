@@ -43,7 +43,11 @@ use vow_ir::{Row, SysOp};
 #[cfg(test)]
 mod eval;
 mod lang;
+#[cfg(test)]
+mod locked;
 mod pe;
+#[cfg(test)]
+mod started;
 
 /// What the functions of this system are, in the language of [`lang`].
 fn text() -> &'static str {
@@ -181,8 +185,13 @@ fn load_state(asm: &mut Asm, r: u8, name: &str) {
 
 /// The first instructions of the program. `initial`: the bytes of the memory at the start.
 pub(crate) fn start(asm: &mut Asm, uses: &Uses, settings: Settings, initial: i64) {
-    let sockets = uses.has_sys(SysOp::Socket) || uses.has_sys(SysOp::Pipe);
-    let module = lang::Module::read(text(), sockets);
+    let has = lang::Has {
+        sockets: uses.has_sys(SysOp::Socket) || uses.has_sys(SysOp::Pipe),
+        locks: uses.has_sys(SysOp::Lock),
+        terminal: uses.holds(),
+        terminals: uses.has_sys(SysOp::Pty),
+    };
+    let module = lang::Module::read(text(), has);
     let names: Vec<String> = module.names().into_iter().chain(OWN.map(String::from)).collect();
     let (first, unchecked) = (asm.labels(names.len()), asm.label());
     asm.windows = Some(Windows {
@@ -293,29 +302,18 @@ pub(crate) fn futex(asm: &mut Asm, wait: bool) {
     request(asm, if wait { "park" } else { "wake" });
 }
 
-/// Other programs and terminals, which `system.rt` does not have yet (docs/internals/windows.md). They are the error that WebAssembly gives, `ENOSYS`.
-/// `Screen` and `Hold` are in `system.rt`, which says so of a console and of anything else that it is no terminal.
-const MISSING: [SysOp; 6] = [SysOp::Spawn, SysOp::Wait, SysOp::Kill, SysOp::Getpid, SysOp::Pty, SysOp::Release];
-
-/// What a program for Windows is refused for (`foreign.rs`). An error while it runs would come too late: who asks for a lock writes the same
-/// file as others.
-pub(crate) const REFUSED: [SysOp; 2] = [SysOp::Lock, SysOp::FindLock];
-
-/// The whole of an operation of [`MISSING`].
-pub(crate) fn unsupported(asm: &mut Asm) {
-    mov_r_imm(asm, RAX, -38, false);
-    asm.bytes(&[0xC3]);
-}
-
 /// One operation of the table, its operands checked, turned into pointers, and in the registers of a system call.
 pub(crate) fn perform(asm: &mut Asm, row: &Row) {
-    if MISSING.contains(&row.op) || REFUSED.contains(&row.op) {
-        return unsupported(asm);
-    }
     probe(asm);
     // The name in the table is that of the system call, which is another one here and there.
     let name = format!("sys_{:?}", row.op).to_lowercase();
     request(asm, &name);
+    asm.bytes(&[0xC3]);
+}
+
+/// Makes the terminal what it was, at the end of a program.
+pub(crate) fn release(asm: &mut Asm) {
+    request(asm, "sys_release");
     asm.bytes(&[0xC3]);
 }
 
@@ -558,13 +556,13 @@ mod tests {
         asm.bytes(&[0x0F, 0x05]);
     }
 
-    /// Every operation that is a call of the system is in `system.rt`, or is named as missing.
+    /// Every operation that is a call of the system is in `system.rt`.
     #[test]
     fn no_operation_is_forgotten() {
-        let module = lang::Module::read(text(), true);
+        let module = lang::Module::read(text(), lang::Has::ALL);
         for row in vow_ir::SYS_TABLE.iter().filter(|r| r.op < SysOp::Processor) {
             let there = module.functions.contains_key(&format!("sys_{:?}", row.op).to_lowercase());
-            assert!(there != (MISSING.contains(&row.op) || REFUSED.contains(&row.op)), "{:?}", row.op);
+            assert!(there, "{:?}", row.op);
         }
     }
 
@@ -579,12 +577,12 @@ mod tests {
     /// Every function of `system.rt` can be translated, also those that no program asks for yet.
     #[test]
     fn system_rt_is_in_the_language() {
-        for sockets in [false, true] {
+        for has in [lang::Has::NOTHING, lang::Has::ALL] {
             let mut asm = Asm::default();
             let uses = Uses::default();
             start(&mut asm, &uses, Settings { most_memory: None }, 0);
             let w = used(&mut asm);
-            let module = lang::Module::read(text(), sockets);
+            let module = lang::Module::read(text(), has);
             let names = module.names();
             w.asked.extend(0..names.len());
             for name in &names {
