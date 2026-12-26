@@ -151,7 +151,7 @@ impl<'s> Statements<'s> {
                 }
                 return;
             };
-            let mut l = Look::new(self, s.span.file, declared);
+            let mut l = Look::new(self, s, declared);
             if let Err(part) = what(&mut l, s) {
                 let msg = format!("the checked statement of `{name}` does not say what the file says: {part}");
                 wrong.push(Diag::new(E_STATEMENT, s.span, msg));
@@ -270,8 +270,8 @@ enum Base<'b> {
 
 pub(crate) struct Look<'p, 's, 'd> {
     pub(crate) all: &'p Statements<'s>,
-    /// The file of the statement.
-    file: u32,
+    /// The statement, for what is declared before it.
+    of: &'p Statement<'s>,
     pub(crate) declared: Declared<'d>,
     /// The names in scope, the innermost last. `_` is one that nothing finds.
     pub(crate) names: Vec<(&'p str, Means<'p, 's>)>,
@@ -341,10 +341,10 @@ impl<'p, 's, 'd> Look<'p, 's, 'd>
 where
     's: 'p,
 {
-    fn new(all: &'p Statements<'s>, file: u32, declared: Declared<'d>) -> Self {
+    fn new(all: &'p Statements<'s>, of: &'p Statement<'s>, declared: Declared<'d>) -> Self {
         Look {
             all,
-            file,
+            of,
             declared,
             names: Vec::new(),
             depth: 0,
@@ -819,8 +819,8 @@ where
         }
     }
 
-    /// What `path`, which has more than one part, means (3.5): a declaration that is no constant comes first, then a variable, then
-    /// a constant with a part of the name, then one with all of it. Another meaning is there if this depends on what the file
+    /// What `path`, which has more than one part, means (3.5): an earlier declaration that is no constant comes first, then a variable,
+    /// then a constant with a part of the name, then one with all of it. Another meaning is there if this depends on what the file
     /// imports, which is not read here.
     pub(crate) fn means(&self, path: &[&str]) -> (Path<'p, 's>, Option<Path<'p, 's>>) {
         let name = path.join(".");
@@ -838,7 +838,7 @@ where
         }
         let fields = variable.or_else(|| part().map(Path::Constant));
         let is_builtin = BUILTINS.iter().any(|(b, _)| *b == name);
-        if !is_builtin && (self.declared)(&name).is_none() {
+        if !is_builtin && ((self.declared)(&name).is_none() || self.is_later(&name)) {
             return (fields.unwrap_or(Path::Global), None);
         }
         // A constant has the field, or nothing has that name.
@@ -857,8 +857,22 @@ where
 
     /// Whether the declaration `name` is in the file of this statement.
     fn is_here(&self, name: &str) -> bool {
-        let of = |name: &str| self.all.find(name).map(|s| s.span.file == self.file);
-        of(name).or_else(|| of(name.rsplit_once('.')?.0)).unwrap_or(false)
+        self.declares(name).is_some_and(|s| s.span.file == self.of.span.file)
+    }
+
+    /// The statement that declares `name`, which can be a constructor.
+    fn declares(&self, name: &str) -> Option<&'p Statement<'s>> {
+        self.all.find(name).or_else(|| self.all.find(name.rsplit_once('.')?.0))
+    }
+
+    /// Whether the file declares `name` and has not yet where this statement stands. Of itself, a declaration can mention only the type
+    /// that it is. All that is written for the words of one `derive` is at that place, and there only its own name is new.
+    fn is_later(&self, name: &str) -> bool {
+        let Some(s) = self.declares(name) else { return false };
+        if s.name == self.of.name {
+            return s.name != name || !matches!(s.says, Says::Data { .. });
+        }
+        s.span.file == self.of.span.file && s.span.start > self.of.span.start && !(s.derived && self.of.derived)
     }
 
     fn path(&mut self, path: &'p [&'s str], t: &TermRef) -> bool {
