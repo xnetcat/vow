@@ -89,6 +89,12 @@ links. The order within a part is not a schedule. Times compared with other lang
 
 ## Speed
 
+- **SHA-1, SHA-512, BLAKE3 and the CRCs use no instruction made for them**, though most processors have some. SHA-1 and SHA-512 take about four and two
+  times what OpenSSL takes. `hard.multiply_once` multiplies without carries, but only as GHASH needs it, and is a `proc`, while `checksum.crc32` is a `fn`:
+  folding needs the plain product of two words as a `fn`.
+- **A `fn` cannot ask what the processor has.** Base64 with a table of 16 bytes (`shuffle`) would take half as long with AVX2 and several times as long without
+  vectors, so `std/encoding.vow` does without.
+- **gzip's `Level.fast` packs about 8% larger than libdeflate's first level**, and texts under 10 KB take 1.3 to 2 times as long at `usual` as they took in 0.2.
 - **Maps lose to C**, because keys and values are kept apart from the index: a lookup is two dependent
   memory accesses.
 - **Straight-line code is vectorised four numbers at a time only with AVX2.** AVX-512 is not used. Divisions by unknown numbers are
