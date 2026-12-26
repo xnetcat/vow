@@ -1,0 +1,162 @@
+//! SQLite in Vow against the C library: what once was damage or another answer. The answers are those of SQLite 3.45.1.
+//! Where the program `sqlite3` is installed it looks at the files, too.
+
+mod outside;
+
+use outside::*;
+use std::process::Command;
+
+fn shell(dir: &Dir, file: &str, text: &str) -> String {
+    let ran = program("crates/cli/tests/db/sh.vow").run(Target::Native, &[file], text.as_bytes(), &dir.0);
+    assert_eq!(ran.status, Some(0), "{text}: {}", ran.lossy());
+    String::from_utf8_lossy(&ran.stdout).into_owned()
+}
+
+/// What the shell of the C library answers, None where it is not installed.
+fn in_c(dir: &Dir, file: &str, text: &str) -> Option<String> {
+    let out = Command::new("sqlite3").args(["-list", "-nullvalue", "NULL"]).arg(dir.path(file)).arg(text).output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+}
+
+/// Both find nothing wrong with the file.
+fn is_whole(dir: &Dir, file: &str, what: &str) {
+    assert_eq!(shell(dir, file, "pragma integrity_check;"), "ok\n", "{what}");
+    if let Some(c) = in_c(dir, file, "pragma integrity_check") {
+        assert_eq!(c, "ok\n", "the C library after {what}");
+    }
+}
+
+// ----- Damage ---------------------------------------------------------------------------
+
+/// xorshift64*.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) as usize % n
+    }
+
+    /// A text that needs no page of its own, or one, or several.
+    fn long(&mut self) -> String {
+        "x".repeat([0, 5, 60, 600, 1100, 4200, 9000][self.below(7)])
+    }
+
+    /// A statement. Whether it fits the tables that are there is left to chance.
+    fn statement(&mut self) -> String {
+        let (t, other, c, long) = (self.below(3), self.below(3), self.below(3), self.long());
+        match self.below(13) {
+            0 | 1 => format!("create table t{t}(id integer primary key, a, b text default '{long}', c)"),
+            2 => format!("alter table t{t} add column d{c} text default '{long}'"),
+            3 => format!("alter table t{t} rename column b to b{}", &long[..long.len().min(600)]),
+            4 => format!("alter table t{t} rename to t{other}"),
+            5 => format!("alter table t{t} drop column d{c}"),
+            6 | 7 => format!("drop table t{t}"),
+            8 => format!("create index i{c} on t{t}(a, c || '{long}')"),
+            9 => format!("drop index i{c}"),
+            10 => format!("insert into t{t}(a, c) values (1, '{long}'), ('{long}', 2), (3, 'short')"),
+            11 => format!("delete from t{t} where id % 3 <> {c}"),
+            _ => format!("update t{t} set a = '{long}' where id % 3 = {c}"),
+        }
+    }
+}
+
+/// Statements that change the schema, among others, with texts that fit into a page and texts that do not. A copy of page 1, which has
+/// the list of unused pages, was written back after a page had been taken or given back; and the only row of the schema that was not
+/// on page 1 left an empty page when it was deleted. Both are damage.
+#[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
+fn a_schema_that_changes_does_no_damage() {
+    let churn = |size: usize| {
+        let dir = Dir::new("churn");
+        shell(
+            &dir,
+            "a.db",
+            &format!("pragma page_size={size}; create table old(b); insert into old values(zeroblob(9000)); drop table old;"),
+        );
+        let mut r = Rng(size as u64);
+        for i in 0..50 {
+            let text = r.statement();
+            let got = shell(&dir, "a.db", &format!("{text};\npragma integrity_check;"));
+            let what = format!("{size}, statement {i}: {}..", &text[..text.len().min(80)]);
+            assert!(got.ends_with("ok\n") && !got.contains("damaged"), "{what}: {got}");
+            if let Some(c) = in_c(&dir, "a.db", "pragma integrity_check") {
+                assert_eq!(c, "ok\n", "the C library after {what}");
+            }
+        }
+    };
+    std::thread::scope(|s| {
+        for size in [512, 1024, 4096] {
+            s.spawn(move || churn(size));
+        }
+    });
+}
+
+/// Each statement on the text of a table that is longer than a page, with and without unused pages.
+#[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
+fn a_long_definition_can_change() {
+    let dir = Dir::new("definitions");
+    for (size, long) in [(512, "x".repeat(700)), (4096, "x".repeat(4200)), (4096, "x".repeat(13000))] {
+        for old in ["", "create table old(b); insert into old values(zeroblob(9000)); drop table old;"] {
+            for change in [
+                "alter table t add column d",
+                "alter table t drop column c",
+                "alter table t rename column b to e",
+                "alter table t rename to u",
+                "drop table t",
+                "create index i on t(c); drop table t",
+            ] {
+                let _ = std::fs::remove_file(dir.path("a.db"));
+                let text = format!(
+                    "pragma page_size={size}; {old} create table t(a default '{long}', b, c); {change}; create table n(b); \
+                     insert into n values(zeroblob(1500)), (zeroblob(1500)), (zeroblob(1500)); select count(*) from n;"
+                );
+                assert_eq!(shell(&dir, "a.db", &text), "3\n", "{size}, {change}");
+                is_whole(&dir, "a.db", &format!("{size}, {change}"));
+            }
+        }
+    }
+}
+
+/// `integrity_check` sees an empty page below another one, which the C library takes for damage.
+#[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
+fn an_empty_page_in_a_tree_is_damage() {
+    let dir = Dir::new("empty");
+    // The text does not fit beside the head of the file, so its row is on a page below page 1.
+    let made = format!("pragma page_size=512; create table t(a, b default '{}');", "x".repeat(360));
+    assert_eq!(shell(&dir, "a.db", &made), "");
+    let mut bytes = std::fs::read(dir.path("a.db")).expect("read");
+    assert_eq!((bytes[100], &bytes[103..105]), (5, &[0, 0][..]), "page 1 has one page below it");
+    let leaf = 512 * (u32::from_be_bytes(bytes[108..112].try_into().expect("four bytes")) as usize - 1);
+    // No cells, and nothing where they were.
+    bytes[leaf + 1..leaf + 8].copy_from_slice(&[0, 0, 0, 0, 2, 0, 0]);
+    std::fs::write(dir.path("a.db"), bytes).expect("write");
+    let got = shell(&dir, "a.db", "pragma integrity_check;");
+    assert!(got.contains("is empty"), "{got}");
+}
+
+/// A file whose pages have a map (`auto_vacuum`) is read and never written, also by the first statement on a connection, which has not
+/// read page 1 yet.
+#[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
+fn a_file_with_auto_vacuum_is_not_written() {
+    let dir = Dir::new("vacuum");
+    assert_eq!(shell(&dir, "a.db", "create table t(a); insert into t values(7);"), "");
+    let mut bytes = std::fs::read(dir.path("a.db")).expect("read");
+    bytes[52..56].copy_from_slice(&[0, 0, 0, 3]);
+    std::fs::write(dir.path("a.db"), &bytes).expect("write");
+    for write in
+        ["insert into t values(8);", "drop table t;", "create table u(a);", "pragma user_version = 3;", "pragma journal_mode = wal;"]
+    {
+        for text in [write.to_string(), format!("select a from t; {write}"), format!("begin; {write} commit;")] {
+            let got = shell(&dir, "a.db", &text);
+            assert!(got.contains("a database with `auto_vacuum` can only be read"), "{text}: {got}");
+            assert_eq!(shell(&dir, "a.db", "select a from t;"), "7\n");
+            assert!(std::fs::read(dir.path("a.db")).expect("read") == bytes, "{text}");
+        }
+    }
+}

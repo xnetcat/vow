@@ -10,6 +10,7 @@ vow-backend:test:par	174
 vow-cli:test:stdlib	170
 vow-cli:test:parallel	150
 vow-cli:test:crypto	136
+vow-cli:test:sqlite	120
 vow-lower:test:strangers	127
 vow-cli:test:wasm_threads	145
 vow-lower:test:task	122
