@@ -2747,3 +2747,288 @@ run	{ print gsub(/[]a[]/, "<&>"), $0 }
 in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
 out	7 <a>-b <[>c&d<]> ~e~ x<]>y &&--~~ <a>ei<]>xyz<]>
 status	0
+# The same, and what is wrong in braces.
+run	{ print gsub(/[a-z-9]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	1
+run	{ print gsub(/[a-c-e]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	1
+run	{ print gsub(/[a-z-[:digit:]]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	1
+run	{ print gsub(/[[:digit:]-z]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	1
+run	{ print gsub(/[a-z---]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	9 <a><-><b>9[<z>] <a>{2,1} <a><a> <a>{} <a>{1
+status	0
+run	{ print gsub(/[a-z--]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	1
+run	{ print gsub(/[a-[.z.]-9]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	1
+run	{ print gsub(/[a-z-]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	9 <a><-><b>9[<z>] <a>{2,1} <a><a> <a>{} <a>{1
+status	0
+run	{ print gsub(/[-a-c]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	8 <a><-><b>9[z] <a>{2,1} <a><a> <a>{} <a>{1
+status	0
+run	{ print gsub(/[^-a]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	18 a-<b><9><[><z><]>< >a<{><2><,><1><}>< >aa< >a<{><}>< >a<{><1>
+status	0
+run	{ print gsub(/[]-a]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	7 <a>-b9[z<]> <a>{2,1} <a><a> <a>{} <a>{1
+status	0
+run	{ print gsub(/[+--]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	2 a<->b9[z] a{2<,>1} aa a{} a{1
+status	0
+run	{ print gsub(/[--]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	1 a<->b9[z] a{2,1} aa a{} a{1
+status	0
+run	{ print gsub(/[---]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	1 a<->b9[z] a{2,1} aa a{} a{1
+status	0
+run	{ print gsub(/[----]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	1 a<->b9[z] a{2,1} aa a{} a{1
+status	0
+run	{ print gsub(/[a-c&-]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	8 <a><-><b>9[z] <a>{2,1} <a><a> <a>{} <a>{1
+status	0
+run	{ print gsub(/a{2,1}/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	1
+run	{ print gsub(/a{}/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	1
+run	{ print gsub(/a{1/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	1 a-b9[z] a{2,1} aa a{} <a{1>
+status	0
+run	{ print gsub(/a{,}/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	20 <a>-<>b<>9<>[<>z<>]<> <a>{<>2<>,<>1<>}<> <aa> <a>{<>}<> <a>{<>1<>
+status	0
+run	{ print gsub(/a{2,1}{/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	1
+run	{ print gsub(/(/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	1
+run	{ print gsub(/[[:foo:]]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	1
+run	{ print gsub("[a-z-9]", "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	2
+run	{ print gsub("a{2,1}", "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	2
+run	{ x = "("; print $0 ~ x }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	2
+# In gawk `---` in a class is one `-`, and no range.
+run	{ print gsub(/[a---c]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	7 <a><->b9[z] <a>{2,1} <a><a> <a>{} <a>{1
+status	0
+run	{ print gsub(/[a---]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	7 <a><->b9[z] <a>{2,1} <a><a> <a>{} <a>{1
+status	0
+run	{ print gsub(/[a----c]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	14 <a><-><b><9><[>z<]> <a>{<2>,<1>} <a><a> <a>{} <a>{<1>
+status	0
+run	{ print gsub(/[+---]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	1 a<->b9[z] a{2,1} aa a{} a{1
+status	0
+run	{ print gsub(/[a-z-----]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	9 <a><-><b>9[<z>] <a>{2,1} <a><a> <a>{} <a>{1
+status	0
+run	{ print gsub(/[----^]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	7 a<->b<9><[>z<]> a{<2>,<1>} aa a{} a{<1>
+status	0
+run	{ print gsub(/[z---]]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	1 a-b9[<z]> a{2,1} aa a{} a{1
+status	0
+# A `*`, `+`, `?` or `{` with nothing in front of it, or with a place such as `^`, is a character.
+run	{ print gsub(/+/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	2 <+>a*a?a{2}{1}aa^<+>$*
+status	0
+run	{ print gsub(/*/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	2 +a<*>a?a{2}{1}aa^+$<*>
+status	0
+run	{ print gsub(/?/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 +a*a<?>a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/+a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 <+a>*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/*a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 +a<*a>?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/?a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 +a*a<?a>{2}{1}aa^+$*
+status	0
+run	{ print gsub(/^+/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 <+>a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/^+a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 <+a>*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/^*a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	0 +a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/^?a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	0 +a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/^*/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	0 +a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/(+a)/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 <+a>*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/(*a|?a)/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	2 +a<*a><?a>{2}{1}aa^+$*
+status	0
+run	{ print gsub(/(^+a)/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 <+a>*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/\\y+/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	0 +a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/\\y*a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 +a<*a>?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/\\ya*/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	8 +<a>*<a>?<a>{<>2<>}{<>1<>}<aa>^+$*
+status	0
+run	{ print gsub(/$+/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	0 +a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/$*/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	0 +a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/^{2}a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	0 +a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/\\y{1}/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	0 +a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/a|+a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	5 <+a>*<a>?<a>{2}{1}<a><a>^+$*
+status	0
+run	{ print gsub(/^+*/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 <+>a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/^**/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 <>+a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/++a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 <+a>*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/^^*/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	0 +a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/\\B{1}/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 +a*a?a{2}<{1}>aa^+$*
+status	0
+run	{ print gsub(/{2}/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 +a*a?a<{2}>{1}aa^+$*
+status	0
+run	{ print gsub(/({1})/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 +a*a?a{2}<{1}>aa^+$*
+status	0
+run	{ print gsub(/()*a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	5 +<a>*<a>?<a>{2}{1}<a><a>^+$*
+status	0
+run	{ print gsub(/(|a)+/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	14 <>+<a>*<a>?<a>{<>2<>}<>{<>1<>}<aa>^<>+<>$<>*<>
+status	0
+run	{ print gsub(/(^)*/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	19 <>+<>a<>*<>a<>?<>a<>{<>2<>}<>{<>1<>}<>a<>a<>^<>+<>$<>*<>
+status	0
+run	{ print gsub(/(^){2}/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 <>+a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/\\+*/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	17 <+>a<>*<>a<>?<>a<>{<>2<>}<>{<>1<>}<>a<>a<>^<+>$<>*<>
+status	0
+run	{ print gsub(/+{2}/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	0 +a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/a|*/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	7 +<a><*><a>?<a>{2}{1}<a><a>^+$<*>
+status	0
+run	{ print gsub(/(*)/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	2 +a<*>a?a{2}{1}aa^+$<*>
+status	0
+run	{ print gsub(/a**/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	14 <>+<a>*<a>?<a>{<>2<>}<>{<>1<>}<aa>^<>+<>$<>*<>
+status	0
+run	{ print gsub(/a{1}{2}/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 +a*a?a{2}{1}<aa>^+$*
+status	0
+run	{ print gsub(/a$+b/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	0 +a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/|+a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	17 <+a>*<>a<>?<>a<>{<>2<>}<>{<>1<>}<>a<>a<>^<>+<>$<>*<>
+status	0

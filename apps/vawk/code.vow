@@ -224,15 +224,17 @@ fn vawk.constant(g: vawk.Gen, v: vawk.Value) -> vawk.At {
 // A variable without a name.
 fn vawk.hidden(g: vawk.Gen) -> vawk.At { vawk.constant(g, vawk.Value.none) }
 
-proc vawk.regex(g: vawk.Gen, ref s: Str, at: i64) -> vawk.At {
+// `own`: it stands between slashes, so that gawk finds what is wrong with it while it reads the program.
+proc vawk.regex(g: vawk.Gen, ref s: Str, at: i64, own: Bool) -> vawk.At {
   let n = map.get(g.known, s, -1);
   if 0 <= n {
     vawk.At.at(g, n)
   } else {
     match posix.compile(s, posix.Options.options(2, false, false, g.utf8, false, false)) {
-      error(why) => vawk.At.at(
-        vawk.refuse(g, at, std.append(why, ", in this regular expression")), 0
-      ),
+      error(why) => {
+        let why = std.append(why, ", in this regular expression");
+        vawk.At.at(if own { vawk.misread(g, at, why) } else { vawk.refuse(g, at, why) }, 0)
+      },
       ok(r) => {
         let n = vec.len(g.regs);
         vawk.At.at(g with { regs = vec.push(g.regs, r), known = map.set(g.known, s, n) }, n)
@@ -246,7 +248,7 @@ proc vawk.regex_of(g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, i: i64) -> 
   let n = vawk.unwrapped(t, i, 9);
   if n.op == 'r' || n.op == 's' {
     let s = vawk.text_of(w, n.a);
-    let r = vawk.regex(g, s, n.at);
+    let r = vawk.regex(g, s, n.at, n.op == 'r');
     Str.drop(s);
     r
   } else {

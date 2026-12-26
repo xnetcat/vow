@@ -440,6 +440,9 @@ fn posix.token(ref p: Str, i: i64, o: posix.Options, first: Bool) -> posix.Token
         other => other,
       }
     }
+  } else if first && o.syntax == 2 && (c == '*' || c == '+' || c == '?' || c == '{') {
+    // With nothing in front of them these are characters in gawk.
+    itself
   } else if c == '[' {
     posix.Token.bracket(next)
   } else if c == '.' {
@@ -482,7 +485,7 @@ fn posix.token(ref p: Str, i: i64, o: posix.Options, first: Bool) -> posix.Token
 type posix.Counts { counts(least: i64, most: i64, next: i64), wrong(why: i64) }
 
 // What stands in braces, from `i` on. `wrong(0)`: it does not end, `wrong(1)`: it is no pair of numbers,
-// `wrong(2)`: they are too large.
+// `wrong(2)`: they are too large, `wrong(3)`: it is empty, or the second is less than the first.
 fn posix.counts(ref p: Str, i: i64, syntax: i64) -> posix.Counts {
   let a = posix.digits(p, i, 10, 0, 9);
   let comma = text.byte_at(p, a.next) == ',';
@@ -498,7 +501,7 @@ fn posix.counts(ref p: Str, i: i64, syntax: i64) -> posix.Counts {
   if !ends {
     posix.Counts.wrong(if text.byte_at(p, b.next) < 0 { 0 } else { 1 })
   } else if none && !comma || !open && b.n < a.n {
-    posix.Counts.wrong(1)
+    posix.Counts.wrong(3)
   } else if 32767 < a.n || 32767 < b.n {
     posix.Counts.wrong(2)
   } else {
@@ -616,12 +619,19 @@ proc posix.folded(v: vec.Vec(posix.Range), utf8: Bool) -> vec.Vec(posix.Range) {
 
 type posix.Member { char(c: i64, next: i64), named(from: i64, to: i64, next: i64), end, bad_name }
 
+// In gawk `---` in a class is the character `-`, which begins or ends no range with what stands before it.
+fn posix.is_dashes(ref p: Str, i: i64, o: posix.Options) -> Bool {
+  o.syntax == 2 && text.matches_at(p, "---", i)
+}
+
 // One member of a class at `i`: a character, also as `[.x.]` or `[=x=]`, or the place of the name in `[:name:]`.
 fn posix.member(ref p: Str, i: i64, o: posix.Options) -> posix.Member {
   let c = text.byte_at(p, i);
   let b = text.byte_at(p, i + 1);
   if c < 0 {
     posix.Member.end
+  } else if posix.is_dashes(p, i, o) {
+    posix.Member.char(c, i + 3)
   } else if c == '[' && (b == ':' || b == '.' || b == '=') {
     let close = if b == ':' {
       text.find(p, ":]", i + 2)
@@ -712,8 +722,15 @@ proc posix.class(ref p: Str, i: i64, o: posix.Options) -> posix.Class {
           }
         },
         char(lo, next) => {
-          if text.byte_at(p, next) == '-' && text.byte_at(p, next + 1) != ']'
-            && 0 <= text.byte_at(p, next + 1) {
+          let range = text.byte_at(p, next) == '-' && !posix.is_dashes(p, next, o)
+            && text.byte_at(p, next + 1) != ']' && 0 <= text.byte_at(p, next + 1);
+          // A `-` stands for itself at the beginning, at the end and in a range. What POSIX leaves open is an error, as in GNU sed and gawk.
+          if start < i && next == i + 1 && text.byte_at(p, i) == '-' && text.byte_at(p, next) != ']'
+            && 0 <= text.byte_at(p, next) {
+            break(posix.no_class(v, "Invalid range end"))
+          } else if range && (text.matches_at(p, "[=", i) || text.matches_at(p, "[=", next + 1)) {
+            break(posix.no_class(v, "Invalid range end"))
+          } else if range {
             match posix.member(p, next + 1, o) {
               end => break(posix.no_class(v, Str.clone(open))),
               bad_name => break(posix.no_class(v, "Invalid collation character")),
@@ -861,31 +878,34 @@ rec {
         } else {
           break(posix.stop(t, "Unmatched ) or \\)"))
         },
-        // In front of everything these stand for nothing in awk.
-        star(next) => if first && o.syntax == 2 {
-          continue(next, t, all, first)
-        } else {
-          break(posix.stop(t, "Invalid preceding regular expression"))
-        },
-        plus(next) => if first && o.syntax == 2 {
-          continue(next, t, all, first)
-        } else {
-          break(posix.stop(t, "Invalid preceding regular expression"))
-        },
-        quest(next) => if first && o.syntax == 2 {
-          continue(next, t, all, first)
-        } else {
-          break(posix.stop(t, "Invalid preceding regular expression"))
-        },
+        star(_) => break(posix.stop(t, "Invalid preceding regular expression")),
+        plus(_) => break(posix.stop(t, "Invalid preceding regular expression")),
+        quest(_) => break(posix.stop(t, "Invalid preceding regular expression")),
         _ => match posix.atom(p, i, o, t, depth, first) {
           wrong(why) => break(posix.Parsed.wrong(why)),
           ok(t, x, i) => {
-            // In the basic syntax a `*` after `^` is a character.
-            let anchor = match posix.node_at(t, x) {
-              look(k) => o.syntax == 0 && (k == 1 || k == 3),
+            // What finds a place cannot be repeated: a `*` after `^` is a character in the basic syntax, and all signs after all of them are in awk.
+            let look = match posix.node_at(t, x) {
+              look(k) => o.syntax != 0 || k == 1 || k == 3,
               _ => false,
             };
-            match (if anchor { posix.Parsed.ok(t, x, i) } else { posix.repeated(p, i, o, t, x) }) {
+            let repeated = match posix.token(p, i, o, false) {
+              star(_) => true,
+              plus(_) => true,
+              quest(_) => true,
+              brace(_) => true,
+              _ => false,
+            };
+            let anchor = look && o.syntax != 1;
+            match (
+              if look && repeated && o.syntax == 1 {
+                posix.stop(t, "Invalid preceding regular expression")
+              } else if anchor {
+                posix.Parsed.ok(t, x, i)
+              } else {
+                posix.repeated(p, i, o, t, x)
+              }
+            ) {
               wrong(why) => break(posix.Parsed.wrong(why)),
               ok(t, x, i) => {
                 let made(t, all) = posix.join(t, all, x);
@@ -934,7 +954,7 @@ rec {
             break(posix.Parsed.ok(t, x, i))
           } else if why == 0 {
             break(posix.stop(t, "Unmatched \\{"))
-          } else if why == 1 {
+          } else if why != 2 {
             break(posix.stop(t, "Invalid content of \\{\\}"))
           } else {
             break(posix.stop(t, "Regular expression too big"))

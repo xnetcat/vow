@@ -3444,3 +3444,333 @@ run	-E	s/([]a[])+/<&>/g
 in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
 out	<a>-b <[>c&d<]> ~e~ x<]>y &&--~~ <a>ei<]>xyz<]>
 status	0
+# A `-` stands for itself at the beginning and the end of a class alone, and at the ends of a range.
+run	s/[a-z-9]/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+err	sed: -e expression #1, char 15: Invalid range end
+status	1
+run	-E	s/[a-z-9]+/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+err	sed: -e expression #1, char 16: Invalid range end
+status	1
+run	s/[a-c-e]/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+err	sed: -e expression #1, char 15: Invalid range end
+status	1
+run	-E	s/[a-c-e]+/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+err	sed: -e expression #1, char 16: Invalid range end
+status	1
+run	s/[a-z-[:digit:]]/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+err	sed: -e expression #1, char 23: Invalid range end
+status	1
+run	-E	s/[a-z-[:digit:]]+/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+err	sed: -e expression #1, char 24: Invalid range end
+status	1
+run	s/[[:digit:]-z]/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+err	sed: -e expression #1, char 21: Invalid range end
+status	1
+run	-E	s/[[:digit:]-z]+/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+err	sed: -e expression #1, char 22: Invalid range end
+status	1
+run	s/[a-z---]/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+err	sed: -e expression #1, char 16: Invalid range end
+status	1
+run	-E	s/[a-z---]+/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+err	sed: -e expression #1, char 17: Invalid range end
+status	1
+run	s/[a-z--]/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+err	sed: -e expression #1, char 15: Invalid range end
+status	1
+run	-E	s/[a-z--]+/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+err	sed: -e expression #1, char 16: Invalid range end
+status	1
+run	s/[a-[.z.]-9]/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+err	sed: -e expression #1, char 19: Invalid range end
+status	1
+run	-E	s/[a-[.z.]-9]+/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+err	sed: -e expression #1, char 20: Invalid range end
+status	1
+run	s/[a-z-]/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	<a><-><b>9[<z>] <a>{2,1} <a><a> <a>{} <a>{1
+status	0
+run	-E	s/[a-z-]+/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	<a-b>9[<z>] <a>{2,1} <aa> <a>{} <a>{1
+status	0
+run	s/[-a-c]/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	<a><-><b>9[z] <a>{2,1} <a><a> <a>{} <a>{1
+status	0
+run	-E	s/[-a-c]+/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	<a-b>9[z] <a>{2,1} <aa> <a>{} <a>{1
+status	0
+run	s/[^-a]/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	a-<b><9><[><z><]>< >a<{><2><,><1><}>< >aa< >a<{><}>< >a<{><1>
+status	0
+run	-E	s/[^-a]+/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	a-<b9[z] >a<{2,1} >aa< >a<{} >a<{1>
+status	0
+run	s/[]-a]/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	<a>-b9[z<]> <a>{2,1} <a><a> <a>{} <a>{1
+status	0
+run	-E	s/[]-a]+/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	<a>-b9[z<]> <a>{2,1} <aa> <a>{} <a>{1
+status	0
+run	s/[+--]/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	a<->b9[z] a{2<,>1} aa a{} a{1
+status	0
+run	-E	s/[+--]+/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	a<->b9[z] a{2<,>1} aa a{} a{1
+status	0
+run	s/[--]/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	a<->b9[z] a{2,1} aa a{} a{1
+status	0
+run	-E	s/[--]+/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	a<->b9[z] a{2,1} aa a{} a{1
+status	0
+run	s/[---]/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	a<->b9[z] a{2,1} aa a{} a{1
+status	0
+run	-E	s/[---]+/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	a<->b9[z] a{2,1} aa a{} a{1
+status	0
+run	s/[----]/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	a<->b9[z] a{2,1} aa a{} a{1
+status	0
+run	-E	s/[----]+/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	a<->b9[z] a{2,1} aa a{} a{1
+status	0
+run	s/[a-c&-]/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	<a><-><b>9[z] <a>{2,1} <a><a> <a>{} <a>{1
+status	0
+run	-E	s/[a-c&-]+/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	<a-b>9[z] <a>{2,1} <aa> <a>{} <a>{1
+status	0
+run	--posix	s/[a-z-9]/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+err	sed: -e expression #1, char 15: Invalid range end
+status	1
+run	-E	s/a{2,1}/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+err	sed: -e expression #1, char 14: Invalid content of \\{\\}
+status	1
+run	-E	s/a{}/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+err	sed: -e expression #1, char 11: Invalid content of \\{\\}
+status	1
+run	-E	s/a{1/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+err	sed: -e expression #1, char 11: Unmatched \\{
+status	1
+run	-E	s/a{,}/<&>/g
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	<a>-<>b<>9<>[<>z<>]<> <a>{<>2<>,<>1<>}<> <aa> <a>{<>}<> <a>{<>1<>
+status	0
+# With -E a place such as `^` cannot be repeated.
+run	-E	s/+/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 9: Invalid preceding regular expression
+status	1
+run	-E	s/*/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 9: Invalid preceding regular expression
+status	1
+run	-E	s/?/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 9: Invalid preceding regular expression
+status	1
+run	-E	s/+a/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 10: Invalid preceding regular expression
+status	1
+run	-E	s/*a/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 10: Invalid preceding regular expression
+status	1
+run	-E	s/?a/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 10: Invalid preceding regular expression
+status	1
+run	-E	s/^+/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 10: Invalid preceding regular expression
+status	1
+run	-E	s/^+a/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 11: Invalid preceding regular expression
+status	1
+run	-E	s/^*a/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 11: Invalid preceding regular expression
+status	1
+run	-E	s/^?a/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 11: Invalid preceding regular expression
+status	1
+run	-E	s/^*/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 10: Invalid preceding regular expression
+status	1
+run	-E	s/(+a)/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 12: Invalid preceding regular expression
+status	1
+run	-E	s/(*a|?a)/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 15: Invalid preceding regular expression
+status	1
+run	-E	s/(^+a)/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 13: Invalid preceding regular expression
+status	1
+run	-E	s/\\b+/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 11: Invalid preceding regular expression
+status	1
+run	-E	s/\\b*a/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 12: Invalid preceding regular expression
+status	1
+run	-E	s/\\ba*/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+out	+<a>*<a>?<a>{<>2<>}{<>1<>}<aa>^+$*
+status	0
+run	-E	s/$+/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 10: Invalid preceding regular expression
+status	1
+run	-E	s/$*/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 10: Invalid preceding regular expression
+status	1
+run	-E	s/^{2}a/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 13: Invalid preceding regular expression
+status	1
+run	-E	s/\\b{1}/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 13: Invalid preceding regular expression
+status	1
+run	-E	s/a|+a/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 12: Invalid preceding regular expression
+status	1
+run	-E	s/^+*/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 11: Invalid preceding regular expression
+status	1
+run	-E	s/^**/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 11: Invalid preceding regular expression
+status	1
+run	-E	s/++a/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 11: Invalid preceding regular expression
+status	1
+run	-E	s/^^*/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 11: Invalid preceding regular expression
+status	1
+run	-E	s/\\B{1}/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 13: Invalid preceding regular expression
+status	1
+run	-E	s/{2}/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 11: Invalid preceding regular expression
+status	1
+run	-E	s/({1})/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 13: Invalid preceding regular expression
+status	1
+run	-E	s/()*a/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+out	+<a>*<a>?<a>{2}{1}<a><a>^+$*
+status	0
+run	-E	s/(|a)+/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+out	<>+<a>*<a>?<a>{<>2<>}<>{<>1<>}<aa>^<>+<>$<>*<>
+status	0
+run	-E	s/(^)*/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+out	<>+<>a<>*<>a<>?<>a<>{<>2<>}<>{<>1<>}<>a<>a<>^<>+<>$<>*<>
+status	0
+run	-E	s/(^){2}/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+out	<>+a*a?a{2}{1}aa^+$*
+status	0
+run	-E	s/\\+*/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+out	<+>a<>*<>a<>?<>a<>{<>2<>}<>{<>1<>}<>a<>a<>^<+>$<>*<>
+status	0
+run	-E	s/+{2}/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 12: Invalid preceding regular expression
+status	1
+run	-E	s/a|*/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 11: Invalid preceding regular expression
+status	1
+run	-E	s/(*)/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 11: Invalid preceding regular expression
+status	1
+run	-E	s/a**/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+out	<>+<a>*<a>?<a>{<>2<>}<>{<>1<>}<aa>^<>+<>$<>*<>
+status	0
+run	-E	s/a{1}{2}/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+out	+a*a?a{2}{1}<aa>^+$*
+status	0
+run	-E	s/a$+b/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 12: Invalid preceding regular expression
+status	1
+run	-E	s/|+a/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 11: Invalid preceding regular expression
+status	1
+run	s/[[=a=]-z]/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 17: Invalid range end
+status	1
+run	s/[+-[=a=]]/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+err	sed: -e expression #1, char 17: Invalid range end
+status	1
+run	s/[[=a=]-]/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+out	+<a>*<a>?<a>{2}{1}<a><a>^+$*
+status	0
+run	s/[[=a=]b]/<&>/g
+in	+a*a?a{2}{1}aa^+$*\n
+out	+<a>*<a>?<a>{2}{1}<a><a>^+$*
+status	0
