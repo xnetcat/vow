@@ -1178,10 +1178,47 @@ proc tui.offsets(
   }
 }
 
+// The box with this identity, which it keeps when the boxes before it come and go, or -1.
+proc tui.with_id(ref p: placed.Plan, id: i64) -> i64 {
+  loop (i: i64 = 0) -> i64 {
+    if vec.len(p.boxes) <= i {
+      break(-1)
+    } else if placed.at(p.boxes, i).id == id {
+      break(i)
+    } else {
+      continue(i + 1)
+    }
+  }
+}
+
+// Tells the stage where each box is, for the events that come from there.
+proc tui.placing(m: stage.More, ref p: placed.Plan) -> stage.More {
+  let places = for i in 0..vec.len(p.boxes)
+    with v: vec.Vec(i64) = vec.with_capacity(vec.len(p.boxes)) {
+    let b = placed.at(p.boxes, i);
+    let word = fn(n: i64, at: i64) => i64.shl(i64.and(cells.between(-32768, n, 32767), 65535), at);
+    vec.push(
+      v,
+      i64.or(
+        i64.or(word(b.x * placed.COLUMN, 0), word(b.y * placed.ROW, 16)),
+        i64.or(word(b.w * placed.COLUMN, 32), word(b.h * placed.ROW, 48))
+      ),
+    )
+  };
+  m with {
+    places = {
+      vec.drop(m.places);
+      places
+    },
+  }
+}
+
 // Lays the picture out and paints it. The size and the place of what scrolls are not told to the program here: see `tui.settled`.
 proc tui.laid(ghost S: Own, ghost M: Type, a: tui.App(S, M)) -> tui.App(S, M) {
   let nodes = draw.flat(a.s.d);
   let focus = tui.node_at(nodes, a.s.focus);
+  let pressed = tui.node_at(a.nodes, a.held);
+  let was = placed.at(a.plan.boxes, pressed).id;
   let a = a with {
     nodes = {
       vec.drop(a.nodes);
@@ -1230,6 +1267,12 @@ proc tui.laid(ghost S: Own, ghost M: Type, a: tui.App(S, M)) -> tui.App(S, M) {
   let canvas(new, on, cx, cy) = tui.painted(s.d, nodes, plan, fields, now);
   cells.Grid.free(grid);
   vec.drop(owners);
+  // The box that was pressed may be somewhere else in the picture, and another one in its place. When it is gone, nothing is held any more.
+  let j = if pressed < 0 { -1 } else { tui.with_id(plan, was) };
+  let drag = if j < 0 { 0 } else { drag };
+  vec.drop(held);
+  let held = if j < 0 { vec.new(i64) } else { draw.path(nodes, j) };
+  let s = s with { more = tui.placing(s.more, plan) };
   tui.App.app(
     s, nodes, plan, new, on, scrolls, fields, over, held, drag, x, y, last, cx, cy, columns, rows,
     have, follow, say, ended
@@ -1366,24 +1409,75 @@ proc tui.sized(
   )
 }
 
-// What the effects that nobody answers do. Others than `ui.title`, `ui.reveal`, `ui.select` and `tui.quit` have no meaning here.
-proc tui.effects(ghost S: Own, ghost M: Type, a: tui.App(S, M)) -> tui.App(S, M) {
-  loop (a: tui.App(S, M) = a, i: i64 = 0) -> tui.App(S, M) where 0 <= i {
+// Scrolls what is around the box with this `id`, from the inside out, until it is seen.
+proc tui.show_box(ghost S: Own, ghost M: Type, a: tui.App(S, M), ref id: Str) -> tui.App(S, M) {
+  loop (a: tui.App(S, M) = a, left: i64 = 6) -> tui.App(S, M) {
+    let i = if Str.len(id) == 0 { -1 } else { stage.with_fact(a.s.d, a.nodes, -1, 3, id, 0) };
+    if i < 0 || left <= 0 {
+      break(a)
+    } else {
+      let app(
+        s, nodes, plan, grid, owners, scrolls, fields, over, held, drag, x, y, last, cx, cy,
+        columns, rows, have, follow, say, ended
+      ) = a;
+      let moved(scrolls, did) = tui.reveal(scrolls, plan, i);
+      let a = tui.App.app(
+        s, nodes, plan, grid, owners, scrolls, fields, over, held, drag, x, y, last, cx, cy,
+        columns, rows, have, follow, say, ended
+      );
+      if did { continue(tui.laid(a), left - 1) } else { break(a) }
+    }
+  }
+}
+
+fn tui.without(m: stage.More, i: i64) -> stage.More {
+  m with {
+    todo = if 0 <= i && i < vec.len(m.todo) {
+      let removed(rest, t) = vec.remove(m.todo, i);
+      stage.free_todo(t);
+      rest
+    } else {
+      m.todo
+    },
+  }
+}
+
+// Shows the state, and then does the effects that nobody answers, each once: `ui.title`, `ui.reveal` and `tui.quit`. What the boxes were told when it was
+// shown may have asked for some of them.
+proc tui.settle(
+  ghost S: Own, ghost M: Type, a: tui.App(S, M),
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> tui.App(S, M) {
+  loop (a: tui.App(S, M) = tui.settled(a, update, show), i: i64 = 0, left: i64 = 100) -> tui.App(
+    S, M
+  )
+    where 0 <= i {
     if i < vec.len(a.s.more.todo) {
       let kind = a.s.more.todo[i].kind;
-      if kind == 18 {
-        let clean = term.clean(a.s.more.todo[i].a);
-        let title = placed.squeeze("", clean, 0, Str.len(clean));
-        Str.drop(clean);
-        let order = $"\x1b]2;{title}\x07";
-        Str.drop(title);
-        let a = a with { say = Str.concat(a.say, order) };
-        Str.drop(order);
-        continue(a, i + 1)
-      } else if kind == tui.QUIT {
-        continue(a with { ended = true }, i + 1)
+      if kind != 17 && kind != 18 && kind != tui.QUIT {
+        continue(a, i + 1, left)
       } else {
-        continue(a, i + 1)
+        let text = Str.clone(a.s.more.todo[i].a);
+        let a = a with { s = a.s with { more = tui.without(a.s.more, i) } };
+        let a = if kind == 18 {
+          let clean = term.clean(text);
+          let title = placed.squeeze("", clean, 0, Str.len(clean));
+          Str.drop(clean);
+          let order = $"\x1b]2;{title}\x07";
+          Str.drop(title);
+          let a = a with { say = Str.concat(a.say, order) };
+          Str.drop(order);
+          a
+        } else if kind == tui.QUIT {
+          a with { ended = true }
+        } else if 0 < left {
+          tui.settled(tui.show_box(a, text), update, show)
+        } else {
+          a
+        };
+        Str.drop(text);
+        continue(a, i, left - 1)
       }
     } else {
       break(a)
@@ -1406,7 +1500,7 @@ proc tui.begin(
     0, 0, -1000, -1, -1, 1, 1, have, true, "", false
   );
   let a = tui.sized(a, columns, rows, dark);
-  tui.settled(tui.effects(a with { s = stage.redraw(a.s, show) }), update, show)
+  tui.settle(a with { s = stage.redraw(a.s, show) }, update, show)
 }
 
 proc tui.free(ghost S: Own, ghost M: Type, a: tui.App(S, M)) -> S {
@@ -2119,11 +2213,17 @@ proc tui.down(
         let a = tui.focus(a, to, update, show);
         if b.kind == placed.FIELD { tui.put_cursor(a, b, f, x, y) } else { a }
       };
+      // A second click counts as one only where the first one was.
+      let before = tui.node_at(a.nodes, a.held);
+      let again = 0 <= before && y == a.y && std.abs(x - a.x) <= 1
+        && placed.at(a.plan.boxes, before).id
+          == placed.at(a.plan.boxes, tui.node_at(a.nodes, path)).id;
       let a = a with {
         held = {
           vec.drop(a.held);
           path
         },
+        last = if again { a.last } else { -1000 },
         drag = 1,
         x = x,
         y = y,
@@ -2163,7 +2263,7 @@ proc tui.up(
       a
     };
     let i = tui.box_of(a.nodes, tui.owner(a, x, y));
-    let a = if (lifts && moved) || i < 0 {
+    let a = if (lifts && moved) || i < 0 || a.drag == 0 {
       a
     } else {
       // Pressed is the box around both places.
@@ -2222,7 +2322,9 @@ proc tui.mouse(
     moved => if a.drag != 0 && button != 3 {
       let first = a.drag == 1 && (x != a.x || y != a.y);
       let a = if first {
-        tui.drag(a, draw.On.lift, x, y, update, show) with { drag = 2 }
+        let a = tui.drag(a, draw.On.lift, x, y, update, show);
+        let now = if a.drag == 0 { 0 } else { 2 };
+        a with { drag = now }
       } else {
         a
       };
@@ -2277,13 +2379,7 @@ proc tui.at_time(
     let i = stage.due(a.s.waits, now, 0, -1, 0);
     if i < 0 || left <= 0 {
       let a = a with { s = stage.at_time(a.s, now) };
-      break(
-        if did {
-          tui.settled(tui.effects(a with { s = stage.redraw(a.s, show) }), update, show)
-        } else {
-          a
-        }
-      )
+      break(if did { tui.settle(a with { s = stage.redraw(a.s, show) }, update, show) } else { a })
     } else {
       // One that repeats and is late by many rounds, as after a pause, comes once.
       let a = a with { s = tui.caught_up(a.s, i, now) };
@@ -2380,7 +2476,7 @@ proc tui.event(
       }
     },
   };
-  tui.settled(tui.effects(a), update, show)
+  tui.settle(a, update, show)
 }
 
 // ----- Effects with an answer -----
@@ -2588,7 +2684,7 @@ proc tui.answered(
       }
     } else {
       vec.free_all(v, fn(l) => match l { letter(id, answer) => tui.Answer.free(answer) });
-      break(tui.settled(tui.effects(a), update, show))
+      break(tui.settle(a, update, show))
     }
   }
 }

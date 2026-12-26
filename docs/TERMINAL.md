@@ -51,8 +51,9 @@ A `process.Command` is built from the program and its arguments with `process.ar
 A child is owned: a program that forgets to wait for it does not check. A program that cannot be started is the error of `process.start`, also when the system finds
 out late. It gets its three streams and no other file of this program. `process.group` and `process.session` start it apart from this terminal's signals.
 
-`process.output` and `process.feed` read until the pipes are closed. A program that the child leaves behind can keep them open, as in
-`process.shell("sleep 60 & echo done")`: give that one other streams (`>/dev/null 2>&1`).
+`process.output`, `process.feed`, and `process.run` and `process.wait` of a program with pipes read until the pipes are closed. A program that the child
+leaves behind can keep them open, as in `process.shell("sleep 60 & echo done")`: give that one other streams (`>/dev/null 2>&1`).
+`process.wait_until` returns when the child itself has ended, or when the token is stopped, such as one of `task.new_for(ns)`.
 
 `vow effects` calls this `programs`, also when a program ends itself with `process.exit`, and a package can leave it out of its `allow` ([`LANGUAGE.md`](LANGUAGE.md#44-what-a-program-reaches)).
 
@@ -75,8 +76,10 @@ proc main() {
 ```
 
 `prompt.secret` does not show what is typed. `prompt.choose` shows a list in which the arrow keys move, and gives the number of the option or -1.
-`prompt.spinner` turns until `prompt.done` or `prompt.failed`. The questions go to the standard error, so the output of the script can still go into a file. When the
-input is a pipe the answers are its lines, and when it has ended each question gives what it was given for that.
+`prompt.spinner` turns until `prompt.done` or `prompt.failed`. The questions go to the standard error, so the output of the script can still go into a file; the list of
+`prompt.choose` is drawn on the terminal itself. When the input is a pipe the answers are its lines. When it has ended, `prompt.ask` and `prompt.secret` give
+`nothing`, `prompt.choose` gives -1, and `prompt.confirm` the answer that it was given for an empty line. What somebody types before `prompt.secret` asks
+is shown, as the terminal does with everything.
 
 ## Programs that fill the terminal
 
@@ -214,8 +217,10 @@ proc main() {
 - Letters of scripts that are written from right to left stand in the order in which they come.
 - What `std/vt.vow` does not know: lines that break anew when the width changes, and what was scrolled away.
 - One terminal can be open at a time.
-- A program that calls C ([`FFI.md`](FFI.md)) has no threads and locks on Linux. There `process.start`, `process.try_wait`, `term.hold` and
-  `std/prompt.vow` work, and `term.open`, `tui.run`, `std/pty.vow`, `process.wait`, `process.wait_until`,
+- `files.vow` does not write over a file that is there when it looks. If another program makes one with the new name right after that, it is replaced: `std/fs.vow`
+  has no way to rename only when the name is free.
+- A program that calls C ([`FFI.md`](FFI.md)) has no threads and locks on Linux. There `process.start`, `process.try_wait`, `term.hold`,
+  `prompt.ask`, `prompt.secret` and `prompt.confirm` work, and `prompt.choose`, `prompt.spinner`, `term.open`, `tui.run`, `std/pty.vow`, `process.wait`, `process.wait_until`,
   `process.stop`, `process.run`, `process.output` and `process.feed` are `E3900`.
 - In a library for C, `process.output`, `process.feed` and `process.wait` serve one pipe after the other. A program that writes more to its errors than a pipe holds
   (64 KiB on Linux), or does so before it has read its input, waits for ever: give its errors a file with `process.errors_to` there.

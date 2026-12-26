@@ -48,6 +48,9 @@ proc show(ref p: pty.Pty) {
   Str.drop(s)
 }
 
+// Whatever comes before it, the answer counts.
+proc patient() { print_line(prompt.confirm("Sure?", false)) }
+
 proc drives(path: Str) {
   match pty.start(process.command(path), 40, 18) {
     error(code) => print_line(code),
@@ -56,8 +59,8 @@ proc drives(path: Str) {
       pty.press(p, "Enter");
       let p = pty.wait_text(p, "Place", LONG);
       pty.write(p, "Köln\r");
+      // At once: who sees the question may answer.
       let p = pty.wait_text(p, "Password", LONG);
-      let p = pty.settle(p, 200000000);
       pty.write(p, "geheim\r");
       let p = pty.wait_text(p, "Sure?", LONG);
       pty.write(p, "what\r");
@@ -92,7 +95,11 @@ proc main() -> i64 {
     },
     ok(names) => {
       let v = text.to_vec(names);
-      if 1 < vec.len(v) { drives(Str.clone(v[1])) } else { asks() }
+      if 1 < vec.len(v) {
+        drives(Str.clone(v[1]))
+      } else {
+        if vec.len(v) == 1 { patient() } else { asks() }
+      }
       vec.free_all(v, Str.drop);
       0
     },

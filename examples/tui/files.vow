@@ -15,11 +15,12 @@ type File : Own { file(name: Str, folder: Bool, size: i64) } derive (free)
 
 type Asks { nothing, folder, name, remove } derive (eq)
 
+// `dir` is the folder that `files` are in. `next`: the one whose list is on its way, or empty; until it is there nothing is opened, named or removed.
 // `after`: the name of the file to choose when the list has come. `round`: how many lists have come.
 type Model : Own {
   model(
-    dir: Str, files: vec.Vec(File), chosen: i64, hidden: Bool, inside: Str, asks: Asks, text: Str,
-    wrong: Str, after: Str, round: i64
+    dir: Str, next: Str, files: vec.Vec(File), chosen: i64, hidden: Bool, inside: Str, asks: Asks,
+    text: Str, wrong: Str, after: Str, round: i64
   ),
 }
 
@@ -41,8 +42,9 @@ type Msg {
 
 fn free_model(s: Model) -> Unit {
   match s {
-    model(dir, files, chosen, hidden, inside, asks, text, wrong, after, round) => {
+    model(dir, next, files, chosen, hidden, inside, asks, text, wrong, after, round) => {
       Str.drop(dir);
+      Str.drop(next);
       vec.free_all(files, File.free);
       Str.drop(inside);
       Str.drop(text);
@@ -127,25 +129,21 @@ fn chosen_path(ref s: Model) -> Str {
   path
 }
 
-fn lists(s: Model) -> ui.Step(Model, Msg) {
-  let dir = Str.clone(s.dir);
-  ui.custom(ui.done(Model, Msg, s), "list", "list", dir, Msg.listed, Msg.lost)
-}
+fn loads(ref s: Model) -> Bool { 0 < Str.len(s.next) }
 
-// Goes to another folder, in which the file `after` is chosen.
+// Goes to another folder, in which the file `after` is chosen, as soon as its list has come.
 fn goes(s: Model, dir: Str, after: Str) -> ui.Step(Model, Msg) {
-  lists(
-    s with {
-      dir = {
-        Str.drop(s.dir);
-        dir
-      },
-      after = {
-        Str.drop(s.after);
-        after
-      },
+  let s = s with {
+    next = {
+      Str.drop(s.next);
+      Str.clone(dir)
     },
-  )
+    after = {
+      Str.drop(s.after);
+      after
+    },
+  };
+  ui.custom(ui.done(Model, Msg, s), "list", "list", dir, Msg.listed, Msg.lost)
 }
 
 fn looks(s: Model) -> ui.Step(Model, Msg) {
@@ -182,10 +180,8 @@ fn keeps(s: Model, what: Str) -> Model {
 }
 
 proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
-  ui.focus(
-    lists(Model.model(Str.clone(data), vec.new(), -1, false, "", Asks.nothing, "", "", "", 0)),
-    "files"
-  )
+  let s = Model.model(Str.clone(data), "", vec.new(), -1, false, "", Asks.nothing, "", "", "", 0);
+  ui.focus(goes(s, Str.clone(data), ""), "files")
 }
 
 proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
@@ -197,6 +193,11 @@ proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
       looks(
         says(
           s with {
+            dir = {
+              Str.drop(s.dir);
+              s.next
+            },
+            next = "",
             files = {
               vec.free_all(s.files, File.free);
               files
@@ -208,8 +209,16 @@ proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
         ),
       )
     },
-    // A folder that cannot be read: back to where the list is from.
-    lost => ui.done(says(s, Str.clone(input.text))),
+    // A folder that cannot be read: it stays where the list is from.
+    lost => {
+      let s = s with {
+        next = {
+          Str.drop(s.next);
+          ""
+        },
+      };
+      ui.done(says(s, Str.clone(input.text)))
+    },
     choose(i) => looks(s with { chosen = i }),
     looked => ui.done(
       s with {
@@ -219,18 +228,23 @@ proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
         },
       },
     ),
-    open => if is_folder(s) {
+    open => if is_folder(s) && !loads(s) {
       let path = chosen_path(s);
       goes(s, path, "")
     } else {
       ui.done(s)
     },
+    // Twice in a row goes up two folders.
     up => {
-      let here = last_name(s.dir);
-      let dir = parent(s.dir);
+      let from = if loads(s) { Str.clone(s.next) } else { Str.clone(s.dir) };
+      let here = last_name(from);
+      let dir = parent(from);
+      Str.drop(from);
       goes(s, dir, here)
     },
-    ask(what) => {
+    ask(what) => if loads(s) && what != Asks.nothing {
+      ui.done(s)
+    } else {
       let name = chosen_name(s);
       let some = 0 < Str.len(name);
       let s = says(
@@ -265,7 +279,11 @@ proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
       Str.drop(nul);
       let named = 0 < Str.len(s.text) && !option.is_some(text.find_byte(s.text, '/', 0))
         && !option.is_some(text.find_byte(s.text, 0, 0));
-      if what == Asks.nothing || (what != Asks.remove && !named) {
+      if loads(s) {
+        Str.drop(kind);
+        Str.drop(said);
+        ui.done(s)
+      } else if what == Asks.nothing || (what != Asks.remove && !named) {
         Str.drop(kind);
         Str.drop(said);
         ui.done(says(s, "A name has at least one letter and no / in it."))
@@ -280,8 +298,8 @@ proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
     },
     failed => ui.done(says(s, Str.clone(input.text))),
     hide => {
-      let name = chosen_name(s);
-      let dir = Str.clone(s.dir);
+      let name = if loads(s) { Str.clone(s.after) } else { chosen_name(s) };
+      let dir = if loads(s) { Str.clone(s.next) } else { Str.clone(s.dir) };
       goes(s with { hidden = !s.hidden }, dir, name)
     },
     quit => tui.quit(ui.done(Model, Msg, s)),
@@ -511,7 +529,8 @@ proc does(kind: Str, said: Str) -> tui.Answer {
       some(i) => {
         let from = text.slice(said, 0, i);
         let to = text.slice(said, i + 1, Str.len(said));
-        // The system would put the file in the place of another one with this name.
+        // The system would put the file in the place of another one with this name. A program that makes one between the two calls loses it:
+        // `std/fs.vow` has no way to give a name only if it is free.
         let r = match fs.link_metadata(to) {
           error(code) => if code == 2 {
             after(fs.rename(from, to))
@@ -578,8 +597,8 @@ proc test.folders_are_opened_and_files_renamed() -> Bool {
   let s = act(s, stage.answer("look", true, "x"));
   let s = act(s, stage.sees(draw.Role.choice, "pictures folder"));
   let s = act(s, stage.key("Enter"));
-  let s = act(s, stage.reads("/home/pictures"));
   let s = act(s, stage.answer("list", true, ""));
+  let s = act(s, stage.reads("/home/pictures"));
   let s = act(s, stage.key("Backspace"));
   let s = act(s, stage.answer("list", true, "f12 b.txt\0d0 pictures\0"));
   let s = act(s, stage.key("ArrowDown"));
@@ -596,4 +615,33 @@ proc test.folders_are_opened_and_files_renamed() -> Bool {
   let s = act(s, stage.sees(draw.Role.choice, "c.txt 12 B"));
   let s = act(s, stage.key("Delete"));
   stage.end(act(s, stage.reads("Remove c.txt?")), fn(s) => free_model(s))
+}
+
+// Until the list of the next folder is there, the names are those of this one, and nothing is done to them.
+proc test.a_folder_that_comes_late_or_never() -> Bool {
+  let dir = "/home";
+  let s = stage.begin(init(dir, dir), show);
+  Str.drop(dir);
+  let s = act(s, stage.answer("list", true, "d0 sub\0f3 b.txt\0"));
+  let s = act(s, stage.answer("look", true, ""));
+  let s = act(s, stage.key("Enter"));
+  let s = act(s, stage.reads("/home"));
+  let s = act(s, stage.misses(draw.Role.heading, "/home/sub"));
+  let s = act(s, stage.key("Delete"));
+  let s = act(s, stage.misses(draw.Role.button, "Remove"));
+  let s = act(s, stage.key("r"));
+  let s = act(s, stage.misses(draw.Role.field, "Name"));
+  let s = act(s, stage.answer("list", false, "/home/sub: this is not allowed"));
+  let s = act(s, stage.reads("/home/sub: this is not allowed"));
+  let s = act(s, stage.sees(draw.Role.heading, "/home"));
+  let s = act(s, stage.key("Delete"));
+  let s = act(s, stage.reads("Remove sub?"));
+  let s = act(s, stage.press(draw.Role.button, "Remove"));
+  let s = act(s, stage.answer("do", true, ""));
+  let s = act(s, stage.answer("list", true, "f3 b.txt\0"));
+  // Up twice before anything has come.
+  let s = act(s, stage.answer("look", true, "x"));
+  let s = act(s, stage.key("Backspace"));
+  let s = act(s, stage.answer("list", true, "d0 home\0"));
+  stage.end(act(s, stage.sees(draw.Role.heading, "/")), fn(s) => free_model(s))
 }

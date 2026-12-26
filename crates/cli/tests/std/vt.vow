@@ -110,7 +110,7 @@ proc test.keys_are_what_terminals_send() -> Bool {
     && sends(s, "日", "日");
   let s = vt.feed(s, "\x1b[?1h\x1b[>1u");
   let b = sends(s, "ArrowUp", "\x1bOA") && sends(s, "Ctrl+c", "\x1b[99;5u")
-    && sends(s, "Escape", "\x1b[27u");
+    && sends(s, "Escape", "\x1b[27u") && sends(s, "Ctrl+é", "\x1b[233;5u");
   vt.Screen.free(s);
   a && b
 }
@@ -132,6 +132,42 @@ proc test.titles_and_what_is_not_known_show_nothing() -> Bool {
   );
   let t = Str.eq(s.title, "more");
   shows(s, "abcdef\n") && t
+}
+
+// Whether it comes at once or in pieces: one that is too long is no title.
+proc test.a_title_has_an_end() -> Bool {
+  let long = for i in 0..5000 with s: Str = "" { Str.push(s, 'x') };
+  let all = $"\x1b]0;first\x07\x1b]0;{long}\x07ok";
+  let s = fed(9, 1, all);
+  let kept = Str.eq(s.title, "first");
+  let at_once = shows(s, "ok\n") && kept;
+  let some = text.slice(all, 0, 3000);
+  let more = text.slice(all, 3000, 4800);
+  let rest = text.slice(all, 4800, Str.len(all));
+  let s = vt.feed(vt.feed(vt.feed(vt.new(9, 1), some), more), rest);
+  let kept = Str.eq(s.title, "first");
+  let pieces = shows(s, "ok\n") && kept;
+  Str.drop(some);
+  Str.drop(more);
+  Str.drop(rest);
+  Str.drop(all);
+  Str.drop(long);
+  at_once && pieces
+}
+
+// A character may come in two pieces, and is as wide as if it had come in one.
+proc test.a_character_in_two_pieces() -> Bool {
+  let heart = after(4, 2, "❤\u{fe0f}xyz", "❤\u{fe0f}xy\nz\n");
+  let two = after(4, 2, "👩\u{200d}👩x", "👩\u{200d}👩x\n");
+  // At the end of a line both go to the next one.
+  let last = after(4, 2, "abc❤\u{fe0f}x", "abc\n❤\u{fe0f}x\n");
+  let inserted = after(6, 1, "abc\r\x1b[4h❤\u{fe0f}", "❤\u{fe0f}abc\n");
+  let others = after(6, 1, "日本é", "日本é\n");
+  heart && two && last && inserted && others
+}
+
+proc test.tabs_are_set_after_all_were_cleared() -> Bool {
+  after(12, 1, "\x1b[3g\x1b[5G\x1bH\r\tX", "    X\n")
 }
 
 proc test.lines_from_the_second_set_of_characters() -> Bool {

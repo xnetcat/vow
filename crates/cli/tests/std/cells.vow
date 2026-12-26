@@ -208,3 +208,28 @@ proc test.one_letter_is_one_move_and_one_letter() -> Bool {
   cells.Grid.free(b);
   is(s, "\x1b[1;5H\x1b[0mS")
 }
+
+// A character that takes two cells has one look, whichever of the two is shaded.
+proc test.both_halves_of_a_wide_character_are_shaded() -> Bool {
+  loop (x: i64 = 1) -> Bool {
+    if x < 4 {
+      let old = put(6, 1, "日本");
+      let new = cells.shade(cells.Grid.clone(old), x, 0, 1, 1, -1, -1, cells.REVERSED);
+      let first = if x < 3 { 1 } else { 3 };
+      let good = for i in 0..6 with good: Bool = true {
+        let on = i64.and(cells.get(new.marks, i), cells.REVERSED) != 0;
+        good && on == (first <= i && i < first + 2)
+      };
+      let out = cells.changes(old, new, true, cells.Colours.all);
+      let s = vt.feed(vt.feed(vt.new(6, 1), "\x1b[?7l"), out);
+      let same = same_cells(s.now, new);
+      vt.Screen.free(s);
+      Str.drop(out);
+      cells.Grid.free(old);
+      cells.Grid.free(new);
+      if good && same { continue(x + 1) } else { break(false) }
+    } else {
+      break(true)
+    }
+  }
+}

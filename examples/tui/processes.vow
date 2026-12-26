@@ -198,7 +198,7 @@ fn looks(s: Model) -> ui.Step(Model, Msg) {
 }
 
 proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
-  ui.every(looks(begins()), "clock", 2000, Msg.look)
+  ui.focus(ui.every(looks(begins()), "clock", 2000, Msg.look), "jobs")
 }
 
 proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
@@ -324,7 +324,6 @@ fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
   let t = draw.open(
     d, draw.Role.main, look.pad_xy(look.tall(look.col(0), look.of_window(100)), 9, 0)
   );
-  let t = draw.on_key(draw.on_key(draw.on_key(t, "q", Msg.quit), "/", Msg.find), "Delete", Msg.ask);
   let d = draw.within(t, fn(d) => {
     let d = draw.window(
       d, fn(d, width, height) => if height < 500 || vec.len(s.past) < 2 {
@@ -347,7 +346,12 @@ fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
       ),
       s.query, Msg.query
     );
-    let d = table(d, s);
+    // Letters are keys here, and text in the field above.
+    let t = draw.open(d, draw.Role.none, look.grow(look.col(0)));
+    let t = draw.on_key(
+      draw.on_key(draw.on_key(t, "q", Msg.quit), "/", Msg.find), "Delete", Msg.ask
+    );
+    let d = draw.within(t, fn(d) => table(d, s));
     let chosen = 0 <= line_of(s, s.chosen, 0);
     draw.box(d, look.apart(look.row(18)), fn(d) => {
       let d = draw.says(d, draw.Role.status, look.colour(look.plain(), look.soft()), s.said);
@@ -456,6 +460,11 @@ proc test.a_program_is_found_and_stopped() -> Bool {
     ),
   );
   let s = act(s, stage.reads("14.0 %"));
+  // In the field a letter is a letter.
+  let s = act(s, stage.key("/"));
+  let s = act(s, stage.key("Delete"));
+  let s = act(s, stage.misses(draw.Role.button, "Stop it"));
+  let s = act(s, stage.key("q"));
   let s = act(s, stage.write("Search", "web"));
   let s = act(s, stage.misses(draw.Role.cell, "init"));
   let s = act(s, stage.focus(draw.Role.table, "Programs"));

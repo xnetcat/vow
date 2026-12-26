@@ -74,6 +74,53 @@ fn a_program_gets_three_files() {
     }
 }
 
+/// The same where `close_range` is missing, as on a Linux before 5.9 or in a container that does not know it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_gets_three_files_from_an_older_system() {
+    let dir = folder("older");
+    let (code, older) = (dir.join("older.c"), dir.join("older"));
+    std::fs::write(
+        &code,
+        "#include <errno.h>\n#include <linux/filter.h>\n#include <linux/seccomp.h>\n#include <sys/prctl.h>\n#include <unistd.h>\n\
+         int main(int n, char **a) {\n  (void)n;\n  struct sock_filter f[] = {\n    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 0),\n    \
+         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 436, 0, 1),\n    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS),\n    \
+         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),\n  };\n  struct sock_fprog p = { 4, f };\n  \
+         if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &p)) return 99;\n  \
+         execv(a[1], a + 1);\n  return 98;\n}\n",
+    )
+    .expect("write");
+    assert!(Command::new("cc").arg("-o").arg(&older).arg(&code).status().expect("cc").success());
+    // The files have numbers above the limit that the program has.
+    let opens = "ulimit -n 2000 && exec 5</etc/passwd 200</etc/passwd 1100</etc/passwd && ulimit -Sn 64 && exec \"$0\" \"$1\" files";
+    for target in NATIVE {
+        let program = program("crates/cli/tests/outside/process.vow").build(target);
+        let ran = run(Command::new("/bin/bash").args(["-c", opens]).arg(&older).arg(program), b"");
+        assert_eq!(
+            (ran.text(), ran.status),
+            ("exited(0) [closed\n] []\n", Some(0)),
+            "{target:?}: {}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+    std::fs::remove_dir_all(dir).expect("remove");
+}
+
+/// A directory of `PATH` that is relative is one of the place where the program starts.
+#[test]
+fn a_relative_path_begins_where_the_program_starts() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = folder("job");
+    let tool = dir.join("job/bin/tool");
+    std::fs::create_dir_all(dir.join("job/bin")).expect("create");
+    std::fs::write(&tool, "#!/bin/sh\necho found\n").expect("write");
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let mut command = program("crates/cli/tests/outside/process.vow").command(Target::Native);
+    let ran = run(command.arg("job").current_dir(&dir).env("PATH", "bin:/usr/bin:/bin"), b"");
+    assert_eq!(ran.text(), "exited(0) [found\n] []\n");
+    std::fs::remove_dir_all(dir).expect("remove");
+}
+
 /// What was printed is written before the program ends.
 #[test]
 fn a_program_ends_with_its_status() {
@@ -81,8 +128,12 @@ fn a_program_ends_with_its_status() {
 }
 
 fn terminal(what: &str, want: &str) {
+    terminal_with("held", what, want);
+}
+
+fn terminal_with(held: &str, what: &str, want: &str) {
     for target in NATIVE {
-        let held = program("crates/cli/tests/outside/held.vow").build(target);
+        let held = program(&format!("crates/cli/tests/outside/{held}.vow")).build(target);
         let ran = run(program("crates/cli/tests/outside/pty.vow").command(target).arg(what).arg(held), b"");
         assert_eq!((ran.text(), ran.status), (want, Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
     }
@@ -109,9 +160,16 @@ fn the_terminal_is_what_it_was_after_every_end() {
     terminal("ends", want);
 }
 
+/// Three threads hold it by turns; the last words go into a pipe that is full, which keeps nobody waiting for ever; and a program ends
+/// because nobody reads its output.
+#[test]
+fn a_terminal_is_held_by_threads_and_without_a_reader() {
+    terminal_with("hold", "holds", "race true\nfull true\nbroken true\nexited(0)\n");
+}
+
 #[test]
 fn a_terminal_of_one_cell_and_bytes_that_are_nothing() {
-    terminal("small", "true\nexited(0)\n");
+    terminal("small", "true\nexited(0)\ntrue\nexited(0)\n");
 }
 
 #[test]
@@ -189,6 +247,9 @@ fn questions_of_a_script() {
         }
         let ran = run(&mut Command::new(&asks), b"Bob\n\nsecret\nno\ngreen\n4\n");
         assert!(ran.status == Some(0) && ran.text().contains("said Bob"), "{}", ran.text());
+        // A hundred and more answers that are none do not make up for the one that follows.
+        let ran = run(Command::new(&asks).arg("patient"), format!("{}yes\n", "perhaps\n".repeat(150)).as_bytes());
+        assert_eq!((ran.status, ran.text()), (Some(0), "true\n"));
         // Nobody answers: every question ends.
         let ran = run(&mut Command::new(&asks), b"");
         assert!(ran.status == Some(0) && ran.text().contains("nothing\n"), "{}", ran.text());
@@ -359,6 +420,9 @@ fn the_example_with_two_people() {
     });
     assert!(std::fs::read_to_string(&room).expect("read").ends_with("half a liAda\tHello, Bob\nBob\tHello, Ada\n"));
     std::fs::remove_dir_all(dir).expect("remove");
+    // What is said goes to the room after a line end, so the name of a room has none.
+    let ran = run(Command::new(&chat).args(["Ada", "a\nb"]), b"");
+    assert_eq!((ran.status, &*ran.stderr), (Some(2), &b"Usage: chat NAME FILE\n"[..]));
 }
 
 /// `examples/tui/processes.vow` finds a program that this test has started, and stops it.
@@ -374,6 +438,9 @@ fn the_example_that_stops_a_program() {
     let steps = [
         "+programs",
         "/",
+        // Letters are text there: this one ends the program elsewhere.
+        "=q",
+        "Backspace",
         &search,
         "+1 programs",
         "Tab",

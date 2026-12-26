@@ -433,8 +433,8 @@ fn term.decode_key(ref s: Str, i: i64, over: Bool) -> term.Decoded
       broken(end) => if i < end { term.unknown(s, i, end) } else { term.unknown(s, i, i + 1) },
       whole(end) => if c == '[' {
         // The mouse as terminals told of it at first: three bytes more.
-        if text.byte_at(s, i + 2) == 'M' && end == i + 3 && i + 6 <= n {
-          term.unknown(s, i, i + 6)
+        if text.byte_at(s, i + 2) == 'M' && end == i + 3 {
+          if n < i + 6 && !over { term.Decoded.more } else { term.unknown(s, i, std.min(i + 6, n)) }
         } else {
           term.control(s, i, end)
         }

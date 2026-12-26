@@ -248,6 +248,9 @@ proc vt.last_tab(ref s: vt.Screen, x: i64) -> i64 {
 
 // ----- Characters -----
 
+// The longest title, or other text for the terminal. A longer one is passed over.
+const vt.MOST: i64 = 4096;
+
 // The set of characters for lines that `\x1b(0` turns on, for '`' to '~'.
 const vt.LINES: vec.Table(i64, 31) = [
   9670, 9618, 9225, 9228, 9229, 9226, 176, 177, 9252, 9227, 9496, 9488, 9484, 9492, 9532, 9146,
@@ -270,13 +273,50 @@ proc vt.joined(g: cells.Grid, x: i64, y: i64, s: Str, width: i64, l: cells.Look)
   vt.tidy(cells.put(g, x, y, -1 - k, width, l))
 }
 
-// Adds the character of `b` from `i` to `end` to the cell before the pen, if the two are one for a reader. Otherwise nothing is shown for it.
-proc vt.join(s: vt.Screen, ref b: Str, i: i64, end: i64) -> vt.Screen {
+// Shows the character of `b` from `i` to `end`, which begins with `c`, at the pen.
+proc vt.place(
+  s: vt.Screen, ref b: Str, i: i64, end: i64, c: i64, width: i64, whole: Bool
+) -> vt.Screen {
+  let columns = s.now.columns;
+  let s = if vt.mode(s, 7)
+    && (s.pen.full || (width == 2 && s.pen.x + 1 == columns && 1 < columns)) {
+    let p = s.pen;
+    vt.line_down(s with { pen = p with { x = 0, full = false } })
+  } else {
+    s
+  };
+  let p = s.pen;
+  let s = if vt.mode(s, 100004) {
+    s with { now = cells.shift(s.now, p.x, p.y, width, p.look) }
+  } else {
+    s
+  };
+  let next = p.x + width;
+  let pen = if next < columns {
+    p with { x = next, full = false }
+  } else {
+    p with { x = columns - 1, full = true }
+  };
+  let s = s with { pen = pen, last = if whole { c } else { s.last } };
+  if whole {
+    s with { now = cells.put(s.now, p.x, p.y, cells.safe(c), width, p.look) }
+  } else {
+    s with { now = vt.tidy(cells.put_char(s.now, p.x, p.y, b, i, end, width, p.look, 0, columns)) }
+  }
+}
+
+// Adds the character of `b` from `i` to `end` to the cell before the pen, if the two are one for a reader: what a program writes comes
+// in pieces, which may end inside of a character. Otherwise it gets a cell of its own, if it takes one.
+proc vt.join(
+  s: vt.Screen, ref b: Str, i: i64, end: i64, c: i64, own: i64, whole: Bool
+) -> vt.Screen {
   let p = s.pen;
   let x = if p.full { p.x } else { p.x - 1 };
   let x = if cells.char(s.now, x, p.y) == -1 { x - 1 } else { x };
-  if x < 0 {
-    s
+  // Most text comes in whole characters, and to those of ASCII only marks are added.
+  let there = cells.char(s.now, x, p.y);
+  if x < 0 || (0 < own && (i != 0 || there in 0..128)) {
+    if own == 0 { s } else { vt.place(s, b, i, end, c, own, whole) }
   } else {
     let before = cells.text(s.now, x, p.y);
     let both = text.append_range(before, b, i, end);
@@ -284,11 +324,24 @@ proc vt.join(s: vt.Screen, ref b: Str, i: i64, end: i64) -> vt.Screen {
     let one = unicode.cluster_end(both, 0) == n && n <= cells.LONGEST && cells.is_safe(both, 0, n);
     let l = cells.look(s.now, x, p.y);
     let width = if cells.char(s.now, x + 1, p.y) == -1 { 2 } else { 1 };
-    if one {
+    let wide = cells.width(both, 0, n);
+    if one && wide == width {
       s with { now = vt.joined(s.now, x, p.y, both, width, l) }
+    } else if one {
+      // Together they are wider, or narrower: as if all of it came now.
+      let s = if vt.mode(s, 100004) {
+        s with { now = cells.shift(s.now, x, p.y, 0 - width, l) }
+      } else {
+        s with { now = cells.put(s.now, x, p.y, ' ', 1, l) }
+      };
+      let s = s with { pen = p with { x = x, full = false, look = l } };
+      let s = vt.place(s, both, 0, n, c, wide, false);
+      Str.drop(both);
+      let after = s.pen;
+      s with { pen = after with { look = p.look } }
     } else {
       Str.drop(both);
-      s
+      if own == 0 { s } else { vt.place(s, b, i, end, c, own, whole) }
     }
   }
 }
@@ -296,37 +349,10 @@ proc vt.join(s: vt.Screen, ref b: Str, i: i64, end: i64) -> vt.Screen {
 // Shows the character of `b` from `i` to `end`, which begins with `c`.
 proc vt.print(s: vt.Screen, ref b: Str, i: i64, end: i64, c: i64, whole: Bool) -> vt.Screen {
   let width = cells.width(b, i, end);
-  if width == 0 {
-    vt.join(s, b, i, end)
+  if width == 0 || i == 0 {
+    vt.join(s, b, i, end, c, width, whole)
   } else {
-    let columns = s.now.columns;
-    let s = if vt.mode(s, 7)
-      && (s.pen.full || (width == 2 && s.pen.x + 1 == columns && 1 < columns)) {
-      let p = s.pen;
-      vt.line_down(s with { pen = p with { x = 0, full = false } })
-    } else {
-      s
-    };
-    let p = s.pen;
-    let s = if vt.mode(s, 100004) {
-      s with { now = cells.shift(s.now, p.x, p.y, width, p.look) }
-    } else {
-      s
-    };
-    let next = p.x + width;
-    let pen = if next < columns {
-      p with { x = next, full = false }
-    } else {
-      p with { x = columns - 1, full = true }
-    };
-    let s = s with { pen = pen, last = if whole { c } else { s.last } };
-    if whole {
-      s with { now = cells.put(s.now, p.x, p.y, cells.safe(c), width, p.look) }
-    } else {
-      s with {
-        now = vt.tidy(cells.put_char(s.now, p.x, p.y, b, i, end, width, p.look, 0, columns)),
-      }
-    }
+    vt.place(s, b, i, end, c, width, whole)
   }
 }
 
@@ -599,10 +625,11 @@ proc vt.control(s: vt.Screen, ref b: Str, from: i64, end: i64) -> vt.Screen wher
         s
       },
       'g' => if n(0, 0) == 3 {
+        let columns = s.now.columns;
         s with {
           tabs = {
             vec.drop(s.tabs);
-            vec.new()
+            cells.filled(columns, 0)
           },
         }
       } else {
@@ -683,7 +710,8 @@ proc vt.escape(s: vt.Screen, ref b: Str, from: i64, end: i64) -> vt.Screen {
     },
     ']' => {
       let kind = cells.param(b, from + 1, end, 0, 0, -1);
-      if (kind == 0 || kind == 2) && next in '0'..='9' {
+      // As long as what `vt.feed` keeps of a title that comes in pieces.
+      if (kind == 0 || kind == 2) && next in '0'..='9' && end - from <= vt.MOST {
         let last = if text.byte_at(b, end - 1) == 7 { end - 1 } else { end - 2 };
         let title = text.slice(b, from + 3, last);
         s with {
@@ -720,9 +748,6 @@ proc vt.control_byte(s: vt.Screen, b: i64) -> vt.Screen {
     },
   }
 }
-
-// The longest title, or other text for the terminal. The rest of a longer one is passed over.
-const vt.MOST: i64 = 4096;
 
 // What the program has written: the screen as it is then.
 proc vt.feed(s: vt.Screen, ref more: Str) -> vt.Screen {
@@ -955,7 +980,12 @@ proc vt.key(ref s: vt.Screen, ref name: Str) -> Str {
     "Backspace" => plain(127),
     "Escape" => if kitty && bits == 0 { "\x1b[27u" } else { plain(27) },
     _ => {
-      let c = text.byte_at(key, 0);
+      let c = if Str.len(key) == 0 {
+        0
+      } else {
+        let char(c, next) = unicode.at(key, 0);
+        c
+      };
       if bits == 0 || bits == 1 {
         Str.clone(key)
       } else if kitty {

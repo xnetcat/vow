@@ -273,16 +273,24 @@ proc cells.fill(
   }
 }
 
-// Changes only the look: a colour that is negative stays, and `marks` are added.
+// Changes only the look: a colour that is negative stays, and `marks` are added. A character that takes two cells has one look: it changes as a whole when
+// one of them is inside.
 proc cells.shade(
   g: cells.Grid, x: i64, y: i64, width: i64, height: i64, ink: i64, paper: i64, marks: i64
 ) -> cells.Grid {
   let left = std.max(x, 0);
   let right = std.min(x + width, g.columns);
   let bottom = std.min(y + height, g.rows);
-  loop (g: cells.Grid = g, x: i64 = left, y: i64 = std.max(y, 0)) -> cells.Grid {
+  let begin = fn(ref g: cells.Grid, y: i64) => if 0 < left && cells.char(g, left, y) == -1 {
+    left - 1
+  } else {
+    left
+  };
+  let top = std.max(y, 0);
+  let first = begin(g, top);
+  loop (g: cells.Grid = g, x: i64 = first, y: i64 = top) -> cells.Grid {
     if y < bottom && left < right {
-      if x < right {
+      if x < right || cells.char(g, x, y) == -1 {
         let i = y * g.columns + x;
         let look(ink0, paper0, marks0) = cells.look(g, x, y);
         let paint = cells.paint(
@@ -293,7 +301,8 @@ proc cells.shade(
         let c = cells.get(g.chars, i);
         continue(cells.raw(g, i, c, paint, i64.or(marks0, marks)), x + 1, y)
       } else {
-        continue(g, left, y + 1)
+        let next = begin(g, y + 1);
+        continue(g, next, y + 1)
       }
     } else {
       break(g)

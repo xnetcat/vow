@@ -111,7 +111,8 @@ proc test.the_mouse() -> Bool {
   says(
     "\x1b[<0;3;4M\x1b[<0;3;4m\x1b[<35;1;1M\x1b[<64;5;6M\x1b[<18;2;2M",
     "down(0,2,3,0)up(0,2,3,0)moved(3,0,0,0)wheel(0,4,5,0)down(2,1,1,4)"
-  ) && says("\x1b[<0;0;-5M", "down(0,0,0,0)")
+  ) && says("\x1b[<0;0;-5M", "down(0,0,0,0)") && says("\x1b[M !!a", "other(6)a ")
+    && says("\x1b[M", "[3]") && says("\x1b[M !", "[5]") && is(told("\x1b[M !", true), "other(5)")
 }
 
 proc test.what_a_terminal_says_by_itself() -> Bool {

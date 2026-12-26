@@ -196,8 +196,9 @@ proc process.is_program(ref path: Str) -> Bool {
   }
 }
 
-// The path of the program `name`: the first in the directories of `PATH`.
-proc process.find(ref name: Str) -> option.Owned(Str) {
+// The path of the program `name`: the first in the directories of `PATH`. One of those that is relative is looked for from `inside`, where the program
+// starts, unless that is empty.
+proc process.find(ref name: Str, ref inside: Str) -> option.Owned(Str) {
   if option.is_some(text.find_byte(name, '/', 0)) {
     option.Owned.some(Str.clone(name))
   } else {
@@ -213,7 +214,14 @@ proc process.find(ref name: Str) -> option.Owned(Str) {
         let dir = text.slice(paths, from, end);
         let path = $"{dir}/{name}";
         Str.drop(dir);
-        if process.is_program(path) {
+        let from_here = if Str.len(inside) == 0 || text.byte_at(path, 0) == '/' {
+          Str.clone(path)
+        } else {
+          $"{inside}/{path}"
+        };
+        let is = process.is_program(from_here);
+        Str.drop(from_here);
+        if is {
           break(option.Owned.some(path))
         } else {
           Str.drop(path);
@@ -492,7 +500,11 @@ proc process.start_with(
 // Starts it. The program runs on while this one does something else; `process.wait` waits for its end.
 proc process.start(c: process.Command) -> process.Started {
   let command(program, args, dir, settings, clear, input, output, errors, how) = c;
-  let found = if Str.len(program) == 0 { option.Owned.none(Str) } else { process.find(program) };
+  let found = if Str.len(program) == 0 {
+    option.Owned.none(Str)
+  } else {
+    process.find(program, dir)
+  };
   let described = match found {
     none => process.Described.error(io.not_found()),
     some(path) => {
@@ -700,9 +712,7 @@ proc process.wait_until(c: process.Child, ref s: task.Stop) -> process.Asked {
         // One that writes much gets no pause.
         if if a || b { !task.stopped(s) } else { task.sleep(s, ns) } {
           continue(c, if a || b { 200000 } else if ns < 10000000 { 2 * ns } else { 20000000 })
-        } else {
-          break(process.Asked.running(c))
-        }
+        } else { break(process.Asked.running(c)) }
       },
     }
   }
@@ -749,7 +759,8 @@ proc process.close_input(c: process.Child) -> process.Child {
 
 // ----- The whole of it -----
 
-// Starts the program and waits for its end. `exited(127)` and such are answers of a shell: a program that cannot be started is `error(code)` here.
+// Starts the program and waits for its end, and until everybody who has its pipes, if it was given some, has closed them; `process.wait_until` waits only for
+// the program, and as long as its token says. `exited(127)` and such are answers of a shell: a program that cannot be started is `error(code)` here.
 proc process.run(c: process.Command) -> process.End {
   match process.start(c) {
     ok(child) => process.wait(child),
@@ -931,7 +942,11 @@ proc process.signal_group(ref c: process.Child, signal: i64) -> io.Done {
 // Sends a signal to any process, by its number, if this program may. With 0 it only asks whether there is one.
 proc process.send(pid: i64, signal: i64) -> io.Done {
   // The others mean groups, or everybody, and the system only reads 32 bits: of 4294967295 it sees -1.
-  if 0 < pid && pid <= 2147483647 { process.signal_once(pid, signal) } else { io.Done.error(io.invalid()) }
+  if 0 < pid && pid <= 2147483647 {
+    process.signal_once(pid, signal)
+  } else {
+    io.Done.error(io.invalid())
+  }
 }
 
 // The number of this process.

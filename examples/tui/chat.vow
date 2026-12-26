@@ -280,7 +280,8 @@ proc main() -> i64 {
     error(code) => 1,
     ok(names) => {
       let v = text.to_vec(names);
-      let good = vec.len(v) == 2 && is_name(v[0]);
+      // A line end is between the room and what is said there, in what `does` gets.
+      let good = vec.len(v) == 2 && is_name(v[0]) && !option.is_some(text.find_byte(v[1], '\n', 0));
       let r = if good && 1 < vec.len(v) {
         match tui.run_as("", does, Str.clone(v[0]), Str.clone(v[1]), init, update, show) {
           ended(s) => {

@@ -13,6 +13,7 @@
 // What the program writes goes into a `vt.Screen`, `p.screen`, which also answers what programs ask a terminal. For the bytes themselves use
 // `pty.open`. Works in native programs on Linux and macOS; elsewhere it is the error `io.unsupported()`.
 
+import "std/cells.vow";
 import "std/process.vow";
 import "std/task.vow";
 import "std/term.vow";
@@ -46,6 +47,9 @@ type pty.Started : Own { ok(p: pty.Pty), error(code: i64) }
 // Starts the program with a terminal of this size, in a session of its own. Its three streams are that terminal, and `TERM` is `xterm-256color`
 // unless the command says another one after this.
 proc pty.start(c: process.Command, columns: i64, rows: i64) -> pty.Started {
+  // The sizes that `vt.Screen` has: the program is told the one that is shown.
+  let columns = cells.between(1, columns, cells.WIDEST);
+  let rows = cells.between(1, rows, cells.TALLEST);
   match pty.open(columns, rows) {
     error(code) => {
       process.free(c);
@@ -119,6 +123,8 @@ proc pty.answer(p: pty.Pty) -> pty.Pty {
 
 // Gives the window another size, and tells the program.
 proc pty.resize(p: pty.Pty, columns: i64, rows: i64) -> pty.Pty {
+  let columns = cells.between(1, columns, cells.WIDEST);
+  let rows = cells.between(1, rows, cells.TALLEST);
   term.resize(p.outside, columns, rows);
   pty.answer(p with { screen = vt.resize(p.screen, columns, rows) })
 }

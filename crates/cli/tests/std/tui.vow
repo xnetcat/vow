@@ -19,6 +19,7 @@ type Msg {
   quit,
   key,
   low,
+  reach,
 }
 
 // `page` says which picture is shown.
@@ -63,6 +64,7 @@ proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
     quit => tui.quit(ui.title(ui.done(Model, Msg, s), "bye\x1b]0;x\x07")),
     key => ui.done(say(s, $"key {input.text}")),
     low => ui.done(say(s, "low")),
+    reach => ui.reveal(ui.done(Model, Msg, s), "last"),
   }
 }
 
@@ -86,6 +88,29 @@ fn lines(d: draw.Draw(Msg), ref s: Model, from: i64, to: i64) -> draw.Draw(Msg)
   } else {
     d
   }
+}
+
+fn letters(d: draw.Draw(Msg), l: look.Look) -> draw.Draw(Msg) {
+  draw.box(d, l, fn(d) => {
+    let one = look.width(look.plain(), 9);
+    let d = draw.words(d, one, "a");
+    let d = draw.words(d, one, "b");
+    let d = draw.words(d, one, "c");
+    let d = draw.words(d, one, "d");
+    draw.within(draw.id(draw.open(d, draw.Role.none, one), "last"), fn(d) => draw.show(d, "e"))
+  })
+}
+
+fn button(d: draw.Draw(Msg), ref name: Str, m: Msg) -> draw.Draw(Msg) {
+  let t = draw.id(draw.open(d, draw.Role.button, look.width(look.plain(), 90)), Str.clone(name));
+  draw.within(draw.on(t, draw.On.press, m), fn(d) => draw.show(d, name))
+}
+
+fn twice(d: draw.Draw(Msg), ref name: Str) -> draw.Draw(Msg) {
+  draw.within(
+    draw.on(draw.open(d, draw.Role.none, look.plain()), draw.On.twice, Msg.sent),
+    fn(d) => draw.show(d, name)
+  )
 }
 
 fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
@@ -186,6 +211,42 @@ fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
           Str.clone(s.name)
         ),
       )
+    }),
+    // Boxes of two rows that scroll and stand in other ways than one below the other.
+    11 => letters(d, look.scroll(look.height(look.grid(1, 0), 36))),
+    12 => letters(d, look.scroll(look.height(look.width(look.wrap(look.row(0)), 27), 36))),
+    13 => draw.box(
+      d, look.scroll(look.height(look.stack(), 36)),
+      fn(d) => draw.words(d, look.as_written(look.plain()), "a\nb\nc\nd\ne")
+    ),
+    14 => draw.box(
+      d, look.scroll(look.height(look.row(0), 36)),
+      fn(d) => draw.words(d, look.as_written(look.plain()), "a\nb\nc\nd\ne")
+    ),
+    // What scrolls is told its size at the beginning, and the program ends then.
+    15 => draw.within(
+      draw.on(
+        draw.open(d, draw.Role.none, look.scroll(look.height(look.col(0), 36))), draw.On.size,
+        Msg.quit
+      ),
+      fn(d) => draw.show(d, "x")
+    ),
+    16 => draw.within(
+      draw.on_key(draw.open(d, draw.Role.none, look.col(0)), "x", Msg.reach),
+      fn(d) => letters(d, look.scroll(look.height(look.col(0), 36)))
+    ),
+    // The first of two buttons goes when somebody presses `x`.
+    17 => draw.within(
+      draw.on_key(draw.open(d, draw.Role.none, look.col(0)), "x", Msg.flip), fn(d) => {
+        let d = if s.on { d } else { button(d, "one", Msg.done) };
+        let d = button(d, "two", Msg.move);
+        draw.show(d, s.said)
+      },
+    ),
+    18 => draw.box(d, look.col(0), fn(d) => {
+      let d = twice(d, "one");
+      let d = twice(d, "two");
+      draw.show(d, s.said)
     }),
     _ => draw.box(d, look.col(0), fn(d) => draw.number(d, s.n)),
   }
@@ -402,10 +463,59 @@ proc test.a_text_from_elsewhere_gives_no_orders() -> Bool {
   r && t
 }
 
+proc test.grids_rows_and_stacks_scroll() -> Bool {
+  let grid = shows(does(begun(11, "", 6, 3), "v0,1"), "d    │\ne    ┃\n");
+  let back = shows(does(begun(11, "", 6, 3), "v0,1 ^0,1"), "a    ┃\nb    │\n");
+  let row = shows(does(begun(12, "", 6, 3), "v0,1"), "cd│\ne ┃\n");
+  let stack = shows(does(begun(13, "", 6, 3), "v0,1"), "d    │\ne    ┃\n");
+  let line = shows(does(begun(14, "", 6, 3), "v0,1"), "d    │\ne    ┃\n");
+  grid && back && row && stack && line
+}
+
+proc test.what_a_box_that_is_told_its_size_asks_for_is_done_once() -> Bool {
+  let a = begun(15, "", 9, 3);
+  let r = a.ended && Str.eq(a.say, "\x1b]2;bye␛]0;x␇\x07");
+  free(tui.free(a));
+  r
+}
+
+proc test.a_box_is_scrolled_to_when_the_program_asks() -> Bool {
+  shows(does(begun(16, "", 6, 3), "x"), "d    │\ne    ┃\n")
+}
+
+// The box that was pressed goes before the button comes up: nothing else is pressed.
+proc test.what_takes_the_place_of_a_button_is_not_pressed() -> Bool {
+  let other = shows(does(begun(17, "", 12, 4), "<1,0 x >1,0"), "two\n");
+  // The other one moves up, and is still the one that is held.
+  let same = shows(does(begun(17, "", 24, 4), "<1,1 x >1,0"), "two\n0 of 90 over -1\n");
+  other && same
+}
+
+proc test.two_presses_are_two_at_one_place() -> Bool {
+  let one = shows(does(begun(18, "", 9, 4), "!1,0 !1,0"), "one\ntwo\nsent\n");
+  let two = shows(does(begun(18, "", 9, 4), "!1,0 !1,1"), "one\ntwo\n");
+  one && two
+}
+
+// A key tells the program the same place as the pointer.
+proc test.a_key_knows_where_its_box_is() -> Bool {
+  shows(does(begun(17, "", 24, 4), "x Tab Enter"), "two\n0 of 90 over -1\n")
+}
+
+proc test.a_link_with_the_focus_is_seen() -> Bool {
+  let a = does(begun(8, "", 16, 9), "Tab");
+  let n = for i in 0..vec.len(a.grid.marks) with n: i64 = 0 {
+    if i64.and(cells.get(a.grid.marks, i), cells.REVERSED) != 0 { n + 1 } else { n }
+  };
+  free(tui.free(a));
+  // `the` at the end of one line, `manual` on the next.
+  n in 9..11
+}
+
 // Every picture on every small screen, and while its size changes between a press and its end.
 proc test.any_size_will_do() -> Bool {
   loop (page: i64 = 0) -> Bool {
-    if 10 < page {
+    if 18 < page {
       break(true)
     } else {
       for n in 1..12 with u: Unit = Unit.unit {

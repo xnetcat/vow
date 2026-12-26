@@ -993,6 +993,8 @@ fn placed.begins(room: i64, size: i64, how: i64) -> i64 {
   }
 }
 
+type placed.Span { span(from: i64, high: i64) }
+
 // Stands `c` at a place in the box around it, and says what of the screen it can cover.
 fn placed.stand(me: placed.Box, c: placed.Box, x: i64, y: i64, w: i64, h: i64) -> placed.Box {
   c with {
@@ -1145,6 +1147,32 @@ proc placed.line_height(
   }
 }
 
+// Whether what is in a box can be seen though the box is lower than that: it scrolls, or it is meant to be cut off.
+fn placed.yields(c: placed.Box) -> Bool { placed.scrolls(c.l) || look.bits(c.l.flow, 12, 1) == 1 }
+
+// The height that a single line needs so that all in it can be seen.
+proc placed.unyielding(
+  ref b: vec.Vec(placed.Box), ref own: vec.Vec(i64), i: i64, room: i64, window: i64
+) -> i64 {
+  let me = placed.at(b, i);
+  loop (j: i64 = i + 1, h: i64 = 0) -> i64 {
+    if j < me.next && i < j {
+      let c = placed.at(b, j);
+      let next = std.max(j + 1, c.next);
+      continue(
+        next,
+        if placed.stands(c) && !placed.yields(c) {
+          std.max(h, placed.height_of(own, j, c, room, window))
+        } else {
+          h
+        },
+      )
+    } else {
+      break(h)
+    }
+  }
+}
+
 proc placed.stand_lines(
   b: vec.Vec(placed.Box), ref own: vec.Vec(i64), i: i64, window: i64
 ) -> vec.Vec(placed.Box) {
@@ -1156,12 +1184,34 @@ proc placed.stand_lines(
   let across = look.bits(me.l.flow, 3, 3);
   let along = look.bits(me.l.flow, 6, 3);
   let one = placed.line_height(b, own, i, 1, room, window) < 0;
-  loop (b: vec.Vec(placed.Box) = b, k: i64 = 0, y: i64 = me.y + me.top) -> vec.Vec(placed.Box) {
+  // One line is as high as the box. Only when that is to scroll does it get what its content needs.
+  let scrolls = placed.scrolls(me.l);
+  let least = if one && scrolls { placed.unyielding(b, own, i, room, window) } else { 0 };
+  let content = if one {
+    least
+  } else if scrolls || me.parent < 0 {
+    loop (k: i64 = 0, all: i64 = 0) -> i64 {
+      let high = placed.line_height(b, own, i, k, room, window);
+      if high < 0 {
+        break(all)
+      } else {
+        continue(k + 1, all + high + (if 0 < k { me.between } else { 0 }))
+      }
+    }
+  } else {
+    0
+  };
+  let most = std.max(0, content - room);
+  let me = me with { most = most, scrolled = cells.between(0, me.scrolled, most) };
+  let b = placed.put(b, i, me);
+  loop (b: vec.Vec(placed.Box) = b, k: i64 = 0, y: i64 = me.y + me.top - me.scrolled) -> vec.Vec(
+    placed.Box
+  ) {
     let high = placed.line_height(b, own, i, k, room, window);
     if high < 0 {
       break(b)
     } else {
-      let high = if one { std.max(room, 0) } else { high };
+      let high = if one { std.max(room, least) } else { high };
       let s = placed.line_sum(b, own, i, k, wide, window);
       let used = s.wide + (s.n - 1) * me.gap;
       let left = std.max(0, wide - used);
@@ -1219,12 +1269,42 @@ proc placed.stand_lines(
   }
 }
 
+// Where a box in a stack begins, from the top of the stack, and how high it is.
+fn placed.stacked(
+  ref own: vec.Vec(i64), j: i64, c: placed.Box, room: i64, least: i64, window: i64
+) -> placed.Span {
+  let is = look.bits(c.l.area, 58, 1) == 1;
+  let down = if is { look.bits(c.l.area, 62, 2) } else { 0 };
+  let dy = if is { look.bits(c.l.area, 32, 16) - 32768 } else { 0 };
+  let w = placed.tall_of(own, j, c, room, window);
+  let h = placed.clamp(
+    w, if 0 <= w.is { w.is } else { if down == 0 { std.max(room, least) } else { c.tall } }
+  );
+  placed.Span.span(placed.begins(room, h, down) + placed.down(dy), h)
+}
+
 proc placed.stand_stack(
   b: vec.Vec(placed.Box), ref own: vec.Vec(i64), i: i64, window: i64
 ) -> vec.Vec(placed.Box) {
   let me = placed.at(b, i);
   let wide = std.max(0, me.w - me.left - me.right);
   let room = std.max(0, me.h - me.top - me.bottom);
+  let scrolls = placed.scrolls(me.l);
+  let least = fn(c: placed.Box) => if scrolls && !placed.yields(c) { c.tall } else { 0 };
+  let content = loop (j: i64 = i + 1, all: i64 = 0) -> i64 {
+    if (scrolls || me.parent < 0) && j < me.next && i < j {
+      let c = placed.at(b, j);
+      let s = placed.stacked(own, j, c, room, least(c), window);
+      continue(
+        std.max(j + 1, c.next), if placed.stands(c) { std.max(all, s.from + s.high) } else { all }
+      )
+    } else {
+      break(all)
+    }
+  };
+  let most = std.max(0, content - room);
+  let me = me with { most = most, scrolled = cells.between(0, me.scrolled, most) };
+  let b = placed.put(b, i, me);
   loop (b: vec.Vec(placed.Box) = b, j: i64 = i + 1) -> vec.Vec(placed.Box) {
     if j < me.next && i < j {
       let c = placed.at(b, j);
@@ -1232,21 +1312,11 @@ proc placed.stand_stack(
       if placed.stands(c) {
         let placed = look.bits(c.l.area, 58, 1) == 1;
         let across = if placed { look.bits(c.l.area, 60, 2) } else { 0 };
-        let down = if placed { look.bits(c.l.area, 62, 2) } else { 0 };
         let dx = if placed { look.bits(c.l.area, 16, 16) - 32768 } else { 0 };
-        let dy = if placed { look.bits(c.l.area, 32, 16) - 32768 } else { 0 };
-        let w = placed.tall_of(own, j, c, room, window);
-        let h = placed.clamp(
-          w,
-          if 0 <= w.is {
-            w.is
-          } else {
-            if down == 0 { room } else { std.min(c.tall, std.max(room, c.tall)) }
-          },
-        );
+        let s = placed.stacked(own, j, c, room, least(c), window);
         let x = me.x + me.left + placed.begins(wide, c.w, across) + placed.across(dx);
-        let y = me.y + me.top + placed.begins(room, h, down) + placed.down(dy);
-        continue(placed.put(b, j, placed.stand(me, c, x, y, c.w, h)), next)
+        let y = me.y + me.top - me.scrolled + s.from;
+        continue(placed.put(b, j, placed.stand(me, c, x, y, c.w, s.high)), next)
       } else {
         continue(b, next)
       }
@@ -1355,6 +1425,20 @@ proc placed.body_text(
   }
 }
 
+// A box in a text, such as a link, has the bytes of all that is in it.
+proc placed.around_text(b: vec.Vec(placed.Box), i: i64) -> vec.Vec(placed.Box) {
+  let end = placed.at(b, i).next;
+  loop (b: vec.Vec(placed.Box) = b, j: i64 = i + 1) -> vec.Vec(placed.Box) {
+    if j < end && i < j {
+      let c = placed.at(b, j);
+      let last = placed.at(b, c.next - 1);
+      continue(if j + 1 < c.next { placed.put(b, j, c with { hi = last.hi }) } else { b }, j + 1)
+    } else {
+      break(b)
+    }
+  }
+}
+
 proc placed.write(
   ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), b: vec.Vec(placed.Box), i: i64
 ) -> placed.Written {
@@ -1378,7 +1462,7 @@ proc placed.write(
         let to = Str.len(s);
         continue(placed.put(b, j, c with { lo = from, hi = to }), s, j + 1)
       } else {
-        break(placed.Written.written(b, s))
+        break(placed.Written.written(placed.around_text(b, i), s))
       }
     }
   }

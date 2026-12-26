@@ -165,7 +165,9 @@ proc waits() {
   let begin = time.monotonic();
   // The later one is not there, and the first would sleep.
   let v = vec.push(vec.new(process.Command), process.arg(process.command("sleep"), "100"));
-  let v = vec.push(vec.push(v, process.command("no-such-program-anywhere")), process.command("cat"));
+  let v = vec.push(
+    vec.push(v, process.command("no-such-program-anywhere")), process.command("cat")
+  );
   show(process.pipeline(v));
   // More than a pipe holds, on both, before it ends.
   let c = process.pipes(
@@ -220,7 +222,9 @@ proc throws() {
 proc files() {
   show(
     process.output(
-      process.shell("for f in 3 5 9 200 1100; do [ ! -e /dev/fd/$f ] || echo open $f; done; echo closed")
+      process.shell(
+        "for f in 3 5 9 200 1100; do [ ! -e /dev/fd/$f ] || echo open $f; done; echo closed"
+      ),
     ),
   )
 }
@@ -256,6 +260,8 @@ proc main() -> i64 {
   match what {
     "ends" => ends(),
     "gets" => gets(),
+    // Its `PATH` is relative, and the program lies there only seen from `job`.
+    "job" => show(process.output(process.dir(process.command("tool"), "job"))),
     "much" => much(),
     "stops" => stops(),
     "numbers" => numbers(),
