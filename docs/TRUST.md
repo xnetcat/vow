@@ -4,14 +4,14 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 8,832 lines | accept a false proof, if the second checker does too |
-| the search for proofs, in `crates/kernel` too (not trusted) | 2,458 lines | miss a proof; the kernel and the second checker check each proof that it finds |
+| `crates/kernel`, the type checker | 9,167 lines | accept a false proof, if the second checker does too |
+| the search for proofs, in `crates/kernel` too (not trusted) | 2,459 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 434 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
-| `crates/recheck`, the second checker | 6,845 lines | written separately; it checks every declaration that the first one accepts |
+| `crates/recheck`, the second checker | 7,049 lines | written separately; it checks every declaration that the first one accepts |
 | `crates/arith`, the solver behind `auto` | 3,380 lines | accept a false fact; both checkers use it |
 | `crates/linear`, ownership | 1,364 lines | use after free, double free, a leak, if the second ownership checker does too |
 | the second ownership checker, in `crates/recheck` too | 1,117 lines | nothing alone; both have to accept a program |
-| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 3,568 lines | read or write anywhere, in a program that calls C or in a library |
+| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 3,570 lines | read or write anywhere, in a program that calls C or in a library |
 | `axiom`s in `std/` | 38 | 6 on what memory does, 7 on strings, 9 on `vec.Vec`, 3 on `i64.ctz`; 13 on vector instructions, in a file that only programs with proofs about them import |
 | trusted `builtin`s in `std/` | 469 functions, 26 types; 295 and 12 of them are vectors, about which only the 13 axioms of `std/laws/simd.vow` say something | a signature that promises more than the code does |
 
@@ -49,7 +49,8 @@ Also trusted:
 - **Every entry belongs to one compiler.** The key has a hash of the sources of both checkers, and that of all others a hash of the whole compiler with its library.
 - **With and without the second checker are two worlds.** What was checked with `--no-recheck` is found by runs with `--no-recheck` only. A run with the second checker
   checks it again. Code does not say that anything was checked, so both use the same.
-- **What a `proc` does is not part of its meaning.** A proc never computes in a type, so a declaration that calls one depends on its type only. Both checkers keep to that; if
+- **What a `proc` does is not part of its meaning, but for whether it ends.** A proc never computes in a type, so a declaration that calls one depends on its type, and on what
+  the kernel found in its body about its end ([`LANGUAGE.md`](LANGUAGE.md) 5.12): `ends`, `forever` or nothing. Both checkers keep to that; if
   one did not, a change in the body of a proc could go unnoticed by its callers.
 - **Files are compared by their SHA-256**, not by their times. The hash is of the text that was checked, also when the file changes during the run.
 - **Only what you wrote counts.** Each entry has a code (HMAC-SHA256) that is made with a key of yours: 32 random bytes in a file that only you can read, outside of
@@ -80,7 +81,8 @@ declaration, but for a mistake in `crates/cache` or in `units.rs`, `compared.rs`
 ## What a check does not say
 
 - **Numbers wrap around.** An overflow that only makes a number wrong is accepted, unless the program states a bound for it.
-- **A `proc` may not end.** It can loop for ever, wait for a channel for ever, or run out of stack; `vow check --stack` says which recursion has no bound. A `fn` always ends. `vow test --schedules` runs a test in many
+- **A `proc` may not end**, unless it says `ends`: then both checkers proved that it does a finite number of steps, which leaves waiting for a channel or a
+  socket for ever ([`LANGUAGE.md`](LANGUAGE.md) 5.12). One that says `forever` goes on only in loops with that word. `vow check --ends` lists the others, and `vow check --stack` says which recursion has no bound. A `fn` always ends. `vow test --schedules` runs a test in many
   orders of its threads and finds deadlocks.
 - **Only what is stated is proved.** If a type says that the result is not less than either argument, a function that returns one more than both is accepted.
 - **The outside world.** What a file holds or a server answers is never a fact. Test it.

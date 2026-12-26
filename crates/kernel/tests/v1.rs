@@ -669,9 +669,11 @@ fn auto_unproved_lists_goal_and_facts() {
 #[test]
 fn decreases_misuse() {
     let mut env = linear_prelude();
+    // A proc may have one, as `ends by`, and has no equation for it.
     let mut d = fn_of(func_dec("p", vec![p("n", x("i64"))], x("i64"), x("n"), x("n")));
     d.kind = FnKind::Proc;
-    rejects(&mut env, Decl::Fn(d), "E2036");
+    ok(&mut env, Decl::Fn(d));
+    assert!(env.decl("p").is_some() && env.decl("p.unfold").is_none());
     rejects(&mut env, func_dec("m", vec![p("n", x("Nat"))], x("i64"), x("n"), int(0)), "E2002");
     // The measure cannot mention the function.
     rejects(&mut env, func_dec("r", vec![p("n", x("i64"))], x("i64"), ap(x("r"), vec![x("n")]), int(0)), "E2004");

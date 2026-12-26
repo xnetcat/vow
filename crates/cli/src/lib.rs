@@ -18,6 +18,7 @@ pub mod foreign;
 pub mod host;
 pub mod library;
 pub use vow_lsp::{disk, json};
+pub mod ends;
 pub mod load;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod measure;

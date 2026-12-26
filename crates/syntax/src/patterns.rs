@@ -578,7 +578,8 @@ pub fn size(e: &Expr) -> (usize, usize) {
             | ExprKind::LeftOut
             | ExprKind::Global(_)
             | ExprKind::Float(_) => {}
-            ExprKind::Loop { vars, ret, body } => {
+            ExprKind::Loop { vars, ret, ends, body } => {
+                todo.extend(ends.measure());
                 todo.extend(vars.iter().flat_map(|v| [&v.ty, &v.init]));
                 todo.extend([&**ret, &**body]);
             }

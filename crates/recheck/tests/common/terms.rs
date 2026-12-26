@@ -51,9 +51,10 @@ pub fn children(t: &Term) -> Vec<TermRef> {
             v.extend(arms.iter().map(|a| a.body.clone()));
             v
         }
-        Term::Loop { vars, ret, body, .. } => {
+        Term::Loop { vars, ret, ends, body, .. } => {
             let mut v: Vec<TermRef> = vars.iter().flat_map(|x| [x.ty.clone(), x.init.clone()]).collect();
             v.push(ret.clone());
+            v.extend(ends.measure().cloned());
             v.push(body.clone());
             v
         }
@@ -85,9 +86,9 @@ pub fn with_children(t: &Term, c: Vec<TermRef>) -> TermRef {
             let arms = arms.iter().map(|a| Arm { body: n(), ..a.clone() }).collect();
             Term::Match { scrut, scrut_ty, eq_name: eq_name.clone(), motive, arms, borrow: *borrow, span: *span }
         }
-        Term::Loop { vars, span, .. } => {
+        Term::Loop { vars, ends, span, .. } => {
             let vars = vars.iter().map(|v| vow_core::LoopVar { ty: n(), init: n(), ..v.clone() }).collect();
-            Term::Loop { vars, ret: n(), body: n(), span: *span }
+            Term::Loop { vars, ret: n(), ends: ends.map(|_| n()), body: n(), span: *span }
         }
         Term::Continue { args, span } => Term::Continue { args: args.iter().map(|_| n()).collect(), span: *span },
         Term::Break { span, .. } => Term::Break { value: n(), span: *span },

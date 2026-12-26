@@ -36,6 +36,7 @@ fn func_raw(name: &str, params: Vec<Param>, ret: TermRef, body: TermRef) -> Decl
         export: false,
         constant: false,
         decreases: None,
+        ends: vow_core::Ends::Unsaid,
         span: Span::NONE,
     })
 }
