@@ -65,7 +65,7 @@ fn deflate.count_one(c: I32s(320), i: i64) -> I32s(320) {
 
 // How many places more a level tries where a match has eight bytes or more; -1 for level 1.
 fn deflate.effort(level: i64) -> i64 {
-  if level <= 1 { -1 } else if level <= 6 { 4 } else if level <= 8 { 8 } else { 32 }
+  if level <= 1 { -1 } else if level <= 6 { 6 } else if level <= 8 { 8 } else { 32 }
 }
 
 // The place `i` as an entry has it: modulo 2^16. An entry may say anything: what it leads to is compared before it is used.
@@ -320,6 +320,19 @@ fn deflate.looked(ref s: Str, ref before: I16s(32768), p: i64, c: i64, chain: i6
   deflate.longer(s, before, p, before[i64.and(p - 1 - c, 32767)], k, c + 1, chain, most, c + 1)
 }
 
+// The distance for the `n` bytes from `p` on and the 16 before them, which are the same `d + 1` bytes before: `c` if they are there
+// too and it costs less.
+fn deflate.nearer(ref s: Str, ref t: Array(i64, 5760), p: i64, n: i64, d: i64, c: i64) -> i64
+  where 0 <= p, p <= Str.len(s) - 7, 0 <= n, 0 <= d, d < 32768, 0 <= c, c < 32768 {
+  let k = std.min(n, Str.len(s) - p);
+  if c < d && deflate.far(t, c) < deflate.far(t, d) && deflate.goes_on(s, p, c)
+    && text.common(s, p - 1 - c, s, p, k) == k {
+    c
+  } else {
+    d
+  }
+}
+
 // The way from each place of the part at `from`, from `i - 1` down to 0. The `n` bytes from `i` on, or more if it is 258, are the
 // same as those `d + 1` before them; `rest`: what the way from `i` on costs.
 fn deflate.plan(
@@ -339,6 +352,7 @@ fn deflate.plan(
     let y = deflate.other(s, p, c, x);
     if y == 0 && 32 <= n && 16 <= i && deflate.goes_on(s, p, d) {
       // Every place in a long match gets the rest of it, and nothing else is looked for.
+      let d = i64.and(deflate.nearer(s, t, p, n, d, c), 32767);
       let far = deflate.far(t, d);
       let t = deflate.cover(t, i + 1, n - 1, far, 17);
       let best = t[i - 15];

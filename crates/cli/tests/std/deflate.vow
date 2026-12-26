@@ -108,3 +108,39 @@ proc test.sizes() -> Bool {
   Str.drop(s);
   good
 }
+
+// The rows of a picture of 400 by 300 pixels, less those above them: zeros but where an area begins or ends.
+fn flat(i: i64, end: i64, out: Str) -> Str where 0 <= i decreases end - i {
+  if i < end {
+    let row = i64.div(i, 1201);
+    let x = (i64.div(i, 97) + 1) *% 6364136223846793005;
+    let new = i64.and(i64.shr_u(x, 33), 15) == 0 && i64.and(row, 7) == 0;
+    let colour = i64.shr_u(x, 40 + 8 * i64.rem(i, 3));
+    flat(i + 1, end, text.push_byte(out, if new { colour } else { 0 }))
+  } else {
+    out
+  }
+}
+
+// Records of 16 bytes: a number that counts, one of four, and what is always the same.
+fn records(i: i64, end: i64, x: i64, out: Str) -> Str where 0 <= i decreases end - i {
+  if i < end {
+    let x = x *% 6364136223846793005 +% 1442695040888963407;
+    let kind = i64.shl(i64.and(i64.shr_u(x, 40), 3), 32);
+    let out = text.push_word(text.push_word(out, i + kind), 0x3f0000003f800007);
+    records(i + 1, end, x, out)
+  } else {
+    out
+  }
+}
+
+// The same limit. Among zeros two copies are often equally long, and the nearer one takes ten bits less.
+proc test.sizes_of_pictures_and_records() -> Bool {
+  let s = flat(0, 360300, "");
+  let good = fits(s, 1, 688) && fits(s, 6, 667) && fits(s, 9, 636);
+  Str.drop(s);
+  let s = records(0, 20000, 1, "");
+  let good = good && fits(s, 1, 45783) && fits(s, 6, 45142) && fits(s, 9, 45054);
+  Str.drop(s);
+  good
+}
