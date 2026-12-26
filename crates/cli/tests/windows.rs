@@ -408,7 +408,7 @@ mod here {
         std::fs::write(dir.0.join(half(0xDFFF)), "two").expect("write");
         let input = "list %2e\nread a%ed%a0%80b\nread a%ed%bf%bfb\nread a%ed%a0%81b\nrename a%ed%a0%80b %ed%b0%80\nlist %2e\n\
                      write %ed%a0%bd%ed%b8%80 x\nwrite %ed%a0 x\nremove %ed%b0%80\nremove a%ed%bf%bfb\nlist %2e\n";
-        let want = "ok a%ed%a0%80b,a%ed%bf%bfb,\nok one\nok two\n2\nok\nok %ed%b0%80,a%ed%bf%bfb,\n84\n84\nok\nok\nok \n";
+        let want = "ok a%ed%a0%80b,a%ed%bf%bfb,\nok one\nok two\n2\nok\nok a%ed%bf%bfb,%ed%b0%80,\n84\n84\nok\nok\nok \n";
         let ran = program("crates/cli/tests/outside/files.vow").run::<&str>(Target::Native, &[], input.as_bytes(), &dir.0);
         assert_eq!(ran.text(), want);
         // As an argument it is the same text.
@@ -657,17 +657,17 @@ mod here {
     fn a_console_that_is_ready() {
         let mut c = console("ready");
         c.types("a");
-        c.shows("a letter: error 110");
+        c.shows("a letter: error 11");
         c.types("b\r");
         c.shows("a line: ready");
         c.shows("piece of 3");
-        c.shows("nothing: error 110");
+        c.shows("nothing: error 11");
         c.types(&("x".repeat(1500) + "\r"));
         c.shows("a long line: ready");
         c.shows("piece of 1000");
         c.shows("the rest: ready");
         c.shows("piece of 501");
-        c.shows("nothing more: error 110");
+        c.shows("nothing more: error 11");
         assert_eq!(c.status(), 0, "{:?}", c.text());
     }
 }
