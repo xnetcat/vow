@@ -974,7 +974,7 @@ impl<'g> Checker<'g> {
         let (mut fe, mut fty) = match head {
             Term::Global { name, span } => {
                 let Some(g) = self.ev.g.get(name) else {
-                    return self.err(E_UNKNOWN_GLOBAL, *span, format!("unknown global `{name}`"));
+                    return self.err(E_UNKNOWN_GLOBAL, *span, crate::unknown_global(name));
                 };
                 if let Kind::Proc { arity, .. } = g.kind {
                     if mode == Mode::Ghost {
@@ -2055,7 +2055,17 @@ impl<'g> Checker<'g> {
             format!("cannot show that the measure of `{called}` is smaller here than that of `{}`, which calls it", rec.name)
         };
         let failed = (E_DECREASES_UNPROVED, failed);
-        self.gets_smaller(ctx, &goals, (&now, &next), failed, span)
+        let r = self.gets_smaller(ctx, &goals, (&now, &next), failed, span);
+        if r.is_err() && *rec.name != *called && self.conv(ctx, &now, &next) {
+            if let Some(d) = self.diags.last_mut() {
+                d.notes.push(format!(
+                    "hint: both measures are the same number here; for a call with the same `n` give `{}` the measure `2 * n + 1` and \
+                     `{called}` `2 * n`, and both a `where` that says how large `n` can be",
+                    rec.name
+                ));
+            }
+        }
+        r
     }
 
     /// Proves `goals`, of which the first is `next < now` and the second, if there is one, `0 <= next`, from the facts in scope.

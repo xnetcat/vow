@@ -179,9 +179,38 @@ pub(crate) fn group_member(r: &RecDecl, f: &FnDecl) -> Result<(), Diag> {
     if f.kind == FnKind::Total && (f.decreases.is_none() || f.constant) {
         let msg = format!("the fn `{}` in a `rec` group has no measure, so nothing shows that the calls end", f.name);
         let hint = "hint: write `decreases m` before the body, with an `i64` that is smaller at each call of a member";
-        return Err(Diag::new(E_REC_MEMBER, f.span, msg).note(hint));
+        let depth =
+            "hint: a `fn` alone may take a value apart instead, those of a group may not: give each how deep it may go, `d: i64` with \
+             `decreases d`, and call with `d - 1`";
+        return Err(Diag::new(E_REC_MEMBER, f.span, msg).note(hint).note(depth));
     }
     Ok(())
+}
+
+/// What is said of the name `n` that nothing declares.
+pub(crate) fn unknown_global(n: &str) -> String {
+    format!("unknown global `{n}`")
+}
+
+/// `diags` of the group `r`, with a hint where it is a member or its lemma that is not known yet.
+fn known_after(r: &RecDecl, mut diags: Vec<Diag>) -> Vec<Diag> {
+    for d in diags.iter_mut().filter(|d| d.code == E_UNKNOWN_GLOBAL) {
+        let hint = r.members().find_map(|f| {
+            let lemma = unfold_name(&f.name);
+            if d.message == unknown_global(&f.name) {
+                Some(format!(
+                    "hint: a type or a measure in a group mentions no member: what is said about `{}` goes after the group",
+                    f.name
+                ))
+            } else if d.message == unknown_global(&lemma) {
+                Some(format!("hint: `{lemma}` is there after the group: a proof that needs it goes there"))
+            } else {
+                None
+            }
+        });
+        d.notes.extend(hint);
+    }
+    diags
 }
 
 /// `(ghost params) -> Eq(R, f(params), body)`, the unfolding lemma of a `decreases`
@@ -1011,8 +1040,9 @@ impl Env {
     /// - every member is a proc, or every member is a `fn` with a measure. A `fn` that calls itself through
     ///   another one would prove anything if nothing decreased: where `f` calls `g`, from which calls lead
     ///   back to `f`, the measure of `g` at the arguments is at least 0 and less than that of `f`. An endless
-    ///   chain of calls would stay on one such circle at last, so there is none. Which calls there are is
-    ///   read from the bodies before they are elaborated, and that none was added is checked after it.
+    ///   chain of calls would stay on one such circle at last, so there is none. An `==` and a `?` may
+    ///   call a member that nobody names, so the bodies are checked until all calls in what was made of
+    ///   them were known. The second checker reads the circles from these same bodies, and finds the same;
     ///   No member unfolds, and the lemmas `f.unfold` come after all bodies;
     /// - the signatures are checked while no member is declared, so none depends on a claim
     ///   that is not established yet;
@@ -1038,30 +1068,55 @@ impl Env {
         let complete = diags.is_empty();
         let open: Vec<Open> = signed.into_iter().map(|s| self.register(s)).collect();
         if !complete {
-            return Err(once(diags));
+            return Err(known_after(r, once(diags)));
         }
         let measured = open.iter().filter_map(|o| Some((o.sig.name.clone(), o.sig.params.len(), o.sig.decreases.clone()?)));
         let measured: Vec<(Name, usize, TermRef)> = measured.collect();
-        let mut group = ends::Group::new(&r.members().collect::<Vec<_>>());
-        let mut members = Vec::new();
-        for o in open {
-            let checked = self.on_own_budget(o.sig.span, |env| {
-                // Only a call that can come back needs a smaller measure.
-                let circle = group.circle(&o.sig.name);
-                let others = measured.iter().filter(|(n, ..)| *n != o.sig.name && circle.contains(n)).cloned().collect();
-                let elab = env.check_body(o, Attempt { group: others, ..Attempt::new(env.budget.clone()) })?;
-                env.check_ownership(&elab)?;
-                Ok(elab)
-            });
-            match checked {
-                Ok(elab) => members.push(elab),
-                Err(ds) => diags.extend(ds),
+        // Only a call that can come back needs a smaller measure. Which can is read from the bodies as they were written; but `x == y`
+        // may be a call of `A.eq` and a `?` one of `H.free`, which are only there afterwards. So the bodies are checked again until
+        // all measures were asked for that the calls in them need. Each time it is one more, and there are finitely many.
+        let mut calls = ends::Group::new(&r.members().collect::<Vec<_>>());
+        let asked = |calls: &ends::Group| -> Vec<Vec<(Name, usize, TermRef)>> {
+            let others = |o: &Open| {
+                let circle = if o.sig.decreases.is_some() { calls.circle(&o.sig.name) } else { HashSet::new() };
+                measured.iter().filter(|(n, ..)| *n != o.sig.name && circle.contains(n)).cloned().collect()
+            };
+            open.iter().map(others).collect()
+        };
+        let mut others = asked(&calls);
+        let shown = self.watch.as_ref().map_or(0, |w| w.passed.borrow().len());
+        let (mut members, mut group) = loop {
+            let mut members = Vec::new();
+            for (o, others) in open.iter().zip(&others) {
+                let checked = self.on_own_budget(o.sig.span, |env| {
+                    let elab = env.check_body(o.clone(), Attempt { group: others.clone(), ..Attempt::new(env.budget.clone()) })?;
+                    env.check_ownership(&elab)?;
+                    Ok(elab)
+                });
+                match checked {
+                    Ok(elab) => members.push(elab),
+                    Err(ds) => diags.extend(ds),
+                }
             }
-        }
-        // The circles were read from the bodies as they were written. Elaborating adds no call.
-        if diags.is_empty() && !ends::Group::new(&members.iter().collect::<Vec<_>>()).within(&group) {
-            return Err(vec![Diag::new(E_INTERNAL, r.span, "a member calls another one that it did not call before")]);
-        }
+            // As everybody reads it who gets the finished group.
+            let group = ends::Group::new(&members.iter().collect::<Vec<_>>());
+            calls.add(&group);
+            if !diags.is_empty() {
+                // One failed. What the others say about their end is looked at with all calls that are known.
+                break (members, calls);
+            }
+            let now = asked(&calls);
+            let many = |all: &[Vec<(Name, usize, TermRef)>]| all.iter().map(|o| o.len()).collect::<Vec<_>>();
+            // There are only more calls than before, so as many are the same.
+            if many(&now) == many(&others) {
+                break (members, group);
+            }
+            others = now;
+            // The next time finds the same `?` again.
+            if let Some(w) = &self.watch {
+                w.passed.borrow_mut().truncate(shown);
+            }
+        };
         for i in group.order() {
             let Some(f) = members.iter_mut().find(|f| group.is(i, &f.name)) else { continue };
             match self.settled(f.clone(), &group) {
@@ -1073,7 +1128,7 @@ impl Env {
             }
         }
         if !diags.is_empty() {
-            return Err(once(diags));
+            return Err(known_after(r, once(diags)));
         }
         let mut lemmas = Vec::new();
         for elab in members.iter().filter(|f| f.has_unfold()) {

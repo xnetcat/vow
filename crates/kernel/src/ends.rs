@@ -95,11 +95,24 @@ impl Group {
         Group { number, members }
     }
 
-    /// Whether each call of another member that is here is in `other`, too. One of itself puts no other member on a circle, and always needs a
-    /// smaller measure: a proof by induction that was found has some that nobody wrote.
-    pub(crate) fn within(&self, other: &Group) -> bool {
-        let known = |i: usize, m: &Member, o: &Member| m.calls.iter().all(|c| *c == i || o.calls.binary_search(c).is_ok());
-        self.members.len() == other.members.len() && self.members.iter().zip(&other.members).zip(0..).all(|((m, o), i)| known(i, m, o))
+    /// Adds the calls in `other`, which has some of the same members.
+    pub(crate) fn add(&mut self, other: &Group) {
+        let here = |i: &usize| other.members.get(*i).and_then(|m| self.number.get(&m.name)).copied();
+        let calls: Vec<(usize, usize)> = other
+            .members
+            .iter()
+            .zip(0..)
+            .filter_map(|(m, i)| Some((here(&i)?, m)))
+            .flat_map(|(from, m)| m.calls.iter().filter_map(here).map(move |to| (from, to)).collect::<Vec<_>>())
+            .collect();
+        for (from, to) in calls {
+            let Some(m) = self.members.get_mut(from) else { continue };
+            let Err(at) = m.calls.binary_search(&to) else { continue };
+            m.calls.insert(at, to);
+            if let Some(m) = self.members.get_mut(to) {
+                m.callers.push(from);
+            }
+        }
     }
 
     /// The members from which calls lead to `name`, each with the one that it calls on the shortest way there. Those that `name` calls itself

@@ -278,18 +278,24 @@ fn of_linux((names, lists): &(Vec<String>, Vec<String>), case: &Case) -> bool {
 fn fault(tool: &str, dir: &Path, errors: bool, case: &Case, command: &mut Command) -> Option<String> {
     command.envs(case.env.iter().map(|(name, value)| (name, value)));
     let ran = run(command, &case.args, &case.input, dir);
-    let [out, err, wanted] = [&ran.out, &ran.err, &case.out].map(|b| String::from_utf8_lossy(b).into_owned());
-    let out = if cfg!(windows) && matches!(tool, "vfd" | "vdu") { out.replace("n~l", "n\nl") } else { out };
+    // Bytes are compared: as text, all that are no UTF-8 look the same.
+    let out = if cfg!(windows) && matches!(tool, "vfd" | "vdu") {
+        String::from_utf8_lossy(&ran.out).replace("n~l", "n\nl").into_bytes()
+    } else {
+        ran.out
+    };
+    let err = String::from_utf8_lossy(&ran.err).into_owned();
     let place = format!("apps/{tool}/cases.txt:{}: {:?}", case.line, case.args);
-    let in_order = |text: &str| {
-        let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let in_order = |text: &[u8]| {
+        let mut lines: Vec<&[u8]> = text.split_inclusive(|b| *b == b'\n').collect();
         if case.unordered {
             lines.sort();
         }
         lines.concat()
     };
-    if (in_order(&out), ran.status) != (in_order(&wanted), Some(case.status)) {
-        return Some(format!("{place}:\n{out:?}, status {:?}, where\n{wanted:?}, status {} is expected: {err}", ran.status, case.status));
+    if (in_order(&out), ran.status) != (in_order(&case.out), Some(case.status)) {
+        let [out, wanted] = [&out, &case.out].map(|b| b.escape_ascii().to_string());
+        return Some(format!("{place}:\n{out}, status {:?}, where\n{wanted}, status {} is expected: {err}", ran.status, case.status));
     }
     // The same but for the name in front.
     let (name, ours) = (format!("{}: ", &tool[1..]), format!("{tool}: "));

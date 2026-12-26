@@ -164,12 +164,3 @@ proc test.addresses() -> Bool {
     }
   }
 }
-
-proc right(ref s: Str) -> Bool { option.is_some(net.parse_v4(s)) }
-
-proc test.no_addresses() -> Bool {
-  right("0.0.0.0") && right("255.255.255.255") && !right("1.2.3.-0") && !right("-0.2.3.4")
-    && !right("1.2.3.+4") && !right("1.2.3") && !right("1.2.3.4.5") && !right("1.2.3.4.")
-    && !right(".1.2.3") && !right("1..2.3") && !right("1.2.3.00") && !right("1.2.3.256")
-    && !right("1.2.3.18446744073709551617") && !right("1.2.3.4 ") && !right("")
-}

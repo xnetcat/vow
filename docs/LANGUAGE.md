@@ -265,7 +265,9 @@ proc main() {
 - A `fn` or `proc` with no parameters is called as `f()`; a bare `f` is an error. A constructor
   with no fields is written without parentheses.
 - Declarations are checked in order. A `fn` or `proc` may refer to itself, and the members of a group (5.9) to
-  each other; everything else refers to what is declared before it.
+  each other in their bodies; everything else refers to what is declared before it. So `ring.len` is the field of the parameter `ring`
+  before the declaration of a function `ring.len` and in its signature, and that function in its body and behind it. In the
+  fields of a type `T`, `T.c` is the field `c` of a field `T` also if the type has a constructor `c`.
 
 ### 3.6 Special forms and sugar
 
@@ -1123,11 +1125,44 @@ fn four() -> Eq(Bool, even(4), true) { auto }
    be at least 0 and smaller than that of `f` (`E2037`). When `g` is called with the same number as `f`, let the measures differ: `2 * n + 1` and `2 * n`, with a bound such as
    `n < 1000000` in a `where`, because `2 * n` wraps around when `n` is large.
    This holds for every such call, in a proof and in a type, too, and there `g` may only occur as a call with all arguments (`E2036`). A member
-   from which no way leads back to `f` is for `f` like any other function, as for procs that end (5.12).
+   from which no way leads back to `f` is for `f` like any other function, as for procs that end (5.12). A call that nobody wrote counts, too:
+   `x == y` is one of `A.eq` (3.7), and `?` one of what frees a value (6.9).
 2. The measures are checked with the signatures and mention no member. In the bodies no member unfolds and none has a lemma. After the
    group each is a function with `decreases` like others, with the lemma `f.unfold` (6.5).
-3. There is no structural recursion through several `fn`s: give a value that gets smaller a size, or write one function with a parameter that says which
-   one is meant.
+3. There is no structural recursion through several `fn`s. For types that contain each other (5.3) say how deep a call may go: `d` gets smaller at each
+   step, and what lies deeper is not looked at. The caller gives a `d` that is enough.
+
+   ```vow
+   type Stmt(E: Type(0)) { print(e: E), while_(test: E, body: E) }
+   type Expr { num(n: i64), add(a: Expr, b: Expr), after(first: Stmt(Expr), last: Expr) }
+
+   rec {
+     fn numbers(e: Expr, d: i64) -> i64 decreases d {
+       if d <= 0 {
+         0
+       } else {
+         match e {
+           num(_) => 1,
+           add(a, b) => numbers(a, d - 1) + numbers(b, d - 1),
+           after(first, last) => numbers_of(first, d - 1) + numbers(last, d - 1),
+         }
+       }
+     }
+     fn numbers_of(s: Stmt(Expr), d: i64) -> i64 decreases d {
+       if d <= 0 {
+         0
+       } else {
+         match s {
+           print(e) => numbers(e, d - 1),
+           while_(test, body) => numbers(test, d - 1) + numbers(body, d - 1),
+         }
+       }
+     }
+   }
+   fn both() -> numbers(Expr.after(Stmt.print(Expr.num(7)), Expr.num(8)), 9) == 2 { auto }
+   ```
+
+   The size of the value is no such measure by itself: `1 + size(l) + size(r)` wraps around when it is large, so `size(l)` need not be less than that.
 
 It is sound for the reason of one function with a measure. An endless run of calls through the members would at last stay on one circle of
 them, and there the measures would be an endless row of smaller and smaller numbers that are never below 0. So each call ends, whichever member it goes to, and what the signature says of

@@ -171,6 +171,8 @@ pub(crate) struct Making {
     pub its: HashSet<u32>,
     /// The names in the expressions and conditions of the type that mean something outside of it.
     pub meant: HashSet<String>,
+    /// The paths in the type that read a field of a field ([`crate::derive::field_paths`]).
+    pub fields: HashSet<String>,
     /// Where the conditions of the type are in the text, or parts of them, and the fields that they are about.
     conditions: Vec<(std::ops::Range<usize>, Rc<HashSet<String>>)>,
     pub data: String,
@@ -215,7 +217,7 @@ fn conditions(d: &ast::Decl, src: &str, text: &str) -> Vec<(std::ops::Range<usiz
 }
 
 /// Every name in the text at `span` with all its parts, as `a.b` in `a.b(c)`, but not that of a field behind something else.
-fn names_in(src: &str, span: Span, out: &mut Vec<String>) {
+pub(crate) fn names_in(src: &str, span: Span, out: &mut Vec<String>) {
     let text = src.get(span.start as usize..span.end as usize).unwrap_or("");
     let tokens = lexer::lex(0, text, &mut Vec::new());
     let word = |i: usize| match tokens.get(i).map(|t| &t.tok) {
@@ -285,8 +287,15 @@ pub(crate) struct Made {
     pub options: Vec<String>,
 }
 
-/// What the word `word` makes for `d`, a type as the parser gives it.
-pub(crate) fn make(globals: &mut Globals, d: &ast::Decl, word: &Ident, file: File, diags: &mut Vec<Diag>) -> Option<Made> {
+/// What the word `word` makes for `d`, a type as the parser gives it. `fields`: see [`Making`].
+pub(crate) fn make(
+    globals: &mut Globals,
+    d: &ast::Decl,
+    word: &Ident,
+    fields: &HashSet<String>,
+    file: File,
+    diags: &mut Vec<Diag>,
+) -> Option<Made> {
     let ast::Decl::Data { name, .. } = d else { return None };
     let (vis, before) = (file.vis, diags.len());
     let function = function(&word.name);
@@ -332,8 +341,8 @@ pub(crate) fn make(globals: &mut Globals, d: &ast::Decl, word: &Ident, file: Fil
     let seen: Option<HashSet<u32>> = vis.visible.map(|v| v.union(&its).copied().collect());
     let vis = Vis { file: vis.file, visible: seen.as_ref() };
     let meant = meant(d, &word.name, head, file.src, globals, file.vis);
-    let conditions = if meant.is_empty() { Vec::new() } else { conditions(d, file.src, text) };
-    let making = Making { its, meant, conditions, data: name.name.clone() };
+    let conditions = if meant.is_empty() && fields.is_empty() { Vec::new() } else { conditions(d, file.src, text) };
+    let making = Making { its, meant, fields: fields.clone(), conditions, data: name.name.clone() };
     let mut inner = Vec::new();
     let decls = declarations(globals, &of, vis, making, &mut inner, diags);
     for x in &mut diags[before..] {
@@ -341,11 +350,12 @@ pub(crate) fn make(globals: &mut Globals, d: &ast::Decl, word: &Ident, file: Fil
     }
     let options = head.trim_start_matches('+').split_whitespace().map(plain).collect();
     let moved = decls.iter().map(|d| vow_core::place::at(d, word.span)).collect();
-    let exact = |ds: &[Decl]| InPlace(ds.iter().map(|d| vow_core::place::moved(d, &|s| in_made(s, word.span.file))).collect());
-    let made = Some(exact(&decls));
+    let exact = |ds: &[Decl], by| InPlace(ds.iter().map(|d| vow_core::place::in_file(d, MADE_FILE, word.span.file, by)).collect());
+    let made = Some(exact(&decls, MADE_AT));
     for i in &mut inner {
         i.span = word.span;
-        i.made = i.made.take().map(|m| exact(&m.0));
+        // They are that far on already.
+        i.made = i.made.take().map(|m| exact(&m.0, 0));
     }
     let by = Some((function, from));
     let derived = Derived { data: name.name.clone(), word: word.name.clone(), span: word.span, text: text.to_string(), made, inner, by };
@@ -421,17 +431,7 @@ fn placed(mut d: Diag, word: &str, data: &str, at: Span, text: &str) -> Diag {
 /// declaration is gets that one, behind the end of any text.
 const MADE_AT: u32 = 1 << 31;
 
-/// `s`, if it is in a made text, as a position in `file`.
-fn in_made(s: Span, file: u32) -> Span {
-    match s.file == MADE_FILE {
-        // One of a text that a `derive` in the text made is moved already.
-        true if s.start >= MADE_AT => Span { file, ..s },
-        true => Span::new(file, s.start + MADE_AT, s.end + MADE_AT),
-        false => s,
-    }
-}
-
-/// The opposite, for a position in `file`.
+/// `s`, if it is such a position in `file`, in the made text.
 fn from_made(s: Span, file: u32) -> Span {
     match s.file == file && s.start >= MADE_AT {
         true => Span::new(MADE_FILE, s.start - MADE_AT, s.end.max(MADE_AT) - MADE_AT),

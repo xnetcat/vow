@@ -230,6 +230,7 @@ impl Play {
             axioms,
             laws,
             user_decls: vow_cli::user_decls(user_decls),
+            own_files: analysis.loaded.files.iter().filter(|f| !f.library).map(|f| f.file).collect(),
             packages: Vec::new(),
             derived: Default::default(),
             code: None,
