@@ -33,7 +33,7 @@ What is different from `ps`:
 - A tree with `--sort` has all processes, and those at the top are in the order that was asked for. `ps` 4.0.4 leaves some out (of nine children of three shells it prints four
   with `f --sort -pid`) and turns those at the top around.
 - `--sort stat` goes by the letters, and `--sort vsize` by the size. `ps` has other orders for both.
-- On a narrow line (`--cols 40 -o pid,args,user`) a name of a user that has no room is cut in other places.
+- On a narrow line (`--cols 40 -o pid,args,user`) a name of a user that has no room is cut in other places. So is the last column behind one that was too wide for its place.
 - A width behind `:` is 65535 at most, and `+5` is no number of a process.
 - Errors have words of their own. The status is the same for 406 of the 409 combinations of options that were compared; the other three are named above.
 - It reads `/proc`, which only Linux has. On macOS it works with `--proc` alone.

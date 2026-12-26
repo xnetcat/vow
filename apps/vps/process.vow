@@ -109,11 +109,36 @@ proc vps.is_kernel(ref dir: Str) -> Bool {
 // The most that is read of a file: 4 MB.
 fn vps.most() -> i64 { 4194304 }
 
+// Opens a file to read. In a directory that is not of the kernel a pipe can take the place of a file at any time, so nothing is waited for (2048:
+// O_NONBLOCK), and what was opened is looked at.
+proc vps.open(ref path: Str, plain: Bool) -> io.Open {
+  if plain {
+    fs.open(path)
+  } else {
+    match fs.open_with(path, 2048, 0) {
+      error(code) => io.Open.error(code),
+      ok(h) => {
+        let is_file = match fs.metadata_of_handle(h) {
+          ok(kind, _, _, _) => kind == fs.file(),
+          error(_) => false,
+        };
+        if is_file {
+          io.Open.ok(h)
+        } else {
+          io.close(h);
+          io.Open.error(io.invalid())
+        }
+      },
+    }
+  }
+}
+
 // Reads a small file of /proc, or "" if that is not possible. In another directory it can be anything: only a plain file is read, since a pipe
-// would wait and a device might not end, and no more than `vps.most` of it.
+// would wait and a device might not end, and no more than `vps.most` of it. To open some devices does something, so the path is looked at before, too.
 proc vps.read(ref dir: Str, ref name: Str) -> Str {
   let path = Str.concat(Str.clone(dir), name);
-  let plain = vps.is_kernel(dir) || (
+  let kernel = vps.is_kernel(dir);
+  let plain = kernel || (
     match fs.metadata(path) {
       ok(kind, _, _, _) => kind == fs.file(),
       error(_) => false,
@@ -122,7 +147,7 @@ proc vps.read(ref dir: Str, ref name: Str) -> Str {
   let r = if !plain {
     ""
   } else {
-    match fs.open(path) {
+    match vps.open(path, kernel) {
       error(_) => "",
       ok(h) => {
         let s = loop (s: Str = "") -> Str {

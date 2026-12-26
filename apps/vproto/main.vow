@@ -25,8 +25,26 @@ fn vproto.usage() -> Str { """
         --version      prints the version
   """ }
 
+// Text for one line, with names of files in it: what could end the line, or is no UTF-8, is written as `\x0a`.
+proc vproto.on_one_line(ref s: Str) -> Str {
+  let good = text.utf8_end(s) == Str.len(s);
+  for b in s with r: Str = "" {
+    if b < 32 || b == 127 || 127 < b && !good {
+      let digit: (n: i64) -> i64 = fn(n) => if n < 10 { '0' + n } else { 'a' + n - 10 };
+      text.push_byte(
+        text.push_byte(Str.concat(r, "\\x"), digit(i64.shr_u(b, 4))), digit(i64.and(b, 15))
+      )
+    } else {
+      text.push_byte(r, b)
+    }
+  }
+}
+
+// One line, whatever the names of files are that `s` has in it.
 proc vproto.complain(s: Str) {
-  let line = std.append(Str.concat("vproto: ", s), "\n");
+  let shown = vproto.on_one_line(s);
+  let line = std.append(Str.concat("vproto: ", shown), "\n");
+  Str.drop(shown);
   Str.drop(s);
   io.eprint_str(line);
   Str.drop(line)
@@ -237,17 +255,20 @@ proc vproto.with_path(why: Str, ref paths: vec.Vec(Str)) -> Str {
 
 // ----- The result -----
 
+// An error or 0, and where the content is if that is not in its place.
+type vproto.Tried : Own { tried(code: i64, more: Str) }
+
 // Puts `s` into a file in one step.
 proc vproto.save(ref to: Str, ref s: Str) -> i64 {
   let odd = match fs.metadata(to) {
     ok(kind, _, _, _) => kind != fs.file(),
     error(_) => false,
   };
-  let code = if odd {
-    posix.code(fs.write(to, s))
+  let tried: vproto.Tried = if odd {
+    vproto.Tried.tried(posix.code(fs.write(to, s)), "")
   } else {
     match posix.fresh(to, ".vproto", true, 438) {
-      error(code) => code,
+      error(code) => vproto.Tried.tried(code, ""),
       ok(h, temp, place, over) => {
         let first = posix.code(io.write_all(h, s));
         let last = posix.done_with(h, place, -1, over);
@@ -258,23 +279,28 @@ proc vproto.save(ref to: Str, ref s: Str) -> i64 {
         } else {
           posix.code(posix.replace(temp, place, over))
         };
-        if code != 0 {
-          fs.remove(temp);
-        }
+        let more = if code == 0 {
+          ""
+        } else {
+          posix.give_up(temp, over && first == 0 && last == 0)
+        };
         Str.drop(temp);
         Str.drop(place);
-        code
+        vproto.Tried.tried(code, more)
       },
     }
   };
-  if code == 0 {
+  let tried(code, more) = tried;
+  let status = if code == 0 {
     0
   } else {
     let why = posix.error(code);
-    vproto.complain($"{to}: {why}");
+    vproto.complain($"{to}: {why}{more}");
     Str.drop(why);
     1
-  }
+  };
+  Str.drop(more);
+  status
 }
 
 proc vproto.has_word(ref list: Str, ref word: Str) -> Bool {
@@ -282,21 +308,6 @@ proc vproto.has_word(ref list: Str, ref word: Str) -> Bool {
   let r = for x in words with r: Bool = false { r || x == word };
   vec.free_all(words, Str.drop);
   r
-}
-
-// A name of a file for a remark: what could end the line, or is no UTF-8, is written as `\x0a`.
-proc vproto.on_one_line(ref s: Str) -> Str {
-  let good = text.utf8_end(s) == Str.len(s);
-  for b in s with r: Str = "" {
-    if b < 32 || b == 127 || 127 < b && !good {
-      let digit: (n: i64) -> i64 = fn(n) => if n < 10 { '0' + n } else { 'a' + n - 10 };
-      text.push_byte(
-        text.push_byte(Str.concat(r, "\\x"), digit(i64.shr_u(b, 4))), digit(i64.and(b, 15))
-      )
-    } else {
-      text.push_byte(r, b)
-    }
-  }
 }
 
 // `, eq, show` for `eq,show`, or what is wrong with it.

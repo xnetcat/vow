@@ -28,7 +28,8 @@ WORK = os.path.join(ROOT, "target/tmp/apps")
 class Bench:
     def __init__(self, size, vow):
         self.size = size
-        self.vow = os.path.abspath(vow)
+        # A bare name is looked for in PATH, as the shell does.
+        self.vow = os.path.abspath(shutil.which(vow) or vow)
         self.work = WORK
 
     def tool(self, name):

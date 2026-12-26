@@ -2152,6 +2152,37 @@ fn protobuf.back(ghost T: Own, x: protobuf.Far(T)) -> T {
   it
 }
 
+// Where the bytes of a message with fields that have to be there are, in those of the message around it. They can be in several pieces, each with some of
+// the fields, so they are read when all pieces are known. `number`: that of its field, or 0. `from`, `to`: the first piece, and `more`: there are others.
+type protobuf.Seen { seen(number: i64, from: i64, to: i64, more: Bool) }
+
+fn protobuf.unseen() -> protobuf.Seen { protobuf.Seen.seen(0, 0, 0, false) }
+
+fn protobuf.see(w: protobuf.Seen, number: i64, from: i64, to: i64) -> protobuf.Seen {
+  if w.number == number {
+    protobuf.Seen.seen(number, w.from, w.to, true)
+  } else {
+    protobuf.Seen.seen(number, from, to, false)
+  }
+}
+
+// All pieces behind each other, which means the same as one message. The message around it ends at `end`.
+proc protobuf.pieces(ref s: Str, w: protobuf.Seen, end: i64) -> Str {
+  loop (out: Str = text.slice(s, w.from, w.to), i: i64 = w.to) -> Str {
+    let field(number, wire, value, next) = protobuf.field(s, i, end);
+    if end <= i || next < 0 {
+      break(out)
+    } else if number == w.number && wire == 2 {
+      let piece = text.slice(s, value, next);
+      let out = Str.concat(out, piece);
+      Str.drop(piece);
+      continue(out, next)
+    } else {
+      continue(out, next)
+    }
+  }
+}
+
 // Reads the bytes of `s` from `from` to `to` into the message `x`. It stands in a proc of its own so that the caller does not have the whole message among
 // its variables.
 proc protobuf.onto(

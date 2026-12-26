@@ -793,24 +793,42 @@ fn vdiff.free_work(w: vdiff.Work) -> Unit {
   vec.free_all(all, vdiff.Change.free)
 }
 
+// Removes the empty file `h`, which was made at `path`, if it is still the one that is there.
+proc vdiff.take_back(ref path: Str, ref h: io.Handle) {
+  match posix.link_state(path) {
+    none(code) => if code != io.not_found() {
+      vdiff.complain($"{path} may be an empty file that was made for this patch");
+    },
+    state(_, _, _, _, device, inode, _) => match posix.state_from(
+      fs.fstat_once(h, fs.stat_buffer())
+    ) {
+      none(_) => vdiff.complain($"{path} may be an empty file that was made for this patch"),
+      state(_, _, _, _, device_, inode_, _) => if device == device_ && inode == inode_ {
+        fs.remove(path);
+      } else {
+        vdiff.complain($"{path} is a file that another program put there, and stays");
+      },
+    },
+  }
+}
+
 // Puts the file `temp` at `path`, where nothing may be: not what came into being since the patch was read, and not another new file of it, whose
 // name can be the same for the disk, as `A` and `a` on macOS. `path` is made here (`O_WRONLY | O_CREAT | O_EXCL`), and `temp` takes its place. Whoever
-// ends the program between the two leaves an empty file.
+// ends the program between the two leaves an empty file. What another program puts at `path` between the two is not noticed: a rename cannot ask.
 proc vdiff.place_new(ref temp: Str, ref path: Str) -> io.Done {
   match fs.open_with(path, 193, 384) {
     error(code) => io.Done.error(code),
     ok(h) => {
-      let r = match io.close(h) {
-        ok => posix.replace(temp, path, false),
-        error(code) => io.Done.error(code),
-      };
-      match r {
+      // The file stays open until the end, so that no other one gets its number.
+      let r = match posix.replace(temp, path, false) {
         ok => io.Done.ok,
         error(code) => {
-          fs.remove(path);
+          vdiff.take_back(path, h);
           io.Done.error(code)
         },
-      }
+      };
+      io.close(h);
+      r
     },
   }
 }

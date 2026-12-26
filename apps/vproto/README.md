@@ -103,12 +103,13 @@ What is different or missing:
 
 - Fields that the file does not have are left out when a message is read. `protoc` keeps them, and writes them again.
 - A message that has itself in it is written as one would expect (`option.Owned(M)`, `vec.Vec(M)`). In a circle of several messages, one of them has the bytes of the other in a `Str`, and so
-  has a `oneof` with its own message in it; a remark beside the type says which, and `M.read` reads them.
+  has a `oneof` with its own message in it; a remark beside the type says which, and `M.read` reads them. Only then it is known whether all `required` fields are in them.
 - A map is a vector: its entries stay in the order of the bytes, and two with the same key both stay.
 - A name gets a `_` at its end if Vow or the written code has a meaning for it at that place, or if it ends with `_` already: a field `match` is `match_`, a field `Str` is `Str_`, and `type_` is
   `type__`. The names that `vproto` makes up end with one `_`, as `M.part1_` does.
 - A NaN is read as a NaN, but its sign and its other bits are lost: a `float` with the bits `ffc00000` is written as `7fc00000`. `protoc` keeps them.
 - A `required` enum of proto2 counts as there when its number has no name, and is `other(99)`. `protoc` reports the field as missing.
+- An entry of a `map` without a value is refused if the value is a message with `required` fields. `protoc --decode` takes it, and `protoc --encode` reports the fields as missing.
 - There is no code for a `service`, and the `default` of a field in proto2 is not used: a field that is missing is `none`.
 - Groups and extensions are refused. So are editions.
 

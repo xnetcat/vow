@@ -188,6 +188,23 @@ fn the_name_of_a_file_stays_in_its_line() {
     std::fs::write(&source, &text).expect("a file");
     let checked = run_cmd(Command::new(vow_bin()).args(["check", s(&source)]), Duration::from_secs(300));
     assert_eq!(checked.status, Some(0), "{}", checked.stderr);
+
+    // And in the line of a message.
+    std::fs::write(files.join(name), "syntax = \"proto3\"; message {").expect("a file");
+    let shown = "a\\x0afn evil() -> i64 { 1 }\\x0d\\xff\\.proto";
+    for (args, why) in [
+        (vec![name], format!("vproto: {shown}:1:")),
+        (vec![name, "-I".as_ref(), name], "vproto: ".to_string()),
+        (vec!["b\nc.proto".as_ref()], "vproto: b\\x0ac.proto".to_string()),
+        (vec!["--b\x1b[2J".as_ref()], "vproto: ".to_string()),
+        (vec!["ok.proto".as_ref(), "-o".as_ref(), "no\nsuch/x".as_ref()], "vproto: no\\x0asuch/x: ".to_string()),
+    ] {
+        std::fs::write(files.join("ok.proto"), "syntax = \"proto3\";").expect("a file");
+        let out = Command::new(&exe).args(&args).current_dir(&files).output().expect("start");
+        let err = String::from_utf8(out.stderr).expect("UTF-8");
+        assert!(err.starts_with(&why) && err.ends_with('\n') && out.status.code() != Some(0), "{args:?}: {err}");
+        assert!(err.lines().count() <= 2 && !err.contains("\nfn") && !err.contains(['\r', '\x1b']), "{args:?}: {err}");
+    }
 }
 
 // ----- Whatever vproto accepts gives Vow that checks -----
@@ -453,7 +470,8 @@ fn random_file(dice: &mut Dice, names: &[String], large: bool) -> String {
         let mut open = 0;
         for i in 0..size {
             // The fields are not in the order of their numbers.
-            let number = 1 + ((i * 7) % size.max(1)) * 7 + i % 7 + if i % 31 == 5 { 100_000 } else { 0 };
+            let step = if size.is_multiple_of(7) { 1 } else { 7 };
+            let number = 1 + ((i * step) % size.max(1)) * 7 + i % 7 + if i % 31 == 5 { 100_000 } else { 0 };
             let scalar = dice.of(&["string", "bytes", "int32", "sint64", "fixed32", "double", "float", "bool", "uint64"]).to_string();
             let other = format!(".{dot}{}", types[dice.below(types.len())]);
             let kind = if dice.below(2) == 0 { scalar } else { other };
@@ -496,6 +514,7 @@ fn what_vproto_writes_for_large_files_builds() {
     let list = |of: &str, from: usize, count: usize| (from..from + count).map(|n| format!("{of} f{n} = {n}; ")).collect::<String>();
     let values: String = (0..10_000).map(|n| format!("V{n} = {n}; ")).collect();
     let big = format!("message Big {{ {} }}", list("optional string", 1, 199));
+    let need = "message Need { required int32 a = 1; required string b = 2; }";
     // A message for each request, as services have them.
     let kinds: String = (0..60).map(|n| format!("message A{n} {{ {} }} ", list("optional string", 1, 25))).collect();
     let requests: String = (0..60).map(|n| format!("A{n} a{n} = {}; ", n + 1)).collect();
@@ -519,6 +538,12 @@ fn what_vproto_writes_for_large_files_builds() {
             "",
         ),
         (format!("message Z {{}} message M {{ {} }}", list("optional Z", 1, 1000)), ""),
+        // Messages whose pieces are put together before anything is asked about them.
+        (format!("{need} message M {{ {} }}", list("optional Need", 1, 1000)), ""),
+        (format!("{need} message M {{ oneof k {{ {} }} }}", list("Need", 1, 1000)), ""),
+        (format!("message One {{ optional int32 a = 1; }} message M {{ oneof k {{ {} }} }}", list("One", 1, 1000)), ""),
+        (format!("{big} message N {{ required Big b = 1; }} message M {{ {} }}", list("optional N", 1, 200)), ""),
+        (format!("{big} message N {{ required Big b = 1; }} message M {{ oneof k {{ {} }} required N n = 100; }}", list("N", 1, 20)), ""),
         (format!("message Z {{}} message M {{ oneof k {{ {} }} }}", list("Z", 1, 1000)), ""),
         (format!("{big} message M {{ {} }}", list("optional Big", 1, 200)), ""),
         (format!("{big} message M {{ oneof k {{ {} M m = 300; }} map<string, Big> n = 400; }}", list("Big", 1, 20)), ""),
@@ -662,17 +687,7 @@ fn vproto_reads_and_writes_large_messages() {
     let copy = top.path("copy");
     compile(&files.join("copy.vow"), &copy, &[]);
 
-    fn varint(mut n: u64) -> Vec<u8> {
-        let mut out = Vec::new();
-        while n > 127 {
-            out.push((n & 127) as u8 | 128);
-            n >>= 7;
-        }
-        out.push(n as u8);
-        out
-    }
-    let number = |field: u64, n: u64| [varint(field << 3), varint(n)].concat();
-    let bytes = |field: u64, s: &[u8]| [varint(field << 3 | 2), varint(s.len() as u64), s.to_vec()].concat();
+    let (number, bytes) = (number_field, bytes_field);
     let wide = |inner: Option<&[u8]>, skip: u64| -> Vec<u8> {
         let field = |n: u64| match n % 5 {
             _ if n == skip => Vec::new(),
@@ -716,4 +731,315 @@ fn vproto_reads_and_writes_large_messages() {
     ] {
         assert_eq!(copied(&input), (Vec::new(), why.to_string(), Some(1)));
     }
+}
+
+// ----- Messages in pieces -----
+
+/// What a field holds: a number, or the message of this place in the list.
+#[derive(Clone, Copy, PartialEq)]
+enum Holds {
+    Number,
+    Message(usize),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Rule {
+    Optional,
+    Required,
+    Repeated,
+    Map,
+    Choice,
+}
+
+struct Kind {
+    name: String,
+    fields: Vec<(u64, Rule, Holds)>,
+}
+
+/// A message that was read, as `protoc` puts it together: the last number, the pieces of a message in one, and one member of a `oneof`.
+#[derive(Clone, Default)]
+struct Message(std::collections::BTreeMap<u64, Vec<Value>>);
+
+#[derive(Clone)]
+enum Value {
+    Number(u64),
+    Message(Message),
+    Entry(u64, Box<Option<Value>>),
+}
+
+fn varint(mut n: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    while n > 127 {
+        out.push((n & 127) as u8 | 128);
+        n >>= 7;
+    }
+    out.push(n as u8);
+    out
+}
+
+fn number_field(field: u64, n: u64) -> Vec<u8> {
+    [varint(field << 3), varint(n)].concat()
+}
+
+fn bytes_field(field: u64, s: &[u8]) -> Vec<u8> {
+    [varint(field << 3 | 2), varint(s.len() as u64), s.to_vec()].concat()
+}
+
+/// The fields of a message that was made by `pieces_of`, as (number, wire, number or bytes).
+fn split(mut s: &[u8]) -> Vec<(u64, u64, &[u8])> {
+    fn one(s: &mut &[u8]) -> u64 {
+        let (mut n, mut shift) = (0, 0);
+        loop {
+            let b = s[0];
+            *s = &s[1..];
+            n |= u64::from(b & 127) << shift;
+            shift += 7;
+            if b < 128 {
+                return n;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    while !s.is_empty() {
+        let tag = one(&mut s);
+        let n = one(&mut s);
+        let length = if tag & 7 == 2 { usize::try_from(n).expect("small") } else { 0 };
+        out.push((tag >> 3, n, &s[..length]));
+        s = &s[length..];
+    }
+    out
+}
+
+impl Message {
+    fn read(&mut self, kinds: &[Kind], kind: usize, s: &[u8]) {
+        for (number, n, bytes) in split(s) {
+            let fields = &kinds[kind].fields;
+            let (_, rule, holds) = *fields.iter().find(|f| f.0 == number).expect("a field");
+            if rule == Rule::Choice {
+                self.0.retain(|other, _| *other == number || fields.iter().any(|f| f.0 == *other && f.1 != Rule::Choice));
+            }
+            let held = self.0.entry(number).or_default();
+            if rule == Rule::Map {
+                let Holds::Message(of) = holds else { panic!("a map of messages") };
+                let (mut key, mut value) = (0, Message::default());
+                for (part, n, bytes) in split(bytes) {
+                    if part == 1 {
+                        key = n;
+                    } else {
+                        value.read(kinds, of, bytes);
+                    }
+                }
+                held.push(Value::Entry(key, Box::new(Some(Value::Message(value)))));
+                continue;
+            }
+            match holds {
+                Holds::Number => *held = vec![Value::Number(n)],
+                Holds::Message(of) => {
+                    let mut whole = match held.pop() {
+                        Some(Value::Message(m)) if rule != Rule::Repeated => m,
+                        Some(other) => {
+                            held.push(other);
+                            Message::default()
+                        }
+                        None => Message::default(),
+                    };
+                    whole.read(kinds, of, bytes);
+                    held.push(Value::Message(whole));
+                }
+            }
+        }
+    }
+
+    fn is_whole(&self, kinds: &[Kind], kind: usize) -> bool {
+        kinds[kind].fields.iter().all(|(number, rule, holds)| {
+            let values = self.0.get(number);
+            let whole = |v: &Value| match (v, holds) {
+                (Value::Message(m), Holds::Message(of)) => m.is_whole(kinds, *of),
+                (Value::Entry(_, v), Holds::Message(of)) => matches!(&**v, Some(Value::Message(m)) if m.is_whole(kinds, *of)),
+                _ => true,
+            };
+            (*rule != Rule::Required || values.is_some()) && values.is_none_or(|v| v.iter().all(whole))
+        })
+    }
+
+    fn write(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (number, values) in &self.0 {
+            for v in values {
+                out.extend(match v {
+                    Value::Number(n) => number_field(*number, *n),
+                    Value::Message(m) => bytes_field(*number, &m.write()),
+                    Value::Entry(key, v) => {
+                        let Some(Value::Message(m)) = &**v else { panic!("a map of messages") };
+                        bytes_field(*number, &[number_field(1, *key), bytes_field(2, &m.write())].concat())
+                    }
+                });
+            }
+        }
+        out
+    }
+}
+
+/// Fields of the message in any order, many of them more than once.
+fn pieces_of(dice: &mut Dice, kinds: &[Kind], kind: usize, depth: usize, keys: &mut u64) -> Vec<u8> {
+    let fields = &kinds[kind].fields;
+    let mut out = Vec::new();
+    // Of a message with many fields those at both ends, which are in different parts of it.
+    let ends: Vec<_> = (0..fields.len()).filter(|k| *k < 5 || fields.len() < *k + 5).collect();
+    for _ in 0..dice.below(2 * ends.len() + 1) {
+        let (number, rule, holds) = fields[ends[dice.below(ends.len())]];
+        match holds {
+            Holds::Number => out.extend(number_field(number, dice.below(300) as u64)),
+            Holds::Message(_) if depth == 0 => {}
+            Holds::Message(of) if rule == Rule::Map => {
+                *keys += 1;
+                let mut entry = number_field(1, *keys);
+                for _ in 0..dice.below(4) {
+                    let value = pieces_of(dice, kinds, of, depth - 1, keys);
+                    entry.extend(bytes_field(2, &value));
+                }
+                out.extend(bytes_field(number, &entry));
+            }
+            Holds::Message(of) => {
+                let value = pieces_of(dice, kinds, of, depth - 1, keys);
+                out.extend(bytes_field(number, &value));
+            }
+        }
+    }
+    out
+}
+
+/// A message can come in several pieces, each with some of its fields. Whether those that have to be there are there is asked when all pieces are together.
+#[test]
+fn vproto_puts_the_pieces_of_a_message_together() {
+    let (top, files) = place("vproto_pieces");
+    let exe = top.path("vproto");
+    build("vproto", &exe, &[]);
+    // No message is kept as bytes here (a circle, a `oneof` with its own message): the reader of those asks for its fields.
+    // LETTER NUMBER TYPE: `o`ptional, `r`equired, repeated (`l`ist), `m`ap, or `c`ase of the one `oneof`; `i` is a number.
+    let shapes = [
+        ("Leaf", "r1i r2i o3i"),
+        ("Mid", "o1Leaf r2Leaf o3i"),
+        ("Free", "o1i o2Free"),
+        ("Pick", "c1Leaf c2i c3Mid c4Free o5Leaf"),
+        ("Tree", "r1i o2Tree c3i c4Leaf"),
+        ("Wide", ""),
+        ("Huge", ""),
+        ("Heavy", "c1Huge c2Leaf c3Huge o4i"),
+        ("All", "o1Leaf o2Mid o3Pick o4Tree o6Wide l7Mid l8Pick m9Leaf m10Tree"),
+        ("Top", "o1Huge o2Heavy l3Heavy c4All c5Mid"),
+    ];
+    let place_of = |name: &str| shapes.iter().position(|s| s.0 == name).expect("a type");
+    let kinds: Vec<Kind> = shapes
+        .iter()
+        .map(|(name, list)| {
+            let many = |count: usize| {
+                let of = |n: usize| if n.is_multiple_of(3) { "Leaf" } else { "i" };
+                (1..=count).map(|n| format!("{}{n}{} ", if n == 2 { 'r' } else { 'o' }, of(n))).collect::<String>()
+            };
+            let list = match *name {
+                "Wide" => many(63),
+                "Huge" => many(303),
+                _ => list.to_string(),
+            };
+            let field = |s: &str| {
+                let end = 1 + s[1..].find(|c: char| !c.is_ascii_digit()).expect("a type");
+                let rule = match &s[..1] {
+                    "o" => Rule::Optional,
+                    "r" => Rule::Required,
+                    "l" => Rule::Repeated,
+                    "m" => Rule::Map,
+                    _ => Rule::Choice,
+                };
+                (
+                    s[1..end].parse().expect("a number"),
+                    rule,
+                    if &s[end..] == "i" { Holds::Number } else { Holds::Message(place_of(&s[end..])) },
+                )
+            };
+            Kind { name: name.to_string(), fields: list.split_whitespace().map(field).collect() }
+        })
+        .collect();
+    let mut text = "syntax = \"proto2\";\n".to_string();
+    for kind in &kinds {
+        text += &format!("message {} {{\n", kind.name);
+        let mut cases = String::new();
+        for (number, rule, holds) in &kind.fields {
+            let of = if let Holds::Message(of) = holds { &kinds[*of].name } else { "uint64" };
+            match rule {
+                Rule::Optional => text += &format!("  optional {of} f{number} = {number};\n"),
+                Rule::Required => text += &format!("  required {of} f{number} = {number};\n"),
+                Rule::Repeated => text += &format!("  repeated {of} f{number} = {number};\n"),
+                Rule::Map => text += &format!("  map<uint64, {of}> f{number} = {number};\n"),
+                Rule::Choice => cases += &format!("    {of} f{number} = {number};\n"),
+            }
+        }
+        text += &if cases.is_empty() { "}\n".to_string() } else { format!("  oneof k {{\n{cases}  }}\n}}\n") };
+    }
+    std::fs::write(files.join("all.proto"), text).expect("a file");
+    let (_, err, status) = say(&mut Command::new(&exe), &["all.proto", "-o", "all.vow"], b"", &files);
+    assert_eq!((err.as_str(), status), ("", Some(0)));
+    std::fs::write(files.join("copy.vow"), COPY.replace("shop.type_.Item", "Top")).expect("a program");
+    let copy = top.path("copy");
+    compile(&files.join("copy.vow"), &copy, &[]);
+
+    let top_kind = kinds.len() - 1;
+    let in_all = |field: u64, s: &[u8]| bytes_field(4, &bytes_field(field, s));
+    let (a, b) = (number_field(1, 1), number_field(2, 2));
+    let mut inputs = vec![
+        [in_all(1, &a), in_all(1, &b)].concat(),
+        in_all(2, &[bytes_field(2, &a), bytes_field(1, &b), bytes_field(2, &b), bytes_field(1, &a)].concat()),
+        // In a `oneof`, with nothing and with another member between the pieces.
+        in_all(3, &[bytes_field(1, &a), bytes_field(1, &b)].concat()),
+        in_all(3, &[bytes_field(1, &a), b.clone(), bytes_field(1, &b)].concat()),
+        in_all(3, &[bytes_field(1, &a), b.clone(), bytes_field(1, &b), bytes_field(1, &a)].concat()),
+        in_all(3, &[bytes_field(1, &a), b.clone()].concat()),
+        in_all(9, &number_field(1, 5)),
+        in_all(9, &[bytes_field(2, &a), number_field(1, 5), bytes_field(2, &b)].concat()),
+    ];
+    let fixed = inputs.len();
+    let mut dice = Dice(0x2545_f491_4f6c_dd1d);
+    let mut keys = 0;
+    for n in 0..seeds(40) * 25 {
+        // Every type stands at the place of the first field that can hold it, so that also the deep ones are seen often.
+        let inner = pieces_of(&mut dice, &kinds, n % top_kind, 4, &mut keys);
+        inputs.push(match kinds[n % top_kind].name.as_str() {
+            "Leaf" => in_all(1, &inner),
+            "Mid" => bytes_field(5, &inner),
+            "Free" => in_all(3, &bytes_field(4, &inner)),
+            "Pick" => in_all(3, &inner),
+            "Tree" => in_all(4, &inner),
+            "Wide" => in_all(6, &inner),
+            "Huge" => bytes_field(1, &inner),
+            "Heavy" => bytes_field(2, &inner),
+            _ => bytes_field(4, &inner),
+        });
+    }
+    let protoc = Command::new("protoc").arg("--version").output().is_ok_and(|o| o.status.success());
+    let mut whole = 0;
+    for (n, input) in inputs.iter().enumerate() {
+        let mut message = Message::default();
+        message.read(&kinds, top_kind, input);
+        let good = message.is_whole(&kinds, top_kind);
+        whole += usize::from(good);
+        let ran = run(&mut Command::new(&copy), &[], input, &files);
+        let expected = (if good { message.write() } else { Vec::new() }, Some(i32::from(!good)));
+        assert_eq!((ran.out, ran.status), expected, "{n}: {input:02x?}\n{}", String::from_utf8_lossy(&ran.err));
+        assert_eq!(good, ran.err.is_empty());
+        // What is above says what `protoc` does; where it is installed, it is asked.
+        if protoc && (n < fixed || n % 10 == 0) {
+            let of = |option: &str, input: &[u8]| {
+                run(&mut Command::new("protoc"), &[format!("--{option}=Top"), "all.proto".into()], input, &files)
+            };
+            let read = of("decode", input);
+            // Without the value of an entry of a map only the second one says what is missing.
+            let written = of("encode", &read.out);
+            assert_eq!((read.status, written.status), (Some(0), Some(0)), "{n}: {input:02x?}");
+            assert_eq!(read.err.is_empty() && written.err.is_empty(), good, "{n}: {input:02x?}\n{}", String::from_utf8_lossy(&read.err));
+            if good {
+                assert_eq!(written.out, message.write(), "{n}: {input:02x?}");
+            }
+        }
+    }
+    assert!(whole > inputs.len() / 8 && whole < inputs.len() * 7 / 8, "{whole} of {}", inputs.len());
 }

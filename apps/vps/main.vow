@@ -214,6 +214,9 @@ fn vps.by_group() -> i64 { 6 }
 fn vps.by_real_group() -> i64 { 7 }
 fn vps.by_name() -> i64 { 8 }
 fn vps.by_terminal() -> i64 { 9 }
+fn vps.by_jobs() -> i64 { 10 }
+// `-g`: sessions if every word of the list can be the number of one, else groups.
+fn vps.by_session_or_group() -> i64 { 11 }
 
 type vps.Order { order(kind: i64, down: Bool) }
 
@@ -286,19 +289,32 @@ proc vps.names_in(ref s: Str) -> vec.Vec(Str) {
 // One thing that was named: the pick, or what is wrong.
 type vps.Named : Own { ok(p: vps.Pick), wrong(why: Str) }
 
-proc vps.named(ref m: vps.Machine, what: i64, ref s: Str) -> vps.Named {
+// The number of a process, a group of them or a session, or -1.
+proc vps.number_of(ref s: Str) -> i64 {
   let n = option.or(text.parse_i64(s), -1);
+  if 1 <= n && n <= 2147483647 { n } else { -1 }
+}
+
+proc vps.named(ref m: vps.Machine, what: i64, ref s: Str) -> vps.Named {
+  let n = vps.number_of(s);
   if what == vps.by_name() {
     vps.Named.ok(vps.Pick.pick(what, 0, Str.clone(s)))
   } else if what == vps.by_terminal() {
-    let name = if text.starts_with(s, "/dev/") {
+    // `S0` is `ttyS0`, and `/dev/S0` is not.
+    let full = text.starts_with(s, "/dev/");
+    let name = if full {
       text.slice(s, 5, Str.len(s))
     } else if s == "-" {
       "?"
     } else {
       Str.clone(s)
     };
-    vps.Named.ok(vps.Pick.pick(what, 0, name))
+    if Str.len(name) == 0 {
+      Str.drop(name);
+      vps.Named.wrong($"'{s}' is no terminal")
+    } else {
+      vps.Named.ok(vps.Pick.pick(what, if full { 0 } else { 1 }, name))
+    }
   } else if what == vps.by_user() || what == vps.by_real_user() {
     let id = vps.id_of(m.users, s);
     if id < 0 {
@@ -306,15 +322,13 @@ proc vps.named(ref m: vps.Machine, what: i64, ref s: Str) -> vps.Named {
     } else {
       vps.Named.ok(vps.Pick.pick(what, id, ""))
     }
-  } else if what == vps.by_real_group() || what == vps.by_group() && n < 0 {
+  } else if what == vps.by_real_group() || what == vps.by_group() {
     let id = vps.id_of(m.groups, s);
     if id < 0 {
       vps.Named.wrong($"there is no group '{s}'")
     } else {
       vps.Named.ok(vps.Pick.pick(what, id, ""))
     }
-  } else if what == vps.by_group() {
-    vps.Named.ok(vps.Pick.pick(vps.by_session(), n, ""))
   } else if n < 0 {
     vps.Named.wrong($"'{s}' is not a number of a process")
   } else {
@@ -324,6 +338,12 @@ proc vps.named(ref m: vps.Machine, what: i64, ref s: Str) -> vps.Named {
 
 proc vps.pick(ref m: vps.Machine, a: vps.Ask, what: i64, ref list: Str) -> vps.Ask {
   let parts = vps.parts(list);
+  let what = if what == vps.by_session_or_group() {
+    let numbers = for s in parts with r: Bool = true { r && 0 < vps.number_of(s) };
+    if numbers { vps.by_session() } else { vps.by_group() }
+  } else {
+    what
+  };
   let a = if vps.has_empty(parts, 0) { vps.wrong(a, "something in a list is empty") } else { a };
   let a = for s in parts with a: vps.Ask = a {
     match vps.named(m, what, s) {
@@ -381,6 +401,9 @@ proc vps.count(a: vps.Ask, ref s: Str) -> vps.Ask {
   let n = option.or(text.parse_i64(s), 0);
   if n < 1 { vps.wrong(a, $"'{s}' is no width") } else { a with { width = n } }
 }
+
+// Stands for `--group`, which has no letter.
+fn vps.group_letter() -> i64 { 1 }
 
 // What one option does. `value` is "" for one that takes none.
 proc vps.option(ref m: vps.Machine, a: vps.Ask, bsd: Bool, c: i64, ref value: Str) -> vps.Ask {
@@ -441,6 +464,8 @@ proc vps.option(ref m: vps.Machine, a: vps.Ask, bsd: Bool, c: i64, ref value: St
   } else if c == 'U' {
     vps.pick(m, a, vps.by_real_user(), value)
   } else if c == 'g' {
+    vps.pick(m, a, vps.by_session_or_group(), value)
+  } else if c == vps.group_letter() {
     vps.pick(m, a, vps.by_group(), value)
   } else if c == 'G' {
     vps.pick(m, a, vps.by_real_group(), value)
@@ -535,7 +560,7 @@ fn vps.long(ref s: Str) -> i64 {
   } else if s == "User" {
     256 + 'U'
   } else if s == "group" {
-    256 + 'g'
+    256 + vps.group_letter()
   } else if s == "Group" {
     256 + 'G'
   } else if s == "sid" {
@@ -555,6 +580,30 @@ fn vps.long(ref s: Str) -> i64 {
   }
 }
 
+// Whether `next` is the value of an option in `word`, which stands before it.
+proc vps.takes_next(ref word: Str, ref next: Str) -> Bool {
+  let n = Str.len(word);
+  if text.starts_with(word, "--") {
+    let name = text.slice(word, 2, n);
+    let r = name == "proc" || 256 < vps.long(name);
+    Str.drop(name);
+    r
+  } else {
+    let bsd = text.byte_at(word, 0) != '-';
+    // Behind the first letter that takes a value stands the value.
+    loop (k: i64 = if bsd { 0 } else { 1 }) -> Bool {
+      if n <= k {
+        break(false)
+      } else if vps.takes(bsd, text.byte_at(word, k)) == 0 {
+        continue(k + 1)
+      } else {
+        // `-u` alone is `u` if an option follows it.
+        break(k + 1 == n && (bsd || text.byte_at(word, k) != 'u' || text.byte_at(next, 0) != '-'))
+      }
+    }
+  }
+}
+
 proc vps.read_words(ref m: vps.Machine, ref words: vec.Vec(Str)) -> vps.Ask {
   loop (i: i64 = 0, a: vps.Ask = vps.nothing()) -> vps.Ask {
     if !(i in 0..vec.len(words)) || 0 < Str.len(a.why) {
@@ -571,6 +620,8 @@ proc vps.read_words(ref m: vps.Machine, ref words: vec.Vec(Str)) -> vps.Ask {
         vps.Read.read(a with { tree = 2 }, i)
       } else if name == "no-headers" || name == "no-heading" {
         vps.Read.read(a with { titles = false }, i)
+      } else if name == "proc" && (end + 1 == n || end == n && i + 1 == vec.len(words)) {
+        vps.Read.read(vps.wrong(a, "a directory has to follow '--proc'"), i)
       } else if name == "proc" {
         // It was read before.
         vps.Read.read(a, if end < n { i } else { i + 1 })
@@ -595,13 +646,13 @@ proc vps.read_words(ref m: vps.Machine, ref words: vec.Vec(Str)) -> vps.Ask {
       let dash = text.byte_at(words[i], 0) == '-';
       let first = if dash { 1 } else { 0 };
       if text.is_digit(text.byte_at(words[i], first)) {
-        // Numbers of processes stand at the end, one in each word.
+        // Numbers of processes stand at the end, one in each word; `-31` is a group of them.
         let a = for k in i..vec.len(words) with a: vps.Ask = a with { bsd = true } {
           let skip = if text.byte_at(words[k], 0) == '-' { 1 } else { 0 };
           let one = text.slice(words[k], skip, Str.len(words[k]));
           let good = for b in one with r: Bool = 0 < Str.len(one) { r && text.is_digit(b) };
           let a = if good {
-            vps.pick(m, a, vps.by_pid(), one)
+            vps.pick(m, a, if skip == 1 { vps.by_jobs() } else { vps.by_pid() }, one)
           } else {
             vps.wrong(a, $"'{words[k]}' is not a number of a process")
           };
@@ -633,6 +684,8 @@ proc vps.is_picked(ref m: vps.Machine, ref p: vps.Process, ref x: vps.Pick) -> B
     p.pid == x.n
   } else if x.what == vps.by_parent() {
     vps.at(p.n, vps.parent()) == x.n
+  } else if x.what == vps.by_jobs() {
+    vps.at(p.n, vps.group()) == x.n
   } else if x.what == vps.by_session() {
     vps.at(p.n, vps.session()) == x.n
   } else if x.what == vps.by_user() {
@@ -650,7 +703,9 @@ proc vps.is_picked(ref m: vps.Machine, ref p: vps.Process, ref x: vps.Pick) -> B
     vps.at(p.n, vps.tty()) == m.tty
   } else {
     let name = vps.terminal(vps.at(p.n, vps.tty()));
-    let r = name == x.s;
+    let r = name == x.s
+      || x.n == 1 && text.starts_with(name, "tty") && text.matches_at(name, x.s, 3)
+        && Str.len(name) == 3 + Str.len(x.s);
     Str.drop(name);
     r
   }
@@ -1194,7 +1249,7 @@ proc vps.cut(s: Str, n: i64, name: Bool) -> Str {
   if n < 0 || vps.columns(s) <= n {
     s
   } else if name {
-    let r = Str.push(text.slice(s, 0, n - 1), '+');
+    let r = Str.push(text.slice(s, 0, unicode.fit_from(s, 0, 0, n - 1).end), '+');
     Str.drop(s);
     r
   } else {
@@ -1221,7 +1276,7 @@ proc vps.line(
     let s = if kind == 70 || kind == 71 { Str.clone(front) } else { "" };
     let s = vps.push_value(m, p, kind, s);
     let long = 70 <= kind && kind <= 77 && kind != 75 || named;
-    let from = std.max(x.is + 1, x.meant);
+    let from = if k == 0 { 0 } else { std.max(x.is + 1, x.meant) };
     let most = if !long {
       -1
     } else if !last {
@@ -1229,8 +1284,8 @@ proc vps.line(
     } else if width == 0 {
       -1
     } else {
-      // On a narrow terminal the line takes several of its lines.
-      width * (i64.div(from, std.max(width, 1)) + 1) - from
+      // On a narrow terminal the line takes several of its lines. As in `ps`, one or two columns at the end of one are not enough.
+      width * (i64.div(from + 2, std.max(width, 1)) + 1) - from
     };
     let number = named && text.is_digit(text.byte_at(s, 0));
     vps.put(x, vps.cut(s, most, named), v[k].width, v[k].left && !number, k == 0)
@@ -1344,7 +1399,8 @@ proc vps.show(ref m: vps.Machine, ref a: vps.Ask, ref v: vec.Vec(vps.Column), wi
   );
   let by_user = !a.all
     && (for x in a.picks with r: Bool = false { r || 4 <= x.what && x.what < 8 });
-  let mine = !a.all && !(a.others && a.lonely) && vec.len(a.picks) == 0;
+  let wide = a.others || a.lonely || a.own;
+  let mine = !a.all && if wide { !a.others } else { vec.len(a.picks) == 0 };
   let status = by_user || mine || need(51, 69) || need(75, 76) || need(93, 95);
   match vps.all(m.dir, status, need(71, 72), need(77, 78)) {
     error(code) => {
@@ -1481,13 +1537,31 @@ proc vps.names_of_columns() -> Str {
   r
 }
 
+// The place of the last word that is the option `what`, and no value of another option, or -1. `--proc` can have its value in the same word.
+proc vps.find(ref words: vec.Vec(Str), ref what: Str) -> i64 {
+  loop (i: i64 = 0, at: i64 = -1) -> i64 {
+    if !(i in 0..vec.len(words)) {
+      break(at)
+    } else {
+      let at = if words[i] == what || what == "--proc" && text.starts_with(words[i], "--proc=") {
+        i
+      } else {
+        at
+      };
+      let next = if i + 1 in 0..vec.len(words) {
+        vps.takes_next(words[i], words[i + 1])
+      } else {
+        false
+      };
+      continue(if next { i + 2 } else { i + 1 }, at)
+    }
+  }
+}
+
 proc main() -> i64 {
   let ok(list) = env.args() else { error(_) => 1 };
   let words = text.to_vec(list);
-  let has: proc(ref what: Str) -> Bool = proc(ref what: Str) => for s in words
-    with r: Bool = false {
-    r || s == what
-  };
+  let has: proc(ref what: Str) -> Bool = proc(ref what: Str) => 0 <= vps.find(words, what);
   let status = if has("--help") {
     let s = vps.usage();
     io.print_str(s);
@@ -1502,16 +1576,15 @@ proc main() -> i64 {
     Str.drop(s);
     0
   } else {
-    let dir = for k in 0..vec.len(words) with dir: Str = "/proc" {
-      if text.starts_with(words[k], "--proc=") {
-        Str.drop(dir);
-        text.slice(words[k], 7, Str.len(words[k]))
-      } else if words[k] == "--proc" && k + 1 < vec.len(words) {
-        Str.drop(dir);
-        Str.clone(words[k + 1])
-      } else {
-        dir
-      }
+    let k = vps.find(words, "--proc");
+    let dir = if !(k in 0..vec.len(words)) {
+      "/proc"
+    } else if words[k] != "--proc" {
+      text.slice(words[k], 7, Str.len(words[k]))
+    } else if k + 1 in 0..vec.len(words) {
+      Str.clone(words[k + 1])
+    } else {
+      ""
     };
     vps.run(words, Str.push(dir, '/'))
   };
