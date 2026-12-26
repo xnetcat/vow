@@ -1,0 +1,4 @@
+package vproto
+version 0.1.0
+allow files random arguments input output
+dep posix path "../posix"
