@@ -540,7 +540,9 @@ spends at most a fixed number of evaluation and conversion steps on one declarat
 pays all the steps and levels that computing the value takes, also when the checker still has it from an earlier one, so the order of the
 declarations does not decide what is accepted. Large values, such as a schema of `std/query.vow`, belong into such a `fn`. This
 holds for values of constructors, numbers and strings, up to 400,000 parts for all of them in a declaration; others are computed
-at each use.
+at each use. All that the checker keeps for later declarations has at most 400,000 parts together, and there the types in a value count,
+too: each cell of a list can have a type of its own.
+A partial call copies the arguments that it was given before, and each one behind the eighth is a step.
 
 ## 4. Modules and packages
 

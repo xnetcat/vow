@@ -1359,8 +1359,8 @@ impl Env {
         let carried = structural::carried(&elab, &former);
         let rc = Rc::new(Decl::Data(elab.clone()));
         self.within_budget(d.span)?;
-        for (c, ty) in elab.ctors.iter().zip(ctor_tys) {
-            let kind = Kind::Ctor { data: d.name.clone(), bare: c.name.clone(), params: np, fields: c.fields.len() };
+        for (at, (c, ty)) in elab.ctors.iter().zip(ctor_tys).enumerate() {
+            let kind = Kind::Ctor { data: d.name.clone(), bare: c.name.clone(), at, params: np, fields: c.fields.len() };
             let name: Name = format!("{}.{}", d.name, c.name).into();
             self.globals.insert(name, Global { ty, kind, decl: Some(rc.clone()), checked: true });
         }

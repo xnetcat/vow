@@ -66,3 +66,31 @@ fn a_file_with_thousands_of_declarations_builds_quickly() {
     assert_eq!(out, format!("{n}\n"));
     assert_eq!(status, Some(n & 0xff));
 }
+
+/// Six constants of 256 cells, and each cell has a type of its own with 4096 parts. They stayed in memory, all of them, until the end:
+/// 1.4 GB. A file with sixteen took 3.7 GB.
+#[cfg(target_os = "linux")]
+#[test]
+fn values_with_large_types_do_not_fill_the_memory() {
+    let tree = |n: usize| (0..n).fold("T.leaf".to_string(), |t, _| format!("dbl({t})"));
+    let mut src = String::from(
+        "type T { leaf, two(a: T, b: T) }
+fn dbl(t: T) -> T { T.two(t, t) }
+type P(A: Type, B: Type) { p(a: A, b: B) }
+type W(A: Type) { nil, cons(n: i64, w: W(A)) }
+fn ty(t: T) -> Type { match t { leaf => i64, two(a, b) => P(ty(a), ty(b)) } }
+fn rep(t: T, d: T, w: W(ty(d))) -> W(ty(d)) { match t { leaf => W.cons(1, w), two(a, b) => rep(b, d, rep(a, d, w)) } }
+fn num(d: T, w: W(ty(d))) -> i64 { match w { nil => 0, cons(n, r) => n } }\n",
+    );
+    let (cells, ty) = (tree(8), tree(12));
+    for i in 0..6 {
+        let _ = writeln!(src, "fn c{i}() -> W(ty({ty})) {{ rep({cells}, {ty}, W.nil()) }}");
+        let _ = writeln!(src, "fn u{i}() -> Eq(i64, num({ty}, c{i}()), 1) {{ refl(i64, 1) }}");
+    }
+    let dir = TempDir::new("large_types");
+    let file = dir.path("large.vow");
+    std::fs::write(&file, src).expect("write");
+    let limited = "ulimit -c 0; ulimit -v 1000000 && exec \"$0\" check \"$1\" --no-cache";
+    let r = run_cmd(Command::new("sh").args(["-c", limited, vow_bin(), s(&file)]), Duration::from_secs(120));
+    assert_eq!(r.status, Some(0), "{}", r.stderr);
+}
