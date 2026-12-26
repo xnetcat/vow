@@ -114,9 +114,14 @@ The files are those of SQLite 3, in both directions, with a rollback journal or 
   SQLite 3.45.1), and digits behind the 17th that `!` asks for; the numbers of new rows after the greatest one was used; the order of rows without `order by`, and what depends on it: which of `1` and `1.0`
   or `a` and `A` stands for a group. `insert or fail` and `insert or rollback` are errors, and so is a function that this module
   does not have, such as `degrees`.
-- **Two errors of SQLite 3.45.1 are not here:** `1 in (select a from t)` is null when `t` has a null and no 1, also with an index on `a desc` (0 there), and `pragma integrity_check` does not
-  complain about a `not null` column with a default that `alter table` added.
+- **Errors of SQLite 3.45.1 that are not here:** `1 in (select a from t)` is null when `t` has a null and no 1, also with an index on `a desc` (0 there), and `pragma integrity_check` does not
+  complain about a `not null` column with a default that `alter table` added. `insert or replace` into a table that refers to itself does not accept a row whose partner is missing, and a statement
+  that failed because of two foreign keys, one of them deferred, does not make a later `commit` fail.
 - **Deferred foreign keys** (`deferrable initially deferred`) are checked when the transaction commits. While a row still misses its partner, `create`, `drop` and `alter table` are refused.
+- **A table that this module cannot read, or cannot change** because it has a trigger or an index with an unknown function: a row that such a table refers to cannot be deleted, nor get another
+  key, and its table cannot be dropped, when nobody can know what else would have to change. The error is `unsupported` and names the reason. `pragma foreign_keys = off` allows it.
+- **A foreign key between columns of different types.** A row refers to another one when its value, made what it would be in the column there, is the same. `delete` and `update` find the rows by this
+  rule, too. SQLite 3.45.1 finds others then: a text `2.0` that refers to the number 2 makes `on delete cascade` an error, and with a number in a column without a type that refers to a text the row stays without its partner.
 - **Several processes.** They can use one file, also together with programs that use the C library. One writes at a time. In the mode `wal` readers wait for each other too, because
   the shared memory of SQLite is not used. `pragma busy_timeout = 5000` says how many milliseconds to wait. For the same reason a program with the C library that has a file in the mode
   `wal` open keeps this module out, for reading too: the answer is `busy` until it closes the file. With a rollback journal both take turns.
