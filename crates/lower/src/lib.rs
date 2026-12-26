@@ -45,6 +45,7 @@
 //! result always passes `vow_backend::validate`; when it does not, that is a lowering bug,
 //! reported as `E3999` (or `E3012` when a backend implementation limit is exceeded).
 
+mod blame;
 mod built;
 mod chan;
 pub mod component;
@@ -94,6 +95,7 @@ use vow_ir::{
 };
 use vow_kernel::{pretty, Binding, Env};
 
+pub use blame::explain_levels;
 pub use component::World;
 pub use host::{interface, Condition, ExportSig, HostType, Interface, STR_DROP as HOST_STR_DROP, STR_NEW as HOST_STR_NEW};
 pub use library::{library_functions, LibraryFunction};
@@ -102,7 +104,7 @@ pub use schedule::Site;
 use built::Built;
 use funcs::{ends_in_eq, ends_in_universe, FuncVal, Template};
 pub use nest::{Nesting, Origin};
-pub use order::Wait;
+pub use order::{for_use as order_for_use, Wait};
 use rt::FnTable;
 use schedule::Sites;
 use term::{app, free_vars, global, is_closed, key, map_free, mk, shift, spine, subst_params, var};
@@ -171,9 +173,9 @@ pub mod codes {
             E_PAGE_WAITS,
             "a page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait",
         ),
-        (E_TURN_IN_TURN, "an `order.run` that a thread may reach inside of another one"),
-        (E_ORDER_BY_HAND, "a turn or a lock of `std/order.vow` that a program makes itself"),
-        (E_TURN_LEAVES, "a turn of `std/order.vow` that is given to another thread, or kept in a cell, a list or a stored function"),
+        (E_TURN_IN_TURN, "an `order.run`, or a shape of threads such as `order.pool`, that a thread may reach while it has a turn of `std/order.vow`"),
+        (E_ORDER_BY_HAND, "a turn, a lock or an end of a channel of `std/order.vow` that a program makes or takes apart itself"),
+        (E_TURN_LEAVES, "a turn of `std/order.vow`, or an end of a channel with one in it, that is given to another thread, or kept in a cell, a list or a stored function"),
         (E_EXPORT_PROMISE, "an `export` for a WebAssembly module with a condition that cannot be tested while it runs"),
         (E_FOREIGN_FUNCTION, "a proc given to C that uses a variable from outside, or a value that C cannot keep in one word"),
     ];
@@ -691,7 +693,7 @@ fn lower_with(
     }
     let given = Given { env, own: view.own, at: view.at };
     let left = order::turn_leaves(given, &program, &l.fns.in_memory, &l.sources);
-    if let Some(d) = left.or_else(|| order::turn_in_turn(given, &program, &l.sources.made)) {
+    if let Some(d) = left.or_else(|| order::turn_in_turn(given, &program, &l.sources)) {
         return Err(vec![d]);
     }
     let mut checked = vow_backend::validate(&program);
