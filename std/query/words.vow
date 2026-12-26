@@ -296,16 +296,16 @@ fn query.with_words(d: query.Dict, held: Bool, ref s: Str) -> query.Dict {
 // Each word with its code, if it has one. A word can stand in two of these texts: the first one counts.
 //
 // No names in SQLite nor in PostgreSQL.
-const query.HELD: Str = "all 0 and 1 as 2 between 3 case 4 cast 5 check 6 collate 7 constraint 8 create 9 cross 10 current_date 11 current_time 12 current_timestamp 13 default 14 distinct 15 else 16 except 0 exists 17 foreign 18 from 19 full 0 group 20 having 21 in 22 inner 23 intersect 0 into 24 is 25 isnull 0 join 26 left 27 like 28 limit 29 natural 0 not 30 notnull 0 null 31 on 32 or 33 order 34 outer 35 primary 36 references 37 returning 38 right 0 select 39 set 40 table 41 then 42 to 0 union 0 unique 43 using 0 values 44 when 45 where 46 false 47 true 48 ";
+const query.HELD: Str = "all 0 and 1 as 2 between 3 case 4 cast 5 check 6 collate 7 constraint 8 create 9 cross 10 current_date 11 current_time 12 current_timestamp 13 default 14 distinct 15 else 16 except 0 exists 17 foreign 18 from 19 full 0 group 20 having 21 in 22 inner 23 intersect 0 into 24 is 25 isnull 0 join 26 left 27 like 28 limit 29 natural 0 not 30 notnull 0 null 31 on 32 or 33 order 34 outer 35 primary 36 references 37 returning 38 right 0 select 39 set 40 table 41 then 42 to 0 union 0 unique 43 using 141 values 44 when 45 where 46 false 47 true 48 ";
 
 // No names in SQLite.
-const query.HELD_HERE: Str = "add 0 alter 49 autoincrement 0 commit 0 delete 50 drop 51 escape 0 index 52 insert 53 nothing 54 transaction 0 update 55 ";
+const query.HELD_HERE: Str = "add 0 alter 49 autoincrement 0 commit 0 delete 50 drop 51 escape 132 index 52 insert 53 nothing 54 transaction 0 update 55 ";
 
 // No names in PostgreSQL.
-const query.HELD_THERE: Str = "analyse 0 analyze 0 any 88 array 0 asc 56 asymmetric 0 authorization 0 binary 0 both 0 collation 0 column 0 concurrently 0 current_catalog 0 current_role 0 current_schema 0 current_user 0 deferrable 0 desc 57 do 58 end 59 fetch 0 for 0 freeze 0 grant 0 ilike 60 initially 0 lateral 0 leading 0 localtime 0 localtimestamp 0 offset 61 only 0 overlaps 0 placing 0 session_user 0 similar 0 some 0 symmetric 0 system_user 0 tablesample 0 trailing 0 user 0 variadic 0 verbose 0 window 0 with 62 ";
+const query.HELD_THERE: Str = "analyse 0 analyze 0 any 88 array 0 asc 56 asymmetric 0 authorization 0 binary 143 both 0 collation 0 column 0 concurrently 0 current_catalog 0 current_role 0 current_schema 0 current_user 0 deferrable 0 desc 57 do 58 end 59 fetch 0 for 135 freeze 0 grant 0 ilike 60 initially 0 lateral 0 leading 0 localtime 0 localtimestamp 0 offset 61 only 0 overlaps 0 placing 0 session_user 0 similar 0 some 0 symmetric 0 system_user 0 tablesample 0 trailing 0 user 0 variadic 0 verbose 0 window 0 with 62 ";
 
 // Words that can be names.
-const query.FREE: Str = "asc 56 desc 57 do 58 end 59 ilike 60 offset 61 with 62 alter 49 delete 50 drop 51 index 52 insert 53 nothing 54 update 55 conflict 63 excluded 64 if 65 temp 66 temporary 66 generated 67 always 68 identity 69 by 70 exclude 71 integer 80 int 81 bigint 82 smallint 83 real 84 float 84 double 85 precision 79 text 86 varchar 87 any 88 blob 89 numeric 90 decimal 90 boolean 91 bool 91 bytea 92 timestamp 93 timestamptz 93 date 94 uuid 95 json 96 jsonb 96 serial 97 bigserial 98 int4 81 int8 82 int2 83 float8 84 float4 84 character 87 char 87 inherits 99 without 100 like 28 nulls 72 first 73 last 74 count 101 sum 102 avg 103 min 104 max 105 abs 106 round 107 length 108 lower 109 upper 109 trim 110 ltrim 110 rtrim 110 substr 111 substring 111 replace 112 hex 113 unicode 114 sign 115 floor 116 ceil 116 sqrt 117 coalesce 118 ifnull 119 nullif 120 datetime 122 strftime 123 printf 124 format 124 random 125 changes 126 last_insert_rowid 126 now 127 unixepoch 128 instr 129 key 78 ";
+const query.FREE: Str = "asc 56 desc 57 do 58 end 59 ilike 60 offset 61 with 62 alter 49 delete 50 drop 51 index 52 insert 53 nothing 54 update 55 conflict 63 excluded 64 if 65 temp 66 temporary 66 generated 67 always 68 identity 69 by 70 exclude 71 integer 80 int 81 bigint 82 smallint 83 real 84 float 84 double 85 precision 79 text 86 varchar 87 any 88 blob 89 numeric 90 decimal 90 boolean 91 bool 91 bytea 92 timestamp 93 timestamptz 93 date 94 uuid 95 json 96 jsonb 96 serial 97 bigserial 98 int4 81 int8 82 int2 83 float8 84 float4 84 character 87 char 87 inherits 99 without 100 like 28 nulls 72 first 73 last 74 count 101 sum 102 avg 103 min 104 max 105 abs 106 round 107 length 108 lower 109 upper 109 trim 110 ltrim 110 rtrim 110 substr 111 substring 111 replace 112 hex 113 unicode 114 sign 115 floor 116 ceil 116 sqrt 117 coalesce 118 ifnull 119 nullif 120 datetime 122 strftime 123 printf 124 format 124 random 125 changes 126 last_insert_rowid 126 now 127 unixepoch 128 instr 129 key 78 interval 130 filter 131 escape 132 glob 133 ignore 134 share 136 of 137 nowait 138 skip 139 locked 140 nocase 142 binary 143 ";
 
 // The codes of the words that the grammar is made of. The test `the_words_of_the_query_check` compares them with the texts above.
 const query.AND: i64 = 1;
@@ -466,6 +466,40 @@ const query.INHERITS: i64 = 99;
 
 const query.WITHOUT: i64 = 100;
 
+const query.ANY_OF: i64 = 88;
+
+const query.RTRIM: i64 = 110;
+
+const query.REPLACE: i64 = 112;
+
+const query.INTERVAL: i64 = 130;
+
+const query.FILTER: i64 = 131;
+
+const query.ESCAPE: i64 = 132;
+
+const query.GLOB: i64 = 133;
+
+const query.IGNORE: i64 = 134;
+
+const query.FOR: i64 = 135;
+
+const query.SHARE: i64 = 136;
+
+const query.OF: i64 = 137;
+
+const query.NOWAIT: i64 = 138;
+
+const query.SKIP_WORD: i64 = 139;
+
+const query.LOCKED: i64 = 140;
+
+const query.USING: i64 = 141;
+
+const query.NOCASE: i64 = 142;
+
+const query.BINARY: i64 = 143;
+
 fn query.words(held: Bool, ref own: Str) -> query.Dict {
   let d = query.with_words(query.Dict.nil, true, query.HELD);
   query.with_words(query.with_words(d, held, own), false, query.FREE)
@@ -500,7 +534,7 @@ const query.HEX: i64 = 8;
 // A name in quotes.
 const query.QUOTED: i64 = 9;
 
-// Nothing that is known.
+// Nothing that is known. `code` is 1 for a sign that this module does not know, such as `~` or `@>`.
 const query.BAD: i64 = 10;
 
 type query.Toks {
@@ -608,11 +642,57 @@ fn query.cut(st: query.Lex, kind: i64, code: i64, to: i64, word: query.Word) -> 
   query.Lex.lex(to, st.params, query.Toks.piece(kind, code, st.i, to, word, st.out), false)
 }
 
-// What is no piece ends the text: nothing behind it is looked at.
+// What is no piece ends the text: nothing behind it is looked at. The code of a sign that this check does not know is 1, and it goes on
+// behind it.
 fn query.spoilt(st: query.Lex) -> query.Lex {
   query.Lex.lex(
     st.i, st.params, query.Toks.piece(query.BAD, 0, st.i, st.i + 1, query.no_word(), st.out), true
   )
+}
+
+// Whether PostgreSQL makes longer signs with this byte.
+fn query.in_sign(b: i64) -> Bool {
+  b == '!' || b == '#' || b == '%' || b == '&' || b == '*' || b == '+' || b == '-' || b == '/'
+    || b == '<' || b == '=' || b == '>' || b == '?' || b == '@' || b == '^' || b == '|' || b == '~'
+}
+
+fn query.sign_end(ref s: Str, f: query.Few, i: i64) -> i64 {
+  match f {
+    end => i,
+    more(f) => {
+      let b = query.at(s, i);
+      let c = query.at(s, i + 1);
+      // A comment ends the sign.
+      if !query.in_sign(b) || b == '-' && c == '-' || b == '/' && c == '*' {
+        i
+      } else {
+        query.sign_end(s, f, i + 1)
+      }
+    },
+  }
+}
+
+// The same for a sign, which the message shows whole.
+fn query.strange_sign(ref s: Str, st: query.Lex) -> query.Lex {
+  query.cut(st, query.BAD, 1, query.sign_end(s, query.eight(), st.i + 1), query.no_word())
+}
+
+// `->` and `->>`, a sign of three bytes.
+const query.ARROW: i64 = 11582;
+
+const query.ARROW_TEXT: i64 = 2965054;
+
+fn query.cut_arrow(ref s: Str, post: Bool, st: query.Lex) -> query.Lex {
+  let long = query.at(s, st.i + 2) == '>';
+  let to = if long { st.i + 3 } else { st.i + 2 };
+  let d = query.at(s, to);
+  if !post || query.in_sign(d) && d != '+' && d != '-' {
+    query.strange_sign(s, st)
+  } else {
+    query.cut(
+      st, query.SIGN, if long { query.ARROW_TEXT } else { query.ARROW }, to, query.no_word()
+    )
+  }
 }
 
 // The same up to `to`, or `spoilt` if that is -1.
@@ -725,13 +805,18 @@ fn query.cut_long(ref s: Str, post: Bool, b: i64, st: query.Lex) -> query.Lex {
     || b == '|' && c == '|';
   let to = if both { st.i + 2 } else { st.i + 1 };
   let d = query.at(s, to);
-  if b == '|' && !both || b == '!' && !both
+  if b == '|' && !both || b == '!' && !both || d == '<' || d == '>'
+    || post
+      && (
+        d == '@' || d == '#' || d == '&' || d == '~' || d == '^' || d == '!' || d == '|' || d == '='
+          || d == '%'
+      )
     || post && (b == '|' || b == '!' || b == '%')
       && (
         d == '+' || d == '-' || d == '*' || d == '/' || d == '<' || d == '>' || d == '=' || d == '%'
           || d == '|' || d == '!'
       ) {
-    query.spoilt(st)
+    query.strange_sign(s, st)
   } else {
     query.cut(st, query.SIGN, if both { b * 256 + c } else { b }, to, query.no_word())
   }
@@ -739,7 +824,9 @@ fn query.cut_long(ref s: Str, post: Bool, b: i64, st: query.Lex) -> query.Lex {
 
 // Brackets, `*`, `+`, `,`, `-`, `.` and `/` stand alone.
 fn query.cut_sign(ref s: Str, post: Bool, b: i64, st: query.Lex) -> query.Lex {
-  if 39 < b && b < 48 {
+  if b == '-' && query.at(s, st.i + 1) == '>' {
+    query.cut_arrow(s, post, st)
+  } else if 39 < b && b < 48 {
     query.cut(st, query.SIGN, b, st.i + 1, query.no_word())
   } else {
     query.cut_long(s, post, b, st)
@@ -799,8 +886,10 @@ fn query.lex_piece(ref s: Str, post: Bool, d: query.Dict, b: i64, st: query.Lex)
   } else if b == -1 {
     query.Lex.lex(st.i, st.params, st.out, true)
   } else if post && (b == '[' || b == ']' || b == ':') {
-    // In schemas: `integer[]` and `default 'x'::text`.
+    // `x::text`, and in schemas `integer[]`.
     query.cut(st, query.SIGN, b, st.i + 1, query.no_word())
+  } else if query.in_sign(b) {
+    query.strange_sign(s, st)
   } else {
     query.spoilt(st)
   }

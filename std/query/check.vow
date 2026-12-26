@@ -338,6 +338,17 @@ type query.Verdict {
   unknown(from: i64, to: i64),
   // A word that is no name without quotes.
   held(from: i64, to: i64),
+  // A word or a sign that this check does not know in this place. `quotes`: as a name it needs them.
+  strange(from: i64, to: i64, quotes: Bool),
+  // `any (..)`, for which `in (..)` does the same.
+  any(from: i64, to: i64),
+  // A select in `from` without a name, and one with two columns of the name `name`.
+  nameless(from: i64, to: i64),
+  same_names(from: i64, to: i64, name: query.Word),
+  // `group by` with more than names and numbers of columns.
+  by_what(from: i64, to: i64),
+  // The rows of this select cannot be locked.
+  no_lock(from: i64, to: i64),
   no_table(from: i64, to: i64, tables: query.Tables),
   // `u` in `u.name` is no table of the query.
   no_source(from: i64, to: i64, sc: query.Scope),
@@ -345,7 +356,7 @@ type query.Verdict {
   no_column(from: i64, to: i64, sc: query.Scope),
   // Two tables have a column of this name.
   unclear(from: i64, to: i64),
-  // In the condition of a left join, a result of the select or a column of a table that comes later.
+  // In the condition of a join, a result of the select or a column of a table that it does not see.
   later(from: i64, to: i64),
   // This stands here for the second time.
   twice(from: i64, to: i64),
@@ -401,6 +412,15 @@ type query.Look {
   ),
 }
 
+// `update t as name set .. from ..` or `delete from t as name using ..`. `cols`, `main`: those of the table. `start`: behind `set`. `from`:
+// behind `from` or `using`.
+type query.Change {
+  change(
+    update: Bool, name: query.Tok, cols: query.Cols, main: i64, start: query.Toks, from: query.Toks,
+    back: query.Scope
+  ),
+}
+
 // What there is to do, the next thing first. `rest` always comes after it. Something that is read leaves its type in `query.St`.
 type query.Work {
   done,
@@ -415,7 +435,7 @@ type query.Work {
   high(left: i64, null: i64, from: i64, rest: query.Work),
   // A closing bracket.
   shut(rest: query.Work),
-  // The bracket behind a `select` that is a value, and that behind `in (select ..`.
+  // The bracket behind a `select` that is a value, and that behind `in (select ..`. The type is 1 when that select always has one row.
   value(from: i64, rest: query.Work),
   among(left: i64, from: i64, rest: query.Work),
   exists(rest: query.Work),
@@ -430,6 +450,9 @@ type query.Work {
   whens(sc: query.Scope, on: i64, kind: i64, rest: query.Work),
   then(sc: query.Scope, on: i64, kind: i64, from: i64, rest: query.Work),
   result(sc: query.Scope, on: i64, kind: i64, last: Bool, from: i64, rest: query.Work),
+  // The value in `filter (where ..)` behind a function over rows was read. `kind`: the type of the function, `seen`: that of its arguments,
+  // `before`: that of the state before.
+  filtered(deep: i64, fun: query.Tok, kind: i64, seen: i64, before: i64, rest: query.Work),
   // `as integer)` behind the value of a `cast`.
   casts(from: i64, rest: query.Work),
   // An argument of a function was read. `n` came before, `kind`: what `query.arg` said about them. `seen`: that of the state before.
@@ -438,6 +461,11 @@ type query.Work {
   // was one between two tables.
   tables(sc: query.Scope, deep: i64, all: query.Scope, comma: Bool, rest: query.Work),
   joins(sc: query.Scope, deep: i64, all: query.Scope, comma: Bool, rest: query.Work),
+  // A select in brackets in place of a table was read. `how`: as in `query.placed`, `before`: `seen` before it.
+  derived(
+    sc: query.Scope, deep: i64, all: query.Scope, comma: Bool, how: i64, before: i64,
+    rest: query.Work
+  ),
   // The condition behind `on` was read.
   joined(sc: query.Scope, deep: i64, all: query.Scope, comma: Bool, from: i64, rest: query.Work),
   // Behind `select`; when the tables are known; and when the columns are. `sc`: the tables, `end`: behind them.
@@ -474,6 +502,10 @@ type query.Work {
   conflict(sc: query.Scope, cols: query.Cols, keys: query.Keys, main: i64, rest: query.Work),
   only(sc: query.Scope, rest: query.Work),
   returning(sc: query.Scope, rest: query.Work),
+  // The tables of `update .. from` or `delete .. using` were read; `again`: for the second time, with all names in the conditions. And
+  // the values of that `update`, and what comes behind the tables `end`.
+  sources(c: query.Change, again: Bool),
+  changed(c: query.Change, sc: query.Scope, end: query.Toks),
 }
 
 // `i`: what is read next. `kind`: the type of what was read last. `seen`: the innermost select of whose columns one was read.
@@ -494,10 +526,25 @@ fn query.go(i: query.Toks, kind: i64, seen: i64, todo: query.Work) -> query.St {
 
 fn query.stop(v: query.Verdict) -> query.St { query.St.over(v, query.Outs.nil) }
 
+// Whether this is a word or a sign that this check does not know.
+fn query.is_strange(t: query.Tok) -> Bool {
+  if t.kind == query.BAD {
+    t.code == 1
+  } else if t.kind == query.HELD_WORD {
+    t.code == 0 || t.code == query.WITH || t.code == query.USING
+  } else {
+    false
+  }
+}
+
 // This piece cannot stand here.
 fn query.odd(t: query.Tok) -> query.St {
   query.stop(
-    if t.kind == query.HELD_WORD {
+    if query.is_strange(t) || t.kind == query.NAME {
+      query.Verdict.strange(t.from, t.to, t.kind == query.HELD_WORD)
+    } else if t.kind == query.HELD_WORD && t.code == query.ANY_OF {
+      query.Verdict.any(t.from, t.to)
+    } else if t.kind == query.HELD_WORD {
       query.Verdict.held(t.from, t.to)
     } else {
       query.Verdict.unknown(t.from, t.to)
@@ -508,9 +555,13 @@ fn query.odd(t: query.Tok) -> query.St {
 // Where the piece at `i` begins: what was read ends before it.
 fn query.last(i: query.Toks) -> i64 { query.tok(i).from }
 
+// Two types that do not fit. What is not known behind them is said first: the value can go on there.
 fn query.unfit(from: i64, i: query.Toks, have: i64, want: i64) -> query.St {
+  let t = query.tok(i);
   query.stop(
-    if i64.and(have, 96) == 96 && i64.and(want, 96) == 96 {
+    if query.is_strange(t) {
+      query.Verdict.strange(t.from, t.to, t.kind == query.HELD_WORD)
+    } else if i64.and(have, 96) == 96 && i64.and(want, 96) == 96 {
       query.Verdict.untyped(from, query.last(i))
     } else {
       query.Verdict.mismatch(from, query.last(i), have, want)
@@ -577,7 +628,7 @@ fn query.simple(e: query.Env, t: query.Tok) -> i64 {
 }
 
 // What a sign between two values binds: 1 `or`, 2 `and`, 4 comparisons, 5 `||` in PostgreSQL, 6 `+` and `-`, 7 `*`, `/`, `%`, 8 `||` in
-// SQLite; 0 for others.
+// SQLite, 10 `collate` and `::`; 0 for others.
 fn query.strength(post: Bool, t: query.Tok) -> i64 {
   let c = t.code;
   if t.kind == query.SIGN {
@@ -592,11 +643,15 @@ fn query.strength(post: Bool, t: query.Tok) -> i64 {
       7
     } else if c == 31868 {
       if post { 5 } else { 8 }
+    } else if c == query.ARROW || c == query.ARROW_TEXT {
+      5
+    } else if c == ':' {
+      10
     } else {
       0
     }
   } else if t.kind != query.HELD_WORD {
-    0
+    if t.kind == query.NAME && c == query.GLOB && !post { 4 } else { 0 }
   } else if c == query.OR {
     1
   } else if c == query.AND {
@@ -604,6 +659,8 @@ fn query.strength(post: Bool, t: query.Tok) -> i64 {
   } else if c == query.IS || c == query.IN || c == query.LIKE || c == query.BETWEEN
     || c == query.NOT || c == query.ILIKE {
     4
+  } else if c == query.COLLATE && !post {
+    10
   } else {
     0
   }
@@ -810,6 +867,30 @@ fn query.call_kind(post: Bool, c: i64, n: i64, kind: i64, grouped: Bool) -> i64 
   }
 }
 
+// Behind a function over rows: `filter (where ..)`, or nothing. `sc`: with the mark `query.INSIDE`. Without rows only `count` has a value.
+fn query.tally(
+  sc: query.Scope, fun: query.Tok, i: query.Toks, kind: i64, seen: i64, before: i64,
+  then: query.Work
+) -> query.St {
+  let t = query.tok(i);
+  let u = query.tok(t.next);
+  let w = query.tok(u.next);
+  if query.is(t, query.FILTER) && query.is_sign(u, '(') && query.is(w, query.WHERE) {
+    let kind = if fun.code == 101 { kind } else { query.nullable(kind) };
+    query.go(
+      w.next, 0, 0,
+      query.Work.expr(
+        sc, 1,
+        query.Work.holds(
+          w.from, query.Work.filtered(query.depth(sc), fun, kind, seen, before, then)
+        ),
+      ),
+    )
+  } else {
+    query.go(i, kind, if seen < before { before } else { seen }, then)
+  }
+}
+
 // `t`: the name of a function, `i`: behind the bracket.
 fn query.call(
   e: query.Env, sc: query.Scope, t: query.Tok, i: query.Toks, seen: i64, then: query.Work
@@ -818,12 +899,13 @@ fn query.call(
   let b = query.tok(a.next);
   let arity = query.arity(e.post, if t.kind == query.NAME { t.code } else { 0 });
   let sum = query.is_sum(t);
+  let inside = query.Scope.mark(query.INSIDE, query.depth(sc), query.Groups.nil, sc);
   if arity.most < 0 {
     query.stop(query.Verdict.no_function(t.from, t.to))
   } else if sum && (query.marked(sc, query.PLAIN) || query.marked(sc, query.INSIDE)) {
     query.stop(query.Verdict.misplaced(t.from, t.to))
   } else if t.code == 101 && query.is_sign(a, '*') && query.is_sign(b, ')') {
-    query.go(b.next, if e.post { 8 } else { 1 }, seen, then)
+    query.tally(inside, t, b.next, if e.post { 8 } else { 1 }, 0, seen, then)
   } else if query.is_sign(a, ')') {
     if 0 < arity.least {
       query.stop(query.Verdict.count(t.from, a.to, 0, arity.least))
@@ -831,7 +913,6 @@ fn query.call(
       query.go(a.next, query.call_kind(e.post, t.code, 0, 0, false), seen, then)
     }
   } else if sum {
-    let inside = query.Scope.mark(query.INSIDE, query.depth(sc), query.Groups.nil, sc);
     query.go(
       if query.is(a, query.DISTINCT) { a.next } else { i }, 0, 0,
       query.Work.expr(inside, 1, query.Work.args(inside, t, 0, 0, seen, then))
@@ -877,9 +958,27 @@ fn query.do_args(
     let is = query.call_kind(e.post, fun.code, n + 1, all, query.marked(sc, query.GROUPED));
     if is < 0 {
       query.stop(query.Verdict.untyped(fun.from, c.to))
+    } else if query.is_sum(fun) {
+      query.tally(sc, fun, c.next, is, seen, before, rest)
     } else {
       query.go(c.next, is, if seen < before { before } else { seen }, rest)
     }
+  }
+}
+
+// `i`: behind the condition of a `filter`, `now`: the innermost select of whose columns one was read there.
+fn query.do_filtered(
+  deep: i64, fun: query.Tok, kind: i64, seen: i64, before: i64, i: query.Toks, now: i64,
+  rest: query.Work
+) -> query.St {
+  let c = query.tok(i);
+  let all = if seen < now { now } else { seen };
+  if !query.is_sign(c, ')') {
+    query.odd(c)
+  } else if all != 0 && all != deep {
+    query.stop(query.Verdict.misplaced(fun.from, fun.to))
+  } else {
+    query.go(c.next, kind, if all < before { before } else { all }, rest)
   }
 }
 
@@ -933,6 +1032,10 @@ fn query.do_expr(
     }
   } else if !query.is_name(t) {
     query.do_word(e, sc, min, t, seen, then)
+  } else if e.post && u.kind == query.QUOTE && t.kind == query.NAME
+    && (t.code == query.INTERVAL || t.code == 93 || t.code == 94) {
+    // `interval '1 day'`, `date '2024-01-01'`.
+    query.go(u.next, query.post_type(t.code), seen, then)
   } else if query.is_sign(u, '(') {
     query.call(e, sc, t, u.next, seen, then)
   } else if query.is_sign(u, '.') {
@@ -948,6 +1051,91 @@ fn query.compared(post: Bool, i: query.Toks, k: i64, seen: i64, rest: query.Work
   if 4 <= query.strength(post, t) { query.odd(t) } else { query.go(i, k, seen, rest) }
 }
 
+fn query.is_like(k: i64) -> Bool {
+  let b = query.base(k);
+  b == 0 || b == 3 || b == 5
+}
+
+// The type that `cast` gives, or -1.
+fn query.cast_type(post: Bool, code: i64) -> i64 {
+  if post {
+    if code == 97 || code == 98 || query.post_type(code) == 12 { -1 } else { query.post_type(code) }
+  } else if 80 <= code && code <= 83 {
+    1
+  } else if code == 84 || code == 85 {
+    2
+  } else if code == 86 || code == 87 {
+    3
+  } else if code == 89 {
+    4
+  } else {
+    -1
+  }
+}
+
+// Whether PostgreSQL has a cast from `a` to the type `y`. SQLite has them all.
+fn query.can_cast(a: i64, y: i64, code: i64) -> Bool {
+  let x = query.base(a);
+  if x == 5 || x == y {
+    true
+  } else if query.is_loose(a) {
+    query.goes(a, y)
+  } else if y == 3 {
+    x != 4
+  } else if x == 3 {
+    y != 4
+  } else if query.is_number(x) {
+    query.is_number(y)
+  } else {
+    // To `integer`, and not to `smallint`. The other way round only `integer` has one, and `query.INT` can be a `smallint`.
+    x == 6 && (code == 80 || code == 81)
+  }
+}
+
+// What stands behind the size of the type `code`, as in `numeric(10, 2)`, or `t` if there is none. Three digits are few enough for each of
+// these types.
+fn query.sized(code: i64, t: query.Tok) -> query.Tok {
+  let a = query.tok(t.next);
+  let b = query.tok(a.next);
+  let c = query.tok(b.next);
+  let d = query.tok(c.next);
+  let short = a.kind == query.WHOLE && 0 < a.code && a.to - a.from <= 3;
+  if !query.is_sign(t, '(') || !short || code != 87 && code != 90 && code != 93 {
+    t
+  } else if query.is_sign(b, ')') {
+    c
+  } else if code == 90 && query.is_sign(b, ',') && c.kind == query.WHOLE && c.to - c.from <= 3
+    && query.is_sign(d, ')') {
+    query.tok(d.next)
+  } else {
+    t
+  }
+}
+
+// The value from `from` on, of the type `k`, becomes one of the type whose name stands at `i`. `shut`: a closing bracket comes behind it.
+fn query.turned(
+  post: Bool, from: i64, i: query.Toks, shut: Bool, k: i64, seen: i64, rest: query.Work
+) -> query.St {
+  let d = query.tok(i);
+  let next = query.tok(d.next);
+  let long = d.code == 85 && query.is(next, query.PRECISION);
+  let end = if long { query.tok(next.next) } else { query.sized(d.code, next) };
+  let to = if d.kind == query.NAME { query.cast_type(post, d.code) } else { -1 };
+  if to < 0 || post && d.code == 85 && !long {
+    query.odd(d)
+  } else if if shut {
+    !query.is_sign(end, ')')
+  } else {
+    query.is_sign(end, '(')
+  } { query.odd(end) } else if post && !query.can_cast(k, to, d.code) {
+    query.stop(
+      query.Verdict.mismatch(from, if shut { end.to } else { query.last(end.here) }, k, to)
+    )
+  } else {
+    query.go(if shut { end.next } else { end.here }, to + query.nulls(k, 0), seen, rest)
+  }
+}
+
 // The signs behind a value of the type `kind`.
 fn query.do_signs(
   e: query.Env, sc: query.Scope, min: i64, from: i64, i: query.Toks, kind: i64, seen: i64,
@@ -961,12 +1149,43 @@ fn query.do_signs(
   } else if query.is(t, query.IS) {
     let a = query.tok(t.next);
     let b = if query.is(a, query.NOT) { query.tok(a.next) } else { a };
-    if !query.is(b, query.IS_NULL) {
+    let c = query.tok(b.next);
+    let right = query.Work.expr(sc, 5, query.Work.right(t, k, kind, from, then));
+    if query.is(b, query.IS_NULL) {
+      if i64.and(kind, 96) == 96 {
+        query.stop(query.Verdict.untyped(from, b.to))
+      } else {
+        query.compared(e.post, b.next, query.truth(e.post), seen, then)
+      }
+    } else if query.is(b, query.TRUE) || query.is(b, query.FALSE) {
+      if query.is_truth(e.post, kind) {
+        query.compared(e.post, b.next, query.truth(e.post), seen, then)
+      } else {
+        query.unfit(from, b.next, kind, query.truth(e.post))
+      }
+    } else if query.is(b, query.DISTINCT) && query.is(c, query.FROM) {
+      query.go(c.next, 0, seen, right)
+    } else if e.post {
       query.odd(b)
-    } else if i64.and(kind, 96) == 96 {
-      query.stop(query.Verdict.untyped(from, b.to))
     } else {
-      query.compared(e.post, b.next, query.truth(e.post), seen, then)
+      query.go(b.here, 0, seen, right)
+    }
+  } else if query.is(t, query.COLLATE) {
+    let a = query.tok(t.next);
+    if a.kind != query.NAME
+      || a.code != query.NOCASE && a.code != query.BINARY && a.code != query.RTRIM {
+      query.odd(a)
+    } else if query.is_like(kind) {
+      query.go(a.next, kind, seen, then)
+    } else {
+      query.unfit(from, a.next, kind, 3)
+    }
+  } else if query.is_sign(t, ':') {
+    let a = query.tok(t.next);
+    if query.is_sign(a, ':') && a.from == t.to {
+      query.turned(e.post, from, a.next, false, kind, seen, then)
+    } else {
+      query.odd(t)
     }
   } else {
     let u = if query.is(t, query.NOT) { query.tok(t.next) } else { t };
@@ -985,7 +1204,8 @@ fn query.do_signs(
       }
     } else if query.is(u, query.BETWEEN) {
       query.go(u.next, 0, seen, query.Work.expr(sc, 5, query.Work.low(sc, kind, from, then)))
-    } else if query.is(t, query.NOT) && !query.is(u, query.LIKE) && !query.is(u, query.ILIKE) {
+    } else if query.is(t, query.NOT)
+      && !(query.is(u, query.LIKE) || query.is(u, query.ILIKE) || query.is(u, query.GLOB)) {
       query.odd(u)
     } else {
       query.go(
@@ -993,11 +1213,6 @@ fn query.do_signs(
       )
     }
   }
-}
-
-fn query.is_like(k: i64) -> Bool {
-  let b = query.base(k);
-  b == 0 || b == 3 || b == 5
 }
 
 // Whether `a || b` is a text.
@@ -1026,10 +1241,29 @@ fn query.do_right(
       query.unfit(from, i, if query.is_truth(post, a) { b } else { a }, query.truth(post))
     }
   } else if k == 4 {
-    let like = t.kind == query.HELD_WORD;
+    let same = query.is(t, query.IS);
+    let like = !same && t.kind != query.SIGN;
+    let c = query.tok(i);
+    let sign = query.tok(c.next);
     if if like { query.is_like(a) && query.is_like(b) } else { query.compares(a, b) } {
-      query.compared(post, i, query.truth(post) + null, seen, rest)
+      if query.is(c, query.ESCAPE) && like && !query.is(t, query.GLOB) {
+        // One letter in quotes, which stands for itself in the pattern.
+        if sign.kind == query.QUOTE && sign.to - sign.from == 3 {
+          query.compared(post, sign.next, query.truth(post) + null, seen, rest)
+        } else {
+          query.stop(query.Verdict.unknown(sign.from, sign.to))
+        }
+      } else {
+        query.compared(post, i, query.truth(post) + (if same { 0 } else { null }), seen, rest)
+      }
     } else { query.unfit(from, i, a, b) }
+  } else if t.code == query.ARROW || t.code == query.ARROW_TEXT {
+    let y = query.base(b);
+    if query.base(a) == 11 && !query.is_loose(a) && (y == 3 || y == 1 && !query.is_loose(b)) {
+      query.go(i, if t.code == query.ARROW { 27 } else { 19 }, seen, rest)
+    } else {
+      query.unfit(from, i, a, b)
+    }
   } else if t.code == 31868 {
     if query.can_join(post, a, b) {
       query.go(i, 3 + null, seen, rest)
@@ -1040,7 +1274,17 @@ fn query.do_right(
     // PostgreSQL has too many signs `+` to choose one for two values without a type.
     let bare = (query.base(a) == 5 || query.is_loose(a))
       && (query.base(b) == 5 || query.is_loose(b));
-    let r = if post && bare { -1 } else { query.sum_of(a, b) };
+    let time = post && (t.code == '+' || t.code == '-')
+      && (query.base(a) == 9 || query.base(b) == 9 || query.base(a) == 13 || query.base(b) == 13);
+    let r = if post && t.code == '*' && (query.base(a) == 13 || query.base(b) == 13) {
+      query.stretched(a, b)
+    } else if time {
+      query.moved(t.code == '-', a, b)
+    } else if post && bare {
+      -1
+    } else {
+      query.sum_of(a, b)
+    };
     let part = t.code == '/' || t.code == '%';
     if r < 0 || post && t.code == '%' && query.base(r) == 2 {
       query.unfit(from, i, a, b)
@@ -1115,8 +1359,8 @@ fn query.do_listed(
 
 // The bracket behind a select with one column.
 fn query.do_value(
-  post: Bool, in_: Bool, left: i64, from: i64, i: query.Toks, outs: query.Outs, seen: i64,
-  rest: query.Work
+  post: Bool, in_: Bool, left: i64, from: i64, i: query.Toks, outs: query.Outs, one: Bool,
+  seen: i64, rest: query.Work
 ) -> query.St {
   let c = query.tok(i);
   let n = query.out_count(outs);
@@ -1126,7 +1370,7 @@ fn query.do_value(
   } else if n != 1 {
     query.stop(query.Verdict.count(from, c.to, n, 1))
   } else if !in_ {
-    query.go(c.next, query.nullable(k), seen, rest)
+    query.go(c.next, if one { k } else { query.nullable(k) }, seen, rest)
   } else if query.compares(left, k) {
     query.compared(post, c.next, query.truth(post) + query.nulls(left, k), seen, rest)
   } else {
@@ -1222,61 +1466,14 @@ fn query.do_result(
   }
 }
 
-// The type that `cast` gives, or -1.
-fn query.cast_type(post: Bool, code: i64) -> i64 {
-  if post {
-    if code == 97 || code == 98 || query.post_type(code) == 12 { -1 } else { query.post_type(code) }
-  } else if 80 <= code && code <= 83 {
-    1
-  } else if code == 84 || code == 85 {
-    2
-  } else if code == 86 || code == 87 {
-    3
-  } else if code == 89 {
-    4
-  } else {
-    -1
-  }
-}
-
-// Whether PostgreSQL has a cast from `a` to the type `y`. SQLite has them all.
-fn query.can_cast(a: i64, y: i64, code: i64) -> Bool {
-  let x = query.base(a);
-  if x == 5 || x == y {
-    true
-  } else if query.is_loose(a) {
-    query.goes(a, y)
-  } else if y == 3 {
-    x != 4
-  } else if x == 3 {
-    y != 4
-  } else if query.is_number(x) {
-    query.is_number(y)
-  } else {
-    // To `integer`, and not to `smallint`. The other way round only `integer` has one, and `query.INT` can be a `smallint`.
-    x == 6 && (code == 80 || code == 81)
-  }
-}
-
 fn query.do_casts(
   post: Bool, from: i64, i: query.Toks, k: i64, seen: i64, rest: query.Work
 ) -> query.St {
   let c = query.tok(i);
-  let d = query.tok(c.next);
-  let next = query.tok(d.next);
-  let long = d.code == 85 && query.is(next, query.PRECISION);
-  let end = if long { query.tok(next.next) } else { next };
-  let to = if d.kind == query.NAME { query.cast_type(post, d.code) } else { -1 };
-  if !query.is(c, query.AS) {
-    query.odd(c)
-  } else if to < 0 || post && d.code == 85 && !long {
-    query.odd(d)
-  } else if !query.is_sign(end, ')') {
-    query.odd(end)
-  } else if post && !query.can_cast(k, to, d.code) {
-    query.stop(query.Verdict.mismatch(from, end.to, k, to))
+  if query.is(c, query.AS) {
+    query.turned(post, from, c.next, true, k, seen, rest)
   } else {
-    query.go(end.next, to + query.nulls(k, 0), seen, rest)
+    query.odd(c)
   }
 }
 
@@ -1304,7 +1501,8 @@ fn query.table(ts: query.Tables, name: query.Word) -> query.Table {
 
 // Whether a word can be the name of something without `as`: not one that goes on with the query.
 fn query.is_alias(t: query.Tok) -> Bool {
-  t.kind == query.QUOTED || t.kind == query.NAME && (t.code == 0 || 78 <= t.code)
+  t.kind == query.QUOTED
+    || t.kind == query.NAME && (t.code == 0 || 78 <= t.code && t.code != query.GLOB)
 }
 
 // The name behind a table, or that of the table.
@@ -1314,68 +1512,146 @@ fn query.called(t: query.Tok) -> query.Tok {
   if query.is(a, query.AS) { b } else if query.is_alias(a) { a } else { t }
 }
 
-fn query.do_tables(
-  e: query.Env, sc: query.Scope, deep: i64, all: query.Scope, comma: Bool, i: query.Toks, seen: i64,
-  rest: query.Work
-) -> query.St {
-  let t = query.tok(i);
-  let name = query.called(t);
-  if !query.is_name(t) {
-    query.odd(t)
-  } else if !query.is_name(name) {
-    query.odd(name)
-  } else if query.has_entry(sc, name.word, deep) {
-    query.stop(query.Verdict.twice(name.from, name.to))
-  } else {
-    match query.table(e.tables, t.word) {
-      none => query.stop(query.Verdict.no_table(t.from, t.to, e.tables)),
-      some(cols, keys, main) => {
-        let sc = query.Scope.entry(name.word, cols, main, false, deep, false, sc);
-        query.go(name.next, 0, seen, query.Work.joins(sc, deep, all, comma, rest))
-      },
-    }
+// The names of the select `deep` are not there for a select in its `from`.
+fn query.outside(sc: query.Scope, deep: i64) -> query.Scope {
+  match sc {
+    nil => sc,
+    entry(n, cols, main, null, d, apart, rest) => if d < deep {
+      sc
+    } else {
+      query.outside(rest, deep)
+    },
+    alias(n, kind, sums, d, rest) => if d < deep { sc } else { query.outside(rest, deep) },
+    mark(what, d, by, rest) => if d < deep { sc } else { query.outside(rest, deep) },
   }
 }
 
-// Behind the word `join`.
-fn query.join(
-  e: query.Env, sc: query.Scope, deep: i64, all: query.Scope, comma: Bool, outer: Bool, cross: Bool,
-  i: query.Toks, seen: i64, rest: query.Work
+// A table with the name `name` comes to those of a select, and what follows stands behind that name. `how`: 0 for the first one and one
+// behind a comma, 1 for `join`, 2 for `left join`, 3 for `cross join`.
+fn query.placed(
+  e: query.Env, sc: query.Scope, deep: i64, all: query.Scope, comma: Bool, how: i64,
+  name: query.Tok, cols: query.Cols, main: i64, seen: i64, rest: query.Work
 ) -> query.St {
-  let t = query.tok(i);
-  let name = query.called(t);
   let on = query.tok(name.next);
-  if !query.is_name(t) {
-    query.odd(t)
-  } else if !query.is_name(name) {
+  let sc_ = query.Scope.entry(name.word, cols, main, how == 2, deep, false, sc);
+  if !query.is_name(name) {
     query.odd(name)
   } else if query.has_entry(sc, name.word, deep) {
     query.stop(query.Verdict.twice(name.from, name.to))
+  } else if how != 0 && query.is(on, query.ON) && !(e.post && how == 3) {
+    let names = if query.is_nil(all) {
+      sc_
+    } else if how == 2 {
+      query.with_later(all, name.word)
+    } else {
+      all
+    };
+    query.go(
+      on.next, 0, seen,
+      query.Work.expr(
+        query.plain(names), 1, query.Work.joined(sc_, deep, all, comma, on.from, rest)
+      ),
+    )
+  } else if how == 2 || how == 1 && e.post {
+    query.odd(on)
+  } else {
+    query.go(name.next, 0, seen, query.Work.joins(sc_, deep, all, comma, rest))
+  }
+}
+
+// What a select in brackets gives, as the columns of a table. `n`: how many there are before the first one of `have`.
+fn query.numbered(post: Bool, have: query.Cols, n: i64) -> query.Cols {
+  match have {
+    nil => have,
+    col(name, kind, bit, note, rest) => query.Cols.col(
+      name, i64.and(query.settled(post, kind), 31), if n < 62 { i64.shl(1, n) } else { 0 }, 0,
+      query.numbered(post, rest, n + 1)
+    ),
+  }
+}
+
+fn query.made_cols(outs: query.Outs, cols: query.Cols) -> query.Cols {
+  match outs {
+    nil => cols,
+    out(n, sums, kind, table, bit, main, rest) => query.made_cols(
+      rest, query.Cols.col(n, kind, 0, 0, cols)
+    ),
+  }
+}
+
+// The first name that two columns have, or none.
+fn query.doubled(cols: query.Cols) -> query.Word {
+  match cols {
+    nil => query.no_word(),
+    col(name, kind, bit, note, rest) => if !query.same(name, query.no_word())
+      && 0 <= query.col(rest, name).kind {
+      name
+    } else {
+      query.doubled(rest)
+    },
+  }
+}
+
+// The name behind a select in brackets.
+fn query.its_name(i: query.Toks) -> query.Tok {
+  let a = query.tok(i);
+  if query.is(a, query.AS) { query.tok(a.next) } else { a }
+}
+
+fn query.do_derived(
+  e: query.Env, sc: query.Scope, deep: i64, all: query.Scope, comma: Bool, how: i64, before: i64,
+  i: query.Toks, outs: query.Outs, rest: query.Work
+) -> query.St {
+  let c = query.tok(i);
+  let name = query.its_name(c.next);
+  let cols = query.made_cols(outs, query.Cols.nil);
+  let two = query.doubled(cols);
+  if !query.is_sign(c, ')') {
+    query.odd(c)
+  } else if !query.is_alias(name) {
+    query.stop(query.Verdict.nameless(c.from, c.to))
+  } else if !query.same(two, query.no_word()) {
+    query.stop(query.Verdict.same_names(name.from, name.to, two))
+  } else {
+    query.placed(
+      e, sc, deep, all, comma, how, name, query.numbered(e.post, cols, 0), -1, before, rest
+    )
+  }
+}
+
+// A table or a select in brackets at `i`. `how`: as in `query.placed`.
+fn query.source(
+  e: query.Env, sc: query.Scope, deep: i64, all: query.Scope, comma: Bool, how: i64, i: query.Toks,
+  seen: i64, rest: query.Work
+) -> query.St {
+  let t = query.tok(i);
+  let u = query.tok(t.next);
+  if query.is_sign(t, '(') {
+    let name = query.its_name(query.closed(t.next));
+    if !query.is(u, query.SELECT) {
+      query.odd(u)
+    } else {
+      match query.entry(all, name.word) {
+        // The second time its columns are known.
+        some(cols, main, null, d) => query.placed(
+          e, sc, deep, all, comma, how, name, cols, main, seen, rest
+        ),
+        none => query.go(
+          u.next, 0, 0,
+          query.Work.select(
+            query.outside(sc, deep), query.Work.derived(sc, deep, all, comma, how, seen, rest)
+          ),
+        ),
+      }
+    }
+  } else if !query.is_name(t) {
+    query.odd(t)
   } else {
     match query.table(e.tables, t.word) {
       none => query.stop(query.Verdict.no_table(t.from, t.to, e.tables)),
-      some(cols, keys, main) => {
-        let sc = query.Scope.entry(name.word, cols, main, outer, deep, false, sc);
-        if query.is(on, query.ON) && !(e.post && cross) {
-          let names = if query.is_nil(all) {
-            sc
-          } else if outer {
-            query.with_later(all, name.word)
-          } else {
-            all
-          };
-          query.go(
-            on.next, 0, seen,
-            query.Work.expr(
-              query.plain(names), 1, query.Work.joined(sc, deep, all, comma, on.from, rest)
-            ),
-          )
-        } else if outer || e.post && !cross {
-          query.odd(on)
-        } else {
-          query.go(name.next, 0, seen, query.Work.joins(sc, deep, all, comma, rest))
-        }
-      },
+      some(cols, keys, main) => query.placed(
+        e, sc, deep, all, comma, how, query.called(t), cols, main, seen, rest
+      ),
     }
   }
 }
@@ -1403,7 +1679,9 @@ fn query.do_joins(
     if e.post && comma {
       query.odd(t)
     } else {
-      query.join(e, sc, deep, all, comma, left, cross, join.next, seen, rest)
+      query.source(
+        e, sc, deep, all, comma, if left { 2 } else if cross { 3 } else { 1 }, join.next, seen, rest
+      )
     }
   } else if left || inner || cross {
     query.odd(join)
@@ -1439,8 +1717,11 @@ fn query.peek_step(st: query.Peek) -> query.Peek {
     } else {
       query.peek_on(st, t.next, st.deep)
     }
-  } else if t.kind == 0 || t.kind == query.BAD {
+  } else if t.kind == 0 || t.kind == query.BAD && t.code != 1 {
     query.Peek.peek(st.i, st.deep, st.from, st.sums, st.group, true)
+  } else if query.is(t, query.DISTINCT) && query.is(query.tok(t.next), query.FROM) {
+    // `is distinct from`.
+    query.peek_on(st, query.tok(t.next).next, st.deep)
   } else if t.code < 100 && t.code != query.FROM && t.code != query.GROUP {
     query.peek_on(st, t.next, st.deep)
   } else if query.is_sum(t) && query.is_sign(query.tok(t.next), '(') {
@@ -1538,7 +1819,11 @@ fn query.list_with(
   } else if query.is_sign(next, ',') {
     query.List.list(next.next, query.Groups.by(table, bit, st.by), st.v, false)
   } else {
-    query.List.list(next.here, query.Groups.by(table, bit, st.by), st.v, true)
+    let end = next.kind != query.SIGN || query.is_sign(next, ')') || query.is_sign(next, ';');
+    query.List.list(
+      next.here, query.Groups.by(table, bit, st.by),
+      if end { st.v } else { query.Verdict.by_what(t.from, next.to) }, true
+    )
   }
 }
 
@@ -1574,8 +1859,8 @@ fn query.list_step(sc: query.Scope, outs: query.Outs, st: query.List) -> query.L
     }
   } else if t.kind == query.WHOLE && (t.code < 1 || n < t.code) {
     query.list_bad(st, query.Verdict.no_place(t.from, t.to, n))
-  } else if !query.is_name(t) && t.kind != query.WHOLE {
-    query.list_bad(st, query.Verdict.unknown(t.from, t.to))
+  } else if !query.is_name(t) && t.kind != query.WHOLE || query.is_sign(u, '(') {
+    query.list_bad(st, query.Verdict.by_what(t.from, if t.to < u.to { u.to } else { t.to }))
   } else {
     match if query.is_name(t) { named } else { query.Hit.none } {
       many => query.list_bad(st, query.Verdict.unclear(t.from, t.to)),
@@ -1758,7 +2043,10 @@ fn query.do_item(
     }
   } else if query.is_alias(c) {
     // PostgreSQL knows more words that need an `as` than this module.
-    if e.post && c.kind != query.QUOTED {
+    if e.post && c.kind != query.QUOTED && d.kind != query.SIGN && d.kind != query.HELD_WORD
+      && d.kind != 0 {
+      query.odd(c)
+    } else if e.post && c.kind != query.QUOTED {
       query.stop(query.Verdict.needs_as(c.from, c.to))
     } else {
       query.items_go(sc, deep, query.with_out(sc, deep, outs, t, i, c.word, k), c.next, seen, rest)
@@ -1814,6 +2102,53 @@ fn query.has_sums(outs: query.Outs) -> Bool {
   }
 }
 
+// Whether a table of the select `deep` can be left out by a left join, or is a select in brackets. `of`: the name of the one that counts,
+// if it is not all of them.
+fn query.unlocked(sc: query.Scope, deep: i64, all: Bool, of: query.Word) -> Bool {
+  match sc {
+    nil => !all,
+    alias(n, kind, sums, d, rest) => query.unlocked(rest, deep, all, of),
+    mark(what, d, by, rest) => query.unlocked(rest, deep, all, of),
+    entry(n, cols, main, null, d, apart, rest) => if d != deep {
+      !all
+    } else if all {
+      null || main == -1 || query.unlocked(rest, deep, all, of)
+    } else if query.same(n, of) {
+      null || main == -1
+    } else {
+      query.unlocked(rest, deep, all, of)
+    },
+  }
+}
+
+// `for update` or `for share` of PostgreSQL, `t`: the word `for`.
+fn query.do_lock(
+  s: query.Look, sc: query.Scope, t: query.Tok, seen: i64, then: query.Work
+) -> query.St {
+  let u = query.tok(t.next);
+  let v = query.tok(u.next);
+  let of = query.is(v, query.OF);
+  let name = query.tok(v.next);
+  let a = if of { query.tok(name.next) } else { v };
+  let b = query.tok(a.next);
+  if !query.is(u, query.UPDATE) && !query.is(u, query.SHARE) {
+    query.odd(u)
+  } else if of && !query.is_name(name) {
+    query.odd(name)
+  } else if s.distinct || s.sums || query.is_there(s.group)
+    || query.unlocked(sc, s.deep, !of, name.word) {
+    query.stop(query.Verdict.no_lock(t.from, if of { name.to } else { u.to }))
+  } else if query.is(a, query.NOWAIT) {
+    query.go(a.next, 0, seen, then)
+  } else if query.is(a, query.SKIP_WORD) && query.is(b, query.LOCKED) {
+    query.go(b.next, 0, seen, then)
+  } else {
+    query.go(a.here, 0, seen, then)
+  }
+}
+
+// `step`: 1 behind `where`, 2 `group by`, 3 `having`, 4 `order by`, 5 `limit`, 6 `offset`, 10 to 12 behind `for update` without a limit,
+// with a limit behind it, and with nothing that can follow.
 fn query.do_parts(
   e: query.Env, s: query.Look, sc: query.Scope, outs: query.Outs, step: i64, behind: query.Toks,
   i: query.Toks, seen: i64, rest: query.Work
@@ -1847,10 +2182,16 @@ fn query.do_parts(
       query.plain(query.inner(sc, s.deep))
     };
     query.go(u.next, 0, seen, query.Work.order(names, outs, false, s.distinct, then(4)))
-  } else if query.is(t, query.LIMIT) && step < 5
-    || query.is(t, query.OFFSET) && (step == 5 || e.post && step < 5) {
+  } else if e.post && query.is(t, query.FOR) && step < 7 {
+    query.do_lock(s, sc, t, seen, then(if step < 5 { 10 } else { 12 }))
+  } else if query.is(t, query.LIMIT) && (step < 5 || step == 10)
+    || query.is(t, query.OFFSET)
+      && (step == 5 || step == 11 || e.post && (step < 5 || step == 10)) {
     if query.is_limit(e, u) {
-      query.go(u.next, 0, seen, then(if query.is(t, query.LIMIT) { 5 } else { 6 }))
+      query.go(
+        u.next, 0, seen,
+        then((if query.is(t, query.LIMIT) { 5 } else { 6 }) + (if 7 < step { 6 } else { 0 }))
+      )
     } else {
       query.odd(u)
     }
@@ -1858,14 +2199,21 @@ fn query.do_parts(
     // SQLite takes the `on` of `on conflict` for that of a join here. A `where` in front of it helps.
     query.odd(t)
   } else {
-    query.St.st(i, 0, seen, outs, query.Scope.nil, rest)
+    // Without `group by`, `count` and the like make one row of any number. So does a select without tables of none.
+    let one = step < 5 && !query.is_there(s.group)
+      && (s.sums || step == 0 && !query.is_there(s.from));
+    query.St.st(i, if one { 1 } else { 0 }, seen, outs, query.Scope.nil, rest)
   }
 }
 
 fn query.do_holds(
   post: Bool, from: i64, i: query.Toks, k: i64, seen: i64, rest: query.Work
 ) -> query.St {
-  if query.is_truth(post, k) {
+  let t = query.tok(i);
+  if query.is_strange(t) || t.kind == query.NAME && (t.code == 0 || 78 <= t.code) {
+    // No name stands behind a condition. The value may go on with this word.
+    query.odd(t)
+  } else if query.is_truth(post, k) {
     query.go(i, 0, seen, rest)
   } else {
     query.unfit(from, i, k, query.truth(post))
@@ -2014,7 +2362,9 @@ fn query.do_set(
 ) -> query.St {
   let c = query.tok(i);
   let v = query.store(to.from, c.from, k, want, to.word);
-  if !query.is_good(v) {
+  if query.is_strange(c) {
+    query.odd(c)
+  } else if !query.is_good(v) {
     query.stop(v)
   } else if query.is_sign(c, ',') {
     query.go(c.next, 0, seen, query.Work.sets(sc, cols, bits, rest))
@@ -2053,7 +2403,9 @@ fn query.do_row(
     nil => query.stop(query.Verdict.count(from, c.from, n + 1, n)),
     col(name, want, bit, note, more) => {
       let v = query.store(from, c.from, k, want, name);
-      if !query.is_good(v) {
+      if query.is_strange(c) {
+        query.odd(c)
+      } else if !query.is_good(v) {
         query.stop(v)
       } else if query.is_sign(c, ',') {
         query.go(
@@ -2190,6 +2542,57 @@ fn query.do_returning(sc: query.Scope, i: query.Toks, seen: i64, rest: query.Wor
 
 // ----- One step -----
 
+// The scope of a statement that writes the table `name`.
+fn query.one_table(name: query.Word, cols: query.Cols, main: i64) -> query.Scope {
+  query.plain(query.Scope.entry(name, cols, main, false, 1, false, query.Scope.nil))
+}
+
+// The columns of the table that is written stand before those of the tables behind it.
+fn query.under(sc: query.Scope, own: query.Scope) -> query.Scope {
+  match sc {
+    nil => own,
+    entry(n, cols, main, null, d, apart, rest) => query.Scope.entry(
+      n, cols, main, null, d, apart, query.under(rest, own)
+    ),
+    alias(n, kind, sums, d, rest) => query.Scope.alias(n, kind, sums, d, query.under(rest, own)),
+    mark(what, d, by, rest) => query.Scope.mark(what, d, by, query.under(rest, own)),
+  }
+}
+
+// What comes behind the tables of a statement that writes.
+fn query.behind(c: query.Change, sc: query.Scope) -> query.Work {
+  query.Work.only(
+    sc, query.Work.returning(if query.is_nil(c.back) { sc } else { c.back }, query.Work.done)
+  )
+}
+
+// The tables `sc` of `update .. from` or `delete .. using` are known, `i` is behind them. The conditions of their joins cannot use the table
+// that is written: PostgreSQL does not see it there, and SQLite wants its columns to have names of their own there all the same.
+fn query.do_sources(
+  e: query.Env, c: query.Change, again: Bool, sc: query.Scope, i: query.Toks
+) -> query.St {
+  let own = fn(cols: query.Cols) => query.under(
+    sc, query.Scope.entry(c.name.word, cols, c.main, false, 1, false, query.Scope.nil)
+  );
+  if query.has_entry(sc, c.name.word, 1) {
+    query.stop(query.Verdict.twice(c.name.from, c.name.to))
+  } else if !e.post && !again {
+    query.go(
+      c.from, 0, 0,
+      query.Work.tables(
+        query.Scope.nil, 1, own(query.later_cols(c.cols)), false, query.Work.sources(c, true)
+      ),
+    )
+  } else {
+    let all = query.plain(own(c.cols));
+    if c.update {
+      query.go(c.start, 0, 0, query.Work.sets(all, c.cols, 0, query.Work.changed(c, all, i)))
+    } else {
+      query.go(i, 0, 0, query.behind(c, all))
+    }
+  }
+}
+
 fn query.step(e: query.Env, st: query.St) -> query.St {
   match st {
     over(v, outs) => st,
@@ -2210,8 +2613,10 @@ fn query.step(e: query.Env, st: query.St) -> query.St {
         let c = query.tok(i);
         if query.is_sign(c, ')') { query.go(c.next, k, seen, rest) } else { query.odd(c) }
       },
-      value(from, rest) => query.do_value(e.post, false, 0, from, i, outs, seen, rest),
-      among(left, from, rest) => query.do_value(e.post, true, left, from, i, outs, seen, rest),
+      value(from, rest) => query.do_value(e.post, false, 0, from, i, outs, k == 1, seen, rest),
+      among(left, from, rest) => query.do_value(
+        e.post, true, left, from, i, outs, false, seen, rest
+      ),
       exists(rest) => {
         let c = query.tok(i);
         if query.is_sign(c, ')') {
@@ -2240,12 +2645,18 @@ fn query.step(e: query.Env, st: query.St) -> query.St {
       result(sc, on, kind, last, from, rest) => query.do_result(
         e.post, sc, on, kind, last, from, i, k, seen, rest
       ),
+      filtered(deep, fun, kind, before, was, rest) => query.do_filtered(
+        deep, fun, kind, before, was, i, seen, rest
+      ),
       casts(from, rest) => query.do_casts(e.post, from, i, k, seen, rest),
       args(sc, fun, n, kind, before, rest) => query.do_args(
         e, sc, fun, n, kind, before, i, k, seen, rest
       ),
-      tables(sc, deep, all, comma, rest) => query.do_tables(e, sc, deep, all, comma, i, seen, rest),
+      tables(sc, deep, all, comma, rest) => query.source(e, sc, deep, all, comma, 0, i, seen, rest),
       joins(sc, deep, all, comma, rest) => query.do_joins(e, sc, deep, all, comma, i, seen, rest),
+      derived(sc, deep, all, comma, how, before, rest) => query.do_derived(
+        e, sc, deep, all, comma, how, before, i, outs, rest
+      ),
       joined(sc, deep, all, comma, from, rest) => query.do_holds(
         e.post, from, i, k, seen, query.Work.joins(sc, deep, all, comma, rest)
       ),
@@ -2281,6 +2692,15 @@ fn query.step(e: query.Env, st: query.St) -> query.St {
       ),
       only(sc, rest) => query.do_only(sc, i, seen, rest),
       returning(sc, rest) => query.do_returning(sc, i, seen, rest),
+      sources(c, again) => query.do_sources(e, c, again, sc, i),
+      changed(c, sc, end) => {
+        let t = query.tok(i);
+        if query.is(t, query.FROM) && query.last(t.next) == query.last(c.from) {
+          query.go(end, 0, 0, query.behind(c, sc))
+        } else {
+          query.odd(t)
+        }
+      },
     },
   }
 }
@@ -2367,11 +2787,6 @@ fn query.left(cols: query.Cols, picked: query.Cols, from: i64, to: i64) -> query
   }
 }
 
-// The scope of a statement that writes the table `name`.
-fn query.one_table(name: query.Word, cols: query.Cols, main: i64) -> query.Scope {
-  query.plain(query.Scope.entry(name, cols, main, false, 1, false, query.Scope.nil))
-}
-
 // `name`: that of the table.
 fn query.insert(e: query.Env, name: query.Tok) -> query.St {
   let a = query.tok(name.next);
@@ -2419,23 +2834,50 @@ fn query.insert(e: query.Env, name: query.Tok) -> query.St {
   }
 }
 
-fn query.change(e: query.Env, update: Bool, name: query.Tok) -> query.St {
-  let set = query.tok(name.next);
-  match query.table(e.tables, name.word) {
-    none => if query.is_name(name) {
-      query.stop(query.Verdict.no_table(name.from, name.to, e.tables))
+// `table`: the name of the table.
+fn query.change(e: query.Env, update: Bool, table: query.Tok) -> query.St {
+  let name = query.called(table);
+  let next = query.tok(name.next);
+  let short = query.last(name.here) != query.last(table.here);
+  match query.table(e.tables, table.word) {
+    none => if query.is_name(table) {
+      query.stop(query.Verdict.no_table(table.from, table.to, e.tables))
     } else {
-      query.odd(name)
+      query.odd(table)
     },
     some(cols, keys, main) => {
       let sc = query.one_table(name.word, cols, main);
-      let then = query.Work.only(sc, query.Work.returning(sc, query.Work.done));
-      if !update {
-        query.go(name.next, 0, 0, then)
-      } else if query.is(set, query.SET) {
-        query.go(set.next, 0, 0, query.Work.sets(sc, cols, 0, then))
+      // `returning` of SQLite sees the table alone, and not by its other name.
+      let back = if e.post {
+        query.Scope.nil
       } else {
-        query.odd(set)
+        query.one_table(if short { query.no_word() } else { name.word }, cols, main)
+      };
+      let from = if update {
+        query.peek(next.next, -1).from
+      } else if e.post && query.is(next, query.USING) {
+        next.next
+      } else {
+        query.nowhere()
+      };
+      let c = query.Change.change(update, name, cols, main, next.next, from, back);
+      if !query.is_name(name) {
+        query.odd(name)
+      } else if short && !e.post && !query.is(query.tok(table.next), query.AS) {
+        query.odd(name)
+      } else if update && !query.is(next, query.SET) {
+        query.odd(next)
+      } else if query.is_there(from) {
+        query.go(
+          from, 0, 0,
+          query.Work.tables(
+            query.Scope.nil, 1, query.Scope.nil, false, query.Work.sources(c, false)
+          ),
+        )
+      } else if update {
+        query.go(next.next, 0, 0, query.Work.sets(sc, cols, 0, query.behind(c, sc)))
+      } else {
+        query.go(name.next, 0, 0, query.behind(c, sc))
       }
     },
   }
@@ -2449,10 +2891,22 @@ fn query.begin(e: query.Env, i: query.Toks) -> query.St {
     query.go(t.next, 0, 0, query.Work.select(query.Scope.nil, query.Work.done))
   } else if query.is(t, query.INSERT) && query.is(u, query.INTO) {
     query.insert(e, v)
+  } else if !e.post && query.is(t, query.INSERT) && query.is(u, query.OR)
+    && (query.is(v, query.IGNORE) || query.is(v, query.REPLACE))
+    && query.is(query.tok(v.next), query.INTO) {
+    query.insert(e, query.tok(query.tok(v.next).next))
+  } else if !e.post && query.is(t, query.REPLACE) && query.is(u, query.INTO) {
+    query.insert(e, v)
   } else if query.is(t, query.UPDATE) {
     query.change(e, true, u)
   } else if query.is(t, query.DELETE) && query.is(u, query.FROM) {
     query.change(e, false, v)
+  } else if query.is(t, query.INSERT) {
+    query.odd(if !e.post && query.is(u, query.OR) { v } else { u })
+  } else if query.is(t, query.DELETE) {
+    query.odd(u)
+  } else if t.kind == query.HELD_WORD || t.kind == query.NAME {
+    query.stop(query.Verdict.strange(t.from, t.to, false))
   } else {
     query.stop(query.Verdict.unknown(t.from, t.to))
   }

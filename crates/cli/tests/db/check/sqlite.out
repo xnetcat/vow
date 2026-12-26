@@ -115,9 +115,9 @@ select floor('a')
 select floor(price) from items
     good real?
 select now()
-    `now`: this check knows no such function for this database
+    `now`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
 select name ilike 'a' from items
-    `ilike` cannot stand here
+    `ilike`: this check does not know this here; `sql.run` and its like take a query unchecked
 select name like 'a' from items
     good int
 select order from items
@@ -137,7 +137,7 @@ select id from items limit ?
 select id from items limit ?
     good int
 select id from items offset 1
-    `offset` cannot stand here
+    `offset`: this check does not know this here; `sql.run` and its like take a query unchecked
 select id from items limit 1 offset 1
     good int
 select *
@@ -159,11 +159,11 @@ select 9223372036854775807
 select -9223372036854775808
     good real
 select cast('a' as date)
-    `date` cannot stand here
+    `date`: this check does not know this here; `sql.run` and its like take a query unchecked
 select cast('a' as json)
-    `json` cannot stand here
+    `json`: this check does not know this here; `sql.run` and its like take a query unchecked
 select cast('a' as boolean)
-    `boolean` cannot stand here
+    `boolean`: this check does not know this here; `sql.run` and its like take a query unchecked
 select cast('a' as integer)
     good int
 select cast(note as integer) from items
@@ -189,13 +189,13 @@ select items.* from items left join lines on item = items.id
 select lines.* from items left join lines on item = items.id
     good int? int? int? text?
 select id, (select x.n from lines x left join empty y on note = 'a' join items z on z.id = x.item) from items
-    `note`: this is a result of the select or a column of a table that comes later, and the condition of a `left join` is about the tables before it
+    `note`: this is a result of the select or a column of a table that the condition of this join does not see
 select id, (select x.n from lines x left join empty y on z.id = 1 join items z on z.id = x.item) from items z
-    `id`: this is a result of the select or a column of a table that comes later, and the condition of a `left join` is about the tables before it
+    `id`: this is a result of the select or a column of a table that the condition of this join does not see
 select id, (select x.n as qty from lines x left join empty y on qty = 1) from items
-    `qty`: this is a result of the select or a column of a table that comes later, and the condition of a `left join` is about the tables before it
+    `qty`: this is a result of the select or a column of a table that the condition of this join does not see
 select id, (select x.n from lines x left join empty y on (select note) = 'a' join items z on z.id = x.item) from items
-    `note`: this is a result of the select or a column of a table that comes later, and the condition of a `left join` is about the tables before it
+    `note`: this is a result of the select or a column of a table that the condition of this join does not see
 select id, (select x.n from lines x left join empty y on qty = x.n join lines z on z.id = x.item) from items
     good int int?
 select id, (select x.n from lines x join empty y on note = 'a' join items z on z.id = x.item) from items
@@ -257,7 +257,7 @@ select substr(name, 1), substr(name, 1, 2), replace(name, 'a', 'b'), instr(name,
 select abs(id), round(price), round(price, 1), min(id, 2), random(), changes() from items
     the number of values is 2, and what is wanted is 1
 select total(id), avg(id), group_concat(name) from items
-    `total`: this check knows no such function for this database
+    `total`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
 insert into items default values
     `default` cannot stand here: it is a word of SQL, and a name only in quotes
 select count(distinct name) from items
@@ -265,7 +265,7 @@ select count(distinct name) from items
 select id from items where id in (?, ?)
     good int
 select id from (select 1)
-    `(` cannot stand here
+    a select in place of a table needs a name behind it: `(select ..) as x`
 select id from items where not ok and not (id = 1 or qty > 2)
     good int
 select 1 = 2 = 3
@@ -313,7 +313,7 @@ select id from user
 select id from users, orders
     `id`: more than one table has such a column; write the name of the table before it
 select frob(id) from users
-    `frob`: this check knows no such function for this database
+    `frob`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
 update users set nme = 'x'
     `nme`: the table has no such column; it has id, email, name, age
 insert into users(email, agee) values('a', 1)
@@ -373,9 +373,9 @@ select id from users; drop table users
 select 'x from users
     `'` cannot stand here
 select id from users union select 1
-    `union` cannot stand here: it is a word of SQL, and a name only in quotes
+    `union`: this check does not know this word of SQL here; `sql.run` and its like take a query unchecked. A name with these letters needs quotes
 selekt id from users
-    `selekt` cannot stand here
+    `selekt`: this check does not know this here; `sql.run` and its like take a query unchecked
 
     the query ends too early
 select id, name from users => id integer not null, name text
@@ -560,3 +560,9 @@ select id from items => , id integer
     the row type reads `,`, and the query has no such column
 select id from items => 'id' integer
     the row type reads `'id'`, and the query has no such column
+create table t(a integer primary key, b text) without rowid
+    schema: 46 3
+select a from t
+    `std/sqlite.vow` has no tables `without rowid`; leave these words out, at `without`, byte 46
+select a from t
+    good text?

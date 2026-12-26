@@ -17,7 +17,7 @@ type query.Tables {
 }
 
 // What the text of a schema says. `bad`: the word at `from` is not understood (`why` is 0), it changes a table that
-// stands before it (1), or it is a name for the second time (2).
+// stands before it (1), it is a name for the second time (2), or `without rowid` stands there (3).
 type query.Told { told(tables: query.Tables), bad(word: query.Word, from: i64, why: i64) }
 
 // A schema: `post` says that it is for PostgreSQL. The rest is there while the program is compiled, and is computed once: every query is
@@ -101,7 +101,7 @@ type query.Pass { pass(i: query.Toks, deep: i64, over: Bool) }
 // at it then.
 fn query.pass_step(stop: i64, st: query.Pass) -> query.Pass {
   let t = query.tok(st.i);
-  if t.kind == 0 || t.kind == query.BAD || query.is_sign(t, ';') {
+  if t.kind == 0 || t.kind == query.BAD && t.code != 1 || query.is_sign(t, ';') {
     query.Pass.pass(st.i, 0, true)
   } else if t.kind != query.SIGN {
     query.Pass.pass(t.next, st.deep, false)
@@ -453,7 +453,7 @@ fn query.body_steps(ref s: Str, post: Bool, t: query.Tree, st: query.Body) -> qu
 // ----- Statements -----
 
 // `tables`: the last one first. `state`: 0 while there is more, 1 at the end, 2 when `i` is not understood, 3 when it changes a table,
-// 4 when the name at `i` is there already.
+// 4 when the name at `i` is there already, 5 when `without rowid` is there.
 type query.Read { read(i: query.Toks, tables: query.Tables, state: i64) }
 
 fn query.read_table(ref s: Str, post: Bool, i: query.Toks, st: query.Read) -> query.Read {
@@ -481,7 +481,16 @@ fn query.read_table(ref s: Str, post: Bool, i: query.Toks, st: query.Read) -> qu
     let after = query.tok(body.i);
     if body.state != 1 || query.is(after, query.INHERITS) || query.is(after, query.WITHOUT)
       || after.kind == query.BAD {
-      query.Read.read(body.i, st.tables, if body.state == 3 { 4 } else { 2 })
+      query.Read.read(
+        body.i, st.tables,
+        if body.state == 3 {
+          4
+        } else if !post && body.state == 1 && query.is(after, query.WITHOUT) {
+          5
+        } else {
+          2
+        },
+      )
     } else {
       query.Read.read(
         query.pass(body.i, 0),

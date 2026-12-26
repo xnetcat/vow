@@ -148,7 +148,7 @@ impl Check {
 
 /// The name of a type for the lists.
 fn kind(k: i64) -> String {
-    let name = ["any", "int", "real", "text", "blob", "null", "bool", "exact", "big", "time", "uuid", "json", "other"]
+    let name = ["any", "int", "real", "text", "blob", "null", "bool", "exact", "big", "time", "uuid", "json", "other", "span"]
         .get((k & 15) as usize)
         .unwrap_or(&"?");
     format!("{name}{}{}", if k & 16 != 0 { "?" } else { "" }, if k & 96 != 0 { "~" } else { "" })
@@ -224,6 +224,13 @@ fn queries_for_postgres() {
     answers_of("postgres");
 }
 
+/// The queries of a shop, with those that are wrong on purpose.
+#[test]
+fn queries_of_a_shop() {
+    answers_of("shop_sqlite");
+    answers_of("shop_postgres");
+}
+
 /// `vow check` of a file whose calls are wrong says what its list `.out` has.
 fn says_of_calls(name: &str) {
     let vow = env!("CARGO_BIN_EXE_vow");
@@ -281,6 +288,8 @@ fn the_words_of_the_query_check() {
         let word = match name {
             "IS_NULL" => "null".into(),
             "NULLS_WORD" => "nulls".into(),
+            "ANY_OF" => "any".into(),
+            "SKIP_WORD" => "skip".into(),
             _ => name.to_lowercase(),
         };
         assert_eq!(words.get(&*word), code.parse().ok().as_ref(), "query.{name}");
@@ -381,11 +390,12 @@ fn of_the_data_there(e: &str, q: &str) -> bool {
         "more than one row returned by a subquery",
         "must not be negative",
         "cannot affect row a second time",
+        "LIKE pattern must not end with escape character",
     ];
     let of = |types: &[&str]| types.iter().any(|t| e.contains(&format!("invalid input syntax for type {t}")));
     known.iter().any(|w| e.contains(w))
-        || of(&["date", "timestamp", "uuid", "json"])
-        || q.contains("cast(") && e.contains("invalid input syntax for type")
+        || of(&["date", "timestamp", "uuid", "json", "interval"])
+        || (q.contains("cast(") || q.contains("::")) && e.contains("invalid input syntax for type")
 }
 
 /// Random queries that the check accepts, on std/sqlite.vow and the C library, or on the PostgreSQL server at `there`.
@@ -448,6 +458,15 @@ fn random_queries(seeds: std::ops::Range<u64>, each: usize, there: Option<&str>)
         }
         _ => eprintln!("python3 with sqlite3 is not installed: the queries run on std/sqlite.vow alone"),
     }
+    // Each form is among what was accepted, or the run says nothing about it.
+    let forms: &[&str] = if post {
+        &["as w0", "filter (", "distinct from", "is true", " escape ", ")::", "interval '", " ->> ", " for update", " using ", " u0 "]
+    } else {
+        &["as w0", "filter (", "distinct from", "is true", " escape ", " glob ", " collate ", "or ignore", "replace into", " u0 "]
+    };
+    let count = |f: &str| asked.iter().filter(|a| a.query.contains(f)).count();
+    println!("{}", forms.iter().map(|f| format!("{} with `{f}`", count(f))).collect::<Vec<_>>().join(", "));
+    assert!(all < if post { 5000 } else { 1000 } || forms.iter().all(|f| count(f) > 0), "a form is missing");
     println!("{ready:?} until the check was read, {asking:?} with all questions, {:?} with all answers", start.elapsed());
     let mut faults = Vec::new();
     for (by, text) in &both {

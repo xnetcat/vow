@@ -299,3 +299,7 @@ Q	select id from items	="" integer
 Q	select id from items	=id integer,
 Q	select id from items	=, id integer
 Q	select id from items	='id' integer
+L	create table t(a integer primary key, b text) without rowid
+Q	select a from t
+L	create table t(a text check (a -> 'x' & 1 >> 2))
+Q	select a from t

@@ -31,7 +31,7 @@ select items.id from items join lines on 1
 select items.id from items cross join lines
     good big
 select ifnull(note, 'x') from items
-    `ifnull`: this check knows no such function for this database
+    `ifnull`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
 select coalesce(note, 'x') from items
     good text
 select coalesce(note, ?) from items
@@ -39,17 +39,17 @@ select coalesce(note, ?) from items
 select coalesce(?, ?)
     good text
 select datetime('now')
-    `datetime`: this check knows no such function for this database
+    `datetime`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
 select strftime('%Y', 'now')
-    `strftime`: this check knows no such function for this database
+    `strftime`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
 select printf('%d', 1)
-    `printf`: this check knows no such function for this database
+    `printf`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
 select now(), current_timestamp, current_date
     good time time time
 insert into items(name, qty) values ('z', 2) on conflict do nothing
     good
 insert into items(name, qty) values ('z', 2) on conflict do update set name = 'q'
-    `update` cannot stand here
+    `update`: this check does not know this here; `sql.run` and its like take a query unchecked
 insert into items(id, name, qty) values (1, 'z', 2) on conflict(id) do update set name = excluded.name
     good
 insert into items(id, name, qty) values (1, 'z', 2) on conflict(id) do update set name = excluded.name where items.qty > excluded.qty
@@ -173,13 +173,13 @@ select name, count(*) from items group by 2
 select qty + 1, count(*) from items group by qty
     good int big
 select qty + 1, count(*) from items group by qty + 1
-    `+` cannot stand here
+    `qty +`: behind `group by` stand names of columns here, and the numbers of columns of the result, as in `group by 1`
 select qty, count(*) c from items group by qty having c > 0
     `c`: for PostgreSQL write `as` before the name of a column
 select qty, count(*) c from items group by qty having count(*) > 0 order by c desc nulls last
     `c`: for PostgreSQL write `as` before the name of a column
 select distinct name from items order by qty
-    `qty` cannot stand here
+    `qty`: this check does not know this here; `sql.run` and its like take a query unchecked
 select distinct name from items order by name
     good text
 select id from items order by 'a'
@@ -213,11 +213,11 @@ select "NAME" from items
 select NAME from ITEMS
     good text
 select user from items
-    `user` cannot stand here: it is a word of SQL, and a name only in quotes
+    `user`: this check does not know this word of SQL here; `sql.run` and its like take a query unchecked. A name with these letters needs quotes
 select id user from items
-    `user` cannot stand here: it is a word of SQL, and a name only in quotes
+    `user`: this check does not know this word of SQL here; `sql.run` and its like take a query unchecked. A name with these letters needs quotes
 select id as user from items
-    `user` cannot stand here: it is a word of SQL, and a name only in quotes
+    `user`: this check does not know this word of SQL here; `sql.run` and its like take a query unchecked. A name with these letters needs quotes
 select id "user" from items
     good big
 select name from items where qty in (1, 2, ?)
@@ -231,9 +231,9 @@ select qty in (select note from items) from items
 select lower(name), length(note), substr(name, 1, 2), replace(name, 'a', 'b'), trim(name), abs(qty), abs(cost), sqrt(price), floor(cost), nullif(qty, 0) from items
     good text int? text text text int exact? real? exact? int?
 select hex(name) from items
-    `hex`: this check knows no such function for this database
+    `hex`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
 select unicode(name) from items
-    `unicode`: this check knows no such function for this database
+    `unicode`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
 select max(ok) from items
     `max(ok)`: a boolean does not fit here
 select max(tag) from items
@@ -295,7 +295,7 @@ select name collate nocase from items
 delete from items where id = ? returning *
     good big text int real? exact? text? time? time bool uuid? json? blob?
 delete from items i where i.id = 1
-    `i` cannot stand here
+    good
 select max(count(*)) from items group by qty
     `count` is a function over many rows and cannot be used here
 select * from items where note is null and data is not null
@@ -323,7 +323,7 @@ select a from t => a boolean not null
 select d from t => d real not null
     the row type reads `d real not null`, and the column of the query may be null
 select * from kinds
-    good int? int? int? int? int? big? big? int big real? real? real? real? text? text? text? text? text? exact? exact? exact? bool? bool? blob? time? time? time? time? uuid? json? json? other? other? other? other? other? other? other? other? other?
+    good int? int? int? int? int? big? big? int big real? real? real? real? text? text? text? text? text? exact? exact? exact? bool? bool? blob? time? time? time? time? uuid? json? json? other? other? other? other? other? other? other? span? other?
 create table t(a integer, a text)
     schema: 26 2
 select a from t
@@ -470,3 +470,13 @@ select id from items => , id integer
     the row type reads `,`, and the query has no such column
 select id from items => 'id' integer
     the row type reads `'id'`, and the query has no such column
+select a, b from t cross join u
+    good text int?
+select a, b, c from t
+    `c`: the table `t` has no such column; it has a, b
+create table t(a text check (a ~-- )
+    schema: 36 0
+create table t(a text default 'a' ~ 'b')
+    schema: 34 0
+select a from t
+    the schema is not understood at byte 34

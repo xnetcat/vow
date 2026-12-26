@@ -38,6 +38,9 @@ const query.JSON: i64 = 11;
 // A type that is not known here. It comes as a text.
 const query.OTHER: i64 = 12;
 
+// `interval`, how long something takes.
+const query.SPAN: i64 = 13;
+
 const query.NULLS: i64 = 16;
 
 const query.LOOSE: i64 = 32;
@@ -141,6 +144,33 @@ fn query.sum_of(a: i64, b: i64) -> i64 {
     }
   } else if (query.is_number(x) || x == 5) && (query.is_number(y) || y == 5) {
     query.either(a, b)
+  } else {
+    -1
+  }
+}
+
+// The type of `a * b` where one of them is an interval and the other a number; -1 for others.
+fn query.stretched(a: i64, b: i64) -> i64 {
+  let x = query.base(a);
+  let y = query.base(b);
+  if x == 13 && query.is_number(y) || query.is_number(x) && y == 13 {
+    13 + query.nulls(a, b)
+  } else {
+    -1
+  }
+}
+
+// The type of `a + b`, or of `a - b` when `less`, where one of them is a date or an interval; -1 for others.
+fn query.moved(less: Bool, a: i64, b: i64) -> i64 {
+  let x = query.base(a);
+  let y = query.base(b);
+  let null = query.nulls(a, b);
+  if query.is_loose(a) || query.is_loose(b) {
+    -1
+  } else if y == 13 && (x == 9 || x == 13) {
+    x + null
+  } else if x == 13 && y == 9 && !less {
+    9 + null
   } else {
     -1
   }
@@ -253,6 +283,8 @@ fn query.post_type(code: i64) -> i64 {
     10
   } else if code == 96 {
     11
+  } else if code == query.INTERVAL {
+    13
   } else {
     12
   }

@@ -22,10 +22,13 @@
 // It knows `create table` with the usual types and rules, and
 //
 //   select [distinct] .. from tables with joins [where] [group by] [having] [order by] [limit] [offset],
-//   insert into .. values / select [on conflict ..] [returning], update .. set [where] [returning], delete from .. [where] [returning]
+//   insert into .. values / select [on conflict ..] [returning], update .. set [from ..] [where] [returning],
+//   delete from .. [where] [returning]
 //
-// with subqueries, `case`, `cast`, `in`, `like`, `between`, `exists` and the functions in `query.arity`. For everything else, such
-// as `union`, `with` and windows, it says that it does not know the word: ask `sql.all`, which finds out when it runs.
+// with subqueries, also in place of a table, `case`, `cast`, `in`, `like`, `between`, `exists`, `is distinct from`, `filter (where ..)` and
+// the functions in `query.arity`. SQLite has `insert or ignore` and `or replace`, `glob` and `collate` besides, and PostgreSQL `::`, `->>`,
+// `interval '..'`, `delete .. using` and `for update`. For everything else, such as `union`, `with` and windows, it says that it does not
+// know the word: ask `sql.all`, which finds out when it runs. `docs/DATABASES.md` lists what to write in its place.
 
 import "std/sql.vow";
 import "std/option.vow";

@@ -41,7 +41,7 @@ calls.vow:26:50: error[E2035]: the row type reads `age integer not null`, and th
 26 | fn User.columns() -> Str { "id integer not null, age integer not null" }
    |                                                  ^^^^^^^^^^^^^^^^^^^^
   = used at calls.vow:74:59
-calls.vow:79:33: error[E2035]: `ifnull`: this check knows no such function for this database
+calls.vow:79:33: error[E2035]: `ifnull`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
    |
 79 |   query.run(c, there(), "select ifnull(age, 0) from users", query.none())
    |                                 ^^^^^^

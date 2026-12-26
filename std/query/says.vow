@@ -25,6 +25,8 @@ fn query.say_cols(cols: query.Cols, n: i64, end: said.Text) -> said.Text {
     nil => if n == 0 { said.Text.text("none", end) } else { end },
     col(name, kind, bit, note, rest) => if n == 20 {
       said.Text.text(", ..", end)
+    } else if query.same(name, query.no_word()) {
+      query.say_cols(rest, n, end)
     } else {
       let more = query.say_word(name, query.say_cols(rest, n + 1, end));
       if n == 0 { more } else { said.Text.text(", ", more) }
@@ -123,6 +125,8 @@ fn query.kind_name(k: i64) -> Str {
     "json"
   } else if b == 12 {
     "a type that this check does not know"
+  } else if b == 13 {
+    "an interval"
   } else {
     "a value of any type"
   }
@@ -158,6 +162,53 @@ fn query.told(v: query.Verdict) -> said.Text {
         "` cannot stand here: it is a word of SQL, and a name only in quotes", said.Text.end
       ),
     ),
+    strange(from, to, quotes) => query.say_at(
+      from, to,
+      said.Text.text(
+        if quotes {
+          "`: this check does not know this word of SQL here; `sql.run` and its like take a query unchecked. A name with these letters needs quotes"
+        } else {
+          "`: this check does not know this here; `sql.run` and its like take a query unchecked"
+        },
+        said.Text.end
+      ),
+    ),
+    any(from, to) => query.say_at(
+      from, to,
+      said.Text.text(
+        "`: this check knows no `any (..)`; write `in (..)`, which does the same behind `=`",
+        said.Text.end
+      ),
+    ),
+    nameless(from, to) => said.Text.at(
+      1, from, to,
+      said.Text.text(
+        "a select in place of a table needs a name behind it: `(select ..) as x`", said.Text.end
+      ),
+    ),
+    same_names(from, to, name) => query.say_at(
+      from, to,
+      said.Text.text(
+        "`: two columns of this select have the name `",
+        query.say_word(
+          name, said.Text.text("`; give one of them another name with `as`", said.Text.end)
+        ),
+      ),
+    ),
+    by_what(from, to) => query.say_at(
+      from, to,
+      said.Text.text(
+        "`: behind `group by` stand names of columns here, and the numbers of columns of the result, as in `group by 1`",
+        said.Text.end
+      ),
+    ),
+    no_lock(from, to) => query.say_at(
+      from, to,
+      said.Text.text(
+        "`: rows cannot be locked in a select with `distinct`, `group by` or a function over many rows, nor those of a select in brackets or of a table behind `left join`; `of` names one table",
+        said.Text.end
+      ),
+    ),
     no_table(from, to, tables) => query.say_at(
       from, to,
       said.Text.text("`: the schema has no such table; it has ", query.say_tables(tables, 0))
@@ -189,7 +240,7 @@ fn query.told(v: query.Verdict) -> said.Text {
     later(from, to) => query.say_at(
       from, to,
       said.Text.text(
-        "`: this is a result of the select or a column of a table that comes later, and the condition of a `left join` is about the tables before it",
+        "`: this is a result of the select or a column of a table that the condition of this join does not see",
         said.Text.end
       ),
     ),
@@ -205,7 +256,10 @@ fn query.told(v: query.Verdict) -> said.Text {
     ),
     no_function(from, to) => query.say_at(
       from, to,
-      said.Text.text("`: this check knows no such function for this database", said.Text.end)
+      said.Text.text(
+        "`: this check knows no such function for this database; `sql.run` and its like take a query unchecked",
+        said.Text.end
+      ),
     ),
     reused(from, to) => query.say_at(
       from, to,
@@ -356,6 +410,8 @@ fn query.told(v: query.Verdict) -> said.Text {
           "the schema changes a table that it made before, at "
         } else if why == 2 {
           "the schema has two tables of one name, or a table two columns, at "
+        } else if why == 3 {
+          "`std/sqlite.vow` has no tables `without rowid`; leave these words out, at "
         } else {
           "the schema is not understood at "
         },

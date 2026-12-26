@@ -193,8 +193,28 @@ need `cast(? as bigint)` or the like. Values of `json` and `jsonb` are not compa
 
 The compiler computes `query.verdict`, a function of the texts, and both of its checkers do. No database runs for it.
 
-**It refuses** `union`, `with`, window functions, `alter table` in the schema, functions that it does not know, and a text and a number in one `case`, `coalesce` or comparison. In a schema for SQLite it also
-refuses computed columns and `on conflict` at a column. A schema with two tables of one name, or two columns of one name in a table, is refused as well. `sql.all` takes such a query, and errors come when it runs.
+A select in brackets can stand in place of a table, with a name behind it: `from (select ..) as x`. `filter (where ..)` stands behind `count` and its like, and `is [not] distinct from` compares with null as
+a value. For SQLite the check also knows `insert or ignore`, `insert or replace`, `replace into`, `update .. from`, `glob`, `escape`, `is` with any value, and `collate nocase`, `binary` and `rtrim`. For PostgreSQL
+it knows `::type`, `is true` and `is false`, `->` and `->>`, `interval '1 day'` with `+`, `-` and `*`, `update .. from`, `delete .. using`, and `for update` or `for share` with `of t`, `nowait` and `skip locked`.
+
+**It refuses** correct queries too. The message names the word or the sign that the check does not know. `sql.run`, `sql.all` and their like take every query, and errors come when it runs.
+
+| Refused | In its place |
+|---|---|
+| `union`, `with`, window functions | two queries, or a select in brackets |
+| `id = any (..)` | `id in (..)` |
+| `join .. using (id)` | `join .. on a.id = b.id` |
+| in PostgreSQL `group by lower(name)` | `group by 1`, the number of the column of the result |
+| `having` without `group by` | `select x.n from (select count(*) as n from t) as x where x.n > 5` |
+| `distinct on (..)` | `min` or `max` with `group by` |
+| `like '..' escape ?`, `limit 1 + 1` | a letter in quotes; a number or a parameter |
+| a function that it does not know, such as `group_concat`, `json_extract`, `date_trunc`, `extract`, `to_char`, `string_agg`, `greatest`, `gen_random_uuid` | the same in Vow, on the rows |
+| in PostgreSQL `~`, `similar to`, `@>`, `collate`, arrays | `like` |
+| in PostgreSQL `current_date - 7`, `now() - created_at` | `current_date - interval '7 days'`; the difference in Vow |
+| in PostgreSQL `cast('1' as integer)` | `1` |
+| a text and a number in one `case`, `coalesce` or comparison | `cast(.. as text)` |
+| in a schema `alter table`, two tables of one name, two columns of one name | the table as it is in the end |
+| in a schema for SQLite computed columns, `on conflict` at a column, `without rowid` | `std/sqlite.vow` does not have them |
 
 **It does not see**
 
@@ -210,10 +230,11 @@ imports `std/sql.vow` takes 0.6 s.
 | 3 tables | 1 of 200 bytes | 0.8 s | 46 MB |
 | 3 tables | 21 of 200 bytes | 0.9 s | 46 MB |
 | 100 tables | 1 of 200 bytes | 1.2 s | 63 MB |
-| 100 tables | 20 of 2,000 bytes | 2.5 s | 64 MB |
-| 500 tables | 1 of 200 bytes | 2.4 s | 60 MB |
+| 100 tables | 20 of 2,000 bytes | 2.9 s | 65 MB |
+| 400 tables | 1 of 200 bytes | 2.9 s | 126 MB |
 
-What a declaration may take is limited (`LANGUAGE.md` 3.8). A query over the limit is `E2038`; put it into a function of its own.
+What a declaration may take is limited (`LANGUAGE.md` 3.8), and each one with a query pays for the schema. The limit is at 420 such tables, 107,000 bytes of text. A query over it is `E2038`. Give a large database one
+schema for each group of tables that queries join, and put many queries into functions of their own.
 
 ## SQLite
 

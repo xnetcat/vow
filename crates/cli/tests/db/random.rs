@@ -35,6 +35,7 @@ pub enum Kind {
     Time,
     Uuid,
     Json,
+    Span,
 }
 
 use Kind::*;
@@ -77,7 +78,7 @@ const TYPES: [(&str, Kind); 11] = [
     ("boolean", Int),
 ];
 
-const TYPES_THERE: [(&str, Kind); 18] = [
+const TYPES_THERE: [(&str, Kind); 19] = [
     ("integer", Int),
     ("int4", Int),
     ("bigint", Int),
@@ -96,6 +97,7 @@ const TYPES_THERE: [(&str, Kind); 18] = [
     ("uuid", Uuid),
     ("jsonb", Json),
     ("json", Json),
+    ("interval", Span),
 ];
 
 /// A value of the kind as SQL writes it. `odd`: any value that SQLite takes for such a column.
@@ -109,7 +111,8 @@ fn literal(r: &mut Rng, kind: Kind, odd: bool) -> String {
         Exact => r.pick(&["0.5", "1.25", "-3.0", "2"]).to_string(),
         Time => r.pick(&["'2020-01-02'", "'1999-12-31'", "current_date"]).to_string(),
         Uuid => "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'".into(),
-        Json => r.pick(&["'{}'", "'[1, 2]'", "'3'"]).to_string(),
+        Span => r.pick(&["interval '1 day'", "interval '-2 hours'", "interval '0'"]).to_string(),
+        Json => r.pick(&["'{}'", "'[1, 2]'", "'3'", "'{\"a\": \"b\"}'"]).to_string(),
         _ => r.pick(&["x''", "x'61'", "x'3132'"]).to_string(),
     }
 }
@@ -231,6 +234,7 @@ impl<'a> Writer<'a> {
             Time => "t2020-01-02",
             Uuid => "ta0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
             Json => "t{}",
+            Span => "t3 days",
             _ => self.r.pick(&["xa", "x12"]),
         };
         // A capital letter: it may be null, and sometimes is.
@@ -258,6 +262,84 @@ impl<'a> Writer<'a> {
             1..=4 => c,
             _ => format!("{t}.{c}"),
         })
+    }
+
+    fn cast(&mut self, e: String, to: &str) -> String {
+        if self.post && self.r.one_in(3) {
+            format!("({e})::{to}")
+        } else {
+            format!("cast({e} as {to})")
+        }
+    }
+
+    /// A column, or a literal with a cast: what stands beside `->>` or a date needs a type of its own in PostgreSQL.
+    fn typed(&mut self, kind: Kind, to: &str) -> String {
+        match self.column(kind) {
+            Some(c) => c,
+            None => {
+                let e = literal(self.r, kind, false);
+                self.cast(e, to)
+            }
+        }
+    }
+
+    /// A function over the rows of one table, all of them or some.
+    fn sum_of_table(&mut self, kind: Kind) -> String {
+        let t = self.tables[self.r.below(self.tables.len())].clone();
+        self.scope.push(vec![(t.name.clone(), t.clone())]);
+        let sums = std::mem::replace(&mut self.sums, false);
+        let of = self.expr(kind, 1);
+        let f = self.r.pick(&["min", "max", "sum", "avg"]);
+        let mut s = format!("(select {f}({of})");
+        if self.r.one_in(2) {
+            s.push_str(&format!(" filter (where {})", self.truth(1)));
+        }
+        s.push_str(&format!(" from {}", t.name));
+        if self.r.one_in(2) {
+            s.push_str(&format!(" where {}", self.truth(1)));
+        }
+        self.sums = sums;
+        self.scope.pop();
+        s + ")"
+    }
+
+    /// `(select .. as w0, .. as w1 from ..)` and the table that it is.
+    fn derived(&mut self) -> (String, Table) {
+        let last = self.scope.len() - 1;
+        // The tables beside it are not seen from inside. One time in six it is tried.
+        let beside = if self.r.one_in(6) { None } else { Some(std::mem::take(&mut self.scope[last])) };
+        let sums = std::mem::replace(&mut self.sums, false);
+        let of = self.tables[self.r.below(self.tables.len())].clone();
+        self.scope.push(vec![(of.name.clone(), of.clone())]);
+        self.sums = self.r.one_in(4);
+        let (mut cols, mut items) = (Vec::new(), Vec::new());
+        for i in 0..1 + self.r.below(3) {
+            let kind = self.any();
+            let kind = if kind == Any { Int } else { kind };
+            let name = if self.r.one_in(12) { "w0".to_string() } else { format!("w{i}") };
+            items.push(format!("{} as {name}", self.expr(kind, 1)));
+            cols.push(Col { name, kind, null: true, own: false });
+        }
+        self.sums = false;
+        let mut s = format!("select {}{} from {}", self.r.pick(&["", "", "", "distinct "]), items.join(", "), of.name);
+        if self.r.one_in(3) {
+            s.push_str(&format!(" where {}", self.truth(1)));
+        }
+        if self.r.one_in(4) {
+            s.push_str(self.r.pick(&[" group by 1", " order by 1", " limit 2", " limit 0", " order by w0 limit 1"]));
+        }
+        self.scope.pop();
+        self.sums = sums;
+        if let Some(beside) = beside {
+            self.scope[last] = beside;
+        }
+        (format!("({s})"), Table { name: String::new(), cols, keys: Vec::new() })
+    }
+
+    /// ` for update` and its like, for PostgreSQL.
+    fn lock(&mut self, last: &[String]) -> String {
+        let of = if self.r.one_in(2) { String::new() } else { format!(" of {}", last[self.r.below(last.len())]) };
+        format!(" for {}{of}{}", self.r.pick(&["update", "share"]), self.r.pick(&["", " nowait", " skip locked"]))
     }
 
     fn list(&mut self, kind: Kind, deep: usize) -> String {
@@ -301,6 +383,7 @@ impl<'a> Writer<'a> {
                 Real | Exact => format!("{}({})", self.r.pick(&["sum", "min", "max", "avg"]), self.expr(kind, d)),
                 k => format!("{}({})", self.r.pick(&["min", "max"]), self.expr(k, d)),
             };
+            let of = if self.r.one_in(4) { format!("{of} filter (where {})", self.truth(d)) } else { of };
             self.sums = true;
             return of;
         }
@@ -328,6 +411,15 @@ impl<'a> Writer<'a> {
                 return s + " end";
             }
             3 if self.r.one_in(2) => return format!("({})", self.inner(kind, d.min(1))),
+            8 if self.r.one_in(3) => return self.sum_of_table(kind),
+            // One row, whatever there is.
+            4 if kind == Int && self.r.one_in(2) => {
+                let t = self.tables[self.r.below(self.tables.len())].name.clone();
+                return format!("(select count(*) from {t}{})", self.r.pick(&["", "", " limit 1", " limit 0", " group by 1", " offset 1"]));
+            }
+            4 if !self.post && kind == Text => {
+                return format!("{} collate {}", self.expr(Text, 0), self.r.pick(&["nocase", "binary", "rtrim"]));
+            }
             _ => {}
         }
         match kind {
@@ -339,7 +431,8 @@ impl<'a> Writer<'a> {
                 7 => {
                     let k = self.any();
                     let to = if self.post { self.r.pick(&["integer", "bigint", "smallint"]) } else { "integer" };
-                    format!("cast({} as {to})", self.expr(k, d))
+                    let e = self.expr(k, d);
+                    self.cast(e, to)
                 }
                 _ => match self.r.below(3) {
                     0 => format!("unicode({})", self.expr(Text, d)),
@@ -349,12 +442,16 @@ impl<'a> Writer<'a> {
             },
             Real => match self.r.below(6) {
                 0 | 1 => format!("({} {} {})", self.expr(Real, d), self.r.pick(&["+", "-", "*", "/"]), self.expr(Int, d)),
-                2 if self.post => format!("cast({} as double precision)", self.expr(Exact, d)),
+                2 if self.post => {
+                    let e = self.expr(Exact, d);
+                    self.cast(e, "double precision")
+                }
                 2 => format!("round({}, {})", self.expr(Real, d), self.expr(Int, 0)),
                 3 | 4 => format!("{}({})", self.r.pick(&["round", "floor", "ceil", "sqrt", "abs"]), self.expr(Real, d)),
                 _ => {
                     let k = self.any();
-                    format!("cast({} as real)", self.expr(k, d))
+                    let e = self.expr(k, d);
+                    self.cast(e, "real")
                 }
             },
             Text => match self.r.below(8) {
@@ -365,10 +462,12 @@ impl<'a> Writer<'a> {
                 2 => format!("{}({})", self.r.pick(&["lower", "upper", "trim", "ltrim", "rtrim"]), self.expr(Text, d)),
                 3 => format!("substr({}, {}, {})", self.expr(Text, d), self.expr(Int, 0), self.expr(Int, 0)),
                 4 => format!("replace({}, {}, {})", self.expr(Text, d), self.expr(Text, 0), self.expr(Text, 0)),
-                5 | 6 if self.post => {
+                5 if self.post => {
                     let k = self.any();
-                    format!("cast({} as varchar(3))", self.expr(k, d))
+                    let e = self.expr(k, d);
+                    self.cast(e, "varchar(3)")
                 }
+                6 if self.post => format!("({} ->> {})", self.typed(Json, "jsonb"), self.r.pick(&["'a'", "0", "'b'", "-1"])),
                 5 => {
                     let k = self.any();
                     format!("hex({})", self.expr(k, d))
@@ -376,7 +475,8 @@ impl<'a> Writer<'a> {
                 6 => format!("{}({})", self.r.pick(&["date", "datetime"]), self.expr(Text, 0)),
                 _ => {
                     let k = self.any();
-                    format!("cast({} as text)", self.expr(k, d))
+                    let e = self.expr(k, d);
+                    self.cast(e, "text")
                 }
             },
             Blob if self.post => self.param(Blob),
@@ -387,16 +487,43 @@ impl<'a> Writer<'a> {
                 3 => format!("{}({})", self.r.pick(&["round", "floor", "ceil", "sqrt", "abs", "sign"]), self.expr(Exact, d)),
                 _ => {
                     let k = self.any();
-                    format!("cast({} as {})", self.expr(k, d), self.r.pick(&["numeric", "numeric(10, 2)", "decimal"]))
+                    let e = self.expr(k, d);
+                    let to = self.r.pick(&["numeric", "numeric(10, 2)", "decimal", "decimal(4)"]);
+                    self.cast(e, to)
                 }
             },
             Time => match self.r.below(4) {
                 0 => "now()".into(),
                 1 => self.r.pick(&["current_timestamp", "current_date"]).to_string(),
-                _ => format!("cast({} as {})", self.expr(Time, d), self.r.pick(&["date", "timestamp", "timestamptz"])),
+                2 => format!("({} {} {})", self.typed(Time, "date"), self.r.pick(&["+", "-"]), self.typed(Span, "interval")),
+                _ => {
+                    let e = self.expr(Time, d);
+                    let to = self.r.pick(&["date", "timestamp", "timestamptz", "timestamp(3)"]);
+                    self.cast(e, to)
+                }
             },
-            Uuid => format!("cast({} as uuid)", self.expr(Uuid, 0)),
-            Json => format!("cast({} as {})", self.expr(Json, 0), self.r.pick(&["json", "jsonb"])),
+            Uuid => {
+                let e = self.expr(Uuid, 0);
+                self.cast(e, "uuid")
+            }
+            Json if self.r.one_in(3) => format!("({} -> {})", self.typed(Json, "json"), self.r.pick(&["'a'", "0"])),
+            Json => {
+                let e = self.expr(Json, 0);
+                let to = self.r.pick(&["json", "jsonb"]);
+                self.cast(e, to)
+            }
+            Span => match self.r.below(4) {
+                0 => {
+                    let k = *[Int, Real, Exact].get(self.r.below(3)).expect("a kind");
+                    format!("({} * {})", self.expr(k, d), self.expr(Span, 0))
+                }
+                1 => format!("({} * {})", self.expr(Span, 0), self.expr(Int, d)),
+                2 => format!("({} {} {})", self.expr(Span, d), self.r.pick(&["+", "-"]), self.expr(Span, d)),
+                _ => {
+                    let e = self.expr(Span, 0);
+                    self.cast(e, "interval")
+                }
+            },
             Blob => match self.r.below(2) {
                 0 => format!("cast({} as blob)", self.expr(Text, d)),
                 _ => literal(self.r, Blob, false),
@@ -410,7 +537,7 @@ impl<'a> Writer<'a> {
 
     fn any(&mut self) -> Kind {
         let all: &[Kind] = if self.post {
-            &[Int, Int, Real, Text, Text, Blob, Bool, Exact, Time, Uuid, Json]
+            &[Int, Int, Real, Text, Text, Blob, Bool, Exact, Time, Uuid, Json, Span]
         } else {
             &[Int, Int, Real, Text, Text, Blob, Any]
         };
@@ -420,7 +547,17 @@ impl<'a> Writer<'a> {
     pub fn truth(&mut self, deep: usize) -> String {
         let d = deep.saturating_sub(1);
         let k = self.any();
-        match self.r.below(12) {
+        match self.r.below(15) {
+            12 => format!("{} is {}distinct from {}", self.expr(k, d), self.r.pick(&["", "not "]), self.expr(k, d)),
+            13 => {
+                let of = self.expr(if self.post { Bool } else { Int }, d);
+                format!("{of} is {}{}", self.r.pick(&["", "not "]), self.r.pick(&["true", "false"]))
+            }
+            14 if !self.post => match self.r.below(3) {
+                0 => format!("{} {}glob {}", self.expr(Text, 0), self.r.pick(&["", "not "]), self.expr(Text, 0)),
+                1 => format!("{} = {} collate nocase", self.expr(Text, 0), self.expr(Text, 0)),
+                _ => format!("{} is {}{}", self.expr(k, d), self.r.pick(&["", "not "]), self.expr(k, d)),
+            },
             0..=3 => format!("{} {} {}", self.expr(k, d), self.r.pick(&["=", "<", ">", "<=", ">=", "<>", "!=", "=="]), self.expr(k, d)),
             4 if deep > 0 => format!("({} {} {})", self.truth(d), self.r.pick(&["and", "or"]), self.truth(d)),
             5 if deep > 0 => format!("not ({})", self.truth(d)),
@@ -429,7 +566,8 @@ impl<'a> Writer<'a> {
             8 if deep > 0 => format!("{} {}in ({})", self.expr(k, 0), self.r.pick(&["", "not "]), self.inner(k, d.min(1))),
             9 => {
                 let like = if self.post { self.r.pick(&["like", "ilike"]) } else { "like" };
-                format!("{} {}{like} {}", self.expr(Text, 0), self.r.pick(&["", "not "]), self.expr(Text, 0))
+                let end = if self.r.one_in(3) { self.r.pick(&[" escape '!'", " escape 'a'", " escape 'z'"]) } else { "" };
+                format!("{} {}{like} {}{end}", self.expr(Text, 0), self.r.pick(&["", "not "]), self.expr(Text, 0))
             }
             10 => format!("{} {}between {} and {}", self.expr(k, 0), self.r.pick(&["", "not "]), self.expr(k, 0), self.expr(k, 0)),
             11 if deep > 0 => format!("exists ({})", self.inner(k, d.min(1))),
@@ -449,10 +587,15 @@ impl<'a> Writer<'a> {
         self.scope.push(Vec::new());
         let mut from = String::new();
         for i in 0..1 + self.r.below(3) {
-            let t = self.tables[self.r.below(self.tables.len())].clone();
             let level = self.scope.len();
+            let (text, t) = if deep > 0 && self.r.one_in(5) {
+                self.derived()
+            } else {
+                let t = self.tables[self.r.below(self.tables.len())].clone();
+                (t.name.clone(), t)
+            };
             let alias = if self.r.one_in(3) { t.name.clone() } else { format!("{}{level}{i}", self.r.pick(&["p", "q"])) };
-            let named = if alias == t.name { t.name.clone() } else { format!("{} {alias}", t.name) };
+            let named = if alias == t.name { text } else { format!("{text}{}{alias}", self.r.pick(&[" ", " as "])) };
             let last = self.scope.len() - 1;
             if i == 0 {
                 self.scope[last].push((alias, t));
@@ -524,7 +667,11 @@ impl<'a> Writer<'a> {
             }
         }
         self.sums = false;
-        self.scope.pop();
+        let last = self.scope.pop().expect("this select");
+        if self.post && one.is_none() && self.r.one_in(5) {
+            let names: Vec<String> = last.into_iter().map(|(n, _)| n).collect();
+            s.push_str(&self.lock(&names));
+        }
         s
     }
 
@@ -561,7 +708,13 @@ impl<'a> Writer<'a> {
                     cols.push(t.cols[0].clone());
                 }
                 let names: Vec<String> = cols.iter().map(|c| c.name.clone()).collect();
-                let mut s = format!("insert into {}{}", t.name, if named { format!("({})", names.join(", ")) } else { String::new() });
+                let verb = match self.r.below(12) {
+                    0 if !self.post => "insert or ignore",
+                    1 if !self.post => "insert or replace",
+                    2 if !self.post => "replace",
+                    _ => "insert",
+                };
+                let mut s = format!("{verb} into {}{}", t.name, if named { format!("({})", names.join(", ")) } else { String::new() });
                 if self.r.one_in(4) {
                     let from = self.tables[self.r.below(self.tables.len())].clone();
                     self.scope.push(vec![(from.name.clone(), from.clone())]);
@@ -614,8 +767,31 @@ impl<'a> Writer<'a> {
                 s
             }
             n => {
-                self.scope.push(vec![(t.name.clone(), t.clone())]);
-                let mut s = if n == 2 { format!("update {} set {}", t.name, self.sets(&t)) } else { format!("delete from {}", t.name) };
+                let name = if self.r.one_in(4) { "o".to_string() } else { t.name.clone() };
+                let table = if name == t.name { name.clone() } else { format!("{} as o", t.name) };
+                self.scope.push(vec![(name, t.clone())]);
+                // `update .. from` and `delete .. using`.
+                let mut more = String::new();
+                if self.r.one_in(3) && (n == 2 || self.post) {
+                    let word = if n == 2 { "from" } else { "using" };
+                    for i in 0..1 + self.r.below(2) {
+                        let (text, u) = if self.r.one_in(4) {
+                            self.derived()
+                        } else {
+                            let u = self.tables[self.r.below(self.tables.len())].clone();
+                            (u.name.clone(), u)
+                        };
+                        let alias = format!("u{i}");
+                        self.scope[0].push((alias.clone(), u));
+                        let before = if i == 0 { format!(" {word} ") } else { self.r.pick(&[", ", " cross join ", " join "]).to_string() };
+                        more.push_str(&format!("{before}{text} {alias}"));
+                        if before == " join " {
+                            more.push_str(&format!(" on {}", self.truth(1)));
+                        }
+                    }
+                }
+                let mut s = if n == 2 { format!("update {table} set {}", self.sets(&t)) } else { format!("delete from {table}") };
+                s.push_str(&more);
                 if !self.r.one_in(3) {
                     s.push_str(&format!(" where {}", self.truth(2)));
                 }

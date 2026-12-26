@@ -255,3 +255,10 @@ Q	select id from items	="" integer
 Q	select id from items	=id integer,
 Q	select id from items	=, id integer
 Q	select id from items	='id' integer
+P	create table t(a text not null check (a ~ '^x' and a !~* ')')); create index i on t(a) where a ~ 'x'; create table u(b integer)
+Q	select a, b from t cross join u
+P	create table t(a text check (a ~/* ) */ 'x'), b interval)
+Q	select a, b, c from t
+P	create table t(a text check (a ~-- )
+P	create table t(a text default 'a' ~ 'b')
+Q	select a from t
