@@ -3360,11 +3360,28 @@ fn regex.none_before(n: i64, ref t: I32s(n), i: i64) -> Bool where 0 <= i decrea
   i >= n || i64.and(t[i], 3) == 0 && regex.none_before(n, t, i + 1)
 }
 
-// Whether a match ends in front of no byte but a line feed, and none goes on behind one, by the entries from `i` on.
-fn regex.ends_lines(n: i64, ref t: I32s(n), i: i64) -> Bool where 0 <= i decreases n - i {
-  i >= n
-    || (if i64.and(i, 255) == 10 { t[i] < 1536 } else { i64.and(t[i], 3) == 0 })
-      && regex.ends_lines(n, t, i + 1)
+// By the entries from `i` on: `on` if a match ends in front of no byte but a line feed and one can go on behind it, 2 if none can; else 0.
+fn regex.ends_lines(n: i64, ref t: I32s(n), i: i64, on: i64) -> i64 where 0 <= i decreases n - i {
+  if i >= n {
+    on
+  } else if i64.and(i, 255) == 10 {
+    regex.ends_lines(n, t, i + 1, if t[i] < 1536 { on } else { 3 })
+  } else if i64.and(t[i], 3) == 0 {
+    regex.ends_lines(n, t, i + 1, on)
+  } else {
+    0
+  }
+}
+
+// Without what the entries from `i` on say about where matches begin, so that the loop does not stop there. What ends a match says no more than that.
+fn regex.unmarked(n: i64, t: I32s(n), i: i64) -> I32s(n) where 0 <= i decreases n - i {
+  if i < n {
+    let x = t[i];
+    let t = if x < 512 { t } else { I32s.set(t, i, i64.and(x, -253)) };
+    regex.unmarked(n, t, i + 1)
+  } else {
+    t
+  }
 }
 
 fn regex.has_one(ref v: vec.Vec(i64), i: i64) -> Bool where 0 <= i decreases vec.len(v) - i {
@@ -3936,6 +3953,23 @@ fn regex.one_groups(
   }
 }
 
+// What to look for where no match is under way: line feeds, if matches begin only behind them. `last`: 3 if matches end only at the ends of
+// lines and can go on behind them, as those of `(?m)\s+$`. Most white space ends no line, so nothing is looked for then, and the table says
+// where a match ends but not where one may begin.
+fn regex.heads_of(n: i64, ref t: I32s(n), heads: vec.Vec(i64), last: i64) -> vec.Vec(i64) {
+  if last == 3 {
+    vec.truncate(heads, 0, fn(x) => Unit.unit)
+  } else if regex.only_lines(n, t, 0, 4) {
+    vec.push(vec.push(vec.truncate(heads, 0, fn(x) => Unit.unit), 10), 10)
+  } else {
+    heads
+  }
+}
+
+fn regex.stops(n: i64, t: I32s(n), ref heads: vec.Vec(i64), last: i64) -> I32s(n) {
+  if last == 3 { regex.unmarked(n, t, 512) } else { regex.stopping(n, t, heads, 0, 1024) }
+}
+
 // With all states of the automaton that reads ahead in `r`, if they are few.
 fn regex.with_ahead(m: i64, r: regex.Regex, ref c: regex.Classes) -> regex.Regex
   where 0 <= m && m <= 100000 {
@@ -3960,24 +3994,26 @@ fn regex.with_ahead(m: i64, r: regex.Regex, ref c: regex.Classes) -> regex.Regex
     let _ = regex.free_aheads(ahead);
     let run = regex.run_of(n, table, ends, looks || empty);
     let pins = regex.pins_of(code, ranges);
-    let last = if regex.none_before(n, table, 512) && regex.has_one(ends, 0) {
+    let last = if !regex.has_one(ends, 0) {
+      0
+    } else if regex.none_before(n, table, 512) {
       1
-    } else if looks && vec.len(pins) == 0 && vec.len(words) == 0 && regex.ends_lines(n, table, 512)
-      && regex.has_one(ends, 0) {
-      2
+    } else if looks && vec.len(pins) == 0 && vec.len(words) == 0 {
+      regex.ends_lines(n, table, 512, 2)
     } else {
       0
     };
-    let heads = if looks && vec.len(pins) == 0 && regex.only_lines(n, table, 0, 4) {
-      vec.push(vec.push(vec.truncate(heads, 0, fn(x) => Unit.unit), 10), 10)
+    let heads = if looks && vec.len(pins) == 0 {
+      regex.heads_of(n, table, heads, last)
     } else {
       heads
     };
     regex.Regex.regex(
       code, ranges, names, groups, empty, looks, first, sources, runs,
       regex.Aheads.aheads(
-        ends, n, if looks { regex.stopping(n, table, heads, 0, 1024) } else { table }, heads, pins,
-        run, if 1 < groups { regex.one_of(code, ranges, looks) } else { regex.no_one() }, last, true
+        ends, n, if looks { regex.stops(n, table, heads, last) } else { table }, heads, pins, run,
+        if 1 < groups { regex.one_of(code, ranges, looks) } else { regex.no_one() },
+        if last == 3 { 0 } else { last }, true
       ),
       back, words
     )
