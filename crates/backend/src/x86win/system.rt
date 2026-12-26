@@ -1219,6 +1219,58 @@ fn store(d) {
   return e;
 }
 
+// Of the permissions Windows has one: whether anybody may write to the file. That is the write bit of the owner, as for
+// `chmod` of the C library. The rest of `mode` is not kept. As in `world.rs`, a directory has no permissions that could be
+// changed, and those of a stream say nothing.
+fn sys_fchmod(number, mode) {
+  let d = take(number);
+  if d == 0 { return -EBADF; }
+  let e = permit(d, mode);
+  drop(d);
+  return e;
+}
+
+fn permit(d, mode) {
+  if u32[d + KIND] == DIRECTORY { return -EPERM; }
+  if u32[d + KIND] != FILE { return 0; }
+  return set_read_only(u64[d + HANDLE], mode & 0x80 == 0);
+}
+
+fn set_read_only(handle, wanted) {
+  // A file that was opened to be read can get other permissions, too.
+  let own = ReOpenFile(handle, ATTRIBUTES | 0x100, SHARE, 0);
+  if own == -1 { return failure(); }
+  let info[40];
+  let e = 0;
+  if !GetFileInformationByHandleEx(own, 0, info, 40) {
+    e = failure();
+  } else {
+    let now = u32[info + 32];
+    let next = now & ~IS_READ_ONLY;
+    if wanted { next = now | IS_READ_ONLY; }
+    if next != now {
+      // A time that is 0 stays as it is. Attributes that are 0 would, too: 0x80 is "none".
+      clear(info, 40);
+      if next == 0 { next = 0x80; }
+      u32[info + 32] = next;
+      if !SetFileInformationByHandle(own, 0, info, 40) { e = failure(); }
+    }
+  }
+  CloseHandle(own);
+  return e;
+}
+
+// Everything belongs to 0, as `fstat` says, who cannot give it away. A number that is -1 as 32 bits changes nothing.
+fn sys_fchown(number, user, group) {
+  let d = take(number);
+  if d == 0 { return -EBADF; }
+  drop(d);
+  if stays(user) && stays(group) { return 0; }
+  return -EPERM;
+}
+
+fn stays(who) { return who & 0xFFFFFFFF == 0 || who & 0xFFFFFFFF == 0xFFFFFFFF; }
+
 // ---------------------------------------------------------------------------------------
 // What files are
 
@@ -1244,6 +1296,8 @@ fn stat_path(text, to, how) {
   // The program gets nothing if this fails.
   let found[144];
   e = stat_handle(handle, kind_of(handle), found);
+  // Windows says that a link is empty. On Linux its size is that of the path in it, and 0 is left where that has no name.
+  if e == 0 && u32[found + 24] == 0xA1FF { u64[found + 48] = link_size(handle, at); }
   CloseHandle(handle);
   if e { return e; }
   if u64[slash] && u32[found + 24] & 0xF000 != 0x4000 { return -ENOTDIR; }
@@ -1386,6 +1440,17 @@ fn read_link(text, to, size) {
   copy(to, whole, bytes);
   free(whole);
   return bytes;
+}
+
+fn link_size(handle, at) {
+  let data[2 * UNITS + 16];
+  let from = leads(handle, at, data);
+  if from < 0 { return 0; }
+  let whole = text_of(with_slashes(from));
+  if whole == 0 { return 0; }
+  let size = length(whole);
+  free(whole);
+  return size;
 }
 
 // Where in `data` the path begins to which the link `handle` leads, whose own path is `at`.

@@ -99,6 +99,9 @@ pub enum SysOp {
     Getcwd,
     /// `readlink`: where a symbolic link leads, without a zero byte behind it.
     Readlink,
+    Fchmod,
+    /// A number that is -1 as 32 bits leaves the owner or the group as it is.
+    Fchown,
     /// This and the three after it are no system calls but instructions of the processor; `crypt.rs` in the backend says what
     /// they do. They come last: whatever is before them is a call of the system. Which of the others there are: a sum of bits.
     Processor,
@@ -275,6 +278,8 @@ pub const SYS_TABLE: &[Row] = &[
     row(SysOp::Release, "release", 1003, &[]),
     quiet(SysOp::Getcwd, "getcwd", 79, &[Writes(Operand(1)), Int]),
     row(SysOp::Readlink, "readlink", 89, &[Text, Writes(Operand(2)), Int]),
+    row(SysOp::Fchmod, "fchmod", 91, &[Int, Int]),
+    row(SysOp::Fchown, "fchown", 93, &[Int, Int, Int]),
     // The numbers are none that Linux has.
     quiet(SysOp::Processor, "processor", 100_000, &[]),
     quiet(SysOp::Cipher, "cipher", 100_001, &[Reads(Bytes(ROUND_KEYS)), Int, Reads(Bytes(16)), Updates(Operand(4)), Int]),

@@ -1,0 +1,1119 @@
+// The program text: words, and the tree that they make.
+import "std/map.vow";
+import "std/vec.vow";
+import "std/text.vow";
+import "std/option.vow";
+import "pkg:posix/posix.vow";
+import "format.vow";
+
+// ----- Words -----
+
+// `kind` is a character: `n` a number, `s` a text, `r` a regular expression, `N` a name, `F` a name with a `(` right behind it, `K` a keyword,
+// `B` a function of the language, or the character itself. `=` is any assignment, with its operator in `value`. Of two characters are
+// `&` and `|` (`&&`, `||`; a single `|` is `p`), `I` `++`, `D` `--`, `E` `==`, `L` `<=`, `G` `>=`, `U` `!=`, `M` `!~`, `R` `>>`. The line end is
+// `;` with the value 10, and 0 is the end. `value`: the number of a text, name, keyword or function.
+type vawk.Word { word(kind: i64, value: i64, at: i64) }
+
+type vawk.Words : Own {
+  words(words: vec.Vec(vawk.Word), texts: vec.Vec(Str), nums: vec.Vec(f64), why: Str, at: i64),
+}
+
+const vawk.KEYWORDS: vec.Table(Str, _) = [
+  "BEGIN", "END", "function", "func", "if", "else", "while", "for", "do", "break", "continue",
+  "next", "nextfile", "exit", "return", "delete", "in", "getline", "print", "printf"
+];
+
+const vawk.BUILTINS: vec.Table(Str, _) = [
+  "length", "substr", "index", "split", "sub", "gsub", "match", "sprintf", "sin", "cos", "atan2",
+  "exp", "log", "sqrt", "int", "rand", "srand", "tolower", "toupper", "close", "fflush", "system",
+  "systime", "gensub"
+];
+
+fn vawk.is_name(b: i64) -> Bool {
+  'a' <= i64.or(b, 32) && i64.or(b, 32) <= 'z' && b < 128 || b == '_' || text.is_digit(b)
+}
+
+proc vawk.name_end(ref s: Str, i: i64) -> i64 {
+  loop (i: i64 = i) -> i64 {
+    if vawk.is_name(text.byte_at(s, i)) { continue(i + 1) } else { break(i) }
+  }
+}
+
+proc vawk.find_in(ref all: vec.Vec(Str), ref s: Str, from: i64, to: i64) -> i64 {
+  loop (k: i64 = 0) -> i64 where 0 <= k {
+    if k < vec.len(all) {
+      if Str.len(all[k]) == to - from && text.matches_at(s, all[k], from) {
+        break(k)
+      } else {
+        continue(k + 1)
+      }
+    } else {
+      break(-1)
+    }
+  }
+}
+
+type vawk.Read : Own { read(s: Str, next: i64) }
+
+// What the backslash at `i` and what follows stand for in a text. `regex`: for a regular expression that is made from the text later.
+proc vawk.escape(r: Str, ref s: Str, i: i64) -> vawk.Read {
+  let c = text.byte_at(s, i + 1);
+  let plain = match c {
+    'n' => 10,
+    't' => 9,
+    'r' => 13,
+    'a' => 7,
+    'b' => 8,
+    'f' => 12,
+    'v' => 11,
+    '\\' => '\\',
+    '"' => '"',
+    '/' => '/',
+    _ => -1,
+  };
+  if 0 <= plain {
+    vawk.Read.read(text.push_byte(r, plain), i + 2)
+  } else if c in '0'..'8' {
+    let d = posix.digits(s, i + 1, 8, 0, 3);
+    vawk.Read.read(text.push_byte(r, d.n), d.next)
+  } else if c == 'x' && 0 <= text.hex_value(text.byte_at(s, i + 2)) {
+    let d = posix.digits(s, i + 2, 16, 0, 2);
+    vawk.Read.read(text.push_byte(r, d.n), d.next)
+  } else if c == 10 {
+    vawk.Read.read(r, i + 2)
+  } else if c < 0 {
+    vawk.Read.read(Str.push(r, '\\'), i + 1)
+  } else {
+    // As gawk, which warns: the character alone, so that `"\."` is `.`; a regular expression in a text needs `"\\."`.
+    vawk.Read.read(text.push_byte(r, c), i + 2)
+  }
+}
+
+// A text without its backslashes, as in `-v` and `name=value`.
+proc vawk.unescaped(ref s: Str) -> Str {
+  loop (i: i64 = 0, r: Str = "") -> Str {
+    let b = text.byte_at(s, i);
+    if b < 0 {
+      break(r)
+    } else if b == '\\' {
+      let read(r, next) = vawk.escape(r, s, i);
+      continue(next, r)
+    } else {
+      continue(i + 1, text.push_byte(r, b))
+    }
+  }
+}
+
+type vawk.Quoted : Own { quoted(s: Str, next: i64), endless }
+
+// The regular expression behind the `/` in front of `i`. Inside of brackets a `/` is a character.
+proc vawk.regex_word(ref s: Str, i: i64) -> vawk.Quoted {
+  loop (i: i64 = i, r: Str = "", set: i64 = -1) -> vawk.Quoted {
+    let b = text.byte_at(s, i);
+    if b < 0 || b == 10 {
+      Str.drop(r);
+      break(vawk.Quoted.endless)
+    } else if b == '\\' && 0 <= text.byte_at(s, i + 1) {
+      let c = text.byte_at(s, i + 1);
+      if c == '/' {
+        continue(i + 2, Str.push(r, '/'), set)
+      } else {
+        continue(i + 2, text.push_byte(Str.push(r, '\\'), c), set)
+      }
+    } else if b == '/' && set < 0 {
+      break(vawk.Quoted.quoted(r, i + 1))
+    } else {
+      let set = if b == '[' && set < 0 {
+        // A `]` right at the beginning does not end the brackets.
+        if text.byte_at(s, i + 1) == '^' { i + 2 } else { i + 1 }
+      } else if b == ']' && 0 <= set && set < i {
+        -1
+      } else {
+        set
+      };
+      continue(i + 1, text.push_byte(r, b), set)
+    }
+  }
+}
+
+proc vawk.string_word(ref s: Str, i: i64) -> vawk.Quoted {
+  loop (i: i64 = i, r: Str = "") -> vawk.Quoted {
+    let b = text.byte_at(s, i);
+    if b < 0 || b == 10 {
+      Str.drop(r);
+      break(vawk.Quoted.endless)
+    } else if b == '"' {
+      break(vawk.Quoted.quoted(r, i + 1))
+    } else if b == '\\' {
+      let read(r, next) = vawk.escape(r, s, i);
+      continue(next, r)
+    } else {
+      continue(i + 1, text.push_byte(r, b))
+    }
+  }
+}
+
+// An operator at `i`: its kind, its value and how long it is.
+fn vawk.sign_at(ref s: Str, i: i64) -> vawk.Word {
+  let b = text.byte_at(s, i);
+  let c = text.byte_at(s, i + 1);
+  let same = b == c;
+  if b == '&' && same {
+    vawk.Word.word('&', 0, 2)
+  } else if b == '|' {
+    if same {
+      vawk.Word.word('|', 0, 2)
+    } else {
+      vawk.Word.word('p', 0, if c == '&' { 2 } else { 1 })
+    }
+  } else if b == '+' && same {
+    vawk.Word.word('I', 0, 2)
+  } else if b == '-' && same {
+    vawk.Word.word('D', 0, 2)
+  } else if b == '=' {
+    if same { vawk.Word.word('E', 0, 2) } else { vawk.Word.word('=', 0, 1) }
+  } else if b == '*' && same {
+    if text.byte_at(s, i + 2) == '=' {
+      vawk.Word.word('=', '^', 3)
+    } else {
+      vawk.Word.word('^', 0, 2)
+    }
+  } else if c == '=' && (b == '+' || b == '-' || b == '*' || b == '/' || b == '%' || b == '^') {
+    vawk.Word.word('=', b, 2)
+  } else if b == '<' && c == '=' {
+    vawk.Word.word('L', 0, 2)
+  } else if b == '>' && c == '=' {
+    vawk.Word.word('G', 0, 2)
+  } else if b == '>' && same {
+    vawk.Word.word('R', 0, 2)
+  } else if b == '!' && c == '=' {
+    vawk.Word.word('U', 0, 2)
+  } else if b == '!' && c == '~' {
+    vawk.Word.word('M', 0, 2)
+  } else if b == '+' || b == '-' || b == '*' || b == '/' || b == '%' || b == '^' || b == '<'
+    || b == '>' || b == '!' || b == '~' || b == '?' || b == ':' || b == ',' || b == ';' || b == '('
+    || b == ')' || b == '[' || b == ']' || b == '{' || b == '}' || b == '$' {
+    vawk.Word.word(b, 0, 1)
+  } else {
+    vawk.Word.word(-1, 0, 0)
+  }
+}
+
+// Whether a `/` after such a word divides; else it begins a regular expression.
+fn vawk.divides(k: vawk.Word) -> Bool {
+  let x = k.kind;
+  x == 'n' || x == 's' || x == 'N' || x == ')' || x == ']' || x == '$' || x == 'I' || x == 'D'
+    || x == 'r' || x == 'B' && k.value == 0
+}
+
+// Whether only digits below 8 follow, as in `0644`, which gawk reads as an octal number.
+fn vawk.is_octal(ref s: Str, i: i64) -> Bool where 0 <= i decreases Str.len(s) - i {
+  let b = text.byte_at(s, i);
+  if i < Str.len(s) && b in '0'..'8' {
+    vawk.is_octal(s, i + 1)
+  } else {
+    !(text.is_digit(b) || b == '.' || i64.or(b, 32) == 'e') && text.is_digit(text.byte_at(s, i - 1))
+  }
+}
+
+proc vawk.words(ref s: Str) -> vawk.Words {
+  let start = vawk.Words.words(vec.new(), vec.new(), vec.new(), "", 0);
+  loop (w: vawk.Words = start, i: i64 = 0) -> vawk.Words {
+    let b = text.byte_at(s, i);
+    let words(words, texts, nums, why, at) = w;
+    let last = if 0 < vec.len(words) {
+      words[vec.len(words) - 1]
+    } else {
+      vawk.Word.word(';', 10, 0)
+    };
+    if b < 0 || 0 < Str.len(why) {
+      let words = vec.push(vec.push(words, vawk.Word.word(';', 10, i)), vawk.Word.word(0, 0, i));
+      break(vawk.Words.words(words, texts, nums, why, at))
+    } else if b == ' ' || b == 9 || b == 13 {
+      continue(vawk.Words.words(words, texts, nums, why, at), i + 1)
+    } else if b == '\\'
+      && (
+        text.byte_at(s, i + 1) == 10 || text.byte_at(s, i + 1) == 13 && text.byte_at(s, i + 2) == 10
+      ) {
+      continue(
+        vawk.Words.words(words, texts, nums, why, at),
+        if text.byte_at(s, i + 1) == 10 { i + 2 } else { i + 3 }
+      )
+    } else if b == '#' {
+      let end = option.or(text.find_byte(s, 10, i), Str.len(s));
+      continue(vawk.Words.words(words, texts, nums, why, at), end)
+    } else if b == 10 {
+      continue(
+        vawk.Words.words(vec.push(words, vawk.Word.word(';', 10, i)), texts, nums, why, at), i + 1
+      )
+    } else if text.is_digit(b) || b == '.' && text.is_digit(text.byte_at(s, i + 1)) {
+      let hex = b == '0' && i64.or(text.byte_at(s, i + 1), 32) == 'x'
+        && 0 <= text.hex_value(text.byte_at(s, i + 2));
+      let n = if hex {
+        let d = posix.digits(s, i + 2, 16, 0, 13);
+        vawk.Number.number(f64.from_i64(d.n), d.next, true)
+      } else if b == '0' && vawk.is_octal(s, i + 1) {
+        let d = posix.digits(s, i + 1, 8, 0, 20);
+        vawk.Number.number(f64.from_i64(d.n), d.next, true)
+      } else {
+        vawk.number(s, i, Str.len(s))
+      };
+      let k = vec.len(nums);
+      let words = vec.push(words, vawk.Word.word('n', k, i));
+      continue(vawk.Words.words(words, texts, vec.push(nums, n.x), why, at), std.max(n.next, i + 1))
+    } else if vawk.is_name(b) {
+      let end = vawk.name_end(s, i);
+      let keyword = vawk.find_in(vawk.KEYWORDS, s, i, end);
+      let own = if keyword < 0 { vawk.find_in(vawk.BUILTINS, s, i, end) } else { -1 };
+      let k = vec.len(texts);
+      let word = if 0 <= keyword {
+        vawk.Word.word('K', keyword, i)
+      } else if 0 <= own {
+        vawk.Word.word('B', own, i)
+      } else {
+        vawk.Word.word(if text.byte_at(s, end) == '(' { 'F' } else { 'N' }, k, i)
+      };
+      let texts = if 0 <= keyword || 0 <= own {
+        texts
+      } else {
+        vec.push(texts, text.slice(s, i, end))
+      };
+      continue(vawk.Words.words(vec.push(words, word), texts, nums, why, at), std.max(end, i + 1))
+    } else if b == '"' || b == '/' && !vawk.divides(last) {
+      match (if b == '"' { vawk.string_word(s, i + 1) } else { vawk.regex_word(s, i + 1) }) {
+        endless => {
+          Str.drop(why);
+          let why = if b == '"' {
+            "this text has no end"
+          } else {
+            "this regular expression has no end"
+          };
+          continue(vawk.Words.words(words, texts, nums, why, i), i)
+        },
+        quoted(t, next) => {
+          let k = vec.len(texts);
+          let words = vec.push(words, vawk.Word.word(if b == '"' { 's' } else { 'r' }, k, i));
+          continue(vawk.Words.words(words, vec.push(texts, t), nums, why, at), next)
+        },
+      }
+    } else {
+      let x = vawk.sign_at(s, i);
+      if x.kind < 0 {
+        Str.drop(why);
+        continue(vawk.Words.words(words, texts, nums, "this character means nothing here", i), i)
+      } else {
+        continue(
+          vawk.Words.words(
+            vec.push(words, vawk.Word.word(x.kind, x.value, i)), texts, nums, why, at
+          ),
+          i + x.at
+        )
+      }
+    }
+  }
+}
+
+// ----- The tree -----
+
+// `a`, `b` and `c` are numbers of other nodes, or -1, and `d` is the number of the function around it, or -1. What `op` says:
+//   n number a, s text a, r regular expression a, v variable a, [ element b of array a, $ field a, L list: a, then b
+//   = a gets b with the operator c, I a is counted: c 0 ++a, 1 --a, 2 a++, 3 a--
+//   + - * / % ^ ., < comparison c (0 <, 1 <=, 2 ==, 3 !=, 4 >, 5 >=), ~ a matches b (c: does not), & |, ! not a, m minus a, P plus a, ? a b c
+//   i is b a key of array a, f function a with the list b, B built-in function a with the list b, g getline: into a from file b
+// And statements: ; a, then b, E expression a, p print (c: 1 printf, 2 to the end of the file) list a to b, w while a do b, d do b while a, o for a, O b and c,
+//   e for a in array b do c, c if a then b else c, b break, C continue, N next, F nextfile, X exit a, R return a, D delete a key b, 0 nothing
+type vawk.Node { node(op: i64, a: i64, b: i64, c: i64, d: i64, at: i64) }
+
+// A function: how many parameters it has, its body, and whether it was defined.
+type vawk.Func { func(params: i64, body: i64, at: i64, known: Bool) }
+
+// `kind`: 0 BEGIN, 1 END, 2 every line, 3 lines with `a`, 4 from `a` to `b`. `body` is -1 for `print`.
+type vawk.Rule { rule(kind: i64, a: i64, b: i64, body: i64) }
+
+// A variable is its number, or -1 minus the number of a parameter. `here` has the parameters of the function that is read.
+type vawk.Tree : Own {
+  tree(
+    nodes: vec.Vec(vawk.Node), vars: map.Map(i64), funcs: map.Map(i64), known: vec.Vec(vawk.Func),
+    rules: vec.Vec(vawk.Rule), here: vec.Vec(Str), i: i64, why: Str, at: i64, loops: i64,
+    inside: i64, current: i64
+  ),
+}
+
+type vawk.Got : Own { got(t: vawk.Tree, n: i64) }
+
+type vawk.Many : Own { many(t: vawk.Tree, all: vec.Vec(i64)) }
+
+fn vawk.add(t: vawk.Tree, op: i64, a: i64, b: i64, c: i64, at: i64) -> vawk.Got {
+  let n = vec.len(t.nodes);
+  vawk.Got.got(t with { nodes = vec.push(t.nodes, vawk.Node.node(op, a, b, c, t.current, at)) }, n)
+}
+
+fn vawk.node(ref t: vawk.Tree, i: i64) -> vawk.Node {
+  if i in 0..vec.len(t.nodes) { t.nodes[i] } else { vawk.Node.node('0', -1, -1, -1, -1, 0) }
+}
+
+fn vawk.look(ref t: vawk.Tree, ref w: vawk.Words, k: i64) -> vawk.Word {
+  let i = t.i + k;
+  if Str.len(t.why) == 0 && i in 0..vec.len(w.words) {
+    w.words[i]
+  } else {
+    vawk.Word.word(0, 0, t.at)
+  }
+}
+
+fn vawk.skip(t: vawk.Tree, n: i64) -> vawk.Tree { t with { i = t.i + n } }
+
+// The first mistake counts. After it every word is the end.
+fn vawk.wrong(t: vawk.Tree, at: i64, why: Str) -> vawk.Tree {
+  if 0 < Str.len(t.why) {
+    let _ = Str.drop(why);
+    t
+  } else {
+    t with { why = std.append(t.why, why), at = at }
+  }
+}
+
+fn vawk.is_key(k: vawk.Word, n: i64) -> Bool { k.kind == 'K' && k.value == n }
+
+fn vawk.take(t: vawk.Tree, ref w: vawk.Words, kind: i64, why: Str) -> vawk.Tree {
+  let k = vawk.look(t, w, 0);
+  if k.kind == kind {
+    let _ = Str.drop(why);
+    vawk.skip(t, 1)
+  } else {
+    vawk.wrong(t, k.at, why)
+  }
+}
+
+proc vawk.newlines(t: vawk.Tree, ref w: vawk.Words) -> vawk.Tree {
+  loop (t: vawk.Tree = t) -> vawk.Tree {
+    let k = vawk.look(t, w, 0);
+    if k.kind == ';' && k.value == 10 { continue(vawk.skip(t, 1)) } else { break(t) }
+  }
+}
+
+proc vawk.ends(t: vawk.Tree, ref w: vawk.Words) -> vawk.Tree {
+  loop (t: vawk.Tree = t) -> vawk.Tree {
+    if vawk.look(t, w, 0).kind == ';' { continue(vawk.skip(t, 1)) } else { break(t) }
+  }
+}
+
+// The number of the variable with the name.
+proc vawk.variable(t: vawk.Tree, ref name: Str) -> vawk.Got {
+  let own = for i in 0..vec.len(t.here) with own: i64 = -1 {
+    if t.here[i] == name { break(i) } else { own }
+  };
+  if 0 <= own {
+    vawk.Got.got(t, -1 - own)
+  } else {
+    let n = map.get(t.vars, name, -1);
+    if 0 <= n {
+      vawk.Got.got(t, n)
+    } else {
+      let n = map.len(t.vars);
+      vawk.Got.got(t with { vars = map.set(t.vars, name, n) }, n)
+    }
+  }
+}
+
+fn vawk.text_of(ref w: vawk.Words, k: i64) -> Str {
+  if k in 0..vec.len(w.texts) { Str.clone(w.texts[k]) } else { "" }
+}
+
+fn vawk.can_be_set(op: i64) -> Bool { op == 'v' || op == '[' || op == '$' }
+
+// Whether a word can be the beginning of what is joined to the text before it.
+fn vawk.joins(k: vawk.Word) -> Bool {
+  let x = k.kind;
+  x == 'n' || x == 's' || x == 'N' || x == 'F' || x == 'B' || x == '$' || x == '!' || x == '('
+    || x == '-' || x == '+' || x == 'I' || x == 'D'
+}
+
+fn vawk.comparison(kind: i64) -> i64 {
+  match kind {
+    '<' => 0,
+    'L' => 1,
+    'E' => 2,
+    'U' => 3,
+    '>' => 4,
+    'G' => 5,
+    _ => -1,
+  }
+}
+
+// ----- Expressions -----
+
+// `mode`: 1 where an `in` does not belong to the expression, as in `for (k in a)`, and 2 where a `>` is the file of `print`.
+rec {
+  proc vawk.expression(t: vawk.Tree, ref w: vawk.Words, mode: i64) -> vawk.Got {
+    let at = vawk.look(t, w, 0).at;
+    let got(t, a) = vawk.either(t, w, mode);
+    if vawk.look(t, w, 0).kind == '?' {
+      let t = vawk.newlines(vawk.skip(t, 1), w);
+      let got(t, b) = vawk.expression(t, w, mode);
+      let t = vawk.newlines(t, w);
+      let t = vawk.newlines(
+        vawk.take(t, w, ':', "a `:` is missing here, for the `?` before it"), w
+      );
+      let got(t, c) = vawk.expression(t, w, mode);
+      vawk.add(t, '?', a, b, c, at)
+    } else {
+      vawk.Got.got(t, a)
+    }
+  }
+
+  proc vawk.either(t: vawk.Tree, ref w: vawk.Words, mode: i64) -> vawk.Got {
+    let got(t, a) = vawk.both(t, w, mode);
+    loop (t: vawk.Tree = t, a: i64 = a) -> vawk.Got {
+      let k = vawk.look(t, w, 0);
+      if k.kind == '|' {
+        let got(t, b) = vawk.both(vawk.newlines(vawk.skip(t, 1), w), w, mode);
+        let got(t, a) = vawk.add(t, '|', a, b, -1, k.at);
+        continue(t, a)
+      } else {
+        break(vawk.Got.got(t, a))
+      }
+    }
+  }
+
+  proc vawk.both(t: vawk.Tree, ref w: vawk.Words, mode: i64) -> vawk.Got {
+    let got(t, a) = vawk.key_in(t, w, mode);
+    loop (t: vawk.Tree = t, a: i64 = a) -> vawk.Got {
+      let k = vawk.look(t, w, 0);
+      if k.kind == '&' {
+        let got(t, b) = vawk.key_in(vawk.newlines(vawk.skip(t, 1), w), w, mode);
+        let got(t, a) = vawk.add(t, '&', a, b, -1, k.at);
+        continue(t, a)
+      } else {
+        break(vawk.Got.got(t, a))
+      }
+    }
+  }
+
+  proc vawk.key_in(t: vawk.Tree, ref w: vawk.Words, mode: i64) -> vawk.Got {
+    let got(t, a) = vawk.matching(t, w, mode);
+    loop (t: vawk.Tree = t, a: i64 = a) -> vawk.Got {
+      let k = vawk.look(t, w, 0);
+      if vawk.is_key(k, 16) && i64.and(mode, 1) == 0 {
+        let name = vawk.look(t, w, 1);
+        if name.kind != 'N' {
+          break(vawk.Got.got(vawk.wrong(t, name.at, "the name of an array is missing here"), a))
+        } else {
+          let s = vawk.text_of(w, name.value);
+          let got(t, v) = vawk.variable(vawk.skip(t, 2), s);
+          Str.drop(s);
+          let got(t, a) = vawk.add(t, 'i', v, a, -1, k.at);
+          continue(t, a)
+        }
+      } else {
+        break(vawk.Got.got(t, a))
+      }
+    }
+  }
+
+  proc vawk.matching(t: vawk.Tree, ref w: vawk.Words, mode: i64) -> vawk.Got {
+    let got(t, a) = vawk.compared(t, w, mode);
+    loop (t: vawk.Tree = t, a: i64 = a) -> vawk.Got {
+      let k = vawk.look(t, w, 0);
+      if k.kind == '~' || k.kind == 'M' {
+        let got(t, b) = vawk.compared(vawk.skip(t, 1), w, mode);
+        let got(t, a) = vawk.add(t, '~', a, b, if k.kind == 'M' { 1 } else { 0 }, k.at);
+        continue(t, a)
+      } else {
+        break(vawk.Got.got(t, a))
+      }
+    }
+  }
+
+  proc vawk.compared(t: vawk.Tree, ref w: vawk.Words, mode: i64) -> vawk.Got {
+    let got(t, a) = vawk.joined(t, w, mode);
+    let k = vawk.look(t, w, 0);
+    let c = vawk.comparison(k.kind);
+    if 0 <= c && !(k.kind == '>' && 2 <= mode) {
+      let got(t, b) = vawk.joined(vawk.skip(t, 1), w, mode);
+      vawk.add(t, '<', a, b, c, k.at)
+    } else {
+      vawk.Got.got(t, a)
+    }
+  }
+
+  proc vawk.joined(t: vawk.Tree, ref w: vawk.Words, mode: i64) -> vawk.Got {
+    let got(t, a) = vawk.sum(t, w, mode);
+    loop (t: vawk.Tree = t, a: i64 = a) -> vawk.Got {
+      let k = vawk.look(t, w, 0);
+      if vawk.joins(k) {
+        let got(t, b) = vawk.sum(t, w, mode);
+        let got(t, a) = vawk.add(t, '.', a, b, -1, k.at);
+        continue(t, a)
+      } else {
+        break(vawk.Got.got(t, a))
+      }
+    }
+  }
+
+  proc vawk.sum(t: vawk.Tree, ref w: vawk.Words, mode: i64) -> vawk.Got {
+    let got(t, a) = vawk.product(t, w, mode);
+    loop (t: vawk.Tree = t, a: i64 = a) -> vawk.Got {
+      let k = vawk.look(t, w, 0);
+      if k.kind == '+' || k.kind == '-' {
+        let got(t, b) = vawk.product(vawk.skip(t, 1), w, mode);
+        let got(t, a) = vawk.add(t, k.kind, a, b, -1, k.at);
+        continue(t, a)
+      } else {
+        break(vawk.Got.got(t, a))
+      }
+    }
+  }
+
+  proc vawk.product(t: vawk.Tree, ref w: vawk.Words, mode: i64) -> vawk.Got {
+    let got(t, a) = vawk.signed(t, w, mode);
+    loop (t: vawk.Tree = t, a: i64 = a) -> vawk.Got {
+      let k = vawk.look(t, w, 0);
+      if k.kind == '*' || k.kind == '/' || k.kind == '%' {
+        let got(t, b) = vawk.signed(vawk.skip(t, 1), w, mode);
+        let got(t, a) = vawk.add(t, k.kind, a, b, -1, k.at);
+        continue(t, a)
+      } else {
+        break(vawk.Got.got(t, a))
+      }
+    }
+  }
+
+  proc vawk.signed(t: vawk.Tree, ref w: vawk.Words, mode: i64) -> vawk.Got {
+    let k = vawk.look(t, w, 0);
+    if k.kind == '!' || k.kind == '-' || k.kind == '+' {
+      let got(t, a) = vawk.signed(vawk.skip(t, 1), w, mode);
+      vawk.add(
+        t, if k.kind == '!' { '!' } else if k.kind == '-' { 'm' } else { 'P' }, a, -1, -1, k.at
+      )
+    } else {
+      vawk.power(t, w, mode)
+    }
+  }
+
+  proc vawk.power(t: vawk.Tree, ref w: vawk.Words, mode: i64) -> vawk.Got {
+    let got(t, a) = vawk.single(t, w, mode, true);
+    let k = vawk.look(t, w, 0);
+    if k.kind == '^' {
+      let next = vawk.look(t, w, 1).kind;
+      let got(t, b) = if next == '-' || next == '+' || next == '!' {
+        vawk.signed(vawk.skip(t, 1), w, mode)
+      } else {
+        vawk.power(vawk.skip(t, 1), w, mode)
+      };
+      vawk.add(t, '^', a, b, -1, k.at)
+    } else {
+      vawk.Got.got(t, a)
+    }
+  }
+
+  // Something that can stand alone, with `++` and `--`. `sets`: an assignment may follow.
+  proc vawk.single(t: vawk.Tree, ref w: vawk.Words, mode: i64, sets: Bool) -> vawk.Got {
+    let k = vawk.look(t, w, 0);
+    if k.kind == 'I' || k.kind == 'D' {
+      let got(t, a) = vawk.single(vawk.skip(t, 1), w, mode, false);
+      let t = if vawk.can_be_set(vawk.node(t, a).op) {
+        t
+      } else {
+        vawk.wrong(t, k.at, "only a variable, an element or a field can be counted")
+      };
+      vawk.add(t, 'I', a, -1, if k.kind == 'I' { 0 } else { 1 }, k.at)
+    } else {
+      let got(t, a) = vawk.atom(t, w, mode);
+      let op = vawk.node(t, a).op;
+      let after = vawk.look(t, w, 0);
+      if vawk.can_be_set(op) && sets && (after.kind == 'I' || after.kind == 'D') {
+        vawk.add(vawk.skip(t, 1), 'I', a, -1, if after.kind == 'I' { 2 } else { 3 }, after.at)
+      } else if vawk.can_be_set(op) && sets && after.kind == '=' {
+        let got(t, b) = vawk.expression(vawk.newlines(vawk.skip(t, 1), w), w, mode);
+        vawk.add(t, '=', a, b, after.value, after.at)
+      } else {
+        vawk.Got.got(t, a)
+      }
+    }
+  }
+
+  // The expressions up to a `)`, as a list; -1 if there are none.
+  proc vawk.arguments(t: vawk.Tree, ref w: vawk.Words) -> vawk.Got {
+    let k = vawk.look(t, w, 0);
+    if k.kind == ')' {
+      vawk.Got.got(vawk.skip(t, 1), -1)
+    } else {
+      let got(t, a) = vawk.expression(t, w, 0);
+      let t = vawk.newlines(t, w);
+      let next = vawk.look(t, w, 0);
+      let got(t, rest) = if next.kind == ',' {
+        vawk.arguments(vawk.newlines(vawk.skip(t, 1), w), w)
+      } else {
+        vawk.Got.got(vawk.take(t, w, ')', "a `,` or a `)` is missing here"), -1)
+      };
+      vawk.add(t, 'L', a, rest, -1, k.at)
+    }
+  }
+
+  proc vawk.atom(t: vawk.Tree, ref w: vawk.Words, mode: i64) -> vawk.Got {
+    let k = vawk.look(t, w, 0);
+    let t = vawk.skip(t, 1);
+    if k.kind == 'n' || k.kind == 's' || k.kind == 'r' {
+      vawk.add(t, k.kind, k.value, -1, -1, k.at)
+    } else if k.kind == '(' {
+      let got(t, a) = vawk.expression(vawk.newlines(t, w), w, 0);
+      let t = vawk.newlines(t, w);
+      if vawk.look(t, w, 0).kind == ',' {
+        // `(a, b) in c`, or what `print` prints.
+        let got(t, rest) = vawk.arguments(vawk.newlines(vawk.skip(t, 1), w), w);
+        vawk.add(t, 'L', a, rest, -1, k.at)
+      } else {
+        // The node stands for the brackets, which end what may be set and what is a regular expression alone.
+        vawk.add(vawk.take(t, w, ')', "a `)` is missing here"), '(', a, -1, -1, k.at)
+      }
+    } else if k.kind == '$' {
+      let next = vawk.look(t, w, 0).kind;
+      let got(t, a) = if next == '-' || next == '+' || next == '!' {
+        vawk.signed(t, w, mode)
+      } else {
+        vawk.single(t, w, mode, false)
+      };
+      vawk.add(t, '$', a, -1, -1, k.at)
+    } else if k.kind == 'N' {
+      let s = vawk.text_of(w, k.value);
+      let got(t, v) = vawk.variable(t, s);
+      Str.drop(s);
+      if vawk.look(t, w, 0).kind == '[' {
+        let got(t, key) = vawk.keys(vawk.skip(t, 1), w);
+        vawk.add(t, '[', v, key, -1, k.at)
+      } else {
+        vawk.add(t, 'v', v, -1, -1, k.at)
+      }
+    } else if k.kind == 'F' {
+      let s = vawk.text_of(w, k.value);
+      let n = map.get(t.funcs, s, map.len(t.funcs));
+      let t = if map.has(t.funcs, s) {
+        t
+      } else {
+        t with {
+          funcs = map.set(t.funcs, s, n),
+          known = vec.push(t.known, vawk.Func.func(0, -1, k.at, false)),
+        }
+      };
+      Str.drop(s);
+      let got(t, list) = vawk.arguments(vawk.newlines(vawk.skip(t, 1), w), w);
+      vawk.add(t, 'f', n, list, -1, k.at)
+    } else if k.kind == 'B' {
+      if k.value == 21 {
+        vawk.Got.got(
+          vawk.wrong(
+            t, k.at, "`system` is not supported: a program in Vow cannot start another one"
+          ),
+          -1
+        )
+      } else if vawk.look(t, w, 0).kind == '(' {
+        let got(t, list) = vawk.arguments(vawk.newlines(vawk.skip(t, 1), w), w);
+        vawk.add(t, 'B', k.value, list, -1, k.at)
+      } else if k.value == 0 {
+        vawk.add(t, 'B', 0, -1, -1, k.at)
+      } else {
+        vawk.Got.got(vawk.wrong(t, vawk.look(t, w, 0).at, "a `(` is missing here"), -1)
+      }
+    } else if vawk.is_key(k, 17) {
+      let next = vawk.look(t, w, 0).kind;
+      let got(t, into) = if next == 'N' || next == '$' {
+        vawk.single(t, w, mode, false)
+      } else {
+        vawk.Got.got(t, -1)
+      };
+      if vawk.look(t, w, 0).kind == '<' {
+        let got(t, file) = vawk.single(vawk.skip(t, 1), w, mode, false);
+        vawk.add(t, 'g', into, file, -1, k.at)
+      } else {
+        vawk.add(t, 'g', into, -1, -1, k.at)
+      }
+    } else if k.kind == 0 {
+      vawk.Got.got(vawk.wrong(t, k.at, "the program ends too early"), -1)
+    } else {
+      vawk.Got.got(
+        vawk.wrong(
+          t, k.at,
+          if k.kind == ';' && k.value == 10 {
+            "the line ends too early"
+          } else {
+            "an expression is missing here"
+          },
+        ),
+        -1
+      )
+    }
+  }
+
+  // The keys up to a `]`: one, or a list.
+  proc vawk.keys(t: vawk.Tree, ref w: vawk.Words) -> vawk.Got {
+    let at = vawk.look(t, w, 0).at;
+    let got(t, a) = vawk.expression(t, w, 0);
+    if vawk.look(t, w, 0).kind == ',' {
+      let got(t, rest) = vawk.keys(vawk.skip(t, 1), w);
+      let got(t, rest) = if vawk.node(t, rest).op == 'L' {
+        vawk.Got.got(t, rest)
+      } else {
+        vawk.add(t, 'L', rest, -1, -1, at)
+      };
+      vawk.add(t, 'L', a, rest, -1, at)
+    } else {
+      vawk.Got.got(vawk.take(t, w, ']', "a `]` is missing here"), a)
+    }
+  }
+}
+
+// ----- Statements -----
+
+fn vawk.nothing(t: vawk.Tree, at: i64) -> vawk.Got { vawk.add(t, '0', -1, -1, -1, at) }
+
+// What `print` and `printf` print, and where to.
+proc vawk.printed(t: vawk.Tree, ref w: vawk.Words, format: Bool, at: i64) -> vawk.Got {
+  let first = vawk.look(t, w, 0).kind;
+  let got(t, list) = if first == ';' || first == '}' || first == '>' || first == 'R' || first == 'p'
+    || first == 0 {
+    vawk.Got.got(t, -1)
+  } else {
+    let got(t, a) = vawk.expression(t, w, 2);
+    if vawk.node(t, a).op == 'L' && vawk.look(t, w, 0).kind != ',' {
+      vawk.Got.got(t, a)
+    } else {
+      // The list is made from its end, so the places are kept first.
+      let all = loop (
+        t: vawk.Tree = t, all: vec.Vec(i64) = vec.push(vec.new(i64), a)
+      ) -> vawk.Many {
+        if vawk.look(t, w, 0).kind == ',' {
+          let got(t, b) = vawk.expression(vawk.newlines(vawk.skip(t, 1), w), w, 2);
+          continue(t, vec.push(all, b))
+        } else {
+          break(vawk.Many.many(t, all))
+        }
+      };
+      let many(t, all) = all;
+      loop (t: vawk.Tree = t, all: vec.Vec(i64) = all, rest: i64 = -1) -> vawk.Got {
+        if 0 < vec.len(all) {
+          let taken(all, x) = vec.pop(all);
+          let got(t, rest) = vawk.add(t, 'L', x, rest, -1, at);
+          continue(t, all, rest)
+        } else {
+          vec.drop(all);
+          break(vawk.Got.got(t, rest))
+        }
+      }
+    }
+  };
+  let to = vawk.look(t, w, 0);
+  let t = if format && list < 0 { vawk.wrong(t, to.at, "`printf` needs a format") } else { t };
+  let got(t, file) = if to.kind == '>' || to.kind == 'R' {
+    // The name of the file ends in front of a further `>`.
+    let got(t, a) = vawk.joined(vawk.skip(t, 1), w, 2);
+    vawk.Got.got(t, a)
+  } else if to.kind == 'p' {
+    vawk.Got.got(
+      vawk.wrong(t, to.at, "`|` is not supported: a program in Vow cannot start another one"), -1
+    )
+  } else {
+    vawk.Got.got(t, -1)
+  };
+  let got(t, n) = vawk.add(
+    t, 'p', list, file, (if format { 1 } else { 0 }) + (if to.kind == 'R' { 2 } else { 0 }), at
+  );
+  vawk.Got.got(t, n)
+}
+
+proc vawk.simple(t: vawk.Tree, ref w: vawk.Words) -> vawk.Got {
+  let k = vawk.look(t, w, 0);
+  if vawk.is_key(k, 18) || vawk.is_key(k, 19) {
+    vawk.printed(vawk.skip(t, 1), w, k.value == 19, k.at)
+  } else if vawk.is_key(k, 15) {
+    let name = vawk.look(t, w, 1);
+    if name.kind != 'N' {
+      vawk.Got.got(vawk.wrong(t, name.at, "the name of an array is missing here"), -1)
+    } else {
+      let s = vawk.text_of(w, name.value);
+      let got(t, v) = vawk.variable(vawk.skip(t, 2), s);
+      Str.drop(s);
+      if vawk.look(t, w, 0).kind == '[' {
+        let got(t, key) = vawk.keys(vawk.skip(t, 1), w);
+        vawk.add(t, 'D', v, key, -1, k.at)
+      } else {
+        vawk.add(t, 'D', v, -1, -1, k.at)
+      }
+    }
+  } else {
+    let got(t, a) = vawk.expression(t, w, 0);
+    let t = if vawk.look(t, w, 0).kind == 'p' {
+      vawk.wrong(
+        t, vawk.look(t, w, 0).at, "`|` is not supported: a program in Vow cannot start another one"
+      )
+    } else {
+      t
+    };
+    vawk.add(t, 'E', a, -1, -1, k.at)
+  }
+}
+
+// After a statement comes `;`, a new line, or a `}`, which stays.
+fn vawk.ended(t: vawk.Tree, ref w: vawk.Words) -> vawk.Tree {
+  let k = vawk.look(t, w, 0);
+  if k.kind == ';' {
+    vawk.skip(t, 1)
+  } else if k.kind == '}' || k.kind == 0 {
+    t
+  } else {
+    vawk.wrong(t, k.at, "this does not belong to the statement before it")
+  }
+}
+
+rec {
+  proc vawk.block(t: vawk.Tree, ref w: vawk.Words) -> vawk.Got {
+    let at = vawk.look(t, w, 0).at;
+    let t = vawk.take(t, w, '{', "a `{` is missing here");
+    let r = loop (t: vawk.Tree = t, all: vec.Vec(i64) = vec.new()) -> vawk.Many {
+      let t = vawk.ends(t, w);
+      let k = vawk.look(t, w, 0).kind;
+      if k == '}' || k == 0 {
+        break(vawk.Many.many(t, all))
+      } else {
+        let got(t, a) = vawk.statement(t, w);
+        continue(t, vec.push(all, a))
+      }
+    };
+    let many(t, all) = r;
+    let got(t, end) = vawk.nothing(vawk.take(t, w, '}', "a `}` is missing"), at);
+    loop (t: vawk.Tree = t, all: vec.Vec(i64) = all, rest: i64 = end) -> vawk.Got {
+      if 0 < vec.len(all) {
+        let taken(all, x) = vec.pop(all);
+        let got(t, rest) = vawk.add(t, ';', x, rest, -1, at);
+        continue(t, all, rest)
+      } else {
+        vec.drop(all);
+        break(vawk.Got.got(t, rest))
+      }
+    }
+  }
+
+  // A statement that belongs to an `if` or a loop; it may be on the next line.
+  proc vawk.body(t: vawk.Tree, ref w: vawk.Words) -> vawk.Got {
+    let t = vawk.newlines(t, w);
+    let k = vawk.look(t, w, 0);
+    if k.kind == ';' { vawk.nothing(vawk.skip(t, 1), k.at) } else { vawk.statement(t, w) }
+  }
+
+  proc vawk.repeated(t: vawk.Tree, ref w: vawk.Words) -> vawk.Got {
+    let got(t, n) = vawk.body(t with { loops = t.loops + 1 }, w);
+    vawk.Got.got(t with { loops = t.loops - 1 }, n)
+  }
+
+  proc vawk.statement(t: vawk.Tree, ref w: vawk.Words) -> vawk.Got {
+    let k = vawk.look(t, w, 0);
+    let what = if k.kind == 'K' { k.value } else { -1 };
+    if k.kind == '{' {
+      vawk.block(t, w)
+    } else if what == 4 {
+      let t = vawk.take(vawk.skip(t, 1), w, '(', "a `(` is missing here");
+      let got(t, a) = vawk.expression(t, w, 0);
+      let got(t, b) = vawk.body(vawk.take(t, w, ')', "a `)` is missing here"), w);
+      // An `else` may come after line ends and a `;`.
+      let more = loop (i: i64 = 0) -> i64 {
+        if vawk.look(t, w, i).kind == ';' { continue(i + 1) } else { break(i) }
+      };
+      if vawk.is_key(vawk.look(t, w, more), 5) {
+        let got(t, c) = vawk.body(vawk.skip(t, more + 1), w);
+        vawk.add(t, 'c', a, b, c, k.at)
+      } else {
+        vawk.add(t, 'c', a, b, -1, k.at)
+      }
+    } else if what == 6 {
+      let t = vawk.take(vawk.skip(t, 1), w, '(', "a `(` is missing here");
+      let got(t, a) = vawk.expression(t, w, 0);
+      let got(t, b) = vawk.repeated(vawk.take(t, w, ')', "a `)` is missing here"), w);
+      vawk.add(t, 'w', a, b, -1, k.at)
+    } else if what == 8 {
+      let got(t, b) = vawk.repeated(vawk.skip(t, 1), w);
+      let t = vawk.ends(t, w);
+      let t = if vawk.is_key(vawk.look(t, w, 0), 6) {
+        vawk.skip(t, 1)
+      } else {
+        vawk.wrong(t, vawk.look(t, w, 0).at, "the `while` of this `do` is missing")
+      };
+      let got(t, a) = vawk.expression(vawk.take(t, w, '(', "a `(` is missing here"), w, 0);
+      let t = vawk.ended(vawk.take(t, w, ')', "a `)` is missing here"), w);
+      vawk.add(t, 'd', a, b, -1, k.at)
+    } else if what == 7 {
+      vawk.for_loop(vawk.take(vawk.skip(t, 1), w, '(', "a `(` is missing here"), w, k.at)
+    } else if k.kind == ';' {
+      vawk.nothing(vawk.skip(t, 1), k.at)
+    } else if what == 9 || what == 10 {
+      let t = if 0 < t.loops { t } else { vawk.wrong(t, k.at, "this belongs into a loop") };
+      vawk.add(vawk.ended(vawk.skip(t, 1), w), if what == 9 { 'b' } else { 'C' }, -1, -1, -1, k.at)
+    } else if what == 11 || what == 12 {
+      let t = if t.inside == 1 {
+        vawk.wrong(t, k.at, "`next` does not belong into BEGIN and END")
+      } else {
+        t
+      };
+      vawk.add(vawk.ended(vawk.skip(t, 1), w), if what == 11 { 'N' } else { 'F' }, -1, -1, -1, k.at)
+    } else if what == 13 || what == 14 {
+      let t = vawk.skip(t, 1);
+      let t = if what == 14 && t.inside != 2 {
+        vawk.wrong(t, k.at, "`return` belongs into a function")
+      } else {
+        t
+      };
+      let next = vawk.look(t, w, 0).kind;
+      let got(t, a) = if next == ';' || next == '}' || next == 0 {
+        vawk.Got.got(t, -1)
+      } else {
+        vawk.expression(t, w, 0)
+      };
+      vawk.add(vawk.ended(t, w), if what == 13 { 'X' } else { 'R' }, a, -1, -1, k.at)
+    } else {
+      let got(t, a) = vawk.simple(t, w);
+      vawk.Got.got(vawk.ended(t, w), a)
+    }
+  }
+
+  proc vawk.for_loop(t: vawk.Tree, ref w: vawk.Words, at: i64) -> vawk.Got {
+    let a = vawk.look(t, w, 0);
+    let b = vawk.look(t, w, 2);
+    if a.kind == 'N' && vawk.is_key(vawk.look(t, w, 1), 16) && b.kind == 'N'
+      && vawk.look(t, w, 3).kind == ')' {
+      let s = vawk.text_of(w, a.value);
+      let got(t, v) = vawk.variable(vawk.skip(t, 4), s);
+      Str.drop(s);
+      let s = vawk.text_of(w, b.value);
+      let got(t, all) = vawk.variable(t, s);
+      Str.drop(s);
+      let got(t, target) = vawk.add(t, 'v', v, -1, -1, a.at);
+      let got(t, body) = vawk.repeated(t, w);
+      vawk.add(t, 'e', target, all, body, at)
+    } else {
+      let got(t, first) = if a.kind == ';' { vawk.nothing(t, at) } else { vawk.simple(t, w) };
+      let t = vawk.newlines(vawk.take(t, w, ';', "a `;` is missing here"), w);
+      let got(t, while) = if vawk.look(t, w, 0).kind == ';' {
+        vawk.Got.got(t, -1)
+      } else {
+        vawk.expression(t, w, 0)
+      };
+      let t = vawk.newlines(vawk.take(t, w, ';', "a `;` is missing here"), w);
+      let got(t, step) = if vawk.look(t, w, 0).kind == ')' {
+        vawk.nothing(t, at)
+      } else {
+        vawk.simple(t, w)
+      };
+      let got(t, body) = vawk.repeated(vawk.take(t, w, ')', "a `)` is missing here"), w);
+      let got(t, rest) = vawk.add(t, 'O', step, body, -1, at);
+      vawk.add(t, 'o', first, while, rest, at)
+    }
+  }
+}
+
+// ----- The program -----
+
+fn vawk.put_func(v: vec.Vec(vawk.Func), i: i64, x: vawk.Func) -> vec.Vec(vawk.Func) {
+  if i in 0..vec.len(v) { vec.set(v, i, x) } else { v }
+}
+
+proc vawk.function(t: vawk.Tree, ref w: vawk.Words) -> vawk.Tree {
+  let k = vawk.look(t, w, 1);
+  let t = if k.kind == 'N' || k.kind == 'F' {
+    vawk.skip(t, 2)
+  } else {
+    vawk.wrong(t, k.at, "the name of the function is missing here")
+  };
+  let t = vawk.take(t, w, '(', "a `(` is missing here");
+  let t = loop (t: vawk.Tree = t) -> vawk.Tree {
+    let t = vawk.newlines(t, w);
+    let p = vawk.look(t, w, 0);
+    if p.kind == 'N' {
+      let s = vawk.text_of(w, p.value);
+      let twice = for x in t.here with twice: Bool = false { twice || x == s };
+      let t = if twice {
+        vawk.wrong(t, p.at, "there is a parameter with this name already")
+      } else {
+        t
+      };
+      let t = vawk.skip(t with { here = vec.push(t.here, s) }, 1);
+      if vawk.look(t, w, 0).kind == ',' { continue(vawk.skip(t, 1)) } else { break(t) }
+    } else {
+      break(t)
+    }
+  };
+  let t = vawk.newlines(vawk.take(t, w, ')', "a `)` or a parameter is missing here"), w);
+  let s = vawk.text_of(w, k.value);
+  let n = map.get(t.funcs, s, map.len(t.funcs));
+  let t = if map.has(t.funcs, s) {
+    t
+  } else {
+    t with {
+      funcs = map.set(t.funcs, s, n),
+      known = vec.push(t.known, vawk.Func.func(0, -1, k.at, false)),
+    }
+  };
+  Str.drop(s);
+  let twice = if n in 0..vec.len(t.known) { t.known[n].known } else { false };
+  let t = if twice { vawk.wrong(t, k.at, "there is a function with this name already") } else { t };
+  let got(t, body) = vawk.block(t with { inside = 2, current = n }, w);
+  let params = vec.len(t.here);
+  t with {
+    inside = 0,
+    current = -1,
+    known = vawk.put_func(t.known, n, vawk.Func.func(params, body, k.at, true)),
+    here = vec.truncate(t.here, 0, Str.drop),
+  }
+}
+
+proc vawk.rule(t: vawk.Tree, ref w: vawk.Words) -> vawk.Tree {
+  let k = vawk.look(t, w, 0);
+  let t = if vawk.is_key(k, 0) || vawk.is_key(k, 1) {
+    let got(t, body) = vawk.block(vawk.newlines(vawk.skip(t with { inside = 1 }, 1), w), w);
+    t with { inside = 0, rules = vec.push(t.rules, vawk.Rule.rule(k.value, -1, -1, body)) }
+  } else if k.kind == '{' {
+    let got(t, body) = vawk.block(t, w);
+    t with { rules = vec.push(t.rules, vawk.Rule.rule(2, -1, -1, body)) }
+  } else {
+    let got(t, a) = vawk.expression(t, w, 0);
+    let two = vawk.look(t, w, 0).kind == ',';
+    let got(t, b) = if two {
+      vawk.expression(vawk.newlines(vawk.skip(t, 1), w), w, 0)
+    } else {
+      vawk.Got.got(t, -1)
+    };
+    let got(t, body) = if vawk.look(t, w, 0).kind == '{' {
+      vawk.block(t, w)
+    } else {
+      vawk.Got.got(t, -1)
+    };
+    t with { rules = vec.push(t.rules, vawk.Rule.rule(if two { 4 } else { 3 }, a, b, body)) }
+  };
+  let after = vawk.look(t, w, 0);
+  // A rule or a function that ends with `}` needs nothing behind it.
+  if after.kind == ';' || after.kind == 0 || vawk.look(t, w, -1).kind == '}' {
+    t
+  } else {
+    vawk.wrong(t, after.at, "this does not belong to the rule before it")
+  }
+}
+
+// The tree of the program. `names` are the variables that the machine knows by their numbers.
+proc vawk.parse(ref w: vawk.Words, ref names: vec.Vec(Str)) -> vawk.Tree {
+  let vars = for i in 0..vec.len(names) with m: map.Map(i64) = map.new() {
+    map.set(m, names[i], i)
+  };
+  let t = vawk.Tree.tree(
+    vec.new(), vars, map.new(), vec.new(), vec.new(), vec.new(), 0, "", 0, 0, 0, -1
+  );
+  let t = if 0 < Str.len(w.why) { vawk.wrong(t, w.at, Str.clone(w.why)) } else { t };
+  loop (t: vawk.Tree = t) -> vawk.Tree {
+    let t = vawk.ends(t, w);
+    let k = vawk.look(t, w, 0);
+    if k.kind == 0 {
+      break(t)
+    } else {
+      continue(
+        if vawk.is_key(k, 2) || vawk.is_key(k, 3) { vawk.function(t, w) } else { vawk.rule(t, w) }
+      )
+    }
+  }
+}

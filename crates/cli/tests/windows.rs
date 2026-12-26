@@ -559,6 +559,87 @@ mod here {
         }
     }
 
+    /// The size of a link is the length of the path in it, as on Linux. `du -b` counts it.
+    #[test]
+    fn the_size_of_a_link() {
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+        let p = program("crates/cli/tests/outside/links.vow");
+        for target in [Target::Native, Target::Plain] {
+            let dir = Dir::new("sizes");
+            let sub = dir.path("sub");
+            std::fs::create_dir(&sub).expect("directory");
+            symlink_file("a", dir.path("short")).expect("a link");
+            symlink_file("sub\\ü\\gone", dir.path("dead")).expect("a link");
+            symlink_dir(&sub, dir.path("whole")).expect("a link");
+            let junction = dir.path("junction");
+            let made = Command::new("cmd").args(["/c", "mklink", "/J"]).args([&junction, &sub]).output().expect("mklink");
+            assert!(made.status.success(), "{made:?}");
+            let path = sub.to_str().expect("a text").replace('\\', "/");
+            let ran = p.run(target, &["short", "dead", "whole", "junction"], b"", &dir.0);
+            let want: String = ["a", "sub/ü/gone", &path, &path].map(|to| format!("{to} {}\n", to.len())).concat();
+            assert_eq!((ran.text(), ran.status), (&want[..], Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+        }
+    }
+
+    /// Of the permissions of a file there is the one of its owner to write to it, which is the attribute "read-only". It can be changed through a
+    /// handle that only reads, and the file keeps its times and its other attributes.
+    #[test]
+    fn the_mode_and_the_owner_of_an_open_file() {
+        let p = program("crates/cli/tests/outside/modes.vow");
+        let modes = [0o600, 0o644, 0o7777, 0o200, 0o444, 0o577, 0].map(|m: u32| m.to_string());
+        let want = "ok 420 ok 420\n".repeat(4) + &"ok 292 ok 292\n".repeat(3) + &"22\n".repeat(6) + "1\n";
+        let set = source(
+            "chmod.vow",
+            r#"import "std/fs.vow";
+
+proc c.set(ref h: io.Handle, mode: i64) -> i64 {
+  match fs.set_mode(h, mode) {
+    ok => match fs.metadata_of_handle(h) {
+      ok(_, _, mode, _) => mode,
+      error(code) => 0 - code,
+    },
+    error(code) => 0 - code,
+  }
+}
+
+proc main() -> i64 {
+  let path = "file";
+  let r = fs.open(path);
+  Str.drop(path);
+  match r {
+    ok(h) => {
+      let first = c.set(h, 292);
+      let last = c.set(h, 438);
+      io.close(h);
+      std.print_line($"{first} {last}");
+      0
+    },
+    error(code) => code,
+  }
+}
+"#,
+        );
+        for target in [Target::Native, Target::Plain] {
+            let dir = Dir::new("modes");
+            let ran = p.run(target, &modes, b"", &dir.0);
+            assert_eq!((ran.text(), ran.status), (&want[..], Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+            for (mode, read_only) in modes.iter().zip([false, false, false, false, true, true, true]) {
+                let found = std::fs::metadata(dir.path(&format!("file{mode}"))).expect("metadata");
+                assert_eq!(found.permissions().readonly(), read_only, "{target:?}: {mode}");
+            }
+            use std::os::windows::fs::MetadataExt;
+            let file = dir.path("file");
+            std::fs::write(&file, "a").expect("write");
+            assert!(Command::new("attrib").arg("+h").arg(&file).status().expect("attrib").success());
+            let before = std::fs::metadata(&file).expect("metadata");
+            let ran = set.run::<&str>(target, &[], b"", &dir.0);
+            assert_eq!((ran.text(), ran.status), ("292 420\n", Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+            let after = std::fs::metadata(&file).expect("metadata");
+            let kept = |m: &std::fs::Metadata| (m.file_attributes(), m.last_write_time(), m.creation_time());
+            assert_eq!((kept(&after), before.file_attributes() & 2), (kept(&before), 2), "{target:?}");
+        }
+    }
+
     /// What ends a program ends it with the number that Windows has for it, and says so.
     #[test]
     fn a_stack_that_is_full() {

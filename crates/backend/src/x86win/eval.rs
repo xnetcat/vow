@@ -769,4 +769,78 @@ mod tests {
             assert_eq!(m.call("sys_watch", &[0, 0, time]), -22);
         }
     }
+
+    /// `fchmod` with this mode for something open of this kind with these attributes. The answer, and what the attributes become.
+    fn permitted(kind: u32, attributes: u32, mode: i64) -> (i64, u32) {
+        let module = module();
+        let (now, open) = (std::cell::Cell::new(attributes), std::cell::Cell::new(0));
+        let mut m = Machine::new(&module, |memory, name, args| match name {
+            // Only the right to read and to write attributes is asked for: a file that is read-only gives no other.
+            "ReOpenFile" => {
+                assert_eq!((args[0], args[1]), (100, 0x180));
+                open.set(open.get() + 1);
+                7
+            }
+            "CloseHandle" => {
+                assert_eq!(args[0], 7);
+                open.set(open.get() - 1);
+                1
+            }
+            "GetFileInformationByHandleEx" => {
+                assert_eq!((args[0], args[1], args[3]), (7, 0, 40));
+                memory.set(args[2], &[0x11; 32]);
+                memory.set(args[2] + 32, &now.get().to_le_bytes());
+                1
+            }
+            "SetFileInformationByHandle" => {
+                assert_eq!((args[0], args[1], args[3]), (7, 0, 40));
+                let info = memory.get(args[2], 36).to_vec();
+                assert_eq!(info[..32], [0; 32], "the times stay as they are");
+                now.set(u32::from_le_bytes(info[32..].try_into().unwrap()));
+                1
+            }
+            other => panic!("{other}"),
+        });
+        let mut record = [0; 64];
+        record[..8].copy_from_slice(&100i64.to_le_bytes());
+        record[8..12].copy_from_slice(&kind.to_le_bytes());
+        let d = m.memory.put(&record);
+        let e = m.call("permit", &[d, mode]);
+        drop(m);
+        assert_eq!(open.get(), 0);
+        (e, now.get())
+    }
+
+    /// The write bit of the owner is the attribute "read-only", and nothing else changes.
+    #[test]
+    fn the_permission_that_windows_has() {
+        const FILE: u32 = 1;
+        for (attributes, mode, want) in [
+            (0x20, 0o444, 0x21),
+            (0x20, 0o577, 0x21),
+            (0x20, 0o600, 0x20),
+            (0x21, 0o200, 0x20),
+            (0x21, 0o444, 0x21),
+            (0x23, 0o7777, 0x22),
+            // None at all is a number of its own, since 0 changes nothing.
+            (0x01, 0o644, 0x80),
+            (0x80, 0, 0x81),
+        ] {
+            assert_eq!(permitted(FILE, attributes, mode), (0, want), "{attributes:x} {mode:o}");
+        }
+        assert_eq!(permitted(2, 0x10, 0o755), (-1, 0x10), "a directory");
+        for stream in [3, 4, 5, 8] {
+            assert_eq!(permitted(stream, 0, 0o600), (0, 0), "{stream}");
+        }
+    }
+
+    /// Everything belongs to 0. A number of 32 bits that is -1 changes nothing.
+    #[test]
+    fn a_file_is_not_given_away() {
+        let module = module();
+        let mut m = Machine::new(&module, no_windows);
+        for (who, want) in [(0, 1), (-1, 1), (0xFFFF_FFFF, 1), (1, 0), (12345, 0), (-2, 0), (0xFFFF_FFFE, 0)] {
+            assert_eq!(m.call("stays", &[who]), want, "{who}");
+        }
+    }
 }

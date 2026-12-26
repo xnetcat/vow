@@ -7,15 +7,37 @@ mod common;
 use common::*;
 
 #[cfg(unix)]
+mod damage;
+#[cfg(unix)]
 mod install;
+#[cfg(unix)]
+mod vawk;
+#[cfg(unix)]
+mod vbat;
+#[cfg(unix)]
+mod vdiff;
+#[cfg(unix)]
+mod vdu;
 #[cfg(unix)]
 mod vfd;
 #[cfg(unix)]
 mod vgrep;
 #[cfg(unix)]
+mod vhash;
+#[cfg(unix)]
 mod vjq;
 #[cfg(unix)]
+mod vloc;
+#[cfg(unix)]
+mod vmd;
+#[cfg(unix)]
+mod vreplace;
+#[cfg(unix)]
+mod vsed;
+#[cfg(unix)]
 mod vsort;
+#[cfg(unix)]
+mod vtoml;
 #[cfg(unix)]
 mod vwc;
 
@@ -81,6 +103,8 @@ struct Case {
     out: Vec<u8>,
     err: Vec<u8>,
     status: i32,
+    /// The order of the lines is not said.
+    unordered: bool,
 }
 
 /// A field that names a file.
@@ -89,15 +113,21 @@ fn name(field: &str) -> std::ffi::OsString {
     std::os::unix::ffi::OsStringExt::from_vec(plain(field))
 }
 
-/// The same. In `n\nl`, a file of `vfd`, `~` stands for the end of a line.
+/// The same, but `~` stands for what no name can have on Windows.
 #[cfg(windows)]
 fn name(field: &str) -> std::ffi::OsString {
-    String::from_utf8(plain(field)).expect("a name").replace('\n', "~").into()
+    possible(&String::from_utf8(plain(field)).expect("a name")).into()
 }
 
-/// Whether Windows has no file with this name: a device, or a name with a space at its end or, in `names` of `vwc`, control characters.
-fn impossible(name: &str) -> bool {
-    name == "nul" || name.ends_with("sp ") || name.starts_with("names")
+/// The name that a file gets on Windows, whose names have no control characters, none of `<>:"\|?*`, and no space at the end; `nul` is a device.
+fn possible(path: &str) -> String {
+    let forbidden = |c: char| c.is_ascii_control() || "<>:\"\\|?*".contains(c);
+    let mut to = path.replace(forbidden, "~");
+    if to.ends_with(' ') || to == "nul" {
+        to.pop();
+        to.push('~');
+    }
+    to
 }
 
 /// Makes the link `path`.
@@ -118,6 +148,7 @@ fn link(to: std::ffi::OsString, path: &Path) {
 /// Makes the files of `apps/TOOL/cases.txt` in `dir`; the cases in it.
 fn cases(tool: &str, dir: &Path) -> Vec<Case> {
     let text = std::fs::read_to_string(root().join("apps").join(tool).join("cases.txt")).expect("the cases");
+    let unordered = text.lines().any(|line| line == "unordered");
     let mut cases: Vec<Case> = Vec::new();
     for (i, line) in text.lines().enumerate().filter(|(_, line)| !line.starts_with('#')) {
         let (kind, rest) = line.split_once('\t').unwrap_or((line, ""));
@@ -125,9 +156,7 @@ fn cases(tool: &str, dir: &Path) -> Vec<Case> {
             let (path, content) = rest.split_once('\t').expect("a path and a text");
             let path = dir.join(name(path));
             std::fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
-            if !(cfg!(windows) && impossible(path.strip_prefix(dir).expect("in it").to_str().expect("a text"))) {
-                std::fs::write(path, plain(content)).expect("a file");
-            }
+            std::fs::write(path, plain(content)).expect("a file");
         } else if kind == "dir" {
             std::fs::create_dir_all(dir.join(name(rest))).expect("a directory");
         } else if kind == "link" {
@@ -137,11 +166,11 @@ fn cases(tool: &str, dir: &Path) -> Vec<Case> {
             if path.symlink_metadata().is_err() {
                 link(name(to), &path);
             }
-        } else if kind == "like" || kind == "errors" || kind == "sorted" || kind == "steady" {
+        } else if kind == "like" || kind == "errors" || kind == "sorted" || kind == "unordered" || kind == "steady" {
             // For apps/cases.py.
         } else if kind == "run" {
             let args = line.split('\t').skip(1).map(|a| String::from_utf8(plain(a)).expect("an argument")).collect();
-            cases.push(Case { line: i + 1, args, ..Case::default() });
+            cases.push(Case { line: i + 1, args, unordered, ..Case::default() });
         } else if let Some(case) = cases.last_mut() {
             let mut text = plain(rest);
             if kind == "out" || kind == "err" {
@@ -207,24 +236,49 @@ fn build(tool: &str, exe: &Path, options: &[&str]) {
     assert_eq!(out.status, Some(0), "{}", out.stderr);
 }
 
-/// Whether a case expects what Windows cannot have: see `the_cases_on_windows`.
-fn of_linux(tool: &str, case: &Case) -> bool {
+/// What of the files of a tool a case cannot say on Windows: the names that a file cannot have there, also as `vdiff` and `vhash` write them, and
+/// the files that such a name stands in, which are lists of checksums. `vfd` and `vdu` print a name as it is, so `n\nl` is no such name for them.
+fn unsaid(tool: &str) -> (Vec<String>, Vec<String>) {
+    let text = std::fs::read_to_string(root().join("apps").join(tool).join("cases.txt")).expect("the cases");
+    let files = text.lines().filter_map(|l| l.strip_prefix("file\t")?.split_once('\t'));
+    let files: Vec<(String, Vec<u8>)> =
+        files.map(|(path, content)| (String::from_utf8(plain(path)).expect("a name"), plain(content))).collect();
+    let mut names = Vec::new();
+    for (path, _) in &files {
+        let last = path.rsplit('/').next().expect("a name");
+        let known = matches!(tool, "vfd" | "vdu") && possible(&path.replace('\n', "~")) == path.replace('\n', "~");
+        if possible(path) != *path && !known {
+            names.extend([last.to_string(), last.replace('\\', "\\\\").replace('\n', "\\n")]);
+            names.push(last.replace('\\', "\\\\").replace('"', "\\\"").replace('\x1b', "\\033"));
+        }
+    }
+    let lists = files.into_iter().filter(|(_, content)| names.iter().any(|n| String::from_utf8_lossy(content).contains(n)));
+    let lists = lists.map(|(path, _)| path).collect();
+    (names, lists)
+}
+
+/// Whether a case says what Windows cannot have.
+fn of_linux((names, lists): &(Vec<String>, Vec<String>), case: &Case) -> bool {
     let out = String::from_utf8_lossy(&case.out);
-    let link = tool == "vfd" && matches!(&case.args[..], [size, limit] if size == "-S" && limit.ends_with("1b"));
-    link || case.args.iter().any(|a| impossible(a)) || out.lines().any(impossible)
+    let named = |text: &str| names.iter().any(|n| text.contains(n));
+    named(&out) || case.args.iter().any(|a| named(a) || lists.contains(a))
 }
 
 /// What is wrong when a tool runs a case. `errors`: what is printed about errors is compared, too.
 fn fault(tool: &str, dir: &Path, errors: bool, case: &Case, command: &mut Command) -> Option<String> {
-    if cfg!(windows) && of_linux(tool, case) {
-        return None;
-    }
     command.envs(case.env.iter().map(|(name, value)| (name, value)));
     let ran = run(command, &case.args, &case.input, dir);
     let [out, err, wanted] = [&ran.out, &ran.err, &case.out].map(|b| String::from_utf8_lossy(b).into_owned());
-    let out = if cfg!(windows) && tool == "vfd" { out.replace("n~l", "n\nl") } else { out };
+    let out = if cfg!(windows) && matches!(tool, "vfd" | "vdu") { out.replace("n~l", "n\nl") } else { out };
     let place = format!("apps/{tool}/cases.txt:{}: {:?}", case.line, case.args);
-    if (out.as_str(), ran.status) != (&wanted, Some(case.status)) {
+    let in_order = |text: &str| {
+        let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
+        if case.unordered {
+            lines.sort();
+        }
+        lines.concat()
+    };
+    if (in_order(&out), ran.status) != (in_order(&wanted), Some(case.status)) {
         return Some(format!("{place}:\n{out:?}, status {:?}, where\n{wanted:?}, status {} is expected: {err}", ran.status, case.status));
     }
     // The same but for the name in front.
@@ -236,8 +290,12 @@ fn fault(tool: &str, dir: &Path, errors: bool, case: &Case, command: &mut Comman
 
 /// Runs the cases of `NAME.txt` with the tool in several threads, one of `step`, each time with what `command` makes. The faults.
 fn faults(tool: &str, dir: &Path, errors: bool, step: usize, command: impl Fn() -> Command + Sync) -> Vec<String> {
-    let cases = cases(tool, dir);
+    let mut cases = cases(tool, dir);
     assert!(50 < cases.len(), "{} cases", cases.len());
+    if cfg!(windows) {
+        let unsaid = unsaid(tool);
+        cases.retain(|c| !of_linux(&unsaid, c));
+    }
     let next = AtomicUsize::new(0);
     let some = || {
         let mine = || cases.get(next.fetch_add(step, Ordering::Relaxed));
@@ -261,6 +319,25 @@ fn say(tool: &mut Command, args: &[&str], input: &[u8], dir: &Path) -> (String, 
     (String::from_utf8_lossy(&ran.out).into_owned(), String::from_utf8_lossy(&ran.err).into_owned(), ran.status)
 }
 
+/// Runs a tool whose output nobody reads any more after ten bytes: it has to end soon, and to say nothing. Its status.
+#[cfg(unix)]
+fn unread(tool: &mut Command, args: &[&str], dir: &Path) -> Option<i32> {
+    let mut child =
+        tool.args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start");
+    child.stdout.take().expect("an output").read_exact(&mut [0; 10]).expect("ten bytes");
+    let start = std::time::Instant::now();
+    while child.try_wait().expect("a child").is_none() {
+        if Duration::from_secs(60) < start.elapsed() {
+            let _ = child.kill();
+            panic!("{args:?}: no end");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let out = child.wait_with_output().expect("the end");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{args:?}");
+    out.status.code()
+}
+
 /// A directory of files, and beside it the tools.
 fn place(tag: &str) -> (TempDir, PathBuf) {
     let top = TempDir::new(tag);
@@ -271,20 +348,32 @@ fn place(tag: &str) -> (TempDir, PathBuf) {
     (top, files)
 }
 
-/// The cases of every tool, on Windows, but for those about files that Windows cannot have, and about the size of a link, which is 0 there.
+/// Which cases do not run on Windows, because they show the name of a file that it cannot have. Every other case does.
+#[test]
+fn what_is_left_out_on_windows() {
+    let left_out = |tool: &String| {
+        let (_top, files) = place(tool);
+        let unsaid = unsaid(tool);
+        (tool.clone(), cases(tool, &files).iter().filter(|c| of_linux(&unsaid, c)).count())
+    };
+    let some: Vec<_> = tools().iter().map(left_out).filter(|(_, n)| 0 < *n).collect();
+    let some: Vec<_> = some.iter().map(|(tool, n)| (&tool[..], *n)).collect();
+    assert_eq!(some, []);
+}
+
+/// The cases of every tool on Windows. What the files beside this one test needs signals, devices or permissions of Linux.
 #[cfg(windows)]
 #[test]
 fn the_cases_on_windows() {
-    let (mut all, mut left_out) = (Vec::new(), 0);
+    let mut all = Vec::new();
     for tool in tools() {
         let top = TempDir::new(&tool);
+        // Not a path as `canonicalize` gives it, in which no program can be started.
         let files = top.path("files");
         std::fs::create_dir_all(&files).expect("a directory");
         let exe = top.path(&format!("{tool}.exe"));
         build(&tool, &exe, &[]);
-        all.extend(faults(&tool, &files, tool == "vjq", 1, || Command::new(&exe)));
-        left_out += cases(&tool, &files).iter().filter(|c| of_linux(&tool, c)).count();
+        all.extend(faults(&tool, &files, matches!(&tool[..], "vjq" | "vsed"), 1, || Command::new(&exe)));
     }
     assert!(all.is_empty(), "{} faults\n{}", all.len(), all.join("\n"));
-    assert!(left_out < 12, "{left_out} cases are left out");
 }
