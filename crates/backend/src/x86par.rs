@@ -92,9 +92,10 @@
 use crate::check::Uses;
 use crate::layout::Layout;
 use crate::ra::*;
+use crate::state::x86 as state;
 use crate::x86::{Asm, Label};
 use crate::x86mac;
-use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, COMMITTED, HEAP, LEA, SIZE, STATE};
+use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, COMMITTED, HEAP, LEA, SIZE};
 use crate::x86rt::{self, Labels, Place};
 use vow_ir::{Expr, FuncId, Program};
 
@@ -233,19 +234,19 @@ const QUEUE: i32 = 128;
 pub(crate) const HANDLER: i32 = 4096;
 
 /// More than a frame can take: `MAX_FRAME_SLOTS` words.
-const GUARD: i32 = 128 << 10;
+pub(crate) const GUARD: i32 = 128 << 10;
 /// The largest stack, also when there is no limit for the first thread.
 const MAX_STACK: i32 = 256 << 20;
 
 /// What all threads share, in the state page: the list of blocks, whether the pool was started, the size of a stack,
 /// and words that threads change often, each in a cache line of its own.
-const BLOCKS: Rm = Rm::Abs(STATE + 256);
-const POOL: Rm = Rm::Abs(STATE + 264);
-const IDLE: Rm = Rm::Abs(STATE + 384);
-const IDLE_HIGH: Rm = Rm::Abs(STATE + 388);
-const TOKENS: i32 = STATE + 512;
-const OUT_LOCK: i32 = STATE + 640;
-const GROW_LOCK: i32 = STATE + 768;
+const BLOCKS: Rm = Rm::Abs(state::BLOCKS);
+const POOL: Rm = Rm::Abs(state::POOL);
+const IDLE: Rm = Rm::Abs(state::IDLE);
+const IDLE_HIGH: Rm = Rm::Abs(state::IDLE + 4);
+const TOKENS: i32 = state::TOKENS;
+const OUT_LOCK: i32 = state::OUT_LOCK;
+const GROW_LOCK: i32 = state::GROW_LOCK;
 
 /// How often a thread looks for something before it sleeps, some tens of nanoseconds each.
 const SPINS: i64 = 200;
@@ -290,13 +291,16 @@ pub(crate) struct Threads {
     search: Label,
     no_thread: Label,
     grow: Label,
+    /// The bytes that the stack of a thread needs, or 0 (`stack.rs`).
+    pub(crate) stack: Label,
 }
 
 impl Threads {
     pub(crate) fn new(asm: &mut Asm) -> Threads {
         let first = asm.labels(ROUTINES);
-        let [run, lock, unlock, wake, take, look, task, block, launch, search, no_thread, grow] = std::array::from_fn(|_| asm.label());
-        Threads { first, run, lock, unlock, wake, take, look, task, block, launch, search, no_thread, grow }
+        let [run, lock, unlock, wake, take, look, task, block, launch, search, no_thread, grow, stack] =
+            std::array::from_fn(|_| asm.label());
+        Threads { first, run, lock, unlock, wake, take, look, task, block, launch, search, no_thread, grow, stack }
     }
 
     pub(crate) fn label(&self, r: Routine) -> Label {
@@ -409,12 +413,15 @@ fn split(asm: &mut Asm) {
     asm.bytes(&[0xC1, 0xEE, 0x10]); // shr esi, 16
 }
 
+/// What [`probe`] makes sure of on Linux. `stack.rs` counts it, and what is pushed before.
+pub(crate) const ROOM: i32 = 2 << 10;
+
 /// Fails here, before a lock is taken, if the stack is nearly full.
 fn probe(asm: &mut Asm) {
     if x86mac::is_mac(asm) {
         return x86mac::probe(asm);
     }
-    enc(asm, true, false, &[0x83], 1, based(RSP, -2048)); // or qword [rsp - 2048], 0
+    enc(asm, true, false, &[0x83], 1, based(RSP, -ROOM)); // or qword [rsp - ROOM], 0
     asm.bytes(&[0]);
 }
 
@@ -561,7 +568,12 @@ pub(crate) fn emit_runtime(asm: &mut Asm, t: &Threads, x: &Around) {
     }
     asm.bind(t.no_thread);
     x86rt::emit_call_flush(asm, x.uses, x.io, Some(t));
-    crate::x86opt::emit_complain(asm, b"cannot start a thread\n");
+    // `StackUse::for_the_code`: how long the text is, and the text.
+    asm.address(RSI, t.stack);
+    load(asm, RDX, based(RSI, 8));
+    alu_imm(asm, 0, Rm::R(RSI), 16);
+    mov_r_imm(asm, RDI, 2, false);
+    syscall(asm, 1); // write
     mov_r_imm(asm, RDI, 134, false);
     x86rt::emit_exit(asm);
 }
@@ -720,9 +732,14 @@ fn emit_blocks(asm: &mut Asm, t: &Threads, x: &Around) {
     reg(asm, MOV, RAX, RDX);
     ret(asm);
 
-    // getrlimit(RLIMIT_STACK)
+    // As much as is needed, if that is known, else getrlimit(RLIMIT_STACK).
+    let known = asm.label();
     asm.bind(new);
     alu_imm(asm, 5, Rm::R(RSP), 24);
+    asm.address(RAX, t.stack);
+    load(asm, RAX, based(RAX, 0));
+    reg(asm, TEST, RAX, RAX);
+    asm.jcc(CC_NE, known);
     mov_r_imm(asm, RDI, 3, false);
     reg(asm, MOV, RSI, RSP);
     syscall(asm, 97);
@@ -732,6 +749,7 @@ fn emit_blocks(asm: &mut Asm, t: &Threads, x: &Around) {
     mov_r_imm(asm, RAX, i64::from(MAX_STACK), false);
     asm.bind(limited);
     alu_imm(asm, 4, Rm::R(RAX), -4096);
+    asm.bind(known);
     store(asm, based(RSP, 8), RAX);
     mov_r_imm(asm, RDI, 0, false);
     enc(asm, true, false, &[LEA], RSI, based(RAX, GUARD + x.records.block()));

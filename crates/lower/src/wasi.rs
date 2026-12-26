@@ -347,6 +347,14 @@ impl Wasi<'_> {
             Mkdir => self.on_path("wasi.mkdir", 2, "path_create_directory"),
             Rmdir => self.on_path("wasi.rmdir", 1, "path_remove_directory"),
             Unlink => self.on_path("wasi.unlink", 1, "path_unlink_file"),
+            // As on Linux a longer text is cut off. For the directory where the program runs WASI has nothing.
+            Readlink => self.func("wasi.readlink", 3, Ty::I64, |w, b, _| {
+                w.with_path(b, b.p(0), |w, b, [dir, at, n]| {
+                    let e = w.host("path_readlink", vec![dir, at, n, b.p(1), b.p(2), w.room.out(0)]);
+                    let e = b.set(e);
+                    w.then(e, load32(w.room.out(0)))
+                })
+            }),
             Getdents => self.entries(),
             ClockGettime => self.func("wasi.clock", 2, Ty::I64, |w, b, _| {
                 // The clocks have the numbers of Linux.

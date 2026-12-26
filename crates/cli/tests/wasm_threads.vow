@@ -229,8 +229,9 @@ export proc trip(how: i64) -> i64 { spawn fall(how); how }
 
 proc spin(n: i64) -> Unit { loop (i: i64 = n) -> Unit { if i == 0 { break(Unit.unit) } else { continue(i64.or(i *% 3, 1)) } } }
 
-// A thread that never ends and calls nothing.
-export proc busy() -> Unit { spawn spin(1); Unit.unit }
+// A thread that never ends and calls nothing, once it has said that it runs.
+proc says_and_spins() -> Unit { print_line("busy"); spin(1) }
+export proc busy() -> Unit { spawn says_and_spins(); Unit.unit }
 
 // The same in the thread of the call, and with calls of the host.
 export proc search(n: i64) -> Unit { spin(n) }

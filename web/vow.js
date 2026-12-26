@@ -96,7 +96,9 @@
  * something you did not declare; you declare an import it does not have, or one twice; a dotted key
  * fits two imports; a declared export is missing or takes a different number of parameters; a type
  * name is unknown. The program's
- * `abort(code)` throws a VowAbort (an Error with `.code`, a number; its message says where a sum did not fit). After an abort or any exception
+ * `abort(code)` throws a VowAbort (an Error with `.code`, a number, and `.reason`, which sum did not fit and where), and so does
+ * running out of memory (134) and a recursion that is too deep for the engine's stack (139, with the engine's error as `.cause`).
+ * What an import throws comes out as it is. After an abort or any exception
  * thrown from inside an import, the instance has stopped midway, with memory in any state: every later call
  * of an export throws, and there is nothing to do but to load the program again.
  *
@@ -116,13 +118,16 @@ const TEXT = new Set(["str", "bytes", "view"]);
 const FOR_THREADS = new Set(["memory", "sleeps", "processors", "cannot", "sleeping"]);
 
 const OUT_OF_MEMORY = 134;
+const STACK_OVERFLOW = 139;
+const TOO_DEEP = "stack overflow: the recursion is too deep";
 
 export class VowAbort extends Error {
-  constructor(code, message) {
-    super(`vow program aborted with code ${code}${message ? `: ${message}` : code === OUT_OF_MEMORY ? " (out of memory)" : ""}`);
+  constructor(code, { reason, ...options } = {}) {
+    const why = reason ? `: ${reason}` : code === OUT_OF_MEMORY ? " (out of memory)" : "";
+    super(code === STACK_OVERFLOW ? TOO_DEEP : `vow program aborted with code ${code}${why}`, options);
     this.name = "VowAbort";
     this.code = code;
-    this.reason = message;
+    this.reason = reason;
   }
 }
 
@@ -135,6 +140,25 @@ export function aborted(given, at) {
   if (text === 0) return { code };
   const length = new DataView(at(text, 8).slice().buffer).getUint32(0, true);
   return { code, message: new TextDecoder().decode(at(text + 16, length).slice()).trimEnd() };
+}
+
+// The engine's own error for a stack that is full: of V8, of JavaScriptCore, and of Firefox, which has a class for it.
+const FULL = new Set(["Maximum call stack size exceeded", "Maximum call stack size exceeded.", "too much recursion"]);
+const isFull = (error) => (error instanceof RangeError || error?.name === "InternalError") && FULL.has(error.message);
+// Those that the functions in `imports` threw, which are theirs.
+const theirs = new WeakSet();
+/** `error`, or, if the recursion of the program was too deep, what a program says then. */
+const named = (error) => (isFull(error) && !theirs.has(error) ? new VowAbort(STACK_OVERFLOW, { cause: error }) : error);
+const depth = (n) => (n === 0 ? 0 : 1 + depth(n - 1));
+/** Calls a function of `imports`. If its stack was full although there is room here, it was too deep itself, and not the program. */
+function host(f, args) {
+  try { return f(...args); } catch (error) {
+    if (isFull(error)) {
+      try { depth(500); } catch { throw error; }
+      theirs.add(error);
+    }
+    throw error;
+  }
 }
 
 // The insides of a handle, for this file only: { address, type, app, borrowed }.
@@ -380,12 +404,11 @@ const wordAt = (at, address) => { const b = at(address, 8); return new DataView(
 // How the native program ends for the same reason: its status, and what it writes to its standard error. An error
 // that is none of the program is thrown.
 function nativeEnd(error) {
+  error = named(error);
   if (error instanceof VowAbort) {
-    const says = error.reason ?? (error.code === OUT_OF_MEMORY ? "out of memory" : "");
-    return [Number(BigInt.asUintN(8, BigInt(error.code))), says && `${says}\n`];
+    const says = error.reason ?? { [OUT_OF_MEMORY]: "out of memory", [STACK_OVERFLOW]: TOO_DEEP }[error.code];
+    return [Number(BigInt.asUintN(8, BigInt(error.code))), says ? `${says}\n` : ""];
   }
-  // V8 and JavaScriptCore say the first, Firefox the second.
-  if (/call stack|too much recursion/i.test(error?.message)) return [139, "stack overflow: the recursion is too deep\n"];
   if (error?.name === "VowNoThread") return [OUT_OF_MEMORY, "cannot start a thread\n"];
   if (error instanceof WebAssembly.RuntimeError) return [132, `${error.message}\n`];
   throw error;
@@ -467,7 +490,7 @@ export function secrets(names = Array.from({ length: SECRETS }, (_, k) => `secre
 const ERRNO = {
   EPERM: 1, ENOENT: 2, EINTR: 4, EIO: 5, EBADF: 9, EAGAIN: 11, ENOMEM: 12, EACCES: 13, EBUSY: 16, EEXIST: 17, EXDEV: 18,
   ENOTDIR: 20, EISDIR: 21, EINVAL: 22, ENFILE: 23, EMFILE: 24, ETXTBSY: 26, EFBIG: 27, ENOSPC: 28, ESPIPE: 29, EROFS: 30,
-  EMLINK: 31, EPIPE: 32, EDOM: 33, ENAMETOOLONG: 36, ENOSYS: 38, ENOTEMPTY: 39, ELOOP: 40, EPROTO: 71, ENOTSOCK: 88,
+  EMLINK: 31, EPIPE: 32, EDOM: 33, ERANGE: 34, ENAMETOOLONG: 36, ENOSYS: 38, ENOTEMPTY: 39, ELOOP: 40, EPROTO: 71, ENOTSOCK: 88,
   EDESTADDRREQ: 89, EMSGSIZE: 90, ENOPROTOOPT: 92, EPROTONOSUPPORT: 93, EOPNOTSUPP: 95, EAFNOSUPPORT: 97, EADDRINUSE: 98,
   EADDRNOTAVAIL: 99, ENETDOWN: 100, ENETUNREACH: 101, ECONNABORTED: 103, ECONNRESET: 104, ENOBUFS: 105, EISCONN: 106,
   ENOTCONN: 107, ETIMEDOUT: 110, ECONNREFUSED: 111, EHOSTDOWN: 112, EHOSTUNREACH: 113, EALREADY: 114, EINPROGRESS: 115,
@@ -703,10 +726,23 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
       need().fsyncSync(f.fd);
       return 0;
     },
+    79: (addr, len) => {
+      need();
+      const name = Buffer.from(`${process.cwd()}\0`);
+      if (name.length > Number(len)) throw oserr("ERANGE");
+      at(addr, len).set(name);
+      return name.length;
+    },
     82: (from, to) => (need().renameSync(named(from), named(to)), 0),
     83: (p, mode) => (need().mkdirSync(named(p), { mode: Number(mode) }), 0),
     84: (p) => (need().rmdirSync(named(p)), 0),
     87: (p) => (need().unlinkSync(named(p)), 0),
+    89: (p, addr, len) => {
+      if (len <= 0n) throw oserr("EINVAL");
+      const to = need().readlinkSync(named(p), { encoding: "buffer" }).subarray(0, Number(len));
+      at(addr, len).set(to);
+      return to.length;
+    },
     217: (h, addr, len) => entries(h, addr, len),
     228: clock,
     230: sleep,
@@ -803,7 +839,7 @@ export async function loadVow(source, options = {}) {
   }
 
   // What ended the program, if anything did; and with threads, those who run it.
-  const state = { over: null, end: (error) => { state.over ??= { error }; return error; }, run: async (name, raw) => {
+  const state = { over: null, end: (error) => { error = named(error); state.over ??= { error }; return error; }, run: async (name, raw) => {
     try { return state.within(instance.exports[name])(...raw); } catch (error) { throw state.end(error); }
   } };
   const { tick, within, outside } = counting(patience, state);
@@ -831,7 +867,7 @@ export async function loadVow(source, options = {}) {
   if (shares) {
     const { gather, sockets: some } = await threads();
     sockets = some;
-    team = gather({ module, layout: JSON.parse(new TextDecoder().decode(shares)), put, processors, state, ended, patience, impatient, VowAbort });
+    team = gather({ module, layout: JSON.parse(new TextDecoder().decode(shares)), put, processors, state, ended, patience, impatient, VowAbort, named });
   }
   const written = (f) => (team ? team.write(f) : f());
   const secretWords = secret.length > 0 ? secrets(secret) : {};
@@ -847,7 +883,7 @@ export async function loadVow(source, options = {}) {
       print_bytes: outside((addr, len) => written(() => put(1, at(addr >>> 0, len >>> 0).slice()))),
       abort: (given) => {
         const { code, message } = aborted(isI64(given), at);
-        throw new VowAbort(code, message);
+        throw new VowAbort(code, { reason: message });
       },
       sys: outside(system),
       tick,
@@ -870,7 +906,7 @@ export async function loadVow(source, options = {}) {
         }
         else args.push(fromWasm[t](raw[i++]));
       }
-      return toWasm[result](sig.fn(...args));
+      return toWasm[result](host(sig.fn, args));
     };
     (env[from] ??= Object.create(null))[name] = outside(f);
     functions.push({ module: from, name, f });

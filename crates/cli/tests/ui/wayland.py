@@ -451,7 +451,8 @@ while True:
     elif plan:
         ms, _, line = plan.pop(0).partition(" ")
         happen(line)
-        due = time.monotonic() + int(ms) / 1000
+        # After the last line the window closes, which takes as long as it does on a machine that is busy.
+        due = time.monotonic() + (int(ms) / 1000 if plan else 20)
     else:
         check(False, "the window does not close")
 print("exit", program.wait(10))

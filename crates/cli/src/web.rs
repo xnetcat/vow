@@ -205,7 +205,7 @@ pub fn page(checked: &Checked, options: &vow_backend::Options, script: bool) -> 
         return Err(problems);
     }
     let options = vow_backend::Options { stoppable: true, ..options.clone() };
-    let mut module = crate::emit(checked, program, Target::Wasm, &options)?;
+    let mut module = crate::emit_module(checked, &program, Target::Wasm, &options)?;
     describe_exports(&mut module, &interface);
     Ok(module)
 }
@@ -227,6 +227,12 @@ pub fn explain_window(checked: &mut Checked, loaded: &load::Loaded) {
             .note("a page that is written in HTML, with std/ui.vow, needs a browser");
         checked.diags.push(d);
     }
+}
+
+/// Whether a program without a `main` has the exports of a page.
+pub fn is_page(checked: &Checked) -> bool {
+    let env = checked.checker.env();
+    env.decl("main").is_none() && env.decl("page.start").is_some() && page_problem(&vow_lower::interface(env)).is_none()
 }
 
 /// A page needs its three exports (std/ui.vow), with these parameters and results.

@@ -438,10 +438,10 @@ from = ["bench/RESULTS.md", "bench/README.md#What is measured", "bench/README.md
 
 [[page]]
 group = "Internals"
-title = "A grep and a jq in Vow"
-url = "vgrep-vjq"
-about = "Two programs of the repository, what they can do, and their time and memory next to ripgrep, grep and jq."
-from = ["examples/tools/README.md", "bench/tools/README.md"]
+title = "Tools written in Vow"
+url = "tools-in-vow"
+about = "Command line tools of the repository, what they can do, and their speed next to ripgrep, jq and the others."
+from = ["apps/README.md", "apps/vfd/README.md", "apps/vgrep/README.md", "apps/vjq/README.md", "apps/vsort/README.md", "apps/vwc/README.md"]
 
 [[page]]
 group = "Internals"

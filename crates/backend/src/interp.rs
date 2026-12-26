@@ -146,6 +146,8 @@ pub(crate) struct State<'h> {
     world: World,
     /// Set once the program aborted; it then accepts no more calls.
     aborted: Option<i64>,
+    /// For each function how many of its calls are active, and how many were at most, if somebody asked.
+    active: Option<Vec<(u64, u64)>>,
     secret: [i64; SECRET_WORDS as usize],
     /// Set by [`Interpreter::watch_heap`].
     watch: Option<Box<Watch>>,
@@ -220,6 +222,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
                 host: None,
                 world: World::new(),
                 aborted: None,
+                active: None,
                 secret: DEFAULT_SECRET,
                 watch: None,
             },
@@ -234,6 +237,16 @@ impl<'p, 'h> Interpreter<'p, 'h> {
     /// The calls that are left of what `set_fuel` gave, which measures the work done.
     pub fn fuel(&self) -> u64 {
         self.state.fuel
+    }
+
+    /// Counts from now on how many calls of each function are active at once, for [`Interpreter::deepest`].
+    pub fn count_active(&mut self) {
+        self.state.active = Some(vec![(0, 0); self.program.funcs.len()]);
+    }
+
+    /// The most calls of each function that were active at once, those of all threads together.
+    pub fn deepest(&self) -> Vec<u64> {
+        self.state.active.iter().flatten().map(|a| a.1).collect()
     }
 
     /// Bounds the work from now on. Every call, every round of a loop and every primitive operation is a step, so copying costs what
@@ -429,6 +442,7 @@ fn run_with_threads(
         host: None,
         world: World::new(),
         aborted: None,
+        active: None,
         secret: state.secret,
         watch: None,
     };
@@ -704,6 +718,18 @@ where
     }
 
     fn call(&mut self, fid: FuncId, args: Vec<Value>) -> R<Value> {
+        let f = fid.0 as usize;
+        if let Some(a) = self.state.active.as_mut().map(|a| &mut a[f]) {
+            *a = (a.0 + 1, a.1.max(a.0 + 1));
+        }
+        let r = self.call_announced(fid, args);
+        if let Some(a) = self.state.active.as_mut().map(|a| &mut a[f]) {
+            a.0 -= 1;
+        }
+        r
+    }
+
+    fn call_announced(&mut self, fid: FuncId, args: Vec<Value>) -> R<Value> {
         if self.state.watch.as_ref().is_some_and(|w| !w.inside) {
             if let Some(act) = Act::of(&self.program.funcs[fid.0 as usize].name) {
                 return self.call_allocator(act, fid, args);
