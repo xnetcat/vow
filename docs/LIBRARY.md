@@ -953,7 +953,8 @@ proc main() {
 }
 ```
 
-`examples/pi.vow` calculates digits of pi.
+`examples/pi.vow` calculates digits of pi. Products of more than about 100,000 bits go through an exact transform (`std/ntt.vow`), so a million digits
+are multiplied, divided, read and printed in well under a second.
 
 `std/laws/bigint.vow` has proofs that `of`, `add`, `sub`, `neg` and `compare` are right, for programs that prove something about
 their own numbers. There a number is worth `bigint.above(a)` less `bigint.below(a)`, two natural numbers of `std/laws/natural.vow`:
