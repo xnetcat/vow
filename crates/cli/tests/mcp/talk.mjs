@@ -268,7 +268,8 @@ if (parts.includes("client")) {
 // A program behind stdin and stdout: `call` waits for the answer to a request.
 const program = (exe, args) => {
   const p = spawn(exe, args), waits = new Map();
-  let id = 0, last;
+  // Far from the numbers in the noise, whose answers can come late.
+  let id = 1_000_000, last;
   p.notes = []; p.err = "";
   p.stderr.on("data", (d) => (p.err += d));
   p.over = new Promise((r) => p.on("exit", (code, signal) => r(code ?? signal)));
