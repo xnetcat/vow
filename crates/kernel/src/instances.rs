@@ -10,8 +10,9 @@
 //! Nothing found here is believed: the term is checked against the type of its parameter like
 //! one from the source.
 //!
-//! What makes a function a member is its declaration ([`vow_core::FnDecl::member`]), which only an
-//! `instance` gives it. Its name alone says nothing: `A.B.C.m` can be a member of `B.C(A)` and of `C(A.B)`.
+//! What makes a function a member is its declaration ([`FnDecl::member`]), which only an
+//! `instance` gives it. Its name alone says nothing: `A.B.C.m` can be a member of `B.C(A)` and of `C(A.B)`. The declaration is
+//! believed only when the function has the type that the interface says ([`Checker::member_type`]).
 //!
 //! A law of an instance that asks for laws itself is not written out as an argument. Each law of a pair
 //! needs all laws of both halves, so for pairs of pairs that would double with each level. The argument is
@@ -22,16 +23,17 @@
 
 use std::rc::Rc;
 
-use vow_core::{Decl, Diag, Mult, Name, Span, Term, TermRef};
+use vow_core::{Decl, Diag, FnDecl, FnKind, MemberOf, Mult, Name, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
 use crate::globals::{Globals, Kind};
 use crate::hash::term_bytes;
+use crate::needed::in_type;
 use crate::pretty::render;
-use crate::short::{left_out, Asking};
-use crate::term_util::{mk, spine, unshift, walk};
-use crate::value::{vbad, Ev, Head, Here, Val, V};
+use crate::short::{left_out, Asking, Followed};
+use crate::term_util::{mk, shift, spine, unshift, walk};
+use crate::value::{vbad, vvar, Ev, Head, Here, Val, V};
 
 /// The interfaces that operators call.
 const OPERATED: [&str; 6] = ["std.Ord", "std.Equal", "std.Show", "std.Add", "std.Sub", "std.Mul"];
@@ -84,7 +86,7 @@ pub(crate) fn instance(g: &Globals, of: &str, member: &str) -> Option<Name> {
     f.member.as_ref().is_some_and(|m| m.of.as_deref() == Some(of) && *m.member == *member).then(|| f.name.clone())
 }
 
-fn of_instance(f: &vow_core::FnDecl) -> bool {
+fn of_instance(f: &FnDecl) -> bool {
     f.member.as_ref().is_some_and(|m| m.of.is_some())
 }
 
@@ -135,6 +137,14 @@ pub(crate) fn calls_member(t: &Term) -> bool {
     false
 }
 
+/// An argument that is elaborated already.
+pub(crate) struct Ready {
+    pub term: TermRef,
+    /// The parameter that it was checked for, when that is one of another function: of the one that stands for the member, or
+    /// of no function yet, as the operand of an operator is.
+    pub taken_as: Option<(Mult, V)>,
+}
+
 /// What [`Checker::infer_call`] knows of the instances that a call is about. All that looks into it is out of line: what is
 /// in that function itself takes space on the stack for every call in a call.
 pub(crate) struct Members<'a> {
@@ -144,7 +154,7 @@ pub(crate) struct Members<'a> {
     ty: V,
     args: &'a [(&'a TermRef, Span)],
     /// The arguments that are elaborated already.
-    ready: Vec<Option<TermRef>>,
+    ready: Vec<Option<Ready>>,
     /// Which of the arguments left out the expected type said, and no argument.
     by_goal: Vec<bool>,
     /// For each argument that is a mark the argument whose type it is about; empty when there is no mark.
@@ -157,7 +167,7 @@ pub(crate) struct Members<'a> {
 
 impl<'a> Members<'a> {
     #[inline(never)]
-    pub(crate) fn new((span, head, ty): (Span, &'a Term, &V), args: &'a [(&'a TermRef, Span)], ready: Vec<Option<TermRef>>) -> Self {
+    pub(crate) fn new((span, head, ty): (Span, &'a Term, &V), args: &'a [(&'a TermRef, Span)], ready: Vec<Option<Ready>>) -> Self {
         let marks = args.iter().any(|(a, _)| mark(a).is_some());
         let about = if marks { (0..args.len()).map(|i| mark(args[i].0).and_then(|_| about(args, i))).collect() } else { Vec::new() };
         Members { span, head, ty: ty.clone(), args, ready, by_goal: Vec::new(), about, of: None, type_before: None }
@@ -165,8 +175,9 @@ impl<'a> Members<'a> {
 
     /// Takes what [`Checker::follow`] found.
     #[inline(never)]
-    pub(crate) fn follow(&mut self, (ready, by_goal): (Vec<TermRef>, Vec<bool>)) {
-        (self.ready, self.by_goal) = (ready.into_iter().map(Some).collect(), by_goal);
+    pub(crate) fn follow(&mut self, found: Followed) {
+        let ready = found.first.into_iter().chain(found.rest.into_iter().map(|(t, _)| t));
+        (self.ready, self.by_goal) = (ready.map(|term| Some(Ready { term, taken_as: None })).collect(), found.by_goal);
     }
 
     pub(crate) fn call(&self) -> Asking<'_> {
@@ -382,10 +393,13 @@ impl Checker<'_> {
         (mult, name, dom): (Mult, &Name, &V),
         mode: Mode,
     ) -> R<Option<R<TermRef>>> {
-        if let Some(Some(e)) = members.ready.get(i) {
-            return Ok(Some(Ok(e.clone())));
-        }
         let arg = members.args[i].0;
+        if let Some(Some(Ready { term, taken_as })) = members.ready.get(i) {
+            return Ok(Some(match taken_as {
+                Some((m, ty)) if !self.same_parameter(ctx, (*m, ty), (mult, dom), mode) => self.mismatch(ctx, arg.span(), dom, ty),
+                _ => Ok(term.clone()),
+            }));
+        }
         if let (Some(name), Some(of)) = (mark(arg), &members.of) {
             let t = self.member(ctx, of, name, mult == Mult::Ghost, arg.span())?;
             return Ok(Some(self.check_member(ctx, &t, dom, mode)));
@@ -563,7 +577,7 @@ impl Checker<'_> {
         goal: Option<&V>,
         given: &mut Vec<(TermRef, V)>,
         mode: Mode,
-    ) -> R<Option<(TermRef, Vec<Option<TermRef>>)>> {
+    ) -> R<Option<(TermRef, Vec<Option<Ready>>)>> {
         let (head, args) = spine(t);
         let Term::Global { name, span } = head else { return Ok(None) };
         let marks = args.iter().skip(1).take_while(|(a, _)| mark(a).is_some()).count();
@@ -578,9 +592,9 @@ impl Checker<'_> {
         }
         let (of, ready) = if left_out(&args) > 0 {
             let fty = g.ty.clone();
-            let mut found = self.follow(ctx, (t.span(), head, &fty), &args, goal, std::mem::take(given), (mode, false))?.0.into_iter();
-            let Some(of) = found.next() else { return Err(()) };
-            (of, found.skip(marks).map(Some).collect())
+            let found = self.follow(ctx, (t.span(), head, &fty), &args, goal, std::mem::take(given), (mode, false))?;
+            let Some(of) = found.first.into_iter().next() else { return Err(()) };
+            (of, found.rest.into_iter().map(|(term, by)| Some(Ready { term, taken_as: Some(by) })).collect())
         } else {
             (self.infer(ctx, args[0].0, Mode::Ghost, Pos::Other)?.0, Vec::new())
         };
@@ -595,7 +609,61 @@ impl Checker<'_> {
         let f = self.member(ctx, &ty, name, false, *span)?;
         let own = spine(&f).1.len();
         let call = args.iter().skip(1 + marks).fold(f, |fun, (arg, span)| mk(Term::App { fun, arg: (*arg).clone(), span: *span }));
-        Ok(Some((call, std::iter::repeat_n(None, own).chain(ready).collect())))
+        Ok(Some((call, std::iter::repeat_with(|| None).take(own).chain(ready).collect())))
+    }
+
+    /// Refuses `f`, a function of the type `ty` that says it is a member of an instance, unless it is a `fn` with the name of
+    /// that member and the type of the function that stands for it, for the type of the instance. `f` is not declared yet.
+    pub(crate) fn member_type(&mut self, f: &FnDecl, ty: &V) -> R<()> {
+        let Some(MemberOf { of: Some(of), member }) = &f.member else { return Ok(()) };
+        let stands = member;
+        let wrong =
+            |me: &mut Self, what: String| me.err(E_NO_INSTANCE, f.span, format!("`{}` is not `{member}` of `{of}`: {what}", f.name));
+        let (Some(asked), Some(data)) = (self.ev.g.get(member), self.ev.g.get(of)) else {
+            return wrong(self, "there is no such type or no such member".into());
+        };
+        if f.kind != FnKind::Total || *f.name != *format!("{of}.{member}") {
+            return wrong(self, "expected a `fn` with that name".into());
+        }
+        // The parameters of the type, each with the members that are asked for it.
+        let mut ctx = Ctx::default();
+        let (mut own, mut left, mut last): (V, V, Option<Name>) = (ty.clone(), data.ty.clone(), None);
+        let mut t = mk(Term::Global { name: of.clone(), span: f.span });
+        while let Val::Pi(mult, name, dom, rest) = &*own.clone() {
+            if last.as_ref().and_then(|of| asked_of(name, of)).is_none() {
+                let Val::Pi(_, _, _, more) = &*left.clone() else { break };
+                left = self.ev.inst(more, vvar(ctx.depth()));
+                t = mk(Term::App { fun: shift(&t, 1), arg: mk(Term::Var { idx: 0, span: f.span }), span: f.span });
+                last = Some(name.clone());
+            } else {
+                t = shift(&t, 1);
+            }
+            own = self.ev.inst(rest, vvar(ctx.depth()));
+            ctx.push_var(name.clone(), *mult, dom.clone());
+        }
+        let asked = asked.ty.clone();
+        let Val::Pi(_, param, sort, rest) = &*asked else { return wrong(self, format!("`{member}` is no member of an interface")) };
+        let t = self.check_arg(&mut ctx, &t, sort, Mode::Ghost, Pos::Other)?;
+        let of = self.eval(&ctx, &t);
+        let mut wanted = self.ev.inst(rest, of.clone());
+        let mut k = 0;
+        while let Val::Pi(mult, name, _, rest) = &*wanted.clone() {
+            let Some(member) = asked_of(name, param) else { break };
+            k += 1;
+            // Most are not in the type of this one, and `f` need not have what they ask for.
+            let v = if in_type(self.ev.g, stands, k) {
+                let t = self.member(&ctx, &of, member, *mult == Mult::Ghost, f.span)?;
+                self.eval(&ctx, &t)
+            } else {
+                vbad()
+            };
+            wanted = self.ev.inst(rest, v);
+        }
+        if self.fits(&mut ctx, &own, &wanted, Mode::Runtime) {
+            return Ok(());
+        }
+        let (wanted, own) = (self.show(&ctx, &wanted), self.show(&ctx, &own));
+        wrong(self, format!("expected the type `{wanted}`, found `{own}`"))
     }
 }
 
@@ -625,18 +693,16 @@ pub fn asks(decl: &Decl) -> bool {
     found
 }
 
-/// The functions that `decl`, elaborated, gets from instances, each with the place of the call.
+/// The functions that `f`, elaborated, gets from instances, each with the place of the call.
 /// `is_member` tells the names of these.
-pub fn members_in(decl: &Decl, is_member: &dyn Fn(&str) -> bool) -> Vec<(Span, Name)> {
+pub fn members_in(f: &FnDecl, is_member: &dyn Fn(&str) -> bool) -> Vec<(Span, Name)> {
     let mut out = Vec::new();
-    for f in decl.fns() {
-        walk(&f.body, 0, &mut |t, _| {
-            if let Term::Global { name, span } = t {
-                if is_member(name) && *f.name != **name && !out.contains(&(*span, name.clone())) {
-                    out.push((*span, name.clone()));
-                }
+    walk(&f.body, 0, &mut |t, _| {
+        if let Term::Global { name, span } = t {
+            if is_member(name) && *f.name != **name && !out.contains(&(*span, name.clone())) {
+                out.push((*span, name.clone()));
             }
-        });
-    }
+        }
+    });
     out
 }

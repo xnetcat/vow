@@ -201,6 +201,9 @@ pub(crate) fn group_member(r: &RecDecl, f: &FnDecl) -> Result<(), Diag> {
              `decreases d`, and call with `d - 1`";
         return Err(Diag::new(E_REC_MEMBER, f.span, msg).note(hint).note(depth));
     }
+    if f.member.is_some() {
+        return Err(Diag::new(E_REC_MEMBER, f.span, format!("the member `{}` of an instance is in a `rec` group", f.name)));
+    }
     Ok(())
 }
 
@@ -786,6 +789,9 @@ impl Env {
             return Err(ck.diags);
         }
         let ty = ck.ev.eval(&[], &pis(&params, false, ret.clone()));
+        if ck.member_type(f, &ty).is_err() {
+            return Err(failed(ck.diags, f.span));
+        }
         let retv = ck.eval(&ctx, &ret);
         ck.lent_result(&ctx, (&f.lends, &params, f.export), &retv, f.ret.span().to(f.span))?;
         let kind = match f.kind {

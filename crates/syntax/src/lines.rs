@@ -259,6 +259,7 @@ pub(crate) fn raw(
                 i += 1;
             }
         }
+        goes_on(out.len(), i);
         return (if ok { Tok::Str(out) } else { Tok::Error }, lines.close);
     }
     let closer: Vec<u8> = std::iter::once(b'"').chain(std::iter::repeat_n(b'#', hashes)).collect();

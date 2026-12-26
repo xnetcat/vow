@@ -252,6 +252,8 @@ pub struct Names {
     pub imports: Vec<(String, Range<usize>)>,
     /// The names that a last arm gives to the whole value, and the paths that begin with one there.
     pub wholes: Vec<String>,
+    /// The full names of the members that short names in an instance can mean, if its interface has them.
+    pub shorts: Vec<String>,
     declared: HashMap<String, usize>,
 }
 
@@ -260,10 +262,12 @@ impl Names {
         Names::beside(text, &HashSet::new())
     }
 
-    /// These names in a program where other files declare the names for which `global` holds. A name alone as the last
-    /// arm of a match is the value or a constructor, and which one can depend on them.
-    pub fn among(self: Rc<Names>, global: impl Fn(&str) -> bool) -> Rc<Names> {
-        let globals: HashSet<String> = self.wholes.iter().filter(|n| global(n)).cloned().collect();
+    /// These names in a program where other files declare the names for which `global` holds, and the members of interfaces
+    /// for which `member` does. A name alone as the last arm of a match is the value or a constructor, and which one can
+    /// depend on them; so can what a short name in an instance is.
+    pub fn among(self: Rc<Names>, global: impl Fn(&str) -> bool, member: impl Fn(&str) -> bool) -> Rc<Names> {
+        let wholes = self.wholes.iter().filter(|n| global(n));
+        let globals: HashSet<String> = wholes.chain(self.shorts.iter().filter(|n| member(n))).cloned().collect();
         if globals.is_empty() {
             return self;
         }
@@ -288,6 +292,7 @@ impl Names {
             wheres: Vec::new(),
             words: Vec::new(),
             wholes: Vec::new(),
+            shorts: Vec::new(),
             services: Vec::new(),
             given: Vec::new(),
             provided: Vec::new(),
@@ -320,6 +325,7 @@ impl Names {
                 loops: Vec::new(),
                 depth: 0,
                 own: Vec::new(),
+                instance: None,
                 globals,
                 group: items.iter().filter(same).filter_map(|o| o.name.as_ref()).map(|n| n.0.clone()).collect(),
                 out: &mut out,
@@ -637,6 +643,8 @@ struct Scan<'t> {
     depth: usize,
     /// The full names of the members that their last part alone means here.
     own: Vec<String>,
+    /// The interface of the instance around this place.
+    instance: Option<String>,
     out: &'t mut Names,
 }
 
@@ -768,6 +776,7 @@ impl Scan<'_> {
             let members =
                 self.out.sites.iter().filter(|s| s.kind == SiteKind::Operation && s.name.rsplit_once('.').is_some_and(|(o, _)| o == owner));
             self.own = members.map(|s| s.name.clone()).collect();
+            self.instance = Some(owner.clone());
             owner
         } else {
             if self.tok() == &Tok::LParen {
@@ -879,7 +888,7 @@ impl Scan<'_> {
             let name = self.i;
             let named = matches!(self.tok(), Tok::Ident(_)) && self.ahead(1) == &Tok::Colon;
             // `where T: Ord` is about the parameter `T` and gives nothing a name.
-            let bound = named && matches!(self.tok(), Tok::Ident(n) if self.visible.iter().any(|b| self.out.binders[*b].name == *n));
+            let bound = named && matches!(self.tok(), Tok::Ident(n) if self.is_type_parameter(n));
             if bound {
                 self.path(UseKind::Path { variable: None });
                 self.i += 1;
@@ -1406,14 +1415,38 @@ impl Scan<'_> {
             }
             k => k,
         };
-        let own = self.own.iter().find(|o| o.rsplit_once('.').is_some_and(|(_, n)| n == path));
-        if let (UseKind::Path { variable: None }, Some(own)) = (&kind, own) {
-            self.out.uses.push(Use { kind: UseKind::Operation, path: own.clone(), parts });
-            return;
+        if kind == (UseKind::Path { variable: None }) && !path.contains('.') {
+            if let Some(path) = self.member(&path) {
+                self.out.uses.push(Use { kind: UseKind::Operation, path, parts });
+                return;
+            }
         }
         if path != "_" {
             self.out.uses.push(Use { kind, path, parts });
         }
+    }
+
+    /// The full name of the member that `name` alone means here.
+    fn member(&mut self, name: &str) -> Option<String> {
+        if let Some(own) = self.own.iter().find(|o| o.rsplit_once('.').is_some_and(|(_, n)| n == name)) {
+            return Some(own.clone());
+        }
+        let full = format!("{}.{name}", self.instance.as_ref()?);
+        if self.globals.contains(&full) {
+            return Some(full);
+        }
+        self.out.shorts.push(full);
+        None
+    }
+
+    /// Whether `name` is a parameter that stands for a type.
+    fn is_type_parameter(&self, name: &str) -> bool {
+        let sort = |at: usize| {
+            let i = self.tokens.partition_point(|t| range(t).start < at);
+            let after = |n: usize| self.tokens.get(i + n).map(|t| &t.tok);
+            after(1) == Some(&Tok::Colon) && matches!(after(2), Some(Tok::Own | Tok::Universe))
+        };
+        self.visible.iter().map(|b| &self.out.binders[*b]).any(|b| b.name == name && sort(b.at.start))
     }
 
     /// Whether `path` is a word such as `c.int` in the types of an `extern "C"` declaration, where no variable called `c` hides it.

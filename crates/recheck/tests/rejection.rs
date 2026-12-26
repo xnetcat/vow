@@ -1229,8 +1229,11 @@ fn a_law_of_an_instance_for_another_function() {
     let find = |name: &str| s.target.iter().find(|d| &**d.name() == name).expect(name).clone();
     let (le, law) = (find("i64.Rank.le"), find("i64.Rank.le_total"));
     let false_ = body_edit(|t| matches!(&**t, Term::App { .. }).then(|| x("Bool.false").closed()))(&le);
-    s.rc.add(&false_).expect("a function of the right type");
-    s.env.check_decl(&false_).expect("a function of the right type");
+    let interface: Vec<Decl> = s.target.iter().take_while(|d| d.name() != le.name()).cloned().collect();
+    for d in interface.iter().chain([&false_]) {
+        s.rc.add(d).expect("a function of the right type");
+        s.env.check_decl(d).expect("a function of the right type");
+    }
     rejects(&mut s, &law, "E2631", Kernel::Rejects);
 }
 

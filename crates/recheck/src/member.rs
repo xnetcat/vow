@@ -5,14 +5,16 @@
 //! Nothing about types says so: any function of the right type would do, and what the program computes could be another
 //! order than the one its text means. So a function of an instance is accepted there only for its own member and type
 //! ([`Checker::fits`]); every other function is one that the program gives by hand. A function is the member of an instance because its declaration says so
-//! ([`vow_core::MemberOf`]), which [`crate::statement`] compares with the text, and not because of its name.
+//! ([`vow_core::MemberOf`]), which [`crate::statement`] compares with the text, and not because of its name. No call is
+//! accepted because of that: its arguments are checked like those of any function. Still a function that says so has to have
+//! the type that the interface says ([`Checker::has_type_of_member`]).
 //!
 //! `P.Ord.total(A, B)` with the name of the member behind it, a [`Term::Field`], is the law of that instance with all
 //! members that it asks for. Its type is that of the whole call, which is written out and checked here, once for each type.
 
 use std::rc::Rc;
 
-use vow_core::{Decl, Mult, Name, Span, Term, TermRef};
+use vow_core::{Decl, FnDecl, FnKind, MemberOf, Mult, Name, Span, Term, TermRef};
 
 use crate::check::{err, Checker, Mode, Pos};
 use crate::codes::*;
@@ -275,6 +277,59 @@ impl Checker<'_> {
         Ok(of.next().is_none().then_some(t))
     }
 
+    /// Refuses `f`, which is not declared yet, when it says that it is a member of an instance and is no `fn` with the name of
+    /// that member, or its type is not the one of the member for the type of the instance.
+    pub(crate) fn has_type_of_member(&mut self, f: &FnDecl) -> R<()> {
+        let Some(MemberOf { of: Some(of), member }) = &f.member else { return Ok(()) };
+        let wrong =
+            || err(E_MEMBER, f.span, format!("`{}` does not have the name and the type of the member `{member}` of `{of}`", f.name));
+        let Some((asked_type, param, sort)) = self.m.g.get(member).and_then(|g| match &*g.ty {
+            Term::Pi { name, dom, cod, .. } => Some((cod.clone(), name.clone(), dom.clone())),
+            _ => None,
+        }) else {
+            return wrong();
+        };
+        if self.m.g.get(of).is_none() || f.kind != FnKind::Total || *f.name != *format!("{of}.{member}") {
+            return wrong();
+        }
+        // The parameters of the type come first in `f`, each before the members that are asked for it.
+        let (mut ctx, mut levels, mut last) = (Ctx::default(), Vec::new(), None::<&Name>);
+        let of_type = self.parameters(of).len();
+        for p in &f.params {
+            if last.and_then(|of| asked_of(&p.name, of)).is_none() {
+                if levels.len() == of_type {
+                    break;
+                }
+                levels.push(ctx.len());
+                last = Some(&p.name);
+            }
+            ctx.push(p.name.clone(), p.ty.clone(), p.mult);
+        }
+        let own = pis(&f.params[ctx.len()..], false, f.ret.clone());
+        let args: Vec<TermRef> = levels.iter().filter_map(|l| u32::try_from(ctx.len() - 1 - l).ok()).map(var).collect();
+        let ty = apps(global(of), &args);
+        self.check(&mut ctx, &ty, &sort, Mode::Ghost, Pos::Other)?;
+        // Behind the members of the interface, which `f` need not have when they are not mentioned there.
+        let (mut wanted, mut asked) = (asked_type, Vec::new());
+        while let Term::Pi { mult, name, cod, .. } = &*wanted.clone() {
+            let Some(m) = asked_of(name, &param) else { break };
+            asked.push((m.to_string(), *mult == Mult::Ghost));
+            wanted = cod.clone();
+        }
+        let mut given = vec![ty.clone()];
+        for (m, proof) in &asked {
+            let idx = u32::try_from(asked.len() - given.len()).unwrap_or(u32::MAX);
+            let arg = if self.m.has_free(&wanted, idx)? { self.member(&mut ctx, &ty, m, *proof)? } else { Some(ty.clone()) };
+            let Some(arg) = arg else { return wrong() };
+            given.push(arg);
+        }
+        wanted = self.m.rebind(&wanted, &given, 0)?;
+        if self.ref_marks_only(&mut ctx, &own, &wanted, Mode::Runtime)? {
+            return Ok(());
+        }
+        wrong()
+    }
+
     /// The names of all members that `whole` has in it, but for the first, in their order.
     fn rests_on(&mut self, ctx: &Ctx, name: &str, of: &[TermRef]) -> R<Vec<Name>> {
         let (mut out, mut seen): (Vec<Name>, Vec<(TermRef, String)>) = (Vec::new(), Vec::new());
@@ -381,10 +436,7 @@ impl Checker<'_> {
             Some(_) => return Ok(false),
             None => {
                 let Term::Global { name, .. } = &*head else { return Ok(true) };
-                if !matches!(
-                    self.m.g.get(name).map(|g| &g.kind),
-                    Some(Kind::Fn { member: Some(vow_core::MemberOf { of: Some(_), .. }), .. })
-                ) {
+                if !matches!(self.m.g.get(name).map(|g| &g.kind), Some(Kind::Fn { member: Some(MemberOf { of: Some(_), .. }), .. })) {
                     return Ok(true);
                 }
                 let of_type = self.parameters(name).into_iter().zip(args).filter(|((_, p), _)| asked(p).is_none()).map(|(_, a)| a);

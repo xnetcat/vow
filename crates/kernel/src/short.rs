@@ -24,10 +24,10 @@ use vow_core::{Decl, Diag, FnKind, Form, Link, Mult, Name, Span, Term, TermRef};
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
 use crate::globals::Kind;
-use crate::instances::{about, asked_of, instance, mark};
+use crate::instances::{about, asked_of, instance, mark, Ready};
 use crate::laws::{Of, Param};
 use crate::needed::mentions;
-use crate::operators::{operands, place_of, Before, EQUAL, SHOW};
+use crate::operators::{operand, operands, place_of, Before, EQUAL, SHOW};
 use crate::pretty::render;
 use crate::procs::proc_result;
 use crate::term_util::{global, has_hole, has_var, mk, spine, walk};
@@ -90,6 +90,16 @@ struct Call<'a> {
     mode: Mode,
     /// Whether it is a constructor whose owned fields may be views.
     assembles: bool,
+}
+
+/// What [`Checker::follow`] found: the first arguments of a call, elaborated.
+pub(crate) struct Followed {
+    /// Those that the call leaves out.
+    pub first: Vec<TermRef>,
+    /// As many after them as had to be looked at, each with the parameter that it was checked for.
+    pub rest: Vec<(TermRef, (Mult, V))>,
+    /// Which of those left out the expected type says.
+    pub by_goal: Vec<bool>,
 }
 
 /// A parameter of a function type.
@@ -185,10 +195,8 @@ impl Checker<'_> {
         self.ev.quote_folded(ctx.depth(), &ctx.env, &ctx.tys, ty).filter(|t| !has_hole(t))
     }
 
-    /// Finds the arguments that the call `head(args)` leaves out. Returns the first arguments of the
-    /// call, elaborated: at least those left out, and as many after them as had to be looked at.
-    /// `given` are the arguments after those left out that are elaborated already, with their types. Also returns which
-    /// of those left out the expected type says.
+    /// Finds the arguments that the call `head(args)` leaves out. `given` are the arguments after those that are
+    /// elaborated already, with their types.
     pub(crate) fn follow(
         &mut self,
         ctx: &mut Ctx,
@@ -197,7 +205,7 @@ impl Checker<'_> {
         goal: Option<&V>,
         given: Vec<(TermRef, V)>,
         (mode, assembles): (Mode, bool),
-    ) -> R<(Vec<TermRef>, Vec<bool>)> {
+    ) -> R<Followed> {
         let m = left_out(args);
         let mut call = Call {
             span: whole,
@@ -263,7 +271,7 @@ impl Checker<'_> {
             }
         }
         self.members_of(ctx, &mut call)?;
-        let mut out = Vec::new();
+        let mut rest = Vec::new();
         let mut given = given.into_iter();
         for i in m..args.len() {
             let known = given.next();
@@ -271,8 +279,8 @@ impl Checker<'_> {
             if known.is_none() && !of_member && call.found.iter().all(Option::is_some) {
                 break;
             }
-            let (ae, av) = self.argument_of(ctx, &mut call, i, known)?;
-            out.push(ae);
+            let (ae, av, by) = self.argument_of(ctx, &mut call, i, known)?;
+            rest.push((ae, by));
             call.rest.push(av);
         }
         if let Some(k) = call.found.iter().position(Option::is_none) {
@@ -331,8 +339,7 @@ impl Checker<'_> {
                 }
             }
         }
-        first.extend(out);
-        Ok((first, call.by_goal))
+        Ok(Followed { first, rest, by_goal: call.by_goal })
     }
 
     /// Finds the members of instances among the arguments left out of `call` whose types are known.
@@ -479,8 +486,9 @@ impl Checker<'_> {
         }
     }
 
-    /// Checks argument `i` of `call` and reads what its type shows.
-    fn argument_of(&mut self, ctx: &mut Ctx, call: &mut Call, i: usize, given: Option<(TermRef, V)>) -> R<(TermRef, V)> {
+    /// Checks argument `i` of `call` and reads what its type shows. Returns its value, too, and the parameter.
+    #[allow(clippy::type_complexity)]
+    fn argument_of(&mut self, ctx: &mut Ctx, call: &mut Call, i: usize, given: Option<(TermRef, V)>) -> R<(TermRef, V, (Mult, V))> {
         let arg = call.args[i].0;
         let Some(dom) = self.parameter(&call.ty, call.before(i)) else {
             // Too many arguments: what is said of a call in full says it.
@@ -493,9 +501,10 @@ impl Checker<'_> {
             let t = self.member(ctx, &ty, name, dom.mult == Mult::Ghost, arg.span())?;
             let ae = self.check_member(ctx, &t, &dom.ty, am)?;
             let av = self.eval(ctx, &ae);
-            return Ok((ae, av));
+            return Ok((ae, av, (dom.mult, dom.ty)));
         }
         let before = self.converted.len();
+        let mut by = dom.ty.clone();
         let ae = if given.is_none() && self.known(ctx, &dom.ty).is_some() {
             if let Term::Auto { .. } = &**arg {
                 self.argument = Some(self.proof_for(call, i, dom.name.clone()));
@@ -547,10 +556,11 @@ impl Checker<'_> {
                 self.note_waiting(call.head, (i, call.args.len(), left_out(call.args)), arg.span());
                 return Err(());
             }
+            by = now.ty;
             ae
         };
         let av = if dom.used { self.eval(ctx, &ae) } else { vbad() };
-        Ok((ae, av))
+        Ok((ae, av, (dom.mult, by)))
     }
 
     /// `found`, a value of a refinement of the type that `dom` is an open form of, as one of that type.
@@ -852,9 +862,11 @@ impl Checker<'_> {
             }
             Some(of) => match self.function_of(of, "eq", 2, span) {
                 (f, Some(n)) => (f, n - 2),
-                _ => return self.equal_by_instance(ctx, [(a.clone(), Some(ae)), (b.clone(), None)], &aty, span, (mode, pos)),
+                _ => {
+                    return self.equal_by_instance(ctx, [(a.clone(), Some(operand(ae, &aty))), (b.clone(), None)], &aty, span, (mode, pos))
+                }
             },
-            None => return self.equal_by_instance(ctx, [(a.clone(), Some(ae)), (b.clone(), None)], &aty, span, (mode, pos)),
+            None => return self.equal_by_instance(ctx, [(a.clone(), Some(operand(ae, &aty))), (b.clone(), None)], &aty, span, (mode, pos)),
         };
         // The parameters of the type are left out.
         let mut args: Vec<TermRef> = (0..first).map(|_| mk(Term::LeftOut { span: a.span() })).collect();
@@ -885,7 +897,7 @@ impl Checker<'_> {
     fn equal_by_instance(
         &mut self,
         ctx: &mut Ctx,
-        args: [(TermRef, Option<TermRef>); 2],
+        args: [(TermRef, Option<Ready>); 2],
         ty: &V,
         span: Span,
         (mode, pos): (Mode, Pos),
@@ -969,7 +981,7 @@ impl Checker<'_> {
                         return self.no_text(ctx, &xty, x.span());
                     }
                     let (text, ty, start) =
-                        self.call_member(ctx, (&xty, SHOW), vec![(x.clone(), Some(xe))], x.span(), (mode, Pos::Other))?;
+                        self.call_member(ctx, (&xty, SHOW), vec![(x.clone(), Some(operand(xe, &xty)))], x.span(), (mode, Pos::Other))?;
                     self.find(span, Slot::Adds, |_| (STD_APPEND.to_string(), false));
                     self.find(span, Slot::Shows, |_| start);
                     self.find(span, Slot::Closes, |_| (")".to_string(), false));

@@ -15,7 +15,7 @@ use crate::bound::Deep;
 use crate::codes::*;
 use crate::ends::from_above;
 use crate::globals::{data_decl, Global, Globals, Kind};
-use crate::instances::{calls_member, is_member_name, Laws, Members};
+use crate::instances::{calls_member, is_member_name, Laws, Members, Ready};
 use crate::laws::{extended, told, under_laws, Law, Of, Param, Tried, GOAL_FALSE};
 use crate::passing::{is_try, Passing};
 use crate::place::{bind_before, bind_lent, Lent};
@@ -469,7 +469,7 @@ impl<'g> Checker<'g> {
         full.or_else(|| self.folding(ctx, || self.ev.quote_max(ctx.depth(), v, SHOW_LIMIT)))
     }
 
-    fn mismatch<T>(&mut self, ctx: &Ctx, span: Span, expected: &V, actual: &V) -> R<T> {
+    pub(crate) fn mismatch<T>(&mut self, ctx: &Ctx, span: Span, expected: &V, actual: &V) -> R<T> {
         let mut d = Diag::new(E_MISMATCH, span, "type mismatch")
             .note(format!("expected: {}", self.show(ctx, expected)))
             .note(format!("actual: {}", self.show(ctx, actual)));
@@ -947,9 +947,7 @@ impl<'g> Checker<'g> {
             }
             let (na, nb) = match (&*a, &*b) {
                 (Val::Pi(m1, x, d1, c1), Val::Pi(m2, _, d2, c2)) => {
-                    let kind = |m: &Mult| (*m == Mult::Ghost, *m == Mult::Ref);
-                    let same = kind(m1) == kind(m2) || (kind(m1).0 == kind(m2).0 && (mode == Mode::Ghost || !self.is_linear(ctx, d2)));
-                    if !same || !self.conv(ctx, d1, d2) {
+                    if !self.same_parameter(ctx, (*m1, d1), (*m2, d2), mode) {
                         break false;
                     }
                     let v = vvar(ctx.depth());
@@ -963,6 +961,12 @@ impl<'g> Checker<'g> {
         };
         ctx.pop(ctx.depth() - base);
         ok
+    }
+
+    /// Whether a parameter of the type `d1` takes what one of the type `d2` does, as [`Checker::fits`] says.
+    pub(crate) fn same_parameter(&self, ctx: &Ctx, (m1, d1): (Mult, &V), (m2, d2): (Mult, &V), mode: Mode) -> bool {
+        let borrows = (m1 == Mult::Ref) != (m2 == Mult::Ref) && mode == Mode::Runtime && self.is_linear(ctx, d2);
+        (m1 == Mult::Ghost) == (m2 == Mult::Ghost) && !borrows && self.conv(ctx, d1, d2)
     }
 
     /// A global or an application, with the proc call rules of sections 6.2 and 6.5.
@@ -1010,7 +1014,7 @@ impl<'g> Checker<'g> {
         ctx: &mut Ctx,
         t: &Term,
         goal: Option<V>,
-        (given, ready): (Vec<(TermRef, V)>, Vec<Option<TermRef>>),
+        (given, ready): (Vec<(TermRef, V)>, Vec<Option<Ready>>),
         mode: Mode,
         pos: Pos,
     ) -> R<(TermRef, V)> {

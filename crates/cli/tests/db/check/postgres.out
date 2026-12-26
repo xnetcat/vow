@@ -323,7 +323,7 @@ select a from t => a boolean not null
 select d from t => d real not null
     the row type reads `d real not null`, and the column of the query may be null
 select * from kinds
-    good int? int? int? int? int? big? big? int big real? real? real? real? text? text? text? text? text? exact? exact? exact? bool? bool? blob? time? time? time? time? uuid? json? json? other? other? other? other? other? other? other? span? other?
+    good int? int? int? int? int? big? big? int big real? real? real? real? text? text? text? text? text? exact? exact? exact? bool? bool? blob? time? time? time? time? uuid? json? json? other? other? list? other? other? other? other? span? other?
 create table t(a integer, a text)
     schema: 26 2
 select a from t
@@ -480,3 +480,75 @@ create table t(a text default 'a' ~ 'b')
     schema: 34 0
 select a from t
     the schema is not understood at byte 34
+select a, t, d, i, n, b, v from r
+    good list list list? list other list? list?
+select a || s as x from r
+    `a || s`: an array, `bit`, `tsvector` or `tsquery` and a text do not fit together
+select s || a as x from r
+    `s || a`: a text and an array, `bit`, `tsvector` or `tsquery` do not fit together
+select a || 'x' as x from r
+    `a || 'x'`: an array, `bit`, `tsvector` or `tsquery` and a text do not fit together
+select t || s as x from r
+    `t || s`: an array, `bit`, `tsvector` or `tsquery` and a text do not fit together
+select t || t as x from r
+    `t || t`: values of this type are not compared, sorted, grouped or made distinct here; write `cast(.. as text)`
+select i || s as x from r
+    `i || s`: an array, `bit`, `tsvector` or `tsquery` and a text do not fit together
+select d || s as x from r
+    `d || s`: an array, `bit`, `tsvector` or `tsquery` and a text do not fit together
+select n || s as x from r
+    good text
+select s || n as x from r
+    good text
+select n || '/x' as x from r
+    good text
+select n || n as x from r
+    `n || n`: values of this type are not compared, sorted, grouped or made distinct here; write `cast(.. as text)`
+select b || s as x from r
+    `b || s`: an array, `bit`, `tsvector` or `tsquery` and a text do not fit together
+select v || s as x from r
+    `v || s`: an array, `bit`, `tsvector` or `tsquery` and a text do not fit together
+select lower(b || '1') as x from r
+    `b || '1'`: an array, `bit`, `tsvector` or `tsquery` and a text do not fit together
+select cast(a as text) as x from r
+    good text
+select a::text || s as x from r
+    good text
+select cast(d as date) as x from r
+    `cast(d as date)`: an array, `bit`, `tsvector` or `tsquery` and a date or a time do not fit together
+select coalesce(d, current_date) as x from r
+    `coalesce(d, current_date)`: a date or a time and an array, `bit`, `tsvector` or `tsquery` do not fit together
+select coalesce(a, a) as x from r
+    `coalesce(a, a)`: values of this type are not compared, sorted, grouped or made distinct here; write `cast(.. as text)`
+select a = a as x from r
+    `a = a`: values of this type are not compared, sorted, grouped or made distinct here; write `cast(.. as text)`
+select d = current_date as x from r
+    `d = current_date`: an array, `bit`, `tsvector` or `tsquery` and a date or a time do not fit together
+select n = null as x from r
+    `n = null`: a type that this check does not know and null do not fit together
+select n is null as x from r
+    good bool
+select n is distinct from null as x from r
+    `n is distinct from null`: a type that this check does not know and null do not fit together
+select count(a) as x from r
+    good big
+select max(a) as x from r
+    `max(a)`: an array, `bit`, `tsvector` or `tsquery` does not fit here
+select count(distinct a) as x from r
+    `count(distinct a)`: values of this type are not compared, sorted, grouped or made distinct here; write `cast(.. as text)`
+select i + 1 as x from r
+    `i + 1`: an array, `bit`, `tsvector` or `tsquery` and a whole number do not fit together
+select sum(i) as x from r
+    `sum(i)`: an array, `bit`, `tsvector` or `tsquery` does not fit here
+select a from r => a text not null
+    good list
+select i from r => i integer not null
+    the row type reads `i integer`, and the column of the query is an array, `bit`, `tsvector` or `tsquery`
+update r set a = '{1,2}', i = '{}', n = ?
+    good
+update r set a = 1
+    `a = 1`: a whole number and an array, `bit`, `tsvector` or `tsquery` do not fit together
+update r set i = 1
+    `i = 1`: a whole number and an array, `bit`, `tsvector` or `tsquery` do not fit together
+insert into r(id, a, t, i, n, s) values (1, '{}', '{}', '{}', '::1', '')
+    a new row needs a value for the column `k`, which is `not null` and has no default

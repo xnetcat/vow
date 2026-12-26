@@ -1,7 +1,7 @@
 //! Diagnostics about a part of a string: they point into the literal that the program gave.
 
 use vow_core::Diag;
-use vow_syntax::Literals;
+use vow_syntax::{Literals, Named};
 
 use crate::render::{bounded, position};
 
@@ -25,9 +25,15 @@ pub fn point(d: &mut Diag, sources: &[Source<'_>]) {
             return;
         }
         if let Some(name) = own.name(*at) {
-            let mut others = (0..sources.len()).filter(|f| *f != at.file as usize);
-            let found = own.of_name(&name, Some(*at), &inside.text, part);
-            if let Some(found) = found.or_else(|| others.find_map(|f| of(f)?.of_name(&name, None, &inside.text, part))) {
+            // The first file that declares the name, and no other: it can have the same text elsewhere.
+            let mut found = own.of_name(&name, Some(*at), &inside.text, part);
+            for f in (0..sources.len()).filter(|f| *f != at.file as usize) {
+                if !matches!(found, Named::Nothing) {
+                    break;
+                }
+                found = of(f).map_or(Named::Nothing, |o| o.of_name(&name, None, &inside.text, part));
+            }
+            if let Named::At(found) = found {
                 let source = &sources[at.file as usize];
                 let p = position(source.text, at.start as usize);
                 d.notes.push(format!("used at {}:{}:{}", source.path, p.line, p.col));

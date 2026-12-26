@@ -241,6 +241,16 @@ pub(crate) fn mentions(g: &Globals, name: &str, m: usize, k: usize) -> bool {
     f.is_none_or(|f| f.params.iter().enumerate().skip(m).any(|(i, p)| u32::try_from(i - 1 - k).is_ok_and(|idx| has_var(&p.ty, idx))))
 }
 
+/// Whether the type of what `name`, the function that stands for a member, has behind its members mentions the parameter
+/// `k`, one of these.
+pub(crate) fn in_type(g: &Globals, name: &str, k: usize) -> bool {
+    let f = g.get(name).and_then(|g| g.decl.as_deref()).and_then(|d| d.fns().find(|f| *f.name == *name));
+    f.is_none_or(|f| {
+        let m = 1 + f.params.iter().skip(1).take_while(|p| asked(&p.name).is_some()).count();
+        mentions(g, name, m, k) || u32::try_from(f.params.len() - 1 - k).is_ok_and(|idx| has_var(&f.ret, idx))
+    })
+}
+
 /// Whether `f` is a function whose members are looked at: one of an instance or a default, that gets some.
 pub(crate) fn gets_members(f: &FnDecl) -> bool {
     f.member.is_some() && f.params.iter().any(|p| asked(&p.name).is_some_and(is_member_name))

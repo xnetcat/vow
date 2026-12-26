@@ -410,6 +410,16 @@ pub(crate) struct Opened {
     names: Vec<String>,
 }
 
+/// The first of `names` that comes twice, at its second place. `_` is no name.
+fn twice<'a>(names: impl Iterator<Item = &'a Ident>) -> Option<&'a Ident> {
+    let mut seen = Vec::new();
+    names.into_iter().filter(|n| n.name != "_").find(|n| {
+        let known = seen.contains(&&*n.name);
+        seen.push(&*n.name);
+        known
+    })
+}
+
 /// Checks the header of an interface. It is broken after an error.
 pub(crate) fn declare(
     name: &Ident,
@@ -476,8 +486,8 @@ pub(crate) fn declare(
         ));
     }
     for (i, m) in members.iter().enumerate() {
-        let twice = members[..i].iter().any(|o| o.name.name == m.name.name);
-        if twice || interface.members.iter().any(|k| k.name() == m.name.name) {
+        let known = members[..i].iter().any(|o| o.name.name == m.name.name);
+        if known || interface.members.iter().any(|k| k.name() == m.name.name) {
             diags.push(error(
                 m.name.span,
                 format!("duplicate member: expected a new name in `{}`, found `{}` again", name.name, m.name.name),
@@ -492,6 +502,12 @@ pub(crate) fn declare(
                 format!("`{}` has no parameters: expected a function of at least one argument, found none", m.name.name),
             );
             diags.push(d.note("hint: a value of the type is a function of nothing in particular: `fn zero(u: Unit) -> T;`"));
+        }
+        if let Some(n) = twice(m.params.iter().map(|p| &p.name)) {
+            diags.push(error(
+                n.span,
+                format!("each parameter of a member needs its own name: expected a new one, found `{}` again", n.name),
+            ));
         }
         // An instance passes them on, and shows them where it lacks the member.
         if let Some(p) = m.params.iter().find(|p| p.name.name == "_" && !matches!(p.ty.kind, ExprKind::Condition(_))) {
@@ -667,7 +683,21 @@ pub(crate) fn members(i: &Instance, env: &Env, diags: &mut Vec<Diag>) -> Vec<Mad
         }
         _ => {}
     }
+    if let Some(n) = twice(i.params.iter().map(|p| &p.name)) {
+        let message = format!("each parameter of `{of}` needs its own name: expected a new one, found `{}` again", n.name);
+        diags.push(Diag::new(codes::INSTANCE_TYPE, n.span, message));
+    }
     if diags.len() > before || interface.broken {
+        return Vec::new();
+    }
+    // Values that may be copied are never lent.
+    let copies = !globals.type_info(of, env.vis).is_some_and(|t| t.linear);
+    if !copies && !interface.linear {
+        let message = format!(
+            "`{}` is an interface for types whose values may be copied: expected such a type, found `{of}`, which is owned",
+            i.interface.name
+        );
+        diags.push(Diag::new(codes::INSTANCE_TYPE, i.of.span, message).note("hint: an interface for all types has the parameter `T: Own`"));
         return Vec::new();
     }
     // Where it may stand, and that it is the only one.
@@ -776,6 +806,10 @@ pub(crate) fn members(i: &Instance, env: &Env, diags: &mut Vec<Diag>) -> Vec<Mad
                 format!("`{}` is a parameter of the instance: expected another name, found it again", p.name),
             ));
         }
+        if let Some(n) = twice(w.params.iter()) {
+            let message = format!("each parameter needs its own name: expected a new one, found `{}` again", n.name);
+            diags.push(Diag::new(codes::INSTANCE_MEMBER, n.span, message));
+        }
     }
     let mut derived = HashMap::new();
     let mut made = None;
@@ -835,8 +869,6 @@ pub(crate) fn members(i: &Instance, env: &Env, diags: &mut Vec<Diag>) -> Vec<Mad
     if diags.len() > before {
         return Vec::new();
     }
-    // Values that may be copied are never lent.
-    let copies = !globals.type_info(of, env.vis).is_some_and(|t| t.linear);
     let i = made.as_ref().unwrap_or(i);
     mine.into_iter().map(|m| i.member(m, interface, copies, derived.remove(m.name()))).collect()
 }

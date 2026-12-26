@@ -838,7 +838,7 @@ impl<'s> Reader<'s> {
             Tok::Word("ends") => matches!(next, Some(Tok::Word("by") | Tok::Sign("{"))),
             Tok::Word("forever") => matches!(next, Some(Tok::Sign("{"))),
             // `instance .. by derive`.
-            Tok::Word("by") => matches!(next, Some(Tok::Word(_))),
+            Tok::Word("by") => matches!(next, Some(Tok::Word("derive"))),
             _ => false,
         }
     }

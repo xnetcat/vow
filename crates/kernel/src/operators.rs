@@ -8,10 +8,11 @@
 //! comes out is checked like one from the source.
 
 use vow_core::builtins::*;
-use vow_core::{Diag, Form, Span, Term, TermRef};
+use vow_core::{Diag, Form, Mult, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::E_CONSTANT;
+use crate::instances::Ready;
 use crate::pretty::{render, written};
 use crate::term_util::{mk, spine};
 use crate::value::{is_hole, vglobal, Head, Val, V};
@@ -99,7 +100,7 @@ impl Checker<'_> {
         &mut self,
         ctx: &mut Ctx,
         (ty, member): (&V, &str),
-        args: Vec<(TermRef, Option<TermRef>)>,
+        args: Vec<(TermRef, Option<Ready>)>,
         span: Span,
         (mode, pos): (Mode, Pos),
     ) -> R<(TermRef, V, (String, bool))> {
@@ -107,7 +108,7 @@ impl Checker<'_> {
         let own: Vec<(String, bool)> = spine(&f).1.iter().map(|(a, _)| written(a, &ctx.names)).collect();
         let first: String = own.iter().map(|(a, _)| format!("{a}, ")).collect();
         let start = (format!("{}({first}", render(spine(&f).0, &ctx.names)), own.iter().any(|a| a.1));
-        let mut ready: Vec<Option<TermRef>> = vec![None; own.len()];
+        let mut ready: Vec<Option<Ready>> = own.iter().map(|_| None).collect();
         let mut call = f;
         for (arg, done) in args {
             call = mk(Term::App { fun: call, arg, span });
@@ -200,11 +201,15 @@ impl Checker<'_> {
         }
         let less = matches!(&**name, Term::Global { name, .. } if &**name == I64_LT);
         // `a < b` is `!(b <= a)`.
-        let turn = |le: TermRef| {
+        let turn = |me: &mut Self, ctx: &Ctx, (le, ty): (TermRef, V)| {
+            let bool_ = vglobal(BOOL);
+            if !me.ev.conv(ctx.depth(), &ty, &bool_) {
+                return me.mismatch(ctx, t.span(), &bool_, &ty);
+            }
             let not = mk(Term::Global { name: NOT.into(), span });
-            (mk(Term::App { fun: not, arg: le, span: t.span() }), vglobal(BOOL))
+            Ok((mk(Term::App { fun: not, arg: le, span: t.span() }), bool_))
         };
-        let (first, second) = ((a.clone(), Some(ae)), (b.clone(), None));
+        let (first, second) = ((a.clone(), Some(operand(ae, &aty))), (b.clone(), None));
         // These have an order also in a program without the interfaces, which are in a module of their own.
         if let Some(le) = order_of(&aty).filter(|_| member == ORDER) {
             let (operands, place) = if less { ([second, first], Pos::Other) } else { ([first, second], pos) };
@@ -213,8 +218,8 @@ impl Checker<'_> {
                 ready.push(done);
                 mk(Term::App { fun, arg, span })
             });
-            let (e, ty) = self.infer_ready(ctx, &call, None, (Vec::new(), ready), mode, place)?;
-            return Ok(if less { turn(e) } else { (e, ty) });
+            let found = self.infer_ready(ctx, &call, None, (Vec::new(), ready), mode, place)?;
+            return if less { turn(self, ctx, found) } else { Ok(found) };
         }
         if !self.has_member(ctx, &aty, member) {
             return self.infer_ready(ctx, t, goal, (Vec::new(), Vec::new()), mode, pos);
@@ -227,9 +232,14 @@ impl Checker<'_> {
             let (e, ty, _) = self.call_member(ctx, (&aty, member), vec![first, second], span, (mode, pos))?;
             return Ok((e, ty));
         }
-        let (e, _, _) = self.call_member(ctx, (&aty, member), vec![second, first], span, (mode, Pos::Other))?;
-        Ok(turn(e))
+        let (e, ty, _) = self.call_member(ctx, (&aty, member), vec![second, first], span, (mode, Pos::Other))?;
+        turn(self, ctx, (e, ty))
     }
+}
+
+/// The operand `term` of the type `ty`, which was looked at before it was known what takes it: it is only lent.
+pub(crate) fn operand(term: TermRef, ty: &V) -> Ready {
+    Ready { term, taken_as: Some((Mult::Ref, ty.clone())) }
 }
 
 /// The operator that `t` calls, the member that it is for another type, and its operands.

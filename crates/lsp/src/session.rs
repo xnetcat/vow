@@ -233,7 +233,8 @@ impl Session {
         for f in 0..view.files.len() {
             let names = view.files[f].names.clone();
             let elsewhere = |n: &str| matches!(view.whole(f, n, n.contains('.').then_some(0)), Some(Target::Site(g, _)) if g != f);
-            view.files[f].names = names.among(elsewhere);
+            let member = |n: &str| view.global(f, n).and_then(|t| view.site(t)).is_some_and(|s| s.kind == SiteKind::Operation);
+            view.files[f].names = names.among(elsewhere, member);
         }
         for (file, derived) in derived {
             let Some(host) = view.position(*file) else { continue };
