@@ -159,6 +159,18 @@ fn a_slower_program_is_found() {
     assert_eq!(run(&["--save", "old"]).status, Some(0));
 }
 
+/// The second run takes half a second, as one does that the system held up. Among five runs it left the answer open.
+#[test]
+fn one_run_that_was_held_up_does_not_decide() {
+    let dir = TempDir::new("bench-one-apart");
+    write(&dir, "n", "0\n");
+    let quick = "read n < n; echo $((n+1)) > n; [ $n != 1 ] || sleep 0.5";
+    let out = bench(&dir, &["--seconds", "0.01", "--json", "--", "sh", "-c", quick, "--", "sh", "-c", "sleep 0.2"]);
+    assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+    let got = "[j.among[0].verdict, j.benches[0].samples.length].join()";
+    assert_eq!(node_json(&out.stdout, got), "slower,8", "{}", out.stdout);
+}
+
 #[test]
 fn whole_programs_are_compared() {
     let dir = TempDir::new("bench-programs");
