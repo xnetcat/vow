@@ -502,6 +502,28 @@ fn a_cache_that_others_can_write_to_is_not_believed() {
     }
 }
 
+/// Vow 0.1.0 made the cache with the rights of all new directories, on many systems the group's too.
+#[cfg(unix)]
+#[test]
+fn a_cache_of_an_earlier_version_is_closed_to_others_and_used() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, cache) = start("earlier");
+    let check: &[&str] = &["check", "main.vow"];
+    let first = vow(&dir.0, &cache, check);
+    let again = vow(&dir.0, &cache, check);
+    assert!(again.stdout.contains(" 0 re-checked"), "{}", again.stdout);
+    let usual = dir.path(vow_cli::DEFAULT_CACHE_DIR);
+    std::fs::create_dir_all(usual.join("v3")).expect("mkdir");
+    for d in [&usual, &usual.join("v3")] {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o775)).expect("chmod");
+    }
+    for out in [&first, &again] {
+        let now = vow(&dir.0, &usual, check);
+        assert_eq!((now.status, &now.stdout, &*now.stderr), (Some(0), &out.stdout, ""));
+    }
+    assert_eq!(usual.metadata().expect("there").permissions().mode() & 0o777, 0o755);
+}
+
 /// If one of the directories cannot be used, each run says so once and does its part again.
 #[cfg(unix)]
 #[test]
@@ -834,7 +856,7 @@ fn what_a_function_of_the_program_derives_is_up_to_date() {
     step_by_step("again-derive", &files, &steps, &[&["check", "main.vow", "--json"], &["run", "main.vow"]]);
 }
 
-/// The same for the ones of the library: `cli`, `soa` and `api` read the types of other files.
+/// The same for the ones of the library: `cli`, `soa`, `row` and `api` read the types of other files.
 #[test]
 fn what_the_library_derives_is_up_to_date() {
     let files = [
@@ -859,6 +881,22 @@ fn what_the_library_derives_is_up_to_date() {
     ];
     let steps = [("point.vow", "x: i64, y: i64", "y: i64, x: i64", true), ("point.vow", "y: i64, x: i64", "y: Bool, x: i64", false)];
     step_by_step("again-soa", &files, &steps, &[&["run", "main.vow"]]);
+    // The type of a column comes from the functions that the type of the field has.
+    let mark = "import \"std/sql.vow\";\n\ntype Mark { mark(n: i64) }\n\nfn Mark.column_integer() -> Str { \"\" }\n\n\
+                fn Mark.to_value(x: Mark) -> sql.Value { sql.of_int(x.n) }\n\n\
+                proc Mark.of_value(ref v: sql.Value) -> sql.As(Mark) { let n = sql.read_int(v)?; sql.As.ok(Mark.mark(n)) }\n";
+    let files = [
+        ("mark.vow", mark),
+        ("user.vow", "import \"std/row.vow\";\nimport \"mark.vow\";\n\ntype User { user(id: i64, mark: Mark) } derive (row)\n"),
+        ("main.vow", "import \"user.vow\";\n\nproc main() { std.print_line(User.columns()) }\n"),
+    ];
+    let steps = [
+        ("mark.vow", "Mark.column_integer", "Mark.column_text", true),
+        ("mark.vow", "Mark.column_text", "Mark.column_real", true),
+        ("user.vow", "mark: Mark", "mark: Mark @rename(\"points\")", true),
+        ("mark.vow", "Mark.column_real", "Mark.other", false),
+    ];
+    step_by_step("again-row", &files, &steps, &[&["run", "main.vow"]]);
     let files = [
         ("book.vow", "import \"std/json.vow\";\n\ntype Book : Own { book(id: i64, title: Str) } derive (json, free)\n"),
         (

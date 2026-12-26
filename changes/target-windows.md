@@ -6,7 +6,7 @@
   `std/pty.vow` and `std/term.vow` give the error 38 there. A program that reaches `fs.lock`, so also `std/sqlite.vow` and `std/kv.vow`, is refused for Windows (`E3900`).
 - `vow` itself runs on Windows. `irm https://raw.githubusercontent.com/xnetcat/vow/main/install.ps1 | iex` installs it, and `vow run` and `vow test` make
   programs for Windows there. The default name of an executable for Windows ends in `.exe`.
-  With `$env:VOW_TOOLS = 1` the 15 tools of `apps/` come with it.
+  With `$env:VOW_TOOLS = 1` the 17 tools of `apps/` come with it.
   It keeps no `.vow-cache` there unless `VOW_CACHE_KEY` has a key (`docs/TRUST.md`).
   `--window` is refused for Windows: the windows of `std/ui` exist on macOS and Linux only.
 

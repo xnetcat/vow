@@ -1,0 +1,4 @@
+package vps
+version 0.1.0
+allow read-files environment arguments output
+dep posix path "../posix"

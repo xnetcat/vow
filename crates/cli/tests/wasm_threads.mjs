@@ -26,15 +26,15 @@ const counted = { ...workerThreads, Worker: class extends Worker {
 } };
 process.getBuiltinModule = (name) => (name === "node:worker_threads" ? counted : builtin.call(process, name));
 
-/** The program, with what it printed, and what it told the host. */
-async function load(options = {}) {
+/** The program, with what it printed, and what it told the host, which takes `late` milliseconds for each `half`. */
+async function load({ late = 0, ...options } = {}) {
   const seen = { out: "", errors: "", notes: [], names: [], halves: 0, ended: [] };
   const text = [new TextDecoder(), new TextDecoder()];
   const app = await loadVow(bytes, {
     output: (stream, b) => { seen[stream === 1 ? "out" : "errors"] += text[stream - 1].decode(b, { stream: true }); },
     ended: (error) => { seen.ended.push(error); },
     imports: { host: {
-      half: { params: ["i64"], result: "f64", fn: (n) => { seen.halves++; return n / 2; } },
+      half: { params: ["i64"], result: "f64", fn: (n) => { seen.halves++; for (const t = performance.now(); performance.now() - t < late;); return n / 2; } },
       name: { params: ["str", "i64", "bool"], result: "i64", fn: (s, n, b) => { assert.equal(s, `thread ${n}`); assert.equal(b, n % 2 === 0); seen.names.push(n); return n * 1000; } },
       note: { params: ["i64"], result: "unit", fn: (n) => { seen.notes.push(n); } },
     } },
@@ -94,6 +94,15 @@ const cases = {
     await assert.rejects(app.call("plain", 2, 0.5), /safe integer/);
     assert.equal(app.exports.plain(2, 3), 5, "a call that was refused changes nothing");
     assert.deepEqual(seen.ended, []);
+    await app.stop();
+    await gone();
+  },
+
+  // The thread that asked sleeps when the answer comes.
+  async a_late_answer_wakes_the_thread() {
+    const { app, seen } = await load({ late: 200 });
+    assert.equal(await app.call("ask_all", 2), total(2));
+    assert.equal(seen.halves, 2);
     await app.stop();
     await gone();
   },

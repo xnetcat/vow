@@ -31,6 +31,10 @@ mod vloc;
 #[cfg(unix)]
 mod vmd;
 #[cfg(unix)]
+mod vproto;
+#[cfg(unix)]
+mod vps;
+#[cfg(unix)]
 mod vreplace;
 #[cfg(unix)]
 mod vsed;

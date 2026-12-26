@@ -147,7 +147,7 @@ fn what_the_host_does_is_needed() {
         ("worker", "    if (!held) lock(); // for ever", "    // for ever", "the_end_cuts_no_text"),
         ("threads", "    Atomics.notify(common, TAIL);\n", "", "long_texts"),
         ("threads", "    Atomics.store(common, TOLD, 0);\n", "", "output_of_threads"),
-        ("threads", "      Atomics.notify(to, 0);\n", "", "exports_start_threads_and_wait_for_them"),
+        ("threads", "      Atomics.notify(to, 0);\n", "", "a_late_answer_wakes_the_thread"),
         ("threads", "    drain(); // so that what was printed before the call is there\n", "", "output_of_threads"),
         ("threads", "          drain();\n          const { resolve }", "          const { resolve }", "output_of_threads"),
         ("threads", "          idle.push(self);\n", "", "workers_are_used_again"),

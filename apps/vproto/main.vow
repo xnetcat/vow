@@ -1,0 +1,482 @@
+// vproto: writes Vow for the messages of `.proto` files, see README.md.
+import "generate.vow";
+import "pkg:posix/files.vow";
+import "pkg:posix/options.vow";
+import "pkg:posix/replace.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/json.vow";
+import "std/option.vow";
+import "std/path.vow";
+import "std/protobuf.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+fn vproto.usage() -> Str { """
+  Usage: vproto [OPTION].. FILE.proto..
+  Prints Vow for the messages and enums of the files and of those that they import: a type for each,
+  and procs that write and read its bytes.
+
+    -I, --import DIR   looks for imported files there; can be given more than once
+    -o, --output FILE  writes to a file
+        --name NAME    the names begin with NAME and not with the package of the first file
+        --derive LIST  more for the types to have, as in --derive eq,show,clone
+    -h, --help         prints this text
+        --version      prints the version
+  """ }
+
+// Text for one line, with names of files in it: what could end the line, or is no UTF-8, is written as `\x0a`.
+proc vproto.on_one_line(ref s: Str) -> Str {
+  let good = text.utf8_end(s) == Str.len(s);
+  for b in s with r: Str = "" {
+    if b < 32 || b == 127 || 127 < b && !good {
+      let digit: (n: i64) -> i64 = fn(n) => if n < 10 { '0' + n } else { 'a' + n - 10 };
+      text.push_byte(
+        text.push_byte(Str.concat(r, "\\x"), digit(i64.shr_u(b, 4))), digit(i64.and(b, 15))
+      )
+    } else {
+      text.push_byte(r, b)
+    }
+  }
+}
+
+// One line, whatever the names of files are that `s` has in it.
+proc vproto.complain(s: Str) {
+  let shown = vproto.on_one_line(s);
+  let line = std.append(Str.concat("vproto: ", shown), "\n");
+  Str.drop(shown);
+  Str.drop(s);
+  io.eprint_str(line);
+  Str.drop(line)
+}
+
+// ----- The files -----
+
+// What Google has in `struct.proto`; `std/protobuf` knows its other files.
+fn vproto.struct() -> Str {
+  "syntax=\"proto3\";package google.protobuf;message Struct{map<string,Value> fields=1;}message Value{oneof kind{NullValue null_value=1;double number_value=2;string string_value=3;bool bool_value=4;Struct struct_value=5;ListValue list_value=6;}}message ListValue{repeated Value values=1;}enum NullValue{NULL_VALUE=0;}"
+}
+
+// The names in the `import` lines of a file.
+proc vproto.imports(ref s: Str) -> vec.Vec(Str) {
+  loop (v: vec.Vec(Str) = vec.new(), i: i64 = 0, depth: i64 = 0, first: Bool = true) -> vec.Vec(
+    Str
+  ) {
+    let t = protobuf.next(s, i);
+    if t.kind == 0 || t.kind == 5 {
+      break(v)
+    } else if depth == 0 && first && protobuf.is_word(s, t, "import") {
+      let next = protobuf.next(s, t.to);
+      let next = if next.kind == 1 { protobuf.next(s, next.to) } else { next };
+      let v = if next.kind == 3 {
+        vec.push(v, text.slice(s, next.from + 1, next.to - 1))
+      } else {
+        v
+      };
+      continue(v, next.to, depth, false)
+    } else if protobuf.is_sign(s, t, '{') {
+      continue(v, t.to, depth + 1, true)
+    } else if protobuf.is_sign(s, t, '}') {
+      continue(v, t.to, std.max(depth - 1, 0), true)
+    } else {
+      continue(v, t.to, depth, protobuf.is_sign(s, t, ';'))
+    }
+  }
+}
+
+// The package of a file with a point behind it, or "".
+proc vproto.package(ref s: Str) -> Str {
+  loop (i: i64 = 0, depth: i64 = 0, first: Bool = true) -> Str {
+    let t = protobuf.next(s, i);
+    if t.kind == 0 || t.kind == 5 {
+      break("")
+    } else if depth == 0 && first && protobuf.is_word(s, t, "package") {
+      let next = protobuf.next(s, t.to);
+      break(if next.kind == 1 { Str.push(text.slice(s, next.from, next.to), '.') } else { "" })
+    } else if protobuf.is_sign(s, t, '{') {
+      continue(t.to, depth + 1, true)
+    } else if protobuf.is_sign(s, t, '}') {
+      continue(t.to, std.max(depth - 1, 0), true)
+    } else {
+      continue(t.to, depth, protobuf.is_sign(s, t, ';'))
+    }
+  }
+}
+
+// Whether two paths are the same but for `.`, `..` and slashes.
+fn vproto.same_file(ref a: Str, ref b: Str) -> Bool {
+  let x = path.normal(a);
+  let y = path.normal(b);
+  let same = x == y;
+  let _ = Str.drop(x);
+  let _ = Str.drop(y);
+  same
+}
+
+// The path of an imported file, or "": beside the file that imports it, where vproto was started, and in the directories of `-I`.
+proc vproto.find(ref dirs: vec.Vec(Str), ref by: Str, ref name: Str) -> Str {
+  let found = for x in dirs with r: Str = "" {
+    if 0 < Str.len(r) {
+      r
+    } else {
+      let p = path.join(x, name);
+      if fs.exists(p) {
+        Str.drop(r);
+        p
+      } else {
+        Str.drop(p);
+        r
+      }
+    }
+  };
+  if 0 < Str.len(found) {
+    found
+  } else {
+    Str.drop(found);
+    let dir = path.parent(by);
+    let p = path.join(dir, name);
+    Str.drop(dir);
+    if fs.exists(p) {
+      p
+    } else {
+      Str.drop(p);
+      if fs.exists(name) { Str.clone(name) } else { "" }
+    }
+  }
+}
+
+// The files and their texts, those that are imported behind those that import them.
+type vproto.Files : Own { ok(paths: vec.Vec(Str), texts: vec.Vec(Str)), wrong(why: Str) }
+
+fn vproto.no_files(paths: vec.Vec(Str), texts: vec.Vec(Str), why: Str) -> vproto.Files {
+  let _ = vec.free_all(paths, Str.drop);
+  let _ = vec.free_all(texts, Str.drop);
+  vproto.Files.wrong(why)
+}
+
+proc vproto.has_path(ref paths: vec.Vec(Str), ref p: Str) -> Bool {
+  for x in paths with r: Bool = false { r || vproto.same_file(x, p) }
+}
+
+proc vproto.load(paths: vec.Vec(Str), ref dirs: vec.Vec(Str)) -> vproto.Files {
+  loop (paths: vec.Vec(Str) = paths, texts: vec.Vec(Str) = vec.new(), i: i64 = 0) -> vproto.Files
+    where 0 <= i {
+    if vec.len(paths) <= i {
+      break(vproto.Files.ok(paths, texts))
+    } else {
+      let by = Str.clone(paths[i]);
+      let read = if by == "google/protobuf/struct.proto" && !fs.exists(by) {
+        io.Text.ok(vproto.struct())
+      } else {
+        fs.read(by)
+      };
+      match read {
+        error(code) => {
+          let why = posix.error(code);
+          let r = $"{by}: {why}";
+          Str.drop(why);
+          Str.drop(by);
+          break(vproto.no_files(paths, texts, r))
+        },
+        ok(s) => {
+          let names = vproto.imports(s);
+          let texts = vec.push(texts, s);
+          let found = for name in names with r: vproto.Files = vproto.Files.ok(paths, vec.new()) {
+            match r {
+              wrong(why) => vproto.Files.wrong(why),
+              ok(paths, none) => {
+                let p = vproto.find(dirs, by, name);
+                if 0 < Str.len(p) {
+                  if vproto.has_path(paths, p) {
+                    Str.drop(p);
+                    vproto.Files.ok(paths, none)
+                  } else {
+                    vproto.Files.ok(vec.push(paths, p), none)
+                  }
+                } else {
+                  Str.drop(p);
+                  if name == "google/protobuf/struct.proto" {
+                    let paths = if vproto.has_path(paths, name) {
+                      paths
+                    } else {
+                      vec.push(paths, Str.clone(name))
+                    };
+                    vproto.Files.ok(paths, none)
+                  } else if text.starts_with(name, "google/protobuf/") {
+                    vproto.Files.ok(paths, none)
+                  } else {
+                    vproto.no_files(
+                      paths, none,
+                      $"{by}: the file {name}, which it imports, is not there; -I DIR says where to look",
+                    )
+                  }
+                }
+              },
+            }
+          };
+          vec.free_all(names, Str.drop);
+          Str.drop(by);
+          match found {
+            wrong(why) => {
+              vec.free_all(texts, Str.drop);
+              break(vproto.Files.wrong(why))
+            },
+            ok(paths, none) => {
+              vec.free_all(none, Str.drop);
+              continue(paths, texts, i + 1)
+            },
+          }
+        },
+      }
+    }
+  }
+}
+
+// An error of `std/protobuf` with the path in place of `file 2, line 7`.
+proc vproto.with_path(why: Str, ref paths: vec.Vec(Str)) -> Str {
+  let many = text.starts_with(why, "file ");
+  let comma = option.or(text.find(why, ",", 0), 0);
+  let word = text.slice(why, 5, comma);
+  let n = if many { option.or(text.parse_i64(word), 0) - 1 } else { 0 };
+  Str.drop(word);
+  let from = if many { comma + 2 } else { 0 };
+  if n in 0..vec.len(paths) && (many || text.starts_with(why, "line ")) {
+    let rest = text.slice(why, from, Str.len(why));
+    Str.drop(why);
+    let line = if text.starts_with(rest, "line ") { 5 } else { 0 };
+    let r = Str.push(Str.clone(paths[n]), ':');
+    let r = text.append_range(r, rest, line, Str.len(rest));
+    Str.drop(rest);
+    r
+  } else {
+    why
+  }
+}
+
+// ----- The result -----
+
+// An error or 0, and where the content is if that is not in its place.
+type vproto.Tried : Own { tried(code: i64, more: Str) }
+
+// Puts `s` into a file in one step.
+proc vproto.save(ref to: Str, ref s: Str) -> i64 {
+  let odd = match fs.metadata(to) {
+    ok(kind, _, _, _) => kind != fs.file(),
+    error(_) => false,
+  };
+  let tried: vproto.Tried = if odd {
+    vproto.Tried.tried(posix.code(fs.write(to, s)), "")
+  } else {
+    match posix.fresh(to, ".vproto", true, 438) {
+      error(code) => vproto.Tried.tried(code, ""),
+      ok(h, temp, place, over) => {
+        let first = posix.code(io.write_all(h, s));
+        let last = posix.done_with(h, place, -1, over);
+        let code = if first != 0 {
+          first
+        } else if last != 0 {
+          last
+        } else {
+          posix.code(posix.replace(temp, place, over))
+        };
+        let more = if code == 0 {
+          ""
+        } else {
+          posix.give_up(temp, over && first == 0 && last == 0)
+        };
+        Str.drop(temp);
+        Str.drop(place);
+        vproto.Tried.tried(code, more)
+      },
+    }
+  };
+  let tried(code, more) = tried;
+  let status = if code == 0 {
+    0
+  } else {
+    let why = posix.error(code);
+    vproto.complain($"{to}: {why}{more}");
+    Str.drop(why);
+    1
+  };
+  Str.drop(more);
+  status
+}
+
+proc vproto.has_word(ref list: Str, ref word: Str) -> Bool {
+  let words = text.to_vec(text.split(list, ", "));
+  let r = for x in words with r: Bool = false { r || x == word };
+  vec.free_all(words, Str.drop);
+  r
+}
+
+// `, eq, show` for `eq,show`, or what is wrong with it.
+proc vproto.derives(ref list: Str) -> json.As(Str) {
+  let words = text.to_vec(text.split(list, ","));
+  let r = for word in words with r: json.As(Str) = json.As.ok("") {
+    match r {
+      error(why) => json.As.error(why),
+      ok(s) => {
+        let one = text.trim(word);
+        let good = for b in one with good: Bool = 0 < Str.len(one) {
+          good && (protobuf.is_letter(b) || b == '.')
+        };
+        let r = if !good || !vproto.is_in(" free clone eq cmp hash show json gen ", one) {
+          Str.drop(s);
+          json.As.error(
+            Str, $"--derive: '{word}' is none of free, clone, eq, cmp, hash, show, json and gen"
+          )
+        } else if one == "free" || vproto.has_word(s, one) {
+          json.As.ok(s)
+        } else {
+          json.As.ok(std.append(s, $", {one}"))
+        };
+        Str.drop(one);
+        r
+      },
+    }
+  };
+  vec.free_all(words, Str.drop);
+  r
+}
+
+fn vproto.is_name(ref s: Str, i: i64) -> Bool where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let digit = '0' <= s[i] && s[i] <= '9';
+    let start = i == 0 || s[i - 1] == '.';
+    protobuf.is_letter(s[i]) && !(start && (digit || s[i] == '.')) && vproto.is_name(s, i + 1)
+  } else {
+    0 < i && text.byte_at(s, i - 1) != '.'
+  }
+}
+
+proc vproto.run(options: vec.Vec(posix.Option), rest: vec.Vec(Str)) -> i64 {
+  let dirs = for x in options with v: vec.Vec(Str) = vec.new() {
+    if x.name == "I" {
+      match ref x.value {
+        some(dir) => vec.push(v, Str.clone(dir)),
+        none => v,
+      }
+    } else {
+      v
+    }
+  };
+  let list = posix.option(options, "derive");
+  let given = posix.option(options, "name");
+  let to = posix.option(options, "o");
+  let has_name = 0 < posix.given(options, "name");
+  let extra = if Str.len(list) == 0 { json.As.ok("") } else { vproto.derives(list) };
+  Str.drop(list);
+  vec.free_all(options, posix.Option.free);
+  let from = for x in rest with s: Str = "" {
+    let s = if 0 < Str.len(s) { Str.push(s, ' ') } else { s };
+    let name = path.name(x);
+    let line = vproto.on_one_line(name);
+    Str.drop(name);
+    std.append(s, line)
+  };
+  let stop: proc(why: Str) -> i64 = proc(why: Str) => {
+    vproto.complain(why);
+    1
+  };
+  let r = match extra {
+    error(why) => {
+      vec.free_all(rest, Str.drop);
+      json.As.error(why)
+    },
+    ok(derives) => {
+      if has_name && !vproto.is_name(given, 0) {
+        vec.free_all(rest, Str.drop);
+        Str.drop(derives);
+        json.As.error(Str, $"--name: '{given}' is no name")
+      } else {
+        match vproto.load(rest, dirs) {
+          wrong(why) => {
+            Str.drop(derives);
+            json.As.error(why)
+          },
+          ok(paths, texts) => {
+            let package = if 0 < vec.len(texts) { vproto.package(texts[0]) } else { "" };
+            let r = match protobuf.schemas(texts) {
+              error(why) => {
+                Str.drop(package);
+                Str.drop(derives);
+                json.As.error(vproto.with_path(why, paths))
+              },
+              ok(p) => {
+                let name = if has_name {
+                  Str.push(Str.clone(given), '.')
+                } else {
+                  Str.clone(package)
+                };
+                vproto.generate(p, from, package, name, derives)
+              },
+            };
+            vec.free_all(paths, Str.drop);
+            vec.free_all(texts, Str.drop);
+            r
+          },
+        }
+      }
+    },
+  };
+  let code = match r {
+    error(why) => stop(why),
+    ok(s) => {
+      let code = if 0 < Str.len(to) {
+        vproto.save(to, s)
+      } else {
+        let out = posix.standard();
+        let out = out with { held = Str.concat(out.held, s) };
+        let code = posix.close_sink(posix.flush(out));
+        if code == 0 {
+          0
+        } else {
+          let why = posix.error(code);
+          vproto.complain($"standard output: {why}");
+          Str.drop(why);
+          1
+        }
+      };
+      Str.drop(s);
+      code
+    },
+  };
+  vec.free_all(dirs, Str.drop);
+  Str.drop(from);
+  Str.drop(given);
+  Str.drop(to);
+  code
+}
+
+proc vproto.wrong_use(why: Str) -> i64 {
+  vproto.complain(why);
+  vproto.complain("Try 'vproto --help' for more information.");
+  2
+}
+
+proc main() -> i64 {
+  let ok(list) = env.args() else { error(_) => 2 };
+  let given = posix.options(
+    text.to_vec(list), "I:o:h",
+    "import:=I proto_path:=I output:=o name:=name derive:=derive help=h version=version", true
+  );
+  match given {
+    wrong(why) => vproto.wrong_use(why),
+    ok(options, rest) => {
+      let help = 0 < posix.given(options, "h");
+      if help || 0 < posix.given(options, "version") {
+        let s = if help { vproto.usage() } else { "vproto 0.1.0\n" };
+        io.print_str(s);
+        Str.drop(s);
+        posix.free_given(options, rest);
+        0
+      } else if vec.len(rest) == 0 {
+        posix.free_given(options, rest);
+        vproto.wrong_use("no .proto file is given")
+      } else {
+        vproto.run(options, rest)
+      }
+    },
+  }
+}
