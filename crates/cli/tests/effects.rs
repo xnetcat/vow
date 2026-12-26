@@ -449,3 +449,48 @@ fn a_window_is_a_kind() {
     let out = vow(&["effects", "--window", "other.vow"]);
     assert!(out.status == Some(1) && out.stderr.contains("E3058"), "{}", out.stderr);
 }
+
+/// What a window starts for a link and what a program starts by itself are two kinds: `window` allows no `programs`, and `programs` no
+/// `window`. A program in a terminal has no window.
+#[cfg(unix)]
+#[test]
+fn programs_and_windows_are_two_kinds() {
+    let dir = TempDir::new("effects");
+    let vow = |args: &[&str]| vow_in(&dir, "app", args);
+    let plain = include_str!("ui/window.vow");
+    let kit = "import \"std/ui/kit.vow\";";
+    let ask = "ask => ui.done(Model, Msg, s with { asks = true }),";
+    assert!(plain.contains(kit) && plain.contains(ask));
+    let both = plain
+        .replace(kit, &format!("{kit}\nimport \"std/process.vow\";"))
+        .replace(ask, "ask => { process.send(process.id(), 0); ui.done(Model, Msg, s with { asks = true }) },");
+    put(&dir, "app/plain.vow", plain);
+    put(&dir, "app/both.vow", &both);
+    put(&dir, "app/screen.vow", "import \"std/term.vow\";\nproc main() -> i64 { match term.open(0) { error(c) => c, ok(t) => match term.suspend(t) { error(c) => c, ok(t) => { term.close(t); 0 } } } }\n");
+    let rest = "output input clock wait read-files write-files environment";
+    // The program, whether it has a window, what the package allows beside the rest, and what is refused.
+    let cases = [
+        (&["--window", "plain.vow"][..], "", &["window"][..]),
+        (&["--window", "plain.vow"], "programs", &["window"]),
+        (&["--window", "plain.vow"], "window", &[]),
+        (&["--window", "both.vow"], "", &["programs", "window"]),
+        (&["--window", "both.vow"], "programs", &["window"]),
+        (&["--window", "both.vow"], "window", &["programs"]),
+        (&["--window", "both.vow"], "programs window", &[]),
+        (&["screen.vow"], "window", &["programs"]),
+        (&["screen.vow"], "programs", &[]),
+    ];
+    for (args, allow, refused) in cases {
+        put(&dir, "app/vow.pkg", &format!("package app\nversion 0.1.0\nallow {rest} {allow}\n"));
+        let out = vow(&[&["check"], args].concat());
+        assert_eq!(out.status, Some(i32::from(!refused.is_empty())), "{args:?} {allow}: {}", out.stderr);
+        for kind in ["programs", "window"] {
+            let said = out.stderr.contains(&format!("error[E5050]: package `app` reaches `{kind}`, which is not allowed"));
+            assert_eq!(said, refused.contains(&kind), "{args:?} {allow} {kind}: {}", out.stderr);
+        }
+    }
+    // Both are said, each with its own way.
+    let said = vow(&["effects", "--window", "both.vow"]).stdout;
+    assert!(said.contains("\n  programs: page.step -> update -> process.send -> process.signal_once\n"), "{said}");
+    assert!(said.ends_with("window.start: window\n  window: window.start\n"), "{said}");
+}
