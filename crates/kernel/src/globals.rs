@@ -105,12 +105,10 @@ impl std::hash::Hasher for FastHasher {
         self.0.rotate_left(26)
     }
     fn write(&mut self, bytes: &[u8]) {
-        let mut chunks = bytes.chunks_exact(8);
+        let (chunks, last) = bytes.as_chunks();
         let mut take = |n: u64| self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
-        for c in &mut chunks {
-            take(u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]));
-        }
-        take(chunks.remainder().iter().fold(1, |n, b| n << 8 | u64::from(*b)));
+        chunks.iter().for_each(|c| take(u64::from_le_bytes(*c)));
+        take(last.iter().fold(1, |n, b| n << 8 | u64::from(*b)));
     }
 }
 

@@ -173,7 +173,7 @@ impl<'g> Machine<'g> {
     fn seen(&self, t: &TermRef) -> R<(u32, bool)> {
         match &**t {
             Term::Var { idx, .. } => return Ok((idx.saturating_add(1), false)),
-            Term::Global { name, .. } => return Ok((0, matches!(self.g.get(&**name).map(|g| &g.kind), Some(Kind::Proc { .. })))),
+            Term::Global { name, .. } => return Ok((0, matches!(self.g.get(name).map(|g| &g.kind), Some(Kind::Proc { .. })))),
             Term::Type { .. }
             | Term::Int { .. }
             | Term::Hole { .. }

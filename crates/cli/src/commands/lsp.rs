@@ -15,7 +15,7 @@ use vow_syntax::{Budget, DeriveFile, Derived, Derives};
 
 use super::Failure;
 use crate::fmt::FormatError;
-use crate::{complain, load, render, say, FIRST_USER_FILE, STD_FILES, STD_MODULES, STD_PREFIX, WINDOW_MODULES};
+use crate::{complain, inside, load, render, say, FIRST_USER_FILE, STD_FILES, STD_MODULES, STD_PREFIX, WINDOW_MODULES};
 
 /// `vow lsp`: serves an editor on standard input and output.
 pub fn lsp(argv: &[String]) -> Result<u8, Failure> {
@@ -108,6 +108,12 @@ struct Loaded(load::Loaded);
 impl Rules for Loaded {
     fn explain(&self, d: Diag, file_of: &dyn Fn(&str) -> Option<u32>) -> Diag {
         crate::explain(d, file_of, &self.0)
+    }
+
+    fn point(&self, mut d: Diag, files: &[(&str, &str)]) -> Diag {
+        let all = STD_FILES.iter().chain(files).map(|(path, text)| inside::Source { path, text });
+        inside::point(&mut d, &all.collect::<Vec<_>>());
+        d
     }
 
     fn package(&self, file: u32) -> Option<String> {

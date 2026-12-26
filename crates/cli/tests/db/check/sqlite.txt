@@ -200,3 +200,65 @@ Q	select id from users	=id thing
 Q	select id from users	=id integer not
 Q	select id from users	=,
 Q	select paid as ok from orders	=ok boolean not null
+L	create table kinds(c0 integer, c1 INT, c2 int, c3 bigint, c4 smallint, c5 tinyint, c6 mediumint unsigned, c7 unsigned big int, c8 int2, c9 int8, c10 text, c11 varchar(20), c12 character(20), c13 nchar(55), c14 clob, c15 blob, c16 real, c17 double, c18 double precision, c19 float, c20 floating point, c21 numeric, c22 numeric(10, 2), c23 decimal(10,5), c24 boolean, c25 date, c26 datetime, c27 timestamp, c28 json, c29 uuid, c30, c31 string, c32 charint, c33 any)
+Q	select * from kinds
+L	create table t(a integer, a text)
+Q	select a from t
+L	create table t(a integer); create table t(b integer)
+Q	select a from t
+L	create table t()
+Q	select a from t
+L	create table t(a integer
+Q	select a from t
+L	create tabel t(a integer)
+Q	select a from t
+L	create table t(a integer) create table u(b integer)
+Q	select a from t
+L	create table select(a integer)
+Q	select a from t
+L	create table t(a integer); drop table t
+Q	select a from t
+L	create table t(a integer); alter table t add b text
+Q	select a from t
+L	insert into t values (1)
+Q	select a from t
+L	create view v as select 1
+Q	select a from t
+L	create table t(primary key(a))
+Q	select a from t
+L	create table t(a integer, primary key(b))
+Q	select a from t
+L	create table t(a integer, unique(a, c))
+Q	select a from t
+L	create table t(a integer 'x')
+Q	select a from t
+L	create table t(a integer default)
+Q	select a from t
+L	create table t(a integer check (a > 0)
+Q	select a from t
+L	create table t(a text default 'x)
+Q	select a from t
+L	create table t(a integer not null default (1 + (2)), b text collate nocase)
+Q	select a from t
+L	create table t as select 1
+Q	select a from t
+L	create virtual table t using fts5(a)
+Q	select a from t
+L	create temp table t(a integer)
+Q	select a from t
+L	create table if not exists t(a integer); create table if not exists t(b integer)
+Q	select a from t
+L	-- nothing
+Q	select a from t
+L	
+Q	select a from t
+L	create unique index i on t(a)
+Q	select a from t
+L	create table t(a integer, foreign key(a) references u(b) on delete set null on update cascade)
+Q	select a from t
+L	create table s.t(a integer)
+Q	select a from t
+L	create table t(a integer generated always as (1) stored)
+Q	select a from t
+L	create table t(a integer primary key on conflict replace)
+Q	select a from t

@@ -16,7 +16,8 @@ type query.Tables {
   table(name: query.Word, cols: query.Cols, keys: query.Keys, main: i64, rest: query.Tables),
 }
 
-// What the text of a schema says. `bad`: the word at `from` is not understood (`why` is 0), or it changes a table that stands before it (1).
+// What the text of a schema says. `bad`: the word at `from` is not understood (`why` is 0), it changes a table that
+// stands before it (1), or it is a name for the second time (2).
 type query.Told { told(tables: query.Tables), bad(word: query.Word, from: i64, why: i64) }
 
 // A schema: `post` says that it is for PostgreSQL. The rest is there while the program is compiled, and is computed once: every query is
@@ -295,7 +296,7 @@ fn query.type_steps(ref s: Str, t: query.Tree, st: query.Typed) -> query.Typed {
 // ----- Tables -----
 
 // Reading the columns and rules of a table. `cols`: the last column first. `next`: the bit of the next column. `state`: 0 while there is
-// more, 1 behind the closing bracket, 2 when `i` is not understood.
+// more, 1 behind the closing bracket, 2 when `i` is not understood, 3 when the name at `i` is there already.
 type query.Body {
   body(i: query.Toks, cols: query.Cols, keys: query.Keys, main: i64, next: i64, state: i64),
 }
@@ -326,6 +327,7 @@ fn query.add_col(name: query.Word, c: query.Col, exact: Bool, st: query.Body) ->
 }
 
 fn query.read_col(ref s: Str, post: Bool, name: query.Tok, st: query.Body) -> query.Body {
+  let before = query.col(st.cols, name.word);
   let typed = query.type_steps(
     s, query.grown(query.Tree.leaf), query.Typed.typed(name.next, 0, 0, 0, false)
   );
@@ -336,7 +338,11 @@ fn query.read_col(ref s: Str, post: Bool, name: query.Tok, st: query.Body) -> qu
     post, exact, query.rounds(),
     query.Col.col(typed.i, kind, !serial, serial, false, false, false, false)
   );
-  query.add_col(name.word, c, exact, st)
+  if before.kind < 0 {
+    query.add_col(name.word, c, exact, st)
+  } else {
+    query.Body.body(name.here, st.cols, st.keys, st.main, st.next, 3)
+  }
 }
 
 // The columns that names in brackets mean, as bits. `state`: 0 while there is more, 1 behind the closing bracket, 2 when something else
@@ -446,7 +452,8 @@ fn query.body_steps(ref s: Str, post: Bool, t: query.Tree, st: query.Body) -> qu
 
 // ----- Statements -----
 
-// `tables`: the last one first. `state`: 0 while there is more, 1 at the end, 2 when `i` is not understood, 3 when it changes a table.
+// `tables`: the last one first. `state`: 0 while there is more, 1 at the end, 2 when `i` is not understood, 3 when it changes a table,
+// 4 when the name at `i` is there already.
 type query.Read { read(i: query.Toks, tables: query.Tables, state: i64) }
 
 fn query.read_table(ref s: Str, post: Bool, i: query.Toks, st: query.Read) -> query.Read {
@@ -461,6 +468,12 @@ fn query.read_table(ref s: Str, post: Bool, i: query.Toks, st: query.Read) -> qu
     query.Read.read(name.here, st.tables, 2)
   } else if !query.is_sign(open, '(') {
     query.Read.read(open.here, st.tables, 2)
+  } else if query.has_table(st.tables, name.word) {
+    if query.is(t, query.IF) {
+      query.Read.read(query.pass(i, 0), st.tables, 0)
+    } else {
+      query.Read.read(name.here, st.tables, 4)
+    }
   } else {
     let body = query.body_steps(
       s, post, query.rounds(), query.Body.body(open.next, query.Cols.nil, query.Keys.nil, 0, 1, 0)
@@ -468,7 +481,7 @@ fn query.read_table(ref s: Str, post: Bool, i: query.Toks, st: query.Read) -> qu
     let after = query.tok(body.i);
     if body.state != 1 || query.is(after, query.INHERITS) || query.is(after, query.WITHOUT)
       || after.kind == query.BAD {
-      query.Read.read(body.i, st.tables, 2)
+      query.Read.read(body.i, st.tables, if body.state == 3 { 4 } else { 2 })
     } else {
       query.Read.read(
         query.pass(body.i, 0),
@@ -517,7 +530,9 @@ fn query.read_step(ref s: Str, post: Bool, st: query.Read) -> query.Read {
     query.read_table(s, post, u.next, st)
   } else if query.is(t, query.CREATE) && query.is(u, query.UNIQUE) {
     query.read_index(v.next, st)
-  } else if query.is(t, query.CREATE) && query.is(u, query.TEMP) || query.is(t, query.ALTER) {
+  } else if query.is(t, query.CREATE) && query.is(u, query.TEMP) {
+    query.Read.read(t.next, st.tables, 2)
+  } else if query.is(t, query.ALTER) {
     query.Read.read(st.i, st.tables, 3)
   } else if query.is(t, query.DROP) {
     // One that makes room for a table that comes later is well.
@@ -550,13 +565,6 @@ fn query.read(ref s: Str, post: Bool) -> query.Told {
     query.Told.told(query.turn_tables(st.tables, query.Tables.nil))
   } else {
     let t = query.tok(st.i);
-    query.Told.bad(t.word, t.from, if st.state == 3 { 1 } else { 0 })
+    query.Told.bad(t.word, t.from, st.state - 2)
   }
 }
-
-// The schema in the text `s` for SQLite. Give it a function without parameters, `fn shop() -> query.Schema { query.sqlite(SHOP) }`: the
-// compiler computes that once, and each query is checked against its value.
-fn query.sqlite(ref s: Str) -> query.Schema { query.Schema.schema(false, query.read(s, false)) }
-
-// The same for PostgreSQL.
-fn query.postgres(ref s: Str) -> query.Schema { query.Schema.schema(true, query.read(s, true)) }

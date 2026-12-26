@@ -563,7 +563,10 @@ impl Core {
                     };
                 }
                 let body = if f.decreases.is_some() { None } else { Some(f.body.clone()) };
-                self.globals.insert(f.name.clone(), Global { ty, kind: Kind::Fn { arity, body, rec_arg, constant: f.constant, kept: Kept::default() } });
+                self.globals.insert(
+                    f.name.clone(),
+                    Global { ty, kind: Kind::Fn { arity, body, rec_arg, constant: f.constant, kept: Kept::default() } },
+                );
                 if f.decreases.is_some() {
                     let lemma = format!("{}{}", f.name, UNFOLD_SUFFIX);
                     self.globals.insert(lemma.into(), Global { ty: unfold_lemma(f), kind: Kind::Opaque });
@@ -685,7 +688,11 @@ impl Core {
         }
         self.check_signature(f)?;
         let arity = f.params.len();
-        let kind = if is_proc { Kind::Proc { arity, body: true } } else { Kind::Fn { arity, body: None, rec_arg: None, constant: false, kept: Kept::default() } };
+        let kind = if is_proc {
+            Kind::Proc { arity, body: true }
+        } else {
+            Kind::Fn { arity, body: None, rec_arg: None, constant: false, kept: Kept::default() }
+        };
         self.globals.insert(f.name.clone(), Global { ty: pis(&f.params, false, f.ret.clone()), kind });
         let r = self.check_fn_body(f, is_proc).and_then(|found| own::check(&self.globals, f).map(|()| found));
         let (rec_arg, lemma) = match r {

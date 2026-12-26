@@ -49,7 +49,11 @@ enum Val {
     Int(i64),
     Str(Rc<[u8]>),
     /// A constructor with its fields, without the parameters of the type.
-    Ctor { data: Rc<DataDecl>, index: usize, fields: Rc<[Later]> },
+    Ctor {
+        data: Rc<DataDecl>,
+        index: usize,
+        fields: Rc<[Later]>,
+    },
     /// A function, whose variable is the innermost one of the body.
     Lam(Scope, TermRef),
     /// A global that waits for more arguments.
@@ -217,7 +221,14 @@ fn constant(m: &Machine, body: &TermRef, kept: &Kept) -> Option<Later> {
     // It has steps of its own, so that it is the same whoever asks first. The stack is that of the one who asks.
     let mut own = Machine::new(m.g, FUEL, m.span.get());
     own.depth = m.depth.clone();
-    let e = Eval { m: &own, ctx: &Ctx::default(), outer: RefCell::default(), truth: Default::default(), none: Rc::new([]), recent: RefCell::default() };
+    let e = Eval {
+        m: &own,
+        ctx: &Ctx::default(),
+        outer: RefCell::default(),
+        truth: Default::default(),
+        none: Rc::new([]),
+        recent: RefCell::default(),
+    };
     let v = match e.eval(Scope::default(), body.clone()) {
         Ok(v) => Some(is(v)).filter(|v| e.finish(v, 0, &Cell::new(0))),
         Err(Stop::Out(d)) if d.code == E_TOO_DEEP => return None,

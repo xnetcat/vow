@@ -43,6 +43,9 @@ pub struct Program {
 pub trait Rules {
     /// `d`, with a note about the file that declares the name in question. `file_of` tells that.
     fn explain(&self, d: Diag, file_of: &dyn Fn(&str) -> Option<u32>) -> Diag;
+    /// `d`, which is about a part of a string ([`Diag::inside`]), at that part of the literal in the program.
+    /// `files` are the paths and the texts of the files that were loaded, as they are now: what was loaded can be older.
+    fn point(&self, d: Diag, files: &[(&str, &str)]) -> Diag;
     /// The name of the package of `file`, if it is in one: the first part of the names that it may
     /// declare for others.
     fn package(&self, file: u32) -> Option<String>;

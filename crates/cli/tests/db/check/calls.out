@@ -50,7 +50,7 @@ calls.vow:79:33: error[E2035]: `ifnull`: this check knows no such function for t
 79 |   query.run(c, there(), "select ifnull(age, 0) from users", query.none())
    |                                 ^^^^^^
   = used at calls.vow:79:73
-calls.vow:83:57: error[E2035]: the schema changes a table that it made before, at `alter`, its byte 27
+calls.vow:83:57: error[E2035]: the schema changes a table that it made before, at `alter`, byte 27
    |
 83 |   query.run(c, broken(), "select a from t", query.none())
    |                                                         ^

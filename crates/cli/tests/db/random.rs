@@ -141,7 +141,11 @@ pub fn schema(r: &mut Rng, odd: bool) -> Schema {
                 .iter()
                 .map(|c| {
                     let row = c.name == "id" || c.kind == Int && c.own;
-                    if c.null && r.one_in(3) { "null".into() } else { literal(r, c.kind, odd && !row) }
+                    if c.null && r.one_in(3) {
+                        "null".into()
+                    } else {
+                        literal(r, c.kind, odd && !row)
+                    }
                 })
                 .collect();
             rows.push_str(&format!("insert or ignore into {}({}) values ({}); ", table.name, names.join(", "), values.join(", ")));
@@ -454,8 +458,7 @@ impl<'a> Writer<'a> {
         let t = self.tables[self.r.below(self.tables.len())].clone();
         match self.r.below(4) {
             0 | 1 => {
-                let mut cols: Vec<Col> =
-                    t.cols.iter().filter(|c| !c.own && !c.null || self.r.one_in(2)).cloned().collect();
+                let mut cols: Vec<Col> = t.cols.iter().filter(|c| !c.own && !c.null || self.r.one_in(2)).cloned().collect();
                 let named = !self.r.one_in(5);
                 if !named {
                     cols = t.cols.clone();
@@ -518,8 +521,7 @@ impl<'a> Writer<'a> {
             }
             n => {
                 self.scope.push(vec![(t.name.clone(), t.clone())]);
-                let mut s =
-                    if n == 2 { format!("update {} set {}", t.name, self.sets(&t)) } else { format!("delete from {}", t.name) };
+                let mut s = if n == 2 { format!("update {} set {}", t.name, self.sets(&t)) } else { format!("delete from {}", t.name) };
                 if !self.r.one_in(3) {
                     s.push_str(&format!(" where {}", self.truth(2)));
                 }

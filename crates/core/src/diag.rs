@@ -42,7 +42,7 @@ pub struct Diag {
     pub values: Vec<(String, String)>,
     /// The part of a string of the program that this is about. [`Diag::span`] points at what uses the string until the driver,
     /// which has the sources, finds the literal.
-    pub inside: Option<Inside>,
+    pub inside: Option<Box<Inside>>,
 }
 
 /// What to do about a declaration that takes a checker more steps than it has.

@@ -10,6 +10,7 @@ mod random;
 
 use outside::{program, run, Dir, Target};
 use random::{Rng, Writer};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
@@ -234,6 +235,82 @@ fn wrong_calls_say_what_is_wrong() {
         std::fs::write(file("calls.out"), &out).expect("write");
     }
     assert_eq!(out, std::fs::read_to_string(file("calls.out")).unwrap_or_default());
+}
+
+/// The words that std/query/words.vow knows have numbers, which stand in its texts and once more as constants. A word has one number, and
+/// each constant is that of its word.
+#[test]
+fn the_words_of_the_query_check() {
+    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/query/words.vow")).expect("the words");
+    let (mut words, mut lists, mut constants) = (HashMap::new(), 0, 0);
+    for list in source.lines().filter_map(|l| l.strip_prefix("const query.")?.split_once(": Str = \"")?.1.strip_suffix("\";")) {
+        let Some(list) = list.strip_suffix(' ') else { continue };
+        lists += 1;
+        let all: Vec<&str> = list.split(' ').collect();
+        for pair in all.chunks(2) {
+            let [word, code] = pair else { panic!("{pair:?}") };
+            let code: i64 = code.parse().unwrap_or_else(|_| panic!("{pair:?}"));
+            // 0: a word that is only no name.
+            let before = words.insert(*word, code).unwrap_or(code);
+            assert_eq!(before, code, "{word}");
+        }
+    }
+    assert_eq!((lists, words.len() > 190), (4, true), "{}", words.len());
+    let (_, grammar) = source.split_once("// The codes of the words that the grammar is made of.").expect("the constants");
+    let (grammar, _) = grammar.split_once("\nfn ").expect("a function behind them");
+    for (name, code) in grammar.lines().filter_map(|l| l.strip_prefix("const query.")?.strip_suffix(';')?.split_once(": i64 = ")) {
+        let word = match name {
+            "IS_NULL" => "null".into(),
+            "NULLS_WORD" => "nulls".into(),
+            _ => name.to_lowercase(),
+        };
+        assert_eq!(words.get(&*word), code.parse().ok().as_ref(), "query.{name}");
+        constants += 1;
+    }
+    assert!(constants > 75, "{constants}");
+    // The classes of the bytes.
+    let class = source.split_once("const query.CLASS: Str = \"").and_then(|(_, s)| s.split_once('"')).expect("the classes").0;
+    let class_of = |b: u8| match b {
+        b'\t' | b'\n' | 12 | b'\r' | b' ' => 'w',
+        b'0'..=b'9' => 'd',
+        b'a'..=b'z' | b'A'..=b'Z' | b'_' => 'a',
+        b'"' | b'\'' | b'[' | b'`' | b'?' => 'q',
+        _ if class.as_bytes()[usize::from(b)] == b's' => 's',
+        _ => 'x',
+    };
+    assert_eq!(class, (0..128).map(class_of).collect::<String>());
+}
+
+/// A schema of 100 tables and queries of 2,000 bytes stay far below the limit of both checkers, and a fault at the end of such a query is
+/// found where it stands.
+#[test]
+fn a_large_schema_and_long_queries() {
+    let mut text = String::from("import \"std/query.vow\";\nconst SHOP: Str = \"\"\"\n");
+    for t in 0..100 {
+        text += &format!(
+            "create table customers{t}(id integer primary key, email text not null unique, name text, balance real not null default 0,\n  \
+             created_at integer not null, country_code text not null default 'pl', parent_id integer references customers{}(id));\n",
+            t.max(1) - 1
+        );
+    }
+    text += "\"\"\";\nfn shop() -> query.Schema { query.sqlite(SHOP) }\n";
+    let last = ["c.name", "c.name", "c.nam"];
+    for (q, last) in last.iter().enumerate() {
+        let mut ask = format!(
+            "select c.id, sum(o.balance) as total from customers{} c join customers99 o on o.parent_id = c.id where c.id > ?",
+            q * 30
+        );
+        for n in 0..23 {
+            ask += &format!(" and (c.country_code = 'x{n}' or lower(o.email) like 'abc%' and o.balance * 2 > 1.5)");
+        }
+        text += &format!(
+            "proc q{q}(ref c: sql.Conn) -> sql.Answer {{ query.run(c, shop(), \"{ask} group by {last}\", query.int(query.none(), 1)) }}\n"
+        );
+    }
+    let checked = vow_cli::check_program(vow_cli::new_checker(true, true), "large.vow", &text);
+    let [d] = &checked.diags[..] else { panic!("{:?}", checked.diags) };
+    assert_eq!((d.code, &text[d.span.start as usize..d.span.end as usize]), ("E2035", "nam"), "{}", d.message);
+    assert_eq!(d.message, "`nam`: the table `c` has no such column; it has id, email, name, balance, created_at, country_code, parent_id");
 }
 
 /// What a row type can say of a column, with the kinds of values that `sql.read_int` and so on take.

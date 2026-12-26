@@ -1137,6 +1137,11 @@ impl Engine {
         } else {
             diags.len()
         };
+        for d in diags.iter_mut().filter(|d| d.inside.is_some()) {
+            let theirs = loaded.number(d.span.file).map_or(d.span, |file| Span { file, ..d.span });
+            let files: Vec<(&str, &str)> = loaded.files.iter().map(|f| (&*f.path, &*f.text)).collect();
+            *d = loaded.ours(&program.rules.point(Diag { span: theirs, ..d.clone() }, &files));
+        }
         let root = self.files.number(path);
         for d in diags.iter_mut().filter(|d| d.span == Span::NONE) {
             d.span = Span { file: root, start: 0, end: 0 };

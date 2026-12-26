@@ -38,6 +38,15 @@ import "std/query/check.vow";
 import "std/query/says.vow";
 import "std/said.vow";
 
+// ----- The schema -----
+
+// The schema in the text `s` for SQLite. Give it a function without parameters, `fn shop() -> query.Schema { query.sqlite(SHOP) }`: the
+// compiler computes that once, and each query is checked against its value.
+fn query.sqlite(ref s: Str) -> query.Schema { query.Schema.schema(false, query.read(s, false)) }
+
+// The same for PostgreSQL.
+fn query.postgres(ref s: Str) -> query.Schema { query.Schema.schema(true, query.read(s, true)) }
+
 // ----- What a call asks for -----
 
 // What `query.right` is for a query that is not right. It is `false`, but the compiler does not compute a function that counts down, and so

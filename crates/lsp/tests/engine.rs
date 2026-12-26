@@ -313,6 +313,42 @@ fn goal(n: i64) -> Eq(Bool, 0 - 1 < size(grown(n)), true) { auto }
     assert!(session.said(&path).iter().all(|d| is_front(&d.code)), "{:#?}", session.said(&path));
 }
 
+/// The message that a condition has itself, `f.says`, is there from when it is written, changes with it, and points into the literal of the
+/// program, also when that is in another declaration or another file.
+#[test]
+fn what_a_condition_says_itself() {
+    let dir = directory("says");
+    let path = dir.join("main.vow");
+    std::fs::write(dir.join("names.vow"), "const FAR: Str = \"far\";\n").expect("a file");
+    let before = "import \"std/said.vow\";
+import \"./names.vow\";
+fn small(ref s: Str, n: i64) -> Bool decreases n { if 0 < n { small(s, n - 1) } else { Str.len(s) < 3 } }
+fn need(ref s: Str) -> i64 where small(s, 1) { 1 }
+const NEAR: Str = \"near\";
+";
+    let says = |what: &str| {
+        format!("fn small.says(ref s: Str, n: i64) -> said.Text {{ said.Text.quote(1, 0, Str.len(s), said.Text.at(1, 1, 2, said.Text.text(\"{what}\", said.Text.end))) }}\n")
+    };
+    let wrong = "fn small.says(ref s: Str, n: i64) -> said.Text { true }\n";
+    let after =
+        "fn a() -> i64 { need(\"here\") }\nfn b() -> i64 { need(NEAR) }\nfn c() -> i64 { need(FAR) }\nfn d() -> i64 { need(\"ok\") }\n";
+    let mut session = Session::new();
+    for more in ["", &says(" is long"), &says(" is too long"), wrong, "", &says(" is long")] {
+        let text = format!("{before}{more}{after}");
+        session.set(&path, &text);
+        session.compare(&path, more);
+        let said: Vec<Said> = session.said(&path).into_iter().filter(|d| d.code == "E2035").collect();
+        assert_eq!(said.len(), 3, "{more}{said:#?}");
+        let Some(what) = more.split('"').nth(1) else { continue };
+        for (d, (word, file)) in said.iter().zip([("here", "main.vow"), ("near", "main.vow"), ("far", "names.vow")]) {
+            assert_eq!(d.message, format!("{word}{what}"));
+            let of = if file == "main.vow" { text.clone() } else { std::fs::read_to_string(dir.join(file)).expect("the file") };
+            assert!(d.path.ends_with(file), "{d:?}");
+            assert_eq!(&of[d.range.0 as usize..d.range.1 as usize], &word[1..2], "{d:?}");
+        }
+    }
+}
+
 /// A mistake that keeps one declaration from being parsed leaves the others as they were.
 #[test]
 fn a_syntax_error_does_not_hide_the_rest_and_invents_nothing() {

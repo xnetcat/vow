@@ -655,9 +655,8 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
             Err(wrong) => diags = wrong,
         }
     }
-    for d in &mut diags {
-        inside::point(d, &sources);
-    }
+    let texts: Vec<_> = sources.iter().map(|s| inside::Source { path: &s.path, text: &s.text }).collect();
+    diags.iter_mut().for_each(|d| inside::point(d, &texts));
     // The rules for `main` (LANGUAGE.md 9.1), if the file has one, and those of the host
     // interface (9.4) for every `extern` and `export`, reachable or not, so that a program
     // that checks is not refused for them by `build`.

@@ -1315,6 +1315,20 @@ fn redis_with_tls() {
     thread.join().expect("server");
 }
 
+// ----- std/query.vow --------------------------------------------------------------------
+
+/// Checked queries with a schema, parameters and rows as types; what the check says of queries is in `sql_check.rs`.
+#[test]
+fn checked_queries_run() {
+    let dir = Dir::new("query");
+    for target in TARGETS {
+        let ran = if target == Target::Wasm { in_node("query", &[], b"", &dir) } else { db("query").run(target, &[""; 0], b"", &dir.0) };
+        let want = "1 1 1\n1 a@b.c Ada\n2 x'); drop table users; -- nobody\n\
+             unsupported: the query was checked for PostgreSQL, and the connection is to another database\n2 users\n";
+        assert_eq!((ran.status, ran.text()), (Some(0), want), "{target:?}");
+    }
+}
+
 // ----- Files ----------------------------------------------------------------------------
 
 /// `fs.resize`, `fs.lock` and `fs.find_lock` with two handles of one file.

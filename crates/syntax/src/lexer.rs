@@ -622,10 +622,8 @@ pub fn place_in_literal(file: u32, src: &str, text: &[u8], (from, to): (usize, u
         .map(|t| t.span)
         .collect();
     let at = found.iter().rev().find(|s| (s.start as usize) < near).or(found.first())?.start as usize;
-    let lines = lines::starts(src.as_bytes(), at)
-        .then(|| Lines::find(file, src, (at, at + 3), 0, (false, false), &mut diags))
-        .transpose()
-        .ok()?;
+    let lines =
+        lines::starts(src.as_bytes(), at).then(|| Lines::find(file, src, (at, at + 3), 0, (false, false), &mut diags)).transpose().ok()?;
     let mut places = Vec::new();
     quoted(file, src, at, Literal::Str, lines, Some(&mut places), &mut diags);
     let place = |k: usize| places.iter().rev().find(|(n, _)| *n <= k).map(|(n, i)| i + (k - n));

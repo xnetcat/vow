@@ -349,6 +349,10 @@ fn random(seed: u64, count: usize) {
     vow_kernel::with_big_stack(move || {
         let (mut r, mut both) = (Random(seed), Both::new(FUNCTIONS));
         for k in 0..count {
+            if k % 3000 == 2999 {
+                // Each claim that is refused is looked for among all declarations, for the hint.
+                both = Both::new(FUNCTIONS);
+            }
             let deep = 1 + k % 5;
             if k % 3 == 0 {
                 let e = r.term(Ty::B, deep, [0; 3]);

@@ -301,7 +301,16 @@ impl<'g> Ev<'g> {
     /// An evaluator drawing on `budget`, shared with others working on one declaration.
     pub fn with_budget(g: &'g Globals, budget: Rc<Budget>) -> Self {
         let bools = [BOOL_FALSE.into(), BOOL_TRUE.into()];
-        Ev { g, memo: RefCell::new((HashSet::new(), Vec::new())), fuel: Cell::new(0), named: RefCell::new(None), budget, bools, recent: RefCell::default(), spare: RefCell::default() }
+        Ev {
+            g,
+            memo: RefCell::new((HashSet::new(), Vec::new())),
+            fuel: Cell::new(0),
+            named: RefCell::new(None),
+            budget,
+            bools,
+            recent: RefCell::default(),
+            spare: RefCell::default(),
+        }
     }
 
     /// The value of `t`; an ill-formed value once the budget is spent.
@@ -401,7 +410,9 @@ impl<'g> Ev<'g> {
     fn got(&self, env: &mut Here, t: &Term) -> Got {
         let easy = match t {
             Term::Int { value, .. } => Some(Got::Int(*value)),
-            Term::Var { idx, .. } => env.get(*idx as usize).map(|v| if let Val::Int(n) = &**v { Got::Int(*n) } else { Got::Other(v.clone()) }),
+            Term::Var { idx, .. } => {
+                env.get(*idx as usize).map(|v| if let Val::Int(n) = &**v { Got::Int(*n) } else { Got::Other(v.clone()) })
+            }
             Term::App { .. } => None,
             _ => return Got::Other(self.eval_in(env, t)),
         };
@@ -502,9 +513,7 @@ impl<'g> Ev<'g> {
             Term::Lam { mult, name, dom, body, .. } => {
                 Rc::new(Val::Lam(*mult, name.clone(), self.eval_in(env, dom), Clo { env: self.capture_here(env), body: body.clone() }))
             }
-            Term::Eq { ty, lhs, rhs, .. } => {
-                Rc::new(Val::Eq(self.eval_in(env, ty), self.eval_in(env, lhs), self.eval_in(env, rhs)))
-            }
+            Term::Eq { ty, lhs, rhs, .. } => Rc::new(Val::Eq(self.eval_in(env, ty), self.eval_in(env, lhs), self.eval_in(env, rhs))),
             Term::Refl { ty, val, .. } => Rc::new(Val::Refl(self.eval_in(env, ty), self.eval_in(env, val))),
             Term::EqElim { ty, lhs, rhs, motive, proof, base, .. } => {
                 let h = self.eval_in(env, proof);
@@ -1014,7 +1023,13 @@ impl Got {
     fn number(&self) -> Option<i64> {
         match self {
             Got::Int(n) => Some(*n),
-            Got::Other(v) => if let Val::Int(n) = &**v { Some(*n) } else { None },
+            Got::Other(v) => {
+                if let Val::Int(n) = &**v {
+                    Some(*n)
+                } else {
+                    None
+                }
+            }
             Got::Truth(_) => None,
         }
     }

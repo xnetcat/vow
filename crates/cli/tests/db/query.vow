@@ -73,7 +73,7 @@ proc work(ref c: sql.Conn) -> sql.Done {
       print_line(Str.clone(s));
       Str.drop(s)
     },
-  };
+  }
   // A text that is known when the program is compiled is as good in a `let`.
   let q = "select count(*) as id, 'c' as email, null as name from users";
   let first = query.first(c, shop(), q, query.none(), User.columns(), User.of_row)?;
@@ -84,7 +84,7 @@ proc work(ref c: sql.Conn) -> sql.Done {
       print_line($"{u.id} users");
       User.free(u)
     },
-  };
+  }
   sql.Done.ok
 }
 

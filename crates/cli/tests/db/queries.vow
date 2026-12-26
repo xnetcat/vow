@@ -95,7 +95,7 @@ proc ask(ref c: sql.Conn, ref l: Str) {
     Str.drop(s)
   } else {
     sql.free_values(values)
-  };
+  }
   vec.free_all(parts, Str.drop)
 }
 
@@ -111,7 +111,7 @@ proc line(c: sql.Conn, ref l: Str) -> sql.Conn {
         print_line($"schema: {s}");
         Str.drop(s)
       },
-    };
+    }
     c
   } else {
     ask(c, rest);

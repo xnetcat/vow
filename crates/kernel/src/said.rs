@@ -1,4 +1,4 @@
-//! What a condition says itself when it does not hold (docs/LANGUAGE.md 3.8): the function `f.says` beside `f`, whose value is a
+//! What a condition says itself when it does not hold (docs/LANGUAGE.md 8.1): the function `f.says` beside `f`, whose value is a
 //! `said.Text` of `std/said.vow`. It only makes a message. Nothing that it gives is part of a proof.
 
 use vow_core::builtins::BOOL_TRUE;
@@ -14,7 +14,7 @@ const MOST_PIECES: usize = 2000;
 impl Checker<'_> {
     /// The message for `goal`, when it says that a call of a function with a `says` is true, and where it points: a call that the kernel
     /// does not compute, or one whose value depends on what is not known.
-    pub(crate) fn said(&self, goal: &V) -> Option<(String, Option<Inside>)> {
+    pub(crate) fn said(&self, goal: &V) -> Option<(String, Option<Box<Inside>>)> {
         let Val::Eq(_, call, truth) = &**goal else { return None };
         let (f, args) = match &**call {
             Val::Neu(Head::Global(f), args) => (f, args),
@@ -78,7 +78,7 @@ impl Checker<'_> {
                     let (from, to) = place(from, to)?;
                     let text = text(which)?;
                     let to = trimmed(&text, from, to)?;
-                    inside = Some(Inside { text: text.to_vec(), from, to });
+                    inside = Some(Box::new(Inside { text: text.to_vec(), from, to }));
                     rest
                 }
                 _ => return None,

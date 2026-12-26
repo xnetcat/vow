@@ -22,7 +22,7 @@ fn query.say_word(w: query.Word, rest: said.Text) -> said.Text {
 // `end` after the last one. More than twenty are cut short.
 fn query.say_cols(cols: query.Cols, n: i64, end: said.Text) -> said.Text {
   match cols {
-    nil => end,
+    nil => if n == 0 { said.Text.text("none", end) } else { end },
     col(name, kind, bit, note, rest) => if n == 20 {
       said.Text.text(", ..", end)
     } else {
@@ -34,7 +34,7 @@ fn query.say_cols(cols: query.Cols, n: i64, end: said.Text) -> said.Text {
 
 fn query.say_tables(ts: query.Tables, n: i64) -> said.Text {
   match ts {
-    nil => said.Text.end,
+    nil => if n == 0 { said.Text.text("none", said.Text.end) } else { said.Text.end },
     table(name, cols, keys, main, rest) => if n == 20 {
       said.Text.text(", ..", said.Text.end)
     } else {
@@ -154,7 +154,12 @@ fn query.told(v: query.Verdict) -> said.Text {
     no_source(from, to, sc) => query.say_at(
       from, to,
       said.Text.text(
-        "`: the query has no such table; it has ", query.say_scope(sc, true, said.Text.end)
+        "`: the query has no such table; it has ",
+        if query.has_tables(sc) {
+          query.say_scope(sc, true, said.Text.end)
+        } else {
+          said.Text.text("none", said.Text.end)
+        },
       ),
     ),
     no_column(from, to, sc) => query.say_at(
@@ -323,14 +328,23 @@ fn query.told(v: query.Verdict) -> said.Text {
         ),
       ),
     ),
-    schema(word, from, why) => said.Text.text(
-      if why == 1 {
-        "the schema changes a table that it made before, at `"
-      } else {
-        "the schema is not understood at `"
-      },
-      query.say_word(word, said.Text.text("`, its byte ", said.Text.number(from, said.Text.end)))
-    ),
+    schema(word, from, why) => {
+      let at = said.Text.text("byte ", said.Text.number(from, said.Text.end));
+      said.Text.text(
+        if why == 1 {
+          "the schema changes a table that it made before, at "
+        } else if why == 2 {
+          "the schema has two tables of one name, or a table two columns, at "
+        } else {
+          "the schema is not understood at "
+        },
+        if query.same(word, query.no_word()) {
+          at
+        } else {
+          said.Text.text("`", query.say_word(word, said.Text.text("`, ", at)))
+        },
+      )
+    },
     long => said.Text.text(
       "the query has more parts than this check can go through; ask `sql.all`, which finds out when the program runs",
       said.Text.end

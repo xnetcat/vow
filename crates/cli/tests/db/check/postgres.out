@@ -312,3 +312,91 @@ select a from t => a boolean not null
     the row type gives `a` none of the types integer, real, text, blob and any
 select d from t => d real not null
     the row type reads `d real not null`, and the column of the query may be null
+select * from kinds
+    good int? int? int? int? int? big? big? int big real? real? real? real? text? text? text? text? text? exact? exact? exact? bool? bool? blob? time? time? time? time? uuid? json? json? other? other? other? other? other? other? other? other? other?
+create table t(a integer, a text)
+    schema: 26 2
+select a from t
+    the schema has two tables of one name, or a table two columns, at `a`, byte 26
+create table t(a integer); create table t(b integer)
+    schema: 40 2
+select a from t
+    the schema has two tables of one name, or a table two columns, at `t`, byte 40
+create table t()
+    schema: 15 0
+select a from t
+    the schema is not understood at byte 15
+create table t(a integer
+    schema: 24 0
+select a from t
+    the schema is not understood at byte 24
+select a from t
+    `t`: the schema has no such table; it has none
+select a from t
+    good int?
+create table select(a integer)
+    schema: 13 0
+select a from t
+    the schema is not understood at `select`, byte 13
+create table t(a integer); drop table t
+    schema: 27 1
+select a from t
+    the schema changes a table that it made before, at `drop`, byte 27
+create table t(a integer); alter table t add b text
+    schema: 27 1
+select a from t
+    the schema changes a table that it made before, at `alter`, byte 27
+select a from t
+    `t`: the schema has no such table; it has none
+select a from t
+    `t`: the schema has no such table; it has none
+select a from t
+    `a`: the table `t` has no such column; it has none
+select a from t
+    good int?
+select a from t
+    good int?
+select a from t
+    good int?
+create table t(a integer default)
+    schema: 33 0
+select a from t
+    the schema is not understood at byte 33
+create table t(a integer check (a > 0)
+    schema: 38 0
+select a from t
+    the schema is not understood at byte 38
+create table t(a text default 'x)
+    schema: 30 0
+select a from t
+    the schema is not understood at byte 30
+select a from t
+    good int
+create table t as select 1
+    schema: 15 0
+select a from t
+    the schema is not understood at `as`, byte 15
+select a from t
+    `t`: the schema has no such table; it has none
+create temp table t(a integer)
+    schema: 7 0
+select a from t
+    the schema is not understood at `temp`, byte 7
+select a from t
+    good int?
+select a from t
+    `t`: the schema has no such table; it has none
+select a from t
+    `t`: the schema has no such table; it has none
+select a from t
+    `t`: the schema has no such table; it has none
+select a from t
+    good int?
+create table s.t(a integer)
+    schema: 14 0
+select a from t
+    the schema is not understood at byte 14
+select a from t
+    good int?
+select a from t
+    good int
