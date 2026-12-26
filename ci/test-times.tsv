@@ -4,9 +4,8 @@
 vow-backend:test:memory	367
 vow-cli:test:e2e	334
 vow-syntax:test:robust	291
-vow-recheck:test:agreement	33
+vow-cli:test:db	230
 vow-cli:lib:vow_cli	229
-vow-recheck:test:fuzz	15
 vow-backend:test:par	174
 vow-cli:test:stdlib	170
 vow-cli:test:parallel	150
@@ -38,6 +37,8 @@ vow-cli:test:short	67
 vow-backend:test:simd	61
 vow-cli:test:fmt	61
 vow-cli:test:apps	300
+vow-recheck:test:agreement	33
+vow-recheck:test:fuzz	15
 vow-cli:test:tools	10
 vow-cli:test:http	52
 vow-cli:test:remembered	51

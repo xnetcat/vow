@@ -330,6 +330,13 @@ from = ["docs/LIBRARY.md#std/search.vow", "docs/LIBRARY.md#std/regex.vow"]
 
 [[page]]
 group = "Library"
+title = "Databases"
+url = "databases"
+about = "SQLite, PostgreSQL, Redis, a store of keys and values, and queries that are checked when the program is compiled."
+from = ["docs/DATABASES.md"]
+
+[[page]]
+group = "Library"
 title = "CSV, TOML, Markdown, diffs"
 url = "csv-toml"
 about = "std/csv.vow, std/toml.vow, std/md.vow and std/diff.vow."

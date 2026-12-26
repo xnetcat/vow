@@ -1,0 +1,122 @@
+// kvsh FILE: lines `s KEY VALUE`, `d KEY`, `g KEY`, `p PREFIX N`, `r FROM TO N`, `b KEY VALUE` (adds to a batch), `u KEY`, `w`, `l` (writes it), `c` (copies), `o` (opens again), `n`, `k` (checks), `h MS` (says so and waits).
+import "std/kv.vow";
+import "std/env.vow";
+import "std/time.vow";
+proc said(d: kv.Done) {
+  match d {
+    ok => Unit.unit,
+    error(e) => {
+      let s = kv.message(e);
+      print_line($"error: {s}");
+      Str.drop(s)
+    },
+  }
+}
+proc pairs(p: kv.Pairs) {
+  match p {
+    error(e) => said(kv.Done.error(e)),
+    ok(v) => {
+      for i in 0..vec.len(v) { print_line($"{v[i].key}={v[i].value}") }
+      print_line(".");
+      vec.free_all(v, kv.Pair.free)
+    },
+  }
+}
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let path = text.nth(args, 0, "kv");
+  text.drop_list(args);
+  let input = match io.read_stdin() {
+    ok(s) => s,
+    error(code) => "",
+  };
+  let lines = text.to_vec(text.lines(input));
+  Str.drop(input);
+  let r = match kv.open(path) {
+    error(e) => {
+      let s = kv.message(e);
+      print_line($"error: {s}");
+      Str.drop(s);
+      1
+    },
+    ok(db) => {
+      let n = vec.len(lines);
+      loop (i: i64 = 0, db: kv.Db = db, b: kv.Batch = kv.batch()) -> i64 {
+        if i < n && i in 0..vec.len(lines) {
+          let w = text.words(lines[i]);
+          let c = text.nth(w, 0, "");
+          let x = text.nth(w, 1, "");
+          let y = text.nth(w, 2, "");
+          let z = text.nth(w, 3, "");
+          text.drop_list(w);
+          let b = if c == "b" {
+            kv.set(b, x, y)
+          } else if c == "u" {
+            kv.unset(b, x)
+          } else if c == "w" {
+            said(kv.write(db, b));
+            kv.batch()
+          } else if c == "l" {
+            said(kv.write_later(db, b));
+            kv.batch()
+          } else {
+            b
+          };
+          if c == "s" { said(kv.put(db, x, y)) }
+          if c == "d" { said(kv.delete(db, x)) }
+          if c == "g" {
+            match kv.get(db, x) {
+              some(s) => {
+                print_line($"{s}");
+                Str.drop(s)
+              },
+              none => print_line("none"),
+              error(e) => said(kv.Done.error(e)),
+            }
+          }
+          if c == "p" { pairs(kv.prefix(db, x, option.or(text.parse_i64(y), 9))) }
+          if c == "r" { pairs(kv.range(db, x, y, option.or(text.parse_i64(z), 9))) }
+          if c == "c" { said(kv.compact(db)) }
+          if c == "k" { said(kv.check(db)) }
+          if c == "n" { print_line($"{kv.count(db)}") }
+          if c == "z" {
+            let s = kv.size(db);
+            print_line($"{s.file} {s.used}")
+          }
+          if c == "h" {
+            print_line("open");
+            match time.sleep(1000000 * option.or(text.parse_i64(x), 0)) {
+              ok => Unit.unit,
+              error(code) => Unit.unit,
+            }
+          }
+          let again = c == "o";
+          Str.drop(c);
+          Str.drop(x);
+          Str.drop(y);
+          Str.drop(z);
+          if again {
+            kv.close(db);
+            match kv.open(path) {
+              ok(db) => continue(i + 1, db, b),
+              error(e) => {
+                kv.Batch.free(b);
+                said(kv.Done.error(e));
+                break(1)
+              },
+            }
+          } else {
+            continue(i + 1, db, b)
+          }
+        } else {
+          kv.close(db);
+          kv.Batch.free(b);
+          break(0)
+        }
+      }
+    },
+  };
+  Str.drop(path);
+  vec.free_all(lines, Str.drop);
+  r
+}

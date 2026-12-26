@@ -161,7 +161,7 @@ fn has_function(m: &Machine, ctx: &mut Ctx, t: &TermRef, open: &mut Vec<Opened>)
         }
     }
     let Term::Global { name, .. } = &*head else { return Ok(false) };
-    let Some(Kind::Data { decl, .. }) = m.g.get(&**name).map(|g| &g.kind) else { return Ok(false) };
+    let Some(Kind::Data { decl, .. }) = m.g.get(name).map(|g| &g.kind) else { return Ok(false) };
     // The same type with other arguments may be another one inside: `type A(n: i64) : Type { a(x: G(n)) }`, where `G(n)` computes a type.
     // The second time, the look is at variables in place of the arguments. It finds each function that some argument leads to, and there
     // is no third one, whatever the type does with its arguments on the way down.

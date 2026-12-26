@@ -13,6 +13,7 @@ own document:
 |---|---|
 | [`LIBRARY.md`](LIBRARY.md) | containers and sorting, text and packed data, numbers and dates, programs |
 | [`IO.md`](IO.md) | files, streams, time, random numbers, the network, HTTP |
+| [`DATABASES.md`](DATABASES.md) | SQL, SQLite, PostgreSQL, checked queries, Redis, a store of keys and values |
 | [`FLOATS.md`](FLOATS.md) | `f64`, its text and its functions |
 | [`THREADS.md`](THREADS.md) | `par let`, `spawn`, channels, `std/shared.vow`, `std/par.vow`, servers, stopping and groups (`std/task.vow`), and why they are sound; tests in every order of the threads |
 | [`VECTORS.md`](VECTORS.md) | which loops become vector loops, arrays of narrow numbers |
@@ -545,7 +546,9 @@ The file given on the command line is the root and must contain `main`; it can a
 `std/builtins.vow` and `std/std.vow` are always loaded. Every other module is imported by name:
 `import "std/fs.vow";` loads a file that is part of the compiler (a file in a directory `std` of
 your own is `./std/fs.vow`; an unknown module is `E4002`). Every name a module `NAME.vow`
-declares is `NAME` or starts with `NAME.`, and the prefix `std` is reserved (`E1011`). A module
+declares is `NAME` or starts with `NAME.`, and the prefix `std` is reserved (`E1011`). The same holds for `DIR/NAME.vow`,
+which may also declare `DIR.*` when it is a part of the module `DIR.vow`, as `sqlite/page.vow` is. No two modules have
+one name, so any of them can be imported beside each other. A module
 may contain `builtin` declarations; its axioms count as library laws.
 
 The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`, `deque`, `heap`, `set`, `intset`,
@@ -553,7 +556,8 @@ The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, 
 ([`LIBRARY.md`](LIBRARY.md)), `zone`, `dates`, `cron`, `unicode`, `yaml`, `pack`, `msgpack`, `cbor`, `protobuf`, `xml`, `jwt`, `rational`, `matrix`, `stats`, `fft`, `graph`, `lru`, `trie`, `bloom`, `fuzzy`, `rrule`, `grammar`, `jsonrpc`
 ([`DATA.md`](DATA.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
 ([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen`, `bench` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`
-([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), those in the directory `ui` ([`UI.md`](UI.md)), and `process`, `prompt`, `term`, `tui` with its directory, `pty`, `vt`, `cells` ([`TERMINAL.md`](TERMINAL.md)).
+([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), `sql`, `sqlite`, `postgres`, `redis`, `kv`, `disk`, `peer`
+([`DATABASES.md`](DATABASES.md)), those in the directory `ui` ([`UI.md`](UI.md)), and `process`, `prompt`, `term`, `tui` with its directory, `pty`, `vt`, `cells` ([`TERMINAL.md`](TERMINAL.md)).
 
 ### 4.3 Packages
 
@@ -687,7 +691,8 @@ a power of two rounding down. Every shift is defined for every count: the count 
 `i64.mul_high`, of which it knows nothing: `auto` proves no more about it than that equal
 arguments give equal results. Nor does `auto` know more about `i64.ctz`, but three laws say what it is:
 `i64.ctz_range`, `i64.ctz_bit` and `i64.ctz_is`. The kernel computes `Str.len` of a string literal, the number of its bytes, too:
-`Str.len("é")` is 2.
+`Str.len("é")` is 2. And `Str.byte` of a literal at a position in it: a function that goes through a text by
+structural recursion (6.5) computes on a literal, so `refl` proves what it finds there.
 
 ### 5.3 Data types
 

@@ -11,6 +11,7 @@
 //! | read, write, sendto, recvfrom | more than 2^31-1 bytes are an error on macOS and a short count on Linux |
 //! | open | `/proc/self/cmdline` and `/proc/self/environ`, from which `std/env.vow` reads the arguments and the environment, are made up here |
 //! | fsync | `F_FULLFSYNC`, since `fsync` alone does not promise that the disk has the data |
+//! | fcntl | the locks of open files have another number and `struct flock` another order |
 //! | unlink | a directory is `EISDIR`, not `EPERM` |
 //! | open, rename, mkdir, rmdir | which of several errors they report, and `O_CREAT` never opens a directory |
 //! | getdents64 | `getattrlistbulk`, whose entries are rewritten in place. `.` and `..` come last |
@@ -64,6 +65,7 @@ const ENOTDIR: i64 = 20;
 const EISDIR: i64 = 21;
 const EINVAL: i64 = 22;
 const EMFILE: i64 = 24;
+const ENOTTY: i64 = 25;
 const ERANGE: u64 = 34;
 const ENAMETOOLONG: i64 = 36;
 const ENOTEMPTY: i64 = 39;
@@ -83,6 +85,8 @@ const F_SETFD: i64 = 2;
 const F_GETFL: i64 = 3;
 const F_SETFL: i64 = 4;
 const F_FULLFSYNC: i64 = 51;
+const F_OFD_SETLK: i64 = 90;
+const F_OFD_GETLK: i64 = 92;
 const F_DUPFD_CLOEXEC: i64 = 67;
 const O_NONBLOCK: u64 = 4;
 
@@ -608,7 +612,14 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
             fcntl(rt, asm, F_FULLFSYNC);
             let through = asm.label();
             asm.jump_bit(false, 0, 63, through);
-            // Not every file system knows it.
+            // Not every file system knows it. Any other error is that of the disk, which `fsync` might not tell again.
+            let unknown = asm.label();
+            for error in [EOPNOTSUPP, EINVAL, ENOTTY] {
+                asm.put(addsub_imm(false, true, ZR, 0, error as u64));
+                asm.jump_if(Cc::Eq, unknown);
+            }
+            asm.jump(through);
+            asm.bind(unknown);
             asm.put(load(Mem::X, 0, SP, 16));
             rt.checked(asm, "_fsync");
             instead(asm, EOPNOTSUPP as u64, EINVAL);
@@ -867,6 +878,63 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
         // `madvise` only marks the pages there, and they count until the system is short of memory. New ones in their
         // place are what the call gives on Linux.
         SysOp::Discard => rt.map_again(asm),
+        SysOp::Truncate => rt.checked(asm, "_ftruncate"),
+        SysOp::Lock | SysOp::FindLock => {
+            // [16]: the struct flock of macOS: the first byte, the number of bytes, a process, the kind and where the range
+            // counts from. [48]: where the program has its own.
+            let (wrong, called, out) = (asm.label(), asm.label(), asm.label());
+            asm.add_imm(SP, SP, -64);
+            asm.put(store(Mem::X, 2, SP, 48));
+            // Linux takes no process, and no other kinds. A lock to look for is one to read or to write.
+            asm.put(load(Mem::W, 9, 2, 24));
+            asm.jump_not_zero(9, wrong);
+            asm.put(load(Mem::H, 9, 2, 0));
+            asm.put(a64::cmp_imm(9, if op == SysOp::Lock { 2 } else { 1 }));
+            asm.jump_if(Cc::Hi, wrong);
+            asm.put(load(Mem::X, 9, 2, 8));
+            asm.put(load(Mem::X, 10, 2, 16));
+            asm.put(pair(false, 9, 10, SP, 16, Step::None));
+            asm.put(store(Mem::X, ZR, SP, 32));
+            asm.put(load(Mem::H, 9, 2, 0));
+            // 0, 1 and 2 are 1, 3 and 2 there.
+            asm.put(a64::logic(Logic::Orr, false, 9, ZR, 9, Shift::Lsl, 3));
+            asm.mov_imm(10, 0x0002_0301);
+            asm.put(a64::shift_by(Shift::Lsr, 10, 10, 9));
+            asm.put(a64::logic_imm(Logic::And, 10, 10, 0xFF));
+            asm.put(store(Mem::H, 10, SP, 36));
+            asm.put(load(Mem::H, 10, 2, 2));
+            asm.put(store(Mem::H, 10, SP, 38));
+            asm.add_imm(9, SP, 16);
+            fcntl(rt, asm, if op == SysOp::Lock { F_OFD_SETLK } else { F_OFD_GETLK });
+            asm.jump(called);
+            asm.bind(wrong);
+            asm.mov_imm(0, -EINVAL);
+            asm.bind(called);
+            if op == SysOp::FindLock {
+                // 1, 2 and 3 are 0, 2 and 1 here. After an error everything stays what it was.
+                asm.jump_not_zero(0, out);
+                asm.put(load(Mem::X, 2, SP, 48));
+                asm.put(load(Mem::H, 9, SP, 36));
+                asm.put(a64::logic(Logic::Orr, false, 9, ZR, 9, Shift::Lsl, 3));
+                asm.mov_imm(10, 0x0102_0000);
+                asm.put(a64::shift_by(Shift::Lsr, 10, 10, 9));
+                asm.put(a64::logic_imm(Logic::And, 10, 10, 0xFF));
+                asm.put(store(Mem::H, 10, 2, 0));
+                // Where nobody has a lock, only the kind says so.
+                asm.put(a64::cmp_imm(10, 2));
+                asm.jump_if(Cc::Eq, out);
+                asm.put(load(Mem::H, 9, SP, 38));
+                asm.put(store(Mem::H, 9, 2, 2));
+                asm.put(load(Mem::X, 9, SP, 16));
+                asm.put(store(Mem::X, 9, 2, 8));
+                asm.put(load(Mem::X, 9, SP, 24));
+                asm.put(store(Mem::X, 9, 2, 16));
+                asm.put(load(Mem::W, 9, SP, 32));
+                asm.put(store(Mem::W, 9, 2, 24));
+            }
+            asm.bind(out);
+            asm.add_imm(SP, SP, 64);
+        }
         SysOp::Getcwd => {
             // It gives its first operand, or 0 for an error.
             let (there, byte, out) = (asm.label(), asm.label(), asm.label());

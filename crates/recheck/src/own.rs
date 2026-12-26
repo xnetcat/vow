@@ -746,6 +746,7 @@ impl<'g, 'a> Owner<'g, 'a> {
                     Kind::Data { decl, .. } => (decl.params.len(), false),
                     Kind::Prim(op) => (op.arity(), false),
                     Kind::Length => (1, false),
+                    Kind::ByteAt => (4, false),
                     Kind::DataPending | Kind::BuiltinType | Kind::Opaque => {
                         arrows(&g.ty, usize::MAX, &mut mults);
                         (std::mem::take(&mut mults).len(), false)
