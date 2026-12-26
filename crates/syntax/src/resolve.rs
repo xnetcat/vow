@@ -144,6 +144,7 @@ pub(crate) fn resolve_items(
                     loops: Vec::new(),
                     size: false,
                     later: &later,
+                    lemmas: members.iter().filter_map(lemma).collect(),
                     diags,
                 };
                 // Every member is declared before the first body is read. A signature that
@@ -231,6 +232,7 @@ pub(crate) fn resolve_items(
                     loops: Vec::new(),
                     size: false,
                     later: &later,
+                    lemmas: lemma(&d).into_iter().collect(),
                     diags,
                 };
                 if let Some(decl) = r.decl(*d) {
@@ -455,6 +457,14 @@ fn register_header(globals: &mut Globals, h: Header, file: u32) {
     }
 }
 
+/// The name of the lemma that `d` gets for its measure.
+fn lemma(d: &ast::Decl) -> Option<String> {
+    match d {
+        ast::Decl::Fn { kind: FnKind::Total, name, decreases: Some(_), constant: false, .. } => Some(unfold_name(&name.name)),
+        _ => None,
+    }
+}
+
 enum Head {
     /// `K.f..` where this many bytes are the name of a constant `K`.
     Part(usize),
@@ -485,6 +495,8 @@ struct Resolver<'a> {
     size: bool,
     /// The names that this file declares after the current declaration.
     later: &'a HashMap<String, Option<FnKind>>,
+    /// The lemmas `f.unfold` of the functions that are being declared, which are there after them.
+    lemmas: Vec<String>,
     diags: &'a mut Vec<Diag>,
 }
 
@@ -936,7 +948,10 @@ impl<'a> Resolver<'a> {
         if self.diags.len() > MAX_NOTED {
             return;
         }
-        let note = if self.later.contains_key(path) {
+        let note = if self.lemmas.iter().any(|n| n == path) {
+            let whole = if self.lemmas.len() == 1 { "function whose body it is about" } else { "group" };
+            format!("hint: `{path}` is there after the {whole}: a proof that needs it goes there")
+        } else if self.later.contains_key(path) {
             let group = match self.later[path] {
                 Some(FnKind::Proc) => "; procs that call each other go in one group, `rec { proc .. proc .. }`",
                 Some(FnKind::Total) => {

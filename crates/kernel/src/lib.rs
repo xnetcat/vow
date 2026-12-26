@@ -179,9 +179,38 @@ pub(crate) fn group_member(r: &RecDecl, f: &FnDecl) -> Result<(), Diag> {
     if f.kind == FnKind::Total && (f.decreases.is_none() || f.constant) {
         let msg = format!("the fn `{}` in a `rec` group has no measure, so nothing shows that the calls end", f.name);
         let hint = "hint: write `decreases m` before the body, with an `i64` that is smaller at each call of a member";
-        return Err(Diag::new(E_REC_MEMBER, f.span, msg).note(hint));
+        let depth =
+            "hint: a `fn` alone may take a value apart instead, those of a group may not: give each how deep it may go, `d: i64` with \
+             `decreases d`, and call with `d - 1`";
+        return Err(Diag::new(E_REC_MEMBER, f.span, msg).note(hint).note(depth));
     }
     Ok(())
+}
+
+/// What is said of the name `n` that nothing declares.
+pub(crate) fn unknown_global(n: &str) -> String {
+    format!("unknown global `{n}`")
+}
+
+/// `diags` of the group `r`, with a hint where it is a member or its lemma that is not known yet.
+fn known_after(r: &RecDecl, mut diags: Vec<Diag>) -> Vec<Diag> {
+    for d in diags.iter_mut().filter(|d| d.code == E_UNKNOWN_GLOBAL) {
+        let hint = r.members().find_map(|f| {
+            let lemma = unfold_name(&f.name);
+            if d.message == unknown_global(&f.name) {
+                Some(format!(
+                    "hint: a type or a measure in a group mentions no member: what is said about `{}` goes after the group",
+                    f.name
+                ))
+            } else if d.message == unknown_global(&lemma) {
+                Some(format!("hint: `{lemma}` is there after the group: a proof that needs it goes there"))
+            } else {
+                None
+            }
+        });
+        d.notes.extend(hint);
+    }
+    diags
 }
 
 /// `(ghost params) -> Eq(R, f(params), body)`, the unfolding lemma of a `decreases`
@@ -1038,7 +1067,7 @@ impl Env {
         let complete = diags.is_empty();
         let open: Vec<Open> = signed.into_iter().map(|s| self.register(s)).collect();
         if !complete {
-            return Err(once(diags));
+            return Err(known_after(r, once(diags)));
         }
         let measured = open.iter().filter_map(|o| Some((o.sig.name.clone(), o.sig.params.len(), o.sig.decreases.clone()?)));
         let measured: Vec<(Name, usize, TermRef)> = measured.collect();
@@ -1073,7 +1102,7 @@ impl Env {
             }
         }
         if !diags.is_empty() {
-            return Err(once(diags));
+            return Err(known_after(r, once(diags)));
         }
         let mut lemmas = Vec::new();
         for elab in members.iter().filter(|f| f.has_unfold()) {
