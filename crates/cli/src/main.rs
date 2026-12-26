@@ -271,7 +271,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
 fn main() -> ExitCode {
     // One large stack for the whole run: the kernel then checks every declaration inline
     // instead of starting a thread per call.
-    vow_kernel::with_big_stack(run)
+    vow_core::stack::run_program(run)
 }
 
 fn run() -> ExitCode {
