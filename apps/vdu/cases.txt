@@ -1662,15 +1662,15 @@ status	1
 # ours
 run	--files0-from=names	t
 status	1
-run	--files0-from=names0
-out	20\tt/a/b
-out	28\tt/a
-out	4\tone
+run	-b	--files0-from=names0
+out	1023\tone
+out	10242\tt/a/b
+out	11267\tt/a
 status	1
-run	one		t/a
-out	20\tt/a/b
-out	28\tt/a
-out	4\tone
+run	-b	one		t/a
+out	1023\tone
+out	10242\tt/a/b
+out	11267\tt/a
 status	1
 run	--files0-from=-
 in	\x00
