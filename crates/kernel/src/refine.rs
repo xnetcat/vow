@@ -60,7 +60,7 @@ impl Checker<'_> {
         let binders = vec![REFINED_VALUE.into(), "_".into()];
         let arm = Arm { ctor: REFINED.into(), binders, mults: Vec::new(), body, span };
         let motive = Some(Motive { name: FIELD_MOTIVE.into(), body: ty });
-        self.match_on(ctx, (&se.clone(), se, sty), &None, &motive, &[arm], false, span, None, mode, Pos::Other).map(|r| r.0)
+        self.match_on(ctx, (&se.clone(), se, sty), &None, &motive, &[arm], false, span, None, mode, Pos::Other, false).map(|r| r.0)
     }
 
     /// `se`, a value of the type `sty`, without the refinements around it until `done` is true of its
