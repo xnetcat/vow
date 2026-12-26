@@ -239,7 +239,7 @@ fn of_decl(d: &Decl, globals: &Globals, vis: Vis) -> Vec<(String, Implied)> {
     let is_type = |n: &str| own == Some(n) || is_type_name(n, globals, vis);
     let gives = |params: &[P], ty: &Expr| gives(ty, &|n| params.iter().any(|(_, p, _)| *p == n));
     match d {
-        Decl::Fn { name, params, decreases, ret, body, .. } => {
+        Decl::Fn { kind, name, params, decreases, ret, body, .. } => {
             let params = listed(params);
             let body = match &body.kind {
                 ExprKind::Block(Block { stmts, tail }) if stmts.is_empty() => &**tail,
@@ -248,7 +248,7 @@ fn of_decl(d: &Decl, globals: &Globals, vis: Vis) -> Vec<(String, Implied)> {
             let shown = if is_sort(ret) && decreases.is_none() { all_shown(body, &is_type) } else { HashSet::new() };
             let renames = matches!(body.kind, ExprKind::Call { .. }) && params.iter().all(|(_, p, _)| shown.contains(p));
             let i = Implied { renames, ..of_params(&params, gives(&params, ret), &all_shown(ret, &is_type), &is_type) };
-            let unfold = decreases.iter().map(|_| {
+            let unfold = decreases.iter().filter(|_| *kind == FnKind::Total).map(|_| {
                 // It has the parameters of the function and gives a proof.
                 (format!("{}{UNFOLD_SUFFIX}", name.name), Implied { first: 0, gives: Gives::Other, ..i })
             });
@@ -330,9 +330,13 @@ fn names_of(d: &Decl) -> Vec<(String, Names)> {
     // A type of results marks the names of its parameters (`crate::foreign`).
     let names = |params: &[Param]| -> Names { params.iter().map(|p| p.name.name.trim_start_matches('%').to_string()).collect() };
     match d {
-        Decl::Fn { name, params, decreases, .. } => {
+        Decl::Fn { kind, name, params, decreases, .. } => {
             let own = names(params);
-            let unfold = decreases.iter().map(|_| (format!("{}{UNFOLD_SUFFIX}", name.name), own.clone())).collect::<Vec<_>>();
+            let unfold = decreases
+                .iter()
+                .filter(|_| *kind == FnKind::Total)
+                .map(|_| (format!("{}{UNFOLD_SUFFIX}", name.name), own.clone()))
+                .collect::<Vec<_>>();
             [(name.name.clone(), own)].into_iter().chain(unfold).collect()
         }
         Decl::Extern { name, params, .. } | Decl::TypeConst { name, params, .. } => vec![(name.name.clone(), names(params))],
@@ -904,8 +908,8 @@ impl Completer<'_> {
             | ExprKind::Float(_) => {}
             ExprKind::Str(bytes) => self.notes.string(span, bytes),
             ExprKind::Condition(e) | ExprKind::Holds(e) => self.expr(e),
-            ExprKind::Loop { vars, ret, body } => {
-                let short = self.notes.counted(vars, ret, body, span);
+            ExprKind::Loop { vars, ret, ends, body } => {
+                let short = self.notes.counted(vars, ret, body, span).filter(|_| matches!(ends, Rounds::Unsaid));
                 for v in vars.iter_mut() {
                     self.expr(&mut v.init);
                 }
@@ -936,6 +940,7 @@ impl Completer<'_> {
                     self.notes.facts(&all, starts, span.start + 4, ret.span.end, Some(span), " = auto");
                 }
                 let names = vars.iter().map(|v| v.name.name.clone()).collect();
+                ends.measure_mut().into_iter().for_each(|m| self.expr(m));
                 self.loops.push((Implied { params: count(vars.len()), facts: count(facts), ..Implied::default() }, names));
                 self.expr(body);
                 self.loops.pop();

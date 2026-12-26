@@ -349,6 +349,7 @@ fn assembled(d: &DataDecl) -> Vec<Mutant> {
                 export: false,
                 constant: false,
                 decreases: None,
+                ends: vow_core::Ends::Unsaid,
                 span: Span::NONE,
             }),
         }

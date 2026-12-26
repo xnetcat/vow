@@ -256,6 +256,24 @@ fn vdiff_changes_only_regular_files_of_the_directory() {
     assert!(inside.join("l").symlink_metadata().expect("the link").is_symlink());
 }
 
+/// Two new files whose names differ in capitals alone. Most disks of macOS take them for one: then the second does not take the place of the first.
+#[test]
+fn vdiff_makes_no_new_file_over_another_one() {
+    let p = Place::new("capitals", &["vdiff"]);
+    p.write("Probe", "", 0o644);
+    let one = p.files.join("probe").exists();
+    let patch = "--- /dev/null\n+++ A.txt\n@@ -0,0 +1 @@\n+first\n--- /dev/null\n+++ a.txt\n@@ -0,0 +1 @@\n+second\n";
+    let (_, err, status) = say(Command::new(p.top.path("vdiff")).arg("--apply"), &[], patch.as_bytes(), &p.files);
+    assert_eq!(p.read("A.txt"), "first\n");
+    if one {
+        assert!(err.starts_with("vdiff: a.txt: File exists\nvdiff: a.txt stays as it is; its new content is in .vdiff"), "{err}");
+        let left = err.trim_end().rsplit(' ').next().expect("a name");
+        assert_eq!((p.read(left).as_str(), status), ("second\n", Some(2)));
+    } else {
+        assert_eq!((p.read("a.txt").as_str(), err.as_str(), status), ("second\n", "", Some(0)));
+    }
+}
+
 #[test]
 fn vdiff_does_what_a_patch_of_git_says_without_lines() {
     let p = Place::new("git_patch", &["vdiff"]);
@@ -292,45 +310,154 @@ fn vdiff_does_what_a_patch_of_git_says_without_lines() {
     assert_eq!((p.names(), p.read("tool")), (vec!["both".into(), "gone".into(), "tool".into()], "1\n".into()));
 }
 
-/// Kills a tool before the system call `n` of its first thread: whether it came that far.
+/// Runs a tool and stops it before and after each system call of its first thread: `at_stop` gets the number of the stop and the process, and says
+/// whether it goes on, or is killed. The status in the end; `None` after a signal. It has 30 seconds.
 #[cfg(target_os = "linux")]
-fn killed_at(command: &mut Command, n: usize) -> bool {
+pub(crate) fn traced(command: &mut Command, mut at_stop: impl FnMut(usize, i32) -> bool) -> Option<i32> {
     use std::os::unix::process::CommandExt;
     extern "C" {
         fn ptrace(request: i64, pid: i64, address: usize, data: usize) -> i64;
         fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+        fn alarm(seconds: u32) -> u32;
+        fn signal(number: i32, what: usize) -> usize;
     }
     const TRACE_ME: i64 = 0;
     const KILL: i64 = 8;
     const SYSTEM_CALL: i64 = 24;
-    // SAFETY: a system call that only marks the new process, between `fork` and `exec`.
+    const SIGTRAP: i32 = 5;
+    const SIGXFSZ: i32 = 25;
+    // SAFETY: system calls that only change the new process, between `fork` and `exec`: a file that gets too large is an error for it, no signal (1: SIG_IGN).
     unsafe {
-        command.pre_exec(|| if ptrace(TRACE_ME, 0, 0, 0) == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) });
+        command.pre_exec(|| {
+            signal(SIGXFSZ, 1);
+            alarm(30);
+            if ptrace(TRACE_ME, 0, 0, 0) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
     }
     // `waitpid` below waits for it: `Child::wait` does not know a process that stopped.
     #[allow(clippy::zombie_processes)]
-    let child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("start");
+    let child = command.stdin(Stdio::null()).spawn().expect("start");
     let pid = child.id() as i32;
     let mut status = 0;
-    let mut stops = 0;
-    // It stops first at its start, then before and after each call.
-    loop {
+    // It stops first at its start.
+    for stop in 0.. {
         // SAFETY: `status` is there for the answer, and `pid` is our own child, which nobody else waits for.
         assert_eq!(unsafe { waitpid(pid, &mut status, 0) }, pid);
         if status & 0xff != 0x7f {
-            return false;
+            break;
         }
-        if stops == 2 * n + 1 {
-            // SAFETY: as above; the process is stopped before a call.
+        if !at_stop(stop, pid) {
+            // SAFETY: as above; the process is stopped.
             unsafe {
                 ptrace(KILL, pid as i64, 0, 0);
                 waitpid(pid, &mut status, 0);
             }
-            return true;
+            return None;
         }
-        stops += 1;
+        // A signal that is not from the tracing, as that of the alarm, is passed on.
+        let sent = (status >> 8) & 0xff;
+        let sent = if sent == SIGTRAP { 0 } else { sent as usize };
         // SAFETY: as above.
-        assert_eq!(unsafe { ptrace(SYSTEM_CALL, pid as i64, 0, 0) }, 0);
+        assert_eq!(unsafe { ptrace(SYSTEM_CALL, pid as i64, 0, sent) }, 0);
+    }
+    (status & 0x7f == 0).then_some((status >> 8) & 0xff)
+}
+
+/// Kills a tool before the system call `n` of its first thread: whether it came that far.
+#[cfg(target_os = "linux")]
+fn killed_at(command: &mut Command, n: usize) -> bool {
+    let mut far = false;
+    traced(command.stdout(Stdio::null()).stderr(Stdio::null()), |stop, _| {
+        far = stop == 2 * n + 1;
+        !far
+    });
+    far
+}
+
+/// A file that can only be written over is cut off when that fails half way: the whole new content stays beside it, and the message names it.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_copy_that_fails_half_way_keeps_the_whole_one() {
+    extern "C" {
+        fn prlimit(pid: i32, resource: i32, new: *const [u64; 2], old: *mut [u64; 2]) -> i32;
+    }
+    const FILE_SIZE: i32 = 1;
+    let p = Place::new("half", &["vsed", "vreplace", "vtoml", "vproto"]);
+    let old = text(3000);
+    p.write("shut/real", &old, 0o664);
+    std::fs::set_permissions(p.files.join("shut"), std::fs::Permissions::from_mode(0o555)).expect("rights");
+    symlink("shut/real", p.files.join("over")).expect("a link");
+    let fields: String = (1..100).map(|n| format!("int32 f{n} = {n}; ")).collect();
+    p.write("a.proto", format!("syntax = \"proto3\"; message M {{ {fields} }}"), 0o644);
+    let made = p.run("vproto", &["a.proto"]).0;
+    let before = p.names();
+    let tools: [(&str, &[&str], String); 4] = [
+        ("vsed", &["-i", "--follow-symlinks", "s/a/b/g", "over"], old.replace('a', "b")),
+        ("vreplace", &["a", "b", "over"], old.replace('a', "b")),
+        ("vtoml", &["set", "over", "k", "2"], old.replace("k = 1", "k = 2")),
+        ("vproto", &["a.proto", "-o", "over"], made),
+    ];
+    if std::fs::write(p.files.join("shut/probe"), "").is_ok() {
+        return; // Root can make a file everywhere, and nothing is written over.
+    }
+    for (tool, args, new) in tools {
+        std::fs::write(p.files.join("shut/real"), &old).expect("the old file");
+        let said = p.top.path("said");
+        let mut limited = false;
+        let mut command = Command::new(p.top.path(tool));
+        command.args(args).current_dir(&p.files).stderr(std::fs::File::create(&said).expect("a file"));
+        let status = traced(&mut command, |_, pid| {
+            if !limited && std::fs::metadata(p.files.join("shut/real")).expect("the file").len() == 0 {
+                // SAFETY: the limit is there to be read, and the old one is not asked for.
+                assert_eq!(unsafe { prlimit(pid, FILE_SIZE, &[4096, 4096], std::ptr::null_mut()) }, 0);
+                limited = true;
+            }
+            true
+        });
+        let err = std::fs::read_to_string(&said).expect("what it said");
+        assert!(limited && status.is_some_and(|n| n != 0) && err.contains("File too large"), "{tool}: {status:?} {err}");
+        assert_eq!(p.read("over").len(), 4096, "{tool}");
+        let left: Vec<String> = p.names().into_iter().filter(|name| !before.contains(name)).collect();
+        assert_eq!(left.len(), 1, "{tool}: {left:?}\n{err}");
+        assert!(p.read(&left[0]) == new && err.contains(&format!("the whole new content is in {}", left[0])), "{tool}: {left:?}\n{err}");
+        std::fs::remove_file(p.files.join(&left[0])).expect("to remove it");
+    }
+    std::fs::set_permissions(p.files.join("shut"), std::fs::Permissions::from_mode(0o755)).expect("rights");
+}
+
+/// `vdiff --apply` makes an empty file for a new one, and then puts the content in its place. If that fails it takes away the empty one, and no other.
+#[test]
+#[cfg(target_os = "linux")]
+fn vdiff_takes_back_only_its_own_file() {
+    let p = Place::new("own", &["vdiff"]);
+    p.write("p", "--- /dev/null\n+++ new\n@@ -0,0 +1 @@\n+first\n", 0o644);
+    let new = p.files.join("new");
+    for another in [false, true] {
+        let said = p.top.path("said");
+        let mut done = false;
+        let mut command = Command::new(p.top.path("vdiff"));
+        command.args(["--apply", "p"]).current_dir(&p.files).stderr(std::fs::File::create(&said).expect("a file"));
+        let status = traced(&mut command, |_, _| {
+            if !done && new.exists() {
+                for name in p.names().iter().filter(|name| name.starts_with(".vdiff")) {
+                    std::fs::remove_file(p.files.join(name)).expect("to remove it");
+                }
+                if another {
+                    std::fs::remove_file(&new).expect("to remove it");
+                    std::fs::write(&new, "").expect("a file");
+                }
+                done = true;
+            }
+            true
+        });
+        let err = std::fs::read_to_string(&said).expect("what it said");
+        assert!(done && err.contains("vdiff: new: No such file or directory\n"), "{err}");
+        assert_eq!((status, new.exists()), (Some(2), another), "{err}");
+        assert_eq!(err.contains("vdiff: new is a file that another program put there, and stays\n"), another, "{err}");
     }
 }
 

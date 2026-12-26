@@ -58,6 +58,9 @@ pub const E_OWN_VIEW: &str = "E2560";
 pub const E_STATEMENT: &str = "E4109";
 pub const E_NO_STATEMENT: &str = "E4110";
 
+pub const E_ENDS: &str = "E2706";
+pub const E_ROUNDS: &str = "E2707";
+
 /// Every code with a one-line meaning.
 pub const ALL: &[(&str, &str)] = &[
     (E_INTERNAL, "internal failure of the rechecker (a bug in it); the declaration is not verified"),
@@ -92,7 +95,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_CONTINUE_ARITY, "a continue whose argument count differs from the loop's variable count"),
     (E_AUTO_GOAL, "an auto whose goal is not an arithmetic fact"),
     (E_AUTO_UNPROVED, "an auto goal the solver did not prove from the facts in scope"),
-    (E_DECREASES, "a decreases measure on a proc, or a recursive occurrence that is not a full call"),
+    (E_DECREASES, "a recursive occurrence that is not a full call, in a function with a measure"),
     (E_DECREASES_UNPROVED, "a recursive call whose measure the solver did not show to decrease and stay non-negative"),
     (E_SCRUT_TY, "a match's recorded scrutinee type that is not the scrutinee's type"),
     (E_PROJECTION, "a projection used at run time without all its arguments, or with a linear result outside place position"),
@@ -114,4 +117,6 @@ pub const ALL: &[(&str, &str)] = &[
     (E_OWN_VIEW, "second ownership checker: a view leaves the scope of what it is a part of, is a part of what `-> ref` does not name, or needs a block of the heap"),
     (E_STATEMENT, "the statement of a declaration that was checked is not the one in the file"),
     (E_NO_STATEMENT, "a declaration that was checked is not in the file, or one in the file was not checked"),
+    (E_ENDS, "second checker: a proc that is said to end, or to go on only in loops with `forever`, and has a place that may not"),
+    (E_ROUNDS, "second checker: a `continue` where the measure of the loop is not shown to get smaller"),
 ];

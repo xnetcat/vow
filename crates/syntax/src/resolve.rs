@@ -29,7 +29,7 @@ use std::rc::Rc;
 use vow_core::builtins::*;
 use vow_core::{
     Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Form, Lends, Link, LoopVar, Motive, Mult, Name, Param,
-    RecDecl, Run, Span, Term, TermRef, TypeConstDecl,
+    RecDecl, Rounds, Run, Span, Term, TermRef, TypeConstDecl,
 };
 
 fn name(s: &str) -> Name {
@@ -624,7 +624,7 @@ impl<'a> Resolver<'a> {
 
     /// The function `d`, for which [`Resolver::declare_function`] returned `ok`.
     fn function(&mut self, d: ast::Decl, ok: bool) -> Option<FnDecl> {
-        let ast::Decl::Fn { kind, name: id, params, ret, lends, decreases, body, export, needs: _, constant, span } = d else {
+        let ast::Decl::Fn { kind, name: id, params, ret, lends, decreases, ends, body, export, needs: _, constant, span } = d else {
             return None;
         };
         if constant {
@@ -638,7 +638,7 @@ impl<'a> Resolver<'a> {
         let measure = decreases.iter().map(|m| (m, n));
         let deep = self.too_deep(types.chain([(&ret, n), (&body, n)]).chain(measure));
         // `f.unfold` is declared after `f`'s body, which therefore cannot use it.
-        let unfold = decreases.as_ref().filter(|_| ok).map(|m| m.span);
+        let unfold = decreases.as_ref().filter(|_| ok && kind == FnKind::Total).map(|m| m.span);
         if deep {
             if let Some(at) = unfold {
                 self.declare_unfold(&id.name, count(n), at);
@@ -661,7 +661,7 @@ impl<'a> Resolver<'a> {
         }
         let host = if export { Some("an `export`") } else { None };
         let lends = self.lends(lends.as_ref(), &params, host);
-        Some(FnDecl { kind, name: name(&id.name), params: core_params, ret, lends, body, export, decreases, constant, span })
+        Some(FnDecl { kind, name: name(&id.name), params: core_params, ret, lends, body, export, decreases, ends, constant, span })
     }
 
     /// Reports the first part of the value `e` of the constant `name` that is not known before the program
@@ -1219,7 +1219,7 @@ impl<'a> Resolver<'a> {
                 }
                 acc.unwrap_or_else(|| hole(span))
             }
-            ExprKind::Loop { vars, ret, body } => self.loop_expr(vars, ret, body, span),
+            ExprKind::Loop { vars, ret, ends, body } => self.loop_expr(vars, ret, ends, body, span),
             ExprKind::Continue { args, .. } => {
                 let args = self.args(args);
                 match self.loops.last() {
@@ -1455,7 +1455,7 @@ impl<'a> Resolver<'a> {
     /// `loop (vars) -> ret { body }`: each initial value and `ret` are in the scope outside
     /// the loop, each variable's type in scope of the earlier variables, and the body in
     /// scope of all of them.
-    fn loop_expr(&mut self, vars: &[ast::LoopVar], ret: &Expr, body: &Expr, span: Span) -> TermRef {
+    fn loop_expr(&mut self, vars: &[ast::LoopVar], ret: &Expr, ends: &ast::Rounds, body: &Expr, span: Span) -> TermRef {
         let inits: Vec<TermRef> = vars.iter().map(|v| self.expr(&v.init)).collect();
         let ret = self.expr(ret);
         let mark = self.locals.len();
@@ -1465,11 +1465,16 @@ impl<'a> Resolver<'a> {
             self.locals.push(v.name.name.clone());
             core_vars.push(LoopVar { mult: v.mult, name: name(&v.name.name), ty, init, span: v.span });
         }
+        let ends = match ends {
+            ast::Rounds::Unsaid => Rounds::Unsaid,
+            ast::Rounds::By(m) => Rounds::By(self.expr(m)),
+            ast::Rounds::Forever => Rounds::Forever,
+        };
         self.loops.push(Some(vars.len()));
         let body = self.expr(body);
         self.loops.pop();
         self.locals.truncate(mark);
-        Rc::new(Term::Loop { vars: core_vars, ret, body, span })
+        Rc::new(Term::Loop { vars: core_vars, ret, ends, body, span })
     }
 
     /// An arm in scope of the proof `proof`, which the program named `with_name`.

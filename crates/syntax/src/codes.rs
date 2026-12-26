@@ -178,6 +178,11 @@ pub const CONST_VALUE: &str = "E0127";
 /// A pattern would give the name of a constant to whatever value is there.
 pub const CONST_PATTERN: &str = "E0128";
 
+/// `ends` or `forever` on a `fn`.
+pub const ENDS_ON_FN: &str = "E2704";
+/// A loop with `ends` and no measure.
+pub const ENDS_WITHOUT_MEASURE: &str = "E2705";
+
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
     (UNEXPECTED_CHAR, "a character that cannot start any token"),
@@ -259,4 +264,6 @@ pub const ALL: &[(&str, &str)] = &[
     (CONST_VALUE, "a `const` with a value that is not made of literals, operators, constructors and other constants, or a list that does not fit its type"),
     (ARGUMENT_NAME, "an argument with a name that is not that of the parameter at its place"),
     (CONST_PATTERN, "the name of a constant in a pattern, which does not compare with it"),
+    (ENDS_ON_FN, "`ends` or `forever` on a `fn`, which always ends"),
+    (ENDS_WITHOUT_MEASURE, "a loop with `ends` that does not say by what"),
 ];

@@ -607,11 +607,15 @@ proc net.connect(a: net.Address, wait: i64) -> io.Open {
   let b = net.encoded(a)?;
   let h = net.socket(a, 1)?;
   net.set_timeout(h, 21, wait);
-  let r = loop () -> io.Done {
+  let r = loop (tries: i64 = io.tries()) -> io.Done {
     match net.connect_once(h, b, 28) {
       ok => break(io.Done.ok),
       // Connecting goes on, and the same call again waits for it.
-      error(code) => if code == io.interrupted() { continue() } else { break(io.Done.error(code)) },
+      error(code) => if code == io.interrupted() && 0 < tries {
+        continue(tries - 1)
+      } else {
+        break(io.Done.error(code))
+      },
     }
   };
   Bytes.drop(b);
@@ -762,10 +766,14 @@ proc net.set_udp_timeout(ref u: net.Udp, ns: i64) -> io.Done {
 proc net.send_to(ref u: net.Udp, a: net.Address, ref s: Str) -> io.Done {
   let mk(h) = u;
   let b = net.encoded(a)?;
-  let r = loop () -> io.Done {
+  let r = loop (tries: i64 = io.tries()) -> io.Done {
     match net.send_to_once(h, b, 28, s, 0, Str.len(s)) {
       ok(count) => break(io.Done.ok),
-      error(code) => if code == io.interrupted() { continue() } else { break(io.Done.error(code)) },
+      error(code) => if code == io.interrupted() && 0 < tries {
+        continue(tries - 1)
+      } else {
+        break(io.Done.error(code))
+      },
     }
   };
   Bytes.drop(b);

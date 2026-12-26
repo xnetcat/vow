@@ -36,7 +36,7 @@ vow-cli:test:again	80
 vow-cli:test:short	67
 vow-backend:test:simd	61
 vow-cli:test:fmt	61
-vow-cli:test:apps	300
+vow-cli:test:apps	400
 vow-recheck:test:agreement	33
 vow-recheck:test:fuzz	15
 vow-cli:test:tools	10

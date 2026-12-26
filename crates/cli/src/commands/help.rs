@@ -35,6 +35,9 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--json", "--json        print one JSON document on stdout instead of text"),
     ("--no-cache", "--no-cache    check every declaration, reading and writing no proof cache"),
     ("--no-recheck", "--no-recheck  check with the kernel alone, without the second checker"),
+    ("--ends", "--ends        say which `proc`s end, and what is in the way in the others"),
+    ("--stack", "--stack       say how much stack each thread needs, and which recursion has no bound"),
+    ("--most", "--most BYTES  with --stack: more than that, as in 65536 or 64K, is an error"),
     ("--no-opt", "--no-opt      do not optimise the generated code"),
     ("--no-simd", "--no-simd     use no vector instructions: for WebAssembly engines without simd128"),
     (
@@ -121,10 +124,10 @@ const COMMON: &[&str] = &["--json", "--no-cache", "--no-recheck", "--no-opt", "-
 pub const ALL: &[Command] = &[
     Command {
         name: "check",
-        usage: "  vow check FILE [--window] [--stack [--most BYTES]] [--json] [--watch] [--no-cache] [--no-recheck]",
+        usage: "  vow check FILE [--window] [--ends] [--stack [--most BYTES]] [--json] [--watch] [--no-cache] [--no-recheck]",
         about: "Checks a program and builds nothing. FILE is its root file; the files it imports are loaded with it.
 Exit status: 0 it is right, 1 diagnostics, 2 usage or IO error.",
-        options: &["--window", "--stack", "--most", "--json", "--watch", "--no-cache", "--no-recheck"],
+        options: &["--window", "--ends", "--stack", "--most", "--json", "--watch", "--no-cache", "--no-recheck"],
         example: "vow check prog.vow",
     },
     Command {

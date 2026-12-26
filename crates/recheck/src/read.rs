@@ -6,7 +6,7 @@
 //! or a text with values in a statement is [`Unread`], which is reported and never taken for equal.
 
 use vow_core::builtins::{REFINED, REFINED_VALUE};
-use vow_core::{Mult, Span};
+use vow_core::{Ends, Mult, Span};
 
 use crate::foreign::{structure, Procedure};
 use crate::text;
@@ -111,7 +111,9 @@ pub(crate) struct Function<'s> {
     /// `-> ref T`, with the names of `-> ref(a, b) T`.
     pub lends: Option<Vec<&'s str>>,
     pub needs: Vec<(String, Vec<Expr<'s>>)>,
+    /// Of a proc the measure after `ends by`.
     pub decreases: Option<Expr<'s>>,
+    pub ends: Ends,
     pub link: Link,
 }
 
@@ -566,6 +568,7 @@ impl<'s> Reader<'s> {
                     lends: None,
                     needs: Vec::new(),
                     decreases: None,
+                    ends: Ends::Unsaid,
                     link: Link::Body,
                 };
                 let (name, span) = (self.name.clone(), self.span(from));
@@ -734,18 +737,39 @@ impl<'s> Reader<'s> {
                 }
             }
         }
-        Ok(Function { is_proc, export, params, ret, lends, needs, decreases, link: Link::Body })
+        let mut ends = Ends::Unsaid;
+        let mut decreases = decreases;
+        if is_proc && self.word("forever") {
+            ends = Ends::Forever;
+        } else if is_proc && self.word("ends") {
+            ends = Ends::Always;
+            if self.word("by") {
+                decreases = Some(self.expr()?);
+            }
+        }
+        Ok(Function { is_proc, export, params, ret, lends, needs, decreases, ends, link: Link::Body })
     }
 
     /// `where lo: a, b`: ghost parameters.
     fn conditions(&mut self, params: &mut Vec<Param<'s>>) -> R<()> {
         if self.word("where") {
             params.push(self.condition()?);
-            while self.sign(",") {
+            while self.sign(",") && !self.after_conditions() {
                 params.push(self.condition()?);
             }
         }
         Ok(())
+    }
+
+    /// Whether what stands here follows on conditions that end with a comma. `ends` and `forever` can be the names of variables.
+    fn after_conditions(&self) -> bool {
+        let next = self.toks.get(self.at + 1).map(|t| &t.tok);
+        match self.peek() {
+            Tok::Sign("{" | ";" | "=") | Tok::Word("decreases" | "needs") => true,
+            Tok::Word("ends") => matches!(next, Some(Tok::Word("by") | Tok::Sign("{"))),
+            Tok::Word("forever") => matches!(next, Some(Tok::Sign("{"))),
+            _ => false,
+        }
     }
 
     fn condition(&mut self) -> R<Param<'s>> {
