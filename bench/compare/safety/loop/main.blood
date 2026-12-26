@@ -1,0 +1,8 @@
+namespace prog
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let n = (std.os.args().len() + 1) * 5
+    let i: u64 = 0
+    while i != n { i = i.wrapping_add(2) }
+    std.sys.Stdio.write_out("$i\n")?
+}

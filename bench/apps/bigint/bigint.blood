@@ -1,0 +1,89 @@
+// The same with `std.bigint` of Blood. It has no gcd and no power modulo a number: both are written here with its `div_rem`.
+namespace bigint
+
+fn power(x: u64, n: u32, more: u64) -> std.bigint.BigInt {
+    std.bigint.BigInt.from_u64(x).pow(n).add(std.bigint.BigInt.from_u64(more))
+}
+
+fn show(a: std.bigint.BigInt, sum: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let s = a.to_str()
+    std.sys.Stdio.write_out("${s[0..std.num.min(s.len(), 40)]} $sum\n")?
+}
+
+fn gcd(x: std.bigint.BigInt, y: std.bigint.BigInt) -> std.bigint.BigInt fails { std.DivByZero } {
+    let a = x.clone()
+    let b = y.clone()
+    while b.bit_len() != 0 {
+        let (_, r) = a.div_rem(b)?
+        a = move b
+        b = move r
+    }
+    a
+}
+
+fn powmod(x: std.bigint.BigInt, e: std.bigint.BigInt, m: std.bigint.BigInt) -> std.bigint.BigInt fails { std.DivByZero } {
+    let bits = e.to_str_radix(2)
+    let (_, base) = x.div_rem(m)?
+    let r = std.bigint.BigInt.from_u64(1)
+    for b in std.bytes.of_str(bits) {
+        let (_, q) = r.mul(r).div_rem(m)?
+        r = move q
+        if b == '1' {
+            let (_, t) = r.mul(base).div_rem(m)?
+            r = move t
+        }
+    }
+    r
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.DivByZero, std.Malformed } {
+    let args = std.os.args()
+    let which = if args.is_empty() { "mul long div text parse powmod gcd" } else { args[0].clone() }
+    let x = power(3, 2000, 1)
+    let y = power(7, 1100, 2)
+    if which.contains("mul") {
+        let sum: u64 = 0
+        for _ in 0..20000u64 { sum += x.mul(y).bit_len() }
+        show(x.mul(y), sum)?
+    }
+    if which.contains("long") {
+        let a = power(3, 200000, 1)
+        let b = power(7, 100000, 2)
+        let sum: u64 = 0
+        for _ in 0..4u64 { sum += a.mul(b).bit_len() }
+        show(a.mul(b), sum)?
+    }
+    if which.contains("div") {
+        let p = x.mul(y)
+        let sum: u64 = 0
+        for _ in 0..20000u64 { sum += p.div(y)?.bit_len() }
+        show(p.div(y)?, sum)?
+    }
+    if which.contains("text") {
+        let a = power(3, 20000, 1)
+        let sum: u64 = 0
+        for i in 0..100u64 { sum += a.to_str().byte(50 * i).to_u64() }
+        show(a, sum)?
+    }
+    if which.contains("parse") {
+        let s = power(3, 20000, 1).to_str()
+        let sum: u64 = 0
+        for _ in 0..100u64 { sum += std.bigint.BigInt.parse(s)?.bit_len() }
+        show(std.bigint.BigInt.from_u64(sum), sum)?
+    }
+    if which.contains("powmod") {
+        let m = power(3, 1291, 2)
+        let e = power(5, 880, 0)
+        let sum: u64 = 0
+        for _ in 0..10u64 { sum += powmod(y, e, m)?.bit_len() }
+        show(powmod(y, e, m)?, sum)?
+    }
+    if which.contains("gcd") {
+        let z = power(5, 300, 4)
+        let a = x.mul(z)
+        let b = y.mul(z)
+        let sum: u64 = 0
+        for _ in 0..1000u64 { sum += gcd(a, b)?.bit_len() }
+        show(gcd(a, b)?, sum)?
+    }
+}

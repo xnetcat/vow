@@ -1,0 +1,8 @@
+namespace prog
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let table = Vec.filled<i64>(8, 5)
+    let key = (std.os.args().len() + 1).to_i64() * 400000000000000000 + 1
+    let bucket = key * 31 % 8
+    std.sys.Stdio.write_out("${table[bucket.to_u64()]}\n")?
+}

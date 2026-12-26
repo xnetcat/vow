@@ -1,0 +1,39 @@
+// A hash map from numbers to numbers: three million updates, three million lookups of which
+// half find nothing, half a million removals and a million more updates.
+namespace maps
+
+fn next(x: i64) -> i64 { (x * 1366 + 150889) % 714025 }
+
+fn count(mut m: Map<i64, i64>, seed: i64, n: i64) -> i64 {
+    let x = seed
+    for i in 0..n {
+        x = next(x)
+        let _ = m.update_or_insert(x % 250000, { => i % 7 }, { mut c => c += i % 7 })
+    }
+    x
+}
+
+fn report(m: Map<i64, i64>, sum: i64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let all: i64 = 0
+    m.for_each { k, c => all += k * c }
+    std.sys.Stdio.write_out("$sum\n${m.len()}\n$all\n")?
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let m = Map.new<i64, i64>()
+    let x = count(mut m, 5, 3000000)
+    let sum: i64 = 0
+    for _ in 0..3000000 {
+        x = next(x)
+        if m.get_view(x % 500000) is .Some(c) { sum += c }
+    }
+    report(m, sum)?
+    sum = 0
+    for _ in 0..500000 {
+        x = next(x)
+        if m.remove(x % 250000) is .Some(c) { sum += c }
+    }
+    report(m, sum)?
+    let _ = count(mut m, x, 1000000)
+    report(m, 0)?
+}

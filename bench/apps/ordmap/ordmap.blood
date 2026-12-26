@@ -1,0 +1,47 @@
+// The same with `std.BTreeMap` of Blood, which has no iterator that can stop: the next key is asked for with ranges that grow.
+namespace ordmap
+
+fn next(x: i64) -> i64 { (x.wrapping_mul(1103515245) + 12345) & 2147483647 }
+
+// The first key after `k`: in the next 16, else in twice as many, and so on.
+fn after(m: std.BTreeMap<i64, i64>, k: i64) -> i64 {
+    let width: i64 = 16
+    while width < 4294967296 {
+        let first: i64 = -1
+        m.for_each_range(.Excluded(k), .Included(k + width)) { key, _ => if first < 0 { first = key } }
+        if first >= 0 { return first }
+        width *= 2
+    }
+    0
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let m = std.BTreeMap.new<i64, i64>()
+    let x: i64 = 5
+    let sum: i64 = 0
+    for i in 0..1000000i64 {
+        m.insert(x >> 8, i)
+        x = next(x)
+    }
+    for _ in 0..1000000u64 {
+        let k = x >> 8
+        let a = m.get_cloned(k) ?? 0
+        sum = sum.wrapping_mul(3) ^ (a + after(m, k))
+        x = next(x)
+    }
+    for _ in 0..100000u64 {
+        let k = x >> 8
+        let a: i64 = 0
+        m.for_each_range(.Included(k), .Excluded(k + 1000)) { key, v => a += key + v }
+        sum = sum.wrapping_mul(3) ^ a
+        x = next(x)
+    }
+    x = 5
+    for _ in 0..500000u64 {
+        if m.remove(x >> 8) is .Some(v) { sum = sum.wrapping_add(v) }
+        x = next(x)
+    }
+    let all: i64 = 0
+    m.for_each { k, v => all = all.wrapping_mul(3) ^ (k + v) }
+    std.sys.Stdio.write_out("$sum\n${m.len()}\n$all\n")?
+}

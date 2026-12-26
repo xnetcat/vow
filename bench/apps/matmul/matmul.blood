@@ -1,0 +1,45 @@
+// 400x400 integer matrices in flat arrays: a = (a * b) mod 1009, eight times.
+// Prints the trace after every multiplication and a checksum of the final matrix.
+namespace matmul
+
+const N: u64 = 400
+const CELLS: u64 = N * N
+
+fn random_matrix(seed: i64) -> Vec<i64> {
+    let x = seed
+    let a = Vec.with_capacity<i64>(CELLS)
+    for _ in 0..CELLS {
+        x = (x * 1366 + 150889) % 714025
+        a.push(x % 1009)
+    }
+    a
+}
+
+fn add_row(mut row: [i64], brow: [i64], f: i64) requires row.len == brow.len {
+    for j in 0..row.len() { row[j] += f * brow[j] }
+}
+
+fn multiply(a: [i64], b: [i64]) -> Vec<i64> {
+    let c = Vec.filled<i64>(CELLS, 0)
+    for i in 0..N {
+        for k in 0..N {
+            add_row(mut c.slice_mut(i * N, i * N + N), b[k * N..k * N + N], a[i * N + k])
+        }
+    }
+    c
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let b = random_matrix(2)
+    let a = random_matrix(1)
+    for _ in 0..8 {
+        a = multiply(a, b)
+        for x in mut a { x %= 1009 }
+        let trace: i64 = 0
+        for i in 0..N { trace += a[i * (N + 1)] }
+        std.sys.Stdio.write_out("$trace\n")?
+    }
+    let h: i64 = 7
+    for x in a { h = (h * 31 + x) % 1000003 }
+    std.sys.Stdio.write_out("$h\n")?
+}

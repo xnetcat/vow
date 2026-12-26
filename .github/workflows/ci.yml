@@ -32,6 +32,7 @@ jobs:
       - run: python3 ci/check_links.py
       - run: python3 ci/arm_orders.py
       - run: python3 ci/trusted.py
+      - run: python3 bench/compare/run.py --check
 
   clippy:
     runs-on: ubuntu-24.04

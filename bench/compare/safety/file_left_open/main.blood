@@ -1,0 +1,10 @@
+namespace prog
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = 0
+    for _ in 0..100u64 {
+        let f = std.sys.Fs.open("/dev/null", .Read)?
+        n += 1
+    }
+    std.sys.Stdio.write_out("$n\n")?
+}

@@ -1,0 +1,32 @@
+// Counts the lines, words and bytes of the file named in the first argument. A word is a
+// longest run of bytes that are not spaces. The file is read in pieces of 64 KiB.
+namespace wc
+
+@inline
+fn is_space(b: u8) -> bool { b == 32 || (b >= 9 && b <= 13) }
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(std.os.args()[0], .Read)?
+    defer std.sys.Fs.close(move fd) catch { std.sys.IoError { .. } => () }
+    let buffer = std.bytes.Bytes.with_capacity(65536)
+    let lines: u64 = 0
+    let words: u64 = 0
+    let bytes: u64 = 0
+    let inside = false
+    while true {
+        buffer.clear()
+        let count = std.sys.Fs.read_some_max(fd, mut buffer, 65536)?
+        if count == 0 { break }
+        for b in buffer.view_of() {
+            if is_space(b) {
+                if b == '\n' { lines += 1 }
+                inside = false
+            } else {
+                if !inside { words += 1 }
+                inside = true
+            }
+        }
+        bytes += count
+    }
+    std.sys.Stdio.write_out("$lines\n$words\n$bytes\n")?
+}

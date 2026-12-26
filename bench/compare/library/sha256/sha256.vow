@@ -1,0 +1,29 @@
+// The SHA-256 of 64 MiB, eight times, each time of the text with the last hash in front.
+import "std/crypto/sha2.vow";
+import "std/encoding.vow";
+
+proc main() -> i64 {
+  let s = loop (i: i64 = 0, s: Str = "") -> Str {
+    if i < 1048576 {
+      continue(
+        i + 1, Str.concat(s, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+/")
+      )
+    } else {
+      break(s)
+    }
+  };
+  let h = loop (i: i64 = 0, h: Str = "") -> Str {
+    if i < 8 {
+      let k = sha2.add(sha2.new(256), h);
+      Str.drop(h);
+      let k = sha2.add(k, s);
+      continue(i + 1, sha2.finish(k))
+    } else {
+      break(h)
+    }
+  };
+  std.print_line(encoding.hex(h));
+  Str.drop(h);
+  Str.drop(s);
+  0
+}

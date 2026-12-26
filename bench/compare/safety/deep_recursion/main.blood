@@ -1,0 +1,16 @@
+namespace prog
+
+enum List { End, More { x: i64, rest: Box<List> } }
+
+fn sum(l: List) -> i64 {
+    match l {
+        .End => 0
+        .More { x, rest } => x ^ sum(rest.view()).wrapping_mul(3)
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let l: List = .End
+    for i in 0..(std.os.args().len() + 1).to_i64() * 3000000 { l = .More { x: i, rest: Box.new(move l) } }
+    std.sys.Stdio.write_out("${sum(l)}\n")?
+}

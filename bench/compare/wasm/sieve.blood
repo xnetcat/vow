@@ -1,0 +1,23 @@
+/// The sum of the primes below 1,000,000.
+namespace sieve
+
+const N: u64 = 1000000
+
+@export("compute")
+pub fn compute() -> i64 {
+    let a = Vec.filled<u8>(N, 0)
+    let p: u64 = 2
+    while p * p < N {
+        if a[p] == 0 {
+            let j = p * p
+            while j < N {
+                a[j] = 1
+                j += p
+            }
+        }
+        p += 1
+    }
+    let sum: i64 = 0
+    for i in 2..N { if a[i] == 0 { sum += i.to_i64() } }
+    sum
+}

@@ -1,0 +1,6 @@
+namespace prog
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let s = "café"
+    std.sys.Stdio.write_out("${s[0..std.os.args().len() + 4]}\n")?
+}

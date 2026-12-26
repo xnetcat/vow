@@ -8,8 +8,11 @@ on 4-byte floats) are for vector instructions. `run.py` builds them, checks that
 prints the same bytes, and measures them.
 
 `apps/` has seven more, for one module of the library each: `base64`, `bigint`, `deque`, `gzip`, `heap`, `ordmap` and `regex`, in
-Vow and in Rust only, against the crates that people use for it or Rust's own library. `run.py` does not build them, because
+Vow, Rust and Blood only, against the crates that people use for it or the language's own library. `run.py` does not build them, because
 the crates have to be there; the first lines of each say what it does and what its arguments are.
+
+All programs also exist in [Blood](https://github.com/anomalyco/blood). [`compare/`](compare/README.md) measures the languages with each other, with their
+libraries, compilers, mistakes and features, and writes [`docs/COMPARE.md`](../docs/COMPARE.md).
 
 ## Running
 
@@ -46,7 +49,7 @@ and Rust, 15 runs), `results/float.json` (`nbody` and `mandelbrot`, every langua
 
 Languages: `vow`, `vow-wasm` (under Node with `crates/cli/tests/run_wasm.mjs`, which also
 fails a program that leaves a heap block live), `c-O2`, `c-O3` (clang), `gcc-O2`, `rust`,
-`cs` (.NET, JIT), `node`, `bun`, `deno`, `python`; and the tuned ports, which are not in the
+`blood` (its compiler is `$BLOOD`, or the one in the `PATH`), `cs` (.NET, JIT), `node`, `bun`, `deno`, `python`; and the tuned ports, which are not in the
 quick mode: `c-tuned` (clang -O3), `c-native` (the same file with `-march=native`) and
 `rust-tuned`. Where there is no tuned port, because no change helped or because the program
 measures a library, it is the plain port, and the output says so. `c-wasm` is the C port

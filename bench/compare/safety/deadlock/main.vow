@@ -1,0 +1,20 @@
+import "std/chan.vow";
+
+// Each of the two waits for the other to say something first.
+proc ask(from: chan.Receiver(i64), to: chan.Sender(i64)) -> i64 {
+  let n = match chan.recv(from) {
+    got(n) => n,
+    closed => 0,
+  };
+  let _ = chan.put(to, n);
+  chan.close(to);
+  chan.drop(from);
+  n
+}
+
+proc main() {
+  let ends(to_a, from_b) = chan.new(i64, 1);
+  let ends(to_b, from_a) = chan.new(i64, 1);
+  par let x = ask(from_b, to_b), y = ask(from_a, to_a);
+  io.print_i64(x + y);
+}

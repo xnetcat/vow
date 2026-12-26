@@ -1,0 +1,17 @@
+namespace prog
+
+fn both(x: std.sync.Mutex<u64>, y: std.sync.Mutex<u64>) needs { std.sys.Clock } {
+    x.with { mut a =>
+        std.sys.Clock.sleep(std.time.millis(100))
+        y.with { mut b => a += b }
+    }
+}
+
+pub fn main() needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let x = std.sync.Mutex.new<u64>(1)
+    let y = std.sync.Mutex.new<u64>(2)
+    provide { std.tasks.PoolTasks } {
+        let _ = all { both(x, y), both(y, x) }
+    }
+    std.sys.Stdio.write_out("${std.sync.Mutex.into_inner(move x) + std.sync.Mutex.into_inner(move y)}\n")?
+}

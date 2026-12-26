@@ -1,0 +1,8 @@
+namespace prog
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let n = (std.os.args().len() + 1).to_i64()
+    let price = n * 3000000000 + 1
+    let quantity = n * 4000000000 + 1
+    std.sys.Stdio.write_out("${price * quantity}\n")?
+}

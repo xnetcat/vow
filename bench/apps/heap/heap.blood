@@ -1,0 +1,35 @@
+// The same with `std.BinaryHeap` of Blood.
+namespace heap
+
+fn next(x: i64) -> i64 { (x.wrapping_mul(1103515245) + 12345) & 2147483647 }
+
+fn drain(n: i64) -> i64 {
+    let v: Vec<i64> = []
+    let x: i64 = 5
+    for _ in 0..n {
+        v.push(x)
+        x = next(x)
+    }
+    let h = std.BinaryHeap.from_vec(move v)
+    let sum: i64 = 0
+    while h.pop() is .Some(y) { sum = sum.wrapping_mul(3) ^ y }
+    sum
+}
+
+fn events(n: i64, size: i64) -> i64 {
+    let h = std.BinaryHeap.new<i64>()
+    for i in 0..size { h.push(0 - i) }
+    let x: i64 = 5
+    let sum: i64 = 0
+    for _ in 0..n {
+        let .Some(t) = h.pop() else { break }
+        x = next(x)
+        sum = sum.wrapping_mul(3) ^ t
+        h.push(t - (x >> 14))
+    }
+    sum
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${drain(3000000)}\n${events(5000000, 100000)}\n")?
+}

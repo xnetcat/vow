@@ -1,0 +1,58 @@
+// The same with the package `regex` of Blood. It takes the longest match, which is the same here.
+namespace rx
+
+fn next(x: u64) -> u64 { (x * 1366 + 150889) % 714025 }
+
+fn two(mut s: std.bytes.Bytes, n: u64) {
+    s.push_byte((48 + n / 10).to_u8())
+    s.push_byte((48 + n % 10).to_u8())
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, regex.Refused } {
+    let words = "request running timeout user sending cache 42 café".split(" ")
+    let s = std.bytes.Bytes.new()
+    let x: u64 = 1
+    for _ in 0..80000u64 {
+        s.push_str("2026-")
+        two(mut s, 1 + x % 12)
+        s.push_byte('-')
+        two(mut s, 1 + x % 28)
+        s.push_byte(' ')
+        s.push_str(if x % 50 == 0 { "ERROR" } else if x % 5 == 0 { "WARN" } else { "INFO" })
+        let y = x
+        for _ in 0..6u64 {
+            s.push_byte(' ')
+            s.push_str(words[y % 8])
+            y = next(y)
+        }
+        if x % 7 == 0 {
+            s.push_str(" from user")
+            s.push_u64(x)
+            s.push_str("@example.com")
+        }
+        s.push_byte('\n')
+        x = next(x)
+    }
+    let args = std.os.args()
+    let which = if args.is_empty() { "dates words mail errors ending names" } else { args[0].clone() }
+    let names = "dates words mail errors ending names".split(" ")
+    let patterns: Vec<str> = [
+        r"([0-9]{4})-([0-9]{2})-([0-9]{2})",
+        r"[0-9A-Za-z_]+",
+        r"[a-z0-9.]+@[a-z0-9]+\.(com|org)",
+        r"(?m)^.*ERROR.*$",
+        r"[a-z]+ing(?-u:\b)",
+        r"timeout|cache|request [a-z]+",
+    ]
+    for k in 0..names.len() {
+        if !which.contains(names[k]) { continue }
+        let m = regex.Matcher.compile(patterns[k], regex.CompileOptions {})?
+        let sum: u64 = 0
+        for _ in 0..5u64 {
+            let v = regex.find_all_bytes(m, s.view_of())
+            sum = sum.wrapping_add(v.len())
+            for i in 0..v.len() { sum = sum.wrapping_mul(31).wrapping_add(v[i].lo + v[i].hi) }
+        }
+        std.sys.Stdio.write_out("${sum.to_i64()}\n")?
+    }
+}

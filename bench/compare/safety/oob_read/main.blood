@@ -1,0 +1,7 @@
+namespace prog
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let a = Vec.filled<i64>(4, 7)
+    let i = (std.os.args().len() + 1) * 4
+    std.sys.Stdio.write_out("${a[i]}\n")?
+}

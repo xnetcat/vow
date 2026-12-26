@@ -1,0 +1,45 @@
+// A gray picture of 640x480 bytes, squares with noise, blurred 400 times: each point becomes the
+// mean of the nine around it, weighted 1 2 1, 2 4 2, 1 2 1. The points at the edges stay as they are.
+// Prints the sum of all points every 100 rounds, and a checksum of the last picture.
+namespace blur
+
+const W: u64 = 640
+const H: u64 = 480
+const SIZE: u64 = W * H
+const ROUNDS: u64 = 400
+
+fn blur_row(up: [u8], mid: [u8], down: [u8], mut to: [u8]) requires up.len == W && mid.len == W && down.len == W && to.len == W {
+    for x in 1..W - 1 {
+        let sum = up[x - 1].to_u32() + 2 * up[x].to_u32() + up[x + 1].to_u32() + 2 * mid[x - 1].to_u32() + 4 * mid[x].to_u32() + 2 * mid[x + 1].to_u32() + down[x - 1].to_u32() + 2 * down[x].to_u32() + down[x + 1].to_u32()
+        to[x] = ((sum + 8) / 16).to_u8()
+    }
+}
+
+fn blur(from: [u8], mut to: Vec<u8>) {
+    for y in 1..H - 1 {
+        let m = y * W
+        blur_row(from[m - W..m], from[m..m + W], from[m + W..m + W + W], mut to.slice_mut(m, m + W))
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let a = Vec.with_capacity<u8>(SIZE)
+    let x: u64 = 42
+    for i in 0..SIZE {
+        x = (x * 1366 + 150889) % 714025
+        a.push(((i % W / 80 + i / W / 80) % 2 * 160 + x % 64).to_u8())
+    }
+    let b = a.clone()
+    for round in 1..=ROUNDS {
+        blur(a, mut b)
+        std.mem.swap(mut a, mut b)
+        if round % 100 == 0 {
+            let sum: u64 = 0
+            for v in a { sum += v.to_u64() }
+            std.sys.Stdio.write_out("$sum\n")?
+        }
+    }
+    let h: u64 = 7
+    for v in a { h = (h * 31 + v.to_u64()) % 1000003 }
+    std.sys.Stdio.write_out("$h\n")?
+}

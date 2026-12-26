@@ -1,0 +1,34 @@
+// Binary trees: allocate, walk and free, over and over.
+// A leaf stored in a parent is a heap block of its own.
+namespace trees
+
+enum Tree { Leaf, Node { left: Box<Tree>, right: Box<Tree> } }
+
+fn make(depth: u64) -> Tree {
+    if depth == 0 { .Leaf } else { .Node { left: Box.new(make(depth - 1)), right: Box.new(make(depth - 1)) } }
+}
+
+fn check(t: Tree) -> i64 {
+    match t {
+        .Leaf => 1
+        .Node { left, right } => check(left.view()) + check(right.view()) + 1
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("stretch tree of depth 17 ${check(make(17))}\n")?
+    let long_lived = make(16)
+    let iterations: u64 = 65536
+    let depth: u64 = 4
+    while depth <= 16 {
+        let sum: i64 = 0
+        for _ in 0..iterations {
+            let t = make(depth)
+            sum += check(t)
+        }
+        std.sys.Stdio.write_out("trees of depth $depth $sum\n")?
+        iterations /= 4
+        depth += 2
+    }
+    std.sys.Stdio.write_out("long lived tree of depth 16 ${check(long_lived)}\n")?
+}

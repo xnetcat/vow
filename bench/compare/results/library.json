@@ -1,0 +1,571 @@
+{
+ "part": "library",
+ "date": "2026-12-25",
+ "provisional": true,
+ "machine": {
+  "cpu": "AMD EPYC Processor (with IBPB)",
+  "logical_cpus": 12,
+  "kernel": "6.8.0-147-generic",
+  "load_average": [
+   30.46435546875,
+   28.94189453125,
+   25.82958984375
+  ]
+ },
+ "versions": {
+  "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "node": "v22.24.0",
+  "python3": "Python 3.12.3",
+  "perf": "perf version 6.8.12",
+  "blood": "blood 0.0.23 (#304e45c1, store vintage #ce5d0f30)",
+  "vow": {
+   "path": "target/release/vow",
+   "sha256": "f6dbde0b11867ca8f90652550ac9f25c59fe86ad077500ded16c33a54eb9e69f",
+   "commit": "996d9db302"
+  },
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "rg": "ripgrep 14.1.0",
+  "jq": "jq-1.7",
+  "fd": "fdfind 9.0.0"
+ },
+ "runs": 3,
+ "crates": {
+  "sha2": "0.10.9",
+  "serde_json": "1.0.157",
+  "base64": "0.22.1",
+  "flate2": "1.1.11",
+  "crc32fast": "1.5.6",
+  "regex": "1.13.2",
+  "num-bigint": "0.4.8",
+  "num-integer": "0.1.47"
+ },
+ "missing": {},
+ "different_output": [],
+ "results": {
+  "sha256": {
+   "what": "SHA-256 of 512 MiB",
+   "by": {
+    "vow": {
+     "cycles": 9148745775.0,
+     "instructions": 37530894418.0,
+     "user_s": 2.337876,
+     "rss_kb": 67596
+    },
+    "blood": {
+     "cycles": 1159665399.0,
+     "instructions": 1081593863.0,
+     "user_s": 0.293582,
+     "rss_kb": 67072
+    },
+    "rust": {
+     "cycles": 1153355421.0,
+     "instructions": 1383504926.0,
+     "user_s": 0.29232,
+     "rss_kb": 67328
+    },
+    "python": {
+     "cycles": 1243407543.0,
+     "instructions": 1498461176.0,
+     "user_s": 0.322201,
+     "rss_kb": 79488
+    }
+   }
+  },
+  "jsondom": {
+   "what": "JSON read into values, five times 20 MB",
+   "by": {
+    "vow": {
+     "cycles": 2652410972.0,
+     "instructions": 2797743557.0,
+     "user_s": 0.686251,
+     "rss_kb": 87440
+    },
+    "blood": {
+     "cycles": 2561443517.0,
+     "instructions": 2619540394.0,
+     "user_s": 0.655475,
+     "rss_kb": 118016
+    },
+    "rust": {
+     "cycles": 2751269598.0,
+     "instructions": 4181583536.0,
+     "user_s": 0.7093560000000001,
+     "rss_kb": 117404
+    },
+    "python": {
+     "cycles": 4183642757.0,
+     "instructions": 6691782144.0,
+     "user_s": 1.068038,
+     "rss_kb": 99832
+    }
+   }
+  },
+  "numbers": {
+   "what": "5,000,000 numbers sorted, three times",
+   "by": {
+    "vow": {
+     "cycles": 1702491874.0,
+     "instructions": 4332113790.0,
+     "user_s": 0.43351,
+     "rss_kb": 40976
+    },
+    "blood": {
+     "cycles": 1096891285.0,
+     "instructions": 1769350824.0,
+     "user_s": 0.272494,
+     "rss_kb": 79744
+    },
+    "rust": {
+     "cycles": 1050614172.0,
+     "instructions": 3398893090.0,
+     "user_s": 0.261006,
+     "rss_kb": 40960
+    },
+    "c": {
+     "cycles": 7854458739.0,
+     "instructions": 8286600601.0,
+     "user_s": 2.0210760000000003,
+     "rss_kb": 79336
+    }
+   }
+  },
+  "base64": {
+   "what": "Base64 of 1 MiB, there and back, 200 times",
+   "by": {
+    "vow": {
+     "cycles": 1650922658.0,
+     "instructions": 7574580933.0,
+     "user_s": 0.42498600000000003,
+     "rss_kb": 3440
+    },
+    "blood": {
+     "cycles": 297501525.0,
+     "instructions": 745518623.0,
+     "user_s": 0.076841,
+     "rss_kb": 5120
+    },
+    "rust": {
+     "cycles": 930564743.0,
+     "instructions": 3854280224.0,
+     "user_s": 0.24222300000000002,
+     "rss_kb": 5248
+    }
+   }
+  },
+  "gzip pack": {
+   "what": "gzip, 6 MB of text packed three times",
+   "by": {
+    "vow": {
+     "cycles": 4067561679.0,
+     "instructions": 6574409295.0,
+     "user_s": 1.0404120000000001,
+     "rss_kb": 8412
+    },
+    "blood": {
+     "cycles": 640667070.0,
+     "instructions": 1944332099.0,
+     "user_s": 0.164388,
+     "rss_kb": 11264
+    },
+    "rust": {
+     "cycles": 5244667300.0,
+     "instructions": 6796387998.0,
+     "user_s": 1.331105,
+     "rss_kb": 16208
+    }
+   }
+  },
+  "gzip unpack": {
+   "what": "gzip, unpacked ten times",
+   "by": {
+    "vow": {
+     "cycles": 1749651409.0,
+     "instructions": 3581268378.0,
+     "user_s": 0.442361,
+     "rss_kb": 10156
+    },
+    "blood": {
+     "cycles": 357031405.0,
+     "instructions": 1043044458.0,
+     "user_s": 0.09346600000000001,
+     "rss_kb": 9600
+    },
+    "rust": {
+     "cycles": 2360806111.0,
+     "instructions": 3422289353.0,
+     "user_s": 0.5977180000000001,
+     "rss_kb": 13960
+    }
+   }
+  },
+  "regex dates": {
+   "what": "expression `([0-9]{4})-([0-9]{2})-([0-9]{2})`",
+   "by": {
+    "vow": {
+     "cycles": 468751864.0,
+     "instructions": 1550674185.0,
+     "user_s": 0.11854,
+     "rss_kb": 6144
+    },
+    "blood": {
+     "cycles": 109266690.0,
+     "instructions": 436775264.0,
+     "user_s": 0.029837000000000002,
+     "rss_kb": 8192
+    },
+    "rust": {
+     "cycles": 159460375.0,
+     "instructions": 522071167.0,
+     "user_s": 0.040271,
+     "rss_kb": 9472
+    }
+   }
+  },
+  "regex words": {
+   "what": "expression `[0-9A-Za-z_]+`",
+   "by": {
+    "vow": {
+     "cycles": 1362646316.0,
+     "instructions": 5443853253.0,
+     "user_s": 0.34897300000000003,
+     "rss_kb": 27416
+    },
+    "blood": {
+     "cycles": 95642331.0,
+     "instructions": 253090991.0,
+     "user_s": 0.023618,
+     "rss_kb": 20352
+    },
+    "rust": {
+     "cycles": 1197067318.0,
+     "instructions": 4068548862.0,
+     "user_s": 0.3063,
+     "rss_kb": 20992
+    }
+   }
+  },
+  "regex mail": {
+   "what": "expression `[a-z0-9.]+@[a-z0-9]+\\.(com|org)`",
+   "by": {
+    "vow": {
+     "cycles": 136598236.0,
+     "instructions": 408871240.0,
+     "user_s": 0.034948,
+     "rss_kb": 4992
+    },
+    "blood": {
+     "cycles": 41878067.0,
+     "instructions": 142581043.0,
+     "user_s": 0.011615,
+     "rss_kb": 7296
+    },
+    "rust": {
+     "cycles": 69995724.0,
+     "instructions": 224755515.0,
+     "user_s": 0.020822,
+     "rss_kb": 8192
+    }
+   }
+  },
+  "regex errors": {
+   "what": "expression `(?m)^.*ERROR.*$`",
+   "by": {
+    "vow": {
+     "cycles": 59442023.0,
+     "instructions": 178001709.0,
+     "user_s": 0.014984,
+     "rss_kb": 4864
+    },
+    "blood": {
+     "cycles": 117184629.0,
+     "instructions": 509467284.0,
+     "user_s": 0.031442000000000005,
+     "rss_kb": 7040
+    },
+    "rust": {
+     "cycles": 202774837.0,
+     "instructions": 329367442.0,
+     "user_s": 0.051166,
+     "rss_kb": 8192
+    }
+   }
+  },
+  "regex ending": {
+   "what": "expression `[a-z]+ing\\b`",
+   "by": {
+    "vow": {
+     "cycles": 532427422.0,
+     "instructions": 1638252554.0,
+     "user_s": 0.138133,
+     "rss_kb": 6784
+    },
+    "blood": {
+     "cycles": 156172973.0,
+     "instructions": 634065237.0,
+     "user_s": 0.041287000000000004,
+     "rss_kb": 8960
+    },
+    "rust": {
+     "cycles": 334438257.0,
+     "instructions": 771462625.0,
+     "user_s": 0.08178600000000001,
+     "rss_kb": 9856
+    }
+   }
+  },
+  "regex names": {
+   "what": "expression `timeout|cache|request [a-z]+`",
+   "by": {
+    "vow": {
+     "cycles": 584181761.0,
+     "instructions": 1875145121.0,
+     "user_s": 0.151371,
+     "rss_kb": 7144
+    },
+    "blood": {
+     "cycles": 133687892.0,
+     "instructions": 393800370.0,
+     "user_s": 0.03411,
+     "rss_kb": 9472
+    },
+    "rust": {
+     "cycles": 342669757.0,
+     "instructions": 923466382.0,
+     "user_s": 0.087123,
+     "rss_kb": 10368
+    }
+   }
+  },
+  "bigint mul": {
+   "what": "numbers of 3,000 bits multiplied",
+   "by": {
+    "vow": {
+     "cycles": 176744418.0,
+     "instructions": 756414925.0,
+     "user_s": 0.046879000000000004,
+     "rss_kb": 256
+    },
+    "blood": {
+     "cycles": 189735719.0,
+     "instructions": 774574993.0,
+     "user_s": 0.046545,
+     "rss_kb": 1664
+    },
+    "rust": {
+     "cycles": 141895381.0,
+     "instructions": 524640140.0,
+     "user_s": 0.036517,
+     "rss_kb": 2432
+    }
+   }
+  },
+  "bigint long": {
+   "what": "numbers of 300,000 bits multiplied",
+   "by": {
+    "vow": {
+     "cycles": 222642559.0,
+     "instructions": 802790216.0,
+     "user_s": 0.057499,
+     "rss_kb": 896
+    },
+    "blood": {
+     "cycles": 927911905.0,
+     "instructions": 1683017488.0,
+     "user_s": 0.23856500000000003,
+     "rss_kb": 2176
+    },
+    "rust": {
+     "cycles": 134016886.0,
+     "instructions": 393133408.0,
+     "user_s": 0.034238000000000005,
+     "rss_kb": 3728
+    }
+   }
+  },
+  "bigint div": {
+   "what": "6,000 bits divided by 3,000",
+   "by": {
+    "vow": {
+     "cycles": 355707056.0,
+     "instructions": 1135903784.0,
+     "user_s": 0.092295,
+     "rss_kb": 256
+    },
+    "blood": {
+     "cycles": 224510389.0,
+     "instructions": 832777698.0,
+     "user_s": 0.05855200000000001,
+     "rss_kb": 1664
+    },
+    "rust": {
+     "cycles": 280668184.0,
+     "instructions": 842180715.0,
+     "user_s": 0.07151700000000001,
+     "rss_kb": 2560
+    }
+   }
+  },
+  "bigint text": {
+   "what": "a number of 9,500 digits printed",
+   "by": {
+    "vow": {
+     "cycles": 121707783.0,
+     "instructions": 377439992.0,
+     "user_s": 0.029256,
+     "rss_kb": 256
+    },
+    "blood": {
+     "cycles": 239528792.0,
+     "instructions": 383827093.0,
+     "user_s": 0.060345,
+     "rss_kb": 1792
+    },
+    "rust": {
+     "cycles": 77748908.0,
+     "instructions": 210434505.0,
+     "user_s": 0.020067,
+     "rss_kb": 2688
+    }
+   }
+  },
+  "bigint parse": {
+   "what": "a number of 9,500 digits read",
+   "by": {
+    "vow": {
+     "cycles": 62977730.0,
+     "instructions": 289022918.0,
+     "user_s": 0.016898,
+     "rss_kb": 256
+    },
+    "blood": {
+     "cycles": 37459307.0,
+     "instructions": 97367945.0,
+     "user_s": 0.011427000000000001,
+     "rss_kb": 1792
+    },
+    "rust": {
+     "cycles": 40802174.0,
+     "instructions": 149973728.0,
+     "user_s": 0.01119,
+     "rss_kb": 2688
+    }
+   }
+  },
+  "bigint powmod": {
+   "what": "power modulo a number of 2,000 bits",
+   "by": {
+    "vow": {
+     "cycles": 260069838.0,
+     "instructions": 1100291739.0,
+     "user_s": 0.06826600000000001,
+     "rss_kb": 256
+    },
+    "blood": {
+     "cycles": 307930368.0,
+     "instructions": 1146172083.0,
+     "user_s": 0.083425,
+     "rss_kb": 1664
+    },
+    "rust": {
+     "cycles": 176419787.0,
+     "instructions": 695273155.0,
+     "user_s": 0.044817,
+     "rss_kb": 2432
+    }
+   }
+  },
+  "bigint gcd": {
+   "what": "greatest common divisor of 3,700 bits",
+   "by": {
+    "vow": {
+     "cycles": 192474868.0,
+     "instructions": 631005810.0,
+     "user_s": 0.051687000000000004,
+     "rss_kb": 256
+    },
+    "blood": {
+     "cycles": 656575272.0,
+     "instructions": 2115128609.0,
+     "user_s": 0.167115,
+     "rss_kb": 1664
+    },
+    "rust": {
+     "cycles": 383766894.0,
+     "instructions": 1561274356.0,
+     "user_s": 0.10028100000000001,
+     "rss_kb": 2560
+    }
+   }
+  },
+  "deque": {
+   "what": "a queue with two ends",
+   "by": {
+    "vow": {
+     "cycles": 1371072935.0,
+     "instructions": 4181182962.0,
+     "user_s": 0.347891,
+     "rss_kb": 16336
+    },
+    "blood": {
+     "cycles": 1355828817.0,
+     "instructions": 3119950282.0,
+     "user_s": 0.34761000000000003,
+     "rss_kb": 17152
+    },
+    "rust": {
+     "cycles": 1072559669.0,
+     "instructions": 2551839534.0,
+     "user_s": 0.27496000000000004,
+     "rss_kb": 9600
+    }
+   }
+  },
+  "heap": {
+   "what": "a priority queue",
+   "by": {
+    "vow": {
+     "cycles": 9190465929.0,
+     "instructions": 3356920318.0,
+     "user_s": 2.3275740000000003,
+     "rss_kb": 24588
+    },
+    "blood": {
+     "cycles": 7198458118.0,
+     "instructions": 2964899921.0,
+     "user_s": 1.819083,
+     "rss_kb": 25216
+    },
+    "rust": {
+     "cycles": 6957946302.0,
+     "instructions": 2064388890.0,
+     "user_s": 1.7583780000000002,
+     "rss_kb": 25472
+    }
+   }
+  },
+  "ordmap": {
+   "what": "a map in order: get, next, range, remove",
+   "by": {
+    "vow": {
+     "cycles": 12402002006.0,
+     "instructions": 2502032955.0,
+     "user_s": 3.1916990000000003,
+     "rss_kb": 25472
+    },
+    "blood": {
+     "cycles": 8334529504.0,
+     "instructions": 1797484282.0,
+     "user_s": 2.1616470000000003,
+     "rss_kb": 34176
+    },
+    "rust": {
+     "cycles": 7997729793.0,
+     "instructions": 1716738251.0,
+     "user_s": 2.086951,
+     "rss_kb": 28544
+    }
+   }
+  }
+ }
+}

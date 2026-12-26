@@ -1,0 +1,86 @@
+// Shortest paths on a 1500x1500 grid from its first cell (Dijkstra, binary heap).
+// Entering a cell costs 1 to 9. A cell can be in the heap several times; stale entries
+// are skipped when they come out.
+// Prints four distances, the largest distance and a checksum of all of them.
+namespace path
+
+const W: u64 = 1500
+const CELLS: u64 = W * W
+
+@derive(Copy)
+struct Entry { d: i64, v: u64 }
+
+fn push(mut h: Vec<Entry>, e: Entry) {
+    let i = h.len()
+    h.push(e)
+    while i > 0 {
+        let up = (i - 1) / 2
+        let p = h[up]
+        if e.d >= p.d { break }
+        h[i] = p
+        i = up
+    }
+    h[i] = e
+}
+
+// The first entry of a heap that is not empty.
+fn pop(mut h: Vec<Entry>) -> Entry {
+    let first = h[0]
+    let n = h.len() - 1
+    let e = h[n]
+    h.truncate(n)
+    if n == 0 { return first }
+    let i: u64 = 0
+    while true {
+        let l = i + i + 1
+        if l >= n { break }
+        if l + 1 < n && h[l + 1].d < h[l].d { l += 1 }
+        if h[l].d >= e.d { break }
+        h[i] = h[l]
+        i = l
+    }
+    h[i] = e
+    first
+}
+
+@inline
+fn relax(cost: [u8], mut dist: Vec<i64>, mut heap: Vec<Entry>, d: i64, u: u64) {
+    let nd = d + cost[u].to_i64()
+    if nd < dist[u] {
+        dist[u] = nd
+        push(mut heap, Entry { d: nd, v: u })
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let x: i64 = 3
+    let cost = Vec.with_capacity<u8>(CELLS)
+    for _ in 0..CELLS {
+        x = (x * 1366 + 150889) % 714025
+        cost.push((1 + x / 11 % 9).to_u8())
+    }
+    let dist = Vec.filled<i64>(CELLS, 1000000000)
+    dist[0] = 0
+    let heap = Vec.with_capacity<Entry>(4 * CELLS + 1)
+    heap.push(Entry { d: 0, v: 0 })
+    let settled: u64 = 0
+    while settled < CELLS && !heap.is_empty() {
+        let e = pop(mut heap)
+        let v = e.v
+        if dist[v] < e.d { continue }
+        let col = v % W
+        if col > 0 { relax(cost, mut dist, mut heap, e.d, v - 1) }
+        if col < W - 1 { relax(cost, mut dist, mut heap, e.d, v + 1) }
+        if v >= W { relax(cost, mut dist, mut heap, e.d, v - W) }
+        if v < CELLS - W { relax(cost, mut dist, mut heap, e.d, v + W) }
+        settled += 1
+    }
+    std.sys.Stdio.write_out("${dist[1499]}\n${dist[1125750]}\n${dist[2248500]}\n${dist[2249999]}\n")?
+    let max: i64 = 0
+    let h: i64 = 7
+    for d in dist {
+        max = std.num.max(max, d)
+        h = (h * 31 + d) % 1000003
+    }
+    std.sys.Stdio.write_out("$max\n$h\n")?
+}

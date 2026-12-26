@@ -1,0 +1,24 @@
+// The sum of the primes below 1,000,000.
+proc main() -> i64 {
+  let n = 1000000;
+  let a = loop (p: i64 = 2, sq: i64 = 4, a: Array(Bool, n) = Array.new(n, false)) -> Array(Bool, n)
+    where 2 <= p, p <= sq {
+    if sq < n {
+      let b = if a[p] {
+        a
+      } else {
+        loop (j: i64 = sq, b: Array(Bool, n) = a) -> Array(Bool, n) where 0 <= j {
+          if j < n && p < n { continue(j + p, Array.set(b, j, true)) } else { break(b) }
+        }
+      };
+      continue(p + 1, sq + p + p + 1, b)
+    } else {
+      break(a)
+    }
+  };
+  let sum = loop (i: i64 = 2, sum: i64 = 0) -> i64 where 0 <= i {
+    if i < n { continue(i + 1, if a[i] { sum } else { sum + i }) } else { break(sum) }
+  };
+  Array.drop(a);
+  sum
+}

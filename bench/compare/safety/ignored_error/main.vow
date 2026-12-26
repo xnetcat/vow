@@ -1,0 +1,6 @@
+import "std/fs.vow";
+
+proc main() {
+  fs.append_text("/dev/full", "data");
+  std.print_line("saved");
+}

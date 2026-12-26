@@ -1,0 +1,26 @@
+// The number of ways to place n queens on an n x n board, by backtracking.
+// Prints the count for every size from 4 to 13.
+namespace queens
+
+struct Board { cols: [u8; 13], up: [u8; 25], down: [u8; 25] }
+
+fn place(mut b: Board, n: u64, row: u64, found: i64) -> i64 {
+    if row == n { return found + 1 }
+    let count = found
+    for c in 0..n {
+        if b.cols[c] != 0 || b.up[row + c] != 0 || b.down[row + 12 - c] != 0 { continue }
+        b.cols[c] = 1
+        b.up[row + c] = 1
+        b.down[row + 12 - c] = 1
+        count = place(mut b, n, row + 1, count)
+        b.cols[c] = 0
+        b.up[row + c] = 0
+        b.down[row + 12 - c] = 0
+    }
+    count
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let b = Board { cols: [0u8; 13], up: [0u8; 25], down: [0u8; 25] }
+    for n in 4..14 { std.sys.Stdio.write_out("${place(mut b, n, 0, 0)}\n")? }
+}

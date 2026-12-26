@@ -1,0 +1,33 @@
+// y = a x + y on vectors of 4,000 binary32 numbers, 200,000 times, with a small `a` that changes.
+// Prints a checksum of y after every 50,000 rounds.
+namespace saxpy
+
+const N: u64 = 4000
+const ROUNDS: i64 = 200000
+
+fn random_vector(seed: i64) -> Vec<f32> {
+    let x = seed
+    let v = Vec.with_capacity<f32>(N)
+    for _ in 0..N {
+        x = (x * 1366 + 150889) % 714025
+        v.push((x % 2001 - 1000).to_f32() / 8.0)
+    }
+    v
+}
+
+fn saxpy(mut y: [f32], x: [f32], a: f32) requires y.len == x.len {
+    for i in 0..y.len() { y[i] = a * x[i] + y[i] }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let x = random_vector(1)
+    let y = random_vector(2)
+    for round in 0..ROUNDS {
+        saxpy(mut y.view_of_mut(), x, (round % 7 - 3).to_f32() * 0.1)
+        if round % 50000 == 49999 {
+            let h: i64 = 7
+            for v in y { h = (h * 31 + (v.to_f64() * 64.0).to_i64() + 1000000) % 1000003 }
+            std.sys.Stdio.write_out("$h\n")?
+        }
+    }
+}

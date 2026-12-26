@@ -1,0 +1,708 @@
+# What each language has, with a source for every cell. features.py checks it, docs/COMPARE.md is written from it.
+#
+# A cell is [answer, source, quotation, note]; the last two may be left out.
+#   answer      yes, part, package (not with the language, but a package that many use), no
+#   source      Blood and Rattle: a file of the repository at the commit below, and a quotation that has to be found in it.
+#               The others: an address.
+# The cell of Vow is not an answer but something to try, so that a row changes by itself when the feature arrives:
+#   vow = { any = [PROBE..], all = [PROBE..], yes = "part", note = "..", without = "..", doc = ".." }
+#   PROBE       check:PROGRAM     `vow check` accepts it          refuse:CODE:PROGRAM   it is refused with this code
+#               file:PATTERN      such a file is in the repository   help:TEXT           `vow --help` says it
+#               build:TARGET      `vow build --target` makes something
+#   full        what has to succeed, too, for a "yes" where `yes` is "part"
+#   yes         the answer when the probes succeed ("yes" if left out); note: with it; without: the note when they fail
+# weight: 3 whole kinds of programs need it, 2 many programs are longer or slower without it, 1 the rest. It is our judgement and only
+# orders the list of what Vow lacks.
+
+[blood]
+repository = "https://github.com/anomalyco/blood"
+commit = "v0.0.23"
+date = "2026-12-25"
+
+[rattle]
+repository = "https://github.com/anthropics/rattle"
+commit = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+date = "2026-12-17"
+
+# ---------------------------------------------------------------- Mistakes and proofs
+
+[[row]]
+group = "Mistakes and proofs"
+name = "An index is proved to be in bounds"
+vow = { all = ["refuse:E2035:proc f(ref a: Array(i64, 4), i: i64) -> i64 { a[i] }"], doc = "docs/PROOFS.md" }
+blood = ["no", "docs/guide/traps.md", "`bounds_check`", "stops at run time"]
+rust = ["no", "https://doc.rust-lang.org/reference/expressions/array-expr.html", "", "stops at run time"]
+c = ["no", "https://clang.llvm.org/docs/AddressSanitizer.html", "", "only with a sanitizer"]
+python = ["no", "https://docs.python.org/3/library/exceptions.html#IndexError", "", "an exception"]
+rattle = ["yes", "README.md", "has no bounds check, since each caller proves that the index is in bounds"]
+
+[[row]]
+group = "Mistakes and proofs"
+name = "What a function demands and promises is proved"
+vow = { all = ["check:fn at(ref s: Str) -> i64 where 0 < Str.len(s) { s[0] } fn f() -> i64 { at(\"ab\") }", "refuse:E2035:fn at(ref s: Str) -> i64 where 0 < Str.len(s) { s[0] } fn f(ref s: Str) -> i64 { at(s) }"], doc = "docs/PROOFS.md" }
+blood = ["no", ".github/SECURITY.md", "They are not proofs", "`requires` and `ensures` are checked while the program runs"]
+rust = ["no", "https://doc.rust-lang.org/std/macro.debug_assert.html", "", "assertions"]
+c = ["no", "https://en.cppreference.com/w/c/error/assert", "", "assertions"]
+python = ["no", "https://docs.python.org/3/reference/simple_stmts.html#the-assert-statement", "", "assertions"]
+rattle = ["yes", "README.md", "annotated with `requires` and `ensures` contracts"]
+
+[[row]]
+group = "Mistakes and proofs"
+name = "An overflow of a number is noticed"
+weight = 3
+vow = { all = ["refuse:E2035:fn area(a: i64, b: i64) -> i64 { a * b }"], doc = "docs/ROADMAP.md", without = "wraps around, unless the program states a bound" }
+blood = ["yes", "docs/guide/traps.md", "(`integer_overflow`)", "stops at run time"]
+rust = ["part", "https://doc.rust-lang.org/reference/expressions/operator-expr.html#overflow", "", "stops in builds for development"]
+c = ["part", "https://clang.llvm.org/docs/UndefinedBehaviorSanitizer.html", "", "with a sanitizer"]
+python = ["yes", "https://docs.python.org/3/library/stdtypes.html#numeric-types-int-float-complex", "", "integers have no limit"]
+rattle = ["yes", "rattle/docs/GUIDE.md", "Operators need proofs", "proved not to happen"]
+
+[[row]]
+group = "Mistakes and proofs"
+name = "A pure function is proved to end"
+vow = { all = ["refuse:E2011:fn f(n: i64) -> i64 { f(n) }"], doc = "docs/LANGUAGE.md" }
+blood = ["part", "docs/guide/traps.md", "`totality_violation`", "for functions in contracts"]
+rust = ["no", "https://doc.rust-lang.org/reference/items/functions.html"]
+c = ["no", "https://en.cppreference.com/w/c/language/functions"]
+python = ["no", "https://docs.python.org/3/library/exceptions.html#RecursionError"]
+rattle = ["yes", "README.md", "#[total]"]
+
+[[row]]
+group = "Mistakes and proofs"
+name = "Memory safety without a garbage collector"
+vow = { all = ["refuse:E2502:proc main() { let s = Str.from_i64(1); Str.drop(s); std.print_line(s); }"], doc = "docs/LANGUAGE.md" }
+blood = ["part", ".github/SECURITY.md", "still accepts some unsafe programs", "the ownership checker has known gaps"]
+rust = ["yes", "https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html"]
+c = ["no", "https://en.cppreference.com/w/c/language/behavior"]
+python = ["no", "https://docs.python.org/3/c-api/refcounting.html", "", "counts references"]
+rattle = ["yes", "README.md", "It includes memory safety by default"]
+
+[[row]]
+group = "Mistakes and proofs"
+name = "What is forgotten to be freed or closed is an error"
+vow = { all = ["refuse:E2503:proc main() { let s = Str.from_i64(1); }"], doc = "docs/LANGUAGE.md" }
+blood = ["yes", "docs/guide/ownership.md", "Also linear: `std.os.Fd`", "for types that are declared `linear`; others are freed by themselves"]
+rust = ["no", "https://doc.rust-lang.org/book/ch15-06-reference-cycles.html", "", "freed by itself; cycles leak"]
+c = ["no", "https://clang.llvm.org/docs/LeakSanitizer.html", "", "with a sanitizer"]
+python = ["no", "https://docs.python.org/3/library/gc.html", "", "freed by itself"]
+rattle = ["yes", "rattle/docs/GUIDE.md", "Types are linear unless they implement `Drop`"]
+
+[[row]]
+group = "Mistakes and proofs"
+name = "A failure that is ignored is an error"
+weight = 2
+vow = { all = ['refuse::import "std/fs.vow"; proc main() { fs.append_text("/dev/full", "data"); }', 'check:import "std/fs.vow"; proc main() { let _ = fs.append_text("/dev/full", "data"); }'], doc = "docs/IO.md", without = "a result without memory in it can be dropped unseen" }
+blood = ["yes", "docs/guide/effects.md", "`unhandled_failure`"]
+rust = ["part", "https://doc.rust-lang.org/std/result/index.html#results-must-be-used", "", "a warning"]
+c = ["no", "https://en.cppreference.com/w/c/io/fwrite"]
+python = ["yes", "https://docs.python.org/3/tutorial/errors.html", "", "an exception"]
+rattle = ["yes", "rattle/docs/GUIDE.md", "Types are linear unless they implement `Drop`"]
+
+[[row]]
+group = "Mistakes and proofs"
+name = "The signature says what a function reaches (files, network, clock)"
+vow = { all = ["help:vow effects FILE"], doc = "docs/LANGUAGE.md#44-what-a-program-reaches" }
+blood = ["yes", "docs/guide/effects.md", "`needs { .. }`"]
+rust = ["no", "https://doc.rust-lang.org/reference/items/functions.html"]
+c = ["no", "https://en.cppreference.com/w/c/language/functions"]
+python = ["no", "https://docs.python.org/3/library/typing.html"]
+rattle = ["part", "README.md", "Contracts can say which system calls a function makes"]
+
+[[row]]
+group = "Mistakes and proofs"
+name = "Programs that cannot deadlock"
+weight = 1
+vow = { any = ["check:proc f(n: i64) -> i64 ends by n { n }"], doc = "docs/ROADMAP.md", without = "`vow test --schedules` looks for deadlocks" }
+blood = ["no", "docs/guide/testing.md", "`--engine vm\\|native`", "a scheduler for tests"]
+rust = ["no", "https://doc.rust-lang.org/book/ch16-03-shared-state.html"]
+c = ["no", "https://en.cppreference.com/w/c/thread/mtx_lock"]
+python = ["no", "https://docs.python.org/3/library/threading.html"]
+rattle = ["part", "rattle/docs/GUIDE.md", "takes locks from the highest level to the lowest", "for programs that do no input or output"]
+
+[[row]]
+group = "Mistakes and proofs"
+name = "The generated machine code is proved"
+weight = 2
+vow = { any = ["file:crates/validate/src/*.rs"], yes = "part", note = "each output is checked", without = "tested, not proved", doc = "docs/TRUST.md" }
+blood = ["no", "docs/guide/ffi.md", "C build", "LLVM through Clang"]
+rust = ["no", "https://rustc-dev-guide.rust-lang.org/backend/codegen.html", "", "LLVM"]
+c = ["package", "https://compcert.org/", "", "CompCert"]
+python = ["no", "https://devguide.python.org/"]
+rattle = ["yes", "README.md", "each backend has to prove that it preserves the original program's semantics"]
+
+# ---------------------------------------------------------------- The language
+
+[[row]]
+group = "The language"
+name = "Integers of 8 to 64 bits, with and without sign"
+weight = 3
+vow = { any = ["check:fn f(a: u8, b: u32, c: u64) -> u64 { c }"], doc = "docs/ROADMAP.md", without = "`i64`; arrays store narrow numbers" }
+blood = ["yes", "docs/guide/language.md", "`u8..u64`, `i8..i64`"]
+rust = ["yes", "https://doc.rust-lang.org/reference/types/numeric.html"]
+c = ["yes", "https://en.cppreference.com/w/c/types/integer"]
+python = ["part", "https://docs.python.org/3/library/array.html", "", "one type without a limit; narrow in arrays"]
+rattle = ["yes", "rattle/docs/REFERENCE.md", "pub fn max(x: u8, y: u8) -> u8"]
+
+[[row]]
+group = "The language"
+name = "Numbers with a point of 32 bits"
+weight = 1
+vow = { any = ["check:fn f(a: f32) -> f32 { a }"], doc = "docs/FLOATS.md", without = "in arrays and vectors only" }
+blood = ["yes", "docs/guide/language.md", "`f32`"]
+rust = ["yes", "https://doc.rust-lang.org/reference/types/numeric.html"]
+c = ["yes", "https://en.cppreference.com/w/c/language/type"]
+python = ["part", "https://docs.python.org/3/library/array.html", "", "in arrays"]
+rattle = ["yes", "rattle/docs/GUIDE.md", "floats can be NaN"]
+
+[[row]]
+group = "The language"
+name = "Traits or interfaces"
+weight = 3
+vow = { any = ["check:interface Same(T) { fn same(ref a: T, ref b: T) -> Bool }"], doc = "docs/ROADMAP.md", without = "operations are passed as arguments" }
+blood = ["yes", "docs/guide/language.md", "## Generics & traits"]
+rust = ["yes", "https://doc.rust-lang.org/book/ch10-02-traits.html"]
+c = ["no", "https://en.cppreference.com/w/c/language"]
+python = ["yes", "https://docs.python.org/3/library/abc.html"]
+rattle = ["yes", "rattle/docs/GUIDE.md", "**Trait laws**", "with laws that are proved"]
+
+[[row]]
+group = "The language"
+name = "One value of several types behind an interface (`dyn`)"
+weight = 1
+vow = { any = ["file:docs/internals/dyn.md"], doc = "docs/LANGUAGE.md#57-functions-that-are-stored", without = "a record of stored functions" }
+blood = ["no", "docs/guide/traps.md", "No `dyn`"]
+rust = ["yes", "https://doc.rust-lang.org/reference/types/trait-object.html"]
+c = ["no", "https://en.cppreference.com/w/c/language", "", "function pointers"]
+python = ["yes", "https://docs.python.org/3/tutorial/classes.html"]
+rattle = ["yes", "rattle/docs/GUIDE.md", "Box<dyn Trait>"]
+
+[[row]]
+group = "The language"
+name = "A function returns a view into what it borrowed"
+weight = 3
+vow = { any = ["check:fn first(ref a: Str, ref b: Str) -> view Str { a }"], doc = "docs/ROADMAP.md", without = "it copies, or the caller indexes" }
+blood = ["yes", "docs/guide/ownership.md", "Views don't keep buffers alive"]
+rust = ["yes", "https://doc.rust-lang.org/book/ch10-03-lifetime-syntax.html"]
+c = ["yes", "https://en.cppreference.com/w/c/language/pointer", "", "unchecked"]
+python = ["yes", "https://docs.python.org/3/library/stdtypes.html#memoryview"]
+rattle = ["yes", "README.md", "ensures { specs.IsAt self.now index result.now }"]
+
+[[row]]
+group = "The language"
+name = "Variables that change"
+weight = 2
+vow = { any = ["check:proc f() -> i64 { var n = 1; n = n + 1; n }"], doc = "docs/FROM.md", without = "`let n = n + 1;` and the arguments of a loop" }
+blood = ["yes", "docs/guide/ownership.md", "mut"]
+rust = ["yes", "https://doc.rust-lang.org/book/ch03-01-variables-and-mutability.html"]
+c = ["yes", "https://en.cppreference.com/w/c/language/operator_assignment"]
+python = ["yes", "https://docs.python.org/3/reference/simple_stmts.html#assignment-statements"]
+rattle = ["yes", "rattle/docs/GUIDE.md", "`&mut`"]
+
+[[row]]
+group = "The language"
+name = "`for` over a range or a container"
+weight = 2
+vow = { any = ["check:proc f() { for i in 0..3 { io.print_i64(i); } }"], doc = "docs/LANGUAGE.md#66-loops", without = "`loop` with its state as arguments" }
+blood = ["yes", "docs/guide/language.md", "`for` walks ranges"]
+rust = ["yes", "https://doc.rust-lang.org/reference/expressions/loop-expr.html#iterator-loops"]
+c = ["part", "https://en.cppreference.com/w/c/language/for", "", "over numbers"]
+python = ["yes", "https://docs.python.org/3/reference/compound_stmts.html#the-for-statement"]
+rattle = ["yes", "rattle/docs/REFERENCE.md", "A `for` loop drops its iterator"]
+
+[[row]]
+group = "The language"
+name = "Something runs by itself at the end of a block"
+weight = 2
+vow = { any = ["check:proc f() { let s = Str.from_i64(1); defer Str.drop(s); }"], doc = "docs/FROM.md", without = "freed by hand; the compiler finds what is forgotten" }
+blood = ["yes", "docs/guide/effects.md", "`defer`"]
+rust = ["yes", "https://doc.rust-lang.org/book/ch15-03-drop.html"]
+c = ["no", "https://en.cppreference.com/w/c/language/statements"]
+python = ["yes", "https://docs.python.org/3/reference/compound_stmts.html#the-with-statement"]
+rattle = ["yes", "rattle/docs/GUIDE.md", "#[derive(Drop)]"]
+
+[[row]]
+group = "The language"
+name = "Code that runs while compiling"
+weight = 2
+vow = { any = ["check:const n: i64 = 6 * 7;"], yes = "part", note = "constant tables", without = "the checker computes, programs cannot ask it to", doc = "docs/LANGUAGE.md" }
+blood = ["yes", "docs/blood-defaults.md", "Compile-time code stops at 50 million steps"]
+rust = ["yes", "https://doc.rust-lang.org/reference/const_eval.html"]
+c = ["part", "https://en.cppreference.com/w/c/language/constant_expression", "", "constants"]
+python = ["no", "https://docs.python.org/3/reference/index.html"]
+rattle = ["yes", "rattle/docs/REFERENCE.md", "`const_eval`"]
+
+[[row]]
+group = "The language"
+name = "Functions written from a type (`derive`)"
+vow = { all = ["check:type P { p(x: i64) } derive (eq)"], doc = "docs/LANGUAGE.md#58-functions-that-are-written-for-you" }
+blood = ["yes", "README.md", "`@derive` generates JSON, command-line and HTTP code"]
+rust = ["yes", "https://doc.rust-lang.org/reference/attributes/derive.html"]
+c = ["no", "https://en.cppreference.com/w/c/language"]
+python = ["yes", "https://docs.python.org/3/library/dataclasses.html"]
+rattle = ["yes", "rattle/docs/GUIDE.md", "#[derive(Drop)]"]
+
+[[row]]
+group = "The language"
+name = "Programmers write their own `derive` or macro"
+weight = 2
+vow = { any = ["file:std/derive/*.vow", "file:examples/derive*.vow"], doc = "docs/ROADMAP.md", without = "only the built-in ones" }
+blood = ["yes", "README.md", "@derive(sql.Row)", "packages have their own"]
+rust = ["yes", "https://doc.rust-lang.org/reference/procedural-macros.html"]
+c = ["part", "https://en.cppreference.com/w/c/preprocessor/replace", "", "text macros"]
+python = ["yes", "https://docs.python.org/3/reference/datamodel.html#metaclasses"]
+rattle = ["part", "rattle/docs/GUIDE.md", "We also don't have procedural macros", "macros by example"]
+
+[[row]]
+group = "The language"
+name = "Tasks that can be cancelled or have a time limit"
+vow = { all = ["file:std/task.vow"], doc = "docs/THREADS.md" }
+blood = ["yes", "docs/guide/concurrency.md", "`with_timeout(d) { ... }`"]
+rust = ["package", "https://docs.rs/tokio/latest/tokio/time/fn.timeout.html", "", "tokio"]
+c = ["no", "https://en.cppreference.com/w/c/thread"]
+python = ["yes", "https://docs.python.org/3/library/asyncio-task.html#timeouts"]
+rattle = ["yes", "rattle/docs/GUIDE.md", "[cancellation]"]
+
+[[row]]
+group = "The language"
+name = "Vector instructions by hand"
+vow = { all = ["file:std/simd.vow"], doc = "docs/VECTORS.md" }
+blood = ["yes", "docs/guide/perf.md", "`std.simd.*.load_slice`"]
+rust = ["yes", "https://doc.rust-lang.org/core/arch/index.html"]
+c = ["yes", "https://clang.llvm.org/docs/LanguageExtensions.html#vectors-and-extended-vectors"]
+python = ["package", "https://numpy.org/doc/stable/reference/simd/index.html", "", "NumPy, behind its functions"]
+rattle = ["yes", "rattle/docs/GUIDE.md", "`Simd<T, N>`"]
+
+# ---------------------------------------------------------------- Where programs run
+
+[[row]]
+group = "Where programs run"
+name = "Calling C, and being called from C"
+weight = 3
+vow = { any = ["file:docs/FFI.md", "file:docs/C.md", "file:examples/ffi/*.vow", "file:examples/c/*.vow"], doc = "docs/FROM.md", without = "only the browser's side of a page" }
+blood = ["yes", "docs/guide/ffi.md", "## Imports: `extern service`"]
+rust = ["yes", "https://doc.rust-lang.org/nomicon/ffi.html"]
+c = ["yes", "https://en.cppreference.com/w/c/language/extern"]
+python = ["yes", "https://docs.python.org/3/library/ctypes.html"]
+rattle = ["yes", "rattle/docs/GUIDE.md", "takes its contract as an axiom", "without a theorem for the program"]
+
+[[row]]
+group = "Where programs run"
+name = "Linux on x86-64 and ARM64"
+vow = { all = ["build:linux-x86_64", "build:linux-arm64"], doc = "docs/LANGUAGE.md#95-targets-and-optimisation" }
+blood = ["yes", "docs/targets.md", "`linux-arm64`", "x86-64 from 2013 on, unless `BLOOD_CPU=generic`"]
+rust = ["yes", "https://doc.rust-lang.org/rustc/platform-support.html"]
+c = ["yes", "https://clang.llvm.org/docs/CrossCompilation.html"]
+python = ["yes", "https://peps.python.org/pep-0011/"]
+rattle = ["part", "rattle/README.md", "Rattle only supports x86-64 Linux"]
+
+[[row]]
+group = "Where programs run"
+name = "macOS"
+weight = 1
+vow = { all = ["build:macos-arm64"], full = ["build:macos-x86_64"], yes = "part", note = "ARM64 only", doc = "docs/ROADMAP.md" }
+blood = ["yes", "docs/targets.md", "`macos-arm64`"]
+rust = ["yes", "https://doc.rust-lang.org/rustc/platform-support.html"]
+c = ["yes", "https://clang.llvm.org/docs/CrossCompilation.html"]
+python = ["yes", "https://peps.python.org/pep-0011/"]
+rattle = ["no", "rattle/README.md", "Rattle only supports x86-64 Linux"]
+
+[[row]]
+group = "Where programs run"
+name = "Windows"
+weight = 3
+vow = { any = ["build:windows-x86_64", "build:windows-x64"], doc = "docs/ROADMAP.md", without = "through WebAssembly" }
+blood = ["part", "docs/targets.md", "Experimental; tested in CI", "experimental"]
+rust = ["yes", "https://doc.rust-lang.org/rustc/platform-support.html"]
+c = ["yes", "https://clang.llvm.org/docs/CrossCompilation.html"]
+python = ["yes", "https://docs.python.org/3/using/windows.html"]
+rattle = ["no", "rattle/README.md", "Rattle only supports x86-64 Linux"]
+
+[[row]]
+group = "Where programs run"
+name = "Phones"
+weight = 1
+vow = { any = ["build:ios-arm64", "build:android-arm64"], doc = "docs/WEB.md", without = "as a page" }
+blood = ["yes", "docs/targets.md", "`android-arm64`"]
+rust = ["yes", "https://doc.rust-lang.org/rustc/platform-support.html"]
+c = ["yes", "https://developer.android.com/ndk/guides"]
+python = ["yes", "https://docs.python.org/3/using/ios.html"]
+rattle = ["no", "rattle/README.md", "Rattle only supports x86-64 Linux"]
+
+[[row]]
+group = "Where programs run"
+name = "WebAssembly in a browser"
+vow = { all = ["build:wasm"], doc = "docs/WEB.md" }
+blood = ["yes", "docs/targets.md", "`wasm32-unknown`"]
+rust = ["yes", "https://doc.rust-lang.org/rustc/platform-support/wasm32-unknown-unknown.html"]
+c = ["yes", "https://emscripten.org/", "", "with Emscripten or `wasm-ld`"]
+python = ["package", "https://pyodide.org/", "", "Pyodide"]
+rattle = ["no", "rattle/README.md", "Rattle only supports x86-64 Linux"]
+
+[[row]]
+group = "Where programs run"
+name = "Files and sockets in WebAssembly outside of a browser (WASI)"
+weight = 1
+vow = { any = ["build:wasi"], doc = "docs/ROADMAP.md", without = "files in Node, Bun and Deno; no sockets" }
+blood = ["part", "docs/guide/ffi.md", "WASI: `std.sys.Stdio` only", "standard input and output"]
+rust = ["yes", "https://doc.rust-lang.org/rustc/platform-support/wasm32-wasip2.html"]
+c = ["yes", "https://github.com/WebAssembly/wasi-sdk"]
+python = ["part", "https://peps.python.org/pep-0011/"]
+rattle = ["no", "rattle/README.md", "Rattle only supports x86-64 Linux"]
+
+[[row]]
+group = "Where programs run"
+name = "Without an operating system"
+weight = 1
+vow = { any = ["build:freestanding", "build:none"], doc = "docs/ROADMAP.md" }
+blood = ["no", "docs/targets.md", "## Supported targets"]
+rust = ["yes", "https://docs.rust-embedded.org/book/intro/no-std.html"]
+c = ["yes", "https://en.cppreference.com/w/c/language/conformance"]
+python = ["package", "https://micropython.org/", "", "MicroPython"]
+rattle = ["no", "README.md", "needs a freestanding target"]
+
+# ---------------------------------------------------------------- The library
+
+[[row]]
+group = "The library"
+name = "JSON, CSV and TOML"
+vow = { all = ["file:std/json.vow", "file:std/csv.vow", "file:std/toml.vow"], doc = "docs/LIBRARY.md" }
+blood = ["yes", "pkg/README.md", "`toml`: parses, edits and formats TOML"]
+rust = ["package", "https://docs.rs/serde_json", "", "serde_json, csv, toml"]
+c = ["package", "https://github.com/DaveGamble/cJSON", "", "cJSON and others"]
+python = ["yes", "https://docs.python.org/3/library/json.html"]
+rattle = ["no", "rattle/docs/GUIDE.md", "The library has most of the usual types"]
+
+[[row]]
+group = "The library"
+name = "YAML, XML, Protobuf, MessagePack, CBOR"
+weight = 2
+vow = { all = ["file:std/yaml.vow", "file:std/xml.vow", "file:std/protobuf.vow"], doc = "docs/LIBRARY.md" }
+blood = ["yes", "pkg/README.md", "`yaml` (early)"]
+rust = ["package", "https://docs.rs/prost", "", "quick-xml, prost, rmp, ciborium"]
+c = ["package", "https://github.com/GNOME/libxml2", "", "libxml2, libyaml"]
+python = ["part", "https://docs.python.org/3/library/xml.html", "", "XML; packages for the others"]
+rattle = ["no", "rattle/docs/GUIDE.md", "The library has most of the usual types"]
+
+[[row]]
+group = "The library"
+name = "SQL databases"
+weight = 3
+vow = { any = ["file:std/sql.vow", "file:std/sqlite.vow", "file:std/postgres.vow"], doc = "docs/LIBRARY.md" }
+blood = ["yes", "pkg/README.md", "`pg`: a PostgreSQL client"]
+rust = ["package", "https://docs.rs/sqlx", "", "sqlx, rusqlite"]
+c = ["package", "https://www.sqlite.org/cintro.html", "", "SQLite, libpq"]
+python = ["yes", "https://docs.python.org/3/library/sqlite3.html", "", "SQLite; packages for the others"]
+rattle = ["no", "rattle/docs/GUIDE.md", "The library has most of the usual types"]
+
+[[row]]
+group = "The library"
+name = "HTTP/1.1 server and client"
+vow = { all = ["file:std/http.vow"], doc = "docs/IO.md" }
+blood = ["yes", "pkg/README.md", "HTTP/1.1 and HTTP/2 clients and servers"]
+rust = ["package", "https://docs.rs/hyper", "", "hyper, axum, reqwest"]
+c = ["package", "https://curl.se/libcurl/", "", "libcurl"]
+python = ["yes", "https://docs.python.org/3/library/http.html"]
+rattle = ["no", "rattle/library/std/README.md", "`net::dns` has the resolver", "TCP and UDP"]
+
+[[row]]
+group = "The library"
+name = "HTTP/2 and WebSockets"
+weight = 3
+vow = { any = ["file:std/http2.vow", "file:std/h2.vow", "file:std/websocket.vow", "file:std/ws.vow"], doc = "docs/IO.md" }
+blood = ["yes", "pkg/README.md", "routing, SSE and WebSockets"]
+rust = ["package", "https://docs.rs/h2", "", "h2, tungstenite"]
+c = ["package", "https://nghttp2.org/", "", "nghttp2, libwebsockets"]
+python = ["package", "https://websockets.readthedocs.io/", "", "websockets, h2"]
+rattle = ["no", "rattle/library/std/README.md", "`net::dns` has the resolver"]
+
+[[row]]
+group = "The library"
+name = "gRPC and HTTP/3"
+weight = 1
+vow = { any = ["file:std/grpc.vow", "file:std/quic.vow", "file:std/http3.vow"], doc = "docs/IO.md" }
+blood = ["yes", "pkg/README.md", "`grpc`: gRPC clients and servers", "HTTP/3 is marked early"]
+rust = ["package", "https://docs.rs/tonic", "", "tonic, quinn"]
+c = ["package", "https://github.com/ngtcp2/ngtcp2", "", "ngtcp2"]
+python = ["package", "https://grpc.io/docs/languages/python/", "", "grpcio, aioquic"]
+rattle = ["no", "rattle/library/std/README.md", "`net::dns` has the resolver"]
+
+[[row]]
+group = "The library"
+name = "TLS 1.3"
+vow = { all = ["file:std/tls.vow"], note = "own code, not audited", doc = "docs/TLS.md" }
+blood = ["yes", "pkg/README.md", "`tls`, `tls.io`: TLS 1.3 and certificate checks", "own code, not audited"]
+rust = ["package", "https://docs.rs/rustls", "", "rustls, audited"]
+c = ["package", "https://docs.openssl.org/", "", "OpenSSL"]
+python = ["yes", "https://docs.python.org/3/library/ssl.html", "", "OpenSSL"]
+rattle = ["no", "rattle/docs/GUIDE.md", "The library has most of the usual types"]
+
+[[row]]
+group = "The library"
+name = "The AES and SHA instructions of the processor"
+weight = 2
+vow = { any = ["file:std/crypto/hard.vow"], doc = "docs/ROADMAP.md", without = "SHA-256 is computed with ordinary instructions" }
+blood = ["yes", "pkg/tls/README.md", "AES-NI, PCLMULQDQ, or SHA-NI path"]
+rust = ["package", "https://docs.rs/sha2", "", "sha2, aes"]
+c = ["yes", "https://clang.llvm.org/docs/LanguageExtensions.html", "", "intrinsics"]
+python = ["yes", "https://docs.python.org/3/library/hashlib.html", "", "OpenSSL"]
+rattle = ["yes", "rattle/docs/GUIDE.md", "**Inline assembly**", "machine code that is proved"]
+
+[[row]]
+group = "The library"
+name = "zstd, zip and tar"
+weight = 2
+vow = { any = ["file:std/zstd.vow", "file:std/zip.vow", "file:std/tar.vow"], doc = "docs/LIBRARY.md", without = "gzip" }
+blood = ["yes", "README.md", "(deflate, gzip, zstd)"]
+rust = ["package", "https://docs.rs/zstd", "", "zstd, zip, tar"]
+c = ["package", "https://facebook.github.io/zstd/", "", "zstd, libarchive"]
+python = ["yes", "https://docs.python.org/3/library/zipfile.html"]
+rattle = ["part", "README.md", "[A verified zlib]", "zlib, proved, as an example"]
+
+[[row]]
+group = "The library"
+name = "Pictures (PNG, JPEG)"
+weight = 2
+vow = { any = ["file:std/png.vow", "file:std/image*.vow", "file:std/image/*.vow"], doc = "docs/LIBRARY.md" }
+blood = ["yes", "README.md", "[`image`](pkg/image/)"]
+rust = ["package", "https://docs.rs/image", "", "image"]
+c = ["package", "http://www.libpng.org/pub/png/libpng.html", "", "libpng, stb_image"]
+python = ["package", "https://pillow.readthedocs.io/", "", "Pillow"]
+rattle = ["no", "rattle/docs/GUIDE.md", "The library has most of the usual types"]
+
+[[row]]
+group = "The library"
+name = "Sound"
+weight = 1
+vow = { any = ["file:std/audio*.vow", "file:std/wav.vow"], doc = "docs/LIBRARY.md" }
+blood = ["yes", "pkg/README.md", "`audio`, `audio.sfx`"]
+rust = ["package", "https://docs.rs/cpal", "", "cpal, rodio"]
+c = ["package", "https://miniaud.io/", "", "miniaudio"]
+python = ["part", "https://docs.python.org/3/library/wave.html", "", "WAV files"]
+rattle = ["no", "rattle/docs/GUIDE.md", "The library has most of the usual types"]
+
+[[row]]
+group = "The library"
+name = "Regular expressions in linear time"
+vow = { all = ["file:std/regex.vow"], doc = "docs/LIBRARY.md" }
+blood = ["yes", "pkg/README.md", "`regex`: regular expressions"]
+rust = ["package", "https://docs.rs/regex", "", "regex"]
+c = ["package", "https://github.com/google/re2", "", "RE2, in C++"]
+python = ["part", "https://docs.python.org/3/library/re.html", "", "`re` can take exponential time"]
+rattle = ["no", "rattle/docs/GUIDE.md", "The library has most of the usual types"]
+
+[[row]]
+group = "The library"
+name = "Unicode: case, characters of several code points, normal forms"
+weight = 2
+vow = { any = ["file:std/unicode*.vow"], doc = "docs/ROADMAP.md", without = "a text is bytes" }
+blood = ["yes", "docs/guide/traps.md", "`utf8_boundary`", "text is always UTF-8"]
+rust = ["part", "https://doc.rust-lang.org/std/primitive.char.html", "", "case; packages for the rest"]
+c = ["package", "https://icu.unicode.org/", "", "ICU"]
+python = ["yes", "https://docs.python.org/3/library/unicodedata.html"]
+rattle = ["part", "rattle/docs/GUIDE.md", ".to_lowercase()", "case"]
+
+[[row]]
+group = "The library"
+name = "Time zones by name"
+weight = 1
+vow = { any = ["file:std/tz*.vow", "file:std/zone*.vow"], doc = "docs/ROADMAP.md" }
+blood = ["yes", "pkg/README.md", "`time`: time zones"]
+rust = ["package", "https://docs.rs/jiff", "", "jiff, chrono-tz"]
+c = ["part", "https://en.cppreference.com/w/c/chrono/localtime", "", "that of the machine"]
+python = ["yes", "https://docs.python.org/3/library/zoneinfo.html"]
+rattle = ["no", "rattle/docs/GUIDE.md", "The library has most of the usual types"]
+
+[[row]]
+group = "The library"
+name = "Starting other programs"
+weight = 3
+vow = { any = ["file:std/process.vow"], doc = "docs/IO.md" }
+blood = ["yes", "docs/style.md", "`std.sys.IoChild`"]
+rust = ["yes", "https://doc.rust-lang.org/std/process/struct.Command.html"]
+c = ["yes", "https://pubs.opengroup.org/onlinepubs/9799919799/functions/posix_spawn.html"]
+python = ["yes", "https://docs.python.org/3/library/subprocess.html"]
+rattle = ["no", "rattle/docs/GUIDE.md", "can't start a process"]
+
+[[row]]
+group = "The library"
+name = "Computing on the graphics card"
+weight = 1
+vow = { any = ["file:std/gpu*.vow"], doc = "docs/ROADMAP.md" }
+blood = ["part", "pkg/README.md", "`gpu`: building blocks for GPU hosts", "building blocks"]
+rust = ["package", "https://docs.rs/wgpu", "", "wgpu"]
+c = ["package", "https://www.khronos.org/opencl/", "", "OpenCL, CUDA"]
+python = ["package", "https://pytorch.org/", "", "PyTorch, CuPy"]
+rattle = ["no", "rattle/docs/GUIDE.md", "The library has most of the usual types"]
+
+# ---------------------------------------------------------------- Interfaces
+
+[[row]]
+group = "Interfaces"
+name = "Pages in a browser"
+vow = { all = ["file:std/ui.vow", "file:std/ui/kit.vow"], doc = "docs/UI.md" }
+blood = ["yes", "README.md", "Browser apps use the separate [`ui.web`]"]
+rust = ["package", "https://leptos.dev/", "", "Leptos, Dioxus"]
+c = ["no", "https://emscripten.org/", "", "a canvas, with Emscripten"]
+python = ["package", "https://pyscript.net/", "", "PyScript"]
+rattle = ["no", "rattle/README.md", "Rattle only supports x86-64 Linux"]
+
+[[row]]
+group = "Interfaces"
+name = "Native windows"
+weight = 3
+vow = { any = ["file:std/window*.vow", "file:std/ui/native*.vow", "file:std/ui/native/*.vow", "file:std/gui*.vow"], doc = "docs/UI.md" }
+blood = ["yes", "pkg/README.md", "`ui`: native windows on macOS, Linux and Windows"]
+rust = ["package", "https://docs.rs/egui", "", "egui, iced, Slint"]
+c = ["package", "https://www.gtk.org/", "", "GTK, Win32"]
+python = ["yes", "https://docs.python.org/3/library/tkinter.html", "", "Tk"]
+rattle = ["no", "rattle/docs/GUIDE.md", "The library has most of the usual types"]
+
+[[row]]
+group = "Interfaces"
+name = "Programs that fill the terminal"
+weight = 2
+vow = { any = ["file:std/tui.vow", "file:std/term.vow"], doc = "docs/IO.md" }
+blood = ["yes", "pkg/README.md", "`tui`: full-screen and inline terminal apps"]
+rust = ["package", "https://docs.rs/ratatui", "", "Ratatui"]
+c = ["package", "https://invisible-island.net/ncurses/", "", "ncurses"]
+python = ["yes", "https://docs.python.org/3/library/curses.html"]
+rattle = ["no", "rattle/docs/GUIDE.md", "The library has most of the usual types"]
+
+# ---------------------------------------------------------------- Tools
+
+[[row]]
+group = "Tools"
+name = "Formatter"
+vow = { all = ["help:vow fmt FILE"], doc = "docs/LANGUAGE.md#vow-fmt" }
+blood = ["part", "docs/invariants.md", "Leave mechanical syntax, formatting", "`blood lint --fix` and `blood rewrite`; no formatter"]
+rust = ["yes", "https://github.com/rust-lang/rustfmt"]
+c = ["yes", "https://clang.llvm.org/docs/ClangFormat.html"]
+python = ["package", "https://docs.astral.sh/ruff/formatter/", "", "Ruff, Black"]
+rattle = ["yes", "rattle/README.md", "[The formatter](tools/format/README.md)"]
+
+[[row]]
+group = "Tools"
+name = "Language server with completion and rename"
+vow = { all = ["help:vow lsp"], doc = "docs/EDITORS.md" }
+blood = ["part", "editors/README.md", "Completion, rename and find references aren't there yet"]
+rust = ["yes", "https://rust-analyzer.github.io/"]
+c = ["yes", "https://clangd.llvm.org/"]
+python = ["package", "https://github.com/microsoft/pyright", "", "Pyright"]
+rattle = ["no", "rattle/README.md", "[a tracer](tools/tracer/README.md) and other utilities"]
+
+[[row]]
+group = "Tools"
+name = "Debugger with lines and variables"
+weight = 2
+vow = { any = ["help:--debug", "help:vow debug", "help:-g "], doc = "docs/ROADMAP.md" }
+blood = ["part", "editors/textmate/README.md", "The debugger can't show everything yet"]
+rust = ["yes", "https://doc.rust-lang.org/rustc/codegen-options/index.html#debuginfo"]
+c = ["yes", "https://clang.llvm.org/docs/UsersManual.html#controlling-debug-information"]
+python = ["yes", "https://docs.python.org/3/library/pdb.html"]
+rattle = ["no", "rattle/docs/GUIDE.md", "no line or unwind tables"]
+
+[[row]]
+group = "Tools"
+name = "Profiler"
+weight = 2
+vow = { any = ["help:vow profile", "help:vow prof"], doc = "docs/ROADMAP.md", without = "`perf` shows addresses without names" }
+blood = ["yes", "docs/compiler-workflow.md", "`blood profile ENTRY` shows where a program spends its time"]
+rust = ["package", "https://github.com/flamegraph-rs/flamegraph", "", "`perf`, flamegraph"]
+c = ["package", "https://perfwiki.github.io/main/", "", "`perf`"]
+python = ["yes", "https://docs.python.org/3/library/profile.html"]
+rattle = ["part", "rattle/docs/GUIDE.md", "Executables have function names", "function names for `perf`"]
+
+[[row]]
+group = "Tools"
+name = "Command for benchmarks"
+weight = 1
+vow = { any = ["help:vow bench"], doc = "docs/ROADMAP.md" }
+blood = ["yes", "docs/guide/README.md", "blood bench"]
+rust = ["package", "https://docs.rs/criterion", "", "criterion"]
+c = ["package", "https://github.com/google/benchmark", "", "Google Benchmark"]
+python = ["yes", "https://docs.python.org/3/library/timeit.html"]
+rattle = ["no", "rattle/README.md", "[a tracer](tools/tracer/README.md) and other utilities"]
+
+[[row]]
+group = "Tools"
+name = "Linter"
+weight = 1
+vow = { any = ["help:vow lint"], doc = "docs/ROADMAP.md" }
+blood = ["yes", "docs/compiler-workflow.md", "`blood lint --dead`"]
+rust = ["yes", "https://doc.rust-lang.org/clippy/"]
+c = ["yes", "https://clang.llvm.org/extra/clang-tidy/"]
+python = ["package", "https://docs.astral.sh/ruff/", "", "Ruff"]
+rattle = ["no", "rattle/README.md", "[a tracer](tools/tracer/README.md) and other utilities"]
+
+[[row]]
+group = "Tools"
+name = "Tests with made-up values that shrink"
+vow = { all = ["help:--shrink"], doc = "docs/TESTING.md" }
+blood = ["yes", "README.md", "shrinks failures to small examples"]
+rust = ["package", "https://docs.rs/proptest", "", "proptest"]
+c = ["package", "https://github.com/silentbicycle/theft", "", "theft"]
+python = ["package", "https://hypothesis.readthedocs.io/", "", "Hypothesis"]
+rattle = ["no", "rattle/docs/GUIDE.md", "`#[test]` functions"]
+
+[[row]]
+group = "Tools"
+name = "Tests that try every order of threads"
+vow = { all = ["help:--schedules"], doc = "docs/TESTING.md" }
+blood = ["part", "docs/guide/concurrency.md", "`std.tasks.Tasks.Deterministic`", "a fixed order in tests; every state of a model with `verify`"]
+rust = ["package", "https://docs.rs/loom", "", "loom"]
+c = ["package", "https://github.com/MPI-SWS/genmc", "", "GenMC"]
+python = ["no", "https://docs.python.org/3/library/threading.html"]
+rattle = ["no", "rattle/docs/THREAT_MODEL.md", "any thread schedule", "proved instead"]
+
+[[row]]
+group = "Tools"
+name = "Coverage of tests"
+weight = 1
+vow = { any = ["help:--coverage"], doc = "docs/ROADMAP.md" }
+blood = ["no", "docs/guide/testing.md", "## `blood test` flags"]
+rust = ["yes", "https://doc.rust-lang.org/rustc/instrument-coverage.html"]
+c = ["yes", "https://clang.llvm.org/docs/SourceBasedCodeCoverage.html"]
+python = ["package", "https://coverage.readthedocs.io/", "", "coverage.py"]
+rattle = ["no", "rattle/README.md", "[a tracer](tools/tracer/README.md) and other utilities"]
+
+[[row]]
+group = "Tools"
+name = "Changing a program while it runs"
+weight = 1
+vow = { any = ["help:--watch", "help:vow dev"], doc = "docs/ROADMAP.md" }
+blood = ["yes", "docs/compiler-workflow.md", "An image to hot-reload"]
+rust = ["package", "https://docs.rs/subsecond", "", "subsecond"]
+c = ["package", "https://liveplusplus.tech/", "", "Live++"]
+python = ["yes", "https://docs.python.org/3/library/importlib.html#importlib.reload"]
+rattle = ["no", "rattle/docs/GUIDE.md", "`--watch`", "builds again"]
+
+[[row]]
+group = "Tools"
+name = "A place where packages are published and found"
+weight = 3
+vow = { any = ["help:vow publish", "help:vow search"], doc = "docs/LANGUAGE.md#43-packages", without = "packages come from Git or a directory" }
+blood = ["no", "docs/guide/packages.md", "there's no central registry", "Git"]
+rust = ["yes", "https://doc.rust-lang.org/cargo/reference/publishing.html"]
+c = ["package", "https://vcpkg.io/", "", "vcpkg, Conan"]
+python = ["yes", "https://pypi.org/"]
+rattle = ["no", "README.md", "doesn't provide any package registry"]
+
+[[row]]
+group = "Tools"
+name = "The compiler explains itself to an agent (guide, errors as data)"
+vow = { all = ["help:vow guide", "help:--json"], doc = "docs/AGENT_SETUP.md" }
+blood = ["yes", "docs/guide/README.md", "built into the `blood` binary"]
+rust = ["part", "https://doc.rust-lang.org/rustc/json.html", "", "errors as data, `rustc --explain`"]
+c = ["part", "https://clang.llvm.org/docs/UsersManual.html", "", "errors as data"]
+python = ["no", "https://docs.python.org/3/using/cmdline.html"]
+rattle = ["part", "README.md", "[the two skills](skills)", "skills in the repository"]
+
+[[row]]
+group = "Tools"
+name = "Installed without a C compiler"
+vow = { all = ["file:docs/INSTALL.md"], note = "one file", doc = "docs/INSTALL.md" }
+blood = ["no", "README.md", "Clang 16+"]
+rust = ["no", "https://doc.rust-lang.org/book/ch01-01-installation.html", "", "needs a linker"]
+c = ["no", "https://releases.llvm.org/"]
+python = ["yes", "https://www.python.org/downloads/"]
+rattle = ["no", "rattle/README.md", "takes four to six hours"]

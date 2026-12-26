@@ -1,0 +1,16 @@
+// The same with `std.json` of Blood.
+namespace jsondom
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, std.NotFound } {
+    let s = std.sys.Fs.read(std.os.args()[0])?
+    let sum: i64 = 0
+    for _ in 0..5u64 {
+        let v = std.json.Value.parse_bytes(s)?
+        for i in 0..v.len() {
+            if v.at_view(i) is .Some(r) {
+                if r.get_view("id") is .Some(id) { sum += id.as_i64() ?? 0 }
+            }
+        }
+    }
+    std.sys.Stdio.write_out("$sum\n")?
+}

@@ -1,0 +1,11 @@
+// A run-time value: the checker knows nothing about a proc result.
+proc input() -> i64 {
+  loop (i: i64 = 0) -> i64 { if i < 300 { continue(i + 1) } else { break(i) } }
+}
+
+proc main() {
+  let header = Bytes.new(1, 0);
+  let header = Bytes.set(header, 0, input());
+  io.print_i64(Bytes.get(header, 0));
+  Bytes.drop(header);
+}

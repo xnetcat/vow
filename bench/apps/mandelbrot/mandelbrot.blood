@@ -1,0 +1,42 @@
+// The Mandelbrot set on 1600x1000 points, with at most 200 iterations.
+// Prints how many points are in the set, the sum of all iteration counts, and a checksum
+// of them.
+namespace mandelbrot
+
+const WIDTH: i64 = 1600
+const HEIGHT: i64 = 1000
+const LIMIT: i64 = 200
+
+// How many steps of z = z^2 + c stay within a distance of 2, at most LIMIT.
+fn iterations(cx: f64, cy: f64) -> i64 {
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    let xx: f64 = 0.0
+    let yy: f64 = 0.0
+    let n: i64 = 0
+    while n < LIMIT {
+        y = 2.0 * x * y + cy
+        x = xx - yy + cx
+        xx = x * x
+        yy = y * y
+        if !(xx + yy <= 4.0) { break }
+        n += 1
+    }
+    n
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let inside: i64 = 0
+    let sum: i64 = 0
+    let hash: i64 = 7
+    for row in 0..HEIGHT {
+        let cy = row.to_f64() / 400.0 - 1.25
+        for col in 0..WIDTH {
+            let n = iterations(col.to_f64() / 500.0 - 2.2, cy)
+            if n == LIMIT { inside += 1 }
+            sum += n
+            hash = (hash * 31 + n) % 1000003
+        }
+    }
+    std.sys.Stdio.write_out("$inside\n$sum\n$hash\n")?
+}

@@ -1,0 +1,48 @@
+// Sorts 300,000 records by two keys: the score, highest first, and then the name.
+namespace sorting
+
+struct Person { name: str, score: i64 }
+
+fn next(x: i64) -> i64 { (x * 1366 + 150889) % 714025 }
+
+// A consonant-like letter b..u and one of a..e, for 0 <= k < 100.
+fn syllable(mut s: str, k: i64) {
+    s.push_byte((98 + k / 5).to_u8())
+    s.push_byte((97 + k % 5).to_u8())
+}
+
+fn name(x: i64) -> str {
+    let s = ""
+    let rest = x / 100
+    syllable(mut s, x % 100)
+    syllable(mut s, rest % 100)
+    syllable(mut s, rest / 100)
+    s
+}
+
+fn mix(h: i64, x: i64) -> i64 { (h * 31 + x) & 0x7fffffff }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let x: i64 = 5
+    let v: Vec<Person> = []
+    for _ in 0..300000 {
+        let y = next(x)
+        x = next(y)
+        v.push(Person { name: name(y), score: x % 1000 })
+    }
+    std.slice.sort_unstable_by(mut v.view_of_mut()) { a, b =>
+        match b.score.cmp(a.score) {
+            .Equal => a.name.cmp(b.name)
+            o => o
+        }
+    }
+    let last = v.len() - 1
+    std.sys.Stdio.write_out("${v[0].name} ${v[0].score}\n${v[last].name} ${v[last].score}\n")?
+    let h: i64 = 0
+    for p in v {
+        h = mix(h, p.score)
+        let bytes: [u8] = p.name
+        for b in bytes { h = mix(h, b.to_i64()) }
+    }
+    std.sys.Stdio.write_out("$h\n")?
+}

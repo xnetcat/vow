@@ -1,0 +1,15 @@
+type List : Own { end, more(x: i64, rest: List) }
+
+proc sum(l: List) -> i64 {
+  match l {
+    end => 0,
+    more(x, rest) => i64.xor(x, sum(rest) * 3),
+  }
+}
+
+proc main() {
+  let l = loop (i: i64 = 0, l: List = List.end) -> List {
+    if i < 3000000 { continue(i + 1, List.more(i, l)) } else { break(l) }
+  };
+  io.print_i64(sum(l));
+}

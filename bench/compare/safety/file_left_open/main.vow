@@ -1,0 +1,8 @@
+import "std/fs.vow";
+
+proc main() {
+  match fs.open("/dev/null") {
+    ok(f) => std.print_line("open"),
+    error(_) => std.print_line("no file"),
+  }
+}

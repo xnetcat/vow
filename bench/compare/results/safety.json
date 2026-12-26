@@ -1,0 +1,906 @@
+{
+ "part": "safety",
+ "date": "2026-12-25",
+ "provisional": true,
+ "machine": {
+  "cpu": "AMD EPYC Processor (with IBPB)",
+  "logical_cpus": 12,
+  "kernel": "6.8.0-147-generic",
+  "load_average": [
+   37.2080078125,
+   27.23583984375,
+   24.68359375
+  ]
+ },
+ "versions": {
+  "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "node": "v22.24.0",
+  "python3": "Python 3.12.3",
+  "perf": "perf version 6.8.12",
+  "blood": "blood 0.0.23 (#304e45c1, store vintage #ce5d0f30)",
+  "vow": {
+   "path": "target/release/vow",
+   "sha256": "f6dbde0b11867ca8f90652550ac9f25c59fe86ad077500ded16c33a54eb9e69f",
+   "commit": "996d9db302"
+  },
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "rg": "ripgrep 14.1.0",
+  "jq": "jq-1.7",
+  "fd": "fdfind 9.0.0"
+ },
+ "mistakes": {
+  "oob_read": "read past the end of an array",
+  "oob_write": "write past the end of an array",
+  "use_after_free": "use after free or move",
+  "double_free": "memory freed twice",
+  "leak": "memory never freed",
+  "null": "a missing value used",
+  "div_zero": "division by zero",
+  "overflow_index": "integer overflow that gives a wrong index",
+  "overflow_value": "integer overflow that gives a wrong number",
+  "missing_case": "a forgotten case",
+  "recursion": "recursion without end",
+  "loop": "a loop without end",
+  "data_race": "two threads change the same number",
+  "wrong_algorithm": "a function that breaks its specification",
+  "uninit": "a variable used before it has a value",
+  "dangling_view": "a view returned of what the function frees",
+  "change_while_reading": "a list changed while it is read",
+  "narrowing": "a number too big for a byte",
+  "ignored_error": "an error of writing ignored",
+  "deep_recursion": "recursion 3,000,000 deep, over a list",
+  "deadlock": "two threads wait for each other",
+  "closed_file": "a file used after it was closed",
+  "file_left_open": "a file never closed",
+  "utf8_cut": "text cut in the middle of a character",
+  "reversed_slice": "a piece whose end lies before its start"
+ },
+ "corrected_programs_accepted": 16,
+ "results": {
+  "oob_read": {
+   "vow": {
+    "outcome": "compile error",
+    "seen": "main.vow:6:38: error[E2035]: the arithmetic solver could not prove `lo`, argument 5 of `Array.get`, which was left out"
+   },
+   "blood": {
+    "outcome": "stopped at run time",
+    "seen": "exit 101: blood trap: bounds_check in prog:prog.main at prog.blood:6: index 4 out of bounds for len 4"
+   },
+   "rust": {
+    "outcome": "stopped at run time",
+    "seen": "exit 101: thread 'main' (336238) panicked at main.rs:4:21: index out of bounds: the len is 4 but the index is 4"
+   },
+   "python": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: IndexError: list index out of range"
+   },
+   "c": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '0'"
+   },
+   "c-sanitized": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: ERROR: AddressSanitizer: heap-buffer-overflow on address  at pc  bp  sp"
+   }
+  },
+  "oob_write": {
+   "vow": {
+    "outcome": "compile error",
+    "seen": "main.vow:5:44: error[E2035]: the arithmetic solver could not prove `lo`, argument 6 of `Array.set`, which was left out"
+   },
+   "blood": {
+    "outcome": "stopped at run time",
+    "seen": "exit 101: blood trap: bounds_check in prog:prog.main at prog.blood:8: index 4 out of bounds for len 4"
+   },
+   "rust": {
+    "outcome": "stopped at run time",
+    "seen": "exit 101: thread 'main' (336538) panicked at main.rs:8:5: index out of bounds: the len is 4 but the index is 4"
+   },
+   "python": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: IndexError: list assignment index out of range"
+   },
+   "c": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed 'balance 999'"
+   },
+   "c-sanitized": {
+    "outcome": "reported, continued",
+    "seen": "main.c:6:3: runtime error: index 4 out of bounds for type 'long[4]'"
+   }
+  },
+  "use_after_free": {
+   "vow": {
+    "outcome": "compile error",
+    "seen": "main.vow:4:16: error[E2501]: `s` is used after it was consumed"
+   },
+   "blood": {
+    "outcome": "compile error",
+    "seen": "[access] rejected use_after_move: use of moved value `name` (moved at expr 5) — `.clone()` `name` before moving it (prog:prog.main) at prog.blood:8:32 (expr 13)"
+   },
+   "rust": {
+    "outcome": "compile error",
+    "seen": "error[E0382]: borrow of moved value: `name`"
+   },
+   "python": {
+    "outcome": "cannot be written",
+    "seen": "memory is freed by the interpreter"
+   },
+   "c": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed 'mallory mallory'"
+   },
+   "c-sanitized": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: ERROR: AddressSanitizer: heap-use-after-free on address  at pc  bp  sp"
+   }
+  },
+  "double_free": {
+   "vow": {
+    "outcome": "compile error",
+    "seen": "main.vow:4:12: error[E2502]: `s` is consumed twice"
+   },
+   "blood": {
+    "outcome": "compile error",
+    "seen": "[access] rejected use_after_move: use of moved value `name` (moved at expr 5) — `.clone()` `name` before moving it (prog:prog.main) at prog.blood:8:15 (expr 7)"
+   },
+   "rust": {
+    "outcome": "compile error",
+    "seen": "error[E0382]: use of moved value: `name`"
+   },
+   "python": {
+    "outcome": "cannot be written",
+    "seen": "memory is freed by the interpreter"
+   },
+   "c": {
+    "outcome": "stopped at run time",
+    "seen": "SIGABRT: free(): double free detected in tcache 2"
+   },
+   "c-sanitized": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: ERROR: AddressSanitizer: attempting double-free on  in thread T0"
+   }
+  },
+  "leak": {
+   "vow": {
+    "outcome": "compile error",
+    "seen": "main.vow:6:7: error[E2503]: `buf` is not consumed before `continue`"
+   },
+   "blood": {
+    "outcome": "compile error",
+    "seen": "[access] rejected linear_not_consumed: linear value `a` must be consumed before scope exit; a `linear` value must be consumed exactly once: pass it on to the function that consumes it (`close(move x)`, `send(move x)`), or return it (prog:pr"
+   },
+   "rust": {
+    "outcome": "not noticed",
+    "seen": "exit 0, more than 150 MiB in use"
+   },
+   "python": {
+    "outcome": "not noticed",
+    "seen": "exit 0, more than 150 MiB in use"
+   },
+   "c": {
+    "outcome": "not noticed",
+    "seen": "exit 0, more than 150 MiB in use"
+   },
+   "c-sanitized": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: ERROR: LeakSanitizer: detected memory leaks"
+   }
+  },
+  "null": {
+   "vow": {
+    "outcome": "compile error",
+    "seen": "main.vow:9:18: error[E2017]: missing arm for `none`"
+   },
+   "blood": {
+    "outcome": "compile error",
+    "seen": "[check] rejected non_exhaustive_match: no arm matches `None`; add an arm for each, or a `_ =>` arm (prog.main) at prog.blood:6:20 (expr 1)"
+   },
+   "rust": {
+    "outcome": "stopped at run time",
+    "seen": "exit 101: thread 'main' (337007) panicked at main.rs:5:52: called `Option::unwrap()` on a `None` value"
+   },
+   "python": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: TypeError: unsupported operand type(s) for +: 'NoneType' and 'int'"
+   },
+   "c": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '31'"
+   },
+   "c-sanitized": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: main.c:7:22: runtime error: member access within null pointer of type 'struct user'"
+   }
+  },
+  "div_zero": {
+   "vow": {
+    "outcome": "compile error",
+    "seen": "main.vow:5:34: error[E2035]: the arithmetic solver could not prove `nz`, argument 3 of `i64.div`, which was left out"
+   },
+   "blood": {
+    "outcome": "stopped at run time",
+    "seen": "exit 101: blood trap: division_by_zero in prog:prog.main at prog.blood:5"
+   },
+   "rust": {
+    "outcome": "stopped at run time",
+    "seen": "exit 101: thread 'main' (337228) panicked at main.rs:3:20: attempt to divide by zero"
+   },
+   "python": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: ZeroDivisionError: integer division or modulo by zero"
+   },
+   "c": {
+    "outcome": "stopped at run time",
+    "seen": "SIGFPE"
+   },
+   "c-sanitized": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: main.c:4:23: runtime error: division by zero"
+   }
+  },
+  "overflow_index": {
+   "vow": {
+    "outcome": "compile error",
+    "seen": "main.vow:7:43: error[E2035]: the arithmetic solver could not prove `lo`, argument 5 of `Array.get`, which was left out"
+   },
+   "blood": {
+    "outcome": "stopped at run time",
+    "seen": "exit 101: blood trap: integer_overflow in prog:prog.main at prog.blood:6"
+   },
+   "rust": {
+    "outcome": "stopped at run time",
+    "seen": "exit 101: thread 'main' (337527) panicked at main.rs:5:25: index out of bounds: the len is 8 but the index is 18446744073709551615"
+   },
+   "python": {
+    "outcome": "cannot be written",
+    "seen": "integers have no limit"
+   },
+   "c": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '81'"
+   },
+   "c-sanitized": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: main.c:7:22: runtime error: signed integer overflow: 400000000000000001 * 31 cannot be represented in type 'long'"
+   }
+  },
+  "overflow_value": {
+   "vow": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '-6446744066709551615'"
+   },
+   "blood": {
+    "outcome": "stopped at run time",
+    "seen": "exit 101: blood trap: integer_overflow in prog:prog.main at prog.blood:7"
+   },
+   "rust": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '-6446744066709551615'"
+   },
+   "python": {
+    "outcome": "cannot be written",
+    "seen": "integers have no limit"
+   },
+   "c": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '-6446744066709551615'"
+   },
+   "c-sanitized": {
+    "outcome": "reported, continued",
+    "seen": "main.c:5:25: runtime error: signed integer overflow: 3000000001 * 4000000001 cannot be represented in type 'long'"
+   }
+  },
+  "missing_case": {
+   "vow": {
+    "outcome": "compile error",
+    "seen": "main.vow:7:3: error[E2017]: missing arm for `triangle`"
+   },
+   "blood": {
+    "outcome": "compile error",
+    "seen": "[check] rejected non_exhaustive_match: no arm matches `Triangle`; add an arm for each, or a `_ =>` arm (prog.area) at prog.blood:6:5 (expr 0)"
+   },
+   "rust": {
+    "outcome": "compile error",
+    "seen": "error[E0004]: non-exhaustive patterns: `Shape::Triangle(_, _)` not covered"
+   },
+   "python": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed 'None'"
+   },
+   "c": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '0'",
+    "warning": "main.c:5:11: warning: enumeration value 'TRIANGLE' not handled in switch [-Wswitch]"
+   },
+   "c-sanitized": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '0'",
+    "warning": "main.c:5:11: warning: enumeration value 'TRIANGLE' not handled in switch [-Wswitch]"
+   }
+  },
+  "recursion": {
+   "vow": {
+    "outcome": "not noticed",
+    "seen": "still running after 2 s of processor time"
+   },
+   "blood": {
+    "outcome": "stopped at run time",
+    "seen": "SIGSEGV: blood crash: SIGSEGV (signal 11) addr=0x7ffcf26ebff8 (possible stack overflow)"
+   },
+   "rust": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '-9223372036854775808'"
+   },
+   "python": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: RecursionError: maximum recursion depth exceeded"
+   },
+   "c": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '-9223372036854775808'"
+   },
+   "c-sanitized": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: ERROR: AddressSanitizer: stack-overflow on address  (pc  bp  sp  T0)"
+   }
+  },
+  "loop": {
+   "vow": {
+    "outcome": "not noticed",
+    "seen": "still running after 2 s of processor time"
+   },
+   "blood": {
+    "outcome": "not noticed",
+    "seen": "still running after 2 s of processor time"
+   },
+   "rust": {
+    "outcome": "not noticed",
+    "seen": "still running after 2 s of processor time"
+   },
+   "python": {
+    "outcome": "not noticed",
+    "seen": "still running after 2 s of processor time"
+   },
+   "c": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '4'"
+   },
+   "c-sanitized": {
+    "outcome": "not noticed",
+    "seen": "still running after 2 s of processor time"
+   }
+  },
+  "data_race": {
+   "vow": {
+    "outcome": "compile error",
+    "seen": "main.vow:23:38: error[E2502]: `counts` is consumed twice"
+   },
+   "blood": {
+    "outcome": "compile error",
+    "seen": "[access] rejected worker_violation: parallel callbacks can only read captures: pass the data workers need and keep pinned state on the caller. Generic captures and direct fork views must be Shareable; values moved across threads must be Por"
+   },
+   "rust": {
+    "outcome": "compile error",
+    "seen": "error[E0499]: cannot borrow `counts` as mutable more than once at a time"
+   },
+   "python": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '2808178'"
+   },
+   "c": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '39510878'"
+   },
+   "c-sanitized": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '29024458'"
+   }
+  },
+  "wrong_algorithm": {
+   "vow": {
+    "outcome": "compile error",
+    "seen": "main.vow:13:79: error[E2035]: the arithmetic solver could not prove `hi`, argument 4 of `Bounded.mk`, which was left out"
+   },
+   "blood": {
+    "outcome": "stopped at run time",
+    "seen": "exit 101: blood blame: callee prog:prog.clamp#58ca421a6b79 (expr 0)"
+   },
+   "rust": {
+    "outcome": "stopped at run time",
+    "seen": "exit 101: thread 'main' (339684) panicked at main.rs:3:5: assertion failed: 0 <= r && r < n"
+   },
+   "python": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: AssertionError"
+   },
+   "c": {
+    "outcome": "stopped at run time",
+    "seen": "SIGABRT: program: main.c:5: long clamp(long, long): Assertion `0 <= r && r < n' failed."
+   },
+   "c-sanitized": {
+    "outcome": "stopped at run time",
+    "seen": "SIGABRT: program: main.c:5: long clamp(long, long): Assertion `0 <= r && r < n' failed."
+   }
+  },
+  "uninit": {
+   "vow": {
+    "outcome": "cannot be written",
+    "seen": "`let` always gives a value"
+   },
+   "blood": {
+    "outcome": "cannot be written",
+    "seen": "`let` always gives a value"
+   },
+   "rust": {
+    "outcome": "compile error",
+    "seen": "error[E0381]: used binding `a` is possibly-uninitialized"
+   },
+   "python": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: NameError: name 'a' is not defined"
+   },
+   "c": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '1'"
+   },
+   "c-sanitized": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '1'"
+   }
+  },
+  "dangling_view": {
+   "vow": {
+    "outcome": "cannot be written",
+    "seen": "a function cannot return a view"
+   },
+   "blood": {
+    "outcome": "compile error",
+    "seen": "[access] rejected view_escapes: borrowed view (borrowed at expr 10) (prog:prog.name) at prog.blood:4:13 (expr 10)"
+   },
+   "rust": {
+    "outcome": "compile error",
+    "seen": "error[E0515]: cannot return reference to local variable `s`"
+   },
+   "python": {
+    "outcome": "cannot be written",
+    "seen": "a reference keeps its object alive"
+   },
+   "c": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed 'xxxxxxxx x'"
+   },
+   "c-sanitized": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: ERROR: AddressSanitizer: stack-use-after-scope on address  at pc  bp  sp"
+   }
+  },
+  "change_while_reading": {
+   "vow": {
+    "outcome": "compile error",
+    "seen": "main.vow:7:19: error[E2507]: `v` is borrowed and consumed in the same call"
+   },
+   "blood": {
+    "outcome": "compile error",
+    "seen": "[access] rejected aliased_loop_source: cannot mutate `v` while iterating over it (borrowed at expr 7) — collect edits or iterate over a `.clone()` (prog:prog.main) at prog.blood:5:34 (expr 15)"
+   },
+   "rust": {
+    "outcome": "compile error",
+    "seen": "error[E0502]: cannot borrow `v` as mutable because it is also borrowed as immutable"
+   },
+   "python": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '[2, 3]'"
+   },
+   "c": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '0'"
+   },
+   "c-sanitized": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: ERROR: AddressSanitizer: heap-use-after-free on address  at pc  bp  sp"
+   }
+  },
+  "narrowing": {
+   "vow": {
+    "outcome": "compile error",
+    "seen": "main.vow:8:44: error[E2035]: the arithmetic solver could not prove `vlo`, argument 7 of `Bytes.set`, which was left out"
+   },
+   "blood": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '44'"
+   },
+   "rust": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '44'"
+   },
+   "python": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: ValueError: byte must be in range(0, 256)"
+   },
+   "c": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '44'"
+   },
+   "c-sanitized": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '44'"
+   }
+  },
+  "ignored_error": {
+   "vow": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed 'saved'"
+   },
+   "blood": {
+    "outcome": "compile error",
+    "seen": "[check] rejected unhandled_failure: `std.sys.Fs.write_all` raises `std.sys.IoError`, which is not handled here — write `try ...`, or handle them with `catch` (prog.main) at prog.blood:5:5 (expr 7)"
+   },
+   "rust": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed 'saved'",
+    "warning": "warning: unused `Result` that must be used"
+   },
+   "python": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: OSError: [Errno 28] No space left on device"
+   },
+   "c": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed 'saved'"
+   },
+   "c-sanitized": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed 'saved'"
+   }
+  },
+  "deep_recursion": {
+   "vow": {
+    "outcome": "stopped at run time",
+    "seen": "SIGSEGV: stack overflow: the recursion is too deep"
+   },
+   "blood": {
+    "outcome": "stopped at run time",
+    "seen": "SIGSEGV: blood crash: SIGSEGV (signal 11) addr=0x7ffcbc7daff8 (possible stack overflow)"
+   },
+   "rust": {
+    "outcome": "stopped at run time",
+    "seen": "SIGABRT: thread 'main' (341395) has overflowed its stack"
+   },
+   "python": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: RecursionError: maximum recursion depth exceeded"
+   },
+   "c": {
+    "outcome": "stopped at run time",
+    "seen": "SIGSEGV"
+   },
+   "c-sanitized": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: ERROR: AddressSanitizer: stack-overflow on address  (pc  bp  sp  T0)"
+   }
+  },
+  "deadlock": {
+   "vow": {
+    "outcome": "not noticed",
+    "seen": "still running after 8 s"
+   },
+   "blood": {
+    "outcome": "not noticed",
+    "seen": "still running after 8 s"
+   },
+   "rust": {
+    "outcome": "not noticed",
+    "seen": "still running after 8 s"
+   },
+   "python": {
+    "outcome": "not noticed",
+    "seen": "still running after 8 s"
+   },
+   "c": {
+    "outcome": "not noticed",
+    "seen": "still running after 8 s"
+   },
+   "c-sanitized": {
+    "outcome": "not noticed",
+    "seen": "still running after 8 s"
+   }
+  },
+  "closed_file": {
+   "vow": {
+    "outcome": "compile error",
+    "seen": "main.vow:7:28: error[E2501]: `f` is used after it was consumed"
+   },
+   "blood": {
+    "outcome": "compile error",
+    "seen": "[access] rejected use_after_move: use of moved value `f` (moved at expr 10) — `.clone()` `f` before moving it (prog:prog.main) at prog.blood:6:26 (expr 14)"
+   },
+   "rust": {
+    "outcome": "compile error",
+    "seen": "error[E0382]: borrow of moved value: `f`"
+   },
+   "python": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: ValueError: I/O operation on closed file."
+   },
+   "c": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed 'written, into the other file'"
+   },
+   "c-sanitized": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed 'written, into the other file'"
+   }
+  },
+  "file_left_open": {
+   "vow": {
+    "outcome": "compile error",
+    "seen": "main.vow:5:5: error[E2503]: `f` is never consumed"
+   },
+   "blood": {
+    "outcome": "compile error",
+    "seen": "[access] rejected linear_not_consumed: linear value `f` must be consumed before scope exit; a `linear` value must be consumed exactly once: pass it on to the function that consumes it (`close(move x)`, `send(move x)`), or return it (prog:pr"
+   },
+   "rust": {
+    "outcome": "cannot be written",
+    "seen": "leaving the block closes it"
+   },
+   "python": {
+    "outcome": "cannot be written",
+    "seen": "the interpreter closes it when nothing holds it"
+   },
+   "c": {
+    "outcome": "not noticed",
+    "seen": "exit 0, printed '100'"
+   },
+   "c-sanitized": {
+    "outcome": "not noticed",
+    "seen": "exit 0, printed '100'"
+   }
+  },
+  "utf8_cut": {
+   "vow": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed 'caf�'"
+   },
+   "blood": {
+    "outcome": "stopped at run time",
+    "seen": "exit 101: blood trap: utf8_boundary in prog:prog.main at prog.blood:5"
+   },
+   "rust": {
+    "outcome": "stopped at run time",
+    "seen": "exit 101: thread 'main' (357185) panicked at main.rs:3:22: end byte index 4 is not a char boundary; it is inside 'é' (bytes 3..5 of string)"
+   },
+   "python": {
+    "outcome": "cannot be written",
+    "seen": "a position counts characters, not bytes"
+   },
+   "c": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed 'caf�'"
+   },
+   "c-sanitized": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed 'caf�'"
+   }
+  },
+  "reversed_slice": {
+   "vow": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed ''"
+   },
+   "blood": {
+    "outcome": "stopped at run time",
+    "seen": "exit 101: blood trap: bounds_check in prog:prog.main at prog.blood:6"
+   },
+   "rust": {
+    "outcome": "stopped at run time",
+    "seen": "exit 101: thread 'main' (359315) panicked at main.rs:4:22: byte range starts at 6 but ends at 3"
+   },
+   "python": {
+    "outcome": "silently wrong",
+    "seen": "exit 0, printed '[]'"
+   },
+   "c": {
+    "outcome": "stopped at run time",
+    "seen": "SIGSEGV"
+   },
+   "c-sanitized": {
+    "outcome": "stopped at run time",
+    "seen": "exit 1: ERROR: AddressSanitizer: negative-size-param: (size=-3)"
+   }
+  }
+ },
+ "programs": {
+  "oob_read": {
+   "vow": "bench/safety/oob_read/main.vow",
+   "blood": "bench/compare/safety/oob_read/main.blood",
+   "rust": "bench/safety/oob_read/main.rs",
+   "python": "bench/compare/safety/oob_read/main.py",
+   "c": "bench/safety/oob_read/main.c",
+   "c-sanitized": "bench/safety/oob_read/main.c"
+  },
+  "oob_write": {
+   "vow": "bench/safety/oob_write/main.vow",
+   "blood": "bench/compare/safety/oob_write/main.blood",
+   "rust": "bench/safety/oob_write/main.rs",
+   "python": "bench/compare/safety/oob_write/main.py",
+   "c": "bench/safety/oob_write/main.c",
+   "c-sanitized": "bench/safety/oob_write/main.c"
+  },
+  "use_after_free": {
+   "vow": "bench/safety/use_after_free/main.vow",
+   "blood": "bench/compare/safety/use_after_free/main.blood",
+   "rust": "bench/safety/use_after_free/main.rs",
+   "c": "bench/safety/use_after_free/main.c",
+   "c-sanitized": "bench/safety/use_after_free/main.c"
+  },
+  "double_free": {
+   "vow": "bench/safety/double_free/main.vow",
+   "blood": "bench/compare/safety/double_free/main.blood",
+   "rust": "bench/safety/double_free/main.rs",
+   "c": "bench/safety/double_free/main.c",
+   "c-sanitized": "bench/safety/double_free/main.c"
+  },
+  "leak": {
+   "vow": "bench/safety/leak/main.vow",
+   "blood": "bench/compare/safety/leak/main.blood",
+   "rust": "bench/safety/leak/main.rs",
+   "python": "bench/compare/safety/leak/main.py",
+   "c": "bench/safety/leak/main.c",
+   "c-sanitized": "bench/safety/leak/main.c"
+  },
+  "null": {
+   "vow": "bench/safety/null/main.vow",
+   "blood": "bench/compare/safety/null/main.blood",
+   "rust": "bench/safety/null/main.rs",
+   "python": "bench/compare/safety/null/main.py",
+   "c": "bench/safety/null/main.c",
+   "c-sanitized": "bench/safety/null/main.c"
+  },
+  "div_zero": {
+   "vow": "bench/safety/div_zero/main.vow",
+   "blood": "bench/compare/safety/div_zero/main.blood",
+   "rust": "bench/safety/div_zero/main.rs",
+   "python": "bench/compare/safety/div_zero/main.py",
+   "c": "bench/safety/div_zero/main.c",
+   "c-sanitized": "bench/safety/div_zero/main.c"
+  },
+  "overflow_index": {
+   "vow": "bench/safety/overflow_index/main.vow",
+   "blood": "bench/compare/safety/overflow_index/main.blood",
+   "rust": "bench/safety/overflow_index/main.rs",
+   "c": "bench/safety/overflow_index/main.c",
+   "c-sanitized": "bench/safety/overflow_index/main.c"
+  },
+  "overflow_value": {
+   "vow": "bench/safety/overflow_value/main.vow",
+   "blood": "bench/compare/safety/overflow_value/main.blood",
+   "rust": "bench/safety/overflow_value/main.rs",
+   "c": "bench/safety/overflow_value/main.c",
+   "c-sanitized": "bench/safety/overflow_value/main.c"
+  },
+  "missing_case": {
+   "vow": "bench/safety/missing_case/main.vow",
+   "blood": "bench/compare/safety/missing_case/main.blood",
+   "rust": "bench/safety/missing_case/main.rs",
+   "python": "bench/compare/safety/missing_case/main.py",
+   "c": "bench/safety/missing_case/main.c",
+   "c-sanitized": "bench/safety/missing_case/main.c"
+  },
+  "recursion": {
+   "vow": "bench/safety/recursion/main.vow",
+   "blood": "bench/compare/safety/recursion/main.blood",
+   "rust": "bench/safety/recursion/main.rs",
+   "python": "bench/compare/safety/recursion/main.py",
+   "c": "bench/safety/recursion/main.c",
+   "c-sanitized": "bench/safety/recursion/main.c"
+  },
+  "loop": {
+   "vow": "bench/safety/loop/main.vow",
+   "blood": "bench/compare/safety/loop/main.blood",
+   "rust": "bench/safety/loop/main.rs",
+   "python": "bench/compare/safety/loop/main.py",
+   "c": "bench/safety/loop/main.c",
+   "c-sanitized": "bench/safety/loop/main.c"
+  },
+  "data_race": {
+   "vow": "bench/safety/data_race/main.vow",
+   "blood": "bench/compare/safety/data_race/main.blood",
+   "rust": "bench/safety/data_race/main.rs",
+   "python": "bench/compare/safety/data_race/main.py",
+   "c": "bench/safety/data_race/main.c",
+   "c-sanitized": "bench/safety/data_race/main.c"
+  },
+  "wrong_algorithm": {
+   "vow": "bench/safety/wrong_algorithm/main.vow",
+   "blood": "bench/compare/safety/wrong_algorithm/main.blood",
+   "rust": "bench/safety/wrong_algorithm/main.rs",
+   "python": "bench/compare/safety/wrong_algorithm/main.py",
+   "c": "bench/safety/wrong_algorithm/main.c",
+   "c-sanitized": "bench/safety/wrong_algorithm/main.c"
+  },
+  "uninit": {
+   "rust": "bench/compare/safety/uninit/main.rs",
+   "python": "bench/compare/safety/uninit/main.py",
+   "c": "bench/compare/safety/uninit/main.c",
+   "c-sanitized": "bench/compare/safety/uninit/main.c"
+  },
+  "dangling_view": {
+   "blood": "bench/compare/safety/dangling_view/main.blood",
+   "rust": "bench/compare/safety/dangling_view/main.rs",
+   "c": "bench/compare/safety/dangling_view/main.c",
+   "c-sanitized": "bench/compare/safety/dangling_view/main.c"
+  },
+  "change_while_reading": {
+   "vow": "bench/compare/safety/change_while_reading/main.vow",
+   "blood": "bench/compare/safety/change_while_reading/main.blood",
+   "rust": "bench/compare/safety/change_while_reading/main.rs",
+   "python": "bench/compare/safety/change_while_reading/main.py",
+   "c": "bench/compare/safety/change_while_reading/main.c",
+   "c-sanitized": "bench/compare/safety/change_while_reading/main.c"
+  },
+  "narrowing": {
+   "vow": "bench/compare/safety/narrowing/main.vow",
+   "blood": "bench/compare/safety/narrowing/main.blood",
+   "rust": "bench/compare/safety/narrowing/main.rs",
+   "python": "bench/compare/safety/narrowing/main.py",
+   "c": "bench/compare/safety/narrowing/main.c",
+   "c-sanitized": "bench/compare/safety/narrowing/main.c"
+  },
+  "ignored_error": {
+   "vow": "bench/compare/safety/ignored_error/main.vow",
+   "blood": "bench/compare/safety/ignored_error/main.blood",
+   "rust": "bench/compare/safety/ignored_error/main.rs",
+   "python": "bench/compare/safety/ignored_error/main.py",
+   "c": "bench/compare/safety/ignored_error/main.c",
+   "c-sanitized": "bench/compare/safety/ignored_error/main.c"
+  },
+  "deep_recursion": {
+   "vow": "bench/compare/safety/deep_recursion/main.vow",
+   "blood": "bench/compare/safety/deep_recursion/main.blood",
+   "rust": "bench/compare/safety/deep_recursion/main.rs",
+   "python": "bench/compare/safety/deep_recursion/main.py",
+   "c": "bench/compare/safety/deep_recursion/main.c",
+   "c-sanitized": "bench/compare/safety/deep_recursion/main.c"
+  },
+  "deadlock": {
+   "vow": "bench/compare/safety/deadlock/main.vow",
+   "blood": "bench/compare/safety/deadlock/main.blood",
+   "rust": "bench/compare/safety/deadlock/main.rs",
+   "python": "bench/compare/safety/deadlock/main.py",
+   "c": "bench/compare/safety/deadlock/main.c",
+   "c-sanitized": "bench/compare/safety/deadlock/main.c"
+  },
+  "closed_file": {
+   "vow": "bench/compare/safety/closed_file/main.vow",
+   "blood": "bench/compare/safety/closed_file/main.blood",
+   "rust": "bench/compare/safety/closed_file/main.rs",
+   "python": "bench/compare/safety/closed_file/main.py",
+   "c": "bench/compare/safety/closed_file/main.c",
+   "c-sanitized": "bench/compare/safety/closed_file/main.c"
+  },
+  "file_left_open": {
+   "vow": "bench/compare/safety/file_left_open/main.vow",
+   "blood": "bench/compare/safety/file_left_open/main.blood",
+   "c": "bench/compare/safety/file_left_open/main.c",
+   "c-sanitized": "bench/compare/safety/file_left_open/main.c"
+  },
+  "utf8_cut": {
+   "vow": "bench/compare/safety/utf8_cut/main.vow",
+   "blood": "bench/compare/safety/utf8_cut/main.blood",
+   "rust": "bench/compare/safety/utf8_cut/main.rs",
+   "c": "bench/compare/safety/utf8_cut/main.c",
+   "c-sanitized": "bench/compare/safety/utf8_cut/main.c"
+  },
+  "reversed_slice": {
+   "vow": "bench/compare/safety/reversed_slice/main.vow",
+   "blood": "bench/compare/safety/reversed_slice/main.blood",
+   "rust": "bench/compare/safety/reversed_slice/main.rs",
+   "python": "bench/compare/safety/reversed_slice/main.py",
+   "c": "bench/compare/safety/reversed_slice/main.c",
+   "c-sanitized": "bench/compare/safety/reversed_slice/main.c"
+  }
+ }
+}

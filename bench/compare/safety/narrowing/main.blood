@@ -1,0 +1,7 @@
+namespace prog
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let length = std.os.args().len() + 300
+    let header = length.to_u8()
+    std.sys.Stdio.write_out("$header\n")?
+}

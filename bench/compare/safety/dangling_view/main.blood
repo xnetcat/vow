@@ -1,0 +1,10 @@
+namespace prog
+
+fn name(n: u64) -> view str {
+    let s = "user number ${n} of a list that is long"
+    s
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${name(std.os.args().len())}\n")?
+}

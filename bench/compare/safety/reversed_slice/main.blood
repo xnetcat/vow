@@ -1,0 +1,7 @@
+namespace prog
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let s = "name:value"
+    let n = std.os.args().len()
+    std.sys.Stdio.write_out("${s[n + 6..n + 3]}\n")?
+}

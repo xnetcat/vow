@@ -1,0 +1,17 @@
+// The same with `std.slice.sort_i64` of Blood.
+namespace numbers
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for k in 1..=3u64 {
+        let x = k
+        let v: Vec<i64> = []
+        for _ in 0..5000000u64 {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            v.push((x >> 20).to_i64())
+        }
+        std.slice.sort_i64(mut v.view_of_mut())
+        let h: i64 = 0
+        for y in v { h = h.wrapping_mul(31).wrapping_add(y) }
+        std.sys.Stdio.write_out("$h\n")?
+    }
+}

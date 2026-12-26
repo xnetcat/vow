@@ -1,0 +1,34 @@
+// Sieve of Eratosthenes: the primes below 20,000,000.
+// Prints how many there are, the largest, and their sum modulo 1,000,000,007.
+namespace sieve
+
+const N: u64 = 20000000
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let store = Vec.filled<u8>(N, 0)
+    let composite = store.view_of_mut()
+    let p: u64 = 2
+    let sq: u64 = 4
+    while sq < N {
+        if composite[p] == 0 {
+            let j = sq
+            while j < N {
+                composite[j] = 1
+                j += p
+            }
+        }
+        sq += p + p + 1
+        p += 1
+    }
+    let count: i64 = 0
+    let last: u64 = 0
+    let sum: u64 = 0
+    for i in 2..N {
+        if composite[i] == 0 {
+            count += 1
+            last = i
+            sum += i
+        }
+    }
+    std.sys.Stdio.write_out("$count\n$last\n${sum % 1000000007}\n")?
+}

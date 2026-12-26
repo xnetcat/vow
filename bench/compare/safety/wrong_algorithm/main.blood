@@ -1,0 +1,9 @@
+namespace prog
+
+fn clamp(n: i64, x: i64) -> i64 ensures { r => 0 <= r && r < n } {
+    if x < 0 { 0 } else if x < n { x } else { n }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${clamp(4, std.os.args().len().to_i64() + 9)}\n")?
+}

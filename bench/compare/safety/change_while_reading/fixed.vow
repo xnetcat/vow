@@ -1,0 +1,9 @@
+import "std/vec.vow";
+
+proc main() {
+  let v = vec.push(vec.new(i64), 1);
+  let n = vec.len(v);
+  let v = vec.push(v, n);
+  io.print_i64(vec.len(v));
+  vec.drop(v);
+}

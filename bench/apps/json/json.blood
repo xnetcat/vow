@@ -1,0 +1,242 @@
+// Generates a JSON document of about 5 MB in memory, then 30 times validates it with a
+// hand-written recursive parser that counts the values of every kind, the deepest nesting,
+// the bytes in strings and the sum of the numbers in hundredths (an exponent is checked
+// but not applied). Prints the length and the statistics summed over the passes.
+namespace json
+
+fn next(x: i64) -> i64 { (x * 1366 + 150889) % 714025 }
+
+// 4 to 11 letters, sometimes with escapes.
+fn name(mut s: std.bytes.Bytes, x: i64) {
+    let y = x
+    for _ in 0..4 + x % 8 {
+        s.push_byte((97 + y % 26).to_u8())
+        y /= 3
+    }
+    if x % 16 == 3 { s.push_str("\\n\\\"\\u00e9") }
+}
+
+fn repeat(mut s: std.bytes.Bytes, b: u8, n: i64) { for _ in 0..n { s.push_byte(b) } }
+
+fn record(mut s: std.bytes.Bytes, id: i64, x: i64, y: i64) {
+    s.push_str("{\"id\": ")
+    s.push_i64(id)
+    s.push_str(", \"name\": \"")
+    name(mut s, x)
+    s.push_str("\", \"score\": ")
+    if x % 3 == 0 { s.push_byte('-') }
+    s.push_i64(x % 1000)
+    s.push_byte('.')
+    s.push_byte((48 + y / 10 % 10).to_u8())
+    s.push_byte((48 + y % 10).to_u8())
+    s.push_str(", \"tags\": [\"")
+    name(mut s, y)
+    s.push_str("\", \"")
+    name(mut s, x / 2)
+    s.push_str("\"], \"active\": ")
+    s.push_str(if y % 2 == 0 { "true" } else { "false" })
+    s.push_str(", \"parent\": null, \"pos\": {\"x\": ")
+    s.push_i64(x % 640)
+    s.push_str(", \"y\": ")
+    s.push_i64(0 - y % 480)
+    let depth = y / 7 % 9
+    s.push_str("}, \"path\": [")
+    repeat(mut s, '[', depth)
+    s.push_i64(depth)
+    repeat(mut s, ']', depth)
+    s.push_str("]}")
+}
+
+fn document(records: i64) -> std.bytes.Bytes {
+    let s = std.bytes.Bytes.new()
+    s.push_str("[\n")
+    let x: i64 = 9
+    for i in 0..records {
+        let y = next(x)
+        x = next(y)
+        if i > 0 { s.push_str(",\n") }
+        record(mut s, i, y, x)
+    }
+    s.push_str("\n]\n")
+    s
+}
+
+// The statistics: 0 objects, 1 arrays, 2 strings, 3 keys, 4 numbers, 5 true, 6 false,
+// 7 null, 8 deepest nesting, 9 sum of the numbers, 10 bytes in strings and keys.
+@derive(Copy)
+struct Stats { of: [i64; 11] }
+
+@derive(Copy)
+struct Bad {}
+
+// A place in the text, and what was read before it.
+@derive(Copy)
+struct Read { at: u64, n: i64 }
+
+// The byte at `i`, or 0 after the end, which no rule accepts.
+@inline
+fn peek(s: [u8], i: u64) -> u8 { if i < s.len() { s[i] } else { 0 } }
+
+fn blanks(s: [u8], from: u64) -> u64 {
+    let i = from
+    while i < s.len() && (s[i] == ' ' || s[i] == '\n' || s[i] == '\r' || s[i] == '\t') { i += 1 }
+    i
+}
+
+fn is_hex(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') }
+
+@inline
+fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+// A string after its opening quote; also its length in the source.
+fn string(s: [u8], from: u64) -> Read fails { Bad } {
+    let i = from
+    while i < s.len() {
+        let c = s[i]
+        if c == '"' { return Read { at: i + 1, n: (i - from).to_i64() } }
+        if c == '\\' {
+            match peek(s, i + 1) {
+                'u' => {
+                    if !(is_hex(peek(s, i + 2)) && is_hex(peek(s, i + 3)) && is_hex(peek(s, i + 4)) && is_hex(peek(s, i + 5))) { fail Bad {} }
+                    i += 6
+                }
+                'n' | '"' | '\\' | '/' | 't' | 'r' | 'b' | 'f' => { i += 2 }
+                _ => { fail Bad {} }
+            }
+        } else {
+            if c < 32 { fail Bad {} }
+            i += 1
+        }
+    }
+    fail Bad {}
+}
+
+// Digits, at least one, as a number.
+fn digits(s: [u8], from: u64) -> Read fails { Bad } {
+    let i = from
+    let v: i64 = 0
+    while i < s.len() && is_digit(s[i]) {
+        v = v.wrapping_mul(10).wrapping_add(s[i].to_i64() - 48)
+        i += 1
+    }
+    if i == from { fail Bad {} }
+    Read { at: i, n: v }
+}
+
+// The digits after a point, at least one, in hundredths.
+fn fraction(s: [u8], from: u64) -> Read fails { Bad } {
+    let i = from
+    let v: i64 = 0
+    let unit: i64 = 10
+    while i < s.len() && is_digit(s[i]) {
+        v += unit * (s[i].to_i64() - 48)
+        unit /= 10
+        i += 1
+    }
+    if i == from { fail Bad {} }
+    Read { at: i, n: v }
+}
+
+// An optional exponent: checked, not applied.
+fn exponent(s: [u8], from: u64) -> u64 fails { Bad } {
+    let c = peek(s, from)
+    if c != 'e' && c != 'E' { return from }
+    let sign = peek(s, from + 1)
+    digits(s, if sign == '+' || sign == '-' { from + 2 } else { from + 1 })?.at
+}
+
+// A number without its sign, in hundredths.
+fn number(s: [u8], from: u64) -> Read fails { Bad } {
+    let r = digits(s, from)?
+    // A leading zero stands alone.
+    if s[from] == '0' && from + 1 < r.at { fail Bad {} }
+    let i = r.at
+    let v = r.n.wrapping_mul(100)
+    if peek(s, i) == '.' {
+        let f = fraction(s, i + 1)?
+        i = f.at
+        v += f.n
+    }
+    Read { at: exponent(s, i)?, n: v }
+}
+
+fn keyword(s: [u8], from: u64, w: [u8]) -> u64 fails { Bad } {
+    if s.len() - from < w.len() || !s[from..from + w.len()].eq(w) { fail Bad {} }
+    from + w.len()
+}
+
+// A key, its colon and the blanks around it; also the length of the key.
+fn key(s: [u8], from: u64) -> Read fails { Bad } {
+    if peek(s, from) != '"' { fail Bad {} }
+    let r = string(s, from + 1)?
+    let i = blanks(s, r.at)
+    if peek(s, i) != ':' { fail Bad {} }
+    Read { at: blanks(s, i + 1), n: r.n }
+}
+
+// The value at `from`, which is `depth` levels deep. Nesting is limited to 1,000 levels.
+fn value(s: [u8], mut stats: Stats, from: u64, depth: i64) -> u64 fails { Bad } {
+    let c = peek(s, from)
+    match c {
+        '"' => {
+            let r = string(s, from + 1)?
+            stats.of[2] += 1
+            stats.of[10] += r.n
+            r.at
+        }
+        '{' | '[' => {
+            if depth >= 1000 { fail Bad {} }
+            let object = c == '{'
+            let close: u8 = if object { '}' } else { ']' }
+            stats.of[if object { 0 } else { 1 }] += 1
+            stats.of[8] = std.num.max(stats.of[8], depth + 1)
+            let i = blanks(s, from + 1)
+            if peek(s, i) == close { return i + 1 }
+            while true {
+                if object {
+                    let k = key(s, i)?
+                    i = k.at
+                    stats.of[3] += 1
+                    stats.of[10] += k.n
+                }
+                i = blanks(s, value(s, mut stats, i, depth + 1)?)
+                let after = peek(s, i)
+                if after == close { return i + 1 }
+                if after != ',' { fail Bad {} }
+                i = blanks(s, i + 1)
+            }
+            i
+        }
+        't' => {
+            stats.of[5] += 1
+            keyword(s, from, "true")?
+        }
+        'f' => {
+            stats.of[6] += 1
+            keyword(s, from, "false")?
+        }
+        'n' => {
+            stats.of[7] += 1
+            keyword(s, from, "null")?
+        }
+        _ => {
+            let r = number(s, if c == '-' { from + 1 } else { from })?
+            stats.of[4] += 1
+            stats.of[9] += if c == '-' { 0 - r.n } else { r.n }
+            r.at
+        }
+    }
+}
+
+// The whole document: one value and nothing after it.
+fn parse(s: [u8], mut stats: Stats) fails { Bad } {
+    if blanks(s, value(s, mut stats, blanks(s, 0), 0)?) != s.len() { fail Bad {} }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, Bad } {
+    let t = document(20000)
+    std.sys.Stdio.write_out("${t.len()}\n")?
+    let stats = Stats { of: [0i64; 11] }
+    for _ in 0..30u64 { parse(t.view_of(), mut stats)? }
+    for v in stats.of { std.sys.Stdio.write_out("$v\n")? }
+}

@@ -1,0 +1,5 @@
+import "std/text.vow";
+
+proc main() {
+  std.print_line(text.slice("café", 0, 4));
+}
