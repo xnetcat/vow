@@ -18,14 +18,14 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use vow_backend::stack::Called;
 use vow_core::builtins::BOOL;
-use vow_core::{Decl, Diag, FnDecl, FnKind, Name, Span, Term};
+use vow_core::{Diag, FnDecl, FnKind, Name, Span, Term};
 use vow_ir::{Expr, FuncId, Program, Ty, TypeId};
 use vow_kernel::Env;
 
 use crate::codes::{E_ORDER_BY_HAND, E_TURN_IN_TURN, E_TURN_LEAVES};
 use crate::mentions::{mentions, Mention};
 use crate::nest::{Made, Sources};
-use crate::{err, Lowered};
+use crate::{err, Given, Lowered};
 
 /// What gives a thread its turn.
 const RUN: &str = "order.run";
@@ -100,9 +100,9 @@ fn called_back(program: &Program, e: &Expr) -> Vec<FuncId> {
 /// What only `std/order.vow` may use: a turn, or a lock from a cell, that is made elsewhere has any level its maker writes.
 const ITS_OWN: [&str; 4] = ["order.Turn.turn", "order.Lock.lock", "order.Row.row", INSIDE];
 
-/// Whether the program has `std/order.vow`. `own`: whether a file is the user's.
-pub(crate) fn used(env: &Env, own: &dyn Fn(u32) -> bool) -> bool {
-    [RUN, INSIDE].iter().all(|n| matches!(env.decl(n), Some(Decl::Fn(f)) if !own(f.span.file)))
+/// Whether the program has `std/order.vow`, and not only names like those in it.
+pub(crate) fn used(p: Given) -> bool {
+    [RUN, INSIDE].iter().all(|n| p.of_library(n))
 }
 
 /// The errors for turns and locks that are made anywhere but in the file with `order.run`. Whose the other files are does not matter, nor
@@ -128,9 +128,9 @@ pub(crate) fn by_hand(env: &Env) -> Vec<Diag> {
 }
 
 /// The tests and measurements in the files of the user that run without arguments.
-pub(crate) fn tests<'a>(env: &'a Env, own: &dyn Fn(u32) -> bool) -> Vec<&'a str> {
+pub(crate) fn tests<'a>(Given { env, own }: Given<'a>) -> Vec<&'a str> {
     let named = |f: &FnDecl| f.name.starts_with("test.") || f.name.starts_with("bench \"");
-    let runs = |f: &&FnDecl| f.kind == FnKind::Proc && f.params.is_empty() && named(f) && own(f.span.file);
+    let runs = |f: &&FnDecl| f.kind == FnKind::Proc && f.params.is_empty() && named(f) && own.is_none_or(|own| own.contains(&f.span.file));
     let gives_bool = |f: &&FnDecl| matches!(&*env.normalize(&f.ret), Term::Global { name, .. } if &**name == BOOL);
     env.decls().into_iter().flat_map(|d| d.fns()).filter(runs).filter(gives_bool).map(|f| &*f.name).collect()
 }
@@ -139,15 +139,9 @@ pub(crate) fn tests<'a>(env: &'a Env, own: &dyn Fn(u32) -> bool) -> Vec<&'a str>
 const TURN: &str = "order.Turn";
 
 /// The error for a turn that gets away from the thread that has it. `in_memory`: the types of the values that the program writes to memory
-/// or reads there. `own`: whether a file is the user's.
-pub(crate) fn turn_leaves(
-    env: &Env,
-    program: &Program,
-    in_memory: &HashSet<TypeId>,
-    sources: &Sources,
-    own: Option<&dyn Fn(u32) -> bool>,
-) -> Option<Diag> {
-    if !used(env, &|_| false) {
+/// or reads there.
+pub(crate) fn turn_leaves(p: Given, program: &Program, in_memory: &HashSet<TypeId>, sources: &Sources) -> Option<Diag> {
+    if !used(p) {
         return None;
     }
     // The fields of a type have types that were there before it. One that is boxed is a number here, but what is in the box is in memory.
@@ -204,8 +198,8 @@ pub(crate) fn turn_leaves(
     // The nearest function of the user's that leads there.
     let place = |f: FuncId| {
         let names = sources.decls(f);
-        let mut spans = names.iter().filter_map(|n| env.decl(n)?.fns().find(|d| d.name == *n).map(|d| d.span));
-        spans.find(|s| own.is_none_or(|own| own(s.file)))
+        let mut spans = names.iter().filter_map(|n| p.env.decl(n)?.fns().find(|d| d.name == *n).map(|d| d.span));
+        spans.find(|s| p.own.is_none_or(|own| own.contains(&s.file)))
     };
     let mut from: HashMap<FuncId, FuncId> = HashMap::from([(at, at)]);
     let mut queue = VecDeque::from([at]);
@@ -262,8 +256,8 @@ fn each<'e>(e: &'e Expr, f: &mut dyn FnMut(&'e Expr)) {
 }
 
 /// The error for an `order.run` that calls another one.
-pub(crate) fn turn_in_turn(env: &Env, program: &Program, made: &HashMap<FuncId, Made>) -> Option<Diag> {
-    if !used(env, &|_| false) {
+pub(crate) fn turn_in_turn(p: Given, program: &Program, made: &HashMap<FuncId, Made>) -> Option<Diag> {
+    if !used(p) {
         return None;
     }
     let runs = |f: &FuncId| matches!(made.get(f), Some(Made::For(n, _)) if &**n == RUN);
@@ -300,7 +294,7 @@ pub(crate) fn turn_in_turn(env: &Env, program: &Program, made: &HashMap<FuncId, 
                     .filter(|f| runs(f) || !passes_on(made, **f))
                     .map(|f| format!("`{}`", program.funcs[f.0 as usize].name));
                 let names: Vec<String> = names.collect();
-                let span = way.iter().skip(1).filter(|f| !runs(f)).find_map(|f| written(env, made, *f)).unwrap_or(Span::NONE);
+                let span = way.iter().skip(1).filter(|f| !runs(f)).find_map(|f| written(p.env, made, *f)).unwrap_or(Span::NONE);
                 return Some(
                     err(
                         E_TURN_IN_TURN,
@@ -334,11 +328,12 @@ fn written(env: &Env, made: &HashMap<FuncId, Made>, f: FuncId) -> Option<Span> {
 }
 
 /// The calls in the program `l` that wait for another thread, outside of the order of levels, and those that wait for something outside while
-/// the thread may have a lock. `library`: the files that are not the user's.
-pub(crate) fn waits(env: &Env, l: &Lowered, library: &[u32]) -> Vec<Wait> {
+/// the thread may have a lock.
+pub(crate) fn waits(p: Given, l: &Lowered) -> Vec<Wait> {
+    let env = p.env;
     let program = &l.program;
     let names: Vec<BTreeSet<Name>> = (0..program.funcs.len()).map(|i| l.sources.decls(FuncId(i as u32))).collect();
-    let theirs = |s: Span| s != Span::NONE && !library.contains(&s.file);
+    let theirs = |s: Span| s != Span::NONE && p.own.is_none_or(|own| own.contains(&s.file));
     // The declaration of the user's in which a function is written. The same lambda may stand in the library, too.
     let user = |f: FuncId| -> Option<(Name, Span)> {
         let of = |n: &Name| env.decl(n)?.fns().find(|d| d.name == *n).map(|d| (n.clone(), d.span));
@@ -348,7 +343,7 @@ pub(crate) fn waits(env: &Env, l: &Lowered, library: &[u32]) -> Vec<Wait> {
     };
     let of_library = |f: FuncId, which: &[&str]| {
         let names = &names[f.0 as usize];
-        !names.is_empty() && names.iter().all(|n| which.contains(&&**n))
+        !names.is_empty() && names.iter().all(|n| which.contains(&&**n) && p.of_library(n))
     };
     // What runs while its thread may have a lock.
     let mut locked: HashSet<FuncId> = (0..program.funcs.len() as u32).map(FuncId).filter(|f| of_library(*f, &[INSIDE])).collect();

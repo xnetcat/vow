@@ -485,6 +485,8 @@ pub struct Checked {
     pub laws: Vec<String>,
     /// The user's declarations as checked (elaborated when they checked), in check order.
     pub user_decls: UserDecls,
+    /// The numbers of the files that have them.
+    pub own_files: HashSet<u32>,
     /// What the dependencies make the program assume: their axioms (also in
     /// [`Checked::axioms`]) and `extern proc`s, by package, sorted by name.
     pub packages: Vec<PackageAssumptions>,
@@ -510,6 +512,11 @@ pub struct PackageAssumptions {
 }
 
 impl Checked {
+    /// The program, for [`vow_lower`].
+    pub fn given(&self) -> vow_lower::Given<'_> {
+        vow_lower::Given { env: self.checker.env(), own: Some(&self.own_files) }
+    }
+
     pub fn ok(&self) -> bool {
         self.diags.is_empty()
     }
@@ -558,6 +565,8 @@ pub struct Parsed {
     packages: BTreeMap<String, PackageAssumptions>,
     foreign: Vec<foreign::Assumed>,
     libraries: BTreeMap<String, Vec<pkg::manifest::LibraryFile>>,
+    /// See [`load::Loaded::is_window`].
+    window: bool,
 }
 
 /// Parses the standard library and the loaded files. Nothing is parsed when loading reported
@@ -618,13 +627,13 @@ fn parse_for(loaded: &load::Loaded, tests: bool, cache: Option<vow_cache::Cache>
             }
         }
     }
-    Parsed { sources, diags, decls, derived, packages, foreign, libraries: loaded.ffi.clone() }
+    Parsed { sources, diags, decls, derived, packages, foreign, libraries: loaded.ffi.clone(), window: loaded.is_window() }
 }
 
 /// The rules about the whole of a program whose declarations are right, for each way of checking one. `own`: the files of the user.
-pub(crate) fn check_whole(env: &vow_kernel::Env, own: &HashSet<u32>) -> Vec<Diag> {
-    let window = env.decl(load::WINDOW_START).map(|_| load::WINDOW_START);
-    vow_lower::check_whole(env, &|file| own.contains(&file), window)
+/// `window`: it was loaded with its window ([`load::load_window`]); a program may have a proc with the name of that start itself.
+pub(crate) fn check_whole(env: &vow_kernel::Env, own: &HashSet<u32>, window: bool) -> Vec<Diag> {
+    vow_lower::check_whole(vow_lower::Given { env, own: Some(own) }, window.then_some(load::WINDOW_START))
 }
 
 /// Parses the standard library and the loaded files, then checks every declaration in
@@ -650,7 +659,7 @@ pub fn check_tests(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Chec
 }
 
 fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
-    let Parsed { sources, diags, decls, derived, packages, foreign, libraries } = parsed;
+    let Parsed { sources, diags, decls, derived, packages, foreign, libraries, window } = parsed;
     let made_by = effects::made_by(&derived);
     let mut checking = Checking { diags, ..Checking::default() };
     if checking.diags.is_empty() {
@@ -673,10 +682,9 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     // The rules for `main` (LANGUAGE.md 9.1), if the file has one, and those of the host
     // interface (9.4) for every `extern` and `export`, reachable or not, so that a program
     // that checks is not refused for them by `build`. And those of `std/order.vow`.
+    let own_files: HashSet<u32> = decls.iter().filter(|(user, _)| *user).map(|(_, d)| d.span().file).collect();
     if diags.is_empty() {
-        let env = checker.env();
-        let own: HashSet<u32> = decls.iter().filter(|(user, _)| *user).map(|(_, d)| d.span().file).collect();
-        diags.extend(check_whole(env, &own));
+        diags.extend(check_whole(checker.env(), &own_files, window));
     }
     let (axioms, laws) = axioms_used(checker.env(), &own);
     let packages = packages.into_values().collect();
@@ -688,6 +696,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
         axioms,
         laws,
         user_decls: user_decls(own),
+        own_files,
         packages,
         derived: made,
         made_by,
@@ -972,10 +981,10 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
         return component::build(checked, "program", options).map(|c| c.bytes);
     }
     if target == Target::Wasi {
-        let program = vow_lower::lower_wasi(checked.checker.env())?;
+        let program = vow_lower::lower_wasi(checked.given())?;
         return emit_module(checked, &program, target, options);
     }
-    let (program, nesting) = vow_lower::lower_counted(checked.checker.env())?;
+    let (program, nesting) = vow_lower::lower_counted(checked.given())?;
     native_code(checked, program, &nesting, target, options)
 }
 
@@ -999,7 +1008,7 @@ pub fn build_wasm(checked: &Checked, options: &vow_backend::Options) -> Result<V
         return Err(checked.diags.clone());
     }
     let env = checked.checker.env();
-    let program = vow_lower::lower_wasm(env, options.threads)?;
+    let program = vow_lower::lower_wasm(checked.given(), options.threads)?;
     let mut bytes = emit_module(checked, &program, Target::Wasm, options)?;
     web::describe_exports(&mut bytes, &vow_lower::interface(env));
     Ok(bytes)
@@ -1030,7 +1039,7 @@ pub fn build_tests(
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let (program, nesting) = vow_lower::lower_tests_counted(checked.checker.env(), names, i64::from(pass), i64::from(fail))?;
+    let (program, nesting) = vow_lower::lower_tests_counted(checked.given(), names, i64::from(pass), i64::from(fail))?;
     native_code(checked, program, &nesting, target, options)
 }
 
@@ -1150,7 +1159,7 @@ pub fn build_with_symbols(
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let (program, nesting) = vow_lower::lower_counted(checked.checker.env())?;
+    let (program, nesting) = vow_lower::lower_counted(checked.given())?;
     let mut lines: HashMap<&str, Place> = HashMap::new();
     for (name, span) in checked.user_decls.iter().flat_map(Decl::named) {
         if let Some(source) = checked.sources.get(span.file as usize) {

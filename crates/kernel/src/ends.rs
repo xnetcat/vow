@@ -95,10 +95,23 @@ impl Group {
         Group { number, members }
     }
 
-    /// Whether each call that is here is in `other`, too.
-    pub(crate) fn within(&self, other: &Group) -> bool {
-        self.members.len() == other.members.len()
-            && self.members.iter().zip(&other.members).all(|(m, o)| m.calls.iter().all(|c| o.calls.binary_search(c).is_ok()))
+    /// Adds the calls of `other`, a group of the same members. Whether there was one from a member to another one that was not here: a
+    /// call by itself puts nobody else on a circle.
+    pub(crate) fn add(&mut self, other: &Group) -> bool {
+        let mut new = false;
+        for (from, o) in other.members.iter().enumerate() {
+            for to in &o.calls {
+                let Some(at) = self.members.get(from).and_then(|m| m.calls.binary_search(to).err()) else { continue };
+                if let Some(m) = self.members.get_mut(from) {
+                    m.calls.insert(at, *to);
+                }
+                if let Some(m) = self.members.get_mut(*to) {
+                    m.callers.push(from);
+                }
+                new |= from != *to;
+            }
+        }
+        new
     }
 
     /// The members from which calls lead to `name`, each with the one that it calls on the shortest way there. Those that `name` calls itself

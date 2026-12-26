@@ -1018,26 +1018,39 @@ impl Env {
         }
         let measured = open.iter().filter_map(|o| Some((o.sig.name.clone(), o.sig.params.len(), o.sig.decreases.clone()?)));
         let measured: Vec<(Name, usize, TermRef)> = measured.collect();
-        let mut group = ends::Group::new(&r.members().collect::<Vec<_>>());
-        let mut members = Vec::new();
-        for o in open {
-            let checked = self.on_own_budget(o.sig.span, |env| {
-                // Only a call that can come back needs a smaller measure.
-                let circle = group.circle(&o.sig.name);
-                let others = measured.iter().filter(|(n, ..)| *n != o.sig.name && circle.contains(n)).cloned().collect();
-                let elab = env.check_body(o, Attempt { group: others, ..Attempt::new(env.budget.clone()) })?;
-                env.check_ownership(&elab)?;
-                Ok(elab)
-            });
-            match checked {
-                Ok(elab) => members.push(elab),
-                Err(ds) => diags.extend(ds),
+        // Only a call that can come back needs a smaller measure. Which can is read from the bodies as they were written; but what a `?` frees
+        // is a call that is only there afterwards. So the bodies are checked again until no member calls another one that nobody knew of.
+        // Each time there is a call more, and there are finitely many.
+        let mut calls = ends::Group::new(&r.members().collect::<Vec<_>>());
+        let shown = self.watch.as_ref().map_or(0, |w| w.passed.borrow().len());
+        let (mut members, mut group) = loop {
+            let mut members = Vec::new();
+            for o in &open {
+                let checked = self.on_own_budget(o.sig.span, |env| {
+                    let circle = calls.circle(&o.sig.name);
+                    let others = measured.iter().filter(|(n, ..)| *n != o.sig.name && circle.contains(n)).cloned().collect();
+                    let elab = env.check_body(o.clone(), Attempt { group: others, ..Attempt::new(env.budget.clone()) })?;
+                    env.check_ownership(&elab)?;
+                    Ok(elab)
+                });
+                match checked {
+                    Ok(elab) => members.push(elab),
+                    Err(ds) => diags.extend(ds),
+                }
             }
-        }
-        // The circles were read from the bodies as they were written. Elaborating adds no call.
-        if diags.is_empty() && !ends::Group::new(&members.iter().collect::<Vec<_>>()).within(&group) {
-            return Err(vec![Diag::new(E_INTERNAL, r.span, "a member calls another one that it did not call before")]);
-        }
+            if !diags.is_empty() {
+                break (members, calls);
+            }
+            // As everybody reads it who gets the finished group.
+            let group = ends::Group::new(&members.iter().collect::<Vec<_>>());
+            if !calls.add(&group) {
+                break (members, group);
+            }
+            // The next time finds the same `?` again.
+            if let Some(w) = &self.watch {
+                w.passed.borrow_mut().truncate(shown);
+            }
+        };
         for i in group.order() {
             let Some(f) = members.iter_mut().find(|f| group.is(i, &f.name)) else { continue };
             match self.settled(f.clone(), &group) {

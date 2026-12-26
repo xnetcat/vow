@@ -215,6 +215,16 @@ proc two() -> i64 { order.run(0, proc(u, turn) => { let r = one(); order.Back.ba
     }
     // Nobody calls it, so it does nothing wrong.
     assert_eq!(compare(&mut session, &path, twice), [""; 0]);
+    // A window is only where somebody asks for one, and the library is known by its files and not by its names.
+    let window = |start: &str, main: &str| format!("{twice}proc window.start() -> Bool {{ {start} }}\nproc main() -> i64 {{ {main} }}\n");
+    assert_eq!(compare(&mut session, &path, &window("true", "two()")), ["E2708"]);
+    assert_eq!(compare(&mut session, &path, &window("two() == 1", "0")), [""; 0]);
+    assert_eq!(compare(&mut session, &path, &format!("{twice}proc window.start() -> Bool {{ two() == 1 }}\n")), [""; 0]);
+    let own = "proc order.inside(n: i64) -> i64 { n }
+proc order.run(n: i64) -> i64 { if n < 1 { order.inside(n) } else { order.run(n - 1) } }
+proc main() -> i64 { order.run(3) }
+";
+    assert_eq!(compare(&mut session, &path, own), [""; 0]);
     // A test begins somewhere, too.
     let test = format!("{twice}proc test.a() -> Bool {{ two() == 1 }}\n");
     assert_eq!(compare(&mut session, &path, &test), ["E2708"]);
