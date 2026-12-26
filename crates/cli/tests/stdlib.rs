@@ -20,8 +20,8 @@ fn passes(name: &str) {
         .collect();
     assert_eq!(tests.len(), text.matches("proc test.").count(), "{name}: a test that this function does not see");
     let native = run_cmd(Command::new(vow_bin()).args(["test", s(&file), "--timeout", "100"]), Duration::from_secs(300));
-    // Two tests of `row` open a database of SQLite, and programs for Windows have no locks of files yet.
-    let refused = if cfg!(windows) && name == "row" { 2 } else { 0 };
+    // Three tests of `row` open a database of SQLite, and programs for Windows have no locks of files yet.
+    let refused = if cfg!(windows) && name == "row" { 3 } else { 0 };
     let said = native.stderr.matches("not supported on this target: locks of files").count();
     assert_eq!((native.status, said), (Some(i32::from(refused > 0)), refused), "{name}:\n{}{}", native.stdout, native.stderr);
     assert!(native.stdout.contains(&format!("{} passed, 0 failed", tests.len() - refused)), "{name}:\n{}", native.stdout);
