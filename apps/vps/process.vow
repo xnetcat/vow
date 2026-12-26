@@ -1,0 +1,359 @@
+// What /proc says about the machine and its processes.
+import "pkg:posix/files.vow";
+import "std/fs.vow";
+import "std/io.vow";
+import "std/option.vow";
+import "std/sort.vow";
+import "std/text.vow";
+import "std/vec.vow";
+import "std/zone.vow";
+
+// The names of users or groups, each at the place of its number.
+type vps.Names : Own { names(ids: vec.Vec(i64), names: vec.Vec(Str)) }
+
+fn vps.free_names(x: vps.Names) -> Unit {
+  let names(ids, names) = x;
+  let _ = vec.drop(ids);
+  vec.free_all(names, Str.drop)
+}
+
+// `up`: the seconds since the start, `boot`: when that was. `memory`: in KB. `user`, `tty`: of whoever asks.
+type vps.Machine : Own {
+  machine(
+    dir: Str, users: vps.Names, groups: vps.Names, ticks: i64, page: i64, memory: i64, up: i64,
+    boot: i64, user: i64, tty: i64, digits: i64, utf8: Bool, zone: zone.Zone
+  ),
+}
+
+proc vps.free_machine(m: vps.Machine) {
+  let machine(dir, users, groups, _, _, _, _, _, _, _, _, _, zone) = m;
+  Str.drop(dir);
+  vps.free_names(users);
+  vps.free_names(groups);
+  zone.free(zone);
+}
+
+// `state`: a letter. `n`: the numbers of `stat` behind it. `ids`: user, effective, saved and file system, and the same of groups.
+// `rss`: in KB, or -1. `args` still has its zero bytes.
+type vps.Process : Own {
+  process(
+    pid: i64, comm: Str, state: i64, n: vec.Vec(i64), ids: vec.Vec(i64), rss: i64, locked: Bool,
+    args: Str, wchan: Str
+  ),
+}
+
+fn vps.free_process(p: vps.Process) -> Unit {
+  let process(_, comm, _, n, ids, _, _, args, wchan) = p;
+  let _ = Str.drop(comm);
+  let _ = vec.drop(n);
+  let _ = vec.drop(ids);
+  let _ = Str.drop(args);
+  Str.drop(wchan)
+}
+
+fn vps.at(ref v: vec.Vec(i64), i: i64) -> i64 { if i in 0..vec.len(v) { v[i] } else { 0 } }
+
+// The places of numbers in `n`.
+fn vps.parent() -> i64 { 0 }
+fn vps.group() -> i64 { 1 }
+fn vps.session() -> i64 { 2 }
+fn vps.tty() -> i64 { 3 }
+fn vps.front() -> i64 { 4 }
+fn vps.user_time() -> i64 { 10 }
+fn vps.kernel_time() -> i64 { 11 }
+fn vps.priority() -> i64 { 14 }
+fn vps.nice() -> i64 { 15 }
+fn vps.threads() -> i64 { 16 }
+fn vps.start() -> i64 { 18 }
+fn vps.size() -> i64 { 19 }
+fn vps.pages() -> i64 { 20 }
+
+type vps.Number { number(n: i64, next: i64) }
+
+// The number at `i`, behind blanks, and the place after it. One that is too large counts as 2^52, so that sums and thousandths have room; `next` is `i` if there is none.
+proc vps.number(ref s: Str, i: i64) -> vps.Number {
+  let from = loop (i: i64 = i) -> i64 {
+    let b = text.byte_at(s, i);
+    if b == ' ' || b == '\t' { continue(i + 1) } else { break(i) }
+  };
+  let less = text.byte_at(s, from) == '-';
+  let first = if less { from + 1 } else { from };
+  loop (k: i64 = first, n: i64 = 0) -> vps.Number {
+    let b = text.byte_at(s, k);
+    if !text.is_digit(b) {
+      let next = if k == first { i } else { k };
+      break(vps.Number.number(if less { 0 - n } else { n }, next))
+    } else if 450359962737049 < n {
+      continue(k + 1, 4503599627370496)
+    } else {
+      continue(k + 1, 10 * n + b - 48)
+    }
+  }
+}
+
+// Numbers from `i` on, as many as there are, at most `most`.
+proc vps.numbers(ref s: Str, i: i64, most: i64) -> vec.Vec(i64) {
+  loop (i: i64 = i, v: vec.Vec(i64) = vec.with_capacity(most)) -> vec.Vec(i64) {
+    let number(n, next) = vps.number(s, i);
+    if next == i || most <= vec.len(v) { break(v) } else { continue(next, vec.push(v, n)) }
+  }
+}
+
+// Reads a small file of /proc, or "" if that is not possible.
+proc vps.read(ref dir: Str, ref name: Str) -> Str {
+  let path = Str.concat(Str.clone(dir), name);
+  let r = match fs.open(path) {
+    error(_) => "",
+    ok(h) => {
+      let s = match io.read_onto(h, "", 1023) {
+        ok(s, _) => s,
+        error(s, _) => {
+          Str.drop(s);
+          ""
+        },
+      };
+      io.close(h);
+      s
+    },
+  };
+  Str.drop(path);
+  r
+}
+
+// The place behind `name` at the beginning of a line, or -1.
+proc vps.after(ref s: Str, ref name: Str) -> i64 {
+  loop (i: i64 = 0) -> i64 {
+    if text.matches_at(s, name, i) {
+      break(i + Str.len(name))
+    } else {
+      match text.find_byte(s, '\n', i) {
+        none => break(-1),
+        some(k) => continue(k + 1),
+      }
+    }
+  }
+}
+
+proc vps.number_after(ref s: Str, ref name: Str, other: i64) -> i64 {
+  let i = vps.after(s, name);
+  if i < 0 {
+    other
+  } else {
+    let number(n, next) = vps.number(s, i);
+    if next == i { other } else { n }
+  }
+}
+
+// ----- Users -----
+
+// `name:password:number:..`, a line for each.
+proc vps.names(ref path: Str) -> vps.Names {
+  match fs.read(path) {
+    error(_) => vps.Names.names(vec.new(), vec.new()),
+    ok(s) => {
+      let r = loop (i: i64 = 0, r: vps.Names = vps.Names.names(vec.new(), vec.new())) -> vps.Names {
+        if Str.len(s) <= i {
+          break(r)
+        } else {
+          let end = option.or(text.find_byte(s, '\n', i), Str.len(s));
+          let first = option.or(text.find_byte(s, ':', i), end);
+          let second = option.or(text.find_byte(s, ':', first + 1), end);
+          let number(n, next) = vps.number(s, second + 1);
+          if second < end && second + 1 < next {
+            let names(ids, names) = r;
+            let name = text.slice(s, i, first);
+            continue(end + 1, vps.Names.names(vec.push(ids, n), vec.push(names, name)))
+          } else {
+            continue(end + 1, r)
+          }
+        }
+      };
+      Str.drop(s);
+      r
+    },
+  }
+}
+
+// The place of the number `id`, or -1.
+fn vps.place(ref ids: vec.Vec(i64), id: i64, i: i64) -> i64
+  where 0 <= i decreases vec.len(ids) - i {
+  if i < vec.len(ids) { if ids[i] == id { i } else { vps.place(ids, id, i + 1) } } else { -1 }
+}
+
+// The number of a user or group by its name or as a number, or -1.
+proc vps.id_of(ref x: vps.Names, ref name: Str) -> i64 {
+  let by_name = loop (i: i64 = 0) -> i64 {
+    if i in 0..vec.len(x.names) {
+      if x.names[i] == name { break(vps.at(x.ids, i)) } else { continue(i + 1) }
+    } else {
+      break(-1)
+    }
+  };
+  if 0 <= by_name { by_name } else { option.or(text.parse_i64(name), -1) }
+}
+
+// ----- The machine -----
+
+// The number of the kind `what` in the pairs of `auxv`, of eight bytes each, or `other`.
+proc vps.given_by_kernel(ref s: Str, what: i64, other: i64) -> i64 {
+  loop (i: i64 = 0) -> i64 {
+    if Str.len(s) < i + 16 {
+      break(other)
+    } else {
+      let at: proc(i: i64) -> i64 = proc(i: i64) => text.byte_at(s, i)
+        + 256 * text.byte_at(s, i + 1) + 65536 * text.byte_at(s, i + 2);
+      if at(i) == what { break(at(i + 8)) } else { continue(i + 16) }
+    }
+  }
+}
+
+proc vps.digits(n: i64) -> i64 {
+  loop (n: i64 = n, k: i64 = 1) -> i64 {
+    if n < 10 { break(k) } else { continue(i64.div(n, 10), k + 1) }
+  }
+}
+
+// ----- A process -----
+
+proc vps.last_paren(ref s: Str) -> i64 {
+  loop (i: i64 = Str.len(s) - 1) -> i64 {
+    if i < 0 || text.byte_at(s, i) == ')' { break(i) } else { continue(i - 1) }
+  }
+}
+
+fn vps.letter(b: i64) -> i64 { if 'A' <= b && b <= 'Z' || 'a' <= b && b <= 'z' { b } else { '?' } }
+
+// Reads what is asked for. `none`: there is no such process any more.
+proc vps.process(
+  ref dir: Str, pid: i64, ref name: Str, status: Bool, args: Bool, wchan: Bool
+) -> option.Owned(vps.Process) {
+  let base = Str.push(Str.concat(Str.clone(dir), name), '/');
+  let s = vps.read(base, "stat");
+  let open = option.or(text.find_byte(s, '(', 0), -1);
+  let close = vps.last_paren(s);
+  let r = if open < 0 || close < open {
+    option.Owned.none(vps.Process)
+  } else {
+    let rest = if status { vps.read(base, "status") } else { "" };
+    let ids = vps.numbers(rest, if status { vps.after(rest, "Uid:") } else { 0 }, 4);
+    let groups = vps.numbers(rest, if status { vps.after(rest, "Gid:") } else { 0 }, 4);
+    let ids = for g in groups with ids: vec.Vec(i64) = ids { vec.push(ids, g) };
+    vec.drop(groups);
+    let rss = vps.number_after(rest, "VmRSS:", -1);
+    let locked = 0 < vps.number_after(rest, "VmLck:", 0);
+    Str.drop(rest);
+    option.Owned.some(
+      vps.Process.process(
+        pid, text.slice(s, open + 1, close), vps.letter(text.byte_at(s, close + 2)),
+        vps.numbers(s, close + 3, 40), ids, rss, locked,
+        if args { vps.read(base, "cmdline") } else { "" },
+        if wchan { vps.read(base, "wchan") } else { "" }
+      ),
+    )
+  };
+  Str.drop(s);
+  Str.drop(base);
+  r
+}
+
+// `dir`: where /proc is, with a `/` at its end.
+proc vps.machine(dir: Str) -> vps.Machine {
+  let given = vps.read(dir, "self/auxv");
+  let ticks = std.max(vps.given_by_kernel(given, 17, 100), 1);
+  let page = std.max(vps.given_by_kernel(given, 6, 4096), 1);
+  Str.drop(given);
+  let memory = vps.read(dir, "meminfo");
+  let total = std.max(vps.number_after(memory, "MemTotal:", 1), 1);
+  Str.drop(memory);
+  let s = vps.read(dir, "uptime");
+  let number(up, _) = vps.number(s, 0);
+  Str.drop(s);
+  let s = vps.read(dir, "stat");
+  let boot = vps.number_after(s, "btime", 0);
+  Str.drop(s);
+  let s = vps.read(dir, "self/status");
+  let ids = vps.numbers(s, std.max(vps.after(s, "Uid:"), 0), 2);
+  let user = if vec.len(ids) == 2 { vps.at(ids, 1) } else { -1 };
+  vec.drop(ids);
+  Str.drop(s);
+  let me = vps.process(dir, 0, "self", false, false, false);
+  let tty = match me {
+    none => 0,
+    some(p) => {
+      let tty = vps.at(p.n, vps.tty());
+      vps.free_process(p);
+      tty
+    },
+  };
+  let s = vps.read(dir, "sys/kernel/pid_max");
+  let number(most, _) = vps.number(s, 0);
+  Str.drop(s);
+  vps.Machine.machine(
+    dir, vps.names("/etc/passwd"), vps.names("/etc/group"), ticks, page, total, up, boot, user, tty,
+    std.max(vps.digits(most), 5), posix.is_utf8(), zone.local()
+  )
+}
+
+// All of them, by their numbers. `error`: /proc cannot be read.
+type vps.All : Own { ok(all: vec.Vec(vps.Process)), error(code: i64) }
+
+proc vps.all(ref dir: Str, status: Bool, args: Bool, wchan: Bool) -> vps.All {
+  match fs.list(dir) {
+    error(code) => vps.All.error(code),
+    ok(list) => {
+      let names = text.to_vec(list);
+      let ids = for x in names with v: vec.Vec(i64) = vec.new() {
+        if text.is_digit(text.byte_at(x, 0)) {
+          match text.parse_i64(x) {
+            some(n) => vec.push(v, n),
+            none => v,
+          }
+        } else {
+          v
+        }
+      };
+      vec.free_all(names, Str.drop);
+      let ids = sort.vec(ids, fn(a, b) => a <= b);
+      let all = for pid in ids with v: vec.Vec(vps.Process) = vec.new() {
+        let name = std.push_i64("", pid);
+        let v = match vps.process(dir, pid, name, status, args, wchan) {
+          some(p) => vec.push(v, p),
+          none => v,
+        };
+        Str.drop(name);
+        v
+      };
+      vec.drop(ids);
+      vps.All.ok(all)
+    },
+  }
+}
+
+// ----- Terminals -----
+
+// The name of the terminal with this number, or "?" for none.
+fn vps.terminal(tty: i64) -> Str {
+  let major = i64.and(i64.shr_u(tty, 8), 4095);
+  let minor = i64.and(tty, 255) + 256 * i64.and(i64.shr_u(tty, 20), 4095);
+  if tty == 0 {
+    "?"
+  } else if 136 <= major && major < 144 {
+    std.push_i64("pts/", minor + 256 * (major - 136))
+  } else if major == 4 && minor < 64 {
+    std.push_i64("tty", minor)
+  } else if major == 4 {
+    std.push_i64("ttyS", minor - 64)
+  } else if major == 204 && 64 <= minor {
+    std.push_i64("ttyAMA", minor - 64)
+  } else if major == 188 {
+    std.push_i64("ttyUSB", minor)
+  } else if major == 166 {
+    std.push_i64("ttyACM", minor)
+  } else if major == 229 {
+    std.push_i64("hvc", minor)
+  } else if major == 5 && minor == 1 {
+    "console"
+  } else {
+    std.push_i64(Str.push(std.push_i64("", major), ':'), minor)
+  }
+}

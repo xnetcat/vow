@@ -1,0 +1,1443 @@
+// vps: prints the processes of a Linux machine, as ps does.
+import "pkg:posix/files.vow";
+import "process.vow";
+import "std/calendar.vow";
+import "std/dates.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/io.vow";
+import "std/map.vow";
+import "std/option.vow";
+import "std/sort.vow";
+import "std/text.vow";
+import "std/time.vow";
+import "std/unicode.vow";
+import "std/vec.vow";
+import "std/zone.vow";
+
+fn vps.usage() -> Str { """
+  Usage: vps [OPTION]..
+  Prints processes: without options yours on this terminal.
+
+  Which ones, and with several options those of each of them:
+    -e, -A            all
+    -a, -d            all but the first of each session; -a: only those with a terminal
+    a, x              also those of others; also those without a terminal; g: yours on all terminals
+    T                 those of this terminal
+    -p, p, --pid LIST       by number, also without an option: vps 1 27
+    --ppid LIST             whose parent has the number
+    -C LIST                 by the name of the program
+    -u, U, --user LIST      by user; -U, --User by the user who started it
+    -g, --group LIST        by session, or by the name of a group; -G, --Group by the group who started it
+    -s, --sid LIST          by session
+    -t, t, --tty LIST       by terminal
+    r                 of these only those that run
+    -N, --deselect    all others
+
+  What about them:
+    -f, -F, -l, -j, -y      more; with -y after -l the memory for the flags and the address
+    u, l, j                 for a user, long, or for jobs
+    -o, o, --format LIST    these columns: NAME, NAME=TITLE or NAME:WIDTH; `vps L` prints the names
+    -O, O LIST              these columns between the usual ones
+    -H, f, --forest         each process below its parent
+    c                       the name of the program instead of its arguments
+    k, --sort LIST          the order: names of columns, with - before one the largest first
+    h, --no-headers         no titles
+    w, ww                   lines of 132 columns, or of any length
+    --cols, --width N       lines of N columns
+    --proc DIR              reads DIR instead of /proc
+
+  The status is 0, or 1 if there is no such process, or after an error.
+  """ }
+
+// ----- Columns -----
+
+// Names, the title, the width, `L` or `R` for its side, and what is in it: below 50 the number at this place of `stat`, else one of the kinds below.
+fn vps.table() -> Str { r"""
+  pid,tgid,lwp,spid,tid|PID|7|R|50
+  ppid|PPID|7|R|0
+  pgid,pgrp|PGID|7|R|1
+  sid|SID|7|R|2
+  sess,session|SESS|7|R|2
+  tpgid|TPGID|7|R|4
+  min_flt|MINFL|6|R|6
+  minflt|MINFLT|6|R|6
+  maj_flt|MAJFL|6|R|8
+  majflt|MAJFLT|6|R|8
+  pagein|PAGEIN|6|R|8
+  pri_foo|FOO|3|R|80
+  priority|PRI|3|R|14
+  ni,nice|NI|3|R|15
+  nlwp|NLWP|4|R|16
+  thcount|THCNT|5|R|16
+  psr|PSR|3|R|35
+  cpuid|CPUID|5|R|35
+  ruid|RUID|5|R|51
+  uid|UID|5|R|52
+  euid|EUID|5|R|52
+  suid|SUID|5|R|53
+  svuid|SVUID|5|R|53
+  fuid|FUID|5|R|54
+  fsuid|FSUID|5|R|54
+  rgid|RGID|5|R|55
+  gid|GID|5|R|56
+  egid|EGID|5|R|56
+  sgid|SGID|5|R|57
+  svgid|SVGID|5|R|57
+  fgid|FGID|5|R|58
+  fsgid|FSGID|5|R|58
+  ruser|RUSER|8|L|61
+  user,uname|USER|8|L|62
+  euser|EUSER|8|L|62
+  uid_hack|UID|8|L|62
+  suser|SUSER|8|L|63
+  svuser|SVUSER|8|L|63
+  fuser|FUSER|8|L|64
+  fsuser|FSUSER|8|L|64
+  rgroup|RGROUP|8|L|65
+  group|GROUP|8|L|66
+  egroup|EGROUP|8|L|66
+  sgroup|SGROUP|8|L|67
+  svgroup|SVGROUP|8|L|67
+  fgroup|FGROUP|8|L|68
+  fsgroup|FSGROUP|8|L|68
+  comm,ucomm|COMMAND|15|L|70
+  ucmd|CMD|15|L|70
+  args,command|COMMAND|27|L|71
+  cmd|CMD|27|L|71
+  fname|COMMAND|8|L|72
+  tname,longtname,tty8|TTY|8|L|73
+  tt,tty|TT|8|L|73
+  s,state|S|1|L|74
+  stat|STAT|4|L|75
+  f,flag,flags|F|1|L|76
+  wchan,wname|WCHAN|6|L|77
+  addr|ADDR|1|L|78
+  cls|CLS|3|R|79
+  class|CLS|3|L|79
+  policy|POL|3|L|79
+  pri|PRI|3|R|81
+  opri,intpri|PRI|3|R|82
+  pri_api|API|3|R|83
+  pri_bar|BAR|3|R|84
+  pri_baz|BAZ|3|R|85
+  rtprio|RTPRIO|6|R|86
+  pcpu,%cpu|%CPU|4|R|90
+  c,util|C|2|R|91
+  cp|CP|3|R|92
+  pmem,%mem|%MEM|4|R|93
+  rss,rssize|RSS|5|R|94
+  rsz|RSZ|5|R|94
+  vsz,vsize|VSZ|6|R|95
+  sz|SZ|5|R|96
+  time,cputime,atime|TIME|8|R|100
+  times,cputimes|TIME|8|R|101
+  bsdtime|TIME|6|R|102
+  etime|ELAPSED|11|R|103
+  etimes|ELAPSED|7|R|104
+  start|STARTED|8|R|105
+  stime|STIME|5|L|106
+  start_time|START|5|L|106
+  bsdstart|START|6|R|107
+  lstart|STARTED|24|R|108
+  """ }
+
+// `width`: 0 for one that was not given.
+type vps.Column : Own { column(head: Str, width: i64, left: Bool, kind: i64) } derive (free)
+
+type vps.Looked : Own { none, some(c: vps.Column) }
+
+fn vps.field(ref s: Str, i: i64) -> i64 { option.or(text.find_byte(s, '|', i), Str.len(s)) }
+
+// The column with this name. `digits`: how long the number of a process can be.
+proc vps.look(ref name: Str, digits: i64) -> vps.Looked {
+  let t = vps.table();
+  let r = loop (i: i64 = 0) -> vps.Looked {
+    if Str.len(t) <= i {
+      break(vps.Looked.none)
+    } else {
+      let end = option.or(text.find_byte(t, '\n', i), Str.len(t));
+      let names = vps.field(t, i);
+      let here = loop (k: i64 = i) -> Bool {
+        if names <= k {
+          break(false)
+        } else {
+          let comma = std.min(option.or(text.find_byte(t, ',', k), names), names);
+          if comma == k + Str.len(name) && text.matches_at(t, name, k) {
+            break(true)
+          } else {
+            continue(comma + 1)
+          }
+        }
+      };
+      if here {
+        let head = vps.field(t, names + 1);
+        let width = vps.field(t, head + 1);
+        let side = vps.field(t, width + 1);
+        let n = vps.number(t, head + 1).n;
+        let kind = vps.number(t, side + 1).n;
+        let is_pid = kind == 50 || 0 <= kind && kind < 5 && kind != 3;
+        break(
+          vps.Looked.some(
+            vps.Column.column(
+              text.slice(t, names + 1, head), if is_pid { digits } else { n },
+              text.byte_at(t, width + 1) == 'L', kind
+            ),
+          )
+        )
+      } else {
+        continue(end + 1)
+      }
+    }
+  };
+  Str.drop(t);
+  r
+}
+
+// ----- What is asked for -----
+
+// What a process has to be: `what` says which number, or the name.
+type vps.Pick : Own { pick(what: i64, n: i64, s: Str) } derive (free)
+
+fn vps.by_pid() -> i64 { 1 }
+fn vps.by_parent() -> i64 { 2 }
+fn vps.by_session() -> i64 { 3 }
+fn vps.by_user() -> i64 { 4 }
+fn vps.by_real_user() -> i64 { 5 }
+fn vps.by_group() -> i64 { 6 }
+fn vps.by_real_group() -> i64 { 7 }
+fn vps.by_name() -> i64 { 8 }
+fn vps.by_terminal() -> i64 { 9 }
+
+type vps.Order { order(kind: i64, down: Bool) }
+
+type vps.Ask : Own {
+  ask(
+    all: Bool, first_too: Bool, on_terminals: Bool, others: Bool, lonely: Bool, own: Bool,
+    bsd: Bool, running: Bool, except: Bool, picks: vec.Vec(vps.Pick), full: Bool, extra: Bool,
+    long: Bool, jobs: Bool, memory: Bool, form: i64, short: Bool, names: vec.Vec(Str),
+    between: vec.Vec(Str), order: vec.Vec(vps.Order), tree: i64, titles: Bool, wide: i64,
+    width: i64, why: Str
+  ),
+}
+
+fn vps.nothing() -> vps.Ask {
+  vps.Ask.ask(
+    false, false, false, false, false, false, false, false, false, vec.new(), false, false, false,
+    false, false, 0, false, vec.new(), vec.new(), vec.new(), 0, true, 0, 0, ""
+  )
+}
+
+proc vps.free_ask(a: vps.Ask) {
+  let ask(
+    _, _, _, _, _, _, _, _, _, picks, _, _, _, _, _, _, _, names, between, order, _, _, _, _, why
+  ) = a;
+  vec.free_all(picks, vps.Pick.free);
+  vec.free_all(names, Str.drop);
+  vec.free_all(between, Str.drop);
+  vec.drop(order);
+  Str.drop(why);
+}
+
+proc vps.wrong(a: vps.Ask, why: Str) -> vps.Ask {
+  let a = if Str.len(a.why) == 0 { a with { why = Str.concat(a.why, why) } } else { a };
+  Str.drop(why);
+  a
+}
+
+// The parts of a list, which has blanks or commas between them.
+proc vps.parts(ref s: Str) -> vec.Vec(Str) {
+  loop (i: i64 = 0, from: i64 = 0, v: vec.Vec(Str) = vec.new()) -> vec.Vec(Str) {
+    let b = text.byte_at(s, i);
+    if b == ',' || text.is_space(b) || b < 0 {
+      let v = if from < i { vec.push(v, text.slice(s, from, i)) } else { v };
+      if b < 0 { break(v) } else { continue(i + 1, i + 1, v) }
+    } else {
+      continue(i + 1, from, v)
+    }
+  }
+}
+
+// One thing that was named: the pick, or what is wrong.
+type vps.Named : Own { ok(p: vps.Pick), wrong(why: Str) }
+
+proc vps.named(ref m: vps.Machine, what: i64, ref s: Str) -> vps.Named {
+  let n = option.or(text.parse_i64(s), -1);
+  if what == vps.by_name() {
+    vps.Named.ok(vps.Pick.pick(what, 0, Str.clone(s)))
+  } else if what == vps.by_terminal() {
+    let name = if text.starts_with(s, "/dev/") {
+      text.slice(s, 5, Str.len(s))
+    } else if s == "-" {
+      "?"
+    } else {
+      Str.clone(s)
+    };
+    vps.Named.ok(vps.Pick.pick(what, 0, name))
+  } else if what == vps.by_user() || what == vps.by_real_user() {
+    let id = vps.id_of(m.users, s);
+    if id < 0 {
+      vps.Named.wrong($"there is no user '{s}'")
+    } else {
+      vps.Named.ok(vps.Pick.pick(what, id, ""))
+    }
+  } else if what == vps.by_real_group() || what == vps.by_group() && n < 0 {
+    let id = vps.id_of(m.groups, s);
+    if id < 0 {
+      vps.Named.wrong($"there is no group '{s}'")
+    } else {
+      vps.Named.ok(vps.Pick.pick(what, id, ""))
+    }
+  } else if what == vps.by_group() {
+    vps.Named.ok(vps.Pick.pick(vps.by_session(), n, ""))
+  } else if n < 0 {
+    vps.Named.wrong($"'{s}' is not a number of a process")
+  } else {
+    vps.Named.ok(vps.Pick.pick(what, n, ""))
+  }
+}
+
+proc vps.pick(ref m: vps.Machine, a: vps.Ask, what: i64, ref list: Str) -> vps.Ask {
+  let parts = vps.parts(list);
+  let a = if vec.len(parts) == 0 { vps.wrong(a, "a list is empty") } else { a };
+  let a = for s in parts with a: vps.Ask = a {
+    match vps.named(m, what, s) {
+      ok(p) => a with { picks = vec.push(a.picks, p) },
+      wrong(why) => vps.wrong(a, why),
+    }
+  };
+  vec.free_all(parts, Str.drop);
+  a
+}
+
+// `NAME`, `NAME:WIDTH`, and `NAME=TITLE`, whose title goes on up to the end if nothing but it is in the list.
+proc vps.add_names(v: vec.Vec(Str), ref list: Str) -> vec.Vec(Str) {
+  let parts = vps.parts(list);
+  let titled = option.or(text.find_byte(list, '=', 0), -1);
+  let one = 0 <= titled && option.or(text.find_byte(list, ',', 0), -1) < 0;
+  if one {
+    vec.free_all(parts, Str.drop);
+    vec.push(v, Str.clone(list))
+  } else {
+    let v = for s in parts with v: vec.Vec(Str) = v { vec.push(v, Str.clone(s)) };
+    vec.free_all(parts, Str.drop);
+    v
+  }
+}
+
+proc vps.add_order(a: vps.Ask, ref list: Str, digits: i64) -> vps.Ask {
+  let parts = vps.parts(list);
+  let a = for s in parts with a: vps.Ask = a {
+    let b = text.byte_at(s, 0);
+    let name = text.slice(s, if b == '-' || b == '+' { 1 } else { 0 }, Str.len(s));
+    let r = match vps.look(name, digits) {
+      none => vps.wrong(a, $"there is no column '{name}' to sort by"),
+      some(c) => {
+        let kind = c.kind;
+        vps.Column.free(c);
+        a with { order = vec.push(a.order, vps.Order.order(kind, b == '-')) }
+      },
+    };
+    Str.drop(name);
+    r
+  };
+  vec.free_all(parts, Str.drop);
+  a
+}
+
+proc vps.set_form(a: vps.Ask, form: i64) -> vps.Ask {
+  if a.form != 0 && a.form != form {
+    vps.wrong(a, "only one of u, l and j is possible")
+  } else {
+    a with { form = form }
+  }
+}
+
+proc vps.count(a: vps.Ask, ref s: Str) -> vps.Ask {
+  let n = option.or(text.parse_i64(s), 0);
+  if n < 1 { vps.wrong(a, $"'{s}' is no width") } else { a with { width = n } }
+}
+
+// What one option does. `value` is "" for one that takes none.
+proc vps.option(ref m: vps.Machine, a: vps.Ask, bsd: Bool, c: i64, ref value: Str) -> vps.Ask {
+  let a = a with { bsd = a.bsd || bsd };
+  if c == 'o' {
+    a with { names = vps.add_names(a.names, value) }
+  } else if c == 'O' {
+    a with { between = vps.add_names(a.between, value), short = a.short || bsd }
+  } else if c == 'p' {
+    vps.pick(m, a, vps.by_pid(), value)
+  } else if c == 't' {
+    vps.pick(m, a, vps.by_terminal(), value)
+  } else if c == 'w' {
+    a with { wide = a.wide + 1 }
+  } else if bsd {
+    if c == 'a' {
+      a with { others = true }
+    } else if c == 'x' {
+      a with { lonely = true }
+    } else if c == 'g' {
+      a with { own = true }
+    } else if c == 'r' {
+      a with { running = true }
+    } else if c == 'T' {
+      a with { picks = vec.push(a.picks, vps.Pick.pick(vps.by_terminal(), 0, "")) }
+    } else if c == 'U' {
+      vps.pick(m, a, vps.by_user(), value)
+    } else if c == 'k' {
+      vps.add_order(a, value, m.digits)
+    } else if c == 'f' {
+      a with { tree = 2 }
+    } else if c == 'c' {
+      a with { short = true }
+    } else if c == 'h' {
+      a with { titles = false }
+    } else if c == 'u' || c == 'l' || c == 'j' {
+      vps.set_form(a, c)
+    } else {
+      let letter = text.push_byte("", c);
+      let why = $"there is no option '{letter}'";
+      Str.drop(letter);
+      vps.wrong(a, why)
+    }
+  } else if c == 'e' || c == 'A' {
+    a with { all = true }
+  } else if c == 'a' {
+    a with { on_terminals = true }
+  } else if c == 'd' {
+    a with { first_too = true }
+  } else if c == 'N' {
+    a with { except = true }
+  } else if c == 'C' {
+    vps.pick(m, a, vps.by_name(), value)
+  } else if c == 'u' {
+    vps.pick(m, a, vps.by_user(), value)
+  } else if c == 'U' {
+    vps.pick(m, a, vps.by_real_user(), value)
+  } else if c == 'g' {
+    vps.pick(m, a, vps.by_group(), value)
+  } else if c == 'G' {
+    vps.pick(m, a, vps.by_real_group(), value)
+  } else if c == 's' {
+    vps.pick(m, a, vps.by_session(), value)
+  } else if c == 'P' {
+    vps.pick(m, a, vps.by_parent(), value)
+  } else if c == 'k' {
+    vps.add_order(a, value, m.digits)
+  } else if c == 'n' {
+    vps.count(a, value)
+  } else if c == 'f' {
+    a with { full = true }
+  } else if c == 'F' {
+    a with { full = true, extra = true }
+  } else if c == 'l' {
+    a with { long = true }
+  } else if c == 'j' {
+    a with { jobs = true }
+  } else if c == 'y' {
+    a with { memory = true }
+  } else if c == 'H' {
+    a with { tree = 1 }
+  } else {
+    let letter = text.push_byte("", c);
+    let why = $"there is no option '-{letter}'";
+    Str.drop(letter);
+    vps.wrong(a, why)
+  }
+}
+
+// 0: takes nothing. 1: takes a value. 2: takes one if there is one.
+fn vps.takes(bsd: Bool, c: i64) -> i64 {
+  if c == 'o' || c == 'O' || c == 'p' || c == 'U' {
+    1
+  } else if c == 't' {
+    if bsd { 2 } else { 1 }
+  } else if bsd {
+    if c == 'k' { 1 } else { 0 }
+  } else if c == 'C' || c == 'u' || c == 'g' || c == 'G' || c == 's' {
+    1
+  } else {
+    0
+  }
+}
+
+type vps.Read : Own { read(a: vps.Ask, next: i64) }
+
+// The options in the word `i`, from the byte `from` on. `next`: the word that was read last.
+proc vps.letters(
+  ref m: vps.Machine, a: vps.Ask, ref words: vec.Vec(Str), i: i64, from: i64, bsd: Bool
+) -> vps.Read
+  where 0 <= i, i < vec.len(words) {
+  loop (a: vps.Ask = a, k: i64 = from) -> vps.Read {
+    let n = Str.len(words[i]);
+    if n <= k || 0 < Str.len(a.why) {
+      break(vps.Read.read(a, i))
+    } else {
+      let c = text.byte_at(words[i], k);
+      let kind = vps.takes(bsd, c);
+      if kind == 0 {
+        continue(vps.option(m, a, bsd, c, ""), k + 1)
+      } else if k + 1 < n {
+        let value = text.slice(words[i], k + 1, n);
+        let a = vps.option(m, a, bsd, c, value);
+        Str.drop(value);
+        break(vps.Read.read(a, i))
+      } else if i + 1 < vec.len(words) {
+        break(vps.Read.read(vps.option(m, a, bsd, c, words[i + 1]), i + 1))
+      } else if kind == 2 {
+        break(vps.Read.read(vps.option(m, a, true, 'T', ""), i))
+      } else if !bsd && c == 'u' {
+        break(vps.Read.read(vps.option(m, a, true, 'u', ""), i))
+      } else {
+        let letter = text.push_byte("", c);
+        let why = $"a list has to follow '{letter}'";
+        Str.drop(letter);
+        break(vps.Read.read(vps.wrong(a, why), i))
+      }
+    }
+  }
+}
+
+// The letter that does what the long option does, or 0; larger by 256 if it takes a value.
+fn vps.long(ref s: Str) -> i64 {
+  if s == "pid" {
+    256 + 'p'
+  } else if s == "ppid" {
+    256 + 'P'
+  } else if s == "user" {
+    256 + 'u'
+  } else if s == "User" {
+    256 + 'U'
+  } else if s == "group" {
+    256 + 'g'
+  } else if s == "Group" {
+    256 + 'G'
+  } else if s == "sid" {
+    256 + 's'
+  } else if s == "tty" {
+    256 + 't'
+  } else if s == "format" {
+    256 + 'o'
+  } else if s == "sort" {
+    256 + 'k'
+  } else if s == "cols" || s == "columns" || s == "width" {
+    256 + 'n'
+  } else if s == "deselect" {
+    'N'
+  } else {
+    0
+  }
+}
+
+proc vps.read_words(ref m: vps.Machine, ref words: vec.Vec(Str)) -> vps.Ask {
+  loop (i: i64 = 0, a: vps.Ask = vps.nothing()) -> vps.Ask {
+    if !(i in 0..vec.len(words)) || 0 < Str.len(a.why) {
+      break(a)
+    } else if text.starts_with(words[i], "--") {
+      let n = Str.len(words[i]);
+      let end = option.or(text.find_byte(words[i], '=', 0), n);
+      let name = text.slice(words[i], 2, end);
+      let c = vps.long(name);
+      let r = if name == "forest" {
+        vps.Read.read(a with { tree = 2 }, i)
+      } else if name == "no-headers" || name == "no-heading" {
+        vps.Read.read(a with { titles = false }, i)
+      } else if name == "proc" {
+        // It was read before.
+        vps.Read.read(a, if end < n { i } else { i + 1 })
+      } else if 256 < c && end < n {
+        let value = text.slice(words[i], end + 1, n);
+        let a = vps.option(m, a, false, c - 256, value);
+        Str.drop(value);
+        vps.Read.read(a, i)
+      } else if 256 < c && i + 1 < vec.len(words) {
+        vps.Read.read(vps.option(m, a, false, c - 256, words[i + 1]), i + 1)
+      } else if 256 < c {
+        vps.Read.read(vps.wrong(a, $"a value has to follow '--{name}'"), i)
+      } else if 0 < c && end == n {
+        vps.Read.read(vps.option(m, a, false, c, ""), i)
+      } else {
+        vps.Read.read(vps.wrong(a, $"there is no option '--{name}'"), i)
+      };
+      Str.drop(name);
+      let read(a, next) = r;
+      continue(next + 1, a)
+    } else {
+      let dash = text.byte_at(words[i], 0) == '-';
+      let first = if dash { 1 } else { 0 };
+      if text.is_digit(text.byte_at(words[i], first)) {
+        let list = text.slice(words[i], first, Str.len(words[i]));
+        let a = vps.pick(m, a with { bsd = true }, vps.by_pid(), list);
+        Str.drop(list);
+        continue(i + 1, a)
+      } else if dash && Str.len(words[i]) == 1 {
+        continue(i + 1, vps.wrong(a, "a letter has to follow '-'"))
+      } else {
+        // `-aux` is written by many for `aux`.
+        let habit = text.starts_with(words[i], "-aux") && vps.id_of(m.users, "x") < 0;
+        let read(a, next) = vps.letters(m, a, words, i, first, habit || !dash);
+        continue(next + 1, a)
+      }
+    }
+  }
+}
+
+// ----- Which processes -----
+
+fn vps.is_first(ref p: vps.Process) -> Bool { vps.at(p.n, vps.session()) == p.pid }
+
+proc vps.is_picked(ref m: vps.Machine, ref p: vps.Process, ref x: vps.Pick) -> Bool {
+  if x.what == vps.by_pid() {
+    p.pid == x.n
+  } else if x.what == vps.by_parent() {
+    vps.at(p.n, vps.parent()) == x.n
+  } else if x.what == vps.by_session() {
+    vps.at(p.n, vps.session()) == x.n
+  } else if x.what == vps.by_user() {
+    vec.len(p.ids) == 8 && vps.at(p.ids, 1) == x.n
+  } else if x.what == vps.by_real_user() {
+    vec.len(p.ids) == 8 && vps.at(p.ids, 0) == x.n
+  } else if x.what == vps.by_group() {
+    vec.len(p.ids) == 8 && vps.at(p.ids, 5) == x.n
+  } else if x.what == vps.by_real_group() {
+    vec.len(p.ids) == 8 && vps.at(p.ids, 4) == x.n
+  } else if x.what == vps.by_name() {
+    let n = std.min(Str.len(x.s), 15);
+    p.comm == x.s || 15 < Str.len(x.s) && Str.len(p.comm) == n && text.starts_with(x.s, p.comm)
+  } else if Str.len(x.s) == 0 {
+    vps.at(p.n, vps.tty()) == m.tty
+  } else {
+    let name = vps.terminal(vps.at(p.n, vps.tty()));
+    let r = name == x.s;
+    Str.drop(name);
+    r
+  }
+}
+
+proc vps.is_asked(ref m: vps.Machine, ref a: vps.Ask, ref p: vps.Process) -> Bool {
+  let tty = vps.at(p.n, vps.tty());
+  let mine = vec.len(p.ids) == 8 && vps.at(p.ids, 1) == m.user;
+  let some = a.all || a.first_too || a.on_terminals || 0 < vec.len(a.picks);
+  let r = if some || a.others || a.lonely || a.own {
+    a.all || a.first_too && a.on_terminals && (tty != 0 || !vps.is_first(p))
+      || a.first_too && !a.on_terminals && !vps.is_first(p)
+      || a.on_terminals && !a.first_too && tty != 0 && !vps.is_first(p)
+      || (a.others || a.lonely || a.own) && (a.others || mine) && (a.lonely || tty != 0)
+      || (for x in a.picks with r: Bool = false { r || vps.is_picked(m, p, x) })
+  } else {
+    mine && tty == m.tty
+  };
+  (r && (!a.running || p.state == 'R' || p.state == 'D')) != a.except
+}
+
+// ----- What is in a column -----
+
+fn vps.two(s: Str, n: i64) -> Str { time.push_padded(s, n, 2) }
+
+// Hours, minutes and seconds, with the days before them.
+fn vps.push_clock(s: Str, n: i64) -> Str {
+  let days = i64.div(n, 86400);
+  let s = if 0 < days { Str.push(std.push_i64(s, days), '-') } else { s };
+  let s = Str.push(vps.two(s, i64.rem(i64.div(n, 3600), 24)), ':');
+  let s = Str.push(vps.two(s, i64.rem(i64.div(n, 60), 60)), ':');
+  vps.two(s, i64.rem(n, 60))
+}
+
+// `n` tenths.
+fn vps.push_tenths(s: Str, n: i64) -> Str {
+  if 999 < n {
+    std.push_i64(s, i64.div(n, 10))
+  } else {
+    std.push_i64(Str.push(std.push_i64(s, i64.div(n, 10)), '.'), i64.rem(n, 10))
+  }
+}
+
+// The seconds of a processor that it has used.
+fn vps.used(ref m: vps.Machine, ref p: vps.Process) -> i64 {
+  i64.div(vps.at(p.n, vps.user_time()) + vps.at(p.n, vps.kernel_time()), std.max(m.ticks, 1))
+}
+
+// The seconds since it began.
+fn vps.age(ref m: vps.Machine, ref p: vps.Process) -> i64 {
+  std.max(m.up - i64.div(vps.at(p.n, vps.start()), std.max(m.ticks, 1)), 0)
+}
+
+// Tenths of a percent of one processor.
+fn vps.share(ref m: vps.Machine, ref p: vps.Process) -> i64 {
+  let ticks = vps.at(p.n, vps.user_time()) + vps.at(p.n, vps.kernel_time());
+  let age = vps.age(m, p);
+  if age == 0 { 0 } else { i64.div(i64.div(ticks * 1000, std.max(m.ticks, 1)), age) }
+}
+
+fn vps.resident(ref m: vps.Machine, ref p: vps.Process) -> i64 {
+  if 0 <= p.rss {
+    p.rss
+  } else {
+    std.min(vps.at(p.n, vps.pages()), 1099511627776) * i64.div(m.page, 1024)
+  }
+}
+
+fn vps.policy(n: i64) -> Str {
+  if n == 0 {
+    "TS"
+  } else if n == 1 {
+    "FF"
+  } else if n == 2 {
+    "RR"
+  } else if n == 3 {
+    "B"
+  } else if n == 5 {
+    "IDL"
+  } else if n == 6 {
+    "DLN"
+  } else {
+    "?"
+  }
+}
+
+// The number to sort by, of a column that has no text.
+fn vps.key(ref m: vps.Machine, ref p: vps.Process, kind: i64) -> i64 {
+  if kind < 50 {
+    vps.at(p.n, kind)
+  } else if kind == 50 {
+    p.pid
+  } else if kind < 59 {
+    vps.at(p.ids, kind - 51)
+  } else if kind == 73 {
+    vps.at(p.n, vps.tty())
+  } else if 80 <= kind && kind <= 85 {
+    let n = vps.at(p.n, vps.priority());
+    if kind == 80 {
+      n - 20
+    } else if kind == 81 {
+      39 - n
+    } else if kind == 82 {
+      60 + n
+    } else if kind == 83 {
+      -1 - n
+    } else if kind == 84 {
+      n + 1
+    } else {
+      n + 100
+    }
+  } else if kind == 86 {
+    vps.at(p.n, 36)
+  } else if 90 <= kind && kind <= 92 {
+    vps.share(m, p)
+  } else if kind == 93 || kind == 94 {
+    vps.resident(m, p)
+  } else if kind == 95 || kind == 96 {
+    vps.at(p.n, vps.size())
+  } else if 100 <= kind && kind <= 102 {
+    vps.at(p.n, vps.user_time()) + vps.at(p.n, vps.kernel_time())
+  } else if kind == 103 || kind == 104 {
+    0 - vps.at(p.n, vps.start())
+  } else {
+    vps.at(p.n, vps.start())
+  }
+}
+
+fn vps.is_text(kind: i64) -> Bool { 61 <= kind && kind <= 72 || 74 <= kind && kind <= 79 }
+
+// Adds `s` as a terminal can show it: a `?` for each sign that is none, or where the user has no UTF-8 a `.`, and a blank for a zero byte or a line end.
+proc vps.push_shown(out: Str, ref s: Str, utf8: Bool) -> Str {
+  loop (i: i64 = 0, out: Str = out) -> Str {
+    if Str.len(s) <= i {
+      break(out)
+    } else {
+      let b = text.byte_at(s, i);
+      let n = text.utf8_at(s, i);
+      if b == 0 || b == '\n' {
+        continue(i + 1, Str.push(out, ' '))
+      } else if !utf8 && (b < 32 || 126 < b) {
+        continue(i + 1, Str.push(out, if b < 128 { '.' } else { '?' }))
+      } else if b < 32 || b == 127 || n < 1 || b == 194 && text.byte_at(s, i + 1) < 160 {
+        continue(i + std.max(n, 1), Str.push(out, '?'))
+      } else {
+        continue(i + n, text.append_range(out, s, i, i + n))
+      }
+    }
+  }
+}
+
+// The month and the day of the month, with `between` between them.
+fn vps.push_day(s: Str, c: time.Civil, between: Str) -> Str {
+  let s = dates.put_start(s, dates.month_name(c.month), 3);
+  vps.two(std.append(s, between), c.day)
+}
+
+proc vps.push_start(ref m: vps.Machine, ref p: vps.Process, kind: i64, s: Str) -> Str {
+  let began = m.boot + i64.div(vps.at(p.n, vps.start()), std.max(m.ticks, 1));
+  let c = calendar.shown(zone.moment(m.zone, began, 0));
+  let now = calendar.shown(zone.moment(m.zone, m.boot + m.up, 0));
+  let recent = m.boot + m.up - began < 86400;
+  let minutes: proc(s: Str) -> Str = proc(s: Str) => vps.two(
+    Str.push(vps.two(s, c.hour), ':'), c.minute
+  );
+  if kind == 105 {
+    if recent { vps.two(Str.push(minutes(s), ':'), c.second) } else { vps.push_day(s, c, " ") }
+  } else if kind == 106 {
+    if c.year != now.year {
+      std.push_i64(s, c.year)
+    } else if c.month != now.month || c.day != now.day {
+      vps.push_day(s, c, "")
+    } else {
+      minutes(s)
+    }
+  } else if kind == 107 {
+    if recent {
+      minutes(s)
+    } else {
+      let s = Str.push(dates.put_start(s, dates.month_name(c.month), 3), ' ');
+      std.push_i64(if c.day < 10 { Str.push(s, ' ') } else { s }, c.day)
+    }
+  } else {
+    let s = Str.push(dates.put_start(s, dates.day_name(c.weekday), 3), ' ');
+    let s = Str.push(dates.put_start(s, dates.month_name(c.month), 3), ' ');
+    let s = if c.day < 10 { Str.push(s, ' ') } else { s };
+    let s = Str.push(std.push_i64(s, c.day), ' ');
+    let s = Str.push(vps.two(Str.push(minutes(s), ':'), c.second), ' ');
+    std.push_i64(s, c.year)
+  }
+}
+
+// Adds what the column shows for this process.
+proc vps.push_value(ref m: vps.Machine, ref p: vps.Process, kind: i64, s: Str) -> Str {
+  let zombie = p.state == 'Z';
+  let policy = vps.at(p.n, 37);
+  if kind == vps.nice() && policy != 0 && policy != 3 {
+    Str.push(s, '-')
+  } else if kind < 50 || kind == 50 || 80 <= kind && kind <= 85 {
+    std.push_i64(s, vps.key(m, p, kind))
+  } else if kind < 60 {
+    if vec.len(p.ids) == 8 { std.push_i64(s, vps.at(p.ids, kind - 51)) } else { Str.push(s, '-') }
+  } else if kind < 70 {
+    let id = vps.at(p.ids, kind - 61);
+    let k = if kind < 65 { vps.place(m.users.ids, id, 0) } else { vps.place(m.groups.ids, id, 0) };
+    if vec.len(p.ids) != 8 {
+      Str.push(s, '-')
+    } else if kind < 65 {
+      if k in 0..vec.len(m.users.names) {
+        vps.push_shown(s, m.users.names[k], m.utf8)
+      } else {
+        std.push_i64(s, id)
+      }
+    } else if k in 0..vec.len(m.groups.names) {
+      vps.push_shown(s, m.groups.names[k], m.utf8)
+    } else {
+      std.push_i64(s, id)
+    }
+  } else if kind == 70 {
+    vps.push_shown(s, p.comm, m.utf8)
+  } else if kind == 71 {
+    let end = loop (i: i64 = Str.len(p.args)) -> i64 {
+      if text.byte_at(p.args, i - 1) == 0 { continue(i - 1) } else { break(i) }
+    };
+    if end <= 0 {
+      let s = Str.push(vps.push_shown(Str.push(s, '['), p.comm, m.utf8), ']');
+      if zombie { std.append(s, " <defunct>") } else { s }
+    } else {
+      let args = text.slice(p.args, 0, end);
+      let s = vps.push_shown(s, args, m.utf8);
+      Str.drop(args);
+      s
+    }
+  } else if kind == 72 {
+    let name = text.slice(p.comm, 0, 8);
+    let s = vps.push_shown(s, name, m.utf8);
+    Str.drop(name);
+    s
+  } else if kind == 73 {
+    std.append(s, vps.terminal(vps.at(p.n, vps.tty())))
+  } else if kind == 74 {
+    text.push_byte(s, p.state)
+  } else if kind == 75 {
+    let nice = vps.at(p.n, vps.nice());
+    let s = text.push_byte(s, p.state);
+    let s = if nice < 0 { Str.push(s, '<') } else if 0 < nice { Str.push(s, 'N') } else { s };
+    let s = if p.locked { Str.push(s, 'L') } else { s };
+    let s = if vps.is_first(p) { Str.push(s, 's') } else { s };
+    let s = if 1 < vps.at(p.n, vps.threads()) { Str.push(s, 'l') } else { s };
+    if vps.at(p.n, vps.front()) == vps.at(p.n, vps.group()) { Str.push(s, '+') } else { s }
+  } else if kind == 76 {
+    std.push_i64(s, i64.and(i64.shr_u(vps.at(p.n, 5), 6), 7))
+  } else if kind == 77 {
+    if Str.len(p.wchan) == 0 || text.byte_at(p.wchan, 0) == '0' {
+      Str.push(s, '-')
+    } else {
+      vps.push_shown(s, p.wchan, m.utf8)
+    }
+  } else if kind == 78 {
+    Str.push(s, '-')
+  } else if kind == 79 {
+    std.append(s, vps.policy(policy))
+  } else if kind == 86 {
+    let n = vps.at(p.n, 36);
+    if n == 0 { Str.push(s, '-') } else { std.push_i64(s, n) }
+  } else if kind == 90 {
+    vps.push_tenths(s, vps.share(m, p))
+  } else if kind == 91 {
+    std.push_i64(s, std.min(i64.div(vps.share(m, p), 10), 99))
+  } else if kind == 92 {
+    std.push_i64(s, std.min(vps.share(m, p), 999))
+  } else if kind == 93 {
+    vps.push_tenths(s, std.min(i64.div(vps.resident(m, p) * 1000, std.max(m.memory, 1)), 999))
+  } else if kind == 94 {
+    std.push_i64(s, vps.resident(m, p))
+  } else if kind == 95 {
+    std.push_i64(s, i64.div(vps.at(p.n, vps.size()), 1024))
+  } else if kind == 96 {
+    std.push_i64(s, i64.div(vps.at(p.n, vps.size()), std.max(m.page, 1)))
+  } else if kind == 100 {
+    vps.push_clock(s, vps.used(m, p))
+  } else if kind == 101 {
+    std.push_i64(s, vps.used(m, p))
+  } else if kind == 102 {
+    let n = vps.used(m, p);
+    vps.two(Str.push(std.push_i64(s, i64.div(n, 60)), ':'), i64.rem(n, 60))
+  } else if kind == 103 {
+    let n = vps.age(m, p);
+    if n < 3600 {
+      vps.two(Str.push(vps.two(s, i64.div(n, 60)), ':'), i64.rem(n, 60))
+    } else {
+      vps.push_clock(s, n)
+    }
+  } else if kind == 104 {
+    std.push_i64(s, vps.age(m, p))
+  } else {
+    vps.push_start(m, p, kind, s)
+  }
+}
+
+// ----- The order -----
+
+type vps.Rank : Own { rank(i: i64, n: i64, s: Str) } derive (free)
+
+fn vps.before(ref a: vps.Rank, ref b: vps.Rank) -> Bool {
+  a.n < b.n || a.n == b.n && text.compare(a.s, b.s) <= 0
+}
+
+// Sorts the places `v` by one column; equal ones stay as they are.
+proc vps.by(
+  ref m: vps.Machine, ref all: vec.Vec(vps.Process), v: vec.Vec(i64), o: vps.Order
+) -> vec.Vec(i64) {
+  let ranks = for i in v with r: vec.Vec(vps.Rank) = vec.new() {
+    if i in 0..vec.len(all) {
+      let rank = if vps.is_text(o.kind) {
+        vps.Rank.rank(i, 0, vps.push_value(m, all[i], o.kind, ""))
+      } else {
+        vps.Rank.rank(i, vps.key(m, all[i], o.kind), "")
+      };
+      vec.push(r, rank)
+    } else {
+      r
+    }
+  };
+  vec.drop(v);
+  let ranks = if o.down {
+    sort.stable(ranks, fn(ref a, ref b) => vps.before(b, a))
+  } else {
+    sort.stable(ranks, vps.before)
+  };
+  let v = for r in ranks with v: vec.Vec(i64) = vec.new() { vec.push(v, r.i) };
+  vec.free_all(ranks, vps.Rank.free);
+  v
+}
+
+// The places of the processes that are asked for, in the order that is.
+proc vps.ordered(ref m: vps.Machine, ref a: vps.Ask, ref all: vec.Vec(vps.Process)) -> vec.Vec(
+  i64
+) {
+  let v = for i in 0..vec.len(all) with v: vec.Vec(i64) = vec.new() {
+    if vps.is_asked(m, a, all[i]) { vec.push(v, i) } else { v }
+  };
+  // In a tree without an order, those that began first come first.
+  let v = if a.tree != 0 && vec.len(a.order) == 0 {
+    vps.by(m, all, v, vps.Order.order(108, false))
+  } else {
+    v
+  };
+  // The last one first, since equal ones keep their places.
+  for k in 0..vec.len(a.order) with v: vec.Vec(i64) = v {
+    vps.by(m, all, v, a.order[vec.len(a.order) - 1 - k])
+  }
+}
+
+// A process with what stands before its name in a tree.
+type vps.Place : Own { place(i: i64, front: Str) } derive (free)
+
+type vps.Tree : Own { tree(out: vec.Vec(vps.Place), seen: map.Map(i64)) }
+
+// Puts the process at `root` there, and below it what it started. `form`: 1 with blanks, 2 with lines; then what the first process has started, which is
+// most, stands for itself.
+proc vps.grow(
+  ref all: vec.Vec(vps.Process), ref order: vec.Vec(i64), ref first: map.Map(i64),
+  ref next: map.Map(i64), t: vps.Tree, root: i64, form: i64
+) -> vps.Tree {
+  // `todo` has places that wait, with the front of their parent's children. Depth 0 has none.
+  loop (
+    todo: vec.Vec(vps.Place) = vec.push(vec.new(vps.Place), vps.Place.place(root, "")),
+    t: vps.Tree = t
+  ) -> vps.Tree {
+    if vec.len(todo) == 0 {
+      vec.free_all(todo, vps.Place.free);
+      break(t)
+    } else {
+      let taken(todo, x) = vec.pop(todo);
+      let place(i, front) = x;
+      if i in 0..vec.len(all) {
+        let key = std.push_i64("", all[i].pid);
+        let old = 0 <= map.get(t.seen, key, -1);
+        // Its brother comes after everything that is below it.
+        let brother = if i == root { -1 } else { map.get(next, key, -1) };
+        let child = if form == 2 && all[i].pid == 1 { -1 } else { map.get(first, key, -1) };
+        let todo = if 0 <= brother {
+          vec.push(todo, vps.Place.place(brother, Str.clone(front)))
+        } else {
+          todo
+        };
+        if old {
+          Str.drop(key);
+          Str.drop(front);
+          continue(todo, t)
+        } else {
+          let shown = if i == root {
+            ""
+          } else if form == 1 {
+            Str.concat(Str.clone(front), "  ")
+          } else {
+            Str.concat(Str.clone(front), " \\_ ")
+          };
+          let below = if form == 1 {
+            Str.clone(shown)
+          } else if i == root {
+            ""
+          } else {
+            Str.concat(Str.clone(front), if 0 <= brother { " |  " } else { "    " })
+          };
+          Str.drop(front);
+          let todo = if 0 <= child {
+            vec.push(todo, vps.Place.place(child, below))
+          } else {
+            Str.drop(below);
+            todo
+          };
+          let tree(out, seen) = t;
+          let seen = map.set(seen, key, 1);
+          Str.drop(key);
+          continue(todo, vps.Tree.tree(vec.push(out, vps.Place.place(i, shown)), seen))
+        }
+      } else {
+        Str.drop(front);
+        continue(todo, t)
+      }
+    }
+  }
+}
+
+type vps.Chains : Own { chains(first: map.Map(i64), next: map.Map(i64)) }
+
+proc vps.places(
+  ref all: vec.Vec(vps.Process), order: vec.Vec(i64), form: i64, turned: Bool
+) -> vec.Vec(vps.Place) {
+  if form == 0 {
+    let r = for i in order with v: vec.Vec(vps.Place) = vec.new() {
+      vec.push(v, vps.Place.place(i, ""))
+    };
+    vec.drop(order);
+    r
+  } else {
+    let name: proc(i: i64) -> Str = proc(i: i64) => if i in 0..vec.len(all) {
+      std.push_i64("", all[i].pid)
+    } else {
+      ""
+    };
+    let parent: proc(i: i64) -> Str = proc(i: i64) => if i in 0..vec.len(all) {
+      std.push_i64("", vps.at(all[i].n, vps.parent()))
+    } else {
+      ""
+    };
+    // From the last to the first: `first` has the first child of a process, and `next` the one behind it.
+    let v = vec.with_capacity(vps.Place, vec.len(order));
+    let chains(first, next) = for k in 0..vec.len(order)
+      with x: vps.Chains = vps.Chains.chains(map.new(i64), map.new(i64)) {
+      let i = order[vec.len(order) - 1 - k];
+      let chains(first, next) = x;
+      let above = parent(i);
+      let own = name(i);
+      let next = map.set(next, own, map.get(first, above, -1));
+      let first = map.set(first, above, i);
+      Str.drop(above);
+      Str.drop(own);
+      vps.Chains.chains(first, next)
+    };
+    let here = for i in order with s: map.Map(i64) = map.new(i64) {
+      let own = name(i);
+      let s = map.set(s, own, 1);
+      Str.drop(own);
+      s
+    };
+    // ps begins with the last of those whose parent is not there, unless an order was asked for.
+    let count = vec.len(order);
+    let t = for k in 0..count with t: vps.Tree = vps.Tree.tree(v, map.new(i64)) {
+      let i = order[if turned { count - 1 - k } else { k }];
+      let above = parent(i);
+      let own = name(i);
+      let root = map.get(here, above, -1) < 0 || above == own;
+      let start = own == "1";
+      Str.drop(above);
+      Str.drop(own);
+      let t = if root { vps.grow(all, order, first, next, t, i, form) } else { t };
+      if root && start && form == 2 {
+        for i in order with t: vps.Tree = t {
+          let above = parent(i);
+          let own = name(i);
+          let child = above == "1" && own != "1";
+          Str.drop(above);
+          Str.drop(own);
+          if child { vps.grow(all, order, first, next, t, i, form) } else { t }
+        }
+      } else {
+        t
+      }
+    };
+    // Parents of each other, which only a list has that changed while it was read.
+    let t = for i in order with t: vps.Tree = t {
+      let own = name(i);
+      let old = 0 <= map.get(t.seen, own, -1);
+      Str.drop(own);
+      if old { t } else { vps.grow(all, order, first, next, t, i, form) }
+    };
+    vec.drop(order);
+    let tree(out, seen) = t;
+    map.free(seen, fn(n) => Unit.unit);
+    map.free(here, fn(n) => Unit.unit);
+    map.free(first, fn(n) => Unit.unit);
+    map.free(next, fn(n) => Unit.unit);
+    out
+  }
+}
+
+// ----- Lines -----
+
+proc vps.push_blanks(s: Str, n: i64) -> Str {
+  loop (n: i64 = n, s: Str = s) -> Str {
+    if n < 1 { break(s) } else { continue(n - 1, Str.push(s, ' ')) }
+  }
+}
+
+fn vps.columns(ref s: Str) -> i64 { unicode.width(s) }
+
+// A line that is made. `is`: how many columns it has. `meant`: how many it would have if everything had room.
+type vps.Line : Own { line(s: Str, is: i64, meant: i64) }
+
+// Adds a column behind the others. One that is too long takes the room from the blanks behind it.
+proc vps.put(x: vps.Line, s: Str, width: i64, left: Bool, first: Bool) -> vps.Line {
+  let line(out, is, meant) = x;
+  let n = vps.columns(s);
+  let least = if first { 0 } else { 1 };
+  let blanks = std.max(meant - is + if left { 0 } else { std.max(width - n, 0) }, least);
+  let out = Str.concat(vps.push_blanks(out, blanks), s);
+  Str.drop(s);
+  vps.Line.line(out, is + blanks + n, meant + width + 1)
+}
+
+// `s` in at most `n` columns. A name of a user that is cut has a `+` at its end.
+proc vps.cut(s: Str, n: i64, name: Bool) -> Str {
+  if n < 0 || vps.columns(s) <= n {
+    s
+  } else if name {
+    let r = Str.push(text.slice(s, 0, n - 1), '+');
+    Str.drop(s);
+    r
+  } else {
+    let r = text.slice(s, 0, unicode.fit_from(s, 0, 0, n).end);
+    Str.drop(s);
+    r
+  }
+}
+
+proc vps.title(ref v: vec.Vec(vps.Column)) -> Str {
+  let line(s, _, _) = for k in 0..vec.len(v) with x: vps.Line = vps.Line.line("", 0, 0) {
+    vps.put(x, Str.clone(v[k].head), v[k].width, v[k].left, k == 0)
+  };
+  Str.push(s, '\n')
+}
+
+proc vps.line(
+  ref m: vps.Machine, ref p: vps.Process, ref front: Str, ref v: vec.Vec(vps.Column), width: i64
+) -> Str {
+  let line(s, _, _) = for k in 0..vec.len(v) with x: vps.Line = vps.Line.line("", 0, 0) {
+    let last = k + 1 == vec.len(v);
+    let kind = v[k].kind;
+    let named = 61 <= kind && kind < 69;
+    let s = if kind == 70 || kind == 71 { Str.clone(front) } else { "" };
+    let s = vps.push_value(m, p, kind, s);
+    let long = 70 <= kind && kind <= 77 || named;
+    let from = std.max(x.is + 1, x.meant);
+    let most = if !long {
+      -1
+    } else if !last {
+      v[k].width
+    } else if width == 0 {
+      -1
+    } else {
+      // On a narrow terminal the line takes several of its lines.
+      width * (i64.div(from, std.max(width, 1)) + 1) - from
+    };
+    let number = named && text.is_digit(text.byte_at(s, 0));
+    vps.put(x, vps.cut(s, most, named), v[k].width, v[k].left && !number, k == 0)
+  };
+  Str.push(s, '\n')
+}
+
+// ----- All together -----
+
+// The names of the columns of the forms with letters.
+proc vps.usual(ref a: vps.Ask) -> Str {
+  if a.form == 'u' {
+    "user pid pcpu pmem vsz rss tname stat start_time bsdtime args"
+  } else if a.form == 'l' {
+    "f uid pid ppid priority ni vsz rss wchan stat tname bsdtime args"
+  } else if a.form == 'j' {
+    "ppid pid pgid sid tname tpgid stat uid bsdtime args"
+  } else if a.full || a.long || a.jobs {
+    let add: proc(s: Str, yes: Bool, ref what: Str) -> Str = proc(
+      s: Str, yes: Bool, ref what: Str
+    ) => if yes { Str.concat(s, what) } else { s };
+    let s = add("", a.long && !a.memory, "f ");
+    let s = add(s, a.long, "s ");
+    let s = if a.full { std.append(s, "uid_hack ") } else { add(s, a.long, "uid ") };
+    let s = std.append(s, "pid ");
+    let s = add(s, a.full || a.long, "ppid ");
+    let s = add(s, a.jobs, "pgid sid ");
+    let s = add(s, a.full || a.long, "c ");
+    let s = add(s, a.long, "opri ni ");
+    let s = add(s, a.long, if a.memory { "rss " } else { "addr " });
+    let s = add(s, a.long, "sz wchan ");
+    let s = add(s, a.extra && !a.long, "sz ");
+    let s = add(s, a.extra, "rss psr ");
+    let s = add(s, a.full, "stime ");
+    std.append(s, if a.full { "tname time cmd" } else { "tname time ucmd" })
+  } else if a.bsd {
+    "pid tname stat bsdtime args"
+  } else {
+    "pid tname time ucmd"
+  }
+}
+
+type vps.Made : Own { made(v: vec.Vec(vps.Column), why: Str) }
+
+proc vps.make(ref names: vec.Vec(Str), digits: i64, short: Bool) -> vps.Made {
+  for s in names with x: vps.Made = vps.Made.made(vec.new(), "") {
+    let made(v, why) = x;
+    let equals = option.or(text.find_byte(s, '=', 0), Str.len(s));
+    let colon = option.or(text.find_byte(s, ':', 0), equals);
+    let end = std.min(equals, colon);
+    let name = text.slice(s, 0, end);
+    let looked = vps.look(name, digits);
+    let r = match looked {
+      none => {
+        let why = if 0 < Str.len(why) { why } else { Str.concat(why, "there is no column ") };
+        let why = if text.ends_with(why, "column ") { Str.concat(why, name) } else { why };
+        vps.Made.made(v, why)
+      },
+      some(c) => {
+        let column(head, width, left, kind) = c;
+        let kind = if short && kind == 71 { 70 } else { kind };
+        let given = text.slice(s, colon + 1, equals);
+        let n = if end < equals { option.or(text.parse_i64(given), 0) } else { width };
+        Str.drop(given);
+        let head = if equals < Str.len(s) {
+          Str.drop(head);
+          text.slice(s, equals + 1, Str.len(s))
+        } else {
+          head
+        };
+        let why = if n in 1..65536 || 0 < Str.len(why) {
+          why
+        } else {
+          Str.drop(why);
+          $"the width of '{name}' is a number from 1 to 65535"
+        };
+        let n = if equals < Str.len(s) { std.max(n, vps.columns(head)) } else { n };
+        vps.Made.made(vec.push(v, vps.Column.column(head, n, left, kind)), why)
+      },
+    };
+    Str.drop(name);
+    r
+  }
+}
+
+proc vps.complain(s: Str) -> i64 {
+  io.eprint_line(std.append("vps: ", s));
+  1
+}
+
+proc vps.is_needed(ref a: vps.Ask, ref v: vec.Vec(vps.Column), from: i64, to: i64) -> Bool {
+  let r = for c in v with r: Bool = false { r || from <= c.kind && c.kind < to };
+  for o in a.order with r: Bool = r { r || from <= o.kind && o.kind < to }
+}
+
+proc vps.show(ref m: vps.Machine, ref a: vps.Ask, ref v: vec.Vec(vps.Column), width: i64) -> i64 {
+  let need: proc(from: i64, to: i64) -> Bool = proc(from: i64, to: i64) => vps.is_needed(
+    a, v, from, to
+  );
+  let by_user = !a.all
+    && (for x in a.picks with r: Bool = false { r || 4 <= x.what && x.what < 8 });
+  let mine = !a.all && !(a.others && a.lonely) && vec.len(a.picks) == 0;
+  let status = by_user || mine || need(51, 69) || need(75, 76) || need(93, 95);
+  match vps.all(m.dir, status, need(71, 72), need(77, 78)) {
+    error(code) => {
+      let why = posix.error(code);
+      let r = vps.complain($"{m.dir}: {why}");
+      Str.drop(why);
+      r
+    },
+    ok(all) => {
+      let places = vps.places(all, vps.ordered(m, a, all), a.tree, vec.len(a.order) == 0);
+      let titled = a.titles && (for c in v with r: Bool = false { r || 0 < Str.len(c.head) });
+      let out = posix.standard();
+      let out = if titled {
+        let s = vps.title(v);
+        let out = out with { held = Str.concat(out.held, s) };
+        Str.drop(s);
+        out
+      } else {
+        out
+      };
+      let out = for x in places with out: posix.Sink = out {
+        if x.i in 0..vec.len(all) {
+          let s = vps.line(m, all[x.i], x.front, v, width);
+          let out = posix.ease(out with { held = Str.concat(out.held, s) });
+          Str.drop(s);
+          out
+        } else {
+          out
+        }
+      };
+      let none = vec.len(places) == 0;
+      vec.free_all(places, vps.Place.free);
+      vec.free_all(all, vps.free_process);
+      let code = posix.close_sink(out);
+      if code != 0 && code != io.broken_pipe() {
+        let why = posix.error(code);
+        vps.complain($"standard output: {why}");
+        Str.drop(why);
+      }
+      if code != 0 || none { 1 } else { 0 }
+    },
+  }
+}
+
+proc vps.run(ref words: vec.Vec(Str), dir: Str) -> i64 {
+  let m = vps.machine(dir);
+  let a = vps.read_words(m, words);
+  let list = vps.usual(a);
+  let usual = vps.parts(list);
+  Str.drop(list);
+  let between = if 0 < vec.len(a.between) {
+    let v = vec.push(vec.new(Str), "pid");
+    let v = for s in a.between with v: vec.Vec(Str) = v { vec.push(v, Str.clone(s)) };
+    let v = vec.push(vec.push(vec.push(v, "s"), "tname"), "time");
+    vec.push(v, "command")
+  } else {
+    vec.new()
+  };
+  let forms = (if a.form != 0 { 1 } else { 0 }) + (if a.full || a.long || a.jobs { 1 } else { 0 })
+    + (if 0 < vec.len(between) { 1 } else { 0 });
+  let made(v, why) = if 0 < vec.len(a.names) {
+    vps.make(a.names, m.digits, a.short)
+  } else if 0 < vec.len(between) {
+    vps.make(between, m.digits, a.short)
+  } else {
+    vps.make(usual, m.digits, a.short)
+  };
+  vec.free_all(usual, Str.drop);
+  vec.free_all(between, Str.drop);
+  let columns = posix.variable("COLUMNS");
+  let given = option.or(text.parse_i64(columns), 0);
+  Str.drop(columns);
+  let width = if 0 < a.width { a.width } else { std.max(given, 0) };
+  let width = if 1 < a.wide || width == 0 {
+    0
+  } else if a.wide == 1 {
+    std.max(width, 132)
+  } else {
+    width
+  };
+  let status = if 0 < Str.len(a.why) {
+    vps.complain(Str.clone(a.why))
+  } else if 0 < Str.len(why) {
+    vps.complain(Str.clone(why))
+  } else if 1 < forms {
+    vps.complain("the options ask for two forms at once")
+  } else {
+    vps.show(m, a, v, width)
+  };
+  if 0 < Str.len(a.why) || 0 < Str.len(why) || 1 < forms {
+    io.eprint_line("Try 'vps --help' for more information.");
+  }
+  Str.drop(why);
+  vec.free_all(v, vps.Column.free);
+  vps.free_ask(a);
+  vps.free_machine(m);
+  status
+}
+
+// The names of the columns with their titles.
+proc vps.names_of_columns() -> Str {
+  let t = vps.table();
+  let r = loop (i: i64 = 0, out: Str = "") -> Str {
+    if Str.len(t) <= i {
+      break(out)
+    } else {
+      let end = option.or(text.find_byte(t, '\n', i), Str.len(t));
+      let names = vps.field(t, i);
+      let out = text.append_range(out, t, i, names);
+      let out = vps.push_blanks(out, 24 - (names - i));
+      let out = text.append_range(out, t, names + 1, vps.field(t, names + 1));
+      continue(end + 1, Str.push(out, '\n'))
+    }
+  };
+  Str.drop(t);
+  r
+}
+
+proc main() -> i64 {
+  let ok(list) = env.args() else { error(_) => 1 };
+  let words = text.to_vec(list);
+  let has: proc(ref what: Str) -> Bool = proc(ref what: Str) => for s in words
+    with r: Bool = false {
+    r || s == what
+  };
+  let status = if has("--help") {
+    let s = vps.usage();
+    io.print_str(s);
+    Str.drop(s);
+    0
+  } else if has("--version") || has("-V") {
+    io.print_str("vps 0.1.0\n");
+    0
+  } else if vec.len(words) == 1 && has("L") {
+    let s = vps.names_of_columns();
+    io.print_str(s);
+    Str.drop(s);
+    0
+  } else {
+    let dir = for k in 0..vec.len(words) with dir: Str = "/proc" {
+      if text.starts_with(words[k], "--proc=") {
+        Str.drop(dir);
+        text.slice(words[k], 7, Str.len(words[k]))
+      } else if words[k] == "--proc" && k + 1 < vec.len(words) {
+        Str.drop(dir);
+        Str.clone(words[k + 1])
+      } else {
+        dir
+      }
+    };
+    vps.run(words, Str.push(dir, '/'))
+  };
+  vec.free_all(words, Str.drop);
+  status
+}
