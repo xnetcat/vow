@@ -1,0 +1,595 @@
+// vhash: checksums of files with BLAKE3 or SHA-2, and whether files still have the ones in a list. The lists are those of b3sum, sha256sum and
+// cksum.
+import "pkg:posix/files.vow";
+import "pkg:posix/options.vow";
+import "std/blake3.vow";
+import "std/crypto/sha2.vow";
+import "std/encoding.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/option.vow";
+import "std/par.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+fn vhash.usage() -> Str { """
+  Usage: vhash [OPTION].. [FILE]..
+  Prints a checksum for each file, or for the standard input without one or for -.
+
+    -a, --algorithm NAME   blake3 (the default), sha256, sha384 or sha512
+    -l, --length N         N bytes of BLAKE3 in place of 32
+        --tag              lines like SHA256 (NAME) = SUM
+    -z, --zero             ends lines with a zero byte and writes names as they are
+    -c, --check            reads such lines from the files and checks what they say
+        --ignore-missing     files that are not there do not count
+        --quiet              says nothing about files that are as they were
+        --status             says nothing; the status tells
+        --strict             a line that is none is an error
+    -w, --warn               says which lines are none
+
+  The status is 0, or 1 if a file is different or cannot be read.
+  """ }
+
+// ----- Hashes -----
+
+// The numbers of the algorithms: 0 BLAKE3, and for SHA-2 the number of its bits.
+fn vhash.tag(kind: i64) -> Str {
+  match kind {
+    0 => "BLAKE3",
+    256 => "SHA256",
+    384 => "SHA384",
+    _ => "SHA512",
+  }
+}
+
+fn vhash.kind_of(ref s: Str) -> i64 {
+  if s == "blake3" || s == "BLAKE3" {
+    0
+  } else if s == "sha256" || s == "SHA256" {
+    256
+  } else if s == "sha384" || s == "SHA384" {
+    384
+  } else if s == "sha512" || s == "SHA512" {
+    512
+  } else {
+    -1
+  }
+}
+
+type vhash.State : Own { blake(h: blake3.Hasher), sha(h: sha2.Hasher) }
+
+proc vhash.add(s: vhash.State, ref t: Str) -> vhash.State {
+  match s {
+    blake(h) => vhash.State.blake(blake3.add(h, t)),
+    sha(h) => vhash.State.sha(sha2.add(h, t)),
+  }
+}
+
+type vhash.Sum : Own { ok(hex: Str), error(code: i64) } derive (free)
+
+// The checksum of what can be read from `h`. `n`: how many bytes of BLAKE3.
+proc vhash.of_handle(ref h: io.Handle, kind: i64, n: i64) -> vhash.Sum {
+  let start = if kind == 0 {
+    vhash.State.blake(blake3.start())
+  } else {
+    vhash.State.sha(sha2.new(kind))
+  };
+  loop (s: vhash.State = start, held: Str = "") -> vhash.Sum {
+    match io.read_text_once(h, text.clear(held), 262144) {
+      error(held, code) => if code == io.interrupted() {
+        continue(s, held)
+      } else {
+        Str.drop(held);
+        match s {
+          blake(h) => blake3.drop(h),
+          sha(h) => sha2.drop(h),
+        }
+        break(vhash.Sum.error(code))
+      },
+      ok(held, count) => if 0 < count {
+        continue(vhash.add(s, held), held)
+      } else {
+        Str.drop(held);
+        let sum = match s {
+          blake(h) => blake3.finish(h, n),
+          sha(h) => sha2.finish(h),
+        };
+        let hex = encoding.hex(sum);
+        Str.drop(sum);
+        break(vhash.Sum.ok(hex))
+      },
+    }
+  }
+}
+
+proc vhash.of_file(ref name: Str, kind: i64, n: i64) -> vhash.Sum {
+  let opened = if name == "-" { io.stdin() } else { fs.open(name) };
+  match opened {
+    error(code) => vhash.Sum.error(code),
+    ok(h) => {
+      let r = vhash.of_handle(h, kind, n);
+      io.close(h);
+      r
+    },
+  }
+}
+
+// ----- Names -----
+
+// A name with a backslash or a line end is written with escapes, behind one more backslash at the beginning of the line.
+fn vhash.is_odd(ref name: Str, i: i64) -> Bool where 0 <= i decreases Str.len(name) - i {
+  if i < Str.len(name) { name[i] in "\\\n\r" || vhash.is_odd(name, i + 1) } else { false }
+}
+
+fn vhash.push_escaped(out: Str, ref name: Str, i: i64) -> Str
+  where 0 <= i decreases Str.len(name) - i {
+  if i < Str.len(name) {
+    let b = name[i];
+    let out = if b == '\\' {
+      Str.concat(out, "\\\\")
+    } else if b == '\n' {
+      Str.concat(out, "\\n")
+    } else if b == '\r' {
+      Str.concat(out, "\\r")
+    } else {
+      text.push_byte(out, b)
+    };
+    vhash.push_escaped(out, name, i + 1)
+  } else {
+    out
+  }
+}
+
+// `s` from `i` up to `end` without the escapes; "" if one is wrong.
+proc vhash.unescaped(ref s: Str, i: i64, end: i64) -> Str {
+  loop (i: i64 = i, out: Str = "") -> Str {
+    if end <= i {
+      break(out)
+    } else {
+      let b = text.byte_at(s, i);
+      let c = if b == '\\' && i + 1 < end { text.byte_at(s, i + 1) } else { 0 };
+      if b != '\\' {
+        continue(i + 1, text.push_byte(out, b))
+      } else if c == 'n' || c == 'r' || c == '\\' {
+        continue(
+          i + 2, text.push_byte(out, if c == 'n' { '\n' } else if c == 'r' { '\r' } else { c })
+        )
+      } else {
+        break(text.clear(out))
+      }
+    }
+  }
+}
+
+// A name for a message: in quotes if a shell would not take it as it is.
+proc vhash.shown(ref name: Str) -> Str {
+  let plain = 0 < Str.len(name) && loop (i: i64 = 0) -> Bool {
+    let b = text.byte_at(name, i);
+    if b < 0 {
+      break(true)
+    } else if b < 33 || b == 127 || b in "!\"$&'()*;<=>?[\\]^`{|}" || (i == 0 && b in "#~") {
+      break(false)
+    } else {
+      continue(i + 1)
+    }
+  };
+  if plain { Str.clone(name) } else { Str.push(vhash.push_escaped("'", name, 0), '\'') }
+}
+
+proc vhash.complain(s: Str) { io.eprint_line(std.append("vhash: ", s)) }
+
+proc vhash.failed(ref name: Str, code: i64) {
+  let shown = vhash.shown(name);
+  let why = posix.error(code);
+  vhash.complain($"{shown}: {why}");
+  Str.drop(shown);
+  Str.drop(why);
+}
+
+// ----- Printing sums -----
+
+type vhash.How { how(kind: i64, length: i64, tag: Bool, zero: Bool) }
+
+fn vhash.push_line(out: Str, ref name: Str, ref hex: Str, how: vhash.How) -> Str {
+  let odd = !how.zero && vhash.is_odd(name, 0);
+  let out = if odd { Str.push(out, '\\') } else { out };
+  let out = if how.tag {
+    Str.concat(std.append(out, vhash.tag(how.kind)), " (")
+  } else {
+    Str.concat(Str.concat(out, hex), "  ")
+  };
+  let out = if odd { vhash.push_escaped(out, name, 0) } else { Str.concat(out, name) };
+  let out = if how.tag { Str.concat(Str.concat(out, ") = "), hex) } else { out };
+  text.push_byte(out, if how.zero { 0 } else { '\n' })
+}
+
+type vhash.Task : Own { task(name: Str, kind: i64, length: i64, expected: Str) } derive (free)
+
+proc vhash.run(ref tasks: vec.Vec(vhash.Task)) -> vec.Vec(vhash.Sum) {
+  let sized(sums, _) = par.map(tasks, 1, proc(i, ref t) => vhash.of_file(t.name, t.kind, t.length));
+  sums
+}
+
+// Some at a time, so that the first ones are printed while others are still read.
+fn vhash.batch() -> i64 { 64 }
+
+type vhash.Printed : Own { printed(out: posix.Sink, status: i64) }
+
+proc vhash.print(names: vec.Vec(Str), how: vhash.How) -> i64 {
+  let count = vec.len(names);
+  let r = loop (i: i64 = 0, out: posix.Sink = posix.standard(), status: i64 = 0) -> i64 {
+    if count <= i || out.code != 0 {
+      let code = posix.close_sink(out);
+      if code != 0 && code != io.broken_pipe() {
+        vhash.failed("standard output", code);
+      }
+      break(if code == 0 { status } else { 1 })
+    } else {
+      let end = std.min(count, i + vhash.batch());
+      let tasks = for k in i..end with v: vec.Vec(vhash.Task) = vec.new() {
+        let name = if k in 0..vec.len(names) { Str.clone(names[k]) } else { "" };
+        vec.push(v, vhash.Task.task(name, how.kind, how.length, ""))
+      };
+      let sums = vhash.run(tasks);
+      let done = loop (k: i64 = 0, out: posix.Sink = out, status: i64 = status) -> vhash.Printed {
+        if k in 0..vec.len(sums) && k < vec.len(tasks) {
+          match ref sums[k] {
+            ok(hex) => continue(
+              k + 1, out with { held = vhash.push_line(out.held, tasks[k].name, hex, how) }, status
+            ),
+            error(code) => {
+              let out = posix.flush(out);
+              vhash.failed(tasks[k].name, code);
+              continue(k + 1, out, 1)
+            },
+          }
+        } else {
+          break(vhash.Printed.printed(posix.flush(out), status))
+        }
+      };
+      vec.free_all(tasks, vhash.Task.free);
+      vec.free_all(sums, vhash.Sum.free);
+      let printed(out, status) = done;
+      continue(end, out, status)
+    }
+  };
+  vec.free_all(names, Str.drop);
+  r
+}
+
+// ----- Checking -----
+
+fn vhash.is_hex(b: i64) -> Bool { text.is_digit(b) || i64.or(b, 32) in 'a'..='f' }
+
+fn vhash.hex_end(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) { if vhash.is_hex(s[i]) { vhash.hex_end(s, i + 1) } else { i } } else { i }
+}
+
+// The kind that a sum of `n` digits without a name can be of, or -1. `kind`: the one that was asked for, or -1.
+fn vhash.fitting(kind: i64, n: i64) -> i64 {
+  if kind == 0 {
+    if 2 <= n && i64.and(n, 1) == 0 { 0 } else { -1 }
+  } else if 0 < kind {
+    if n * 4 == kind { kind } else { -1 }
+  } else if n == 64 {
+    0
+  } else if n == 96 {
+    384
+  } else if n == 128 {
+    512
+  } else {
+    -1
+  }
+}
+
+// `single`: 1 for a line `SUM NAME`, 0 for one of `SUM  NAME`, and -1 for another.
+type vhash.Line : Own { ok(t: vhash.Task, single: i64), none(single: i64) }
+
+// `SUM  NAME`, `SUM *NAME` or `SHA256 (NAME) = SUM` in `s` from `i` up to `end`; also `SUM NAME` as from BSD, if `single` is not 0 (a list has only one of the two forms), and `SHA256(NAME)= SUM`
+// as from OpenSSL. Blanks may stand before it.
+proc vhash.parse(ref s: Str, i: i64, end: i64, kind: i64, single: i64) -> vhash.Line {
+  let i = loop (i: i64 = i) -> i64 {
+    if text.byte_at(s, i) in " \t" { continue(i + 1) } else { break(i) }
+  };
+  let escaped = text.byte_at(s, i) == '\\';
+  let i = std.max(0, if escaped { i + 1 } else { i });
+  let name_of: proc(from: i64, to: i64) -> Str = proc(from: i64, to: i64) => if escaped {
+    vhash.unescaped(s, from, to)
+  } else {
+    text.slice(s, from, to)
+  };
+  let hex = std.min(vhash.hex_end(s, i), end);
+  // Not `text.find_byte`, which would look through the rest of the list for each line.
+  let marked = loop (p: i64 = i) -> i64 {
+    if end <= p || text.byte_at(s, p) == '(' { break(std.min(p, end)) } else { continue(p + 1) }
+  };
+  let two = text.byte_at(s, hex + 1) in " *" && hex + 2 < end && single != 1;
+  let some = text.byte_at(s, hex) in " \t" && hex + 1 < end && 0 <= vhash.fitting(kind, hex - i);
+  let form = if !some || (!two && single == 0) { -1 } else if two { 0 } else { 1 };
+  let read = if 0 <= form {
+    let k = vhash.fitting(kind, hex - i);
+    vhash.Task.task(
+      name_of(if two { hex + 2 } else { hex + 1 }, end), k, i64.div(hex - i, 2),
+      text.slice(s, i, hex)
+    )
+  } else if marked < end {
+    let last = loop (p: i64 = marked) -> i64 {
+      if i < p && text.byte_at(s, p - 1) in " \t" { continue(p - 1) } else { break(p) }
+    };
+    let word = text.slice(s, i, last);
+    let k = vhash.kind_of(word);
+    Str.drop(word);
+    // The last `)`, since the name may have one.
+    let close = loop (p: i64 = end - 1) -> i64 {
+      if p <= marked || text.byte_at(s, p) == ')' { break(p) } else { continue(p - 1) }
+    };
+    let blanks: proc(i: i64) -> i64 = proc(i: i64) => loop (i: i64 = i) -> i64 {
+      if text.byte_at(s, i) in " \t" { continue(i + 1) } else { break(i) }
+    };
+    let sign = blanks(close + 1);
+    let from = blanks(sign + 1);
+    let all = marked < close && vhash.hex_end(s, std.max(from, 0)) == end && 0 <= k
+      && (kind < 0 || k == kind) && text.byte_at(s, sign) == '=';
+    if all && 0 <= vhash.fitting(k, end - from) {
+      vhash.Task.task(
+        name_of(marked + 1, close), k, i64.div(end - from, 2), text.slice(s, from, end)
+      )
+    } else {
+      vhash.Task.task("", 0, 0, "")
+    }
+  } else {
+    vhash.Task.task("", 0, 0, "")
+  };
+  if Str.len(read.name) == 0 || Str.len(read.expected) == 0 {
+    vhash.Task.free(read);
+    vhash.Line.none(form)
+  } else {
+    vhash.Line.ok(read, form)
+  }
+}
+
+type vhash.Strict { strict(missing: Bool, quiet: Bool, status: Bool, strict: Bool, warn: Bool) }
+
+type vhash.List : Own { list(tasks: vec.Vec(vhash.Task), wrong: i64) }
+
+proc vhash.read_list(
+  ref s: Str, ref name: Str, kind: i64, o: vhash.Strict, zero: Bool
+) -> vhash.List {
+  loop (
+    i: i64 = 0, line: i64 = 1, tasks: vec.Vec(vhash.Task) = vec.new(), wrong: i64 = 0,
+    single: i64 = -1
+  ) -> vhash.List {
+    if Str.len(s) <= i {
+      break(vhash.List.list(tasks, wrong))
+    } else {
+      let next = option.or(text.find_byte(s, if zero { 0 } else { '\n' }, i), Str.len(s));
+      let end = if text.byte_at(s, next - 1) == '\r' && i < next { next - 1 } else { next };
+      if text.byte_at(s, i) == '#' || end == i {
+        continue(next + 1, line + 1, tasks, wrong, single)
+      } else {
+        match vhash.parse(s, i, end, kind, single) {
+          ok(t, form) => continue(
+            next + 1, line + 1, vec.push(tasks, t), wrong, if form < 0 { single } else { form }
+          ),
+          none(form) => {
+            if o.warn && !o.status {
+              let shown = if name == "-" { "'standard input'" } else { vhash.shown(name) };
+              let what = if kind < 0 { "" } else { Str.push(vhash.tag(kind), ' ') };
+              vhash.complain($"{shown}: {line}: improperly formatted {what}checksum line");
+              Str.drop(shown);
+              Str.drop(what);
+            }
+            continue(next + 1, line + 1, tasks, wrong + 1, if form < 0 { single } else { form })
+          },
+        }
+      }
+    }
+  }
+}
+
+proc vhash.count(n: i64, ref one: Str, ref many: Str) {
+  if 0 < n {
+    if n == 1 {
+      vhash.complain($"WARNING: 1 {one}");
+    } else {
+      vhash.complain($"WARNING: {n} {many}");
+    }
+  }
+}
+
+fn vhash.lower(ref a: Str, ref b: Str, i: i64) -> Bool where 0 <= i decreases Str.len(a) - i {
+  if i < Str.len(a) {
+    text.lower_byte(a[i]) == text.lower_byte(text.byte_at(b, i)) && vhash.lower(a, b, i + 1)
+  } else {
+    Str.len(a) == Str.len(b)
+  }
+}
+
+type vhash.Counts { counts(different: i64, unread: i64, good: i64, code: i64) }
+
+type vhash.Checked : Own { checked(out: posix.Sink, different: i64, unread: i64, good: i64) }
+
+// Checks one list; whether all is well.
+proc vhash.check(ref name: Str, kind: i64, o: vhash.Strict, zero: Bool) -> Bool {
+  match (if name == "-" { io.read_stdin() } else { fs.read(name) }) {
+    error(code) => {
+      vhash.failed(name, code);
+      false
+    },
+    ok(s) => {
+      let list(tasks, wrong) = vhash.read_list(s, name, kind, o, zero);
+      Str.drop(s);
+      let count = vec.len(tasks);
+      let r = loop (
+        i: i64 = 0, out: posix.Sink = posix.standard(), different: i64 = 0, unread: i64 = 0,
+        good: i64 = 0
+      ) -> vhash.Counts {
+        if count <= i || out.code != 0 {
+          break(vhash.Counts.counts(different, unread, good, posix.close_sink(out)))
+        } else {
+          let end = std.min(count, i + vhash.batch());
+          let part = for k in i..end with v: vec.Vec(vhash.Task) = vec.new() {
+            let t = if k in 0..vec.len(tasks) {
+              vhash.Task.task(
+                Str.clone(tasks[k].name), tasks[k].kind, tasks[k].length,
+                Str.clone(tasks[k].expected)
+              )
+            } else {
+              vhash.Task.task("", 0, 32, "")
+            };
+            vec.push(v, t)
+          };
+          let sums = vhash.run(part);
+          let r = loop (
+            k: i64 = 0, out: posix.Sink = out, different: i64 = different, unread: i64 = unread,
+            good: i64 = good
+          ) -> vhash.Checked {
+            if k in 0..vec.len(sums) && k < vec.len(part) {
+              let odd = vhash.is_odd(part[k].name, 0);
+              let label = if odd {
+                vhash.push_escaped("\\", part[k].name, 0)
+              } else {
+                Str.clone(part[k].name)
+              };
+              match ref sums[k] {
+                ok(hex) => {
+                  let same = vhash.lower(hex, part[k].expected, 0);
+                  let out = if o.status || (same && o.quiet) {
+                    out
+                  } else {
+                    out with {
+                      held = Str.concat(
+                        Str.concat(out.held, label), if same { ": OK\n" } else { ": FAILED\n" }
+                      ),
+                    }
+                  };
+                  Str.drop(label);
+                  continue(
+                    k + 1, out, if same { different } else { different + 1 }, unread,
+                    if same { good + 1 } else { good }
+                  )
+                },
+                error(code) => if o.missing && code == io.not_found() {
+                  Str.drop(label);
+                  continue(k + 1, out, different, unread, good)
+                } else {
+                  let out = posix.flush(out);
+                  vhash.failed(part[k].name, code);
+                  let out = if o.status {
+                    out
+                  } else {
+                    out with {
+                      held = Str.concat(Str.concat(out.held, label), ": FAILED open or read\n"),
+                    }
+                  };
+                  Str.drop(label);
+                  continue(k + 1, out, different, unread + 1, good)
+                },
+              }
+            } else {
+              break(vhash.Checked.checked(posix.flush(out), different, unread, good))
+            }
+          };
+          vec.free_all(part, vhash.Task.free);
+          vec.free_all(sums, vhash.Sum.free);
+          let checked(out, different, unread, good) = r;
+          continue(end, out, different, unread, good)
+        }
+      };
+      vec.free_all(tasks, vhash.Task.free);
+      if r.code != 0 && r.code != io.broken_pipe() {
+        vhash.failed("standard output", r.code);
+      }
+      let shown = if name == "-" { "'standard input'" } else { vhash.shown(name) };
+      if count == 0 {
+        vhash.complain($"{shown}: no properly formatted checksum lines found");
+      } else if !o.status {
+        vhash.count(wrong, "line is improperly formatted", "lines are improperly formatted");
+        vhash.count(r.unread, "listed file could not be read", "listed files could not be read");
+        vhash.count(
+          r.different, "computed checksum did NOT match", "computed checksums did NOT match"
+        );
+        if o.missing && r.good + r.different == 0 {
+          vhash.complain($"{shown}: no file was verified");
+        }
+      }
+      Str.drop(shown);
+      0 < count && r.code == 0 && r.different == 0 && r.unread == 0 && !(o.strict && 0 < wrong)
+        && !(o.missing && r.good + r.different == 0)
+    },
+  }
+}
+
+proc vhash.wrong_use(why: Str) -> i64 {
+  vhash.complain(why);
+  vhash.complain("Try 'vhash --help' for more information.");
+  1
+}
+
+proc main() -> i64 {
+  let ok(list) = env.args() else { error(_) => 1 };
+  let given = posix.options(
+    text.to_vec(list), "a:l:zcwbth",
+    "algorithm:=a length:=l tag=tag untagged=untagged zero=z check=c ignore-missing=ignore-missing quiet=quiet status=status strict=strict warn=w binary=b text=t help=h version=version",
+    true
+  );
+  match given {
+    wrong(why) => vhash.wrong_use(why),
+    ok(options, rest) => {
+      let has: proc(ref name: Str) -> Bool = proc(ref name: Str) => 0 < posix.given(options, name);
+      let word = posix.option(options, "a");
+      let kind = if has("a") { vhash.kind_of(word) } else { -1 };
+      let bytes = posix.option(options, "l");
+      let length = if has("l") { option.or(text.parse_i64(bytes), 0) } else { 32 };
+      Str.drop(bytes);
+      if has("h") || has("version") {
+        let s = if has("h") { vhash.usage() } else { "vhash 0.1.0\n" };
+        io.print_str(s);
+        Str.drop(s);
+        Str.drop(word);
+        posix.free_given(options, rest);
+        0
+      } else if has("a") && kind < 0 {
+        posix.free_given(options, rest);
+        let why = $"unknown algorithm '{word}': there are blake3, sha256, sha384 and sha512";
+        Str.drop(word);
+        vhash.wrong_use(why)
+      } else if length < 1 || 65536 < length || (has("l") && 0 < kind) {
+        Str.drop(word);
+        posix.free_given(options, rest);
+        vhash.wrong_use("a length is a number of bytes from 1 to 65536, and only for BLAKE3")
+      } else {
+        Str.drop(word);
+        let rest = if vec.len(rest) == 0 { vec.push(rest, "-") } else { rest };
+        if has("c") {
+          // Of these three the last one counts.
+          let says = for x in options with n: i64 = 0 {
+            if x.name == "quiet" {
+              1
+            } else if x.name == "status" {
+              2
+            } else if x.name == "w" {
+              3
+            } else {
+              n
+            }
+          };
+          let o = vhash.Strict.strict(
+            has("ignore-missing"), says == 1, says == 2, has("strict"), says == 3
+          );
+          let good = for name in rest with good: Bool = true {
+            vhash.check(name, kind, o, has("z")) && good
+          };
+          posix.free_given(options, rest);
+          if good { 0 } else { 1 }
+        } else {
+          let how = vhash.How.how(
+            std.max(kind, 0), length, has("tag") && !has("untagged"), has("z")
+          );
+          vec.free_all(options, posix.Option.free);
+          vhash.print(rest, how)
+        }
+      }
+    },
+  }
+}

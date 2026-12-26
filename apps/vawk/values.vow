@@ -1,0 +1,663 @@
+// What the machine does with its values, which lie in cells and in the fields of the line. A place is a number: that of a cell, or from
+// `FIELD` on that of a field.
+import "std/text.vow";
+import "std/vec.vow";
+import "std/map.vow";
+import "std/math.vow";
+import "std/unicode.vow";
+import "std/time.vow";
+import "std/search.vow";
+import "std/option.vow";
+import "pkg:posix/posix.vow";
+import "format.vow";
+import "code.vow";
+import "line.vow";
+
+fn vawk.put_value(cells: vec.Vec(vawk.Value), i: i64, v: vawk.Value) -> vec.Vec(vawk.Value) {
+  if i in 0..vec.len(cells) {
+    let taken(cells, old) = vec.swap(cells, i, v);
+    let _ = vawk.drop(old);
+    cells
+  } else {
+    let _ = vawk.drop(v);
+    cells
+  }
+}
+
+fn vawk.put_number(cells: vec.Vec(vawk.Value), i: i64, x: f64) -> vec.Vec(vawk.Value) {
+  vawk.put_value(cells, i, vawk.Value.num(x))
+}
+
+type vawk.Popped : Own { popped(cells: vec.Vec(vawk.Value), v: vawk.Value) }
+
+fn vawk.pop(cells: vec.Vec(vawk.Value)) -> vawk.Popped {
+  if 0 < vec.len(cells) {
+    let taken(cells, v) = vec.pop(cells);
+    vawk.Popped.popped(cells, v)
+  } else {
+    vawk.Popped.popped(cells, vawk.Value.none)
+  }
+}
+
+// ----- As numbers -----
+
+proc vawk.as_number(ref v: vawk.Value) -> f64 {
+  match ref v {
+    num(x) => x,
+    str(s) => vawk.number(s, 0, Str.len(s)).x,
+    input(s) => vawk.number(s, 0, Str.len(s)).x,
+    none => 0.0,
+  }
+}
+
+proc vawk.number_at(ref cells: vec.Vec(vawk.Value), ref line: vawk.Line, i: i64) -> f64 {
+  if i in 0..vec.len(cells) {
+    match ref cells[i] {
+      num(x) => x,
+      str(s) => vawk.number(s, 0, Str.len(s)).x,
+      input(s) => vawk.number(s, 0, Str.len(s)).x,
+      none => 0.0,
+    }
+  } else if 1000000000 <= i {
+    vawk.number_of(line, vawk.field(line, i - 1000000000))
+  } else {
+    0.0
+  }
+}
+
+// The whole number in a value, as a count: cut off, and within what a field or a length can be.
+fn vawk.whole(x: f64) -> i64 {
+  if x <. 4.0e18 && -4.0e18 <. x {
+    f64.to_i64(x)
+  } else if 0.0 <. x {
+    4000000000000000000
+  } else if x <. 0.0 {
+    -4000000000000000000
+  } else {
+    0
+  }
+}
+
+proc vawk.raised(x: f64, y: f64) -> f64 { if y ==. 2.0 { x *. x } else { math.pow(x, y) } }
+
+// ----- As truth -----
+
+proc vawk.is_true_range(ref s: Str, from: i64, to: i64) -> Bool {
+  if to <= from {
+    false
+  } else {
+    let n = vawk.whole_number(s, from, to);
+    !n.some || !(n.x ==. 0.0)
+  }
+}
+
+proc vawk.is_true(ref cells: vec.Vec(vawk.Value), ref line: vawk.Line, i: i64) -> Bool {
+  if i in 0..vec.len(cells) {
+    match ref cells[i] {
+      num(x) => !(x ==. 0.0),
+      str(s) => 0 < Str.len(s),
+      input(s) => vawk.is_true_range(s, 0, Str.len(s)),
+      none => false,
+    }
+  } else if 1000000000 <= i {
+    let r = vawk.field(line, i - 1000000000);
+    if i == 1000000000 && line.whole == 2 {
+      r.from < r.to
+    } else if r.kind == 0 {
+      vawk.is_true_range(line.text, r.from, r.to)
+    } else if r.kind == 1 {
+      r.from < r.to
+    } else if r.kind == 2 {
+      vawk.is_true_range(line.extra, r.from, r.to)
+    } else if r.kind < 0 {
+      false
+    } else {
+      !(vawk.number_of(line, r) ==. 0.0)
+    }
+  } else {
+    false
+  }
+}
+
+// ----- As texts -----
+
+// Adds a number the way CONVFMT (cell 8) or OFMT (cell 9) says.
+proc vawk.push_num(s: Str, x: f64, ref cells: vec.Vec(vawk.Value), how: i64) -> Str {
+  if vawk.is_short(x) {
+    std.push_i64(s, f64.to_i64(x))
+  } else if how in 0..vec.len(cells) {
+    match ref cells[how] {
+      str(f) => vawk.push_plain(s, x, f),
+      input(f) => vawk.push_plain(s, x, f),
+      _ => vawk.push_plain(s, x, "%.6g"),
+    }
+  } else {
+    s
+  }
+}
+
+proc vawk.push_value(s: Str, ref v: vawk.Value, ref cells: vec.Vec(vawk.Value), how: i64) -> Str {
+  match ref v {
+    num(x) => vawk.push_num(s, x, cells, how),
+    str(t) => Str.concat(s, t),
+    input(t) => Str.concat(s, t),
+    none => s,
+  }
+}
+
+proc vawk.push_at(
+  s: Str, ref cells: vec.Vec(vawk.Value), ref line: vawk.Line, i: i64, how: i64
+) -> Str {
+  if i in 0..vec.len(cells) {
+    match ref cells[i] {
+      num(x) => vawk.push_num(s, x, cells, how),
+      str(t) => Str.concat(s, t),
+      input(t) => Str.concat(s, t),
+      none => s,
+    }
+  } else if 1000000000 <= i {
+    let r = vawk.field(line, i - 1000000000);
+    if r.kind < 3 {
+      vawk.push_range(s, line, r)
+    } else {
+      vawk.push_num(s, vawk.number_of(line, r), cells, how)
+    }
+  } else {
+    s
+  }
+}
+
+proc vawk.value_at(ref cells: vec.Vec(vawk.Value), ref line: vawk.Line, i: i64) -> vawk.Value {
+  if i in 0..vec.len(cells) {
+    vawk.clone(cells[i])
+  } else if 1000000000 <= i {
+    vawk.field_value(line, i - 1000000000)
+  } else {
+    vawk.Value.none
+  }
+}
+
+// ----- Comparing -----
+
+type vawk.Side { number(x: f64), words, nothing }
+
+proc vawk.side_of(ref s: Str, from: i64, to: i64) -> vawk.Side {
+  let n = vawk.whole_number(s, from, to);
+  if n.some { vawk.Side.number(n.x) } else { vawk.Side.words }
+}
+
+proc vawk.side(ref cells: vec.Vec(vawk.Value), ref line: vawk.Line, i: i64) -> vawk.Side {
+  if i in 0..vec.len(cells) {
+    match ref cells[i] {
+      num(x) => vawk.Side.number(x),
+      str(_) => vawk.Side.words,
+      input(s) => vawk.side_of(s, 0, Str.len(s)),
+      none => vawk.Side.nothing,
+    }
+  } else if 1000000000 <= i {
+    let r = vawk.field(line, i - 1000000000);
+    if i == 1000000000 && line.whole == 2 {
+      vawk.Side.words
+    } else if r.kind == 0 {
+      vawk.side_of(line.text, r.from, r.to)
+    } else if r.kind == 1 {
+      vawk.Side.words
+    } else if r.kind == 2 {
+      vawk.side_of(line.extra, r.from, r.to)
+    } else if r.kind < 0 {
+      // A field that is not there is an empty text, no variable without a value.
+      vawk.Side.words
+    } else {
+      vawk.Side.number(vawk.number_of(line, r))
+    }
+  } else {
+    vawk.Side.nothing
+  }
+}
+
+// -1, 0 or 1 for the bytes of two pieces of text.
+proc vawk.order(ref a: Str, a1: i64, a2: i64, ref b: Str, b1: i64, b2: i64) -> i64 {
+  let n = std.min(a2 - a1, b2 - b1);
+  let k = loop (k: i64 = 0) -> i64 {
+    let i = a1 + k;
+    let j = b1 + k;
+    if k < n && i in 0..Str.len(a) && j in 0..Str.len(b) && Str.byte(a, i) == Str.byte(b, j) {
+      continue(k + 1)
+    } else {
+      break(k)
+    }
+  };
+  if k < n {
+    if text.byte_at(a, a1 + k) < text.byte_at(b, b1 + k) { -1 } else { 1 }
+  } else if a2 - a1 < b2 - b1 {
+    -1
+  } else if b2 - b1 < a2 - a1 {
+    1
+  } else {
+    0
+  }
+}
+
+proc vawk.order_with(
+  ref cells: vec.Vec(vawk.Value), ref line: vawk.Line, ref a: Str, a1: i64, a2: i64, j: i64
+) -> i64 {
+  if j in 0..vec.len(cells) {
+    match ref cells[j] {
+      str(s) => vawk.order(a, a1, a2, s, 0, Str.len(s)),
+      input(s) => vawk.order(a, a1, a2, s, 0, Str.len(s)),
+      none => if a1 < a2 { 1 } else { 0 },
+      num(x) => {
+        let s = vawk.push_num("", x, cells, 8);
+        let r = vawk.order(a, a1, a2, s, 0, Str.len(s));
+        Str.drop(s);
+        r
+      },
+    }
+  } else {
+    let r = vawk.field(line, j - 1000000000);
+    if r.kind == 0 {
+      vawk.order(a, a1, a2, line.text, r.from, r.to)
+    } else {
+      vawk.order(a, a1, a2, line.extra, r.from, r.to)
+    }
+  }
+}
+
+proc vawk.compare_texts(
+  ref cells: vec.Vec(vawk.Value), ref line: vawk.Line, i: i64, j: i64
+) -> i64 {
+  if i in 0..vec.len(cells) {
+    match ref cells[i] {
+      str(s) => vawk.order_with(cells, line, s, 0, Str.len(s), j),
+      input(s) => vawk.order_with(cells, line, s, 0, Str.len(s), j),
+      none => vawk.order_with(cells, line, "", 0, 0, j),
+      num(x) => {
+        let s = vawk.push_num("", x, cells, 8);
+        let r = vawk.order_with(cells, line, s, 0, Str.len(s), j);
+        Str.drop(s);
+        r
+      },
+    }
+  } else {
+    let r = vawk.field(line, i - 1000000000);
+    if r.kind == 0 {
+      vawk.order_with(cells, line, line.text, r.from, r.to, j)
+    } else {
+      vawk.order_with(cells, line, line.extra, r.from, r.to, j)
+    }
+  }
+}
+
+// 2 where one of them is not a number: then only `!=` is true.
+fn vawk.order_numbers(x: f64, y: f64) -> i64 {
+  if x <. y { -1 } else if y <. x { 1 } else if x ==. y { 0 } else { 2 }
+}
+
+proc vawk.compare(ref cells: vec.Vec(vawk.Value), ref line: vawk.Line, i: i64, j: i64) -> i64 {
+  match vawk.side(cells, line, i) {
+    words => vawk.compare_texts(cells, line, i, j),
+    number(x) => match vawk.side(cells, line, j) {
+      number(y) => vawk.order_numbers(x, y),
+      nothing => vawk.order_numbers(x, 0.0),
+      words => vawk.compare_texts(cells, line, i, j),
+    },
+    nothing => match vawk.side(cells, line, j) {
+      number(y) => vawk.order_numbers(0.0, y),
+      nothing => 0,
+      words => vawk.compare_texts(cells, line, i, j),
+    },
+  }
+}
+
+// Whether the numbers of a comparison (0 <, 1 <=, 2 ==, 3 !=, 4 >, 5 >=) are what it asks for.
+fn vawk.holds(kind: i64, order: i64) -> Bool {
+  match kind {
+    0 => order < 0,
+    1 => order <= 0,
+    2 => order == 0,
+    3 => order != 0,
+    4 => order == 1,
+    _ => order == 0 || order == 1,
+  }
+}
+
+proc vawk.test(
+  kind: i64, ref cells: vec.Vec(vawk.Value), ref line: vawk.Line, i: i64, j: i64
+) -> Bool {
+  let x = if i in 0..vec.len(cells) {
+    match ref cells[i] {
+      num(x) => vawk.Side.number(x),
+      _ => vawk.Side.nothing,
+    }
+  } else {
+    vawk.Side.nothing
+  };
+  let y = if j in 0..vec.len(cells) {
+    match ref cells[j] {
+      num(x) => vawk.Side.number(x),
+      _ => vawk.Side.nothing,
+    }
+  } else {
+    vawk.Side.nothing
+  };
+  match x {
+    number(x) => match y {
+      number(y) => match kind {
+        0 => x <. y,
+        1 => x <=. y,
+        2 => x ==. y,
+        3 => !(x ==. y),
+        4 => y <. x,
+        _ => y <=. x,
+      },
+      _ => vawk.holds(kind, vawk.compare(cells, line, i, j)),
+    },
+    _ => vawk.holds(kind, vawk.compare(cells, line, i, j)),
+  }
+}
+
+// ----- printf -----
+
+type vawk.Printed : Own { printed(out: Str, short: Bool) }
+
+fn vawk.is_letter(b: i64) -> Bool {
+  b == 'd' || b == 'i' || b == 'o' || b == 'x' || b == 'X' || b == 'u' || b == 'c' || b == 's'
+    || b in 'e'..'h' || b in 'E'..'H'
+}
+
+// Writes the cells `first + 1 ..` by the format in cell `first`. `short`: there are too few of them.
+proc vawk.printf(
+  out: Str, ref cells: vec.Vec(vawk.Value), ref line: vawk.Line, first: i64, count: i64, utf8: Bool
+) -> vawk.Printed {
+  let f = vawk.push_at("", cells, line, first, 8);
+  let end = first + count;
+  let r = loop (out: Str = out, i: i64 = 0, next: i64 = first + 1) -> vawk.Printed {
+    let to = option.or(search.byte(f, '%', i), Str.len(f));
+    let out = if i < to { text.append_range(out, f, i, to) } else { out };
+    if Str.len(f) <= to {
+      break(vawk.Printed.printed(out, false))
+    } else if text.byte_at(f, to + 1) == '%' {
+      continue(Str.push(out, '%'), to + 2, next)
+    } else {
+      let x = vawk.spec(f, to + 1);
+      if x.letter < 0 {
+        break(vawk.Printed.printed(text.append_range(out, f, to, Str.len(f)), false))
+      } else if x.letter == '%' {
+        continue(Str.push(out, '%'), x.next, next)
+      } else if !vawk.is_letter(x.letter) {
+        continue(text.append_range(out, f, to, x.next), x.next, next)
+      } else {
+        let width = if x.width == -2 {
+          vawk.whole(vawk.number_at(cells, line, next))
+        } else {
+          x.width
+        };
+        let next = if x.width == -2 { next + 1 } else { next };
+        let left = x.left || x.width == -2 && width < 0;
+        let width = std.min(if x.width == -2 && width < 0 { -width } else { width }, 100000000);
+        let places = if x.places == -2 {
+          vawk.whole(vawk.number_at(cells, line, next))
+        } else {
+          x.places
+        };
+        let next = if x.places == -2 { next + 1 } else { next };
+        let x = x with { width = width, places = std.min(places, 100000000), left = left };
+        if end <= next {
+          break(vawk.Printed.printed(out, true))
+        } else if x.letter == 's' || x.letter == 'c' {
+          let is_number = match vawk.side(cells, line, next) {
+            number(_) => true,
+            _ => false,
+          };
+          let s = if x.letter == 'c' && is_number {
+            let c = vawk.whole(vawk.number_at(cells, line, next));
+            if utf8 && 128 <= c && c < 1114112 {
+              text.push_char("", c)
+            } else {
+              text.push_byte("", c)
+            }
+          } else {
+            let s = vawk.push_at("", cells, line, next, 8);
+            if x.letter == 'c' && Str.len(s) == 0 { Str.push(s, 0) } else { s }
+          };
+          let out = vawk.push_text(out, s, x, utf8);
+          Str.drop(s);
+          continue(out, x.next, next + 1)
+        } else {
+          continue(
+            vawk.push_number(out, vawk.number_at(cells, line, next), x, utf8), x.next, next + 1
+          )
+        }
+      }
+    }
+  };
+  Str.drop(f);
+  r
+}
+
+// ----- sub, gsub and gensub -----
+
+type vawk.Changed : Own { changed(s: Str, n: i64) }
+
+// Adds what stands for a match of `s[from..to]`: `&` is the match, `\&` an `&`, `\\` before an `&` a `\`. `general`: `\0` to `\9` are groups.
+proc vawk.push_new(
+  out: Str, ref new: Str, ref r: posix.Regex, ref s: Str, from: i64, to: i64, general: Bool
+) -> Str {
+  let groups = if general && text.contains(new, "\\") {
+    posix.groups(r, s, from, to)
+  } else {
+    vec.new(i64)
+  };
+  let out = loop (out: Str = out, i: i64 = 0) -> Str {
+    let c = text.byte_at(new, i);
+    if c < 0 {
+      break(out)
+    } else if c == '&' {
+      continue(text.append_range(out, s, from, to), i + 1)
+    } else if c == '\\' {
+      let d = text.byte_at(new, i + 1);
+      if general && text.is_digit(d) {
+        let k = d - '0';
+        let a = if k == 0 { from } else { posix.number_at(groups, 2 * k, -1) };
+        let b = if k == 0 { to } else { posix.number_at(groups, 2 * k + 1, -1) };
+        continue(if 0 <= a && a < b { text.append_range(out, s, a, b) } else { out }, i + 2)
+      } else if general && 0 <= d {
+        continue(text.push_byte(out, d), i + 2)
+      } else if d == '&' {
+        continue(Str.push(out, '&'), i + 2)
+      } else if d == '\\' {
+        // Of two of them before an `&` one is left; elsewhere both stay.
+        let after = text.byte_at(new, i + 2);
+        if after == '&' {
+          continue(Str.push(out, '\\'), i + 2)
+        } else if after == '\\' && text.byte_at(new, i + 3) == '&' {
+          continue(Str.push(Str.push(out, '\\'), '&'), i + 4)
+        } else {
+          continue(Str.push(Str.push(out, '\\'), '\\'), i + 2)
+        }
+      } else {
+        continue(Str.push(out, '\\'), i + 1)
+      }
+    } else {
+      continue(text.push_byte(out, c), i + 1)
+    }
+  };
+  vec.drop(groups);
+  out
+}
+
+// `s` with the matches of `r` replaced, in `out`, and how many those are. `which`: only that match, or 0 for all.
+proc vawk.replaced(
+  out: Str, ref r: posix.Regex, ref s: Str, ref new: Str, which: i64, general: Bool
+) -> vawk.Changed {
+  let plain = !text.contains(new, "&") && !text.contains(new, "\\");
+  let size = Str.len(s);
+  let all = posix.all_or_first(r, s, which != 1);
+  loop (
+    out: Str = out, at: i64 = 0, copied: i64 = 0, n: i64 = 0, seen: i64 = 0, end: i64 = -1,
+    all: posix.Matches = all
+  ) -> vawk.Changed {
+    let next(all, span) = if size < at || which == 1 && seen == 1 {
+      posix.Next.next(all, posix.Span.none)
+    } else {
+      posix.next(r, s, all, at)
+    };
+    match span {
+      none => {
+        posix.free_matches(all);
+        break(vawk.Changed.changed(text.append_range(out, s, copied, size), n))
+      },
+      span(a, b) => if a == b && a == end {
+        // An empty match right behind another one does not count.
+        let next = if a < size { std.max(posix.char_at(s, a, true).next, a + 1) } else { a + 1 };
+        continue(out, next, copied, n, seen, -1, all)
+      } else {
+        let taken = which == 0 || which == seen + 1;
+        let out = if taken { text.append_range(out, s, copied, a) } else { out };
+        let out = if !taken {
+          out
+        } else if plain {
+          Str.concat(out, new)
+        } else {
+          vawk.push_new(out, new, r, s, a, b, general)
+        };
+        let next = if a < b {
+          b
+        } else if a < size {
+          std.max(posix.char_at(s, a, true).next, a + 1)
+        } else {
+          a + 1
+        };
+        continue(
+          out, next, if taken { b } else { copied }, if taken { n + 1 } else { n }, seen + 1, b, all
+        )
+      },
+    }
+  }
+}
+
+// ----- Functions of the language -----
+
+fn vawk.is_plain(ref s: Str) -> Bool { posix.plain_from(s, 0) }
+
+proc vawk.size(ref s: Str, utf8: Bool) -> i64 {
+  if !utf8 || vawk.is_plain(s) { Str.len(s) } else { vawk.count(s, 0, Str.len(s), true) }
+}
+
+// How long the text of a value is.
+proc vawk.size_at(ref cells: vec.Vec(vawk.Value), ref line: vawk.Line, i: i64, utf8: Bool) -> i64 {
+  if i == 1000000000 {
+    vawk.size(line.text, utf8)
+  } else if i in 0..vec.len(cells) {
+    match ref cells[i] {
+      str(s) => vawk.size(s, utf8),
+      input(s) => vawk.size(s, utf8),
+      none => 0,
+      num(x) => {
+        let s = vawk.push_num("", x, cells, 8);
+        let n = vawk.size(s, utf8);
+        Str.drop(s);
+        n
+      },
+    }
+  } else {
+    let r = vawk.field(line, i - 1000000000);
+    if r.kind == 0 {
+      vawk.count(line.text, r.from, r.to, utf8)
+    } else {
+      vawk.count(line.extra, r.from, r.to, utf8)
+    }
+  }
+}
+
+// `s[from ..]`, characters counted from 1, and `n` of them.
+proc vawk.substr(ref s: Str, from: f64, n: f64, utf8: Bool) -> Str {
+  let from = std.max(vawk.whole(from), 1) - 1;
+  let n = vawk.whole(n);
+  if n <= 0 || Str.len(s) <= from {
+    ""
+  } else if !utf8 || vawk.is_plain(s) {
+    text.slice(s, from, if Str.len(s) - from < n { Str.len(s) } else { from + n })
+  } else {
+    let a = vawk.behind(s, 0, true, from);
+    text.slice(s, a, vawk.behind(s, a, true, n))
+  }
+}
+
+proc vawk.with_case(ref s: Str, upper: Bool, utf8: Bool) -> Str {
+  if !utf8 || vawk.is_plain(s) {
+    let from = if upper { 'a' } else { 'A' };
+    loop (r: Str = text.with_capacity(Str.len(s)), i: i64 = 0) -> Str where 0 <= i {
+      if i < Str.len(s) {
+        let c = Str.byte(s, i);
+        continue(
+          text.push_byte(r, if from <= c && c < from + 26 { i64.xor(c, 32) } else { c }), i + 1
+        )
+      } else {
+        break(r)
+      }
+    }
+  } else {
+    loop (r: Str = "", i: i64 = 0) -> Str {
+      if i < Str.len(s) {
+        let c = posix.char_at(s, i, true);
+        let next = std.max(c.next, i + 1);
+        continue(
+          if c.raw {
+            text.append_range(r, s, i, next)
+          } else {
+            text.push_char(r, if upper { unicode.upper_char(c.c) } else { unicode.lower_char(c.c) })
+          },
+          next
+        )
+      } else {
+        break(r)
+      }
+    }
+  }
+}
+
+// The functions that only make a value of others: those are in the cells from `at` on.
+proc vawk.pure(
+  own: i64, ref cells: vec.Vec(vawk.Value), ref line: vawk.Line, at: i64, count: i64, utf8: Bool
+) -> vawk.Value {
+  if own in 8..15 || own == 22 {
+    let x = vawk.number_at(cells, line, at);
+    vawk.Value.num(
+      match own {
+        8 => math.sin(x),
+        9 => math.cos(x),
+        10 => math.atan2(x, vawk.number_at(cells, line, at + 1)),
+        11 => math.exp(x),
+        12 => if x <. 0.0 { f64.neg(math.log(x)) } else { math.log(x) },
+        13 => f64.sqrt(x),
+        14 => f64.trunc(x),
+        _ => f64.from_i64(i64.div(time.now(), 1000000000)),
+      },
+    )
+  } else {
+    let s = vawk.push_at("", cells, line, at, 8);
+    let r = match own {
+      0 => vawk.Value.num(f64.from_i64(vawk.size(s, utf8))),
+      1 => vawk.Value.str(
+        vawk.substr(
+          s, vawk.number_at(cells, line, at + 1),
+          if 2 < count { vawk.number_at(cells, line, at + 2) } else { 4.0e18 }, utf8
+        ),
+      ),
+      2 => {
+        let what = vawk.push_at("", cells, line, at + 1, 8);
+        let i = option.or(text.find(s, what, 0), -1);
+        Str.drop(what);
+        vawk.Value.num(
+          f64.from_i64(if i < 0 { 0 } else if utf8 { vawk.count(s, 0, i, true) + 1 } else { i + 1 })
+        )
+      },
+      17 => vawk.Value.str(vawk.with_case(s, false, utf8)),
+      18 => vawk.Value.str(vawk.with_case(s, true, utf8)),
+      _ => vawk.Value.none,
+    };
+    Str.drop(s);
+    r
+  }
+}

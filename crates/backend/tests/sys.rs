@@ -181,7 +181,7 @@ fn file_operations(rng: &mut Rng) -> Program {
         // Handles 3 to 6: some open, some not.
         let h = 3 + rng.below(4) as i64;
         let n = rng.below(40) as i64;
-        match rng.below(16) {
+        match rng.below(18) {
             0..=3 => {
                 let flags = [0, 0, 1 | 0o100, 2 | 0o100, 1 | 0o100 | 0o1000, 1 | 0o2000 | 0o100, 2, 1 | 0o100 | 0o200, 0o200_000];
                 s.sys(SysOp::Open, &[name, flags[rng.below(flags.len())] | 0o2_000_000, 0o644]);
@@ -207,6 +207,19 @@ fn file_operations(rng: &mut Rng) -> Program {
                 // The kind of file; for a file, its size.
                 s.push(print(kind(BUF + 64)));
                 s.push(if_(eq(kind(BUF + 64), int(0o100_000)), print(load64(int(BUF + 64 + 48))), Expr::Unit, Ty::Unit));
+            }
+            // Only files: the world has no permissions of directories, and they say nothing about a stream. The program has to
+            // be able to open the file again, and a write takes the higher bits away.
+            15 | 16 => {
+                s.quietly(SysOp::Fstat, &[h, BUF + 64]);
+                let set = match rng.below(3) {
+                    0 => sys(SysOp::Fchown, vec![int(h), int(-1), int(-1)]),
+                    _ => sys(SysOp::Fchmod, vec![int(h), int(0o600 | rng.below(0o100) as i64)]),
+                };
+                s.push(if_(eq(kind(BUF + 64), int(0o100_000)), print(set), Expr::Unit, Ty::Unit));
+                s.quietly(SysOp::Fstat, &[h, BUF + 64]);
+                let mode = prim(PrimOp::And, vec![load64(int(BUF + 64 + 24)), int(0o7777)]);
+                s.push(if_(eq(kind(BUF + 64), int(0o100_000)), print(mode), Expr::Unit, Ty::Unit));
             }
             _ => s.sys(SysOp::Dup, &[h, 1030, 3]),
         }

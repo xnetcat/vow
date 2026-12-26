@@ -204,6 +204,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("client.vow", include_str!("../../../std/client.vow")),
     ("hpack.vow", include_str!("../../../std/hpack.vow")),
     ("http2.vow", include_str!("../../../std/http2.vow")),
+    ("blake3.vow", include_str!("../../../std/blake3.vow")),
     ("zone.vow", include_str!("../../../std/zone.vow")),
     ("zones.vow", include_str!("../../../std/zones.vow")),
     ("dates.vow", include_str!("../../../std/dates.vow")),
