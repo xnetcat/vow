@@ -14,7 +14,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use vow_core::sha256::sha256;
 
 fn db(name: &str) -> &'static Program {
@@ -28,15 +28,17 @@ fn data(name: &str) -> Vec<u8> {
 
 /// The program as a WebAssembly module in Node. Connections are shared values, so it needs the memory of threads.
 fn in_node(name: &str, args: &[&str], stdin: &[u8], dir: &Dir) -> Ran {
-    static BUILD: Mutex<()> = Mutex::new(());
+    // What this process built. A file that is there already may come from an older one with the same number.
+    static BUILT: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let module = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("db-{name}-{}.wasm", std::process::id()));
     {
-        let _one = BUILD.lock().unwrap_or_else(|e| e.into_inner());
-        if !module.exists() {
+        let mut built = BUILT.lock().unwrap_or_else(|e| e.into_inner());
+        if !built.iter().any(|b| b == name) {
             let file = root().join(format!("crates/cli/tests/db/{name}.vow"));
             let mut build = Command::new(env!("CARGO_BIN_EXE_vow"));
-            let built = run(build.arg("build").arg(file).args(["--target", "wasm", "--threads", "-o"]).arg(&module), b"");
-            assert_eq!(built.status, Some(0), "{}", String::from_utf8_lossy(&built.stderr));
+            let ran = run(build.arg("build").arg(file).args(["--target", "wasm", "--threads", "-o"]).arg(&module), b"");
+            assert_eq!(ran.status, Some(0), "{}", String::from_utf8_lossy(&ran.stderr));
+            built.push(name.to_string());
         }
     }
     let host = root().join("crates/cli/tests/program.mjs");
@@ -55,6 +57,15 @@ fn sql(target: Target, dir: &Dir, file: &str, text: &str) -> String {
     let ran = db("sh").run(target, &[file], text.as_bytes(), &dir.0);
     assert_eq!(ran.status, Some(0), "{text}: {}", String::from_utf8_lossy(&ran.stdout));
     answers(&ran)
+}
+
+/// The shell on `a.db`, and how long it ran. The first call of `db` checks the program, and every call waits for others that do.
+fn timed(dir: &Dir, text: &str) -> (Ran, Duration) {
+    let sh = db("sh");
+    sh.build(Target::Native);
+    let start = Instant::now();
+    let ran = sh.run(Target::Native, &["a.db"], text.as_bytes(), &dir.0);
+    (ran, start.elapsed())
 }
 
 // ----- SQLite ---------------------------------------------------------------------------
@@ -154,16 +165,24 @@ fn damaged_files_end_with_an_answer() {
     }
 }
 
-/// Transfers between accounts on the disk of `std/fake.vow`, which stops after each change in turn and keeps
-/// some of what was not synced: every transfer that was reported is there, whole, and the indexes agree.
+/// Transfers between accounts on the disk of `std/disk.vow`, which stops after each change in turn and keeps
+/// some of what was not synced: every transfer that was reported is there, whole, and the indexes agree. The same when only
+/// the program ends there, and the power fails while the next one is at the files.
 #[test]
 fn a_crash_after_any_write_loses_nothing() {
     let dir = Dir::new("crash");
-    for (program, kind, seeds, turns) in
-        [("crash", "0", "4", "3"), ("crash", "1", "8", "3"), ("crash_kv", "0", "10", "9"), ("crash_kv", "1", "10", "9")]
-    {
-        let ran = db(program).run(Target::Native, &[kind, seeds, turns], b"", &dir.0);
-        assert!(ran.status == Some(0) && ran.text().ends_with("\n0 wrong\n"), "{program} {kind}: {}", ran.text());
+    for (program, kind, seeds, turns, dies) in [
+        ("crash", "0", "4", "3", "0"),
+        ("crash", "1", "8", "3", "0"),
+        ("crash_kv", "0", "10", "9", "0"),
+        ("crash_kv", "1", "10", "9", "0"),
+        ("crash", "0", "20", "3", "1"),
+        ("crash", "1", "40", "3", "1"),
+        ("crash_kv", "0", "10", "9", "1"),
+        ("crash_kv", "1", "10", "9", "1"),
+    ] {
+        let ran = db(program).run(Target::Native, &[kind, seeds, turns, dies], b"", &dir.0);
+        assert!(ran.status == Some(0) && ran.text().ends_with("\n0 wrong\n"), "{program} {kind} {dies}: {}", ran.text());
     }
 }
 
@@ -209,7 +228,286 @@ fn several_processes_write_one_file() {
     }
 }
 
+fn case(name: &str, path: &str, dir: &Dir) -> Ran {
+    db("cases").run(Target::Native, &[name, path], b"", &dir.0)
+}
+
+fn copy_data(from: &str, to: &Path) {
+    std::fs::copy(root().join("crates/cli/tests/db").join(from), to).unwrap_or_else(|e| panic!("{from}: {e}"));
+}
+
+/// The files beside a database belong to the file, by whatever name it was opened: a log that was looked for beside the link would
+/// not be found, and its rows would be gone.
+#[cfg(unix)]
+#[test]
+fn a_link_leads_to_the_files_beside_the_database() {
+    use std::os::unix::fs::symlink;
+    for (name, end) in [("log", "-wal"), ("old", "-journal")] {
+        let dir = Dir::new("link");
+        std::fs::create_dir(dir.path("real")).expect("directory");
+        copy_data(&format!("{name}.db"), &dir.path("real/a.db"));
+        copy_data(&format!("{name}.db{end}"), &dir.path(&format!("real/a.db{end}")));
+        // A link to a link, each relative to where it stands.
+        symlink("a.db", dir.path("real/b.db")).expect("link");
+        symlink("real/b.db", dir.path("c.db")).expect("link");
+        assert_eq!(sql(Target::Native, &dir, "c.db", READ), ROWS, "{name}");
+    }
+    let dir = Dir::new("link");
+    std::fs::create_dir(dir.path("real")).expect("directory");
+    // The file is not there yet.
+    symlink("real/new.db", dir.path("new.db")).expect("link");
+    assert_eq!(sql(Target::Native, &dir, "new.db", "create table t(x); insert into t values(7);"), "");
+    assert_eq!(sql(Target::Native, &dir, "real/new.db", "select x from t;"), "7\n");
+    assert!(dir.path("new.db").symlink_metadata().expect("the link").is_symlink());
+    // A link that leads to itself.
+    symlink("round.db", dir.path("round.db")).expect("link");
+    assert_eq!(db("sh").run(Target::Native, &["round.db"], b"select 1;", &dir.0).status, Some(1));
+    // A store by two names is one store: the second program cannot have it.
+    symlink("real/s", dir.path("s")).expect("link");
+    let mut first =
+        db("kv").command(Target::Native).arg(dir.path("s")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("start");
+    first.stdin.take().expect("stdin").write_all(b"s a 1\nh 60000\n").expect("write");
+    let mut line = String::new();
+    BufReader::new(first.stdout.take().expect("stdout")).read_line(&mut line).expect("read");
+    let second = db("kv").run(Target::Native, &["real/s"], b"g a\n", &dir.0);
+    first.kill().expect("kill");
+    first.wait().expect("wait");
+    assert!(line == "open\n" && second.status == Some(1) && second.text().contains("another program"), "{line} {second:?}");
+}
+
+/// A transaction over several files of the C library names a file at the end of each journal. It was committed when that file is
+/// gone: then the journal must not undo it.
+#[test]
+fn a_journal_of_a_transaction_that_was_committed_elsewhere() {
+    let with = |other: Option<&str>| {
+        let dir = Dir::new("several");
+        copy_data("old.db", &dir.path("a.db"));
+        std::fs::write(dir.path("there"), b"some journals").expect("write");
+        if let Some(name) = other {
+            let name = if name.is_empty() { String::new() } else { dir.path(name).to_str().expect("path").to_string() };
+            let mut journal = data("old.db-journal");
+            if !name.is_empty() {
+                // The number of a page that is never in a journal, the name, its length, the sum of its bytes, and the magic number.
+                journal.extend((0x4000_0000u32 / 1024 + 1).to_be_bytes());
+                journal.extend(name.as_bytes());
+                journal.extend((name.len() as u32).to_be_bytes());
+                journal.extend(name.bytes().map(u32::from).sum::<u32>().to_be_bytes());
+                journal.extend([0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]);
+            }
+            std::fs::write(dir.path("a.db-journal"), journal).expect("write");
+        }
+        let got = sql(Target::Native, &dir, "a.db", READ);
+        assert!(!dir.path("a.db-journal").exists(), "{other:?}: the journal is still there");
+        got
+    };
+    let (kept, undone) = (with(None), with(Some("")));
+    assert!(kept != undone && undone == ROWS);
+    assert_eq!(with(Some("there")), ROWS);
+    assert!(with(Some("gone")) == kept, "a journal whose other file is gone was played back");
+}
+
+/// Below format 4 a file has all its indexes from the least to the greatest, also where their text says `desc`.
+#[test]
+fn an_index_of_an_old_format_goes_up() {
+    let made = "create table t(id integer primary key, a, b); create index i on t(a, b     ); \
+                with recursive n(i) as (select 1 union all select i + 1 from n where i < 300) insert into t select i, i % 7, i * 37 % 101 from n;";
+    let dir = Dir::new("formats");
+    assert_eq!(sql(Target::Native, &dir, "a.db", made), "");
+    let whole = std::fs::read(dir.path("a.db")).expect("read");
+    let at = whole.windows(7).position(|w| w == b"b     )").expect("the text of the index");
+    assert_eq!(whole[44..48], [0, 0, 0, 4]);
+    let write = |format: u8, text: &[u8; 7]| {
+        let mut bytes = std::fs::read(dir.path("a.db")).expect("read");
+        bytes[at..at + 7].copy_from_slice(text);
+        bytes[47] = format;
+        std::fs::write(dir.path("a.db"), bytes).expect("write");
+    };
+    for format in 1..=3 {
+        std::fs::write(dir.path("a.db"), &whole).expect("write");
+        write(format, b"b desc)");
+        let ask = "pragma integrity_check; select a, b from t where a = 3 order by b desc limit 3; insert into t values(1000, 3, 50.5); \
+                   update t set b = b + 1000 where id % 10 = 0; delete from t where id % 11 = 0; pragma integrity_check; \
+                   select count(*) from t where a = 3 and b > 1000;";
+        let got = sql(Target::Native, &dir, "a.db", ask);
+        assert_eq!(got, "ok\n3|99\n3|96\n3|93\nok\n5\n", "format {format}");
+        // What was written is in this order too.
+        write(4, b"b     )");
+        assert_eq!(sql(Target::Native, &dir, "a.db", "pragma integrity_check;"), "ok\n", "format {format}");
+        write(4, b"b desc)");
+        assert_ne!(sql(Target::Native, &dir, "a.db", "pragma integrity_check;"), "ok\n", "format {format}");
+    }
+}
+
+/// A transaction that changes many more pages than the cache is to hold takes time in proportion to them. It copied all changed pages
+/// for each new one before: minutes for these.
+#[test]
+fn a_large_transaction_ends_soon() {
+    let dir = Dir::new("large");
+    let text = "pragma page_size=512; pragma cache_size=10; create table t(id integer primary key, b); \
+                with recursive n(i) as (select 1 union all select i + 1 from n where i < 60000) insert into t select i, zeroblob(450) from n; \
+                update t set b = zeroblob(451); select count(*), sum(length(b)) from t; pragma integrity_check;";
+    let (ran, took) = timed(&dir, text);
+    assert_eq!(ran.text(), "60000|27060000\nok\n");
+    assert!(took < Duration::from_secs(60), "{took:?}");
+}
+
+/// Pages that say of themselves what cannot be, and chains of pages that lead back: `damaged` at once, whatever is asked.
+#[test]
+fn a_chain_that_leads_back_is_damage() {
+    let dir = Dir::new("chains");
+    let made = "pragma page_size=512; create table t(id integer primary key, b); create table old(b); insert into old values(zeroblob(9000)); \
+                with recursive n(i) as (select 1 union all select i + 1 from n where i < 60) insert into t select i, 'row ' || i || printf('%.*c', 90, 'x') from n; \
+                insert into t values(99, printf('%.*c', 5000, 'Z')); drop table old;";
+    assert_eq!(sql(Target::Native, &dir, "a.db", made), "");
+    let whole = std::fs::read(dir.path("a.db")).expect("read");
+    let u32_at = |at: usize| u32::from_be_bytes(whole[at..at + 4].try_into().expect("four bytes"));
+    // Where each page begins, from the second on.
+    let pages: Vec<usize> = (512..whole.len()).step_by(512).collect();
+    let page =
+        |what: &str, is: &dyn Fn(&[u8]) -> bool| *pages.iter().find(|p| is(&whole[**p..**p + 512])).unwrap_or_else(|| panic!("no {what}"));
+    let leaf = page("leaf", &|p| p[0] == 13 && p.windows(4).any(|w| w == b"row "));
+    let inner = page("inner page", &|p| p[0] == 5);
+    let chain = page("page of a long row", &|p| p[4..512].iter().all(|b| *b == b'Z'));
+    let free = (u32_at(32) as usize - 1) * 512;
+    let number = |at: usize| (at as u32 / 512 + 1).to_be_bytes();
+    let first_cell = leaf + usize::from(u16::from_be_bytes([whole[leaf + 8], whole[leaf + 9]]));
+    let cases: [(&str, usize, Vec<u8>); 13] = [
+        ("more cells than fit", leaf + 3, vec![0xff, 0xff]),
+        ("a cell outside of the page", leaf + 8, vec![0xff, 0xff]),
+        ("a cell in the head", leaf + 8, vec![0, 1]),
+        ("content that begins behind the page", leaf + 5, vec![0x7f, 0xff]),
+        ("content that begins behind its first cell", leaf + 5, vec![1, 0xff]),
+        ("a hole behind the page", leaf + 1, vec![0x7f, 0xff]),
+        ("a hole where a cell is", leaf + 1, whole[leaf + 8..leaf + 10].to_vec()),
+        ("bytes lost that are not", leaf + 7, vec![whole[leaf + 7] + 3]),
+        ("a record with a long head", first_cell + 2, vec![120]),
+        ("a long row that leads back", chain, number(chain).to_vec()),
+        ("free pages that lead back", free, number(free).to_vec()),
+        ("a tree that contains itself", inner + 8, number(inner).to_vec()),
+        ("a page of no kind", leaf, vec![77]),
+    ];
+    for (name, at, bytes) in cases {
+        let mut damaged = whole.clone();
+        damaged[at..at + bytes.len()].copy_from_slice(&bytes);
+        for text in [
+            "pragma integrity_check;",
+            "select count(*), sum(length(b)) from t;",
+            "insert into t values(500, zeroblob(3000)), (501, zeroblob(30000)); update t set b = b || 'y'; delete from t; pragma integrity_check;",
+        ] {
+            std::fs::write(dir.path("a.db"), &damaged).expect("write");
+            let (ran, took) = timed(&dir, text);
+            assert!(matches!(ran.status, Some(0 | 1)) && took < Duration::from_secs(20), "{name}: {text} {took:?} {ran:?}");
+            if text.starts_with("pragma") {
+                assert_ne!(ran.text(), "ok\n", "`integrity_check` does not see: {name}");
+            }
+            let _ = std::fs::remove_file(dir.path("a.db-journal"));
+        }
+    }
+}
+
+/// A parameter that is not a number is null, so that an index never has one.
+#[test]
+fn what_is_not_a_number_is_null() {
+    let dir = Dir::new("nan");
+    let ran = case("nan", "", &dir);
+    let puts: String = (0..9).map(|i| format!("put {i}: 1\n")).collect();
+    let want = "select count(*) from t where x is null: 2\nselect count(*) from t where x < 100: 7\nnot null: constraint: n.x cannot be null\ntext(\"ok\")\n";
+    assert_eq!(ran.text(), format!("{puts}{want}"));
+}
+
+/// The log has the rows of the database: it is for the same people.
+#[cfg(unix)]
+#[test]
+fn files_beside_a_database_have_its_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    for (mode, want) in [(0o600, "600"), (0o640, "640")] {
+        for (kind, beside) in [("wal", format!("-wal {want}\n")), ("delete", String::new())] {
+            let dir = Dir::new("modes");
+            assert_eq!(
+                sql(Target::Native, &dir, "a.db", &format!("pragma journal_mode={kind}; create table t(x); insert into t values(1);")),
+                format!("{kind}\n")
+            );
+            std::fs::set_permissions(dir.path("a.db"), std::fs::Permissions::from_mode(mode)).expect("mode");
+            assert_eq!(case("modes", "a.db", &dir).text(), format!(" {want}\n{beside}"), "{kind}");
+        }
+    }
+}
+
+/// A step that breaks a rule of the schema is an error, and not one that another process ran.
+#[test]
+fn a_migration_that_fails_is_not_one_that_was_done() {
+    let dir = Dir::new("steps");
+    let ran = case("steps", "", &dir);
+    let text = ran.text();
+    assert!(
+        text.starts_with("migrate: unique: migration `one email`: ") && text.ends_with("select count(*) from vow_migrations: 1\n"),
+        "{text}"
+    );
+    // Eight processes at once: each step is run by one of them.
+    std::thread::scope(|scope| {
+        let all: Vec<_> = (0..8).map(|_| scope.spawn(|| case("together", "a.db", &dir))).collect();
+        for t in all {
+            assert_eq!(t.join().expect("a process").text(), "migrated\n");
+        }
+    });
+    assert_eq!(sql(Target::Native, &dir, "a.db", "select n from h; select count(*) from vow_migrations;"), "11\n3\n");
+}
+
+/// Opening a file that somebody else has does not wait: how long a query waits is only said afterwards.
+#[test]
+fn a_file_in_use_is_opened_at_once() {
+    let dir = Dir::new("in-use");
+    assert_eq!(sql(Target::Native, &dir, "a.db", "pragma journal_mode=wal; create table t(x); insert into t values(1);"), "wal\n");
+    let long = "with recursive n(i) as (select 1 union all select i + 1 from n where i < 100000) select count(*) from n a, n b;";
+    let mut first =
+        db("sh").command(Target::Native).arg(dir.path("a.db")).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().expect("start");
+    first.stdin.take().expect("stdin").write_all(format!("begin immediate; {long}").as_bytes()).expect("write");
+    let ask = || {
+        let (ran, took) = timed(&dir, "pragma busy_timeout=0; select x from t;");
+        (answers(&ran), took)
+    };
+    let (mut said, mut took) = ask();
+    for _ in 0..200 {
+        if said == "0\nError\n" {
+            break;
+        }
+        (said, took) = ask();
+    }
+    first.kill().expect("kill");
+    first.wait().expect("wait");
+    assert!(said == "0\nError\n" && took < Duration::from_secs(4), "{said} {took:?}");
+    assert_eq!(sql(Target::Native, &dir, "a.db", "select x from t;"), "1\n");
+}
+
 // ----- std/kv.vow -----------------------------------------------------------------------
+
+/// `kv.write_later` and then a write of nothing, a handle from before the power failed, a value of 5 MiB, and reads that ask for more
+/// than one call of the system gives.
+#[test]
+fn single_cases_of_a_store() {
+    let dir = Dir::new("kv-cases");
+    let later: String = (0..5).map(|i| format!("later {i}: ok\n")).collect();
+    assert_eq!(case("later", "", &dir).text(), format!("{later}nothing: ok\nthe old handle: bad handle\n5 keys\n"));
+    let reads = "3: bcd\n1073741825: bcdef\n4294967299: bcdef\n9223372036854775807: bcdef\n";
+    assert_eq!(case("big", "s", &dir).text(), format!("put: ok\n5242880 bytes, the same: true\n{reads}"));
+}
+
+/// What cannot be made certain is an error: a directory that may be written and not read cannot be synced.
+#[cfg(unix)]
+#[test]
+fn a_directory_that_cannot_be_synced_is_an_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new("closed");
+    std::fs::create_dir(dir.path("d")).expect("directory");
+    std::fs::set_permissions(dir.path("d"), std::fs::Permissions::from_mode(0o300)).expect("mode");
+    if std::fs::read_dir(dir.path("d")).is_ok() {
+        eprintln!("this user may read everything: nothing to see here");
+        return;
+    }
+    let ran = case("empty", "d/s", &dir);
+    std::fs::set_permissions(dir.path("d"), std::fs::Permissions::from_mode(0o700)).expect("mode");
+    assert_eq!((ran.status, ran.text()), (Some(1), "open: permission denied\n"));
+}
 
 #[test]
 fn a_store_keeps_its_keys() {
@@ -453,6 +751,219 @@ fn a_query_and_its_parameters() {
     assert!(lines[1] == "1 rows, 0 changed" && lines[2].contains("twice") && lines[3].starts_with("error: "), "{text}");
 }
 
+/// Answers the messages of one round after another, as Postgres does: `says` gives for the text of a statement the rows, of one or
+/// two columns, or the code and the text of an error.
+fn postgres(c: &mut TcpStream, mut says: impl FnMut(&str) -> Result<Vec<String>, [&'static str; 2]>) {
+    body(c).expect("startup");
+    c.write_all(&[&msg(b'R', b"\0\0\0\0")[..], READY].concat()).expect("write");
+    let words = |b: &[u8]| b.split(|b| *b == 0).map(|w| String::from_utf8_lossy(w).into_owned()).collect::<Vec<_>>();
+    let mut known: Vec<(String, String)> = Vec::new();
+    let (mut now, mut failed, mut tx, mut out) = (String::new(), false, b'I', Vec::new());
+    while let Some((kind, text)) = message(c) {
+        let mut w = words(&text);
+        if kind == b'S' || kind == b'Q' {
+            failed &= kind == b'Q';
+        }
+        if failed {
+            continue;
+        }
+        match kind {
+            b'P' => {
+                known.insert(0, (w.remove(0), w.remove(0)));
+                out.extend(msg(b'1', b""));
+            }
+            b'B' => {
+                now = known.iter().find(|k| k.0 == w[1]).expect("a statement").1.clone();
+                out.extend(msg(b'2', b""));
+            }
+            b'D' => {
+                // It asks about what was bound, and not about a statement.
+                assert_eq!(w[0], "P");
+                let q = &now;
+                out.extend(if q.starts_with("select") {
+                    let names: &[&str] = if q.contains("name, body") { &["name", "body"] } else { &["n"] };
+                    let columns = names.iter().map(|n| [n.as_bytes(), b"\0\0\0\0\0\0\0\0\0\0\x19\xff\xff\xff\xff\xff\xff\0\0"].concat());
+                    msg(b'T', &[&(names.len() as u16).to_be_bytes()[..], &columns.collect::<Vec<_>>().concat()].concat())
+                } else {
+                    msg(b'n', b"")
+                });
+            }
+            b'E' | b'Q' => {
+                let q = if kind == b'Q' { w.remove(0) } else { now.clone() };
+                match says(&q) {
+                    Ok(rows) => {
+                        for r in &rows {
+                            out.extend(msg(b'D', &[&b"\0\x01"[..], &(r.len() as u32).to_be_bytes(), r.as_bytes()].concat()));
+                        }
+                        out.extend(msg(b'C', if rows.is_empty() { b"INSERT 0 1\0" } else { b"SELECT 1\0" }));
+                        tx = if q.starts_with("begin") {
+                            b'T'
+                        } else if q.starts_with("commit") || q.starts_with("rollback") {
+                            b'I'
+                        } else {
+                            tx
+                        };
+                    }
+                    Err([code, why]) => {
+                        out.extend(msg(b'E', format!("SERROR\0C{code}\0M{why}\0\0").as_bytes()));
+                        failed = kind == b'E';
+                        tx = if tx == b'I' { b'I' } else { b'E' };
+                    }
+                }
+                if kind == b'Q' {
+                    out.extend(msg(b'Z', &[tx]));
+                }
+            }
+            b'S' => out.extend(msg(b'Z', &[tx])),
+            _ => {}
+        }
+        if c.write_all(&std::mem::take(&mut out)).is_err() {
+            break;
+        }
+    }
+}
+
+/// Of two processes that make the table of the migrations at once, Postgres refuses one with a `unique` error: it tries again. A step
+/// with such an error, whose row is not there, has failed.
+#[test]
+fn migrations_on_postgres() {
+    let (port, server) = serve(|mut c| {
+        let (mut tries, mut heard) = (0, Vec::new());
+        postgres(&mut c, |q| {
+            heard.push(q.to_string());
+            if q.starts_with("create table if not exists vow_migrations") {
+                tries += 1;
+                if tries == 1 {
+                    return Err(["23505", "duplicate key value violates unique constraint \"pg_type_typname_nsp_index\""]);
+                }
+            }
+            match q {
+                _ if q.starts_with("create unique index") => Err(["23505", "could not create unique index \"email\""]),
+                _ if q.starts_with("select count") => Ok(vec!["1".into()]),
+                _ => Ok(Vec::new()),
+            }
+        });
+        assert_eq!(tries, 2);
+        assert!(!heard.iter().any(|q| q.contains("table orders")) && heard.iter().any(|q| q.starts_with("rollback")), "{heard:?}");
+    });
+    let ran = case("steps", &format!("postgres://ada@127.0.0.1:{port}/shop"), &Dir::new("steps-pg"));
+    server.join().expect("server");
+    let text = ran.text();
+    assert!(text.starts_with("migrate: unique: migration `one email`: could not create unique index"), "{text}");
+}
+
+/// The time to connect ends with the connection: a query may take longer. A server that says nothing, or a byte now and then, is
+/// given up.
+#[test]
+fn time_to_connect() {
+    let (port, server) = serve(|mut c| {
+        postgres(&mut c, |_| {
+            std::thread::sleep(Duration::from_millis(1800));
+            Ok(vec!["1".into()])
+        })
+    });
+    let dir = Dir::new("time");
+    let program = db("postgres");
+    program.build(Target::Native);
+    let ask = |port: u16| {
+        let address = format!("postgres://ada:secret@127.0.0.1:{port}/shop?connect_timeout=1");
+        program.run(Target::Native, &[&address], b"select 1\n", &dir.0)
+    };
+    let ran = ask(port);
+    assert_eq!(ran.text(), "text(\"1\")\n1 rows, 0 changed\n");
+    server.join().expect("server");
+    for drips in [false, true] {
+        let (port, server) = serve(move |mut c| {
+            body(&mut c).expect("startup");
+            // The head of a message of 100 bytes, and then one after the other.
+            let _ = c.write_all(b"R\0\0\0\x68");
+            for _ in 0..100 {
+                std::thread::sleep(Duration::from_millis(150));
+                if drips && c.write_all(b"x").is_err() {
+                    break;
+                }
+                let mut one = [0];
+                c.set_read_timeout(Some(Duration::from_millis(1))).expect("timeout");
+                if matches!(c.read(&mut one), Ok(0)) {
+                    break;
+                }
+            }
+        });
+        let start = Instant::now();
+        let ran = ask(port);
+        assert!(ran.status == Some(1) && ran.text().contains("timed out"), "{drips}: {ran:?}");
+        assert!(start.elapsed() < Duration::from_secs(12), "{drips}: {:?}", start.elapsed());
+        server.join().expect("server");
+    }
+}
+
+/// More rounds of the hash than anybody asks for, and messages without an end that nobody asked for.
+#[test]
+fn a_server_cannot_keep_a_client_busy() {
+    let (port, server) = serve(|mut c| {
+        body(&mut c).expect("startup");
+        c.write_all(&msg(b'R', b"\0\0\0\x0aSCRAM-SHA-256\0\0")).expect("write");
+        let (_, first) = message(&mut c).expect("first");
+        let first = String::from_utf8_lossy(&first).into_owned();
+        let nonce = first.split("r=").nth(1).expect("a nonce");
+        let challenge = format!("r={nonce}more,s=c2FsdA==,i=600001");
+        c.write_all(&msg(b'R', &[b"\0\0\0\x0b", challenge.as_bytes()].concat())).expect("write");
+        assert!(message(&mut c).is_none_or(|m| m.0 != b'p'), "it went along with it");
+    });
+    let ran = ask(port, "secret", "", "");
+    assert!(ran.status == Some(1) && ran.text().contains("600"), "{ran:?}");
+    server.join().expect("server");
+    let (port, server) = serve(|mut c| {
+        body(&mut c).expect("startup");
+        c.write_all(&[&msg(b'R', b"\0\0\0\0")[..], READY].concat()).expect("write");
+        message(&mut c).expect("a query");
+        let many = msg(b'A', b"\0\0\0\x01news\0what\0").repeat(1000);
+        for _ in 0..10_000 {
+            if c.write_all(&many).is_err() {
+                return;
+            }
+        }
+        panic!("ten million messages were taken");
+    });
+    let ran = ask(port, "secret", "", "select 1\n");
+    assert!(ran.status == Some(0) && ran.text().starts_with("error: "), "{ran:?}");
+    server.join().expect("server");
+}
+
+/// Nobody finds a part of a password in a message, wherever the address was cut at a character that is written in another way there.
+#[test]
+fn an_address_that_is_wrong_shows_no_password() {
+    let dir = Dir::new("address");
+    for scheme in ["postgres", "redis", "rediss"] {
+        for c in ["@", "/", "?", "#", ":", "[", "]", "%", "%4", "%zz", "@@", "/@", "?@", "@/", " ", "\\"] {
+            for user in ["ada", ""] {
+                let address = format!("{scheme}://{user}:geh{c}eim@127.0.0.1:1/0");
+                let ran = db(if scheme == "postgres" { "postgres" } else { "redis" }).run(Target::Native, &[&address], b"", &dir.0);
+                let all = [ran.stdout, ran.stderr].concat();
+                let text = String::from_utf8_lossy(&all);
+                assert!(matches!(ran.status, Some(1 | 2)) && !text.contains("geh") && !text.contains("eim"), "{address}: {text}");
+            }
+        }
+    }
+}
+
+/// `?` is a parameter outside of texts, names and comments only, also where a text has backslashes.
+#[test]
+fn where_parameters_are() {
+    let (port, server) = serve(|mut c| {
+        let mut heard = Vec::new();
+        postgres(&mut c, |q| {
+            heard.push(q.to_string());
+            Ok(vec!["1".into()])
+        });
+        assert_eq!(heard, ["select E'a''b\\'?', $1", "select 'a\\', $1, '?'", "select $a$?$a$, \"?\", $1 /* ? /* ? */ ? */"]);
+    });
+    let ran =
+        ask(port, "secret", "", "select E'a''b\\'?', ?\tt:x\nselect 'a\\', ?, '?'\tt:x\nselect $a$?$a$, \"?\", ? /* ? /* ? */ ? */\tt:x\n");
+    server.join().expect("server");
+    assert_eq!(ran.text(), "text(\"1\")\n1 rows, 0 changed\n".repeat(3));
+}
+
 /// The statements of `pg.txt` against a real server, when one is named.
 #[test]
 fn a_real_server() {
@@ -529,6 +1040,51 @@ fn a_redis_server_that_lies() {
     let deep: &'static str = Box::leak("*1\r\n".repeat(100_000).into_boxed_str());
     let (ran, _) = redis(Box::leak(Box::new(["+PONG\r\n", deep])), "get\tk\n");
     assert!(ran.status == Some(0) && ran.text().starts_with("error: "), "{ran:?}");
+}
+
+/// What looks like a message to a listener is an answer where nobody listens, a push stands between answers, and commands whose answers
+/// cannot be counted are not sent.
+#[test]
+fn answers_and_messages_of_redis() {
+    let (ran, heard) = redis(
+        &[
+            "+PONG\r\n",
+            "*3\r\n$7\r\nmessage\r\n$1\r\nc\r\n$1\r\nx\r\n",
+            ">3\r\n$7\r\nmessage\r\n$1\r\nc\r\n$1\r\nx\r\n$1\r\nv\r\n",
+            "+OK\r\n",
+            "*3\r\n$9\r\nsubscribe\r\n$1\r\nc\r\n:1\r\n",
+        ],
+        "lrange\tl\t0\t-1\nget\tk\nsubscribe\ta\tb\nmonitor\n\\set\ta\tx\t-5000\n\\set\ta\tx\t5000\n\\listen\tc\nget\tk\n",
+    );
+    assert_eq!(heard, "ping\nlrange l 0 -1\nget k\nset a x px 5000\nsubscribe c\n");
+    let text = ran.text();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!((lines[0], lines[1]), ("['message' 'c' 'x']", "'v'"), "{text}");
+    assert!(
+        lines.len() == 8 && [2, 3, 4, 7].iter().all(|i| lines[*i].starts_with("error: ")) && lines[5] == "ok" && lines[6] == "ok",
+        "{text}"
+    );
+}
+
+/// Half a message: waiting ends in time, and the other half completes it later.
+#[test]
+fn waiting_for_messages_ends_in_time() {
+    let (port, server) = serve(|mut c| {
+        let mut some = [0; 200];
+        let mut hears = |c: &mut TcpStream| c.read(&mut some).expect("read");
+        hears(&mut c);
+        c.write_all(b"+PONG\r\n").expect("write");
+        hears(&mut c);
+        c.write_all(b"*3\r\n$9\r\nsubscribe\r\n$1\r\nc\r\n:1\r\n*3\r\n$7\r\nmess").expect("write");
+        std::thread::sleep(Duration::from_secs(3));
+        c.write_all(b"age\r\n$1\r\nc\r\n$2\r\nhi\r\n").expect("write");
+        let _ = c.read(&mut some);
+    });
+    let dir = Dir::new("wait");
+    let ran =
+        db("redis").run(Target::Native, &[&format!("redis://127.0.0.1:{port}")], b"\\listen\tc\n\\wait\t100\n\\wait\t20000\n", &dir.0);
+    server.join().expect("server");
+    assert_eq!(ran.text(), "ok\nheard nothing\nheard c: hi\n");
 }
 
 // ----- Files ----------------------------------------------------------------------------

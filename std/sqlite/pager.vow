@@ -19,10 +19,12 @@ import "std/time.vow";
 import "std/sqlite/page.vow";
 
 // The write-ahead log: `end` is where the next frame goes, after the last one that a commit made count. `s0` and `s1` are the sums up
-// to there, over numbers with the highest byte first if `big`. `pages`: how many the database has after the last commit.
+// to there, over numbers with the highest byte first if `big`. `pages`: how many the database has after the last commit. `named`: its
+// name is on the disk for certain, as this program has seen to it. Another one that made the log may have ended before that.
 type sqlite.Log {
   log(
-    file: i64, end: i64, salt: i64, salt2: i64, s0: i64, s1: i64, big: Bool, round: i64, pages: i64
+    file: i64, end: i64, salt: i64, salt2: i64, s0: i64, s1: i64, big: Bool, round: i64, pages: i64,
+    named: Bool
   ),
 }
 
@@ -779,7 +781,7 @@ proc sqlite.sums(ref s: Str, at: i64, n: i64, from: sqlite.Sums, big: Bool) -> s
   }
 }
 
-fn sqlite.no_log() -> sqlite.Log { sqlite.Log.log(-1, 0, 0, 0, 0, 0, false, 0, 0) }
+fn sqlite.no_log() -> sqlite.Log { sqlite.Log.log(-1, 0, 0, 0, 0, 0, false, 0, 0, false) }
 
 fn sqlite.set_log(p: sqlite.Pager, l: sqlite.Log) -> sqlite.Pager {
   p with { m = p.m with { log = l } }
@@ -895,7 +897,7 @@ proc sqlite.open_log(p: sqlite.Pager) -> sqlite.Pager {
           sqlite.read_frames(sqlite.set_log(p, l with { file = n }))
         } else {
           let p = sqlite.no_frames(sqlite.forget(p));
-          let l = sqlite.Log.log(n, 32, salt, salt2, sums.a, sums.b, big, round, 0);
+          let l = sqlite.Log.log(n, 32, salt, salt2, sums.a, sums.b, big, round, 0, false);
           sqlite.read_frames(sqlite.set_log(p, l))
         }
       },
@@ -908,8 +910,10 @@ proc sqlite.checkpoint(p: sqlite.Pager) -> sqlite.Pager {
   if p.m.walled && 32 < p.m.log.end && sqlite.ok(p) {
     let size = p.m.size;
     let keys = sqlite.keys(p.frames);
-    // A program that uses the C library may have left it without a sync. Once the file is half written, the log is all there is.
+    // Whoever wrote the log may have ended before it was synced, or before its name was. Once the file is half written, the log is
+    // all there is.
     let p = sqlite.sync_file(p, p.m.log.file);
+    let p = if p.m.log.named { p } else { sqlite.sync_names(p) };
     let p = for n in keys with p: sqlite.Pager = p {
       let at = intmap.get(p.frames, n, 0);
       if n <= p.m.count && sqlite.ok(p) {
@@ -944,6 +948,18 @@ proc sqlite.checkpoint(p: sqlite.Pager) -> sqlite.Pager {
   }
 }
 
+// Removes the log, whose pages are in the file. For somebody with the exclusive lock, or when the head of the file says that there is none.
+proc sqlite.remove_log(p: sqlite.Pager) -> sqlite.Pager {
+  let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
+  let d = disk.close(d, m.log.file);
+  disk.remove(d, "-wal");
+  sqlite.no_frames(
+    sqlite.Pager.pager(
+      d, m with { log = sqlite.no_log() }, pages, dirty, frames, saves, fault, vetted
+    ),
+  )
+}
+
 type sqlite.Head : Own { head(s: Str, l: sqlite.Log) }
 
 type sqlite.Logged : Own {
@@ -966,7 +982,9 @@ proc sqlite.write_log(p: sqlite.Pager) -> sqlite.Pager {
     let s = sqlite.push_u32(sqlite.push_u32(sqlite.push_u32(s, round), salt), salt2);
     let sums = sqlite.sums(s, 0, 24, sqlite.Sums.sums(0, 0), false);
     let s = sqlite.push_u32(sqlite.push_u32(s, sums.a), sums.b);
-    sqlite.Head.head(s, sqlite.Log.log(l.file, 0, salt, salt2, sums.a, sums.b, false, round, 0))
+    sqlite.Head.head(
+      s, sqlite.Log.log(l.file, 0, salt, salt2, sums.a, sums.b, false, round, 0, false)
+    )
   } else {
     sqlite.Head.head("", l)
   };
@@ -1008,8 +1026,7 @@ proc sqlite.write_log(p: sqlite.Pager) -> sqlite.Pager {
   let end = at + Str.len(s);
   Str.drop(s);
   let p = sqlite.sync_file(p, l.file);
-  // A log that is new has a name that is new.
-  let p = if l.end < 32 { sqlite.sync_names(p) } else { p };
+  let p = if l.named { p } else { sqlite.sync_names(p) };
   let p = if sqlite.ok(p) {
     let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
     let frames = loop (i: i64 = 0, frames: intmap.Map(i64) = frames) -> intmap.Map(i64)
@@ -1020,7 +1037,7 @@ proc sqlite.write_log(p: sqlite.Pager) -> sqlite.Pager {
         break(frames)
       }
     };
-    let l = l with { end = end, s0 = sums.a, s1 = sums.b, pages = m.count };
+    let l = l with { end = end, s0 = sums.a, s1 = sums.b, pages = m.count, named = true };
     sqlite.Pager.pager(d, m with { log = l }, pages, dirty, frames, saves, fault, vetted)
   } else {
     // Perhaps all of it was written: it must not count later.
@@ -1457,9 +1474,20 @@ proc sqlite.memory_pager() -> sqlite.Pager {
 // Undoes a transaction that is open, puts the log into the file if nobody else is using it, and closes everything.
 proc sqlite.close_pager(p: sqlite.Pager) {
   let p = if 0 < p.m.tx { sqlite.undo_all(p) } else { p };
-  let p = if p.m.walled && 32 < p.m.log.end {
+  let p = if p.m.walled {
     let p = sqlite.begin(p with { m = p.m with { wait = 0 } }, false);
-    if sqlite.ok(p) { sqlite.end(sqlite.checkpoint(p)) } else { p }
+    if sqlite.ok(p) {
+      let p = sqlite.checkpoint(p);
+      // Nobody else is at the file, or they would have a lock. A log that stayed here would keep the mode that the database had when it
+      // was made. If the power brings it back, it has nothing that the file does not have.
+      if sqlite.ok(p) && p.m.log.end == 0 {
+        sqlite.end(sqlite.remove_log(p))
+      } else {
+        sqlite.end(p)
+      }
+    } else {
+      p
+    }
   } else {
     p
   };

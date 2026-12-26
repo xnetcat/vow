@@ -149,6 +149,22 @@ fn sqlite.middle(d: i64, exp: i64, x: f64) -> i64 {
   if up { i64.div(d, 1000) + 1 } else { i64.div(d, 1000) }
 }
 
+// Where the first digit other than 0 stands.
+fn sqlite.digit_from(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) { if s[i] in "0." { sqlite.digit_from(s, i + 1) } else { i } } else { i }
+}
+
+// The 18 digits of a number next to zero. Few bits are left there, so that the shortest text for it, `5e-324`, is not where it is.
+fn sqlite.tiny(x: f64) -> float.Decimal {
+  let s = float.to_fixed(x, 350);
+  let at = sqlite.digit_from(s, 0);
+  let d = text.slice(s, at, at + 18);
+  let _ = Str.drop(s);
+  let n = option.or(text.parse_i64(d), 0);
+  let _ = Str.drop(d);
+  float.Decimal.mk(n, 2 - at)
+}
+
 // As SQLite writes a real number: at most 15 digits, and always a point.
 fn sqlite.real_text(x: f64) -> Str {
   if x ==. float.inf() {
@@ -159,7 +175,11 @@ fn sqlite.real_text(x: f64) -> Str {
     "0.0"
   } else {
     // The number is `0.d * 10^exp`, where `d` has 18 digits.
-    let mk(d, exp) = float.decimal(f64.to_bits(f64.abs(x)));
+    let mk(d, exp) = if f64.abs(x) <. 2.2250738585072014e-308 {
+      sqlite.tiny(f64.abs(x))
+    } else {
+      float.decimal(f64.to_bits(f64.abs(x)))
+    };
     let r = if i64.rem(d, 1000) == 500 {
       sqlite.middle(d, exp, x)
     } else {
@@ -514,16 +534,6 @@ fn sqlite.real_math(op: sqlite.Op, a: f64, b: f64) -> sql.Value {
     sub => sqlite.real_value(a -. b),
     mul => sqlite.real_value(a *. b),
     div => if b ==. 0.0 { sql.Value.null } else { sqlite.real_value(a /. b) },
-    rem => {
-      let n = f64.to_i64(b);
-      if n == 0 {
-        sql.Value.null
-      } else if n == -1 {
-        sql.Value.real(0.0)
-      } else {
-        sql.Value.real(f64.from_i64(i64.rem(f64.to_i64(a), n)))
-      }
-    },
     _ => sql.Value.null,
   }
 }
@@ -534,6 +544,13 @@ fn sqlite.is_bits(op: sqlite.Op) -> Bool {
     bit_or => true,
     shl => true,
     shr => true,
+    _ => false,
+  }
+}
+
+fn sqlite.is_rem(op: sqlite.Op) -> Bool {
+  match op {
+    rem => true,
     _ => false,
   }
 }
@@ -557,7 +574,14 @@ fn sqlite.math(op: sqlite.Op, ref a: sql.Value, ref b: sql.Value) -> sql.Value {
     let x = sqlite.number_of(a);
     let y = sqlite.number_of(b);
     let whole = sqlite.is_int(x) && sqlite.is_int(y);
-    let r = if whole {
+    // `%` cuts both sides to whole numbers as `cast` does: `'1e3' % 7` is 1.
+    let r = if sqlite.is_rem(op) {
+      let r = sqlite.int_math(op, sqlite.int_of(a), sqlite.int_of(b));
+      match r {
+        int(n) => if whole { sql.Value.int(n) } else { sql.Value.real(f64.from_i64(n)) },
+        other => other,
+      }
+    } else if whole {
       sqlite.int_math(op, sqlite.int_of(x), sqlite.int_of(y))
     } else {
       sqlite.real_math(op, sqlite.real_of(x), sqlite.real_of(y))
@@ -1361,142 +1385,383 @@ fn sqlite.arg_real(ref args: vec.Vec(sql.Value), i: i64) -> f64 {
   if i in 0..vec.len(args) { sqlite.real_of(args[i]) } else { 0.0 }
 }
 
-// A run of blanks or zeros so that `s` has `width` letters.
-proc sqlite.padded(s: Str, width: i64, left: Bool, zero: Bool) -> Str {
-  let n = text.clamp(width - sqlite.letters(s), 0, 1000000);
-  if n == 0 {
-    s
-  } else if left {
-    loop (s: Str = s, n: i64 = n) -> Str {
-      if 0 < n { continue(Str.push(s, ' '), n - 1) } else { break(s) }
+// ----- Formats -----
+
+// `s` as often as `n` says.
+proc sqlite.repeated(ref s: Str, n: i64) -> Str {
+  loop (out: Str = "", s: Str = Str.clone(s), n: i64 = n) -> Str {
+    if n <= 0 {
+      Str.drop(s);
+      break(out)
+    } else {
+      let out = if i64.and(n, 1) == 1 { std.append(out, Str.clone(s)) } else { out };
+      continue(out, if n == 1 { s } else { std.append(s, Str.clone(s)) }, i64.shr_s(n, 1))
     }
-  } else {
-    let sign = zero && text.byte_at(s, 0) == '-';
-    let out = if sign { "-" } else { "" };
-    let out = loop (out: Str = out, n: i64 = n) -> Str {
-      if 0 < n { continue(Str.push(out, if zero { '0' } else { ' ' }), n - 1) } else { break(out) }
-    };
-    let out = text.append_range(out, s, if sign { 1 } else { 0 }, Str.len(s));
-    Str.drop(s);
-    out
   }
 }
 
-// A comma before every three digits in front of the point.
+// What stands between `%` and the letter. `sign`: `+` or a blank in front of numbers that are not negative, or 0. `full` is `!`: letters
+// are counted and not bytes, and a real number has more than 16 digits. `places`: what follows the point, or -1.
+type sqlite.Flags {
+  flags(
+    left: Bool, zero: Bool, commas: Bool, other: Bool, full: Bool, sign: i64, width: i64,
+    places: i64
+  ),
+}
+
+proc sqlite.in_width(s: Str, x: sqlite.Flags) -> Str {
+  let n = for i in 0..Str.len(s) with n: i64 = 0 {
+    if x.full && text.is_tail(std.max(0, text.byte_at(s, i))) { n } else { n + 1 }
+  };
+  if x.width <= n {
+    s
+  } else {
+    let blanks = sqlite.repeated(" ", x.width - n);
+    if x.left { std.append(s, blanks) } else { std.append(blanks, s) }
+  }
+}
+
+// A comma before every three digits.
 proc sqlite.with_commas(s: Str) -> Str {
-  let from = if text.byte_at(s, 0) in "+-" { 1 } else { 0 };
-  let to = sqlite.end_of_digits(s, from);
-  let out = loop (i: i64 = 0, out: Str = "") -> Str {
-    if i < Str.len(s) {
-      let out = if from < i && i < to && i64.rem(to - i, 3) == 0 {
-        Str.push(out, ',')
-      } else {
-        out
-      };
-      continue(i + 1, text.push_byte(out, text.byte_at(s, i)))
-    } else {
-      break(out)
-    }
+  let n = Str.len(s);
+  let out = for i in 0..n with out: Str = "" {
+    let out = if 0 < i && i64.rem(n - i, 3) == 0 { Str.push(out, ',') } else { out };
+    text.push_byte(out, text.byte_at(s, i))
   };
   Str.drop(s);
   out
 }
 
-type sqlite.Directive : Own { directive(s: Str, good: Bool, used: Bool) }
-
-fn sqlite.first_hex(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
-  if i < Str.len(s) - 1 && text.byte_at(s, i) == '0' { sqlite.first_hex(s, i + 1) } else { i }
+// `digits` of a whole number with zeros and commas, and the sign or `0x` before them.
+proc sqlite.whole_text(before: Str, digits: Str, x: sqlite.Flags) -> Str {
+  let room = x.width - Str.len(before);
+  let n = if x.zero { std.max(x.places, room) } else { x.places };
+  let digits = if Str.len(digits) < n {
+    std.append(sqlite.repeated("0", n - Str.len(digits)), digits)
+  } else {
+    digits
+  };
+  std.append(before, if x.commas { sqlite.with_commas(digits) } else { digits })
 }
 
-// What `%c` makes of argument `k`. `places`: digits behind the point, or the most letters; -1 when none were said.
-proc sqlite.directive(
-  ref args: vec.Vec(sql.Value), k: i64, c: i64, places: i64
-) -> sqlite.Directive {
-  if c == 'd' || c == 'i' || c == 'u' {
-    sqlite.Directive.directive(sqlite.int_text(sqlite.arg_int(args, k)), true, true)
-  } else if c == 'f' {
-    let n = if places < 0 { 6 } else { std.min(places, 100) };
-    sqlite.Directive.directive(sqlite.fixed(sqlite.arg_real(args, k), n), true, true)
-  } else if c == 's' || c == 'z' {
-    let s = sqlite.arg_text(args, k);
-    if places < 0 {
-      sqlite.Directive.directive(s, true, true)
+// `n` without a sign, in base 8, 10 or 16.
+proc sqlite.in_base(n: i64, base: i64, big: Bool) -> Str {
+  loop (n: i64 = n, out: Str = "") -> Str {
+    // The half of it is not negative.
+    let half = i64.shr_u(n, 1);
+    let up = i64.div(half, std.max(1, i64.shr_s(base, 1)));
+    let digit = n - up * base;
+    let letter = if digit < 10 {
+      '0' + digit
+    } else if big {
+      'A' - 10 + digit
     } else {
-      let t = text.slice(s, 0, sqlite.letter_place(s, 0, places));
-      Str.drop(s);
-      sqlite.Directive.directive(t, true, true)
-    }
-  } else if c == 'q' || c == 'Q' {
-    let v = sqlite.arg(args, k);
-    let s = if sql.is_null(v) && c == 'Q' {
-      "NULL"
-    } else {
-      let t = sqlite.text_of(v);
-      let s = sqlite.doubled("", t, 0);
-      Str.drop(t);
-      if c == 'Q' { Str.push(std.append(Str.push("", '\''), s), '\'') } else { s }
+      'a' - 10 + digit
     };
-    sql.Value.free(v);
-    sqlite.Directive.directive(s, true, true)
+    let out = std.append(text.push_byte("", letter), out);
+    if up == 0 { break(out) } else { continue(up, out) }
+  }
+}
+
+// The number `0.s * 10^point`.
+type sqlite.Rounded : Own { rounded(s: Str, point: i64) }
+
+// The digits of a finite number from zero on, as many of them as SQLite looks at: 18, or 19 from 10^19 on.
+proc sqlite.first_digits(x: f64) -> sqlite.Rounded {
+  if x ==. 0.0 {
+    sqlite.Rounded.rounded("", 1)
+  } else {
+    let mk(d, exp) = float.decimal(f64.to_bits(x));
+    let long = float.to_fixed(x, text.clamp(21 - exp, 0, 350));
+    let dot = option.or(text.find_byte(long, '.', 0), Str.len(long));
+    let from = sqlite.digit_from(long, 0);
+    let point = if from < dot { dot - from } else { dot + 1 - from };
+    let digits = text.append_range(
+      text.slice(long, from, std.max(from, dot)), long, std.max(from, dot + 1), Str.len(long)
+    );
+    Str.drop(long);
+    sqlite.Rounded.rounded(
+      text.truncate(digits, if 19 < point { 19 } else { std.max(18, point) }), point
+    )
+  }
+}
+
+// `n` digits of it. The last one goes up when the next is a 5 or more.
+proc sqlite.rounded_to(x: sqlite.Rounded, n: i64) -> sqlite.Rounded {
+  let rounded(s, point) = x;
+  let up = 0 <= n && '5' <= text.byte_at(s, n);
+  let s = text.truncate(s, std.max(0, n));
+  let r = if up {
+    loop (s: Str = s) -> sqlite.Rounded {
+      let last = Str.len(s) - 1;
+      let b = text.byte_at(s, last);
+      if last < 0 {
+        Str.drop(s);
+        break(sqlite.Rounded.rounded("1", point + 1))
+      } else if b == '9' {
+        continue(text.truncate(s, last))
+      } else {
+        break(sqlite.Rounded.rounded(text.push_byte(text.truncate(s, last), b + 1), point))
+      }
+    }
+  } else {
+    sqlite.Rounded.rounded(s, point)
+  };
+  let rounded(s, point) = r;
+  loop (s: Str = s) -> sqlite.Rounded {
+    let last = Str.len(s) - 1;
+    if text.byte_at(s, last) == '0' {
+      continue(text.truncate(s, last))
+    } else {
+      break(sqlite.Rounded.rounded(s, point))
+    }
+  }
+}
+
+// `%f`, `%e`, `%E`, `%g` and `%G` of a number. With zeros in front, infinity is 9 * 10^999.
+proc sqlite.real_format(value: f64, c: i64, x: sqlite.Flags) -> Str {
+  let short = c == 'g' || c == 'G';
+  let places = if x.places < 0 { 6 } else if short { std.max(1, x.places) } else { x.places };
+  let first = if float.is_finite(value) {
+    sqlite.first_digits(f64.abs(value))
+  } else {
+    sqlite.Rounded.rounded("9", 1000)
+  };
+  let wanted = if c == 'f' { first.point + places } else if short { places } else { places + 1 };
+  let rounded(s, point) = sqlite.rounded_to(first, std.min(wanted, if x.full { 26 } else { 16 }));
+  let exp = point - 1;
+  let small = c == 'e' || c == 'E' || short && (exp < -4 || places - 1 < exp);
+  let places = if !short { places } else if small { places - 1 } else { places - 1 - exp };
+  // How many of the digits stand before the point.
+  let before = if small { 1 } else { point };
+  let digit = fn(ref s: Str, i: i64) => if i in 0..Str.len(s) { text.byte_at(s, i) } else { '0' };
+  let out = if before <= 0 {
+    "0"
+  } else {
+    let whole = for i in 0..before with out: Str = "" { text.push_byte(out, digit(s, i)) };
+    if x.commas { sqlite.with_commas(whole) } else { whole }
+  };
+  let dot = 0 < places || x.other || x.full;
+  let out = if dot { Str.push(out, '.') } else { out };
+  let known = text.clamp(Str.len(s) - before, 0, places);
+  let out = for i in 0..known with out: Str = out { text.push_byte(out, digit(s, before + i)) };
+  let out = std.append(out, sqlite.repeated("0", places - known));
+  let cut = dot && (if short { !x.other } else { x.full });
+  let out = if cut {
+    let out = loop (out: Str = out) -> Str {
+      let last = Str.len(out) - 1;
+      if text.byte_at(out, last) == '0' { continue(text.truncate(out, last)) } else { break(out) }
+    };
+    let last = Str.len(out) - 1;
+    if text.byte_at(out, last) != '.' {
+      out
+    } else if x.full {
+      Str.push(out, '0')
+    } else {
+      text.truncate(out, last)
+    }
+  } else {
+    out
+  };
+  Str.drop(s);
+  let out = if small {
+    let e = sqlite.push_exponent("", exp);
+    let big = c == 'E' || c == 'G';
+    let r = text.append_range(Str.push(out, if big { 'E' } else { 'e' }), e, 1, Str.len(e));
+    Str.drop(e);
+    r
+  } else {
+    out
+  };
+  let sign = if value <. 0.0 { '-' } else { x.sign };
+  let sign = if sign == 0 { "" } else { text.push_byte("", sign) };
+  let room = if x.zero && !x.left { x.width - Str.len(sign) - Str.len(out) } else { 0 };
+  std.append(std.append(sign, sqlite.repeated("0", room)), out)
+}
+
+// `s` up to `n` letters or bytes; all when `n` is negative.
+proc sqlite.some_of(s: Str, n: i64, letters: Bool) -> Str {
+  let whole = option.or(text.find_byte(s, 0, 0), Str.len(s));
+  let end = if n < 0 {
+    whole
+  } else {
+    std.min(whole, if letters { sqlite.letter_place(s, 0, n) } else { n })
+  };
+  text.truncate(s, end)
+}
+
+// `s` with each `quote` in it twice.
+proc sqlite.twice(ref s: Str, quote: i64) -> Str {
+  for i in 0..Str.len(s) with out: Str = "" {
+    let b = text.byte_at(s, i);
+    let out = text.push_byte(out, b);
+    if b == quote { text.push_byte(out, b) } else { out }
+  }
+}
+
+type sqlite.Directive : Own { directive(s: Str, good: Bool, used: Bool) }
+
+// What `%` with the letter `c` makes of argument `k`.
+proc sqlite.directive(
+  ref args: vec.Vec(sql.Value), k: i64, c: i64, x: sqlite.Flags
+) -> sqlite.Directive {
+  let of = fn(s: Str) => sqlite.Directive.directive(s, true, true);
+  if c == 'd' || c == 'i' || c == 'r' {
+    let n = sqlite.arg_int(args, k);
+    let sign = if n < 0 { "-" } else if x.sign == 0 { "" } else { text.push_byte("", x.sign) };
+    let digits = sqlite.in_base(if n < 0 { -n } else { n }, 10, false);
+    let end = Str.len(digits);
+    let last = text.byte_at(digits, end - 1);
+    let digits = if c != 'r' {
+      digits
+    } else {
+      let teen = text.byte_at(digits, end - 2) == '1';
+      std.append(
+        digits,
+        if teen {
+          "th"
+        } else if last == '1' {
+          "st"
+        } else if last == '2' {
+          "nd"
+        } else if last == '3' {
+          "rd"
+        } else {
+          "th"
+        },
+      )
+    };
+    of(
+      sqlite.in_width(sqlite.whole_text(sign, digits, x with { commas = x.commas && c != 'r' }), x)
+    )
+  } else if c == 'u' || c == 'x' || c == 'X' || c == 'o' || c == 'p' {
+    let n = sqlite.arg_int(args, k);
+    // Only decimal numbers get commas.
+    let x = x with { commas = x.commas && c == 'u' };
+    let base = if c == 'u' { 10 } else if c == 'o' { 8 } else { 16 };
+    let digits = sqlite.whole_text("", sqlite.in_base(n, base, c == 'X' || c == 'p'), x);
+    let before = if !x.other || n == 0 || c == 'u' {
+      ""
+    } else if c == 'o' {
+      "0"
+    } else if c == 'X' {
+      "0X"
+    } else {
+      "0x"
+    };
+    of(sqlite.in_width(std.append(before, digits), x))
+  } else if c in "feEgG" {
+    let v = sqlite.arg_real(args, k);
+    if float.is_nan(v) {
+      of(sqlite.in_width(if x.zero { "null" } else { "NaN" }, x))
+    } else if float.is_finite(v) || x.zero {
+      of(sqlite.in_width(sqlite.real_format(v, c, x), x))
+    } else {
+      let sign = if v <. 0.0 { '-' } else { x.sign };
+      of(
+        sqlite.in_width(std.append(if sign == 0 { "" } else { text.push_byte("", sign) }, "Inf"), x)
+      )
+    }
+  } else if c == 's' || c == 'z' {
+    of(sqlite.in_width(sqlite.some_of(sqlite.arg_text(args, k), x.places, x.full), x))
+  } else if c == 'q' || c == 'Q' || c == 'w' {
+    let none = sqlite.arg_null(args, k);
+    let t = if !none { sqlite.arg_text(args, k) } else if c == 'Q' { "NULL" } else { "(NULL)" };
+    let t = sqlite.some_of(t, x.places, x.full);
+    let s = sqlite.twice(t, if c == 'w' { '"' } else { '\'' });
+    Str.drop(t);
+    of(sqlite.in_width(if c == 'Q' && !none { Str.push(std.append("'", s), '\'') } else { s }, x))
   } else if c == 'c' {
     let s = sqlite.arg_text(args, k);
-    let t = text.slice(s, 0, sqlite.letter_end(s, 0));
+    let one = if s == "" { "\0" } else { text.slice(s, 0, sqlite.letter_end(s, 0)) };
     Str.drop(s);
-    sqlite.Directive.directive(t, true, true)
-  } else if c == 'x' || c == 'X' {
-    let s = text.push_hex("", sqlite.arg_int(args, k));
-    let i = sqlite.first_hex(s, 0);
-    let t = text.slice(s, i, Str.len(s));
-    Str.drop(s);
-    let u = if c == 'X' { sqlite.upper_from("", t, 0) } else { Str.clone(t) };
-    Str.drop(t);
-    sqlite.Directive.directive(u, true, true)
+    let r = sqlite.repeated(one, std.max(1, x.places));
+    Str.drop(one);
+    of(sqlite.in_width(r, x with { full = true }))
   } else if c == '%' {
-    sqlite.Directive.directive("%", true, false)
+    sqlite.Directive.directive(sqlite.in_width("%", x), true, false)
+  } else if c == 'n' {
+    sqlite.Directive.directive("", true, false)
   } else {
     sqlite.Directive.directive("", false, false)
   }
 }
 
-// `format('%05d %-10s %.2f', ..)`: d, i, u, f, s, z, q, Q, c, x, X and %, with `-`, `0`, `+`, `,`, a width and a precision.
+// A number in a format: what it is, where it ends, and which argument comes next. `*` is an argument.
+type sqlite.Measure { measure(n: i64, to: i64, k: i64) }
+
+proc sqlite.measure(ref f: Str, i: i64, ref args: vec.Vec(sql.Value), k: i64) -> sqlite.Measure {
+  if text.byte_at(f, i) == '*' {
+    let n = sqlite.arg_int(args, k);
+    // Numbers of C with 32 bits.
+    sqlite.Measure.measure(i64.shr_s(i64.shl(n, 32), 32), i + 1, k + 1)
+  } else {
+    let to = sqlite.end_of_digits(f, i);
+    let n = loop (i: i64 = i, n: i64 = 0) -> i64 {
+      if i < to {
+        continue(i + 1, i64.and(n * 10 + text.byte_at(f, i) - '0', 2147483647))
+      } else {
+        break(n)
+      }
+    };
+    sqlite.Measure.measure(n, to, k)
+  }
+}
+
+// `format('%05d %-10s %.2f', ..)`: d, i, u, x, X, o, r, f, e, E, g, G, s, z, q, Q, w, c, p, n and %, with `-`, `0`, `+`, a blank, `,`, `#`, `!`, a
+// width and a precision. As in SQLite the text ends before a letter that is none of these, and one that would have more than
+// 1,000,000,000 bytes is null.
 proc sqlite.format(ref args: vec.Vec(sql.Value)) -> sql.Value {
-  let f = sqlite.arg_text(args, 0);
+  let f = sqlite.some_of(sqlite.arg_text(args, 0), -1, false);
+  let most = 1000000000;
   let r = loop (i: i64 = 0, k: i64 = 1, out: Str = "") -> sql.Value {
     let b = text.byte_at(f, i);
-    if b < 0 {
+    if most < Str.len(out) {
+      Str.drop(out);
+      break(sql.Value.null)
+    } else if b < 0 {
       break(sql.Value.text(out))
     } else if b != '%' {
-      continue(i + 1, k, text.push_byte(out, b))
+      let next = option.or(text.find_byte(f, '%', i), Str.len(f));
+      continue(next, k, text.append_range(out, f, i, next))
+    } else if text.byte_at(f, i + 1) < 0 {
+      break(sql.Value.text(Str.push(out, '%')))
     } else {
       let j = loop (j: i64 = i + 1) -> i64 {
-        if text.byte_at(f, j) in "-0+, " { continue(j + 1) } else { break(j) }
+        if text.byte_at(f, j) in "-0+, #!" { continue(j + 1) } else { break(j) }
       };
-      let flags = text.slice(f, i + 1, j);
-      let w = sqlite.end_of_digits(f, j);
-      let width = option.or(sqlite.scanned_int(f, j, w), 0);
+      let has = text.slice(f, i + 1, j);
+      // The last one of them counts.
+      let sign = for n in 0..Str.len(has) with sign: i64 = 0 {
+        if text.byte_at(has, n) in "+ " { text.byte_at(has, n) } else { sign }
+      };
+      let measure(width, w, k) = sqlite.measure(f, j, args, k);
       let dot = text.byte_at(f, w) == '.';
-      let e = if dot { sqlite.end_of_digits(f, w + 1) } else { w };
-      let places = if dot { option.or(sqlite.scanned_int(f, w + 1, e), 0) } else { -1 };
-      let directive(s, good, used) = sqlite.directive(args, k, text.byte_at(f, e), places);
-      let number = text.byte_at(f, e) in "diuf";
-      let plus = number && text.contains(flags, "+") && text.byte_at(s, 0) != '-';
-      let s = if plus { std.append("+", s) } else { s };
-      let left = text.contains(flags, "-");
-      let zero = number && text.contains(flags, "0");
-      let commas = number && text.contains(flags, ",");
-      let real = text.byte_at(f, e) == 'f';
-      Str.drop(flags);
-      // The zeros of a whole number get commas, too; those of a real one do not.
-      let s = if commas && zero && !real { sqlite.padded(s, width, false, true) } else { s };
-      let s = if commas { sqlite.with_commas(s) } else { s };
-      if good {
-        continue(
-          e + 1, if used { k + 1 } else { k }, std.append(out, sqlite.padded(s, width, left, zero))
-        )
+      let measure(places, e, k) = if dot {
+        sqlite.measure(f, w + 1, args, k)
       } else {
-        Str.drop(s);
-        // SQLite ends here.
-        break(sql.Value.text(out))
+        sqlite.Measure.measure(-1, w, k)
+      };
+      let e = if text.byte_at(f, e) == 'l' { e + 1 } else { e };
+      let e = if text.byte_at(f, e) == 'l' && text.byte_at(f, e - 1) == 'l' { e + 1 } else { e };
+      let x = sqlite.Flags.flags(
+        text.contains(has, "-") || width < 0, text.contains(has, "0"), text.contains(has, ","),
+        text.contains(has, "#"), text.contains(has, "!"), sign,
+        if width < 0 { -width } else { width }, if dot && places < 0 { -places } else { places }
+      );
+      Str.drop(has);
+      if most < x.width || most < x.places {
+        Str.drop(out);
+        break(sql.Value.null)
+      } else {
+        let directive(s, good, used) = sqlite.directive(args, k, text.byte_at(f, e), x);
+        let out = std.append(out, s);
+        if good {
+          continue(e + 1, if used { k + 1 } else { k }, out)
+        } else {
+          // SQLite ends here.
+          break(sql.Value.text(out))
+        }
       }
     }
   };
@@ -1506,7 +1771,7 @@ proc sqlite.format(ref args: vec.Vec(sql.Value)) -> sql.Value {
 
 fn sqlite.math_value(x: f64) -> sql.Value { sqlite.real_value(x) }
 
-// The greatest or least of all, null when one of them is.
+// The greatest or least of all, null when one of them is. Of equal ones `max` takes the first and `min` the last, as in SQLite.
 fn sqlite.extreme(
   ref args: vec.Vec(sql.Value), i: i64, best: i64, sign: i64, by: sqlite.Collation
 ) -> i64
@@ -1515,7 +1780,8 @@ fn sqlite.extreme(
     if sql.is_null(args[i]) {
       -1
     } else if best in 0..vec.len(args) {
-      let better = 0 < sign * sqlite.compare(args[i], args[best], by);
+      let c = sqlite.compare(args[i], args[best], by);
+      let better = if sign < 0 { c <= 0 } else { 0 < c };
       sqlite.extreme(args, i + 1, if better { i } else { best }, sign, by)
     } else {
       sqlite.extreme(args, i + 1, i, sign, by)

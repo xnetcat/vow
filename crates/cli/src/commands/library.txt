@@ -12,7 +12,7 @@ deque: Deque new of_vec len push_back push_front pop_front pop_back get swap fol
 derive: Data Ctor Field Term Attr Param Made has value code can quote applied binders fresh mentions
 encoding: hex unhex base64 base64url unbase64 unbase64url percent unpercent form unform is_utf8 chars of_chars count repaired
 env: args var
-fs: read write append_text open create create_new append exists metadata Metadata list create_dir create_dir_all remove remove_dir rename copy_all seek join Files
+fs: read write append_text open create create_new append exists metadata Metadata list create_dir create_dir_all remove remove_dir rename copy_all seek join read_link resize lock find_lock Files
 fun: Proc Once new call drop once run drop_once
 hash: add of_bool of_float of_vec of_list of_option
 heap: Heap new len push pop of_vec to_vec free

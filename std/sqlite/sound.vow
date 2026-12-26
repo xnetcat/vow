@@ -123,6 +123,11 @@ proc sqlite.audit_tree(
             continue(i + 1, a, h)
           }
         } else {
+          let a = if sqlite.is_well_so_far(a) && !sqlite.is_exact(page, usable, top) {
+            sqlite.note(a, $"page {n} has not as much room as it says")
+          } else {
+            a
+          };
           break(sqlite.High.high(a, height + 1))
         }
       }

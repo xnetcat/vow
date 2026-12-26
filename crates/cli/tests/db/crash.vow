@@ -1,4 +1,5 @@
-// A crash after every change of the disk while SQL runs: crash2 LOG SEEDS TURNS.
+// A crash after every change of the disk while SQL runs: crash LOG SEEDS TURNS DIES. With DIES only the program ends there, with
+// nothing synced that was not, another one goes on with its files, and the power fails after a few changes of that one.
 import "std/sqlite.vow";
 import "std/env.vow";
 fn sql.is_text(ref v: sql.Value, ref x: Str) -> Bool {
@@ -30,8 +31,8 @@ proc number(ref c: sql.Conn, ref q: Str) -> i64 {
     },
   }
 }
-// How many transfers were reported as done.
-proc work(ref w: disk.World, wal: Bool, n: i64) -> i64 {
+// How many transfers were reported as done; -1 if `own` and none of them by this program, that only found them.
+proc work(ref w: disk.World, wal: Bool, n: i64, own: Bool) -> i64 {
   match sqlite.open_on(disk.fake(w, "a.db")) {
     error(e) => {
       Str.drop(sql.message(e));
@@ -55,7 +56,7 @@ proc work(ref w: disk.World, wal: Bool, n: i64) -> i64 {
             let q = $"begin immediate; update acc set n = n - 3, pad = substr(pad, 2) where id = {a}; update acc set n = n + 3, pad = pad || '{j}' where id = {b}; insert into log values({j}, {a}, {b}, 'transfer ' || {j}); delete from log where id = -1; commit";
             let ok = did(c, q);
             Str.drop(q);
-            if ok { continue(j + 1) } else { break(j) }
+            if ok { continue(j + 1) } else { break(if own && j == from { -1 } else { j }) }
           } else {
             break(j)
           }
@@ -120,6 +121,7 @@ proc main() -> i64 {
   let ws = text.nth(args, 0, "0");
   let ss = text.nth(args, 1, "1");
   let ts = text.nth(args, 2, "4");
+  let ds = text.nth(args, 3, "0");
   text.drop_list(args);
   let wal = ws == "1";
   let seeds = option.or(text.parse_i64(ss), 1);
@@ -127,8 +129,10 @@ proc main() -> i64 {
   Str.drop(ws);
   Str.drop(ss);
   Str.drop(ts);
+  let dies = ds == "1";
+  Str.drop(ds);
   let w = disk.world();
-  let d = work(w, wal, turns);
+  let d = work(w, wal, turns, false);
   let all = disk.changes(w);
   let s = state(w);
   disk.world_drop(w);
@@ -137,7 +141,16 @@ proc main() -> i64 {
     for seed in 0..seeds with bad: i64 = bad {
       let w = disk.world();
       disk.stop_after(w, n);
-      let done = work(w, wal, turns);
+      let done = work(w, wal, turns, false);
+      let done = if dies {
+        disk.stop_after(w, if seed == 0 { -1 } else { i64.rem(seed * 5 + n, 23) });
+        // What it says is done has to be there too.
+        std.max(
+          done, if i64.and(seed, 1) == 0 { work(w, wal, 1, true) } else { std.min(state(w), -1) }
+        )
+      } else {
+        done
+      };
       disk.crash(w, seed * 1000003 + n);
       if i64.and(seed, 1) == 1 {
         disk.stop_after(w, i64.and(seed * 7 + n, 7));
@@ -146,8 +159,10 @@ proc main() -> i64 {
       }
       let s = state(w);
       // Before the first commit was reported there may be no tables, or empty ones.
-      let good = if done < 0 { s == -1 || s == 0 } else { s == done || s == done + 1 };
-      let after = if good { work(w, wal, 2) } else { 0 };
+      // Each program may have ended between a commit and its report.
+      let most = std.max(done, 0) + if dies { 2 } else if done < 0 { 0 } else { 1 };
+      let good = (if done < 0 { -1 } else { done }) <= s && s <= most;
+      let after = if good { work(w, wal, 2, false) } else { 0 };
       let s2 = if good { state(w) } else { 0 };
       let fine = good && after == std.max(s, 0) + 2 && s2 == after;
       if !fine {

@@ -1,4 +1,4 @@
-// redissh ADDRESS: each line is a command, its parts with tabs between them; `\all` .. `\end` sends many at once, `\together` .. `\end` as one.
+// redissh ADDRESS: each line is a command, its parts with tabs between them; `\set KEY VALUE MS` is `redis.set`; `\all` .. `\end` sends many at once, `\together` .. `\end` as one.
 import "std/redis.vow";
 import "std/env.vow";
 import "std/io.vow";
@@ -102,6 +102,17 @@ proc main() -> i64 {
           ok => print_line("ok"),
           error(e) => error(e),
         }
+        Next.next(q, mode)
+      } else if a == "\\set" {
+        let v = if 2 < vec.len(w) { Str.clone(w[2]) } else { "" };
+        let ms = if 3 < vec.len(w) { Str.clone(w[3]) } else { "0" };
+        vec.free_all(w, Str.drop);
+        match redis.set(c, b, v, option.or(text.parse_i64(ms), 0)) {
+          ok => print_line("ok"),
+          error(e) => error(e),
+        }
+        Str.drop(v);
+        Str.drop(ms);
         Next.next(q, mode)
       } else if a == "\\many" {
         vec.free_all(w, Str.drop);

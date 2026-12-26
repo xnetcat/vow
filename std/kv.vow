@@ -313,7 +313,9 @@ proc kv.begin(ref d: disk.Disk, file: i64, turn: i64) -> io.Done {
 
 fn kv.refused(e: kv.Error) -> kv.Opened { kv.Opened.error(e) }
 
-proc kv.take(d: disk.Disk, file: i64, lock: i64, side: i64, turn: i64) -> kv.Opened {
+// `old`: the other file, or -1. It goes when this one is on the disk for certain, with its name: whoever wrote it may have ended
+// before that.
+proc kv.take(d: disk.Disk, file: i64, lock: i64, side: i64, turn: i64, old: i64) -> kv.Opened {
   match kv.load(d, file) {
     error(e) => {
       disk.drop(d);
@@ -333,17 +335,33 @@ proc kv.take(d: disk.Disk, file: i64, lock: i64, side: i64, turn: i64) -> kv.Ope
           disk.sync(d, file)
         },
       };
+      let r = match r {
+        error(code) => io.Done.error(code),
+        ok => disk.sync_names(d),
+      };
       match r {
         error(code) => {
           kv.free_keys(keys);
           disk.drop(d);
           kv.refused(kv.Error.io(code))
         },
-        ok => kv.Opened.ok(
-          kv.Db.db(
-            shared.new(kv.State.state(d, file, lock, side, turn, end, end, live, 0, false, keys))
-          ),
-        ),
+        ok => {
+          let d = if 0 <= old {
+            let d = disk.close(d, old);
+            let name = kv.name(1 - side);
+            // It can come back after a crash. Then the turn in its head tells that it is the older one.
+            disk.remove(d, name);
+            Str.drop(name);
+            d
+          } else {
+            d
+          };
+          kv.Opened.ok(
+            kv.Db.db(
+              shared.new(kv.State.state(d, file, lock, side, turn, end, end, live, 0, false, keys))
+            ),
+          )
+        },
       }
     },
   }
@@ -392,7 +410,7 @@ proc kv.open_on(d: disk.Disk) -> kv.Opened {
                     kv.refused(kv.Error.io(code))
                   },
                   ok(a) => match kv.begin(d, a, 1) {
-                    ok => kv.take(d, a, lock, 0, 1),
+                    ok => kv.take(d, a, lock, 0, 1, -1),
                     error(code) => {
                       disk.drop(d);
                       kv.refused(kv.Error.io(code))
@@ -407,13 +425,7 @@ proc kv.open_on(d: disk.Disk) -> kv.Opened {
               // The newer file is whole. The other one is what it was made from, or a copy that was not finished.
               let side = if a_turn < b_turn { 1 } else { 0 };
               let old = if side == 0 { b } else { a };
-              let d = disk.close(d, old);
-              let name = kv.name(1 - side);
-              if 0 <= old {
-                disk.remove(d, name);
-              }
-              Str.drop(name);
-              kv.take(d, if side == 0 { a } else { b }, lock, side, std.max(a_turn, b_turn))
+              kv.take(d, if side == 0 { a } else { b }, lock, side, std.max(a_turn, b_turn), old)
             }
           },
         },

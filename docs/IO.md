@@ -117,6 +117,7 @@ pipe has gone.
 | `fs.open`, `fs.create`, `fs.create_new`, `fs.append` | a handle; `create_new` fails when the file is there |
 | `fs.copy(from, to)`, `fs.copy_all(from, to)` | by path, and between handles; a file is never copied onto itself |
 | `fs.seek`, `fs.position`, `fs.seek_end`, `fs.sync` | on handles of files |
+| `fs.read_link(path)` | where a symbolic link leads, as it is written there |
 | `fs.resize(h, size)` | cuts a file or fills it with zeros |
 | `fs.lock(h, kind, first, count)`, `fs.find_lock` | locks on some bytes of a file, against other processes: `read`, `write` or `none`; not in WebAssembly |
 | `fs.sync_path(path)` | `fs.sync` for a file or a directory by its path |
@@ -285,7 +286,7 @@ On macOS the error numbers are those of Linux. What the system does differently 
 
 ## What is trusted
 
-The declarations with `builtin` in the modules are believed, not proved. There are 44 and the type `io.Handle`. Each does one operation of the system
+The declarations with `builtin` in the modules are believed, not proved. There are 45 and the type `io.Handle`. Each does one operation of the system
 or one step on a string, and its comment says why it is safe:
 
 - The system gets the start of a `Bytes` or `Str` that the program holds, and an offset. The declaration demands proofs that the offset and the

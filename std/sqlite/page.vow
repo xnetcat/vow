@@ -529,3 +529,14 @@ fn sqlite.is_whole(ref p: Str, usable: i64, top: i64) -> Bool {
     false
   }
 }
+
+// Whether the cells of a page, the holes and the bytes that are too few for a hole are all that is behind the place where, as its
+// head says, the cells begin.
+fn sqlite.is_exact(ref p: Str, usable: i64, top: i64) -> Bool {
+  let from = sqlite.cells_from(p, top);
+  let hole = sqlite.u16(p, top + 1);
+  let used = sqlite.cells_size(p, usable, top, 0, sqlite.cells(p, top), from, 0);
+  let holes = if hole == 0 || from <= hole { sqlite.holes_size(p, usable, hole, 0) } else { -1 };
+  sqlite.is_whole(p, usable, top) && 0 <= used && 0 <= holes
+    && used + holes + sqlite.u8(p, top + 7) == usable - from
+}

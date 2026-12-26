@@ -1,4 +1,5 @@
-// A crash after every change of the disk while a store is written and copied: crash3 LATER SEEDS TURNS.
+// A crash after every change of the disk while a store is written and copied: crash_kv LATER SEEDS TURNS DIES. With DIES only the
+// program ends there, with nothing synced that was not, another one goes on, and the power fails after a few changes of that one.
 import "std/kv.vow";
 import "std/env.vow";
 fn ok(d: kv.Done) -> Bool {
@@ -80,6 +81,7 @@ proc main() -> i64 {
   let ws = text.nth(args, 0, "0");
   let ss = text.nth(args, 1, "1");
   let ts = text.nth(args, 2, "9");
+  let ds = text.nth(args, 3, "0");
   text.drop_list(args);
   let later = ws == "1";
   let seeds = option.or(text.parse_i64(ss), 1);
@@ -87,6 +89,8 @@ proc main() -> i64 {
   Str.drop(ws);
   Str.drop(ss);
   Str.drop(ts);
+  let dies = ds == "1";
+  Str.drop(ds);
   let all = {
     let w = disk.world();
     work(w, later, 1, turns);
@@ -108,6 +112,13 @@ proc main() -> i64 {
       let w = disk.world();
       disk.stop_after(w, n);
       let done = work(w, later, 1, turns);
+      let done = if dies {
+        // What it says is done has to be there too, and what it found.
+        disk.stop_after(w, if seed == 0 { -1 } else { i64.rem(seed * 5 + n, 11) });
+        std.max(done, work(w, false, done + 1, 1))
+      } else {
+        done
+      };
       disk.crash(w, seed * 1000003 + n);
       if i64.and(seed, 1) == 1 {
         disk.stop_after(w, i64.and(seed * 7 + n, 7));

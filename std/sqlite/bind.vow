@@ -1455,8 +1455,59 @@ proc sqlite.renamed(v: vec.Vec(sqlite.Info), ref names: vec.Vec(Str)) -> sqlite.
   }
 }
 
+// The columns of a query as others see them. What `sqlite.compared` found for one without a collation of its own counts only inside.
 fn sqlite.plan_columns(ref b: sqlite.Binder, n: i64) -> vec.Vec(sqlite.Info) {
-  if n in 0..vec.len(b.plans) { sqlite.clone_infos(b.plans[n].columns) } else { vec.new() }
+  if n in 0..vec.len(b.plans) {
+    vec.fold(
+      b.plans[n].columns, vec.new(sqlite.Info),
+      fn(out, ref x) => vec.push(
+        out,
+        sqlite.Info.info(
+          Str.clone(x.name), x.affinity,
+          if x.level == 0 { sqlite.Collation.binary } else { x.collation }, x.level
+        ),
+      ),
+    )
+  } else {
+    vec.new()
+  }
+}
+
+// The collation of column `i` in the first of the joined queries that has one for it.
+proc sqlite.first_said(
+  ref b: sqlite.Binder, ref parts: vec.Vec(sqlite.Part), i: i64
+) -> sqlite.Collation {
+  loop (k: i64 = 0) -> sqlite.Collation where 0 <= k {
+    if k < vec.len(parts) {
+      let n = parts[k].select;
+      if n in 0..vec.len(b.plans) && i in 0..vec.len(b.plans[n].columns)
+        && 0 < b.plans[n].columns[i].level {
+        break(b.plans[n].columns[i].collation)
+      } else {
+        continue(k + 1)
+      }
+    } else {
+      break(sqlite.Collation.binary)
+    }
+  }
+}
+
+// How rows of joined queries are compared: `select 'A' union select name from t` as `name` is.
+proc sqlite.compared(
+  ref b: sqlite.Binder, ref parts: vec.Vec(sqlite.Part), v: vec.Vec(sqlite.Info)
+) -> vec.Vec(sqlite.Info) {
+  let out = loop (i: i64 = 0, out: vec.Vec(sqlite.Info) = vec.new()) -> vec.Vec(sqlite.Info)
+    where 0 <= i {
+    if i < vec.len(v) {
+      let by = if v[i].level == 0 { sqlite.first_said(b, parts, i) } else { v[i].collation };
+      let x = sqlite.Info.info(Str.clone(v[i].name), v[i].affinity, by, v[i].level);
+      continue(i + 1, vec.push(out, x))
+    } else {
+      break(out)
+    }
+  };
+  vec.free_all(v, sqlite.Info.free);
+  out
 }
 
 // A query of which one row is enough stops after it.
@@ -2787,6 +2838,7 @@ rec {
         }
       };
       let b = if recursive { sqlite.drop_loop(b) } else { b };
+      let columns = sqlite.compared(b, parts, columns);
       let sorts(b, order) = sqlite.bind_result_order(b, q[n].order, columns);
       let b = if recursive && 0 < vec.len(order) {
         sqlite.refuse(b, sql.Kind.unsupported, "`order by` in a recursive query is not supported")

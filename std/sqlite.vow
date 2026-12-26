@@ -398,18 +398,7 @@ proc sqlite.set_mode(st: sqlite.State, wal: Bool) -> sqlite.State {
     },
   );
   sqlite.stop(st, true);
-  if !wal && sqlite.fine(st.w.db) {
-    sqlite.on_pager(st, proc(p) => {
-      let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
-      let d = disk.close(d, m.log.file);
-      disk.remove(d, "-wal");
-      sqlite.no_frames(
-        sqlite.Pager.pager(
-          d, m with { log = sqlite.no_log() }, pages, dirty, frames, saves, fault, vetted
-        ),
-      )
-    })
-  }
+  if !wal && sqlite.fine(st.w.db) { sqlite.on_pager(st, sqlite.remove_log) }
   st
 }
 
@@ -1080,8 +1069,12 @@ proc sqlite.answer(st: sqlite.State, a: sql.Ask) -> shared.Did(sqlite.State, sql
 // ----- Opening -----
 
 proc sqlite.conn_of(p: sqlite.Pager) -> sql.Opened {
-  // The head of the file says whether it is a database. When others keep us waiting, the first query finds out.
+  // The head of the file says whether it is a database. When others are at it, the first query finds out, which waits as long as
+  // `pragma busy_timeout` says by then.
+  let wait = p.m.wait;
+  let p = p with { m = p.m with { wait = 0 } };
   let p = if sqlite.ok(p) { sqlite.begin(p, false) } else { p };
+  let p = p with { m = p.m with { wait = wait } };
   let p = if sqlite.ok(p) {
     sqlite.end(p)
   } else if sqlite.is_busy(p) {

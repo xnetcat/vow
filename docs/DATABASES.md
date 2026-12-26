@@ -92,7 +92,8 @@ proc move(ref c: sql.Conn, from: i64, to: i64, sum: i64) -> sql.Result(Unit) {
 `sql.begin(c)` turns a connection into a `sql.Tx`, which has to be used exactly once: a program that forgets `sql.commit` or `sql.rollback` does not compile. If the
 error of a commit has the kind `lost`, the connection broke while the answer was on its way, and only a look at the rows says whether the changes were kept.
 
-`sql.migrate(c, steps)` runs the steps that a database has not had yet, each in a transaction. It refuses a step whose text was changed after it ran.
+`sql.migrate(c, steps)` runs the steps that a database has not had yet, each in a transaction. It refuses a step whose text was changed after it ran. Several processes may
+call it at the same time: each step is run by one of them, and the others wait.
 
 A pool (`sql.pool_new`) opens connections when they are needed. A function that says `needs sql.Source` takes its connections from the pool that the program gives it
 with `provide`. A test gives it `sql.pool_of(sqlite.memory())`.
@@ -104,11 +105,24 @@ The files are those of SQLite 3, in both directions, with a rollback journal or 
 
 - **Not supported**, each with an error that says so: triggers, window functions, `right join`, tables `without rowid`, virtual tables such as full text search, and
   text in UTF-16.
-- **Other than in the C library:** foreign keys are checked unless `pragma foreign_keys = off`, and a missing parameter is an error.
+- **Other than in the C library:** foreign keys are checked unless `pragma foreign_keys = off`, and a missing parameter is an error. `begin exclusive` is `begin immediate`:
+  others can read until the commit.
   A subquery in `update` sees the table as it was before the statement, where the C library shows it rows that are changed already. When several rows of
   `update .. from` match, SQLite does not say which one counts, and it can be another one here.
+- **Other results:** the last digits of a sum of real numbers; `sum` is an error when the whole numbers go over 64 bits, also when a real one follows; `1 or abs(-9223372036854775808)` is 1 and
+  no error; dates before the year 0 are null; `substr` with positions near the greatest number; `like` and `glob` on text that is not UTF-8; `printf('%.0f', 1.6)` is 2, as in SQLite 3.46, and
+  digits behind the 17th that `!` asks for; the numbers of new rows after the greatest one was used; the order of rows without `order by`, and what depends on it: which row wins when
+  `update .. from` finds several, and which of `1` and `1.0` or `a` and `A` stands for a group. `insert or fail` and `insert or rollback` are errors, and so is a function that this module
+  does not have, such as `degrees`.
+- **Two errors of SQLite 3.45.1 are not here:** `1 in (select a from t)` is null when `t` has a null and no 1, also with an index on `a desc` (0 there), and `pragma integrity_check` does not
+  complain about a `not null` column with a default that `alter table` added.
+- **Deferred foreign keys** (`deferrable initially deferred`) are checked when the transaction commits. While a row still misses its partner, `create`, `drop` and `alter table` are refused.
 - **Several processes.** They can use one file, also together with programs that use the C library. One writes at a time. In the mode `wal` readers wait for each other too, because
-  the shared memory of SQLite is not used. `pragma busy_timeout = 5000` says how many milliseconds to wait.
+  the shared memory of SQLite is not used. `pragma busy_timeout = 5000` says how many milliseconds to wait. For the same reason a program with the C library that has a file in the mode
+  `wal` open keeps this module out, for reading too: the answer is `busy` until it closes the file. With a rollback journal both take turns.
+- **Files beside the database** (`-journal`, `-wal`) have the mode of the database, less what the umask of the process takes away. A symbolic link is followed first, so they stand beside the
+  file that it leads to.
+- **Memory.** A transaction keeps the pages that it changed in memory until it commits, about three times their size: an update of 100,000 pages of 4096 bytes took 1.2 GB. Divide a larger one.
 - **Speed.** Slower than the C library, most of all when writing. Instructions on a table of 200,000 rows, as a multiple of what the shell of SQLite 3.45.1 needs: sorting 0.5,
   groups 1.4, lookups by key 2.9, sums 4.3, `create index` 4.2, joins 7.4, inserting 8.4, deleting 9.7, updating 13.
 
@@ -130,6 +144,9 @@ and `postgres.listen`, `postgres.notify` and `postgres.wait`.
 
 - `?` becomes `$1`; `??` is the operator `?` of Postgres.
 - Whole numbers, `bool`, real numbers and `bytea` have types of their own. All other types come as the text that Postgres prints, so `numeric` keeps its digits.
+- `connect_timeout` in the address is the time to connect, in seconds, and 10 when nothing is said. A query may take as long as it wants, unless the options of `postgres.connect` have a `wait`.
+- A user or a password with one of the characters `@ : / ? # [ ] %` is written with `%40` and so on in an address. An error never shows a part of the address that can belong to it.
+- **Limits:** 1 GB for a statement or a parameter, as in the server, 600,000 rounds of SCRAM, and 65,536 notifications that nobody has asked for with `postgres.wait`. More is an error.
 - TLS is used unless the server is on this machine; `sslmode` in the address says otherwise. The certificate is always checked. A password is proved with SCRAM-SHA-256, and sent as
   it is only over TLS. MD5 is refused.
 - **Not supported:** Unix sockets, cancelling a query, channel binding, and sending several queries at once.
@@ -147,7 +164,8 @@ proc visit(ref c: redis.Conn, ref who: Str) -> redis.Got {
 ```
 
 `redis.ask(c, command)` sends any command. `redis.all` sends many at once, and `redis.together` runs them as one transaction. `redis.subscribe` and `redis.wait` receive
-messages. Clusters and sentinels are not supported. This client was tested against a server that the tests script, and not against Redis itself.
+messages. A connection that has subscribed takes only commands about subscriptions, as Redis has it. A command that has no answer or several, such as `monitor` or `subscribe a b`, is refused before it
+is sent. Connecting takes at most 10 seconds, unless the options of `redis.connect` say otherwise. 65,536 messages wait at most for `redis.wait`. Clusters and sentinels are not supported. This client was tested against a server that the tests script, and not against Redis itself.
 
 ## Keys and values in a file
 
@@ -165,5 +183,12 @@ the file. One program has a store open at a time, and its threads share it with 
 
 ## What a crash leaves
 
-`std/sqlite.vow` and `std/kv.vow` keep every change that they reported as done. The tests stop the disk of `std/fake.vow` after each single change of a file, drop some of what
-was not synced, open the file again and compare. What stays after a crash rests on the system and the disk doing what `fsync` promises.
+What `std/sqlite.vow` and `std/kv.vow` reported as done is there after a power failure. `kv.write_later` is the exception: it reports before the disk has the change. The next `kv.write`, also an empty
+one, or `kv.sync` makes it certain. This rests on the system and the disk doing what `fsync` promises. On macOS it is `F_FULLFSYNC`.
+
+- A new file also needs its directory synced. A file system that has no such operation says so, and that counts as done. A directory that the program may write and not read is an error,
+  because nothing can be said about the file then.
+- Every commit is synced: `pragma synchronous` has the value `full` and takes no other.
+
+The tests stop the disk of `std/disk.vow` after each single change of a file, drop some of what was not synced, open the file again and compare. They do the same when only the program ended there and
+another one was at the file when the power failed.
