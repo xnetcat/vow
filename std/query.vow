@@ -79,14 +79,28 @@ fn query.right.says(ref q: Str, ref columns: Str, v: query.Verdict) -> said.Text
 
 // ----- Asking -----
 
-// The values of the parameters, with their types in the type.
+// The values of the parameters, with their types in the type. The functions below make them, with values of these types. `query.Args.args`
+// is open to every file as long as a module cannot hide a constructor: whoever calls it answers for the types.
 type query.Args(kinds: query.Kinds) : Own { args(values: vec.Vec(sql.Value)) }
 
 fn query.none() -> query.Args(query.Kinds.nil) { query.Args.args(query.Kinds.nil, vec.new()) }
 
+// Whether `v` is a value of the type `kind`, one of `std/query/types.vow`, and `null` only where that may be null.
+fn query.is_of(kind: i64, ref v: sql.Value) -> Bool {
+  let b = query.base(kind);
+  (kind == b || kind == b +% query.NULLS) && match v {
+    null => query.may_null(kind),
+    int(n) => b == 1 || b == 6 && (n == 0 || n == 1),
+    real(x) => b == 2,
+    text(s) => b == 3,
+    blob(s) => b == 4,
+  }
+}
+
 fn query.push(
   ghost before: query.Kinds, a: query.Args(before), kind: i64, v: sql.Value
-) -> query.Args(query.Kinds.and(kind, before)) {
+) -> query.Args(query.Kinds.and(kind, before))
+  where query.is_of(kind, v) {
   match a { args(values) => query.Args.args(query.Kinds.and(kind, before), vec.push(values, v)) }
 }
 
@@ -116,56 +130,46 @@ fn query.blob(ghost k: query.Kinds, a: query.Args(k), b: Str) -> query.Args(quer
 fn query.int_or_null(ghost k: query.Kinds, a: query.Args(k), x: option.Option(i64)) -> query.Args(
   query.Kinds.and(17, k)
 ) {
-  query.push(
-    a, 17, match x {
-      none => sql.Value.null,
-      some(x) => sql.Value.int(x),
-    },
-  )
+  match x {
+    none => query.push(a, 17, sql.Value.null),
+    some(x) => query.push(a, 17, sql.Value.int(x)),
+  }
 }
 
 fn query.bool_or_null(ghost k: query.Kinds, a: query.Args(k), x: option.Option(Bool)) -> query.Args(
   query.Kinds.and(22, k)
 ) {
-  query.push(
-    a, 22, match x {
-      none => sql.Value.null,
-      some(x) => sql.of_bool(x),
-    },
-  )
+  match x {
+    none => query.push(a, 22, sql.Value.null),
+    some(x) => query.push(a, 22, sql.of_bool(x)),
+  }
 }
 
 fn query.real_or_null(ghost k: query.Kinds, a: query.Args(k), x: option.Option(f64)) -> query.Args(
   query.Kinds.and(18, k)
 ) {
-  query.push(
-    a, 18, match x {
-      none => sql.Value.null,
-      some(x) => sql.Value.real(x),
-    },
-  )
+  match x {
+    none => query.push(a, 18, sql.Value.null),
+    some(x) => query.push(a, 18, sql.Value.real(x)),
+  }
 }
 
 fn query.text_or_null(ghost k: query.Kinds, a: query.Args(k), x: option.Owned(Str)) -> query.Args(
   query.Kinds.and(19, k)
 ) {
-  query.push(
-    a, 19, match x {
-      none => sql.Value.null,
-      some(x) => sql.Value.text(x),
-    },
-  )
+  match x {
+    none => query.push(a, 19, sql.Value.null),
+    some(x) => query.push(a, 19, sql.Value.text(x)),
+  }
 }
 
 fn query.blob_or_null(ghost k: query.Kinds, a: query.Args(k), x: option.Owned(Str)) -> query.Args(
   query.Kinds.and(20, k)
 ) {
-  query.push(
-    a, 20, match x {
-      none => sql.Value.null,
-      some(x) => sql.Value.blob(x),
-    },
-  )
+  match x {
+    none => query.push(a, 20, sql.Value.null),
+    some(x) => query.push(a, 20, sql.Value.blob(x)),
+  }
 }
 
 fn query.values(ghost k: query.Kinds, a: query.Args(k)) -> vec.Vec(sql.Value) {

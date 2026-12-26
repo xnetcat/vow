@@ -71,4 +71,38 @@ fn give(n: i64) -> i64 where long(n) { n }
 fn this_is_said() -> i64 { take(spend(four(Tree.leaf))) }
 fn this_is_too_long() -> i64 { give(3) }
 
+// `q` is a name of its own in each block, and a value that is computed has no literal.
+proc a_name_that_is_over(ref c: sql.Conn) -> sql.Answer {
+  let n = { let q = "select id, nme from t"; let n = Str.len(q); Str.drop(q); n };
+  let q = if n < 0 { part() } else { "select id, nme from t" };
+  let r = query.run(c, shop(), q, query.none());
+  Str.drop(q);
+  r
+}
+
+proc a_name_in_a_block(ref c: sql.Conn, n: i64) -> sql.Answer {
+  let q = "select id, nme from t";
+  let r = if n == 0 { query.run(c, shop(), q, query.none()) } else { query.run(c, shop(), "select id from t", query.none()) };
+  Str.drop(q);
+  r
+}
+
+proc an_escape_at_the_end(ref c: sql.Conn) -> sql.Answer {
+  query.run(c, shop(), """
+    select id from t where n\u{6d}\u{65}
+    """, query.none())
+}
+proc an_escape_at_the_end_of_a_line(ref c: sql.Conn) -> sql.Answer { query.run(c, shop(), "select id from t where nm\x65", query.none()) }
+
+// A message with more than 65,536 bytes is none.
+fn quotes(t: Tree, rest: said.Text) -> said.Text {
+  match t { leaf => said.Text.quote(1, 0, 100, rest), two(a, b) => quotes(a, quotes(b, rest)) }
+}
+fn wide(ref s: Str, n: i64) -> Bool decreases n { if 0 < n { wide(s, n - 1) } else { false } }
+fn wide.says(ref s: Str, n: i64) -> said.Text { quotes(double(double(four(four(Tree.leaf)))), said.Text.end) }
+fn show(ref s: Str) -> i64 where wide(s, 1) { 0 }
+fn this_is_too_wide() -> i64 {
+  show("0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789")
+}
+
 proc main() -> i64 { 0 }

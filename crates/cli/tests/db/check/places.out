@@ -65,5 +65,29 @@ places.vow:72:38: error[E2035]: the arithmetic solver could not prove `long(n)`,
    |                                      ^
   = goal: long(3)
   = the goal is false: its two sides compute to different values
-15 error(s)
+places.vow:78:32: error[E2035]: `nme`: the table `t` has no such column; it has id, nm, éx
+   |
+78 |   let r = query.run(c, shop(), q, query.none());
+   |                                ^
+  = in line 1 of the text, at column 12: select id, nme from t
+places.vow:84:23: error[E2035]: `nme`: the table `t` has no such column; it has id, nm, éx
+   |
+84 |   let q = "select id, nme from t";
+   |                       ^^^
+  = used at places.vow:85:44
+places.vow:92:28: error[E2035]: `nme`: the table `t` has no such column; it has id, nm, éx
+   |
+92 |     select id from t where n\u{6d}\u{65}
+   |                            ^^^^^^^^^^^^^
+places.vow:95:115: error[E2035]: `nme`: the table `t` has no such column; it has id, nm, éx
+   |
+95 | proc an_escape_at_the_end_of_a_line(ref c: sql.Conn) -> sql.Answer { query.run(c, shop(), "select id from t where nm\x65", query.none()) }
+   |                                                                                                                   ^^^^^^
+places.vow:105:110: error[E2035]: the arithmetic solver could not prove `wide(s, 1)`, argument 2 of `show`, which was left out
+    |
+105 |   show("0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789")
+    |                                                                                                              ^
+  = goal: wide("0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789", 1)
+  = the goal is false: its two sides compute to different values
+20 error(s)
 more: vow guide E2035

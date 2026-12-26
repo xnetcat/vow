@@ -1646,7 +1646,7 @@ fn a_wrong_query_is_shown_in_its_text() {
         let places = |all: &[Said]| all.iter().map(|d| (d.code.clone(), d.range)).collect::<Vec<_>>();
         assert_eq!(places(&ours), places(&theirs));
         let wrong = ours.iter().filter(|d| text[d.range.0 as usize..d.range.1 as usize] == *"nme").count();
-        assert_eq!((ours.len(), wrong), (15, 4), "{ours:#?}");
+        assert_eq!((ours.len(), wrong), (20, 5), "{ours:#?}");
     }
     c.shut_down();
 }

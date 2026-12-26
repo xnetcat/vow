@@ -80,6 +80,9 @@ A table of SQLite that is `strict` wants a type for each column: write `any` for
 | `sql.insert(c, table, columns, row)` | one row of a type |
 | `sql.script(c, text)` | several statements, without parameters |
 
+`sql.all`, `sql.first` and their checked forms run the statement before they read its rows, on SQLite and on PostgreSQL. After `insert`, `update` or `delete` with `returning`, an error of the
+kind `mismatch`, about a column or a value of a row, therefore does not mean that nothing was written. Run such a statement in `sql.within`, which undoes it then, and do not repeat it without looking.
+
 ## Transactions
 
 `sql.within` runs a function in a transaction. It commits if the function gives `ok`, and undoes everything if it gives an error, also by `?`.
@@ -188,7 +191,7 @@ type, which is a field of type `sql.Value`, takes every value and null. What sta
 `query.postgres(text)` checks for PostgreSQL. Each of the two dialects accepts only the functions and types that its database has. A query that was checked for one is an error of the kind
 `unsupported` on a connection to the other, and is not sent.
 
-In PostgreSQL a parameter has one type for the whole statement, which the server finds from its first use. `? between a and b` and `? in (a, b)` with columns that are not texts
+In PostgreSQL a parameter has one type for the whole statement, which the server finds from its first use. `? between a and b` and `? in (a, b)` with columns that are not texts, or that are `char(n)`,
 need `cast(? as bigint)` or the like. Values of `json` and `jsonb` are not compared, sorted or grouped in a checked query; `cast(data as text)` is.
 
 The compiler computes `query.verdict`, a function of the texts, and both of its checkers do. No database runs for it.
@@ -221,6 +224,8 @@ it knows `::type`, `is true` and `is false`, `->` and `->>`, `interval '1 day'` 
 
 - whether the database has these tables. Make them from the same text, with `sql.script` or a step of `sql.migrate`;
 - whether rows keep to `check`, unique columns and foreign keys, whether a sum goes over 64 bits, and whether a text is a date or a uuid in PostgreSQL. These stay errors when the program runs;
+- in a schema for SQLite, the type of a default in brackets that is neither a literal nor one call of a known function: `default (1 + 2)`, `default (strftime('%s', 'now'))` and a function that the check does not know, such as `randomblob`, are taken for values of the column's type. `default ('bad')` at an `integer` column is seen: the column can hold every type then;
+- in PostgreSQL, whether a type with a name of your own is an array: `||` between it and a text is accepted;
 - what other programs wrote into a table of SQLite that is not `strict`: such a column takes values of any type. `sql.read_int` gives an error for a text in an `integer` column (`n: a whole number is expected and a text is there`).
 
 **Compile time.** `vow check` without a cache, with both checkers, on one core of a busy x86-64 machine. A table has 7 columns and 250 bytes of text. A program that only
