@@ -229,8 +229,17 @@ pub(crate) fn identity(path: &Path) -> io::Result<(u64, u128)> {
     let file = File::options().access_mode(0).custom_flags(0x0200_0000).open(path)?;
     let mut id = Id::default();
     // SAFETY: the handle is open, and `id` has the layout and the size of what is asked for (`FileIdInfo`).
-    good(unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), 18, (&raw mut id).cast(), size_of::<Id>() as u32) })?;
+    good(unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), 18, (&raw mut id).cast(), size_of::<Id>() as u32) })
+        .map_err(no_numbers)?;
     Ok((id.disk, u128::from_le_bytes(id.number)))
+}
+
+/// FAT32 and exFAT say `ERROR_INVALID_PARAMETER`. The older `nFileIndex` is the place of the name in its directory there, which another file can get.
+fn no_numbers(e: io::Error) -> io::Error {
+    match e.raw_os_error() {
+        Some(87) => io::Error::new(io::ErrorKind::Unsupported, "its disk does not number its files, as with FAT32 and exFAT"),
+        _ => e,
+    }
 }
 
 /// Calls `make` with rights for this user alone, which the files in a directory get, too.
@@ -322,6 +331,13 @@ mod tests {
         assert_eq!(identity(&dir).expect("known"), identity(&dir.join("..").join(dir.file_name().expect("a name"))).expect("known"));
         assert!(is_of_another(Path::new("C:\\Windows")).is_ok());
         std::fs::remove_dir_all(&dir).expect("removes");
+    }
+
+    #[test]
+    fn a_disk_without_numbers_is_called_so() {
+        let says = |code| no_numbers(io::Error::from_raw_os_error(code)).to_string();
+        assert!(says(87).contains("FAT32") && !says(87).contains("os error"), "{}", says(87));
+        assert!(says(5).contains("os error 5"), "{}", says(5));
     }
 
     #[test]

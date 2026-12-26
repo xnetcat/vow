@@ -114,6 +114,7 @@ fn file() -> Result<PathBuf, String> {
 fn of_file(path: &Path, holder: &Path) -> Result<Key, String> {
     let about = |e: io::Error| format!("no key at {}: {e}; {KEY_VAR} can have one", path.display());
     let (dir, there) = real(path.parent().unwrap_or(path)).map_err(about)?;
+    can_be_told(holder)?;
     not_of_the_program(&dir, &there, holder, home).map_err(about)?;
     let path = dir.join("key");
     if let Some(secret) = private(&dir, &there).and_then(|()| read(&path)).map_err(about)? {
@@ -139,6 +140,17 @@ fn real(path: &Path) -> io::Result<(PathBuf, PathBuf)> {
             Err(e) => return Err(e),
         }
     }
+}
+
+/// An error that is not about the key: the directories of the program have no numbers by which the system knows them.
+fn can_be_told(holder: &Path) -> Result<(), String> {
+    for dir in [holder, Path::new(".")] {
+        if let Err(e) = identity(dir) {
+            let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+            return Err(format!("nobody can say whether a key came with the program in {}: {e}; {KEY_VAR} can have one", dir.display()));
+        }
+    }
+    Ok(())
 }
 
 /// An error when the directory `dir` of a key could have come with a program: when it is below the one that holds the cache, below the one
