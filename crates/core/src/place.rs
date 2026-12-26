@@ -6,52 +6,79 @@ use crate::decl::{AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, Param
 use crate::diag::Span;
 use crate::term::{Arm, LoopVar, Motive, Rounds, Term, TermRef};
 
-/// `d` with `span` in the place of every position in it.
-pub fn at(d: &Decl, span: Span) -> Decl {
-    moved(d, &|_| span)
+/// Where the positions of a declaration go.
+#[derive(Clone, Copy)]
+enum To {
+    /// All to this one.
+    One(Span),
+    /// Those in the file `from` to `file`, `by` bytes further on.
+    File { from: u32, file: u32, by: u32 },
 }
 
-/// `d` with `to` of each position in the place of that.
-pub fn moved(d: &Decl, to: &dyn Fn(Span) -> Span) -> Decl {
+impl To {
+    fn of(self, s: Span) -> Span {
+        match self {
+            To::One(span) => span,
+            To::File { from, file, by } if s.file == from => Span::new(file, s.start.saturating_add(by), s.end.saturating_add(by)),
+            To::File { .. } => s,
+        }
+    }
+}
+
+/// `d` with `span` in the place of every position in it.
+pub fn at(d: &Decl, span: Span) -> Decl {
+    moved(d, To::One(span))
+}
+
+/// `d` with its positions in the file `from` in `file`, `by` bytes further on.
+pub fn in_file(d: &Decl, from: u32, file: u32, by: u32) -> Decl {
+    moved(d, To::File { from, file, by })
+}
+
+fn moved(d: &Decl, to: To) -> Decl {
     // Its terms are as deep as the source of a program can make them.
     let work = || match d {
         Decl::Data(d) => Decl::Data(DataDecl {
             params: params(&d.params, to),
-            ctors: d.ctors.iter().map(|c| CtorDecl { name: c.name.clone(), fields: params(&c.fields, to), span: to(c.span) }).collect(),
-            span: to(d.span),
+            ctors: d.ctors.iter().map(|c| CtorDecl { name: c.name.clone(), fields: params(&c.fields, to), span: to.of(c.span) }).collect(),
+            span: to.of(d.span),
             ..d.clone()
         }),
         Decl::Fn(f) => Decl::Fn(function(f, to)),
-        Decl::Rec(r) => {
-            Decl::Rec(RecDecl { first: function(&r.first, to), rest: r.rest.iter().map(|f| function(f, to)).collect(), span: to(r.span) })
+        Decl::Rec(r) => Decl::Rec(RecDecl {
+            first: function(&r.first, to),
+            rest: r.rest.iter().map(|f| function(f, to)).collect(),
+            span: to.of(r.span),
+        }),
+        Decl::Axiom(a) => Decl::Axiom(AxiomDecl { name: a.name.clone(), ty: term(&a.ty, to), span: to.of(a.span) }),
+        Decl::Extern(e) => {
+            Decl::Extern(ExternDecl { params: params(&e.params, to), ret: term(&e.ret, to), span: to.of(e.span), ..e.clone() })
         }
-        Decl::Axiom(a) => Decl::Axiom(AxiomDecl { name: a.name.clone(), ty: term(&a.ty, to), span: to(a.span) }),
-        Decl::Extern(e) => Decl::Extern(ExternDecl { params: params(&e.params, to), ret: term(&e.ret, to), span: to(e.span), ..e.clone() }),
-        Decl::TypeConst(t) => Decl::TypeConst(TypeConstDecl { params: params(&t.params, to), span: to(t.span), ..t.clone() }),
+        Decl::TypeConst(t) => Decl::TypeConst(TypeConstDecl { params: params(&t.params, to), span: to.of(t.span), ..t.clone() }),
     };
-    // SAFETY: the closure only copies terms, and the caller waits for it.
+    // SAFETY: the closure only copies terms and adds numbers, and the caller waits for it.
     unsafe { crate::stack::on_big_stack(work) }
 }
 
-fn function(f: &FnDecl, to: &dyn Fn(Span) -> Span) -> FnDecl {
+fn function(f: &FnDecl, to: To) -> FnDecl {
     FnDecl {
         params: params(&f.params, to),
         ret: term(&f.ret, to),
         body: term(&f.body, to),
         decreases: f.decreases.as_ref().map(|t| term(t, to)),
-        span: to(f.span),
+        span: to.of(f.span),
         ..f.clone()
     }
 }
 
-fn params(p: &[Param], to: &dyn Fn(Span) -> Span) -> Vec<Param> {
-    p.iter().map(|p| Param { mult: p.mult, name: p.name.clone(), ty: term(&p.ty, to), span: to(p.span) }).collect()
+fn params(p: &[Param], to: To) -> Vec<Param> {
+    p.iter().map(|p| Param { mult: p.mult, name: p.name.clone(), ty: term(&p.ty, to), span: to.of(p.span) }).collect()
 }
 
-fn term(t: &TermRef, to: &dyn Fn(Span) -> Span) -> TermRef {
+fn term(t: &TermRef, to: To) -> TermRef {
     let on = |t: &TermRef| term(t, to);
     let all = |ts: &[TermRef]| ts.iter().map(on).collect::<Vec<_>>();
-    let span = to(t.span());
+    let span = to.of(t.span());
     Rc::new(match &**t {
         Term::Var { idx, .. } => Term::Var { idx: *idx, span },
         Term::Global { name, .. } => Term::Global { name: name.clone(), span },
@@ -80,7 +107,7 @@ fn term(t: &TermRef, to: &dyn Fn(Span) -> Span) -> TermRef {
                     binders: a.binders.clone(),
                     mults: a.mults.clone(),
                     body: on(&a.body),
-                    span: to(a.span),
+                    span: to.of(a.span),
                 })
                 .collect(),
             borrow: *borrow,
@@ -93,7 +120,7 @@ fn term(t: &TermRef, to: &dyn Fn(Span) -> Span) -> TermRef {
         Term::Loop { vars, ret, ends, body, .. } => Term::Loop {
             vars: vars
                 .iter()
-                .map(|v| LoopVar { mult: v.mult, name: v.name.clone(), ty: on(&v.ty), init: on(&v.init), span: to(v.span) })
+                .map(|v| LoopVar { mult: v.mult, name: v.name.clone(), ty: on(&v.ty), init: on(&v.init), span: to.of(v.span) })
                 .collect(),
             ret: on(ret),
             ends: match ends {

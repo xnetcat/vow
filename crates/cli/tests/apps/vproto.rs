@@ -867,6 +867,94 @@ fn pieces_of(dice: &mut Dice, kinds: &[Kind], kind: usize, depth: usize, keys: &
     out
 }
 
+/// Each piece of a message has to be whole fields: two that are cut off do not become a good one together. `protoc` refuses all of these, too.
+#[test]
+fn vproto_takes_no_pieces_that_are_cut_off() {
+    let (top, files) = place("vproto_cut");
+    let exe = top.path("vproto");
+    build("vproto", &exe, &[]);
+    // `Ring` and `Knot` are a circle, and `Expr` has itself in a `oneof`: those are kept as bytes.
+    let text = "syntax = \"proto2\";
+        message Need { required int32 a = 1; } message Free { optional int32 a = 1; optional Need n = 2; }
+        message Ring { optional Knot k = 1; optional int32 a = 2; } message Knot { optional Ring r = 1; optional int32 a = 2; }
+        message Expr { oneof kind { int64 lit = 1; Expr neg = 2; } }
+        message M { optional Need n = 1; optional Free f = 2; oneof k { Need m = 3; Free g = 4; } optional Ring r = 5; optional Knot t = 6; optional Expr e = 7; }";
+    std::fs::write(files.join("all.proto"), text).expect("a file");
+    let (_, err, status) = say(&mut Command::new(&exe), &["all.proto", "-o", "all.vow"], b"", &files);
+    assert_eq!((err.as_str(), status), ("", Some(0)));
+    std::fs::write(files.join("copy.vow"), COPY.replace("shop.type_.Item", "M")).expect("a program");
+    let copy = top.path("copy");
+    compile(&files.join("copy.vow"), &copy, &[]);
+    let protoc = Command::new("protoc").arg("--version").output().is_ok_and(|o| o.status.success());
+    let whole = number_field(1, 1);
+    let cut: [&[&[u8]]; 6] = [
+        &[b"\x08", b"\x01"],
+        &[&whole, b"\x08", b"\x01"],
+        &[b"\x08", b"\x01", &whole],
+        &[b"\x12\x02\x08", b"\x01"],
+        &[b"\x13", b"\x14"],
+        &[&whole, b"\x08"],
+    ];
+    // Where the pieces are: the numbers of the messages around them, from the outside.
+    let places: [&[u64]; 8] = [&[1], &[2], &[2, 2], &[3], &[4], &[5, 1], &[6, 1], &[7, 2]];
+    for (place, pieces) in places.iter().flat_map(|p| cut.iter().map(move |c| (*p, *c))) {
+        let (last, around) = place.split_last().expect("a place");
+        let mut input: Vec<u8> = pieces.iter().flat_map(|p| bytes_field(*last, p)).collect();
+        for number in around.iter().rev() {
+            input = bytes_field(*number, &input);
+        }
+        let ran = run(&mut Command::new(&copy), &[], &input, &files);
+        let err = String::from_utf8_lossy(&ran.err).into_owned();
+        assert!(
+            ran.status == Some(1) && ran.out.is_empty() && err.ends_with("this is no field\n"),
+            "{place:?} {input:02x?}: {:?} {err}",
+            ran.status
+        );
+        if protoc {
+            let ran = run(&mut Command::new("protoc"), &["--decode=M".into(), "all.proto".into()], &input, &files);
+            assert_ne!(ran.status, Some(0), "{place:?} {input:02x?}");
+        }
+    }
+}
+
+/// The name in an `import` is a text as any other one, and a file that is named in two ways is read once.
+#[test]
+fn vproto_finds_what_an_import_means() {
+    let (top, files) = place("vproto_import");
+    let exe = top.path("vproto");
+    build("vproto", &exe, &[]);
+    std::fs::create_dir_all(files.join("d")).expect("a directory");
+    std::fs::write(files.join("dep.proto"), "syntax = \"proto3\"; message B { int32 a = 1; }").expect("a file");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("../dep.proto", files.join("d/same.proto")).expect("a link");
+    let here = files.to_str().expect("a path").to_string();
+    let absolute = format!("{here}/dep.proto");
+    let main = |import: &str| format!("syntax = \"proto3\"; import {import}; message A {{ B b = 1; }}");
+    let mut jobs: Vec<(&str, Vec<&str>)> = vec![
+        (r#""dep.proto""#, vec!["a.proto"]),
+        (r#""dep\x2eproto""#, vec!["a.proto"]),
+        (r#""dep" ".proto""#, vec!["a.proto"]),
+        (r#"public 'dep' "\056" /* and */ 'proto'"#, vec!["a.proto"]),
+        (r#""dep.proto""#, vec!["a.proto", "dep.proto", "-I", &here]),
+        (r#""dep.proto""#, vec!["dep.proto", "a.proto", "-I", &here]),
+        (r#""dep.proto""#, vec!["a.proto", "./dep.proto", &absolute, "d/../dep.proto"]),
+    ];
+    if cfg!(unix) {
+        jobs.push((r#""d/same.proto""#, vec!["a.proto", "dep.proto"]));
+    }
+    for (import, args) in jobs {
+        std::fs::write(files.join("a.proto"), main(import)).expect("a file");
+        let (out, err, status) = say(&mut Command::new(&exe), &args, b"", &files);
+        assert_eq!((err.as_str(), status), ("", Some(0)), "{import} {args:?}");
+        assert_eq!((out.matches("\ntype B ").count(), out.matches("\ntype A ").count()), (1, 1), "{import} {args:?}\n{out}");
+    }
+    // A mistake has the path that was written, and two different files are two.
+    std::fs::write(files.join("a.proto"), main(r#""dep.proto""#)).expect("a file");
+    std::fs::write(files.join("d/dep.proto"), "syntax = \"proto3\"; message B {}").expect("a file");
+    let (_, err, status) = say(&mut Command::new(&exe), &["a.proto", "dep.proto", "d/dep.proto"], b"", &files);
+    assert!(status == Some(1) && err.starts_with("vproto: d/dep.proto:1:"), "{err}");
+}
+
 /// A message can come in several pieces, each with some of its fields. Whether those that have to be there are there is asked when all pieces are together.
 #[test]
 fn vproto_puts_the_pieces_of_a_message_together() {

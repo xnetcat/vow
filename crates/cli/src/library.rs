@@ -75,7 +75,7 @@ pub fn build(
         )
         .note("write `export` in front of a `fn` or `proc`; docs/FFI.md says which types it can have")]);
     }
-    let (program, nesting) = vow_lower::lower_library_counted(env)?;
+    let (program, nesting) = vow_lower::lower_library_counted(checked.given())?;
     let used: Vec<&str> = program.imports.iter().filter(|i| i.c.is_some()).map(|i| &i.name[..]).collect();
     let symbols = symbols(checked, name, &functions, &used)?;
     // Programs that are linked with it look for it in the places that they list, as is usual for each system.

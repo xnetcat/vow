@@ -93,7 +93,8 @@ Ada, PAID, 1 line
 Options:
 
 - `-I DIR` looks for imported files there, too. The files of Google (`google/protobuf/timestamp.proto` and the like) are inside of `vproto`.
-- `-o FILE` writes to a file, in one step. `vow fmt FILE` breaks its long lines.
+- `-o FILE` writes to a file, in one step. What a link leads to is changed, and the link stays. If its directory takes no new file, the file is written over, with the new content on the disk beside the link until that is done;
+  if that fails half way, the message says where the new content is. `vow fmt FILE` breaks its long lines.
 - `--name NAME` puts NAME in the place of the package of the first file.
 - `--derive clone,eq,show` gives the types more functions than `free`. The words are `clone`, `eq`, `cmp`, `hash`, `show`, `json` and `gen`.
 
