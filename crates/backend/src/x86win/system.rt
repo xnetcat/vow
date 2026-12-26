@@ -92,6 +92,11 @@ dll kernel32 {
   u64 OpenProcess(access, inherited, number);
   u32 GetExitCodeProcess(process, code);
   u32 GenerateConsoleCtrlEvent(event, group);
+  u32 GetConsoleProcessList(to, room);
+  u32 IsProcessInJob(process, job, is);
+  u64 CreateEventW(security, stays, set, name);
+  u32 SetEvent(event);
+  u32 WaitForMultipleObjects(count, handles, all, milliseconds);
   u32 CreatePseudoConsole(size, input, output, flags, console);
   u32 ResizePseudoConsole(console, size);
   u32 ClosePseudoConsole(console);
@@ -575,6 +580,8 @@ const GONE = 28;                  // whether the window is gone
 const HOLDERS = 32;               // how many know its address
 const TYPED = 40;                 // before the console is made its two ends of the pipes, else 0
 const SHOWN = 48;
+const LEFT = 56;                  // an event: the window is gone
+const TERMINAL_SIZE = 64;
 
 const STOP = 48;                  // of a listener, the socket that says when to stop, or 0
 
@@ -2527,8 +2534,8 @@ fn quote_for_batch(line, a) {
 }
 
 // The variables of a description as Windows wants them: in UTF-16, in the order of their names, and none twice in other capitals, of which the last
-// counts. Behind an error or 0 in the first 8 bytes. `SystemRoot` is always there: without it a program gets no sockets, and
-// many do not start.
+// counts. A name without a `=` takes the variable away that was there until then. Behind an error or 0 in the first 8 bytes. `SystemRoot` is always
+// there: without it a program gets no sockets, and many do not start.
 fn environment_of(d) {
   let first = u64[d + 8];
   let count = 0;
@@ -2547,26 +2554,28 @@ fn environment_of(d) {
   let root = L"SystemRoot=";
   copy(texts, root, 22);
   let n = GetEnvironmentVariableW(L"SystemRoot", texts + 22, 270);
+  root = texts;
+  if n == 0 || n >= 270 { root = 0; }
+  texts = texts + 2 * 300;
   let have = 0;
-  if n && n < 270 {
-    u64[list] = texts;
-    have = 1;
-    texts = texts + 24 + 2 * n;
-  }
+  if root { have = place_variable(list, 0, root); }
   let k = 0;
   while k < count {
     let text = d + u64[d + 8 * (first + k)];
     let units = units_of(text, length(text) + 1, texts, length(text) + 1);
     if units == 0 {
-      u64[block] = -EILSEQ;
-      return block;
-    }
-    if u16[texts + 2 * name_size(texts)] == '=' {
+      // No variable has such a name, so there is none to take away.
+      if has_value(text) {
+        u64[block] = -EILSEQ;
+        return block;
+      }
+    } else if u16[texts + 2 * name_size(texts)] == '=' {
       have = place_variable(list, have, texts);
       texts = texts + 2 * units;
-    }
+    } else { have = take_variable(list, have, texts); }
     k = k + 1;
   }
+  if root && place_of(list, have, root) < 0 { have = place_variable(list, have, root); }
   let to = block + 8;
   k = 0;
   while k < have {
@@ -2586,8 +2595,19 @@ fn name_size(text) {
   return n;
 }
 
-// Puts a variable into the list, which has `have` of them. One that `environment` gives in capitals as well keeps the name that it had.
-fn place_variable(list, have, text) {
+// Whether a text in UTF-8 has a `=` behind its first byte.
+fn has_value(text) {
+  if u8[text] == 0 { return 0; }
+  while u8[text + 1] {
+    text = text + 1;
+    if u8[text] == '=' { return 1; }
+  }
+  return 0;
+}
+
+// Where the variable with the name of `text` is in the list, which has `have` of them, by the rules of Windows for capitals. If it is not there: -1 minus
+// the place where it belongs.
+fn place_of(list, have, text) {
   let size = name_size(text);
   let from = 0;
   let to = have;
@@ -2595,19 +2615,38 @@ fn place_variable(list, have, text) {
     let k = (from + to) / 2;
     let there = u64[list + 8 * k];
     let order = CompareStringOrdinal(text, size, there, name_size(there), 1);
-    if order == 2 {
-      if CompareStringOrdinal(text + 2 * size, -1, there + 2 * size, -1, 0) != 2 { u64[list + 8 * k] = text; }
-      return have;
-    }
+    if order == 2 { return k; }
     if order == 1 { to = k; } else { from = k + 1; }
   }
+  return -1 - from;
+}
+
+// Puts a variable into the list. One that `environment` gives in capitals as well keeps the name that it had.
+fn place_variable(list, have, text) {
+  let at = place_of(list, have, text);
+  if at >= 0 {
+    let there = u64[list + 8 * at];
+    if CompareStringOrdinal(text + 2 * name_size(text), -1, there + 2 * name_size(there), -1, 0) != 2 { u64[list + 8 * at] = text; }
+    return have;
+  }
+  at = -1 - at;
   let k = have;
-  while k > from {
+  while k > at {
     u64[list + 8 * k] = u64[list + 8 * k - 8];
     k = k - 1;
   }
-  u64[list + 8 * from] = text;
+  u64[list + 8 * at] = text;
   return have + 1;
+}
+
+fn take_variable(list, have, name) {
+  let k = place_of(list, have, name);
+  if k < 0 { return have; }
+  while k < have - 1 {
+    u64[list + 8 * k] = u64[list + 8 * k + 8];
+    k = k + 1;
+  }
+  return have - 1;
 }
 
 // The three files as handles that the program inherits.
@@ -2852,11 +2891,12 @@ fn status_of(c, limit, to) {
 }
 
 const ENDED_BY_CTRL_C = 0xC000013A;
+const NEVER_BEGAN = 0xC0000142;   // it was told to end, or its console was gone, before its first instruction
 
 // As `wait4` writes it: a signal in the lowest 7 bits, or the number with which the program ended from bit 8 on. Windows has 32 bits for that
 // number. The largest are the exceptions that end a program, which are signals elsewhere; -1 and other large ones become 255.
 fn status_word(code, signal) {
-  if signal && (code == 128 + signal || code == ENDED_BY_CTRL_C) { return signal; }
+  if signal && (code == 128 + signal || code == ENDED_BY_CTRL_C || code == NEVER_BEGAN) { return signal; }
   if below(code, 1 << 24) { return code << 8; }
   if code == ENDED_BY_CTRL_C { return 2; }
   if code == ACCESS_VIOLATION || code == STACK_OVERFLOW { return 11; }
@@ -2901,7 +2941,12 @@ fn end_child(c, group, signal) {
   if group {
     let asks = signal == 1 || signal == 2 || signal == 3 || signal == 15;
     u32[c + SIGNAL] = signal;
-    if asks && u32[c + HOW] & NEW_SESSION == 0 && GenerateConsoleCtrlEvent(1, u32[c + PID]) { return 0; }
+    if asks && u32[c + HOW] & NEW_SESSION == 0 {
+      // `GenerateConsoleCtrlEvent` says that it went well, also if nobody of them has a console to hear it from.
+      let hears = shares_console(u64[c + JOB]);
+      if hears < 0 { return hears; }
+      if hears && GenerateConsoleCtrlEvent(1, u32[c + PID]) { return 0; }
+    }
     if !TerminateJobObject(u64[c + JOB], 128 + signal) { return failure(); }
     return 0;
   }
@@ -2910,6 +2955,31 @@ fn end_child(c, group, signal) {
   u32[c + SIGNAL] = signal;
   if TerminateProcess(u64[c + PROCESS], 128 + signal) || WaitForSingleObject(u64[c + PROCESS], 0) == 0 { return 0; }
   return failure();
+}
+
+// Whether one of the programs in `job` is at the console of this program.
+fn shares_console(job) {
+  let room = 64;
+  while 1 {
+    let list = allocate(4 * room);
+    if list == 0 { return -ENOMEM; }
+    let count = GetConsoleProcessList(list, room);
+    let found = 0;
+    let k = 0;
+    while count <= room && k < count && !found {
+      let process = OpenProcess(0x1000, 0, u32[list + 4 * k]);
+      if process {
+        let is[8];
+        u64[is] = 0;
+        if IsProcessInJob(process, job, is) { found = u32[is] != 0; }
+        CloseHandle(process);
+      }
+      k = k + 1;
+    }
+    free(list);
+    if count <= room { return found; }
+    room = count + 64;
+  }
 }
 
 fn signal_here(signal, nothing) {
@@ -3100,21 +3170,27 @@ fn leave_terminal() {
 state terminals[8];               // the lock of all
 
 fn sys_pty(to) {
-  let t = allocate(56);
+  let t = allocate(TERMINAL_SIZE);
   if t == 0 { return -ENOMEM; }
-  clear(t, 56);
+  clear(t, TERMINAL_SIZE);
+  u64[t + LEFT] = CreateEventW(0, 1, 0, 0);
+  if u64[t + LEFT] == 0 {
+    let e = failure();
+    free(t);
+    return e;
+  }
   let typed[16];
   let shown[16];
   if !CreatePipe(typed, typed + 8, 0, 0x10000) {
     let e = failure();
-    free(t);
+    free_terminal(t);
     return e;
   }
   if !CreatePipe(shown, shown + 8, 0, 0x10000) {
     let e = failure();
     CloseHandle(u64[typed]);
     CloseHandle(u64[typed + 8]);
-    free(t);
+    free_terminal(t);
     return e;
   }
   u16[t + WIDE] = 24;
@@ -3185,7 +3261,7 @@ fn leave_inside(t) {
   return 0;
 }
 
-// The window has gone, and with it the console: every program behind it is told, and ends.
+// The window has gone, and with it the console: every program behind it is told, and ends (`waits_for`).
 fn leave_outside(t) {
   AcquireSRWLockExclusive(terminals);
   let console = u64[t + SHOWS];
@@ -3193,8 +3269,10 @@ fn leave_outside(t) {
   u32[t + GONE] = 1;
   no_console(t);
   ReleaseSRWLockExclusive(terminals);
+  SetEvent(u64[t + LEFT]);
   CloseHandle(u64[t + KEYS]);
-  if console { ClosePseudoConsole(console); }
+  // Before Windows 11 24H2 this waits until all of them have ended.
+  if console { close_console(t, console); }
   forget_terminal(t);
   return 0;
 }
@@ -3204,7 +3282,12 @@ fn forget_terminal(t) {
   let left = u32[t + HOLDERS] - 1;
   u32[t + HOLDERS] = left;
   ReleaseSRWLockExclusive(terminals);
-  if left == 0 { free(t); }
+  if left == 0 { free_terminal(t); }
+}
+
+fn free_terminal(t) {
+  CloseHandle(u64[t + LEFT]);
+  free(t);
 }
 
 // On a thread of its own, since this program may be the one that reads.
@@ -3258,10 +3341,19 @@ fn watch(t, process) {
   if thread { CloseHandle(thread); }
 }
 
+// Windows tells the programs of a console that is closed, and ends those that are still there 5 seconds later. But it does not reach one that is
+// just starting: that one would go on without a window.
+const PATIENCE = 6000;
+
 fn waits_for(who) {
   let t = u64[who];
-  WaitForSingleObject(u64[who + 8], FOREVER);
-  CloseHandle(u64[who + 8]);
+  let process = u64[who + 8];
+  let both[16];
+  u64[both] = process;
+  u64[both + 8] = u64[t + LEFT];
+  WaitForMultipleObjects(2, both, 0, FOREVER);
+  if WaitForSingleObject(process, PATIENCE) == 258 { TerminateProcess(process, 128 + 1); }
+  CloseHandle(process);
   free(who);
   leave_inside(t);
   return 0;

@@ -1222,6 +1222,27 @@ proc main() -> i64 {
         }
     }
 
+    /// A group is asked to end by a Ctrl-Break, which reaches only programs with a console. One without is ended, and one that is just starting, too.
+    #[test]
+    fn a_group_that_hears_nothing_is_ended() {
+        let dir = Dir::new("asks");
+        for target in [Target::Native, Target::Plain] {
+            let exe = program("crates/cli/tests/outside/started.vow").build(target);
+            // The same program as one for windows: the system then gives it no console.
+            let mut bytes = std::fs::read(&exe).expect("read");
+            let pe = u32::from_le_bytes(bytes[0x3C..0x40].try_into().expect("4 bytes")) as usize;
+            assert_eq!(bytes[pe + 24 + 68], 3, "a program for the console");
+            bytes[pe + 24 + 68] = 2;
+            let deaf = dir.path("deaf.exe");
+            std::fs::write(&deaf, bytes).expect("write");
+            for child in [&exe, &deaf] {
+                let mut c = program("crates/cli/tests/outside/started.vow").command(target);
+                let ran = run(c.arg("asks").arg(child).current_dir(&dir.0), b"");
+                assert_eq!((ran.lossy(), ran.status), ("0 killed(15)\n".repeat(12), Some(0)), "{target:?} {}", child.display());
+            }
+        }
+    }
+
     /// A program has the files that it was given and no others, and one that is open for appending stays so.
     #[test]
     fn files_of_programs() {
@@ -1379,6 +1400,45 @@ proc main() -> i64 {
             "{}",
             String::from_utf8_lossy(&ran.stderr)
         );
+    }
+
+    /// Windows does not tell a program that is just starting that its console is closed. It ends all the same, and closing does not wait for it.
+    #[test]
+    fn a_window_that_closes_at_once() {
+        let p = source(
+            "closed.vow",
+            r#"import "std/env.vow";
+import "std/pty.vow";
+proc main() -> i64 {
+  let ok(l) = env.args() else { error(code) => code };
+  let exe = text.nth(l, 0, "");
+  text.drop_list(l);
+  for i in 0..10 {
+    let ns = i * i * i * 1000000;
+    let c = process.arg(process.arg(process.command(Str.clone(exe)), "mysleep"), "x");
+    match pty.start(c, 80, 25) {
+      error(code) => print_line(code),
+      ok(p) => {
+        let pty(outside, child, screen, over) = p;
+        vt.Screen.free(screen);
+        time.sleep(ns);
+        let begin = time.monotonic();
+        io.close(outside);
+        let closed = time.monotonic();
+        let end = process.wait(child);
+        io.eprint_line($"after {ns} ns: closed in {closed - begin}, ended after {time.monotonic() - begin}");
+        print_line($"{end} {closed - begin < 3000000000} {time.monotonic() - begin < 30000000000}")
+      }
+    }
+  }
+  Str.drop(exe);
+  0
+}
+"#,
+        );
+        let exe = program("crates/cli/tests/outside/started.vow").build(Target::Native);
+        let ran = run(p.command(Target::Native).arg(exe), b"");
+        assert_eq!(ran.lossy(), "killed(1) true true\n".repeat(10), "{}", String::from_utf8_lossy(&ran.stderr));
     }
 
     /// Others that read bytes with a `write` lock get an error, and a part of one cannot be given back. A `read` lock can be split.

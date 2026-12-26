@@ -56,7 +56,7 @@ proc pty.start(c: process.Command, columns: i64, rows: i64) -> pty.Started {
       pty.Started.error(code)
     },
     ok(outside, inside) => {
-      let own = !process.is_set(c.settings, 0, "TERM=", false);
+      let own = !process.is_set(c.settings, 0, "TERM=");
       let c = if own { process.env(c, "TERM", "xterm-256color") } else { c };
       match process.share(inside) {
         error(code) => {

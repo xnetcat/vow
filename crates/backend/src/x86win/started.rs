@@ -289,6 +289,9 @@ fn the_variables_of_a_program() {
     // The same value in capitals, as `/proc/self/environ` gives it, leaves the name as it was.
     assert_eq!(variables(&["Path=x", "PATH=x", "SYSTEMROOT=C:\\Windows"]).expect("variables"), ["Path=x", ROOT]);
     assert_eq!(variables(&["SYSTEMROOT=D:\\"]).expect("variables"), ["SYSTEMROOT=D:\\"]);
+    // A name alone takes the variable away, as Windows compares names, until it is set again.
+    assert_eq!(variables(&["a=1", "Ünï_Secret=1", "ÜNÏ_SECRET=1", "z=2", "üNÏ_secret"]).expect("variables"), ["a=1", ROOT, "z=2"]);
+    assert_eq!(variables(&["a=1", "b=1", "A", "a=2", "B", "c", "SystemRoot"]).expect("variables"), ["a=2", ROOT]);
 }
 
 /// As `wait4` writes it: the numbers of Windows have 32 bits.
@@ -314,6 +317,8 @@ fn how_a_program_ended() {
         (128 + 9, 9, 9),
         (128 + 9, 0, exited(137)),
         (0xC000_013A, 15, 15),
+        (0xC000_0142, 15, 15),
+        (0xC000_0142, 0, exited(255)),
         (0, 15, exited(0)),
         (3, 9, exited(3)),
     ] {

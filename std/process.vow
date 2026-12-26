@@ -363,24 +363,22 @@ proc process.is_name(ref name: Str) -> Bool {
     && !option.is_some(text.find_byte(name, 0, 0))
 }
 
-// Whether `entry` is `name`, or `name` and a `=` and more. For Windows `Path` and `PATH` are one variable (`any_case`).
-fn process.names(ref entry: Str, ref name: Str, any_case: Bool) -> Bool {
+// Whether `entry` is `name`, or `name` and a `=` and more.
+fn process.names(ref entry: Str, ref name: Str) -> Bool {
   let n = Str.len(name);
   let front = text.slice(entry, 0, n);
-  let same = if any_case { text.same_ignoring_case(front, name) } else { front == name };
+  let same = front == name;
   let _ = Str.drop(front);
   same && (Str.len(entry) == n || text.byte_at(entry, n) == '=')
 }
 
 // Whether one of the settings from `from` on is about this variable. `entry` has the name and then a `=`, or is the name.
-proc process.is_set(
-  ref settings: vec.Vec(process.Setting), from: i64, ref entry: Str, any_case: Bool
-) -> Bool {
+proc process.is_set(ref settings: vec.Vec(process.Setting), from: i64, ref entry: Str) -> Bool {
   loop (i: i64 = from) -> Bool {
     if 0 <= i && i < vec.len(settings) {
       let same = match settings[i] {
-        set(name, value) => process.names(entry, name, any_case),
-        unset(name) => process.names(entry, name, any_case),
+        set(name, value) => process.names(entry, name),
+        unset(name) => process.names(entry, name),
       };
       if same { break(true) } else { continue(i + 1) }
     } else {
@@ -410,7 +408,9 @@ proc process.describe(
   let offsets = vec.push(offsets, -1);
   let around = 2 + vec.len(offsets);
   let w = process.Words.words(offsets, texts, bad);
-  let any_case = 0 < vec.len(settings) && fs.has_disks();
+  // For Windows `Path` and `PATH` are one variable. Which names are the same it says itself, so there all settings go to the system in their order, and the
+  // last one about a variable counts. One that is to be missing is its name alone.
+  let all = 0 < vec.len(settings) && fs.has_disks();
   let own = if clear {
     fs.Names.ok(text.List.nil)
   } else {
@@ -431,11 +431,12 @@ proc process.describe(
         match list {
           nil => break(w),
           cons(entry, rest) => {
-            let w = if process.is_set(settings, 0, entry, any_case) {
-              w
+            let skip = if all {
+              !option.is_some(text.find_byte(entry, '=', 1))
             } else {
-              process.add(w, "", entry)
+              process.is_set(settings, 0, entry)
             };
+            let w = if skip { w } else { process.add(w, "", entry) };
             Str.drop(entry);
             continue(rest, w)
           },
@@ -444,10 +445,10 @@ proc process.describe(
       let w = loop (i: i64 = 0, w: process.Words = w) -> process.Words where 0 <= i {
         if i < vec.len(settings) {
           let w = match settings[i] {
-            unset(name) => w,
+            unset(name) => if all && process.is_name(name) { process.add(w, "", name) } else { w },
             set(name, value) => {
               // The last one about a name counts.
-              let w = if process.is_set(settings, i + 1, name, any_case) {
+              let w = if !all && process.is_set(settings, i + 1, name) {
                 w
               } else {
                 process.add(w, name, value)
@@ -1060,7 +1061,8 @@ fn process.signal_name(n: i64) -> Str {
 }
 
 // Sends a signal to the group that a child has begun (`process.group`, `process.session`). On Windows the signals 1, 2, 3 and 15 are a Ctrl-Break for a
-// `process.group` in the terminal of this program, which it can wait for as signal 2; all others, and all for a `process.session`, end the group.
+// `process.group` in the terminal of this program, which it can wait for as signal 2; all others end the group. So do all of them for a
+// `process.session`, and for a group of which no program is in that terminal.
 proc process.signal_group(ref c: process.Child, signal: i64) -> io.Done {
   if 1 < c.pid { process.signal_once(0 - c.pid, signal) } else { io.Done.error(io.invalid()) }
 }

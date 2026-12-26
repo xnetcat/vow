@@ -17,7 +17,7 @@ A program does the same as on the other targets. What of Windows shows through:
 | Permissions | only one: whether the owner may write, which is the attribute "read-only". A file has the mode 0644 or 0444, a directory 0755. `fs.set_mode` sets the attribute by the bit 0200 and does not keep the other bits; for a directory it is the error 1. All files belong to 0: `fs.set_owner` does nothing for 0 and -1, and gives the error 1 for any other number. `fs.sync_path` of a file that is read-only gives the error 13: Windows lets only those store a file who may write to it. Sync it before, by the handle that wrote it (`fs.sync`). |
 | Links | `fs.link_metadata` sees them, and removing one leaves what it leads to. A junction is one, too. The size of a link is the length of what `fs.read_link` gives, or 0 where that is an error. `fs.read_link` gives the error 22 only for what is no link. A link may lead to a disk by its number (`\\?\Volume{..}\a`), which is no path for programs: `fs.read_link` then gives the path by which Windows calls the place, and the error 95 if there is none, or if programs cannot have the name (`a.`). `fs.real_path` does the same. A disk that is mounted in a directory and has no letter is there and nowhere else: `fs.link_metadata` says that it is a link, `fs.read_link` gives 22, and `fs.real_path` leaves the directory in the path. |
 | `fs.current_dir`, `fs.real_path`, `fs.read_link` | give paths with `/` between the names: `C:/a` and `\\server/share/a`. `fs.disk_end` says where the disk or the machine ends in one. `fs.real_path` takes what `fs.open` takes, also `src\a` and `\\?\C:\a`. |
-| The environment | `env.var` finds a variable by the name that Windows has for it (`Path`, `http_proxy`) and by that name in capitals (`PATH`, `HTTP_PROXY`). Any other spelling is `missing`. A variable that was set as `HTTP_PROXY` is not found as `http_proxy`, so `client.with_env` does not take it, as elsewhere. |
+| The environment | `env.var` finds a variable by the name that Windows has for it (`Path`, `http_proxy`) and by that name in capitals (`PATH`, `HTTP_PROXY`). Any other spelling is `missing`. `process.env` and `process.without_env` take every spelling that Windows takes for the same name. A variable that was set as `HTTP_PROXY` is not found as `http_proxy`, so `client.with_env` does not take it, as elsewhere. |
 | Arguments | are split as `CommandLineToArgvW` and the C library do; no `*` is replaced |
 | `C:` | is `C:\`, and `C:a` gives the error 22: for Windows it is in the directory that a program used last on this disk |
 | `net.stop_listening` | wakes all that wait, as elsewhere. Who connects between that and the end of the listener is not refused at once; the connection ends when the listener is closed. |
@@ -26,9 +26,9 @@ A program does the same as on the other targets. What of Windows shows through:
 | Locks of files | `fs.lock` is `LockFileEx`, on the same bytes as SQLite. Others get the error 16 when they read bytes that have a `write` lock or write bytes that have any. A part of a `write` lock cannot be given back or become `read`: that is the error 38, and nothing changes. A `read` lock is given back for a moment while it becomes `write`; if another program takes the bytes just then, that is the error 37 and the lock is gone. `fs.find_lock` takes the lock for a moment to see whether it can. |
 | Arguments of programs | `std/process.vow` writes the one text that Windows gives a program so that `CommandLineToArgvW` and the C library find each argument in it as it was. A program that takes the text apart in another way may find others. |
 | `.bat` and `.cmd` | run in `cmd.exe`, which would take orders out of an argument. One with a `"`, a `%` or the end of a line is the error 22, and so is one that ends with `\` and has a blank or a sign in it. All others arrive as they are. |
-| How a program ended | is `exited(status)`. The status is at most 16777215; a larger one, and -1, is 255. An exception is the signal that it is elsewhere, such as `killed(11)`. `process.signal` with 9 or 15 ends it, and `killed(n)` says so. Of the group of a `process.group`, 1, 2, 3 and 15 are a Ctrl-Break, which the programs in it can wait for; others end them. |
+| How a program ended | is `exited(status)`. The status is at most 16777215; a larger one, and -1, is 255. An exception is the signal that it is elsewhere, such as `killed(11)`. `process.signal` with 9 or 15 ends it, and `killed(n)` says so. Of the group of a `process.group`, 1, 2, 3 and 15 are a Ctrl-Break, which the programs in it can wait for; others end them. If no program of the group is at the console of this one, nobody would hear it, and all signals end them. If only some are, the others hear nothing. |
 | `process.shell` | needs a `/bin/sh`, which Windows does not have. `process.command("cmd")` with `/c` starts a line for `cmd.exe`. |
-| `std/pty.vow` | is a ConPTY. Windows draws anew what the program wrote, so the bytes differ from those of the program and the picture is the same. |
+| `std/pty.vow` | is a ConPTY. Windows draws anew what the program wrote, so the bytes differ from those of the program and the picture is the same. When the window is closed, the program that was started in it gets a `SIGTERM`, and is ended if it is still there 6 seconds later. |
 | 0.0.0.0 and `::` | are this machine for whoever connects or sends there, as on Linux |
 | Signals | Ctrl-C and Ctrl-Break are `SIGINT`; closing the window, logging off and shutting down are `SIGTERM`, and the system then waits some seconds |
 | The status | is that of `main` from 0 to 255. A full stack ends with `0xC00000FD`, a check that fails with `0xC000001D`. |
@@ -42,6 +42,7 @@ A program does the same as on the other targets. What of Windows shows through:
 - Of locks of files, what `LockFileEx` cannot do: see the table above.
 - What a process that is ended from outside with `TerminateProcess`, as by the task manager, leaves at a console: its settings stay as `std/term.vow` made them. Every other
   end restores them, also a panic and a full stack.
+- A program that is just starting in a terminal of `std/pty.vow` when the program with the window ends: on Windows 11 24H2 and Server 2025 nobody ends it.
 - `term.suspend` (`Ctrl+z`): Windows has no jobs of a shell that stop and go on.
 - `path` functions for names as Windows writes them. `path.name` of `src\main.vow` is all of it, and `path.resolve(dir, "C:/x")` is a path in `dir`. `fs.from_system` turns
   the `\` of an argument into `/` first.
@@ -74,7 +75,7 @@ were full.
 
 **What the program asks of the system.** The numbers, the structs and many rules differ from Linux: a socket is no file there, a console wants UTF-16,
 a file that is open cannot be removed, and a name can be a device. All of that is in
-`x86win/system.rt`, 4600 lines in a small language with functions, `if`, `while`, 64-bit numbers and memory. `x86win/lang.rs` describes it and
+`x86win/system.rt`, 4700 lines in a small language with functions, `if`, `while`, 64-bit numbers and memory. `x86win/lang.rs` describes it and
 translates the functions that a program reaches. Every operation gives the numbers that Linux gives, so the library in Vow is the same.
 A routine of `x86win.rs` leads from the registers of Vow to those of the Microsoft convention.
 
@@ -93,7 +94,8 @@ A routine of `x86win.rs` leads from the registers of Vow to those of the Microso
   lock by taking the parts before it gives back the whole.
 - *The console* has two handles, for keys and for the screen, and `/dev/tty` opens both. The settings are kept when `term.open` changes them, and `quit`, the handler of faults and
   the handler of Ctrl-Break and of the window that closes write them back.
-- *A terminal for a program* is a ConPTY between two pipes. A thread waits for each program in it and closes the ConPTY after the last one, since only then the output ends.
+- *A terminal for a program* is a ConPTY between two pipes. A thread waits for each program in it and closes the ConPTY after the last one, since only then the output ends. When the window goes first,
+  the same thread ends the program after 6 seconds: Windows tells the programs of a console that it is closed, but does not reach one that is just starting.
 
 **The file.** `x86win/pe.rs` writes it. `.text` has no address that the loader would change, and nothing that can be written can be run.
 
@@ -111,6 +113,7 @@ A routine of `x86win.rs` leads from the registers of Vow to those of the Microso
 - `vow run` starts the program as a child in a job, which ends it with `vow`. Ctrl-C reaches the program.
 - `vow test` cannot give a program files with the numbers 3 to 5. The program finds the ends of two pipes as handles in its standard input when
   `VOW_TEST_FILES` is set, and the number of its test in `VOW_TEST_NUMBER`, which it removes before the test starts (`given_files` and `test_number` in `system.rt`).
+- A program on a disk with FAT32 or exFAT has no cache without `VOW_CACHE_KEY`. Those do not number their files, so `vow` cannot tell whether the key came with the program, and says so.
 - `vow mcp` refuses a file on another disk or machine than its directory without asking for it: Windows would tell that machine who asks.
 - `vow bench` counts the time and the memory of a program without those that it starts, and no instructions. `vow profile` is for Linux only.
 

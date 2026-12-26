@@ -222,6 +222,28 @@ proc stops(ref exe: Str) {
   print_line(code(process.send(4294967295, 0)))
 }
 
+// A group of a program that does not listen, which is asked to end after `ns` nanoseconds.
+proc asks(ref exe: Str, ns: i64) {
+  match process.start(process.group(again(exe, "mysleep"))) {
+    ok(c) => {
+      time.sleep(ns);
+      let sent = code(process.signal_group(c, process.terminate()));
+      let s = task.new_for(20000000000);
+      let end = match process.wait_until(c, s) {
+        ended(end) => $"{end}",
+        running(c) => {
+          process.stop(c, 1);
+          "still runs"
+        },
+      };
+      task.drop(s);
+      print_line($"{sent} {end}");
+      Str.drop(end)
+    },
+    error(code) => print_line(code),
+  }
+}
+
 // What a child has of this program: not the pipe of another one, whose end would not come, and not the file.
 proc files(ref exe: Str, ref file: Str) {
   match process.start(
@@ -399,6 +421,8 @@ proc act(what: Str, exe: Str, args: text.List) {
       "variables" => variables(exe),
       "much" => much(exe),
       "stops" => stops(exe),
+      // After 0 to 930 ms: some have only just begun to start.
+      "asks" => for i in 0..12 { asks(exe, i * i * i * 700000) },
       "many" => many(exe),
       "files" => {
         let file = "file.txt";
