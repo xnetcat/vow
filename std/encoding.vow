@@ -811,7 +811,7 @@ fn encoding.unbase64_short(ref s: Str, i: i64, end: i64, r: Str, web: Bool) -> e
 // Fewer than 32 characters before `end`, as many as there are at once. The bytes are appended to a text.
 fn encoding.unbase64_words(ref s: Str, i: i64, end: i64, r: Str, web: Bool) -> encoding.Decoded
   where 0 <= i, end <= Str.len(s) decreases end - i {
-  if i <= end - 8 && 8 <= end {
+  if 8 <= end && i <= end - 8 {
     let sextets(x, right) = encoding.sextets(encoding.some(s, i), web);
     let y = encoding.pack(x);
     if right && i <= end - 16 {
