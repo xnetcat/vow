@@ -192,6 +192,7 @@ fn archive_name() -> String {
 }
 
 /// A release of this archive, with `lines` lines about it in SHA256SUMS.
+#[cfg(unix)]
 fn release_of(bytes: Vec<u8>, lines: usize) -> String {
     let name = archive_name();
     let sum: String = vow_kernel::sha256(&bytes).iter().map(|b| format!("{b:02x}")).collect();
