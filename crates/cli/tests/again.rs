@@ -500,6 +500,27 @@ fn a_cache_that_others_can_write_to_is_not_believed() {
     }
 }
 
+/// Vow 0.1.0 made the cache with the rights of all new directories, on many systems the group's too.
+#[test]
+fn a_cache_of_an_earlier_version_is_closed_to_others_and_used() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, cache) = start("earlier");
+    let check: &[&str] = &["check", "main.vow"];
+    let first = vow(&dir.0, &cache, check);
+    let again = vow(&dir.0, &cache, check);
+    assert!(again.stdout.contains(" 0 re-checked"), "{}", again.stdout);
+    let usual = dir.path(vow_cli::DEFAULT_CACHE_DIR);
+    std::fs::create_dir_all(usual.join("v3")).expect("mkdir");
+    for d in [&usual, &usual.join("v3")] {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o775)).expect("chmod");
+    }
+    for out in [&first, &again] {
+        let now = vow(&dir.0, &usual, check);
+        assert_eq!((now.status, &now.stdout, &*now.stderr), (Some(0), &out.stdout, ""));
+    }
+    assert_eq!(usual.metadata().expect("there").permissions().mode() & 0o777, 0o755);
+}
+
 /// If one of the directories cannot be used, each run says so once and does its part again.
 #[cfg(unix)]
 #[test]
