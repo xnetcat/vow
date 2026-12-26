@@ -79,6 +79,12 @@ fn widths() {
     passes("widths_ends");
 }
 
+/// The transform behind long products, which `tests/std/bigint.vow` tests.
+#[test]
+fn ntt() {
+    adds_nothing_to_trust("ntt");
+}
+
 /// What `auto` knows of `vec.Vec`, whose laws are part of what is trusted.
 #[test]
 fn vec() {

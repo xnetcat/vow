@@ -354,3 +354,63 @@ proc test.laws() -> Bool {
   bigint.free(d);
   good
 }
+
+// ----- The transform of std/ntt.vow -----
+
+// Digits below 2^28, or below 10^8 for decimal text: `kind` 0 random ones, 1 the largest ones, 2 mostly zeros.
+fn digits(dec: Bool, kind: i64, n: i64, d: I32s(n), i: i64, x: i64) -> I32s(n)
+  where 0 <= i decreases n - i {
+  if i < n {
+    let x = x *% 6364136223846793005 +% 1442695040888963407;
+    let most = if dec { 99999999 } else { 268435455 };
+    let y = if kind == 0 {
+      i64.shr_u(x, 38)
+    } else if kind == 1 || i64.and(i64.shr_u(x, 40), 7) == 0 {
+      most
+    } else {
+      0
+    };
+    digits(dec, kind, n, I32s.set(d, i, i64.and(y, 268435455)), i + 1, x)
+  } else {
+    d
+  }
+}
+fn same_digits(n: i64, ref a: I32s(n), ref b: I32s(n), i: i64) -> Bool where 0 <= i decreases n - i {
+  if i < n { a[i] == b[i] && same_digits(n, a, b, i + 1) } else { true }
+}
+// The transform gives what `bigint.product` does, which multiplies such short numbers in the plain way or in Karatsuba's.
+fn transformed(dec: Bool, kind: i64, al: i64, bl: i64) -> Bool {
+  if 0 < al && al < 1300 && 0 < bl && bl <= al {
+    let a = digits(dec, kind, al, I32s.new(al, 0), 0, al);
+    let b = digits(dec, kind, bl, I32s.new(bl, 0), 0, bl +% 7);
+    let n = al + bl;
+    let t = ntt.size(4 * (i64.div(al + 2, 3) + i64.div(bl + 2, 3)), 4);
+    let t = std.max(0, std.min(t, 524288));
+    let r = ntt.product(dec, n, t, al, a, 0, al, bl, b, 0, bl, false);
+    let s = bigint.product(dec, n, al, a, 0, al, bl, b, 0, bl);
+    let ok = same_digits(n, r, s, 0);
+    let _ = I32s.drop(r);
+    let _ = I32s.drop(s);
+    let _ = I32s.drop(a);
+    let _ = I32s.drop(b);
+    ok
+  } else {
+    false
+  }
+}
+proc test.transforms() -> Bool {
+  for kind in 0..3 with ok: Bool = true {
+    for al in 1..50 with ok: Bool = ok {
+      for bl in 1..al + 1 with ok: Bool = ok {
+        ok && transformed(false, kind, al, bl) && transformed(true, kind, al, bl)
+      }
+    }
+      && transformed(false, kind, 1299, 1299) && transformed(true, kind, 1299, 700)
+      && transformed(false, kind, 384, 384) && transformed(true, kind, 768, 768)
+  }
+}
+
+// Sizes on both sides of those from which on a transform is taken.
+proc test.long_squares() -> Bool {
+  nines(31000) && nines(41000) && nines(63000) && nines(90000) && nines(250000)
+}

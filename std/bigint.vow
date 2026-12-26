@@ -3,8 +3,8 @@
 // A `bigint.Int` is owned and is freed with `bigint.free`. All functions lend their arguments (`ref`) and make a new number,
 // but for `neg` and `abs`, which take theirs. Division rounds toward 0, as `i64.div` does, and `mod` is never negative.
 //
-// Long numbers are multiplied by Karatsuba's way, and text is read and written by as many multiplications, so that a million
-// digits take a second and not an hour. Division and `gcd` take the time of the product of both lengths.
+// Long numbers are multiplied by Karatsuba's way, and from about 40,000 bits on by a transform (`std/ntt.vow`). Text is read and written, and long
+// numbers are divided, by a few such products. `gcd` takes the time of the product of both lengths.
 // How long a function takes depends on the numbers: this is not for secret keys.
 //
 // Proved: that everything ends, and that all places are within their arrays, so that no loop asks at run time. And, in
@@ -12,6 +12,7 @@
 // That products, division and text are right is tested, against the BigInt of Node on random numbers and on those with the
 // largest digits.
 
+import "std/ntt.vow";
 import "std/option.vow";
 import "std/text.vow";
 import "std/vec.vow";
@@ -218,8 +219,8 @@ fn bigint.middle(
   where 0 <= at && 0 <= from && 3 <= i && at <= n - len && from <= m - len && 0 <= k && k <= bn - 4
     decreases len - i {
   if i < len {
-    let x = r[at + i] +% a[from + i] *% b[k] +% a[from + i - 1] *% b[k + 1] +% a[from + i - 2] *% b[k + 2]
-      +% a[from + i - 3] *% b[k + 3];
+    let x = r[at + i] +% a[from + i] *% b[k] +% a[from + i - 1] *% b[k + 1]
+      +% a[from + i - 2] *% b[k + 2] +% a[from + i - 3] *% b[k + 3];
     bigint.middle(Array.set(r, at + i, x), at, m, a, from, len, bn, b, k, i + 1)
   } else {
     r
@@ -345,6 +346,16 @@ fn bigint.three(
   bigint.settled(dec, n, r)
 }
 
+// How long the transform for a product of `al` by `bl` digits is, or 0 where Karatsuba's way is faster or the transform would be too long
+// for its prime. The limits are measured: the nearer the digits come to filling the transform, the sooner it is worth it.
+fn bigint.transform(al: i64, bl: i64) -> i64
+  where 0 <= al && 0 <= bl && al <= 1099511627776 && bl <= 1099511627776 {
+  let points = 4 * (i64.div(al + 2, 3) + i64.div(bl + 2, 3));
+  let n = ntt.size(points, 4096);
+  let least = if n <= 4096 { 3800 } else if n <= 8192 { 6300 } else { 10300 };
+  if points < least || 524288 < n { 0 } else { n }
+}
+
 // The product of `al` digits of `a` at `ao` and `bl` digits of `b` at `bo`. Long ones are split in halves, and three products
 // of halves are enough (Karatsuba): (x + y B)(u + v B) = xu + ((x + y)(u + v) - xu - yv) B + yv B B.
 fn bigint.product(
@@ -362,7 +373,10 @@ fn bigint.product(
     bigint.settled(dec, n, bigint.rows(dec, n, Array.new(n, 0), m, a, ao, al, bn, b, bo, bl, 0))
   } else {
     let h = al - i64.div(al, 2);
-    if bl <= h {
+    let far = if h < bl { bigint.transform(al, bl) } else { 0 };
+    if 0 < far && far <= 524288 {
+      ntt.product(dec, n, far, m, a, ao, ao + al, bn, b, bo, bo + bl, false)
+    } else if bl <= h {
       let low = bigint.product(dec, h + bl, m, a, ao, h, bn, b, bo, bl);
       let high = bigint.product(dec, al - h + bl, m, a, ao + h, al - h, bn, b, bo, bl);
       let r = bigint.plus(
@@ -452,9 +466,12 @@ fn bigint.packed(n: i64, r: Array(i64, n), d: I32s(n), i: i64) -> I32s(n)
 // of halves.
 fn bigint.square(dec: Bool, n: i64, ghost m: i64, ref a: I32s(m), ao: i64, al: i64) -> I32s(n)
   where 0 <= ao && 0 <= al && n == al + al && ao <= m - al && m <= 1099511627776 decreases al {
+  let far = if al <= 300 { 0 } else { bigint.transform(al, al) };
   if al <= 300 {
     let r = bigint.pairs(dec, n, Array.new(n, 0), m, a, ao, al, 0);
     bigint.packed(n, bigint.twice(dec, n, r, m, a, ao, al, 0, 0), I32s.new(n, 0), 0)
+  } else if 0 < far && far <= 524288 {
+    ntt.product(dec, n, far, m, a, ao, ao + al, m, a, ao, ao, true)
   } else {
     let h = al - i64.div(al, 2);
     let low = bigint.square(dec, h + h, m, a, ao, h);

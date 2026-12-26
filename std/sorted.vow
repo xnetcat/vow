@@ -47,7 +47,7 @@ fn sorted.same_at(ghost f: (i: i64) -> i64, ghost a: i64, ghost b: i64) -> f(a) 
 
 // How many of the `k` places from `lo` on have the number `y`.
 fn sorted.many(f: (i: i64) -> i64, lo: i64, k: i64, y: i64) -> i64 decreases k {
-  if 0 < k { sorted.many(f, lo, k - 1, y) + sorted.one(f(lo + k - 1) == y) } else { 0 }
+  if 0 < k { sorted.many(f, lo, k - 1, y) +% sorted.one(f(lo +% k -% 1) == y) } else { 0 }
 }
 
 // One place more.
@@ -494,7 +494,7 @@ fn sorted.exchange(
 
 // ----- Counting -----
 
-fn sorted.digit(x: i64, min: i64, s: i64, z: i64) -> i64 { i64.and(i64.shr_u(x -% min, s), z - 1) }
+fn sorted.digit(x: i64, min: i64, s: i64, z: i64) -> i64 { i64.and(i64.shr_u(x -% min, s), z -% 1) }
 
 fn sorted.clear(ghost z: i64, c: Array(i64, z), i: i64, m: i64) -> Array(i64, z)
   where 0 <= i, m <= z decreases m - i {
@@ -899,12 +899,12 @@ fn sorted.digits(
   } else {
     let k = hi - lo;
     let bits = sorted.width(max -% min, 0);
-    let w = std.max(1, std.min(sorted.width(z - 1, 0), i64.shr_u(sorted.width(k, 0) + plus, 1)));
+    let w = std.max(1, std.min(sorted.width(z - 1, 0), i64.shr_u(sorted.width(k, 0) +% plus, 1)));
     let size = std.max(1, std.min(z, i64.shl(1, w)));
     let mask = size - 1;
     ghost let small: mask < z = sorted.mask_in(z, i64.shl(1, w));
-    let s1 = std.max(0, bits - 2 * w);
-    let s2 = std.min(63, s1 + w);
+    let s1 = std.max(0, bits -% 2 *% w);
+    let s2 = std.min(63, s1 +% w);
     let two(c, d) = sorted.count(
       T, to, z, s.v, lo, hi, min, s1, s2, mask, sorted.clear(z, c, 0, size),
       sorted.clear(z, d, 0, size)
@@ -1058,7 +1058,7 @@ fn sorted.parts(
     let lo = starts[d];
     let end = if d < 255 { starts[d + 1] } else { hi };
     sorted.parts(
-      if lo < end - 1 { vec.push(todo, sort.Range.range(lo, end)) } else { todo }, starts, d - 1, hi
+      if lo < end -% 1 { vec.push(todo, sort.Range.range(lo, end)) } else { todo }, starts, d - 1, hi
     )
   } else {
     todo
@@ -1075,7 +1075,7 @@ fn sorted.halve(
   if max <= min {
     sorted.Work.work(T, to, e, from, n, m, z, s, todo, a, b, c, d)
   } else {
-    let t = std.max(0, sorted.width(max -% min, 0) - 8);
+    let t = std.max(0, sorted.width(max -% min, 0) -% 8);
     let c = sorted.starts(
       z, sorted.tally(T, to, z, s.v, lo, hi, min, t, sorted.clear(z, c, 0, 256)), 0, 256, lo
     );
