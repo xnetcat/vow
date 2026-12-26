@@ -14,6 +14,7 @@ use std::io::{BufRead, BufReader, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use vow_core::{Decl, Diag};
@@ -21,7 +22,7 @@ use vow_lsp::json::{self, Json, Value};
 
 use self::stats::{Change, Samples, Verdict};
 use super::property::Numbers;
-use super::test::{package_files, scratch, spawn, verdict, FAIL, PASS};
+use super::test::{capture, package_files, scratch, spawn, verdict, FAIL, PASS};
 use super::Failure;
 use crate::host::{self, Program, Watch};
 use crate::measure::{self, Counter};
@@ -177,6 +178,8 @@ struct Process<'a> {
     child: Child,
     to: Option<std::io::PipeWriter>,
     replies: Receiver<String>,
+    /// What it writes to its standard error, as why it ended.
+    said: Option<JoinHandle<String>>,
     watch: &'a Watch,
 }
 
@@ -185,12 +188,13 @@ impl<'a> Process<'a> {
         let (requests, to) = std::io::pipe()?;
         let (from, answers) = std::io::pipe()?;
         let mut command = program.command();
-        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
         host::ends_with_us(&mut command);
         host::give(&mut command, requests, answers);
-        let child = spawn(&mut command)?;
+        let mut child = spawn(&mut command)?;
         drop(command);
         watch.started(child.id());
+        let said = child.stderr.take().map(|s| std::thread::spawn(move || capture(s)));
         let (say, replies) = channel();
         std::thread::spawn(move || {
             for line in BufReader::new(from).lines().map_while(Result::ok) {
@@ -199,7 +203,7 @@ impl<'a> Process<'a> {
                 }
             }
         });
-        Ok(Process { child, to: Some(to), replies, watch })
+        Ok(Process { child, to: Some(to), replies, said, watch })
     }
 
     /// The next line, or why there is none.
@@ -211,7 +215,8 @@ impl<'a> Process<'a> {
                 self.to = None;
                 let status = self.child.wait().map_err(|e| format!("cannot be waited for: {e}"))?;
                 use std::os::unix::process::ExitStatusExt;
-                Err(match verdict(status.code(), status.signal(), "") {
+                let said = self.said.take().and_then(|s| s.join().ok()).unwrap_or_default();
+                Err(match verdict(status.code(), status.signal(), &said) {
                     None => NOTHING.into(),
                     Some(why) => why,
                 })
