@@ -6,7 +6,7 @@
   `std/pty.vow` and `std/term.vow` give the error 38 there.
 - `vow` itself runs on Windows. `irm https://raw.githubusercontent.com/xnetcat/vow/main/install.ps1 | iex` installs it, and `vow run` and `vow test` make
   programs for Windows there. The default name of an executable for Windows ends in `.exe`.
-  With `$env:VOW_TOOLS = 1` the tools of `apps/` come with it.
+  With `$env:VOW_TOOLS = 1` the 15 tools of `apps/` come with it.
   `--window` is refused for Windows: the windows of `std/ui` exist on macOS and Linux only.
 
 ### The standard library
