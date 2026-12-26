@@ -976,7 +976,7 @@ mod tests {
         let paths = |text: &str| -> Vec<String> {
             let l = load(&d.write("main.vow", text), None, crate::FIRST_USER_FILE).expect("loads");
             assert!(l.diags.is_empty(), "{:?}", l.diags);
-            l.order.iter().filter_map(|f| Some(l.file(*f)?.path.rsplit('/').next()?.to_string())).collect()
+            l.order.iter().filter_map(|f| Some(l.file(*f)?.path.rsplit(['/', '\\']).next()?.to_string())).collect()
         };
         let main = "proc main() -> i64 { 0 }\n";
         assert_eq!(paths(&format!("fn f(ref a: Str, ref b: Str) -> Bool {{ a <= b }}\n{main}")), ["main.vow"]);

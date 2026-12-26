@@ -46,8 +46,8 @@ fn front(path: &Path, text: &str) -> Result<(Vec<Decl>, Globals), String> {
             return Ok((decls, globals));
         }
     }
-    let module = path.strip_prefix(repository().join("std")).ok().and_then(|p| p.to_str());
-    let loaded = match module.filter(|m| STD_MODULES.iter().any(|(n, _)| n == m)) {
+    let module = path.strip_prefix(repository().join("std")).ok().and_then(|p| p.to_str()).map(|p| p.replace('\\', "/"));
+    let loaded = match module.as_deref().filter(|m| STD_MODULES.iter().any(|(n, _)| n == m)) {
         Some(m) => load::load_module(m, text.into(), FIRST_USER_FILE),
         None => load::load_to_read(&path.to_string_lossy(), Some(text.into()), FIRST_USER_FILE, &|_| None).expect("the text is given"),
     };
