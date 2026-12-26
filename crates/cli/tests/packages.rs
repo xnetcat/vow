@@ -613,9 +613,7 @@ fn git_packages_cannot_reach_outside_or_carry_links() {
     // For Windows and macOS this is the manifest of another package: a program would be another one there.
     w.package("capitals", "capitals", "", &[("demo/VOW.PKG", "package demo\nversion 0.1.0\n"), ("demo/d.vow", "")]);
     let (url, rev) = w.publish("capitals");
-    let out = add(&url, &rev);
-    assert_eq!(out.status, Some(2), "{}", out.stderr);
-    assert!(out.stderr.contains("differs from `vow.pkg` only in its capitals"), "{}", out.stderr);
+    rejected(add(&url, &rev), "differs from `vow.pkg` only in its capitals");
     // Submodules are left out, and a nested package is not part of the package.
     w.package("g", "g", "", &[("g.vow", "fn g.x() -> i64 { 1 }\n"), ("demo/vow.pkg", "package demo\nversion 0.1.0\n"), ("demo/d.vow", "")]);
     std::fs::write(w.path("g/.gitattributes"), "*.vow text eol=crlf filter=nope\n").expect("write");
