@@ -174,8 +174,10 @@ pub(crate) enum Says<'s> {
 pub(crate) struct Statement<'s> {
     pub name: String,
     pub says: Says<'s>,
-    /// From its first word to the end of what it says.
+    /// From its first word to the end of what it says, or the word of a `derive`.
     pub span: Span,
+    /// A `derive` wrote it.
+    pub derived: bool,
 }
 
 /// A declaration that this reader does not understand.
@@ -395,6 +397,10 @@ impl<'s> Reader<'s> {
         &self.toks[self.at].tok
     }
 
+    fn derives(&self) -> bool {
+        matches!(self.of, Origin::Derive(_))
+    }
+
     fn span(&self, from: usize) -> Span {
         let file = match self.of {
             Origin::File(n) => n,
@@ -553,7 +559,7 @@ impl<'s> Reader<'s> {
                 let f = self.function(word == "proc", export)?;
                 let span = self.span(from);
                 self.skip_body()?;
-                return Ok(Some(Statement { name, says: Says::Function(f), span }));
+                return Ok(Some(Statement { name, says: Says::Function(f), span, derived: self.derives() }));
             }
             // `bench "name" { .. }` is a proc with this name (docs/TOOLS.md).
             "bench" => {
@@ -573,7 +579,7 @@ impl<'s> Reader<'s> {
                 };
                 let (name, span) = (self.name.clone(), self.span(from));
                 self.skip_body()?;
-                return Ok(Some(Statement { name, says: Says::Function(f), span }));
+                return Ok(Some(Statement { name, says: Says::Function(f), span, derived: self.derives() }));
             }
             "type" => {
                 let name = self.named()?;
@@ -647,7 +653,7 @@ impl<'s> Reader<'s> {
                 return self.unread("no declaration");
             }
         };
-        Ok(Some(Statement { name, says, span: self.span(from) }))
+        Ok(Some(Statement { name, says, span: self.span(from), derived: self.derives() }))
     }
 
     /// After `extern "C"` (docs/FFI.md).

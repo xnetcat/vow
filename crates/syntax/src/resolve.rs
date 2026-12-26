@@ -142,6 +142,7 @@ pub(crate) fn resolve_items(
                     aliases: Vec::new(),
                     loops: Vec::new(),
                     size: false,
+                    signature: None,
                     later: &later,
                     diags,
                 };
@@ -219,6 +220,7 @@ pub(crate) fn resolve_items(
                     ast::Decl::Data { derives, refines, .. } if *refines || !derives.is_empty() => Some((d.clone(), derives.clone())),
                     _ => None,
                 };
+                let fields = if words.is_some() { derive::field_paths(&d, src, globals, vis) } else { HashSet::new() };
                 let test = tested(globals, &d, vis);
                 with_services(globals, std::slice::from_mut(&mut *d), src, vis, &later, diags);
                 let mut r = Resolver {
@@ -229,6 +231,7 @@ pub(crate) fn resolve_items(
                     aliases: Vec::new(),
                     loops: Vec::new(),
                     size: false,
+                    signature: None,
                     later: &later,
                     diags,
                 };
@@ -255,7 +258,7 @@ pub(crate) fn resolve_items(
                         _ => None,
                     };
                     for word in own.iter().chain(sorted) {
-                        let text = match derive::expand(&d, &word.name, word.span, src, globals, vis) {
+                        let text = match derive::expand(&d, word, &fields, src, globals, vis) {
                             Ok(text) => text,
                             Err(_) if word.name == derive::CHECK => continue,
                             Err(e) => {
@@ -281,7 +284,7 @@ pub(crate) fn resolve_items(
                     let of = |w: &str| derive::options(w).iter().map(|o| (w.to_string(), o.to_string())).collect::<Vec<_>>();
                     let mut read: Vec<(String, String)> = words.iter().flat_map(|w| of(&w.name)).collect();
                     for word in words.iter().filter(|w| !made::is_built_in(&w.name)) {
-                        if let Some(m) = made::make(globals, &d, word, file, diags) {
+                        if let Some(m) = made::make(globals, &d, word, &fields, file, diags) {
                             out.extend(m.decls);
                             derived.push(m.derived);
                             read.extend(m.options.into_iter().map(|o| (word.name.clone(), o)));
@@ -455,7 +458,8 @@ enum Head {
     Part(usize),
     Underscore,
     Local(u32),
-    /// `x.f..` where `x` is this local variable and no visible global but a constant has that name.
+    /// `x.f..` where `x` is this local variable and no visible global but a constant has that name, or only the function whose
+    /// signature this is.
     Field(u32),
     Special(&'static str, usize),
     Global(GlobalKind),
@@ -478,6 +482,8 @@ struct Resolver<'a> {
     /// Whether the place is an argument in the type of a parameter, where an unknown name is most
     /// likely a size.
     size: bool,
+    /// The function whose signature this is: it can mention everything but itself.
+    signature: Option<String>,
     /// The names that this file declares after the current declaration.
     later: &'a HashMap<String, bool>,
     diags: &'a mut Vec<Diag>,
@@ -664,9 +670,11 @@ impl<'a> Resolver<'a> {
         if self.diags.len() == reported {
             unique::check(&mut body);
         }
+        self.signature = Some(id.name.clone());
         let core_params = self.params(&params);
         let ret = self.expr(&ret);
         let decreases = decreases.as_ref().map(|m| self.expr(m));
+        self.signature = None;
         let body = self.expr(&body);
         // A name reported there may have been moved to where it is unknown.
         let par: Vec<Span> = self.diags[reported..].iter().filter(|d| d.code == codes::PAR_EARLIER_RESULT).map(|d| d.span).collect();
@@ -778,8 +786,10 @@ impl<'a> Resolver<'a> {
                 if !allowed || self.too_deep(types.chain([(&ret, n)])) {
                     return None;
                 }
+                self.signature = Some(id.name.clone());
                 let core_params = self.params(&params);
                 let ret = self.expr(&ret);
+                self.signature = None;
                 self.locals.clear();
                 let lends = self.lends(lends.as_ref(), &params, None);
                 Some(Decl::Extern(ExternDecl { kind, name: name(&id.name), params: core_params, ret, lends, link, span }))
@@ -885,7 +895,7 @@ impl<'a> Resolver<'a> {
         // A constant looks like a field, so the variable or the shorter constant in front of it wins. A function does not: it
         // is called.
         let constant = self.globals.is_constant(path, self.vis);
-        if constant || !matches!(found, Lookup::Found(_)) {
+        if constant || self.signature.as_deref() == Some(path) || !matches!(found, Lookup::Found(_)) {
             if let Some(i) = path.split_once('.').and_then(|(x, _)| self.lookup(x)) {
                 return Head::Field(i);
             }
@@ -908,6 +918,13 @@ impl<'a> Resolver<'a> {
         let its = &making.its;
         let vis = Vis { file: self.vis.file, visible: Some(its) };
         let sees = |g: &Globals| g.file_of(path).is_some_and(|f| its.contains(&f)) && g.visible_kind(path, vis).is_some();
+        // The other way round: a condition of the type reads a field, and since then the type has declared something with that name.
+        if making.fields.contains(path) && making.is_field(path, span) && matches!(self.classify(path), Head::Global(_)) {
+            let message =
+                format!("`{path}` reads a field in the condition of `{}`, and is a declaration by now: it could be either", making.data);
+            self.diags.push(Diag::new(codes::DERIVE_CAPTURE, span, message).note("give the field another name"));
+            return;
+        }
         let (seen, meant) = (sees(self.globals), making.meant.contains(path) && !making.is_field(path, span));
         if !(seen || meant) || !matches!(self.classify(path), Head::Local(_) | Head::Field(_)) {
             return;

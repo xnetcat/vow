@@ -477,6 +477,66 @@ fn a_field_or_a_function_of_another_file() {
     });
 }
 
+/// 3.5: a path with the name of a declaration means that only behind it, and before it the field.
+#[test]
+fn a_field_with_the_name_of_what_is_declared_later() {
+    let a = "type A { a(n: i64, m: i64) }\n";
+    let of = |t: &str| format!("{a}{t}");
+    // Each with others that say another thing, by another field or by another order.
+    let cases = [
+        // A constructor of the type itself.
+        (
+            "type T { n(T: A, ghost h: 0 <= T.n) }",
+            vec!["type T { n(T: A, ghost h: 0 <= T.m) }", "fn T.m(k: i64) -> i64 { k }\ntype T { n(T: A, ghost h: 0 <= T.m) }"],
+        ),
+        (
+            "type T { m(k: i64), n(T: A) where 0 <= T.n && T.m <= 3 }",
+            vec!["type T { m(k: i64), n(T: A) where 0 <= T.m && T.m <= 3 }", "type T { m(k: i64), n(T: A) where 0 <= T.n && T.n <= 3 }"],
+        ),
+        ("type T(T: A) { n(ghost h: 0 <= T.n) }", vec!["type T(T: A) { n(ghost h: 0 <= T.m) }"]),
+        // The law itself.
+        ("axiom a.n : (a: A) -> 0 <= a.n;", vec!["axiom a.n : (a: A) -> 0 <= a.m;"]),
+        // The function itself, in its parameters, its result and its measure.
+        (
+            "fn g.n(g: A, ghost h: 0 <= g.n) -> Eq(Bool, 0 <= g.n, true) decreases g.n { auto }",
+            vec![
+                "fn g.n(g: A, ghost h: 0 <= g.m) -> Eq(Bool, 0 <= g.n, true) decreases g.n { auto }",
+                "fn g.n(g: A, ghost h: 0 <= g.n) -> Eq(Bool, 0 <= g.m, true) decreases g.n { auto }",
+                "fn g.n(g: A, ghost h: 0 <= g.n) -> Eq(Bool, 0 <= g.n, true) decreases g.m { auto }",
+            ],
+        ),
+        // Later in the file: a function, a constructor, and the law that a measure makes.
+        (
+            "fn f(g: A, ghost h: 0 <= g.n) -> i64 { 0 }\nfn g.n(k: i64) -> i64 { k }",
+            vec![
+                "fn g.n(k: i64) -> i64 { k }\nfn f(g: A, ghost h: 0 <= g.n) -> i64 { 0 }",
+                "fn f(g: A, ghost h: 0 <= g.m) -> i64 { 0 }\nfn g.n(k: i64) -> i64 { k }",
+            ],
+        ),
+        (
+            "type U { u(T: A, ghost h: 0 <= T.n) }\ntype T { n(k: i64) }",
+            vec!["type T { n(k: i64) }\ntype U { u(T: A, ghost h: 0 <= T.n) }"],
+        ),
+        (
+            "type R { r(unfold: i64) }\ntype B { b(n: R) }\nfn f(g: B, ghost h: 0 <= g.n.unfold) -> i64 { 0 }\nfn g.n(k: i64) -> i64 decreases k { if k <= 0 { 0 } else { g.n(k - 1) } }",
+            vec!["type R { r(unfold: i64) }\ntype B { b(n: R) }\nfn g.n(k: i64) -> i64 decreases k { if k <= 0 { 0 } else { g.n(k - 1) } }\nfn f(g: B, ghost h: 0 <= g.n.unfold) -> i64 { 0 }"],
+        ),
+        // A function that is there comes first (3.5), and so does the type itself.
+        (
+            "fn g.n(k: i64) -> i64 { k }\nfn f(g: A, ghost h: g.n(2) <= g.m) -> i64 { 0 }",
+            vec!["fn f(g: A, ghost h: g.n(2) <= g.m) -> i64 { 0 }\nfn g.n(k: i64) -> i64 { k }"],
+        ),
+        (
+            "type t.S { s(t: A), more(t: A, rest: t.S) }",
+            vec!["type t.S { s(t: A), more(t: A, rest: t.n) }"],
+        ),
+    ];
+    let texts: Vec<(String, Vec<String>)> = cases.iter().map(|(t, o)| (of(t), o.iter().map(|o| of(o)).collect())).collect();
+    let others: Vec<Vec<&str>> = texts.iter().map(|(_, o)| o.iter().map(String::as_str).collect()).collect();
+    let all: Vec<(&str, &[&str])> = texts.iter().zip(&others).map(|((t, _), o)| (t.as_str(), o.as_slice())).collect();
+    pairs(&all);
+}
+
 /// 3.7: a name is that of the parameter at its place, and moves nothing.
 #[test]
 fn names_of_arguments() {

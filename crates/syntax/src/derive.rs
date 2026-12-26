@@ -23,7 +23,7 @@ use vow_core::{Diag, Mult, Sort, Span};
 use crate::ast::{self, Attr, BinOp, Expr, ExprKind, Param, Place};
 use crate::codes;
 use crate::lexer::{self, Tok};
-use crate::{Globals, Lookup, Vis};
+use crate::{Globals, Vis};
 
 mod given;
 mod making;
@@ -439,6 +439,8 @@ struct Gen<'a> {
     src: &'a str,
     globals: &'a Globals,
     vis: Vis<'a>,
+    /// What [`field_paths`] gave.
+    fields: &'a HashSet<String>,
     /// The function that is written, and where its word is.
     op: Op,
     word: Span,
@@ -520,8 +522,25 @@ fn behind(attrs: &[Attr], on: Place, right: bool, span: Span) -> Span {
     Span { end, ..span }
 }
 
-/// The declarations for `word`, one of [`WORDS`], of the type `d` with the source text `src`.
-pub(crate) fn expand(d: &ast::Decl, word: &str, span: Span, src: &str, globals: &Globals, vis: Vis) -> Result<String, Vec<Diag>> {
+/// The paths `x.f` in the fields of the type `d` that no global has as its name before `d` is declared. If `x` is a field, they read a
+/// field of it, and still do so when `d` has a constructor `x.f` or a word of its `derive` has made a function with that name.
+pub(crate) fn field_paths(d: &ast::Decl, src: &str, globals: &Globals, vis: Vis) -> HashSet<String> {
+    let ast::Decl::Data { ctors, .. } = d else { return HashSet::new() };
+    let mut paths = Vec::new();
+    ctors.iter().flat_map(|c| &c.fields).for_each(|f| crate::made::names_in(src, f.ty.span, &mut paths));
+    paths.into_iter().filter(|p| p.contains('.') && !globals.beats_variable(p, vis)).collect()
+}
+
+/// The declarations for `word`, one of [`WORDS`], of the type `d` with the source text `src`. `fields`: what [`field_paths`] gave.
+pub(crate) fn expand(
+    d: &ast::Decl,
+    word: &ast::Ident,
+    fields: &HashSet<String>,
+    src: &str,
+    globals: &Globals,
+    vis: Vis,
+) -> Result<String, Vec<Diag>> {
+    let (word, span) = (word.name.as_str(), word.span);
     let ast::Decl::Data { name, params, sort, ctors, refines, attrs, .. } = d else { return Ok(String::new()) };
     // A schema is that of the text that `json` writes. `json` reads the options of both, and without it nobody does.
     let options = Options(if matches!(word, "json" | "schema") { attrs } else { &[] });
@@ -576,6 +595,7 @@ pub(crate) fn expand(d: &ast::Decl, word: &str, span: Span, src: &str, globals: 
         src,
         globals,
         vis,
+        fields,
         op: Op::Free,
         word: span,
         procs: false,
@@ -683,7 +703,7 @@ impl<'a> Gen<'a> {
     /// Whether the name in front of `tokens` is the first part of a global such as `shop.Order`: then it does not mean the field `shop`.
     fn is_global_path(&self, tokens: &[lexer::Token]) -> bool {
         let path = path_at(tokens);
-        path.contains('.') && !self.globals.is_constant(&path, self.vis) && matches!(self.globals.lookup(&path, self.vis), Lookup::Found(_))
+        path.contains('.') && !self.fields.contains(&path) && self.globals.beats_variable(&path, self.vis)
     }
 
     /// Whether the type `text` depends on the field `name`.

@@ -74,6 +74,7 @@ modules! { deque heap set intset ordmap encoding url args cli row regex bigint d
 fn vec() {
     passes("vec");
     passes("parts");
+    passes("ip");
 }
 
 /// The keys and the colours of a terminal. The rest of `std/term.vow` needs one: `tests/term.rs`.

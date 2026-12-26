@@ -32,6 +32,21 @@ fn told(name: &str, text: &str) -> Out {
     checked(&dir, &[("w.vow", text), ("use.vow", user)])
 }
 
+/// A condition that a `derive` copies reads a field. If the type has a constructor with the name of that path, the copy could mean both.
+#[test]
+fn a_condition_that_means_a_constructor_by_now() {
+    let text = "fn T.low(T: A) -> Bool { 0 <= T.n }";
+    let derive = a_derive("w", "", "fn", &format!("derive.Made.made(\"\", \"{text}\")"));
+    let user = |ctor: &str| {
+        format!("import \"w.vow\";\ntype A {{ a(n: i64) }}\ntype T {{ {ctor}(T: A) where 0 <= T.n }} derive (w)\nproc main() -> i64 {{ if T.low(A.a(1)) {{ 0 }} else {{ 1 }} }}\n")
+    };
+    let dir = TempDir::new("copied");
+    let out = checked(&dir, &[("w.vow", &derive), ("use.vow", &user("n"))]);
+    assert!(out.status == Some(1) && out.stdout.contains("E1091") && out.stdout.contains("`T.n` reads a field"), "{}", out.stdout);
+    let out = checked(&dir, &[("w.vow", &derive), ("use.vow", &user("t"))]);
+    assert_eq!(out.status, Some(0), "{}", out.stdout);
+}
+
 /// What a `derive` is not to do, with the code and a part of the message.
 #[test]
 fn a_derive_that_does_something_else_is_refused() {

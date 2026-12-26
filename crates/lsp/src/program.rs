@@ -261,15 +261,21 @@ impl View {
         })
     }
 
-    /// The global that the whole of `path` in file `from` is. `variable` says whether its first part is one, which hides
-    /// a name without a dot, and a constant: `x.f` is the field then, and so it is behind a shorter constant.
-    pub fn whole(&self, from: usize, path: &str, variable: bool) -> Option<Target> {
-        if variable && !path.contains('.') {
+    /// The global that the whole of `path` in file `from` is. `variable` is where the path stands if its first part is one, which hides
+    /// a name without a dot, a constant, and what the file has not declared there: `x.f` is the field then, and so it is behind a
+    /// shorter constant.
+    pub fn whole(&self, from: usize, path: &str, variable: Option<usize>) -> Option<Target> {
+        if variable.is_some() && !path.contains('.') {
             return None;
         }
         let target = self.global(from, path)?;
+        if let (Some(at), Target::Site(f, s)) = (variable, target) {
+            if f == from && self.files[f].names.is_later(s, at) {
+                return None;
+            }
+        }
         let constant = self.site(target).is_some_and(|s| s.kind == SiteKind::Const && s.name == path);
-        (!constant || !(variable || self.constant(from, path).is_some())).then_some(target)
+        (!constant || !(variable.is_some() || self.constant(from, path).is_some())).then_some(target)
     }
 
     /// How many parts the name of the type has that `path` in file `from` starts with, when nothing is known of the rest but that
@@ -313,7 +319,7 @@ impl View {
         let mut out = Vec::new();
         match &u.kind {
             UseKind::Path { variable } => {
-                let whole = self.whole(from, &u.path, variable.is_some());
+                let whole = self.whole(from, &u.path, variable.map(|_| u.at().start));
                 if let Some(g) = whole {
                     let site = self.site(g);
                     let own = site.map_or(last + 1, |s| s.name.split('.').count().min(last + 1));
