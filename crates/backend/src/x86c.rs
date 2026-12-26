@@ -766,7 +766,8 @@ fn linux_code_address(more: bool) -> u64 {
 const BEHIND: Zeros = (3 << 40, 4096);
 
 /// The executable. `segment` is that of the runtime on Linux; `memory`: the program has the linear memory.
-pub(crate) fn finish(mut asm: Asm, segment: Option<Zeros>, memory: bool) -> Result<Vec<u8>, BackendError> {
+/// The first thread needs `stack` bytes, if that is known: else 0. (Only the files of macOS say it.)
+pub(crate) fn finish(mut asm: Asm, segment: Option<Zeros>, memory: bool, stack: u64) -> Result<Vec<u8>, BackendError> {
     let f = asm.foreign.take().expect("a program with a shared library");
     let (imports, state) = (&f.imports, f.state());
     if f.macos {
@@ -778,7 +779,7 @@ pub(crate) fn finish(mut asm: Asm, segment: Option<Zeros>, memory: bool) -> Resu
         if BASE + start + code.len() as u64 > POINTERS as u64 || state > 1 << 20 {
             return Err(BackendError::limit("the program exceeds the code size limit"));
         }
-        return Ok(macho::executable_x86_64(&code, imports, memory));
+        return Ok(macho::executable_x86_64(&code, imports, memory, stack));
     }
     if 8 * imports.functions.len() as u64 + elfdyn::dynamic_size(imports) > ROOM as u64 || imports.libraries.len() > 200 {
         return Err(BackendError::limit(format!("the program uses more than {} functions of C", ROOM / 8)));

@@ -91,6 +91,7 @@ use crate::mopt::{self, Traits};
 use crate::near;
 use crate::ra::*;
 use crate::simd::lanewise::{self, Has};
+use crate::stack::{self, Frames, Native, Nested, StackUse};
 use crate::x86::{self, Asm, Label};
 use crate::x86par::{self, Around, Records, Threads};
 use crate::x86rt::{self, Labels};
@@ -2180,7 +2181,8 @@ pub(crate) fn emit(
     validated: &Validated,
     options: &Options,
     mac: Option<x86mac::Settings>,
-) -> Result<Vec<u8>, BackendError> {
+    nested: &Nested,
+) -> Result<Native, BackendError> {
     let library = options.library.as_ref();
     mopt::start_checks();
     symbols::restart();
@@ -2259,6 +2261,9 @@ pub(crate) fn emit(
         x86c::setup(&mut asm, &uses, &rt.io, uses.memory.then(|| program.initial_memory()));
     } else {
         emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
+        if nested.main > 0 {
+            emit_main_stack(&mut asm, nested.main);
+        }
         x86rt::emit_ignore_sigpipe(&mut asm, &uses);
     }
     if uses.memory {
@@ -2335,6 +2340,7 @@ pub(crate) fn emit(
     // What each does about memory, once its code is there.
     let mut asks = vec![Asks::Never; func_labels.len()];
     let mut kernels = vector::x86::Kernels::default();
+    let mut frames = Frames::new(program, first_stub);
     for Versions { number: i, f, wide } in ready {
         let mut versions = vec![(None, f)];
         versions.extend(wide.map(|f| (Some(asm.label()), f)));
@@ -2356,9 +2362,9 @@ pub(crate) fn emit(
             // What a call of itself destroys is not known before both are there.
             destroys[i] = CALLER_SAVED;
             let vex = (has == Has::Avx2).then(|| (0..f.nv).any(|v| f.class(v) == Class::Quad));
-            let on_stack =
-                function(f, frame, vex, options.bounds_checks, &mut asks, &mut destroys, i, &func_labels, &kernels, rt, &mut asm, origin)
-                    .map_err(|e| in_func(program, i, e))?;
+            let made = (&mut asks[..], &mut destroys[..], &mut frames);
+            let on_stack = function(f, frame, vex, options.bounds_checks, made, i, &func_labels, &kernels, rt, &mut asm, origin)
+                .map_err(|e| in_func(program, i, e))?;
             symbols::function(program, i, start, asm.code.len(), on_stack);
             destroyed |= destroys[i];
         }
@@ -2367,7 +2373,7 @@ pub(crate) fn emit(
             return Err(BackendError::limit("the optimised program exceeds the code size limit"));
         }
     }
-    kernels.emit(&mut asm, origin);
+    frames.kernels = kernels.emit(&mut asm, origin);
     if uses.foreign {
         x86c::code(&mut asm, program, &module.imports, &func_labels, first_stub, rt.io.quit);
     }
@@ -2376,14 +2382,16 @@ pub(crate) fn emit(
     }
     // Functions no longer called have no code; nothing refers to them either.
     x86::emit_data_bytes(&mut asm, program, &data, moves.then_some(origin));
+    let need = nested.need(&frames, program, routines(mac.is_some() || library.is_some()));
+    emit_thread_stack(&mut asm, &need, threads);
     if let Some(library) = library {
-        return x86c::finish_library(asm, library);
+        return Ok((x86c::finish_library(asm, library)?, need));
     }
     if asm.foreign.is_some() {
-        return x86c::finish(asm, segment, uses.memory);
+        return Ok((x86c::finish(asm, segment, uses.memory, need.for_main())?, need));
     }
     let code = asm.finish()?;
-    Ok(x86::elf_with_bss(&code, segment))
+    Ok((x86::elf_with_bss(&code, segment), need))
 }
 
 /// The edge (0 or 1) that `t` rarely takes: where two values are equal, as in the tests for
@@ -2444,8 +2452,7 @@ fn function(
     frame: Option<B>,
     vex: Option<bool>,
     bounds_checks: bool,
-    asks: &mut [Asks],
-    destroys: &mut [Set],
+    (asks, destroys, frames): (&mut [Asks], &mut [Set], &mut Frames),
     index: usize,
     func_labels: &[Label],
     kernels: &vector::x86::Kernels,
@@ -2517,6 +2524,7 @@ fn function(
     if slots > MAX_FRAME_SLOTS {
         return Err(BackendError::limit("stack frame too large for the optimising x86 backend"));
     }
+    frames.add(index, 8 * slots + 8, f);
 
     // The prologue goes to `frame` if nothing before it needs the stack or a callee-saved
     // register.
@@ -2683,6 +2691,59 @@ pub(crate) fn emit_handle_faults(asm: &mut Asm, handler: Label, end: Label, thre
     mov_r_imm(asm, RAX, 13, false); // rt_sigaction
     asm.bytes(&[0x0F, 0x05]); // syscall
     alu_imm(asm, 0, Rm::R(RSP), 7 * 8); // add rsp, 56
+}
+
+/// What the runtime takes below a function that calls it; `system`: it calls functions of the system or of C.
+pub(crate) fn routines(system: bool) -> u64 {
+    if system {
+        stack::ROUTINES_SYSTEM
+    } else {
+        stack::ROUTINES_X86
+    }
+}
+
+/// Behind the program: how much stack each thread but the first needs, or 0.
+pub(crate) fn emit_thread_stack(asm: &mut Asm, need: &StackUse, threads: Option<&Threads>) {
+    if let Some(t) = threads {
+        asm.bind(t.stack);
+        asm.bytes(&need.for_the_code());
+    }
+}
+
+/// Goes on with a stack of `size` bytes of its own for `main`, which needs as much, if the system may give less: the arguments and the environment have a quarter of what it gives, or less.
+/// If there is no room for one, all stays as it is.
+pub(crate) fn emit_main_stack(asm: &mut Asm, size: u64) {
+    let stay = asm.label();
+    mov_r_imm(asm, RBX, size as i64, false);
+    alu_imm(asm, 5, Rm::R(RSP), 16);
+    mov_r_imm(asm, RDI, 3, false); // RLIMIT_STACK
+    mov_r_rm(asm, RSI, Rm::R(RSP));
+    mov_r_imm(asm, RAX, 97, false); // getrlimit
+    asm.bytes(&[0x0F, 0x05]); // syscall
+    mov_r_rm(asm, RAX, based(RSP, 0));
+    alu_imm(asm, 0, Rm::R(RSP), 16);
+    enc(asm, true, false, &[0xD1], 5, Rm::R(RAX)); // shr rax, 1
+    enc(asm, true, false, &[CMP], RBX, Rm::R(RAX));
+    asm.jcc(CC_BE, stay);
+    mov_r_imm(asm, RDI, 0, false);
+    enc(asm, true, false, &[LEA], RSI, based(RBX, x86par::GUARD));
+    mov_r_imm(asm, RDX, 0, false); // PROT_NONE
+    mov_r_imm(asm, R10, 0x4022, false); // MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE
+    mov_r_imm(asm, R8, -1, false);
+    mov_r_imm(asm, R9, 0, false);
+    mov_r_imm(asm, RAX, 9, false); // mmap
+    asm.bytes(&[0x0F, 0x05]); // syscall
+    alu_imm(asm, 7, Rm::R(RAX), -4096);
+    asm.jcc(CC_A, stay);
+    enc(asm, true, false, &[LEA], RDI, based(RAX, x86par::GUARD));
+    mov_r_rm(asm, RSI, Rm::R(RBX));
+    mov_r_imm(asm, RDX, 3, false); // PROT_READ | PROT_WRITE
+    mov_r_imm(asm, RAX, 10, false); // mprotect
+    asm.bytes(&[0x0F, 0x05]); // syscall
+    enc(asm, true, false, &[0x85], RAX, Rm::R(RAX));
+    asm.jcc(CC_NE, stay);
+    enc(asm, true, false, &[LEA], RSP, Rm::M { base: Some(RDI), index: Some((RBX, 0)), disp: 0 });
+    asm.bind(stay);
 }
 
 /// `handler(rdi = signal, rsi = siginfo_t *, rdx = ucontext_t *)`: writes out what is held
@@ -3116,8 +3177,7 @@ mod tests {
                 None,
                 None,
                 false,
-                &mut [Asks::Never],
-                &mut [CALLER_SAVED],
+                (&mut [Asks::Never], &mut [CALLER_SAVED], &mut Frames::of_one()),
                 0,
                 &[main],
                 &kernels,

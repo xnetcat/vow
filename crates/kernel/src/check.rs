@@ -11,6 +11,7 @@ use vow_core::rewrite::Slot;
 use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, Name, Run, Sort, Span, Term, TermRef};
 
 use crate::auto::{self, Atoms};
+use crate::bound::Deep;
 use crate::codes::*;
 use crate::globals::{data_decl, Global, Globals, Kind};
 use crate::laws::{extended, told, under_laws, Law, Of, Param, Tried, GOAL_FALSE};
@@ -110,6 +111,8 @@ pub(crate) struct RecInfo {
     pub arity: usize,
     /// The elaborated measure, in scope of the parameters.
     pub measure: TermRef,
+    /// The body checked before, and this is about how deep the recursion goes (`bound.rs`).
+    pub deep: Option<Rc<Deep>>,
 }
 
 /// The local context: one entry per variable, outermost first.
@@ -1884,6 +1887,9 @@ impl<'g> Checker<'g> {
             let c = Rc::new(Val::Neu(Head::Global(op.into()), vec![a, b]));
             Rc::new(Val::Eq(vglobal(BOOL), c, vglobal(BOOL_TRUE)))
         };
+        if let Some(deep) = &rec.deep {
+            return self.deepened(ctx, deep, now, next, span).map(|()| Vec::new());
+        }
         let goals = [cmp(I64_LT, next.clone(), now.clone()), cmp(I64_LE, Rc::new(Val::Int(0)), next.clone())];
         let proved = |me: &Self, ctx: &Ctx| goals.iter().position(|g| !me.proved_shortly(ctx, g));
         if proved(self, ctx).is_none() {
