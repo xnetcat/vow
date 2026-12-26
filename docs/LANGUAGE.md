@@ -87,7 +87,7 @@ Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-st
 file     := import* (decl | group)*
 import   := "import" STRING ";"
 decl     := type_decl | fn_decl | const_decl | service_decl | axiom_decl | extern_decl | builtin_decl | bench_decl
-group    := "rec" "{" ("export"? "proc" ..)+ "}"          each member as in fn_decl
+group    := "rec" "{" (("export"? "proc" ..)+ | ("export"? "fn" ..)+) "}"          each member as in fn_decl
 type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" option* derive?
               | "type" path params? (":" sort)? "=" expr "where" condition ";"? option* derive?      a refinement, 5.11
 derive       := "derive" "(" path,+ ")"
@@ -264,7 +264,7 @@ proc main() {
   patterns. `true` and `false` are the constructors of `Bool`; they are written bare.
 - A `fn` or `proc` with no parameters is called as `f()`; a bare `f` is an error. A constructor
   with no fields is written without parentheses.
-- Declarations are checked in order. A `fn` or `proc` may refer to itself, and the procs of a group (5.9) to
+- Declarations are checked in order. A `fn` or `proc` may refer to itself, and the members of a group (5.9) to
   each other in their bodies; everything else refers to what is declared before it. So `ring.len` is the field of the parameter `ring`
   before the declaration of a function `ring.len` and in its signature, and that function in its body and behind it. In the
   fields of a type `T`, `T.c` is the field `c` of a field `T` also if the type has a constructor `c`.
@@ -1085,9 +1085,9 @@ itself. It runs while the file is read, gets the type as data and gives the text
 10. **What such a word makes** has names that start with `T.`, and is no `axiom`, `extern`, `export`, `builtin` or `import` (`E1090`). It sees what its own file sees and what the file of the type sees.
    Where a field or a constructor has the name of a function of its file, or of something that an option of the type means, that is `E1091`. An error in the text is reported at the word, with the line of the text.
 
-### 5.9 Procs that call each other
+### 5.9 Functions that call each other
 
-`rec { .. }` holds procs of which each may call all of them, whatever their order:
+`rec { .. }` holds procs of which each may call all of them, whatever their order, or `fn`s that may (below):
 
 ```vow
 rec {
@@ -1097,7 +1097,7 @@ rec {
 proc main() -> i64 { let b = even(10); if b { 0 } else { 1 } }
 ```
 
-1. The members are procs, exported or not (`E1044`). After the group they are procs like others; there is no name for the group.
+1. The members are all procs or all `fn`s, exported or not (`E1044`). After the group they are procs like others; there is no name for the group.
 2. The signatures are checked first, one after another, with only what is declared before the group. A signature cannot mention a member.
    Then each body is checked with all signatures. If one member has an error, none is declared.
 3. The rules for calls of a proc hold inside of the group as they do outside: no call in a type, a proof, a `fn` or a ghost
@@ -1111,10 +1111,65 @@ It is written as a group, and not found out from the calls, so that the order of
 in a group depends on what stands before it, in the file, in the cache and for the reader. An error in a signature is
 an error of this group and not of whichever proc happened to be looked at first.
 
-`fn`s have no groups. Two that call each other are written as one with a parameter that says which one is meant, and a
-measure or a structural argument for both.
+**`fn`s.** Each member needs a measure (`E2540`), of its own and over its own parameters:
 
-**Why it is sound.** A proc claims: *if* the call returns, the result has this type. Assume that of every member, and check the
+```vow
+rec {
+  fn even(n: i64) -> Bool decreases n { if n <= 0 { true } else { odd(n - 1) } }
+  fn odd(n: i64) -> Bool decreases n { if n <= 0 { false } else { even(n - 1) } }
+}
+fn four() -> Eq(Bool, even(4), true) { auto }
+```
+
+1. Where the body of `f` calls the member `g`, itself or another from which calls lead back to `f`, the measure of `g` at the arguments has to
+   be at least 0 and smaller than that of `f` (`E2037`). When `g` is called with the same number as `f`, let the measures differ: `2 * n + 1` and `2 * n`, with a bound such as
+   `n < 1000000` in a `where`, because `2 * n` wraps around when `n` is large.
+   This holds for every such call, in a proof and in a type, too, and there `g` may only occur as a call with all arguments (`E2036`). A member
+   from which no way leads back to `f` is for `f` like any other function, as for procs that end (5.12). A call that nobody wrote counts, too:
+   `x == y` is one of `A.eq` (3.7), and `?` one of what frees a value (6.9).
+2. The measures are checked with the signatures and mention no member. In the bodies no member unfolds and none has a lemma. After the
+   group each is a function with `decreases` like others, with the lemma `f.unfold` (6.5).
+3. There is no structural recursion through several `fn`s. For types that contain each other (5.3) say how deep a call may go: `d` gets smaller at each
+   step, and what lies deeper is not looked at. The caller gives a `d` that is enough.
+
+   ```vow
+   type Stmt(E: Type(0)) { print(e: E), while_(test: E, body: E) }
+   type Expr { num(n: i64), add(a: Expr, b: Expr), after(first: Stmt(Expr), last: Expr) }
+
+   rec {
+     fn numbers(e: Expr, d: i64) -> i64 decreases d {
+       if d <= 0 {
+         0
+       } else {
+         match e {
+           num(_) => 1,
+           add(a, b) => numbers(a, d - 1) + numbers(b, d - 1),
+           after(first, last) => numbers_of(first, d - 1) + numbers(last, d - 1),
+         }
+       }
+     }
+     fn numbers_of(s: Stmt(Expr), d: i64) -> i64 decreases d {
+       if d <= 0 {
+         0
+       } else {
+         match s {
+           print(e) => numbers(e, d - 1),
+           while_(test, body) => numbers(test, d - 1) + numbers(body, d - 1),
+         }
+       }
+     }
+   }
+   fn both() -> numbers(Expr.after(Stmt.print(Expr.num(7)), Expr.num(8)), 9) == 2 { auto }
+   ```
+
+   The size of the value is no such measure by itself: `1 + size(l) + size(r)` wraps around when it is large, so `size(l)` need not be less than that.
+
+It is sound for the reason of one function with a measure. An endless run of calls through the members would at last stay on one circle of
+them, and there the measures would be an endless row of smaller and smaller numbers that are never below 0. So each call ends, whichever member it goes to, and what the signature says of
+its result holds by induction on the measure. The lemmas come last because one of them says what a body computes, which is a claim about a
+body that was not checked while the group was.
+
+**Why it is sound for procs.** A proc claims: *if* the call returns, the result has this type. Assume that of every member, and check the
 bodies: each is shown to return a value of its type in as many steps as it takes, from the same claim for calls that take fewer
 steps. By induction on the number of steps the claim holds for all. This is the argument for a proc that calls itself, with the signatures of several, and
 it needs three things. The *claims must not depend on the members*, which is why signatures are checked without them. The claim must
@@ -1302,8 +1357,7 @@ thread is no step: a proc that reads from a socket or a channel ends as soon as 
 6. A `fn` always ends and does not say so (`E2704`). A loop says why it ends (`E2705` for `ends` alone).
 
 `ends` changes nothing in the code that runs. With a measure for which there is a bound, the stack of a proc that calls itself has one, too (9.1). A call that
-comes last takes no stack (9.1), so procs of a group that call each other only so need none for it, whether they end or not. If another call leads around the
-circle there is no bound, also with measures.
+comes last takes no stack (9.1), so procs of a group that call each other only so need none for it, whether they end or not.
 
 **Why it is sound.** By induction over the declarations: what a body names was declared before and ends, or is in its group. There the circles of calls have an order: what a circle calls
 outside of itself comes before it, and each member's claim is shown for its own body. An
@@ -1437,7 +1491,7 @@ proc main() -> i64 {
   that counts the nodes would have to end for the same reason. A walk over such a value is a `proc`;
   `derive (free, clone, ..)` writes one, with `vec.drain` and the like.
 - `proc p(params) -> R { body }` may recurse freely, unless it says that it ends (5.12), and is never unfolded. Procs of one group may call each
-  other (5.9); there is no mutual recursion of `fn`s.
+  other, and so may `fn`s with measures (5.9).
 - **Proc call placement** (core terms, after 3.6): a saturated proc call may appear only as the
   value of a non-ghost `let` or in tail position, where tail position is the body of a proc, and
   from there the body of a `let` and the arms of a `match`. Its arguments must not contain proc
@@ -2129,6 +2183,9 @@ as much as the optimiser leaves it (9.5). How deep a recursion goes is known whe
   `fn sum(n: i64) -> i64 where n <= 1000 decreases n` is active at most 1001 times.
 - Every recursive call leaves at most two thirds of the measure, as in what takes one half after the other. Then it is active at most 110 times.
 
+Members of a group (5.9) that call each other in a circle count together: `K` has to hold at each call of any of them, and is then a bound
+for all their calls.
+
 The calls in tail position of 1 to 3 do not count here: a group whose procs call each other in no other way takes what one call takes, that of
 the proc that needs the most. If all recursion in a native program has a bound, the compiler adds up what the calls take
 in the finished code, and every thread gets a stack that is large enough, `main` too when the system gives it less (64 KB are taken to be there
@@ -2438,8 +2495,7 @@ no bound: `total` (tree.vow:5:1): as deep as the data it takes apart
 ```
 
 `-> C ?` at the end of a way stands for a function of C. Procs of a group that call each other in a circle by calls that come last are one
-function that jumps (9.1), and no recursion. With another call around the circle they have no bound, also when each has a measure (5.12): how one measure bounds the
-other is not computed, and `why` is `other`.
+function that jumps (9.1), and no recursion. With another call around the circle they have a bound if each has a measure (5.12) and the measures have one (9.1).
 
 With `--window` it is about the program that shows a page in a window. That one has no bound: it calls C, on macOS AppKit, which calls
 back into the program, and nobody knows how much stack that takes. `--stack` takes no `--target`: a WebAssembly module and a page run on the
@@ -2797,7 +2853,7 @@ code is missing here):
 | `E1041` | A function of a type that is needed and that is not there, or has other parameters: one that a derived one would call, or the `gen` of a parameter of a test, which `import "std/gen.vow";` or `derive (gen)` gives |
 | `E1042` | A field whose type has no name to call a function by, such as a function type; or `derive (schema)` for a type that contains itself |
 | `E1043` | `derive (json)` or `derive (gen)` for a type with a ghost field that nothing could prove |
-| `E1044` | A `rec` group with something in it that is no proc, or with nothing in it |
+| `E1044` | A `rec` group with something in it that is neither a proc nor a `fn`, with both, or with nothing in it |
 | `E1050` | An operation of a service, or a proc that needs one, where nothing gives it; says who calls whom |
 | `E1051` | A name after `needs` or `provide` that is no service, or a service where a value or a type is expected |
 | `E1052` | A service with the wrong number of arguments, or twice in one `needs` or `provide` |
@@ -2899,7 +2955,7 @@ code is missing here):
 | `E2533` | A `ref` parameter of what `spawn` starts |
 | `E2538` | A `let` marked as a branch of a `par let` or as spawned that breaks a rule for these |
 | `E2539` | A branch of a `par let` in a core term that mentions the result of an earlier one, or a last branch that is missing |
-| `E2540` | A member of a `rec` group that is not a proc |
+| `E2540` | A member of a `rec` group that is a `fn` without a measure, or not of the same kind as the others |
 | `E2549` | Malformed input: the declaration was not elaborated by the kernel as expected |
 | `E2550` | `-> ref` on a function that has no such `ref` parameter, or on one that is exported or comes from outside |
 | `E2551` | `-> ref T` where a `T` may be copied |
@@ -2944,7 +3000,7 @@ code is missing here):
 | `E2640` | A float literal while `f64` is not a declared builtin type with no parameters of sort Type |
 | `E2650` | A projection at run time that is partial, or whose linear result is not in a place position |
 | `E2651` | A match whose `borrow` mark disagrees with what it matches on |
-| `E2660` | A member of a `rec` group that is not a proc |
+| `E2660` | A member of a `rec` group that is a `fn` without a measure, or not of the same kind as the others |
 | `E2690` | Terms nested beyond the rechecker's limit; not verified |
 | `E2691` | The reduction budget ran out; not verified |
 | `E2700` | A thread whose stack has no bound, with `vow check --stack --most` |
@@ -3038,7 +3094,7 @@ code is missing here):
 ## 12. What the language does not have
 
 - Universe polymorphism and cumulativity; indexed families other than `Eq`, the arrays and the
-  channel, vector and stored function types; `fn`s that call each other (procs may, 5.9); data types that are declared
+  channel, vector and stored function types; data types that are declared
   together (5.3 shows what to write instead).
 - Pure functions that are stored or returned (procs can be, 5.7); traits, type classes, overloading, methods; default values of parameters (3.7); tuples;
   mutation, exceptions, `return` (but 6.9 and `let .. else`, 3.4).

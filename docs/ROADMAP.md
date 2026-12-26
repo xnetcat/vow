@@ -36,8 +36,6 @@ links. The order within a part is not a schedule.
   type for its environment in the logic, and has not been needed.
 - **Constants are numbers, texts, data and tables.** There is no list in a list and no `Array`. On ARM64, and below 32 KiB on every processor, a
   table is copied when the program starts. The compiler takes about 22 KB of memory for each element of one.
-- **`fn`s that call each other.** Procs do so in a group, `rec { .. }`. For `fn`s it needs one measure for all of them; one
-  function with a parameter that says which one is meant does the same today.
 - **Universe polymorphism, indexed families, traits, other integer types.** Each
   makes some programs longer or not expressible; none was needed by the programs so far.
 - **An explicit heap cell, and a shared one that counts its owners,** are not in the library. Recursive data types and `std/arena.vow` cover most of

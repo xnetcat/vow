@@ -121,7 +121,7 @@ impl Checker<'_> {
                 }
                 todo.push_back(f.body.clone());
                 if f.has_unfold() {
-                    let kind = Kind::Fn { arity: *arity, body: Some(f.body.clone()), rec_arg: None };
+                    let kind = Kind::Fn { arity: *arity, body: Some(f.body.clone()), rec_arg: None, group: None };
                     let runs = Global { ty: g.ty.clone(), kind, decl: g.decl.clone(), checked: true };
                     out.get_or_insert_with(|| self.ev.g.clone()).insert(name.clone(), runs);
                 }

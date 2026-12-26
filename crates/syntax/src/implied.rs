@@ -402,7 +402,7 @@ pub fn complete(
     ds: &mut [&mut Decl],
     globals: &Globals,
     vis: Vis,
-    later: &HashMap<String, bool>,
+    later: &HashMap<String, Option<FnKind>>,
     notes: Notes,
     diags: &mut Vec<Diag>,
 ) -> Own {
@@ -491,7 +491,7 @@ struct Completer<'a> {
     globals: &'a Globals,
     vis: Vis<'a>,
     /// The names that the file declares after this declaration.
-    later: &'a HashMap<String, bool>,
+    later: &'a HashMap<String, Option<FnKind>>,
     locals: Vec<Local>,
     /// What `continue` may leave out in the enclosing loops, innermost last, and their variables.
     loops: Vec<(Implied, Names)>,

@@ -8,6 +8,10 @@
 //! A call of itself that is the last thing a function does is a loop when it is compiled, if it is one of the same instance. The measure is
 //! then less for the same activation, so what the other calls leave is less than what that one began with, and they alone say how deep it goes.
 //!
+//! Members of a group that call each other in a circle (LANGUAGE.md 5.9) have one measure together: it is less at each call around the
+//! circle. So the bodies of all that are on it are checked, with the same questions at the calls of all of them, and the answer is how many
+//! calls of them are active together. Such a call that comes last may go to another member and come back, so none is taken for a loop.
+//!
 //! No proof rests on this. A number that is too small would end a program at the guard page of its stack, as a recursion
 //! does for which nobody has a number; so the second checker does not repeat it.
 
@@ -16,7 +20,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use vow_core::builtins::{BOOL, BOOL_TRUE, I64_LE, I64_LT, I64_SUB};
-use vow_core::{Decl, FnDecl, Mult, Span, Term};
+use vow_core::{Decl, FnDecl, Mult, Name, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx};
 use crate::globals::Kind;
@@ -70,6 +74,12 @@ pub(crate) struct Deep {
     inner: Cell<Known>,
 }
 
+impl Deep {
+    fn new(last: HashSet<Span>) -> Rc<Deep> {
+        Rc::new(Deep { last, all: Cell::new(Known::START), inner: Cell::new(Known::START) })
+    }
+}
+
 /// The places of the calls of `f` in `body` that are the last thing it does. One place may stand for several calls, if the
 /// text was copied; then it has to be true of all.
 fn last_calls(f: &str, body: &Term) -> HashSet<Span> {
@@ -112,36 +122,63 @@ fn args(t: &Term) -> usize {
 }
 
 impl Env {
-    /// How deep the recursion of `name` goes, a function that checked. Without a measure nothing says so, and nothing does for a proc that
-    /// is called again through others of its group ([`Env::is_called_through_others`]).
+    /// How deep the recursion of `name` goes, a function that checked. For one that calls others of its group in a circle it is how many calls
+    /// of them all are active together at most. Without a measure, of each on the circle, nothing says so.
     pub fn depth(&self, name: &str) -> Depth {
         let deep = match self.decl(name) {
-            Some(Decl::Fn(f)) if f.decreases.is_some() && !self.is_called_through_others(name) => stack::on_big_stack(|| self.deep(f)),
+            Some(Decl::Fn(f)) if f.decreases.is_some() => stack::on_big_stack(|| self.deep(f)),
             _ => None,
         };
         deep.unwrap_or(Depth { all: None, inner: None })
     }
 
-    /// Whether the proc `name` is on a circle of calls with other members of its group. Its own calls of itself say little about how often
-    /// it is active then.
-    pub fn is_called_through_others(&self, name: &str) -> bool {
+    /// The members of its group that `name` is on a circle of calls with, itself among them if it is on one.
+    fn circle(&self, name: &str) -> HashSet<&Name> {
         match self.globals.get(name).map(|g| &g.kind) {
-            Some(Kind::Proc { group: Some(group), .. }) => group.circle(name).iter().any(|n| ***n != *name),
-            _ => false,
+            Some(Kind::Proc { group: Some(group), .. } | Kind::Fn { group: Some(group), .. }) => group.circle(name),
+            _ => HashSet::new(),
         }
     }
 
+    /// Whether the calls of `a` and `b` lead from each to the other.
+    pub fn call_each_other(&self, a: &str, b: &str) -> bool {
+        self.circle(a).iter().any(|n| ***n == *b)
+    }
+
     fn deep(&self, f: &FnDecl) -> Option<Depth> {
+        let mut others: Vec<&Name> = self.circle(&f.name).into_iter().filter(|n| **n != f.name).collect();
+        if others.is_empty() {
+            let deep = Deep::new(last_calls(&f.name, &f.body));
+            self.look_at(f, Vec::new(), &deep)?;
+            return Some(Depth { all: deep.all.get().depth(), inner: deep.inner.get().depth() });
+        }
+        others.sort();
+        let member = |n: &Name| match self.decl(n) {
+            Some(Decl::Fn(f)) => Some((f, (f.name.clone(), f.params.len(), f.decreases.clone()?))),
+            _ => None,
+        };
+        let circle = std::iter::once(&f.name).chain(others).map(member).collect::<Option<Vec<_>>>()?;
+        let deep = Deep::new(HashSet::new());
+        for (f, _) in &circle {
+            let others = circle.iter().filter(|(o, _)| o.name != f.name).map(|(_, m)| m.clone()).collect();
+            self.look_at(f, others, &deep)?;
+        }
+        let depth = deep.all.get().depth();
+        Some(Depth { all: depth, inner: depth })
+    }
+
+    /// Checks the body of `f` again and notes in `deep` what is known at each call of it and of `others`, which are on a circle with it.
+    /// `None` if that did not come to an end.
+    fn look_at(&self, f: &FnDecl, others: Vec<(Name, usize, TermRef)>, deep: &Rc<Deep>) -> Option<()> {
         let budget = Budget::new(STEP_LIMIT);
         let mut ck = Checker::with_budget(&self.globals, false, budget.clone());
         let mut ctx = Ctx::default();
         check_params(&mut ck, &mut ctx, &f.params, true)?;
         let (ret, _) = ck.check_type(&mut ctx.clone(), &f.ret).ok()?;
         let ret = ck.eval(&ctx, &ret);
-        let deep = Rc::new(Deep { last: last_calls(&f.name, &f.body), all: Cell::new(Known::START), inner: Cell::new(Known::START) });
-        let how = Attempt { quiet: true, deep: Some(deep.clone()), ..Attempt::new(budget.clone()) };
+        let how = Attempt { quiet: true, deep: Some(deep.clone()), group: others, ..Attempt::new(budget.clone()) };
         self.check_body_with(f, ctx, &ret, None, how).ok()?;
-        (!budget.spent()).then(|| Depth { all: deep.all.get().depth(), inner: deep.inner.get().depth() })
+        (!budget.spent()).then_some(())
     }
 }
 

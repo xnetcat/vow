@@ -121,7 +121,8 @@ pub(crate) fn resolve_items(
 ) -> Vec<Decl> {
     let File { src, vis, allow_builtin } = file;
     let mut out = Vec::new();
-    let mut later: HashMap<String, bool> = items.iter().flat_map(|i| declared(i).into_iter().map(move |n| (n, is_proc(i)))).collect();
+    let mut later: HashMap<String, Option<FnKind>> =
+        items.iter().flat_map(|i| declared(i).into_iter().map(move |n| (n, function_kind(i)))).collect();
     for item in items {
         for n in declared(&item) {
             later.remove(&n);
@@ -144,6 +145,7 @@ pub(crate) fn resolve_items(
                     size: false,
                     signature: None,
                     later: &later,
+                    lemmas: members.iter().filter_map(lemma).collect(),
                     diags,
                 };
                 // Every member is declared before the first body is read. A signature that
@@ -233,6 +235,7 @@ pub(crate) fn resolve_items(
                     size: false,
                     signature: None,
                     later: &later,
+                    lemmas: lemma(&d).into_iter().collect(),
                     diags,
                 };
                 if let Some(decl) = r.decl(*d) {
@@ -307,7 +310,7 @@ fn with_services(
     decls: &mut [ast::Decl],
     src: &str,
     vis: Vis,
-    later: &HashMap<String, bool>,
+    later: &HashMap<String, Option<FnKind>>,
     diags: &mut Vec<Diag>,
 ) {
     let own: Vec<_> = decls.iter().filter_map(|d| services::needs_of(d, src)).collect();
@@ -374,14 +377,18 @@ fn declared(item: &Item) -> Vec<String> {
     with_ctors(name, ctors)
 }
 
-/// Whether `item` declares procs.
-fn is_proc(item: &Item) -> bool {
+/// Whether `item` declares procs or `fn`s, if either.
+fn function_kind(item: &Item) -> Option<FnKind> {
+    let of = |d: &ast::Decl| match d {
+        ast::Decl::Fn { kind, .. } => Some(*kind),
+        ast::Decl::Foreign { what: Declared::Proc { .. }, .. } => Some(FnKind::Proc),
+        _ => None,
+    };
     match item {
-        Item::Group(..) => true,
-        Item::Decl(d) => {
-            matches!(&**d, ast::Decl::Fn { kind: FnKind::Proc, .. } | ast::Decl::Foreign { what: Declared::Proc { .. }, .. })
-        }
-        Item::Failed(h) => matches!(h, Some(Header { kind: HeaderKind::Fn { kind: FnKind::Proc, .. }, .. })),
+        Item::Group(members, _) => members.first().and_then(of),
+        Item::Decl(d) => of(d),
+        Item::Failed(Some(Header { kind: HeaderKind::Fn { kind, .. }, .. })) => Some(*kind),
+        Item::Failed(_) => None,
     }
 }
 
@@ -453,6 +460,14 @@ fn register_header(globals: &mut Globals, h: Header, file: u32) {
     }
 }
 
+/// The name of the lemma that `d` gets for its measure.
+fn lemma(d: &ast::Decl) -> Option<String> {
+    match d {
+        ast::Decl::Fn { kind: FnKind::Total, name, decreases: Some(_), constant: false, .. } => Some(unfold_name(&name.name)),
+        _ => None,
+    }
+}
+
 enum Head {
     /// `K.f..` where this many bytes are the name of a constant `K`.
     Part(usize),
@@ -485,7 +500,9 @@ struct Resolver<'a> {
     /// The function whose signature this is: it can mention everything but itself.
     signature: Option<String>,
     /// The names that this file declares after the current declaration.
-    later: &'a HashMap<String, bool>,
+    later: &'a HashMap<String, Option<FnKind>>,
+    /// The lemmas `f.unfold` of the functions that are being declared, which are there after them.
+    lemmas: Vec<String>,
     diags: &'a mut Vec<Diag>,
 }
 
@@ -948,8 +965,17 @@ impl<'a> Resolver<'a> {
         if self.diags.len() > MAX_NOTED {
             return;
         }
-        let note = if self.later.contains_key(path) {
-            let group = if self.later[path] { "; procs that call each other go in one group, `rec { proc .. proc .. }`" } else { "" };
+        let note = if self.lemmas.iter().any(|n| n == path) {
+            let whole = if self.lemmas.len() == 1 { "function whose body it is about" } else { "group" };
+            format!("hint: `{path}` is there after the {whole}: a proof that needs it goes there")
+        } else if self.later.contains_key(path) {
+            let group = match self.later[path] {
+                Some(FnKind::Proc) => "; procs that call each other go in one group, `rec { proc .. proc .. }`",
+                Some(FnKind::Total) => {
+                    "; `fn`s that call each other go in one group, each with a measure: `rec { fn .. decreases n { .. } fn .. }`"
+                }
+                None => "",
+            };
             format!("`{path}` is declared further down in this file; move its declaration up, before this one{group}")
         } else if let Some(hint) = instead_of_name(path) {
             hint.to_string()

@@ -459,7 +459,7 @@ fn what_is_found_by_its_name() {
 
 /// Pieces of programs in which something is found by its name. `$x` are names that are chosen at
 /// random, `$x!` is the last part of one. Each has declarations, others that use them, and statements.
-const PIECES: [[&str; 3]; 8] = [
+const PIECES: [[&str; 3]; 9] = [
     [
         "type $T : Own { ok(s: Str), none }
 proc $T.free(x: $T) -> Unit { io.print_i64(41); match x { ok(s) => Str.drop(s), none => {} } }
@@ -550,6 +550,17 @@ rec {
         "fn $g(n: i64) -> Eq(i64, $c(n), if 0 < n { 1 + $c(n - 1) } else { 0 }) { $c.unfold(n) }
 ",
         "  io.print_i64($c(3) + $d(5));
+",
+    ],
+    [
+        "rec {
+  fn $h(n: i64) -> i64 decreases n { if n < 1 { 5 } else { $i(n - 1) } }
+  fn $i(n: i64) -> i64 decreases n { if n < 1 { 6 } else { $h(n - 1) } }
+}
+",
+        "fn $j(n: i64) -> Eq(i64, $i(n), if n < 1 { 6 } else { $h(n - 1) }) { $i.unfold(n) }
+",
+        "  io.print_i64($h(4));
 ",
     ],
 ];
