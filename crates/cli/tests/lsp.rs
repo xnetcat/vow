@@ -1582,6 +1582,27 @@ fn places_in_other_files() {
     c.shut_down();
 }
 
+/// A message about a query points into the text of the query as that of `vow check` does (`wrong_calls_say_where` in sql_check.rs), also
+/// after an edit that moves it.
+#[test]
+fn a_wrong_query_is_shown_in_its_text() {
+    let path = repository().join("crates/cli/tests/db/check/places.vow");
+    let text = std::fs::read_to_string(&path).expect("a file");
+    let mut c = Client::start(&repository(), "{}", &[]);
+    let uri = c.open(&path, &text);
+    for text in [text.clone(), format!("// é𝕏\n\n{}", text.replace("select nme", "select   nme"))] {
+        c.set(&uri, &text);
+        let ours = c.diagnostics(&uri);
+        let ours = said(&c, &path, &text, &ours);
+        let theirs = shown(&text, &path, fresh(&path, &path.to_string_lossy(), &HashMap::from([(path.clone(), text.clone())]), false));
+        let places = |all: &[Said]| all.iter().map(|d| (d.code.clone(), d.range)).collect::<Vec<_>>();
+        assert_eq!(places(&ours), places(&theirs));
+        let wrong = ours.iter().filter(|d| text[d.range.0 as usize..d.range.1 as usize] == *"nme").count();
+        assert_eq!((ours.len(), wrong), (15, 4), "{ours:#?}");
+    }
+    c.shut_down();
+}
+
 /// What a `vow.pkg` does not allow is shown where the program reaches it, as `vow check` says it, and the
 /// file numbers of the session, which has other files open, do not matter.
 #[test]

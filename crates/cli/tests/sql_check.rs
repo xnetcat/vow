@@ -224,25 +224,36 @@ fn queries_for_postgres() {
     answers_of("postgres");
 }
 
-/// What the compiler says of wrong calls, with the place in the text of the query: `calls.vow` and `calls.out`.
-#[test]
-fn wrong_calls_say_what_is_wrong() {
+/// `vow check` of a file whose calls are wrong says what its list `.out` has.
+fn says_of_calls(name: &str) {
     let vow = env!("CARGO_BIN_EXE_vow");
-    let ran = run(Command::new(vow).args(["check", "--no-cache", "calls.vow"]).current_dir(file("")), b"");
+    let (source, list) = (format!("{name}.vow"), file(&format!("{name}.out")));
+    let ran = run(Command::new(vow).args(["check", "--no-cache", &source]).current_dir(file("")), b"");
     assert_eq!(ran.status, Some(1), "{}", ran.lossy());
     let out = format!("{}{}", ran.lossy(), String::from_utf8_lossy(&ran.stderr));
     if std::env::var_os("VOW_BLESS").is_some() {
-        std::fs::write(file("calls.out"), &out).expect("write");
+        std::fs::write(&list, &out).expect("write");
     }
-    assert_eq!(out, std::fs::read_to_string(file("calls.out")).unwrap_or_default());
+    assert_eq!(out, std::fs::read_to_string(list).unwrap_or_default());
     // With a cache a program is checked file by file, and what was checked is known the next time. The places are the same.
-    let dir = Dir::new("calls");
-    std::fs::copy(file("calls.vow"), dir.0.join("calls.vow")).expect("copied");
+    let dir = Dir::new(name);
+    std::fs::copy(file(&source), dir.0.join(&source)).expect("copied");
     for time in 1..=2 {
         let cache = dir.0.join("cache");
-        let ran = run(Command::new(vow).args(["check", "calls.vow"]).env("VOW_CACHE_DIR", cache).current_dir(&dir.0), b"");
+        let ran = run(Command::new(vow).args(["check", &source]).env("VOW_CACHE_DIR", cache).current_dir(&dir.0), b"");
         assert_eq!(format!("{}{}", ran.lossy(), String::from_utf8_lossy(&ran.stderr)), out, "run {time} with a cache");
     }
+}
+
+#[test]
+fn wrong_calls_say_what_is_wrong() {
+    says_of_calls("calls");
+}
+
+/// And where: in the literal of the argument, however it is written, and never in the same text elsewhere.
+#[test]
+fn wrong_calls_say_where() {
+    says_of_calls("places");
 }
 
 /// The words that std/query/words.vow knows have numbers, which stand in its texts and once more as constants. A word has one number, and

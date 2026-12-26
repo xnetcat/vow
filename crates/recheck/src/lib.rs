@@ -102,7 +102,6 @@ use vow_core::{
 use check::{Checker, Mode, Pos, Rec};
 use codes::*;
 use env::*;
-use eval::Kept;
 use machine::{Ctx, Machine, R};
 
 /// Deepest term nesting accepted in a declaration.
@@ -549,7 +548,7 @@ impl Core {
                 if f.decreases.is_none() && termination::mentions(&f.body, &f.name) {
                     // As in `check_fn`: declared, but not unfoldable, while the decreasing
                     // parameter is found.
-                    let kind = Kind::Fn { arity, body: None, rec_arg: None, constant: false, kept: Kept::default() };
+                    let kind = Kind::Fn { arity, body: None, rec_arg: None, constant: false };
                     self.globals.insert(f.name.clone(), Global { ty: ty.clone(), kind, lends: f.lends.clone() });
                     let found = termination::rec_arg(&Machine::new(&self.globals, FUEL, f.span), &f.name, arity, &f.body);
                     rec_arg = match found {
@@ -568,11 +567,7 @@ impl Core {
                 let body = if f.decreases.is_some() { None } else { Some(f.body.clone()) };
                 self.globals.insert(
                     f.name.clone(),
-                    Global {
-                        ty,
-                        kind: Kind::Fn { arity, body, rec_arg, constant: f.constant, kept: Kept::default() },
-                        lends: f.lends.clone(),
-                    },
+                    Global { ty, kind: Kind::Fn { arity, body, rec_arg, constant: f.constant }, lends: f.lends.clone() },
                 );
                 if f.decreases.is_some() {
                     let lemma = format!("{}{}", f.name, UNFOLD_SUFFIX);
@@ -699,7 +694,7 @@ impl Core {
         let kind = if is_proc {
             Kind::Proc { arity, body: true, ends: f.ends }
         } else {
-            Kind::Fn { arity, body: None, rec_arg: None, constant: false, kept: Kept::default() }
+            Kind::Fn { arity, body: None, rec_arg: None, constant: false }
         };
         self.globals.insert(f.name.clone(), Global { ty: pis(&f.params, false, f.ret.clone()), kind, lends: f.lends.clone() });
         let r = self.check_fn_body(f, is_proc, &[f], &[f]).and_then(|found| own::check(&self.globals, f).map(|()| found));
@@ -713,7 +708,7 @@ impl Core {
         if let Some(g) = self.globals.get_mut(&f.name) {
             if !is_proc {
                 let body = if f.decreases.is_some() { None } else { Some(f.body.clone()) };
-                g.kind = Kind::Fn { arity, body, rec_arg, constant: f.constant, kept: Kept::default() };
+                g.kind = Kind::Fn { arity, body, rec_arg, constant: f.constant };
             }
         }
         if let (Some(l), Some(ty)) = (lemma_name, lemma) {

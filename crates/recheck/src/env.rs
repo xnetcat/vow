@@ -1,13 +1,13 @@
 //! The global environment of the rechecker and the small term constructors it uses.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use vow_core::later::{brings, Later};
 use vow_core::{DataDecl, Ends, Lends, Mult, Name, Param, Sort, Span, Term, TermRef};
 
-use crate::eval::Kept;
+use crate::eval::Constant;
 
 /// A primitive operation of LANGUAGE.md 5.2, computed on literals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,8 +68,6 @@ pub(crate) enum Kind {
         rec_arg: Option<usize>,
         /// A `const`: without parameters, and its value belongs to the program (3.7).
         constant: bool,
-        /// Its value, for one without parameters.
-        kept: Kept,
     },
     /// A `builtin fn` with this many parameters: total, and never unfolds.
     BuiltinFn {
@@ -108,12 +106,42 @@ pub(crate) struct Global {
 
 type Table = HashMap<Name, Global, Fast>;
 
+/// Values that are known of functions without parameters, for the next declaration that asks for them. What such a declaration pays is
+/// written down with the value (`eval::Constant`), so only the time tells whether it is here. In a clone of the globals a name can stand
+/// for something else, so nothing is taken along.
+#[derive(Default)]
+pub(crate) struct Constants {
+    known: RefCell<HashMap<Name, Constant, Fast>>,
+    parts: Cell<u32>,
+}
+
+impl Constants {
+    pub fn get(&self, name: &Name) -> Option<Constant> {
+        self.known.borrow().get(name).cloned()
+    }
+
+    /// Keeps `c`, unless the kept values would have more than `most` parts together.
+    pub fn keep(&self, name: &Name, c: &Constant, most: u32) {
+        let parts = self.parts.get() + c.parts;
+        if parts <= most && self.known.borrow_mut().insert(name.clone(), c.clone()).is_none() {
+            self.parts.set(parts);
+        }
+    }
+}
+
+impl Clone for Constants {
+    fn clone(&self) -> Self {
+        Constants::default()
+    }
+}
+
 /// What is declared: `own` by this rechecker, beside what it had when [`Globals::stored`] was called and the
 /// declarations of `later`, each of which gets into `seen` when somebody asks for one of its names.
 #[derive(Clone, Default)]
 pub(crate) struct Globals {
     own: Rc<Table>,
     stored: Option<Stored>,
+    pub constants: Constants,
 }
 
 #[derive(Clone)]
@@ -158,10 +186,14 @@ impl Globals {
     }
 
     pub fn insert(&mut self, name: Name, g: Global) {
+        if self.own.contains_key(&name) {
+            self.constants = Constants::default();
+        }
         Rc::make_mut(&mut self.own).insert(name, g);
     }
 
     pub fn remove(&mut self, name: &str) {
+        self.constants = Constants::default();
         Rc::make_mut(&mut self.own).remove(name);
     }
 
@@ -189,7 +221,7 @@ impl Stored {
                 // In a long chain of declarations each is taken in while the next one waits.
                 let first = self.taking.borrow().is_empty();
                 let known = self.known.iter().chain(first.then_some(own)).cloned().collect();
-                let around = Globals { own: Rc::default(), stored: Some(Stored { known, ..self.clone() }) };
+                let around = Globals { stored: Some(Stored { known, ..self.clone() }), ..Globals::default() };
                 self.taking.borrow_mut().extend(&places);
                 let taken = crate::assumed(around, &decl).map(|g| Rc::unwrap_or_clone(g.own));
                 places.iter().for_each(|p| _ = self.taking.borrow_mut().remove(p));

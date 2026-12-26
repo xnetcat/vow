@@ -23,7 +23,7 @@ use std::rc::Rc;
 use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, I64, STR, STR_BYTE, STR_LEN};
 use vow_core::{canonical_f64, Arm, Decl, Link, Motive, Mult, Name, Span, Term, TermRef};
 
-use crate::globals::{Global, Globals, Kept, Kind, Op};
+use crate::globals::{Constant, Global, Globals, Kind, Op};
 use crate::look::{Finds, Watch};
 use crate::search::Searches;
 use crate::term_util::{app, global, mk, var};
@@ -152,7 +152,7 @@ pub(crate) const STEP_LIMIT: u64 = 20_000_000;
 /// recursing through a term nested `stack::MAX_NESTING` deep.
 pub(crate) const DEPTH_LIMIT: u32 = 100_000;
 
-/// The most parts and the deepest nesting of the value of a constant that is kept.
+/// The most parts of all values of constants that are kept, for an evaluator and in the globals, and the deepest nesting of one.
 const MOST_PARTS: u32 = 400_000;
 const DEEPEST: u32 = 4_000;
 
@@ -162,6 +162,8 @@ const DEEPEST: u32 = 4_000;
 pub(crate) struct Budget {
     left: Cell<u64>,
     depth: Cell<u32>,
+    /// The deepest level so far.
+    deepest: Cell<u32>,
     spent: Cell<bool>,
     limit: u64,
     /// What the searches for proofs did in the whole declaration (`search.rs`), also in the tries of it before this one.
@@ -186,9 +188,18 @@ impl Budget {
         Budget::with(self.limit, self.watch.clone(), self.finds.clone(), self.searches.clone())
     }
 
+    /// What is left of this one, from the level that it is at, for a value that is computed apart.
+    fn rest(&self) -> Rc<Budget> {
+        let rest = Budget::with(self.left.get(), self.watch.clone(), self.finds.clone(), self.searches.clone());
+        rest.depth.set(self.depth.get());
+        rest.deepest.set(self.depth.get());
+        rest.spent.set(self.spent.get());
+        rest
+    }
+
     fn with(limit: u64, watch: Option<Rc<Watch>>, finds: Option<Finds>, searches: Rc<Searches>) -> Rc<Budget> {
-        let (left, depth, spent) = (Cell::new(limit), Cell::new(0), Cell::new(false));
-        Rc::new(Budget { left, depth, spent, limit, searches, watch, finds })
+        let (left, depth, deepest, spent) = (Cell::new(limit), Cell::new(0), Cell::new(0), Cell::new(false));
+        Rc::new(Budget { left, depth, deepest, spent, limit, searches, watch, finds })
     }
 
     /// Whether the budget ran out (of steps or of depth).
@@ -218,7 +229,11 @@ impl Budget {
         match (self.left.get().checked_sub(1), self.depth.get() < DEPTH_LIMIT) {
             (Some(left), true) => {
                 self.left.set(left);
-                self.depth.set(self.depth.get() + 1);
+                let depth = self.depth.get() + 1;
+                self.depth.set(depth);
+                if depth > self.deepest.get() {
+                    self.deepest.set(depth);
+                }
                 true
             }
             _ => {
@@ -226,6 +241,20 @@ impl Budget {
                 false
             }
         }
+    }
+
+    /// Whether `steps` more and `levels` more are left.
+    fn has(&self, steps: u64, levels: u32) -> bool {
+        steps <= self.left.get() && self.depth.get().saturating_add(levels) <= DEPTH_LIMIT
+    }
+
+    /// As if `levels` more had been entered, and left again.
+    fn deep(&self, levels: u32) {
+        let depth = self.depth.get().saturating_add(levels);
+        if depth > DEPTH_LIMIT {
+            self.spent.set(true);
+        }
+        self.deepest.set(self.deepest.get().max(depth));
     }
 
     fn leave(&self) {
@@ -269,6 +298,9 @@ pub(crate) struct Ev<'g> {
     recent: RefCell<Vec<Option<(Name, &'g Global)>>>,
     /// Empty lists that were used and can be used again.
     spare: RefCell<Vec<Vec<V>>>,
+    /// The values of functions without parameters that were asked for, `None` for one that is not kept, and how many parts they have.
+    kept: RefCell<HashMap<Name, Option<V>>>,
+    parts: Cell<u32>,
 }
 
 /// The places of `Ev::recent`, a power of two.
@@ -310,6 +342,8 @@ impl<'g> Ev<'g> {
             bools,
             recent: RefCell::default(),
             spare: RefCell::default(),
+            kept: RefCell::default(),
+            parts: Cell::new(0),
         }
     }
 
@@ -624,18 +658,13 @@ impl<'g> Ev<'g> {
     /// `name` applied to `sp`, unfolded when the rules allow it.
     fn unfold(&self, name: Name, sp: Vec<V>) -> V {
         match self.global(&name).map(|g| &g.kind) {
-            Some(Kind::Fn { arity, body: Some(body), rec_arg, kept }) if sp.len() == *arity => {
+            Some(Kind::Fn { arity, body: Some(body), rec_arg }) if sp.len() == *arity => {
                 let go = match rec_arg {
                     None => true,
                     Some(i) => sp.get(*i).is_some_and(|a| self.is_ctor_app(a)),
                 };
                 if go {
-                    if *arity == 0 {
-                        if let Some(v) = self.constant(body, kept) {
-                            return v;
-                        }
-                    }
-                    let mut v = self.eval(&sp, body);
+                    let mut v = if *arity == 0 { self.constant(&name, body) } else { self.eval(&sp, body) };
                     // Only a match made by this very evaluation is marked: a value that is
                     // also reachable from elsewhere (an argument the function returned)
                     // could otherwise be made to contain itself.
@@ -695,21 +724,50 @@ impl<'g> Ev<'g> {
         self.global(name).is_some_and(reads_strings).then_some(i64::from(*byte))
     }
 
-    /// The value of a function without parameters and with this body, if that is a value of data alone and not too large to
-    /// keep. It is computed once, with steps of its own, so that it is the same whoever asks first.
-    fn constant(&self, body: &Term, kept: &Kept) -> Option<V> {
-        if let Some(known) = kept.get() {
-            return known.clone();
+    /// The value of the function `name` without parameters, whose body is `body`. The first time that this evaluator asks for it, it pays
+    /// all steps and levels that it takes to compute the value where nothing is known yet, also when the globals have the value already.
+    /// So what a declaration takes does not depend on others. After that the value is there, if it is one of data alone and all that this
+    /// evaluator has have at most `MOST_PARTS` parts.
+    fn constant(&self, name: &Name, body: &Term) -> V {
+        let known = self.kept.borrow().get(name).cloned();
+        match known {
+            Some(Some(v)) => return v,
+            Some(None) => return self.eval(&[], body),
+            None => {}
         }
-        let own = Ev::new(self.g);
-        // The stack is that of the one who asks.
-        own.budget.depth.set(self.budget.depth.get());
-        let v = own.eval(&[], body);
-        if own.budget.spent() && own.budget.left.get() > 0 {
-            return None;
+        // Where it does not fit it is computed again, to come to its stop at the same step.
+        let c = self.g.constant(name).filter(|c| self.budget.has(c.steps, c.depth)).unwrap_or_else(|| self.compute(name, body));
+        self.budget.deep(c.depth);
+        self.budget.charge(c.steps);
+        if self.budget.spent() {
+            return vbad();
         }
-        let keep = !own.budget.spent() && own.is_data(&v, 0, &Cell::new(0));
-        kept.get_or_init(|| keep.then_some(v)).clone()
+        let parts = self.parts.get() + c.parts;
+        let keep = c.parts > 0 && parts <= MOST_PARTS;
+        if keep {
+            self.parts.set(parts);
+        }
+        self.kept.borrow_mut().insert(name.clone(), keep.then(|| c.value.clone()));
+        c.value
+    }
+
+    /// The value for `constant`, computed with the steps and levels that are left here. It has 0 parts when it is not to be kept.
+    fn compute(&self, name: &Name, body: &Term) -> Constant {
+        let own = Ev::with_budget(self.g, self.budget.rest());
+        let value = own.eval(&[], body);
+        let parts = Cell::new(0);
+        let keep = !own.budget.spent() && own.is_data(&value, 0, &parts);
+        // Looking at them is work, too.
+        own.budget.charge(u64::from(parts.get()));
+        let depth = own.budget.deepest.get() - self.budget.depth.get();
+        if own.budget.spent() {
+            self.budget.stop();
+        }
+        let c = Constant { value, steps: own.budget.used(), depth, parts: if keep { parts.get() } else { 0 } };
+        if keep && !own.budget.spent() {
+            self.g.keep(name, &c, MOST_PARTS);
+        }
+        c
     }
 
     /// Whether `v` is made of constructors, numbers and strings alone, at most `MOST_PARTS` of them.
@@ -1113,5 +1171,26 @@ mod tests {
         // What is not `auto` has the values of the lets.
         let last = behind(1, Mult::Ghost, Term::Var { idx: 0, span: Span::NONE });
         assert!(matches!(&*Ev::new(&globals).eval(&[], &last), Val::Int(4950)));
+    }
+    /// Values that are kept have one limit for all of them, and are of the globals where they were computed.
+    #[test]
+    fn kept_values_are_few_and_of_one_place() {
+        let g0 = crate::Env::new().globals;
+        let mut g = g0.clone();
+        let c = |parts| Constant { value: Rc::new(Val::Int(1)), steps: 7, depth: 2, parts };
+        let there = |g: &Globals| ["a", "b", "c"].map(|n| g.constant(n).is_some());
+        for (name, parts) in [("a", 60), ("b", 50), ("c", 40)] {
+            g.keep(&name.into(), &c(parts), 100);
+        }
+        assert_eq!(there(&g), [true, false, true]);
+        assert_eq!(there(&g.clone()), [false; 3]);
+        let one = || g0.get("i64.add").cloned().unwrap();
+        g.insert("new".into(), one());
+        assert_eq!(there(&g), [true, false, true]);
+        g.insert("new".into(), one());
+        assert_eq!(there(&g), [false; 3]);
+        g.keep(&"b".into(), &c(100), 100);
+        g.remove("new");
+        assert_eq!(there(&g), [false; 3]);
     }
 }

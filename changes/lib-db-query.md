@@ -6,5 +6,5 @@
 ### The language and its checkers
 
 - `f.says` beside a condition `f` is its message when it is not proved (`std/said.vow`).
-- The value of a function without parameters is computed once for a file in both checkers, and not once for each use.
+- The value of a function without parameters is computed once for a declaration in both checkers, and not once for each use. The checkers keep it for the next declaration, which pays the same steps for it.
 - A true goal is no longer said to be false, and its proof given up, when the search for a counterexample runs out of steps in its last comparison.

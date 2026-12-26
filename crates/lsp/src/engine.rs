@@ -166,8 +166,11 @@ impl Loaded {
 
     /// `d` of the driver, with the session's number.
     fn ours(&self, d: &Diag) -> Diag {
-        let file = d.span.file.checked_sub(self.program.first).and_then(|i| self.files.get(i as usize));
-        Diag { span: file.map_or(d.span, |f| Span { file: f.file, ..d.span }), ..d.clone() }
+        let own = |s: Span| {
+            let file = s.file.checked_sub(self.program.first).and_then(|i| self.files.get(i as usize));
+            Some(file.map_or(s, |f| Span { file: f.file, ..s }))
+        };
+        d.clone().moved(own).unwrap_or_else(|| d.clone())
     }
 }
 
@@ -1140,9 +1143,9 @@ impl Engine {
             diags.len()
         };
         for d in diags.iter_mut().filter(|d| d.inside.is_some()) {
-            let theirs = loaded.number(d.span.file).map_or(d.span, |file| Span { file, ..d.span });
+            let theirs = d.clone().moved(|s| Some(loaded.number(s.file).map_or(s, |file| Span { file, ..s })));
             let files: Vec<(&str, &str)> = loaded.files.iter().map(|f| (&*f.path, &*f.text)).collect();
-            *d = loaded.ours(&program.rules.point(Diag { span: theirs, ..d.clone() }, &files));
+            *d = loaded.ours(&program.rules.point(theirs.unwrap_or_else(|| d.clone()), &files));
         }
         let root = self.files.number(path);
         for d in diags.iter_mut().filter(|d| d.span == Span::NONE) {

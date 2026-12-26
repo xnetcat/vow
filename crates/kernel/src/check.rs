@@ -1024,8 +1024,13 @@ impl<'g> Checker<'g> {
             match &*ty {
                 Val::Pi(m, pname, dom, c) => {
                     if let Term::Auto { .. } = &**arg {
-                        self.argument =
-                            Some(Param { of: Of::Call(mk(head.clone())), name: pname.clone(), position: i + 1, whole: t.span() });
+                        self.argument = Some(Param {
+                            of: Of::Call(mk(head.clone())),
+                            name: pname.clone(),
+                            position: i + 1,
+                            whole: t.span(),
+                            before: vals.clone(),
+                        });
                     }
                     let am = if *m == Mult::Ghost { Mode::Ghost } else { mode };
                     let apos = if *m == Mult::Ref || (assembles && *m == Mult::Linear) { Pos::Place } else { Pos::Other };
@@ -1058,9 +1063,7 @@ impl<'g> Checker<'g> {
                         rec_args.push(av.clone());
                     }
                     fty = self.ev.inst(c, av.clone());
-                    if mode == Mode::Runtime {
-                        vals.push((av.clone(), arg.span()));
-                    }
+                    vals.push((av.clone(), arg.span()));
                     before = Some((ty.clone(), av));
                     if am == Mode::Runtime && matches!(m, Mult::Linear | Mult::Ref) {
                         owned.push(Given { index: i, mult: *m, ty: dom.clone(), span: arg.span() });
@@ -1680,7 +1683,13 @@ impl<'g> Checker<'g> {
             let goal = self.ev.eval(&init_env, &te);
             let imode = if m == Mult::Ghost { Mode::Ghost } else { mode };
             if let Term::Auto { .. } = &*v.init {
-                self.argument = names.last().map(|n| Param { of: Of::Start, name: n.clone(), position: out.len() + 1, whole: *span });
+                self.argument = names.last().map(|n| Param {
+                    of: Of::Start,
+                    name: n.clone(),
+                    position: out.len() + 1,
+                    whole: *span,
+                    before: Vec::new(),
+                });
             }
             let ie = self.check(ctx, &v.init, &goal, imode, Pos::of_arg(m));
             if ie.is_err() {
@@ -1783,7 +1792,8 @@ impl<'g> Checker<'g> {
                     let g = self.ev.eval(&env, te);
                     let amode = if *m == Mult::Ghost { Mode::Ghost } else { mode };
                     if let (Term::Auto { .. }, Some(name)) = (&**a, frame.names.get(out.len())) {
-                        self.argument = Some(Param { of: Of::Next, name: name.clone(), position: out.len() + 1, whole: *span });
+                        self.argument =
+                            Some(Param { of: Of::Next, name: name.clone(), position: out.len() + 1, whole: *span, before: Vec::new() });
                     }
                     let ae = self.check(ctx, a, &g, amode, Pos::of_arg(*m));
                     if ae.is_err() {
@@ -1990,7 +2000,7 @@ impl<'g> Checker<'g> {
         if self.in_laws > 0 || self.quiet {
             return self.err(E_AUTO_UNPROVED, span, "a condition of a law");
         }
-        if let Some(d) = self.unproved_says(goal, span) {
+        if let Some(d) = self.unproved_says(goal, why.0.as_ref(), span) {
             self.diags.push(d);
             return Err(());
         }

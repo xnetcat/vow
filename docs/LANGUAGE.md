@@ -527,8 +527,11 @@ deep; beyond that is error `E0103`. What follows a `?` in its block is nested in
 has at most about 250 of them one after another. Universe levels are at most `u32::MAX - 1`. The kernel
 spends at most a fixed number of evaluation and conversion steps on one declaration
 (20,000,000, and a nesting depth of 100,000); a declaration that needs more is rejected with
-`E2038`, never accepted. A `fn` without parameters is computed once for a file, and its value counts for the declaration that uses it first: large values,
-such as a schema of `std/query.vow`, belong into one. A value of more than 400,000 parts is not kept.
+`E2038`, never accepted. A `fn` without parameters is computed once in each declaration that uses it, however often it is used there. Each of these declarations
+pays all the steps and levels that computing the value takes, also when the checker still has it from an earlier one, so the order of the
+declarations does not decide what is accepted. Large values, such as a schema of `std/query.vow`, belong into such a `fn`. This
+holds for values of constructors, numbers and strings, up to 400,000 parts for all of them in a declaration; others are computed
+at each use.
 
 ## 4. Modules and packages
 

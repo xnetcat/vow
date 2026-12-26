@@ -1,0 +1,69 @@
+places.vow:13:73: error[E2035]: `nme`: the table `t` has no such column; it has id, nm, éx
+   |
+13 | proc raw(ref c: sql.Conn) -> sql.Answer { query.run(c, shop(), r"select nme from t", query.none()) }
+   |                                                                         ^^^
+places.vow:14:90: error[E2035]: `"nme"`: the table `t` has no such column; it has id, nm, éx
+   |
+14 | proc raw_with_signs(ref c: sql.Conn) -> sql.Answer { query.run(c, shop(), r##"select id, "nme" from t"##, query.none()) }
+   |                                                                                          ^^^^^
+places.vow:15:86: error[E2035]: `nme`: the table `t` has no such column; it has id, nm, éx
+   |
+15 | proc escapes(ref c: sql.Conn) -> sql.Answer { query.run(c, shop(), "select\tid,\n\x20nme \u{e9} from t", query.none()) }
+   |                                                                                      ^^^
+places.vow:20:7: error[E2035]: `é`: the query has no such table; it has t
+   |
+20 |       é.nme
+   |       ^
+places.vow:28:7: error[E2035]: `nme`: the table `t` has no such column; it has id, nm, éx
+   |
+28 |       nme
+   |       ^^^
+places.vow:33:68: error[E2035]: the query ends too early
+   |
+33 | proc empty(ref c: sql.Conn) -> sql.Answer { query.run(c, shop(), r"", query.none()) }
+   |                                                                    ^
+places.vow:34:86: error[E2035]: the query ends too early
+   |
+34 | proc at_the_end(ref c: sql.Conn) -> sql.Answer { query.run(c, shop(), "select id from", query.none()) }
+   |                                                                                      ^
+places.vow:36:48: error[E2035]: `u`: the schema has no such table; it has t
+   |
+36 |   let _ = query.run(c, shop(), "select id from u", query.none());
+   |                                                ^
+places.vow:9:27: error[E2035]: `nme`: the table `t` has no such column; it has id, nm, éx
+  |
+9 | const RAW: Str = r"select nme from t";
+  |                           ^^^
+  = used at places.vow:39:71
+places.vow:10:28: error[E2035]: `ex`: the table `t` has no such column; it has id, nm, éx
+   |
+10 | fn part() -> Str { "select ex from t" }
+   |                            ^^
+  = used at places.vow:40:71
+places.vow:43:19: error[E2035]: `ex`: the table `t` has no such column; it has id, nm, éx
+   |
+43 |   let q = "select ex from t";
+   |                   ^^
+  = used at places.vow:44:32
+places.vow:50:69: error[E2035]: `u`: the schema has no such table; it has t
+   |
+50 | proc computed(ref c: sql.Conn) -> sql.Answer { query.run(c, shop(), both(0), query.none()) }
+   |                                                                     ^^^^^^^
+  = in line 1 of the text, at column 16: select id from u
+places.vow:54:32: error[E2035]: `ex`: the table `t` has no such column; it has id, nm, éx
+   |
+54 |   let r = query.run(c, shop(), q, query.none());
+   |                                ^
+  = in line 1 of the text, at column 8: select ex from t
+places.vow:71:55: error[E2035]: 1048576 leaves
+   |
+71 | fn this_is_said() -> i64 { take(spend(four(Tree.leaf))) }
+   |                                                       ^
+places.vow:72:38: error[E2035]: the arithmetic solver could not prove `long(n)`, argument 2 of `give`, which was left out
+   |
+72 | fn this_is_too_long() -> i64 { give(3) }
+   |                                      ^
+  = goal: long(3)
+  = the goal is false: its two sides compute to different values
+15 error(s)
+more: vow guide E2035

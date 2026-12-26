@@ -109,6 +109,8 @@ pub(crate) struct Param {
     pub position: usize,
     /// The call, the loop or the `continue`.
     pub whole: Span,
+    /// The arguments before it, of a call: their values and places.
+    pub before: Vec<(V, Span)>,
 }
 
 /// `{ ghost let _ = law1; ghost let _ = law2; body }`.

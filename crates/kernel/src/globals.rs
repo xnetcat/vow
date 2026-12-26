@@ -1,6 +1,6 @@
 //! The table of checked globals.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -42,9 +42,6 @@ impl Op {
     }
 }
 
-/// The value of a function without parameters, once somebody asked for it; `None` when it is not kept (`Ev::constant`).
-pub(crate) type Kept = Rc<std::cell::OnceCell<Option<V>>>;
-
 #[derive(Clone)]
 pub(crate) enum Kind {
     /// A data type with this many parameters. Its constructors are in `Global::decl`.
@@ -55,8 +52,7 @@ pub(crate) enum Kind {
     /// A total function. `body` is `None` while the body is being checked or when it
     /// failed to check: then the function never unfolds. `rec_arg` is the structurally
     /// decreasing parameter of a recursive function.
-    /// `kept`: its value, for one without parameters.
-    Fn { arity: usize, body: Option<TermRef>, rec_arg: Option<usize>, kept: Kept },
+    Fn { arity: usize, body: Option<TermRef>, rec_arg: Option<usize> },
     /// A procedure. Never unfolds.
     Proc {
         arity: usize,
@@ -117,12 +113,38 @@ impl std::hash::Hasher for FastHasher {
     }
 }
 
+/// The value of a function without parameters, and what it takes to compute it where nothing is known yet: how many steps, and how many
+/// levels.
+#[derive(Clone)]
+pub(crate) struct Constant {
+    pub value: V,
+    pub steps: u64,
+    pub depth: u32,
+    pub parts: u32,
+}
+
+/// Values of functions without parameters, so that the next declaration need not compute them. It pays the same steps and levels as one
+/// that computes them (`Ev::constant`): whether a value is here changes nothing but the time. They are of the globals where they were
+/// computed, so a clone, in which a function can be another one, starts without them.
+#[derive(Default)]
+struct Constants {
+    known: RefCell<HashMap<Name, Constant, Fast>>,
+    parts: Cell<u32>,
+}
+
+impl Clone for Constants {
+    fn clone(&self) -> Self {
+        Constants::default()
+    }
+}
+
 /// The globals by name: those that were declared here, and those that are read from elsewhere when they are first asked
 /// for ([`Later`]). A clone shares the table until one of the two declares something.
 #[derive(Clone, Default)]
 pub(crate) struct Globals {
     here: Rc<Table>,
     before: Option<Before>,
+    constants: Constants,
 }
 
 /// See [`Globals`].
@@ -168,7 +190,7 @@ impl Before {
         let around = self.around.iter().chain(first.then_some(here)).cloned().collect();
         let before = Before { around, ..self.clone() };
         self.busy.borrow_mut().extend(&places);
-        let alone = crate::assume::alone(Globals { here: Rc::default(), before: Some(before) }, &decl);
+        let alone = crate::assume::alone(Globals { before: Some(before), ..Globals::default() }, &decl);
         places.iter().for_each(|p| _ = self.busy.borrow_mut().remove(p));
         let table = alone.map(|g| Rc::unwrap_or_clone(g.here));
         let found: Option<Vec<_>> = table.map(|t| t.into_iter().filter_map(|(n, g)| Some((self.from.place(&n)?, g))).collect());
@@ -216,16 +238,33 @@ impl Globals {
         }
     }
 
+    /// The value of the function `name` without parameters, if it is known.
+    pub fn constant(&self, name: &str) -> Option<Constant> {
+        self.constants.known.borrow().get(name).cloned()
+    }
+
+    /// Keeps the value of `name`, if all that are kept have at most `most` parts then.
+    pub fn keep(&self, name: &Name, c: &Constant, most: u32) {
+        let parts = self.constants.parts.get() + c.parts;
+        if parts <= most && self.constants.known.borrow_mut().insert(name.clone(), c.clone()).is_none() {
+            self.constants.parts.set(parts);
+        }
+    }
+
     pub fn insert(&mut self, name: Name, g: Global) {
+        if self.here.contains_key(&name) {
+            self.constants = Constants::default();
+        }
         Rc::make_mut(&mut self.here).insert(name, g);
     }
 
     /// Takes back what was declared here.
     pub fn remove(&mut self, name: &str) {
+        self.constants = Constants::default();
         Rc::make_mut(&mut self.here).remove(name);
     }
 
-    /// One that was declared here.
+    /// One that was declared here, to say what was left open. What has a value already is not made another one.
     pub fn get_mut(&mut self, name: &str) -> Option<&mut Global> {
         Rc::make_mut(&mut self.here).get_mut(name)
     }

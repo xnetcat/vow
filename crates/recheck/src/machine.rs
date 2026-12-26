@@ -15,7 +15,7 @@ use vow_core::{Arm, Diag, Motive, Mult, Name, Rounds, Span, Term, TermRef};
 
 use crate::codes::*;
 use crate::env::*;
-use crate::eval;
+use crate::eval::{self, Paid};
 
 pub(crate) type R<T> = Result<T, Diag>;
 
@@ -73,9 +73,12 @@ pub(crate) struct Machine<'g> {
     pub g: &'g Globals,
     fuel: Cell<u64>,
     pub depth: Rc<Cell<u32>>,
+    /// The deepest level so far.
+    pub deepest: Cell<u32>,
     /// How many terms `eval::value` could not compute.
     pub stuck: Cell<u32>,
     pub span: Cell<Span>,
+    pub paid: Paid,
     /// `fv(t)` and `acts(t)`, by node: one more than the largest free index (0 when closed), and
     /// whether it mentions a proc or a loop. The term is kept alive so that its address is not
     /// reused.
@@ -98,20 +101,36 @@ impl<'g> Machine<'g> {
             g,
             fuel: Cell::new(fuel),
             depth: Rc::new(Cell::new(0)),
+            deepest: Cell::new(0),
             stuck: Cell::new(0),
             span: Cell::new(span),
+            paid: Paid::default(),
             fv_memo: RefCell::new(HashMap::default()),
             closed: RefCell::default(),
             proofs: RefCell::default(),
         }
     }
 
-    pub fn enter(&self) -> R<Guard> {
-        let d = self.depth.get().saturating_add(1);
+    /// The fuel that is left.
+    pub fn fuel(&self) -> u64 {
+        self.fuel.get()
+    }
+
+    /// Whether one may go `levels` deeper than here.
+    pub fn reach(&self, levels: u32) -> R<()> {
+        let d = self.depth.get().saturating_add(levels);
         if d > MAX_DEPTH {
             return Err(Diag::new(E_TOO_DEEP, self.span.get(), "recursion limit of the rechecker reached; not verified"));
         }
-        self.depth.set(d);
+        if d > self.deepest.get() {
+            self.deepest.set(d);
+        }
+        Ok(())
+    }
+
+    pub fn enter(&self) -> R<Guard> {
+        self.reach(1)?;
+        self.depth.set(self.depth.get() + 1);
         Ok(Guard(self.depth.clone()))
     }
 

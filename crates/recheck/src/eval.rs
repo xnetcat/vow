@@ -13,12 +13,10 @@ use std::rc::Rc;
 use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, I64};
 use vow_core::{DataDecl, Diag, Name, Span, Term, TermRef};
 
-use crate::codes::E_TOO_DEEP;
 use crate::env::*;
 use crate::machine::{Ctx, Machine, R};
-use crate::FUEL;
 
-/// The most parts and the deepest nesting of the value of a constant that is kept.
+/// The most parts of all values of constants that are kept, for a machine and for all, and the deepest nesting of one.
 const MOST_PARTS: u32 = 400_000;
 const DEEPEST: u32 = 4_000;
 
@@ -118,15 +116,20 @@ impl Scope {
     }
 }
 
-/// The value of a function without parameters, once somebody asked for it: `None` when it is not kept. It depends on nothing, so it is the
-/// same for every declaration.
-#[derive(Clone, Default)]
-pub(crate) struct Kept(Rc<OnceCell<Option<Later>>>);
+/// The value of a function without parameters, all of it computed, with the steps and the levels that this took where nothing was known.
+#[derive(Clone)]
+pub(crate) struct Constant {
+    value: Later,
+    fuel: u64,
+    levels: u32,
+    pub parts: u32,
+}
 
-impl std::fmt::Debug for Kept {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str(if self.0.get().is_some() { "Kept(..)" } else { "Kept" })
-    }
+/// The constants that a machine has asked for and paid, `None` for one that is computed each time, and how many parts the others have.
+#[derive(Default)]
+pub(crate) struct Paid {
+    values: RefCell<HashMap<Name, Option<Later>, Fast>>,
+    parts: Cell<u32>,
 }
 
 /// What an evaluation needs beside the machine.
@@ -211,30 +214,6 @@ fn known(m: &Machine, ctx: &Ctx, t: &TermRef) -> R<bool> {
         for_children_under(&t, &mut |c, n| terms.push((c.clone(), bound.saturating_add(u32::try_from(n).unwrap_or(u32::MAX)), outer)));
     }
     Ok(true)
-}
-
-/// The value that is kept for the function without parameters `name`.
-fn constant(m: &Machine, body: &TermRef, kept: &Kept) -> Option<Later> {
-    if let Some(known) = kept.0.get() {
-        return known.clone();
-    }
-    // It has steps of its own, so that it is the same whoever asks first. The stack is that of the one who asks.
-    let mut own = Machine::new(m.g, FUEL, m.span.get());
-    own.depth = m.depth.clone();
-    let e = Eval {
-        m: &own,
-        ctx: &Ctx::default(),
-        outer: RefCell::default(),
-        truth: Default::default(),
-        none: Rc::new([]),
-        recent: RefCell::default(),
-    };
-    let v = match e.eval(Scope::default(), body.clone()) {
-        Ok(v) => Some(is(v)).filter(|v| e.finish(v, 0, &Cell::new(0))),
-        Err(Stop::Out(d)) if d.code == E_TOO_DEEP => return None,
-        Err(_) => None,
-    };
-    kept.0.get_or_init(|| v).clone()
 }
 
 impl<'g> Eval<'_, 'g> {
@@ -532,14 +511,14 @@ impl<'g> Eval<'_, 'g> {
             given.iter().cloned().chain(args.drain(from..).rev()).collect()
         };
         let v = match kind {
-            Kind::Fn { body: Some(body), rec_arg, kept, .. } => {
+            Kind::Fn { body: Some(body), rec_arg, .. } => {
                 if let Some(p) = rec_arg {
                     // A recursive function unfolds for a constructor only.
                     let Val::Ctor { .. } = self.force(mine.get(*p).ok_or(Stop::Stuck)?)? else { return Err(Stop::Stuck) };
                 }
                 if arity == 0 {
-                    if let Some(v) = constant(self.m, body, kept) {
-                        return self.force(&v).and_then(|v| self.apply(v, args));
+                    if let Some(v) = self.constant(name, body)? {
+                        return self.apply(v, args);
                     }
                 }
                 return Ok(Applied::Body(Scope::default().with(Here::Args(mine)), body.clone()));
@@ -565,7 +544,71 @@ impl<'g> Eval<'_, 'g> {
         }
     }
 
-    /// Computes every part of `l`. Whether that is a value of data alone, and not too large to keep.
+    /// The value of the function `name` without parameters, whose body is `body`; `None` if it has to be computed where it stands. Each
+    /// machine pays for it once, and always the same: the fuel and the levels that it takes a machine that knows nothing yet. Another
+    /// declaration may have computed the value before, but nobody can tell from what is paid.
+    fn constant(&self, name: &Name, body: &TermRef) -> V<Option<Val>> {
+        let m = self.m;
+        let paid = m.paid.values.borrow().get(name).cloned();
+        if let Some(paid) = paid {
+            return paid.map(|v| self.force(&v)).transpose();
+        }
+        let known = m.g.constants.get(name);
+        let c = match known {
+            // Where it does not fit it is computed again, to come to its stop at the same place.
+            Some(c) if c.fuel <= m.fuel() && m.reach(c.levels).is_ok() => c,
+            _ => self.apart(name, body)?,
+        };
+        m.tick(c.fuel)?;
+        m.reach(c.levels)?;
+        let parts = m.paid.parts.get() + c.parts;
+        let keep = c.parts > 0 && parts <= MOST_PARTS;
+        if keep {
+            m.paid.parts.set(parts);
+        }
+        m.paid.values.borrow_mut().insert(name.clone(), keep.then(|| c.value.clone()));
+        if keep {
+            self.force(&c.value).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Computes it on a machine of its own, with what is left of the fuel and the levels here. It has 0 parts when it is not to be kept.
+    fn apart(&self, name: &Name, body: &TermRef) -> V<Constant> {
+        let fuel = self.m.fuel();
+        let own = Machine::new(self.m.g, fuel, self.m.span.get());
+        let from = self.m.depth.get();
+        own.depth.set(from);
+        own.deepest.set(from);
+        let e = Eval {
+            m: &own,
+            ctx: &Ctx::default(),
+            outer: RefCell::default(),
+            truth: Default::default(),
+            none: Rc::new([]),
+            recent: RefCell::default(),
+        };
+        let parts = Cell::new(0);
+        let (value, keep) = match e.eval(Scope::default(), body.clone()) {
+            Ok(v) => {
+                let v = is(v);
+                let whole = e.finish(&v, 0, &parts);
+                (v, whole)
+            }
+            Err(Stop::Stuck) => (is(Val::Other), false),
+            Err(out) => return Err(out),
+        };
+        own.tick(u64::from(parts.get()))?;
+        let parts = if keep { parts.get() } else { 0 };
+        let c = Constant { value, fuel: fuel - own.fuel(), levels: own.deepest.get() - from, parts };
+        if keep {
+            self.m.g.constants.keep(name, &c, MOST_PARTS);
+        }
+        Ok(c)
+    }
+
+    /// Computes every part of `l`. Whether that is a value of data alone, of at most `MOST_PARTS` parts.
     fn finish(&self, l: &Later, deep: u32, parts: &Cell<u32>) -> bool {
         parts.set(parts.get() + 1);
         if deep > DEEPEST || parts.get() > MOST_PARTS {
@@ -600,4 +643,32 @@ fn head(mut t: &Term) -> (&Term, usize) {
 enum Applied {
     Done(Val),
     Body(Scope, TermRef),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vow_core::Span;
+
+    /// Values that are kept have one limit for all of them, and are of the globals where they were computed.
+    #[test]
+    fn kept_values_are_few_and_of_one_place() {
+        let one = || Global { ty: Rc::new(Term::Int { value: 1, span: Span::NONE }), kind: Kind::BuiltinFn { arity: 1 }, lends: None };
+        let mut g = Globals::default();
+        g.insert("pure".into(), one());
+        let c = |parts| Constant { value: is(Val::Int(1)), fuel: 7, levels: 2, parts };
+        let there = |g: &Globals| ["a", "b", "c"].map(|n| g.constants.get(&n.into()).is_some());
+        for (name, parts) in [("a", 60), ("b", 50), ("c", 40)] {
+            g.constants.keep(&name.into(), &c(parts), 100);
+        }
+        assert_eq!(there(&g), [true, false, true]);
+        assert_eq!(there(&g.clone()), [false; 3]);
+        g.insert("new".into(), one());
+        assert_eq!(there(&g), [true, false, true]);
+        g.insert("pure".into(), one());
+        assert_eq!(there(&g), [false; 3]);
+        g.constants.keep(&"b".into(), &c(100), 100);
+        g.remove("new");
+        assert_eq!(there(&g), [false; 3]);
+    }
 }

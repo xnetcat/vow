@@ -63,7 +63,7 @@ use vow_core::{
 
 use check::{level, Checker, Ctx, Mode, Pos, RecInfo};
 use codes::*;
-use globals::{Global, Globals, Kept, Kind, Op};
+use globals::{Global, Globals, Kind, Op};
 use passing::Alive;
 use search::{By, Induction};
 use term_util::{app, global, mk, pi, pis, var};
@@ -706,7 +706,7 @@ impl Env {
         ck.lent_result(&ctx, (&f.lends, &params, f.export), &retv, f.ret.span().to(f.span))?;
         let kind = match f.kind {
             FnKind::Proc => Kind::Proc { arity, group: None },
-            FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None, kept: Kept::default() },
+            FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None },
         };
         self.within_budget(f.span)?;
         let sig = FnDecl { params, ret, decreases: measure, ..f.clone() };
@@ -947,7 +947,7 @@ impl Env {
             if !is_proc {
                 // A `decreases` function never unfolds.
                 let body = if elab.decreases.is_some() { None } else { Some(elab.body.clone()) };
-                g.kind = Kind::Fn { arity, body, rec_arg, kept: Kept::default() };
+                g.kind = Kind::Fn { arity, body, rec_arg };
             }
             g.decl = Some(rc);
             g.checked = true;
@@ -1105,7 +1105,7 @@ impl Env {
         // Neither kind ever unfolds: a total one is a `fn` without a body. `Ev::unfold` computes the
         // length of a string literal.
         let kind = match e.kind {
-            FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None, kept: Kept::default() },
+            FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None },
             FnKind::Proc => Kind::Proc { arity, group: None },
         };
         let elab = Decl::Extern(ExternDecl { params, ret, ..e.clone() });
