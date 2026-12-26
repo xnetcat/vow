@@ -211,8 +211,19 @@ A block that begins with ```` ```vow ```` is an example, and `vow doc` tries it.
 declarations in it, it is a program of its own; it has to check, its `main` runs, and a block ```` ```text ```` behind it is what it prints. An example that does not hold is [`E5101`](LANGUAGE.md#11-diagnostics) at its place in the
 comment, and nothing is written. `vow doc --check` only checks and tries, for a CI job.
 
+An example is run only if it does nothing outside of its own process: it can print, read a clock, start threads. One that reaches files, the network, the environment, other programs or C
+([the words of `vow effects`](LANGUAGE.md#44-what-a-program-reaches)), or that rests on an `axiom` of the project, is checked and not run, so that whoever makes the pages of a strange project runs nothing that touches
+their files:
+
+```text
+$ vow doc notes.vow --check
+2 declarations in 1 files, 0 of them without a comment; 1 example was tried; 1 was only checked, because it reaches write-files: `--run-examples` runs it, too
+```
+
+`vow doc --run-examples` runs all of them, with your rights. [What is trusted](TRUST.md#which-commands-run-a-program) lists the commands that run what is in a project.
+
 The pages work from a disk and load nothing from elsewhere; `/` goes to the search. `--markdown` writes Markdown. `-o DIR` names another directory than `doc`. What an earlier run wrote is replaced, and a directory with other files is left alone.
-`--json` also prints `{"ok", "title", "examples", "modules": [{"name", "file", "comment", "declarations": [{"name", "kind", "line", "signature", "comment", "derived", "laws", "axioms", "built_in_laws", "reaches"}]}]}`;
+`--json` also prints `{"ok", "title", "examples", "examples_not_run": [{"file", "line", "reaches"}], "modules": [{"name", "file", "comment", "declarations": [{"name", "kind", "line", "signature", "comment", "derived", "laws", "axioms", "built_in_laws", "reaches"}]}]}`;
 `kind` is `type`, `fn`, `proc`, `law`, `axiom` or `service`.
 
 ## Where the time goes

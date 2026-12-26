@@ -1,6 +1,6 @@
 //! `vow doc [FILE...]`: what a package has for others, as pages or as Markdown, from the comments and signatures in its files and from
 //! what the checkers know: the facts that are proved about each function, what it assumes, and what it reaches of the system. Examples in the
-//! comments are run (`doc/examples.rs`).
+//! comments are checked, and run if they do nothing outside of their process (`doc/examples.rs`).
 
 mod comment;
 mod examples;
@@ -28,6 +28,8 @@ struct Args {
     out: PathBuf,
     markdown: bool,
     check: bool,
+    /// Whether examples are run whatever they do.
+    every: bool,
     json: bool,
     cache: bool,
 }
@@ -76,7 +78,9 @@ struct Doc {
     modules: Vec<Module>,
     /// Where each name is described: declarations, constructors, and what `derive` wrote.
     places: HashMap<String, Target>,
+    /// How many were tried, and those that were only checked.
     examples: usize,
+    not_run: Vec<examples::NotRun>,
 }
 
 impl Doc {
@@ -86,13 +90,15 @@ impl Doc {
 }
 
 fn parse(argv: &[String]) -> Result<Args, Failure> {
-    let mut a = Args { files: Vec::new(), out: PathBuf::from("doc"), markdown: false, check: false, json: false, cache: true };
+    let mut a =
+        Args { files: Vec::new(), out: PathBuf::from("doc"), markdown: false, check: false, every: false, json: false, cache: true };
     let mut it = argv.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "-o" => a.out = it.next().ok_or_else(|| Failure::Usage("missing value for `-o`".into()))?.into(),
             "--markdown" => a.markdown = true,
             "--check" => a.check = true,
+            "--run-examples" => a.every = true,
             "--json" => a.json = true,
             "--no-cache" => a.cache = false,
             s if s.starts_with('-') => return Err(Failure::Usage(format!("unknown option `{s}`"))),
@@ -308,7 +314,7 @@ fn doc(title: String, all: &[Known]) -> Doc {
             modules[m].entries[e].laws = of;
         }
     }
-    Doc { title, modules, places, examples: 0 }
+    Doc { title, modules, places, examples: 0, not_run: Vec::new() }
 }
 
 fn document(doc: &Doc) -> Json {
@@ -329,6 +335,9 @@ fn document(doc: &Doc) -> Json {
             ("reaches", Json::Arr(e.reaches.iter().map(|r| Json::str(*r)).collect())),
         ])
     };
+    let not_run = |n: &examples::NotRun| {
+        Json::Obj(vec![("file", Json::str(n.file.clone())), ("line", Json::Num(n.line as i64)), ("reaches", strings(&n.why))])
+    };
     let module = |m: &Module| {
         Json::Obj(vec![
             ("name", Json::str(m.name.clone())),
@@ -341,6 +350,7 @@ fn document(doc: &Doc) -> Json {
         ("ok", Json::Bool(true)),
         ("title", Json::str(doc.title.clone())),
         ("examples", Json::Num(doc.examples as i64)),
+        ("examples_not_run", Json::Arr(doc.not_run.iter().map(not_run).collect())),
         ("modules", Json::Arr(doc.modules.iter().map(module).collect())),
     ])
 }
@@ -402,11 +412,12 @@ pub fn doc_command(argv: &[String]) -> Result<u8, Failure> {
         _ => "Documentation".into(),
     });
     let mut doc = doc(title, &all);
-    let ran = examples::run(&all, !args.cache)?;
+    let ran = examples::run(&all, !args.cache, args.every)?;
     if !ran.wrong.is_empty() {
         return refused(&ran.wrong, &args);
     }
     doc.examples = ran.count;
+    doc.not_run = ran.not_run;
     let count: usize = doc.modules.iter().map(|m| m.entries.len()).sum();
     if !args.check {
         write(&args, &doc)?;
@@ -417,7 +428,15 @@ pub fn doc_command(argv: &[String]) -> Result<u8, Failure> {
     }
     let bare = doc.modules.iter().flat_map(|m| &m.entries).filter(|e| e.comment.is_empty()).count();
     let examples = if ran.count == 1 { "1 example was".into() } else { format!("{} examples were", ran.count) };
-    say!("{count} declarations in {} files, {bare} of them without a comment; {examples} tried", doc.modules.len());
+    let mut why: Vec<&str> = doc.not_run.iter().flat_map(|n| &n.why).map(String::as_str).collect();
+    why.sort_unstable();
+    why.dedup();
+    let not_run = match doc.not_run.len() {
+        0 => String::new(),
+        1 => format!("; 1 was only checked, because it reaches {}: `--run-examples` runs it, too", why.join(", ")),
+        n => format!("; {n} were only checked, because they reach {}: `--run-examples` runs them, too", why.join(", ")),
+    };
+    say!("{count} declarations in {} files, {bare} of them without a comment; {examples} tried{not_run}", doc.modules.len());
     if !args.check {
         say!("wrote {}", args.out.join(if args.markdown { "index.md" } else { "index.html" }).display());
     }

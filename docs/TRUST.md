@@ -82,6 +82,21 @@ Also trusted:
 An entry of a file or a run is a shorter way to what the entries of the declarations said before. Neither makes something count that would not have counted declaration by
 declaration, but for a mistake in `crates/cache` or in `units.rs`, `compared.rs`, `code.rs` or `again.rs` of `crates/cli/src`. A release should be built with `--no-cache`.
 
+## Which commands run a program
+
+| Command | What it runs of a project |
+|---|---|
+| `vow run`, `vow profile` | the program, with your rights |
+| `vow test`, `vow bench`, and the tool `test` of `vow mcp` | the tests and measurements, with your rights. `vow bench --against DIR` runs the executables in `DIR`, `vow bench -- COMMAND` the command |
+| `vow doc --run-examples` | every example in the comments, with your rights |
+| `vow doc` | the examples that do nothing outside of their own process, in a process with limits of time and, on Linux, of memory; the others are checked and not run |
+| `vow check`, `build`, `lint`, `fmt`, `expand`, `effects`, `query`, `lsp`, `add`, `fetch`, and the other tools of `vow mcp` | no program. A `derive` that the project has, and what a proof computes, is evaluated in the compiler, where there are no files, no network and no other programs, within limits |
+
+The lenses **Run**, **Run test** and **Run benchmark** of an editor start `vow run`, `vow test` and `vow bench` when you click them. `vow add` and `vow fetch` start `git`, which runs nothing of what it fetches.
+
+For all of them a project is only text. They read what is in its directory, what its `vow.pkg` names as a path, and what an import names with `..`; a link that leads to anything else is an error, and `vow mcp` reads nothing outside of
+its directory.
+
 ## What a check does not say
 
 - **Numbers wrap around.** An overflow that only makes a number wrong is accepted, unless the program states a bound for it.
