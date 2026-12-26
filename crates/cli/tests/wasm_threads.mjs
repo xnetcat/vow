@@ -327,9 +327,10 @@ const cases = {
   },
 
   async a_busy_thread_is_ended() {
-    const { app } = await load();
+    const { app, seen } = await load();
     app.exports.busy();
-    await sleep(50);
+    // On a loaded machine that takes a while, and a thread that has not begun ends without being asked.
+    await until(() => seen.out === "busy\n", "a busy thread");
     await app.stop();
     await gone();
     // Deno says that a worker has ended while it still computes.
