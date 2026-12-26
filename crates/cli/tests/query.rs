@@ -36,6 +36,8 @@ fn file(name: &str, text: &str) -> PathBuf {
 fn query(args: &[&str]) -> (i32, String, String) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_vow"));
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("query");
+    // A test that writes no file may be the first.
+    std::fs::create_dir_all(&dir).expect("a directory");
     c.arg("query").args(args).current_dir(&dir).env("VOW_CACHE_DIR", dir.join("cache"));
     let out = c.output().expect("vow runs");
     let text = |b: Vec<u8>| String::from_utf8(b).expect("text");
