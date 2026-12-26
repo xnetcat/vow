@@ -112,13 +112,14 @@ proc prompt.secret(ref question: Str) -> prompt.Answer {
     ok(h) => {
       // First the terminal is silent, then the question comes: who sees it may answer at once.
       let none = "";
-      let held = match term.hold(h, term.SILENT, none, h) {
-        ok => true,
-        error(code) => false,
+      let refused = match term.hold(h, term.SILENT, none, h) {
+        ok => 0,
+        error(code) => code,
       };
+      let held = refused == 0;
       Str.drop(none);
-      let r = if !held && term.is_terminal(h) {
-        // A secret is not asked for where it would be seen.
+      let r = if refused == io.unsupported() || (!held && term.is_terminal(h)) {
+        // A secret is not asked for where it would be seen, or where nobody knows whether it would.
         prompt.Answer.nothing
       } else {
         let q = prompt.words(question);

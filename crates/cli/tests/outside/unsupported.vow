@@ -1,0 +1,48 @@
+// What a program hears of other programs and terminals where there are none for it: in WebAssembly, and on Windows for now.
+import "std/prompt.vow";
+import "std/pty.vow";
+
+proc started(ref name: Str) {
+  match process.output(process.command(name)) {
+    ok(end, out, errors) => {
+      print_line($"{name}: {end}");
+      Str.drop(out);
+      Str.drop(errors)
+    },
+    error(code) => print_line($"{name}: {code}"),
+  }
+}
+
+proc main() -> i64 {
+  started("cmd");
+  started("/bin/echo");
+  print_line(process.run(process.shell("exit 3")));
+  match pty.start(process.command("/bin/echo"), 80, 24) {
+    ok(p) => print_line(pty.finish(p, 1)),
+    error(code) => print_line($"pty: {code}"),
+  };
+  match process.send(1, 0) {
+    ok => print_line("sent"),
+    error(code) => print_line($"send: {code}"),
+  };
+  print_line($"id: {process.id()}");
+  match io.stdin() {
+    ok(h) => {
+      print_line($"terminal: {term.is_terminal(h)}, {term.size_of(h)}");
+      io.close(h)
+    },
+    error(code) => print_line(code),
+  };
+  match term.open(0) {
+    ok(t) => term.close(t),
+    error(code) => print_line($"open: {code}"),
+  };
+  match prompt.secret("Password") {
+    said(s) => {
+      print_line($"[{s}]");
+      Str.drop(s)
+    },
+    nothing => print_line("not asked"),
+  };
+  0
+}

@@ -3,6 +3,7 @@
 
 mod outside;
 
+use outside::{program, root, run, Target};
 use std::collections::BTreeMap;
 use vow_backend::Options;
 
@@ -225,6 +226,19 @@ fn a_program_that_calls_c_is_refused() {
     assert_eq!((out.status.code(), said.matches("error[").count()), (Some(1), 1), "{said}");
     assert!(said.contains("error[E4070]: `t.abs` is a function of C, and a program for Windows cannot call C yet"), "{said}");
     assert!(!dir.path("out").exists());
+}
+
+/// What `unsupported.vow` prints where there is no way to other programs: `io.unsupported()`, and never that a file is missing.
+fn unsupported(open: i64, secret: &str) -> String {
+    format!("cmd: 38\n/bin/echo: 38\nerror(38)\npty: 38\nsend: 38\nid: 0\nterminal: false, unknown\nopen: {open}\n{secret}\n")
+}
+
+/// WebAssembly gives the errors that Windows gives, and asks for no secret, since nobody knows whether it would be seen.
+#[test]
+fn other_programs_and_terminals_in_a_module() {
+    let module = program("crates/cli/tests/outside/unsupported.vow").build(Target::Wasm);
+    let ran = run(std::process::Command::new("node").arg(root().join("crates/cli/tests/program.mjs")).arg(module), b"s3cret\n");
+    assert_eq!((ran.text(), ran.status), (&unsupported(38, "not asked")[..], Some(0)), "{}", String::from_utf8_lossy(&ran.stderr));
 }
 
 #[cfg(windows)]
@@ -837,5 +851,21 @@ mod here {
         c.shows("piece of 501");
         c.shows("nothing more: error 11");
         assert_eq!(c.status(), 0, "{:?}", c.text());
+    }
+
+    /// Other programs and terminals are not there yet. A program is told so, and does not ask for a secret where it would be seen.
+    #[test]
+    fn other_programs_and_terminals() {
+        let p = program("crates/cli/tests/outside/unsupported.vow");
+        for target in [Target::Native, Target::Plain] {
+            let ran = run(&mut p.command(target), b"s3cret\n");
+            let want = super::unsupported(25, "Password: [s3cret]");
+            assert_eq!((ran.text(), ran.status), (&want[..], Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+        }
+        let c = console::Console::start(&p.build(Target::Native), "");
+        c.shows("open: 38");
+        c.shows("not asked");
+        assert_eq!(c.status(), 0, "{:?}", c.text());
+        assert!(!c.text().contains("Password"), "{:?}", c.text());
     }
 }
