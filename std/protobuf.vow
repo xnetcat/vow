@@ -2166,17 +2166,42 @@ fn protobuf.see(w: protobuf.Seen, number: i64, from: i64, to: i64) -> protobuf.S
   }
 }
 
-// All pieces behind each other, which means the same as one message. The message around it ends at `end`.
+// "", or what is wrong with the bytes from `from` to `to`: they have to be whole fields. What is in a message among them is not looked at.
+proc protobuf.no_fields(ref s: Str, from: i64, to: i64) -> Str {
+  loop (i: i64 = from) -> Str {
+    if to <= i {
+      break("")
+    } else {
+      let next = protobuf.field(s, i, to).next;
+      if next < 0 { break("this is no field") } else { continue(next) }
+    }
+  }
+}
+
+// All pieces behind each other, which means the same as one message if each of them has whole fields. A piece that has not is given back alone: it
+// must not be mended by the next one, and whoever reads it finds the same mistake. The message around it ends at `end`.
 proc protobuf.pieces(ref s: Str, w: protobuf.Seen, end: i64) -> Str {
-  loop (out: Str = text.slice(s, w.from, w.to), i: i64 = w.to) -> Str {
+  let is_whole: proc(from: i64, to: i64) -> Bool = proc(from: i64, to: i64) => {
+    let bad = protobuf.no_fields(s, from, to);
+    let r = Str.len(bad) == 0;
+    Str.drop(bad);
+    r
+  };
+  let first = text.slice(s, w.from, w.to);
+  loop (out: Str = first, i: i64 = if is_whole(w.from, w.to) { w.to } else { end }) -> Str {
     let field(number, wire, value, next) = protobuf.field(s, i, end);
     if end <= i || next < 0 {
       break(out)
     } else if number == w.number && wire == 2 {
       let piece = text.slice(s, value, next);
-      let out = Str.concat(out, piece);
-      Str.drop(piece);
-      continue(out, next)
+      if is_whole(value, next) {
+        let out = Str.concat(out, piece);
+        Str.drop(piece);
+        continue(out, next)
+      } else {
+        Str.drop(out);
+        break(piece)
+      }
     } else {
       continue(out, next)
     }
