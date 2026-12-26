@@ -1446,11 +1446,30 @@ impl FnTable {
             }
             let tag = fb.fresh(Ty::I64);
             let last = ctors.len().saturating_sub(1);
-            let mut chain = build(t, last);
-            for k in (0..last).rev() {
-                let this = build(t, k);
-                chain = if_(eq(loc(tag), int(k as i64)), this, chain, ty);
+            // Pieces of up to 16 constructors, each a chain of comparisons, under a tree of them: thousands
+            // of constructors in one chain would nest deeper than the backends allow.
+            let mut pieces = Vec::new();
+            for from in (0..=last).step_by(16) {
+                let end = last.min(from + 15);
+                let mut chain = build(t, end);
+                for k in (from..end).rev() {
+                    let this = build(t, k);
+                    chain = if_(eq(loc(tag), int(k as i64)), this, chain, ty);
+                }
+                pieces.push((from, chain));
             }
+            while pieces.len() > 1 {
+                let mut half = Vec::new();
+                let mut rest = pieces.into_iter();
+                while let Some((from, below)) = rest.next() {
+                    half.push(match rest.next() {
+                        Some((middle, above)) => (from, if_(lt(loc(tag), int(middle as i64)), below, above, ty)),
+                        None => (from, below),
+                    });
+                }
+                pieces = half;
+            }
+            let chain = pieces.remove(0).1;
             let body = Expr::Let { local: tag, val: Box::new(load(addr.clone())), body: Box::new(chain) };
             fb.finish(&name, ty, body)
         })
