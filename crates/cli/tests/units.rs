@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -90,7 +90,8 @@ fn names_that_were_written_down_do_what_the_text_does() {
                     continue;
                 }
                 let mut few = Globals::with_builtins();
-                for j in seen.iter().copied().collect::<BTreeSet<u32>>() {
+                // In the order of the program: a file that is parsed needs those that it imports.
+                for j in (0..FIRST_USER_FILE).chain(p.order.iter().copied()).filter(|j| seen.contains(j)) {
                     match &parts[&j] {
                         Some(part) => few.add_part(j, part).expect("a part"),
                         // One with services or interfaces is parsed.
@@ -419,16 +420,17 @@ fn an_instance_in_a_file_that_is_kept() {
     files.iter().for_each(|(name, text)| put(name, text));
     let all = counts(&dir.0, &cache);
     assert_eq!(all.0, all.1, "at first everything is checked");
-    let of = |what: &str, name: &str, text: &str, want: usize| {
+    let of = |what: &str, name: &str, text: &str, want: usize, back: usize| {
         put(name, text);
         assert_eq!(counts(&dir.0, &cache).0, want, "{what}");
         files.iter().for_each(|(name, text)| put(name, text));
-        assert_eq!(counts(&dir.0, &cache), (0, all.1), "the way back from {what}");
+        assert_eq!(counts(&dir.0, &cache), (back, all.1), "the way back from {what}");
     };
-    of("a use", "main.vow", &main.replace("(2, 5)", "(3, 5)"), 1);
-    of("a use of another instance", "main.vow", &main.replace("seat.least(a, b)", "seat.least(b, a)"), 1);
-    // The function, its law and `first`.
-    of("an instance", "seat.vow", &seat.replace("a.row <= b.row", "b.row <= a.row"), 3);
+    of("a use", "main.vow", &main.replace("(2, 5)", "(3, 5)"), 1, 0);
+    of("a use of another instance", "main.vow", &main.replace("seat.least(a, b)", "seat.least(b, a)"), 1, 0);
+    // The function, its law and `first`. Which instances `first` has is known when it is checked, so there is one entry for its text, with
+    // the instances that it had last.
+    of("an instance", "seat.vow", &seat.replace("a.row <= b.row", "b.row <= a.row"), 3, 1);
     // What is wrong is the same with what is kept as without.
     let said = |cache: &Path| {
         let mut c = Command::new(vow_bin());
@@ -446,9 +448,9 @@ fn an_instance_in_a_file_that_is_kept() {
             "instance-elsewhere",
             "main.vow",
             format!("{main}type T {{ t }}\ninstance rank.Rank(seat.Seat) {{ fn le(a, b) {{ true }} }}\n"),
-            "E1121",
+            "E1124",
         ),
-        ("one-name", "main.vow", format!("{main}{empty}"), "E1011"),
+        ("one-name", "main.vow", format!("{main}{empty}"), "E1003"),
         ("bound", "main.vow", main.replace("seat.least(2, 5)", "{ let b = seat.least(true, false); 0 }"), "E1128"),
     ];
     for (what, name, text, says) in wrong {

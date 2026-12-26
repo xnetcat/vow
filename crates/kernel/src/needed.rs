@@ -250,11 +250,11 @@ impl Env {
     /// [`Env::check_fn`] of a function for which [`gets_members`] holds, with the members that it needs.
     pub(crate) fn check_with_members(&mut self, f: &FnDecl) -> Result<Decl, Vec<Diag>> {
         let lemma = unfold_name(&f.name);
-        let taken = self.globals.contains_key(&*lemma);
+        let taken = self.globals.contains_key(&lemma);
         let forget = |env: &mut Env| {
-            env.globals.remove(&*f.name);
+            env.globals.remove(&f.name);
             if !taken {
-                env.globals.remove(&*lemma);
+                env.globals.remove(&lemma);
                 env.derived.remove(&*lemma);
             }
         };

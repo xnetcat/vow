@@ -984,7 +984,7 @@ impl<'g> Machine<'g> {
     fn same_member(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
         let ((f, x), (g, y)) = (self.called(a)?, self.called(b)?);
         let (Term::Global { name: f, .. }, Term::Global { name: g, .. }) = (&*f, &*g) else { return Ok(false) };
-        let is_member = |n: &Name| matches!(self.g.get(&**n).map(|g| &g.kind), Some(Kind::Fn { member: Some(_), .. }));
+        let is_member = |n: &Name| matches!(self.g.get(n).map(|g| &g.kind), Some(Kind::Fn { member: Some(_), .. }));
         if f != g || x.len() != y.len() || !is_member(f) {
             return Ok(false);
         }
