@@ -1202,7 +1202,8 @@ impl Runtime {
             SysOp::Discard => self.svc(asm, 233),
             SysOp::Truncate => self.svc(asm, 46),
             SysOp::Lock | SysOp::FindLock => self.svc(asm, 25),
-            SysOp::ReadLink => {
+            SysOp::Getcwd => self.svc(asm, 17),
+            SysOp::Readlink => {
                 at_current(asm, 3);
                 self.svc(asm, 78); // readlinkat
             }

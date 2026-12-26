@@ -1,0 +1,4 @@
+package vfd
+version 0.1.0
+allow read-files environment arguments clock threads input output
+dep walk path "../walk"

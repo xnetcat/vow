@@ -318,11 +318,7 @@ fn every_kind_of_name_gives_the_same_answer() {
     for (kind, name) in names.iter().enumerate() {
         let one = |op, value| (format!("{op:?} {value:o} {name:?}"), op, value, vec![*name]);
         work.extend(flags.iter().map(|f| one(SysOp::Open, *f)));
-        work.extend([SysOp::Mkdir, SysOp::Rmdir, SysOp::Unlink, SysOp::Stat, SysOp::Lstat].map(|op| one(op, kind as i64)));
-        // macOS says something else about names that end with a slash.
-        if cfg!(target_os = "linux") {
-            work.push(one(SysOp::ReadLink, kind as i64));
-        }
+        work.extend([SysOp::Mkdir, SysOp::Rmdir, SysOp::Unlink, SysOp::Stat, SysOp::Lstat, SysOp::Readlink].map(|op| one(op, kind as i64)));
         work.extend(
             names
                 .iter()
@@ -367,7 +363,7 @@ fn every_kind_of_name_gives_the_same_answer() {
                     s.sys(op, &[first, second]);
                 }
                 SysOp::Stat | SysOp::Lstat => s.sys(op, &[first, BUF]),
-                SysOp::ReadLink => s.sys(op, &[first, BUF, 40]),
+                SysOp::Readlink => s.sys(op, &[first, BUF, 64]),
                 _ => s.sys(op, &[first]),
             }
         }
@@ -911,8 +907,9 @@ fn every_operation_runs_on_every_target() {
     vow_backend::validate(&p).expect("valid");
     // The two that would wait for ever on Linux (`files_that_are_waited_for`, and `tasks.rs` of the command line).
     let waits = |op| matches!(op, SysOp::Poll | SysOp::Sigwait);
-    // And the one that finds nothing wrong (`only_the_pages_that_are_discarded_change`).
-    let table: Vec<_> = SYS_TABLE.iter().filter(|r| !waits(r.op) && r.op != SysOp::Discard).collect();
+    // And those that find nothing wrong (`only_the_pages_that_are_discarded_change`, `the_directory_in_which_it_runs`).
+    let fine = |op| matches!(op, SysOp::Discard | SysOp::Getcwd);
+    let table: Vec<_> = SYS_TABLE.iter().filter(|r| !waits(r.op) && !fine(r.op)).collect();
     let mut s = Steps::new();
     for row in &table {
         s.sys(row.op, &harmless(row.op));
@@ -1097,6 +1094,26 @@ fn only_the_pages_that_are_discarded_change() {
     for mode in NATIVE_MODES {
         let got = output(&mut Command::new(&install(&p, mode).0));
         assert_eq!((String::from_utf8_lossy(&got.stdout).into_owned(), got.status.code()), (want.clone(), Some(0)), "{mode:?}");
+    }
+}
+
+/// The name of the directory and the zero behind it count, and without room for them nothing is written.
+#[test]
+fn the_directory_in_which_it_runs() {
+    let mut s = Steps::new();
+    s.push(store64(int(BUF), int(7)));
+    s.sys(SysOp::Getcwd, &[BUF, 1]);
+    s.push(print(load64(int(BUF))));
+    s.sys(SysOp::Getcwd, &[BUF, 4096]);
+    s.sys(SysOp::Getcwd, &[BUF, 2]);
+    let p = s.program(int(0));
+    assert_eq!(String::from_utf8_lossy(&interp(&p, |_| {}).0), "-34\n7\n2\n2\n");
+    let here = std::env::temp_dir().canonicalize().expect("a directory");
+    let bytes = here.as_os_str().len() + 1;
+    for mode in NATIVE_MODES {
+        let got = output(Command::new(&install(&p, mode).0).current_dir(&here).env("PWD", "/elsewhere"));
+        let want = format!("-34\n7\n{bytes}\n-34\n");
+        assert_eq!((String::from_utf8_lossy(&got.stdout).into_owned(), got.status.code()), (want, Some(0)), "{mode:?}");
     }
 }
 

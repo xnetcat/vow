@@ -238,13 +238,32 @@ fn disk.last_part(ref path: Str, i: i64) -> i64 where i <= Str.len(path) decreas
   if 0 < i { if path[i - 1] == '/' { i } else { disk.last_part(path, i - 1) } } else { 0 }
 }
 
+// The path of a file from the root on: of its directory without links, and of the file as it is called there. `path` when the directory is
+// not there or the system does not say where the program runs; what opens the file finds out.
+proc disk.in_place(path: Str) -> Str {
+  let k = disk.last_part(path, Str.len(path));
+  let dir = if k == 0 { "." } else { text.slice(path, 0, k) };
+  let found = fs.real_path(dir);
+  Str.drop(dir);
+  match found {
+    error(code) => path,
+    ok(dir) => {
+      let name = text.slice(path, k, Str.len(path));
+      Str.drop(path);
+      let r = Str.concat(if dir == "/" { dir } else { Str.push(dir, '/') }, name);
+      Str.drop(name);
+      r
+    },
+  }
+}
+
 // Where `path` leads when its last part is a symbolic link, also when nothing is there yet. The other files of a database are beside
 // the file itself: somebody who opens it by its other name has to find them.
 proc disk.resolved(ref path: Str) -> Str {
   // Linux follows no more than 40 links. After that the file cannot be opened by either name.
   loop (path: Str = Str.clone(path), left: i64 = 40) -> Str {
     match fs.read_link(path) {
-      error(code) => break(path),
+      error(code) => break(disk.in_place(path)),
       ok(to) => if left == 0 {
         Str.drop(to);
         break(path)

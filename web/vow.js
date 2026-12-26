@@ -452,7 +452,7 @@ export function secrets(names = Array.from({ length: SECRETS }, (_, k) => `secre
 const ERRNO = {
   EPERM: 1, ENOENT: 2, EINTR: 4, EIO: 5, EBADF: 9, EAGAIN: 11, ENOMEM: 12, EACCES: 13, EBUSY: 16, EEXIST: 17, EXDEV: 18,
   ENOTDIR: 20, EISDIR: 21, EINVAL: 22, ENFILE: 23, EMFILE: 24, ETXTBSY: 26, EFBIG: 27, ENOSPC: 28, ESPIPE: 29, EROFS: 30,
-  EMLINK: 31, EPIPE: 32, EDOM: 33, ENAMETOOLONG: 36, ENOSYS: 38, ENOTEMPTY: 39, ELOOP: 40, EPROTO: 71, ENOTSOCK: 88,
+  EMLINK: 31, EPIPE: 32, EDOM: 33, ERANGE: 34, ENAMETOOLONG: 36, ENOSYS: 38, ENOTEMPTY: 39, ELOOP: 40, EPROTO: 71, ENOTSOCK: 88,
   EDESTADDRREQ: 89, EMSGSIZE: 90, ENOPROTOOPT: 92, EPROTONOSUPPORT: 93, EOPNOTSUPP: 95, EAFNOSUPPORT: 97, EADDRINUSE: 98,
   EADDRNOTAVAIL: 99, ENETDOWN: 100, ENETUNREACH: 101, ECONNABORTED: 103, ECONNRESET: 104, ENOBUFS: 105, EISCONN: 106,
   ENOTCONN: 107, ETIMEDOUT: 110, ECONNREFUSED: 111, EHOSTDOWN: 112, EHOSTUNREACH: 113, EALREADY: 114, EINPROGRESS: 115,
@@ -696,17 +696,22 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
       need().ftruncateSync(f.fd, Number(size));
       return 0;
     },
+    79: (addr, len) => {
+      need();
+      const name = Buffer.from(`${process.cwd()}\0`);
+      if (name.length > Number(len)) throw oserr("ERANGE");
+      at(addr, len).set(name);
+      return name.length;
+    },
     82: (from, to) => (need().renameSync(named(from), named(to)), 0),
     83: (p, mode) => (need().mkdirSync(named(p), { mode: Number(mode) }), 0),
     84: (p) => (need().rmdirSync(named(p)), 0),
     87: (p) => (need().unlinkSync(named(p)), 0),
     89: (p, addr, len) => {
-      const s = need().readlinkSync(named(p), { encoding: "buffer" });
-      const to = at(addr, len);
-      if (to.length === 0) throw oserr("EINVAL");
-      const n = Math.min(s.length, to.length);
-      to.set(s.subarray(0, n));
-      return n;
+      if (len <= 0n) throw oserr("EINVAL");
+      const to = need().readlinkSync(named(p), { encoding: "buffer" }).subarray(0, Number(len));
+      at(addr, len).set(to);
+      return to.length;
     },
     217: (h, addr, len) => entries(h, addr, len),
     228: clock,

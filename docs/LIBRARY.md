@@ -500,6 +500,8 @@ is. So there is nothing that looks ahead or back, and no `\1`. The first lines o
 | `regex.group(s, g, k)`, `regex.group_number(r, name)` | The text of group `k`; the number of the group with a name. |
 | `regex.fold(A, r, s, start, f)` | Goes through all matches with their groups. |
 | `regex.each(A, r, s, start, f)` | Goes through the matches without their groups, which is faster: `f(acc, s, from, to)` gives `regex.On.on(A, acc, next)`, and `next` is where the search goes on; -1 ends it. |
+| `regex.each_after(A, r, s, from, start, f)` | The same from the first match on that starts at byte `from` or later. |
+| `regex.each_groups(A, r, s, from, start, f)` | The same with the groups: `f(acc, s, groups)`. |
 | `regex.compile_with(p, fold, lines)` | As `compile`; with `fold` small and capital letters are the same, with `lines` a match is within one line and `^` and `$` are its ends. |
 | `regex.replace(r, s, by)`, `regex.replace_by(r, s, f)` | Replaces all matches: `by` can have `$1`, `${name}`, `$0` and `$$`; `f` appends what it wants. |
 | `regex.split(r, s)`, `regex.escape(s)` | What stands between the matches; an expression for `s` itself. |

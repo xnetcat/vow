@@ -78,8 +78,10 @@ pub enum SysOp {
     Lock,
     /// `fcntl` with `F_OFD_GETLK`: whether another open file has a lock that excludes this one. The kind becomes 2 if none has.
     FindLock,
-    /// `readlink`: what a symbolic link says, without a zero byte at its end, cut to the size of the buffer.
-    ReadLink,
+    /// `getcwd`: the directory in which the program runs, with a zero byte behind it, and how many bytes that is.
+    Getcwd,
+    /// `readlink`: where a symbolic link leads, without a zero byte behind it.
+    Readlink,
 }
 
 /// What an operand is.
@@ -215,7 +217,8 @@ pub const SYS_TABLE: &[Row] = &[
     row(SysOp::Truncate, "ftruncate", 77, &[Int, Int]),
     row(SysOp::Lock, "fcntl", 72, &[Int, Is(SET_LOCK), Reads(Bytes(LOCK_BYTES))]),
     row(SysOp::FindLock, "fcntl", 72, &[Int, Is(GET_LOCK), Updates(Bytes(LOCK_BYTES))]),
-    row(SysOp::ReadLink, "readlink", 89, &[Text, Writes(Operand(2)), Int]),
+    quiet(SysOp::Getcwd, "getcwd", 79, &[Writes(Operand(1)), Int]),
+    row(SysOp::Readlink, "readlink", 89, &[Text, Writes(Operand(2)), Int]),
 ];
 
 impl SysOp {
