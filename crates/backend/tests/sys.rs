@@ -462,7 +462,7 @@ fn a_connection_works_in_the_world_and_on_linux() {
 
     for mode in NATIVE_MODES {
         let program = install(&p, mode);
-        let mut child = spawn(Command::new(&program.0).stdout(Stdio::piped()));
+        let mut child = spawn(with_own_handles(&program.0).stdout(Stdio::piped()));
         let mut out = child.stdout.take().expect("piped");
         // The port is visible before the program waits for a connection.
         let mut text = String::new();
@@ -541,7 +541,7 @@ fn files_that_are_waited_for() {
 
     for mode in NATIVE_MODES {
         let program = install(&p, mode);
-        let mut child = spawn(Command::new(&program.0).stdout(Stdio::piped()));
+        let mut child = spawn(with_own_handles(&program.0).stdout(Stdio::piped()));
         let mut out = child.stdout.take().expect("piped");
         let mut text = String::new();
         let mut byte = [0];
@@ -607,7 +607,7 @@ fn datagrams_of_every_length() {
         assert_eq!((String::from_utf8_lossy(&out).as_ref(), exit), (&want[..], Exit::Return(0)));
         for mode in NATIVE_MODES {
             let program = install(&p, mode);
-            let out = output(&mut Command::new(&program.0));
+            let out = output(&mut with_own_handles(&program.0));
             assert_eq!((String::from_utf8_lossy(&out.stdout).as_ref(), out.status.code()), (&want[..], Some(0)), "{mode:?}, {family}");
         }
     }

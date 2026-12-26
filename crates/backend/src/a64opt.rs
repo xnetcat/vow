@@ -63,6 +63,7 @@ use crate::mir::{self, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, 
 use crate::mopt::{self, Traits};
 use crate::ra::{allocate, on_stack, registers, Alloc, Brief, Loc, Place, Save, Set};
 use crate::recent::Recent;
+use crate::stack::{self, Frames, Native, Nested};
 use crate::vector::arm::{self, Kernels};
 use crate::x86opt::layout;
 use crate::x86par::Records;
@@ -1092,8 +1093,7 @@ fn logic_of(op: BinOp) -> Logic {
 fn function(
     f: &Fun,
     split: Option<B>,
-    asks: &mut [Asks],
-    destroys: &mut [Set],
+    (asks, destroys, frames): (&mut [Asks], &mut [Set], &mut Frames),
     index: usize,
     func_labels: &[Label],
     rt: &Labels,
@@ -1148,6 +1148,7 @@ fn function(
     if limit && frame.slots as u64 > MAX_FRAME {
         return Err(BackendError::limit("stack frame too large for the optimising ARM64 backend"));
     }
+    frames.add(index, frame.size() as u64, f);
 
     // The prologue goes to `split` if nothing before it needs the stack or a register that is saved.
     let mut bare = vec![false; f.blocks.len()];
@@ -1256,7 +1257,7 @@ pub(crate) struct Way {
 }
 
 /// An executable that does what `program` does, optimised.
-pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, way: Way) -> Result<Vec<u8>, BackendError> {
+pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, way: Way, nested: &Nested) -> Result<Native, BackendError> {
     mopt::start_checks();
     // With bounds checks a loop has more than one exit in each turn, and stays as it is.
     let vectors = if options.bounds_checks { Vectors::Off } else { options.vectors };
@@ -1274,11 +1275,18 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, 
         let split = mopt::finish(&mut f, &effects, &traits);
         Ok((i, f, split))
     });
-    executable(program, validated, way, options.library.as_ref(), options.bounds_checks, true, &records, &module.imports, functions)
+    let way = (way, options.library.as_ref());
+    executable(program, validated, way, options.bounds_checks, true, (&records, nested), &module.imports, functions)
 }
 
 /// The same without optimisation, for every program that `validate` accepts.
-pub(crate) fn emit_plain(program: &Program, validated: &Validated, way: Way, library: Option<&Library>) -> Result<Vec<u8>, BackendError> {
+pub(crate) fn emit_plain(
+    program: &Program,
+    validated: &Validated,
+    way: Way,
+    library: Option<&Library>,
+    nested: &Nested,
+) -> Result<Native, BackendError> {
     mopt::start_checks();
     let records = Records::new(program, &validated.layout);
     let layout = &validated.layout;
@@ -1297,7 +1305,7 @@ pub(crate) fn emit_plain(program: &Program, validated: &Validated, way: Way, lib
         Ok((i, f, None))
     });
     let imports: Vec<usize> = (0..foreign::stubs(program)).collect();
-    executable(program, validated, way, library, true, false, &records, &imports, functions)
+    executable(program, validated, (way, library), true, false, (&records, nested), &imports, functions)
 }
 
 type Made = Result<(usize, Fun, Option<B>), BackendError>;
@@ -1306,15 +1314,14 @@ type Made = Result<(usize, Fun, Option<B>), BackendError>;
 fn executable(
     program: &Program,
     validated: &Validated,
-    way: Way,
-    library: Option<&Library>,
+    (way, library): (Way, Option<&Library>),
     checks: bool,
     optimized: bool,
-    records: &Records,
+    (records, nested): (&Records, &Nested),
     // The functions of C that are called.
     imports: &[usize],
     functions: impl Iterator<Item = Made>,
-) -> Result<Vec<u8>, BackendError> {
+) -> Result<Native, BackendError> {
     let limit = if optimized { MAX_PROGRAM_BYTES } else { MOST_PLAIN };
     crate::symbols::restart();
     let mut asm = Asm::new(way.reach);
@@ -1325,7 +1332,7 @@ fn executable(
     func_labels.extend(runtime.labels.threads.filter(|_| !records.targets.is_empty()).map(|t| t.run));
     let first_stub = func_labels.len();
     func_labels.extend((0..foreign::stubs(program)).map(|_| asm.label()));
-    runtime.start(&mut asm, program, func_labels[program.main.0 as usize]);
+    runtime.start(&mut asm, program, func_labels[program.main.0 as usize], nested.main);
     let labels = runtime.labels;
     // The registers a call to each function destroys: everything it may, until its code
     // is there.
@@ -1334,14 +1341,15 @@ fn executable(
     let mut asks = vec![Asks::Never; func_labels.len()];
     // The routines for loops in vector instructions.
     let mut kernels = Kernels::default();
+    let mut frames = Frames::new(program, first_stub);
     for made in functions {
         let (i, f, split) = made?;
         asm.align(if optimized { 16 } else { 4 });
         asm.bind(func_labels[i]);
         let start = asm.len();
         kernels.add(&f, &mut asm);
-        function(&f, split, &mut asks, &mut destroys, i, &func_labels, &labels, &kernels, &mut asm, checks, optimized)
-            .map_err(|e| in_func(program, i, e))?;
+        let made = (&mut asks[..], &mut destroys[..], &mut frames);
+        function(&f, split, made, i, &func_labels, &labels, &kernels, &mut asm, checks, optimized).map_err(|e| in_func(program, i, e))?;
         crate::symbols::function(program, i, start as usize, asm.len() as usize, 0);
         if asm.len() > limit {
             return Err(BackendError::limit("the program exceeds the code size limit"));
@@ -1355,7 +1363,11 @@ fn executable(
         }
     }
     // Functions no longer called have no code; nothing refers to them either.
-    runtime.finish(asm, limit, library)
+    // The functions of C that the code of a library calls itself need as much as those of macOS.
+    let linux = way.os == Os::Linux && library.is_none();
+    let need = nested.need(&frames, program, if linux { stack::ROUTINES_ARM64 } else { stack::ROUTINES_SYSTEM });
+    let bytes = runtime.finish(asm, limit, library, &need)?;
+    Ok((bytes, need))
 }
 
 #[cfg(test)]
