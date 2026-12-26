@@ -64,7 +64,7 @@ pub(crate) fn property(d: &ast::Decl, src: &str, globals: &Globals, vis: Vis) ->
         omit: false,
         default: None,
     });
-    let ctors = vec![Ctor { name: "case", json: String::new(), fields: fields.collect() }];
+    let ctors = vec![Ctor { name: "case", span: name.span, json: String::new(), fields: fields.collect() }];
     if globals.kind(&data).is_some() {
         let message = format!("`{}` cannot be tested: `{data}` is what `vow test` declares for its parameters", name.name);
         return Some(Err(vec![Diag::new(codes::PROPERTY_PARAM, name.span, message).note(format!("give the other `{data}` another name"))]));

@@ -34,8 +34,9 @@ use crate::check::Uses;
 use crate::elfdyn::{self, Machine};
 use crate::library::{Code, Data, Kind, Library, Ref};
 use crate::stack::StackUse;
+use crate::state::arm::FRONT;
 use crate::x86par::Records;
-use crate::{a64c, a64mac, a64par, elf, foreign, macho, object, BackendError, Target};
+use crate::{a64c, a64mac, a64par, crypt, elf, foreign, large, macho, object, BackendError, Target};
 use vow_ir::{Extent, Program, Row, SysArg, SysOp, SECRET_WORDS, SYS_TABLE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,9 +45,6 @@ pub(crate) enum Os {
     Mac,
 }
 
-/// How much is reserved in front of the memory for [`SIZE`] and its neighbours: a page of the
-/// largest size there is.
-const FRONT: i64 = 1 << 16;
 /// The memory grows by multiples of this, which is a multiple of the size of a page.
 const CHUNK: i64 = 1 << 16;
 /// The most bytes reserved for it.
@@ -385,6 +383,9 @@ impl Runtime {
             self.start_library(asm, program, data);
             return self.routines(asm, program, handler, data);
         }
+        if self.uses.crypt() && self.linux() {
+            crypt::a64::detect(self, asm);
+        }
         if self.linux() && self.uses.foreign {
             a64c::enter(self, asm);
         }
@@ -395,6 +396,9 @@ impl Runtime {
             if self.way.deletes_itself {
                 a64mac::delete_itself(self, asm);
             }
+        }
+        if self.uses.crypt() && !self.linux() {
+            crypt::a64::detect(self, asm);
         }
         asm.put(mov(29, ZR));
         self.handle_faults(asm, handler);
@@ -460,6 +464,9 @@ impl Runtime {
         }
         if self.uses.secret != 0 {
             self.draw_secret(asm);
+        }
+        if self.uses.crypt() {
+            crypt::a64::detect(self, asm);
         }
         asm.call(self.foreign.start);
         back(asm, 20, 21, 16);
@@ -848,6 +855,10 @@ impl Runtime {
         asm.mov_imm(2, 3); // PROT_READ | PROT_WRITE
         self.sys(asm, MPROTECT);
         asm.jump_not_zero(0, no_memory);
+        if self.linux() {
+            // A call of the system leaves the other registers as they were.
+            large::look_arm(asm);
+        }
         back(asm, 13, LR, 16);
         asm.put(pair(true, 9, 11, SP, 32, Step::After));
         asm.put(store(Mem::X, 13, MEMORY, COMMITTED));
@@ -1149,7 +1160,9 @@ impl Runtime {
         for (i, _) in row.args.iter().enumerate().filter(|(_, a)| extent(a).is_some()) {
             asm.put(a64::add(i as u8, i as u8, MEMORY));
         }
-        if self.linux() {
+        if crypt::is(row.op) {
+            crypt::a64::operation(self, asm, row.op);
+        } else if self.linux() {
             self.linux_operation(asm, row.op);
         } else {
             a64mac::operation(self, asm, row.op);
@@ -1245,6 +1258,12 @@ impl Runtime {
             SysOp::Nonblock => self.svc(asm, 29),
             SysOp::Sigmask => self.svc(asm, 135),
             SysOp::Sigwait => self.svc(asm, 137),
+            SysOp::Watch => {
+                // The size of the entries becomes their number.
+                asm.put(a64::extract(false, 1, 1, 3, 61));
+                self.svc(asm, 73);
+            }
+            SysOp::Processor | SysOp::Cipher | SysOp::Multiply | SysOp::Digest => unreachable!("instructions, of `crypt.rs`"),
             SysOp::Discard => self.svc(asm, 233),
             SysOp::Getcwd => self.svc(asm, 17),
             SysOp::Readlink => {

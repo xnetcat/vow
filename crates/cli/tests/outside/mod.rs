@@ -74,6 +74,11 @@ impl Ran {
     pub fn text(&self) -> &str {
         std::str::from_utf8(&self.stdout).expect("text")
     }
+
+    /// The same for output that may be anything, such as that of a script that failed.
+    pub fn lossy(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).into_owned()
+    }
 }
 
 /// The program in `path` below the repository, checked and lowered once per test process.
@@ -113,6 +118,45 @@ pub fn wait(child: &mut Child, limit: Duration) -> Option<i32> {
             None => std::thread::sleep(Duration::from_millis(2)),
         }
     }
+}
+
+/// Runs a script with Node for at most so many seconds. Then `children.mjs` ends it and says what every program had said. If
+/// the script does not even do that, it is killed. No program that it started is left behind: it would hold the pipes open,
+/// and the test would wait for ever.
+pub fn node(cmd: &mut Command, seconds: u64) -> Ran {
+    use std::os::unix::process::CommandExt;
+    let mut child = cmd
+        .env("LIMIT_MS", (seconds * 1000).to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .unwrap_or_else(|e| panic!("cannot start {cmd:?}: {e}"));
+    let collect = |mut from: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut v = Vec::new();
+            let _ = from.read_to_end(&mut v);
+            v
+        })
+    };
+    let out = collect(Box::new(child.stdout.take().expect("stdout")));
+    let err = collect(Box::new(child.stderr.take().expect("stderr")));
+    let start = Instant::now();
+    let limit = Duration::from_secs(seconds + 20);
+    let mut status = None;
+    while status.is_none() && start.elapsed() < limit {
+        status = child.try_wait().expect("wait");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let group = format!("kill -9 -{}", child.id());
+    let _ = Command::new("sh").args(["-c", &group]).stderr(Stdio::null()).status();
+    let _ = child.wait();
+    let mut ran = Ran { status: status.and_then(|s| s.code()), stdout: out.join().expect("stdout"), stderr: err.join().expect("stderr") };
+    if status.is_none() {
+        ran.stderr.extend_from_slice(format!("killed after {limit:?}\n").as_bytes());
+    }
+    ran
 }
 
 /// Runs a command with this standard input and collects what it writes.

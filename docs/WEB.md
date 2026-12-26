@@ -314,9 +314,12 @@ step. What comes of it is a message.
 | `ui.after(step, name, ms, m)`, `ui.every(..)` | `m` once, or again and again |
 | `ui.listen(step, name, event, m)` | `m` for an event of the window: `popstate`, `online`, `keydown`, `resize`, .. |
 | `ui.shortcut(step, name, key, m)` | `m` for a key pressed anywhere |
+| `ui.socket(step, name, url, heard, closed)` | `heard` with each text that the server sends over a WebSocket; `closed` once with the code in `input.number`, 1006 when there is no connection |
+| `ui.events(step, name, url, event, heard, closed)` | `heard` with the data of each event of that name (`"message"` without one) from the server; the browser connects again by itself, and `closed` comes when it gives up |
 | `ui.stored(step, key, ok, failed)` | `ok` with what is stored in this browser, `failed` when nothing is |
 | `ui.custom(step, name, kind, text, ok, failed)` | what a JavaScript function gives or throws |
 | `ui.cancel(step, name)` | none, and none any more from the effect with this name |
+| `ui.send(step, name, text)` | none: sends `text` over the WebSocket with this name, once it is connected |
 | `ui.store`, `ui.forget`, `ui.go`, `ui.replace`, `ui.back`, `ui.load`, `ui.title`, `ui.focus`, `ui.select`, `ui.reveal` | none |
 
 **Late results.** An effect takes the place of the one before it with the same name, whose result is then dropped, also when it is already on its way.
@@ -410,6 +413,10 @@ proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
   }
 }
 ```
+
+**A WebSocket.** `ui.cancel` with its name closes it. When `closed` comes, start it again after a while with `ui.after`;
+`examples/chat.vow` does, and has the server too (`std/websocket.vow`, [`IO.md`](IO.md)). Messages that are no text close
+the connection, with the code 1003.
 
 **Addresses.** `ui.go` shows another address of the same site without loading it, and `ui.replace` does so without a new entry in the history. `init` gets
 the first address as `url`, and `ui.listen(step, "address", "popstate", m)` the others, from `ui.go` and from the back button. Build such a page
@@ -521,6 +528,8 @@ proc main() {
 // prints: line 1, column 10: a name in quotes is expected here
 ```
 
+- `derive (schema)` writes `T.schema()`, the JSON Schema of `T`, and `json.schema_object`, `json.schema_field` and their neighbours build one by hand.
+- `json.take`, `json.add` and `json.clone` take a tree of values apart and put it together.
 - `json.int`, `json.num`, `json.bool`, `json.str` and `json.items` look for a member and take what to give when it is missing or of another kind.
   `json.maybe_int` and the others tell the difference, and `json.member` reads a member with a function of the program.
 - `json.object`, `json.put_int`, `json.put_str`, `json.put` and `json.list_of` build a value by hand, and `json.to_str` writes it, without spaces.
@@ -703,15 +712,15 @@ proc take_json(s: Shelf, ref body: Str) -> Answer() {
   }
 }
 
-proc route(s: Shelf, ref q: http.Request, ref path: Str) -> Answer() {
+proc route(s: Shelf, own: Bool, ref q: http.Request, ref path: Str) -> Answer() {
   if Str.eq(q.method, "GET") {
     if Str.eq(path, "/") { show_page(s, 200, "") } else {
-      let r = match site.file(s.site, path) { some(file) => file, none => http.text(404, "There is nothing here.") };
+      let r = match site.file(s.site, path) { some(file) => content.fit(q, file), none => http.text(404, "There is nothing here.") };
       answer(s, r)
     }
   }
   // Only from a page of this server: any other site could make a browser send a form here.
-  else if !(Str.eq(q.method, "POST") && site.is_own(q)) { answer(s, http.text(403, "This is only for the page of this server.")) }
+  else if !(Str.eq(q.method, "POST") && own) { answer(s, http.text(403, "This is only for the page of this server.")) }
   else if Str.eq(path, "/") { take_form(s, q.body) }
   else if Str.eq(path, "/entries") { take_json(s, q.body) }
   else { answer(s, http.text(404, "")) }
@@ -722,9 +731,10 @@ fn Handle() -> Own { shared.Cell(Shelf) }
 
 // The answer is the last one of its connection, so that no page keeps a thread.
 proc turn(h: Handle(), w: http.Waiting, q: http.Request) -> http.Turn(Handle()) {
+  let own = site.is_own(w, q);
   let r = shared.use(h, q, proc(s, q) => {
     let path = http.path(q.target);
-    let r = route(s, q, path);
+    let r = route(s, own, q, path);
     Str.drop(path);
     http.drop_request(q);
     r
@@ -761,13 +771,15 @@ proc main() -> i64 {
 // prints: There is no index.html made by `vow build --target web`.
 ```
 
-- `site.open(dir)` reads the directory of the page once. `site.file(s, path)` is the answer for one of its files, or `none`. No path of a request reaches
-  the file system.
+- `site.open(dir)` reads the directory of the page once. `site.file(s, path)` is the answer for one of its files, with its type, a tag and how long to
+  keep it, or `none`. No path of a request reaches the file system. `content.fit(q, r)` then sends it compressed, or not again when the browser has it
+  ([`HTTP.md`](HTTP.md)).
 - `site.page(s, title, view, data)` is the answer with the page: `view` in its place, and `data` for `init`. Where the view is not what the page shows for
   this data, the page is corrected, and what the user has typed is kept.
-- `site.is_own(q)` is false for a request that the page of another site made. Ask it before each request that changes something.
+- `site.is_own(w, q)` is false for a request that the page of another site made, and on a server with TLS for one of a page without. Ask it before each request that changes something.
 - The page has a `content-security-policy` that allows scripts only from files of this server.
-- The book is in a cell (`std/shared.vow`), and one request after the other uses it. The threads wait for their clients outside of that.
+- The book is in a cell (`std/shared.vow`), and one request after the other uses it. The threads wait for their clients outside of that, and a connection
+  on which nothing comes holds none.
 
 A type can say what the server and the page tell each other: `derive (api)` makes the router of the server from it, and `page.fetch` sends a call from the page
 ([`LIBRARY.md`](LIBRARY.md#stdapivow-stdapiwirevow-and-stdapipagevow)). `examples/books/` is an application of this kind.
@@ -929,6 +941,8 @@ process.exitCode = await app.main();
 
 - The example answered 79,000 requests a second in Node, 87,000 in Bun, 63,000 in Deno and 180,000 as a native program: 8 connections that stay open, from
   one client in Node on the same Mac (ARM64).
+  That was measured before connections that wait for a request held no thread. The server waits once more for each request now, which in these engines
+  costs about as much as a read.
 - `main` and `app.call(..)` may use sockets. `app.exports.f(..)` runs on the thread that loaded the program, which must not wait: there they are the error
   `io.unsupported()`, as in a browser.
 - A token that waits for the standard input as well (`task.ready`) is that error, too: Node cannot tell whether something is there without taking it.
