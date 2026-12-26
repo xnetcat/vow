@@ -2111,6 +2111,10 @@ proc main() {
 | `zip.begin_file(w, name, level, mode, modified)`, `zip.data(f, s)`, `zip.end_file(f)` | A file whose bytes come in pieces. `end_file` gives the writer back. |
 | `zip.take(w)`, `zip.take_file(f)`, `zip.finish(w)` | What was made so far, and the last bytes. |
 
+`zip.open` answers with every entry of the directory, or with `bad(why)`: an archive is refused if its end says another number of entries, if it has two ends or two
+directories, or if its records for large numbers say something else than the others. An archive from before these records may have more than 65535 entries, and its end
+the last 16 bits of their number. `zip.read` and `zip.each` refuse an entry about which the bytes in front of its data say something else than the directory.
+
 Entries are stored or packed with deflate, and may have more than 4 GB. Encrypted entries, other methods, and archives in which entries lie on top of each other are
 refused. More bytes than the directory says never come out of an entry.
 
