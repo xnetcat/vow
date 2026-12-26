@@ -68,6 +68,7 @@ mod a64low;
 mod a64mac;
 mod a64opt;
 mod a64par;
+mod a64proc;
 mod a64rt;
 mod a64twins;
 pub mod abi;
@@ -119,6 +120,7 @@ mod x86c;
 mod x86mac;
 mod x86opt;
 mod x86par;
+mod x86proc;
 mod x86rt;
 
 use stack::{Native, Nested};
@@ -508,6 +510,7 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
         most_memory: options.most_memory,
         deletes_itself: options.deletes_itself,
         library: options.library.is_some(),
+        memory: None,
     };
     let arm = |origin: Vec<u32>, emit: &dyn Fn(&Nested) -> Result<Native, BackendError>| match os {
         a64rt::Os::Linux => nested(origin, options).emit(emit),

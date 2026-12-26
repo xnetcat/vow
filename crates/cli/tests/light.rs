@@ -368,8 +368,15 @@ fn both_ways(what: &str, before: &Before, src: &str, hidden: &mut Vec<String>) -
     let differ: Vec<&String> = now.iter().zip(&wanted).filter(|(x, y)| x != y).map(|(x, _)| &x.0).collect();
     assert!(now.len() == wanted.len() && differ.is_empty(), "{what}: in full {differ:?} are other declarations");
     let left = in_full(before.clone(), &long).unwrap_or_default();
-    let left = left.iter().filter_map(|l| l.text.as_ref());
-    assert!(left.clone().all(|(text, exact)| !exact || is_refinement(text)), "{what}: a short form is left");
+    for l in &left {
+        if let Some((text, true)) = l.text.as_ref().filter(|(text, _)| !is_refinement(text)) {
+            panic!(
+                "{what}: a short form is left in `{}`:\n{}\nwhich is in full\n{text}",
+                l.name,
+                &long[l.span.start as usize..l.span.end as usize]
+            );
+        }
+    }
     short
 }
 
@@ -1201,6 +1208,7 @@ type L : Own { l(items: vec.Vec(i64), n: i64) }
 type O : Own { o(p: P, s: Str) }
 type B : Own { b(l: L, p: P) }
 type Row : Own { row(name: Str, n: i64) }
+type V : Own { v(p: P, q: Q, s: Str) }
 type K { a(n: i64), b(n: i64), c }
 type W { w(k: K, n: i64) }
 type T : Own { s(t: Str), u(n: i64) }
@@ -1340,6 +1348,24 @@ fn new_fields_in_full() {
         (
             "fn t(l: L, n: i64) -> L { l with { items = vec.push(l.items, n), n = 1 } }",
             "fn t(l: L, n: i64) -> L { match l { l(items, n1) => L.l(vec.push(i64, items, n), 1) } }",
+        ),
+        // One without an owner in one that has one: what is left of it is that of the field.
+        (
+            "fn t(v: V, n: i64) -> V { v with { p = v.p with { x = n } } }",
+            "fn t(v: V, n: i64) -> V { match v { v(p, q, s) => V.v(P.p(n, p.y), q, s) } }",
+        ),
+        (
+            "fn t(v: V) -> V { v with { q = v.q with { n = 1 }, p = v.p with { y = v.q.n } } }",
+            "fn t(v: V) -> V { match v { v(p, q, s) => V.v(P.p(p.x, q.n), Q.q(q.a, 1), s) } }",
+        ),
+        // The new value reads the old one, and there are three of them.
+        (
+            "fn t(v: V) -> V { v with { p = v.p with { y = v.p.x + v.p.y } } }",
+            "fn t(v: V) -> V { match v { v(p, q, s) => V.v(P.p(p.x, p.x + p.y), q, s) } }",
+        ),
+        (
+            "fn t(v: V) -> V { v with { q = v.q with { a = v.q.a with { x = v.q.a.y } } } }",
+            "fn t(v: V) -> V { match v { v(p, q, s) => V.v(p, Q.q({ let old2 = q.a; P.p(old2.y, old2.y) }, q.n), s) } }",
         ),
         // The inner one uses a field that the outer one takes out.
         (

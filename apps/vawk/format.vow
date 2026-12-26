@@ -1,0 +1,507 @@
+// Numbers and texts: how a text is read as a number, and what `printf` makes of both.
+import "std/text.vow";
+import "std/float.vow";
+import "pkg:posix/posix.vow";
+
+// ----- Reading numbers -----
+
+// The number at the beginning of a text, and where it ends. `some`: there was one, else `x` is 0.
+type vawk.Number { number(x: f64, next: i64, some: Bool) }
+
+fn vawk.is_blank(b: i64) -> Bool { b == ' ' || b == 9 || b == 10 || b in 11..14 }
+
+const vawk.TENS: vec.Table(f64, _) = [
+  1.0, 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9, 1.0e10, 1.0e11, 1.0e12,
+  1.0e13, 1.0e14, 1.0e15, 1.0e16, 1.0e17, 1.0e18, 1.0e19, 1.0e20, 1.0e21, 1.0e22
+];
+
+type vawk.Digits { digits(i: i64, m: i64, n: i64, e: i64) }
+
+// Digits from `i` on: `m` gets the first 18 of them, `n` counts those, and `e` is the power of ten that belongs to `m`.
+proc vawk.digits(ref s: Str, i: i64, to: i64, m: i64, n: i64, e: i64, step: i64) -> vawk.Digits {
+  loop (i: i64 = i, m: i64 = m, n: i64 = n, e: i64 = e) -> vawk.Digits {
+    let b = if i < to { text.byte_at(s, i) } else { -1 };
+    if b in '0'..='9' {
+      if n < 18 {
+        continue(i + 1, m * 10 + b - '0', if m == 0 && b == '0' { 0 } else { n + 1 }, e - step)
+      } else {
+        continue(i + 1, m, n + 1, e + 1 - step)
+      }
+    } else {
+      break(vawk.Digits.digits(i, m, n, e))
+    }
+  }
+}
+
+proc vawk.number(ref s: Str, from: i64, to: i64) -> vawk.Number {
+  let start = loop (i: i64 = from) -> i64 {
+    if i < to && vawk.is_blank(text.byte_at(s, i)) { continue(i + 1) } else { break(i) }
+  };
+  let sign = if start < to { text.byte_at(s, start) } else { -1 };
+  let first = if sign == '-' || sign == '+' { start + 1 } else { start };
+  let whole = vawk.digits(s, first, to, 0, 0, 0, 0);
+  let point = whole.i < to && text.byte_at(s, whole.i) == '.';
+  let all = if point {
+    vawk.digits(s, whole.i + 1, to, whole.m, whole.n, whole.e, 1)
+  } else {
+    whole
+  };
+  let count = all.i - first - (if point { 1 } else { 0 });
+  if count <= 0 {
+    let b = if first < to { i64.or(text.byte_at(s, first), 32) } else { 0 };
+    let c = i64.or(text.byte_at(s, first + 1), 32);
+    let d = i64.or(text.byte_at(s, first + 2), 32);
+    // Only blanks may follow.
+    let end = to
+      <= loop (i: i64 = first + 3) -> i64 {
+        if i < to && vawk.is_blank(text.byte_at(s, i)) { continue(i + 1) } else { break(i) }
+      };
+    if first != start && first + 3 <= to && end
+      && (b == 'i' && c == 'n' && d == 'f' || b == 'n' && c == 'a' && d == 'n') {
+      let x = if b == 'i' { float.inf() } else { float.nan() };
+      vawk.Number.number(if sign == '-' { f64.neg(x) } else { x }, first + 3, true)
+    } else {
+      vawk.Number.number(0.0, from, false)
+    }
+  } else {
+    // An exponent counts only with digits.
+    let e = i64.or(if all.i < to { text.byte_at(s, all.i) } else { 0 }, 32);
+    let mark = if all.i + 1 < to { text.byte_at(s, all.i + 1) } else { 0 };
+    let k = if mark == '-' || mark == '+' { all.i + 2 } else { all.i + 1 };
+    let power = if e == 'e' && k < to {
+      vawk.digits(s, k, to, 0, 0, 0, 0)
+    } else {
+      vawk.Digits.digits(k, 0, 0, 0)
+    };
+    let next = if e == 'e' && k < power.i { power.i } else { all.i };
+    let e = all.e
+      + (
+        if next == all.i {
+          0
+        } else if 6 < power.n {
+          if mark == '-' { -100000 } else { 100000 }
+        } else if mark == '-' {
+          -power.m
+        } else {
+          power.m
+        }
+      );
+    let x = if all.m == 0 {
+      0.0
+    } else if all.n <= 15 && e in 0..23 {
+      if e in 0..vec.len(vawk.TENS) { f64.from_i64(all.m) *. vawk.TENS[e] } else { 0.0 }
+    } else if all.n <= 15 && -e in 0..23 {
+      if -e in 0..vec.len(vawk.TENS) { f64.from_i64(all.m) /. vawk.TENS[-e] } else { 0.0 }
+    } else {
+      let part = text.slice(s, first, next);
+      let x = match float.parse(part) {
+        some(x) => x,
+        none => 0.0,
+      };
+      Str.drop(part);
+      x
+    };
+    vawk.Number.number(if sign == '-' { f64.neg(x) } else { x }, next, true)
+  }
+}
+
+// Whether `s[from..to]` is a number and nothing else but blanks; `next` is `to` then.
+proc vawk.whole_number(ref s: Str, from: i64, to: i64) -> vawk.Number {
+  let n = vawk.number(s, from, to);
+  if n.some {
+    let end = loop (i: i64 = n.next) -> i64 {
+      if i < to && vawk.is_blank(text.byte_at(s, i)) { continue(i + 1) } else { break(i) }
+    };
+    vawk.Number.number(n.x, end, end == to)
+  } else {
+    n
+  }
+}
+
+// ----- Writing numbers -----
+
+// `x` has no fraction, and an `i64` holds it.
+fn vawk.is_short(x: f64) -> Bool { f64.trunc(x) ==. x && x <. 1.0e18 && -1.0e18 <. x }
+
+fn vawk.is_special(x: f64) -> Bool { !(x -. x ==. 0.0) }
+
+fn vawk.push_special(s: Str, x: f64) -> Str {
+  let s = Str.push(s, if f64.to_bits(x) < 0 { '-' } else { '+' });
+  if x ==. x {
+    Str.push(Str.push(Str.push(s, 'i'), 'n'), 'f')
+  } else {
+    Str.push(Str.push(Str.push(s, 'n'), 'a'), 'n')
+  }
+}
+
+// The first `n` digits of a number above 0, rounded, without a point. The number is `d.ddd * 10^e`.
+type vawk.Leading : Own { leading(s: Str, e: i64) }
+
+// The decimal digits `s` rounded to `n`; `more`: something that is not 0 came behind them.
+proc vawk.rounded(s: Str, n: i64, more: Bool) -> vawk.Leading {
+  let size = Str.len(s);
+  let next = text.byte_at(s, n);
+  let rest = more
+    || (
+      loop (i: i64 = n + 1) -> Bool {
+        if size <= i {
+          break(false)
+        } else if text.byte_at(s, i) != '0' {
+          break(true)
+        } else {
+          continue(i + 1)
+        }
+      }
+    );
+  let odd = i64.and(text.byte_at(s, n - 1), 1) == 1;
+  let up = '5' < next || next == '5' && (rest || odd);
+  let s = text.truncate(s, n);
+  if !up {
+    vawk.Leading.leading(s, size - 1)
+  } else {
+    let k = loop (i: i64 = n - 1) -> i64 {
+      if 0 <= i && text.byte_at(s, i) == '9' { continue(i - 1) } else { break(i) }
+    };
+    let r = if k < 0 { "1" } else { text.push_byte(text.slice(s, 0, k), text.byte_at(s, k) + 1) };
+    let r = loop (r: Str = r) -> Str {
+      if Str.len(r) < n { continue(Str.push(r, '0')) } else { break(r) }
+    };
+    Str.drop(s);
+    vawk.Leading.leading(r, if k < 0 { size } else { size - 1 })
+  }
+}
+
+// How many of the digits are left without the zeros at the end; at least one.
+fn vawk.trimmed(ref s: Str, n: i64) -> i64 decreases n {
+  if 1 < n && text.byte_at(s, n - 1) == '0' { vawk.trimmed(s, n - 1) } else { n }
+}
+
+proc vawk.leading(x: f64, n: i64) -> vawk.Leading {
+  let two = i64.and(i64.shr_u(f64.to_bits(x), 52), 2047) - 1023;
+  let guess = i64.div(two * 30103, 100000) - (if two < 0 { 1 } else { 0 });
+  loop (e: i64 = if two == -1023 { -300 } else { guess }) -> vawk.Leading {
+    let after = n - 1 - e;
+    if after < 0 {
+      let whole = f64.trunc(x);
+      let s = float.push_fixed("", whole, 0);
+      if Str.len(s) <= n {
+        Str.drop(s);
+        continue(e - 1)
+      } else {
+        break(vawk.rounded(s, n, !(whole ==. x)))
+      }
+    } else {
+      let s = float.push_fixed("", x, after);
+      let first = loop (i: i64 = 0) -> i64 {
+        if text.byte_at(s, i) == '0' || text.byte_at(s, i) == '.' {
+          continue(i + 1)
+        } else {
+          break(i)
+        }
+      };
+      let r = for i in first..Str.len(s) with r: Str = "" {
+        if text.byte_at(s, i) == '.' { r } else { text.push_byte(r, text.byte_at(s, i)) }
+      };
+      Str.drop(s);
+      let size = Str.len(r);
+      if size == n || size < n && 1100 < after {
+        break(vawk.Leading.leading(r, e))
+      } else if size == n + 1 && text.byte_at(r, 0) == '1' && vawk.trimmed(r, size) == 1 {
+        // Rounded up to the next power of ten, or that and less than a digit.
+        break(vawk.Leading.leading(text.truncate(r, n), e + 1))
+      } else {
+        Str.drop(r);
+        continue(if size < n { e - 1 } else { e + 1 })
+      }
+    }
+  }
+}
+
+fn vawk.push_zeros(s: Str, n: i64) -> Str decreases n {
+  if n <= 0 { s } else { vawk.push_zeros(Str.push(s, '0'), n - 1) }
+}
+
+fn vawk.push_exponent(s: Str, e: i64, letter: i64) -> Str {
+  let s = text.push_byte(text.push_byte(s, letter), if e < 0 { '-' } else { '+' });
+  let e = if e < 0 { -e } else { e };
+  std.push_i64(if e < 10 { Str.push(s, '0') } else { s }, e)
+}
+
+// `%e` of a number that is not negative.
+proc vawk.push_e(s: Str, x: f64, places: i64, alt: Bool, letter: i64) -> Str {
+  let leading(d, e) = if x ==. 0.0 {
+    vawk.Leading.leading(vawk.push_zeros("", places + 1), 0)
+  } else {
+    vawk.leading(x, places + 1)
+  };
+  let s = text.append_range(s, d, 0, 1);
+  let s = if 0 < places || alt { Str.push(s, '.') } else { s };
+  let s = text.append_range(s, d, 1, Str.len(d));
+  Str.drop(d);
+  vawk.push_exponent(s, e, letter)
+}
+
+// `%g` of a number that is not negative.
+proc vawk.push_g(s: Str, x: f64, places: i64, alt: Bool, letter: i64) -> Str {
+  let n = std.max(places, 1);
+  let leading(d, e) = if x ==. 0.0 {
+    vawk.Leading.leading(vawk.push_zeros("", n), 0)
+  } else {
+    vawk.leading(x, n)
+  };
+  let size = if alt { n } else { vawk.trimmed(d, Str.len(d)) };
+  let r = if e < -4 || n <= e {
+    let s = text.append_range(s, d, 0, 1);
+    let s = if 1 < size || alt { Str.push(s, '.') } else { s };
+    vawk.push_exponent(text.append_range(s, d, 1, size), e, letter)
+  } else if e < 0 {
+    text.append_range(vawk.push_zeros(Str.concat(s, "0."), -e - 1), d, 0, size)
+  } else {
+    let s = text.append_range(s, d, 0, std.min(e + 1, Str.len(d)));
+    let s = if e + 1 < size || alt { Str.push(s, '.') } else { s };
+    text.append_range(s, d, e + 1, size)
+  };
+  Str.drop(d);
+  r
+}
+
+// ----- Formats -----
+
+// A part of a format from its `%` on. `width` and `places` are -1 if they are not given, and -2 if they come from the arguments.
+type vawk.Spec {
+  spec(
+    left: Bool, plus: Bool, space: Bool, alt: Bool, zero: Bool, width: i64, places: i64,
+    letter: i64, next: i64
+  ),
+}
+
+proc vawk.spec(ref f: Str, i: i64) -> vawk.Spec {
+  let none = vawk.Spec.spec(false, false, false, false, false, -1, -1, 0, i);
+  let x = loop (x: vawk.Spec = none) -> vawk.Spec {
+    let b = text.byte_at(f, x.next);
+    let next = x.next + 1;
+    match b {
+      '-' => continue(x with { left = true, next = next }),
+      '+' => continue(x with { plus = true, next = next }),
+      ' ' => continue(x with { space = true, next = next }),
+      '#' => continue(x with { alt = true, next = next }),
+      '0' => continue(x with { zero = true, next = next }),
+      _ => break(x),
+    }
+  };
+  let x = if text.byte_at(f, x.next) == '*' {
+    x with { width = -2, next = x.next + 1 }
+  } else {
+    let d = vawk.digits(f, x.next, Str.len(f), 0, 0, 0, 0);
+    x with { width = if d.i == x.next { -1 } else { std.min(d.m, 100000000) }, next = d.i }
+  };
+  let x = if text.byte_at(f, x.next) != '.' {
+    x
+  } else if text.byte_at(f, x.next + 1) == '*' {
+    x with { places = -2, next = x.next + 2 }
+  } else {
+    let d = vawk.digits(f, x.next + 1, Str.len(f), 0, 0, 0, 0);
+    x with { places = std.min(d.m, 100000000), next = d.i }
+  };
+  // Sizes of numbers of C mean nothing here.
+  let x = loop (x: vawk.Spec = x) -> vawk.Spec {
+    let b = text.byte_at(f, x.next);
+    if b == 'l' || b == 'h' || b == 'L' || b == 'q' || b == 'j' || b == 'z' || b == 't' {
+      continue(x with { next = x.next + 1 })
+    } else {
+      break(x)
+    }
+  };
+  x with { letter = text.byte_at(f, x.next), next = x.next + 1 }
+}
+
+// How many characters are in `s[i..to]`.
+proc vawk.count(ref s: Str, i: i64, to: i64, utf8: Bool) -> i64 {
+  if utf8 {
+    loop (i: i64 = i, n: i64 = 0) -> i64 {
+      if i < to {
+        continue(std.max(posix.char_at(s, i, true).next, i + 1), n + 1)
+      } else {
+        break(n)
+      }
+    }
+  } else {
+    std.max(to - i, 0)
+  }
+}
+
+// The place behind `n` characters from `i` on.
+proc vawk.behind(ref s: Str, i: i64, utf8: Bool, n: i64) -> i64 {
+  loop (i: i64 = i, n: i64 = n) -> i64 {
+    if n <= 0 || Str.len(s) <= i {
+      break(std.min(i, Str.len(s)))
+    } else if utf8 {
+      continue(std.max(posix.char_at(s, i, true).next, i + 1), n - 1)
+    } else {
+      break(if Str.len(s) - i < n { Str.len(s) } else { i + n })
+    }
+  }
+}
+
+fn vawk.push_spaces(s: Str, n: i64) -> Str decreases n {
+  if n <= 0 { s } else { vawk.push_spaces(Str.push(s, ' '), n - 1) }
+}
+
+// `body` in a field of the width: `sign` characters at its beginning stay in front of zeros.
+proc vawk.push_field(out: Str, body: Str, x: vawk.Spec, zeros: Bool, sign: i64, utf8: Bool) -> Str {
+  let room = x.width - (if x.width <= 0 { 0 } else { vawk.count(body, 0, Str.len(body), utf8) });
+  let r = if room <= 0 {
+    Str.concat(out, body)
+  } else if x.left {
+    vawk.push_spaces(Str.concat(out, body), room)
+  } else if zeros {
+    text.append_range(
+      vawk.push_zeros(text.append_range(out, body, 0, sign), room), body, sign, Str.len(body)
+    )
+  } else {
+    Str.concat(vawk.push_spaces(out, room), body)
+  };
+  Str.drop(body);
+  r
+}
+
+// A text for `%s`, or a character for `%c`.
+proc vawk.push_text(out: Str, ref s: Str, x: vawk.Spec, utf8: Bool) -> Str {
+  let end = if x.letter == 'c' {
+    vawk.behind(s, 0, utf8, 1)
+  } else if 0 <= x.places {
+    vawk.behind(s, 0, utf8, x.places)
+  } else {
+    Str.len(s)
+  };
+  if x.width <= 0 {
+    text.append_range(out, s, 0, end)
+  } else {
+    vawk.push_field(out, text.slice(s, 0, end), x, false, 0, utf8)
+  }
+}
+
+fn vawk.push_base(s: Str, n: i64, bits: i64, big: Bool, begun: Bool, left: i64) -> Str
+  decreases left {
+  if left <= 0 {
+    s
+  } else {
+    let d = i64.and(i64.shr_u(n, bits * (left - 1)), i64.shl(1, bits) - 1);
+    if d == 0 && 1 < left && !begun {
+      vawk.push_base(s, n, bits, big, false, left - 1)
+    } else {
+      vawk.push_base(
+        text.push_byte(s, if d < 10 { '0' + d } else if big { 'A' + d - 10 } else { 'a' + d - 10 }),
+        n, bits, big, true, left - 1
+      )
+    }
+  }
+}
+
+// The digits of a whole number that is not negative. Below 0 the others than `d` show the 64 bits.
+proc vawk.whole_digits(x: f64, negative: Bool, letter: i64) -> Str {
+  if letter == 'd' || letter == 'i' {
+    if x <. 1.0e18 { std.push_i64("", f64.to_i64(x)) } else { float.push_fixed("", x, 0) }
+  } else {
+    let n = if x <. 9223372036854775808.0 {
+      f64.to_i64(x)
+    } else {
+      i64.xor(f64.to_i64(x -. 9223372036854775808.0), i64.shl(1, 63))
+    };
+    let n = if negative { 0 - n } else { n };
+    let tenth = i64.div(i64.shr_u(n, 1), 5);
+    match letter {
+      'o' => vawk.push_base("", n, 3, false, false, 22),
+      'x' => vawk.push_base("", n, 4, false, false, 16),
+      'X' => vawk.push_base("", n, 4, true, false, 16),
+      _ => std.push_i64(if tenth == 0 { "" } else { std.push_i64("", tenth) }, n - tenth * 10),
+    }
+  }
+}
+
+// A number for one of `d i o u x X e E f F g G`.
+proc vawk.push_number(out: Str, x: f64, spec: vawk.Spec, utf8: Bool) -> Str {
+  let negative = f64.to_bits(x) < 0;
+  let letter = spec.letter;
+  let whole = letter == 'd' || letter == 'i' || letter == 'o' || letter == 'u' || letter == 'x'
+    || letter == 'X';
+  let size = if whole { f64.abs(f64.trunc(x)) } else { f64.abs(x) };
+  let plain = letter == 'd' || letter == 'i' || !whole;
+  if vawk.is_special(x) {
+    // gawk gives no width to them.
+    vawk.push_special(out, x)
+  } else if !plain
+    && (if negative { 9223372036854775808.0 <. size } else { 18446744073709551616.0 <=. size }) {
+    // What has more than 64 bits is written as by `%g`.
+    vawk.push_number(out, x, spec with { letter = 'g' }, utf8)
+  } else {
+    // A fraction that is cut off leaves no sign where a precision of 0 leaves no digit.
+    let cut = whole && size ==. 0.0 && !(x ==. 0.0);
+    let none = whole && spec.places == 0 && size ==. 0.0 && (plain || !cut && !spec.alt);
+    let minus = negative && (!whole || !(size ==. 0.0)) && plain;
+    let sign = if minus {
+      "-"
+    } else if none {
+      ""
+    } else if spec.plus && plain {
+      "+"
+    } else if spec.space && plain {
+      " "
+    } else {
+      ""
+    };
+    let sign = if spec.alt && (!(size ==. 0.0) || cut) && (letter == 'x' || letter == 'X') {
+      text.push_byte(Str.push(sign, '0'), letter)
+    } else {
+      sign
+    };
+    let first = Str.len(sign);
+    let sign = if spec.alt && letter == 'o' && (!(size ==. 0.0) || cut) {
+      Str.push(sign, '0')
+    } else {
+      sign
+    };
+    let places = if spec.places < 0 { 6 } else { spec.places };
+    let body = if whole {
+      let d = vawk.whole_digits(size, negative && !plain, letter);
+      let s = vawk.push_zeros(sign, spec.places - Str.len(d));
+      let s = if none { s } else { Str.concat(s, d) };
+      Str.drop(d);
+      s
+    } else if letter == 'f' || letter == 'F' {
+      let s = float.push_fixed(sign, size, places);
+      if spec.alt && places == 0 { Str.push(s, '.') } else { s }
+    } else if letter == 'e' || letter == 'E' {
+      vawk.push_e(sign, size, places, spec.alt, letter)
+    } else {
+      vawk.push_g(sign, size, places, spec.alt, letter - 2)
+    };
+    vawk.push_field(out, body, spec, spec.zero && !(whole && 0 <= spec.places), first, utf8)
+  }
+}
+
+// A number as text: a whole one with all its digits, another one by `format`, which is that of CONVFMT or OFMT.
+proc vawk.push_plain(out: Str, x: f64, ref format: Str) -> Str {
+  if vawk.is_short(x) {
+    std.push_i64(out, f64.to_i64(x))
+  } else if vawk.is_special(x) {
+    vawk.push_special(out, x)
+  } else if f64.trunc(x) ==. x {
+    float.push_fixed(out, x, 0)
+  } else if format == "%.6g" {
+    vawk.push_g(if x <. 0.0 { Str.push(out, '-') } else { out }, f64.abs(x), 6, false, 'e')
+  } else {
+    // What stands around the number is kept, as in `%.2f EUR`.
+    loop (i: i64 = 0, out: Str = out, done: Bool = false) -> Str {
+      let b = text.byte_at(format, i);
+      if b < 0 {
+        break(out)
+      } else if b == '%' && text.byte_at(format, i + 1) != '%' && !done {
+        let spec = vawk.spec(format, i + 1);
+        continue(spec.next, vawk.push_number(out, x, spec, true), true)
+      } else {
+        continue(if b == '%' { i + 2 } else { i + 1 }, text.push_byte(out, b), done)
+      }
+    }
+  }
+}

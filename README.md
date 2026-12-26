@@ -68,6 +68,7 @@ For a huge `len` the sum `from + len` wraps around to a negative number and pass
 | [Files and network](docs/IO.md) | files, TCP, UDP, [TLS 1.3](docs/TLS.md), an [HTTP/1.1 and HTTP/2](docs/HTTP.md) server and client, WebSocket |
 | [Web pages](docs/WEB.md) | a page and its server in one program |
 | [Interfaces](docs/UI.md) | forms, tables, dialogs, dates and charts for pages, and tests of them without a browser |
+| [The terminal](docs/TERMINAL.md) | the same controls in a terminal, questions of scripts, starting other programs |
 | [C](docs/FFI.md) | calls libraries of C and frameworks of macOS; libraries in Vow for C, Rust, Python and Swift |
 | [Library](docs/LIBRARY.md) | vectors, maps, sorting, JSON, CSV, TOML, Markdown, regular expressions, dates, large numbers, gzip, zstd and other formats, tar, zip, pictures |
 | [Databases](docs/DATABASES.md) | SQLite files, PostgreSQL, Redis, a store of keys and values |

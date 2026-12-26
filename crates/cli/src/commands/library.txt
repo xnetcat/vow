@@ -88,3 +88,10 @@ sqlite: open open_existing memory conn_of
 postgres: Options options Notice Conn Opened open connect sql close share ask simple copy_in Lines copy_out listen unlisten notify Heard wait
 redis: Options options Conn Opened open connect share close Value free_value Error message Reply Done Count Got cmd arg num ask Many send all together get set delete add publish subscribe wait
 kv: Error message Done Got Pairs Opened open close share get has count from prefix Batch batch set unset write write_later sync put delete write_if compact size check
+process: Command Stream Child End Output Asked command shell arg args dir env without_env clear_env input output_to errors_to pipes group session find run output feed pipeline start write close_input wait try_wait wait_until stop signal signal_group send terminate kill interrupt hangup signal_name is_fine id exit
+term: Term Event Mouse Next Opened open close next next_until write is suspend size_of is_terminal shows colours clean styled
+prompt: Answer line ask secret confirm choose spinner done failed
+tui: Ended Answer run run_as quit begin event at_time picture free
+pty: Pty Started Pair start write press click paste resize step wait_text settle finish open
+vt: Screen Answers new feed show row has mode answers resize key paste mouse
+cells: Grid Look Colours Place plain ink number rgb new text look put_text put_text_in fill shade row_text show find changes

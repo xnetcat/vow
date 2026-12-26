@@ -31,8 +31,7 @@ extern "C" proc linux.exec(
 
 // Opens the address with the program of the user.
 proc linux.browse(ref url: Str) {
-  let before = socket.children();
-  if socket.fork() == 0 {
+  if socket.apart() {
     let r = linux.exec("xdg-open", "xdg-open", url);
     socket.exit(127)
   }
@@ -57,9 +56,8 @@ fn linux.reply(status: i64, s: Str) -> Str {
 // thread, and there is no other that could hold a lock: a program that calls C cannot start threads (`crates/backend/src/foreign.rs`).
 // `window`: the connection of the window, which would stay open for as long as the request takes.
 proc linux.fetch(id: i64, method: Str, ref url: Str, body: Str, window: i64) -> linux.Asked {
-  let before = socket.children();
   let got(result, p) = socket.pipe();
-  if result == 0 && socket.fork() == 0 {
+  if result == 0 && socket.apart() {
     let done = socket.close(socket.int(window));
     // With this end closed, writing fails once nobody reads any more.
     let done = socket.close(p.from);

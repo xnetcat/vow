@@ -161,8 +161,8 @@ mod sys;
 
 pub use simd::{Lanes, Simd, SimdOp};
 pub use sys::{
-    Extent, Row, SysArg, SysOp, DISCARD, FIRST_HANDLE, GET_LOCK, LOCK_BYTES, MAX_SYS_ARGS, NONBLOCK, POLL_BYTES, ROUND_KEYS, SET_LOCK,
-    STAT_BYTES, SYS_TABLE, TIMESPEC_BYTES,
+    hold, spawn, Extent, Row, SysArg, SysOp, DISCARD, FIRST_HANDLE, GET_LOCK, HOLD_TEXT, LOCK_BYTES, MAX_SYS_ARGS, NONBLOCK, POLL_BYTES,
+    ROUND_KEYS, SET_LOCK, SPAWN_WORDS, STAT_BYTES, SYS_TABLE, TIMESPEC_BYTES,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

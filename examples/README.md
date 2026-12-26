@@ -60,6 +60,9 @@ call C (`cocoa/`, `sqlite/`) run only on the systems that their `vow.pkg` names,
 | `chat.vow` | a room to talk in, server and page in one file: what one writes goes to all over a WebSocket (`std/websocket.vow`) |
 | `notebook.vow` | a server of the Model Context Protocol (`std/mcp.vow`) that keeps notes for a language model: tools, a resource, a prompt, and a question to the user |
 | `webapp/` | a task list for a crew: one program for the server and one for the browser, which share the jobs, their rules and the view; the first page is HTML, the browser goes on with it; adding, changing, ordering, filtering, dragging, work without a connection |
+| `tui/processes.vow` | in the terminal: the programs that run, sorted and searched, with a chart, and a way to stop one |
+| `tui/files.vow` | in the terminal: a folder and what is in the chosen file, new folders, other names, removing |
+| `tui/chat.vow` | in the terminal: a chat through a file that several people have open |
 | `books/` | the books of a shop as an HTTP API: one type makes the router of `server.vow`, the client `client.vow` for a terminal, the requests of `page.vow` in the browser, and the OpenAPI description |
 | `sqlite/` | notes in the SQLite of the system, whose functions of C are called directly ([`docs/FFI.md`](../docs/FFI.md)): databases and queries that are freed once, failures as values |
 | `library/` | a library with callers in C, Rust, Python and Swift (`vow build --emit`, [`docs/FFI.md`](../docs/FFI.md#calling-vow-from-c)) |

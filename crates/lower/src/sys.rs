@@ -54,6 +54,8 @@ enum Give {
     Filled(usize),
     /// `ok(buffer, r)` with `r <=` the argument, else `error(buffer, code)`.
     Read(usize, usize),
+    /// `ok(buffer, r)`, else `error(buffer, code)`.
+    With(usize),
 }
 
 enum How {
@@ -61,6 +63,11 @@ enum How {
     /// The operation gets space for an address in its buffer (the argument), whose length
     /// is stored first.
     Address(usize, SysOp, &'static [A], Give),
+    /// An operation that opens two files, whose numbers it writes into the first 8 bytes of the argument, 32 bits each:
+    /// `ok(buffer, first, second)`, else `error(buffer, code)`.
+    Pair(SysOp, &'static [A]),
+    /// Ends the program with this status.
+    End,
     /// Appends to a `Str` what one read yields.
     ReadText,
     /// Appends `args[3]` bytes of the block `args[1]` from `args[2]` to the string `args[0]`.
@@ -128,6 +135,8 @@ const BUILTINS: &[Builtin] = &[
     op("fs.resize_once", 3, 2, SysOp::Truncate, &[V(0), V(1)], Done),
     op("fs.lock_once", 2, 2, SysOp::Lock, &[V(0), K(SET_LOCK), Data(1, 0)], Done),
     op("fs.find_lock_once", 2, 2, SysOp::FindLock, &[V(0), K(GET_LOCK), Data(1, 0)], Filled(1)),
+    op("fs.set_mode_once", 2, 2, SysOp::Fchmod, &[V(0), V(1)], Done),
+    op("fs.set_owner_once", 3, 3, SysOp::Fchown, &[V(0), V(1), V(2)], Done),
     op("fs.rename_once", 10, 2, SysOp::Rename, &[Data(0, 0), Data(1, 0)], Done),
     op("fs.mkdir_once", 6, 2, SysOp::Mkdir, &[Data(0, 0), V(1)], Done),
     op("fs.rmdir_once", 5, 1, SysOp::Rmdir, &[Data(0, 0)], Done),
@@ -192,6 +201,17 @@ const BUILTINS: &[Builtin] = &[
     op("task.mask_once", 2, 2, SysOp::Sigmask, &[V(0), Data(1, 0), K(0), K(8)], Done),
     op("task.signal_once", 1, 1, SysOp::Sigwait, &[Data(0, 0), K(0), K(0), K(8)], Value),
     op("net.blocking_once", 2, 2, SysOp::Nonblock, &[V(0), K(NONBLOCK), Data(1, 0)], Done),
+    Builtin { name: "process.pipe_once", params: 1, runtime: 1, how: Pair(SysOp::Pipe, &[Data(0, 0), CLOEXEC]) },
+    Builtin { name: "pty.open_once", params: 1, runtime: 1, how: Pair(SysOp::Pty, &[Data(0, 0)]) },
+    op("process.share", 1, 1, SysOp::Dup, &[V(0), K(1030), K(FIRST_HANDLE)], Handle),
+    op("process.start_once", 8, 6, SysOp::Spawn, &[Data(0, 0), V(1), V(2), V(3), V(4), V(5)], With(0)),
+    op("process.wait_once", 3, 3, SysOp::Wait, &[V(0), Data(1, 0), V(2), K(0)], With(1)),
+    op("process.signal_once", 2, 2, SysOp::Kill, &[V(0), V(1)], Done),
+    op("process.id_once", 0, 0, SysOp::Getpid, &[], Value),
+    Builtin { name: "process.end", params: 1, runtime: 1, how: End },
+    op("term.screen_once", 3, 3, SysOp::Screen, &[V(0), Data(1, 0), V(2)], Filled(1)),
+    op("term.hold_once", 7, 5, SysOp::Hold, &[V(0), V(1), Data(2, 0), V(3), V(4)], Done),
+    op("term.release_once", 0, 0, SysOp::Release, &[], Done),
     // The two pipes that `vow test` gives to a test with parameters.
     op("gen.requests_once", 0, 0, SysOp::Dup, &[K(3), K(1030), K(FIRST_HANDLE)], Handle),
     op("gen.replies_once", 0, 0, SysOp::Dup, &[K(4), K(1030), K(FIRST_HANDLE)], Handle),
@@ -309,6 +329,11 @@ impl Lowerer<'_> {
                 }
                 Word => return Ok(load(data(&v[0], v[1].clone()))),
                 SetWord => return Ok(cx.seq(store(data(&v[0], v[1].clone()), v[2].clone()), v[0].clone())),
+                End => return Ok(prim(PrimOp::Abort, vec![v[0].clone()])),
+                Pair(op, args) => {
+                    let e = l.pair(cx, b.name, op, args.iter().map(|a| operand(*a, &v)).collect(), &v[0], want, span)?;
+                    return Ok(e);
+                }
                 Number => return Ok(v[0].clone()),
                 How::Secret(k) => return Ok(prim(PrimOp::Secret(k), vec![])),
                 Tail => return Ok(cx.bind(load(v[0].clone()), |_, len| tail(&v[0], &len))),
@@ -352,7 +377,7 @@ impl Lowerer<'_> {
                         })
                     })
                 }),
-                Append | Cut | WithCapacity | PushWord | Word | Common | How::Secret(_) | Tail | SetWord | Number => {
+                Append | Cut | WithCapacity | PushWord | Word | Common | How::Secret(_) | Tail | SetWord | Number | End | Pair(..) => {
                     return Err(internal(span, b.name, "has no result type"))
                 }
             })
@@ -366,8 +391,13 @@ impl Lowerer<'_> {
             Done => (0, 1),
             Value | Handle | Count(_) => (1, 1),
             Filled(_) => (1, 2),
-            Read(..) => (2, 2),
+            Read(..) | With(_) => (2, 2),
         };
+        self.outcome_of(name, ok, error, want, span)
+    }
+
+    /// The same for so many fields of `ok` and of `error`.
+    fn outcome_of(&self, name: &str, ok: usize, error: usize, want: Rt, span: Span) -> LResult<Outcome> {
         let shape = |t: &vow_ir::TypeDef| {
             let is = |c: usize, name: &str, n: usize| t.ctors[c].name == name && t.ctors[c].fields == vec![Ty::I64; n];
             t.ctors.len() == 2 && is(0, "ok", ok) && is(1, "error", error)
@@ -383,6 +413,33 @@ impl Lowerer<'_> {
     }
 }
 
+impl Lowerer<'_> {
+    /// See [`How::Pair`]. Both numbers become at least 3.
+    #[allow(clippy::too_many_arguments)]
+    fn pair(&mut self, cx: &mut Cx, name: &str, op: SysOp, args: Vec<Expr>, buffer: &Expr, want: Rt, span: Span) -> LResult<Expr> {
+        let out = self.outcome_of(name, 3, 2, want, span)?;
+        let handle = self.fns.handle();
+        let ty = Ty::Data(out.ty);
+        let close = |h: Expr| prim(PrimOp::Sys(SysOp::Close), vec![h]);
+        let error = |r: Expr| out.error(vec![buffer.clone(), sub(int(0), r)]);
+        Ok(cx.bind(prim(PrimOp::Sys(op), args), |cx, r| {
+            let both = cx.bind(load(data(buffer, int(0))), |cx, both| {
+                let low = prim(PrimOp::And, vec![both.clone(), int(0xFFFF_FFFF)]);
+                cx.bind(call(handle, vec![low]), |cx, first| {
+                    cx.bind(call(handle, vec![prim(PrimOp::ShrU, vec![both, int(32)])]), |cx, second| {
+                        // A second number can be missing.
+                        let no_first = cx.bind(close(second.clone()), |_, _| error(first.clone()));
+                        let no_second = cx.bind(close(first.clone()), |_, _| error(second.clone()));
+                        let fine = out.ok(vec![buffer.clone(), first.clone(), second.clone()]);
+                        if_(lt(first, int(0)), no_first, if_(lt(second, int(0)), no_second, fine, ty), ty)
+                    })
+                })
+            });
+            if_(lt(r.clone(), int(0)), error(r), both, ty)
+        }))
+    }
+}
+
 /// Performs `op` and gives its result the form the library sees.
 fn perform(cx: &mut Cx, op: SysOp, args: Vec<Expr>, give: Give, handle: Option<FuncId>, out: &Outcome, v: &[Expr]) -> Expr {
     let result = prim(PrimOp::Sys(op), args);
@@ -394,13 +451,14 @@ fn perform(cx: &mut Cx, op: SysOp, args: Vec<Expr>, give: Give, handle: Option<F
         let ty = Ty::Data(out.ty);
         let code = sub(int(0), r.clone());
         let buffer = match give {
-            Filled(b) | Read(b, _) => Some(v[b].clone()),
+            Filled(b) | Read(b, _) | With(b) => Some(v[b].clone()),
             _ => None,
         };
         let with = |value: Option<Expr>| buffer.clone().into_iter().chain(value).collect::<Vec<Expr>>();
         let ok = match give {
             Done | Filled(_) => out.ok(with(None)),
             Value | Handle => out.ok(vec![r.clone()]),
+            With(_) => out.ok(with(Some(r.clone()))),
             Count(most) | Read(_, most) => {
                 let bad = out.error(with(Some(int(BAD_ANSWER))));
                 if_(le(r.clone(), v[most].clone()), out.ok(with(Some(r.clone()))), bad, ty)
@@ -502,7 +560,7 @@ mod tests {
             assert_eq!(args.len(), row.args.len(), "{}", b.name);
             for (a, want) in args.iter().zip(row.args) {
                 let fits = match want {
-                    SysArg::Int => matches!(a, K(_) | V(_)),
+                    SysArg::Int | SysArg::Short => matches!(a, K(_) | V(_)),
                     SysArg::Is(n) => matches!(a, K(k) if k == n),
                     _ => matches!(a, Data(..) | At(..)) || matches!((op, a), (SysOp::Write, K(0))),
                 };

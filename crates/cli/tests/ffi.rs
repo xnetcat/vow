@@ -748,3 +748,27 @@ fn other_targets() {
         assert_eq!(out.status, Some(0), "{target}: {}", out.stderr);
     }
 }
+
+/// What C holds back is written once: a process that could not become the other program ends without it.
+#[test]
+fn a_program_that_does_not_start_writes_nothing_of_c() {
+    let src = r#"
+import "std/process.vow";
+extern "C" proc t.puts(ref s: c.string) -> c.int = "c" "puts";
+// `process.run` needs threads, which a program that calls C does not have on Linux.
+proc start(c: process.Command) {
+  match process.start(c) {
+    ok(child) => print_line(process.reap(process.drop_ends(child))),
+    error(code) => print_line(code),
+  }
+}
+proc main() -> i64 {
+  t.puts("held back");
+  start(process.command("/none"));
+  start(process.dir(process.command("/bin/sh"), "/none"));
+  0
+}
+"#;
+    // C writes at the end, after all that Vow writes.
+    Project::new("ffi\n", src).gives(Some(0), "2\n2\nheld back\n", "");
+}

@@ -575,9 +575,8 @@ proc wayland.without(v: vec.Vec(i64), x: i64) -> vec.Vec(i64) {
 // Another program wants the text that was copied here.
 proc wayland.hand_over(l: wayland.Link, file: i64) -> wayland.Link {
   if 0 <= file {
-    socket.children();
     // Another process writes: who asked may take their time, half a minute, or be gone. The window is not its own, and does not stay open for it.
-    if socket.fork() == 0 {
+    if socket.apart() {
       let left = socket.alarm(30);
       let done = socket.close(socket.int(l.fd));
       let done = socket.write_all(file, l.own);

@@ -103,5 +103,5 @@ links. The order within a part is not a schedule.
   when it did not get them.
 - **`view` of `std/ui.vow` builds the whole page again.** A small change on a large page costs five to ten times what
   hand-written DOM code costs. `std/ui/draw.vow` skips parts that did not change; `std/html.vow` has no way to say so.
-- **Interfaces of `std/ui/` have windows on macOS and Linux only.** There is no first picture from the server, and
+- **Interfaces of `std/ui/` are on pages, in the terminal, and in windows on macOS and Linux only.** There is no first picture from the server, and
   no field for formatted text or for files ([`UI.md`](UI.md#limits)).

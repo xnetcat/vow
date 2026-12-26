@@ -1,0 +1,565 @@
+// Comparing two files: what counts as the same line, which changes belong together, and what is printed of them.
+import "pkg:posix/files.vow";
+import "pkg:posix/posix.vow";
+import "print.vow";
+import "script.vow";
+import "std/diff.vow";
+import "std/fs.vow";
+import "std/option.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// What to do. `space`: 0 every blank counts, 1 not the ones at the end of a line, 2 not how many there are, 3 none.
+type vdiff.How : Own {
+  how(
+    style: vdiff.Style, space: i64, tabs: Bool, fold: Bool, blank: Bool, carriage: Bool,
+    minimal: Bool, text: Bool, brief: Bool, same: Bool, functions: option.Owned(posix.Regex),
+    skip: option.Owned(posix.Regex), command: Str
+  ),
+}
+
+fn vdiff.is_space(b: i64) -> Bool { b == ' ' || b in 9..14 }
+
+// A line as it is compared.
+proc vdiff.push_plain(out: Str, ref s: Str, from: i64, to: i64, ref how: vdiff.How) -> Str {
+  let closed = text.byte_at(s, to - 1) == '\n';
+  let stop = if closed { to - 1 } else { to };
+  let stop = loop (e: i64 = stop) -> i64 {
+    if 0 < how.space && from < e && vdiff.is_space(text.byte_at(s, e - 1)) {
+      continue(e - 1)
+    } else {
+      break(e)
+    }
+  };
+  let out = loop (i: i64 = from, column: i64 = 0, out: Str = out) -> Str {
+    let b = text.byte_at(s, i);
+    if stop <= i {
+      break(out)
+    } else if how.space == 3 && vdiff.is_space(b) {
+      continue(i + 1, 0, out)
+    } else if how.space == 2 && vdiff.is_space(b) {
+      let next = loop (k: i64 = i) -> i64 {
+        if vdiff.is_space(text.byte_at(s, k)) { continue(k + 1) } else { break(k) }
+      };
+      continue(next, 0, Str.push(out, ' '))
+    } else if how.tabs && b == '\t' {
+      let n = vdiff.to_tab(column, how.style.tab);
+      let out = loop (k: i64 = 0, out: Str = out) -> Str {
+        if k < n { continue(k + 1, Str.push(out, ' ')) } else { break(out) }
+      };
+      continue(i + 1, column + n, out)
+    } else {
+      let column = if b == '\r' { 0 } else if b == 8 { std.max(column - 1, 0) } else { column + 1 };
+      continue(i + 1, column, text.push_byte(out, if how.fold { text.lower_byte(b) } else { b }))
+    }
+  };
+  if closed || 0 < how.space { Str.push(out, '\n') } else { out }
+}
+
+type vdiff.Plain : Own { plain(s: Str, starts: vec.Vec(i64)) }
+
+proc vdiff.plain(ref f: vdiff.File, ref how: vdiff.How) -> vdiff.Plain {
+  let n = vdiff.line_count(f);
+  loop (
+    k: i64 = 0, s: Str = text.with_capacity(Str.len(f.s)),
+    starts: vec.Vec(i64) = vec.with_capacity(n + 1)
+  ) -> vdiff.Plain {
+    let starts = vec.push(starts, Str.len(s));
+    if n <= k {
+      break(vdiff.Plain.plain(s, starts))
+    } else {
+      continue(
+        k + 1, vdiff.push_plain(s, f.s, diff.item(f.starts, k), diff.item(f.starts, k + 1), how),
+        starts
+      )
+    }
+  }
+}
+
+// Whether all of these lines are ones that do not count: blank with `-B`, or matched by the expression of `-I`.
+proc vdiff.idle(ref f: vdiff.File, at: i64, n: i64, ref how: vdiff.How) -> Bool {
+  loop (k: i64 = at) -> Bool {
+    if at + n <= k {
+      break(true)
+    } else {
+      let from = diff.item(f.starts, k);
+      let to = diff.item(f.starts, k + 1);
+      let stop = if text.byte_at(f.s, to - 1) == '\n' { to - 1 } else { to };
+      let left = loop (i: i64 = from) -> Bool {
+        if stop <= i {
+          break(false)
+        } else if 0 < how.space && vdiff.is_space(text.byte_at(f.s, i)) {
+          continue(i + 1)
+        } else {
+          break(true)
+        }
+      };
+      let line = text.slice(f.s, from, stop);
+      let skipped = match ref how.skip {
+        some(r) => posix.matches(r, line),
+        none => false,
+      };
+      Str.drop(line);
+      if (how.blank && !left) || skipped { continue(k + 1) } else { break(false) }
+    }
+  }
+}
+
+// The line that names the function around line `at`.
+proc vdiff.push_function(out: Str, ref f: vdiff.File, at: i64, ref how: vdiff.How) -> Str {
+  match ref how.functions {
+    none => out,
+    some(r) => loop (k: i64 = at - 1, out: Str = out) -> Str {
+      if k < 0 {
+        break(out)
+      } else {
+        let line = text.slice(f.s, diff.item(f.starts, k), diff.item(f.starts, k + 1));
+        let line = text.truncate(
+          line,
+          if text.byte_at(line, Str.len(line) - 1) == '\n' {
+            Str.len(line) - 1
+          } else {
+            Str.len(line)
+          },
+        );
+        if posix.matches(r, line) {
+          // Forty bytes without the blanks around them.
+          let from = loop (i: i64 = 0) -> i64 {
+            if vdiff.is_space(text.byte_at(line, i)) { continue(i + 1) } else { break(i) }
+          };
+          let to = loop (e: i64 = std.min(Str.len(line), from + 40)) -> i64 {
+            if from < e && vdiff.is_space(text.byte_at(line, e - 1)) {
+              continue(e - 1)
+            } else {
+              break(e)
+            }
+          };
+          let out = text.append_range(Str.push(out, ' '), line, from, to);
+          Str.drop(line);
+          break(out)
+        } else {
+          Str.drop(line);
+          continue(k - 1, out)
+        }
+      }
+    },
+  }
+}
+
+proc vdiff.titles(out: Str, ref a: vdiff.File, ref b: vdiff.File, style: vdiff.Style) -> Str {
+  let old = style.form == vdiff.Form.context;
+  let out = Str.concat(vdiff.on(out, style.color, 1), if old { "*** " } else { "--- " });
+  let out = Str.push(vdiff.off(Str.concat(out, a.title), style.color), '\n');
+  let out = Str.concat(vdiff.on(out, style.color, 1), if old { "--- " } else { "+++ " });
+  Str.push(vdiff.off(Str.concat(out, b.title), style.color), '\n')
+}
+
+// The changes `k` to `last` with the lines around them.
+proc vdiff.hunk(
+  out: Str, ref a: vdiff.File, ref b: vdiff.File, ref edits: vec.Vec(diff.Edit), k: i64, last: i64,
+  ref how: vdiff.How
+) -> Str {
+  let style = how.style;
+  let color = style.color;
+  let first = diff.edit_at(edits, k);
+  let end = diff.edit_at(edits, last);
+  let from = std.max(0, first.at - style.context);
+  let to = std.max(0, first.to - style.context);
+  let stop = std.min(vdiff.line_count(a), end.at + end.old + style.context);
+  let to_stop = std.min(vdiff.line_count(b), end.to + end.new + style.context);
+  if style.form == vdiff.Form.context {
+    let out = Str.push(vdiff.push_function(Str.concat(out, "***************"), a, from, how), '\n');
+    let out = Str.concat(vdiff.on(out, color, vdiff.cyan()), "*** ");
+    let out = Str.push(
+      vdiff.off(Str.concat(vdiff.lines_of(out, from, stop - from), " ****"), color), '\n'
+    );
+    let half: proc(out: Str, old: Bool) -> Str = proc(out: Str, old: Bool) => {
+      let any = loop (k: i64 = k) -> Bool {
+        let e = diff.edit_at(edits, k);
+        if last < k {
+          break(false)
+        } else if 0 < (if old { e.old } else { e.new }) {
+          break(true)
+        } else {
+          continue(k + 1)
+        }
+      };
+      let code = if old { vdiff.red() } else { vdiff.green() };
+      let lines: proc(out: Str, i: i64, end: i64, ref mark: Str) -> Str = proc(
+        out: Str, i: i64, end: i64, ref mark: Str
+      ) => if old {
+        vdiff.push(out, a, i, end, mark, true, color, code, style)
+      } else {
+        vdiff.push(out, b, i, end, mark, true, color, code, style)
+      };
+      let out = if any {
+        loop (k: i64 = k, i: i64 = if old { from } else { to }, out: Str = out) -> Str {
+          if last < k {
+            break(lines(out, i, if old { stop } else { to_stop }, " "))
+          } else {
+            let e = diff.edit_at(edits, k);
+            let at = if old { e.at } else { e.to };
+            let n = if old { e.old } else { e.new };
+            let out = lines(out, i, at, " ");
+            let mark = if e.old != 0 && e.new != 0 { "!" } else if old { "-" } else { "+" };
+            let out = lines(out, at, at + n, mark);
+            Str.drop(mark);
+            continue(k + 1, at + n, out)
+          }
+        }
+      } else {
+        out
+      };
+      out
+    };
+    let out = half(out, true);
+    let out = Str.concat(vdiff.on(out, color, vdiff.cyan()), "--- ");
+    let out = Str.push(
+      vdiff.off(Str.concat(vdiff.lines_of(out, to, to_stop - to), " ----"), color), '\n'
+    );
+    half(out, false)
+  } else {
+    let out = Str.concat(vdiff.on(out, color, vdiff.cyan()), "@@ -");
+    let out = Str.concat(diff.push_place(out, from, stop - from), " +");
+    let out = vdiff.off(Str.concat(diff.push_place(out, to, to_stop - to), " @@"), color);
+    let out = Str.push(vdiff.push_function(out, a, from, how), '\n');
+    let words = style.form == vdiff.Form.words;
+    let around = if words { "" } else { " " };
+    let out = loop (k: i64 = k, i: i64 = from, out: Str = out) -> Str {
+      if last < k {
+        break(vdiff.push(out, a, i, stop, around, false, false, 0, style))
+      } else {
+        let e = diff.edit_at(edits, k);
+        let out = vdiff.push(out, a, i, e.at, around, false, false, 0, style);
+        let out = if words {
+          vdiff.word_marks(out, a, e.at, e.at + e.old, b, e.to, e.to + e.new, color)
+        } else {
+          let out = vdiff.push(out, a, e.at, e.at + e.old, "-", false, color, vdiff.red(), style);
+          vdiff.push(out, b, e.to, e.to + e.new, "+", false, color, vdiff.green(), style)
+        };
+        continue(k + 1, e.at + e.old, out)
+      }
+    };
+    Str.drop(around);
+    out
+  }
+}
+
+// What was printed so far, whether there was a difference, whether something went wrong, and whether this is one pair of files of many.
+type vdiff.Told : Own { told(out: posix.Sink, differ: Bool, wrong: Bool, many: Bool) }
+
+proc vdiff.say(t: vdiff.Told, s: Str) -> vdiff.Told {
+  let told(out, differ, wrong, many) = t;
+  let out = out with { held = Str.push(Str.concat(out.held, s), '\n') };
+  Str.drop(s);
+  vdiff.Told.told(posix.ease(out), differ, wrong, many)
+}
+
+proc vdiff.complain(s: Str) { io.eprint_line(std.append("vdiff: ", s)) }
+
+// A word as a shell reads it, in quotes when it has to be.
+proc vdiff.push_quoted(out: Str, ref s: Str) -> Str {
+  let plain = 0 < Str.len(s) && loop (i: i64 = 0) -> Bool {
+    let b = text.byte_at(s, i);
+    if b < 0 {
+      break(true)
+    } else if b in " !\"$&()*;<=>[^`|\\'?\t\n\r" || (i == 0 && b in "#~") {
+      break(false)
+    } else {
+      continue(i + 1)
+    }
+  };
+  let quote = text.contains(s, "'") && loop (i: i64 = 0) -> Bool {
+    let b = text.byte_at(s, i);
+    if b < 0 { break(true) } else if b in "\"$`\\!\n" { break(false) } else { continue(i + 1) }
+  };
+  if plain {
+    Str.concat(out, s)
+  } else if quote {
+    Str.push(Str.concat(Str.push(out, '"'), s), '"')
+  } else {
+    let out = loop (i: i64 = 0, out: Str = Str.push(out, '\'')) -> Str {
+      let b = text.byte_at(s, i);
+      if b < 0 {
+        break(out)
+      } else {
+        continue(i + 1, if b == '\'' { Str.concat(out, "'\\''") } else { text.push_byte(out, b) })
+      }
+    };
+    Str.push(out, '\'')
+  }
+}
+
+// A file name for a header, in quotes if something in it would end it or is no ASCII, as GNU diff does in every locale.
+proc vdiff.push_name(out: Str, ref name: Str) -> Str {
+  let odd = loop (i: i64 = 0) -> Bool {
+    let b = text.byte_at(name, i);
+    if b < 0 {
+      break(false)
+    } else if b <= 32 || b in "\"\\" || 127 < b {
+      break(true)
+    } else {
+      continue(i + 1)
+    }
+  };
+  if odd {
+    loop (i: i64 = 0, out: Str = Str.push(out, '"')) -> Str {
+      let b = text.byte_at(name, i);
+      if b < 0 {
+        break(Str.push(out, '"'))
+      } else {
+        let c = match b {
+          7 => 'a',
+          8 => 'b',
+          9 => 't',
+          10 => 'n',
+          11 => 'v',
+          12 => 'f',
+          13 => 'r',
+          '"' => '"',
+          '\\' => '\\',
+          _ => 0,
+        };
+        if c != 0 {
+          continue(i + 1, text.push_byte(Str.push(out, '\\'), c))
+        } else if b < 32 || 126 < b {
+          let out = text.push_byte(Str.push(out, '\\'), '0' + i64.shr_u(b, 6));
+          let out = text.push_byte(out, '0' + i64.and(i64.shr_u(b, 3), 7));
+          continue(i + 1, text.push_byte(out, '0' + i64.and(b, 7)))
+        } else {
+          continue(i + 1, text.push_byte(out, b))
+        }
+      }
+    }
+  } else {
+    Str.concat(out, name)
+  }
+}
+
+// What stands before the changes of one pair of files among several.
+proc vdiff.push_command(out: Str, ref a: vdiff.File, ref b: vdiff.File, ref how: vdiff.How) -> Str {
+  let out = Str.push(Str.concat(out, how.command), ' ');
+  Str.push(vdiff.push_name(Str.push(vdiff.push_name(out, a.name), ' '), b.name), '\n')
+}
+
+proc vdiff.changed(
+  t: vdiff.Told, ref a: vdiff.File, ref b: vdiff.File, edits: vec.Vec(diff.Edit), ref how: vdiff.How
+) -> vdiff.Told {
+  let told(out, _, wrong, many) = t;
+  let style = how.style;
+  let count = vec.len(edits);
+  let out = if many { out with { held = vdiff.push_command(out.held, a, b, how) } } else { out };
+  match style.form {
+    side => {
+      let out = vdiff.side(out, a, b, edits, style);
+      vec.drop(edits);
+      vdiff.Told.told(out, true, wrong, many)
+    },
+    ed => {
+      let out = loop (k: i64 = count - 1, out: posix.Sink = out) -> posix.Sink {
+        if k < 0 {
+          break(out)
+        } else {
+          continue(
+            k - 1, posix.ease(out with { held = vdiff.ed(out.held, b, diff.edit_at(edits, k)) })
+          )
+        }
+      };
+      vec.drop(edits);
+      vdiff.Told.told(out, true, wrong, many)
+    },
+    normal => {
+      let out = loop (k: i64 = 0, out: posix.Sink = out) -> posix.Sink {
+        if count <= k {
+          break(out)
+        } else {
+          continue(
+            k + 1,
+            posix.ease(
+              out with { held = vdiff.normal(out.held, a, b, diff.edit_at(edits, k), style) }
+            ),
+          )
+        }
+      };
+      vec.drop(edits);
+      vdiff.Told.told(out, true, wrong, many)
+    },
+    _ => {
+      let out = out with { held = vdiff.titles(out.held, a, b, style) };
+      let counts = how.blank || option.has(how.skip);
+      let idle: proc(k: i64) -> Bool = proc(k: i64) => {
+        let e = diff.edit_at(edits, k);
+        counts && vdiff.idle(a, e.at, e.old, how) && vdiff.idle(b, e.to, e.new, how)
+      };
+      let out = loop (k: i64 = 0, out: posix.Sink = out) -> posix.Sink {
+        if count <= k {
+          break(out)
+        } else {
+          let last = loop (last: i64 = k) -> i64 {
+            let e = diff.edit_at(edits, last);
+            if last + 1 < count
+              && diff.edit_at(edits, last + 1).at - (e.at + e.old)
+                < (if idle(last + 1) { style.context } else { 2 * style.context + 1 }) {
+              continue(last + 1)
+            } else {
+              break(last)
+            }
+          };
+          let some = loop (i: i64 = k) -> Bool {
+            if last < i { break(false) } else if idle(i) { continue(i + 1) } else { break(true) }
+          };
+          if some {
+            continue(
+              last + 1,
+              posix.ease(out with { held = vdiff.hunk(out.held, a, b, edits, k, last, how) })
+            )
+          } else {
+            continue(last + 1, out)
+          }
+        }
+      };
+      vec.drop(edits);
+      vdiff.Told.told(out, true, wrong, many)
+    },
+  }
+}
+
+fn vdiff.has_zero(ref s: Str) -> Bool {
+  match text.find_byte(s, 0, 0) {
+    some(i) => i < 65536,
+    none => false,
+  }
+}
+
+proc vdiff.with_starts(f: vdiff.File) -> vdiff.File {
+  let file(name, title, s, none) = f;
+  vec.drop(none);
+  let starts = vdiff.starts(s);
+  vdiff.File.file(name, title, s, starts)
+}
+
+// The changes of two texts, line by line.
+proc vdiff.line_by_line(
+  t: vdiff.Told, a: vdiff.File, b: vdiff.File, ref how: vdiff.How
+) -> vdiff.Told {
+  let changes = 0 < how.space || how.tabs || how.fold;
+  let n = std.min(vdiff.line_count(a), vdiff.line_count(b));
+  let first = vdiff.equal_lines(a.s, a.starts, b.s, b.starts, 0, n, false);
+  let last = vdiff.equal_lines(a.s, a.starts, b.s, b.starts, 0, n, true);
+  let context = match how.style.form {
+    unified => how.style.context,
+    words => how.style.context,
+    context => how.style.context,
+    _ => 0,
+  };
+  let edits = if changes {
+    let plain(s, x) = vdiff.plain(a, how);
+    let plain(u, y) = vdiff.plain(b, how);
+    let r = vdiff.changes(s, x, u, y, first, last, context, how.minimal);
+    Str.drop(s);
+    Str.drop(u);
+    vec.drop(x);
+    vec.drop(y);
+    r
+  } else {
+    vdiff.changes(a.s, a.starts, b.s, b.starts, first, last, context, how.minimal)
+  };
+  // Changes that do not count are left out, or stay inside of a larger hunk.
+  let left = if how.blank || option.has(how.skip) {
+    loop (k: i64 = 0, out: vec.Vec(diff.Edit) = vec.new()) -> vec.Vec(diff.Edit) {
+      if vec.len(edits) <= k {
+        break(out)
+      } else {
+        let e = diff.edit_at(edits, k);
+        let idle = vdiff.idle(a, e.at, e.old, how) && vdiff.idle(b, e.to, e.new, how);
+        continue(k + 1, if idle { out } else { vec.push(out, e) })
+      }
+    }
+  } else {
+    vec.clone(edits, fn(ref e) => e)
+  };
+  let r = if vec.len(left) == 0 && (how.brief || how.style.form != vdiff.Form.side) {
+    vec.drop(edits);
+    vec.drop(left);
+    if how.same { vdiff.say(t, $"Files {a.name} and {b.name} are identical") } else { t }
+  } else if how.brief {
+    vec.drop(edits);
+    vec.drop(left);
+    let told(out, _, wrong, many) = vdiff.say(t, $"Files {a.name} and {b.name} differ");
+    vdiff.Told.told(out, true, wrong, many)
+  } else {
+    let none = vec.len(left) == 0;
+    let before = t.differ;
+    let edits = if context == 0 && how.style.form != vdiff.Form.unified
+      && how.style.form != vdiff.Form.context && how.style.form != vdiff.Form.words {
+      vec.drop(edits);
+      left
+    } else {
+      vec.drop(left);
+      edits
+    };
+    let r = vdiff.changed(t, a, b, edits, how);
+    if none { r with { differ = before } } else { r }
+  };
+  vdiff.File.free(a);
+  vdiff.File.free(b);
+  r
+}
+
+// Compares two texts and prints what is different.
+proc vdiff.files(t: vdiff.Told, a: vdiff.File, b: vdiff.File, ref how: vdiff.How) -> vdiff.Told {
+  let exact = a.s == b.s;
+  let plain = how.space == 0 && !how.tabs && !how.fold && !how.blank && !option.has(how.skip);
+  if !exact && how.brief && plain {
+    let told(out, _, wrong, many) = vdiff.say(t, $"Files {a.name} and {b.name} differ");
+    vdiff.File.free(a);
+    vdiff.File.free(b);
+    vdiff.Told.told(out, true, wrong, many)
+  } else if !exact && !how.text && (vdiff.has_zero(a.s) || vdiff.has_zero(b.s)) {
+    let told(out, _, wrong, many) = if how.brief {
+      vdiff.say(t, $"Files {a.name} and {b.name} differ")
+    } else {
+      vdiff.say(t, $"Binary files {a.name} and {b.name} differ")
+    };
+    vdiff.File.free(a);
+    vdiff.File.free(b);
+    vdiff.Told.told(out, true, wrong, many)
+  } else if exact && (how.brief || how.style.form != vdiff.Form.side) {
+    let r = if how.same { vdiff.say(t, $"Files {a.name} and {b.name} are identical") } else { t };
+    vdiff.File.free(a);
+    vdiff.File.free(b);
+    r
+  } else {
+    vdiff.line_by_line(t, vdiff.with_starts(a), vdiff.with_starts(b), how)
+  }
+}
+
+fn vdiff.is_open(ref f: vdiff.File) -> Bool {
+  0 < Str.len(f.s) && text.byte_at(f.s, Str.len(f.s) - 1) != '\n'
+}
+
+fn vdiff.completed(f: vdiff.File) -> vdiff.File {
+  let file(name, title, s, starts) = f;
+  vdiff.File.file(name, title, Str.push(s, '\n'), starts)
+}
+
+// The same for `ed`, which has no last line without an end: such a line gets one, and that is an error.
+proc vdiff.compared(t: vdiff.Told, a: vdiff.File, b: vdiff.File, ref how: vdiff.How) -> vdiff.Told {
+  let x = vdiff.is_open(a);
+  let y = vdiff.is_open(b);
+  if how.style.form != vdiff.Form.ed || how.brief || (!x && !y) || vdiff.has_zero(a.s)
+    || vdiff.has_zero(b.s) {
+    vdiff.files(t, a, b, how)
+  } else {
+    if x {
+      vdiff.complain($"{a.name}: No newline at end of file\n");
+    }
+    if y {
+      vdiff.complain($"{b.name}: No newline at end of file\n");
+    }
+    vdiff.files(
+      t with { wrong = true }, if x { vdiff.completed(a) } else { a },
+      if y { vdiff.completed(b) } else { b }, how
+    )
+  }
+}

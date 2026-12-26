@@ -129,7 +129,7 @@ group = "Guide"
 title = "Web pages"
 url = "web"
 about = "State, messages and a view: how a page in the browser is written with std/ui.vow."
-when = "you write something that runs in a browser"
+when = "something runs in a browser"
 from = ["docs/WEB.md"]
 
 [[page]]
@@ -137,8 +137,16 @@ group = "Guide"
 title = "Interfaces from controls"
 url = "ui"
 about = "Buttons, fields, dialogs, tables and other controls, what their types prove, and tests without a browser."
-when = "you want an interface and not to write its HTML and CSS"
+when = "an interface without HTML and CSS"
 from = ["docs/UI.md"]
+
+[[page]]
+group = "Guide"
+title = "Programs and terminals"
+url = "terminal"
+about = "Starting other programs, questions of scripts, and interfaces that fill the terminal, with tests."
+when = "you start programs, ask the user, or draw in a terminal"
+from = ["docs/TERMINAL.md"]
 
 [[page]]
 group = "Guide"
@@ -172,7 +180,7 @@ group = "Guide"
 title = "Threads and channels"
 url = "threads"
 about = "par let, spawn and channels: the rules, why they are sound, and threads in WebAssembly."
-when = "a program does several things at the same time"
+when = "several things at the same time"
 from = ["docs/THREADS.md", "docs/THREADS.md#Channels: std/chan.vow"]
 
 [[page]]
@@ -204,7 +212,7 @@ group = "Reference"
 title = "Words and grammar"
 url = "grammar"
 about = "Comments, names, literals, declarations, expressions, operators, patterns, and what the short forms stand for."
-when = "the parser says E01xx, or you do not know how something is written"
+when = "the parser says E01xx, or how something is written"
 from = ["docs/LANGUAGE.md#Lexical structure", "docs/LANGUAGE.md#Grammar"]
 
 [[page]]
@@ -219,7 +227,7 @@ group = "Reference"
 title = "Types"
 url = "types"
 about = "Data types, equality, functions as arguments, stored functions, derive, and how match, fields, recursion and loops are checked."
-when = "you declare generic or recursive types, pass or store functions, or use derive"
+when = "generic or recursive types, functions as values, derive"
 from = ["docs/LANGUAGE.md#Types", "docs/LANGUAGE.md#Terms and typing"]
 
 [[page]]
@@ -242,7 +250,7 @@ group = "Reference"
 title = "Proofs"
 url = "proofs"
 about = "What the solver behind auto can prove, which facts it is given, and the laws of the library."
-when = "auto cannot prove something that you think is true"
+when = "auto cannot prove something true"
 from = ["docs/LANGUAGE.md#Proofs"]
 
 [[page]]
@@ -271,7 +279,7 @@ group = "Reference"
 title = "Every builtin"
 url = "builtins"
 about = "The declarations that every program has without an import, one on a line."
-when = "you need the exact signature of something in Str, Array, Bytes, i64, f64, io or std"
+when = "exact signatures in Str, Array, Bytes, i64, f64, io, std"
 from = ["docs/LANGUAGE.md#Reference: every operator, builtin and form"]
 
 [[page]]
@@ -279,7 +287,6 @@ group = "Reference"
 title = "Error codes"
 url = "errors"
 about = "Every code of the compiler, and what to do about it."
-when = "the message of an error does not say enough"
 from = ["docs/ERRORS.md", "docs/LANGUAGE.md#Diagnostics"]
 
 # ---- Library
