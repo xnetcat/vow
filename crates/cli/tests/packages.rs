@@ -672,6 +672,51 @@ fn a_lock_cannot_put_another_package_in_the_place_of_a_commit() {
     assert_eq!(w.ok("right", &["run", "main.vow"]).stdout, "1\n");
 }
 
+/// A repository can be small and have more than fits anywhere.
+#[test]
+fn a_small_repository_with_much_in_it_is_given_up_early() {
+    let w = World::new("pkg-bomb");
+    w.package("g", "g", "", &[]);
+    w.publish("g");
+    let bare = w.path("g.git");
+    let git = |args: &[&str], input: String| {
+        let mut c = Command::new("git");
+        c.arg("--git-dir").arg(&bare).args(["-c", "user.name=t", "-c", "user.email=t@invalid"]).args(args);
+        let mut child = c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().expect("git");
+        std::io::Write::write_all(&mut child.stdin.take().expect("stdin"), input.as_bytes()).expect("write");
+        String::from_utf8(child.wait_with_output().expect("git").stdout).expect("text").trim().to_string()
+    };
+    let blob = git(&["hash-object", "-w", "--stdin"], "x".into());
+    let mut tree = git(&["mktree"], (0..8).map(|i| format!("100644 blob {blob}\tfile{i}\n")).collect());
+    for _ in 0..12 {
+        tree = git(&["mktree"], (0..8).map(|i| format!("040000 tree {tree}\tdir{i}\n")).collect());
+    }
+    let pkg = git(&["hash-object", "-w", "--stdin"], "package g\nversion 0.1.0\n".into());
+    let many = git(&["mktree"], format!("040000 tree {tree}\tsub\n100644 blob {pkg}\tvow.pkg\n"));
+    // A file of 200 MiB that takes 200 KiB.
+    std::fs::File::create(w.path("zeros")).and_then(|f| f.set_len(200 << 20)).expect("a file");
+    let large = git(&["hash-object", "-w", s(&w.path("zeros"))], String::new());
+    let large = git(&["mktree"], format!("100644 blob {large}\tlarge\n100644 blob {pkg}\tvow.pkg\n"));
+    for (tree, says) in [(many, "more than 20000 files"), (large, "more than 64 MiB")] {
+        let rev = git(&["commit-tree", &tree, "-m", "x"], String::new());
+        git(&["update-ref", "refs/heads/main", &rev], String::new());
+        w.package("app", "app", &format!("dep g git \"file://{}\" rev {rev}\n", bare.display()), &[]);
+        let mut c = Command::new("sh");
+        let limit = if ULIMIT { "ulimit -v 1500000 && " } else { "" };
+        c.arg("-c").arg(format!("{limit}exec {} fetch", vow_bin())).current_dir(w.path("app")).env("VOW_PKG_DIR", w.cache());
+        let start = std::time::Instant::now();
+        let out = run_cmd(c.env("GIT_CONFIG_GLOBAL", "/dev/null"), Duration::from_secs(60));
+        assert!(
+            out.status == Some(1) && out.stderr.contains("error[E4029]") && out.stderr.contains(says),
+            "{:?} {}",
+            out.status,
+            out.stderr
+        );
+        eprintln!("{says}: {:?}", start.elapsed());
+        assert!(w.cached().is_empty(), "nothing is left: {:?}", w.cached());
+    }
+}
+
 #[test]
 fn git_packages_cannot_reach_outside_or_carry_links() {
     let w = World::new("pkg-git-bad");

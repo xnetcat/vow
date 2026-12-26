@@ -636,7 +636,8 @@ length, content (numbers are 8 bytes, little endian).
 `vow fetch` runs the system `git` without a shell, into a bare repository that is never checked
 out (no hooks, filters or line-ending conversion). A git package's repository root is the
 package; its dependencies must be git packages, and one fetched from a remote may not depend on
-a `file:` address. Git's own configuration (credential helpers, proxies, `insteadOf`) applies.
+a `file:` address. What one fetch brings is limited to 1 GiB on the disk and half an hour, on Linux also to 4 GiB of memory for
+each process of `git`; a package has at most 20,000 files and 64 MiB (`E4029`). Git's own configuration (credential helpers, proxies, `insteadOf`) applies.
 
 ### 4.4 What a program reaches
 
