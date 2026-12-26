@@ -67,7 +67,7 @@ cargo install --path crates/cli
 
 ## Update and remove
 
-The first command again brings the newest release. To remove Vow:
+`vow update` brings the newest release, and `vow update --check` says whether there is one. The first command again does the same. To remove Vow:
 
 ```sh
 rm ~/.local/bin/vow

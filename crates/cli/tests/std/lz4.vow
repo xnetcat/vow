@@ -1,0 +1,103 @@
+// `std/lz4.vow`: what liblz4 wrote, each thing that can be wrong, and the limit. `peer/lz4.mjs` compares it with a reader and a writer
+// of its own, on random and damaged data.
+import "std/lz4.vow";
+
+fn saying() -> Str { "she sells sea shells by the sea shore; the shells she sells are sea shells" }
+
+fn block() -> Str {
+  "\xf1\x01she sells sea sh\x0b\x00\x41by t\x18\x00\x00\x12\x00\x42ore;\x0f\x00\x02\x1d\x00\x06\x32\x00\x20ar\x3c\x00\x80a shells"
+}
+
+fn frame() -> Str {
+  let b = block();
+  let head = Str.concat("\x04\x22\x4d\x18\x60\x40\x82\x39\x00\x00\x00", b);
+  let _ = Str.drop(b);
+  Str.concat(head, "\x00\x00\x00\x00")
+}
+
+// The text, `long`, or the reason.
+fn shown(most: i64, r: stream.Unpacked(most)) -> Str {
+  match r {
+    ok(s) => s,
+    too_long => "long",
+    bad(why) => why,
+  }
+}
+
+fn is(got: Str, ref want: Str) -> Bool {
+  let good = Str.eq(got, want);
+  let _ = Str.drop(got);
+  good
+}
+
+proc unpacks(b: Str, ref want: Str) -> Bool {
+  let r = is(shown(100, lz4.unpack_block(b, 100)), want);
+  Str.drop(b);
+  r
+}
+
+proc reads(b: Str, most: i64, ref want: Str) -> Bool {
+  let r = is(shown(most, lz4.decompress(b, most)), want);
+  Str.drop(b);
+  r
+}
+
+proc test.blocks() -> Bool {
+  unpacks(block(), "she sells sea shells by the sea shore; the shells she sells are sea shells")
+    && unpacks("\x00", "") && unpacks("\x50hello", "hello")
+    && unpacks("\x1fa\x01\x00\x00\x10b", "aaaaaaaaaaaaaaaaaaaab")
+}
+
+proc test.damaged_blocks() -> Bool {
+  unpacks("", "the data ends too early") && unpacks("\x50hell", "the data ends too early")
+    && unpacks("\xf0", "the data ends too early") && unpacks("\x10a\x01", "the data ends too early")
+    && unpacks("\x10a\x02\x00\x00", "a copy from before the beginning")
+    && unpacks("\x10a\x00\x00\x00", "a copy from before the beginning")
+    && unpacks("\x1fa\x01\x00\xff\x00\x00", "long")
+}
+
+proc test.frames() -> Bool {
+  reads(frame(), 74, "she sells sea shells by the sea shore; the shells she sells are sea shells")
+    && reads(frame(), 73, "long") && reads(Str.concat(frame(), "x"), 100, "the data ends too early")
+    && reads(Str.concat(frame(), "xxxxxxxx"), 100, "no such format")
+    && reads("\x50\x2a\x4d\x18\x02\x00\x00\x00ab", 100, "")
+    && reads("", 100, "the data ends too early")
+    && reads("\x04\x22\x4d\x18\x60\x40\x83\x00\x00\x00\x00", 100, "the checksum is wrong")
+}
+
+// The text 2 to the power of `k` times.
+fn often(s: Str, k: i64) -> Str decreases k {
+  if 0 < k {
+    let t = Str.concat(text.slice(s, 0, Str.len(s)), s);
+    let _ = Str.drop(s);
+    often(t, k - 1)
+  } else {
+    s
+  }
+}
+
+proc unpacks_to(b: Str, ref want: Str) -> Bool {
+  let r = is(shown(1000000, lz4.unpack_block(b, 1000000)), want);
+  Str.drop(b);
+  r
+}
+
+proc test.there_and_back() -> Bool {
+  let long = often(saying(), 13);
+  let packed = lz4.compress(long);
+  let small = Str.len(packed) < 20000;
+  let good = reads(packed, 1000000, long);
+  let block = lz4.pack_block(long);
+  let same = unpacks_to(block, long);
+  Str.drop(long);
+  small && good && same
+}
+
+// Eight bytes of ones are a length, too, and not the sign that there is none.
+proc test.the_largest_length() -> Bool {
+  let head = "\x68\x40\xff\xff\xff\xff\xff\xff\xff\xff";
+  let sum = i64.shr_u(checksum.xxh32(head, 0), 8);
+  let s = text.push_byte(Str.concat("\x04\x22\x4d\x18", head), sum);
+  Str.drop(head);
+  reads(Str.concat(s, "\x00\x00\x00\x00"), 100, "the length is wrong")
+}

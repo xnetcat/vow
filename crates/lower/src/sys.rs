@@ -308,6 +308,8 @@ impl Lowerer<'_> {
             let out = l.outcome(b.name, give, want, span)?;
             Ok(match &b.how {
                 Op(op, args, give) => {
+                    l.concurrency.socket |= *op == SysOp::Socket;
+                    l.concurrency.opens |= *op == SysOp::Open;
                     let args = args.iter().map(|a| operand(*a, &v)).collect();
                     let handle = matches!(give, Handle).then(|| l.fns.handle());
                     let e = perform(cx, *op, args, *give, handle, &out, &v);
@@ -460,7 +462,7 @@ impl FnTable {
     }
 
     /// `rt.copy_bytes(dst, src, end) -> Unit`: as `rt.copy`, byte by byte.
-    fn copy_bytes(&mut self) -> FuncId {
+    pub(crate) fn copy_bytes(&mut self) -> FuncId {
         self.memo("rt.copy_bytes", |_, me| {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
             let (d, s, end) = (fb.p(0), fb.p(1), fb.p(2));
