@@ -133,7 +133,7 @@ fn same_when_renamed(path: &Path, text: &str) -> Rc<Names> {
         let from = u.at().start;
         let service = names.services.iter().rfind(|s| s.end <= from).map(|s| text[s.end..from].trim());
         let begins = service.is_some_and(|between| between == "=" || between.starts_with('(') && between.ends_with(") ="));
-        let special = special || names.c_word(u).is_some();
+        let special = special || names.c_word(u).is_some() || operation(&names, &u.path);
         assert!(special || begins || globals.kind(&u.path).is_some(), "{}: `{}` is unknown", path.display(), u.path);
     }
     names
@@ -149,6 +149,28 @@ fn variables_have_the_scopes_of_the_compiler() {
             same_when_renamed(path, &std::fs::read_to_string(path).expect("a file"));
         }
     });
+}
+
+/// Whether `path` is an operation of a service of this text. One without a standard is no global name of the compiler, as
+/// nothing is declared for it: only a proc that `needs` the service can call it.
+fn operation(names: &Names, path: &str) -> bool {
+    names.declared_index(path).is_some_and(|i| names.sites[i].kind == SiteKind::Operation)
+}
+
+#[test]
+fn an_operation_without_a_standard_is_known_where_its_service_is() {
+    let text = "service s.S { take() -> i64, now() -> i64 = time.now }
+proc s.f() -> i64 needs s.S { s.S.take() + s.S.now() + s.S.tak() }
+";
+    let names = Names::of(text.into());
+    let calls: Vec<(&str, bool)> =
+        names.uses.iter().filter(|u| u.path.starts_with("s.S.")).map(|u| (u.path.as_str(), operation(&names, &u.path))).collect();
+    assert_eq!(calls, [("s.S.take", true), ("s.S.now", true), ("s.S.tak", false)]);
+    let mut globals = Globals::with_builtins();
+    let text = "service S { take() -> i64 }\nproc f() -> i64 needs S { S.take() }\n";
+    parse_file(&mut globals, 0, text, &ParseOptions { allow_builtin: true, visible: None }).expect("it parses");
+    assert!(globals.kind("S").is_some() && globals.kind("S.take").is_none());
+    assert!(operation(&Names::of(text.into()), "S.take"));
 }
 
 /// In the last arm `p => ..`, `p` is the value if the arm uses it. `p.f` is no use of it where that is the name of a
@@ -271,10 +293,10 @@ fn places_are_in_the_text_whatever_it_is() {
 fn derived_functions_are_those_of_the_compiler() {
     let own = "import \"std/vec.vow\";\nimport \"std/hash.vow\";\nimport \"std/json.vow\";
 import \"std/gen.vow\";
-type Plain { a(n: i64, b: Bool), b } derive (free, clone, eq, cmp, hash, show, json, gen)
+type Plain { a(n: i64, b: Bool), b } derive (free, clone, eq, cmp, hash, show, json, gen, schema)
 type Owned : Own { end, more(s: Str, next: Owned) } derive (free, clone, eq, cmp, hash, show, json, gen)
 type Nested : Own { node(kids: vec.Vec(Nested)) } derive (free, clone, eq, cmp, hash, show, json, gen)
-type Pair(A: Own, B: Type) : Own { pair(a: A, b: B) } derive (free, clone, eq, cmp, hash, show, json, gen)
+type Pair(A: Own, B: Type) : Own { pair(a: A, b: B) } derive (free, clone, eq, cmp, hash, show, json, gen, schema)
 ";
     let loaded = load::load("own.vow", Some(own.into()), FIRST_USER_FILE).expect("the text is given");
     let mut globals = Globals::with_builtins();
@@ -287,7 +309,8 @@ type Pair(A: Own, B: Type) : Own { pair(a: A, b: B) } derive (free, clone, eq, c
         last =
             parse_file_expanding(&mut globals, *n, &loaded.file(*n).expect("a file").text, &options).unwrap_or_else(|e| panic!("{e:?}")).1;
     }
-    assert_eq!(last.len(), 4 * DERIVE_WORDS.len());
+    // `schema` is refused for a type that contains itself: `Owned` and `Nested`.
+    assert_eq!(last.len(), 4 * DERIVE_WORDS.len() - 2);
     let names = Names::of(own.into());
     let mut unsure: HashSet<String> = HashSet::new();
     for d in &last {

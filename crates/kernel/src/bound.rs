@@ -132,7 +132,7 @@ impl Env {
     }
 
     fn deep(&self, f: &FnDecl) -> Option<Depth> {
-        let Some(group) = self.groups.get(&f.name).filter(|g| g.len() > 1) else {
+        let Some(group) = self.group(&f.name).filter(|g| g.len() > 1) else {
             let deep = Deep::new(last_calls(&f.name, &f.body));
             self.look_at(f, None, &deep)?;
             return Some(Depth { all: deep.all.get().depth(), inner: deep.inner.get().depth() });

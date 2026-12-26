@@ -77,6 +77,33 @@ proc main() -> i64 {
     );
 }
 
+/// `left` and `right` are fields here and constructors there.
+#[test]
+fn a_field_with_the_name_of_a_constructor() {
+    prints(
+        r##"
+type t.Way { left, right }
+type t.Box : Own { box(left: t.Way, s: Str) }
+type t.Two : Own { two(left: Str, right: t.Box) }
+fn text_of(ref t: t.Two) -> ref Str { match t.right.left { left => t.left, right => t.right.s } }
+fn turned(ref t: t.Two) -> ref t.Box { t.Box.box(match t.right.left { left => t.Way.right, right => t.Way.left }, t.left) }
+proc main() -> i64 {
+  let t = t.Two.two(Str.clone("l"), t.Box.box(t.Way.right, Str.clone("r")));
+  io.print_str(text_of(t));
+  let b = turned(t);
+  io.print_str(b.s);
+  io.print_i64(match b.left { left => 1, right => 2 });
+  let two(l, r) = t;
+  let box(w, s) = r;
+  Str.drop(l);
+  Str.drop(s);
+  0
+}
+"##,
+        "r l 1",
+    );
+}
+
 /// New values as views: none of them needs a block, also not those of a type whose other constructors do. Given in one arm,
 /// in a field, at the end of a loop, in its variable, and to a call at the end of a proc.
 #[test]

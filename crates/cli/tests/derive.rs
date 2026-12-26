@@ -312,3 +312,171 @@ fn only_functions_of_the_library() {
         assert!(out.status == Some(1) && out.stderr.contains("error[E1041]") && out.stderr.contains(said), "{}", out.stderr);
     }
 }
+
+/// `with` for a value that has an owner is written as a `match`. A field it replaces has no variable there, since that could have the
+/// name of a constructor.
+#[test]
+fn a_replaced_field_with_the_name_of_a_constructor() {
+    let dir = TempDir::new("expand-with");
+    let text = "type t.Way { left, right }
+type t.Box : Own { box(n: i64, left: t.Way, s: Str) }
+
+proc t.turn(b: t.Box) -> t.Box { b with { left = t.Way.right } }
+proc t.up(b: t.Box) -> t.Box { b with { n = b.n + 1 } }
+";
+    let file = dir.path("a.vow");
+    std::fs::write(&file, text).expect("write");
+    let o = vow(&["expand", s(&file)]);
+    assert_eq!(o.status, Some(0), "{}", o.stderr);
+    let types = text.split_once("proc").expect("a proc").0;
+    let full = dir.path("b.vow");
+    std::fs::write(&full, format!("{types}{}", o.stdout)).expect("write");
+    let checked = vow(&["check", s(&full), "--no-cache"]);
+    assert_eq!(checked.status, Some(0), "{}\n{}", o.stdout, checked.stderr);
+    assert!(o.stdout.contains("box(n, _, s) => t.Box.box(n, t.Way.right, s)"), "{}", o.stdout);
+    assert!(o.stdout.contains("box(n, left, s) => t.Box.box(n + 1, left, s)"), "{}", o.stdout);
+}
+
+/// `derive (schema)`: the JSON Schema of a type, with its comments and those bounds that a schema can say.
+#[test]
+fn schemas() {
+    let dir = TempDir::new("derive-schema");
+    let file = dir.path("a.vow");
+    let source = "import \"std/json.vow\";
+import \"std/option.vow\";
+import \"std/map.vow\";
+type Level { low, high, // The most \\\"of\\\" all.
+  top } derive (json, schema)
+type Pair(A: Own, B: Own) : Own { pair(a: A, b: B) } derive (free, json, schema)
+// Whom to greet.
+type Hello : Own {
+  hello(
+    // The name,
+    // as it is written.
+    name: Str,
+    times: i64, // how often
+    mood: option.Option(Bool), tags: vec.Vec(Str), more: map.Map(f64), from: i64, to: i64, two: Pair(Str, vec.Vec(Str)),
+  ) where 0 < times && times <= 10 && from <= to && 0 < Str.len(name) && Str.len(name) < 100,
+} derive (free, json, schema)
+type Shape { dot, circle(r: f64, ghost h: Eq(Bool, 0.0 <. r, true)) } derive (json, schema)
+proc main() {
+  print_line(json.to_str(Level.schema()));
+  print_line(json.to_str(Hello.schema()));
+  print_line(json.to_str(Shape.schema()));
+}
+"
+    .replace("\\\"", "\"");
+    std::fs::write(&file, source).expect("write");
+    let o = vow(&["run", s(&file)]);
+    assert_eq!(o.status, Some(0), "{}", o.stderr);
+    let lines: Vec<&str> = o.stdout.lines().collect();
+    assert_eq!(lines, SCHEMAS, "{}", o.stdout);
+    let check = |source: &str| {
+        std::fs::write(&file, source).expect("write");
+        let o = vow(&["check", s(&file)]);
+        assert_eq!(o.status, Some(1), "{}", o.stdout);
+        o.stderr
+    };
+    let text = check("import \"std/json.vow\";\ntype T : Own { leaf, node(l: T, r: T) } derive (free, schema)\n");
+    assert!(text.contains("error[E1042]"), "{text}");
+    let text = check("type T { t(x: i64) } derive (schema)\n");
+    assert!(text.contains("error[E1041]") && text.contains("add `import \"std/json.vow\";`"), "{text}");
+    let text = check("import \"std/json.vow\";\ntype U { u(x: i64) }\ntype T { t(x: U) } derive (schema)\n");
+    assert!(text.contains("error[E1041]") && text.contains("needs `U.schema`"), "{text}");
+}
+
+/// The schema has the names that `json` writes, and does not ask for a member that `json` does without. A comment may stand behind an option.
+#[test]
+fn schemas_follow_the_options_of_json() {
+    let dir = TempDir::new("derive-schema");
+    let file = dir.path("a.vow");
+    let source = "import \"std/json.vow\";
+type Kind { open @rename(\"is open\"), // Work goes on.
+  closed @rename(\"done \\\"yes\\\"\"), other } derive (json, schema)
+type Job : Own {
+  job(
+    id: i64 @rename(\"jobId\"), // its number
+    note: Str @omit_empty,
+    tries: i64 @default(3) @json.rename(\"max//tries\"), // how often
+    kind: Kind,
+  ) where 0 < id && tries < 10,
+} derive (free, json, schema)
+type Way : Own { by(road: Str) @rename(\"on\"), none } derive (free, json, schema)
+proc main() {
+  print_line(json.to_str(Kind.schema()));
+  print_line(json.to_str(Job.schema()));
+  print_line(json.to_str(Way.schema()));
+  let job = Job.job(1, \"\", 2, Kind.closed, auto);
+  print_line(json.to_str(Job.to_json(job)));
+  Job.free(job);
+  let way = Way.by(\"A 4\");
+  print_line(json.to_str(Way.to_json(way)));
+  Way.free(way)
+}
+";
+    std::fs::write(&file, source).expect("write");
+    let o = vow(&["run", s(&file)]);
+    assert_eq!(o.status, Some(0), "{}", o.stderr);
+    let want = [
+        r#"{"anyOf":[{"type":"string","enum":["done \"yes\"","other"]},{"type":"string","enum":["is open"],"description":"Work goes on."}]}"#,
+        r#"{"type":"object","properties":{"jobId":{"type":"integer","minimum":1,"description":"its number"},"note":{"type":"string"},"max//tries":{"type":"integer","maximum":9,"description":"how often"},"kind":{"anyOf":[{"type":"string","enum":["done \"yes\"","other"]},{"type":"string","enum":["is open"],"description":"Work goes on."}]}},"required":["jobId","kind"]}"#,
+        r#"{"anyOf":[{"type":"string","enum":["none"]},{"type":"object","properties":{"on":{"type":"object","properties":{"road":{"type":"string"}},"required":["road"]}},"required":["on"]}]}"#,
+        r#"{"jobId":1,"max//tries":2,"kind":"done \"yes\""}"#,
+        r#"{"on":{"road":"A 4"}}"#,
+    ];
+    assert_eq!(o.stdout.lines().collect::<Vec<_>>(), want, "{}", o.stdout);
+    // Without `json` there is no text that the option would be about.
+    std::fs::write(&file, "import \"std/json.vow\";\ntype T { t(x: i64 @rename(\"y\")) } derive (schema)\n").expect("write");
+    let o = vow(&["check", s(&file)]);
+    assert!(o.status == Some(1) && o.stderr.contains("error[E1089]"), "{}", o.stderr);
+}
+
+/// The JSON of a refinement type is that of its value, and so is its schema.
+#[test]
+fn schemas_of_refinements() {
+    let dir = TempDir::new("derive-schema-refined");
+    let file = dir.path("a.vow");
+    let source = "import \"std/json.vow\";
+import \"std/option.vow\";
+
+// A month,
+// from January on.
+type Month = i64 where 1 <= self && self <= 12 derive (json, schema)
+type Name : Own = Str where 0 < Str.len(self) && Str.len(self) <= 20 derive (free, json, schema)
+type Even = i64 where i64.and(self, 1) == 0 derive (json, schema)
+type Digit = i64 where self in 0..10 derive (json, schema)
+type Day : Own { day(
+  // When.
+  m: Month, who: Name, d: Digit) where m <= 6 } derive (free, json, schema)
+proc main() {
+  let m: Month = 3;
+  print_line(json.to_str(Month.to_json(m)));
+  print_line(json.to_str(Month.schema()));
+  print_line(json.to_str(Name.schema()));
+  print_line(json.to_str(Even.schema()));
+  print_line(json.to_str(Digit.schema()));
+  print_line(json.to_str(Day.schema()));
+}
+";
+    std::fs::write(&file, source).expect("write");
+    let o = vow(&["run", s(&file)]);
+    assert_eq!(o.status, Some(0), "{}", o.stderr);
+    let lines: Vec<&str> = o.stdout.lines().collect();
+    assert_eq!(lines, REFINED, "{}", o.stdout);
+}
+
+const REFINED: &[&str] = &[
+    "3",
+    r#"{"type":"integer","minimum":1,"maximum":12,"description":"A month, from January on."}"#,
+    r#"{"type":"string","minLength":1,"maxLength":20}"#,
+    r#"{"type":"integer","description":"It holds: i64.and(self, 1) == 0."}"#,
+    r#"{"type":"integer","minimum":0,"maximum":9}"#,
+    // Two bounds and two descriptions: the narrower bound, and both texts in one member.
+    r#"{"type":"object","properties":{"m":{"type":"integer","minimum":1,"maximum":6,"description":"When. A month, from January on."},"who":{"type":"string","minLength":1,"maxLength":20},"d":{"type":"integer","minimum":0,"maximum":9}},"required":["m","who","d"]}"#,
+];
+
+const SCHEMAS: &[&str] = &[
+    r#"{"anyOf":[{"type":"string","enum":["low","top"]},{"type":"string","enum":["high"],"description":"The most \"of\" all."}]}"#,
+    r#"{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":99,"description":"The name, as it is written."},"times":{"type":"integer","minimum":1,"maximum":10,"description":"how often"},"mood":{"anyOf":[{"type":"boolean"},{"type":"null"}]},"tags":{"type":"array","items":{"type":"string"}},"more":{"type":"object","additionalProperties":{"type":"number"}},"from":{"type":"integer"},"to":{"type":"integer"},"two":{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"array","items":{"type":"string"}}},"required":["a","b"]}},"required":["name","times","tags","more","from","to","two"],"description":"Whom to greet. It holds: from <= to."}"#,
+    r#"{"anyOf":[{"type":"string","enum":["dot"]},{"type":"object","properties":{"circle":{"type":"object","properties":{"r":{"type":"number"}},"required":["r"],"description":"It holds: 0.0 <. r."}},"required":["circle"]}]}"#,
+];

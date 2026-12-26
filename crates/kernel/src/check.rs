@@ -13,7 +13,7 @@ use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, 
 use crate::auto::{self, Atoms};
 use crate::bound::Deep;
 use crate::codes::*;
-use crate::globals::{Globals, Kind};
+use crate::globals::{data_decl, Global, Globals, Kind};
 use crate::laws::{extended, told, under_laws, Law, Of, Param, Tried, GOAL_FALSE};
 use crate::passing::{is_try, Passing};
 use crate::place::{bind_before, bind_lent, Lent};
@@ -285,13 +285,45 @@ pub(crate) struct Checker<'g> {
     pub(crate) aside: Option<Rc<RefCell<Vec<Diag>>>>,
 }
 
+/// The variables of a pattern for `c` in a text for the user: the names of its fields, and a number after a name that a pattern may
+/// not have there, since it is a constant (E0128) or a constructor of the type of the field (E2083).
+pub(crate) fn pattern_names(globals: &Globals, c: &vow_core::CtorDecl) -> Vec<Name> {
+    let refused = |f: &vow_core::Param, name: &str| {
+        let constant = matches!(globals.get(name), Some(Global { kind: Kind::Fn { arity: 0, .. }, .. }));
+        let mut ty = &f.ty;
+        while let Term::App { fun, .. } = &**ty {
+            ty = fun;
+        }
+        let Term::Global { name: data, .. } = &**ty else { return constant };
+        let data = globals.get(data).and_then(data_decl);
+        constant || data.is_some_and(|d| d.ctors.len() >= 2 && d.ctors.iter().any(|c| &*c.name == name && c.fields.is_empty()))
+    };
+    let name = |f: &vow_core::Param| {
+        let free = |n: &String| !refused(f, n) && !c.fields.iter().any(|o| *o.name == **n);
+        if refused(f, &f.name) {
+            (1..).map(|i| format!("{}{i}", f.name)).find(free).unwrap_or_default().into()
+        } else {
+            f.name.clone()
+        }
+    };
+    c.fields.iter().map(name).collect()
+}
+
 /// `c` as the pattern of an arm.
-pub(crate) fn written_ctor(c: &vow_core::CtorDecl) -> String {
-    let fields: Vec<&str> = c.fields.iter().map(|f| &*f.name).collect();
+pub(crate) fn written_ctor(globals: &Globals, c: &vow_core::CtorDecl) -> String {
+    let fields = pattern_names(globals, c);
     if fields.is_empty() {
         c.name.to_string()
     } else {
         format!("{}({})", c.name, fields.join(", "))
+    }
+}
+
+impl MatchInfo<'_> {
+    /// Whether `body`, of `arm`, uses the variable of the field `i`.
+    fn uses(&self, arm: &Arm, body: &Term, i: usize) -> bool {
+        let after = arm.binders.len() - 1 - i + usize::from(self.eq_name.is_some());
+        has_var(body, u32::try_from(after).unwrap_or(u32::MAX))
     }
 }
 
@@ -305,6 +337,8 @@ struct MatchInfo<'a> {
     eq_name: &'a Option<Name>,
     /// The match borrows its scrutinee, a place: its linear fields are bound `Ref`.
     borrowed: bool,
+    /// The variables of the arms are those of patterns in the program. Those of `x.f`, `x with { .. }` and `e?` are not.
+    written: bool,
 }
 
 impl<'g> Checker<'g> {
@@ -419,7 +453,7 @@ impl<'g> Checker<'g> {
             let to = self.ev.inst(to, vvar(ctx.depth()));
             (*m != Mult::Ghost && self.conv(ctx, from, actual) && self.conv(ctx, &to, expected)).then_some(())
         };
-        let mut found: Vec<&Name> = self.ev.g.keys().filter(|n| says(n)).filter(|n| fits(n).is_some()).collect();
+        let mut found: Vec<&Name> = self.ev.g.names().filter(|n| says(n)).filter(|n| fits(n).is_some()).collect();
         found.sort_unstable();
         let found: Vec<String> = found.iter().take(3).map(|n| format!("`{n}`")).collect();
         (!found.is_empty()).then(|| format!("hint: {} converts it", found.join(" or ")))
@@ -1279,6 +1313,7 @@ impl<'g> Checker<'g> {
         };
         let errors = self.diags.len();
         let mut both = false;
+        let written = !matches!(arms.as_slice(), [a] if &*a.ctor == WITH);
         let instead = match first {
             Named::Arms(arms) => {
                 let named = |me: &Checker, ty: &V| {
@@ -1290,7 +1325,7 @@ impl<'g> Checker<'g> {
                 let (se, sty) = self.look_through(ctx, (se, sty), &named, scrut.span(), mode, place)?;
                 let scrut = if Rc::ptr_eq(&se, &whole) { scrut } else { &se.clone() };
                 let effects = self.proc_uses;
-                let done = self.match_on(ctx, (scrut, se, sty), eq_name, motive, &arms, borrow, *span, goal, mode, pos)?;
+                let done = self.match_on(ctx, (scrut, se, sty), eq_name, motive, &arms, borrow, *span, goal, mode, pos, written)?;
                 let pure_ = operands && mode == Mode::Runtime && self.proc_uses == effects;
                 match if pure_ { self.both_operands(ctx, t, &done.0) } else { None } {
                     Some(t) => {
@@ -1312,7 +1347,8 @@ impl<'g> Checker<'g> {
         r
     }
 
-    /// A match on `se`, the elaborated form of `scrut`, whose type is `sty`.
+    /// A match on `se`, the elaborated form of `scrut`, whose type is `sty`. `written` is whether its arms are patterns of the
+    /// program, unless they are those of an `e?`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn match_on(
         &mut self,
@@ -1326,6 +1362,7 @@ impl<'g> Checker<'g> {
         goal: Option<&V>,
         mode: Mode,
         pos: Pos,
+        written: bool,
     ) -> R<(TermRef, V)> {
         let Some((dname, ddecl, dargs)) = self.data_type(&sty) else {
             if is_hole(&sty) {
@@ -1342,6 +1379,7 @@ impl<'g> Checker<'g> {
         let d = ctx.depth();
         let sv = self.eval(ctx, &se);
         let passed;
+        let written = written && !is_try(arms);
         let arms = if is_try(arms) {
             passed = self.pass_on(ctx, (dname, ddecl, dargs, &sty), (arms, eq_name.is_some()), borrow, goal, pos)?;
             &passed
@@ -1357,7 +1395,7 @@ impl<'g> Checker<'g> {
         for (ai, arm) in arms.iter().enumerate() {
             let Some(ci) = ddecl.ctors.iter().position(|c| c.name == arm.ctor) else {
                 ok = false;
-                let ctors: Vec<String> = ddecl.ctors.iter().map(written_ctor).collect();
+                let ctors: Vec<String> = ddecl.ctors.iter().map(|c| written_ctor(self.ev.g, c)).collect();
                 let d = Diag::new(E_UNKNOWN_CTOR, arm.span, format!("`{}` is not a constructor of `{dname}`", arm.ctor));
                 let d = d.note(format!("its constructors: {}", ctors.join(", ")));
                 let last = ai + 1 == arms.len() && arm.binders.is_empty();
@@ -1378,7 +1416,7 @@ impl<'g> Checker<'g> {
                     arm.span,
                     format!("constructor `{}` has {want} fields but the arm binds {}", arm.ctor, arm.binders.len()),
                 );
-                self.diags.push(d.note(format!("expected: {}", written_ctor(&ddecl.ctors[ci]))));
+                self.diags.push(d.note(format!("expected: {}", written_ctor(self.ev.g, &ddecl.ctors[ci]))));
                 continue;
             }
             chosen[ai] = Some(ci);
@@ -1386,13 +1424,13 @@ impl<'g> Checker<'g> {
         for (ci, c) in ddecl.ctors.iter().enumerate() {
             if !seen[ci] {
                 ok = false;
-                let c = (&c.name, written_ctor(c));
+                let c = (&c.name, written_ctor(self.ev.g, c));
                 let d = Diag::new(E_MISSING_ARM, span, format!("missing arm for `{}`", c.0));
                 self.diags.push(d.note(format!("add the arm `{0} => ..`; after a `let`, `else {{ {0} => .. }}`", c.1)));
             }
         }
 
-        let info = MatchInfo { data: dname, decl: ddecl, args: dargs, scrut_ty: &sty, scrut: &sv, eq_name, borrowed: borrow };
+        let info = MatchInfo { data: dname, decl: ddecl, args: dargs, scrut_ty: &sty, scrut: &sv, eq_name, borrowed: borrow, written };
         let apos = if pos == Pos::LoopTail || pos.runs() || pos.lends() { pos } else { Pos::Other };
         // Arms already checked while finding the motive, by index in `arms`.
         let mut done: Vec<Option<Arm>> = vec![None; arms.len()];
@@ -1502,12 +1540,14 @@ impl<'g> Checker<'g> {
 
     /// Binds the fields of constructor `ci` (and the `with` equation) for an arm and
     /// returns the constructor applied to them, with the multiplicity of each field binder:
-    /// the field's own, except that a linear field of a borrowed scrutinee is `Ref`.
-    fn open_arm(&mut self, ctx: &mut Ctx, m: &MatchInfo, ci: usize, arm: &Arm) -> R<(V, Vec<Mult>)> {
+    /// the field's own, except that a linear field of a borrowed scrutinee is `Ref`. The last part of the
+    /// result is which binders look like a constructor.
+    fn open_arm(&mut self, ctx: &mut Ctx, m: &MatchInfo, ci: usize, arm: &Arm) -> R<(V, Vec<Mult>, Vec<bool>)> {
         let ctor = &m.decl.ctors[ci];
         let base = ctx.depth();
         let mut fenv: Vec<V> = m.args.to_vec();
         let mut mults = Vec::new();
+        let mut like = Vec::new();
         for (f, x) in ctor.fields.iter().zip(&arm.binders) {
             let fty = self.ev.eval(&fenv, &f.ty);
             // Linearity is recomputed from the field's type rather than read from the
@@ -1523,10 +1563,9 @@ impl<'g> Checker<'g> {
                 }
                 _ => Mult::Many,
             };
-            let after = arm.binders.len() - mults.len() - 1 + usize::from(m.eq_name.is_some());
-            // `x.id` and `x with { .. }` have an arm with the names of all fields, and a field can be called like a choice.
-            let unused = *x != f.name && !has_var(&arm.body, u32::try_from(after).unwrap_or(u32::MAX));
-            if unused && self.looks_like_constructor(x, &fty, arm).is_err() {
+            like.push(self.looks_like_constructor(x, &fty));
+            if m.written && like[mults.len()] && !m.uses(arm, &arm.body, mults.len()) {
+                self.not_a_constructor(x, &fty, arm);
                 ctx.pop(ctx.depth() - base);
                 return Err(());
             }
@@ -1545,7 +1584,16 @@ impl<'g> Checker<'g> {
             let eq = Val::Eq(m.scrut_ty.clone(), m.scrut.clone(), cval.clone());
             ctx.push_var(h.clone(), Mult::Ghost, Rc::new(eq));
         }
-        Ok((cval, mults))
+        Ok((cval, mults, like))
+    }
+
+    /// `arm` with the elaborated `body`. What it is given may be checked again as a part of a type, and then every match counts as
+    /// written in the program: an unused variable that is `like` a constructor becomes `_`. A linear one keeps its name for the
+    /// message that nothing consumes it.
+    fn closed_arm(m: &MatchInfo, arm: &Arm, mults: Vec<Mult>, like: &[bool], body: TermRef) -> Arm {
+        let hide = |i: usize| like[i] && mults[i] != Mult::Linear && !m.uses(arm, &body, i);
+        let binders = arm.binders.iter().enumerate().map(|(i, x)| if hide(i) { Name::from("_") } else { x.clone() }).collect();
+        Arm { ctor: arm.ctor.clone(), binders, mults, body, span: arm.span }
     }
 
     /// Rule 9 for the fields that an arm binds (hidden.rs).
@@ -1559,19 +1607,19 @@ impl<'g> Checker<'g> {
     #[allow(clippy::too_many_arguments)]
     fn arm(&mut self, ctx: &mut Ctx, m: &MatchInfo, motive: &Clo, ci: usize, arm: &Arm, mode: Mode, pos: Pos) -> R<Arm> {
         let base = ctx.depth();
-        let (cval, mults) = self.open_arm(ctx, m, ci, arm)?;
+        let (cval, mults, like) = self.open_arm(ctx, m, ci, arm)?;
         self.arm_hides(ctx, m, ci, arm, mode);
         let cgoal = self.ev.inst(motive, cval);
         let r = self.check(ctx, &arm.body, &cgoal, mode, pos);
         ctx.pop(ctx.depth() - base);
-        Ok(Arm { ctor: arm.ctor.clone(), binders: arm.binders.clone(), mults, body: r?, span: arm.span })
+        Ok(Self::closed_arm(m, arm, mults, &like, r?))
     }
 
     /// Infers the type of an arm. Succeeds only when that type does not mention the arm's
     /// own binders, and returns it strengthened to the context of the match.
     fn infer_arm(&mut self, ctx: &mut Ctx, m: &MatchInfo, ci: usize, arm: &Arm, mode: Mode, pos: Pos) -> R<(Arm, TermRef)> {
         let base = ctx.depth();
-        let (_, mults) = self.open_arm(ctx, m, ci, arm)?;
+        let (_, mults, like) = self.open_arm(ctx, m, ci, arm)?;
         self.arm_hides(ctx, m, ci, arm, mode);
         let k = ctx.depth() - base;
         let r = self.infer(ctx, &arm.body, mode, pos);
@@ -1587,8 +1635,7 @@ impl<'g> Checker<'g> {
         }
         let k32 = u32::try_from(k).unwrap_or(u32::MAX);
         let strengthened = map_free(&ty, 0, &|j| j.saturating_sub(k32));
-        let arm = Arm { ctor: arm.ctor.clone(), binders: arm.binders.clone(), mults, body: e, span: arm.span };
-        Ok((arm, strengthened))
+        Ok((Self::closed_arm(m, arm, mults, &like, e), strengthened))
     }
     /// `loop (vars) -> R { body }` (section 6.6).
     fn loop_(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {

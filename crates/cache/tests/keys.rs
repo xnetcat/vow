@@ -256,24 +256,34 @@ proc uses_odd() -> Bool { odd(4) }
 proc apart() -> Bool { true }
 ";
 
-/// A group has one key, and what calls any member depends on all of them.
+/// A group has one key. What calls any member depends on the signatures of all of them, and not on what they do: a proc
+/// never computes in a type.
 #[test]
-fn a_change_to_any_member_changes_the_key_of_all_that_use_the_group() {
+fn a_change_to_a_signature_changes_the_key_of_all_that_use_the_group() {
     let a = keys_std(GROUP);
-    for (from, to) in [
-        ("{ true } else { odd(n - 1) }", "{ false } else { odd(n - 1) }"),
-        ("{ false } else { even(n - 1) }", "{ true } else { even(n - 1) }"),
+    for (from, to, of_users) in [
+        ("{ true } else { odd(n - 1) }", "{ false } else { odd(n - 1) }", false),
+        ("{ false } else { even(n - 1) }", "{ true } else { even(n - 1) }", false),
+        ("proc odd(n: i64)", "proc odd(ghost m: i64, n: i64)", true),
         // One member more, before the others and after them.
-        ("rec {\n", "rec {\n  proc more(n: i64) -> Bool { even(n) }\n"),
-        ("}\n\nproc uses_even", "  proc more(n: i64) -> Bool { odd(n) }\n}\n\nproc uses_even"),
+        ("rec {\n", "rec {\n  proc more(n: i64) -> Bool { even(n) }\n", true),
+        ("}\n\nproc uses_even", "  proc more(n: i64) -> Bool { odd(n) }\n}\n\nproc uses_even", true),
     ] {
-        let edited = GROUP.replace(from, to);
+        // Its calls fit the other signature.
+        let calls = |text: String| {
+            if to.contains("ghost") {
+                text.replace("odd(4)", "odd(0, 4)").replace("odd(n - 1)", "odd(0, n - 1)")
+            } else {
+                text
+            }
+        };
+        let edited = calls(GROUP.replace(from, to));
         assert_ne!(edited, GROUP, "{from}");
         let b = keys_std(&edited);
         let first = b.iter().map(|(n, _)| n.as_str()).find(|n| ["even", "more"].contains(n)).expect("the group");
         assert_ne!(key_std(&a, "even"), key_std(&b, first), "{to}");
         for user in ["uses_even", "uses_odd"] {
-            assert_ne!(key_std(&a, user), key_std(&b, user), "{user}: {to}");
+            assert_eq!(key_std(&a, user) != key_std(&b, user), of_users, "{user}: {to}");
         }
         assert_eq!(key_std(&a, "apart"), key_std(&b, "apart"), "{to}");
     }

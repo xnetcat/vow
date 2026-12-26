@@ -518,14 +518,16 @@ impl<'a> Checker<'a> {
                 // name without arguments means the same here.
                 let ty = field.as_ref().and_then(|f| self.type_name(&f.ty, 0));
                 let hint = self.hint_free(&[ty.as_deref()], if &*b.name == "_" { "x" } else { &b.name });
-                if &*b.name == "_" {
+                if short {
+                    // Written `e.name`, where `e` is a new value: there is no name to free it by. The fields that are not
+                    // `name` are called `_` there, which nobody wrote.
+                    let name = field.map_or(b.name.to_string(), |f| f.name.to_string());
+                    let hint = "hint: bind the value before the `.` with `let` first, and free it when the part is not needed any more";
+                    (span, format!("nothing would free the value that `{name}` is a field of"), vec![hint.into()])
+                } else if &*b.name == "_" {
                     let what = field.map_or(format!("field {} of `{ctor}`", index + 1), |f| format!("field `{}`", f.name));
                     let msg = format!("the wildcard discards the linear {what}; bind it and consume it");
                     (span, msg, vec![place, format!("hint: write a name instead of `_`, then {hint}{ELSEWHERE}")])
-                } else if short {
-                    // Written `e.name`, where `e` is a new value: there is no name to free it by.
-                    let hint = "hint: bind the value before the `.` with `let` first, and free it when the part is not needed any more";
-                    (span, format!("nothing would free the value that `{}` is a field of", b.name), vec![hint.into()])
                 } else {
                     (span, named, vec![format!("variable: {}", b.name), place, use_hint(hint)])
                 }

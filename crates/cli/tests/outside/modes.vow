@@ -1,0 +1,59 @@
+// Creates a file for each argument, a number, which its permissions become. Prints them, what `fs.set_owner` says that
+// leaves the owner as it is, and the permissions after that. Then what is refused.
+
+import "std/env.vow";
+import "std/fs.vow";
+import "std/option.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+proc m.done(r: io.Done) -> Str {
+  match r {
+    ok => "ok",
+    error(code) => Str.from_i64(code),
+  }
+}
+
+proc m.mode(ref h: io.Handle) -> i64 {
+  match fs.metadata_of_handle(h) {
+    ok(_, _, mode, _) => mode,
+    error(code) => 0 - code,
+  }
+}
+
+proc main() -> i64 {
+  let ok(list) = env.args() else { error(code) => code };
+  let args = text.to_vec(list);
+  for a in args {
+    let path = Str.concat("file", a);
+    match fs.create_new(path) {
+      error(code) => std.print_line($"error {code}"),
+      ok(h) => {
+        let set = m.done(fs.set_mode(h, option.or(text.parse_i64(a), 0)));
+        let first = m.mode(h);
+        let owner = m.done(fs.set_owner(h, -1, -1));
+        let last = m.mode(h);
+        std.print_line($"{set} {first} {owner} {last}");
+        Str.drop(set);
+        Str.drop(owner);
+        io.close(h);
+      },
+    }
+    Str.drop(path);
+  }
+  vec.free_all(args, Str.drop);
+  let ok(h) = fs.create("other") else { error(code) => code };
+  let bad: vec.Vec(i64) = vec.new();
+  let bad = vec.push(vec.push(vec.push(bad, 4096), -1), -4294967296);
+  for mode in bad {
+    std.print_line(m.done(fs.set_mode(h, mode)));
+  }
+  vec.drop(bad);
+  std.print_line(m.done(fs.set_owner(h, -2, -1)));
+  std.print_line(m.done(fs.set_owner(h, -1, 4294967295)));
+  std.print_line(m.done(fs.set_owner(h, 4294967296, -1)));
+  // To somebody else.
+  std.print_line(m.done(fs.set_owner(h, 12345, -1)));
+  io.close(h);
+  0
+}

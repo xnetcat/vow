@@ -92,9 +92,10 @@ mod text;
 use std::rc::Rc;
 
 use vow_core::builtins::*;
+use vow_core::later::Later;
 use vow_core::{
-    AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Lends, Link, Mult, Param, RecDecl, Sort, Span, Term, TermRef,
-    TypeConstDecl,
+    AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Lends, Link, Mult, Name, Param, RecDecl, Sort, Span, Term,
+    TermRef, TypeConstDecl,
 };
 
 use check::{Checker, Measured, Mode, Pos};
@@ -124,7 +125,8 @@ thread_local! {
 #[derive(Clone)]
 struct Core {
     globals: Globals,
-    assumptions: Vec<String>,
+    /// Each with the number of those that [`Rechecker::assume_later`] had given when it was declared.
+    assumptions: Vec<(usize, Name)>,
 }
 
 impl Default for Rechecker {
@@ -283,6 +285,12 @@ impl Rechecker {
         self.core.assume_here(elaborated).map_err(|d| vec![d])
     }
 
+    /// **Trusted.** [`Rechecker::assume`] for all declarations of `later`, each at the moment when it is first looked
+    /// up. They come before everything that is declared here, so this is for a new rechecker.
+    pub fn assume_later(&mut self, later: Rc<dyn Later>) {
+        self.core.globals.stored(later);
+    }
+
     /// Checks (`assume == false`) or assumes `decl` with a large stack: here if this thread
     /// has one (`vow_core::stack`, as in a compiler that made one for its whole run, which
     /// then needs no second), else on the worker thread.
@@ -311,10 +319,22 @@ impl Rechecker {
         }
     }
 
-    /// Names of declarations accepted without proof (axioms, builtins, externs).
+    /// Names of declarations accepted without proof (axioms, builtins, externs), in the order of the program. Those that
+    /// [`Rechecker::assume_later`] gave are among them whether they were looked up or not.
     pub fn assumptions(&self) -> Vec<String> {
-        self.core.assumptions.clone()
+        let all = vow_core::later::in_order(&self.core.globals.assumed(), &self.core.assumptions);
+        all.iter().map(|n| n.to_string()).collect()
     }
+}
+
+/// What `decl` declares in the environment `around`, without checks ([`Rechecker::assume`]). `None` if it is refused.
+fn assumed(around: Globals, decl: &Decl) -> Option<Globals> {
+    if decl_terms(decl).into_iter().any(|t| nesting(t) > MAX_NESTING) {
+        return None;
+    }
+    let mut core = Core { globals: around, assumptions: Vec::new() };
+    core.assume_here(decl).ok()?;
+    Some(core.globals)
 }
 
 /// How a function without a body reduces.
@@ -324,6 +344,9 @@ fn extern_kind(e: &ExternDecl) -> Kind {
     match (e.kind, &e.params[..]) {
         (FnKind::Proc, _) => Kind::Proc { arity, body: false },
         (_, [s]) if &*e.name == STR_LEN && e.link == Link::Builtin && is(&s.ty, STR) && is(&e.ret, I64) => Kind::Length,
+        (_, [s, i, _, _]) if &*e.name == STR_BYTE && e.link == Link::Builtin && is(&s.ty, STR) && is(&i.ty, I64) && is(&e.ret, I64) => {
+            Kind::ByteAt
+        }
         _ => Kind::BuiltinFn { arity },
     }
 }
@@ -380,7 +403,7 @@ impl Core {
         if check::has_hole(decl) {
             return err(E_HOLE, decl.span(), "a hole in an elaborated declaration");
         }
-        if self.globals.contains_key(&**decl.name()) {
+        if self.globals.contains_key(decl.name()) {
             return err(E_REDECLARED, decl.span(), format!("`{}` is already declared", decl.name()));
         }
         match decl {
@@ -391,6 +414,10 @@ impl Core {
             Decl::Extern(e) => self.check_extern(e),
             Decl::TypeConst(c) => self.check_type_const(c),
         }
+    }
+
+    fn believes(&mut self, name: &Name) {
+        self.assumptions.push((self.globals.assumed_so_far(), name.clone()));
     }
 
     fn checker(&self, span: Span, in_proc: bool) -> Checker<'_> {
@@ -406,7 +433,7 @@ impl Core {
     fn check_axiom(&mut self, a: &AxiomDecl) -> R<()> {
         self.checker(a.span, false).check_type(&mut Ctx::default(), &a.ty)?;
         self.globals.insert(a.name.clone(), Global { ty: a.ty.clone(), kind: Kind::Opaque, lends: None });
-        self.assumptions.push(a.name.to_string());
+        self.believes(&a.name);
         Ok(())
     }
 
@@ -415,7 +442,7 @@ impl Core {
         params(&mut self.checker(c.span, false), &mut Ctx::default(), &c.params, false)?;
         let ty = pis(&c.params, false, sort_term(c.sort));
         self.globals.insert(c.name.clone(), Global { ty, kind: Kind::BuiltinType, lends: None });
-        self.assumptions.push(c.name.to_string());
+        self.believes(&c.name);
         Ok(())
     }
 
@@ -432,14 +459,14 @@ impl Core {
         }
         let kind = extern_kind(e);
         self.globals.insert(e.name.clone(), Global { ty: pis(&e.params, false, e.ret.clone()), kind, lends: e.lends.clone() });
-        self.assumptions.push(e.name.to_string());
+        self.believes(&e.name);
         Ok(())
     }
 
     fn check_data(&mut self, d: &DataDecl) -> R<()> {
         let ctor_names: Vec<String> = d.ctors.iter().map(|c| format!("{}.{}", d.name, c.name)).collect();
         for (i, n) in ctor_names.iter().enumerate() {
-            if self.globals.contains_key(n.as_str()) || ctor_names[..i].contains(n) {
+            if self.globals.contains_key(&n) || ctor_names[..i].contains(n) {
                 return err(E_REDECLARED, d.ctors[i].span, format!("`{n}` is already declared"));
             }
         }
@@ -489,14 +516,14 @@ impl Core {
             _ => {}
         }
         for (i, n) in introduced.iter().enumerate() {
-            if self.globals.contains_key(n.as_str()) || introduced[..i].contains(n) {
+            if self.globals.contains_key(&n) || introduced[..i].contains(n) {
                 return err(E_REDECLARED, span, format!("`{n}` is already declared"));
             }
         }
         let mut unknown = None;
         for t in decl_terms(decl) {
             let found = any_node(t, &mut |n| match n {
-                Term::Global { name: g, .. } if !decl.names().any(|n| n == g) && !self.globals.contains_key(&**g) => {
+                Term::Global { name: g, .. } if !decl.names().any(|n| n == g) && !self.globals.contains_key(g) => {
                     unknown = Some(g.clone());
                     true
                 }
@@ -555,7 +582,7 @@ impl Core {
             }
             Decl::Axiom(a) => {
                 self.globals.insert(a.name.clone(), Global { ty: a.ty.clone(), kind: Kind::Opaque, lends: None });
-                self.assumptions.push(a.name.to_string());
+                self.believes(&a.name);
             }
             Decl::Extern(e) => {
                 if e.link != Link::Builtin && e.kind != FnKind::Proc {
@@ -563,12 +590,12 @@ impl Core {
                 }
                 let kind = extern_kind(e);
                 self.globals.insert(e.name.clone(), Global { ty: pis(&e.params, false, e.ret.clone()), kind, lends: e.lends.clone() });
-                self.assumptions.push(e.name.to_string());
+                self.believes(&e.name);
             }
             Decl::TypeConst(c) => {
                 let ty = pis(&c.params, false, sort_term(c.sort));
                 self.globals.insert(c.name.clone(), Global { ty, kind: Kind::BuiltinType, lends: None });
-                self.assumptions.push(c.name.to_string());
+                self.believes(&c.name);
             }
         }
         Ok(())
@@ -650,7 +677,7 @@ impl Core {
         for f in r.members() {
             let lemma = f.decreases.as_ref().map(|_| format!("{}{}", f.name, UNFOLD_SUFFIX));
             for n in std::iter::once(f.name.to_string()).chain(lemma) {
-                if self.globals.contains_key(n.as_str()) || names.contains(&n) {
+                if self.globals.contains_key(&n) || names.contains(&n) {
                     return err(E_REDECLARED, f.span, format!("`{n}` is already declared"));
                 }
                 names.insert(n);

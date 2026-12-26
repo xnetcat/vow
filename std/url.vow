@@ -338,6 +338,23 @@ fn url.parse(ref s: Str) -> url.Parsed {
   }
 }
 
+// Whether an `@` stands behind the host, or two of them in the address: then a user or a password has a character that has to
+// be written with `%`, and the parts that `url.parse` gives, or its error, may show a piece of the password.
+fn url.is_split_wrong(ref s: Str) -> Bool {
+  let from = match text.find(s, "//", 0) {
+    some(i) => i + 2,
+    none => 0,
+  };
+  match text.find_byte(s, '@', from) {
+    none => false,
+    some(at) => {
+      let end = fn(c: i64) => option.or(text.find_byte(s, c, from), at + 1);
+      option.is_some(text.find_byte(s, '@', at + 1)) || end('/') < at || end('?') < at
+        || end('#') < at
+    },
+  }
+}
+
 // ----- Putting one together -----
 
 fn url.has_colon(ref s: Str, i: i64) -> Bool where 0 <= i decreases Str.len(s) - i {

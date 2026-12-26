@@ -205,6 +205,28 @@ fn requests() {
     assert!(ask("e", "file:///etc/hosts", "").contains("only from addresses that begin with https://"));
 }
 
+/// A program in a window learns how the programs end that it starts itself, also after a request, which has a process of its own.
+#[test]
+fn a_program_that_a_window_starts() {
+    let Some(work) = Work::new("starts") else { return };
+    let source = std::fs::read_to_string(root().join(PROGRAM)).expect("read");
+    let (import, said) = ("import \"std/ui/kit.vow\";", "let said = $\"bad {input.number} {input.text}\";");
+    assert!(source.contains(import) && source.contains(said));
+    let source = source
+        .replace(
+            import,
+            "import \"std/ui/kit.vow\";\nimport \"std/process.vow\";\n\
+             proc runs(script: Str) -> process.End {\n  match process.start(process.shell(script)) {\n    \
+             ok(c) => process.reap(process.drop_ends(c)),\n    error(code) => process.End.error(code),\n  }\n}",
+        )
+        .replace(said, "let said = $\"{input.number} {runs(\"exit 7\")} {runs(\"kill -9 $$\")}\";");
+    let program = work.0.join("starts.vow");
+    std::fs::write(&program, source).expect("write");
+    let exe = work.build(program.to_str().expect("a path"), native());
+    let script = "size 420 400\npress 200 65\ntext http://127.0.0.1:1/\npress 200 197\nstored answer\n";
+    assert_eq!(read(&work.run(&exe, "a", script), "answer"), "0 exited(7) killed(9)");
+}
+
 /// The screen gets what the same program draws without one.
 #[test]
 fn a_window_shows_the_picture_of_its_program() {
@@ -237,6 +259,72 @@ fn a_window_shows_the_picture_of_its_program() {
     let res = vow(&["run", program.to_str().unwrap()]);
     assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
     assert!(shown == std::fs::read(&drawn).expect("a picture"), "the window shows something else: see {}", png.display());
+}
+
+/// A page whose model has so many numbers. A press adds 1 to the last one and stores it.
+fn large(fields: usize) -> String {
+    let list = |f: &dyn Fn(usize) -> String| (0..fields).map(f).collect::<Vec<_>>().join(", ");
+    let (names, types, numbers) = (list(&|i| format!("f{i}")), list(&|i| format!("f{i}: i64")), list(&|i| i.to_string()));
+    let last = fields - 1;
+    format!(
+        "import \"std/ui/dom.vow\";\nimport \"std/ui/kit.vow\";\n\n\
+         type Model : Own {{ model(text: Str, {types}) }}\ntype Msg {{ add }}\n\n\
+         fn start(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {{ ui.done(Model, Msg, Model.model(\"\", {numbers})) }}\n\
+         proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {{\n  let n = s.f{last} + 1;\n  \
+         ui.store(ui.done(Model, Msg, s with {{ f{last} = n }}), \"last\", $\"{{n}}\")\n}}\n\
+         fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {{ kit.button(d, kit.Kind.plain, $\"{{s.f{last}}}\", Msg.add) }}\n\n\
+         export proc page.start(data: Str, url: Str) -> dom.Page(Model, Msg) {{ dom.start(data, url, start) }}\n\
+         export proc page.step(p: dom.Page(Model, Msg), event: Str) -> dom.Page(Model, Msg) {{ dom.step(p, event, update, show) }}\n\
+         export proc page.stop(p: dom.Page(Model, Msg)) {{\n  \
+         dom.stop(p, fn(s) => match s {{ model(text, {names}) => Str.drop(text) }})\n}}\n\nproc main() {{}}\n"
+    )
+}
+
+/// The programs of `examples/ui/` and one with a much larger model have windows on every system. The functions of a window once had the model in thirty variables,
+/// and the frame of one was too large for the gallery. The optimiser takes most of the time, so only the
+/// gallery is built with it, for the system of the test.
+#[test]
+fn examples_and_a_large_model() {
+    let Some(work) = Work::new("examples") else { return };
+    let big = work.0.join("large.vow");
+    std::fs::write(&big, large(600)).expect("write");
+    let example = |name: &str| root().join(format!("examples/ui/{name}.vow"));
+    let build = |name: &str, file: &Path, target: &str| {
+        let exe = work.0.join(format!("{name}-{target}"));
+        let mut args = vec!["build", "--window", file.to_str().unwrap(), "--target", target, "-o", exe.to_str().unwrap()];
+        if (name, target) != ("gallery", native()) {
+            args.push("--no-opt");
+        }
+        let res = vow(&args);
+        assert_eq!(res.status, Some(0), "{name} for {target}: {}{}", res.stdout, res.stderr);
+    };
+    // The others find in the cache what this one has checked.
+    build("gallery", &example("gallery"), native());
+    let mut files: Vec<_> = ["gallery", "board", "mail", "settings"].map(|name| (name, example(name))).into();
+    files.push(("large", big));
+    std::thread::scope(|s| {
+        for (name, file) in &files {
+            let build = &build;
+            s.spawn(move || {
+                for target in ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64"] {
+                    if (*name, target) != ("gallery", native()) {
+                        build(name, file, target);
+                    }
+                }
+            });
+        }
+    });
+    let program = |name: &str| work.0.join(format!("{name}-{}", native()));
+    let png = work.0.join("gallery.png");
+    work.run(&program("gallery"), "gallery", &format!("size 900 700\nkey Tab\nwait 20\npicture {}\nquit\n", png.display()));
+    let shown = std::fs::read(&png).expect("a picture");
+    assert!(shown[16..20] == 900u32.to_be_bytes() || shown[16..20] == 1800u32.to_be_bytes(), "{:?}", &shown[16..20]);
+    let dir = work.run(&program("large"), "large", "size 400 300\npress 20 20\npress 20 20\nquit\n");
+    assert_eq!(read(&dir, "last"), "601");
+    let (mut cmd, _) = work.command(Path::new(vow_bin()), "settings", "size 400 300\nquit\n");
+    cmd.args(["run", "--window", "--no-opt"]).arg(example("settings"));
+    let res = run_cmd(&mut cmd, std::time::Duration::from_secs(60));
+    assert_eq!((res.status, res.timed_out), (Some(0), false), "{}{}", res.stdout, res.stderr);
 }
 
 /// What AppKit gives to VoiceOver and others, asked for in the process itself; and what they do to a part.
@@ -438,6 +526,18 @@ fn bytes_that_are_no_text() {
     assert_eq!(read(&dir, "typed"), "still here");
 }
 
+/// The processes of this executable that are neither the program nor its children: those that send its requests.
+fn requests_of(exe: &Path, program: u32) -> Vec<String> {
+    let exe = exe.canonicalize().expect("the program");
+    let all = std::fs::read_dir("/proc").expect("/proc").flatten().filter(|dir| {
+        let parent = std::fs::read_to_string(dir.path().join("status")).unwrap_or_default();
+        dir.file_name() != *program.to_string()
+            && std::fs::read_link(dir.path().join("exe")).is_ok_and(|file| file == exe)
+            && !parent.contains(&format!("\nPPid:\t{program}\n"))
+    });
+    all.map(|dir| dir.file_name().to_string_lossy().into_owned()).collect()
+}
+
 /// Answers that come at once must not be lost, however the processes take turns; and a process that is ended gives an answer, too.
 #[test]
 fn a_hundred_requests() {
@@ -475,16 +575,15 @@ fn a_hundred_requests() {
         (cmd, ended) = work.command(&exe, "ended", &script("wait"));
         let mut program = cmd.spawn().expect("it starts");
         let start = std::time::Instant::now();
-        let file = format!("/proc/{0}/task/{0}/children", program.id());
-        let children = loop {
-            let all = std::fs::read_to_string(&file).expect("the processes of the requests");
-            if all.split_whitespace().count() == 100 {
+        let all = loop {
+            let all = requests_of(&exe, program.id());
+            if all.len() == 100 {
                 break all;
             }
-            assert!(start.elapsed().as_secs() < 30, "{all}");
+            assert!(start.elapsed().as_secs() < 30, "{all:?}");
             std::thread::sleep(std::time::Duration::from_millis(10));
         };
-        assert!(std::process::Command::new("kill").arg("-9").args(children.split_whitespace()).status().expect("kill").success());
+        assert!(std::process::Command::new("kill").arg("-9").args(all).status().expect("kill").success());
         assert!(program.wait().expect("an end").success());
         assert_eq!(read(&ended, "answers"), "0 good, 100 bad");
         assert!(read(&ended, "why").contains("has ended before it had the answer"));

@@ -31,7 +31,7 @@ use std::rc::Rc;
 use vow_core::{Decl, Diag, FnDecl, FnKind, Link, Name, Sort, Span, Term};
 
 use crate::codes::*;
-use crate::globals::{former, Global, Kind};
+use crate::globals::{former, Global, Globals, Kind};
 use crate::term_util::{app, collect_globals, global, pis, var, walk};
 use crate::value::Ev;
 use crate::{group_member, hash, redeclared, sort_term, stack, structural, unfold_lemma, unfold_name, Env};
@@ -85,6 +85,15 @@ fn unelaborated(t: &Term) -> Option<&'static str> {
     found
 }
 
+/// The globals that `decl` brings, registered in an environment that has `globals` and nothing else. `None` if it is refused.
+pub(crate) fn alone(globals: Globals, decl: &Decl) -> Option<Globals> {
+    stack::on_big_stack(|| {
+        let mut env = Env { globals, ..Env::empty() };
+        assume_decl(&mut env, decl).ok()?;
+        Some(env.globals)
+    })
+}
+
 pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
     let span = decl.span();
     let name = decl.name();
@@ -96,7 +105,7 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
     }
     let mut own = BTreeSet::new();
     for n in decl.names() {
-        if env.globals.contains_key(&**n) || !own.insert(n.clone()) {
+        if env.globals.contains_key(n) || !own.insert(n.clone()) {
             return Err(redeclared(n, span));
         }
     }
@@ -135,7 +144,7 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
         if own.contains(g) {
             return Err(refuse(E_UNKNOWN_GLOBAL, span, format!("`{name}` mentions `{g}` before it is declared")));
         }
-        if !env.is_checked(g) {
+        if !env.globals.is_checked(g) {
             return Err(refuse(E_UNKNOWN_GLOBAL, span, format!("`{name}` depends on `{g}`, which is not checked")));
         }
     }
@@ -144,7 +153,7 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
             let ty = eval_type(env, span, &a.ty)?;
             let g = Global { ty, kind: Kind::Axiom, decl: Some(Rc::new(decl.clone())), checked: true };
             env.globals.insert(a.name.clone(), g);
-            env.axioms.push(a.name.clone());
+            env.has_axiom(&a.name);
         }
         Decl::Fn(f) => {
             let arity = f.params.len();
@@ -152,7 +161,7 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
             if f.decreases.is_some() && f.kind != FnKind::Total {
                 return Err(refuse(E_DECREASES, span, "only a fn may have a `decreases` measure"));
             }
-            if let Some(l) = lemma.as_ref().filter(|l| env.globals.contains_key(&***l)) {
+            if let Some(l) = lemma.as_ref().filter(|l| env.globals.contains_key(l)) {
                 return Err(redeclared(l, span));
             }
             let ty = eval_type(env, span, &pis(&f.params, false, f.ret.clone()))?;

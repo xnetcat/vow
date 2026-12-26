@@ -563,6 +563,41 @@ fn git_dependencies_are_fetched_once_hashed_and_used_offline() {
     assert_eq!(w.read("app/vow.lock"), forged);
 }
 
+/// What a package remembers of its own checks stays where it is: a fetched one has no cache, and that of its own is not part of what
+/// it is.
+#[test]
+fn a_cache_in_a_package_is_not_fetched() {
+    let w = World::new("pkg-cache");
+    w.package("lib", "lib", "", &[("lib.vow", "fn lib.two() -> i64 { 2 }\n")]);
+    let ours = |out: Out| (out.status, out.stdout, out.stderr);
+    let clean = ours(w.vow_in("lib", &["check", "lib.vow", "--no-cache"]));
+    let mut c = Command::new(vow_bin());
+    c.args(["check", "lib.vow"]).current_dir(w.path("lib")).env(vow_cli::CACHE_DIR_VAR, ".vow-cache");
+    assert_eq!(run_cmd(&mut c, Duration::from_secs(120)).status, Some(0));
+    assert!(w.path("lib/.vow-cache").is_dir());
+    for (file, text) in [(".vow-cache/.vow-size", "0"), (".vow-cache/more", "x"), ("deep/.vow-cache/v14/more", "x")] {
+        w.put(&format!("lib/{file}"), text);
+    }
+    let (url, rev) = w.publish("lib");
+    let there = w.git("lib", &["ls-files"]);
+    assert!(there.contains(".vow-cache/.vow-size") && there.contains("deep/.vow-cache/v14/more"), "{there}");
+    w.package("app", "app", "", &[("main.vow", "import \"pkg:lib/lib.vow\";\nproc main() -> i64 { io.print_i64(lib.two()); 0 }\n")]);
+    w.ok("app", &["add", "lib", "--git", &url, "--rev", &rev]);
+    assert_eq!(w.ok("app", &["run", "main.vow"]).stdout, "2\n");
+    let [dir] = &w.cached()[..] else { panic!("{:?}", w.cached()) };
+    let mut files: Vec<_> = std::fs::read_dir(dir).expect("reads").flatten().map(|f| f.file_name()).collect();
+    files.sort();
+    assert_eq!(files, ["lib.vow", "vow.pkg"]);
+    // One that is put there later is not looked at.
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    std::fs::create_dir_all(dir.join(".vow-cache/v14")).expect("mkdir");
+    std::fs::write(dir.join(".vow-cache/.vow-size"), "0").expect("write");
+    assert_eq!(w.ok("app", &["run", "main.vow"]).stdout, "2\n");
+    assert_eq!(std::fs::read(dir.join(".vow-cache/.vow-size")).expect("there"), b"0");
+    assert_eq!(ours(w.vow_in("lib", &["check", "lib.vow", "--no-cache"])), clean);
+}
+
 #[test]
 fn git_packages_cannot_reach_outside_or_carry_links() {
     let w = World::new("pkg-git-bad");

@@ -22,7 +22,8 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use vow_core::builtins::{FLOAT_PUSH, INDEXED, STD_APPEND, STD_PUSH_I64, STD_SHOW_BOOL, STR_CONCAT, UNFOLD_SUFFIX};
+use vow_core::builtins::{FLOAT_PUSH, INDEXED, STD_APPEND, STD_PUSH_I64, STD_SHOW_BOOL, STR_CONCAT};
+use vow_core::later::brings;
 use vow_core::{Decl, Diag, FnDecl, Name, RecDecl, Span, Term};
 use vow_kernel::sha256;
 
@@ -45,16 +46,20 @@ pub fn about(name: &str) -> impl Iterator<Item = &str> {
     functions.chain(itself).chain(BEHIND_A_TYPE.iter().filter_map(move |s| name.strip_suffix(s)))
 }
 
-/// For each of the names that the declaration `d` of `name` is about, whether the file `of` that name is that of `d`: the kernel takes
+/// For each of the names that the law `name` is about, whether the file `of` that name is the law's, `here`: the kernel takes
 /// `f_g` for a law about `f` from there, and which of the names it was found by is not known. `D.ext` and `m.ext` are about the type of
-/// the equation that they state; `None` if they do not state one.
-pub(crate) fn beside(name: &str, d: &Decl, of: impl Fn(&str) -> Option<u32>) -> Option<Vec<u8>> {
-    let here = d.span().file;
+/// the equation that their declaration states; `None` if it does not state one.
+pub(crate) fn beside<'a>(
+    name: &str,
+    here: u32,
+    decl: impl FnOnce() -> Option<&'a Decl>,
+    of: impl Fn(&str) -> Option<u32>,
+) -> Option<Vec<u8>> {
     let near = |n: &str| u8::from(of(n) == Some(here));
     if !name.ends_with(EXT) {
         return Some(about(name).map(near).collect());
     }
-    let mut says = match d {
+    let mut says = match decl()? {
         Decl::Fn(f) => &f.ret,
         Decl::Axiom(a) => &a.ty,
         _ => return None,
@@ -172,16 +177,6 @@ fn entry(out: &mut Vec<u8>, name: &str, h: &Hash) {
     out.extend_from_slice(h);
 }
 
-/// The names that `d` declares.
-fn declared(d: &Decl) -> Vec<Name> {
-    let mut out: Vec<Name> = d.names().cloned().collect();
-    if let Decl::Data(d) = d {
-        out.extend(d.ctors.iter().map(|c| Name::from(format!("{}.{}", d.name, c.name))));
-    }
-    out.extend(d.fns().filter(|f| f.decreases.is_some()).map(|f| Name::from(format!("{}{UNFOLD_SUFFIX}", f.name))));
-    out
-}
-
 /// `d` as the kernel has it after its body failed to check: a `fn` or `proc` whose body is a
 /// hole, which the kernel registers by its signature too, or a group of such. Others are
 /// registered by checking them again.
@@ -295,10 +290,12 @@ impl CachedEnv {
             sem: self.sem.clone(),
             spans: self.spans.clone(),
             reused: self.reused,
+            stored: self.stored,
             checked: self.checked,
             recall: self.recall.clone(),
             write: self.write,
             frees: self.frees.clone(),
+            units: self.units.clone(),
         })
     }
 
@@ -435,7 +432,7 @@ impl CachedEnv {
         for i in order {
             let Some(d) = self.recall.as_mut().and_then(|r| r.owed[i].take()) else { continue };
             if let Some(r) = &mut self.recall {
-                for n in declared(&d) {
+                for n in brings(&d) {
                     r.owed_names.remove(&n);
                 }
             }
@@ -503,21 +500,21 @@ impl CachedEnv {
         let is_law = |n: &str| about(n).any(declared_there) || BY_TYPE.contains(&n) || INDEXED.iter().any(|(_, f)| *f == n);
         let laws: Vec<Name> = decl.names().filter(|n| is_law(n)).cloned().collect();
         let file = decl.span().file;
-        for n in declared(decl) {
+        for n in brings(decl) {
             r.files.insert(n, file);
         }
         r.laws.extend(laws.into_iter().map(|n| {
-            let beside = beside(&n, decl, |of| r.files.get(of).copied());
+            let beside = beside(&n, file, || Some(decl), |of| r.files.get(of).copied());
             (n, file, text, beside)
         }));
-        for n in declared(decl) {
+        for n in brings(decl) {
             r.texts.insert(n, text);
         }
     }
 
     fn owe(&mut self, d: Decl) {
         if let Some(r) = &mut self.recall {
-            for n in declared(&d) {
+            for n in brings(&d) {
                 r.owed_names.insert(n, r.owed.len());
             }
             r.owed.push(Some(Rc::new(d)));
@@ -527,7 +524,7 @@ impl CachedEnv {
     fn unsure(&mut self, decl: &Decl, revision: Hash) {
         if let Some(r) = &mut self.recall {
             // A second declaration of a name does not replace the first.
-            for n in declared(decl).into_iter().filter(|n| !self.sem.contains_key(n)) {
+            for n in brings(decl).into_iter().filter(|n| !self.sem.contains_key(n)) {
                 r.unsure.entry(n).or_insert(revision);
             }
         }

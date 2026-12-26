@@ -559,8 +559,8 @@ fn derived_functions() {
         found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string()).collect::<Vec<_>>()
     };
     assert_eq!(labels("(eq, cmp, show)", "(|)"), vow_syntax::DERIVE_WORDS);
-    assert_eq!(labels("(eq, cmp, show)", "(eq, |, show)"), ["free", "clone", "cmp", "hash", "json", "gen"]);
-    assert_eq!(labels("(eq, cmp, show)", "(eq, s|"), ["show"]);
+    assert_eq!(labels("(eq, cmp, show)", "(eq, |, show)"), ["free", "clone", "cmp", "hash", "json", "gen", "schema"]);
+    assert_eq!(labels("(eq, cmp, show)", "(eq, s|"), ["show", "schema"]);
     let functions = labels("Point.eq(p, Point.point(1, 2))", "Point.|");
     assert_eq!(functions.iter().filter(|f| ["eq", "cmp", "show", "point"].contains(&f.as_str())).count(), 4, "{functions:?}");
     assert!(!functions.iter().any(|f| f == "clone"), "{functions:?}");
@@ -1490,6 +1490,13 @@ fn what_an_action_changes_checks() {
         ("fn g() -> i64 { 1 }\nfn f() -> i64 { g + g }\n", Some("fn g() -> i64 { 1 }\nfn f() -> i64 { g() + g }\n")),
         ("fn f() -> S { S.none() }\n", Some("fn f() -> S { S.none }\n")),
         ("fn f(s: S) -> i64 { match s { S.none => 1, _ => 2 } }\n", Some("fn f(s: S) -> i64 { match s { none => 1, _ => 2 } }\n")),
+        // `none` is a constructor of the type of the field, and `size` a constant: neither can be a variable of a pattern.
+        (
+            "const size: i64 = 3;\ntype O { some(none: S, size: i64, k: i64), nothing }\nfn f(o: O) -> i64 { match o { nothing => 0 } }\n",
+            Some(
+                "const size: i64 = 3;\ntype O { some(none: S, size: i64, k: i64), nothing }\nfn f(o: O) -> i64 { match o { nothing => 0, some(none1, size1, k) => ? } }\n",
+            ),
+        ),
     ];
     for (text, expected) in cases {
         let text = format!("{shape}{text}");

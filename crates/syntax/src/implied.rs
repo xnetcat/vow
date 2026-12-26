@@ -312,7 +312,7 @@ pub type Names = Rc<[String]>;
 
 /// What is known of the declarations of an item: what calls of each may leave out, and the names of
 /// its parameters.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Own {
     pub implied: Vec<(String, Implied)>,
     pub names: Vec<(String, Names)>,

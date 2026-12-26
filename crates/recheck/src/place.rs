@@ -21,7 +21,7 @@ impl Checker<'_> {
     /// without parameters: a part of the program.
     fn projection_arity(&self, h: &Term) -> Option<usize> {
         let Term::Global { name, .. } = h else { return None };
-        let g = self.m.g.get(&**name)?;
+        let g = self.m.g.get(name)?;
         match g.kind {
             Kind::Fn { constant: true, .. } => Some(0),
             Kind::Fn { arity, .. } | Kind::Proc { arity, .. } | Kind::BuiltinFn { arity } if g.lends.is_some() => Some(arity),

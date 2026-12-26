@@ -1,0 +1,244 @@
+// One thing at a time that the databases of the library must do: `cases NAME PATH`.
+import "std/sqlite.vow";
+import "std/postgres.vow";
+import "std/kv.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/io.vow";
+
+proc said(what: Str, r: sql.Count) {
+  match r {
+    ok(n) => print_line($"{what}: {n}"),
+    error(e) => {
+      let s = sql.message(e);
+      print_line($"{what}: {s}");
+      Str.drop(s)
+    },
+  }
+  Str.drop(what)
+}
+
+proc run(ref c: sql.Conn, ref q: Str) {
+  match sql.script(c, q) {
+    ok => Unit.unit,
+    error(e) => said(Str.clone(q), sql.Count.error(e)),
+  }
+}
+
+proc ask(ref c: sql.Conn, ref q: Str) { said(Str.clone(q), sql.number(c, q, sql.none())) }
+
+proc stored(what: Str, d: kv.Done) {
+  match d {
+    ok => print_line($"{what}: ok"),
+    error(e) => {
+      let s = kv.message(e);
+      print_line($"{what}: {s}");
+      Str.drop(s)
+    },
+  }
+  Str.drop(what)
+}
+
+// A step that breaks a rule of the schema has not run, whatever the error is called.
+proc steps(ref c: sql.Conn) {
+  let v = sql.then(
+    sql.steps(), "users",
+    "create table users(id bigint, email text); insert into users values (1, 'a@x'), (2, 'a@x')"
+  );
+  let v = sql.then(v, "one email", "create unique index email on users(email)");
+  let v = sql.then(v, "orders", "create table orders(id bigint)");
+  said("migrate", sql.migrate(c, v));
+  ask(c, "select count(*) from vow_migrations")
+}
+
+// What several processes do at once.
+proc together(ref c: sql.Conn) {
+  run(c, "pragma busy_timeout=60000");
+  let v = sql.then(sql.steps(), "one", "create table h(n int); insert into h values (0)");
+  let v = sql.then(v, "two", "update h set n = n + 1");
+  let v = sql.then(v, "three", "update h set n = n + 10");
+  match sql.migrate(c, v) {
+    ok(n) => print_line("migrated"),
+    error(e) => said("migrate", sql.Count.error(e)),
+  }
+}
+
+proc put(ref c: sql.Conn, x: f64) -> sql.Count {
+  sql.exec(c, "insert into t(x) values (?)", sql.bind(sql.none(), sql.of_real(x)))
+}
+
+// What is not a number is null: an index has no place for it.
+proc nan(ref c: sql.Conn) {
+  run(c, "create table t(id integer primary key, x real); create unique index i on t(x)");
+  for i in 0..9 {
+    said($"put {i}", put(c, if i64.rem(i, 4) == 3 { f64.div(0.0, 0.0) } else { f64.from_i64(i) }))
+  }
+  ask(c, "select count(*) from t where x is null");
+  ask(c, "select count(*) from t where x < 100");
+  run(c, "create table n(x real not null)");
+  said(
+    "not null",
+    sql.exec(c, "insert into n values (?)", sql.bind(sql.none(), sql.of_real(f64.div(0.0, 0.0))))
+  );
+  let r = sql.one(c, "pragma integrity_check", sql.none());
+  match r {
+    ok(v) => {
+      let s = sql.Value.show(v);
+      print_line(Str.clone(s));
+      Str.drop(s);
+      sql.Value.free(v)
+    },
+    error(e) => said("check", sql.Count.error(e)),
+  }
+}
+
+proc mode(ref path: Str, end: Str) {
+  let p = Str.concat(Str.clone(path), end);
+  match fs.metadata(p) {
+    ok(kind, size, mode, modified) => print_line(
+      $"{end} {i64.shr_u(mode, 6)}{i64.and(i64.shr_u(mode, 3), 7)}{i64.and(mode, 7)}"
+    ),
+    error(code) => Unit.unit,
+  }
+  Str.drop(p);
+  Str.drop(end)
+}
+
+// The files beside a database that is being written are for the same people.
+proc modes(ref c: sql.Conn, ref path: Str) {
+  run(c, "pragma cache_size=5; begin immediate; insert into t select x + 100 from t");
+  mode(path, "");
+  mode(path, "-journal");
+  mode(path, "-wal");
+  run(c, "rollback")
+}
+
+// A store on a disk that loses what was not synced.
+proc later() {
+  let w = disk.world();
+  match kv.open_on(disk.fake(w, "s")) {
+    error(e) => stored("open", kv.Done.error(e)),
+    ok(db) => {
+      for i in 0..5 {
+        let k = $"{i}";
+        stored($"later {i}", kv.write_later(db, kv.set(kv.batch(), k, "v")));
+        Str.drop(k)
+      }
+      // Nothing more to write, but what was written before has to stay.
+      stored("nothing", kv.write(db, kv.batch()));
+      disk.crash(w, 6);
+      // The computer was off: this handle leads nowhere.
+      stored("the old handle", kv.put(db, "x", "y"));
+      kv.close(db)
+    },
+  }
+  match kv.open_on(disk.fake(w, "s")) {
+    error(e) => stored("open", kv.Done.error(e)),
+    ok(db) => {
+      print_line($"{kv.count(db)} keys");
+      kv.close(db)
+    },
+  }
+  disk.world_drop(w)
+}
+
+// Values that one write or one read of the system may cut into pieces, and a read that asks for more than there is.
+proc big(ref path: Str) {
+  let v = for i in 0..19 with s: Str = "0123456789" { std.append(s, Str.clone(s)) };
+  match kv.open(path) {
+    error(e) => stored("open", kv.Done.error(e)),
+    ok(db) => {
+      stored("put", kv.put(db, "big", v));
+      match kv.get(db, "big") {
+        some(s) => {
+          print_line($"{Str.len(s)} bytes, the same: {s == v}");
+          Str.drop(s)
+        },
+        none => print_line("none"),
+        error(e) => stored("get", kv.Done.error(e)),
+      }
+      kv.close(db)
+    },
+  }
+  Str.drop(v);
+  let opened(d, file) = disk.open(disk.real("few"), "", true);
+  match file {
+    error(code) => print_line("not opened"),
+    ok(f) => {
+      match disk.write(d, f, 0, "abcdef") {
+        ok => Unit.unit,
+        error(code) => print_line("not written"),
+      }
+      for i in 0..4 {
+        let n = if i == 0 {
+          3
+        } else if i == 1 {
+          1073741825
+        } else if i == 2 {
+          4294967299
+        } else {
+          9223372036854775807
+        };
+        match disk.read(d, f, 1, n) {
+          ok(s) => {
+            print_line($"{n}: {s}");
+            Str.drop(s)
+          },
+          error(code) => print_line($"{n}: error {code}"),
+        }
+      }
+    },
+  }
+  disk.drop(d)
+}
+
+proc with_conn(ref name: Str, ref path: Str, r: sql.Opened) -> i64 {
+  match r {
+    error(e) => {
+      said("open", sql.Count.error(e));
+      1
+    },
+    ok(c) => {
+      if name == "steps" { steps(c) }
+      if name == "together" { together(c) }
+      if name == "nan" { nan(c) }
+      if name == "modes" { modes(c, path) }
+      sql.close(c);
+      0
+    },
+  }
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let name = text.nth(args, 0, "");
+  let path = text.nth(args, 1, "");
+  text.drop_list(args);
+  let r = if name == "later" {
+    later();
+    0
+  } else if name == "big" {
+    big(path);
+    0
+  } else if name == "empty" {
+    match kv.open(path) {
+      error(e) => {
+        stored("open", kv.Done.error(e));
+        1
+      },
+      ok(db) => {
+        kv.close(db);
+        0
+      },
+    }
+  } else if text.starts_with(path, "postgres:") {
+    with_conn(name, path, postgres.open(path))
+  } else {
+    with_conn(
+      name, path, if path == "" { sql.Opened.ok(sqlite.memory()) } else { sqlite.open(path) }
+    )
+  };
+  Str.drop(name);
+  Str.drop(path);
+  r
+}

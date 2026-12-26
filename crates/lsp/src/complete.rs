@@ -12,7 +12,7 @@ use vow_core::builtins::{SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL, UNFOLD_SUFFI
 use vow_kernel::Look;
 use vow_syntax::{tree_text, Derived, Tok, Token, C_WORDS, DERIVE_WORDS, GOT};
 
-use crate::names::{derived, Names, Role, SiteKind, UseKind};
+use crate::names::{derived, Binder, Names, Role, SiteKind, UseKind};
 use crate::outline::{self, range};
 use crate::program::{FileView, Made, Target, View};
 use crate::session::{one_line, written, Session, Stop, Stopped};
@@ -625,12 +625,37 @@ pub fn constructors(view: &View, data: &str) -> Vec<(String, Completion)> {
     let sites = names.sites.iter().enumerate().filter(|(_, c)| c.kind == SiteKind::Constructor && c.item == item);
     let all = sites.map(|(i, c)| {
         let name = names.text[c.at.clone()].to_string();
-        let fields: Vec<&str> = names.binders.iter().filter(|b| b.role == Role::Field(i)).map(|b| b.name.as_str()).collect();
+        let fields = pattern_names(view, names, i);
         let label = if fields.is_empty() { name.clone() } else { format!("{name}({})", fields.join(", ")) };
         let detail = one_line(&names.text[c.whole.clone()]);
         (name, Completion { label, kind: Kind::Site(SiteKind::Constructor), detail, comment: String::new() })
     });
     all.collect()
+}
+
+/// The variables of a pattern for the constructor at the site `ctor` of `names`: the names of its fields, and a number after a name
+/// that a pattern may not have there, since it is a constant (E0128) or a constructor of the type of the field (E2083).
+fn pattern_names(view: &View, names: &Names, ctor: usize) -> Vec<String> {
+    let fields: Vec<&Binder> = names.binders.iter().filter(|b| b.role == Role::Field(ctor)).collect();
+    let refused = |b: &Binder, name: &str| {
+        let is = |site: Option<(usize, usize)>, kind| site.is_some_and(|(f, s)| view.files[f].names.sites[s].kind == kind);
+        let declared = |name: &str| view.files.iter().enumerate().find_map(|(f, v)| Some((f, v.names.declared_index(name)?)));
+        let ty = names.typed(b.at.end);
+        let data = ty.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).next().unwrap_or_default();
+        // The constructor stands alone: what follows its name is no list of fields.
+        let alone = |(f, s): (usize, usize)| view.files[f].names.sites[s].whole == view.files[f].names.sites[s].at;
+        let ctor = declared(&format!("{data}.{name}"));
+        is(declared(name), SiteKind::Const) || (is(ctor, SiteKind::Constructor) && ctor.is_some_and(alone))
+    };
+    let named = |b: &&Binder| {
+        let free = |n: &String| !refused(b, n) && fields.iter().all(|o| o.name != *n);
+        if refused(b, &b.name) {
+            (1..).map(|i| format!("{}{i}", b.name)).find(free).unwrap_or_default()
+        } else {
+            b.name.clone()
+        }
+    };
+    fields.iter().map(named).collect()
 }
 
 /// The fields of `data`, if it has one constructor.

@@ -5,7 +5,6 @@
   line. `vow effects` and the `allow` lines count it for the package that has the `derive`. `docs/DERIVE.md` says how to write one.
 - Options behind fields, constructors and types: `port: i64 @default(8080)`. An option that nothing reads is an error (`E1089`).
 - `derive (json)` reads `@rename("userId")`, `@omit_empty` and `@default(5)`.
-- A pattern variable with the name of its own field is no longer an error (`E2083`) in every case where it was one by mistake.
 - `vow expand` writes `for x in v[i].f` in full as a program that checks. For a type that a `derive` of the program reads it leaves the parts that this
   `derive` may say as they are.
 
