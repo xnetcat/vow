@@ -1,0 +1,3 @@
+package vsort
+version 0.1.0
+allow read-files write-files environment arguments clock threads input output

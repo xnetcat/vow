@@ -1,0 +1,3 @@
+// Which files a tool looks at: directories, `.gitignore` and globs. For the tools in this directory.
+package walk
+version 0.1.0

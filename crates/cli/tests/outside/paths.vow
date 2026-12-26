@@ -1,0 +1,30 @@
+// Where the program runs, and for each argument the path without links and where the link leads.
+import "std/env.vow";
+import "std/fs.vow";
+
+proc show(r: io.Text) {
+  match r {
+    ok(s) => std.print_line(s),
+    error(code) => std.print_line($"error {code}"),
+  }
+}
+
+proc main() -> i64 {
+  show(fs.current_dir());
+  match env.args() {
+    error(code) => code,
+    ok(v) => {
+      loop (v: text.List = v) -> i64 {
+        match v {
+          nil => break(0),
+          cons(path, rest) => {
+            show(fs.real_path(path));
+            show(fs.read_link(path));
+            Str.drop(path);
+            continue(rest)
+          },
+        }
+      }
+    },
+  }
+}
