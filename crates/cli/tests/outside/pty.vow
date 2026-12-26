@@ -1,0 +1,192 @@
+// `std/pty.vow` and `std/term.vow`: a program in a terminal, what it is told, and that the terminal is what it was after every end.
+// The arguments: what to do, and the path of `held.vow` or `hold.vow` built.
+import "std/env.vow";
+import "std/pty.vow";
+
+const LONG: i64 = 60000000000;
+
+proc modes(ref p: pty.Pty) {
+  let s = $"screen {vt.mode(p.screen, 1049)}, mouse {vt.mode(p.screen, 1003)}, cursor {vt.mode(p.screen, 25)}, paste {vt.mode(p.screen, 2004)}, wraps {vt.mode(p.screen, 7)}, keys {p.screen.keys}";
+  print_line(s);
+  Str.drop(s)
+}
+
+proc show(ref p: pty.Pty) {
+  let s = vt.show(p.screen);
+  std.print(s);
+  modes(p)
+}
+
+proc sh(script: Str, held: Str) -> pty.Pty {
+  match pty.start(process.arg(process.shell(script), held), 60, 20) {
+    ok(p) => p,
+    error(code) => {
+      print_line($"error {code}");
+      process.exit(pty.Pty, 1)
+    },
+  }
+}
+
+proc events(ref held: Str) {
+  let p = sh("\"$1\"; echo \"it ends with $?\"", Str.clone(held));
+  let p = pty.wait_text(p, "size", LONG);
+  show(p);
+  pty.press(p, "Ctrl+c");
+  pty.press(p, "Alt+Shift+x");
+  pty.press(p, "ArrowUp");
+  pty.press(p, "F5");
+  pty.write(p, "é日\xffz");
+  pty.paste(p, "one\ntwo\x1b[201~x");
+  pty.click(p, 3, 4);
+  pty.press(p, "Escape");
+  let p = pty.wait_text(p, "Escape", LONG);
+  let p = pty.resize(p, 70, 22);
+  let p = pty.wait_text(p, "size(70", LONG);
+  show(p);
+  pty.press(p, "q");
+  let p = pty.wait_text(p, "ends", LONG);
+  show(p);
+  print_line(pty.finish(p, LONG))
+}
+
+// The script says how it went and reads a line, so that the next program does not cover the words.
+proc said(p: pty.Pty, ref word: Str) -> pty.Pty {
+  let good = $"{word} good";
+  let p = pty.wait_text(p, good, LONG);
+  let so = vt.has(p.screen, good);
+  Str.drop(good);
+  print_line($"{word} {so}");
+  if so {
+    // Who waits too long for this program sees how far it came.
+    io.flush();
+    pty.press(p, "Enter");
+    p
+  } else {
+    // What comes after it would only wait as long again.
+    show(p);
+    print_line(pty.finish(p, 1));
+    process.exit(pty.Pty, 1)
+  }
+}
+
+proc quit(p: pty.Pty, ref word: Str) -> pty.Pty {
+  let p = pty.wait_text(p, "size", LONG);
+  pty.press(p, "q");
+  said(p, word)
+}
+
+// However it ends, and wherever its input and output lead, the terminal reads as it did before, and shows it. macOS has a bit
+// (`PENDIN`, 0x20000000) that says that there is something to read, which `stty` prints with the others.
+proc ends(ref held: Str) {
+  let p = sh(
+    "ulimit -c 0; read_modes() { stty -g </dev/tty | sed 's/lflag=2000*/lflag=/'; }; a=$(read_modes); same() { [ \"$a\" = \"$(read_modes)\" ]; }; check() { i=0; until same || [ $i = 500 ]; do sleep 0.02; i=$((i+1)); done; same && echo \"$1 good\" || echo \"$1 BAD\"; read -r x; }; for s in close end deep; do \"$1\" $s 2>/dev/null; check $s; done; for s in KILL TERM ABRT SEGV HUP; do { \"$1\" & p=$!; while same; do sleep 0.02; done; kill -$s $p; wait $p; } 2>/dev/null; check $s; done; x=$(\"$1\" end); check output; \"$1\" end </dev/null; check input; { \"$1\" </dev/null >/dev/null & p=$!; while same; do sleep 0.02; done; kill -KILL $p; wait $p; } 2>/dev/null; check both; echo over",
+    Str.clone(held)
+  );
+  let p = quit(p, "close");
+  let p = quit(p, "end");
+  let p = quit(p, "deep");
+  let p = said(p, "KILL");
+  let p = said(p, "TERM");
+  let p = said(p, "ABRT");
+  let p = said(p, "SEGV");
+  let p = said(p, "HUP");
+  let p = quit(p, "output");
+  let p = quit(p, "input");
+  let p = said(p, "both");
+  let p = pty.wait_text(p, "over", LONG);
+  modes(p);
+  print_line(pty.finish(p, LONG))
+}
+
+// `hold.vow`, whose path `held` is here: by several threads at once, with a full pipe for the last words, and with an output that is gone.
+// `PENDIN` does not count here either: macOS sets it whenever a program goes back from single keys to lines.
+proc holds(ref held: Str) {
+  let p = sh(
+    "read_modes() { stty -g </dev/tty | sed 's/lflag=2000*/lflag=/'; }; a=$(read_modes); same() { [ \"$a\" = \"$(read_modes)\" ]; }; check() { [ \"$2\" = \"$3\" ] && same && echo \"$1 good\" || echo \"$1 BAD $2\"; read -r x; stty \"$a\"; }; \"$1\" race; check race $? 0; d=$(mktemp -d); mkfifo \"$d/p\"; exec 3<>\"$d/p\"; \"$1\" full >&3; check full $? 0; exec 3>&-; rm -r \"$d\"; i=0; while [ $i -lt 20 ] && same; do \"$1\" broken 2>/dev/null | true; i=$((i+1)); done; check broken $i 20; echo over",
+    Str.clone(held)
+  );
+  let p = said(p, "race");
+  let p = said(p, "full");
+  let p = said(p, "broken");
+  let p = pty.wait_text(p, "over", LONG);
+  print_line(pty.finish(p, LONG))
+}
+
+// A terminal of one cell, and bytes that are nothing.
+proc small(ref held: Str) {
+  // The program is told of as many columns and rows as `vt.Screen` has.
+  match pty.start(process.shell("stty size; read x; stty size; read x"), 0, 100000) {
+    error(code) => print_line(code),
+    ok(p) => {
+      let p = pty.resize(pty.wait_text(p, "1", LONG), 60, 5);
+      let p = pty.resize(p, 100000, 3);
+      pty.press(p, "Enter");
+      let want = $"{p.screen.now.rows} {p.screen.now.columns}";
+      let p = pty.wait_text(p, want, LONG);
+      print_line($"{vt.has(p.screen, want)}");
+      Str.drop(want);
+      pty.press(p, "Enter");
+      print_line(pty.finish(p, LONG))
+    },
+  }
+  match pty.start(process.command(Str.clone(held)), 1, 1) {
+    error(code) => print_line(code),
+    ok(p) => {
+      let p = pty.settle(p, 300000000);
+      pty.write(
+        p,
+        "\x1b[\x1b]\x1b[999999999999999999999;;;:::~\x1b[<9999999999999999;-1;M\x00\xff\xfe\x1b[M\x1b[200~never\x1b\x1b\x1b[A\x1bO",
+      );
+      let p = pty.settle(p, 1500000000);
+      let p = pty.resize(p, 100, 30);
+      let p = pty.wait_text(p, "size", LONG);
+      print_line($"{vt.has(p.screen, "size(100, 30)")}");
+      pty.write(p, "q");
+      print_line(pty.finish(p, LONG))
+    },
+  }
+}
+
+// The terminal goes away.
+proc gone(ref held: Str) {
+  match pty.start(process.command(Str.clone(held)), 30, 10) {
+    error(code) => print_line(code),
+    ok(p) => {
+      let p = pty.wait_text(p, "size", LONG);
+      let pty(outside, child, screen, over) = p;
+      vt.Screen.free(screen);
+      io.close(outside);
+      let s = task.new_for(LONG);
+      match process.wait_until(child, s) {
+        // Whoever begins a session is told with a signal, others by reading.
+        ended(e) => print_line(e == process.End.killed(1) || e == process.End.exited(4)),
+        running(c) => {
+          print_line("still there");
+          process.stop(c, 1);
+        },
+      }
+      task.drop(s)
+    },
+  }
+}
+
+proc main() -> i64 {
+  match env.args() {
+    ok(l) => {
+      let v = text.to_vec(l);
+      if vec.len(v) == 2 {
+        match v[0] {
+          "events" => events(v[1]),
+          "ends" => ends(v[1]),
+          "holds" => holds(v[1]),
+          "small" => small(v[1]),
+          "gone" => gone(v[1]),
+          _ => Unit.unit,
+        }
+      }
+      vec.free_all(v, Str.drop)
+    },
+    error(code) => Unit.unit,
+  }
+  0
+}

@@ -195,7 +195,7 @@ pub fn apply(src: &str, within: Span, changes: &[&Change], found: &dyn Fn(Span, 
         long => (e.span.start, 2, 0, u32::MAX - long),
     });
     let edits: Vec<&Edit> = edits.into_iter().map(|(_, e)| e).collect();
-    render(src, within, &edits, found)
+    render(src, within, &edits, &edits, found)
 }
 
 /// Writes `pieces` to `out`. `source` gives the text of a part of the source `src` with its changes.
@@ -214,7 +214,7 @@ fn write(
             Piece::New(new) => new.write(out, src, source, &Taken::read(&found(new.at, Slot::With)?)?)?,
             Piece::Field(new, field) => {
                 let text = found(new.at, Slot::With)?;
-                match new.old(src, Taken::read(&text)?.how) {
+                match new.old(source, Taken::read(&text)?.how)? {
                     Some(old) => out.push_str(&format!("{old}.{field}")),
                     None => out.push_str(&binder(src, field, &new.new)),
                 }
@@ -231,18 +231,19 @@ fn write(
 }
 
 impl New {
-    /// What the old value is called in the call, and `None` where a match gives its fields names.
-    fn old(&self, src: &str, how: &str) -> Option<String> {
-        match how {
+    /// What the old value is called in the call, and `None` inside where a match gives its fields names. The value may be a
+    /// field of one that a `with` around this one takes apart, and is called as that says then.
+    fn old(&self, source: &mut dyn FnMut(Span) -> Option<String>, how: &str) -> Option<Option<String>> {
+        Some(match how {
             "parts" => None,
-            "place" if !self.always => src.get(self.value.start as usize..self.value.end as usize).map(String::from),
+            "place" if !self.always => Some(source(self.value)?),
             _ => Some(self.name.clone()),
-        }
+        })
     }
 
     fn write(&self, out: &mut String, src: &str, source: &mut dyn FnMut(Span) -> Option<String>, taken: &Taken) -> Option<()> {
         let [(ctor, call, fields)] = taken.ctors.as_slice() else { return None };
-        let old = self.old(src, taken.how);
+        let old = self.old(source, taken.how)?;
         let first = self.always || taken.how == "value";
         if first {
             out.push_str(&format!("{{ let {} = {}; ", self.name, source(self.value)?));
@@ -297,13 +298,14 @@ impl Other {
     }
 }
 
-fn render(src: &str, within: Span, edits: &[&Edit], found: &dyn Fn(Span, Slot) -> Option<String>) -> Option<String> {
+/// The bytes `within` with those of the `edits` that are in them. `all` are those of the whole text.
+fn render(src: &str, within: Span, edits: &[&Edit], all: &[&Edit], found: &dyn Fn(Span, Slot) -> Option<String>) -> Option<String> {
     let mut out = String::new();
     let mut at = within.start;
     // The last piece of the source that was moved: what belongs to its end is with it.
     let mut moved: Option<Span> = None;
     let first = edits.partition_point(|e| e.span.start < within.start);
-    for (i, e) in edits.iter().enumerate().skip(first) {
+    for e in edits.iter().skip(first) {
         let (start, end) = (e.span.start, e.span.end);
         if start > within.end || (start == within.end && e.after.is_none() && within.start < within.end) {
             break;
@@ -322,15 +324,18 @@ fn render(src: &str, within: Span, edits: &[&Edit], found: &dyn Fn(Span, Slot) -
         }
         out.push_str(src.get(at as usize..start as usize)?);
         let mut source = |s: Span| {
-            // All of it lies in what this edit takes away or outside of every edit, so this ends.
-            let own: Vec<&Edit> = edits
+            // All of it lies in what this edit takes away or outside of every edit, so this ends. The old value of a `with` lies
+            // before the new ones, in which a field of it is read: what is changed there is not among `edits`.
+            let near = if within.start <= s.start && s.end <= within.end { edits } else { all };
+            let own: Vec<&Edit> = near
                 .iter()
-                .enumerate()
-                .filter(|(j, o)| *j != i && o.span.start >= s.start && o.span.end <= s.end && o.after.is_none_or(|from| s.start <= from))
-                .map(|(_, o)| *o)
+                .filter(|o| {
+                    !std::ptr::eq(**o, *e) && o.span.start >= s.start && o.span.end <= s.end && o.after.is_none_or(|from| s.start <= from)
+                })
+                .copied()
                 .collect();
             moved = Some(s);
-            render(src, s, &own, found)
+            render(src, s, &own, all, found)
         };
         write(&mut out, src, &e.by, &mut source, found)?;
         at = end;
