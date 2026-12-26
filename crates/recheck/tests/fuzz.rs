@@ -28,7 +28,7 @@ use std::rc::Rc;
 use common::terms::*;
 use common::*;
 use vow_core::builtins::REFINED;
-use vow_core::{Decl, Mult, Name, Span, Term, TermRef};
+use vow_core::{Decl, FnDecl, FnKind, Mult, Name, Span, Term, TermRef};
 use vow_kernel::Env;
 use vow_recheck::Rechecker;
 
@@ -72,7 +72,7 @@ fn decl_group(d: &Decl) -> Vec<(Name, usize)> {
             v.extend(x.ctors.iter().map(|c| (Name::from(format!("{}.{}", x.name, c.name)), 1)));
             v
         }
-        Decl::Fn(f) if f.kind == vow_core::FnKind::Total => vec![(f.name.clone(), 2)],
+        Decl::Fn(f) if f.kind == FnKind::Total => vec![(f.name.clone(), 2)],
         Decl::Fn(f) => vec![(f.name.clone(), 3)],
         Decl::Rec(_) => d.names().map(|n| (n.clone(), 3)).collect(),
         Decl::Extern(e) if e.kind == vow_core::FnKind::Total => vec![(e.name.clone(), 2)],
@@ -593,7 +593,13 @@ fn campaign_with(programs: Vec<Program>, ops: &'static [&'static str], n: usize,
                             kc.sort();
                             kc.dedup();
                             // Ownership (E25xx, LANGUAGE.md 7.2) is out of the rechecker's scope.
-                            let class = if kc.iter().all(|c| c.starts_with("E25")) { "ownership-only" } else { "rechecker-accepts-only" };
+                            let class = if kc.iter().all(|c| c.starts_with("E25")) {
+                                "ownership-only"
+                            } else if k.iter().all(type_for_own) {
+                                "type-for-own"
+                            } else {
+                                "rechecker-accepts-only"
+                            };
                             rep.note(format!("{class} [{op}] kernel:{}", kc.join(",")), format!("{} {k:?}", sample()));
                         }
                     }
@@ -630,9 +636,15 @@ fn print(rep: &Report) {
     }
 }
 
-/// Unexplained disagreements: everything except the kernel recomputing an annotation or writing a proof.
+/// Whether the kernel only misses that a type of sort `Type` is not one of sort `Own`. It takes the first for the second in
+/// an argument alone, and the rechecker everywhere, on purpose: see `type_for_own` in its `check.rs` and LANGUAGE.md 7.1.
+fn type_for_own(d: &vow_core::Diag) -> bool {
+    d.code == "E2002" && d.notes.iter().map(|n| &**n).eq(["expected: Own", "actual: Type"])
+}
+
+/// Unexplained disagreements: everything except the kernel recomputing an annotation or writing a proof, and `Type` for `Own`.
 fn unexplained(rep: &Report) -> Vec<String> {
-    let known = ["kernel-recomputes", "kernel-proves", "ownership-only"];
+    let known = ["kernel-recomputes", "kernel-proves", "ownership-only", "type-for-own"];
     rep.classes.keys().filter(|c| !known.iter().any(|k| c.starts_with(k))).cloned().collect()
 }
 
@@ -672,6 +684,39 @@ fn a_refinement_where_a_number_was() {
         written
     });
     assert!(written > 0, "no variable of `Moved` became a value of a refinement");
+}
+
+/// A type of sort `Type` where one of sort `Own` was asked for is the one thing that only the rechecker takes. The other way
+/// round both refuse it.
+#[test]
+fn a_type_where_one_that_is_owned_was_asked_for() {
+    let programs: Vec<Program> = corpus().into_iter().filter(|p| p.name == "std").collect();
+    vow_kernel::with_big_stack(move || {
+        let (mut env, mut rc) = (Env::new(), Rechecker::new());
+        for d in &elaborate(&programs[0]).expect("std is right").decls {
+            env.check_decl(d).expect("the kernel accepts it");
+            rc.add(d).expect("the rechecker accepts it");
+        }
+        let mut both = |name: &str, ret: Term, body: &str| {
+            let d = Decl::Fn(FnDecl {
+                member: None,
+                kind: FnKind::Total,
+                name: name.into(),
+                params: vec![],
+                ret: mk(ret),
+                body: mk(Term::Global { name: body.into(), span: Span::NONE }),
+                export: false,
+                constant: false,
+                decreases: None,
+                span: Span::NONE,
+            });
+            (env.check_decl(&d).expect_err("the kernel refuses it"), rc.add(&d).is_ok())
+        };
+        let (kernel, mine) = both("F", Term::Own { span: Span::NONE }, "i64");
+        assert!(kernel.iter().all(type_for_own) && mine, "{kernel:?}");
+        let (kernel, mine) = both("G", Term::Type { level: 0, span: Span::NONE }, "Str");
+        assert!(!kernel.iter().any(type_for_own) && !mine, "{kernel:?}");
+    });
 }
 
 #[test]

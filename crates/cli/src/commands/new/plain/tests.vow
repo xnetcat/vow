@@ -1,0 +1,4 @@
+// Run with `vow test`.
+import "NAME.vow";
+
+proc test.answer() -> Bool { NAME.answer() == 42 }

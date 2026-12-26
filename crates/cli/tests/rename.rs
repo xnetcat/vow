@@ -77,6 +77,13 @@ const USES_LAW: &str = "import \"a.vow\";\nfn use(l: L, x: i64) -> Eq(Bool, 0 - 
 const SERVICE: &str = "proc real(x: i64) -> i64 { x }\nservice S { get(x: i64) -> i64 = real }\n";
 const MINE: &str = "proc mine.get(k: i64, x: i64) -> i64 { k + x }\n";
 const PROVIDES: &str = "import \"s.vow\";\nimport \"m.vow\";\nproc main() -> i64 { provide S = mine(3) { S.get(4) } }\n";
+/// It writes a function, one for each constructor, and one that shows the name of the type.
+const WRITES: &str = "import \"std/derive.vow\";
+proc w.derive(ref d: derive.Data) -> derive.Made {
+  let all = for c in d.ctors with s: Str = \"\" { std.append(s, $\"fn {d.name}.is_{c.name}(x: {d.name}) -> Bool {{ match x {{ {c.name} => true, _ => false }} }}\\n\") };
+  derive.Made.made(\"\", std.append(all, $\"fn {d.name}.size(by: i64) -> i64 {{ by }}\\nfn {d.name}.name() -> Str {{ \\\"{d.name}\\\" }}\\n\"))
+}
+";
 const MANIFEST: &str = "package geom\nversion 0.1.0\n";
 
 const RANK: &str = "interface Rank(T: Own) {
@@ -435,6 +442,42 @@ fn what_is_found_by_its_name() {
             files: &[("a.vow", "const server.port: i64 = 80;\nfn f(|x: i64) -> i64 { x + server.port }\n")],
             new: "server",
             expected: Err("`server` means something else in `f`"),
+        },
+        Case {
+            what: "a type takes along what a `derive` of the program makes for it",
+            files: &[("w.vow", WRITES), ("a.vow", "import \"w.vow\";\ntype |Shop { open, shut } derive (eq, w)\n"), ("b.vow", "import \"a.vow\";\nfn f(n: i64) -> i64 { Shop.size(by = n) }\nfn g(x: Shop) -> Bool { Shop.is_open(x) }\n")],
+            new: "Store",
+            expected: Ok(&[("Shop", "Store")]),
+        },
+        Case {
+            what: "from where that is used",
+            files: &[("w.vow", WRITES), ("a.vow", "import \"w.vow\";\ntype Shop { open, shut } derive (eq, w)\n"), ("b.vow", "import \"a.vow\";\nfn f(n: i64) -> i64 { |Shop.size(by = n) }\nfn g(x: Shop) -> Bool { Shop.is_open(x) }\n")],
+            new: "Store",
+            expected: Ok(&[("Shop", "Store")]),
+        },
+        Case {
+            what: "a function that a `derive` of the program makes",
+            files: &[("w.vow", WRITES), ("a.vow", "import \"w.vow\";\ntype Shop { open, shut } derive (eq, w)\n"), ("b.vow", "import \"a.vow\";\nfn f(n: i64) -> i64 { Shop.|size(by = n) }\nfn g(x: Shop) -> Bool { Shop.is_open(x) }\n")],
+            new: "length",
+            expected: Err("`derive (w)` of `Shop` writes `size`: its name comes from there"),
+        },
+        Case {
+            what: "its parameter",
+            files: &[("w.vow", WRITES), ("a.vow", "import \"w.vow\";\ntype Shop { open, shut } derive (eq, w)\n"), ("b.vow", "import \"a.vow\";\nfn f(n: i64) -> i64 { Shop.size(|by = n) }\nfn g(x: Shop) -> Bool { Shop.is_open(x) }\n")],
+            new: "times",
+            expected: Err("`derive (w)` of `Shop` writes `by`: its name comes from there"),
+        },
+        Case {
+            what: "a constructor that names such a function",
+            files: &[("w.vow", WRITES), ("a.vow", "import \"w.vow\";\ntype Shop { |open, shut } derive (eq, w)\n"), ("b.vow", "import \"a.vow\";\nfn f(n: i64) -> i64 { Shop.size(by = n) }\nfn g(x: Shop) -> Bool { Shop.is_open(x) }\n")],
+            new: "busy",
+            expected: Err("with the name `busy` `derive (w)` of `Shop` would write `Shop.is_busy` instead of `Shop.is_open`"),
+        },
+        Case {
+            what: "a constructor whose function nobody uses",
+            files: &[("w.vow", WRITES), ("a.vow", "import \"w.vow\";\ntype Shop { open, |shut } derive (eq, w)\n"), ("b.vow", "import \"a.vow\";\nfn f(n: i64) -> i64 { Shop.size(by = n) }\nfn g(x: Shop) -> Bool { Shop.is_open(x) }\n")],
+            new: "closed",
+            expected: Err("with the name `closed` `derive (w)` of `Shop` would write `Shop.is_closed` instead of `Shop.is_shut`"),
         },
         Case {
             what: "a constant that a pattern would name",

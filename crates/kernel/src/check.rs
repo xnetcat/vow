@@ -21,7 +21,7 @@ use crate::pretty::{mult_prefix, render as pretty, unique_names};
 use crate::procs::proc_result;
 use crate::rest::Named;
 use crate::returned::Given;
-use crate::search::{Induction, Left};
+use crate::search::{has_auto, Induction, Left};
 use crate::short::{leaves_out, left_out, Converted};
 use crate::signature::is_no_value;
 use crate::suggest::false_when;
@@ -344,12 +344,14 @@ impl<'g> Checker<'g> {
 
     /// Prints a value for a diagnostic, giving up on very large ones.
     pub(crate) fn show(&self, ctx: &Ctx, v: &V) -> String {
+        self.readable(ctx, v).map_or_else(|| TOO_LARGE.to_string(), |t| pretty(&t, &ctx.names))
+    }
+
+    /// `v` as a term, unless it is too large to read.
+    pub(crate) fn readable(&self, ctx: &Ctx, v: &V) -> Option<TermRef> {
         let full = self.ev.quote_max(ctx.depth(), v, SHOW_LIMIT);
         // A normal form that is too large to read may be short with its parts named.
-        match full.or_else(|| self.folding(ctx, || self.ev.quote_max(ctx.depth(), v, SHOW_LIMIT))) {
-            Some(t) => pretty(&t, &ctx.names),
-            None => TOO_LARGE.to_string(),
-        }
+        full.or_else(|| self.folding(ctx, || self.ev.quote_max(ctx.depth(), v, SHOW_LIMIT)))
     }
 
     fn mismatch<T>(&mut self, ctx: &Ctx, span: Span, expected: &V, actual: &V) -> R<T> {
@@ -711,7 +713,7 @@ impl<'g> Checker<'g> {
                 let (de, sort) = self.check_type(ctx, &given)?;
                 let mult = &self.function_binder(*mult, sort, *span)?;
                 if let Term::LeftOut { span } = &**dom {
-                    self.find(*span, Slot::Parameter, |_| crate::pretty::render(&de, &ctx.names));
+                    self.find(*span, Slot::Parameter, |_| crate::pretty::written(&de, &ctx.names));
                 }
                 // Ghost-ness must agree, and so must borrowing where it means something:
                 // for a linear type at run time. The rest of a multiplicity follows from
@@ -1077,12 +1079,15 @@ impl<'g> Checker<'g> {
             }
             None => {
                 let (ve, tv) = self.infer(ctx, val, vmode, vpos)?;
+                self.find(val.span(), Slot::Variable, |me| me.write(ctx, &tv));
                 let m = match mult {
                     Mult::Ghost => Mult::Ghost,
                     _ if self.is_linear(ctx, &tv) => Mult::Linear,
                     _ => Mult::Many,
                 };
-                Ok(Bound { ty: self.quote(ctx, &tv, span)?, tyv: tv, val: ve, mult: m })
+                let te = self.quote(ctx, &tv, span)?;
+                let te = self.proofs_again(ctx, te, &tv, |me, ctx, t| me.check_type(ctx, t).map(|(e, _)| e));
+                Ok(Bound { ty: te, tyv: tv, val: ve, mult: m })
             }
         }
     }
@@ -1482,11 +1487,14 @@ impl<'g> Checker<'g> {
                 _ => Mult::Many,
             };
             let after = arm.binders.len() - mults.len() - 1 + usize::from(m.eq_name.is_some());
-            if !has_var(&arm.body, u32::try_from(after).unwrap_or(u32::MAX)) && self.looks_like_constructor(x, &fty, arm).is_err() {
+            // `x.id` and `x with { .. }` have an arm with the names of all fields, and a field can be called like a choice.
+            let unused = *x != f.name && !has_var(&arm.body, u32::try_from(after).unwrap_or(u32::MAX));
+            if unused && self.looks_like_constructor(x, &fty, arm).is_err() {
                 ctx.pop(ctx.depth() - base);
                 return Err(());
             }
             let v = vvar(ctx.depth());
+            self.find(arm.span, Slot::Pattern(mults.len()), |me| me.write(ctx, &fty));
             if matches!(*fty, Val::Pi(..)) {
                 ctx.functions.push(ctx.depth());
             }
@@ -1848,9 +1856,26 @@ impl<'g> Checker<'g> {
         }
         let quoted = (self.quote(ctx, a, span), self.quote(ctx, x, span));
         Some(match quoted {
-            (Ok(ty), Ok(val)) => Ok(mk(Term::Refl { ty, val, span })),
+            (Ok(ty), Ok(val)) => {
+                let val = self.proofs_again(ctx, val, x, |me, ctx, t| me.check(ctx, t, a, Mode::Ghost, Pos::Other));
+                Ok(mk(Term::Refl { ty, val, span }))
+            }
             _ => Err(()),
         })
+    }
+
+    /// `t`, written from the value `v`, with the proofs in it made again by `check`: a value has none of the laws that the
+    /// solver needed for them. When that fails or gives another value, `t` stays as it is, and the second checker says whether
+    /// its proofs hold.
+    fn proofs_again(&mut self, ctx: &Ctx, t: TermRef, v: &V, check: impl FnOnce(&mut Self, &mut Ctx, &TermRef) -> R<TermRef>) -> TermRef {
+        if !has_auto(&t) {
+            return t;
+        }
+        let before = self.diags.len();
+        let made = check(self, &mut ctx.clone(), &t);
+        let clean = self.diags.len() == before;
+        self.diags.truncate(before);
+        made.ok().filter(|e| clean && self.conv(ctx, v, &self.eval(ctx, e))).unwrap_or(t)
     }
 
     /// At a recursive call of a function with a `decreases` measure `m`, proves

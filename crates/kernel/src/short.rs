@@ -306,7 +306,7 @@ impl Checker<'_> {
                 Ok(e) => {
                     // The text of a call has no arguments for members.
                     let written_before = args[..k].iter().filter(|(a, _)| mark(a).is_none()).count();
-                    self.find(span, Slot::Argument(written_before), |_| render(&written, &ctx.names));
+                    self.find(span, Slot::Argument(written_before), |_| crate::pretty::written(&written, &ctx.names));
                     first.push(e);
                 }
                 Err(()) => {
@@ -608,7 +608,7 @@ impl Checker<'_> {
         let mult = self.function_binder(*mult, sort, *span)?;
         let dv = self.eval(ctx, &de);
         if let Term::LeftOut { span } = &**dom {
-            self.find(*span, Slot::Parameter, |_| render(&de, &ctx.names));
+            self.find(*span, Slot::Parameter, |_| crate::pretty::written(&de, &ctx.names));
         }
         self.read(outer, ctx.depth(), pdom, &dv, &mut call.found);
         let de = self.written_out(ctx, de, &dv, mult, *span)?;
@@ -804,15 +804,16 @@ impl Checker<'_> {
             let sign = if not { "!" } else { "" };
             self.find(span, Slot::Compares(not), |me| {
                 if number {
-                    String::new()
+                    Default::default()
                 } else {
-                    format!("{sign}{}", me.started(ctx, &f, &r.0, first))
+                    let (start, hidden) = me.started(ctx, &f, &r.0, first);
+                    (format!("{sign}{start}"), hidden)
                 }
             });
             let operator = if not { " != " } else { " == " };
-            self.find(span, Slot::Between(not), |_| if number { operator } else { ", " }.to_string());
+            self.find(span, Slot::Between(not), |_| (if number { operator } else { ", " }.to_string(), false));
         }
-        self.find(span, Slot::Closes, |_| if number { "" } else { ")" }.to_string());
+        self.find(span, Slot::Closes, |_| (if number { "" } else { ")" }.to_string(), false));
         Ok(r)
     }
 
@@ -879,32 +880,33 @@ impl Checker<'_> {
                 let mut args: Vec<TermRef> = (1..n).map(|_| mk(Term::LeftOut { span: x.span() })).collect();
                 args.push(x.clone());
                 let text = self.call_of(ctx, &show, args, vec![(xe, xty.clone())], x.span(), mode, Pos::Other)?;
-                self.find(span, Slot::Adds, |_| STD_APPEND.to_string());
+                self.find(span, Slot::Adds, |_| (STD_APPEND.to_string(), false));
                 self.find(span, Slot::Shows, |me| me.started(ctx, &show, &text.0, n - 1));
-                self.find(span, Slot::Closes, |_| ")".to_string());
+                self.find(span, Slot::Closes, |_| (")".to_string(), false));
                 if !self.ev.conv(ctx.depth(), &text.1, &vglobal(STR)) {
                     return self.no_text(ctx, &xty, x.span());
                 }
                 return self.call_of(ctx, STD_APPEND, vec![buf.clone(), x.clone()], vec![(be, vglobal(STR)), text], span, mode, pos);
             }
         };
-        self.find(span, Slot::Adds, |_| f.to_string());
-        self.find(span, Slot::Shows, |_| String::new());
-        self.find(span, Slot::Closes, |_| String::new());
+        self.find(span, Slot::Adds, |_| (f.to_string(), false));
+        self.find(span, Slot::Shows, |_| Default::default());
+        self.find(span, Slot::Closes, |_| Default::default());
         self.call_of(ctx, f, vec![buf.clone(), x.clone()], vec![(be, vglobal(STR)), (xe, xty)], span, mode, pos)
     }
 
     /// The start of the call `t` of `f`: up to and with the comma after its first `n` arguments.
-    fn started(&self, ctx: &Ctx, f: &str, t: &Term, n: usize) -> String {
-        let args = spine(t).1;
-        let first: String = args.into_iter().take(n).map(|(a, _)| format!("{}, ", render(a, &ctx.names))).collect();
-        format!("{f}({first}")
+    fn started(&self, ctx: &Ctx, f: &str, t: &Term, n: usize) -> (String, bool) {
+        let args: Vec<_> = spine(t).1.into_iter().take(n).map(|(a, _)| crate::pretty::written(a, &ctx.names)).collect();
+        let first: String = args.iter().map(|(a, _)| format!("{a}, ")).collect();
+        (format!("{f}({first}"), args.iter().any(|a| a.1))
     }
 
     /// The start of a call of the constructor `ctor`, up to its first field, where `args` are those of the type.
-    pub(crate) fn starts(&self, ctx: &Ctx, ctor: &str, args: &[V]) -> String {
-        let args: String = args.iter().map(|a| self.show(ctx, a) + ", ").collect();
-        format!("{ctor}({args}")
+    pub(crate) fn starts(&self, ctx: &Ctx, ctor: &str, args: &[V]) -> (String, bool) {
+        let args: Vec<_> = args.iter().map(|a| self.write(ctx, a)).collect();
+        let first: String = args.iter().map(|(a, _)| format!("{a}, ")).collect();
+        (format!("{ctor}({first}"), args.iter().any(|a| a.1))
     }
 
     /// The function `of.show` and the number of its parameters when a text may use it for a value of

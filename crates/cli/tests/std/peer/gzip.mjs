@@ -80,11 +80,31 @@ for (let i = 0; i < 500; i++) {
     same(op, s, String(most), shown(out, most));
     same(op, s, String(limit), shown(out, limit));
     for (let k = 0; k < 6; k++) { const bad = damaged(s); same(op, bad, String(most), shown(unpack(bad), most)); }
+    const size = pick([1, 2, 7, 100, 1000, 100_000]);
+    same("s" + op, s, String(size), shown(out, most));
+    for (let k = 0; k < 3; k++) { const bad = damaged(s); same("s" + op, bad, String(pick([1, 3, 50, 100_000])), shown(unpack(bad), most)); }
   }
   // Damage that a checksum does not hide.
   for (let k = 0; k < 6; k++) { const s = Buffer.concat([Buffer.from([4 + random(2) + 8 * random(32)]), bytes(random(60))]); same("raw", s, String(most), shown(inflate(s), most)); }
   same(pick(["1r", "2r", "3r"]), b, "", right(inflate, b));
   same(pick(["1z", "2z", "3z"]), b, "", right(unzlib, b));
   same(pick(["1g", "2g", "3g"]), b, "", right(gunzip, b));
+  same(pick(["s1r", "s2r", "s3r"]), b, String(1 + random(9000)), right(inflate, b));
+  same(pick(["s1z", "s2z", "s3z"]), b, String(1 + random(9000)), right(unzlib, b));
+  same(pick(["s1g", "s2g", "s3g"]), b, String(1 + random(9000)), right(gunzip, b));
+}
+// Flushed on the way: empty stored blocks between the others.
+for (let i = 0; i < 60; i++) {
+  const parts = Array.from({ length: 2 + random(5) }, data), all = Buffer.concat(parts);
+  const s = Buffer.concat(parts.map((b, k) => zlib.deflateRawSync(b, { ...options(), windowBits: 15, finishFlush: k + 1 < parts.length ? zlib.constants.Z_SYNC_FLUSH : zlib.constants.Z_FINISH })));
+  same("raw", s, String(most), shown(inflate(s), most));
+  same("sraw", s, String(1 + random(300)), shown(all, most));
+}
+
+// More than the window and more than a piece: the buffer slides while unpacking and while packing.
+for (const b of [pieces(200_000, words), bytes(400_000), Buffer.alloc(3_000_000, 7), Buffer.concat([bytes(32_768), pieces(9000, words), bytes(9), Buffer.alloc(300_000, "ab"), bytes(32_768)])]) {
+  const twice = Buffer.concat([b, b.subarray(1000, 34_000), b]);
+  for (const level of [1, 6, 9]) for (const size of [997, 65_536, 1 << 24]) same("sgzip", zlib.gzipSync(twice, { level }), String(size), shown(twice, most));
+  for (const op of ["s1g", "s2g", "s3g"]) same(op, twice, String(pick([10_007, 262_144, 262_145, 1 << 24])), right(gunzip, twice));
 }
 finish();

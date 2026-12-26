@@ -30,7 +30,7 @@ pub fn kind(name: &str) -> Option<Kind> {
 /// Whether there are libraries for `target`. The memory of a program for x86-64 is below 4 GiB, which macOS keeps for
 /// itself in programs that are not Vow's.
 pub fn possible(target: Target) -> bool {
-    !matches!(target, Target::Wasm | Target::MacosX86_64)
+    matches!(target, Target::LinuxX86_64 | Target::LinuxArm64 | Target::MacosArm64)
 }
 
 /// The usual name of the file of the library `name`.

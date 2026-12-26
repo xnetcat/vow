@@ -122,9 +122,10 @@ impl Checker<'_> {
         if i == 0 && j > 0 {
             self.find(t.span(), Slot::Refines, |me| {
                 let types = to[..j].iter().filter_map(|ty| me.data_type(ty));
-                types.map(|(name, _, args)| me.starts(ctx, &format!("{name}.{REFINED}"), args)).collect()
+                let all: Vec<_> = types.map(|(name, _, args)| me.starts(ctx, &format!("{name}.{REFINED}"), args)).collect();
+                (all.iter().map(|a| a.0.as_str()).collect(), all.iter().any(|a| a.1))
             });
-            self.find(t.span(), Slot::Refined, |_| ", auto)".repeat(j));
+            self.find(t.span(), Slot::Refined, |_| (", auto)".repeat(j), false));
         }
         Some(self.convert(ctx, t, e, (&from[..=i], &to[..=j]), mode, pos))
     }

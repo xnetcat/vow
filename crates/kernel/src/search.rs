@@ -970,7 +970,7 @@ fn calls_in(t: &TermRef, out: &mut Vec<TermRef>) {
     }
 }
 
-fn has_auto(t: &TermRef) -> bool {
+pub(crate) fn has_auto(t: &TermRef) -> bool {
     let mut found = false;
     walk(t, 0, &mut |t, _| found |= matches!(t, Term::Auto { .. }));
     found

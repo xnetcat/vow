@@ -17,6 +17,8 @@ pub enum Kind {
     Interface,
     /// It has no name of its own: the item has none.
     Instance,
+    /// `bench "name" { .. }`, whose name is `bench "name"`, at the text.
+    Bench,
     Const,
 }
 
@@ -30,6 +32,7 @@ impl Kind {
             Kind::Service => "service",
             Kind::Interface => "interface",
             Kind::Instance => "instance",
+            Kind::Bench => "bench",
             Kind::Const => "const",
         }
     }
@@ -104,6 +107,7 @@ fn start(tokens: &[Token], i: usize) -> Option<(Kind, usize)> {
                 i,
             ))
         }
+        Tok::Ident(ref w) if w == "bench" && matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Str(_))) => Some((Kind::Bench, i)),
         // So can `const`.
         Tok::Ident(ref w) if w == "const" => {
             let (_, _, next) = path(tokens, i + 1)?;
@@ -192,7 +196,12 @@ pub fn items(tokens: &[Token]) -> Vec<Item> {
             i += 1;
             continue;
         };
-        let name = path(tokens, keyword + 1).filter(|_| kind != Kind::Instance);
+        let name = match tokens.get(keyword + 1) {
+            Some(t @ Token { tok: Tok::Str(text), .. }) if kind == Kind::Bench => {
+                Some((format!("{}{}\"", vow_syntax::BENCH, String::from_utf8_lossy(text)), range(t), keyword + 2))
+            }
+            _ => path(tokens, keyword + 1).filter(|_| kind != Kind::Instance),
+        };
         let rest = name.as_ref().map_or(keyword + 1, |n| n.2);
         let from = range(&tokens[i]).start;
         let to = range(&tokens[rest - 1]).end;
@@ -283,6 +292,18 @@ mod tests {
             shown(&format!("{open}proc d() {{ }}")),
             [(Kind::Interface, "a.I", open.trim_end()), (Kind::Proc, "d", "proc d() { }")].map(own)
         );
+    }
+
+    #[test]
+    fn a_measurement_is_a_declaration_and_its_word_a_name() {
+        let text = "proc a(bench: i64) -> i64 { bench } bench \"b c\" { a(1) } proc c() { bench.each(f, \"x\") }";
+        let got: Vec<_> = items(&vow_syntax::tokens(text)).into_iter().map(|i| (i.kind, i.name.unwrap().0, &text[i.span])).collect();
+        let want = [
+            (Kind::Proc, "a", "proc a(bench: i64) -> i64 { bench }"),
+            (Kind::Bench, "bench \"b c\"", "bench \"b c\" { a(1) }"),
+            (Kind::Proc, "c", "proc c() { bench.each(f, \"x\") }"),
+        ];
+        assert_eq!(got, want.map(|(k, n, s)| (k, n.to_string(), s)));
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use vow_cache::Cache;
 use vow_core::{Decl, Diag};
 use vow_kernel::Env;
 use vow_lsp::engine::{identity, Engine};
@@ -10,10 +11,11 @@ use vow_lsp::host::{Host, NotFormatted, Open, Program, ProgramFile, Rules};
 use vow_lsp::json::Json;
 use vow_lsp::session::Session;
 use vow_lsp::{query, server};
+use vow_syntax::{Budget, DeriveFile, Derived, Derives};
 
 use super::Failure;
 use crate::fmt::FormatError;
-use crate::{complain, load, render, say, FIRST_USER_FILE, STD_FILES, STD_MODULES, STD_PREFIX};
+use crate::{complain, load, render, say, FIRST_USER_FILE, STD_FILES, STD_MODULES, STD_PREFIX, WINDOW_MODULES};
 
 /// `vow lsp`: serves an editor on standard input and output.
 pub fn lsp(argv: &[String]) -> Result<u8, Failure> {
@@ -53,7 +55,7 @@ pub fn query(argv: &[String]) -> Result<u8, Failure> {
     let library = file.strip_prefix(load::LIBRARY).filter(|_| !Path::new(file).exists());
     let module = library.and_then(|name| {
         let all = STD_FILES.iter().map(|(path, text)| (path.strip_prefix("<std>/").unwrap_or(path), *text));
-        all.chain(STD_MODULES.iter().copied()).find(|m| m.0 == name)
+        all.chain(STD_MODULES.iter().chain(WINDOW_MODULES).copied()).find(|m| m.0 == name)
     });
     let text = match module {
         Some((_, text)) => text.to_string(),
@@ -87,6 +89,12 @@ pub fn query(argv: &[String]) -> Result<u8, Failure> {
     Ok(0)
 }
 
+/// What each `derive` in `text`, that of `file`, wrote.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn derived_in(file: &str, text: &str) -> Vec<vow_syntax::Derived> {
+    Session::new(Engine::new(Box::new(Driver), None, true)).derived_in(file, text)
+}
+
 /// The driver, as `vow-lsp` uses it.
 pub struct Driver;
 
@@ -111,8 +119,9 @@ impl Rules for Loaded {
         outside.chain(calls_c).collect()
     }
 
-    fn limits(&self, env: &Env, number: &dyn Fn(u32) -> Option<u32>) -> Vec<Diag> {
-        crate::effects::check_limits(&crate::effects::Effects::numbered(env, &self.0, number))
+    fn limits(&self, env: &Env, number: &dyn Fn(u32) -> Option<u32>, derived: &[&Derived]) -> Vec<Diag> {
+        let made = crate::effects::made_by(derived.iter().copied());
+        crate::effects::check_limits(&crate::effects::Effects::numbered(env, &self.0, number, &made))
     }
 }
 
@@ -125,12 +134,16 @@ impl Host for Driver {
         STD_MODULES
     }
 
+    fn hidden_modules(&self) -> &'static [(&'static str, &'static str)] {
+        WINDOW_MODULES
+    }
+
     fn reserved(&self) -> &'static str {
         STD_PREFIX
     }
 
     fn load(&self, root: &str, text: &str, open: Open) -> Program {
-        let loaded = load::load_open(root, Some(text.to_string()), FIRST_USER_FILE, open).unwrap_or_else(|_| {
+        let loaded = load::load_to_read(root, Some(text.to_string()), FIRST_USER_FILE, open).unwrap_or_else(|_| {
             // Unreachable: the root's text is given.
             load::Loaded {
                 first_file: FIRST_USER_FILE,
@@ -159,6 +172,10 @@ impl Host for Driver {
         }
     }
 
+    fn derives(&self, files: Vec<DeriveFile>, cache: Option<Cache>, budget: Rc<Budget>) -> Rc<dyn Derives> {
+        crate::derives::Runner::new(files, cache, budget)
+    }
+
     fn format(&self, path: &str, text: &str, open: Open) -> Result<String, NotFormatted> {
         crate::fmt::format_open(path, text, open).map_err(|e| match e {
             FormatError::Syntax(_) => NotFormatted::Syntax,
@@ -168,6 +185,17 @@ impl Host for Driver {
 
     fn shown(&self, d: &Diag, text: Option<&str>) -> (String, Vec<String>) {
         render::readable(d, text)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn beside(&self, path: &Path) -> Option<Vec<(PathBuf, String)>> {
+        super::lint::beside(path)
+    }
+
+    /// A page has no files but the open ones.
+    #[cfg(target_arch = "wasm32")]
+    fn beside(&self, _: &Path) -> Option<Vec<(PathBuf, String)>> {
+        Some(Vec::new())
     }
 
     fn library_dir(&self) -> Option<PathBuf> {

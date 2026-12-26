@@ -261,9 +261,9 @@ struct Token<'s> {
 }
 
 /// Longer ones first.
-const SIGNS: [&str; 38] = [
+const SIGNS: [&str; 39] = [
     "==.", "!=.", "<=.", ">=.", "..=", "..", "->", "=>", "==", "!=", "<=", ">=", "<.", ">.", "+.", "-.", "*.", "/.", "&&", "||", "(", ")",
-    "[", "]", "{", "}", ",", ";", ":", ".", "=", "<", ">", "+", "-", "*", "!", "?",
+    "[", "]", "{", "}", ",", ";", ":", ".", "=", "<", ">", "+", "-", "*", "!", "?", "@",
 ];
 
 /// The number that starts at `at`, and where it ends.
@@ -572,7 +572,8 @@ impl<'s> Reader<'s> {
                         _ => false,
                     },
                 };
-            if depth == 0 && end && matches!(self.peek(), Tok::Word(w) if FIRST.contains(w)) {
+            let bench = self.is_word("bench") && matches!(self.toks.get(self.at + 1).map(|t| &t.tok), Some(Tok::Text(_)));
+            if depth == 0 && end && (bench || matches!(self.peek(), Tok::Word(w) if FIRST.contains(w))) {
                 return;
             }
             match self.peek() {
@@ -602,6 +603,16 @@ impl<'s> Reader<'s> {
                 let name = self.named()?;
                 let f = self.function(word == "proc", export)?;
                 let span = self.span(from);
+                self.skip_body()?;
+                return Ok(Some(Statement { name, says: Says::Function(f), span }));
+            }
+            // `bench "name" { .. }` is a proc with this name (docs/TOOLS.md).
+            "bench" => {
+                let text = self.text()?;
+                self.name = format!("bench \"{}\"", String::from_utf8_lossy(&text));
+                let ret = Some(Expr::Name(vec!["Bool"]));
+                let f = Function { is_proc: true, export, params: Vec::new(), ret, needs: Vec::new(), decreases: None, link: Link::Body };
+                let (name, span) = (self.name.clone(), self.span(from));
                 self.skip_body()?;
                 return Ok(Some(Statement { name, says: Says::Function(f), span }));
             }
@@ -811,6 +822,23 @@ impl<'s> Reader<'s> {
         }
     }
 
+    /// The options for `derive`, `@name(..)`, behind a field, a constructor or a type (5.8). They say nothing about the type.
+    fn options(&mut self) -> R<()> {
+        while self.sign("@") {
+            self.path()?;
+            if self.is_sign("(") {
+                self.skip()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn field(&mut self) -> R<Param<'s>> {
+        let field = self.param()?;
+        self.options()?;
+        Ok(field)
+    }
+
     fn data(&mut self) -> R<Says<'s>> {
         let params = self.params_if_any()?;
         let sort = if self.sign(":") { self.sort()? } else { Sort::Type(0) };
@@ -827,13 +855,15 @@ impl<'s> Reader<'s> {
             self.need("{")?;
             self.list("}", |r| {
                 let name = r.identifier()?;
-                let mut fields = r.params_if_any()?;
+                let mut fields = if r.sign("(") { r.list(")", Self::field)? } else { Vec::new() };
+                r.options()?;
                 if r.word("where") {
                     fields.push(r.condition()?);
                 }
                 Ok((name, fields))
             })?
         };
+        self.options()?;
         if self.is_word("derive") && self.sign_after("(") {
             self.at += 1;
             self.skip()?;
