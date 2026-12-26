@@ -380,6 +380,18 @@ impl Names {
         (at <= self.items[i].span.end).then_some(i)
     }
 
+    /// Whether nothing at byte `at` can mean `site`, because it is declared later, or by the declaration around `at` (LANGUAGE.md 3.5):
+    /// that can mention only itself, a type everywhere and a function in its body.
+    pub fn is_later(&self, site: usize, at: usize) -> bool {
+        let (site, Some(here)) = (&self.sites[site], self.item_at(at)) else { return false };
+        match site.kind {
+            _ if site.item != here => site.item > here,
+            SiteKind::Fn | SiteKind::Proc => at < self.items[here].span.start + self.signature(here).len(),
+            SiteKind::Constructor | SiteKind::Axiom | SiteKind::Derived { .. } => true,
+            SiteKind::Type | SiteKind::Const | SiteKind::Service | SiteKind::Operation => false,
+        }
+    }
+
     /// Whether the declaration `item` is one of `extern "C"`.
     pub fn is_c(&self, item: usize) -> bool {
         of_c(&self.tokens, &self.items[item])
