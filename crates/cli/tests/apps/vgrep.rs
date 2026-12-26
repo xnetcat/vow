@@ -249,3 +249,51 @@ fn vgrep_and_what_is_around_it() {
     // The match is the one that Perl finds; ripgrep 14.1 finds `foo` alone.
     assert_eq!(say(&mut Command::new(&exe), &["-o", "zz.*foo|fo+"], b"zz foo\n", &files).0, "zz foo\n");
 }
+
+/// More than 20 words are found by `apps/vgrep/words.vow`. With a bracket around one of them they are an expression, which must find the same.
+#[test]
+fn vgrep_finds_many_words() {
+    let (top, files) = place("vgrep-words");
+    let exe = top.path("vgrep");
+    build("vgrep", &exe, &[]);
+    let say = |args: &[&str]| say(&mut Command::new(&exe), args, b"", &files);
+
+    let mut state = 1_u64;
+    let mut below = |n: usize| {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as usize % n
+    };
+    let ways: [&[&str]; 9] =
+        [&["-ob"], &["-obi"], &["-obw"], &["-owi"], &["-nx"], &["-nxi"], &["-c", "-v"], &["-r", "<$0>"], &["--column", "-C1"]];
+    for round in 0..180 {
+        // Few letters, so that words begin with others, are in others, come twice and stand side by side.
+        let letters = [&["a", "b"][..], &["a", "B", "b", "A", "_"], &["a", "b", " ", "-"], &["\u{e9}", "a", "\u{e8}"]][round % 4];
+        let longest = [1, 2, 3, 4, 5, 9, 40][round % 7];
+        let mut word = |most: usize| (0..=below(most)).map(|_| letters[below(letters.len())]).collect::<String>();
+        let words: Vec<String> = (0..21 + round).map(|_| word(longest)).collect();
+        let mut text = String::new();
+        for i in 0..40 {
+            text += &(if i % 3 == 0 { word(60) } else { [&words[i % words.len()][..], &word(3), &words[i * 7 % words.len()]].concat() });
+            text += if i == 39 && round % 2 == 0 { "" } else { "\n" };
+        }
+        std::fs::write(files.join("text"), text).expect("a file");
+        std::fs::write(files.join("words"), words.join("\n")).expect("a file");
+        std::fs::write(files.join("expression"), format!("(?:{}", words.join("\n").replacen('\n', ")\n", 1))).expect("a file");
+        let way = ways[round % ways.len()];
+        let ours = say(&[way, &["-f", "words", "text"]].concat());
+        assert_eq!(ours, say(&[way, &["-f", "expression", "text"]].concat()), "round {round}: {way:?}\n{}", words.join("\n"));
+        assert_eq!(ours, say(&[way, &["-F", "-f", "words", "text"]].concat()), "round {round}: {way:?}");
+    }
+
+    // 100,000 words, which are the numbers that 3 divides, among 300,000 numbers in 3 MB. As one expression they were too many.
+    let list = |step: usize| (0..300_000).step_by(step).map(|i| format!("n{i:06}\n")).collect::<String>();
+    std::fs::write(files.join("words"), list(3)).expect("a file");
+    std::fs::write(files.join("text"), list(1)).expect("a file");
+    for way in [&["-F"][..], &["-F", "-w"], &["-F", "-x"], &["-F", "-i"], &[]] {
+        let (out, err, status) = say(&[way, &["-f", "words", "text"]].concat());
+        assert!((out == list(3), err.as_str(), status) == (true, "", Some(0)), "{way:?}: {} bytes, {err}, {status:?}", out.len());
+    }
+    // An empty word stands everywhere.
+    std::fs::write(files.join("words"), "\n".repeat(30) + "n000003\n").expect("a file");
+    assert_eq!(say(&["-c", "-F", "-f", "words", "text"]).0, "300000\n");
+}

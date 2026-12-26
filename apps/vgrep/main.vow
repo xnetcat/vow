@@ -139,6 +139,36 @@ proc vgrep.joined(ref v: vec.Vec(Str), plain: Bool, how: i64) -> Str {
   }
 }
 
+// So many words are still one expression, which finds up to a dozen with vectors.
+fn vgrep.few() -> i64 { 20 }
+
+// Whether `p` is a text to find as it is. `plain`: it is no expression.
+proc vgrep.is_word(ref p: Str, plain: Bool) -> Bool {
+  loop (i: i64 = 0) -> Bool where 0 <= i {
+    if i < Str.len(p) {
+      let b = p[i];
+      let special = "\\.+*?()|[]{}^$";
+      let is_special = !plain && option.is_some(text.find_byte(special, b, 0));
+      Str.drop(special);
+      if b == 10 || is_special { break(false) } else { continue(i + 1) }
+    } else {
+      break(0 < i)
+    }
+  }
+}
+
+// Whether the expressions are words, and so many that words.vow finds them faster than one expression.
+proc vgrep.are_words(ref v: vec.Vec(Str), plain: Bool) -> Bool {
+  vgrep.few() < vec.len(v)
+    && loop (i: i64 = 0) -> Bool where 0 <= i {
+      if i < vec.len(v) {
+        if vgrep.is_word(v[i], plain) { continue(i + 1) } else { break(false) }
+      } else {
+        break(true)
+      }
+    }
+}
+
 proc vgrep.complain(s: Str) -> i64 {
   io.eprint_line(json.push_all("vgrep: ", s));
   2
@@ -752,7 +782,10 @@ proc main() -> i64 {
         std.print_line(t);
         0
       } else {
-        let r = if plain || vec.len(patterns) == 1 && how == 0 || vgrep.all_whole(patterns) {
+        let many = vgrep.are_words(patterns, plain);
+        let r = if many {
+          regex.compile("")
+        } else if plain || vec.len(patterns) == 1 && how == 0 || vgrep.all_whole(patterns) {
           let p = vgrep.joined(patterns, plain, how);
           let r = regex.compile_with(p, fold, true);
           Str.drop(p);
@@ -767,7 +800,8 @@ proc main() -> i64 {
             vgrep.wrong(patterns, at, why)
           },
           ok(r) => {
-            let c = vgrep.Job.job(r, o, stop);
+            let words = if many { vgrep.words(patterns, fold, how) } else { vgrep.no_words() };
+            let c = vgrep.Job.job(r, words, o, stop);
             let status = vgrep.run(c, w, paths, files, silent);
             vgrep.free_job(c);
             status
