@@ -84,6 +84,8 @@ enum How {
     /// Stores the number `args[2]` in the eight bytes of the buffer `args[0]` from `args[1]` on,
     /// lowest first, and gives the buffer back.
     SetWord,
+    /// The number of the handle `args[0]`.
+    Number,
 }
 
 pub(crate) struct Builtin {
@@ -179,6 +181,14 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "table.tail", params: 1, runtime: 1, how: Tail },
     Builtin { name: "word.load", params: 5, runtime: 2, how: Word },
     Builtin { name: "word.store", params: 6, runtime: 3, how: SetWord },
+    Builtin { name: "net.number", params: 1, runtime: 1, how: Number },
+    // How long to wait is in the first sixteen bytes, and the entries are behind it.
+    op("net.watch_once", 5, 2, SysOp::Watch, &[Data(0, 16), V(1), Data(0, 0), K(0), K(0)], Filled(0)),
+    op("hard.processor_once", 0, 0, SysOp::Processor, &[], Value),
+    op("hard.cipher_once", 10, 6, SysOp::Cipher, &[Data(0, 0), V(1), Data(2, 0), At(3, 4), V(5)], Filled(3)),
+    op("hard.multiply_once", 9, 5, SysOp::Multiply, &[Data(0, 0), Data(1, 0), At(2, 3), V(4)], Filled(0)),
+    op("hard.digest_once", 8, 4, SysOp::Digest, &[Data(0, 0), At(1, 2), V(3)], Filled(0)),
+    op("hard.digest_text_once", 7, 4, SysOp::Digest, &[Data(0, 0), At(1, 2), V(3)], Filled(0)),
     op("task.mask_once", 2, 2, SysOp::Sigmask, &[V(0), Data(1, 0), K(0), K(8)], Done),
     op("task.signal_once", 1, 1, SysOp::Sigwait, &[Data(0, 0), K(0), K(0), K(8)], Value),
     op("net.blocking_once", 2, 2, SysOp::Nonblock, &[V(0), K(NONBLOCK), Data(1, 0)], Done),
@@ -299,6 +309,7 @@ impl Lowerer<'_> {
                 }
                 Word => return Ok(load(data(&v[0], v[1].clone()))),
                 SetWord => return Ok(cx.seq(store(data(&v[0], v[1].clone()), v[2].clone()), v[0].clone())),
+                Number => return Ok(v[0].clone()),
                 How::Secret(k) => return Ok(prim(PrimOp::Secret(k), vec![])),
                 Tail => return Ok(cx.bind(load(v[0].clone()), |_, len| tail(&v[0], &len))),
                 Common => {
@@ -341,7 +352,7 @@ impl Lowerer<'_> {
                         })
                     })
                 }),
-                Append | Cut | WithCapacity | PushWord | Word | Common | How::Secret(_) | Tail | SetWord => {
+                Append | Cut | WithCapacity | PushWord | Word | Common | How::Secret(_) | Tail | SetWord | Number => {
                     return Err(internal(span, b.name, "has no result type"))
                 }
             })

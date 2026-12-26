@@ -293,10 +293,10 @@ fn places_are_in_the_text_whatever_it_is() {
 fn derived_functions_are_those_of_the_compiler() {
     let own = "import \"std/vec.vow\";\nimport \"std/hash.vow\";\nimport \"std/json.vow\";
 import \"std/gen.vow\";
-type Plain { a(n: i64, b: Bool), b } derive (free, clone, eq, cmp, hash, show, json, gen)
+type Plain { a(n: i64, b: Bool), b } derive (free, clone, eq, cmp, hash, show, json, gen, schema)
 type Owned : Own { end, more(s: Str, next: Owned) } derive (free, clone, eq, cmp, hash, show, json, gen)
 type Nested : Own { node(kids: vec.Vec(Nested)) } derive (free, clone, eq, cmp, hash, show, json, gen)
-type Pair(A: Own, B: Type) : Own { pair(a: A, b: B) } derive (free, clone, eq, cmp, hash, show, json, gen)
+type Pair(A: Own, B: Type) : Own { pair(a: A, b: B) } derive (free, clone, eq, cmp, hash, show, json, gen, schema)
 ";
     let loaded = load::load("own.vow", Some(own.into()), FIRST_USER_FILE).expect("the text is given");
     let mut globals = Globals::with_builtins();
@@ -309,7 +309,8 @@ type Pair(A: Own, B: Type) : Own { pair(a: A, b: B) } derive (free, clone, eq, c
         last =
             parse_file_expanding(&mut globals, *n, &loaded.file(*n).expect("a file").text, &options).unwrap_or_else(|e| panic!("{e:?}")).1;
     }
-    assert_eq!(last.len(), 4 * DERIVE_WORDS.len());
+    // `schema` is refused for a type that contains itself: `Owned` and `Nested`.
+    assert_eq!(last.len(), 4 * DERIVE_WORDS.len() - 2);
     let names = Names::of(own.into());
     let mut unsure: HashSet<String> = HashSet::new();
     for d in &last {

@@ -876,3 +876,44 @@ fn libraries_for_other_systems() {
         }
     }
 }
+
+/// The instructions for AES and SHA-256: a library knows what the processor has as well as a program does. A program reads it from the
+/// stack it starts with, which a library never sees.
+#[test]
+fn what_the_processor_has() {
+    if none_here() {
+        return;
+    }
+    let dir = project(
+        "import \"std/crypto/sha2.vow\";
+import \"std/crypto/hard.vow\";
+export proc one.has(what: i64) -> Bool { hard.has(what) }
+export proc one.hash(ref s: Str) -> i64 {
+  let h = sha2.of(256, s);
+  let n = loop (i: i64 = 0, n: i64 = 0) -> i64 { if i < 7 { continue(i + 1, 256 * n + text.byte_at(h, i)) } else { break(n) } };
+  Str.drop(h);
+  n
+}
+proc main() {
+  let s = loop (i: i64 = 0, s: Str = \"\") -> Str { if i < 1000 { continue(i + 1, Str.push(s, 48 + i64.rem(i, 10))) } else { break(s) } };
+  print_line($\"{one.has(1)} {one.has(2)} {one.hash(s)}\");
+  Str.drop(s);
+}
+",
+    );
+    // The first seven bytes of the hash, as Python's hashlib has them.
+    let hash = 48251377137743185_u64;
+    for options in [&[][..], &["--no-opt"]] {
+        let exe = dir.path("program");
+        let out = vow(&[&["build", s(&dir.path("all.vow")), "-o", s(&exe)], options].concat());
+        assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+        let program = run_cmd(&mut Command::new(&exe), TIME);
+        assert!(program.stdout.ends_with(&format!(" {hash}\n")), "{}{}", program.stdout, program.stderr);
+        for kind in ["obj", "shared"] {
+            let library = emit(&dir, "all.vow", kind, options);
+            let exe = link(&dir, &source("processor.c"), &library, kind);
+            let out = run_cmd(&mut Command::new(&exe), TIME);
+            assert_eq!((out.status, &out.stdout, &out.stderr[..]), (Some(0), &program.stdout, ""), "{kind} {options:?}");
+        }
+    }
+}

@@ -1,0 +1,492 @@
+// What an answer over HTTP depends on besides its address: what the client has already (`ETag`), which part of it is wanted (`Range`), and
+// whether it may be compressed. `import "std/content.vow";`
+//
+//     http.respond(w, content.fit(q, http.html(200, page)))
+//
+// RFC 9110. An entity tag goes with one form of the content; `content.fit` makes it a weak one when it compresses.
+
+import "std/http.vow";
+import "std/gzip.vow";
+import "std/calendar.vow";
+import "std/encoding.vow";
+import "std/random.vow";
+import "std/crypto/sha2.vow";
+
+// ----- Fields that are lists -----
+
+proc content.joined_onto(s: Str, ref hs: http.Headers, ref name: Str) -> Str {
+  match hs {
+    nil => s,
+    cons(n, value, rest) => if text.same_ignoring_case(n, name) {
+      let s = if Str.len(s) == 0 { s } else { http.put(s, ", ") };
+      content.joined_onto(Str.concat(s, value), rest, name)
+    } else {
+      content.joined_onto(s, rest, name)
+    },
+  }
+}
+
+// All values of the field `name` with commas between them, or "".
+proc content.joined(ref hs: http.Headers, ref name: Str) -> Str {
+  content.joined_onto("", hs, name)
+}
+
+// Whether `s` begins with `what`, in upper or lower case.
+proc content.starts(ref s: Str, ref what: Str) -> Bool {
+  let start = text.slice(s, 0, Str.len(what));
+  let r = text.same_ignoring_case(start, what);
+  Str.drop(start);
+  r
+}
+
+// `hs` without the fields `name`; begin with `kept` empty.
+proc content.without(hs: http.Headers, name: Str, kept: http.Headers) -> http.Headers {
+  match hs {
+    nil => {
+      Str.drop(name);
+      http.reverse_headers(kept)
+    },
+    cons(n, value, rest) => if text.same_ignoring_case(n, name) {
+      Str.drop(n);
+      Str.drop(value);
+      content.without(rest, name, kept)
+    } else {
+      content.without(rest, name, http.Headers.cons(n, value, kept))
+    },
+  }
+}
+
+// The value of `q` in thousandths: "0.5" is 500. -1: this is none.
+proc content.quality(ref s: Str) -> i64 {
+  let n = Str.len(s);
+  let whole = text.byte_at(s, 0);
+  let value = loop (
+    i: i64 = 2, value: i64 = if whole == '1' { 1000 } else { 0 }, unit: i64 = 100
+  ) -> i64 {
+    if i < n && i < 5 {
+      let b = text.byte_at(s, i);
+      if text.is_digit(b) {
+        continue(i + 1, value + (b - '0') * unit, if unit == 100 { 10 } else { 1 })
+      } else {
+        break(-1)
+      }
+    } else {
+      break(value)
+    }
+  };
+  let formed = (whole == '0' || whole == '1') && n <= 5 && (n == 1 || text.byte_at(s, 1) == '.');
+  if formed && value <= 1000 { value } else { -1 }
+}
+
+// How much `what` is wanted by the list `s`, such as `gzip;q=0.8, *;q=0`: from 0, not at all, to 1000. When neither it nor `*` is there, `missing`.
+proc content.wanted(ref s: Str, ref what: Str, missing: i64) -> i64 {
+  loop (at: i64 = 0, own: i64 = -1, any: i64 = -1) -> i64 {
+    let end = option.or(text.find_byte(s, ',', at), Str.len(s));
+    let mark = option.or(text.find_byte(s, ';', at), end);
+    let mark = if mark < end { mark } else { end };
+    let raw = text.slice(s, at, mark);
+    let name = text.trim(raw);
+    Str.drop(raw);
+    // Of the parameters only `q` counts, which stands last.
+    let raw = text.slice(s, mark + 1, end);
+    let q = option.or(text.find(raw, "q=", 0), -1);
+    let q = if q < 0 {
+      1000
+    } else {
+      let rest = text.slice(raw, q + 2, Str.len(raw));
+      let digits = text.trim(rest);
+      Str.drop(rest);
+      let q = content.quality(digits);
+      Str.drop(digits);
+      if q < 0 { 0 } else { q }
+    };
+    Str.drop(raw);
+    let own = if text.same_ignoring_case(name, what) { q } else { own };
+    let any = if http.is_exactly(name, "*") { q } else { any };
+    Str.drop(name);
+    if end < Str.len(s) {
+      continue(end + 1, own, any)
+    } else {
+      break(if 0 <= own { own } else if 0 <= any { any } else { missing })
+    }
+  }
+}
+
+// ----- What the client has already -----
+
+// Whether the list of tags `s`, or `*`, names `tag`. A weak tag, `W/".."`, means the same content in another form: with `weak` it counts.
+proc content.names_tag(ref s: Str, ref tag: Str, weak: Bool) -> Bool {
+  let from = if text.starts_with(tag, "W/") { 2 } else { 0 };
+  let bare = text.slice(tag, from, Str.len(tag));
+  let r = loop (at: i64 = 0) -> Bool {
+    let start = text.skip(s, at, false);
+    if Str.len(s) <= start {
+      break(false)
+    } else if text.byte_at(s, start) == ',' {
+      continue(start + 1)
+    } else if text.byte_at(s, start) == '*' {
+      break(0 < Str.len(tag))
+    } else {
+      let is_weak = text.matches_at(s, "W/", start);
+      let open = if is_weak { start + 2 } else { start };
+      let close = option.or(text.find_byte(s, '"', open + 1), -1);
+      if text.byte_at(s, open) != '"' || close < 0 {
+        break(false)
+      } else if text.matches_at(s, bare, open) && close + 1 == open + Str.len(bare)
+        && (weak || !is_weak && from == 0) {
+        break(true)
+      } else {
+        continue(close + 1)
+      }
+    }
+  };
+  Str.drop(bare);
+  r
+}
+
+// Whether a request that changes something may go on when `tag` is the tag of what is there now, or "" when nothing is: `If-Match` keeps a client from
+// writing over what it has not seen, `If-None-Match: *` from writing over anything. When not, answer with 412.
+proc content.allows(ref q: http.Request, ref tag: Str) -> Bool {
+  let must = content.joined(q.headers, "if-match");
+  let not = content.joined(q.headers, "if-none-match");
+  let good = http.count(q.headers, "if-match") == 0 || content.names_tag(must, tag, false);
+  let free = http.count(q.headers, "if-none-match") == 0 || !content.names_tag(not, tag, true);
+  Str.drop(must);
+  Str.drop(not);
+  good && free
+}
+
+// A tag for this content: a part of its SHA-256, in quotes.
+proc content.tag(ref body: Str) -> Str {
+  let sum = sha2.of(256, body);
+  let some = text.truncate(sum, 12);
+  let s = http.put(http.put("\"", encoding.base64url(some, false)), "\"");
+  Str.drop(some);
+  s
+}
+
+// The answer with an `etag`, if it has none.
+proc content.tagged(r: http.Response) -> http.Response {
+  let mk(status, headers, body) = r;
+  let headers = if http.count(headers, "etag") == 0 {
+    http.Headers.cons("etag", content.tag(body), headers)
+  } else {
+    headers
+  };
+  http.Response.mk(status, headers, body)
+}
+
+// Whether the client has what `hs` belongs to. A date has to be the one that it was given.
+proc content.has_it(ref q: http.Request, ref hs: http.Headers) -> Bool {
+  if 0 < http.count(q.headers, "if-none-match") {
+    let list = content.joined(q.headers, "if-none-match");
+    let tag = http.get(hs, "etag", "");
+    let r = 0 < Str.len(tag) && content.names_tag(list, tag, true);
+    Str.drop(list);
+    Str.drop(tag);
+    r
+  } else if http.count(q.headers, "if-modified-since") == 1 {
+    let date = http.get(hs, "last-modified", "");
+    let had = http.get(q.headers, "if-modified-since", "");
+    let r = 0 < Str.len(date) && Str.eq(date, had);
+    Str.drop(date);
+    Str.drop(had);
+    r
+  } else {
+    false
+  }
+}
+
+// The fields that an answer without its content still has.
+proc content.kept(hs: http.Headers, kept: http.Headers) -> http.Headers {
+  match hs {
+    nil => http.reverse_headers(kept),
+    cons(name, value, rest) => if content.starts(name, "content-")
+      && !http.is(name, "content-location") {
+      Str.drop(name);
+      Str.drop(value);
+      content.kept(rest, kept)
+    } else {
+      content.kept(rest, http.Headers.cons(name, value, kept))
+    },
+  }
+}
+
+// ----- Parts -----
+
+// `from <= i && i < to`, for the bytes `i` of a content.
+type content.Range { range(from: i64, to: i64) }
+
+type content.Ranges : Own {
+  // Not in the form of the standard, or too many: the whole content is sent.
+  none,
+  // Nothing of it is there.
+  outside,
+  some(v: vec.Vec(content.Range)),
+}
+
+// Ranges that one request may ask for.
+fn content.most_ranges() -> i64 { 10 }
+
+// The ranges in `s`, the value of the field `range`, of a content of `n` bytes.
+proc content.ranges(ref s: Str, n: i64) -> content.Ranges {
+  if !content.starts(s, "bytes=") {
+    content.Ranges.none
+  } else {
+    loop (
+      at: i64 = 6, v: vec.Vec(content.Range) = vec.new(), left: i64 = content.most_ranges(),
+      seen: i64 = 0
+    ) -> content.Ranges {
+      let end = option.or(text.find_byte(s, ',', at), Str.len(s));
+      let raw = text.slice(s, at, end);
+      let one = text.trim(raw);
+      Str.drop(raw);
+      let dash = option.or(text.find_byte(one, '-', 0), -1);
+      let first = text.slice(one, 0, dash);
+      let last = text.slice(one, dash + 1, Str.len(one));
+      let a = http.digits(first);
+      let b = http.digits(last);
+      let no_first = Str.len(first) == 0;
+      let no_last = Str.len(last) == 0;
+      // Nothing between two commas counts for nothing.
+      let empty = Str.len(one) == 0;
+      Str.drop(first);
+      Str.drop(last);
+      Str.drop(one);
+      let good = 0 < left
+        && if empty {
+          end < Str.len(s) || 0 < seen
+        } else if dash < 0 {
+          false
+        } else if no_first {
+          !no_last && 0 <= b
+        } else {
+          0 <= a && (no_last || a <= b)
+        };
+      if !good {
+        vec.drop(v);
+        break(content.Ranges.none)
+      } else {
+        let seen = if empty { seen } else { seen + 1 };
+        let from = if empty { n } else if !no_first { a } else if b < n { n - b } else { 0 };
+        let to = if no_first || no_last || n - 1 <= b { n } else { b + 1 };
+        let v = if from < to { vec.push(v, content.Range.range(from, to)) } else { v };
+        if end < Str.len(s) {
+          continue(end + 1, v, left - 1, seen)
+        } else if seen == 0 {
+          vec.drop(v);
+          break(content.Ranges.none)
+        } else if vec.len(v) == 0 {
+          vec.drop(v);
+          break(content.Ranges.outside)
+        } else {
+          break(content.Ranges.some(v))
+        }
+      }
+    }
+  }
+}
+
+proc content.place(r: content.Range, n: i64) -> Str { $"bytes {r.from}-{r.to - 1}/{n}" }
+
+// A text that nobody can have put into a content.
+proc content.boundary() -> Str {
+  match random.fill(Bytes.new(18, 0)) {
+    ok(b) => {
+      let s = Bytes.to_str(b);
+      let t = encoding.hex(s);
+      Str.drop(s);
+      t
+    },
+    error(b, code) => {
+      Bytes.drop(b);
+      ""
+    },
+  }
+}
+
+// `status` 200 with a content that parts were asked of.
+proc content.cut(ref range: Str, hs: http.Headers, body: Str) -> http.Response {
+  let n = Str.len(body);
+  match content.ranges(range, n) {
+    none => http.Response.mk(200, hs, body),
+    outside => {
+      Str.drop(body);
+      http.drop_headers(hs);
+      http.Response.mk(
+        416, http.Headers.cons("content-range", $"bytes */{n}", http.Headers.nil), ""
+      )
+    },
+    some(v) => if vec.len(v) == 1 {
+      let one = v[0];
+      vec.drop(v);
+      let part = text.slice(body, one.from, one.to);
+      Str.drop(body);
+      http.Response.mk(206, http.Headers.cons("content-range", content.place(one, n), hs), part)
+    } else {
+      let border = content.boundary();
+      let kind = http.get(hs, "content-type", "application/octet-stream");
+      let size = loop (i: i64 = 0, size: i64 = 0) -> i64 where 0 <= i {
+        if i < vec.len(v) { continue(i + 1, size + v[i].to - v[i].from) } else { break(size) }
+      };
+      // Parts that overlap could make a short request cost more than the content.
+      if n < size || Str.len(border) == 0 {
+        vec.drop(v);
+        Str.drop(border);
+        Str.drop(kind);
+        http.Response.mk(200, hs, body)
+      } else {
+        let out = loop (i: i64 = 0, out: Str = "") -> Str where 0 <= i {
+          if i < vec.len(v) {
+            let one = v[i];
+            let head = $"\r\n--{border}\r\ncontent-type: {kind}\r\ncontent-range: {content.place(one, n)}\r\n\r\n";
+            continue(i + 1, text.append_range(http.put(out, head), body, one.from, one.to))
+          } else {
+            break(http.put(out, $"\r\n--{border}--\r\n"))
+          }
+        };
+        vec.drop(v);
+        Str.drop(kind);
+        Str.drop(body);
+        let hs = content.without(hs, "content-type", http.Headers.nil);
+        let kind = $"multipart/byteranges; boundary={border}";
+        Str.drop(border);
+        http.Response.mk(206, http.Headers.cons("content-type", kind, hs), out)
+      }
+    },
+  }
+}
+
+// ----- Compression -----
+
+// Whether a content of this type gets smaller: texts do, pictures are compressed already.
+proc content.shrinks(ref kind: Str) -> Bool {
+  let end = option.or(text.find_byte(kind, ';', 0), Str.len(kind));
+  let raw = text.slice(kind, 0, end);
+  let kind = text.trim(raw);
+  Str.drop(raw);
+  let a = content.starts(kind, "text/") || text.ends_with(kind, "+json")
+    || text.ends_with(kind, "+xml");
+  let b = http.lists(
+    "application/json, application/javascript, application/xml, application/wasm", kind
+  );
+  a || b
+}
+
+// ----- All of it -----
+
+// The answer `r` as this request wants it. Only a 200 to `GET` or `HEAD` is changed:
+//
+// - to a 304 when the client has it (`If-None-Match`, `If-Modified-Since`), for which `r` needs an `etag` or `last-modified`: `content.tagged` makes one;
+// - to a 206 with a part of it, or several (`Range`, `If-Range`), or a 416;
+// - compressed with gzip, when the client says that it reads that, it is a text of a kilobyte or more, and `cache-control` does not have `no-transform`.
+//
+// Do not compress a page that has both a secret and something that an attacker chooses: its length then tells about the secret.
+proc content.fit(ref q: http.Request, r: http.Response) -> http.Response {
+  let mk(status, hs, body) = r;
+  let reads = http.is_exactly(q.method, "GET") || http.is_head(q);
+  if status != 200 || !reads {
+    http.Response.mk(status, hs, body)
+  } else if content.has_it(q, hs) {
+    Str.drop(body);
+    http.Response.mk(304, content.kept(hs, http.Headers.nil), "")
+  } else {
+    let hs = if http.count(hs, "accept-ranges") == 0 {
+      http.Headers.cons("accept-ranges", "bytes", hs)
+    } else {
+      hs
+    };
+    let kind = http.get(hs, "content-type", "");
+    let coding = content.joined(q.headers, "accept-encoding");
+    let whole = http.count(hs, "content-encoding") == 0;
+    let may = whole && 1024 <= Str.len(body) && content.shrinks(kind)
+      && !http.any_lists(hs, "cache-control", "no-transform");
+    let wants = may && 0 < content.wanted(coding, "gzip", 0);
+    Str.drop(kind);
+    Str.drop(coding);
+    // Whoever keeps answers for others has to keep both.
+    let hs = if may { http.Headers.cons("vary", "accept-encoding", hs) } else { hs };
+    let range = http.get(q.headers, "range", "");
+    let asked = 0 < Str.len(range) && http.count(q.headers, "range") == 1
+      && http.is_exactly(q.method, "GET");
+    let same = if http.count(q.headers, "if-range") == 0 {
+      true
+    } else {
+      // Parts of two contents do not fit together: only a tag that is not weak says that it is the same one, or the date.
+      let was = http.get(q.headers, "if-range", "");
+      let tag = http.get(hs, "etag", "");
+      let date = http.get(hs, "last-modified", "");
+      let r = 0 < Str.len(was)
+        && (text.starts_with(was, "\"") && Str.eq(was, tag) || Str.eq(was, date));
+      Str.drop(was);
+      Str.drop(tag);
+      Str.drop(date);
+      r
+    };
+    let r = if asked && same {
+      content.cut(range, hs, body)
+    } else if wants {
+      let small = gzip.compress(body, gzip.Level.fast);
+      Str.drop(body);
+      let tag = http.get(hs, "etag", "");
+      let hs = if text.starts_with(tag, "\"") {
+        http.Headers.cons(
+          "etag", Str.concat("W/", tag), content.without(hs, "etag", http.Headers.nil)
+        )
+      } else {
+        hs
+      };
+      Str.drop(tag);
+      http.Response.mk(200, http.Headers.cons("content-encoding", "gzip", hs), small)
+    } else {
+      http.Response.mk(200, hs, body)
+    };
+    Str.drop(range);
+    r
+  }
+}
+
+// ----- For a client -----
+
+type content.Plain : Own {
+  ok(r: http.Response),
+  // `io.too_long()`: more than `most` bytes; `io.malformed()`: this is no gzip, or in a coding that is not known here.
+  error(code: i64),
+}
+
+// The answer with its content as it was before `content-encoding`, of which this knows gzip and none. A small answer can become a very long one:
+// `most` is the limit.
+proc content.plain(r: http.Response, most: i64) -> content.Plain {
+  let mk(status, hs, body) = r;
+  let coding = content.joined(hs, "content-encoding");
+  let none = Str.len(coding) == 0 || http.is(coding, "identity") || Str.len(body) == 0;
+  let known = http.is(coding, "gzip") || http.is(coding, "x-gzip");
+  Str.drop(coding);
+  if none {
+    content.Plain.ok(http.Response.mk(status, hs, body))
+  } else if !known {
+    http.drop_headers(hs);
+    Str.drop(body);
+    content.Plain.error(io.malformed())
+  } else {
+    let u = gzip.decompress(body, most);
+    Str.drop(body);
+    match u {
+      ok(s) => {
+        let hs = content.without(hs, "content-encoding", http.Headers.nil);
+        content.Plain.ok(
+          http.Response.mk(status, content.without(hs, "content-length", http.Headers.nil), s)
+        )
+      },
+      too_long => {
+        http.drop_headers(hs);
+        content.Plain.error(io.too_long())
+      },
+      bad(why) => {
+        http.drop_headers(hs);
+        Str.drop(why);
+        content.Plain.error(io.malformed())
+      },
+    }
+  }
+}

@@ -98,6 +98,27 @@ from = ["docs/IO.md#HTTP"]
 
 [[page]]
 group = "Guide"
+title = "More of HTTP"
+url = "http-more"
+about = "Tags, ranges, compression, forms with files, cookies, bodies in pieces, a client that keeps its connections, HTTP/2 and events."
+from = ["docs/HTTP.md"]
+
+[[page]]
+group = "Guide"
+title = "WebSocket"
+url = "websocket"
+about = "std/websocket.vow: a connection on which both sides send when they like."
+from = ["docs/IO.md#WebSocket"]
+
+[[page]]
+group = "Guide"
+title = "Tools for language models"
+url = "mcp"
+about = "std/mcp.vow: servers and clients of the Model Context Protocol."
+from = ["docs/MCP.md"]
+
+[[page]]
+group = "Guide"
 title = "TLS"
 url = "tls"
 about = "HTTPS for clients and servers, what is spoken, and what the cryptography rests on."

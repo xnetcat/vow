@@ -6,6 +6,9 @@ bigint: Int of parse text to_i64 add sub mul div rem pow pow_mod gcd compare eq 
 calendar: Date Moment is_date date_of weekday add_months days ns at of_ns add_seconds compare text parse date_text parse_date http parse_http
 chan: Sender Receiver Ends new clone_sender clone_receiver send put recv close stop drop
 cli: As Parsed Read str int float
+client: Client new trust follow allow_http with_env via close get send Reply
+content: fit tagged wanted plain
+cookie: Site Cookie new for_seconds for_days gone text add get Jar jar empty hear take given
 csv: parse next reader close push push_field free_row free_rows count field
 decimal: Dec Rounding of of_int parse text add sub mul div round compare eq neg abs sign is_zero clone free
 deque: Deque new of_vec len push_back push_front pop_front pop_back get swap fold each to_vec free
@@ -17,7 +20,7 @@ fun: Proc Once new call drop once run drop_once
 hash: add of_bool of_float of_vec of_list of_option
 heap: Heap new len push pop of_vec to_vec free
 html: Node el text number show label add each attr flag class key checked selected on on_key frame render free document unchecked_html
-http: Request Response Waiting Conn Limits limits with_body with_times text json html fill put add get path query drop_request drop_response drop_headers open next respond close start send finish Step serve Turn serve_with serve_until serve_secure fetch fetch_until request Answer parse_url Web
+http: Request Response Waiting Conn Limits limits with_body with_times text json html put add get path query drop_request drop_response drop_headers open next respond close start send finish Step serve Turn serve_with serve_until serve_secure fetch fetch_until request Reply parse_url Web Upload serve_open read Part pull collect with_two with_known_two alone Client Connected connect connect_two ask ask_all Answers close_client
 io: Handle Text Done Value Open stdin read_stdin read_line reader close_reader Reader Line writer put put_line finish read_all write_all eprint_line eprint_str message close flush stdout stderr not_found no_space broken_pipe
 json: Value parse to_str read write member items as_str as_int as_num as_bool as_items int num bool str object array put put_int put_num put_bool put_str list_of read_vec of_vec message free
 intmap: Map new len has get look find set update change insert remove fold each free drain clone eq show
@@ -26,7 +29,9 @@ list: List push pop len reverse map fold each append to_vec of_vec clone free_al
 log: Level Log start close debug info warn error send str int num bool Logger
 map: Map new len has get look find set update change insert remove fold each free drain clone eq show
 math: pi e exp log log2 log10 pow sin cos tan asin acos atan atan2 sinh cosh tanh hypot cbrt fmod
+mcp: Server server tool bare_tool only_reads resource prompt Out Call Result text value mistake is_object serve_stdio serve_http Client connect connect_lines request call close
 md: parse to_html to_text headings Heading Dialect github plain Allow safe free
+multipart: Part Parts of read find Form write
 net: local any get Listener listen accept close_listener dial dial_until set_timeouts lookup udp send_to receive_from finish_writing share_listener
 option: Option Owned or is_some has free
 ordmap: Map new len has find get set update insert remove first last floor below above fold fold_range each free
@@ -41,6 +46,7 @@ shared: Cell Did new clone use read drop
 site: Site read open file page is_own free
 soa: derive
 sort: vec stable array sorted stable_sorted both str_le
+sse: start alive event send Source Heard listen hear stop
 sums: array dot vec vec_dot
 table: Inserted Removed Place
 task: Stop new new_for child share drop stop stopped left sleep recv send all all_ok first_ok race each jobs add retry every on_signals
@@ -52,6 +58,8 @@ ui: Input Step Page done fetch after every listen shortcut cancel store stored f
 url: Url parse resolve text decoded query_of fields field add_field free_fields free
 uuid: Uuid v4 v7 nil parse text compare eq version milliseconds
 vec: Vec new with_capacity len push pop at set swap exchange remove update truncate fold each clone free_all drain drop Taken Removed Sized
+watch: Bell bell ring drop_bell Set new add ask Out take wait drop readable
+websocket: accept accept_any Accepted connect Connected Conn next Next send_text send Sent start piece done finish Ended close Sender sender clone_sender post_text drop_sender
 zone: Zone Local open of_today posix local utc told moment of_ns at pick kind_at label next_change free clone
 dates: Span Week Parsed format format_in format_date parse parse_in parse_date add add_in between span_text parse_span duration_text parse_duration week day_of_week weeks_in day_of_year month_name day_name
 cron: Schedule Parsed parse is_due next

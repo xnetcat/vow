@@ -32,12 +32,13 @@
 use super::{Isa, Kernel, Lane, Mem, ReduceOp, Reg, Version, Vi, Vop, NO};
 use crate::mir::{Fun, Inst, Map};
 use crate::ra::*;
+use crate::state::x86 as state;
 use crate::x86::{Asm, Label};
-use crate::x86opt::{self, alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Body, Code, Mark, Rm, CMP, HEAP, LEA, STATE};
+use crate::x86opt::{self, alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Body, Code, Mark, Rm, CMP, HEAP, LEA};
 use std::rc::Rc;
 
 /// A byte that is not 0 if the processor has AVX2 and the system saves its registers.
-pub(crate) const AVX2: Rm = Rm::Abs(STATE + 32);
+pub(crate) const AVX2: Rm = Rm::Abs(state::AVX2);
 
 /// The registers a vector loop destroys besides those of its operands.
 pub(crate) const CLOBBERS: Set = 1 << RAX | 1 << RDX | 0xFFFF << XMM0;
