@@ -646,9 +646,10 @@ impl Notes<'_> {
         }
     }
 
-    /// The text with values at `span`.
+    /// The text with values at `span`. Each part is a call around those before it, so one with very many stays: written out it would be
+    /// deeper than an expression may be.
     pub fn parts(&mut self, span: Span, parts: &[Expr]) {
-        if !self.full() {
+        if !self.full() || parts.len() > crate::MAX_NESTING as usize / 2 {
             return;
         }
         let line = self.lines.contains(&span);

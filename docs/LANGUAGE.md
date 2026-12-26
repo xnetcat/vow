@@ -2380,7 +2380,7 @@ for (5.8), and each declaration that uses short forms (3.7), without its comment
 the backends see. A name in a text that is hidden there by a later variable gets a number after it, which the comment above the
 declaration says. A `for` is its `loop`, a `with` the call of the constructor, a last arm `other => ..` the arms that it stands for, and a value that goes into
 a refinement type (5.11) has its `Month.of(.., auto)`. Such a form stays where its long form would not be the same program: where a variable hides a
-name that it needs, as in `for i in 0..=n { let n = i; .. }`, in a `with` with a `?` in a new value, and beside patterns in patterns. And as comments the parameters that each `needs` adds (5.10) and what each `?` does with a failure (6.9), such as
+name that it needs, as in `for i in 0..=n { let n = i; .. }`, in a `with` with a `?` in a new value, beside patterns in patterns, and in a text with more than 128 parts. And as comments the parameters that each `needs` adds (5.10) and what each `?` does with a failure (6.9), such as
 
 ```text
 // `?` at prog.vow:10:27
