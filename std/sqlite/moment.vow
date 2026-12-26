@@ -1,0 +1,788 @@
+// The functions of SQL about dates and times. They follow the C library step by step, because a query or an index that it made has to
+// find the same values here: `2023-02-30` is the second of March, `24:00` stays what it is, and a year is one of -4713 to 9999.
+
+import "std/zone.vow";
+import "std/sqlite/value.vow";
+
+// What the clocks of this machine show, for `localtime` and `utc`.
+type sqlite.Here : Own { unknown, zone(z: zone.Zone) }
+
+fn sqlite.free_here(x: sqlite.Here) -> Unit {
+  match x {
+    unknown => Unit.unit,
+    zone(z) => zone.free(z),
+  }
+}
+
+fn sqlite.is_here(ref x: sqlite.Here) -> Bool {
+  match x {
+    zone(z) => true,
+    _ => false,
+  }
+}
+
+// The zone that the variable `TZ` or `/etc/localtime` names. Without either it is UTC, as in the C library; but one that is there and
+// cannot be read is no reason to take another.
+proc sqlite.find_here() -> sqlite.Here {
+  let r = match env.var("TZ") {
+    value(s) => {
+      let r = if Str.len(s) == 0 { zone.posix("UTC0") } else { zone.named(s) };
+      Str.drop(s);
+      r
+    },
+    _ => match zone.of_path("/etc/localtime") {
+      missing => zone.Opened.ok(zone.utc()),
+      ok(z) => zone.Opened.ok(z),
+      broken => zone.Opened.broken,
+    },
+  };
+  match r {
+    ok(z) => sqlite.Here.zone(z),
+    _ => sqlite.Here.unknown,
+  }
+}
+
+// A moment on its way through the modifiers. It is there in up to two forms: `jd`, thousandths of a second since the noon with which the
+// Julian days begin, and a date with a clock. `has_..` says which of them holds. `raw`: `s` is a number that nobody has said the meaning
+// of. `zoned`: a zone was named, so `utc` has nothing to do. `finer`: `subsec`.
+type sqlite.Moment {
+  moment(
+    jd: i64, y: i64, mo: i64, d: i64, h: i64, mi: i64, s: f64, tz: i64, has_jd: Bool,
+    has_date: Bool, has_clock: Bool, has_tz: Bool, raw: Bool, zoned: Bool, bad: Bool, finer: Bool
+  ),
+}
+
+type sqlite.Reached { no, to(m: sqlite.Moment) }
+
+fn sqlite.at_jd(jd: i64) -> sqlite.Moment {
+  sqlite.Moment.moment(
+    jd, 0, 0, 0, 0, 0, 0.0, 0, true, false, false, false, false, false, false, false
+  )
+}
+
+fn sqlite.bad_moment() -> sqlite.Moment { sqlite.at_jd(0) with { has_jd = false, bad = true } }
+
+fn sqlite.day_ms() -> i64 { 86400000 }
+
+// Thousandths of a second from the first Julian day to 1970.
+fn sqlite.unix_jd() -> i64 { 210866760000000 }
+
+fn sqlite.is_jd(jd: i64) -> Bool { 0 <= jd && jd <= 464269060799999 }
+
+// The midnight with which a day begins. A day that the month does not have is one of the next month.
+fn sqlite.jd_of(y: i64, m: i64, d: i64) -> i64 {
+  let early = m <= 2;
+  let y = if early { y - 1 } else { y };
+  let m = if early { m + 12 } else { m };
+  let a = i64.div(y, 100);
+  let b = 2 - a + i64.div(a, 4);
+  let years = i64.div(36525 * (y + 4716), 100);
+  let months = i64.div(306001 * (m + 1), 10000);
+  ((years + months + d + b) * 2 - 3049) * 43200000
+}
+
+fn sqlite.with_jd(m: sqlite.Moment) -> sqlite.Moment {
+  if m.has_jd {
+    m
+  } else if m.raw || m.has_date && !(m.y in - 4713..10000) {
+    sqlite.bad_moment()
+  } else {
+    let day = if m.has_date { sqlite.jd_of(m.y, m.mo, m.d) } else { sqlite.jd_of(2000, 1, 1) };
+    if m.has_clock {
+      let jd = day + m.h * 3600000 + m.mi * 60000 + f64.to_i64(m.s *. 1000.0 +. 0.5);
+      if m.has_tz {
+        m with {
+          jd = jd - m.tz * 60000,
+          has_jd = true,
+          has_date = false,
+          has_clock = false,
+          has_tz = false,
+        }
+      } else {
+        m with { jd = jd, has_jd = true }
+      }
+    } else {
+      m with { jd = day, has_jd = true }
+    }
+  }
+}
+
+fn sqlite.with_date(m: sqlite.Moment) -> sqlite.Moment {
+  if m.has_date {
+    m
+  } else if !m.has_jd {
+    m with { y = 2000, mo = 1, d = 1, has_date = true }
+  } else if !sqlite.is_jd(m.jd) {
+    sqlite.bad_moment()
+  } else {
+    let z = i64.div(m.jd + 43200000, sqlite.day_ms());
+    let a = i64.div(4 * z - 7468865, 146097);
+    let a = z + 1 + a - i64.div(a, 4);
+    let b = a + 1524;
+    let c = i64.div(20 * b - 2442, 7305);
+    let days = i64.div(36525 * i64.and(c, 32767), 100);
+    let e = i64.div((b - days) * 10000, 306001);
+    let mo = if e < 14 { e - 1 } else { e - 13 };
+    m with {
+      y = if 2 < mo { c - 4716 } else { c - 4715 },
+      mo = mo,
+      d = b - days - i64.div(306001 * e, 10000),
+      has_date = true,
+    }
+  }
+}
+
+fn sqlite.with_clock(m: sqlite.Moment) -> sqlite.Moment {
+  if m.has_clock {
+    m
+  } else {
+    let m = sqlite.with_jd(m);
+    let ms = i64.rem(m.jd + 43200000, sqlite.day_ms());
+    let minutes = i64.div(ms, 60000);
+    m with {
+      h = i64.div(minutes, 60),
+      mi = i64.rem(minutes, 60),
+      s = f64.from_i64(i64.rem(ms, 60000)) /. 1000.0,
+      raw = false,
+      has_clock = true,
+    }
+  }
+}
+
+fn sqlite.with_both(m: sqlite.Moment) -> sqlite.Moment { sqlite.with_clock(sqlite.with_date(m)) }
+
+// Only `jd` counts from here on.
+fn sqlite.only_jd(m: sqlite.Moment) -> sqlite.Moment {
+  m with { has_date = false, has_clock = false, has_tz = false }
+}
+
+fn sqlite.later_by(m: sqlite.Moment, ms: i64) -> sqlite.Moment {
+  sqlite.only_jd(m with { jd = m.jd + ms })
+}
+
+// ----- Reading -----
+
+// A number of `n` digits at `i` that is `least` to `most`, or -1.
+proc sqlite.digits_at(ref s: Str, i: i64, n: i64, least: i64, most: i64) -> i64 {
+  let x = for k in i..i + n with x: i64 = 0 {
+    let b = text.byte_at(s, k);
+    if x < 0 || !text.is_digit(b) { -1 } else { x * 10 + b - '0' }
+  };
+  if x < least || most < x { -1 } else { x }
+}
+
+// `10:20`, `10:20:30` or `10:20:30.456` and perhaps a zone, up to the end.
+proc sqlite.read_clock(ref s: Str, i: i64, m: sqlite.Moment) -> sqlite.Reached {
+  let h = sqlite.digits_at(s, i, 2, 0, 24);
+  let mi = sqlite.digits_at(s, i + 3, 2, 0, 59);
+  let more = text.byte_at(s, i + 5) == ':';
+  let sec = if more { sqlite.digits_at(s, i + 6, 2, 0, 59) } else { 0 };
+  if h < 0 || mi < 0 || sec < 0 || text.byte_at(s, i + 2) != ':' {
+    sqlite.Reached.no
+  } else {
+    let j = if more { i + 8 } else { i + 5 };
+    let dot = more && text.byte_at(s, j) == '.' && text.is_digit(text.byte_at(s, j + 1));
+    let end = if dot { sqlite.end_of_digits(s, j + 1) } else { j };
+    let part = if dot {
+      let t = std.append("0.", text.slice(s, j + 1, end));
+      let x = option.or(float.parse(t), 0.0);
+      Str.drop(t);
+      x
+    } else {
+      0.0
+    };
+    let k = text.skip(s, end, false);
+    let c = text.byte_at(s, k);
+    let signed = c == '+' || c == '-';
+    let hours = if signed { sqlite.digits_at(s, k + 1, 2, 0, 14) } else { 0 };
+    let minutes = if signed { sqlite.digits_at(s, k + 4, 2, 0, 59) } else { 0 };
+    let zulu = c == 'Z' || c == 'z';
+    let good = !signed || 0 <= hours && 0 <= minutes && text.byte_at(s, k + 3) == ':';
+    let to = if signed { k + 6 } else if zulu { k + 1 } else { k };
+    if good && Str.len(s) <= text.skip(s, to, false) {
+      let tz = if c == '-' { -(hours * 60 + minutes) } else { hours * 60 + minutes };
+      sqlite.Reached.to(
+        m with {
+          h = h,
+          mi = mi,
+          s = f64.from_i64(sec) +. part,
+          tz = tz,
+          has_jd = false,
+          raw = false,
+          has_clock = true,
+          has_tz = tz != 0,
+          zoned = m.zoned || signed || zulu,
+        },
+      )
+    } else {
+      sqlite.Reached.no
+    }
+  }
+}
+
+// `2024-02-29`, and perhaps a clock behind blanks or a `T`.
+proc sqlite.read_day(ref s: Str) -> sqlite.Reached {
+  let before = text.byte_at(s, 0) == '-';
+  let i = if before { 1 } else { 0 };
+  let y = sqlite.digits_at(s, i, 4, 0, 9999);
+  let mo = sqlite.digits_at(s, i + 5, 2, 1, 12);
+  let d = sqlite.digits_at(s, i + 8, 2, 1, 31);
+  if y < 0 || mo < 0 || d < 0 || text.byte_at(s, i + 4) != '-' || text.byte_at(s, i + 7) != '-' {
+    sqlite.Reached.no
+  } else {
+    let i = loop (i: i64 = i + 10) -> i64 {
+      let b = text.byte_at(s, i);
+      if b == 'T' || 0 <= b && text.is_space(b) { continue(i + 1) } else { break(i) }
+    };
+    let m = sqlite.at_jd(0) with {
+      y = if before { -y } else { y },
+      mo = mo,
+      d = d,
+      has_jd = false,
+      has_date = true,
+    };
+    if Str.len(s) <= i {
+      sqlite.Reached.to(m)
+    } else {
+      match sqlite.read_clock(s, i, m) {
+        to(m) => sqlite.Reached.to(if m.has_tz { sqlite.with_jd(m) } else { m }),
+        no => sqlite.Reached.no,
+      }
+    }
+  }
+}
+
+fn sqlite.of_number(x: f64) -> sqlite.Moment {
+  let m = sqlite.at_jd(0) with { s = x, raw = true };
+  if 0.0 <=. x && x <. 5373484.5 {
+    m with { jd = f64.to_i64(x *. 86400000.0 +. 0.5) }
+  } else {
+    m with { has_jd = false }
+  }
+}
+
+fn sqlite.is_finer(ref s: Str) -> Bool {
+  text.same_ignoring_case(s, "subsec") || text.same_ignoring_case(s, "subsecond")
+}
+
+// `now` is the present in thousandths of a second since 1970.
+proc sqlite.read_moment(ref s: Str, now: i64) -> sqlite.Reached {
+  match sqlite.read_day(s) {
+    to(m) => sqlite.Reached.to(m),
+    no => match sqlite.read_clock(s, 0, sqlite.at_jd(0)) {
+      to(m) => sqlite.Reached.to(m),
+      no => {
+        let x = sqlite.scan_number(s);
+        if text.same_ignoring_case(s, "now") {
+          sqlite.Reached.to(sqlite.at_jd(now + sqlite.unix_jd()))
+        } else if sqlite.is_finer(s) {
+          sqlite.Reached.to(sqlite.at_jd(now + sqlite.unix_jd()) with { finer = true })
+        } else if x.all && x.from < x.to {
+          sqlite.Reached.to(sqlite.of_number(sqlite.scanned_real(s, x)))
+        } else {
+          sqlite.Reached.no
+        }
+      },
+    },
+  }
+}
+
+// ----- Zones -----
+
+// What the clocks here show then. Outside of 1970 to 2037 the C library asks about a year from 2000 to 2003 that is as long.
+fn sqlite.to_local(m: sqlite.Moment, ref z: zone.Zone) -> sqlite.Moment {
+  let m = sqlite.with_jd(m);
+  let far = m.jd < 210866760000000 || 213014145600000 < m.jd;
+  let x = if far { sqlite.with_both(m) } else { m };
+  let by = if far { 2000 + i64.rem(x.y, 4) - x.y } else { 0 };
+  let x = if far { sqlite.with_jd(x with { y = x.y + by, has_jd = false }) } else { x };
+  let t = i64.div(x.jd, 1000) - 210866760000;
+  let shown = sqlite.with_both(
+    sqlite.at_jd((t + zone.kind_at(z, t).offset) * 1000 + sqlite.unix_jd())
+  );
+  m with {
+    y = shown.y - by,
+    mo = shown.mo,
+    d = shown.d,
+    h = shown.h,
+    mi = shown.mi,
+    s = shown.s +. f64.from_i64(i64.rem(m.jd, 1000)) *. 0.001,
+    has_date = true,
+    has_clock = true,
+    has_jd = false,
+    raw = false,
+    has_tz = false,
+    bad = false,
+  }
+}
+
+// The moment at which the clocks here show this.
+proc sqlite.to_utc(m: sqlite.Moment, ref z: zone.Zone) -> sqlite.Moment {
+  if m.zoned {
+    m
+  } else {
+    let want = sqlite.with_jd(m).jd;
+    loop (guess: i64 = want, n: i64 = 0) -> sqlite.Moment {
+      let off = sqlite.with_jd(sqlite.to_local(sqlite.at_jd(guess), z)).jd - want;
+      if off == 0 || n == 3 {
+        // The C library takes the last guess as it is.
+        break(sqlite.at_jd(guess) with { zoned = true })
+      } else {
+        continue(guess - off, n + 1)
+      }
+    }
+  }
+}
+
+// ----- Modifiers -----
+
+fn sqlite.on_day(m: sqlite.Moment, month: Bool, year: Bool) -> sqlite.Moment {
+  let m = sqlite.with_date(m);
+  m with {
+    mo = if year { 1 } else { m.mo },
+    d = if month || year { 1 } else { m.d },
+    h = 0,
+    mi = 0,
+    s = 0.0,
+    has_clock = true,
+    raw = false,
+    has_tz = false,
+    has_jd = false,
+  }
+}
+
+// `n` months on; the day of the month stays, also if there is none.
+fn sqlite.by_months(m: sqlite.Moment, years: i64, n: i64) -> sqlite.Moment {
+  let m = sqlite.with_both(m);
+  let mo = m.mo + n;
+  let x = if 0 < mo { i64.div(mo - 1, 12) } else { i64.div(mo - 12, 12) };
+  m with { y = m.y + years + x, mo = mo - x * 12, has_jd = false }
+}
+
+// The clock at `i`, as a part of a day.
+proc sqlite.by_clock(m: sqlite.Moment, ref w: Str, i: i64, negative: Bool) -> sqlite.Reached {
+  match sqlite.read_clock(w, i, sqlite.at_jd(0)) {
+    no => sqlite.Reached.no,
+    to(x) => {
+      let ms = i64.rem(sqlite.with_jd(x).jd - 43200000, sqlite.day_ms());
+      sqlite.Reached.to(sqlite.later_by(sqlite.with_jd(m), if negative { -ms } else { ms }))
+    },
+  }
+}
+
+// `+0001-02-03`, and perhaps `10:20` behind it. The year has the digits from 1 to `n`.
+proc sqlite.by_date(m: sqlite.Moment, ref w: Str, n: i64) -> sqlite.Reached {
+  let negative = text.byte_at(w, 0) == '-';
+  let y = sqlite.digits_at(w, 1, n - 1, 0, 14712);
+  let mo = sqlite.digits_at(w, n + 1, 2, 0, 11);
+  let d = sqlite.digits_at(w, n + 4, 2, 0, 30);
+  let signed = negative || text.byte_at(w, 0) == '+';
+  if !signed || y < 0 || mo < 0 || d < 0 || text.byte_at(w, n + 3) != '-' {
+    sqlite.Reached.no
+  } else {
+    let m = if negative { sqlite.by_months(m, -y, -mo) } else { sqlite.by_months(m, y, mo) };
+    let days = if negative { -d } else { d };
+    let m = sqlite.with_jd(m);
+    let m = m with { jd = m.jd + days * sqlite.day_ms(), has_date = false, has_clock = false };
+    let i = n + 6;
+    if Str.len(w) <= i {
+      sqlite.Reached.to(m)
+    } else if text.is_space(std.max(0, text.byte_at(w, i))) {
+      sqlite.by_clock(m, w, i + 1, negative)
+    } else {
+      sqlite.Reached.no
+    }
+  }
+}
+
+// `+3 days`: the number `x`, and its unit at `i`.
+proc sqlite.by_units(m: sqlite.Moment, ref w: Str, x: f64, i: i64) -> sqlite.Reached {
+  let i = text.skip(w, i, false);
+  let n = Str.len(w) - i;
+  let end = if text.byte_at(w, Str.len(w) - 1) == 's' { Str.len(w) - 1 } else { Str.len(w) };
+  let unit = text.slice(w, i, end);
+  let size = f64.abs(x);
+  let whole = if size <. 1.0e15 { f64.to_i64(x) } else { 0 };
+  let part = x -. f64.from_i64(whole);
+  let by = fn(m: sqlite.Moment, x: f64, seconds: f64) => {
+    let half = if x <. 0.0 { -0.5 } else { 0.5 };
+    let ms = f64.to_i64(x *. 1000.0 *. seconds +. half);
+    sqlite.Reached.to(sqlite.later_by(sqlite.with_jd(m), ms))
+  };
+  // How the half is rounded depends on the whole number, and not on what is left of it.
+  let rest = fn(m: sqlite.Moment, seconds: f64) => {
+    let half = if x <. 0.0 { -0.5 } else { 0.5 };
+    let ms = f64.to_i64(part *. 1000.0 *. seconds +. half);
+    sqlite.Reached.to(sqlite.later_by(sqlite.with_jd(m), ms))
+  };
+  let m = sqlite.with_jd(m);
+  let r = if !(n in 3..11) {
+    sqlite.Reached.no
+  } else if unit == "second" && size <. 4.6427e14 {
+    by(m, x, 1.0)
+  } else if unit == "minute" && size <. 7.7379e12 {
+    by(m, x, 60.0)
+  } else if unit == "hour" && size <. 1.2897e11 {
+    by(m, x, 3600.0)
+  } else if unit == "day" && size <. 5373485.0 {
+    by(m, x, 86400.0)
+  } else if unit == "month" && size <. 176546.0 {
+    rest(sqlite.by_months(m, 0, whole), 2592000.0)
+  } else if unit == "year" && size <. 14713.0 {
+    rest(sqlite.by_months(m, whole, 0), 31536000.0)
+  } else {
+    sqlite.Reached.no
+  };
+  Str.drop(unit);
+  r
+}
+
+// A modifier that begins with a sign or a digit.
+proc sqlite.by_number(m: sqlite.Moment, ref w: Str) -> sqlite.Reached {
+  let n = loop (n: i64 = 1) -> i64 {
+    let b = text.byte_at(w, n);
+    let year = b == '-' && (n == 5 || n == 6) && 0 <= sqlite.digits_at(w, 1, n - 1, 0, 14712);
+    if b < 0 || b == ':' || text.is_space(b) || year { break(n) } else { continue(n + 1) }
+  };
+  let first = text.slice(w, 0, n);
+  let x = sqlite.scan_number(first);
+  let good = x.all && x.from < x.to;
+  let value = if good { sqlite.scanned_real(first, x) } else { 0.0 };
+  Str.drop(first);
+  let c = text.byte_at(w, n);
+  if !good {
+    sqlite.Reached.no
+  } else if c == '-' {
+    sqlite.by_date(m, w, n)
+  } else if c == ':' {
+    let digit = text.is_digit(text.byte_at(w, 0));
+    sqlite.by_clock(m, w, if digit { 0 } else { 1 }, text.byte_at(w, 0) == '-')
+  } else {
+    sqlite.by_units(m, w, value, n)
+  }
+}
+
+proc sqlite.to_weekday(m: sqlite.Moment, ref w: Str) -> sqlite.Reached {
+  let t = text.slice(w, 8, Str.len(w));
+  let x = sqlite.scan_number(t);
+  let n = if x.all && x.from < x.to { sqlite.scanned_real(t, x) } else { -1.0 };
+  Str.drop(t);
+  if 0.0 <=. n && n <. 7.0 && f64.floor(n) ==. n {
+    let m = sqlite.with_jd(sqlite.with_both(m) with { has_tz = false, has_jd = false });
+    let is = i64.rem(i64.div(m.jd + 129600000, sqlite.day_ms()), 7);
+    let n = f64.to_i64(n);
+    sqlite.Reached.to(
+      sqlite.later_by(m, (if n < is { n - is + 7 } else { n - is }) * sqlite.day_ms())
+    )
+  } else {
+    sqlite.Reached.no
+  }
+}
+
+// What modifier `k`, the first is 1, makes of a moment.
+proc sqlite.modified(
+  m: sqlite.Moment, ref w: Str, k: i64, ref here: sqlite.Here
+) -> sqlite.Reached {
+  let b = text.byte_at(w, 0);
+  let there = m.has_jd || m.has_date || m.has_clock;
+  if b == '+' || b == '-' || text.is_digit(b) {
+    sqlite.by_number(m, w)
+  } else if w == "auto" || w == "unixepoch" {
+    let ms = m.s *. 1000.0 +. 210866760000000.0;
+    let any = w == "auto";
+    if 1 < k || !any && !m.raw {
+      sqlite.Reached.no
+    } else if any && (!m.raw || m.has_jd) {
+      sqlite.Reached.to(m with { raw = false })
+    } else if 0.0 <=. ms && ms <. 464269060800000.0 {
+      let m = m with { jd = f64.to_i64(ms +. 0.5), has_jd = true, raw = false };
+      sqlite.Reached.to(sqlite.only_jd(m))
+    } else {
+      sqlite.Reached.no
+    }
+  } else if w == "julianday" {
+    if k == 1 && m.has_jd && m.raw {
+      sqlite.Reached.to(m with { raw = false })
+    } else {
+      sqlite.Reached.no
+    }
+  } else if w == "localtime" {
+    match here {
+      zone(z) => sqlite.Reached.to(sqlite.to_local(m, z)),
+      _ => sqlite.Reached.no,
+    }
+  } else if w == "utc" {
+    match here {
+      zone(z) => sqlite.Reached.to(sqlite.to_utc(m, z)),
+      _ => sqlite.Reached.no,
+    }
+  } else if sqlite.is_finer(w) {
+    sqlite.Reached.to(m with { finer = true })
+  } else if text.starts_with(w, "weekday ") {
+    sqlite.to_weekday(m, w)
+  } else if there && w == "start of day" {
+    sqlite.Reached.to(sqlite.on_day(m, false, false))
+  } else if there && w == "start of month" {
+    sqlite.Reached.to(sqlite.on_day(m, true, false))
+  } else if there && w == "start of year" {
+    sqlite.Reached.to(sqlite.on_day(m, false, true))
+  } else {
+    sqlite.Reached.no
+  }
+}
+
+// The text of an argument. It ends before a zero, as in the C library.
+proc sqlite.word(ref args: vec.Vec(sql.Value), i: i64) -> Str {
+  sqlite.some_of(sqlite.arg_text(args, i), -1, false)
+}
+
+// The moment that the arguments from `i` on say: a time and what changes it.
+proc sqlite.moment_of(
+  ref args: vec.Vec(sql.Value), i: i64, now: i64, ref here: sqlite.Here
+) -> sqlite.Reached {
+  let start = if !(i in 0..vec.len(args)) {
+    sqlite.Reached.to(sqlite.at_jd(now + sqlite.unix_jd()))
+  } else if sql.is_null(args[i]) {
+    sqlite.Reached.no
+  } else if sqlite.is_int(args[i]) || sqlite.is_real(args[i]) {
+    sqlite.Reached.to(sqlite.of_number(sqlite.real_of(args[i])))
+  } else {
+    let w = sqlite.word(args, i);
+    let r = sqlite.read_moment(w, now);
+    Str.drop(w);
+    r
+  };
+  let end = loop (k: i64 = 1, t: sqlite.Reached = start) -> sqlite.Reached {
+    let to(m) = t else { no => break(sqlite.Reached.no) };
+    if vec.len(args) <= i + k {
+      break(t)
+    } else if sqlite.arg_null(args, i + k)
+      || !(m.jd in - 4000000000000000000..4000000000000000000) {
+      // One step is less than 10^18, so the next one fits.
+      break(sqlite.Reached.no)
+    } else {
+      let w = sqlite.word(args, i + k);
+      let l = sqlite.lower(w);
+      Str.drop(w);
+      let t = sqlite.modified(m, l, k, here);
+      Str.drop(l);
+      continue(k + 1, t)
+    }
+  };
+  match end {
+    no => sqlite.Reached.no,
+    to(m) => {
+      let m = sqlite.with_jd(m);
+      if m.bad || !sqlite.is_jd(m.jd) {
+        sqlite.Reached.no
+      } else if vec.len(args) == i + 1 && 28 < m.d {
+        // The 30th of February is what `jd` says.
+        sqlite.Reached.to(m with { has_date = false })
+      } else {
+        sqlite.Reached.to(m)
+      }
+    },
+  }
+}
+
+// ----- Writing -----
+
+// `n` with at least `width` letters: blanks or zeros in front, behind the sign.
+fn sqlite.push_wide(out: Str, n: i64, width: i64, blanks: Bool) -> Str {
+  if n < 0 {
+    time.push_padded(Str.push(out, '-'), -n, width - 1)
+  } else if blanks && n < 10 {
+    std.append(Str.push(out, ' '), Str.from_i64(n))
+  } else {
+    time.push_padded(out, n, width)
+  }
+}
+
+fn sqlite.push_pair(out: Str, n: i64) -> Str { time.push_padded(out, n, 2) }
+
+fn sqlite.push_day(out: Str, m: sqlite.Moment) -> Str {
+  let out = if m.y < 0 { Str.push(out, '-') } else { out };
+  let out = Str.push(time.push_padded(out, std.abs(m.y), 4), '-');
+  sqlite.push_pair(Str.push(sqlite.push_pair(out, m.mo), '-'), m.d)
+}
+
+fn sqlite.push_hours(out: Str, m: sqlite.Moment) -> Str {
+  sqlite.push_pair(Str.push(sqlite.push_pair(out, m.h), ':'), m.mi)
+}
+
+// The digits of `n` from the one for `k` on. Before the first Julian day a second can be negative, and the C library makes other letters of it.
+fn sqlite.push_digits(out: Str, n: i64, k: i64) -> Str decreases k {
+  if 0 < k {
+    let digit = '0' + i64.rem(i64.div(n, k), 10);
+    let out = text.push_byte(out, digit);
+    sqlite.push_digits(if k == 1000 { Str.push(out, '.') } else { out }, n, i64.div(k, 10))
+  } else {
+    out
+  }
+}
+
+fn sqlite.push_clock(out: Str, m: sqlite.Moment) -> Str {
+  let out = Str.push(sqlite.push_hours(out, m), ':');
+  if m.finer {
+    sqlite.push_digits(out, f64.to_i64(m.s *. 1000.0 +. 0.5), 10000)
+  } else {
+    sqlite.push_digits(out, f64.to_i64(m.s), 10)
+  }
+}
+
+proc sqlite.real_as(x: f64, letter: i64, width: i64, places: i64) -> Str {
+  sqlite.real_format(
+    x, letter, sqlite.Flags.flags(false, 0 < width, false, false, false, 0, width, places)
+  )
+}
+
+// The days since the first of January.
+fn sqlite.day_of_year(m: sqlite.Moment) -> i64 {
+  let first = sqlite.with_jd(m with { mo = 1, d = 1, has_jd = false });
+  i64.div(m.jd - first.jd + 43200000, sqlite.day_ms())
+}
+
+proc sqlite.strftime(ref f: Str, m: sqlite.Moment) -> sql.Value {
+  let week = i64.rem(i64.div(m.jd + 129600000, sqlite.day_ms()), 7);
+  let hour = if 12 < m.h { m.h - 12 } else if m.h == 0 { 12 } else { m.h };
+  let unix = m.jd - sqlite.unix_jd();
+  loop (i: i64 = 0, out: Str = "") -> sql.Value {
+    let b = text.byte_at(f, i);
+    let c = text.byte_at(f, i + 1);
+    if b < 0 {
+      break(sql.Value.text(out))
+    } else if b != '%' {
+      continue(i + 1, text.push_byte(out, b))
+    } else if c == '%' {
+      continue(i + 2, Str.push(out, '%'))
+    } else if c == 'd' || c == 'e' {
+      continue(i + 2, sqlite.push_wide(out, m.d, 2, c == 'e'))
+    } else if c == 'f' {
+      let s = if 59.999 <. m.s { 59.999 } else { m.s };
+      continue(i + 2, std.append(out, sqlite.real_as(s, 'f', 6, 3)))
+    } else if c == 'F' {
+      let out = Str.push(sqlite.push_wide(out, m.y, 4, false), '-');
+      continue(i + 2, sqlite.push_pair(Str.push(sqlite.push_pair(out, m.mo), '-'), m.d))
+    } else if c == 'H' || c == 'k' {
+      continue(i + 2, sqlite.push_wide(out, m.h, 2, c == 'k'))
+    } else if c == 'I' || c == 'l' {
+      continue(i + 2, sqlite.push_wide(out, hour, 2, c == 'l'))
+    } else if c == 'j' {
+      continue(i + 2, time.push_padded(out, sqlite.day_of_year(m) + 1, 3))
+    } else if c == 'J' {
+      let days = f64.from_i64(m.jd) /. 86400000.0;
+      continue(i + 2, std.append(out, sqlite.real_as(days, 'g', 0, 16)))
+    } else if c == 'm' {
+      continue(i + 2, sqlite.push_pair(out, m.mo))
+    } else if c == 'M' {
+      continue(i + 2, sqlite.push_pair(out, m.mi))
+    } else if c == 'p' {
+      continue(i + 2, std.append(out, if m.h < 12 { "AM" } else { "PM" }))
+    } else if c == 'P' {
+      continue(i + 2, std.append(out, if m.h < 12 { "am" } else { "pm" }))
+    } else if c == 'R' {
+      continue(i + 2, sqlite.push_hours(out, m))
+    } else if c == 's' {
+      let s = if m.finer {
+        sqlite.real_as(f64.from_i64(unix) /. 1000.0, 'f', 0, 3)
+      } else {
+        Str.from_i64(time.floor_div(unix, 1000))
+      };
+      continue(i + 2, std.append(out, s))
+    } else if c == 'S' {
+      continue(i + 2, sqlite.push_pair(out, f64.to_i64(m.s)))
+    } else if c == 'T' {
+      continue(i + 2, sqlite.push_clock(out, m with { finer = false }))
+    } else if c == 'u' {
+      continue(i + 2, std.append(out, Str.from_i64(if week == 0 { 7 } else { week })))
+    } else if c == 'w' {
+      continue(i + 2, std.append(out, Str.from_i64(week)))
+    } else if c == 'W' {
+      let monday = i64.rem(i64.div(m.jd + 43200000, sqlite.day_ms()), 7);
+      continue(i + 2, sqlite.push_pair(out, i64.div(sqlite.day_of_year(m) + 7 - monday, 7)))
+    } else if c == 'Y' {
+      continue(i + 2, sqlite.push_wide(out, m.y, 4, false))
+    } else {
+      Str.drop(out);
+      break(sql.Value.null)
+    }
+  }
+}
+
+// ----- Calls -----
+
+// Where the time is among the arguments of a function about dates, or -1 for another function.
+fn sqlite.time_place(f: sqlite.F) -> i64 {
+  match f {
+    current_time => 0,
+    current_date => 0,
+    current_timestamp => 0,
+    date => 0,
+    time => 0,
+    datetime => 0,
+    julianday => 0,
+    unixepoch => 0,
+    strftime => 1,
+    _ => -1,
+  }
+}
+
+fn sqlite.is_word(ref v: sql.Value, ref w: Str) -> Bool {
+  match v {
+    text(s) => text.same_ignoring_case(s, w),
+    blob(s) => text.same_ignoring_case(s, w),
+    _ => false,
+  }
+}
+
+// What a call needs to know that is not in its arguments: 0 nothing, 1 the present, 2 the zone of this machine, 3 both.
+fn sqlite.needed(f: sqlite.F, ref args: vec.Vec(sql.Value)) -> i64 {
+  let i = sqlite.time_place(f);
+  if i in 0..vec.len(args) {
+    let x = args[i];
+    let now = sqlite.is_word(x, "now") || sqlite.is_word(x, "subsec")
+      || sqlite.is_word(x, "subsecond");
+    let zone = !sql.is_null(x)
+      && vec.fold(
+        args, false, fn(b, ref v) => b || sqlite.is_word(v, "localtime") || sqlite.is_word(v, "utc")
+      );
+    (if now { 1 } else { 0 }) + if zone { 2 } else { 0 }
+  } else {
+    1
+  }
+}
+
+proc sqlite.time_call(
+  f: sqlite.F, ref args: vec.Vec(sql.Value), now: i64, ref here: sqlite.Here
+) -> sql.Value {
+  match sqlite.moment_of(args, sqlite.time_place(f), now, here) {
+    no => sql.Value.null,
+    to(m) => match f {
+      julianday => sql.Value.real(f64.from_i64(m.jd) /. 86400000.0),
+      unixepoch => {
+        let ms = m.jd - sqlite.unix_jd();
+        if m.finer {
+          sql.Value.real(f64.from_i64(ms) /. 1000.0)
+        } else {
+          sql.Value.int(time.floor_div(ms, 1000))
+        }
+      },
+      strftime => if sqlite.arg_null(args, 0) {
+        sql.Value.null
+      } else {
+        let w = sqlite.word(args, 0);
+        let r = sqlite.strftime(w, sqlite.with_both(m));
+        Str.drop(w);
+        r
+      },
+      date => sql.Value.text(sqlite.push_day("", sqlite.with_date(m))),
+      current_date => sql.Value.text(sqlite.push_day("", sqlite.with_date(m))),
+      time => sql.Value.text(sqlite.push_clock("", sqlite.with_clock(m))),
+      current_time => sql.Value.text(sqlite.push_clock("", sqlite.with_clock(m))),
+      _ => {
+        let m = sqlite.with_both(m);
+        sql.Value.text(sqlite.push_clock(Str.push(sqlite.push_day("", m), ' '), m))
+      },
+    },
+  }
+}

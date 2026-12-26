@@ -263,6 +263,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("sqlite/pager.vow", include_str!("../../../std/sqlite/pager.vow")),
     ("sqlite/tree.vow", include_str!("../../../std/sqlite/tree.vow")),
     ("sqlite/parse.vow", include_str!("../../../std/sqlite/parse.vow")),
+    ("sqlite/moment.vow", include_str!("../../../std/sqlite/moment.vow")),
     ("sqlite/value.vow", include_str!("../../../std/sqlite/value.vow")),
     ("sqlite/code.vow", include_str!("../../../std/sqlite/code.vow")),
     ("sqlite/bind.vow", include_str!("../../../std/sqlite/bind.vow")),
