@@ -11,8 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [windows-2025, windows-2022]
-        parts: ["killed", "careless"]
+        runner: [windows-2022]
+        parts: [kills_both, kills_c, kills_vow, c_alone, kills_both_shm]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     defaults:

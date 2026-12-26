@@ -260,6 +260,14 @@ import sqlite3, sys, time, random
 db, mode, who, n = sys.argv[1:]
 c = sqlite3.connect(db, timeout=5, isolation_level=None)
 if mode != 'wal': c.execute('pragma journal_mode=' + mode)
+def stale(when):
+    # In a transaction that has written, the index in `-shm` and the head of the log have the same salts.
+    try:
+        with open(db + '-shm', 'rb') as f: i = f.read(48)
+        with open(db + '-wal', 'rb') as f: w = f.read(32)
+        if i[32:40] != w[16:24]:
+            print('error STALE', when, 'index: frames', int.from_bytes(i[16:20], 'little'), 'salt', i[32:40].hex(), 'log: head', w.hex() or 'none', flush=True)
+    except OSError as e: print('error stale?', e, flush=True)
 for k in range(int(n)):
     try:
         c.execute('begin immediate')
@@ -268,6 +276,7 @@ for k in range(int(n)):
         c.execute('update a set n = n + 1 where id = ?', (b,))
         c.execute('insert into log values(?, zeroblob(3000))', (who + '-' + str(k),))
         c.execute('commit')
+        if mode == 'wal' and k in (0, 5, 20): stale(k)
         print(who + '-' + str(k), flush=True)
     except sqlite3.DatabaseError as e:
         print('error', e, flush=True)
@@ -297,7 +306,7 @@ def mix(name, mode, c_mode, vows, cs, kill_vow, kill_c, seconds=9):
         with lock:
             if not stop.is_set():
                 events.append((round((time.time() - begin) * 1000), what))
-            if "malformed" in what or "damaged" in what:
+            if "malformed" in what or "damaged" in what or "STALE" in what:
                 stop.set()
 
     def going():
@@ -402,20 +411,31 @@ def wal():
         mix(f"wal_kill_C{k}", "wal", "wal", 3, 2, 0, 0.6)
 
 
-def killed():
-    """As the first run, which damaged one: both are killed. `VOW_ROUND` makes the seeds differ."""
-    n = os.environ.get("VOW_ROUND", "0")
-    for k in range(5):
-        mix(f"wal_kill_both{n}{k}", "wal", "wal", 3, 2, 0.4, 0.5, 10)
+def rounds(name, *how):
+    for k in range(7):
+        mix(f"{name}{k}", "wal", "wal", *how, 10)
 
 
-def careless():
-    """And its statements go on after an error, as there."""
+def kills_both():
+    rounds("both", 3, 2, 0.4, 0.5)
+
+
+def kills_c():
+    rounds("only_C", 3, 2, 0, 0.5)
+
+
+def kills_vow():
+    rounds("only_vow", 3, 2, 0.8, 0)
+
+
+def c_alone():
+    rounds("C_alone", 0, 5, 0, 0.5)
+
+
+def kills_both_shm():
     global SH
-    SH = str(HERE / "bin" / "sh_on.exe")
-    n = os.environ.get("VOW_ROUND", "0")
-    for k in range(5):
-        mix(f"wal_careless{n}{k}", "wal", "wal", 3, 2, 0.4, 0.5, 10)
+    SH = str(HERE / "bin" / "sh_shm.exe")
+    rounds("both_shm", 3, 2, 0.4, 0.5)
 
 
 def pty_control():
