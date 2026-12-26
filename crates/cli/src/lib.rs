@@ -225,7 +225,6 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("bloom.vow", include_str!("../../../std/bloom.vow")),
     ("fuzzy.vow", include_str!("../../../std/fuzzy.vow")),
     ("checksum.vow", include_str!("../../../std/checksum.vow")),
-    ("blake3.vow", include_str!("../../../std/blake3.vow")),
     ("stream.vow", include_str!("../../../std/stream.vow")),
     ("inflate.vow", include_str!("../../../std/inflate.vow")),
     ("deflate.vow", include_str!("../../../std/deflate.vow")),
