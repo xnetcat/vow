@@ -101,6 +101,7 @@ dll ws2_32 {
   i32 recvfrom(socket, to, count, flags, address, size);
   i32 select(zero, read, write, except, limit);
   i32 getsockname(socket, address, size);
+  i32 WSAPoll(asked, count, limit);
   i32 getpeername(socket, address, size);
   i32 setsockopt(socket, level, name, value, size);
   i32 getsockopt(socket, level, name, value, size);
@@ -2481,7 +2482,7 @@ fn sys_pipe(to, flags) {
 }
 
 // ---------------------------------------------------------------------------------------
-// Waiting for one of two files
+// Waiting for files
 
 const IN = 1;
 const OUT = 4;
@@ -2739,6 +2740,134 @@ fn server_line(a, to) {
         n = n + 1;
       }
       u8[to + n] = '0' + v % 10;
+const THERE = 0x100;              // the numbers of `WSAPoll`: something to read, but not what is out of band
+const ROOM = 0x10;
+const GONE = 2;                   // the other side sends nothing more
+
+// Many at once, for as long as `time` says. `WSAPoll` answers where it is asked, so nobody has to search: with `select` that would take a time
+// that grows with the square of their number.
+fn sys_watch(asked, size, time) {
+  let count = size / 8;
+  let seconds = u64[time];
+  let more = u64[time + 8];
+  if seconds < 0 || !below(more, 1000000000) { return -EINVAL; }
+  if seconds > 1000000000 { seconds = 1000000000; }
+  let end = nanoseconds() + seconds * 1000000000 + more;
+  let d = allocate(48 * count + 8);
+  if d == 0 { return -ENOMEM; }
+  let k = 0;
+  while k < count {
+    u64[d + 8 * k] = 0;
+    if i32[asked + 8 * k] >= 0 { u64[d + 8 * k] = take(u32[asked + 8 * k]); }
+    k = k + 1;
+  }
+  let n = watch_all(asked, count, d, end);
+  k = 0;
+  while k < count {
+    if u64[d + 8 * k] { drop(u64[d + 8 * k]); }
+    k = k + 1;
+  }
+  free(d);
+  return n;
+}
+
+// Behind the descriptions in `d` are for each entry the number of its question to `WSAPoll` plus 1, or 0, and then these questions, of 16 bytes:
+// a socket, what is asked, and what is so. A listener has a second one, for its socket that says when to stop.
+fn watch_all(asked, count, d, end) {
+  let places = d + 8 * count;
+  let polled = places + 8 * count;
+  while 1 {
+    let ready = 0;
+    let looks = 0;
+    let sockets = 0;
+    let k = 0;
+    while k < count {
+      let p = asked + 8 * k;
+      let x = u64[d + 8 * k];
+      u16[p + 6] = 0;
+      u64[places + 8 * k] = 0;
+      if i32[p] >= 0 {
+        if waits_in_select(x) && !(u32[x + FLAGS] & CONNECTING) {
+          u64[places + 8 * k] = sockets + 1;
+          let what = 0;
+          if u16[p + 4] & IN { what = THERE; }
+          if u16[p + 4] & OUT { what = what | ROOM; }
+          sockets = question(polled, sockets, u64[x + HANDLE], what);
+          if u32[x + KIND] == SOCKET && u64[x + STOP] { sockets = question(polled, sockets, u64[x + STOP], THERE); }
+        } else {
+          u16[p + 6] = look_once(p, x);
+          looks = 1;
+          if u16[p + 6] { ready = ready + 1; }
+        }
+      }
+      k = k + 1;
+    }
+    let wait = 0;
+    if !ready {
+      let left = end - nanoseconds();
+      if left > 0 { wait = (left + 999999) / 1000000; }
+      if wait > 1000000000 { wait = 1000000000; }
+      if looks && wait > 10 { wait = 10; }
+    }
+    if SOCKETS && sockets {
+      if WSAPoll(polled, sockets, wait) < 0 { return socket_failure(); }
+      let vain = 0;
+      k = 0;
+      while k < count {
+        let place = u64[places + 8 * k];
+        if place {
+          let p = asked + 8 * k;
+          let got = u16[polled + 16 * place - 6];
+          u16[p + 6] = answer(u64[d + 8 * k], got, u16[p + 4]);
+          if u16[p + 6] { ready = ready + 1; } else if got { vain = 1; }
+        }
+        k = k + 1;
+      }
+      // It would say so again at once.
+      if vain && !ready && wait { Sleep(least(wait, 10)); }
+    } else if wait { Sleep(wait); }
+    if ready || nanoseconds() >= end { return ready; }
+  }
+}
+
+fn question(polled, k, s, what) {
+  u64[polled + 16 * k] = s;
+  u64[polled + 16 * k + 8] = what;
+  return k + 1;
+}
+
+// `got` in the numbers of Linux. On Linux the end of what the other side sends is something to read.
+fn answer(x, got, asked) {
+  if u32[x + FLAGS] & STOPPED { return asked & OUT | OVER; }
+  let so = 0;
+  if got & (THERE | GONE) { so = asked & IN; }
+  if got & ROOM { so = so | OUT; }
+  if got & ~(THERE | ROOM | GONE) { so = asked & (IN | OUT) | ERROR | OVER; }
+  if SOCKETS && u32[x + KIND] == PAIR && so & IN {
+    let one[8];
+    if recv(u64[x + HANDLE], one, 1, 2) == 0 { so = so & OUT | OVER; }
+  }
+  // Nobody reads from this pipe any more. Who only wants to write to a socket hears nothing of the end of what comes from there.
+  if u32[x + KIND] == PAIR && got & GONE && !(asked & IN) {
+    if u32[x + FLAGS] & 3 == WRITE_ONLY { so = so | ERROR; } else { so = so | OVER; }
+  }
+  return so;
+}
+
+// What is so for one that `WSAPoll` cannot be asked about: it is no socket, or a socket whose connection is on its way, about which older
+// versions of Windows do not say that it failed.
+fn look_once(p, x) {
+  if !waits_in_select(x) { return look_at(x, u16[p + 4]); }
+  let asked[16];
+  let d[16];
+  u64[asked] = u64[p];
+  u64[asked + 8] = 0xFFFFFFFF;
+  u64[d] = x;
+  u64[d + 8] = 0;
+  poll_sockets(asked, d, 0);
+  return u16[asked + 6];
+}
+
       u8[to + n + 1] = '.';
       n = n + 2;
       k = k + 1;

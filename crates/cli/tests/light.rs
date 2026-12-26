@@ -268,6 +268,70 @@ fn in_32_mib(src: &str) {
     assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
 }
 
+/// `derive (schema)` reads the comments of a type: `vow fmt --light` and `vow expand` leave it the same schema.
+#[test]
+fn a_schema_keeps_its_comments_both_ways() {
+    let before = "import \"std/json.vow\";
+
+// What to look at.
+//   In two lines.
+type About : Own {
+  about(
+    // A name.
+    topic: Str, most: i64, ghost ok: Eq(Bool, 0 < most, true)
+  ),
+} derive (free, schema)
+
+type Bare : Own { bare(n: i64, ghost ok: Eq(Bool, 0 < n, true)) } derive (free, schema)
+";
+    let start = Before::new("p.vow", before, &|_| None).expect("a program");
+    let mut hidden = Vec::new();
+    let short = both_ways("p.vow", &start, before, &mut hidden);
+    assert_eq!(hidden, [""; 0]);
+    for kept in ["// What to look at.", "//   In two lines.", "// A name.", "0 < most"] {
+        assert!(short.contains(kept) && !short.contains("Eq("), "{short}");
+    }
+    let long = in_full(start, &short).expect("it checks");
+    let texts: Vec<&str> = long.iter().filter_map(|l| l.text.as_ref()).map(|(t, _)| &t[..]).collect();
+    assert!(texts.len() == 2 && texts[0].contains("// A name.") && !texts[0].contains("What to look"), "{texts:?}");
+}
+
+/// A text with so many parts that it would be nested too deeply in full stays, and what is in its values is written out. One with fewer is
+/// written out itself.
+#[test]
+fn long_texts_stay() {
+    for (values, stays) in [(60, false), (100, true), (300, true)] {
+        let src = format!("proc f(n: i64) -> Str {{ $\"// {}\" }}\n", "{n + 1} // ".repeat(values));
+        let start = Before::new("p.vow", &src, &|_| None).expect("a program");
+        let mut hidden = Vec::new();
+        both_ways("p.vow", &start, &src, &mut hidden);
+        assert_eq!(hidden, [""; 0], "{values}");
+        let long = in_full(start, &src).expect("it checks");
+        let kept = long.first().and_then(|l| l.text.as_ref()).is_none_or(|(t, _)| t.contains("$\""));
+        assert_eq!(kept, stays, "{values}");
+    }
+}
+
+/// `//` in a text with values is no comment, and one between its values stays.
+#[test]
+fn addresses_in_texts_with_values() {
+    let src = "proc main() {
+  let host = i64.add(4, 5);
+  print_line($\"http://{host}/{1}\");
+  let n = i64.add(1, 2); // a sum
+  print_line($\"{n} // {n}\")
+}
+";
+    let start = Before::new("p.vow", src, &|_| None).expect("a program");
+    let mut hidden = Vec::new();
+    let short = both_ways("p.vow", &start, src, &mut hidden);
+    assert_eq!(hidden, [""; 0]);
+    assert!(short.contains("// a sum") && short.contains("$\"http://{host}/{1}\""), "{short}");
+    let long = in_full(start, &short).expect("it checks");
+    let (text, exact) = long[0].text.as_ref().expect("in full");
+    assert!(*exact && text.contains("\"http://\"") && !text.contains("$\""), "{text}");
+}
+
 // ----- every file ----------------------------------------------------------------------------
 
 /// Calls `f` with each of `all`, a few at a time.

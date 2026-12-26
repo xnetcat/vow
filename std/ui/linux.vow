@@ -63,7 +63,7 @@ proc linux.fetch(id: i64, method: Str, ref url: Str, body: Str, window: i64) -> 
     let done = wire.close(wire.int(window));
     // With this end closed, writing fails once nobody reads any more.
     let done = wire.close(p.from);
-    let limits = http.Limits.mk(8192, 65536, 100, 16777216, 30000000000, 30000000000);
+    let limits = http.with_times(http.with_body(http.limits(), 16777216), 30000000000, 30000000000);
     let fields = if Str.len(body) == 0 {
       http.Headers.nil
     } else {

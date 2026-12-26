@@ -134,6 +134,18 @@ fn every_sample_in_the_library_text_checks() {
 }
 
 #[test]
+fn every_sample_about_mcp_checks() {
+    let (good, bad) = check_samples("mcp-doc", &doc("MCP.md"));
+    assert!(good >= 2 && bad == 0, "{good} samples, {bad} failing samples");
+}
+
+#[test]
+fn every_sample_about_http_checks() {
+    let (good, bad) = check_samples("http-doc", &doc("HTTP.md"));
+    assert!(good >= 6 && bad == 0, "{good} samples, {bad} failing samples");
+}
+
+#[test]
 fn every_sample_in_the_text_about_data_checks() {
     let (good, bad) = check_samples("data-doc", &doc("DATA.md"));
     assert!(good >= 3 && bad == 0, "{good} samples, {bad} failing samples");

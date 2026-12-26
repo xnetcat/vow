@@ -71,14 +71,14 @@ For a huge `len` the sum `from + len` wraps around to a negative number and pass
 | [Proofs](docs/PROOFS.md) | bounds, divisors and what you state about your own types and functions; two separate checkers |
 | [Memory](docs/TOUR.md#4-who-frees-the-memory) | one owner for each value, checked by the compiler; no garbage collector |
 | [Threads](docs/THREADS.md) | `par let`, tasks, channels and shared values; a data race does not compile |
-| [Files and network](docs/IO.md) | files, TCP, UDP, [TLS 1.3](docs/TLS.md), an HTTP/1.1 server and client |
+| [Files and network](docs/IO.md) | files, TCP, UDP, [TLS 1.3](docs/TLS.md), an [HTTP/1.1 and HTTP/2](docs/HTTP.md) server and client, WebSocket |
 | [Web pages](docs/WEB.md) | a page and its server in one program |
 | [Interfaces](docs/UI.md) | forms, tables, dialogs, dates and charts for pages, and tests of them without a browser |
 | [C](docs/FFI.md) | calls libraries of C and frameworks of macOS; libraries in Vow for C, Rust, Python and Swift |
 | [Library](docs/LIBRARY.md) | vectors, maps, sorting, JSON, CSV, TOML, Markdown, regular expressions, dates, large numbers, gzip, zstd and other formats, tar, zip, pictures |
 | [Tests](docs/TESTING.md) | made-up values that shrink when a test fails, a clock and files that a test sets, every order of threads, [benchmarks](docs/TOOLS.md) |
 | [`derive`](docs/DERIVE.md) | JSON, a command line, equality and more from a type; write your own in Vow: it runs in the compiler and cannot reach the system |
-| [Tools](docs/LANGUAGE.md#10-tools) | formatter, packages, [lint, profiler, documentation](docs/TOOLS.md), [language server](docs/EDITORS.md), and for [agents](docs/AGENT_SETUP.md) a guide in the compiler and a skill |
+| [Tools](docs/LANGUAGE.md#10-tools) | formatter, packages, [lint, profiler, documentation](docs/TOOLS.md), [language server](docs/EDITORS.md), and for [agents](docs/AGENT_SETUP.md) a guide in the compiler, a skill and `vow mcp` |
 | [Targets](docs/LANGUAGE.md#9-runtime-and-targets) | Linux and macOS on x86-64 and ARM64, Windows on x86-64, WebAssembly, a browser page; each machine builds for all |
 
 The [cookbook](docs/COOKBOOK.md) has 30 short programs to copy.

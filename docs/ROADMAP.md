@@ -82,9 +82,8 @@ links. The order within a part is not a schedule.
 - **Programs for WASI have neither threads nor sockets**, because preview 1 has no way to start or open them, and **components have no
   streams, files or clocks**: they are for functions. Both would come with the interfaces of WASI 0.2 and 0.3.
 - **WebAssembly is not tested in Firefox**, and Safari only as Playwright's WebKit on a Mac.
-- **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without resumption, client certificates or
-  Ed25519, it does not ask whether a certificate was revoked, and it uses neither the AES nor the SHA instructions
-  of the processor.
+- **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without 0-RTT, a server
+  has one certificate, and a client learns that a certificate was revoked only from the server's own answer.
 - **The stack of a thread in WebAssembly** is chosen by the engine everywhere but in Node. Bun 1.4 can stand still for ever, inside of the engine,
   when a process starts and ends several programs with threads at the same time (about once in 700); one after the other works.
 

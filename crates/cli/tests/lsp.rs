@@ -561,8 +561,8 @@ fn derived_functions() {
         found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string()).collect::<Vec<_>>()
     };
     assert_eq!(labels("(eq, cmp, show)", "(|)"), vow_syntax::DERIVE_WORDS);
-    assert_eq!(labels("(eq, cmp, show)", "(eq, |, show)"), ["free", "clone", "cmp", "hash", "json", "gen"]);
-    assert_eq!(labels("(eq, cmp, show)", "(eq, s|"), ["show"]);
+    assert_eq!(labels("(eq, cmp, show)", "(eq, |, show)"), ["free", "clone", "cmp", "hash", "json", "gen", "schema"]);
+    assert_eq!(labels("(eq, cmp, show)", "(eq, s|"), ["show", "schema"]);
     let functions = labels("Point.eq(p, Point.point(1, 2))", "Point.|");
     assert_eq!(functions.iter().filter(|f| ["eq", "cmp", "show", "point"].contains(&f.as_str())).count(), 4, "{functions:?}");
     assert!(!functions.iter().any(|f| f == "clone"), "{functions:?}");

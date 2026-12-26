@@ -1202,6 +1202,19 @@ where
         Ok(result)
     }
 
+    /// Waiting for many files. When nothing came, others run for that long: one of them may be what this thread waits for, and a thread that
+    /// waits in a loop would never let them.
+    fn watches(&mut self, args: &[i64]) -> R<i64> {
+        let before = self.state.world.monotonic();
+        let result = self.sys(SysOp::Watch, args)?;
+        if result == 0 {
+            let ns = self.state.world.take_back(before);
+            self.waits();
+            self.state.rest(ns)?;
+        }
+        Ok(result)
+    }
+
     fn prim(&mut self, fid: FuncId, op: PrimOp, args: &[Expr], env: &mut Env) -> R<Value> {
         self.state.step(1)?;
         if let PrimOp::Simd(simd) = op {
@@ -1335,6 +1348,7 @@ where
             }
             PrimOp::Abort => return Err(Halt::Abort(a)),
             PrimOp::Sys(SysOp::Sleep) if self.acts.is_some() => Value::Int(self.sleeps(&ints[..args.len()])?),
+            PrimOp::Sys(SysOp::Watch) => Value::Int(self.watches(&ints[..args.len()])?),
             PrimOp::Sys(op) => Value::Int(self.sys(op, &ints[..args.len()])?),
             _ => return Err(bug("float primitive").into()),
         })
