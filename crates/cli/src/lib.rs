@@ -76,6 +76,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("search.vow", include_str!("../../../std/search.vow")),
     ("derive.vow", include_str!("../../../std/derive.vow")),
     ("cli.vow", include_str!("../../../std/cli.vow")),
+    ("row.vow", include_str!("../../../std/row.vow")),
     ("api.vow", include_str!("../../../std/api.vow")),
     ("api/wire.vow", include_str!("../../../std/api/wire.vow")),
     ("api/page.vow", include_str!("../../../std/api/page.vow")),

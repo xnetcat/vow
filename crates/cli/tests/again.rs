@@ -849,7 +849,7 @@ fn what_a_function_of_the_program_derives_is_up_to_date() {
     step_by_step("again-derive", &files, &steps, &[&["check", "main.vow", "--json"], &["run", "main.vow"]]);
 }
 
-/// The same for the ones of the library: `cli`, `soa` and `api` read the types of other files.
+/// The same for the ones of the library: `cli`, `soa`, `row` and `api` read the types of other files.
 #[test]
 fn what_the_library_derives_is_up_to_date() {
     let files = [
@@ -874,6 +874,22 @@ fn what_the_library_derives_is_up_to_date() {
     ];
     let steps = [("point.vow", "x: i64, y: i64", "y: i64, x: i64", true), ("point.vow", "y: i64, x: i64", "y: Bool, x: i64", false)];
     step_by_step("again-soa", &files, &steps, &[&["run", "main.vow"]]);
+    // The type of a column comes from the functions that the type of the field has.
+    let mark = "import \"std/sql.vow\";\n\ntype Mark { mark(n: i64) }\n\nfn Mark.column_integer() -> Str { \"\" }\n\n\
+                fn Mark.to_value(x: Mark) -> sql.Value { sql.of_int(x.n) }\n\n\
+                proc Mark.of_value(ref v: sql.Value) -> sql.As(Mark) { let n = sql.read_int(v)?; sql.As.ok(Mark.mark(n)) }\n";
+    let files = [
+        ("mark.vow", mark),
+        ("user.vow", "import \"std/row.vow\";\nimport \"mark.vow\";\n\ntype User { user(id: i64, mark: Mark) } derive (row)\n"),
+        ("main.vow", "import \"user.vow\";\n\nproc main() { std.print_line(User.columns()) }\n"),
+    ];
+    let steps = [
+        ("mark.vow", "Mark.column_integer", "Mark.column_text", true),
+        ("mark.vow", "Mark.column_text", "Mark.column_real", true),
+        ("user.vow", "mark: Mark", "mark: Mark @rename(\"points\")", true),
+        ("mark.vow", "Mark.column_real", "Mark.other", false),
+    ];
+    step_by_step("again-row", &files, &steps, &[&["run", "main.vow"]]);
     let files = [
         ("book.vow", "import \"std/json.vow\";\n\ntype Book : Own { book(id: i64, title: Str) } derive (json, free)\n"),
         (
