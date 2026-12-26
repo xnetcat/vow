@@ -773,7 +773,7 @@ fn stuck(n: usize, seed: u64, without: Without, whole: bool) -> usize {
 /// Both kinds of programs, `n` for each seed.
 fn all_seeds(n: usize, seeds: std::ops::Range<u64>, without: Without) -> usize {
     std::thread::scope(|s| {
-        let kind = |i: u64| s.spawn(move || stuck(n, 0x9e37_79b9_7f4a_7c15 ^ (i << 32), without, i % 2 == 0));
+        let kind = |i: u64| s.spawn(move || stuck(n, 0x9e37_79b9_7f4a_7c15 ^ (i << 32), without, i.is_multiple_of(2)));
         let runs: Vec<_> = seeds.map(kind).collect();
         runs.into_iter().map(|r| r.join().expect("a run")).sum()
     })
