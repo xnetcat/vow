@@ -2,6 +2,7 @@
 // `peer/regex.mjs` compares it with Node on random expressions.
 import "std/random.vow";
 import "std/regex.vow";
+import "std/unicode.vow";
 
 fn is(s: Str, ref want: Str) -> Bool {
   let r = Str.eq(s, want);
@@ -775,11 +776,11 @@ proc test.time_grows_with_the_text() -> Bool {
 fn known_at(ref r: regex.Regex, ref s: Str) -> i64 {
   let m = vec.len(r.code);
   if m <= 100000 {
-    let ended(a, _, _, _, end, stop) = regex.end_of(
+    let ended(a, h) = regex.end_of(
       m, r, s, regex.ahead_for(m, r), 0, -1, 1000, regex.first_skips(r), 8
     );
     let u = regex.free_ahead(a);
-    if 0 <= end { stop } else { -1 }
+    if 0 <= h.end { h.stop } else { -1 }
   } else {
     -1
   }
@@ -852,7 +853,8 @@ proc test.words_far_apart() -> Bool { apart(".*ab.*") && apart("_-*(ab)") && apa
 // Whether one word is looked for: another one begins with it, and stands nowhere where it does not.
 proc one_word(p: Str, s: Str, ref want: Str) -> Bool {
   let r = made(p);
-  let one = vec.len(r.words) == 1 && (
+  // Three rare places of the match can stand for the word.
+  let one = 0 < vec.len(r.ahead.pins) || vec.len(r.words) == 1 && (
     match r.words[0] {
       words(x, _, _, _) => (
         match x {
@@ -959,4 +961,239 @@ proc test.lines() -> Bool {
     && is(lines("a\\nb", "a\nb"), "bad 2 there is no line feed in a line")
     && is(lines("\\W", "\n \n-"), " |-|")
     && is(lines("a[\\n]", ""), "bad 4 there is no line feed in a line")
+}
+
+// ----- What once went wrong -----
+
+// The places where matches begin and end, by `find_all`, `each` and `fold`, and whether `is_match` says that there is one.
+proc all_ways(ref p: Str, ref s: Str, ref want: Str) -> Bool {
+  let r = made(p);
+  let put = fn(out: Str, a: i64, b: i64) => std.push_i64(
+    Str.push(std.push_i64(if Str.len(out) == 0 { out } else { Str.push(out, ' ') }, a), '-'), b
+  );
+  let by_each = regex.each(
+    Str, r, s, "", fn(out: Str, ref s: Str, a: i64, b: i64) => regex.On.on(Str, put(out, a, b), b)
+  );
+  let by_fold = regex.fold(
+    Str, r, s, "",
+    fn(out: Str, ref s: Str, ref g: vec.Vec(i64)) => put(
+      out, regex.number_at(g, 0, -1), regex.number_at(g, 1, -1)
+    ),
+  );
+  let some = regex.is_match(r, s);
+  regex.free(r);
+  let ok = found(p, s, want) && Str.eq(by_each, want) && Str.eq(by_fold, want)
+    && some == (0 < Str.len(want));
+  Str.drop(by_each);
+  Str.drop(by_fold);
+  ok
+}
+
+proc test.where_the_first_one_starts() -> Bool {
+  // A new match begins in the same byte in which an earlier one ends for good.
+  all_ways("[A-Z]\\b|[^é]+|\\b", "é_xyz", "2-6")
+    && all_ways("a|b+c?|(?:ab)*d", "abbbcabd", "0-1 1-5 5-6 6-7 7-8")
+    && all_ways("(a|ab)(c|bcd)(d*)", "abcd abc", "0-4 5-8")
+}
+
+proc test.a_word_near_the_beginning_of_a_long_run() -> Bool {
+  // The word was found, but the match that has it ends more than 64 bytes further on.
+  let s = times("ing", 40);
+  let r = made("[a-z]+ing\\b");
+  let ok = regex.is_match(r, s);
+  Str.drop(s);
+  regex.free(r);
+  ok
+}
+
+// The runs of a class around the sizes of vectors: runs of `k` letters with `gap` spaces between them.
+proc runs(p: Str, least: i64, k: i64, gap: i64) -> Bool {
+  let r = made(p);
+  Str.drop(p);
+  let word = times("a", k);
+  let hole = times(" ", gap);
+  let unit = $"{word}{hole}";
+  Str.drop(hole);
+  let ok = loop (n: i64 = 0) -> Bool {
+    if n < 5 {
+      let s = Str.concat(times(unit, n), word);
+      let v = regex.find_all(r, s);
+      let want = if k < least { 0 } else if gap == 0 { 1 } else { n + 1 };
+      let good = vec.len(v) == want
+        && (want == 0 || (v[0].from == 0 && v[want - 1].to == Str.len(s)));
+      vec.drop(v);
+      Str.drop(s);
+      if good { continue(n + 1) } else { break(false) }
+    } else {
+      break(true)
+    }
+  };
+  Str.drop(unit);
+  Str.drop(word);
+  regex.free(r);
+  ok
+}
+
+proc test.runs_of_a_class() -> Bool {
+  loop (k: i64 = 1) -> Bool {
+    if k < 200 {
+      let ok = runs("[a-z]+", 1, k, 1) && runs("[a-z]{3,}", 3, k, 1) && runs("[a-z]+", 1, k, 0)
+        && runs("\\w+", 1, k, 63) && runs("[a-z]{64,}", 64, k, 2);
+      if ok { continue(k + 1) } else { break(false) }
+    } else {
+      break(true)
+    }
+  }
+}
+
+// Matches at each place around the sizes of vectors, by three places that are looked at together, and by where lines begin.
+proc test.rare_places() -> Bool {
+  loop (k: i64 = 0) -> Bool {
+    if k < 150 {
+      let before = times("0", k);
+      let after = times("-", i64.rem(k * 7, 50));
+      let s = $"{before}0x1234abcd{after}";
+      Str.drop(after);
+      let r = made("0x[0-9a-f]{8}");
+      let v = regex.find_all(r, s);
+      let ok = vec.len(v) == 1 && v[0].from == k && v[0].to == k + 10 && regex.is_match(r, s);
+      vec.drop(v);
+      regex.free(r);
+      let lines = $"{before}\nab\nab";
+      let r = made("(?m)^[a-z]+$");
+      let v = regex.find_all(r, lines);
+      let ok = ok && vec.len(v) == 2 && v[0].from == k + 1 && v[1].from == k + 4;
+      vec.drop(v);
+      regex.free(r);
+      Str.drop(before);
+      Str.drop(s);
+      Str.drop(lines);
+      if ok { continue(k + 1) } else { break(false) }
+    } else {
+      break(true)
+    }
+  }
+}
+
+proc test.at_the_end_of_the_text() -> Bool {
+  all_ways("\\s+$", "a  b  ", "4-6") && all_ways("\\s+$", "a  b  c", "")
+    && all_ways("$", "ab", "2-2") && all_ways("(a|ab|b)*$", "cabab", "1-5")
+    && all_ways("^a*$", "aaa", "0-3") && all_ways("^a*$", "", "0-0") && all_ways("^a*$", "ab", "")
+    && all_ways("b$", "abb", "2-3") && all_ways("\\bb$", "ab b", "3-4")
+    && count("\\s+$", " ", 1000000, "a") == 0 && count("\\s+$", " a", 500000, " ") == 1
+}
+
+fn parts_from(ref s: Str, ref g: vec.Vec(i64), k: i64, out: Str) -> Str
+  where 0 <= k decreases vec.len(g) - k {
+  if 2 * k < vec.len(g) && k < vec.len(g) {
+    let t = regex.group(s, g, k);
+    let out = Str.push(
+      Str.concat(out, if regex.number_at(g, 2 * k, -1) < 0 { "-" } else { t }), '|'
+    );
+    let u = Str.drop(t);
+    parts_from(s, g, k + 1, out)
+  } else {
+    out
+  }
+}
+
+// The text of each group of the first match, with `|` between them and `-` for a group that has no part in it.
+fn parts(ref p: Str, ref s: Str) -> Str {
+  let r = made(p);
+  let g = regex.captures(r, s, 0);
+  let out = parts_from(s, g, 0, "");
+  let u = vec.drop(g);
+  let u = regex.free(r);
+  out
+}
+proc test.groups_in_one_pass() -> Bool {
+  is(parts("(\\w+)=(\\d+)?(;)?", " key=42;"), "key=42;|key|42|;|")
+    && is(parts("(\\w+)=(\\d+)?(;)?", " key=;"), "key=;|key|-|;|")
+    && is(parts("(?:(a)|(b)|(c))+", "xabca"), "abca|a|b|c|")
+    && is(parts("((a)|b)*c", "abac"), "abac|a|a|")
+    && is(parts("^(\\d+)-(\\d+)$", "12-345"), "12-345|12|345|")
+  // Two ways through the match: no table.
+  && is(parts("(a*)(a*)b", "aab"), "aab|aa||") && is(parts("(a+?)(a*)b", "aab"), "aab|a|a|")
+    && is(parts("(a|ab)(c|bcd)(d*)", "abcd"), "abcd|a|bcd||")
+}
+
+// ----- Characters beyond ASCII -----
+
+// Whether the classes and the letters of `(?u)` are those of `std/unicode.vow`, for every character.
+proc same_class(kind: i64, f: (c: i64) -> Bool) -> Bool {
+  let v = regex.tidy(regex.add_kind(vec.new(regex.Range), kind, 16));
+  let ok = loop (c: i64 = 0, k: i64 = 0) -> Bool {
+    if c <= 1114111 && 0 <= k {
+      let here = k < vec.len(v) && v[k].lo <= c && c <= v[k].hi;
+      if here != f(c) {
+        break(false)
+      } else {
+        continue(c + 1, if k < vec.len(v) && v[k].hi <= c { k + 1 } else { k })
+      }
+    } else {
+      break(true)
+    }
+  };
+  vec.drop(v);
+  ok
+}
+proc test.the_classes_of_unicode() -> Bool {
+  same_class('w', fn(c) => unicode.is_word(c)) && same_class('d', fn(c) => unicode.is_digit(c))
+    && same_class('s', fn(c) => unicode.is_space(c))
+    && same_class('W', fn(c) => !unicode.is_word(c))
+}
+fn has(ref v: vec.Vec(regex.Range), c: i64, i: i64) -> Bool where 0 <= i decreases vec.len(v) - i {
+  i < vec.len(v) && ((v[i].lo <= c && c <= v[i].hi) || has(v, c, i + 1))
+}
+fn size(ref v: vec.Vec(regex.Range), i: i64, n: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { size(v, i + 1, n + (v[i].hi - v[i].lo + 1)) } else { n }
+}
+proc test.the_letters_of_unicode() -> Bool {
+  loop (c: i64 = 0) -> Bool {
+    if c < 131072 {
+      let a = unicode.next_same(c);
+      let b = unicode.next_same(a);
+      let d = unicode.next_same(b);
+      if a == c && c != 'k' && 100 < c && i64.and(c, 63) != 0 {
+        continue(c + 1)
+      } else {
+        let v = regex.tidy(regex.add_folded(vec.new(regex.Range), c, c, 17));
+        let n = if a == c { 1 } else if b == c { 2 } else if d == c { 3 } else { 4 };
+        let ok = has(v, c, 0) && has(v, a, 0) && has(v, b, 0) && has(v, d, 0) && size(v, 0, 0) == n;
+        vec.drop(v);
+        if ok { continue(c + 1) } else { break(false) }
+      }
+    } else {
+      break(true)
+    }
+  }
+}
+fn folded(ref p: Str, ref s: Str) -> Bool {
+  match regex.compile_folded(p, true) {
+    bad(_, why) => {
+      let u = Str.drop(why);
+      false
+    },
+    ok(r) => {
+      let x = regex.is_match(r, s);
+      let u = regex.free(r);
+      x
+    },
+  }
+}
+proc test.unicode_on_demand() -> Bool {
+  // Without the flag nothing is different from before.
+  found("\\w+", "né 1", "0-1 4-5") && found("(?i)É", "é", "") && found("\\d", "٣", "")
+    && found("(?u)\\w+", "né ٣_a", "0-3 4-8") && found("(?u)\\d", "٣", "0-2")
+    && found("(?u)\\W", "né٣", "") && found("(?u)a\\sb", "a\u{a0}b", "0-4")
+    && found("(?iu)ÉLAN", "un élan", "3-8") && found("(?iu)[à-ý]+", "ÀÝ×÷", "0-4 6-8")
+    && found("(?iu)straſſe", "STRASSE", "0-7") && found("(?iu)k", "K\u{212a}", "0-1 1-4")
+    && found("(?iu)σ", "Σςσ", "0-2 2-4 4-6") && found("(?u:\\w)\\w", "éa éé", "0-3")
+    && found("(?iu-u)É", "é", "") && found("(?iu)[^é]", "Éa", "2-3")
+    && found("(?u)\\w(?-u:\\b)", "é a", "3-4")
+    && found(
+      "(?u)a\\b", "a",
+      "bad 5 with (?u) there is no \\b for the words of all languages; write (?-u:\\b) for that of ASCII",
+    ) && folded("élan", "ÉLAN") && folded("[à-é]lan\\b", "Élan") && !folded("k", "\u{212a}")
+    && !folded("\\w", "é") && folded("\u{212a}", "k")
 }

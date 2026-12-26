@@ -38,6 +38,7 @@
 
 import "std/encoding.vow";
 import "std/option.vow";
+import "std/regextab.vow";
 import "std/search.vow";
 import "std/simd32.vow";
 import "std/sort.vow";
@@ -264,16 +265,116 @@ fn regex.append(
   if i < vec.len(v) { regex.append(vec.push(r, v[i]), v, i + 1) } else { r }
 }
 
-// Adds what `\d`, `\w`, `\s` and their opposites `\D`, `\W`, `\S` stand for, in ASCII. `c` is the letter.
-fn regex.add_kind(v: vec.Vec(regex.Range), c: i64) -> vec.Vec(regex.Range) {
+// ----- Characters beyond ASCII -----
+
+// A number of `std/regextab.vow` that begins at `i`, and where the next one does.
+type regex.Digits { digits(n: i64, i: i64) }
+
+fn regex.tab_number(ref t: Str, i: i64, n: i64) -> regex.Digits
+  where 0 <= i decreases Str.len(t) - i {
+  if i < Str.len(t) {
+    let d = if t[i] < 92 { t[i] - 35 } else { t[i] - 36 };
+    if d < 45 {
+      regex.Digits.digits(n *% 45 +% d, i + 1)
+    } else {
+      regex.tab_number(t, i + 1, n *% 45 +% (d - 45))
+    }
+  } else {
+    regex.Digits.digits(n, i)
+  }
+}
+
+// Adds the ranges of `t` from `i` on. `last`: the last character of the one before.
+fn regex.add_tab(v: vec.Vec(regex.Range), ref t: Str, i: i64, last: i64, left: i64) -> vec.Vec(
+  regex.Range
+) decreases left {
+  if 0 <= i && i < Str.len(t) && 0 < left {
+    let digits(a, i) = regex.tab_number(t, i, 0);
+    let digits(b, i) = if 0 <= i { regex.tab_number(t, i, 0) } else { regex.Digits.digits(0, i) };
+    let lo = last +% a;
+    regex.add_tab(regex.add(v, lo, lo +% b), t, i, lo +% b, left - 1)
+  } else {
+    v
+  }
+}
+
+// Adds the characters `by` further on than those from `lo` to `hi`, every `step`-th one.
+fn regex.add_steps(v: vec.Vec(regex.Range), lo: i64, hi: i64, step: i64, by: i64) -> vec.Vec(
+  regex.Range
+) decreases hi - lo + 1 {
+  if hi <= lo || step != 2 || lo < 0 || 1114111 < hi {
+    regex.add(v, lo +% by, hi +% by)
+  } else {
+    regex.add_steps(regex.add(v, lo +% by, lo +% by), lo + 2, hi, step, by)
+  }
+}
+
+// Adds what is the same as one of the characters from `lo` to `hi` without regard to case, by the runs of `t` from `i` on. `at`: where the run
+// before begins.
+fn regex.add_same(
+  v: vec.Vec(regex.Range), ref t: Str, i: i64, at: i64, lo: i64, hi: i64, left: i64
+) -> vec.Vec(regex.Range) decreases left {
+  if 0 <= i && i < Str.len(t) && 0 < left && at <= hi {
+    let digits(a, i) = regex.tab_number(t, i, 0);
+    let digits(b, i) = if 0 <= i { regex.tab_number(t, i, 0) } else { regex.Digits.digits(0, i) };
+    let digits(d, i) = if 0 <= i { regex.tab_number(t, i, 0) } else { regex.Digits.digits(0, i) };
+    let first = at +% a;
+    let end = first +% i64.shr_u(b, 1);
+    let step = i64.and(b, 1) + 1;
+    let by = if i64.and(d, 1) == 0 { i64.shr_u(d, 1) } else { -1 -% i64.shr_u(d, 1) };
+    let lo2 = if first < lo {
+      if step == 2 { lo +% i64.and(lo -% first, 1) } else { lo }
+    } else {
+      first
+    };
+    let hi2 = std.min(end, hi);
+    let v = if lo2 <= hi2 { regex.add_steps(v, lo2, hi2, step, by) } else { v };
+    regex.add_same(v, t, i, first, lo, hi, left - 1)
+  } else {
+    v
+  }
+}
+
+fn regex.add_all(v: vec.Vec(regex.Range), t: Str) -> vec.Vec(regex.Range) {
+  let v = regex.add_tab(v, t, 0, 128, 10000);
+  let _ = Str.drop(t);
+  v
+}
+
+fn regex.add_others(v: vec.Vec(regex.Range), t: Str, lo: i64, hi: i64) -> vec.Vec(regex.Range) {
+  let v = regex.add_same(v, t, 0, 0, lo, hi, 10000);
+  let _ = Str.drop(t);
+  v
+}
+
+// ----- What the flags say -----
+
+// The flags of an expression are the sum of 1 for `i`, 2 for `m`, 4 for `s`, 8 if everything is in one line, 16 for `u`, and 32 if `i` is for all
+// letters beyond ASCII, too, but a letter of ASCII is the same as another one of ASCII only.
+
+fn regex.has(flags: i64, flag: i64) -> Bool { i64.and(flags, flag) != 0 }
+
+// Adds what `\d`, `\w`, `\s` and their opposites `\D`, `\W`, `\S` stand for, in ASCII or, with `u`, in Unicode. `c` is the letter.
+fn regex.add_kind(v: vec.Vec(regex.Range), c: i64, flags: i64) -> vec.Vec(regex.Range) {
   let small = i64.or(c, 32);
+  let all = regex.has(flags, 16);
   let w = vec.new(regex.Range);
   let w = if small == 'd' {
-    regex.add(w, '0', '9')
+    let w = regex.add(w, '0', '9');
+    if all { regex.add_all(w, regextab.digits()) } else { w }
   } else if small == 's' {
-    regex.add(regex.add(w, 9, 13), ' ', ' ')
+    let w = regex.add(regex.add(w, 9, 13), ' ', ' ');
+    if all {
+      // The next line, the space that does not break, that of Ogham, the wide and narrow ones, and the ends of lines and paragraphs.
+      let w = regex.add(regex.add(regex.add(w, 133, 133), 160, 160), 5760, 5760);
+      let w = regex.add(regex.add(w, 8192, 8202), 8232, 8233);
+      regex.add(regex.add(regex.add(w, 8239, 8239), 8287, 8287), 12288, 12288)
+    } else {
+      w
+    }
   } else {
-    regex.add(regex.add(regex.add(regex.add(w, '0', '9'), 'A', 'Z'), '_', '_'), 'a', 'z')
+    let w = regex.add(regex.add(regex.add(regex.add(w, '0', '9'), 'A', 'Z'), '_', '_'), 'a', 'z');
+    if all { regex.add_all(w, regextab.word()) } else { w }
   };
   let w = if c == small { w } else { regex.others(w) };
   let r = regex.append(v, w, 0);
@@ -290,11 +391,18 @@ fn regex.add_moved(
   regex.add(v, lo + by, hi + by)
 }
 
-// Adds `lo` to `hi`, and the letters of ASCII among them in the other size if `fold`.
-fn regex.add_folded(v: vec.Vec(regex.Range), lo: i64, hi: i64, fold: Bool) -> vec.Vec(regex.Range) {
+// Adds `lo` to `hi`, and with the flag `i` the letters among them in the other size.
+fn regex.add_folded(v: vec.Vec(regex.Range), lo: i64, hi: i64, flags: i64) -> vec.Vec(regex.Range) {
   let v = regex.add(v, lo, hi);
-  if fold {
-    regex.add_moved(regex.add_moved(v, lo, hi, 'A', 'Z', 32), lo, hi, 'a', 'z', -32)
+  if regex.has(flags, 1) {
+    let v = regex.add_moved(regex.add_moved(v, lo, hi, 'A', 'Z', 32), lo, hi, 'a', 'z', -32);
+    if regex.has(flags, 16) {
+      regex.add_others(v, regextab.same(), lo, hi)
+    } else if regex.has(flags, 32) && 128 <= hi {
+      regex.add_others(v, regextab.same(), std.max(lo, 128), hi)
+    } else {
+      v
+    }
   } else {
     v
   }
@@ -633,18 +741,18 @@ fn regex.posix(ref name: Str) -> Str {
 }
 
 fn regex.add_pairs(
-  v: vec.Vec(regex.Range), ref pairs: Str, i: i64, fold: Bool
+  v: vec.Vec(regex.Range), ref pairs: Str, i: i64, flags: i64
 ) -> vec.Vec(regex.Range)
   where 0 <= i decreases Str.len(pairs) - i {
   if i < Str.len(pairs) - 1 {
-    regex.add_pairs(regex.add_folded(v, pairs[i], pairs[i + 1], fold), pairs, i + 2, fold)
+    regex.add_pairs(regex.add_folded(v, pairs[i], pairs[i + 1], flags), pairs, i + 2, flags)
   } else {
     v
   }
 }
 
 // `[:name:]` or `[:^name:]`, all others than those, at `i` in a class.
-fn regex.add_posix(v: vec.Vec(regex.Range), ref p: Str, i: i64, fold: Bool) -> regex.Class {
+fn regex.add_posix(v: vec.Vec(regex.Range), ref p: Str, i: i64, flags: i64) -> regex.Class {
   let not = text.byte_at(p, i + 2) == '^';
   let from = if not { i + 3 } else { i + 2 };
   let end = option.or(text.find(p, ":]", from), -1);
@@ -655,7 +763,7 @@ fn regex.add_posix(v: vec.Vec(regex.Range), ref p: Str, i: i64, fold: Bool) -> r
     let _ = Str.drop(pairs);
     regex.no_class(v, i, "there is no such class of characters; write \\[ for the character [")
   } else {
-    let w = regex.add_pairs(vec.new(regex.Range), pairs, 0, fold);
+    let w = regex.add_pairs(vec.new(regex.Range), pairs, 0, flags);
     let _ = Str.drop(pairs);
     let w = if not { regex.others(w) } else { w };
     let r = regex.append(v, w, 0);
@@ -700,7 +808,7 @@ fn regex.max_depth() -> i64 { 250 }
 // The class whose members go on at `i`. `first`: none was there yet. `start`: where its `[` is. `v`: the members since the last `&&`, `--` or
 // `~~`, which is `op`, or 0; `before`: what was in front of that. `depth`: how many classes it is in.
 fn regex.class_from(
-  ref p: Str, i: i64, start: i64, first: Bool, fold: Bool, before: vec.Vec(regex.Range), op: i64,
+  ref p: Str, i: i64, start: i64, first: Bool, flags: i64, before: vec.Vec(regex.Range), op: i64,
   v: vec.Vec(regex.Range), depth: i64, left: i64
 ) -> regex.Class decreases left {
   let c = text.byte_at(p, i);
@@ -716,18 +824,18 @@ fn regex.class_from(
   } else if c == '-' && first {
     // At the beginning these stand for themselves.
     let j = regex.dashes_end(p, i, Str.len(p));
-    regex.class_from(p, j, start, false, fold, before, op, regex.add(v, '-', '-'), depth, left - 1)
+    regex.class_from(p, j, start, false, flags, before, op, regex.add(v, '-', '-'), depth, left - 1)
   } else if c == ']' {
     regex.class_from(
-      p, i + 1, start, false, fold, before, op, regex.add(v, ']', ']'), depth, left - 1
+      p, i + 1, start, false, flags, before, op, regex.add(v, ']', ']'), depth, left - 1
     )
   } else if c == next && (c == '&' || c == '-' || c == '~') {
     regex.class_from(
-      p, i + 2, start, false, fold, regex.combined(before, op, v), c, vec.new(), depth, left - 1
+      p, i + 2, start, false, flags, regex.combined(before, op, v), c, vec.new(), depth, left - 1
     )
   } else if c == '[' && next == ':' {
-    match regex.add_posix(v, p, i, fold) {
-      ok(v, j) => regex.class_from(p, j, start, false, fold, before, op, v, depth, left - 1),
+    match regex.add_posix(v, p, i, flags) {
+      ok(v, j) => regex.class_from(p, j, start, false, flags, before, op, v, depth, left - 1),
       bad(at, why) => {
         let _ = vec.drop(before);
         regex.Class.bad(at, why)
@@ -738,21 +846,21 @@ fn regex.class_from(
   } else if c == '[' {
     let not = next == '^';
     match regex.class_from(
-      p, if not { i + 2 } else { i + 1 }, i, true, fold, vec.new(), 0, vec.new(), depth + 1,
+      p, if not { i + 2 } else { i + 1 }, i, true, flags, vec.new(), 0, vec.new(), depth + 1,
       left - 1
     ) {
       ok(w, j) => {
         let w = if not { regex.others(w) } else { w };
         let v = regex.append(v, w, 0);
         let _ = vec.drop(w);
-        regex.class_from(p, j, start, false, fold, before, op, v, depth, left - 1)
+        regex.class_from(p, j, start, false, flags, before, op, v, depth, left - 1)
       },
       bad(at, why) => fail(before, v, at, why),
     }
   } else {
     match regex.member(p, i) {
       kind(c, j) => regex.class_from(
-        p, j, start, false, fold, before, op, regex.add_kind(v, c), depth, left - 1
+        p, j, start, false, flags, before, op, regex.add_kind(v, c, flags), depth, left - 1
       ),
       look(_, _) => fail(before, v, i, "this is no character, so that it cannot be in a class"),
       back => fail(before, v, i, "this is no character, so that it cannot be in a class"),
@@ -761,7 +869,8 @@ fn regex.class_from(
         let after = text.byte_at(p, j + 1);
         if text.byte_at(p, j) != '-' || after == ']' || after == '-' {
           regex.class_from(
-            p, j, start, false, fold, before, op, regex.add_folded(v, lo, lo, fold), depth, left - 1
+            p, j, start, false, flags, before, op, regex.add_folded(v, lo, lo, flags), depth,
+            left - 1
           )
         } else {
           match regex.member(p, j + 1) {
@@ -769,7 +878,7 @@ fn regex.class_from(
               fail(before, v, i, "the range ends before it begins")
             } else {
               regex.class_from(
-                p, k, start, false, fold, before, op, regex.add_folded(v, lo, hi, fold), depth,
+                p, k, start, false, flags, before, op, regex.add_folded(v, lo, hi, flags), depth,
                 left - 1
               )
             },
@@ -998,12 +1107,12 @@ fn regex.close(b: regex.Build, f: regex.Frame, i: i64, s: regex.State) -> regex.
 
 // The flag for a letter, or 0.
 fn regex.flag(c: i64) -> i64 {
-  if c == 'i' { 1 } else if c == 'm' { 2 } else if c == 's' { 4 } else { 0 }
+  if c == 'i' { 1 } else if c == 'm' { 2 } else if c == 's' { 4 } else if c == 'u' { 16 } else { 0 }
 }
 
 type regex.Flags { flags(flags: i64, i: i64) }
 
-// The letters of `(?im-s` from `i` on, up to the `)` or `:`; -1 for another one.
+// The letters of `(?imu-s` from `i` on, up to the `)` or `:`; -1 for another one.
 fn regex.flags_at(ref p: Str, i: i64, flags: i64, off: Bool, left: i64) -> regex.Flags
   decreases left {
   let c = text.byte_at(p, i);
@@ -1018,7 +1127,7 @@ fn regex.flags_at(ref p: Str, i: i64, flags: i64, off: Bool, left: i64) -> regex
     regex.Flags.flags(-1, i)
   } else {
     regex.flags_at(
-      p, i + 1, if off { i64.and(flags, 15 - f) } else { i64.or(flags, f) }, off, left - 1
+      p, i + 1, if off { i64.and(flags, 255 - f) } else { i64.or(flags, f) }, off, left - 1
     )
   }
 }
@@ -1083,7 +1192,9 @@ fn regex.opened(ref p: Str, b: regex.Build, i: i64, s: regex.State) -> regex.Ste
   } else {
     let flags(flags, j) = regex.flags_at(p, i + 2, s.flags, false, Str.len(p));
     if flags < 0 {
-      regex.Step.bad(b, i, "no such group: there are (..), (?:..), (?<name>..), (?ims), (?ims:..)")
+      regex.Step.bad(
+        b, i, "no such group: there are (..), (?:..), (?<name>..), (?imsu), (?imsu:..)"
+      )
     } else if text.byte_at(p, j) == ')' {
       regex.Step.step(b, j + 1, regex.State.state(flags, -1, false, regex.so_far(s)))
     } else {
@@ -1116,7 +1227,9 @@ fn regex.atom(b: regex.Build, i: i64, s: regex.State, v: vec.Vec(regex.Range)) -
   }
 }
 
-fn regex.one(c: i64, fold: Bool) -> vec.Vec(regex.Range) { regex.add_folded(vec.new(), c, c, fold) }
+fn regex.one(c: i64, flags: i64) -> vec.Vec(regex.Range) {
+  regex.add_folded(vec.new(), c, c, flags)
+}
 
 // Something that is true or not at a position. It cannot be repeated.
 fn regex.look(b: regex.Build, i: i64, s: regex.State, kind: i64) -> regex.Step {
@@ -1129,7 +1242,6 @@ fn regex.top(ref b: regex.Build) -> i64 { vec.len(b.frames) }
 // What stands at byte `i` of the expression.
 fn regex.token(ref p: Str, b: regex.Build, i: i64, s: regex.State) -> regex.Step {
   let c = text.byte_at(p, i);
-  let fold = i64.and(s.flags, 1) == 1;
   if c == '(' {
     regex.opened(p, b, i, s)
   } else if c == '|' || c == ')' {
@@ -1173,16 +1285,24 @@ fn regex.token(ref p: Str, b: regex.Build, i: i64, s: regex.State) -> regex.Step
   } else if c == '[' {
     let not = text.byte_at(p, i + 1) == '^';
     match regex.class_from(
-      p, if not { i + 2 } else { i + 1 }, i, true, fold, vec.new(), 0, vec.new(), 1, Str.len(p) + 1
+      p, if not { i + 2 } else { i + 1 }, i, true, s.flags, vec.new(), 0, vec.new(), 1,
+      Str.len(p) + 1
     ) {
       bad(at, why) => regex.Step.bad(b, at, why),
       ok(v, j) => regex.atom(b, j, s, if not { regex.others(v) } else { v }),
     }
   } else {
     match regex.member(p, i) {
-      char(c, j) => regex.atom(b, j, s, regex.one(c, fold)),
-      kind(c, j) => regex.atom(b, j, s, regex.add_kind(vec.new(), c)),
-      look(kind, j) => regex.look(b, j, s, kind),
+      char(c, j) => regex.atom(b, j, s, regex.one(c, s.flags)),
+      kind(c, j) => regex.atom(b, j, s, regex.add_kind(vec.new(), c, s.flags)),
+      look(kind, j) => if 4 <= kind && regex.has(s.flags, 16) {
+        regex.Step.bad(
+          b, i,
+          "with (?u) there is no \\b for the words of all languages; write (?-u:\\b) for that of ASCII",
+        )
+      } else {
+        regex.look(b, j, s, kind)
+      },
       back => regex.Step.bad(
         b, i, "going back to what a group matched is not supported: it takes more than linear time"
       ),
@@ -3948,11 +4068,8 @@ fn regex.finished(b: regex.Build, empty: Bool) -> regex.Regex {
   regex.completed(code2, ranges2, names, groups, empty)
 }
 
-// The regular expression `p`, as if `(?i)` stood in front of it if `fold`. With `lines` it is for what is in one line: `^` and `$` are where
-// lines begin and end, as with `(?m)`, and nothing takes a line feed, not even `\s` or `[^a]`. Then no match has parts of two
-// lines, and a text of many lines can be searched at once.
-fn regex.compile_with(ref p: Str, fold: Bool, lines: Bool) -> regex.Compiled {
-  let flags = (if fold { 1 } else { 0 }) + (if lines { 10 } else { 0 });
+// The regular expression `p` with these flags outside of all groups.
+fn regex.compile_flags(ref p: Str, flags: i64) -> regex.Compiled {
   let b = regex.Build.build(vec.new(), vec.new(), vec.new(), vec.new(), 0);
   // The whole match is group 0.
   let step = match regex.open(b, 0, 0, regex.State.state(0, -1, false, true), flags, 0) {
@@ -3984,6 +4101,19 @@ fn regex.compile_with(ref p: Str, fold: Bool, lines: Bool) -> regex.Compiled {
       }
     },
   }
+}
+
+// The regular expression `p`, as if `(?i)` stood in front of it if `fold`. With `lines` it is for what is in one line: `^` and `$` are where
+// lines begin and end, as with `(?m)`, and nothing takes a line feed, not even `\s` or `[^a]`. Then no match has parts of two
+// lines, and a text of many lines can be searched at once.
+fn regex.compile_with(ref p: Str, fold: Bool, lines: Bool) -> regex.Compiled {
+  regex.compile_flags(p, (if fold { 1 } else { 0 }) + (if lines { 10 } else { 0 }))
+}
+
+// As `regex.compile_with(p, true, lines)`, and letters beyond ASCII are the same without regard to case, too: `é` and `É`. The classes such as `\w`
+// stay those of ASCII, and so do its letters: `k` is not the sign for Kelvin, as it is with `(?iu)`.
+fn regex.compile_folded(ref p: Str, lines: Bool) -> regex.Compiled {
+  regex.compile_flags(p, 33 + (if lines { 10 } else { 0 }))
 }
 
 // The regular expression `p`.
@@ -5144,25 +5274,31 @@ fn regex.quick(
   }
 }
 
-// The same with the states of `a`.
+// The same with the states of `a` if not all are in `r`.
 fn regex.end_of(
   m: i64, ref r: regex.Regex, ref s: Str, a: regex.Ahead(m), i: i64, word: i64, finds: i64,
   skips: i64, block: i64
 ) -> regex.Ended(m)
   where 0 <= m && m <= 100000 {
-  let first = i == 0 && !regex.is_place(r, s, 0);
-  let gone(a, _) = if first {
-    regex.go_ahead(r, a, i64.shr_u(regex.waiting_at(r, s, 0), 8), ' ')
+  if r.ahead.full {
+    regex.Ended.ended(a, regex.quick(r, s, i, word, finds, skips, block))
   } else {
-    regex.Gone.gone(a, 0)
-  };
-  if i < 0 || Str.len(s) < i {
-    regex.Ended.ended(a, regex.Hit.hit(-1, -1, i, word, finds, skips))
-  } else if first && regex.nothing_first(a.n, a.table, r, s) {
-    regex.Ended.ended(a, regex.Hit.hit(0, 0, 0, word, finds, skips))
-  } else {
-    // Each round makes a state or a place in the table.
-    regex.end_from(r, s, a, regex.begin_at(r, s, i, word, finds, skips), block, 2 * Str.len(s) + 4)
+    let first = i == 0 && !regex.is_place(r, s, 0);
+    let gone(a, _) = if first {
+      regex.go_ahead(r, a, i64.shr_u(regex.waiting_at(r, s, 0), 8), ' ')
+    } else {
+      regex.Gone.gone(a, 0)
+    };
+    if i < 0 || Str.len(s) < i {
+      regex.Ended.ended(a, regex.Hit.hit(-1, -1, i, word, finds, skips))
+    } else if first && regex.nothing_first(a.n, a.table, r, s) {
+      regex.Ended.ended(a, regex.Hit.hit(0, 0, 0, word, finds, skips))
+    } else {
+      // Each round makes a state or a place in the table.
+      regex.end_from(
+        r, s, a, regex.begin_at(r, s, i, word, finds, skips), block, 2 * Str.len(s) + 4
+      )
+    }
   }
 }
 
@@ -5326,11 +5462,7 @@ fn regex.next(
         let _ = regex.free_finder(regex.Finder.ahead(a, b, word, finds, skips, idle));
         regex.next(r, s, regex.Finder.all(regex.search_all(m, r, s)), i, last, caps, left - 1)
       } else {
-        let ended(a, h) = if r.ahead.full {
-          regex.Ended.ended(a, regex.quick(r, s, i, word, finds, skips, 0))
-        } else {
-          regex.end_of(m, r, s, a, i, word, finds, skips, 0)
-        };
+        let ended(a, h) = regex.end_of(m, r, s, a, i, word, finds, skips, 0);
         let hit(end, from, stop, word, finds, skips) = h;
         if end < 0 || Str.len(s) < end {
           regex.Next.next(
