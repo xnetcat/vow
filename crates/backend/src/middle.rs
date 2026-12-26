@@ -5,7 +5,7 @@
 use crate::check::Validated;
 use crate::mir::{self, Fun, Inst, Term};
 use crate::mopt::{self, Effects, Inliner, Traits};
-use crate::simd::lanewise::fuse;
+use crate::simd::lanewise::{fuse, Has};
 use crate::x86par::Records;
 use crate::{foreign, opt, range, same, symbols, thin, BackendError};
 use vow_ir::{FuncId, Program};
@@ -146,6 +146,15 @@ pub(crate) fn middle(
     }
     // C calls some of them, and nothing is known about what it gives back.
     range::calls::find(&mut funs, &roots, &order);
+    for (f, i) in funs.iter_mut().zip(0..) {
+        let Some(f) = f else { continue };
+        // WebAssembly has no flag that says that a sum did not fit.
+        if range::drop_checks(f, matches!(traits.has, Has::Wasm)) {
+            mopt::check(f, "drop_checks");
+            mopt::simplify(f, &effects);
+            effects[i] = mopt::summarize(f, &effects);
+        }
+    }
     funs[first_stub..].fill(None);
     let imports = (0..n - first_stub).filter(|k| kept[first_stub + k]).collect();
     Ok(Module { funs, order: order.into_iter().filter(|i| kept[*i]).collect(), effects, imports })

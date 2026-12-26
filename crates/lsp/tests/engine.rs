@@ -204,6 +204,15 @@ proc two() -> i64 { order.run(0, proc(u, turn) => { let r = one(); order.Back.ba
         ("E2703", "proc f(x: i64) -> i64 ends { loop (i: i64 = x) -> i64 ends by x { continue(i - 1) } }".to_string()),
         ("E2704", "fn f() -> i64 ends { 0 }".to_string()),
         ("E2705", "proc f() -> i64 { loop (i: i64 = 0) -> i64 ends { break(i) } }".to_string()),
+        // With what it says of threads that would wait for each other.
+        (
+            "E2035",
+            "import \"std/order.vow\";\nproc work(jobs: order.Receiver(i64, 4, 3, 0), done: order.Sender(i64, 5, 9, 4), turn: order.Turn(6)) -> order.Turn(0) {
+  match order.recv(jobs, turn) { got(x) => Unit.unit, closed => Unit.unit }
+  order.stop(jobs, order.close(done, turn), proc(x) => Unit.unit)
+}"
+            .to_string(),
+        ),
         // A library, a page or a module has no `main`, and one beside it does not hide the export.
         ("E2708", format!("{twice}export proc f() -> i64 {{ two() }}\n")),
         ("E2708", format!("{twice}export proc f() -> i64 {{ two() }}\nproc main() -> i64 {{ 0 }}\n")),
@@ -347,6 +356,21 @@ fn edits_in_the_imports() {
     for header in headers {
         session.set(&path, &format!("{header}\nfn f() -> i64 {{ a() }}\n"));
         session.compare(&path, header);
+    }
+}
+
+/// The interfaces of the operators come with the first name of one, and go with the last.
+#[test]
+fn an_interface_of_the_operators_is_named_and_no_more() {
+    let path = directory("operators").join("main.vow");
+    let start = "type S { s(n: i64) }\n";
+    let instance = "instance std.Ord(S) by derive\n";
+    let end = "fn f(a: S, b: S) -> Bool { a <= b }\nfn g(ref a: Str, ref b: Str) -> Bool { a <= b }\n";
+    let mut session = Session::new();
+    for (middle, wrong) in [("", 1), (instance, 0), ("", 1), (instance, 0)] {
+        session.set(&path, &format!("{start}{middle}{end}"));
+        session.compare(&path, middle);
+        assert_eq!(session.said(&path).len(), wrong, "{middle}: {:#?}", session.said(&path));
     }
 }
 

@@ -80,6 +80,9 @@ A table of SQLite that is `strict` wants a type for each column: write `any` for
 | `sql.insert(c, table, columns, row)` | one row of a type |
 | `sql.script(c, text)` | several statements, without parameters |
 
+`sql.all`, `sql.first` and their checked forms run the statement before they read its rows, on SQLite and on PostgreSQL. After `insert`, `update` or `delete` with `returning`, an error of the
+kind `mismatch`, about a column or a value of a row, therefore does not mean that nothing was written. Run such a statement in `sql.within`, which undoes it then, and do not repeat it without looking.
+
 ## Transactions
 
 `sql.within` runs a function in a transaction. It commits if the function gives `ok`, and undoes everything if it gives an error, also by `?`.
@@ -188,32 +191,56 @@ type, which is a field of type `sql.Value`, takes every value and null. What sta
 `query.postgres(text)` checks for PostgreSQL. Each of the two dialects accepts only the functions and types that its database has. A query that was checked for one is an error of the kind
 `unsupported` on a connection to the other, and is not sent.
 
-In PostgreSQL a parameter has one type for the whole statement, which the server finds from its first use. `? between a and b` and `? in (a, b)` with columns that are not texts
+In PostgreSQL a parameter has one type for the whole statement, which the server finds from its first use. `? between a and b` and `? in (a, b)` with columns that are not texts, or that are `char(n)`,
 need `cast(? as bigint)` or the like. Values of `json` and `jsonb` are not compared, sorted or grouped in a checked query; `cast(data as text)` is.
 
 The compiler computes `query.verdict`, a function of the texts, and both of its checkers do. No database runs for it.
 
-**It refuses** `union`, `with`, window functions, `alter table` in the schema, functions that it does not know, and a text and a number in one `case`, `coalesce` or comparison. In a schema for SQLite it also
-refuses computed columns and `on conflict` at a column. A schema with two tables of one name, or two columns of one name in a table, is refused as well. `sql.all` takes such a query, and errors come when it runs.
+A select in brackets can stand in place of a table, with a name behind it: `from (select ..) as x`. `filter (where ..)` stands behind `count` and its like, and `is [not] distinct from` compares with null as
+a value. For SQLite the check also knows `insert or ignore`, `insert or replace`, `replace into`, `update .. from`, `glob`, `escape`, `is` with any value, and `collate nocase`, `binary` and `rtrim`. For PostgreSQL
+it knows `::type`, `is true` and `is false`, `->` and `->>`, `interval '1 day'` with `+`, `-` and `*`, `update .. from`, `delete .. using`, and `for update` or `for share` with `of t`, `nowait` and `skip locked`.
+
+**It refuses** correct queries too. The message names the word or the sign that the check does not know. `sql.run`, `sql.all` and their like take every query, and errors come when it runs.
+
+| Refused | In its place |
+|---|---|
+| `union`, `with`, window functions | two queries, or a select in brackets |
+| `id = any (..)` | `id in (..)` |
+| `join .. using (id)` | `join .. on a.id = b.id` |
+| in PostgreSQL `group by lower(name)` | `group by 1`, the number of the column of the result |
+| `having` without `group by` | `select x.n from (select count(*) as n from t) as x where x.n > 5` |
+| `distinct on (..)` | `min` or `max` with `group by` |
+| `like '..' escape ?`, `limit 1 + 1` | a letter in quotes; a number or a parameter |
+| a function that it does not know, such as `group_concat`, `json_extract`, `date_trunc`, `extract`, `to_char`, `string_agg`, `greatest`, `gen_random_uuid` | the same in Vow, on the rows |
+| for SQLite `->` and `->>` | `std/sqlite.vow` does not have them; `std/json.vow` on the text |
+| in PostgreSQL `~`, `similar to`, `@>`, `collate`, arrays | `like` |
+| in PostgreSQL `current_date - 7`, `now() - created_at` | `current_date - interval '7 days'`; the difference in Vow |
+| in PostgreSQL `cast('1' as integer)` | `1` |
+| a text and a number in one `case`, `coalesce` or comparison | `cast(.. as text)` |
+| in a schema `alter table`, two tables of one name, two columns of one name | the table as it is in the end |
+| in a schema for SQLite computed columns, `on conflict` at a column, `without rowid` | `std/sqlite.vow` does not have them |
 
 **It does not see**
 
 - whether the database has these tables. Make them from the same text, with `sql.script` or a step of `sql.migrate`;
 - whether rows keep to `check`, unique columns and foreign keys, whether a sum goes over 64 bits, and whether a text is a date or a uuid in PostgreSQL. These stay errors when the program runs;
+- in a schema for SQLite, the type of a default in brackets that is neither a literal nor one call of a known function: `default (1 + 2)`, `default (strftime('%s', 'now'))` and a function that the check does not know, such as `randomblob`, are taken for values of the column's type. `default ('bad')` at an `integer` column is seen: the column can hold every type then;
+- in PostgreSQL, whether a type with a name of your own is an array: `||` between it and a text is accepted;
 - what other programs wrote into a table of SQLite that is not `strict`: such a column takes values of any type. `sql.read_int` gives an error for a text in an `integer` column (`n: a whole number is expected and a text is there`).
 
 **Compile time.** `vow check` without a cache, with both checkers, on one core of a busy x86-64 machine. A table has 7 columns and 250 bytes of text. A program that only
-imports `std/sql.vow` takes 0.6 s.
+imports `std/sql.vow` takes 0.7 s.
 
 | Schema | Queries | Time | Memory |
 |---|---|---|---|
-| 3 tables | 1 of 200 bytes | 0.8 s | 46 MB |
-| 3 tables | 21 of 200 bytes | 0.9 s | 46 MB |
-| 100 tables | 1 of 200 bytes | 1.2 s | 63 MB |
-| 100 tables | 20 of 2,000 bytes | 2.5 s | 64 MB |
-| 500 tables | 1 of 200 bytes | 2.4 s | 60 MB |
+| 3 tables | 1 of 200 bytes | 1.2 s | 49 MB |
+| 3 tables | 21 of 200 bytes | 1.4 s | 48 MB |
+| 100 tables | 1 of 200 bytes | 1.7 s | 65 MB |
+| 100 tables | 20 of 2,000 bytes | 3.4 s | 66 MB |
+| 400 tables | 1 of 200 bytes | 3.5 s | 124 MB |
 
-What a declaration may take is limited (`LANGUAGE.md` 3.8). A query over the limit is `E2038`; put it into a function of its own.
+What a declaration may take is limited (`LANGUAGE.md` 3.8), and each one with a query pays for the schema. The limit is at 420 such tables, 107,000 bytes of text. A query over it is `E2038`. Give a large database one
+schema for each group of tables that queries join, and put many queries into functions of their own.
 
 ## SQLite
 

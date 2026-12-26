@@ -30,7 +30,8 @@
 //!   ghost mode; no proc in ghost mode or in a `fn` body; proc calls saturated and only
 //!   in the statement positions of 5.7; loops only there in a proc body; `continue` and
 //!   `break` only in loop tail positions with every loop tail one of them (6.6).
-//! - Groups `rec { .. }`: procs only, the signatures checked before any member is declared.
+//! - Groups `rec { .. }`: all procs, or all `fn`s with a measure; the signatures and measures checked before any member is
+//!   declared, and at each call of a member its measure smaller than that of the caller.
 //! - Termination: structural recursion on a parameter (first parameter that works);
 //!   `decreases` measures (type `i64`, every recursive occurrence a full call whose two
 //!   obligations `m' < m` and `0 <= m'` the solver proves from the facts in scope); such
@@ -80,7 +81,9 @@ mod eval;
 mod facts;
 mod foreign;
 mod hidden;
+mod interfaces;
 mod machine;
+mod member;
 mod own;
 mod par;
 mod place;
@@ -102,7 +105,6 @@ use vow_core::{
 use check::{Checker, Mode, Pos, Rec};
 use codes::*;
 use env::*;
-use eval::Kept;
 use machine::{Ctx, Machine, R};
 
 /// Deepest term nesting accepted in a declaration.
@@ -129,6 +131,8 @@ struct Core {
     globals: Globals,
     /// Each with the number of those that [`Rechecker::assume_later`] had given when it was declared.
     assumptions: Vec<(usize, Name)>,
+    /// How many steps the body of the last function took.
+    steps: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Default for Rechecker {
@@ -252,6 +256,12 @@ impl Rechecker {
         Rechecker { core: Core::new() }
     }
 
+    /// How many steps the body of the last function took, for tests.
+    #[doc(hidden)]
+    pub fn steps(&self) -> u64 {
+        self.core.steps.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Checks one elaborated declaration against those already added. On success it is
     /// added (with its constructors, or its derived `f.unfold` lemma).
     pub fn add(&mut self, decl: &Decl) -> Result<(), Vec<Diag>> {
@@ -266,7 +276,7 @@ impl Rechecker {
     /// a recursive `fn` unfolds on the same structurally decreasing parameter, and axioms,
     /// builtins and externs are listed by [`Rechecker::assumptions`]. Its argument is
     /// believed, so only feed it declarations this rechecker version accepted against
-    /// dependencies of the same meaning. Refuses, changing nothing, a hole, a term nested
+    /// dependencies of the same meaning. Refuses, changing nothing, a term that is not elaborated or nested
     /// too deep, a name (or constructor or lemma name) already declared, a mention of a
     /// global not declared before it, a host `extern fn`, and a recursive `fn` with no
     /// structurally decreasing parameter.
@@ -334,7 +344,7 @@ fn assumed(around: Globals, decl: &Decl) -> Option<Globals> {
     if decl_terms(decl).into_iter().any(|t| nesting(t) > MAX_NESTING) {
         return None;
     }
-    let mut core = Core { globals: around, assumptions: Vec::new() };
+    let mut core = Core { globals: around, assumptions: Vec::new(), steps: Default::default() };
     core.assume_here(decl).ok()?;
     Some(core.globals)
 }
@@ -355,7 +365,7 @@ fn extern_kind(e: &ExternDecl) -> Kind {
 
 impl Core {
     fn new() -> Self {
-        let mut rc = Core { globals: Globals::default(), assumptions: Vec::new() };
+        let mut rc = Core { globals: Globals::default(), assumptions: Vec::new(), steps: Default::default() };
         rc.globals.insert(I64.into(), Global { ty: sort_term(Sort::Type(0)), kind: Kind::Opaque, lends: None });
         let effect =
             Term::Pi { mult: Mult::Many, name: "_".into(), dom: sort_term(Sort::Own), cod: sort_term(Sort::Type(0)), span: Span::NONE };
@@ -393,7 +403,24 @@ impl Core {
             (I64_LE, Prim::Le, bin(BOOL)),
             (I64_CTZ, Prim::TrailingZeros, pi(Mult::Many, i64t(), i64t())),
         ];
-        for (name, op, ty) in prims {
+        // `i64.add_exact(a, b, fits)` has the proof `fits : i64.add_fits(a, b) = true`.
+        let with_proof = |fits: &str| {
+            let fits = apps(global(fits), &[var(1), var(0)]);
+            let fits = mk(Term::Eq { ty: global(BOOL), lhs: fits, rhs: global(BOOL_TRUE), span: Span::NONE });
+            pi(Mult::Many, i64t(), pi(Mult::Many, i64t(), pi(Mult::Ghost, fits, i64t())))
+        };
+        let overflowing = [
+            (I64_ADD_FITS, Prim::SumFits, bin(BOOL)),
+            (I64_SUB_FITS, Prim::DifferenceFits, bin(BOOL)),
+            (I64_MUL_FITS, Prim::ProductFits, bin(BOOL)),
+            (I64_ADD_EXACT, Prim::Same { of: I64_ADD, proof: true }, with_proof(I64_ADD_FITS)),
+            (I64_SUB_EXACT, Prim::Same { of: I64_SUB, proof: true }, with_proof(I64_SUB_FITS)),
+            (I64_MUL_EXACT, Prim::Same { of: I64_MUL, proof: true }, with_proof(I64_MUL_FITS)),
+            (I64_ADD_OR_STOP, Prim::Same { of: I64_ADD, proof: false }, bin(I64)),
+            (I64_SUB_OR_STOP, Prim::Same { of: I64_SUB, proof: false }, bin(I64)),
+            (I64_MUL_OR_STOP, Prim::Same { of: I64_MUL, proof: false }, bin(I64)),
+        ];
+        for (name, op, ty) in prims.into_iter().chain(overflowing) {
             rc.globals.insert(name.into(), Global { ty, kind: Kind::Prim(op), lends: None });
         }
         let print = pi(Mult::Many, i64t(), global(UNIT));
@@ -403,8 +430,8 @@ impl Core {
     }
 
     fn add_here(&mut self, decl: &Decl) -> R<()> {
-        if check::has_hole(decl) {
-            return err(E_HOLE, decl.span(), "a hole in an elaborated declaration");
+        if let Some((code, span, what)) = member::unelaborated(&self.globals, decl) {
+            return err(code, if span == Span::NONE { decl.span() } else { span }, what);
         }
         if self.globals.contains_key(decl.name()) {
             return err(E_REDECLARED, decl.span(), format!("`{}` is already declared", decl.name()));
@@ -469,7 +496,7 @@ impl Core {
     fn check_data(&mut self, d: &DataDecl) -> R<()> {
         let ctor_names: Vec<String> = d.ctors.iter().map(|c| format!("{}.{}", d.name, c.name)).collect();
         for (i, n) in ctor_names.iter().enumerate() {
-            if self.globals.contains_key(n.as_str()) || ctor_names[..i].contains(n) {
+            if self.globals.contains_key(n) || ctor_names[..i].contains(n) {
                 return err(E_REDECLARED, d.ctors[i].span, format!("`{n}` is already declared"));
             }
         }
@@ -506,17 +533,20 @@ impl Core {
     fn assume_here(&mut self, decl: &Decl) -> R<()> {
         let span = decl.span();
         let name = decl.name();
-        if check::has_hole(decl) {
-            return err(E_HOLE, span, "a hole in an elaborated declaration");
+        if let Some((code, span, what)) = member::unelaborated(&self.globals, decl) {
+            return err(code, if span == Span::NONE { decl.span() } else { span }, what);
         }
         let mut introduced: Vec<String> = decl.names().map(|n| n.to_string()).collect();
         match decl {
             Decl::Data(d) => introduced.extend(d.ctors.iter().map(|c| format!("{}.{}", d.name, c.name))),
-            Decl::Fn(f) if f.has_unfold() => introduced.push(format!("{}{}", f.name, UNFOLD_SUFFIX)),
+            Decl::Fn(_) | Decl::Rec(_) => {
+                let measured = decl.fns().filter(|f| f.has_unfold());
+                introduced.extend(measured.map(|f| format!("{}{}", f.name, UNFOLD_SUFFIX)));
+            }
             _ => {}
         }
         for (i, n) in introduced.iter().enumerate() {
-            if self.globals.contains_key(n.as_str()) || introduced[..i].contains(n) {
+            if self.globals.contains_key(n) || introduced[..i].contains(n) {
                 return err(E_REDECLARED, span, format!("`{n}` is already declared"));
             }
         }
@@ -549,7 +579,7 @@ impl Core {
                 if f.decreases.is_none() && termination::mentions(&f.body, &f.name) {
                     // As in `check_fn`: declared, but not unfoldable, while the decreasing
                     // parameter is found.
-                    let kind = Kind::Fn { arity, body: None, rec_arg: None, constant: false, kept: Kept::default() };
+                    let kind = Kind::Fn { arity, body: None, rec_arg: None, constant: false, member: f.member.clone() };
                     self.globals.insert(f.name.clone(), Global { ty: ty.clone(), kind, lends: f.lends.clone() });
                     let found = termination::rec_arg(&Machine::new(&self.globals, FUEL, f.span), &f.name, arity, &f.body);
                     rec_arg = match found {
@@ -566,22 +596,17 @@ impl Core {
                     };
                 }
                 let body = if f.decreases.is_some() { None } else { Some(f.body.clone()) };
-                self.globals.insert(
-                    f.name.clone(),
-                    Global {
-                        ty,
-                        kind: Kind::Fn { arity, body, rec_arg, constant: f.constant, kept: Kept::default() },
-                        lends: f.lends.clone(),
-                    },
-                );
+                let kind = Kind::Fn { arity, body, rec_arg, constant: f.constant, member: f.member.clone() };
+                self.globals.insert(f.name.clone(), Global { ty, kind, lends: f.lends.clone() });
                 if f.decreases.is_some() {
                     let lemma = format!("{}{}", f.name, UNFOLD_SUFFIX);
                     self.globals.insert(lemma.into(), Global { ty: unfold_lemma(f), kind: Kind::Opaque, lends: None });
                 }
             }
             Decl::Rec(r) => {
-                only_procs(r)?;
-                r.members().for_each(|f| self.declare_proc(f));
+                one_kind(r)?;
+                r.members().for_each(|f| self.declare_member(f));
+                self.declare_lemmas(r);
             }
             Decl::Axiom(a) => {
                 self.globals.insert(a.name.clone(), Global { ty: a.ty.clone(), kind: Kind::Opaque, lends: None });
@@ -644,6 +669,7 @@ impl Core {
         params(&mut ck, &mut ctx, &f.params, true)?;
         let sort = ck.check_type(&mut ctx, &f.ret)?;
         lent_result(&f.lends, &f.params, sort, f.export, f.span)?;
+        ck.has_type_of_member(f)?;
         if let Some(m) = &f.decreases {
             ck.check(&mut ctx, m, &global(I64), Mode::Ghost, Pos::Other)?;
         }
@@ -655,24 +681,44 @@ impl Core {
         self.globals.insert(f.name.clone(), Global { ty: pis(&f.params, false, f.ret.clone()), kind, lends: f.lends.clone() });
     }
 
-    /// `rec { .. }` (5.9): every signature with no member declared, then every body with all of
-    /// them. Only procs, about which their signatures are all that is ever known: for a `fn`,
-    /// calls around the group would need a termination argument.
+    /// A member of a group: a proc, or a `fn` that never unfolds.
+    fn declare_member(&mut self, f: &FnDecl) {
+        self.declare_proc(f);
+        if let (FnKind::Total, Some(g)) = (f.kind, self.globals.get_mut(&f.name)) {
+            g.kind = Kind::Fn { arity: f.params.len(), body: None, rec_arg: None, constant: false, member: f.member.clone() };
+        }
+    }
+
+    /// The lemmas `f.unfold` of the members with a measure, whose names are free.
+    fn declare_lemmas(&mut self, r: &RecDecl) {
+        for f in r.members().filter(|f| f.has_unfold()) {
+            let lemma = format!("{}{}", f.name, UNFOLD_SUFFIX);
+            self.globals.insert(lemma.into(), Global { ty: unfold_lemma(f), kind: Kind::Opaque, lends: None });
+        }
+    }
+
+    /// `rec { .. }` (5.9): every signature and measure with no member declared, then every body with all of
+    /// them. Of procs only the signatures are ever known. For `fn`s each call on a circle needs a smaller
+    /// measure, so no chain of calls through the group is endless; none unfolds, and the lemmas come last.
     fn check_rec(&mut self, r: &RecDecl) -> R<()> {
-        only_procs(r)?;
+        one_kind(r)?;
         let mut names = std::collections::HashSet::new();
         for f in r.members() {
-            if self.globals.contains_key(&f.name) || !names.insert(&f.name) {
-                return err(E_REDECLARED, f.span, format!("`{}` is already declared", f.name));
+            let lemma = f.has_unfold().then(|| format!("{}{}", f.name, UNFOLD_SUFFIX));
+            for n in std::iter::once(f.name.to_string()).chain(lemma) {
+                if self.globals.contains_key(&n) || names.contains(&n) {
+                    return err(E_REDECLARED, f.span, format!("`{n}` is already declared"));
+                }
+                names.insert(n);
             }
         }
         r.members().try_for_each(|f| self.check_signature(f))?;
-        r.members().for_each(|f| self.declare_proc(f));
+        r.members().for_each(|f| self.declare_member(f));
         let group: Vec<&FnDecl> = r.members().collect();
         let circles = ends::circles(&group);
         let bodies = group.iter().zip(&circles).try_for_each(|(f, on)| {
             let circle: Vec<&FnDecl> = group.iter().zip(&circles).filter(|(_, o)| *o == on).map(|(f, _)| *f).collect();
-            self.check_fn_body(f, true, &group, &circle)?;
+            self.check_fn_body(f, f.kind == FnKind::Proc, &group, &circle)?;
             own::check(&self.globals, f)
         });
         if bodies.is_err() {
@@ -680,7 +726,7 @@ impl Core {
                 self.globals.remove(&f.name);
             });
         }
-        bodies
+        bodies.map(|()| self.declare_lemmas(r))
     }
 
     fn check_fn(&mut self, f: &FnDecl) -> R<()> {
@@ -699,7 +745,7 @@ impl Core {
         let kind = if is_proc {
             Kind::Proc { arity, body: true, ends: f.ends }
         } else {
-            Kind::Fn { arity, body: None, rec_arg: None, constant: false, kept: Kept::default() }
+            Kind::Fn { arity, body: None, rec_arg: None, constant: false, member: f.member.clone() }
         };
         self.globals.insert(f.name.clone(), Global { ty: pis(&f.params, false, f.ret.clone()), kind, lends: f.lends.clone() });
         let r = self.check_fn_body(f, is_proc, &[f], &[f]).and_then(|found| own::check(&self.globals, f).map(|()| found));
@@ -713,7 +759,7 @@ impl Core {
         if let Some(g) = self.globals.get_mut(&f.name) {
             if !is_proc {
                 let body = if f.decreases.is_some() { None } else { Some(f.body.clone()) };
-                g.kind = Kind::Fn { arity, body, rec_arg, constant: f.constant, kept: Kept::default() };
+                g.kind = Kind::Fn { arity, body, rec_arg, constant: f.constant, member: f.member.clone() };
             }
         }
         if let (Some(l), Some(ty)) = (lemma_name, lemma) {
@@ -743,6 +789,7 @@ impl Core {
             (false, false) => Pos::Other,
         };
         ck.check(&mut ctx, &f.body, &f.ret, Mode::Runtime, pos)?;
+        self.steps.store(FUEL - ck.m.left(), std::sync::atomic::Ordering::Relaxed);
         ends::check(&self.globals, &ck.m, f, group, circle)?;
         let mut rec_arg = None;
         if !is_proc && f.decreases.is_none() && termination::mentions(&f.body, &f.name) {
@@ -776,10 +823,15 @@ fn lent_result(lends: &Lends, params: &[Param], sort: Sort, host: bool, span: Sp
     Ok(())
 }
 
-/// Refuses a member of a group that is not a proc.
-fn only_procs(r: &RecDecl) -> R<()> {
-    match r.members().find(|f| f.kind != FnKind::Proc) {
-        Some(f) => err(E_REC_MEMBER, f.span, format!("`{}` in a `rec` group is no proc", f.name)),
+/// Refuses a group whose members are not all procs or all `fn`s with a measure.
+fn one_kind(r: &RecDecl) -> R<()> {
+    let right =
+        |f: &&FnDecl| f.kind == r.first.kind && !f.constant && f.member.is_none() && (f.kind == FnKind::Proc || f.decreases.is_some());
+    match r.members().find(|f| !right(f)) {
+        Some(f) => {
+            let what = "is a `fn` without a measure, not of the same kind, or a member of an instance";
+            err(E_REC_MEMBER, f.span, format!("`{}` in a `rec` group {what}", f.name))
+        }
         None => Ok(()),
     }
 }

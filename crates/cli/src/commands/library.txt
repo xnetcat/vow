@@ -33,7 +33,7 @@ mcp: Server server tool bare_tool only_reads resource prompt Out Call Result tex
 md: parse to_html to_text headings Heading Dialect github plain Allow safe free
 multipart: Part Parts of read find Form write
 net: local any get Listener listen accept close_listener dial dial_until set_timeouts lookup udp send_to receive_from finish_writing share_listener
-option: Option Owned or is_some has free
+option: Option Owned or is_some has free try_add try_sub try_mul
 order: Turn Lock Row Did Back Two run new clone drop use row clone_row drop_row use_at both
 ordmap: Map new len has find get set update insert remove first last floor below above fold fold_range each free
 par: fold fold_vec each map fill tabulate sort
@@ -85,6 +85,15 @@ fuzzy: Hit Match closest distance find free likeness rank typos
 rrule: Next Parsed Rule Unit Walk free free_walk next parse start
 grammar: Error Grammar Node Parsed Read Tree free free_error free_tree message name node parse parse_deep read rule show text
 jsonrpc: Answer Frame Reply Response Served answer bad_params call frame free no_method notify read read_all response together unframe
+u8: u8 wrap sat
+u16: u16 wrap sat swap
+u32: u32 wrap sat swap turn
+u64: u64 of max to_i64 lt le cmp add_wraps sub_wraps mul_wraps try_add try_sub try_mul div rem swap push show parse
+i8: i8 wrap sat
+i16: i16 wrap sat
+i32: i32 wrap sat
+i128: i128 of to_i64 lt mul add_wraps sub_wraps try_add try_sub div_rem mul_div push show
+usize: usize sat
 sql: Value Kind Error message Done Count Rows none bind free_values As field of_int of_real of_bool of_str of_blob of_option read_int read_real read_bool read_str read_blob read_option quoted Conn close run exec script All all First first One one number insert_text insert Tx Begun Ended begin begin_read commit rollback Result within Step migrate Pool pool_new pool_of pool_share pool_close pool.take pool.give Source
 sqlite: open open_existing memory conn_of
 postgres: Options options Notice Conn Opened open connect sql close share ask simple copy_in Lines copy_out listen unlisten notify Heard wait

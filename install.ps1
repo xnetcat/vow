@@ -7,7 +7,7 @@
 # administrator. The sums come from the same place as the archive: they catch a broken download,
 # not a release that someone has tampered with.
 #
-#   $env:VOW_VERSION      a tag such as v0.1.0 (default: the latest release)
+#   $env:VOW_VERSION      a tag such as v0.2.0 (default: the latest release)
 #   $env:VOW_INSTALL_DIR  where to put `vow.exe`
 #   $env:VOW_BASE_URL     where the two files are, instead of the release on GitHub
 #   $env:VOW_KEEP_PATH    set to 1, PATH stays as it is

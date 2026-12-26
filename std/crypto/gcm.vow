@@ -54,7 +54,7 @@ proc gcm.sums(t: I32s(144)) -> I32s(144) {
 // that counts.
 proc gcm.column(ref x: I32s(144), ref h: I32s(144), at: i64, count: i64) -> i64
   where 0 <= at, at <= 128, count <= 16 {
-  let other = at + 16 - count;
+  let other = at + 16 -% count;
   loop (j: i64 = 0, sum: i64 = 0) -> i64 where 0 <= j {
     if j < count {
       let u = x[at + j];
@@ -196,7 +196,7 @@ proc gcm.hash(
   let mk(x, v) = gcm.absorb(a, 0, m, I32s.new(144, 0), gcm.Wide.mk(0, 0), h);
   Bytes.drop(a);
   let mk(x, v) = gcm.absorb(b, from, len, x, v, h);
-  let y = gcm.Wide.mk(i64.xor(v.lo, 8 * len), i64.xor(v.hi, 8 * m));
+  let y = gcm.Wide.mk(i64.xor(v.lo, 8 *% len), i64.xor(v.hi, 8 *% m));
   let mk(x, v) = gcm.multiply(gcm.put(x, 0, y), h, 1);
   aes.wipe(x);
   v
@@ -298,7 +298,7 @@ proc gcm.hard_key(size: i64, ref s: Str) -> gcm.Key {
   let keys = loop (
     i: i64 = size, keys: Bytes(240) = keys, none: Bytes(240) = Bytes.new(240, 0), part: i64 = 0,
     round: i64 = 1
-  ) -> Bytes(240) {
+  ) -> Bytes(240) where 0 <= part && part <= i {
     if i < end {
       let last = gcm.word_of(keys, i - 1);
       let subbed(none, t) = if part == 0 {
@@ -310,7 +310,7 @@ proc gcm.hard_key(size: i64, ref s: Str) -> gcm.Key {
       };
       let t = if part == 0 { i64.xor(t, round) } else { t };
       let round = if part == 0 {
-        if round == 128 { 27 } else { i64.and(2 * round, 255) }
+        if round == 128 { 27 } else { i64.and(2 *% round, 255) }
       } else {
         round
       };
@@ -421,7 +421,7 @@ proc gcm.hard_tag(
   let sum = gcm.hard_absorb(Bytes.new(16, 0), powers, a, 0, m);
   Bytes.drop(a);
   let sum = gcm.hard_absorb(sum, powers, b, from, len);
-  let last = word.store_high(word.store_high(Bytes.new(16, 0), 0, 8 * m), 8, 8 * len);
+  let last = word.store_high(word.store_high(Bytes.new(16, 0), 0, 8 *% m), 8, 8 *% len);
   let sum = hard.done(hard.multiply_once(sum, powers, last, 0, 16));
   Bytes.drop(last);
   let c = gcm.counter(nonce, 1);
@@ -457,7 +457,7 @@ proc gcm.apply(
         let y0 = i64.xor(word.load(b, at), k0);
         let y1 = i64.xor(word.load(b, at + 8), k1);
         let b = word.store(word.store(b, at, y0), at + 8, y1);
-        continue(b, s, at + 16, left - 16, i + 1, count + 1)
+        continue(b, s, at + 16, left - 16, i + 1, count +% 1)
       } else {
         break(gcm.Mixed.mk(gcm.mix_rest(b, at, left, k0, k1), s))
       }

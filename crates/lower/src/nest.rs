@@ -18,6 +18,8 @@
 //!   an argument, or in one. Then the same measure may come twice. `g` is instantiated for the functions that it is
 //!   passed, so this can be seen: a circle with such an instance has no bound ([`Nest::passes_itself`]).
 //!
+//! The members of a group (5.9) that call each other in a circle count as one `g`: the measure is less at each call of any of them.
+//!
 //! So at most `depth(g)` activations of `g` are active. Between two of them, before the first and
 //! after the last, what runs is a way through the circle without `g`, whose circles are smaller; there are `depth(g) + 1`
 //! such pieces, and in each the next declaration starts anew. A lambda of an older piece
@@ -301,7 +303,7 @@ impl Nest<'_> {
                 group.iter().for_each(|i| self.nested[*i as usize] = 0);
                 continue;
             };
-            let (own, rest): (Vec<u32>, Vec<u32>) = group.iter().partition(|i| self.instance_of(**i) == Some(&latest));
+            let (own, rest): (Vec<u32>, Vec<u32>) = group.iter().partition(|i| self.instance_of(**i).is_some_and(|n| latest.contains(n)));
             // 0 stands for "nobody knows", which is right for a number that does not fit as well.
             own.iter().for_each(|i| self.nested[*i as usize] = times.checked_mul(depth).unwrap_or(0));
             match depth.checked_add(1).and_then(|d| d.checked_mul(times)) {
@@ -311,22 +313,25 @@ impl Nest<'_> {
         }
     }
 
-    /// The declaration of a circle that no other one in it mentions, and how many of its calls are active at most.
-    fn latest(&mut self, group: &[u32]) -> Option<(Name, u64)> {
+    /// The declaration of a circle that no other one in it mentions, or the members of a group that only each other mention, and how many of
+    /// their calls are active at most.
+    fn latest(&mut self, group: &[u32]) -> Option<(Vec<Name>, u64)> {
         let decls: BTreeSet<Name> = group.iter().flat_map(|i| self.text[*i as usize].iter().cloned()).collect();
-        let mut free = Vec::new();
+        let mut free: Vec<Vec<Name>> = Vec::new();
         for a in &decls {
-            if !decls.iter().any(|b| a != b && self.mentions(b, a)) {
-                free.push(a.clone());
+            // Two declarations mention each other only in a group.
+            let of: Vec<Name> = decls.iter().filter(|b| a == *b || self.env.call_each_other(a, b)).cloned().collect();
+            if !free.contains(&of) && !decls.iter().any(|b| !of.contains(b) && of.iter().any(|a| self.mentions(b, a))) {
+                free.push(of);
             }
         }
         let [latest] = &free[..] else { return None };
-        let own: Vec<u32> = group.iter().copied().filter(|i| self.instance_of(*i) == Some(latest)).collect();
-        if own.is_empty() || own.iter().any(|i| self.passes_itself(*i, latest)) {
+        let own: Vec<u32> = group.iter().copied().filter(|i| self.instance_of(*i).is_some_and(|n| latest.contains(n))).collect();
+        if own.is_empty() || own.iter().any(|i| latest.iter().any(|n| self.passes_itself(*i, n))) {
             return None;
         }
         let env = self.env;
-        let depth = *self.depths.entry(latest.clone()).or_insert_with(|| env.depth(latest));
+        let depth = *self.depths.entry(latest[0].clone()).or_insert_with(|| env.depth(&latest[0]));
         let one = own.iter().filter(|i| !self.second.contains(i)).count() == 1;
         (if one { depth.inner } else { depth.all }).map(|d| (latest.clone(), d))
     }

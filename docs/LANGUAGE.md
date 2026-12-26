@@ -34,11 +34,11 @@ Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-st
 
 ## 1. Design rules
 
-1. **What is not written follows from what is.** There are no type classes, no overloading, no
+1. **What is not written follows from what is.** There are no
    implicit conversions, no macros and no unification. The type of a `let` is that of its value.
    A call may leave out proofs, which `auto` finds (3.6), and first arguments that the types of the
    others say (3.7). Whether it does is counted, and each is read off one type: there is no search,
-   and nothing depends on what else a program declares.
+   and nothing depends on what else a program declares. The function of an operator is that of the type of its first operand (5.14).
 2. **One meaning for each text.** A short form (3.7) stands for one longer text and is the same core
    term. `vow fmt` has one layout, `vow expand` writes the long text.
 3. **Proofs are data.** A precondition is an argument whose type is a proposition. A
@@ -74,7 +74,7 @@ Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-st
   if else loop continue break auto decreases true false Type Own`. `par` and `spawn` are words
   with a meaning only where 3.2 puts them, so are `for` and `in`, `derive` is one only after a type and `where` only after
   what its conditions belong to (3.1).
-- Punctuation: `( ) [ ] { } , ; : . -> => = == != < <= > >= + - * ! && || ? ` and the float operators
+- Punctuation: `( ) [ ] { } , ; : . -> => = == != < <= > >= + - * +% -% *% ! && || ? ` and the float operators
   `+. -. *. /. ==. !=. <. <=. >. >=.`, and `..` `..=` in a range. `@` starts an option of a type (3.1).
 
 ## 3. Grammar
@@ -86,8 +86,9 @@ Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-st
 ```text
 file     := import* (decl | group)*
 import   := "import" STRING ";"
-decl     := type_decl | fn_decl | const_decl | service_decl | axiom_decl | extern_decl | builtin_decl | bench_decl
-group    := "rec" "{" ("export"? "proc" ..)+ "}"          each member as in fn_decl
+decl     := type_decl | fn_decl | const_decl | service_decl | interface_decl | instance_decl | axiom_decl
+              | extern_decl | builtin_decl | bench_decl
+group    := "rec" "{" (("export"? "proc" ..)+ | ("export"? "fn" ..)+) "}"          each member as in fn_decl
 type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" option* derive?
               | "type" path params? (":" sort)? "=" expr "where" condition ";"? option* derive?      a refinement, 5.11
 derive       := "derive" "(" path,+ ")"
@@ -100,6 +101,11 @@ ends         := "ends" ("by" expr)? | "forever"      whether a proc ends, 5.12
 const_decl   := "const" path ":" expr "=" (expr | "[" expr,* "]") ";"      the value of a constant, 3.7
 service_decl := "service" path params? "{" op,* "}"
 op           := IDENT "(" param,* ")" ("->" expr)? ("where" condition)? ("=" path)?
+interface_decl := "interface" path "(" param ")" bounds? "{" member* "}"
+member       := ("fn" | "law") IDENT "(" param,+ ")" "->" expr where? (block | ";")
+instance_decl := "instance" path "(" path params? ","? ")" bounds? "{" given* "}"
+given        := ("fn" | "law") IDENT "(" IDENT,+ ")" ("decreases" expr)? block
+bounds       := "where" (IDENT ":" path),+      in the `where` of a `fn` or `proc` too, 5.14
 need         := path ("(" expr,+ ")")?
 axiom_decl   := "axiom" path ":" expr ";"
 extern_decl  := "extern" "proc" path "(" param,* ")" ("->" expr)? "=" STRING STRING ";"
@@ -118,9 +124,9 @@ path         := IDENT ("." IDENT)*
 
 Only a `proc` may leave out its result type, and `decreases` is allowed on a `fn` only. `ref` is allowed on a parameter of a `fn`, `proc`, `extern`
 or `builtin`, of a lambda and of a function type, and on a loop variable (7.5), not on a constructor field.
-`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service`, `const`, `needs`, `bench`, `ends`, `by` and
-`forever` are words with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, `where` in 3.7,
-`ends` in 5.12, `bench` in chapter 10.
+`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service`, `interface`, `instance`, `law`, `const`, `needs`, `bench`,
+`ends`, `by` and `forever` are words with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, `where` in 3.7,
+`ends` in 5.12, an interface in 5.14, `bench` in chapter 10.
 
 ### 3.2 Expressions
 
@@ -169,18 +175,19 @@ From the loosest to the tightest:
 | `a \|\| b` | `match a { true => true, false => b }`: `b` runs only when `a` is false |
 | `a && b` | `match a { true => b, false => false }`: `b` runs only when `a` is true |
 | `==` `!=` `<` `<=` `>` `>=`, and `==.` `!=.` `<.` `<=.` `>.` `>=.` for `f64`; `in` | one comparison between two sums, or a sum in a range or a string (3.7) |
-| `+` `-`, `+.` `-.` | |
-| `*`, `*.` `/.` | |
+| `+` `-`, `+%` `-%`, `+.` `-.` | |
+| `*`, `*%`, `*.` `/.` | |
 | `!a`, `-a` | |
 
 - Each arm of `&&` and `||` binds the equation of its match, so `auto` in `b` knows that `a` is
   true, or false. `a && b && c` groups to the right, sums and products to the left. `!a` is a
   match with the constants `false` and `true`.
 - Comparisons do not chain or mix: `a < b < c` is `E0102` and `a == b < c` is `E0101`.
-- The `i64` operators are the builtins: `a + b` is `i64.add(a, b)`, `a - b` is `i64.sub`,
-  `a * b` is `i64.mul`, `==` `<` `<=` are `i64.eq` `i64.lt` `i64.le`, `a > b` is `i64.lt(b, a)`,
-  `a >= b` is `i64.le(b, a)`, `-a` is `i64.sub(0, a)` or a negative literal. `a != b` is
-  `!(a == b)`. For values of other types `==` is their function for it (3.7). Division has no operator: it needs a proof (`i64.div`, `i64.rem`).
+- The `i64` operators are the builtins: `a +% b` is `i64.add(a, b)`, `a -% b` is `i64.sub`,
+  `a *% b` is `i64.mul`, and `a + b`, `a - b`, `a * b` are the same functions with a proof or a test that the result fits (5.13). `==` `<` `<=` are `i64.eq` `i64.lt` `i64.le`, `a > b` is `i64.lt(b, a)`,
+  `a >= b` is `i64.le(b, a)`, `-a` is `0 - a` or a negative literal. `a != b` is
+  `!(a == b)`. For values of other types `==` is their function for it (3.7), and `+` `-` `*` `<` `<=` `>` `>=` are those of
+  their instances (5.14). Division has no operator: it needs a proof (`i64.div`, `i64.rem`).
 - The `f64` operators are `f64.add` and so on ([`FLOATS.md`](FLOATS.md)). Mixing operators
   of `i64` and `f64` is a type error. `E0101` is also what two operators without
   an order give.
@@ -264,7 +271,7 @@ proc main() {
   patterns. `true` and `false` are the constructors of `Bool`; they are written bare.
 - A `fn` or `proc` with no parameters is called as `f()`; a bare `f` is an error. A constructor
   with no fields is written without parentheses.
-- Declarations are checked in order. A `fn` or `proc` may refer to itself, and the procs of a group (5.9) to
+- Declarations are checked in order. A `fn` or `proc` may refer to itself, and the members of a group (5.9) to
   each other in their bodies; everything else refers to what is declared before it. So `ring.len` is the field of the parameter `ring`
   before the declaration of a function `ring.len` and in its signature, and that function in its body and behind it. In the
   fields of a type `T`, `T.c` is the field `c` of a field `T` also if the type has a constructor `c`.
@@ -445,7 +452,9 @@ gives the one that says what is in it (8.1).
 
 **Elements.** `a[i]` is `Array.get(T, n, a, i)`, `vec.at(T, v, i)`, `Str.byte(s, i)`, `Bytes.get`,
 `I32s.get`, `I16s.get`, `F32s.get`, `vec.part_at` or `text.part_at`, by the type of `a` (`E2072` for others). The facts are left out, so `auto`
-has to prove them. An element of a linear type is lent, as `vec.at` lends it (7.3). There is no form that
+has to prove them. An element of a linear type is lent, as `vec.at` lends it (7.3). For a type `D` of a program `a[i]` is `D.at(a, i)`, if the file of `D` or this one has
+`fn D.at(a: D, i: i64) -> E where 0 <= i, i < ..`; `a` can be `ref`, and the parameters of `D` stand before it as `ghost`. An element of a linear type
+is lent by `-> ref E` (7.5). There is no form that
 writes an element. For a part of a vector or of a text there are `vec.part` and `text.part` (7.5).
 
 **Texts with values.** `$"row {row}: {name}"` is a `Str` that the program owns. The value `{e}` is
@@ -459,7 +468,7 @@ are a brace, and a `}` alone is `E1070`. In a `".."` without the `$` braces are 
 
 **`==` for other types.** `a == b` and `a != b` compare two `Bool`s, two `Str`s (`Str.eq`), or two values of a type `D` with a
 function `D.eq(a: D, b: D) -> Bool` in the file of `D` or in this one, such as `derive (eq)` writes. Both are only lent. `E1100` for a type without
-one, and for `f64`, which has `==.`. Of a refinement (5.11) it compares the values, whether or not there is a `D.eq` for it. In a condition for a proof the comparison of `i64`s is the one that `auto` calculates with.
+one, and for `f64`, which has `==.`. Where there is no `D.eq`, an instance of `std.Equal` (5.14) gives it, and one of `std.Show` a text for `$".."`. Of a refinement (5.11) it compares the values, whether or not there is a `D.eq` for it. In a condition for a proof the comparison of `i64`s is the one that `auto` calculates with.
 
 **Ranges and sets of bytes.** `x in 0..n` is `0 <= x && x < n`, `x in 1..=12` is `1 <= x && x <= 12`, and `b in "+-*/"` is
 `b == '+' || b == '-' || ..`, for a string in ASCII. `x` is computed once and `n` only when `0 <= x` holds, as with `&&`. A range or a string without a number in it is `E0121`.
@@ -527,8 +536,13 @@ deep; beyond that is error `E0103`. What follows a `?` in its block is nested in
 has at most about 250 of them one after another. Universe levels are at most `u32::MAX - 1`. The kernel
 spends at most a fixed number of evaluation and conversion steps on one declaration
 (20,000,000, and a nesting depth of 100,000); a declaration that needs more is rejected with
-`E2038`, never accepted. A `fn` without parameters is computed once for a file, and its value counts for the declaration that uses it first: large values,
-such as a schema of `std/query.vow`, belong into one. A value of more than 400,000 parts is not kept.
+`E2038`, never accepted. A `fn` without parameters is computed once in each declaration that uses it, however often it is used there. Each of these declarations
+pays all the steps and levels that computing the value takes, also when the checker still has it from an earlier one, so the order of the
+declarations does not decide what is accepted. Large values, such as a schema of `std/query.vow`, belong into such a `fn`. This
+holds for values of constructors, numbers and strings, up to 400,000 parts for all of them in a declaration; others are computed
+at each use. All that the checker keeps for later declarations has at most 400,000 parts together, and there the types in a value count,
+too: each cell of a list can have a type of its own.
+A partial call copies the arguments that it was given before, and each one behind the eighth is a step.
 
 ## 4. Modules and packages
 
@@ -547,7 +561,8 @@ The file given on the command line is the root and must contain `main`; it can a
 
 ### 4.2 The standard library
 
-`std/builtins.vow` and `std/std.vow` are always loaded. Every other module is imported by name:
+`std/builtins.vow` and `std/std.vow` are always loaded, and `std/operators.vow` for a file that names one of its interfaces, such as `std.Ord` (5.14). Every
+other module is imported by name:
 `import "std/fs.vow";` loads a file that is part of the compiler (a file in a directory `std` of
 your own is `./std/fs.vow`; an unknown module is `E4002`). Every name a module `NAME.vow`
 declares is `NAME` or starts with `NAME.`, and the prefix `std` is reserved (`E1011`). The same holds for `DIR/NAME.vow`,
@@ -556,7 +571,7 @@ one name, so any of them can be imported beside each other. A module
 may contain `builtin` declarations; its axioms count as library laws.
 
 The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`, `deque`, `heap`, `set`, `intset`,
-`ordmap`, `encoding`, `url`, `regex`, `search`, `csv`, `gzip`, `zstd`, `lz4`, `snappy`, `brotli`, `xz`, `stream`, `checksum`, `blake3`, `tar`, `zip`, `archive`, `image`, `png`, `jpeg`, `gif`, `bigint`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`, `md`, `toml`, `diff`
+`ordmap`, `encoding`, `url`, `regex`, `search`, `csv`, `gzip`, `zstd`, `lz4`, `snappy`, `brotli`, `xz`, `stream`, `checksum`, `blake3`, `tar`, `zip`, `archive`, `image`, `png`, `jpeg`, `gif`, `bigint`, `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`, `i128`, `usize`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`, `md`, `toml`, `diff`
 ([`LIBRARY.md`](LIBRARY.md)), `zone`, `dates`, `cron`, `unicode`, `yaml`, `pack`, `msgpack`, `cbor`, `protobuf`, `xml`, `jwt`, `rational`, `matrix`, `stats`, `fft`, `graph`, `lru`, `trie`, `bloom`, `fuzzy`, `rrule`, `grammar`, `jsonrpc`
 ([`DATA.md`](DATA.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
 ([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `said` (8.1), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen`, `bench` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`
@@ -574,13 +589,15 @@ comments. In this order, with the `dep` lines sorted by name:
 package NAME
 version MAJOR.MINOR.PATCH
 allow KIND..
+overflow prove|trap|wrap
 ffi
 link NAME macos "FILE" linux "FILE"
 dep NAME path "RELATIVE/DIRECTORY"
 dep NAME git "URL" rev COMMIT allow KIND.. ffi
 ```
 
-The `allow` line, and the `allow` at the end of any `dep` line, may be missing (4.4). `ffi` allows the package, or a dependency, to call
+The `allow` line, and the `allow` at the end of any `dep` line, may be missing (4.4). So may `overflow`, which says what
+`+`, `-` and `*` do in the files of this package (5.13). `ffi` allows the package, or a dependency, to call
 C, and a `link` line says which file a library is on a system ([`FFI.md`](FFI.md)); both may be missing.
 
 `NAME` is `[a-z][a-z0-9_]*`, at most 64 characters, and not a keyword, `std`, `test`, `main`, a
@@ -678,6 +695,9 @@ counts as level 0: a function type whose domain or codomain is linear lives in `
 | `Bool` | `Type`, with constructors `true` and `false` |
 | `Unit` | `Type`, with constructor `unit` |
 | `i64.add`, `i64.sub`, `i64.mul` | `(a: i64) -> (b: i64) -> i64`, wrapping |
+| `i64.add_fits`, `i64.sub_fits`, `i64.mul_fits` | `(a: i64) -> (b: i64) -> Bool`: whether the exact result is an `i64` |
+| `i64.add_exact`, `i64.sub_exact`, `i64.mul_exact` | `(a, b, ghost fits: Eq(Bool, i64.add_fits(a, b), true)) -> i64`: equal to `i64.add(a, b)`, and exact |
+| `i64.add_or_stop`, `i64.sub_or_stop`, `i64.mul_or_stop` | `(a: i64) -> (b: i64) -> i64`: equal to `i64.add(a, b)`; a program ends that computes one which is not exact |
 | `i64.and`, `i64.or`, `i64.xor` | on each of the 64 bits |
 | `i64.shl`, `i64.shr_u`, `i64.shr_s` | `a` shifted by `b` bits |
 | `i64.eq`, `i64.lt`, `i64.le` | `-> Bool`, signed |
@@ -1086,9 +1106,9 @@ itself. It runs while the file is read, gets the type as data and gives the text
 10. **What such a word makes** has names that start with `T.`, and is no `axiom`, `extern`, `export`, `builtin` or `import` (`E1090`). It sees what its own file sees and what the file of the type sees.
    Where a field or a constructor has the name of a function of its file, or of something that an option of the type means, that is `E1091`. An error in the text is reported at the word, with the line of the text.
 
-### 5.9 Procs that call each other
+### 5.9 Functions that call each other
 
-`rec { .. }` holds procs of which each may call all of them, whatever their order:
+`rec { .. }` holds procs of which each may call all of them, whatever their order, or `fn`s that may (below):
 
 ```vow
 rec {
@@ -1098,7 +1118,7 @@ rec {
 proc main() -> i64 { let b = even(10); if b { 0 } else { 1 } }
 ```
 
-1. The members are procs, exported or not (`E1044`). After the group they are procs like others; there is no name for the group.
+1. The members are all procs or all `fn`s, exported or not (`E1044`). After the group they are functions like others; there is no name for the group.
 2. The signatures are checked first, one after another, with only what is declared before the group. A signature cannot mention a member.
    Then each body is checked with all signatures. If one member has an error, none is declared.
 3. The rules for calls of a proc hold inside of the group as they do outside: no call in a type, a proof, a `fn` or a ghost
@@ -1112,10 +1132,65 @@ It is written as a group, and not found out from the calls, so that the order of
 in a group depends on what stands before it, in the file, in the cache and for the reader. An error in a signature is
 an error of this group and not of whichever proc happened to be looked at first.
 
-`fn`s have no groups. Two that call each other are written as one with a parameter that says which one is meant, and a
-measure or a structural argument for both.
+**`fn`s.** Each member needs a measure (`E2540`), of its own and over its own parameters:
 
-**Why it is sound.** A proc claims: *if* the call returns, the result has this type. Assume that of every member, and check the
+```vow
+rec {
+  fn even(n: i64) -> Bool decreases n { if n <= 0 { true } else { odd(n - 1) } }
+  fn odd(n: i64) -> Bool decreases n { if n <= 0 { false } else { even(n - 1) } }
+}
+fn four() -> Eq(Bool, even(4), true) { auto }
+```
+
+1. Where the body of `f` calls the member `g`, itself or another from which calls lead back to `f`, the measure of `g` at the arguments has to
+   be at least 0 and smaller than that of `f` (`E2037`). When `g` is called with the same number as `f`, let the measures differ: `2 * n + 1` and `2 * n`, with a bound such as
+   `n < 1000000` in a `where`, because `2 * n` wraps around when `n` is large.
+   This holds for every such call, in a proof and in a type, too, and there `g` may only occur as a call with all arguments (`E2036`). A member
+   from which no way leads back to `f` is for `f` like any other function, as for procs that end (5.12). A call that nobody wrote counts, too:
+   `x == y` is one of `A.eq` (3.7), and `?` one of what frees a value (6.9).
+2. The measures are checked with the signatures and mention no member. In the bodies no member unfolds and none has a lemma. After the
+   group each is a function with `decreases` like others, with the lemma `f.unfold` (6.5).
+3. There is no structural recursion through several `fn`s. For types that contain each other (5.3) say how deep a call may go: `d` gets smaller at each
+   step, and what lies deeper is not looked at. The caller gives a `d` that is enough.
+
+   ```vow
+   type Stmt(E: Type(0)) { print(e: E), while_(test: E, body: E) }
+   type Expr { num(n: i64), add(a: Expr, b: Expr), after(first: Stmt(Expr), last: Expr) }
+
+   rec {
+     fn numbers(e: Expr, d: i64) -> i64 decreases d {
+       if d <= 0 {
+         0
+       } else {
+         match e {
+           num(_) => 1,
+           add(a, b) => numbers(a, d - 1) + numbers(b, d - 1),
+           after(first, last) => numbers_of(first, d - 1) + numbers(last, d - 1),
+         }
+       }
+     }
+     fn numbers_of(s: Stmt(Expr), d: i64) -> i64 decreases d {
+       if d <= 0 {
+         0
+       } else {
+         match s {
+           print(e) => numbers(e, d - 1),
+           while_(test, body) => numbers(test, d - 1) + numbers(body, d - 1),
+         }
+       }
+     }
+   }
+   fn both() -> numbers(Expr.after(Stmt.print(Expr.num(7)), Expr.num(8)), 9) == 2 { auto }
+   ```
+
+   The size of the value is no such measure by itself: `1 + size(l) + size(r)` wraps around when it is large, so `size(l)` need not be less than that.
+
+It is sound for the reason of one function with a measure. An endless run of calls through the members would at last stay on one circle of
+them, and there the measures would be an endless row of smaller and smaller numbers that are never below 0. So each call ends, whichever member it goes to, and what the signature says of
+its result holds by induction on the measure. The lemmas come last because one of them says what a body computes, which is a claim about a
+body that was not checked while the group was.
+
+**Why it is sound for procs.** A proc claims: *if* the call returns, the result has this type. Assume that of every member, and check the
 bodies: each is shown to return a value of its type in as many steps as it takes, from the same claim for calls that take fewer
 steps. By induction on the number of steps the claim holds for all. This is the argument for a proc that calls itself, with the signatures of several, and
 it needs three things. The *claims must not depend on the members*, which is why signatures are checked without them. The claim must
@@ -1303,14 +1378,183 @@ thread is no step: a proc that reads from a socket or a channel ends as soon as 
 6. A `fn` always ends and does not say so (`E2704`). A loop says why it ends (`E2705` for `ends` alone).
 
 `ends` changes nothing in the code that runs. With a measure for which there is a bound, the stack of a proc that calls itself has one, too (9.1). A call that
-comes last takes no stack (9.1), so procs of a group that call each other only so need none for it, whether they end or not. If another call leads around the
-circle there is no bound, also with measures.
+comes last takes no stack (9.1), so procs of a group that call each other only so need none for it, whether they end or not.
 
 **Why it is sound.** By induction over the declarations: what a body names was declared before and ends, or is in its group. There the circles of calls have an order: what a circle calls
 outside of itself comes before it, and each member's claim is shown for its own body. An
 `i64` cannot get smaller for ever, and a data value has finitely many parts. So there are finitely many rounds, and finitely many calls inside of each
 other. A proc that is passed has a type made of smaller ones, so passing them around makes no circle. A store can make one, and rule 1 is about that. A
 proc in a field of a data value is not looked at, since no program that has such a value is built (`E3003`).
+
+### 5.13 Sums that do not fit
+
+An `i64` has 64 bits, so not every sum of two is one. What `a + b`, `a - b`, `a * b` and `-a` do then is said once for a package, by the
+line `overflow` in its `vow.pkg`:
+
+| | A result that `auto` proves to fit | Any other |
+|---|---|---|
+| `overflow trap` | computed | computed and tested. If it does not fit, the program ends with status 134 and says where: ``main.vow:3:11: the sum does not fit into an `i64` `` |
+| `overflow prove` | computed | `E1150`: the program is not accepted |
+| `overflow wrap` | computed | computed modulo 2^64 |
+
+Without the line, and for a file in no package, it is `trap`. A line holds for the files of its own package; a dependency has its own. A result that never fits,
+as in `9223372036854775807 + 1`, is `E1150` under `trap`, too.
+
+```vow
+import "std/option.vow";
+
+fn middle(lo: i64, hi: i64) -> i64 where 0 <= lo, lo <= hi { lo + i64.div(hi - lo, 2) }
+fn mixed(h: i64, x: i64) -> i64 { (h +% x) *% 6364136223846793005 }
+
+// prints: 7
+// prints: 1936993793492482197
+// prints: too large
+// prints: 9223372036854775807
+proc main() {
+  print_line(middle(5, 9));
+  print_line(mixed(1, 8));
+  match option.try_add(9223372036854775807, 1) {
+    some(x) => print_line(x),
+    none => print_line("too large"),
+  }
+  print_line(std.sat_add(9223372036854775807, 1));
+}
+```
+
+- `middle` is proved from its conditions, so it has no test under any of the three.
+- `a +% b`, `a -% b` and `a *% b` wrap around everywhere. They are for hashes, checksums, ciphers and random numbers.
+- `option.try_add(a, b)`, `option.try_sub` and `option.try_mul` of `std/option.vow` give an `option.Option(i64)`, `none` if the result does not fit.
+  `std.sat_add`, `std.sat_sub` and `std.sat_mul` give the nearest number that does. `i64.add_fits(a, b)` and so on tell whether it does, and
+  `auto` knows what they mean: behind `if i64.add_fits(a, b)` the sum is proved.
+- For a proof all of these are the same number. `a + b == a +% b` holds by definition, and a test is no fact for what comes after it.
+- In a type, a condition, a `ghost` argument and a function that returns an `Eq`, nothing is computed when the program runs, and `+`, `-`, `*` wrap
+  around. So `where i + 1 < n` says something about the sum that wraps; `where i < n - 1`, with a bound for `n`, may be what is meant.
+- A condition means the same where a program tests it: `T.check`, `from_json`, `gen`, a test with parameters and a `derive` of your own compute it with
+  `+%`, `-%` and `*%`. So no value from outside ends the program there, and what they accept is what a proof accepts. That can be more than was meant.
+  `type Stay { stay(start: i64, nights: i64) where 0 < nights && start + nights <= 365 }` has the value `stay(9223372036854775807, 1)`: its sum wraps and is
+  negative. Bound each number first: `where start in 0..366 && nights in 1..366 && start + nights <= 365`. A function that a condition calls is one like all others,
+  and a sum in it that does not fit ends the program.
+- `vow lint` looks for sums in conditions that wrap (`condition-may-wrap`), and with `--rule may-wrap` for those in a program that have a test.
+- A program ends in the same way on every target, WASI included. In a page the error has the text (`VowAbort`). A component (`--target component`) stops
+  with a trap and gives no reason.
+- Under `trap` only a proof that is quick to find saves the test. Under `prove` all of `auto` (8.1) is asked.
+- Which of two tests that both fail ends the program is not said when nothing can be seen between them. In particular a test that stands after a
+  recursive call under a constructor comes before that call (9.1).
+
+### 5.14 Interfaces and instances
+
+An `interface` says what a type has to have: functions, and laws about them. An `instance` gives it for one type. A
+function asks for it with `where`.
+
+```vow
+interface Rank(T: Own) {
+  fn le(ref a: T, ref b: T) -> Bool;
+  law le_trans(a: T, b: T, c: T) -> le(a, c) where le(a, b), le(b, c);
+  law le_total(a: T, b: T) -> le(a, b) || le(b, a);
+  law le_refl(a: T) -> le(a, a) { le_total(a, a); auto }
+}
+
+type Seat { at(row: i64, col: i64) }
+
+instance Rank(i64) { fn le(a, b) { a <= b } }
+instance Rank(Seat) { fn le(a, b) { a.row < b.row || a.row == b.row && a.col <= b.col } }
+
+fn least(ghost T: Type, a: T, b: T) -> T where T: Rank { if Rank.le(a, b) { a } else { b } }
+fn least_le(ghost T: Type, a: T, b: T) -> Rank.le(least(a, b), b) where T: Rank {
+  Rank.le_refl(b);
+  Rank.le_total(a, b);
+  auto
+}
+
+// prints: 3 0
+proc main() { print_line($"{least(4, 3)} {least(Seat.at(1, 2), Seat.at(0, 5)).row}") }
+```
+
+1. **`interface I(T: Own) where T: J { .. }`** is about one type `T`. `T: Own` allows every type, `T: Type` only those whose values may be
+   copied. A member is a `fn`, which runs, or a `law`, which is a proof and is gone when the program runs. Each ends with `;`, or with a body
+   that instances get if they do not write their own. A member uses those before it by their short names, and those of the `J` as `J.f`; the
+   name of one that comes later is an error (`E1120`), whatever has that name outside. A law
+   says a condition or an equation, `Eq(T, a, b)`, alone or as the result of a function type; its own conditions stand after `where`. Each member has a parameter, because the values tell which instance is meant.
+2. **`instance I(D) { fn f(a, b) { .. } law l(a) { .. } }`** has every `fn` without a body, and only names for the parameters: their types are those of the
+   interface. A law that is not written is left to `auto` (8.1). What does not prove its law is an error like that of any other proof, with the law and the instance
+   in a note. `decreases e` may stand before a body. For a type with parameters: `instance I(Pair(A: Own, B: Own)) where A: I, B: I { .. }`, always for
+   all types that `Pair` makes.
+   A member may call itself for a part of a value.
+3. **`where T: I, U: J`** stands with the conditions of a `fn` or `proc`, behind the parameters; `T` is a parameter with the type `Own` or `Type`.
+   Inside, `I.f(a, b)` is the function for the type of its arguments. The laws are lemmas: `auto` uses them, and `I.l(a)` calls one.
+   An interface with only a head, `interface Key(T: Own) where T: Rank, T: Hash {}`, asks for several at once.
+4. **One instance.** `D` is the name of a type. There is at most one `instance I(D)` in a program (`E1125`), and it stands in the file of `I` or
+   in the file of `D` (`E1124`). So who sees both sees the instance too, no import changes which one it is, and a second order for a type
+   is a type of its own or an argument (6). The name of the type decides: `I.f` for a `Pair(i64, Str)` is `Pair.I.f`, with what this asks for `i64` and `Str`.
+   Nothing is searched or tried and given up. A refinement type (5.11) is a type of its own for the interfaces of a program, but not for those of
+   the library below; another name of a type is none anywhere.
+   When the arguments of a call have two types with an instance each, as a `Month` and an `i64` can, the call says which it means:
+   `least(Month, m, 2)`. The order of the arguments never decides (`E1127`). The two types can also be inside of arguments: in the result of a
+   function, in a call such as `id(2)`, in a constructor.
+5. **Functions as arguments.** `where T: Rank` stands for parameters right behind `T`, one for each member, and an instance for a function for each,
+   with the names `T.Rank.le` and `Seat.Rank.le`. Both checkers check every law of every instance like any other function. What makes a function the
+   one of an instance is a record in its declaration, which only `instance` writes: a `fn Seat.Rank.le` is none. Both checkers refuse the
+   record on a function that has not the type which the interface says for that type. `vow expand` lists the parameters and
+   what each call takes. When the program runs nothing is looked up or passed (9.2): `least` for `i64` is the same machine code as a function
+   with `<=` in it.
+   A law of a type with parameters that asks for laws itself is passed in short: the function, the parameters of its type, `_` and the
+   names of the members it rests on. It stands for the call with all arguments, which each checker writes out and checks once for each type.
+   Two of them are the same proof when the function and the parameters are the same.
+   A function of an instance, and a default, has parameters only for the members that it uses, itself or through a law that it uses. So a condition
+   `where A: Rank` that a member does not use is not asked of its callers.
+   The work for a type in a type grows with the depth. Where each member uses one function for each part of a value, 24 levels are no problem, with
+   eight functions and eight laws neither. A member that uses two functions for the same part, which use two each again, doubles the work at each level:
+   then about 12 levels are checked. Beyond that `E2038` names the interface, the type and the depth. A type of its own around an inner one, with its own
+   instance, starts from the beginning.
+6. **By hand.** A call that gives all arguments, those for the members too, takes another order: `least(i64, ge, trans, total, refl, a, b)`. Its laws are
+   checked in the same way. The function of another instance cannot stand there: it is for its own type and member only (`E1128`, `E2661`). A
+   function of an instance is called without members, `Pair.Rank.le(p, q)`. Without
+   `where` a function takes its operations as before, as named parameters (5.5): that is better where a second order is common.
+
+**The interfaces of the library** are what operators call when the first operand is not a number. They are in `std/operators.vow`. A file that names one of
+them has that module without an import, so a program that needs none of them does not check their laws:
+
+| Interface | Functions and laws | Used by |
+|---|---|---|
+| `std.Ord(T: Own)` | `le`, total and transitive | `a <= b`, `a >= b`; `a < b` is `!(b <= a)` |
+| `std.Equal(T: Own)` | `eq`, reflexive, symmetric and transitive | `a == b`, `a != b`, for a type without `D.eq` |
+| `std.Add`, `std.Sub`, `std.Mul` | `add`, `sub`, `mul`, without laws | `a + b`, `a - b`, `a * b` |
+| `std.Show` | `show`, to `Str` | `$"{a}"`, for a type without `D.show` |
+
+`i64` has all of them, `Bool` and `Str` have `std.Ord`, `std.Equal` and `std.Show`. `f64` has none: with a NaN `<=.` is not total. The type of the first operand says which
+operator it is, however the operand is written. An operator for numbers stays the builtin. For `Str` and `Bool` `a <= b` is `std.le_str(a, b)` and `std.le_bool(a, b)`, in every program; their instances have the same functions. With `where T: std.Ord` a function can write `a <= b` for a `T`; both operands are lent.
+The value of a `const` can have the operators of numbers, `Str` and `Bool`; one that calls the function of an instance is `E1105`.
+`u8` to `usize` and the other widths made of `i64` (5.13) have the instances of `i64`. `u64` and `i128` are types of their own and have none yet: they have functions, such as `u64.lt(a, b)`.
+What a sum that does not fit does (5.13) is for the file in which the sum stands. On a type with an instance `a + b` and `a +% b` both call `std.Add.add`, in every package. The instance
+of `i64` is in the library: it computes the sum or ends the program, also when a function with `where T: std.Add` is called from a package with `overflow wrap` or `overflow prove`.
+
+**Refinements** have these operators from the type of their values, and never others: for `type P = V where ..` `p <= q` compares the two `V`s, and so does a function with `where T: std.Ord`
+that is called for `P`. The laws of `V` hold for fewer values, too. An `instance std.Ord(P)` would be a second meaning, so it is an error (`E1123`) that names the type to write it for. The
+same holds for a refinement of `i64`, and `p[i]` is `V.at`. A type with another order is a type around `V`: `type Down { of(v: V) }`.
+
+**`by derive`.** `instance std.Ord(D) by derive` compares the constructors in their order and then the fields from the first to the last, each by its own
+`std.Ord`. `instance std.Equal(D) by derive` takes the `D.eq` of `derive (eq)`. The laws are proved from those of the fields. `D` cannot contain itself or have more than 24
+constructors, unless none has a field that is compared, and the squares of the numbers of fields of its constructors are at most 2,500 in sum: 50 fields of one constructor, or 10 of each of 24. An order needs that there is no `D.le` yet (`E1129`).
+A type with `derive (eq)` and a field `Box(P)` for a refinement `P` has a `D.eq` that calls `P.eq`, for which these laws are not proved: write the field as `Box(V)`, or leave `derive (eq)` out and write the instance by hand. An
+instance for a type that has a `D.eq` can also call it, `fn eq(a, b) { D.eq(a, b) }`, and prove the laws by hand; any other function is an error (`E1126`). For an interface of a program `by derive` takes the functions `D.f` that the type has.
+
+```vow
+type Name : Own { of(last: Str, first: Str, age: i64) }
+instance std.Ord(Name) by derive
+
+fn later(ghost T: Type, a: T, b: T) -> T where T: std.Ord { if a < b { b } else { a } }
+
+// prints: true 9
+proc main() {
+  let a = Name.of("Byron", "Ada", 36);
+  let b = Name.of("Byron", "Anne", 78);
+  print_line($"{a < b} {later(4, 9)}");
+  match a { of(s, t, _) => { Str.drop(s); Str.drop(t); } }
+  match b { of(s, t, _) => { Str.drop(s); Str.drop(t); } }
+}
+```
+
+`interface`, `instance` and `law` are words only before a name at these places. `E1128` says that a type has no instance, and where to write it.
 
 ## 6. Terms and typing
 
@@ -1438,7 +1682,7 @@ proc main() -> i64 {
   that counts the nodes would have to end for the same reason. A walk over such a value is a `proc`;
   `derive (free, clone, ..)` writes one, with `vec.drain` and the like.
 - `proc p(params) -> R { body }` may recurse freely, unless it says that it ends (5.12), and is never unfolded. Procs of one group may call each
-  other (5.9); there is no mutual recursion of `fn`s.
+  other, and so may `fn`s with measures (5.9).
 - **Proc call placement** (core terms, after 3.6): a saturated proc call may appear only as the
   value of a non-ghost `let` or in tail position, where tail position is the body of a proc, and
   from there the body of a `let` and the arms of a `match`. Its arguments must not contain proc
@@ -1477,8 +1721,9 @@ so in `body` `auto` knows `a <= i` and `i < b`. `a` and `b` are computed once, b
 
 - `for i in a..b with s: T = e { body }` also passes a value from one round to the next: `s` is `e` at first and then the value
   of `body`. The whole has the last `s` as its value. `where` adds conditions that hold at the start of every round; `i` and `s` may stand in them, and `i` is `b` at the end.
-- `for x in v { body }` goes through the elements of an `Array`, `vec.Vec`, `Str`, `Bytes`, `I32s`, `I16s`, `F32s`, `vec.Part` or `text.Part`. An element that may be copied is, one of a linear type is
-  another name for `v[i]` (7.3), so `body` can look at it and not consume it. `v` has to be a variable or a part of one (`E0125`).
+- `for x in v { body }` goes through the elements of an `Array`, `vec.Vec`, `Str`, `Bytes`, `I32s`, `I16s`, `F32s`, `vec.Part` or `text.Part`, or of a type `D` with `D.at` (3.7) and
+  `fn D.len(a: D) -> i64`: those from 0 to `D.len(v)`, which has to give the conditions of `D.at`. An element that may be copied is, one of a linear type is
+  another name for `v[i]` (7.3), so `body` can look at it and not consume it. A `D.at` that makes a new value of a linear type in each call has nothing to lend (`E1101`): write it with `-> ref E` (7.5), or count with `for i in 0..n`. `v` has to be a variable or a part of one (`E0125`).
 - `continue()` goes on with the next number and `continue(s)` with this value, `break()` and `break(s)` end the loop (`E0124` for more values).
   They stand in tail positions, as in a `loop`.
 
@@ -1977,6 +2222,7 @@ names it; `auto` uses it anyway).
 |---|---|
 | Sums and products | every rearrangement, modulo 2^64: `g * (a + b) == g * a + g * b`; and what is a sum of multiples of the equations in scope |
 | Bounds of a product | from proved bounds of its factors. It never assumes that a product does not wrap |
+| `i64.add_fits` and so on | whether the exact sum, difference or product of two such terms is an `i64`: as a goal, and as a fact in a branch |
 | `i64.div`, `i64.rem` | by a literal, and by a divisor that is shown to be positive. For `q`, `r` of `a` by `d`: `a == d * q + r`, `\|r\| < \|d\|`, the sign of `r` that of `a` |
 | `if` between numbers | `min`, `max`, `abs`, saturation, tables of values: the cases that matter, also of several `if`s at once |
 | `and`, `or`, `xor` | masks, bounds, and `or` of numbers without common bits as a sum |
@@ -2125,7 +2371,7 @@ Three kinds of recursive calls are guaranteed not to grow the stack, so they may
    - The value has to be of the type that `f` returns. If several fields have such a call, `node(f(l), x, f(r))`, the last one is a
      loop, and the others are calls like any other: a tree takes stack for its depth to the left.
    - What stands after the call in the constructor would run after it. The call is a loop when that is only variables, numbers, constructors and
-     arithmetic of these (a division only by a number); else give it a name before the call: `let y = g(x); cons(f(rest), y)`.
+     arithmetic of these (a division only by a number; a sum that is tested, 5.13, is tested before the call); else give it a name before the call: `let y = g(x); cons(f(rest), y)`.
      If `f` is a proc, its call comes before every other field, so this holds for those in front of it, too: `cons(g(x), f(rest))` is
      a loop when `f` is a `fn`.
    - `let r = f(rest); cons(x, r)` is the same, if what stands between the two is of this kind, and so is `if c { r } else { cons(x, r) }` after it.
@@ -2148,6 +2394,9 @@ as much as the optimiser leaves it (9.5). How deep a recursion goes is known whe
 - At every recursive call the measure is at most a number, by the `where`s of the function and the conditions around the call:
   `fn sum(n: i64) -> i64 where n <= 1000 decreases n` is active at most 1001 times.
 - Every recursive call leaves at most two thirds of the measure, as in what takes one half after the other. Then it is active at most 110 times.
+
+Members of a group (5.9) that call each other in a circle count together. If the measure of each of them is at most `K` wherever it calls
+one of them, at most `K + 1` calls are active, of all of them together, and at most 110 if every such call leaves at most two thirds of it.
 
 The calls in tail position of 1 to 3 do not count here: a group whose procs call each other in no other way takes what one call takes, that of
 the proc that needs the most. If all recursion in a native program has a bound, the compiler adds up what the calls take
@@ -2337,6 +2586,10 @@ table for `_` itself, and compares the names of arguments with the declaration. 
 a refinement type or out of it (5.11), the text says nothing. The comparison looks through the change, because the value
 is the same and both checkers check the types.
 
+What an `interface` and an `instance` stand for, and the parameters behind `where T: Name` (5.14), are compared with the types that the
+interface says. So a law that was checked is the law in the file. Which instance a call in a statement takes follows from the type before it, and is compared, too. If that type
+has to be computed, the statement is listed as not compared. In every term, in bodies as well, both checkers refuse the function of an instance where it is the argument for another type or member.
+
 Of an `extern "C"` declaration ([`FFI.md`](FFI.md)) three things are compared with the text: the terms, the type `NAME.Result`, and
 what C is told, which is no term: the width and the sign of each number, which pointers are lent and which C keeps, the library
 and the symbol. Whether the function in C is as the text says, nobody checks.
@@ -2458,8 +2711,7 @@ no bound: `total` (tree.vow:5:1): as deep as the data it takes apart
 ```
 
 `-> C ?` at the end of a way stands for a function of C. Procs of a group that call each other in a circle by calls that come last are one
-function that jumps (9.1), and no recursion. With another call around the circle they have no bound, also when each has a measure (5.12): how one measure bounds the
-other is not computed, and `why` is `other`.
+function that jumps (9.1), and no recursion. With another call around the circle they have a bound if each has a measure (5.12) and the measures have one (9.1).
 
 With `--window` it is about the program that shows a page in a window. That one has no bound: it calls C, on macOS AppKit, which calls
 back into the program, and nobody knows how much stack that takes. `--stack` takes no `--target`: a WebAssembly module and a page run on the
@@ -2507,7 +2759,7 @@ fn double(x: i64) -> i64 { x + x }
 
 proc test.double_of_two() -> Bool { double(2) == 4 }
 
-proc test.double_wraps() -> Bool { double(9223372036854775807) == -2 }
+proc test.double_of_less() -> Bool { double(-3) == -6 }
 
 proc main() {}
 ```
@@ -2673,7 +2925,7 @@ for (5.8), and each declaration that uses short forms (3.7), without its comment
 the backends see. A name in a text that is hidden there by a later variable gets a number after it, which the comment above the
 declaration says. A `for` is its `loop`, a `with` the call of the constructor, a last arm `other => ..` the arms that it stands for, and a value that goes into
 a refinement type (5.11) has its `Month.of(.., auto)`. Such a form stays where its long form would not be the same program: where a variable hides a
-name that it needs, as in `for i in 0..=n { let n = i; .. }`, in a `with` with a `?` in a new value, beside patterns in patterns, and in a text with more than 128 parts. And as comments the parameters that each `needs` adds (5.10) and what each `?` does with a failure (6.9), such as
+name that it needs, as in `for i in 0..=n { let n = i; .. }`, in a `with` with a `?` in a new value, beside patterns in patterns, and in a text with more than 128 parts. And as comments the parameters that each `needs` adds (5.10), those of each `where T: Name`, the functions of each instance and which of them a call takes (5.14), and what each `?` does with a failure (6.9), such as
 
 ```text
 // `?` at prog.vow:10:27
@@ -2817,7 +3069,7 @@ code is missing here):
 | `E1041` | A function of a type that is needed and that is not there, or has other parameters: one that a derived one would call, or the `gen` of a parameter of a test, which `import "std/gen.vow";` or `derive (gen)` gives |
 | `E1042` | A field whose type has no name to call a function by, such as a function type; or `derive (schema)` for a type that contains itself |
 | `E1043` | `derive (json)` or `derive (gen)` for a type with a ghost field that nothing could prove |
-| `E1044` | A `rec` group with something in it that is no proc, or with nothing in it |
+| `E1044` | A `rec` group with something in it that is neither a proc nor a `fn`, with both, or with nothing in it |
 | `E1050` | An operation of a service, or a proc that needs one, where nothing gives it; says who calls whom |
 | `E1051` | A name after `needs` or `provide` that is no service, or a service where a value or a type is expected |
 | `E1052` | A service with the wrong number of arguments, or twice in one `needs` or `provide` |
@@ -2839,11 +3091,23 @@ code is missing here):
 | `E1090` | A `derive` that makes something it may not: a name that is not below that of the type, an `axiom`, an `extern`, an `import` |
 | `E1091` | A name in what a `derive` made that means a field, a constructor or a variable, but also something that the `derive` sees or that the type means by it |
 | `E1100` | `==` or `!=` between values of a type that has no function for it |
-| `E1101` | `match ref` on a new value, which nothing would free |
+| `E1101` | `match ref` on a new value, which nothing would free, or a `for` over elements that are such values |
 | `E1102` | The name of a constructor used as `other => ..` for the rest |
 | `E1103` | `with { .. }` on a value whose type does not have exactly one constructor |
 | `E1104` | A value for which the condition of a refinement type is not known, or false |
 | `E1105` | A `const` with a value that is not known when the program is compiled |
+| `E1120` | An interface that is not about one type, asks for nothing, or has a member twice, without a name or without parameters, or a parameter twice |
+| `E1121` | Something that is no interface after `instance`, or after `T:` in a `where` |
+| `E1122` | `where T: Name` for something that is no type parameter, or in a declaration that cannot ask for it |
+| `E1123` | An instance for something that is no type, for only some of the types that a type with parameters makes, or for an owned type when the interface is for `T: Type`; one of `std.Ord` and the like for a refinement |
+| `E1124` | An instance that is neither in the file of its interface nor in that of its type |
+| `E1125` | A second instance of an interface for a type |
+| `E1126` | An instance that lacks a function or an instance that its interface asks for, or has a member that does not fit or names a parameter twice |
+| `E1127` | A call whose arguments have different types, each with its own instance of the interface that the call needs |
+| `E1128` | A type without the instance that a call needs, or a function that is recorded as a member and has another type than the interface says |
+| `E1129` | `instance .. by derive` for an interface or a type of which nothing says how to derive it |
+| `E1130` | A function that would hide what an instance gives the operators |
+| `E1150` | A sum, difference or product that does not fit into an `i64`, or with `overflow prove` one that may not (5.13) |
 | `E2001` | A hole `?`; lists the goal and the variables in scope |
 | `E2002` | Type mismatch; notes give the expected and actual types in normal form |
 | `E2003` | A de Bruijn index outside the variables in scope |
@@ -2919,7 +3183,7 @@ code is missing here):
 | `E2533` | A `ref` parameter of what `spawn` starts |
 | `E2538` | A `let` marked as a branch of a `par let` or as spawned that breaks a rule for these |
 | `E2539` | A branch of a `par let` in a core term that mentions the result of an earlier one, or a last branch that is missing |
-| `E2540` | A member of a `rec` group that is not a proc |
+| `E2540` | A member of a `rec` group that is a `fn` without a measure, or not of the same kind as the others |
 | `E2549` | Malformed input: the declaration was not elaborated by the kernel as expected |
 | `E2550` | `-> ref` on a function that has no such `ref` parameter, or on one that is exported or comes from outside |
 | `E2551` | `-> ref T` where a `T` may be copied |
@@ -2964,7 +3228,8 @@ code is missing here):
 | `E2640` | A float literal while `f64` is not a declared builtin type with no parameters of sort Type |
 | `E2650` | A projection at run time that is partial, or whose linear result is not in a place position |
 | `E2651` | A match whose `borrow` mark disagrees with what it matches on |
-| `E2660` | A member of a `rec` group that is not a proc |
+| `E2660` | A member of a `rec` group that is a `fn` without a measure, or not of the same kind as the others |
+| `E2661` | An argument for a member of an interface that is not the one of the type, or a function recorded as a member that has another type |
 | `E2690` | Terms nested beyond the rechecker's limit; not verified |
 | `E2691` | The reduction budget ran out; not verified |
 | `E2700` | A thread whose stack has no bound, with `vow check --stack --most` |
@@ -2975,9 +3240,9 @@ code is missing here):
 | `E2705` | A loop that says `ends` without a measure |
 | `E2706` | The second checker: a claim that a proc ends without a reason |
 | `E2707` | The second checker: a loop whose rounds do not get smaller as is claimed |
-| `E2708` | An `order.run` that a thread may reach inside of another one |
-| `E2709` | A turn or a lock of `std/order.vow` that a program makes itself |
-| `E2710` | A turn of `order.run` that is given to another thread or kept |
+| `E2708` | An `order.run`, or a shape of threads such as `order.pool`, that a thread may reach while it has a turn of `std/order.vow` |
+| `E2709` | A turn, a lock or an end of a channel of `std/order.vow` that a program makes or takes apart itself, or another part of that file that THREADS.md 4 does not name |
+| `E2710` | A turn of `order.run`, or an end of a channel with one in it, that is given to another thread or kept |
 | `E3001` | The program has no `main`; only a WebAssembly module may have `export`s alone |
 | `E3002` | `main` is not `proc main() -> i64` |
 | `E3003` | A function used at run time other than by passing it as an argument and calling it |
@@ -3057,13 +3322,17 @@ code is missing here):
 
 ## 12. What the language does not have
 
-- Universe polymorphism and cumulativity; indexed families other than `Eq`, the arrays and the
-  channel, vector and stored function types; `fn`s that call each other (procs may, 5.9); data types that are declared
-  together (5.3 shows what to write instead).
-- Pure functions that are stored or returned (procs can be, 5.7); traits, type classes, overloading, methods; default values of parameters (3.7); tuples;
+- Universe polymorphism and cumulativity. All that a program computes with is in `Type` or `Own`, and a container `(T: Own)` holds both. Types of
+  types are for proofs only, where a function takes the type it is about, so nothing in `std/` or `examples/` is written twice for want of it.
+- Indexed families other than `Eq`, the arrays and the channel, vector and stored function types. A type whose index says something of its
+  values is a refinement (5.11), `type Vec3 : Own = vec.Vec(i64) where vec.len(self) == 3`, and a tree with an invariant a type with a `fn` that computes it:
+  `fn typed(e: Expr, t: Ty) -> Bool`, with `where typed(e, t)` where it is needed. `auto` then proves a condition where a family would unify types.
+- Data types that are declared together (5.3 shows what to write instead).
+- Two functions with one name: an operator or a member of an interface (5.14) has one function for each type. Laws for `std.Add`: numbers that wrap or round do not have the same ones.
+- Pure functions that are stored or returned (procs can be, 5.7); methods, values that carry their instance (a type of procs does, 5.7); default values of parameters (3.7); tuples;
   mutation, exceptions, `return` (but 6.9 and `let .. else`, 3.4).
-- Integer types other than `i64` (narrow arrays store them narrowly, `std/bigint.vow` has whole
-  numbers of any size), no characters (a byte is an `i64`), no Unicode type.
+- Integer types other than `i64` that are built in: `u8` to `i32` are refinements of it in the library, `u64` and `i128` data types
+  ([`LIBRARY.md`](LIBRARY.md)), and a field of one of them takes 64 bits (narrow arrays store them narrowly); `f32`; no characters (a byte is an `i64`), no Unicode type.
 - In `auto`: a more general statement for an induction than the one that was asked (8.3), division by a number that may be
   negative, products of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock and against endless loops in a `proc`. Of the stack, only a program whose recursion has a bound is safe (9.1).
@@ -3081,9 +3350,18 @@ The operators are in 3.3; the forms of declarations and expressions in 3.1 and 3
 `Unit.unit`; `Type`, `Type(n)`; `Own`, the sort of linear types.
 
 ```text
-fn i64.add(a: i64, b: i64) -> i64  // `a + b`, wrapping
-fn i64.sub(a: i64, b: i64) -> i64  // `a - b`, wrapping
-fn i64.mul(a: i64, b: i64) -> i64  // `a * b`, wrapping
+fn i64.add(a: i64, b: i64) -> i64  // `a +% b`, wrapping
+fn i64.sub(a: i64, b: i64) -> i64  // `a -% b`, wrapping
+fn i64.mul(a: i64, b: i64) -> i64  // `a *% b`, wrapping
+fn i64.add_fits(a: i64, b: i64) -> Bool  // whether the exact sum is an `i64`
+fn i64.sub_fits(a: i64, b: i64) -> Bool  // whether the exact difference is an `i64`
+fn i64.mul_fits(a: i64, b: i64) -> Bool  // whether the exact product is an `i64`
+fn i64.add_exact(a: i64, b: i64, ghost fits: Eq(Bool, i64.add_fits(a, b), true)) -> i64  // `i64.add(a, b)`, proved to be the exact sum
+fn i64.sub_exact(a: i64, b: i64, ghost fits: Eq(Bool, i64.sub_fits(a, b), true)) -> i64  // `i64.sub(a, b)`, proved to be the exact difference
+fn i64.mul_exact(a: i64, b: i64, ghost fits: Eq(Bool, i64.mul_fits(a, b), true)) -> i64  // `i64.mul(a, b)`, proved to be the exact product
+fn i64.add_or_stop(a: i64, b: i64) -> i64  // `i64.add(a, b)`, or the end of the program with status 134 if that is not the exact sum
+fn i64.sub_or_stop(a: i64, b: i64) -> i64  // `i64.sub(a, b)`, or the end of the program with status 134 if that is not the exact difference
+fn i64.mul_or_stop(a: i64, b: i64) -> i64  // `i64.mul(a, b)`, or the end of the program with status 134 if that is not the exact product
 fn i64.and(a: i64, b: i64) -> i64  // bitwise and
 fn i64.or(a: i64, b: i64) -> i64  // bitwise or
 fn i64.xor(a: i64, b: i64) -> i64  // bitwise exclusive or
@@ -3230,6 +3508,9 @@ fn std.eq_true(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a == b, true)) -> E
 fn std.min(a: i64, b: i64) -> i64  // the smaller
 fn std.max(a: i64, b: i64) -> i64  // the larger
 fn std.abs(a: i64) -> i64  // the magnitude (`MIN` for `MIN`)
+fn std.sat_add(a: i64, b: i64) -> i64  // `a + b`, or the nearest number that is an `i64`
+fn std.sat_sub(a: i64, b: i64) -> i64  // the same for `a - b`
+fn std.sat_mul(a: i64, b: i64) -> i64  // and for `a * b`
 fn std.min_le_left(a: i64, b: i64) -> Eq(Bool, std.min(a, b) <= a, true)  // `min(a, b) <= a`
 fn std.min_le_right(a: i64, b: i64) -> Eq(Bool, std.min(a, b) <= b, true)  // `min(a, b) <= b`
 fn std.le_min(c: i64, a: i64, b: i64, ghost ha: Eq(Bool, c <= a, true), ghost hb: Eq(Bool, c <= b, true)) -> Eq(Bool, c <= std.min(a, b), true)  // below both, so below `min(a, b)`
@@ -3254,12 +3535,45 @@ fn std.cmp_bool(a: Bool, b: Bool) -> i64  // the same; `false` comes first
 fn std.cmp_float(a: f64, b: f64) -> i64  // the same; a NaN comes last
 fn std.cmp_str_from(ref a: Str, ref b: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases Str.len(a) - i  // the next one, from byte `i` on
 fn std.cmp_str(ref a: Str, ref b: Str) -> i64  // the same, by the values of the bytes
+fn std.le_str(ref a: Str, ref b: Str) -> Bool  // `a <= b` for strings: `std.cmp_str(a, b) <= 0`
+fn std.le_bool(a: Bool, b: Bool) -> Bool  // `a <= b` for `Bool`: `false` comes first
 fn std.append(out: Str, s: Str) -> Str  // `out` and then `s`, which is freed
 fn std.close(out: Str, n: i64) -> Str decreases n  // appends `n` closing brackets
 fn std.show_bool(b: Bool) -> Str  // `true` or `false`
 fn std.show_digit(out: Str, d: i64) -> Str  // appends the last hexadecimal digit of `d`
 fn std.show_from(out: Str, ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Str decreases Str.len(s) - i  // the next one, from byte `i` on
 fn std.show_str(ref s: Str) -> Str  // `s` as a literal of the language, with its quotes
+```
+
+### The interfaces of the operators (`std/operators.vow`)
+
+`std.Equal`, `std.Ord`, `std.Show`, `std.Add`, `std.Sub`, `std.Mul` and their instances are described in 5.14. These functions are the proofs behind them; a program
+seldom calls one.
+
+```text
+fn std.cmp_step(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(i64, std.cmp_str_from(a, b, i, lo), std.cmp_str_from(a, b, i + 1, auto)) where ha: i < Str.len(a), hb: i < Str.len(b), Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb)  // `std.cmp_str_from` where the bytes at `i` are equal
+fn std.cmp_differ(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(i64, std.cmp_str_from(a, b, i, lo), std.cmp_int(Str.byte(a, i, lo, ha), Str.byte(b, i, lo, hb))) where ha: i < Str.len(a), hb: i < Str.len(b), !(Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb))  // `std.cmp_str_from` where the bytes at `i` differ
+fn std.cmp_ends(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(i64, std.cmp_str_from(a, b, i, lo), if i < Str.len(b) { -1 } else if i < Str.len(a) { 1 } else { 0 }) where !(i < Str.len(a) && i < Str.len(b))  // `std.cmp_str_from` where one of the two ends at `i`
+fn std.cmp_str_from_sign(ref a: Str, ref b: Str, i: i64, ghost lo: 0 <= i) -> std.cmp_str_from(a, b, i, lo) == -std.cmp_str_from(b, a, i, lo) decreases Str.len(a) - i  // the other way round `std.cmp_str` has the other sign
+fn std.cmp_str_from_trans(ref a: Str, ref b: Str, ref c: Str, i: i64, ghost lo: 0 <= i) -> std.cmp_str_from(a, c, i, lo) <= 0 where ab: std.cmp_str_from(a, b, i, lo) <= 0, bc: std.cmp_str_from(b, c, i, lo) <= 0 decreases Str.len(a) - i  // `std.cmp_str` is transitive
+fn std.or_true(ghost p: Bool) -> p || true  // a part of the proofs of `by derive` (5.14), like those that follow
+fn std.clause(ghost goal: Bool, ghost x: Bool, ghost y: Bool, ghost p: !x || !y || goal, ghost h: x, ghost k: y) -> goal  // a law from its clause and its conditions
+fn std.order_by(ab: Bool, ba: Bool, rest: Bool) -> Bool  // the order of two values from that of their first fields, both ways, and that of the rest
+fn std.ordered(ab: Bool, ba: Bool, bc: Bool, cb: Bool, ac: Bool, ca: Bool) -> Bool  // whether the six comparisons of three values are those of an order
+fn std.order_clause(ghost T: Own, ref a: T, ref b: T, ref c: T) -> !std.Ord.le(a, b) || !std.Ord.le(b, c) || std.Ord.le(a, c) where T: std.Ord  // `le_trans` as a clause
+fn std.order_of(ghost T: Own, ghost a: T, ghost b: T, ghost c: T) -> std.ordered(std.Ord.le(a, b), std.Ord.le(b, a), std.Ord.le(b, c), std.Ord.le(c, b), std.Ord.le(a, c), std.Ord.le(c, a)) where T: std.Ord  // those of an instance of `std.Ord` are
+fn std.order_first(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost xy: Bool, ghost yx: Bool, ghost yz: Bool, ghost zy: Bool, ghost xz: Bool, ghost zx: Bool, ghost p: std.ordered(ab, ba, bc, cb, ac, ca), ghost q: std.ordered(xy, yx, yz, zy, xz, zx)) -> std.ordered(std.order_by(ab, ba, xy), std.order_by(ba, ab, yx), std.order_by(bc, cb, yz), std.order_by(cb, bc, zy), std.order_by(ac, ca, xz), std.order_by(ca, ac, zx))  // so are those with one more field in front
+fn std.order_total(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.ordered(ab, ba, bc, cb, ac, ca)) -> ab || ba  // one of two values is at most the other
+fn std.order_step(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.ordered(ab, ba, bc, cb, ac, ca)) -> !ab || !bc || ac  // transitivity, as a clause
+fn std.both(p: Bool, q: Bool) -> Bool  // `p && q`
+fn std.both_hold(ghost p: Bool, ghost q: Bool, ghost x: p, ghost y: q) -> std.both(p, q)  // `p && q` from both
+fn std.same(ab: Bool, ba: Bool, bc: Bool, cb: Bool, ac: Bool, ca: Bool) -> Bool  // whether the six comparisons of three values are those of an equality
+fn std.same_sides(ghost T: Own, ref a: T, ref b: T) -> std.eq_bool(std.Equal.eq(a, b), std.Equal.eq(b, a)) where T: std.Equal  // `eq_sym` for both sides
+fn std.same_clause(ghost T: Own, ref a: T, ref b: T, ref c: T) -> !std.Equal.eq(a, b) || !std.Equal.eq(b, c) || std.Equal.eq(a, c) where T: std.Equal  // `eq_trans` as a clause
+fn std.same_of(ghost T: Own, ghost a: T, ghost b: T, ghost c: T) -> std.same(std.Equal.eq(a, b), std.Equal.eq(b, a), std.Equal.eq(b, c), std.Equal.eq(c, b), std.Equal.eq(a, c), std.Equal.eq(c, a)) where T: std.Equal  // those of an instance of `std.Equal` are
+fn std.same_both(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost xy: Bool, ghost yx: Bool, ghost yz: Bool, ghost zy: Bool, ghost xz: Bool, ghost zx: Bool, ghost p: std.same(ab, ba, bc, cb, ac, ca), ghost q: std.same(xy, yx, yz, zy, xz, zx)) -> std.same(std.both(ab, xy), std.both(ba, yx), std.both(bc, yz), std.both(cb, zy), std.both(ac, xz), std.both(ca, zx))  // so are those of two fields together
+fn std.same_sym(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.same(ab, ba, bc, cb, ac, ca)) -> !ab || !true || ba  // symmetry, as a clause
+fn std.same_step(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.same(ab, ba, bc, cb, ac, ca)) -> !ab || !bc || ac  // transitivity, as a clause
 ```
 
 ### Floats (`std/builtins.vow`)

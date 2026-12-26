@@ -45,6 +45,9 @@ pub const E_PROJECTION_PARTIAL: &str = "E2051";
 pub const E_FIELD_ACCESS: &str = "E2052";
 pub const E_UNKNOWN_FIELD: &str = "E2053";
 pub const E_LEFT_OUT: &str = "E2070";
+/// Numbered with the other errors about interfaces, which the parser reports.
+pub const E_NO_INSTANCE: &str = "E1128";
+pub const E_TWO_INSTANCES: &str = "E1127";
 pub const E_PARAMETER_TYPE: &str = "E2071";
 pub const E_NOT_INDEXED: &str = "E2072";
 pub const E_NO_TEXT: &str = "E2073";
@@ -54,6 +57,7 @@ pub const E_REST_IS_CTOR: &str = "E1102";
 pub const E_WITH_CTORS: &str = "E1103";
 pub const E_NOT_REFINED: &str = "E1104";
 pub const E_CONSTANT: &str = "E1105";
+pub const E_OVERFLOW: &str = "E1150";
 pub const E_REST_USELESS: &str = "E2080";
 pub const E_REST_LINEAR: &str = "E2081";
 pub const E_REST_TOO_LARGE: &str = "E2082";
@@ -117,6 +121,8 @@ pub const ALL: &[(&str, &str)] = &[
     (E_PAR_RESULT, "a branch of a `par let` that mentions the result of an earlier one, or a `par let` without its last branch"),
     (E_INTERNAL, "the kernel failed without a more specific diagnostic (a kernel bug)"),
     (E_FLOAT_TYPE, "a float literal while `f64` is not a declared builtin type with no parameters of sort Type"),
+    (E_NO_INSTANCE, "a function asks for an interface that the type has no instance of, or is recorded as a member and has another type"),
+    (E_TWO_INSTANCES, "a call whose arguments have different types, each with its own instance of the interface that the call needs"),
     (E_LEFT_OUT, "an argument that a call leaves out and that does not follow from the other arguments or from the expected type"),
     (E_PARAMETER_TYPE, "a parameter of a lambda without a type, where nothing says what it is"),
     (E_NOT_INDEXED, "`a[i]` on a value that has no elements by number"),
@@ -128,6 +134,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_TRY_RESULT_UNKNOWN, "`?` where the result type of the function is not known"),
     (E_REST_USELESS, "an arm `_` although every constructor has an arm"),
     (E_LENDS_NOTHING, "`match ref` on a new value, which nothing owns"),
+    (E_OVERFLOW, "a sum, difference or product that is not shown to fit into an `i64`, in a package with `overflow prove`"),
     (E_NOT_REFINED, "a value whose refinement type has a condition that `auto` does not prove of it"),
     (E_CONSTANT, "the value of a `const` that is not known when the program is compiled"),
     (E_WITH_CTORS, "`x with { .. }` for a value whose type does not have one constructor"),
@@ -135,7 +142,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_REST_LINEAR, "an arm `_` for a constructor with a linear field, which it would lose"),
     (E_REST_TOO_LARGE, "arms `_` that stand for too much text"),
     (E_VARIABLE_IS_CTOR, "an unused variable in a pattern with the name of a constructor of its type"),
-    (E_REC_MEMBER, "a member of a `rec` group that is not a proc"),
+    (E_REC_MEMBER, "a member of a `rec` group that is a `fn` without a measure, or not of the same kind as the others"),
     (E_NO_EQUALITY, "`a == b` or `a != b` for a type without a function that compares two of its values"),
     (E_ENDS, "a proc with `ends` in which something may go on for ever, or one with `forever` in which something other than such a loop may"),
     (E_ROUNDS, "a `continue` where the measure of a loop is not shown to get smaller; lists the goal and facts"),

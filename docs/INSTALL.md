@@ -42,13 +42,15 @@ To try Vow without installing it, use the [playground](https://xnetcat.github.io
 | macOS on Intel processors | `vow-x86_64-apple-darwin.tar.gz` | from macOS 11; a program can use 32 GiB of memory at most |
 | Windows on x86-64 | `vow-x86_64-pc-windows-msvc.tar.gz` | from Windows 10, version 1809; on ARM64 from Windows 11, which runs programs for x86-64 |
 
+On Windows a program cannot call C, lock files (so no SQLite), start other programs or run a terminal interface yet ([the list](internals/windows.md#what-is-missing)).
+
 ## Other ways
 
-**Options of the script.** Put them in front of `sh`, behind the `|`: `curl .. | VOW_VERSION=v0.1.0 sh`. In PowerShell set them first: `$env:VOW_VERSION = 'v0.1.0'`.
+**Options of the script.** Put them in front of `sh`, behind the `|`: `curl .. | VOW_VERSION=v0.2.0 sh`. In PowerShell set them first: `$env:VOW_VERSION = 'v0.2.0'`.
 
 | Variable | |
 |---|---|
-| `VOW_VERSION` | the release to install, such as `v0.1.0` |
+| `VOW_VERSION` | the release to install, such as `v0.2.0` |
 | `VOW_INSTALL_DIR` | the directory for `vow` |
 | `VOW_BASE_URL` | the address of the archives and `SHA256SUMS` |
 | `VOW_KEEP_PATH` | `1`: do not change `PATH` (only Windows) |
@@ -75,7 +77,8 @@ cargo install --path crates/cli
 
 ## Update and remove
 
-`vow update` brings the newest release, and `vow update --check` says whether there is one. The first command again does the same. To remove Vow:
+`vow update` brings the newest release, and `vow update --check` says whether there is one. The first command again does the same. 0.1.0 has no `vow update`: run the first command
+to get from it to a newer one. To remove Vow:
 
 ```sh
 rm ~/.local/bin/vow

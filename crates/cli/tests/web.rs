@@ -201,6 +201,10 @@ assert.deepEqual(app.live(), {{ blocks: 0, bytes: 0 }});
 // abort throws VowAbort with the code: a request over the allocator's limit ends with 134.
 assert.equal(app.exports.boom(10), 1);
 assert.throws(() => app.exports.boom(2 ** 40), (e) => e instanceof VowAbort && e instanceof Error && e.code === 134);
+
+// A sum that does not fit stops the program too, and the error says where it is.
+const other = await load();
+assert.throws(() => other.exports.square(2n ** 62n), (e) => e instanceof VowAbort && e.code === 134 && /kinds\.vow:\d+:\d+/.test(e.message) && !/out of memory/.test(e.message));
 "##
         ),
     );
@@ -999,17 +1003,18 @@ fn examples_for_hosts() {
 
 /// Programs that do not end, each in another way: nothing but the counting stops them.
 const ENDLESS: &str = r#"
-export proc turns(n: i64) -> i64 { loop (i: i64 = n) -> i64 { if i == n - 1 { break(i) } else { continue(i64.xor(i * 3, 5)) } } }
+// They wrap around: a sum that does not fit would end them.
+export proc turns(n: i64) -> i64 { loop (i: i64 = n) -> i64 { if i == n - 1 { break(i) } else { continue(i64.xor(i *% 3, 5)) } } }
 
-export proc counted(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { if i == -1 { break(n) } else { continue(i + 2) } } }
+export proc counted(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { if i == -1 { break(n) } else { continue(i +% 2) } } }
 
 // Loops of 1000 turns in each other, none of which counts for itself.
-proc inner(n: i64) -> i64 { for i in 0..1000 with s: i64 = n { i64.xor(s * 31, i) } }
+proc inner(n: i64) -> i64 { for i in 0..1000 with s: i64 = n { i64.xor(s *% 31, i) } }
 
-proc middle(n: i64) -> i64 { for i in 0..1000 with s: i64 = n { s + inner(s) } }
+proc middle(n: i64) -> i64 { for i in 0..1000 with s: i64 = n { s +% inner(s) } }
 
 export proc nested(n: i64) -> i64 {
-  for i in 0..1000 with s: i64 = n { for j in 0..1000 with s: i64 = s { s + middle(s) } }
+  for i in 0..1000 with s: i64 = n { for j in 0..1000 with s: i64 = s { s +% middle(s) } }
 }
 
 fn fib(n: i64) -> i64 decreases n { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
@@ -1017,9 +1022,9 @@ fn fib(n: i64) -> i64 decreases n { if n < 2 { n } else { fib(n - 1) + fib(n - 2
 export proc calls(n: i64) -> i64 { fib(n) }
 
 rec {
-  proc even(n: i64, left: i64) -> i64 { if left == 0 { n } else { odd(n * 3 + 1, left - 1) + odd(n, left - 1) } }
+  proc even(n: i64, left: i64) -> i64 { if left == 0 { n } else { odd(n *% 3 +% 1, left - 1) +% odd(n, left - 1) } }
 
-  proc odd(n: i64, left: i64) -> i64 { if left == 0 { n } else { even(n * 5, left - 1) + even(n - 7, left - 1) } }
+  proc odd(n: i64, left: i64) -> i64 { if left == 0 { n } else { even(n *% 5, left - 1) +% even(n -% 7, left - 1) } }
 }
 
 export proc circle(n: i64) -> i64 { even(n, 90) }
@@ -1061,9 +1066,9 @@ fn a_limit_needs_a_module_that_can_be_ended() {
 fn a_program_that_never_ends_is_stopped() {
     let dir = work_dir("endless");
     // No loop and no recursion, but every function calls the one before it twice.
-    let mut doubling = String::from("proc d0(n: i64) -> i64 { i64.xor(i64.div(n, 3) * 7, i64.rem(n, 11)) }\n");
+    let mut doubling = String::from("proc d0(n: i64) -> i64 { i64.xor(i64.div(n, 3) *% 7, i64.rem(n, 11)) }\n");
     for i in 1..70 {
-        let turns = if i % 9 == 0 { "for i in 0..3 with n: i64 = n { i64.xor(n, i64.div(n, 5 + i64.and(i, 7))) }" } else { "n + 1" };
+        let turns = if i % 9 == 0 { "for i in 0..3 with n: i64 = n { i64.xor(n, i64.div(n, 5 + i64.and(i, 7))) }" } else { "n +% 1" };
         doubling += &format!("proc d{i}(n: i64) -> i64 {{ let a = d{}(n); d{}(i64.xor(a, {turns})) }}\n", i - 1, i - 1);
     }
     doubling += "export proc doubling(n: i64) -> i64 { d69(n) }\n";
@@ -1100,8 +1105,8 @@ fn a_program_that_never_ends_is_stopped() {
             ),
         );
     }
-    let calls = "extern proc ask(n: i64) -> i64 = \"page\" \"ask\";\nproc spin(n: i64) -> i64 { loop (i: i64 = n) -> i64 { if i == 0 { break(0) } else { continue(i64.or(i * 3, 1)) } } }\n\
-                 proc turns(n: i64, k: i64) -> i64 { loop (i: i64 = k, s: i64 = n) -> i64 { if i < 1 { break(i64.and(s, 1023)) } else { continue(i - 1, i64.xor(s * 31, i)) } } }\n\
+    let calls = "extern proc ask(n: i64) -> i64 = \"page\" \"ask\";\nproc spin(n: i64) -> i64 { loop (i: i64 = n) -> i64 { if i == 0 { break(0) } else { continue(i64.or(i *% 3, 1)) } } }\n\
+                 proc turns(n: i64, k: i64) -> i64 { loop (i: i64 = k, s: i64 = n) -> i64 { if i < 1 { break(i64.and(s, 1023)) } else { continue(i - 1, i64.xor(s *% 31, i)) } } }\n\
                  export proc asks(n: i64) -> i64 { loop (k: i64 = 0) -> i64 { if k == n { break(turns(k, 1000000)) } else { let a = ask(k); continue(k + 1) } } }\n\
                  export proc spins() -> i64 { spin(1) }\nexport proc small(n: i64) -> i64 { turns(n, 1000000) }\n";
     let source_of_calls = dir.join("asks.vow");

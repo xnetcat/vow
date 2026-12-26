@@ -95,23 +95,24 @@ impl Group {
         Group { number, members }
     }
 
-    /// Adds the calls of `other`, a group of the same members. Whether there was one from a member to another one that was not here: a
-    /// call by itself puts nobody else on a circle.
-    pub(crate) fn add(&mut self, other: &Group) -> bool {
-        let mut new = false;
-        for (from, o) in other.members.iter().enumerate() {
-            for to in &o.calls {
-                let Some(at) = self.members.get(from).and_then(|m| m.calls.binary_search(to).err()) else { continue };
-                if let Some(m) = self.members.get_mut(from) {
-                    m.calls.insert(at, *to);
-                }
-                if let Some(m) = self.members.get_mut(*to) {
-                    m.callers.push(from);
-                }
-                new |= from != *to;
+    /// Adds the calls in `other`, which has some of the same members.
+    pub(crate) fn add(&mut self, other: &Group) {
+        let here = |i: &usize| other.members.get(*i).and_then(|m| self.number.get(&m.name)).copied();
+        let calls: Vec<(usize, usize)> = other
+            .members
+            .iter()
+            .zip(0..)
+            .filter_map(|(m, i)| Some((here(&i)?, m)))
+            .flat_map(|(from, m)| m.calls.iter().filter_map(here).map(move |to| (from, to)).collect::<Vec<_>>())
+            .collect();
+        for (from, to) in calls {
+            let Some(m) = self.members.get_mut(from) else { continue };
+            let Err(at) = m.calls.binary_search(&to) else { continue };
+            m.calls.insert(at, to);
+            if let Some(m) = self.members.get_mut(to) {
+                m.callers.push(from);
             }
         }
-        new
     }
 
     /// The members from which calls lead to `name`, each with the one that it calls on the shortest way there. Those that `name` calls itself

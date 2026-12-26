@@ -483,7 +483,9 @@ fn sqlite.sorted_lines(v: vec.Vec(sqlite.Line), ref by: vec.Vec(sqlite.Sort)) ->
 proc sqlite.lines_out(
   v: vec.Vec(sqlite.Line), out: sqlite.Held, skip: i64, left: i64
 ) -> sqlite.Held {
-  let v = vec.truncate(v, if left < 0 { vec.len(v) } else { skip + left }, sqlite.Line.free);
+  let v = vec.truncate(
+    v, if left < 0 { vec.len(v) } else { std.sat_add(skip, left) }, sqlite.Line.free
+  );
   loop (
     v: vec.Vec(sqlite.Line) = sqlite.poured(vec.new(sqlite.Line), v), out: sqlite.Held = out,
     skip: i64 = skip
@@ -1926,7 +1928,7 @@ rec {
           break(out)
         }
       };
-      let most = if limit < 0 { -1 } else { limit + skip };
+      let most = if limit < 0 { -1 } else { std.sat_add(limit, skip) };
       let out = if recursive {
         sqlite.repeat(w, plans, n, f, out, most)
       } else {

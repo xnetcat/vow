@@ -53,6 +53,7 @@ proc main() {
 | Enum | `enum Shape { Dot, Circle(i64) }` | `type Shape { dot, circle(r: i64) }`; in an expression `Shape.circle(3)`, in a pattern `circle(r)` |
 | Errors | `Result<T, E>`, `?`, `From` | a type with `ok` or `some`, and `?`; the result type needs forms with the same names, and nothing is converted |
 | Early return | `let Some(n) = x else { return 0 };` | `let some(n) = x else { none => 0 };` |
+| Trait | `trait Rank { fn le(&self, o: &Self) -> bool; }`, `impl Rank for Seat`, `T: Rank` | `interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; law ..; }`, `instance Rank(Seat) { .. }`, `where T: Rank`; its laws are proved |
 | Derive | `#[derive(Clone, PartialEq, Debug)]` | `derive (clone, eq, show)` after the type; also `free`, `cmp`, `hash`, `json`, `gen`, `cli` and [your own](DERIVE.md) |
 | Format | `format!("{a}: {}", n + 1)` | `$"{a}: {n + 1}"` |
 | Threads | `thread::scope`, `mpsc`, `Arc<Mutex<T>>` | `par let a = f(), b = g();`, `std/chan.vow`, `shared.Cell` |
@@ -60,8 +61,8 @@ proc main() {
 | Property tests | `proptest! { fn f(n in ..) { .. } }` | `proc test.f(n: i64) -> Bool { .. }` |
 | Commands | `cargo test`, `cargo fmt`, `cargo add` | `vow test`, `vow fmt`, `vow add` |
 
-Missing: assignment and `let mut`, traits, methods, iterators, macros, `async`, `unsafe`, integers other than `i64`, calls of C from native code, a package registry (a
-dependency is a directory or a git commit). Overflow wraps around in every build. Memory leaks only through a channel or a stored function that contains itself.
+Missing: assignment and `let mut`, methods, iterators, `dyn Trait`, macros, `async`, `unsafe`, integers other than `i64`, calls of C from native code, a package registry (a
+dependency is a directory or a git commit). A sum that does not fit ends the program in every build, unless `vow.pkg` says `overflow prove` or `overflow wrap`. Memory leaks only through a channel or a stored function that contains itself.
 
 ## Python
 
@@ -144,7 +145,7 @@ hundred thousand.
 | `NULL` | `if (!p)` | a form of the type |
 | Text | `char *` that ends with 0 | `Str`, which knows its length and may hold any byte |
 | Narrow arrays | `uint8_t b[n]`, `int32_t w[n]` | `Bytes(n)`, `I32s(n)` |
-| Overflow | undefined when signed | wraps around |
+| Overflow | undefined when signed | ends the program; `+%`, `-%`, `*%` wrap around |
 | Errors | `errno`, `strerror` | the result has the code, `io.message(code)` the words |
 | Threads | `pthread_create` | `par let`, `spawn`; a data race does not compile |
 | Vectors | `_mm256_add_epi32` | `std/simd.vow`, `std/simd32.vow`; the same on each processor |
@@ -168,7 +169,7 @@ is that Vow proves an index and a divisor where Blood traps at run time.
 | Free | by itself; `linear` types by hand | by hand; the compiler finds what you forget |
 | Variable | `n = n + 1` | `let n = n + 1;` |
 | Loop | `loop (i: u64 = 0) { if i > n { break i } continue(i + 1) }` | `loop (i: i64 = 0) -> i64 { if i > n { break(i) } else { continue(i + 1) } }` |
-| Overflow | traps, unless `@overflow(wrap)` | wraps around |
+| Overflow | traps, unless `@overflow(wrap)` | ends the program, unless proved to fit; `+%`, `-%`, `*%` wrap around |
 | Refined type | `type Percent = u64 where self <= 100`, which traps | `type Percent { percent(n: i64) where 0 <= n && n <= 100 }`, which is proved |
 | Errors | `fails { E }`, `fail`, `catch`, `??` | forms of the result type, `?`, `option.or(x, other)` |
 | Services | `needs { std.sys.Clock }`, `provide { std.sys.Clock.Fixed }` | `needs time.Clock`, `provide time.Clock = fake.clock(c) { .. }` |
@@ -178,5 +179,5 @@ is that Vow proves an index and a divisor where Blood traps at run time.
 | Tests | `test "name" (seed: u64, mut random: std.Tape) { assert .. }` | `proc test.name(n: i64) -> Bool { .. }`; the values are made from the types |
 | Names | `namespace shop.cart`, no imports | `import "cart.vow";`, names such as `cart.total` |
 
-Missing: assignment, traits, methods, integers other than `i64`, `defer`, native windows, SQL and calls of C. The [benchmarks](../bench/RESULTS.md) compare Vow with C and Rust,
+Missing: assignment, methods, integers other than `i64`, `defer`, native windows, SQL and calls of C. The [benchmarks](../bench/RESULTS.md) compare Vow with C and Rust,
 not with Blood.

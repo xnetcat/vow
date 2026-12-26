@@ -149,6 +149,7 @@ impl Lowerer<'_> {
             body: e.ret.clone(),
             export: false,
             constant: false,
+            member: None,
             decreases: None,
             ends: vow_core::Ends::Unsaid,
             span: e.span,

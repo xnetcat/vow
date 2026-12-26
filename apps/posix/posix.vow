@@ -1363,7 +1363,7 @@ proc posix.reach(
       if x == 0 {
         break(stack)
       } else {
-        continue(i64.and(x, x - 1), push(stack, 64 * w + i64.ctz(x)))
+        continue(i64.and(x, x -% 1), push(stack, 64 * w + i64.ctz(x)))
       }
     }
   };
@@ -1409,7 +1409,7 @@ proc posix.marks_of(ref v: vec.Vec(i64), words: i64) -> vec.Vec(i64) {
 type posix.StateAt : Own { at(s: posix.States, row: i64) }
 
 fn posix.mixed(h: i64, x: i64) -> i64 {
-  let y = i64.xor(h, x) * -7046029254386353131;
+  let y = i64.xor(h, x) *% -7046029254386353131;
   i64.xor(y, i64.shr_u(y, 29))
 }
 
@@ -1553,7 +1553,7 @@ proc posix.add_steps(
             break(marks)
           } else {
             let class = posix.number_at(number, 64 * k + i64.ctz(x), 0);
-            continue(i64.and(x, x - 1), posix.put_mark(marks, 64 * (class * words) + to))
+            continue(i64.and(x, x -% 1), posix.put_mark(marks, 64 * (class * words) + to))
           }
         }
       },
@@ -2127,7 +2127,7 @@ fn posix.free(r: posix.Regex) -> Unit {
 
 // The only byte of a set, or -1.
 fn posix.only(s: posix.Set) -> i64 {
-  let bit = fn(x: i64, base: i64) => if x != 0 && i64.and(x, x - 1) == 0 {
+  let bit = fn(x: i64, base: i64) => if x != 0 && i64.and(x, x -% 1) == 0 {
     base + i64.ctz(x)
   } else {
     -1

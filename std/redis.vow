@@ -831,7 +831,7 @@ proc redis.whole(ref w: peer.Peer, i: i64) -> i64 {
 
 // The next thing that came on a channel, or `none` after `wait` nanoseconds without any.
 proc redis.wait(ref c: redis.Conn, wait: i64) -> redis.Heard {
-  let until = time.monotonic() + wait;
+  let until = time.after(time.monotonic(), wait);
   shared.use(c.s, until, proc(s, until) => {
     loop (s: redis.State = s) -> shared.Did(redis.State, redis.Heard) {
       let state(w, notes, hears, marks) = s;

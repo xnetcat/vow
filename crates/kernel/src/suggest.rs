@@ -10,7 +10,7 @@ use vow_core::{Decl, Ends, FnDecl, FnKind, Mult, Name, Param, Span, Term, TermRe
 
 use crate::auto::is_global;
 use crate::check::{Checker, Ctx};
-use crate::globals::{Global, Globals, Kept, Kind};
+use crate::globals::{Global, Globals, Kind};
 use crate::hash::term_bytes;
 use crate::pretty::{render, unique_names};
 use crate::refine::is_refinement;
@@ -33,7 +33,7 @@ const MAX_VALUES: usize = 24;
 /// Numbers that are tried for every variable, and how many of those in the program are tried as well.
 const SMALL: [i64; 5] = [0, 1, 2, -1, 3];
 const MAX_NUMBERS: usize = 12;
-/// A variable that is in no context, for a value that is only looked at.
+/// A variable that is in no context, for a value of which nothing is known.
 const UNKNOWN: usize = usize::MAX / 2;
 /// Functions that are looked at for those that a goal reaches.
 const MAX_REACHED: usize = 500;
@@ -51,6 +51,15 @@ struct Statement {
     /// The first of them are variables, the others facts.
     params: usize,
     goal: TermRef,
+}
+
+/// See [`Checker::says`].
+#[derive(Clone, Copy, PartialEq)]
+enum Says {
+    Nothing,
+    /// Nothing, but it takes a value of a type around it to make one.
+    Itself,
+    Something,
 }
 
 impl Statement {
@@ -125,7 +134,7 @@ impl Checker<'_> {
         (1..4).find_map(|depth| {
             let mut env = Vec::new();
             ck.refute(s, &mut env, (depth, &numbers), &mut tried).then(|| {
-                let shown = env.iter().zip(&s.names).filter(|(v, _)| !matches!(&***v, Val::Refl(..)));
+                let shown = env.iter().zip(&s.names).filter(|(v, _)| !matches!(&***v, Val::Refl(..) | Val::Neu(Head::Var(_), _)));
                 shown.filter_map(|(v, n)| Some((n.to_string(), render(&*shows.ev.quote(0, &shows.as_written(v))?, &[])))).collect()
             })
         })
@@ -170,7 +179,7 @@ impl Checker<'_> {
                 }
                 todo.push_back(f.body.clone());
                 if f.has_unfold() {
-                    let kind = Kind::Fn { arity: *arity, body: Some(f.body.clone()), rec_arg: None, kept: Kept::default() };
+                    let kind = Kind::Fn { arity: *arity, body: Some(f.body.clone()), rec_arg: None, group: None };
                     let runs = Global { ty: g.ty.clone(), kind, decl: g.decl.clone(), checked: true };
                     out.get_or_insert_with(|| self.ev.g.clone()).insert(name.clone(), runs);
                 }
@@ -212,6 +221,14 @@ impl Checker<'_> {
         }
         if matches!(&**ty, Val::Neu(Head::Global(n), args) if &**n == I64 && args.is_empty()) {
             return SMALL.iter().take(depth + 2).chain(numbers).map(|x| Rc::new(Val::Int(*x))).collect();
+        }
+        if let Some(args) = self.array_type(ty) {
+            let has = |a: &V| match &**a {
+                Val::Int(n) => *n >= 0,
+                _ => !self.values(a, (depth, numbers)).is_empty(),
+            };
+            // Some array: nothing that looks into it has a value.
+            return if args.iter().all(has) { vec![vvar(UNKNOWN)] } else { Vec::new() };
         }
         let Some((data, decl, args)) = self.data_type(ty) else { return Vec::new() };
         let mut out = Vec::new();
@@ -390,8 +407,8 @@ impl Checker<'_> {
         let mut all = free(&goal, d);
         for (l, ty) in ctx.tys.iter().enumerate() {
             match &**ty {
-                Val::Pi(..) if self.says(d, ty, &mut Vec::new()) => return None,
-                _ if self.says(d, ty, &mut Vec::new()) => {
+                Val::Pi(..) if self.says(d, ty) => return None,
+                _ if self.says(d, ty) => {
                     all.insert(l);
                 }
                 _ => {}
@@ -410,35 +427,65 @@ impl Checker<'_> {
         self.stating(ctx, &goal, &order, order.len())
     }
 
-    /// Whether a value of the type `ty` proves something: an equation, or a type that has one in it, or that may have no value.
-    /// `seen`: the types that were looked at, each with its arguments. After many it is said to prove something, which is the safe answer.
-    fn says(&self, d: usize, ty: &V, seen: &mut Vec<V>) -> bool {
+    /// Whether a value of the type `ty` proves something: an equation, or a type that has one in it, or that may have no value. `false`
+    /// only when it is known not to: what is overlooked here makes `auto` give up on a goal that it could prove (`soon_false`).
+    fn says(&self, d: usize, ty: &V) -> bool {
+        self.says_of(d, ty, &mut Vec::new()) != Says::Nothing
+    }
+
+    /// `seen`: the types that were looked at, each with its arguments, and whether it is one that `ty` is a part of. After many, a type
+    /// is said to prove something, which is the safe answer.
+    fn says_of(&self, d: usize, ty: &V, seen: &mut Vec<(V, bool)>) -> Says {
         match &**ty {
-            Val::Eq(..) => true,
-            Val::Neu(Head::Match(_), _) => true,
-            Val::Neu(Head::Global(n), _) => {
-                let Some(Kind::Data { .. }) = self.ev.g.get(n).map(|g| &g.kind) else { return false };
-                let Some((_, decl, args)) = self.data_type(ty) else { return false };
-                if seen.len() >= MAX_TYPES {
-                    return true;
-                }
-                if seen.iter().any(|t| self.ev.conv(d, t, ty)) {
-                    return false;
-                }
-                seen.push(ty.clone());
-                decl.ctors.is_empty()
-                    || decl.ctors.iter().any(|c| {
-                        let mut env = args.to_vec();
-                        c.fields.iter().any(|f| {
-                            let says = self.says(d, &self.ev.eval(&env, &f.ty), seen);
+            // A type variable stands for any type, also for one with values.
+            Val::Type(_) | Val::Own | Val::Neu(Head::Var(_), _) => Says::Nothing,
+            Val::Pi(.., rest) => self.says_of(d, &self.ev.inst(rest, vvar(UNKNOWN)), seen),
+            Val::Neu(Head::Global(n), _) => match self.ev.g.get(n).map(|g| &g.kind) {
+                Some(Kind::Data { .. }) => {
+                    let Some((_, decl, args)) = self.data_type(ty) else { return Says::Something };
+                    if seen.len() >= MAX_TYPES {
+                        return Says::Something;
+                    }
+                    if let Some((_, inside)) = seen.iter().find(|(t, _)| self.ev.conv(d, t, ty)) {
+                        return if *inside { Says::Itself } else { Says::Nothing };
+                    }
+                    let at = seen.len();
+                    seen.push((ty.clone(), true));
+                    // A value that can only be made of another one of its type cannot be made.
+                    let mut made = false;
+                    for c in &decl.ctors {
+                        let (mut env, mut first) = (args.to_vec(), true);
+                        for f in &c.fields {
+                            match self.says_of(d, &self.ev.eval(&env, &f.ty), seen) {
+                                Says::Something => return Says::Something,
+                                Says::Itself => first = false,
+                                Says::Nothing => {}
+                            }
                             env.push(vvar(UNKNOWN));
-                            says
-                        })
-                    })
-            }
-            Val::Pi(.., rest) => self.says(d, &self.ev.inst(rest, vvar(UNKNOWN)), seen),
-            _ => false,
+                        }
+                        made |= first;
+                    }
+                    seen[at].1 = false;
+                    if made {
+                        Says::Nothing
+                    } else {
+                        Says::Something
+                    }
+                }
+                Some(Kind::Opaque) if self.array_type(ty).is_none() => Says::Nothing,
+                // What a function computes for an unknown may be an equation, and an axiom may be a type without values.
+                _ => Says::Something,
+            },
+            _ => Says::Something,
         }
+    }
+
+    /// The arguments of the array type `ty`, `Bytes(n)` or `Array(T, n)`. These are the `builtin type`s with parameters (std/builtins.vow).
+    /// Each has a value when no number among them is negative and the type of the elements has one.
+    fn array_type<'a>(&self, ty: &'a V) -> Option<&'a [V]> {
+        let Val::Neu(Head::Global(n), args) = &**ty else { return None };
+        let is_const = matches!(self.ev.g.get(n)?.decl.as_deref(), Some(Decl::TypeConst(_)));
+        (is_const && !args.is_empty()).then_some(args)
     }
 
     /// `v` as it is stated in a context of `d` variables, if it is not too long.
@@ -507,6 +554,7 @@ impl Checker<'_> {
             body: crate::build::auto(span),
             export: false,
             constant: false,
+            member: None,
             decreases: None,
             ends: Ends::Unsaid,
             span,

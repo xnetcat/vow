@@ -137,16 +137,16 @@ proc escape(ref d: Doc, from: i64) -> Pos(d.end) where 0 <= from, from <= d.end 
 }
 
 // The byte `b` in each of the eight bytes of a number, for 0 <= b < 256.
-fn each(b: i64) -> i64 { b * 72340172838076673 }
+fn each(b: i64) -> i64 { b *% 72340172838076673 }
 
 // A number with the high bit of the first byte of `w` that is a quote, a backslash or a control
 // character, and maybe of some behind it: a borrow can only mark a wrong byte behind a right one.
 // Zero if there is none. A byte whose high bit is set is none of these, before and after the `xor`.
 proc special(w: i64) -> i64 {
-  let quote = i64.xor(w, each('"')) - each(1);
-  let slash = i64.xor(w, each('\\')) - each(1);
+  let quote = i64.xor(w, each('"')) -% each(1);
+  let slash = i64.xor(w, each('\\')) -% each(1);
   let low = i64.and(i64.xor(w, -1), each(128));
-  i64.and(i64.or(i64.or(quote, slash), w - each(32)), low)
+  i64.and(i64.or(i64.or(quote, slash), w -% each(32)), low)
 }
 
 // A place in a number of eight bytes.

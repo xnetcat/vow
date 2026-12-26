@@ -64,7 +64,7 @@ proc count(ref s: Str, p: Str) {
       let sum = loop (k: i64 = 0, sum: i64 = 0) -> i64 {
         if k < 5 {
           let v = regex.find_all(r, s);
-          let sum = vec.fold(v, sum + vec.len(v), fn(n, x) => n * 31 + x.from + x.to);
+          let sum = vec.fold(v, sum +% vec.len(v), fn(n, x) => n *% 31 +% x.from +% x.to);
           vec.drop(v);
           continue(k + 1, sum)
         } else {

@@ -13,14 +13,15 @@ use std::rc::Rc;
 use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, I64};
 use vow_core::{DataDecl, Diag, Name, Span, Term, TermRef};
 
-use crate::codes::E_TOO_DEEP;
 use crate::env::*;
-use crate::machine::{Ctx, Machine, R};
-use crate::FUEL;
+use crate::machine::{in_range, Ctx, Machine, R};
 
-/// The most parts and the deepest nesting of the value of a constant that is kept.
+/// The most parts of all values of constants that are kept, for a machine and for all, and the deepest nesting of one.
 const MOST_PARTS: u32 = 400_000;
 const DEEPEST: u32 = 4_000;
+
+/// The arguments given to a partial call that are copied as part of a step when it gets more. Each one more is a step.
+const FEW: usize = 8;
 
 /// How many terms of one declaration may be tried here and come to a stop.
 const MOST_STUCK: u32 = 16;
@@ -80,14 +81,38 @@ fn is(v: Val) -> Later {
 /// The variables of a term: those that were bound on the way, the innermost first, and then the first `outer` ones of the context.
 #[derive(Clone, Default)]
 struct Scope {
-    bound: Option<Rc<Bound>>,
+    bound: Around,
     outer: usize,
 }
 
 /// The variables that were bound at one place, and those around them.
 struct Bound {
     here: Here,
-    rest: Option<Rc<Bound>>,
+    rest: Around,
+    /// How many variables there are, and in how many places, here and around.
+    count: usize,
+    places: usize,
+    /// Some place further out, so that a variable is found in about as many steps as the number of places has binary digits.
+    far: Around,
+}
+
+type Around = Option<Rc<Bound>>;
+
+fn count(at: &Around) -> usize {
+    at.as_ref().map_or(0, |b| b.count)
+}
+
+/// The place that one inside of `rest` knows beside `rest` itself. The distances are those of a skew binary number: two of the same size in
+/// a row become one.
+fn far(rest: &Around) -> Around {
+    let places = |at: &Around| at.as_ref().map_or(0, |b| b.places);
+    let next = |at: &Around| at.as_ref().and_then(|b| b.far.clone());
+    let (one, two) = (next(rest), rest.as_ref().and_then(|b| next(&b.far)));
+    if rest.is_some() && places(rest) - places(&one) == places(&one) - places(&two) {
+        two
+    } else {
+        rest.clone()
+    }
 }
 
 /// The innermost variable comes last.
@@ -111,22 +136,30 @@ impl Here {
 
 impl Scope {
     fn with(self, here: Here) -> Scope {
-        if here.all().is_empty() {
+        let more = here.all().len();
+        if more == 0 {
             return self;
         }
-        Scope { bound: Some(Rc::new(Bound { here, rest: self.bound })), outer: self.outer }
+        let (count, places) = self.bound.as_ref().map_or((0, 0), |b| (b.count, b.places));
+        let far = far(&self.bound);
+        Scope { bound: Some(Rc::new(Bound { here, rest: self.bound, count: count + more, places: places + 1, far })), outer: self.outer }
     }
 }
 
-/// The value of a function without parameters, once somebody asked for it: `None` when it is not kept. It depends on nothing, so it is the
-/// same for every declaration.
-#[derive(Clone, Default)]
-pub(crate) struct Kept(Rc<OnceCell<Option<Later>>>);
+/// The value of a function without parameters, all of it computed, with the steps and the levels that this took where nothing was known.
+#[derive(Clone)]
+pub(crate) struct Constant {
+    value: Later,
+    fuel: u64,
+    levels: u32,
+    pub parts: u32,
+}
 
-impl std::fmt::Debug for Kept {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str(if self.0.get().is_some() { "Kept(..)" } else { "Kept" })
-    }
+/// The constants that a machine has asked for and paid, `None` for one that is computed each time, and how many parts the others have.
+#[derive(Default)]
+pub(crate) struct Paid {
+    values: RefCell<HashMap<Name, Option<Later>, Fast>>,
+    parts: Cell<u32>,
 }
 
 /// What an evaluation needs beside the machine.
@@ -213,30 +246,6 @@ fn known(m: &Machine, ctx: &Ctx, t: &TermRef) -> R<bool> {
     Ok(true)
 }
 
-/// The value that is kept for the function without parameters `name`.
-fn constant(m: &Machine, body: &TermRef, kept: &Kept) -> Option<Later> {
-    if let Some(known) = kept.0.get() {
-        return known.clone();
-    }
-    // It has steps of its own, so that it is the same whoever asks first. The stack is that of the one who asks.
-    let mut own = Machine::new(m.g, FUEL, m.span.get());
-    own.depth = m.depth.clone();
-    let e = Eval {
-        m: &own,
-        ctx: &Ctx::default(),
-        outer: RefCell::default(),
-        truth: Default::default(),
-        none: Rc::new([]),
-        recent: RefCell::default(),
-    };
-    let v = match e.eval(Scope::default(), body.clone()) {
-        Ok(v) => Some(is(v)).filter(|v| e.finish(v, 0, &Cell::new(0))),
-        Err(Stop::Out(d)) if d.code == E_TOO_DEEP => return None,
-        Err(_) => None,
-    };
-    kept.0.get_or_init(|| v).clone()
-}
-
 impl<'g> Eval<'_, 'g> {
     fn global(&self, name: &Name) -> Option<&'g Global> {
         let place = (Rc::as_ptr(name).cast::<u8>() as usize >> 4) % RECENT;
@@ -287,17 +296,19 @@ impl<'g> Eval<'_, 'g> {
     }
 
     fn variable(&self, scope: &Scope, idx: u32) -> V<Later> {
-        let mut at = &scope.bound;
-        let mut left = idx as usize;
-        while let Some(b) = at {
-            let here = b.here.all();
-            match here.len().checked_sub(left + 1) {
-                Some(i) => return here.get(i).cloned().ok_or(Stop::Stuck),
-                None => left -= here.len(),
+        let (idx, bound) = (idx as usize, count(&scope.bound));
+        // Its number from the outside.
+        if let Some(number) = bound.checked_sub(idx + 1) {
+            let mut at = &scope.bound;
+            while let Some(b) = at {
+                if let Some(i) = number.checked_sub(count(&b.rest)) {
+                    return b.here.all().get(i).cloned().ok_or(Stop::Stuck);
+                }
+                at = if number < count(&b.far) { &b.far } else { &b.rest };
             }
-            at = &b.rest;
+            return Err(Stop::Stuck);
         }
-        let level = scope.outer.checked_sub(left + 1).ok_or(Stop::Stuck)?;
+        let level = scope.outer.checked_sub(idx - bound + 1).ok_or(Stop::Stuck)?;
         if let Some(v) = self.outer.borrow().get(&level) {
             return Ok(v.clone());
         }
@@ -425,7 +436,7 @@ impl<'g> Eval<'_, 'g> {
                     };
                     let Val::Ctor { data, index, fields } = v else { return Err(Stop::Stuck) };
                     let ctor = data.ctors.get(index).ok_or(Stop::Stuck)?;
-                    let arm = arms.iter().find(|a| a.ctor == ctor.name).ok_or(Stop::Stuck)?;
+                    let arm = self.m.arm(arms, index, &ctor.name)?.ok_or(Stop::Stuck)?;
                     if arm.binders.len() != fields.len() {
                         return Err(Stop::Stuck);
                     }
@@ -500,6 +511,14 @@ impl<'g> Eval<'_, 'g> {
             Prim::Eq => self.boolean(a == b),
             Prim::Lt => self.boolean(a < b),
             Prim::Le => self.boolean(a <= b),
+            Prim::SumFits => self.boolean(in_range(i128::from(a) + i128::from(b))),
+            Prim::DifferenceFits => self.boolean(in_range(i128::from(a) - i128::from(b))),
+            Prim::ProductFits => self.boolean(in_range(i128::from(a) * i128::from(b))),
+            // `of` is one of the operations above and never such a name itself.
+            Prim::Same { of, .. } => match self.m.g.get(of).map(|g| &g.kind) {
+                Some(Kind::Prim(op)) if !matches!(op, Prim::Same { .. }) => self.compute(*op, a, b),
+                _ => Err(Stop::Stuck),
+            },
             Prim::TrailingZeros => Err(Stop::Stuck),
         }
     }
@@ -518,6 +537,7 @@ impl<'g> Eval<'_, 'g> {
             }
             _ => return Err(Stop::Stuck),
         };
+        self.m.tick(given.len().saturating_sub(FEW) as u64)?;
         let missing = arity.saturating_sub(given.len());
         if args.len() < missing {
             let mut all = given.to_vec();
@@ -532,14 +552,14 @@ impl<'g> Eval<'_, 'g> {
             given.iter().cloned().chain(args.drain(from..).rev()).collect()
         };
         let v = match kind {
-            Kind::Fn { body: Some(body), rec_arg, kept, .. } => {
+            Kind::Fn { body: Some(body), rec_arg, .. } => {
                 if let Some(p) = rec_arg {
                     // A recursive function unfolds for a constructor only.
                     let Val::Ctor { .. } = self.force(mine.get(*p).ok_or(Stop::Stuck)?)? else { return Err(Stop::Stuck) };
                 }
                 if arity == 0 {
-                    if let Some(v) = constant(self.m, body, kept) {
-                        return self.force(&v).and_then(|v| self.apply(v, args));
+                    if let Some(v) = self.constant(name, body)? {
+                        return self.apply(v, args);
                     }
                 }
                 return Ok(Applied::Body(Scope::default().with(Here::Args(mine)), body.clone()));
@@ -565,7 +585,71 @@ impl<'g> Eval<'_, 'g> {
         }
     }
 
-    /// Computes every part of `l`. Whether that is a value of data alone, and not too large to keep.
+    /// The value of the function `name` without parameters, whose body is `body`; `None` if it has to be computed where it stands. Each
+    /// machine pays for it once, and always the same: the fuel and the levels that it takes a machine that knows nothing yet. Another
+    /// declaration may have computed the value before, but nobody can tell from what is paid.
+    fn constant(&self, name: &Name, body: &TermRef) -> V<Option<Val>> {
+        let m = self.m;
+        let paid = m.paid.values.borrow().get(name).cloned();
+        if let Some(paid) = paid {
+            return paid.map(|v| self.force(&v)).transpose();
+        }
+        let known = m.g.constants.get(name);
+        let c = match known {
+            // Where it does not fit it is computed again, to come to its stop at the same place.
+            Some(c) if c.fuel <= m.fuel() && m.reach(c.levels).is_ok() => c,
+            _ => self.apart(name, body)?,
+        };
+        m.tick(c.fuel)?;
+        m.reach(c.levels)?;
+        let parts = m.paid.parts.get() + c.parts;
+        let keep = c.parts > 0 && parts <= MOST_PARTS;
+        if keep {
+            m.paid.parts.set(parts);
+        }
+        m.paid.values.borrow_mut().insert(name.clone(), keep.then(|| c.value.clone()));
+        if keep {
+            self.force(&c.value).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Computes it on a machine of its own, with what is left of the fuel and the levels here. It has 0 parts when it is not to be kept.
+    fn apart(&self, name: &Name, body: &TermRef) -> V<Constant> {
+        let fuel = self.m.fuel();
+        let own = Machine::new(self.m.g, fuel, self.m.span.get());
+        let from = self.m.depth.get();
+        own.depth.set(from);
+        own.deepest.set(from);
+        let e = Eval {
+            m: &own,
+            ctx: &Ctx::default(),
+            outer: RefCell::default(),
+            truth: Default::default(),
+            none: Rc::new([]),
+            recent: RefCell::default(),
+        };
+        let parts = Cell::new(0);
+        let (value, keep) = match e.eval(Scope::default(), body.clone()) {
+            Ok(v) => {
+                let v = is(v);
+                let whole = e.finish(&v, 0, &parts);
+                (v, whole)
+            }
+            Err(Stop::Stuck) => (is(Val::Other), false),
+            Err(out) => return Err(out),
+        };
+        own.tick(u64::from(parts.get()))?;
+        let parts = if keep { parts.get() } else { 0 };
+        let c = Constant { value, fuel: fuel - own.fuel(), levels: own.deepest.get() - from, parts };
+        if keep {
+            self.m.g.constants.keep(name, &c, MOST_PARTS);
+        }
+        Ok(c)
+    }
+
+    /// Computes every part of `l`. Whether that is a value of data alone, of at most `MOST_PARTS` parts.
     fn finish(&self, l: &Later, deep: u32, parts: &Cell<u32>) -> bool {
         parts.set(parts.get() + 1);
         if deep > DEEPEST || parts.get() > MOST_PARTS {
@@ -600,4 +684,64 @@ fn head(mut t: &Term) -> (&Term, usize) {
 enum Applied {
     Done(Val),
     Body(Scope, TermRef),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vow_core::Span;
+
+    /// Values that are kept have one limit for all of them, and are of the globals where they were computed.
+    #[test]
+    fn kept_values_are_few_and_of_one_place() {
+        let one = || Global { ty: Rc::new(Term::Int { value: 1, span: Span::NONE }), kind: Kind::BuiltinFn { arity: 1 }, lends: None };
+        let mut g = Globals::default();
+        g.insert("pure".into(), one());
+        let c = |parts| Constant { value: is(Val::Int(1)), fuel: 7, levels: 2, parts };
+        let there = |g: &Globals| ["a", "b", "c"].map(|n| g.constants.get(&n.into()).is_some());
+        for (name, parts) in [("a", 60), ("b", 50), ("c", 40)] {
+            g.constants.keep(&name.into(), &c(parts), 100);
+        }
+        assert_eq!(there(&g), [true, false, true]);
+        assert_eq!(there(&g.clone()), [false; 3]);
+        g.insert("new".into(), one());
+        assert_eq!(there(&g), [true, false, true]);
+        g.insert("pure".into(), one());
+        assert_eq!(there(&g), [false; 3]);
+        g.constants.keep(&"b".into(), &c(100), 100);
+        g.remove("new");
+        assert_eq!(there(&g), [false; 3]);
+    }
+
+    /// A variable is found as by counting from the inside, however many are bound at one place, and in few steps.
+    #[test]
+    fn each_variable_is_found() {
+        let g = Globals::default();
+        let (m, ctx) = (Machine::new(&g, 1_000, Span::NONE), Ctx::default());
+        let e =
+            Eval { m: &m, ctx: &ctx, outer: RefCell::default(), truth: Default::default(), none: Rc::new([]), recent: RefCell::default() };
+        let (mut scope, mut all, mut next) = (Scope::default(), Vec::new(), 1_u32);
+        for place in 0..700 {
+            next = next.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let more: Vec<Later> = (0..(next >> 16) % 4).map(|i| is(Val::Int(i64::from(4 * place + i)))).collect();
+            all.extend(more.iter().cloned());
+            scope = scope.with(match (next >> 20) % 2 {
+                _ if more.len() == 1 => Here::One(more[0].clone()),
+                0 => Here::Args(more),
+                _ => Here::Fields(more.into()),
+            });
+            if place % 23 == 0 || place > 690 {
+                for (idx, v) in all.iter().rev().enumerate() {
+                    assert!(e.variable(&scope, idx as u32).is_ok_and(|w| Rc::ptr_eq(v, &w)), "{idx} of {}", all.len());
+                }
+                assert!(matches!(e.variable(&scope, all.len() as u32), Err(Stop::Stuck)));
+            }
+        }
+        // The way to the outermost one.
+        let (mut at, mut steps) = (&scope.bound, 0);
+        while let Some(b) = at {
+            (at, steps) = (if b.far.is_some() { &b.far } else { &b.rest }, steps + 1);
+        }
+        assert!(steps < 24, "{steps}");
+    }
 }

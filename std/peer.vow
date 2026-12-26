@@ -58,7 +58,7 @@ proc peer.dial(ref host: Str, port: i64, connect: i64, wait: i64) -> peer.Opened
     error(code) => peer.Opened.error(code),
     ok(h) => {
       net.set_no_delay(h);
-      let until = if 0 < connect { time.monotonic() + connect } else { 0 };
+      let until = if 0 < connect { time.after(time.monotonic(), connect) } else { 0 };
       let w = peer.of(peer.Link.plain(h), wait, until);
       peer.set_wait(w, peer.left(wait, until));
       peer.Opened.ok(w)
@@ -198,7 +198,7 @@ proc peer.send(w: peer.Peer, ref s: Str) -> peer.Peer {
 // is no error, and `peer.held` is what it was. After it the limit for each read is the usual one again.
 proc peer.more_for(w: peer.Peer, wait: i64) -> peer.Peer {
   let peer(link, in, at, most, code, usual, until) = w;
-  let near = time.monotonic() + std.max(1, wait);
+  let near = time.after(time.monotonic(), std.max(1, wait));
   let had = Str.len(in);
   let w = loop (w: peer.Peer = peer.Peer.peer(link, in, at, most, code, 0, near)) -> peer.Peer {
     if peer.fine(w) && Str.len(w.in) == had { continue(peer.more(w)) } else { break(w) }
@@ -222,7 +222,9 @@ proc peer.secure(w: peer.Peer, ref host: Str, ref roots: x509.Pool) -> peer.Peer
     } else if 0 < left {
       peer.Peer.peer(peer.Link.plain(h), in, at, most, io.malformed(), wait, until)
     } else {
-      match tls.connect(h, host, "", roots, limit, if until != 0 { limit } else { 4 * limit }) {
+      match tls.connect(
+        h, host, "", roots, limit, if until != 0 { limit } else { std.sat_mul(4, limit) }
+      ) {
         ok(c) => {
           tls.set_timeouts(c, limit, limit);
           peer.Peer.peer(peer.Link.secure(c), text.clear(in), 0, most, 0, wait, until)

@@ -224,6 +224,21 @@ pub(crate) fn emit_call_flush(asm: &mut Asm, uses: &Uses, rt: &Labels, threads: 
     }
 }
 
+/// Ends the program with status 134 and the message at `rdi` (`PrimOp::AddOrStop`).
+pub(crate) fn emit_overflow(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place, threads: Option<&Threads>) {
+    mov_r_rm(asm, RBX, Rm::R(RDI)); // nothing runs after this
+    emit_call_flush(asm, uses, rt, threads);
+    place.pointer(asm, RBX);
+    mov_r_rm(asm, RDX, Rm::M { base: Some(RBX), index: None, disp: 0 });
+    mov_r_rm(asm, RSI, Rm::R(RBX));
+    alu_imm(asm, 0, Rm::R(RSI), 16);
+    mov_r_imm(asm, RDI, 2, false);
+    mov_r_imm(asm, RAX, 1, false);
+    x86mac::kernel(asm, 1); // write
+    mov_r_imm(asm, RDI, 134, false);
+    emit_exit(asm);
+}
+
 /// At the start of a program that can write to a pipe or connection, as every one that
 /// prints: `SIGPIPE` is ignored. Every printing program has this, so it is short.
 pub(crate) fn emit_ignore_sigpipe(asm: &mut Asm, uses: &Uses) {

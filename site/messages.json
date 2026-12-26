@@ -9,7 +9,7 @@
  },
  {
   "program": "import \"std/query.vow\";\n\nconst SHOP: Str = \"\"\"\ncreate table users(id integer primary key, email text not null, name text);\n\"\"\";\n\nfn shop() -> query.Schema { query.sqlite(SHOP) }\n\nproc rename(ref c: sql.Conn, id: i64, name: Str) -> sql.Count {\n  query.exec(c, shop(), \"update users set nme = ? where id = ?\", query.int(query.text(query.none(), name), id))\n}",
-  "message": "prog.vow:10:43: error[E2035]: `nme`: the table has no such column; it has id, email, name\n   |\n10 |   query.exec(c, shop(), \"update users set nme = ? where id = ?\", query.int(query.text(query.none(), name), id))\n   |                                           ^^^\n  = used at prog.vow:10:111"
+  "message": "prog.vow:10:43: error[E2035]: `nme`: the table has no such column; it has id, email, name\n   |\n10 |   query.exec(c, shop(), \"update users set nme = ? where id = ?\", query.int(query.text(query.none(), name), id))\n   |                                           ^^^"
  },
  {
   "program": "fn largest(a: i64, b: i64) -> i64 {\n  if a < b { return b; }\n  a\n}",
@@ -21,7 +21,7 @@
  },
  {
   "program": "fn area(side: i64) -> i64 { square(side) }\nfn square(n: i64) -> i64 { n * n }",
-  "message": "prog.vow:1:29: error[E1001]: unknown name: expected a local variable or a global declared earlier, found `square`\n  |\n1 | fn area(side: i64) -> i64 { square(side) }\n  |                             ^^^^^^\n  = `square` is declared further down in this file; move its declaration up, before this one"
+  "message": "prog.vow:1:29: error[E1001]: unknown name: expected a local variable or a global declared earlier, found `square`\n  |\n1 | fn area(side: i64) -> i64 { square(side) }\n  |                             ^^^^^^\n  = `square` is declared further down in this file; move its declaration up, before this one; `fn`s that call each other go in one group, each with a measure: `rec { fn .. decreases n { .. } fn .. }`"
  },
  {
   "program": "type Shape { dot, square(side: i64) }\nfn unit() -> Shape { square(1) }",
@@ -190,6 +190,10 @@
  {
   "program": "import \"std/order.vow\";\n\n// `b` is taken first, and then `a`, whose level is lower.\nproc both(ref a: order.Lock(i64, 1), ref b: order.Lock(i64, 2)) -> i64 {\n  order.run(\n    0, proc(u, turn) => order.use(turn, b, 0, proc(y, u, turn) => {\n      let back(r, turn) = order.use(turn, a, 0, proc(x, u, turn) => order.Did.did(x, x, turn));\n      order.Did.did(y, r, turn)\n    }),\n  )\n}",
   "message": "prog.vow:7:94: error[E2035]: the arithmetic solver could not prove `k <= level`, argument 10 of `order.use`, which was left out\n  |\n7 |       let back(r, turn) = order.use(turn, a, 0, proc(x, u, turn) => order.Did.did(x, x, turn));\n  |                                                                                              ^\n  = this fact is false: `3 <= 1` computes to `false`; change the values or the statement"
+ },
+ {
+  "program": "import \"std/order.vow\";\n\n// All jobs are sent before the first result is read.\nproc run(\n  results: order.Receiver(i64, 1, 0, 0), jobs: order.Sender(i64, 4, 3, 1), turn: order.Turn(5)\n) -> order.Turn(0) {\n  for i in 0..100 { match order.send(jobs, turn, i) { sent => Unit.unit, refused(x) => Unit.unit } }\n  match order.recv(results, turn) { got(x) => print_line(x), closed => Unit.unit }\n  order.stop(results, order.close(jobs, turn), proc(x) => Unit.unit)\n}",
+  "message": "prog.vow:8:33: error[E2035]: `order.recv(results, ..)` waits at level 1, and this thread may only wait at a level from 5 on\n  |\n8 |   match order.recv(results, turn) { got(x) => print_line(x), closed => Unit.unit }\n  |                                 ^\n  = it waits until there is a value, so until a thread sends one or gives its sender back: level 1 is the `value` of the channel\n  = meanwhile other threads may wait for this one: for room in the channel of `results` at level 0 and for a value from `jobs` at level 4\n  = hint: `value = 5` or more for the channel of `results` is right if no thread at its other side waits for `jobs`; if one does, the two wait for each other: receive with `order.recv_for`, which waits for a limited time, or let another thread have `jobs` (`order.start`); `order.pool` sends, works and reads on threads of their own\n  = if `results` and `jobs` lead to the same thread, and the two go back and forth, no levels are right for both: let one ask with `order.ask` and the other one answer (`order.requests`), or `order.call` a server of `order.serve`"
  },
  {
   "program": "proc main() {\n  let s = $\"{6 * 7}\";\n  Str.drop(s);\n  Str.drop(s);\n}",

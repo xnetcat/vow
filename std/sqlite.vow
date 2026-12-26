@@ -746,7 +746,14 @@ proc sqlite.pragma_of(st: sqlite.State, name: Str, value: Str) -> sqlite.Said {
       st, low, value, proc(ref p) => p.m.room,
       proc(p, n) => p with {
         m = p.m with {
-          room = std.max(16, if n < 0 { i64.div(-n * 1024, std.max(p.m.size, 1)) } else { n }),
+          room = std.max(
+            16,
+            if n < 0 {
+              i64.div(std.max(n, -8796093022208) * -1024, std.max(p.m.size, 1))
+            } else {
+              n
+            },
+          ),
         },
       },
     )

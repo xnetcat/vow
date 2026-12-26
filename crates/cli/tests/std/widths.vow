@@ -1,0 +1,166 @@
+// The numbers of a fixed width: `std/u8.vow` to `std/usize.vow`, `std/u64.vow` and `std/i128.vow`. The products and quotients of 128 bits are
+// those that Python calculates.
+import "std/i128.vow";
+import "std/i16.vow";
+import "std/i32.vow";
+import "std/i8.vow";
+import "std/option.vow";
+import "std/u16.vow";
+import "std/u32.vow";
+import "std/u64.vow";
+import "std/u8.vow";
+import "std/usize.vow";
+
+proc wraps(x: i64) -> Bool {
+  i64.and(u8.wrap(x) -% x, 255) == 0 && i64.and(i8.wrap(x) -% x, 255) == 0 && i64.and(u16.wrap(x) -% x, 65535) == 0
+    && i64.and(i16.wrap(x) -% x, 65535) == 0 && i64.and(u32.wrap(x) -% x, 4294967295) == 0 && i64.and(i32.wrap(x) -% x, 4294967295) == 0
+}
+
+proc swaps(x: i64) -> Bool {
+  let a = u32.wrap(x);
+  let b = u16.wrap(x);
+  u32.swap(u32.swap(a)) == a && u16.swap(u16.swap(b)) == b && u64.swap(u64.swap(u64.of_bits(x))).bits == x
+    && u64.swap(u64.of_bits(a)).bits == i64.shl(u32.swap(a), 32) && u32.turn(u32.turn(a, 5), 27) == a && u32.turn(a, 0) == a
+}
+
+// `a == q * b + r`, and `r` is less than `b`.
+proc division(x: i64, y: i64) -> Bool where y != 0 {
+  let a = u64.of_bits(x);
+  let b = u64.of_bits(y);
+  let q = u64.div(a, b);
+  let r = u64.rem(a, b);
+  match u64.try_mul(q, b) { none => false, some(p) => match u64.try_add(p, r) { none => false, some(all) => all == a && u64.lt(r, b) } }
+}
+
+proc text(x: i64) -> Bool {
+  let s = u64.show(u64.of_bits(x));
+  let good = match u64.parse(s) { some(y) => y.bits == x, none => false };
+  Str.drop(s);
+  good
+}
+
+
+proc test.ends() -> Bool {
+  u8.sat(-1) == 0 && u8.sat(256) == 255 && i8.sat(-129) == -128 && i8.sat(128) == 127 && i8.wrap(128) == -128 && i8.wrap(-129) == 127
+    && u16.sat(65536) == 65535 && i16.wrap(32768) == -32768 && i16.sat(-9223372036854775808) == -32768 && u32.wrap(-1) == 4294967295
+    && i32.wrap(2147483648) == -2147483648 && i32.sat(9223372036854775807) == 2147483647 && usize.sat(-5) == 0
+    && u16.swap(4660) == 13330 && u32.swap(305419896) == 2018915346 && u64.swap(u64.of(72623859790382856)).bits == 578437695752307201
+    && u32.turn(2147483649, 1) == 3
+}
+
+proc test.checks() -> Bool {
+  option.is_some(u8.check(255)) && !option.is_some(u8.check(256)) && !option.is_some(i16.check(32768)) && !option.is_some(usize.check(-1))
+    && option.is_some(i32.check(-2147483648)) && !option.is_some(u32.check(4294967296))
+}
+
+proc none(s: Str) -> Bool {
+  let good = !option.is_some(u64.parse(s));
+  Str.drop(s);
+  good
+}
+
+proc test.no_u64() -> Bool {
+  let most = u64.max();
+  none("") && none("-1") && none("1x") && none("18446744073709551616") && none("99999999999999999999") && none("184467440737095516150")
+    && !option.is_some(u64.to_i64(most)) && !option.is_some(u64.try_add(most, u64.of(1))) && !option.is_some(u64.try_sub(u64.of(1), most))
+    && !option.is_some(u64.try_mul(u64.of(4294967296), u64.of(4294967296))) && u64.add_wraps(most, u64.of(1)) == u64.of(0)
+    && u64.cmp(most, u64.of(1)) == 1 && u64.cmp(u64.of(1), most) == -1 && u64.le(most, most)
+}
+
+proc said(s: Str, a: Str) -> Str {
+  let r = Str.concat(s, a);
+  Str.drop(a);
+  r
+}
+
+// `a * b`, its quotient and rest by `d`, and the quotient again if it is an `i64`.
+proc product(a: i64, b: i64, d: i64, want: Str) -> Bool {
+  if d == 0 {
+    Str.drop(want);
+    false
+  } else {
+    let p = i128.mul(a, b);
+    let parts(q, r) = i128.div_rem(p, d);
+    let s = said(Str.push(i128.show(p), ' '), i128.show(q));
+    let s = said(Str.push(std.push_i64(Str.push(s, ' '), r), ' '), match i128.mul_div(a, b, d) { some(x) => Str.from_i64(x), none => "none" });
+    let good = Str.eq(s, want);
+    if !good { print_line(s); }
+    Str.drop(s);
+    Str.drop(want);
+    good
+  }
+}
+
+proc test.like_python() -> Bool {
+  product(-9223372036854775808, -9223372036854775808, -9223372036854775808, "85070591730234615865843651857942052864 -9223372036854775808 0 -9223372036854775808")
+    && product(-9223372036854775808, -9223372036854775808, -1, "85070591730234615865843651857942052864 -85070591730234615865843651857942052864 0 none")
+    && product(-9223372036854775808, 9223372036854775807, 9223372036854775807, "-85070591730234615856620279821087277056 -9223372036854775808 0 -9223372036854775808")
+    && product(9223372036854775807, 9223372036854775807, 9223372036854775807, "85070591730234615847396907784232501249 9223372036854775807 0 9223372036854775807")
+    && product(-9223372036854775808, 1, -1, "-9223372036854775808 9223372036854775808 0 none")
+    && product(9223372036854775807, 1000000, 3000000, "9223372036854775807000000 3074457345618258602 1000000 3074457345618258602")
+    && product(0, 5, -3, "0 0 0 0")
+    && product(4294967296, 4294967296, 7, "18446744073709551616 2635249153387078802 2 2635249153387078802")
+    && product(-2097466613960149, 4110745864412681, -193003359774627, "-8622152209080351782289424249469 44673586092742488 -102009396997493 44673586092742488")
+    && product(3, 12765, -10, "38295 -3829 5 -3829")
+    && product(-9223372036854775808, 874775021789851480, -76445725948157208, "-8068375474515543335293851185016995840 105543840083188309096 -51721694312631872 none")
+    && product(-1, -5477701715431421218, 215658, "5477701715431421218 25399946746382 171862 25399946746382")
+    && product(-347980009937560259, -1, -239351438, "347980009937560259 -1453845495 79488449 -1453845495")
+    && product(71764215075343186, 96, 4611686018427387905, "6889364647232945856 1 2277678628805557951 1")
+    && product(-10, -3946, -149581444677310, "39460 0 39460 0")
+    && product(9223372036854775807, -1, 9223372036854775807, "-9223372036854775807 -1 0 -1")
+    && product(1, 1000000000000000000, -3638306, "1000000000000000000 -274853187170 265980 -274853187170")
+    && product(-9223372036854775807, 3463532723898967196, 3, "-31945450874341186904009378927427427172 -10648483624780395634669792975809142390 -2 none")
+    && product(3, -810920456329041002, -10, "-2432761368987123006 243276136898712300 -6 243276136898712300")
+    && product(913, 3, 225958985167828310, "2739 0 2739 0")
+    && product(39579505, 477101744005, 1, "18883450862354617525 18883450862354617525 0 none")
+    && product(3, -1, -10, "-3 0 -3 0")
+    && product(-11137690559, -1006248169212727, 479358323, "11207280734251623970544393 23379756221008858 431519259 23379756221008858")
+    && product(1, 417679262, 1000000000000000000, "417679262 0 417679262 0")
+}
+
+// `a * b - a * b == 0`, and `2^126 + 2^126` is no `i128`.
+proc sums(a: i64, b: i64) -> Bool {
+  let p = i128.mul(a, b);
+  let large = i128.mul(-9223372036854775808, -9223372036854775808);
+  let least = i128.sub_wraps(i128.sub_wraps(i128.of(0), large), large);
+  let zero = match i128.try_sub(p, p) { some(x) => i128.to_i64(x), none => option.Option.none(i64) };
+  let twice = match i128.try_add(p, p) { some(x) => x == i128.add_wraps(p, p) && x == i128.sub_wraps(p, i128.sub_wraps(i128.of(0), p)), none => false };
+  option.or(zero, 1) == 0 && (twice || i64.shr_s(p.high, 62) != i64.shr_s(p.high, 63)) && !option.is_some(i128.try_add(large, large))
+    && !option.is_some(i128.try_sub(least, i128.of(1))) && i128.lt(least, p) && !i128.lt(p, p) && i128.lt(p, i128.add_wraps(p, i128.of(1)))
+}
+
+// 2^127 is no `i128`, as 2^63 is no `i64`: the quotient is the least number again.
+proc test.the_least_by_minus_one() -> Bool {
+  let half = i128.mul(-9223372036854775808, -9223372036854775808);
+  let least = i128.sub_wraps(i128.sub_wraps(i128.of(0), half), half);
+  let parts(q, r) = i128.div_rem(least, -1);
+  let parts(next, rest) = i128.div_rem(i128.add_wraps(least, i128.of(1)), -1);
+  let small = -9223372036854775808;
+  q == least && r == 0 && next == i128.sub_wraps(i128.of(-1), least) && rest == 0 && i64.div(small, -1) == small && i64.rem(small, -1) == 0
+}
+
+// The ends, and numbers of all sizes.
+fn number(i: i64) -> i64 {
+  match i {
+    0 => 0,
+    1 => 1,
+    2 => -1,
+    3 => 9223372036854775807,
+    4 => -9223372036854775808,
+    5 => 10,
+    6 => 4294967296,
+    7 => -9223372036854775807,
+    _ => i64.shr_s(i64.xor(i, i64.shl(i, 17)) *% -7046029254386353131, i64.and(i *% 7, 63)),
+  }
+}
+
+proc test.many_numbers() -> Bool {
+  for i in 0..60 with good: Bool = true {
+    let x = number(i);
+    let one = wraps(x) && swaps(x) && text(x);
+    for k in 0..60 with good: Bool = good && one {
+      let y = number(k);
+      good && sums(x, y) && (if y != 0 { division(x, y) } else { true })
+    }
+  }
+}

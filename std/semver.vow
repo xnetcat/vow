@@ -365,11 +365,11 @@ fn semver.before_next(
   rules: vec.Vec(semver.Rule), group: i64, n: i64, major: i64, minor: i64, patch: i64
 ) -> vec.Vec(semver.Rule) {
   if n <= 1 {
-    semver.and(rules, group, semver.Than.less, major + 1, 0, 0, "0")
+    semver.and(rules, group, semver.Than.less, std.sat_add(major, 1), 0, 0, "0")
   } else if n == 2 {
-    semver.and(rules, group, semver.Than.less, major, minor + 1, 0, "0")
+    semver.and(rules, group, semver.Than.less, major, std.sat_add(minor, 1), 0, "0")
   } else {
-    semver.and(rules, group, semver.Than.less, major, minor, patch + 1, "0")
+    semver.and(rules, group, semver.Than.less, major, minor, std.sat_add(patch, 1), "0")
   }
 }
 

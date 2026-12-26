@@ -2588,7 +2588,7 @@ rec {
         let k = sqlite.int_of(v);
         if !sqlite.is_int(v) {
           sqlite.Coded.coded(b, sqlite.Code.lit(sql.Value.clone(v)))
-        } else if k - 1 in 0..vec.len(items) {
+        } else if k in 1..=vec.len(items) {
           sqlite.Coded.coded(b, sqlite.Code.clone(items[k - 1]))
         } else {
           sqlite.Coded.coded(
@@ -2728,7 +2728,9 @@ rec {
     ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder,
     ref v: vec.Vec(sqlite.Item), k: i64
   ) -> sqlite.Coded {
-    loop (i: i64 = 0, left: i64 = k - 1, b: sqlite.Binder = b) -> sqlite.Coded where 0 <= i {
+    loop (
+      i: i64 = 0, left: i64 = if 0 < k { k - 1 } else { -1 }, b: sqlite.Binder = b
+    ) -> sqlite.Coded where 0 <= i {
       if i < vec.len(v) && 0 <= left {
         let many = match v[i] {
           star => true,

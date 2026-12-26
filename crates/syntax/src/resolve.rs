@@ -14,6 +14,7 @@ use crate::foreign::{self, Declared};
 use crate::habits::instead_of_name;
 use crate::hoist;
 use crate::implied;
+use crate::interfaces;
 use crate::lexer;
 use crate::made;
 use crate::notes::Noted;
@@ -28,8 +29,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use vow_core::builtins::*;
 use vow_core::{
-    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Form, Lends, Link, LoopVar, Motive, Mult, Name, Param,
-    RecDecl, Rounds, Run, Span, Term, TermRef, TypeConstDecl,
+    Arith, Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Form, Lends, Link, LoopVar, Motive, Mult, Name,
+    Overflow, Param, RecDecl, Rounds, Run, Span, Term, TermRef, TypeConstDecl,
 };
 
 fn name(s: &str) -> Name {
@@ -109,6 +110,8 @@ pub(crate) struct File<'a> {
     pub src: &'a str,
     pub vis: Vis<'a>,
     pub allow_builtin: bool,
+    /// Set for a function that an interface or an instance stands for.
+    pub own: Option<&'a interfaces::Own>,
 }
 
 pub(crate) fn resolve_items(
@@ -119,9 +122,10 @@ pub(crate) fn resolve_items(
     derived: &mut Vec<Derived>,
     diags: &mut Vec<Diag>,
 ) -> Vec<Decl> {
-    let File { src, vis, allow_builtin } = file;
+    let File { src, vis, allow_builtin, own: members } = file;
     let mut out = Vec::new();
-    let mut later: HashMap<String, bool> = items.iter().flat_map(|i| declared(i).into_iter().map(move |n| (n, is_proc(i)))).collect();
+    let mut later: HashMap<String, Option<FnKind>> =
+        items.iter().flat_map(|i| declared(i).into_iter().map(move |n| (n, function_kind(i)))).collect();
     for item in items {
         for n in declared(&item) {
             later.remove(&n);
@@ -131,7 +135,10 @@ pub(crate) fn resolve_items(
             Item::Failed(None) => {}
             Item::Group(mut members, span) => {
                 let before = diags.len();
-                let own = implied::complete(&mut members.iter_mut().collect::<Vec<_>>(), globals, vis, &later, notes.at(src), diags);
+                for d in &mut members {
+                    open(globals, d, vis, &later, diags);
+                }
+                let own = implied::complete(&mut members.iter_mut().collect::<Vec<_>>(), globals, vis, &later, notes.at(src), None, diags);
                 let tests: Vec<_> = members.iter().filter_map(|d| tested(globals, d, vis)).collect();
                 with_services(globals, &mut members, src, vis, &later, diags);
                 let mut r = Resolver {
@@ -144,6 +151,7 @@ pub(crate) fn resolve_items(
                     size: false,
                     signature: None,
                     later: &later,
+                    lemmas: members.iter().filter_map(lemma).collect(),
                     diags,
                 };
                 // Every member is declared before the first body is read. A signature that
@@ -160,8 +168,14 @@ pub(crate) fn resolve_items(
                     out.extend(property(globals, d, file, derived, diags));
                 }
             }
+            Item::Decl(d) if matches!(*d, ast::Decl::Interface { .. }) => out.extend(interface(globals, *d, file, &later, diags)),
+            Item::Decl(d) if matches!(*d, ast::Decl::Instance(_)) => {
+                let ast::Decl::Instance(i) = *d else { continue };
+                out.extend(instance(globals, &i, file, &later, diags));
+            }
             Item::Decl(mut d) if matches!(*d, ast::Decl::Service { .. }) => {
-                let own = implied::complete(&mut [&mut *d], globals, vis, &later, notes.at(src), diags);
+                open(globals, &mut d, vis, &later, diags);
+                let own = implied::complete(&mut [&mut *d], globals, vis, &later, notes.at(src), None, diags);
                 let ast::Decl::Service { name, params, ops, span } = *d else { continue };
                 globals.insert_operations(name.name.clone(), own);
                 let before = diags.len();
@@ -206,6 +220,9 @@ pub(crate) fn resolve_items(
             Item::Decl(mut d) => {
                 let before = diags.len();
                 let ty = derive::type_info(&d).map(|(n, i)| (n.to_string(), i));
+                if members.is_none() {
+                    open(globals, &mut d, vis, &later, diags);
+                }
                 // A `derive` of the program gets the type as it is written.
                 let written = match &*d {
                     ast::Decl::Data { derives, attrs, .. } if !attrs.is_empty() || derives.iter().any(|w| !made::is_built_in(&w.name)) => {
@@ -213,9 +230,10 @@ pub(crate) fn resolve_items(
                     }
                     _ => None,
                 };
-                let own = implied::complete(&mut [&mut *d], globals, vis, &later, notes.at(src), diags);
+                let own = implied::complete(&mut [&mut *d], globals, vis, &later, notes.at(src), members, diags);
                 // Its conditions are known as such now.
                 let read_with = derive::read_with(&d, &|n| globals.type_info(n, vis));
+                let layers = derive::layers(&d, &|n| globals.refines(n).map(str::to_string));
                 let words = match &*d {
                     ast::Decl::Data { derives, refines, .. } if *refines || !derives.is_empty() => Some((d.clone(), derives.clone())),
                     _ => None,
@@ -233,6 +251,7 @@ pub(crate) fn resolve_items(
                     size: false,
                     signature: None,
                     later: &later,
+                    lemmas: lemma(&d).into_iter().collect(),
                     diags,
                 };
                 if let Some(decl) = r.decl(*d) {
@@ -241,7 +260,10 @@ pub(crate) fn resolve_items(
                     }
                 }
                 globals.insert_own(own);
-                if let Some((n, i)) = ty {
+                if let Some((n, mut i)) = ty {
+                    if let Some(shape) = &mut i.shape {
+                        shape.layers = layers;
+                    }
                     globals.insert_type(n, derive::TypeInfo { read_with, ..i });
                 }
                 if let Some(d) = test.filter(|_| diags.len() == before) {
@@ -300,6 +322,113 @@ pub(crate) fn resolve_items(
     out
 }
 
+/// Writes out what `d` asks of its types, and remembers it for calls of `d`.
+fn open(globals: &mut Globals, d: &mut ast::Decl, vis: Vis, later: &HashMap<String, Option<FnKind>>, diags: &mut Vec<Diag>) {
+    let env = interfaces::Env { globals, vis, later: &|n| later.contains_key(n) };
+    let Some((name, bounds)) = interfaces::open(d, &env, diags) else { return };
+    let bounds = Rc::new(bounds);
+    if let ast::Decl::Fn { decreases: Some(_), .. } = d {
+        globals.bounds.entry(unfold_name(&name)).or_insert(bounds.clone());
+    }
+    globals.bounds.entry(name).or_insert(bounds);
+}
+
+/// The declarations of a function that an interface or an instance stands for.
+fn made(globals: &mut Globals, made: interfaces::Made, bounds: interfaces::Bounds, file: File, diags: &mut Vec<Diag>) -> Vec<Decl> {
+    if let ast::Decl::Fn { name, .. } = &made.decl {
+        globals.bounds.entry(name.name.clone()).or_insert(Rc::new(bounds));
+    }
+    let file = File { own: Some(&made.own), ..file };
+    resolve_items(globals, vec![Item::Decl(Box::new(made.decl))], file, &mut Noted::default(), &mut Vec::new(), diags)
+}
+
+fn interface(globals: &mut Globals, d: ast::Decl, file: File, later: &HashMap<String, Option<FnKind>>, diags: &mut Vec<Diag>) -> Vec<Decl> {
+    let ast::Decl::Interface { name, params, bounds, members, .. } = d else { return Vec::new() };
+    let known = |n: &str| later.contains_key(n);
+    let mut out = Vec::new();
+    if globals.interfaces.contains_key(&name.name)
+        || (!file.allow_builtin && globals.reserved_prefix(&name.name).is_some())
+        || has_underscore_segment(&name.name)
+    {
+        let message = format!("invalid name for an interface: expected a new one outside those of the library, found `{}`", name.name);
+        diags.push(Diag::new(codes::DUPLICATE_DECL, name.span, message));
+        return out;
+    }
+    let before = diags.len();
+    let env = interfaces::Env { globals, vis: file.vis, later: &known };
+    let Some(mut opened) = interfaces::declare(&name, &params, &bounds, &members, &env, diags) else {
+        globals.interfaces.insert(name.name, Rc::new(interfaces::Interface::failed(file.vis.file)));
+        return out;
+    };
+    for m in &members {
+        let env = interfaces::Env { globals, vis: file.vis, later: &known };
+        let Some((function, asks)) = opened.member(m, &env, later, diags) else { break };
+        if let Some((function, asks)) = opened.default(m) {
+            let mut decls = made(globals, function, asks, file, diags);
+            for f in decls.iter_mut().filter_map(|d| if let Decl::Fn(f) = d { Some(f) } else { None }) {
+                f.member = Some(vow_core::MemberOf { of: None, member: format!("{}.{}", name.name, m.name.name).into() });
+            }
+            out.extend(decls);
+        }
+        let member = function.member();
+        out.extend(made(globals, function, asks, file, diags));
+        opened.add(member);
+        // Each would report the same names, and the type of the parameter that stands for the member
+        // those of its own once more.
+        if diags.len() > before {
+            let new = diags.split_off(before);
+            let same = |o: &Diag, d: &Diag| o.message == d.message && (o.span == d.span || d.span == name.span);
+            for (i, d) in new.iter().enumerate() {
+                let again = new.iter().enumerate().any(|(k, o)| same(o, d) && (o.span != d.span || k < i));
+                diags.extend((!again).then(|| d.clone()));
+            }
+            break;
+        }
+    }
+    let (name, interface) = opened.done(diags.len() == before);
+    globals.interfaces.insert(name, Rc::new(interface));
+    out
+}
+
+fn instance(
+    globals: &mut Globals,
+    i: &ast::Instance,
+    file: File,
+    later: &HashMap<String, Option<FnKind>>,
+    diags: &mut Vec<Diag>,
+) -> Vec<Decl> {
+    let known = |n: &str| later.contains_key(n);
+    let mut out = Vec::new();
+    let env = interfaces::Env { globals, vis: file.vis, later: &known };
+    let before = diags.len();
+    let members = interfaces::members(i, &env, diags);
+    let declared = interfaces::Declared { file: file.vis.file, good: diags.len() == before };
+    let known = globals.instances.entry((i.interface.name.clone(), i.of.name.clone())).or_insert(declared);
+    known.good |= declared.good;
+    let before = diags.len();
+    for mut m in members {
+        open(globals, &mut m.decl, file.vis, later, diags);
+        // Once, and not for every member.
+        if diags.len() > before {
+            break;
+        }
+        let ast::Decl::Fn { name, .. } = &m.decl else { continue };
+        globals.members.insert(name.name.clone(), m.note.clone());
+        let bounds = globals.bounds.get(&name.name).map(|b| (**b).clone()).unwrap_or_default();
+        let (name, member) = (name.name.clone(), m.member().map(|k| k.full().to_string()));
+        let mut decls = made(globals, m, bounds, file, diags);
+        for d in &mut decls {
+            if let (Decl::Fn(f), Some(member)) = (d, &member) {
+                if *f.name == *name {
+                    f.member = Some(vow_core::MemberOf { of: Some(i.of.name.as_str().into()), member: member.as_str().into() });
+                }
+            }
+        }
+        out.extend(decls);
+    }
+    out
+}
+
 /// Makes parameters of the services in `decls`, which are one declaration or a group, and
 /// remembers what each needs.
 fn with_services(
@@ -307,7 +436,7 @@ fn with_services(
     decls: &mut [ast::Decl],
     src: &str,
     vis: Vis,
-    later: &HashMap<String, bool>,
+    later: &HashMap<String, Option<FnKind>>,
     diags: &mut Vec<Diag>,
 ) {
     let own: Vec<_> = decls.iter().filter_map(|d| services::needs_of(d, src)).collect();
@@ -374,14 +503,18 @@ fn declared(item: &Item) -> Vec<String> {
     with_ctors(name, ctors)
 }
 
-/// Whether `item` declares procs.
-fn is_proc(item: &Item) -> bool {
+/// Whether `item` declares procs or `fn`s, if either.
+fn function_kind(item: &Item) -> Option<FnKind> {
+    let of = |d: &ast::Decl| match d {
+        ast::Decl::Fn { kind, .. } => Some(*kind),
+        ast::Decl::Foreign { what: Declared::Proc { .. }, .. } => Some(FnKind::Proc),
+        _ => None,
+    };
     match item {
-        Item::Group(..) => true,
-        Item::Decl(d) => {
-            matches!(&**d, ast::Decl::Fn { kind: FnKind::Proc, .. } | ast::Decl::Foreign { what: Declared::Proc { .. }, .. })
-        }
-        Item::Failed(h) => matches!(h, Some(Header { kind: HeaderKind::Fn { kind: FnKind::Proc, .. }, .. })),
+        Item::Group(members, _) => members.first().and_then(of),
+        Item::Decl(d) => of(d),
+        Item::Failed(Some(Header { kind: HeaderKind::Fn { kind, .. }, .. })) => Some(*kind),
+        Item::Failed(_) => None,
     }
 }
 
@@ -391,7 +524,12 @@ fn declared_by(d: &ast::Decl) -> Vec<String> {
         ast::Decl::Service { name, ops, .. } => {
             with_ctors(&name.name, ops.iter().filter(|o| o.real.is_some()).map(|o| o.name.name.as_str()).collect())
         }
-        ast::Decl::Fn { name, .. } | ast::Decl::Extern { name, .. } | ast::Decl::TypeConst { name, .. } | ast::Decl::Axiom { name, .. } => {
+        ast::Decl::Instance(_) => Vec::new(),
+        ast::Decl::Fn { name, .. }
+        | ast::Decl::Extern { name, .. }
+        | ast::Decl::TypeConst { name, .. }
+        | ast::Decl::Axiom { name, .. }
+        | ast::Decl::Interface { name, .. } => {
             vec![name.name.clone()]
         }
         ast::Decl::Foreign { name, what: Declared::Struct(c), .. } => with_ctors(&name.name, vec![&c.name.name]),
@@ -446,10 +584,21 @@ fn register_header(globals: &mut Globals, h: Header, file: u32) {
             }
         }
         HeaderKind::TypeConst { params } => globals.insert(h.name, GlobalKind::TypeConst { params }, file),
+        HeaderKind::Interface => {
+            globals.interfaces.entry(h.name).or_insert(Rc::new(interfaces::Interface::failed(file)));
+        }
         HeaderKind::Service => {
             globals.services.insert(h.name.clone(), Rc::new(services::Service::failed()));
             globals.insert(h.name, GlobalKind::Proc { params: 0 }, file)
         }
+    }
+}
+
+/// The name of the lemma that `d` gets for its measure.
+fn lemma(d: &ast::Decl) -> Option<String> {
+    match d {
+        ast::Decl::Fn { kind: FnKind::Total, name, decreases: Some(_), constant: false, .. } => Some(unfold_name(&name.name)),
+        _ => None,
     }
 }
 
@@ -485,7 +634,9 @@ struct Resolver<'a> {
     /// The function whose signature this is: it can mention everything but itself.
     signature: Option<String>,
     /// The names that this file declares after the current declaration.
-    later: &'a HashMap<String, bool>,
+    later: &'a HashMap<String, Option<FnKind>>,
+    /// The lemmas `f.unfold` of the functions that are being declared, which are there after them.
+    lemmas: Vec<String>,
     diags: &'a mut Vec<Diag>,
 }
 
@@ -498,6 +649,22 @@ const MAX_NOTED: usize = 50;
 impl<'a> Resolver<'a> {
     fn error(&mut self, code: &'static str, span: Span, message: String) {
         self.diags.push(Diag::new(code, span, message));
+    }
+
+    /// What `op` stands for when it is `+`, `-` or `*` in a file where these do not wrap.
+    fn arithmetic(&self, op: BinOp) -> Option<Form> {
+        let prove = match self.globals.overflow(self.vis.file) {
+            Overflow::Prove => true,
+            Overflow::Trap => false,
+            Overflow::Wrap => return None,
+        };
+        let op = match op {
+            BinOp::Add => Arith::Add,
+            BinOp::Sub => Arith::Sub,
+            BinOp::Mul => Arith::Mul,
+            _ => return None,
+        };
+        Some(Form::Arith { op, prove })
     }
 
     fn insert(&mut self, n: String, kind: GlobalKind) {
@@ -531,7 +698,13 @@ impl<'a> Resolver<'a> {
                 format!("invalid declaration name: expected a name without a `_` segment, found `{}`", id.name),
             );
             false
-        } else if let Some(prefix) = self.globals.reserved_prefix(&id.name) {
+        } else if let Some(i) = interfaces::operated(self.globals, &id.name) {
+            let message = format!("`{}` would hide what `{i}` gives the operators: expected another name, or `by derive` in that instance after this function, found a second one", id.name);
+            self.error(codes::INSTANCE_HIDDEN, id.span, message);
+            false
+        } else if let Some(prefix) =
+            self.globals.reserved_prefix(&id.name).filter(|_| !self.allow_builtin && !self.globals.is_member(&id.name))
+        {
             let prefix = prefix.to_string();
             self.error(
                 codes::RESERVED_PREFIX,
@@ -669,7 +842,20 @@ impl<'a> Resolver<'a> {
         }
         let host = if export { Some("an `export`") } else { None };
         let lends = self.lends(lends.as_ref(), &params, host);
-        Some(FnDecl { kind, name: name(&id.name), params: core_params, ret, lends, body, export, decreases, ends, constant, span })
+        Some(FnDecl {
+            kind,
+            name: name(&id.name),
+            params: core_params,
+            ret,
+            lends,
+            body,
+            export,
+            decreases,
+            ends,
+            constant,
+            member: None,
+            span,
+        })
     }
 
     /// Reports the first part of the value `e` of the constant `name` that is not known before the program
@@ -754,7 +940,7 @@ impl<'a> Resolver<'a> {
                 Some(Decl::Data(DataDecl { name: name(&id.name), params: core_params, sort, ctors: core_ctors, span }))
             }
             // `resolve_items` has replaced it.
-            ast::Decl::Service { .. } | ast::Decl::Foreign { .. } => None,
+            ast::Decl::Service { .. } | ast::Decl::Interface { .. } | ast::Decl::Instance(_) | ast::Decl::Foreign { .. } => None,
             ast::Decl::Fn { .. } => {
                 let ok = self.declare_function(&d);
                 self.function(d, ok).map(Decl::Fn)
@@ -864,10 +1050,9 @@ impl<'a> Resolver<'a> {
         if path == "_" {
             return Head::Underscore;
         }
-        if !path.contains('.') || path.starts_with('%') {
-            if let Some(i) = self.lookup(path) {
-                return Head::Local(i);
-            }
+        // The only name with a dot that a local has is that of a member for a type parameter.
+        if let Some(i) = self.lookup(path) {
+            return Head::Local(i);
         }
         match path.strip_prefix("%.").unwrap_or(path) {
             SPECIAL_EQ => return Head::Special(SPECIAL_EQ, 3),
@@ -948,8 +1133,17 @@ impl<'a> Resolver<'a> {
         if self.diags.len() > MAX_NOTED {
             return;
         }
-        let note = if self.later.contains_key(path) {
-            let group = if self.later[path] { "; procs that call each other go in one group, `rec { proc .. proc .. }`" } else { "" };
+        let note = if self.lemmas.iter().any(|n| n == path) {
+            let whole = if self.lemmas.len() == 1 { "function whose body it is about" } else { "group" };
+            format!("hint: `{path}` is there after the {whole}: a proof that needs it goes there")
+        } else if self.later.contains_key(path) {
+            let group = match self.later[path] {
+                Some(FnKind::Proc) => "; procs that call each other go in one group, `rec { proc .. proc .. }`",
+                Some(FnKind::Total) => {
+                    "; `fn`s that call each other go in one group, each with a measure: `rec { fn .. decreases n { .. } fn .. }`"
+                }
+                None => "",
+            };
             format!("`{path}` is declared further down in this file; move its declaration up, before this one{group}")
         } else if let Some(hint) = instead_of_name(path) {
             hint.to_string()
@@ -1164,13 +1358,17 @@ impl<'a> Resolver<'a> {
             Head::Global(GlobalKind::Proc { params }) => {
                 let a = self.args(&g0.args);
                 let head = if a.len() != params as usize {
+                    // Neither says anything of the parameters that are not written.
+                    let marks = g0.args.iter().filter(|a| interfaces::is_mark(a)).count();
+                    let hidden = self.globals.bounds(path, self.vis).map_or(0, |b| b.len());
                     self.error(
                         codes::PROC_ARITY,
                         g0.span,
                         format!(
-                            "proc `{path}` must be called with all its arguments: expected exactly {params}, \
+                            "proc `{path}` must be called with all its arguments: expected exactly {}, \
                              found {}",
-                            a.len()
+                            params as usize - hidden,
+                            a.len() - marks
                         ),
                     );
                     hole(g0.span)
@@ -1288,10 +1486,14 @@ impl<'a> Resolver<'a> {
                         }
                         continue;
                     }
+                    if let Some(form) = self.arithmetic(*op) {
+                        acc = Rc::new(Term::ByType { form, args: [acc, rhs], span: s });
+                        continue;
+                    }
                     let (f, a, b) = match op {
-                        BinOp::Add => (I64_ADD, acc, rhs),
-                        BinOp::Sub => (I64_SUB, acc, rhs),
-                        BinOp::Mul => (I64_MUL, acc, rhs),
+                        BinOp::Add | BinOp::AddWraps => (I64_ADD, acc, rhs),
+                        BinOp::Sub | BinOp::SubWraps => (I64_SUB, acc, rhs),
+                        BinOp::Mul | BinOp::MulWraps => (I64_MUL, acc, rhs),
                         BinOp::Eq => (I64_EQ, acc, rhs),
                         BinOp::Lt => (I64_LT, acc, rhs),
                         BinOp::Le => (I64_LE, acc, rhs),
@@ -1319,6 +1521,9 @@ impl<'a> Resolver<'a> {
             ExprKind::Neg { op_span, operand } => {
                 let x = self.expr(operand);
                 let zero = Rc::new(Term::Int { value: 0, span: *op_span });
+                if let Some(form) = self.arithmetic(BinOp::Sub) {
+                    return Rc::new(Term::ByType { form, args: [zero, x], span });
+                }
                 app(app(global(I64_SUB, *op_span), zero, span), x, span)
             }
             ExprKind::Not { operand, .. } => {

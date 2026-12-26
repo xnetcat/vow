@@ -148,7 +148,7 @@ impl Check {
 
 /// The name of a type for the lists.
 fn kind(k: i64) -> String {
-    let name = ["any", "int", "real", "text", "blob", "null", "bool", "exact", "big", "time", "uuid", "json", "other"]
+    let name = ["any", "int", "real", "text", "blob", "null", "bool", "exact", "big", "time", "uuid", "json", "other", "span", "list"]
         .get((k & 15) as usize)
         .unwrap_or(&"?");
     format!("{name}{}{}", if k & 16 != 0 { "?" } else { "" }, if k & 96 != 0 { "~" } else { "" })
@@ -224,25 +224,64 @@ fn queries_for_postgres() {
     answers_of("postgres");
 }
 
-/// What the compiler says of wrong calls, with the place in the text of the query: `calls.vow` and `calls.out`.
+/// The queries of a shop, with those that are wrong on purpose.
 #[test]
-fn wrong_calls_say_what_is_wrong() {
+fn queries_of_a_shop() {
+    answers_of("shop_sqlite");
+    answers_of("shop_postgres");
+}
+
+/// `vow check` of a file whose calls are wrong says what its list `.out` has.
+fn says_of_calls(name: &str) {
     let vow = env!("CARGO_BIN_EXE_vow");
-    let ran = run(Command::new(vow).args(["check", "--no-cache", "calls.vow"]).current_dir(file("")), b"");
+    let (source, list) = (format!("{name}.vow"), file(&format!("{name}.out")));
+    let ran = run(Command::new(vow).args(["check", "--no-cache", &source]).current_dir(file("")), b"");
     assert_eq!(ran.status, Some(1), "{}", ran.lossy());
     let out = format!("{}{}", ran.lossy(), String::from_utf8_lossy(&ran.stderr));
     if std::env::var_os("VOW_BLESS").is_some() {
-        std::fs::write(file("calls.out"), &out).expect("write");
+        std::fs::write(&list, &out).expect("write");
     }
-    assert_eq!(out, std::fs::read_to_string(file("calls.out")).unwrap_or_default());
+    assert_eq!(out, std::fs::read_to_string(list).unwrap_or_default());
     // With a cache a program is checked file by file, and what was checked is known the next time. The places are the same.
-    let dir = Dir::new("calls");
-    std::fs::copy(file("calls.vow"), dir.0.join("calls.vow")).expect("copied");
+    let dir = Dir::new(name);
+    std::fs::copy(file(&source), dir.0.join(&source)).expect("copied");
     for time in 1..=2 {
         let cache = dir.0.join("cache");
-        let ran = run(Command::new(vow).args(["check", "calls.vow"]).env("VOW_CACHE_DIR", cache).current_dir(&dir.0), b"");
+        let ran = run(Command::new(vow).args(["check", &source]).env("VOW_CACHE_DIR", cache).current_dir(&dir.0), b"");
         assert_eq!(format!("{}{}", ran.lossy(), String::from_utf8_lossy(&ran.stderr)), out, "run {time} with a cache");
     }
+}
+
+#[test]
+fn wrong_calls_say_what_is_wrong() {
+    says_of_calls("calls");
+}
+
+/// And where: in the literal of the argument, however it is written, and never in the same text elsewhere.
+#[test]
+fn wrong_calls_say_where() {
+    says_of_calls("places");
+}
+
+/// A name that is known and computed has no literal, also when another file has a name like it for the same text.
+#[test]
+fn a_name_of_another_file_is_not_pointed_at() {
+    let dir = Dir::new("names");
+    let query = "select id, nme from t";
+    std::fs::write(dir.0.join("other.vow"), format!("const q: Str = \"{query}\";\nconst far: Str = \"{query}\";\n")).expect("written");
+    let main = format!(
+        "import \"std/query.vow\";\nimport \"other.vow\";
+fn shop() -> query.Schema {{ query.sqlite(\"create table t(id integer primary key, nm text)\") }}
+fn own(n: i64) -> Str {{ if n == 0 {{ \"{query}\" }} else {{ \"\" }} }}
+proc a(ref c: sql.Conn) -> sql.Answer {{ let q = own(0); let r = query.run(c, shop(), q, query.none()); Str.drop(q); r }}
+proc b(ref c: sql.Conn) -> sql.Answer {{ query.run(c, shop(), far, query.none()) }}
+proc main() -> i64 {{ 0 }}\n"
+    );
+    std::fs::write(dir.0.join("main.vow"), &main).expect("written");
+    let ran = run(Command::new(env!("CARGO_BIN_EXE_vow")).args(["check", "--no-cache", "main.vow"]).current_dir(&dir.0), b"");
+    let out = format!("{}{}", ran.lossy(), String::from_utf8_lossy(&ran.stderr));
+    let places: Vec<&str> = out.lines().filter(|l| l.contains("error[E2035]")).filter_map(|l| l.split(": error").next()).collect();
+    assert_eq!(places, ["main.vow:5:86", "other.vow:2:30"], "{out}");
 }
 
 /// The words that std/query/words.vow knows have numbers, which stand in its texts and once more as constants. A word has one number, and
@@ -270,6 +309,8 @@ fn the_words_of_the_query_check() {
         let word = match name {
             "IS_NULL" => "null".into(),
             "NULLS_WORD" => "nulls".into(),
+            "ANY_OF" => "any".into(),
+            "SKIP_WORD" => "skip".into(),
             _ => name.to_lowercase(),
         };
         assert_eq!(words.get(&*word), code.parse().ok().as_ref(), "query.{name}");
@@ -370,11 +411,15 @@ fn of_the_data_there(e: &str, q: &str) -> bool {
         "more than one row returned by a subquery",
         "must not be negative",
         "cannot affect row a second time",
+        "LIKE pattern must not end with escape character",
     ];
     let of = |types: &[&str]| types.iter().any(|t| e.contains(&format!("invalid input syntax for type {t}")));
+    // A text that goes into a column whose type is not known here.
+    let into = q.starts_with("insert") || q.starts_with("update") || q.starts_with("Q insert") || q.starts_with("Q update");
     known.iter().any(|w| e.contains(w))
-        || of(&["date", "timestamp", "uuid", "json"])
-        || q.contains("cast(") && e.contains("invalid input syntax for type")
+        || into && (e.contains("malformed array literal") || of(&["inet"]))
+        || of(&["date", "timestamp", "uuid", "json", "interval"])
+        || (q.contains("cast(") || q.contains("::")) && e.contains("invalid input syntax for type")
 }
 
 /// Random queries that the check accepts, on std/sqlite.vow and the C library, or on the PostgreSQL server at `there`.
@@ -437,6 +482,15 @@ fn random_queries(seeds: std::ops::Range<u64>, each: usize, there: Option<&str>)
         }
         _ => eprintln!("python3 with sqlite3 is not installed: the queries run on std/sqlite.vow alone"),
     }
+    // Each form is among what was accepted, or the run says nothing about it.
+    let forms: &[&str] = if post {
+        &["as w0", "filter (", "distinct from", "is true", " escape ", ")::", "interval '", " ->> ", " for update", " using ", " u0 "]
+    } else {
+        &["as w0", "filter (", "distinct from", "is true", " escape ", " glob ", " collate ", "or ignore", "replace into", " u0 "]
+    };
+    let count = |f: &str| asked.iter().filter(|a| a.query.contains(f)).count();
+    println!("{}", forms.iter().map(|f| format!("{} with `{f}`", count(f))).collect::<Vec<_>>().join(", "));
+    assert!(all < if post { 5000 } else { 1000 } || forms.iter().all(|f| count(f) > 0), "a form is missing");
     println!("{ready:?} until the check was read, {asking:?} with all questions, {:?} with all answers", start.elapsed());
     let mut faults = Vec::new();
     for (by, text) in &both {
@@ -503,6 +557,7 @@ fn seeds() -> std::ops::Range<u64> {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn what_is_accepted_runs() {
     let (good, all) = random_queries(seeds(), 100, None);
     println!("{good} of {all} queries were accepted, and ran");
@@ -511,6 +566,7 @@ fn what_is_accepted_runs() {
 
 /// The same on a real server, when `VOW_TEST_POSTGRES` names one as in `db.rs`. It uses a schema `vow_check` there.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn what_is_accepted_runs_on_postgres() {
     let Ok(address) = std::env::var("VOW_TEST_POSTGRES") else {
         eprintln!("VOW_TEST_POSTGRES is not set: no real Postgres server was asked");
@@ -519,4 +575,171 @@ fn what_is_accepted_runs_on_postgres() {
     let (good, all) = random_queries(seeds(), 100, Some(&address));
     println!("{good} of {all} queries were accepted by the check for PostgreSQL, and ran");
     assert!(good * 8 > all, "only {good} of {all} random queries are accepted");
+}
+
+/// Columns of PostgreSQL of nearly every type, with those that the check has no name for.
+const TYPES_OF_POSTGRES: [&str; 32] = [
+    "integer",
+    "smallint",
+    "bigint",
+    "real",
+    "double precision",
+    "numeric",
+    "text",
+    "varchar(5)",
+    "char(3)",
+    "boolean",
+    "bytea",
+    "date",
+    "timestamp",
+    "timestamptz",
+    "time",
+    "interval",
+    "uuid",
+    "json",
+    "jsonb",
+    "integer[]",
+    "text[]",
+    "inet",
+    "macaddr",
+    "bit(3)",
+    "bit varying(5)",
+    "tsvector",
+    "tsquery",
+    "point",
+    "money",
+    "xml",
+    "int4range",
+    "date array",
+];
+
+/// Each operator and each function between values of each two types: what the check accepts, a server takes, `VOW_TEST_POSTGRES` as above.
+#[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
+fn every_two_types_on_postgres() {
+    let Ok(address) = std::env::var("VOW_TEST_POSTGRES") else {
+        eprintln!("VOW_TEST_POSTGRES is not set: no real Postgres server was asked");
+        return;
+    };
+    let cols: Vec<String> = TYPES_OF_POSTGRES.iter().enumerate().map(|(i, t)| format!("c{i} {t}")).collect();
+    let schema = format!("create table t({}); ", cols.join(", "));
+    let mut check = Check::new();
+    check.schema(&schema, true);
+    assert_eq!(parts(&check.told).0, "query.Told.told");
+    let mut values: Vec<String> = (0..cols.len()).map(|i| format!("c{i}")).collect();
+    let one = [
+        "min(A)",
+        "count(A)",
+        "count(distinct A)",
+        "sum(A)",
+        "avg(A)",
+        "length(A)",
+        "lower(A)",
+        "abs(A)",
+        "round(A)",
+        "-A",
+        "not A",
+        "A is null",
+        "trim(A)",
+        "substr(A, 1)",
+        "sqrt(A)",
+        "floor(A)",
+        "cast(A as integer)",
+        "cast(A as smallint)",
+        "cast(A as bigint)",
+        "cast(A as numeric)",
+        "cast(A as double precision)",
+        "cast(A as boolean)",
+        "cast(A as bytea)",
+        "cast(A as date)",
+        "cast(A as timestamp)",
+        "cast(A as uuid)",
+        "cast(A as jsonb)",
+        "cast(A as interval)",
+        "A::text",
+        "A is true",
+        "A in (select A from t)",
+    ];
+    let two = [
+        "A || B",
+        "(A || B) || 'x'",
+        "lower(A || B)",
+        "A || B || A",
+        "A = B",
+        "A < B",
+        "A + B",
+        "A - B",
+        "A * B",
+        "A / B",
+        "A % B",
+        "A like B",
+        "A is distinct from B",
+        "A between B and A",
+        "A in (B, A)",
+        "A in (select B from t)",
+        "coalesce(A, B)",
+        "coalesce(A, B) || 'x'",
+        "nullif(A, B)",
+        "case when c9 then A else B end",
+        "A ->> B",
+        "A -> B",
+        "replace(A, B, 'x')",
+        "round(A, B)",
+    ];
+    let mut queries = Vec::new();
+    for v in &values {
+        queries.extend(one.iter().map(|q| (format!("select {} as x from t", q.replace('A', v)), Vec::new())));
+        queries.extend(
+            ["select distinct A from t", "select 1 from t group by A", "select 1 from t order by A"]
+                .map(|q| (q.replace('A', v), Vec::new())),
+        );
+    }
+    values.extend(["'1'", "1", "1.5", "null", "current_date", "?i1", "?t1"].map(String::from));
+    for a in &values {
+        for b in &values {
+            for q in two {
+                // Parameters stand in the order of the text.
+                let (mut out, mut given) = (String::new(), Vec::new());
+                for c in q.chars() {
+                    let v = if c == 'A' { a } else { b };
+                    match v.strip_prefix('?') {
+                        _ if c != 'A' && c != 'B' => out.push(c),
+                        Some(p) => {
+                            out.push('?');
+                            given.push(p.to_string());
+                        }
+                        None => out.push_str(v),
+                    }
+                }
+                queries.push((format!("select {out} as x from t"), given));
+            }
+            if a.starts_with('c') && !a.starts_with("cu") && !b.starts_with('?') {
+                queries.push((format!("update t set {a} = {b}"), Vec::new()));
+                queries.push((format!("insert into t({a}) select {b} from t"), Vec::new()));
+            }
+        }
+    }
+    let (mut input, mut asked) = (format!("S {schema}\n"), Vec::new());
+    for (q, values) in &queries {
+        if check.ask(q, &values.iter().map(|v| given(v)).collect::<Vec<_>>(), "").is_ok() {
+            input.push_str(&format!("Q {q}{}\n", values.iter().map(|v| format!("\t{v}")).collect::<String>()));
+            asked.push(q);
+        }
+    }
+    let dir = Dir::new("sql-types");
+    let ran = program("crates/cli/tests/db/queries.vow").run(Target::Native, &[&address], input.as_bytes(), &dir.0);
+    assert_eq!(ran.status, Some(0), "{}{}", ran.lossy(), String::from_utf8_lossy(&ran.stderr));
+    let out = String::from_utf8_lossy(&ran.stdout).into_owned();
+    let lines: Vec<&str> = out.lines().filter(|l| !l.starts_with("schema: ")).collect();
+    assert_eq!(lines.len(), asked.len());
+    println!("{} of {} queries were accepted, and asked", asked.len(), queries.len());
+    // The text '1' is no value of many types. A parameter beside a `char` and then beside a text has two types, which the documents say.
+    let of_the_text = |q: &str| q.starts_with("update") && q.ends_with("= '1'") || q.contains("? in (c8, ?)");
+    let faults: Vec<_> = asked
+        .iter()
+        .zip(&lines)
+        .filter(|(q, l)| !of_the_text(q) && l.strip_prefix("E ").is_some_and(|e| !of_the_data_there(e, q)))
+        .collect();
+    let first: Vec<String> = faults.iter().take(400).map(|(q, l)| format!("{q}: {l}")).collect();
+    assert!(faults.is_empty(), "{} do not run:\n{}", faults.len(), first.join("\n"));
 }

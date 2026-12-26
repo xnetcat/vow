@@ -40,7 +40,7 @@ fn encoding.wrong(s: Str, at: i64) -> encoding.Decoded {
 // differences of such numbers are those of their bytes.
 
 // Eight times the byte `b`.
-fn encoding.all(b: i64) -> i64 { b * 72340172838076673 }
+fn encoding.all(b: i64) -> i64 { b *% 72340172838076673 }
 
 fn encoding.four(x: i64) -> simd32.i64x4 { simd32.i64x4.splat(x) }
 
@@ -83,7 +83,7 @@ fn encoding.none(x: simd32.i64x4) -> Bool {
 // 1 in each byte of the number `x` that is at least `k`, else 0, for bytes and `k` up to 128. This and the other functions for one
 // number are for short texts, for which vectors take longer to set up than to use.
 fn encoding.ones(x: i64, k: i64) -> i64 {
-  i64.and(i64.shr_u(x + encoding.all(128 - k), 7), 72340172838076673)
+  i64.and(i64.shr_u(x +% encoding.all(128 - k), 7), 72340172838076673)
 }
 
 // `r` with the low byte of `x` at `o`, if that is a place in it.
@@ -203,7 +203,7 @@ fn encoding.hex_word(x: i64) -> i64 {
   let x = i64.and(i64.or(x, i64.shl(x, 16)), 281470681808895);
   let x = i64.and(i64.or(x, i64.shl(x, 8)), 71777214294589695);
   let x = i64.and(i64.or(i64.shr_u(x, 4), i64.shl(x, 8)), encoding.all(15));
-  x + encoding.all(48) + encoding.ones(x, 10) * 39
+  x +% encoding.all(48) +% encoding.ones(x, 10) *% 39
 }
 
 // Fewer than 16 bytes, which are appended to a text.
@@ -508,11 +508,11 @@ fn encoding.word_signs(x: i64, web: Bool) -> i64 {
       i64.or(i64.and(i64.shl(x, 10), 16888498606571520), i64.and(i64.shr_u(x, 6), 844424930328576))
     ),
   );
-  let y = x + encoding.all(65) + encoding.ones(x, 26) * 6 - encoding.ones(x, 52) * 75;
+  let y = x +% encoding.all(65) +% encoding.ones(x, 26) *% 6 -% encoding.ones(x, 52) *% 75;
   if web {
-    y - encoding.ones(x, 62) * 13 + encoding.ones(x, 63) * 49
+    y -% encoding.ones(x, 62) *% 13 +% encoding.ones(x, 63) *% 49
   } else {
-    y - encoding.ones(x, 62) * 15 + encoding.ones(x, 63) * 3
+    y -% encoding.ones(x, 62) *% 15 +% encoding.ones(x, 63) *% 3
   }
 }
 
@@ -1140,7 +1140,7 @@ fn encoding.sum(v: simd32.i64x4, n: i64) -> i64 {
     encoding.both(v, 71777214294589695), encoding.both(encoding.down(v, 8), 71777214294589695)
   );
   let v = simd.i64x2.add(simd32.i64x4.lo(v), simd32.i64x4.hi(v));
-  n + i64.shr_u((simd.i64x2.lane(v, 0) + simd.i64x2.lane(v, 1)) * 281479271743489, 48)
+  n + i64.shr_u((simd.i64x2.lane(v, 0) +% simd.i64x2.lane(v, 1)) *% 281479271743489, 48)
 }
 
 // `n` and the number of bytes from `i` on that begin a character, in a text of UTF-8. Each byte of `v` counts them in

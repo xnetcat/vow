@@ -3,7 +3,7 @@
 //!
 //! A **fact** is `Eq(i64, a, b)` or `Eq(Bool, a, b)`. When one side of the latter is `true`
 //! or `false` and the other is `i64.eq`, `i64.lt` or `i64.le` applied to exactly two terms,
-//! it is that comparison or its negation. Any other truth value is written as a number, 1
+//! it is that comparison or its negation; so for `i64.add_fits`, `i64.sub_fits` and `i64.mul_fits`. Any other truth value is written as a number, 1
 //! for `true` and 0 for `false`, and the fact is the equality of the two numbers.
 //!
 //! The terms of type `i64` are built from literals, `i64.add`, `i64.sub`, `i64.mul` and the
@@ -42,13 +42,13 @@
 //! whether the number of the scrutinee is 1.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
-use vow_arith::{Expr, Fact, Rel, Unknown};
+use vow_arith::{Exact, Expr, Fact, Rel, Unknown};
 use vow_core::builtins::{
-    BOOL, BOOL_FALSE, BOOL_TRUE, I64, I64_ADD, I64_AND, I64_DIV, I64_EQ, I64_LE, I64_LT, I64_MUL, I64_OR, I64_REM, I64_SHL, I64_SHR_S,
-    I64_SHR_U, I64_SUB, I64_XOR,
+    BOOL, BOOL_FALSE, BOOL_TRUE, I64, I64_ADD, I64_ADD_FITS, I64_AND, I64_DIV, I64_EQ, I64_LE, I64_LT, I64_MUL, I64_MUL_FITS, I64_OR,
+    I64_REM, I64_SHL, I64_SHR_S, I64_SHR_U, I64_SUB, I64_SUB_FITS, I64_XOR,
 };
 use vow_core::{Name, Term, TermRef};
 
@@ -258,13 +258,16 @@ fn expr_here(t: &TermRef, kind: Kind, under: u32, atoms: &mut Atoms<'_>) -> Opti
     atoms.atom(t, kind, under)
 }
 
-/// `i64.eq`, `i64.lt` or `i64.le` applied to exactly two terms.
+/// `i64.eq`, `i64.lt`, `i64.le` or `i64.add_fits` and its like applied to exactly two terms.
 fn comparison(t: &Term) -> Option<(Rel, &TermRef, &TermRef)> {
     let (op, a, b) = binop(t)?;
     let rel = match op {
         I64_EQ => Rel::Eq,
         I64_LT => Rel::Lt,
         I64_LE => Rel::Le,
+        I64_ADD_FITS => Rel::Fits(Exact::Add),
+        I64_SUB_FITS => Rel::Fits(Exact::Sub),
+        I64_MUL_FITS => Rel::Fits(Exact::Mul),
         _ => return None,
     };
     Some((rel, a, b))
@@ -378,8 +381,8 @@ fn prove_in_stages(hyps: &[Fact], goal: &Fact, solve: &mut dyn FnMut(&[Fact], &F
     }
 }
 
-/// The unknowns of a fact.
-pub(crate) fn unknowns(f: &Fact) -> HashSet<Unknown> {
+/// The unknowns of a fact, in the order of their numbers: a message is about the first that fits.
+pub(crate) fn unknowns(f: &Fact) -> BTreeSet<Unknown> {
     let split = |a: u32| if a > u32::MAX / 2 { Unknown::Flag(u32::MAX - a) } else { Unknown::Atom(a) };
     atoms_of(f).into_iter().map(split).collect()
 }
@@ -505,6 +508,7 @@ mod tests {
                 Rel::Eq => a == b,
                 Rel::Lt => a < b,
                 Rel::Le => a <= b,
+                Rel::Fits(op) => op.fits(a, b, 64),
             }) == f.holds
         };
         let (mut proved, mut refuted) = (0, 0);

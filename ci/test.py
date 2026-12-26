@@ -13,6 +13,7 @@ are listed at the end, and in the summary of a GitHub Actions job. The tests sta
 programs, so they need a system that Vow has a native target for. Standard library only."""
 
 import argparse
+import glob
 import json
 import os
 import platform
@@ -120,6 +121,21 @@ def cargo_command(target):
     return ["cargo", "test", "-p", package, *select, "--", "--show-output"]
 
 
+def crash_report(program, folder="~/Library/Logs/DiagnosticReports", wait=30):
+    """What macOS wrote about `program`, which a signal ended: its threads and what each was doing.
+    The system writes it some seconds later. `None` elsewhere, and if there is none."""
+    end = time.monotonic() + wait
+    while platform.system() == "Darwin":
+        found = glob.glob(os.path.join(os.path.expanduser(folder), f"{program}*.ips"))
+        if found:
+            with open(max(found, key=os.path.getmtime), encoding="utf-8", errors="replace") as f:
+                return f.read(100_000)
+        if time.monotonic() >= end:
+            break
+        time.sleep(1)
+    return None
+
+
 def run(target):
     """Runs one target, passing its output on. Returns a record of what happened."""
     print(f"::group::{target}" if "GITHUB_ACTIONS" in os.environ else f"==== {target}", flush=True)
@@ -127,10 +143,11 @@ def run(target):
     process = subprocess.Popen(cargo_command(target), cwd=ROOT, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     record = {"target": target, "passed": 0, "failed": 0, "ignored": 0, "messages": []}
-    test = None
+    test = killed = None
     for line in process.stdout:
         sys.stdout.write(line)
         sys.stdout.flush()
+        killed = re.match(r"  process didn't exit successfully: `([^` ]+).*\(signal: ", line) or killed
         header = re.match(r"---- (\S+) stdout ----", line)
         if header:
             test = header.group(1)
@@ -141,6 +158,8 @@ def run(target):
             for key, value in zip(("passed", "failed", "ignored"), result.groups()):
                 record[key] += int(value)
     record["status"] = process.wait()
+    if killed:
+        print(crash_report(os.path.basename(killed.group(1))) or "no report of the crash", flush=True)
     record["seconds"] = time.monotonic() - start
     if platform.system() == "Windows" and not record["passed"] + record["failed"] + record["ignored"] and ":doc:" not in target:
         record["messages"].append("skipped: the whole file, whose first lines say why it needs Unix")

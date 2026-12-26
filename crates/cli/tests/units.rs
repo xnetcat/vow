@@ -73,6 +73,7 @@ fn names_that_were_written_down_do_what_the_text_does() {
             });
             let mut all = Globals::with_builtins();
             let mut parts: BTreeMap<u32, Option<Vec<u8>>> = BTreeMap::new();
+            let mut texts: HashMap<u32, (&str, bool, HashSet<u32>)> = HashMap::new();
             for (n, text, library, seen) in std.chain(own) {
                 if n == FIRST_USER_FILE {
                     all.reserve_prefix(STD_PREFIX);
@@ -84,10 +85,23 @@ fn names_that_were_written_down_do_what_the_text_does() {
                 without += usize::from(part.is_none());
                 parts.insert(n, part);
                 let known = p.file(n).is_some_and(|f| !done.insert(f.canon.clone()));
-                let from: Option<Vec<(u32, &Vec<u8>)>> = seen.iter().map(|j| Some((*j, parts[j].as_ref()?))).collect();
-                let (false, Some(from)) = (known, from) else { continue };
+                texts.insert(n, (text, library, seen.clone()));
+                if known {
+                    continue;
+                }
                 let mut few = Globals::with_builtins();
-                from.iter().for_each(|(j, part)| few.add_part(*j, part).expect("a part"));
+                // In the order of the program: a file that is parsed needs those that it imports.
+                for j in (0..FIRST_USER_FILE).chain(p.order.iter().copied()).filter(|j| seen.contains(j)) {
+                    match &parts[&j] {
+                        Some(part) => few.add_part(j, part).expect("a part"),
+                        // One with services or interfaces is parsed.
+                        None => {
+                            let (text, library, seen) = &texts[&j];
+                            let options = ParseOptions { allow_builtin: *library, visible: Some(seen) };
+                            drop(parse_file(&mut few, j, text, &options).expect("it parses"));
+                        }
+                    }
+                }
                 assert_eq!(written(&parse_file(&mut few, n, text, &options).expect("it parses")), written(&decls));
                 assert_eq!(few.part(n), parts[&n]);
                 // Taken out, it can be parsed again.
@@ -103,11 +117,14 @@ fn names_that_were_written_down_do_what_the_text_does() {
 #[test]
 fn what_is_written_down_of_names_is_not_believed_when_it_is_cut() {
     let mut g = Globals::with_builtins();
-    let text = "type T(A: Own) : Own { a(x: A), b } derive (free)\nfn f(x: i64, h: 0 <= x) -> i64 decreases x { x }\nconst g.h: i64 = 3;\n";
+    let text = "type T(A: Own) : Own { a(x: A), b } derive (free)\nfn f(x: i64, h: 0 <= x) -> i64 decreases x { x }\nconst g.h: i64 = 3;\n\
+                instance Z(T(A: Own)) { fn z(a) { 1 } }\nfn u(ghost U: Type, u: U) -> i64 where U: Z { Z.z(u) }\n";
     let options = ParseOptions { allow_builtin: true, visible: None };
     for (i, (_, text)) in STD_FILES.iter().enumerate() {
         parse_file(&mut g, i as u32, text, &options).expect("the library parses");
     }
+    parse_file(&mut g, 6, "interface Z(T: Own) { fn z(ref a: T) -> i64; }", &ParseOptions::default()).expect("it parses");
+    assert!(g.part(6).is_none(), "an interface is text that others copy");
     parse_file(&mut g, 7, text, &ParseOptions::default()).expect("it parses");
     let part = g.part(7).expect("a part");
     assert!(g.add_part(8, &part).is_none(), "the names are taken");
@@ -226,6 +243,40 @@ fn an_environment_that_reads_when_it_is_asked_is_the_same_2() {
 #[test]
 fn an_environment_that_reads_when_it_is_asked_is_the_same_3() {
     read_again(2);
+}
+
+/// How deep the members of a group go together, and which of them end, is known of a group that was read from what was kept, too: whichever
+/// of its members is asked about first.
+#[test]
+fn a_group_that_is_read_is_still_a_group() {
+    let dir = TempDir::new("units-group");
+    let a = "rec {
+  fn a.even(n: i64) -> i64 where n <= 100 decreases n { if n <= 0 { 1 } else { a.odd(n - 1) + 1 } }
+  fn a.odd(n: i64) -> i64 where n <= 100 decreases n { if n <= 0 { 0 } else { a.even(n - 1) + a.once(n) } }
+  fn a.once(n: i64) -> i64 decreases 500 { n }
+}
+rec {
+  proc a.up(n: i64) -> i64 where n <= 60 ends by n { if n <= 0 { 1 } else { let r = a.down(n - 1); r + 1 } }
+  proc a.down(n: i64) -> i64 where n <= 60 ends by n { if n <= 0 { 0 } else { let r = a.up(n - 1); r + 2 } }
+}
+";
+    std::fs::write(dir.path("a.vow"), a).expect("write");
+    vow_kernel::with_big_stack(|| {
+        let cache = dir.path("cache");
+        let main = |n: usize| format!("import \"a.vow\";\nproc main() -> i64 {{ let r = a.up({n}); r + a.even({n}) - 1 }}\n");
+        let known = [("a.even", 101), ("a.odd", 101), ("a.once", 1), ("a.up", 61), ("a.down", 61)];
+        for (round, first) in [0, 0, 1, 2, 3, 4].into_iter().enumerate() {
+            let c = units::check(&cache, &loaded(&dir.path("main.vow"), Some(main(round))), true).expect("it is checked");
+            assert!(c.ok(), "{:?}", c.diags);
+            assert_eq!(c.checker.reused() > 0, round > 0);
+            let env = c.checker.env();
+            for (name, deep) in known.iter().cycle().skip(first).take(known.len()) {
+                assert_eq!(env.depth(name).all, Some(*deep), "{name} in round {round}");
+            }
+            assert!(env.call_each_other("a.odd", "a.even") && !env.call_each_other("a.odd", "a.once"));
+            assert!(env.is_derived("a.odd.unfold") && !env.is_checked("a.up.unfold"));
+        }
+    });
 }
 
 /// What a program assumes, what its files declare and what `derive` made in them is said in full, and in the same order,
@@ -354,6 +405,83 @@ fn a_change_is_checked_and_what_depends_on_it() {
     // What a function gives counts for `b.two`, `b.is` and `b.say`, which stand on it.
     of("the body of a fn", "a.vow", &a.replace("{ x + 1 }", "{ 1 + x }"), 4);
     of("a use", "main.vow", &main.replace("b.say(1)", "b.say(2)"), 1);
+}
+
+/// What is kept of a file says which instances it has and what its functions ask for, and a change of one is noticed where it is used.
+#[test]
+fn an_instance_in_a_file_that_is_kept() {
+    let dir = TempDir::new("units-instance");
+    let cache = dir.path("cache");
+    let rank = "interface rank.Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; law refl(a: T) -> le(a, a); }\ninstance rank.Rank(i64) { fn le(a, b) { a <= b } }\n";
+    let seat = "import \"rank.vow\";\ntype seat.Seat { at(row: i64) }\ninstance rank.Rank(seat.Seat) { fn le(a, b) { a.row <= b.row } }\nfn seat.least(ghost T: Type, a: T, b: T) -> T where T: rank.Rank { if rank.Rank.le(a, b) { a } else { b } }\n";
+    let main = "import \"seat.vow\";\nfn first(a: seat.Seat, b: seat.Seat) -> seat.Seat { seat.least(a, b) }\nproc main() -> i64 { seat.least(2, 5) }\n";
+    let put = |name: &str, text: &str| std::fs::write(dir.path(name), text).expect("write");
+    let files = [("rank.vow", rank), ("seat.vow", seat), ("main.vow", main)];
+    files.iter().for_each(|(name, text)| put(name, text));
+    let all = counts(&dir.0, &cache);
+    assert_eq!(all.0, all.1, "at first everything is checked");
+    let of = |what: &str, name: &str, text: &str, want: usize, back: usize| {
+        put(name, text);
+        assert_eq!(counts(&dir.0, &cache).0, want, "{what}");
+        files.iter().for_each(|(name, text)| put(name, text));
+        assert_eq!(counts(&dir.0, &cache), (back, all.1), "the way back from {what}");
+    };
+    of("a use", "main.vow", &main.replace("(2, 5)", "(3, 5)"), 1, 0);
+    of("a use of another instance", "main.vow", &main.replace("seat.least(a, b)", "seat.least(b, a)"), 1, 0);
+    // The function, its law and `first`. Which instances `first` has is known when it is checked, so there is one entry for its text, with
+    // the instances that it had last.
+    of("an instance", "seat.vow", &seat.replace("a.row <= b.row", "b.row <= a.row"), 3, 1);
+    // What is wrong is the same with what is kept as without.
+    let said = |cache: &Path| {
+        let mut c = Command::new(vow_bin());
+        c.args(["check", "main.vow"]).current_dir(&dir.0).env(vow_cli::CACHE_DIR_VAR, cache);
+        let out = run_cmd(&mut c, Duration::from_secs(120));
+        assert_eq!(out.status, Some(1), "{}{}", out.stdout, out.stderr);
+        out.stderr
+    };
+    let seat_line = "instance rank.Rank(seat.Seat) { fn le(a, b) { a.row <= b.row } }\n";
+    let empty = "interface rank.Rank(T: Own) { fn other(ref a: T) -> Bool; }\n";
+    let wrong = [
+        ("no-instance", "seat.vow", seat.replace(seat_line, ""), "E1128"),
+        ("false-law", "seat.vow", seat.replace("a.row <= b.row", "a.row < b.row"), "Rank(seat.Seat)"),
+        (
+            "instance-elsewhere",
+            "main.vow",
+            format!("{main}type T {{ t }}\ninstance rank.Rank(seat.Seat) {{ fn le(a, b) {{ true }} }}\n"),
+            "E1124",
+        ),
+        ("one-name", "main.vow", format!("{main}{empty}"), "E1003"),
+        ("bound", "main.vow", main.replace("seat.least(2, 5)", "{ let b = seat.least(true, false); 0 }"), "E1128"),
+    ];
+    for (what, name, text, says) in wrong {
+        put(name, &text);
+        let warm = said(&cache);
+        assert!(warm.contains(says), "{what}: {warm}");
+        assert_eq!(warm, said(&dir.path(&format!("fresh-{what}"))), "{what}");
+        files.iter().for_each(|(name, text)| put(name, text));
+        assert_eq!(counts(&dir.0, &cache), (0, all.1), "the way back from {what}");
+    }
+}
+
+/// The same for an operator: its interface is in a module of the library that is there because a file names it.
+#[test]
+fn an_operator_of_a_file_that_is_kept() {
+    let dir = TempDir::new("units-operator");
+    let cache = dir.path("cache");
+    let v = "type v.V { at(x: i64) } derive (eq)\ninstance std.Equal(v.V) by derive\ninstance std.Add(v.V) { fn add(a, b) { v.V.at(a.x + b.x) } }\nfn v.twice(ghost T: Type, a: T) -> T where T: std.Add { a + a }\n";
+    let main = "import \"v.vow\";\nfn sum(a: v.V, b: v.V) -> v.V { a + b + v.twice(a) }\nproc main() -> i64 { sum(v.V.at(2), v.V.at(5)).x - 11 }\n";
+    let put = |name: &str, text: &str| std::fs::write(dir.path(name), text).expect("write");
+    put("v.vow", v);
+    put("main.vow", main);
+    let all = counts(&dir.0, &cache);
+    assert_eq!((all.0, counts(&dir.0, &cache)), (all.1, (0, all.1)));
+    put("main.vow", &main.replace("a + b", "b + a"));
+    // `main` stands on what `sum` gives.
+    assert_eq!(counts(&dir.0, &cache), (2, all.1), "a use");
+    // The function of the instance, `sum` and `main`.
+    put("v.vow", &v.replace("a.x + b.x", "b.x + a.x"));
+    assert_eq!(counts(&dir.0, &cache), (3, all.1), "an instance");
+    assert_eq!(counts(&dir.0, &cache), (0, all.1));
 }
 
 /// The last of a long chain of declarations is read with all that it stands on, each once and each while the next one waits.

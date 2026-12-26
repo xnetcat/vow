@@ -3,7 +3,7 @@ proc input() -> i64 { loop (i: i64 = 0) -> i64 { if i < 4 { continue(i + 1) } el
 proc main() {
   let a = Array.new(i64, 8, 5, refl(Bool, true));
   let key = (input() * 100000000000000000) + 1;
-  let bucket = i64.rem(key * 31, 8, refl(Bool, false));
+  let bucket = i64.rem(key *% 31, 8, refl(Bool, false));
   if 0 <= bucket with lo {
     if bucket < 8 with hi {
       io.print_i64(Array.get(i64, 8, a, bucket, lo, hi))

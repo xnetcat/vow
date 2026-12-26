@@ -566,7 +566,9 @@ fn group_errors() {
     let after = "proc after() -> i64 { let x = a(); let y = b(); x + y }";
     let b = "proc b() -> i64 { a() }";
     let m = only("E1044", &format!("rec {{ fn a() -> i64 {{ 1 }} {b} }} {after}"));
-    assert!(m.contains("`fn`"), "{m}");
+    assert!(m.contains("`fn`") && m.contains("found keyword `proc`"), "{m}");
+    only("E1044", "rec { fn a() -> i64 { 1 } type A { a } } fn d() -> i64 { a() }");
+    only("E0100", "rec { fn a(n: i64) -> i64 decreases { 1 } fn b(n: i64) -> i64 decreases n { 1 } } fn d() -> i64 { a(b(1)) }");
     only("E1044", &format!("rec {{ {b} export fn a() -> i64 {{ 1 }} }} {after}"));
     only("E1044", "rec { type A { a } proc c() -> i64 { 1 } } proc d() -> i64 { c() }");
     only("E1044", "rec { axiom c: i64; }");
@@ -579,6 +581,11 @@ fn group_errors() {
     only("E0100", &format!("rec {{ proc a() -> i64 {{ 1 }} ; {b} }} {after}"));
     only("E0100", &format!("rec {{ proc a() -> i64 {{ 1 }} let {b} }} {after}"));
     only("E0100", "rec { export }");
+    // An error before a group does not reach into it.
+    only(
+        "E0100",
+        "fn z() -> i64 { 1 + rec { fn a(n: i64) -> i64 decreases n { b(n) } fn b(n: i64) -> i64 decreases n { 1 } } fn d() -> i64 { a(1) }",
+    );
     only("E0100", "rec proc c() -> i64 { 1 }");
     only("E0100", "rec { proc c() -> i64 { 1 }");
     // A group is no member, and a word of that name is free everywhere else.
@@ -601,9 +608,9 @@ fn a_call_of_a_later_proc_says_what_to_do() {
     };
     assert!(note("proc a() -> i64 { b() } proc b() -> i64 { a() }").contains("`rec { proc .. proc .. }`"));
     assert!(note("proc a() -> i64 { b() } rec { proc c() -> i64 { b() } proc b() -> i64 { a() } }").contains("`rec { proc .. proc .. }`"));
-    // No group helps a `fn`, or a call of one.
-    assert!(!note("fn a() -> i64 { b() } fn b() -> i64 { a() }").contains("rec"));
-    assert!(!note("proc a() -> i64 { b() } fn b() -> i64 { 1 }").contains("rec"));
+    // A group of `fn`s needs measures, and nothing else goes in one.
+    assert!(note("fn a() -> i64 { b() } fn b() -> i64 { a() }").contains("`rec { fn .. decreases n { .. } fn .. }`"));
+    assert!(!note("type A { a(b: B) } type B { b }").contains("rec"));
 }
 
 /// The codes of the short forms (LANGUAGE.md 3.7); `light.rs` says more about them.
@@ -642,6 +649,72 @@ fn short_form_errors() {
     only("E0100", "proc t() { for i in 0..3 with s {} }");
     only("E0100", "type P { p(x: i64) } fn t(p: P) -> P { p with {} }");
     only("E0100", "type P { p(x: i64) } fn t(p: P) -> P { p with { x: 1 } }");
+}
+
+const RANK: &str = "interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; law le_total(a: T, b: T) -> le(a, b) || le(b, a); }
+    type P(A: Type) { p(a: A) } type S { s }";
+
+#[test]
+fn interface_errors() {
+    // About one type, with something to ask for, each once, with names, and about the type.
+    only("E1120", "interface A() { fn f(x: i64) -> i64; }");
+    only("E1120", "interface A(T: Own, U: Own) { fn f(x: T) -> i64; }");
+    only("E1120", "interface A(n: i64) { fn f(a: i64) -> i64; }");
+    only("E1120", "interface A(T: Own) {}");
+    only("E1120", "interface A(T: Own) { fn f(a: T) -> T; fn f(a: T) -> T; }");
+    only("E1120", "interface A(T: Own) { fn zero() -> T; }");
+    only("E1001", "interface A(T: Own) { fn f(a: T) -> Q; }");
+    only("E1001", "interface A(T: Own) { fn f(a: T) -> T { b } }");
+    // A member may only use those before it.
+    only("E1120", "interface A(T: Own) { law l(a: T) -> f(a); fn f(ref a: T) -> Bool; }");
+}
+
+#[test]
+fn bound_errors() {
+    let e = |code, src: &str| only(code, &format!("{RANK} {src}"));
+    e("E1121", "fn f(T: Type, x: T) -> T where T: Rankk { x }");
+    e("E1121", "instance Rnk(i64) { fn le(a, b) { true } }");
+    e("E1122", "fn f(x: i64) -> i64 where x: Rank { x }");
+    e("E1122", "fn f(T: Type, x: T) -> T where U: Rank { x }");
+    e("E1122", "type E(T: Own) : Own { e(x: T) where T: Rank }");
+}
+
+/// The interface and the type are in other files.
+#[test]
+fn an_instance_far_from_both() {
+    let far = |names: &str| {
+        let mut g = Globals::with_builtins();
+        for (file, text) in [(0, RANK), (1, "type far.S { s }")] {
+            parse_file(&mut g, file, text, &ParseOptions { allow_builtin: false, visible: None }).expect("a right file");
+        }
+        parse_file(&mut g, 2, names, &ParseOptions { allow_builtin: false, visible: None }).unwrap_err()
+    };
+    let diags = far("instance Rank(far.S) { fn le(a, b) { true } }");
+    assert!(diags.len() == 1 && diags[0].code == "E1124", "{diags:?}");
+    SEEN.lock().unwrap().insert("E1124");
+}
+
+#[test]
+fn instance_errors() {
+    let e = |code, src: &str| only(code, &format!("{RANK} {src}"));
+    // The head is a type with parameters that differ, so that no two overlap.
+    e("E1123", "instance Rank(P) { fn le(a, b) { true } }");
+    e("E1123", "fn Al(A: Type) -> Type { P(A) } instance Rank(Al(A: Type)) { fn le(a, b) { true } }");
+    e("E1001", "instance Rank(Nope) { fn le(a, b) { true } }");
+    e("E1125", "instance Rank(S) { fn le(a, b) { true } } instance Rank(S) { fn le(a, b) { true } }");
+    // Only `by derive` uses a function with the name of what the operators call.
+    let shown = "interface std.Show(T: Own) { fn show(ref a: T) -> i64; } type D { d } instance std.Show(D) { fn show(a) { 1 } }";
+    assert!(only("E1130", &format!("{shown} fn D.show(ref a: D) -> i64 {{ 2 }}")).contains("std.Show(D)"));
+    // Members: missing, unknown, of the other kind, with other parameters.
+    let m = e("E1126", "instance Rank(S) { law le_total(a, b) { auto } }");
+    assert!(m.contains("`le`"), "{m}");
+    e("E1126", "instance Rank(S) { fn le(a, b) { true } fn lt(a, b) { true } }");
+    e("E1126", "instance Rank(S) { fn le(a, b) { true } fn le_total(a, b) { auto } }");
+    e("E1126", "instance Rank(S) { fn le(a) { true } }");
+    e("E1126", "instance Rank(S) { fn le(a, b) { true } fn le(a, b) { false } }");
+    e("E1126", "interface Same(T: Own) where T: Rank { fn eq(ref a: T, ref b: T) -> Bool; } instance Same(S) { fn eq(a, b) { true } }");
+    e("E1120", "interface Named(T: Own) { fn f(ref _: T, y: i64) -> i64; }");
+    e("E1129", "instance Rank(S) by derive");
 }
 
 #[test]
@@ -880,6 +953,10 @@ fn every_code_is_exercised() {
     property_errors();
     group_errors();
     short_form_errors();
+    interface_errors();
+    bound_errors();
+    an_instance_far_from_both();
+    instance_errors();
     service_errors();
     service_syntax_and_name_errors();
     bench_errors();

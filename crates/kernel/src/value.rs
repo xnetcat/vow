@@ -20,10 +20,11 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, I64, STR, STR_BYTE, STR_LEN};
-use vow_core::{canonical_f64, Arm, Decl, Link, Motive, Mult, Name, Span, Term, TermRef};
+use vow_core::builtins::{Overflowing, BOOL, BOOL_FALSE, BOOL_TRUE, I64, OVERFLOWING, STR, STR_BYTE, STR_LEN};
+use vow_core::{canonical_f64, Arith, Arm, Decl, Link, Motive, Mult, Name, Span, Term, TermRef};
 
-use crate::globals::{Global, Globals, Kept, Kind, Op};
+use crate::globals::{Constant, Global, Globals, Kind, Op};
+use crate::instances::{is_member, is_member_name, Law};
 use crate::look::{Finds, Watch};
 use crate::search::Searches;
 use crate::term_util::{app, global, mk, var};
@@ -38,7 +39,7 @@ pub(crate) struct Clo {
 }
 
 /// The values of the variables of a term that is evaluated: those that it was given and, behind them, those that were bound on the way.
-struct Here<'e> {
+pub(crate) struct Here<'e> {
     outer: &'e [V],
     own: Vec<V>,
 }
@@ -90,6 +91,8 @@ pub(crate) enum Head {
     /// inhabits equations, and in the set model the kernel's theory has (no univalence,
     /// equality proofs are unique) every equation has at most one proof.
     Auto,
+    /// A law of an instance in its short form (instances.rs).
+    Law(Rc<Law>),
 }
 
 /// A match whose scrutinee is not a constructor.
@@ -152,9 +155,27 @@ pub(crate) const STEP_LIMIT: u64 = 20_000_000;
 /// recursing through a term nested `stack::MAX_NESTING` deep.
 pub(crate) const DEPTH_LIMIT: u32 = 100_000;
 
-/// The most parts and the deepest nesting of the value of a constant that is kept.
+/// The most parts of all values of constants that are kept, for an evaluator and in the globals, where the types in them count, too, and
+/// the deepest nesting of one.
 const MOST_PARTS: u32 = 400_000;
 const DEEPEST: u32 = 4_000;
+
+/// The arguments of a partial call, the parameters of a constructor and the like that are copied as part of a step. Each one more is a
+/// step, as an entry that is copied into a closure is.
+const FEW: usize = 8;
+
+/// How many arms, fields or parts of a type are gone through for one step more.
+const PER_STEP: usize = 32;
+
+/// The arm for the constructor `name`, and how many arms were looked at beside it. It is mostly at the place `at`, that of the constructor
+/// in its type.
+fn arm_of<A>(arms: &[A], at: usize, name: &Name, ctor: impl Fn(&A) -> &Name) -> (Option<usize>, usize) {
+    if arms.get(at).is_some_and(|a| ctor(a) == name) {
+        return (Some(at), 0);
+    }
+    let found = arms.iter().position(|a| ctor(a) == name);
+    (found, found.unwrap_or(arms.len()))
+}
 
 /// The work left to one declaration. Shared by every evaluator working on it; once
 /// `spent`, evaluation returns ill-formed values, conversion fails and quotation gives
@@ -162,6 +183,8 @@ const DEEPEST: u32 = 4_000;
 pub(crate) struct Budget {
     left: Cell<u64>,
     depth: Cell<u32>,
+    /// The deepest level so far.
+    deepest: Cell<u32>,
     spent: Cell<bool>,
     limit: u64,
     /// What the searches for proofs did in the whole declaration (`search.rs`), also in the tries of it before this one.
@@ -170,6 +193,8 @@ pub(crate) struct Budget {
     pub watch: Option<Rc<Watch>>,
     /// Where `Env::found` notes what is left out; `None` in every other check.
     pub finds: Option<Finds>,
+    /// The deepest type whose member of an interface was asked for: how deep it is nested, the interface and the type.
+    pub nested: RefCell<(usize, String, String)>,
 }
 
 impl Budget {
@@ -186,9 +211,18 @@ impl Budget {
         Budget::with(self.limit, self.watch.clone(), self.finds.clone(), self.searches.clone())
     }
 
+    /// What is left of this one, from the level that it is at, for a value that is computed apart.
+    fn rest(&self) -> Rc<Budget> {
+        let rest = Budget::with(self.left.get(), self.watch.clone(), self.finds.clone(), self.searches.clone());
+        rest.depth.set(self.depth.get());
+        rest.deepest.set(self.depth.get());
+        rest.spent.set(self.spent.get());
+        rest
+    }
+
     fn with(limit: u64, watch: Option<Rc<Watch>>, finds: Option<Finds>, searches: Rc<Searches>) -> Rc<Budget> {
-        let (left, depth, spent) = (Cell::new(limit), Cell::new(0), Cell::new(false));
-        Rc::new(Budget { left, depth, spent, limit, searches, watch, finds })
+        let (left, depth, deepest, spent) = (Cell::new(limit), Cell::new(0), Cell::new(0), Cell::new(false));
+        Rc::new(Budget { left, depth, deepest, spent, limit, searches, watch, finds, nested: RefCell::default() })
     }
 
     /// Whether the budget ran out (of steps or of depth).
@@ -218,7 +252,11 @@ impl Budget {
         match (self.left.get().checked_sub(1), self.depth.get() < DEPTH_LIMIT) {
             (Some(left), true) => {
                 self.left.set(left);
-                self.depth.set(self.depth.get() + 1);
+                let depth = self.depth.get() + 1;
+                self.depth.set(depth);
+                if depth > self.deepest.get() {
+                    self.deepest.set(depth);
+                }
                 true
             }
             _ => {
@@ -226,6 +264,20 @@ impl Budget {
                 false
             }
         }
+    }
+
+    /// Whether `steps` more and `levels` more are left.
+    fn has(&self, steps: u64, levels: u32) -> bool {
+        steps <= self.left.get() && self.depth.get().saturating_add(levels) <= DEPTH_LIMIT
+    }
+
+    /// As if `levels` more had been entered, and left again.
+    fn deep(&self, levels: u32) {
+        let depth = self.depth.get().saturating_add(levels);
+        if depth > DEPTH_LIMIT {
+            self.spent.set(true);
+        }
+        self.deepest.set(self.deepest.get().max(depth));
     }
 
     fn leave(&self) {
@@ -236,6 +288,16 @@ impl Budget {
     /// that is more than is left.
     fn copied(&self, n: usize) {
         self.charge(n as u64);
+    }
+
+    /// Charges for copying `n` arguments, of which a few are part of the step that does it.
+    fn copied_args(&self, n: usize) {
+        self.copied(n.saturating_sub(FEW));
+    }
+
+    /// Charges for going through `n` arms, fields or parts.
+    fn passed(&self, n: usize) {
+        self.charge((n / PER_STEP) as u64);
     }
 
     /// Takes `n` steps; spent for good when that is more than is left.
@@ -258,6 +320,8 @@ pub(crate) struct Ev<'g> {
     memo: RefCell<Memo>,
     /// Term nodes `quote` may still produce.
     fuel: Cell<usize>,
+    /// How deep (`Budget::depth`) `quote_small` may go now.
+    deepest: Cell<u32>,
     /// Set during `folding`: the values that have a name, by address, with the level
     /// of the variable. Its caller keeps those values alive.
     named: RefCell<Option<HashMap<usize, usize>>>,
@@ -269,6 +333,9 @@ pub(crate) struct Ev<'g> {
     recent: RefCell<Vec<Option<(Name, &'g Global)>>>,
     /// Empty lists that were used and can be used again.
     spare: RefCell<Vec<Vec<V>>>,
+    /// The values of functions without parameters that were asked for, `None` for one that is not kept, and how many parts they have.
+    kept: RefCell<HashMap<Name, Option<V>>>,
+    parts: Cell<u32>,
 }
 
 /// The places of `Ev::recent`, a power of two.
@@ -305,11 +372,14 @@ impl<'g> Ev<'g> {
             g,
             memo: RefCell::new((HashSet::new(), Vec::new())),
             fuel: Cell::new(0),
+            deepest: Cell::new(u32::MAX),
             named: RefCell::new(None),
             budget,
             bools,
             recent: RefCell::default(),
             spare: RefCell::default(),
+            kept: RefCell::default(),
+            parts: Cell::new(0),
         }
     }
 
@@ -353,7 +423,7 @@ impl<'g> Ev<'g> {
         v
     }
 
-    fn eval_in(&self, env: &mut Here, t: &Term) -> V {
+    pub(crate) fn eval_in(&self, env: &mut Here, t: &Term) -> V {
         if !self.budget.enter() {
             return vbad();
         }
@@ -468,6 +538,18 @@ impl<'g> Ev<'g> {
                 }
                 args.extend([self.boxed(a), self.boxed(b)]);
             }
+            (Some(Kind::Builtin(op)), Term::App { fun: rest, arg: second, .. }) if arity == 3 && count == 3 => {
+                let Term::App { arg: first, .. } = &**rest else { return Got::Other(vbad()) };
+                let (a, b) = (self.got(env, first), self.got(env, second));
+                // It does not rely on the proof.
+                if let (Some(a), Some(b)) = (a.number(), b.number()) {
+                    if let Some(v) = computed(*op, a, b) {
+                        self.done(args);
+                        return v;
+                    }
+                }
+                args.extend([self.boxed(a), self.boxed(b), self.eval_in(env, arg)]);
+            }
             (Some(Kind::Fn { body: None, .. }), _) if count == 1 && &**name == STR_LEN => {
                 let s = self.eval_in(env, arg);
                 if let Some(n) = self.length(name, &s) {
@@ -526,6 +608,7 @@ impl<'g> Ev<'g> {
             Term::Hole { .. } => Rc::new(Val::Neu(Head::Hole, Vec::new())),
             Term::Own { .. } => Rc::new(Val::Own),
             Term::Float { bits, .. } => Rc::new(Val::Float(canonical_f64(*bits))),
+            Term::Field { field, .. } if is_member_name(field) => self.law(env, t),
             _ => vbad(),
         }
     }
@@ -562,9 +645,14 @@ impl<'g> Ev<'g> {
     /// The constructor of a fully applied constructor value: its data type, bare name
     /// and number of parameters.
     fn as_ctor<'v>(&self, v: &'v Val) -> Option<(&'g Name, &'g Name, usize, &'v [V])> {
+        self.placed(v).map(|(data, bare, _, params, args)| (data, bare, params, args))
+    }
+
+    /// The same, with the place of the constructor in its type before the number of parameters.
+    fn placed<'v>(&self, v: &'v Val) -> Option<(&'g Name, &'g Name, usize, usize, &'v [V])> {
         let Val::Neu(Head::Global(c), args) = v else { return None };
         match self.global(c).map(|g| &g.kind) {
-            Some(Kind::Ctor { data, bare, params, fields }) if args.len() == params + fields => Some((data, bare, *params, args)),
+            Some(Kind::Ctor { data, bare, at, params, fields }) if args.len() == params + fields => Some((data, bare, *at, *params, args)),
             _ => None,
         }
     }
@@ -586,10 +674,14 @@ impl<'g> Ev<'g> {
 
     /// The body of the arm for the constructor `s`, whose fields are put into `env`.
     fn reduce_match<'t>(&self, env: &mut Here, s: &V, has_eq: bool, arms: &'t [Arm]) -> Option<&'t Term> {
-        let (data, bare, params, args) = self.as_ctor(s)?;
-        let arm = arms.iter().find(|a| a.ctor == *bare)?;
+        let (data, bare, at, params, args) = self.placed(s)?;
+        let (arm, passed) = arm_of(arms, at, bare, |a| &a.ctor);
+        self.budget.passed(passed);
+        let arm = &arms[arm?];
+        self.budget.passed(args.len() - params);
         env.own.extend(args[params..].iter().cloned());
         if has_eq {
+            self.budget.copied_args(params);
             let dty = Rc::new(Val::Neu(Head::Global(data.clone()), args[..params].to_vec()));
             env.own.push(Rc::new(Val::Refl(dty, s.clone())));
         }
@@ -610,6 +702,7 @@ impl<'g> Ev<'g> {
         match &**f {
             Val::Lam(_, _, _, c) => self.inst(c, a),
             Val::Neu(h, sp) => {
+                self.budget.copied_args(sp.len());
                 let mut sp = sp.clone();
                 sp.push(a);
                 match h {
@@ -624,18 +717,13 @@ impl<'g> Ev<'g> {
     /// `name` applied to `sp`, unfolded when the rules allow it.
     fn unfold(&self, name: Name, sp: Vec<V>) -> V {
         match self.global(&name).map(|g| &g.kind) {
-            Some(Kind::Fn { arity, body: Some(body), rec_arg, kept }) if sp.len() == *arity => {
+            Some(Kind::Fn { arity, body: Some(body), rec_arg, .. }) if sp.len() == *arity => {
                 let go = match rec_arg {
                     None => true,
                     Some(i) => sp.get(*i).is_some_and(|a| self.is_ctor_app(a)),
                 };
                 if go {
-                    if *arity == 0 {
-                        if let Some(v) = self.constant(body, kept) {
-                            return v;
-                        }
-                    }
-                    let mut v = self.eval(&sp, body);
+                    let mut v = if *arity == 0 { self.constant(&name, body) } else { self.eval(&sp, body) };
                     // Only a match made by this very evaluation is marked: a value that is
                     // also reachable from elsewhere (an argument the function returned)
                     // could otherwise be made to contain itself.
@@ -648,6 +736,13 @@ impl<'g> Ev<'g> {
                     self.done(sp);
                     return v;
                 }
+            }
+            // Both are the operation itself: the one has a proof beside it, which no value depends on, and when
+            // the other stops the program there is no value to speak of.
+            Some(Kind::Builtin(op @ (Op::Exact(of) | Op::OrStop(of)))) if sp.len() == op.arity() => {
+                let mut operands = sp;
+                operands.truncate(2);
+                return self.unfold(overflowing(*of).wraps.into(), operands);
             }
             Some(Kind::Builtin(op)) if sp.len() == op.arity() => {
                 let number = |v: &V| if let Val::Int(n) = &**v { Some(*n) } else { None };
@@ -695,21 +790,54 @@ impl<'g> Ev<'g> {
         self.global(name).is_some_and(reads_strings).then_some(i64::from(*byte))
     }
 
-    /// The value of a function without parameters and with this body, if that is a value of data alone and not too large to
-    /// keep. It is computed once, with steps of its own, so that it is the same whoever asks first.
-    fn constant(&self, body: &Term, kept: &Kept) -> Option<V> {
-        if let Some(known) = kept.get() {
-            return known.clone();
+    /// The value of the function `name` without parameters, whose body is `body`. The first time that this evaluator asks for it, it pays
+    /// all steps and levels that it takes to compute the value where nothing is known yet, also when the globals have the value already.
+    /// So what a declaration takes does not depend on others. After that the value is there, if it is one of data alone and all that this
+    /// evaluator has have at most `MOST_PARTS` parts.
+    fn constant(&self, name: &Name, body: &Term) -> V {
+        let known = self.kept.borrow().get(name).cloned();
+        match known {
+            Some(Some(v)) => return v,
+            Some(None) => return self.eval(&[], body),
+            None => {}
         }
-        let own = Ev::new(self.g);
-        // The stack is that of the one who asks.
-        own.budget.depth.set(self.budget.depth.get());
-        let v = own.eval(&[], body);
-        if own.budget.spent() && own.budget.left.get() > 0 {
-            return None;
+        // Where it does not fit it is computed again, to come to its stop at the same step.
+        let c = self.g.constant(name).filter(|c| self.budget.has(c.steps, c.depth)).unwrap_or_else(|| self.compute(name, body));
+        self.budget.deep(c.depth);
+        self.budget.charge(c.steps);
+        if self.budget.spent() {
+            return vbad();
         }
-        let keep = !own.budget.spent() && own.is_data(&v, 0, &Cell::new(0));
-        kept.get_or_init(|| keep.then_some(v)).clone()
+        let parts = self.parts.get() + c.parts;
+        let keep = c.parts > 0 && parts <= MOST_PARTS;
+        if keep {
+            self.parts.set(parts);
+        }
+        self.kept.borrow_mut().insert(name.clone(), keep.then(|| c.value.clone()));
+        c.value
+    }
+
+    /// The value for `constant`, computed with the steps and levels that are left here. It has 0 parts when it is not to be kept.
+    fn compute(&self, name: &Name, body: &Term) -> Constant {
+        let own = Ev::with_budget(self.g, self.budget.rest());
+        let value = own.eval(&[], body);
+        let parts = Cell::new(0);
+        let keep = !own.budget.spent() && own.is_data(&value, 0, &parts);
+        // Looking at them is work, too.
+        own.budget.charge(u64::from(parts.get()));
+        // This declaration has paid for all that the value holds, and frees it at its end. In the globals it stays.
+        let all = Cell::new(0);
+        let small = keep && own.is_small(&value, 0, &all);
+        own.budget.passed(all.get() as usize);
+        let depth = own.budget.deepest.get() - self.budget.depth.get();
+        if own.budget.spent() {
+            self.budget.stop();
+        }
+        let c = Constant { value, steps: own.budget.used(), depth, parts: if keep { parts.get() } else { 0 }, all: all.get() };
+        if small && !own.budget.spent() {
+            self.g.keep(name, &c, MOST_PARTS);
+        }
+        c
     }
 
     /// Whether `v` is made of constructors, numbers and strings alone, at most `MOST_PARTS` of them.
@@ -721,6 +849,22 @@ impl<'g> Ev<'g> {
         match &**v {
             Val::Int(_) | Val::Str(_) => true,
             v => self.as_ctor(v).is_some_and(|(_, _, params, args)| args[params..].iter().all(|a| self.is_data(a, deep + 1, parts))),
+        }
+    }
+
+    /// Whether `v`, which is data or a parameter of a constructor in it, has at most `MOST_PARTS` parts with all such parameters. Each
+    /// cell of a list of `T` can have a `T` of its own, as large as that type is. A type with a function in it is taken for too large: it
+    /// holds the variables around it.
+    fn is_small(&self, v: &V, deep: u32, parts: &Cell<u32>) -> bool {
+        parts.set(parts.get() + 1);
+        if deep > DEEPEST || parts.get() > MOST_PARTS {
+            return false;
+        }
+        match &**v {
+            Val::Type(_) | Val::Own | Val::Int(_) | Val::Str(_) | Val::Float(_) => true,
+            Val::Eq(ty, a, b) => [ty, a, b].iter().all(|a| self.is_small(a, deep + 1, parts)),
+            Val::Neu(Head::Global(_), args) => args.iter().all(|a| self.is_small(a, deep + 1, parts)),
+            _ => false,
         }
     }
 
@@ -748,6 +892,15 @@ impl<'g> Ev<'g> {
         let saved = self.fuel.replace(limit);
         let r = self.q(d, v);
         self.fuel.set(saved);
+        r
+    }
+
+    /// `quote_max` for a value that is nested at most `levels` deep: a look at one that may be large, from somewhere with little stack
+    /// left.
+    pub fn quote_small(&self, d: usize, v: &V, limit: usize, levels: u32) -> Option<TermRef> {
+        let saved = self.deepest.replace(self.budget.depth.get().saturating_add(levels));
+        let r = self.quote_max(d, v, limit);
+        self.deepest.set(saved);
         r
     }
 
@@ -818,7 +971,7 @@ impl<'g> Ev<'g> {
     }
 
     fn q(&self, d: usize, v: &V) -> Option<TermRef> {
-        if !self.budget.enter() {
+        if self.budget.depth.get() > self.deepest.get() || !self.budget.enter() {
             return None;
         }
         let t = self.q_here(d, v);
@@ -876,6 +1029,7 @@ impl<'g> Ev<'g> {
             Head::Var(_) | Head::Hole | Head::Bad => mk(Term::Hole { span: Span::NONE }),
             Head::Global(n) => global(n),
             Head::Auto => mk(Term::Auto { span: Span::NONE }),
+            Head::Law(l) => self.quoted_law(d, l)?,
             Head::Elim(p) => mk(Term::EqElim {
                 ty: self.q(d, &p[0])?,
                 lhs: self.q(d, &p[1])?,
@@ -951,6 +1105,9 @@ impl<'g> Ev<'g> {
         if is_hole(a) || is_hole(b) {
             return true;
         }
+        if self.same_member(d, a, b) {
+            return true;
+        }
         if self.lamlike(a) || self.lamlike(b) {
             let x = vvar(d);
             return self.conv_in(d + 1, &self.apply(a, x.clone()), &self.apply(b, x));
@@ -979,6 +1136,35 @@ impl<'g> Ev<'g> {
         }
     }
 
+    /// Whether `a` and `b` are the same member of an instance with equal arguments. Its body need not be looked at then,
+    /// which for nested types has the body of the next one in it, and so on.
+    ///
+    /// Out of line, like all that only values with members need: `conv_in` is in itself once for each level of a value,
+    /// and what it has on the stack decides how deep a value can be in a browser.
+    #[inline(never)]
+    fn same_member(&self, d: usize, a: &V, b: &V) -> bool {
+        fn call(v: &Val) -> Option<(&Name, &[V])> {
+            match v {
+                Val::Neu(Head::Global(n), sp) => Some((n, sp)),
+                Val::Neu(Head::Match(m), sp) if sp.is_empty() => m.call.as_ref().map(|(n, sp)| (n, &sp[..])),
+                _ => None,
+            }
+        }
+        let (Some((f, x)), Some((g, y))) = (call(a), call(b)) else { return false };
+        f == g && x.len() == y.len() && is_member(self.g, f) && x.iter().zip(y).all(|(x, y)| self.conv_in(d, x, y))
+    }
+
+    #[inline(never)]
+    fn same_law(&self, d: usize, a: &Law, b: &Law) -> bool {
+        a.name == b.name && a.args.len() == b.args.len() && a.args.iter().zip(&b.args).all(|(x, y)| self.conv_in(d, x, y))
+    }
+
+    #[inline(never)]
+    fn quoted_law(&self, d: usize, l: &Law) -> Option<TermRef> {
+        let args = l.args.iter().map(|a| self.q(d, a)).collect::<Option<_>>()?;
+        Some(self.written_law(l, args, Span::NONE))
+    }
+
     fn conv_clo(&self, d: usize, c1: &Clo, c2: &Clo) -> bool {
         let x = vvar(d);
         self.conv_in(d + 1, &self.inst(c1, x.clone()), &self.inst(c2, x))
@@ -989,14 +1175,17 @@ impl<'g> Ev<'g> {
             (Head::Var(a), Head::Var(b)) => a == b,
             (Head::Global(a), Head::Global(b)) => a == b,
             (Head::Auto, Head::Auto) => true,
+            (Head::Law(a), Head::Law(b)) => self.same_law(d, a, b),
             (Head::Elim(p1), Head::Elim(p2)) => p1.iter().zip(p2.iter()).all(|(x, y)| self.conv_in(d, x, y)),
             (Head::Match(m1), Head::Match(m2)) => {
                 self.conv_in(d, &m1.scrut, &m2.scrut)
                     && self.conv_in(d, &m1.scrut_ty, &m2.scrut_ty)
                     && self.conv_clo(d, &m1.motive, &m2.motive)
                     && m1.arms.len() == m2.arms.len()
-                    && m1.arms.iter().all(|a1| {
-                        m2.arms.iter().find(|a2| a2.ctor == a1.ctor).is_some_and(|a2| {
+                    && m1.arms.iter().enumerate().all(|(i, a1)| {
+                        let (a2, passed) = arm_of(&m2.arms, i, &a1.ctor, |a| &a.ctor);
+                        self.budget.passed(passed);
+                        a2.map(|i| &m2.arms[i]).is_some_and(|a2| {
                             // The proof of the equation comes last. An arm that has it and
                             // does not use it has the value of the same arm without it.
                             let k = a1.binders.len();
@@ -1039,9 +1228,9 @@ impl Got {
 /// non-zeroness.
 fn computed(op: Op, a: i64, b: i64) -> Option<Got> {
     Some(match op {
-        Op::Add => Got::Int(a.wrapping_add(b)),
-        Op::Sub => Got::Int(a.wrapping_sub(b)),
-        Op::Mul => Got::Int(a.wrapping_mul(b)),
+        Op::Add | Op::Exact(Arith::Add) | Op::OrStop(Arith::Add) => Got::Int(a.wrapping_add(b)),
+        Op::Sub | Op::Exact(Arith::Sub) | Op::OrStop(Arith::Sub) => Got::Int(a.wrapping_sub(b)),
+        Op::Mul | Op::Exact(Arith::Mul) | Op::OrStop(Arith::Mul) => Got::Int(a.wrapping_mul(b)),
         Op::Div if b != 0 => Got::Int(a.wrapping_div(b)),
         Op::Rem if b != 0 => Got::Int(a.wrapping_rem(b)),
         Op::And => Got::Int(a & b),
@@ -1054,6 +1243,9 @@ fn computed(op: Op, a: i64, b: i64) -> Option<Got> {
         Op::Eq => Got::Truth(a == b),
         Op::Lt => Got::Truth(a < b),
         Op::Le => Got::Truth(a <= b),
+        Op::Fits(Arith::Add) => Got::Truth(a.checked_add(b).is_some()),
+        Op::Fits(Arith::Sub) => Got::Truth(a.checked_sub(b).is_some()),
+        Op::Fits(Arith::Mul) => Got::Truth(a.checked_mul(b).is_some()),
         Op::Div | Op::Rem | Op::Ctz => return None,
     })
 }
@@ -1078,6 +1270,15 @@ fn reads_strings(g: &Global) -> bool {
         }
         _ => false,
     }
+}
+
+/// The functions of `op`.
+pub(crate) fn overflowing(op: Arith) -> &'static Overflowing {
+    &OVERFLOWING[match op {
+        Arith::Add => 0,
+        Arith::Sub => 1,
+        Arith::Mul => 2,
+    }]
 }
 
 #[cfg(test)]
@@ -1113,5 +1314,59 @@ mod tests {
         // What is not `auto` has the values of the lets.
         let last = behind(1, Mult::Ghost, Term::Var { idx: 0, span: Span::NONE });
         assert!(matches!(&*Ev::new(&globals).eval(&[], &last), Val::Int(4950)));
+    }
+    /// Values that are kept have one limit for all of them, and are of the globals where they were computed.
+    #[test]
+    fn kept_values_are_few_and_of_one_place() {
+        let g0 = crate::Env::new().globals;
+        let mut g = g0.clone();
+        let c = |parts| Constant { value: Rc::new(Val::Int(1)), steps: 7, depth: 2, parts: 1, all: parts };
+        let there = |g: &Globals| ["a", "b", "c"].map(|n| g.constant(n).is_some());
+        for (name, parts) in [("a", 60), ("b", 50), ("c", 40)] {
+            g.keep(&name.into(), &c(parts), 100);
+        }
+        assert_eq!(there(&g), [true, false, true]);
+        assert_eq!(there(&g.clone()), [false; 3]);
+        let one = || g0.get("i64.add").cloned().unwrap();
+        g.insert("new".into(), one());
+        assert_eq!(there(&g), [true, false, true]);
+        g.insert("new".into(), one());
+        assert_eq!(there(&g), [false; 3]);
+        g.keep(&"b".into(), &c(100), 100);
+        g.remove("new");
+        assert_eq!(there(&g), [false; 3]);
+    }
+
+    /// What stays in the globals has few parts with the types in it, too. The declaration that computes it can have it all the same.
+    #[test]
+    fn a_value_with_large_types_does_not_stay() {
+        let tree = |n: usize| (0..n).fold("T.leaf".to_string(), |t, _| format!("dbl({t})"));
+        let src = |n: usize| {
+            format!(
+                "type T {{ leaf, two(a: T, b: T) }}
+fn dbl(t: T) -> T {{ T.two(t, t) }}
+type P(A: Type, B: Type) {{ p(a: A, b: B) }}
+type W(A: Type) {{ nil, cons(n: i64, w: W(A)) }}
+fn ty(t: T) -> Type {{ match t {{ leaf => i64, two(a, b) => P(ty(a), ty(b)) }} }}
+fn rep(t: T, d: T, w: W(ty(d))) -> W(ty(d)) {{ match t {{ leaf => W.cons(1, w), two(a, b) => rep(b, d, rep(a, d, w)) }} }}
+fn num(d: T, w: W(ty(d))) -> i64 {{ match w {{ nil => 0, cons(n, r) => n }} }}
+fn c() -> W(ty({d})) {{ rep({}, {d}, W.nil()) }}
+fn u() -> Eq(i64, num({d}, c()), 1) {{ refl(i64, 1) }}",
+                tree(8),
+                d = tree(n)
+            )
+        };
+        for (n, stays) in [(2, true), (12, false)] {
+            let (mut names, mut env) = (vow_syntax::Globals::with_builtins(), crate::Env::new());
+            let builtins =
+                std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/builtins.vow")).expect("std/builtins.vow");
+            for (file, text) in [builtins, src(n)].iter().enumerate() {
+                let options = vow_syntax::ParseOptions { allow_builtin: file == 0, visible: None };
+                for d in vow_syntax::parse_file(&mut names, file as u32, text, &options).unwrap_or_else(|e| panic!("{e:?}")) {
+                    env.check_decl(&d).unwrap_or_else(|e| panic!("{n}: {}: {}", d.name(), e[0].message));
+                }
+            }
+            assert_eq!(env.globals.constant("c").is_some(), stays, "{n}");
+        }
     }
 }

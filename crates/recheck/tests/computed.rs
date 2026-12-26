@@ -25,6 +25,10 @@ fn rounds() -> T { twice(twice(twice(twice(T.leaf)))) }
 fn table() -> L { L.cons(5, L.cons(-7, L.cons(5000000000, onto(L.cons(1, L.cons(2, L.nil)), L.nil)))) }
 fn go(t: T, x: i64) -> i64 { match t { leaf => x * 3 + 1, two(a, b) => go(b, go(a, x)) } }
 fn first(ghost A: Type, x: A, y: A) -> A { x }
+fn added(a: i64, b: i64) -> i64 { if i64.add_fits(a, b) { i64.add_exact(a, b, auto) } else { -5 } }
+fn less(a: i64, b: i64) -> i64 { if i64.sub_fits(a, b) { i64.sub_exact(a, b, auto) } else { -5 } }
+fn times(a: i64, b: i64) -> i64 { if i64.mul_fits(a, b) { i64.mul_exact(a, b, auto) } else { -5 } }
+fn both(f: (a: i64, b: i64) -> i64, a: i64, b: i64) -> i64 { f(a, b) }
 ";
 
 type E = Rc<Ex>;
@@ -119,6 +123,15 @@ fn eval(e: &Ex, env: &Vars) -> Value {
         Ex::Op(op, x, y) => {
             let (x, y) = (i(get(x)), i(get(y)));
             match *op {
+                "add_or_stop" => Value::I(x.wrapping_add(y)),
+                "sub_or_stop" | "given" => Value::I(x.wrapping_sub(y)),
+                "mul_or_stop" => Value::I(x.wrapping_mul(y)),
+                "add_fits" => Value::B(x.checked_add(y).is_some()),
+                "sub_fits" => Value::B(x.checked_sub(y).is_some()),
+                "mul_fits" => Value::B(x.checked_mul(y).is_some()),
+                "added" => Value::I(x.checked_add(y).unwrap_or(-5)),
+                "less" => Value::I(x.checked_sub(y).unwrap_or(-5)),
+                "times" => Value::I(x.checked_mul(y).unwrap_or(-5)),
                 "+" => Value::I(x.wrapping_add(y)),
                 "-" => Value::I(x.wrapping_sub(y)),
                 "*" => Value::I(x.wrapping_mul(y)),
@@ -191,6 +204,9 @@ fn show(e: &Ex, bound: [usize; 3]) -> String {
         Ex::Var(ty, k) => name(*ty, *k),
         Ex::Not(x) => format!("!({})", s(x)),
         Ex::Op(op @ ("div" | "rem" | "and" | "or" | "xor" | "shl" | "shr_s" | "shr_u"), x, y) => format!("i64.{op}({}, {})", s(x), s(y)),
+        Ex::Op("given", x, y) => format!("both(i64.sub_or_stop, {}, {})", s(x), s(y)),
+        Ex::Op(op @ ("added" | "less" | "times"), x, y) => format!("{op}({}, {})", s(x), s(y)),
+        Ex::Op(op, x, y) if op.contains('_') => format!("i64.{op}({}, {})", s(x), s(y)),
         Ex::Op(op, x, y) => format!("(({}) {op} ({}))", s(x), s(y)),
         Ex::Ctz(x) => format!("i64.ctz({})", s(x)),
         Ex::If(c, x, y) => format!("(if {} {{ {} }} else {{ {} }})", s(c), s(x), s(y)),
@@ -273,12 +289,13 @@ impl Random {
                 let by = [2, -1, 7, i64::MIN][self.below(4)];
                 Ex::Op(["div", "rem"][self.below(2)], x, Rc::new(Ex::Int(by)))
             }
+            (7, Ty::I) => Ex::Op(["add_or_stop", "sub_or_stop", "mul_or_stop", "added", "less", "times", "given"][self.below(7)], x, y),
             (_, Ty::I) => Ex::Op(["+", "-", "*", "and", "or", "xor", "shl", "shr_s", "shr_u"][self.below(9)], x, y),
             (5, Ty::B) => Ex::Not(x),
             (6, Ty::B) => Ex::Op(["&&", "||"][self.below(2)], x, y),
             (_, Ty::B) => {
                 let (x, y) = (self.term(Ty::I, deep - 1, bound), self.term(Ty::I, deep - 1, bound));
-                Ex::Op(["==", "<", "<="][self.below(3)], x, y)
+                Ex::Op(["==", "<", "<=", "==", "add_fits", "sub_fits", "mul_fits"][self.below(7)], x, y)
             }
             (5, Ty::L) => Ex::Onto(x, y),
             (6, Ty::L) => Ex::Each(x, self.term(Ty::I, 1, bound)),

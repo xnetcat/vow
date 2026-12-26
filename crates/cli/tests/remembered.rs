@@ -11,6 +11,8 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use vow_core::Overflow;
+
 use vow_cli::remember::{Contents, Key, Passed, Store, HASHES};
 use vow_cli::{build_test, check_tests, load, new_checker, Target, CACHE_DIR_VAR, FIRST_USER_FILE};
 
@@ -41,9 +43,16 @@ fn said(out: &Out) -> Vec<String> {
 /// A test, the key of its result and its program.
 type Test = (String, Option<Key>, Vec<u8>);
 
-/// The tests in `text`; `None` if it has errors.
+/// The tests in `text`; `None` if it has errors. Sums wrap around, so that no line of the text is in the program.
 fn keys_and_programs(path: &str, text: &str) -> Option<Vec<Test>> {
-    let loaded = load::load(path, Some(text.to_string()), FIRST_USER_FILE).expect("a program");
+    under(Overflow::Wrap, path, text)
+}
+
+fn under(overflow: Overflow, path: &str, text: &str) -> Option<Vec<Test>> {
+    let mut loaded = load::load(path, Some(text.to_string()), FIRST_USER_FILE).expect("a program");
+    for f in loaded.files.iter_mut().filter(|f| !f.library) {
+        f.package = Some(load::FilePackage { name: String::new(), dir: ".".into(), dependency: false, overflow });
+    }
     let checked = check_tests(new_checker(false, false), &loaded);
     if !checked.ok() {
         return None;
@@ -176,6 +185,19 @@ fn equal_keys_mean_equal_programs() {
     }
     println!("{} variants, {right} right; keys: {same} the same, {other} others", variants.len());
     assert!(right > 60 && same > 300 && other > 60, "{right} {same} {other}");
+}
+
+/// What a sum does that does not fit is part of the key, for each test that has one it could happen to.
+#[test]
+fn what_a_sum_does_is_part_of_the_key() {
+    std::env::set_var(CACHE_DIR_VAR, cache_dir());
+    let [wraps, stops] = [Overflow::Wrap, Overflow::Trap].map(|o| under(o, "t.vow", RICH).expect("the program is right"));
+    let other: Vec<&str> = wraps.iter().zip(&stops).filter(|(a, b)| a.1 != b.1).map(|(a, _)| &*a.0).collect();
+    for ((name, _, a), (_, _, b)) in wraps.iter().zip(&stops) {
+        assert!(a == b || other.contains(&&**name), "{name} has another program and the same key");
+    }
+    assert!(other.contains(&"test.loops") && other.contains(&"test.shapes"), "{other:?}");
+    assert!(!other.contains(&"test.floats"), "{other:?}");
 }
 
 /// Tests whose result depends on something outside of the program run each time, however deep that is.
@@ -321,7 +343,7 @@ import "lib.vow";
 fn below(i: i64, n: i64, ghost h: Eq(Bool, i < n, true)) -> i64 { i }
 proc test.deep() -> Bool { io.print_str("seen\n"); lib.two(3) == 9 }
 proc test.proof() -> Bool { below(3, 7, auto) == 3 }
-proc test.sums(a: i64, b: i64) -> Bool { a + b == b + a }
+proc test.sums(a: i64, b: i64) -> Bool { a +% b == b +% a }
 proc other() -> i64 { 1 }
 "#;
 const LIB: &str = "fn lib.one() -> i64 { 6 }\nfn lib.two(x: i64) -> i64 { x + lib.one() }\n";
@@ -604,8 +626,9 @@ fn hashes_do_not_leave_the_library_unseen() {
     // saved. `test.same_everywhere` in `std/bloom.vow` has the bits of one.
     let bloom = ["bloom.hash"];
     // The pages of a database are found by their number. `tree_page` changes the note that a page was looked at. The writers sort the numbers
-    // first (`sqlite.keys`).
-    let sqlite = ["find_row", "page", "poke", "tree_page", "write_journal", "write_log", "write_pages"].map(|n| format!("sqlite.{n}"));
+    // first (`sqlite.keys`). `make_room` counts pages: the proof that a difference of two numbers of entries fits looks into the table.
+    let sqlite =
+        ["find_row", "make_room", "page", "poke", "tree_page", "write_journal", "write_log", "write_pages"].map(|n| format!("sqlite.{n}"));
     let mut seen = [&ui[..], &others[..], &lru[..], &bloom[..], &sqlite.each_ref().map(String::as_str)[..]].concat();
     seen.sort_unstable();
     assert_eq!(using.iter().map(String::as_str).collect::<Vec<_>>(), seen);

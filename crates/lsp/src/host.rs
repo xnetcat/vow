@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use vow_cache::Cache;
-use vow_core::{Decl, Diag};
+use vow_core::{Decl, Diag, Overflow};
 use vow_kernel::Env;
 use vow_syntax::{Budget, DeriveFile, Derived, Derives};
 
@@ -23,6 +23,8 @@ pub struct ProgramFile {
     /// Whether nobody edits it: a file of the library, or of a package that was fetched. Its text
     /// counts even if an editor has another one.
     pub fixed: bool,
+    /// What `+`, `-` and `*` do in it when a result may not be an `i64`.
+    pub overflow: Overflow,
     /// The files that it imports, directly or not.
     pub imports: Vec<u32>,
 }
@@ -68,6 +70,8 @@ pub trait Host {
     /// The library files that come before every program, as `(path, text)`. Their numbers are 0
     /// and up.
     fn prelude(&self) -> &'static [(&'static str, &'static str)];
+    /// What `+`, `-` and `*` do in the prelude's file `path` when a result may not be an `i64`.
+    fn prelude_overflow(&self, path: &str) -> Overflow;
     /// The library's modules, as `(NAME.vow, text)`.
     fn modules(&self) -> &'static [(&'static str, &'static str)];
     /// Those that no program can import, but only the library itself.

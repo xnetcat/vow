@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 
 use crate::num::Map;
-use crate::{counted, Expr, Fact, Rel};
+use crate::{counted, Exact, Expr, Fact, Rel};
 
 /// The bytes of all keys together. When they would be more, everything is forgotten.
 const MOST: usize = 4 << 20;
@@ -82,6 +82,9 @@ fn write(hyps: &[Fact], goal: &Fact, steps: u64) -> Option<Vec<u8>> {
                         Rel::Eq => 0,
                         Rel::Lt => 1,
                         Rel::Le => 2,
+                        Rel::Fits(Exact::Add) => 3,
+                        Rel::Fits(Exact::Sub) => 4,
+                        Rel::Fits(Exact::Mul) => 5,
                     };
                     out.push(rel << 1 | u8::from(f.holds));
                     todo.extend([Part::Expr(&f.rhs), Part::Expr(&f.lhs)]);
@@ -146,6 +149,8 @@ mod tests {
         Fact { rel, lhs, rhs, holds: true }
     }
 
+    const RELS: [Rel; 6] = [Rel::Eq, Rel::Lt, Rel::Le, Rel::Fits(Exact::Add), Rel::Fits(Exact::Sub), Rel::Fits(Exact::Mul)];
+
     /// Terms with every kind of node, small enough that many of them differ in one place only.
     fn exprs() -> Vec<Expr> {
         let leaves =
@@ -156,7 +161,7 @@ mod tests {
         for x in &leaves[2..5] {
             for y in &leaves[2..5] {
                 out.extend(two.iter().map(|op| op(b(x.clone()), b(y.clone()))));
-                for rel in [Rel::Eq, Rel::Lt, Rel::Le] {
+                for rel in RELS {
                     out.push(Expr::If(Box::new(fact(rel, x.clone(), y.clone())), b(y.clone()), b(x.clone())));
                 }
             }
@@ -179,7 +184,7 @@ mod tests {
         };
         let all = exprs();
         for (i, e) in all.iter().enumerate() {
-            for rel in [Rel::Eq, Rel::Lt, Rel::Le] {
+            for rel in RELS {
                 for holds in [true, false] {
                     ask(vec![], Fact { rel, lhs: e.clone(), rhs: Expr::Atom(9), holds }, 5);
                     ask(vec![Fact { rel, lhs: Expr::Atom(9), rhs: e.clone(), holds }], fact(Rel::Eq, e.clone(), Expr::Atom(9)), 5);

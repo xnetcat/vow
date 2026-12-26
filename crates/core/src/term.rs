@@ -85,7 +85,8 @@ pub enum Term {
     /// infinity.
     Float { bits: u64, span: Span },
     /// `scrut.field`, field access. Only the parser writes it; the kernel replaces it with
-    /// a `Match` that has one arm (docs/LANGUAGE.md 6.4).
+    /// a `Match` that has one arm (docs/LANGUAGE.md 6.4). With a dot in `field` it is a member of an interface: from
+    /// the parser a mark for one, and from the kernel a law in its short form (docs/LANGUAGE.md 5.14, `crates/kernel/src/instances.rs`).
     Field { scrut: TermRef, field: Name, span: Span },
     /// An argument of a call, or the type of a parameter of a lambda, that the program leaves out
     /// because it follows from the rest (docs/LANGUAGE.md 3.7). Only the parser writes it, in front
@@ -109,6 +110,40 @@ pub enum Form {
     Take { floats: bool },
     /// `a == b`: `i64.eq`, `Str.eq` or the `T.eq` of another type, by the type of `a`.
     Equal,
+    /// `a + b`, `a - b` or `a * b` in a file where a result that does not fit is not to wrap. In a type or a proof it is
+    /// `i64.add` all the same; elsewhere the kernel decides, by whether `auto` proves that the result fits.
+    Arith { op: Arith, prove: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Arith {
+    Add,
+    Sub,
+    Mul,
+}
+
+/// What `+`, `-` and `*` do in a file when the exact result is not an `i64` (docs/LANGUAGE.md 5.13).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Overflow {
+    /// It is refused by the checker: every result has to be proved to fit.
+    Prove,
+    /// What is not proved to fit is tested when the program runs, and stops it.
+    #[default]
+    Trap,
+    /// It wraps around, modulo 2^64.
+    Wrap,
+}
+
+impl Overflow {
+    /// The one that a `vow.pkg` calls `word`.
+    pub fn named(word: &str) -> Option<Overflow> {
+        Some(match word {
+            "prove" => Overflow::Prove,
+            "trap" => Overflow::Trap,
+            "wrap" => Overflow::Wrap,
+            _ => return None,
+        })
+    }
 }
 
 /// The bits of the one NaN that a program can see (LANGUAGE.md 2 and FLOATS.md).

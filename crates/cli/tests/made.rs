@@ -81,6 +81,13 @@ fn a_derive_that_does_something_else_is_refused() {
             "loop (i: i64 = 0) -> derive.Made { let a = Array.new(4000000, 1); Array.drop(a); continue(i + 1) }".into(),
             &["E1086", "did not end within"],
         ),
+        (
+            "sums",
+            "proc w.f(n: i64) -> i64 { n + 9223372036854775807 }",
+            "proc",
+            "derive.Made.made(\"\", $\"// {w.f(Str.len(d.name))}\")".into(),
+            &["E1086", "stopped: w.vow:2:27: the sum does not fit into an `i64`"],
+        ),
         // Each round copies 8 MB, so a limit for rounds alone is none.
         (
             "copies",
@@ -147,6 +154,7 @@ fn a_derive_that_does_something_else_is_refused() {
         ("elsewhere", "", "fn", made("fn T.a1() -> i64 { 1 }\\nfn main2() -> i64 { 1 }"), &["E1090", "found `main2`", "in line 2"]),
         ("library", "", "fn", made("fn Str.mine() -> i64 { 1 }"), &["E1090", "found `Str.mine`"]),
         ("prefix", "", "fn", made("fn T2.x() -> i64 { 1 }"), &["E1090", "found `T2.x`"]),
+        ("instance", "", "fn", made("instance I(T) { fn f(a) { 1 } }"), &["E1090", "cannot make an `instance`"]),
         ("axiom", "", "fn", made("axiom T.no: Eq(i64, 0, 1);"), &["E1090", "cannot make an `axiom`"]),
         ("extern", "", "fn", made("extern proc T.e(a: i64) -> Unit = \\\"m\\\" \\\"n\\\";"), &["E1090", "`extern`"]),
         ("extern c", "", "fn", made("extern \\\"C\\\" proc T.e(a: c.int) -> c.int = \\\"c\\\" \\\"abs\\\";"), &["E1090", "`extern \"C\"`"]),
@@ -528,6 +536,32 @@ fn what_row_refuses() {
         ("{ a, b @rename(\"a\") }", "row", "another choice has the same name"),
     ];
     refusals("row", "std/row.vow", "type Shade { red }\ntype Mark { mark(n: i64) }\nfn Mark.to_value(x: Mark) -> sql.Value { sql.of_int(x.n) }\nproc Mark.of_value(ref v: sql.Value) -> sql.As(Mark) { let n = sql.read_int(v)?; sql.As.ok(Mark.mark(n)) }", &cases);
+}
+
+/// Numbers that a column cannot hold: 64 bits without a sign, and 128. What refines `i64` is an integer (`std/row.vow` in the tests).
+#[test]
+fn wide_numbers_are_no_cells() {
+    let cases = [
+        (
+            "{ a(x: u64) }",
+            "row",
+            "a value of `u64` is no cell of a row, because a column `integer` holds an `i64`: store its text, or `x.bits`",
+        ),
+        (
+            "{ a(x: option.Option(i128)) }",
+            "row",
+            "a value of `i128` is no cell of a row, because a column `integer` holds an `i64`: store its text",
+        ),
+        ("{ a(x: i32) }", "row", ""),
+    ];
+    refusals("row", "std/row.vow", "import \"std/u64.vow\";\nimport \"std/i128.vow\";\nimport \"std/i32.vow\";", &cases);
+    // Types of the program with these names are types like others.
+    let cases = [
+        ("{ a(x: i32) }", "row", "a value of `i32` is no cell of a row: write"),
+        ("{ a(x: u64) }", "row", "a value of `u64` is no cell of a row: write"),
+        ("{ a(x: u8) }", "row", ""),
+    ];
+    refusals("row", "std/row.vow", "type i32 { red }\ntype u64 { u64(bits: i64) }\ntype u8 = i64 where 0 <= self", &cases);
 }
 
 /// Each mistake in the description of an API is said at its place, when the program is compiled.

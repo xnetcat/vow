@@ -11,16 +11,25 @@ pub(crate) fn mul_high(a: i64, b: i64) -> i64 {
 /// `program` with every `MulHigh` replaced by a call of a function that does without, or `None`
 /// when there is none.
 pub(crate) fn in_halves(program: &Program) -> Option<Program> {
+    let func = FuncId(program.funcs.len() as u32);
+    let mut p = replaced(program, |op| (op == PrimOp::MulHigh).then_some(func))?;
+    p.funcs.push(by_halves());
+    Some(p)
+}
+
+/// `program` with calls of the functions that `instead` names in place of these operations, or `None` if there are none.
+pub(crate) fn replaced(program: &Program, instead: impl Fn(PrimOp) -> Option<FuncId>) -> Option<Program> {
     let mut p = program.clone();
-    let func = FuncId(p.funcs.len() as u32);
     let mut found = false;
     for f in &mut p.funcs {
         let mut todo = vec![&mut f.body];
         while let Some(e) = todo.pop() {
-            if let Expr::Prim { op: PrimOp::MulHigh, args } = e {
-                let args = std::mem::take(args);
-                *e = Expr::Call { func, args };
-                found = true;
+            if let Expr::Prim { op, args } = e {
+                if let Some(func) = instead(*op) {
+                    let args = std::mem::take(args);
+                    *e = Expr::Call { func, args };
+                    found = true;
+                }
             }
             match e {
                 Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => {}
@@ -42,10 +51,7 @@ pub(crate) fn in_halves(program: &Program) -> Option<Program> {
             }
         }
     }
-    found.then(|| {
-        p.funcs.push(by_halves());
-        p
-    })
+    found.then_some(p)
 }
 
 /// `mul_high` as a function. With `a = a1 * 2^32 + a0` and `b` alike, no sum below reaches 2^64.

@@ -96,6 +96,127 @@ proc w.derive(ref d: derive.Data) -> derive.Made {
 ";
 const MANIFEST: &str = "package geom\nversion 0.1.0\n";
 
+const RANK: &str = "interface Rank(T: Own) {
+  fn le(ref a: T, ref b: T) -> Bool;
+  law le_refl(a: T) -> le(a, a);
+  fn ge(ref a: T, ref b: T) -> Bool { le(b, a) }
+}
+interface Both(T: Own) where T: Rank {}
+instance Rank(i64) { fn le(a, b) { a <= b } }
+fn least(ghost T: Type, a: T, b: T) -> T where T: Rank { if Rank.le(a, b) { a } else { b } }
+";
+const SEAT: &str = "import \"rank.vow\";
+type Seat { at(row: i64) }
+type Pair(A: Own, B: Own) : Own { of(a: A, b: B) }
+instance Rank(Seat) { fn le(a, b) { a.row <= b.row } law le_refl(a) { auto } }
+instance Rank(Pair(A: Own, B: Own)) where A: Rank, B: Rank {
+  fn le(x, y) { Rank.le(x.a, y.a) && Rank.le(x.b, y.b) }
+  law le_refl(x) { Rank.le_refl(x.a); Rank.le_refl(x.b); auto }
+}
+fn f(a: Seat, b: Seat) -> Bool { Seat.Rank.le(least(a, b), b) && Rank.ge(a, b) && i64.Rank.le(1, 2) }
+";
+
+/// An interface, its members and the types with an instance: a program declares `Seat.Rank.le` without writing it.
+#[test]
+fn interfaces_and_instances() {
+    let dir = directory("rename-interfaces");
+    let files: Texts = [("rank.vow", RANK), ("seat.vow", SEAT)].map(|(n, t)| (n.to_string(), t.to_string())).into();
+    write(&dir, &files);
+    assert!(codes(&dir, &files).values().all(Vec::is_empty), "{:?}", codes(&dir, &files));
+    // Where the name is, and what each file has to be then.
+    let at = |file: &str, before: &str| files[file].find(before).expect("the place") + before.len();
+    let words = |text: &str, old: &str, new: &str| {
+        let tokens = |s: &str| s.split_inclusive(|c: char| !c.is_alphanumeric() && c != '_').map(str::to_string).collect::<Vec<_>>();
+        tokens(text)
+            .into_iter()
+            .map(|t| if t.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_') == old { t.replacen(old, new, 1) } else { t })
+            .collect::<String>()
+    };
+    for (file, before, old, new) in [
+        ("rank.vow", "interface ", "Rank", "Order"),
+        ("seat.vow", "instance ", "Rank", "Order"),
+        ("seat.vow", "Bool { Seat.", "Rank", "Order"),
+        ("rank.vow", "  fn ", "le", "up"),
+        ("seat.vow", "Bool { Seat.Rank.", "le", "up"),
+        ("seat.vow", "&& i64.Rank.", "le", "up"),
+        ("rank.vow", "  law ", "le_refl", "le_same"),
+        ("rank.vow", "a);\n  fn ", "ge", "down"),
+        ("seat.vow", "type ", "Seat", "Chair"),
+        ("seat.vow", "instance Rank(", "Seat", "Chair"),
+        ("seat.vow", "Bool { ", "Seat", "Chair"),
+        ("seat.vow", "i64) }\ntype ", "Pair", "Two"),
+    ] {
+        let what = format!("`{old}` as `{new}` in {file} behind {before:?}");
+        let out = rename(&dir, &files, file, at(file, before), new).unwrap_or_else(|why| panic!("{what}: {why}"));
+        let expected: Texts = files.iter().map(|(n, t)| (n.clone(), words(t, old, new))).collect();
+        assert_eq!(out, expected, "{what}");
+        write(&dir, &out);
+        assert!(codes(&dir, &out).values().all(Vec::is_empty), "{what}: {:?}", codes(&dir, &out));
+        write(&dir, &files);
+    }
+    // Each part of `Seat.Rank.le` leads to where it is declared.
+    let mut session = Session::new(Engine::new(Box::new(Driver), None, true));
+    let path = dir.join("seat.vow");
+    session.engine.set_text(&path, &path.to_string_lossy(), files["seat.vow"].as_str().into());
+    for (before, file, declared) in
+        [("Bool { ", "seat.vow", "type "), ("Bool { Seat.", "rank.vow", "interface "), ("Bool { Seat.Rank.", "rank.vow", "  fn ")]
+    {
+        let found = session.definition(&path, at("seat.vow", before), &|| false).unwrap_or_else(|_| panic!("nobody stopped it"));
+        let found: Vec<_> = found.iter().map(|p| (p.canon.clone(), p.range.start)).collect();
+        assert_eq!(found, [(dir.join(file), at(file, declared))], "behind {before:?}");
+    }
+    // A name that is taken: the function of an instance would be another one of the program.
+    let why = rename(&dir, &files, "rank.vow", at("rank.vow", "  fn "), "ge").expect_err("two members with one name");
+    assert!(why.contains("ge"), "{why}");
+}
+
+/// In an instance the last part of a name is enough for a member of an interface of another file: for one that the interface
+/// has a body for, and for one that the instance writes further down. Another function of that name is not meant.
+#[test]
+fn short_names_of_an_imported_interface() {
+    let dir = directory("rename-short");
+    let head = "interface Rank(T: Own) {
+  fn one(ref x: T) -> i64;
+  fn two(ref x: T) -> i64 { one(x) }
+  fn three(ref x: T) -> i64;
+}
+";
+    let seat = "import \"rank.vow\";
+type Seat { at(row: i64) }
+fn Rank.four(x: i64) -> i64 { x }
+fn four(x: i64) -> i64 { x }
+instance Rank(Seat) { fn three(x) { one(x) + two(x) + four(1) } fn one(x) { x.row } }
+fn two(x: i64) -> i64 { x }
+";
+    let files: Texts = [("rank.vow", head), ("seat.vow", seat)].map(|(n, t)| (n.to_string(), t.to_string())).into();
+    write(&dir, &files);
+    assert!(codes(&dir, &files).values().all(Vec::is_empty), "{:?}", codes(&dir, &files));
+    let at = |file: &str, before: &str| files[file].find(before).expect("the place") + before.len();
+    let mut session = Session::new(Engine::new(Box::new(Driver), None, true));
+    let path = dir.join("seat.vow");
+    session.engine.set_text(&path, &path.to_string_lossy(), files["seat.vow"].as_str().into());
+    for (before, file, declared) in [
+        ("fn three(x) { ", "rank.vow", "  fn "),
+        ("fn three(x) { one(x) + ", "rank.vow", ";\n  fn "),
+        ("two(x) + ", "seat.vow", "fn Rank.four(x: i64) -> i64 { x }\nfn "),
+    ] {
+        let found = session.definition(&path, at("seat.vow", before), &|| false).unwrap_or_else(|_| panic!("nobody stopped it"));
+        let found: Vec<_> = found.iter().map(|p| (p.canon.clone(), p.range.start)).collect();
+        assert_eq!(found, [(dir.join(file), at(file, declared))], "behind {before:?}");
+    }
+    for (file, before, new, seat) in [
+        ("rank.vow", ";\n  fn ", "second", seat.replace(" two(x) ", " second(x) ")),
+        ("rank.vow", "  fn ", "first", seat.replace(" one(x) ", " first(x) ")),
+        ("seat.vow", "row }}\nfn ".replace("}}", "} }").as_str(), "other", seat.replace("fn two(", "fn other(")),
+    ] {
+        let out = rename(&dir, &files, file, at(file, before), new).unwrap_or_else(|why| panic!("{new}: {why}"));
+        assert_eq!(out["seat.vow"], seat, "{new}");
+        write(&dir, &out);
+        assert!(codes(&dir, &out).values().all(Vec::is_empty), "{new}: {:?}", codes(&dir, &out));
+        write(&dir, &files);
+    }
+}
+
 /// The names that no file writes where they are needed (`?`, `auto`, `derive`, `provide`), and those
 /// that somebody outside knows.
 #[test]
@@ -459,7 +580,7 @@ fn what_is_found_by_its_name() {
 
 /// Pieces of programs in which something is found by its name. `$x` are names that are chosen at
 /// random, `$x!` is the last part of one. Each has declarations, others that use them, and statements.
-const PIECES: [[&str; 3]; 8] = [
+const PIECES: [[&str; 3]; 9] = [
     [
         "type $T : Own { ok(s: Str), none }
 proc $T.free(x: $T) -> Unit { io.print_i64(41); match x { ok(s) => Str.drop(s), none => {} } }
@@ -550,6 +671,17 @@ rec {
         "fn $g(n: i64) -> Eq(i64, $c(n), if 0 < n { 1 + $c(n - 1) } else { 0 }) { $c.unfold(n) }
 ",
         "  io.print_i64($c(3) + $d(5));
+",
+    ],
+    [
+        "rec {
+  fn $h(n: i64) -> i64 decreases n { if n < 1 { 5 } else { $i(n - 1) } }
+  fn $i(n: i64) -> i64 decreases n { if n < 1 { 6 } else { $h(n - 1) } }
+}
+",
+        "fn $j(n: i64) -> Eq(i64, $i(n), if n < 1 { 6 } else { $h(n - 1) }) { $i.unfold(n) }
+",
+        "  io.print_i64($h(4));
 ",
     ],
 ];

@@ -299,3 +299,20 @@ Q	select id from items	="" integer
 Q	select id from items	=id integer,
 Q	select id from items	=, id integer
 Q	select id from items	='id' integer
+L	create table t(a integer primary key, b text) without rowid
+Q	select a from t
+L	create table t(a text check (a -> 'x' & 1 >> 2))
+Q	select a from t
+L	create table d(id integer primary key, a integer not null default ('bad'), b integer not null default (('1')), c integer not null default (- (-5)), d integer not null default (1.5), e text not null default (datetime('now')), f integer not null default (unixepoch()), g text not null default ((lower('A'))), h text default (x'61'), i integer not null default (-'b'), j integer not null default (datetime('now')), k integer not null default (1 + 2), l integer not null default (null), m real not null default ((-1)), n text not null default (5), o integer not null default (current_timestamp), p integer not null default ((strftime('%s', 'now'))))
+Q	select a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p from d
+Q	select a from d	=a integer not null
+Q	select c from d	=c integer not null
+Q	select d from d	=d integer not null
+Q	select e from d	=e text not null
+Q	select f from d	=f integer not null
+Q	select g from d	=g text not null
+Q	select j from d	=j integer not null
+Q	select k from d	=k integer not null
+Q	select m from d	=m real not null
+Q	select n from d	=n text not null
+Q	insert into d(id) values (1)

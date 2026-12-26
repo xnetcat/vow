@@ -66,6 +66,10 @@ pub enum Tok {
     Question,
     // The operators on `f64`.
     PlusDot,
+    /// `+%`, `-%` and `*%`, which wrap around.
+    PlusWraps,
+    MinusWraps,
+    StarWraps,
     MinusDot,
     StarDot,
     SlashDot,
@@ -154,6 +158,9 @@ impl Tok {
             Tok::Minus => p("-"),
             Tok::Star => p("*"),
             Tok::Question => p("?"),
+            Tok::PlusWraps => p("+%"),
+            Tok::MinusWraps => p("-%"),
+            Tok::StarWraps => p("*%"),
             Tok::PlusDot => p("+."),
             Tok::MinusDot => p("-."),
             Tok::StarDot => p("*."),
@@ -187,7 +194,7 @@ pub struct Token {
     pub span: Span,
 }
 
-fn pos(i: usize) -> u32 {
+pub(crate) fn pos(i: usize) -> u32 {
     u32::try_from(i).unwrap_or(u32::MAX)
 }
 
@@ -281,7 +288,7 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
                 continue;
             }
             b'r' if lines::hashes(bytes, i + 1).is_some() => {
-                let (tok, end) = lines::raw(file, src, start, lines::hashes(bytes, i + 1).unwrap_or(0), diags);
+                let (tok, end) = lines::raw(file, src, start, lines::hashes(bytes, i + 1).unwrap_or(0), None, diags);
                 i = end;
                 tok
             }
@@ -375,7 +382,7 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
                 }
             }
             _ => {
-                if let Some((tok, len)) = float_operator(&bytes[i..]) {
+                if let Some((tok, len)) = long_operator(&bytes[i..]) {
                     out.push(Token { tok, span: Span::new(file, pos(i), pos(i + len)) });
                     i += len;
                     continue;
@@ -511,10 +518,13 @@ fn hexadecimal(file: u32, src: &str, start: usize, end: usize, diags: &mut Vec<D
     Tok::Int(u64::from_str_radix(&digits, 16).ok())
 }
 
-/// The operator on `f64` that `rest` starts with, and its length. No valid program has a
-/// `.` right after an integer operator, so none changes its meaning.
-fn float_operator(rest: &[u8]) -> Option<(Tok, usize)> {
-    const OPERATORS: [(&[u8], Tok); 10] = [
+/// The operator on `f64`, or the one on `i64` that wraps, that `rest` starts with, and its length. No valid program has a
+/// `.` or a `%` right after an integer operator, so none changes its meaning.
+fn long_operator(rest: &[u8]) -> Option<(Tok, usize)> {
+    const OPERATORS: [(&[u8], Tok); 13] = [
+        (b"+%", Tok::PlusWraps),
+        (b"-%", Tok::MinusWraps),
+        (b"*%", Tok::StarWraps),
         (b"==.", Tok::EqEqDot),
         (b"!=.", Tok::NotEqDot),
         (b"<=.", Tok::LeDot),
@@ -612,25 +622,19 @@ fn character(bytes: &[u8], at: usize) -> (Option<u32>, usize) {
     (text.and_then(|d| u32::from_str_radix(d, 16).ok()), end + 1)
 }
 
-/// Where the bytes `from..to` of the string literal `text` stand in the file `src`: in the last such literal before `near`, or the first
-/// one after it. `None` when there is none, or only a raw one or a text with values.
-pub fn place_in_literal(file: u32, src: &str, text: &[u8], (from, to): (usize, usize), near: usize) -> Option<Span> {
-    let mut diags = Vec::new();
-    let found: Vec<Span> = lex(file, src, &mut diags)
-        .into_iter()
-        .filter(|t| matches!(&t.tok, Tok::Str(s) if s[..] == *text) && src.as_bytes().get(t.span.start as usize) == Some(&b'"'))
-        .map(|t| t.span)
-        .collect();
-    let at = found.iter().rev().find(|s| (s.start as usize) < near).or(found.first())?.start as usize;
-    let lines =
-        lines::starts(src.as_bytes(), at).then(|| Lines::find(file, src, (at, at + 3), 0, (false, false), &mut diags)).transpose().ok()?;
-    let mut places = Vec::new();
-    quoted(file, src, at, Literal::Str, lines, Some(&mut places), &mut diags);
-    let place = |k: usize| places.iter().rev().find(|(n, _)| *n <= k).map(|(n, i)| i + (k - n));
-    let start = place(from)?;
-    // A fault may span lines, and at the end of a text there is nothing to point at but its quotes.
-    let end = if to > from { place(to - 1)? + 1 } else { start + 1 };
-    Some(Span::new(file, pos(start), pos(end)))
+/// Where the bytes of the string literal at `at` in `src` come from: for some of them, in order, how many bytes stand before it in the
+/// value, and where in `src` it goes on. `None` for a literal that is wrong, or is no string.
+pub(crate) fn places(file: u32, src: &str, at: usize) -> Option<Vec<(usize, usize)>> {
+    let (bytes, mut places, mut diags) = (src.as_bytes(), Vec::new(), Vec::new());
+    let end = match *bytes.get(at)? {
+        b'r' => lines::raw(file, src, at, lines::hashes(bytes, at + 1)?, Some(&mut places), &mut diags).1,
+        b'"' => {
+            let lines = lines::starts(bytes, at).then(|| Lines::find(file, src, (at, at + 3), 0, (false, false), &mut diags));
+            quoted(file, src, at, Literal::Str, lines.transpose().ok()?, Some(&mut places), &mut diags).1
+        }
+        _ => return None,
+    };
+    (diags.is_empty() && end > at).then_some(places)
 }
 
 /// What stands in quotes: a string in `"`, in `'` one byte, which is a number, or a part of a
@@ -667,6 +671,9 @@ fn quoted(
         (i, ok) = l.first(file, src, diags);
     }
     loop {
+        if let Some(places) = &mut places {
+            places.push((out.len(), i));
+        }
         if let Some(l) = &lines {
             if i >= l.end {
                 i = l.close;
@@ -682,9 +689,6 @@ fn quoted(
                 (i, ok) = (next, ok && good);
                 continue;
             }
-        }
-        if let Some(places) = &mut places {
-            places.push((out.len(), i));
         }
         let Some(&b) = bytes.get(i) else {
             diags.push(Diag::new(

@@ -14,13 +14,14 @@ use std::io::{BufRead, BufReader, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use vow_core::{Decl, Diag};
 use vow_lsp::json::{self, Json, Value};
 
 use self::stats::{Change, Samples, Verdict};
-use super::test::{package_files, scratch, spawn, verdict, FAIL, PASS};
+use super::test::{capture, package_files, scratch, spawn, verdict, FAIL, PASS};
 use super::Failure;
 use crate::host::{self, Numbers, Program, Watch};
 use crate::measure::{self, Counter};
@@ -33,6 +34,8 @@ const SAMPLES: usize = 20;
 const LEAST_SAMPLES: usize = 3;
 const WARM_UP: Duration = Duration::from_millis(20);
 const LEAST_PROCESSES: usize = 5;
+/// So many when the comparison is open after fewer: then one that something else held up cannot leave it open (see `stats::compare`).
+const ONE_MAY_DIFFER: usize = 8;
 /// How often a whole program runs at least.
 const LEAST_RUNS: usize = 10;
 /// The longest that a program may take for one answer.
@@ -176,6 +179,8 @@ struct Process<'a> {
     child: Child,
     to: Option<std::io::PipeWriter>,
     replies: Receiver<String>,
+    /// What it writes to its standard error, as why it ended.
+    said: Option<JoinHandle<String>>,
     watch: &'a Watch,
 }
 
@@ -184,12 +189,13 @@ impl<'a> Process<'a> {
         let (requests, to) = std::io::pipe()?;
         let (from, answers) = std::io::pipe()?;
         let mut command = program.command();
-        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
         host::ends_with_us(&mut command);
         let given = host::give(&mut command, requests, answers);
         let mut child = spawn(&mut command)?;
         drop(command);
         watch.started(&child);
+        let said = child.stderr.take().map(|s| std::thread::spawn(move || capture(s)));
         given.arrive(&mut child)?;
         let (say, replies) = channel();
         std::thread::spawn(move || {
@@ -199,7 +205,7 @@ impl<'a> Process<'a> {
                 }
             }
         });
-        Ok(Process { child, to: Some(to), replies, watch })
+        Ok(Process { child, to: Some(to), replies, said, watch })
     }
 
     /// The next line, or why there is none.
@@ -211,7 +217,8 @@ impl<'a> Process<'a> {
                 self.to = None;
                 let status = self.child.wait().map_err(|e| format!("cannot be waited for: {e}"))?;
                 let (code, signal) = host::ended(status);
-                Err(match verdict(code, signal, "") {
+                let said = self.said.take().and_then(|s| s.join().ok()).unwrap_or_default();
+                Err(match verdict(code, signal, &said) {
                     None => NOTHING.into(),
                     Some(why) => why,
                 })
@@ -393,7 +400,11 @@ fn measure(program: &Program, mut old: Option<&Program>, mut row: Row, args: &Ar
     row.before = old.map(|_| Taken::default());
     // A comparison needs so many, however long they take.
     let least = if old.is_some() { LEAST_PROCESSES } else { 1 };
-    while row.now.samples.len() < least || (Instant::now() < end && !(row.now.samples.len() >= LEAST_PROCESSES && row.known(args))) {
+    let open = |row: &Row| row.now.samples.len() < ONE_MAY_DIFFER && row.compared().is_some_and(|c| c.verdict == Verdict::Unclear);
+    while row.now.samples.len() < least
+        || (Instant::now() < end && !(row.now.samples.len() >= LEAST_PROCESSES && row.known(args)))
+        || open(&row)
+    {
         let programs: Vec<&Program> = std::iter::once(program).chain(old).collect();
         let mut taken: Vec<&mut Taken> = std::iter::once(&mut row.now).chain(&mut row.before).collect();
         match processes(&programs, &mut plans, &mut taken, watch, end) {
@@ -459,26 +470,35 @@ fn costs_nothing(instructions: [Option<f64>; 2], times: [f64; 2]) -> Option<bool
     }
 }
 
-/// Runs the programs in turns, so that what happens to the machine happens to all of them.
-fn programs(args: &Args) -> Vec<Row> {
+/// What a run took, and how it ended, if not with the status 0.
+type Ran = std::io::Result<(measure::Took, Option<String>)>;
+
+fn start(command: &[String], counter: Option<&Counter>) -> Ran {
+    let mut c = Command::new(&command[0]);
+    c.args(&command[1..]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    measure::run(&mut c, counter)
+}
+
+/// Runs the programs in turns with `start`, so that what happens to the machine happens to all of them.
+fn programs(args: &Args, mut start: impl FnMut(&[String]) -> Ran) -> Vec<Row> {
     let row = |c: &Vec<String>| Row { name: c.join(" "), ..Row::default() };
     let mut rows: Vec<Row> = args.commands.iter().map(row).collect();
-    let counter = Counter::new(None);
     let end = Instant::now() + Duration::from_secs_f64(args.seconds * rows.len() as f64);
     let mut cpu = vec![Vec::new(); rows.len()];
     // The first run of each reads its files from the disk and does not count.
     let least = if rows.len() > 1 { LEAST_PROCESSES } else { LEAST_SAMPLES };
     for turn in 0.. {
         let enough = || rows.iter().all(|r| r.failure.is_some() || r.known(args));
-        if turn > least && (Instant::now() >= end || (turn > LEAST_RUNS && enough())) {
+        let open = || turn <= ONE_MAY_DIFFER && among(&rows).iter().any(|(_, c)| c.verdict == Verdict::Unclear);
+        if turn > least && (Instant::now() >= end || (turn > LEAST_RUNS && enough())) && !open() {
             break;
         }
         for j in 0..rows.len() {
             let i = (j + turn) % rows.len();
-            let ([name, rest @ ..], None) = (&args.commands[i][..], &rows[i].failure) else { continue };
-            let mut command = Command::new(name);
-            command.args(rest).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-            match measure::run(&mut command, counter.as_ref()) {
+            if rows[i].failure.is_some() {
+                continue;
+            }
+            match start(&args.commands[i]) {
                 Err(e) => rows[i].failure = Some(format!("cannot be started: {e}")),
                 Ok((_, Some(e))) => rows[i].failure = Some(e),
                 Ok((took, None)) if turn > 0 => {
@@ -778,7 +798,8 @@ pub fn bench(argv: &[String]) -> Result<u8, Failure> {
             let _ = write!(std::io::stderr(), "\r\x1b[K");
         }
     } else {
-        rows = programs(&args);
+        let counter = Counter::new(None);
+        rows = programs(&args, |c| start(c, counter.as_ref()));
     }
     let doc = document(&args, &rows, &broken, filtered);
     if let Some(dir) = &args.save {
@@ -877,6 +898,32 @@ fn document(args: &Args, rows: &[Row], broken: &[(String, Checked, Vec<Diag>)], 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// When the time is up at once: five runs of each that count, and up to eight while the comparison is open.
+    #[test]
+    fn one_run_that_was_held_up_does_not_decide() {
+        let argv = ["--", "quick", "--", "slow"].map(String::from);
+        let mut args = parse(&argv).unwrap_or_else(|_| panic!("the arguments"));
+        args.seconds = 0.0;
+        // `held`: which runs of the quick one take longer than the slow one. The first of all does not count.
+        let told = |slow: u64, held: &[usize]| {
+            let mut n = 0;
+            let rows = programs(&args, |command| {
+                n += usize::from(command[0] == "quick");
+                let ms = if command[0] == "slow" { slow } else { [32, 490][usize::from(held.contains(&n))] };
+                let (wall, none) = (Duration::from_millis(ms), Duration::ZERO);
+                Ok((measure::Took { wall, user: none, system: none, memory: 1, instructions: None }, None))
+            });
+            (rows[0].now.samples.len(), among(&rows)[0].1.verdict)
+        };
+        assert_eq!(told(330, &[]), (5, Verdict::Slower));
+        assert_eq!(told(330, &[1]), (5, Verdict::Slower));
+        for held in 2..=6 {
+            assert_eq!(told(330, &[held]), (8, Verdict::Slower), "run {held}");
+        }
+        assert_eq!(told(330, &[2, 4]), (8, Verdict::Unclear));
+        assert_eq!(told(32, &[]), (5, Verdict::Same));
+    }
 
     #[test]
     fn numbers_have_three_digits() {

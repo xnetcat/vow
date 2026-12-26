@@ -7,6 +7,7 @@ use vow_core::{Decl, Diag, Mult, Name, Param, Span, Term};
 
 use crate::check::Checker;
 use crate::codes::*;
+use crate::operators::operator;
 use crate::pretty::{mult_prefix, render_in};
 use crate::term_util::spine;
 use crate::value::{vbad, Val};
@@ -40,11 +41,11 @@ pub(crate) fn is_no_value(t: &Term) -> bool {
     matches!(t, Term::Global { name, span } if &**name == UNIT_UNIT && span.start == span.end && *span != Span::NONE)
 }
 
-/// What to write instead of an operator on `i64` when an operand has the type `actual`.
-fn operand_hint(head: &Term, actual: &str) -> Option<&'static str> {
+/// What to write instead of an operator on `i64` when the operand with the number `operand` has the type `actual`.
+fn operand_hint(head: &Term, actual: &str, operand: usize) -> Option<String> {
     let Term::Global { name, .. } = head else { return None };
-    match actual {
-        _ if !name.starts_with("i64.") => None,
+    let hint = match actual {
+        _ if !name.starts_with("i64.") => return None,
         "Bool" if &**name == "i64.eq" => Some("hint: `==` compares two values of one type; a truth value is its own test, `a` or `!a`"),
         "Str" => Some("hint: operators are for numbers; `Str.concat(a, b)` joins two strings, `==` compares them, and `std.push_i64(s, n)` appends a number"),
         "f64" => Some("hint: the operators on `f64` end with a dot, such as `+.` and `<.`; `f64.from_i64(n)` converts a number"),
@@ -53,7 +54,25 @@ fn operand_hint(head: &Term, actual: &str) -> Option<&'static str> {
             Some("hint: `==` compares two values of one type; `match` looks at one")
         }
         _ => None,
+    };
+    if let (None, Some(i)) = (hint, operator(name)) {
+        // Their file is one of the library, where no program can add an instance.
+        if matches!(actual, "i128" | "u64") {
+            return Some(format!(
+                "hint: this operator is for `i64` and the types made of it; for `{actual}` there are functions, such as `{actual}.lt(a, b)`, `{actual}.try_add(a, b)` and `{actual}.add_wraps(a, b)`"
+            ));
+        }
+        // `3 < x` and `-x`: no instance helps.
+        if operand > 0 {
+            return Some(format!(
+                "hint: the first operand is a number, so this one has to be a number, too; with an instance of `{i}` the operator stands between two values of `{actual}`"
+            ));
+        }
+        return Some(format!(
+            "hint: this operator is for numbers and for types with an instance of `{i}`: `instance {i}({actual}) {{ .. }}` beside the type, or `where {actual}: {i}` if it is a type parameter"
+        ));
     }
+    hint.map(str::to_string)
 }
 
 /// Whether `head` is one of the functions that a list `[a, b]` is made of, whose calls nobody has written.
@@ -145,7 +164,7 @@ impl Checker<'_> {
             }
             None => {
                 let actual = self.diags.last().and_then(|d| d.notes.iter().find_map(|n| n.strip_prefix("actual: ")));
-                let Some(hint) = actual.and_then(|a| operand_hint(head, a)) else { return };
+                let Some(hint) = actual.and_then(|a| operand_hint(head, a, i)) else { return };
                 hint.to_string()
             }
         };

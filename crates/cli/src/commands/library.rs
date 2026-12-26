@@ -23,6 +23,8 @@ fn i64.shl(a: i64, n: i64) -> i64  // Shifted left by `n` modulo 64.
 fn i64.shr_u(a: i64, n: i64) -> i64  // Shifted right, filled with zeros.
 fn i64.shr_s(a: i64, n: i64) -> i64  // Shifted right, filled with the sign.
 fn i64.ctz(a: i64) -> i64  // How many zeros are below the lowest bit that is set; 64 for 0.
+fn i64.add_fits(a: i64, b: i64) -> Bool  // Whether the exact sum is an `i64`; `i64.sub_fits` and `i64.mul_fits` for `-` and `*`.
+fn i64.add_or_stop(a: i64, b: i64) -> i64  // `a + b`, and the program ends if it does not fit; also `i64.sub_or_stop`, `i64.mul_or_stop`.
 ";
 
 /// The modules of [`USED`] with their names.
@@ -137,8 +139,11 @@ pub fn of_name(name: &str) -> Option<String> {
     }
     let first = name.split('.').next()?;
     let always = STD_FILES.iter().map(|(_, text)| (String::new(), *text));
-    let there = module(first).into_iter().map(|(import, text)| (format!("import \"{import}\";\n"), text));
-    for (import, text) in there.chain(always) {
+    // A file that names one of the interfaces of the operators imports nothing for it.
+    let std = first == crate::STD_PREFIX;
+    let operators = module("operators").filter(|_| std).map(|(_, text)| (String::new(), text));
+    let there = module(first).filter(|_| !std).into_iter().map(|(import, text)| (format!("import \"{import}\";\n"), text));
+    for (import, text) in there.chain(always).chain(operators) {
         for s in symbols(text) {
             if s.name == name || s.children.iter().any(|c| c.name == name && c.kind.is_member()) {
                 let comment: String = s.comment.lines().map(|l| format!("// {l}\n")).collect();

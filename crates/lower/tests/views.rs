@@ -413,3 +413,30 @@ proc main() -> i64 { let g = first; 0 }"#,
         assert_eq!(d.iter().map(|d| d.code).collect::<Vec<_>>(), [code], "{src}\n{d:#?}");
     }
 }
+
+/// `fn`s of a group give parts of what they borrow, from the one to the other.
+#[test]
+fn a_group_gives_views() {
+    prints(
+        r##"
+rec {
+  fn odds(ref l: List, ref last: Str, n: i64) -> ref Str decreases n {
+    if n <= 0 { last } else { match l { nil => last, cons(head, tail) => evens(tail, head, n - 1) } }
+  }
+  fn evens(ref l: List, ref last: Str, n: i64) -> ref Str decreases n {
+    if n <= 0 { last } else { match l { nil => last, cons(head, tail) => odds(tail, last, n - 1) } }
+  }
+}
+fn gone(l: List) -> Unit { match l { nil => Unit.unit, cons(head, tail) => { Str.drop(head); gone(tail) } } }
+proc main() -> i64 {
+  let l = List.cons(Str.clone("a"), List.cons(Str.clone("b"), List.cons(Str.clone("c"), List.cons(Str.clone("d"), List.nil))));
+  io.print_str(odds(l, "none", 9));
+  io.print_str(odds(l, "none", 2));
+  io.print_str(evens(l, "none", 1));
+  gone(l);
+  0
+}
+"##,
+        "c a none",
+    );
+}

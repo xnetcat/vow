@@ -15,12 +15,16 @@ use vow_core::{Arm, Diag, Motive, Mult, Name, Rounds, Span, Term, TermRef};
 
 use crate::codes::*;
 use crate::env::*;
-use crate::eval;
+use crate::eval::{self, Paid};
+use crate::member::short;
 
 pub(crate) type R<T> = Result<T, Diag>;
 
 /// Recursion depth (in nested calls of this module and the checker) before giving up.
 pub(crate) const MAX_DEPTH: u32 = 200_000;
+
+/// How many arms of a `match` are looked at for one step more.
+const ARMS_PER_STEP: usize = 32;
 
 /// One local variable.
 #[derive(Clone, Debug)]
@@ -73,9 +77,12 @@ pub(crate) struct Machine<'g> {
     pub g: &'g Globals,
     fuel: Cell<u64>,
     pub depth: Rc<Cell<u32>>,
+    /// The deepest level so far.
+    pub deepest: Cell<u32>,
     /// How many terms `eval::value` could not compute.
     pub stuck: Cell<u32>,
     pub span: Cell<Span>,
+    pub paid: Paid,
     /// `fv(t)` and `acts(t)`, by node: one more than the largest free index (0 when closed), and
     /// whether it mentions a proc or a loop. The term is kept alive so that its address is not
     /// reused.
@@ -92,27 +99,53 @@ fn hole() -> TermRef {
     mk(Term::Hole { span: Span::NONE })
 }
 
+/// What the name after `with` stands for in the arm that a `match` on `val` takes.
+fn is_itself(ty: Option<TermRef>, val: &TermRef) -> TermRef {
+    mk(Term::Refl { ty: ty.unwrap_or_else(hole), val: val.clone(), span: Span::NONE })
+}
+
 impl<'g> Machine<'g> {
     pub fn new(g: &'g Globals, fuel: u64, span: Span) -> Self {
         Machine {
             g,
             fuel: Cell::new(fuel),
             depth: Rc::new(Cell::new(0)),
+            deepest: Cell::new(0),
             stuck: Cell::new(0),
             span: Cell::new(span),
+            paid: Paid::default(),
             fv_memo: RefCell::new(HashMap::default()),
             closed: RefCell::default(),
             proofs: RefCell::default(),
         }
     }
 
-    pub fn enter(&self) -> R<Guard> {
-        let d = self.depth.get().saturating_add(1);
+    /// The fuel that is left.
+    pub fn fuel(&self) -> u64 {
+        self.fuel.get()
+    }
+
+    /// Whether one may go `levels` deeper than here.
+    pub fn reach(&self, levels: u32) -> R<()> {
+        let d = self.depth.get().saturating_add(levels);
         if d > MAX_DEPTH {
             return Err(Diag::new(E_TOO_DEEP, self.span.get(), "recursion limit of the rechecker reached; not verified"));
         }
-        self.depth.set(d);
+        if d > self.deepest.get() {
+            self.deepest.set(d);
+        }
+        Ok(())
+    }
+
+    pub fn enter(&self) -> R<Guard> {
+        self.reach(1)?;
+        self.depth.set(self.depth.get() + 1);
         Ok(Guard(self.depth.clone()))
+    }
+
+    /// The steps that are left.
+    pub fn left(&self) -> u64 {
+        self.fuel.get()
     }
 
     pub fn tick(&self, n: u64) -> R<()> {
@@ -123,6 +156,17 @@ impl<'g> Machine<'g> {
         }
         self.fuel.set(f - n);
         Ok(())
+    }
+
+    /// The arm for the constructor `name`, which is mostly at the place `at`, that of the constructor in its type. To look through many
+    /// others costs fuel.
+    pub fn arm<'a>(&self, arms: &'a [Arm], at: usize, name: &Name) -> R<Option<&'a Arm>> {
+        if let Some(arm) = arms.get(at).filter(|a| a.ctor == *name) {
+            return Ok(Some(arm));
+        }
+        let found = arms.iter().position(|a| a.ctor == *name);
+        self.tick((found.unwrap_or(arms.len()) / ARMS_PER_STEP) as u64)?;
+        Ok(found.map(|i| &arms[i]))
     }
 
     // ----- substitution -------------------------------------------------------------
@@ -638,6 +682,27 @@ impl<'g> Machine<'g> {
         }
     }
 
+    /// `rebind(body, vals, 0)`, but a `match` on one of the values that is written as a constructor becomes its arm, with the
+    /// fields as further values. The other arms are not used, and for a type with many constructors they are most of the work.
+    fn opened(&self, body: &TermRef, mut vals: Vec<TermRef>) -> R<TermRef> {
+        let mut body = body;
+        while let Term::Match { scrut, scrut_ty, eq_name, arms, .. } = &**body {
+            let Term::Var { idx, .. } = &**scrut else { break };
+            let Some(value) = vals.len().checked_sub(*idx as usize + 1).and_then(|i| vals.get(i)).cloned() else { break };
+            let Some((data, ci, args)) = self.ctor_app(&value) else { break };
+            let Some(c) = data.ctors.get(ci) else { break };
+            let Some(arm) = arms.iter().find(|a| a.ctor == c.name && a.binders.len() == c.fields.len()) else { break };
+            self.tick(1)?;
+            let ty = scrut_ty.as_ref().filter(|_| eq_name.is_some()).map(|t| self.rebind(t, &vals, 0)).transpose()?;
+            vals.extend_from_slice(&args[data.params.len()..]);
+            if eq_name.is_some() {
+                vals.push(is_itself(ty, &value));
+            }
+            body = &arm.body;
+        }
+        self.rebind(body, &vals, 0)
+    }
+
     fn int_of(&self, ctx: &Ctx, t: &TermRef) -> R<Option<i64>> {
         Ok(match &*self.whnf(ctx, t)? {
             Term::Int { value, .. } => Some(*value),
@@ -658,7 +723,7 @@ impl<'g> Machine<'g> {
                         return Ok(None);
                     }
                 }
-                let b = self.rebind(body, &args[..*arity], 0)?;
+                let b = self.opened(body, args[..*arity].to_vec())?;
                 Ok(Some(apps(b, &args[*arity..])))
             }
             Kind::Length => {
@@ -685,6 +750,9 @@ impl<'g> Machine<'g> {
                 let zeros = (0..64).find(|k| a >> k & 1 == 1).unwrap_or(64);
                 Ok(Some(apps(mk(Term::Int { value: zeros, span: Span::NONE }), &args[op.arity()..])))
             }
+            Kind::Prim(op @ Prim::Same { of, .. }) if args.len() >= op.arity() => {
+                Ok(Some(apps(apps(global(of), &args[..2]), &args[op.arity()..])))
+            }
             Kind::Prim(op) if args.len() >= op.arity() => {
                 let (Some(a), Some(b)) = (self.int_of(ctx, &args[0])?, self.int_of(ctx, &args[1])?) else {
                     return Ok(None);
@@ -708,7 +776,10 @@ impl<'g> Machine<'g> {
                     Prim::Eq => boolean(a == b),
                     Prim::Lt => boolean(a < b),
                     Prim::Le => boolean(a <= b),
-                    Prim::TrailingZeros => None,
+                    Prim::SumFits => boolean(in_range(i128::from(a) + i128::from(b))),
+                    Prim::DifferenceFits => boolean(in_range(i128::from(a) - i128::from(b))),
+                    Prim::ProductFits => boolean(in_range(i128::from(a) * i128::from(b))),
+                    Prim::TrailingZeros | Prim::Same { .. } => None,
                 };
                 Ok(r.map(|r| apps(r, &args[op.arity()..])))
             }
@@ -725,16 +796,15 @@ impl<'g> Machine<'g> {
                 let s = self.whnf(ctx, scrut)?;
                 let Some((data, ci, args)) = self.ctor_app(&s) else { return Ok(None) };
                 let Some(c) = data.ctors.get(ci) else { return Ok(None) };
-                let Some(arm) = arms.iter().find(|a| a.ctor == c.name) else { return Ok(None) };
+                let Some(arm) = self.arm(arms, ci, &c.name)? else { return Ok(None) };
                 if arm.binders.len() != c.fields.len() {
                     return Ok(None);
                 }
                 let mut vals: Vec<TermRef> = args[data.params.len()..].to_vec();
                 if eq_name.is_some() {
-                    let ty = scrut_ty.clone().unwrap_or_else(hole);
-                    vals.push(mk(Term::Refl { ty, val: scrut.clone(), span: Span::NONE }));
+                    vals.push(is_itself(scrut_ty.clone(), scrut));
                 }
-                Some(self.rebind(&arm.body, &vals, 0)?)
+                Some(self.opened(&arm.body, vals)?)
             }
             Term::EqElim { proof, base, .. } => matches!(&*self.whnf(ctx, proof)?, Term::Refl { .. }).then(|| base.clone()),
             _ => None,
@@ -868,6 +938,9 @@ impl<'g> Machine<'g> {
         if self.syn_eq(a, b)? {
             return Ok(true);
         }
+        if self.same_member(ctx, a, b)? {
+            return Ok(true);
+        }
         let a = self.whnf(ctx, a)?;
         let b = self.whnf(ctx, b)?;
         if self.syn_eq(&a, &b)? {
@@ -911,7 +984,10 @@ impl<'g> Machine<'g> {
             (Term::Let { val: v1, body: b1, .. }, Term::Let { val: v2, body: b2, .. }) => {
                 self.conv(ctx, v1, v2)? && self.under(ctx, 1, |c| self.conv(c, b1, b2))?
             }
-            (Term::App { .. } | Term::Var { .. } | Term::Global { .. } | Term::Match { .. } | Term::EqElim { .. }, _) => {
+            (
+                Term::App { .. } | Term::Var { .. } | Term::Global { .. } | Term::Match { .. } | Term::EqElim { .. } | Term::Field { .. },
+                _,
+            ) => {
                 let (h1, s1) = spine(&a);
                 let (h2, s2) = spine(&b);
                 if s1.len() != s2.len() || !self.conv_head(ctx, &h1, &h2)? {
@@ -928,11 +1004,55 @@ impl<'g> Machine<'g> {
         })
     }
 
+    /// What `t` calls and with which arguments, also where it is a lambda around the call that gets them.
+    fn called(&self, t: &TermRef) -> R<(TermRef, Vec<TermRef>)> {
+        let (mut head, mut args) = spine(t);
+        while let (Term::Lam { .. }, false) = (&*head, args.is_empty()) {
+            let (mut body, mut n) = (head.clone(), 0);
+            while let (Term::Lam { body: inner, .. }, true) = (&*body.clone(), n < args.len()) {
+                (body, n) = (inner.clone(), n + 1);
+            }
+            let rest = args.split_off(n);
+            (head, args) = spine(&apps(self.rebind(&body, &args, 0)?, &rest));
+        }
+        Ok((head, args))
+    }
+
+    /// Whether `a` and `b` call the same member of an instance with equal arguments. The body of one for a nested type
+    /// has that of the next one in it, so it is only looked at when this is not enough.
+    fn same_member(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
+        let ((f, x), (g, y)) = (self.called(a)?, self.called(b)?);
+        let (Term::Global { name: f, .. }, Term::Global { name: g, .. }) = (&*f, &*g) else { return Ok(false) };
+        let is_member = |n: &Name| matches!(self.g.get(n).map(|g| &g.kind), Some(Kind::Fn { member: Some(_), .. }));
+        if f != g || x.len() != y.len() || !is_member(f) {
+            return Ok(false);
+        }
+        for (x, y) in x.iter().zip(&y) {
+            if !self.conv(ctx, x, y)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Compares two heads of neutral spines (both already in weak-head normal form).
     fn conv_head(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
         Ok(match (&**a, &**b) {
             (Term::Var { idx: i, .. }, Term::Var { idx: j, .. }) => i == j,
             (Term::Global { name: x, .. }, Term::Global { name: y, .. }) => x == y,
+            // The same law for the same type (member.rs). What it rests on follows from that.
+            (Term::Field { .. }, Term::Field { .. }) => {
+                let (Some(x), Some(y)) = (short(a), short(b)) else { return Ok(false) };
+                if x.name != y.name || x.args.len() != y.args.len() {
+                    return Ok(false);
+                }
+                for (x, y) in x.args.iter().zip(&y.args) {
+                    if !self.conv(ctx, x, y)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
             (
                 Term::EqElim { ty: a1, lhs: b1, rhs: c1, motive: d1, proof: e1, base: f1, .. },
                 Term::EqElim { ty: a2, lhs: b2, rhs: c2, motive: d2, proof: e2, base: f2, .. },
@@ -960,8 +1080,8 @@ impl<'g> Machine<'g> {
                     (None, None) => {}
                     _ => return Ok(false),
                 }
-                for x in a1 {
-                    let Some(y) = a2.iter().find(|y| y.ctor == x.ctor) else { return Ok(false) };
+                for (at, x) in a1.iter().enumerate() {
+                    let Some(y) = self.arm(a2, at, &x.ctor)? else { return Ok(false) };
                     if x.binders.len() != y.binders.len() {
                         return Ok(false);
                     }
@@ -1067,6 +1187,11 @@ pub(crate) fn arm_binders(a: &Arm, has_eq: bool) -> u32 {
 /// decide, so `0.0` and `-0.0` differ.
 fn same_float(x: u64, y: u64) -> bool {
     x == y || (f64::from_bits(x).is_nan() && f64::from_bits(y).is_nan())
+}
+
+/// Whether the integer `n` is an `i64`.
+pub(crate) fn in_range(n: i128) -> bool {
+    i128::from(i64::MIN) <= n && n <= i128::from(i64::MAX)
 }
 
 #[cfg(test)]

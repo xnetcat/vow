@@ -38,6 +38,12 @@ const query.JSON: i64 = 11;
 // A type that is not known here. It comes as a text.
 const query.OTHER: i64 = 12;
 
+// `interval`, how long something takes.
+const query.SPAN: i64 = 13;
+
+// An array, or `bit`, `tsvector` and `tsquery`: `||` between these makes one more of them and no text. It comes as a text.
+const query.LIST: i64 = 14;
+
 const query.NULLS: i64 = 16;
 
 const query.LOOSE: i64 = 32;
@@ -69,7 +75,7 @@ fn query.goes(a: i64, b: i64) -> Bool {
   if y == 0 || x == 5 {
     true
   } else if x == y {
-    x != 12 || query.is_loose(a)
+    x != 12 && x != 14 || query.is_loose(a)
   } else if x == 1 || x == 8 {
     y == 1 || y == 8 || y == 2 || y == 7
   } else if x == 2 || x == 7 {
@@ -86,7 +92,9 @@ fn query.compares(a: i64, b: i64) -> Bool {
   let x = query.base(a);
   let y = query.base(b);
   if x == 5 || y == 5 {
-    x != 11 && y != 11 && (x == 5 && i64.and(b, 64) == 0 || y == 5 && i64.and(a, 64) == 0)
+    // Some of the types that are not known have no `=`.
+    (x < 11 || x == 13) && (y < 11 || y == 13)
+      && (x == 5 && i64.and(b, 64) == 0 || y == 5 && i64.and(a, 64) == 0)
   } else if query.is_loose(a) && query.is_loose(b) {
     x == 3 && y == 3
   } else if query.is_loose(a) {
@@ -146,6 +154,33 @@ fn query.sum_of(a: i64, b: i64) -> i64 {
   }
 }
 
+// The type of `a * b` where one of them is an interval and the other a number; -1 for others.
+fn query.stretched(a: i64, b: i64) -> i64 {
+  let x = query.base(a);
+  let y = query.base(b);
+  if x == 13 && query.is_number(y) || query.is_number(x) && y == 13 {
+    13 + query.nulls(a, b)
+  } else {
+    -1
+  }
+}
+
+// The type of `a + b`, or of `a - b` when `less`, where one of them is a date or an interval; -1 for others.
+fn query.moved(less: Bool, a: i64, b: i64) -> i64 {
+  let x = query.base(a);
+  let y = query.base(b);
+  let null = query.nulls(a, b);
+  if query.is_loose(a) || query.is_loose(b) {
+    -1
+  } else if y == 13 && (x == 9 || x == 13) {
+    x + null
+  } else if x == 13 && y == 9 && !less {
+    9 + null
+  } else {
+    -1
+  }
+}
+
 // The type of a value on its own, as in a result: a text in quotes is one, and a parameter of another type has none in PostgreSQL.
 fn query.alone(k: i64) -> i64 {
   if query.is_loose(k) { if query.base(k) == 3 { i64.and(k, 31) } else { -1 } } else { k }
@@ -163,7 +198,7 @@ fn query.settled(post: Bool, k: i64) -> i64 {
 type query.Letters { letters(last: i64, i: i64, bits: i64) }
 
 fn query.letters_step(ref s: Str, st: query.Letters) -> query.Letters {
-  let last = i64.and(st.last * 256 + query.lower(query.at(s, st.i)), 4294967295);
+  let last = i64.and(st.last *% 256 +% query.lower(query.at(s, st.i)), 4294967295);
   let bit = if i64.and(last, 16777215) == 6909556 {
     1
   } else if last == 1667785074 || last == 1668050786 || last == 1952807028 {
@@ -177,7 +212,7 @@ fn query.letters_step(ref s: Str, st: query.Letters) -> query.Letters {
   } else {
     0
   };
-  query.Letters.letters(last, st.i + 1, i64.or(st.bits, bit))
+  query.Letters.letters(last, st.i +% 1, i64.or(st.bits, bit))
 }
 
 fn query.letters_steps(ref s: Str, to: i64, t: query.Tree, st: query.Letters) -> query.Letters {
@@ -253,6 +288,10 @@ fn query.post_type(code: i64) -> i64 {
     10
   } else if code == 96 {
     11
+  } else if code == query.INTERVAL {
+    13
+  } else if code == 144 {
+    14
   } else {
     12
   }

@@ -332,19 +332,25 @@ impl Checker<'_> {
         let (mut out, mut ok) = (Vec::new(), true);
         for &level in alive.iter().rev() {
             let ty = ctx.tys[level].clone();
-            let why = match self.free(ctx, &ty, at)? {
-                Ok(Free { proc: Some(p), .. }) if !procs => format!("only the proc `{p}` frees it, which cannot be called here"),
-                Ok(f) if self.fits_here(ctx, level, &f, pos) => {
-                    out.push((level, f));
-                    continue;
+            let (why, notes) = match self.free(ctx, &ty, at)? {
+                Ok(Free { proc: Some(p), .. }) if !procs => {
+                    (format!("only the proc `{p}` frees it, which cannot be called here"), Vec::new())
                 }
-                Ok(_) => format!("what would free a `{}` does not fit here", self.show(ctx, &ty)),
-                Err(why) => why,
+                Ok(f) => match self.fits_here(ctx, level, &f, pos) {
+                    Ok(()) => {
+                        out.push((level, f));
+                        continue;
+                    }
+                    // It calls this function again: nobody wrote that call, so the reason has to say which one it is.
+                    Err(Some(d)) => (d.message, d.notes),
+                    Err(None) => (format!("what would free a `{}` does not fit here", self.show(ctx, &ty)), Vec::new()),
+                },
+                Err(why) => (why, Vec::new()),
             };
             // Without `sure` it may well not be alive.
             if sure {
                 ok = false;
-                self.not_freed(ctx, level, at, why);
+                self.not_freed(ctx, level, at, why, notes);
             }
         }
         self.passing.taken.insert(key, out.iter().rev().map(|(l, _)| *l).collect());
@@ -364,13 +370,14 @@ impl Checker<'_> {
         }
     }
 
-    fn not_freed(&mut self, ctx: &Ctx, level: usize, at: Span, why: String) {
+    fn not_freed(&mut self, ctx: &Ctx, level: usize, at: Span, why: String, notes: Vec<String>) {
         let name = unique_names(&ctx.names)[level].clone();
         let ty = self.show(ctx, &ctx.tys[level]);
-        let d =
+        let mut d =
             Diag::new(E_TRY_NOT_FREED, at, format!("`?` may leave the function here while `{name}` is alive, and cannot free it: {why}"))
-                .note(format!("variable: {name}: {ty}"))
-                .note("consume it before, or write `let .. else` and consume it in its arms");
+                .note(format!("variable: {name}: {ty}"));
+        d.notes.extend(notes);
+        let d = d.note("consume it before, or write `let .. else` and consume it in its arms");
         self.diags.push(d);
     }
 
@@ -511,14 +518,14 @@ impl Checker<'_> {
         out
     }
 
-    /// Whether `f` can stand here for the variable at `level`.
-    fn fits_here(&mut self, ctx: &mut Ctx, level: usize, f: &Free, pos: Pos) -> bool {
+    /// Whether `f` can stand here for the variable at `level`. If not, the reason is given where it is a call that has to get smaller.
+    fn fits_here(&mut self, ctx: &mut Ctx, level: usize, f: &Free, pos: Pos) -> Result<(), Option<Diag>> {
         let term = f.term(ctx.depth() - 1 - level, &|v| v);
         let (errors, uses) = (self.diags.len(), self.proc_uses);
         let r = self.infer(ctx, &term, Mode::Runtime, if pos == Pos::LoopTail { Pos::Stmt } else { pos });
-        self.diags.truncate(errors);
+        let why = self.diags.drain(errors..).find(|d| d.code == E_DECREASES_UNPROVED);
         self.proc_uses = uses;
-        r.is_ok()
+        r.map(|_| ()).map_err(|_| why)
     }
 }
 

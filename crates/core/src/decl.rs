@@ -153,7 +153,17 @@ pub struct FnDecl {
     /// Whether a `Proc` ends. The parser writes down what the program says; the kernel fills in what it found where that is
     /// nothing. `Unsaid` for a `Total` function, which always ends.
     pub ends: Ends,
+    /// The instance that it is a member of (LANGUAGE.md 5.14). Only this makes it one, whatever its name is.
+    pub member: Option<MemberOf>,
     pub span: Span,
+}
+
+/// That a function is `member`, such as `Ord.le`, of the instance for the type `of`, or what instances get that do not
+/// write it, when there is no type.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MemberOf {
+    pub of: Option<Name>,
+    pub member: Name,
 }
 
 /// `rec { .. }`: procs whose bodies may call every member of the group. Their signatures may

@@ -2775,7 +2775,7 @@ proc tui.go(
       break(tui.Ended.ended(tui.free(a)))
     } else {
       let pause = tui.pause(a, 1000 + i64.div(time.monotonic() - begun, 1000000));
-      match term.next_until(t, if pause < 0 { -1 } else { pause * 1000000 }, wake) {
+      match term.next_until(t, if pause < 0 { -1 } else { std.sat_mul(pause, 1000000) }, wake) {
         event(t, e) => {
           let now = 1000 + i64.div(time.monotonic() - begun, 1000000);
           if term.is(e, "Ctrl+z") {

@@ -31,7 +31,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
 
-use vow_core::{Diag, Span};
+use vow_core::{Diag, Overflow, Span};
 
 use crate::codes;
 use crate::disk;
@@ -52,6 +52,8 @@ pub struct FilePackage {
     pub dir: PathBuf,
     /// Whether it is a dependency, not the package of the root file.
     pub dependency: bool,
+    /// What `+`, `-` and `*` do in its files when a result may not be an `i64`.
+    pub overflow: Overflow,
 }
 
 /// One user file of a program.
@@ -87,6 +89,17 @@ pub struct Loaded {
     pub limits: Vec<Limit>,
     /// The packages that call C, each with its `link` lines.
     pub ffi: BTreeMap<String, Vec<LibraryFile>>,
+}
+
+impl LoadedFile {
+    /// What `+`, `-` and `*` do in it when a result may not be an `i64`.
+    pub fn overflow(&self) -> Overflow {
+        match &self.package {
+            _ if self.library => crate::library_overflow(&self.path),
+            Some(p) => p.overflow,
+            None => Overflow::default(),
+        }
+    }
 }
 
 impl Loaded {
@@ -295,7 +308,7 @@ fn load_all(
         window: window.is_some(),
         window_source: to_read && package.is_none() && is_window_source(&canon),
     };
-    let own = package.map(|dir| FilePackage { name: String::new(), dir, dependency: false });
+    let own = package.map(|dir| FilePackage { name: String::new(), dir, dependency: false, overflow: Overflow::default() });
     l.enter(root.to_string(), text, canon, false, own.clone());
     if let Some(own) = own {
         l.load_packages(&own.dir);
@@ -309,6 +322,15 @@ fn load_all(
 
 /// Loads the program `text` from the address `root`. It belongs to no package, and imports only the library.
 pub fn load_far(root: &str, text: String, first_file: u32) -> Loaded {
+    load_text(root.to_string(), text, first_file, true)
+}
+
+/// Loads the file `module` of the library itself, like `crypto/sha2.vow`, with the text `text`.
+pub fn load_module(module: &str, text: String, first_file: u32) -> Loaded {
+    load_text(format!("<std>/{module}"), text, first_file, false)
+}
+
+fn load_text(root: String, text: String, first_file: u32, far: bool) -> Loaded {
     let mut l = Loader {
         loaded: Loaded { first_file, files: Vec::new(), order: Vec::new(), diags: Vec::new(), limits: Vec::new(), ffi: BTreeMap::new() },
         by_canon: HashMap::new(),
@@ -317,11 +339,12 @@ pub fn load_far(root: &str, text: String, first_file: u32) -> Loaded {
         full: false,
         graph: None,
         open: &|_| None,
-        far: true,
+        far,
         window: false,
         window_source: false,
     };
-    l.enter(root.to_string(), text, PathBuf::from(root), false, None);
+    let canon = PathBuf::from(&root);
+    l.enter(root, text, canon, !far, None);
     l.run();
     l.loaded
 }
@@ -344,6 +367,8 @@ enum From<'a> {
 struct Packages {
     /// The name of the package of the root file.
     name: String,
+    /// What it says about overflow.
+    overflow: Overflow,
     /// What is allowed to it and to others.
     limits: Vec<Limit>,
     ffi: BTreeMap<String, Vec<LibraryFile>>,
@@ -361,7 +386,7 @@ fn resolve_offline(dir: &Path, sources: &mut Sources) -> Result<Packages, Vec<Di
     let root = manifest::parse_manifest(file, &text)?;
     if root.deps.is_empty() {
         let ffi = root.ffi.clone().map(|links| (root.name.clone(), links)).into_iter().collect();
-        return Ok(Packages { limits: root.limits().collect(), name: root.name, ffi, graph: None });
+        return Ok(Packages { limits: root.limits().collect(), name: root.name, overflow: root.overflow, ffi, graph: None });
     }
     let lock_path = dir.join(LOCK);
     let text = disk::read_to_string(&lock_path)
@@ -373,7 +398,7 @@ fn resolve_offline(dir: &Path, sources: &mut Sources) -> Result<Packages, Vec<Di
         let msg = format!("{} does not match the manifests: run `vow fetch`", lock_path.display());
         return Err(vec![Diag::new(codes::E_LOCK_STALE, Span::new(file, 0, 0), msg)]);
     }
-    Ok(Packages { name: root.name, limits: graph.limits.clone(), ffi: graph.ffi.clone(), graph: Some(graph) })
+    Ok(Packages { name: root.name, overflow: root.overflow, limits: graph.limits.clone(), ffi: graph.ffi.clone(), graph: Some(graph) })
 }
 
 /// A file being loaded: its number, its imports, and how many have been handled.
@@ -430,11 +455,12 @@ impl Loader<'_> {
             self.on_stack.push(false);
         }
         match found {
-            Ok(Packages { name, limits, ffi, graph }) => {
+            Ok(Packages { name, overflow, limits, ffi, graph }) => {
                 self.loaded.limits = limits;
                 self.loaded.ffi = ffi;
                 if let Some(own) = self.loaded.files[0].package.as_mut() {
                     own.name = name;
+                    own.overflow = overflow;
                 }
                 self.graph = graph;
             }
@@ -466,7 +492,16 @@ impl Loader<'_> {
     fn enter(&mut self, path: String, text: String, canon: PathBuf, library: bool, package: Option<FilePackage>) -> u32 {
         let file = self.number(self.loaded.files.len());
         let imports = match vow_syntax::imports(file, &text) {
-            Ok(is) => is,
+            Ok(mut is) => {
+                // The module itself, and what comes before every module.
+                let before = path.strip_prefix("<std>/") == vow_syntax::OPERATORS.strip_prefix(LIBRARY)
+                    || crate::STD_FILES.iter().any(|(p, _)| *p == path);
+                if let Some(at) = vow_syntax::names_operators(&text).filter(|_| !(library && before)) {
+                    let span = Span::new(file, at.start as u32, at.end as u32);
+                    is.push(vow_syntax::Import { path: vow_syntax::OPERATORS.to_string(), span });
+                }
+                is
+            }
             Err(ds) => {
                 self.loaded.diags.extend(ds);
                 Vec::new()
@@ -639,7 +674,7 @@ impl Loader<'_> {
             );
             return None;
         };
-        let package = FilePackage { name: dep.name.clone(), dir: dep.dir.clone(), dependency: true };
+        let package = FilePackage { name: dep.name.clone(), dir: dep.dir.clone(), dependency: true, overflow: dep.overflow };
         let display = dep.dir.join(rel).display().to_string();
         if let Some(files) = &dep.files {
             return self.git_target(import, display, rel, files, package);
@@ -934,6 +969,36 @@ mod tests {
         assert_eq!(codes(&read(&source, None, 2).expect("loads")), ["E4002"]);
     }
 
+    /// Whoever names an interface of the operators has the module with them, and nobody else.
+    #[test]
+    fn the_interfaces_of_the_operators_come_when_they_are_named() {
+        let d = Dir::new("operators");
+        let paths = |text: &str| -> Vec<String> {
+            let l = load(&d.write("main.vow", text), None, crate::FIRST_USER_FILE).expect("loads");
+            assert!(l.diags.is_empty(), "{:?}", l.diags);
+            l.order.iter().filter_map(|f| Some(l.file(*f)?.path.rsplit(['/', '\\']).next()?.to_string())).collect()
+        };
+        let main = "proc main() -> i64 { 0 }\n";
+        assert_eq!(paths(&format!("fn f(ref a: Str, ref b: Str) -> Bool {{ a <= b }}\n{main}")), ["main.vow"]);
+        assert_eq!(
+            paths(&format!("fn f(T: Type, a: T, b: T) -> Bool where T: std.Ord {{ a <= b }}\n{main}")),
+            ["operators.vow", "main.vow"]
+        );
+        assert_eq!(
+            paths(&format!("fn f(T: Own, ref a: T) -> Bool where T: std . Ord {{ a <= a }}\n{main}")),
+            ["operators.vow", "main.vow"]
+        );
+        d.write("other.vow", "type S { s }\ninstance std.Show(S) { fn show(a) { $\"s\" } }\n");
+        assert_eq!(paths(&format!("import \"other.vow\";\n{main}")), ["operators.vow", "other.vow", "main.vow"]);
+        // Its own text names them, too.
+        assert_eq!(paths(&format!("import \"std/operators.vow\";\n{main}")), ["operators.vow", "main.vow"]);
+        // So does a comment of `std.vow`, which comes before it.
+        let module = |name: &str, text: &str| load_module(name, text.to_string(), crate::FIRST_USER_FILE).files.len();
+        assert_eq!(module("std.vow", "// As `std.Ord` has it.\n"), 1);
+        assert_eq!(module("operators.vow", "// As `std.Ord` has it.\n"), 1);
+        assert_eq!(module("vec.vow", "// As `std.Ord` has it.\n"), 2);
+    }
+
     /// The files of the library and the names that each declares: those that a program can import, and those that show a page in a
     /// window. Each of the two is read as one program, so a name that two files of it have is an error here.
     fn declared() -> Vec<(&'static str, Vec<String>)> {
@@ -953,7 +1018,9 @@ mod tests {
                 let x = l.file(f).expect("file");
                 let decls = vow_syntax::parse_file(&mut globals, f, &x.text, &options).unwrap_or_else(|e| panic!("{}: {e:?}", x.path));
                 if let Some((file, _)) = modules.iter().find(|(f, _)| x.path == format!("<std>/{f}")) {
-                    out.push((*file, decls.iter().flat_map(|d| d.names()).map(|n| n.to_string()).collect()));
+                    // A function of an instance has the name of its type, whichever file it is in.
+                    let own = decls.iter().flat_map(|d| d.names()).filter(|n| !globals.is_member(n));
+                    out.push((*file, own.map(|n| n.to_string()).collect()));
                 }
             }
         }
@@ -964,7 +1031,7 @@ mod tests {
     /// The first parts of the names that the module `file` may declare (LANGUAGE.md 4.2): `X` for `X.vow` and `D/X.vow`, and
     /// also `D` when `D/X.vow` is a part of the module `D.vow`.
     fn own_prefixes(file: &str) -> Vec<&str> {
-        let mut out = vec![crate::module_name(file)];
+        let mut out = vec![if file == "operators.vow" { crate::STD_PREFIX } else { crate::module_name(file) }];
         if file == "ui/window.vow" {
             // It is another `ui/dom.vow`, too, with the same names, for a page in a window.
             out.push("dom");
@@ -977,7 +1044,8 @@ mod tests {
         out
     }
 
-    /// Module `NAME.vow` declares only `NAME` and `NAME.*`, and imports only other modules.
+    /// Module `NAME.vow` declares only `NAME` and `NAME.*`, and imports only other modules. The interfaces of the
+    /// operators are part of `std`, whose names no other file has.
     #[test]
     fn library_modules_keep_to_their_own_names() {
         let mut imported = std::collections::HashSet::new();

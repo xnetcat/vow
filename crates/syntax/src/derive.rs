@@ -17,7 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use vow_core::builtins::{GlobalKind, BOOL, SPECIAL_EQ};
+use vow_core::builtins::{GlobalKind, BOOL, REFINED, REFINED_VALUE, SPECIAL_EQ};
 use vow_core::{Diag, Mult, Sort, Span};
 
 use crate::ast::{self, Attr, BinOp, Expr, ExprKind, Param, Place};
@@ -28,6 +28,7 @@ use crate::{Globals, Vis};
 mod given;
 mod making;
 mod property;
+mod wraps;
 pub(crate) use given::{given, place, plain};
 pub(crate) use property::property;
 pub use property::CASE;
@@ -50,6 +51,36 @@ pub(crate) struct TypeInfo {
     pub params: Vec<ParamSort>,
     /// The parameters whose values `from_json` needs, because it tests a condition that mentions them.
     pub read_with: Vec<usize>,
+    /// The constructors, where the declaration shows them.
+    pub shape: Option<Shape>,
+    /// The name of the type of which it is a refinement (5.11).
+    pub refines: Option<String>,
+}
+
+/// What a comparison has to know about the constructors of a type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Shape {
+    /// Their names, and which fields are compared: not ghost ones and proofs, of which two are always the same.
+    pub ctors: Vec<(String, Vec<bool>)>,
+    /// How many refinements (5.11) are around the value of each field: one for a `Month`.
+    pub layers: Vec<Vec<usize>>,
+    /// Whether a field contains a value of the type itself.
+    pub within: bool,
+    /// Whether the word `eq` stands after the type.
+    pub eq: bool,
+}
+
+fn shape(name: &str, ctors: &[ast::Ctor], derives: &[ast::Ident]) -> Shape {
+    let compared = |f: &Param| f.mult != Mult::Ghost && !is_proof(&f.ty) && head(&f.ty).is_none_or(|(h, _)| h != "Unit");
+    fn holds(ty: &Expr, name: &str) -> bool {
+        head(ty).is_some_and(|(h, args)| h == name || args.iter().any(|a| holds(a, name)))
+    }
+    Shape {
+        ctors: ctors.iter().map(|c| (c.name.name.clone(), c.fields.iter().map(compared).collect())).collect(),
+        layers: Vec::new(),
+        within: ctors.iter().flat_map(|c| &c.fields).any(|f| holds(&f.ty, name)),
+        eq: derives.iter().any(|w| w.name == "eq"),
+    }
 }
 
 fn param_sorts(params: &[Param]) -> Vec<ParamSort> {
@@ -73,7 +104,31 @@ pub(crate) fn type_info(d: &ast::Decl) -> Option<(&str, TypeInfo)> {
         },
         _ => return None,
     };
-    Some((&name.name, TypeInfo { linear, params: param_sorts(params), read_with: Vec::new() }))
+    let shape = match d {
+        ast::Decl::Data { ctors, derives, .. } => Some(shape(&name.name, ctors, derives)),
+        _ => None,
+    };
+    // However it is written: the kernel takes each such type for one.
+    let refines = match d {
+        ast::Decl::Data { ctors, .. } => match ctors.as_slice() {
+            [c] if c.name.name == REFINED => match c.fields.as_slice() {
+                [value, cond] if value.name.name == REFINED_VALUE && value.mult != Mult::Ghost && cond.mult == Mult::Ghost => {
+                    Some(head(&value.ty).map_or_else(String::new, |(of, _)| of.to_string()))
+                }
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    };
+    Some((&name.name, TypeInfo { linear, params: param_sorts(params), read_with: Vec::new(), shape, refines }))
+}
+
+/// [`Shape::layers`] of the type that `d` declares, where `refines` says of which type a type is a refinement.
+pub(crate) fn layers(d: &ast::Decl, refines: &dyn Fn(&str) -> Option<String>) -> Vec<Vec<usize>> {
+    let ast::Decl::Data { ctors, .. } = d else { return Vec::new() };
+    let around = |f: &Param| std::iter::successors(head(&f.ty).and_then(|(of, _)| refines(of)), |of| refines(of)).count();
+    ctors.iter().map(|c| c.fields.iter().map(around).collect()).collect()
 }
 
 /// [`TypeInfo::read_with`] of the type that `d` declares, where `known` gives that of a type declared before it.
@@ -317,7 +372,7 @@ impl Ctor<'_> {
 }
 
 /// The name at the head of a type and its arguments.
-fn head(ty: &Expr) -> Option<(&str, Vec<&Expr>)> {
+pub(crate) fn head(ty: &Expr) -> Option<(&str, Vec<&Expr>)> {
     match &ty.kind {
         ExprKind::Name(n) => Some((n, Vec::new())),
         ExprKind::Call { callee, groups } => match &callee.kind {
@@ -696,28 +751,7 @@ impl<'a> Gen<'a> {
         if let ExprKind::Holds(e) = &ty.kind {
             return format!("{SPECIAL_EQ}({BOOL}, {}, true)", self.ty(e, names));
         }
-        let text = self.src.get(ty.span.start as usize..ty.span.end as usize).unwrap_or("");
-        let mut out = String::new();
-        let mut at = 0;
-        let mut after_dot = false;
-        let tokens = lexer::lex(0, text, &mut Vec::new());
-        for (k, t) in tokens.iter().enumerate() {
-            if t.tok == Tok::Eof {
-                break;
-            }
-            // What lies between tokens, comments among it, is one space at most.
-            let (start, end) = (t.span.start as usize, t.span.end as usize);
-            if at < start && at > 0 {
-                out.push(' ');
-            }
-            match &t.tok {
-                Tok::Ident(n) if !after_dot && names.contains_key(n) && !self.is_global_path(&tokens[k..]) => out += &names[n],
-                _ => out += &text[start..end],
-            }
-            after_dot = t.tok == Tok::Dot;
-            at = end;
-        }
-        out
+        wraps::written(self.src, ty, names, false, &|rest| self.is_global_path(rest))
     }
 
     /// Whether the name in front of `tokens` is the first part of a global such as `shop.Order`: then it does not mean the field `shop`.
@@ -1031,6 +1065,11 @@ impl<'a> Gen<'a> {
                             None => format!("`{h}` is built in; write the function for `{}` by hand", self.data),
                         },
                     ),
+                    // The instance has a function of its own, which only operators call.
+                    None if op == Op::Show && self.globals.instances.contains_key(&("std.Show".to_string(), h.to_string())) => (
+                        "which does not exist",
+                        format!("declare the function `{name}` and write `instance std.Show({h}) by derive`, which takes it, or write `{}.show` by hand", self.data),
+                    ),
                     None => (
                         "which does not exist",
                         format!(
@@ -1323,11 +1362,11 @@ impl<'a> Gen<'a> {
                 (false, _) if c.is_bare() => format!("    {pattern} => \"{name}\",\n"),
                 (false, _) => format!("    {pattern} => {{ let {out_var} = \"{name}\"; {text}Str.push({out_var}, ')') }},\n"),
                 (true, Some(l)) => {
-                    let rest = self.own_call("show_onto", &[&out_var, &self.field_var("x", c.fields[l].name), &format!("{open} + 1")]);
+                    let rest = self.own_call("show_onto", &[&out_var, &self.field_var("x", c.fields[l].name), &format!("{open} +% 1")]);
                     format!("    {pattern} => {{ let {out_var} = Str.concat({out_var}, \"{name}\"); {text}{rest} }},\n")
                 }
                 (true, None) => {
-                    let more = if c.is_bare() { "" } else { " + 1" };
+                    let more = if c.is_bare() { "" } else { " +% 1" };
                     format!("    {pattern} => {{ let {out_var} = Str.concat({out_var}, \"{name}\"); {text}std.close({out_var}, {open}{more}) }},\n")
                 }
             };
@@ -1440,11 +1479,11 @@ impl<'a> Gen<'a> {
                 return String::new();
             }
             // A condition is tested; `auto` then has it. Any other equation `auto` proves as it is.
-            let Some((shown, value)) = self.tested(f.ty, &Names::new()) else { return self.read(c, i + 1, held, names) };
+            let Some((shown, value)) = self.tested(f.ty, &Names::new(), false) else { return self.read(c, i + 1, held, names) };
             let shown = shown.replace('\\', "\\\\").replace('"', "\\\"");
             let not = if value { "" } else { "not " };
             let no = failed(held, &format!("\"this does not hold: {not}{shown}\""));
-            let test = self.tested(f.ty, names).map_or(String::new(), |t| t.0);
+            let test = self.tested(f.ty, names, true).map_or(String::new(), |t| t.0);
             let rest = self.read(c, i + 1, held, names);
             return match value {
                 true => format!("  if {test} {{\n{rest}\n  }} else {no}"),
@@ -1610,12 +1649,12 @@ impl<'a> Gen<'a> {
         let (Some(f), Some(cond)) = (c.fields.first(), c.fields.get(1)) else { return String::new() };
         let var = self.field_var("x", f.name);
         let names = Names::from([(f.name.to_string(), var.clone())]);
-        let Some((test, value)) = self.tested(cond.ty, &names) else {
+        let Some((test, value)) = self.tested(cond.ty, &names, true) else {
             let message = format!("{}: its condition is no test that a program can make", self.cannot());
             self.error(codes::DERIVE_PROOF, cond.span, message, "a condition is a `Bool`".into());
             return String::new();
         };
-        let shown = self.tested(cond.ty, &Names::new()).map_or(String::new(), |t| t.0).replace('\\', "\\\\").replace('"', "\\\"");
+        let shown = self.tested(cond.ty, &Names::new(), false).map_or(String::new(), |t| t.0).replace('\\', "\\\\").replace('"', "\\\"");
         let refused = refused(&format!("{}{shown}", if value { "" } else { "not " }));
         let free = if self.is_linear(f.ty) { self.one(Op::Free, f, &names, &["x"]).text + "; " } else { String::new() };
         let made = format!("{{ {given}{}) }}", self.build(self.data, c.name, &[var, "auto".into()]));

@@ -124,6 +124,61 @@ proc main() -> i64 {
     assert!(out.starts_with("264\n942\n") && out.ends_with("6\n1\n"), "{out}");
 }
 
+/// What is freed before a jump and after a call, and views that go from one member to the next. No block is left on any target.
+#[test]
+fn owners_and_views_go_round() {
+    let src = r#"
+type Two : Own { two(a: Str, b: Str) }
+proc free(p: Two) { let two(a, b) = p; Str.drop(a); Str.drop(b); }
+rec {
+  // Each round makes a new owner, lends a part of it onward, and frees it.
+  proc start(n: i64, s: Str) -> i64 {
+    if n <= 0 { let k = Str.len(s); Str.drop(s); k } else { hold(n, Two.two(s, Str.concat("p", "q"))) }
+  }
+  proc hold(n: i64, p: Two) -> i64 {
+    let two(a, b) = p;
+    if i64.rem(n, 3) == 0 { Str.drop(b); start(n - 1, a) } else { Str.drop(a); start(n - 1, b) }
+  }
+}
+rec {
+  // A call that lends a local one is no jump: the free comes after it.
+  proc outer(n: i64, s: Str) -> i64 {
+    let k = look(n, s);
+    Str.drop(s);
+    k
+  }
+  proc look(n: i64, ref s: Str) -> i64 {
+    if n <= 0 { Str.len(s) } else { let t = Str.push(Str.clone(s), 120); outer(n - 1, t) }
+  }
+}
+rec {
+  // Views, new ones each time, over what the caller owns.
+  proc left(ref s: Str, i: i64, j: i64) -> i64 {
+    if 0 <= i && i < j && j <= Str.len(s) { right(s, i + 1, j) } else { i }
+  }
+  proc right(ref s: Str, i: i64, j: i64) -> i64 {
+    if 0 <= i && i < j && j <= Str.len(s) { part(text.part(s, i, j), i, j, s) } else { i }
+  }
+  proc part(ref p: text.Part, i: i64, j: i64, ref s: Str) -> i64 {
+    if text.part_len(p) in 1..100 { left(s, i, j - 1) } else { j }
+  }
+}
+proc main() -> i64 {
+  let n = start(100000, Str.concat("a", "b"));
+  io.print_i64(n);
+  let n = outer(200, Str.concat("a", "b"));
+  io.print_i64(n);
+  let s = Str.concat("abcdefgh", "ijkl");
+  let n = left(s, 0, 12);
+  io.print_i64(n);
+  Str.drop(s);
+  0
+}
+"#;
+    let (out, code) = run_all_files(&["std/option.vow", "std/vec.vow", "std/text.vow", src]);
+    assert_eq!((out.as_str(), code), ("2\n202\n6\n", 0));
+}
+
 /// Owned values that not every member has, one of a type whose first constructor contains the type itself.
 #[test]
 fn owned_values_that_only_some_have() {

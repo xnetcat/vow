@@ -57,9 +57,20 @@ pub struct Inside {
     pub text: Vec<u8>,
     pub from: usize,
     pub to: usize,
+    /// The argument that has this text as its value, if there is one.
+    pub argument: Option<Span>,
 }
 
 impl Diag {
+    /// With `to` of each place; `None` when one has no other place.
+    pub fn moved(mut self, to: impl Fn(Span) -> Option<Span>) -> Option<Diag> {
+        self.span = to(self.span)?;
+        if let Some(at) = self.inside.as_mut().and_then(|i| i.argument.as_mut()) {
+            *at = to(*at)?;
+        }
+        Some(self)
+    }
+
     pub fn new(code: &'static str, span: Span, message: impl Into<String>) -> Diag {
         Diag { code, message: message.into(), span, notes: Vec::new(), values: Vec::new(), inside: None }
     }

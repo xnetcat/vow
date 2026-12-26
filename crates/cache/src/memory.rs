@@ -228,17 +228,14 @@ fn detach(ds: &[Diag], base: Span) -> Option<Rc<[Diag]>> {
     let relative =
         |start: u32, end: u32| (base.start <= start && start <= end && end <= base.end).then(|| (start - base.start, end - base.start));
     let one = |d: &Diag| {
-        let span = match d.span {
-            Span::NONE => Span::NONE,
-            s if s.file == base.file => {
-                let (start, end) = relative(s.start, s.end)?;
-                Span { file: 0, start, end }
-            }
-            _ => return None,
+        let to = |s: Span| match s {
+            Span::NONE => Some(s),
+            s if s.file == base.file => relative(s.start, s.end).map(|(start, end)| Span { file: 0, start, end }),
+            _ => None,
         };
         let ranges = d.code.starts_with("E25");
         let notes = d.notes.iter().map(|n| if ranges { map_ranges(n, &relative) } else { Some(n.clone()) });
-        Some(Diag { span, notes: notes.collect::<Option<_>>()?, ..d.clone() })
+        Diag { notes: notes.collect::<Option<_>>()?, ..d.clone() }.moved(to)
     };
     ds.iter().map(one).collect()
 }
@@ -246,16 +243,16 @@ fn detach(ds: &[Diag], base: Span) -> Option<Rc<[Diag]>> {
 /// The opposite of [`detach`].
 fn attach(ds: &[Diag], base: Span) -> Vec<Diag> {
     let place = |start: u32, end: u32| Some((base.start + start, base.start + end));
+    let to = |s: Span| match s {
+        Span::NONE => Some(s),
+        s => place(s.start, s.end).map(|(start, end)| Span { file: base.file, start, end }),
+    };
     let one = |d: &Diag| {
-        let span = match d.span {
-            Span::NONE => Span::NONE,
-            s => Span { file: base.file, start: base.start + s.start, end: base.start + s.end },
-        };
         let ranges = d.code.starts_with("E25");
         let notes = d.notes.iter().map(|n| if ranges { map_ranges(n, &place).unwrap_or_default() } else { n.clone() });
-        Diag { span, notes: notes.collect(), ..d.clone() }
+        Diag { notes: notes.collect(), ..d.clone() }.moved(to)
     };
-    ds.iter().map(one).collect()
+    ds.iter().filter_map(one).collect()
 }
 
 impl CachedEnv {
@@ -574,6 +571,15 @@ mod tests {
         // What points outside of the declaration cannot be placed again.
         assert!(detach(&[Diag::new("E2502", at(110, 112), "m").note("here: 5..6")], at(100, 200)).is_none());
         assert!(detach(&[Diag::new("E2002", at(90, 95), "m")], at(100, 200)).is_none());
+        // The argument that a message is about moves, too.
+        let about = |argument| {
+            let inside = vow_core::Inside { text: b"ab".to_vec(), from: 0, to: 1, argument: Some(argument) };
+            Diag { inside: Some(Box::new(inside)), ..Diag::new("E2035", at(110, 112), "m") }
+        };
+        let kept = detach(&[about(at(104, 108))], at(100, 200)).unwrap();
+        let place = |d: &Diag| d.inside.as_ref().and_then(|i| i.argument);
+        assert_eq!(place(&attach(&kept, Span { file: 7, start: 40, end: 140 })[0]), Some(Span { file: 7, start: 44, end: 48 }));
+        assert!(detach(&[about(at(90, 95))], at(100, 200)).is_none());
         let none = Diag::new("E2002", Span::NONE, "m");
         assert_eq!(attach(&detach(std::slice::from_ref(&none), at(100, 200)).unwrap(), at(5, 9)), vec![none]);
     }

@@ -177,7 +177,7 @@ pub fn run(p: &Program, s: &Settings) -> (Option<String>, String, Report) {
         };
         let failed = (!passes(&ran)).then(|| p.failed(&ran, None));
         let report = Report { orders: 1, all: false, stopped: false, elapsed: start.elapsed(), failed };
-        return (report.failed.is_some().then(|| why(&ran.end, s.time)), text(&ran.output), report);
+        return (report.failed.is_some().then(|| why(&p.program, &ran.end, s.time)), text(&ran.output), report);
     }
     let settings = schedule::Settings { orders: s.orders, seed: s.seed, time: s.time, shrink: s.shrink, limits };
     let found = {
@@ -192,18 +192,19 @@ pub fn run(p: &Program, s: &Settings) -> (Option<String>, String, Report) {
     let Some(f) = found.failed else { return (None, String::new(), report) };
     let search = Search { first_changes: f.first_changes, tries: f.tries, fewest: f.fewest };
     report.failed = Some(p.failed(&f.ran, Some(search)));
-    (Some(why(&f.ran.end, s.time)), text(&f.ran.output), report)
+    (Some(why(&p.program, &f.ran.end, s.time)), text(&f.ran.output), report)
 }
 
 fn text(output: &[u8]) -> String {
     super::test::capture(output)
 }
 
-fn why(end: &End, time: Duration) -> String {
+fn why(program: &vow_ir::Program, end: &End, time: Duration) -> String {
     match end {
         End::Returned(n) if *n == i64::from(PASS) => "passed".into(),
         End::Returned(_) => "returned false".into(),
         End::Aborted(134) => "out of memory (status 134)".into(),
+        End::Aborted(n) if n & 255 == 134 => format!("{} (status 134)", program.message(n >> 8)),
         End::Aborted(n) => format!("stopped with status {n} before the test returned"),
         End::Deadlock { waiting, .. } if waiting.len() == 1 => "a deadlock: the only thread that is left waits for ever".into(),
         End::Deadlock { waiting, .. } if waiting.len() == 1 => "a deadlock: the only thread that is left waits for ever".into(),

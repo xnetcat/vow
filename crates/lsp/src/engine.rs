@@ -28,9 +28,11 @@ use std::time::SystemTime;
 use vow_cache::{Cache, CachedEnv, Memory};
 use vow_core::builtins::UNFOLD_SUFFIX;
 use vow_core::rewrite::Found;
-use vow_core::{Decl, Diag, Name, Span};
+use vow_core::{Decl, Diag, Name, Overflow, Span};
 use vow_kernel::{sha256, Look, Proofs};
-use vow_syntax::{import_section, parse_file_partly, Budget, DeriveFile, Derived, Derives, Globals, ParseOptions, DERIVE_MODULE};
+use vow_syntax::{
+    import_section, names_operators, parse_file_partly, Budget, DeriveFile, Derived, Derives, Globals, ParseOptions, DERIVE_MODULE,
+};
 
 use crate::disk;
 use crate::host::{Host, Program, Rules};
@@ -92,6 +94,7 @@ pub struct LoadedFile {
     pub text: Rc<str>,
     pub library: bool,
     hash: Hash,
+    overflow: Overflow,
     /// The files whose names it can use, besides its own.
     pub visible: Vec<u32>,
     /// Its age and size, when the text comes from the disk.
@@ -123,6 +126,7 @@ impl Loaded {
                 path: f.path.clone(),
                 text: f.text.clone(),
                 library: f.library,
+                overflow: f.overflow,
                 sees: f.visible.clone(),
             };
             host.derives(self.order().map(of).collect(), cache, budget.clone())
@@ -166,8 +170,11 @@ impl Loaded {
 
     /// `d` of the driver, with the session's number.
     fn ours(&self, d: &Diag) -> Diag {
-        let file = d.span.file.checked_sub(self.program.first).and_then(|i| self.files.get(i as usize));
-        Diag { span: file.map_or(d.span, |f| Span { file: f.file, ..d.span }), ..d.clone() }
+        let own = |s: Span| {
+            let file = s.file.checked_sub(self.program.first).and_then(|i| self.files.get(i as usize));
+            Some(file.map_or(s, |f| Span { file: f.file, ..s }))
+        };
+        d.clone().moved(own).unwrap_or_else(|| d.clone())
     }
 }
 
@@ -695,6 +702,7 @@ impl Engine {
             b.extend_from_slice(&f.hash);
             b.extend_from_slice(&f.file.to_le_bytes());
             b.push(u8::from(f.library));
+            b.push(f.overflow as u8);
             for v in &f.visible {
                 b.extend_from_slice(&v.to_le_bytes());
             }
@@ -776,7 +784,11 @@ impl Engine {
             match self.open.get(canon) {
                 _ if file.fixed => Some(None),
                 Some(d) if Rc::ptr_eq(&d.text, &file.text) || d.text == file.text => Some(None),
-                Some(d) => (import_section(&d.text) == import_section(&file.text)).then(|| Some(d.text.clone())),
+                Some(d) => {
+                    let same = import_section(&d.text) == import_section(&file.text)
+                        && names_operators(&d.text).is_some() == names_operators(&file.text).is_some();
+                    same.then(|| Some(d.text.clone()))
+                }
                 // It was open, or it changed on disk.
                 None if file.stamp.is_some() && file.stamp == stamp(canon) => Some(None),
                 None => None,
@@ -833,6 +845,7 @@ impl Engine {
                 text,
                 library: f.library,
                 hash,
+                overflow: f.overflow,
                 visible,
                 stamp: if f.fixed || open.is_some() || supposed { None } else { stamp(&f.canon) },
                 fixed: f.fixed,
@@ -866,6 +879,7 @@ impl Engine {
             let options = ParseOptions { allow_builtin: file.library, visible: Some(&visible) };
             globals.run_derives_with(loaded.derives(file, &*self.host, self.cache.clone(), &self.budget));
             let mut derived = Vec::new();
+            globals.set_overflow(file.file, file.overflow);
             let (decls, diags) = parse_file_partly(&mut globals, file.file, &file.text, &options, &mut Vec::new(), &mut derived);
             Front { file: file.file, decls, derived, diags }
         });
@@ -886,6 +900,7 @@ impl Engine {
             for file in library {
                 let visible: HashSet<u32> = file.visible.iter().copied().collect();
                 let options = ParseOptions { allow_builtin: true, visible: Some(&visible) };
+                globals.set_overflow(file.file, file.overflow);
                 let _ = parse_file_partly(&mut globals, file.file, &file.text, &options, &mut Vec::new(), &mut Vec::new());
             }
             if self.module_names.len() == KEPT {
@@ -943,8 +958,9 @@ impl Engine {
             broken_law: false,
             broken_free: false,
         };
-        for (i, (_, text)) in self.host.prelude().iter().enumerate() {
+        for (i, (path, text)) in self.host.prelude().iter().enumerate() {
             let options = ParseOptions { allow_builtin: true, visible: None };
+            state.globals.set_overflow(i as u32, self.host.prelude_overflow(path));
             let (decls, _) = parse_file_partly(&mut state.globals, i as u32, text, &options, &mut Vec::new(), &mut Vec::new());
             self.prelude_size += decls.len();
             for d in &decls {
@@ -1025,6 +1041,7 @@ impl Engine {
         let options = ParseOptions { allow_builtin: file.library, visible: Some(&visible) };
         state.globals.run_derives_with(loaded.derives(file, &*self.host, self.cache.clone(), &self.budget));
         let mut derived = Vec::new();
+        state.globals.set_overflow(file.file, file.overflow);
         let (decls, front) = parse_file_partly(&mut state.globals, file.file, &file.text, &options, &mut Vec::new(), &mut derived);
         let named = front.iter().filter_map(|d| quoted(&d.message));
         let declared_in = named.filter_map(|n| Some((n.to_string(), state.globals.file_of(n)?))).collect();
@@ -1087,6 +1104,10 @@ impl Engine {
                 if let Decl::Data(d) = &*decl {
                     current.refused.insert(d.name.clone());
                 }
+                let mut diags = vow_lower::explain_levels(checker.env(), &decl, diags);
+                if let Some(note) = globals.member_note(decl.name()) {
+                    diags = diags.into_iter().map(|d| d.note(note)).collect();
+                }
                 Checked { decl, elab: None, diags, skipped: false }
             }
         })
@@ -1120,12 +1141,17 @@ impl Engine {
             }
         }
         let front = diags.len();
-        diags.extend(stages.iter().flat_map(|s| &s.report.decls).flat_map(|c| c.diags.iter().cloned()));
+        // What a field lacks for `by derive` is said once, and not for each function and law again.
+        for d in stages.iter().flat_map(|s| &s.report.decls).flat_map(|c| &c.diags) {
+            if !diags.iter().any(|o| (o.code, o.span, &o.message) == (d.code, d.span, &d.message)) {
+                diags.push(d.clone());
+            }
+        }
         if diags.is_empty() {
             if let Some(state) = stages.last().and_then(|s| s.state.borrow().as_ref().map(|s| s.checker.env().clone())) {
                 // The same call as in `vow check`.
                 let own = loaded.files.iter().filter(|f| !f.library).map(|f| f.file).collect();
-                diags = vow_lower::check_whole(vow_lower::Given { env: &state, own: Some(&own) }, None);
+                diags = vow_lower::check_whole(vow_lower::Given { env: &state, own: Some(&own), at: None }, None);
                 if diags.is_empty() {
                     let derived: Vec<&Derived> = stages.iter().flat_map(|s| &*s.report.derived).collect();
                     diags = program.rules.limits(&state, &|file| loaded.number(file), &derived);
@@ -1140,9 +1166,9 @@ impl Engine {
             diags.len()
         };
         for d in diags.iter_mut().filter(|d| d.inside.is_some()) {
-            let theirs = loaded.number(d.span.file).map_or(d.span, |file| Span { file, ..d.span });
+            let theirs = d.clone().moved(|s| Some(loaded.number(s.file).map_or(s, |file| Span { file, ..s })));
             let files: Vec<(&str, &str)> = loaded.files.iter().map(|f| (&*f.path, &*f.text)).collect();
-            *d = loaded.ours(&program.rules.point(Diag { span: theirs, ..d.clone() }, &files));
+            *d = loaded.ours(&program.rules.point(theirs.unwrap_or_else(|| d.clone()), &files));
         }
         let root = self.files.number(path);
         for d in diags.iter_mut().filter(|d| d.span == Span::NONE) {
