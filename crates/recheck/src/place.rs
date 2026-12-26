@@ -22,7 +22,7 @@ impl Checker<'_> {
     /// without parameters: a part of the program.
     fn projection_arity(&self, h: &Term) -> Option<usize> {
         let Term::Global { name, .. } = h else { return None };
-        match self.m.g.get(&**name)?.kind {
+        match self.m.g.get(name)?.kind {
             Kind::BuiltinFn { arity } if PROJECTIONS.contains(&&**name) => Some(arity),
             Kind::Fn { constant: true, .. } => Some(0),
             _ => None,

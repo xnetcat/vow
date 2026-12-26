@@ -1,0 +1,177 @@
+// redissh ADDRESS: each line is a command, its parts with tabs between them; `\set KEY VALUE MS` is `redis.set`; `\all` .. `\end` sends many at once, `\together` .. `\end` as one.
+import "std/redis.vow";
+import "std/env.vow";
+import "std/io.vow";
+proc shown(v: redis.Value) -> Str {
+  match v {
+    null => "null",
+    int(n) => $"{n}",
+    real(x) => $"{x}",
+    text(s) => {
+      let r = if 100 < Str.len(s) { $"<{Str.len(s)} bytes>" } else { $"'{s}'" };
+      Str.drop(s);
+      r
+    },
+    error(s) => {
+      let r = $"error({s})";
+      Str.drop(s);
+      r
+    },
+    list(v) => {
+      vec.drain(v, redis.free_value);
+      "[..]"
+    },
+  }
+}
+rec {
+  proc text_of(v: redis.Value) -> Str {
+    match v {
+      list(v) => items(v),
+      other => shown(other),
+    }
+  }
+  proc items(v: vec.Vec(redis.Value)) -> Str {
+    let n = vec.len(v);
+    loop (v: vec.Vec(redis.Value) = v, out: Str = "") -> Str {
+      if 0 < vec.len(v) {
+        let removed(v, x) = vec.take_last(v);
+        let s = text_of(x);
+        let more = if out == "" { "" } else { " " };
+        continue(v, std.append(std.append(s, more), out))
+      } else {
+        vec.free(v);
+        break(std.append(std.append("[", out), "]"))
+      }
+    }
+  }
+}
+proc error(e: redis.Error) {
+  let s = redis.message(e);
+  print_line($"error: {s}");
+  Str.drop(s)
+}
+proc many(m: redis.Many) {
+  match m {
+    error(e) => error(e),
+    ok(v) => {
+      let s = items(v);
+      print_line(Str.clone(s));
+      Str.drop(s)
+    },
+  }
+}
+type Next : Own { next(q: vec.Vec(vec.Vec(Str)), mode: i64) }
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let address = text.nth(args, 0, "");
+  let roots = text.nth(args, 1, "");
+  text.drop_list(args);
+  // With the certificates to trust the address is the port of a server on this machine.
+  let opened = if roots == "" {
+    Str.drop(roots);
+    redis.open(address)
+  } else {
+    let port = option.or(text.parse_i64(address), 0);
+    redis.connect(redis.Options.options("127.0.0.1", port, "", "", 0, true, roots, 5000000000, 0))
+  };
+  Str.drop(address);
+  let ok(c) = opened else {
+    error(e) => {
+      error(e);
+      1
+    },
+  };
+  let input = match io.read_stdin() {
+    ok(s) => s,
+    error(code) => "",
+  };
+  let lines = text.to_vec(text.lines(input));
+  Str.drop(input);
+  let left = loop (
+    i: i64 = 0, q: vec.Vec(vec.Vec(Str)) = vec.new(vec.Vec(Str)), mode: i64 = 0
+  ) -> vec.Vec(vec.Vec(Str)) where 0 <= i {
+    if i < vec.len(lines) {
+      let w = text.to_vec(text.split(lines[i], "\t"));
+      let a = if 0 < vec.len(w) { Str.clone(w[0]) } else { "" };
+      let b = if 1 < vec.len(w) { Str.clone(w[1]) } else { "" };
+      let next(q, mode) = if a == "\\all" {
+        vec.free_all(w, Str.drop);
+        Next.next(q, 1)
+      } else if a == "\\together" {
+        vec.free_all(w, Str.drop);
+        Next.next(q, 2)
+      } else if a == "\\end" {
+        vec.free_all(w, Str.drop);
+        many(if mode == 1 { redis.all(c, q) } else { redis.together(c, q) });
+        Next.next(vec.new(vec.Vec(Str)), 0)
+      } else if a == "\\listen" {
+        vec.free_all(w, Str.drop);
+        match redis.subscribe(c, b) {
+          ok => print_line("ok"),
+          error(e) => error(e),
+        }
+        Next.next(q, mode)
+      } else if a == "\\set" {
+        let v = if 2 < vec.len(w) { Str.clone(w[2]) } else { "" };
+        let ms = if 3 < vec.len(w) { Str.clone(w[3]) } else { "0" };
+        vec.free_all(w, Str.drop);
+        match redis.set(c, b, v, option.or(text.parse_i64(ms), 0)) {
+          ok => print_line("ok"),
+          error(e) => error(e),
+        }
+        Str.drop(v);
+        Str.drop(ms);
+        Next.next(q, mode)
+      } else if a == "\\many" {
+        vec.free_all(w, Str.drop);
+        let k = option.or(text.parse_i64(b), 0);
+        let v = for j in 0..k with v: vec.Vec(vec.Vec(Str)) = vec.new(vec.Vec(Str)) {
+          vec.push(v, redis.num(redis.arg(redis.cmd("incrby"), "many"), j))
+        };
+        match redis.all(c, v) {
+          ok(v) => {
+            print_line($"{vec.len(v)} answers");
+            let s = text_of(redis.only_last(v));
+            print_line(Str.clone(s));
+            Str.drop(s)
+          },
+          error(e) => error(e),
+        }
+        Next.next(q, mode)
+      } else if a == "\\wait" {
+        vec.free_all(w, Str.drop);
+        match redis.wait(c, 1000000 * option.or(text.parse_i64(b), 0)) {
+          some(x, y) => {
+            print_line($"heard {x}: {y}");
+            Str.drop(x);
+            Str.drop(y)
+          },
+          none => print_line("heard nothing"),
+          error(e) => error(e),
+        }
+        Next.next(q, mode)
+      } else if mode != 0 {
+        Next.next(vec.push(q, w), mode)
+      } else {
+        match redis.ask(c, w) {
+          ok(v) => {
+            let s = text_of(v);
+            print_line(Str.clone(s));
+            Str.drop(s)
+          },
+          error(e) => error(e),
+        }
+        Next.next(q, mode)
+      };
+      Str.drop(a);
+      Str.drop(b);
+      continue(i + 1, q, mode)
+    } else {
+      break(q)
+    }
+  };
+  vec.free_all(left, fn(v) => vec.free_all(v, Str.drop));
+  vec.free_all(lines, Str.drop);
+  redis.close(c);
+  0
+}

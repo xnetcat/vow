@@ -1,0 +1,297 @@
+// `pragma integrity_check`: whether the pages of a file are what they should be. Part of std/sqlite.vow.
+
+import "std/sqlite/define.vow";
+
+// `seen`: the pages that are used, `bad`: what is wrong, `rows`: how many rows or entries the last tree had, `last`: the number of
+// its last row.
+type sqlite.Audit : Own {
+  audit(seen: intmap.Map(i64), bad: vec.Vec(Str), rows: i64, last: i64, count: i64),
+}
+
+fn sqlite.note(a: sqlite.Audit, why: Str) -> sqlite.Audit {
+  let audit(seen, bad, rows, last, count) = a;
+  if vec.len(bad) < 100 {
+    sqlite.Audit.audit(seen, vec.push(bad, why), rows, last, count)
+  } else {
+    let _ = Str.drop(why);
+    sqlite.Audit.audit(seen, bad, rows, last, count)
+  }
+}
+
+type sqlite.Entering : Own { entering(a: sqlite.Audit, good: Bool) }
+
+// Notes that page `n` is used.
+proc sqlite.enter_page(a: sqlite.Audit, n: i64) -> sqlite.Entering {
+  if !(n in 1..=a.count) {
+    sqlite.Entering.entering(sqlite.note(a, $"page {n} is used and not there"), false)
+  } else if intmap.has(a.seen, n) {
+    sqlite.Entering.entering(sqlite.note(a, $"page {n} is used twice"), false)
+  } else {
+    let audit(seen, bad, rows, last, count) = a;
+    sqlite.Entering.entering(
+      sqlite.Audit.audit(intmap.set(seen, n, 1), bad, rows, last, count), true
+    )
+  }
+}
+
+proc sqlite.audit_chain(
+  ref db: sqlite.Db(), a: sqlite.Audit, c: sqlite.Cell, usable: i64
+) -> sqlite.Audit {
+  loop (n: i64 = c.next, left: i64 = c.size - c.local, a: sqlite.Audit = a) -> sqlite.Audit {
+    if 0 < left {
+      let entering(a, good) = sqlite.enter_page(a, n);
+      if good {
+        let page = sqlite.page(db, n);
+        let next = sqlite.u32(page, 0);
+        Str.drop(page);
+        continue(next, left - (usable - 4), a)
+      } else {
+        break(a)
+      }
+    } else {
+      break(if n == 0 { a } else { sqlite.note(a, $"page {n} is behind the end of a long row") })
+    }
+  }
+}
+
+fn sqlite.is_well_so_far(ref a: sqlite.Audit) -> Bool { vec.len(a.bad) == 0 }
+
+// Looks at the tree below page `n`, which is `height` pages high, or -1 as long as nobody knows: its height.
+type sqlite.High : Own { high(a: sqlite.Audit, height: i64) }
+
+proc sqlite.audit_tree(
+  ref db: sqlite.Db(), a: sqlite.Audit, n: i64, table: Bool, depth: i64
+) -> sqlite.High {
+  let entering(a, good) = sqlite.enter_page(a, n);
+  if !good {
+    sqlite.High.high(a, 0)
+  } else if 40 < depth {
+    sqlite.High.high(sqlite.note(a, $"page {n} is more than 40 pages below the top of its tree"), 0)
+  } else {
+    let page = sqlite.page(db, n);
+    let top = sqlite.top_of(page);
+    let kind = sqlite.u8(page, top);
+    let count = sqlite.cells(page, top);
+    let usable = sqlite.usable(db);
+    let r = if !sqlite.is_tree(kind) || sqlite.is_table(kind) != table {
+      sqlite.High.high(sqlite.note(a, $"page {n} is no page of its tree"), 0)
+    } else if usable < top + sqlite.head_size(kind) + 2 * count {
+      sqlite.High.high(sqlite.note(a, $"page {n} has more cells than fit"), 0)
+    } else {
+      loop (i: i64 = 0, a: sqlite.Audit = a, height: i64 = -1) -> sqlite.High {
+        if i <= count {
+          let below = if sqlite.is_leaf(kind) {
+            sqlite.High.high(a, 0)
+          } else {
+            sqlite.audit_tree(db, a, sqlite.below(page, i), table, depth + 1)
+          };
+          let high(a, h) = below;
+          let a = if 0 <= height && h != height && sqlite.is_well_so_far(a) {
+            sqlite.note(a, $"the pages below page {n} are not all at the same height")
+          } else {
+            a
+          };
+          if i < count {
+            let at = sqlite.cell_at(page, top, i);
+            let c = sqlite.cell(page, usable, kind, at);
+            let a = if at < top + sqlite.head_size(kind) + 2 * count || usable < c.end {
+              sqlite.note(a, $"cell {i} of page {n} is outside of the page")
+            } else {
+              a
+            };
+            let a = sqlite.audit_chain(db, a, c, usable);
+            let a = if sqlite.is_well_so_far(a) && (sqlite.is_leaf(kind) || !table) {
+              let s = sqlite.payload(db, page, usable, c);
+              let good = sqlite.is_record(s);
+              Str.drop(s);
+              if good { a } else { sqlite.note(a, $"cell {i} of page {n} is no record") }
+            } else {
+              a
+            };
+            // In a table the leaves have the rows, in an index every page has entries.
+            let a = if sqlite.is_leaf(kind) || !table { a with { rows = a.rows + 1 } } else { a };
+            let a = if table && sqlite.is_leaf(kind) {
+              let a = if 1 < a.rows && c.key <= a.last {
+                sqlite.note(a, $"row {c.key} is not where it should be")
+              } else {
+                a
+              };
+              a with { last = c.key }
+            } else {
+              a
+            };
+            continue(i + 1, a, h)
+          } else {
+            continue(i + 1, a, h)
+          }
+        } else {
+          let a = if sqlite.is_well_so_far(a) && !sqlite.is_exact(page, usable, top) {
+            sqlite.note(a, $"page {n} has not as much room as it says")
+          } else {
+            a
+          };
+          break(sqlite.High.high(a, height + 1))
+        }
+      }
+    };
+    Str.drop(page);
+    r
+  }
+}
+
+// The list of pages that nobody uses.
+proc sqlite.audit_free(ref db: sqlite.Db(), a: sqlite.Audit) -> sqlite.Audit {
+  let head = sqlite.page(db, 1);
+  let first = sqlite.u32(head, 32);
+  let told = sqlite.u32(head, 36);
+  Str.drop(head);
+  let usable = sqlite.usable(db);
+  loop (n: i64 = first, a: sqlite.Audit = a, free: i64 = 0) -> sqlite.Audit {
+    if n == 0 {
+      break(if free == told { a } else { sqlite.note(a, $"{free} pages are free and not {told}") })
+    } else {
+      let entering(a, good) = sqlite.enter_page(a, n);
+      if good {
+        let page = sqlite.page(db, n);
+        let next = sqlite.u32(page, 0);
+        let count = sqlite.u32(page, 4);
+        let a = if i64.div(usable, 4) - 2 < count {
+          sqlite.note(a, $"page {n} of the free ones has too many numbers")
+        } else {
+          for i in 0..count with a: sqlite.Audit = a {
+            let entering(a, good) = sqlite.enter_page(a, sqlite.u32(page, 8 + 4 * i));
+            a
+          }
+        };
+        Str.drop(page);
+        continue(next, a, free + 1 + count)
+      } else {
+        break(a)
+      }
+    }
+  }
+}
+
+// Whether every row has its entry in the index, and the entries are in their order.
+proc sqlite.audit_index(
+  ref w: sqlite.Work, a: sqlite.Audit, ref x: sqlite.Rel, ref i: sqlite.Index, entries: i64
+) -> sqlite.Audit {
+  let high(a, rows) = loop (
+    c: sqlite.Cursor = sqlite.first(w.db, x.root), a: sqlite.Audit = a, n: i64 = 0
+  ) -> sqlite.High {
+    if sqlite.is_past(c) || !sqlite.fine(w.db) {
+      sqlite.drop_cursor(c);
+      break(sqlite.High.high(a, n))
+    } else {
+      let row = sqlite.row_here(c);
+      let entered(cells, e) = sqlite.entry_of(w, i, sqlite.read_row(w.db, x, row));
+      sqlite.free_values(cells);
+      let entry(there, v) = e;
+      let found = if there {
+        let at = sqlite.seek_entry(w.db, i.root, v, i.orders, false);
+        let same = if sqlite.is_past(at) {
+          false
+        } else {
+          let s = sqlite.record_here(w.db, at, "");
+          let same = sqlite.compare_record(v, i.orders, s, 0) == 0;
+          Str.drop(s);
+          same
+        };
+        sqlite.drop_cursor(at);
+        same
+      } else {
+        true
+      };
+      sqlite.free_values(v);
+      let a = if found {
+        a
+      } else {
+        sqlite.note(a, $"row {row} of `{x.name}` is missing in the index `{i.name}`")
+      };
+      continue(sqlite.next(w.db, c), a, if there { n + 1 } else { n })
+    }
+  };
+  let a = if rows == entries {
+    a
+  } else {
+    sqlite.note(a, $"the index `{i.name}` has {entries} entries for {rows} rows")
+  };
+  let bad = loop (
+    c: sqlite.Cursor = sqlite.first(w.db, i.root), before: vec.Vec(sql.Value) = vec.new()
+  ) -> Bool {
+    if sqlite.is_past(c) || !sqlite.fine(w.db) {
+      sqlite.drop_cursor(c);
+      sqlite.free_values(before);
+      break(false)
+    } else {
+      let s = sqlite.record_here(w.db, c, "");
+      let good = vec.len(before) == 0 || sqlite.compare_record(before, i.orders, s, 0) < 0;
+      sqlite.free_values(before);
+      let v = sqlite.values(s);
+      Str.drop(s);
+      if good {
+        continue(sqlite.next(w.db, c), v)
+      } else {
+        sqlite.drop_cursor(c);
+        sqlite.free_values(v);
+        break(true)
+      }
+    }
+  };
+  if bad {
+    sqlite.note(a, $"the entries of the index `{i.name}` are not in their order")
+  } else {
+    a
+  }
+}
+
+proc sqlite.audited_pages(
+  ref w: sqlite.Work, ref s: sqlite.Schema, count: i64, size: i64
+) -> vec.Vec(Str) {
+  let a = sqlite.audit_free(w.db, sqlite.Audit.audit(intmap.new(), vec.new(), 0, 0, count));
+  let a = for k in 0..vec.len(s.rels) with a: sqlite.Audit = a {
+    if s.rels[k].why == "" {
+      let high(a, h) = sqlite.audit_tree(w.db, a with { rows = 0 }, s.rels[k].root, true, 0);
+      for i in 0..vec.len(s.rels[k].indexes) with a: sqlite.Audit = a {
+        let high(a, h) = sqlite.audit_tree(
+          w.db, a with { rows = 0 }, s.rels[k].indexes[i].root, false, 0
+        );
+        if sqlite.is_well_so_far(a) {
+          let entries = a.rows;
+          sqlite.audit_index(w, a, s.rels[k], s.rels[k].indexes[i], entries)
+        } else {
+          a
+        }
+      }
+    } else {
+      sqlite.note(a, Str.clone(s.rels[k].why))
+    }
+  };
+  let locks = i64.div(sqlite.pending(), std.max(size, 1)) + 1;
+  // An index that cannot be read has pages, too.
+  let odd = vec.fold(s.rels, "", fn(old, ref x) => sqlite.pick_why(old, Str.clone(x.frozen)));
+  let a = if sqlite.is_well_so_far(a) {
+    for n in 1..=count with a: sqlite.Audit = a {
+      if intmap.has(a.seen, n) || n == locks {
+        a
+      } else if odd == "" {
+        sqlite.note(a, $"nobody uses page {n}")
+      } else {
+        sqlite.note(a, $"nobody is known to use page {n}, and of a table: {odd}")
+      }
+    }
+  } else {
+    a
+  };
+  Str.drop(odd);
+  let audit(seen, bad, rows, last, count) = a;
+  intmap.free(seen, sqlite.none);
+  bad
+}
+
+// What is wrong with the file, one text for each thing: none when everything is right.
+proc sqlite.audited(ref w: sqlite.Work, ref s: sqlite.Schema) -> vec.Vec(Str) {
+  let count = shared.read(w.db, Unit.unit, proc(ref p, u) => p.m.count);
+  let size = shared.read(w.db, Unit.unit, proc(ref p, u) => p.m.size);
+  if count == 0 { vec.new(Str) } else { sqlite.audited_pages(w, s, count, size) }
+}

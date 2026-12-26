@@ -379,7 +379,7 @@ fn a_dependency_answers_for_what_its_derive_made() {
 #[test]
 fn a_path_like_the_library_gives_no_rights() {
     let dir = TempDir::new("effects");
-    let text = "import \"std/ui/wire.vow\";\nproc main() -> i64 { wire.exit(7); 0 }\nproc test.t() -> Bool { true }\n";
+    let text = "import \"std/ui/socket.vow\";\nproc main() -> i64 { socket.exit(7); 0 }\nproc test.t() -> Bool { true }\n";
     put(&dir, "std/ui/desk.vow", text);
     std::os::unix::fs::symlink(dir.path("std/ui/desk.vow"), dir.path("link.vow")).expect("a link");
     let checked = vow_in(&dir, ".", &["check", "std/ui/desk.vow"]);
@@ -401,7 +401,7 @@ fn a_path_like_the_library_gives_no_rights() {
             let out = vow_in(&dir, ".", &args);
             assert!(out.status != Some(0) && out.status != Some(7), "{args:?}: {:?}", out.status);
             let said = format!("{}{}", out.stdout, out.stderr);
-            assert!(said.contains("E4002") && said.contains("has no module `std/ui/wire.vow`"), "{args:?}: {said}");
+            assert!(said.contains("E4002") && said.contains("has no module `std/ui/socket.vow`"), "{args:?}: {said}");
             assert!(!dir.path("out").exists(), "{args:?}");
         }
     }
