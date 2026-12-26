@@ -447,6 +447,87 @@ assert.throws(() => last.exports.size("a"), (e) => /has stopped/.test(e.message)
     );
 }
 
+/// A recursion that is too deep ends an `export` with the words and the number that a native program ends with, also one
+/// with threads, and the program has stopped then.
+#[test]
+fn an_overflow_of_the_stack_has_its_name() {
+    let dir = work_dir("web-deep");
+    let deep = "export fn deep(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { i64.xor(deep(n - 1) * 3, n) + 1 } }\n";
+    let threads = "export proc other(n: i64) -> i64 { let ends(s, r) = chan.new(i64, 1); chan.close(s); chan.finish(i64, r, fn(v: i64) => Unit.unit); n }\n";
+    for (name, src) in [("deep", deep.to_string()), ("deep-threads", format!("import \"std/chan.vow\";\n{deep}{threads}"))] {
+        let source = dir.join(format!("{name}.vow"));
+        std::fs::write(&source, &src).unwrap();
+        let wasm = build_wasm(&source, &dir, name);
+        node(
+            &dir,
+            name,
+            &format!(
+                r##"
+const app = await loadVow(readFileSync({wasm:?}), {{}});
+assert.equal(app.exports.deep(1), 2);
+const is = (e) => e instanceof VowAbort && e.code === 139 && e.message === "stack overflow: the recursion is too deep" && e.cause instanceof Error;
+assert.throws(() => app.exports.deep(1e9), is);
+assert.throws(() => app.exports.deep(1), (e) => /has stopped/.test(e.message) && is(e.cause));
+process.exit(0);
+"##
+            ),
+        );
+    }
+}
+
+/// What a function of the host throws is its own error, whatever it says. Only the recursion of the program is the program's.
+#[test]
+fn errors_of_imports_stay_what_they_are() {
+    if !node_available() {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    let dir = work_dir("imports-throw");
+    let src = "extern proc host(n: i64) -> i64 = \"js\" \"host\";
+export proc once(n: i64) -> i64 { host(n) }
+export proc deep(n: i64) -> i64 { if n <= 0 { 0 } else { let r = deep(n - 1); i64.xor(host(n) + r * 3, n) } }
+export proc down(n: i64) -> i64 { if n <= 0 { 0 } else { let h = host(n); let r = down(n - 1); i64.xor(h + r * 3, n) } }
+";
+    let threads = "export proc other(n: i64) -> i64 { let ends(s, r) = chan.new(i64, 1); chan.close(s); chan.finish(i64, r, fn(v: i64) => Unit.unit); n }\n";
+    for (name, src) in [("throw", src.to_string()), ("throw-threads", format!("import \"std/chan.vow\";\n{src}{threads}"))] {
+        let source = dir.join(format!("{name}.vow"));
+        std::fs::write(&source, &src).unwrap();
+        let wasm = build_wasm(&source, &dir, name);
+        node(
+            &dir,
+            name,
+            &format!(
+                r##"
+const again = (n) => 1 + again(n + 1);
+const throwing = [
+  () => {{ throw new Error("the call stack of the host"); }},
+  () => {{ throw new TypeError("Maximum call stack size exceeded"); }},
+  () => {{ throw new RangeError("Maximum call stack size exceeded"); }},
+  () => {{ throw new RangeError("Maximum call stack size exceeded by far"); }},
+  () => again(0),
+  () => {{ throw "too much recursion"; }},
+];
+const load = (fn) => loadVow(readFileSync({wasm:?}), {{ imports: {{ "js.host": {{ params: ["i64"], result: "i64", fn }} }}, ended: () => {{}} }});
+for (const f of throwing) for (const way of ["exports", "call"]) {{
+  let thrown;
+  const app = await load((n) => {{ try {{ return f(n); }} catch (error) {{ thrown = error; throw error; }} }});
+  let seen;
+  try {{ if (way === "call") await app.call("once", 1); else app.exports.once(1); }} catch (error) {{ seen = error; }}
+  assert(thrown !== undefined && seen === thrown, `${{way}} ${{f}}: ${{seen}}`);
+}}
+// The program goes too deep, with imports on the way or without.
+const full = (e) => e instanceof VowAbort && e.code === 139 && e.cause instanceof RangeError;
+for (const name of ["deep", "down"]) {{
+  const app = await load((n) => n & 1);
+  assert.throws(() => app.exports[name](1e9), full, name);
+}}
+process.exit(0);
+"##
+            ),
+        );
+    }
+}
+
 /// Externs whose module and name contain dots, two of which join to the same dotted key,
 /// and names that collide with object prototype properties.
 const DOTTED: &str = r#"

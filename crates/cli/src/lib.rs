@@ -21,6 +21,7 @@ pub mod remember;
 pub mod render;
 pub mod say;
 pub mod shrink;
+pub mod stack;
 pub mod statements;
 pub mod web;
 
@@ -817,10 +818,10 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
     }
     if target == Target::Wasi {
         let program = vow_lower::lower_wasi(checked.checker.env())?;
-        return emit(checked, program, target, options);
+        return emit_module(checked, &program, target, options);
     }
-    let program = vow_lower::lower_for(checked.checker.env(), target.backend())?;
-    emit(checked, program, target, options)
+    let (program, nesting) = vow_lower::lower_counted(checked.checker.env())?;
+    emit_native(checked, program, &nesting, target, options).map(|(bytes, _)| bytes)
 }
 
 /// The module that opens windows on `target`.
@@ -844,7 +845,7 @@ pub fn build_wasm(checked: &Checked, options: &vow_backend::Options) -> Result<V
     }
     let env = checked.checker.env();
     let program = vow_lower::lower_wasm(env, options.threads)?;
-    let mut bytes = emit(checked, program, Target::Wasm, options)?;
+    let mut bytes = emit_module(checked, &program, Target::Wasm, options)?;
     web::describe_exports(&mut bytes, &vow_lower::interface(env));
     Ok(bytes)
 }
@@ -874,33 +875,57 @@ pub fn build_tests(
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let program = vow_lower::lower_tests(checked.checker.env(), names, i64::from(pass), i64::from(fail))?;
-    emit(checked, program, target, options)
+    let (program, nesting) = vow_lower::lower_tests_counted(checked.checker.env(), names, i64::from(pass), i64::from(fail))?;
+    emit_native(checked, program, &nesting, target, options).map(|(bytes, _)| bytes)
 }
 
-/// Emits the lowered program of a checked one.
-fn emit(checked: &Checked, program: vow_ir::Program, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
-    emit_by(checked, program, target, options, |program, options| match target {
-        Target::Wasm | Target::Wasi | Target::Component => vow_backend::emit_wasm(program, options),
-        native => vow_backend::emit_native(program, options, native.backend()),
+/// Emits the lowered program of a checked one for `target`, a native one, and says how much stack it needs. Its calls go as deep as
+/// `nesting` says.
+fn emit_native(
+    checked: &Checked,
+    program: vow_ir::Program,
+    nesting: &vow_lower::Nesting,
+    target: Target,
+    options: &vow_backend::Options,
+) -> Result<(Vec<u8>, vow_backend::StackUse), Vec<Diag>> {
+    native_by(checked, program, nesting, target, options, |program, options| {
+        vow_backend::emit_native_and_stack(program, options, target.backend())
     })
 }
 
-fn emit_by(
+/// What `with` emits for a native target. No other way leads there, so every program has the stacks that `nesting` asks for.
+fn native_by<T>(
     checked: &Checked,
     mut program: vow_ir::Program,
+    nesting: &vow_lower::Nesting,
     target: Target,
     options: &vow_backend::Options,
-    emitter: impl FnOnce(&vow_ir::Program, &vow_backend::Options) -> Result<Vec<u8>, vow_backend::BackendError>,
-) -> Result<Vec<u8>, Vec<Diag>> {
-    let wasm = target.is_wasm();
-    if let Some(import) = program.imports.iter().find(|i| i.c.is_some() == wasm) {
-        let missing = if wasm { foreign::no_c } else { extern_without_host };
-        return Err(vec![missing(checked, target, &import.module, &import.name)]);
+    with: impl FnOnce(&vow_ir::Program, &vow_backend::Options) -> Result<T, vow_backend::BackendError>,
+) -> Result<T, Vec<Diag>> {
+    if let Some(import) = program.imports.iter().find(|i| i.c.is_none()) {
+        return Err(vec![extern_without_host(checked, target, &import.module, &import.name)]);
     }
     foreign::find_libraries(checked, &mut program, target)?;
+    let options = vow_backend::Options { nested: nesting.nested.clone(), ..options.clone() };
+    emit(checked, &options, |options| with(&program, options))
+}
+
+/// Emits the lowered program of a checked one as a WebAssembly module for `target`.
+fn emit_module(checked: &Checked, program: &vow_ir::Program, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
+    if let Some(import) = program.imports.iter().find(|i| i.c.is_some()) {
+        return Err(vec![foreign::no_c(checked, target, &import.module, &import.name)]);
+    }
+    emit(checked, options, |options| vow_backend::emit_wasm(program, options))
+}
+
+/// What `with` emits for a checked program.
+fn emit<T>(
+    checked: &Checked,
+    options: &vow_backend::Options,
+    with: impl FnOnce(&vow_backend::Options) -> Result<T, vow_backend::BackendError>,
+) -> Result<T, Vec<Diag>> {
     let options = vow_backend::Options { bounds_checks: options.bounds_checks || checked.declares_axioms(), ..options.clone() };
-    emitter(&program, &options).map_err(|e| {
+    with(&options).map_err(|e| {
         vec![match e.kind {
             vow_backend::ErrorKind::Unsupported => {
                 Diag::new(codes::E_UNSUPPORTED_ON_TARGET, Span::NONE, format!("not supported on this target: {}", e.message))
@@ -935,7 +960,7 @@ pub fn build_with_symbols(
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let program = vow_lower::lower_for(checked.checker.env(), target.backend())?;
+    let (program, nesting) = vow_lower::lower_counted(checked.checker.env())?;
     let mut lines: HashMap<&str, Place> = HashMap::new();
     for (name, span) in checked.user_decls.iter().flat_map(Decl::named) {
         if let Some(source) = checked.sources.get(span.file as usize) {
@@ -944,11 +969,8 @@ pub fn build_with_symbols(
         }
     }
     let own = if apart { lines.keys().map(|n| n.to_string()).collect() } else { HashSet::new() };
-    let mut symbols = Vec::new();
-    let bytes = emit_by(checked, program, target, options, |program, options| {
-        let (bytes, all) = vow_backend::symbols::emit(program, options, target.backend(), &own)?;
-        symbols = all;
-        Ok(bytes)
+    let (bytes, symbols) = native_by(checked, program, &nesting, target, options, |program, options| {
+        vow_backend::symbols::emit(program, options, target.backend(), &own)
     })?;
     let place = |s: &Symbol| vow_backend::symbols::declaration(&s.name, |n| lines.contains_key(n)).map(|n| lines[n].clone());
     let places = symbols.iter().map(place).collect();
