@@ -31,12 +31,13 @@
 use crate::cabi::Imports;
 use crate::check::Uses;
 use crate::ra::{R10, R12, R13, R14, R15, R8, R9, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP};
+use crate::stack::{self, StackUse};
 use crate::x86::{Asm, Label};
 use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Code, Rm, Stack, COMMITTED, LEA, RESERVED, SIZE, SIZE_7, STATE};
 use crate::x86par::{self, Around, Threads};
 use crate::x86rt::{self, pop, push, Labels, Place};
 use crate::{BackendError, Options};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use vow_ir::{Row, SysOp};
 
 mod lang;
@@ -55,6 +56,13 @@ const SLOT: Rm = Rm::Abs(STATE + 3072);
 const TASK: i32 = crate::a64par::TASK as i32;
 /// What [`probe`] makes sure of: more than a routine needs that is called with a lock.
 const PROBE: i32 = 32 << 10;
+/// More than the functions of Windows take that `system.rt` calls: `tests/stack.rs` measures some.
+const SYSTEM: u64 = 64 << 10;
+/// What a stack has besides the room for the program: what Windows keeps free for the time after an overflow (`keep_stack` in `system.rt`), the
+/// pages at the end that nobody can use, and what is there before the program starts.
+const BESIDE: u64 = 128 << 10;
+/// Windows reserves addresses in steps of so many bytes.
+const STEP: u64 = 64 << 10;
 
 /// How a program is made for Windows.
 #[derive(Clone, Copy)]
@@ -102,6 +110,8 @@ pub(crate) struct Windows {
     bridges: Vec<(String, Label)>,
     imports: Imports,
     unwind: Vec<Unwind>,
+    /// The bytes that each function of `system.rt` takes on the stack, with the return address, and which others it calls.
+    frames: BTreeMap<String, (u64, BTreeSet<String>)>,
     /// A `ret`, for the time before Windows has something to check a pointer with.
     unchecked: Label,
 }
@@ -182,6 +192,7 @@ pub(crate) fn start(asm: &mut Asm, uses: &Uses, settings: Settings, initial: i64
         bridges: Vec::new(),
         imports: Imports { libraries: Vec::new(), functions: Vec::new() },
         unwind: Vec::new(),
+        frames: BTreeMap::new(),
         unchecked,
     });
     push(asm, RBP);
@@ -347,11 +358,14 @@ pub(crate) fn processors(asm: &mut Asm) {
 }
 
 /// `x86par`'s `launch`: starts a thread on the block at `rdi` for the record at `rsi`, or for the pool. `rax` is not
-/// negative if that worked.
-pub(crate) fn launch_thread(asm: &mut Asm) {
+/// negative if that worked. At `stack` is how much the calls of the thread take, or 0.
+pub(crate) fn launch_thread(asm: &mut Asm, stack: Label) {
     mov_rm_r(asm, based(RDI, TASK), RSI);
     // `x86.rs` has how far the memory can grow in rbx.
     mov_rm_r(asm, based(RDI, TASK + 8), RBX);
+    asm.address(RSI, stack);
+    mov_r_rm(asm, RSI, based(RSI, 0));
+    mov_r_imm(asm, RDX, BESIDE as i64, false);
     request(asm, "launch");
 }
 
@@ -445,8 +459,42 @@ pub(crate) fn routines(asm: &mut Asm, uses: &Uses, io: &Labels, threads: Option<
     asm.bytes(&[0xC3]);
 }
 
-/// The executable.
-pub(crate) fn finish(mut asm: Asm) -> Result<Vec<u8>, BackendError> {
+/// What the runtime takes below a function of the program that calls it, once [`routines`] has made it. `bridge` calls
+/// `system.rt`, which calls Windows, and every routine that takes a lock first makes sure of [`PROBE`] bytes.
+pub(crate) fn needs(asm: &Asm) -> u64 {
+    fn deepest(w: &Windows, name: &str, known: &mut BTreeMap<String, Option<u64>>) -> u64 {
+        match known.get(name) {
+            Some(Some(bytes)) => return *bytes,
+            Some(None) => panic!("{name} of system.rt calls itself"),
+            None => known.insert(name.into(), None),
+        };
+        let (frame, calls) = w.frames.get(name).unwrap_or_else(|| panic!("{name} is not in system.rt, or has no code"));
+        let bytes = frame + calls.iter().map(|c| deepest(w, c, known)).max().unwrap_or(0);
+        known.insert(name.into(), Some(bytes));
+        bytes
+    }
+    // What `bridge` pushes, and what it has for the function that it calls.
+    const BRIDGE: u64 = 8 * 6 + 16 + 48;
+    let w = asm.windows.as_ref().expect("a program for Windows");
+    let mut known = BTreeMap::new();
+    let own = w.bridges.iter().map(|(name, _)| BRIDGE + deepest(w, name, &mut known)).max().unwrap_or(0);
+    stack::PUSHED + (own + SYSTEM).max(PROBE as u64)
+}
+
+/// The stack of the first thread, which needs `main` bytes if that is not 0.
+fn first_stack(main: u64) -> u64 {
+    // As large as on Linux, if nobody changed it there.
+    const USUAL: u64 = 8 << 20;
+    match main {
+        0 => USUAL,
+        bytes => USUAL.max((bytes + BESIDE).next_multiple_of(STEP)),
+    }
+}
+
+/// The executable. Its file says how large the stack of the first thread is, and that is the size for the others, too, if nobody
+/// knows how much they need.
+pub(crate) fn finish(mut asm: Asm, need: &StackUse) -> Result<Vec<u8>, BackendError> {
+    let stack = first_stack(need.for_main());
     let w = asm.windows.take().expect("a program for Windows");
     let refs = std::mem::take(&mut asm.data_refs);
     let place = |l: Label| asm.place(l).ok_or_else(|| BackendError::new("a routine without code"));
@@ -454,7 +502,7 @@ pub(crate) fn finish(mut asm: Asm) -> Result<Vec<u8>, BackendError> {
     let unchecked = place(w.unchecked)?;
     let state = w.module.expect("nothing is translated any more").state_size;
     let code = asm.finish()?;
-    pe::executable(&pe::Program { code, refs, imports: w.imports, targets, unchecked, unwind: w.unwind, state })
+    pe::executable(&pe::Program { code, refs, imports: w.imports, targets, unchecked, unwind: w.unwind, state, stack })
 }
 
 #[cfg(test)]
@@ -480,6 +528,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_stack_of_main_is_never_smaller_than_usual() {
+        let usual = 8 << 20;
+        assert_eq!([0, 1, usual - BESIDE].map(first_stack), [usual; 3]);
+        assert_eq!(first_stack(usual - BESIDE + 1), usual + STEP);
+        assert_eq!(first_stack(stack::MOST_MAIN), stack::MOST_MAIN + BESIDE);
+    }
+
     /// Every function of `system.rt` can be translated, also those that no program asks for yet.
     #[test]
     fn system_rt_is_in_the_language() {
@@ -491,9 +547,21 @@ mod tests {
             let module = lang::Module::read(text(), sockets);
             let names = module.names();
             w.asked.extend(0..names.len());
-            for name in names {
-                module.translate(&mut asm, &name);
+            for name in &names {
+                module.translate(&mut asm, name);
             }
+            // None of them that a program calls goes round in a circle, and all leave the stack to Windows in time.
+            let mut calls: Vec<String> = names.iter().filter(|n| n.starts_with("sys_")).cloned().collect();
+            calls.extend(
+                ["say", "pause", "map", "commit", "terminal", "quit", "park", "wake", "launch", "first_block", "processors"]
+                    .map(String::from),
+            );
+            for name in calls {
+                request(&mut asm, &name);
+            }
+            let needs = needs(&asm);
+            // Renaming goes the deepest: several paths are on the stack at once.
+            assert!((SYSTEM + (64 << 10)..SYSTEM + (96 << 10)).contains(&needs), "{needs}");
         }
     }
 }

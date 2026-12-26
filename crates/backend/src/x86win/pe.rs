@@ -33,8 +33,6 @@ const BEHIND: u32 = 16;
 
 const PAGE: u32 = 0x1000;
 const FILE: u32 = 0x200;
-/// As large as the stack of the first thread is on Linux, if nobody changed it.
-const STACK: u64 = 8 << 20;
 const COMMITTED: u64 = 64 << 10;
 
 pub(super) struct Program {
@@ -46,6 +44,8 @@ pub(super) struct Program {
     pub(super) unchecked: u64,
     pub(super) unwind: Vec<Unwind>,
     pub(super) state: u64,
+    /// The bytes of the stack of the first thread.
+    pub(super) stack: u64,
 }
 
 fn half(out: &mut Vec<u8>, v: u16) {
@@ -269,10 +269,10 @@ pub(super) fn executable(p: &Program) -> Result<Vec<u8>, BackendError> {
         Section { name: b".data\0\0\0", at: data_at, size: state, bytes: COOKIE.to_le_bytes().to_vec(), flags: 0xC000_0040 }, // data: read, write
         whole(b".reloc\0\0", reloc_at, relocs, 0x4200_0040), // data: read, and not needed later
     ];
-    Ok(file(&sections, &directories))
+    Ok(file(&sections, &directories, p.stack))
 }
 
-fn file(sections: &[Section], directories: &[(u32, u32); 16]) -> Vec<u8> {
+fn file(sections: &[Section], directories: &[(u32, u32); 16], stack: u64) -> Vec<u8> {
     let on_disk = |s: &Section| (s.bytes.len() as u32).next_multiple_of(FILE);
     let last = sections.last().expect("there are four");
     let mut out = b"MZ".to_vec();
@@ -303,7 +303,7 @@ fn file(sections: &[Section], directories: &[(u32, u32); 16]) -> Vec<u8> {
     half(&mut out, 3); // a program for a terminal
                        // Anywhere in 64 bits, data is no code, pointers to functions are checked, and it knows of several sessions.
     half(&mut out, 0x20 | 0x40 | 0x100 | 0x4000 | 0x8000);
-    [STACK, COMMITTED, 1 << 20, 4096].iter().for_each(|v| long(&mut out, *v));
+    [stack, COMMITTED, 1 << 20, 4096].iter().for_each(|v| long(&mut out, *v));
     word(&mut out, 0);
     word(&mut out, 16);
     for (at, size) in directories {

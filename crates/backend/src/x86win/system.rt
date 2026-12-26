@@ -1656,8 +1656,15 @@ fn first_block(block) {
   own_block(block);
 }
 
-fn launch(block) {
-  let thread = CreateThread(0, 0, &child, block, 0, 0);
+// A stack for calls that take `need` bytes and what it has `beside`, or, if `need` is 0, one like that of the first thread.
+fn launch(block, need, beside) {
+  let size = 0;
+  let flags = 0;
+  if need {
+    size = need + beside;
+    flags = 0x10000;                // the size is that of the addresses, and not what can be used at once
+  }
+  let thread = CreateThread(0, size, &child, block, flags, 0);
   if thread == 0 { return -EAGAIN; }
   CloseHandle(thread);
   return 0;

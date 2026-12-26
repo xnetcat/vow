@@ -40,6 +40,19 @@ and a part becomes usable when the program needs it. In front of it are the outp
 **The stack.** Windows makes it usable page by page, and only in order. A function with a frame of more than a page touches each page of it
 first. Nothing is kept below `rsp`.
 
+The first thread has 8 MiB, or more if `main` may need more (`vow check --stack`). That number is in the file, because Windows makes this stack before the program
+starts. Every other thread gets what the calls of the program take, if that has a bound, and as much as the first one if not. The sum has three parts:
+
+- the frames of the program. They are the same as on Linux: Vow calls its own functions with its own convention.
+- the runtime, 70 to 145 KiB by what the program asks of the system. Its way to Windows is a call of `system.rt`, whose frames `x86win.rs` adds up along the deepest way that the program can
+  reach (a path takes up to 16 KiB), with the registers that are saved and the 32 bytes that a function of Windows may use above its return address. 64 KiB are for the functions of
+  Windows. They keep `xmm6` to `xmm15` themselves, in that part. No document says how much they take; a test on Windows measures files, sockets, processes and threads.
+- 128 KiB on top, which `--stack` does not name, since no call of the program can use them: 64 KiB that Windows keeps to report an overflow, its guard pages,
+  and what is on the stack before the program starts.
+
+Windows only reserves the addresses. A page takes memory when it is touched, and if the system has none left at that moment, the program ends as if its stack
+were full.
+
 **What the program asks of the system.** The numbers, the structs and many rules differ from Linux: a socket is no file there, a console wants UTF-16,
 a file that is open cannot be removed, and a name can be a device. All of that is in
 `x86win/system.rt`, 2600 lines in a small language with functions, `if`, `while`, 64-bit numbers and memory. `x86win/lang.rs` describes it and

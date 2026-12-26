@@ -118,6 +118,7 @@ const OPTS: Options = Options {
     most_memory: None,
     deletes_itself: false,
     threads: false,
+    nested: Vec::new(),
     small: false,
     stoppable: false,
     library: None,

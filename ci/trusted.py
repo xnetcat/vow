@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # and `Checker::search_within` in `check.rs` checks it against the goal like one that is written in the program, with a
 # checker of its own. A guessed measure is checked in `Env::check_proof`. A file with such a check in it does not belong here.
 SEARCH = {
+    "bound.rs": "says how deep a recursion goes, for the size of stacks, about functions that were accepted before",
     "search.rs": "looks for a proof and gives a term, or nothing",
     "closure.rs": "which terms are equal and why, for `search.rs` alone",
     "build.rs": "puts the terms of proofs together, for `search.rs` and `closure.rs`",

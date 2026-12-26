@@ -9,6 +9,10 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import workerThreads from "node:worker_threads";
 
+// The end of a program whose stack is full: the words of a native one, and the engine's own error behind it.
+const isOverflow = (e) =>
+  e instanceof VowAbort && e.code === 139 && e.message === "stack overflow: the recursion is too deep" && e.cause instanceof Error && /call stack/i.test(e.cause.message);
+
 const bytes = readFileSync(process.argv[2]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const engine = globalThis.Bun ? "bun" : globalThis.Deno ? "deno" : "node";
@@ -261,7 +265,7 @@ const cases = {
     WebAssembly.Memory = function (limits) { return new Memory({ ...limits, maximum: limits.initial + 1000 }); };
     try {
       for (const [how, right, status, says] of [
-        [1, (e) => /call stack/i.test(e.message), 139, "stack overflow: the recursion is too deep\n"],
+        [1, isOverflow, 139, "stack overflow: the recursion is too deep\n"],
         [2, (e) => e instanceof VowAbort && e.code === 134 && /out of memory/.test(e.message), 134, "out of memory\n"],
       ]) {
         // Nobody waits: `ended` is told, once.
@@ -573,7 +577,7 @@ const others = {
       const never = app.call("never").then(() => null, (e) => e);
       // One thread, or two of which the other waits for the lock.
       const call = i % 3 === 0 ? app.call("show", 123456789012) : app.call("repeat", "123456789012\n", 1);
-      for (const e of [await call.then(() => null, (e) => e), await never]) assert(e instanceof RangeError && /call stack/i.test(e.message), `${e}`);
+      for (const e of [await call.then(() => null, (e) => e), await never]) assert(isOverflow(e), `${e}`);
       assert.throws(() => app.exports.show(1), /has stopped/);
       await app.stop();
       assert.deepEqual([seen.out, seen.ended], ["", []]);
@@ -587,7 +591,7 @@ const others = {
     for (let i = 0; i < 5; i++) {
       const { app, seen } = await load();
       const e = await app.call("repeat", "123456789012\n", 1).then(() => null, (e) => e);
-      assert(e instanceof RangeError && /call stack/i.test(e.message), `${e}`);
+      assert(isOverflow(e), `${e}`);
       assert.throws(() => app.exports.show(1), /has stopped/);
       await app.stop();
       assert.deepEqual([seen.out, seen.ended], ["", []]);
@@ -610,7 +614,7 @@ const others = {
     const ends = async (n) => {
       const { app, seen } = await load();
       const e = await app.call("depth", n).then(() => null, (e) => e);
-      assert(e === null ? seen.out === "here\n" : e instanceof RangeError && /call stack/i.test(e.message), `${n}: ${e}`);
+      assert(e === null ? seen.out === "here\n" : isOverflow(e), `${n}: ${e}`);
       await app.stop();
       return e !== null;
     };

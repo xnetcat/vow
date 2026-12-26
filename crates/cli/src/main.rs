@@ -12,6 +12,7 @@ use vow_cli::commands::{guide, help, remote};
 use vow_cli::effects::Effects;
 use vow_cli::files::{same_file, write_file};
 use vow_cli::json::Json;
+use vow_cli::stack::Report;
 use vow_cli::{
     build, build_with_symbols, check_loaded, commands, complain, host, library, load, new_checker, new_checker_with, render, say, web,
     Checked, DeclChecker, Target, FIRST_USER_FILE, NO_HOST,
@@ -49,6 +50,9 @@ struct Args {
     no_simd: bool,
     cpu: Option<Cpu>,
     threads: bool,
+    /// `vow check`: say how much stack the program needs, and how much it may.
+    stack: bool,
+    most: Option<u64>,
     /// For `--target wasm` and `web`: the smallest module.
     small: bool,
     /// For `--target wasm`: the host can end the program while it computes. A page always can.
@@ -106,6 +110,8 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         no_simd: false,
         cpu: None,
         threads: false,
+        stack: false,
+        most: None,
         small: false,
         stoppable: false,
         loader: false,
@@ -127,6 +133,11 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
             "--json" if cmd != Cmd::Run => args.json = true,
             "--no-cache" => args.no_cache = true,
             "--no-recheck" => args.no_recheck = true,
+            "--stack" if cmd == Cmd::Check => args.stack = true,
+            "--most" if cmd == Cmd::Check => {
+                let most = it.next().ok_or("--most needs a value: a number of bytes, as in 65536 or 64K")?;
+                args.most = Some(bytes(most).ok_or_else(|| format!("`{most}` is no number of bytes, as in 65536, 64K or 8M"))?);
+            }
             "--no-opt" if cmd != Cmd::Check => args.no_opt = true,
             "--no-simd" if cmd != Cmd::Check => args.no_simd = true,
             "--cpu" if cmd != Cmd::Check => {
@@ -152,6 +163,10 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
                     Some(t) => known(t).ok_or_else(|| format!("unknown target `{t}`; expected {TARGETS}"))?,
                     None => return Err("--target needs a value".into()),
                 });
+            }
+            "--target" if argv.iter().any(|a| a == "--stack") => {
+                let why = "it is about the program for this machine, and a WebAssembly module runs on the stack of its host";
+                return Err(format!("--stack takes no --target: {why}"));
             }
             "--emit" if cmd == Cmd::Build => {
                 let name = it.next().ok_or("--emit needs a value")?;
@@ -195,6 +210,9 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
     }
     if (args.no_simd || args.no_opt) && args.cpu.is_some() {
         return Err("--cpu chooses vector instructions, and --no-simd and --no-opt use none".into());
+    }
+    if args.most.is_some() && !args.stack {
+        return Err("--most is an option of --stack".into());
     }
     let target = args.target.or(Target::host());
     if args.cpu == Some(Cpu::Avx2) && !matches!(target, Some(Target::LinuxX86_64 | Target::WindowsX86_64)) {
@@ -345,6 +363,7 @@ fn run() -> ExitCode {
         complain!("vow: {address} (SHA-256 {digest}) reaches: {}", reached.kinds().words());
     }
     match args.cmd {
+        Cmd::Check if args.stack && checked.ok() => cmd_stack(&args, &checked),
         Cmd::Check => {
             report(&args, &checked, &checked.diags);
             status(checked.ok())
@@ -364,6 +383,40 @@ fn checker(args: &Args) -> Box<dyn DeclChecker> {
         }
     }
     new_checker(args.no_cache, !args.no_recheck)
+}
+
+/// `65536`, `64K`, `8M` or `1G` as a number.
+fn bytes(s: &str) -> Option<u64> {
+    let (digits, unit) = match s.as_bytes().last()? {
+        b'K' => (&s[..s.len() - 1], 1 << 10),
+        b'M' => (&s[..s.len() - 1], 1 << 20),
+        b'G' => (&s[..s.len() - 1], 1 << 30),
+        _ => (s, 1),
+    };
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u64>().ok()?.checked_mul(unit)
+}
+
+/// `vow check --stack` of a program that is right.
+fn cmd_stack(args: &Args, c: &Checked) -> ExitCode {
+    // Without a native target here the numbers are those of another machine.
+    let target = Target::host().unwrap_or(Target::LinuxX86_64);
+    if !args.window && web::is_page(c) {
+        complain!("vow: this is a page, which runs on the stack of the browser; `vow check --window --stack` is about its window");
+        return ExitCode::from(2);
+    }
+    let found = match Report::of(c, target, args.window) {
+        Ok(r) => r,
+        Err(diags) => {
+            report(args, c, &diags);
+            return status(false);
+        }
+    };
+    let diags = args.most.map_or(Vec::new(), |most| found.check(most));
+    report_with(args, c, &diags, Some(&found));
+    status(diags.is_empty())
 }
 
 fn status(ok: bool) -> ExitCode {
@@ -407,8 +460,13 @@ fn pairs(list: &[(String, String)], key: &'static str) -> Json {
 
 /// Prints diagnostics and the summary (text) or the JSON document.
 fn report(args: &Args, c: &Checked, diags: &[Diag]) {
+    report_with(args, c, diags, None);
+}
+
+/// [`report`], with what `vow check --stack` found.
+fn report_with(args: &Args, c: &Checked, diags: &[Diag], stack: Option<&Report>) {
     if args.json {
-        let doc = Json::Obj(vec![
+        let mut doc = vec![
             ("ok", Json::Bool(diags.is_empty())),
             ("diagnostics", Json::Arr(diags.iter().map(|d| render::json(d, &c.sources, &args.file)).collect())),
             ("declarations", Json::Num(c.declarations as i64)),
@@ -436,8 +494,9 @@ fn report(args: &Args, c: &Checked, diags: &[Diag]) {
                 ),
             ),
             ("foreign", Json::Arr(c.foreign.iter().map(assumed).collect())),
-        ]);
-        say!("{}", doc.encode());
+        ];
+        doc.extend(stack.map(|s| ("stack", s.json(c))));
+        say!("{}", Json::Obj(doc).encode());
         return;
     }
     let mut err = std::io::stderr().lock();
@@ -453,6 +512,9 @@ fn report(args: &Args, c: &Checked, diags: &[Diag]) {
             }
             for (name, what) in &c.said.unread {
                 say!("not compared with its file: `{name}` ({what})");
+            }
+            if let Some(s) = stack {
+                say!("{}", s.text(c).trim_end());
             }
         } else if !c.axioms.is_empty() || c.packages.iter().any(|p| !p.axioms.is_empty()) {
             let _ = writeln!(err, "{}", summary(args, c));

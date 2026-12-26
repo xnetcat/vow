@@ -486,6 +486,8 @@ impl Module {
         alu_imm(asm, 5, Rm::R(RSP), frame);
         let (again, end) = Writer::new(self, asm, f, name).function();
         assert_eq!(frame, again);
+        // What is pushed, too.
+        super::used(asm).frames.entry(name.into()).or_default().0 = frame as u64 + 16;
         super::used(asm).unwind.push(Unwind { start, end, steps: vec![(pushed, Step::Push(RBP)), (framed, Step::Frame)] });
     }
 }
@@ -882,6 +884,7 @@ impl<'a, 'b> Writer<'a, 'b> {
                     None if super::OWN.contains(&name) => {}
                     None => self.fail(&format!("{name} is not known")),
                 }
+                super::used(self.asm).frames.entry(self.name.into()).or_default().1.insert(name.into());
                 let l = super::routine(self.asm, name);
                 self.asm.call(l);
             }

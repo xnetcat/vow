@@ -72,6 +72,13 @@ pub(crate) fn message_of(import: &Import) -> Option<Message<'_>> {
     message(&import.name)
 }
 
+/// Whether nobody knows how much stack a call of `import` takes. It is known of the functions that `vow-lower` calls itself to copy
+/// texts: they call nothing back, and what they need is a part of `stack::ROUTINES_SYSTEM`.
+pub(crate) fn takes_any_stack(import: &Import) -> bool {
+    let of_the_system = ["c", "libc.so.6", "/usr/lib/libSystem.B.dylib"].contains(&&import.module[..]);
+    import.c.is_some() && !(of_the_system && ["strlen", "memcpy", "memset", "malloc"].contains(&&import.name[..]))
+}
+
 /// The invariants of [`vow_ir::foreign`].
 pub(crate) fn check(program: &Program, layout: &Layout) -> Result<(), BackendError> {
     let number = |n: CNumber, ty: Ty| match ty {
@@ -150,7 +157,8 @@ pub(crate) fn supported(program: &Program, uses: &Uses, target: Target) -> Resul
     if let (Some(m), false) = (program.imports.iter().find(|i| i.c.is_some() && message_of(i).is_some()), macos) {
         return Err(BackendError::unsupported(format!("{} is a message of Objective-C, which {} does not have", m.name, target.name())));
     }
-    if !macos && (uses.threads() || uses.sync) {
+    // [`library`] says it of a library.
+    if !macos && (uses.threads() || uses.sync) && library::functions(program).is_none() {
         // They are made without the C library, which has to know every thread that calls it.
         return Err(BackendError::unsupported(format!("on {} a program that calls C cannot use threads or locks", target.name())));
     }
