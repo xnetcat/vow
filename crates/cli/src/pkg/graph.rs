@@ -199,7 +199,7 @@ pub fn resolve(root_dir: &Path, root: &Manifest, lock: Option<&Lock>, mode: Mode
             let manifest_path = dir.join(MANIFEST);
             let text = match &files {
                 Some(t) => t.0.get(MANIFEST).map(|b| String::from_utf8(b.clone()).map_err(|_| "not valid UTF-8".to_string())),
-                None => Some(disk::read_to_string(&manifest_path).map_err(|e| e.to_string())),
+                None => Some(disk::read_of_package(&dir, MANIFEST).map_err(|e| e.to_string())),
             };
             let text = match text {
                 Some(Ok(t)) => t,

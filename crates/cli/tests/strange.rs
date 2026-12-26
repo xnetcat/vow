@@ -1,0 +1,171 @@
+//! A project that somebody else wrote: what the commands that only look at it do not do. `vow check`, `vow lint`, `vow fmt`, `vow doc`,
+//! `vow query` and `vow mcp` show nothing of a file that the project only points to.
+// Not on Windows: this makes symbolic links.
+#![cfg(unix)]
+
+mod common;
+use common::*;
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+/// Stands in every line of the files that nothing may show.
+const SECRET: &str = "sk_live_7f3a";
+
+struct Project(TempDir);
+
+impl Project {
+    fn new(tag: &str) -> Project {
+        let p = Project(TempDir::new(tag));
+        p.put("away/token", &format!("{SECRET}_one\n{SECRET}_two\n"));
+        p
+    }
+
+    fn path(&self, p: &str) -> PathBuf {
+        std::fs::canonicalize(&self.0 .0).expect("canonical").join(p)
+    }
+
+    fn put(&self, p: &str, text: &str) {
+        let p = self.path(p);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, text).expect("write");
+    }
+
+    /// `at` is a link that says `to`.
+    fn link(&self, to: &str, at: &str) {
+        let at = self.path(at);
+        std::fs::create_dir_all(at.parent().expect("parent")).expect("mkdir");
+        symlink(to, at).expect("link");
+    }
+
+    fn vow(&self, dir: &str, args: &[&str]) -> Out {
+        let mut c = Command::new(vow_bin());
+        c.args(args).current_dir(self.path(dir)).env("VOW_PKG_DIR", self.path("packages")).env("VOW_CACHE_DIR", self.path("cache"));
+        run_cmd(&mut c, Duration::from_secs(120))
+    }
+
+    /// What the tool `tool` of `vow mcp DIR` answers, for each file.
+    fn mcp(&self, dir: &str, tool: &str, files: &[&str]) -> Vec<String> {
+        let mut c = Command::new(vow_bin());
+        c.args(["mcp", s(&self.path(dir))]).env("VOW_CACHE_DIR", self.path("cache"));
+        let mut server = c.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("vow mcp");
+        let mut to = server.stdin.take().expect("stdin");
+        let mut from = BufReader::new(server.stdout.take().expect("stdout")).lines();
+        let mut ask = |m: String| {
+            writeln!(to, "{m}").expect("the server reads");
+            from.next().expect("an answer").expect("text")
+        };
+        ask(r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}"#.into());
+        let call = |f: &&str| {
+            ask(format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{tool}","arguments":{{"file":"{f}"}}}}}}"#))
+        };
+        let answers = files.iter().map(call).collect();
+        drop(to);
+        assert!(server.wait().expect("vow mcp").success());
+        answers
+    }
+}
+
+const MAIN: &str = "proc main() {}\n";
+const PKG: &str = "package a\nversion 0.1.0\n";
+
+/// Ways in which a project can point to a file that is not its own: the directories, and the file in each to look at.
+fn projects(tag: &str) -> (Project, Vec<&'static str>) {
+    let p = Project::new(tag);
+    p.put("in/manifest/a.vow", MAIN);
+    p.link("../../away/token", "in/manifest/vow.pkg");
+    p.put("in/lock/a.vow", MAIN);
+    p.put("in/lock/vow.pkg", &format!("{PKG}dep b path \"b\"\n"));
+    p.put("in/lock/b/vow.pkg", "package b\nversion 0.1.0\n");
+    p.link("../../away/token", "in/lock/vow.lock");
+    p.put("in/dependency/a.vow", MAIN);
+    p.put("in/dependency/vow.pkg", &format!("{PKG}dep b path \"b\"\n"));
+    p.put("in/dependency/vow.lock", "lock 1\npath b \"b\" version 0.1.0 deps\n");
+    p.link("../../../away/token", "in/dependency/b/vow.pkg");
+    p.put("in/import/a.vow", "import \"b.vow\";\nproc main() {}\n");
+    p.link("../../away/token", "in/import/b.vow");
+    // The same through a link to a directory, and one to a link.
+    p.put("in/far/a.vow", "import \"away/b.vow\";\nproc main() {}\n");
+    p.link("token", "away/b.vow");
+    p.link("../../away", "in/far/away");
+    p.put("in/far/deep/a.vow", MAIN);
+    p.link("../away/token", "in/far/deep/vow.pkg");
+    (p, vec!["manifest/a.vow", "lock/a.vow", "dependency/a.vow", "import/a.vow", "far/a.vow", "far/deep/a.vow"])
+}
+
+#[test]
+fn a_server_shows_only_files_of_its_directory() {
+    let (p, files) = projects("strange-mcp");
+    for tool in ["check", "expand", "test", "query"] {
+        for (file, answer) in files.iter().zip(p.mcp("in", tool, &files)) {
+            assert!(!answer.contains("sk_live"), "{tool} {file}: {answer}");
+            assert!(tool == "query" || answer.contains("the directory of this server"), "{tool} {file}: {answer}");
+        }
+    }
+    // What is above the directory of the server is no more its business than what is beside it.
+    p.put("above/vow.pkg", &format!("package above\nversion 0.1.0\n{SECRET}\n"));
+    p.put("above/in/a.vow", MAIN);
+    let answer = p.mcp("above/in", "check", &["a.vow"]).remove(0);
+    assert!(!answer.contains("sk_live") && answer.contains("the directory of this server"), "{answer}");
+    // And with everything inside, nothing is refused.
+    std::fs::remove_file(p.path("in/lock/vow.lock")).expect("rm");
+    p.put("in/shared/vow.pkg", "package b\nversion 0.1.0\n");
+    p.put("in/shared/b.vow", "fn b.four() -> i64 { 4 }\n");
+    p.put("in/whole/vow.pkg", &format!("{PKG}dep b path \"b\"\n"));
+    p.link("../shared", "in/whole/b");
+    p.put("in/whole/a.vow", "import \"pkg:b/b.vow\";\nproc main() { print(b.four()); }\n");
+    assert_eq!(p.vow("in/whole", &["fetch"]).status, Some(0));
+    let answer = p.mcp("in", "check", &["whole/a.vow"]).remove(0);
+    assert!(answer.contains("ok:"), "{answer}");
+}
+
+#[test]
+fn a_command_shows_nothing_that_a_link_of_the_project_leads_to() {
+    let (p, files) = projects("strange-links");
+    let silent = |dir: &str, args: &[&str], fails: bool| {
+        let o = p.vow(dir, args);
+        assert!(!format!("{}{}", o.stdout, o.stderr).contains("sk_live"), "{dir} {args:?}: {}{}", o.stdout, o.stderr);
+        assert!(!fails || o.status != Some(0), "{dir} {args:?}: {}", o.stdout);
+        o
+    };
+    for file in files {
+        let dir = Path::new("in").join(file);
+        let dir = s(dir.parent().expect("a directory"));
+        for args in
+            [&["check", "a.vow"][..], &["check", "a.vow", "--json"], &["lint", "a.vow"], &["doc", "a.vow", "--check"], &["test", "a.vow"]]
+        {
+            let o = silent(dir, args, true);
+            let says = format!("{}{}", o.stdout, o.stderr);
+            assert!(says.contains("it is a link "), "{dir} {args:?}: {says}");
+        }
+        for args in [&["query", "a.vow", "--symbols"][..], &["fmt", "a.vow", "--check"], &["expand", "a.vow"], &["effects", "a.vow"]] {
+            silent(dir, args, false);
+        }
+    }
+    for dir in ["in/manifest", "in/lock", "in/dependency"] {
+        for args in [&["fetch"][..], &["add", "c", "--path", "../import"], &["test"], &["doc", "--check"], &["lint"]] {
+            // A file without tests is not looked at any further.
+            silent(dir, args, args[0] != "test");
+        }
+    }
+}
+
+/// A link that stays in the project, or leads to a source file of somebody else's, means what it meant.
+#[test]
+fn links_to_source_files_go_on_working() {
+    let p = Project::new("strange-fine");
+    p.put("lib/four.vow", "fn four() -> i64 { 4 }\n");
+    p.put("app/a.vow", "import \"four.vow\";\nimport \"lib/four.vow\";\nproc main() { print(four()); }\n");
+    p.link("../lib/four.vow", "app/four.vow");
+    p.link("../lib", "app/lib");
+    p.put("pack/config/vow.pkg", PKG);
+    p.link("config/vow.pkg", "pack/vow.pkg");
+    p.put("pack/a.vow", MAIN);
+    for dir in ["app", "pack"] {
+        let o = p.vow(dir, &["check", "a.vow"]);
+        assert_eq!(o.status, Some(0), "{dir}: {}", o.stderr);
+    }
+}
