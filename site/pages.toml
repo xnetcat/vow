@@ -68,6 +68,13 @@ from = ["docs/TESTING.md"]
 
 [[page]]
 group = "Guide"
+title = "Writing a derive"
+url = "derive"
+about = "A function that writes functions for a type while the program is compiled, and what it cannot do."
+from = ["docs/DERIVE.md"]
+
+[[page]]
+group = "Guide"
 title = "Files and streams"
 url = "files"
 about = "Reading, writing, lines, arguments, directories, and what is held back when printing."
@@ -376,6 +383,13 @@ title = "Commands"
 url = "commands"
 about = "vow check, run, build, test, fmt, expand, query and lsp."
 from = ["docs/LANGUAGE.md#Tools"]
+
+[[page]]
+group = "Tools"
+title = "Work on a package"
+url = "tools"
+about = "vow new, and checks and tests that run again after each change."
+from = ["docs/TOOLS.md"]
 
 [[page]]
 group = "Tools"

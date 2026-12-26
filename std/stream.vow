@@ -1,0 +1,239 @@
+// Streams that turn bytes into other bytes a piece at a time: packing, unpacking, archives. `import "std/stream.vow";`
+//
+// Each module with a format (`std/gzip.vow`, `std/zstd.vow`, `std/lz4.vow` ..) has a linear type `Stream` and the same four
+// functions for it:
+//
+//   feed(u, s)   gives it the next bytes of the input
+//   end(u)       says that no more will come
+//   next(u)      asks for the next piece of the output, a `stream.Step`
+//   free(u)      gives it back before its end
+//
+// Nothing here does input or output but `stream.each` and `stream.through`, which run a stream between two open files.
+
+import "std/io.vow";
+import "std/text.vow";
+
+// What `next` answers. A stream that is done or found something wrong has given its memory back.
+type stream.Step(U: Own) : Own {
+  // The next bytes of the output, at least one.
+  some(u: U, piece: Str),
+  // All input is used up: feed more, or say that it ended.
+  wants(u: U),
+  done,
+  bad(why: Str),
+}
+
+// How a run ended. `bad`: what is wrong with the data; `error`: what went wrong with a file; `stopped`: who took the pieces wanted
+// no more.
+type stream.Ended(S: Own) : Own {
+  ok(s: S),
+  stopped(s: S),
+  bad(s: S, why: Str),
+  error(s: S, code: i64),
+}
+
+// What the one who takes the pieces says: whether to go on.
+type stream.Turn(S: Own) : Own { on(s: S), stop(s: S) }
+
+// `s` behind what is left of `rest` from `from` on.
+fn stream.behind(rest: Str, from: i64, s: Str) -> Str {
+  if Str.len(rest) <= from {
+    let _ = Str.drop(rest);
+    s
+  } else {
+    let r = if from == 0 {
+      text.append_range(rest, s, 0, Str.len(s))
+    } else {
+      let r = text.append_range("", rest, from, Str.len(rest));
+      let _ = Str.drop(rest);
+      text.append_range(r, s, 0, Str.len(s))
+    };
+    let _ = Str.drop(s);
+    r
+  }
+}
+
+// The next bytes of a file, at most 128 kB; none at its end.
+proc stream.read(ref from: io.Handle) -> io.Grown {
+  loop (s: Str = "") -> io.Grown {
+    match io.read_text_once(from, s, 131072) {
+      ok(s, count) => break(io.Grown.ok(s, count)),
+      error(s, code) => if code == io.interrupted() {
+        continue(s)
+      } else {
+        break(io.Grown.error(s, code))
+      },
+    }
+  }
+}
+
+// Reads `from` to its end, runs it through `u` and gives each piece to `take`, with a state `s` that goes along.
+proc stream.each(
+  ghost U: Own, ghost S: Own, u: U, ref from: io.Handle, s: S, feed: (u: U, s: Str) -> U,
+  end: (u: U) -> U, next: (u: U) -> stream.Step(U), free: (u: U) -> Unit,
+  take: proc(s: S, piece: Str) -> stream.Turn(S)
+) -> stream.Ended(S) {
+  loop (u: U = u, s: S = s, ended: Bool = false) -> stream.Ended(S) {
+    match next(u) {
+      some(u, piece) => match take(s, piece) {
+        on(s) => continue(u, s, ended),
+        stop(s) => {
+          let _ = free(u);
+          break(stream.Ended.stopped(s))
+        },
+      },
+      wants(u) => if ended {
+        let _ = free(u);
+        break(stream.Ended.bad(s, "the data ends too early"))
+      } else {
+        match stream.read(from) {
+          ok(more, count) => if count == 0 {
+            Str.drop(more);
+            continue(end(u), s, true)
+          } else {
+            continue(feed(u, more), s, false)
+          },
+          error(more, code) => {
+            Str.drop(more);
+            let _ = free(u);
+            break(stream.Ended.error(s, code))
+          },
+        }
+      },
+      done => break(stream.Ended.ok(s)),
+      bad(why) => break(stream.Ended.bad(s, why)),
+    }
+  }
+}
+
+// How it went: `written` bytes came out.
+type stream.Moved : Own { ok(written: i64), bad(why: Str), error(code: i64) }
+
+// The same with the pieces written to `to`.
+proc stream.through(
+  ghost U: Own, u: U, ref from: io.Handle, ref to: io.Handle, feed: (u: U, s: Str) -> U,
+  end: (u: U) -> U, next: (u: U) -> stream.Step(U), free: (u: U) -> Unit
+) -> stream.Moved {
+  loop (u: U = u, n: i64 = 0, ended: Bool = false) -> stream.Moved {
+    match next(u) {
+      some(u, piece) => {
+        let k = Str.len(piece);
+        let r = io.write_all(to, piece);
+        Str.drop(piece);
+        match r {
+          ok => continue(u, n + k, ended),
+          error(code) => {
+            let _ = free(u);
+            break(stream.Moved.error(code))
+          },
+        }
+      },
+      wants(u) => if ended {
+        let _ = free(u);
+        break(stream.Moved.bad("the data ends too early"))
+      } else {
+        match stream.read(from) {
+          ok(more, count) => if count == 0 {
+            Str.drop(more);
+            continue(end(u), n, true)
+          } else {
+            continue(feed(u, more), n, false)
+          },
+          error(more, code) => {
+            Str.drop(more);
+            let _ = free(u);
+            break(stream.Moved.error(code))
+          },
+        }
+      },
+      done => break(stream.Moved.ok(n)),
+      bad(why) => break(stream.Moved.bad(why)),
+    }
+  }
+}
+
+// ----- A text at once -----
+
+// What was packed. `too_long`: it would have more than `most` bytes.
+type stream.Unpacked(most: i64) : Own {
+  ok(text: Str) where fits: Str.len(text) <= most,
+  too_long,
+  bad(why: Str),
+}
+
+// `piece` behind `out`.
+fn stream.joined(out: Str, piece: Str) -> Str {
+  if Str.len(out) == 0 {
+    let _ = Str.drop(out);
+    piece
+  } else {
+    let out = text.append_range(out, piece, 0, Str.len(piece));
+    let _ = Str.drop(piece);
+    out
+  }
+}
+
+fn stream.pieces(
+  ghost U: Own, u: U, ref s: Str, at: i64, most: i64, out: Str, turns: i64,
+  feed: (u: U, s: Str) -> U, end: (u: U) -> U, next: (u: U) -> stream.Step(U), free: (u: U) -> Unit
+) -> stream.Unpacked(most) decreases turns {
+  if turns <= 0 {
+    let _ = free(u);
+    let _ = Str.drop(out);
+    stream.Unpacked.too_long()
+  } else {
+    match next(u) {
+      some(u, piece) => if most - Str.len(out) < Str.len(piece) {
+        let _ = free(u);
+        let _ = Str.drop(out);
+        let _ = Str.drop(piece);
+        stream.Unpacked.too_long()
+      } else {
+        stream.pieces(
+          U, u, s, at, most, stream.joined(out, piece), turns - 1, feed, end, next, free
+        )
+      },
+      wants(u) => if at < Str.len(s) {
+        let u = feed(u, text.slice(s, at, at + 1048576));
+        stream.pieces(U, u, s, at + 1048576, most, out, turns - 1, feed, end, next, free)
+      } else {
+        // A stream that wants more after its end is at fault, and `turns` ends it.
+        let turns = if at < 9000000000000000000 { turns - 1 } else { 0 };
+        stream.pieces(U, end(u), s, 9000000000000000000, most, out, turns, feed, end, next, free)
+      },
+      done => if Str.len(out) <= most with fits {
+        stream.Unpacked.ok(out)
+      } else {
+        let _ = Str.drop(out);
+        stream.Unpacked.too_long()
+      },
+      bad(why) => {
+        let _ = Str.drop(out);
+        stream.Unpacked.bad(why)
+      },
+    }
+  }
+}
+
+// Runs all of `s` through a stream. A piece has at least one byte, so `turns` does not run out before there are too many.
+fn stream.whole(
+  ghost U: Own, u: U, ref s: Str, most: i64, feed: (u: U, s: Str) -> U, end: (u: U) -> U,
+  next: (u: U) -> stream.Step(U), free: (u: U) -> Unit
+) -> stream.Unpacked(most) {
+  stream.pieces(U, u, s, 0, most, "", 0x4000000000000000, feed, end, next, free)
+}
+
+// The same for a stream that packs, which has no limit and finds nothing wrong.
+fn stream.all(
+  ghost U: Own, u: U, ref s: Str, feed: (u: U, s: Str) -> U, end: (u: U) -> U,
+  next: (u: U) -> stream.Step(U), free: (u: U) -> Unit
+) -> Str {
+  match stream.whole(U, u, s, 0x4000000000000000, feed, end, next, free) {
+    ok(text) => text,
+    too_long => "",
+    bad(why) => {
+      let _ = Str.drop(why);
+      ""
+    },
+  }
+}

@@ -1,0 +1,12 @@
+// expect: E2035
+// A name that leads out of the directory: `path.is_local` would have to be true of any text.
+import "std/archive.vow";
+
+proc write_there(ref root: Str, s: Str) -> io.Open {
+  let name = archive.Name.name(s);
+  let r = archive.create(root, name, 420);
+  archive.free_name(name);
+  r
+}
+
+proc main() {}

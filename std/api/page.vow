@@ -1,0 +1,21 @@
+// `derive (api)` in a page: a call as an effect of `std/ui.vow`. `import "std/api/page.vow";`
+//
+//   load => {
+//     let call = Shop.list(..);
+//     let q = Shop.request(call);
+//     Shop.free(call);
+//     page.fetch(ui.done(m), "books", q, Msg.books, Msg.failed)
+//   },
+//   books | failed => match Shop.answer.list(input.number, input.text) { ok(all) => .., failed(status, why) => .. },
+
+import "std/api.vow";
+import "std/ui.vow";
+
+// Sends a request, as `ui.fetch` does. Then comes `ok` with the body of the reply when its status is 200 to 299, else `failed` with the
+// status and the body. `T.answer.NAME` reads both.
+fn page.fetch(
+  ghost S: Own, ghost M: Type, s: ui.Step(S, M), name: Str, q: api.Request, ok: M, failed: M
+) -> ui.Step(S, M) {
+  let request(method, url, body) = q;
+  ui.fetch(s, name, method, url, body, ok, failed)
+}

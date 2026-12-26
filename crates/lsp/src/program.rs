@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use vow_core::{Decl, FnDecl, Name, Span, Term, TermRef};
+use vow_syntax::Derived;
 
 use crate::names::{Binder, Names, Role, Site, SiteKind, Use, UseKind};
 
@@ -20,9 +21,32 @@ pub struct FileView {
     /// The files whose names it can use, besides its own.
     pub visible: Vec<u32>,
     pub names: Rc<Names>,
+    /// When this is no file, but what a `derive` of the program made in one.
+    pub made: Option<Made>,
 }
 
-/// The files of a program, the prelude first and then the root.
+/// Where a text is from that a function of the program made. Everything in it is declared at a word of a `derive`.
+pub struct Made {
+    /// The file with the type, by its place in [`View::files`], the declaration of the type in it, and the bytes of the word.
+    pub host: usize,
+    pub item: usize,
+    pub at: Range<usize>,
+    /// What the file stands for, and which of these this is a part of.
+    pub all: Rc<[Derived]>,
+    pub index: usize,
+    /// The word and the type that it is for.
+    pub word: String,
+    pub data: String,
+}
+
+impl Made {
+    /// What the words of the language in the text stand for.
+    pub fn inner(&self) -> &[Derived] {
+        &self.all[self.index].inner
+    }
+}
+
+/// The files of a program, the prelude first and then the root. What was made in them comes after them.
 pub struct View {
     pub files: Vec<FileView>,
     /// The builtins that no file declares, and their types.
@@ -55,7 +79,7 @@ impl View {
 
     /// Whether names of file `other` can be used in file `from`.
     fn sees(&self, from: usize, other: usize) -> bool {
-        from == other || self.files[from].visible.contains(&self.files[other].file)
+        self.files[from].file == self.files[other].file || self.files[from].visible.contains(&self.files[other].file)
     }
 
     /// The files whose names can be used in `from`.
@@ -77,8 +101,42 @@ impl View {
         }
     }
 
-    /// The file of `target` and the bytes of the name there.
+    /// The places in `files` of those that are files.
+    pub fn written(&self) -> Range<usize> {
+        0..self.files.iter().position(|f| f.made.is_some()).unwrap_or(self.files.len())
+    }
+
+    /// The text that declares `target`, which a `derive` can have made.
+    pub fn text_of(&self, target: Target) -> &FileView {
+        let (Target::Site(f, _) | Target::Binder(f, _)) = target;
+        &self.files[f]
+    }
+
+    /// Where `target` comes from, if a `derive` of the program made it.
+    pub fn made(&self, target: Target) -> Option<&Made> {
+        self.text_of(target).made.as_ref()
+    }
+
+    /// What `target` of this view is in `other`, a view of a program with the same file.
+    pub fn same_in(&self, target: Target, other: &View) -> Option<Target> {
+        let own = self.text_of(target);
+        let same = |f: &FileView| match (&own.made, &f.made) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.at == b.at && a.word == b.word && a.data == b.data && own.names.text == f.names.text,
+            _ => false,
+        };
+        let file = other.files.iter().position(|f| f.canon == own.canon && same(f))?;
+        Some(match target {
+            Target::Site(_, s) => Target::Site(file, s),
+            Target::Binder(_, b) => Target::Binder(file, b),
+        })
+    }
+
+    /// The file of `target` and the bytes of the name there: of the word in a `derive` that stands for it, if it was made.
     pub fn place(&self, target: Target) -> (&FileView, Range<usize>) {
+        if let Some(made) = self.made(target) {
+            return (&self.files[made.host], made.at.clone());
+        }
         match target {
             Target::Site(f, s) => (&self.files[f], self.files[f].names.sites[s].at.clone()),
             Target::Binder(f, b) => (&self.files[f], self.files[f].names.binders[b].at.clone()),
@@ -214,6 +272,32 @@ impl View {
         (!constant || !(variable || self.constant(from, path).is_some())).then_some(target)
     }
 
+    /// How many parts the name of the type has that `path` in file `from` starts with, when nothing is known of the rest but that
+    /// a `derive` of the program may make it, and the type.
+    pub fn promised(&self, from: usize, path: &str) -> Option<(usize, Target)> {
+        path.rmatch_indices('.').find_map(|(end, _)| {
+            let target = self.global(from, &path[..end])?;
+            let Target::Site(f, s) = target else { return None };
+            self.files[f].names.is_made_for(s).then(|| (path[..end].matches('.').count() + 1, target))
+        })
+    }
+
+    /// Adds that the first `end` parts of `u` in file `from` name `target`. What was made for a type begins with that type, which is
+    /// a name of its own.
+    fn part(&self, from: usize, u: &Use, end: usize, target: Target, out: &mut Vec<Reference>) {
+        let owner = self.made(target).map(|m| (m.data.matches('.').count() + 1, self.global(from, &m.data)));
+        let start = match owner {
+            Some((n, ty)) if n < end => {
+                if let Some(ty) = ty {
+                    self.part(from, u, n, ty, out);
+                }
+                n
+            }
+            _ => 0,
+        };
+        out.push(Reference { at: u.parts[start].start..u.parts[end - 1].end, targets: vec![target] });
+    }
+
     /// What the use `u` in file `from` refers to, part by part. `types` are those of the
     /// declaration around it, if that checked.
     pub fn refers(&self, from: usize, u: &Use, types: Option<&Types>) -> Vec<Reference> {
@@ -222,8 +306,9 @@ impl View {
         let one = |at: Range<usize>, target: Target| Reference { at, targets: vec![target] };
         // `T.c` and `f.unfold` say two things.
         let owner = |out: &mut Vec<Reference>| {
-            let ty = u.path.rsplit_once('.').and_then(|(t, _)| self.global(from, t));
-            out.extend(ty.map(|t| one(u.parts[0].start..u.parts[last - 1].end, t)));
+            if let Some(t) = u.path.rsplit_once('.').and_then(|(t, _)| self.global(from, t)) {
+                self.part(from, u, last, t, out);
+            }
         };
         let mut out = Vec::new();
         match &u.kind {
@@ -238,10 +323,12 @@ impl View {
                     } else if let Some(s) = site.filter(|s| own > 1 && matches!(s.kind, SiteKind::Derived { .. })) {
                         // The type, and what is derived for it.
                         let ty = s.name.rsplit_once('.').and_then(|(t, _)| self.global(from, t));
-                        out.extend(ty.map(|t| one(u.parts[0].start..u.parts[own - 2].end, t)));
+                        if let Some(t) = ty {
+                            self.part(from, u, own - 1, t, &mut out);
+                        }
                         out.push(one(u.parts[own - 1].clone(), g));
                     } else {
-                        out.push(one(u.parts[0].start..u.parts[own - 1].end, g));
+                        self.part(from, u, own, g, &mut out);
                     }
                 } else if let Some(v) = variable {
                     out.push(one(u.parts[0].clone(), Target::Binder(from, *v)));
@@ -263,6 +350,8 @@ impl View {
                     }
                 } else if let Some(p) = self.printing(from, &u.path) {
                     out.push(one(u.at(), p));
+                } else if let Some((n, ty)) = self.promised(from, &u.path) {
+                    self.part(from, u, n, ty, &mut out);
                 }
             }
             UseKind::Field => {
@@ -452,7 +541,7 @@ impl Renaming {
     }
 
     /// Whether `new` is `old` with the new names, whatever its variables are called. In a `derived`
-    /// one the names of constructors and fields are in strings too, which it shows or reads.
+    /// one the names of types, constructors and fields are in strings too, which it shows or reads.
     pub fn same(&self, old: &Decl, new: &Decl, derived: bool) -> bool {
         let head = |d: &Decl| match d {
             Decl::Data(d) => format!("{:?} {:?}", d.sort, mults(&d.params)),
@@ -503,6 +592,12 @@ impl Renaming {
         true
     }
 
+    /// Whether `a` and `b` are the last parts of a global and its new name. In a text the parts of a name are words.
+    fn last_of(&self, a: &str, b: &str) -> bool {
+        let last = |n: &str| n.rsplit('.').next().map(str::to_string);
+        self.globals.iter().any(|(old, new)| last(old).as_deref() == Some(a) && last(new).as_deref() == Some(b))
+    }
+
     /// Whether two strings are the same but for the names in them.
     fn same_words(&self, a: &Term, b: &Term) -> bool {
         let (Term::Str { bytes: a, .. }, Term::Str { bytes: b, .. }) = (a, b) else { return false };
@@ -513,7 +608,7 @@ impl Renaming {
         let (x, y) = (words(a), words(b));
         between(a) == between(b)
             && x.len() == y.len()
-            && x.iter().zip(&y).all(|(a, b)| renamed(&self.constructor, a, b) || renamed(&self.field, a, b))
+            && x.iter().zip(&y).all(|(a, b)| renamed(&self.constructor, a, b) || renamed(&self.field, a, b) || self.last_of(a, b))
     }
 
     /// Whether two terms are the same but for the terms in them.

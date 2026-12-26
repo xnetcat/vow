@@ -1,0 +1,16 @@
+// Run with `vow test`.
+import "std/text.vow";
+import "NAME.vow";
+
+proc test.a_click_counts() -> Bool { NAME.next(NAME.next(0, NAME.Msg.add(1)), NAME.Msg.add(1)) == 2 }
+
+proc test.reset() -> Bool { NAME.next(7, NAME.Msg.reset) == 0 }
+
+proc test.starts_at_zero() -> Bool {
+  let e = NAME.first();
+  let s = html.render(e);
+  html.free(e);
+  let ok = text.contains(s, "<p>0</p>");
+  Str.drop(s);
+  ok
+}

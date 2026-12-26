@@ -1,0 +1,219 @@
+// The keys of X11, which Wayland has too: a key gives a number, its keysym. `keys.name` and `keys.sign` say what it is for `draw.on_key` and what it types.
+// No program can import it.
+
+import "std/text.vow";
+
+// The name of a key that types nothing, or "".
+fn keys.name(sym: i64) -> Str {
+  match sym {
+    65288 => "Backspace",
+    65289 => "Tab",
+    65056 => "Tab",
+    65293 => "Enter",
+    65421 => "Enter",
+    65307 => "Escape",
+    65535 => "Delete",
+    65439 => "Delete",
+    65379 => "Insert",
+    65438 => "Insert",
+    65360 => "Home",
+    65429 => "Home",
+    65361 => "ArrowLeft",
+    65430 => "ArrowLeft",
+    65362 => "ArrowUp",
+    65431 => "ArrowUp",
+    65363 => "ArrowRight",
+    65432 => "ArrowRight",
+    65364 => "ArrowDown",
+    65433 => "ArrowDown",
+    65365 => "PageUp",
+    65434 => "PageUp",
+    65366 => "PageDown",
+    65435 => "PageDown",
+    65367 => "End",
+    65436 => "End",
+    65383 => "ContextMenu",
+    65470 => "F1",
+    65471 => "F2",
+    65472 => "F3",
+    65473 => "F4",
+    65474 => "F5",
+    65475 => "F6",
+    65476 => "F7",
+    65477 => "F8",
+    65478 => "F9",
+    65479 => "F10",
+    65480 => "F11",
+    65481 => "F12",
+    _ => "",
+  }
+}
+
+// The sign with the number `i` in a text of signs that all are in it once.
+fn keys.nth(ref s: Str, i: i64, at: i64) -> i64 where 0 <= at decreases i {
+  if at < Str.len(s) && at < 100000 {
+    let b = s[at];
+    let n = if b < 128 { 1 } else if b < 224 { 2 } else if b < 240 { 3 } else { 4 };
+    if i <= 0 {
+      let part = fn(k: i64) => i64.and(text.byte_at(s, at + k), 63);
+      if n == 1 {
+        b
+      } else if n == 2 {
+        i64.or(i64.shl(i64.and(b, 31), 6), part(1))
+      } else if n == 3 {
+        i64.or(i64.or(i64.shl(i64.and(b, 15), 12), i64.shl(part(1), 6)), part(2))
+      } else {
+        0
+      }
+    } else {
+      keys.nth(s, i - 1, at + std.max(n, 1))
+    }
+  } else {
+    0
+  }
+}
+fn keys.of(s: Str, i: i64) -> i64 {
+  let c = keys.nth(s, i, 0);
+  Str.drop(s);
+  if c == 32 { 0 } else { c }
+}
+
+// The sign that a key types, or 0. The old numbers are those of ISO 8859 and of KOI8; the new ones are Unicode with a bit more.
+fn keys.sign(sym: i64) -> i64 {
+  if (32 <= sym && sym <= 126) || (160 <= sym && sym <= 255) {
+    sym
+  } else if 16777216 < sym && sym <= 18087935 {
+    sym - 16777216
+  } else if 417 <= sym && sym <= 511 {
+    keys.of(
+      "Ą˘Ł¤ĽŚ§¨ŠŞŤŹ­ŽŻ°ą˛ł´ľśˇ¸šşťź˝žżŔÁÂĂÄĹĆÇČÉĘËĚÍÎĎĐŃŇÓÔŐÖ×ŘŮÚŰÜÝŢßŕáâăäĺćçčéęëěíîďđńňóôőö÷řůúűüýţ˙",
+      sym - 417
+    )
+  } else if 1697 <= sym && sym <= 1791 {
+    keys.of(
+      "ђѓёєѕіїјљњћќґўџ№ЂЃЁЄЅІЇЈЉЊЋЌҐЎЏюабцдефгхийклмнопярстужвьызшэщчъЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬЫЗШЭЩЧЪ",
+      sym - 1697
+    )
+  } else if 1953 <= sym && sym <= 2041 {
+    keys.of(
+      "ΆΈΉΊΪ ΌΎΫ Ώ  ΅― άέήίϊΐόύϋΰώ     ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣ ΤΥΦΧΨΩ       αβγδεζηθικλμνξοπρσςτυφχψω",
+      sym - 1953
+    )
+  } else if 3296 <= sym && sym <= 3322 {
+    sym - 3296 + 1488
+  } else if 1473 <= sym && sym <= 1522 {
+    sym - 1473 + 1569
+  } else if 3489 <= sym && sym <= 3577 {
+    sym - 3489 + 3585
+  } else if 65456 <= sym && sym <= 65465 {
+    sym - 65456 + 48
+  } else {
+    match sym {
+      8364 => 8364,
+      672 => 0,
+      673 => 294,
+      681 => 304,
+      683 => 286,
+      689 => 295,
+      697 => 305,
+      699 => 287,
+      5052 => 338,
+      5053 => 339,
+      5054 => 376,
+      2814 => 8216,
+      2768 => 8216,
+      2769 => 8217,
+      2770 => 8220,
+      2771 => 8221,
+      2813 => 8218,
+      2729 => 8212,
+      2730 => 8211,
+      2734 => 8230,
+      65408 => 32,
+      65450 => 42,
+      65451 => 43,
+      65452 => 44,
+      65453 => 45,
+      65454 => 46,
+      65455 => 47,
+      65469 => 61,
+      _ => 0,
+    }
+  }
+}
+
+// Whether the key waits for a letter to put a mark on.
+fn keys.is_dead(sym: i64) -> Bool { 65104 <= sym && sym <= 65116 }
+
+// The letters that a mark can stand on, and then the same with the mark.
+fn keys.marked(dead: i64) -> Str {
+  match dead {
+    65104 => "aeiouAEIOUnNwWyYàèìòùÀÈÌÒÙǹǸẁẀỳỲ",
+    65105 => "aeiouyAEIOUYcnszrlgkCNSZRLGKáéíóúýÁÉÍÓÚÝćńśźŕĺǵḱĆŃŚŹŔĹǴḰ",
+    65106 => "aeiouAEIOUcghjswyCGHJSWYâêîôûÂÊÎÔÛĉĝĥĵŝŵŷĈĜĤĴŜŴŶ",
+    65107 => "anoiueyANOIUEYãñõĩũẽỹÃÑÕĨŨẼỸ",
+    65108 => "aeiouAEIOUāēīōūĀĒĪŌŪ",
+    65109 => "aeiougAEIOUGăĕĭŏŭğĂĔĬŎŬĞ",
+    65110 => "zegcaZEGCAIżėġċȧŻĖĠĊȦİ",
+    65111 => "aeiouyAEIOUYäëïöüÿÄËÏÖÜŸ",
+    65112 => "auAUåůÅŮ",
+    65113 => "ouOUőűŐŰ",
+    65114 => "cdenrstzaiouglkCDENRSTZAIOUGLKčďěňřšťžǎǐǒǔǧľǩČĎĚŇŘŠŤŽǍǏǑǓǦĽǨ",
+    65115 => "cstegklnrCSTEGKLNRçşţȩģķļņŗÇŞŢȨĢĶĻŅŖ",
+    65116 => "aeiuoAEIUOąęįųǫĄĘĮŲǪ",
+    _ => "",
+  }
+}
+// The mark alone, for a key that no letter follows.
+fn keys.mark(dead: i64) -> i64 { keys.of("`´^~¯˘˙¨°˝ˇ¸˛", dead - 65104) }
+
+// How many signs are in `s`.
+fn keys.count(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    (if s[i] < 128 || 192 <= s[i] { 1 } else { 0 }) + keys.count(s, i + 1)
+  } else {
+    0
+  }
+}
+proc keys.compose(dead: i64, sign: i64) -> i64 {
+  let s = keys.marked(dead);
+  let half = i64.shr_u(keys.count(s, 0), 1);
+  let r = loop (i: i64 = 0) -> i64 {
+    if half <= i {
+      break(0)
+    } else if keys.nth(s, i, 0) == sign {
+      break(keys.nth(s, i + half, 0))
+    } else {
+      continue(i + 1)
+    }
+  };
+  Str.drop(s);
+  if sign == 32 { keys.mark(dead) } else { r }
+}
+
+// The name of what was pressed, as `draw.on_key` has it. `sym`: what the key types, `plain`: what it types when nothing is held down. `held`: 1 Shift, 2 Ctrl, 4 Alt, 8 Meta.
+proc keys.pressed(sym: i64, plain: i64, held: i64) -> Str {
+  let special = keys.name(sym);
+  let on = fn(bit: i64) => i64.and(held, bit) != 0;
+  if Str.len(special) == 0 && i64.and(held, 14) == 0 {
+    Str.drop(special);
+    let c = keys.sign(sym);
+    if c == 0 { "" } else { text.push_char("", c) }
+  } else {
+    let name = if Str.len(special) == 0 {
+      Str.drop(special);
+      let c = keys.sign(plain);
+      if c == 0 { "" } else { text.push_char("", if 65 <= c && c <= 90 { c + 32 } else { c }) }
+    } else {
+      special
+    };
+    if Str.len(name) == 0 {
+      name
+    } else {
+      let s = if on(2) { "Ctrl+" } else { "" };
+      let s = if on(4) { std.append(s, "Alt+") } else { s };
+      let s = if on(1) { std.append(s, "Shift+") } else { s };
+      std.append(if on(8) { std.append(s, "Meta+") } else { s }, name)
+    }
+  }
+}

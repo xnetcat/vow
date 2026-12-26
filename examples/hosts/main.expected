@@ -1,0 +1,5 @@
+{"sum":500,"pay":500}
+{"sum":10004,"pay":9004}
+{"error":"a price or a count is out of range"}
+{"error":".items[0].count: is missing"}
+main: 0

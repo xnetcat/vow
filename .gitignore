@@ -5,6 +5,9 @@ target/
 __pycache__/
 /dist/
 /site/compiler
+# Made by `vow build --loader`, as the examples say.
+/examples/hosts/vow*
+/examples/hosts/shop.d.ts
 # Made by site/build.vow.
 /site/data/
 /site/play/dist/

@@ -6,8 +6,8 @@
 // secret" below), so that whoever chooses the keys cannot choose ones that share a slot.
 //
 // What is proved: no access is out of bounds, everything is freed once, every function ends,
-// and a key that is found is the one that was looked for (`same` in `table.Place`). What is
-// tested only: that a key that is in the table is found.
+// and a key that is found is the one that was looked for (`same` in `table.Place`).
+// `std/laws/table.vow` proves that a key that is in the table is found.
 
 import "std/vec.vow";
 import "std/option.vow";
@@ -180,17 +180,30 @@ fn table.add(
 // The table after a change of the value at `i`, and the value that was there.
 type table.Replaced(K: Own, V: Own) : Own { replaced(t: table.Table(K, V), value: V) }
 
+// The table with the values that `vec.swap` gives. (A function of its own, so that the laws can
+// speak about what it does with any of them.)
+fn table.replaced(
+  ghost K: Own, ghost V: Own, keys: vec.Vec(K), index: vec.Vec(i64), taken: vec.Taken(V),
+  ghost paired: Eq(i64, vec.len(keys), vec.len(taken.rest))
+) -> table.Replaced(K, V) {
+  match taken with is {
+    taken(values, old) => {
+      ghost let _ = eq.cong(
+        vec.Taken(V), i64, fn(t: vec.Taken(V)) => vec.len(t.rest), taken,
+        vec.Taken.taken(values, old), is
+      );
+      table.Replaced.replaced(table.Table.table(keys, values, index), old)
+    },
+  }
+}
+
 fn table.replace_at(
   ghost K: Own, ghost V: Own, t: table.Table(K, V), i: i64, value: V
 ) -> table.Replaced(K, V)
   where lo: 0 <= i, i < vec.len(t.values) {
   let table(keys, values, index) = t;
-  match vec.swap(V, values, i, value, lo) with taken {
-    taken(all, old) => {
-      ghost let len = vec.len_swap(values, i, value, lo, auto, all, old, taken);
-      table.Replaced.replaced(table.Table.table(keys, all, index), old)
-    },
-  }
+  ghost let _ = vec.len_put(V, values, i, value, lo, auto);
+  table.replaced(keys, index, vec.swap(V, values, i, value, lo))
 }
 
 // Replaces the value at `i` by what `f` makes of it.
@@ -308,16 +321,16 @@ type table.Removed(K: Own, V: Own) : Own {
   removed(t: table.Table(K, V), key: K, value: V),
 }
 
-// Takes out key `i`, which the slot at `pos` is for. The last key gets the number `i`.
-fn table.take(
-  ghost K: Own, ghost V: Own, hash: (ref key: K) -> i64, t: table.Table(K, V), pos: i64, i: i64
-) -> table.Removed(K, V)
-  where 0 <= pos, pos < vec.len(t.index), 0 <= i, i < vec.len(t.keys) {
-  let table(keys, values, index) = t;
+// The index without the slot at `pos`, which is for key `i`. The last key gets the number `i`.
+fn table.forget(
+  ghost K: Own, hash: (ref key: K) -> i64, ref keys: vec.Vec(K), index: vec.Vec(i64), pos: i64,
+  i: i64
+) -> vec.Vec(i64)
+  where 0 <= pos, pos < vec.len(index), 0 <= i, i < vec.len(keys) {
   let cap = vec.len(index);
   let last = vec.len(keys) - 1;
   let index = table.close(index, pos, i64.and(pos + 1, cap - 1), cap);
-  let index = if i < last {
+  if i < last {
     let tag = table.tag(hash(keys[last]));
     let cap = vec.len(index);
     if 0 < cap {
@@ -327,10 +340,74 @@ fn table.take(
     }
   } else {
     index
-  };
-  let removed(keys, key) = vec.remove(keys, i);
-  let removed(values, value) = vec.remove(values, i);
-  table.Removed.removed(table.Table.table(keys, values, index), key, value)
+  }
+}
+
+// The table without the key and the value that `vec.pop` took out.
+fn table.removed(
+  ghost K: Own, ghost V: Own, index: vec.Vec(i64), k: vec.Taken(K), v: vec.Taken(V),
+  ghost paired: Eq(i64, vec.len(k.rest), vec.len(v.rest))
+) -> table.Removed(K, V) {
+  match k with ki {
+    taken(keys, key) => match v with vi {
+      taken(values, value) => {
+        ghost let _ = eq.cong(
+          vec.Taken(K), i64, fn(t: vec.Taken(K)) => vec.len(t.rest), k, vec.Taken.taken(keys, key),
+          ki
+        );
+        ghost let _ = eq.cong(
+          vec.Taken(V), i64, fn(t: vec.Taken(V)) => vec.len(t.rest), v,
+          vec.Taken.taken(values, value), vi
+        );
+        table.Removed.removed(table.Table.table(keys, values, index), key, value)
+      },
+    },
+  }
+}
+
+// `v` without the element at `i`, when the last one has taken its place, is one shorter.
+fn table.shorter(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost last: i64, ghost ilo: 0 <= i,
+  ghost ihi: i < vec.len(v), ghost llo: 0 <= last, ghost lhi: last < vec.len(v),
+  ghost some: 0 < vec.len(vec.exchange(T, v, i, last, ilo, ihi, llo, lhi))
+) -> Eq(
+  i64, vec.len(vec.pop(T, vec.exchange(T, v, i, last, ilo, ihi, llo, lhi), some).rest),
+  vec.len(v) - 1
+) {
+  ghost let _ = vec.len_exchange(T, v, i, last, ilo, ihi, llo, lhi);
+  ghost let _ = vec.len_rest(T, vec.exchange(T, v, i, last, ilo, ihi, llo, lhi), some);
+  auto
+}
+
+fn table.some_left(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost last: i64, ghost ilo: 0 <= i,
+  ghost ihi: i < vec.len(v), ghost llo: 0 <= last, ghost lhi: last < vec.len(v)
+) -> 0 < vec.len(vec.exchange(T, v, i, last, ilo, ihi, llo, lhi)) {
+  ghost let _ = vec.len_exchange(T, v, i, last, ilo, ihi, llo, lhi);
+  auto
+}
+
+// Takes out key `i`, which the slot at `pos` is for. The last key takes its place.
+fn table.take(
+  ghost K: Own, ghost V: Own, hash: (ref key: K) -> i64, t: table.Table(K, V), pos: i64, i: i64
+) -> table.Removed(K, V)
+  where 0 <= pos, pos < vec.len(t.index), ilo: 0 <= i, i < vec.len(t.keys) {
+  let table(keys, values, index) = t;
+  let last = vec.len(keys) - 1;
+  ghost let khi: i < vec.len(keys) = auto;
+  ghost let vhi: i < vec.len(values) = auto;
+  ghost let llo: 0 <= last = auto;
+  ghost let lk: last < vec.len(keys) = auto;
+  ghost let lv: last < vec.len(values) = auto;
+  ghost let ks = table.some_left(K, keys, i, last, ilo, khi, llo, lk);
+  ghost let vs = table.some_left(V, values, i, last, ilo, vhi, llo, lv);
+  ghost let kl = table.shorter(K, keys, i, last, ilo, khi, llo, lk, ks);
+  ghost let vl = table.shorter(V, values, i, last, ilo, vhi, llo, lv, vs);
+  let index = table.forget(hash, keys, index, pos, i);
+  table.removed(
+    index, vec.pop(K, vec.exchange(K, keys, i, last, ilo, khi, llo, lk), ks),
+    vec.pop(V, vec.exchange(V, values, i, last, ilo, vhi, llo, lv), vs)
+  )
 }
 
 fn table.remove(

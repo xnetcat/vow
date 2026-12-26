@@ -1,0 +1,153 @@
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<style>
+:root {
+  --paper: #e3ebe9; --sheet: #f4f8f6; --ink: #241238; --soft: #5b4d6c; --line: #b9c7c6;
+  --own: 11 110 105; --library: 60 63 168; --rest: 91 77 108; --found: #b0286e;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #150b2b; --sheet: #1d1139; --ink: #eae6f7; --soft: #b0a5cb; --line: #43336a;
+    --own: 91 227 176; --library: 143 155 255; --rest: 176 165 203; --found: #ff78b4;
+  }
+}
+* { box-sizing: border-box }
+body { margin: 0; padding: 2rem clamp(1rem, 4vw, 3.5rem) 4rem; background: var(--paper); color: var(--ink); font: 1rem/1.5 "Segoe UI", system-ui, sans-serif }
+h1 { margin: 0; font: 700 clamp(1.6rem, 1.1rem + 2vw, 2.6rem)/1.15 "Bookman Old Style", Georgia, serif; overflow-wrap: anywhere; text-wrap: balance }
+p { margin: .5rem 0 0; max-width: 75ch; color: var(--soft) }
+.bar { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; align-items: center; margin: 1.75rem 0 .5rem }
+input, button { font: inherit; color: inherit; background: var(--sheet); border: 1px solid var(--soft); border-radius: 4px; padding: .3rem .6rem }
+input { width: min(20rem, 100%) }
+button { cursor: pointer }
+button[hidden] { display: none }
+:focus-visible { outline: 3px solid var(--found); outline-offset: 1px }
+.key { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; color: var(--soft); font-size: .9rem }
+.key i { display: inline-block; width: .9em; height: .9em; margin-right: .4em; vertical-align: -.1em; background: rgb(var(--of) / .5) }
+.own { --of: var(--own) } .library { --of: var(--library) } .rest { --of: var(--rest) }
+#graph { position: relative; background: var(--sheet); overflow: hidden }
+#graph button {
+  position: absolute; height: 21px; padding: 0 .35rem; border: 0; border-radius: 0; background: rgb(var(--of) / var(--heat)); color: var(--ink);
+  font: .8125rem/21px ui-monospace, Menlo, Consolas, monospace; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: clip;
+}
+#graph button.above { opacity: .55 }
+#graph button.found { box-shadow: inset 0 0 0 2px var(--found) }
+#graph button:hover { box-shadow: inset 0 0 0 2px var(--ink) }
+#graph button:focus-visible { outline-offset: -3px; z-index: 1 }
+#told { min-height: 3rem; margin: 0 0 .5rem; max-width: none; color: var(--ink); overflow-wrap: anywhere }
+.scroll { overflow-x: auto; margin-top: 2rem }
+table { border-collapse: collapse; font-variant-numeric: tabular-nums }
+th, td { padding: .25rem 1.25rem .25rem 0; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line) }
+th { font-weight: 600; color: var(--soft) }
+.name, .place { text-align: left }
+td.name, td.place { font: .875rem/1.5 ui-monospace, Menlo, Consolas, monospace }
+td button { padding: 0; border: 0; background: none; font: inherit; text-align: left; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: .2em }
+td button:hover { text-decoration-color: currentColor }
+</style>
+<h1>{{heading}}</h1>
+<p>{{facts}}.</p>
+<noscript><p>The graph and the table are drawn by a script in this file, which is switched off.</p></noscript>
+<div class="bar">
+  <input id="find" type="search" placeholder="Find a function" aria-label="Find a function">
+  <button id="back" type="button" hidden>Show all</button>
+  <span class="key"><span class="own"><i></i>this program</span><span class="library"><i></i>library</span><span class="rest"><i></i>runtime</span></span>
+</div>
+<p id="told" aria-live="polite"></p>
+<div id="graph" role="group" aria-label="Calls: each function lies under the one that called it, as wide as its share"></div>
+<div class="scroll"><table><thead id="head"></thead><tbody id="rows"></tbody></table></div>
+<script id="data" type="application/json">{{data}}</script>
+<script>
+"use strict";
+{ // `top` is a name of the browser outside of a block.
+const data = JSON.parse(document.getElementById("data").textContent);
+const heap = data.kind === "heap", ROW = 22, SMALLEST = 1.5;
+const $ = id => document.getElementById(id);
+const make = (tag, set, ...inner) => { const e = Object.assign(document.createElement(tag), set); e.append(...inner); return e; };
+const weight = s => heap ? s.bytes : s.times;
+const node = (f, up) => ({ f, up, all: 0, own: 0, times: 0, below: new Map(), depth: up ? up.depth + 1 : 0 });
+const root = node(null, null);
+for (const s of data.stacks) {
+  let at = root;
+  at.all += weight(s); at.times += s.times;
+  for (const f of s.frames) {
+    if (!at.below.has(f)) at.below.set(f, node(f, at));
+    at = at.below.get(f);
+    at.all += weight(s); at.times += s.times;
+  }
+  at.own += weight(s);
+}
+const whole = root.all || 1;
+const share = (n, of = whole) => (100 * n / (of || 1)).toFixed(1) + " %";
+const size = n => n < 1e4 ? n + " B" : n < 1e7 ? Math.round(n / 1e3) + " KB" : n < 1e10 ? Math.round(n / 1e6) + " MB" : Math.round(n / 1e9) + " GB";
+const name = n => n.f === null ? "the whole program" : data.functions[n.f].name;
+const kind = f => /^\(|^rt\./.test(f.name) ? "rest" : f.file ? "own" : "library";
+const place = f => f.file ? f.file + ":" + f.line : "";
+let top = root, wanted = "";
+const fits = f => wanted !== "" && f !== null && data.functions[f].name.toLowerCase().includes(wanted);
+
+function tell(n) {
+  if (!n) {
+    let found = 0;
+    const walk = n => { if (fits(n.f)) found += n.all; else n.below.forEach(walk); };
+    if (wanted) walk(root);
+    $("told").textContent = wanted ? `“${wanted}”: ${share(found)} with what it calls.`
+      : "Each function lies under the one that called it. Its width is its share, and the stronger its colour, the more of that is its own. Choose one to look at it alone.";
+    return;
+  }
+  const f = n.f === null ? null : data.functions[n.f];
+  const much = heap ? `${size(n.all)} in ${n.times} allocations, ${size(n.own)} itself` : `${share(n.all)} of the time, ${share(n.own)} itself`;
+  $("told").textContent = `${name(n)}: ${much}` + (f && f.file ? `. ${place(f)}` : "");
+}
+
+function draw(focus) {
+  const graph = $("graph"), wide = graph.clientWidth, parts = [];
+  let deepest = 0;
+  const put = (n, x, w, above) => {
+    deepest = Math.max(deepest, n.depth);
+    const b = make("button", { type: "button", textContent: w > 24 ? name(n) : "" });
+    b.className = (n.f === null ? "rest" : kind(data.functions[n.f])) + (above ? " above" : "") + (fits(n.f) ? " found" : "");
+    b.style.cssText = `left:${x}px;top:${n.depth * ROW}px;width:${Math.max(w - 1, 1)}px;--heat:${(.16 + .34 * n.own / (n.all || 1)).toFixed(2)}`;
+    b.setAttribute("aria-label", `${name(n)}, ${share(n.all)}`);
+    b.onclick = () => { top = n; draw(true); tell(n); };
+    b.onmouseenter = b.onfocus = () => tell(n);
+    if (n === top) b.id = "top";
+    parts.push(b);
+  };
+  const chain = [];
+  for (let n = top.up; n; n = n.up) chain.unshift(n);
+  for (const n of chain) put(n, 0, wide, true);
+  // Without calls: a stack may be some hundred functions deep.
+  const open = [[top, 0]];
+  while (open.length) {
+    let [n, x] = open.pop();
+    put(n, x, n.all / (top.all || 1) * wide, false);
+    for (const b of [...n.below.values()].sort((a, b) => b.all - a.all)) {
+      const w = b.all / (top.all || 1) * wide;
+      if (w >= SMALLEST) open.push([b, x]);
+      x += w;
+    }
+  }
+  graph.replaceChildren(...parts);
+  graph.style.height = (deepest + 1) * ROW + "px";
+  $("back").hidden = top === root;
+  if (focus && $("top")) $("top").focus({ preventScroll: true });
+}
+
+$("head").append(make("tr", {}, ...(heap ? ["Allocations", "Bytes", "With what it calls"] : ["Itself", "With what it calls"]).map(t => make("th", { textContent: t })),
+  make("th", { className: "name", textContent: "Function" }), make("th", { className: "place", textContent: "Declared" })));
+for (const f of data.functions) {
+  const cells = heap ? [f.self, size(f.self_bytes), size(f.total_bytes)] : [share(f.self), share(f.total)];
+  const find = make("button", { type: "button", textContent: f.name });
+  find.onclick = () => { $("find").value = f.name; top = root; search(); $("graph").scrollIntoView({ block: "nearest" }); };
+  $("rows").append(make("tr", {}, ...cells.map(t => make("td", { textContent: t })), make("td", { className: "name" }, find), make("td", { className: "place", textContent: place(f) })));
+}
+function search() { wanted = $("find").value.trim().toLowerCase(); draw(false); tell(null); }
+$("find").oninput = search;
+$("back").onclick = () => { top = root; draw(true); tell(null); };
+$("graph").onmouseleave = () => tell(null);
+addEventListener("resize", () => draw(false));
+draw(false); tell(null);
+}
+</script>

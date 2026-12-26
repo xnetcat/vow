@@ -18,6 +18,9 @@ struct Here {
     /// The register that has the stack pointer of the start, and where that is on the stack.
     copy: Option<Reg>,
     pointer: Option<i64>,
+    /// The registers that may have an address on the stack, one bit each: nothing is stored there by them, as nobody knows
+    /// where that is.
+    near: u64,
     /// Words of registers that are as they were at the start.
     kept: Kept,
     /// Where such words are on the stack.
@@ -39,6 +42,7 @@ impl Here {
             aligned: self.aligned,
             copy: self.copy.filter(|_| self.copy == other.copy),
             pointer: self.pointer.filter(|_| self.pointer == other.pointer),
+            near: self.near | other.near,
             kept: self.kept.and(other.kept),
             stored: self.stored.iter().filter(|(at, c)| other.stored.get(at) == Some(c)).map(|(at, c)| (*at, *c)).collect(),
             constant: self.constant.filter(|_| self.constant == other.constant),
@@ -54,7 +58,7 @@ impl Here {
     }
 
     /// `down`: how far the stack pointer has just moved down, as addresses count from where it was.
-    fn write(&mut self, w: &Write, down: i64, before: &Here) -> Result<(), String> {
+    fn write(&mut self, w: &Write, s: &Step, down: i64, before: &Here) -> Result<(), String> {
         let word = |s: Slot| match s {
             Slot::Reg(r, lane) => Some(r as usize * LANES + lane as usize).filter(|c| before.kept.has(*c)),
             Slot::At(a) if a.base == Some(SP) && !a.index => before.stored.get(&a.disp).copied(),
@@ -70,6 +74,13 @@ impl Here {
                     self.kept.remove(cell);
                 }
                 if lane == 0 {
+                    let near = match w.from {
+                        Item::Of(Slot::At(a)) => a.base == Some(SP) && (a.index || before.pointer == Some(a.disp)),
+                        Item::Sum(SP, _) | Item::SpAnd(..) => true,
+                        Item::Const(_) => false,
+                        _ => s.reads & before.near != 0 && s.load.is_none(),
+                    };
+                    self.near = self.near & !(1 << r) | u64::from(near) << r;
                     self.copy = self.copy.filter(|c| *c != r);
                     if w.from == Item::Sum(SP, 0) && before.room == 0 {
                         self.copy = Some(r);
@@ -93,7 +104,12 @@ impl Here {
                     }
                 }
             }
-            Slot::At(_) => {}
+            Slot::At(a) => {
+                let of = |r: Option<Reg>| r.is_some_and(|r| r < 64 && before.near >> r & 1 == 1);
+                if of(a.base) || of(s.scaled.map(|x| x.0)) {
+                    return Err("it writes to the stack by another register than the stack pointer".into());
+                }
+            }
         }
         Ok(())
     }
@@ -113,7 +129,7 @@ impl Here {
             }
         }
         for w in &s.writes {
-            self.write(w, -by.min(0), &before)?;
+            self.write(w, s, -by.min(0), &before)?;
         }
         self.moved(by.max(0));
         match s.sp {
@@ -138,7 +154,7 @@ pub(crate) fn follow(image: &Image, start: u64) -> Result<Kept, (u64, String)> {
     let mut kept = Kept::ALL;
     let mut seen: HashMap<u64, Here> = HashMap::new();
     let (room, stored) = (0, BTreeMap::new());
-    let first = Here { room, aligned: false, copy: None, pointer: None, kept: Kept::ALL, stored, constant: None };
+    let first = Here { room, aligned: false, copy: None, pointer: None, near: 0, kept: Kept::ALL, stored, constant: None };
     let mut work = vec![(start, first)];
     let mut step = Step::default();
     while let Some((at, mut here)) = work.pop() {

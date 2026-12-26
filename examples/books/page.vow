@@ -1,0 +1,112 @@
+// The page of the shop in `books.vow`: a list, and a field to add a book. `server.vow` says how to build and serve it.
+import "std/api/page.vow";
+import "std/ui.vow";
+import "books.vow";
+
+// `title`: what is typed. `note`: what went wrong last.
+type Model : Own { model(books: vec.Vec(Book), title: Str, note: Str) }
+
+type Msg { listed, typed, add, added, remove(id: i64), removed }
+
+proc free(m: Model) {
+  let model(books, title, note) = m;
+  vec.drain(books, Book.free);
+  Str.drop(title);
+  Str.drop(note)
+}
+
+// ----- What it looks like -----
+
+fn button(label: Str, m: Msg) -> html.Node(Msg) {
+  html.on(html.attr(Msg, html.label("button", label), "type", "button"), "click", m)
+}
+
+fn row(ref b: Book) -> html.Node(Msg) {
+  let e = html.key(Msg, html.el("li"), b.id);
+  html.add(html.text(e, $"{b.title}, {Kind.show(b.kind)} "), button("Remove", Msg.remove(b.id)))
+}
+
+fn view(ref m: Model) -> html.Node(Msg) {
+  let field = html.attr(html.attr(Msg, html.el("input"), "aria-label", "Title"), "name", "title");
+  let field = html.on(html.value(field, Str.clone(m.title)), "input", Msg.typed);
+  let form = html.add(html.el(Msg, "form"), field);
+  let form = html.add(form, html.attr(Msg, html.label("button", "Add"), "type", "submit"));
+  let e = html.add(html.el(Msg, "main"), html.label("h1", "Books"));
+  let e = html.add(e, html.instead(form, "submit", Msg.add));
+  let e = html.add(e, html.show(html.attr(Msg, html.el("p"), "role", "status"), m.note));
+  html.add(e, html.each(Msg, Book, html.el("ul"), m.books, fn(i, ref b) => row(b)))
+}
+
+// ----- What happens -----
+
+// Asks for the list. The answer comes as `listed`, also when there is none.
+proc load(m: Model) -> ui.Step(Model, Msg) {
+  let call = Shop.list(option.Option.none(), 100);
+  let q = Shop.request(call);
+  Shop.free(call);
+  page.fetch(ui.done(Model, Msg, m), "list", q, Msg.listed, Msg.listed)
+}
+
+proc send(m: Model, call: Shop, then: Msg) -> ui.Step(Model, Msg) {
+  let q = Shop.request(call);
+  Shop.free(call);
+  page.fetch(ui.done(Model, Msg, m), "change", q, then, then)
+}
+
+proc with_note(m: Model, why: Str) -> Model {
+  let model(books, title, note) = m;
+  Str.drop(note);
+  Model.model(books, title, why)
+}
+
+proc update(m: Model, msg: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
+  match msg {
+    typed => {
+      let model(books, title, note) = m;
+      Str.drop(title);
+      ui.done(Model.model(books, Str.clone(input.text), note))
+    },
+    listed => match Shop.answer.list(input.number, input.text) {
+      ok(new) => {
+        let model(books, title, note) = m;
+        vec.drain(books, Book.free);
+        ui.done(Model.model(new, title, note))
+      },
+      failed(_, why) => ui.done(with_note(m, why)),
+    },
+    add => {
+      let title = Str.clone(m.title);
+      send(m, Shop.add(title, 0, Kind.novel), Msg.added)
+    },
+    added => match Shop.answer.add(input.number, input.text) {
+      ok(b) => {
+        let note = $"{b.title} is number {b.id}.";
+        Book.free(b);
+        let model(books, title, old) = m;
+        Str.drop(title);
+        Str.drop(old);
+        load(Model.model(books, "", note))
+      },
+      failed(_, why) => ui.done(with_note(m, why)),
+    },
+    remove(id) => send(m, Shop.remove(id), Msg.removed),
+    removed => match Shop.answer.remove(input.number, input.text) {
+      ok(_) => load(with_note(m, "")),
+      failed(_, why) => load(with_note(m, why)),
+    },
+  }
+}
+
+proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
+  load(Model.model(vec.new(Book), "", ""))
+}
+
+export proc page.start(data: Str, url: Str) -> ui.Page(Model, Msg) { ui.start(data, url, init) }
+
+export proc page.step(p: ui.Page(Model, Msg), event: Str) -> ui.Page(Model, Msg) {
+  ui.step(p, event, update, view)
+}
+
+export proc page.stop(p: ui.Page(Model, Msg)) { ui.stop(p, free) }
+
+proc main() {}

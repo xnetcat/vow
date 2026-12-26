@@ -6,7 +6,8 @@ use common::*;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 use vow_core::builtins::GlobalKind;
-use vow_syntax::{codes, parse_file, Globals, ParseOptions};
+use vow_core::Diag;
+use vow_syntax::{codes, parse_file, DeriveCall, Derives, Globals, ParseOptions};
 
 static SEEN: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
 
@@ -411,7 +412,10 @@ fn every_code_is_documented_and_unique() {
         assert!(!desc.is_empty() && !desc.contains('\n'));
         assert!(
             code.len() == 5
-                && (code.starts_with("E0") || code.starts_with("E1") || code.starts_with("E404") || *code == codes::PAR_EARLIER_RESULT)
+                && (code.starts_with("E0")
+                    || code.starts_with("E1")
+                    || code.starts_with("E404")
+                    || [codes::PAR_EARLIER_RESULT, codes::BENCH_NAME].contains(code))
         );
     }
 }
@@ -466,6 +470,44 @@ fn derive_errors() {
         assert!(diags.iter().any(|d| d.code == code), "expected {code} for {src:?}, got:\n{}", render(&diags));
         SEEN.lock().unwrap().insert(code);
     }
+}
+
+/// Gives the same answer for each type.
+struct Says(&'static str);
+
+impl Derives for Says {
+    fn run(&self, _: &DeriveCall) -> Result<String, Vec<Diag>> {
+        Ok(self.0.to_string())
+    }
+}
+
+/// A `derive` of the program: what is wrong with it, with its answer or with an option.
+#[test]
+fn errors_of_a_derive_of_the_program() {
+    let library = "type derive.Data { data } type derive.Made { made }";
+    let words = "fn size() -> i64 { 1 } fn w.derive(ref d: derive.Data) -> derive.Made { derive.Made.made } fn two.derive(a: i64, b: i64) -> i64 { a }";
+    let runs = |answer: Option<&'static str>, src: &str| {
+        let mut globals = Globals::with_builtins();
+        globals.run_derives_with(answer.map(|a| std::rc::Rc::new(Says(a)) as std::rc::Rc<dyn Derives>));
+        parse_file(&mut globals, 0, library, &LIBRARY).expect("the types");
+        parse_file(&mut globals, 1, words, &LIBRARY).expect("the functions");
+        parse_file(&mut globals, 2, src, &LIBRARY)
+    };
+    let user = "type A { a(size: i64 @x) } derive (w)";
+    for (code, answer, src) in [
+        ("E1085", Some("+\n"), "type A { a } derive (two)"),
+        ("E1086", None, "type A { a } derive (w)"),
+        ("E1088", Some("!9\nno"), "type A { a } derive (w)"),
+        ("E1089", Some("+\n"), user),
+        ("E1090", Some("+field.x\nfn other() -> i64 { 1 }\n"), user),
+        ("E1091", Some("+field.x\nfn A.f(ref a: A) -> i64 { match a { a(size) => size() } }\n"), user),
+    ] {
+        let diags = runs(answer, src).expect_err(src);
+        assert!(diags.iter().any(|d| d.code == code), "expected {code} for {src:?}, got:\n{}", render(&diags));
+        SEEN.lock().unwrap().insert(code);
+    }
+    let made = runs(Some("+field.x\nfn A.f() -> i64 { size() }\n"), user).unwrap_or_else(|d| panic!("{}", render(&d)));
+    assert!(made.iter().any(|d| &**d.name() == "A.f"));
 }
 
 /// Types and tests for which no values can be made. What a test cannot have is only an error
@@ -575,6 +617,20 @@ fn short_form_errors() {
     only("E0100", "proc t() { for i in 0..3 with s {} }");
     only("E0100", "type P { p(x: i64) } fn t(p: P) -> P { p with {} }");
     only("E0100", "type P { p(x: i64) } fn t(p: P) -> P { p with { x: 1 } }");
+}
+
+#[test]
+fn bench_errors() {
+    let long = "x".repeat(101);
+    for name in ["", "  ", "a`b", "a\\\"b", "a\\\\b", "a\\nb", &long] {
+        only("E5100", &format!("proc bench.each(run: proc(i: i64) -> i64) {{ }} bench \"{name}\" {{ 1 }}"));
+    }
+    // Its own proc for the round, which the library has.
+    only("E1001", "bench \"a\" { 1 }");
+    only("E1003", "proc bench.each(run: proc(i: i64) -> i64) { } bench \"a\" { 1 } bench \"a\" { 2 }");
+    only("E0100", "bench \"a\" 1");
+    // The word is a name elsewhere, and a block never has the name of a proc.
+    ok("proc bench.each(run: proc(i: i64) -> i64) { } proc bench(bench: i64) -> i64 { bench } bench \"each\" { bench(1) }");
 }
 
 const CLOCK: &str = "service Clock { now() -> i64 = q, sleep(ns: i64) -> i64 = p } service Fake { get() -> i64 }";
@@ -765,6 +821,9 @@ fn foreign_errors() {
     n("", "f");
     n("/usr/lib/libz.dylib", "f");
     n("../z", "f");
+    // There is no `derive` that could read an option.
+    e("E1089", "extern \"C\" type S { s(x: c.int @default(1)) }");
+    e("E1089", "extern \"C\" type S { s(x: c.int) @name(\"t\") }");
     // Messages: without an object, and with the wrong number of arguments.
     e("E4042", "extern \"C\" proc f(n: c.int) = \"Foundation\" \"-[NSString length]\";");
     e("E4042", "extern \"C\" proc f(ref h: H, n: c.int) = \"Foundation\" \"-[NSString length]\";");
@@ -791,16 +850,20 @@ fn every_code_is_exercised() {
     pattern_errors();
     par_let_errors();
     derive_errors();
+    errors_of_a_derive_of_the_program();
     property_errors();
     group_errors();
     short_form_errors();
     service_errors();
     service_syntax_and_name_errors();
+    bench_errors();
     foreign_errors();
     // Its places are tested in `tests/hoist.rs`.
     only("E1058", "proc t(x: i64) -> i64 { let a = if x < 1 { p(x)? } else { 2 }; a }");
     only("E1016", "proc t() -> i64 { let g = proc(x: i64) => x; 0 }");
-    let seen = SEEN.lock().unwrap().clone();
+    let mut seen = SEEN.lock().unwrap().clone();
+    // What runs a `derive` finds it: `crates/cli/tests/made.rs`.
+    seen.insert("E1087");
     let all: BTreeSet<&str> = codes::ALL.iter().map(|(c, _)| *c).collect();
     assert_eq!(seen, all);
 }

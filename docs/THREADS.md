@@ -641,6 +641,14 @@ proc test.transfers() -> Bool {
 
 ```text
 FAIL t.vow: test.transfers: a deadlock: both threads wait for ever
+       main                  thread 1
+    1. starts thread 1       begins
+    2. |                     takes cell 2
+    3. takes cell 1          |
+    4. takes cell 2: waits   |
+    5. :                     takes cell 1: waits
+       waits for cell 2      waits for cell 1
+
   cell 1 was made by main (`shared.new` at t.vow:18)
   cell 2 was made by main (`shared.new` at t.vow:19)
     1. main starts thread 1 (`task.start` at t.vow:20)
@@ -654,6 +662,9 @@ FAIL t.vow: test.transfers: a deadlock: both threads wait for ever
   again: vow test t.vow --filter test.transfers --order 1:1
 ```
 
+- **The drawing** has a column for each thread, and one line for each step. `|` stands where a thread could go on and `:` where it waits; a column is empty before the
+  thread begins and after it ends. The numbers are those of the steps below, which have the places. A story of one thread, one that is wider than 118 characters and
+  one of more than 61 steps have no drawing here; `--json` always has it.
 - **What it says when a test passes** is one of two different things: `all 312 orders` means that there are no others, and `200 orders, not all` that 200 of
   many passed.
 - **A deadlock is exact**: no thread can go on, and none waits for a time. The report has each thread with the place where it waits, what for, and who has that.

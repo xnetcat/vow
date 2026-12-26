@@ -1,0 +1,6 @@
+// The library of package `NAME`. Every name here starts with `NAME.`, and others import it as "pkg:NAME/NAME.vow".
+
+// `x`, but not less than `lo` and not more than `hi`.
+fn NAME.clamp(x: i64, lo: i64, hi: i64) -> i64 where lo <= hi {
+  if x < lo { lo } else if hi < x { hi } else { x }
+}

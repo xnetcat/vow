@@ -8,10 +8,12 @@
 use crate::a64::Else;
 use crate::a64low::{ArmOp, MEMORY};
 use crate::layout::Layout;
-use crate::mir::{Addr, Cc, Cfg, Class, Elem, Fun, Inst, Op, Term, WideOp, B, V};
+use crate::mir::{Addr, BinOp, Cc, Cfg, Class, Elem, Fun, Inst, Op, RtFn, Term, WideOp, B, V};
 use crate::ra::{self, Machine};
-use crate::{BackendError, ErrorKind};
-use vow_ir::{Program, Ty};
+use crate::vector::Kernel;
+use crate::x86par::Routine;
+use crate::{BackendError, Counts, ErrorKind};
+use vow_ir::{Program, Ty, SYS_TABLE};
 use vow_validate::{Access, Arg, Block, Compiled, Does, Edge, End, Function, Is, Memory, Place, Point, Stub, Test, Value};
 
 /// The bytes at the start of a function's own part of the stack that a call puts there.
@@ -31,10 +33,11 @@ fn args<'a>(ops: impl IntoIterator<Item = &'a Op>) -> Vec<Arg> {
 
 /// Whether the code of `i` is nothing but moves: the validator follows those without help.
 pub(crate) fn only_moves(i: &Inst) -> bool {
-    matches!(does(i), Does::Copy | Does::Const(_) | Does::Secret(_) | Does::Held(_))
+    matches!(does(i, &|_| 0), Does::Copy | Does::Const(_) | Does::Secret(_) | Does::Held(_))
 }
 
-fn does(i: &Inst) -> Does {
+/// `loops`: the number of a loop in vector instructions.
+fn does(i: &Inst, loops: &dyn Fn(&Kernel) -> u32) -> Does {
     match i {
         Inst::Copy { .. } => Does::Copy,
         Inst::Const { val, .. } => Does::Const([*val as u64, 0]),
@@ -43,10 +46,62 @@ fn does(i: &Inst) -> Does {
         Inst::Secret { word, .. } => Does::Secret(*word),
         Inst::Arm { op: ArmOp::Memory, .. } => Does::Held(MEMORY),
         Inst::Call { func, .. } => Does::Call(*func),
-        Inst::Rt { .. } | Inst::Vector { .. } => Does::Routine,
+        Inst::Rt { f, .. } => Does::Routine(number(*f)),
+        Inst::Vector { kernel, .. } => Does::Routine(LOOPS + loops(kernel)),
         i if i.effect() => Does::Effect,
         _ => Does::Compute,
     }
+}
+
+/// The numbers that the validator has for the routines: those of the runtime, and behind them the loops in vector
+/// instructions.
+const THREADS: u32 = 4;
+const SYSTEM: u32 = THREADS + Routine::NATIVE.len() as u32;
+const LOOPS: u32 = SYSTEM + SYS_TABLE.len() as u32;
+
+fn number(f: RtFn) -> u32 {
+    match f {
+        RtFn::Print => 0,
+        RtFn::Grow => 1,
+        RtFn::PrintBytes => 2,
+        RtFn::Fill => 3,
+        RtFn::Thread(r) => THREADS + r as u32,
+        RtFn::Sys(op) => SYSTEM + op as u32,
+        RtFn::Host(_) | RtFn::Fuel | RtFn::Turn => unreachable!("only made for Wasm"),
+    }
+}
+
+/// The routines of the runtime, whose labels `label` gives, with the registers in which they find their operands and the
+/// one for the result: what the runtime says of them, and not what a call does.
+pub(crate) fn routines<L>(label: impl Fn(RtFn) -> Option<L>, args: &[u8], result: u8) -> Vec<(L, Stub)> {
+    let some = [(RtFn::Print, 1, false), (RtFn::Grow, 1, true), (RtFn::PrintBytes, 2, false), (RtFn::Fill, 3, false)];
+    let threads = Routine::NATIVE.iter().map(|r| (RtFn::Thread(*r), r.takes(), r.gives()));
+    let system = SYS_TABLE.iter().map(|r| (RtFn::Sys(r.op), r.args.len(), true));
+    let one = |(f, takes, gives): (RtFn, usize, bool)| {
+        let results = if gives { vec![Place::Reg(result)] } else { Vec::new() };
+        let params = args[..takes].iter().map(|r| Place::Reg(*r)).collect();
+        Some((label(f)?, Stub { number: number(f), name: format!("{f:?}"), start: 0, params, results }))
+    };
+    some.into_iter().chain(threads).chain(system).filter_map(one).collect()
+}
+
+/// The same for the loops in vector instructions, in the order of their numbers, each with the registers of its operands
+/// and results.
+pub(crate) fn loops<L>(all: impl IntoIterator<Item = (L, Vec<u8>, Vec<u8>)>) -> Vec<(L, Stub)> {
+    let places = |all: Vec<u8>| all.into_iter().map(Place::Reg).collect();
+    let one = |((l, params, results), k)| {
+        (
+            l,
+            Stub {
+                number: LOOPS + k,
+                name: "a loop in vector instructions".into(),
+                start: 0,
+                params: places(params),
+                results: places(results),
+            },
+        )
+    };
+    all.into_iter().zip(0..).map(one).collect()
 }
 
 /// What `one` makes of the operands of `i`, in the order in which their places are told.
@@ -112,12 +167,15 @@ fn edge(e: &crate::mir::Edge) -> Edge {
     Edge { to: e.to, args: args(&e.args) }
 }
 
-fn end(t: &Term, known: impl Fn(crate::mir::Cond) -> bool) -> End {
+fn end(t: &Term, known: Known) -> End {
     match t {
         Term::Jmp(e) => End::Jump(edge(e)),
-        Term::Br { cond, t, f } => {
-            End::Branch { args: args([&cond.a, &cond.b]), edges: [edge(t), edge(f)], known: known(*cond), test: test(cond.test, cond.cc) }
-        }
+        Term::Br { cond, t, f } => End::Branch {
+            args: args([&cond.a, &cond.b]),
+            edges: [edge(t), edge(f)],
+            known: known(*cond).is_some(),
+            test: test(cond.test, cond.cc),
+        },
         Term::Switch { v, edges, .. } => End::Switch { arg: arg(*v), edges: edges.iter().map(edge).collect() },
         Term::Ret(vals) => End::Ret(args(vals)),
         Term::Tail { func, args: a } => End::Tail(*func, args(a)),
@@ -125,14 +183,70 @@ fn end(t: &Term, known: impl Fn(crate::mir::Cond) -> bool) -> End {
     }
 }
 
+/// The outcome of a comparison, if it depends on constants only.
+type Known = fn(crate::mir::Cond) -> Option<bool>;
+
+/// The operands that the code of `i` may leave out, one bit each, in the order of [`operands`].
+fn loose(i: &Inst, known: Known) -> u32 {
+    let zeros = |ops: &[Op]| (0..).zip(ops).filter(|(_, o)| **o == Op::I(0)).fold(0, |m, (k, _)| m | 1 << k);
+    // An absent part of an address is 0.
+    let address = |a: &crate::mir::Addr| zeros(&[a.base, a.index]);
+    match i {
+        Inst::Lea { addr, .. } | Inst::Load { addr, .. } | Inst::LoadAs { addr, .. } => address(addr),
+        Inst::Store { addr, .. } | Inst::StoreAs { addr, .. } | Inst::Update { addr, .. } => address(addr),
+        Inst::BinMem { addr, .. } | Inst::FBinMem { addr, .. } => address(addr) << 1,
+        // So is an operand that the operation does not have.
+        Inst::Arm { args, .. } => zeros(args),
+        // Or the compiler has computed it, or it is the same for all values.
+        Inst::Lanes { args: [Op::I(_), Op::I(_), Op::I(_)], .. } => 0b111,
+        Inst::Lanes { args: [a, b, _], .. } if a == b => 0b111,
+        Inst::Lanes { args, .. } => zeros(args),
+        Inst::Wide { op, a, b, .. } => zeros(&[*a, *b]) & if op.two() { 0 } else { 2 },
+        // The result is 0.
+        Inst::Bin { op: BinOp::And | BinOp::Mul, b: Op::I(0), .. } => 0b11,
+        Inst::Bin { b: Op::I(0), .. } => 0b10,
+        Inst::Bin { op: BinOp::Add | BinOp::Or | BinOp::Xor, a: Op::I(0), .. } => 0b01,
+        Inst::Select { cond, .. } => match known(*cond) {
+            Some(first) => 0b1111 & !(1 << if first { 2 } else { 3 }),
+            None => 0,
+        },
+        Inst::Set { cond, .. } if known(*cond).is_some() => 0b11,
+        // The compiler has computed it.
+        Inst::Bin { a: Op::I(_), b: Op::I(_), .. } => 0b11,
+        _ => 0,
+    }
+}
+
+/// The operand that the result is, if it is one.
+fn same(i: &Inst, known: Known) -> Option<u8> {
+    use BinOp::*;
+    match i {
+        Inst::Bin { op: Add | Sub | Or | Xor | Shl | ShrU | ShrS | Rotl, b: Op::I(0), .. } => Some(0),
+        Inst::Bin { op: Add | Or | Xor, a: Op::I(0), .. } => Some(1),
+        Inst::Select { cond, .. } => known(*cond).map(|first| if first { 2 } else { 3 }),
+        // The upper half of the register means nothing then.
+        Inst::Wide { op: WideOp::Lane(_, 0), .. } => Some(0),
+        _ => None,
+    }
+}
+
+/// The bits of the second operand that count, if it says how far to shift.
+fn count(i: &Inst) -> Option<u64> {
+    match i {
+        Inst::Bin { op: BinOp::Rotl32, .. } => Some(31),
+        Inst::Bin { op, .. } if op.is_shift() => Some(63),
+        _ => None,
+    }
+}
+
 /// The graph of `f`. Blocks that nothing reaches are there without what is in them.
-fn function(f: &Fun, cfg: &Cfg, m: &Machine, name: String) -> Function {
+fn function(f: &Fun, cfg: &Cfg, m: &Machine, name: String, loops: &dyn Fn(&Kernel) -> u32) -> Function {
     let words = |v: V| match f.class(v) {
         Class::Int | Class::Float => 1,
         Class::Pair => 2,
         Class::Quad => 4,
     };
-    let known = |c| if m.arm64 { crate::a64low::known(c) } else { crate::mir::Cond::known(c) }.is_some();
+    let known = if m.arm64 { crate::a64low::known } else { crate::mir::Cond::known };
     let mut blocks: Vec<Block> =
         f.blocks.iter().map(|_| Block { params: Vec::new(), insts: Vec::new(), end: End::Exit(Arg::Const(0)) }).collect();
     for &b in &cfg.rpo {
@@ -141,7 +255,19 @@ fn function(f: &Fun, cfg: &Cfg, m: &Machine, name: String) -> Function {
             let mut results: Vec<Value> = Vec::new();
             i.defs(|v| results.push(v));
             let compares = matches!(i, Inst::Set { .. } | Inst::Select { .. } | Inst::Arm { op: ArmOp::Choose { .. }, .. });
-            vow_validate::Inst { does: does(i), args: operands(i, arg), results, compares, test: condition(i), memory: memory(i) }
+            let beside = i.access().map_or(0, |(addr, _)| addr.disp);
+            vow_validate::Inst {
+                does: does(i, loops),
+                args: operands(i, arg),
+                results,
+                compares,
+                loose: loose(i, known),
+                count: count(i),
+                same: same(i, known),
+                beside,
+                test: condition(i),
+                memory: memory(i),
+            }
         });
         blocks[b as usize] = Block { params: from.params.clone(), insts: insts.collect(), end: end(&from.term, known) };
     }
@@ -172,14 +298,22 @@ pub(crate) struct Told<L> {
 
 impl<L: Copy> Told<L> {
     /// `f` as it goes to the allocator.
-    pub(crate) fn new(f: &Fun, cfg: &Cfg, m: &Machine, name: String) -> Told<L> {
+    pub(crate) fn new(f: &Fun, cfg: &Cfg, m: &Machine, name: String, loops: &dyn Fn(&Kernel) -> u32) -> Told<L> {
         let params = m.v_places(f, &f.params);
         let skip = ra::on_stack(&params);
         let results = cfg.rpo.iter().find_map(|b| match &f.blocks[*b as usize].term {
             Term::Ret(vals) => Some(places(m, m.op_places(f, vals), skip)),
             _ => None,
         });
-        Told { source: function(f, cfg, m, name), parts: Vec::new(), names: f.nv, block: 0, next: 0, params: places(m, params, 0), results }
+        Told {
+            source: function(f, cfg, m, name, loops),
+            parts: Vec::new(),
+            names: f.nv,
+            block: 0,
+            next: 0,
+            params: places(m, params, 0),
+            results,
+        }
     }
 
     pub(crate) fn begin(&mut self, b: B) {
@@ -257,10 +391,15 @@ pub(crate) fn placed<L>(stubs: Vec<(L, Stub)>, at: impl Fn(L) -> Option<u64>) ->
     stubs.into_iter().filter_map(|(l, s)| Some(Stub { start: at(l)?, ..s })).collect()
 }
 
-/// Has the validator look at the program.
-pub(crate) fn check(image: &vow_validate::Image) -> Result<(), BackendError> {
+/// Has the validator look at the program, and puts into `counts` what it has compared.
+pub(crate) fn check(counts: Option<&Counts>, image: &vow_validate::Image) -> Result<(), BackendError> {
     match vow_validate::check(image) {
-        Ok(_) => Ok(()),
+        Ok(report) => {
+            if let Some(mut counts) = counts.and_then(|c| c.lock().ok()) {
+                *counts = report;
+            }
+            Ok(())
+        }
         Err(fault) => Err(BackendError { kind: ErrorKind::Miscompiled, message: fault.to_string() }),
     }
 }

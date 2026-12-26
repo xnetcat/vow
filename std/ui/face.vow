@@ -1,0 +1,597 @@
+// The typefaces of a screen that draws its own pixels: how wide words are, and the shapes of their letters. `import "std/ui/face.vow";`
+//
+//   let f = face.new(face.built(), 2.0);            // the typeface of `std/ui/built.vow`, for a screen with two pixels per pixel
+//   match face.word(f, s, 0, Str.len(s), style) { width(f, w) => .. }
+//
+// Where letters come from is a proc that answers a `face.Order`: it turns a word into signs with places, and draws a sign. `face.built` is one, `face.files` one for files of
+// TrueType, and `std/ui/mac.vow` has one for CoreText. What they gave is remembered here, so that a picture that is mostly the one before asks them nothing.
+
+import "std/text.vow";
+import "std/vec.vow";
+import "std/fun.vow";
+import "std/intmap.vow";
+import "std/table.vow";
+import "std/option.vow";
+import "std/ui/look.vow";
+import "std/ui/layout.vow";
+import "std/ui/paint.vow";
+import "std/ui/built.vow";
+import "std/ui/truetype.vow";
+
+// A sign of a typeface: `font` and `sign` mean something to the host alone. `x`: how far behind the beginning of the word it stands, in 64ths of a pixel.
+type face.Glyph { glyph(font: i64, sign: i64, x: i64) }
+// A sign to draw. `size`: in 64ths of a pixel of the screen; `part`: how many quarters of a pixel it stands to the right.
+type face.Sign { sign(font: i64, sign: i64, style: i64, size: i64, part: i64) }
+
+// What a source of letters is asked: a word, with a `style` as in `std/ui/layout.vow`, or a sign to draw. It answers with the signs of the word and how wide it is, or with the sign as
+// a mask. For the empty word `w` is how far the base line lies below the middle of a line.
+type face.Order : Own { shape(s: Str, style: i64), draw(s: face.Sign) }
+type face.Answer : Own { shaped(signs: vec.Vec(face.Glyph), w: i64), drawn(m: paint.Mask) }
+
+// A word that is known: the signs `first` to `first + many` of `signs`. `check`: a second number made from its letters, so that two words never pass for one another.
+type face.Word { word(check: i64, first: i64, many: i64, w: i64) }
+// A sign or a picture that is known: its mask is in `ink` from `from` on.
+type face.Known { known(check: i64, from: i64, w: i64, h: i64, x: i64, y: i64) }
+
+// `scale`: how many pixels of the screen a pixel of the layout has. `asked`: how often the host was asked, for tests.
+type face.Faces : Own {
+  faces(
+    host: fun.Proc(face.Order, face.Answer), scale: f64, find: intmap.Map(i64),
+    words: vec.Vec(face.Word), signs: vec.Vec(face.Glyph), look: intmap.Map(i64),
+    known: vec.Vec(face.Known), size: i64, ink: Bytes(size), used: i64, asked: i64
+  ),
+}
+
+proc face.new(host: fun.Proc(face.Order, face.Answer), scale: f64) -> face.Faces {
+  face.Faces.faces(
+    host, scale, intmap.new(), vec.new(), vec.new(), intmap.new(), vec.new(), 65536,
+    Bytes.new(65536, 0), 0, 0
+  )
+}
+
+proc face.free(f: face.Faces) -> Unit {
+  match f {
+    faces(host, scale, find, words, signs, look, known, size, ink, used, asked) => {
+      fun.drop(host);
+      intmap.free(find, fn(x) => Unit.unit);
+      vec.drop(words);
+      vec.drop(signs);
+      intmap.free(look, fn(x) => Unit.unit);
+      vec.drop(known);
+      Bytes.drop(ink)
+    },
+  }
+}
+
+// Forgets all words and signs: the typefaces are others now, or the screen has another scale, or there is too much.
+proc face.forget(f: face.Faces, scale: f64) -> face.Faces {
+  match f {
+    faces(host, old, find, words, signs, look, known, size, ink, used, asked) => {
+      intmap.free(find, fn(x) => Unit.unit);
+      vec.drop(words);
+      vec.drop(signs);
+      intmap.free(look, fn(x) => Unit.unit);
+      vec.drop(known);
+      face.Faces.faces(
+        host, scale, intmap.new(), vec.new(), vec.new(), intmap.new(), vec.new(), size, ink, 0,
+        asked
+      )
+    },
+  }
+}
+
+// Asks another source of letters from now on.
+proc face.with_host(
+  f: face.Faces, new: fun.Proc(face.Order, face.Answer), scale: f64
+) -> face.Faces {
+  match face.forget(f, scale) {
+    faces(host, scale, find, words, signs, look, known, size, ink, used, asked) => {
+      fun.drop(host);
+      face.Faces.faces(new, scale, find, words, signs, look, known, size, ink, used, asked)
+    },
+  }
+}
+
+// When this many bytes of masks or words are known, everything is forgotten before the next picture.
+proc face.tidy(f: face.Faces) -> face.Faces {
+  if 33554432 < f.used || 400000 < vec.len(f.words) {
+    let scale = f.scale;
+    face.forget(f, scale)
+  } else {
+    f
+  }
+}
+
+fn face.mix(h: i64, x: i64) -> i64 {
+  let y = (i64.xor(h, x)) * -7046029254386353131;
+  i64.xor(y, i64.shr_u(y, 29))
+}
+fn face.hash(ref s: Str, i: i64, to: i64, h: i64) -> i64 decreases to - i {
+  if 0 <= i && i < to && i < Str.len(s) {
+    if 8 <= to - i && i <= Str.len(s) - 8 {
+      face.hash(s, i + 8, to, face.mix(h, text.word(s, i)))
+    } else {
+      face.hash(s, i + 1, to, face.mix(h, s[i] + 257))
+    }
+  } else {
+    h
+  }
+}
+
+// A source that answers something else than it was asked draws nothing.
+type face.Shaped : Own { shaped(signs: vec.Vec(face.Glyph), w: i64) }
+fn face.signs_of(a: face.Answer) -> face.Shaped {
+  match a {
+    shaped(v, w) => face.Shaped.shaped(v, w),
+    drawn(m) => {
+      paint.free_mask(m);
+      face.Shaped.shaped(vec.new(), 0)
+    },
+  }
+}
+fn face.mask_of(a: face.Answer) -> paint.Mask {
+  match a {
+    drawn(m) => m,
+    shaped(v, w) => {
+      vec.drop(v);
+      paint.Mask.mask(0, 0, 0, 0, 0, Bytes.new(0, 0))
+    },
+  }
+}
+
+// The number of a word in `words`: `out` of the pair is it.
+type face.Found : Own { found(f: face.Faces, i: i64) }
+
+proc face.find(f: face.Faces, ref s: Str, from: i64, to: i64, style: i64) -> face.Found {
+  let key = face.hash(s, from, to, face.mix(style, to - from));
+  let i = intmap.get(f.find, key, -1);
+  let check = face.hash(s, from, to, style + 40503);
+  let good = if 0 <= i && i < vec.len(f.words) { f.words[i].check == check } else { false };
+  if good {
+    face.Found.found(f, i)
+  } else {
+    let r = fun.call(f.host, face.Order.shape(text.slice(s, from, to), style));
+    match f {
+      faces(
+        host, scale, find, words, signs, look, known, size, ink, used, asked
+      ) => match face.signs_of(r) {
+        shaped(new, w) => {
+          let first = vec.len(signs);
+          let many = vec.len(new);
+          let signs = loop (signs: vec.Vec(face.Glyph) = signs, k: i64 = 0) -> vec.Vec(face.Glyph)
+            where 0 <= k {
+            if k < vec.len(new) { continue(vec.push(signs, new[k]), k + 1) } else { break(signs) }
+          };
+          vec.drop(new);
+          let i = vec.len(words);
+          face.Found.found(
+            face.Faces.faces(
+              host, scale, intmap.set(find, key, i),
+              vec.push(words, face.Word.word(check, first, many, w)), signs, look, known, size, ink,
+              used, asked + 1
+            ),
+            i
+          )
+        },
+      },
+    }
+  }
+}
+
+// How wide the bytes `from` to `to` are; what `layout.run` wants as `measure`.
+proc face.word(f: face.Faces, ref s: Str, from: i64, to: i64, style: i64) -> layout.Width(
+  face.Faces
+) {
+  match face.find(f, s, from, to, style) {
+    found(f, i) => {
+      let w = if 0 <= i && i < vec.len(f.words) { f.words[i].w } else { 0 };
+      layout.Width.width(f, w)
+    },
+  }
+}
+
+// ----- Masks that are known -----
+
+type face.Ink : Own { ink(size: i64, ink: Bytes(size)) }
+proc face.larger(size: i64, ink: Bytes(size), used: i64, more: i64) -> face.Ink {
+  let kept = std.max(used, 0);
+  if kept + more <= size {
+    face.Ink.ink(size, ink)
+  } else {
+    let n = std.max(std.max(2 * size, kept + more), 0);
+    let new = paint.move_from(n, Bytes.new(n, 0), 0, size, ink, 0, kept);
+    Bytes.drop(ink);
+    face.Ink.ink(n, new)
+  }
+}
+
+// Remembers a mask under a key.
+proc face.learn(f: face.Faces, key: i64, check: i64, m: paint.Mask) -> face.Found {
+  match f {
+    faces(host, scale, find, words, signs, look, known, size, ink, used, asked) => match m {
+      mask(w, h, x, y, n, px) => match face.larger(size, ink, used, n) {
+        ink(room, old) => {
+          let all = paint.move_from(room, old, used, n, px, 0, n);
+          Bytes.drop(px);
+          let i = vec.len(known);
+          face.Found.found(
+            face.Faces.faces(
+              host, scale, find, words, signs, intmap.set(look, key, i),
+              vec.push(known, face.Known.known(check, used, w, h, x, y)), room, all, used + n,
+              asked + 1
+            ),
+            i
+          )
+        },
+      },
+    },
+  }
+}
+
+fn face.get_known(ref f: face.Faces, i: i64) -> face.Known {
+  if 0 <= i && i < vec.len(f.known) { f.known[i] } else { face.Known.known(0, 0, 0, 0, 0, 0) }
+}
+
+proc face.sign(f: face.Faces, s: face.Sign) -> face.Found {
+  let look = i64.and(s.style, 536870911);
+  let key = face.mix(face.mix(face.mix(s.font, s.sign), look), s.size * 4 + s.part);
+  let check = face.mix(face.mix(face.mix(s.size * 4 + s.part, look), s.sign), s.font + 7);
+  let i = intmap.get(f.look, key, -1);
+  if 0 <= i && face.get_known(f, i).check == check {
+    face.Found.found(f, i)
+  } else {
+    let m = face.mask_of(fun.call(f.host, face.Order.draw(s)));
+    face.learn(f, key, check, m)
+  }
+}
+
+type face.Drawn : Own { drawn(f: face.Faces, c: paint.Canvas) }
+
+// Draws a mask that is known at a place.
+proc face.stamp(
+  f: face.Faces, c: paint.Canvas, clip: paint.Area, i: i64, x: i64, y: i64, colour: i64,
+  percent: i64
+) -> face.Drawn {
+  let k = face.get_known(f, i);
+  let c = paint.stamp(c, clip, f.size, f.ink, k.from, k.w, k.h, x + k.x, y + k.y, colour, percent);
+  face.Drawn.drawn(f, c)
+}
+
+// Draws a word. `x`: its left end in 64ths of a pixel of the screen; `y`: its base line in pixels; `by`: how many pixels of the screen one of the layout is.
+proc face.draw(
+  f: face.Faces, c: paint.Canvas, clip: paint.Area, ref s: Str, from: i64, to: i64, style: i64,
+  by: f64, x: i64, y: i64, colour: i64, percent: i64
+) -> face.Drawn {
+  match face.find(f, s, from, to, style) {
+    found(f, i) => {
+      let w = if 0 <= i && i < vec.len(f.words) { f.words[i] } else { face.Word.word(0, 0, 0, 0) };
+      let size = f64.to_i64(f64.from_i64(layout.size_of(style)) *. by);
+      loop (f: face.Faces = f, c: paint.Canvas = c, k: i64 = 0) -> face.Drawn {
+        let at = w.first + k;
+        if k < w.many && 0 <= at && at < vec.len(f.signs) {
+          let g = f.signs[at];
+          let gx = x + f64.to_i64(f64.from_i64(g.x) *. by);
+          let px = i64.shr_s(gx + 8, 6);
+          let part = i64.and(i64.shr_u(gx + 8 - px * 64, 4), 3);
+          match face.sign(f, face.Sign.sign(g.font, g.sign, style, size, part)) {
+            found(f, i) => match face.stamp(f, c, clip, i, px, y, colour, percent) {
+              drawn(f, c) => continue(f, c, k + 1),
+            },
+          }
+        } else {
+          break(face.Drawn.drawn(f, c))
+        }
+      }
+    },
+  }
+}
+
+// How wide the bytes `from` to `to` are with the spaces in them; `written`: every space counts, as in a field.
+proc face.wide(
+  f: face.Faces, ref s: Str, from: i64, to: i64, written: Bool, style: i64
+) -> layout.Width(face.Faces) {
+  loop (f: face.Faces = f, i: i64 = from, x: i64 = 0) -> layout.Width(face.Faces) {
+    let p = layout.piece(s, i, to, written);
+    if p.kind == 0 || p.end <= i {
+      break(layout.Width.width(f, x))
+    } else if p.kind == 1 {
+      match face.word(f, s, p.from, p.end, style) { width(f, w) => continue(f, p.end, x + w) }
+    } else {
+      let b = layout.blank(if written { text.byte_at(s, p.from) } else { 32 });
+      match face.word(f, b, 0, Str.len(b), style) {
+        width(f, w) => {
+          Str.drop(b);
+          continue(f, p.end, x + w)
+        },
+      }
+    }
+  }
+}
+
+// Draws the bytes `from` to `to` with the spaces in them, `dots` after them.
+proc face.line(
+  f: face.Faces, c: paint.Canvas, clip: paint.Area, ref s: Str, from: i64, to: i64, written: Bool,
+  dots: Bool, style: i64, by: f64, x: i64, y: i64, colour: i64, percent: i64
+) -> face.Drawn {
+  loop (f: face.Faces = f, c: paint.Canvas = c, i: i64 = from, at: i64 = 0) -> face.Drawn {
+    let p = layout.piece(s, i, to, written);
+    let here = x + f64.to_i64(f64.from_i64(at) *. by);
+    if p.kind == 0 || p.end <= i {
+      if dots {
+        let t = "\u{2026}";
+        let r = face.draw(f, c, clip, t, 0, Str.len(t), style, by, here, y, colour, percent);
+        Str.drop(t);
+        break(r)
+      } else {
+        break(face.Drawn.drawn(f, c))
+      }
+    } else if p.kind == 1 {
+      match face.word(f, s, p.from, p.end, style) {
+        width(f, w) => if clip.x1 * 64 < here
+          || here + f64.to_i64(f64.from_i64(w + 1024) *. by) < clip.x0 * 64 {
+          continue(f, c, p.end, at + w)
+        } else {
+          match face.draw(f, c, clip, s, p.from, p.end, style, by, here, y, colour, percent) {
+            drawn(f, c) => continue(f, c, p.end, at + w),
+          }
+        },
+      }
+    } else {
+      let b = layout.blank(if written { text.byte_at(s, p.from) } else { 32 });
+      match face.word(f, b, 0, Str.len(b), style) {
+        width(f, w) => {
+          Str.drop(b);
+          continue(f, c, p.end, at + w)
+        },
+      }
+    }
+  }
+}
+
+// ----- Reading signs -----
+
+// The code point at `i`: what is not UTF-8 is U+FFFD.
+fn face.code(ref s: Str, i: i64) -> i64 {
+  let b = text.byte_at(s, i);
+  let k = fn(j: i64) => i64.and(text.byte_at(s, i + j), 63);
+  if b < 128 {
+    b
+  } else if b < 192 {
+    65533
+  } else if b < 224 {
+    i64.and(b, 31) * 64 + k(1)
+  } else if b < 240 {
+    (i64.and(b, 15) * 64 + k(1)) * 64 + k(2)
+  } else {
+    ((i64.and(b, 7) * 64 + k(1)) * 64 + k(2)) * 64 + k(3)
+  }
+}
+
+// ----- The typeface that is always there -----
+
+fn face.weight(style: i64) -> i64 {
+  let w = layout.weight_of(style);
+  if w == 0 { 400 } else { w }
+}
+
+proc face.shape_built(ref b: built.Built, s: Str, style: i64) -> face.Answer {
+  let size = layout.size_of(style);
+  let code = layout.face_of(style) == 3;
+  let n = Str.len(s);
+  if n == 0 {
+    Str.drop(s);
+    // From 0 at the top of the capitals to 14: their middle is 7 above the base line, small letters pull it down a little.
+    face.Answer.shaped(vec.new(), i64.div(size * 31, 100))
+  } else {
+    // Bold letters stand a little further apart.
+    let track = layout.track_of(style)
+      + i64.div(std.max(face.weight(style) - 400, 0) * size, 12000);
+    let r = loop (i: i64 = 0, x: i64 = 0, v: vec.Vec(face.Glyph) = vec.new()) -> face.Answer {
+      if n <= i {
+        break(face.Answer.shaped(v, x))
+      } else {
+        let c = face.code(s, i);
+        let w = i64.div(built.width(b, c, code) * size + 100, 200);
+        continue(layout.after_sign(s, i, n), x + w + track, vec.push(v, face.Glyph.glyph(0, c, x)))
+      }
+    };
+    Str.drop(s);
+    r
+  }
+}
+
+proc face.draw_built(ref b: built.Built, s: face.Sign) -> paint.Mask {
+  let size = f64.from_i64(s.size) /. 64.0;
+  built.draw(
+    b, s.sign, size, face.weight(s.style), layout.face_of(s.style) == 3,
+    look.bits(s.style, 28, 1) == 1, f64.from_i64(s.part) *. 0.25
+  )
+}
+
+proc face.built() -> fun.Proc(face.Order, face.Answer) {
+  fun.new(
+    built.Built, face.Order, face.Answer, built.new(), proc(
+      ref b: built.Built, o: face.Order
+    ) => match o {
+      shape(s, style) => face.shape_built(b, s, style),
+      draw(s) => face.Answer.drawn(face.draw_built(b, s)),
+    },
+    built.free
+  )
+}
+
+// ----- Files -----
+
+// Typefaces from files. `of`: for each of text, headings and code the number of the usual and the bold one. What a typeface lacks is taken from the first of all that has it, and else from `spare`.
+type face.Files : Own {
+  files(
+    fonts: vec.Vec(truetype.Font), text: i64, bold: i64, code: i64, slant: i64, spare: built.Built
+  ),
+}
+fn face.free_files(f: face.Files) -> Unit {
+  match f {
+    files(fonts, a, b, c, d, spare) => {
+      vec.free_all(fonts, truetype.free);
+      built.free(spare)
+    },
+  }
+}
+
+fn face.pick(ref f: face.Files, style: i64) -> i64 {
+  let n = vec.len(f.fonts);
+  let i = if layout.face_of(style) == 3 {
+    f.code
+  } else if look.bits(style, 28, 1) == 1 && 0 <= f.slant {
+    f.slant
+  } else if 500 < face.weight(style) && 0 <= f.bold {
+    f.bold
+  } else {
+    f.text
+  };
+  if 0 <= i && i < n { i } else { 0 }
+}
+
+proc face.has(ref f: face.Files, i: i64, c: i64) -> i64 {
+  if 0 <= i && i < vec.len(f.fonts) { truetype.sign(f.fonts[i], c) } else { 0 }
+}
+type face.Place { place(font: i64, sign: i64) }
+proc face.place(ref f: face.Files, first: i64, c: i64) -> face.Place {
+  let g = face.has(f, first, c);
+  if g != 0 {
+    face.Place.place(first, g)
+  } else {
+    loop (i: i64 = 0) -> face.Place {
+      if vec.len(f.fonts) <= i {
+        break(face.Place.place(-1, c))
+      } else {
+        let g = face.has(f, i, c);
+        if g == 0 { continue(i + 1) } else { break(face.Place.place(i, g)) }
+      }
+    }
+  }
+}
+
+type face.Signs : Own { signs(fonts: vec.Vec(i64), signs: vec.Vec(i64), codes: vec.Vec(i64)) }
+fn face.all_of(ref v: vec.Vec(i64), i: i64, many: i64, x: i64) -> Bool decreases many {
+  if many <= 0 {
+    true
+  } else if 0 <= i && i < vec.len(v) {
+    v[i] == x && face.all_of(v, i + 1, many - 1, x)
+  } else {
+    false
+  }
+}
+
+proc face.shape_files(ref f: face.Files, s: Str, style: i64) -> face.Answer {
+  let size = layout.size_of(style);
+  let first = face.pick(f, style);
+  let n = Str.len(s);
+  if n == 0 {
+    Str.drop(s);
+    let level = if 0 <= first && first < vec.len(f.fonts) {
+      i64.div(
+        (f.fonts[first].up - f.fonts[first].down) * size, 2 * std.max(f.fonts[first].units, 1)
+      )
+    } else {
+      i64.div(size * 31, 100)
+    };
+    face.Answer.shaped(vec.new(), level)
+  } else {
+    let track = layout.track_of(style);
+    // The signs of the word, each with its typeface.
+    let got = loop (
+      i: i64 = 0, fonts: vec.Vec(i64) = vec.new(), signs: vec.Vec(i64) = vec.new(),
+      codes: vec.Vec(i64) = vec.new()
+    ) -> face.Signs {
+      if n <= i {
+        break(face.Signs.signs(fonts, signs, codes))
+      } else {
+        let c = face.code(s, i);
+        let p = face.place(f, first, c);
+        continue(
+          layout.after_sign(s, i, n), vec.push(fonts, p.font), vec.push(signs, p.sign),
+          vec.push(codes, c)
+        )
+      }
+    };
+    Str.drop(s);
+    match got {
+      signs(fonts, signs, codes) => {
+        let figures = look.bits(style, 29, 1) == 1;
+        let r = loop (
+          i: i64 = 0, x: i64 = 0, v: vec.Vec(face.Glyph) = vec.new(), last: i64 = -1
+        ) -> face.Answer where 0 <= i {
+          if i < vec.len(signs) && i < vec.len(fonts) {
+            let k = fonts[i];
+            let g = signs[i];
+            if 0 <= k && k < vec.len(f.fonts) {
+              let units = std.max(f.fonts[k].units, 1);
+              let joined = if track == 0 {
+                truetype.join(f.fonts[k], signs, i)
+              } else {
+                truetype.Joined.joined(0, 0, 0)
+              };
+              let same = 0 < joined.many && joined.many <= vec.len(signs) - i
+                && face.all_of(fonts, i, joined.many, k);
+              let g = if same { joined.sign } else { g };
+              let many = if same { joined.many } else { 1 };
+              let near = if 0 <= last { truetype.kerning(f.fonts[k], last, g) } else { 0 };
+              let x = x + i64.div(near * size, units);
+              let w = i64.div(truetype.width(f.fonts[k], g) * size + i64.div(units, 2), units);
+              // Digits below digits: each takes as much room as a 0, in the middle of it.
+              let c = if figures && i < vec.len(codes) { codes[i] } else { 0 };
+              let wide = if 48 <= c && c <= 57 {
+                i64.div(
+                  truetype.width(f.fonts[k], truetype.sign(f.fonts[k], 48)) * size
+                    + i64.div(units, 2),
+                  units
+                )
+              } else {
+                w
+              };
+              let x = x + i64.div(wide - w, 2);
+              let w = w + wide - w - i64.div(wide - w, 2);
+              let next = if i < vec.len(fonts) - many { fonts[i + many] } else { -1 };
+              continue(
+                i + many, x + w + track, vec.push(v, face.Glyph.glyph(k, g, x)),
+                if next == k { g } else { -1 }
+              )
+            } else {
+              let w = i64.div(built.width(f.spare, g, false) * size + 100, 200);
+              continue(i + 1, x + w + track, vec.push(v, face.Glyph.glyph(-1, g, x)), -1)
+            }
+          } else {
+            break(face.Answer.shaped(v, x))
+          }
+        };
+        vec.drop(fonts);
+        vec.drop(signs);
+        vec.drop(codes);
+        r
+      },
+    }
+  }
+}
+
+proc face.draw_files(ref f: face.Files, s: face.Sign) -> paint.Mask {
+  let size = f64.from_i64(s.size) /. 64.0;
+  if 0 <= s.font && s.font < vec.len(f.fonts) {
+    // A typeface that is lighter than the text is drawn a little thicker.
+    let lacks = std.max(face.weight(s.style) - std.max(f.fonts[s.font].weight, 400), 0);
+    let more = size *. f64.from_i64(lacks) *. 0.0001;
+    let leans = look.bits(s.style, 28, 1) == 1 && s.font != f.slant;
+    truetype.draw(f.fonts[s.font], s.sign, size, f64.from_i64(s.part) *. 0.25, more, leans)
+  } else {
+    face.draw_built(f.spare, s)
+  }
+}
+
+proc face.files(f: face.Files) -> fun.Proc(face.Order, face.Answer) {
+  fun.new(
+    face.Files, face.Order, face.Answer, f, proc(ref f: face.Files, o: face.Order) => match o {
+      shape(s, style) => face.shape_files(f, s, style),
+      draw(s) => face.Answer.drawn(face.draw_files(f, s)),
+    },
+    face.free_files
+  )
+}

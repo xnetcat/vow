@@ -19,6 +19,8 @@ const MOST_STEPS: u64 = 100_000;
 /// Of a longer story only the beginning and the end are told.
 const FIRST_LINES: usize = 12;
 const LAST_LINES: usize = 48;
+/// A wider drawing is left out of the text.
+const WIDEST: usize = 118;
 
 /// The first word of the name of one in a story.
 const CELL: &str = "cell";
@@ -65,9 +67,26 @@ pub struct Report {
     pub failed: Option<Failed>,
 }
 
+/// One line of the story.
+pub struct Told {
+    /// `None`: all wait, and the time goes on.
+    pub thread: Option<usize>,
+    /// The whole line, without the number in front.
+    pub text: String,
+    /// What the thread does, without its name and the place.
+    pub does: String,
+    pub waits: bool,
+    /// The thread that begins with this step.
+    pub starts: Option<usize>,
+    ends: bool,
+}
+
 pub struct Failed {
-    /// The story, without a number in front.
-    pub steps: Vec<String>,
+    pub steps: Vec<Told>,
+    /// The threads in the story.
+    pub threads: Vec<usize>,
+    /// The story as a drawing: one column for each of them, one line for each step.
+    pub drawing: Vec<String>,
     /// How many steps the story leaves out, after the first [`FIRST_LINES`].
     pub left_out: usize,
     /// What a name in the story stands for, and then who waits for what.
@@ -221,7 +240,7 @@ pub fn order_of(text: &str) -> Option<Vec<u32>> {
     Some(tape)
 }
 
-fn thread(t: usize) -> String {
+pub fn thread(t: usize) -> String {
     if t == 0 {
         "main".into()
     } else {
@@ -254,10 +273,10 @@ impl Program {
         }
     }
 
-    /// What the thread does with `thing`.
+    /// What the thread does with `thing`, without the place.
     fn does(&self, op: &Op, thing: &str) -> String {
         let cell = thing.starts_with(CELL);
-        let what = match self.name(op.site) {
+        match self.name(op.site) {
             "chan.recv" if cell => format!("takes {thing}"),
             "chan.send" if cell => format!("gives {thing} back"),
             "chan.close" | "chan.stop" if cell => format!("lets go of {thing}"),
@@ -272,8 +291,7 @@ impl Program {
             "task.threads" => "waits for its tasks".into(),
             "time.wait_once" => "sleeps".into(),
             _ => "comes to a branch of its `par let`".into(),
-        };
-        format!("{what}{}", self.at(&op.places))
+        }
     }
 
     /// What it waits for, in `waits for ever: ..`.
@@ -303,14 +321,16 @@ impl Program {
     fn failed(&self, ran: &Ran, search: Option<Search>) -> Failed {
         let mut things: HashMap<i64, Thing> = HashMap::new();
         let mut count: BTreeMap<&str, usize> = BTreeMap::new();
-        let mut told: Vec<String> = Vec::new();
+        let mut told: Vec<Told> = Vec::new();
         let mut steps = ran.steps.iter().peekable();
         let mut names: Vec<(String, String)> = Vec::new();
         // The cell that a thread took in the last step.
         let mut taken: Option<(usize, Op)> = None;
         while let Some(Step { thread: t, what }) = steps.next() {
             let number = told.len() + 1;
-            let mut say = |text: String| told.push(format!("{} {text}", thread(*t)));
+            let mut say = |does: String, at: String, starts: Option<usize>, ends: bool| {
+                told.push(Told { thread: Some(*t), text: format!("{} {does}{at}", thread(*t)), does, waits: false, starts, ends });
+            };
             match what {
                 What::Makes(op) if self.name(op.site) == "chan.new" => {
                     let kind = if op.site.is_some_and(|s| self.places[s as usize].cell) { CELL } else { "channel" };
@@ -321,10 +341,14 @@ impl Program {
                     things.insert(op.object, Thing { name, received: None, sent: None });
                 }
                 What::Makes(_) => {}
-                What::Starts { thread: new, places } => say(format!("starts {}{}", thread(*new), self.at(places))),
-                What::Takes { from } => say(format!("takes a branch of the `par let` of {}", thread(*from))),
-                What::Ends => say("ends".into()),
-                What::Time(ns) => told.push(format!("all wait, and the time goes on to {} ms after the start", *ns as f64 / 1e6)),
+                What::Starts { thread: new, places } => say(format!("starts {}", thread(*new)), self.at(places), Some(*new), false),
+                What::Takes { from } => say(format!("takes a branch of the `par let` of {}", thread(*from)), String::new(), None, false),
+                What::Ends => say("ends".into(), String::new(), None, true),
+                What::Time(ns) => {
+                    let ms = *ns as f64 / 1e6;
+                    let text = format!("all wait, and the time goes on to {ms} ms after the start");
+                    told.push(Told { thread: None, text, does: format!("the time is {ms} ms"), waits: false, starts: None, ends: false });
+                }
                 What::Does(op) | What::GoesOn(op) | What::Waits(op) => {
                     let waits = matches!(what, What::Waits(_))
                         || steps.next_if(|s| s.thread == *t && matches!(s.what, What::Waits(o) if o == *op)).is_some();
@@ -333,10 +357,12 @@ impl Program {
                     // What is in a new cell is put there as it is put back later.
                     let new = name == "chan.send" && thing.as_ref().is_some_and(|t| t.name.starts_with(CELL) && t.sent.is_none());
                     let its = thing.as_ref().map_or("a channel".to_string(), |t| t.name.clone());
-                    let mut text = self.does(op, &its);
+                    let mut does = self.does(op, &its);
+                    let mut text = format!("{does}{}", self.at(&op.places));
                     if waits {
                         if !matches!(name, "task.threads" | "task.pause_once" | "time.wait_once") {
                             text.push_str(", and has to wait");
+                            does.push_str(": waits");
                         }
                     } else if let Some(thing) = thing {
                         match name {
@@ -351,15 +377,17 @@ impl Program {
                         // It took the cell in the step before.
                         Some((by, o)) if by == *t && name == "chan.send" && !waits && (o.object, o.places) == (op.object, op.places) => {
                             told.pop();
-                            told.push(format!("{} uses {its}{}", thread(*t), self.at(&op.places)));
+                            does = format!("uses {its}");
+                            text = format!("{} {does}{}", thread(*t), self.at(&op.places));
+                            told.push(Told { thread: Some(*t), text, does, waits, starts: None, ends: false });
                         }
                         _ => {
-                            let text = match what {
-                                What::GoesOn(_) => format!("{} goes on: {text}", thread(*t)),
-                                _ => format!("{} {text}", thread(*t)),
-                            };
-                            if told.last() != Some(&text) {
-                                told.push(text);
+                            if matches!(what, What::GoesOn(_)) {
+                                (text, does) = (format!("goes on: {text}"), format!("goes on: {does}"));
+                            }
+                            let text = format!("{} {text}", thread(*t));
+                            if told.last().is_none_or(|l| l.text != text) {
+                                told.push(Told { thread: Some(*t), text, does, waits, starts: None, ends: false });
                             }
                         }
                     }
@@ -369,14 +397,12 @@ impl Program {
             taken = None;
         }
         let mut waiting = Vec::new();
+        let mut stuck: Vec<(usize, String)> = Vec::new();
         if let End::Deadlock { waiting: w, free } = &ran.end {
             for w in w {
-                waiting.push(format!(
-                    "{} waits for {}{}",
-                    thread(w.thread),
-                    self.wants(&w.op, things.get(&w.op.object), w.thread),
-                    self.at(&w.op.places)
-                ));
+                let wants = self.wants(&w.op, things.get(&w.op.object), w.thread);
+                waiting.push(format!("{} waits for {wants}{}", thread(w.thread), self.at(&w.op.places)));
+                stuck.push((w.thread, format!("waits for {}", wants.split([',', ';']).next().unwrap_or(""))));
             }
             if *free > 0 {
                 waiting.push(
@@ -387,13 +413,63 @@ impl Program {
         let mut left_out = 0;
         if told.len() > FIRST_LINES + LAST_LINES + 1 {
             left_out = told.len() - FIRST_LINES - LAST_LINES;
+        }
+        let (threads, drawing) = draw(&told, left_out, &stuck);
+        if left_out > 0 {
             told.drain(FIRST_LINES..FIRST_LINES + left_out);
         }
-        let all = told.iter().chain(&waiting).map(String::as_str).collect::<Vec<_>>().join("\n") + "\n";
+        let all = told.iter().map(|t| &t.text).chain(&waiting).map(String::as_str).collect::<Vec<_>>().join("\n") + "\n";
         let mentioned = |n: &str| all.match_indices(n).any(|(i, _)| !all[i + n.len()..].starts_with(|c: char| c.is_ascii_digit()));
         let names = names.into_iter().filter(|(n, _)| mentioned(n)).map(|(_, text)| text).collect();
-        Failed { steps: told, left_out, names, waiting, order: ran.tape.clone(), changes: ran.changes, search }
+        Failed { steps: told, threads, drawing, left_out, names, waiting, order: ran.tape.clone(), changes: ran.changes, search }
     }
+}
+
+/// The threads in a story and the story as a drawing, without `left_out` steps after the first [`FIRST_LINES`]. In a column stands what its thread does; else `|`
+/// where the thread could go on, `:` where it waits, and nothing before it begins and after its end. `stuck`: what the threads wait for in the end.
+fn draw(steps: &[Told], left_out: usize, stuck: &[(usize, String)]) -> (Vec<usize>, Vec<String>) {
+    let mut threads: Vec<usize> =
+        steps.iter().flat_map(|s| s.thread.into_iter().chain(s.starts)).chain(stuck.iter().map(|s| s.0)).collect();
+    threads.sort_unstable();
+    threads.dedup();
+    let mut rows: Vec<(String, Vec<String>)> = vec![(String::new(), threads.iter().map(|t| thread(*t)).collect())];
+    // What stands for each thread where it does nothing.
+    let mut idle: Vec<&str> = threads.iter().map(|t| if *t == 0 { "|" } else { "" }).collect();
+    for (i, s) in steps.iter().enumerate() {
+        let mut row: Vec<String> = idle.iter().map(|s| s.to_string()).collect();
+        for (c, t) in threads.iter().enumerate() {
+            if s.thread == Some(*t) {
+                row[c] = s.does.clone();
+                idle[c] = match (s.ends, s.waits) {
+                    (true, _) => "",
+                    (_, true) => ":",
+                    _ => "|",
+                };
+            } else if s.starts == Some(*t) {
+                row[c] = "begins".into();
+                idle[c] = "|";
+            } else if s.thread.is_none() && c == 0 {
+                row[c] = s.does.clone();
+            }
+        }
+        match i.checked_sub(FIRST_LINES) {
+            Some(0) if left_out > 0 => rows.push(("  ..".into(), vec![String::new(); threads.len()])),
+            Some(n) if n < left_out => {}
+            _ => rows.push((format!("{:3}.", i + 1), row)),
+        }
+    }
+    if !stuck.is_empty() {
+        let last = |t: &usize| stuck.iter().find(|s| s.0 == *t).map_or(String::new(), |s| s.1.clone());
+        rows.push((String::new(), threads.iter().map(last).collect()));
+    }
+    let widths: Vec<usize> = (0..threads.len()).map(|c| rows.iter().map(|r| r.1[c].chars().count()).max().unwrap_or(0)).collect();
+    let digits = rows.iter().map(|r| r.0.len()).max().unwrap_or(0);
+    let line = |(number, row): &(String, Vec<String>)| {
+        let cells = row.iter().zip(&widths).map(|(text, w)| format!("{text:<w$}"));
+        format!("{number:digits$} {}", cells.collect::<Vec<_>>().join("   ")).trim_end().to_string()
+    };
+    let drawing = rows.iter().map(line).collect();
+    (threads, drawing)
 }
 
 impl Report {
@@ -411,18 +487,24 @@ impl Report {
 
 impl Failed {
     /// The steps with their numbers.
-    pub fn numbered(&self) -> impl Iterator<Item = (usize, &str)> {
-        self.steps.iter().enumerate().map(|(i, s)| (if i < FIRST_LINES { i } else { i + self.left_out } + 1, s.as_str()))
+    pub fn numbered(&self) -> impl Iterator<Item = (usize, &Told)> {
+        self.steps.iter().enumerate().map(|(i, s)| (if i < FIRST_LINES { i } else { i + self.left_out } + 1, s))
     }
 
     /// The lines below the one that says why the test failed.
     pub fn lines(&self, orders: u64, elapsed: Duration, again: &str) -> Vec<String> {
-        let mut out = self.names.clone();
+        let mut out = Vec::new();
+        // One thread is no picture, and of a story that is cut nobody looks at two copies.
+        if self.threads.len() > 1 && self.left_out == 0 && self.drawing.iter().all(|l| l.chars().count() <= WIDEST) {
+            out.extend(self.drawing.iter().cloned());
+            out.push(String::new());
+        }
+        out.extend(self.names.iter().cloned());
         for (n, step) in self.numbered() {
             if self.left_out > 0 && n == FIRST_LINES + self.left_out + 1 {
                 out.push(format!("  .. {} more steps", self.left_out));
             }
-            out.push(format!("{n:3}. {step}"));
+            out.push(format!("{n:3}. {}", step.text));
         }
         out.extend(self.waiting.iter().cloned());
         let changes = |n: u32| format!("{n} change{} of the thread", if n == 1 { "" } else { "s" });

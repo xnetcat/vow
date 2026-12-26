@@ -1,0 +1,63 @@
+// The shop in `books.vow` from a terminal. The commands are the calls of its API, and so are their options:
+//
+//   vow run examples/books/server.vow -- --port 8080
+//   vow run examples/books/client.vow -- add "Winter poems" 450 --kind poems
+//   vow run examples/books/client.vow -- list
+//   vow run examples/books/client.vow -- --help
+//
+// `BOOKS_URL` says where the server is, `http://127.0.0.1:8080` without it.
+import "std/api/wire.vow";
+import "std/cli.vow";
+import "std/env.vow";
+import "books.vow";
+
+proc line(b: Book) -> Str {
+  let r = $"{b.id}  {b.title}, {Kind.show(b.kind)}, {b.cents} cents";
+  Book.free(b);
+  r
+}
+
+// Shows what a call gave. The result is the status of the program.
+proc said(ghost T: Own, a: api.Answer(T), show: proc(x: T) -> Str) -> i64 {
+  match a {
+    ok(x) => {
+      let s = show(x);
+      if Str.len(s) == 0 { Str.drop(s) } else { std.print_line(s) }
+      0
+    },
+    failed(status, why) => {
+      io.eprint_line(if status == 0 { std.append("no answer: ", why) } else { why });
+      1
+    },
+  }
+}
+
+proc lines(v: vec.Vec(Book)) -> Str {
+  let r = for b in v with out: Str = "" {
+    let out = if Str.len(out) == 0 { out } else { std.push_newline(out) };
+    std.append(out, $"{b.id}  {b.title}, {Kind.show(b.kind)}, {b.cents} cents")
+  };
+  vec.drain(v, Book.free);
+  r
+}
+
+proc ask(ref s: wire.Server, call: Shop) -> i64 {
+  match call {
+    list(kind, most) => said(Shop.call.list(s, wire.send, kind, most), lines),
+    one(id) => said(Shop.call.one(s, wire.send, id), line),
+    add(title, cents, kind) => said(Shop.call.add(s, wire.send, title, cents, kind), line),
+    remove(id) => said(Shop.call.remove(s, wire.send, id), proc(u: Unit) => ""),
+  }
+}
+
+proc main() -> i64 {
+  let ok(call) = Shop.read() else { stop(status) => status };
+  let base = match env.var("BOOKS_URL") {
+    value(s) => s,
+    _ => "http://127.0.0.1:8080",
+  };
+  let s = wire.server(base);
+  let r = ask(s, call);
+  wire.Server.free(s);
+  r
+}

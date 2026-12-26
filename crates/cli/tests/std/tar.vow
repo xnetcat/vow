@@ -1,0 +1,233 @@
+// `std/tar.vow`: a small archive, byte for byte, what can be wrong with one, and names that are too long for ustar.
+import "std/tar.vow";
+
+// `w` with a file, a link if `target` is not empty, or a directory if the name ends with `/`.
+fn put(
+  w: tar.Writer(0), ref name: Str, ref data: Str, ref target: Str, modified: i64
+) -> tar.Writer(0) {
+  match archive.name(name) {
+    none => w,
+    some(n) => {
+      let size = Str.len(data);
+      let w = if 0 < Str.len(target) {
+        tar.link(w, n, target, modified)
+      } else if text.byte_at(name, Str.len(name) - 1) == '/' {
+        tar.directory(w, n, 493, modified)
+      } else {
+        // In two parts.
+        let head = text.slice(data, 0, 3);
+        let tail = text.slice(data, 3, size);
+        let a = Str.len(head);
+        let b = Str.len(tail);
+        let w = if a + b == size && a <= size {
+          tar.end_file(tar.data(tar.data(tar.file(w, n, size, 420, modified), head, a), tail, b))
+        } else {
+          w
+        };
+        let _ = Str.drop(head);
+        let _ = Str.drop(tail);
+        w
+      };
+      let _ = archive.free_name(n);
+      w
+    },
+  }
+}
+
+fn repeated(ref s: Str, n: i64, out: Str) -> Str decreases n {
+  if 0 < n { repeated(s, n - 1, text.append_range(out, s, 0, Str.len(s))) } else { out }
+}
+
+fn line(ref e: archive.Entry) -> Str {
+  let kind = match e.kind {
+    file => "file",
+    directory => "directory",
+    link => "link",
+    hard_link => "hard link",
+    other => "other",
+  };
+  let r = $"{kind} {e.name} {e.size} {e.mode} {e.modified} {e.target}:";
+  let _ = Str.drop(kind);
+  r
+}
+
+// Everything in the archive in one text; the input comes `step` bytes at a time.
+fn told(r: tar.Reader, ref s: Str, i: i64, step: i64, out: Str, turns: i64) -> Str decreases turns {
+  if turns <= 0 {
+    let _ = tar.free(r);
+    out
+  } else {
+    match tar.next(r) {
+      entry(r, e) => {
+        let l = line(e);
+        let _ = archive.free(e);
+        told(r, s, i, step, stream.joined(out, l), turns - 1)
+      },
+      data(r, piece) => told(r, s, i, step, stream.joined(out, piece), turns - 1),
+      finished(r) => told(r, s, i, step, stream.joined(out, "\n"), turns - 1),
+      wants(r) => if i < Str.len(s) {
+        told(tar.feed(r, text.slice(s, i, i + step)), s, i + step, step, out, turns - 1)
+      } else {
+        told(tar.end(r), s, i, step, out, turns - 1)
+      },
+      done => out,
+      bad(why) => stream.joined(out, why),
+    }
+  }
+}
+
+fn read(ref s: Str, step: i64) -> Str { told(tar.reader(), s, 0, step, "", 100000) }
+
+proc reads(ref s: Str, step: i64, ref want: Str) -> Bool {
+  let got = read(s, step);
+  let good = Str.eq(got, want);
+  Str.drop(got);
+  good
+}
+
+fn small() -> Str {
+  let w = put(tar.writer(), "a/", "", "", 1);
+  tar.finish(put(put(w, "a/b", "hello", "", 1700000000), "c", "", "a/b", 0))
+}
+
+fn small_text() -> Str {
+  "directory a/ 0 493 1 :\nfile a/b 5 420 1700000000 :hello\nlink c 0 511 0 a/b:\n"
+}
+
+proc test.there_and_back() -> Bool {
+  let s = small();
+  let want = small_text();
+  let good = Str.len(s) == 4 * 512 + 1024 && reads(s, 100000, want) && reads(s, 1, want)
+    && reads(s, 511, want);
+  // The end may be missing, but not in the middle of anything.
+  let short = text.slice(s, 0, 2048);
+  let cut = text.slice(s, 0, 1540);
+  let good = good && reads(short, 700, want)
+    && reads(
+      cut, 700, "directory a/ 0 493 1 :\nfile a/b 5 420 1700000000 :hello\nthe data ends too early"
+    );
+  Str.drop(short);
+  Str.drop(cut);
+  Str.drop(s);
+  Str.drop(want);
+  good
+}
+
+// What GNU tar 1.35 wrote for the file `n` with the text `x`.
+proc test.header_of_gnu() -> Bool {
+  let s = repeated("\x00", 99, Str.push("", 'n'));
+  let s = stream.joined(
+    s, "0000644\x000000000\x000000000\x0000000000001\x0014524770400\x00006116\x00 0"
+  );
+  let s = repeated("\x00", 100, s);
+  let s = stream.joined(s, "ustar  \x00");
+  let s = repeated("\x00", 247, s);
+  let s = repeated("\x00", 511, Str.push(s, 'x'));
+  let good = reads(s, 4096, "file n 1 420 1700000000 :x\n");
+  Str.drop(s);
+  good
+}
+
+proc test.long_names() -> Bool {
+  let deep = repeated("directory/", 14, "");
+  let deep = Str.concat(deep, "file");
+  let long = repeated("n", 200, "");
+  let w = put(put(tar.writer(), deep, "", "", 5), long, "", "", -5);
+  let s = tar.finish(put(w, long, "", long, 0));
+  let want = $"file {deep} 0 420 5 :\nfile {long} 0 420 -5 :\nlink {long} 0 511 0 {long}:\n";
+  // One header has room for the first; the two others need one more each, with its data.
+  let good = reads(s, 999, want) && Str.len(s) == 512 * 7 + 1024;
+  Str.drop(want);
+  Str.drop(s);
+  Str.drop(deep);
+  Str.drop(long);
+  good
+}
+
+proc test.damaged() -> Bool {
+  let s = small();
+  let flipped = text.append_range("A", s, 1, 512);
+  let good = reads(flipped, 512, "no such format, or a damaged header") && reads("", 1, "")
+    && reads("x", 1, "the data ends too early");
+  Str.drop(flipped);
+  Str.drop(s);
+  good
+}
+
+// A header about the next entry, or about all of them, with these records.
+fn about(out: Str, t: i64, records: Str) -> Str {
+  let n = Str.len(records);
+  let out = tar.push_header(out, "pax", n, 420, 0, t, "");
+  let out = tar.push_zeros(text.append_range(out, records, 0, n), tar.up(n));
+  let _ = Str.drop(records);
+  out
+}
+
+fn record(ref key: Str, value: Str) -> Str { tar.push_record("", key, value) }
+
+// The empty file `name` from the time 7.
+fn file(out: Str, ref name: Str) -> Str { tar.push_header(out, name, 0, 420, 7, '0', "") }
+
+proc says(s: Str, ref want: Str) -> Bool {
+  let good = reads(s, 999, want);
+  Str.drop(s);
+  good
+}
+
+proc test.times() -> Bool {
+  says(file(about("", 'x', record("mtime", "12.75")), "a"), "file a 0 420 12 :\n")
+  // One second before 1970 is a time, and an empty one takes back what was said.
+  && says(file(about("", 'x', record("mtime", "-1")), "a"), "file a 0 420 -1 :\n")
+    && says(file(about("", 'x', record("mtime", "")), "a"), "file a 0 420 7 :\n")
+    && says(file(about("", 'x', record("mtime", "soon")), "a"), "a pax header is wrong")
+    && says(tar.finish(put(tar.writer(), "a", "", "", -1)), "file a 0 420 -1 :\n")
+}
+
+// For all entries behind it, until the next one. An entry can have its own time, or that of its header.
+proc test.a_time_for_all() -> Bool {
+  let s = file(file(about("", 'g', record("mtime", "123")), "a"), "b");
+  let s = file(about(s, 'x', record("mtime", "5")), "c");
+  let s = file(file(about(s, 'x', record("mtime", "")), "d"), "e");
+  let s = file(about(s, 'g', record("mtime", "")), "f");
+  says(
+    s,
+    "file a 0 420 123 :\nfile b 0 420 123 :\nfile c 0 420 5 :\nfile d 0 420 7 :\nfile e 0 420 123 :\nfile f 0 420 7 :\n",
+  ) && says(file(about("", 'g', record("comment", "0123abcd")), "a"), "file a 0 420 7 :\n")
+    && says(about("", 'g', record("comment", "0123abcd")), "")
+    && says(
+      file(about("", 'g', record("path", "x")), "a"),
+      "a pax header for all entries that is not read here"
+    )
+    && says(
+      file(about("", 'g', record("size", "0")), "a"),
+      "a pax header for all entries that is not read here"
+    )
+    && says(
+      file(about("", 'g', record("linkpath", "x")), "a"),
+      "a pax header for all entries that is not read here"
+    )
+}
+
+// The entry that a header is about has to come, whatever the header says of it.
+proc test.nothing_behind_a_header() -> Bool {
+  let early = "the data ends too early";
+  let good = says(about("", 'x', record("mtime", "5")), early)
+    && says(about("", 'x', record("comment", "x")), early)
+    && says(about("", 'x', record("path", "")), early)
+    && says(tar.push_zeros(about("", 'x', record("path", "a")), 1024), early);
+  Str.drop(early);
+  good
+}
+
+// The new form of GNU for files with holes: the data begins with a list of them.
+proc test.holes() -> Bool {
+  says(
+    file(
+      about(
+        "", 'x', stream.joined(record("GNU.sparse.major", "1"), record("GNU.sparse.minor", "0"))
+      ),
+      "a"
+    ),
+    "a file with holes in the format of GNU"
+  )
+}

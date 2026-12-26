@@ -3,7 +3,8 @@
 #
 #   ci/package.sh x86_64-unknown-linux-musl dist
 #
-# Makes DIR/vow-TARGET.tar.gz with `vow` and LICENSE. The standard library and the scripts
+# Makes DIR/vow-TARGET.tar.gz with `vow`, LICENSE and the licence of the words of brotli, which are in
+# `vow`, too. The standard library and the scripts
 # of web pages are part of the program, so nothing else is needed. The target has to be
 # installed (`rustup target add TARGET`) and has to run on this system.
 set -eu
@@ -21,7 +22,7 @@ binary=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,s
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/pack"
-cp "$binary" LICENSE "$work/pack/"
-tar -czf "$out/vow-$target.tar.gz" -C "$work/pack" vow LICENSE
+cp "$binary" LICENSE std/LICENSE-brotli "$work/pack/"
+tar -czf "$out/vow-$target.tar.gz" -C "$work/pack" vow LICENSE LICENSE-brotli
 
 "$root/ci/smoke.sh" "$out/vow-$target.tar.gz"

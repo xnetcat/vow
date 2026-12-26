@@ -1,0 +1,2188 @@
+// JPEG files (ITU T.81, JFIF) to and from pictures. `import "std/jpeg.vow";`
+//
+//   jpeg.read(bytes, most)             the picture in a file, if it has no more than `most` pixels
+//   jpeg.size(bytes)                   width and height
+//   jpeg.write(picture, quality, half) a file; `quality` from 1 to 100, `half`: colours at half the width and height
+//
+// Files are read that have eight bits a sample and Huffman codes, baseline or progressive, with 1, 3 or 4 components: grey, colour,
+// and the inks of printers. A cut or damaged file is an error, not half a picture. How a camera was held (Exif) and colour profiles
+// are passed over. A file that claims more pixels than its length can have is refused before memory is reserved for them.
+
+import "std/deflate.vow";
+import "std/image.vow";
+import "std/option.vow";
+import "std/simd.vow";
+import "std/simd32.vow";
+import "std/text.vow";
+
+type jpeg.Read(most: i64) : Own {
+  ok(p: image.Image) where fits: p.width * p.height <= most,
+  too_large,
+  bad(why: Str),
+}
+
+fn jpeg.reason(why: i64) -> Str {
+  if why == 1 {
+    "no JPEG file"
+  } else if why == 2 {
+    "the file ends too early"
+  } else if why == 3 {
+    "a part of the wrong length"
+  } else if why == 4 {
+    "a kind of JPEG that is not read here"
+  } else if why == 5 {
+    "a table is wrong"
+  } else if why == 6 {
+    "a word that no code has"
+  } else if why == 7 {
+    "too many numbers in a block"
+  } else if why == 8 {
+    "a table is missing"
+  } else if why == 9 {
+    "a part of the picture is missing"
+  } else {
+    if why == 10 { "the header of a scan is wrong" } else { "the header of the picture is wrong" }
+  }
+}
+
+fn jpeg.two(ref s: Str, i: i64) -> i64 { 256 * text.byte_at(s, i) + text.byte_at(s, i + 1) }
+
+// ----- Tables -----
+
+// `quant`: four tables of 64 numbers in the order of `jpeg.place`. The eight Huffman codes, 0 to 3 for the first number of a block
+// and 4 to 7 for the others, have 1024 places each in `fast`, 32 in `slow` and 256 in `symbols`.
+//
+// `fast` says for the next 10 bits: the length of the word, 0 if it is longer; from bit 5 on the length with the number behind it,
+// 0 if that is longer than 10 bits or there is none; from bit 10 on the symbol; from bit 18 on the number. `slow` has for the lengths
+// 1 to 16 the first word that is too large, with zeros up to 16 bits, and then what to add to a word for its place in `symbols`.
+type jpeg.Tables : Own {
+  tables(
+    quant: I16s(256), have: i64, fast: I32s(8192), slow: I32s(256), symbols: Bytes(2048),
+    restart: i64, adobe: i64
+  ),
+}
+
+fn jpeg.new_tables() -> jpeg.Tables {
+  jpeg.Tables.tables(
+    I16s.new(256, 1), 0, I32s.new(8192, 0), I32s.new(256, 0), Bytes.new(2048, 0), 0, -1
+  )
+}
+
+fn jpeg.free_tables(t: jpeg.Tables) -> Unit {
+  let tables(quant, _, fast, slow, symbols, _, _) = t;
+  let _ = I16s.drop(quant);
+  let _ = I32s.drop(fast);
+  let _ = I32s.drop(slow);
+  Bytes.drop(symbols)
+}
+
+// Where the number `k` of the zigzag belongs: its column times 8 plus its row, for the first pass of `jpeg.idct` goes along rows.
+fn jpeg.place(k: i64) -> i64 {
+  i64.and(
+    Str.byte(
+      "\x00\x08\x01\x02\x09\x10\x18\x11\x0a\x03\x04\x0b\x12\x19\x20\x28\x21\x1a\x13\x0c\x05\x06\x0d\x14\x1b\x22\x29\x30\x38\x31\x2a\x23\x1c\x15\x0e\x07\x0f\x16\x1d\x24\x2b\x32\x39\x3a\x33\x2c\x25\x1e\x17\x1f\x26\x2d\x34\x3b\x3c\x35\x2e\x27\x2f\x36\x3d\x3e\x37\x3f",
+      i64.and(k, 63)
+    ),
+    63
+  )
+}
+
+// The low 16 bits as a number with a sign.
+fn jpeg.wrap(x: i64) -> i64 { i64.and(x + 32768, 65535) - 32768 }
+
+fn jpeg.quant_one(ref s: Str, i: i64, wide: Bool, q: I16s(256), base: i64, k: i64) -> I16s(256)
+  where 0 <= base && base <= 192 && 0 <= k decreases 64 - k {
+  if k < 64 {
+    let x = if wide { jpeg.two(s, i + 2 * k) } else { text.byte_at(s, i + k) };
+    jpeg.quant_one(s, i, wide, I16s.set(q, base + jpeg.place(k), jpeg.wrap(x)), base, k + 1)
+  } else {
+    q
+  }
+}
+
+// How a part of the file went: the tables, and 0 or what is wrong.
+type jpeg.Told : Own { told(t: jpeg.Tables, why: i64) }
+
+fn jpeg.quants(ref s: Str, i: i64, end: i64, t: jpeg.Tables) -> jpeg.Told decreases end - i {
+  if end <= i {
+    jpeg.Told.told(t, if i == end { 0 } else { 3 })
+  } else {
+    let x = text.byte_at(s, i);
+    let wide = i64.shr_u(x, 4) == 1;
+    let k = i64.and(x, 15);
+    let next = i + (if wide { 129 } else { 65 });
+    if 31 < x || 3 < k || x < 0 || end < next || next <= i {
+      jpeg.Told.told(t, 3)
+    } else {
+      let tables(quant, have, fast, slow, symbols, restart, adobe) = t;
+      let quant = jpeg.quant_one(s, i + 1, wide, quant, 64 * i64.and(k, 3), 0);
+      let have = i64.or(have, i64.shl(1, k));
+      jpeg.quants(
+        s, next, end, jpeg.Tables.tables(quant, have, fast, slow, symbols, restart, adobe)
+      )
+    }
+  }
+}
+
+// The number that `size` bits stand for.
+fn jpeg.extend(x: i64, size: i64) -> i64 {
+  if x < i64.shl(1, size - 1) { x - i64.shl(1, size) + 1 } else { x }
+}
+
+// The places of `fast` for a word of `len` bits, from `i` to `end`.
+fn jpeg.fill(f: I32s(8192), base: i64, i: i64, end: i64, len: i64, symbol: i64) -> I32s(8192)
+  where 0 <= base && base <= 7168 && 0 <= i && 1 <= len && len <= 10 && 0 <= symbol && symbol <= 255
+    decreases end - i {
+  if i < end && i < 1024 {
+    let size = i64.and(symbol, 15);
+    let x = if 0 < size && len + size <= 10 {
+      let bits = i64.and(i64.shr_u(i, 10 - len - size), i64.shl(1, size) - 1);
+      let v = i64.and(jpeg.extend(bits, size) + 4096, 8191) - 4096;
+      len + 32 * i64.and(len + size, 31) + 1024 * symbol + 262144 * v
+    } else {
+      len + 1024 * symbol
+    };
+    jpeg.fill(I32s.set(f, base + i, x), base, i + 1, end, len, symbol)
+  } else {
+    f
+  }
+}
+
+type jpeg.Code : Own { code(fast: I32s(8192), symbols: Bytes(2048), word: i64) }
+
+// The `count` symbols of `len` bits, whose first word is `word`; `k` came before.
+fn jpeg.words(
+  ref s: Str, i: i64, h: i64, len: i64, k: i64, count: i64, word: i64, fast: I32s(8192),
+  symbols: Bytes(2048)
+) -> jpeg.Code
+  where 0 <= h && h <= 7 && 1 <= len && len <= 16 && 0 <= k decreases count {
+  if 0 < count && k < 256 {
+    let symbol = i64.and(text.byte_at(s, i + k), 255);
+    let symbols = Bytes.set(symbols, 256 * h + k, symbol);
+    let fast = if len <= 10 && 0 <= word && word < 1024 {
+      let first = i64.shl(word, 10 - len);
+      if 0 <= first {
+        jpeg.fill(fast, 1024 * h, first, first + i64.shl(1, 10 - len), len, symbol)
+      } else {
+        fast
+      }
+    } else {
+      fast
+    };
+    jpeg.words(s, i, h, len, k + 1, count - 1, word + 1, fast, symbols)
+  } else {
+    jpeg.Code.code(fast, symbols, word)
+  }
+}
+
+type jpeg.Built : Own {
+  built(fast: I32s(8192), slow: I32s(256), symbols: Bytes(2048), k: i64, ok: Bool),
+}
+
+// The words of `len` bits and longer ones. The numbers of them are at `at`, the symbols from `i` on.
+fn jpeg.code(
+  ref s: Str, at: i64, i: i64, h: i64, len: i64, k: i64, word: i64, fast: I32s(8192),
+  slow: I32s(256), symbols: Bytes(2048)
+) -> jpeg.Built
+  where 0 <= h && h <= 7 && 1 <= len && 0 <= k decreases 17 - len {
+  if len <= 16 {
+    let count = i64.and(text.byte_at(s, at + len - 1), 255);
+    let word = 2 * word;
+    if 256 < k || 256 < k + count || i64.shl(1, len) < word + count || word < 0 {
+      jpeg.Built.built(fast, slow, symbols, k, false)
+    } else {
+      let place = 32 * h + len - 1;
+      let limit = i64.and(i64.shl(word + count, 16 - len), 131071);
+      let slow = I32s.set(slow, place, limit);
+      let slow = I32s.set(slow, place + 16, i64.and(k - word + 131072, 262143) - 131072);
+      let code(fast, symbols, word) = jpeg.words(s, i, h, len, k, count, word, fast, symbols);
+      jpeg.code(s, at, i, h, len + 1, k + count, word, fast, slow, symbols)
+    }
+  } else {
+    jpeg.Built.built(fast, slow, symbols, k, true)
+  }
+}
+
+fn jpeg.clear_code(f: I32s(8192), i: i64, end: i64) -> I32s(8192)
+  where 0 <= i && end <= 8192 decreases end - i {
+  if i < end { jpeg.clear_code(I32s.set(f, i, 0), i + 1, end) } else { f }
+}
+
+fn jpeg.codes(ref s: Str, i: i64, end: i64, t: jpeg.Tables) -> jpeg.Told
+  where 0 <= i decreases end - i {
+  if end <= i {
+    jpeg.Told.told(t, if i == end { 0 } else { 3 })
+  } else {
+    let x = text.byte_at(s, i);
+    if x < 0 || 31 < x || 3 < i64.and(x, 15) || end - i < 17 {
+      jpeg.Told.told(t, 3)
+    } else {
+      let h = i64.and(x, 3) + i64.and(i64.shr_u(x, 2), 4);
+      let tables(quant, have, fast, slow, symbols, restart, adobe) = t;
+      let fast = jpeg.clear_code(fast, 1024 * h, 1024 * h + 1024);
+      let built(fast, slow, symbols, k, ok) = jpeg.code(
+        s, i + 1, i + 17, h, 1, 0, 0, fast, slow, symbols
+      );
+      let have = i64.or(have, i64.shl(16, h));
+      let t = jpeg.Tables.tables(quant, have, fast, slow, symbols, restart, adobe);
+      let next = i + 17 + k;
+      if !ok {
+        jpeg.Told.told(t, 5)
+      } else if next <= i || end < next {
+        jpeg.Told.told(t, 3)
+      } else {
+        jpeg.codes(s, next, end, t)
+      }
+    }
+  }
+}
+
+// ----- Bits -----
+
+// The bytes of a scan up to the next marker, without the zeros that follow each 255, and with 16 zeros behind them. `next`: where the
+// marker is.
+type jpeg.Segment : Own { segment(data: Str, next: i64) }
+
+fn jpeg.segment(ref s: Str, i: i64, data: Str) -> jpeg.Segment decreases Str.len(s) - i {
+  let n = Str.len(s);
+  let end = match text.find_byte(s, 255, i) {
+    none => n,
+    some(j) => j,
+  };
+  if i < 0 || end < i || n - 1 <= end {
+    let data = text.append_range(data, s, i, n);
+    jpeg.Segment.segment(text.push_word(text.push_word(data, 0), 0), n)
+  } else {
+    let after = text.byte_at(s, end + 1);
+    if after == 0 {
+      jpeg.segment(s, end + 2, text.append_range(data, s, i, end + 1))
+    } else if after == 255 {
+      // Any number of these may stand in front of a marker.
+      jpeg.segment(s, end + 1, text.append_range(data, s, i, end))
+    } else {
+      let data = text.append_range(data, s, i, end);
+      jpeg.Segment.segment(text.push_word(text.push_word(data, 0), 0), end)
+    }
+  }
+}
+
+// The bits from bit `p` on, the next one highest, at least 57 of them; zeros behind the end.
+fn jpeg.peek(ref d: Str, p: i64) -> i64 {
+  let i = i64.shr_u(p, 3);
+  if 0 <= i && i <= Str.len(d) - 8 {
+    i64.shl(text.swapped(text.word(d, i)), i64.and(p, 7))
+  } else {
+    0
+  }
+}
+
+// `k` bits from the highest on, `k` up to 16.
+fn jpeg.top(w: i64, k: i64) -> i64 { if k <= 0 { 0 } else { i64.shr_u(w, 64 - k) } }
+
+// The symbol at the front of `w` for the words that `fast` does not have: 32 times the symbol plus the length, or 0.
+fn jpeg.slow(ref t: jpeg.Tables, h: i64, w: i64, len: i64) -> i64
+  where 0 <= h && h <= 7 && 1 <= len decreases 17 - len {
+  if len <= 16 {
+    let word = i64.shr_u(w, 48);
+    if word < t.slow[32 * h + len - 1] {
+      let k = i64.shr_u(word, 16 - len) + t.slow[32 * h + len + 15];
+      32 * t.symbols[256 * h + i64.and(k, 255)] + len
+    } else {
+      jpeg.slow(t, h, w, len + 1)
+    }
+  } else {
+    0
+  }
+}
+
+fn jpeg.symbol(ref t: jpeg.Tables, h: i64, w: i64) -> i64 where 0 <= h && h <= 7 {
+  let e = t.fast[1024 * h + i64.and(i64.shr_u(w, 54), 1023)];
+  let len = i64.and(e, 31);
+  if len != 0 { 32 * i64.and(i64.shr_u(e, 10), 255) + len } else { jpeg.slow(t, h, w, 11) }
+}
+
+// ----- Blocks -----
+
+// The numbers of blocks, 64 each. `p`: the next bit, or minus what is wrong. `x`: the first number of the block, or how many blocks
+// have nothing more in this scan.
+type jpeg.Block(n: i64) : Own { block(b: I16s(n), p: i64, x: i64) }
+
+// The first number of a block: how it differs from the last one.
+fn jpeg.first(
+  ref d: Str, p: i64, ref t: jpeg.Tables, h: i64, ghost n: i64, b: I16s(n), at: i64, last: i64,
+  low: i64
+) -> jpeg.Block(n)
+  where 0 <= h && h <= 7 && 0 <= at && at <= n - 64 {
+  let w = jpeg.peek(d, p);
+  let e = jpeg.symbol(t, h, w);
+  let len = i64.and(e, 31);
+  let size = i64.shr_u(e, 5);
+  if e == 0 || 16 < size {
+    jpeg.Block.block(b, -6, 0)
+  } else {
+    let x = if size == 0 {
+      last
+    } else {
+      jpeg.wrap(last + jpeg.extend(jpeg.top(i64.shl(w, len), size), size))
+    };
+    jpeg.Block.block(I16s.set(b, at, jpeg.wrap(i64.shl(x, low))), p + len + size, x)
+  }
+}
+
+// The others from `k` to `end`.
+fn jpeg.others(
+  ref d: Str, p: i64, ref t: jpeg.Tables, h: i64, ghost n: i64, b: I16s(n), at: i64, k: i64,
+  end: i64, low: i64
+) -> jpeg.Block(n)
+  where 0 <= h && h <= 7 && 0 <= at && at <= n - 64 && 1 <= k && end <= 63 decreases end + 17 - k {
+  if k <= end {
+    let w = jpeg.peek(d, p);
+    let e = t.fast[1024 * h + i64.and(i64.shr_u(w, 54), 1023)];
+    let all = i64.and(i64.shr_u(e, 5), 31);
+    if all != 0 {
+      let k = k + i64.and(i64.shr_u(e, 14), 15);
+      if k <= end {
+        let b = I16s.set(b, at + jpeg.place(k), jpeg.wrap(i64.shl(i64.shr_s(e, 18), low)));
+        jpeg.others(d, p + all, t, h, n, b, at, k + 1, end, low)
+      } else {
+        jpeg.Block.block(b, -7, 0)
+      }
+    } else {
+      let e = jpeg.symbol(t, h, w);
+      let len = i64.and(e, 31);
+      let run = i64.and(i64.shr_u(e, 9), 15);
+      let size = i64.and(i64.shr_u(e, 5), 15);
+      if e == 0 {
+        jpeg.Block.block(b, -6, 0)
+      } else if size == 0 {
+        if run == 15 {
+          jpeg.others(d, p + len, t, h, n, b, at, k + 16, end, low)
+        } else {
+          let more = i64.shl(1, run) - 1 + jpeg.top(i64.shl(w, len), run);
+          jpeg.Block.block(b, p + len + run, more)
+        }
+      } else if k + run <= end {
+        let v = jpeg.extend(jpeg.top(i64.shl(w, len), size), size);
+        let b = I16s.set(b, at + jpeg.place(k + run), jpeg.wrap(i64.shl(v, low)));
+        jpeg.others(d, p + len + size, t, h, n, b, at, k + run + 1, end, low)
+      } else {
+        jpeg.Block.block(b, -7, 0)
+      }
+    }
+  } else {
+    jpeg.Block.block(b, p, 0)
+  }
+}
+
+// A later scan of a progressive file has one bit more for each number that is not 0 yet, and new ones between them. `skip`: how many
+// zeros to pass before the number `new` is put, -1 if the next symbol says it, -2 if nothing new comes in this block. `left`: how
+// many blocks have nothing new, this one with them.
+fn jpeg.refine(
+  ref d: Str, p: i64, ref t: jpeg.Tables, h: i64, ghost n: i64, b: I16s(n), at: i64, k: i64,
+  end: i64, bit: i64, skip: i64, new: i64, left: i64
+) -> jpeg.Block(n)
+  where 0 <= h && h <= 7 && 0 <= at && at <= n - 64 && 1 <= k && k <= 64 && end <= 63
+    decreases 2 * (end + 1 - k) + (if skip == -1 { 1 } else { 0 }) {
+  if end < k {
+    jpeg.Block.block(b, p, if 0 < left { left - 1 } else { 0 })
+  } else {
+    let w = jpeg.peek(d, p);
+    if skip == -1 {
+      let e = jpeg.symbol(t, h, w);
+      let len = i64.and(e, 31);
+      let run = i64.and(i64.shr_u(e, 9), 15);
+      let size = i64.and(i64.shr_u(e, 5), 15);
+      if e == 0 || 1 < size {
+        jpeg.Block.block(b, -6, 0)
+      } else if size == 1 {
+        let new = if i64.shl(w, len) < 0 { bit } else { -bit };
+        jpeg.refine(d, p + len + 1, t, h, n, b, at, k, end, bit, run, new, 0)
+      } else if run == 15 {
+        jpeg.refine(d, p + len, t, h, n, b, at, k, end, bit, 15, 0, 0)
+      } else {
+        let left = i64.shl(1, run) + jpeg.top(i64.shl(w, len), run);
+        jpeg.refine(d, p + len + run, t, h, n, b, at, k, end, bit, -2, 0, left)
+      }
+    } else {
+      let i = at + jpeg.place(k);
+      let v = b[i];
+      if v != 0 {
+        let more = w < 0 && i64.and(if v < 0 { -v } else { v }, bit) == 0;
+        let b = if more {
+          I16s.set(b, i, jpeg.wrap(if v < 0 { v - bit } else { v + bit }))
+        } else {
+          b
+        };
+        jpeg.refine(d, p + 1, t, h, n, b, at, k + 1, end, bit, skip, new, left)
+      } else if skip == 0 {
+        let b = if new != 0 { I16s.set(b, i, jpeg.wrap(new)) } else { b };
+        jpeg.refine(d, p, t, h, n, b, at, k + 1, end, bit, -1, 0, 0)
+      } else {
+        let skip = if 0 < skip { skip - 1 } else { -2 };
+        jpeg.refine(d, p, t, h, n, b, at, k + 1, end, bit, skip, new, left)
+      }
+    }
+  }
+}
+
+// ----- From numbers to samples -----
+
+// Both transforms are those of T.81, A.3.3, one pass along the rows and one along the columns. Every number is there a sum of eight, each times
+// the cosine of a multiple `u` of a sixteenth of half a turn. With `x` and `7 - x` together, the numbers with an even `u` need the sums
+// and differences of four pairs, and those with an odd `u` four sums of four products. The factors are the cosines times the root of 2, with 13 bits
+// behind the point: 11363, 10703, 9633, 8192, 6436, 4433 and 2260 for `u` from 1 to 7. Between the passes 2 bits stay.
+type jpeg.Rows {
+  rows(
+    r0: simd32.i32x8, r1: simd32.i32x8, r2: simd32.i32x8, r3: simd32.i32x8, r4: simd32.i32x8,
+    r5: simd32.i32x8, r6: simd32.i32x8, r7: simd32.i32x8
+  ),
+}
+
+fn jpeg.times(v: simd32.i32x8, k: i64) -> simd32.i32x8 {
+  simd32.i32x8.mul(v, simd32.i32x8.splat(k))
+}
+
+type jpeg.Two { two(a: simd32.i32x8, b: simd32.i32x8) }
+
+type jpeg.Four { four(a: simd32.i32x8, b: simd32.i32x8, c: simd32.i32x8, d: simd32.i32x8) }
+
+// The part of the factors 2 and 6, the same in both directions.
+fn jpeg.even(a: simd32.i32x8, b: simd32.i32x8) -> jpeg.Two {
+  jpeg.Two.two(
+    simd32.i32x8.add(jpeg.times(a, 10703), jpeg.times(b, 4433)),
+    simd32.i32x8.sub(jpeg.times(a, 4433), jpeg.times(b, 10703))
+  )
+}
+
+// The part of the factors 1, 3, 5 and 7. The rows of the factors are its columns, so it is the same in both directions.
+fn jpeg.odd(a: simd32.i32x8, b: simd32.i32x8, c: simd32.i32x8, d: simd32.i32x8) -> jpeg.Four {
+  let w = simd32.i32x8.add(
+    simd32.i32x8.add(jpeg.times(a, 11363), jpeg.times(b, 9633)),
+    simd32.i32x8.add(jpeg.times(c, 6436), jpeg.times(d, 2260))
+  );
+  let x = simd32.i32x8.sub(
+    simd32.i32x8.sub(jpeg.times(a, 9633), jpeg.times(b, 2260)),
+    simd32.i32x8.add(jpeg.times(c, 11363), jpeg.times(d, 6436))
+  );
+  let y = simd32.i32x8.add(
+    simd32.i32x8.sub(jpeg.times(a, 6436), jpeg.times(b, 11363)),
+    simd32.i32x8.add(jpeg.times(c, 2260), jpeg.times(d, 9633))
+  );
+  let z = simd32.i32x8.add(
+    simd32.i32x8.sub(jpeg.times(a, 2260), jpeg.times(b, 6436)),
+    simd32.i32x8.sub(jpeg.times(c, 9633), jpeg.times(d, 11363))
+  );
+  jpeg.Four.four(w, x, y, z)
+}
+
+// One pass back over eight columns at once. `half` is added before the results lose their last `by` bits.
+fn jpeg.back(x: jpeg.Rows, half: simd32.i32x8, by: i64) -> jpeg.Rows {
+  let sum = simd32.i32x8.add(simd32.i32x8.shl(simd32.i32x8.add(x.r0, x.r4), 13), half);
+  let less = simd32.i32x8.add(simd32.i32x8.shl(simd32.i32x8.sub(x.r0, x.r4), 13), half);
+  let two(outer, inner) = jpeg.even(x.r2, x.r6);
+  let a0 = simd32.i32x8.add(sum, outer);
+  let a1 = simd32.i32x8.add(less, inner);
+  let a2 = simd32.i32x8.sub(less, inner);
+  let a3 = simd32.i32x8.sub(sum, outer);
+  let four(b0, b1, b2, b3) = jpeg.odd(x.r1, x.r3, x.r5, x.r7);
+  jpeg.Rows.rows(
+    simd32.i32x8.shr_s(simd32.i32x8.add(a0, b0), by),
+    simd32.i32x8.shr_s(simd32.i32x8.add(a1, b1), by),
+    simd32.i32x8.shr_s(simd32.i32x8.add(a2, b2), by),
+    simd32.i32x8.shr_s(simd32.i32x8.add(a3, b3), by),
+    simd32.i32x8.shr_s(simd32.i32x8.sub(a3, b3), by),
+    simd32.i32x8.shr_s(simd32.i32x8.sub(a2, b2), by),
+    simd32.i32x8.shr_s(simd32.i32x8.sub(a1, b1), by),
+    simd32.i32x8.shr_s(simd32.i32x8.sub(a0, b0), by)
+  )
+}
+
+fn jpeg.wide(v: simd.i16x8) -> simd32.i32x8 {
+  simd32.i32x8.join(simd.i32x4.widen_lo(v), simd.i32x4.widen_hi(v))
+}
+
+fn jpeg.slim(v: simd32.i32x8) -> simd.u8x16 {
+  simd.i16x8.bytes(simd.i16x8.narrow(simd32.i32x8.lo(v), simd32.i32x8.hi(v)))
+}
+
+type jpeg.Pair { pair(a: simd.u8x16, b: simd.u8x16) }
+
+// The lanes 0, 2, 4 and 6 of `a` and `b`, and the lanes 1, 3, 5 and 7.
+fn jpeg.apart(a: simd.u8x16, b: simd.u8x16) -> jpeg.Pair {
+  let k = simd.u8x16.load_str(
+    "\x00\x01\x04\x05\x08\x09\x0c\x0d\x02\x03\x06\x07\x0a\x0b\x0e\x0f", 0
+  );
+  let l = simd.u8x16.load_str(
+    "\x02\x03\x06\x07\x0a\x0b\x0e\x0f\x00\x01\x04\x05\x08\x09\x0c\x0d", 0
+  );
+  let front = simd.u8x16.load_str(
+    "\xff\xff\xff\xff\xff\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00", 0
+  );
+  let x = simd.u8x16.shuffle(a, k);
+  let y = simd.u8x16.shuffle(b, l);
+  let swap = simd.u8x16.load_str(
+    "\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x00\x01\x02\x03\x04\x05\x06\x07", 0
+  );
+  jpeg.Pair.pair(
+    simd.u8x16.select(front, x, y), simd.u8x16.shuffle(simd.u8x16.select(front, y, x), swap)
+  )
+}
+
+type jpeg.Eight {
+  eight(
+    v0: simd.u8x16, v1: simd.u8x16, v2: simd.u8x16, v3: simd.u8x16, v4: simd.u8x16, v5: simd.u8x16,
+    v6: simd.u8x16, v7: simd.u8x16
+  ),
+}
+
+// Rows and columns exchanged: three times over, the lanes with an even number go in front of the others.
+fn jpeg.across(x: jpeg.Eight) -> jpeg.Eight {
+  let pair(a0, a1) = jpeg.apart(x.v0, x.v1);
+  let pair(a2, a3) = jpeg.apart(x.v2, x.v3);
+  let pair(a4, a5) = jpeg.apart(x.v4, x.v5);
+  let pair(a6, a7) = jpeg.apart(x.v6, x.v7);
+  let pair(b0, b2) = jpeg.apart(a0, a2);
+  let pair(b1, b3) = jpeg.apart(a1, a3);
+  let pair(b4, b6) = jpeg.apart(a4, a6);
+  let pair(b5, b7) = jpeg.apart(a5, a7);
+  let pair(c0, c4) = jpeg.apart(b0, b4);
+  let pair(c1, c5) = jpeg.apart(b1, b5);
+  let pair(c2, c6) = jpeg.apart(b2, b6);
+  let pair(c3, c7) = jpeg.apart(b3, b7);
+  jpeg.Eight.eight(c0, c1, c2, c3, c4, c5, c6, c7)
+}
+
+fn jpeg.sixteen(v: simd.u8x16) -> simd32.i32x8 { jpeg.wide(simd.i16x8.of_bytes(v)) }
+
+// A row of numbers times their steps.
+fn jpeg.scaled(ghost n: i64, ref b: I16s(n), at: i64, ref q: I16s(256), base: i64) -> simd.i16x8
+  where 0 <= at && at <= n - 8 && 0 <= base && base <= 248 {
+  simd.i16x8.mul(simd.i16x8.load(b, at), simd.i16x8.load(q, base))
+}
+
+// Eight samples, and rubbish in the eight places behind them, which belong to the next block or to nothing.
+fn jpeg.put_row(ghost m: i64, out: Bytes(m), to: i64, v: simd32.i32x8) -> Bytes(m)
+  where 0 <= to && to <= m - 16 {
+  let w = simd.i16x8.narrow(simd32.i32x8.lo(v), simd32.i32x8.hi(v));
+  simd.u8x16.store(out, to, simd.u8x16.narrow(w, w))
+}
+
+fn jpeg.put_all(ghost m: i64, out: Bytes(m), to: i64, stride: i64, y: jpeg.Rows) -> Bytes(m)
+  where 0 <= to && 0 <= stride && stride <= 0x1000000 && to <= m - 16 - 7 * stride {
+  let out = jpeg.put_row(m, out, to, y.r0);
+  let out = jpeg.put_row(m, out, to + stride, y.r1);
+  let out = jpeg.put_row(m, out, to + 2 * stride, y.r2);
+  let out = jpeg.put_row(m, out, to + 3 * stride, y.r3);
+  let out = jpeg.put_row(m, out, to + 4 * stride, y.r4);
+  let out = jpeg.put_row(m, out, to + 5 * stride, y.r5);
+  let out = jpeg.put_row(m, out, to + 6 * stride, y.r6);
+  jpeg.put_row(m, out, to + 7 * stride, y.r7)
+}
+
+// The samples of the block at `at`, eight rows `stride` bytes apart.
+fn jpeg.samples(
+  ghost n: i64, ref b: I16s(n), at: i64, ref q: I16s(256), base: i64, ghost m: i64, out: Bytes(m),
+  to: i64, stride: i64
+) -> Bytes(m)
+  where 0 <= at && at <= n - 64 && 0 <= base && base <= 192 && 0 <= to && 0 <= stride
+    && stride <= 0x1000000 && to <= m - 16 - 7 * stride {
+  let r0 = simd.i16x8.load(b, at);
+  let r1 = simd.i16x8.load(b, at + 8);
+  let r2 = simd.i16x8.load(b, at + 16);
+  let r3 = simd.i16x8.load(b, at + 24);
+  let r4 = simd.i16x8.load(b, at + 32);
+  let r5 = simd.i16x8.load(b, at + 40);
+  let r6 = simd.i16x8.load(b, at + 48);
+  let r7 = simd.i16x8.load(b, at + 56);
+  let any = simd.i16x8.or(
+    simd.i16x8.or(simd.i16x8.or(r1, r2), simd.i16x8.or(r3, r4)),
+    simd.i16x8.or(simd.i16x8.or(r5, r6), r7)
+  );
+  let any = simd.i16x8.or(any, simd.i16x8.with_lane(r0, 0, 0));
+  if simd.i16x8.bits(simd.i16x8.eq(any, simd.i16x8.splat(0))) == 255 {
+    // Only the first number: all samples are the same.
+    let x = i64.shr_s(jpeg.wrap(b[at] * q[base]) + 1028, 3);
+    let v = simd32.i32x8.splat(if x < 0 { 0 } else if 255 < x { 255 } else { x });
+    jpeg.put_all(m, out, to, stride, jpeg.Rows.rows(v, v, v, v, v, v, v, v))
+  } else {
+    let x = jpeg.Rows.rows(
+      jpeg.wide(jpeg.scaled(n, b, at, q, base)), jpeg.wide(jpeg.scaled(n, b, at + 8, q, base + 8)),
+      jpeg.wide(jpeg.scaled(n, b, at + 16, q, base + 16)),
+      jpeg.wide(jpeg.scaled(n, b, at + 24, q, base + 24)),
+      jpeg.wide(jpeg.scaled(n, b, at + 32, q, base + 32)),
+      jpeg.wide(jpeg.scaled(n, b, at + 40, q, base + 40)),
+      jpeg.wide(jpeg.scaled(n, b, at + 48, q, base + 48)),
+      jpeg.wide(jpeg.scaled(n, b, at + 56, q, base + 56))
+    );
+    let y = jpeg.back(x, simd32.i32x8.splat(1024), 11);
+    let z = jpeg.across(
+      jpeg.Eight.eight(
+        jpeg.slim(y.r0), jpeg.slim(y.r1), jpeg.slim(y.r2), jpeg.slim(y.r3), jpeg.slim(y.r4),
+        jpeg.slim(y.r5), jpeg.slim(y.r6), jpeg.slim(y.r7)
+      ),
+    );
+    let x = jpeg.Rows.rows(
+      jpeg.sixteen(z.v0), jpeg.sixteen(z.v1), jpeg.sixteen(z.v2), jpeg.sixteen(z.v3),
+      jpeg.sixteen(z.v4), jpeg.sixteen(z.v5), jpeg.sixteen(z.v6), jpeg.sixteen(z.v7)
+    );
+    // A half and 128, which is the middle.
+    let y = jpeg.back(x, simd32.i32x8.splat(131072 + 33554432), 18);
+    jpeg.put_all(m, out, to, stride, y)
+  }
+}
+
+// ----- The parts of a picture -----
+
+// `info` has 16 numbers for each of up to four components: its name, how many blocks it has across and down in the smallest unit of
+// a scan, its table of steps, the blocks in a row and the rows of them as they are kept, the same as the picture needs them, the first
+// of its samples, how many bytes from one row of samples to the next, samples in a row and rows of them, and whether a scan had it.
+type jpeg.Frame : Own {
+  frame(
+    width: i64, height: i64, count: i64, progressive: Bool, across: i64, down: i64, blocks: i64,
+    bytes: i64, info: Array(i64, 64)
+  ),
+}
+
+fn jpeg.about(ref f: jpeg.Frame, c: i64, k: i64) -> i64 { f.info[i64.and(16 * c + k, 63)] }
+
+fn jpeg.note(a: Array(i64, 64), c: i64, k: i64, x: i64) -> Array(i64, 64) {
+  Array.set(a, i64.and(16 * c + k, 63), x)
+}
+
+fn jpeg.up(a: i64, b: i64) -> i64 where 0 < b { i64.div(a + b - 1, b) }
+
+fn jpeg.units_in(size: i64, factor: i64) -> i64 {
+  let k = 8 * i64.and(factor, 7);
+  if 0 < k { jpeg.up(size, k) } else { 0 }
+}
+
+// The greatest factor of the components: at place 1 across, at 2 down. 0 if one is not 1 to 4.
+fn jpeg.greatest(ref s: Str, i: i64, left: i64, by: i64, most: i64) -> i64 decreases left {
+  if 0 < left {
+    let x = i64.and(i64.shr_u(text.byte_at(s, i + 1), by), 15);
+    if x < 1 || 4 < x { 0 } else { jpeg.greatest(s, i + 3, left - 1, by, image.max(most, x)) }
+  } else {
+    most
+  }
+}
+
+type jpeg.Laid : Own { laid(info: Array(i64, 64), blocks: i64, bytes: i64) }
+
+fn jpeg.lay(
+  ref s: Str, i: i64, c: i64, count: i64, width: i64, height: i64, across: i64, down: i64,
+  info: Array(i64, 64), blocks: i64, bytes: i64
+) -> jpeg.Laid
+  where 1 <= across && across <= 4 && 1 <= down && down <= 4 && 0 <= c && count <= 4
+    decreases count - c {
+  if c < count {
+    let x = text.byte_at(s, i + 1);
+    let h = i64.and(i64.shr_u(x, 4), 7);
+    let v = i64.and(x, 7);
+    let w = jpeg.up(width, 8 * across) * h;
+    let r = jpeg.up(height, 8 * down) * v;
+    let sw = jpeg.up(width * h, across);
+    let sh = jpeg.up(height * v, down);
+    let info = jpeg.note(info, c, 0, text.byte_at(s, i));
+    let info = jpeg.note(jpeg.note(info, c, 1, h), c, 2, v);
+    let info = jpeg.note(jpeg.note(info, c, 3, i64.and(text.byte_at(s, i + 2), 3)), c, 4, w);
+    let info = jpeg.note(jpeg.note(info, c, 5, r), c, 6, jpeg.up(sw, 8));
+    let info = jpeg.note(jpeg.note(info, c, 7, jpeg.up(sh, 8)), c, 8, bytes);
+    let info = jpeg.note(jpeg.note(info, c, 9, 8 * w + 16), c, 10, sw);
+    let info = jpeg.note(jpeg.note(info, c, 11, sh), c, 12, blocks);
+    jpeg.lay(
+      s, i + 3, c + 1, count, width, height, across, down, info, blocks + w * r,
+      bytes + (8 * w + 16) * 8 * r
+    )
+  } else {
+    jpeg.Laid.laid(info, blocks, bytes)
+  }
+}
+
+type jpeg.Header : Own { some(f: jpeg.Frame), none(why: i64) }
+
+// The part at `i` with `n` bytes that says how large the picture is.
+fn jpeg.header(ref s: Str, i: i64, n: i64, progressive: Bool) -> jpeg.Header {
+  let height = jpeg.two(s, i + 1);
+  let width = jpeg.two(s, i + 3);
+  let count = text.byte_at(s, i + 5);
+  if n < 6 || n != 6 + 3 * count {
+    jpeg.Header.none(3)
+  } else if text.byte_at(s, i) != 8 || (count != 1 && count != 3 && count != 4) {
+    jpeg.Header.none(4)
+  } else {
+    let across = jpeg.greatest(s, i + 6, count, 4, 1);
+    let down = jpeg.greatest(s, i + 6, count, 0, 1);
+    if width < 1 || height < 1 || across < 1 || 4 < across || down < 1 || 4 < down {
+      jpeg.Header.none(11)
+    } else {
+      let laid(info, blocks, bytes) = jpeg.lay(
+        s, i + 6, 0, count, width, height, across, down, Array.new(64, 0), 0, 0
+      );
+      jpeg.Header.some(
+        jpeg.Frame.frame(width, height, count, progressive, across, down, blocks, bytes, info)
+      )
+    }
+  }
+}
+
+fn jpeg.free_frame(f: jpeg.Frame) -> Unit {
+  let frame(_, _, _, _, _, _, _, _, info) = f;
+  Array.drop(info)
+}
+
+// ----- Scans -----
+
+// What a scan says: `plan` has for each block of the smallest unit its component, and its place across and down. `units` of them in a
+// row, `all` together. `from` to `end` of the numbers of a block, their lowest bit `low`; `again`: the bits above it came before.
+type jpeg.Scan : Own {
+  scan(
+    plan: Array(i64, 16), size: i64, codes: i64, units: i64, all: i64, single: Bool, from: i64,
+    end: i64, low: i64, again: Bool
+  ),
+}
+
+fn jpeg.free_scan(c: jpeg.Scan) -> Unit {
+  let scan(plan, _, _, _, _, _, _, _, _, _) = c;
+  Array.drop(plan)
+}
+
+// The component whose name is `name`, or -1.
+fn jpeg.named(ref f: jpeg.Frame, name: i64, c: i64) -> i64 decreases f.count - c {
+  if 0 <= c && c < f.count {
+    if jpeg.about(f, c, 0) == name { c } else { jpeg.named(f, name, c + 1) }
+  } else {
+    -1
+  }
+}
+
+fn jpeg.plan_blocks(
+  plan: Array(i64, 16), at: i64, c: i64, h: i64, k: i64, count: i64
+) -> Array(i64, 16)
+  where 0 <= at && 0 <= k && 1 <= h decreases count - k {
+  if k < count && at < 16 {
+    let x = c + 16 * i64.rem(k, h) + 256 * i64.div(k, h);
+    jpeg.plan_blocks(Array.set(plan, at, x), at + 1, c, h, k + 1, count)
+  } else {
+    plan
+  }
+}
+
+type jpeg.Planned : Own { planned(plan: Array(i64, 16), size: i64, codes: i64, seen: i64) }
+
+// `codes`: four bits for each component, two each for its two codes. `size`: -1 if something is wrong.
+fn jpeg.plan(
+  ref s: Str, i: i64, ref f: jpeg.Frame, left: i64, single: Bool, plan: Array(i64, 16), size: i64,
+  codes: i64, seen: i64
+) -> jpeg.Planned decreases left {
+  if 0 < left {
+    let c = jpeg.named(f, text.byte_at(s, i), 0);
+    let t = text.byte_at(s, i + 1);
+    let bad = c < 0 || i64.and(seen, i64.shl(1, c)) != 0 || i64.and(t, 0xcc) != 0 || size < 0;
+    if bad {
+      jpeg.Planned.planned(plan, -1, codes, seen)
+    } else {
+      let h = if single { 1 } else { jpeg.about(f, c, 1) };
+      let count = if single { 1 } else { h * jpeg.about(f, c, 2) };
+      if 10 < size + count || h < 1 {
+        jpeg.Planned.planned(plan, -1, codes, seen)
+      } else {
+        let plan = jpeg.plan_blocks(plan, size, c, h, 0, count);
+        let two = i64.shr_u(t, 4) + 4 * i64.and(t, 3);
+        jpeg.plan(
+          s, i + 2, f, left - 1, single, plan, size + count, i64.or(codes, i64.shl(two, 4 * c)),
+          i64.or(seen, i64.shl(1, c))
+        )
+      }
+    }
+  } else {
+    jpeg.Planned.planned(plan, size, codes, seen)
+  }
+}
+
+// How far a scan is: the last first number of each component, how many blocks have nothing more, and the next bit.
+type jpeg.Place { place(l0: i64, l1: i64, l2: i64, l3: i64, left: i64, p: i64) }
+
+fn jpeg.last(x: jpeg.Place, c: i64) -> i64 {
+  if c == 0 { x.l0 } else if c == 1 { x.l1 } else { if c == 2 { x.l2 } else { x.l3 } }
+}
+
+fn jpeg.moved(x: jpeg.Place, c: i64, last: i64, p: i64) -> jpeg.Place {
+  jpeg.Place.place(
+    if c == 0 { last } else { x.l0 }, if c == 1 { last } else { x.l1 },
+    if c == 2 { last } else { x.l2 }, if c == 3 { last } else { x.l3 }, x.left, p
+  )
+}
+
+fn jpeg.waits(x: jpeg.Place, left: i64, p: i64) -> jpeg.Place {
+  jpeg.Place.place(x.l0, x.l1, x.l2, x.l3, left, p)
+}
+
+// The numbers `b` of blocks, one block for a baseline picture and all of them for a progressive one, and the samples `out`.
+type jpeg.Work(n: i64, m: i64) : Own { work(b: I16s(n), out: Bytes(m), x: jpeg.Place) }
+
+fn jpeg.clear(ghost n: i64, b: I16s(n), i: i64, left: i64) -> I16s(n)
+  where 0 <= i && 0 <= left && left <= 4 && i <= n - 16 * left decreases left {
+  if 0 < left {
+    jpeg.clear(n, simd32.i16x16.store(b, i, simd32.i16x16.splat(0)), i + 16, left - 1)
+  } else {
+    b
+  }
+}
+
+// One block of a progressive scan.
+fn jpeg.step(
+  ref d: Str, ref t: jpeg.Tables, ref c: jpeg.Scan, k: i64, first: i64, others: i64, ghost n: i64,
+  b: I16s(n), at: i64, x: jpeg.Place
+) -> jpeg.Block(n)
+  where 0 <= at && at <= n - 64 && 0 <= first && first <= 3 && 4 <= others && others <= 7 {
+  let p = x.p;
+  let low = c.low;
+  let from = c.from;
+  let end = c.end;
+  if from == 0 {
+    if c.again {
+      let v = b[at];
+      let b = if jpeg.peek(d, p) < 0 {
+        I16s.set(b, at, jpeg.wrap(i64.or(v, i64.shl(1, low))))
+      } else {
+        b
+      };
+      jpeg.Block.block(b, p + 1, 0)
+    } else {
+      jpeg.first(d, p, t, first, n, b, at, jpeg.last(x, k), low)
+    }
+  } else if from < 1 || 63 < end {
+    jpeg.Block.block(b, -10, 0)
+  } else if c.again {
+    let skip = if 0 < x.left { -2 } else { -1 };
+    if from <= 64 {
+      jpeg.refine(d, p, t, others, n, b, at, from, end, i64.shl(1, low), skip, 0, x.left)
+    } else {
+      jpeg.Block.block(b, -10, 0)
+    }
+  } else {
+    if 0 < x.left {
+      jpeg.Block.block(b, p, x.left - 1)
+    } else {
+      jpeg.others(d, p, t, others, n, b, at, from, end, low)
+    }
+  }
+}
+
+// The blocks from `k` on of the unit at `ux`, `uy`.
+fn jpeg.unit(
+  ref d: Str, ref t: jpeg.Tables, ref f: jpeg.Frame, ref c: jpeg.Scan, k: i64, ux: i64, uy: i64,
+  n: i64, b: I16s(n), m: i64, out: Bytes(m), x: jpeg.Place
+) -> jpeg.Work(n, m)
+  where 0 <= k && 64 <= n decreases c.size - k {
+  if k < c.size && k < 16 && 0 <= x.p {
+    let e = c.plan[k];
+    let i = i64.and(e, 3);
+    let h = if c.single { 1 } else { jpeg.about(f, i, 1) };
+    let v = if c.single { 1 } else { jpeg.about(f, i, 2) };
+    let bx = ux * h + i64.and(i64.shr_u(e, 4), 15);
+    let by = uy * v + i64.and(i64.shr_u(e, 8), 15);
+    let codes = i64.shr_u(c.codes, 4 * i);
+    let first = i64.and(codes, 3);
+    let others = 4 + i64.and(i64.shr_u(codes, 2), 3);
+    if f.progressive {
+      let at = 64 * (jpeg.about(f, i, 12) + by * jpeg.about(f, i, 4) + bx);
+      if 0 <= at && at <= n - 64 {
+        let block(b, p, y) = jpeg.step(d, t, c, i, first, others, n, b, at, x);
+        let x = if c.from == 0 && !c.again { jpeg.moved(x, i, y, p) } else { jpeg.waits(x, y, p) };
+        jpeg.unit(d, t, f, c, k + 1, ux, uy, n, b, m, out, x)
+      } else {
+        jpeg.Work.work(b, out, jpeg.waits(x, 0, -9))
+      }
+    } else {
+      let block(b, p, y) = jpeg.first(d, x.p, t, first, n, b, 0, jpeg.last(x, i), 0);
+      let block(b, p, _) = if 0 <= p {
+        jpeg.others(d, p, t, others, n, b, 0, 1, 63, 0)
+      } else {
+        jpeg.Block.block(b, p, 0)
+      };
+      let stride = jpeg.about(f, i, 9);
+      let to = jpeg.about(f, i, 8) + 8 * by * stride + 8 * bx;
+      if 0 <= to && 0 <= stride && stride <= 0x1000000 && to <= m - 16 - 7 * stride {
+        let q = 64 * i64.and(jpeg.about(f, i, 3), 3);
+        let out = jpeg.samples(n, b, 0, t.quant, q, m, out, to, stride);
+        jpeg.unit(
+          d, t, f, c, k + 1, ux, uy, n, jpeg.clear(n, b, 0, 4), m, out, jpeg.moved(x, i, y, p)
+        )
+      } else {
+        jpeg.Work.work(b, out, jpeg.waits(x, 0, -9))
+      }
+    }
+  } else {
+    jpeg.Work.work(b, out, x)
+  }
+}
+
+// The units of a scan from the unit `u` on, of which `left` come before the next restart.
+type jpeg.Went(n: i64, m: i64) : Own { went(b: I16s(n), out: Bytes(m), next: i64, why: i64) }
+
+fn jpeg.units(
+  ref s: Str, d: Str, next: i64, ref t: jpeg.Tables, ref f: jpeg.Frame, ref c: jpeg.Scan, u: i64,
+  ux: i64, uy: i64, left: i64, n: i64, b: I16s(n), m: i64, out: Bytes(m), x: jpeg.Place
+) -> jpeg.Went(n, m)
+  where 64 <= n && 0 <= u decreases c.all - u {
+  if x.p < 0 {
+    let _ = Str.drop(d);
+    jpeg.Went.went(b, out, next, -x.p)
+  } else if 8 * (Str.len(d) - 16) < x.p {
+    let _ = Str.drop(d);
+    jpeg.Went.went(b, out, next, 2)
+  } else if c.all <= u {
+    let _ = Str.drop(d);
+    jpeg.Went.went(b, out, next, 0)
+  } else if left == 0 {
+    // A marker that says to begin anew, and the bytes behind it.
+    if i64.and(text.byte_at(s, next + 1), 0xf8) == 0xd0 {
+      let segment(d, next) = jpeg.segment(s, next + 2, text.clear(d));
+      let work(b, out, x) = jpeg.unit(
+        d, t, f, c, 0, ux, uy, n, b, m, out, jpeg.Place.place(0, 0, 0, 0, 0, 0)
+      );
+      let end = ux + 1 == c.units;
+      jpeg.units(
+        s, d, next, t, f, c, u + 1, if end { 0 } else { ux + 1 }, if end { uy + 1 } else { uy },
+        t.restart - 1, n, b, m, out, x
+      )
+    } else {
+      let _ = Str.drop(d);
+      jpeg.Went.went(b, out, next, 2)
+    }
+  } else {
+    let work(b, out, x) = jpeg.unit(d, t, f, c, 0, ux, uy, n, b, m, out, x);
+    let end = ux + 1 == c.units;
+    jpeg.units(
+      s, d, next, t, f, c, u + 1, if end { 0 } else { ux + 1 }, if end { uy + 1 } else { uy },
+      left - 1, n, b, m, out, x
+    )
+  }
+}
+
+type jpeg.Seen : Own { some(c: jpeg.Scan, seen: i64), none(why: i64) }
+
+// The header of a scan at `i` with `n` bytes.
+fn jpeg.scan(ref s: Str, i: i64, n: i64, ref f: jpeg.Frame) -> jpeg.Seen {
+  let count = text.byte_at(s, i);
+  if count < 1 || 4 < count || n != 6 + 2 * count {
+    jpeg.Seen.none(10)
+  } else {
+    let single = count == 1;
+    let planned(plan, size, codes, seen) = jpeg.plan(
+      s, i + 1, f, count, single, Array.new(16, 0), 0, 0, 0
+    );
+    let from = text.byte_at(s, i + 1 + 2 * count);
+    let end = text.byte_at(s, i + 2 + 2 * count);
+    let bits = text.byte_at(s, i + 3 + 2 * count);
+    let high = i64.shr_u(bits, 4);
+    let low = i64.and(bits, 15);
+    // A baseline file has all numbers in one scan. In a progressive one the first number comes alone, and the others for one
+    // component at a time.
+    let fits = if f.progressive {
+      (if from == 0 { end == 0 } else { single && from <= end && end <= 63 }) && low <= 13
+        && (high == 0 || high == low + 1)
+    } else {
+      true
+    };
+    if size < 1 || !fits {
+      let _ = Array.drop(plan);
+      jpeg.Seen.none(10)
+    } else {
+      let k = i64.and(plan[0], 3);
+      let units = if single { jpeg.about(f, k, 6) } else { jpeg.units_in(f.width, f.across) };
+      let rows = if single { jpeg.about(f, k, 7) } else { jpeg.units_in(f.height, f.down) };
+      jpeg.Seen.some(
+        jpeg.Scan.scan(plan, size, codes, units, units * rows, single, from, end, low, high != 0),
+        seen
+      )
+    }
+  }
+}
+
+// ----- From samples to pixels -----
+
+// A row of samples as numbers, from place 8 of `r` on: four times itself, or three times itself and the row on its other side.
+fn jpeg.mixed(
+  m: i64, ref a: Bytes(m), near: i64, far: i64, ghost n: i64, r: I16s(n), i: i64, left: i64
+) -> I16s(n)
+  where 0 <= near && 0 <= far && left <= 0x100000 && near <= m - 8 - left && far <= m - 8 - left
+    && 0 <= i && i <= n - 8 - left && m <= 0x100000000000
+    decreases left + 8 {
+  if 0 < left && near <= m - 16 && far <= m - 16 {
+    let x = simd.i16x8.widen_lo(simd.u8x16.load(a, near));
+    let y = simd.i16x8.widen_lo(simd.u8x16.load(a, far));
+    let v = simd.i16x8.add(simd.i16x8.add(x, y), simd.i16x8.shl(x, 1));
+    jpeg.mixed(m, a, near + 8, far + 8, n, simd.i16x8.store(r, i, v), i + 8, left - 8)
+  } else {
+    r
+  }
+}
+
+// Twice as many samples as numbers from `i` on: each is three quarters of its own and a quarter of its neighbour's.
+fn jpeg.twice(
+  ghost n: i64, ref r: I16s(n), i: i64, ghost k: i64, w: Bytes(k), at: i64, left: i64,
+  even: simd.i16x8, odd: simd.i16x8
+) -> Bytes(k)
+  where 1 <= i && left <= 0x100000 && i <= n - 16 - left && 0 <= at && at <= k - 16 - 2 * left
+    decreases left + 8 {
+  if 0 < left {
+    let x = simd.i16x8.load(r, i);
+    let x = simd.i16x8.add(x, simd.i16x8.shl(x, 1));
+    let a = simd.i16x8.shr_u(simd.i16x8.add(simd.i16x8.add(x, simd.i16x8.load(r, i - 1)), even), 4);
+    let b = simd.i16x8.shr_u(simd.i16x8.add(simd.i16x8.add(x, simd.i16x8.load(r, i + 1)), odd), 4);
+    let v = simd.i16x8.or(a, simd.i16x8.shl(b, 8));
+    jpeg.twice(
+      n, r, i + 8, k, simd.u8x16.store(w, at, simd.i16x8.bytes(v)), at + 16, left - 8, even, odd
+    )
+  } else {
+    w
+  }
+}
+
+fn jpeg.quarter(
+  ghost n: i64, ref r: I16s(n), i: i64, ghost k: i64, w: Bytes(k), at: i64, left: i64,
+  half: simd.i16x8
+) -> Bytes(k)
+  where 0 <= i && left <= 0x100000 && i <= n - 8 - left && 0 <= at && at <= k - 16 - left
+    decreases left + 8 {
+  if 0 < left {
+    let v = simd.i16x8.shr_u(simd.i16x8.add(simd.i16x8.load(r, i), half), 2);
+    let w = simd.u8x16.store(w, at, simd.u8x16.narrow(v, v));
+    jpeg.quarter(n, r, i + 8, k, w, at + 8, left - 8, half)
+  } else {
+    w
+  }
+}
+
+fn jpeg.nearest(
+  m: i64, ref a: Bytes(m), from: i64, h: i64, across: i64, ghost k: i64, w: Bytes(k), at: i64,
+  x: i64, width: i64
+) -> Bytes(k)
+  where 0 <= x && 0 <= at && at <= k - width && 1 <= across decreases width - x {
+  if x < width {
+    let i = from + i64.div(x * h, across);
+    let v = if 0 <= i && i < m { i64.and(a[i], 255) } else { 0 };
+    jpeg.nearest(m, a, from, h, across, k, Bytes.set(w, at + x, v), at, x + 1, width)
+  } else {
+    w
+  }
+}
+
+fn jpeg.copy(
+  m: i64, ref a: Bytes(m), from: i64, ghost k: i64, w: Bytes(k), at: i64, left: i64
+) -> Bytes(k)
+  where 0 <= from && left <= 0x100000 && 0 <= at && at <= k - 16 - left decreases left + 16 {
+  if 0 < left && from <= m - 16 {
+    let w = simd.u8x16.store(w, at, simd.u8x16.load(a, from));
+    jpeg.copy(m, a, from + 16, k, w, at + 16, left - 16)
+  } else {
+    w
+  }
+}
+
+// The two buffers for one row: numbers, and for each component `width + 64` samples, then a row of pixels.
+type jpeg.Row(n: i64, k: i64) : Own { row(r: I16s(n), w: Bytes(k)) }
+
+// The samples of component `c` for the row `y` of the picture, as many as it has pixels.
+fn jpeg.raise(
+  ref f: jpeg.Frame, c: i64, y: i64, m: i64, ref a: Bytes(m), width: i64, n: i64, r: I16s(n),
+  k: i64, w: Bytes(k), at: i64
+) -> jpeg.Row(n, k)
+  where 1 <= width && width <= 65535 && n == width + 64 && 0 <= at && at <= k - 64 - width
+    && m <= 0x100000000000 {
+  let h = jpeg.about(f, c, 1);
+  let v = jpeg.about(f, c, 2);
+  let begin = jpeg.about(f, c, 8);
+  let stride = jpeg.about(f, c, 9);
+  let count = jpeg.about(f, c, 10);
+  let rows = jpeg.about(f, c, 11);
+  let twice = 2 * h == f.across;
+  if (h == f.across || twice) && 2 * v == f.down || twice && v == f.down {
+    let mine = if v == f.down { y } else { i64.shr_u(y, 1) };
+    let other = if v == f.down { y } else if i64.and(y, 1) == 0 { mine - 1 } else { mine + 1 };
+    let other = if other < 0 { 0 } else if rows <= other { rows - 1 } else { other };
+    let near = begin + mine * stride;
+    let far = begin + other * stride;
+    if 0 <= near && 0 <= far && 1 <= count && count <= width && near <= m - 8 - count
+      && far <= m - 8 - count {
+      let r = jpeg.mixed(m, a, near, far, n, r, 8, count);
+      if twice {
+        // At both ends a sample is its own neighbour.
+        let first = r[8];
+        let last = r[7 + count];
+        let r = I16s.set(I16s.set(r, 7, first), 8 + count, last);
+        let whole = v == f.down;
+        let even = simd.i16x8.splat(if whole { 4 } else { 8 });
+        let odd = simd.i16x8.splat(if whole { 8 } else { 7 });
+        let half = i64.shr_u(width + 1, 1);
+        let w = jpeg.twice(n, r, 8, k, w, at, image.min(count, half), even, odd);
+        jpeg.Row.row(r, w)
+      } else {
+        let half = simd.i16x8.splat(if i64.and(y, 1) == 0 { 1 } else { 2 });
+        let w = jpeg.quarter(n, r, 8, k, w, at, count, half);
+        jpeg.Row.row(r, w)
+      }
+    } else {
+      jpeg.Row.row(r, w)
+    }
+  } else {
+    let from = begin
+      + (if v == f.down { y } else { i64.div(y * v, image.max(f.down, 1)) }) * stride;
+    let across = image.max(f.across, 1);
+    let w = if h == f.across && 0 <= from {
+      jpeg.copy(m, a, from, k, w, at, width)
+    } else {
+      jpeg.nearest(m, a, from, h, across, k, w, at, 0, width)
+    };
+    jpeg.Row.row(r, w)
+  }
+}
+
+fn jpeg.raise_all(
+  ref f: jpeg.Frame, c: i64, y: i64, m: i64, ref a: Bytes(m), width: i64, n: i64, k: i64,
+  r: jpeg.Row(n, k)
+) -> jpeg.Row(n, k)
+  where 1 <= width && width <= 65535 && n == width + 64 && k == 8 * width + 384 && 0 <= c
+    && m <= 0x100000000000
+    decreases 4 - c {
+  if c < f.count && c < 4 {
+    let row(r, w) = r;
+    let r = jpeg.raise(f, c, y, m, a, width, n, r, k, w, c * (width + 64));
+    jpeg.raise_all(f, c + 1, y, m, a, width, n, k, r)
+  } else {
+    r
+  }
+}
+
+// Eight samples as numbers.
+fn jpeg.eight(ghost k: i64, ref w: Bytes(k), i: i64) -> simd32.i32x8 where 0 <= i && i <= k - 16 {
+  jpeg.wide(simd.i16x8.widen_lo(simd.u8x16.load(w, i)))
+}
+
+fn jpeg.byte(v: simd32.i32x8) -> simd32.i32x8 {
+  simd32.i32x8.max(simd32.i32x8.splat(0), simd32.i32x8.min(v, simd32.i32x8.splat(255)))
+}
+
+// Red, green and blue of brightness and two differences, with 16 bits behind the point: eight pixels at a time.
+fn jpeg.colours(ghost k: i64, w: Bytes(k), i: i64, j: i64, l: i64, at: i64, left: i64) -> Bytes(k)
+  where 0 <= i && 0 <= j && 0 <= l && left <= 65535 && i <= k - 16 - left && j <= k - 16 - left
+    && l <= k - 16 - left && 0 <= at && at <= k - 32 - 4 * left
+    decreases left + 8 {
+  if 0 < left {
+    let y = simd32.i32x8.add(simd32.i32x8.shl(jpeg.eight(k, w, i), 16), simd32.i32x8.splat(32768));
+    let middle = simd32.i32x8.splat(128);
+    let u = simd32.i32x8.sub(jpeg.eight(k, w, j), middle);
+    let v = simd32.i32x8.sub(jpeg.eight(k, w, l), middle);
+    let r = simd32.i32x8.shr_s(simd32.i32x8.add(y, jpeg.times(v, 91881)), 16);
+    let g = simd32.i32x8.add(jpeg.times(u, -22554), jpeg.times(v, -46802));
+    let g = simd32.i32x8.shr_s(simd32.i32x8.add(y, g), 16);
+    let b = simd32.i32x8.shr_s(simd32.i32x8.add(y, jpeg.times(u, 116130)), 16);
+    let p = simd32.i32x8.or(
+      simd32.i32x8.or(jpeg.byte(r), simd32.i32x8.shl(jpeg.byte(g), 8)),
+      simd32.i32x8.or(simd32.i32x8.shl(jpeg.byte(b), 16), simd32.i32x8.splat(-16777216))
+    );
+    let w = simd32.u8x32.store(w, at, simd32.i32x8.bytes(p));
+    jpeg.colours(k, w, i + 8, j + 8, l + 8, at + 32, left - 8)
+  } else {
+    w
+  }
+}
+
+// `kind`: 0 grey, 1 brightness and differences, 2 red, green and blue, 3 the four inks, 4 the same turned over, 5 brightness and
+// differences and black turned over.
+fn jpeg.pixels(
+  ghost k: i64, w: Bytes(k), x: i64, width: i64, step: i64, at: i64, kind: i64
+) -> Bytes(k)
+  where 0 <= x && width <= 65535 && 0 <= step && step <= 65600 && 3 * step <= k - width && 0 <= at
+    && at <= k - 4 * width
+    decreases width - x {
+  if x < width {
+    let a = w[x];
+    let c = if kind == 0 {
+      image.rgb(a, a, a)
+    } else {
+      let b = w[step + x];
+      let c = w[2 * step + x];
+      if kind == 2 {
+        image.rgb(a, b, c)
+      } else {
+        let ink = w[3 * step + x];
+        let light = if kind == 3 { 255 - ink } else { ink };
+        let u = b - 128;
+        let v = c - 128;
+        let r = if kind == 5 {
+          255 - image.byte(i64.shr_s(65536 * a + 91881 * v + 32768, 16))
+        } else {
+          if kind == 3 { 255 - a } else { a }
+        };
+        let g = if kind == 5 {
+          255 - image.byte(i64.shr_s(65536 * a - 22554 * u - 46802 * v + 32768, 16))
+        } else {
+          if kind == 3 { 255 - b } else { b }
+        };
+        let b = if kind == 5 {
+          255 - image.byte(i64.shr_s(65536 * a + 116130 * u + 32768, 16))
+        } else {
+          if kind == 3 { 255 - c } else { c }
+        };
+        image.rgb(
+          i64.div(r * light + 127, 255), i64.div(g * light + 127, 255),
+          i64.div(b * light + 127, 255)
+        )
+      }
+    };
+    jpeg.pixels(k, image.store(w, at + 4 * x, c), x + 1, width, step, at, kind)
+  } else {
+    w
+  }
+}
+
+fn jpeg.rows(
+  ref f: jpeg.Frame, kind: i64, y: i64, m: i64, ref a: Bytes(m), width: i64, n: i64, k: i64,
+  r: jpeg.Row(n, k), size: i64, p: Bytes(size), at: i64
+) -> Bytes(size)
+  where 1 <= width && width <= 65535 && n == width + 64 && k == 8 * width + 384
+    && m <= 0x100000000000 && 0 <= at
+    decreases size - at {
+  if at <= size - 4 * width {
+    let row(r, w) = jpeg.raise_all(f, 0, y, m, a, width, n, k, r);
+    let step = width + 64;
+    let line = 4 * step;
+    let w = if kind == 1 {
+      jpeg.colours(k, w, 0, step, 2 * step, line, width)
+    } else {
+      jpeg.pixels(k, w, 0, width, step, line, kind)
+    };
+    let p = image.bring(w, line, size, p, at, 4 * width);
+    jpeg.rows(f, kind, y + 1, m, a, width, n, k, jpeg.Row.row(r, w), size, p, at + 4 * width)
+  } else {
+    let row(r, w) = r;
+    let _ = I16s.drop(r);
+    let _ = Bytes.drop(w);
+    p
+  }
+}
+
+// The samples of all blocks of component `c` of a progressive picture, from block `i` on.
+fn jpeg.all_samples(
+  ref f: jpeg.Frame, ref q: I16s(256), c: i64, i: i64, n: i64, ref b: I16s(n), m: i64, out: Bytes(m)
+) -> Bytes(m)
+  where 0 <= i && 0 <= c && c < 4 decreases 0x100000000000 - i {
+  let across = jpeg.about(f, c, 4);
+  let stride = jpeg.about(f, c, 9);
+  let count = across * jpeg.about(f, c, 5);
+  if i < count && i < 0x1000000000 && 0 < across {
+    let at = 64 * (jpeg.about(f, c, 12) + i);
+    let to = jpeg.about(f, c, 8) + 8 * stride * i64.div(i, across) + 8 * i64.rem(i, across);
+    if 0 <= at && at <= n - 64 && 0 <= to && 0 <= stride && stride <= 0x1000000
+      && to <= m - 16 - 7 * stride {
+      let out = jpeg.samples(n, b, at, q, 64 * c, m, out, to, stride);
+      jpeg.all_samples(f, q, c, i + 1, n, b, m, out)
+    } else {
+      out
+    }
+  } else {
+    out
+  }
+}
+
+// ----- The file -----
+
+// The next marker from `i` on: its second byte, and where the part behind it begins.
+type jpeg.Marker { marker(kind: i64, i: i64) }
+
+fn jpeg.marker(ref s: Str, i: i64) -> jpeg.Marker where 0 <= i decreases Str.len(s) - i {
+  if Str.len(s) - i < 2 {
+    jpeg.Marker.marker(-2, i)
+  } else {
+    let x = text.byte_at(s, i + 1);
+    if s[i] != 255 {
+      jpeg.Marker.marker(-3, i)
+    } else {
+      if x == 255 { jpeg.marker(s, i + 1) } else { jpeg.Marker.marker(x, i + 2) }
+    }
+  }
+}
+
+// What has been read before the picture itself.
+type jpeg.Begun : Own { some(f: jpeg.Frame, t: jpeg.Tables, i: i64), none(why: i64) }
+
+fn jpeg.fails(t: jpeg.Tables, why: i64) -> jpeg.Begun {
+  let _ = jpeg.free_tables(t);
+  jpeg.Begun.none(why)
+}
+
+// A part that is a table or may be passed over.
+fn jpeg.table(ref s: Str, kind: i64, i: i64, end: i64, t: jpeg.Tables) -> jpeg.Told where 0 <= i {
+  if kind == 0xdb {
+    jpeg.quants(s, i, end, t)
+  } else if kind == 0xc4 {
+    jpeg.codes(s, i, end, t)
+  } else if kind == 0xdd || kind == 0xee && text.matches_at(s, "Adobe", i) && 12 <= end - i {
+    let tables(quant, have, fast, slow, symbols, restart, adobe) = t;
+    let restart = if kind == 0xdd { image.max(0, jpeg.two(s, i)) } else { restart };
+    let adobe = if kind == 0xee { text.byte_at(s, i + 11) } else { adobe };
+    jpeg.Told.told(
+      jpeg.Tables.tables(quant, have, fast, slow, symbols, restart, adobe),
+      if kind == 0xdd && end - i != 2 { 3 } else { 0 }
+    )
+  } else {
+    jpeg.Told.told(t, if 0xe0 <= kind && kind < 0xf0 || kind == 0xfe { 0 } else { 4 })
+  }
+}
+
+// Everything up to the header of the picture.
+fn jpeg.begin(ref s: Str, i: i64, t: jpeg.Tables) -> jpeg.Begun
+  where 0 <= i decreases Str.len(s) - i {
+  let marker(kind, j) = jpeg.marker(s, i);
+  let n = jpeg.two(s, j);
+  if kind < 0 {
+    jpeg.fails(t, -kind)
+  } else if j < i || Str.len(s) - j < 2 || n < 2 || Str.len(s) - j < n {
+    jpeg.fails(t, if n < 2 && 2 <= Str.len(s) - j { 3 } else { 2 })
+  } else if kind == 0xc0 || kind == 0xc1 || kind == 0xc2 {
+    match jpeg.header(s, j + 2, n - 2, kind == 0xc2) {
+      some(f) => jpeg.Begun.some(f, t, j + n),
+      none(why) => jpeg.fails(t, why),
+    }
+  } else {
+    let told(t, why) = jpeg.table(s, kind, j + 2, j + n, t);
+    if why != 0 { jpeg.fails(t, why) } else { jpeg.begin(s, j + n, t) }
+  }
+}
+
+// Whether all that a scan needs is there: the steps of its components, and its codes.
+fn jpeg.ready(ref f: jpeg.Frame, have: i64, ref c: jpeg.Scan, seen: i64, k: i64) -> Bool
+  decreases 4 - k {
+  if 0 <= k && k < 4 {
+    if i64.and(seen, i64.shl(1, k)) == 0 {
+      jpeg.ready(f, have, c, seen, k + 1)
+    } else {
+      let codes = i64.shr_u(c.codes, 4 * k);
+      let quant = i64.and(have, i64.shl(1, jpeg.about(f, k, 3))) != 0;
+      let first = i64.and(have, i64.shl(16, i64.and(codes, 3))) != 0;
+      let others = i64.and(have, i64.shl(256, i64.and(i64.shr_u(codes, 2), 3))) != 0;
+      let first = first || f.progressive && (c.from != 0 || c.again);
+      let others = others || f.progressive && c.from == 0;
+      quant && first && others && jpeg.ready(f, have, c, seen, k + 1)
+    }
+  } else {
+    true
+  }
+}
+
+// What the scans of a progressive picture brought so far, for 64 numbers of each component. `low`: how many bits of a number are still to
+// come, or -1 if it did not come at all. `quant`: the steps, as they were when the first scan of the component began.
+type jpeg.Past : Own { past(low: Array(i64, 256), quant: I16s(256)) }
+
+fn jpeg.all_low(ref low: Array(i64, 256), i: i64, end: i64, x: i64) -> Bool decreases end - i {
+  if i < end { 0 <= i && i < 256 && low[i] == x && jpeg.all_low(low, i + 1, end, x) } else { true }
+}
+
+// Whether a scan with one more bit of numbers finds them as it says, in the components `here`.
+fn jpeg.follows(ref p: jpeg.Past, ref c: jpeg.Scan, here: i64, k: i64) -> Bool
+  where 0 <= k decreases 4 - k {
+  if c.again && k < 4 {
+    let not = i64.and(here, i64.shl(1, k)) == 0;
+    (not || jpeg.all_low(p.low, 64 * k + c.from, 64 * k + c.end + 1, c.low + 1))
+      && jpeg.follows(p, c, here, k + 1)
+  } else {
+    true
+  }
+}
+
+fn jpeg.set_low(low: Array(i64, 256), i: i64, end: i64, x: i64) -> Array(i64, 256)
+  decreases end - i {
+  if i < end && 0 <= i && i < 256 { jpeg.set_low(Array.set(low, i, x), i + 1, end, x) } else { low }
+}
+
+fn jpeg.keep_steps(ref q: I16s(256), base: i64, to: I16s(256), at: i64, k: i64) -> I16s(256)
+  where 0 <= k decreases 64 - k {
+  if k < 64 && 0 <= base && base <= 192 && 0 <= at && at <= 192 {
+    jpeg.keep_steps(q, base, I16s.set(to, at + k, q[base + k]), at, k + 1)
+  } else {
+    to
+  }
+}
+
+// The scan is noted for the components `here`. `old`: those that had one before.
+fn jpeg.noted(
+  p: jpeg.Past, ref f: jpeg.Frame, ref q: I16s(256), ref c: jpeg.Scan, here: i64, old: i64, k: i64
+) -> jpeg.Past
+  where 0 <= k decreases 4 - k {
+  if k < 4 {
+    let bit = i64.shl(1, k);
+    if i64.and(here, bit) == 0 {
+      jpeg.noted(p, f, q, c, here, old, k + 1)
+    } else {
+      let past(low, quant) = p;
+      let low = jpeg.set_low(low, 64 * k + c.from, 64 * k + c.end + 1, c.low);
+      let quant = if i64.and(old, bit) == 0 {
+        jpeg.keep_steps(q, 64 * i64.and(jpeg.about(f, k, 3), 3), quant, 64 * k, 0)
+      } else {
+        quant
+      };
+      jpeg.noted(jpeg.Past.past(low, quant), f, q, c, here, old, k + 1)
+    }
+  } else {
+    p
+  }
+}
+
+type jpeg.Ended(n: i64, m: i64) : Own {
+  ended(t: jpeg.Tables, p: jpeg.Past, b: I16s(n), out: Bytes(m), why: i64),
+}
+
+// The scans and the tables between them, up to the end of the picture. `seen`: the components whose first numbers have come, and 16 times
+// those that had a scan.
+fn jpeg.scans(
+  ref s: Str, i: i64, t: jpeg.Tables, p: jpeg.Past, ref f: jpeg.Frame, seen: i64, n: i64,
+  b: I16s(n), m: i64, out: Bytes(m)
+) -> jpeg.Ended(n, m)
+  where 0 <= i && 64 <= n decreases Str.len(s) - i {
+  let marker(kind, j) = jpeg.marker(s, i);
+  let size = jpeg.two(s, j);
+  if kind == 0xd9 {
+    let all = i64.shl(1, f.count) - 1;
+    jpeg.Ended.ended(t, p, b, out, if i64.and(seen, all) == all { 0 } else { 9 })
+  } else if kind < 0 {
+    jpeg.Ended.ended(t, p, b, out, -kind)
+  } else if j < i || Str.len(s) - j < 2 || size < 2 || Str.len(s) - j < size {
+    jpeg.Ended.ended(t, p, b, out, if size < 2 && 2 <= Str.len(s) - j { 3 } else { 2 })
+  } else if kind == 0xda {
+    match jpeg.scan(s, j + 2, size, f) {
+      none(why) => jpeg.Ended.ended(t, p, b, out, why),
+      some(c, here) => if !jpeg.ready(f, t.have, c, here, 0) {
+        let _ = jpeg.free_scan(c);
+        jpeg.Ended.ended(t, p, b, out, 8)
+      } else if f.progressive && !jpeg.follows(p, c, here, 0) {
+        let _ = jpeg.free_scan(c);
+        jpeg.Ended.ended(t, p, b, out, 10)
+      } else {
+        let p = if f.progressive {
+          jpeg.noted(p, f, t.quant, c, here, i64.shr_u(seen, 4), 0)
+        } else {
+          p
+        };
+        let segment(d, next) = jpeg.segment(s, j + size, "");
+        let left = if t.restart == 0 { -1 } else { t.restart };
+        let x = jpeg.Place.place(0, 0, 0, 0, 0, 0);
+        let went(b, out, next, why) = jpeg.units(
+          s, d, next, t, f, c, 0, 0, 0, left, n, b, m, out, x
+        );
+        let first = if f.progressive && c.from != 0 { 0 } else { here };
+        let seen = i64.or(seen, 16 * here + first);
+        let _ = jpeg.free_scan(c);
+        if why != 0 {
+          jpeg.Ended.ended(t, p, b, out, why)
+        } else if next <= i || Str.len(s) < next {
+          jpeg.Ended.ended(t, p, b, out, 2)
+        } else {
+          jpeg.scans(s, next, t, p, f, seen, n, b, m, out)
+        }
+      },
+    }
+  } else {
+    let told(t, why) = jpeg.table(s, kind, j + 2, j + size, t);
+    if why != 0 {
+      jpeg.Ended.ended(t, p, b, out, why)
+    } else {
+      jpeg.scans(s, j + size, t, p, f, seen, n, b, m, out)
+    }
+  }
+}
+
+type jpeg.Size { size(width: i64, height: i64) }
+
+// How large the picture is, or `none` if that is not to be found.
+fn jpeg.size(ref s: Str) -> option.Option(jpeg.Size) {
+  if !text.starts_with(s, "\xff\xd8") {
+    option.Option.none(jpeg.Size)
+  } else {
+    match jpeg.begin(s, 2, jpeg.new_tables()) {
+      some(f, t, _) => {
+        let r = option.Option.some(jpeg.Size.size(f.width, f.height));
+        let _ = jpeg.free_tables(t);
+        let _ = jpeg.free_frame(f);
+        r
+      },
+      none(why) => option.Option.none(jpeg.Size),
+    }
+  }
+}
+
+// Which colours the components are, as in `jpeg.pixels`.
+fn jpeg.kind(ref f: jpeg.Frame, adobe: i64) -> i64 {
+  if f.count == 1 {
+    0
+  } else if f.count == 3 {
+    let letters = jpeg.about(f, 0, 0) == 'R' && jpeg.about(f, 1, 0) == 'G'
+      && jpeg.about(f, 2, 0) == 'B';
+    if adobe == 0 || adobe < 0 && letters { 2 } else { 1 }
+  } else {
+    if adobe < 0 { 3 } else if adobe == 2 { 5 } else { 4 }
+  }
+}
+
+fn jpeg.finish_samples(
+  ref f: jpeg.Frame, ref q: I16s(256), c: i64, n: i64, ref b: I16s(n), m: i64, out: Bytes(m)
+) -> Bytes(m)
+  where 0 <= c decreases 4 - c {
+  if c < 4 && c < f.count {
+    jpeg.finish_samples(f, q, c + 1, n, b, m, jpeg.all_samples(f, q, c, 0, n, b, m, out))
+  } else {
+    out
+  }
+}
+
+// The picture in a file, if it has no more than `most` pixels.
+fn jpeg.read(ref s: Str, most: i64) -> jpeg.Read(most) {
+  if !text.starts_with(s, "\xff\xd8") {
+    jpeg.Read.bad(jpeg.reason(1))
+  } else {
+    match jpeg.begin(s, 2, jpeg.new_tables()) {
+      none(why) => jpeg.Read.bad(jpeg.reason(why)),
+      some(f, t, i) => {
+        let width = f.width;
+        let height = f.height;
+        let blocks = f.blocks;
+        let bytes = f.bytes;
+        if width < 1 || 65535 < width || height < 1 || 65535 < height || most < width * height {
+          let _ = jpeg.free_tables(t);
+          let _ = jpeg.free_frame(f);
+          jpeg.Read.too_large(most)
+        } else if 8 * Str.len(s) < blocks || blocks < 1 || 0x1000000000 < blocks || bytes < 0
+          || 0xfffffff0000 < bytes || i < 0 {
+          // Each block has a bit at least.
+          let _ = jpeg.free_tables(t);
+          let _ = jpeg.free_frame(f);
+          jpeg.Read.bad(jpeg.reason(2))
+        } else {
+          let n = if f.progressive { 64 * blocks } else { 64 };
+          let m = bytes + 64;
+          let past = jpeg.Past.past(Array.new(256, -1), I16s.new(256, 1));
+          let ended(t, past, b, out, why) = jpeg.scans(
+            s, i, t, past, f, 0, n, I16s.new(n, 0), m, Bytes.new(m, 0)
+          );
+          let out = if f.progressive && why == 0 {
+            jpeg.finish_samples(f, past.quant, 0, n, b, m, out)
+          } else {
+            out
+          };
+          let past(low, quant) = past;
+          let _ = Array.drop(low);
+          let _ = I16s.drop(quant);
+          let _ = I16s.drop(b);
+          let kind = jpeg.kind(f, t.adobe);
+          let _ = jpeg.free_tables(t);
+          if why != 0 {
+            let _ = Bytes.drop(out);
+            let _ = jpeg.free_frame(f);
+            jpeg.Read.bad(jpeg.reason(why))
+          } else {
+            let size = 4 * (width * height);
+            let wide = width + 64;
+            let k = 8 * width + 384;
+            let r = jpeg.Row.row(I16s.new(wide, 0), Bytes.new(k, 0));
+            let p = jpeg.rows(f, kind, 0, m, out, width, wide, k, r, size, Bytes.new(size, 0), 0);
+            let _ = Bytes.drop(out);
+            let _ = jpeg.free_frame(f);
+            jpeg.Read.ok(image.Image.image(width, height, size, p))
+          }
+        }
+      },
+    }
+  }
+}
+
+// ----- Writing -----
+
+// The brightness, or one of the differences, of a row of pixels from `from` on: eight at a time, times the factors, with 16 bits
+// behind the point.
+fn jpeg.plane_row(
+  ghost n: i64, ref a: Bytes(n), from: i64, ghost m: i64, b: Bytes(m), to: i64, left: i64, r: i64,
+  g: i64, c: i64, more: i64
+) -> Bytes(m)
+  where 0 <= from && left <= 0x100000 && from <= n - 32 - 4 * left && 0 <= to && to <= m - 16 - left
+    decreases left + 8 {
+  if 0 < left {
+    let v = simd32.i32x8.of_bytes(simd32.u8x32.load(a, from));
+    let low = simd32.i32x8.splat(255);
+    let x = jpeg.times(simd32.i32x8.and(v, low), r);
+    let y = jpeg.times(simd32.i32x8.and(simd32.i32x8.shr_u(v, 8), low), g);
+    let z = jpeg.times(simd32.i32x8.and(simd32.i32x8.shr_u(v, 16), low), c);
+    let sum = simd32.i32x8.add(
+      simd32.i32x8.add(x, y), simd32.i32x8.add(z, simd32.i32x8.splat(more))
+    );
+    let b = jpeg.put_row(m, b, to, simd32.i32x8.shr_u(sum, 16));
+    jpeg.plane_row(n, a, from + 32, m, b, to + 8, left - 8, r, g, c, more)
+  } else {
+    b
+  }
+}
+
+// The last pixel of a row again and again.
+fn jpeg.widen(ghost n: i64, a: Bytes(n), i: i64, end: i64) -> Bytes(n)
+  where 4 <= i && 0 <= end && end <= n decreases end - i {
+  if i <= end - 4 {
+    let c = image.load(a, i - 4);
+    jpeg.widen(n, image.store(a, i, c), i + 4, end)
+  } else {
+    a
+  }
+}
+
+// `which`: 0 brightness, 1 and 2 the differences. `width` and `height` are a multiple of 8, and rows have 16 bytes more.
+fn jpeg.plane(
+  size: i64, ref p: Bytes(size), pw: i64, ph: i64, width: i64, height: i64, y: i64, line: i64,
+  a: Bytes(line), m: i64, b: Bytes(m), which: i64
+) -> Bytes(m)
+  where 1 <= pw && pw <= 65535 && pw <= width && width <= 65536 && line == 4 * width + 64 && 0 <= y
+    && y <= 0x100000 && height <= 65536 && size <= 0x100000000000
+    decreases height - y {
+  let to = y * (width + 16);
+  let from = 4 * pw * (if y < ph { y } else { ph - 1 });
+  if y < height && 0 <= from && from <= size - 4 * pw && to <= m - 16 - width {
+    let a = image.bring(p, from, line, a, 0, 4 * pw);
+    let a = jpeg.widen(line, a, 4 * pw, 4 * width);
+    let b = if which == 0 {
+      jpeg.plane_row(line, a, 0, m, b, to, width, 19595, 38470, 7471, 32768)
+    } else if which == 1 {
+      jpeg.plane_row(line, a, 0, m, b, to, width, -11059, -21709, 32768, 8421375)
+    } else {
+      jpeg.plane_row(line, a, 0, m, b, to, width, 32768, -27439, -5329, 8421375)
+    };
+    jpeg.plane(size, p, pw, ph, width, height, y + 1, line, a, m, b, which)
+  } else {
+    let _ = Bytes.drop(a);
+    b
+  }
+}
+
+fn jpeg.halve_row(ghost m: i64, b: Bytes(m), from: i64, down: i64, to: i64, left: i64) -> Bytes(m)
+  where 0 <= to && to <= from && from <= down && left <= 0x100000 && down <= m - 16 - 2 * left
+    decreases left + 8 {
+  if 0 < left {
+    let x = simd.i16x8.of_bytes(simd.u8x16.load(b, from));
+    let y = simd.i16x8.of_bytes(simd.u8x16.load(b, down));
+    let low = simd.i16x8.splat(255);
+    let s = simd.i16x8.add(simd.i16x8.and(x, low), simd.i16x8.shr_u(x, 8));
+    let t = simd.i16x8.add(simd.i16x8.and(y, low), simd.i16x8.shr_u(y, 8));
+    // 1 and 2 in turn, so that halves do not all go up.
+    let half = simd.i16x8.of_bytes(simd.i32x4.bytes(simd.i32x4.splat(131073)));
+    let v = simd.i16x8.shr_u(simd.i16x8.add(simd.i16x8.add(s, t), half), 2);
+    let b = simd.u8x16.store(b, to, simd.u8x16.narrow(v, v));
+    jpeg.halve_row(m, b, from + 16, down + 16, to + 8, left - 8)
+  } else {
+    b
+  }
+}
+
+// Half the width and height, in the front of the same buffer: the mean of four samples each.
+fn jpeg.halve(m: i64, b: Bytes(m), width: i64, y: i64, rows: i64) -> Bytes(m)
+  where 1 <= width && width <= 32768 && 0 <= y && rows <= 32768 decreases rows - y {
+  let from = 2 * y * (2 * width + 16);
+  let down = from + 2 * width + 16;
+  if y < rows && down <= m - 16 - 2 * width {
+    jpeg.halve(m, jpeg.halve_row(m, b, from, down, y * (width + 16), width), width, y + 1, rows)
+  } else {
+    b
+  }
+}
+
+// One pass forward over eight columns at once. The first one leaves 2 bits behind the point and the second one takes them away.
+fn jpeg.forth(x: jpeg.Rows, first: Bool) -> jpeg.Rows {
+  let by = if first { 11 } else { 15 };
+  let half = simd32.i32x8.splat(if first { 1024 } else { 16384 });
+  let s0 = simd32.i32x8.add(x.r0, x.r7);
+  let s1 = simd32.i32x8.add(x.r1, x.r6);
+  let s2 = simd32.i32x8.add(x.r2, x.r5);
+  let s3 = simd32.i32x8.add(x.r3, x.r4);
+  let outer = simd32.i32x8.add(s0, s3);
+  let inner = simd32.i32x8.add(s1, s2);
+  let two(y2, y6) = jpeg.even(simd32.i32x8.sub(s0, s3), simd32.i32x8.sub(s1, s2));
+  let four(y1, y3, y5, y7) = jpeg.odd(
+    simd32.i32x8.sub(x.r0, x.r7), simd32.i32x8.sub(x.r1, x.r6), simd32.i32x8.sub(x.r2, x.r5),
+    simd32.i32x8.sub(x.r3, x.r4)
+  );
+  let y0 = simd32.i32x8.shl(simd32.i32x8.add(outer, inner), 13);
+  let y4 = simd32.i32x8.shl(simd32.i32x8.sub(outer, inner), 13);
+  jpeg.Rows.rows(
+    simd32.i32x8.shr_s(simd32.i32x8.add(y0, half), by),
+    simd32.i32x8.shr_s(simd32.i32x8.add(y1, half), by),
+    simd32.i32x8.shr_s(simd32.i32x8.add(y2, half), by),
+    simd32.i32x8.shr_s(simd32.i32x8.add(y3, half), by),
+    simd32.i32x8.shr_s(simd32.i32x8.add(y4, half), by),
+    simd32.i32x8.shr_s(simd32.i32x8.add(y5, half), by),
+    simd32.i32x8.shr_s(simd32.i32x8.add(y6, half), by),
+    simd32.i32x8.shr_s(simd32.i32x8.add(y7, half), by)
+  )
+}
+
+// Eight samples less 128.
+fn jpeg.taken(ghost m: i64, ref b: Bytes(m), i: i64) -> simd32.i32x8 where 0 <= i && i <= m - 16 {
+  simd32.i32x8.sub(jpeg.eight(m, b, i), simd32.i32x8.splat(128))
+}
+
+// Divides eight numbers by their steps, to the nearest, and stores them. `q` has for each step what to multiply by, from 64 on what
+// to add before.
+fn jpeg.put_steps(
+  ghost k: i64, c: I16s(k), at: i64, v: simd32.i32x8, ref q: I32s(256), i: i64
+) -> I16s(k)
+  where 0 <= at && at <= k - 8 && 0 <= i && i <= 184 {
+  let sign = simd32.i32x8.shr_s(v, 31);
+  let far = simd32.i32x8.sub(simd32.i32x8.xor(v, sign), sign);
+  let sum = simd32.i32x8.add(far, simd32.i32x8.load(q, i + 64));
+  let x = simd32.i32x8.shr_u(simd32.i32x8.mul(sum, simd32.i32x8.load(q, i)), 18);
+  let x = simd32.i32x8.sub(simd32.i32x8.xor(x, sign), sign);
+  simd.i16x8.store(c, at, simd.i16x8.narrow(simd32.i32x8.lo(x), simd32.i32x8.hi(x)))
+}
+
+// The numbers of one block of samples, in the order of `jpeg.place`.
+fn jpeg.numbers(
+  ghost m: i64, ref b: Bytes(m), i: i64, stride: i64, ghost k: i64, c: I16s(k), at: i64,
+  ref q: I32s(256), base: i64
+) -> I16s(k)
+  where 0 <= i && 0 <= stride && stride <= 0x1000000 && i <= m - 16 - 7 * stride && 0 <= at
+    && at <= k - 64 && 0 <= base && base <= 128 {
+  let x = jpeg.Rows.rows(
+    jpeg.taken(m, b, i), jpeg.taken(m, b, i + stride), jpeg.taken(m, b, i + 2 * stride),
+    jpeg.taken(m, b, i + 3 * stride), jpeg.taken(m, b, i + 4 * stride),
+    jpeg.taken(m, b, i + 5 * stride), jpeg.taken(m, b, i + 6 * stride),
+    jpeg.taken(m, b, i + 7 * stride)
+  );
+  let y = jpeg.forth(x, true);
+  let z = jpeg.across(
+    jpeg.Eight.eight(
+      jpeg.slim(y.r0), jpeg.slim(y.r1), jpeg.slim(y.r2), jpeg.slim(y.r3), jpeg.slim(y.r4),
+      jpeg.slim(y.r5), jpeg.slim(y.r6), jpeg.slim(y.r7)
+    ),
+  );
+  let x = jpeg.Rows.rows(
+    jpeg.sixteen(z.v0), jpeg.sixteen(z.v1), jpeg.sixteen(z.v2), jpeg.sixteen(z.v3),
+    jpeg.sixteen(z.v4), jpeg.sixteen(z.v5), jpeg.sixteen(z.v6), jpeg.sixteen(z.v7)
+  );
+  let y = jpeg.forth(x, false);
+  let c = jpeg.put_steps(k, c, at, y.r0, q, base);
+  let c = jpeg.put_steps(k, c, at + 8, y.r1, q, base + 8);
+  let c = jpeg.put_steps(k, c, at + 16, y.r2, q, base + 16);
+  let c = jpeg.put_steps(k, c, at + 24, y.r3, q, base + 24);
+  let c = jpeg.put_steps(k, c, at + 32, y.r4, q, base + 32);
+  let c = jpeg.put_steps(k, c, at + 40, y.r5, q, base + 40);
+  let c = jpeg.put_steps(k, c, at + 48, y.r6, q, base + 48);
+  jpeg.put_steps(k, c, at + 56, y.r7, q, base + 56)
+}
+
+// All blocks of a plane, row by row.
+fn jpeg.all_numbers(
+  m: i64, ref b: Bytes(m), width: i64, across: i64, count: i64, i: i64, k: i64, c: I16s(k),
+  first: i64, ref q: I32s(256), base: i64
+) -> I16s(k)
+  where 1 <= across && across <= 8192 && width == 8 * across && 0 <= i && count <= 0x4000000
+    && 0 <= first && first <= 0x400000000 && 0 <= base && base <= 128
+    decreases count - i {
+  let stride = width + 16;
+  let from = 8 * stride * i64.div(i, across) + 8 * i64.rem(i, across);
+  let at = first + 64 * i;
+  if i < count && from <= m - 16 - 7 * stride && at <= k - 64 {
+    let c = jpeg.numbers(m, b, from, stride, k, c, at, q, base);
+    jpeg.all_numbers(m, b, width, across, count, i + 1, k, c, first, q, base)
+  } else {
+    c
+  }
+}
+
+// The steps for the quality 50, in the order of `jpeg.place`: 64 for the brightness and 64 for the differences, as T.81 proposes them in
+// tables K.1 and K.2. What another quality makes of them is what most programs that ask for a number from 1 to 100 do.
+fn jpeg.step_of(i: i64, quality: i64) -> i64 {
+  let x = Str.byte(
+    "\x10\x0c\x0e\x0e\x12\x18\x31\x48\x0b\x0c\x0d\x11\x16\x23\x40\x5c\x0a\x0e\x10\x16\x25\x37\x4e\x5f\x10\x13\x18\x1d\x38\x40\x57\x62\x18\x1a\x28\x33\x44\x51\x67\x70\x28\x3a\x39\x57\x6d\x68\x79\x64\x33\x3c\x45\x50\x67\x71\x78\x67\x3d\x37\x38\x3e\x4d\x5c\x65\x63\x11\x12\x18\x2f\x63\x63\x63\x63\x12\x15\x1a\x42\x63\x63\x63\x63\x18\x1a\x38\x63\x63\x63\x63\x63\x2f\x42\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63\x63",
+    i64.and(i, 127)
+  );
+  let by = if quality < 50 { i64.div(5000, image.max(quality, 1)) } else { 200 - 2 * quality };
+  image.max(1, image.min(255, i64.div(x * by + 50, 100)))
+}
+
+fn jpeg.steps(q: I32s(256), i: i64, quality: i64) -> I32s(256) where 0 <= i decreases 128 - i {
+  if i < 128 {
+    let x = i64.and(jpeg.step_of(i, quality), 255);
+    let at = if i < 64 { i } else { i + 64 };
+    let by = i64.and(i64.div(262143 + 8 * x, 8 * x + (if x == 0 { 1 } else { 0 })), 65535);
+    jpeg.steps(I32s.set(I32s.set(q, at, by), at + 64, 4 * x), i + 1, quality)
+  } else {
+    q
+  }
+}
+
+// Where the symbols of the blocks go. The first time they are counted, the second time their words are written. `counts` and `words`
+// have 320 places for each of four codes: 0 and 1 for first numbers and the others of the brightness, 2 and 3 for the differences.
+// A word is kept as 32 times itself plus its length. `have` bits of `bits` wait to be written.
+type jpeg.Sink : Own {
+  sink(counts: I32s(1280), words: I32s(1280), out: Str, bits: i64, have: i64, writes: Bool),
+}
+
+fn jpeg.free_sink(k: jpeg.Sink) -> Str {
+  let sink(counts, words, out, _, _, _) = k;
+  let _ = I32s.drop(counts);
+  let _ = I32s.drop(words);
+  out
+}
+
+fn jpeg.push_eight(out: Str, x: i64, left: i64) -> Str decreases left {
+  if 0 < left {
+    let b = i64.shr_u(x, 56);
+    let out = text.push_byte(out, b);
+    let out = if b == 255 { text.push_byte(out, 0) } else { out };
+    jpeg.push_eight(out, i64.shl(x, 8), left - 1)
+  } else {
+    out
+  }
+}
+
+// Eight bytes, the highest first, with a zero behind each 255.
+fn jpeg.push_bits(out: Str, x: i64) -> Str {
+  if text.zeros(i64.xor(x, -1)) == 0 {
+    text.push_word(out, text.swapped(x))
+  } else {
+    jpeg.push_eight(out, x, 8)
+  }
+}
+
+// The symbol `x` of the code `h`, and `size` bits `more` behind it.
+fn jpeg.say(k: jpeg.Sink, h: i64, x: i64, more: i64, size: i64) -> jpeg.Sink {
+  let sink(counts, words, out, bits, have, writes) = k;
+  let at = 320 * i64.and(h, 3) + i64.and(x, 255);
+  if writes {
+    let e = words[at];
+    let all = i64.and(e, 31) + size;
+    let x = i64.or(i64.shl(i64.shr_u(e, 5), size), more);
+    if have + all <= 64 {
+      jpeg.Sink.sink(counts, words, out, i64.or(i64.shl(bits, all), x), have + all, writes)
+    } else {
+      let left = have + all - 64;
+      let full = i64.or(i64.shl(bits, all - left), i64.shr_u(x, left));
+      jpeg.Sink.sink(counts, words, jpeg.push_bits(out, full), x, left, writes)
+    }
+  } else {
+    let c = i64.and(counts[at], 0x3fffffff) + 2;
+    jpeg.Sink.sink(I32s.set(counts, at, c), words, out, bits, have, writes)
+  }
+}
+
+// How many bits the number `x` has, without its sign, and the bits that stand for it.
+fn jpeg.bits(x: i64) -> i64 {
+  if x == 0 { 0 } else { i64.and(i64.shr_u(f64.to_bits(f64.from_i64(x)), 52), 2047) - 1022 }
+}
+
+fn jpeg.bits_of(x: i64, size: i64) -> i64 {
+  i64.and(if x < 0 { x - 1 } else { x }, i64.shl(1, size) - 1)
+}
+
+// The numbers of the block at `at` from `k` on, `run` zeros before them.
+fn jpeg.say_others(
+  ghost n: i64, ref c: I16s(n), at: i64, h: i64, k: i64, run: i64, s: jpeg.Sink
+) -> jpeg.Sink
+  where 0 <= at && at <= n - 64 && 0 <= k decreases 80 - k {
+  if k < 64 {
+    let x = c[at + jpeg.place(k)];
+    if x == 0 {
+      jpeg.say_others(n, c, at, h, k + 1, run + 1, s)
+    } else if 15 < run {
+      let s = jpeg.say(s, h, 240, 0, 0);
+      let s = if 31 < run { jpeg.say(s, h, 240, 0, 0) } else { s };
+      let s = if 47 < run { jpeg.say(s, h, 240, 0, 0) } else { s };
+      let size = jpeg.bits(x);
+      let s = jpeg.say(s, h, 16 * i64.and(run, 15) + size, jpeg.bits_of(x, size), size);
+      jpeg.say_others(n, c, at, h, k + 1, 0, s)
+    } else {
+      let size = jpeg.bits(x);
+      let s = jpeg.say(s, h, 16 * run + size, jpeg.bits_of(x, size), size);
+      jpeg.say_others(n, c, at, h, k + 1, 0, s)
+    }
+  } else {
+    if 0 < run { jpeg.say(s, h, 0, 0, 0) } else { s }
+  }
+}
+
+fn jpeg.say_block(n: i64, ref c: I16s(n), at: i64, last: i64, h: i64, s: jpeg.Sink) -> jpeg.Sink {
+  if 0 <= at && at <= n - 64 {
+    let d = c[at] - last;
+    let size = jpeg.bits(d);
+    let s = jpeg.say(s, h, size, jpeg.bits_of(d, size), size);
+    let a = simd.i16x8.with_lane(simd.i16x8.load(c, at), 0, 0);
+    let a = simd.i16x8.or(
+      simd.i16x8.or(a, simd.i16x8.load(c, at + 8)), simd.i16x8.load(c, at + 16)
+    );
+    let b = simd.i16x8.or(simd.i16x8.load(c, at + 24), simd.i16x8.load(c, at + 32));
+    let e = simd.i16x8.or(simd.i16x8.load(c, at + 40), simd.i16x8.load(c, at + 48));
+    let a = simd.i16x8.or(simd.i16x8.or(a, b), simd.i16x8.or(e, simd.i16x8.load(c, at + 56)));
+    if simd.i16x8.bits(simd.i16x8.eq(a, simd.i16x8.splat(0))) == 255 {
+      jpeg.say(s, h + 1, 0, 0, 0)
+    } else {
+      jpeg.say_others(n, c, at, h + 1, 1, 0, s)
+    }
+  } else {
+    s
+  }
+}
+
+fn jpeg.first_of(n: i64, ref c: I16s(n), at: i64) -> i64 {
+  if 0 <= at && at < n { c[at] } else { 0 }
+}
+
+// How the blocks lie: `units` of the smallest unit in a row and `rows` of them, `step` blocks of brightness across and down in
+// each, and where the blocks of the two differences begin; the brightness begins at 0. `grey`: there are no differences.
+type jpeg.Lie { lie(units: i64, rows: i64, step: i64, second: i64, third: i64, grey: Bool) }
+
+// All units in their order from `u` on. `l0` to `l2`: the first number of the last block of each component.
+fn jpeg.say_units(
+  n: i64, ref c: I16s(n), x: jpeg.Lie, u: i64, ux: i64, uy: i64, l0: i64, l1: i64, l2: i64,
+  s: jpeg.Sink
+) -> jpeg.Sink
+  where 0 <= u decreases x.units * x.rows - u {
+  if u < x.units * x.rows {
+    let across = x.units * x.step;
+    let a = 64 * (uy * x.step * across + ux * x.step);
+    let s = jpeg.say_block(n, c, a, l0, 0, s);
+    let last = jpeg.first_of(n, c, a);
+    let down = a + 64 * across;
+    let end = ux + 1 == x.units;
+    let next = if end { 0 } else { ux + 1 };
+    let row = if end { uy + 1 } else { uy };
+    let s = if x.step == 2 {
+      let s = jpeg.say_block(n, c, a + 64, last, 0, s);
+      let s = jpeg.say_block(n, c, down, jpeg.first_of(n, c, a + 64), 0, s);
+      jpeg.say_block(n, c, down + 64, jpeg.first_of(n, c, down), 0, s)
+    } else {
+      s
+    };
+    let last = if x.step == 2 { jpeg.first_of(n, c, down + 64) } else { last };
+    if x.grey {
+      jpeg.say_units(n, c, x, u + 1, next, row, last, 0, 0, s)
+    } else {
+      let i = x.second + 64 * u;
+      let j = x.third + 64 * u;
+      let s = jpeg.say_block(n, c, i, l1, 2, s);
+      let s = jpeg.say_block(n, c, j, l2, 2, s);
+      jpeg.say_units(
+        n, c, x, u + 1, next, row, last, jpeg.first_of(n, c, i), jpeg.first_of(n, c, j), s
+      )
+    }
+  } else {
+    s
+  }
+}
+
+// The counts of the code `h`, and one for a symbol that does not exist: it is the rarest, so it gets the word of ones, which the
+// standard forbids.
+fn jpeg.counts(ref c: I32s(1280), h: i64, i: i64, a: I32s(320)) -> I32s(320)
+  where 0 <= h && h <= 3 && 0 <= i decreases 256 - i {
+  if i < 256 {
+    jpeg.counts(c, h, i + 1, I32s.set(a, i, c[320 * h + i]))
+  } else {
+    I32s.set(a, 256, 1)
+  }
+}
+
+fn jpeg.how_many(ref l: Bytes(320), len: i64, i: i64, n: i64) -> i64
+  where 0 <= i decreases 256 - i {
+  if i < 256 { jpeg.how_many(l, len, i + 1, if l[i] == len { n + 1 } else { n }) } else { n }
+}
+
+fn jpeg.push_counts(out: Str, ref l: Bytes(320), len: i64) -> Str
+  where 1 <= len decreases 17 - len {
+  if len <= 16 {
+    jpeg.push_counts(text.push_byte(out, jpeg.how_many(l, len, 0, 0)), l, len + 1)
+  } else {
+    out
+  }
+}
+
+// The symbols whose words have `len` bits from `i` on, then those with longer ones; `word` is the next word. `words` gets them.
+type jpeg.Listed : Own { listed(out: Str, words: I32s(1280)) }
+
+fn jpeg.list(
+  ref l: Bytes(320), h: i64, len: i64, i: i64, word: i64, out: Str, words: I32s(1280)
+) -> jpeg.Listed
+  where 0 <= h && h <= 3 && 0 <= i && i <= 256 && 1 <= len && len <= 17
+    decreases 257 * (17 - len) + 256 - i {
+  if 16 < len {
+    jpeg.Listed.listed(out, words)
+  } else if 256 <= i {
+    jpeg.list(l, h, len + 1, 0, 2 * word, out, words)
+  } else {
+    if l[i] == len {
+      let x = 32 * i64.and(word, 65535) + i64.and(len, 31);
+      jpeg.list(l, h, len, i + 1, word + 1, text.push_byte(out, i), I32s.set(words, 320 * h + i, x))
+    } else {
+      jpeg.list(l, h, len, i + 1, word, out, words)
+    }
+  }
+}
+
+// A marker, the length and the bytes of a part. `body` is freed.
+fn jpeg.push_part(out: Str, kind: i64, body: Str) -> Str {
+  let n = Str.len(body) + 2;
+  let out = text.push_byte(text.push_byte(out, 255), kind);
+  let out = text.push_byte(text.push_byte(out, i64.shr_u(n, 8)), n);
+  let out = Str.concat(out, body);
+  let _ = Str.drop(body);
+  out
+}
+
+// The table of the code `h` as a part of the file, and its words.
+fn jpeg.push_code(out: Str, h: i64, ref counts: I32s(1280), words: I32s(1280)) -> jpeg.Listed
+  where 0 <= h && h <= 3 {
+  let c = jpeg.counts(counts, h, 0, I32s.new(320, 0));
+  let l = deflate.lengths_for(c, Bytes.new(320, 0), 0, 257, 16);
+  let _ = I32s.drop(c);
+  let body = jpeg.push_counts(text.push_byte("", i64.shr_u(h, 1) + 16 * i64.and(h, 1)), l, 1);
+  let listed(body, words) = jpeg.list(l, h, 1, 0, 0, body, words);
+  let _ = Bytes.drop(l);
+  jpeg.Listed.listed(jpeg.push_part(out, 0xc4, body), words)
+}
+
+fn jpeg.push_steps(out: Str, i: i64, quality: i64, k: i64) -> Str where 0 <= k decreases 64 - k {
+  if k < 64 {
+    let x = jpeg.step_of(64 * i + jpeg.place(k), quality);
+    jpeg.push_steps(text.push_byte(out, x), i, quality, k + 1)
+  } else {
+    out
+  }
+}
+
+fn jpeg.push_two(out: Str, x: i64) -> Str {
+  text.push_byte(text.push_byte(out, i64.shr_u(x, 8)), x)
+}
+
+// Everything up to the codes: the kind of file, the steps, the size.
+fn jpeg.front(width: i64, height: i64, quality: i64, half: Bool, grey: Bool) -> Str {
+  let out = "\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00";
+  let steps = jpeg.push_steps("\x00", 0, quality, 0);
+  let steps = if grey { steps } else { jpeg.push_steps(text.push_byte(steps, 1), 1, quality, 0) };
+  let out = jpeg.push_part(out, 0xdb, steps);
+  let head = jpeg.push_two(jpeg.push_two("\x08", height), width);
+  let head = if grey {
+    Str.concat(head, "\x01\x01\x11\x00")
+  } else if half {
+    Str.concat(head, "\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01")
+  } else {
+    Str.concat(head, "\x03\x01\x11\x00\x02\x11\x01\x03\x11\x01")
+  };
+  jpeg.push_part(out, 0xc0, head)
+}
+
+type jpeg.Made(m: i64, n: i64) : Own { made(b: Bytes(m), c: I16s(n)) }
+
+// One of the two differences, `which` 1 or 2: its samples, then its numbers behind those of the `blocks` of the brightness.
+fn jpeg.difference(
+  ref p: image.Image, w: i64, h: i64, m: i64, b: Bytes(m), half: Bool, units: i64, small: i64,
+  n: i64, c: I16s(n), blocks: i64, ref q: I32s(256), which: i64
+) -> jpeg.Made(m, n)
+  where p.width <= 65535 && p.height <= 65535 && p.width <= w && w <= 65536 && h <= 65536
+    && 1 <= units && units <= 8192 && 0 <= small && small <= 0x4000000 && 0 <= blocks
+    && blocks <= 0x4000000 && 1 <= which && which <= 2
+    && (if half { w == 16 * units } else { w == 8 * units }) {
+  let line = 4 * w + 64;
+  let b = jpeg.plane(
+    p.size, p.pixels, p.width, p.height, w, h, 0, line, Bytes.new(line, 0), m, b, which
+  );
+  let across = 8 * units;
+  let b = if half { jpeg.halve(m, b, across, 0, i64.div(h, 2)) } else { b };
+  let first = 64 * (blocks + (if which == 1 { 0 } else { small }));
+  let c = jpeg.all_numbers(m, b, across, units, small, 0, n, c, first, q, 128);
+  jpeg.Made.made(b, c)
+}
+
+fn jpeg.packed(ref p: image.Image, quality: i64, half: Bool, grey: Bool) -> Str
+  where p.width <= 65535 && p.height <= 65535 {
+  let width = p.width;
+  let height = p.height;
+  let unit = if half { 16 } else { 8 };
+  let units = i64.div(width + unit - 1, unit);
+  let rows = i64.div(height + unit - 1, unit);
+  let w = unit * units;
+  let h = unit * rows;
+  let across = if half { 2 * units } else { units };
+  let down = if half { 2 * rows } else { rows };
+  let blocks = across * down;
+  let small = units * rows;
+  ghost let few: 1 <= units && units <= 8192 && 1 <= rows && rows <= 8192 = auto;
+  ghost let less: 0 <= small && small <= 0x4000000 = auto;
+  ghost let more: 0 <= blocks && blocks <= 0x4000000 = auto;
+  let n = 64 * (blocks + (if grey { 0 } else { 2 * small }));
+  let line = 4 * w + 64;
+  let m = h * (w + 16) + 16;
+  let q = jpeg.steps(I32s.new(256, 0), 0, quality);
+  let b = jpeg.plane(
+    p.size, p.pixels, width, height, w, h, 0, line, Bytes.new(line, 0), m, Bytes.new(m, 0), 0
+  );
+  let c = jpeg.all_numbers(m, b, w, across, blocks, 0, n, I16s.new(n, 0), 0, q, 0);
+  let made(b, c) = if grey {
+    jpeg.Made.made(b, c)
+  } else {
+    let r = jpeg.difference(p, w, h, m, b, half, units, small, n, c, blocks, q, 1);
+    let made(b, c) = r;
+    jpeg.difference(p, w, h, m, b, half, units, small, n, c, blocks, q, 2)
+  };
+  let _ = Bytes.drop(b);
+  let _ = I32s.drop(q);
+  let lie = jpeg.Lie.lie(
+    units, rows, if half { 2 } else { 1 }, 64 * blocks, 64 * (blocks + small), grey
+  );
+  let k = jpeg.Sink.sink(I32s.new(1280, 0), I32s.new(1280, 0), "", 0, 0, false);
+  let sink(counts, words, out, _, _, _) = jpeg.say_units(n, c, lie, 0, 0, 0, 0, 0, 0, k);
+  let _ = Str.drop(out);
+  let out = jpeg.front(width, height, quality, half, grey);
+  let listed(out, words) = jpeg.push_code(out, 0, counts, words);
+  let listed(out, words) = jpeg.push_code(out, 1, counts, words);
+  let listed(out, words) = if grey {
+    jpeg.Listed.listed(jpeg.push_part(out, 0xda, "\x01\x01\x00\x00\x3f\x00"), words)
+  } else {
+    let listed(out, words) = jpeg.push_code(out, 2, counts, words);
+    let listed(out, words) = jpeg.push_code(out, 3, counts, words);
+    let scan = "\x03\x01\x00\x02\x11\x03\x11\x00\x3f\x00";
+    jpeg.Listed.listed(jpeg.push_part(out, 0xda, scan), words)
+  };
+  let k = jpeg.Sink.sink(counts, words, out, 0, 0, true);
+  let sink(counts, words, out, bits, have, _) = jpeg.say_units(n, c, lie, 0, 0, 0, 0, 0, 0, k);
+  let _ = I32s.drop(counts);
+  let _ = I32s.drop(words);
+  let _ = I16s.drop(c);
+  // Ones up to a whole byte.
+  let more = i64.and(-have, 7);
+  let last = i64.or(i64.shl(bits, more), i64.shl(1, more) - 1);
+  let bytes = i64.shr_u(have + more, 3);
+  let out = if have == 0 {
+    out
+  } else {
+    jpeg.push_eight(out, i64.shl(last, 64 - 8 * bytes), bytes)
+  };
+  Str.concat(out, "\xff\xd9")
+}
+
+// A baseline JPEG file. `quality` goes from 1 to 100, and 85 is a good one for photos. With `half` the colours have half the width
+// and height, which makes the file a third smaller. Grey pictures are written as grey. JPEG has no alpha: a picture that lets
+// something through is laid upon white.
+fn jpeg.write(ref p: image.Image, quality: i64, half: Bool) -> Str
+  where p.width <= 65535 && p.height <= 65535 {
+  let quality = image.max(1, image.min(quality, 100));
+  if image.is_opaque(p) {
+    let grey = image.is_grey(p);
+    jpeg.packed(p, quality, half && !grey, grey)
+  } else {
+    let width = p.width;
+    let height = p.height;
+    let q = image.blend(image.new(width, height, 0xffffffff), p, 0, 0, 255);
+    let grey = image.is_grey(q);
+    let r = if q.width <= 65535 && q.height <= 65535 {
+      jpeg.packed(q, quality, half && !grey, grey)
+    } else {
+      ""
+    };
+    let _ = image.free(q);
+    r
+  }
+}

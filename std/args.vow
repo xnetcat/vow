@@ -286,7 +286,9 @@ fn args.right(ref s: args.Spec) -> Str {
 fn args.entry(r: Str, left: Str, right: Str, margin: i64) -> Str {
   let n = args.width(left, 0, 2);
   let r = args.two(args.two(r, "  "), left);
-  let r = if n + 2 <= margin {
+  let r = if Str.len(right) == 0 {
+    r
+  } else if n + 2 <= margin {
     args.spaces(r, margin - n)
   } else {
     args.spaces(Str.push(r, '\n'), margin)
@@ -508,33 +510,86 @@ fn args.is_flag(ref v: vec.Vec(args.Spec), i: i64) -> Bool {
   }
 }
 
+fn args.flag_kind(ref s: args.Spec) -> Bool {
+  match s.kind {
+    flag => true,
+    _ => false,
+  }
+}
+
+// Whether `a` from byte `i` on is `b` from byte `j` on.
+fn args.same_rest(ref a: Str, i: i64, ref b: Str, j: i64) -> Bool
+  where 0 <= i && 0 <= j decreases Str.len(a) - i {
+  if i < Str.len(a) {
+    if j < Str.len(b) { a[i] == b[j] && args.same_rest(a, i + 1, b, j + 1) } else { false }
+  } else {
+    Str.len(b) <= j
+  }
+}
+
+fn args.near_from(ref a: Str, ref b: Str, i: i64) -> Bool where 0 <= i decreases Str.len(a) - i {
+  if i < Str.len(a) && text.byte_at(a, i) == text.byte_at(b, i) {
+    args.near_from(a, b, i + 1)
+  } else if i < 1000000 {
+    let swapped = text.byte_at(a, i) == text.byte_at(b, i + 1)
+      && text.byte_at(a, i + 1) == text.byte_at(b, i);
+    args.same_rest(a, i + 1, b, i + 1) || args.same_rest(a, i + 1, b, i)
+      || args.same_rest(a, i, b, i + 1) || swapped && args.same_rest(a, i + 2, b, i + 2)
+  } else {
+    false
+  }
+}
+
+// Whether `b` is `a` with one letter more, less or other, or with two that changed places: a typing error.
+fn args.is_near(ref a: Str, ref b: Str) -> Bool { 2 < Str.len(a) && args.near_from(a, b, 0) }
+
+// The option that was meant with `name`, as the end of a message, or nothing.
+fn args.meant(ref v: vec.Vec(args.Spec), ref name: Str, i: i64) -> Str
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if !v[i].positional && args.is_near(v[i].name, name) {
+      Str.concat(Str.concat(", did you mean `--", v[i].name), "`?")
+    } else {
+      args.meant(v, name, i + 1)
+    }
+  } else {
+    ""
+  }
+}
+
 // The argument `a`, which begins with `--`.
 fn args.long(ref v: vec.Vec(args.Spec), got: vec.Vec(args.Got), ref a: Str) -> args.Step {
   let end = option.or(text.find_byte(a, '=', 0), Str.len(a));
   let name = text.slice(a, 2, end);
   let i = args.by_name(v, name, 0);
   let help = i < 0 && end == Str.len(a) && Str.eq(name, "help");
+  let meant = if i < 0 { args.meant(v, name, 0) } else { "" };
   let _ = Str.drop(name);
   let shown = text.slice(a, 0, end);
-  if help {
+  if i < 0 && !help {
+    let r = std.append(args.quoted("unknown option ", shown), meant);
+    let _ = Str.drop(shown);
+    args.stop(got, r)
+  } else if help {
+    let _ = Str.drop(meant);
     let _ = Str.drop(shown);
     let _ = vec.free_all(got, args.free_got);
     args.Step.help
-  } else if i < 0 {
-    let r = args.quoted("unknown option ", shown);
-    let _ = Str.drop(shown);
-    args.stop(got, r)
   } else if args.is_flag(v, i) {
+    let _ = Str.drop(meant);
     if end < Str.len(a) {
       args.stop(got, args.two(shown, " takes no value"))
     } else {
       let _ = Str.drop(shown);
       args.Step.next(args.put(got, i, option.Owned.none()))
     }
-  } else if end < Str.len(a) {
-    args.take_at(v, i, got, shown, text.slice(a, end + 1, Str.len(a)))
   } else {
-    args.Step.value(got, i, shown)
+    let _ = Str.drop(meant);
+    if end < Str.len(a) {
+      args.take_at(v, i, got, shown, text.slice(a, end + 1, Str.len(a)))
+    } else {
+      args.Step.value(got, i, shown)
+    }
   }
 }
 

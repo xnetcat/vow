@@ -95,7 +95,7 @@ use crate::told::{self, Told};
 use crate::x86::{self, Asm, Label};
 use crate::x86par::{self, Around, Records, Threads};
 use crate::x86rt::{self, Labels};
-use crate::{foreign, slp, split, vector, x86c, x86mac, BackendError, Options, Vectors};
+use crate::{foreign, slp, split, symbols, vector, x86c, x86mac, BackendError, Options, Vectors};
 use vow_ir::Program;
 
 pub(crate) mod lanes;
@@ -1494,8 +1494,15 @@ impl Gen<'_> {
 
     /// [`Gen::inst`], and what the validator has to know of it.
     fn told_inst(&mut self, i: &Inst, number: u32) {
+        #[cfg(debug_assertions)]
+        let changed = crate::faults::instruction(i);
+        #[cfg(debug_assertions)]
+        let made = changed.as_ref();
+        #[cfg(not(debug_assertions))]
+        let made = Some(i);
         if self.told.is_none() || matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. }) {
-            return self.inst(i, number);
+            made.into_iter().for_each(|i| self.inst(i, number));
+            return;
         }
         if told::only_moves(i) {
             self.inst(i, number);
@@ -1503,7 +1510,7 @@ impl Gen<'_> {
         }
         let (args, results) = self.places(i);
         let from = self.here();
-        self.inst(i, number);
+        made.into_iter().for_each(|i| self.inst(i, number));
         let to = self.here();
         self.told.as_mut().expect("just looked").code(1, (from, to), args, results);
     }
@@ -1748,7 +1755,10 @@ impl Gen<'_> {
                 self.moves(moves, self.alloc.free_at(4 * number + 2));
             }
             Inst::Rt { f, args, ret } => {
-                let moves: Vec<Move> = args.iter().zip(x86rt::SYS_REGS).map(|(a, r)| (Src::R(r), self.home(*a))).collect();
+                let to = x86rt::SYS_REGS;
+                #[cfg(debug_assertions)]
+                let to = crate::faults::args(to, args.len());
+                let moves: Vec<Move> = args.iter().zip(to).map(|(a, r)| (Src::R(r), self.home(*a))).collect();
                 let given = moves.iter().map(|m| m.0).collect();
                 self.moves(moves, self.alloc.free_at(4 * number));
                 let to = match f {
@@ -1757,6 +1767,7 @@ impl Gen<'_> {
                     RtFn::PrintBytes => self.rt.io.print_bytes,
                     RtFn::Fill => self.rt.fill,
                     RtFn::Host(_) => unreachable!("validate_for rejects imports"),
+                    RtFn::Fuel | RtFn::Turn => unreachable!("only made for Wasm"),
                     RtFn::Sys(op) => self.rt.io.sys(*op),
                     RtFn::Thread(r) => self.rt.threads.expect("a program with threads").label(*r),
                 };
@@ -2282,6 +2293,7 @@ pub(crate) fn emit(
 ) -> Result<Vec<u8>, BackendError> {
     let library = options.library.as_ref();
     mopt::start_checks();
+    symbols::restart();
     let uses = validated.uses;
     let mut records = Records::new(program, &validated.layout);
     if mac.is_some() {
@@ -2445,6 +2457,7 @@ pub(crate) fn emit(
             kernels.add(&f, &mut asm);
             let here = origin + asm.code.len() as u64;
             pad(&mut asm, padding(here, 0) as usize);
+            let begin = asm.code.len();
             asm.bind(label.unwrap_or(func_labels[i]));
             let start = origin + asm.code.len() as u64;
             if let (Some(to), None) = (second, label) {
@@ -2457,7 +2470,7 @@ pub(crate) fn emit(
             let vex = (has == Has::Avx2).then(|| (0..f.nv).any(|v| f.class(v) == Class::Quad));
             let tell = options.validate.then_some(&mut told);
             let name = (program.funcs.get(i).map_or("run", |f| &f.name), start);
-            function(
+            let on_stack = function(
                 f,
                 frame,
                 vex,
@@ -2474,6 +2487,7 @@ pub(crate) fn emit(
                 name,
             )
             .map_err(|e| in_func(program, i, e))?;
+            symbols::function(program, i, begin, asm.code.len(), on_stack);
             destroyed |= destroys[i];
         }
         destroys[i] = destroyed;
@@ -2481,7 +2495,7 @@ pub(crate) fn emit(
             return Err(BackendError::limit("the optimised program exceeds the code size limit"));
         }
     }
-    let leaves = kernels.labels();
+    let loops = kernels.routines();
     kernels.emit(&mut asm, origin);
     if uses.foreign {
         x86c::code(&mut asm, program, &module.imports, &func_labels, first_stub, rt.io.quit);
@@ -2494,22 +2508,41 @@ pub(crate) fn emit(
     if options.validate {
         let ends = [rt.fault, rt.io.quit, abort_134];
         let gs = asm.gs();
+        let counts = options.counts;
+        let exits = [(rt.io.quit, None), (abort_134, Some(134))];
+        let leaves: Vec<Label> = loops.iter().map(|l| l.0).collect();
+        let label = |f| match f {
+            RtFn::Print => Some(rt.io.print_i64),
+            RtFn::Grow => Some(rt.grow),
+            RtFn::PrintBytes => Some(rt.io.print_bytes),
+            RtFn::Fill => Some(rt.fill),
+            RtFn::Sys(op) => Some(rt.io.sys(op)),
+            RtFn::Thread(r) => rt.threads.map(|t| t.label(r)),
+            RtFn::Host(_) | RtFn::Fuel | RtFn::Turn => None,
+        };
+        let mut routines = told::routines(label, &x86rt::SYS_REGS, RAX);
+        routines.extend(told::loops(loops));
         let stubs = told::stubs(program, &validated.layout, &X86, first_stub, &func_labels[first_stub..]);
         asm.watch = Some(Box::new(move |at, code| {
             let addresses = |all: &[Label]| all.iter().filter_map(|l| Some(origin + at(*l)?)).collect();
-            told::check(&vow_validate::Image {
-                arch: vow_validate::Arch::X86_64,
-                origin,
-                code,
-                functions: told,
-                ends: addresses(&ends),
-                leaves: addresses(&leaves),
-                stubs: told::placed(stubs, |l| Some(origin + at(l)?)),
-                secret: (None, x86rt::SECRET.into()),
-                secret_words: vow_ir::SECRET_WORDS,
-                memory: HEAP.into(),
-                gs,
-            })
+            told::check(
+                counts,
+                &vow_validate::Image {
+                    arch: vow_validate::Arch::X86_64,
+                    origin,
+                    code,
+                    functions: told,
+                    ends: addresses(&ends),
+                    exits: exits.into_iter().filter_map(|(l, status)| Some((origin + at(l)?, status))).collect(),
+                    routines: told::placed(routines, |l| Some(origin + at(l)?)),
+                    leaves: addresses(&leaves),
+                    stubs: told::placed(stubs, |l| Some(origin + at(l)?)),
+                    secret: (None, x86rt::SECRET.into()),
+                    secret_words: vow_ir::SECRET_WORDS,
+                    memory: HEAP.into(),
+                    gs,
+                },
+            )
         }));
     }
     if let Some(library) = library {
@@ -2591,7 +2624,7 @@ fn function(
     // For the validator: what is known of the functions, and the name and the address of this one.
     tell: Option<&mut Vec<vow_validate::Compiled>>,
     (name, start): (&str, u64),
-) -> Result<(), BackendError> {
+) -> Result<u64, BackendError> {
     let cfg = Cfg::new(&f);
     let mut order = layout(&f, &cfg);
     let freq = freq::frequencies(&f, &cfg, asks);
@@ -2617,7 +2650,7 @@ fn function(
         Inst::Vector { args, .. } => VECTOR_ARGS[..args.len()].iter().fold(vector::x86::CLOBBERS, |m, r| m | 1 << r),
         _ => CALLER_SAVED,
     };
-    let told = tell.is_some().then(|| Told::new(f, &cfg, &X86, name.to_owned()));
+    let told = tell.is_some().then(|| Told::new(f, &cfg, &X86, name.to_owned(), &|k| kernels.number(k)));
     #[allow(unused_mut)]
     let (mut named, mut alloc) = split::allocate(f, &cfg, &order, &freq, frame, &X86, &destroyed);
     #[cfg(debug_assertions)]
@@ -2795,7 +2828,7 @@ fn function(
     destroys[index] = writes & CALLER_SAVED;
     #[cfg(debug_assertions)]
     (destroys[index] = crate::faults::fewer(crate::faults::Fault::Destroyed, destroys[index]));
-    Ok(())
+    Ok(8 * slots)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -3249,19 +3282,24 @@ mod tests {
 
     #[cfg(any(debug_assertions, all(target_os = "linux", target_arch = "x86_64")))]
     fn validates(code: &[u8], functions: Vec<vow_validate::Compiled>) -> Result<(), BackendError> {
-        told::check(&vow_validate::Image {
-            arch: vow_validate::Arch::X86_64,
-            origin: x86::code_address(false),
-            code,
-            functions,
-            ends: Vec::new(),
-            leaves: Vec::new(),
-            stubs: Vec::new(),
-            secret: (None, x86rt::SECRET.into()),
-            secret_words: vow_ir::SECRET_WORDS,
-            memory: HEAP.into(),
-            gs: false,
-        })
+        told::check(
+            None,
+            &vow_validate::Image {
+                arch: vow_validate::Arch::X86_64,
+                origin: x86::code_address(false),
+                code,
+                functions,
+                ends: Vec::new(),
+                exits: Vec::new(),
+                routines: Vec::new(),
+                leaves: Vec::new(),
+                stubs: Vec::new(),
+                secret: (None, x86rt::SECRET.into()),
+                secret_words: vow_ir::SECRET_WORDS,
+                memory: HEAP.into(),
+                gs: false,
+            },
+        )
     }
 
     /// The code of these functions, the first one at the start, and what the validator is told of them.

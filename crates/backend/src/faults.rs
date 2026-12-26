@@ -3,7 +3,7 @@
 //! They are in builds with debug assertions only, and there only when a test asks for one.
 
 use crate::a64low::ArmOp;
-use crate::mir::{Cc, Class, Fun, Inst, Op, Term, V};
+use crate::mir::{Cc, Class, Cond, Fun, Inst, Op, Term, V};
 use crate::ra::{Alloc, Loc, Machine, Set};
 use crate::{ErrorKind, Options, Target};
 use std::cell::Cell;
@@ -47,10 +47,20 @@ pub enum Fault {
     Scale,
     /// A condition between integers is another one: `<=` for `<`, `!=` for `==`.
     Condition,
+    /// An instruction has no code.
+    Nothing,
+    /// It reads its first operand twice, and not the second one.
+    Operand,
+    /// A constant operand is another one.
+    Immediate,
+    /// Of two words that one instruction loads or stores each goes to the place of the other. Only on ARM64.
+    Pair,
+    /// The first two operands of a routine of the runtime change places, and the emitter says that they belong there.
+    Args,
 }
 
 /// Those that are made in programs.
-pub const ALL: [Fault; 16] = [
+pub const ALL: [Fault; 21] = [
     Fault::Register,
     Fault::Slot,
     Fault::Constant,
@@ -67,6 +77,11 @@ pub const ALL: [Fault; 16] = [
     Fault::Address,
     Fault::Scale,
     Fault::Condition,
+    Fault::Nothing,
+    Fault::Operand,
+    Fault::Immediate,
+    Fault::Pair,
+    Fault::Args,
 ];
 
 thread_local! {
@@ -207,6 +222,33 @@ fn split(f: &mut Fun, names: V) {
             }
         }
     }
+}
+
+/// `i` as the emitter should take it for what it is; `None`: not at all.
+pub(crate) fn instruction(i: &Inst) -> Option<Inst> {
+    if crate::told::only_moves(i) || matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. }) {
+        return Some(i.clone());
+    }
+    if here(Fault::Nothing) {
+        return None;
+    }
+    let mut i = i.clone();
+    if let Inst::Bin { a: Op::V(a), b, .. } | Inst::Set { cond: Cond { a: Op::V(a), b, .. }, .. } = &mut i {
+        match b {
+            Op::V(x) if x != a && here(Fault::Operand) => *x = *a,
+            Op::I(k) if *k != 0 && here(Fault::Immediate) => *k ^= 1,
+            _ => {}
+        }
+    }
+    Some(i)
+}
+
+/// The registers `all` for the operands of a routine, or with the first two exchanged.
+pub(crate) fn args<const N: usize>(mut all: [u8; N], count: usize) -> [u8; N] {
+    if count > 1 && here(Fault::Args) {
+        all.swap(0, 1);
+    }
+    all
 }
 
 /// The faults of moves at the same time. `true`: they are to be done as they are here.

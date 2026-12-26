@@ -1,0 +1,191 @@
+import "std/image.vow";
+import "std/option.vow";
+
+// Checks that the picture has these bytes, and frees it.
+fn is(p: image.Image, width: i64, height: i64, ref want: Str) -> Bool {
+  let b = image.bytes(p);
+  let same = image.width(p) == width && image.height(p) == height && Str.eq(b, want);
+  let _ = Str.drop(b);
+  let _ = image.free(p);
+  same
+}
+
+// 1 2 3
+// 4 5 6
+fn six() -> image.Image { image.draw(3, 2, fn(x: i64, y: i64) => image.rgb(0, 0, 1 + x + 3 * y)) }
+
+proc test.colours() -> Bool {
+  let c = image.rgba(300, 128, -5, 7);
+  c == 0xff800007 && image.red(c) == 255 && image.green(c) == 128 && image.blue(c) == 0
+    && image.alpha(c) == 7 && image.rgb(1, 2, 3) == 0x010203ff
+}
+
+proc test.pixels_and_what_is_outside() -> Bool {
+  let p = image.set(image.set(image.new(2, 2, 0x11223344), 1, 0, 0xaabbccdd), 2, 0, 5);
+  let out = image.get(p, 2, 0) == 0 && image.get(p, -1, 0) == 0 && image.get(p, 0, 2) == 0
+    && image.get(p, 0, -1) == 0;
+  let one = image.get(p, 1, 0) == 0xaabbccdd;
+  let same = is(p, 2, 2, "\x11\x22\x33\x44\xaa\xbb\xcc\xdd\x11\x22\x33\x44\x11\x22\x33\x44");
+  out && one && same
+}
+
+proc test.bytes_of_another_length_are_no_picture() -> Bool {
+  let short = match image.of_bytes(1, 2, "1234567") {
+    none => true,
+    some(p) => {
+      image.free(p);
+      false
+    },
+  };
+  let wraps = match image.of_bytes(4294967296, 1073741824, "") {
+    none => true,
+    some(p) => {
+      image.free(p);
+      false
+    },
+  };
+  let right = match image.of_bytes(1, 2, "12345678") {
+    none => false,
+    some(p) => is(p, 1, 2, "12345678"),
+  };
+  short && wraps && right
+}
+
+proc test.turning() -> Bool {
+  let p = six();
+  let right = image.turn_right(p);
+  let left = image.turn_left(p);
+  let over = image.turn_over(p);
+  let mirror = image.mirror(p);
+  let down = image.upside_down(p);
+  let blue = fn(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) => (
+    (((a * 10 + b) * 10 + c) * 10 + d) * 10 + e
+  ) * 10 + f;
+  let r = image.width(right) == 2 && image.height(right) == 3 && image.get(right, 0, 0) == 0x04ff
+    && image.get(right, 1, 0) == 0x01ff && image.get(right, 1, 2) == 0x03ff;
+  let l = image.width(left) == 2 && image.get(left, 0, 0) == 0x03ff
+    && image.get(left, 0, 2) == 0x01ff && image.get(left, 1, 2) == 0x04ff;
+  let o = image.get(over, 0, 0) == 0x06ff && image.get(over, 2, 1) == 0x01ff;
+  let m = image.get(mirror, 0, 0) == 0x03ff && image.get(mirror, 0, 1) == 0x06ff;
+  let d = image.get(down, 0, 0) == 0x04ff && image.get(down, 2, 1) == 0x03ff;
+  image.free(p);
+  image.free(right);
+  image.free(left);
+  image.free(over);
+  image.free(mirror);
+  image.free(down);
+  r && l && o && m && d
+}
+
+proc test.crop_reaches_over_the_edge() -> Bool {
+  let p = six();
+  let a = image.crop(p, 1, 1, 1, 1);
+  let b = image.crop(p, 2, -1, 2, 2);
+  let c = image.crop(p, 3, 0, 1, 1);
+  let far = image.crop(p, 9223372036854775807, -9223372036854775807, 1, 1);
+  image.free(p);
+  let a = is(a, 1, 1, "\x00\x00\x05\xff");
+  let b = is(b, 2, 2, "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x03\xff\x00\x00\x00\x00");
+  let c = is(c, 1, 1, "\x00\x00\x00\x00");
+  let far = is(far, 1, 1, "\x00\x00\x00\x00");
+  a && b && c && far
+}
+
+proc test.blending() -> Bool {
+  let white = image.new(5, 1, 0xffffffff);
+  let half = image.new(4, 1, 0xff000080);
+  let r = image.blend(white, half, 1, 0, 255);
+  let first = image.get(r, 0, 0) == 0xffffffff;
+  let next = image.get(r, 1, 0) == 0xff7f7fff && image.get(r, 4, 0) == 0xff7f7fff;
+  let r = image.blend(r, half, 1, 0, 0);
+  let nothing = image.get(r, 1, 0) == 0xff7f7fff;
+  let r = image.blend(r, half, 9223372036854775807, 0, 255);
+  image.free(r);
+  // Upon nothing the colour stays, and its alpha.
+  let r = image.blend(image.new(4, 1, 0), half, 0, 0, 255);
+  let bare = image.get(r, 3, 0) == 0xff000080;
+  image.free(r);
+  image.free(half);
+  first && next && nothing && bare
+}
+
+// One colour stays one colour in every size, with every filter: the weights make exactly one.
+proc even(f: image.Filter, light: Bool, c: i64) -> Bool {
+  let p = image.new(13, 7, c);
+  let small = if light { image.resize_light(p, 5, 3, f) } else { image.resize(p, 5, 3, f) };
+  let large = if light { image.resize_light(p, 31, 40, f) } else { image.resize(p, 31, 40, f) };
+  let a = image.new(5, 3, c);
+  let b = image.new(31, 40, c);
+  let r = image.equal(small, a) && image.equal(large, b);
+  image.free(p);
+  image.free(small);
+  image.free(large);
+  image.free(a);
+  image.free(b);
+  r
+}
+
+proc test.one_colour_stays() -> Bool {
+  even(image.Filter.box, false, 0x336699ff) && even(image.Filter.triangle, false, 0x000000ff)
+    && even(image.Filter.cubic, false, 0xfffefdff) && even(image.Filter.lanczos, false, 0x807f7eff)
+    && even(image.Filter.lanczos, true, 0x01c8ffff) && even(image.Filter.box, false, 0xffffff80)
+}
+
+proc test.resizing() -> Bool {
+  let p = image.draw(4, 2, fn(x: i64, y: i64) => if x < 2 { 0x000000ff } else { 0xffffffff });
+  let half = image.resize(p, 2, 1, image.Filter.box);
+  let mean = image.resize(p, 1, 1, image.Filter.box);
+  let light = image.resize_light(p, 1, 1, image.Filter.box);
+  let twice = image.resize(half, 4, 2, image.Filter.box);
+  let r = image.get(half, 0, 0) == 0x000000ff && image.get(half, 1, 0) == 0xffffffff
+    && image.get(mean, 0, 0) == 0x7f7f7fff && image.get(light, 0, 0) == 0xbcbcbcff
+    && image.equal(twice, p);
+  image.free(p);
+  image.free(half);
+  image.free(mean);
+  image.free(light);
+  image.free(twice);
+  r
+}
+
+// What is transparent does not lend its colour to its neighbours.
+proc test.transparent_pixels_have_no_colour() -> Bool {
+  let p = image.draw(2, 1, fn(x: i64, y: i64) => if x == 0 { 0xff0000ff } else { 0x00ff0000 });
+  let q = image.resize(p, 1, 1, image.Filter.box);
+  let r = image.get(q, 0, 0) == 0xff00007f;
+  image.free(p);
+  image.free(q);
+  r
+}
+
+proc test.a_long_row_to_one_pixel() -> Bool {
+  let p = image.draw(100000, 1, fn(x: i64, y: i64) => if x < 50000 { 0xff } else { 0xc80000ff });
+  let q = image.resize(p, 1, 3, image.Filter.lanczos);
+  let r = image.get(q, 0, 2) == 0x640000ff;
+  image.free(p);
+  image.free(q);
+  r
+}
+
+fn near(a: f64, b: f64) -> Bool { f64.abs(a -. b) <. 0.001 }
+
+proc test.colour_spaces() -> Bool {
+  let hsl = image.hsl(0xff8000ff);
+  let lab = image.oklab(0xff0000ff);
+  let ycc = image.ycc(0x0000ffff);
+  near(hsl.a, 30.118) && near(hsl.b, 1.0) && near(hsl.c, 0.5) && near(lab.a, 0.62796)
+    && near(lab.b, 0.22486) && near(lab.c, 0.12585) && near(ycc.a, 29.07) && near(ycc.b, 255.5)
+    && image.luma(0xffffffff) == 255 && image.of_oklab(image.oklab(0x4080c0ff), 9) == 0x4080c009
+    && image.of_hsl(image.hsl(0x4080c0ff), 9) == 0x4080c009
+    && image.of_ycc(image.ycc(0x4080c0ff), 9) == 0x4080c009
+}
+
+// The middle one of 17 pixels lies half in each of two. Its place, 8.5 of 8.5, is right on the edge.
+proc test.a_pixel_on_the_edge() -> Bool {
+  let p = image.draw(17, 1, fn(x: i64, y: i64) => if x == 8 { 0xffffffff } else { 0x000000ff });
+  let q = image.resize(p, 2, 1, image.Filter.box);
+  let r = i64.and(image.get(q, 0, 0), 0xff000000) != 0 && image.get(q, 1, 0) == 0x000000ff;
+  image.free(p);
+  image.free(q);
+  r
+}

@@ -532,6 +532,7 @@ fn translated(asm: &mut Asm, uses: &Uses, records: &Records, threads: Option<&Th
         library: false,
         // They are of the runtime, and no graph is behind them.
         validate: false,
+        counts: None,
     };
     let mut rt = a64rt::Runtime::new(&mut code, way, uses, false, records);
     for (op, _) in &operations {

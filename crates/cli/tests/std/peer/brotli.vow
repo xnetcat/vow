@@ -1,0 +1,17 @@
+import "streams.vow";
+import "std/brotli.vow";
+
+// `u`: `a` unpacked, if it has `b` bytes or fewer; `s`: the same as a stream that is fed in pieces of `b` bytes.
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let n = streams.number(b);
+  let r = if text.byte_at(op, 0) == 'u' {
+    streams.shown(n, brotli.decompress(a, n))
+  } else {
+    streams.through(brotli.unpacking(), a, n, brotli.feed, brotli.end, brotli.next, brotli.free)
+  };
+  Str.drop(a);
+  Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

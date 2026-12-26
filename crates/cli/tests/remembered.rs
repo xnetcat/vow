@@ -52,7 +52,7 @@ fn keys_and_programs(path: &str, text: &str) -> Option<Vec<Test>> {
     let names = checked.user_decls.iter().flat_map(|d| d.names()).filter(|n| n.starts_with("test."));
     let one = |n: &vow_core::Name| {
         let program = build_test(&checked, Target::LinuxX86_64, n, (0, 1), &Default::default()).expect("a program");
-        (n.to_string(), contents.key(n, false, ""), program)
+        (n.to_string(), contents.key(n, false, "").ok().map(|u| u.key), program)
     };
     Some(names.map(one).collect())
 }
@@ -548,7 +548,17 @@ fn hashes_do_not_leave_the_library_unseen() {
     // fakes and `md` take an entry by its number, which is the one of its turn. `draw` names its parts and locals by the hash of a
     // text, and `dom` finds the class of a look by one; both only compare them, and who opens one of `HOLDERS` is noticed.
     let ui = ["dom.class", "dom.grown", "draw.each_in", "draw.fill_index", "draw.local", "draw.look_up", "draw.part"];
-    let others = ["fake.env.var", "fake.files.read", "json.of_map", "md.link_node", "md.size_of", "ui.look_up", "ui.plan"];
+    let others = [
+        "fake.crashed",
+        "fake.env.var",
+        "fake.files.read",
+        "fake.files.sync",
+        "json.of_map",
+        "md.link_node",
+        "md.size_of",
+        "ui.look_up",
+        "ui.plan",
+    ];
     // `lru` is a map with a list through its entries. `each` goes along the list, from the entry used last to the oldest. `find` gives the number of an
     // entry, which is that of its turn, and `take` looks for a slot to give it to `table.take`. `put` changes the value of an entry by its number.
     let lru = ["lru.each", "lru.find", "lru.put", "lru.take"];
@@ -558,4 +568,85 @@ fn hashes_do_not_leave_the_library_unseen() {
     let mut seen = [&ui[..], &others[..], &lru[..], &bloom[..]].concat();
     seen.sort_unstable();
     assert_eq!(using.iter().map(String::as_str).collect::<Vec<_>>(), seen);
+}
+
+/// What ran although there was a run before is told with the reason, in the text and in the JSON.
+#[test]
+fn the_reason_why_a_test_runs_is_told() {
+    let dir = TempDir::new("remembered-why");
+    write(&dir, "t.vow", DEEP);
+    write(&dir, "lib.vow", LIB);
+    let told = |args: &[&str]| -> Vec<String> {
+        let out = test_in(&dir, args);
+        out.stdout.lines().filter(|l| l.starts_with("ran again") || l.starts_with("always")).map(String::from).collect()
+    };
+    let json = |args: &[&str]| {
+        let out = test_in(&dir, &[args, &["--json", "t.vow"]].concat());
+        node_json(&out.stdout, "j.tests.map(t => [t.why, ...t.because].join(':')).join()")
+    };
+    assert_eq!(told(&["t.vow"]), [""; 0], "nothing ran before");
+    assert_eq!(told(&["t.vow"]), [""; 0], "nothing ran");
+    assert_eq!(json(&[]), "unchanged,unchanged,unchanged");
+    write(&dir, "lib.vow", &LIB.replace("{ 6 }", "{ 5 }"));
+    assert_eq!(told(&["t.vow"]), ["ran again: test.deep: `lib.one` changed"]);
+    assert_eq!(told(&["t.vow"]), ["ran again: test.deep: the last time it failed"]);
+    assert_eq!(json(&[]), "failed,unchanged,unchanged");
+    write(&dir, "lib.vow", &LIB.replace("{ 6 }", "{ 7 - 1 }"));
+    // It failed the last time, which says more than what changed.
+    assert_eq!(json(&[]), "failed,unchanged,unchanged");
+    write(&dir, "lib.vow", &LIB.replace("{ 6 }", "{ 8 - 2 }"));
+    assert_eq!(json(&[]), "changed:lib.one,unchanged,unchanged");
+    write(&dir, "lib.vow", LIB);
+    test_in(&dir, &["t.vow"]);
+    let conditions = "ran again: test.deep and 2 more: the compiler, the options or the limits are others";
+    assert_eq!(told(&["--no-opt", "t.vow"]), [conditions]);
+    assert_eq!(json(&["--rerun"]), "asked,asked,asked");
+    assert_eq!(json(&["--no-cache"]), "asked,asked,asked");
+    write(&dir, "f.vow", "import \"std/fs.vow\";\nproc test.x() -> Bool { fs.exists(\"f.vow\") }\nproc test.y() -> Bool { true }\n");
+    test_in(&dir, &["f.vow"]);
+    // What is damaged is as good as nothing.
+    for entry in std::fs::read_dir(dir.path("cache").join("runs-1")).expect("entries") {
+        let path = entry.expect("entry").path();
+        let mut bytes = std::fs::read(&path).expect("read");
+        bytes[20] ^= 1;
+        std::fs::write(&path, bytes).expect("write");
+    }
+    write(&dir, "lib.vow", &LIB.replace("{ 6 }", "{ 9 - 3 }"));
+    assert_eq!(json(&[]), "new,unchanged,unchanged");
+    assert_eq!(told(&["f.vow"]), ["always runs: test.x: it reaches read-files"]);
+}
+
+/// The tests of a file share an executable. Each finds what it finds in one of its own: the same files, no arguments, an empty
+/// input, memory that nobody used. How one of them ends is nothing to the others.
+#[test]
+fn tests_that_share_a_program_do_not_meet() {
+    let dir = TempDir::new("remembered-shared");
+    let mut text = String::from(
+        r#"import "std/env.vow";
+import "std/fs.vow";
+import "std/gen.vow";
+proc deep(n: i64) -> i64 { deep(n + 1) + deep(n + 2) }
+proc count(l: text.List, n: i64) -> i64 { match l { nil => n, cons(s, l) => { Str.drop(s); count(l, n + 1) } } }
+proc test.arguments() -> Bool { match env.args() { ok(a) => count(a, 0) == 0, error(_) => false } }
+proc test.number() -> Bool { match fs.list("/dev/fd") { ok(a) => count(a, 0) == 4, error(_) => false } }
+proc test.input() -> Bool { match io.read_stdin() { ok(s) => { let n = Str.len(s); Str.drop(s); n == 0 }, error(_) => false } }
+proc test.wrong() -> Bool { io.print_str("mine\n"); false }
+proc test.overflows() -> Bool { deep(0) == 1 }
+proc test.property(x: i64) -> Bool { x == x }
+proc test.other(x: i64) -> Bool { x < 5 }
+proc deepest(n: i64) -> i64 { n }
+proc two() -> i64 { par let a = deepest(3), b = deepest(4); a + b }
+proc test.threads() -> Bool { two() == 7 }
+"#,
+    );
+    // As many as one choice after the other would nest too deep for.
+    text.extend((0..150).map(|i| format!("proc test.n{i}() -> Bool {{ io.print_i64({i}); {i} >= 0 }}\n")));
+    write(&dir, "t.vow", &text);
+    let out = test_in(&dir, &["t.vow", "--json"]);
+    let look = "j.errors.map(e => e.diagnostics.map(d => d.message)).join() + j.tests.filter(t => !t.name.startsWith('test.n') || t.name == 'test.number').map(t => t.name.slice(5) + '=' + (t.reason ?? 'ok')).join()";
+    let ends = "arguments=ok,number=ok,input=ok,wrong=returned false,overflows=stack overflow,\
+                property=ok,other=returned false,threads=ok";
+    assert_eq!(node_json(&out.stdout, look), ends, "{}", out.stderr);
+    let own = "j.tests.filter(t => t.name.match(/n[0-9]+$/)).every((t, i) => t.ok && t.stdout == i + '\\n') + ',' + j.tests.length";
+    assert_eq!(node_json(&out.stdout, own), "true,158");
 }

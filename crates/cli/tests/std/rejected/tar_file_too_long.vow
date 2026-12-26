@@ -1,0 +1,9 @@
+// expect: E2035
+// More bytes than the header says.
+import "std/tar.vow";
+
+fn archive_of(ref name: archive.Name) -> Str {
+  tar.finish(tar.end_file(tar.data(tar.file(tar.writer(), name, 4, 420, 0), "hello", 5)))
+}
+
+proc main() {}

@@ -1,0 +1,1044 @@
+// Drawing into a picture in memory: boxes with round corners, borders and shadows, paths, and masks such as letters. `import "std/ui/paint.vow";`
+//
+//   let c = paint.canvas(640, 400, look.hex(16777215));
+//   let c = paint.box(c, paint.all(c), paint.Shape.shape(20, 20, 200, 80, 8, 8, 8, 8), look.hex(38400), 100);
+//
+// A canvas is opaque: every function lays something over what is there. A pixel is 4 bytes, blue, green, red and 255, as windows on Linux and macOS
+// take them. Places are whole pixels of the screen; what lies outside of the canvas or of the `clip` is left out. The library is in Vow
+// alone: the same program draws the same picture, byte for byte, on every processor.
+
+import "std/text.vow";
+import "std/vec.vow";
+import "std/math.vow";
+import "std/simd.vow";
+import "std/ui/look.vow";
+
+// A part of the canvas: from `x0`, `y0` up to `x1`, `y1`, which are not in it.
+type paint.Area { area(x0: i64, y0: i64, x1: i64, y1: i64) }
+
+type paint.Canvas : Own { canvas(w: i64, h: i64, n: i64, px: Bytes(n)) }
+
+fn paint.size(w: i64, h: i64) -> i64 { std.max(w, 0) * std.max(h, 0) * 4 }
+
+fn paint.meet(a: paint.Area, b: paint.Area) -> paint.Area {
+  paint.Area.area(
+    std.max(a.x0, b.x0), std.max(a.y0, b.y0), std.min(a.x1, b.x1), std.min(a.y1, b.y1)
+  )
+}
+fn paint.is_empty(a: paint.Area) -> Bool { a.x1 <= a.x0 || a.y1 <= a.y0 }
+// The smallest area with both in it.
+fn paint.join(a: paint.Area, b: paint.Area) -> paint.Area {
+  if paint.is_empty(a) {
+    b
+  } else if paint.is_empty(b) {
+    a
+  } else {
+    paint.Area.area(
+      std.min(a.x0, b.x0), std.min(a.y0, b.y0), std.max(a.x1, b.x1), std.max(a.y1, b.y1)
+    )
+  }
+}
+fn paint.nothing() -> paint.Area { paint.Area.area(0, 0, 0, 0) }
+fn paint.all(ref c: paint.Canvas) -> paint.Area { paint.Area.area(0, 0, c.w, c.h) }
+
+fn paint.drop(c: paint.Canvas) -> Unit { match c { canvas(w, h, n, px) => Bytes.drop(px) } }
+
+// ----- Rows of pixels -----
+
+fn paint.pixel(colour: i64) -> simd.u8x16 {
+  let p = simd.u8x16.splat(255);
+  let r = look.bits(colour, 24, 8);
+  let g = look.bits(colour, 16, 8);
+  let b = look.bits(colour, 8, 8);
+  let p = simd.u8x16.with_lane(simd.u8x16.with_lane(simd.u8x16.with_lane(p, 0, b), 1, g), 2, r);
+  let p = simd.u8x16.with_lane(simd.u8x16.with_lane(simd.u8x16.with_lane(p, 4, b), 5, g), 6, r);
+  let p = simd.u8x16.with_lane(simd.u8x16.with_lane(simd.u8x16.with_lane(p, 8, b), 9, g), 10, r);
+  simd.u8x16.with_lane(simd.u8x16.with_lane(simd.u8x16.with_lane(p, 12, b), 13, g), 14, r)
+}
+
+// `x` of 0 to 255 * 255, divided by 255 and rounded.
+fn paint.over(x: i64) -> i64 {
+  let y = x + 128;
+  i64.shr_u(y + i64.shr_u(y, 8), 8)
+}
+
+// Lays `colour` over the pixel whose first byte is `i`, so much of it as `a` of 255 says.
+fn paint.dot(n: i64, px: Bytes(n), i: i64, colour: i64, a: i64) -> Bytes(n) {
+  if 0 <= i && i <= n - 4 {
+    if a <= 0 {
+      px
+    } else {
+      let mix = fn(old: i64, new: i64) => paint.over(old * (255 - a) + new * a);
+      let b = mix(px[i], look.bits(colour, 8, 8));
+      let g = mix(px[i + 1], look.bits(colour, 16, 8));
+      let r = mix(px[i + 2], look.bits(colour, 24, 8));
+      let px = Bytes.set(px, i, i64.and(b, 255));
+      let px = Bytes.set(px, i + 1, i64.and(g, 255));
+      Bytes.set(px, i + 2, i64.and(r, 255))
+    }
+  } else {
+    px
+  }
+}
+
+// The pixels whose first bytes are from `i` to `end` get `colour`.
+proc paint.solid(n: i64, px: Bytes(n), i: i64, end: i64, colour: i64) -> Bytes(n) {
+  let p = paint.pixel(colour);
+  let end = std.min(end, n);
+  loop (i: i64 = i, px: Bytes(n) = px) -> Bytes(n) {
+    if 0 <= i && i <= n - 16 && i <= end - 16 {
+      continue(i + 16, simd.u8x16.store(px, i, p))
+    } else if 0 <= i && i <= end - 4 {
+      continue(i + 4, paint.dot(n, px, i, colour, 255))
+    } else {
+      break(px)
+    }
+  }
+}
+
+// `old * (255 - a) + new * a`, divided by 255: eight numbers at a time.
+fn paint.mix8(old: simd.i16x8, new: simd.i16x8, a: simd.i16x8) -> simd.i16x8 {
+  let rest = simd.i16x8.sub(simd.i16x8.splat(255), a);
+  let x = simd.i16x8.add(
+    simd.i16x8.add(simd.i16x8.mul(old, rest), simd.i16x8.mul(new, a)), simd.i16x8.splat(128)
+  );
+  simd.i16x8.shr_u(simd.i16x8.add(x, simd.i16x8.shr_u(x, 8)), 8)
+}
+fn paint.mix16(old: simd.u8x16, new: simd.u8x16, a: simd.u8x16) -> simd.u8x16 {
+  simd.u8x16.narrow(
+    paint.mix8(simd.i16x8.widen_lo(old), simd.i16x8.widen_lo(new), simd.i16x8.widen_lo(a)),
+    paint.mix8(simd.i16x8.widen_hi(old), simd.i16x8.widen_hi(new), simd.i16x8.widen_hi(a))
+  )
+}
+
+// The same, but only so much of it as `a` of 255 says.
+proc paint.wash(n: i64, px: Bytes(n), i: i64, end: i64, colour: i64, a: i64) -> Bytes(n) {
+  if 255 <= a {
+    paint.solid(n, px, i, end, colour)
+  } else if a <= 0 {
+    px
+  } else {
+    let p = paint.pixel(colour);
+    let much = simd.u8x16.splat(a);
+    let end = std.min(end, n);
+    loop (i: i64 = i, px: Bytes(n) = px) -> Bytes(n) {
+      if 0 <= i && i <= n - 16 && i <= end - 16 {
+        let old = simd.u8x16.load(px, i);
+        continue(i + 16, simd.u8x16.store(px, i, paint.mix16(old, p, much)))
+      } else if 0 <= i && i <= end - 4 {
+        continue(i + 4, paint.dot(n, px, i, colour, a))
+      } else {
+        break(px)
+      }
+    }
+  }
+}
+
+// ----- A canvas -----
+
+// `colour` everywhere.
+proc paint.canvas(w: i64, h: i64, colour: i64) -> paint.Canvas {
+  let w = std.min(std.max(w, 0), 32768);
+  let h = std.min(std.max(h, 0), 32768);
+  let n = std.max(w * h * 4, 0);
+  paint.Canvas.canvas(w, h, n, paint.solid(n, Bytes.new(n, 255), 0, n, colour))
+}
+
+fn paint.alpha(colour: i64, percent: i64) -> i64 {
+  let a = look.bits(colour, 0, 8);
+  if percent == 100 { a } else { i64.div(a * percent + 50, 100) }
+}
+
+// Fills an area.
+proc paint.fill(c: paint.Canvas, clip: paint.Area, r: paint.Area, colour: i64) -> paint.Canvas {
+  let a = look.bits(colour, 0, 8);
+  let r = paint.meet(paint.meet(r, clip), paint.all(c));
+  if paint.is_empty(r) || a == 0 {
+    c
+  } else {
+    match c {
+      canvas(w, h, n, px) => {
+        let px = loop (y: i64 = r.y0, px: Bytes(n) = px) -> Bytes(n) {
+          if y < r.y1 {
+            let row = y * w;
+            continue(y + 1, paint.wash(n, px, (row + r.x0) * 4, (row + r.x1) * 4, colour, a))
+          } else {
+            break(px)
+          }
+        };
+        paint.Canvas.canvas(w, h, n, px)
+      },
+    }
+  }
+}
+
+// ----- Boxes with round corners -----
+
+// A box in 64ths of a pixel would show soft edges, so boxes stand on whole pixels. The radii are those of the corners from the top left clockwise, in 16ths of a pixel.
+type paint.Shape { shape(x: i64, y: i64, w: i64, h: i64, a: i64, b: i64, c: i64, d: i64) }
+
+fn paint.shape_area(s: paint.Shape) -> paint.Area {
+  paint.Area.area(s.x, s.y, s.x + s.w, s.y + s.h)
+}
+
+// No radius is more than half of the box.
+fn paint.fitted(s: paint.Shape) -> paint.Shape {
+  let most = std.max(std.min(s.w, s.h) * 8, 0);
+  let r = fn(x: i64) => std.max(std.min(x, most), 0);
+  s with { a = r(s.a), b = r(s.b), c = r(s.c), d = r(s.d) }
+}
+
+// How much of the pixel that is `dx`, `dy` 16ths before the centre of a corner lies in the circle with the radius `r`, of 255.
+fn paint.corner(r: i64, dx: i64, dy: i64) -> i64 {
+  let far = f64.sqrt(f64.from_i64(dx * dx + dy * dy));
+  let in = f64.from_i64(r) -. far +. 8.0;
+  if in <=. 0.0 { 0 } else if 16.0 <=. in { 255 } else { f64.to_i64(in *. 15.9375) }
+}
+
+// What the shape covers of the pixel at `x`, `y`, of 255.
+fn paint.covers(s: paint.Shape, x: i64, y: i64) -> i64 {
+  let px = (x - s.x) * 16 + 8;
+  let py = (y - s.y) * 16 + 8;
+  let w = s.w * 16;
+  let h = s.h * 16;
+  if px < 0 || py < 0 || w < px || h < py {
+    0
+  } else {
+    let at = fn(r: i64, dx: i64, dy: i64) => if 0 < dx && 0 < dy {
+      paint.corner(r, dx, dy)
+    } else {
+      255
+    };
+    let left = px * 2 < w;
+    let top = py * 2 < h;
+    if left && top {
+      at(s.a, s.a - px, s.a - py)
+    } else if top {
+      at(s.b, px - w + s.b, s.b - py)
+    } else if left {
+      at(s.d, s.d - px, py - h + s.d)
+    } else {
+      at(s.c, px - w + s.c, py - h + s.c)
+    }
+  }
+}
+
+// How many pixels at the left and at the right of the row `y` lie in the squares of the corners.
+fn paint.round_left(s: paint.Shape, y: i64) -> i64 {
+  let py = (y - s.y) * 16 + 8;
+  let r = if py < s.a { s.a } else if s.h * 16 - s.d < py { s.d } else { 0 };
+  i64.shr_u(r + 15, 4)
+}
+fn paint.round_right(s: paint.Shape, y: i64) -> i64 {
+  let py = (y - s.y) * 16 + 8;
+  let r = if py < s.b { s.b } else if s.h * 16 - s.c < py { s.c } else { 0 };
+  i64.shr_u(r + 15, 4)
+}
+
+// The pixels from `x` to `to` of row `y`, one by one, without what `hole` covers.
+proc paint.curved(
+  n: i64, px: Bytes(n), w: i64, s: paint.Shape, hole: paint.Shape, y: i64, x: i64, to: i64,
+  colour: i64, a: i64
+) -> Bytes(n) {
+  loop (x: i64 = x, px: Bytes(n) = px) -> Bytes(n) {
+    if x < to {
+      let much = std.max(paint.covers(s, x, y) - paint.covers(hole, x, y), 0);
+      let much = if a == 255 { much } else { paint.over(much * a) };
+      continue(x + 1, paint.dot(n, px, (y * w + x) * 4, colour, much))
+    } else {
+      break(px)
+    }
+  }
+}
+
+fn paint.no_shape() -> paint.Shape { paint.Shape.shape(0, 0, -1, -1, 0, 0, 0, 0) }
+
+// Fills a box with round corners. `percent`: how much of the colour covers what is below.
+proc paint.box(
+  c: paint.Canvas, clip: paint.Area, s: paint.Shape, colour: i64, percent: i64
+) -> paint.Canvas {
+  let s = paint.fitted(s);
+  let a = paint.alpha(colour, percent);
+  let r = paint.meet(paint.meet(paint.shape_area(s), clip), paint.all(c));
+  if paint.is_empty(r) || a == 0 {
+    c
+  } else {
+    match c {
+      canvas(w, h, n, px) => {
+        let px = loop (y: i64 = r.y0, px: Bytes(n) = px) -> Bytes(n) {
+          if y < r.y1 {
+            let left = std.min(std.max(s.x + paint.round_left(s, y), r.x0), r.x1);
+            let right = std.max(std.min(s.x + s.w - paint.round_right(s, y), r.x1), left);
+            let px = paint.curved(n, px, w, s, paint.no_shape(), y, r.x0, left, colour, a);
+            let px = paint.wash(n, px, (y * w + left) * 4, (y * w + right) * 4, colour, a);
+            continue(y + 1, paint.curved(n, px, w, s, paint.no_shape(), y, right, r.x1, colour, a))
+          } else {
+            break(px)
+          }
+        };
+        paint.Canvas.canvas(w, h, n, px)
+      },
+    }
+  }
+}
+
+// A border on the inner side of the box, so many pixels wide at the top, right, bottom and left.
+proc paint.border(
+  c: paint.Canvas, clip: paint.Area, s: paint.Shape, top: i64, right: i64, bottom: i64, left: i64,
+  colour: i64, percent: i64
+) -> paint.Canvas {
+  let s = paint.fitted(s);
+  let a = paint.alpha(colour, percent);
+  let r = paint.meet(paint.meet(paint.shape_area(s), clip), paint.all(c));
+  if paint.is_empty(r) || a == 0 || (top <= 0 && right <= 0 && bottom <= 0 && left <= 0) {
+    c
+  } else {
+    let less = fn(r: i64, a: i64, b: i64) => std.max(r - 16 * std.min(a, b), 0);
+    let hole = paint.Shape.shape(
+      s.x + left, s.y + top, s.w - left - right, s.h - top - bottom, less(s.a, top, left),
+      less(s.b, top, right), less(s.c, bottom, right), less(s.d, bottom, left)
+    );
+    match c {
+      canvas(w, h, n, px) => {
+        let px = loop (y: i64 = r.y0, px: Bytes(n) = px) -> Bytes(n) {
+          if y < r.y1 {
+            let whole = y < hole.y || hole.y + hole.h <= y;
+            let near = std.max(
+              paint.round_left(s, y), std.max(left, left + paint.round_left(hole, y))
+            );
+            let far = std.max(
+              paint.round_right(s, y), std.max(right, right + paint.round_right(hole, y))
+            );
+            let l = std.min(std.max(s.x + near, r.x0), r.x1);
+            let e = std.max(std.min(s.x + s.w - far, r.x1), l);
+            let px = paint.curved(n, px, w, s, hole, y, r.x0, l, colour, a);
+            let px = if whole {
+              paint.wash(n, px, (y * w + l) * 4, (y * w + e) * 4, colour, a)
+            } else {
+              px
+            };
+            continue(y + 1, paint.curved(n, px, w, s, hole, y, e, r.x1, colour, a))
+          } else {
+            break(px)
+          }
+        };
+        paint.Canvas.canvas(w, h, n, px)
+      },
+    }
+  }
+}
+
+// ----- Shadows -----
+
+// The part of a bell curve that lies left of `x`, which is measured in its widths: an approximation that is off by less than 0.0005.
+fn paint.bell(x: f64) -> f64 {
+  let z = f64.abs(x) *. 0.7071067811865476;
+  let p = 1.0 +. z *. (0.278393 +. z *. (0.230389 +. z *. (0.000972 +. z *. 0.078108)));
+  let q = p *. p;
+  let rest = 0.5 /. (q *. q);
+  if x <. 0.0 { rest } else { 1.0 -. rest }
+}
+
+// How dark the shadow of a line from `a` to `b` is at `x`.
+fn paint.softened(x: f64, a: f64, b: f64, wide: f64) -> f64 {
+  paint.bell((x -. a) /. wide) -. paint.bell((x -. b) /. wide)
+}
+
+fn paint.shade(x: i64, x0: f64, x1: f64, wide: f64, v: f64, a: i64) -> i64 {
+  let u = paint.softened(f64.from_i64(x) +. 0.5, x0, x1, wide);
+  f64.to_i64(u *. v *. f64.from_i64(a) +. 0.5)
+}
+
+// The pixels of a shadow from `x` to `end` in row `y`, without those that the shape `s` covers.
+proc paint.shadow_edge(
+  n: i64, px: Bytes(n), w: i64, s: paint.Shape, y: i64, x: i64, end: i64, x0: f64, x1: f64,
+  wide: f64, v: f64, a: i64, colour: i64
+) -> Bytes(n) {
+  let below = s.y <= y && y < s.y + s.h;
+  let begin = s.x + (if below { paint.round_left(s, y) } else { 0 });
+  let over = s.x + s.w - (if below { paint.round_right(s, y) } else { 0 });
+  loop (x: i64 = x, px: Bytes(n) = px) -> Bytes(n) {
+    if x < end {
+      if below && begin <= x && x < over {
+        continue(over, px)
+      } else {
+        let m = paint.shade(x, x0, x1, wide, v, a);
+        let m = if below { paint.over(m * (255 - paint.covers(s, x, y))) } else { m };
+        continue(x + 1, paint.dot(n, px, (y * w + x) * 4, colour, m))
+      }
+    } else {
+      break(px)
+    }
+  }
+}
+
+// The shadow of the shape, softened by `blur` pixels as `box-shadow` in CSS is and moved down by `down`. What lies below the shape itself is left out: it is painted over.
+proc paint.shadow(
+  c: paint.Canvas, clip: paint.Area, s: paint.Shape, down: i64, blur: i64, colour: i64, percent: i64
+) -> paint.Canvas {
+  let s = paint.fitted(s);
+  let a = paint.alpha(colour, percent);
+  let t = s with { y = s.y + down };
+  let r = paint.meet(
+    paint.meet(
+      paint.Area.area(t.x - blur * 2, t.y - blur * 2, t.x + t.w + blur * 2, t.y + t.h + blur * 2),
+      clip
+    ),
+    paint.all(c)
+  );
+  if paint.is_empty(r) || a == 0 || blur <= 0 {
+    c
+  } else {
+    let wide = f64.from_i64(blur) *. 0.5;
+    let x0 = f64.from_i64(t.x);
+    let x1 = f64.from_i64(t.x + t.w);
+    let y0 = f64.from_i64(t.y);
+    let y1 = f64.from_i64(t.y + t.h);
+    // Round corners make a shadow a little smaller there: as if the box ended earlier in the rows near its ends.
+    let round = f64.from_i64(std.min(std.min(s.a, s.b), std.min(s.c, s.d))) *. 0.0625;
+    let deep = i64.shr_u(std.min(std.min(s.a, s.b), std.min(s.c, s.d)), 4) + blur * 2;
+    match c {
+      canvas(w, h, n, px) => {
+        let px = loop (y: i64 = r.y0, px: Bytes(n) = px) -> Bytes(n) {
+          if y < r.y1 {
+            let fy = f64.from_i64(y) +. 0.5;
+            let v = paint.softened(fy, y0, y1, wide);
+            let near = f64.min(f64.max(fy -. y0, 0.0), f64.max(y1 -. fy, 0.0));
+            let in = if near <. round {
+              let q = round -. near;
+              round -. f64.sqrt(f64.max(round *. round -. q *. q, 0.0))
+            } else {
+              0.0
+            };
+            let below = s.y <= y && y < s.y + s.h;
+            // The middle of a row is as dark everywhere.
+            let from = std.min(std.max(t.x + deep, r.x0), r.x1);
+            let to = std.max(std.min(t.x + t.w - deep, r.x1), from);
+            let px = paint.shadow_edge(
+              n, px, w, s, y, r.x0, from, x0 +. in, x1 -. in, wide, v, a, colour
+            );
+            let px = if below || to <= from {
+              px
+            } else {
+              paint.wash(
+                n, px, (y * w + from) * 4, (y * w + to) * 4, colour,
+                paint.shade(from, x0 +. in, x1 -. in, wide, v, a)
+              )
+            };
+            continue(
+              y + 1,
+              paint.shadow_edge(n, px, w, s, y, to, r.x1, x0 +. in, x1 -. in, wide, v, a, colour)
+            )
+          } else {
+            break(px)
+          }
+        };
+        paint.Canvas.canvas(w, h, n, px)
+      },
+    }
+  }
+}
+
+// ----- Masks -----
+
+// How much of each pixel something covers: `w * h` bytes, 255 for all of it. `x`, `y`: where its corner is from the place where it is drawn.
+type paint.Mask : Own { mask(w: i64, h: i64, x: i64, y: i64, n: i64, px: Bytes(n)) }
+
+fn paint.new_mask(x: i64, y: i64, w: i64, h: i64) -> paint.Mask {
+  let w = std.min(std.max(w, 0), 16384);
+  let h = std.min(std.max(h, 0), 16384);
+  let n = std.max(w * h, 0);
+  paint.Mask.mask(w, h, x, y, n, Bytes.new(n, 0))
+}
+fn paint.free_mask(m: paint.Mask) -> Unit { match m { mask(w, h, x, y, n, px) => Bytes.drop(px) } }
+
+fn paint.four(v: simd.u8x16, k: i64, x: i64) -> simd.u8x16 where 0 <= k, k < 13 {
+  let v = simd.u8x16.with_lane(simd.u8x16.with_lane(v, k, x), k + 1, x);
+  simd.u8x16.with_lane(simd.u8x16.with_lane(v, k + 2, x), k + 3, x)
+}
+// Takes four bytes of a mask, each four times.
+fn paint.spread() -> simd.u8x16 {
+  paint.four(paint.four(paint.four(simd.u8x16.splat(0), 4, 1), 8, 2), 12, 3)
+}
+
+// Lays `colour` over the pixels from byte `i` on, as much as the `many` bytes of `m` from `j` on say, times `a` of 255.
+proc paint.tint(
+  n: i64, px: Bytes(n), i: i64, k: i64, ref m: Bytes(k), j: i64, many: i64, colour: i64, a: i64
+) -> Bytes(n) {
+  let p = paint.pixel(colour);
+  let spread = paint.spread();
+  let much = simd.i16x8.splat(a);
+  loop (t: i64 = 0, px: Bytes(n) = px) -> Bytes(n) {
+    let at = i + t * 4;
+    let q = j + t;
+    if t <= many - 4 && 0 <= at && at <= n - 16 && 0 <= q && q <= k - 4 {
+      let m4 = i64.or(
+        i64.or(m[q], i64.shl(m[q + 1], 8)), i64.or(i64.shl(m[q + 2], 16), i64.shl(m[q + 3], 24))
+      );
+      if m4 == 0 {
+        continue(t + 4, px)
+      } else {
+        let v = simd.i64x2.bytes(simd.i64x2.splat(m4));
+        let v = simd.u8x16.shuffle(v, spread);
+        let v = if a == 255 {
+          v
+        } else {
+          let part = fn(x: simd.i16x8) => {
+            let y = simd.i16x8.add(simd.i16x8.mul(x, much), simd.i16x8.splat(128));
+            simd.i16x8.shr_u(simd.i16x8.add(y, simd.i16x8.shr_u(y, 8)), 8)
+          };
+          simd.u8x16.narrow(part(simd.i16x8.widen_lo(v)), part(simd.i16x8.widen_hi(v)))
+        };
+        let old = simd.u8x16.load(px, at);
+        continue(t + 4, simd.u8x16.store(px, at, paint.mix16(old, p, v)))
+      }
+    } else if t < many && 0 <= q && q < k {
+      let x = if a == 255 { m[q] } else { paint.over(m[q] * a) };
+      continue(t + 1, paint.dot(n, px, at, colour, x))
+    } else {
+      break(px)
+    }
+  }
+}
+
+// Lays `colour` over the canvas as much as a part of a mask says: `mw` by `mh` bytes of `m` from `from` on, whose corner comes to `x`, `y`.
+proc paint.stamp(
+  c: paint.Canvas, clip: paint.Area, k: i64, ref m: Bytes(k), from: i64, mw: i64, mh: i64, x: i64,
+  y: i64, colour: i64, percent: i64
+) -> paint.Canvas {
+  let a = paint.alpha(colour, percent);
+  let r = paint.meet(paint.meet(paint.Area.area(x, y, x + mw, y + mh), clip), paint.all(c));
+  if paint.is_empty(r) || a == 0 {
+    c
+  } else {
+    match c {
+      canvas(w, h, n, px) => {
+        let px = loop (v: i64 = r.y0, px: Bytes(n) = px) -> Bytes(n) {
+          if v < r.y1 {
+            let j = from + (v - y) * mw + r.x0 - x;
+            continue(v + 1, paint.tint(n, px, (v * w + r.x0) * 4, k, m, j, r.x1 - r.x0, colour, a))
+          } else {
+            break(px)
+          }
+        };
+        paint.Canvas.canvas(w, h, n, px)
+      },
+    }
+  }
+}
+
+// ----- Paths -----
+
+// Straight pieces of a path, in pixels: from `x0`, `y0` to `x1`, `y1`.
+type paint.Edge { edge(x0: f64, y0: f64, x1: f64, y1: f64) }
+
+type paint.Path : Own { path(edges: vec.Vec(paint.Edge), x: f64, y: f64, x0: f64, y0: f64) }
+
+fn paint.path() -> paint.Path { paint.Path.path(vec.new(), 0.0, 0.0, 0.0, 0.0) }
+fn paint.free_path(p: paint.Path) -> Unit {
+  match p { path(edges, x, y, x0, y0) => vec.drop(edges) }
+}
+
+// Begins at another place; a line; and one back to where it began.
+fn paint.go(p: paint.Path, x: f64, y: f64) -> paint.Path { p with { x = x, y = y, x0 = x, y0 = y } }
+fn paint.line(p: paint.Path, x: f64, y: f64) -> paint.Path {
+  p with { edges = vec.push(p.edges, paint.Edge.edge(p.x, p.y, x, y)), x = x, y = y }
+}
+fn paint.shut(p: paint.Path) -> paint.Path {
+  if p.x ==. p.x0 && p.y ==. p.y0 { p } else { paint.line(p, p.x0, p.y0) }
+}
+
+// How many straight pieces a curve needs whose control points lie `far` pixels beside the straight line: none is more than a fortieth of a pixel off.
+fn paint.pieces(far: f64) -> i64 {
+  let n = f64.to_i64(f64.min(f64.sqrt(far *. 12.0), 60.0)) + 1;
+  std.min(std.max(n, 1), 60)
+}
+
+proc paint.bend(p: paint.Path, x1: f64, y1: f64, x2: f64, y2: f64) -> paint.Path {
+  let x0 = p.x;
+  let y0 = p.y;
+  let far = f64.abs(x0 -. 2.0 *. x1 +. x2) +. f64.abs(y0 -. 2.0 *. y1 +. y2);
+  let n = paint.pieces(far);
+  loop (p: paint.Path = p, i: i64 = 1) -> paint.Path {
+    if i < n {
+      let t = f64.from_i64(i) /. f64.from_i64(n);
+      let u = 1.0 -. t;
+      let at = fn(a: f64, b: f64, c: f64) => u *. u *. a +. 2.0 *. u *. t *. b +. t *. t *. c;
+      continue(paint.line(p, at(x0, x1, x2), at(y0, y1, y2)), i + 1)
+    } else {
+      break(paint.line(p, x2, y2))
+    }
+  }
+}
+
+proc paint.curve(
+  p: paint.Path, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64
+) -> paint.Path {
+  let x0 = p.x;
+  let y0 = p.y;
+  let far = f64.max(
+    f64.abs(x0 -. 2.0 *. x1 +. x2) +. f64.abs(y0 -. 2.0 *. y1 +. y2),
+    f64.abs(x1 -. 2.0 *. x2 +. x3) +. f64.abs(y1 -. 2.0 *. y2 +. y3)
+  );
+  let n = paint.pieces(far *. 3.0);
+  loop (p: paint.Path = p, i: i64 = 1) -> paint.Path {
+    if i < n {
+      let t = f64.from_i64(i) /. f64.from_i64(n);
+      let u = 1.0 -. t;
+      let at = fn(a: f64, b: f64, c: f64, d: f64) => u *. u *. (u *. a +. 3.0 *. t *. b)
+        +. t *. t *. (3.0 *. u *. c +. t *. d);
+      continue(paint.line(p, at(x0, x1, x2, x3), at(y0, y1, y2, y3)), i + 1)
+    } else {
+      break(paint.line(p, x3, y3))
+    }
+  }
+}
+
+type paint.Number { number(x: f64, next: i64) }
+
+// The number at `i` after spaces and commas; `next` is -1 when there is none.
+proc paint.number(ref s: Str, i: i64) -> paint.Number {
+  let n = Str.len(s);
+  let i = loop (i: i64 = i) -> i64 {
+    let b = text.byte_at(s, i);
+    if i < n && (b == 32 || b == 44 || b == 10) { continue(i + 1) } else { break(i) }
+  };
+  let less = text.byte_at(s, i) == '-';
+  let from = if less { i + 1 } else { i };
+  loop (i: i64 = from, whole: f64 = 0.0, part: f64 = 0.0) -> paint.Number {
+    let b = text.byte_at(s, i);
+    if 48 <= b && b <= 57 && i < n {
+      let digit = f64.from_i64(b - 48);
+      if part ==. 0.0 {
+        continue(i + 1, whole *. 10.0 +. digit, part)
+      } else {
+        continue(i + 1, whole +. digit *. part, part /. 10.0)
+      }
+    } else if b == 46 && part ==. 0.0 && i < n {
+      continue(i + 1, whole, 0.1)
+    } else {
+      break(
+        paint.Number.number(
+          if less { f64.neg(whole) } else { whole }, if from < i { i } else { -1 }
+        )
+      )
+    }
+  }
+}
+
+// Turns and stretches: a point goes to `a x + c y + e`, `b x + d y + f`.
+type paint.Turn { turn(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64) }
+
+// Reads a path written as in SVG with `M L C Q Z` and absolute places. What cannot be read ends it.
+proc paint.read_path(ref s: Str, t: paint.Turn) -> paint.Path {
+  loop (p: paint.Path = paint.path(), i: i64 = 0, cmd: i64 = 0) -> paint.Path {
+    let i = loop (i: i64 = i) -> i64 {
+      let b = text.byte_at(s, i);
+      if i < Str.len(s) && (b == 32 || b == 44 || b == 10) { continue(i + 1) } else { break(i) }
+    };
+    if Str.len(s) <= i {
+      break(p)
+    } else {
+      let b = text.byte_at(s, i);
+      let letter = 65 <= b && b <= 90;
+      let cmd = if letter { b } else { cmd };
+      let i = if letter { i + 1 } else { i };
+      if cmd == 'Z' {
+        if letter { continue(paint.shut(p), i, 0) } else { break(p) }
+      } else {
+        let a = paint.number(s, i);
+        let b = paint.number(s, a.next);
+        let x = fn(p: paint.Number, q: paint.Number) => t.a *. p.x +. t.c *. q.x +. t.e;
+        let y = fn(p: paint.Number, q: paint.Number) => t.b *. p.x +. t.d *. q.x +. t.f;
+        if a.next < 0 || b.next < 0 {
+          break(p)
+        } else if cmd == 'M' {
+          continue(paint.go(p, x(a, b), y(a, b)), b.next, 'L')
+        } else if cmd == 'L' {
+          continue(paint.line(p, x(a, b), y(a, b)), b.next, 'L')
+        } else if cmd == 'Q' || cmd == 'C' {
+          let c = paint.number(s, b.next);
+          let d = paint.number(s, c.next);
+          if c.next < 0 || d.next < 0 {
+            break(p)
+          } else if cmd == 'Q' {
+            continue(paint.bend(p, x(a, b), y(a, b), x(c, d), y(c, d)), d.next, cmd)
+          } else {
+            let e = paint.number(s, d.next);
+            let f = paint.number(s, e.next);
+            if e.next < 0 || f.next < 0 {
+              break(p)
+            } else {
+              continue(
+                paint.curve(p, x(a, b), y(a, b), x(c, d), y(c, d), x(e, f), y(e, f)), f.next, cmd
+              )
+            }
+          }
+        } else {
+          break(p)
+        }
+      }
+    }
+  }
+}
+
+fn paint.floor(x: f64) -> i64 { f64.to_i64(f64.floor(f64.max(f64.min(x, 1000000.0), -1000000.0))) }
+
+// The area that the path covers, `more` pixels larger on each side.
+proc paint.extent(ref p: paint.Path, more: f64) -> paint.Area {
+  let n = vec.len(p.edges);
+  loop (
+    i: i64 = 0, x0: f64 = 1000000.0, y0: f64 = 1000000.0, x1: f64 = -1000000.0, y1: f64 = -1000000.0
+  ) -> paint.Area where 0 <= i {
+    if i < vec.len(p.edges) {
+      let e = p.edges[i];
+      continue(
+        i + 1, f64.min(x0, f64.min(e.x0, e.x1)), f64.min(y0, f64.min(e.y0, e.y1)),
+        f64.max(x1, f64.max(e.x0, e.x1)), f64.max(y1, f64.max(e.y0, e.y1))
+      )
+    } else if n == 0 {
+      break(paint.nothing())
+    } else {
+      break(
+        paint.Area.area(
+          paint.floor(x0 -. more), paint.floor(y0 -. more), paint.floor(x1 +. more) + 1,
+          paint.floor(y1 +. more) + 1
+        )
+      )
+    }
+  }
+}
+
+fn paint.add(n: i64, a: F32s(n), i: i64, x: f64) -> F32s(n) {
+  if 0 <= i && i < n { F32s.set(a, i, a[i] +. x) } else { a }
+}
+
+// Adds what one edge changes in the signed area to the right of it, row by row. `w`, `h`: the size of the mask.
+proc paint.sweep(n: i64, a: F32s(n), w: i64, h: i64, e: paint.Edge) -> F32s(n) {
+  if e.y0 ==. e.y1 {
+    a
+  } else {
+    let down = e.y0 <. e.y1;
+    let way = if down { 1.0 } else { -1.0 };
+    let xa = if down { e.x0 } else { e.x1 };
+    let ya = if down { e.y0 } else { e.y1 };
+    let xb = if down { e.x1 } else { e.x0 };
+    let yb = if down { e.y1 } else { e.y0 };
+    let slope = (xb -. xa) /. (yb -. ya);
+    let last = f64.min(yb, f64.from_i64(h));
+    let begin = f64.max(ya, 0.0);
+    loop (a: F32s(n) = a, row: i64 = paint.floor(begin), y: f64 = begin) -> F32s(n) {
+      if last <=. y || h <= row {
+        break(a)
+      } else {
+        let end = f64.min(f64.from_i64(row + 1), last);
+        let dy = end -. y;
+        let limit = f64.from_i64(w);
+        let within = fn(x: f64) => f64.min(f64.max(x, 0.0), limit);
+        let p = within(xa +. (y -. ya) *. slope);
+        let q = within(xa +. (end -. ya) *. slope);
+        let l = f64.min(p, q);
+        let r = f64.max(p, q);
+        let first = paint.floor(l);
+        let over = paint.floor(r);
+        let at = row * w;
+        let d = dy *. way;
+        // A pixel right of the edge is covered whole; those that it goes through in part.
+        let a = if over <= first {
+          let mid = (l +. r) *. 0.5 -. f64.from_i64(first);
+          let a = paint.add(n, a, at + first, d *. (1.0 -. mid));
+          if first + 1 < w { paint.add(n, a, at + first + 1, d *. mid) } else { a }
+        } else {
+          let per = 1.0 /. (r -. l);
+          let covered = fn(x: f64) => {
+            // The part of the row's area left of `x` that lies right of the edge.
+            let u = f64.min(f64.max(x -. l, 0.0), r -. l);
+            u *. u *. 0.5 *. per +. f64.max(x -. r, 0.0)
+          };
+          loop (a: F32s(n) = a, k: i64 = first, before: f64 = 0.0, had: f64 = 0.0) -> F32s(n) {
+            if over + 1 < k || w <= k {
+              break(a)
+            } else {
+              let sum = covered(f64.from_i64(k + 1));
+              let is = sum -. before;
+              continue(paint.add(n, a, at + k, d *. (is -. had)), k + 1, sum, is)
+            }
+          }
+        };
+        continue(a, row + 1, end)
+      }
+    }
+  }
+}
+
+// The inside of a path, whose open ends are joined. Where two parts go the same way around it is inside of both, and a part that goes the other way around is a hole.
+proc paint.filled(ref p: paint.Path) -> paint.Mask {
+  let r = paint.extent(p, 0.0);
+  let r = r with {
+    x0 = std.max(r.x0, -8192),
+    y0 = std.max(r.y0, -8192),
+    x1 = std.min(r.x1, 8192),
+    y1 = std.min(r.y1, 8192),
+  };
+  let w = std.max(r.x1 - r.x0, 0);
+  let h = std.max(r.y1 - r.y0, 0);
+  if w == 0 || h == 0 || 67108864 < w * h || w * h < 0 {
+    paint.new_mask(r.x0, r.y0, 0, 0)
+  } else {
+    let n = w * h;
+    let dx = f64.from_i64(r.x0);
+    let dy = f64.from_i64(r.y0);
+    let sums = loop (a: F32s(n) = F32s.new(n, 0.0), i: i64 = 0) -> F32s(n) where 0 <= i {
+      if i < vec.len(p.edges) {
+        let e = p.edges[i];
+        continue(
+          paint.sweep(n, a, w, h, paint.Edge.edge(e.x0 -. dx, e.y0 -. dy, e.x1 -. dx, e.y1 -. dy)),
+          i + 1
+        )
+      } else {
+        break(a)
+      }
+    };
+    let px = loop (px: Bytes(n) = Bytes.new(n, 0), i: i64 = 0, sum: f64 = 0.0, x: i64 = 0) -> Bytes(
+      n
+    )
+      where 0 <= i {
+      if i < n {
+        let sum = (if x == 0 { 0.0 } else { sum }) +. sums[i];
+        let much = f64.to_i64(f64.min(f64.abs(sum), 1.0) *. 255.0 +. 0.5);
+        continue(
+          Bytes.set(px, i, i64.and(much, 255)), i + 1, sum, if x + 1 == w { 0 } else { x + 1 }
+        )
+      } else {
+        break(px)
+      }
+    };
+    F32s.drop(sums);
+    paint.Mask.mask(w, h, r.x0, r.y0, n, px)
+  }
+}
+
+// A line `wide` pixels wide along the path, with round ends and corners.
+proc paint.stroked(ref p: paint.Path, wide: f64) -> paint.Mask {
+  let half = wide *. 0.5;
+  let r = paint.extent(p, half +. 1.0);
+  let r = r with {
+    x0 = std.max(r.x0, -8192),
+    y0 = std.max(r.y0, -8192),
+    x1 = std.min(r.x1, 8192),
+    y1 = std.min(r.y1, 8192),
+  };
+  match paint.new_mask(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0) {
+    mask(w, h, mx, my, n, px) => {
+      let px = loop (px: Bytes(n) = px, i: i64 = 0) -> Bytes(n) where 0 <= i {
+        if i < vec.len(p.edges) {
+          let e = p.edges[i];
+          let ax = e.x0 -. f64.from_i64(mx);
+          let ay = e.y0 -. f64.from_i64(my);
+          let vx = e.x1 -. e.x0;
+          let vy = e.y1 -. e.y0;
+          let long = vx *. vx +. vy *. vy;
+          let more = half +. 1.0;
+          let first = std.max(paint.floor(f64.min(ay, ay +. vy) -. more), 0);
+          let last = std.min(paint.floor(f64.max(ay, ay +. vy) +. more) + 1, h);
+          let px = loop (px: Bytes(n) = px, y: i64 = first) -> Bytes(n) {
+            if y < last {
+              let fy = f64.from_i64(y) +. 0.5 -. ay;
+              // The part of the line that is near this row says which pixels can be near it.
+              let near = fn(t: f64) => if vy ==. 0.0 { t } else { f64.min(f64.max(t, 0.0), 1.0) };
+              let t0 = if vy ==. 0.0 { 0.0 } else { near((fy -. more) /. vy) };
+              let t1 = if vy ==. 0.0 { 1.0 } else { near((fy +. more) /. vy) };
+              let from = std.max(paint.floor(ax +. f64.min(t0 *. vx, t1 *. vx) -. more), 0);
+              let to = std.min(paint.floor(ax +. f64.max(t0 *. vx, t1 *. vx) +. more) + 1, w);
+              let px = loop (px: Bytes(n) = px, x: i64 = from) -> Bytes(n) {
+                if x < to {
+                  let fx = f64.from_i64(x) +. 0.5 -. ax;
+                  let t = if long ==. 0.0 {
+                    0.0
+                  } else {
+                    f64.min(f64.max((fx *. vx +. fy *. vy) /. long, 0.0), 1.0)
+                  };
+                  let dx = fx -. t *. vx;
+                  let dy = fy -. t *. vy;
+                  let in = half +. 0.5 -. f64.sqrt(dx *. dx +. dy *. dy);
+                  let at = y * w + x;
+                  if 0.0 <. in && 0 <= at && at < n {
+                    // A line thinner than a pixel is paler and not thinner.
+                    let much = f64.to_i64(f64.min(f64.min(in, 1.0), wide) *. 255.0 +. 0.5);
+                    continue(
+                      if px[at] < much { Bytes.set(px, at, i64.and(much, 255)) } else { px }, x + 1
+                    )
+                  } else {
+                    continue(px, x + 1)
+                  }
+                } else {
+                  break(px)
+                }
+              };
+              continue(px, y + 1)
+            } else {
+              break(px)
+            }
+          };
+          continue(px, i + 1)
+        } else {
+          break(px)
+        }
+      };
+      paint.Mask.mask(w, h, mx, my, n, px)
+    },
+  }
+}
+
+proc paint.onto(m: paint.Mask, ref a: paint.Mask) -> paint.Mask {
+  match m {
+    mask(w, h, x, y, n, px) => {
+      let px = loop (px: Bytes(n) = px, i: i64 = 0) -> Bytes(n) where 0 <= i {
+        if i < a.n && 0 < a.w {
+          let at = (i64.div(i, a.w) + a.y - y) * w + i64.rem(i, a.w) + a.x - x;
+          if 0 <= at && at < n {
+            continue(if px[at] < a.px[i] { Bytes.set(px, at, a.px[i]) } else { px }, i + 1)
+          } else {
+            continue(px, i + 1)
+          }
+        } else {
+          break(px)
+        }
+      };
+      paint.Mask.mask(w, h, x, y, n, px)
+    },
+  }
+}
+
+// What either of two masks covers, with the larger number of both.
+proc paint.both(a: paint.Mask, b: paint.Mask) -> paint.Mask {
+  let x0 = std.min(a.x, b.x);
+  let y0 = std.min(a.y, b.y);
+  let m = paint.new_mask(
+    x0, y0, std.max(a.x + a.w, b.x + b.w) - x0, std.max(a.y + a.h, b.y + b.h) - y0
+  );
+  let m = paint.onto(paint.onto(m, a), b);
+  paint.free_mask(a);
+  paint.free_mask(b);
+  m
+}
+
+// Lays `colour` over the canvas where the mask is, with its place 0, 0 at `x`, `y`.
+proc paint.press(
+  c: paint.Canvas, clip: paint.Area, ref m: paint.Mask, x: i64, y: i64, colour: i64, percent: i64
+) -> paint.Canvas {
+  paint.stamp(c, clip, m.n, m.px, 0, m.w, m.h, x + m.x, y + m.y, colour, percent)
+}
+
+// ----- What was there before -----
+
+// A copy of a part of the canvas.
+type paint.Kept : Own { kept(at: paint.Area, n: i64, px: Bytes(n)) }
+
+fn paint.move_from(
+  m: i64, out: Bytes(m), j: i64, n: i64, ref px: Bytes(n), i: i64, many: i64
+) -> Bytes(m) decreases many {
+  if 16 <= many && 0 <= i && i <= n - 16 && 0 <= j && j <= m - 16 {
+    paint.move_from(
+      m, simd.u8x16.store(out, j, simd.u8x16.load(px, i)), j + 16, n, px, i + 16, many - 16
+    )
+  } else if 0 < many && 0 <= i && i < n && 0 <= j && j < m {
+    paint.move_from(m, Bytes.set(out, j, px[i]), j + 1, n, px, i + 1, many - 1)
+  } else {
+    out
+  }
+}
+
+proc paint.keep(ref c: paint.Canvas, r: paint.Area) -> paint.Kept {
+  let r = paint.meet(r, paint.all(c));
+  let r = if paint.is_empty(r) { paint.nothing() } else { r };
+  let row = (r.x1 - r.x0) * 4;
+  let n = std.max(row * (r.y1 - r.y0), 0);
+  let px = loop (y: i64 = r.y0, px: Bytes(n) = Bytes.new(n, 0)) -> Bytes(n) {
+    if y < r.y1 {
+      continue(
+        y + 1, paint.move_from(n, px, (y - r.y0) * row, c.n, c.px, (y * c.w + r.x0) * 4, row)
+      )
+    } else {
+      break(px)
+    }
+  };
+  paint.Kept.kept(r, n, px)
+}
+
+// Lets what was there before shine through what was drawn since: `percent` of the new is left. So several things that were drawn become faint together.
+proc paint.fade(c: paint.Canvas, k: paint.Kept, percent: i64) -> paint.Canvas {
+  match k {
+    kept(r, m, old) => match c {
+      canvas(w, h, n, px) => {
+        let a = 255 - i64.div(std.min(std.max(percent, 0), 100) * 255 + 50, 100);
+        let row = (r.x1 - r.x0) * 4;
+        let much = simd.u8x16.splat(a);
+        let px = loop (y: i64 = r.y0, px: Bytes(n) = px) -> Bytes(n) {
+          if y < r.y1 {
+            let i = (y * w + r.x0) * 4;
+            let j = (y - r.y0) * row;
+            let px = loop (t: i64 = 0, px: Bytes(n) = px) -> Bytes(n) {
+              let p = i + t;
+              let q = j + t;
+              if t <= row - 16 && 0 <= p && p <= n - 16 && 0 <= q && q <= m - 16 {
+                let new = simd.u8x16.load(px, p);
+                continue(
+                  t + 16, simd.u8x16.store(px, p, paint.mix16(new, simd.u8x16.load(old, q), much))
+                )
+              } else if t < row && 0 <= p && p < n && 0 <= q && q < m {
+                let x = paint.over(px[p] * (255 - a) + old[q] * a);
+                continue(t + 1, Bytes.set(px, p, i64.and(x, 255)))
+              } else {
+                break(px)
+              }
+            };
+            continue(y + 1, px)
+          } else {
+            break(px)
+          }
+        };
+        Bytes.drop(old);
+        paint.Canvas.canvas(w, h, n, px)
+      },
+    },
+  }
+}
+
+fn paint.free_kept(k: paint.Kept) -> Unit { match k { kept(at, n, px) => Bytes.drop(px) } }
+
+// Brings back what was there before outside of the box with round corners: what was drawn since is cut off by them.
+proc paint.trim(c: paint.Canvas, k: paint.Kept, s: paint.Shape) -> paint.Canvas {
+  let s = paint.fitted(s);
+  match k {
+    kept(r, m, old) => match c {
+      canvas(w, h, n, px) => {
+        let px = loop (y: i64 = r.y0, x: i64 = r.x0, px: Bytes(n) = px) -> Bytes(n) {
+          if r.y1 <= y {
+            break(px)
+          } else if r.x1 <= x {
+            continue(y + 1, r.x0, px)
+          } else if s.x + paint.round_left(s, y) <= x && x < s.x + s.w - paint.round_right(s, y)
+            && s.y <= y && y < s.y + s.h {
+            // The middle of the row stays.
+            continue(y, std.max(std.min(s.x + s.w - paint.round_right(s, y), r.x1), x + 1), px)
+          } else {
+            let a = 255 - paint.covers(s, x, y);
+            let j = ((y - r.y0) * (r.x1 - r.x0) + x - r.x0) * 4;
+            let colour = if 0 <= j && j + 2 < m {
+              i64.or(
+                i64.or(i64.shl(old[j + 2], 24), i64.shl(old[j + 1], 16)),
+                i64.or(i64.shl(old[j], 8), 255)
+              )
+            } else {
+              0
+            };
+            continue(y, x + 1, paint.dot(n, px, (y * w + x) * 4, colour, a))
+          }
+        };
+        Bytes.drop(old);
+        paint.Canvas.canvas(w, h, n, px)
+      },
+    },
+  }
+}

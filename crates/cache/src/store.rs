@@ -84,6 +84,9 @@ pub(crate) fn decode_entry<'a>(file: &'a [u8], key: &[u8; 32]) -> Option<(&'a [u
     payload[KEY..].split_first_chunk()
 }
 
+/// In the place of the hash of the added globals, for an entry that holds a text and no declaration.
+const TEXT: [u8; 32] = *b"a text, and not a declaration...";
+
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 impl Cache {
@@ -137,6 +140,16 @@ impl Cache {
         let file = self.read(key)?;
         decode_entry(&file, key)?;
         Some(Entry::File(file))
+    }
+
+    /// The text that [`Cache::keep_text`] kept under `key`. Who asks has to make a key that no declaration can have.
+    pub fn text(&self, key: &[u8; 32]) -> Option<Vec<u8>> {
+        self.entry(key)?.parts().filter(|(added, _)| **added == TEXT).map(|(_, text)| text.to_vec())
+    }
+
+    /// Keeps `text`, which follows from what `key` is the hash of. As with declarations, it is no matter if that fails.
+    pub fn keep_text(&self, key: &[u8; 32], text: &[u8]) {
+        let _ = self.write(key, &encode_entry(key, &TEXT, text));
     }
 
     /// The directory holding the entry files.

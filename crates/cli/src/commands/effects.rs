@@ -1,4 +1,4 @@
-//! `vow effects FILE [--json]`: what `main`, every `export` and every test of a program reach of the
+//! `vow effects FILE [--window] [--json]`: what `main`, every `export` and every test of a program reach of the
 //! system, each with a shortest way to it, and how much of that is in each dependency.
 
 use vow_core::{Decl, Name};
@@ -6,8 +6,8 @@ use vow_lsp::json::Json;
 
 use super::test::{driver, tests_of};
 use super::Failure;
-use crate::effects::{Effects, Kinds, Step, Ways};
-use crate::{check_tests, load, new_checker, render, say, Checked, FIRST_USER_FILE};
+use crate::effects::{shown, Effects, Kinds, Step, Ways};
+use crate::{check_tests, load, new_checker, render, say, web, window_host, Checked, Target, FIRST_USER_FILE};
 
 /// `dir/file.vow:3:7`, or nothing for a place that is unknown.
 fn place(checked: &Checked, step: &Step) -> Option<(String, usize, usize)> {
@@ -20,7 +20,10 @@ fn ways_json(checked: &Checked, name: &str, ways: &Ways) -> Json {
     let step = |s: &Step| {
         let (file, line, column) = place(checked, s).unwrap_or_default();
         let number = |n: usize| Json::Num(n as i64);
-        Json::Obj(vec![("name", Json::str(s.name.clone())), ("file", Json::str(file)), ("line", number(line)), ("column", number(column))])
+        let mut all =
+            vec![("name", Json::str(s.name.clone())), ("file", Json::str(file)), ("line", number(line)), ("column", number(column))];
+        all.extend(s.by.as_ref().map(|by| ("made_by", Json::str(by.as_str()))));
+        Json::Obj(all)
     };
     let kinds = ways
         .iter()
@@ -33,27 +36,36 @@ fn ways_text(name: &str, ways: &Ways) -> String {
     let kinds: Vec<_> = ways.keys().copied().collect();
     let mut out = format!("{name}: {}\n", Kinds::of(&kinds).words());
     for (kind, way) in ways {
-        let names: Vec<&str> = way.iter().map(|s| s.name.as_str()).collect();
-        out.push_str(&format!("  {}: {}\n", kind.word(), names.join(" -> ")));
+        out.push_str(&format!("  {}: {}\n", kind.word(), shown(way)));
     }
     out
 }
 
 pub fn effects(argv: &[String]) -> Result<u8, Failure> {
-    let (mut file, mut json) = (None, false);
+    let (mut file, mut json, mut window) = (None, false, false);
     for a in argv {
         match a.as_str() {
             "--json" => json = true,
+            "--window" => window = true,
             s if s.starts_with('-') => return Err(Failure::Usage(format!("unknown option `{s}`"))),
             _ if file.is_some() => return Err(Failure::Usage(format!("unexpected argument `{a}`"))),
             _ => file = Some(a),
         }
     }
     let file = file.ok_or_else(|| Failure::Usage("missing FILE".into()))?;
-    let loaded = load::load(file, None, FIRST_USER_FILE).map_err(|e| Failure::Io(format!("cannot read {file}: {e}")))?;
+    let loaded = if window {
+        let host = Target::host().and_then(window_host).ok_or_else(|| Failure::Usage("--window is for macOS and Linux".into()))?;
+        load::load_window(file, FIRST_USER_FILE, host, "")
+    } else {
+        load::load(file, None, FIRST_USER_FILE)
+    };
+    let loaded = loaded.map_err(|e| Failure::Io(format!("cannot read {file}: {e}")))?;
     // With the declarations that run a test with parameters: they give it the services it needs, and
     // make its values.
-    let checked = check_tests(new_checker(false, true), &loaded);
+    let mut checked = check_tests(new_checker(false, true), &loaded);
+    if window {
+        web::explain_window(&mut checked, &loaded);
+    }
     if !checked.ok() {
         if json {
             let diags = checked.diags.iter().map(|d| render::json(d, &checked.sources, file)).collect();
@@ -85,7 +97,10 @@ pub fn effects(argv: &[String]) -> Result<u8, Failure> {
         }
         ways
     };
-    let each: Vec<(&str, Ways)> = all.iter().map(|n| (&**n, named(effects.reach(&with_driver(n), &skip).ways()))).collect();
+    let mut each: Vec<(&str, Ways)> = all.iter().map(|n| (&**n, named(effects.reach(&with_driver(n), &skip).ways()))).collect();
+    if let Some(way) = effects.window() {
+        each.push((load::WINDOW_START, Ways::from([way])));
+    }
     let program = effects.reach(&all.iter().flat_map(with_driver).collect::<Vec<_>>(), &skip);
     let packages: Vec<(String, Ways)> = effects.by_package(&program, &skip).into_iter().map(|(p, ways)| (p, named(ways))).collect();
     if json {

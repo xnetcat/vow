@@ -4,6 +4,7 @@
 //! What a register or a place on the stack holds is a [`Token`]. Two places with the same token hold the same
 //! word. A computation makes a new token, a move copies one.
 
+use crate::origin::Origins;
 use crate::Is;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -138,6 +139,10 @@ pub(crate) struct Step {
     /// The outcome of a comparison that makes it jump, or take the first one of `picks` and not the second one.
     pub(crate) when: Option<Is>,
     pub(crate) picks: Option<(Item, Item)>,
+    /// The constant in the instruction itself, as far as it computes with it.
+    pub(crate) immediate: Option<i64>,
+    /// It computes with 0, or compares with it, without a constant that says so.
+    pub(crate) zero: bool,
 }
 
 impl Default for Step {
@@ -158,6 +163,8 @@ impl Default for Step {
             against_zero: false,
             when: None,
             picks: None,
+            immediate: None,
+            zero: false,
         }
     }
 }
@@ -264,7 +271,10 @@ impl Hasher for Mix {
 
 pub(crate) type Table<K, V> = HashMap<K, V, BuildHasherDefault<Mix>>;
 
-/// All tokens of a function.
+/// The token of what is not known at all. It is not even the same as itself.
+pub(crate) const NOTHING: Token = 0;
+
+/// All tokens of one way through a block.
 pub(crate) struct Tokens {
     kinds: Vec<Kind>,
     known: Table<Kind, Token>,
@@ -272,7 +282,13 @@ pub(crate) struct Tokens {
 
 impl Tokens {
     pub(crate) fn new() -> Tokens {
-        Tokens { kinds: Vec::new(), known: Table::default() }
+        Tokens { kinds: vec![Kind::Fresh], known: Table::default() }
+    }
+
+    /// Forgets all of them, but for [`NOTHING`].
+    pub(crate) fn clear(&mut self) {
+        self.kinds.truncate(1);
+        self.known.clear();
     }
 
     pub(crate) fn fresh(&mut self) -> Token {
@@ -306,9 +322,9 @@ impl Tokens {
         self.kinds[t as usize]
     }
 
-    /// Whether the token means the same on every way through the function.
-    pub(crate) fn stable(&self, t: Token) -> bool {
-        !matches!(self.kind(t), Kind::Fresh | Kind::Xor(..))
+    /// What it is, if that means the same on every way through the function.
+    pub(crate) fn stable(&self, t: Token) -> Option<Kind> {
+        Some(self.kind(t)).filter(|k| !matches!(k, Kind::Fresh | Kind::Xor(..)))
     }
 
     fn xor(&mut self, a: Token, b: Token) -> Token {
@@ -346,7 +362,7 @@ impl Around<'_> {
         at.checked_sub(self.origin).and_then(|k| self.code.get(usize::try_from(k).ok()?..)).unwrap_or(&[])
     }
 
-    fn word(&self, at: u64) -> Option<u64> {
+    pub(crate) fn word(&self, at: u64) -> Option<u64> {
         Some(u64::from_le_bytes(self.bytes(at).get(..8)?.try_into().ok()?))
     }
 
@@ -402,6 +418,8 @@ pub(crate) struct State {
     pub(crate) flags: Vec<Token>,
     /// What they say, if it is how two words compare, or the bits that both have with 0.
     pub(crate) test: Option<(bool, Token, Token)>,
+    /// What the words are made of since the code of an instruction began.
+    pub(crate) made: Origins,
 }
 
 /// Where an address is.
@@ -419,14 +437,14 @@ pub(crate) enum Where {
 
 impl State {
     pub(crate) fn new() -> State {
-        State { regs: vec![0; REGS * LANES], stack: Stack::default(), sp: 0, flags: Vec::new(), test: None }
+        State { regs: vec![NOTHING; REGS * LANES], stack: Stack::default(), sp: 0, flags: Vec::new(), test: None, made: Origins::default() }
     }
 
     /// Two ways meet here: only what both have is known. False if their stack pointers differ.
-    pub(crate) fn meet(&mut self, other: &State) -> bool {
+    pub(crate) fn meet(&mut self, other: &State, tokens: &mut Tokens) -> bool {
         for (a, b) in self.regs.iter_mut().zip(&other.regs) {
             if a != b {
-                *a = 0;
+                *a = tokens.fresh();
             }
         }
         self.stack.0.retain(|(at, t)| other.stack.get(*at) == Some(*t));
@@ -434,6 +452,7 @@ impl State {
             self.flags.clear();
         }
         self.test = self.test.filter(|t| other.test == Some(*t));
+        self.made.meet(&other.made);
         self.sp == other.sp
     }
 

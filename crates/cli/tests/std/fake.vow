@@ -136,6 +136,175 @@ proc test.a_file_can_be_made_to_fail() -> Bool {
   bad && good
 }
 
+// ----- Disks that fail -----
+
+proc is_ok(d: io.Done) -> Bool { done_code(d) == 0 }
+
+proc test.a_fault_comes_once_and_where_it_was_asked_for() -> Bool {
+  let f = fake.files.new();
+  fake.files.fault(f, 2, fake.Fault.error(io.failed()));
+  let a = done_code(fake.files.write(f, "a", "1"));
+  let none = same(fake.files.hit(f), "");
+  let b = done_code(fake.files.append(f, "a", "2"));
+  let c = done_code(fake.files.append(f, "a", "3"));
+  let ok = a == 0 && none && b == io.failed() && c == 0 && same(fake.files.hit(f), "append a") && fake.files.count(f) == 3
+    && fake.files.has(f, "a", "13");
+  // A disk that gets full in the middle. More than there is to write is all of it.
+  fake.files.fault(f, 1, fake.Fault.cut(2, io.no_space()));
+  let full = done_code(fake.files.append(f, "a", "xyz")) == io.no_space() && fake.files.has(f, "a", "13xy");
+  fake.files.fault(f, 1, fake.Fault.cut(9, io.no_space()));
+  let over = done_code(fake.files.write(f, "a", "xyz")) == io.no_space() && fake.files.has(f, "a", "xyz");
+  // Of what does not write it is an error like others.
+  fake.files.fault(f, 1, fake.Fault.cut(9, io.no_space()));
+  let gone = done_code(fake.files.remove(f, "a")) == io.no_space() && fake.files.exists(f, "a");
+  fake.files.drop(f);
+  ok && full && over && gone
+}
+
+proc test.a_crash_keeps_what_was_synced() -> Bool {
+  let f = fake.files.new();
+  fake.files.write(f, "d/a", "one");
+  fake.files.sync(f, "d/a");
+  // The contents are there, and no name leads to them.
+  fake.files.crash(f, fake.Left.synced);
+  let lost = !fake.files.exists(f, "d/a");
+  fake.files.write(f, "d/a", "one");
+  fake.files.sync(f, "d/a");
+  fake.files.sync(f, "d");
+  fake.files.append(f, "d/a", " two");
+  fake.files.write(f, "d/b", "b");
+  fake.files.write(f, "d/sub/c", "c");
+  fake.files.write(f, "e", "e");
+  fake.files.crash(f, fake.Left.synced);
+  let kept = fake.files.has(f, "d/a", "one") && !fake.files.exists(f, "d/b") && !fake.files.exists(f, "d/sub") && !fake.files.exists(f, "e");
+  fake.files.drop(f);
+  lost && kept
+}
+
+proc test.a_crash_can_leave_half() -> Bool {
+  let f = fake.files.new();
+  fake.files.write(f, "a", "1234");
+  fake.files.sync(f, "a");
+  // What was synced is not lost by what is added, and is when the file is written anew.
+  fake.files.append(f, "a", "5678");
+  fake.files.write(f, "b", "1234");
+  fake.files.sync(f, "b");
+  fake.files.write(f, "b", "abcd");
+  fake.files.crash(f, fake.Left.torn);
+  let half = fake.files.has(f, "a", "123456") && fake.files.has(f, "b", "ab");
+  // It was on the disk then, so it stays.
+  fake.files.write(f, "c", "xyz");
+  fake.files.crash(f, fake.Left.all);
+  fake.files.crash(f, fake.Left.synced);
+  let all = fake.files.has(f, "a", "123456") && fake.files.has(f, "c", "xyz");
+  fake.files.drop(f);
+  half && all
+}
+
+proc test.a_crash_undoes_names() -> Bool {
+  let f = fake.files.new();
+  fake.files.write(f, "d/a", "a");
+  fake.files.write(f, "d/b", "b");
+  fake.files.write(f, "d/c", "c");
+  fake.files.settle(f);
+  fake.files.rename(f, "d/a", "d/b");
+  fake.files.remove(f, "d/c");
+  // The file has the name `d/a` on the disk, and what is synced under its new one is in it.
+  fake.files.append(f, "d/b", "+");
+  fake.files.sync(f, "d/b");
+  fake.files.crash(f, fake.Left.synced);
+  let old = fake.files.has(f, "d/a", "a+") && fake.files.has(f, "d/b", "b") && fake.files.has(f, "d/c", "c");
+  fake.files.remove(f, "d/a");
+  fake.files.rename(f, "d/b", "d/n");
+  // From one directory to another it is in both until the first is synced as well.
+  fake.files.rename(f, "d/c", "e/c");
+  fake.files.sync(f, "e/");
+  fake.files.crash(f, fake.Left.synced);
+  let both = fake.files.exists(f, "d/a") && fake.files.exists(f, "d/c") && fake.files.has(f, "e/c", "c") && !fake.files.exists(f, "d/n");
+  // A directory without files can be synced while the disk still has some.
+  fake.files.remove(f, "e/c");
+  let empty = done_code(fake.files.sync(f, "e"));
+  fake.files.crash(f, fake.Left.synced);
+  let none = done_code(fake.files.sync(f, "e"));
+  let last = !fake.files.exists(f, "e/c") && empty == 0 && none == io.not_found();
+  fake.files.drop(f);
+  old && both && last
+}
+
+proc test.nothing_works_until_the_machine_is_back() -> Bool {
+  let f = fake.files.new();
+  fake.files.write(f, "a", "1");
+  fake.files.fault(f, 1, fake.Fault.crash(fake.Left.all));
+  let down = provide fs.Files = fake.files(f) {
+    text_code(fs.Files.read("a")) == io.failed() && done_code(fs.Files.write("a", "2")) == io.failed()
+      && done_code(fs.Files.rename("a", "b")) == io.failed() && done_code(fs.Files.sync("a")) == io.failed()
+      && same(listed(fs.Files.list(".")), "5")
+  };
+  fake.files.restart(f);
+  let up = fake.files.has(f, "a", "1") && same(listed(fake.files.list(f, ".")), "a");
+  fake.files.drop(f);
+  down && up
+}
+
+proc start(ref f: fake.Files) { fake.files.write(f, "d/a", "before"); Unit.unit }
+
+// The old contents or the new, and the new when it said so.
+proc whole(ref f: fake.Files, done: Bool) -> Bool {
+  fake.files.has(f, "d/a", "after") || !done && fake.files.has(f, "d/a", "before")
+}
+
+proc maybe_sync(ref path: Str, really: Bool) -> io.Done needs fs.Files { if really { fs.Files.sync(path) } else { io.Done.ok } }
+
+proc save(file: Bool, dir: Bool) -> io.Done needs fs.Files {
+  fs.Files.write("d/new", "after")?;
+  maybe_sync("d/new", file)?;
+  fs.Files.rename("d/new", "d/a")?;
+  maybe_sync("d", dir)
+}
+
+proc survives(file: Bool, dir: Bool) -> Bool {
+  fake.survives(start, proc(ref f) => provide fs.Files = fake.files(f) { is_ok(save(file, dir)) }, whole)
+}
+
+proc test.a_whole_save_survives() -> Bool { survives(true, true) }
+
+proc test.a_save_without_its_syncs_does_not() -> Bool { !survives(false, true) && !survives(true, false) && !survives(false, false) }
+
+proc test.a_write_in_place_does_not() -> Bool {
+  let in_place = fake.survives(start, proc(ref f) => provide fs.Files = fake.files(f) {
+    is_ok(fs.Files.write("d/a", "after")) && is_ok(fs.Files.sync("d/a"))
+  }, whole);
+  !in_place
+}
+
+proc test.a_save_that_does_not_look_at_an_error_does_not() -> Bool {
+  let unseen = fake.survives(start, proc(ref f) => provide fs.Files = fake.files(f) {
+    if is_ok(fs.Files.write("d/new", "after")) {
+      fs.Files.sync("d/new");
+      is_ok(fs.Files.rename("d/new", "d/a")) && is_ok(fs.Files.sync("d"))
+    } else {
+      false
+    }
+  }, whole);
+  !unseen
+}
+
+proc test.a_save_that_removes_first_does_not() -> Bool {
+  let gap = fake.survives(start, proc(ref f) => provide fs.Files = fake.files(f) {
+    is_ok(fs.Files.write("d/new", "after")) && is_ok(fs.Files.sync("d/new")) && is_ok(fs.Files.remove("d/a"))
+      && is_ok(fs.Files.rename("d/new", "d/a")) && is_ok(fs.Files.sync("d"))
+  }, whole);
+  !gap
+}
+
+// What does nothing, or never works, has not survived anything.
+proc test.nothing_done_is_not_survived() -> Bool {
+  !fake.survives(start, proc(ref f) => true, proc(ref f, done) => true)
+    && !fake.survives(start, proc(ref f) => { fake.files.exists(f, "d/a"); fake.files.sync(f, "none"); false }, proc(ref f, done) => true)
+}
+
+// ----- Environments and logs -----
+
 proc greeting() -> Str needs env.Env {
   let name = match env.Env.var("NAME") { value(s) => s, missing => "nobody", error(code) => "error" };
   let args = listed(env.Env.args());

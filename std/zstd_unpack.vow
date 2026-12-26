@@ -1,0 +1,962 @@
+// The blocks of zstd (RFC 8878), unpacked. `std/zstd.vow` has the frames around them and is what programs import.
+//
+// A block has literals, the bytes that are copied nowhere from, and sequences: so many literals, then a copy of so many bytes from so
+// far before. The literals are in a Huffman code, the numbers of the sequences in three codes of the kind tANS ("FSE" there), whose
+// decoder is a state in a table. Both are read from the last bit to the first.
+//
+// Proved: that all places are in bounds and that every call ends. Tested: what comes out, against libzstd.
+
+import "std/simd.vow";
+import "std/text.vow";
+import "std/lz.vow";
+
+// Why something is refused: 1 the data ends too early, 2 a length is wrong, 3 a copy reaches too far, 4 a table is wrong, 5 a table is
+// wanted that was never there, 6 bits are left or missing.
+
+// ----- Bits -----
+
+// The bytes `s[i + k ..]` up to the eighth, the first one lowest; zeros for those that are not there.
+fn zstd_unpack.gather(ref s: Str, i: i64, k: i64, x: i64) -> i64 decreases 8 - k {
+  if k < 8 && 0 <= k {
+    // Outside of the text `byte_at` is -1.
+    let b = text.byte_at(s, i + k);
+    zstd_unpack.gather(s, i, k + 1, i64.or(x, if b < 0 { 0 } else { i64.shl(b, 8 * k) }))
+  } else {
+    x
+  }
+}
+
+fn zstd_unpack.word(ref s: Str, i: i64) -> i64 {
+  if 0 <= i && i <= Str.len(s) - 8 { text.word(s, i) } else { zstd_unpack.gather(s, i, 0, 0) }
+}
+
+// The bits from bit `p` on, 57 or more, the first one lowest.
+fn zstd_unpack.ahead(ref s: Str, p: i64) -> i64 {
+  i64.shr_u(zstd_unpack.word(s, i64.shr_s(p, 3)), i64.and(p, 7))
+}
+
+// For streams that are read backwards a place `q` is 57 less than the number of the bit behind the next one. The next bits, 57 or
+// more, stand at the top.
+fn zstd_unpack.back(ref s: Str, q: i64) -> i64 {
+  i64.shl(zstd_unpack.word(s, i64.shr_s(q, 3)), i64.and(i64.xor(q, 7), 7))
+}
+
+// The `n` bits at the top of `x`, of 0 to 63. Only the lowest six bits of `n` count.
+fn zstd_unpack.top(x: i64, n: i64) -> i64 { i64.shr_u(i64.shr_u(x, 1), i64.xor(n, 63)) }
+
+// The number of the highest bit of `x`, -1 for 0.
+fn zstd_unpack.high(x: i64) -> i64 {
+  let x = i64.or(x, i64.shr_u(x, 1));
+  let x = i64.or(x, i64.shr_u(x, 2));
+  let x = i64.or(x, i64.shr_u(x, 4));
+  let x = i64.or(x, i64.shr_u(x, 8));
+  let x = i64.or(x, i64.shr_u(x, 16));
+  i64.ctz(x + 1) - 1
+}
+
+// Where the backward stream that ends before byte `end` begins: under the highest bit that is set in its last byte. -1 if it has none.
+fn zstd_unpack.start(ref s: Str, i: i64, end: i64) -> i64 {
+  let last = text.byte_at(s, end - 1);
+  if i < end && 0 < last { 8 * (end - 1) + zstd_unpack.high(last) - 57 } else { -1000 }
+}
+
+// ----- Tables of states -----
+
+// The numbers of one kind that a table is made from: `c[k]` is how often symbol `k` stands in it, -1 for one with less than one place.
+// `p`: the byte behind them.
+type zstd_unpack.Counts : Own { counts(c: I16s(512), n: i64, log: i64, p: i64, why: i64) }
+
+fn zstd_unpack.zeros(c: I16s(512), k: i64, n: i64) -> I16s(512) where 0 <= k decreases n - k {
+  if k < n && k < 512 { zstd_unpack.zeros(I16s.set(c, k, 0), k + 1, n) } else { c }
+}
+
+// `left`: how many places are not given away; `most`: the number of the last symbol there may be. `none`: the symbol before `k` has no
+// place, and two bits say how many more have none, 3 that there are even more.
+fn zstd_unpack.counted(
+  ref s: Str, p: i64, left: i64, k: i64, most: i64, log: i64, none: Bool, c: I16s(512)
+) -> zstd_unpack.Counts
+  where 0 <= k, k <= 300, most <= 255 decreases 2 * (most - k) + 6 + (if none { 1 } else { 0 }) {
+  let x = zstd_unpack.ahead(s, p);
+  if none {
+    let r = i64.and(x, 3);
+    if most < k + r {
+      zstd_unpack.Counts.counts(c, k, log, i64.shr_u(p + 7, 3), 4)
+    } else if r == 3 {
+      zstd_unpack.counted(s, p + 2, left, k + 3, most, log, true, zstd_unpack.zeros(c, k, k + 3))
+    } else {
+      zstd_unpack.counted(s, p + 2, left, k + r, most, log, false, zstd_unpack.zeros(c, k, k + r))
+    }
+  } else if left <= 0 || most < k {
+    zstd_unpack.Counts.counts(
+      c, k, log, i64.shr_u(p + 7, 3), if left == 0 && k <= most + 1 { 0 } else { 4 }
+    )
+  } else {
+    let bits = zstd_unpack.high(left + 1) + 1;
+    let half = i64.shl(1, bits - 1);
+    let short = 2 * half - 2 - left;
+    let low = i64.and(x, half - 1);
+    let all = i64.and(x, 2 * half - 1);
+    let few = low < short;
+    let v = if few { low } else { if half <= all { all - short } else { all } };
+    let p = p + (if few { bits - 1 } else { bits });
+    let v = v - 1;
+    let c = if -2 < v && v < 1024 { I16s.set(c, k, v) } else { c };
+    zstd_unpack.counted(s, p, left - (if v < 0 { 1 } else { v }), k + 1, most, log, v == 0, c)
+  }
+}
+
+fn zstd_unpack.counts(
+  ref s: Str, i: i64, end: i64, most: i64, most_log: i64, c: I16s(512)
+) -> zstd_unpack.Counts
+  where most <= 255 {
+  let log = 5 + i64.and(text.byte_at(s, i), 15);
+  if most_log < log || end <= i {
+    zstd_unpack.Counts.counts(c, 0, log, i, if end <= i { 1 } else { 4 })
+  } else {
+    let counts(c, n, log, p, why) = zstd_unpack.counted(
+      s, 8 * i + 4, i64.shl(1, log), 0, most, log, false, c
+    );
+    zstd_unpack.Counts.counts(c, n, log, p, if why == 0 && end < p { 1 } else { why })
+  }
+}
+
+// An entry of a table for a state: from bit 32 on what the symbol stands for, from bit 16 on the lowest state that may follow, from bit
+// 8 on how many bits are to be added to that, and in the lowest six how many to what the symbol stands for.
+//
+// One array has the tables for the lengths of literals (512 entries), of copies (512) and for distances (256), one for weights (64), and
+// those that a block gets if it brings none (64, 64 and 32).
+fn zstd_unpack.lengths() -> i64 { 0 }
+
+fn zstd_unpack.copies() -> i64 { 512 }
+
+fn zstd_unpack.distances() -> i64 { 1024 }
+
+fn zstd_unpack.weights() -> i64 { 1280 }
+
+fn zstd_unpack.usual_lengths() -> i64 { 1344 }
+
+fn zstd_unpack.usual_copies() -> i64 { 1408 }
+
+fn zstd_unpack.usual_distances() -> i64 { 1472 }
+
+// What symbol `k` stands for, from bit 32 on, and the number of bits to add. `kind`: 0 lengths of literals, 1 of copies, 2 distances, 3
+// the symbol itself.
+fn zstd_unpack.means(kind: i64, k: i64) -> i64 {
+  if kind == 2 {
+    i64.or(i64.shl(1, 32 + k), k)
+  } else if kind == 3 {
+    i64.shl(k, 32)
+  } else {
+    let t = if kind == 0 {
+      "\x00\x00\x00\x01\x00\x00\x02\x00\x00\x03\x00\x00\x04\x00\x00\x05\x00\x00\x06\x00\x00\x07\x00\x00\x08\x00\x00\x09\x00\x00\x0a\x00\x00\x0b\x00\x00\x0c\x00\x00\x0d\x00\x00\x0e\x00\x00\x0f\x00\x00\x10\x00\x02\x12\x00\x02\x14\x00\x02\x16\x00\x02\x18\x00\x04\x1c\x00\x04\x20\x00\x06\x28\x00\x06\x30\x00\x08\x40\x00\x0c\x80\x00\x0e\x00\x01\x10\x00\x02\x12\x00\x04\x14\x00\x08\x16\x00\x10\x18\x00\x20\x1a\x00\x40\x1c\x00\x80\x1e\x00\x00\x21"
+    } else {
+      "\x03\x00\x00\x04\x00\x00\x05\x00\x00\x06\x00\x00\x07\x00\x00\x08\x00\x00\x09\x00\x00\x0a\x00\x00\x0b\x00\x00\x0c\x00\x00\x0d\x00\x00\x0e\x00\x00\x0f\x00\x00\x10\x00\x00\x11\x00\x00\x12\x00\x00\x13\x00\x00\x14\x00\x00\x15\x00\x00\x16\x00\x00\x17\x00\x00\x18\x00\x00\x19\x00\x00\x1a\x00\x00\x1b\x00\x00\x1c\x00\x00\x1d\x00\x00\x1e\x00\x00\x1f\x00\x00\x20\x00\x00\x21\x00\x00\x22\x00\x00\x23\x00\x02\x25\x00\x02\x27\x00\x02\x29\x00\x02\x2b\x00\x04\x2f\x00\x04\x33\x00\x06\x3b\x00\x06\x43\x00\x08\x53\x00\x08\x63\x00\x0a\x83\x00\x0e\x03\x01\x10\x03\x02\x12\x03\x04\x14\x03\x08\x16\x03\x10\x18\x03\x20\x1a\x03\x40\x1c\x03\x80\x1e\x03\x00\x21"
+    };
+    let x = text.byte_at(t, 3 * k) + 256 * text.byte_at(t, 3 * k + 1)
+      + 65536 * text.byte_at(t, 3 * k + 2);
+    let _ = Str.drop(t);
+    i64.or(i64.shl(i64.and(x, 0x1ffff), 32), i64.shr_u(x, 17))
+  }
+}
+
+// The symbols with less than one place get one each from the end on; `c[256 + k]` becomes the number that the next state of `k` has.
+type zstd_unpack.Rare : Own { rare(t: Array(i64, 2048), c: I16s(512), high: i64) }
+
+fn zstd_unpack.rare(
+  t: Array(i64, 2048), at: i64, c: I16s(512), k: i64, n: i64, high: i64
+) -> zstd_unpack.Rare
+  where 0 <= k, n <= 256 decreases n - k {
+  if k < n {
+    let v = c[k];
+    if v < 0 {
+      let t = Array.set(t, i64.and(at + high, 2047), k);
+      zstd_unpack.rare(t, at, I16s.set(c, 256 + k, 1), k + 1, n, high - 1)
+    } else {
+      zstd_unpack.rare(t, at, I16s.set(c, 256 + k, v), k + 1, n, high)
+    }
+  } else {
+    zstd_unpack.Rare.rare(t, c, high)
+  }
+}
+
+// The others are spread over the table. `left`: how often symbol `k` is still to be put.
+fn zstd_unpack.spread(
+  t: Array(i64, 2048), at: i64, ref c: I16s(512), k: i64, n: i64, left: i64, pos: i64, step: i64,
+  mask: i64, high: i64, turns: i64
+) -> Array(i64, 2048)
+  where 0 <= k, n <= 256 decreases turns {
+  if turns <= 0 {
+    t
+  } else if high < pos {
+    zstd_unpack.spread(t, at, c, k, n, left, i64.and(pos + step, mask), step, mask, high, turns - 1)
+  } else if 0 < left {
+    let t = Array.set(t, i64.and(at + pos, 2047), k);
+    zstd_unpack.spread(
+      t, at, c, k, n, left - 1, i64.and(pos + step, mask), step, mask, high, turns - 1
+    )
+  } else if k < n && k + 1 < n {
+    zstd_unpack.spread(t, at, c, k + 1, n, c[k + 1], pos, step, mask, high, turns - 1)
+  } else {
+    t
+  }
+}
+
+type zstd_unpack.Table : Own { table(t: Array(i64, 2048), c: I16s(512)) }
+
+fn zstd_unpack.entries(
+  t: Array(i64, 2048), at: i64, c: I16s(512), kind: i64, log: i64, i: i64, size: i64
+) -> zstd_unpack.Table
+  where 0 <= i decreases size - i {
+  if i < size {
+    let j = i64.and(at + i, 2047);
+    let k = i64.and(t[j], 255);
+    let x = c[256 + k];
+    let c = if x < 30000 { I16s.set(c, 256 + k, x + 1) } else { c };
+    let more = log - zstd_unpack.high(x);
+    let e = zstd_unpack.means(kind, k) + 65536 * (at + i64.shl(x, more) - size) + 256 * more;
+    zstd_unpack.entries(Array.set(t, j, e), at, c, kind, log, i + 1, size)
+  } else {
+    zstd_unpack.Table.table(t, c)
+  }
+}
+
+// The table at `at` for the counts in `c`.
+fn zstd_unpack.table(
+  t: Array(i64, 2048), at: i64, c: I16s(512), n: i64, kind: i64, log: i64
+) -> zstd_unpack.Table {
+  if 0 < n && n <= 256 {
+    let size = i64.shl(1, log);
+    let rare(t, c, high) = zstd_unpack.rare(t, at, c, 0, n, size - 1);
+    let step = i64.shr_u(size, 1) + i64.shr_u(size, 3) + 3;
+    let t = zstd_unpack.spread(t, at, c, 0, n, c[0], 0, step, size - 1, high, 3 * size + n);
+    zstd_unpack.entries(t, at, c, kind, log, 0, size)
+  } else {
+    zstd_unpack.Table.table(t, c)
+  }
+}
+
+fn zstd_unpack.put_counts(ref s: Str, c: I16s(512), k: i64) -> I16s(512)
+  where 0 <= k decreases Str.len(s) - k {
+  if k < Str.len(s) && k < 512 {
+    zstd_unpack.put_counts(s, I16s.set(c, k, s[k] - 1), k + 1)
+  } else {
+    c
+  }
+}
+
+fn zstd_unpack.usual(
+  t: Array(i64, 2048), c: I16s(512), at: i64, s: Str, kind: i64, log: i64
+) -> zstd_unpack.Table {
+  let c = zstd_unpack.put_counts(s, c, 0);
+  let n = Str.len(s);
+  let _ = Str.drop(s);
+  zstd_unpack.table(t, at, c, n, kind, log)
+}
+
+// ----- The Huffman code -----
+
+// `h`: for the next eleven bits the length of the word that they begin with and, from bit 8 on, its symbol. `i`: the byte behind the
+// description.
+type zstd_unpack.Code : Own {
+  code(t: Array(i64, 2048), h: I16s(2048), c: I16s(512), i: i64, why: i64),
+}
+
+fn zstd_unpack.fill(h: I16s(2048), i: i64, end: i64, e: i64) -> I16s(2048)
+  where - 32768 <= e, e < 32768 decreases end - i {
+  if 0 <= i && i <= 2040 && i + 8 <= end {
+    zstd_unpack.fill(simd.i16x8.store(h, i, simd.i16x8.splat(e)), i + 8, end, e)
+  } else if 0 <= i && i < end && i < 2048 {
+    zstd_unpack.fill(I16s.set(h, i, e), i + 1, end, e)
+  } else {
+    h
+  }
+}
+
+// How many symbols have each weight, in `c[256 + weight]`.
+fn zstd_unpack.tally(c: I16s(512), k: i64, n: i64) -> I16s(512)
+  where 0 <= k, n <= 256 decreases n - k {
+  if k < n {
+    let w = 256 + i64.and(c[k], 15);
+    let v = c[w];
+    zstd_unpack.tally(if v < 1000 { I16s.set(c, w, v + 1) } else { c }, k + 1, n)
+  } else {
+    c
+  }
+}
+
+// `c[256 + weight]` becomes the place where its symbols begin. A word for weight `w` has 2^(w - 1) of the 2^`log` places.
+fn zstd_unpack.places(c: I16s(512), w: i64, at: i64, log: i64) -> I16s(512)
+  where 1 <= w decreases 12 - w {
+  if w < 12 && 0 <= at && at <= 2048 {
+    let n = c[256 + w];
+    zstd_unpack.places(I16s.set(c, 256 + w, at), w + 1, at + i64.shl(n, w + 10 - log), log)
+  } else {
+    c
+  }
+}
+
+type zstd_unpack.Codes : Own { codes(h: I16s(2048), c: I16s(512)) }
+
+fn zstd_unpack.codes(h: I16s(2048), c: I16s(512), k: i64, n: i64, log: i64) -> zstd_unpack.Codes
+  where 0 <= k, n <= 256 decreases n - k {
+  if k < n {
+    let w = i64.and(c[k], 15);
+    if w == 0 {
+      zstd_unpack.codes(h, c, k + 1, n, log)
+    } else {
+      let at = c[256 + w];
+      let to = at + i64.shl(1, w + 10 - log);
+      let e = log + 1 - w + 256 * k - (if 128 <= k { 65536 } else { 0 });
+      let h = if -32768 <= e && e < 32768 { zstd_unpack.fill(h, at, to, e) } else { h };
+      let c = if 0 <= to && to < 32768 { I16s.set(c, 256 + w, to) } else { c };
+      zstd_unpack.codes(h, c, k + 1, n, log)
+    }
+  } else {
+    zstd_unpack.Codes.codes(h, c)
+  }
+}
+
+fn zstd_unpack.sum(ref c: I16s(512), k: i64, n: i64, sum: i64) -> i64
+  where 0 <= k, n <= 256 decreases n - k {
+  if k < n {
+    let w = c[k];
+    zstd_unpack.sum(c, k + 1, n, sum + i64.shr_u(i64.shl(1, w), 1))
+  } else {
+    sum
+  }
+}
+
+// The code for the weights `c[0 .. n]`. The last symbol has no weight in the file: it gets what is left.
+fn zstd_unpack.build(
+  t: Array(i64, 2048), h: I16s(2048), c: I16s(512), n: i64, i: i64
+) -> zstd_unpack.Code {
+  if n < 1 || 255 < n {
+    zstd_unpack.Code.code(t, h, c, i, 4)
+  } else {
+    let sum = zstd_unpack.sum(c, 0, n, 0);
+    let log = zstd_unpack.high(sum) + 1;
+    let left = i64.shl(1, log) - sum;
+    let last = zstd_unpack.high(left);
+    if sum <= 0 || 11 < log || left != i64.shl(1, last) || last < 0 || 14 < last {
+      zstd_unpack.Code.code(t, h, c, i, 4)
+    } else {
+      let c = zstd_unpack.zeros(I16s.set(c, n, last + 1), 256, 272);
+      let c = zstd_unpack.tally(c, 0, n + 1);
+      // The longest words come in pairs. Without any the code would have one bit less.
+      let why = if c[257] == 0 { 4 } else { 0 };
+      let codes(h, c) = zstd_unpack.codes(h, zstd_unpack.places(c, 1, 0, log), 0, n + 1, log);
+      zstd_unpack.Code.code(t, h, c, i, why)
+    }
+  }
+}
+
+// Weights with four bits each, the first one in the higher half of a byte.
+fn zstd_unpack.halves(ref s: Str, i: i64, c: I16s(512), k: i64, n: i64) -> I16s(512)
+  where 0 <= k, n <= 256 decreases n - k {
+  if k < n {
+    let x = text.byte_at(s, i + i64.shr_u(k, 1));
+    let w = i64.and(if i64.and(k, 1) == 0 { i64.shr_u(x, 4) } else { x }, 15);
+    zstd_unpack.halves(s, i, I16s.set(c, k, w), k + 1, n)
+  } else {
+    c
+  }
+}
+
+type zstd_unpack.Weights : Own { weights(c: I16s(512), n: i64) }
+
+// Weights out of two states that take turns. They end where the bits do. `n` is 0 if there are too many.
+fn zstd_unpack.pairs(
+  ref s: Str, ref t: Array(i64, 2048), c: I16s(512), k: i64, q: i64, stop: i64, one: i64, two: i64
+) -> zstd_unpack.Weights
+  where 0 <= k decreases 256 - k {
+  if k < 254 {
+    let e = t[i64.and(one, 2047)];
+    let c = I16s.set(c, k, i64.and(i64.shr_u(e, 32), 255));
+    let bits = i64.and(i64.shr_u(e, 8), 63);
+    let next = i64.and(i64.shr_u(e, 16), 65535) + zstd_unpack.top(zstd_unpack.back(s, q), bits);
+    if q - bits < stop {
+      let e = t[i64.and(two, 2047)];
+      zstd_unpack.Weights.weights(I16s.set(c, k + 1, i64.and(i64.shr_u(e, 32), 255)), k + 2)
+    } else {
+      zstd_unpack.pairs(s, t, c, k + 1, q - bits, stop, two, next)
+    }
+  } else {
+    zstd_unpack.Weights.weights(c, 0)
+  }
+}
+
+fn zstd_unpack.code(
+  ref s: Str, i: i64, end: i64, t: Array(i64, 2048), h: I16s(2048), c: I16s(512)
+) -> zstd_unpack.Code {
+  let x = text.byte_at(s, i);
+  if end <= i {
+    zstd_unpack.Code.code(t, h, c, i, 1)
+  } else if 128 <= x {
+    let n = i64.and(x, 127) + 1;
+    let after = i + 1 + i64.shr_u(n + 1, 1);
+    if end < after || 256 < n {
+      zstd_unpack.Code.code(t, h, c, i, 1)
+    } else {
+      zstd_unpack.build(t, h, zstd_unpack.halves(s, i + 1, c, 0, n), n, after)
+    }
+  } else {
+    let after = i + 1 + x;
+    if end < after {
+      zstd_unpack.Code.code(t, h, c, i, 1)
+    } else {
+      let counts(c, n, log, p, why) = zstd_unpack.counts(s, i + 1, after, 255, 6, c);
+      let q = zstd_unpack.start(s, p, after);
+      if why != 0 || q < 8 * p - 57 {
+        zstd_unpack.Code.code(t, h, c, i, if why == 0 { 6 } else { why })
+      } else {
+        let at = zstd_unpack.weights();
+        let table(t, c) = zstd_unpack.table(t, at, c, n, 3, log);
+        let x = zstd_unpack.back(s, q);
+        let one = at + zstd_unpack.top(x, log);
+        let two = at + zstd_unpack.top(i64.shl(x, log), log);
+        let q = q - 2 * log;
+        let stop = 8 * p - 57;
+        if q < stop {
+          zstd_unpack.Code.code(t, h, c, i, 6)
+        } else {
+          let weights(c, n) = zstd_unpack.pairs(s, t, c, 0, q, stop, one, two);
+          zstd_unpack.build(t, h, c, n, after)
+        }
+      }
+    }
+  }
+}
+
+// ----- Literals -----
+
+// The most that a block has, and room for what is written too much.
+type zstd_unpack.Bits : Own { bits(b: Bytes(131200), why: i64) }
+
+// One stream of words into `b[at .. to]`.
+fn zstd_unpack.one(
+  ref s: Str, ref h: I16s(2048), b: Bytes(131200), at: i64, to: i64, q: i64, stop: i64
+) -> zstd_unpack.Bits
+  where 0 <= at, 0 <= to, to <= 131072 decreases to - at {
+  if at <= to - 5 {
+    let x = zstd_unpack.back(s, q);
+    let e1 = h[i64.and(i64.shr_u(x, 53), 2047)];
+    let x = i64.shl(x, e1);
+    let e2 = h[i64.and(i64.shr_u(x, 53), 2047)];
+    let x = i64.shl(x, e2);
+    let e3 = h[i64.and(i64.shr_u(x, 53), 2047)];
+    let x = i64.shl(x, e3);
+    let e4 = h[i64.and(i64.shr_u(x, 53), 2047)];
+    let x = i64.shl(x, e4);
+    let e5 = h[i64.and(i64.shr_u(x, 53), 2047)];
+    let b = Bytes.set(b, at, i64.and(i64.shr_u(e1, 8), 255));
+    let b = Bytes.set(b, at + 1, i64.and(i64.shr_u(e2, 8), 255));
+    let b = Bytes.set(b, at + 2, i64.and(i64.shr_u(e3, 8), 255));
+    let b = Bytes.set(b, at + 3, i64.and(i64.shr_u(e4, 8), 255));
+    let b = Bytes.set(b, at + 4, i64.and(i64.shr_u(e5, 8), 255));
+    zstd_unpack.one(s, h, b, at + 5, to, q - i64.and(e1 + e2 + e3 + e4 + e5, 63), stop)
+  } else if at < to {
+    let e = h[i64.and(i64.shr_u(zstd_unpack.back(s, q), 53), 2047)];
+    let b = Bytes.set(b, at, i64.and(i64.shr_u(e, 8), 255));
+    zstd_unpack.one(s, h, b, at + 1, to, q - i64.and(e, 63), stop)
+  } else {
+    zstd_unpack.Bits.bits(b, if q == stop { 0 } else { 6 })
+  }
+}
+
+// Four streams side by side, each for a quarter of the bytes.
+fn zstd_unpack.four(
+  ref s: Str, ref h: I16s(2048), b: Bytes(131200), at: i64, to: i64, size: i64, end: i64, q1: i64,
+  q2: i64, q3: i64, q4: i64, i1: i64, i2: i64, i3: i64, i4: i64
+) -> zstd_unpack.Bits
+  where 0 <= at, at <= to, to <= 32768, 0 <= size, size <= 32768, 0 <= end,
+    end <= 131072 decreases to - at {
+  let w1 = i64.shr_s(q1, 3);
+  let w2 = i64.shr_s(q2, 3);
+  let w3 = i64.shr_s(q3, 3);
+  let w4 = i64.shr_s(q4, 3);
+  let last = Str.len(s) - 8;
+  if at + 3 * size <= end - 5 && at <= to - 5 && 0 <= w1 && w1 <= last && 0 <= w2 && w2 <= last
+    && 0 <= w3 && w3 <= last && 0 <= w4 && w4 <= last {
+    let x1 = i64.shl(text.word(s, w1), i64.and(i64.xor(q1, 7), 7));
+    let x2 = i64.shl(text.word(s, w2), i64.and(i64.xor(q2, 7), 7));
+    let x3 = i64.shl(text.word(s, w3), i64.and(i64.xor(q3, 7), 7));
+    let x4 = i64.shl(text.word(s, w4), i64.and(i64.xor(q4, 7), 7));
+    let e1 = h[i64.and(i64.shr_u(x1, 53), 2047)];
+    let b = Bytes.set(b, at, i64.and(i64.shr_u(e1, 8), 255));
+    let x1 = i64.shl(x1, e1);
+    let t1 = e1;
+    let e2 = h[i64.and(i64.shr_u(x2, 53), 2047)];
+    let b = Bytes.set(b, at + size, i64.and(i64.shr_u(e2, 8), 255));
+    let x2 = i64.shl(x2, e2);
+    let t2 = e2;
+    let e3 = h[i64.and(i64.shr_u(x3, 53), 2047)];
+    let b = Bytes.set(b, at + 2 * size, i64.and(i64.shr_u(e3, 8), 255));
+    let x3 = i64.shl(x3, e3);
+    let t3 = e3;
+    let e4 = h[i64.and(i64.shr_u(x4, 53), 2047)];
+    let b = Bytes.set(b, at + 3 * size, i64.and(i64.shr_u(e4, 8), 255));
+    let x4 = i64.shl(x4, e4);
+    let t4 = e4;
+    let e1 = h[i64.and(i64.shr_u(x1, 53), 2047)];
+    let b = Bytes.set(b, at + 1, i64.and(i64.shr_u(e1, 8), 255));
+    let x1 = i64.shl(x1, e1);
+    let t1 = t1 + e1;
+    let e2 = h[i64.and(i64.shr_u(x2, 53), 2047)];
+    let b = Bytes.set(b, at + size + 1, i64.and(i64.shr_u(e2, 8), 255));
+    let x2 = i64.shl(x2, e2);
+    let t2 = t2 + e2;
+    let e3 = h[i64.and(i64.shr_u(x3, 53), 2047)];
+    let b = Bytes.set(b, at + 2 * size + 1, i64.and(i64.shr_u(e3, 8), 255));
+    let x3 = i64.shl(x3, e3);
+    let t3 = t3 + e3;
+    let e4 = h[i64.and(i64.shr_u(x4, 53), 2047)];
+    let b = Bytes.set(b, at + 3 * size + 1, i64.and(i64.shr_u(e4, 8), 255));
+    let x4 = i64.shl(x4, e4);
+    let t4 = t4 + e4;
+    let e1 = h[i64.and(i64.shr_u(x1, 53), 2047)];
+    let b = Bytes.set(b, at + 2, i64.and(i64.shr_u(e1, 8), 255));
+    let x1 = i64.shl(x1, e1);
+    let t1 = t1 + e1;
+    let e2 = h[i64.and(i64.shr_u(x2, 53), 2047)];
+    let b = Bytes.set(b, at + size + 2, i64.and(i64.shr_u(e2, 8), 255));
+    let x2 = i64.shl(x2, e2);
+    let t2 = t2 + e2;
+    let e3 = h[i64.and(i64.shr_u(x3, 53), 2047)];
+    let b = Bytes.set(b, at + 2 * size + 2, i64.and(i64.shr_u(e3, 8), 255));
+    let x3 = i64.shl(x3, e3);
+    let t3 = t3 + e3;
+    let e4 = h[i64.and(i64.shr_u(x4, 53), 2047)];
+    let b = Bytes.set(b, at + 3 * size + 2, i64.and(i64.shr_u(e4, 8), 255));
+    let x4 = i64.shl(x4, e4);
+    let t4 = t4 + e4;
+    let e1 = h[i64.and(i64.shr_u(x1, 53), 2047)];
+    let b = Bytes.set(b, at + 3, i64.and(i64.shr_u(e1, 8), 255));
+    let x1 = i64.shl(x1, e1);
+    let t1 = t1 + e1;
+    let e2 = h[i64.and(i64.shr_u(x2, 53), 2047)];
+    let b = Bytes.set(b, at + size + 3, i64.and(i64.shr_u(e2, 8), 255));
+    let x2 = i64.shl(x2, e2);
+    let t2 = t2 + e2;
+    let e3 = h[i64.and(i64.shr_u(x3, 53), 2047)];
+    let b = Bytes.set(b, at + 2 * size + 3, i64.and(i64.shr_u(e3, 8), 255));
+    let x3 = i64.shl(x3, e3);
+    let t3 = t3 + e3;
+    let e4 = h[i64.and(i64.shr_u(x4, 53), 2047)];
+    let b = Bytes.set(b, at + 3 * size + 3, i64.and(i64.shr_u(e4, 8), 255));
+    let x4 = i64.shl(x4, e4);
+    let t4 = t4 + e4;
+    let e1 = h[i64.and(i64.shr_u(x1, 53), 2047)];
+    let b = Bytes.set(b, at + 4, i64.and(i64.shr_u(e1, 8), 255));
+    let t1 = t1 + e1;
+    let e2 = h[i64.and(i64.shr_u(x2, 53), 2047)];
+    let b = Bytes.set(b, at + size + 4, i64.and(i64.shr_u(e2, 8), 255));
+    let t2 = t2 + e2;
+    let e3 = h[i64.and(i64.shr_u(x3, 53), 2047)];
+    let b = Bytes.set(b, at + 2 * size + 4, i64.and(i64.shr_u(e3, 8), 255));
+    let t3 = t3 + e3;
+    let e4 = h[i64.and(i64.shr_u(x4, 53), 2047)];
+    let b = Bytes.set(b, at + 3 * size + 4, i64.and(i64.shr_u(e4, 8), 255));
+    let t4 = t4 + e4;
+    zstd_unpack.four(
+      s, h, b, at + 5, to, size, end, q1 - i64.and(t1, 63), q2 - i64.and(t2, 63),
+      q3 - i64.and(t3, 63), q4 - i64.and(t4, 63), i1, i2, i3, i4
+    )
+  } else {
+    let bits(b, w1) = zstd_unpack.one(s, h, b, at, to, q1, i1);
+    let bits(b, w2) = zstd_unpack.one(s, h, b, at + size, to + size, q2, i2);
+    let bits(b, w3) = zstd_unpack.one(s, h, b, at + 2 * size, to + 2 * size, q3, i3);
+    let bits(b, w4) = zstd_unpack.one(s, h, b, at + 3 * size, end, q4, i4);
+    zstd_unpack.Bits.bits(b, i64.or(i64.or(w1, w2), i64.or(w3, w4)))
+  }
+}
+
+// `n` bytes out of `s[i .. end]`, in one stream or four.
+fn zstd_unpack.streams(
+  ref s: Str, i: i64, end: i64, ref h: I16s(2048), b: Bytes(131200), n: i64, many: Bool
+) -> zstd_unpack.Bits {
+  if n < 0 || 131072 < n {
+    zstd_unpack.Bits.bits(b, 2)
+  } else if many {
+    let j1 = i + 6;
+    let j2 = j1 + text.byte_at(s, i) + 256 * text.byte_at(s, i + 1);
+    let j3 = j2 + text.byte_at(s, i + 2) + 256 * text.byte_at(s, i + 3);
+    let j4 = j3 + text.byte_at(s, i + 4) + 256 * text.byte_at(s, i + 5);
+    let size = i64.shr_u(n + 3, 2);
+    let q1 = zstd_unpack.start(s, j1, j2);
+    let q2 = zstd_unpack.start(s, j2, j3);
+    let q3 = zstd_unpack.start(s, j3, j4);
+    let q4 = zstd_unpack.start(s, j4, end);
+    if end <= j4 || q1 == -1000 || q2 == -1000 || q3 == -1000 || q4 == -1000 || n < 6 || size < 0
+      || 32768 < size {
+      zstd_unpack.Bits.bits(b, 6)
+    } else {
+      zstd_unpack.four(
+        s, h, b, 0, size, size, n, q1, q2, q3, q4, 8 * j1 - 57, 8 * j2 - 57, 8 * j3 - 57,
+        8 * j4 - 57
+      )
+    }
+  } else {
+    let q = zstd_unpack.start(s, i, end);
+    if q == -1000 {
+      zstd_unpack.Bits.bits(b, 6)
+    } else {
+      zstd_unpack.one(s, h, b, 0, n, q, 8 * i - 57)
+    }
+  }
+}
+
+fn zstd_unpack.plain(ref s: Str, i: i64, b: Bytes(131200), at: i64, n: i64) -> Bytes(131200)
+  where 0 <= at, 0 <= i, n <= 131072, i <= Str.len(s) - n decreases n - at + 16 {
+  if n <= at {
+    b
+  } else if i + at <= Str.len(s) - 16 {
+    zstd_unpack.plain(s, i, simd.u8x16.store(b, at, simd.u8x16.load_str(s, i + at)), at + 16, n)
+  } else {
+    zstd_unpack.plain(s, i, Bytes.set(b, at, s[i + at]), at + 1, n)
+  }
+}
+
+fn zstd_unpack.same(b: Bytes(131200), v: simd.u8x16, at: i64, n: i64) -> Bytes(131200)
+  where 0 <= at, n <= 131072 decreases n - at + 16 {
+  if at < n { zstd_unpack.same(simd.u8x16.store(b, at, v), v, at + 16, n) } else { b }
+}
+
+// What stays from one block of a frame to the next. `words`: whether there is a Huffman code; `ll`, `ml`, `of`: where the table that
+// was used last begins and how many bits its states have, 16 times the first plus the second, -1 before the first one; the last three
+// distances.
+type zstd_unpack.State : Own {
+  state(
+    t: Array(i64, 2048), h: I16s(2048), c: I16s(512), lits: Bytes(131200), words: Bool, ll: i64,
+    ml: i64, of: i64, d1: i64, d2: i64, d3: i64
+  ),
+}
+
+// The numbers of the usual tables, each one more than it is.
+fn zstd_unpack.usual_lengths_text() -> Str {
+  "\x05\x04\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x02\x02\x02\x03\x03\x03\x03\x03\x03\x03\x03\x03\x04\x03\x02\x02\x02\x02\x02\x00\x00\x00\x00"
+}
+
+fn zstd_unpack.usual_copies_text() -> Str {
+  "\x02\x05\x04\x03\x03\x03\x03\x03\x03\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x00\x00\x00\x00\x00\x00\x00"
+}
+
+fn zstd_unpack.usual_distances_text() -> Str {
+  "\x02\x02\x02\x02\x02\x02\x03\x03\x03\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x00\x00\x00\x00\x00"
+}
+
+fn zstd_unpack.new() -> zstd_unpack.State {
+  let t = Array.new(2048, 0);
+  let c = I16s.new(512, 0);
+  let table(t, c) = zstd_unpack.usual(
+    t, c, zstd_unpack.usual_lengths(), zstd_unpack.usual_lengths_text(), 0, 6
+  );
+  let table(t, c) = zstd_unpack.usual(
+    t, c, zstd_unpack.usual_copies(), zstd_unpack.usual_copies_text(), 1, 6
+  );
+  let table(t, c) = zstd_unpack.usual(
+    t, c, zstd_unpack.usual_distances(), zstd_unpack.usual_distances_text(), 2, 5
+  );
+  zstd_unpack.State.state(t, I16s.new(2048, 0), c, Bytes.new(131200, 0), false, -1, -1, -1, 1, 4, 8)
+}
+
+fn zstd_unpack.drop(x: zstd_unpack.State) -> Unit {
+  let state(t, h, c, lits, _, _, _, _, _, _, _) = x;
+  let _ = Array.drop(t);
+  let _ = I16s.drop(h);
+  let _ = I16s.drop(c);
+  Bytes.drop(lits)
+}
+
+// For the next frame.
+fn zstd_unpack.again(x: zstd_unpack.State) -> zstd_unpack.State {
+  let state(t, h, c, lits, _, _, _, _, _, _, _) = x;
+  zstd_unpack.State.state(t, h, c, lits, false, -1, -1, -1, 1, 4, 8)
+}
+
+// The literals of a block are `n` bytes of `x.lits`; what follows them begins at byte `i`.
+type zstd_unpack.Literals : Own { literals(x: zstd_unpack.State, n: i64, i: i64, why: i64) }
+
+fn zstd_unpack.literals(
+  x: zstd_unpack.State, ref s: Str, i: i64, end: i64
+) -> zstd_unpack.Literals {
+  let state(t, h, c, lits, words, ll, ml, of, d1, d2, d3) = x;
+  let head = zstd_unpack.word(s, i);
+  let kind = i64.and(head, 3);
+  let form = i64.and(i64.shr_u(head, 2), 3);
+  if kind < 2 {
+    let size = if form == 3 { 3 } else { if form == 1 { 2 } else { 1 } };
+    let n = if form == 3 {
+      i64.and(i64.shr_u(head, 4), 0xfffff)
+    } else {
+      if form == 1 { i64.and(i64.shr_u(head, 4), 0xfff) } else { i64.and(i64.shr_u(head, 3), 31) }
+    };
+    let j = i + size;
+    let after = j + (if kind == 0 { n } else { 1 });
+    let why = if end < after { 1 } else { if 131072 < n { 2 } else { 0 } };
+    let lits = if why != 0 {
+      lits
+    } else if kind == 0 {
+      if 0 <= j && j <= Str.len(s) - n && n <= 131072 {
+        zstd_unpack.plain(s, j, lits, 0, n)
+      } else {
+        lits
+      }
+    } else {
+      if n <= 131072 {
+        zstd_unpack.same(lits, simd.u8x16.splat(text.byte_at(s, j)), 0, n)
+      } else {
+        lits
+      }
+    };
+    zstd_unpack.Literals.literals(
+      zstd_unpack.State.state(t, h, c, lits, words, ll, ml, of, d1, d2, d3), n, after, why
+    )
+  } else {
+    let bits = if form == 3 { 18 } else { if form == 2 { 14 } else { 10 } };
+    let size = if form == 3 { 5 } else { if form == 2 { 4 } else { 3 } };
+    let mask = i64.shl(1, bits) - 1;
+    let n = i64.and(i64.shr_u(head, 4), mask);
+    let packed = i64.and(i64.shr_u(head, 4 + bits), mask);
+    let j = i + size;
+    let after = j + packed;
+    if end < after || 131072 < n {
+      zstd_unpack.Literals.literals(
+        zstd_unpack.State.state(t, h, c, lits, words, ll, ml, of, d1, d2, d3), 0, i,
+        if end < after { 1 } else { 2 }
+      )
+    } else {
+      let code(t, h, c, j, why) = if kind == 2 {
+        zstd_unpack.code(s, j, after, t, h, c)
+      } else {
+        zstd_unpack.Code.code(t, h, c, j, if words { 0 } else { 5 })
+      };
+      let bits(lits, why) = if why == 0 {
+        zstd_unpack.streams(s, j, after, h, lits, n, form != 0)
+      } else {
+        zstd_unpack.Bits.bits(lits, why)
+      };
+      zstd_unpack.Literals.literals(
+        zstd_unpack.State.state(t, h, c, lits, true, ll, ml, of, d1, d2, d3), n, after, why
+      )
+    }
+  }
+}
+
+// ----- Sequences -----
+
+// The table that a block uses for one of the three numbers. `kind` as for `means`; `was`: the one before.
+type zstd_unpack.Used : Own { used(t: Array(i64, 2048), c: I16s(512), is: i64, i: i64, why: i64) }
+
+fn zstd_unpack.used(
+  ref s: Str, i: i64, end: i64, t: Array(i64, 2048), c: I16s(512), kind: i64, how: i64, was: i64
+) -> zstd_unpack.Used {
+  let at = if kind == 0 { 0 } else { if kind == 1 { 512 } else { 1024 } };
+  let most = if kind == 0 { 35 } else { if kind == 1 { 52 } else { 31 } };
+  if how == 0 {
+    let is = if kind == 0 {
+      16 * zstd_unpack.usual_lengths() + 6
+    } else {
+      if kind == 1 {
+        16 * zstd_unpack.usual_copies() + 6
+      } else {
+        16 * zstd_unpack.usual_distances() + 5
+      }
+    };
+    zstd_unpack.Used.used(t, c, is, i, 0)
+  } else if how == 1 {
+    let k = text.byte_at(s, i);
+    if end <= i || most < k {
+      zstd_unpack.Used.used(t, c, -1, i, if end <= i { 1 } else { 4 })
+    } else {
+      let t = Array.set(t, at, zstd_unpack.means(kind, k) + 65536 * at);
+      zstd_unpack.Used.used(t, c, 16 * at, i + 1, 0)
+    }
+  } else if how == 2 {
+    let counts(c, n, log, p, why) = zstd_unpack.counts(
+      s, i, end, most, if kind == 2 { 8 } else { 9 }, c
+    );
+    if why == 0 {
+      let table(t, c) = zstd_unpack.table(t, at, c, n, kind, log);
+      zstd_unpack.Used.used(t, c, 16 * at + log, p, 0)
+    } else {
+      zstd_unpack.Used.used(t, c, -1, i, why)
+    }
+  } else {
+    zstd_unpack.Used.used(t, c, was, i, if was < 0 { 5 } else { 0 })
+  }
+}
+
+// `n` bytes of the literals from `from` on, to `at`.
+fn zstd_unpack.bring(
+  ghost cap: i64, b: Bytes(cap), ref lits: Bytes(131200), from: i64, at: i64, end: i64
+) -> Bytes(cap)
+  where 0 <= from, 0 <= at, 0 <= end, end <= cap - 32, from <= 131072 - (end - at),
+    end <= 0x100000000000 decreases end - at + 16 {
+  if at < end {
+    let b = simd.u8x16.store(b, at, simd.u8x16.load(lits, from));
+    zstd_unpack.bring(b, lits, from + 16, at + 16, end)
+  } else {
+    b
+  }
+}
+
+// `d1` to `d3` are the last three distances, `at` bytes are in `b`.
+type zstd_unpack.Run(cap: i64) : Own {
+  run(b: Bytes(cap), at: i64, d1: i64, d2: i64, d3: i64, why: i64),
+}
+
+// The distance of a copy and the two that come after it now.
+type zstd_unpack.Last { last(d1: i64, d2: i64, d3: i64) }
+
+// The distance that a small number stands for: 1 to 3 the last three, 4 the last one less 1. If there are no literals before the copy,
+// the number is one higher than in the file, because the last distance would make no sense there.
+fn zstd_unpack.last(which: i64, d1: i64, d2: i64, d3: i64) -> zstd_unpack.Last {
+  if which == 1 {
+    zstd_unpack.Last.last(d1, d2, d3)
+  } else if which == 2 {
+    zstd_unpack.Last.last(d2, d1, d3)
+  } else {
+    zstd_unpack.Last.last(if which == 3 { d3 } else { d1 - 1 }, d1, d2)
+  }
+}
+
+// `n` sequences and then the rest of the literals `lits[lit .. lend]`. `q` is the place in the bits, `stop` where they end; `ll`, `ml` and
+// `of` are states. A copy may reach back to `base`.
+fn zstd_unpack.turn(
+  ref s: Str, ref t: Array(i64, 2048), ref lits: Bytes(131200), lend: i64, cap: i64, b: Bytes(cap),
+  base: i64, at: i64, lit: i64, n: i64, q: i64, stop: i64, ll: i64, ml: i64, of: i64, d1: i64,
+  d2: i64, d3: i64
+) -> zstd_unpack.Run(cap)
+  where 0 <= base, base <= at, at <= cap, 0 <= lit, lit <= lend, lend <= 131072,
+    cap <= 0x100000000000 decreases n {
+  if n <= 0 {
+    let more = lend - lit;
+    if q != stop {
+      zstd_unpack.Run.run(b, at, d1, d2, d3, 6)
+    } else if at <= cap - 40 - more {
+      zstd_unpack.Run.run(zstd_unpack.bring(b, lits, lit, at, at + more), at + more, d1, d2, d3, 0)
+    } else {
+      zstd_unpack.Run.run(b, at, d1, d2, d3, 2)
+    }
+  } else {
+    let el = t[i64.and(ll, 2047)];
+    let em = t[i64.and(ml, 2047)];
+    let eo = t[i64.and(of, 2047)];
+    let x = zstd_unpack.back(s, q);
+    let used = el + em + eo;
+    let extra = i64.and(used, 255);
+    let far = i64.shr_u(eo, 32) + zstd_unpack.top(x, eo);
+    let x = i64.shl(x, eo);
+    // More than these cannot be read at once with the bits for the states.
+    let x = if 31 < extra { zstd_unpack.back(s, q - i64.and(eo, 63)) } else { x };
+    let length = i64.shr_u(em, 32) + zstd_unpack.top(x, em);
+    let x = i64.shl(x, em);
+    let plain = i64.shr_u(el, 32) + zstd_unpack.top(x, el);
+    let x = if 31 < extra { zstd_unpack.back(s, q - extra) } else { i64.shl(x, el) };
+    let kl = i64.shr_u(el, 8);
+    let km = i64.shr_u(em, 8);
+    let ko = i64.shr_u(eo, 8);
+    let ll = i64.and(i64.shr_u(el, 16), 65535) + zstd_unpack.top(x, kl);
+    let x = i64.shl(x, kl);
+    let ml = i64.and(i64.shr_u(em, 16), 65535) + zstd_unpack.top(x, km);
+    let x = i64.shl(x, km);
+    let of = i64.and(i64.shr_u(eo, 16), 65535) + zstd_unpack.top(x, ko);
+    let q = q - extra - (if n == 1 { 0 } else { i64.and(i64.shr_u(used, 8), 255) });
+    let last(d, d2, d3) = if 3 < far {
+      zstd_unpack.Last.last(far - 3, d1, d2)
+    } else {
+      zstd_unpack.last(if plain == 0 { far + 1 } else { far }, d1, d2, d3)
+    };
+    let to = at + plain;
+    if 0 <= plain && plain <= lend - lit && 0 < length && length <= 131074
+      && to <= cap - 40 - length && 0 < d && d <= to - base {
+      let b = zstd_unpack.bring(b, lits, lit, at, to);
+      let b = lz.copy(b, d, to, length);
+      zstd_unpack.turn(
+        s, t, lits, lend, cap, b, base, to + length, lit + plain, n - 1, q, stop, ll, ml, of, d, d2,
+        d3
+      )
+    } else {
+      zstd_unpack.Run.run(b, at, d1, d2, d3, if d <= 0 || to - base < d { 3 } else { 2 })
+    }
+  }
+}
+
+// A block of `s[i .. end]` behind the `at` bytes that are in `b`. `max`: the most that it may have.
+type zstd_unpack.Block(cap: i64) : Own {
+  block(x: zstd_unpack.State, b: Bytes(cap), at: i64, why: i64),
+}
+
+fn zstd_unpack.block(
+  x: zstd_unpack.State, ref s: Str, i: i64, end: i64, cap: i64, b: Bytes(cap), base: i64, at: i64,
+  max: i64
+) -> zstd_unpack.Block(cap)
+  where 0 <= base, base <= at, cap <= 0x100000000000 {
+  let literals(x, lend, i, why) = zstd_unpack.literals(x, s, i, end);
+  let state(t, h, c, lits, words, ll, ml, of, d1, d2, d3) = x;
+  let k = text.byte_at(s, i);
+  let n = if k < 128 {
+    k
+  } else {
+    if k < 255 {
+      256 * (k - 128) + text.byte_at(s, i + 1)
+    } else {
+      0x7f00 + text.byte_at(s, i + 1) + 256 * text.byte_at(s, i + 2)
+    }
+  };
+  let i = i + (if k < 128 { 1 } else { if k < 255 { 2 } else { 3 } });
+  let why = if why == 0 && end < i { 1 } else { why };
+  if why != 0 || lend < 0 || 131072 < lend || cap - 40 - lend < at {
+    zstd_unpack.Block.block(
+      zstd_unpack.State.state(t, h, c, lits, words, ll, ml, of, d1, d2, d3), b, at,
+      if why == 0 { 2 } else { why }
+    )
+  } else if n == 0 {
+    let b = zstd_unpack.bring(b, lits, 0, at, at + lend);
+    zstd_unpack.Block.block(
+      zstd_unpack.State.state(t, h, c, lits, words, ll, ml, of, d1, d2, d3), b, at + lend,
+      if i != end { 6 } else { if max < lend { 2 } else { 0 } }
+    )
+  } else {
+    let how = text.byte_at(s, i);
+    let used(t, c, ll, i, why1) = zstd_unpack.used(
+      s, i + 1, end, t, c, 0, if i < end { i64.shr_u(how, 6) } else { 3 }, ll
+    );
+    let used(t, c, of, i, why2) = zstd_unpack.used(
+      s, i, end, t, c, 2, i64.and(i64.shr_u(how, 4), 3), of
+    );
+    let used(t, c, ml, i, why3) = zstd_unpack.used(
+      s, i, end, t, c, 1, i64.and(i64.shr_u(how, 2), 3), ml
+    );
+    let why = if i64.and(how, 3) != 0 {
+      4
+    } else {
+      if why1 != 0 { why1 } else { if why2 != 0 { why2 } else { why3 } }
+    };
+    let q = zstd_unpack.start(s, i, end);
+    if why != 0 || q == -1000 || cap < at {
+      zstd_unpack.Block.block(
+        zstd_unpack.State.state(t, h, c, lits, words, ll, ml, of, d1, d2, d3), b, at,
+        if why == 0 { 6 } else { why }
+      )
+    } else {
+      let x = zstd_unpack.back(s, q);
+      let l1 = i64.and(ll, 15);
+      let l2 = i64.and(of, 15);
+      let l3 = i64.and(ml, 15);
+      let one = i64.shr_u(ll, 4) + zstd_unpack.top(x, l1);
+      let x = i64.shl(x, l1);
+      let two = i64.shr_u(of, 4) + zstd_unpack.top(x, l2);
+      let x = i64.shl(x, l2);
+      let three = i64.shr_u(ml, 4) + zstd_unpack.top(x, l3);
+      let run(b, to, d1, d2, d3, why) = zstd_unpack.turn(
+        s, t, lits, lend, cap, b, base, at, 0, n, q - l1 - l2 - l3, 8 * i - 57, one, three, two, d1,
+        d2, d3
+      );
+      zstd_unpack.Block.block(
+        zstd_unpack.State.state(t, h, c, lits, words, ll, ml, of, d1, d2, d3), b, to,
+        if why == 0 && max < to - at { 2 } else { why }
+      )
+    }
+  }
+}

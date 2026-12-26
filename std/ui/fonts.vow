@@ -1,0 +1,261 @@
+// The typefaces that are installed on this machine, read from their files. `import "std/ui/fonts.vow";`
+//
+//   let letters = fonts.system(text.words("/usr/share/fonts"), "Inter, sans-serif", "monospace");
+//   let c = picture.of(state, show, 640, 400, 1.0, false, letters);
+//
+// It looks for files whose outlines are those of TrueType (`.ttf`, `.ttc`) by their names; files with outlines of the other kind (`.otf`) are passed over. When there are
+// none, or none has a sign, `std/ui/built.vow` draws it.
+
+import "std/text.vow";
+import "std/vec.vow";
+import "std/fun.vow";
+import "std/option.vow";
+import "std/io.vow";
+import "std/fs.vow";
+import "std/ui/built.vow";
+import "std/ui/truetype.vow";
+import "std/ui/face.vow";
+
+// A name with small letters and digits alone, without the end `.ttf`.
+fn fonts.plain(out: Str, ref s: Str, i: i64, end: i64) -> Str decreases end - i {
+  if 0 <= i && i < end && i < Str.len(s) {
+    let b = text.lower_byte(s[i]);
+    fonts.plain(
+      if (97 <= b && b <= 122) || (48 <= b && b <= 57) {
+        Str.push(out, i64.and(b, 255))
+      } else {
+        out
+      },
+      s, i + 1, end
+    )
+  } else {
+    out
+  }
+}
+fn fonts.last_slash(ref s: Str, i: i64) -> i64 decreases i {
+  if i <= 0 { 0 } else if text.byte_at(s, i - 1) == '/' { i } else { fonts.last_slash(s, i - 1) }
+}
+fn fonts.name_of(ref path: Str) -> Str {
+  fonts.plain("", path, fonts.last_slash(path, Str.len(path)), Str.len(path) - 4)
+}
+
+fn fonts.is_file(ref path: Str) -> Bool {
+  let n = Str.len(path);
+  let end = text.slice(path, n - 4, n);
+  let a = ".ttf";
+  let b = ".ttc";
+  let r = text.same_ignoring_case(end, a) || text.same_ignoring_case(end, b);
+  Str.drop(end);
+  Str.drop(a);
+  Str.drop(b);
+  r
+}
+
+type fonts.Todo : Own { todo(todo: vec.Vec(Str), deep: vec.Vec(i64)) }
+// All files with typefaces in the directories, down to six levels and at most 20000 names.
+proc fonts.all(dirs: text.List) -> vec.Vec(Str) {
+  let none: vec.Vec(i64) = vec.new();
+  let deep = loop (d: vec.Vec(i64) = none, i: i64 = text.length(dirs)) -> vec.Vec(i64) {
+    if i <= 0 { break(d) } else { continue(vec.push(d, 0), i - 1) }
+  };
+  loop (
+    todo: vec.Vec(Str) = text.to_vec(dirs), deep: vec.Vec(i64) = deep,
+    out: vec.Vec(Str) = vec.new(Str), seen: i64 = 0
+  ) -> vec.Vec(Str) {
+    if vec.len(todo) <= 0 || 20000 < seen {
+      vec.free_all(todo, fn(s) => Str.drop(s));
+      vec.drop(deep);
+      break(out)
+    } else {
+      match vec.pop(todo) {
+        taken(todo, path) => {
+          let n = vec.len(deep);
+          let level = if 0 < n { deep[n - 1] } else { 6 };
+          let deep = if 0 < n { match vec.pop(deep) { taken(d, x) => d } } else { deep };
+          if fonts.is_file(path) {
+            continue(todo, deep, vec.push(out, path), seen + 1)
+          } else if 6 < level {
+            Str.drop(path);
+            continue(todo, deep, out, seen + 1)
+          } else {
+            match fs.list(path) {
+              error(code) => {
+                Str.drop(path);
+                continue(todo, deep, out, seen + 1)
+              },
+              ok(names) => {
+                let names = text.to_vec(names);
+                let many = vec.len(names);
+                let r = loop (
+                  todo: vec.Vec(Str) = todo, deep: vec.Vec(i64) = deep, i: i64 = 0
+                ) -> fonts.Todo where 0 <= i {
+                  if i < vec.len(names) {
+                    let p = fs.join(path, names[i]);
+                    // What has another end is no directory, for all names that typefaces come in.
+                    let file = !fonts.is_file(p) && text.byte_at(p, Str.len(p) - 4) == '.';
+                    if file {
+                      Str.drop(p);
+                      continue(todo, deep, i + 1)
+                    } else {
+                      continue(vec.push(todo, p), vec.push(deep, level + 1), i + 1)
+                    }
+                  } else {
+                    break(fonts.Todo.todo(todo, deep))
+                  }
+                };
+                vec.free_all(names, fn(s) => Str.drop(s));
+                Str.drop(path);
+                match r { todo(todo, deep) => continue(todo, deep, out, seen + many) }
+              },
+            }
+          }
+        },
+      }
+    }
+  }
+}
+
+// Whether a file has the name of a family with one of the `ends`, words with one space between; a space at the beginning stands for no end. And: the number of the first such file, or -1.
+proc fonts.same_name(ref name: Str, ref family: Str, ref ends: Str) -> Bool {
+  loop (i: i64 = 0) -> Bool {
+    if Str.len(ends) <= i {
+      break(false)
+    } else {
+      let j = option.or(text.find_byte(ends, ' ', i), Str.len(ends));
+      let all = std.append(Str.clone(family), text.slice(ends, i, j));
+      let same = Str.eq(all, name);
+      Str.drop(all);
+      if same { break(true) } else { continue(j + 1) }
+    }
+  }
+}
+proc fonts.find(ref names: vec.Vec(Str), ref family: Str, ref ends: Str) -> i64 {
+  loop (i: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(names) {
+      if fonts.same_name(names[i], family, ends) { break(i) } else { continue(i + 1) }
+    } else {
+      break(-1)
+    }
+  }
+}
+
+// The first of the families, written with commas between them, that is there with one of these ends.
+proc fonts.first(ref names: vec.Vec(Str), ref families: Str, ref ends: Str) -> i64 {
+  loop (i: i64 = 0) -> i64 {
+    if Str.len(families) <= i || i < 0 {
+      break(-1)
+    } else {
+      let j = option.or(text.find_byte(families, ',', i), Str.len(families));
+      let family = fonts.plain("", families, i, j);
+      let k = if Str.len(family) == 0 { -1 } else { fonts.find(names, family, ends) };
+      Str.drop(family);
+      if 0 <= k { break(k) } else { continue(j + 1) }
+    }
+  }
+}
+
+// The family of the file `i`: its name without the end that it has.
+proc fonts.family(ref names: vec.Vec(Str), i: i64, ref ends: Str) -> Str {
+  if 0 <= i && i < vec.len(names) {
+    loop (at: i64 = 0) -> Str {
+      let j = option.or(text.find_byte(ends, ' ', at), Str.len(ends));
+      if Str.len(ends) <= at {
+        break(Str.clone(names[i]))
+      } else if j <= at {
+        continue(j + 1)
+      } else {
+        let end = text.slice(ends, at, j);
+        let has = text.ends_with(names[i], end) && Str.len(end) < Str.len(names[i]);
+        Str.drop(end);
+        if has {
+          break(text.slice(names[i], 0, Str.len(names[i]) - (j - at)))
+        } else {
+          continue(j + 1)
+        }
+      }
+    }
+  } else {
+    ""
+  }
+}
+
+type fonts.Added : Own { added(fonts: vec.Vec(truetype.Font), at: i64) }
+
+// Reads the file `i` and adds its typeface; `at` is its number, or -1.
+proc fonts.add(v: vec.Vec(truetype.Font), ref paths: vec.Vec(Str), i: i64) -> fonts.Added {
+  if 0 <= i && i < vec.len(paths) {
+    match fs.read(paths[i]) {
+      error(code) => fonts.Added.added(v, -1),
+      ok(data) => match truetype.open(data, 0) {
+        none => fonts.Added.added(v, -1),
+        some(t) => {
+          let at = vec.len(v);
+          fonts.Added.added(vec.push(v, t), at)
+        },
+      },
+    }
+  } else {
+    fonts.Added.added(v, -1)
+  }
+}
+
+// Families for text and for code that many systems have; those that a theme names come before them.
+fn fonts.usual() -> Str {
+  "Inter,Adwaita Sans,Noto Sans,Ubuntu,Ubuntu Sans,Open Sans,Roboto,Source Sans 3,Fira Sans,DejaVu Sans,Liberation Sans,Arimo,Arial,Free Sans,Carlito,Verdana"
+}
+fn fonts.usual_code() -> Str {
+  "JetBrains Mono,Adwaita Mono,Noto Sans Mono,Ubuntu Mono,Ubuntu Sans Mono,Source Code Pro,Fira Mono,Fira Code,DejaVu Sans Mono,Liberation Mono,Cousine,Free Mono,Courier New"
+}
+
+// Letters from the typefaces in these directories: `text` and `code` are names as in a theme.
+proc fonts.system(dirs: text.List, text: Str, code: Str) -> fun.Proc(face.Order, face.Answer) {
+  let paths = fonts.all(dirs);
+  let names = loop (v: vec.Vec(Str) = vec.new(Str), i: i64 = 0) -> vec.Vec(Str) where 0 <= i {
+    if i < vec.len(paths) {
+      continue(vec.push(v, fonts.name_of(paths[i])), i + 1)
+    } else {
+      break(v)
+    }
+  };
+  let text = std.append(Str.push(text, ','), fonts.usual());
+  let code = std.append(Str.push(code, ','), fonts.usual_code());
+  let regular = " regular r wght opszwght variablefontwght variablefontopszwght variable vf book wdthwght variablefontwdthwght";
+  let bold = "semibold bold b sb demibold medium";
+  let slant = "italic oblique ri i italicwght italicopszwght italicvariablefontwght bookoblique";
+  // The bold and the slanted ones are to be of the family of the text.
+  let i = fonts.first(names, text, regular);
+  let family = fonts.family(names, i, regular);
+  let j = fonts.first(names, family, bold);
+  let k = fonts.first(names, family, slant);
+  let c = fonts.first(names, code, regular);
+  let wide = "DejaVu Sans,Noto Sans,Free Sans,Arial Unicode,Arial";
+  let w = fonts.first(names, wide, regular);
+  let symbols = "Noto Sans Symbols2,Noto Sans Symbols,Symbola,Unifont,Noto Emoji";
+  let s = fonts.first(names, symbols, regular);
+  let r = match fonts.add(vec.new(truetype.Font), paths, i) {
+    added(v, i) => match fonts.add(v, paths, j) {
+      added(v, j) => match fonts.add(v, paths, k) {
+        added(v, k) => match fonts.add(v, paths, c) {
+          added(v, c) => match fonts.add(v, paths, w) {
+            added(v, w) => match fonts.add(v, paths, s) {
+              added(v, s) => face.files(
+                face.Files.files(v, i, j, if c < 0 { i } else { c }, k, built.new())
+              ),
+            },
+          },
+        },
+      },
+    },
+  };
+  Str.drop(text);
+  Str.drop(code);
+  Str.drop(regular);
+  Str.drop(bold);
+  Str.drop(slant);
+  Str.drop(family);
+  Str.drop(wide);
+  Str.drop(symbols);
+  vec.free_all(paths, fn(s) => Str.drop(s));
+  vec.free_all(names, fn(s) => Str.drop(s));
+  r
+}

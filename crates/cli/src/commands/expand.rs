@@ -73,7 +73,7 @@ pub fn written(loaded: &load::Loaded, shown: &str, checker: impl FnOnce() -> Box
             ));
         }
     }
-    let derived = parsed.derived.iter().filter(|d| d.span.file == loaded.first_file);
+    let derived = parsed.derived.iter().filter(|d| d.span.file == loaded.first_file).flat_map(vow_syntax::Derived::all);
     texts.extend(derived.map(|d| (d.span.start, format!("// `{}` of `{}`\n{}", d.word, d.data, d.text))));
     for (at, text) in texts {
         found.push((at, laid_out(text)));
