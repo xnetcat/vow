@@ -849,7 +849,7 @@ impl Env {
         let (elab, rec_arg) = self.check_proof(&open)?;
         let lemma = elab.has_unfold().then(|| unfold_name(&f.name));
         self.check_ownership(&elab)?;
-        let elab = self.settled(elab, &[])?;
+        let elab = self.settled(elab, &ends::Group::default())?;
         let rc = Rc::new(Decl::Fn(elab.clone()));
         self.within_budget(f.span)?;
         if let Some(lemma) = lemma {
@@ -880,7 +880,7 @@ impl Env {
     }
 
     /// `f`, a function that checked, with what is known about its end (LANGUAGE.md 5.12). `group` is that of `f`, or empty.
-    fn settled(&self, f: FnDecl, group: &[(Name, Option<Ends>)]) -> Result<FnDecl, Vec<Diag>> {
+    fn settled(&self, f: FnDecl, group: &ends::Group) -> Result<FnDecl, Vec<Diag>> {
         if f.kind == FnKind::Total {
             return Ok(f);
         }
@@ -898,7 +898,8 @@ impl Env {
     pub fn endless(&self, name: &str) -> Vec<Endless> {
         match self.decl(name) {
             Some(Decl::Fn(f)) if f.kind == FnKind::Proc => {
-                ends::endless(&self.globals, f, self.groups.get(name).map_or(&[], |g| g.as_slice()))
+                let alone = ends::Group::default();
+                ends::endless(&self.globals, f, self.groups.get(name).map_or(&alone, |g| g))
             }
             _ => Vec::new(),
         }
@@ -943,23 +944,40 @@ impl Env {
         }
         let measured = open.iter().filter_map(|o| Some((o.sig.name.clone(), o.sig.params.len(), o.sig.decreases.clone()?)));
         let measured: Vec<(Name, usize, TermRef)> = measured.collect();
-        let group = Rc::new(ends::group(r.members()));
+        let mut group = ends::Group::new(&r.members().collect::<Vec<_>>());
         let mut members = Vec::new();
         for o in open {
             let checked = self.on_own_budget(o.sig.span, |env| {
-                let others = measured.iter().filter(|(n, ..)| *n != o.sig.name).cloned().collect();
+                // Only a call that can come back needs a smaller measure.
+                let circle = group.circle(&o.sig.name);
+                let others = measured.iter().filter(|(n, ..)| *n != o.sig.name && circle.contains(n)).cloned().collect();
                 let elab = env.check_body(o, Attempt { group: others, ..Attempt::new(env.budget.clone()) })?;
                 env.check_ownership(&elab)?;
-                env.settled(elab, &group)
+                Ok(elab)
             });
             match checked {
                 Ok(elab) => members.push(elab),
                 Err(ds) => diags.extend(ds),
             }
         }
+        // The circles were read from the bodies as they were written. Elaborating adds no call.
+        if diags.is_empty() && !ends::Group::new(&members.iter().collect::<Vec<_>>()).within(&group) {
+            return Err(vec![Diag::new(E_INTERNAL, r.span, "a member calls another one that it did not call before")]);
+        }
+        for i in group.order() {
+            let Some(f) = members.iter_mut().find(|f| group.is(i, &f.name)) else { continue };
+            match self.settled(f.clone(), &group) {
+                Ok(done) => {
+                    group.settled(&done.name, done.ends);
+                    *f = done;
+                }
+                Err(ds) => diags.extend(ds),
+            }
+        }
         if !diags.is_empty() {
             return Err(once(diags));
         }
+        let group = Rc::new(group);
         for elab in &members {
             self.groups.insert(elab.name.clone(), group.clone());
             if let Some(g) = self.globals.get_mut(&elab.name) {

@@ -45,6 +45,9 @@ The results are `io.Text` (`ok(s)`), `io.Value` (`ok(n)`), `io.Done` (`ok`) and 
 Linux error number on every target. The common ones have names, such as `io.not_found()` and `io.timed_out()`. Writing to a closed pipe is
 `io.broken_pipe()` and no signal.
 
+An operation that a signal interrupts is tried again. `io.read`, `io.write`, `io.write_all`, `net.connect`, `net.send_to`, `fs.open_with`, `fs.sync`, `time.sleep_until` and
+`random.fill` do so a million times in a row (`io.tries()`), and then give the error `io.interrupted()`. Each part that was moved starts the count again.
+
 An open file, stream or connection is an `io.Handle`, which has one owner. `io.close` uses it up. Forgetting it is an error:
 
 ```vow-error

@@ -407,21 +407,97 @@ proc main() -> i64 { fine(); spin(1) }
     assert!(procs.iter().all(|p| p.get("line").as_int().is_some()), "{}", out.stdout);
 }
 
-/// A group without measures: why the one that calls the other is not known to end is said, also by a second run, which has them from the cache.
+/// Without measures the procs of a circle are not known to end, and the list names the circle, also in a second run, which has them from the
+/// cache. A member that is on no circle is as any other proc.
 #[test]
-fn the_list_has_the_reason_in_a_group() {
+fn the_list_names_the_circle() {
     let dir = TempDir::new("ends-group");
     let file = dir.path("t.vow");
-    std::fs::write(&file, "rec { proc a() -> i64 { b() } proc b() -> i64 { 0 } }\nproc main() -> i64 { a() }\n").unwrap();
+    let text = "rec {
+  proc start() -> i64 { done() }
+  proc a(n: i64) -> i64 { b(n) }
+  proc b(n: i64) -> i64 { if n == 7 { done() } else { c(n) } }
+  proc c(n: i64) -> i64 { a(n + 1) }
+  proc done() -> i64 { 0 }
+}
+proc main() -> i64 { start() + a(1) }
+";
+    std::fs::write(&file, text).unwrap();
     for _ in 0..2 {
         let out = vow(&["check", file.to_str().unwrap(), "--ends", "--json"]);
         let doc = parse(&out.stdout).expect("JSON");
         let procs = doc.get("ends").items();
-        let a = procs.iter().find(|p| p.get("name").as_str() == Some("a")).expect("it is there");
-        assert_eq!(a.get("ends").as_str(), Some("unknown"));
-        let [open] = a.get("open").items() else { panic!("{}", out.stdout) };
-        assert!(open.get("what").as_str().is_some_and(|w| w.contains("calls `b`, which may call it again")), "{}", out.stdout);
+        let what = |name: &str| {
+            let p = procs.iter().find(|p| p.get("name").as_str() == Some(name)).expect("it is there");
+            let open: Vec<String> = p.get("open").items().iter().map(|o| o.get("what").as_str().expect("a text").to_string()).collect();
+            (p.get("ends").as_str().expect("a word").to_string(), open)
+        };
+        for name in ["start", "done"] {
+            assert_eq!(what(name), ("ends".into(), vec![]), "{name}");
+        }
+        assert_eq!(what("a"), ("unknown".into(), vec!["calls `b`, which calls `c`, which calls it again".into()]));
+        assert_eq!(what("c"), ("unknown".into(), vec!["calls `a`, which calls `b`, which calls it again".into()]));
     }
+}
+
+/// Only the calls that can come back need measures. A call of a member on no circle with the caller needs what a call of any proc needs.
+#[test]
+fn a_member_on_no_circle() {
+    let group = |top: &str, even: &str| {
+        format!(
+            "proc call(f: proc(x: i64) -> i64) -> i64 ends {{ f(1) }}
+rec {{
+  {top}
+  proc even(n: i64) -> i64 ends by n {{ if n <= 0 {{ 1 }} else {{ {even} }} }}
+  proc odd(n: i64) -> i64 ends by n {{ if n <= 0 {{ 0 }} else {{ even(n - 1) }} }}
+}}
+proc main() -> i64 {{ top(10) }}
+"
+        )
+    };
+    let once = "proc top(n: i64) -> i64 ends { even(n) }";
+    let serve = "proc top(n: i64) -> i64 forever { loop () -> i64 forever { if even(n) == 1 { continue() } else { break(3) } } }";
+    // The measure of `top` is not that of the call: `even` gets a larger number.
+    let measured = "proc top(n: i64) -> i64 ends by n { if n <= 0 { 0 } else { even(n + 5) + top(n - 1) } }";
+    for top in [once, serve, measured] {
+        let out = check(&group(top, "odd(n - 1)"), &[]);
+        assert_eq!(out.status, Some(0), "{top}: {}", out.stderr);
+    }
+    // The claim of `even` is false: the error is there, and nowhere else.
+    let out = check(&group(once, "loop () -> i64 { continue() }"), &[]);
+    assert!(out.stderr.contains("error[E2702]: cannot show that `even` ends") && out.stderr.contains("1 error(s)"), "{}", out.stderr);
+    // The only way back is in a lambda.
+    let out = check(&group(once, "call(proc(x) => top(n - 1))"), &[]);
+    assert!(out.stderr.contains("cannot show that `even` ends: it calls `top`, which calls it again"), "{}", out.stderr);
+    assert!(out.stderr.contains("cannot show that `top` ends: it calls `even`, which calls it again"), "{}", out.stderr);
+}
+
+/// What a page or a Node program calls may call an `export` again.
+#[test]
+fn a_function_of_the_host_may_call_back() {
+    let text = "extern proc host(n: i64) -> Unit = \"env\" \"host\";
+export proc tick(n: i64) -> i64 ends { host(n); n }
+";
+    let out = check(text, &[]);
+    assert!(
+        out.stderr.contains("E2702") && out.stderr.contains("calls `host`, a function of the host, which may call back"),
+        "{}",
+        out.stderr
+    );
+    let out = check(&text.replace("i64 ends", "i64"), &["--ends"]);
+    assert!(out.status == Some(0) && out.stdout.contains("0 of 1 procs end"), "{}{}", out.stdout, out.stderr);
+}
+
+/// The error of one proc is not repeated in those that call it.
+#[test]
+fn a_proc_that_failed_ends_as_it_says() {
+    let text = "proc bad(n: i64) -> i64 ends { true }
+proc x1() -> i64 ends { bad(1) }
+proc x2() -> i64 ends { x1() + bad(2) }
+proc main() -> i64 { x2() }
+";
+    let out = check(text, &[]);
+    assert!(out.stderr.contains("1 error(s)") && !out.stderr.contains("E2702"), "{}", out.stderr);
 }
 
 #[test]

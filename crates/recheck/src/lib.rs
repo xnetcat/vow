@@ -630,8 +630,10 @@ impl Core {
         r.members().try_for_each(|f| self.check_signature(f))?;
         r.members().for_each(|f| self.declare_proc(f));
         let group: Vec<&FnDecl> = r.members().collect();
-        let bodies = r.members().try_for_each(|f| {
-            self.check_fn_body(f, true, &group)?;
+        let circles = ends::circles(&group);
+        let bodies = group.iter().zip(&circles).try_for_each(|(f, on)| {
+            let circle: Vec<&FnDecl> = group.iter().zip(&circles).filter(|(_, o)| *o == on).map(|(f, _)| *f).collect();
+            self.check_fn_body(f, true, &group, &circle)?;
             own::check(&self.globals, f)
         });
         if bodies.is_err() {
@@ -661,7 +663,7 @@ impl Core {
             Kind::Fn { arity, body: None, rec_arg: None, constant: false }
         };
         self.globals.insert(f.name.clone(), Global { ty: pis(&f.params, false, f.ret.clone()), kind });
-        let r = self.check_fn_body(f, is_proc, &[f]).and_then(|found| own::check(&self.globals, f).map(|()| found));
+        let r = self.check_fn_body(f, is_proc, &[f], &[f]).and_then(|found| own::check(&self.globals, f).map(|()| found));
         let (rec_arg, lemma) = match r {
             Ok(x) => x,
             Err(e) => {
@@ -681,7 +683,8 @@ impl Core {
         Ok(())
     }
 
-    fn check_fn_body(&self, f: &FnDecl, is_proc: bool, group: &[&FnDecl]) -> R<(Option<usize>, Option<TermRef>)> {
+    /// `circle` has the members of `group` that calls lead to from `f` and back, and `f`.
+    fn check_fn_body(&self, f: &FnDecl, is_proc: bool, group: &[&FnDecl], circle: &[&FnDecl]) -> R<(Option<usize>, Option<TermRef>)> {
         let arity = f.params.len();
         let mut ck = self.checker(f.span, is_proc);
         let mut ctx = Ctx::default();
@@ -689,13 +692,14 @@ impl Core {
             ctx.push(p.name.clone(), p.ty.clone(), p.mult);
         }
         ck.rec = f.decreases.as_ref().map(|m| {
-            let others = group.iter().filter(|o| o.name != f.name);
+            // Only a call that can come back needs a smaller measure.
+            let others = circle.iter().filter(|o| o.name != f.name);
             let others = others.filter_map(|o| Some((o.name.clone(), o.params.len(), o.decreases.clone()?))).collect();
             Rec { name: f.name.clone(), arity, measure: m.clone(), others }
         });
         let pos = if is_proc { Pos::Stmt } else { Pos::Other };
         ck.check(&mut ctx, &f.body, &f.ret, Mode::Runtime, pos)?;
-        ends::check(&self.globals, &ck.m, f, group)?;
+        ends::check(&self.globals, &ck.m, f, group, circle)?;
         let mut rec_arg = None;
         if !is_proc && f.decreases.is_none() && termination::mentions(&f.body, &f.name) {
             rec_arg = termination::rec_arg(&ck.m, &f.name, arity, &f.body)?;

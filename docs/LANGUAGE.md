@@ -1272,12 +1272,12 @@ thread is no step: a proc that reads from a socket or a channel ends as soon as 
 
 1. **Calls.** It calls only procs that end, also in its lambdas; else `E2702`, with the place and the reason. A proc that is an argument may be
    called: who passes it names it, and is asked there. `fun.call`, `fun.run`, `fun.drop` and `fun.drop_once` run a function that was
-   stored, of which nobody knows whether it ends: such a function could take itself out of the store again. The same holds for a function of C, which may keep a proc and call it later. The other procs
-   of the host (5.6) count as ends. For WebAssembly the host is a script, and nobody looks at what it does: one that calls an `export` again while the
-   program calls an `extern proc` can make a circle that is not seen.
+   stored, of which nobody knows whether it ends: such a function could take itself out of the store again. A function from outside of the program, of C or of the
+   host (`extern proc`), has no known end either: it may keep a proc and call it later, or call an `export` again from inside of the call. The `builtin` procs of the library count as ends.
 2. **Recursion.** A proc that calls itself takes an argument apart, as a `fn` does (6.5), or says `ends by m`. `m` is an `i64` and ghost, in the scope of
-   the parameters. `auto` proves at each call that it gets smaller and stays at least 0 (`E2037`). In a group (5.9) every member that is on a circle needs
-   a measure, and at a call the measure of the one that is called is less than that of the caller. Each member's own loops and calls need their reasons, too.
+   the parameters. `auto` proves at each call that it gets smaller and stays at least 0 (`E2037`). In a group (5.9) this holds for the calls on a circle, which
+   can come back to the caller: both procs need a measure, and that of the one that is called is less than that of the caller. A call of a member from which no way
+   leads back is as one of any other proc. In both cases the member that is called has to say, or to be known, that it ends.
 3. **Loops.** A loop ends if in every round
    - one of its `i64` variables gets smaller, or larger; the kernel tries each. `i + 1` alone is not larger, since it wraps: what is around the
      `continue` has to say that `i` is less than something, as in `if i < n { .. continue(i + 1) }`;
@@ -1292,9 +1292,10 @@ thread is no step: a proc that reads from a socket or a channel ends as soon as 
    where that is asked for. `vow check --ends` (chapter 10) lists which procs end and what is in the way in the others.
 6. A `fn` always ends and does not say so (`E2704`). A loop says why it ends (`E2705` for `ends` alone).
 
-`ends` changes nothing in the code that runs. With a measure for which there is a bound, the stack of a recursive proc has one, too (9.1).
+`ends` changes nothing in the code that runs. With a measure for which there is a bound, the stack of a proc that calls itself has one, too (9.1). Procs of a group that call each other in a circle have none, also with measures.
 
-**Why it is sound.** By induction over the declarations: what a body names was declared before and ends, or is in its group. An
+**Why it is sound.** By induction over the declarations: what a body names was declared before and ends, or is in its group. There the circles of calls have an order: what a circle calls
+outside of itself comes before it, and each member's claim is shown for its own body. An
 `i64` cannot get smaller for ever, and a data value has finitely many parts. So there are finitely many rounds, and finitely many calls inside of each
 other. A proc that is passed has a type made of smaller ones, so passing them around makes no circle. A store can make one, and rule 1 is about that. A
 proc in a field of a data value is not looked at, since no program that has such a value is built (`E3003`).
@@ -2316,7 +2317,8 @@ stack of main (linux-x86_64): no bound
 no bound: `total` (tree.vow:5:1): as deep as the data it takes apart
 ```
 
-`-> C ?` at the end of a way stands for a function of C.
+`-> C ?` at the end of a way stands for a function of C. Procs of a group that call each other in a circle have no bound, also when each has a measure
+(5.12): how one measure bounds the other is not computed.
 
 With `--window` it is about the program that shows a page in a window. That one has no bound: it calls C, on macOS AppKit, which calls
 back into the program, and nobody knows how much stack that takes. `--stack` takes no `--target`: a WebAssembly module and a page run on the
@@ -2814,7 +2816,7 @@ code is missing here):
 | `E2640` | A float literal while `f64` is not a declared builtin type with no parameters of sort Type |
 | `E2650` | A projection at run time that is partial, or whose linear result is not in a place position |
 | `E2651` | A match whose `borrow` mark disagrees with what it matches on |
-| `E2660` | A member of a `rec` group that is not a proc, or that has a measure |
+| `E2660` | A member of a `rec` group that is not a proc |
 | `E2690` | Terms nested beyond the rechecker's limit; not verified |
 | `E2691` | The reduction budget ran out; not verified |
 | `E2700` | A thread whose stack has no bound, with `vow check --stack --most` |
