@@ -1615,6 +1615,36 @@ rec {
 
 // ----- What tables are made of -----
 
+// A text alone, or with one `collate`, is the name of a column in an index or a key, as the C library reads it: `unique('email')`.
+proc sqlite.as_name(e: sqlite.Expr) -> sqlite.Expr {
+  match e {
+    lit(v) => match v {
+      text(s) => sqlite.Expr.name("", s),
+      other => sqlite.Expr.lit(other),
+    },
+    other => other,
+  }
+}
+
+proc sqlite.as_columns(v: vec.Vec(sqlite.Term)) -> vec.Vec(sqlite.Term) {
+  loop (v: vec.Vec(sqlite.Term) = v, turned: vec.Vec(sqlite.Term) = vec.new()) -> vec.Vec(
+    sqlite.Term
+  ) {
+    if 0 < vec.len(v) {
+      let removed(v, x) = vec.take_last(v);
+      let term(e, down, nulls) = x;
+      let e = match e {
+        collate(a, by) => sqlite.Expr.collate(sqlite.as_name(a), by),
+        other => sqlite.as_name(other),
+      };
+      continue(v, vec.push(turned, sqlite.Term.term(e, down, nulls)))
+    } else {
+      vec.free(v);
+      break(sqlite.poured(vec.new(sqlite.Term), turned))
+    }
+  }
+}
+
 type sqlite.Tabled : Own { tabled(p: sqlite.Parser, t: sqlite.Table) }
 
 fn sqlite.empty_table() -> sqlite.Table {
@@ -1816,6 +1846,7 @@ proc sqlite.constraint(ref s: Str, p: sqlite.Parser, t: sqlite.Table) -> sqlite.
     let p = if counted { sqlite.skip(p, 1) } else { p };
     let p = sqlite.no_clash(s, sqlite.expect(s, p, ")"));
     let t = t with { counted = t.counted || counted };
+    let v = sqlite.as_columns(v);
     sqlite.Tabled.tabled(p, sqlite.add_key(t, sqlite.Key.key(v, primary, true)))
   } else if sqlite.at(s, p, "check") {
     let got(p, e) = sqlite.expr(s, sqlite.expect(s, sqlite.skip(p, 1), "("), 1, 0);
@@ -2056,6 +2087,7 @@ proc sqlite.create_index(ref s: Str, p: sqlite.Parser, unique: Bool) -> sqlite.P
   let from = sqlite.peek_token(p, -1).from;
   let named(p, table) = sqlite.name(s, sqlite.expect(s, p, "on"));
   let terms(p, v) = sqlite.term_list(s, sqlite.expect(s, p, "("), 0);
+  let v = sqlite.as_columns(v);
   let p = sqlite.expect(s, p, ")");
   let exprs(p, where_) = sqlite.clause(s, p, "where", 0);
   let first = if unique { "CREATE UNIQUE INDEX " } else { "CREATE INDEX " };

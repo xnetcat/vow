@@ -243,3 +243,87 @@ fn the_number_after_negative_ones() {
         "-9|a\n-8|b\n",
     );
 }
+
+/// What the C library cannot read in a schema makes the whole file useless for it. `create` refuses that. A text in quotes that stands
+/// alone in an index or a key is the name of a column.
+#[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
+fn a_schema_is_one_that_the_c_library_reads() {
+    let table = "create table t(id integer primary key, a, b text); insert into t values(1,1,'x'),(2,2,'y');";
+    let many = |n: usize| (0..n).map(|i| format!("c{i}")).collect::<Vec<_>>().join(", ");
+    for refused in [
+        "create index i on t('abc')",
+        "create index i on t(a, 'abc' collate nocase desc)",
+        "create index i on t(('abc'))",
+        "create index i on t(t.a)",
+        "create index i on t(rowid)",
+        "create index i on t('rowid')",
+        "create index i on t(a + rowid)",
+        "create table u(a, unique('abc'))",
+        "create table u(a, primary key('abc'))",
+        "create table u(a, unique(lower(a)))",
+        "create table u(a, unique(1))",
+        "create table u(a, primary key(a + 1))",
+        "create table u(a, unique(rowid))",
+        "create table u(a decimal(x))",
+        "create table u(a decimal(1, 2, 3))",
+        "alter table t add column c decimal(x)",
+        &format!("create table u({})", many(2001)),
+        &format!("create index i on t({})", vec!["a"; 2001].join(", ")),
+        &format!("create table u({}); insert into t(a) values(3); alter table u add column c", many(2000)),
+    ] {
+        let dir = Dir::new("refused");
+        let got = shell(&dir, "a.db", &format!("{table} {refused};"));
+        assert!(got.starts_with("Error: ") && got.lines().count() == 1, "{}: {got}", &refused[..refused.len().min(80)]);
+        is_whole(&dir, "a.db", &refused[..refused.len().min(80)]);
+    }
+    for (taken, ask, want) in [
+        ("create index i on t('b')", "select id from t where b = 'y'", "2\n"),
+        ("create index i on t('b' collate nocase desc, 'a')", "select id from t where b = 'Y' collate nocase and a = 2", "2\n"),
+        ("create index i on t('id', b)", "select a from t where id = 2", "2\n"),
+        ("create index i on t('a' || 'b')", "select count(*) from t where 'a' || 'b' = 'ab'", "2\n"),
+        ("create unique index i on t('b'); insert or ignore into t values(3, 3, 'y')", "select count(*) from t", "2\n"),
+        (
+            "create table u(a, b, unique('a')); insert into u values(1, 2); insert or replace into u values(1, 3)",
+            "select * from u",
+            "1|3\n",
+        ),
+        ("create table u(a integer, b, primary key('a')); insert into u values(7, 'z')", "select rowid from u", "7\n"),
+        ("create table u(a decimal(10, -5), b varchar( 7 ), c real(+1.5)); insert into u values(1, 2, 3)", "select * from u", "1|2|3.0\n"),
+        (&format!("create table u({}); insert into u(c1999) values(4)", many(2000)), "select c1999 from u", "4\n"),
+    ] {
+        let dir = Dir::new("taken");
+        let what = &taken[..taken.len().min(80)];
+        assert_eq!(shell(&dir, "a.db", &format!("{table} {taken}; {ask};")), want, "{what}");
+        is_whole(&dir, "a.db", what);
+        if let Some(c) = in_c(&dir, "a.db", ask) {
+            assert_eq!(c, want, "the C library: {what}");
+        }
+    }
+}
+
+/// An index whose words nobody can read stops every write of its table. Older versions could make one, and `drop index` is the way out.
+#[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
+fn an_index_that_cannot_be_read_can_be_dropped() {
+    let dir = Dir::new("unread");
+    let made = "create table t(a, abc); insert into t values(1, 2),(3, 4); create index i on t(abc); create index k on t(a);";
+    assert_eq!(shell(&dir, "a.db", made), "");
+    let path = dir.0.join("a.db");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let words = b"INDEX i on t(abc)";
+    let at = bytes.windows(words.len()).position(|w| w == words).unwrap();
+    bytes[at + words.len() - 4..at + words.len() - 1].copy_from_slice(b"xyz");
+    std::fs::write(&path, bytes).unwrap();
+    let why = "Error: wrong: its index `i` cannot be read: there is no column `xyz`\n";
+    assert_eq!(shell(&dir, "a.db", "insert into t values(5, 6);"), why);
+    assert_eq!(
+        shell(
+            &dir,
+            "a.db",
+            "select count(*) from t; drop index I; drop index if exists i; insert into t values(5, 6); select * from t where a = 5;"
+        ),
+        "2\n5|6\n"
+    );
+    is_whole(&dir, "a.db", "after the drop");
+}
