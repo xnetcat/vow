@@ -468,3 +468,48 @@ fn a_deep_expression_and_a_wide_join_have_limits() {
         assert!(left(n).starts_with("Error: wrong: at most 64 tables in a join"), "{n}");
     }
 }
+
+/// A value has at most 1,000,000,000 bytes. What would be longer is an error before it is made: `replace` took 40 GB for one of these,
+/// and `zeroblob` gave a shorter one.
+#[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
+fn a_value_that_is_too_long_is_not_made() {
+    let ask = |text: &str| shell(&Dir::new("long"), "a.db", text);
+    for (long, more) in [
+        ("length(replace(hex(zeroblob(100000)), '0', hex(zeroblob(100000))))", ""),
+        ("length(replace(zeroblob(100000), x'00', zeroblob(10001)))", ""),
+        ("length(zeroblob(1000000001))", ""),
+        ("length(zeroblob(9223372036854775807))", ""),
+        ("length(randomblob(2000000000))", ""),
+        ("count(s)", " from (with recursive c(n, s) as (select 1, 'abcdefgh' union all select n + 1, replace(s, 'a', s || s || s || s) from c where n < 9) select s from c)"),
+    ] {
+        assert_eq!(ask(&format!("select {long}{more};")), "Error: full: string or blob too big\n", "{long}");
+    }
+    let mixed = "select replace('aXbXc', 'X', 'yy'), replace('aaa', 'a', ''), replace('abc', '', 'z'), quote('it''s'), quote(x'0102'), \
+                 hex('ab'), length(randomblob(-5)), length(zeroblob(-1)), 'a' || 1 || x'41', group_concat(a, '; ') from (select 1 a union all select 'z');";
+    assert_eq!(ask(mixed), "ayybyyc||abc|'it''s'|X'0102'|6162|1|0|a1A|1; z\n");
+    // Null, as in the C library, for `printf`.
+    assert_eq!(
+        ask("select printf('%2000000000d', 1) is null, printf('%*d', 1000000000, 1) is null, length(printf('%5000d', 1));"),
+        "1|1|5000\n"
+    );
+}
+
+/// The same for values that have to be there first.
+#[test]
+#[ignore = "needs 4 GB of memory"]
+fn a_value_that_is_a_little_too_long_is_not_made() {
+    let ask = |text: &str| shell(&Dir::new("huge"), "a.db", text);
+    let too_big = "Error: full: string or blob too big\n";
+    let two = "from (select zeroblob(500000000) x union all select zeroblob(500000000))";
+    for (long, want) in [
+        ("select length(zeroblob(1000000000));", "1000000000\n"),
+        ("select length(zeroblob(1000000000) || 'a');", too_big),
+        ("select length(hex(zeroblob(499999999)));", "999999998\n"),
+        ("select length(hex(zeroblob(500000000)));", too_big),
+        ("select length(quote(zeroblob(499999998)));", too_big),
+        (&format!("select length(group_concat(x, '')) {two};"), too_big),
+    ] {
+        assert_eq!(ask(long), want, "{long}");
+    }
+}
