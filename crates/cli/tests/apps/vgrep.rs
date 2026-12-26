@@ -296,4 +296,13 @@ fn vgrep_finds_many_words() {
     // An empty word stands everywhere.
     std::fs::write(files.join("words"), "\n".repeat(30) + "n000003\n").expect("a file");
     assert_eq!(say(&["-c", "-F", "-f", "words", "text"]).0, "300000\n");
+    // A word that is not UTF-8 is an error among few, among many, and among more than fit into an expression.
+    for (many, at) in [(1, 0), (30, 7), (5_000, 4_999)] {
+        let words = (0..many).map(|i| if i == at { b"a\xff\n".to_vec() } else { b"n000003\n".to_vec() }).collect::<Vec<_>>().concat();
+        std::fs::write(files.join("words"), words).expect("a file");
+        for way in [&["-F"][..], &[], &["-F", "-w"]] {
+            let (out, err, status) = say(&[way, &["-f", "words", "text"]].concat());
+            assert!((out.as_str(), status) == ("", Some(2)) && err.contains("no UTF-8"), "{many} {way:?}: {err}, {status:?}");
+        }
+    }
 }

@@ -15,6 +15,7 @@ import "types.vow";
 import "pkg:walk/ignore.vow";
 import "pkg:walk/walk.vow";
 import "std/args.vow";
+import "std/encoding.vow";
 import "std/fs.vow";
 import "std/regex.vow";
 import "std/task.vow";
@@ -142,9 +143,9 @@ proc vgrep.joined(ref v: vec.Vec(Str), plain: Bool, how: i64) -> Str {
 // So many words are still one expression, which finds up to a dozen with vectors.
 fn vgrep.few() -> i64 { 20 }
 
-// Whether `p` is a text to find as it is. `plain`: it is no expression.
+// Whether `p` is a text to find as it is. `plain`: it is no expression. One that is not UTF-8 is an error, which the expression says.
 proc vgrep.is_word(ref p: Str, plain: Bool) -> Bool {
-  loop (i: i64 = 0) -> Bool where 0 <= i {
+  encoding.is_utf8(p) && loop (i: i64 = 0) -> Bool where 0 <= i {
     if i < Str.len(p) {
       let b = p[i];
       let special = "\\.+*?()|[]{}^$";
