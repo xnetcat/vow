@@ -4711,16 +4711,10 @@ fn regex.slow_finder(m: i64, ref r: regex.Regex) -> regex.Finder(m) where 0 <= m
   regex.Finder.ahead(regex.ahead_for(m, r), b, -1, 1000, regex.first_skips(r), 0)
 }
 
-// The bytes of the word if the expression is one word and nothing else, else 0.
-fn regex.plain(ref r: regex.Regex) -> i64 {
-  if 0 < vec.len(r.words) { match r.words[0] { words(_, _, plain, _) => plain } } else { 0 }
-}
-
 // Whether all states are in `r`, and so are the groups if they are asked for; then no machine is needed. `c`: two for each group, or 0 if they are not
 // asked for.
 fn regex.is_quick_with(ref r: regex.Regex, c: i64) -> Bool {
-  r.ahead.full && r.back.full
-    && (if c == 0 { regex.plain(r) == 0 } else { c == 2 || 0 < r.ahead.one.n })
+  r.ahead.full && r.back.full && (c == 0 || c == 2 || 0 < r.ahead.one.n)
 }
 
 // `c`: two for each group, or 0 if they are not asked for.
@@ -5220,6 +5214,11 @@ fn regex.quick_start(ref r: regex.Regex, ref s: Str, lo: i64, end: i64) -> i64
   }
 }
 
+// The bytes of the word if the expression is one word and nothing else, else 0.
+fn regex.plain(ref r: regex.Regex) -> i64 {
+  if 0 < vec.len(r.words) { match r.words[0] { words(_, _, plain, _) => plain } } else { 0 }
+}
+
 // Goes on from byte `i`, as `regex.read_on`, if all states are in `r`.
 fn regex.quick_on(
   ref r: regex.Regex, ref s: Str, i: i64, row: i64, start: i64, end: i64, from: i64, word: i64,
@@ -5247,6 +5246,11 @@ fn regex.quick(
   } else if i == 0 && !regex.is_place(r, s, 0)
     && regex.nothing_first(r.ahead.n, r.ahead.table, r, s) {
     regex.Hit.hit(0, 0, 0, word, finds, skips)
+  } else if 0 < regex.plain(r) {
+    // Where the word is there is a match.
+    let at = search.place(r.words[0].x, s, i);
+    let end = if at < 0 { -1 } else { at +% regex.plain(r) };
+    regex.Hit.hit(end, at, end, at, finds, skips)
   } else if r.ahead.last && r.back.full {
     // Only what is in front of the end of the text is read.
     let end = Str.len(s);
