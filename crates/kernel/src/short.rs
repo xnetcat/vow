@@ -759,7 +759,7 @@ impl Checker<'_> {
                 .note(format!("actual: {}", self.show(ctx, &aty)))
                 .note(format!("the types that have them: {}", types.join(", ")));
             self.diags.push(match &*aty {
-                Val::Neu(Head::Global(n), _) if self.ev.g.get(&**n).and_then(|g| g.decl.as_deref()).is_some_and(|d| matches!(d, Decl::Data(_))) => {
+                Val::Neu(Head::Global(n), _) if self.ev.g.get(n).and_then(|g| g.decl.as_deref()).is_some_and(|d| matches!(d, Decl::Data(_))) => {
                     let lent = if self.is_linear(ctx, &aty) { "ref " } else { "" };
                     let at = format!("fn {n}.at({lent}a: .., i: i64) -> ..");
                     d.note(match what {

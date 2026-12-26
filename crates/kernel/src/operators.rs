@@ -88,7 +88,7 @@ impl Checker<'_> {
                 let Some(name) = ctx.names.get(*l).map(|of| format!("{of}.{member}")) else { return false };
                 (*l + 1..ctx.depth()).take_while(|k| ctx.names[*k].contains('.')).any(|k| *ctx.names[k] == *name)
             }
-            Val::Neu(Head::Global(d), _) => self.ev.g.get(&*format!("{d}.{member}")).is_some(),
+            Val::Neu(Head::Global(d), _) => self.ev.g.get(&format!("{d}.{member}")).is_some(),
             _ => false,
         }
     }

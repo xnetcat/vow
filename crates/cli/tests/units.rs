@@ -463,6 +463,27 @@ fn an_instance_in_a_file_that_is_kept() {
     }
 }
 
+/// The same for an operator: its interface is in a module of the library that is there because a file names it.
+#[test]
+fn an_operator_of_a_file_that_is_kept() {
+    let dir = TempDir::new("units-operator");
+    let cache = dir.path("cache");
+    let v = "type v.V { at(x: i64) } derive (eq)\ninstance std.Equal(v.V) by derive\ninstance std.Add(v.V) { fn add(a, b) { v.V.at(a.x + b.x) } }\nfn v.twice(ghost T: Type, a: T) -> T where T: std.Add { a + a }\n";
+    let main = "import \"v.vow\";\nfn sum(a: v.V, b: v.V) -> v.V { a + b + v.twice(a) }\nproc main() -> i64 { sum(v.V.at(2), v.V.at(5)).x - 11 }\n";
+    let put = |name: &str, text: &str| std::fs::write(dir.path(name), text).expect("write");
+    put("v.vow", v);
+    put("main.vow", main);
+    let all = counts(&dir.0, &cache);
+    assert_eq!((all.0, counts(&dir.0, &cache)), (all.1, (0, all.1)));
+    put("main.vow", &main.replace("a + b", "b + a"));
+    // `main` stands on what `sum` gives.
+    assert_eq!(counts(&dir.0, &cache), (2, all.1), "a use");
+    // The function of the instance, `sum` and `main`.
+    put("v.vow", &v.replace("a.x + b.x", "b.x + a.x"));
+    assert_eq!(counts(&dir.0, &cache), (3, all.1), "an instance");
+    assert_eq!(counts(&dir.0, &cache), (0, all.1));
+}
+
 /// The last of a long chain of declarations is read with all that it stands on, each once and each while the next one waits.
 #[test]
 fn a_long_chain_is_read_in_less_time_than_it_is_checked() {

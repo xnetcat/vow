@@ -281,6 +281,36 @@ proc main() {{ let v = V.at(4); print_line($\"{{v + v + v}} {{total(v, v, v).x}}
     assert!(status == Some(125) && err.contains("main.vow:4:43: error[E1150]"), "{err}");
 }
 
+/// What threads owe each other is found in a function with conditions too, whose hidden parameters stand between those of the channels.
+#[test]
+fn an_order_of_channels_beside_an_instance() {
+    let text = |turn: &str| {
+        format!(
+            "import \"std/order.vow\";
+type N {{ of(n: i64) }}
+instance std.Add(N) {{ fn add(a, b) {{ N.of(a.n + b.n) }} }}
+proc take(ghost T: Type, one: T, s: order.Sender(T, 1, 0, {turn}), r: order.Receiver(T, 1, 0, {turn}), turn: order.Turn({turn})) -> T where T: std.Add {{
+  let sum = match order.recv(r, turn) {{ got(x) => x + one, closed => one }};
+  match order.stop(r, order.close(s, turn), proc(x) => Unit.unit) {{ turn => Unit.unit }}
+  sum
+}}
+proc eat(ghost T: Type, one: T, ref l: order.Lock(T, 0)) -> i64 where T: std.Add {{
+  order.run(0, proc(u, turn) => order.use(turn, l, 0, proc(x, u, turn) => order.Did.did(x + one, 7, turn)))
+}}
+proc main() -> i64 {{
+  let l: order.Lock(N, 0) = order.new(N, 0, N.of(1));
+  let n = eat(N.of(2), l) + eat(N.of(3), l);
+  order.drop(l, proc(x) => print_line($\"{{x.n}}\"));
+  n - 14
+}}\n"
+        )
+    };
+    refused(&text("9"), "E2035", &["`order.recv(r, ..)` waits at level 1"]);
+    let alone = text("9");
+    let (from, to) = (alone.find("proc take").expect("the start"), alone.find("proc eat").expect("the end"));
+    assert_eq!(runs(&format!("{}{}", &alone[..from], &alone[to..])), "6\n");
+}
+
 /// Where an instance is there or would not help, the message does not ask for one, and it speaks of what the program says.
 #[test]
 fn messages_name_the_way_out() {

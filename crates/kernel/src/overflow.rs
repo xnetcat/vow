@@ -17,6 +17,9 @@ use crate::operators::{is_number, ADD};
 use crate::term_util::{global, mk, spine};
 use crate::value::{overflowing, vglobal, Head, Val, V};
 
+/// An elaborated operation and its type.
+type Sum = R<(TermRef, V)>;
+
 /// How large an unproved sum may be, written out, for a program that tests the others when it runs. It would take a second to
 /// find out that one round of a hash function does not fit.
 const MOST_NODES: usize = 1_000;
@@ -63,7 +66,7 @@ impl Checker<'_> {
         &mut self,
         ctx: &mut Ctx,
         op: (Arith, bool),
-        (first, args): (Option<R<(TermRef, V)>>, &[TermRef; 2]),
+        (first, args): (Option<Sum>, &[TermRef; 2]),
         span: Span,
         mode: Mode,
         pos: Pos,
