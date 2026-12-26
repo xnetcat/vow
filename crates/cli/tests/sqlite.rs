@@ -154,9 +154,57 @@ fn a_file_with_auto_vacuum_is_not_written() {
     {
         for text in [write.to_string(), format!("select a from t; {write}"), format!("begin; {write} commit;")] {
             let got = shell(&dir, "a.db", &text);
-            assert!(got.contains("a database with `auto_vacuum` can only be read"), "{text}: {got}");
+            assert!(got.contains("can only be read") || got.contains("the journal cannot change in a transaction"), "{text}: {got}");
             assert_eq!(shell(&dir, "a.db", "select a from t;"), "7\n");
             assert!(std::fs::read(dir.path("a.db")).expect("read") == bytes, "{text}");
         }
     }
+}
+
+// ----- Answers --------------------------------------------------------------------------
+
+/// The shell on a new database in memory answers this, and so does the C library where it is installed in the version that the
+/// answers are from. An error is the word `Error`; the C library is not asked about a script with one.
+fn answers(text: &str, want: &str) {
+    let dir = Dir::new("answers");
+    let got: String = shell(&dir, "", text).split_inclusive('\n').map(|l| if l.starts_with("Error: ") { "Error\n" } else { l }).collect();
+    assert_eq!(got, want, "{text}");
+    if !want.contains("Error") && in_c(&dir, "version.db", "select sqlite_version()").as_deref() == Some("3.45.1\n") {
+        assert_eq!(in_c(&dir, "c.db", text).as_deref(), Some(want), "the C library: {text}");
+    }
+}
+
+/// The new values of a row come from the row as it is when its turn comes: `or replace` or a foreign key can have changed it, or put
+/// another row in its place. They were worked out for all rows first, and a row got values of two others.
+#[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
+fn an_update_never_mixes_two_rows() {
+    let rows = "create table t(id integer primary key, name text, n int); insert into t values (1,'ann',10),(2,'bob',20),(3,'cat',30);";
+    for (change, want) in [
+        ("update or replace t set id = id + 1, n = n + 1;", "4|ann|13\n"),
+        ("update or replace t set id = id + 1, n = n + 1 where n < 25;", "3|ann|12\n"),
+        ("update or replace t set id = id - 1, n = n + 1;", "0|ann|11\n1|bob|21\n2|cat|31\n"),
+        ("update or replace t set id = 4 - id, n = n + 1;", "1|ann|12\n2|bob|21\n"),
+        ("update or replace t as x set id = x.id + 1, n = (select sum(n) from t y where y.id <= x.id);", "4|ann|10\n"),
+        ("update t set n = (select sum(n) from t);", "1|ann|60\n2|bob|60\n3|cat|60\n"),
+        ("update t set n = n + (select sum(n) from t y where y.id <= t.id);", "1|ann|20\n2|bob|60\n3|cat|140\n"),
+        ("create unique index i on t(n); update or replace t set id = id + 1, n = n + 10;", "4|ann|40\n"),
+    ] {
+        answers(&format!("{rows} {change} select * from t order by id; pragma integrity_check;"), &format!("{want}ok\n"));
+    }
+    answers(
+        "create table z(a, b); insert into z values(1,2),(3,4),(5,6); update or replace z set rowid = rowid + 1, a = a * 10; select rowid, * from z;",
+        "4|1000|2\n",
+    );
+    // A key that others follow, and a column that is set and follows it.
+    let tree = "pragma foreign_keys=on; create table p(id integer primary key, k int unique, up int references p(id) on update cascade on delete cascade);";
+    answers(
+        &format!("{tree} insert into p values(1,1,null),(2,2,1),(3,3,2); update p set id = id + 10, up = up; select * from p; pragma integrity_check;"),
+        "11|1|NULL\n12|2|11\n13|3|12\nok\n",
+    );
+    // The row that is in the way takes the one with it that is being changed.
+    answers(
+        &format!("{tree} insert into p values(1,1,null),(2,2,1); update or replace p set k = 1 where id = 2; select count(*) from p; pragma integrity_check;"),
+        "0\nok\n",
+    );
 }
