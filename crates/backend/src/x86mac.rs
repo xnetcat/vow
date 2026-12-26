@@ -59,7 +59,7 @@ const SIGPIPE: i64 = 13;
 /// How far from the stack pointer an access is taken to be one to the stack.
 const NEAR_STACK: i32 = 64 << 10;
 /// What [`probe`] makes sure of: more than the functions of libSystem that are called with a lock need.
-const PROBE: i32 = 16 << 10;
+pub(crate) const PROBE: i32 = 16 << 10;
 
 const CC_E: u8 = 0x4;
 const CC_NE: u8 = 0x5;

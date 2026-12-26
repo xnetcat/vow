@@ -580,6 +580,36 @@ proc main() { t.call_text(again); }";
     assert!(out.stderr.contains("stack overflow"), "{}", out.stderr);
 }
 
+/// `fib` alone has a bound. Nobody knows what C takes, so nothing that reaches a call of C has one: not a recursion with a measure,
+/// not what C calls back, and not `main`, whose stack stays the usual one.
+#[test]
+fn a_call_of_c_leaves_no_bound_for_the_stack() {
+    let fib = "fn fib(n: i64) -> i64 where n <= 25 decreases n { if n < 2 { n } else { fib(n - 1) + i64.xor(fib(n - 2), n) } }";
+    let deep = format!(
+        "extern \"C\" proc t.labs(n: c.long) -> c.long = \"c\" \"labs\";
+extern \"C\" proc t.call_text(f: proc(ref s: c.string) -> Unit) = \"test\" \"call_text\";
+{fib}
+proc down(n: i64) -> i64 {{ if n <= 0 {{ 0 }} else {{ let r = down(n - 1); i64.xor(t.labs(0 - r), n) }} }}
+proc hear(ref s: Str) -> Unit {{ print_line(s); io.print_i64(fib(20)); }}
+proc main() {{ t.call_text(hear); io.print_i64(down(3)); }}"
+    );
+    let p = Project::with_library(&deep);
+    let out = p.vow(&["check", "--stack"]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    assert!(out.stdout.contains("stack of main (") && out.stdout.contains("): no bound"), "{}", out.stdout);
+    assert!(out.stdout.lines().any(|l| l.starts_with("no bound: ") && l.contains("the function of C takes")), "{}", out.stdout);
+    let out = p.vow(&["check", "--stack", "--most", "1G"]);
+    assert!(out.status == Some(1) && out.stderr.contains("E2700") && out.stderr.contains("-> C ?"), "{}", out.stderr);
+    assert_eq!(p.run().status, Some(0));
+    // The declaration alone does not matter.
+    let p = Project::with_library(&format!(
+        "extern \"C\" proc t.labs(n: c.long) -> c.long = \"c\" \"labs\";\n{fib}\nproc main() {{ io.print_i64(fib(25)); }}"
+    ));
+    // On macOS 64 KB are for the functions of the system alone.
+    let out = p.vow(&["check", "--stack", "--most", "1M"]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+}
+
 #[test]
 fn only_a_package_that_says_ffi_calls_c() {
     let src = "extern \"C\" proc t.abs(n: c.int) -> c.int = \"c\" \"abs\";\nproc main() -> i64 { t.abs(-3) }";

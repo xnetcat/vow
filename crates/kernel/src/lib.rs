@@ -19,6 +19,7 @@
 
 mod assume;
 mod auto;
+mod bound;
 mod build;
 mod check;
 mod closure;
@@ -66,6 +67,7 @@ use term_util::{app, global, mk, pi, pis, var};
 use value::{vglobal, vvar, Budget, Ev, Val, STEP_LIMIT, V};
 
 pub use auto::facts as arith_facts;
+pub use bound::Depth;
 pub use hash::{decl_hash, deps, sha256, KERNEL_VERSION};
 pub use look::{Look, Shown, Variable};
 pub use passing::{passes_on, Passed};
@@ -264,12 +266,14 @@ struct Attempt {
     quiet: bool,
     /// Whether there was one before.
     again: bool,
+    /// Finds out how deep the recursion goes, in a body that checked before (`bound.rs`).
+    deep: Option<Rc<bound::Deep>>,
     budget: Rc<Budget>,
 }
 
 impl Attempt {
     fn new(budget: Rc<Budget>) -> Attempt {
-        Attempt { by: None, quiet: false, again: false, budget }
+        Attempt { by: None, quiet: false, again: false, deep: None, budget }
     }
 }
 
@@ -697,7 +701,8 @@ impl Env {
         ck.again = how.again;
         ck.passing.known = alive;
         ck.passing.shown = self.watch.as_ref().map(|_| Vec::new());
-        ck.rec = f.decreases.clone().map(|measure| Rc::new(RecInfo { name: f.name.clone(), arity: f.params.len(), measure }));
+        ck.rec =
+            f.decreases.clone().map(|measure| Rc::new(RecInfo { name: f.name.clone(), arity: f.params.len(), measure, deep: how.deep }));
         // A lemma with a measure may use itself where that decreases.
         let by = how.by.or_else(|| f.decreases.clone().filter(|_| matches!(**ret, Val::Eq(..))).map(By::Measure));
         ck.induction = by.map(|by| Rc::new(Induction { name: f.name.clone(), arity: f.params.len(), by }));
@@ -812,14 +817,14 @@ impl Env {
             let open = Open { sig: FnDecl { decreases: measure, ..open.sig.clone() }, ..open.clone() };
             // Each has the steps of a declaration, but the searches in all of them share what a failure may cost.
             let budget = self.budget.again();
-            let how = Attempt { by: Some(by.clone()), quiet: true, again: true, budget: budget.clone() };
+            let how = Attempt { by: Some(by.clone()), quiet: true, again: true, ..Attempt::new(budget.clone()) };
             if let (Ok(checked), false) = (self.terminating(open, how), budget.spent()) {
                 return Ok(checked);
             }
         }
         // Once more for the message, with the cases of the first induction.
         let by = if failed { Some(tries.swap_remove(0)) } else { None };
-        self.terminating(open.clone(), Attempt { by, quiet: false, again: true, budget: self.budget.again() })
+        self.terminating(open.clone(), Attempt { by, again: true, ..Attempt::new(self.budget.again()) })
     }
 
     fn check_fn(&mut self, f: &FnDecl) -> Result<Decl, Vec<Diag>> {
