@@ -316,6 +316,46 @@ fn a_derive_makes_no_turn() {
     }
 }
 
+/// What the library declares is known by its file. A program may use the same names for something else, and `vow check` and `vow build` say
+/// the same of it.
+#[test]
+fn names_like_those_of_the_library() {
+    let same = |text: &str, code: Option<&str>| {
+        let dir = TempDir::new("order-names");
+        let (file, out) = (dir.path("t.vow"), dir.path("built"));
+        std::fs::write(&file, text).unwrap();
+        let (file, built) = (file.to_str().unwrap(), out.to_str().unwrap());
+        for args in [&["check", file][..], &["check", file], &["check", file, "--no-cache"], &["build", file, "-o", built]] {
+            let out = vow(args);
+            let status = i32::from(code.is_some());
+            assert!(out.status == Some(status) && out.stderr.contains(code.unwrap_or("")), "{args:?} {text}\n{}{}", out.stdout, out.stderr);
+        }
+    };
+    // A page in a window begins at a proc with this name; this program has no window.
+    let twice = "import \"std/order.vow\";
+proc one() -> i64 { order.run(0, proc(u, turn) => order.Back.back(1, turn)) }
+proc two() -> i64 { order.run(0, proc(u, turn) => { let r = one(); order.Back.back(r, turn) }) }
+";
+    same(&format!("{twice}proc window.start() -> Bool {{ true }}\nproc main() -> i64 {{ two() }}"), Some("E2708"));
+    same(&format!("{twice}proc window.start() -> Bool {{ two() == 1 }}\nproc main() -> i64 {{ 0 }}"), None);
+    // Neither of these has to do with locks.
+    let own = "proc order.inside(n: i64) -> i64 { n }
+proc order.run(n: i64) -> i64 { if n < 1 { order.inside(n) } else { order.run(n - 1) } }
+proc main() -> i64 { order.run(3) }";
+    same(own, None);
+    // The library's `order.inside` runs what its thread does with a lock. This one has none.
+    let accepts = "import \"std/net.vow\";
+proc order.inside(ref at: net.Listener) -> i64 { match net.accept(at) { ok(c) => { let _ = io.close(c); 1 }, error(code) => 0 } }
+proc main() -> i64 {
+  match net.listen(net.Address.v4(2130706433, 0)) {
+    ok(at) => { let n = order.inside(at); let _ = net.close_listener(at); n },
+    error(code) => 0,
+  }
+}";
+    let out = on(accepts, &["check", "--waits"]);
+    assert!(out.status == Some(0) && !out.stdout.contains("may have a lock"), "{}{}", out.stdout, out.stderr);
+}
+
 /// `vow check` says of a test what `vow test` says of it, also if there is nothing else or another test has an error that only a build
 /// finds.
 #[test]
@@ -658,8 +698,8 @@ fn a_lambda_that_the_library_has_too() {
         assert!(checked.ok(), "{:?}", checked.diags);
         let number = |end: &str| checked.sources.iter().position(|s| s.path.ends_with(end)).expect("a file") as u32;
         // As if `a.vow` were the library's.
-        let library: Vec<u32> = (0..checked.sources.len() as u32).filter(|n| *n != number("main.vow")).collect();
-        let waits = vow_lower::waits(checked.checker.env(), None, &library).expect("lowers");
+        let own = std::collections::HashSet::from([number("main.vow")]);
+        let waits = vow_lower::waits(vow_lower::Given { own: Some(&own), ..checked.given() }, None).expect("lowers");
         let found: Vec<(&str, u32)> = waits.iter().map(|w| (&*w.decl, w.span.file)).collect();
         assert_eq!(found, [("main", number("main.vow"))], "{waits:?}");
     });
