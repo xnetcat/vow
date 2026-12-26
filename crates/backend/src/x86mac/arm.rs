@@ -10,10 +10,14 @@
 //! - `sp` is `rsp`. So is the rule that it is a multiple of 16 where a function is called.
 //! - A call writes the address behind it to the word of `x30`, and `ret` jumps there: nothing is pushed.
 //! - A function of libSystem gets `x0`-`x5` in the registers of the System V convention, and its result goes to `x0`.
-//!   Two functions take variable arguments, which are on the stack on ARM64 and in a register here
+//!   Three functions take variable arguments, which are on the stack on ARM64 and in a register here
 //!   ([`VARIADIC`]).
 //! - The flag C of ARM64 is the opposite of the carry of x86-64 after a subtraction, and the same after an addition. The
 //!   word of the flags always has it as after a subtraction.
+//!
+//! - `ldaxr` keeps what it read, and `stlxr` stores if the word still has that (`lock cmpxchg`). A word that was changed and
+//!   changed back is one that the ARM64 code would read again. For what the runtime does, a new value for the one it read, that
+//!   makes no difference.
 //!
 //! An instruction that is not known here is a panic, which the compiler reports as an internal error. A test
 //! translates every operation.
@@ -24,15 +28,17 @@ use crate::x86::{Asm, Label};
 use crate::x86c;
 use crate::x86opt::{based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, LEA};
 
-/// The bytes of the frame: `x0`-`x30`, and the flags.
+/// The bytes of the frame: `x0`-`x30`, the flags, and [`LOADED`].
 pub(crate) const FRAME: i32 = 272;
 const FLAGS: u8 = 32;
+/// The word for what the last exclusive load read.
+const LOADED: u8 = 33;
 /// The register of the return address, and that of the thread's block.
 const LINK: u8 = 30;
 pub(crate) const BLOCK: u8 = 29;
 
 /// Functions whose third argument is a variable one: on the stack on ARM64.
-const VARIADIC: [&str; 2] = ["_open", "_fcntl"];
+const VARIADIC: [&str; 3] = ["_open", "_fcntl", "_ioctl"];
 
 /// Functions that have another name on Intel, where the first one is that of an older `struct stat`.
 const RENAMED: [(&str, &str); 4] =
@@ -369,6 +375,28 @@ impl Translator<'_> {
                 self.op(true, &[LEA], RSI, based(RSI, k));
                 self.set(n, RSI, true);
             }
+        } else if is(0xFFFF_7C00, 0xC85F_7C00) {
+            // ldxr, ldaxr of 64 bits
+            self.get(RSI, n, true);
+            self.op(true, &[0x8B], RAX, based(RSI, 0));
+            mov_rm_r(self.asm, word(LOADED), RAX);
+            self.set(d, RAX, false);
+        } else if is(0xFFE0_7C00, 0xC800_7C00) {
+            // stxr, stlxr of 64 bits
+            self.get(RSI, n, true);
+            self.get(RCX, d, false);
+            mov_r_rm(self.asm, RAX, word(LOADED));
+            self.asm.bytes(&[0xF0]); // lock
+            self.op(true, &[0x0F, 0xB1], RCX, based(RSI, 0)); // cmpxchg
+            mov_r_imm(self.asm, RAX, 0, true);
+            self.op(false, &[0x0F, 0x95], RAX, Rm::R(RAX)); // setne al
+            self.set(m, RAX, false);
+        } else if is(0xFFFF_FC00, 0xC89F_FC00) {
+            // stlr of 64 bits: every store of x86-64 is one, and one that is exclusive has a `lock`
+            self.get(RSI, n, true);
+            self.access(3, 0, d, based(RSI, 0));
+        } else if w == a64::UDF {
+            self.asm.bytes(&[0x0F, 0x0B]); // ud2
         } else if w == a64::RET {
             self.op(false, &[0xFF], 4, word(LINK)); // jmp
         } else {
@@ -456,12 +484,21 @@ mod tests {
             let mut uses = Uses { spawn: threads, memory: true, ..Uses::default() };
             ops.iter().for_each(|op| uses.sys |= 1 << *op as u8);
             let mut arm = code();
-            let way = Way { os: Os::Mac, reach: Reach::FULL, most_memory: None, deletes_itself: false, library: false };
+            let way = Way {
+                os: Os::Mac,
+                reach: Reach::FULL,
+                most_memory: None,
+                deletes_itself: false,
+                library: false,
+                memory: Some((0x2000_0000, 1 << 30)),
+            };
             let mut rt = Runtime::new(&mut arm, way, &uses, false, &records);
             for op in &ops {
                 arm.bind(rt.labels.sys(*op));
                 a64mac::operation(&mut rt, &mut arm, *op);
             }
+            arm.bind(rt.labels.release);
+            crate::a64proc::emit_release(&mut rt, &mut arm);
             a64mac::shared(&mut rt, &mut arm);
             if threads {
                 a64par::parking(&mut rt, &mut arm);

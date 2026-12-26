@@ -1017,7 +1017,10 @@ pub(crate) fn setup(asm: &mut Asm, uses: &Uses, io: &Labels, heap: Option<i64>) 
     own(asm, LOAD, RAX, OWN + DEPTH);
     alu_imm(asm, 5, Rm::R(RAX), 1);
     asm.jcc(0x5, inner);
-    x86rt::emit_call_flush(asm, uses, io, None);
+    // A terminal that is held stays so: this is not the end of the program.
+    if uses.prints() {
+        asm.call(io.raw_flush);
+    }
     mov_r_rm(asm, RSI, sp(16));
     gs(asm, true);
     mov_r_imm(asm, RAX, 0, false);

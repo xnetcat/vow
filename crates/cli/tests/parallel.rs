@@ -331,6 +331,11 @@ proc main() -> i64 {
   0
 }";
     ends("par-deep", src, 139, "stack overflow: ");
+    // Both at the same time: the second one must not end the program in another way, as it did on macOS.
+    let src = "
+proc deep(n: i64) -> i64 { if n == 0 { 0 } else { let r = deep(n + 1); if n < r { r + 1 } else { r * 2 } } }
+proc main() -> i64 { io.print_i64(7); par let a = deep(1), b = deep(2); io.print_i64(a + b); 0 }";
+    ends("par-both", src, 139, "stack overflow: ");
     // In a thread of its own, while `main` waits for it.
     let src = "
 import \"std/chan.vow\";

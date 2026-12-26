@@ -126,12 +126,14 @@ const ENOTDIR = 20;
 const EISDIR = 21;
 const EINVAL = 22;
 const EMFILE = 24;
+const ENOTTY = 25;
 const ENOSPC = 28;
 const ESPIPE = 29;
 const EROFS = 30;
 const EPIPE = 32;
 const ERANGE = 34;
 const ENAMETOOLONG = 36;
+const ENOSYS = 38;
 const ENOTEMPTY = 39;
 const ELOOP = 40;
 const EILSEQ = 84;
@@ -2641,6 +2643,21 @@ fn was_typed(handle) {
   }
   free(events);
   return found;
+}
+
+// The size of a terminal and how it reads: not done for the console of Windows yet, and an error for anything else on every system. The two are told
+// apart, so that a program does not ask for a secret where it would be seen.
+fn sys_screen(number, to, set) { return no_terminal(number); }
+
+fn sys_hold(number, mode, text, size, to) { return no_terminal(number); }
+
+fn no_terminal(number) {
+  let d = take(number);
+  if d == 0 { return -EBADF; }
+  let kind = u32[d + KIND];
+  drop(d);
+  if kind == CONSOLE { return -ENOSYS; }
+  return -ENOTTY;
 }
 
 // What is so for something that is no socket.

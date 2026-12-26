@@ -918,7 +918,7 @@ fn harmless(op: SysOp) -> Vec<i64> {
             {
                 8
             }
-            SysArg::Int => -1,
+            SysArg::Int | SysArg::Short => -1,
         })
         .collect()
 }
@@ -935,8 +935,9 @@ fn every_operation_runs_on_every_target() {
     vow_backend::validate(&p).expect("valid");
     // The three that would wait for ever on Linux (`files_that_are_waited_for`, and `tasks.rs` of the command line).
     let waits = |op| matches!(op, SysOp::Poll | SysOp::Sigwait | SysOp::Watch);
-    // And those that find nothing wrong (`only_the_pages_that_are_discarded_change`, `the_directory_in_which_it_runs`).
-    let fine = |op| matches!(op, SysOp::Discard | SysOp::Getcwd);
+    // And those that find nothing wrong (`only_the_pages_that_are_discarded_change`, `programs_are_started`,
+    // `the_directory_in_which_it_runs`).
+    let fine = |op| matches!(op, SysOp::Discard | SysOp::Getpid | SysOp::Release | SysOp::Pty | SysOp::Getcwd);
     let table: Vec<_> = rows().filter(|r| !waits(r.op) && !fine(r.op)).collect();
     let mut s = Steps::new();
     for row in &table {
@@ -994,7 +995,7 @@ fn no_operation_leaves_the_memory() {
     for row in SYS_TABLE {
         for (i, a) in row.args.iter().enumerate() {
             let len = match a {
-                SysArg::Int | SysArg::Is(_) => continue,
+                SysArg::Int | SysArg::Short | SysArg::Is(_) => continue,
                 SysArg::Text => 1,
                 SysArg::Reads(e) | SysArg::Writes(e) | SysArg::Updates(e) => match e {
                     Extent::Bytes(n) => *n,
@@ -1316,5 +1317,182 @@ fn writing_to_a_closed_pipe_is_an_error_value() {
         let installed = install(&p, mode);
         let status = spawn(program(&installed.0).stdout(writer)).wait().expect("wait");
         assert_eq!(ended(status).0, Some(9), "{:?} {:?}", mode, status);
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Other programs
+
+/// What `Spawn` takes: the words, then the texts.
+#[cfg(unix)]
+fn description(path: &str, dir: &str, args: &[&str], env: &[&str]) -> Vec<u8> {
+    let count = vow_ir::SPAWN_WORDS as usize + args.len() + env.len() + 2;
+    let (mut words, mut texts) = (Vec::new(), Vec::new());
+    let mut place = |s: &str| {
+        let at = 8 * count + texts.len();
+        texts.extend(s.bytes().chain([0]));
+        at as i64
+    };
+    words.extend([count as i64, vow_ir::SPAWN_WORDS + args.len() as i64 + 1, place(path)]);
+    words.push(if dir.is_empty() { 0 } else { place(dir) });
+    words.extend(args.iter().map(|a| place(a)));
+    words.push(0);
+    words.extend(env.iter().map(|a| place(a)));
+    words.push(0);
+    words.iter().flat_map(|w| w.to_le_bytes()).chain(texts).collect()
+}
+
+/// A program starts with its arguments, variables and directory, and says how it ended.
+#[cfg(unix)]
+#[test]
+fn programs_are_started() {
+    let mut s = Steps::new();
+    let script = "echo \"$0 $1 $V $W $(pwd) $#\"; exit 7";
+    let d = description("/bin/sh", "/usr", &["sh", "-c", script, "zero", "a b"], &["V=v w", "PATH=/bin:/usr/bin"]);
+    let at = s.bytes(&d);
+    s.push(sys(SysOp::Spawn, vec![int(at), int(d.len() as i64), int(0), int(1), int(2), int(0)]));
+    s.push(sys(SysOp::Wait, vec![int(-1), int(BUF), int(0), int(0)]));
+    s.push(print(load64(int(BUF))));
+    let missing = description("/no/such/program", "", &["x"], &[]);
+    let at = s.bytes(&missing);
+    s.sys(SysOp::Spawn, &[at, missing.len() as i64, 0, 1, 2, 0]);
+    let nowhere = description("/bin/sh", "/no/such/directory", &["x"], &[]);
+    let at = s.bytes(&nowhere);
+    s.sys(SysOp::Spawn, &[at, nowhere.len() as i64, 0, 1, 2, 0]);
+    // Nobody is left to wait for, and a program that did not start leaves nothing behind.
+    s.sys(SysOp::Wait, &[-1, BUF, 0, 0]);
+    s.sys(SysOp::Release, &[]);
+    let p = s.program(int(0));
+    for mode in NATIVE_MODES {
+        let got = output(&mut with_own_handles(&install(&p, mode).0));
+        let want = "zero a b v w  /usr 1\n1792\n-2\n-2\n-10\n0\n";
+        assert_eq!(String::from_utf8_lossy(&got.stdout), want, "{mode:?}: {:?}", got.status);
+    }
+}
+
+/// The system reads 32 bits of these numbers: of 4294967295 it would see -1, which is every process for a signal and every child
+/// for a wait. Only signal 0 is sent here, which does nothing.
+#[test]
+fn a_process_has_no_number_beyond_32_bits() {
+    let mut s = Steps::new();
+    let beyond = [1 << 31, (1 << 32) - 1, 1 << 32, (1 << 32) + 1, -(1 << 31) - 1, -(1 << 32), i64::MAX, i64::MIN];
+    for n in beyond {
+        s.sys(SysOp::Kill, &[n, 0]);
+        s.sys(SysOp::Wait, &[n, BUF, 0, 0]);
+    }
+    // Their lower halves are the signal 0 and no option.
+    s.sys(SysOp::Kill, &[0, 1 << 32]);
+    s.sys(SysOp::Wait, &[-1, BUF, 1 << 32, 0]);
+    let refused = 2 * beyond.len() + 2;
+    // The largest number is one, though nobody has it.
+    s.sys(SysOp::Kill, &[i64::from(i32::MAX), 0]);
+    s.sys(SysOp::Wait, &[i64::from(i32::MAX), BUF, 0, 0]);
+    let p = s.program(int(0));
+    let lines =
+        |out: Vec<u8>| -> Vec<i64> { String::from_utf8(out).expect("text").lines().map(|l| l.parse().expect("a number")).collect() };
+    let there = lines(interp(&p, |_| {}).0);
+    assert_eq!((&there[..refused], &there[refused..]), (&vec![-22; refused][..], &[-3, -10][..]));
+    for mode in NATIVE_MODES {
+        let here = lines(output(&mut with_own_handles(&install(&p, mode).0)).stdout);
+        // Windows has neither operation yet.
+        let nobody = if cfg!(windows) { [-38, -38] } else { [-3, -10] };
+        assert_eq!((&here[..refused], &here[refused..]), (&vec![-22; refused][..], &nobody[..]), "{mode:?}");
+    }
+}
+
+/// A description that is not one is refused before anything is done with it.
+#[cfg(unix)]
+#[test]
+fn damaged_descriptions_of_programs_are_refused() {
+    // A text may begin anywhere in the description, whose last byte ends it.
+    let good = description("/bin/sh", "/", &["sh", "-c", "echo started"], &["A=b"]);
+    let (words, len) = (10, good.len() as i64);
+    let change = |word: usize, to: i64| {
+        let mut d = good.clone();
+        d[8 * word..8 * word + 8].copy_from_slice(&to.to_le_bytes());
+        d
+    };
+    let mut bad: Vec<Vec<u8>> = Vec::new();
+    for to in [i64::MIN, -1, 0, 1, 4, 5, words - 1, words + 1, len / 8, len, i64::MAX / 8 + 2, i64::MAX] {
+        bad.push(change(0, to));
+    }
+    for to in [i64::MIN, -1, 0, 3, 4, 6, 7, 9, words, words + 1, len, i64::MAX] {
+        bad.push(change(1, to));
+    }
+    for word in [2, 3, 4, 5, 6, 8] {
+        for to in [i64::MIN, -8, -1, len, len + 1, i64::MAX] {
+            bad.push(change(word, to));
+        }
+    }
+    bad.push(change(2, 0));
+    // The last text does not end.
+    let mut open = good.clone();
+    *open.last_mut().expect("a byte") = b'x';
+    bad.push(open);
+    bad.push(good[..good.len() - 1].to_vec());
+    bad.push(good[..24].to_vec());
+    bad.push(good[..7].to_vec());
+    let programs: Vec<Program> = bad
+        .chunks(8)
+        .map(|some| {
+            let mut s = Steps::new();
+            for d in some {
+                let at = s.bytes(d);
+                s.sys(SysOp::Spawn, &[at, d.len() as i64, 0, 1, 2, 0]);
+            }
+            s.program(int(0))
+        })
+        .collect();
+    for mode in NATIVE_MODES {
+        let mut results = Vec::new();
+        for p in &programs {
+            let got = output(&mut with_own_handles(&install(p, mode).0));
+            results.extend(String::from_utf8(got.stdout).expect("text").lines().map(String::from));
+        }
+        let taken: Vec<_> = results.iter().enumerate().filter(|(_, r)| *r != "-22").collect();
+        assert!(taken.is_empty() && results.len() == bad.len(), "{mode:?}: {taken:?} of {}", bad.len());
+    }
+}
+
+/// What does not hold a terminal says why, and leaves nothing that `Release` would end.
+#[cfg(unix)]
+#[test]
+fn only_a_terminal_is_held() {
+    let mut s = Steps::new();
+    let name = s.text("/dev/null");
+    s.push(sys(SysOp::Open, vec![int(name), int(2), int(0)]));
+    s.sys(SysOp::Hold, &[3, 1, TEXT, 1, 3]);
+    s.sys(SysOp::Hold, &[3, 1, TEXT, vow_ir::HOLD_TEXT + 1, 3]);
+    s.sys(SysOp::Hold, &[3, 9, TEXT, 1, 3]);
+    s.sys(SysOp::Hold, &[0, 1, TEXT, 1, 3]);
+    s.sys(SysOp::Hold, &[99, 1, TEXT, 1, 3]);
+    s.sys(SysOp::Screen, &[3, BUF, 0]);
+    s.sys(SysOp::Release, &[]);
+    let p = s.program(int(0));
+    for mode in NATIVE_MODES {
+        let got = output(&mut with_own_handles(&install(&p, mode).0));
+        let text = String::from_utf8(got.stdout).expect("text");
+        let lines: Vec<i64> = text.lines().map(|l| l.parse().expect("a number")).collect();
+        // `ENOTTY`; macOS has `ENODEV` or another reason for `/dev/null`.
+        assert!(lines.len() == 7 && lines[..6].iter().all(|n| *n < 0) && lines[6] == 0, "{mode:?}: {lines:?}");
+        assert_eq!(lines[1..4], [-22; 3], "{mode:?}");
+    }
+}
+
+/// On Windows what is no console is no terminal, and what is no file has no number.
+#[cfg(windows)]
+#[test]
+fn a_file_is_no_terminal() {
+    let mut s = Steps::new();
+    let name = s.text("/dev/null");
+    s.push(sys(SysOp::Open, vec![int(name), int(2), int(0)]));
+    s.sys(SysOp::Hold, &[3, 1, TEXT, 1, 3]);
+    s.sys(SysOp::Screen, &[3, BUF, 0]);
+    s.sys(SysOp::Hold, &[99, 1, TEXT, 1, 3]);
+    s.sys(SysOp::Screen, &[99, BUF, 0]);
+    let p = s.program(int(0));
+    for mode in NATIVE_MODES {
+        let got = output(&mut with_own_handles(&install(&p, mode).0));
+        assert_eq!(String::from_utf8_lossy(&got.stdout), "-25\n-25\n-9\n-9\n", "{mode:?}");
     }
 }

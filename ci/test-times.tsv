@@ -23,6 +23,7 @@ vow-cli:test:light	103
 vow-backend:test:random	102
 vow-lsp:test:engine	100
 vow-cli:test:lsp	96
+vow-cli:test:term	90
 vow-lower:test:chan	90
 vow-lower:test:schedule	88
 vow-backend:test:loops	87

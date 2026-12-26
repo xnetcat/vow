@@ -1248,6 +1248,8 @@ pub(crate) struct Way {
     pub(crate) deletes_itself: bool,
     /// The program is a library (`library.rs`).
     pub(crate) library: bool,
+    /// The linear memory and its size, if it is not where the register `MEMORY` points: in the routines that `x86mac.rs` translates.
+    pub(crate) memory: Option<(i64, i64)>,
 }
 
 /// An executable that does what `program` does, optimised.

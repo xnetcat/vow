@@ -29,7 +29,16 @@ A program does the same as on the other targets. What of Windows shows through:
 | Name servers and certificates | are those of the system. Windows downloads some roots only when a program of its own needs them; those that it has not downloaded yet are missing. |
 | Renaming over an empty directory | takes two steps, and another program can see that there is none for a moment |
 
-Calls of C and libraries for C do not exist for Windows yet (`E4070`), and neither do windows for `std/ui` (`--window` is refused).
+## What is missing
+
+- Calls of C and libraries for C (`E4070`), and windows for `std/ui` (`--window` is refused).
+- Other programs: everything in `std/process.vow` that starts one or sends a signal gives `io.unsupported()` (38), as in WebAssembly. `process.id()` is 0. `process.exit`
+  works. In the operations of the system these are `Spawn`, `Wait`, `Kill` and `Getpid`.
+- The console as a terminal of `std/term.vow`: `term.open`, `term.hold` and `term.resize` give `io.unsupported()`, `term.is_terminal` is false and `term.size_of` unknown, so
+  `std/tui.vow` does not run there. `term.shows` is false. `prompt.secret` does not ask at a console, where what is typed would be seen; it reads a secret from a file or a
+  pipe. The other questions of `std/prompt.vow` work, with `prompt.choose` as for an input that is no terminal. (`Screen`, `Hold`, `Release`)
+- A terminal for another program: `pty.open` and `pty.start` give `io.unsupported()`. (`Pty`)
+- `path` functions for names as Windows writes them. `path.name` of `src\main.vow` is all of it, and `path.resolve(dir, "C:/x")` is a path in `dir`.
 
 ## How it works
 

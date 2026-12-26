@@ -16,6 +16,8 @@ Everything here is a `proc`, returns its errors as values, and closes what it op
 | `std/mcp.vow` | the Model Context Protocol, server and client: [`MCP.md`](MCP.md) |
 | `std/text.vow` | searching, splitting, trimming and parsing strings |
 
+Other programs, questions to the user and the terminal are in [`TERMINAL.md`](TERMINAL.md).
+
 `vow guide fs` lists the functions of a module with their types. A file that imports `std/http.vow` can use all the others.
 
 ## Reading a file

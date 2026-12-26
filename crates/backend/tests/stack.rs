@@ -161,11 +161,8 @@ fn a_recursion_without_a_bound_or_with_a_wrong_one_ends_with_the_message() {
                 assert_eq!(need.main.max(need.threads.flatten()).is_some(), bound > 0 || name == "threads", "{name} {need:?}");
                 let out = run(&bytes, 1024);
                 assert_eq!(String::from_utf8_lossy(&out.stderr), MESSAGE, "{name} {optimize} {bound} {:?} {need:?}", out.status);
-                // On macOS both threads of a `Par` may overflow at once. The first one takes the handler away before it ends the
-                // program, and at that moment the system has no stack for the signal of the other: then it is SIGILL (4).
-                let signal = ended(out.status).1;
-                let two = cfg!(target_os = "macos") && name == "par" && signal == Some(4);
-                assert!(two || signal == Some(11), "{name} {optimize} {bound} {:?}", out.status);
+                // Also when both threads of a `Par` overflow at once.
+                assert_eq!(ended(out.status).1, Some(11), "{name} {optimize} {bound} {:?}", out.status);
                 assert_eq!(out.stdout.len(), 0, "{name} {optimize} {bound}");
             }
         }

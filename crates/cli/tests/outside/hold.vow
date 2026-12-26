@@ -1,0 +1,115 @@
+// Holds its terminal in ways that `term.open` does not: what to do is the argument. `pty.vow` looks at the terminal afterwards.
+import "std/chan.vow";
+import "std/env.vow";
+import "std/term.vow";
+import "std/time.vow";
+
+proc held(ref to: io.Handle, ref undo: Str) -> Bool {
+  match io.stdin() {
+    error(code) => false,
+    ok(h) => {
+      let r = term.hold(h, term.RAW, undo, to);
+      io.close(h);
+      match r {
+        ok => true,
+        error(code) => false,
+      }
+    },
+  }
+}
+
+proc by_turns(done: chan.Sender(i64)) {
+  match io.stdout() {
+    error(code) => Unit.unit,
+    ok(to) => {
+      for i in 0..300 {
+        let undo = "";
+        held(to, undo);
+        term.release();
+        Str.drop(undo)
+      }
+      io.close(to);
+    },
+  }
+  chan.close(done)
+}
+
+// Threads that hold it and let go of it, each without the others.
+proc race() {
+  let ends(sent, come) = chan.new(i64, 4);
+  spawn by_turns(chan.clone_sender(sent));
+  spawn by_turns(chan.clone_sender(sent));
+  by_turns(sent);
+  // Until the others have closed it.
+  loop () -> Unit {
+    match chan.recv(come) {
+      got(x) => continue(),
+      closed => break(Unit.unit),
+    }
+  }
+  chan.drop(come);
+  term.release();
+}
+
+// What is written at the end goes into a pipe that is full.
+proc full() {
+  match io.stdout() {
+    error(code) => Unit.unit,
+    ok(to) => {
+      let never = task.new();
+      let line = for i in 0..512 with s: Str = "" { Str.push(s, 'x') };
+      loop () -> Unit {
+        match task.ready(never, to, true, 100000000) {
+          ok => match io.write_text_once(to, line, 0, Str.len(line)) {
+            ok(count) => continue(),
+            error(code) => break(Unit.unit),
+          },
+          error(code) => break(Unit.unit),
+        }
+      }
+      Str.drop(line);
+      task.drop(never);
+      let undo = "undone";
+      let good = held(to, undo);
+      Str.drop(undo);
+      io.close(to);
+      if !good { process.end(8) }
+    },
+  }
+}
+
+// Nobody reads what it prints.
+proc broken() {
+  match io.stderr() {
+    error(code) => Unit.unit,
+    ok(to) => {
+      time.sleep(50000000);
+      let undo = "undone";
+      let good = held(to, undo);
+      Str.drop(undo);
+      io.close(to);
+      if !good { process.end(8) }
+      print_line("lost");
+      io.flush();
+      process.end(7)
+    },
+  }
+}
+
+proc main() -> i64 {
+  match env.args() {
+    ok(l) => {
+      let s = text.join(l, " ");
+      text.drop_list(l);
+      match s {
+        "race" => race(),
+        "full" => full(),
+        "broken" => broken(),
+        _ => Unit.unit,
+      }
+      Str.drop(s)
+    },
+    error(code) => Unit.unit,
+  }
+  0
+}

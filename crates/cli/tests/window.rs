@@ -205,6 +205,28 @@ fn requests() {
     assert!(ask("e", "file:///etc/hosts", "").contains("only from addresses that begin with https://"));
 }
 
+/// A program in a window learns how the programs end that it starts itself, also after a request, which has a process of its own.
+#[test]
+fn a_program_that_a_window_starts() {
+    let Some(work) = Work::new("starts") else { return };
+    let source = std::fs::read_to_string(root().join(PROGRAM)).expect("read");
+    let (import, said) = ("import \"std/ui/kit.vow\";", "let said = $\"bad {input.number} {input.text}\";");
+    assert!(source.contains(import) && source.contains(said));
+    let source = source
+        .replace(
+            import,
+            "import \"std/ui/kit.vow\";\nimport \"std/process.vow\";\n\
+             proc runs(script: Str) -> process.End {\n  match process.start(process.shell(script)) {\n    \
+             ok(c) => process.reap(process.drop_ends(c)),\n    error(code) => process.End.error(code),\n  }\n}",
+        )
+        .replace(said, "let said = $\"{input.number} {runs(\"exit 7\")} {runs(\"kill -9 $$\")}\";");
+    let program = work.0.join("starts.vow");
+    std::fs::write(&program, source).expect("write");
+    let exe = work.build(program.to_str().expect("a path"), native());
+    let script = "size 420 400\npress 200 65\ntext http://127.0.0.1:1/\npress 200 197\nstored answer\n";
+    assert_eq!(read(&work.run(&exe, "a", script), "answer"), "0 exited(7) killed(9)");
+}
+
 /// The screen gets what the same program draws without one.
 #[test]
 fn a_window_shows_the_picture_of_its_program() {
@@ -438,6 +460,18 @@ fn bytes_that_are_no_text() {
     assert_eq!(read(&dir, "typed"), "still here");
 }
 
+/// The processes of this executable that are neither the program nor its children: those that send its requests.
+fn requests_of(exe: &Path, program: u32) -> Vec<String> {
+    let exe = exe.canonicalize().expect("the program");
+    let all = std::fs::read_dir("/proc").expect("/proc").flatten().filter(|dir| {
+        let parent = std::fs::read_to_string(dir.path().join("status")).unwrap_or_default();
+        dir.file_name() != *program.to_string()
+            && std::fs::read_link(dir.path().join("exe")).is_ok_and(|file| file == exe)
+            && !parent.contains(&format!("\nPPid:\t{program}\n"))
+    });
+    all.map(|dir| dir.file_name().to_string_lossy().into_owned()).collect()
+}
+
 /// Answers that come at once must not be lost, however the processes take turns; and a process that is ended gives an answer, too.
 #[test]
 fn a_hundred_requests() {
@@ -475,16 +509,15 @@ fn a_hundred_requests() {
         (cmd, ended) = work.command(&exe, "ended", &script("wait"));
         let mut program = cmd.spawn().expect("it starts");
         let start = std::time::Instant::now();
-        let file = format!("/proc/{0}/task/{0}/children", program.id());
-        let children = loop {
-            let all = std::fs::read_to_string(&file).expect("the processes of the requests");
-            if all.split_whitespace().count() == 100 {
+        let all = loop {
+            let all = requests_of(&exe, program.id());
+            if all.len() == 100 {
                 break all;
             }
-            assert!(start.elapsed().as_secs() < 30, "{all}");
+            assert!(start.elapsed().as_secs() < 30, "{all:?}");
             std::thread::sleep(std::time::Duration::from_millis(10));
         };
-        assert!(std::process::Command::new("kill").arg("-9").args(children.split_whitespace()).status().expect("kill").success());
+        assert!(std::process::Command::new("kill").arg("-9").args(all).status().expect("kill").success());
         assert!(program.wait().expect("an end").success());
         assert_eq!(read(&ended, "answers"), "0 good, 100 bad");
         assert!(read(&ended, "why").contains("has ended before it had the answer"));

@@ -38,6 +38,7 @@ pub enum Kind {
     Output,
     Wait,
     Host,
+    Programs,
     Window,
 }
 
@@ -47,7 +48,7 @@ const WINDOW: &str = "has a window (`--window`), which connects to any address f
 
 impl Kind {
     /// Every kind with its word in `vow.pkg` and what it means.
-    pub const ALL: [(Kind, &str, &str); 13] = [
+    pub const ALL: [(Kind, &str, &str); 14] = [
         (Kind::ReadFiles, "read-files", "reads files or directories, or what the system says about them"),
         (Kind::WriteFiles, "write-files", "makes, changes or removes files or directories"),
         (Kind::Network, "network", "opens or accepts connections"),
@@ -60,6 +61,7 @@ impl Kind {
         (Kind::Output, "output", "prints, or opens the standard output or error"),
         (Kind::Wait, "wait", "sleeps"),
         (Kind::Host, "host", "calls an `extern proc`, which can do anything"),
+        (Kind::Programs, "programs", "starts, signals or ends programs, this one too; those that it starts can do anything"),
         (Kind::Window, "window", WINDOW),
     ];
 
@@ -190,6 +192,17 @@ const BUILTIN_PROCS: &[(&str, &[Kind])] = &[
     ("task.mask_once", &[]),
     ("task.signal_once", &[Kind::Wait]),
     ("net.blocking_once", &[Kind::Network]),
+    ("process.pipe_once", &[]),
+    ("process.share", &[]),
+    ("process.start_once", &[Kind::Programs]),
+    ("process.wait_once", &[Kind::Wait]),
+    ("process.signal_once", &[Kind::Programs]),
+    ("process.id_once", &[]),
+    ("process.end", &[Kind::Programs]),
+    ("pty.open_once", &[]),
+    ("term.screen_once", &[]),
+    ("term.hold_once", &[]),
+    ("term.release_once", &[]),
     ("net.number", &[]),
     ("net.watch_once", &[Kind::Network]),
     ("hard.processor_once", &[]),
@@ -646,7 +659,7 @@ mod tests {
         for (i, (kind, word, _)) in Kind::ALL.into_iter().enumerate() {
             assert_eq!((kind as usize, kind.word(), Kinds::named(word)), (i, word, Some(Kinds::of(&[kind]))));
         }
-        assert_eq!(Kinds::every().words().split(' ').count(), 13);
+        assert_eq!(Kinds::every().words().split(' ').count(), Kind::ALL.len());
         assert_eq!((Kinds::named("files").map(Kinds::words), Kinds::named("none")), (Some("read-files write-files".into()), None));
     }
 }

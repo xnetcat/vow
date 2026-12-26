@@ -76,6 +76,25 @@ pub enum SysOp {
     /// `madvise` with `MADV_DONTNEED`: nobody needs what is in these pages, which may hold anything afterwards and take
     /// no memory until they are written. The address and the number of bytes are multiples of 64 KiB.
     Discard,
+    /// Starts another program. The first operand is the address of what [`SPAWN_WORDS`] describes, then its size, the files that
+    /// become the standard input, output and error of the program, and [`spawn`]. The result is the number of the process, or why
+    /// it could not be started.
+    Spawn,
+    /// `wait4`: the number of a process that ended, whose status is written, or 0 with the option `WNOHANG` when it has not.
+    Wait,
+    Kill,
+    Getpid,
+    /// The size of a terminal, a `struct winsize`: read when the last operand is 0, and set when it is 1.
+    Screen,
+    /// A new terminal: the numbers of the end that a program behind it holds, and of the terminal itself, 32 bits each.
+    Pty,
+    /// Changes how a terminal reads ([`hold`]) until `Release`, or until this program ends in whatever way. The operands: the
+    /// terminal, the mode, a text and its length, at most [`HOLD_TEXT`], that is written then to the last operand, a file. Both
+    /// files have numbers from 3 on. A process of its own waits for the end, so `SIGKILL` changes nothing about it. `EBUSY` when
+    /// a terminal is held already.
+    Hold,
+    /// Ends what `Hold` began, and returns when the terminal is as it was before. Without a `Hold` it does nothing.
+    Release,
     /// `getcwd`: the directory in which the program runs, with a zero byte behind it, and how many bytes that is.
     Getcwd,
     /// `readlink`: where a symbolic link leads, without a zero byte behind it.
@@ -88,11 +107,43 @@ pub enum SysOp {
     Digest,
 }
 
+/// The description of a program for [`SysOp::Spawn`], in words of 8 bytes: the number of words; the index `e` of the first one for
+/// the environment; the name of the file; the directory to start in, or 0; the arguments, then 0; from `e` on the environment,
+/// then 0. A text is given by its distance from the start and ends at a zero byte. An implementation checks that every text begins
+/// inside of the description, whose last byte is zero (`EINVAL`), and may write addresses into the words.
+pub const SPAWN_WORDS: i64 = 4;
+
+/// What the last operand of [`SysOp::Spawn`] asks for, added up.
+pub mod spawn {
+    /// The program begins a session.
+    pub const SESSION: i64 = 1;
+    /// It begins a group of processes.
+    pub const GROUP: i64 = 2;
+    /// Its standard input becomes the terminal of its session.
+    pub const TERMINAL: i64 = 4;
+}
+
+/// The modes of [`SysOp::Hold`].
+pub mod hold {
+    /// The terminal goes on reading as it does.
+    pub const SAME: i64 = 0;
+    /// Every byte comes at once and nothing has a meaning of its own (`cfmakeraw`).
+    pub const RAW: i64 = 1;
+    /// What is typed is not shown.
+    pub const SILENT: i64 = 2;
+}
+
+/// The longest text that [`SysOp::Hold`] takes.
+pub const HOLD_TEXT: i64 = 1024;
+
 /// What an operand is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SysArg {
     /// A number, passed as it is.
     Int,
+    /// A number of which the system reads 32 bits, with their sign. One that does not fit is the error `EINVAL`, and nothing
+    /// happens: 4294967295 is not the process -1, which means every one.
+    Short,
     /// A number that must be the literal given here. (0 where the call takes a pointer
     /// that may be null: the operand is never an address.)
     Is(i64),
@@ -123,7 +174,7 @@ pub struct Row {
     pub op: SysOp,
     /// The name of the system call.
     pub name: &'static str,
-    /// Its number on x86-64 Linux, which WebAssembly hosts get, too.
+    /// Its number on x86-64 Linux, which WebAssembly hosts get, too. From 1000 on: several calls, or one that has a row already.
     pub number: i64,
     pub args: &'static [SysArg],
     /// The operation cannot wait for anything outside the program and cannot observe what
@@ -166,7 +217,7 @@ pub const DISCARD: i64 = 4;
 pub const FIRST_HANDLE: i64 = 3;
 
 use Extent::{At, Bytes, Operand};
-use SysArg::{Int, Is, Reads, Text, Updates, Writes};
+use SysArg::{Int, Is, Reads, Short, Text, Updates, Writes};
 
 const fn row(op: SysOp, name: &'static str, number: i64, args: &'static [SysArg]) -> Row {
     Row { op, name, number, args, quiet: false }
@@ -214,6 +265,14 @@ pub const SYS_TABLE: &[Row] = &[
     row(SysOp::Sigwait, "rt_sigtimedwait", 128, &[Reads(Bytes(SIGNALS)), Is(0), Is(0), Is(SIGNALS)]),
     row(SysOp::Watch, "ppoll", 271, &[Updates(Operand(1)), Int, Updates(Bytes(TIMESPEC_BYTES)), Is(0), Is(0)]),
     quiet(SysOp::Discard, "madvise", 28, &[Writes(Operand(1)), Int, Is(DISCARD)]),
+    row(SysOp::Spawn, "execve", 59, &[Updates(Operand(1)), Int, Int, Int, Int, Int]),
+    row(SysOp::Wait, "wait4", 61, &[Short, Writes(Bytes(4)), Short, Is(0)]),
+    row(SysOp::Kill, "kill", 62, &[Short, Short]),
+    quiet(SysOp::Getpid, "getpid", 39, &[]),
+    quiet(SysOp::Screen, "winsize", 1000, &[Int, Updates(Bytes(8)), Int]),
+    quiet(SysOp::Pty, "openpty", 1001, &[Writes(Bytes(8))]),
+    row(SysOp::Hold, "hold", 1002, &[Int, Int, Reads(Operand(3)), Int, Int]),
+    row(SysOp::Release, "release", 1003, &[]),
     quiet(SysOp::Getcwd, "getcwd", 79, &[Writes(Operand(1)), Int]),
     row(SysOp::Readlink, "readlink", 89, &[Text, Writes(Operand(2)), Int]),
     // The numbers are none that Linux has.

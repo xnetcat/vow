@@ -293,8 +293,21 @@ pub(crate) fn futex(asm: &mut Asm, wait: bool) {
     request(asm, if wait { "park" } else { "wake" });
 }
 
+/// Other programs and terminals, which `system.rt` does not have yet (docs/internals/windows.md). They are the error that WebAssembly gives, `ENOSYS`.
+/// `Screen` and `Hold` are in `system.rt`, which says so of a console and of anything else that it is no terminal.
+const MISSING: [SysOp; 6] = [SysOp::Spawn, SysOp::Wait, SysOp::Kill, SysOp::Getpid, SysOp::Pty, SysOp::Release];
+
+/// The whole of an operation of [`MISSING`].
+pub(crate) fn unsupported(asm: &mut Asm) {
+    mov_r_imm(asm, RAX, -38, false);
+    asm.bytes(&[0xC3]);
+}
+
 /// One operation of the table, its operands checked, turned into pointers, and in the registers of a system call.
 pub(crate) fn perform(asm: &mut Asm, row: &Row) {
+    if MISSING.contains(&row.op) {
+        return unsupported(asm);
+    }
     probe(asm);
     // The name in the table is that of the system call, which is another one here and there.
     let name = format!("sys_{:?}", row.op).to_lowercase();
@@ -539,6 +552,16 @@ mod tests {
         asm.bytes(&[0x0F, 0x05]);
         start(&mut asm, &Uses::default(), Settings { most_memory: None }, 0);
         asm.bytes(&[0x0F, 0x05]);
+    }
+
+    /// Every operation that is a call of the system is in `system.rt`, or is named as missing.
+    #[test]
+    fn no_operation_is_forgotten() {
+        let module = Module::read(text(), true);
+        for row in vow_ir::SYS_TABLE.iter().filter(|r| r.op < SysOp::Processor) {
+            let there = module.functions.contains_key(&format!("sys_{:?}", row.op).to_lowercase());
+            assert!(there != MISSING.contains(&row.op), "{}", row.name);
+        }
     }
 
     #[test]

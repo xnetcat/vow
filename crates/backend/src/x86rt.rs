@@ -45,6 +45,7 @@ use crate::x86c;
 use crate::x86mac;
 use crate::x86opt::{address, alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, HEAP, LEA, SIZE};
 use crate::x86par::{self, Threads};
+use crate::x86proc;
 use crate::x86win;
 use vow_ir::{Extent, Row, SysArg, SysOp, SYS_TABLE};
 
@@ -115,7 +116,7 @@ const EINTR: i32 = 4;
 /// needs the state page for something else than output.
 pub(crate) fn segment(uses: &Uses, state: bool) -> Option<(u64, u64)> {
     let (at, size) = state::segment(if uses.prints() { BUFFER } else { 0 });
-    (state || uses.prints()).then_some((at as u64, size as u64))
+    (state || uses.holds() || uses.prints()).then_some((at as u64, size as u64))
 }
 
 /// Labels of the routines here.
@@ -123,7 +124,7 @@ pub(crate) fn segment(uses: &Uses, state: bool) -> Option<(u64, u64)> {
 pub(crate) struct Labels {
     pub(crate) print_i64: Label,
     pub(crate) print_bytes: Label,
-    /// Ends the program with the status in `rdi`; only in a program that prints or calls C.
+    /// Ends the program with the status in `rdi`; only in a program that prints, calls C or may hold a terminal.
     pub(crate) quit: Label,
     pub(crate) flush: Label,
     /// Appends `rdx > 0` bytes at `rsi` to the output.
@@ -132,16 +133,18 @@ pub(crate) struct Labels {
     /// others.
     pub(crate) raw_flush: Label,
     pub(crate) raw_out: Label,
+    /// [`x86proc::emit_release`], in a program that has `Hold` or `Release`.
+    pub(crate) release: Label,
     /// The first of the stubs, one label per row of the table.
     sys: Label,
 }
 
 impl Labels {
     pub(crate) fn new(asm: &mut Asm, threads: bool) -> Labels {
-        let [print_i64, print_bytes, quit, flush, out] = std::array::from_fn(|_| asm.label());
+        let [print_i64, print_bytes, quit, flush, out, release] = std::array::from_fn(|_| asm.label());
         let sys = asm.labels(SYS_TABLE.len());
         let (raw_flush, raw_out) = if threads { (asm.label(), asm.label()) } else { (flush, out) };
-        Labels { print_i64, print_bytes, quit, flush, out, raw_flush, raw_out, sys }
+        Labels { print_i64, print_bytes, quit, flush, out, raw_flush, raw_out, release, sys }
     }
 
     pub(crate) fn sys(&self, op: SysOp) -> Label {
@@ -176,7 +179,7 @@ impl Place {
     }
 }
 
-const SYSCALL: [u8; 2] = [0x0F, 0x05];
+pub(crate) const SYSCALL: [u8; 2] = [0x0F, 0x05];
 
 fn cmp(asm: &mut Asm, a: u8, b: Rm) {
     enc(asm, true, false, &[0x3B], a, b);
@@ -195,7 +198,7 @@ pub(crate) fn emit_exit(asm: &mut Asm) {
 
 /// Whether the program ends through a routine.
 fn has_quit(asm: &Asm, uses: &Uses) -> bool {
-    uses.prints() || uses.foreign || x86mac::is_mac(asm) || asm.windows.is_some()
+    uses.prints() || uses.holds() || uses.foreign || x86mac::is_mac(asm) || asm.windows.is_some()
 }
 
 /// Ends the program with the status in `rdi`.
@@ -207,13 +210,17 @@ pub(crate) fn emit_quit(asm: &mut Asm, uses: &Uses, rt: &Labels) {
     }
 }
 
-/// Writes out what is held back, in a program that prints: for places that end it.
+/// Writes out what is held back, in a program that prints, and lets go of the terminal, in one that may hold it: for places that
+/// end it. What they say then is on the screen that was there before.
 pub(crate) fn emit_call_flush(asm: &mut Asm, uses: &Uses, rt: &Labels, threads: Option<&Threads>) {
     if uses.prints() {
         if let Some(t) = threads {
             x86par::emit_last_output(asm, t);
         }
         asm.call(rt.raw_flush);
+    }
+    if uses.holds() {
+        asm.call(rt.release);
     }
 }
 
@@ -254,7 +261,7 @@ pub(crate) fn emit_runtime(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place
         if let Some(t) = threads {
             x86par::emit_output(asm, t, rt);
         }
-        emit_output(asm, rt);
+        emit_output(asm, rt, uses.holds());
     }
     if uses.print_i64 {
         asm.bind(rt.print_i64);
@@ -268,11 +275,22 @@ pub(crate) fn emit_runtime(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place
         asm.bind(rt.sys(row.op));
         emit_stub(asm, row, uses, rt, place, fault, threads.is_some());
     }
+    if uses.holds() {
+        if x86mac::is_mac(asm) {
+            x86mac::release(asm, rt.release);
+        } else if asm.windows.is_some() {
+            asm.bind(rt.release);
+            x86win::unsupported(asm);
+        } else {
+            asm.bind(rt.release);
+            x86proc::emit_release(asm);
+        }
+    }
 }
 
 /// `flush` and `out`; see the module documentation. Both keep `rbx`, `rbp`, `rsp` and
 /// `r12`-`r15`.
-fn emit_output(asm: &mut Asm, rt: &Labels) {
+fn emit_output(asm: &mut Asm, rt: &Labels, holds: bool) {
     // write_all(rsi = bytes, rdx = how many > 0). Uses no stack.
     let write_all = asm.label();
     let (error, wait, gone) = (asm.label(), asm.label(), asm.label());
@@ -313,6 +331,9 @@ fn emit_output(asm: &mut Asm, rt: &Labels) {
     asm.jcc(CC_E, gone);
     crate::x86opt::emit_complain(asm, b"cannot write to standard output\n");
     asm.bind(gone);
+    if holds {
+        asm.call(rt.release);
+    }
     mov_r_imm(asm, RDI, 1, false);
     emit_exit(asm);
 
@@ -458,7 +479,7 @@ fn emit_stub(asm: &mut Asm, row: &Row, uses: &Uses, rt: &Labels, place: Place, f
         // At least the first byte. The zero byte at the end is the caller's promise; the
         // kernel stops at the end of what is mapped, and only reads.
         SysArg::Text => Some(Extent::Bytes(1)),
-        SysArg::Int | SysArg::Is(_) => None,
+        SysArg::Int | SysArg::Short | SysArg::Is(_) => None,
     };
     // A count that lies in memory is read once its own four bytes are known to be there.
     for in_memory in [false, true] {
@@ -481,6 +502,23 @@ fn emit_stub(asm: &mut Asm, row: &Row, uses: &Uses, rt: &Labels, place: Place, f
             place.pointer(asm, reg(i));
         }
     }
+    let long = asm.label();
+    let short = || row.args.iter().enumerate().filter(|(_, a)| **a == SysArg::Short);
+    for (i, _) in short() {
+        enc(asm, true, false, &[0x63], RAX, Rm::R(reg(i))); // movsxd
+        enc(asm, true, false, &[0x3B], RAX, Rm::R(reg(i)));
+        asm.jcc(CC_NE, long);
+    }
+    perform(asm, row, rt, place, threads);
+    if short().count() > 0 {
+        asm.bind(long);
+        mov_r_imm(asm, RAX, -22, false); // EINVAL
+        asm.bytes(&[0xC3]);
+    }
+}
+
+/// The operation itself, which returns.
+fn perform(asm: &mut Asm, row: &Row, rt: &Labels, place: Place, threads: bool) {
     if crypt::is(row.op) {
         return crypt::x86::emit_operation(asm, row.op);
     }
@@ -490,13 +528,22 @@ fn emit_stub(asm: &mut Asm, row: &Row, uses: &Uses, rt: &Labels, place: Place, f
     if asm.windows.is_some() {
         return x86win::perform(asm, row);
     }
-    if row.op == SysOp::Watch {
-        // The size of the entries becomes their number: shr rsi, 3.
-        asm.bytes(&[0x48, 0xC1, 0xEE, 0x03]);
+    match row.op {
+        SysOp::Spawn => x86proc::emit_spawn(asm),
+        SysOp::Pty => x86proc::emit_pty(asm),
+        SysOp::Screen => x86proc::emit_screen(asm),
+        SysOp::Hold => x86proc::emit_hold(asm, place, rt.release),
+        SysOp::Release => asm.jmp(rt.release),
+        _ => {
+            if row.op == SysOp::Watch {
+                // The size of the entries becomes their number: shr rsi, 3.
+                asm.bytes(&[0x48, 0xC1, 0xEE, 0x03]);
+            }
+            mov_r_imm(asm, RAX, row.number, false);
+            asm.bytes(&SYSCALL);
+            asm.bytes(&[0xC3]);
+        }
     }
-    mov_r_imm(asm, RAX, row.number, false);
-    asm.bytes(&SYSCALL);
-    asm.bytes(&[0xC3]);
 }
 
 pub(crate) fn push(asm: &mut Asm, r: u8) {

@@ -34,7 +34,7 @@ use crate::x86c::{self, POINTERS, ROOM};
 use crate::x86opt::{alu_imm, based, emit_complain, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, COMMITTED, HEAP, LEA, RESERVED, SIZE, SIZE_7};
 use crate::x86par::{self, Around, Records, Threads};
 use crate::x86rt::{self, pop, push, Labels, Place};
-use crate::{a64mac, a64opt, x86win, Options};
+use crate::{a64mac, a64opt, a64proc, x86win, Options};
 use vow_ir::{Row, SysOp};
 
 pub(crate) mod arm;
@@ -127,6 +127,8 @@ pub(crate) struct Mac {
     error: Label,
     /// The operations that are asked for.
     operations: Vec<(SysOp, Label)>,
+    /// `x86rt::Labels::release`, in a program that may hold a terminal.
+    release: Option<Label>,
 }
 
 impl Mac {
@@ -251,7 +253,7 @@ pub(crate) fn if_stranger(asm: &mut Asm, stranger: Label) {
 /// The first instructions of the program, which the loader calls as `main(argc, argv, envp, apple)`.
 pub(crate) fn start(asm: &mut Asm, uses: &Uses, settings: Settings) {
     let (calls, error) = (asm.labels(CALLS.len()), asm.label());
-    asm.mac = Some(Mac { settings, calls, asked: 0, error, operations: Vec::new() });
+    asm.mac = Some(Mac { settings, calls, asked: 0, error, operations: Vec::new(), release: None });
     // The code behind expects a multiple of 16.
     alu_imm(asm, 5, Rm::R(RSP), 8);
     mov_rm_r(asm, state(ARGUMENTS), RSI);
@@ -283,6 +285,35 @@ fn delete_itself(asm: &mut Asm) {
     asm.bind(found);
     x86c::system(asm, "_unlink");
     asm.bind(done);
+}
+
+/// `a64proc::let_go_on_signals`, as a function. The system calls the handler, so it is not one of the translated routines.
+fn let_go_on_signals(asm: &mut Asm, release: Label) {
+    let handler = asm.label();
+    routine(asm, |asm| {
+        alu_imm(asm, 5, Rm::R(RSP), 16);
+        for signal in a64proc::SIGNALS {
+            let other = asm.label();
+            imm(asm, RDI, signal);
+            imm(asm, RSI, 0);
+            move_to(asm, RDX, RSP);
+            x86c::system(asm, "_sigaction");
+            alu_imm(asm, 7, sp(0), 0);
+            asm.jcc(CC_NE, other);
+            asm.address(RAX, handler);
+            on_signal(asm, signal, 5); // SA_ONSTACK | SA_RESETHAND
+            asm.bind(other);
+        }
+    });
+    asm.bind(handler);
+    push(asm, RBX);
+    mov_r_rm(asm, RBX, Rm::R(RDI));
+    asm.call(release);
+    move_to(asm, RDI, RBX);
+    // It waits until the handler returns.
+    x86c::system(asm, "_raise");
+    pop(asm, RBX);
+    asm.bytes(&[0xC3]);
 }
 
 /// Has the system call the function in `rax` on a signal, with these flags. `rax` may be `SIG_DFL` or `SIG_IGN`.
@@ -325,19 +356,22 @@ pub(crate) fn handle_faults(asm: &mut Asm, handler: Label, threads: bool) {
 }
 
 /// `x86opt::emit_fault_handler`: `handler(rdi = signal, rsi = siginfo_t *, rdx = ucontext_t *)`. When it returns, the
-/// access is tried again, and the signal, no longer handled, ends the program: always as `SIGSEGV`.
+/// signal comes once more, no longer handled, and ends the program: always as `SIGSEGV`.
 pub(crate) fn fault_handler(asm: &mut Asm, handler: Label, uses: &Uses, io: &Labels, threads: Option<&Threads>) {
-    let (other, same) = (asm.label(), asm.label());
+    let other = asm.label();
     asm.bind(handler);
+    // The third one only makes the stack pointer a multiple of 16.
     let saved = [RBX, RBP, R12];
     saved.iter().for_each(|r| push(asm, *r));
     mov_r_rm(asm, RBX, based(RSI, 24)); // si_addr
     mov_r_rm(asm, RDX, based(RDX, 48)); // uc_mcontext
     enc(asm, true, false, &[0x2B], RBX, based(RDX, 72)); // __ss.__rsp
-    move_to(asm, R12, RDI);
     match threads {
         // Also when there is nothing to write: a second thread waits here.
-        Some(t) if !uses.prints() => x86par::emit_last_output(asm, t),
+        Some(t) if !uses.prints() => {
+            x86par::emit_last_output(asm, t);
+            x86rt::emit_call_flush(asm, uses, io, threads);
+        }
         _ => x86rt::emit_call_flush(asm, uses, io, threads),
     }
     alu_imm(asm, 0, Rm::R(RBX), NEAR_STACK);
@@ -346,12 +380,11 @@ pub(crate) fn fault_handler(asm: &mut Asm, handler: Label, uses: &Uses, io: &Lab
     emit_complain(asm, b"stack overflow: the recursion is too deep\n");
     asm.bind(other);
     imm(asm, RAX, 0); // SIG_DFL
-    on_signal(asm, SIGSEGV, 0);
-    alu_imm(asm, 7, Rm::R(R12), SIGSEGV as i32);
-    asm.jcc(CC_E, same);
+                      // With the flags of `handle_faults`, for another thread at the same place: `a64rt::Runtime::fault_handler`.
+    on_signal(asm, SIGSEGV, 0x41);
+    // It waits until the handler returns, unless that is one for `SIGBUS`.
     imm(asm, RDI, SIGSEGV);
     x86c::system(asm, "_raise");
-    asm.bind(same);
     saved.iter().rev().for_each(|r| pop(asm, *r));
     asm.bytes(&[0xC3]);
 }
@@ -420,6 +453,11 @@ pub(crate) fn perform(asm: &mut Asm, row: &Row, threads: bool) {
     let l = asm.label();
     used(asm).operations.push((row.op, l));
     asm.jmp(l);
+}
+
+/// What lets go of the terminal, at this label: a routine that keeps `rbx`, `rbp` and `r12`-`r15`.
+pub(crate) fn release(asm: &mut Asm, at: Label) {
+    used(asm).release = Some(at);
 }
 
 /// Fails here, before a lock is taken, if the stack is nearly full.
@@ -523,7 +561,8 @@ pub(crate) fn routines(asm: &mut Asm, uses: &Uses, records: &Records, threads: O
 fn translated(asm: &mut Asm, uses: &Uses, records: &Records, threads: Option<&Threads>, sleep: Option<(Label, Label)>) {
     let settings = used(asm).settings;
     let operations = std::mem::take(&mut used(asm).operations);
-    if operations.is_empty() && sleep.is_none() {
+    let release = used(asm).release;
+    if operations.is_empty() && sleep.is_none() && release.is_none() {
         return;
     }
     let mut code = arm::code();
@@ -533,6 +572,7 @@ fn translated(asm: &mut Asm, uses: &Uses, records: &Records, threads: Option<&Th
         most_memory: settings.most_memory,
         deletes_itself: settings.deletes_itself,
         library: false,
+        memory: Some((HEAP.into(), SPACE as i64)),
     };
     let mut rt = a64rt::Runtime::new(&mut code, way, uses, false, records);
     for (op, _) in &operations {
@@ -542,6 +582,10 @@ fn translated(asm: &mut Asm, uses: &Uses, records: &Records, threads: Option<&Th
         a64mac::operation(&mut rt, &mut code, *op);
         code.put(a64::pair(true, LR, ZR, SP, 16, Step::After));
         code.put(a64::RET);
+    }
+    if release.is_some() {
+        code.bind(rt.labels.release);
+        a64proc::emit_release(&mut rt, &mut code);
     }
     a64mac::shared(&mut rt, &mut code);
     if sleep.is_some() {
@@ -554,8 +598,22 @@ fn translated(asm: &mut Asm, uses: &Uses, records: &Records, threads: Option<&Th
     for (op, l) in operations {
         asm.bind(l);
         let n = op.row().args.len();
+        if op == SysOp::Hold {
+            let signals = asm.label();
+            asm.call(signals);
+            let after = asm.label();
+            asm.jmp(after);
+            asm.bind(signals);
+            let_go_on_signals(asm, release.expect("a program that may hold a terminal"));
+            asm.bind(after);
+        }
         // The fourth operand of a system call is in r10.
         bridge(asm, arm::label(first, rt.labels.sys(op)), &[RDI, RSI, RDX, R10, R8, R9][..n], has_threads);
+        asm.bytes(&[0xC3]);
+    }
+    if let Some(l) = release {
+        asm.bind(l);
+        bridge(asm, arm::label(first, rt.labels.release), &[], has_threads);
         asm.bytes(&[0xC3]);
     }
     if let (Some(t), Some((wait, wake))) = (threads, sleep) {
