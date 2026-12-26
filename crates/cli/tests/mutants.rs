@@ -23,7 +23,7 @@ use common::root;
 use terms::{mutate, Rng, OPERATORS};
 use vow_backend::{Exit, Interpreter};
 use vow_cli::load::load;
-use vow_cli::{parse_loaded, FIRST_USER_FILE};
+use vow_cli::{parse_loaded, FIRST_USER_FILE, STD_MODULES};
 use vow_core::{DataDecl, Decl, FnDecl, FnKind, Mult, Name, Param, RecDecl, Sort, Span, Term, TermRef};
 use vow_kernel::Env;
 use vow_recheck::Rechecker;
@@ -96,16 +96,8 @@ fn vow_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// The programs: one that imports the whole library, and every file with a program of its own.
 fn programs() -> Vec<(String, Option<String>)> {
-    let mut modules = Vec::new();
-    vow_files(&root().join("std"), &mut modules);
-    let mut all = String::new();
-    for m in modules {
-        let path = m.strip_prefix(root()).expect("in the repository").display().to_string();
-        // Two that every program has.
-        if path != "std/std.vow" && path != "std/builtins.vow" {
-            all.push_str(&format!("import \"{path}\";\n"));
-        }
-    }
+    // Not every file of it: the parts of a window are modules for the library alone.
+    let all = STD_MODULES.iter().map(|(name, _)| format!("import \"std/{name}\";\n")).collect();
     let mut out = vec![("std".to_string(), Some(all))];
     let mut files = Vec::new();
     for dir in ["crates/cli/tests/mutants", "crates/cli/tests/programs", "examples", "bench"] {
@@ -202,9 +194,15 @@ fn declarations(shard: usize, shards: usize, of: &str, mut ran: Option<&mut usiz
         if (!whole && number % shards != shard) || !path.contains(of) {
             continue;
         }
-        let Ok(loaded) = load(&path, text, FIRST_USER_FILE) else { continue };
+        // Some programs are wrong on purpose. The library is not, and without it most of what is looked at would be missing.
+        let Ok(loaded) = load(&path, text, FIRST_USER_FILE) else {
+            assert!(!whole, "the library does not load");
+            continue;
+        };
+        assert!(!whole || loaded.diags.is_empty(), "the library: {:?}", loaded.diags);
         let parsed = parse_loaded(&loaded);
         if !parsed.diags.is_empty() {
+            assert!(!whole, "the library: {:?}", parsed.diags);
             continue;
         }
         let mut env = Env::new().with_ownership_aside();
@@ -228,8 +226,8 @@ fn declarations(shard: usize, shards: usize, of: &str, mut ran: Option<&mut usiz
                 _ => false,
             }
         });
-        // A program that is wrong on purpose.
         if !ok {
+            assert!(!whole, "the library is not accepted");
             continue;
         }
         let runs = !whole && ran.is_some() && matches!(run(&env), Ok(true));
