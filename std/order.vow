@@ -678,14 +678,30 @@ proc order.start3(
 
 // ----- Inside of the shapes -----
 //
-// Their channels have levels below 0, so an `order.run` in a function of the user waits above all that the thread owes.
+// Their channels have levels below 0, so an `order.run` in a function of the user waits above all that the thread owes. The levels are in the
+// types of the parts, so both sides of a channel have the same ones.
+
+// Both ends of a new channel with these levels, not yet held by a thread.
+type order.Sides(T: Own, value: i64, room: i64) : Own {
+  sides(to: order.Out(T, value, room), from: order.In(T, value, room)),
+}
+
+proc order.sides(
+  ghost T: Own, ghost value: i64, ghost room: i64, n: i64
+) -> order.Sides(T, value, room)
+  where 0 < n {
+  let ends(s, r) = chan.new(T, n);
+  order.Sides.sides(
+    T, value, room, order.Out.out(T, value, room, s), order.In.in(T, value, room, r)
+  )
+}
 
 proc order.produce(
-  ghost S: Own, ghost A: Own, ghost value: i64, ghost room: i64, s: S, to: chan.Sender(A),
-  make: proc(s: S) -> order.Made(S, A)
+  ghost S: Own, ghost A: Own, ghost value: i64, ghost room: i64, s: S,
+  to: order.Out(A, value, room), make: proc(s: S) -> order.Made(S, A)
 )
   where - 100 <= room, value < 0 {
-  let to = order.hold(order.Out(A, value, room), value, -100, order.Out.out(A, value, room, to));
+  let to = order.hold(order.Out(A, value, room), value, -100, to);
   let turn = order.Turn.turn(order.above(-100, value));
   loop (s: S = s) -> Unit {
     match make(s) {
@@ -705,15 +721,13 @@ proc order.produce(
 // A thread between two channels: the first one has the levels `value` and `room`, the second one `value2` and `room2`.
 proc order.step(
   ghost A: Own, ghost B: Own, ghost value: i64, ghost room: i64, ghost value2: i64,
-  ghost room2: i64, from: chan.Receiver(A), to: chan.Sender(B), work: proc(a: A) -> B
+  ghost room2: i64, from: order.In(A, value, room), to: order.Out(B, value2, room2),
+  work: proc(a: A) -> B
 )
   where order.above(-100, room) <= room2, order.above(order.above(-100, room), value2) <= value,
     value <= 0 {
-  let from = order.hold(order.In(A, value, room), room, -100, order.In.in(A, value, room, from));
-  let to = order.hold(
-    order.Out(B, value2, room2), value2, order.above(-100, room),
-    order.Out.out(B, value2, room2, to)
-  );
+  let from = order.hold(order.In(A, value, room), room, -100, from);
+  let to = order.hold(order.Out(B, value2, room2), value2, order.above(-100, room), to);
   let turn = order.Turn.turn(order.above(order.above(-100, room), value2));
   loop () -> Unit {
     match order.recv(
@@ -739,11 +753,11 @@ proc order.step(
 }
 
 proc order.reduce(
-  ghost A: Own, ghost R: Own, ghost value: i64, ghost room: i64, from: chan.Receiver(A), r: R,
-  read: proc(r: R, a: A) -> R, out: chan.Sender(R)
+  ghost A: Own, ghost R: Own, ghost value: i64, ghost room: i64, from: order.In(A, value, room),
+  r: R, read: proc(r: R, a: A) -> R, out: chan.Sender(R)
 )
   where - 100 <= value, room < 0 {
-  let from = order.hold(order.In(A, value, room), room, -100, order.In.in(A, value, room, from));
+  let from = order.hold(order.In(A, value, room), room, -100, from);
   let turn = order.Turn.turn(order.above(-100, room));
   let r = loop (r: R = r) -> R {
     match order.recv(A, value, room, -100, order.above(-100, room), from, turn) {
@@ -766,36 +780,38 @@ proc order.reduce(
 
 // The parts of `order.pool`, one for each thread.
 type order.PoolPart(S: Own, A: Own, B: Own, R: Own) : Own {
-  make(s: S, to: chan.Sender(A)),
-  work(from: chan.Receiver(A), to: chan.Sender(B)),
-  read(r: R, from: chan.Receiver(B), out: chan.Sender(R)),
+  make(s: S, to: order.Out(A, -7, -9)),
+  work(from: order.In(A, -7, -9), to: order.Out(B, -9, -7)),
+  read(r: R, from: order.In(B, -9, -7), out: chan.Sender(R)),
 }
 
 // `make` gives values, `workers` threads turn each into another one with `work`, and `read` puts the results together, starting with `r`.
-// Producer, workers and reader are threads of their own, so nobody has to send everything before the first result is read. With one worker the results
-// come in the order of the values, with more in any order.
+// Producer, workers and reader are threads of their own, so nobody has to send everything before the first result is read. With one worker the
+// results come in the order of the values, with more in any order.
 proc order.pool(
   ghost S: Own, ghost A: Own, ghost B: Own, ghost R: Own, s: S, workers: i64,
   make: proc(s: S) -> order.Made(S, A), work: proc(a: A) -> B, r: R, read: proc(r: R, b: B) -> R
 ) -> R
   where 0 < workers, workers < 1000000 {
-  let ends(give, take) = chan.new(A, workers);
-  let ends(send, come) = chan.new(B, workers);
+  let sides(give, take) = order.sides(A, -7, -9, workers);
+  let sides(send, come) = order.sides(B, -9, -7, workers);
+  let in(take) = take;
+  let out(send) = send;
   let ends(out, result) = chan.new(R, 1);
   let ends(hand, parts) = chan.new(order.PoolPart(S, A, B, R), workers + 2);
   for i in 0..workers {
-    task.give(
-      hand, order.PoolPart.work(S, A, B, R, chan.clone_receiver(take), chan.clone_sender(send))
-    )
+    let from = order.In.in(A, -7, -9, chan.clone_receiver(take));
+    let to = order.Out.out(B, -9, -7, chan.clone_sender(send));
+    task.give(hand, order.PoolPart.work(S, A, B, R, from, to))
   }
   task.give(hand, order.PoolPart.make(S, A, B, R, s, give));
   task.give(hand, order.PoolPart.read(S, A, B, R, r, come, out));
   order.leave_in(take);
   chan.close(send);
   task.start(workers + 2, proc(i) => match order.part(parts) {
-    make(s, to) => order.produce(S, A, -7, -9, s, to, make),
-    work(from, to) => order.step(A, B, -7, -9, -9, -7, from, to, work),
-    read(r, from, out) => order.reduce(B, R, -9, -7, from, r, read, out),
+    make(s, to) => order.produce(s, to, make),
+    work(from, to) => order.step(from, to, work),
+    read(r, from, out) => order.reduce(from, r, read, out),
   });
   chan.close(hand);
   order.leave_in(parts);
@@ -804,10 +820,10 @@ proc order.pool(
 
 // The parts of `order.pipe`.
 type order.PipePart(S: Own, A: Own, B: Own, C: Own, R: Own) : Own {
-  make(s: S, to: chan.Sender(A)),
-  first(from: chan.Receiver(A), to: chan.Sender(B)),
-  second(from: chan.Receiver(B), to: chan.Sender(C)),
-  read(r: R, from: chan.Receiver(C), out: chan.Sender(R)),
+  make(s: S, to: order.Out(A, -10, -20)),
+  first(from: order.In(A, -10, -20), to: order.Out(B, -12, -18)),
+  second(from: order.In(B, -12, -18), to: order.Out(C, -14, -16)),
+  read(r: R, from: order.In(C, -14, -16), out: chan.Sender(R)),
 }
 
 // A pipeline of four threads: `make` gives values, `first` and then `second` turn each into another one, and `read` puts the results together
@@ -818,9 +834,9 @@ proc order.pipe(
   read: proc(r: R, c: C) -> R
 ) -> R
   where 0 < room {
-  let ends(a, from_a) = chan.new(A, room);
-  let ends(b, from_b) = chan.new(B, room);
-  let ends(c, from_c) = chan.new(C, room);
+  let sides(a, from_a) = order.sides(A, -10, -20, room);
+  let sides(b, from_b) = order.sides(B, -12, -18, room);
+  let sides(c, from_c) = order.sides(C, -14, -16, room);
   let ends(out, result) = chan.new(R, 1);
   let ends(hand, parts) = chan.new(order.PipePart(S, A, B, C, R), 4);
   task.give(hand, order.PipePart.make(S, A, B, C, R, s, a));
@@ -828,10 +844,10 @@ proc order.pipe(
   task.give(hand, order.PipePart.second(S, A, B, C, R, from_b, c));
   task.give(hand, order.PipePart.read(S, A, B, C, R, r, from_c, out));
   task.start(4, proc(i) => match order.part(parts) {
-    make(s, to) => order.produce(S, A, -10, -20, s, to, make),
-    first(from, to) => order.step(A, B, -10, -20, -12, -18, from, to, first),
-    second(from, to) => order.step(B, C, -12, -18, -14, -16, from, to, second),
-    read(r, from, out) => order.reduce(C, R, -14, -16, from, r, read, out),
+    make(s, to) => order.produce(s, to, make),
+    first(from, to) => order.step(from, to, first),
+    second(from, to) => order.step(from, to, second),
+    read(r, from, out) => order.reduce(from, r, read, out),
   });
   chan.close(hand);
   order.leave_in(parts);

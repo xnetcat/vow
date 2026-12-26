@@ -430,6 +430,7 @@ proc main() {
 ```
 
 - **They return when all their threads have ended**, so the functions may borrow from around the call, as those of `task.start` may.
+- Each part is a thread of its own: `order.pool` starts `workers + 2`, `order.pipe` four and `order.serve` two. If the system refuses one, the program ends with `cannot start a thread`.
 - **One in the other**: the functions may use these procs again, ask the server around them, and take locks with an `order.run` of their own (next part).
 - **Not in an `order.run`** (`E2708`), in whatever function it stands: the thread would wait for all the others with a lock in hand.
 - **A server may ask one that is around it**, not the other way round: the inner server is in the clients of the outer one, and `handle` has no way to its own server.
@@ -678,9 +679,9 @@ It waits for a value: the channel is empty, and a thread that waits, too, holds 
 It waits for room: the same with a receiver, and a channel that is full.
 It waits for an answer. If a thread has taken the question, it holds the receiver by rule 4, owes `l`, and waits above `l`; it cannot wait for the next question. If the question is still in
 the channel, whoever holds a receiver owes `l`, and it does not wait for a value of a channel that has one.
-A thread that waits for branches (`par let`, a group) has nothing that its branches do not count: each has a turn for the levels from its own on. So one of the branches is the thread to look at.
+A thread that waits for branches (`par let`, a group) goes on when they end. A branch has no turn, or one from `order.both` that is above all that the waiting thread owes. So one of the branches is the thread to look at.
 
-**The shapes have such levels inside**, below 0, and the kernel checks them where `std/order.vow` calls `order.send` and `order.recv`. So an `order.run` in one of their functions
+**The shapes have such levels inside**, below 0. They are in the types of what each thread gets, so both sides of a channel have the same ones, and the kernel checks them where `std/order.vow` calls `order.send` and `order.recv`. So an `order.run` in one of their functions
 waits above all that the thread owes. `order.serve` and `order.call` have no levels. A client waits for its server, and a server for a question, for servers around it, and for what it starts itself.
 In an `order.run` nobody asks a server (`E2708`), so who has a lock or an end does not wait for one. Then go from a server that somebody waits for to the one that it waits for: that is always further out, and
 the outermost one waits for none.
