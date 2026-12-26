@@ -140,6 +140,7 @@ proc sqlite.start(ref st: sqlite.State, write: Bool) {
     } else {
       p
     };
+    let p = if write { sqlite.need(p, 1) } else { p };
     let p = if write && sqlite.ok(p) && 0 != sqlite.peek(p, 1, 52) {
       sqlite.fail(p, sql.Kind.unsupported, "a database with `auto_vacuum` can only be read")
     } else {
@@ -410,7 +411,7 @@ proc sqlite.set_mode(st: sqlite.State, wal: Bool) -> sqlite.State {
     st, proc(p) => if sqlite.ok(p) && p.m.walled != wal {
       let p = sqlite.checkpoint(p);
       // This change goes through the journal, whatever the mode was, so that the head of the file itself says it.
-      let p = p with { m = p.m with { walled = false } };
+      let p = sqlite.need(p with { m = p.m with { walled = false } }, 1);
       let old = sqlite.peek(p, 1, 16);
       sqlite.poke(p, 1, 16, i64.or(i64.and(old, 4294901760), if wal { 514 } else { 257 }))
     } else {
