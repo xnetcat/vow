@@ -954,7 +954,7 @@ impl Checking {
                 if let Decl::Data(d) = decl {
                     self.refused.insert(d.name.to_string());
                 }
-                self.diags.extend(ds);
+                self.diags.extend(vow_lower::explain_levels(checker.env(), decl, ds));
                 None
             }
         };

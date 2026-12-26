@@ -51,13 +51,13 @@ call C (`cocoa/`, `sqlite/`) run only on the systems that their `vow.pkg` names,
 | `bank.vow` | accounts in an array whose balances stay in range (a refinement type), and transfers that keep the sum of two balances |
 | `parallel.vow` | primes counted with `par let`; a vector made, folded and sorted by several threads (`std/par.vow`) |
 | `ledger/` | three files with imports; an account type whose balance is proved to stay in `0..=limit` |
-| `workers.vow` | threads and channels (`spawn`, `std/chan.vow`): workers that take jobs, and a thread that keeps what they share and answers questions about it |
+| `workers.vow` | workers that take jobs, and a server that keeps what they share and answers questions about it, with no level and no lock (`order.pool`, `order.serve`) |
 | `philosophers.vow` | five threads and five locks, of which each thread needs two: the levels of `std/order.vow` prove that they never wait for each other in a circle |
 | `wc.vow` | counts lines, words and bytes of files or the standard input, as the system's `wc` does |
 | `grep.vow` | prints the lines with a word in them; the statuses 0, 1 and 2 of `grep` |
 | `copy.vow` | copies a file, reads both back and compares them byte by byte |
 | `echo_server.vow` | a TCP server that gives each line back, on 127.0.0.1 |
-| `http_server.vow` | an HTTP/1.1 server with a few routes, on 127.0.0.1, that serves several clients at a time, with a count that its threads share (`std/shared.vow`) |
+| `http_server.vow` | an HTTP/1.1 server with a few routes, on 127.0.0.1, that serves several clients at a time, with a count that a server of its own keeps for all threads (`order.serve`) |
 | `https_server.vow` | the same over TLS, with the files of a certificate and its key as arguments |
 | `fetch.vow` | fetches an `http://` or `https://` address to a file, and checks the server's certificate |
 | `crawl.vow` | finds the broken links of a site, several pages at a time, with a time limit and an end at Ctrl-C (`std/task.vow`); without an address it serves a small site itself |
