@@ -374,6 +374,62 @@ proc t.up(b: t.Box) -> t.Box { b with { n = b.n + 1 } }
     assert!(o.stdout.contains("box(n, left, s) => t.Box.box(n + 1, left, s)"), "{}", o.stdout);
 }
 
+/// A path in a type that reads a field does so also when the type has a constructor with that name, or gets a function with it by a word
+/// of the same `derive` (docs/LANGUAGE.md 3.5).
+#[test]
+fn a_field_with_the_name_of_the_type() {
+    let dir = TempDir::new("derive-own-name");
+    let file = dir.path("a.vow");
+    let source = "import \"std/json.vow\";
+import \"std/hash.vow\";
+type A { a(n: i64, eq: i64, show: i64) } derive (eq, cmp, hash, show, clone, json)
+type T { n(T: A, k: i64) where 0 <= T.n && T.eq <= k && T.show <= 9 } derive (eq, cmp, hash, show, clone, json)
+proc read(ref text: Str) {
+  match json.read(T, text, T.from_json) {
+    ok(t) => print_line(T.show(t)),
+    error(why) => { Str.drop(why); print_line(\"refused\") },
+  }
+}
+proc main() {
+  let t = T.n(A.a(3, 1, 4), 2);
+  print_line(T.show(t));
+  read(\"{\\\"T\\\":{\\\"n\\\":0,\\\"eq\\\":5,\\\"show\\\":9},\\\"k\\\":5}\");
+  read(\"{\\\"T\\\":{\\\"n\\\":0,\\\"eq\\\":5,\\\"show\\\":9},\\\"k\\\":4}\");
+  read(\"{\\\"T\\\":{\\\"n\\\":-1,\\\"eq\\\":5,\\\"show\\\":9},\\\"k\\\":5}\");
+}
+";
+    std::fs::write(&file, source).expect("write");
+    // The second time from the cache.
+    for args in [&["run", s(&file), "--no-cache"][..], &["run", s(&file)], &["run", s(&file)]] {
+        let out = vow(args);
+        let said = "n(a(3, 1, 4), 2)\nn(a(0, 5, 9), 5)\nrefused\nrefused\n";
+        assert_eq!((out.status, out.stdout.as_str()), (Some(0), said), "{args:?}{}", out.stderr);
+    }
+}
+
+/// A function that is declared further down changes nothing before it: there the path is the field.
+#[test]
+fn a_field_with_the_name_of_a_later_function() {
+    let dir = TempDir::new("later-name");
+    let file = dir.path("a.vow");
+    let source = "type Ring { ring(len: i64, cap: i64) }
+fn room(ring: Ring) -> i64 where ring.len < ring.cap { ring.cap - ring.len }
+fn ring.len(ring: Ring) -> i64 where 0 <= ring.len { match ring { ring(n, _) => n } }
+proc ring.cap(ring: Ring) -> i64 where 0 <= ring.cap { match ring { ring(_, c) => c } }
+proc main() -> i64 { let r = Ring.ring(3, 8); room(r) + ring.len(r) + ring.cap(r) }
+";
+    std::fs::write(&file, source).expect("write");
+    let out = vow(&["run", s(&file), "--no-cache"]);
+    assert_eq!(out.status, Some(16), "{}", out.stderr);
+    // Behind it, and in its own body, the path is the function.
+    let (head, main) = source.split_once("proc main").expect("main");
+    for more in ["fn late(ring: Ring) -> i64 where ring.len < 9 { 0 }\n", "fn ring.w(ring: Ring) -> i64 { ring.w }\n"] {
+        std::fs::write(&file, format!("{head}{more}proc main{main}")).expect("write");
+        let out = vow(&["check", s(&file), "--no-cache"]);
+        assert!(out.status == Some(1) && out.stderr.contains("this is a function"), "{more}{}", out.stderr);
+    }
+}
+
 /// `derive (schema)`: the JSON Schema of a type, with its comments and those bounds that a schema can say.
 #[test]
 fn schemas() {

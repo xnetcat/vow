@@ -265,7 +265,9 @@ proc main() {
 - A `fn` or `proc` with no parameters is called as `f()`; a bare `f` is an error. A constructor
   with no fields is written without parentheses.
 - Declarations are checked in order. A `fn` or `proc` may refer to itself, and the procs of a group (5.9) to
-  each other; everything else refers to what is declared before it.
+  each other in their bodies; everything else refers to what is declared before it. So `ring.len` is the field of the parameter `ring`
+  before the declaration of a function `ring.len` and in its signature, and that function in its body and behind it. In the
+  fields of a type `T`, `T.c` is the field `c` of a field `T` also if the type has a constructor `c`.
 
 ### 3.6 Special forms and sugar
 
