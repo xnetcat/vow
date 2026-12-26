@@ -311,3 +311,21 @@ fn the_reference_shows_real_answers() {
     }
     assert_eq!(asked, 2);
 }
+
+/// A path that reads a field names no function that is declared later, and no constructor of the type around it.
+#[test]
+fn a_field_before_a_function_with_its_name() {
+    let text = "type A { a(len: i64) }
+fn f(ring: A) -> i64 where 0 <= ring.len { 0 }
+fn ring.len(ring: A) -> i64 where 0 <= ring.len { ring.len(ring) }
+type T { len(T: A) where 0 <= T.len }
+";
+    file("later.vow", text);
+    let declared = |at: &str| {
+        let (_, out, _) = query(&["later.vow", "--at", at]);
+        out.lines().find_map(|l| l.strip_prefix("declared: ")).unwrap_or(&out).to_string()
+    };
+    for (at, place) in [("2:39", "1:12"), ("3:46", "1:12"), ("3:57", "3:4"), ("4:33", "1:12")] {
+        assert_eq!(declared(at), format!("later.vow:{place}"), "at {at}");
+    }
+}
