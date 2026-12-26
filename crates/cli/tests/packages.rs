@@ -102,7 +102,19 @@ impl World {
     }
 
     fn cached(&self) -> Vec<PathBuf> {
-        std::fs::read_dir(self.cache()).map(|d| d.map(|e| e.expect("entry").path()).collect()).unwrap_or_default()
+        let all = std::fs::read_dir(self.cache()).map(|d| d.map(|e| e.expect("entry").path()).collect::<Vec<_>>()).unwrap_or_default();
+        all.into_iter().filter(|d| *d != self.cache().join("from")).collect()
+    }
+
+    /// The records of what an address gave for a commit.
+    fn records(&self) -> Vec<PathBuf> {
+        std::fs::read_dir(self.cache().join("from")).map(|d| d.map(|e| e.expect("entry").path()).collect()).unwrap_or_default()
+    }
+
+    /// The hash that the lock of `dir` records for its one package from git.
+    fn locked(&self, dir: &str) -> String {
+        let lock = self.read(&format!("{dir}/vow.lock"));
+        lock.split_once("sha256 ").expect("a hash").1[..64].to_string()
     }
 }
 
@@ -598,6 +610,66 @@ fn a_cache_in_a_package_is_not_fetched() {
     assert_eq!(w.ok("app", &["run", "main.vow"]).stdout, "2\n");
     assert_eq!(std::fs::read(dir.join(".vow-cache/.vow-size")).expect("there"), b"0");
     assert_eq!(ours(w.vow_in("lib", &["check", "lib.vow", "--no-cache"])), clean);
+}
+
+/// What is built has the files of the commit that `vow.pkg` names, also when `vow.lock` records other ones that are in the cache.
+#[test]
+fn a_lock_cannot_put_another_package_in_the_place_of_a_commit() {
+    let w = World::new("pkg-other");
+    let publish = |repo: &str, n: i64| {
+        w.package(repo, "lib", "", &[("lib.vow", &format!("fn lib.n() -> i64 {{ {n} }}\n"))]);
+        w.publish(repo)
+    };
+    let main = "import \"pkg:lib/lib.vow\";\nproc main() -> i64 { io.print_i64(lib.n()); 0 }\n";
+    let app = |dir: &str, (url, rev): &(String, String)| {
+        w.package(dir, "app", &format!("dep lib git \"{url}\" rev {rev}\n"), &[("main.vow", main)])
+    };
+    let (good, fork) = (publish("good", 1), publish("fork", 666));
+    app("earlier", &fork);
+    w.ok("earlier", &["fetch"]);
+    let theirs = w.locked("earlier");
+    app("app", &good);
+    let (url, rev) = &good;
+    let lock = format!("lock 1\ngit lib \"{url}\" rev {rev} version 0.1.0 sha256 {theirs} deps\n");
+    w.put("app/vow.lock", &lock);
+    let refused = |build: &str, fetch: &str| {
+        for args in [["check", "main.vow"].as_slice(), &["run", "main.vow"], &["build", "main.vow"], &["check", "main.vow", "--no-cache"]] {
+            let out = w.fails("app", args, build);
+            assert!(!out.stdout.contains("666"), "{}", out.stdout);
+        }
+        w.fails("app", &["fetch"], fetch);
+        assert_eq!(w.read("app/vow.lock"), lock, "it is left as it is");
+    };
+    // As with an empty cache: what the lock names was not fetched, and gives something else.
+    refused("E4020", "E4021");
+    std::fs::rename(w.cache(), w.path("full")).expect("mv");
+    refused("E4020", "E4021");
+    std::fs::rename(w.path("full"), w.cache()).expect("mv");
+    // The address is asked, and not only the cache.
+    std::fs::rename(w.path("good.git"), w.path("good.gone")).expect("mv");
+    refused("E4020", "E4029");
+    std::fs::rename(w.path("good.gone"), w.path("good.git")).expect("mv");
+    // When the right one was fetched, too, a build knows what the commit has.
+    app("right", &good);
+    w.ok("right", &["fetch"]);
+    assert_eq!(w.ok("right", &["run", "main.vow"]).stdout, "1\n");
+    refused("E4021", "E4021");
+    // Somebody writes into the cache that the fork is what the commit has: its objects do not have that name.
+    let records: Vec<(PathBuf, Vec<u8>)> = w.records().into_iter().map(|p| (p.clone(), std::fs::read(p).expect("read"))).collect();
+    let of = |(url, rev): &(String, String)| {
+        let head = format!("vow-commit-1\n{url}\n{rev}\n").into_bytes();
+        let (path, text) = records.iter().find(|(_, t)| t.starts_with(&head)).expect("a record");
+        (path.clone(), head.clone(), text[head.len()..].to_vec())
+    };
+    let ((path, head, _), (_, _, objects)) = (of(&good), of(&fork));
+    std::fs::write(&path, [head, objects].concat()).expect("write");
+    refused("E4020", "E4021");
+    // A cache of an earlier version has no records: a build says what to do, and that is all it takes.
+    std::fs::remove_dir_all(w.cache().join("from")).expect("rm");
+    let out = w.fails("right", &["check", "main.vow"], "E4020");
+    assert!(out.stderr.contains("run `vow fetch`"), "{}", out.stderr);
+    w.ok("right", &["fetch"]);
+    assert_eq!(w.ok("right", &["run", "main.vow"]).stdout, "1\n");
 }
 
 #[test]
