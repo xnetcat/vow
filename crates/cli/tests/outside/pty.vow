@@ -99,9 +99,10 @@ proc ends(ref held: Str) {
 }
 
 // `hold.vow`, whose path `held` is here: by several threads at once, with a full pipe for the last words, and with an output that is gone.
+// `PENDIN` does not count here either: macOS sets it whenever a program goes back from single keys to lines.
 proc holds(ref held: Str) {
   let p = sh(
-    "a=$(stty -g); same() { [ \"$a\" = \"$(stty -g)\" ]; }; check() { [ \"$2\" = \"$3\" ] && same && echo \"$1 good\" || echo \"$1 BAD $2\"; read -r x; stty \"$a\"; }; \"$1\" race; check race $? 0; d=$(mktemp -d); mkfifo \"$d/p\"; exec 3<>\"$d/p\"; \"$1\" full >&3; check full $? 0; exec 3>&-; rm -r \"$d\"; i=0; while [ $i -lt 20 ] && same; do \"$1\" broken 2>/dev/null | true; i=$((i+1)); done; check broken $i 20; echo over",
+    "read_modes() { stty -g </dev/tty | sed 's/lflag=2000*/lflag=/'; }; a=$(read_modes); same() { [ \"$a\" = \"$(read_modes)\" ]; }; check() { [ \"$2\" = \"$3\" ] && same && echo \"$1 good\" || echo \"$1 BAD $2\"; read -r x; stty \"$a\"; }; \"$1\" race; check race $? 0; d=$(mktemp -d); mkfifo \"$d/p\"; exec 3<>\"$d/p\"; \"$1\" full >&3; check full $? 0; exec 3>&-; rm -r \"$d\"; i=0; while [ $i -lt 20 ] && same; do \"$1\" broken 2>/dev/null | true; i=$((i+1)); done; check broken $i 20; echo over",
     Str.clone(held)
   );
   let p = said(p, "race");
