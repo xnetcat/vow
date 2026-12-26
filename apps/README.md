@@ -35,8 +35,21 @@ They are native programs for Linux and macOS, on x86-64 and ARM64, without libra
 `vgrep` has `allow read-files environment arguments clock threads input output`, so the compiler refuses a version of it that writes files or opens connections.
 
 On Windows texts are UTF-8 for `vawk` and `vsed`, unless `LC_ALL`, `LC_CTYPE` or `LANG` says something else. A file that is written again stays
-read-only if it was; other permissions Windows does not have. `vfd` and `vgrep` look for your settings in `HOME` and `XDG_CONFIG_HOME`, which are not
+read-only if it was. `vfd` and `vgrep` look for your settings in `HOME` and `XDG_CONFIG_HOME`, which are not
 set there by themselves.
+
+## Files that a tool writes again
+
+`vsed -i`, `vreplace`, `vtoml`, `vdiff --apply` and `vproto -o` make a new file beside the old one, and give it the name of the old one when it is complete. Who may do what with the
+file stays: the new file gets the owner, the group, the permissions with setuid and setgid, and the access list of the old one (the ACL of POSIX, of macOS, the DACL of Windows),
+and none that only its directory gives. On Linux and macOS it also gets the extended attributes, such as the label of SELinux. It has all of that before anything is written to
+it.
+
+If a new file cannot have one of these, for example because the old one belongs to somebody else, the old one is written over in its place. The new content is on the disk beside it until that
+is done. If the old one may not be written, or would lose setuid, setgid or a capability by that, it stays as it is, and the tool says so.
+
+What the new file does not have: the time at which the old one was made, on Windows its hidden streams and the attributes "hidden" and "system", on macOS its flags (`chflags`).
+On macOS an empty new file has the access list that its directory gives until the next two calls of the system have replaced it.
 
 ## The parts of a tool
 

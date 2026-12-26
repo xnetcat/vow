@@ -549,6 +549,10 @@ fn perform(asm: &mut Asm, row: &Row, rt: &Labels, place: Place, threads: bool) {
         SysOp::Screen => x86proc::emit_screen(asm),
         SysOp::Hold => x86proc::emit_hold(asm, place, rt.release),
         SysOp::Release => asm.jmp(rt.release),
+        SysOp::CopyAccess => {
+            mov_r_imm(asm, RAX, -38, false); // ENOSYS
+            asm.bytes(&[0xC3]);
+        }
         _ => {
             if row.op == SysOp::Watch {
                 // The size of the entries becomes their number: shr rsi, 3.

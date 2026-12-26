@@ -108,6 +108,18 @@ pub enum SysOp {
     Fchmod,
     /// A number that is -1 as 32 bits leaves the owner or the group as it is.
     Fchown,
+    /// `fgetxattr`: the value of an extended attribute of an open file. With room for no bytes, how many it has. `ENODATA` when there is none
+    /// of this name.
+    Getxattr,
+    /// `fsetxattr`, whether there is one of this name or not.
+    Setxattr,
+    /// `flistxattr`: the names of all extended attributes that the program may see, each with a zero byte behind it.
+    Listxattr,
+    /// `fremovexattr`
+    Removexattr,
+    /// Gives the second open file the list of access rights that the first one has beside its permissions, or takes the list away if the first
+    /// has none. `ENOSYS` on Linux, where it is an extended attribute.
+    CopyAccess,
     /// This and the three after it are no system calls but instructions of the processor; `crypt.rs` in the backend says what
     /// they do. They come last: whatever is before them is a call of the system. Which of the others there are: a sum of bits.
     Processor,
@@ -296,6 +308,11 @@ pub const SYS_TABLE: &[Row] = &[
     row(SysOp::Readlink, "readlink", 89, &[Text, Writes(Operand(2)), Int]),
     row(SysOp::Fchmod, "fchmod", 91, &[Int, Int]),
     row(SysOp::Fchown, "fchown", 93, &[Int, Int, Int]),
+    row(SysOp::Getxattr, "fgetxattr", 193, &[Int, Text, Writes(Operand(3)), Int]),
+    row(SysOp::Setxattr, "fsetxattr", 190, &[Int, Text, Reads(Operand(3)), Int, Is(0)]),
+    row(SysOp::Listxattr, "flistxattr", 196, &[Int, Writes(Operand(2)), Int]),
+    row(SysOp::Removexattr, "fremovexattr", 199, &[Int, Text]),
+    row(SysOp::CopyAccess, "copy_access", 1004, &[Int, Int]),
     // The numbers are none that Linux has.
     quiet(SysOp::Processor, "processor", 100_000, &[]),
     quiet(SysOp::Cipher, "cipher", 100_001, &[Reads(Bytes(ROUND_KEYS)), Int, Reads(Bytes(16)), Updates(Operand(4)), Int]),

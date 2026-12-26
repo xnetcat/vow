@@ -171,7 +171,7 @@ proc vtoml.store(ref path: Str, ref old: Str, s: Str) -> i64 {
     ok(h, temp, to, over) => {
       let first = posix.code(io.write_all(h, s));
       Str.drop(s);
-      let last = posix.done_with(h, to, -1, true);
+      let last = posix.done_with(h, to, over, -1, true);
       let changed = match fs.read(to) {
         ok(now) => {
           let r = now != old;
