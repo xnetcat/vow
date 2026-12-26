@@ -274,6 +274,15 @@ fn load_all(
 
 /// Loads the program `text` from the address `root`. It belongs to no package, and imports only the library.
 pub fn load_far(root: &str, text: String, first_file: u32) -> Loaded {
+    load_text(root.to_string(), text, first_file, true)
+}
+
+/// Loads the file `module` of the library itself, like `crypto/sha2.vow`, with the text `text`.
+pub fn load_module(module: &str, text: String, first_file: u32) -> Loaded {
+    load_text(format!("<std>/{module}"), text, first_file, false)
+}
+
+fn load_text(root: String, text: String, first_file: u32, far: bool) -> Loaded {
     let mut l = Loader {
         loaded: Loaded { first_file, files: Vec::new(), order: Vec::new(), diags: Vec::new(), limits: Vec::new(), ffi: BTreeMap::new() },
         by_canon: HashMap::new(),
@@ -282,11 +291,12 @@ pub fn load_far(root: &str, text: String, first_file: u32) -> Loaded {
         full: false,
         graph: None,
         open: &|_| None,
-        far: true,
+        far,
         window: false,
         window_source: false,
     };
-    l.enter(root.to_string(), text, PathBuf::from(root), false, None);
+    let canon = PathBuf::from(&root);
+    l.enter(root, text, canon, !far, None);
     l.run();
     l.loaded
 }
@@ -432,8 +442,10 @@ impl Loader<'_> {
         let file = self.number(self.loaded.files.len());
         let imports = match vow_syntax::imports(file, &text) {
             Ok(mut is) => {
-                let itself = library && path.strip_prefix("<std>/") == vow_syntax::OPERATORS.strip_prefix(LIBRARY);
-                if let Some(at) = vow_syntax::names_operators(&text).filter(|_| !itself) {
+                // The module itself, and what comes before every module.
+                let before = path.strip_prefix("<std>/") == vow_syntax::OPERATORS.strip_prefix(LIBRARY)
+                    || crate::STD_FILES.iter().any(|(p, _)| *p == path);
+                if let Some(at) = vow_syntax::names_operators(&text).filter(|_| !(library && before)) {
                     let span = Span::new(file, at.start as u32, at.end as u32);
                     is.push(vow_syntax::Import { path: vow_syntax::OPERATORS.to_string(), span });
                 }
@@ -915,6 +927,11 @@ mod tests {
         assert_eq!(paths(&format!("import \"other.vow\";\n{main}")), ["operators.vow", "other.vow", "main.vow"]);
         // Its own text names them, too.
         assert_eq!(paths(&format!("import \"std/operators.vow\";\n{main}")), ["operators.vow", "main.vow"]);
+        // So does a comment of `std.vow`, which comes before it.
+        let module = |name: &str, text: &str| load_module(name, text.to_string(), crate::FIRST_USER_FILE).files.len();
+        assert_eq!(module("std.vow", "// As `std.Ord` has it.\n"), 1);
+        assert_eq!(module("operators.vow", "// As `std.Ord` has it.\n"), 1);
+        assert_eq!(module("vec.vow", "// As `std.Ord` has it.\n"), 2);
     }
 
     /// Module `NAME.vow` declares only `NAME` and `NAME.*`, so that two modules can never

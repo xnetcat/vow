@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use support::{at_once, repository};
 use vow_cli::derives::Runner;
-use vow_cli::{load, FIRST_USER_FILE, STD_FILES};
+use vow_cli::{load, FIRST_USER_FILE, STD_FILES, STD_MODULES};
 use vow_core::builtins::GlobalKind;
 use vow_core::Decl;
 use vow_lsp::names::{derived, Names, Role, SiteKind, UseKind};
@@ -46,10 +46,14 @@ fn front(path: &Path, text: &str) -> Result<(Vec<Decl>, Globals), String> {
             return Ok((decls, globals));
         }
     }
-    let loaded = load::load_to_read(&path.to_string_lossy(), Some(text.into()), FIRST_USER_FILE, &|_| None).expect("the text is given");
+    let module = path.strip_prefix(repository().join("std")).ok().and_then(|p| p.to_str());
+    let loaded = match module.filter(|m| STD_MODULES.iter().any(|(n, _)| n == m)) {
+        Some(m) => load::load_module(m, text.into(), FIRST_USER_FILE),
+        None => load::load_to_read(&path.to_string_lossy(), Some(text.into()), FIRST_USER_FILE, &|_| None).expect("the text is given"),
+    };
     assert!(loaded.diags.is_empty(), "{:?}", loaded.diags);
     globals.run_derives_with(Runner::of(&loaded, || None));
-    // A file of the library that is opened by itself is the first one, and `loaded` does not know what it is.
+    // For one of the modules that open windows, `loaded` does not know that it is the library's.
     let of_library = path.starts_with(repository().join("std"));
     let mut decls = Vec::new();
     for n in &loaded.order {
