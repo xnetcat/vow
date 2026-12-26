@@ -407,6 +407,27 @@ fn groups() {
     assert_eq!(labels("Out.out(o.value, o.done)", "o.|"), ["value", "done"]);
     assert_eq!(labels("Out.out(o.value, o.done) } }", "o.|\n"), ["value", "done"]);
     assert_eq!(labels("odd(n - 1);", "od| ;"), ["odd"]);
+    // A measure with braces belongs to the signature.
+    let long = "fn odd(m: i64) -> Out decreases if m < 0 { 0 } else { m }";
+    let text = format!(
+        "type Out {{ out(value: i64, done: Bool) }}\nrec {{\n  fn even(n: i64) -> Out decreases if n < 0 {{ 0 }} else {{ n }} {{ \
+         if n <= 0 {{ Out.out(0, true) }} else {{ let o = odd(n - 1); Out.out(o.value, o.done) }} }}\n  \
+         {long} {{ if m <= 0 {{ Out.out(1, false) }} else {{ even(m - 1) }} }}\n}}\n"
+    );
+    c.set(&uri, &text);
+    assert_eq!(c.diagnostics(&uri), []);
+    for (word, want) in [("odd(n - 1)", long), ("m: i64", "m: i64"), ("n: i64", "n: i64"), ("m }", "m: i64")] {
+        let found = c.request("textDocument/hover", &c.at(&uri, text.find(word).expect("the word"), "")).expect("an answer");
+        let found = found.at(&["contents", "value"]).as_str().unwrap_or_default();
+        assert!(found.contains(want), "{word}: {found}");
+    }
+    for (from, to) in [("Out.out(o.value, o.done)", "o.|"), ("Out.out(o.value, o.done) } }", "o.|\n")] {
+        let (text, at) = cursor(&text.replace(from, to));
+        c.set(&uri, &text);
+        let found = c.request("textDocument/completion", &c.at(&uri, at, "")).expect("an answer");
+        let labels: Vec<_> = found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label")).collect();
+        assert_eq!(labels, ["value", "done"]);
+    }
     c.shut_down();
 }
 

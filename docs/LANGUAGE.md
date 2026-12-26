@@ -1097,7 +1097,7 @@ rec {
 proc main() -> i64 { let b = even(10); if b { 0 } else { 1 } }
 ```
 
-1. The members are all procs or all `fn`s, exported or not (`E1044`). After the group they are procs like others; there is no name for the group.
+1. The members are all procs or all `fn`s, exported or not (`E1044`). After the group they are functions like others; there is no name for the group.
 2. The signatures are checked first, one after another, with only what is declared before the group. A signature cannot mention a member.
    Then each body is checked with all signatures. If one member has an error, none is declared.
 3. The rules for calls of a proc hold inside of the group as they do outside: no call in a type, a proof, a `fn` or a ghost
@@ -2183,8 +2183,8 @@ as much as the optimiser leaves it (9.5). How deep a recursion goes is known whe
   `fn sum(n: i64) -> i64 where n <= 1000 decreases n` is active at most 1001 times.
 - Every recursive call leaves at most two thirds of the measure, as in what takes one half after the other. Then it is active at most 110 times.
 
-Members of a group (5.9) that call each other in a circle count together: `K` has to hold at each call of any of them, and is then a bound
-for all their calls.
+Members of a group (5.9) that call each other in a circle count together. If the measure of each of them is at most `K` wherever it calls
+one of them, at most `K + 1` calls are active, of all of them together, and at most 110 if every such call leaves at most two thirds of it.
 
 The calls in tail position of 1 to 3 do not count here: a group whose procs call each other in no other way takes what one call takes, that of
 the proc that needs the most. If all recursion in a native program has a bound, the compiler adds up what the calls take

@@ -545,16 +545,16 @@ impl Names {
     /// The declaration `item` without its body, and a type or a service with what it has.
     pub fn signature(&self, item: usize) -> &str {
         let item = &self.items[item];
-        let body = matches!(item.kind, outline::Kind::Fn | outline::Kind::Proc | outline::Kind::Bench);
+        let tokens = &self.tokens[item.rest..item.tokens.end];
+        let function = matches!(item.kind, outline::Kind::Fn | outline::Kind::Proc | outline::Kind::Bench);
+        if let Some(body) = outline::body(tokens).filter(|_| function) {
+            return self.text[item.span.start..range(&tokens[body]).start].trim_end();
+        }
         let mut end = item.span.end;
         let mut depth = 0usize;
         // What follows can be of a form that the server does not know.
-        for t in &self.tokens[item.rest..item.tokens.end] {
+        for t in tokens {
             match t.tok {
-                Tok::LBrace if depth == 0 && body => {
-                    end = range(t).start;
-                    break;
-                }
                 Tok::Semi if depth == 0 => {
                     end = range(t).start;
                     break;
@@ -567,7 +567,7 @@ impl Names {
                 Tok::RParen | Tok::RBrace => depth = depth.saturating_sub(1),
                 _ => {}
             }
-            if t.tok == Tok::RBrace && depth == 0 {
+            if t.tok == Tok::RBrace && depth == 0 && !function {
                 end = range(t).end;
                 break;
             }
