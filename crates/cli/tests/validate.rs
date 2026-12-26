@@ -291,6 +291,10 @@ fn what_the_cache_has_was_compared() {
     // A cache that others can write to counts for nothing.
     #[cfg(unix)]
     std::fs::set_permissions(&dir.0, std::os::unix::fs::PermissionsExt::from_mode(0o700)).expect("chmod");
+    // On Windows there is one only with a key from here, which `ci/test.py` sets and `cargo test` does not.
+    if cfg!(windows) && std::env::var_os("VOW_CACHE_KEY").is_none() {
+        std::env::set_var("VOW_CACHE_KEY", "the key of this test, which hides nothing");
+    }
     let build = |at, validate, cache: Option<&Path>| {
         with(Fault::Nothing, at, || {
             let loaded = vow_cli::load::load(s(&path), None, vow_cli::FIRST_USER_FILE).expect("read");
