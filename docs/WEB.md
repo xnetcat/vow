@@ -869,7 +869,8 @@ host has to give it. `--small` works as above.
 - `/dev/stdin`, `/dev/stdout` and `/dev/stderr` are the streams of the program, whatever the directories are.
 - WASI cannot say in which directory the program runs: `fs.current_dir` is the error 38, and so is `fs.real_path` of a path that does not begin with `/`.
 - WASI has times of files from 1970 on. A time that seems to be before December 1901 is taken for one after the year 2262, and is the last that an `i64` can say.
-- WASI has no permissions of files: `mode` in `fs.Metadata` is 0, and a file that is created has those that the host chooses.
+- WASI has no permissions of files: `mode` in `fs.Metadata` is 0, a file that is created has those that the host chooses, and
+  `fs.set_mode` and `fs.set_owner` are the error 38, "function not implemented".
 - WASI preview 1 has neither threads nor a way to open a socket. A program that reaches one of them does not build (`E3900`).
 - wasmtime takes a status from 126 on for an error of its own and ends with another one.
 

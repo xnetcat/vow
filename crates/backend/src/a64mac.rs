@@ -615,6 +615,8 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
             asm.bind(through);
             asm.add_imm(SP, SP, 32);
         }
+        SysOp::Fchmod => rt.checked(asm, "_fchmod"),
+        SysOp::Fchown => rt.checked(asm, "_fchown"),
         SysOp::Rename => rename(rt, asm),
         SysOp::Mkdir => {
             // For the name of a file with a slash after it, Linux says that there is something.

@@ -138,6 +138,8 @@ const BUILTIN_PROCS: &[(&str, &[Kind])] = &[
     ("fs.read_link_once", &[Kind::ReadFiles]),
     ("fs.seek_once", &[]),
     ("fs.sync_once", &[]),
+    ("fs.set_mode_once", &[Kind::WriteFiles]),
+    ("fs.set_owner_once", &[Kind::WriteFiles]),
     ("fs.rename_once", &[Kind::WriteFiles]),
     ("fs.mkdir_once", &[Kind::WriteFiles]),
     ("fs.rmdir_once", &[Kind::WriteFiles]),
