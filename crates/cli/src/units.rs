@@ -301,10 +301,11 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
                 taken[i] = Some(u);
                 checking.declarations += unit.declarations();
                 its_axioms.extend(unit.those(Is::Axiom).cloned());
+                // Those of the library too: its windows call C.
+                let of_c: Vec<Decl> = unit.those(Is::OfC).filter_map(|n| checker.env().decl(n)).cloned().collect();
+                foreign.extend(calls_c(loaded, f.number, &of_c)?);
                 if !f.library {
                     used.extend(unit.laws().cloned());
-                    let of_c: Vec<Decl> = unit.those(Is::Builtin).filter_map(|n| checker.env().decl(n)).cloned().collect();
-                    foreign.extend(calls_c(loaded, f.number, &of_c)?);
                     checking.made.extend(unit.derived().cloned());
                     own.push(Own::Now(std::mem::take(&mut checking.user_decls)));
                     own.push(Own::Kept(u));

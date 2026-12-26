@@ -742,6 +742,26 @@ fn a_program_that_calls_c() {
     assert!(built.len() >= 10, "{}: nearly every step makes another program", built.len());
 }
 
+/// What the library assumes of C for a window is listed after a change, too, when its files are not read again.
+#[test]
+fn what_a_window_assumes_of_c_is_listed_each_time() {
+    let page = std::fs::read_to_string(root().join("crates/cli/tests/ui/odd.vow")).expect("the page");
+    let dir = TempDir::new("again-window-c");
+    let cache = dir.path("cache");
+    let commands: [(&[&str], &str); 3] = [
+        (&["check", "page.vow", "--window"], "assumed of C by the standard library"),
+        (&["check", "page.vow", "--window", "--json"], "\"prototype\":"),
+        (&["build", "page.vow", "--window", "-o", "built"], "assumed of C by the standard library"),
+    ];
+    for (i, (args, told)) in commands.iter().enumerate() {
+        std::fs::write(dir.path("page.vow"), format!("{page}\nproc number() -> i64 {{ {i} }}\n")).expect("write");
+        // The first of them fills the cache. A build says how many, which the check has compared.
+        let all = if i == 1 { same_without_cache(&dir.0, &cache, args, "after a change") } else { seen(&dir.0, &cache, args) };
+        assert_eq!(all.0, Some(0), "{args:?}: {}{}", all.1, all.2);
+        assert!(all.1.contains(told), "{args:?}: {}", all.1);
+    }
+}
+
 /// Puts `files` into `dir`, makes one change after the other, and compares all of `commands` after each. A step is a file, what
 /// becomes what in it, and whether the program is good then.
 fn step_by_step(tag: &str, files: &[(&str, &str)], steps: &[(&str, &str, &str, bool)], commands: &[&[&str]]) {

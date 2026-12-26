@@ -112,7 +112,9 @@ pub enum Is {
     Axiom,
     /// A function of the host.
     Extern,
-    /// A function of the compiler or of C.
+    /// A function of C, which nothing checks.
+    OfC,
+    /// A function of the compiler.
     Builtin,
     /// A type of the compiler or of C, of which nothing else is known.
     Opaque,
@@ -125,6 +127,7 @@ impl Is {
         match d {
             Decl::Axiom(_) => Is::Axiom,
             Decl::Extern(e) if matches!(e.link, Link::Import { .. }) => Is::Extern,
+            Decl::Extern(e) if matches!(e.link, Link::C(_)) => Is::OfC,
             Decl::Extern(_) => Is::Builtin,
             Decl::TypeConst(_) => Is::Opaque,
             _ if d.fns().any(|f| f.export) => Is::Export,
@@ -132,7 +135,7 @@ impl Is {
         }
     }
 
-    const ALL: [Is; 6] = [Is::Axiom, Is::Extern, Is::Builtin, Is::Opaque, Is::Export, Is::Other];
+    const ALL: [Is; 7] = [Is::Axiom, Is::Extern, Is::Builtin, Is::Opaque, Is::Export, Is::Other, Is::OfC];
 }
 
 struct Known {
@@ -455,12 +458,12 @@ impl Later for Units {
     }
 
     fn assumed(&self) -> Vec<&Name> {
-        let assumed = |d: &&Known| matches!(d.is, Is::Axiom | Is::Extern | Is::Builtin | Is::Opaque);
+        let assumed = |d: &&Known| matches!(d.is, Is::Axiom | Is::Extern | Is::OfC | Is::Builtin | Is::Opaque);
         self.counting().flat_map(|u| &u.decls).filter(assumed).map(|d| &d.names[0].0).collect()
     }
 
     fn linked(&self) -> Vec<&Name> {
-        let linked = self.counting().flat_map(|u| &u.decls).filter(|d| matches!(d.is, Is::Extern | Is::Builtin | Is::Export));
+        let linked = self.counting().flat_map(|u| &u.decls).filter(|d| matches!(d.is, Is::Extern | Is::OfC | Is::Builtin | Is::Export));
         linked.flat_map(|d| &d.names[..d.named]).map(|(n, _)| n).collect()
     }
 }
