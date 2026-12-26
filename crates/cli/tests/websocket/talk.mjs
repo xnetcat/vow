@@ -433,7 +433,8 @@ if (parts.includes("tls")) {
   process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
   process.removeAllListeners("warning");
   await withNode(s, "wss");
-  await newKeys(s, roots);
+  // On Windows `openssl s_client` looks at its input only after a second in which nothing came, and this server is never silent for so long.
+  if (process.platform !== "win32") await newKeys(s, roots);
   await withClient(pem, roots);
   s.kill();
 }

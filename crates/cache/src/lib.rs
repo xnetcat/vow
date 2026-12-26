@@ -112,9 +112,9 @@ use vow_core::later::Later;
 use vow_core::{Decl, Diag, FnDecl, FnKind, Name, RecDecl, Span, Term};
 use vow_kernel::{decl_hash, sha256, Env, KERNEL_VERSION};
 
-pub use key::KEY_VAR;
+pub use key::{possible, KEY_VAR};
 pub use memory::{about, Memory};
-pub use shelf::{tidy, Shelf, MOST};
+pub use shelf::{tidy, Shelf, MOST, USUAL};
 pub use store::Cache;
 use store::FORMAT_VERSION;
 pub use unit::{Contents, Damaged, Folder, Is, Unit, Units};

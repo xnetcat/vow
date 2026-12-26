@@ -91,9 +91,10 @@ fn halve(asm: &mut Asm, reg: u8, by: u8) {
     asm.bytes(&[by]);
 }
 
-/// Before `main` and any other thread.
+/// Before `main` and any other thread. `cpuid` writes `rbx`, where `x86.rs` has how far the memory can grow.
 pub(crate) fn emit_detect(asm: &mut Asm) {
     let (no, store) = (asm.label(), asm.label());
+    mov_r_rm(asm, R9, Rm::R(RBX));
     asm.bytes(&[0x45, 0x31, 0xC0]); // xor r8d, r8d: the answer
     asm.bytes(&[0xB8, 1, 0, 0, 0, 0x0F, 0xA2]); // mov eax, 1 ; cpuid
                                                 // PCLMULQDQ, SSSE3, SSE4.1 and AES
@@ -113,6 +114,7 @@ pub(crate) fn emit_detect(asm: &mut Asm) {
     asm.bind(no);
     asm.bind(store);
     enc(asm, true, false, &[0x89], R8, HAS);
+    mov_r_rm(asm, RBX, Rm::R(R9));
 }
 
 /// The whole of an operation, with its return: operands in `rdi`, `rsi`, `rdx`, `r10` and `r8`, result in `rax`.
@@ -335,4 +337,48 @@ fn digest(asm: &mut Asm) {
     sse(asm, STORE, FIRST, at(RDI, 0));
     sse(asm, STORE, SECOND, at(RDI, 1));
     mov_r_imm(asm, RAX, 0, false);
+}
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+    use crate::x86::elf_with_bss;
+
+    /// What `x86.rs` keeps in registers all the time is there after the question what the processor has.
+    #[test]
+    fn the_question_keeps_the_registers_of_the_memory() {
+        const KEPT: [u8; 6] = [RBX, RBP, R12, R13, R14, R15];
+        let mut asm = Asm::default();
+        for (r, k) in KEPT.into_iter().zip(1..) {
+            mov_r_imm(&mut asm, r, k << 40, false);
+        }
+        emit_detect(&mut asm);
+        let bad = asm.label();
+        for (r, k) in KEPT.into_iter().zip(1..) {
+            mov_r_imm(&mut asm, RAX, k << 40, false);
+            enc(&mut asm, true, false, &[0x39], RAX, Rm::R(r));
+            asm.jcc(CC_NE, bad);
+        }
+        for status in [0, 1] {
+            mov_r_imm(&mut asm, RDI, status, false);
+            mov_r_imm(&mut asm, RAX, 60, false); // exit
+            asm.bytes(&[0x0F, 0x05]);
+            if status == 0 {
+                asm.bind(bad);
+            }
+        }
+        let page = PROCESSOR as u64 & !0xFFF;
+        let file = std::env::temp_dir().join(format!("vow-question-{}", std::process::id()));
+        std::fs::write(&file, elf_with_bss(&asm.finish().unwrap(), Some((page, 0x1000)))).unwrap();
+        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        // Another test may start a process while the file is open for writing.
+        let status = loop {
+            match std::process::Command::new(&file).status() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => std::thread::yield_now(),
+                other => break other.unwrap(),
+            }
+        };
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(status.code(), Some(0));
+    }
 }

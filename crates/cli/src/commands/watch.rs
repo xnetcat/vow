@@ -11,6 +11,7 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::Failure;
+use crate::files::number_of;
 use crate::load::{self, package_dir};
 use crate::pkg::manifest::{LOCK, MANIFEST};
 use crate::{complain, FIRST_USER_FILE};
@@ -36,9 +37,8 @@ pub fn asked(argv: &[String]) -> bool {
 }
 
 fn stamp(path: &Path) -> Option<Stamp> {
-    use std::os::unix::fs::MetadataExt;
     let m = std::fs::metadata(path).ok()?;
-    Some((m.modified().ok(), m.len(), m.ino()))
+    Some((m.modified().ok(), m.len(), number_of(&m)))
 }
 
 /// The files of the tree at `dir` that a program can be made of, without hidden directories.

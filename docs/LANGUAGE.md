@@ -2,7 +2,7 @@
 
 Vow is a programming language written by AI agents. Every program is checked by a small
 dependent type theory before it is compiled, and proofs are ordinary terms of that theory.
-The compiler emits WebAssembly modules and executables for Linux and macOS, on x86-64 and ARM64
+The compiler emits WebAssembly modules and executables for Linux and macOS on x86-64 and ARM64 and for Windows on x86-64
 directly, with no external toolchain. There is no garbage collector.
 
 This document is the contract between the parser, the checkers and the backends. To learn to
@@ -2140,7 +2140,7 @@ no compiler of Vow can make larger.
 
 A program without a bound has the stack that the system gives to `main`, for every thread. A native executable that overflows it
 prints `stack overflow: the recursion is too deep` on the
-standard error and is killed by `SIGSEGV` (status 139 in a shell); a page below every stack that nothing may touch makes sure of
+standard error and is killed by `SIGSEGV` (status 139 in a shell; on Windows it ends with `0xC00000FD`); a page below every stack that nothing may touch makes sure of
 it. In WebAssembly the engine decides how large a stack is and what a call takes. `web/vow.js` prints the same and gives the status 139 for `main` in every
 engine, and an `export` throws a `VowAbort` with these words and the code 139. Running out of memory ends the program with status 134.
 
@@ -2183,7 +2183,7 @@ Lowering (`crates/lower`) does this:
 - Memory is one linear address space managed by an allocator that is part of every program that
   allocates. Adjacent free blocks are merged, small ones at the latest before the heap would grow,
   so a program whose live memory is bounded has a bounded heap. A string or vector that is the last
-  block in the heap grows where it is. On Linux and macOS the pages inside of free space of 1 MiB and more may go
+  block in the heap grows where it is. In native programs the pages inside of free space of 1 MiB and more may go
   back to the system while the program runs.
 - `Array(T, n)` is a pointer to a block holding the length and `n` elements. `T` must be a closed,
   non-linear runtime type. An element takes the 8-byte words of its representation, except in
@@ -2237,18 +2237,19 @@ Lowering (`crates/lower`) does this:
 
 ### 9.5 Targets and optimisation
 
-| | `linux-x86_64` | `linux-arm64`, `macos-arm64`, `macos-x86_64` | `wasm` in Node | `wasm` in a browser |
-|---|---|---|---|---|
-| Streams, arguments, environment | yes | yes | yes | those given to `loadVow` |
-| Files and directories | yes | yes | yes | `io.unsupported()` |
-| Clocks, random bytes | yes | yes | yes | yes |
-| Waiting | yes | yes | yes | in a worker |
-| Sockets, so `net` and `http` | yes | yes | in workers | `io.unsupported()` |
-| `extern proc` | `E3900` when reached | `E3900` when reached | yes | yes |
-| `extern "C" proc` ([`FFI.md`](FFI.md)) | yes, without threads | yes, on Linux without threads | `E3900` when reached | `E3900` when reached |
-| `export` | in a library (`--emit`) | in a library, but not for `macos-x86_64` | yes | yes |
-| `spawn`, channels | yes | yes | in workers | in workers, on a page that may share memory |
-| `par let` | in threads | in threads | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
+| | `linux-x86_64` | `linux-arm64`, `macos-arm64`, `macos-x86_64` | `windows-x86_64` | `wasm` in Node | `wasm` in a browser |
+|---|---|---|---|---|---|
+| Streams, arguments, environment | yes | yes | yes | yes | those given to `loadVow` |
+| Files and directories | yes | yes | yes | yes | `io.unsupported()` |
+| Locks of files: `fs.lock`, so `std/sqlite.vow` and `std/kv.vow` | yes | yes | `E3900` when reached | `io.unsupported()` | `io.unsupported()` |
+| Clocks, random bytes | yes | yes | yes | yes | yes |
+| Waiting | yes | yes | yes | yes | in a worker |
+| Sockets, so `net` and `http` | yes | yes | yes | in workers | `io.unsupported()` |
+| `extern proc` | `E3900` when reached | `E3900` when reached | `E3900` when reached | yes | yes |
+| `extern "C" proc` ([`FFI.md`](FFI.md)) | yes, without threads | yes, on Linux without threads | `E4070` when reached | `E3900` when reached | `E3900` when reached |
+| `export` | in a library (`--emit`) | in a library, but not for `macos-x86_64` | no | yes | yes |
+| `spawn`, channels | yes | yes | yes | in workers | in workers, on a page that may share memory |
+| `par let` | in threads | in threads | in threads | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
 
 `--target wasi` makes a module for hosts of WASI preview 1, such as wasmtime. It has files, streams, clocks, waiting and random bytes
 as `wasm` in Node does. A program that reaches a socket, a `spawn` or a channel is `E3900` there, and a `par let` runs in order
@@ -2262,7 +2263,8 @@ machine it runs on, as `vow run` and `vow test` do. An executable for Linux is s
 macOS needs macOS 11 or later, uses only `libSystem` and the libraries of C that it names, and has an ad-hoc signature, which the system
 demands of every program for ARM64; a changed byte in it makes the system refuse to start it.
 [`internals/arm64.md`](internals/arm64.md) lists the few things of macOS that show through. On an Intel Mac the memory of a program
-grows to 32 GiB at most ([`internals/macos-x86.md`](internals/macos-x86.md)).
+grows to 32 GiB at most ([`internals/macos-x86.md`](internals/macos-x86.md)). One for Windows needs Windows 10 (version 1809) or later and
+libraries of the system only; its default name ends in `.exe`. [`internals/windows.md`](internals/windows.md) says what of Windows shows through.
 
 `vow build --target web` writes a page: the module, the JavaScript that runs it and `index.html`
 ([`WEB.md`](WEB.md)). A WebAssembly module needs an engine with multi-value functions, saturating
@@ -2323,14 +2325,15 @@ Accepted declarations are
 cached in `.vow-cache` (or `$VOW_CACHE_DIR`), keyed by the sources of both checkers, and so are whole
 files and whole runs. Only entries that were written with your key count, so a `.vow-cache` that came with
 somebody else's files is not used; `$VOW_CACHE_KEY` can hold a key for CI. `--no-cache` checks
-everything from scratch. If others can write to the cache or to a directory in it, that is not used, and `vow` says so.
+everything from scratch. If others can write to your `.vow-cache`, or to a directory in it that is
+used, `vow` takes that right away. If they can write to a cache with another name, or to a directory in that, it is not used, and `vow` says so.
 [TRUST.md](TRUST.md) says what is remembered, where the key is, and lists all that is trusted.
 
 ## 10. Tools
 
 ```sh
 vow check FILE [--window] [--ends] [--stack [--most BYTES]] [--json] [--watch] [--no-cache] [--no-recheck]
-vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--window] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols] [--no-cache] [--no-recheck]
+vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64|windows-x86_64] [-o OUT] [--window] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols] [--no-cache] [--no-recheck]
 vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads] [--small]
 vow run FILE|URL [--window] [--no-opt] [--no-simd] [--cpu native|avx2] [--no-cache] [--no-recheck] [-- ARG...]
@@ -2404,7 +2407,7 @@ stack of main (linux-x86_64): at most 4728 bytes
 ```
 
 `fib 24 x 26`: one call takes 24 bytes, and at most 26 are active at once. The 4096 bytes that the runtime may take are in the
-sum; on ARM64 Linux it is 18 KB, and on macOS 64 KB, for functions of the system. A program that also adds up a tree has no bound, and `x ?` stands where nobody knows how many calls there are:
+sum; on ARM64 Linux it is 18 KB, on macOS 64 KB, and on Windows 70 to 145 KB by what the program does, for functions of the system. A program that also adds up a tree has no bound, and `x ?` stands where nobody knows how many calls there are:
 
 ```text
 stack of main (linux-x86_64): no bound
@@ -2951,7 +2954,7 @@ code is missing here):
 | `E3057` | An `export` function with a name that belongs to the runtime (`vow.*`) |
 | `E3058` | A program without the exports `page.start`, `page.step` and `page.stop`, or with ones that do not fit together, built with `--target web` |
 | `E3060` | A page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait |
-| `E3900` | Something that the target does not have: an `extern proc` in a native program, an `extern "C" proc` in WebAssembly, a socket or thread for WASI, the outside world in a component |
+| `E3900` | Something that the target does not have: an `extern proc` in a native program, an `extern "C" proc` in WebAssembly, a socket or thread for WASI, the outside world in a component, locks of files for Windows |
 | `E3999` | Lowering produced an invalid program (a compiler bug) |
 | `E4001` | An import cycle |
 | `E4002` | An imported file that does not exist or cannot be read |
@@ -2989,6 +2992,7 @@ code is missing here):
 | `E4048` | An `export` of a WebAssembly module with a condition that cannot be tested while it runs |
 | `E4050` | A library (`vow build --emit`) of a program without an `export` |
 | `E4051` | An `export` whose name cannot be one in C, that has the same one there as another, or that has one of the C library |
+| `E4070` | A program that calls C and is built for `windows-x86_64` |
 | `E4100` | Second ownership checker: a variable, or a part of it, is used after it was consumed |
 | `E4101` | Second ownership checker: a linear variable is not consumed on some path through its scope |
 | `E4102` | Second ownership checker: the arms of a match consume different variables |
@@ -3018,7 +3022,7 @@ code is missing here):
 - In `auto`: a more general statement for an induction than the one that was asked (8.3), division by a number that may be
   negative, products of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock and against endless loops in a `proc`. Of the stack, only a program whose recursion has a bound is safe (9.1).
-- Native targets other than Linux and macOS on x86-64 and ARM64; sockets in a browser.
+- Native targets other than Linux and macOS on x86-64 and ARM64 and Windows on x86-64; sockets in a browser.
 
 ## Reference: every operator, builtin and form
 

@@ -6,6 +6,8 @@
 //! must fail with the code named on its first line (`// expect: CODE`), so the guide
 //! cannot rot. The tests in a `vow` block are run by `vow test` and must pass, except those that a line
 //! `// fails: test.NAME` names.
+// Not on Windows: this runs the commands of the guide in a shell.
+#![cfg(unix)]
 
 mod common;
 use common::*;

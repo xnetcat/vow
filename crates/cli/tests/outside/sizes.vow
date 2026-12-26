@@ -1,0 +1,71 @@
+// Changes the size of a file through handles that were opened in every way, and prints what came of it.
+
+import "std/fs.vow";
+import "std/text.vow";
+
+proc s.resize(ref what: Str, ref h: io.Handle, size: i64) {
+  match fs.resize(h, size) {
+    error(code) => std.print_line($"{what}: {code}"),
+    ok => match fs.metadata_of_handle(h) {
+      error(code) => std.print_line($"{what}: no size, {code}"),
+      ok(_, now, _, _) => match fs.position(h) {
+        ok(at) => std.print_line($"{what}: ok {now}, at {at}"),
+        error(code) => std.print_line($"{what}: no position, {code}"),
+      },
+    },
+  }
+}
+
+proc s.zeros(ref s: Str) -> i64 {
+  loop (i: i64 = 0, count: i64 = 0) -> i64 where 0 <= i {
+    if i < Str.len(s) {
+      continue(i + 1, if s[i] == 0 { count + 1 } else { count })
+    } else {
+      break(count)
+    }
+  }
+}
+
+// With the flags of `open`: 0 reads, 1 writes, 2 does both, 1024 appends.
+proc s.opened(ref what: Str, ref path: Str, flags: i64, size: i64) {
+  match fs.open_with(path, flags, 0) {
+    error(code) => std.print_line($"{what}: not opened, {code}"),
+    ok(h) => {
+      s.resize(what, h, size);
+      io.close(h);
+    },
+  }
+}
+
+proc main() -> i64 {
+  fs.write("file", "abcdef");
+  let ok(h) = fs.open_with("file", 2, 0) else { error(code) => code };
+  fs.seek(h, 6);
+  s.resize("both", h, 3);
+  s.resize("longer", h, 100000);
+  match fs.read("file") {
+    ok(all) => {
+      let start = text.slice(all, 0, 3);
+      std.print_line($"then: {start} and {s.zeros(all)} zeros");
+      Str.drop(start);
+      Str.drop(all);
+    },
+    error(code) => std.print_line($"then: {code}"),
+  }
+  s.opened("writes", "file", 1, 2);
+  s.opened("appends", "file", 1025, 1);
+  s.opened("reads", "file", 0, 0);
+  s.opened("directory", ".", 0, 0);
+  s.resize("less than nothing", h, -1);
+  // More than any disk has. Some systems say that it is too large, and others that there is no room.
+  match fs.resize(h, 9223372036854775807) {
+    ok => std.print_line("too much: false"),
+    error(_) => std.print_line("too much: true"),
+  }
+  match fs.metadata_of_handle(h) {
+    ok(_, size, _, _) => std.print_line($"last: {size}"),
+    error(code) => std.print_line($"last: {code}"),
+  }
+  io.close(h);
+  0
+}

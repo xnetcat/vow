@@ -133,9 +133,10 @@ fn spawn_big<R>(f: impl FnOnce() -> R) -> R {
 fn start_worker() -> Option<Sender<Job>> {
     let sizes = std::iter::successors(Some(STACK_SIZE), |n| Some(n / 2)).take_while(|n| *n >= LEAST_STACK_SIZE);
     for size in sizes {
-        // Reserved and never touched, to see that the stack leaves as much again.
+        // Reserved and never touched, to see that the stack leaves as much again. Not on Windows, which has no limit for
+        // addresses: there it would be memory that nobody else can have meanwhile, and a stack only gets what it touches.
         let mut rest = Vec::<u8>::new();
-        if rest.try_reserve_exact(size).is_err() {
+        if !cfg!(windows) && rest.try_reserve_exact(size).is_err() {
             continue;
         }
         std::hint::black_box(&rest); // or the optimiser takes it out

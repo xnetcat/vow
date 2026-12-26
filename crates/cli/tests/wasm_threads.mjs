@@ -1,10 +1,12 @@
 // web/vow.js with modules that have threads. `node wasm_threads.mjs MODULE CASE..`, also in Bun and Deno: runs the cases
 // with these names, or all, or with `VOW_PART=1/3` a third of them. `VOW_WEB` is a directory with other files instead of those
 // of `web/`.
-const { loadVow, VowAbort } = await import(`${process.env.VOW_WEB ?? "../../../web"}/vow.js`);
+const web = process.env.VOW_WEB;
+const { loadVow, VowAbort } = await import(web ? pathToFileURL(`${web}/vow.js`) : "../../../web/vow.js");
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import workerThreads from "node:worker_threads";
 
 // The end of a program whose stack is full: the words of a native one, and the engine's own error behind it.
@@ -24,15 +26,15 @@ const counted = { ...workerThreads, Worker: class extends Worker {
 } };
 process.getBuiltinModule = (name) => (name === "node:worker_threads" ? counted : builtin.call(process, name));
 
-/** The program, with what it printed, and what it told the host. */
-async function load(options = {}) {
+/** The program, with what it printed, and what it told the host, which takes `late` milliseconds for each `half`. */
+async function load({ late = 0, ...options } = {}) {
   const seen = { out: "", errors: "", notes: [], names: [], halves: 0, ended: [] };
   const text = [new TextDecoder(), new TextDecoder()];
   const app = await loadVow(bytes, {
     output: (stream, b) => { seen[stream === 1 ? "out" : "errors"] += text[stream - 1].decode(b, { stream: true }); },
     ended: (error) => { seen.ended.push(error); },
     imports: { host: {
-      half: { params: ["i64"], result: "f64", fn: (n) => { seen.halves++; return n / 2; } },
+      half: { params: ["i64"], result: "f64", fn: (n) => { seen.halves++; for (const t = performance.now(); performance.now() - t < late;); return n / 2; } },
       name: { params: ["str", "i64", "bool"], result: "i64", fn: (s, n, b) => { assert.equal(s, `thread ${n}`); assert.equal(b, n % 2 === 0); seen.names.push(n); return n * 1000; } },
       note: { params: ["i64"], result: "unit", fn: (n) => { seen.notes.push(n); } },
     } },
@@ -92,6 +94,15 @@ const cases = {
     await assert.rejects(app.call("plain", 2, 0.5), /safe integer/);
     assert.equal(app.exports.plain(2, 3), 5, "a call that was refused changes nothing");
     assert.deepEqual(seen.ended, []);
+    await app.stop();
+    await gone();
+  },
+
+  // The thread that asked sleeps when the answer comes.
+  async a_late_answer_wakes_the_thread() {
+    const { app, seen } = await load({ late: 200 });
+    assert.equal(await app.call("ask_all", 2), total(2));
+    assert.equal(seen.halves, 2);
     await app.stop();
     await gone();
   },

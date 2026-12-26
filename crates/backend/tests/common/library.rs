@@ -6,6 +6,7 @@
 
 use super::*;
 use std::ffi::{c_char, c_int, c_void, CString};
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use vow_ir::foreign::{CNumber, CValue, Entry, Foreign, Pass, LIBRARY};

@@ -55,7 +55,7 @@ impl Elem {
 /// For x86-64, the native target with vector loops, also on a host that cannot run it: which programs have
 /// such loops can be seen everywhere.
 pub fn native(p: &Program, vectors: Vectors) -> Vec<u8> {
-    let target = if host() == Target::X86_64Macos { host() } else { Target::X86_64Linux };
+    let target = if matches!(host(), Target::X86_64Macos | Target::X86_64Windows) { host() } else { Target::X86_64Linux };
     vow_backend::emit_native(p, &Options { vectors, ..Options::default() }, target).expect("emit")
 }
 
@@ -118,7 +118,8 @@ fn compare_in(programs: &[(String, Program)], all: bool) -> usize {
         let options = Options { vectors: ways[k % 3], ..Options::default() };
         let mut library = library::emit(p, options.clone(), Target::X86_64Linux);
         if !runs_x86() {
-            if host() == Target::X86_64Macos || k % 16 != 7 {
+            // On Windows there are no libraries yet.
+            if matches!(host(), Target::X86_64Macos | Target::X86_64Windows) || k % 16 != 7 {
                 return;
             }
             library = library::emit(p, options.clone(), host());

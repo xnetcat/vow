@@ -641,6 +641,7 @@ fn native(s: &Shape, runs: usize) {
             s.spread
         ));
         std::fs::write(&path, elf).unwrap();
+        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
