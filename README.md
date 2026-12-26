@@ -69,11 +69,11 @@ For a huge `len` the sum `from + len` wraps around to a negative number and pass
 | [Web pages](docs/WEB.md) | a page and its server in one program |
 | [Interfaces](docs/UI.md) | forms, tables, dialogs, dates and charts for pages, and tests of them without a browser |
 | [C](docs/FFI.md) | calls libraries of C and frameworks of macOS; libraries in Vow for C, Rust, Python and Swift |
-| [Library](docs/LIBRARY.md) | vectors, maps, sorting, JSON, CSV, TOML, Markdown, regular expressions, dates, large numbers, gzip |
+| [Library](docs/LIBRARY.md) | vectors, maps, sorting, JSON, CSV, TOML, Markdown, regular expressions, dates, large numbers, gzip, zstd and other formats, tar, zip, pictures |
 | [Databases](docs/DATABASES.md) | SQLite files, PostgreSQL, Redis, a store of keys and values; a query that does not fit the schema does not compile |
-| [Tests](docs/TESTING.md) | made-up values that shrink when a test fails, a clock and files that a test sets, every order of threads |
+| [Tests](docs/TESTING.md) | made-up values that shrink when a test fails, a clock and files that a test sets, every order of threads, [benchmarks](docs/TOOLS.md) |
 | [`derive`](docs/DERIVE.md) | JSON, a command line, equality and more from a type; write your own in Vow: it runs in the compiler and cannot reach the system |
-| [Tools](docs/LANGUAGE.md#10-tools) | formatter, packages, [language server](docs/EDITORS.md), and for [agents](docs/AGENT_SETUP.md) a guide in the compiler and a skill |
+| [Tools](docs/LANGUAGE.md#10-tools) | formatter, packages, [lint, profiler, documentation](docs/TOOLS.md), [language server](docs/EDITORS.md), and for [agents](docs/AGENT_SETUP.md) a guide in the compiler and a skill |
 | [Targets](docs/LANGUAGE.md#9-runtime-and-targets) | Linux and macOS on x86-64 and ARM64, WebAssembly, a browser page; each machine builds for all |
 
 The [cookbook](docs/COOKBOOK.md) has 30 short programs to copy.
@@ -83,14 +83,14 @@ The [cookbook](docs/COOKBOOK.md) has 30 short programs to copy.
 - Arithmetic on `i64` wraps around. An overflow that only makes a number wrong is accepted, unless you state a bound for it.
 - A loop may run for ever, and threads may wait for each other for ever.
 - There is one integer type, `i64`, and there are no traits, methods or exceptions.
-- Nothing proves what a C library does. WebAssembly has no sockets. There is no Windows and no package registry.
+- Nothing proves what a C library does. WebAssembly in a browser has no sockets. There is no Windows and no package registry.
 - The cryptography for TLS is written in Vow and tested against OpenSSL, but not audited.
 
 [Roadmap](docs/ROADMAP.md) has what is missing.
 
 ## What is trusted
 
-The two checkers, the solver, 69 axioms about arrays, strings and vectors, and the code generator have to be right for a proof to mean something. [The
+The two checkers, the solver, 38 axioms about memory, strings and vectors, and the code generator have to be right for a proof to mean something. [The
 list](docs/TRUST.md) has the size of each, and what a check does not say.
 
 ## Speed
@@ -115,4 +115,5 @@ as long as hand-written DOM code. [Results](bench/RESULTS.md) has each program a
 - [Contributing](CONTRIBUTING.md) and [security](SECURITY.md).
 
 The licence is [Apache-2.0 WITH LLVM-exception](LICENSE): programs that you build need no notice of ours. The JavaScript that goes into pages is under
-[0BSD](web/LICENSE).
+[0BSD](web/LICENSE). A program that imports `std/brotli.vow` has the words of that format in it, which are under the
+[MIT licence of the brotli library](std/LICENSE-brotli): pass its text on with the program.

@@ -38,11 +38,16 @@ pub enum Kind {
     Output,
     Wait,
     Host,
+    Window,
 }
+
+/// What a window can do for a program, which asks for it with values such as `ui.fetch` and calls no proc.
+const WINDOW: &str = "has a window (`--window`), which connects to any address for `ui.fetch`, reads and writes files, \
+    uses the clipboard and starts other programs, such as the browser for a link";
 
 impl Kind {
     /// Every kind with its word in `vow.pkg` and what it means.
-    pub const ALL: [(Kind, &str, &str); 12] = [
+    pub const ALL: [(Kind, &str, &str); 13] = [
         (Kind::ReadFiles, "read-files", "reads files or directories, or what the system says about them"),
         (Kind::WriteFiles, "write-files", "makes, changes or removes files or directories"),
         (Kind::Network, "network", "opens or accepts connections"),
@@ -55,6 +60,7 @@ impl Kind {
         (Kind::Output, "output", "prints, or opens the standard output or error"),
         (Kind::Wait, "wait", "sleeps"),
         (Kind::Host, "host", "calls an `extern proc`, which can do anything"),
+        (Kind::Window, "window", WINDOW),
     ];
 
     pub fn word(self) -> &'static str {
@@ -83,6 +89,10 @@ impl Kinds {
 
     pub fn with(self, other: Kinds) -> Kinds {
         Kinds(self.0 | other.0)
+    }
+
+    pub fn without(self, other: Kinds) -> Kinds {
+        Kinds(self.0 & !other.0)
     }
 
     pub fn iter(self) -> impl Iterator<Item = Kind> {
@@ -543,6 +553,12 @@ impl<'a> Effects<'a> {
         found
     }
 
+    /// The way to what a program in a window reaches through it. It begins in the file that shows the window, not in the program.
+    pub fn window(&self) -> Option<(Kind, Vec<Step>)> {
+        let start = Step { name: load::WINDOW_START.into(), span: Span::NONE, by: None };
+        self.loaded.is_window().then(|| (Kind::Window, vec![start]))
+    }
+
     /// Where a program starts: `main` and every `export`. A file with neither is a library or has
     /// tests, and what counts are its procs for which `callable` holds.
     pub fn starts(&self, callable: &dyn Fn(&str) -> bool) -> Vec<Name> {
@@ -574,7 +590,7 @@ pub fn check_limits(effects: &Effects) -> Vec<Diag> {
     for limit in &loaded.limits {
         let whole;
         let ways = if limit.package == own.name {
-            whole = program.ways();
+            whole = program.ways().into_iter().chain(effects.window()).collect();
             &whole
         } else {
             match packages.get(&limit.package) {
@@ -589,9 +605,10 @@ pub fn check_limits(effects: &Effects) -> Vec<Diag> {
             let (file, line) = loaded.file(limit.span.file).map_or((MANIFEST, 0), |f| {
                 (f.path.as_str(), f.text.as_bytes().iter().take(limit.span.start as usize).filter(|b| **b == b'\n').count() + 1)
             });
+            let what = if *kind == Kind::Window { format!("a program with this kind {WINDOW}") } else { shown(way) };
             out.push(
                 Diag::new(codes::E_NOT_ALLOWED, at, format!("package `{}` reaches `{}`, which is not allowed", limit.package, kind.word()))
-                    .note(shown(way))
+                    .note(what)
                     .note(format!("{file}:{line} says `allow {}`; add `{}` there if it is meant", limit.kinds.words(), kind.word())),
             );
         }
@@ -623,7 +640,7 @@ mod tests {
         for (i, (kind, word, _)) in Kind::ALL.into_iter().enumerate() {
             assert_eq!((kind as usize, kind.word(), Kinds::named(word)), (i, word, Some(Kinds::of(&[kind]))));
         }
-        assert_eq!(Kinds::every().words().split(' ').count(), 12);
+        assert_eq!(Kinds::every().words().split(' ').count(), 13);
         assert_eq!((Kinds::named("files").map(Kinds::words), Kinds::named("none")), (Some("read-files write-files".into()), None));
     }
 }

@@ -1246,6 +1246,23 @@ fn bodies_with_every_short_form_are_skipped() {
     assert!(s.written("B").is_some() && s.written("b").is_some());
 }
 
+/// `bench "name" { .. }` is a proc without parameters whose name is in quotes.
+#[test]
+fn measurements() {
+    let each = "proc bench.each(n: i64) { }\n";
+    let with = |rest: &str| format!("{each}{rest}");
+    let text = with("bench \"one: fn two\" { bench.each(1); }\nfn three() -> i64 { 3 }\n");
+    let changed = [
+        with("bench \"one: fn too\" { bench.each(1); }\nfn three() -> i64 { 3 }\n"),
+        with("fn three() -> i64 { 3 }\n"),
+        with("bench \"one: fn two\" { bench.each(1); }\nbench \"one\" { bench.each(1); }\nfn three() -> i64 { 3 }\n"),
+        // What follows one that is not understood is still read.
+        with("proc four(n: ?) { }\nbench \"one: fn two\" { bench.each(1); }\nfn three() -> Bool { 3 }\n"),
+        with("proc four(n: ?) { }\nbench \"one\" { bench.each(1); }\nfn three() -> i64 { 3 }\n"),
+    ];
+    pairs(&[(&text, &changed.each_ref().map(String::as_str))]);
+}
+
 /// Every form of docs/FFI.md.
 const FOREIGN: &str = r#"
 const n: i64 = 4;

@@ -25,8 +25,9 @@ A page needs the whole directory, under any URL; `play.js` finds the other files
 | `play.js`, `play.d.ts` | what a page imports, and its types |
 | `play-worker.js`, `vow.wasm` | the worker with the compiler |
 | `proofs/` | what the checkers found out about the library, a file for each of its modules, compressed. A page loads those that a program imports |
-| `play-run.js`, `vow.js`, `vow-threads.js`, `vow-worker.js` | the worker that runs a program, and `web/` |
+| `play-run.js`, `vow.js`, `vow-threads.js`, `vow-worker.js`, `vow-net.js` | the worker that runs a program, and `web/` |
 | `vow-ui.js` | for `runPage` |
+| `LICENSE-brotli` | the licence of the words of brotli, which `vow.wasm` has in it with the rest of the library |
 | `test.html` | a page to try it by hand: `python3 -m http.server -d site/play/dist`, then `/test.html` |
 
 Serve `vow.wasm` as `application/wasm`, so that it is compiled while it loads, and compress it: of its bytes brotli leaves about a
@@ -91,8 +92,8 @@ code generator and on `web/vow.js`, which are not verified. The [README](../../R
 
 ## Size and speed
 
-`vow.wasm` has 4.76 MB: 1.16 MB with brotli at its highest quality (11), 1.31 MB at 9, 1.54 MB with gzip. A quarter of it is the text
-of `std/`. `play.js` and the workers are about 10 KB with gzip, and what runs a program 23 KB more. `proofs/` has 1.24 MB in 68
+`vow.wasm` has 6.50 MB, 2.08 MB with gzip. Of that 2.45 MB (616 KB with gzip) are the text of `std/`, and 149 KB (63 KB) the words that
+`std/brotli.vow` needs. `play.js` and the workers are about 10 KB with gzip, and what runs a program 23 KB more. `proofs/` has 2.23 MB in 101
 files, of which a page loads `prelude` (21 KB) and those of the modules that a program imports.
 
 Measured on a machine with 12 processors on which 30 to 60 other processes wanted to run, so the times are too long rather than too

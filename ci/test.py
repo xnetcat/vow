@@ -34,10 +34,12 @@ TOOLS = {
     "strace": "the tests that count system calls do not count them",
     "taskset": "the tests of threads fail",
     "readelf": "the headers of executables are not checked with readelf",
+    "Xvfb": "the tests that open windows skip",
+    "weston": "windows by Wayland are tried only with the compositor of the tests",
     "browser": "the parts of the web tests that need a browser are skipped",
     "peers": "the modules of the library that `python3 ci/data_test.py --peers` names are not compared with another program",
 }
-LINUX_ONLY_TOOLS = ("strace", "taskset", "readelf")
+LINUX_ONLY_TOOLS = ("strace", "taskset", "readelf", "Xvfb", "weston")
 
 
 def targets():

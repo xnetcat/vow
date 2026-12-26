@@ -13,6 +13,10 @@ pub enum Slot {
     Argument(usize),
     /// The type of the parameter of a lambda whose name is at the place.
     Parameter,
+    /// The type of the variable of a `let` whose value is at the place.
+    Variable,
+    /// The type of this variable, from 0, of the pattern of the arm at the place.
+    Pattern(usize),
     /// The call that the `a[i]` at the place stands for, up to `a`.
     Element,
     /// The function that adds a value to a text; the place is the text up to that value.
@@ -46,6 +50,9 @@ pub struct Found {
     pub at: Span,
     pub slot: Slot,
     pub text: String,
+    /// Whether it has a variable that cannot be named there: one that a later variable of the same name hides, which
+    /// has a number after its name in `text`, or one without a name.
+    pub hidden: bool,
 }
 
 /// A piece of what is written in place of something.
@@ -207,7 +214,7 @@ fn write(
             Piece::New(new) => new.write(out, src, source, &Taken::read(&found(new.at, Slot::With)?)?)?,
             Piece::Field(new, field) => {
                 let text = found(new.at, Slot::With)?;
-                match new.old(source, Taken::read(&text)?.how)? {
+                match new.old(src, Taken::read(&text)?.how) {
                     Some(old) => out.push_str(&format!("{old}.{field}")),
                     None => out.push_str(&binder(src, field, &new.new)),
                 }
@@ -224,19 +231,18 @@ fn write(
 }
 
 impl New {
-    /// What the old value is called in the call, and `Some(None)` where a match gives its fields names. The place can be a field
-    /// of a value that a form around this one takes apart, and is a name of a pattern then: `source` knows.
-    fn old(&self, source: &mut dyn FnMut(Span) -> Option<String>, how: &str) -> Option<Option<String>> {
-        Some(match how {
+    /// What the old value is called in the call, and `None` where a match gives its fields names.
+    fn old(&self, src: &str, how: &str) -> Option<String> {
+        match how {
             "parts" => None,
-            "place" if !self.always => Some(source(self.value)?),
+            "place" if !self.always => src.get(self.value.start as usize..self.value.end as usize).map(String::from),
             _ => Some(self.name.clone()),
-        })
+        }
     }
 
     fn write(&self, out: &mut String, src: &str, source: &mut dyn FnMut(Span) -> Option<String>, taken: &Taken) -> Option<()> {
         let [(ctor, call, fields)] = taken.ctors.as_slice() else { return None };
-        let old = self.old(source, taken.how)?;
+        let old = self.old(src, taken.how);
         let first = self.always || taken.how == "value";
         if first {
             out.push_str(&format!("{{ let {} = {}; ", self.name, source(self.value)?));

@@ -356,8 +356,33 @@ fn every_module_of_the_library_both_ways() {
         both_ways(name, &before, src, &mut here);
         hidden.lock().expect("no panic").extend(here);
     });
-    let hidden = hidden.into_inner().expect("no panic");
-    assert!(hidden.len() < 12, "{hidden:#?}");
+    // What these stand for in full cannot be written with the names that they have: a type in it needs a variable that another one
+    // of that name hides, or a field that another field's type needs. A new declaration does better without; if it cannot, it goes here.
+    let known = [
+        "bigint.vow: bigint.joined",
+        "heap.vow: heap.order.push_items",
+        "heap.vow: heap.order.top_ordered",
+        "heap.vow: heap.replace",
+        "laws/bigint.vow: bigint.digits.all_below",
+        "laws/bigint.vow: bigint.digits.less_past",
+        "laws/bigint.vow: bigint.of_above",
+        "laws/bigint.vow: bigint.of_below",
+        "laws/natural.vow: natural.less_more",
+        "laws/sort.vow: sort.check_saw",
+        "laws/sort.vow: sort.finish_is",
+        "laws/table.vow: table.change_here",
+        "laws/table.vow: table.change_on",
+        "laws/table.vow: table.renumber_is",
+        "regex.vow: regex.start_from",
+        "soa.vow: soa.last",
+        "soa.vow: soa.set_other",
+        "sort.vow: sort.check",
+        "sort.vow: sort.risen",
+    ];
+    let mut new = hidden.into_inner().expect("no panic");
+    new.retain(|n| !known.contains(&n.as_str()));
+    new.sort();
+    assert_eq!(new, [""; 0]);
 }
 
 /// Writes the modules of `std/` with short forms, for a time when nobody else changes them:
@@ -1110,6 +1135,7 @@ type G(T: Type) { g(a: T, b: i64) }
 type R { r(lo: i64, hi: i64) where lo <= hi }
 type L : Own { l(items: vec.Vec(i64), n: i64) }
 type O : Own { o(p: P, s: Str) }
+type B : Own { b(l: L, p: P) }
 type Row : Own { row(name: Str, n: i64) }
 type K { a(n: i64), b(n: i64), c }
 type W { w(k: K, n: i64) }
@@ -1251,8 +1277,11 @@ fn new_fields_in_full() {
             "fn t(l: L, n: i64) -> L { l with { items = vec.push(l.items, n), n = 1 } }",
             "fn t(l: L, n: i64) -> L { match l { l(items, n1) => L.l(vec.push(i64, items, n), 1) } }",
         ),
-        // A form in it is about the field in the pattern, no longer about the value that was taken apart.
-        ("fn t(o: O) -> O { o with { p = o.p with { x = 0 } } }", "fn t(o: O) -> O { match o { o(p, s) => O.o(P.p(0, p.y), s) } }"),
+        // The inner one uses a field that the outer one takes out.
+        (
+            "fn t(b: B, n: i64) -> B { b with { p = b.p with { x = n } } }",
+            "fn t(b: B, n: i64) -> B { match b { b(l, p) => B.b(l, P.p(n, p.y)) } }",
+        ),
         (
             "fn t(o: O) -> O { o with { p = o.p with { x = o.p.y, y = o.p.x } } }",
             "fn t(o: O) -> O { match o { o(p, s) => O.o(P.p(p.y, p.x), s) } }",

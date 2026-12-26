@@ -119,11 +119,13 @@ pipe has gone.
 | `fs.seek`, `fs.position`, `fs.seek_end`, `fs.sync` | on handles of files |
 | `fs.resize(h, size)` | cuts a file or fills it with zeros |
 | `fs.lock(h, kind, first, count)`, `fs.find_lock` | locks on some bytes of a file, against other processes: `read`, `write` or `none`; not in WebAssembly |
+| `fs.sync_path(path)` | `fs.sync` for a file or a directory by its path |
 | `fs.metadata`, `fs.link_metadata`, `fs.metadata_of_handle`, `fs.exists` | kind, size, mode, time of change |
 | `fs.list`, `fs.create_dir`, `fs.create_dir_all`, `fs.remove`, `fs.remove_dir`, `fs.rename`, `fs.join` | directories |
 
 A path is a string of bytes, which need not be UTF-8. A zero byte in it is the error `io.invalid()`. To replace a file so that nobody sees half of
-it, write a new one beside it, `fs.sync` it, and `fs.rename` it over the old one.
+it, write a new one beside it, `fs.sync_path` it, and `fs.rename` it over the old one. After `fs.sync_path` of the directory the new one is also there when
+the machine stops. `fake.survives` tests such a save with every step failing ([Library](LIBRARY.md)).
 
 ## Time and random numbers
 

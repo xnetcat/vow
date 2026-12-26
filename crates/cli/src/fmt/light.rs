@@ -171,6 +171,14 @@ impl Before {
                 (more.map_or(base, |m| m.1), exact)
             }
         };
+        // A `with` in the field of another one is another text once the outer one is written out: that takes a second time.
+        let fewer = exact
+            && long != *text
+            && self.changes(&long, Wanted::Full).is_ok_and(|(_, left)| !left.is_empty() && left.len() < changes.len());
+        let long = match fewer.then(|| self.longer(&long)) {
+            Some(Ok(Some((longer, true)))) => longer,
+            _ => long,
+        };
         // `a == b` between numbers is what it says.
         Ok((long != *text).then_some((long, exact)))
     }

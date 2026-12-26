@@ -11,6 +11,7 @@
 import "std/env.vow";
 import "std/fake.vow";
 import "std/fs.vow";
+import "std/path.vow";
 import "std/text.vow";
 import "std/time.vow";
 
@@ -52,17 +53,21 @@ proc remind.split(ref s: Str, now: i64) -> remind.Parts {
   }
 }
 
-// Takes the reminders that are due out of the file. The rest is written beside it and then put in its place: when any
-// of this fails, the file has every reminder that it had.
+// Takes the reminders that are due out of the file. The rest is written beside it, brought to the disk, and then put in its
+// place: when any of this fails, or the machine stops, the file has every reminder that it had.
 proc remind.due(ref file: Str) -> io.Text needs fs.Files, time.Clock {
   let all = fs.Files.read(file)?;
   let parts(due, later) = remind.split(all, remind.now());
   Str.drop(all);
   let new = text.push_byte(Str.clone(file), '~');
   fs.Files.write(new, later)?;
+  fs.Files.sync(new)?;
   fs.Files.rename(new, file)?;
   Str.drop(new);
   Str.drop(later);
+  let dir = path.parent(file);
+  fs.Files.sync(dir)?;
+  Str.drop(dir);
   io.Text.ok(due)
 }
 
@@ -153,6 +158,27 @@ proc test.a_full_disk_loses_nothing() -> Bool {
   fake.clock.drop(clock);
   fake.files.drop(disk);
   good
+}
+
+// At every step the disk fails or the machine stops, and what is left is the whole old file or the whole new one: the new
+// one when somebody was told what is due.
+proc test.nothing_is_lost_at_any_step() -> Bool {
+  fake.survives(
+    proc(ref disk) => {
+      fake.files.write(disk, "r", "50 eggs\n9999 tea\n");
+
+    },
+    proc(ref disk) => {
+      let clock = fake.clock.new(60000000000);
+      let done = provide fs.Files = fake.files(disk), time.Clock = fake.clock(clock) {
+        same(due("r"), "eggs\n")
+      };
+      fake.clock.drop(clock);
+      done
+    },
+    proc(ref disk, done) => fake.files.has(disk, "r", "9999 tea\n")
+      || !done && fake.files.has(disk, "r", "50 eggs\n9999 tea\n"),
+  )
 }
 
 proc test.no_file_is_an_error() -> Bool {
