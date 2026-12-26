@@ -220,6 +220,8 @@ const BUILTIN_PROCS: &[(&str, &[Kind])] = &[
 /// Those that no kind is about, since they do nothing to anybody, but whose answer is that of the system or of the machine and can be another
 /// one the next time.
 pub const ANSWERS: &[&str] = &[
+    "fs.lock_once",
+    "fs.find_lock_once",
     "process.pipe_once",
     "process.id_once",
     "pty.open_once",
@@ -678,7 +680,8 @@ mod tests {
         let stays = |n: &str| {
             // Stored functions, channels and tokens. Files that are open need something that opened them. Ciphers and sums only count.
             let own = ["fun.", "chan.", "task.", "io."].iter().any(|m| n.starts_with(m));
-            own || ["fs.seek_once", "fs.sync_once", "process.share"].contains(&n) || (n.starts_with("hard.") && n != "hard.processor_once")
+            own || ["fs.seek_once", "fs.sync_once", "fs.resize_once", "process.share"].contains(&n)
+                || (n.starts_with("hard.") && n != "hard.processor_once")
         };
         for (n, kinds) in BUILTIN_PROCS {
             match kinds.is_empty() {
