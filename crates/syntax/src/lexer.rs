@@ -194,7 +194,7 @@ pub struct Token {
     pub span: Span,
 }
 
-fn pos(i: usize) -> u32 {
+pub(crate) fn pos(i: usize) -> u32 {
     u32::try_from(i).unwrap_or(u32::MAX)
 }
 
@@ -288,7 +288,7 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
                 continue;
             }
             b'r' if lines::hashes(bytes, i + 1).is_some() => {
-                let (tok, end) = lines::raw(file, src, start, lines::hashes(bytes, i + 1).unwrap_or(0), diags);
+                let (tok, end) = lines::raw(file, src, start, lines::hashes(bytes, i + 1).unwrap_or(0), None, diags);
                 i = end;
                 tok
             }
@@ -310,8 +310,8 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
                     lines::starts(bytes, quotes).then(|| Lines::find(file, src, (start, quotes + 3), 0, (false, quote == b'$'), diags));
                 let (tok, end, value) = match several {
                     Some(Err(end)) => (Tok::Error, end, false),
-                    Some(Ok(l)) => quoted(file, src, start, what, Some(l), diags),
-                    None => quoted(file, src, start, what, None, diags),
+                    Some(Ok(l)) => quoted(file, src, start, what, Some(l), None, diags),
+                    None => quoted(file, src, start, what, None, None, diags),
                 };
                 i = end;
                 if value {
@@ -321,7 +321,7 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
             }
             b'}' if values.last().is_some_and(|v| v.open == 0) => {
                 let lines = values.last().and_then(|v| v.lines);
-                let (tok, end, value) = quoted(file, src, start, Literal::Text { first: false }, lines, diags);
+                let (tok, end, value) = quoted(file, src, start, Literal::Text { first: false }, lines, None, diags);
                 i = end;
                 if !value {
                     values.pop();
@@ -622,6 +622,21 @@ fn character(bytes: &[u8], at: usize) -> (Option<u32>, usize) {
     (text.and_then(|d| u32::from_str_radix(d, 16).ok()), end + 1)
 }
 
+/// Where the bytes of the string literal at `at` in `src` come from: for some of them, in order, how many bytes stand before it in the
+/// value, and where in `src` it goes on. `None` for a literal that is wrong, or is no string.
+pub(crate) fn places(file: u32, src: &str, at: usize) -> Option<Vec<(usize, usize)>> {
+    let (bytes, mut places, mut diags) = (src.as_bytes(), Vec::new(), Vec::new());
+    let end = match *bytes.get(at)? {
+        b'r' => lines::raw(file, src, at, lines::hashes(bytes, at + 1)?, Some(&mut places), &mut diags).1,
+        b'"' => {
+            let lines = lines::starts(bytes, at).then(|| Lines::find(file, src, (at, at + 3), 0, (false, false), &mut diags));
+            quoted(file, src, at, Literal::Str, lines.transpose().ok()?, Some(&mut places), &mut diags).1
+        }
+        _ => return None,
+    };
+    (diags.is_empty() && end > at).then_some(places)
+}
+
 /// What stands in quotes: a string in `"`, in `'` one byte, which is a number, or a part of a
 /// text with values: the first one starts with `$"` and each other one with the `}` before it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -635,7 +650,16 @@ enum Literal {
 /// value of a text follows: it ends after its closing quote, after the `{` of the value, or at
 /// the line break or end of file that cut it short. Every problem is reported; a literal with
 /// any problem becomes `Tok::Error`. With `lines` it is one over several lines, or a part of it.
-fn quoted(file: u32, src: &str, start: usize, literal: Literal, lines: Option<Lines>, diags: &mut Vec<Diag>) -> (Tok, usize, bool) {
+/// `places` gets for each step how long the value is and where the literal goes on.
+fn quoted(
+    file: u32,
+    src: &str,
+    start: usize,
+    literal: Literal,
+    lines: Option<Lines>,
+    mut places: Option<&mut Vec<(usize, usize)>>,
+    diags: &mut Vec<Diag>,
+) -> (Tok, usize, bool) {
     let (what, q) = if literal == Literal::Byte { ("byte", '\'') } else { ("string", '"') };
     let quote = q as u8;
     let bytes = src.as_bytes();
@@ -647,6 +671,9 @@ fn quoted(file: u32, src: &str, start: usize, literal: Literal, lines: Option<Li
         (i, ok) = l.first(file, src, diags);
     }
     loop {
+        if let Some(places) = &mut places {
+            places.push((out.len(), i));
+        }
         if let Some(l) = &lines {
             if i >= l.end {
                 i = l.close;

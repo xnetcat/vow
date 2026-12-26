@@ -147,3 +147,6 @@ vow-recheck:test:truth	5
 vow-cli:test:simd_laws	55
 vow-cli:test:view	40
 vow-cli:test:key	30
+vow-cli:test:sql_check	60
+vow-recheck:test:computed	12
+vow-recheck:test:constants	15

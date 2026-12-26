@@ -527,7 +527,13 @@ deep; beyond that is error `E0103`. What follows a `?` in its block is nested in
 has at most about 250 of them one after another. Universe levels are at most `u32::MAX - 1`. The kernel
 spends at most a fixed number of evaluation and conversion steps on one declaration
 (20,000,000, and a nesting depth of 100,000); a declaration that needs more is rejected with
-`E2038`, never accepted.
+`E2038`, never accepted. A `fn` without parameters is computed once in each declaration that uses it, however often it is used there. Each of these declarations
+pays all the steps and levels that computing the value takes, also when the checker still has it from an earlier one, so the order of the
+declarations does not decide what is accepted. Large values, such as a schema of `std/query.vow`, belong into such a `fn`. This
+holds for values of constructors, numbers and strings, up to 400,000 parts for all of them in a declaration; others are computed
+at each use. All that the checker keeps for later declarations has at most 400,000 parts together, and there the types in a value count,
+too: each cell of a list can have a type of its own.
+A partial call copies the arguments that it was given before, and each one behind the eighth is a step.
 
 ## 4. Modules and packages
 
@@ -558,8 +564,8 @@ The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, 
 `ordmap`, `encoding`, `url`, `regex`, `search`, `csv`, `gzip`, `zstd`, `lz4`, `snappy`, `brotli`, `xz`, `stream`, `checksum`, `blake3`, `tar`, `zip`, `archive`, `image`, `png`, `jpeg`, `gif`, `bigint`, `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`, `i128`, `usize`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`, `md`, `toml`, `diff`
 ([`LIBRARY.md`](LIBRARY.md)), `zone`, `dates`, `cron`, `unicode`, `yaml`, `pack`, `msgpack`, `cbor`, `protobuf`, `xml`, `jwt`, `rational`, `matrix`, `stats`, `fft`, `graph`, `lru`, `trie`, `bloom`, `fuzzy`, `rrule`, `grammar`, `jsonrpc`
 ([`DATA.md`](DATA.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
-([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen`, `bench` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`
-([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), `sql`, `sqlite`, `postgres`, `redis`, `kv`, `disk`, `peer`
+([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `said` (8.1), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen`, `bench` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`
+([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), `sql`, `query`, `sqlite`, `postgres`, `redis`, `kv`, `disk`, `peer`
 ([`DATABASES.md`](DATABASES.md)), those in the directory `ui` ([`UI.md`](UI.md)), and `process`, `prompt`, `term`, `tui` with its directory, `pty`, `vt`, `cells` ([`TERMINAL.md`](TERMINAL.md)).
 
 ### 4.3 Packages
@@ -700,7 +706,7 @@ a power of two rounding down. Every shift is defined for every count: the count 
 arguments give equal results. Nor does `auto` know more about `i64.ctz`, but three laws say what it is:
 `i64.ctz_range`, `i64.ctz_bit` and `i64.ctz_is`. The kernel computes `Str.len` of a string literal, the number of its bytes, too:
 `Str.len("é")` is 2. And `Str.byte` of a literal at a position in it: a function that goes through a text by
-structural recursion (6.5) computes on a literal, so `refl` proves what it finds there.
+structural recursion (6.5) computes on a literal, so `refl` proves what it finds there. `std/query.vow` checks the text of a query like this.
 
 ### 5.3 Data types
 
@@ -2059,6 +2065,25 @@ accepted and elaborated to `refl` without the solver (so every true fact about l
 What the solver does not prove, laws (8.2) and then a search (8.3) may. A goal that is not proved is
 `E2035` when it is a fact, which lists the goal, the facts and, when it finds one, a counterexample,
 and `E2034` when it is an equation of another type, or something else.
+
+A condition may have its own message. Beside `f` stands a function `f.says` with the same parameters, whose value is a `said.Text` (`std/said.vow`). When a call of `f` is the
+goal, is not proved, and `f.says` can be computed for its arguments, that text is the message of `E2035`:
+
+```vow-error
+// expect: E2035
+import "std/said.vow";
+
+fn even(n: i64) -> Bool decreases n { if 1 < n { even(n - 2) } else { n == 0 } }
+
+fn even.says(n: i64) -> said.Text { said.Text.number(n, said.Text.text(" is odd", said.Text.end)) }
+
+fn half(n: i64) -> i64 where even(n) { i64.div(n, 2) }
+
+fn three() -> i64 { half(7) }              // 7 is odd
+```
+
+`said.Text.quote` puts a part of a `Str` argument into the text, and `said.Text.at` points at that part in the literal of the program. The message is never part of a proof: a wrong `f.says`
+makes a wrong message and proves nothing.
 
 `auto` is accepted when the solver proves that the goal follows from the facts among the
 hypotheses for every assignment of 64-bit values to the unknowns, under the wrapping semantics of

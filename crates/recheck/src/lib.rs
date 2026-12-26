@@ -77,6 +77,7 @@ pub mod codes;
 mod computed;
 mod ends;
 mod env;
+mod eval;
 mod facts;
 mod foreign;
 mod hidden;

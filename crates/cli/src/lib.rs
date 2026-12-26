@@ -17,6 +17,7 @@ pub mod foreign;
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg_attr(windows, path = "host/windows.rs")]
 pub mod host;
+mod inside;
 pub mod library;
 pub use vow_lsp::{disk, json};
 pub mod ends;
@@ -468,6 +469,13 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("peer.vow", include_str!("../../../std/peer.vow")),
     ("postgres.vow", include_str!("../../../std/postgres.vow")),
     ("redis.vow", include_str!("../../../std/redis.vow")),
+    ("query.vow", include_str!("../../../std/query.vow")),
+    ("query/words.vow", include_str!("../../../std/query/words.vow")),
+    ("query/types.vow", include_str!("../../../std/query/types.vow")),
+    ("query/schema.vow", include_str!("../../../std/query/schema.vow")),
+    ("query/check.vow", include_str!("../../../std/query/check.vow")),
+    ("query/says.vow", include_str!("../../../std/query/says.vow")),
+    ("said.vow", include_str!("../../../std/said.vow")),
 ];
 /// The name of the module `file`: `sha2` for `crypto/sha2.vow`. What it declares starts with it.
 pub fn module_name(file: &str) -> &str {
@@ -870,6 +878,12 @@ pub fn check_tests(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Chec
     check_parsed(checker, parsed)
 }
 
+/// Moves what is said about a part of a string into its literal.
+fn point_inside(diags: &mut [Diag], sources: &[Source]) {
+    let texts: Vec<_> = sources.iter().map(|s| inside::Source { path: &s.path, text: &s.text }).collect();
+    diags.iter_mut().for_each(|d| inside::point(d, &texts));
+}
+
 fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     let Parsed { sources, diags, decls, derived, packages, foreign, libraries, window } = parsed;
     let made_by = effects::made_by(&derived);
@@ -891,6 +905,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
             Err(wrong) => diags = wrong,
         }
     }
+    point_inside(&mut diags, &sources);
     // The rules for `main` (LANGUAGE.md 9.1), if the file has one, and those of the host
     // interface (9.4) for every `extern` and `export`, reachable or not, so that a program
     // that checks is not refused for them by `build`. And those of `std/order.vow`.
