@@ -4,3 +4,5 @@
   `vow.pkg` of a dependency or an imported file was a symbolic link to it. A manifest and a lock are now read only from the directory of
   their package, an import only from a file whose name ends in `.vow`, and `vow mcp` reads nothing outside of its directory, a `vow.pkg` above it
   included. What is read is the file that was judged, also when a link takes its place meanwhile.
+- A `vow.lock` that recorded the hash of another package made a build take that package from the cache of fetched packages, though address and commit were those of
+  `vow.pkg`. A build now proves from the commit that the files are its own. Packages that an earlier version fetched have to be fetched once more: `vow fetch`.

@@ -605,7 +605,9 @@ SHA-256 of its contents. A build needs no lock for a package without dependencie
 lock that does not match the manifests is `E4018`. A build never uses the network: it reads git
 dependencies from the cache `$VOW_PKG_DIR` (default `$XDG_CACHE_HOME/vow/pkg`, else
 `~/.cache/vow/pkg`), hashes them every time (`E4021`, which lists the files), and compiles exactly
-the bytes it hashed. Path dependencies are read as they are and are not hashed.
+the bytes it hashed. The hash alone does not decide: `vow fetch` keeps the commit and its trees, as git has them, for
+each address, and a build proves from the 40 digits in `vow.pkg` that the files are those of this commit. Contents that the commit does not
+have are `E4021`, and a commit that this address never gave on this computer is `E4020`, whatever else is in the cache. Path dependencies are read as they are and are not hashed.
 
 **What is hashed:** every regular file below the package directory except anything named `.git`
 or `.vow-cache` and subdirectories with their own `vow.pkg`. A symbolic link or special file is

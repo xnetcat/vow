@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use vow_core::{Diag, Span};
 
+use super::commit::{self, Known};
 use super::manifest::{self, LibraryFile, Limit, Lock, Locked, Manifest, Source, MANIFEST};
 use super::tree::{self, Tree};
 use crate::codes;
@@ -266,7 +267,8 @@ fn calls_c_silently(graph: &Graph, lines: &[(String, manifest::Dep)]) -> Vec<Dia
         .collect()
 }
 
-/// The cache directory and verified contents of a git dependency.
+/// The cache directory and verified contents of a git dependency: those that `vow.lock` records and that the commit has. The hash in the lock
+/// alone would not do: the cache can have the package that it belongs to from somewhere else.
 fn git_package(name: &str, url: &str, rev: &str, lock: Option<&Lock>, mode: Mode, span: Span) -> Result<(PathBuf, Tree), Vec<Diag>> {
     let fail = |code, msg: String| vec![diag(code, span, msg)];
     let cache = tree::cache_dir().map_err(|e| fail(codes::E_NOT_FETCHED, e))?;
@@ -277,11 +279,22 @@ fn git_package(name: &str, url: &str, rev: &str, lock: Option<&Lock>, mode: Mode
         let dir = cache.join(sha);
         if dir.is_dir() {
             match Tree::read(&dir) {
-                Ok(t) if t.hash() == *sha => {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    disk::asked(|| disk::Asked::Package(dir.clone(), sha.clone()));
-                    return Ok((dir, t));
-                }
+                Ok(t) if t.hash() == *sha => match commit::known(&cache, url, rev, &t) {
+                    Known::Proved => {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        disk::asked(|| disk::Asked::Package(dir.clone(), sha.clone()));
+                        return Ok((dir, t));
+                    }
+                    Known::Other if mode == Mode::Offline => {
+                        disk::not_again();
+                        let msg = format!("the contents that vow.lock records for `{name}` are not those of the commit {rev}");
+                        return Err(vec![diag(codes::E_HASH_MISMATCH, span, msg)
+                            .note(format!("vow.lock records {sha}, which are the files of another package or version"))
+                            .note("run `vow fetch`, which compares vow.lock with what the address gives")]);
+                    }
+                    // `vow fetch` asks the address, and a build says that nobody did.
+                    _ => {}
+                },
                 found if mode == Mode::Offline => {
                     disk::not_again();
                     let (what, files) = match found {
@@ -304,13 +317,31 @@ fn git_package(name: &str, url: &str, rev: &str, lock: Option<&Lock>, mode: Mode
         // Whether it was fetched since is no question that is recorded.
         disk::not_again();
         return Err(match locked {
+            Some(sha) if cache.join(&sha).is_dir() => {
+                let msg = format!("nothing in the package cache says that the address of `{name}` gave its commit: run `vow fetch`");
+                vec![diag(codes::E_NOT_FETCHED, span, msg)
+                    .note("vow 0.2.1 and earlier kept no record of it, so what they fetched is fetched once more")]
+            }
             Some(_) => {
                 fail(codes::E_NOT_FETCHED, format!("`{name}` has not been fetched: run `vow fetch` (a build never uses the network)"))
             }
             None => fail(codes::E_LOCK_STALE, format!("vow.lock has no entry for the commit of `{name}`: run `vow fetch`")),
         });
     }
-    let fetched = super::git::fetch(url, rev, &cache).map_err(|e| fail(codes::E_FETCH, format!("cannot fetch `{name}`: {e}")))?;
+    fetched(name, url, rev, locked, &cache, span)
+}
+
+/// Nothing can be fetched in a browser.
+#[cfg(target_arch = "wasm32")]
+fn fetched(name: &str, _: &str, _: &str, _: Option<String>, _: &Path, span: Span) -> Result<(PathBuf, Tree), Vec<Diag>> {
+    Err(vec![diag(codes::E_FETCH, span, format!("cannot fetch `{name}`: packages cannot be fetched here"))])
+}
+
+/// Fetches a git dependency, whose contents are to have the hash `locked`, and puts it into the cache.
+#[cfg(not(target_arch = "wasm32"))]
+fn fetched(name: &str, url: &str, rev: &str, locked: Option<String>, cache: &Path, span: Span) -> Result<(PathBuf, Tree), Vec<Diag>> {
+    let fail = |code, msg: String| vec![diag(code, span, msg)];
+    let (fetched, objects) = super::git::fetch(url, rev, cache).map_err(|e| fail(codes::E_FETCH, format!("cannot fetch `{name}`: {e}")))?;
     let sha = fetched.hash();
     if let Some(expected) = locked.filter(|l| *l != sha) {
         let mut d = diag(codes::E_HASH_MISMATCH, span, format!("the fetched contents of `{name}` do not match vow.lock"))
@@ -320,6 +351,7 @@ fn git_package(name: &str, url: &str, rev: &str, lock: Option<&Lock>, mode: Mode
         }
         return Err(vec![d]);
     }
-    let dir = tree::store(&cache, &fetched).map_err(|e| fail(codes::E_FETCH, e))?;
+    let dir = tree::store(cache, &fetched).map_err(|e| fail(codes::E_FETCH, e))?;
+    commit::keep(cache, url, rev, &objects).map_err(|e| fail(codes::E_FETCH, e))?;
     Ok((dir, fetched))
 }
