@@ -4,22 +4,27 @@
 
 ### What has to be changed in a program from 0.1.0
 
-- **`regex`**: in a class, `[` for itself is `\[` now, and `&&`, `--` and `~~` put classes together, as in Rust: `[a-z&&[^aeiou]]`. Before,
-  these were plain characters. `[a&&b]` still compiles and no longer matches `&`: write each character once.
+- **`regex`**, and nothing tells you: in a class, `&&`, `--` and `~~` put classes together now, as in Rust: `[a-z&&[^aeiou]]`. Before, these
+  were plain characters. `[a&&b]` still compiles and no longer matches `&`: write each character once. Look through your expressions for them.
+- **`regex`**: a `[` in a class for itself is `\[` now.
 - A `match` on `http.Step` or `http.Turn` has a new constructor, `left`: the connection has left HTTP, as with a WebSocket, and is closed by
   then. Add the arm `left => ..` (`E2017`).
 - `site.is_own(q)` is `site.is_own(w, q)`, with the `http.Waiting` that the server gives.
 - `fs.Files` has a new operation, `sync`. A `provide fs.Files { .. }` that lists the operations needs `sync(path) => ..` as well (`E1053`).
-- A package may not be named like a module of the library (`E4011`), and there are many new modules: `api`, `archive`, `bench`, `blake3`,
+- A package may not be named like a module of the library (`E4011`), and there are many new modules: `api`, `archive`, `arena`, `bench`, `blake3`,
   `bloom`, `brotli`, `brotli_words`, `cbor`, `cells`, `checksum`, `cli`, `client`, `content`, `cookie`, `cron`, `dates`, `deflate`, `derive`,
   `disk`, `fft`, `fuzzy`, `gif`, `grammar`, `graph`, `hpack`, `http2`, `image`, `inflate`, `jpeg`, `jsonrpc`, `jwt`, `kv`, `lru`, `lz`, `lz4`,
-  `matrix`, `mcp`, `msgpack`, `multipart`, `pack`, `peer`, `png`, `postgres`, `process`, `prompt`, `protobuf`, `pty`, `rational`, `redis`,
-  `rrule`, `snappy`, `soa`, `sql`, `sqlite`, `sse`, `stats`, `stream`, `sums`, `tar`, `term`, `trie`, `tui`, `unicode`, `unitables`, `vt`,
+  `matrix`, `mcp`, `msgpack`, `multipart`, `order`, `pack`, `peer`, `png`, `postgres`, `process`, `prompt`, `protobuf`, `pty`, `rational`, `redis`,
+  `row`, `rrule`, `snappy`, `soa`, `sql`, `sqlite`, `sse`, `stats`, `stream`, `sums`, `tar`, `term`, `trie`, `tui`, `unicode`, `unitables`, `vt`,
   `watch`, `websocket`, `xml`, `xz`, `yaml`, `zip`, `zone`, `zones`, `zstd`, `zstd_pack`, `zstd_unpack`. Give the package another name.
 - A program can no longer declare these names itself (`E1003`): `Str.at`, `Str.at_in`, `Str.at_push`, `Str.at_concat`, `Str.at_to_str`,
   `Str.Answer`, `Str.counted`, `Str.ext`, `Str.clone_is`, `Str.eq_is`, `Str.eq_same`, `Str.eq_true`, `Bytes.at`, `Bytes.at_in`,
   `Bytes.at_to_bytes`, `i64.ctz_is` and all that begin with `std.mem.`. The same holds for a new function of a module that the program
   imports. Give your own function another name, such as `text.at`.
+- `http.digits` and `semver.compare_words` take a `text.Part` where they took a `Str`. For a whole text write `http.digits(text.whole(s))`
+  (`E2002`).
+- `path.is_local` is false for a name with a `\` or with a disk in front (`C:/a`, `c:a`), on every system.
+- `vow fetch` and `vow add` refuse a package with a file that is called `vow.pkg` in other capitals.
 - Gone from `std/`, because `auto` finds what they proved: `par.empty`, `par.middle_is`, `par.within`, `heap.last_is_first`,
   `heap.swapped_first`, `sort.str_in`, `sort.when_false`, `sort.when_true`, `text.no_keys`, `diff.edit_is`, `diff.given`, `diff.otherwise`
   and `diff.then`. Write `auto` where a program named one.
@@ -35,9 +40,9 @@
   - `sort.first`, `sort.longer` and `sort.check_from`, parts of `sort.vec`, are gone.
 - A function made by a call that could keep or lose a value or a borrow passed to it is `E2509`. The checkers of 0.1.0 accepted some such
   programs, which `vow build` then refused (`E3003`).
-- A `.vow-cache` of 0.1.0 is written anew. If others can write to it, it is not used and `vow` says so at each run:
-  `chmod go-w .vow-cache .vow-cache/*`, or delete it. With a umask of 002, as Ubuntu has it for users, this is so for every cache of 0.1.0.
-  A CI job or container that keeps the cache and begins with an empty home needs the key in `VOW_CACHE_KEY`.
+- A `.vow-cache` of 0.1.0 is written anew; there is nothing to do. `vow` takes the right of others to write to it away and uses it. A
+  directory that `VOW_CACHE_DIR` names keeps its rights if it has another name: `chmod go-w DIR DIR/*` once, or delete it. A CI job or
+  container that keeps the cache and begins with an empty home needs the key in `VOW_CACHE_KEY`.
 - `vgrep` and `vjq` are in `apps/`, no longer in `examples/tools`.
 
 ### The language and its checkers
@@ -59,6 +64,10 @@
 - A `proc` can say that it `ends`, and both checkers prove it. A loop ends when one of its numbers gets smaller or larger in every round, or
   goes on with a part of a data value; else `ends by MEASURE` says what gets smaller. A server says `forever`: only its loops with that word
   may go on (`E2702`, `E2703`). A proc that calls C or the host of a page can say neither.
+- A function may return a part of what it borrows, without a copy: `fn longer(ref a: Str, ref b: Str) -> ref Str`, or `-> ref(a) Str`.
+  `let x = v[i]` and `let x = p.name` name a part in the same way, and a loop variable may be one: `loop (ref rest: List = l) -> ..`
+  ([`docs/LANGUAGE.md`](docs/LANGUAGE.md) 7.5).
+- A tail call between the procs of a `rec` group is a jump, so a state machine with one proc for each state can run for ever.
 - The second checker checks ownership too (`E4100` to `E4108`), and reads the statement of each declaration again from its file with a
   parser of its own (`E4109`, `E4110`).
 - `extern "C" proc` calls a function of a shared library on macOS and Linux, with structs, buffers, handles that are freed once, variadic
@@ -95,6 +104,11 @@
 - `vow guide vec` prints the functions of a module with their types, `vow guide vec.push` one of them, and `vow guide instead` what to write
   in Vow for what people write by habit. Messages name the repair in more cases.
 - `vow new NAME --cli`, `--lib`, `--server` and `--page`. Each checks, passes its tests and runs at once.
+- `windows-x86_64` is a native target, and `vow` runs on Windows. `vow build --target windows-x86_64` makes a program for Windows 10
+  (version 1809) and later on every machine. A program for Windows cannot call C (`E4070`), lock files, and so not use `std/sqlite.vow` or
+  `std/kv.vow` (`E3900`), start other programs or run a terminal interface yet ([the list](docs/internals/windows.md#what-is-missing)).
+  `vow` keeps no `.vow-cache` there without `VOW_CACHE_KEY`.
+- `vow check --waits` lists where threads wait without an order of locks, and where one waits while it may have a lock.
 - `macos-x86_64` is a native target: `build`, `run` and `test` work on Macs with an Intel processor
   ([limits](docs/internals/macos-x86.md)).
 - `vow build --emit obj|lib|shared` makes an object file or a library of the `export`s, with a header for C, for Linux and macOS on ARM64.
@@ -118,6 +132,13 @@
 
 ### The standard library
 
+- Values that name each other: `std/arena.vow` owns lists in two directions, graphs and trees with a way up. The name of a value that was
+  taken out finds nothing.
+- Locks without deadlock: `std/order.vow` has locks with levels. A thread that has one may only take one of a higher level, or the program
+  does not compile.
+- Without copies: `vec.Part` and `text.Part` are slices with bounds that are proved once, and `map.at`, `intmap.at` and `ordmap.at` give the
+  value at a key.
+- `std/row.vow`: `derive (row)` makes the columns of a table from a type, and reads and writes its rows for `std/sql.vow`.
 - Command lines: `std/cli.vow` makes a type the command line of a program, with `--help` and completions. `std/api.vow` makes a type an HTTP
   API: `derive (api)` writes the router, a client, the requests of a page and an OpenAPI 3.1 description.
 - The network: WebSocket, HTTP/2 and the Model Context Protocol (`std/websocket.vow`, `std/mcp.vow`, `derive (schema)`). HTTP/1.1 with
@@ -151,15 +172,18 @@
 
 ### Around it
 
-- **Fifteen command line tools written in Vow** in `apps/`, each compared with the program that it is like: `vawk`, `vbat`, `vdiff`, `vdu`,
-  `vfd`, `vgrep`, `vhash`, `vjq`, `vloc`, `vmd`, `vreplace`, `vsed`, `vsort`, `vtoml`, `vwc`. A release has an archive with all of them, and
-  `install.sh --tools` installs them ([`apps/README.md`](apps/README.md)).
+- **Seventeen command line tools written in Vow** in `apps/`: `vawk`, `vbat`, `vdiff`, `vdu`,
+  `vfd`, `vgrep`, `vhash`, `vjq`, `vloc`, `vmd`, `vproto`, `vps`, `vreplace`, `vsed`, `vsort`, `vtoml`, `vwc`. A release has an archive with all of them, and
+  `install.sh --tools` installs them, on Windows
+  `install.ps1` with `$env:VOW_TOOLS = 1` ([`apps/README.md`](apps/README.md)). Most print what the program that they are like prints. `vps`
+  shows the processes of a Linux machine, and `vproto` writes Vow for the messages of `.proto` files.
 - On 30 MB of records jq takes 4.3 to 33 times as long as `vjq` ([measured](apps/vjq/README.md)).
 - Documents: [`docs/COOKBOOK.md`](docs/COOKBOOK.md) with tasks as complete programs that the tests run, [`docs/TRUST.md`](docs/TRUST.md) on what has to be
   right for a proof to mean something, and shorter documents than in 0.1.0.
 - The site has a new start page, a search, programs that can be changed and run in their place, and a playground with more examples.
 - `agents.txt` on the site leads an agent from nothing to a program that runs. `bench/agents` measures the texts for agents.
-- A release archive and a native target for Macs with an Intel processor.
+- Release archives for Macs with an Intel processor and for Windows on x86-64 (`vow-x86_64-pc-windows-msvc.tar.gz`), which
+  `irm https://raw.githubusercontent.com/xnetcat/vow/main/install.ps1 | iex` installs.
 
 ## 0.1.0 (25 December 2026)
 
