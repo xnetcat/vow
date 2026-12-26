@@ -336,6 +336,7 @@ pub(crate) fn declare(
             ends: Ends::Unsaid,
             body,
             export: false,
+            compile: false,
             needs: Vec::new(),
             constant: false,
             span,

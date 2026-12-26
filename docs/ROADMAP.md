@@ -63,7 +63,8 @@ links. The order within a part is not a schedule. Times compared with other lang
 ## Safety
 
 - **A test is no fact.** `a + b` that may not fit ends the program, but `auto` does not know after it that the sum did fit: say so with
-  `if i64.add_fits(a, b)`. A loop that counts something without a bound keeps its test in each round.
+  `if i64.add_fits(a, b)`. A loop that adds up numbers which may be anything keeps its test in each round, and so does a sum of values that were read
+  from an array, also where the program never puts a large one there.
 - **A `proc` may loop for ever unless it says `ends`, may deadlock, and recursion without a bound may overflow the stack.** `vow check --ends`,
   `--waits` and `--stack` name what has no reason. Locks and channels of `std/order.vow` cannot be waited for in a circle; `std/chan.vow`, cells and tokens have no order. More than half of the procs of the library have no
   known end: many, most in parsers (Markdown, HTTP, SQL, YAML, XML), have a loop without a measure or call themselves, and others call these. Freeing a channel is among them, so no program with channels ends by proof, and nothing says that a

@@ -61,6 +61,7 @@ pub const E_NO_STATEMENT: &str = "E4110";
 
 pub const E_ENDS: &str = "E2706";
 pub const E_ROUNDS: &str = "E2707";
+pub const E_COMPILE: &str = "E2721";
 
 /// Every code with a one-line meaning.
 pub const ALL: &[(&str, &str)] = &[
@@ -121,4 +122,5 @@ pub const ALL: &[(&str, &str)] = &[
     (E_NO_STATEMENT, "a declaration that was checked is not in the file, or one in the file was not checked"),
     (E_ENDS, "second checker: a proc that is said to end, or to go on only in loops with `forever`, and has a place that may not"),
     (E_ROUNDS, "second checker: a `continue` where the measure of the loop is not shown to get smaller"),
+    (E_COMPILE, "a `compile fn` whose statement does not say that one function is another of the same type"),
 ];

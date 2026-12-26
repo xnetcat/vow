@@ -239,7 +239,7 @@ where
 
     /// Whether `f` is what the member stands for.
     pub(crate) fn made(&mut self, f: &FnDecl, made: &Made<'p, 's>) -> Said {
-        if f.constant || f.kind != FnKind::Total || f.export {
+        if f.constant || f.kind != FnKind::Total || f.export || f.compile {
             return Err("the kind of the declaration".into());
         }
         let (Made::Member(full) | Made::Default(full) | Made::Instance(full, _)) = made;

@@ -93,6 +93,7 @@ pub fn words(view: &View) -> Vec<Word> {
             {
                 Kind::Keyword
             }
+            Tok::Ident(w) if w == "compile" && names.tokens.get(i + 1).map(|n| &n.tok) == Some(&Tok::Fn) => Kind::Keyword,
             Tok::Ident(w) if w == "bench" && matches!(names.tokens.get(i + 1).map(|n| &n.tok), Some(Tok::Str(_))) => Kind::Keyword,
             Tok::Ident(w) if w == "par" && next(&Tok::Let) => Kind::Keyword,
             Tok::Ident(w) if w == "spawn" && matches!(names.tokens.get(i + 1).map(|n| &n.tok), Some(Tok::Ident(_))) => Kind::Keyword,

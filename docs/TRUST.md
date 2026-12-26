@@ -32,6 +32,14 @@ Also trusted:
 - Not the allocation of registers for x86-64 and ARM64, on Linux, macOS and Windows alike: [a separate check](internals/validate.md), which runs in all builds [but these](internals/validate.md#the-check-of-the-machine-code), follows the finished machine code and refuses it if a
   value is not where it is needed, a call destroys a register that is still in use, or a jump goes elsewhere. It does not check what an instruction computes, nor the
   passes before.
+- That no vector, string or `Bytes` has more than 2^40 elements. The allocator gives no block above 2^40 bytes, and each element takes one or more. The laws of
+  the library do not say it: `vec.push_is` allows a length up to the largest `i64`. The code generators use it to tell which sums of lengths fit. The interpreter in the tests looks at each length
+  that is read.
+- That a sum has no test where the intervals say that it fits (`crates/backend/src/range.rs`), and that a loop has none behind the test that puts its first
+  numbers below a power of two (`range/room.rs`). A mistake there gives a wrong number, or an index that was proved for another one. `crates/backend/tests/room.rs` compares
+  such loops with the interpreter, with numbers that start at the edge.
+- Which function runs instead of which, after `compile fn` ([Language](LANGUAGE.md#515-a-function-that-runs-as-another)): both checkers accept the proof and compare
+  the types, and the lowering reads the two names from the statement that they checked.
 - In a program for Windows, `system.rt` in `crates/backend/src/x86win`: 4,700 lines that do there what the kernel does on Linux.
 - In a program that calls C ([FFI](FFI.md)): each `extern "C"` declaration, which `vow check` lists, and the C library itself. A program with `--window` calls C, too: the declarations are those of
   the library, and `vow check --window` lists them. (That the program calls C as the

@@ -812,6 +812,33 @@ Twenty times one document of 2.2 to 2.6 MB, against `serde_json` 1 with its `Val
 CSV ten times takes 670 (730 before), and 3407 with the module `csv` of Python, which is written in C.
 `maps` was level with C before and is as it was. [`docs/VECTORS.md`](../docs/VECTORS.md#what-it-brings) has the regular expressions.
 
+## Sums without a test, 27 December 2026
+
+Since version 0.2.0 a sum that is not proved to fit stops the program when it does not. With `overflow wrap` in `vow.pkg` the same sources take
+what they took on 25 December, so all of the difference was these tests: most of it because a loop with one is no loop of vectors. The table has
+the same sources by the compiler of 26 December and by this one ([how](../docs/internals/speed.md)), in millions of instructions, which hardly depend on
+what else the machine does, and the least cycles of one to three runs, which do: differences below a tenth mean nothing there.
+
+| App | 25 December | 26 December | now | | cycles, 26 December | now |
+|---|---:|---:|---:|---:|---:|---:|
+| wc, tuned | 89 | 2369 | 89 | -96% | 965 | 20 |
+| sieve, tuned | 115 | 462 | 116 | -75% | 121 | 47 |
+| deque | | 3878 | 3598 | -7.2% | 1506 | 1495 |
+| regex | | 4173 | 3886 | -6.9% | 1363 | 1404 |
+| gzip | | 4862 | 4535 | -6.7% | 2442 | 2572 |
+| ordmap | | 2422 | 2333 | -3.6% | 10516 | 10876 |
+| bigint | | 3651 | 3539 | -3.1% | 1031 | 959 |
+| wordcount | 533 | 548 | 535 | -2.4% | 409 | 201 |
+| blur, tuned | | 249 | 243 | -2.1% | 61 | 58 |
+| json | 1724 | 1766 | 1737 | -1.7% | 548 | 524 |
+| maps | | 563 | 569 | +1.1% | 1294 | 976 |
+| wordcount, tuned | 352 | 371 | 377 | +1.6% | 128 | 194 |
+| wc | 2202 | 2726 | 2726 | 0% | 633 | 652 |
+| editdist | 1699 | 1998 | 1998 | 0% | 722 | 722 |
+
+The other 24 are within 1.5% of what they were. `wc` and `editdist` keep their tests: they add up numbers that come from an array or from the round before,
+and nothing says how large those are.
+
 ## Machine
 
 AMD EPYC (virtual, 12 logical CPUs, 8 MiB L3), Linux 6.8. clang 18.1.3, gcc 13.3.0, rustc

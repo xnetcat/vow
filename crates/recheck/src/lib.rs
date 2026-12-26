@@ -74,6 +74,7 @@
 
 mod check;
 pub mod codes;
+mod compile;
 mod computed;
 mod ends;
 mod env;
@@ -748,7 +749,13 @@ impl Core {
             Kind::Fn { arity, body: None, rec_arg: None, constant: false, member: f.member.clone() }
         };
         self.globals.insert(f.name.clone(), Global { ty: pis(&f.params, false, f.ret.clone()), kind, lends: f.lends.clone() });
-        let r = self.check_fn_body(f, is_proc, &[f], &[f]).and_then(|found| own::check(&self.globals, f).map(|()| found));
+        let r = self.check_fn_body(f, is_proc, &[f], &[f]).and_then(|found| {
+            own::check(&self.globals, f)?;
+            if f.compile {
+                compile::check(&self.globals, &self.checker(f.span, false).m, f)?;
+            }
+            Ok(found)
+        });
         let (rec_arg, lemma) = match r {
             Ok(x) => x,
             Err(e) => {

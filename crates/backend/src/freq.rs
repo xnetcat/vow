@@ -15,6 +15,9 @@ const MAX_DEPTH: u32 = 7;
 const RARE: f64 = 1.0 / 8.0;
 /// The same for making room in a container: the loops there run many times.
 const ROOM: f64 = 1.0 / 64.0;
+/// The most blocks that make room. Behind a branch with more of them is what a program does, and somewhere in it memory and
+/// a loop: in `regex` that was the body of the loop around everything.
+const MAX_ROOM: u32 = 128;
 /// How often the turns of a loop, or some of them, are not for its kernel (`vector.rs`).
 const REST: f64 = 1.0 / 32.0;
 /// How often a branch goes to a block marked `rare` (`vector.rs`) from one that is not.
@@ -142,7 +145,11 @@ impl Flow<'_> {
         let copies = |to: B| {
             let d = self.below[to as usize];
             let after = |p: B| self.cfg.dominates(to, p) || next.iter().any(|n| *n != to && self.cfg.dominates(*n, p));
-            d.loops > depth && d.grows <= depth && d.first < d.last && !self.cfg.preds[to as usize].iter().any(|p| *p != b && after(*p))
+            d.size <= MAX_ROOM
+                && d.loops > depth
+                && d.grows <= depth
+                && d.first < d.last
+                && !self.cfg.preds[to as usize].iter().any(|p| *p != b && after(*p))
         };
         let (stay, plain) = (next.iter().any(|t| !leaves(*t)), next.iter().any(|t| !copies(*t)));
         // A test in front of a loop asks whether there is anything to do.
@@ -186,11 +193,13 @@ struct Below {
     /// count, as where the result of a search is copied.
     grows: u32,
     first: u32,
+    /// How many blocks there are.
+    size: u32,
 }
 
 /// [`Below`] for each block.
 fn below(f: &Fun, cfg: &Cfg, asks: &[Asks]) -> Vec<Below> {
-    let mut below: Vec<Below> = cfg.depth.iter().map(|d| Below { loops: *d, last: 0, grows: NONE, first: NONE }).collect();
+    let mut below: Vec<Below> = cfg.depth.iter().map(|d| Below { loops: *d, last: 0, grows: NONE, first: NONE, size: 1 }).collect();
     // Each block comes after those that it dominates.
     for (at, &b) in cfg.rpo.iter().enumerate().rev() {
         let d = &mut below[b as usize];
@@ -210,7 +219,13 @@ fn below(f: &Fun, cfg: &Cfg, asks: &[Asks]) -> Vec<Below> {
             break;
         }
         let up = &mut below[cfg.idom[b as usize] as usize];
-        *up = Below { loops: up.loops.max(d.loops), last: up.last.max(d.last), grows: up.grows.min(d.grows), first: up.first.min(d.first) };
+        *up = Below {
+            loops: up.loops.max(d.loops),
+            last: up.last.max(d.last),
+            grows: up.grows.min(d.grows),
+            first: up.first.min(d.first),
+            size: up.size + d.size,
+        };
     }
     below
 }
@@ -334,6 +349,14 @@ mod tests {
         // It is not when the loop comes first, as in a search whose result is copied.
         let freq = of(vec![branch(Cc::L, 7, 5, 1), jump(2), branch(Cc::L, 7, 3, 4), jump(2), jump(5), ret()], Some(4));
         assert!(freq[1] * 4 > freq[0], "{freq:?}");
+        // Nor where there is much more to do than that.
+        let much = |n: B| {
+            let mut all = push();
+            all[1] = jump(5);
+            all.extend((0..n).map(|k| jump(if k + 1 == n { 2 } else { 6 + k })));
+            of(all, Some(1))
+        };
+        assert!(much(10)[1] * 32 < 4096 && much(MAX_ROOM)[1] * 4 > 4096);
         // The same without asking for memory is any loop behind a test.
         let freq = of(push(), None);
         assert!(freq[1] * 4 > freq[0], "{freq:?}");

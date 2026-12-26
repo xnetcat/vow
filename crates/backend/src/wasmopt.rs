@@ -961,7 +961,7 @@ impl Select<'_> {
                     Elem::I16 => op::I64_LOAD16_S,
                     Elem::I32 => op::I64_LOAD32_S,
                     Elem::F32 => op::F32_LOAD,
-                    Elem::U8 | Elem::Word | Elem::Pair | Elem::Shared | Elem::Quad => {
+                    Elem::U8 | Elem::Word | Elem::Pair | Elem::Shared | Elem::Quad | Elem::Length => {
                         unreachable!("an `Inst::Load`, a pair or a `Routine`")
                     }
                 };
@@ -973,7 +973,7 @@ impl Select<'_> {
                     Elem::I16 => op::I64_STORE16,
                     Elem::I32 => op::I64_STORE32,
                     Elem::F32 => op::F32_STORE,
-                    Elem::U8 | Elem::Word | Elem::Pair | Elem::Shared | Elem::Quad => {
+                    Elem::U8 | Elem::Word | Elem::Pair | Elem::Shared | Elem::Quad | Elem::Length => {
                         unreachable!("an `Inst::Store`, a pair or a `Routine`")
                     }
                 };

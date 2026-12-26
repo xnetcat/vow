@@ -95,7 +95,7 @@ derive       := "derive" "(" path,+ ")"
 option       := "@" path ("(" expr,* ")")?                    for a word of `derive`, 5.8; also behind the type of a param of a ctor
 ctor         := IDENT ("(" param,+ ")")? option* ("where" condition)?
 sort         := "Type" ("(" INT ")")? | "Own"
-fn_decl      := "export"? "fn" path "(" param,* ")" "->" lent? expr where? ("decreases" expr)? block
+fn_decl      := ("export" | "compile")? "fn" path "(" param,* ")" "->" lent? expr where? ("decreases" expr)? block
               | "export"? "proc" path "(" param,* ")" ("->" lent? expr)? where? ("needs" need,+)? ends? block
 ends         := "ends" ("by" expr)? | "forever"      whether a proc ends, 5.12
 const_decl   := "const" path ":" expr "=" (expr | "[" expr,* "]") ";"      the value of a constant, 3.7
@@ -125,7 +125,7 @@ path         := IDENT ("." IDENT)*
 Only a `proc` may leave out its result type, and `decreases` is allowed on a `fn` only. `ref` is allowed on a parameter of a `fn`, `proc`, `extern`
 or `builtin`, of a lambda and of a function type, and on a loop variable (7.5), not on a constructor field.
 `builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service`, `interface`, `instance`, `law`, `const`, `needs`, `bench`,
-`ends`, `by` and `forever` are words with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, `where` in 3.7,
+`compile`, `ends`, `by` and `forever` are words with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, `where` in 3.7,
 `ends` in 5.12, an interface in 5.14, `bench` in chapter 10.
 
 ### 3.2 Expressions
@@ -1556,6 +1556,38 @@ proc main() {
 ```
 
 `interface`, `instance` and `law` are words only before a name at these places. `E1128` says that a type has no instance, and where to write it.
+
+### 5.15 A function that runs as another
+
+The function that is easy to prove something about is often not the one that is fast. `compile` before a lemma that says that two functions are
+equal makes programs run the second one:
+
+```vow
+fn sum(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { sum(n - 1) + n } }
+
+fn sum.onto(n: i64, acc: i64) -> i64 decreases n { if n <= 0 { acc } else { sum.onto(n - 1, acc + n) } }
+fn sum.onto_is(n: i64, acc: i64) -> Eq(i64, sum.onto(n, acc), sum(n) + acc) { auto }
+
+fn sum.fast(n: i64) -> i64 { sum.onto(n, 0) }
+compile fn sum.fast_is(n: i64) -> Eq(i64, sum(n), sum.fast(n)) { auto }
+
+// prints: 50000005000000
+proc main() { print_line(sum(10_000_000)); }
+```
+
+Without `compile` this program would need a place on the stack for each of the ten million calls. With it `main` calls `sum.fast`.
+
+- The statement has to be `Eq(T, f(a, b), g(a, b))`, where `a, b` are all parameters of the lemma in their order, without conditions. `f` and `g`
+  are `fn`s with a body and have the same type, with `ghost` and `ref` at the same places. Anything else is `E2720`.
+- The lemma is checked like every other. A proof that is missing or wrong is the error that it always is, and then there is no program.
+- Proofs, types and `ghost` values keep seeing `f`. Nothing gets easier or harder to prove by it.
+- It holds for the whole program, in every file, also where `f` is given to a function or is an `export`. The lemma can stand in any file that the program
+  imports.
+- One `f` can have one such lemma. A second one is `E3070`. If `g` has one, too, the last function in the row is called.
+- `g` must not call `f` while it runs, itself or through others: that call would be one of `g` again. This is `E3070`. The types, proofs and `ghost` values of
+  `g`, such as the invariant of a loop, may name `f`.
+- For a proof `+` is the sum that wraps around (5.13). So `g` has to give the same number also where a sum does not fit, and a program stops where a sum of `g`
+  does not fit, not where one of `f` would. A formula such as `n * (n + 1) / 2` is not equal to `sum(n)` for a large `n`, and the compiler says so.
 
 ## 6. Terms and typing
 
@@ -3246,6 +3278,8 @@ code is missing here):
 | `E2708` | An `order.run`, or a shape of threads such as `order.pool`, that a thread may reach while it has a turn of `std/order.vow` |
 | `E2709` | A turn, a lock or an end of a channel of `std/order.vow` that a program makes or takes apart itself, or another part of that file that THREADS.md 4 does not name |
 | `E2710` | A turn of `order.run`, or an end of a channel with one in it, that is given to another thread or kept |
+| `E2720` | A `compile fn` whose statement is not `Eq(T, f(x), g(x))` for two functions of the same type (5.15) |
+| `E2721` | The second checker: a `compile fn` whose statement does not say that one function is another of the same type |
 | `E3001` | The program has no `main`; only a WebAssembly module may have `export`s alone |
 | `E3002` | `main` is not `proc main() -> i64` |
 | `E3003` | A function used at run time other than by passing it as an argument and calling it |
@@ -3266,6 +3300,7 @@ code is missing here):
 | `E3057` | An `export` function with a name that belongs to the runtime (`vow.*`) |
 | `E3058` | A program without the exports `page.start`, `page.step` and `page.stop`, or with ones that do not fit together, built with `--target web` |
 | `E3060` | A page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait |
+| `E3070` | Two `compile fn`s for one function, or one whose second function needs the first while it runs (5.15) |
 | `E3900` | Something that the target does not have: an `extern proc` in a native program, an `extern "C" proc` in WebAssembly, a socket or thread for WASI, the outside world in a component |
 | `E3999` | Lowering produced an invalid program (a compiler bug) |
 | `E4001` | An import cycle |

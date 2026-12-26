@@ -175,12 +175,14 @@ pub(crate) fn mem(elem: Elem, class: Class, load: bool) -> Mem {
         }
         (Elem::F32, _) => Mem::S,
         // Every `ldr` and `str` of 64 bits at a multiple of 8 is whole, and more is not needed.
-        (Elem::Word | Elem::Shared, Class::Int) => Mem::X,
+        (Elem::Word | Elem::Shared | Elem::Length, Class::Int) => Mem::X,
         (Elem::Word, Class::Float) => Mem::D,
         // At any address: this needs no multiple of 16.
         (Elem::Pair, _) => Mem::Q,
         (Elem::Quad, _) => unreachable!("`simd::lanewise::lower` makes halves"),
-        (Elem::Word, Class::Pair | Class::Quad) | (Elem::Shared, _) => unreachable!("one number, and a shared one is an integer"),
+        (Elem::Word, Class::Pair | Class::Quad) | (Elem::Shared | Elem::Length, _) => {
+            unreachable!("one number, and a shared one is an integer")
+        }
     }
 }
 

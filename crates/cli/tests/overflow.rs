@@ -342,6 +342,19 @@ proc main() {
     assert_eq!((out.stdout.as_str(), out.status), (want, Some(0)), "{}", out.stderr);
 }
 
+/// No block of memory is so large that the lengths of two vectors do not fit together. An array of elements that take no room
+/// can have any length.
+#[test]
+fn lengths_of_arrays_of_nothing() {
+    let n = "5_000_000_000_000_000_000";
+    let main = format!(
+        "type One {{ one }}\nproc main() {{\n  let a = Array.new(One, {n}, One.one);\n  let n = Array.len(One, {n}, a);\n  Array.drop(One, {n}, a);\n  print_line(n);\n  print_line(n + n);\n}}\n"
+    );
+    let out = everywhere(&files("overflow-lengths", &[("main.vow", &main)]));
+    assert_eq!((out.stdout.as_str(), out.status), ("5000000000000000000\n", Some(134)), "{}", out.stderr);
+    assert!(out.stderr.contains("main.vow:7:14: the sum does not fit into an `i64`"), "{}", out.stderr);
+}
+
 /// The value of a constant is part of its statement, which is read from the text a second time: with a proof or a test in it, it
 /// is still what the file says.
 #[test]
