@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.1 (26 December 2026)
+
+Two repairs. Nothing has to be changed in a program from 0.2.0.
+
+- SQLite with a write-ahead log (Linux and macOS): what Vow commits is no longer lost, and the database no longer gives an I/O error, when
+  another program that uses the C library was killed right before and the system has not yet taken away all of its locks. Vow waits for
+  them now, as `pragma busy_timeout` says. The time between the two locks is very short, so this was rare. Programs that use
+  `std/sqlite.vow` have to be built again.
+- On Windows, about one `vow` command in a thousand never ended on a busy machine, after it had done and printed everything: Windows
+  killed its second thread while that held a lock, and the first one waited for the lock. The second thread now ends first.
+
 ## 0.2.0 (26 December 2026)
 
 ### What has to be changed in a program from 0.1.0
