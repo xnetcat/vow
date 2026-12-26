@@ -919,8 +919,11 @@ mod tests {
     /// The first parts of the names that the module `file` may declare (LANGUAGE.md 4.2): `X` for `X.vow` and `D/X.vow`, and
     /// also `D` when `D/X.vow` is a part of the module `D.vow`.
     fn own_prefixes(file: &str) -> Vec<&str> {
-        // Another `ui/dom.vow`, with the same names, for a page in a window.
-        let mut out = vec![if file == "ui/window.vow" { "dom" } else { crate::module_name(file) }];
+        let mut out = vec![crate::module_name(file)];
+        if file == "ui/window.vow" {
+            // It is another `ui/dom.vow`, too, with the same names, for a page in a window.
+            out.push("dom");
+        }
         if let Some((dir, _)) = file.split_once('/') {
             if crate::STD_MODULES.iter().any(|(f, _)| f.strip_suffix(".vow") == Some(dir)) {
                 out.push(dir);

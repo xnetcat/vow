@@ -451,8 +451,8 @@ impl World {
                 let b = &mut memory[at(2)..][..vow_ir::LOCK_BYTES as usize];
                 let word = |i: usize| i64::from_le_bytes(b[i..][..8].try_into().unwrap());
                 let kind = word(0) as u16;
-                let (file, from, to) = self.lock_range(open, (word(0) >> 16) as u16, word(8), word(16), word(24))?;
-                if kind > 1 {
+                let (file, from, to) = self.lock_range(open, (word(0) >> 16) as u16, word(8), word(16))?;
+                if kind > 1 || word(24) as i32 != 0 {
                     return Err(EINVAL);
                 }
                 let found = self.locks.iter().find(|l| l.open != open && l.meets(file, from, to) && (kind == 1 || l.write));
@@ -909,7 +909,7 @@ impl World {
     }
 
     /// The file that `open` is, and the first and the last byte that a `struct flock` means: `len` from `start` on, all if `len` is 0.
-    fn lock_range(&self, open: usize, whence: u16, start: i64, len: i64, pid: i64) -> Result<(usize, i64, i64), i64> {
+    fn lock_range(&self, open: usize, whence: u16, start: i64, len: i64) -> Result<(usize, i64, i64), i64> {
         let Kind::File { file, at, .. } = self.open[open] else { return Err(EBADF) };
         let base = match whence {
             0 => 0,
@@ -923,21 +923,22 @@ impl World {
             1.. => (from, from.checked_add(len - 1).ok_or(EOVERFLOW)?),
             _ => (from.checked_add(len).filter(|f| *f >= 0).ok_or(EINVAL)?, from - 1),
         };
-        if pid as i32 != 0 {
-            return Err(EINVAL);
-        }
         Ok((file, from, to))
     }
 
     /// `F_OFD_SETLK`: `open` has the lock on these bytes afterwards.
     fn lock(&mut self, open: usize, kind: u16, whence: u16, start: i64, len: i64, pid: i64) -> Result<i64, i64> {
-        let (file, from, to) = self.lock_range(open, whence, start, len, pid)?;
+        let (file, from, to) = self.lock_range(open, whence, start, len)?;
         let Kind::File { read, write, .. } = self.open[open] else { return Err(EBADF) };
         if kind > 2 {
             return Err(EINVAL);
         }
         if kind == 0 && !read || kind == 1 && !write {
             return Err(EBADF);
+        }
+        // Linux looks at this last.
+        if pid as i32 != 0 {
+            return Err(EINVAL);
         }
         if kind < 2 && self.locks.iter().any(|l| l.open != open && l.meets(file, from, to) && (kind == 1 || l.write)) {
             return Err(EAGAIN);

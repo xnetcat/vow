@@ -275,7 +275,7 @@ fn locks_in_the_world_and_on_linux_agree() {
         }
         s.program(int(0))
     };
-    let seeds: Vec<u64> = (0..100).collect();
+    let seeds: Vec<u64> = (0..1000).collect();
     parallel(&seeds, |seed| {
         let p = locks(&mut Rng(*seed));
         let (said, ..) = interp(&p, |_| {});
