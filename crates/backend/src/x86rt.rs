@@ -258,7 +258,7 @@ pub(crate) fn emit_runtime(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place
         if let Some(t) = threads {
             x86par::emit_output(asm, t, rt);
         }
-        emit_output(asm, rt);
+        emit_output(asm, rt, uses.holds());
     }
     if uses.print_i64 {
         asm.bind(rt.print_i64);
@@ -284,7 +284,7 @@ pub(crate) fn emit_runtime(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place
 
 /// `flush` and `out`; see the module documentation. Both keep `rbx`, `rbp`, `rsp` and
 /// `r12`-`r15`.
-fn emit_output(asm: &mut Asm, rt: &Labels) {
+fn emit_output(asm: &mut Asm, rt: &Labels, holds: bool) {
     // write_all(rsi = bytes, rdx = how many > 0). Uses no stack.
     let write_all = asm.label();
     let (error, wait, gone) = (asm.label(), asm.label(), asm.label());
@@ -323,6 +323,9 @@ fn emit_output(asm: &mut Asm, rt: &Labels) {
     asm.jcc(CC_E, gone);
     crate::x86opt::emit_complain(asm, b"cannot write to standard output\n");
     asm.bind(gone);
+    if holds {
+        asm.call(rt.release);
+    }
     mov_r_imm(asm, RDI, 1, false);
     emit_exit(asm);
 

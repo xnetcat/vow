@@ -949,6 +949,9 @@ impl Runtime {
         }
         self.complain(asm, b"cannot write to standard output\n");
         asm.bind(gone);
+        if self.uses.holds() {
+            asm.call(self.labels.release);
+        }
         asm.mov_imm(0, 1);
         self.exit(asm);
 

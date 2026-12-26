@@ -15,8 +15,8 @@ const PIPE: u64 = 648;
 const EAGAIN: u64 = 11;
 const EBUSY: i64 = 16;
 const EINVAL: i64 = 22;
-/// What [`every_file`] needs: a `struct proc_bsdinfo` of macOS.
-const FILES_ROOM: i64 = 144;
+/// What [`every_file`] needs: a `struct proc_bsdinfo` of macOS, and the beginning of `/proc/self/status`, up to its `FDSize`.
+const FILES_ROOM: i64 = 528;
 /// SIGHUP, SIGINT, SIGQUIT and SIGTERM, on both systems.
 pub(crate) const SIGNALS: [i64; 4] = [1, 2, 3, 15];
 /// The same on both systems and all processors.
@@ -107,12 +107,51 @@ fn close_later(rt: &mut Runtime, asm: &mut Asm, file: To) {
 }
 
 /// Closes all files from 3 on (`close_range` with these flags) or, on macOS and an older Linux, does `one` with each number in `r`
-/// that this process may have. The [`FILES_ROOM`] bytes at `room` are free.
+/// for which this process has room. The [`FILES_ROOM`] bytes at `room` are free.
 fn every_file(rt: &mut Runtime, asm: &mut Asm, flags: i64, r: u8, room: i64, one: impl FnOnce(&mut Runtime, &mut Asm)) {
     let [done, next, known] = std::array::from_fn(|_| asm.label());
     if rt.linux() {
         call(rt, asm, 436, "", &[N(3), N(0xFFFF_FFFF), N(flags)]);
         asm.jump_zero(0, done);
+        // How large the table of the files is. The limit may be lower: it says what can be opened from now on.
+        let [name, find, digit, limit] = std::array::from_fn(|_| asm.label());
+        asm.mov_imm(0, -100); // AT_FDCWD
+        asm.address(1, name);
+        asm.mov_imm(2, 0x80000);
+        call(rt, asm, 56, "", &[]); // openat
+        asm.jump_bit(true, 0, 63, limit);
+        asm.put(mov(r, 0));
+        call(rt, asm, 63, "", &[R(r), A(room), N(FILES_ROOM - 16)]); // read
+        asm.put(store(Mem::X, 0, SP, room + FILES_ROOM - 8));
+        call(rt, asm, 57, "", &[R(r)]);
+        asm.put(load(Mem::X, 12, SP, room + FILES_ROOM - 8));
+        asm.add_imm(12, 12, -16); // the last place to look at
+        asm.add_imm(10, SP, room);
+        asm.mov_imm(11, i64::from_le_bytes(*b"\nFDSize:"));
+        asm.mov_imm(9, -1);
+        asm.bind(find);
+        asm.add_imm(9, 9, 1);
+        asm.put(a64::cmp(9, 12));
+        asm.jump_if(Cc::Gt, limit);
+        asm.put(access_at(true, Mem::X, 13, 10, 9, false));
+        asm.put(a64::cmp(13, 11));
+        asm.jump_if(Cc::Ne, find);
+        asm.put(a64::add(10, 10, 9));
+        asm.add_imm(10, 10, 9);
+        asm.mov_imm(r, 0);
+        asm.mov_imm(12, 10);
+        asm.bind(digit);
+        asm.put(load(Mem::B, 9, 10, 0));
+        asm.add_imm(9, 9, -i64::from(b'0'));
+        asm.put(a64::cmp_imm(9, 10));
+        asm.jump_if(Cc::Hs, known);
+        asm.put(a64::madd(false, r, r, 12, 9));
+        asm.add_imm(10, 10, 1);
+        asm.jump(digit);
+        asm.bind(name);
+        asm.bytes(b"/proc/self/status\0");
+        asm.align(4);
+        asm.bind(limit);
         call(rt, asm, 163, "", &[N(7), A(room)]); // getrlimit: RLIMIT_NOFILE
         asm.put(load(Mem::X, r, SP, room));
         // What a kernel allows if nobody has told it otherwise. A limit of a thousand million would take a minute.
@@ -177,9 +216,9 @@ pub(crate) fn emit_spawn(rt: &mut Runtime, asm: &mut Asm) {
     const CHILD: i64 = 40;
     const ZEROS: i64 = 48;
     const PIPES: i64 = 80;
-    const FILES: i64 = 96;
-    const KEPT: i64 = FILES + FILES_ROOM;
-    const FRAME: i64 = KEPT + 64;
+    const KEPT: i64 = 96;
+    const FILES: i64 = KEPT + 64;
+    const FRAME: i64 = FILES + FILES_ROOM;
     let [this, input, output, errors, how, around]: [u8; 6] = [19, 20, 21, 22, 23, 24];
     let [bad, next, done, child, out, fail, fine] = std::array::from_fn(|_| asm.label());
     let mac = !rt.linux();
@@ -456,13 +495,8 @@ pub(crate) fn emit_hold(rt: &mut Runtime, asm: &mut Asm, release: Label) {
     mask(rt, asm, OLD, None);
     call(rt, asm, 57, "_close", &[W(PIPES)]);
     asm.jump_bit(true, waiter, 63, failed);
-    // From here on `Release` works.
     rt.state(asm, 9, WAITER);
     asm.put(a64::store_release(true, waiter, 9));
-    asm.put(load(Mem::W, 10, SP, PIPES + 4));
-    asm.add_imm(10, 10, 1);
-    rt.state(asm, 9, PIPE);
-    asm.put(a64::store_release(true, 10, 9));
     for k in 0..5 {
         back(asm, 9, 10, WAS + 16 * k);
         keep(asm, 9, 10, NEW + 16 * k);
@@ -499,6 +533,11 @@ pub(crate) fn emit_hold(rt: &mut Runtime, asm: &mut Asm, release: Label) {
     asm.bind(send);
     // Into an empty pipe that nobody else has: all at once.
     call(rt, asm, 64, "_write", &[W(PIPES + 4), A(NEW), N(size)]);
+    // From here on `Release` works. Before, one of another thread would have the process end that this terminal needs.
+    asm.put(load(Mem::W, 10, SP, PIPES + 4));
+    asm.add_imm(10, 10, 1);
+    rt.state(asm, 9, PIPE);
+    asm.put(a64::store_release(true, 10, 9));
     asm.jump_bit(false, mode, 63, fine);
     asm.call(release);
     asm.put(mov(0, mode));
@@ -582,17 +621,29 @@ pub(crate) fn emit_hold(rt: &mut Runtime, asm: &mut Asm, release: Label) {
     asm.put(a64::add(come, come, 0));
     asm.jump(wait);
     asm.bind(restore);
-    // A terminal that does not wait may have no room now: up to five seconds.
+    // There may be no room now: up to five seconds. A write that waits for it would keep the terminal as it is, so it is asked first
+    // each time, and one byte always has room then.
     let [again, full, written] = std::array::from_fn(|_| asm.label());
     let [sent, tries] = [from, to];
     asm.mov_imm(sent, 0);
     asm.mov_imm(tries, 50);
     asm.bind(again);
-    asm.put(a64::addsub(true, true, 2, length, sent, Shift::Lsl, 0));
+    asm.put(a64::cmp(sent, length));
     asm.jump_if(Cc::Eq, written);
+    asm.mov_imm(9, 2 | 4 << 32); // { 2, POLLOUT }
+    asm.put(store(Mem::X, 9, SP, PIPES));
+    if linux {
+        asm.mov_imm(9, 100_000_000); // ns
+        keep(asm, ZR, 9, NOW);
+        call(rt, asm, 73, "", &[A(PIPES), N(1), A(NOW), N(0)]); // ppoll
+    } else {
+        call(rt, asm, 0, "_poll", &[A(PIPES), N(1), N(100)]);
+    }
+    asm.jump_zero(0, full);
     asm.add_imm(1, SP, TEXT);
     asm.put(a64::add(1, 1, sent));
     asm.mov_imm(0, 2);
+    asm.mov_imm(2, 1);
     call(rt, asm, 64, "_write", &[]);
     asm.put(addsub_imm(false, true, ZR, 0, EINTR));
     asm.jump_if(Cc::Eq, again);
@@ -604,17 +655,7 @@ pub(crate) fn emit_hold(rt: &mut Runtime, asm: &mut Asm, release: Label) {
     asm.jump(again);
     asm.bind(full);
     asm.add_imm(tries, tries, -1);
-    asm.jump_zero(tries, written);
-    asm.mov_imm(9, 2 | 4 << 32); // { 2, POLLOUT }
-    asm.put(store(Mem::X, 9, SP, PIPES));
-    if linux {
-        asm.mov_imm(9, 100_000_000); // ns
-        keep(asm, ZR, 9, NOW);
-        call(rt, asm, 73, "", &[A(PIPES), N(1), A(NOW), N(0)]); // ppoll
-    } else {
-        call(rt, asm, 0, "_poll", &[A(PIPES), N(1), N(100)]);
-    }
-    asm.jump(again);
+    asm.jump_not_zero(tries, again);
     asm.bind(written);
     // It ended before it sent anything: then nobody else can have set the terminal.
     asm.put(a64::cmp_imm(come, size as u64));
