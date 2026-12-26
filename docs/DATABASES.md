@@ -14,17 +14,10 @@ All of them are written in Vow; no library of C is loaded. `vow guide sqlite` li
 ## A database in a file
 
 ```vow
+import "std/row.vow";
 import "std/sqlite.vow";
 
-type User : Own { user(id: i64, name: Str) } derive (free)
-
-fn User.columns() -> Str { "id integer not null, name text not null" }
-
-proc User.of_row(ref r: sql.Rows, row: i64) -> sql.As(User) {
-  let id = sql.field(r, row, 0, sql.read_int)?;
-  let name = sql.field(r, row, 1, sql.read_str)?;
-  sql.As.ok(User.user(id, name))
-}
+type User : Own { user(id: i64, name: Str) } derive (free, row)
 
 proc work(ref c: sql.Conn) -> sql.Done {
   sql.script(c, "create table if not exists users(id integer primary key, name text not null)")?;
@@ -56,7 +49,7 @@ proc main() -> i64 {
 A value is a `sql.Value`: `null`, `int`, `real`, `text` or `blob`. Values are parameters, `?` or `?1`, and never become part of the text of a
 query. A name that a program chooses, such as that of a table, goes through `sql.quoted`.
 
-A type is a row when it has `T.columns`, `T.to_row` and `T.of_row`, as the first lines of `std/sql.vow` describe. The columns of a query are found by their names,
+A type is a row when it has `T.columns`, `T.to_row` and `T.of_row`. `derive (row)` makes them ([`LIBRARY.md`](LIBRARY.md#stdrowvow)), and the first lines of `std/sql.vow` describe them for those who write them by hand. The columns of a query are found by their names,
 in any order. A missing column, a value of another type and an unexpected `null` are errors with the name of the column.
 
 | Function | What it does |

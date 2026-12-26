@@ -1,0 +1,253 @@
+// `std/row.vow`: a type is a row, and what a cell that does not fit says.
+import "std/io.vow";
+import "std/row.vow";
+import "std/sqlite.vow";
+
+type Level { low, high @rename("HIGH") } derive (row, show, eq)
+
+type Port = i64 where self in 1..65536 derive (row, show, eq)
+
+// Types of the program with functions written by hand: one says what its column is, the other does not.
+type Cents { cents(n: i64) } derive (eq, show)
+
+fn Cents.column_integer() -> Str { "integer" }
+
+fn Cents.to_value(x: Cents) -> sql.Value { sql.of_int(x.n) }
+
+fn Cents.of_value(ref v: sql.Value) -> sql.As(Cents) {
+  let n = sql.read_int(v)?;
+  sql.As.ok(Cents.cents(n))
+}
+
+type Mark { mark(n: i64) } derive (eq, show)
+
+fn Mark.to_value(x: Mark) -> sql.Value { sql.of_int(x.n) }
+
+fn Mark.of_value(ref v: sql.Value) -> sql.As(Mark) {
+  let n = sql.read_int(v)?;
+  sql.As.ok(Mark.mark(n))
+}
+
+type User : Own {
+  user(
+    id: i64 @column("primary key"),
+    name: Str @rename("full_name"),
+    score: option.Option(f64),
+    active: Bool @default(true),
+    level: Level @default(Level.low) @column("check (level <> '{')"),
+    port: option.Option(Port),
+    photo: sql.Blob,
+    nick: option.Owned(Str),
+    more: sql.Value,
+    pay: Cents,
+    mark: option.Option(Mark),
+  )
+    where 0 < id && 0 < Str.len(name),
+} derive (free, show, eq, row)
+
+// Fields with the names of variables and functions of the made code.
+type Odd { row(x: i64, rows: i64, row: i64, v: i64, out: i64, sql: i64) } derive (row, show)
+
+proc sample(id: i64) -> User {
+  User.user(
+    if 0 < id { id } else { 1 }, "Ann", option.Option.some(1.5), false, Level.high, Port.check(80),
+    sql.Blob.blob("\x00a"), option.Owned.some("A"), sql.Value.int(4), Cents.cents(995),
+    option.Option.some(Mark.mark(2))
+  )
+}
+
+// The cell `k` of a good row is `v` instead. What `of_row` says.
+proc with_cell(k: i64, v: sql.Value) -> Str {
+  let u = sample(7);
+  let cells = User.to_row(u);
+  User.free(u);
+  let own = for c in cells with out: vec.Vec(sql.Value) = vec.new(sql.Value) {
+    vec.push(out, if vec.len(out) == k { sql.Value.clone(v) } else { sql.Value.clone(c) })
+  };
+  sql.free_values(cells);
+  sql.Value.free(v);
+  let columns = User.columns();
+  let rows = sql.rows_of(sql.names(columns), own, 1);
+  Str.drop(columns);
+  let r = match User.of_row(rows, 0) {
+    error(why) => why,
+    ok(u) => {
+      let s = $"{u}";
+      User.free(u);
+      s
+    },
+  };
+  sql.Rows.free(rows);
+  r
+}
+
+proc says(k: i64, v: sql.Value, ref want: Str) -> Bool {
+  let s = with_cell(k, v);
+  let r = text.contains(s, want);
+  if !r { io.eprint_line($"{k}: {s}") }
+  Str.drop(s);
+  r
+}
+
+// The columns are one text for whoever computes a type with them, as the check of a query against a schema does: nothing in them is put
+// together when the program runs.
+fn the_columns_are_a_literal() -> Eq(
+  Str, User.columns(),
+  "id integer not null primary key, full_name text not null, score real, active integer, level text check (level <> '{'), port integer, photo blob not null, nick text, more any not null, pay integer not null, mark any",
+) {
+  auto
+}
+
+proc test.the_columns() -> Bool {
+  let s = User.columns();
+  let r = s
+    == "id integer not null primary key, full_name text not null, score real, active integer, level text check (level <> '{'), port integer, photo blob not null, nick text, more any not null, pay integer not null, mark any";
+  Str.drop(s);
+  r
+}
+
+// A row that is written is read again, with the columns in another order, too.
+proc there_and_back(id: i64) -> Bool {
+  let u = sample(id);
+  let cells = User.to_row(u);
+  let columns = User.columns();
+  let turned = for i in 0..vec.len(cells) with out: vec.Vec(sql.Value) = vec.new(sql.Value) {
+    vec.push(out, sql.Value.clone(cells[vec.len(cells) - 1 - i]))
+  };
+  sql.free_values(cells);
+  let other = "mark, pay, more, nick, photo, port, level, active, score, full_name, id";
+  let r = match sql.fit(sql.rows_of(sql.names(other), turned, 1), columns) {
+    error(e) => {
+      sql.Error.free(e);
+      false
+    },
+    ok(rows) => {
+      let r = match User.of_row(rows, 0) {
+        error(why) => {
+          Str.drop(why);
+          false
+        },
+        ok(v) => {
+          let same = User.eq(u, v);
+          User.free(v);
+          same
+        },
+      };
+      sql.Rows.free(rows);
+      r
+    },
+  };
+  Str.drop(other);
+  Str.drop(columns);
+  User.free(u);
+  r
+}
+
+proc test.there_and_back() -> Bool {
+  there_and_back(1) && there_and_back(77) && there_and_back(9223372036854775807)
+}
+
+// The same through a database, whose table has the columns of the type.
+proc kept(ref c: sql.Conn, ref u: User) -> sql.Count {
+  let columns = User.columns();
+  let table = $"create table users({columns})";
+  Str.drop(columns);
+  let made = sql.script(c, table);
+  Str.drop(table);
+  made?;
+  sql.insert(c, "users", User.columns(), User.to_row(u))?;
+  let args = sql.bind(sql.bind(sql.none(), Level.to_value(Level.high)), sql.of_int(995));
+  let all = sql.all(
+    c, "select * from users where level = ? and pay = ?", args, User.columns(), User.of_row,
+    User.free
+  )?;
+  let same = for v in all with n: i64 = 0 { if User.eq(u, v) { n + 1 } else { n } };
+  vec.free_all(all, User.free);
+  sql.Count.ok(same)
+}
+
+proc test.through_a_database() -> Bool {
+  let c = sqlite.memory();
+  let u = sample(7);
+  let r = kept(c, u);
+  User.free(u);
+  sql.close(c);
+  match r {
+    ok(n) => n == 1,
+    error(e) => {
+      let s = sql.message(e);
+      io.eprint_line(Str.clone(s));
+      Str.drop(s);
+      false
+    },
+  }
+}
+
+proc test.a_cell_that_is_null() -> Bool {
+  says(3, sql.Value.null, "some(1.5), true, high") && says(4, sql.Value.null, "false, low")
+    && says(5, sql.Value.null, "high, none") && says(0, sql.Value.null, "id")
+}
+
+proc test.a_cell_that_does_not_fit() -> Bool {
+  says(0, sql.Value.text("x"), "id: ") && says(0, sql.Value.int(0), "this does not hold: 0 < id")
+    && says(1, sql.Value.text(""), "this does not hold: 0 < Str.len(name)")
+    && says(3, sql.Value.int(2), "active: ")
+    && says(4, sql.Value.text("high"), "level: \"high\" is none of low, HIGH")
+    && says(5, sql.Value.int(0), "port: this does not hold")
+    && says(6, sql.Value.text("x"), "photo: ") && says(9, sql.Value.null, "pay: ")
+    && says(10, sql.Value.text("x"), "mark: ")
+}
+
+proc test.names_that_are_in_the_way() -> Bool {
+  let o = Odd.row(1, 2, 3, 4, 5, 6);
+  let cells = Odd.to_row(o);
+  let columns = Odd.columns();
+  let rows = sql.rows_of(sql.names(columns), cells, 1);
+  Str.drop(columns);
+  let r = match Odd.of_row(rows, 0) {
+    ok(p) => p.x == 1 && p.rows == 2 && p.row == 3 && p.v == 4 && p.out == 5 && p.sql == 6,
+    error(why) => {
+      Str.drop(why);
+      false
+    },
+  };
+  sql.Rows.free(rows);
+  r
+}
+
+// A name in a `@default` means what it means outside, not the field that is called like it, and the condition knows the fields.
+const level: i64 = 3;
+
+type Deep {
+  deep(level: i64 @default(1), depth: i64 @default(level), size: i64 @default(4)) where size < 9,
+} derive (row, show)
+
+proc deep_of(cells: vec.Vec(sql.Value)) -> Str {
+  let columns = Deep.columns();
+  let rows = sql.rows_of(sql.names(columns), cells, 1);
+  Str.drop(columns);
+  let r = match Deep.of_row(rows, 0) {
+    error(why) => why,
+    ok(d) => $"{d}",
+  };
+  sql.Rows.free(rows);
+  r
+}
+
+proc test.a_default_is_not_a_field() -> Bool {
+  let a = deep_of(
+    vec.push(
+      vec.push(vec.push(vec.new(sql.Value), sql.Value.int(7)), sql.Value.null), sql.Value.null
+    ),
+  );
+  let b = deep_of(
+    vec.push(
+      vec.push(vec.push(vec.new(sql.Value), sql.Value.int(7)), sql.Value.int(8)), sql.Value.int(9)
+    ),
+  );
+  let r = a == "deep(7, 3, 4)" && b == "this does not hold: size < 9";
+  if !r { io.eprint_line($"{a}, {b}") }
+  Str.drop(a);
+  Str.drop(b);
+  r
+}

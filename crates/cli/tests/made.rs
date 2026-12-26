@@ -456,6 +456,27 @@ fn refusals(word: &str, import: &str, before: &str, cases: &[(&str, &str, &str)]
     assert!(wrong.is_empty(), "{wrong}");
 }
 
+#[test]
+fn what_row_refuses() {
+    let cases = [
+        ("{ a }", "row", ""),
+        ("{ a(x: i64), b }", "row", "a row has the fields of one constructor"),
+        ("{ a(x: i64, ghost h: 0 <= x) }", "row", "a `ghost` field"),
+        (": Own { a(x: i64, name: Str) }", "row", "it has no `free`"),
+        ("(T: Type) { a(x: T) }", "row", "a type with parameters"),
+        ("{ a(x: i64, b: i64 @rename(\"X\")) }", "row", "another column is called `X`"),
+        ("{ a(order: i64) }", "row", "`order` is a word of SQL"),
+        ("{ a(x: i64 @rename(\"x; drop\")) }", "row", "cannot be the name of a column"),
+        ("{ a(x: i64 @rename(\"\")) }", "row", "cannot be the name of a column"),
+        ("{ a(x: Shade) }", "row", "a value of `Shade` is no cell of a row"),
+        ("{ a(x: i64 @column(\"a, b\")) }", "row", "cannot have a comma"),
+        ("{ a(x: i64 @column(\"default {1}\")) }", "row", ""),
+        ("{ a(x: option.Option(i64) @default(3)) }", "row", "a `@default` is never used"),
+        ("{ a, b @rename(\"a\") }", "row", "another choice has the same name"),
+    ];
+    refusals("row", "std/row.vow", "type Shade { red }", &cases);
+}
+
 /// Each mistake in the description of an API is said at its place, when the program is compiled.
 #[test]
 fn what_api_refuses() {
