@@ -498,6 +498,40 @@ fn every_form_that_a_statement_can_have() {
     });
 }
 
+/// The options for `derive` say nothing about the type, and hide nothing of it.
+#[test]
+fn options_are_read_past() {
+    vow_kernel::with_big_stack(|| {
+        let mut c = base();
+        c.add("type C { c(a: i64, b: Bool) where 0 < a, d } type S : Own { s(n: i64) }", false);
+        let mut texts = c.texts.clone();
+        let mut against = |text: &str| {
+            *texts.last_mut().expect("one") = text.to_string();
+            c.against(&texts)
+        };
+        let text = "type C { c(a: i64 @x.name(\"a) where\", (1), -2) @short, b: Bool @default(true),) @hidden @get(\"/{a}\", vec.Vec(C)) where 0 < a, d @x() } \
+                    @version(\"1.0\") derive (show) type S : Own { s(n: i64 @ y) } @z";
+        assert_eq!(against(text), Vec::<String>::new());
+        for (from, to) in [
+            ("b: Bool @", "b: i64 @"),
+            ("a: i64 @", "z: i64 @"),
+            ("where 0 < a", "where 1 < a"),
+            (" where 0 < a", ""),
+            (", d @x()", ""),
+            ("@short, b", "@short, more: i64, b"),
+            (": Own {", "{"),
+            ("s(n: i64 @ y)", "s(n: i64 @ y, m: i64)"),
+        ] {
+            assert!(text.contains(from), "{from}");
+            let found = against(&text.replace(from, to));
+            assert!(found.iter().any(|d| d.starts_with("E4109") || d.starts_with("E4110")), "{from} -> {to}: {found:?}");
+        }
+        // One that is not closed is not read, and never equal.
+        let found = against(&text.replace("@z", "@z(\"a\""));
+        assert!(!found.is_empty());
+    });
+}
+
 /// Whatever a file has in it, reading it ends, and nothing is taken for something else.
 #[test]
 fn strange_texts_are_unread_and_do_no_harm() {
@@ -1210,6 +1244,23 @@ fn bodies_with_every_short_form_are_skipped() {
     s.read(0, "type A = i64 where self in loop\ntype B = i64 where self in 0..2 export fn b(service: i64) -> i64 { 1 }");
     assert_eq!(s.unread().iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["A"]);
     assert!(s.written("B").is_some() && s.written("b").is_some());
+}
+
+/// `bench "name" { .. }` is a proc without parameters whose name is in quotes.
+#[test]
+fn measurements() {
+    let each = "proc bench.each(n: i64) { }\n";
+    let with = |rest: &str| format!("{each}{rest}");
+    let text = with("bench \"one: fn two\" { bench.each(1); }\nfn three() -> i64 { 3 }\n");
+    let changed = [
+        with("bench \"one: fn too\" { bench.each(1); }\nfn three() -> i64 { 3 }\n"),
+        with("fn three() -> i64 { 3 }\n"),
+        with("bench \"one: fn two\" { bench.each(1); }\nbench \"one\" { bench.each(1); }\nfn three() -> i64 { 3 }\n"),
+        // What follows one that is not understood is still read.
+        with("proc four(n: ?) { }\nbench \"one: fn two\" { bench.each(1); }\nfn three() -> Bool { 3 }\n"),
+        with("proc four(n: ?) { }\nbench \"one\" { bench.each(1); }\nfn three() -> i64 { 3 }\n"),
+    ];
+    pairs(&[(&text, &changed.each_ref().map(String::as_str))]);
 }
 
 /// Every form of docs/FFI.md.

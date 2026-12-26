@@ -6,6 +6,7 @@
 //! gives C a value of it. They do not say what the names mean; that is for the checkers.
 //! A file with services has no such bytes: what it adds is source text, which other files copy.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use vow_core::builtins::GlobalKind;
@@ -14,7 +15,7 @@ use vow_core::foreign::{CType, Foreign};
 use crate::derive::{ParamSort, TypeInfo};
 use crate::foreign::Known;
 use crate::implied::{Gives, Implied};
-use crate::Globals;
+use crate::{Globals, Vis, DERIVE_TYPE};
 
 struct Reader<'a>(&'a [u8]);
 
@@ -229,7 +230,7 @@ impl Globals {
     pub fn constants_overlap<'a>(constants: impl IntoIterator<Item = &'a str>) -> bool {
         let mut all: Vec<&str> = constants.into_iter().collect();
         all.sort_unstable();
-        let known: std::collections::HashSet<&str> = all.iter().copied().collect();
+        let known: HashSet<&str> = all.iter().copied().collect();
         // One goes on where another ends: `a.b.c` and `a.b`.
         all.iter().any(|c| c.match_indices('.').skip(1).any(|(n, _)| known.contains(&c[..n])))
     }
@@ -254,6 +255,14 @@ impl Globals {
             self.foreign.remove(&n);
         }
         self.library.remove(&file);
+        self.sees.remove(&file);
+    }
+
+    /// Notes which files the file sees, if a `derive` of the program can be in it: what that makes sees them, too.
+    pub fn sees(&mut self, file: u32, visible: &HashSet<u32>) {
+        if self.visible_kind(DERIVE_TYPE, Vis { file, visible: Some(visible) }).is_some() {
+            self.sees.insert(file, Rc::new(visible.clone()));
+        }
     }
 
     /// The constants of `file`.

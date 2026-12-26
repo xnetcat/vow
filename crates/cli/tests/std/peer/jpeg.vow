@@ -1,0 +1,61 @@
+import "cases.vow";
+import "std/encoding.vow";
+import "std/image.vow";
+import "std/jpeg.vow";
+import "std/option.vow";
+import "std/text.vow";
+
+proc number(ref l: text.List, i: i64) -> i64 {
+  let s = text.nth(l, i, "0");
+  let n = match text.parse_i64(s) {
+    none => 0,
+    some(n) => n,
+  };
+  Str.drop(s);
+  n
+}
+
+// The picture in the file `s`, which is freed, as its size and its bytes.
+proc shown(s: Str, most: i64) -> Str {
+  let r = jpeg.read(s, most);
+  Str.drop(s);
+  match r {
+    ok(p) => {
+      let b = image.bytes(p);
+      let h = encoding.hex(b);
+      Str.drop(b);
+      let r = $"{image.width(p)} {image.height(p)} {h}";
+      Str.drop(h);
+      image.free(p);
+      r
+    },
+    too_large => "large",
+    bad(why) => why,
+  }
+}
+
+// `r`: the picture in the file `a`, if it has `b` pixels or fewer. `f`, `h`: the picture with the bytes `a`, the width, the height
+// and the quality in `b`, written with full or half colours and read again.
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let l = text.split(b, " ");
+  Str.drop(b);
+  let w = number(l, 0);
+  let h = number(l, 1);
+  let quality = number(l, 2);
+  text.drop_list(l);
+  let how = text.byte_at(op, 0);
+  if how == 'r' {
+    shown(a, w)
+  } else {
+    let some(p) = image.of_bytes(w, h, a) else { none => "no picture" };
+    let s = if p.width <= 65535 && p.height <= 65535 {
+      jpeg.write(p, quality, how == 'h')
+    } else {
+      ""
+    };
+    image.free(p);
+    shown(s, 1000000)
+  }
+}
+
+proc main() -> i64 { cases.run(answer) }

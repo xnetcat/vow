@@ -383,6 +383,11 @@ impl CachedEnv {
         &self.env
     }
 
+    /// The cache on disk that it uses, if any.
+    pub fn cache(&self) -> Option<&Cache> {
+        self.cache.as_ref()
+    }
+
     /// Number of declarations taken from the cache so far.
     pub fn reused(&self) -> usize {
         self.reused

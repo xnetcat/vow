@@ -17,6 +17,7 @@ proc main() -> i64 needs Out {
   say(at(v, 1));
   vec.drop(v);
   print_line(Shape.round(2));
+  print_line(Found.word());
   match both(2, 3) {
     ok(b) => {
       let box(n, s) = b;

@@ -8,6 +8,11 @@
 //! The key of a unit ([`Known::key`]) covers all that parsing a file depends on: the text, the compiler, whether the file is
 //! the library's or a package's, and what the files it imports add to the names (`vow_syntax::Globals::part`), directly or
 //! by what they import. Names of other files do not count: they are not visible, and could only change what an error says.
+//!
+//! What a `derive` of the program makes depends on all of the file with its function and on what that imports. So a file with
+//! such a word is parsed in every run, and what the function made belongs to its text. The function itself runs only if its
+//! answer is not known (`crate::derives`), but it costs its steps in every run, so that a program has too many of them with a
+//! cache if it has too many without.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -17,8 +22,10 @@ use vow_cache::{Cache, CachedEnv, Contents, Folder, Is, Unit, Units};
 use vow_core::later::brings;
 use vow_core::sha256::sha256;
 use vow_core::{Decl, Name};
-use vow_syntax::{parse_file_expanding, Derived, Globals, ParseOptions};
+use vow_syntax::{derives_by_function, parse_file_expanding, Derived, Derives, Globals, ParseOptions, DERIVE_MODULE};
 
+use crate::derives::Runner;
+use crate::effects::{made_by, MadeBy};
 use crate::foreign::{assumed, undeclared, Assumed};
 use crate::load::Loaded;
 use crate::remember::COMPILER;
@@ -41,6 +48,10 @@ struct File<'a> {
     root: bool,
     /// What stands for the text: its hash, or the name of a file of the library.
     text_hash: Hash,
+    /// It sees `derive.Data`, so that it may have the function for a `derive`.
+    sees_derive: bool,
+    /// A `derive` of the program can be in it.
+    derives: bool,
 }
 
 /// What is known of a file before anything is checked.
@@ -78,23 +89,44 @@ fn files(loaded: &Loaded) -> Vec<File<'_>> {
     let mut out: Vec<File> = Vec::new();
     for (i, (path, text)) in STD_FILES.iter().enumerate() {
         let text_hash = hash(&[b"library", path.as_bytes()]);
-        out.push(File { number: i as u32, text, library: true, package: None, imports: (0..i).collect(), root: false, text_hash });
+        let imports = (0..i).collect();
+        out.push(File {
+            number: i as u32,
+            text,
+            library: true,
+            package: None,
+            imports,
+            root: false,
+            text_hash,
+            sees_derive: false,
+            derives: false,
+        });
     }
     let mut index: HashMap<u32, usize> = HashMap::new();
+    // Those that see `derive.Data`.
+    let mut sees: HashSet<usize> = HashSet::new();
     for number in &loaded.order {
         let Some(f) = loaded.file(*number) else { continue };
         index.insert(*number, out.len());
         let text_hash = if f.library { hash(&[b"library", f.path.as_bytes()]) } else { hash(&[b"text", f.text.as_bytes()]) };
-        let imports = (0..STD_FILES.len()).chain(f.imports.iter().filter_map(|i| index.get(i).copied())).collect();
+        let imports: Vec<usize> = (0..STD_FILES.len()).chain(f.imports.iter().filter_map(|i| index.get(i).copied())).collect();
+        if (f.library && f.path == DERIVE_MODULE) || imports.iter().any(|i| sees.contains(i)) {
+            sees.insert(out.len());
+        }
+        let sees_derive = sees.contains(&out.len());
+        let derives = sees_derive && derives_by_function(&f.text);
         let root = *number == loaded.first_file;
-        out.push(File { number: *number, text: &f.text, library: f.library, package: f.package.as_ref(), imports, root, text_hash });
+        let (library, package) = (f.library, f.package.as_ref());
+        out.push(File { number: *number, text: &f.text, library, package, imports, root, text_hash, sees_derive, derives });
     }
     out
 }
 
 impl<'a> Names<'a> {
-    fn new(files: &'a [File<'a>]) -> Names<'a> {
-        Names { files, globals: Globals::with_builtins(), there: vec![false; files.len()] }
+    fn new(files: &'a [File<'a>], runner: &Option<Rc<dyn Derives>>) -> Names<'a> {
+        let mut globals = Globals::with_builtins();
+        globals.run_derives_with(runner.clone());
+        Names { files, globals, there: vec![false; files.len()] }
     }
 
     /// All that the file `i` sees, itself left out, in the order of the program.
@@ -115,7 +147,13 @@ impl<'a> Names<'a> {
         for j in &seen {
             if !self.there[*j] {
                 match units(*j) {
-                    Some(part) => self.globals.add_part(self.files[*j].number, &part)?,
+                    Some(part) => {
+                        let number = self.files[*j].number;
+                        self.globals.add_part(number, &part)?;
+                        if self.files[*j].sees_derive {
+                            self.globals.sees(number, &self.visible(&self.seen_by(*j)));
+                        }
+                    }
                     None => drop(self.parse_alone(*j, &self.seen_by(*j))?),
                 }
                 self.there[*j] = true;
@@ -128,10 +166,14 @@ impl<'a> Names<'a> {
         self.parse_alone(i, &seen)
     }
 
+    fn visible(&self, seen: &BTreeSet<usize>) -> HashSet<u32> {
+        seen.iter().map(|j| self.files[*j].number).collect()
+    }
+
     /// Parses the file `i`, which sees `seen`, all of which is there.
     fn parse_alone(&mut self, i: usize, seen: &BTreeSet<usize>) -> Option<(Vec<Decl>, Vec<Derived>)> {
         let f = &self.files[i];
-        let visible: HashSet<u32> = seen.iter().map(|j| self.files[*j].number).collect();
+        let visible = self.visible(seen);
         if i >= STD_FILES.len() {
             self.globals.reserve_prefix(STD_PREFIX);
         }
@@ -193,7 +235,11 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
     let folder = crate::usable(Folder::open(dir)).ok_or(NO_CACHE)?;
     let mut checker = if recheck { CachedEnv::with_recheck(Some(cache)) } else { CachedEnv::new(Some(cache)) };
     let files = files(loaded);
-    let mut names = Names::new(&files);
+    let kept = checker.cache().cloned();
+    let runner = files.iter().any(|f| f.derives).then(|| Runner::of(loaded, || kept)).flatten();
+    let mut names = Names::new(&files, &runner);
+    let mut made_here = MadeBy::new();
+    let mut checking = Checking::default();
 
     // What is known, and the names of what is not.
     let by_checkers = checker.unit_key();
@@ -203,19 +249,30 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
         let before: Vec<u8> = f.imports.iter().flat_map(|j| known[*j].names).collect();
         let package = f.package.map_or(String::new(), |p| format!("{} {}", p.dependency, p.name));
         let kind = [u8::from(f.library), u8::from(f.root), u8::from(f.package.is_some())];
-        let key = hash(&[by_checkers.as_bytes(), COMPILER.as_bytes(), &kind, package.as_bytes(), &f.text_hash, &before]);
+        let mut parsed = None;
+        let mut text = f.text_hash;
+        if f.derives {
+            let (decls, derived) = names.parse(i, &|j| part_of(&known, &units, j)).ok_or(NOT_PARSED)?;
+            made_here.extend(made_by(&derived));
+            let made: Vec<&[u8]> =
+                derived.iter().flat_map(Derived::all).flat_map(|d| [&d.data, &d.word, &d.text]).map(|s| s.as_bytes()).collect();
+            text = hash(&[&text, &hash(&made)]);
+            parsed = Some((decls, derived));
+        }
+        let key = hash(&[by_checkers.as_bytes(), COMPILER.as_bytes(), &kind, package.as_bytes(), &text, &before]);
         let (part, is) = match folder.get(&key, f.number) {
             Some(unit) => {
+                checking.derived(parsed.map_or(Vec::new(), |(_, derived)| derived));
                 units.push(unit);
                 (units[units.len() - 1].part.clone(), State::Unit(units.len() - 1))
             }
             None => {
                 let part = |j: usize| part_of(&known, &units, j);
-                let (decls, derived) = names.parse(i, &part).ok_or(NOT_PARSED)?;
+                let (decls, derived) = parsed.or_else(|| names.parse(i, &part)).ok_or(NOT_PARSED)?;
                 (names.globals.part(f.number), State::Parsed(decls, derived))
             }
         };
-        let own = part.map_or(f.text_hash, |p| sha256(&p));
+        let own = part.map_or(text, |p| sha256(&p));
         known.push(Known { key, names: hash(&[&own, &before]), is });
     }
     let units = Rc::new(Units::new(units).ok_or(TWICE)?);
@@ -226,7 +283,6 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
         return Err("the checkers cannot start with something".into());
     }
 
-    let mut checking = Checking::default();
     // The units of the files that are checked now.
     let mut fresh: Vec<Option<Unit>> = files.iter().map(|_| None).collect();
     let mut taken = vec![None; files.len()];
@@ -306,13 +362,16 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
         const NOT_COMPARED: &str = "a file is not known to say what was checked";
         let of = |(i, f): (usize, &File)| {
             let unit = fresh[i].as_ref().or_else(|| taken[i].map(|u| units.unit(u)))?;
-            Some(compared::Checked { number: f.number, user: !f.library, unit, parsed: fresh[i].is_some() })
+            Some(compared::Checked { number: f.number, user: !f.library, unit, parsed: fresh[i].is_some() || f.derives })
         };
         let all = files.iter().enumerate().map(of);
         let all: Vec<compared::Checked> = all.collect::<Option<_>>().ok_or(NOT_COMPARED)?;
         // With names of its own: here all files are parsed, and one of the library would be told that its names are taken.
         let part = |j: usize| units.unit(taken[j]?).part.clone();
-        let parse = |i: usize| Names::new(&files).parse(i, &part).map(|(_, derived)| derived);
+        let parse = |i: usize| {
+            let (_, derived) = Names::new(&files, &runner).parse(i, &part)?;
+            compared::made(derived.iter()).into_values().next().or(Some(Vec::new()))
+        };
         let derived = compared::made(derived.values());
         said = compared::compare(dir, &sources, &all, &units, checker.env(), derived, parse).ok_or(NOT_COMPARED)?;
     }
@@ -343,6 +402,7 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
         user_decls: crate::UserDecls::new(Box::new(all)),
         packages: packages.into_values().collect(),
         derived: made,
+        made_by: made_here,
         foreign,
         libraries: loaded.ffi.clone(),
         code: None,

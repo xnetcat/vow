@@ -1,0 +1,230 @@
+// A typeface made of lines, for a system without one and for pictures that have to be the same everywhere. `import "std/ui/built.vow";`
+//
+// It has the letters of the languages of Europe that are written with Latin letters, digits and signs. A letter is a path that a pen
+// follows, so every weight is there: a thicker pen. 20 units are the size of the type, y goes down from the top of the capitals, the base line is at 14.
+
+import "std/text.vow";
+import "std/vec.vow";
+import "std/ui/paint.vow";
+
+// For each sign: the sign, how wide it is in tenths, a colon, its path, and `;`.
+fn built.table() -> Str {
+  "A110:M0 14L5.5 0L11 14M1.9 9.2L9.1 9.2;B86:M4.6 6.7L0 6.7M0 0L0 14L4.6 14C7.4 14 8.6 12.5 8.6 10.3C8.6 8.2 7.4 6.7 4.6 6.7C7 6.7 8 5.3 8 3.4C8 1.5 7 0 4.6 0L0 0;C102:M10.2 3C9.2 1.1 7.6 0 5.6 0C2.2 0 0 2.9 0 7C0 11.1 2.2 14 5.6 14C7.6 14 9.2 12.9 10.2 11;D100:M0 0L0 14L4 14C7.9 14 10 11.4 10 7C10 2.6 7.9 0 4 0Z;E76:M7.6 0L0 0L0 14L7.6 14M0 6.8L6.6 6.8;F72:M7.2 0L0 0L0 14M0 6.8L6.2 6.8;G108:M10.4 3C9.4 1.1 7.8 0 5.7 0C2.2 0 0 2.9 0 7C0 11.1 2.2 14 5.7 14C8.8 14 10.8 12 10.8 8.6L10.8 7.6L6.4 7.6;H96:M0 0L0 14M9.6 0L9.6 14M0 6.8L9.6 6.8;I0:M0 0L0 14;J60:M6 0L6 10C6 12.6 5 14 3 14C1.3 14 0.3 13 0 11.4;K90:M0 0L0 14M8.6 0L0 8.4M3.2 5.4L9 14;L70:M0 0L0 14L7 14;M116:M0 14L0 0L5.8 9.6L11.6 0L11.6 14;N98:M0 14L0 0L9.8 14L9.8 0;O116:M5.8 0C9.3 0 11.6 2.9 11.6 7C11.6 11.1 9.3 14 5.8 14C2.3 14 0 11.1 0 7C0 2.9 2.3 0 5.8 0Z;P84:M0 14L0 0L4.4 0C7 0 8.4 1.6 8.4 4C8.4 6.4 7 8 4.4 8L0 8;Q116:M5.8 0C9.3 0 11.6 2.9 11.6 7C11.6 11.1 9.3 14 5.8 14C2.3 14 0 11.1 0 7C0 2.9 2.3 0 5.8 0ZM7.4 10.6L11.2 14.8;R88:M0 14L0 0L4.4 0C7 0 8.4 1.6 8.4 4C8.4 6.4 7 8 4.4 8L0 8M4.8 8L8.8 14;S84:M8 2.8C7.5 1 6.1 0 4.3 0C2 0 0.5 1.4 0.5 3.4C0.5 5.4 2 6.2 4.3 6.8C6.9 7.4 8.4 8.4 8.4 10.5C8.4 12.7 6.7 14 4.3 14C2.1 14 0.5 12.9 0 10.9;T90:M0 0L9 0M4.5 0L4.5 14;U94:M0 0L0 9C0 12.2 1.7 14 4.7 14C7.7 14 9.4 12.2 9.4 9L9.4 0;V104:M0 0L5.2 14L10.4 0;W150:M0 0L3.8 14L7.5 1.5L11.2 14L15 0;X98:M0 0L9.8 14M9.8 0L0 14;Y98:M0 0L4.9 7.4L9.8 0M4.9 7.4L4.9 14;Z88:M0 0L8.8 0L0 14L8.8 14;a72:M7.2 4.6L7.2 14M7.2 9.3C7.2 6.5 5.8 4.6 3.6 4.6C1.4 4.6 0 6.5 0 9.3C0 12.1 1.4 14 3.6 14C5.8 14 7.2 12.1 7.2 9.3;b74:M0 0L0 14M0 9.3C0 6.5 1.4 4.6 3.7 4.6C6 4.6 7.4 6.5 7.4 9.3C7.4 12.1 6 14 3.7 14C1.4 14 0 12.1 0 9.3;c65:M6.5 6.7C5.9 5.3 5 4.6 3.7 4.6C1.4 4.6 0 6.5 0 9.3C0 12.1 1.4 14 3.7 14C5 14 5.9 13.3 6.5 11.9;d72:M7.2 0L7.2 14M7.2 9.3C7.2 6.5 5.8 4.6 3.6 4.6C1.4 4.6 0 6.5 0 9.3C0 12.1 1.4 14 3.6 14C5.8 14 7.2 12.1 7.2 9.3;e72:M0 9.2L7.2 9.2C7.2 6.4 5.8 4.6 3.7 4.6C1.4 4.6 0 6.5 0 9.3C0 12.1 1.5 14 3.8 14C5.3 14 6.4 13.2 7 11.9;f44:M4.6 0.2C2.6 -0.4 1.6 0.7 1.6 2.9L1.6 14M0 4.6L4.4 4.6;g72:M7.2 9.3C7.2 6.5 5.8 4.6 3.6 4.6C1.4 4.6 0 6.5 0 9.3C0 12.1 1.4 14 3.6 14C5.8 14 7.2 12.1 7.2 9.3M7.2 4.6L7.2 14.4C7.2 16.9 5.8 18 3.6 18C2 18 0.9 17.4 0.3 16.3;h68:M0 0L0 14M0 8.4C0.2 6 1.6 4.6 3.6 4.6C5.7 4.6 6.8 6 6.8 8.4L6.8 14;i0:M0 4.6L0 14M0 0.8L0 1;j20:M2 4.6L2 15.4C2 17.2 1.4 18 0 18M2 0.8L2 1;k66:M0 0L0 14M6.2 4.6L0 10.4M2.5 8.1L6.6 14;l14:M0 0L0 12C0 13.5 0.4 14 1.5 14;m112:M0 4.6L0 14M0 8.2C0.2 6 1.3 4.6 3 4.6C4.8 4.6 5.6 6 5.6 8.2L5.6 14M5.6 8.2C5.8 6 6.9 4.6 8.6 4.6C10.4 4.6 11.2 6 11.2 8.2L11.2 14;n68:M0 4.6L0 14M0 8.4C0.2 6 1.6 4.6 3.6 4.6C5.7 4.6 6.8 6 6.8 8.4L6.8 14;o76:M3.8 4.6C6.1 4.6 7.6 6.5 7.6 9.3C7.6 12.1 6.1 14 3.8 14C1.5 14 0 12.1 0 9.3C0 6.5 1.5 4.6 3.8 4.6Z;p74:M0 4.6L0 18M0 9.3C0 6.5 1.4 4.6 3.7 4.6C6 4.6 7.4 6.5 7.4 9.3C7.4 12.1 6 14 3.7 14C1.4 14 0 12.1 0 9.3;q72:M7.2 4.6L7.2 18M7.2 9.3C7.2 6.5 5.8 4.6 3.6 4.6C1.4 4.6 0 6.5 0 9.3C0 12.1 1.4 14 3.6 14C5.8 14 7.2 12.1 7.2 9.3;r38:M0 4.6L0 14M0 8.6C0.3 6 1.7 4.4 4 4.7;s60:M5.8 6.5C5.3 5.2 4.4 4.6 3.1 4.6C1.4 4.6 0.4 5.5 0.4 6.9C0.4 8.3 1.4 8.8 3.1 9.2C5 9.6 6 10.2 6 11.6C6 13.1 4.8 14 3.1 14C1.5 14 0.4 13.3 0 12;t44:M1.6 1.6L1.6 11.2C1.6 13.4 2.6 14.3 4.5 13.8M0 4.6L4.4 4.6;u68:M0 4.6L0 10.2C0 12.6 1.1 14 3.2 14C5.2 14 6.6 12.6 6.8 10.2M6.8 4.6L6.8 14;v72:M0 4.6L3.6 14L7.2 4.6;w112:M0 4.6L2.9 14L5.6 5.6L8.3 14L11.2 4.6;x68:M0 4.6L6.8 14M6.8 4.6L0 14;y72:M0 4.6L3.7 14M7.2 4.6L3.7 14L2.6 16.4C2.1 17.6 1.4 18 0.2 18;z62:M0 4.6L6.2 4.6L0 14L6.2 14;076:M3.8 0C6.4 0 7.6 2.7 7.6 7C7.6 11.3 6.4 14 3.8 14C1.2 14 0 11.3 0 7C0 2.7 1.2 0 3.8 0Z;176:M1.2 2.8L4.4 0L4.4 14;276:M0.4 3.6C0.6 1.3 1.9 0 3.9 0C6 0 7.3 1.4 7.3 3.5C7.3 5.2 6.4 6.6 4.6 8.5L0 14L7.6 14;376:M0.4 2.6C0.9 0.9 2.1 0 3.8 0C5.9 0 7.2 1.3 7.2 3.3C7.2 5.4 5.8 6.6 3.4 6.6C6 6.6 7.6 7.9 7.6 10.2C7.6 12.5 6.1 14 3.7 14C1.7 14 0.4 13 0 11.2;476:M5.8 14L5.8 0L0 9.8L7.6 9.8;576:M6.8 0L1.2 0L0.7 6.4C1.6 5.5 2.6 5.1 3.8 5.1C6.2 5.1 7.6 6.9 7.6 9.5C7.6 12.2 6 14 3.6 14C1.7 14 0.5 13.1 0 11.4;676:M6.6 1.6C5.9 0.5 5 0 4 0C1.4 0 0 2.8 0 7.6C0 11.8 1.4 14 3.9 14C6.1 14 7.6 12.3 7.6 9.7C7.6 7.1 6.1 5.5 4 5.5C1.9 5.5 0.3 7 0 9.4;776:M0 0L7.6 0L2.6 14;876:M3.8 0C5.8 0 7 1.4 7 3.3C7 5.2 5.8 6.6 3.8 6.6C1.8 6.6 0.6 5.2 0.6 3.3C0.6 1.4 1.8 0 3.8 0ZM3.8 6.6C6.1 6.6 7.6 8.1 7.6 10.3C7.6 12.5 6.1 14 3.8 14C1.5 14 0 12.5 0 10.3C0 8.1 1.5 6.6 3.8 6.6Z;976:M1 12.4C1.7 13.5 2.6 14 3.6 14C6.2 14 7.6 11.2 7.6 6.4C7.6 2.2 6.2 0 3.7 0C1.5 0 0 1.7 0 4.3C0 6.9 1.5 8.5 3.6 8.5C5.7 8.5 7.3 7 7.6 4.6;"
+}
+
+fn built.signs() -> Str {
+  ".6:M0.3 13.8L0.3 14;,6:M0.7 13.6L-0.1 16.2;:9:M0.45 5.6L0.45 5.8M0.45 13.8L0.45 14;!0:M0 0L0 9.6M0 13.8L0 14;?68:M0 2.8C0.5 1 1.7 0 3.4 0C5.4 0 6.8 1.3 6.8 3.3C6.8 6.2 3.6 6.3 3.6 9.6M3.6 13.8L3.6 14;-46:M0 8.6L4.6 8.6;+80:M4 4.2L4 12.2M0 8.2L8 8.2;=80:M0 6.2L8 6.2M0 10.2L8 10.2;/56:M5.6 0L0 14.6;\\56:M0 0L5.6 14.6;|0:M0 -1L0 17;_80:M0 16.6L8 16.6;(30:M3 -1C1 1.4 0 4.2 0 7.4C0 10.6 1 13.4 3 15.8;)30:M0 -1C2 1.4 3 4.2 3 7.4C3 10.6 2 13.4 0 15.8;[30:M3 -1L0 -1L0 15.8L3 15.8;]30:M0 -1L3 -1L3 15.8L0 15.8;{34:M3.4 -1C2 -1 1.4 -0.3 1.4 1L1.4 5.2C1.4 6.6 0.9 7.4 0 7.4C0.9 7.4 1.4 8.2 1.4 9.6L1.4 13.8C1.4 15.1 2 15.8 3.4 15.8;}34:M0 -1C1.4 -1 2 -0.3 2 1L2 5.2C2 6.6 2.5 7.4 3.4 7.4C2.5 7.4 2 8.2 2 9.6L2 13.8C2 15.1 1.4 15.8 0 15.8;'0:M0 0L0 4;\"30:M0 0L0 4M3 0L3 4;*56:M2.8 0.4L2.8 6.4M0.2 1.9L5.4 4.9M5.4 1.9L0.2 4.9;#92:M3 0L1.6 14M7.6 0L6.2 14M0.6 4.6L9.2 4.6M0 9.4L8.6 9.4;%116:M9.8 0L1.8 14M2.6 0C4.2 0 5.2 1.4 5.2 3.4C5.2 5.4 4.2 6.8 2.6 6.8C1 6.8 0 5.4 0 3.4C0 1.4 1 0 2.6 0ZM9 7.2C10.6 7.2 11.6 8.6 11.6 10.6C11.6 12.6 10.6 14 9 14C7.4 14 6.4 12.6 6.4 10.6C6.4 8.6 7.4 7.2 9 7.2Z;&98:M9.8 14L2.4 5C0.6 2.6 1.6 0 4 0C6.2 0 7.2 2.4 5.6 4.2L2 7.4C-1 10.2 0.4 14 3.6 14C6.8 14 8.6 11.6 9 7.8;@136:M9.8 4.6L9.8 9.6C9.8 11.4 13.4 11 13.4 6.8C13.4 2.8 10.6 0 6.8 0C2.8 0 0 3 0 7.4C0 11.8 2.8 14.8 7 14.8C8.6 14.8 9.8 14.4 10.8 13.8M9.8 7.4C9.8 5.6 8.6 4.4 6.8 4.4C5 4.4 3.8 5.6 3.8 7.6C3.8 9.6 5 10.8 6.8 10.8C8.6 10.8 9.8 9.4 9.8 7.4;$80:M7.6 3C7.1 1.4 5.8 0.6 4.1 0.6C1.9 0.6 0.5 1.8 0.5 3.7C0.5 5.6 1.9 6.3 4.1 6.9C6.6 7.5 8 8.4 8 10.3C8 12.3 6.4 13.4 4.1 13.4C2 13.4 0.5 12.4 0 10.6M4 -1.4L4 15.4;<74:M7.4 4L0 8.2L7.4 12.4;>74:M0 4L7.4 8.2L0 12.4;^68:M0 5L3.4 0L6.8 5;~84:M0 9C0.8 6.6 2.6 6.8 4.2 8C5.8 9.2 7.6 9.4 8.4 7;`26:M0 -0.4L2.6 2.4;"
+}
+
+// Signs beyond ASCII, with their numbers.
+fn built.more() -> Str {
+  "223 78:M0 14L0 3.6C0 1.2 1.4 0 3.6 0C5.6 0 6.8 1.2 6.8 3C6.8 5.4 4 5.4 4 7.2C4 9.2 7.8 8.8 7.8 11.4C7.8 13.2 6.6 14 4.8 14C4 14 3.4 13.8 2.8 13.5;230 118:M5.8 9.2L11.8 9.2C11.8 6.4 10.6 4.6 8.7 4.6C6.8 4.6 5.8 6.4 5.8 9.3C5.8 12.2 6.9 14 8.9 14C10.2 14 11.1 13.3 11.6 12.2M0.4 6.4C0.9 5.2 1.8 4.6 3.1 4.6C4.8 4.6 5.8 5.6 5.8 7.6M5.8 8.9L3 8.9C1.1 8.9 0 9.8 0 11.4C0 13 1.1 14 2.7 14C4.6 14 5.8 12.6 5.8 10.6;198 142:M14.2 0L6.8 0L0 14M7.4 0L7.4 14L14.2 14M7.4 6.8L13.2 6.8M2.4 9.4L7.4 9.4;339 124:M3.8 4.6C5.4 4.6 6.4 6.3 6.4 9.3C6.4 12.3 5.4 14 3.8 14C1.4 14 0 12.1 0 9.3C0 6.5 1.4 4.6 3.8 4.6ZM6.4 9.2L12.4 9.2C12.4 6.4 11.2 4.6 9.3 4.6C7.4 4.6 6.4 6.4 6.4 9.3C6.4 12.2 7.5 14 9.5 14C10.8 14 11.7 13.3 12.2 12.2;240 74:M6.6 6.4C5.9 5.2 5 4.6 3.7 4.6C1.4 4.6 0 6.5 0 9.3C0 12.1 1.4 14 3.7 14C6 14 7.4 12.1 7.4 9C7.4 5 5.4 1.8 2 -0.4M1.4 3.4L6 0.2;208 118:M1.8 0L1.8 14L5.8 14C9.7 14 11.8 11.4 11.8 7C11.8 2.6 9.7 0 5.8 0ZM0 7L5.6 7;254 74:M0 0L0 18M0 9.3C0 6.5 1.4 4.6 3.7 4.6C6 4.6 7.4 6.5 7.4 9.3C7.4 12.1 6 14 3.7 14C1.4 14 0 12.1 0 9.3;222 84:M0 0L0 14M0 3L4.4 3C7 3 8.4 4.4 8.4 6.6C8.4 8.8 7 10.2 4.4 10.2L0 10.2;305 0:M0 4.6L0 14;162 66:M6.5 6.7C5.9 5.3 5 4.6 3.7 4.6C1.4 4.6 0 6.5 0 9.3C0 12.1 1.4 14 3.7 14C5 14 5.9 13.3 6.5 11.9M3.7 2.2L3.7 16.4;163 80:M7.4 2.6C6.9 1 5.8 0 4.4 0C2.6 0 1.6 1.3 1.6 3.4C1.6 6 2.6 7.4 2.6 9.6C2.6 11.6 1.8 13 0 14L8 14M0.4 7.6L5.8 7.6;8364 92:M9.2 2.4C8.3 0.9 7.1 0 5.6 0C2.9 0 1.4 2.9 1.4 7C1.4 11.1 2.9 14 5.6 14C7.1 14 8.3 13.1 9.2 11.6M0 5.4L6.6 5.4M0 8.6L6 8.6;165 98:M0 0L4.9 7.4L9.8 0M4.9 7.4L4.9 14M1.4 8L8.4 8M1.4 10.8L8.4 10.8;167 66:M6 1.8C5.4 0.6 4.5 0 3.3 0C1.7 0 0.6 0.9 0.6 2.3C0.6 5.2 6.6 5.8 6.6 9C6.6 10.4 5.4 11.2 4 11.2M0.8 14C1.4 15.2 2.2 15.8 3.4 15.8C5 15.8 6 14.9 6 13.4C6 10.6 0 10 0 6.8C0 5.4 1.2 4.6 2.6 4.6;176 40:M2 0C3.2 0 4 0.8 4 2C4 3.2 3.2 4 2 4C0.8 4 0 3.2 0 2C0 0.8 0.8 0 2 0Z;183 0:M0 8.4L0 8.6;8226 20:M1 8.2C2 8.2 2 9.6 1 9.6C0 9.6 0 8.2 1 8.2Z;8211 70:M0 8.6L7 8.6;8212 130:M0 8.6L13 8.6;8230 104:M0 13.8L0 14M5.2 13.8L5.2 14M10.4 13.8L10.4 14;8216 8:M0.8 0L0 3.4;8217 8:M0.8 0L0 3.4;8218 8:M0.8 13L0 16.4;8220 38:M0.8 0L0 3.4M3.8 0L3 3.4;8221 38:M0.8 0L0 3.4M3.8 0L3 3.4;8222 38:M0.8 13L0 16.4M3.8 13L3 16.4;171 64:M3 5.4L0 9L3 12.6M6.4 5.4L3.4 9L6.4 12.6;187 64:M0 5.4L3 9L0 12.6M3.4 5.4L6.4 9L3.4 12.6;215 60:M0 5.4L6 11.4M6 5.4L0 11.4;247 80:M0 8.2L8 8.2M4 4.4L4 4.5M4 11.9L4 12;177 80:M4 2.6L4 10.2M0 6.4L8 6.4M0 14L8 14;8722 80:M0 8.2L8 8.2;8594 116:M0 8L11.6 8M7.6 4L11.6 8L7.6 12;8592 116:M11.6 8L0 8M4 4L0 8L4 12;8593 80:M4 14L4 1M0 5L4 1L8 5;8595 80:M4 0L4 13M0 9L4 13L8 9;169 140:M7 0C11.2 0 14 3 14 7C14 11 11.2 14 7 14C2.8 14 0 11 0 7C0 3 2.8 0 7 0ZM9.6 4.8C9 3.9 8.2 3.4 7.2 3.4C5.2 3.4 4 4.9 4 7C4 9.1 5.2 10.6 7.2 10.6C8.2 10.6 9 10.1 9.6 9.2;8984 100:M3 4L7 4L7 10L3 10ZM3 4L3 2.4C3 0 0 0 0 2.4C0 3.6 0.8 4 3 4M7 4L7 2.4C7 0 10 0 10 2.4C10 3.6 9.2 4 7 4M7 10L7 11.6C7 14 10 14 10 11.6C10 10.4 9.2 10 7 10M3 10L3 11.6C3 14 0 14 0 11.6C0 10.4 0.8 10 3 10;191 68:M6.8 11.2C6.3 13 5.1 14 3.4 14C1.4 14 0 12.7 0 10.7C0 7.8 3.2 7.7 3.2 4.4M3.2 0L3.2 0.2;161 0:M0 14L0 4.4M0 0L0 0.2;65533 90:M0 0L9 0L9 14L0 14ZM2.6 4.4C3 2.6 6.4 2.8 6.4 5C6.4 7 4.4 7 4.4 9M4.4 11.2L4.4 11.4;"
+}
+
+// Where a letter has a mark: the number of the letter with it, the letter, and the mark: 1 grave, 2 acute, 3 circumflex, 4 tilde, 5 two dots, 6 ring, 7 cedilla, 8 caron, 9 breve,
+// : macron, ; a dot above, < ogonek, = two acutes, > a stroke through it, ? a comma beside it.
+fn built.marked() -> Str {
+  "192A1193A2194A3195A4196A5197A6199C7200E1201E2202E3203E5204I1205I2206I3207I5209N4210O1211O2212O3213O4214O5216O>217U1218U2219U3220U5221Y2224a1225a2226a3227a4228a5229a6231c7232e1233e2234e3235e5236i1237i2238i3239i5241n4242o1243o2244o3245o4246o5248o>249u1250u2251u3252u5253y2255y5256A:257a:258A9259a9260A<261a<262C2263c2264C3265c3266C;267c;268C8269c8270D8271d?272D>273d>274E:275e:276E9277e9278E;279e;280E<281e<282E8283e8284G3285g3286G9287g9288G;289g;290G7292H3293h3298I:299i:302I<303i<304I;308J3309j3310K7311k7313L2314l2315L7316l7317L?318l?321L>322l>323N2324n2325N7326n7327N8328n8332O:333o:336O=337o=340R2341r2342R7343r7344R8345r8346S2347s2348S3349s3350S7351s7352S8353s8354T7355t7356T8357t?360U4361u4362U:363u:364U9365u9366U6367u6368U=369u=370U<371u<372W3373w3374Y3375y3376Y5377Z2378z2379Z;380z;381Z8382z8536S7537s7538T7539t7"
+}
+
+// The letters by their number: where the entry of each begins in `built.table`, `signs` and `more`.
+type built.Built : Own { built(all: Str, at: vec.Vec(i64), marked: Str) }
+
+type built.Entry { entry(wide: i64, from: i64, to: i64) }
+
+proc built.new() -> built.Built {
+  let all = built.table();
+  let signs = built.signs();
+  let more = built.more();
+  let first = Str.len(all) + Str.len(signs);
+  let all = std.append(std.append(all, signs), more);
+  // Entries of ASCII by their number, then those of `more` as pairs.
+  let at = loop (i: i64 = 0, v: vec.Vec(i64) = vec.new()) -> vec.Vec(i64) {
+    if i < 128 { continue(i + 1, vec.push(v, -1)) } else { break(v) }
+  };
+  let at = loop (i: i64 = 0, v: vec.Vec(i64) = at) -> vec.Vec(i64) {
+    if Str.len(all) <= i || i < 0 {
+      break(v)
+    } else {
+      let end = option.or(text.find_byte(all, ';', if i < first { i + 2 } else { i }), Str.len(all))
+        + 1;
+      if i < first {
+        let c = text.byte_at(all, i);
+        continue(end, if 0 <= c && c < vec.len(v) { vec.set(v, c, i + 1) } else { v })
+      } else {
+        let n = paint.number(all, i);
+        continue(end, vec.push(vec.push(v, f64.to_i64(n.x)), std.max(n.next, 0) + 1))
+      }
+    }
+  };
+  built.Built.built(all, at, built.marked())
+}
+
+fn built.free(b: built.Built) -> Unit {
+  match b {
+    built(all, at, marked) => {
+      Str.drop(all);
+      vec.drop(at);
+      Str.drop(marked)
+    },
+  }
+}
+
+// The entry of a sign that has a path of its own; `wide` is -1 for none.
+proc built.find(ref b: built.Built, c: i64) -> built.Entry {
+  let at = if 0 <= c && c < 128 && c < vec.len(b.at) {
+    b.at[c]
+  } else {
+    loop (i: i64 = 128) -> i64 {
+      if 0 <= i && i < vec.len(b.at) - 1 {
+        if b.at[i] == c { break(b.at[i + 1]) } else { continue(i + 2) }
+      } else {
+        break(-1)
+      }
+    }
+  };
+  if at < 0 {
+    built.Entry.entry(-1, 0, 0)
+  } else {
+    let n = paint.number(b.all, at);
+    built.Entry.entry(
+      f64.to_i64(n.x), n.next + 1, option.or(text.find_byte(b.all, ';', n.next), Str.len(b.all))
+    )
+  }
+}
+
+// The letter below a mark, and the mark; or the sign itself and 0.
+type built.Parts { parts(letter: i64, mark: i64) }
+proc built.apart(ref b: built.Built, c: i64) -> built.Parts {
+  if c < 192 {
+    built.Parts.parts(c, 0)
+  } else {
+    loop (i: i64 = 0) -> built.Parts {
+      if Str.len(b.marked) - 4 <= i || i < 0 {
+        break(built.Parts.parts(c, 0))
+      } else {
+        let d = fn(k: i64) => text.byte_at(b.marked, i + k);
+        if (d(0) - 48) * 100 + (d(1) - 48) * 10 + d(2) - 48 == c {
+          break(built.Parts.parts(d(3), d(4) - 48))
+        } else {
+          continue(i + 5)
+        }
+      }
+    }
+  }
+}
+
+// How wide the sign with this number is, in tenths of a unit: 200 are the size of the type. `code`: all of them are 120.
+proc built.width(ref b: built.Built, c: i64, code: Bool) -> i64 {
+  if code {
+    120
+  } else if c == 32 || c == 160 {
+    54
+  } else if c < 32 || (8203 <= c && c <= 8205) || (768 <= c && c < 880) {
+    0
+  } else {
+    let p = built.apart(b, c);
+    let e = built.find(b, p.letter);
+    (if e.wide < 0 { 90 } else { e.wide }) + 32
+  }
+}
+
+// The path of a mark over a letter whose middle is at 0 and whose top is at 0.
+fn built.mark(n: i64) -> Str {
+  match n {
+    1 => "M-1.4 -4L0.8 -2",
+    2 => "M1.4 -4L-0.8 -2",
+    3 => "M-2.2 -2L0 -4.2L2.2 -2",
+    4 => "M-2.6 -2.2C-1.8 -4.2 -0.8 -3.6 0 -3C0.8 -2.4 1.8 -1.8 2.6 -3.8",
+    5 => "M-1.9 -2.8L-1.9 -2.7M1.9 -2.8L1.9 -2.7",
+    6 => "M0 -4.8C1 -4.8 1.7 -4.1 1.7 -3.2C1.7 -2.3 1 -1.6 0 -1.6C-1 -1.6 -1.7 -2.3 -1.7 -3.2C-1.7 -4.1 -1 -4.8 0 -4.8Z",
+    7 => "M0 14.4L0 15.4C2 15.2 2.2 18 -1.2 17.6",
+    8 => "M-2.2 -4.2L0 -2L2.2 -4.2",
+    9 => "M-2.4 -4C-2 -1.6 2 -1.6 2.4 -4",
+    10 => "M-2.4 -2.8L2.4 -2.8",
+    11 => "M0 -2.9L0 -2.8",
+    12 => "M1.8 14C-0.2 15.4 0.4 18 3 17",
+    13 => "M-0.4 -4.2L-1.8 -2M2.6 -4.2L1.2 -2",
+    14 => "",
+    15 => "",
+    _ => "",
+  }
+}
+
+proc built.follow(p: paint.Path, s: Str, t: paint.Turn) -> paint.Path {
+  let q = paint.read_path(s, t);
+  Str.drop(s);
+  let p = loop (p: paint.Path = p, i: i64 = 0) -> paint.Path where 0 <= i {
+    if i < vec.len(q.edges) {
+      let e = q.edges[i];
+      continue(paint.line(paint.go(p, e.x0, e.y0), e.x1, e.y1), i + 1)
+    } else {
+      break(p)
+    }
+  };
+  paint.free_path(q);
+  p
+}
+
+// The sign with this number, `size` pixels large, with its base line at 0 and its left end at `dx`.
+proc built.draw(
+  ref b: built.Built, c: i64, size: f64, weight: i64, code: Bool, slanted: Bool, dx: f64
+) -> paint.Mask {
+  let k = size /. 20.0;
+  let parts = built.apart(b, c);
+  let letter = if parts.mark != 0 && parts.mark != 7 && parts.mark != 12 && parts.letter == 'i' {
+    305
+  } else {
+    parts.letter
+  };
+  let e = built.find(b, letter);
+  let e = if e.wide < 0 { built.find(b, 65533) } else { e };
+  let wide = f64.from_i64(e.wide) /. 10.0;
+  // In code every sign has 12 units, and wide ones are pressed together.
+  let squeeze = if code && 10.0 <. wide { 10.0 /. wide } else { 1.0 };
+  let left = if code { (12.0 -. wide *. squeeze) /. 2.0 } else { 1.6 };
+  let lean = if slanted { -0.2 } else { 0.0 };
+  let turn = fn(x: f64, y: f64, in: f64) => paint.Turn.turn(
+    k *. in, 0.0, lean *. k, k, dx +. k *. (left +. x) +. lean *. k *. (y -. 14.0), k *. (y -. 14.0)
+  );
+  let p = paint.path();
+  let p = if c == 32 || c == 160 || c < 32 || (8203 <= c && c <= 8205) {
+    p
+  } else {
+    built.follow(p, text.slice(b.all, e.from, e.to), turn(0.0, 0.0, squeeze))
+  };
+  let high = 65 <= letter && letter <= 90;
+  let tall = high || letter == 'h' || letter == 'l' || letter == 'd' || letter == 'b'
+    || letter == 'k';
+  let middle = wide *. squeeze *. 0.5 +. (if letter == 'j' { 1.0 } else { 0.0 });
+  let p = if parts.mark == 0 {
+    p
+  } else if parts.mark == 14 {
+    // A stroke through the letter: slanted through `o` and `l`, level through `d`.
+    if letter == 'd' {
+      built.follow(p, "M3.4 2.2L9 2.2", turn(0.0, 0.0, 1.0))
+    } else if letter == 'D' {
+      built.follow(p, "M-1.8 7L4 7", turn(0.0, 0.0, 1.0))
+    } else if letter == 'l' {
+      built.follow(p, "M-1.8 8.4L1.8 5.6", turn(0.0, 0.0, 1.0))
+    } else if letter == 'L' {
+      built.follow(p, "M-1.8 9L4 5.4", turn(0.0, 0.0, 1.0))
+    } else if letter == 'O' {
+      built.follow(p, "M1 14.8L10.6 -0.8", turn(0.0, 0.0, 1.0))
+    } else {
+      built.follow(p, "M0.2 14.8L7.4 3.8", turn(0.0, 0.0, 1.0))
+    }
+  } else if parts.mark == 15 {
+    built.follow(
+      p, "M0.6 0L0 2.8", turn(wide +. (if letter == 't' { -0.6 } else { 1.2 }), 0.0, 1.0)
+    )
+  } else if parts.mark == 7 || parts.mark == 12 {
+    built.follow(p, built.mark(parts.mark), turn(middle, 0.0, 1.0))
+  } else {
+    built.follow(p, built.mark(parts.mark), turn(middle, if tall { 0.4 } else { 4.4 }, 1.0))
+  };
+  let pen = k *. (1.42 +. f64.from_i64(weight - 400) *. 0.0036);
+  let m = paint.stroked(p, f64.max(pen, 0.5));
+  paint.free_path(p);
+  m
+}

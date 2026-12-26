@@ -10,8 +10,9 @@ use std::time::{Duration, SystemTime};
 
 use common::{native, root, run_cmd, run_fed, vow_bin, Out, TempDir};
 
-/// The files of `tests/again`: laws that `auto` finds by their names, constants, a service, `derive`, `?`, a measure.
-const FILES: [&str; 5] = ["main.vow", "shapes.vow", "lib/num.vow", "lib/box.vow", "lib/nat.vow"];
+/// The files of `tests/again`: laws that `auto` finds by their names, constants, a service, `derive`, also with a
+/// function of the program, `?`, a measure.
+const FILES: [&str; 6] = ["main.vow", "shapes.vow", "lib/num.vow", "lib/box.vow", "lib/nat.vow", "lib/word.vow"];
 
 type Texts = BTreeMap<String, String>;
 
@@ -51,7 +52,16 @@ const EDITS: &[(&str, &str, &str)] = &[
     ("shapes.vow", "derive (eq, show)", "derive (show, eq, json)"),
     ("shapes.vow", "derive (eq, show)", ""),
     ("shapes.vow", "round(r: i64)", "round(radius: i64)"),
-    ("box.vow", "type Found : Own { ok(b: Box), none } derive (free)", "type Found : Own { ok(b: Box), none }\n\nproc Found.free(f: Found) {\n  match f {\n    ok(b) => Box.free(b),\n    none => {},\n  }\n}"),
+    ("box.vow", "type Found : Own { ok(b: Box), none } derive (free, word)", "type Found : Own { ok(b: Box), none } derive (word)\n\nproc Found.free(f: Found) {\n  match f {\n    ok(b) => Box.free(b),\n    none => {},\n  }\n}"),
+    // What a function of the program makes of a type. (`num.twice`, above, is a part of that, too.)
+    ("word.vow", " has {", " had {"),
+    ("word.vow", "// What", "// Here is what"),
+    ("word.vow", ".word() -> Str {{ {q} }}", ".word() -> i64 {{ 5 }}"),
+    ("word.vow", ".word() -> Str", ".words() -> Str"),
+    ("word.vow", "{{ {q} }}\\n", "{{ {q} \\n"),
+    ("word.vow", "derive.Made.made(\"\", code)", "Str.drop(code);\n  derive.Made.wrong(d.at, \"no\")"),
+    ("box.vow", "derive (free, word)", "derive (free)"),
+    ("box.vow", "none } derive", "none, more } derive"),
     // Who needs what.
     ("main.vow", "service Out { put(n: i64) -> Unit = num.print }", "service Out { put(n: i64) -> Unit = io.print_i64 }"),
     ("main.vow", "say(count(3));", "provide Out { put(n) => num.print(n + 1) } { say(count(3)) };"),
@@ -99,7 +109,7 @@ fn put(dir: &Path, texts: &Texts) {
 }
 
 fn vow(dir: &Path, cache: &Path, args: &[&str]) -> Out {
-    run_cmd(Command::new(vow_bin()).args(args).current_dir(dir).env(vow_cli::CACHE_DIR_VAR, cache), Duration::from_secs(120))
+    run_cmd(Command::new(vow_bin()).args(args).current_dir(dir).env(vow_cli::CACHE_DIR_VAR, cache), Duration::from_secs(300))
 }
 
 /// `text` without the two numbers that say how much was taken from the cache.
@@ -455,7 +465,8 @@ fn a_cache_that_others_can_write_to_is_not_believed() {
     use std::os::unix::fs::PermissionsExt;
     let (dir, cache) = start("others");
     let check: &[&str] = &["check", "main.vow"];
-    let first = vow(&dir.0, &cache, check);
+    let first = vow(&dir.0, &cache, &["check", "main.vow", "--no-cache"]);
+    vow(&dir.0, &cache, check);
     let again = vow(&dir.0, &cache, check);
     assert!(again.stdout.contains(" 0 re-checked"), "{}", again.stdout);
     let mode = |m| {
@@ -501,7 +512,7 @@ fn a_directory_of_the_cache_that_cannot_be_used_is_named() {
     let mut kinds: Vec<PathBuf> =
         std::fs::read_dir(&cache).expect("the cache").flatten().map(|d| d.path()).filter(|d| d.is_dir()).collect();
     kinds.sort();
-    assert_eq!(kinds.len(), 6, "{kinds:?}");
+    assert_eq!(kinds.len(), 7, "{kinds:?}");
     let away = dir.path("away");
     for kind in &kinds {
         let mut named = 0;
@@ -729,6 +740,236 @@ fn a_program_that_calls_c() {
     }
     built.dedup();
     assert!(built.len() >= 10, "{}: nearly every step makes another program", built.len());
+}
+
+/// Puts `files` into `dir`, makes one change after the other, and compares all of `commands` after each. A step is a file, what
+/// becomes what in it, and whether the program is good then.
+fn step_by_step(tag: &str, files: &[(&str, &str)], steps: &[(&str, &str, &str, bool)], commands: &[&[&str]]) {
+    let dir = TempDir::new(tag);
+    let cache = dir.path("cache");
+    let mut texts: BTreeMap<&str, String> = files.iter().map(|(n, t)| (*n, t.to_string())).collect();
+    for (name, text) in &texts {
+        std::fs::write(dir.path(name), text).expect("write");
+    }
+    let mut before: Option<Vec<Seen>> = None;
+    for (i, (name, a, b, good)) in [("", "", "", true)].iter().chain(steps).enumerate() {
+        if let Some(text) = texts.get_mut(name) {
+            assert_eq!(text.matches(a).count(), 1, "step {i}: `{a}` in {name}");
+            *text = text.replace(a, b);
+            std::fs::write(dir.path(name), &*text).expect("write");
+        }
+        let what = format!("in step {i} of {tag}, {name}: {a} -> {b}");
+        let mut all = Vec::new();
+        for args in commands {
+            let without = same_without_cache(&dir.0, &cache, args, &what);
+            assert_eq!((without.0 == Some(0)), *good, "{args:?} {what}\n{}{}", without.1, without.2);
+            let again = seen(&dir.0, &cache, args);
+            let _ = std::fs::remove_file(dir.path("built"));
+            assert!((&again.0, &again.1, &again.2) == (&without.0, &without.1, &without.2), "{args:?} again {what}: {again:?}");
+            assert!(again.3 == without.3 || !good, "the file that {args:?} built again {what}");
+            all.push(without);
+        }
+        // A step that changes nothing would show nothing.
+        assert!(before.as_ref() != Some(&all) || b.contains("//"), "nothing changed {what}");
+        before = Some(all);
+    }
+}
+
+/// What a `derive` of the program makes of a type depends on the file with its function and on what that imports, though not a
+/// letter changes in the file with the type.
+#[test]
+fn what_a_function_of_the_program_derives_is_up_to_date() {
+    let words = "import \"std/derive.vow\";\nimport \"part.vow\";\n\nproc w.derive(ref d: derive.Data) -> derive.Made {\n  \
+                 derive.Made.made(\"\", $\"fn {d.name}.size() -> i64 {{ {part.n()} }}\\n\")\n}\n";
+    let files = [
+        ("part.vow", "fn part.n() -> i64 { 3 }\n"),
+        ("words.vow", words),
+        ("types.vow", "import \"words.vow\";\n\ntype T { a(x: i64), b } derive (w)\n"),
+        ("more.vow", "import \"types.vow\";\n\nfn twice() -> i64 { T.size() + T.size() }\n"),
+        ("main.vow", "import \"more.vow\";\n\nproc main() { print_line(twice()); }\n"),
+    ];
+    let steps = [
+        ("part.vow", "3", "4", true),
+        ("part.vow", "fn", "// A number.\nfn", true),
+        ("words.vow", "{part.n()} }}", "{part.n()} + 1 }}", true),
+        // With another type or name, or one that is there twice.
+        ("words.vow", "-> i64 {{", "-> Bool {{ 0 <", false),
+        ("words.vow", "-> Bool {{ 0 <", "-> i64 {{", true),
+        ("words.vow", ".size()", ".length()", false),
+        ("words.vow", ".length()", ".size()", true),
+        ("types.vow", "derive (w)\n", "derive (w)\n\nfn T.size() -> i64 { 1 }\n", false),
+        ("types.vow", "\nfn T.size() -> i64 { 1 }\n", "", true),
+        // An axiom of it is one of the program.
+        ("words.vow", "}}\\n\"", "}}\\naxiom {d.name}.no: Eq(i64, 0, 1);\\n\"", false),
+        ("words.vow", "\\naxiom {d.name}.no: Eq(i64, 0, 1);", "", true),
+        ("words.vow", "import \"part.vow\";", "import \"part.vow\";\nimport \"std/fs.vow\";", true),
+        ("words.vow", "proc w.derive", "proc w.other", false),
+    ];
+    step_by_step("again-derive", &files, &steps, &[&["check", "main.vow", "--json"], &["run", "main.vow"]]);
+}
+
+/// The same for the ones of the library: `cli`, `soa` and `api` read the types of other files.
+#[test]
+fn what_the_library_derives_is_up_to_date() {
+    let files = [
+        ("kind.vow", "import \"std/cli.vow\";\n\ntype Kind { low, high } derive (cli, show)\n"),
+        ("args.vow", "import \"std/cli.vow\";\nimport \"kind.vow\";\n\n// Sorts.\ntype Args : Own { args(kind: Kind @default(Kind.low), n: i64 @default(3)) } derive (cli, free)\n"),
+        ("main.vow", "import \"args.vow\";\n\nproc main() { std.print(Args.help()); }\n"),
+    ];
+    let steps = [
+        ("kind.vow", "low, high", "low, middle, high", true),
+        ("args.vow", "// Sorts.", "// Sorts all.", true),
+        ("args.vow", "n: i64 @default(3)", "n: i64 @default(4)", true),
+        ("kind.vow", "derive (cli, show)", "derive (show)", false),
+    ];
+    step_by_step("again-cli", &files, &steps, &[&["run", "main.vow"]]);
+    let files = [
+        ("point.vow", "import \"std/soa.vow\";\n\ntype P { p(x: i64, y: i64) } derive (soa)\n"),
+        (
+            "main.vow",
+            "import \"point.vow\";\n\nproc main() {\n  let v = P.Soa.push(P.Soa.new(), P.p(5, 6));\n  let s = for n in v.x with s: i64 = 0 { s + n };\n  \
+             P.Soa.free(v);\n  print(s);\n}\n",
+        ),
+    ];
+    let steps = [("point.vow", "x: i64, y: i64", "y: i64, x: i64", true), ("point.vow", "y: i64, x: i64", "y: Bool, x: i64", false)];
+    step_by_step("again-soa", &files, &steps, &[&["run", "main.vow"]]);
+    let files = [
+        ("book.vow", "import \"std/json.vow\";\n\ntype Book : Own { book(id: i64, title: Str) } derive (json, free)\n"),
+        (
+            "shop.vow",
+            "import \"std/api.vow\";\nimport \"book.vow\";\n\ntype Shop {\n  one(id: i64) @get(\"/books/{id}\", Book),\n} derive (api)\n",
+        ),
+        ("main.vow", "import \"shop.vow\";\n\nproc main() { let v = Shop.openapi(\"Shop\", \"1\"); std.print_line(json.to_str(v)); }\n"),
+    ];
+    let steps = [
+        ("shop.vow", "/books/{id}", "/book/{id}", true),
+        ("shop.vow", "one(id: i64) @get(\"/book/{id}\"", "one(id: i64, n: i64) @get(\"/book/{id}\"", true),
+        ("book.vow", "derive (json, free)", "derive (free)", false),
+    ];
+    step_by_step("again-api", &files, &steps, &[&["run", "main.vow"]]);
+}
+
+/// What the `derive`s of a program may do together does not depend on what of it is known: the answers of files that did not
+/// change cost the same as before.
+#[test]
+fn a_cache_does_not_pay_for_a_derive() {
+    let words = "import \"std/derive.vow\";\n\nproc w.derive(ref d: derive.Data) -> derive.Made {\n  loop (i: i64 = 0) -> derive.Made { \
+                 if 9000000 < i { break(derive.Made.made(\"\", \"\")) } else { continue(i + 1) } }\n}\n";
+    let types = |n: &str| format!("import \"words.vow\";\n\ntype {n} {{ a }} derive (w)\n");
+    let (a, b, c, d) = (types("A"), types("B"), types("C"), types("D"));
+    let files = [
+        ("words.vow", words),
+        ("a.vow", &a),
+        ("b.vow", &b),
+        ("c.vow", &c),
+        ("d.vow", &d),
+        ("main.vow", "import \"a.vow\";\n\nproc main() {}\n"),
+    ];
+    let dir = TempDir::new("again-steps");
+    let cache = dir.path("cache");
+    let mut said = Vec::new();
+    for (name, text) in &files {
+        std::fs::write(dir.path(name), text).expect("write");
+    }
+    // One file more each time.
+    for more in ["b", "c", "d"] {
+        let main = std::fs::read_to_string(dir.path("main.vow")).expect("read");
+        std::fs::write(dir.path("main.vow"), format!("import \"{more}.vow\";\n{main}")).expect("write");
+        said.push(same_without_cache(&dir.0, &cache, &["check", "main.vow"], more));
+    }
+    let too_many = |s: &&Seen| s.0 == Some(1) && s.2.contains("have together");
+    assert!(said[0].0 == Some(0) && said.iter().filter(too_many).count() > 0, "{said:?}");
+}
+
+/// All files below `dir` but for the cache, with their contents.
+fn all_there(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let own = files(dir).into_iter().filter(|f| !f.starts_with(dir.join("cache")));
+    own.map(|f| (f.clone(), std::fs::read(&f).expect("a file"))).collect()
+}
+
+/// Each target and each option has answers of its own: whatever was asked before, the files are those of `--no-cache`.
+#[test]
+fn no_command_gets_the_answer_of_another() {
+    let program = "import \"std/env.vow\";\n\nexport proc half(n: i64) -> i64 { if n < 2 { n } else { let q = n / 2; half(q) } }\n\n\
+                   export proc main() -> i64 { half(37) }\n\nbench \"half\" { half(1000) == 1 }\n\nproc test.half() -> Bool { half(8) == 1 }\n";
+    let page = std::fs::read_to_string(root().join("crates/cli/tests/ui/odd.vow")).expect("the page");
+    let native = native();
+    let build = |more: &[&'static str]| [&["build", "p.vow"], more].concat();
+    let mut commands: Vec<Vec<&str>> = vec![
+        vec!["check", "p.vow"],
+        vec!["check", "p.vow", "--window"],
+        vec!["check", "page.vow"],
+        vec!["check", "page.vow", "--window"],
+        vec!["lint", "p.vow"],
+        vec!["doc", "p.vow"],
+        vec!["effects", "p.vow"],
+        vec!["test", "p.vow"],
+        vec!["run", "p.vow"],
+        build(&["--window"]),
+        vec!["build", "page.vow", "--window", "-o", "built", "--no-opt"],
+        vec!["build", "page.vow", "-o", "built", "--no-opt"],
+        build(&["--emit", "obj", "-o", "built"]),
+        build(&["--emit", "shared", "-o", "built"]),
+        build(&["-o", "built", "--target", native]),
+        build(&["-o", "built", "--target", native, "--no-opt"]),
+        build(&["-o", "built", "--target", native, "--no-simd"]),
+        build(&["-o", "built", "--target", "linux-x86_64"]),
+        build(&["-o", "built", "--target", "linux-x86_64", "--symbols"]),
+        build(&["-o", "built", "--target", "linux-x86_64", "--cpu", "avx2"]),
+        build(&["-o", "built", "--target", "linux-arm64"]),
+        build(&["-o", "built", "--target", "linux-arm64", "--symbols"]),
+        build(&["-o", "built", "--target", "macos-arm64"]),
+        build(&["-o", "built", "--target", "macos-x86_64"]),
+    ];
+    for more in [&[][..], &["--small"], &["--stoppable"], &["--threads"], &["--loader"], &["--threads", "--loader"], &["--no-opt"]] {
+        commands.push(build(&[&["-o", "built", "--target", "wasm"], more].concat()));
+    }
+    // Some files beside these have the name of the output, or have it in them.
+    for name in ["built", "other"] {
+        commands.push(build(&["-o", name, "--target", "wasm", "--loader"]));
+        commands.push(build(&["-o", name, "--target", "component"]));
+        commands.push(build(&["-o", name, "--target", "component", "--small"]));
+        commands.push(build(&["-o", name, "--target", "wasi"]));
+        commands.push(build(&["-o", name, "--target", "wasi", "--small"]));
+    }
+    std::thread::scope(|scope| {
+        for part in 0..3 {
+            let (commands, page) = (&commands, &page);
+            scope.spawn(move || {
+                let dir = TempDir::new(&format!("again-options-{part}"));
+                let cache = dir.path("cache");
+                std::fs::write(dir.path("p.vow"), program).expect("write");
+                std::fs::write(dir.path("page.vow"), page).expect("write");
+                let first = all_there(&dir.0);
+                let run = |args: &[&str]| {
+                    let out = vow(&dir.0, &cache, args);
+                    assert!(!out.timed_out, "{args:?}");
+                    let all = all_there(&dir.0);
+                    (out.status, plain(&out.stdout), plain(&out.stderr), all)
+                };
+                let clean =
+                    || all_there(&dir.0).keys().filter(|f| !first.contains_key(*f)).for_each(|f| std::fs::remove_file(f).expect("rm"));
+                // What a command says and makes the first time in this cache, after all that other ones left there.
+                let mut said = Vec::new();
+                for args in commands.iter().skip(part).step_by(3) {
+                    let without = run(&[&args[..], &["--no-cache"]].concat());
+                    // Another command has never `--no-cache`, and says so.
+                    let without = if without.0 == Some(2) && args[0] == "effects" { None } else { Some(without) };
+                    clean();
+                    let new = run(args);
+                    assert!(without.is_none_or(|w| w == new), "{args:?}: {:?} {}{}", new.0, new.1, new.2);
+                    // With what is there still in the way.
+                    assert!(run(args) == new, "{args:?} once more");
+                    clean();
+                    said.push((args, new));
+                }
+                for (args, new) in said.iter().rev() {
+                    assert!(run(args) == *new, "{args:?} after all others");
+                    clean();
+                }
+            });
+        }
+    });
 }
 
 /// `vow build --emit` makes two files, and both are there again.

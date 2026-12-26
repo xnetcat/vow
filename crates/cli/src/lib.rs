@@ -8,6 +8,8 @@ pub mod codes;
 pub mod commands;
 #[cfg(not(target_arch = "wasm32"))]
 mod compared;
+pub mod component;
+pub mod derives;
 pub mod effects;
 pub mod files;
 pub mod fmt;
@@ -17,6 +19,8 @@ pub mod host;
 pub mod library;
 pub use vow_lsp::{disk, json};
 pub mod load;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod measure;
 pub mod pkg;
 pub mod remember;
 pub mod render;
@@ -29,9 +33,10 @@ pub mod web;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use vow_backend::symbols::{Place, Symbol};
 use vow_core::{Decl, Diag, Link, Span};
 use vow_kernel::Env;
-use vow_syntax::{derived_note, parse_file, parse_file_expanding, Derived, Globals, ParseOptions};
+use vow_syntax::{parse_file, parse_file_expanding, Derived, Globals, ParseOptions};
 
 /// The standard library's builtin declarations (LANGUAGE.md 5.6), file 0.
 pub const STD_BUILTINS_SOURCE: &str = include_str!("../../../std/builtins.vow");
@@ -42,6 +47,20 @@ pub const STD_PATH: &str = "<std>/std.vow";
 /// The standard library in load order, as `(path, text)`. It is parsed with `builtin`
 /// declarations allowed and checked before every program.
 pub const STD_FILES: &[(&str, &str)] = &[(STD_BUILTINS_PATH, STD_BUILTINS_SOURCE), (STD_PATH, STD_SOURCE)];
+/// The modules that show a page in a window (`vow run --window`), which no program can import: they call the system.
+pub static WINDOW_MODULES: &[(&str, &str)] = &[
+    ("ui/window.vow", include_str!("../../../std/ui/window.vow")),
+    ("ui/macfonts.vow", include_str!("../../../std/ui/macfonts.vow")),
+    ("ui/macread.vow", include_str!("../../../std/ui/macread.vow")),
+    ("ui/mac.vow", include_str!("../../../std/ui/mac.vow")),
+    ("ui/wire.vow", include_str!("../../../std/ui/wire.vow")),
+    ("ui/keys.vow", include_str!("../../../std/ui/keys.vow")),
+    ("ui/keymap.vow", include_str!("../../../std/ui/keymap.vow")),
+    ("ui/desk.vow", include_str!("../../../std/ui/desk.vow")),
+    ("ui/x11.vow", include_str!("../../../std/ui/x11.vow")),
+    ("ui/wayland.vow", include_str!("../../../std/ui/wayland.vow")),
+    ("ui/linux.vow", include_str!("../../../std/ui/linux.vow")),
+];
 /// The modules of the standard library that a program gets only when it imports them, as
 /// `import "std/NAME.vow";`: the file's name in `std/` and its text. A module `NAME.vow`
 /// declares only names `NAME.*` (or `NAME`), may contain `builtin` declarations, and
@@ -52,6 +71,12 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("simd.vow", include_str!("../../../std/simd.vow")),
     ("simd32.vow", include_str!("../../../std/simd32.vow")),
     ("search.vow", include_str!("../../../std/search.vow")),
+    ("derive.vow", include_str!("../../../std/derive.vow")),
+    ("cli.vow", include_str!("../../../std/cli.vow")),
+    ("api.vow", include_str!("../../../std/api.vow")),
+    ("api/wire.vow", include_str!("../../../std/api/wire.vow")),
+    ("api/page.vow", include_str!("../../../std/api/page.vow")),
+    ("soa.vow", include_str!("../../../std/soa.vow")),
     ("sums.vow", include_str!("../../../std/sums.vow")),
     ("math.vow", include_str!("../../../std/math.vow")),
     ("text.vow", include_str!("../../../std/text.vow")),
@@ -77,6 +102,17 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("ui/valid.vow", include_str!("../../../std/ui/valid.vow")),
     ("ui/kit.vow", include_str!("../../../std/ui/kit.vow")),
     ("ui/chart.vow", include_str!("../../../std/ui/chart.vow")),
+    ("ui/layout.vow", include_str!("../../../std/ui/layout.vow")),
+    ("ui/paint.vow", include_str!("../../../std/ui/paint.vow")),
+    ("ui/built.vow", include_str!("../../../std/ui/built.vow")),
+    ("ui/truetype.vow", include_str!("../../../std/ui/truetype.vow")),
+    ("ui/face.vow", include_str!("../../../std/ui/face.vow")),
+    ("ui/edit.vow", include_str!("../../../std/ui/edit.vow")),
+    ("ui/view.vow", include_str!("../../../std/ui/view.vow")),
+    ("ui/picture.vow", include_str!("../../../std/ui/picture.vow")),
+    ("ui/fonts.vow", include_str!("../../../std/ui/fonts.vow")),
+    ("ui/shell.vow", include_str!("../../../std/ui/shell.vow")),
+    ("ui/reader.vow", include_str!("../../../std/ui/reader.vow")),
     ("ui/stage.vow", include_str!("../../../std/ui/stage.vow")),
     ("ui/dom.vow", include_str!("../../../std/ui/dom.vow")),
     ("json.vow", include_str!("../../../std/json.vow")),
@@ -84,6 +120,13 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("chan.vow", include_str!("../../../std/chan.vow")),
     ("par.vow", include_str!("../../../std/par.vow")),
     ("crypto/word.vow", include_str!("../../../std/crypto/word.vow")),
+    ("laws/bigint.vow", include_str!("../../../std/laws/bigint.vow")),
+    ("laws/intmap.vow", include_str!("../../../std/laws/intmap.vow")),
+    ("laws/map.vow", include_str!("../../../std/laws/map.vow")),
+    ("laws/natural.vow", include_str!("../../../std/laws/natural.vow")),
+    ("laws/simd.vow", include_str!("../../../std/laws/simd.vow")),
+    ("laws/sort.vow", include_str!("../../../std/laws/sort.vow")),
+    ("laws/table.vow", include_str!("../../../std/laws/table.vow")),
     ("crypto/ct.vow", include_str!("../../../std/crypto/ct.vow")),
     ("crypto/sha2.vow", include_str!("../../../std/crypto/sha2.vow")),
     ("crypto/hmac.vow", include_str!("../../../std/crypto/hmac.vow")),
@@ -133,6 +176,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("fake.vow", include_str!("../../../std/fake.vow")),
     ("fake_http.vow", include_str!("../../../std/fake_http.vow")),
     ("gen.vow", include_str!("../../../std/gen.vow")),
+    ("bench.vow", include_str!("../../../std/bench.vow")),
     ("model.vow", include_str!("../../../std/model.vow")),
     ("task.vow", include_str!("../../../std/task.vow")),
     ("zone.vow", include_str!("../../../std/zone.vow")),
@@ -160,6 +204,27 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("trie.vow", include_str!("../../../std/trie.vow")),
     ("bloom.vow", include_str!("../../../std/bloom.vow")),
     ("fuzzy.vow", include_str!("../../../std/fuzzy.vow")),
+    ("checksum.vow", include_str!("../../../std/checksum.vow")),
+    ("blake3.vow", include_str!("../../../std/blake3.vow")),
+    ("stream.vow", include_str!("../../../std/stream.vow")),
+    ("inflate.vow", include_str!("../../../std/inflate.vow")),
+    ("deflate.vow", include_str!("../../../std/deflate.vow")),
+    ("lz.vow", include_str!("../../../std/lz.vow")),
+    ("lz4.vow", include_str!("../../../std/lz4.vow")),
+    ("snappy.vow", include_str!("../../../std/snappy.vow")),
+    ("zstd.vow", include_str!("../../../std/zstd.vow")),
+    ("zstd_pack.vow", include_str!("../../../std/zstd_pack.vow")),
+    ("zstd_unpack.vow", include_str!("../../../std/zstd_unpack.vow")),
+    ("xz.vow", include_str!("../../../std/xz.vow")),
+    ("brotli.vow", include_str!("../../../std/brotli.vow")),
+    ("brotli_words.vow", include_str!("../../../std/brotli_words.vow")),
+    ("archive.vow", include_str!("../../../std/archive.vow")),
+    ("tar.vow", include_str!("../../../std/tar.vow")),
+    ("zip.vow", include_str!("../../../std/zip.vow")),
+    ("image.vow", include_str!("../../../std/image.vow")),
+    ("png.vow", include_str!("../../../std/png.vow")),
+    ("jpeg.vow", include_str!("../../../std/jpeg.vow")),
+    ("gif.vow", include_str!("../../../std/gif.vow")),
 ];
 /// The name of the module `file`: `sha2` for `crypto/sha2.vow`. What it declares starts with it.
 pub fn module_name(file: &str) -> &str {
@@ -216,6 +281,10 @@ pub trait DeclChecker {
     fn assumptions(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The cache on disk that it uses, if any.
+    fn cache(&self) -> Option<vow_cache::Cache> {
+        None
+    }
 }
 
 impl DeclChecker for Env {
@@ -264,6 +333,10 @@ impl DeclChecker for vow_cache::CachedEnv {
     fn assumptions(&self) -> Vec<String> {
         vow_cache::CachedEnv::assumptions(self)
     }
+
+    fn cache(&self) -> Option<vow_cache::Cache> {
+        vow_cache::CachedEnv::cache(self).cloned()
+    }
 }
 
 /// The environment variable naming the cache directory.
@@ -289,6 +362,11 @@ pub fn new_checker(no_cache: bool, recheck: bool) -> Box<dyn DeclChecker> {
 pub fn cache_dir() -> std::path::PathBuf {
     let set = std::env::var_os(CACHE_DIR_VAR).filter(|v| !v.is_empty());
     set.map_or_else(|| DEFAULT_CACHE_DIR.into(), std::path::PathBuf::from)
+}
+
+/// The cache in [`cache_dir`], if it can be used. Nothing is said when it cannot: [`new_checker`] does that.
+pub fn disk_cache() -> Option<vow_cache::Cache> {
+    vow_cache::Cache::open(&cache_dir()).ok()
 }
 
 /// [`new_checker`] with any second checker: the seam that lets tests substitute one.
@@ -351,6 +429,7 @@ pub struct Checked {
     pub derived: HashSet<vow_core::Name>,
     /// Where the code that is made of the program is kept, and looked for first.
     pub code: Option<code::Code>,
+    pub made_by: effects::MadeBy,
     /// The functions of C that the files declare.
     pub foreign: Vec<foreign::Assumed>,
     /// The `link` lines of the packages that call C.
@@ -421,12 +500,12 @@ pub struct Parsed {
 /// Parses the standard library and the loaded files. Nothing is parsed when loading reported
 /// an error.
 pub fn parse_loaded(loaded: &load::Loaded) -> Parsed {
-    parse_for(loaded, false)
+    parse_for(loaded, false, disk_cache())
 }
 
 /// The same, where `tests` says whether the tests with parameters in the first file get what
-/// runs them.
-fn parse_for(loaded: &load::Loaded, tests: bool) -> Parsed {
+/// runs them. What a `derive` of the program made is kept in `cache`.
+fn parse_for(loaded: &load::Loaded, tests: bool, cache: Option<vow_cache::Cache>) -> Parsed {
     let mut sources: Vec<Source> = STD_FILES.iter().map(|(path, text)| Source { path: path.to_string(), text: text.to_string() }).collect();
     sources.extend(loaded.files.iter().map(|f| Source { path: f.path.clone(), text: f.text.clone() }));
     let mut derived = Vec::new();
@@ -448,6 +527,7 @@ fn parse_for(loaded: &load::Loaded, tests: bool) -> Parsed {
         }
         // Every name under `std.` belongs to the standard library.
         globals.reserve_prefix(STD_PREFIX);
+        globals.run_derives_with(derives::Runner::of(loaded, || cache));
         if tests {
             globals.run_tests_of(loaded.first_file);
         }
@@ -484,7 +564,8 @@ fn parse_for(loaded: &load::Loaded, tests: bool) -> Parsed {
 /// and `export`s are checked too (`E3002`, `E3014`, `E3015`), and what the packages of the program
 /// reach is compared with what their `vow.pkg`s allow (`E5050`).
 pub fn check_loaded(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Checked {
-    let mut checked = check_parsed(checker, parse_loaded(loaded));
+    let parsed = parse_for(loaded, false, checker.cache());
+    let mut checked = check_parsed(checker, parsed);
     if checked.ok() {
         checked.diags = effects::check_limits(&effects::Effects::new(&checked, loaded));
     }
@@ -495,11 +576,13 @@ pub fn check_loaded(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Che
 /// declarations that make values for the tests of the first file that have parameters
 /// ([`Globals::run_tests_of`]).
 pub fn check_tests(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Checked {
-    check_parsed(checker, parse_for(loaded, true))
+    let parsed = parse_for(loaded, true, checker.cache());
+    check_parsed(checker, parsed)
 }
 
 fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     let Parsed { sources, diags, decls, derived, packages, foreign, libraries } = parsed;
+    let made_by = effects::made_by(&derived);
     let mut checking = Checking { diags, ..Checking::default() };
     if checking.diags.is_empty() {
         checking.derived(derived);
@@ -513,7 +596,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     let mut said = statements::Said::default();
     if diags.is_empty() && checker.rechecked().is_some() {
         let env = checker.env();
-        match statements::compare_all(&sources, derived.values(), &decls, &|n| env.decl(n)) {
+        match statements::compare_all(&sources, derived.values().flat_map(Derived::all), &decls, &|n| env.decl(n)) {
             Ok(all) => said = all,
             Err(wrong) => diags = wrong,
         }
@@ -536,6 +619,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
         user_decls: user_decls(own),
         packages,
         derived: made,
+        made_by,
         foreign,
         libraries,
         code: None,
@@ -571,17 +655,14 @@ impl Checking {
             return None;
         }
         // The only call to the checker.
-        let checked = checker.check_decl(decl);
+        let checked = vow_syntax::check_made(decl, from, |d| checker.check_decl(d));
         let elaborated = match checked {
             Ok(d) => Some(d),
             Err(ds) => {
                 if let Decl::Data(d) = decl {
                     self.refused.insert(d.name.to_string());
                 }
-                self.diags.extend(ds.into_iter().map(|d| match from {
-                    Some(from) => d.note(derived_note(&from.word)),
-                    None => d,
-                }));
+                self.diags.extend(ds);
                 None
             }
         };
@@ -601,7 +682,7 @@ impl Checking {
 /// may also declare `main` and tests.
 fn outside_package(p: &load::FilePackage, name: &str, span: Span) -> Option<Diag> {
     let first = name.split('.').next().unwrap_or(name);
-    if first == p.name || (!p.dependency && (first == "test" || name == "main")) {
+    if first == p.name || (!p.dependency && (first == "test" || name.starts_with(vow_syntax::BENCH) || name == "main")) {
         return None;
     }
     let d = Diag::new(
@@ -609,7 +690,11 @@ fn outside_package(p: &load::FilePackage, name: &str, span: Span) -> Option<Diag
         span,
         format!("`{name}` is declared in package `{0}`: every name it declares must be `{0}` or start with `{0}.`", p.name),
     );
-    Some(if p.dependency && first == "test" { d.note("put tests in a file of their own that other packages do not import") } else { d })
+    Some(if p.dependency && (first == "test" || name.starts_with(vow_syntax::BENCH)) {
+        d.note("put tests and measurements in a file of their own that other packages do not import")
+    } else {
+        d
+    })
 }
 
 /// Adds what a file of the package `name` makes the program assume: whether it is an axiom, and its name.
@@ -666,7 +751,17 @@ fn module_of(name: &str) -> Option<(&str, &'static str)> {
 /// for a duplicate declaration, where the first one is. `file_of` gives the file that declares a
 /// name.
 fn explain(d: Diag, file_of: &dyn Fn(&str) -> Option<u32>, loaded: &load::Loaded) -> Diag {
-    use vow_syntax::codes::{DUPLICATE_DECL, NOT_VISIBLE, UNKNOWN_NAME};
+    use vow_syntax::codes::{DERIVE_WORD, DUPLICATE_DECL, NOT_VISIBLE, UNKNOWN_NAME};
+    if d.code == DERIVE_WORD {
+        let module = quoted_name(&d.message).map(vow_syntax::derive_function);
+        return match module.as_deref().and_then(module_of) {
+            Some((name, file)) => {
+                let note = format!("`{name}` is in the standard library; add `import \"std/{file}\";` to use it");
+                Diag { notes: vec![note], ..d }
+            }
+            None => d,
+        };
+    }
     if d.code == UNKNOWN_NAME {
         return match quoted_name(&d.message).and_then(module_of) {
             Some((name, file)) => {
@@ -731,6 +826,10 @@ pub fn axioms_used(env: &Env, roots: &[Decl]) -> (Vec<String>, Vec<String>) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Wasm,
+    /// WebAssembly for a host of WASI preview 1.
+    Wasi,
+    /// A component of WebAssembly.
+    Component,
     LinuxX86_64,
     LinuxArm64,
     MacosArm64,
@@ -739,8 +838,10 @@ pub enum Target {
 
 impl Target {
     /// Every target with the name that `--target` takes.
-    pub const ALL: [(&str, Target); 5] = [
+    pub const ALL: [(&str, Target); 7] = [
         ("wasm", Target::Wasm),
+        ("wasi", Target::Wasi),
+        ("component", Target::Component),
         ("linux-x86_64", Target::LinuxX86_64),
         ("linux-arm64", Target::LinuxArm64),
         ("macos-arm64", Target::MacosArm64),
@@ -758,9 +859,14 @@ impl Target {
         Target::ALL.iter().map(|(_, t)| *t).find(|t| t.backend() == host)
     }
 
+    /// Whether what is built is a WebAssembly module.
+    pub fn is_wasm(self) -> bool {
+        self.backend() == vow_backend::Target::Wasm
+    }
+
     fn backend(self) -> vow_backend::Target {
         match self {
-            Target::Wasm => vow_backend::Target::Wasm,
+            Target::Wasm | Target::Wasi | Target::Component => vow_backend::Target::Wasm,
             Target::LinuxX86_64 => vow_backend::Target::X86_64Linux,
             Target::LinuxArm64 => vow_backend::Target::Arm64Linux,
             Target::MacosArm64 => vow_backend::Target::Arm64Macos,
@@ -788,8 +894,29 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
     if target == Target::Wasm {
         return build_wasm(checked, options);
     }
+    if target == Target::Component {
+        return component::build(checked, "program", options).map(|c| c.bytes);
+    }
+    if target == Target::Wasi {
+        let program = vow_lower::lower_wasi(checked.checker.env())?;
+        return emit(checked, program, target, options);
+    }
     let program = vow_lower::lower_for(checked.checker.env(), target.backend())?;
     emit(checked, program, target, options)
+}
+
+/// The module that opens windows on `target`.
+pub fn window_host(target: Target) -> Option<&'static str> {
+    match target {
+        Target::MacosArm64 | Target::MacosX86_64 => Some("ui/mac.vow"),
+        Target::LinuxX86_64 | Target::LinuxArm64 => Some("ui/linux.vow"),
+        _ => None,
+    }
+}
+
+/// Builds the program that shows a page in a window, from what [`load::load_window`] gave.
+pub fn build_window(checked: &Checked, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
+    build_test(checked, target, load::WINDOW_START, (0, 1), options)
 }
 
 /// [`build`] for [`Target::Wasm`], which uses nothing of the other targets.
@@ -814,36 +941,58 @@ pub fn build_test(
     (pass, fail): (u8, u8),
     options: &vow_backend::Options,
 ) -> Result<Vec<u8>, Vec<Diag>> {
+    build_tests(checked, target, &[name], (pass, fail), options)
+}
+
+/// [`build_test`] for several tests in one executable: a process of it runs the one whose place in `names` is the size
+/// of its file `vow_lower::WHICH`.
+pub fn build_tests(
+    checked: &Checked,
+    target: Target,
+    names: &[&str],
+    (pass, fail): (u8, u8),
+    options: &vow_backend::Options,
+) -> Result<Vec<u8>, Vec<Diag>> {
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let program = vow_lower::lower_test(checked.checker.env(), name, i64::from(pass), i64::from(fail))?;
+    let program = vow_lower::lower_tests(checked.checker.env(), names, i64::from(pass), i64::from(fail))?;
     emit(checked, program, target, options)
 }
 
 /// Emits the lowered program of a checked one.
-fn emit(checked: &Checked, mut program: vow_ir::Program, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
-    let wasm = target == Target::Wasm;
+fn emit(checked: &Checked, program: vow_ir::Program, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
+    emit_by(checked, program, target, options, |program, options| {
+        let make = || match target {
+            Target::Wasm | Target::Wasi | Target::Component => vow_backend::emit_wasm(program, options),
+            native => vow_backend::emit_native(program, options, native.backend()),
+        };
+        match &checked.code {
+            Some(code) => code.get_or(&code::key(program, target, options), make),
+            None => make(),
+        }
+    })
+}
+
+fn emit_by(
+    checked: &Checked,
+    mut program: vow_ir::Program,
+    target: Target,
+    options: &vow_backend::Options,
+    emitter: impl FnOnce(&vow_ir::Program, &vow_backend::Options) -> Result<Vec<u8>, vow_backend::BackendError>,
+) -> Result<Vec<u8>, Vec<Diag>> {
+    let wasm = target.is_wasm();
     if let Some(import) = program.imports.iter().find(|i| i.c.is_some() == wasm) {
         let missing = if wasm { foreign::no_c } else { extern_without_host };
         return Err(vec![missing(checked, target, &import.module, &import.name)]);
     }
     foreign::find_libraries(checked, &mut program, target)?;
-    let program = &program;
     let options = vow_backend::Options { bounds_checks: options.bounds_checks || checked.declares_axioms(), ..options.clone() };
     if checked.checker.damaged().is_some() {
         // The caller starts anew, and this is of a program that is not whole.
         return Err(Vec::new());
     }
-    let make = || match target {
-        Target::Wasm => vow_backend::emit_wasm(program, &options),
-        native => vow_backend::emit_native(program, &options, native.backend()),
-    };
-    let bytes = match &checked.code {
-        Some(code) => code.get_or(&code::key(program, target, &options), make),
-        None => make(),
-    };
-    bytes.map_err(|e| {
+    emitter(&program, &options).map_err(|e| {
         vec![match e.kind {
             vow_backend::ErrorKind::Unsupported => {
                 Diag::new(codes::E_UNSUPPORTED_ON_TARGET, Span::NONE, format!("not supported on this target: {}", e.message))
@@ -851,6 +1000,51 @@ fn emit(checked: &Checked, mut program: vow_ir::Program, target: Target, options
             _ => Diag::new(vow_lower::codes::E_INTERNAL, Span::NONE, "internal error: code generation failed").note(e.message),
         }]
     })
+}
+
+/// An executable with its functions, and where each of them is declared, as far as it is a declaration or a part of one.
+pub struct WithSymbols {
+    pub bytes: Vec<u8>,
+    pub symbols: Vec<Symbol>,
+    pub places: Vec<Option<Place>>,
+}
+
+impl WithSymbols {
+    /// The executable with tables that `perf`, `gdb` and others read.
+    pub fn file(&self) -> Vec<u8> {
+        vow_backend::symbols::with_sections(&self.bytes, &self.symbols, &self.places)
+    }
+}
+
+/// [`build`], for Linux, with the functions. With `apart`, optimised code keeps the larger ones that the user wrote apart from their callers
+/// ([`vow_backend::symbols::emit`]); without, it is the same as that of [`build`].
+pub fn build_with_symbols(
+    checked: &Checked,
+    target: Target,
+    options: &vow_backend::Options,
+    apart: bool,
+) -> Result<WithSymbols, Vec<Diag>> {
+    if !checked.ok() {
+        return Err(checked.diags.clone());
+    }
+    let program = vow_lower::lower_for(checked.checker.env(), target.backend())?;
+    let mut lines: HashMap<&str, Place> = HashMap::new();
+    for (name, span) in checked.user_decls.iter().flat_map(Decl::named) {
+        if let Some(source) = checked.sources.get(span.file as usize) {
+            let line = render::position(&source.text, span.start as usize).line as u32;
+            lines.entry(name).or_insert(Place { file: source.path.clone(), line });
+        }
+    }
+    let own = if apart { lines.keys().map(|n| n.to_string()).collect() } else { HashSet::new() };
+    let mut symbols = Vec::new();
+    let bytes = emit_by(checked, program, target, options, |program, options| {
+        let (bytes, all) = vow_backend::symbols::emit(program, options, target.backend(), &own)?;
+        symbols = all;
+        Ok(bytes)
+    })?;
+    let place = |s: &Symbol| vow_backend::symbols::declaration(&s.name, |n| lines.contains_key(n)).map(|n| lines[n].clone());
+    let places = symbols.iter().map(place).collect();
+    Ok(WithSymbols { bytes, symbols, places })
 }
 
 /// `E3900` at the `extern proc` that is linked to `module` `name`.

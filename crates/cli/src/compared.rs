@@ -107,7 +107,7 @@ impl Entry {
             let (data, word, text) = (text(from)?, text(from)?, text(from)?);
             let (start, end) = take(from)?.split_first_chunk::<4>()?;
             let span = Span { file, start: u32::from_le_bytes(*start), end: u32::from_le_bytes(end.try_into().ok()?) };
-            Some(Derived { data, word, span, text })
+            Some(Derived { data, word, span, text, made: None, inner: Vec::new(), by: None })
         })?;
         let marks = take_list(from, |from| Some((text(from)?, hash(from)?)))?;
         let asked = take_list(from, |from| Some((text(from)?, (maybe(from)?, maybe(from)?))))?;
@@ -207,9 +207,10 @@ pub fn compare(
     Some(out)
 }
 
-/// What `derive` made, by file.
+/// The texts that `derive` made, by file. Those in a text stand after it.
 pub fn made<'d>(derived: impl Iterator<Item = &'d Derived>) -> HashMap<u32, Vec<Derived>> {
-    by_file(derived).into_iter().map(|(file, all)| (file, all.into_iter().cloned().collect())).collect()
+    let alone = |d: &Derived| Derived { made: None, inner: Vec::new(), by: None, ..d.clone() };
+    by_file(derived.flat_map(Derived::all)).into_iter().map(|(file, all)| (file, all.into_iter().map(alone).collect())).collect()
 }
 
 #[cfg(test)]
@@ -222,7 +223,15 @@ mod tests {
         let span = Span { file: 3, start: 4, end: 9 };
         let entry = Entry {
             said: Said { exports: vec![pair("a", "export proc a()")], unread: vec![pair("b", "why"), pair("c", "")] },
-            derived: vec![Derived { data: "T".into(), word: "eq".into(), span, text: "fn T.eq".into() }],
+            derived: vec![Derived {
+                data: "T".into(),
+                word: "eq".into(),
+                span,
+                text: "fn T.eq".into(),
+                made: None,
+                inner: Vec::new(),
+                by: None,
+            }],
             marks: vec![("a".into(), [1; 32])],
             asked: vec![("x".into(), (None, None)), ("y".into(), (Some([2; 32]), None)), ("z".into(), (Some([3; 32]), Some([4; 32])))],
         };

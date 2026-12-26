@@ -33,7 +33,7 @@ const SIZE: &str = ".vow-size";
 /// What every entry starts with, of whatever kind and version.
 const ENTRY: &[u8] = b"VOW";
 /// What the names of the directories of a cache start with, now and in other versions. A number follows.
-const KINDS: [&str; 6] = ["v", "tests-", "runs-", "units-", "said-", "code-"];
+const KINDS: [&str; 7] = ["v", "tests-", "last-", "runs-", "units-", "said-", "code-"];
 
 /// The directory `name` in the cache `cache`. Both are made for their user alone if they are not there. An error, which says
 /// which directory it is, when others can write to one of them, or when it is another user's or a link.

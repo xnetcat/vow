@@ -1,9 +1,10 @@
 import "std/option.vow";
 import "num.vow";
+import "word.vow";
 
 type Box : Own { box(name: Str, size: i64) } derive (free)
 
-type Found : Own { ok(b: Box), none } derive (free)
+type Found : Own { ok(b: Box), none } derive (free, word)
 
 proc make(name: Str, size: i64) -> Found {
   if size < num.limit {

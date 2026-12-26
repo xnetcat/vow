@@ -9,17 +9,18 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use vow_cli::again::{Again, Ran};
-use vow_cli::commands::{guide, help};
+use vow_cli::commands::{guide, help, remote};
+use vow_cli::effects::Effects;
 use vow_cli::files::write_file;
 use vow_cli::json::Json;
 use vow_cli::{
-    build, cache_dir, check_loaded, commands, complain, disk, host, library, load, new_checker, new_checker_with, render, say, web,
-    Checked, DeclChecker, Target, FIRST_USER_FILE, NO_HOST,
+    build, build_window, build_with_symbols, cache_dir, check_loaded, commands, complain, component, disk, host, library, load,
+    new_checker, new_checker_with, render, say, web, Checked, DeclChecker, Target, FIRST_USER_FILE, NO_HOST,
 };
 use vow_core::sha256::sha256;
 use vow_core::Diag;
 
-const TARGETS: &str = "wasm, linux-x86_64, linux-arm64, macos-arm64, macos-x86_64 or web";
+const TARGETS: &str = "wasm, wasi, component, linux-x86_64, linux-arm64, macos-arm64, macos-x86_64 or web";
 
 /// `vow run` statuses that are not the program's own.
 const RUN_NOT_BUILT: u8 = 125;
@@ -50,8 +51,16 @@ struct Args {
     no_simd: bool,
     cpu: Option<Cpu>,
     threads: bool,
+    /// For `--target wasm` and `web`: the smallest module.
+    small: bool,
+    /// For `--target wasm`: the host can end the program while it computes. A page always can.
+    stoppable: bool,
     /// For `--target wasm`: also write the scripts that load the module.
     loader: bool,
+    /// For Linux: with the functions, for `perf` and `gdb`.
+    symbols: bool,
+    /// The program is a page, which gets a window.
+    window: bool,
     /// Not a program, but a library for C.
     emit: Option<library::Kind>,
     target: Option<Target>,
@@ -99,7 +108,11 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         no_simd: false,
         cpu: None,
         threads: false,
+        small: false,
+        stoppable: false,
         loader: false,
+        symbols: false,
+        window: false,
         emit: None,
         target: None,
         out: None,
@@ -127,7 +140,11 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
                 });
             }
             "--threads" if cmd == Cmd::Build => args.threads = true,
+            "--window" => args.window = true,
             "--loader" if cmd == Cmd::Build => args.loader = true,
+            "--symbols" if cmd == Cmd::Build => args.symbols = true,
+            "--small" if cmd == Cmd::Build => args.small = true,
+            "--stoppable" if cmd == Cmd::Build => args.stoppable = true,
             "--target" if cmd == Cmd::Build => {
                 let target = it.next().map(String::as_str);
                 web = target == Some("web");
@@ -191,8 +208,29 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
     if args.threads && args.target != Some(Target::Wasm) {
         return Err("--threads is an option of --target wasm and web; a native program uses threads without it".into());
     }
+    if args.small && !args.target.is_some_and(Target::is_wasm) {
+        return Err("--small is an option of --target wasm, wasi, component and web".into());
+    }
+    if args.small && args.no_opt {
+        return Err("--small asks for a small module, and --no-opt for one that is not optimised".into());
+    }
+    if args.stoppable && (web || args.target != Some(Target::Wasm)) {
+        return Err("--stoppable is an option of --target wasm; a page of --target web can always be stopped".into());
+    }
     if args.loader && (web || args.target != Some(Target::Wasm)) {
         return Err("--loader is an option of --target wasm; --target web writes what loads the page itself".into());
+    }
+    if args.symbols && !matches!(args.target, Some(Target::LinuxX86_64 | Target::LinuxArm64)) {
+        return Err("--symbols is an option of the targets linux-x86_64 and linux-arm64".into());
+    }
+    if args.symbols && args.emit.is_some() {
+        return Err("--symbols is for a program, and --emit makes a library".into());
+    }
+    if args.symbols && args.window {
+        return Err("--symbols is for a program without --window".into());
+    }
+    if args.window && args.emit.is_some() {
+        return Err("--window makes a program, and --emit a library".into());
     }
     if web {
         args.site = Some(site);
@@ -218,7 +256,8 @@ fn run() -> ExitCode {
         say!("vow {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
-    if argv.first().and_then(|c| c.to_str()).is_some_and(|c| commands::NAMES.contains(&c)) {
+    let text: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    if commands::watch::asked(&text) || text.first().is_some_and(|c| commands::NAMES.contains(&c.as_str())) {
         let Ok(argv) = argv.into_iter().map(OsString::into_string).collect::<Result<Vec<String>, _>>() else {
             complain!("error: an argument is not valid UTF-8");
             return ExitCode::from(2);
@@ -235,6 +274,29 @@ fn run() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // From the network, a program is a file only while it is loaded.
+    let far = if remote::is_url(&args.file) {
+        if args.cmd == Cmd::Build {
+            complain!("vow: `vow build` takes a file; `vow run` and `vow check` take an address");
+            return ExitCode::from(2);
+        }
+        // A window can do more than `effects` says of the procs of a program, so a stranger gets none.
+        if args.window {
+            complain!("vow: --window takes a file, not an address");
+            return ExitCode::from(2);
+        }
+        match remote::program(&args.file) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                complain!("vow: {e}");
+                return ExitCode::from(if args.cmd == Cmd::Run { RUN_NOT_STARTED } else { 2 });
+            }
+        }
+    } else {
+        None
+    };
+    // Nothing of a program from the network stays here.
+    let args = Args { no_cache: args.no_cache || far.is_some(), ..args };
     // What a page is made of is read once, so that what is kept is what was used.
     let page = args.site.as_ref().map(|s| (read_part(&s.style), read_part(&s.script)));
     let again = again(&args, page.as_ref());
@@ -244,7 +306,26 @@ fn run() -> ExitCode {
     if again.is_some() {
         disk::record();
     }
-    let loaded = match load::load(&args.file, None, FIRST_USER_FILE) {
+    let loaded = match &far {
+        None if args.window => {
+            let target = args.target.or(Target::host());
+            let Some(host) = target.and_then(vow_cli::window_host) else {
+                complain!("vow: --window is for macOS and Linux, not for {}", target.map_or("this machine", |t| t.name()));
+                return ExitCode::from(2);
+            };
+            let name = Path::new(&args.file).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            load::load_window(&args.file, FIRST_USER_FILE, host, &name)
+        }
+        // Only `check` may read the library's own modules for windows.
+        None => match args.cmd {
+            Cmd::Check => load::load_to_read(&args.file, None, FIRST_USER_FILE, &|_| None),
+            Cmd::Build | Cmd::Run => load::load(&args.file, None, FIRST_USER_FILE),
+        },
+        Some(p) => String::from_utf8(p.text.clone())
+            .map(|text| load::load_far(&p.address, text, FIRST_USER_FILE))
+            .map_err(|_| load::RootError::NotUtf8),
+    };
+    let loaded = match loaded {
         Ok(l) => l,
         Err(e) => {
             match e {
@@ -260,6 +341,9 @@ fn run() -> ExitCode {
         return ExitCode::from(2);
     }
     let make = |mut checked: Checked| {
+        if args.window {
+            web::explain_window(&mut checked, &loaded);
+        }
         checked.code = again.as_ref().and_then(|_| vow_cli::code::Code::open(&cache_dir()));
         make(&args, &checked, page.as_ref()).map(|made| (checked, made))
     };
@@ -274,6 +358,10 @@ fn run() -> ExitCode {
         Ok(both) => both,
         Err(status) => return status,
     };
+    if let Some(remote::Program { address, digest, .. }) = far.filter(|_| checked.ok()) {
+        let reached = Effects::new(&checked, &loaded).reach(&["main".into()], &|_, _| false);
+        complain!("vow: {address} (SHA-256 {digest}) reaches: {}", reached.kinds().words());
+    }
     let diags = made.as_ref().err().unwrap_or(&checked.diags);
     let c = &checked.checker;
     let (out, err) = report(&args, &checked, diags, (c.reused(), c.rechecked()));
@@ -316,7 +404,11 @@ fn again(args: &Args, page: Option<&(Part, Part)>) -> Option<Again> {
         Cmd::Run => "run",
     };
     let options = format!("{command} {:?} {} {} {:?}", target, args.json, args.no_recheck, options(args));
-    let mut conditions = vec![args.file.clone().into_bytes(), options.into_bytes()];
+    let more = format!("{} {} {} {:?}", args.window, args.symbols, args.loader, Target::host());
+    let mut conditions = vec![args.file.clone().into_bytes(), options.into_bytes(), more.into_bytes()];
+    if let Some(target) = target.filter(|t| args.loader || *t == Target::Component) {
+        conditions.push(output_stem(args, target).into_bytes());
+    }
     if let (Some(kind), Some(target)) = (args.emit, target) {
         conditions.push(format!("{kind:?} {}", library_file(args, target)).into_bytes());
     }
@@ -340,7 +432,7 @@ fn repeat(args: &Args, again: &Again) -> Option<ExitCode> {
     if replaces_an_input(args, &found.inputs) {
         return Some(ExitCode::from(2));
     }
-    let single = args.cmd == Cmd::Build && args.site.is_none() && args.emit.is_none() && !args.loader && found.ok;
+    let single = args.cmd == Cmd::Build && args.site.is_none() && found.files.len() == 1 && found.ok;
     let there = args.target.filter(|_| single).zip(found.files.first()).filter(|(t, f)| f.is_at(&output_path(args, *t), mode(*t)));
     let files = match there {
         Some(_) => Vec::new(),
@@ -488,7 +580,7 @@ fn default_output(file: &str, target: Target) -> PathBuf {
     let p = Path::new(file);
     let stem = p.file_stem().map(|s| s.to_os_string()).unwrap_or_else(|| "out".into());
     let mut out = p.with_file_name(stem);
-    if target == Target::Wasm {
+    if target.is_wasm() {
         out.set_extension("wasm");
     }
     out
@@ -543,11 +635,12 @@ fn options(args: &Args) -> vow_backend::Options {
         Some(Cpu::Native) if this_has_avx2() => vow_backend::Vectors::Avx2,
         _ => vow_backend::Vectors::Auto,
     };
-    vow_backend::Options { optimize: !args.no_opt, vectors, threads: args.threads, ..Default::default() }
+    let (threads, small, stoppable) = (args.threads, args.small, args.stoppable);
+    vow_backend::Options { optimize: !args.no_opt, vectors, threads, small, stoppable, ..Default::default() }
 }
 
 fn mode(target: Target) -> u32 {
-    if target == Target::Wasm {
+    if target.is_wasm() {
         0o644
     } else {
         0o755
@@ -556,9 +649,36 @@ fn mode(target: Target) -> u32 {
 
 type Files = Vec<(String, Vec<u8>)>;
 
+/// The name of the output without its ending, which is in some of what is made.
+fn output_stem(args: &Args, target: Target) -> String {
+    output_path(args, target).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The program, and the files that belong beside it.
+fn program(args: &Args, c: &Checked, target: Target) -> Result<Files, Vec<Diag>> {
+    let options = vow_backend::Options { deletes_itself: args.cmd == Cmd::Run, ..options(args) };
+    let mut beside = Vec::new();
+    let bytes = if target == Target::Component {
+        let stem = output_stem(args, target);
+        let made = component::build(c, &stem, &options)?;
+        beside.push((format!("{stem}.wit"), made.wit));
+        made.bytes
+    } else if args.symbols {
+        build_with_symbols(c, target, &options, false)?.file()
+    } else if args.window {
+        build_window(c, target, &options)?
+    } else {
+        build(c, target, &options)?
+    };
+    if args.loader {
+        beside = web::loader(&bytes, &output_stem(args, target), &vow_lower::interface(c.checker.env()));
+    }
+    let beside = beside.into_iter().map(|(name, text)| (name, text.into_bytes()));
+    Ok(std::iter::once((String::new(), bytes)).chain(beside).collect())
+}
+
 /// What `vow build` and `vow run` make of a program, or what is wrong with it. An error of another kind has been said.
 fn make(args: &Args, c: &Checked, page: Option<&(Part, Part)>) -> Result<Result<Files, Vec<Diag>>, ExitCode> {
-    let one = |bytes: Result<Vec<u8>, Vec<Diag>>| bytes.map(|b| vec![(String::new(), b)]);
     let Some(target) = args.target.or(if args.cmd == Cmd::Run { Target::host() } else { None }).filter(|_| args.cmd != Cmd::Check) else {
         if args.cmd == Cmd::Run {
             complain!("vow: {NO_HOST}");
@@ -572,8 +692,7 @@ fn make(args: &Args, c: &Checked, page: Option<&(Part, Part)>) -> Result<Result<
         return Ok(built.map(|b| vec![(String::new(), b.bytes), (format!("{name}.h"), b.header.into_bytes())]));
     }
     let Some((site, (style, script))) = args.site.as_ref().zip(page) else {
-        let options = vow_backend::Options { deletes_itself: args.cmd == Cmd::Run, ..options(args) };
-        return Ok(one(build(c, target, &options)));
+        return Ok(program(args, c, target));
     };
     let mut parts = Vec::new();
     for (path, part) in [(&site.style, style), (&site.script, script)] {
@@ -635,13 +754,25 @@ fn deliver(args: &Args, ran: &Ran, there: Option<usize>) -> ExitCode {
 }
 
 fn write(args: &Args, ran: &Ran, target: Target, there: Option<usize>) -> ExitCode {
-    let bytes = ran.files.first().map_or(&[][..], |(_, b)| b);
+    let (bytes, beside) = ran.files.split_first().map_or((&[][..], &[][..]), |((_, bytes), beside)| (bytes, beside));
     let out = output_path(args, target);
-    let loader = if args.loader { web::loader(bytes) } else { Vec::new() };
-    for (name, text) in &loader {
+    for (i, (name, text)) in beside.iter().enumerate() {
+        // Some file systems take `VOW.d.ts` for `vow.d.ts`.
+        if beside[..i].iter().any(|(other, _)| other.eq_ignore_ascii_case(name)) {
+            complain!(
+                "vow: the types of the exports would be in {name}, which has those of vow.js; choose another name than {}",
+                out.display()
+            );
+            return ExitCode::from(2);
+        }
         // A file of this name that is not one of ours is somebody's work.
         let path = out.with_file_name(name);
-        let ours = |old: &[u8]| String::from_utf8_lossy(old).lines().nth(1) == text.lines().nth(1);
+        if path == out {
+            complain!("vow: {} is the name of the file that is written beside it; choose another one", out.display());
+            return ExitCode::from(2);
+        }
+        let second = |text: &[u8]| String::from_utf8_lossy(text).lines().nth(1).map(str::to_string);
+        let ours = |old: &[u8]| second(old) == second(text);
         if path.symlink_metadata().is_ok() && !std::fs::read(&path).is_ok_and(|old| ours(&old)) {
             complain!("vow: {} is there already and is not from `vow build`; move it, or write the module elsewhere", path.display());
             return ExitCode::from(2);
@@ -653,16 +784,16 @@ fn write(args: &Args, ran: &Ran, target: Target, there: Option<usize>) -> ExitCo
             return ExitCode::from(2);
         }
     }
-    for (name, text) in &loader {
+    for (name, text) in beside {
         let path = out.with_file_name(name);
-        if let Err(e) = write_file(&path, text.as_bytes(), 0o644) {
+        if let Err(e) = write_file(&path, text, 0o644) {
             complain!("vow: cannot write {}: {e}", path.display());
             return ExitCode::from(2);
         }
     }
     show(ran);
     if !args.json {
-        let beside: String = loader.iter().map(|(name, _)| format!(", and {name} beside it")).collect();
+        let beside: String = beside.iter().map(|(name, _)| format!(", and {name} beside it")).collect();
         say!("wrote {} ({} bytes){beside}", out.display(), there.unwrap_or(bytes.len()));
     }
     ExitCode::SUCCESS
