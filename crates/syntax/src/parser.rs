@@ -15,7 +15,7 @@ use crate::lexer::{Tok, Token};
 use crate::patterns::{self, Case, Pattern, Spent};
 use crate::Import;
 use std::rc::Rc;
-use vow_core::builtins::{I64, PROC, REFINED, REFINED_VALUE, UNIT, UNIT_UNIT};
+use vow_core::builtins::{BOOL, I64, PROC, REFINED, REFINED_VALUE, UNIT, UNIT_UNIT};
 use vow_core::{Diag, FnKind, Link, Mult, Sort, Span};
 
 /// The deepest the parser recurses (parentheses, blocks, arms, `->`, unary `-`, ...).
@@ -161,6 +161,11 @@ fn exit_arm(body: Expr) -> Expr {
     Expr { kind: ExprKind::Block(Block { stmts, tail }), span }
 }
 
+/// How the names of the procs begin that `bench` blocks are. No other declaration can have such a name.
+pub const BENCH: &str = "bench \"";
+/// The longest name of a measurement, in bytes.
+const MAX_BENCH_NAME: usize = 100;
+
 fn is_decl_start(t: &Tok) -> bool {
     matches!(t, Tok::Type | Tok::Fn | Tok::Proc | Tok::Axiom | Tok::Extern | Tok::Export | Tok::Builtin)
 }
@@ -253,7 +258,7 @@ pub fn parse_noting(toks: &[Token], diags: &mut Vec<Diag>) -> (Vec<Item>, Vec<Pa
                 p.pos = start + 1;
                 p.recover_import();
             }
-        } else if is_decl_start(p.cur()) || p.at_service() || p.at_const() {
+        } else if is_decl_start(p.cur()) || p.at_service() || p.at_bench() || p.at_const() {
             match p.whole_decl() {
                 Ok(d) => items.push(Item::Decl(Box::new(d))),
                 Err(header) => items.push(Item::Failed(header)),
@@ -261,7 +266,9 @@ pub fn parse_noting(toks: &[Token], diags: &mut Vec<Diag>) -> (Vec<Item>, Vec<Pa
         } else if p.at_word("rec") {
             p.group(&mut items);
         } else {
-            p.error_expected("a declaration (`type`, `fn`, `proc`, `rec`, `service`, `const`, `axiom`, `extern`, `export` or `builtin`)");
+            p.error_expected(
+                "a declaration (`type`, `fn`, `proc`, `rec`, `service`, `const`, `bench`, `axiom`, `extern`, `export` or `builtin`)",
+            );
             p.pos = start + 1;
             p.recover();
         }
@@ -316,7 +323,14 @@ impl<'a> Parser<'a> {
 
     /// Skips to just after the next `;`, or to the next `import` or declaration.
     fn recover_import(&mut self) {
-        while !self.at(&Tok::Eof) && !self.at(&Tok::Import) && !is_decl_start(self.cur()) && !self.at_group() && !self.at_service() {
+        while !self.at(&Tok::Eof)
+            && !self.at(&Tok::Import)
+            && !is_decl_start(self.cur())
+            && !self.at_group()
+            && !self.at_service()
+            && !self.at_bench()
+            && !self.at_const()
+        {
             let semi = self.at(&Tok::Semi);
             self.bump();
             if semi {
@@ -436,7 +450,7 @@ impl<'a> Parser<'a> {
         let mut open = 0usize;
         while !self.at(&Tok::Eof) {
             match self.cur() {
-                Tok::Ident(_) if self.at_group() || self.at_service() || (open == 0 && self.at_const()) => return,
+                Tok::Ident(_) if self.at_group() || self.at_service() || self.at_bench() || (open == 0 && self.at_const()) => return,
                 Tok::LBrace => {
                     open += 1;
                     self.pos += 1;
@@ -464,6 +478,11 @@ impl<'a> Parser<'a> {
     /// follows.
     fn at_service(&self) -> bool {
         self.at_word("service") && matches!(self.peek(1), Tok::Ident(_))
+    }
+
+    /// Whether `bench "name"` starts here. Elsewhere `bench` is a name, which no text follows.
+    fn at_bench(&self) -> bool {
+        self.at_word("bench") && matches!(self.peek(1), Tok::Str(_))
     }
 
     /// Whether `const NAME :` starts here. Elsewhere `const` is a name.
@@ -613,6 +632,7 @@ impl<'a> Parser<'a> {
             Tok::Extern => self.extern_decl(),
             Tok::Builtin => self.builtin_decl(),
             _ if self.at_service() => self.service_decl(),
+            _ if self.at_bench() => self.bench_decl(),
             _ if self.at_const() => self.const_decl(),
             _ => self.fail("a declaration"),
         }
@@ -1143,6 +1163,59 @@ impl<'a> Parser<'a> {
             _ => {}
         }
         Ok(list(element, elements, at))
+    }
+
+    /// `"bench" STRING block`: a proc with the name `bench "STRING"`, without parameters and with the result `Bool`, which `vow bench` runs. It does what the block does, if that calls
+    /// `bench.each` or `bench.fresh` of std/bench.vow. Otherwise the block is one round, and the proc calls `bench.each` with it.
+    fn bench_decl(&mut self) -> P<Decl> {
+        let start = self.bump();
+        let (text, at) = self.utf8_string("the name of the measurement (a string literal)", "the name of a measurement")?;
+        if text.trim().is_empty() || text.len() > MAX_BENCH_NAME || text.contains(|c: char| c.is_control() || "`\"\\".contains(c)) {
+            let found = match text.len() {
+                0 => "an empty one".to_string(),
+                n if n > MAX_BENCH_NAME => format!("one of {n} bytes"),
+                _ => format!("{text:?}"),
+            };
+            let message = format!("expected the name of a measurement, of at most {MAX_BENCH_NAME} bytes, found {found}");
+            let note = "it is not only spaces, and has no control characters, quotes, backslashes and backquotes";
+            self.diags.push(Diag::new(codes::BENCH_NAME, at, message).note(note));
+        }
+        let name = Ident { name: format!("{BENCH}{text}\""), span: at };
+        self.header = Some(Header { name: name.name.clone(), kind: HeaderKind::Fn { kind: FnKind::Proc, params: 0, decreases: false } });
+        let open = self.pos;
+        let block = self.block()?;
+        let calls = |w: &[Token]| match [&w[0].tok, &w[1].tok, &w[2].tok] {
+            [Tok::Ident(module), Tok::Dot, Tok::Ident(f)] => module == "bench" && (f == "each" || f == "fresh"),
+            _ => false,
+        };
+        let measures = self.toks[open..self.pos].windows(3).any(calls);
+        let span = block.span;
+        let does = if measures {
+            block
+        } else {
+            let name = Ident { name: "_".into(), span: start };
+            let ty = Expr { kind: ExprKind::LeftOut, span: start };
+            let params = vec![Param { mult: Mult::Many, name, ty, span: start }];
+            let round = Expr { kind: ExprKind::Lam { params, body: Box::new(block), is_proc: true }, span };
+            let callee = Box::new(Expr { kind: ExprKind::Name("bench.each".into()), span: start });
+            Expr { kind: ExprKind::Call { callee, groups: vec![ArgGroup::new(vec![round], span)] }, span }
+        };
+        let end = Span::new(span.file, span.end.saturating_sub(1), span.end.saturating_sub(1));
+        let tail = Box::new(Expr { kind: ExprKind::Bool(true), span: end });
+        let body = Expr { kind: ExprKind::Block(Block { stmts: vec![Stmt::Expr { expr: does, span }], tail }), span };
+        Ok(Decl::Fn {
+            kind: FnKind::Proc,
+            name,
+            params: Vec::new(),
+            ret: Expr { kind: ExprKind::Global(BOOL), span: at },
+            lends: None,
+            decreases: None,
+            body,
+            export: false,
+            needs: Vec::new(),
+            constant: false,
+            span: self.since(start),
+        })
     }
 
     /// `"extern" "proc" path params ("->" expr)? "=" STRING STRING ";"`.

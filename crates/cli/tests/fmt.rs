@@ -91,36 +91,46 @@ fn pieces(src: &str) -> Vec<Range<usize>> {
 /// between all of them.
 #[test]
 fn comments_anywhere_are_kept() {
-    for p in repository_files() {
-        let src = read(&p);
-        if format(&src).is_err() {
-            continue;
+    // Each thread takes the next file.
+    let (files, next) = (repository_files(), std::sync::atomic::AtomicUsize::new(0));
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let work = || {
+        while let Some(p) = files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            comments_are_kept_in(p);
         }
-        let ends: Vec<usize> = pieces(&src).iter().map(|p| p.end).collect();
-        let what = p.display().to_string();
-        let inject = |which: &dyn Fn(usize) -> Option<&'static str>| {
-            let mut out = String::new();
-            let mut last = 0;
-            for (n, &end) in ends.iter().enumerate() {
-                if let Some(c) = which(n) {
-                    out.push_str(&src[last..end]);
-                    out.push_str(c);
-                    last = end;
-                }
+    };
+    std::thread::scope(|s| (0..threads).for_each(|_| _ = s.spawn(work)));
+}
+
+fn comments_are_kept_in(p: &Path) {
+    let src = read(p);
+    if format(&src).is_err() {
+        return;
+    }
+    let ends: Vec<usize> = pieces(&src).iter().map(|p| p.end).collect();
+    let what = p.display().to_string();
+    let inject = |which: &dyn Fn(usize) -> Option<&'static str>| {
+        let mut out = String::new();
+        let mut last = 0;
+        for (n, &end) in ends.iter().enumerate() {
+            if let Some(c) = which(n) {
+                out.push_str(&src[last..end]);
+                out.push_str(c);
+                last = end;
             }
-            out.push_str(&src[last..]);
-            out
-        };
-        // After every token on its line, on a line of its own, and with blank lines.
-        for (name, comment) in [("trailing", " // c\n"), ("own line", "\n// c\n"), ("blank", "\n\n// c\n\n")] {
-            let commented = inject(&|_| Some(comment));
-            assert!(stable(&format!("{what} ({name} everywhere)"), &commented).is_some(), "{what}: does not parse");
         }
-        // Sparse comments, so that lines stay joined around them.
-        for offset in 0..3 {
-            let commented = inject(&|n| (n % 7 == offset).then_some(" // c\n"));
-            stable(&format!("{what} (every 7th, {offset})"), &commented);
-        }
+        out.push_str(&src[last..]);
+        out
+    };
+    // After every token on its line, on a line of its own, and with blank lines.
+    for (name, comment) in [("trailing", " // c\n"), ("own line", "\n// c\n"), ("blank", "\n\n// c\n\n")] {
+        let commented = inject(&|_| Some(comment));
+        assert!(stable(&format!("{what} ({name} everywhere)"), &commented).is_some(), "{what}: does not parse");
+    }
+    // Sparse comments, so that lines stay joined around them.
+    for offset in 0..3 {
+        let commented = inject(&|n| (n % 7 == offset).then_some(" // c\n"));
+        stable(&format!("{what} (every 7th, {offset})"), &commented);
     }
 }
 
@@ -182,6 +192,10 @@ fn the_layout() {
             "rec {\n  fn a(n: i64) -> i64 decreases n { b(n) }\n  export fn b(n: i64) -> i64 decreases 2 * n { a(n) }\n}\n",
         ),
         ("proc f(rec:i64)->i64{match rec{0=>1,_=>rec}}", "proc f(rec: i64) -> i64 {\n  match rec {\n    0 => 1,\n    _ => rec,\n  }\n}\n"),
+        (
+            "type T{a}bench   \"x  y\"{f(1)}  bench \"z\" { // one\nlet bench=1;bench }proc f(bench:i64)->i64{bench}",
+            "type T { a }\nbench \"x  y\" { f(1) }\nbench \"z\" { // one\n  let bench = 1;\n  bench\n}\nproc f(bench: i64) -> i64 { bench }\n",
+        ),
         ("service A{now()->i64=time.now,}service B(T:Own){a()->T}", "service A { now() -> i64 = time.now }\nservice B(T: Own) { a() -> T }\n"),
         (
             "service a.Store(T:Own){get(ref s:Str)->T, // one\n// two\nput(own_:T)->i64}",

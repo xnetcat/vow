@@ -1,0 +1,29 @@
+// `vow run main.vow -- --help` shows how the program is called.
+import "std/args.vow";
+import "NAME.vow";
+
+proc main() -> i64 needs fs.Files {
+  let p = args.program("NAME", "Counts the lines of a file that have a word in them.");
+  let added(p, quiet) = args.flag(p, "quiet", "q", "Prints nothing; the exit status says whether there are any.");
+  let added(p, word) = args.positional(p, "WORD", "The word to look for.");
+  let added(p, file) = args.positional(p, "FILE", "The file to read.");
+  let ok(r) = args.read(p) else { stop(status) => status };
+  let path = args.or(r, file, "");
+  let what = args.or(r, word, "");
+  let status = match NAME.count_file(path, what) {
+    ok(n) => {
+      if !args.has(r, quiet) { print_line(n); }
+      if 0 < n { 0 } else { 1 }
+    }
+    error(code) => {
+      let why = io.message(code);
+      io.eprint_line($"NAME: {path}: {why}");
+      Str.drop(why);
+      2
+    }
+  };
+  Str.drop(what);
+  Str.drop(path);
+  args.free_result(r);
+  status
+}

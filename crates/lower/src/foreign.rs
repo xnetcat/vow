@@ -628,10 +628,15 @@ impl Lowerer<'_> {
 }
 
 impl FnTable {
-    /// A function that writes `message` to standard error and ends the program with [`MISUSE_STATUS`].
+    /// A function that writes `message` to standard error, if there is one, and ends the program with [`MISUSE_STATUS`].
     pub(crate) fn c_failure(&mut self, message: &str, ty: Ty) -> FuncId {
         let key = format!("rt.c_failure.{ty:?}.{message}");
         self.memo(&key, |t, own| {
+            if t.silent {
+                let mut fb = Fb::new(&[]);
+                let end = fb.seq(prim(PrimOp::Abort, vec![int(MISUSE_STATUS)]), call(own, Vec::new()));
+                return fb.finish("rt.c_failure", ty, end);
+            }
             let text = t.static_str(message.as_bytes());
             let mut fb = Fb::new(&[]);
             let write = prim(PrimOp::Sys(SysOp::Write), vec![int(2), add(text, int(STR_BYTES)), int(message.len() as i64)]);

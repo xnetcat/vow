@@ -12,7 +12,7 @@ use crate::codes::*;
 use crate::globals::{data_decl, Kind};
 use crate::pretty::FIELD_MOTIVE;
 use crate::term_util::{has_var, map_free, map_vars, mk, shift, spine, var};
-use crate::value::{is_hole, Head, Val, V};
+use crate::value::{is_hole, vvar, Head, Val, V};
 
 /// The largest type, in term nodes, the kernel writes for a field access. The type of a
 /// field may mention earlier fields, whose types mention earlier ones in turn.
@@ -109,8 +109,14 @@ impl<'g> Checker<'g> {
                 match (&g.kind, g.decl.as_deref()) {
                     (Kind::Ctor { bare, params, .. }, Some(Decl::Data(d))) => {
                         let fields = d.ctors.iter().find(|c| c.name == *bare).map_or(&[][..], |c| &c.fields);
-                        let owned = args.iter().skip(*params).zip(fields).filter(|(_, f)| f.mult == Mult::Linear);
-                        owned.into_iter().any(|((a, _), _)| self.assembled(ctx, a, inner))
+                        let given = args.iter().skip(*params).zip(fields).enumerate();
+                        // What is copied into the value is no part of anything: `N` in `Owned.some(N)`, where the `T` of the
+                        // field `value: T` is `i64`.
+                        given.into_iter().any(|(i, ((a, _), f))| {
+                            f.mult == Mult::Linear
+                                && self.assembled(ctx, a, inner)
+                                && self.owned_field(ctx, inner.len(), &args[..params + i], &f.ty)
+                        })
                     }
                     _ => self.projection(name).is_some(),
                 }
@@ -134,6 +140,15 @@ impl<'g> Checker<'g> {
         };
         inner.truncate(depth);
         found
+    }
+
+    /// Whether the values of a field have an owner whose type is `ty` behind `before`, the arguments of the constructor before it.
+    /// These have `inner` more variables than `ctx`.
+    fn owned_field(&self, ctx: &Ctx, inner: usize, before: &[(&TermRef, Span)], ty: &TermRef) -> bool {
+        let mut env = ctx.env.clone();
+        env.extend((0..inner).map(|i| vvar(ctx.depth() + i)));
+        let before: Vec<V> = before.iter().map(|(a, _)| self.ev.eval(&env, a)).collect();
+        self.is_linear(ctx, &self.ev.eval(&before, ty))
     }
 
     /// Whether the elaborated term `t` is a place other than an owned variable, so that a

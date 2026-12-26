@@ -670,6 +670,43 @@ fn a_function_returns_a_part_of_what_it_borrows() {
     ]);
 }
 
+/// A number out of a constant or a vector is copied into the value that is made with it, and makes it a view of nothing. `T` is `i64` in
+/// these programs, and an owned type where the last ones are refused.
+#[test]
+fn what_is_copied_makes_no_view() {
+    const DECLS: &str = "const N: i64 = 3;\nconst B: Bool = true;\nconst S: Str = \"s\";\ntype Q { q(a: i64, b: i64) }\nconst K: Q = Q.q(1, 2);\n\
+        type Two(A: Own, C: Own) : Own { two(a: A, c: C) }\ntype One(A: Type) : Own { one(a: A) }\ntype P : Own { p(n: i64, s: Str) }\ntype Tag(A: Own) : Own { tag(k: i64, a: A, s: Str) }\n";
+    let cases = [
+        ("ok", "fn f() -> Maybe(i64) { let x = Maybe.some(N); x }"),
+        ("ok", "fn f() -> Maybe(i64) { let x: Maybe(i64) = Maybe.some(N); x }"),
+        ("ok", "fn f() -> i64 { let x = Maybe.some(N); match x { some(n) => n, none => 0 } }"),
+        ("ok", "fn f() -> i64 { match Maybe.some(N) { some(n) => n, none => 0 } }"),
+        ("ok", "fn f() -> Maybe(Q) { let x = Maybe.some(K); x }"),
+        ("ok", "fn f() -> Maybe(i64) { let x = Maybe.some(K.a); x }"),
+        ("ok", "fn f(ref v: vec.Vec(i64)) -> Maybe(i64) where 0 < vec.len(v) { let x = Maybe.some(v[0]); x }"),
+        ("ok", "fn f(ref v: vec.Vec(i64)) -> Maybe(Maybe(i64)) where 0 < vec.len(v) { let x = Maybe.some(Maybe.some(v[0])); x }"),
+        ("ok", "fn f(ref p: P) -> Maybe(i64) { let x = Maybe.some(p.n); x }"),
+        ("ok", "fn f(b: Bool) -> Maybe(i64) { let x = if b { Maybe.some(N) } else { Maybe.none(i64) }; x }"),
+        ("ok", "proc f(n: i64) -> Maybe(i64) { let x = loop (i: i64 = 0) -> Maybe(i64) { if i < 3 { continue(i + 1) } else { break(Maybe.some(N)) } }; x }"),
+        ("ok", "fn f(s: Str) -> Two(Str, i64) { let x = Two.two(s, N); x }"),
+        ("ok", "fn f(s: Str) -> Two(i64, Str) { let x = Two.two(N, s); x }"),
+        ("ok", "fn f(s: Str) -> Two(Str, Maybe(Bool)) { let x = Two.two(s, Maybe.some(B)); x }"),
+        ("ok", "fn f(s: Str) -> One(i64) { let x = One.one(N); Str.drop(s); x }"),
+        ("ok", "fn f(s: Str) -> Tag(i64) { let x = Tag.tag(N, N, s); x }"),
+        ("ok", "fn f(ghost T: Own, s: T) -> Two(T, i64) { let x = Two.two(s, N); x }"),
+        ("ok", "proc f(s: Str) -> Maybe(i64) { loop (x: Maybe(i64) = Maybe.some(N), i: i64 = 0) -> Maybe(i64) { if i < 1 { match x { some(n) => continue(Maybe.some(N), i + n), none => continue(Maybe.none(i64), i + 1) } } else { Str.drop(s); break(x) } } }"),
+        // With an owned part it is a view, whatever is copied next to it.
+        ("ok", "fn f(ref p: Pair) -> i64 { let x = Two.two(p.a, N); Str.len(x.a) + x.c }"),
+        ("ok", "fn f(ref p: Pair) -> ref Two(i64, Str) { Two.two(N, p.a) }"),
+        ("ok", "fn f() -> i64 { let x = Maybe.some(S); match x { some(n) => Str.len(n), none => 0 } }"),
+        ("E4103", "fn f() -> Maybe(Str) { let x = Maybe.some(S); x }"),
+        ("E4103", "fn f(ref p: Pair) -> Two(Str, i64) { let x = Two.two(p.a, N); x }"),
+        ("E4101", "fn f(ref p: Pair, s: Str) -> i64 { let x = Two.two(p.a, s); 0 }"),
+    ];
+    let cases = cases.map(|(c, s)| (c, format!("{DECLS}{s}")));
+    views(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
+}
+
 #[test]
 fn a_loop_variable_is_a_part_of_the_same_in_every_round() {
     views(&[

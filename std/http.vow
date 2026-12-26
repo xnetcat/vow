@@ -537,6 +537,25 @@ proc http.lists(ref s: Str, what: Str) -> Bool {
   }
 }
 
+// Whether `q` asks for this server by one of the names `hosts`, which have commas between them and no ports: `"shop.example, [::1]"`.
+//
+// A page of another site can have its own name lead to this machine once it is loaded. For the browser this server is then the site of that page,
+// which may ask it anything and read the answers, and `origin` is the same as `host`. Only the name in `host` tells it apart.
+proc http.is_asked_as(ref q: http.Request, ref hosts: Str) -> Bool {
+  let host = http.get(q.headers, "host", "");
+  // What is behind the name is the port; an address of IPv6 has colons of its own, in brackets.
+  let from = if text.byte_at(host, 0) == '[' {
+    option.or(text.find_byte(host, ']', 0), Str.len(host))
+  } else {
+    0
+  };
+  let name = text.slice(host, 0, option.or(text.find_byte(host, ':', from), Str.len(host)));
+  Str.drop(host);
+  let named = 0 < Str.len(name) && http.count(q.headers, "host") == 1;
+  let known = http.lists(hosts, name);
+  named && known
+}
+
 // The number that the 1 to 18 digits of `s` are, or -2.
 proc http.digits(ref s: text.Part) -> i64 {
   if 18 < text.part_len(s) {

@@ -1,0 +1,208 @@
+// The layout of the keyboard as Wayland gives it: the text form of XKB, with names for the keys and for what they type. No program can import it.
+
+import "std/text.vow";
+import "std/vec.vow";
+import "std/option.vow";
+import "std/map.vow";
+
+// The names of the numbers that `std/ui/keys.vow` knows: after `=N` come those of N, N + 1 and so on, and `-` is for one without a name. Single letters and digits are not here.
+fn keymap.names() -> Str {
+  "=32 space exclam quotedbl numbersign dollar percent ampersand apostrophe parenleft parenright asterisk plus comma minus period slash =58 colon semicolon less equal greater question at =91 bracketleft backslash bracketright asciicircum underscore grave =123 braceleft bar braceright asciitilde =160 nobreakspace exclamdown cent sterling currency yen brokenbar section diaeresis copyright ordfeminine guillemotleft notsign hyphen registered macron degree plusminus twosuperior threesuperior acute mu paragraph periodcentered cedilla onesuperior masculine guillemotright onequarter onehalf threequarters questiondown Agrave Aacute Acircumflex Atilde Adiaeresis Aring AE Ccedilla Egrave Eacute Ecircumflex Ediaeresis Igrave Iacute Icircumflex Idiaeresis ETH Ntilde Ograve Oacute Ocircumflex Otilde Odiaeresis multiply Ooblique Ugrave Uacute Ucircumflex Udiaeresis Yacute THORN ssharp agrave aacute acircumflex atilde adiaeresis aring ae ccedilla egrave eacute ecircumflex ediaeresis igrave iacute icircumflex idiaeresis eth ntilde ograve oacute ocircumflex otilde odiaeresis division oslash ugrave uacute ucircumflex udiaeresis yacute thorn ydiaeresis =417 Aogonek breve Lstroke - Lcaron Sacute - - Scaron Scedilla Tcaron Zacute - Zcaron Zabovedot - aogonek ogonek lstroke - lcaron sacute caron - scaron scedilla tcaron zacute doubleacute zcaron zabovedot Racute - - Abreve - Lacute Cacute - Ccaron - Eogonek - Ecaron - - Dcaron Dstroke Nacute Ncaron - - Odoubleacute - - Rcaron Uring - Udoubleacute - - Tcedilla - racute - - abreve - lacute cacute - ccaron - eogonek - ecaron - - dcaron dstroke nacute ncaron - - odoubleacute - - rcaron uring - udoubleacute - - tcedilla abovedot =673 Hstroke =681 Iabovedot - Gbreve =689 hstroke =697 idotless - gbreve =1473 Arabic_hamza Arabic_maddaonalef Arabic_hamzaonalef Arabic_hamzaonwaw Arabic_hamzaunderalef Arabic_hamzaonyeh Arabic_alef Arabic_beh Arabic_tehmarbuta Arabic_teh Arabic_theh Arabic_jeem Arabic_hah Arabic_khah Arabic_dal Arabic_thal Arabic_ra Arabic_zain Arabic_seen Arabic_sheen Arabic_sad Arabic_dad Arabic_tah Arabic_zah Arabic_ain Arabic_ghain =1504 Arabic_tatweel Arabic_feh Arabic_qaf Arabic_kaf Arabic_lam Arabic_meem Arabic_noon Arabic_ha Arabic_waw Arabic_alefmaksura Arabic_yeh Arabic_fathatan Arabic_dammatan Arabic_kasratan Arabic_fatha Arabic_damma Arabic_kasra Arabic_shadda Arabic_sukun =1697 Serbian_dje Macedonia_gje Cyrillic_io Ukrainian_ie Macedonia_dse Ukrainian_i Ukrainian_yi Cyrillic_je Cyrillic_lje Cyrillic_nje Serbian_tshe Macedonia_kje Ukrainian_ghe_with_upturn Byelorussian_shortu Cyrillic_dzhe numerosign Serbian_DJE Macedonia_GJE Cyrillic_IO Ukrainian_IE Macedonia_DSE Ukrainian_I Ukrainian_YI Cyrillic_JE Cyrillic_LJE Cyrillic_NJE Serbian_TSHE Macedonia_KJE Ukrainian_GHE_WITH_UPTURN Byelorussian_SHORTU Cyrillic_DZHE Cyrillic_yu Cyrillic_a Cyrillic_be Cyrillic_tse Cyrillic_de Cyrillic_ie Cyrillic_ef Cyrillic_ghe Cyrillic_ha Cyrillic_i Cyrillic_shorti Cyrillic_ka Cyrillic_el Cyrillic_em Cyrillic_en Cyrillic_o Cyrillic_pe Cyrillic_ya Cyrillic_er Cyrillic_es Cyrillic_te Cyrillic_u Cyrillic_zhe Cyrillic_ve Cyrillic_softsign Cyrillic_yeru Cyrillic_ze Cyrillic_sha Cyrillic_e Cyrillic_shcha Cyrillic_che Cyrillic_hardsign Cyrillic_YU Cyrillic_A Cyrillic_BE Cyrillic_TSE Cyrillic_DE Cyrillic_IE Cyrillic_EF Cyrillic_GHE Cyrillic_HA Cyrillic_I Cyrillic_SHORTI Cyrillic_KA Cyrillic_EL Cyrillic_EM Cyrillic_EN Cyrillic_O Cyrillic_PE Cyrillic_YA Cyrillic_ER Cyrillic_ES Cyrillic_TE Cyrillic_U Cyrillic_ZHE Cyrillic_VE Cyrillic_SOFTSIGN Cyrillic_YERU Cyrillic_ZE Cyrillic_SHA Cyrillic_E Cyrillic_SHCHA Cyrillic_CHE Cyrillic_HARDSIGN =1953 Greek_ALPHAaccent Greek_EPSILONaccent Greek_ETAaccent Greek_IOTAaccent Greek_IOTAdiaeresis - Greek_OMICRONaccent Greek_UPSILONaccent Greek_UPSILONdieresis - Greek_OMEGAaccent - - Greek_accentdieresis Greek_horizbar - Greek_alphaaccent Greek_epsilonaccent Greek_etaaccent Greek_iotaaccent Greek_iotadieresis Greek_iotaaccentdieresis Greek_omicronaccent Greek_upsilonaccent Greek_upsilondieresis Greek_upsilonaccentdieresis Greek_omegaaccent =1985 Greek_ALPHA Greek_BETA Greek_GAMMA Greek_DELTA Greek_EPSILON Greek_ZETA Greek_ETA Greek_THETA Greek_IOTA Greek_KAPPA Greek_LAMDA Greek_MU Greek_NU Greek_XI Greek_OMICRON Greek_PI Greek_RHO Greek_SIGMA - Greek_TAU Greek_UPSILON Greek_PHI Greek_CHI Greek_PSI Greek_OMEGA =2017 Greek_alpha Greek_beta Greek_gamma Greek_delta Greek_epsilon Greek_zeta Greek_eta Greek_theta Greek_iota Greek_kappa Greek_lamda Greek_mu Greek_nu Greek_xi Greek_omicron Greek_pi Greek_rho Greek_sigma Greek_finalsmallsigma Greek_tau Greek_upsilon Greek_phi Greek_chi Greek_psi Greek_omega =2729 emdash endash =2734 ellipsis =2768 leftsinglequotemark rightsinglequotemark leftdoublequotemark rightdoublequotemark =2813 singlelowquotemark doublelowquotemark =3296 hebrew_aleph hebrew_bet hebrew_gimel hebrew_dalet hebrew_he hebrew_waw hebrew_zain hebrew_chet hebrew_tet hebrew_yod hebrew_finalkaph hebrew_kaph hebrew_lamed hebrew_finalmem hebrew_mem hebrew_finalnun hebrew_nun hebrew_samech hebrew_ayin hebrew_finalpe hebrew_pe hebrew_finalzade hebrew_zade hebrew_qoph hebrew_resh hebrew_shin hebrew_taw =8364 EuroSign =65056 ISO_Left_Tab =65104 dead_grave dead_acute dead_circumflex dead_tilde dead_macron dead_breve dead_abovedot dead_diaeresis dead_abovering dead_doubleacute dead_caron dead_cedilla dead_ogonek =65288 BackSpace Tab =65293 Return =65307 Escape =65360 Home Left Up Right Down Prior Next End =65379 Insert =65383 Menu =65408 KP_Space =65417 KP_Tab =65421 KP_Enter =65425 KP_F1 KP_F2 KP_F3 KP_F4 KP_Home KP_Left KP_Up KP_Right KP_Down KP_Prior KP_Next KP_End KP_Begin KP_Insert KP_Delete =65450 KP_Multiply KP_Add KP_Separator KP_Subtract KP_Decimal KP_Divide KP_0 KP_1 KP_2 KP_3 KP_4 KP_5 KP_6 KP_7 KP_8 KP_9 =65469 KP_Equal F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 F13 =65535 Delete =39 quoteright =96 quoteleft =171 guillemetleft =186 ordmasculine =187 guillemetright =208 Eth =222 Thorn =1511 Arabic_heh =1700 Ukranian_je =1702 Ukranian_i =1703 Ukranian_yi =1704 Serbian_je =1705 Serbian_lje =1706 Serbian_nje =1711 Serbian_dze =1716 Ukranian_JE =1718 Ukranian_I =1719 Ukranian_YI =1720 Serbian_JE =1721 Serbian_LJE =1722 Serbian_NJE =1727 Serbian_DZE =1995 Greek_LAMBDA =2027 Greek_lambda =3297 hebrew_beth =3298 hebrew_gimmel =3299 hebrew_daleth =3302 hebrew_zayin =3303 hebrew_het =3304 hebrew_teth =3313 hebrew_samekh =3317 hebrew_finalzadi =3318 hebrew_zadi =3319 hebrew_kuf =3322 hebrew_taf =65365 Page_Up =65366 Page_Down =65434 KP_Page_Up =65435 KP_Page_Down =65480 L1 =65481 L2 =65482 L3"
+}
+
+// The next word from `i` on, up to a space.
+type keymap.Word : Own { word(s: Str, next: i64) }
+fn keymap.word(ref s: Str, i: i64) -> keymap.Word {
+  let end = option.or(text.find_byte(s, 32, i), Str.len(s));
+  keymap.Word.word(text.slice(s, i, end), end + 1)
+}
+proc keymap.known() -> map.Map(i64) {
+  let s = keymap.names();
+  loop (t: map.Map(i64) = map.new(i64), i: i64 = 0, n: i64 = 0) -> map.Map(i64) {
+    if Str.len(s) <= i || i < 0 {
+      Str.drop(s);
+      break(t)
+    } else {
+      match keymap.word(s, i) {
+        word(w, next) => {
+          let first = text.byte_at(w, 0);
+          if first == 61 {
+            let digits = text.slice(w, 1, Str.len(w));
+            let n = option.or(text.parse_i64(digits), 0);
+            Str.drop(digits);
+            Str.drop(w);
+            continue(t, next, n)
+          } else if first == 45 {
+            Str.drop(w);
+            continue(t, next, n + 1)
+          } else {
+            let t = map.set(t, w, n);
+            Str.drop(w);
+            continue(t, next, n + 1)
+          }
+        },
+      }
+    }
+  }
+}
+
+// The keysym with this name, or 0.
+proc keymap.number(ref t: map.Map(i64), ref name: Str) -> i64 {
+  let known = map.get(t, name, 0);
+  let first = text.byte_at(name, 0);
+  let hex: proc(from: i64) -> i64 = proc(from) => {
+    let digits = text.slice(name, from, Str.len(name));
+    let n = option.or(text.parse_hex(digits), 0);
+    Str.drop(digits);
+    n
+  };
+  if known != 0 {
+    known
+  } else if Str.len(name) == 1 {
+    first
+  } else if first == 85 {
+    let c = hex(1);
+    // A Unicode sign that has an old number, too, is written with that.
+    if c < 256 { c } else if c <= 1114111 { 16777216 + c } else { 0 }
+  } else if first == 48 {
+    hex(2)
+  } else {
+    0
+  }
+}
+
+// How many numbers there are for each key, as `desk.Desk` has them, and the codes: from 8 to 255.
+fn keymap.PER() -> i64 { 8 }
+
+fn keymap.is_space(b: i64) -> Bool { b == 32 || b == 9 || b == 10 || b == 13 }
+fn keymap.is_part(b: i64) -> Bool {
+  (48 <= b && b <= 57) || (65 <= b && b <= 90) || (97 <= b && b <= 122) || b == 95
+}
+
+// Reads the names of the keys: `<AD01> = 24;` and `alias <A> = <B>;`.
+proc keymap.codes(ref s: Str, from: i64, to: i64) -> map.Map(i64) {
+  loop (t: map.Map(i64) = map.new(i64), i: i64 = from) -> map.Map(i64) {
+    let a = option.or(text.find_byte(s, 60, i), to);
+    let b = option.or(text.find_byte(s, 62, a), to);
+    let e = option.or(text.find_byte(s, 61, b), to);
+    let end = option.or(text.find_byte(s, 59, e), to);
+    if to <= end {
+      break(t)
+    } else {
+      let name = text.slice(s, a, b + 1);
+      let part = text.slice(s, e + 1, end);
+      let value = text.trim(part);
+      Str.drop(part);
+      let code = option.or(text.parse_i64(value), map.get(t, value, 0));
+      Str.drop(value);
+      let t = map.set(t, name, code);
+      Str.drop(name);
+      continue(t, end + 1)
+    }
+  }
+}
+
+fn keymap.put(v: vec.Vec(i64), at: i64, x: i64) -> vec.Vec(i64) {
+  if 0 <= at && at < vec.len(v) { vec.set(v, at, x) } else { v }
+}
+// Where the number of a level of a group is among those of its key, or -1: the first two of each of two groups, then the third and fourth.
+fn keymap.place(group: i64, level: i64) -> i64 {
+  if group < 0 || 1 < group || level < 0 || 3 < level {
+    -1
+  } else if level < 2 {
+    2 * group + level
+  } else {
+    4 + 2 * group + level - 2
+  }
+}
+
+// What one key types: the lists in `[ .. ]`, one for each group. In `symbols[Group1]` the brackets hold no list, and what a key does beside typing (`actions`) is passed over.
+proc keymap.key(
+  ref s: Str, from: i64, to: i64, ref names: map.Map(i64), code: i64, v: vec.Vec(i64)
+) -> vec.Vec(i64) {
+  let base = (code - 8) * keymap.PER();
+  // `before`: the last sign that is no space. `acts`: the last word was `actions`. `level`: -1 outside of a list.
+  loop (
+    v: vec.Vec(i64) = v, i: i64 = from, before: i64 = 0, acts: Bool = false, group: i64 = 0,
+    level: i64 = -1
+  ) -> vec.Vec(i64) {
+    let b = text.byte_at(s, i);
+    if to <= i || b < 0 {
+      break(v)
+    } else if keymap.is_space(b) {
+      continue(v, i + 1, before, acts, group, level)
+    } else if keymap.is_part(b) {
+      let end = loop (k: i64 = i) -> i64 {
+        if k < to && keymap.is_part(text.byte_at(s, k)) { continue(k + 1) } else { break(k) }
+      };
+      let word = text.slice(s, i, end);
+      let action = "actions";
+      let acts = if level < 0 {
+        if before == 91 { acts } else { Str.eq(word, action) }
+      } else {
+        acts
+      };
+      Str.drop(action);
+      let sym = if 0 <= level && !acts { keymap.number(names, word) } else { 0 };
+      Str.drop(word);
+      let at = keymap.place(group, level);
+      let v = if sym != 0 && 0 <= at { keymap.put(v, base + at, sym) } else { v };
+      continue(
+        v, std.max(end, i + 1), if level < 0 && before == 91 { 91 } else { 97 }, acts, group, level
+      )
+    } else if b == 91 {
+      if before == 97 && level < 0 {
+        // `symbols[`
+        continue(v, i + 1, 91, acts, group, level)
+      } else {
+        continue(v, i + 1, 0, acts, group, 0)
+      }
+    } else if b == 93 {
+      if level < 0 {
+        continue(v, i + 1, 0, acts, group, level)
+      } else {
+        continue(v, i + 1, 0, false, if acts { group } else { group + 1 }, -1)
+      }
+    } else if b == 44 && 0 <= level {
+      continue(v, i + 1, 44, acts, group, level + 1)
+    } else {
+      continue(v, i + 1, b, acts, group, level)
+    }
+  }
+}
+
+// The numbers of all keys from 8 to 255, eight for each.
+proc keymap.read(ref s: Str) -> vec.Vec(i64) {
+  let find: proc(what: Str, from: i64) -> i64 = proc(what, from) => {
+    let at = option.or(text.find(s, what, from), Str.len(s));
+    Str.drop(what);
+    at
+  };
+  let symbols = find("xkb_symbols", 0);
+  let codes = keymap.codes(s, find("xkb_keycodes", 0), std.min(find("xkb_types", 0), symbols));
+  let names = keymap.known();
+  let empty = loop (v: vec.Vec(i64) = vec.new(i64)) -> vec.Vec(i64) {
+    if vec.len(v) < 248 * 8 { continue(vec.push(v, 0)) } else { break(v) }
+  };
+  loop (v: vec.Vec(i64) = empty, i: i64 = symbols) -> vec.Vec(i64) {
+    let a = find("key <", i);
+    let b = option.or(text.find_byte(s, 62, a), Str.len(s));
+    let open = option.or(text.find_byte(s, 123, b), Str.len(s));
+    let end = find("};", open);
+    if Str.len(s) <= end {
+      map.free(codes, fn(x) => Unit.unit);
+      map.free(names, fn(x) => Unit.unit);
+      break(v)
+    } else {
+      let name = text.slice(s, a + 4, b + 1);
+      let code = map.get(codes, name, 0);
+      Str.drop(name);
+      let v = if 8 <= code && code <= 255 {
+        keymap.key(s, open + 1, end, names, code, v)
+      } else {
+        v
+      };
+      continue(v, end + 2)
+    }
+  }
+}

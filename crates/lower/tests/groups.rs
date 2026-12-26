@@ -106,8 +106,7 @@ proc main() -> i64 {{ let x = ping(1); io.print_str(\"past\"); 0 }}"
             let exe = vow_backend::emit_native(&program(body), &options, host()).expect("emit an executable");
             let path =
                 std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("never-{}-{optimize}-{}", std::process::id(), body.len()));
-            std::fs::write(&path, exe).unwrap();
-            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            write_executable(&path, &exe);
             let mut child = std::process::Command::new(&path)
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null())

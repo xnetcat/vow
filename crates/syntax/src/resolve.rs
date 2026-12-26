@@ -952,7 +952,9 @@ impl<'a> Resolver<'a> {
         } else {
             let known = || self.locals.iter().map(String::as_str).chain(self.globals.visible_names(self.vis)).filter(|n| !n.contains('%'));
             let quoted = |names: &[&str]| names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(" or ");
-            let mut constructors: Vec<&str> = known().filter(|n| is_constructor(n, path)).collect();
+            // A function can have such a name as well: `Str.at`.
+            let made = |n: &str| self.globals.visible_kind(n, self.vis).is_none_or(|k| matches!(k, GlobalKind::Ctor { .. }));
+            let mut constructors: Vec<&str> = known().filter(|n| is_constructor(n, path) && made(n)).collect();
             constructors.sort_unstable();
             constructors.dedup();
             let last = path.rsplit('.').next().unwrap_or(path);

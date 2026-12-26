@@ -1,0 +1,57 @@
+import "cases.vow";
+import "std/blake3.vow";
+import "std/encoding.vow";
+
+fn number(ref s: Str) -> i64 {
+  match text.parse_i64(s) {
+    none => 0,
+    some(n) => n,
+  }
+}
+
+fn key() -> Str { "whats the Elvish word for friend" }
+
+// In pieces of `size` bytes.
+fn pieces(h: blake3.Hasher, ref a: Str, at: i64, size: i64) -> blake3.Hasher
+  where 0 < size decreases Str.len(a) - at {
+  let n = Str.len(a);
+  if 0 <= at && at < n {
+    let end = if size < n - at { at + size } else { n };
+    let h = blake3.add_range(h, a, at, end);
+    if at < end { pieces(h, a, end, size) } else { h }
+  } else {
+    h
+  }
+}
+
+// `hash`, `keyed` and `derive` with 70 bytes, and `hash` again in pieces of `b` bytes.
+fn answer(ref op: Str, a: Str, b: Str) -> Str {
+  let k = key();
+  let size = number(b);
+  let whole = blake3.finish(blake3.add(blake3.start(), a), 70);
+  let keyed = if Str.len(k) == 32 { blake3.keyed(k, a) } else { "" };
+  let derived = blake3.derive("BLAKE3 2019-12-27 16:29:52 test vectors context", a, 32);
+  let again = blake3.finish(
+    if 0 < size { pieces(blake3.start(), a, 0, size) } else { blake3.start() }, 70
+  );
+  let short = blake3.hash(a);
+  let good = Str.eq(whole, again) && text.starts_with(whole, short);
+  let h1 = encoding.hex(whole);
+  let h2 = encoding.hex(keyed);
+  let h3 = encoding.hex(derived);
+  let r = $"{good} {h1} {h2} {h3}";
+  let _ = Str.drop(h1);
+  let _ = Str.drop(h2);
+  let _ = Str.drop(h3);
+  let _ = Str.drop(whole);
+  let _ = Str.drop(keyed);
+  let _ = Str.drop(derived);
+  let _ = Str.drop(again);
+  let _ = Str.drop(short);
+  let _ = Str.drop(k);
+  let _ = Str.drop(a);
+  let _ = Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

@@ -1443,3 +1443,48 @@ proc main() {
         "1 2 99 7 3 4 5\n2\nx 4\n",
     );
 }
+
+/// A function whose name begins with that of a constructor can call itself, and one of its group, in the last arm.
+#[test]
+fn a_function_can_call_itself_in_a_last_arm_with_the_first_part_of_its_name() {
+    prints(
+        r#"type Kind { raw, zlib, gzip }
+fn gzip.f(k: Kind, n: i64) -> i64 decreases n {
+  match k { raw => 0, zlib => 1, gzip => if 0 < n { gzip.f(k, n - 1) } else { 7 } }
+}
+rec {
+  proc gzip.g(k: Kind, n: i64) -> i64 {
+    match k { raw => 0, zlib => 1, gzip => if 0 < n { gzip.h(k, n - 1) } else { 8 } }
+  }
+  proc gzip.h(k: Kind, n: i64) -> i64 {
+    match k { raw => 2, zlib => 3, gzip => if 0 < n { gzip.g(k, n - 1) } else { 9 } }
+  }
+}
+proc main() {
+  print_line($"{gzip.f(Kind.gzip, 3)} {gzip.f(Kind.zlib, 3)} {gzip.g(Kind.gzip, 3)} {gzip.g(Kind.gzip, 4)} {gzip.h(Kind.raw, 1)}");
+}
+"#,
+        "7 1 9 8 2\n",
+    );
+}
+
+/// The same where the first part is a variable that a `with` or a `for` renames or reads.
+#[test]
+fn a_function_can_call_itself_beside_a_variable_with_the_first_part_of_its_name() {
+    prints(
+        r#"type Two { two(a: i64, b: i64) }
+fn gzip.f(n: i64) -> Two decreases n {
+  let gzip = Two.two(n, 5);
+  if n <= 0 { gzip } else { gzip with { a = 1 + gzip.f(n - 1).b + gzip.a } }
+}
+proc gzip.sum(n: i64) -> i64 {
+  if n <= 0 { 1 } else { for i in 0..2 with gzip: i64 = 0 { gzip + i + gzip.sum(n - 1) } }
+}
+proc main() {
+  let x = gzip.f(3);
+  print_line($"{x.a} {x.b} {gzip.sum(3)}");
+}
+"#,
+        "9 5 15\n",
+    );
+}

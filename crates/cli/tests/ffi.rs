@@ -112,6 +112,21 @@ extern "C" proc t.count(ref c: t.Counter) -> c.long = "test" "counter_next";
 extern "C" proc t.Counter.free(c: t.Counter) = "test" "counter_free";
 "#;
 
+/// The version of a program that has no vectors has other numbers for its types, also for what C gives.
+#[test]
+fn vectors_and_structs_of_c_in_one_program() {
+    let src = r#"import "std/simd.vow";
+extern "C" type t.Pair { pair(a: c.long, b: c.long) }
+extern "C" proc t.copy(to: c.out(t.Pair), from: c.in(t.Pair), size: c.is(16)) = "c" "memcpy";
+proc main() {
+  let p = t.copy(t.Pair.pair(3, 4));
+  let v = simd.i64x2.add(simd.i64x2.splat(p.a), simd.i64x2.splat(p.b));
+  print_line(simd.i64x2.lane(v, 0))
+}
+"#;
+    assert_eq!(Project::new("ffi\n", src).run().stdout, "7\n");
+}
+
 #[test]
 fn every_kind_of_value_reaches_c_and_comes_back() {
     let src = std::fs::read_to_string(root().join("crates/cli/tests/ffi/calls.vow")).expect("read");

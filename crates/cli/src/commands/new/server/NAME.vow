@@ -1,0 +1,31 @@
+// What the server answers. No connection is needed to call it, so tests can.
+import "std/http.vow";
+import "std/json.vow";
+
+type NAME.Greeting : Own { greeting(hello: Str) } derive (free, json)
+
+proc NAME.greet(name: Str) -> http.Response {
+  let g = NAME.Greeting.greeting(name);
+  let s = json.write(g, NAME.Greeting.to_json);
+  NAME.Greeting.free(g);
+  http.json(200, s)
+}
+
+// The answer to a request. `target` is the path with what follows a `?`.
+proc NAME.answer(ref method: Str, ref target: Str) -> http.Response {
+  let path = http.path(target);
+  let r = if !Str.eq(method, "GET") {
+    http.text(405, "only GET\n")
+  } else {
+    match path {
+      "/" => http.text(200, "NAME is running\n"),
+      "/hello" => match http.query(target, "name") {
+        some(name) => NAME.greet(name),
+        none => http.text(400, "who? /hello?name=Ada\n"),
+      }
+      _ => http.text(404, "not found\n"),
+    }
+  };
+  Str.drop(path);
+  r
+}
