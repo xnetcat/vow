@@ -208,3 +208,18 @@ fn an_update_never_mixes_two_rows() {
         "0\nok\n",
     );
 }
+
+/// An index may name a column twice. One condition was taken for both and the second key was null: no row was found.
+#[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
+fn an_index_that_names_a_column_twice() {
+    for terms in ["b, b", "b desc, b", "b, b desc", "b, b collate binary desc", "b, b collate nocase", "b, a, b", "b, b, a", "a, a, b, b"] {
+        let text = format!(
+            "create table t(a int, b text); create index i on t({terms}); insert into t values (5,'a'),(1,'B'),(7,null),(5,'c'); \
+             select * from t where b = 'a'; select x.a, y.a from t x join t y on x.b = y.b order by 1; select a from t where b is null; \
+             select b from t where a = 5 and b > 'a'; select a from t where b = 'a' and b = 'c'; select a from t where b = 'a' and b in ('a', 'c'); \
+             delete from t where b = 'a'; update t set a = 2 where b = 'B'; select * from t order by a; pragma integrity_check;"
+        );
+        answers(&text, "5|a\n1|1\n5|5\n5|5\n7\nc\n5\n2|B\n5|c\n7|NULL\nok\n");
+    }
+}
