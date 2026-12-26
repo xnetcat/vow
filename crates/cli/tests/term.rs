@@ -265,8 +265,9 @@ fn a_job_of_two_programs_is_stopped() {
     let dir = folder("job");
     for target in NATIVE {
         let held = program("crates/cli/tests/outside/held.vow").build(target);
-        // What is typed is on the screen, too, but not with these words.
-        let job = format!("=yes | {} end", held.to_str().expect("a path"));
+        // What is typed is on the screen, too, but not with these words. The second program begins when `yes` has written something: what a
+        // shell starts ignores `Ctrl+z` until it is set up, and a `yes` that is not would miss it and go on.
+        let job = format!("=yes | {{ read -r x; exec {} end; }}", held.to_str().expect("a path"));
         // Two keys after each start: with the second one, the program has read what the terminal answers to its questions, which
         // the shell would get otherwise.
         let steps = [
