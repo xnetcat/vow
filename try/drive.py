@@ -304,7 +304,7 @@ def mix(name, mode, c_mode, vows, cs, kill_vow, kill_c, seconds=9):
         return time.time() - begin < seconds and not stop.is_set()
 
     def vow(who):
-        r = random.Random(who)
+        r = random.Random(f"{db}{who}")
         k = 0
         while going():
             name = f"v{who}-{k}"
@@ -330,7 +330,7 @@ def mix(name, mode, c_mode, vows, cs, kill_vow, kill_c, seconds=9):
                     said[out[:100]] = said.get(out[:100], 0) + 1
 
     def python(who):
-        r = random.Random(who)
+        r = random.Random(f"{db}{who}c")
         k = 0
         while going():
             tell(f"C p{who}x{k} starts")
@@ -377,7 +377,13 @@ def mix(name, mode, c_mode, vows, cs, kill_vow, kill_c, seconds=9):
     good = first[1].endswith("ok\n800") and end == ([("ok",)], (800,), "lost", 0)
     print(("fine" if good else "DAMAGE"), name, "| committed", len(done), "| killed vow, C", killed, "| vow:", first, "| C:", end, "| readers", wrong[:2], len(wrong), "| said", {k[:90]: v for k, v in list(said.items())[:5]}, flush=True)
     if not good:
-        for e in events[-16:]:
+        for end_ in ("", "-wal", "-shm", "-journal"):
+            try:
+                b = Path(db + end_).read_bytes()
+                print("   ", repr(end_), len(b), b[:136].hex() if end_ != "" else b[16:40].hex())
+            except Exception as e:
+                print("   ", repr(end_), e)
+        for e in events[-40:]:
             print("   ", *e)
 
 
@@ -394,6 +400,22 @@ def wal():
     mix("wal_kill_vow", "wal", "wal", 3, 2, 0.4, 0)
     for k in range(3):
         mix(f"wal_kill_C{k}", "wal", "wal", 3, 2, 0, 0.6)
+
+
+def killed():
+    """As the first run, which damaged one: both are killed. `VOW_ROUND` makes the seeds differ."""
+    n = os.environ.get("VOW_ROUND", "0")
+    for k in range(5):
+        mix(f"wal_kill_both{n}{k}", "wal", "wal", 3, 2, 0.4, 0.5, 10)
+
+
+def careless():
+    """And its statements go on after an error, as there."""
+    global SH
+    SH = str(HERE / "bin" / "sh_on.exe")
+    n = os.environ.get("VOW_ROUND", "0")
+    for k in range(5):
+        mix(f"wal_careless{n}{k}", "wal", "wal", 3, 2, 0.4, 0.5, 10)
 
 
 def pty_control():
