@@ -18,6 +18,7 @@ mod vhash;
 mod vjq;
 mod vloc;
 mod vmd;
+mod vproto;
 mod vps;
 mod vreplace;
 mod vsed;

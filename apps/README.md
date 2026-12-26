@@ -15,6 +15,7 @@ stands in its README.
 | [`vjq`](vjq/README.md) | jq | picking, changing and printing values of JSON |
 | [`vloc`](vloc/README.md) | cloc | counting lines of code, comments and nothing by language |
 | [`vmd`](vmd/README.md) | glow, markdown-it | showing Markdown in a terminal, and as HTML |
+| [`vproto`](vproto/README.md) | protoc | Vow for the messages of Protocol Buffers files |
 | [`vps`](vps/README.md) | ps of procps-ng | what runs on a Linux machine |
 | [`vreplace`](vreplace/README.md) | sd | finding and replacing in files |
 | [`vsed`](vsed/README.md) | GNU sed | editing lines by a script |

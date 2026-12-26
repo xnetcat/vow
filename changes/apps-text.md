@@ -8,6 +8,7 @@
 - **`vhash`** makes and checks BLAKE3, SHA-256, SHA-384 and SHA-512 sums, in the lines of `b3sum`, `sha256sum` and `cksum -a`.
 - **`vdu`** says how much space directories take, as `du` does. **`vloc`** counts blank lines, comments and code of 102 languages, as `cloc` does.
 - **`vreplace`** replaces an expression in files. A file has its old content or its new one, whenever it is interrupted, and with `--sync` also when the power goes.
+- **`vproto`** writes Vow for the messages and enums of `.proto` files: a type for each, and procs that write and read its bytes.
 - **`vps`** shows the processes of a Linux machine as `ps` does, with the options of all three kinds.
 - **`vtoml`** reads values of TOML files, changes them with all remarks and the layout kept, and writes files in one layout.
 
