@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, I64};
-use vow_core::{Arm, Diag, Motive, Mult, Name, Span, Term, TermRef};
+use vow_core::{Arm, Diag, Motive, Mult, Name, Rounds, Span, Term, TermRef};
 
 use crate::codes::*;
 use crate::env::*;
@@ -238,12 +238,15 @@ impl<'g> Machine<'g> {
                     sub(&a.body, arm_binders(a, eq_name.is_some()))?;
                 }
             }
-            Term::Loop { vars, ret, body, .. } => {
+            Term::Loop { vars, ret, ends, body, .. } => {
                 for (i, x) in vars.iter().enumerate() {
                     sub(&x.ty, u32::try_from(i).unwrap_or(u32::MAX))?;
                     sub(&x.init, 0)?;
                 }
                 sub(ret, 0)?;
+                if let Some(m) = ends.measure() {
+                    sub(m, u32::try_from(vars.len()).unwrap_or(u32::MAX))?;
+                }
                 sub(body, u32::try_from(vars.len()).unwrap_or(u32::MAX))?;
             }
             Term::Continue { args, .. } => {
@@ -342,14 +345,18 @@ impl<'g> Machine<'g> {
                     span: *span,
                 }
             }
-            Term::Loop { vars, ret, body, span } => {
+            Term::Loop { vars, ret, ends, body, span } => {
                 let mut out = Vec::with_capacity(vars.len());
                 for (i, v) in vars.iter().enumerate() {
                     let i = u32::try_from(i).unwrap_or(u32::MAX);
                     out.push(vow_core::LoopVar { ty: f(&v.ty, i)?, init: f(&v.init, 0)?, ..v.clone() });
                 }
                 let nv = u32::try_from(vars.len()).unwrap_or(u32::MAX);
-                Term::Loop { vars: out, ret: f(ret, 0)?, body: f(body, nv)?, span: *span }
+                let ends = match ends {
+                    Rounds::By(m) => Rounds::By(f(m, nv)?),
+                    Rounds::Unsaid | Rounds::Apart | Rounds::Forever => ends.clone(),
+                };
+                Term::Loop { vars: out, ret: f(ret, 0)?, ends, body: f(body, nv)?, span: *span }
             }
             Term::Continue { args, span } => Term::Continue { args: args.iter().map(|a| f(a, 0)).collect::<R<_>>()?, span: *span },
             Term::Break { value, span } => Term::Break { value: f(value, 0)?, span: *span },
@@ -419,9 +426,15 @@ impl<'g> Machine<'g> {
                 }
                 false
             }
-            Term::Loop { vars, ret, body, .. } => {
+            Term::Loop { vars, ret, ends, body, .. } => {
                 for (i, v) in vars.iter().enumerate() {
                     if f(&v.ty, u32::try_from(i).unwrap_or(u32::MAX))? || f(&v.init, 0)? {
+                        return Ok(true);
+                    }
+                }
+                let n = u32::try_from(vars.len()).unwrap_or(u32::MAX);
+                if let Some(m) = ends.measure() {
+                    if f(m, n)? {
                         return Ok(true);
                     }
                 }
@@ -555,7 +568,15 @@ impl<'g> Machine<'g> {
                 }
                 true
             }
-            (Term::Loop { vars: v1, ret: r1, body: b1, .. }, Term::Loop { vars: v2, ret: r2, body: b2, .. }) => {
+            (Term::Loop { vars: v1, ret: r1, ends: n1, body: b1, .. }, Term::Loop { vars: v2, ret: r2, ends: n2, body: b2, .. }) => {
+                let same = match (n1, n2) {
+                    (Rounds::By(x), Rounds::By(y)) => e(x, y)?,
+                    (Rounds::Unsaid, Rounds::Unsaid) | (Rounds::Apart, Rounds::Apart) | (Rounds::Forever, Rounds::Forever) => true,
+                    _ => false,
+                };
+                if !same {
+                    return Ok(false);
+                }
                 if v1.len() != v2.len() || !e(r1, r2)? || !e(b1, b2)? {
                     return Ok(false);
                 }
@@ -1069,8 +1090,8 @@ mod tests {
     fn globals() -> Globals {
         let mut g = Globals::default();
         for (name, kind) in [
-            ("ask", Kind::Proc { arity: 1, body: true }),
-            ("sys", Kind::Proc { arity: 1, body: false }),
+            ("ask", Kind::Proc { arity: 1, body: true, ends: vow_core::Ends::Unsaid }),
+            ("sys", Kind::Proc { arity: 1, body: false, ends: vow_core::Ends::Unsaid }),
             ("pure", Kind::BuiltinFn { arity: 1 }),
         ] {
             g.insert(name.into(), Global { ty: global(I64), kind });
@@ -1084,7 +1105,13 @@ mod tests {
         let g = globals();
         let m = Machine::new(&g, 100_000, S);
         let v = LoopVar { mult: Mult::Many, name: "i".into(), ty: global(I64), init: int(0), span: S };
-        let round = mk(Term::Loop { vars: vec![v], ret: global(I64), body: mk(Term::Break { value: int(7), span: S }), span: S });
+        let round = mk(Term::Loop {
+            vars: vec![v],
+            ret: global(I64),
+            ends: vow_core::Rounds::Unsaid,
+            body: mk(Term::Break { value: int(7), span: S }),
+            span: S,
+        });
         let acts = [
             ap(global("ask"), int(1)),
             ap(global("sys"), int(1)),

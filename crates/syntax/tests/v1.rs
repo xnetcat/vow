@@ -548,7 +548,7 @@ fn loop_spans() {
     let src = "proc t(n: i64) -> i64 { loop (i: i64 = 0, ghost h: Eq(Bool, 0 <= i, true) = auto) -> i64 { continue(i + 1, auto) } }";
     let decls = parse_std(src).unwrap_or_else(|d| panic!("{}", render(&d)));
     let Decl::Fn(f) = &decls[0] else { panic!("fn") };
-    let Term::Loop { vars, ret, body, span } = &*f.body else { panic!("loop") };
+    let Term::Loop { vars, ret, body, span, .. } = &*f.body else { panic!("loop") };
     let at = |n: &str| src.find(n).unwrap() as u32;
     let whole = |n: &str| Span::new(1, at(n), at(n) + n.len() as u32);
     assert_eq!(*span, Span::new(1, at("loop"), src.len() as u32 - 2));

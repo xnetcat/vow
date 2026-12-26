@@ -171,7 +171,7 @@ impl Checker<'_> {
     /// The loop `t`, whose body is `body` when it is elaborated, with the owned variables from
     /// outside of it that its `break`s consume as variables of its own. `None` when there are none.
     pub(crate) fn carrying(&mut self, ctx: &Ctx, t: &Term, body: &Term) -> R<Option<TermRef>> {
-        let Term::Loop { vars, ret, body: source, span } = t else { return Ok(None) };
+        let Term::Loop { vars, ret, ends: rounds, body: source, span } = t else { return Ok(None) };
         let n = u32::try_from(vars.len()).unwrap_or(u32::MAX);
         let (mut ends, mut goes_on) = (BTreeSet::new(), BTreeSet::new());
         self.paths(ctx, body, n, Uses::default(), (&mut ends, &mut goes_on));
@@ -228,7 +228,7 @@ impl Checker<'_> {
             }
             _ => None,
         });
-        Ok(Some(mk(Term::Loop { vars: all, ret: ret.clone(), body, span: *span })))
+        Ok(Some(mk(Term::Loop { vars: all, ret: ret.clone(), ends: rounds.map(|m| map_vars(m, n, &outside)), body, span: *span })))
     }
 
     /// What to check in the place of `t`, an `&&` or `||` whose elaborated form is `done`, when its
