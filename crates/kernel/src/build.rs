@@ -8,7 +8,7 @@
 use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, UNIT};
 use vow_core::{Arm, DataDecl, Motive, Mult, Name, Span, Term, TermRef};
 
-use crate::term_util::{app, global, map_vars, mk, shift, var};
+use crate::term_util::{app, global, made_binders, map_vars, mk, shift, var};
 
 pub(crate) fn eq(ty: &TermRef, lhs: &TermRef, rhs: &TermRef) -> TermRef {
     mk(Term::Eq { ty: ty.clone(), lhs: lhs.clone(), rhs: rhs.clone(), span: Span::NONE })
@@ -141,12 +141,9 @@ pub(crate) fn decided(r: &TermRef, c: &TermRef, b: bool, [yes, no]: [&TermRef; 2
 /// `match y { .. }` of the type `r` with an arm for each constructor of `d`: what `arm` gives for its number and how many
 /// fields it has, in scope of the fields.
 fn by_ctor(d: &DataDecl, ty: &TermRef, y: TermRef, r: &TermRef, arm: &dyn Fn(usize, usize) -> TermRef) -> TermRef {
-    let arms = d.ctors.iter().enumerate().map(|(i, c)| Arm {
-        ctor: c.name.clone(),
-        binders: c.fields.iter().map(|f| f.name.clone()).collect(),
-        mults: vec![],
-        body: arm(i, c.fields.len()),
-        span: Span::NONE,
+    let arms = d.ctors.iter().enumerate().map(|(i, c)| {
+        let body = arm(i, c.fields.len());
+        Arm { ctor: c.name.clone(), binders: made_binders(&c.fields, &body, 0), mults: vec![], body, span: Span::NONE }
     });
     mk(Term::Match {
         scrut: y,
