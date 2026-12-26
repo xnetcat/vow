@@ -272,7 +272,7 @@ impl N {
                 scope.extend(inner);
                 let body = body.core(scope);
                 scope.truncate(n);
-                Term::Loop { vars: out, ret, body, span: sp }
+                Term::Loop { vars: out, ret, ends: vow_core::Rounds::Unsaid, body, span: sp }
             }
             N::Continue(args) => Term::Continue { args: args.iter().map(|a| a.core(scope)).collect(), span: sp },
             N::Break(v) => Term::Break { value: v.core(scope), span: sp },
@@ -344,7 +344,9 @@ fn fn_decl(kind: FnKind, name: &str, ps: Vec<P>, ret: N, body: N) -> Decl {
         constant: false,
         member: None,
         decreases: None,
+        ends: vow_core::Ends::Unsaid,
         span: Span::NONE,
+        lends: None,
     })
 }
 
@@ -365,7 +367,9 @@ pub fn func_dec(name: &str, ps: Vec<P>, ret: N, measure: N, body: N) -> Decl {
         constant: false,
         member: None,
         decreases: Some(measure),
+        ends: vow_core::Ends::Unsaid,
         span: Span::NONE,
+        lends: None,
     })
 }
 
@@ -374,7 +378,7 @@ pub fn ext(kind: FnKind, name: &str, ps: Vec<P>, ret: N, link: Link) -> Decl {
     let mut scope = Vec::new();
     let params = params(&ps, &mut scope);
     let ret = ret.core(&mut scope);
-    Decl::Extern(ExternDecl { kind, name: name.into(), params, ret, link, span: Span::NONE })
+    Decl::Extern(ExternDecl { kind, name: name.into(), params, ret, link, span: Span::NONE, lends: None })
 }
 
 pub fn builtin_fn(name: &str, ps: Vec<P>, ret: N) -> Decl {
@@ -564,7 +568,8 @@ pub fn codes(ds: &[Diag]) -> Vec<&'static str> {
 pub fn watchdog<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
-        .stack_size(2 << 20)
+        // A test drops here the terms that it made, thousands deep. The calls need more room on Windows.
+        .stack_size(if cfg!(windows) { 4 << 20 } else { 2 << 20 })
         .spawn(move || {
             let _ = tx.send(f());
         })

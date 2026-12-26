@@ -1,0 +1,20 @@
+// Prints the value of each variable of the environment that the arguments name.
+
+import "std/env.vow";
+
+proc main() -> i64 {
+  match env.args() {
+    error(code) => code,
+    ok(names) => loop (names: text.List = names) -> i64 {
+      let cons(name, rest) = names else { nil => break(0) };
+      let v = env.var(name);
+      Str.drop(name);
+      match v {
+        value(s) => std.print_line(s),
+        missing => std.print_line("missing"),
+        error(code) => io.print_i64(code),
+      }
+      continue(rest)
+    },
+  }
+}

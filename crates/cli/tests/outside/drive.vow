@@ -1,0 +1,148 @@
+// Runs a program in a terminal of `std/pty.vow`: `drive COLUMNSxROWS STEP.. -- PROGRAM ARGUMENT..`, and says how it ended and what the terminal is like then. The steps:
+//   +TEXT   waits until this text is shown    -TEXT  until it is not shown
+//   =TEXT   writes it                         @X,Y   a click
+//   %CxR    the terminal gets another size    !N     sends the signal N
+//   show    what is on the screen             quiet  waits until nothing more comes
+//   NAME    any other word is a key
+import "std/env.vow";
+import "std/pty.vow";
+
+const LONG: i64 = 30000000000;
+
+proc two(ref s: Str, ref between: Str) -> vec.Vec(i64) {
+  let words = text.to_vec(text.split(s, between));
+  let v = for i in 0..vec.len(words) with v: vec.Vec(i64) = vec.new() {
+    vec.push(v, option.or(text.parse_i64(words[i]), 0))
+  };
+  vec.free_all(words, Str.drop);
+  vec.push(vec.push(v, 0), 0)
+}
+
+fn nth(ref v: vec.Vec(i64), i: i64) -> i64 { if 0 <= i && i < vec.len(v) { v[i] } else { 0 } }
+
+proc shown(ref p: pty.Pty) {
+  let s = vt.show(p.screen);
+  print_line($"{s}-----");
+  Str.drop(s)
+}
+
+proc until_gone(p: pty.Pty, ref what: Str) -> pty.Pty {
+  loop (p: pty.Pty = p, left: i64 = 600) -> pty.Pty {
+    if vt.has(p.screen, what) && 0 < left {
+      continue(pty.step(p, 50000000), left - 1)
+    } else {
+      break(p)
+    }
+  }
+}
+
+// What did not happen is an end of the test: whoever waits for it would only see that the time is over.
+proc or_never(p: pty.Pty, good: Bool, ref step: Str) -> pty.Pty {
+  if good {
+    p
+  } else {
+    print_line($"never: {step}");
+    shown(p);
+    print_line(pty.finish(p, 1000000));
+    process.exit(pty.Pty, 1)
+  }
+}
+
+proc does(p: pty.Pty, ref step: Str) -> pty.Pty {
+  let rest = text.slice(step, 1, Str.len(step));
+  let p = match text.byte_at(step, 0) {
+    '+' => {
+      let p = pty.wait_text(p, rest, LONG);
+      let good = vt.has(p.screen, rest);
+      or_never(p, good, step)
+    },
+    '-' => {
+      let p = until_gone(p, rest);
+      let good = !vt.has(p.screen, rest);
+      or_never(p, good, step)
+    },
+    '=' => {
+      pty.write(p, rest);
+      p
+    },
+    '@' => {
+      let v = two(rest, ",");
+      pty.click(p, nth(v, 0), nth(v, 1));
+      vec.drop(v);
+      p
+    },
+    '%' => {
+      let v = two(rest, "x");
+      let p = pty.resize(p, nth(v, 0), nth(v, 1));
+      vec.drop(v);
+      p
+    },
+    '!' => {
+      process.send(p.child.pid, option.or(text.parse_i64(rest), 0));
+      p
+    },
+    _ => if Str.eq(step, "show") {
+      shown(p);
+      p
+    } else if Str.eq(step, "quiet") {
+      pty.settle(p, 200000000)
+    } else {
+      pty.press(p, step);
+      p
+    },
+  };
+  Str.drop(rest);
+  p
+}
+
+proc main() -> i64 {
+  let v = match env.args() {
+    ok(l) => text.to_vec(l),
+    error(code) => vec.new(),
+  };
+  let line = loop (i: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(v) {
+      if Str.eq(v[i], "--") { break(i) } else { continue(i + 1) }
+    } else {
+      break(-1)
+    }
+  };
+  let r = if 1 <= line && line < vec.len(v) - 1 {
+    let c = for i in line + 2..vec.len(v)
+      with c: process.Command = process.command(Str.clone(v[line + 1])) {
+      if 0 <= i && i < vec.len(v) { process.arg(c, Str.clone(v[i])) } else { c }
+    };
+    let size = two(v[0], "x");
+    let started = pty.start(c, nth(size, 0), nth(size, 1));
+    vec.drop(size);
+    match started {
+      error(code) => {
+        print_line($"error {code}");
+        1
+      },
+      ok(p) => {
+        let p = for i in 1..line with p: pty.Pty = p {
+          if 0 <= i && i < vec.len(v) { does(p, v[i]) } else { p }
+        };
+        // Everything that it still says, then whether the terminal is what it was.
+        let p = loop (p: pty.Pty = p, left: i64 = 600) -> pty.Pty {
+          if (vt.mode(p.screen, 1049) || vt.mode(p.screen, 1003)) && 0 < left {
+            continue(pty.step(p, 50000000), left - 1)
+          } else {
+            break(p)
+          }
+        };
+        print_line(
+          $"screen {vt.mode(p.screen, 1049)}, mouse {vt.mode(p.screen, 1003)}, cursor {vt.mode(p.screen, 25)}, wraps {vt.mode(p.screen, 7)}",
+        );
+        print_line(pty.finish(p, LONG));
+        0
+      },
+    }
+  } else {
+    print_line("drive COLUMNSxROWS STEP.. -- PROGRAM ARGUMENT..");
+    2
+  };
+  vec.free_all(v, Str.drop);
+  r
+}

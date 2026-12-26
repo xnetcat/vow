@@ -1,0 +1,31 @@
+// The whole numbers of 32 bits without a sign, from 0 to 4294967295, as a type that refines `i64`. `import "std/u32.vow";`
+//
+// It is an `i64` for which the compiler knows the bounds. An `i64` goes in where they are proved, and `u32` goes in wherever an `i64` is
+// expected. The other ways in have names: `u32.check(x)` tests and gives an `option.Option(u32)`, `u32.wrap(x)` keeps the lowest
+// bits, and `u32.sat(x)` takes the nearest number there is. The result of `a + b` is an `i64`.
+//
+// It takes 64 bits, like any number. `Bytes`, `I16s` and `I32s` hold many small ones in less.
+
+import "std/option.vow";
+
+type u32 = i64 where self in 0..=4294967295
+
+// The number that the lowest 32 bits of `x` are: `u32.wrap(-1)` is 4294967295.
+fn u32.wrap(x: i64) -> u32 { i64.and(x, 4294967295) }
+
+// The number of the type that is nearest to `x`.
+fn u32.sat(x: i64) -> u32 { if x < 0 { 0 } else if 4294967295 < x { 4294967295 } else { x } }
+
+// The four bytes of `x` in the other order: from the order of the network to that of the machine, and back.
+fn u32.swap(x: u32) -> u32 {
+  i64.or(
+    i64.or(i64.shl(i64.and(x, 255), 24), i64.shl(i64.and(x, 65280), 8)),
+    i64.or(i64.and(i64.shr_u(x, 8), 65280), i64.shr_u(x, 24))
+  )
+}
+
+// `x` turned left by `n` bits, those that leave coming in again on the right.
+fn u32.turn(x: u32, n: i64) -> u32 {
+  let n = i64.and(n, 31);
+  i64.and(i64.or(i64.shl(x, n), i64.shr_u(x, 32 - n)), 4294967295)
+}

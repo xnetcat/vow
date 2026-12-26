@@ -1,0 +1,64 @@
+import "std/gen.vow";
+import "std/vec.vow";
+
+const ENDS: vec.Table(i64, _) = [
+  -9223372036854775808, -9223372036854775807, -4611686018427387905, -4611686018427387904, -2, -1, 0,
+  1, 2, 4611686018427387903, 4611686018427387904, 9223372036854775806, 9223372036854775807
+];
+
+// How many of 60 numbers from `lo .. hi` are none of it.
+proc strangers(t: gen.Tape, lo: i64, hi: i64) -> i64 {
+  let bad = loop (i: i64 = 0, bad: i64 = 0) -> i64 {
+    if i < 60 {
+      let x = gen.between(t, lo, hi);
+      let y = gen.below(t, hi);
+      let in_range = if lo <= hi { lo <= x && x <= hi } else { x == lo };
+      let below = if 0 < hi { 0 <= y && y < hi } else { y == 0 };
+      continue(i + 1, if in_range && below { bad } else { bad + 1 })
+    } else {
+      break(bad)
+    }
+  };
+  gen.end(t);
+  bad
+}
+
+// A range can have 2^63 numbers and more, and a program can ask for one that has none.
+proc test.every_range() -> Bool {
+  loop (i: i64 = 0) -> Bool where 0 <= i {
+    if i < 169 * 8 {
+      let l = i64.div(i, 104);
+      let h = i64.rem(i64.div(i, 8), 13);
+      let lo = ENDS[l];
+      let hi = ENDS[h];
+      if strangers(gen.tape(i, 1 + i64.rem(i, 8) * 8, 60), lo, hi) == 0 {
+        continue(i + 1)
+      } else {
+        break(false)
+      }
+    } else {
+      break(true)
+    }
+  }
+}
+
+// Now and then a number is the one before it, or next to it, and that can be an end of `i64`.
+proc test.what_follows_an_end() -> Bool {
+  loop (case: i64 = 0) -> Bool {
+    if case < 400 {
+      let t = gen.tape(7, case, 400);
+      loop (i: i64 = 0) -> Unit {
+        if i < 100 {
+          let n = gen.int(t);
+          continue(i + 1)
+        } else {
+          break(Unit.unit)
+        }
+      }
+      gen.end(t);
+      continue(case + 1)
+    } else {
+      break(true)
+    }
+  }
+}

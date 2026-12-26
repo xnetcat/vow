@@ -1,0 +1,6 @@
+real|real|real|integer|real
+real|integer|real|integer|real
+NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL
+NULL|NULL|NULL|NULL|NULL|NULL|NULL|-1|NULL
+-3.0|-2.0|-2.0|2.0|2.0|8.0|3.0
+real|real|real|integer

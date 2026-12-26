@@ -1,0 +1,4472 @@
+# The output is that of GNU diff 3.10: see ../cases.py.
+
+like	env	LC_ALL=C.UTF-8	TZ=UTC	diff
+file	a/x	1\x0a2\x0a3\x0a
+file	b/x	1\x0aZ\x0a3
+file	a/s/y	q\x0a
+file	b/s/y	r\x0a
+file	a/only/f	1\x0a
+file	a/m	x
+file	b/n	y
+file	a/k/z	
+file	b/k	k\x0a
+file	a/bin	a\x00b
+file	b/bin	a\x00c
+file	a/same	s\x0a
+file	b/same	s\x0a
+file	a/q r	1\x0a
+file	b/q r	2\x0a
+file	u1	\xc3\x89 A\x0a
+file	u2	\xc3\xa9 a\x0a
+file	sp1	a b\x0a c\x0ad\t\x0a\x0ae\x0a
+file	sp2	a  b \x0ac\x0ad\x0a\x0a\x0ae
+file	tab1	a\tb\x0a
+file	tab2	a       b\x0a
+file	c1	a\x0a#1\x0ab\x0ac\x0ad\x0ae\x0af\x0ag\x0ah\x0a
+file	c2	a\x0a#2\x0ab\x0ac\x0ad\x0ae\x0af\x0ag\x0ai\x0a
+file	cr1	a\x0d\x0ab\x0a
+file	cr2	a\x0ab\x0a
+file	dot	.\x0a..\x0a.a\x0a
+file	one	x\x0a
+file	f1	int f(int a)\x0a{\x0a1\x0a2\x0a3\x0a4\x0a5\x0a6\x0a}\x0a\x0aint g()\x0a{\x0a1\x0a2\x0a3\x0a4\x0a5\x0a}\x0a
+file	f2	int f(int a)\x0a{\x0a1\x0a2\x0a3\x0a4\x0a5\x0a7\x0a}\x0a\x0aint g()\x0a{\x0a1\x0a2\x0a3\x0a4\x0a6\x0a}\x0a
+file	open	a
+file	closed	a\x0a
+file	empty	
+file	w1	\tx\ty\x0a\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\x0aabc\x01d\x08z\x0a
+file	w2	\tx\tz\x0a\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\x0aabc\x01d\x08zz\x0a
+file	names	1\x0a
+file	ex	x\x0as\x0a
+file	r0a	}\x0a}\x0a59\x0a57\x0a}\x0a}\x0a24\x0a23\x0a}\x0a\x0a\x0a\x0a23\x0a12\x0a57\x0a38\x0a18\x0a11\x0a\x0a\x0a}\x0a5\x0a\x0a50\x0a57\x0a}\x0a\x0a\x0a}\x0a20\x0a}\x0a1\x0a}\x0a8\x0a7\x0a4\x0a24\x0a30\x0a\x0a3\x0a}\x0a59\x0a41\x0a56\x0a}\x0a25\x0a\x0a29\x0a}\x0a37\x0a}\x0a0\x0a\x0a10\x0a58\x0a}\x0a35\x0a52\x0a
+file	r0b	}\x0a}\x0a59\x0a57\x0a}\x0a}\x0a24\x0a23\x0a}\x0a\x0a\x0a\x0a23\x0a12\x0a57\x0a38\x0a18\x0a11\x0a\x0a\x0a}\x0a5\x0a\x0a50\x0a57\x0a}\x0a\x0a\x0a}\x0a20\x0a}\x0a1\x0a}\x0a8\x0a7\x0a4\x0a24\x0a30\x0a\x0a3\x0a}\x0a59\x0a41\x0a56\x0a}\x0a40\x0a\x0a29\x0a}\x0a37\x0a}\x0a0\x0a\x0a10\x0a58\x0a}\x0a35\x0a52\x0a
+file	r1a	c\x0aa\x0ab\x0aa\x0ab\x0ab\x0aa\x0a
+file	r1b	a\x0ab\x0aa\x0ab\x0ab\x0aa
+file	r2a	50\x0a53\x0a9\x0a\x0a\x0a25\x0a}\x0a\x0a34\x0a43\x0a11\x0a39\x0a42\x0a1\x0a52\x0a}\x0a15\x0a17\x0a31\x0a\x0a12\x0a1\x0a7\x0a59\x0a\x0a22\x0a}\x0a}\x0a24\x0a57\x0a}\x0a24\x0a}\x0a\x0a16\x0a53\x0a\x0a49\x0a14\x0a50\x0a53\x0a27\x0a0\x0a34\x0a}\x0a38\x0a2\x0a26\x0a
+file	r2b	50\x0a53\x0a9\x0a\x0a\x0a25\x0a}\x0a\x0a34\x0a43\x0a11\x0a39\x0a42\x0a15\x0a1\x0a52\x0a}\x0a15\x0a17\x0a31\x0a\x0a12\x0a1\x0a7\x0a59\x0a\x0a18\x0a22\x0a}\x0a}\x0a24\x0a57\x0a}\x0a24\x0a}\x0a\x0a16\x0a53\x0a\x0a49\x0a14\x0a50\x0a53\x0a27\x0a0\x0a34\x0a}\x0a38\x0a2\x0a26\x0a
+file	r3a	A\x0aA\x0aA\x0a a\x0a a\x0aa\x0aa b\x0aa b\x0a\x0aa \x0a\x0aa \x0a\x0aa \x0aa \x0aa\tb\x0a a\x0a a\x0a a\x0aa \x0a \x0a a\x0a\x0a\x0aA\x0a\x0aa\x0a
+file	r3b	A\x0aA\x0aA\x0aa\tb\x0a a\x0a\x0a a\x0a a\x0aa\x0aa b\x0aa b\x0a\x0aa \x0a\x0aa \x0a\x0aa \x0aa \x0aa\tb\x0a a\x0a a\x0a a\x0aa \x0a \x0a a\x0a\x0a\x0aA\x0a\x0aa\x0a
+file	r4a	\x0a22\x0a\x0a8\x0a16\x0a29\x0a}\x0a}\x0a}\x0a\x0a\x0a9\x0a35\x0a27\x0a26\x0a}\x0a2\x0a8\x0a34\x0a52\x0a57\x0a
+file	r4b	\x0a36\x0a22\x0a\x0a8\x0a16\x0a29\x0a}\x0a}\x0a}\x0a\x0a9\x0a35\x0a27\x0a26\x0a}\x0a2\x0a8\x0a34\x0a52\x0a57\x0a
+file	r5a	 \x0aa \x0aa\x0aa\x0a\x0aa b\x0aa\tb\x0aa\x0aa\x0aA\x0a\x0aA\x0aa\tb\x0aa b\x0aa \x0aA\x0aA\x0a\x0a \x0aa b\x0aa\x0aa \x0aa b\x0aa b\x0aA\x0a\x0aA\x0a\x0aa\x0a\x0aa\x0a\x0a\x0aa\x0aA\x0aA\x0aA\x0aA\x0aa\tb\x0a\x0aa b\x0a\x0a\x0a\x0a
+file	r5b	 \x0aa \x0aa\x0aa\x0a\x0aa b\x0aa\tb\x0aa\x0aa\x0aA\x0a\x0aA\x0aa\tb\x0aa b\x0aa \x0aA\x0aA\x0a\x0a \x0aa b\x0aa\x0aa \x0aa b\x0aa b\x0aA\x0a\x0aA\x0a\x0aa\x0a\x0aa\x0a\x0a\x0aA\x0a\x0aa\x0aA\x0aA\x0aA\x0aA\x0aa\tb\x0a\x0aa b\x0a\x0a\x0a\x0a\x0a
+file	r6a	c\x0ac\x0ab\x0ab\x0aa\x0ab\x0ab\x0aa\x0ac\x0ac\x0aa\x0ac\x0aa\x0ab\x0ac\x0ab\x0ab\x0aa\x0ab\x0ab\x0ac\x0ab\x0aa\x0ac\x0ab\x0aa\x0aa\x0ab\x0aa\x0ac\x0ab\x0aa\x0aa\x0aa\x0a
+file	r6b	c\x0ac\x0ac\x0ab\x0aa\x0ab\x0ab\x0ab\x0aa\x0ac\x0aa\x0ac\x0aa\x0aa\x0ac\x0ab\x0aa\x0ab\x0aa\x0aa\x0aa\x0ac\x0aa\x0ab\x0ac\x0ab\x0ab\x0aa\x0ab\x0ab\x0ac\x0ab\x0aa\x0ac\x0aa\x0aa\x0ac\x0ab\x0aa\x0ab\x0aa\x0aa\x0aa\x0ab\x0aa\x0aa\x0ac\x0ab\x0aa\x0aa\x0aa\x0ab\x0aa\x0aa\x0a
+file	r7a	22\x0a}\x0a1\x0a\x0a\x0a\x0a}\x0a4\x0a22\x0a28\x0a34\x0a}\x0a44\x0a}\x0a}\x0a\x0a\x0a\x0a\x0a
+file	r7b	22\x0a}\x0a1\x0a\x0a\x0a\x0a}\x0a4\x0a22\x0a28\x0a34\x0a}\x0a}\x0a\x0a\x0a}\x0a4\x0a}\x0a\x0a\x0a\x0a\x0a
+file	r8a	c\x0ac\x0ac\x0ac\x0ab\x0ab\x0ab\x0ac\x0aa\x0aa\x0ac\x0ac\x0ac\x0aa\x0aa\x0aa\x0ab\x0aa\x0ab\x0ac\x0ab\x0ab\x0ac\x0aa\x0ab\x0ac\x0aa\x0a
+file	r8b	c\x0ac\x0ac\x0ac\x0ab\x0ab\x0ab\x0ac\x0aa\x0aa\x0ac\x0ac\x0ac\x0aa\x0ac\x0aa\x0ab\x0aa\x0ab\x0ac\x0ab\x0ab\x0ac\x0aa\x0ab\x0ac\x0aa\x0a
+file	r9a	a\x0ab\x0aa\x0aa\x0ac\x0ab\x0ac\x0aa\x0ab\x0aa\x0ac\x0ac\x0ac\x0ac\x0ac\x0ab\x0a
+file	r9b	b\x0ac\x0aa\x0ac\x0ab\x0ac\x0ac\x0ac\x0aa\x0ab\x0ac\x0ab\x0aa\x0ab\x0ac\x0ab\x0aa\x0ac\x0ab\x0a
+file	r10a	}\x0a x\x0a\x0ab\x0ad\x0a}\x0aa\x0ae\x0ac\x0aa\x0aa\x0ad\x0ac\x0ad\x0aa\x0ae\x0a\x0a\x0ad\x0a x\x0ab\x0a x\x0ab\x0ae\x0a
+file	r10b	}\x0a x\x0a\x0ab\x0ad\x0a}\x0aa\x0ae\x0ac\x0aa\x0aa\x0ad\x0ac\x0ad\x0aa\x0ae\x0a\x0a\x0ad\x0a x\x0ab\x0ae\x0ab\x0a x\x0a}\x0a x\x0a\x0ab\x0ab\x0ae\x0a
+file	r11a	d\x0ac\x0ad\x0a\x0ac\x0a\x0a\x0ad\x0ad\x0ad\x0ab\x0ac\x0ad\x0ac\x0ab\x0ae\x0a}\x0ab\x0a}\x0a}\x0ac\x0ad\x0a}\x0aa\x0ab\x0ad\x0a\x0a\x0ab\x0a\x0ad\x0ab\x0a x\x0ab\x0aa\x0aa\x0a
+file	r11b	d\x0ac\x0ad\x0a\x0ad\x0ab\x0ac\x0ab\x0ac\x0ab\x0aa\x0a\x0ab\x0ae\x0a}\x0ab\x0a}\x0a}\x0ac\x0ad\x0a}\x0aa\x0ab\x0ad\x0a\x0a}\x0aa\x0ad\x0ac\x0a}\x0ac\x0ad\x0a}\x0a\x0ab\x0a\x0a x\x0ab\x0a\x0aa\x0aa\x0ad\x0ab\x0a x\x0ab\x0a x\x0ab\x0a\x0aa\x0aa\x0a\x0aa\x0aa\x0a
+file	q1/\xc3\xbc	1\x0a
+file	q2/\xc3\xbc	2\x0a
+file	q1/e\x1b"\\	1\x0a
+file	q2/e\x1b"\\	2\x0a
+file	q1/n\nl	1\x0a
+file	q2/n\nl	2\x0a
+file	q1/plain	1\x0a
+
+run	-r	a	b
+out	Binary files a/bin and b/bin differ
+out	File a/k is a directory while file b/k is a regular file
+out	Only in a: m
+out	Only in b: n
+out	Only in a: only
+out	diff -r "a/q r" "b/q r"
+out	1c1
+out	< 1
+out	---
+out	> 2
+out	diff -r a/s/y b/s/y
+out	1c1
+out	< q
+out	---
+out	> r
+out	diff -r a/x b/x
+out	2,3c2,3
+out	< 2
+out	< 3
+out	---
+out	> Z
+out	> 3
+out	\\ No newline at end of file
+status	1
+run	a	b
+out	Binary files a/bin and b/bin differ
+out	File a/k is a directory while file b/k is a regular file
+out	Only in a: m
+out	Only in b: n
+out	Only in a: only
+out	diff "a/q r" "b/q r"
+out	1c1
+out	< 1
+out	---
+out	> 2
+out	Common subdirectories: a/s and b/s
+out	diff a/x b/x
+out	2,3c2,3
+out	< 2
+out	< 3
+out	---
+out	> Z
+out	> 3
+out	\\ No newline at end of file
+status	1
+run	-rq	a	b
+out	Files a/bin and b/bin differ
+out	File a/k is a directory while file b/k is a regular file
+out	Only in a: m
+out	Only in b: n
+out	Only in a: only
+out	Files a/q r and b/q r differ
+out	Files a/s/y and b/s/y differ
+out	Files a/x and b/x differ
+status	1
+run	-rN	a	b
+out	Binary files a/bin and b/bin differ
+out	File a/k is a directory while file b/k is a regular file
+out	diff -rN a/m b/m
+out	1d0
+out	< x
+out	\\ No newline at end of file
+out	diff -rN a/n b/n
+out	0a1
+out	> y
+out	\\ No newline at end of file
+out	diff -rN a/only/f b/only/f
+out	1d0
+out	< 1
+out	diff -rN "a/q r" "b/q r"
+out	1c1
+out	< 1
+out	---
+out	> 2
+out	diff -rN a/s/y b/s/y
+out	1c1
+out	< q
+out	---
+out	> r
+out	diff -rN a/x b/x
+out	2,3c2,3
+out	< 2
+out	< 3
+out	---
+out	> Z
+out	> 3
+out	\\ No newline at end of file
+status	1
+run	-r	--unidirectional-new-file	a	b
+out	Binary files a/bin and b/bin differ
+out	File a/k is a directory while file b/k is a regular file
+out	Only in a: m
+out	diff -r --unidirectional-new-file a/n b/n
+out	0a1
+out	> y
+out	\\ No newline at end of file
+out	Only in a: only
+out	diff -r --unidirectional-new-file "a/q r" "b/q r"
+out	1c1
+out	< 1
+out	---
+out	> 2
+out	diff -r --unidirectional-new-file a/s/y b/s/y
+out	1c1
+out	< q
+out	---
+out	> r
+out	diff -r --unidirectional-new-file a/x b/x
+out	2,3c2,3
+out	< 2
+out	< 3
+out	---
+out	> Z
+out	> 3
+out	\\ No newline at end of file
+status	1
+run	-rs	-x	x	a	b
+out	Binary files a/bin and b/bin differ
+out	File a/k is a directory while file b/k is a regular file
+out	Only in a: m
+out	Only in b: n
+out	Only in a: only
+out	diff -rs -x x "a/q r" "b/q r"
+out	1c1
+out	< 1
+out	---
+out	> 2
+out	diff -rs -x x a/s/y b/s/y
+out	1c1
+out	< q
+out	---
+out	> r
+out	Files a/same and b/same are identical
+status	1
+run	-r	-X	ex	a	b
+out	Binary files a/bin and b/bin differ
+out	File a/k is a directory while file b/k is a regular file
+out	Only in a: m
+out	Only in b: n
+out	Only in a: only
+out	diff -r -X ex "a/q r" "b/q r"
+out	1c1
+out	< 1
+out	---
+out	> 2
+status	1
+run	-r	--exclude=*	a	b
+status	0
+run	a/x	b/x
+out	2,3c2,3
+out	< 2
+out	< 3
+out	---
+out	> Z
+out	> 3
+out	\\ No newline at end of file
+status	1
+run	-e	a/x	b/x
+out	2c
+out	Z
+out	.
+status	2
+run	-y	a/x	b/x
+out	1\t\t\t\t\t\t\t\t1
+out	2\t\t\t\t\t\t\t      |\tZ
+out	3\t\t\t\t\t\t\t      /\t3
+status	1
+run	-y	-W	40	a/x	b/x
+out	1\t\t\t1
+out	2\t\t   |\tZ
+out	3\t\t   /\t3
+status	1
+run	-y	-W	40	-t	a/x	b/x
+out	1                     1
+out	2                  |  Z
+out	3                  /  3
+status	1
+run	--color=always	a/x	b/x
+out	\x1b[36m2,3c2,3\x1b[0m
+out	\x1b[31m< 2\x1b[0m
+out	\x1b[31m< 3\x1b[0m
+out	---
+out	\x1b[32m> Z\x1b[0m
+out	\x1b[32m> 3\x1b[0m
+out	\\ No newline at end of file
+status	1
+run	--color=always	-y	-W	30	a/x	b/x
+out	1\t\t1
+out	2\t      |\tZ
+out	3\t      /\t3
+status	1
+run	--color=always	-r	a	b
+out	Binary files a/bin and b/bin differ
+out	File a/k is a directory while file b/k is a regular file
+out	Only in a: m
+out	Only in b: n
+out	Only in a: only
+out	diff '--color=always' -r "a/q r" "b/q r"
+out	\x1b[36m1c1\x1b[0m
+out	\x1b[31m< 1\x1b[0m
+out	---
+out	\x1b[32m> 2\x1b[0m
+out	diff '--color=always' -r a/s/y b/s/y
+out	\x1b[36m1c1\x1b[0m
+out	\x1b[31m< q\x1b[0m
+out	---
+out	\x1b[32m> r\x1b[0m
+out	diff '--color=always' -r a/x b/x
+out	\x1b[36m2,3c2,3\x1b[0m
+out	\x1b[31m< 2\x1b[0m
+out	\x1b[31m< 3\x1b[0m
+out	---
+out	\x1b[32m> Z\x1b[0m
+out	\x1b[32m> 3\x1b[0m
+out	\\ No newline at end of file
+status	1
+run	a/bin	b/bin
+out	Binary files a/bin and b/bin differ
+status	1
+run	-a	a/bin	b/bin
+out	1c1
+out	< a\x00b
+out	\\ No newline at end of file
+out	---
+out	> a\x00c
+out	\\ No newline at end of file
+status	1
+run	a/x	nope
+status	2
+run	-N	a/x	nope
+out	1,3d0
+out	< 1
+out	< 2
+out	< 3
+status	1
+run	nope	a/x
+status	2
+run	-N	nope	a/x
+out	0a1,3
+out	> 1
+out	> 2
+out	> 3
+status	1
+run	--unidirectional-new-file	nope	a/x
+out	0a1,3
+out	> 1
+out	> 2
+out	> 3
+status	1
+run	--unidirectional-new-file	a/x	nope
+status	2
+run	a
+status	2
+run	a	b	c
+status	2
+run	a/x	b
+out	2,3c2,3
+out	< 2
+out	< 3
+out	---
+out	> Z
+out	> 3
+out	\\ No newline at end of file
+status	1
+run	a	b/x
+out	2,3c2,3
+out	< 2
+out	< 3
+out	---
+out	> Z
+out	> 3
+out	\\ No newline at end of file
+status	1
+run	-s	a/same	b/same
+out	Files a/same and b/same are identical
+status	0
+run	-q	a/x	b/x
+out	Files a/x and b/x differ
+status	1
+run	-y	a/same	b/same
+out	s\t\t\t\t\t\t\t\ts
+status	0
+run	-y	--suppress-common-lines	a/x	b/x
+out	2\t\t\t\t\t\t\t      |\tZ
+out	3\t\t\t\t\t\t\t      /\t3
+status	1
+run	-y	--left-column	a/x	b/x
+out	1\t\t\t\t\t\t\t      (
+out	2\t\t\t\t\t\t\t      |\tZ
+out	3\t\t\t\t\t\t\t      /\t3
+status	1
+run	-T	a/x	b/x
+out	2,3c2,3
+out	<\t2
+out	<\t3
+out	---
+out	>\tZ
+out	>\t3
+out	\\ No newline at end of file
+status	1
+run	-i	u1	u2
+out	1c1
+out	< \xc3\x89 A
+out	---
+out	> \xc3\xa9 a
+status	1
+run	sp1	sp2
+out	1,3c1,3
+out	< a b
+out	<  c
+out	< d\t
+out	---
+out	> a  b 
+out	> c
+out	> d
+out	5c5,6
+out	< e
+out	---
+out	> 
+out	> e
+out	\\ No newline at end of file
+status	1
+run	-b	sp1	sp2
+out	2c2
+out	<  c
+out	---
+out	> c
+out	4a5
+out	> 
+status	1
+run	-w	sp1	sp2
+out	4a5
+out	> 
+status	1
+run	-Z	sp1	sp2
+out	1,2c1,2
+out	< a b
+out	<  c
+out	---
+out	> a  b 
+out	> c
+out	4a5
+out	> 
+status	1
+run	-B	sp1	sp2
+out	1,3c1,3
+out	< a b
+out	<  c
+out	< d\t
+out	---
+out	> a  b 
+out	> c
+out	> d
+out	5c5,6
+out	< e
+out	---
+out	> 
+out	> e
+out	\\ No newline at end of file
+status	1
+run	-bB	sp1	sp2
+out	2c2
+out	<  c
+out	---
+out	> c
+status	1
+run	-wBq	sp1	sp2
+status	0
+run	-E	tab1	tab2
+status	0
+run	tab1	tab2
+out	1c1
+out	< a\tb
+out	---
+out	> a       b
+status	1
+run	-t	tab1	tab2
+out	1c1
+out	< a       b
+out	---
+out	> a       b
+status	1
+run	-b	tab1	tab2
+status	0
+run	--tabsize=4	-t	tab1	tab2
+out	1c1
+out	< a   b
+out	---
+out	> a       b
+status	1
+run	-I	^#	c1	c2
+out	9c9
+out	< h
+out	---
+out	> i
+status	1
+run	-y	-W	30	-I	^#	c1	c2
+out	a\t\ta
+out	#1\t\t#2
+out	b\t\tb
+out	c\t\tc
+out	d\t\td
+out	e\t\te
+out	f\t\tf
+out	g\t\tg
+out	h\t      |\ti
+status	1
+run	--strip-trailing-cr	cr1	cr2
+status	0
+run	cr1	cr2
+out	1c1
+out	< a\x0d
+out	---
+out	> a
+status	1
+run	-y	-W	20	cr1	cr2
+out	a\x0d      |\ta
+out	b\tb
+status	1
+run	-e	one	dot
+out	1c
+out	..
+out	.
+out	s/.//
+out	a
+out	..
+out	.a
+out	.
+status	1
+run	-e	dot	one
+out	1,3c
+out	x
+out	.
+status	1
+run	open	closed
+out	1c1
+out	< a
+out	\\ No newline at end of file
+out	---
+out	> a
+status	1
+run	-b	open	closed
+status	0
+run	-i	open	closed
+out	1c1
+out	< a
+out	\\ No newline at end of file
+out	---
+out	> a
+status	1
+run	-y	-W	20	open	closed
+out	a     \\\ta
+status	1
+run	-e	empty	closed
+out	0a
+out	a
+out	.
+status	1
+run	-e	closed	empty
+out	1d
+status	1
+run	empty	closed
+out	0a1
+out	> a
+status	1
+run	closed	empty
+out	1d0
+out	< a
+status	1
+run	-y	-W	20	empty	closed
+out	      >\ta
+status	1
+run	-I	[	c1	c2
+status	2
+run	-u	--label	a	--label	b	a/x	b/x
+out	--- a
+out	+++ b
+out	@@ -1,3 +1,3 @@
+out	 1
+out	-2
+out	-3
+out	+Z
+out	+3
+out	\\ No newline at end of file
+status	1
+run	-u	--label	a	--label	b	f1	f2
+out	--- a
+out	+++ b
+out	@@ -5,7 +5,7 @@
+out	 3
+out	 4
+out	 5
+out	-6
+out	+7
+out	 }
+out	 
+out	 int g()
+out	@@ -14,5 +14,5 @@
+out	 2
+out	 3
+out	 4
+out	-5
+out	+6
+out	 }
+status	1
+run	-u	--label	a	--label	b	sp1	sp2
+out	--- a
+out	+++ b
+out	@@ -1,5 +1,6 @@
+out	-a b
+out	- c
+out	-d\t
+out	+a  b 
+out	+c
+out	+d
+out	 
+out	-e
+out	+
+out	+e
+out	\\ No newline at end of file
+status	1
+run	-u	--label	a	--label	b	open	closed
+out	--- a
+out	+++ b
+out	@@ -1 +1 @@
+out	-a
+out	\\ No newline at end of file
+out	+a
+status	1
+run	-u	--label	a	--label	b	empty	closed
+out	--- a
+out	+++ b
+out	@@ -0,0 +1 @@
+out	+a
+status	1
+run	-c	--label	a	--label	b	a/x	b/x
+out	*** a
+out	--- b
+out	***************
+out	*** 1,3 ****
+out	  1
+out	! 2
+out	! 3
+out	--- 1,3 ----
+out	  1
+out	! Z
+out	! 3
+out	\\ No newline at end of file
+status	1
+run	-c	--label	a	--label	b	f1	f2
+out	*** a
+out	--- b
+out	***************
+out	*** 5,11 ****
+out	  3
+out	  4
+out	  5
+out	! 6
+out	  }
+out	  
+out	  int g()
+out	--- 5,11 ----
+out	  3
+out	  4
+out	  5
+out	! 7
+out	  }
+out	  
+out	  int g()
+out	***************
+out	*** 14,18 ****
+out	  2
+out	  3
+out	  4
+out	! 5
+out	  }
+out	--- 14,18 ----
+out	  2
+out	  3
+out	  4
+out	! 6
+out	  }
+status	1
+run	-c	--label	a	--label	b	sp1	sp2
+out	*** a
+out	--- b
+out	***************
+out	*** 1,5 ****
+out	! a b
+out	!  c
+out	! d\t
+out	  
+out	! e
+out	--- 1,6 ----
+out	! a  b 
+out	! c
+out	! d
+out	  
+out	! 
+out	! e
+out	\\ No newline at end of file
+status	1
+run	-c	--label	a	--label	b	open	closed
+out	*** a
+out	--- b
+out	***************
+out	*** 1 ****
+out	! a
+out	\\ No newline at end of file
+out	--- 1 ----
+out	! a
+status	1
+run	-c	--label	a	--label	b	empty	closed
+out	*** a
+out	--- b
+out	***************
+out	*** 0 ****
+out	--- 1 ----
+out	+ a
+status	1
+run	-U0	--label	a	--label	b	a/x	b/x
+out	--- a
+out	+++ b
+out	@@ -2,2 +2,2 @@
+out	-2
+out	-3
+out	+Z
+out	+3
+out	\\ No newline at end of file
+status	1
+run	-U0	--label	a	--label	b	f1	f2
+out	--- a
+out	+++ b
+out	@@ -8 +8 @@
+out	-6
+out	+7
+out	@@ -17 +17 @@
+out	-5
+out	+6
+status	1
+run	-U0	--label	a	--label	b	sp1	sp2
+out	--- a
+out	+++ b
+out	@@ -1,3 +1,3 @@
+out	-a b
+out	- c
+out	-d\t
+out	+a  b 
+out	+c
+out	+d
+out	@@ -5 +5,2 @@
+out	-e
+out	+
+out	+e
+out	\\ No newline at end of file
+status	1
+run	-U0	--label	a	--label	b	open	closed
+out	--- a
+out	+++ b
+out	@@ -1 +1 @@
+out	-a
+out	\\ No newline at end of file
+out	+a
+status	1
+run	-U0	--label	a	--label	b	empty	closed
+out	--- a
+out	+++ b
+out	@@ -0,0 +1 @@
+out	+a
+status	1
+run	-U1	--label	a	--label	b	a/x	b/x
+out	--- a
+out	+++ b
+out	@@ -1,3 +1,3 @@
+out	 1
+out	-2
+out	-3
+out	+Z
+out	+3
+out	\\ No newline at end of file
+status	1
+run	-U1	--label	a	--label	b	f1	f2
+out	--- a
+out	+++ b
+out	@@ -7,3 +7,3 @@
+out	 5
+out	-6
+out	+7
+out	 }
+out	@@ -16,3 +16,3 @@
+out	 4
+out	-5
+out	+6
+out	 }
+status	1
+run	-U1	--label	a	--label	b	sp1	sp2
+out	--- a
+out	+++ b
+out	@@ -1,5 +1,6 @@
+out	-a b
+out	- c
+out	-d\t
+out	+a  b 
+out	+c
+out	+d
+out	 
+out	-e
+out	+
+out	+e
+out	\\ No newline at end of file
+status	1
+run	-U1	--label	a	--label	b	open	closed
+out	--- a
+out	+++ b
+out	@@ -1 +1 @@
+out	-a
+out	\\ No newline at end of file
+out	+a
+status	1
+run	-U1	--label	a	--label	b	empty	closed
+out	--- a
+out	+++ b
+out	@@ -0,0 +1 @@
+out	+a
+status	1
+run	--unified=2	--label	a	--label	b	a/x	b/x
+out	--- a
+out	+++ b
+out	@@ -1,3 +1,3 @@
+out	 1
+out	-2
+out	-3
+out	+Z
+out	+3
+out	\\ No newline at end of file
+status	1
+run	--unified=2	--label	a	--label	b	f1	f2
+out	--- a
+out	+++ b
+out	@@ -6,5 +6,5 @@
+out	 4
+out	 5
+out	-6
+out	+7
+out	 }
+out	 
+out	@@ -15,4 +15,4 @@
+out	 3
+out	 4
+out	-5
+out	+6
+out	 }
+status	1
+run	--unified=2	--label	a	--label	b	sp1	sp2
+out	--- a
+out	+++ b
+out	@@ -1,5 +1,6 @@
+out	-a b
+out	- c
+out	-d\t
+out	+a  b 
+out	+c
+out	+d
+out	 
+out	-e
+out	+
+out	+e
+out	\\ No newline at end of file
+status	1
+run	--unified=2	--label	a	--label	b	open	closed
+out	--- a
+out	+++ b
+out	@@ -1 +1 @@
+out	-a
+out	\\ No newline at end of file
+out	+a
+status	1
+run	--unified=2	--label	a	--label	b	empty	closed
+out	--- a
+out	+++ b
+out	@@ -0,0 +1 @@
+out	+a
+status	1
+run	-p	--label	a	--label	b	a/x	b/x
+out	*** a
+out	--- b
+out	***************
+out	*** 1,3 ****
+out	  1
+out	! 2
+out	! 3
+out	--- 1,3 ----
+out	  1
+out	! Z
+out	! 3
+out	\\ No newline at end of file
+status	1
+run	-p	--label	a	--label	b	f1	f2
+out	*** a
+out	--- b
+out	*************** int f(int a)
+out	*** 5,11 ****
+out	  3
+out	  4
+out	  5
+out	! 6
+out	  }
+out	  
+out	  int g()
+out	--- 5,11 ----
+out	  3
+out	  4
+out	  5
+out	! 7
+out	  }
+out	  
+out	  int g()
+out	*************** int g()
+out	*** 14,18 ****
+out	  2
+out	  3
+out	  4
+out	! 5
+out	  }
+out	--- 14,18 ----
+out	  2
+out	  3
+out	  4
+out	! 6
+out	  }
+status	1
+run	-p	--label	a	--label	b	sp1	sp2
+out	*** a
+out	--- b
+out	***************
+out	*** 1,5 ****
+out	! a b
+out	!  c
+out	! d\t
+out	  
+out	! e
+out	--- 1,6 ----
+out	! a  b 
+out	! c
+out	! d
+out	  
+out	! 
+out	! e
+out	\\ No newline at end of file
+status	1
+run	-p	--label	a	--label	b	open	closed
+out	*** a
+out	--- b
+out	***************
+out	*** 1 ****
+out	! a
+out	\\ No newline at end of file
+out	--- 1 ----
+out	! a
+status	1
+run	-p	--label	a	--label	b	empty	closed
+out	*** a
+out	--- b
+out	***************
+out	*** 0 ****
+out	--- 1 ----
+out	+ a
+status	1
+run	-up	--label	a	--label	b	a/x	b/x
+out	--- a
+out	+++ b
+out	@@ -1,3 +1,3 @@
+out	 1
+out	-2
+out	-3
+out	+Z
+out	+3
+out	\\ No newline at end of file
+status	1
+run	-up	--label	a	--label	b	f1	f2
+out	--- a
+out	+++ b
+out	@@ -5,7 +5,7 @@ int f(int a)
+out	 3
+out	 4
+out	 5
+out	-6
+out	+7
+out	 }
+out	 
+out	 int g()
+out	@@ -14,5 +14,5 @@ int g()
+out	 2
+out	 3
+out	 4
+out	-5
+out	+6
+out	 }
+status	1
+run	-up	--label	a	--label	b	sp1	sp2
+out	--- a
+out	+++ b
+out	@@ -1,5 +1,6 @@
+out	-a b
+out	- c
+out	-d\t
+out	+a  b 
+out	+c
+out	+d
+out	 
+out	-e
+out	+
+out	+e
+out	\\ No newline at end of file
+status	1
+run	-up	--label	a	--label	b	open	closed
+out	--- a
+out	+++ b
+out	@@ -1 +1 @@
+out	-a
+out	\\ No newline at end of file
+out	+a
+status	1
+run	-up	--label	a	--label	b	empty	closed
+out	--- a
+out	+++ b
+out	@@ -0,0 +1 @@
+out	+a
+status	1
+run	-uT	--label	a	--label	b	a/x	b/x
+out	--- a
+out	+++ b
+out	@@ -1,3 +1,3 @@
+out	\t1
+out	-\t2
+out	-\t3
+out	+\tZ
+out	+\t3
+out	\\ No newline at end of file
+status	1
+run	-uT	--label	a	--label	b	f1	f2
+out	--- a
+out	+++ b
+out	@@ -5,7 +5,7 @@
+out	\t3
+out	\t4
+out	\t5
+out	-\t6
+out	+\t7
+out	\t}
+out	\t
+out	\tint g()
+out	@@ -14,5 +14,5 @@
+out	\t2
+out	\t3
+out	\t4
+out	-\t5
+out	+\t6
+out	\t}
+status	1
+run	-uT	--label	a	--label	b	sp1	sp2
+out	--- a
+out	+++ b
+out	@@ -1,5 +1,6 @@
+out	-\ta b
+out	-\t c
+out	-\td\t
+out	+\ta  b 
+out	+\tc
+out	+\td
+out	\t
+out	-\te
+out	+\t
+out	+\te
+out	\\ No newline at end of file
+status	1
+run	-uT	--label	a	--label	b	open	closed
+out	--- a
+out	+++ b
+out	@@ -1 +1 @@
+out	-\ta
+out	\\ No newline at end of file
+out	+\ta
+status	1
+run	-uT	--label	a	--label	b	empty	closed
+out	--- a
+out	+++ b
+out	@@ -0,0 +1 @@
+out	+\ta
+status	1
+run	-u	--suppress-blank-empty	--label	a	--label	b	a/x	b/x
+out	--- a
+out	+++ b
+out	@@ -1,3 +1,3 @@
+out	 1
+out	-2
+out	-3
+out	+Z
+out	+3
+out	\\ No newline at end of file
+status	1
+run	-u	--suppress-blank-empty	--label	a	--label	b	f1	f2
+out	--- a
+out	+++ b
+out	@@ -5,7 +5,7 @@
+out	 3
+out	 4
+out	 5
+out	-6
+out	+7
+out	 }
+out	
+out	 int g()
+out	@@ -14,5 +14,5 @@
+out	 2
+out	 3
+out	 4
+out	-5
+out	+6
+out	 }
+status	1
+run	-u	--suppress-blank-empty	--label	a	--label	b	sp1	sp2
+out	--- a
+out	+++ b
+out	@@ -1,5 +1,6 @@
+out	-a b
+out	- c
+out	-d\t
+out	+a  b 
+out	+c
+out	+d
+out	
+out	-e
+out	+
+out	+e
+out	\\ No newline at end of file
+status	1
+run	-u	--suppress-blank-empty	--label	a	--label	b	open	closed
+out	--- a
+out	+++ b
+out	@@ -1 +1 @@
+out	-a
+out	\\ No newline at end of file
+out	+a
+status	1
+run	-u	--suppress-blank-empty	--label	a	--label	b	empty	closed
+out	--- a
+out	+++ b
+out	@@ -0,0 +1 @@
+out	+a
+status	1
+run	-u	--color=always	--label	a	--label	b	a/x	b/x
+out	\x1b[1m--- a\x1b[0m
+out	\x1b[1m+++ b\x1b[0m
+out	\x1b[36m@@ -1,3 +1,3 @@\x1b[0m
+out	 1
+out	\x1b[31m-2\x1b[0m
+out	\x1b[31m-3\x1b[0m
+out	\x1b[32m+Z\x1b[0m
+out	\x1b[32m+3\x1b[0m
+out	\\ No newline at end of file
+status	1
+run	-u	--color=always	--label	a	--label	b	f1	f2
+out	\x1b[1m--- a\x1b[0m
+out	\x1b[1m+++ b\x1b[0m
+out	\x1b[36m@@ -5,7 +5,7 @@\x1b[0m
+out	 3
+out	 4
+out	 5
+out	\x1b[31m-6\x1b[0m
+out	\x1b[32m+7\x1b[0m
+out	 }
+out	 
+out	 int g()
+out	\x1b[36m@@ -14,5 +14,5 @@\x1b[0m
+out	 2
+out	 3
+out	 4
+out	\x1b[31m-5\x1b[0m
+out	\x1b[32m+6\x1b[0m
+out	 }
+status	1
+run	-u	--color=always	--label	a	--label	b	sp1	sp2
+out	\x1b[1m--- a\x1b[0m
+out	\x1b[1m+++ b\x1b[0m
+out	\x1b[36m@@ -1,5 +1,6 @@\x1b[0m
+out	\x1b[31m-a b\x1b[0m
+out	\x1b[31m- c\x1b[0m
+out	\x1b[31m-d\t\x1b[0m
+out	\x1b[32m+a  b \x1b[0m
+out	\x1b[32m+c\x1b[0m
+out	\x1b[32m+d\x1b[0m
+out	 
+out	\x1b[31m-e\x1b[0m
+out	\x1b[32m+\x1b[0m
+out	\x1b[32m+e\x1b[0m
+out	\\ No newline at end of file
+status	1
+run	-u	--color=always	--label	a	--label	b	open	closed
+out	\x1b[1m--- a\x1b[0m
+out	\x1b[1m+++ b\x1b[0m
+out	\x1b[36m@@ -1 +1 @@\x1b[0m
+out	\x1b[31m-a\x1b[0m
+out	\\ No newline at end of file
+out	\x1b[32m+a\x1b[0m
+status	1
+run	-u	--color=always	--label	a	--label	b	empty	closed
+out	\x1b[1m--- a\x1b[0m
+out	\x1b[1m+++ b\x1b[0m
+out	\x1b[36m@@ -0,0 +1 @@\x1b[0m
+out	\x1b[32m+a\x1b[0m
+status	1
+run	-c	--color=always	--label	a	--label	b	a/x	b/x
+out	\x1b[1m*** a\x1b[0m
+out	\x1b[1m--- b\x1b[0m
+out	***************
+out	\x1b[36m*** 1,3 ****\x1b[0m
+out	\x1b[31m  1\x1b[0m
+out	\x1b[31m! 2\x1b[0m
+out	\x1b[31m! 3\x1b[0m
+out	\x1b[36m--- 1,3 ----\x1b[0m
+out	\x1b[32m  1\x1b[0m
+out	\x1b[32m! Z\x1b[0m
+out	\x1b[32m! 3\x1b[0m
+out	\\ No newline at end of file
+status	1
+run	-c	--color=always	--label	a	--label	b	f1	f2
+out	\x1b[1m*** a\x1b[0m
+out	\x1b[1m--- b\x1b[0m
+out	***************
+out	\x1b[36m*** 5,11 ****\x1b[0m
+out	\x1b[31m  3\x1b[0m
+out	\x1b[31m  4\x1b[0m
+out	\x1b[31m  5\x1b[0m
+out	\x1b[31m! 6\x1b[0m
+out	\x1b[31m  }\x1b[0m
+out	\x1b[31m  \x1b[0m
+out	\x1b[31m  int g()\x1b[0m
+out	\x1b[36m--- 5,11 ----\x1b[0m
+out	\x1b[32m  3\x1b[0m
+out	\x1b[32m  4\x1b[0m
+out	\x1b[32m  5\x1b[0m
+out	\x1b[32m! 7\x1b[0m
+out	\x1b[32m  }\x1b[0m
+out	\x1b[32m  \x1b[0m
+out	\x1b[32m  int g()\x1b[0m
+out	***************
+out	\x1b[36m*** 14,18 ****\x1b[0m
+out	\x1b[31m  2\x1b[0m
+out	\x1b[31m  3\x1b[0m
+out	\x1b[31m  4\x1b[0m
+out	\x1b[31m! 5\x1b[0m
+out	\x1b[31m  }\x1b[0m
+out	\x1b[36m--- 14,18 ----\x1b[0m
+out	\x1b[32m  2\x1b[0m
+out	\x1b[32m  3\x1b[0m
+out	\x1b[32m  4\x1b[0m
+out	\x1b[32m! 6\x1b[0m
+out	\x1b[32m  }\x1b[0m
+status	1
+run	-c	--color=always	--label	a	--label	b	sp1	sp2
+out	\x1b[1m*** a\x1b[0m
+out	\x1b[1m--- b\x1b[0m
+out	***************
+out	\x1b[36m*** 1,5 ****\x1b[0m
+out	\x1b[31m! a b\x1b[0m
+out	\x1b[31m!  c\x1b[0m
+out	\x1b[31m! d\t\x1b[0m
+out	\x1b[31m  \x1b[0m
+out	\x1b[31m! e\x1b[0m
+out	\x1b[36m--- 1,6 ----\x1b[0m
+out	\x1b[32m! a  b \x1b[0m
+out	\x1b[32m! c\x1b[0m
+out	\x1b[32m! d\x1b[0m
+out	\x1b[32m  \x1b[0m
+out	\x1b[32m! \x1b[0m
+out	\x1b[32m! e\x1b[0m
+out	\\ No newline at end of file
+status	1
+run	-c	--color=always	--label	a	--label	b	open	closed
+out	\x1b[1m*** a\x1b[0m
+out	\x1b[1m--- b\x1b[0m
+out	***************
+out	\x1b[36m*** 1 ****\x1b[0m
+out	\x1b[31m! a\x1b[0m
+out	\\ No newline at end of file
+out	\x1b[36m--- 1 ----\x1b[0m
+out	\x1b[32m! a\x1b[0m
+status	1
+run	-c	--color=always	--label	a	--label	b	empty	closed
+out	\x1b[1m*** a\x1b[0m
+out	\x1b[1m--- b\x1b[0m
+out	***************
+out	\x1b[36m*** 0 ****\x1b[0m
+out	\x1b[36m--- 1 ----\x1b[0m
+out	\x1b[32m+ a\x1b[0m
+status	1
+run	-uB	--label	a	--label	b	a/x	b/x
+out	--- a
+out	+++ b
+out	@@ -1,3 +1,3 @@
+out	 1
+out	-2
+out	-3
+out	+Z
+out	+3
+out	\\ No newline at end of file
+status	1
+run	-uB	--label	a	--label	b	f1	f2
+out	--- a
+out	+++ b
+out	@@ -5,7 +5,7 @@
+out	 3
+out	 4
+out	 5
+out	-6
+out	+7
+out	 }
+out	 
+out	 int g()
+out	@@ -14,5 +14,5 @@
+out	 2
+out	 3
+out	 4
+out	-5
+out	+6
+out	 }
+status	1
+run	-uB	--label	a	--label	b	sp1	sp2
+out	--- a
+out	+++ b
+out	@@ -1,5 +1,6 @@
+out	-a b
+out	- c
+out	-d\t
+out	+a  b 
+out	+c
+out	+d
+out	 
+out	-e
+out	+
+out	+e
+out	\\ No newline at end of file
+status	1
+run	-uB	--label	a	--label	b	open	closed
+out	--- a
+out	+++ b
+out	@@ -1 +1 @@
+out	-a
+out	\\ No newline at end of file
+out	+a
+status	1
+run	-uB	--label	a	--label	b	empty	closed
+out	--- a
+out	+++ b
+out	@@ -0,0 +1 @@
+out	+a
+status	1
+run	-ub	--label	a	--label	b	a/x	b/x
+out	--- a
+out	+++ b
+out	@@ -1,3 +1,3 @@
+out	 1
+out	-2
+out	+Z
+out	 3
+status	1
+run	-ub	--label	a	--label	b	f1	f2
+out	--- a
+out	+++ b
+out	@@ -5,7 +5,7 @@
+out	 3
+out	 4
+out	 5
+out	-6
+out	+7
+out	 }
+out	 
+out	 int g()
+out	@@ -14,5 +14,5 @@
+out	 2
+out	 3
+out	 4
+out	-5
+out	+6
+out	 }
+status	1
+run	-ub	--label	a	--label	b	sp1	sp2
+out	--- a
+out	+++ b
+out	@@ -1,5 +1,6 @@
+out	 a b
+out	- c
+out	+c
+out	 d\t
+out	 
+out	+
+out	 e
+status	1
+run	-ub	--label	a	--label	b	open	closed
+status	0
+run	-ub	--label	a	--label	b	empty	closed
+out	--- a
+out	+++ b
+out	@@ -0,0 +1 @@
+out	+a
+status	1
+run	-uw	--label	a	--label	b	a/x	b/x
+out	--- a
+out	+++ b
+out	@@ -1,3 +1,3 @@
+out	 1
+out	-2
+out	+Z
+out	 3
+status	1
+run	-uw	--label	a	--label	b	f1	f2
+out	--- a
+out	+++ b
+out	@@ -5,7 +5,7 @@
+out	 3
+out	 4
+out	 5
+out	-6
+out	+7
+out	 }
+out	 
+out	 int g()
+out	@@ -14,5 +14,5 @@
+out	 2
+out	 3
+out	 4
+out	-5
+out	+6
+out	 }
+status	1
+run	-uw	--label	a	--label	b	sp1	sp2
+out	--- a
+out	+++ b
+out	@@ -2,4 +2,5 @@
+out	  c
+out	 d\t
+out	 
+out	+
+out	 e
+status	1
+run	-uw	--label	a	--label	b	open	closed
+status	0
+run	-uw	--label	a	--label	b	empty	closed
+out	--- a
+out	+++ b
+out	@@ -0,0 +1 @@
+out	+a
+status	1
+run	-I	^#	-u	--label	a	--label	b	c1	c2
+out	--- a
+out	+++ b
+out	@@ -1,9 +1,9 @@
+out	 a
+out	-#1
+out	+#2
+out	 b
+out	 c
+out	 d
+out	 e
+out	 f
+out	 g
+out	-h
+out	+i
+status	1
+run	-I	^#	-u	--label	a	--label	b	f1	f2
+out	--- a
+out	+++ b
+out	@@ -5,7 +5,7 @@
+out	 3
+out	 4
+out	 5
+out	-6
+out	+7
+out	 }
+out	 
+out	 int g()
+out	@@ -14,5 +14,5 @@
+out	 2
+out	 3
+out	 4
+out	-5
+out	+6
+out	 }
+status	1
+run	-I	^#	-U2	--label	a	--label	b	c1	c2
+out	--- a
+out	+++ b
+out	@@ -7,3 +7,3 @@
+out	 f
+out	 g
+out	-h
+out	+i
+status	1
+run	-I	^#	-U2	--label	a	--label	b	f1	f2
+out	--- a
+out	+++ b
+out	@@ -6,5 +6,5 @@
+out	 4
+out	 5
+out	-6
+out	+7
+out	 }
+out	 
+out	@@ -15,4 +15,4 @@
+out	 3
+out	 4
+out	-5
+out	+6
+out	 }
+status	1
+run	-F	^{	-u	--label	a	--label	b	c1	c2
+out	--- a
+out	+++ b
+out	@@ -1,9 +1,9 @@
+out	 a
+out	-#1
+out	+#2
+out	 b
+out	 c
+out	 d
+out	 e
+out	 f
+out	 g
+out	-h
+out	+i
+status	1
+run	-F	^{	-u	--label	a	--label	b	f1	f2
+out	--- a
+out	+++ b
+out	@@ -5,7 +5,7 @@ {
+out	 3
+out	 4
+out	 5
+out	-6
+out	+7
+out	 }
+out	 
+out	 int g()
+out	@@ -14,5 +14,5 @@ {
+out	 2
+out	 3
+out	 4
+out	-5
+out	+6
+out	 }
+status	1
+run	-d	-u	--label	a	--label	b	c1	c2
+out	--- a
+out	+++ b
+out	@@ -1,9 +1,9 @@
+out	 a
+out	-#1
+out	+#2
+out	 b
+out	 c
+out	 d
+out	 e
+out	 f
+out	 g
+out	-h
+out	+i
+status	1
+run	-d	-u	--label	a	--label	b	f1	f2
+out	--- a
+out	+++ b
+out	@@ -5,7 +5,7 @@
+out	 3
+out	 4
+out	 5
+out	-6
+out	+7
+out	 }
+out	 
+out	 int g()
+out	@@ -14,5 +14,5 @@
+out	 2
+out	 3
+out	 4
+out	-5
+out	+6
+out	 }
+status	1
+run	-y	-W	8	w1	w2
+out	   |\t
+out	   |\t
+out	   |\t
+status	1
+run	-ty	-W	8	w1	w2
+out	   |    
+out	\xe6\x97\xa5 |  \xe6\x97\xa5
+out	ab |  ab
+status	1
+run	-y	-W	10	w1	w2
+out	    |\t
+out	\xe6\x97\xa5  |\t\xe6\x97\xa5
+out	ab  |\tab
+status	1
+run	-ty	-W	10	w1	w2
+out	    |     
+out	\xe6\x97\xa5  |  \xe6\x97\xa5
+out	abc\x01 |  abc\x01
+status	1
+run	-y	-W	20	w1	w2
+out	      |\t
+out	\xe6\x97\xa5\xe6\x9c\xac  |\t\xe6\x97\xa5\xe6\x9c\xac
+out	abc\x01d\x08z  |\tabc\x01d\x08zz
+status	1
+run	-ty	-W	20	w1	w2
+out	         |          
+out	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe6\x97\xa5 |  \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e 
+out	abc\x01d\x08z     |  abc\x01d\x08zz
+status	1
+run	-y	-W	30	w1	w2
+out	\tx     |\t\tx
+out	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e  |\t\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e
+out	abc\x01d\x08z\t      |\tabc\x01d\x08zz
+status	1
+run	-ty	-W	30	w1	w2
+out	        x     |          x    
+out	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e  |  \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e
+out	abc\x01d\x08z          |  abc\x01d\x08zz
+status	1
+run	-y	-W	31	w1	w2
+out	\tx     |\t\tx
+out	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e  |\t\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e
+out	abc\x01d\x08z\t      |\tabc\x01d\x08zz
+status	1
+run	-ty	-W	31	w1	w2
+out	        x      |         x     
+out	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e   | \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e
+out	abc\x01d\x08z           | abc\x01d\x08zz
+status	1
+run	-y	-W	40	w1	w2
+out	\tx\t   |\t\tx
+out	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\t   |\t\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e
+out	abc\x01d\x08z\t\t   |\tabc\x01d\x08zz
+status	1
+run	-ty	-W	40	w1	w2
+out	        x       y  |          x       z
+out	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e       |  \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e
+out	abc\x01d\x08z               |  abc\x01d\x08zz
+status	1
+run	-y	-W	41	w1	w2
+out	\tx\ty   |\t\tx\tz
+out	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\t    |\t\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e
+out	abc\x01d\x08z\t\t    |\tabc\x01d\x08zz
+status	1
+run	-ty	-W	41	w1	w2
+out	        x       y   |         x       z
+out	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e        | \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e
+out	abc\x01d\x08z                | abc\x01d\x08zz
+status	1
+run	-y	-W	50	w1	w2
+out	\tx\ty     |\t\tx\tz
+out	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\t      |\t\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e
+out	abc\x01d\x08z\t\t      |\tabc\x01d\x08zz
+status	1
+run	-ty	-W	50	w1	w2
+out	        x       y       |          x       z
+out	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e            |  \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e
+out	abc\x01d\x08z                    |  abc\x01d\x08zz
+status	1
+run	r0a	r0b
+out	46c46
+out	< 25
+out	---
+out	> 40
+status	1
+run	-e	r0a	r0b
+out	46c
+out	40
+out	.
+status	1
+run	-y	-W	24	r0a	r0b
+out	}\t\t}
+out	}\t\t}
+out	59\t\t59
+out	57\t\t57
+out	}\t\t}
+out	}\t\t}
+out	24\t\t24
+out	23\t\t23
+out	}\t\t}
+out	
+out	
+out	
+out	23\t\t23
+out	12\t\t12
+out	57\t\t57
+out	38\t\t38
+out	18\t\t18
+out	11\t\t11
+out	
+out	
+out	}\t\t}
+out	5\t\t5
+out	
+out	50\t\t50
+out	57\t\t57
+out	}\t\t}
+out	
+out	
+out	}\t\t}
+out	20\t\t20
+out	}\t\t}
+out	1\t\t1
+out	}\t\t}
+out	8\t\t8
+out	7\t\t7
+out	4\t\t4
+out	24\t\t24
+out	30\t\t30
+out	
+out	3\t\t3
+out	}\t\t}
+out	59\t\t59
+out	41\t\t41
+out	56\t\t56
+out	}\t\t}
+out	25\t   |\t40
+out	
+out	29\t\t29
+out	}\t\t}
+out	37\t\t37
+out	}\t\t}
+out	0\t\t0
+out	
+out	10\t\t10
+out	58\t\t58
+out	}\t\t}
+out	35\t\t35
+out	52\t\t52
+status	1
+run	-B	r0a	r0b
+out	46c46
+out	< 25
+out	---
+out	> 40
+status	1
+run	-bi	r0a	r0b
+out	46c46
+out	< 25
+out	---
+out	> 40
+status	1
+run	-d	r0a	r0b
+out	46c46
+out	< 25
+out	---
+out	> 40
+status	1
+run	-wB	r0a	r0b
+out	46c46
+out	< 25
+out	---
+out	> 40
+status	1
+run	-u	--label	a	--label	b	r0a	r0b
+out	--- a
+out	+++ b
+out	@@ -43,7 +43,7 @@
+out	 41
+out	 56
+out	 }
+out	-25
+out	+40
+out	 
+out	 29
+out	 }
+status	1
+run	-U0	--label	a	--label	b	r0a	r0b
+out	--- a
+out	+++ b
+out	@@ -46 +46 @@
+out	-25
+out	+40
+status	1
+run	-c	--label	a	--label	b	r0a	r0b
+out	*** a
+out	--- b
+out	***************
+out	*** 43,49 ****
+out	  41
+out	  56
+out	  }
+out	! 25
+out	  
+out	  29
+out	  }
+out	--- 43,49 ----
+out	  41
+out	  56
+out	  }
+out	! 40
+out	  
+out	  29
+out	  }
+status	1
+run	-U1	-B	--label	a	--label	b	r0a	r0b
+out	--- a
+out	+++ b
+out	@@ -45,3 +45,3 @@
+out	 }
+out	-25
+out	+40
+out	 
+status	1
+run	-u	-I	^a	--label	a	--label	b	r0a	r0b
+out	--- a
+out	+++ b
+out	@@ -43,7 +43,7 @@
+out	 41
+out	 56
+out	 }
+out	-25
+out	+40
+out	 
+out	 29
+out	 }
+status	1
+run	r1a	r1b
+out	1d0
+out	< c
+out	7c6
+out	< a
+out	---
+out	> a
+out	\\ No newline at end of file
+status	1
+run	-e	r1a	r1b
+out	1d
+status	2
+run	-y	-W	24	r1a	r1b
+out	c\t   <
+out	a\t\ta
+out	b\t\tb
+out	a\t\ta
+out	b\t\tb
+out	b\t\tb
+out	a\t   /\ta
+status	1
+run	-B	r1a	r1b
+out	1d0
+out	< c
+out	7c6
+out	< a
+out	---
+out	> a
+out	\\ No newline at end of file
+status	1
+run	-bi	r1a	r1b
+out	1d0
+out	< c
+status	1
+run	-d	r1a	r1b
+out	1d0
+out	< c
+out	7c6
+out	< a
+out	---
+out	> a
+out	\\ No newline at end of file
+status	1
+run	-wB	r1a	r1b
+out	1d0
+out	< c
+status	1
+run	-u	--label	a	--label	b	r1a	r1b
+out	--- a
+out	+++ b
+out	@@ -1,7 +1,6 @@
+out	-c
+out	 a
+out	 b
+out	 a
+out	 b
+out	 b
+out	-a
+out	+a
+out	\\ No newline at end of file
+status	1
+run	-U0	--label	a	--label	b	r1a	r1b
+out	--- a
+out	+++ b
+out	@@ -1 +0,0 @@
+out	-c
+out	@@ -7 +6 @@
+out	-a
+out	+a
+out	\\ No newline at end of file
+status	1
+run	-c	--label	a	--label	b	r1a	r1b
+out	*** a
+out	--- b
+out	***************
+out	*** 1,7 ****
+out	- c
+out	  a
+out	  b
+out	  a
+out	  b
+out	  b
+out	! a
+out	--- 1,6 ----
+out	  a
+out	  b
+out	  a
+out	  b
+out	  b
+out	! a
+out	\\ No newline at end of file
+status	1
+run	-U1	-B	--label	a	--label	b	r1a	r1b
+out	--- a
+out	+++ b
+out	@@ -1,2 +1 @@
+out	-c
+out	 a
+out	@@ -6,2 +5,2 @@
+out	 b
+out	-a
+out	+a
+out	\\ No newline at end of file
+status	1
+run	-u	-I	^a	--label	a	--label	b	r1a	r1b
+out	--- a
+out	+++ b
+out	@@ -1,4 +1,3 @@
+out	-c
+out	 a
+out	 b
+out	 a
+status	1
+run	r2a	r2b
+out	13a14
+out	> 15
+out	25a27
+out	> 18
+status	1
+run	-e	r2a	r2b
+out	25a
+out	18
+out	.
+out	13a
+out	15
+out	.
+status	1
+run	-y	-W	24	r2a	r2b
+out	50\t\t50
+out	53\t\t53
+out	9\t\t9
+out	
+out	
+out	25\t\t25
+out	}\t\t}
+out	
+out	34\t\t34
+out	43\t\t43
+out	11\t\t11
+out	39\t\t39
+out	42\t\t42
+out	\t   >\t15
+out	1\t\t1
+out	52\t\t52
+out	}\t\t}
+out	15\t\t15
+out	17\t\t17
+out	31\t\t31
+out	
+out	12\t\t12
+out	1\t\t1
+out	7\t\t7
+out	59\t\t59
+out	
+out	\t   >\t18
+out	22\t\t22
+out	}\t\t}
+out	}\t\t}
+out	24\t\t24
+out	57\t\t57
+out	}\t\t}
+out	24\t\t24
+out	}\t\t}
+out	
+out	16\t\t16
+out	53\t\t53
+out	
+out	49\t\t49
+out	14\t\t14
+out	50\t\t50
+out	53\t\t53
+out	27\t\t27
+out	0\t\t0
+out	34\t\t34
+out	}\t\t}
+out	38\t\t38
+out	2\t\t2
+out	26\t\t26
+status	1
+run	-B	r2a	r2b
+out	13a14
+out	> 15
+out	25a27
+out	> 18
+status	1
+run	-bi	r2a	r2b
+out	13a14
+out	> 15
+out	25a27
+out	> 18
+status	1
+run	-d	r2a	r2b
+out	13a14
+out	> 15
+out	25a27
+out	> 18
+status	1
+run	-wB	r2a	r2b
+out	13a14
+out	> 15
+out	25a27
+out	> 18
+status	1
+run	-u	--label	a	--label	b	r2a	r2b
+out	--- a
+out	+++ b
+out	@@ -11,6 +11,7 @@
+out	 11
+out	 39
+out	 42
+out	+15
+out	 1
+out	 52
+out	 }
+out	@@ -23,6 +24,7 @@
+out	 7
+out	 59
+out	 
+out	+18
+out	 22
+out	 }
+out	 }
+status	1
+run	-U0	--label	a	--label	b	r2a	r2b
+out	--- a
+out	+++ b
+out	@@ -13,0 +14 @@
+out	+15
+out	@@ -25,0 +27 @@
+out	+18
+status	1
+run	-c	--label	a	--label	b	r2a	r2b
+out	*** a
+out	--- b
+out	***************
+out	*** 11,16 ****
+out	--- 11,17 ----
+out	  11
+out	  39
+out	  42
+out	+ 15
+out	  1
+out	  52
+out	  }
+out	***************
+out	*** 23,28 ****
+out	--- 24,30 ----
+out	  7
+out	  59
+out	  
+out	+ 18
+out	  22
+out	  }
+out	  }
+status	1
+run	-U1	-B	--label	a	--label	b	r2a	r2b
+out	--- a
+out	+++ b
+out	@@ -13,2 +13,3 @@
+out	 42
+out	+15
+out	 1
+out	@@ -25,2 +26,3 @@
+out	 
+out	+18
+out	 22
+status	1
+run	-u	-I	^a	--label	a	--label	b	r2a	r2b
+out	--- a
+out	+++ b
+out	@@ -11,6 +11,7 @@
+out	 11
+out	 39
+out	 42
+out	+15
+out	 1
+out	 52
+out	 }
+out	@@ -23,6 +24,7 @@
+out	 7
+out	 59
+out	 
+out	+18
+out	 22
+out	 }
+out	 }
+status	1
+run	r3a	r3b
+out	3a4,6
+out	> a\tb
+out	>  a
+out	> 
+status	1
+run	-e	r3a	r3b
+out	3a
+out	a\tb
+out	 a
+out	
+out	.
+status	1
+run	-y	-W	24	r3a	r3b
+out	A\t\tA
+out	A\t\tA
+out	A\t\tA
+out	\t   >\ta
+out	\t   >\t a
+out	\t   >
+out	 a\t\t a
+out	 a\t\t a
+out	a\t\ta
+out	a b\t\ta b
+out	a b\t\ta b
+out	
+out	a \t\ta 
+out	
+out	a \t\ta 
+out	
+out	a \t\ta 
+out	a \t\ta 
+out	a\t\ta
+out	 a\t\t a
+out	 a\t\t a
+out	 a\t\t a
+out	a \t\ta 
+out	 \t\t 
+out	 a\t\t a
+out	
+out	
+out	A\t\tA
+out	
+out	a\t\ta
+status	1
+run	-B	r3a	r3b
+out	3a4,6
+out	> a\tb
+out	>  a
+out	> 
+status	1
+run	-bi	r3a	r3b
+out	3a4,6
+out	> a\tb
+out	>  a
+out	> 
+status	1
+run	-d	r3a	r3b
+out	3a4,6
+out	> a\tb
+out	>  a
+out	> 
+status	1
+run	-wB	r3a	r3b
+out	3a4,6
+out	> a\tb
+out	>  a
+out	> 
+status	1
+run	-u	--label	a	--label	b	r3a	r3b
+out	--- a
+out	+++ b
+out	@@ -1,6 +1,9 @@
+out	 A
+out	 A
+out	 A
+out	+a\tb
+out	+ a
+out	+
+out	  a
+out	  a
+out	 a
+status	1
+run	-U0	--label	a	--label	b	r3a	r3b
+out	--- a
+out	+++ b
+out	@@ -3,0 +4,3 @@
+out	+a\tb
+out	+ a
+out	+
+status	1
+run	-c	--label	a	--label	b	r3a	r3b
+out	*** a
+out	--- b
+out	***************
+out	*** 1,6 ****
+out	--- 1,9 ----
+out	  A
+out	  A
+out	  A
+out	+ a\tb
+out	+  a
+out	+ 
+out	   a
+out	   a
+out	  a
+status	1
+run	-U1	-B	--label	a	--label	b	r3a	r3b
+out	--- a
+out	+++ b
+out	@@ -3,2 +3,5 @@
+out	 A
+out	+a\tb
+out	+ a
+out	+
+out	  a
+status	1
+run	-u	-I	^a	--label	a	--label	b	r3a	r3b
+out	--- a
+out	+++ b
+out	@@ -1,6 +1,9 @@
+out	 A
+out	 A
+out	 A
+out	+a\tb
+out	+ a
+out	+
+out	  a
+out	  a
+out	 a
+status	1
+run	r4a	r4b
+out	1a2
+out	> 36
+out	10d10
+out	< 
+status	1
+run	-e	r4a	r4b
+out	10d
+out	1a
+out	36
+out	.
+status	1
+run	-y	-W	24	r4a	r4b
+out	
+out	\t   >\t36
+out	22\t\t22
+out	
+out	8\t\t8
+out	16\t\t16
+out	29\t\t29
+out	}\t\t}
+out	}\t\t}
+out	}\t\t}
+out	\t   <
+out	
+out	9\t\t9
+out	35\t\t35
+out	27\t\t27
+out	26\t\t26
+out	}\t\t}
+out	2\t\t2
+out	8\t\t8
+out	34\t\t34
+out	52\t\t52
+out	57\t\t57
+status	1
+run	-B	r4a	r4b
+out	1a2
+out	> 36
+status	1
+run	-bi	r4a	r4b
+out	1a2
+out	> 36
+out	10d10
+out	< 
+status	1
+run	-d	r4a	r4b
+out	1a2
+out	> 36
+out	10d10
+out	< 
+status	1
+run	-wB	r4a	r4b
+out	1a2
+out	> 36
+status	1
+run	-u	--label	a	--label	b	r4a	r4b
+out	--- a
+out	+++ b
+out	@@ -1,4 +1,5 @@
+out	 
+out	+36
+out	 22
+out	 
+out	 8
+out	@@ -8,7 +9,6 @@
+out	 }
+out	 }
+out	 
+out	-
+out	 9
+out	 35
+out	 27
+status	1
+run	-U0	--label	a	--label	b	r4a	r4b
+out	--- a
+out	+++ b
+out	@@ -1,0 +2 @@
+out	+36
+out	@@ -10 +10,0 @@
+out	-
+status	1
+run	-c	--label	a	--label	b	r4a	r4b
+out	*** a
+out	--- b
+out	***************
+out	*** 1,4 ****
+out	--- 1,5 ----
+out	  
+out	+ 36
+out	  22
+out	  
+out	  8
+out	***************
+out	*** 8,14 ****
+out	  }
+out	  }
+out	  
+out	- 
+out	  9
+out	  35
+out	  27
+out	--- 9,14 ----
+status	1
+run	-U1	-B	--label	a	--label	b	r4a	r4b
+out	--- a
+out	+++ b
+out	@@ -1,2 +1,3 @@
+out	 
+out	+36
+out	 22
+status	1
+run	-u	-I	^a	--label	a	--label	b	r4a	r4b
+out	--- a
+out	+++ b
+out	@@ -1,4 +1,5 @@
+out	 
+out	+36
+out	 22
+out	 
+out	 8
+out	@@ -8,7 +9,6 @@
+out	 }
+out	 }
+out	 
+out	-
+out	 9
+out	 35
+out	 27
+status	1
+run	r5a	r5b
+out	33a34,35
+out	> A
+out	> 
+out	41a44
+out	> 
+status	1
+run	-e	r5a	r5b
+out	41a
+out	
+out	.
+out	33a
+out	A
+out	
+out	.
+status	1
+run	-y	-W	24	r5a	r5b
+out	 \t\t 
+out	a \t\ta 
+out	a\t\ta
+out	a\t\ta
+out	
+out	a b\t\ta b
+out	a\t\ta
+out	a\t\ta
+out	a\t\ta
+out	A\t\tA
+out	
+out	A\t\tA
+out	a\t\ta
+out	a b\t\ta b
+out	a \t\ta 
+out	A\t\tA
+out	A\t\tA
+out	
+out	 \t\t 
+out	a b\t\ta b
+out	a\t\ta
+out	a \t\ta 
+out	a b\t\ta b
+out	a b\t\ta b
+out	A\t\tA
+out	
+out	A\t\tA
+out	
+out	a\t\ta
+out	
+out	a\t\ta
+out	
+out	
+out	\t   >\tA
+out	\t   >
+out	a\t\ta
+out	A\t\tA
+out	A\t\tA
+out	A\t\tA
+out	A\t\tA
+out	a\t\ta
+out	
+out	a b\t\ta b
+out	\t   >
+out	
+out	
+out	
+status	1
+run	-B	r5a	r5b
+out	33a34,35
+out	> A
+out	> 
+status	1
+run	-bi	r5a	r5b
+out	34a35,36
+out	> 
+out	> a
+out	41a44
+out	> 
+status	1
+run	-d	r5a	r5b
+out	33a34,35
+out	> A
+out	> 
+out	41a44
+out	> 
+status	1
+run	-wB	r5a	r5b
+out	33a34,35
+out	> A
+out	> 
+status	1
+run	-u	--label	a	--label	b	r5a	r5b
+out	--- a
+out	+++ b
+out	@@ -31,6 +31,8 @@
+out	 a
+out	 
+out	 
+out	+A
+out	+
+out	 a
+out	 A
+out	 A
+out	@@ -42,3 +44,4 @@
+out	 
+out	 
+out	 
+out	+
+status	1
+run	-U0	--label	a	--label	b	r5a	r5b
+out	--- a
+out	+++ b
+out	@@ -33,0 +34,2 @@
+out	+A
+out	+
+out	@@ -41,0 +44 @@
+out	+
+status	1
+run	-c	--label	a	--label	b	r5a	r5b
+out	*** a
+out	--- b
+out	***************
+out	*** 31,36 ****
+out	--- 31,38 ----
+out	  a
+out	  
+out	  
+out	+ A
+out	+ 
+out	  a
+out	  A
+out	  A
+out	***************
+out	*** 42,44 ****
+out	--- 44,47 ----
+out	  
+out	  
+out	  
+out	+ 
+status	1
+run	-U1	-B	--label	a	--label	b	r5a	r5b
+out	--- a
+out	+++ b
+out	@@ -33,2 +33,4 @@
+out	 
+out	+A
+out	+
+out	 a
+status	1
+run	-u	-I	^a	--label	a	--label	b	r5a	r5b
+out	--- a
+out	+++ b
+out	@@ -31,6 +31,8 @@
+out	 a
+out	 
+out	 
+out	+A
+out	+
+out	 a
+out	 A
+out	 A
+out	@@ -42,3 +44,4 @@
+out	 
+out	 
+out	 
+out	+
+status	1
+run	r6a	r6b
+out	3c3
+out	< b
+out	---
+out	> c
+out	7a8
+out	> b
+out	9a11
+out	> a
+out	11a14,21
+out	> a
+out	> c
+out	> b
+out	> a
+out	> b
+out	> a
+out	> a
+out	> a
+out	24a35,39
+out	> a
+out	> a
+out	> c
+out	> b
+out	> a
+out	27a43
+out	> a
+out	29a46
+out	> a
+out	32a50,52
+out	> a
+out	> a
+out	> b
+status	1
+run	-e	r6a	r6b
+out	32a
+out	a
+out	a
+out	b
+out	.
+out	29a
+out	a
+out	.
+out	27a
+out	a
+out	.
+out	24a
+out	a
+out	a
+out	c
+out	b
+out	a
+out	.
+out	11a
+out	a
+out	c
+out	b
+out	a
+out	b
+out	a
+out	a
+out	a
+out	.
+out	9a
+out	a
+out	.
+out	7a
+out	b
+out	.
+out	3c
+out	c
+out	.
+status	1
+run	-y	-W	24	r6a	r6b
+out	c\t\tc
+out	c\t\tc
+out	b\t   |\tc
+out	b\t\tb
+out	a\t\ta
+out	b\t\tb
+out	b\t\tb
+out	\t   >\tb
+out	a\t\ta
+out	c\t\tc
+out	\t   >\ta
+out	c\t\tc
+out	a\t\ta
+out	\t   >\ta
+out	\t   >\tc
+out	\t   >\tb
+out	\t   >\ta
+out	\t   >\tb
+out	\t   >\ta
+out	\t   >\ta
+out	\t   >\ta
+out	c\t\tc
+out	a\t\ta
+out	b\t\tb
+out	c\t\tc
+out	b\t\tb
+out	b\t\tb
+out	a\t\ta
+out	b\t\tb
+out	b\t\tb
+out	c\t\tc
+out	b\t\tb
+out	a\t\ta
+out	c\t\tc
+out	\t   >\ta
+out	\t   >\ta
+out	\t   >\tc
+out	\t   >\tb
+out	\t   >\ta
+out	b\t\tb
+out	a\t\ta
+out	a\t\ta
+out	\t   >\ta
+out	b\t\tb
+out	a\t\ta
+out	\t   >\ta
+out	c\t\tc
+out	b\t\tb
+out	a\t\ta
+out	\t   >\ta
+out	\t   >\ta
+out	\t   >\tb
+out	a\t\ta
+out	a\t\ta
+status	1
+run	-B	r6a	r6b
+out	3c3
+out	< b
+out	---
+out	> c
+out	7a8
+out	> b
+out	9a11
+out	> a
+out	11a14,21
+out	> a
+out	> c
+out	> b
+out	> a
+out	> b
+out	> a
+out	> a
+out	> a
+out	24a35,39
+out	> a
+out	> a
+out	> c
+out	> b
+out	> a
+out	27a43
+out	> a
+out	29a46
+out	> a
+out	32a50,52
+out	> a
+out	> a
+out	> b
+status	1
+run	-bi	r6a	r6b
+out	3c3
+out	< b
+out	---
+out	> c
+out	7a8
+out	> b
+out	9a11
+out	> a
+out	11a14,21
+out	> a
+out	> c
+out	> b
+out	> a
+out	> b
+out	> a
+out	> a
+out	> a
+out	24a35,39
+out	> a
+out	> a
+out	> c
+out	> b
+out	> a
+out	27a43
+out	> a
+out	29a46
+out	> a
+out	32a50,52
+out	> a
+out	> a
+out	> b
+status	1
+run	-d	r6a	r6b
+out	3c3
+out	< b
+out	---
+out	> c
+out	7a8
+out	> b
+out	9a11
+out	> a
+out	11a14,21
+out	> a
+out	> c
+out	> b
+out	> a
+out	> b
+out	> a
+out	> a
+out	> a
+out	24a35,39
+out	> a
+out	> a
+out	> c
+out	> b
+out	> a
+out	27a43
+out	> a
+out	29a46
+out	> a
+out	32a50,52
+out	> a
+out	> a
+out	> b
+status	1
+run	-wB	r6a	r6b
+out	3c3
+out	< b
+out	---
+out	> c
+out	7a8
+out	> b
+out	9a11
+out	> a
+out	11a14,21
+out	> a
+out	> c
+out	> b
+out	> a
+out	> b
+out	> a
+out	> a
+out	> a
+out	24a35,39
+out	> a
+out	> a
+out	> c
+out	> b
+out	> a
+out	27a43
+out	> a
+out	29a46
+out	> a
+out	32a50,52
+out	> a
+out	> a
+out	> b
+status	1
+run	-u	--label	a	--label	b	r6a	r6b
+out	--- a
+out	+++ b
+out	@@ -1,14 +1,24 @@
+out	 c
+out	 c
+out	-b
+out	+c
+out	 b
+out	 a
+out	 b
+out	 b
+out	+b
+out	 a
+out	 c
+out	+a
+out	 c
+out	 a
+out	+a
+out	+c
+out	+b
+out	+a
+out	+b
+out	+a
+out	+a
+out	+a
+out	 c
+out	 a
+out	 b
+out	@@ -22,13 +32,23 @@
+out	 b
+out	 a
+out	 c
+out	+a
+out	+a
+out	+c
+out	+b
+out	+a
+out	 b
+out	 a
+out	 a
+out	+a
+out	 b
+out	 a
+out	+a
+out	 c
+out	 b
+out	 a
+out	 a
+out	 a
+out	+b
+out	+a
+out	+a
+status	1
+run	-U0	--label	a	--label	b	r6a	r6b
+out	--- a
+out	+++ b
+out	@@ -3 +3 @@
+out	-b
+out	+c
+out	@@ -7,0 +8 @@
+out	+b
+out	@@ -9,0 +11 @@
+out	+a
+out	@@ -11,0 +14,8 @@
+out	+a
+out	+c
+out	+b
+out	+a
+out	+b
+out	+a
+out	+a
+out	+a
+out	@@ -24,0 +35,5 @@
+out	+a
+out	+a
+out	+c
+out	+b
+out	+a
+out	@@ -27,0 +43 @@
+out	+a
+out	@@ -29,0 +46 @@
+out	+a
+out	@@ -32,0 +50,3 @@
+out	+a
+out	+a
+out	+b
+status	1
+run	-c	--label	a	--label	b	r6a	r6b
+out	*** a
+out	--- b
+out	***************
+out	*** 1,14 ****
+out	  c
+out	  c
+out	! b
+out	  b
+out	  a
+out	  b
+out	  b
+out	  a
+out	  c
+out	  c
+out	  a
+out	  c
+out	  a
+out	  b
+out	--- 1,24 ----
+out	  c
+out	  c
+out	! c
+out	  b
+out	  a
+out	  b
+out	  b
+out	+ b
+out	  a
+out	  c
+out	+ a
+out	  c
+out	  a
+out	+ a
+out	+ c
+out	+ b
+out	+ a
+out	+ b
+out	+ a
+out	+ a
+out	+ a
+out	  c
+out	  a
+out	  b
+out	***************
+out	*** 22,34 ****
+out	--- 32,54 ----
+out	  b
+out	  a
+out	  c
+out	+ a
+out	+ a
+out	+ c
+out	+ b
+out	+ a
+out	  b
+out	  a
+out	  a
+out	+ a
+out	  b
+out	  a
+out	+ a
+out	  c
+out	  b
+out	  a
+out	  a
+out	  a
+out	+ b
+out	+ a
+out	+ a
+status	1
+run	-U1	-B	--label	a	--label	b	r6a	r6b
+out	--- a
+out	+++ b
+out	@@ -2,3 +2,3 @@
+out	 c
+out	-b
+out	+c
+out	 b
+out	@@ -7,6 +7,16 @@
+out	 b
+out	+b
+out	 a
+out	 c
+out	+a
+out	 c
+out	 a
+out	+a
+out	+c
+out	+b
+out	+a
+out	+b
+out	+a
+out	+a
+out	+a
+out	 c
+out	@@ -24,2 +34,7 @@
+out	 c
+out	+a
+out	+a
+out	+c
+out	+b
+out	+a
+out	 b
+out	@@ -27,4 +42,6 @@
+out	 a
+out	+a
+out	 b
+out	 a
+out	+a
+out	 c
+out	@@ -33,2 +50,5 @@
+out	 a
+out	+a
+out	+b
+out	+a
+out	 a
+status	1
+run	-u	-I	^a	--label	a	--label	b	r6a	r6b
+out	--- a
+out	+++ b
+out	@@ -1,14 +1,24 @@
+out	 c
+out	 c
+out	-b
+out	+c
+out	 b
+out	 a
+out	 b
+out	 b
+out	+b
+out	 a
+out	 c
+out	+a
+out	 c
+out	 a
+out	+a
+out	+c
+out	+b
+out	+a
+out	+b
+out	+a
+out	+a
+out	+a
+out	 c
+out	 a
+out	 b
+out	@@ -22,6 +32,11 @@
+out	 b
+out	 a
+out	 c
+out	+a
+out	+a
+out	+c
+out	+b
+out	+a
+out	 b
+out	 a
+out	 a
+out	@@ -25,10 +40,15 @@
+out	 b
+out	 a
+out	 a
+out	+a
+out	 b
+out	 a
+out	+a
+out	 c
+out	 b
+out	 a
+out	 a
+out	 a
+out	+b
+out	+a
+out	+a
+status	1
+run	r7a	r7b
+out	13d12
+out	< 44
+out	14a14,17
+out	> 
+out	> 
+out	> }
+out	> 4
+status	1
+run	-e	r7a	r7b
+out	14a
+out	
+out	
+out	}
+out	4
+out	.
+out	13d
+status	1
+run	-y	-W	24	r7a	r7b
+out	22\t\t22
+out	}\t\t}
+out	1\t\t1
+out	
+out	
+out	
+out	}\t\t}
+out	4\t\t4
+out	22\t\t22
+out	28\t\t28
+out	34\t\t34
+out	}\t\t}
+out	44\t   <
+out	}\t\t}
+out	\t   >
+out	\t   >
+out	\t   >\t}
+out	\t   >\t4
+out	}\t\t}
+out	
+out	
+out	
+out	
+status	1
+run	-B	r7a	r7b
+out	13d12
+out	< 44
+out	14a14,17
+out	> 
+out	> 
+out	> }
+out	> 4
+status	1
+run	-bi	r7a	r7b
+out	13d12
+out	< 44
+out	14a14,17
+out	> 
+out	> 
+out	> }
+out	> 4
+status	1
+run	-d	r7a	r7b
+out	13d12
+out	< 44
+out	14a14,17
+out	> 
+out	> 
+out	> }
+out	> 4
+status	1
+run	-wB	r7a	r7b
+out	13d12
+out	< 44
+out	14a14,17
+out	> 
+out	> 
+out	> }
+out	> 4
+status	1
+run	-u	--label	a	--label	b	r7a	r7b
+out	--- a
+out	+++ b
+out	@@ -10,8 +10,11 @@
+out	 28
+out	 34
+out	 }
+out	-44
+out	 }
+out	+
+out	+
+out	+}
+out	+4
+out	 }
+out	 
+out	 
+status	1
+run	-U0	--label	a	--label	b	r7a	r7b
+out	--- a
+out	+++ b
+out	@@ -13 +12,0 @@
+out	-44
+out	@@ -14,0 +14,4 @@
+out	+
+out	+
+out	+}
+out	+4
+status	1
+run	-c	--label	a	--label	b	r7a	r7b
+out	*** a
+out	--- b
+out	***************
+out	*** 10,17 ****
+out	  28
+out	  34
+out	  }
+out	- 44
+out	  }
+out	  }
+out	  
+out	  
+out	--- 10,20 ----
+out	  28
+out	  34
+out	  }
+out	  }
+out	+ 
+out	+ 
+out	+ }
+out	+ 4
+out	  }
+out	  
+out	  
+status	1
+run	-U1	-B	--label	a	--label	b	r7a	r7b
+out	--- a
+out	+++ b
+out	@@ -12,4 +12,7 @@
+out	 }
+out	-44
+out	 }
+out	+
+out	+
+out	+}
+out	+4
+out	 }
+status	1
+run	-u	-I	^a	--label	a	--label	b	r7a	r7b
+out	--- a
+out	+++ b
+out	@@ -10,8 +10,11 @@
+out	 28
+out	 34
+out	 }
+out	-44
+out	 }
+out	+
+out	+
+out	+}
+out	+4
+out	 }
+out	 
+out	 
+status	1
+run	r8a	r8b
+out	15c15
+out	< a
+out	---
+out	> c
+status	1
+run	-e	r8a	r8b
+out	15c
+out	c
+out	.
+status	1
+run	-y	-W	24	r8a	r8b
+out	c\t\tc
+out	c\t\tc
+out	c\t\tc
+out	c\t\tc
+out	b\t\tb
+out	b\t\tb
+out	b\t\tb
+out	c\t\tc
+out	a\t\ta
+out	a\t\ta
+out	c\t\tc
+out	c\t\tc
+out	c\t\tc
+out	a\t\ta
+out	a\t   |\tc
+out	a\t\ta
+out	b\t\tb
+out	a\t\ta
+out	b\t\tb
+out	c\t\tc
+out	b\t\tb
+out	b\t\tb
+out	c\t\tc
+out	a\t\ta
+out	b\t\tb
+out	c\t\tc
+out	a\t\ta
+status	1
+run	-B	r8a	r8b
+out	15c15
+out	< a
+out	---
+out	> c
+status	1
+run	-bi	r8a	r8b
+out	15c15
+out	< a
+out	---
+out	> c
+status	1
+run	-d	r8a	r8b
+out	15c15
+out	< a
+out	---
+out	> c
+status	1
+run	-wB	r8a	r8b
+out	15c15
+out	< a
+out	---
+out	> c
+status	1
+run	-u	--label	a	--label	b	r8a	r8b
+out	--- a
+out	+++ b
+out	@@ -12,7 +12,7 @@
+out	 c
+out	 c
+out	 a
+out	-a
+out	+c
+out	 a
+out	 b
+out	 a
+status	1
+run	-U0	--label	a	--label	b	r8a	r8b
+out	--- a
+out	+++ b
+out	@@ -15 +15 @@
+out	-a
+out	+c
+status	1
+run	-c	--label	a	--label	b	r8a	r8b
+out	*** a
+out	--- b
+out	***************
+out	*** 12,18 ****
+out	  c
+out	  c
+out	  a
+out	! a
+out	  a
+out	  b
+out	  a
+out	--- 12,18 ----
+out	  c
+out	  c
+out	  a
+out	! c
+out	  a
+out	  b
+out	  a
+status	1
+run	-U1	-B	--label	a	--label	b	r8a	r8b
+out	--- a
+out	+++ b
+out	@@ -14,3 +14,3 @@
+out	 a
+out	-a
+out	+c
+out	 a
+status	1
+run	-u	-I	^a	--label	a	--label	b	r8a	r8b
+out	--- a
+out	+++ b
+out	@@ -12,7 +12,7 @@
+out	 c
+out	 c
+out	 a
+out	-a
+out	+c
+out	 a
+out	 b
+out	 a
+status	1
+run	r9a	r9b
+out	1d0
+out	< a
+out	3c2
+out	< a
+out	---
+out	> c
+out	8,10d6
+out	< a
+out	< b
+out	< a
+out	12a9,10
+out	> a
+out	> b
+out	13a12,14
+out	> b
+out	> a
+out	> b
+out	14a16,17
+out	> b
+out	> a
+status	1
+run	-e	r9a	r9b
+out	14a
+out	b
+out	a
+out	.
+out	13a
+out	b
+out	a
+out	b
+out	.
+out	12a
+out	a
+out	b
+out	.
+out	8,10d
+out	3c
+out	c
+out	.
+out	1d
+status	1
+run	-y	-W	24	r9a	r9b
+out	a\t   <
+out	b\t\tb
+out	a\t   |\tc
+out	a\t\ta
+out	c\t\tc
+out	b\t\tb
+out	c\t\tc
+out	a\t   <
+out	b\t   <
+out	a\t   <
+out	c\t\tc
+out	c\t\tc
+out	\t   >\ta
+out	\t   >\tb
+out	c\t\tc
+out	\t   >\tb
+out	\t   >\ta
+out	\t   >\tb
+out	c\t\tc
+out	\t   >\tb
+out	\t   >\ta
+out	c\t\tc
+out	b\t\tb
+status	1
+run	-B	r9a	r9b
+out	1d0
+out	< a
+out	3c2
+out	< a
+out	---
+out	> c
+out	8,10d6
+out	< a
+out	< b
+out	< a
+out	12a9,10
+out	> a
+out	> b
+out	13a12,14
+out	> b
+out	> a
+out	> b
+out	14a16,17
+out	> b
+out	> a
+status	1
+run	-bi	r9a	r9b
+out	1d0
+out	< a
+out	3c2
+out	< a
+out	---
+out	> c
+out	8,10d6
+out	< a
+out	< b
+out	< a
+out	12a9,10
+out	> a
+out	> b
+out	13a12,14
+out	> b
+out	> a
+out	> b
+out	14a16,17
+out	> b
+out	> a
+status	1
+run	-d	r9a	r9b
+out	1d0
+out	< a
+out	3c2
+out	< a
+out	---
+out	> c
+out	8,10d6
+out	< a
+out	< b
+out	< a
+out	12a9,10
+out	> a
+out	> b
+out	13a12,14
+out	> b
+out	> a
+out	> b
+out	14a16,17
+out	> b
+out	> a
+status	1
+run	-wB	r9a	r9b
+out	1d0
+out	< a
+out	3c2
+out	< a
+out	---
+out	> c
+out	8,10d6
+out	< a
+out	< b
+out	< a
+out	12a9,10
+out	> a
+out	> b
+out	13a12,14
+out	> b
+out	> a
+out	> b
+out	14a16,17
+out	> b
+out	> a
+status	1
+run	-u	--label	a	--label	b	r9a	r9b
+out	--- a
+out	+++ b
+out	@@ -1,16 +1,19 @@
+out	-a
+out	 b
+out	-a
+out	+c
+out	 a
+out	 c
+out	 b
+out	 c
+out	-a
+out	-b
+out	-a
+out	 c
+out	 c
+out	+a
+out	+b
+out	 c
+out	+b
+out	+a
+out	+b
+out	 c
+out	+b
+out	+a
+out	 c
+out	 b
+status	1
+run	-U0	--label	a	--label	b	r9a	r9b
+out	--- a
+out	+++ b
+out	@@ -1 +0,0 @@
+out	-a
+out	@@ -3 +2 @@
+out	-a
+out	+c
+out	@@ -8,3 +6,0 @@
+out	-a
+out	-b
+out	-a
+out	@@ -12,0 +9,2 @@
+out	+a
+out	+b
+out	@@ -13,0 +12,3 @@
+out	+b
+out	+a
+out	+b
+out	@@ -14,0 +16,2 @@
+out	+b
+out	+a
+status	1
+run	-c	--label	a	--label	b	r9a	r9b
+out	*** a
+out	--- b
+out	***************
+out	*** 1,16 ****
+out	- a
+out	  b
+out	! a
+out	  a
+out	  c
+out	  b
+out	  c
+out	- a
+out	- b
+out	- a
+out	  c
+out	  c
+out	  c
+out	  c
+out	  c
+out	  b
+out	--- 1,19 ----
+out	  b
+out	! c
+out	  a
+out	  c
+out	  b
+out	  c
+out	  c
+out	  c
+out	+ a
+out	+ b
+out	  c
+out	+ b
+out	+ a
+out	+ b
+out	  c
+out	+ b
+out	+ a
+out	  c
+out	  b
+status	1
+run	-U1	-B	--label	a	--label	b	r9a	r9b
+out	--- a
+out	+++ b
+out	@@ -1,4 +1,3 @@
+out	-a
+out	 b
+out	-a
+out	+c
+out	 a
+out	@@ -7,9 +6,13 @@
+out	 c
+out	-a
+out	-b
+out	-a
+out	 c
+out	 c
+out	+a
+out	+b
+out	 c
+out	+b
+out	+a
+out	+b
+out	 c
+out	+b
+out	+a
+out	 c
+status	1
+run	-u	-I	^a	--label	a	--label	b	r9a	r9b
+out	--- a
+out	+++ b
+out	@@ -1,16 +1,19 @@
+out	-a
+out	 b
+out	-a
+out	+c
+out	 a
+out	 c
+out	 b
+out	 c
+out	-a
+out	-b
+out	-a
+out	 c
+out	 c
+out	+a
+out	+b
+out	 c
+out	+b
+out	+a
+out	+b
+out	 c
+out	+b
+out	+a
+out	 c
+out	 b
+status	1
+run	r10a	r10b
+out	21a22,23
+out	> e
+out	> b
+out	22a25,28
+out	> }
+out	>  x
+out	> 
+out	> b
+status	1
+run	-e	r10a	r10b
+out	22a
+out	}
+out	 x
+out	
+out	b
+out	.
+out	21a
+out	e
+out	b
+out	.
+status	1
+run	-y	-W	24	r10a	r10b
+out	}\t\t}
+out	 x\t\t x
+out	
+out	b\t\tb
+out	d\t\td
+out	}\t\t}
+out	a\t\ta
+out	e\t\te
+out	c\t\tc
+out	a\t\ta
+out	a\t\ta
+out	d\t\td
+out	c\t\tc
+out	d\t\td
+out	a\t\ta
+out	e\t\te
+out	
+out	
+out	d\t\td
+out	 x\t\t x
+out	b\t\tb
+out	\t   >\te
+out	\t   >\tb
+out	 x\t\t x
+out	\t   >\t}
+out	\t   >\t x
+out	\t   >
+out	\t   >\tb
+out	b\t\tb
+out	e\t\te
+status	1
+run	-B	r10a	r10b
+out	21a22,23
+out	> e
+out	> b
+out	22a25,28
+out	> }
+out	>  x
+out	> 
+out	> b
+status	1
+run	-bi	r10a	r10b
+out	21a22,23
+out	> e
+out	> b
+out	22a25,28
+out	> }
+out	>  x
+out	> 
+out	> b
+status	1
+run	-d	r10a	r10b
+out	21a22,25
+out	> e
+out	> b
+out	>  x
+out	> }
+out	22a27,28
+out	> 
+out	> b
+status	1
+run	-wB	r10a	r10b
+out	21a22,23
+out	> e
+out	> b
+out	22a25,28
+out	> }
+out	>  x
+out	> 
+out	> b
+status	1
+run	-u	--label	a	--label	b	r10a	r10b
+out	--- a
+out	+++ b
+out	@@ -19,6 +19,12 @@
+out	 d
+out	  x
+out	 b
+out	+e
+out	+b
+out	  x
+out	+}
+out	+ x
+out	+
+out	+b
+out	 b
+out	 e
+status	1
+run	-U0	--label	a	--label	b	r10a	r10b
+out	--- a
+out	+++ b
+out	@@ -21,0 +22,2 @@
+out	+e
+out	+b
+out	@@ -22,0 +25,4 @@
+out	+}
+out	+ x
+out	+
+out	+b
+status	1
+run	-c	--label	a	--label	b	r10a	r10b
+out	*** a
+out	--- b
+out	***************
+out	*** 19,24 ****
+out	--- 19,30 ----
+out	  d
+out	   x
+out	  b
+out	+ e
+out	+ b
+out	   x
+out	+ }
+out	+  x
+out	+ 
+out	+ b
+out	  b
+out	  e
+status	1
+run	-U1	-B	--label	a	--label	b	r10a	r10b
+out	--- a
+out	+++ b
+out	@@ -21,3 +21,9 @@
+out	 b
+out	+e
+out	+b
+out	+ x
+out	+}
+out	  x
+out	+
+out	+b
+out	 b
+status	1
+run	-u	-I	^a	--label	a	--label	b	r10a	r10b
+out	--- a
+out	+++ b
+out	@@ -19,6 +19,12 @@
+out	 d
+out	  x
+out	 b
+out	+e
+out	+b
+out	  x
+out	+}
+out	+ x
+out	+
+out	+b
+out	 b
+out	 e
+status	1
+run	r11a	r11b
+out	5,9d4
+out	< c
+out	< 
+out	< 
+out	< d
+out	< d
+out	13c8
+out	< d
+out	---
+out	> b
+out	15a11,13
+out	> a
+out	> 
+out	> b
+out	27a26,33
+out	> }
+out	> a
+out	> d
+out	> c
+out	> }
+out	> c
+out	> d
+out	> }
+out	30a37,41
+out	>  x
+out	> b
+out	> 
+out	> a
+out	> a
+out	34a46,51
+out	>  x
+out	> b
+out	> 
+out	> a
+out	> a
+out	> 
+status	1
+run	-e	r11a	r11b
+out	34a
+out	 x
+out	b
+out	
+out	a
+out	a
+out	
+out	.
+out	30a
+out	 x
+out	b
+out	
+out	a
+out	a
+out	.
+out	27a
+out	}
+out	a
+out	d
+out	c
+out	}
+out	c
+out	d
+out	}
+out	.
+out	15a
+out	a
+out	
+out	b
+out	.
+out	13c
+out	b
+out	.
+out	5,9d
+status	1
+run	-y	-W	24	r11a	r11b
+out	d\t\td
+out	c\t\tc
+out	d\t\td
+out	
+out	c\t   <
+out	\t   <
+out	\t   <
+out	d\t   <
+out	d\t   <
+out	d\t\td
+out	b\t\tb
+out	c\t\tc
+out	d\t   |\tb
+out	c\t\tc
+out	b\t\tb
+out	\t   >\ta
+out	\t   >
+out	\t   >\tb
+out	e\t\te
+out	}\t\t}
+out	b\t\tb
+out	}\t\t}
+out	}\t\t}
+out	c\t\tc
+out	d\t\td
+out	}\t\t}
+out	a\t\ta
+out	b\t\tb
+out	d\t\td
+out	
+out	\t   >\t}
+out	\t   >\ta
+out	\t   >\td
+out	\t   >\tc
+out	\t   >\t}
+out	\t   >\tc
+out	\t   >\td
+out	\t   >\t}
+out	
+out	b\t\tb
+out	
+out	\t   >\t x
+out	\t   >\tb
+out	\t   >
+out	\t   >\ta
+out	\t   >\ta
+out	d\t\td
+out	b\t\tb
+out	 x\t\t x
+out	b\t\tb
+out	\t   >\t x
+out	\t   >\tb
+out	\t   >
+out	\t   >\ta
+out	\t   >\ta
+out	\t   >
+out	a\t\ta
+out	a\t\ta
+status	1
+run	-B	r11a	r11b
+out	5,9d4
+out	< c
+out	< 
+out	< 
+out	< d
+out	< d
+out	13c8
+out	< d
+out	---
+out	> b
+out	15a11,13
+out	> a
+out	> 
+out	> b
+out	27a26,33
+out	> }
+out	> a
+out	> d
+out	> c
+out	> }
+out	> c
+out	> d
+out	> }
+out	30a37,41
+out	>  x
+out	> b
+out	> 
+out	> a
+out	> a
+out	34a46,51
+out	>  x
+out	> b
+out	> 
+out	> a
+out	> a
+out	> 
+status	1
+run	-bi	r11a	r11b
+out	5,9d4
+out	< c
+out	< 
+out	< 
+out	< d
+out	< d
+out	13c8
+out	< d
+out	---
+out	> b
+out	15a11,13
+out	> a
+out	> 
+out	> b
+out	27a26,33
+out	> }
+out	> a
+out	> d
+out	> c
+out	> }
+out	> c
+out	> d
+out	> }
+out	30a37,41
+out	>  x
+out	> b
+out	> 
+out	> a
+out	> a
+out	34a46,51
+out	>  x
+out	> b
+out	> 
+out	> a
+out	> a
+out	> 
+status	1
+run	-d	r11a	r11b
+out	5,9d4
+out	< c
+out	< 
+out	< 
+out	< d
+out	< d
+out	13c8
+out	< d
+out	---
+out	> b
+out	15a11,13
+out	> a
+out	> 
+out	> b
+out	27a26,33
+out	> }
+out	> a
+out	> d
+out	> c
+out	> }
+out	> c
+out	> d
+out	> }
+out	30a37,41
+out	>  x
+out	> b
+out	> 
+out	> a
+out	> a
+out	34a46,51
+out	>  x
+out	> b
+out	> 
+out	> a
+out	> a
+out	> 
+status	1
+run	-wB	r11a	r11b
+out	5,9d4
+out	< c
+out	< 
+out	< 
+out	< d
+out	< d
+out	13c8
+out	< d
+out	---
+out	> b
+out	15a11,13
+out	> a
+out	> 
+out	> b
+out	27a26,33
+out	> }
+out	> a
+out	> d
+out	> c
+out	> }
+out	> c
+out	> d
+out	> }
+out	30a37,41
+out	>  x
+out	> b
+out	> 
+out	> a
+out	> a
+out	34a46,51
+out	>  x
+out	> b
+out	> 
+out	> a
+out	> a
+out	> 
+status	1
+run	-u	--label	a	--label	b	r11a	r11b
+out	--- a
+out	+++ b
+out	@@ -2,17 +2,15 @@
+out	 c
+out	 d
+out	 
+out	-c
+out	-
+out	-
+out	-d
+out	-d
+out	 d
+out	 b
+out	 c
+out	-d
+out	+b
+out	 c
+out	 b
+out	+a
+out	+
+out	+b
+out	 e
+out	 }
+out	 b
+out	@@ -25,12 +23,31 @@
+out	 b
+out	 d
+out	 
+out	+}
+out	+a
+out	+d
+out	+c
+out	+}
+out	+c
+out	+d
+out	+}
+out	 
+out	 b
+out	 
+out	+ x
+out	+b
+out	+
+out	+a
+out	+a
+out	 d
+out	 b
+out	  x
+out	 b
+out	+ x
+out	+b
+out	+
+out	+a
+out	+a
+out	+
+out	 a
+out	 a
+status	1
+run	-U0	--label	a	--label	b	r11a	r11b
+out	--- a
+out	+++ b
+out	@@ -5,5 +4,0 @@
+out	-c
+out	-
+out	-
+out	-d
+out	-d
+out	@@ -13 +8 @@
+out	-d
+out	+b
+out	@@ -15,0 +11,3 @@
+out	+a
+out	+
+out	+b
+out	@@ -27,0 +26,8 @@
+out	+}
+out	+a
+out	+d
+out	+c
+out	+}
+out	+c
+out	+d
+out	+}
+out	@@ -30,0 +37,5 @@
+out	+ x
+out	+b
+out	+
+out	+a
+out	+a
+out	@@ -34,0 +46,6 @@
+out	+ x
+out	+b
+out	+
+out	+a
+out	+a
+out	+
+status	1
+run	-c	--label	a	--label	b	r11a	r11b
+out	*** a
+out	--- b
+out	***************
+out	*** 2,18 ****
+out	  c
+out	  d
+out	  
+out	- c
+out	- 
+out	- 
+out	- d
+out	- d
+out	  d
+out	  b
+out	  c
+out	! d
+out	  c
+out	  b
+out	  e
+out	  }
+out	  b
+out	--- 2,16 ----
+out	  c
+out	  d
+out	  
+out	  d
+out	  b
+out	  c
+out	! b
+out	  c
+out	  b
+out	+ a
+out	+ 
+out	+ b
+out	  e
+out	  }
+out	  b
+out	***************
+out	*** 25,36 ****
+out	--- 23,53 ----
+out	  b
+out	  d
+out	  
+out	+ }
+out	+ a
+out	+ d
+out	+ c
+out	+ }
+out	+ c
+out	+ d
+out	+ }
+out	  
+out	  b
+out	  
+out	+  x
+out	+ b
+out	+ 
+out	+ a
+out	+ a
+out	  d
+out	  b
+out	   x
+out	  b
+out	+  x
+out	+ b
+out	+ 
+out	+ a
+out	+ a
+out	+ 
+out	  a
+out	  a
+status	1
+run	-U1	-B	--label	a	--label	b	r11a	r11b
+out	--- a
+out	+++ b
+out	@@ -4,7 +4,2 @@
+out	 
+out	-c
+out	-
+out	-
+out	-d
+out	-d
+out	 d
+out	@@ -12,5 +7,8 @@
+out	 c
+out	-d
+out	+b
+out	 c
+out	 b
+out	+a
+out	+
+out	+b
+out	 e
+out	@@ -27,2 +25,10 @@
+out	 
+out	+}
+out	+a
+out	+d
+out	+c
+out	+}
+out	+c
+out	+d
+out	+}
+out	 
+out	@@ -30,2 +36,7 @@
+out	 
+out	+ x
+out	+b
+out	+
+out	+a
+out	+a
+out	 d
+out	@@ -34,2 +45,8 @@
+out	 b
+out	+ x
+out	+b
+out	+
+out	+a
+out	+a
+out	+
+out	 a
+status	1
+run	-u	-I	^a	--label	a	--label	b	r11a	r11b
+out	--- a
+out	+++ b
+out	@@ -2,17 +2,15 @@
+out	 c
+out	 d
+out	 
+out	-c
+out	-
+out	-
+out	-d
+out	-d
+out	 d
+out	 b
+out	 c
+out	-d
+out	+b
+out	 c
+out	 b
+out	+a
+out	+
+out	+b
+out	 e
+out	 }
+out	 b
+out	@@ -25,12 +23,31 @@
+out	 b
+out	 d
+out	 
+out	+}
+out	+a
+out	+d
+out	+c
+out	+}
+out	+c
+out	+d
+out	+}
+out	 
+out	 b
+out	 
+out	+ x
+out	+b
+out	+
+out	+a
+out	+a
+out	 d
+out	 b
+out	  x
+out	 b
+out	+ x
+out	+b
+out	+
+out	+a
+out	+a
+out	+
+out	 a
+out	 a
+status	1
+run	-	cr2
+in	a\x0ac\x0a
+out	2c2
+out	< c
+out	---
+out	> b
+status	1
+run	-u	--label	a	--label	b	cr2	-
+in	a\x0ac\x0a
+out	--- a
+out	+++ b
+out	@@ -1,2 +1,2 @@
+out	 a
+out	-b
+out	+c
+status	1
+# ours
+run	--words	--label	a	--label	b	f1	f2
+out	--- a
+out	+++ b
+out	@@ -5,7 +5,7 @@
+out	3
+out	4
+out	5
+out	[-6-]{+7+}
+out	}
+out	
+out	int g()
+out	@@ -14,5 +14,5 @@
+out	2
+out	3
+out	4
+out	[-5-]{+6+}
+out	}
+status	1
+# ours
+run	--words	--label	a	--label	b	sp1	sp2
+out	--- a
+out	+++ b
+out	@@ -1,5 +1,6 @@
+out	a[- -]{+  +}b
+out	 
+out	c
+out	d[-\t-]
+out	
+out	[-e-]
+out	{+e+}
+status	1
+# ours
+run	--words	--label	a	--label	b	a/x	b/x
+out	--- a
+out	+++ b
+out	@@ -1,3 +1,3 @@
+out	1
+out	[-2-]{+Z+}
+out	3
+status	1
+# ours
+run	--words	--label	a	--label	b	--color=always	u1	u2
+out	\x1b[1m--- a\x1b[0m
+out	\x1b[1m+++ b\x1b[0m
+out	\x1b[36m@@ -1 +1 @@\x1b[0m
+out	\x1b[31m\xc3\x89\x1b[0m\x1b[32m\xc3\xa9\x1b[0m \x1b[31mA\x1b[0m\x1b[32ma\x1b[0m
+status	1
+# ours
+run	--apply	--check
+in	--- one\x0a+++ one\x0a@@ -1 +1 @@\x0a-x\x0a+y\x0a
+out	checking file one
+status	0
+# ours
+run	--apply	--check
+in	--- one\x0a+++ one\x0a@@ -1 +1 @@\x0a-z\x0a+y\x0a
+out	checking file one
+out	Hunk #1 FAILED at 1.
+status	1
+# ours
+run	--apply	--check
+in	--- ../x\x0a+++ ../x\x0a@@ -1 +1 @@\x0a-z\x0a+y\x0a
+status	1
+run	-r	q1	q2
+out	diff -r "q1/e\\033\\"\\\\" "q2/e\\033\\"\\\\"
+out	1c1
+out	< 1
+out	---
+out	> 2
+out	diff -r "q1/n\\nl" "q2/n\\nl"
+out	1c1
+out	< 1
+out	---
+out	> 2
+out	Only in q1: plain
+out	diff -r "q1/\\303\\274" "q2/\\303\\274"
+out	1c1
+out	< 1
+out	---
+out	> 2
+status	1
+run	-rq	q1	q2
+out	Files q1/e\x1b"\\ and q2/e\x1b"\\ differ
+out	Files q1/n
+out	l and q2/n
+out	l differ
+out	Only in q1: plain
+out	Files q1/\xc3\xbc and q2/\xc3\xbc differ
+status	1

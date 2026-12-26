@@ -85,7 +85,7 @@ fn decl_group(d: &Decl) -> Vec<(Name, usize)> {
 fn pools(decls: &[Decl]) -> Pools {
     let mut groups = vec![Vec::new(); 6];
     let mut group_of = HashMap::new();
-    let builtins: [(&str, usize); 21] = [
+    let builtins: [(&str, usize); 30] = [
         ("Bool", 0),
         ("Unit", 0),
         ("Bool.true", 1),
@@ -107,6 +107,15 @@ fn pools(decls: &[Decl]) -> Pools {
         ("i64.le", 5),
         ("i64.div", 2),
         ("i64.ctz", 2),
+        ("i64.add_fits", 5),
+        ("i64.sub_fits", 5),
+        ("i64.mul_fits", 5),
+        ("i64.add_exact", 2),
+        ("i64.sub_exact", 2),
+        ("i64.mul_exact", 2),
+        ("i64.add_or_stop", 5),
+        ("i64.sub_or_stop", 5),
+        ("i64.mul_or_stop", 5),
     ];
     for (n, g) in builtins {
         groups[g].push(Name::from(n));
@@ -455,7 +464,7 @@ fn same_shape(a: &TermRef, b: &TermRef) -> bool {
         }
         (Term::Loop { vars: v1, .. }, Term::Loop { vars: v2, .. }) => {
             let (ca, cb) = (children(a), children(b));
-            v1.len() == v2.len() && ca.iter().zip(&cb).all(|(x, y)| same_term(x, y))
+            v1.len() == v2.len() && ca.len() == cb.len() && ca.iter().zip(&cb).all(|(x, y)| same_term(x, y))
         }
         _ => {
             let (ca, cb) = (children(a), children(b));
@@ -527,7 +536,7 @@ fn codes(r: &Result<(), Vec<vow_core::Diag>>) -> String {
 
 /// Runs `n` mutants (spread over the corpus) with `seed`.
 fn campaign(n: usize, seed: u64) -> Report {
-    campaign_with(corpus().into_iter().filter(|p| p.retry).collect(), OPS, n, seed)
+    campaign_with(corpus().into_iter().filter(|p| p.file).collect(), OPS, n, seed)
 }
 
 /// Runs `n` mutants of `programs`, each made by one of `ops`.
@@ -576,12 +585,12 @@ fn campaign_with(programs: Vec<Program>, ops: &'static [&'static str], n: usize,
                         (Ok(_), Ok(())) => rep.both_accept += 1,
                         (Err(_), Err(_)) => rep.both_reject += 1,
                         (Ok(elab), Err(_)) => {
-                            let again = rename(elab, &format!("{}~e{id}", d.name()));
                             // Justified only when the kernel changed nothing but annotations
-                            // and the rechecker accepts the kernel's version.
-                            let class = if same_modulo_annotations(&m, elab) && rc.add(&again).is_ok() {
+                            // and the rechecker accepts the kernel's version. It keeps that by
+                            // the same name, which the kernel may use in a later proof.
+                            let class = if same_modulo_annotations(&m, elab) && rc.add(elab).is_ok() {
                                 "kernel-recomputes"
-                            } else if op == "proof-to-auto" && ["E2630", "E2631"].contains(&&*codes(&mine)) && rc.add(&again).is_ok() {
+                            } else if op == "proof-to-auto" && ["E2630", "E2631"].contains(&&*codes(&mine)) && rc.add(elab).is_ok() {
                                 "kernel-proves"
                             } else {
                                 "kernel-accepts-only"
@@ -707,7 +716,9 @@ fn a_type_where_one_that_is_owned_was_asked_for() {
                 body: mk(Term::Global { name: body.into(), span: Span::NONE }),
                 export: false,
                 constant: false,
+                lends: None,
                 decreases: None,
+                ends: vow_core::Ends::Unsaid,
                 span: Span::NONE,
             });
             (env.check_decl(&d).expect_err("the kernel refuses it"), rc.add(&d).is_ok())

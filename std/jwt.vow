@@ -181,6 +181,8 @@ fn jwt.fits(ref k: keys.Key, want: i64) -> Bool {
   match k {
     ec(bits, _) => bits == want,
     rsa(_) => want == 1 || want == 2,
+    // There is no `jwt.Alg` for Ed25519.
+    ed(_) => false,
   }
 }
 
@@ -279,6 +281,7 @@ proc jwt.signature(ref k: jwt.Key, ref s: Str) -> jwt.Token {
             bad_key => jwt.Token.error("the key cannot sign"),
           }
         },
+        ed(_) => jwt.Token.error("the key cannot sign"),
       };
       Str.drop(digest);
       r
@@ -316,6 +319,7 @@ proc jwt.is_signed(ref k: jwt.Key, ref s: Str, ref sig: Str) -> Bool {
       } else {
         rsa.verify_pss(hash, key.n, key.e, digest, sig)
       },
+      ed(_) => false,
     },
   };
   Str.drop(digest);

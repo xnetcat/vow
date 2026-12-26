@@ -1,4 +1,4 @@
-// Interfaces with laws, and instances of types with parameters (docs/LANGUAGE.md 5.12).
+// Interfaces with laws, and instances of types with parameters (docs/LANGUAGE.md 5.14).
 
 interface Same(T: Own) {
   fn eq(ref a: T, ref b: T) -> Bool;

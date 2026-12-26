@@ -9,7 +9,7 @@
 // Any number of threads may use one end at the same time, borrowed, or have ends of their
 // own, made with `chan.clone_sender` and `chan.clone_receiver`.
 //
-// Nothing prevents a program whose threads all wait for each other: it does not go on.
+// Nothing prevents a program whose threads all wait for each other: it does not go on. `vow check --waits` lists where it could.
 // In WebAssembly the thread that draws a page must not wait, so there only a thread that was spawned may send or receive
 // (E3060); `std/work.vow` brings what comes out of a channel to the page.
 

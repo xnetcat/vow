@@ -195,6 +195,7 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           cache: ${{ matrix.name }}-${{ matrix.shard }}
+          targets: ${{ matrix.target }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -214,5 +215,11 @@ jobs:
         if: matrix.shard == 1
       - run: python3 ci/examples.py
         if: matrix.shard == 1
+      - run: python3 ci/try_installer.py
+        if: matrix.shard == 1
+      # The archives as the release workflow makes them, so that a tag is not the first to try it.
+      - run: ci/package.sh ${{ matrix.target }} dist && ci/package_tools.sh ${{ matrix.target }} dist
+        if: matrix.shard == 1
+        shell: bash
       # What a system cannot run prints a line that begins with `skipped:`.
       - run: python3 ci/test.py --shard ${{ matrix.shard }}/${{ matrix.shards }} --require node,git

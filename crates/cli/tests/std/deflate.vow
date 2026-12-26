@@ -4,7 +4,7 @@ import "std/gzip.vow";
 
 fn noise(n: i64, x: i64, out: Str) -> Str decreases n {
   if 0 < n {
-    let x = x * 6364136223846793005 + 1442695040888963407;
+    let x = x *% 6364136223846793005 +% 1442695040888963407;
     let out = std.push_i64(out, i64.and(i64.shr_u(x, 40), 4095));
     noise(
       n - 1, x, if i64.and(x, 12582912) == 0 { text.push_byte(out, i64.shr_u(x, 50)) } else { out }

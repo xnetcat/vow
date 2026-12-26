@@ -75,7 +75,7 @@ pub enum Term {
     /// `loop (vars) -> ret { body }` (LANGUAGE.md 6.6). `vars[i].ty` is in scope of
     /// `vars[0..i]`; every `init` and `ret` are in the scope outside the loop; `body`
     /// binds all the variables, the first outermost.
-    Loop { vars: Vec<LoopVar>, ret: TermRef, body: TermRef, span: Span },
+    Loop { vars: Vec<LoopVar>, ret: TermRef, ends: Rounds, body: TermRef, span: Span },
     /// `continue(args)`, one argument per variable of the innermost enclosing loop.
     Continue { args: Vec<TermRef>, span: Span },
     /// `break(value)`.
@@ -86,7 +86,7 @@ pub enum Term {
     Float { bits: u64, span: Span },
     /// `scrut.field`, field access. Only the parser writes it; the kernel replaces it with
     /// a `Match` that has one arm (docs/LANGUAGE.md 6.4). With a dot in `field` it is a member of an interface: from
-    /// the parser a mark for one, and from the kernel a law in its short form (docs/LANGUAGE.md 5.12, `crates/kernel/src/instances.rs`).
+    /// the parser a mark for one, and from the kernel a law in its short form (docs/LANGUAGE.md 5.14, `crates/kernel/src/instances.rs`).
     Field { scrut: TermRef, field: Name, span: Span },
     /// An argument of a call, or the type of a parameter of a lambda, that the program leaves out
     /// because it follows from the rest (docs/LANGUAGE.md 3.7). Only the parser writes it, in front
@@ -110,6 +110,40 @@ pub enum Form {
     Take { floats: bool },
     /// `a == b`: `i64.eq`, `Str.eq` or the `T.eq` of another type, by the type of `a`.
     Equal,
+    /// `a + b`, `a - b` or `a * b` in a file where a result that does not fit is not to wrap. In a type or a proof it is
+    /// `i64.add` all the same; elsewhere the kernel decides, by whether `auto` proves that the result fits.
+    Arith { op: Arith, prove: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Arith {
+    Add,
+    Sub,
+    Mul,
+}
+
+/// What `+`, `-` and `*` do in a file when the exact result is not an `i64` (docs/LANGUAGE.md 5.13).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Overflow {
+    /// It is refused by the checker: every result has to be proved to fit.
+    Prove,
+    /// What is not proved to fit is tested when the program runs, and stops it.
+    #[default]
+    Trap,
+    /// It wraps around, modulo 2^64.
+    Wrap,
+}
+
+impl Overflow {
+    /// The one that a `vow.pkg` calls `word`.
+    pub fn named(word: &str) -> Option<Overflow> {
+        Some(match word {
+            "prove" => Overflow::Prove,
+            "trap" => Overflow::Trap,
+            "wrap" => Overflow::Wrap,
+            _ => return None,
+        })
+    }
 }
 
 /// The bits of the one NaN that a program can see (LANGUAGE.md 2 and FLOATS.md).
@@ -140,6 +174,39 @@ pub enum Run {
     WithNext,
     /// On a thread of its own, without waiting for it: `spawn f(..);`.
     Spawn,
+}
+
+/// How often a loop goes round (LANGUAGE.md 6.6).
+#[derive(Clone, Debug)]
+pub enum Rounds {
+    /// The program says nothing, and the kernel found no reason for an end.
+    Unsaid,
+    /// `ends by m`: an `i64` in the scope of the body, ghost, that is smaller in each round than in the one before.
+    By(TermRef),
+    /// The program says nothing, and each round goes on with a part of what the one before had: some variable of the loop is a data value
+    /// that every `continue` replaces by a field of itself, or a field of that.
+    Apart,
+    /// `forever`: it may go round for ever, and each round ends or waits.
+    Forever,
+}
+
+impl Rounds {
+    pub fn measure(&self) -> Option<&TermRef> {
+        match self {
+            Rounds::By(m) => Some(m),
+            Rounds::Unsaid | Rounds::Apart | Rounds::Forever => None,
+        }
+    }
+
+    /// The same with another measure.
+    pub fn map(&self, f: impl FnOnce(&TermRef) -> TermRef) -> Rounds {
+        match self {
+            Rounds::By(m) => Rounds::By(f(m)),
+            Rounds::Unsaid => Rounds::Unsaid,
+            Rounds::Apart => Rounds::Apart,
+            Rounds::Forever => Rounds::Forever,
+        }
+    }
 }
 
 /// One variable of a loop.

@@ -8,12 +8,13 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use vow_backend::{Exit, Interpreter, World};
 
 pub fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("workspace root")
+    vow_cli::disk::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).expect("workspace root")
 }
 
 /// A fresh, empty directory, removed on drop.
@@ -74,6 +75,11 @@ impl Ran {
     pub fn text(&self) -> &str {
         std::str::from_utf8(&self.stdout).expect("text")
     }
+
+    /// The same for output that may be anything, such as that of a script that failed.
+    pub fn lossy(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).into_owned()
+    }
 }
 
 /// The program in `path` below the repository, checked and lowered once per test process.
@@ -101,6 +107,11 @@ pub fn source(name: &str, text: &str) -> &'static Program {
 
 /// Waits for a child, and kills it after `limit`.
 pub fn wait(child: &mut Child, limit: Duration) -> Option<i32> {
+    wait_saying(child, limit, String::new)
+}
+
+/// The same; `so_far` says what is known of a child that had to be killed.
+fn wait_saying(child: &mut Child, limit: Duration, so_far: impl FnOnce() -> String) -> Option<i32> {
     let start = Instant::now();
     loop {
         match child.try_wait().expect("wait") {
@@ -108,11 +119,68 @@ pub fn wait(child: &mut Child, limit: Duration) -> Option<i32> {
             None if start.elapsed() > limit => {
                 let _ = child.kill();
                 let _ = child.wait();
-                panic!("the program did not end within {limit:?}");
+                panic!("the program did not end within {limit:?}{}", so_far());
             }
             None => std::thread::sleep(Duration::from_millis(2)),
         }
     }
+}
+
+/// Reads a stream on a thread of its own. What came is there before the end, too: programs that the child started may
+/// have the other end for ever.
+fn collect(mut from: impl Read + Send + 'static) -> (Arc<Mutex<Vec<u8>>>, JoinHandle<()>) {
+    let all = Arc::new(Mutex::new(Vec::new()));
+    let to = all.clone();
+    let thread = std::thread::spawn(move || {
+        let mut part = [0; 65536];
+        while let Ok(n @ 1..) = from.read(&mut part) {
+            to.lock().expect("no panic").extend_from_slice(&part[..n]);
+        }
+    });
+    (all, thread)
+}
+
+/// Runs a script with Node for at most so many seconds. Then `children.mjs` ends it and says what every program had said. If
+/// the script does not even do that, it is killed. No program that it started is left behind: it would hold the pipes open,
+/// and the test would wait for ever.
+pub fn node(cmd: &mut Command, seconds: u64) -> Ran {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(cmd, 0);
+    let mut child = cmd
+        .env("LIMIT_MS", (seconds * 1000).to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("cannot start {cmd:?}: {e}"));
+    let collect = |mut from: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut v = Vec::new();
+            let _ = from.read_to_end(&mut v);
+            v
+        })
+    };
+    let out = collect(Box::new(child.stdout.take().expect("stdout")));
+    let err = collect(Box::new(child.stderr.take().expect("stderr")));
+    let start = Instant::now();
+    let limit = Duration::from_secs(seconds + 20);
+    let mut status = None;
+    while status.is_none() && start.elapsed() < limit {
+        status = child.try_wait().expect("wait");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Windows finds the programs by the script that started them, as long as it runs.
+    let end = if cfg!(windows) { format!("taskkill /T /F /PID {}", child.id()) } else { format!("kill -9 -{}", child.id()) };
+    let shell = if cfg!(windows) { ["cmd", "/C"] } else { ["sh", "-c"] };
+    if cfg!(unix) || status.is_none() {
+        let _ = Command::new(shell[0]).args([shell[1], &end]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+    let _ = child.wait();
+    let mut ran = Ran { status: status.and_then(|s| s.code()), stdout: out.join().expect("stdout"), stderr: err.join().expect("stderr") };
+    if status.is_none() {
+        ran.stderr.extend_from_slice(format!("killed after {limit:?}\n").as_bytes());
+    }
+    ran
 }
 
 /// Runs a command with this standard input and collects what it writes.
@@ -124,26 +192,24 @@ pub fn run(cmd: &mut Command, stdin: &[u8]) -> Ran {
         .spawn()
         .unwrap_or_else(|e| panic!("cannot start {cmd:?}: {e}"));
     let mut input = child.stdin.take().expect("stdin");
-    let mut out = child.stdout.take().expect("stdout");
-    let mut err = child.stderr.take().expect("stderr");
-    let (status, stdout, stderr) = std::thread::scope(|scope| {
+    let (out, reads) = collect(child.stdout.take().expect("stdout"));
+    let (err, reads_errors) = collect(child.stderr.take().expect("stderr"));
+    let status = std::thread::scope(|scope| {
         scope.spawn(move || {
             // The program may end without reading everything.
             let _ = input.write_all(stdin);
         });
-        let out = scope.spawn(move || {
-            let mut v = Vec::new();
-            let _ = out.read_to_end(&mut v);
-            v
-        });
-        let err = scope.spawn(move || {
-            let mut v = Vec::new();
-            let _ = err.read_to_end(&mut v);
-            v
-        });
-        let status = wait(&mut child, Duration::from_secs(120));
-        (status, out.join().expect("stdout"), err.join().expect("stderr"))
+        wait_saying(&mut child, Duration::from_secs(120), || {
+            // What was written before it was killed is on its way.
+            std::thread::sleep(Duration::from_millis(200));
+            let text = |v: &Mutex<Vec<u8>>| String::from_utf8_lossy(&v.lock().expect("no panic")).into_owned();
+            format!(": {cmd:?}\nIts output so far:\n{}\nits errors:\n{}", text(&out), text(&err))
+        })
     });
+    reads.join().expect("stdout");
+    reads_errors.join().expect("stderr");
+    let all = |v: &Mutex<Vec<u8>>| std::mem::take(&mut *v.lock().expect("no panic"));
+    let (stdout, stderr) = (all(&out), all(&err));
     Ran { status, stdout, stderr }
 }
 
@@ -192,7 +258,9 @@ impl Program {
                 let n = COUNTER.fetch_add(1, Ordering::SeqCst);
                 let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("io-programs");
                 std::fs::create_dir_all(&dir).expect("directory");
-                let out = dir.join(format!("{}-{n}", std::process::id()));
+                // Other programs start this one, and on Windows some want the end of the name.
+                let end = if target == Target::Wasm { "" } else { std::env::consts::EXE_SUFFIX };
+                let out = dir.join(format!("{}-{n}{end}", std::process::id()));
                 let options = vow_backend::Options { optimize: target != Target::Plain, ..Default::default() };
                 if matches!(target, Target::Loaded | Target::Wasi) {
                     let name = self.path.to_str().expect("path");
@@ -252,8 +320,53 @@ impl Program {
     }
 }
 
+/// Runs `exe`, which may use a processor for a second.
+#[cfg(unix)]
+pub fn run_for_a_second(exe: &Path, stdin: &[u8]) -> Ran {
+    run(Command::new("bash").args(["-c", "ulimit -t 1; exec \"$0\""]).arg(exe), stdin)
+}
+
+/// Runs `exe`, which may use a processor for a second. Little goes in and comes out.
+#[cfg(windows)]
+pub fn run_for_a_second(exe: &Path, stdin: &[u8]) -> Ran {
+    let piped = Stdio::piped;
+    let mut child = Command::new(exe).stdin(piped()).stdout(piped()).stderr(piped()).spawn().expect("start");
+    child.stdin.take().expect("stdin").write_all(stdin).expect("write");
+    while child.try_wait().expect("wait").is_none() {
+        if usage(&child).0 > Duration::from_secs(1) {
+            child.kill().expect("kill");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let used = usage(&child).0;
+    let out = child.wait_with_output().expect("output");
+    assert!(used <= Duration::from_secs(1), "it used a processor for {used:?}");
+    Ran { status: out.status.code(), stdout: out.stdout, stderr: out.stderr }
+}
+
+/// For how long `child` used a processor, and how many handles it has.
+#[cfg(windows)]
+pub fn usage(child: &Child) -> (Duration, u32) {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    extern "system" {
+        fn GetProcessTimes(process: RawHandle, made: *mut u64, ended: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+        fn GetProcessHandleCount(process: RawHandle, count: *mut u32) -> i32;
+    }
+    let process = child.as_raw_handle();
+    let (mut made, mut ended, mut kernel, mut user, mut handles) = (0, 0, 0, 0, 0);
+    // SAFETY: the handle is open as long as `child` is there, each of the four has room for a `FILETIME`, which is 64 bits in
+    // steps of 100 ns, and `handles` for the count. One that has ended has no handles, which is an error that leaves 0.
+    let ok = unsafe {
+        GetProcessHandleCount(process, &mut handles);
+        GetProcessTimes(process, &mut made, &mut ended, &mut kernel, &mut user)
+    };
+    assert!(ok != 0, "{}", std::io::Error::last_os_error());
+    (Duration::from_nanos((kernel + user) * 100), handles)
+}
+
 /// Writes an executable that no other thread's child process holds open for writing: a
 /// child forked between the write and the close would make starting it fail with `ETXTBSY`.
+#[cfg(unix)]
 fn write_executable(path: &Path, bytes: &[u8]) {
     use std::os::unix::fs::PermissionsExt;
     let temp = path.with_extension("tmp");
@@ -262,6 +375,11 @@ fn write_executable(path: &Path, bytes: &[u8]) {
     assert!(status.success());
     let _ = std::fs::remove_file(&temp);
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+#[cfg(windows)]
+fn write_executable(path: &Path, bytes: &[u8]) {
+    std::fs::write(path, bytes).expect("write");
 }
 
 /// SplitMix64: test data that is the same on every run.

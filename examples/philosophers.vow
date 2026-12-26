@@ -1,0 +1,46 @@
+// Five philosophers at a round table, with a fork between each two. To eat, one needs the forks on both sides. If each takes the
+// left one first, all may have one and wait for the other for ever. Here every fork has a level (`std/order.vow`): whoever has one may
+// only take one of a higher level, so the last philosopher begins on the other side. With `first` and `second`
+// exchanged in `eat`, the program does not compile.
+
+import "std/order.vow";
+
+// The forks beside philosopher `i` of `n` are `i` and the next one, which after the last is fork 0.
+fn first(i: i64, n: i64) -> i64 { if i + 1 < n { i } else { 0 } }
+fn second(i: i64, n: i64) -> i64 { if i + 1 < n { i + 1 } else { i } }
+
+// Takes both forks, uses them once each, and gives them back.
+proc eat(ref forks: order.Row(i64, 0, 5), i: i64) -> i64 where 0 <= i, i < 5 {
+  order.run(
+    0, proc(u, turn) => order.use_at(turn, forks, first(i, 5), 0, proc(used, u, turn) => {
+      let back(meals, turn) = order.use_at(
+        turn, forks, second(i, 5), 1,
+        proc(used, meals, turn) => order.Did.did(used + 1, meals, turn)
+      );
+      order.Did.did(used + 1, meals, turn)
+    }),
+  )
+}
+
+proc dine(ref forks: order.Row(i64, 0, 5), i: i64) -> i64 where 0 <= i, i < 5 {
+  loop (day: i64 = 0, meals: i64 = 0) -> i64 {
+    if day < 1000 {
+      let more = eat(forks, i);
+      continue(day + 1, meals + more)
+    } else {
+      break(meals)
+    }
+  }
+}
+
+proc main() -> i64 {
+  let forks: order.Row(i64, 0, 5) = order.row(5, proc(i) => 0);
+  par let a = dine(forks, 0),
+    b = dine(forks, 1),
+    c = dine(forks, 2),
+    d = dine(forks, 3),
+    e = dine(forks, 4);
+  print_line($"{a + b + c + d + e} meals");
+  order.drop_row(forks, proc(used) => { print_line($"a fork was used {used} times") });
+  0
+}

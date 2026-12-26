@@ -13,7 +13,7 @@ pub const LIBRARY: &str = "vow.library";
 
 /// A number as C has it. In the program it is an `F64` when `float`, a `Bool` when `truth`, and otherwise an `I64`
 /// which holds the same number.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CNumber {
     /// 1, 2, 4 or 8; of a float 4 or 8.
     pub bytes: u8,
@@ -31,7 +31,7 @@ impl CNumber {
 }
 
 /// A value of C: a number, or a struct of them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CValue {
     pub size: u32,
     pub align: u32,
@@ -48,7 +48,7 @@ impl CValue {
 }
 
 /// One parameter of a function of C.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Pass {
     /// The next numbers.
     Value(CValue),
@@ -69,7 +69,7 @@ pub enum Pass {
 }
 
 /// How a function of the program is called from C.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Entry {
     /// It takes the numbers of `args`, in order.
     pub func: FuncId,
@@ -80,7 +80,7 @@ pub struct Entry {
 }
 
 /// A function of C, or a message of Objective-C.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Foreign {
     pub args: Vec<Pass>,
     pub ret: Option<CValue>,

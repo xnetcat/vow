@@ -24,10 +24,15 @@ proc sizes(ref l: list.List(i64), s: Size) -> i64 {
 }
 ";
 
-fn file(name: &str, text: &str) -> PathBuf {
+/// The directory of the files. Whoever comes first makes it: the tests run at the same time, and not each of them has a file.
+fn dir() -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("query");
     std::fs::create_dir_all(&dir).expect("a directory");
-    let path = dir.join(name);
+    dir
+}
+
+fn file(name: &str, text: &str) -> PathBuf {
+    let path = dir().join(name);
     std::fs::write(&path, text).expect("a file");
     path
 }
@@ -35,7 +40,8 @@ fn file(name: &str, text: &str) -> PathBuf {
 /// The status, the output and the errors of `vow query` in the directory of the files.
 fn query(args: &[&str]) -> (i32, String, String) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_vow"));
-    c.arg("query").args(args).current_dir(Path::new(env!("CARGO_TARGET_TMPDIR")).join("query")).env("VOW_CACHE_DIR", "/dev/null/none");
+    let dir = dir();
+    c.arg("query").args(args).current_dir(&dir).env("VOW_CACHE_DIR", dir.join("cache"));
     let out = c.output().expect("vow runs");
     let text = |b: Vec<u8>| String::from_utf8(b).expect("text");
     (out.status.code().expect("a status"), text(out.stdout), text(out.stderr))
@@ -309,4 +315,22 @@ fn the_reference_shows_real_answers() {
         asked += 1;
     }
     assert_eq!(asked, 2);
+}
+
+/// A path that reads a field names no function that is declared later, and no constructor of the type around it.
+#[test]
+fn a_field_before_a_function_with_its_name() {
+    let text = "type A { a(len: i64) }
+fn f(ring: A) -> i64 where 0 <= ring.len { 0 }
+fn ring.len(ring: A) -> i64 where 0 <= ring.len { ring.len(ring) }
+type T { len(T: A) where 0 <= T.len }
+";
+    file("later.vow", text);
+    let declared = |at: &str| {
+        let (_, out, _) = query(&["later.vow", "--at", at]);
+        out.lines().find_map(|l| l.strip_prefix("declared: ")).unwrap_or(&out).to_string()
+    };
+    for (at, place) in [("2:39", "1:12"), ("3:46", "1:12"), ("3:57", "3:4"), ("4:33", "1:12")] {
+        assert_eq!(declared(at), format!("later.vow:{place}"), "at {at}");
+    }
 }

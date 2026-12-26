@@ -4,7 +4,7 @@ import "std/text.vow";
 import "std/vec.vow";
 import "std/float.vow";
 import "std/ui/shell.vow";
-import "std/ui/wire.vow";
+import "std/ui/socket.vow";
 import "std/ui/keys.vow";
 
 fn desk.CLOSE() -> i64 { 200 } // the user closes the window
@@ -53,7 +53,7 @@ fn desk.new_keys(old: vec.Vec(i64), new: vec.Vec(i64)) -> vec.Vec(i64) {
 }
 
 proc desk.tell(d: desk.Desk, kind: i64, a: i64, b: i64, c: i64, e: i64, said: Str) -> desk.Desk {
-  d with { out = vec.push(d.out, shell.event(kind, wire.now(), a, b, c, e, said)) }
+  d with { out = vec.push(d.out, shell.event(kind, socket.now(), a, b, c, e, said)) }
 }
 // Pixels of the screen in 64ths of one of the layout.
 fn desk.place(scale: f64, n: i64) -> i64 { f64.to_i64(f64.from_i64(n) *. 64.0 /. scale) }
@@ -125,7 +125,7 @@ proc desk.key(d: desk.Desk, code: i64, state: i64, time: i64) -> desk.Desk {
     let n = Str.len(name);
     desk.tell(
       d with { dead = 0 }, desk.PRESSED(), n, if again { 1 } else { 0 }, 0, 0,
-      wire.join(name, typed)
+      socket.join(name, typed)
     )
   }
 }

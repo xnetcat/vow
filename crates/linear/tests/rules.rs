@@ -126,8 +126,7 @@ fn ref_parameter_borrowed_many_times() {
     ok(&[("r", R)], call("two_refs", vec![v("r"), v("r")]));
 }
 
-/// A literal is static data, and so is what ends in literals only; anything else there would
-/// have no owner, and what is evaluated on the way obeys the usual rules.
+/// A literal is static data and stands where a view does; a new value there would have no owner, and what is evaluated on the way obeys the usual rules.
 #[test]
 fn a_string_literal_as_a_ref_argument() {
     ok(&[], call("peek", vec![N::Str]));
@@ -135,7 +134,7 @@ fn a_string_literal_as_a_ref_argument() {
     let choose = |t: N, e: N| ite(v("c"), t, e);
     ok(&[("c", M)], call("peek", vec![choose(N::Str, choose(let_(M, "x", N::Int, N::Str), N::Str))]));
     errs(&[("c", M)], call("peek", vec![choose(N::Str, new_arr())]), &[(E_REF_NOT_VAR, "")]);
-    errs(&[("c", M), ("a", R)], call("peek", vec![choose(N::Str, v("a"))]), &[(E_REF_NOT_VAR, ""), (E_BORROW_CONSUMED, "a")]);
+    ok(&[("c", M), ("a", R)], call("peek", vec![choose(N::Str, v("a"))]));
     let one = call("peek", vec![choose(let_(M, "_", call("sink", vec![v("a")]), N::Str), N::Str)]);
     errs(&[("c", M), ("a", L)], one, &[(E_ARMS_DISAGREE, "a")]);
 }
@@ -436,10 +435,10 @@ fn codes_are_unique_and_in_range() {
     for (code, desc) in ALL {
         assert!(seen.insert(*code), "duplicate {code}");
         let n: u32 = code[1..].parse().unwrap();
-        assert!((2501..=2549).contains(&n), "{code}");
+        assert!((2501..=2549).contains(&n) || (2550..=2579).contains(&n), "{code}");
         assert!(!desc.is_empty() && !desc.contains('\n'));
     }
-    assert_eq!(ALL.len(), 16);
+    assert_eq!(ALL.len(), 18);
 }
 
 // ---------------------------------------------------------------- malformed input
@@ -468,9 +467,14 @@ fn wrong_argument_counts() {
 }
 
 #[test]
-fn ref_let_and_ref_loop_variable_are_rejected() {
-    errs(&[("a", L)], let_(R, "x", v("a"), N::Int), &[(E_INTERNAL, "")]);
-    errs(&[("a", L)], lp(vec![(R, "x", v("a"))], brk(N::Int)), &[(E_INTERNAL, "")]);
+fn ref_loop_variable_borrows() {
+    let twice =
+        |init: N, next: N| lp(vec![(R, "x", init)], mat(N::Int, vec![arm("true", &[], cont(vec![next])), arm("false", &[], brk(N::Int))]));
+    ok(&[("a", R)], twice(v("a"), v("x")));
+    // It takes nothing, and it does not become a part of something else.
+    errs(&[("a", L)], twice(v("a"), v("x")), &[(E_NOT_CONSUMED, "a")]);
+    errs(&[("a", R), ("b", R)], twice(v("a"), v("b")), &[(E_VIEW_LEAVES, "b")]);
+    errs(&[("a", R)], twice(new_arr(), v("x")), &[(E_REF_NOT_VAR, "")]);
 }
 
 /// `peek(ghost T: Own, ref x: T)` called at a type whose values may be copied: any number

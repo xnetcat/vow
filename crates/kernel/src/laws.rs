@@ -29,7 +29,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use vow_arith::{explain, Expr, Fact, Rel, Unknown, MAX_STEPS};
+use vow_arith::{explain, Exact, Expr, Fact, Rel, Unknown, MAX_STEPS};
 use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, I64};
 use vow_core::{Decl, Diag, Mult, Name, Run, Span, Term, TermRef};
 
@@ -109,6 +109,8 @@ pub(crate) struct Param {
     pub position: usize,
     /// The call, the loop or the `continue`.
     pub whole: Span,
+    /// The arguments before it, of a call: their values and places.
+    pub before: Vec<(V, Span)>,
 }
 
 /// `{ ghost let _ = law1; ghost let _ = law2; body }`.
@@ -654,6 +656,9 @@ fn written(f: &Fact, atoms: &Atoms) -> Option<TermRef> {
         Rel::Eq => vow_core::builtins::I64_EQ,
         Rel::Lt => vow_core::builtins::I64_LT,
         Rel::Le => vow_core::builtins::I64_LE,
+        Rel::Fits(Exact::Add) => vow_core::builtins::I64_ADD_FITS,
+        Rel::Fits(Exact::Sub) => vow_core::builtins::I64_SUB_FITS,
+        Rel::Fits(Exact::Mul) => vow_core::builtins::I64_MUL_FITS,
     };
     Some(test(f.holds, app(app(global(op), lhs), rhs)))
 }

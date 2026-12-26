@@ -55,7 +55,7 @@ fn uuid.of_random(a: i64, b: i64) -> uuid.Uuid {
 // The identifier of version 7 for a time in nanoseconds since 1970, with 62 of the random bits `b`.
 fn uuid.of_time(ns: i64, b: i64) -> uuid.Uuid {
   let ms = time.floor_div(ns, 1000000);
-  let part = i64.div((ns - ms * 1000000) * 4096, 1000000);
+  let part = i64.div((ns -% ms *% 1000000) * 4096, 1000000);
   let high = i64.or(i64.shl(ms, 16), i64.or(28672, i64.and(part, 4095)));
   uuid.Uuid.mk(high, uuid.with_variant(b))
 }
@@ -140,9 +140,9 @@ fn uuid.parse_from(ref s: Str, i: i64, high: i64, low: i64) -> option.Option(uui
       if d < 0 {
         option.Option.none()
       } else if i < 18 {
-        uuid.parse_from(s, i + 1, high * 16 + d, low)
+        uuid.parse_from(s, i + 1, high *% 16 +% d, low)
       } else {
-        uuid.parse_from(s, i + 1, high, low * 16 + d)
+        uuid.parse_from(s, i + 1, high, low *% 16 +% d)
       }
     }
   } else {

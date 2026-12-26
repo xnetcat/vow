@@ -1,0 +1,586 @@
+// vloc: how many lines of code, comments and nothing there are in files, for each language.
+import "pkg:posix/files.vow";
+import "pkg:posix/options.vow";
+import "pkg:walk/walk.vow";
+import "count.vow";
+import "languages.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/json.vow";
+import "std/option.vow";
+import "std/sort.vow";
+import "std/task.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+fn vloc.usage() -> Str { """
+  Usage: vloc [OPTION].. [FILE | DIRECTORY]..
+  Counts blank lines, comments and code by language, in the current directory if none is given.
+
+        --by-file         a line for each file
+        --sort KEY        by code (as without it), files, blank, comment, lines or name
+        --csv --json --md the output in another form
+    -i, --include-lang L  only these languages, with commas between
+    -e, --exclude-lang L  not these
+    -g, --glob GLOB       only files that fit, or with ! in front all others
+    -H, --hidden          also names with a dot in front
+    -I, --no-ignore       also what .gitignore, .ignore and .rgignore name
+    -L, --follow          links are what they lead to
+        --languages       prints the languages and their files
+
+  The status is 0, or 1 if a file could not be read.
+  """ }
+
+proc vloc.complain(s: Str) { io.eprint_line(std.append("vloc: ", s)) }
+
+// ----- Reading -----
+
+type vloc.Job : Own { job(known: vloc.Known, takes: Str, stop: task.Stop) }
+
+// A file, or all files of a language: `files` of them.
+type vloc.Row : Own { row(name: Str, language: i64, files: i64, n: vloc.Count) } derive (free)
+
+type vloc.Found : Own { found(rows: vec.Vec(vloc.Row), errors: Str) }
+
+proc vloc.fresh(ref _c: vloc.Job) -> vloc.Found { vloc.Found.found(vec.new(), "") }
+
+proc vloc.failed(r: vloc.Found, ref path: Str, code: i64) -> vloc.Found {
+  let why = if code == walk.in_circles() { "a link in a circle" } else { posix.error(code) };
+  let line = $"vloc: {path}: {why}\n";
+  Str.drop(why);
+  let r = r with { errors = Str.concat(r.errors, line) };
+  Str.drop(line);
+  r
+}
+
+proc vloc.join(a: vloc.Found, b: vloc.Found) -> vloc.Found {
+  let found(rows, errors) = a;
+  let found(more, others) = b;
+  let errors = Str.concat(errors, others);
+  Str.drop(others);
+  let turned = loop (v: vec.Vec(vloc.Row) = more, w: vec.Vec(vloc.Row) = vec.new()) -> vec.Vec(
+    vloc.Row
+  ) {
+    if vec.len(v) == 0 {
+      vec.free_all(v, vloc.Row.free);
+      break(w)
+    } else {
+      let taken(v, x) = vec.pop(v);
+      continue(v, vec.push(w, x))
+    }
+  };
+  let rows = loop (v: vec.Vec(vloc.Row) = turned, w: vec.Vec(vloc.Row) = rows) -> vec.Vec(
+    vloc.Row
+  ) {
+    if vec.len(v) == 0 {
+      vec.free_all(v, vloc.Row.free);
+      break(w)
+    } else {
+      let taken(v, x) = vec.pop(v);
+      continue(v, vec.push(w, x))
+    }
+  };
+  vloc.Found.found(rows, errors)
+}
+
+// Whether a file without a known name begins with `#!`: only its first bytes are read.
+proc vloc.is_program(ref path: Str) -> Bool {
+  let slash = loop (i: i64 = Str.len(path) - 1) -> i64 {
+    if i < 0 || text.byte_at(path, i) == '/' { break(i) } else { continue(i - 1) }
+  };
+  if 0 <= option.or(text.find_byte(path, '.', slash + 2), -1) {
+    false
+  } else {
+    match fs.open(path) {
+      error(_) => true,
+      ok(h) => {
+        let r = match io.read_text_once(h, "", 2) {
+          ok(s, _) => {
+            let begins = text.starts_with(s, "#!");
+            Str.drop(s);
+            begins
+          },
+          error(s, _) => {
+            Str.drop(s);
+            true
+          },
+        };
+        io.close(h);
+        r
+      },
+    }
+  }
+}
+
+// Counts a file whose language is known and wanted. A file with zero bytes is no text, and an empty one is left out, as by cloc.
+proc vloc.file(ref c: vloc.Job, r: vloc.Found, ref path: Str) -> vloc.Found {
+  let n = vloc.by_name(c.known, path);
+  if 0 <= n && text.byte_at(c.takes, n) == 0 || n < 0 && !vloc.is_program(path) {
+    r
+  } else {
+    match fs.read(path) {
+      error(code) => vloc.failed(r, path, code),
+      ok(s) => {
+        let n = if 0 <= n { n } else { vloc.by_program(c.known, s) };
+        let good = 0 < Str.len(s) && 0 <= n && text.byte_at(c.takes, n) != 0
+          && option.or(text.find_byte(s, 0, 0), -1) < 0;
+        let r = if good && n in 0..vec.len(c.known.all) {
+          let count = vloc.count(c.known.all[n], s);
+          let found(rows, errors) = r;
+          vloc.Found.found(vec.push(rows, vloc.Row.row(Str.clone(path), n, 1, count)), errors)
+        } else {
+          r
+        };
+        Str.drop(s);
+        r
+      },
+    }
+  }
+}
+
+// ----- Printing -----
+
+type vloc.Form { table, csv, json, markdown }
+type vloc.Key { code, files, blank, comment, lines, name } derive (eq)
+
+fn vloc.lines(n: vloc.Count) -> i64 { n.blank + n.comment + n.code }
+
+fn vloc.value(ref x: vloc.Row, key: vloc.Key) -> i64 {
+  match key {
+    code => x.n.code,
+    files => x.files,
+    blank => x.n.blank,
+    comment => x.n.comment,
+    lines => vloc.lines(x.n),
+    name => 0,
+  }
+}
+
+fn vloc.before(ref a: vloc.Row, ref b: vloc.Row, key: vloc.Key) -> Bool {
+  let x = vloc.value(a, key);
+  let y = vloc.value(b, key);
+  if x == y { sort.str_le(a.name, b.name) } else { y < x }
+}
+
+fn vloc.spaces(s: Str, n: i64) -> Str decreases n {
+  if 0 < n { vloc.spaces(Str.push(s, ' '), n - 1) } else { s }
+}
+
+fn vloc.dashes(s: Str, n: i64) -> Str decreases n {
+  if 0 < n { vloc.dashes(Str.push(s, '-'), n - 1) } else { s }
+}
+
+fn vloc.push_right(s: Str, ref t: Str, width: i64) -> Str {
+  Str.concat(vloc.spaces(s, width - Str.len(t)), t)
+}
+
+fn vloc.push_number(s: Str, n: i64, width: i64) -> Str {
+  let t = std.push_i64("", n);
+  let s = vloc.push_right(s, t, width);
+  Str.drop(t);
+  s
+}
+
+// A name with a comma, a quote or a line end is in quotes, as CSV has it.
+proc vloc.push_field(out: Str, ref s: Str) -> Str {
+  let plain = option.or(text.find_byte(s, ',', 0), -1) < 0
+    && option.or(text.find_byte(s, '"', 0), -1) < 0
+    && option.or(text.find_byte(s, '\n', 0), -1) < 0;
+  if plain {
+    Str.concat(out, s)
+  } else {
+    let out = for i in 0..Str.len(s) with out: Str = Str.push(out, '"') {
+      let b = text.byte_at(s, i);
+      text.push_byte(if b == '"' { Str.push(out, '"') } else { out }, b)
+    };
+    Str.push(out, '"')
+  }
+}
+
+proc vloc.json_counts(out: Str, n: vloc.Count) -> Str {
+  let out = std.push_i64(Str.concat(out, "  \"blank\": "), n.blank);
+  let out = std.push_i64(Str.concat(out, ",\n  \"comment\": "), n.comment);
+  std.push_i64(Str.concat(out, ",\n  \"code\": "), n.code)
+}
+
+proc vloc.print(
+  ref c: vloc.Job, ref rows: vec.Vec(vloc.Row), by_file: Bool, form: vloc.Form
+) -> Str {
+  let all = for x in rows with sum: vloc.Count = vloc.Count.count(0, 0, 0) { vloc.sum(sum, x.n) };
+  let files = for x in rows with n: i64 = 0 { n + x.files };
+  match form {
+    table => {
+      // The width of cloc: more for long names.
+      let width = for x in rows with n: i64 = if by_file { 23 } else { 27 } {
+        std.max(n, Str.len(x.name) + (if by_file { 0 } else { 4 }))
+      };
+      let first = width + (if by_file { 15 } else { 7 });
+      let line = Str.push(vloc.dashes("", first + (if by_file { 41 } else { 45 })), '\n');
+      let title = if by_file { "File" } else { "Language" };
+      let out = Str.concat(Str.concat(Str.clone(line), title), "");
+      let out = vloc.push_right(
+        out, if by_file { "blank" } else { "files" }, first - Str.len(title)
+      );
+      Str.drop(title);
+      let out = if by_file { out } else { vloc.push_right(out, "blank", 15) };
+      let out = Str.concat(
+        Str.push(vloc.push_right(vloc.push_right(out, "comment", 15), "code", 15), '\n'), line
+      );
+      let out = for x in rows with out: Str = out {
+        let out = Str.concat(out, x.name);
+        let left = first - Str.len(x.name);
+        let out = if by_file { out } else { vloc.push_number(out, x.files, left) };
+        let out = vloc.push_number(out, x.n.blank, if by_file { left } else { 15 });
+        Str.push(vloc.push_number(vloc.push_number(out, x.n.comment, 15), x.n.code, 15), '\n')
+      };
+      if vec.len(rows) < 2 {
+        let out = Str.concat(out, line);
+        Str.drop(line);
+        out
+      } else {
+        let out = Str.concat(Str.concat(out, line), "SUM:");
+        let out = if by_file { out } else { vloc.push_number(out, files, first - 4) };
+        let out = vloc.push_number(out, all.blank, if by_file { first - 4 } else { 15 });
+        let out = Str.push(
+          vloc.push_number(vloc.push_number(out, all.comment, 15), all.code, 15), '\n'
+        );
+        let out = Str.concat(out, line);
+        Str.drop(line);
+        out
+      }
+    },
+    csv => {
+      let end: proc(out: Str, n: vloc.Count) -> Str = proc(out: Str, n: vloc.Count) => {
+        let out = Str.push(std.push_i64(out, n.blank), ',');
+        Str.push(std.push_i64(Str.push(std.push_i64(out, n.comment), ','), n.code), '\n')
+      };
+      let out = if by_file {
+        "language,filename,blank,comment,code\n"
+      } else {
+        "files,language,blank,comment,code\n"
+      };
+      let out = for x in rows with out: Str = out {
+        let out = if by_file {
+          let out = if x.language in 0..vec.len(c.known.all) {
+            vloc.push_field(out, c.known.all[x.language].name)
+          } else {
+            out
+          };
+          vloc.push_field(Str.push(out, ','), x.name)
+        } else {
+          vloc.push_field(Str.push(std.push_i64(out, x.files), ','), x.name)
+        };
+        end(Str.push(out, ','), x.n)
+      };
+      let out = if by_file {
+        Str.concat(out, "SUM,,")
+      } else {
+        Str.concat(std.push_i64(out, files), ",SUM,")
+      };
+      end(out, all)
+    },
+    json => {
+      let out = for x in rows with out: Str = "{" {
+        let out = Str.concat(json.push_str(out, x.name), " :{\n");
+        let out = if by_file {
+          out
+        } else {
+          Str.concat(std.push_i64(Str.concat(out, "  \"nFiles\": "), x.files), ",\n")
+        };
+        let out = vloc.json_counts(out, x.n);
+        let out = if by_file && x.language in 0..vec.len(c.known.all) {
+          json.push_str(Str.concat(out, ",\n  \"language\": "), c.known.all[x.language].name)
+        } else {
+          out
+        };
+        Str.concat(out, "},\n")
+      };
+      let out = vloc.json_counts(Str.concat(out, "\"SUM\": {\n"), all);
+      Str.concat(std.push_i64(Str.concat(out, ",\n  \"nFiles\": "), files), "} }\n")
+    },
+    markdown => {
+      let end: proc(out: Str, n: vloc.Count) -> Str = proc(out: Str, n: vloc.Count) => {
+        let out = Str.push(std.push_i64(out, n.blank), '|');
+        Str.push(std.push_i64(Str.push(std.push_i64(out, n.comment), '|'), n.code), '\n')
+      };
+      let out = if by_file {
+        "File|blank|comment|code\n:-------|-------:|-------:|-------:\n"
+      } else {
+        "Language|files|blank|comment|code\n:-------|-------:|-------:|-------:|-------:\n"
+      };
+      let out = for x in rows with out: Str = out {
+        let out = Str.push(Str.concat(out, x.name), '|');
+        end(if by_file { out } else { Str.push(std.push_i64(out, x.files), '|') }, x.n)
+      };
+      let out = Str.concat(
+        out,
+        if by_file {
+          "--------|--------|--------|--------\nSUM:|"
+        } else {
+          "--------|--------|--------|--------|--------\nSUM:|"
+        },
+      );
+      end(if by_file { out } else { Str.push(std.push_i64(out, files), '|') }, all)
+    },
+  }
+}
+
+// The rows of the files of each language together.
+proc vloc.by_language(ref c: vloc.Job, rows: vec.Vec(vloc.Row)) -> vec.Vec(vloc.Row) {
+  let all = for l in c.known.all with v: vec.Vec(vloc.Row) = vec.new() {
+    vec.push(v, vloc.Row.row(Str.clone(l.name), vec.len(v), 0, vloc.Count.count(0, 0, 0)))
+  };
+  let all = for x in rows with all: vec.Vec(vloc.Row) = all {
+    if x.language in 0..vec.len(all) {
+      let taken(all, old) = vec.swap(
+        all, x.language, vloc.Row.row("", 0, 0, vloc.Count.count(0, 0, 0))
+      );
+      let row(name, language, files, n) = old;
+      let taken(all, other) = vec.swap(
+        all, x.language, vloc.Row.row(name, language, files + 1, vloc.sum(n, x.n))
+      );
+      vloc.Row.free(other);
+      all
+    } else {
+      all
+    }
+  };
+  vec.free_all(rows, vloc.Row.free);
+  loop (v: vec.Vec(vloc.Row) = all, w: vec.Vec(vloc.Row) = vec.new()) -> vec.Vec(vloc.Row) {
+    if vec.len(v) == 0 {
+      vec.free_all(v, vloc.Row.free);
+      break(w)
+    } else {
+      let taken(v, x) = vec.pop(v);
+      if x.files == 0 {
+        vloc.Row.free(x);
+        continue(v, w)
+      } else {
+        continue(v, vec.push(w, x))
+      }
+    }
+  }
+}
+
+// ----- What is given -----
+
+proc vloc.wrong_use(why: Str) -> i64 {
+  vloc.complain(why);
+  io.eprint_line("Try 'vloc --help' for more information.");
+  1
+}
+
+// For each language `yes` if its name is in one of the lists of the option `name`, small and large letters alike; the first name that is no language stays in `wrong`.
+type vloc.Chosen : Own { chosen(takes: Str, wrong: Str) }
+
+proc vloc.choose(ref known: vloc.Known, ref options: vec.Vec(posix.Option)) -> vloc.Chosen {
+  let only = 0 < posix.given(options, "i");
+  let start = for l in known.all with s: Str = "" { text.push_byte(s, if only { 0 } else { 1 }) };
+  for x in options with r: vloc.Chosen = vloc.Chosen.chosen(start, "") {
+    match ref x.value {
+      none => r,
+      some(s) => if x.name != "i" && x.name != "e" {
+        r
+      } else {
+        let list = text.split(s, ",");
+        let names = text.to_vec(list);
+        let r = for name in names with r: vloc.Chosen = r {
+          let small = walk.lower(name);
+          let chosen(takes, wrong) = r;
+          let step = for i in 0..Str.len(takes) with r: vloc.Chosen = vloc.Chosen.chosen("", "") {
+            let chosen(next, seen) = r;
+            let this = if i in 0..vec.len(known.all) {
+              let other = walk.lower(known.all[i].name);
+              let same = small == other;
+              Str.drop(other);
+              same
+            } else {
+              false
+            };
+            let next = text.push_byte(
+              next, if this { if x.name == "i" { 1 } else { 0 } } else { text.byte_at(takes, i) }
+            );
+            vloc.Chosen.chosen(next, if this { Str.push(seen, 'x') } else { seen })
+          };
+          let chosen(next, seen) = step;
+          let bad = Str.len(seen) == 0 && Str.len(wrong) == 0;
+          Str.drop(takes);
+          Str.drop(seen);
+          Str.drop(small);
+          vloc.Chosen.chosen(next, if bad { Str.concat(wrong, name) } else { wrong })
+        };
+        vec.free_all(names, Str.drop);
+        r
+      },
+    }
+  }
+}
+
+proc vloc.list() -> Str {
+  let t = vloc.table();
+  let r = loop (i: i64 = 0, out: Str = "") -> Str {
+    if Str.len(t) <= i {
+      break(out)
+    } else {
+      let end = vloc.row_end(t, i);
+      let tab = option.or(text.find_byte(t, '~', i), end);
+      let next = option.or(text.find_byte(t, '~', tab + 1), end);
+      let out = Str.concat(text.append_range(out, t, i, tab), ": ");
+      let ends = text.slice(t, tab + 1, next);
+      let words = vloc.words(ends);
+      Str.drop(ends);
+      let out = for k in 0..vec.len(words) with out: Str = out {
+        let out = if k == 0 { out } else { Str.concat(out, ", ") };
+        if text.byte_at(words[k], 0) == '=' {
+          text.append_range(out, words[k], 1, Str.len(words[k]))
+        } else {
+          Str.concat(Str.concat(out, "*."), words[k])
+        }
+      };
+      vec.free_all(words, Str.drop);
+      continue(end + 1, Str.push(out, '\n'))
+    }
+  };
+  Str.drop(t);
+  r
+}
+
+proc vloc.out(s: Str) -> i64 {
+  let sink(h, old, open, code) = posix.standard();
+  Str.drop(old);
+  let code = posix.close_sink(posix.Sink.sink(h, s, open, code));
+  if code != 0 && code != io.broken_pipe() {
+    let why = posix.error(code);
+    vloc.complain($"standard output: {why}");
+    Str.drop(why);
+  }
+  if code == 0 { 0 } else { 1 }
+}
+
+proc vloc.start(options: vec.Vec(posix.Option), rest: vec.Vec(Str)) -> i64 {
+  let has: proc(ref name: Str) -> Bool = proc(ref name: Str) => 0 < posix.given(options, name);
+  let known = vloc.known();
+  let chosen(takes, wrong) = vloc.choose(known, options);
+  let word = posix.option(options, "sort");
+  let key = if word == "" || word == "code" {
+    vloc.Key.code
+  } else if word == "files" {
+    vloc.Key.files
+  } else if word == "blank" {
+    vloc.Key.blank
+  } else if word == "comment" {
+    vloc.Key.comment
+  } else if word == "lines" {
+    vloc.Key.lines
+  } else {
+    vloc.Key.name
+  };
+  let bad = key == vloc.Key.name && word != "name";
+  Str.drop(word);
+  if 0 < Str.len(wrong) || bad {
+    vloc.free_known(known);
+    Str.drop(takes);
+    posix.free_given(options, rest);
+    let why = if bad {
+      "--sort takes code, files, blank, comment, lines or name"
+    } else {
+      $"there is no language {wrong}; --languages prints them all"
+    };
+    Str.drop(wrong);
+    vloc.wrong_use(why)
+  } else {
+    Str.drop(wrong);
+    let c = vloc.Job.job(known, takes, task.new());
+    let globs = for x in options with v: vec.Vec(walk.ignore.Rule) = vec.new() {
+      match ref x.value {
+        some(s) => if x.name == "g" { walk.ignore.add(v, s, 0, 0, "") } else { v },
+        none => v,
+      }
+    };
+    let some = for x in globs with some: Bool = false { some || !x.keeps };
+    let rules = !has("I");
+    let w = walk.Options.options(
+      has("H"), rules, rules, rules, rules, has("L"), 1000000000, false, globs, vec.new(), some,
+      vec.new(), vec.new(), vec.new(), "", false, task.share(c.stop), 0, ""
+    );
+    let by_file = has("by-file");
+    let form = if has("csv") {
+      vloc.Form.csv
+    } else if has("json") {
+      vloc.Form.json
+    } else if has("md") {
+      vloc.Form.markdown
+    } else {
+      vloc.Form.table
+    };
+    vec.free_all(options, posix.Option.free);
+    let all = std.max(vec.len(rest), 1);
+    let found = for i in 0..all with r: vloc.Found = vloc.Found.found(vec.new(), "") {
+      let path = if i in 0..vec.len(rest) { Str.clone(rest[i]) } else { "" };
+      let r = match (if path == "" { fs.metadata(".") } else { fs.metadata(path) }) {
+        error(code) => vloc.failed(r, path, code),
+        ok(kind, _, _, _) => if kind == fs.directory() {
+          walk.below(
+            c, w, r, path, vloc.fresh,
+            proc(ref c, r, ref path, at) => if at.kind == fs.file() {
+              vloc.file(c, r, path)
+            } else {
+              r
+            },
+            proc(ref _c, ref _path, _at) => true, vloc.failed, vloc.join
+          )
+        } else {
+          vloc.file(c, r, path)
+        },
+      };
+      Str.drop(path);
+      r
+    };
+    vec.free_all(rest, Str.drop);
+    walk.free_options(w);
+    let found(rows, errors) = found;
+    io.eprint_str(errors);
+    let failed = 0 < Str.len(errors);
+    Str.drop(errors);
+    let rows = if by_file { rows } else { vloc.by_language(c, rows) };
+    let rows = sort.vec(rows, fn(ref a, ref b) => vloc.before(a, b, key));
+    let some = 0 < vec.len(rows);
+    let text = vloc.print(c, rows, by_file, form);
+    vec.free_all(rows, vloc.Row.free);
+    let job(known, takes, stop) = c;
+    vloc.free_known(known);
+    Str.drop(takes);
+    task.drop(stop);
+    let status = if some {
+      vloc.out(text)
+    } else {
+      Str.drop(text);
+      0
+    };
+    if failed { 1 } else { status }
+  }
+}
+
+proc main() -> i64 {
+  let ok(list) = env.args() else { error(_) => 1 };
+  let given = posix.options(
+    text.to_vec(list), "i:e:g:HIL",
+    "by-file=by-file sort:=sort csv=csv json=json md=md include-lang:=i exclude-lang:=e glob:=g hidden=H no-ignore=I follow=L languages=languages help=help version=version",
+    true
+  );
+  match given {
+    wrong(why) => vloc.wrong_use(why),
+    ok(options, rest) => if 0 < posix.given(options, "help") {
+      posix.free_given(options, rest);
+      vloc.out(vloc.usage())
+    } else if 0 < posix.given(options, "version") {
+      posix.free_given(options, rest);
+      vloc.out("vloc 0.1.0\n")
+    } else if 0 < posix.given(options, "languages") {
+      posix.free_given(options, rest);
+      vloc.out(vloc.list())
+    } else {
+      vloc.start(options, rest)
+    },
+  }
+}

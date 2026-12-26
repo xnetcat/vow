@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use vow_core::builtins::FORMS;
-use vow_core::{Decl, FnDecl, FnKind, Form, Link, Mult, Name, Param, Sort, Term};
+use vow_core::{Arith, Decl, Ends, FnDecl, FnKind, Form, Lends, Link, Mult, Name, Param, Rounds, Sort, Term};
 
 use crate::term_util::{collect_globals, spine};
 
@@ -205,11 +205,20 @@ fn put_params(b: &mut Out, ps: &[Param]) {
     }
 }
 
+fn put_lends(b: &mut Out, lends: &Lends) {
+    b.push(u8::from(lends.is_some()));
+    if let Some(of) = lends {
+        put_len(b, of.len());
+        of.iter().for_each(|i| put_len(b, *i as usize));
+    }
+}
+
 fn ser_fn(f: &FnDecl, b: &mut Out) {
     put_kind(b, f.kind);
     put_str(b, &f.name);
     put_params(b, &f.params);
     ser_term(&f.ret, b);
+    put_lends(b, &f.lends);
     ser_term(&f.body, b);
     b.push(u8::from(f.export) | u8::from(f.constant) << 1);
     put_opt(b, f.decreases.as_deref());
@@ -219,6 +228,11 @@ fn ser_fn(f: &FnDecl, b: &mut Out) {
         put_str(b, m.of.as_deref().unwrap_or(""));
         put_str(b, &m.member);
     }
+    b.push(match f.ends {
+        Ends::Unsaid => 0,
+        Ends::Always => 1,
+        Ends::Forever => 2,
+    });
 }
 
 fn ser_decl(decl: &Decl, b: &mut Out) {
@@ -257,6 +271,7 @@ fn ser_decl(decl: &Decl, b: &mut Out) {
             put_str(b, &e.name);
             put_params(b, &e.params);
             ser_term(&e.ret, b);
+            put_lends(b, &e.lends);
             match &e.link {
                 Link::Builtin => b.push(0),
                 Link::Import { module, name } => {
@@ -395,7 +410,7 @@ fn ser_term(t: &Term, b: &mut Out) {
             b.extend_from_slice(bytes);
         }
         Term::Auto { .. } => b.push(15),
-        Term::Loop { vars, ret, body, .. } => {
+        Term::Loop { vars, ret, ends, body, .. } => {
             b.push(16);
             put_len(b, vars.len());
             for v in vars {
@@ -404,6 +419,13 @@ fn ser_term(t: &Term, b: &mut Out) {
                 ser_term(&v.init, b);
             }
             ser_term(ret, b);
+            b.push(match ends {
+                Rounds::Unsaid => 0,
+                Rounds::By(_) => 1,
+                Rounds::Forever => 2,
+                Rounds::Apart => 3,
+            });
+            ends.measure().into_iter().for_each(|m| ser_term(m, b));
             ser_term(body, b);
         }
         Term::Continue { args, .. } => {
@@ -435,6 +457,14 @@ fn ser_term(t: &Term, b: &mut Out) {
                 Form::Show { floats: true } => 26,
                 Form::Take { floats: true } => 27,
                 Form::Equal => 28,
+                Form::Arith { op, prove } => {
+                    let op = match op {
+                        Arith::Add => 0,
+                        Arith::Sub => 1,
+                        Arith::Mul => 2,
+                    };
+                    29 + op + if *prove { 3 } else { 0 }
+                }
             });
             args.iter().for_each(|a| ser_term(a, b));
         }
@@ -496,7 +526,7 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 mod tests {
     use super::{sha256, term_bytes, term_bytes_without};
     use crate::term_util::mk;
-    use vow_core::{Form, LoopVar, Mult, Name, Run, Span, Term};
+    use vow_core::{Arith, Form, LoopVar, Mult, Name, Run, Span, Term};
 
     /// One of each kind of term: no two of them start with the same byte.
     #[test]
@@ -522,7 +552,13 @@ mod tests {
             Term::Own { span },
             Term::Str { bytes: std::rc::Rc::from([]), span },
             Term::Auto { span },
-            Term::Loop { vars: vec![LoopVar { mult: Mult::Many, name: n(), ty: x(), init: x(), span }], ret: x(), body: x(), span },
+            Term::Loop {
+                vars: vec![LoopVar { mult: Mult::Many, name: n(), ty: x(), init: x(), span }],
+                ret: x(),
+                ends: vow_core::Rounds::Unsaid,
+                body: x(),
+                span,
+            },
             Term::Continue { args: vec![], span },
             Term::Break { value: x(), span },
             Term::Float { bits: 0, span },
@@ -530,7 +566,8 @@ mod tests {
             Term::LeftOut { span },
         ];
         let shown = [false, true].into_iter().flat_map(|floats| [Form::Show { floats }, Form::Take { floats }]);
-        all.extend([Form::At, Form::Equal].into_iter().chain(shown).map(|form| Term::ByType { form, args: [x(), x()], span }));
+        let arith = [Arith::Add, Arith::Sub, Arith::Mul].into_iter().flat_map(|op| [false, true].map(|prove| Form::Arith { op, prove }));
+        all.extend([Form::At, Form::Equal].into_iter().chain(shown).chain(arith).map(|form| Term::ByType { form, args: [x(), x()], span }));
         let mut tags: Vec<u8> = all.iter().map(|t| term_bytes(t)[0]).collect();
         tags.push(term_bytes_without(&Term::App { fun: global(), arg: x(), span }, &|_| [true].into())[0]);
         let count = tags.len();

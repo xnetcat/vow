@@ -292,8 +292,8 @@ fn level(t: &Tok) -> u8 {
         OrOr => 1,
         AndAnd => 2,
         EqEq | NotEq | Lt | Le | Gt | Ge | EqEqDot | LtDot | LeDot | GtDot | GeDot | NotEqDot => 3,
-        Plus | Minus | PlusDot | MinusDot => 4,
-        Star | StarDot | SlashDot => 5,
+        Plus | Minus | PlusWraps | MinusWraps | PlusDot | MinusDot => 4,
+        Star | StarWraps | StarDot | SlashDot => 5,
         _ => 0,
     }
 }
@@ -337,6 +337,8 @@ impl Formatter<'_> {
             (Minus, _) if a == 0 || !ends_operand(self.s.tok(a - 1)) => false,
             // `where (a)` and `x in (a)..b` are no calls.
             (Ident(w), LParen) if matches!(w.as_str(), "where" | "in") && a > 0 && ends_operand(self.s.tok(a - 1)) => true,
+            // `-> ref(a, b) T`; `match ref (e) ..` has a space.
+            (Ref, LParen) if a > 0 && *self.s.tok(a - 1) == Arrow => false,
             (Ident(_) | RParen | RBracket | Universe | Continue | Break | Fn | Proc, LParen) => false,
             _ => true,
         }
@@ -922,7 +924,7 @@ impl Formatter<'_> {
         Doc::Concat(out)
     }
 
-    /// The braces of a group of procs `rec { .. }`, if `nodes` starts with one.
+    /// The braces of a group `rec { .. }`, if `nodes` starts with one.
     fn rec_group<'n>(&self, nodes: &'n [Node]) -> Option<&'n Node> {
         let [Node::Tok(word), braces @ Node::Group { open, inside, .. }, ..] = nodes else { return None };
         let kind = |i: usize| match inside.get(i) {
@@ -930,7 +932,7 @@ impl Formatter<'_> {
             _ => None,
         };
         // `rec` can be a name elsewhere, but no block starts like this.
-        let member = matches!((kind(0), kind(1)), (Some(Tok::Export), _) | (Some(Tok::Proc), Some(Tok::Ident(_))));
+        let member = matches!((kind(0), kind(1)), (Some(Tok::Export), _) | (Some(Tok::Proc | Tok::Fn), Some(Tok::Ident(_))));
         let rec = matches!(self.s.tok(*word), Tok::Ident(w) if &**w == "rec") && *self.s.tok(*open) == Tok::LBrace;
         (rec && member).then_some(braces)
     }

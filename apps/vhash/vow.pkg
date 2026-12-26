@@ -1,0 +1,4 @@
+package vhash
+version 0.1.0
+allow read-files environment arguments threads input output
+dep posix path "../posix"

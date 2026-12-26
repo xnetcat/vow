@@ -7,7 +7,7 @@
 //! thread when called from another's); declarations nested more deeply than
 //! `MAX_NESTING` are rejected with `E2026` before any recursion that depends on their
 //! depth. A driver avoids the cost of a thread per call by wrapping its whole run in
-//! [`with_big_stack`].
+//! [`vow_core::stack::run_program`].
 
 use vow_core::Term;
 
@@ -40,7 +40,10 @@ pub(crate) fn nesting(t: &Term) -> usize {
         | Term::Str { .. }
         | Term::Auto { .. }
         | Term::Float { .. } => 0,
-        Term::Loop { vars, ret, body, .. } => vars.iter().map(|v| n(&v.ty).max(n(&v.init))).max().unwrap_or(0).max(n(ret)).max(n(body)),
+        Term::Loop { vars, ret, ends, body, .. } => {
+            let rest = n(ret).max(n(body)).max(ends.measure().map_or(0, |m| n(m)));
+            vars.iter().map(|v| n(&v.ty).max(n(&v.init))).max().unwrap_or(0).max(rest)
+        }
         Term::Continue { args, .. } => args.iter().map(|a| n(a)).max().unwrap_or(0),
         Term::Break { value, .. } => n(value),
         Term::Field { scrut, .. } => n(scrut),

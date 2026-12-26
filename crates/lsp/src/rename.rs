@@ -288,7 +288,7 @@ fn is_law_of(decl: &Decl, f: &str, g: &str) -> bool {
     false
 }
 
-/// What the function with the body of a member has behind its name (LANGUAGE.md 5.12).
+/// What the function with the body of a member has behind its name (LANGUAGE.md 5.14).
 const DEFAULT: &str = ".default";
 
 /// A program that is compared, and what the front end makes of it before the changes.

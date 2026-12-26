@@ -1,5 +1,5 @@
 //! The statements that an `interface` and an `instance` stand for, and the parameters behind `where T: Name`
-//! (docs/LANGUAGE.md 5.12), for [`crate::statement`].
+//! (docs/LANGUAGE.md 5.14), for [`crate::statement`].
 //!
 //! An interface `I(T)` with a member `m` is the declaration `I.m`, whose parameters are `T`, one for each member up to
 //! `m`, and those that the text says; `I.m.default` where `m` has a body. An instance `I(D)` is a declaration `D.I.m` for
@@ -80,14 +80,14 @@ pub(crate) fn instance_name(interface: &str, of: &str) -> String {
 
 impl<'s> Statements<'s> {
     pub(crate) fn interface(&self, name: &str) -> Option<&Interface<'s>> {
-        match &self.statement(name)?.says {
+        match &self.find(name)?.says {
             Says::Interface(i) => Some(i),
             _ => None,
         }
     }
 
     fn instance(&self, interface: &str, of: &str) -> Option<&Instance<'s>> {
-        match &self.statement(&instance_name(interface, of))?.says {
+        match &self.find(&instance_name(interface, of))?.says {
             Says::Instance(i) => Some(i),
             _ => None,
         }
@@ -122,11 +122,11 @@ impl<'s> Statements<'s> {
     /// What the declaration `name` is, if it stands for a member, and where that is written.
     pub(crate) fn made<'p>(&'p self, name: &str) -> Option<(Made<'p, 's>, &'p Statement<'s>)> {
         if let Some(full) = self.member(name) {
-            let s = self.statement(name.rsplit_once('.')?.0)?;
+            let s = self.find(name.rsplit_once('.')?.0)?;
             return Some((Made::Member(full), s));
         }
         if let Some(full) = name.strip_suffix(".default").and_then(|n| self.member(n)).filter(|f| f.member.default) {
-            let s = self.statement(full.name.rsplit_once('.')?.0)?;
+            let s = self.find(full.name.rsplit_once('.')?.0)?;
             return Some((Made::Default(full), s));
         }
         name.match_indices('.').find_map(|(i, _)| {
@@ -134,7 +134,7 @@ impl<'s> Statements<'s> {
             let full = self.member(member)?;
             let interface = member.rsplit_once('.')?.0;
             let instance = self.instance(interface, of)?;
-            Some((Made::Instance(full, instance), self.statement(&instance_name(interface, of))?))
+            Some((Made::Instance(full, instance), self.find(&instance_name(interface, of))?))
         })
     }
 

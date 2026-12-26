@@ -21,7 +21,7 @@ fn write(dir: &TempDir, name: &str, text: &str) {
 
 const BUSY: &str = r#"proc mixing(n: i64) -> i64 {
   loop (i: i64 = 0, x: i64 = n) -> i64 {
-    if i < n { continue(i + 1, i64.xor(x * 6364136223846793005 + 1, i64.shr_u(x, 7))) } else { break(x) }
+    if i < n { continue(i + 1, i64.xor(x *% 6364136223846793005 +% 1, i64.shr_u(x, 7))) } else { break(x) }
   }
 }
 
@@ -201,6 +201,33 @@ proc main() -> i64 {
         assert_eq!(seen, "heap,205003,0,true,200003,3,true,true,false,0", "{}", out.stderr);
     }
 
+    /// A program that needs more stack than the system gives it gets one of its own (`vow check --stack`), here too. The functions on that
+    /// one are found, and what writes down an allocation at its deepest point fits.
+    #[test]
+    fn a_program_has_the_stack_that_it_needs() {
+        let dir = TempDir::new("profile-stack");
+        let text = "fn down(n: i64) -> i64 where 0 <= n, n <= 2000000 decreases n { if n <= 0 { 7 } else { i64.xor(down(n - 1), n) } }
+proc main() -> i64 {
+  let x = for i in 0..40 with x: i64 = 0 { i64.xor(x, down(2000000 - i)) };
+  i64.and(x, 0) + 4
+}
+";
+        write(&dir, "d.vow", text);
+        for more in [&[][..], &["--no-opt"]] {
+            let out = vow_in(&dir, &[&["profile", "d.vow", "--json"], more].concat());
+            let seen =
+                ask(&out.stdout, "[j.status, j.times >= 20, share('down') > 0.9, calls('down', 'down'), at('(deeper)') >= 0].join()");
+            assert_eq!(seen, "4,true,true,true,true", "{more:?}: {}", out.stderr);
+        }
+        let text = "fn last(n: i64) -> i64 { let w = Str.from_i64(1000 + n); let l = Str.len(w); let u = Str.drop(w); l }
+fn under(n: i64) -> i64 where 0 <= n, n <= 1000000 decreases n { if n <= 0 { last(5) } else { i64.xor(under(n - 1), n) } }
+proc main() -> i64 { i64.and(under(1000000), 0) + last(5) }
+";
+        write(&dir, "h.vow", text);
+        let out = vow_in(&dir, &["profile", "h.vow", "--heap", "--json"]);
+        assert_eq!(node_json(&out.stdout, "[j.status, j.times].join()"), "4,2", "{}", out.stderr);
+    }
+
     /// The log is full again and again, and mostly the thread that notices it is not the first one, which does something else then.
     #[test]
     fn any_thread_can_fill_the_log() {
@@ -327,7 +354,7 @@ fn symbols_are_added_behind_the_same_program() {
         assert!(with.starts_with(&without), "{target} {plain}: the program itself is another one");
     }
     let out = vow_in(&dir, &["build", "b.vow", "--symbols", "-o", "b"]);
-    if cfg!(target_os = "macos") {
+    if !cfg!(target_os = "linux") {
         assert!(out.status == Some(2) && out.stderr.contains("--symbols is an option of the targets"), "{}", out.stderr);
         return;
     }

@@ -1,0 +1,1083 @@
+// WebSocket (RFC 6455), server and client. `import "std/websocket.vow";`
+//
+// A server answers a request of `std/http.vow` with it:
+//
+//     proc answer(w: http.Waiting, q: http.Request) -> http.Step {
+//       match websocket.accept(w, q, "") {
+//         refused(c) => http.Step.go(c),                       // the client has been told why
+//         ok(c) => { talk(c); http.Step.left },
+//       }
+//     }
+//
+//     proc talk(c: websocket.Conn(true)) {
+//       match websocket.next(c) {
+//         text(c, s) => .., binary(c, s) => .., closed(code, why) => .., error(code) => ..,
+//       }
+//     }
+//
+// A client: `websocket.connect("wss://example.com/chat", "", http.limits())`.
+//
+// The state of a connection is in its type. `Conn(true)` can send. `websocket.finish` says goodbye and gives a
+// `Conn(false)`, which can only listen: sending on it does not compile. After `closed` and `error` there is no
+// connection any more.
+//
+// Pings are answered and fragments are put together by `websocket.next`. The limits are those of HTTP: `body` for a
+// message, `total` for one to come after it has begun, and after `wait` without a word the other side is asked whether it is still there;
+// if it says nothing for as long again, that is `io.timed_out()`.
+
+import "std/http.vow";
+import "std/crypto/sha1.vow";
+import "std/crypto/word.vow";
+import "std/encoding.vow";
+import "std/random.vow";
+import "std/shared.vow";
+
+// ----- Frames -----
+
+// The numbers of the kinds of frames. The rest of a message that goes on has the kind 0.
+fn websocket.text_frame() -> i64 { 1 }
+fn websocket.binary_frame() -> i64 { 2 }
+fn websocket.close_frame() -> i64 { 8 }
+fn websocket.ping_frame() -> i64 { 9 }
+fn websocket.pong_frame() -> i64 { 10 }
+
+// The length of the content as it stands in the second byte of a frame: itself, or 126 or 127 when it is in the 2 or 8 bytes
+// after that.
+fn websocket.short(n: i64) -> i64 { if n < 126 { n } else if n < 65536 { 126 } else { 127 } }
+
+// How many bytes with the length come after the second.
+fn websocket.extra(short: i64) -> i64 { if short < 126 { 0 } else if short == 126 { 2 } else { 8 } }
+
+// The length that the second byte and the bytes after it say, or -1: every length has one form, the shortest.
+fn websocket.length(short: i64, long: i64) -> i64 {
+  if short < 126 {
+    short
+  } else if short == 126 {
+    if long < 126 || 65535 < long { -1 } else { long }
+  } else {
+    if long < 65536 { -1 } else { long }
+  }
+}
+
+// What is written is what is read: whoever reads a frame of ours finds its end where we put it.
+fn websocket.length_back(n: i64) -> websocket.length(websocket.short(n), n) == n where 0 <= n {
+  auto
+}
+
+// The bytes of `x`, the highest of the last `k` first.
+fn websocket.push_high(s: Str, x: i64, k: i64) -> Str decreases k {
+  if k <= 0 {
+    s
+  } else {
+    websocket.push_high(text.push_byte(s, i64.shr_u(x, 8 * (k - 1))), x, k - 1)
+  }
+}
+
+// The four bytes of a mask, twice, as `word.load` reads them.
+fn websocket.twice(mask: i64) -> i64 { i64.or(word.low32(mask), i64.shl(mask, 32)) }
+
+// The bytes of `b` from `from` on with the mask on or off, which is the same.
+proc websocket.masked(ghost n: i64, b: Bytes(n), from: i64, mask: i64) -> Bytes(n) where 0 <= from {
+  let size = Bytes.len(b);
+  let m = websocket.twice(mask);
+  loop (i: i64 = from, b: Bytes(n) = b) -> Bytes(n) where 0 <= i {
+    ghost let _ = Bytes.len_nonneg(b);
+    if i <= size - 8 {
+      let x = i64.xor(word.load(b, i), m);
+      continue(i + 8, word.store(b, i, x))
+    } else {
+      break(
+        loop (i: i64 = i, m: i64 = m, b: Bytes(n) = b) -> Bytes(n) where 0 <= i {
+          if i < size {
+            let x = i64.and(i64.xor(b[i], m), 255);
+            continue(i + 1, i64.shr_u(m, 8), Bytes.set(b, i, x))
+          } else {
+            break(b)
+          }
+        }
+      )
+    }
+  }
+}
+
+// A frame with `s` in it. `mask`: -1 for none, else its four bytes.
+proc websocket.frame(kind: i64, last: Bool, mask: i64, ref s: Str) -> Str {
+  let n = Str.len(s);
+  let short = websocket.short(n);
+  let f = text.with_capacity(n + 14);
+  let f = text.push_byte(f, if last { 128 + kind } else { kind });
+  let f = text.push_byte(f, if mask < 0 { short } else { short + 128 });
+  let f = websocket.push_high(f, n, websocket.extra(short));
+  if mask < 0 {
+    Str.concat(f, s)
+  } else {
+    let head = websocket.push_high(f, word.swap(i64.shl(mask, 32)), 4);
+    let from = Str.len(head);
+    let all = Str.concat(head, s);
+    Bytes.to_str(websocket.masked(Str.to_bytes(all), from, mask))
+  }
+}
+
+// Whether a connection may be closed with this code (RFC 6455, 7.4). The others mean something only on this side: 1005 that none was given, 1006
+// that the connection was cut off.
+fn websocket.is_code(code: i64) -> Bool {
+  (1000 <= code && code <= 1003) || (1007 <= code && code <= 1014) || (3000 <= code && code <= 4999)
+}
+
+// ----- Writing -----
+
+// Where a client takes its masks from: random bytes of the system, 64 masks at a time. Whoever makes a page say something
+// must not be able to guess them (RFC 6455, 10.3).
+type websocket.Masks : Own {
+  // A server has none.
+  none,
+  some(b: Bytes(256), at: i64) where 0 <= at && at <= 256,
+}
+
+proc websocket.drop_masks(m: websocket.Masks) {
+  match m {
+    none => Unit.unit,
+    some(b, at) => Bytes.drop(b),
+  }
+}
+
+type websocket.Mask : Own {
+  ok(m: websocket.Masks, mask: i64),
+  error(m: websocket.Masks, code: i64),
+}
+
+proc websocket.mask(m: websocket.Masks) -> websocket.Mask {
+  match m {
+    none => websocket.Mask.ok(websocket.Masks.none, -1),
+    some(b, at) => if at <= 252 {
+      let x = b[at] + 256 * b[at + 1] + 65536 * b[at + 2] + 16777216 * b[at + 3];
+      websocket.Mask.ok(websocket.Masks.some(b, at + 4), x)
+    } else {
+      match random.fill(b) {
+        error(b, code) => websocket.Mask.error(websocket.Masks.some(b, 256), code),
+        ok(b) => {
+          let x = b[0] + 256 * b[1] + 65536 * b[2] + 16777216 * b[3];
+          websocket.Mask.ok(websocket.Masks.some(b, 4), x)
+        },
+      }
+    },
+  }
+}
+
+// What is needed to write. `live`: no goodbye was sent, and nothing has failed.
+type websocket.Out : Own { out(i: http.In, m: websocket.Masks, live: Bool) }
+
+type websocket.Put : Own { put(o: websocket.Out, code: i64) }
+
+// Writes one frame. After a goodbye there is none.
+proc websocket.put(o: websocket.Out, kind: i64, last: Bool, ref s: Str) -> websocket.Put {
+  let out(i, m, live) = o;
+  if live {
+    let ok(m, mask) = websocket.mask(m) else {
+      error(m, code) => websocket.Put.put(websocket.Out.out(i, m, false), code),
+    };
+    let sent = if mask < 0 && 65536 <= Str.len(s) {
+      // The content goes out from where it is.
+      let n = Str.len(s);
+      let head = text.push_byte(text.push_byte("", if last { 128 + kind } else { kind }), 127);
+      http.write_both(i, websocket.push_high(head, n, 8), s)
+    } else {
+      let f = websocket.frame(kind, last, mask, s);
+      let r = http.write_in(i, f);
+      Str.drop(f);
+      r
+    };
+    match sent {
+      ok(i) => websocket.Put.put(websocket.Out.out(i, m, kind != 8), 0),
+      error(i, code) => websocket.Put.put(websocket.Out.out(i, m, false), code),
+    }
+  } else {
+    websocket.Put.put(websocket.Out.out(i, m, live), io.broken_pipe())
+  }
+}
+
+// The content of a goodbye. 1005 stands for none.
+proc websocket.goodbye(code: i64, ref why: Str) -> Str {
+  if code == 1005 { "" } else { Str.concat(websocket.push_high("", code, 2), why) }
+}
+
+// ----- Connections -----
+
+// How a connection writes: by itself, or with others in turn, through a cell (see `websocket.sender`).
+type websocket.Way : Own { own(m: websocket.Masks), shared(c: shared.Cell(websocket.Out)) }
+
+// A connection. `open`: we have not said goodbye. `kind`: of the message that has begun, or 0, and `part` what is there
+// of it. `asked`: there was silence, and we have sent a ping.
+type websocket.Conn(open: Bool) : Own {
+  mk(
+    i: http.In, l: http.Limits, way: websocket.Way, client: Bool, protocol: Str, kind: i64,
+    part: Str, asked: Bool
+  ),
+}
+
+// The protocol that both sides chose, or the empty text.
+fn websocket.protocol(ghost open: Bool, ref c: websocket.Conn(open)) -> Str {
+  Str.clone(c.protocol)
+}
+
+// A new connection over what HTTP has left.
+fn websocket.new(
+  i: http.In, l: http.Limits, m: websocket.Masks, client: Bool, protocol: Str
+) -> websocket.Conn(true) {
+  let mk(r, until, total, w) = i;
+  websocket.Conn.mk(
+    http.In.mk(r, 0, total, w), l, websocket.Way.own(m), client, protocol, 0, "", false
+  )
+}
+
+proc websocket.drop_out(o: websocket.Out) {
+  let out(i, m, live) = o;
+  websocket.drop_masks(m);
+  http.drop_half(i)
+}
+
+proc websocket.drop_way(w: websocket.Way) {
+  match w {
+    own(m) => websocket.drop_masks(m),
+    shared(c) => {
+      // Whoever still has a handle hears that it is over.
+      shared.use(c, Unit.unit, proc(o, u) => {
+        let out(i, m, live) = o;
+        shared.Did.did(websocket.Out.out(http.end_half(i), m, false), u)
+      });
+      shared.drop(c, websocket.drop_out)
+    },
+  }
+}
+
+type websocket.Wrote(open: Bool) : Own { wrote(c: websocket.Conn(open), code: i64) }
+
+proc websocket.write(
+  ghost open: Bool, c: websocket.Conn(open), kind: i64, last: Bool, ref s: Str
+) -> websocket.Wrote(open) {
+  let mk(i, l, way, client, protocol, begun, part, asked) = c;
+  match way {
+    own(m) => {
+      let put(o, code) = websocket.put(websocket.Out.out(i, m, true), kind, last, s);
+      let out(i, m, live) = o;
+      let way = websocket.Way.own(m);
+      websocket.Wrote.wrote(
+        websocket.Conn.mk(open, i, l, way, client, protocol, begun, part, asked), code
+      )
+    },
+    shared(c) => {
+      let code = shared.use(c, Unit.unit, proc(o, u) => {
+        let put(o, code) = websocket.put(o, kind, last, s);
+        shared.Did.did(o, code)
+      });
+      let way = websocket.Way.shared(c);
+      websocket.Wrote.wrote(
+        websocket.Conn.mk(open, i, l, way, client, protocol, begun, part, asked), code
+      )
+    },
+  }
+}
+
+// Closes the connection without a goodbye.
+proc websocket.abandon(ghost open: Bool, c: websocket.Conn(open)) {
+  let mk(i, l, way, client, protocol, kind, part, asked) = c;
+  websocket.drop_way(way);
+  Str.drop(protocol);
+  Str.drop(part);
+  http.close_in(i)
+}
+
+// Says goodbye with this code if we have not, and closes. What still comes is not looked at.
+proc websocket.leave(open: Bool, c: websocket.Conn(open), code: i64) {
+  let s = websocket.goodbye(code, "");
+  let wrote(c, failed) = if open {
+    websocket.write(c, websocket.close_frame(), true, s)
+  } else {
+    websocket.Wrote.wrote(c, 0)
+  };
+  Str.drop(s);
+  if failed == 0 {
+    let mk(i, l, way, client, protocol, kind, part, asked) = c;
+    websocket.drop_way(way);
+    Str.drop(protocol);
+    Str.drop(part);
+    http.linger(i)
+  } else {
+    websocket.abandon(c)
+  }
+}
+
+// ----- Sending -----
+
+type websocket.Sent : Own {
+  ok(c: websocket.Conn(true)),
+  // The connection was closed.
+  error(code: i64),
+}
+
+proc websocket.send_as(
+  c: websocket.Conn(true), kind: i64, last: Bool, ref s: Str
+) -> websocket.Sent {
+  let wrote(c, code) = websocket.write(c, kind, last, s);
+  if code == 0 {
+    websocket.Sent.ok(c)
+  } else {
+    websocket.abandon(c);
+    websocket.Sent.error(code)
+  }
+}
+
+// Sends a message of bytes.
+proc websocket.send(c: websocket.Conn(true), ref s: Str) -> websocket.Sent {
+  websocket.send_as(c, websocket.binary_frame(), true, s)
+}
+
+// Whether `s` is text as this protocol wants it.
+fn websocket.is_text(ref s: Str) -> Bool { text.utf8_end(s) == Str.len(s) }
+
+// Sends a message of text. Bytes that are not UTF-8 are the error `io.invalid()`.
+proc websocket.send_text(c: websocket.Conn(true), ref s: Str) -> websocket.Sent {
+  if websocket.is_text(s) {
+    websocket.send_as(c, websocket.text_frame(), true, s)
+  } else {
+    websocket.abandon(c);
+    websocket.Sent.error(io.invalid())
+  }
+}
+
+// Asks whether the other side is still there. `websocket.next` passes over the answer.
+proc websocket.ping(c: websocket.Conn(true)) -> websocket.Sent {
+  websocket.send_as(c, websocket.ping_frame(), true, "")
+}
+
+// A message that is sent in pieces, because it is long or not known yet. Nothing else can be sent before
+// `websocket.done`: the connection is in here.
+type websocket.Piece : Own {
+  piece(c: websocket.Conn(true), text: Bool, first: Bool),
+  failed(code: i64),
+}
+
+proc websocket.start(c: websocket.Conn(true), text: Bool) -> websocket.Piece {
+  websocket.Piece.piece(c, text, true)
+}
+
+proc websocket.piece_as(p: websocket.Piece, last: Bool, ref s: Str) -> websocket.Piece {
+  match p {
+    failed(code) => websocket.Piece.failed(code),
+    piece(c, text, first) => if text && !websocket.is_text(s) {
+      websocket.abandon(c);
+      websocket.Piece.failed(io.invalid())
+    } else {
+      match websocket.send_as(c, if !first { 0 } else if text { 1 } else { 2 }, last, s) {
+        ok(c) => websocket.Piece.piece(c, text, false),
+        error(code) => websocket.Piece.failed(code),
+      }
+    },
+  }
+}
+
+// Sends the next piece. Text must not be cut in the middle of a character. After an error the rest goes nowhere, and
+// `websocket.done` says what it was.
+proc websocket.piece(p: websocket.Piece, ref s: Str) -> websocket.Piece {
+  websocket.piece_as(p, false, s)
+}
+
+proc websocket.done(p: websocket.Piece) -> websocket.Sent {
+  match websocket.piece_as(p, true, "") {
+    failed(code) => websocket.Sent.error(code),
+    piece(c, text, first) => websocket.Sent.ok(c),
+  }
+}
+
+// ----- Reading -----
+
+type websocket.Next(open: Bool) : Own {
+  text(c: websocket.Conn(open), s: Str) where websocket.is_text(s),
+  binary(c: websocket.Conn(open), s: Str),
+  // The other side said goodbye with this code (1005: with none) and perhaps a reason, and the connection was closed.
+  closed(code: i64, why: Str),
+  // It was closed for another reason. `io.malformed()`: what came is no WebSocket; `io.too_long()`: a message over
+  // the limit; `io.timed_out()`; `io.reset()`: cut off; `io.stopped()`: the server ends.
+  error(code: i64),
+}
+
+type websocket.Head : Own {
+  // `first` and `second`: the first two bytes. `long`: the length after them, if there is one.
+  head(i: http.In, first: i64, second: i64, long: i64, mask: i64),
+  bad(i: http.In, problem: i64),
+}
+
+type websocket.Number : Own { some(i: http.In, x: i64), bad(i: http.In, problem: i64) }
+
+// The next `k` bytes as a number, the highest first.
+proc websocket.number(i: http.In, k: i64) -> websocket.Number {
+  loop (i: http.In = i, k: i64 = k, x: i64 = 0) -> websocket.Number {
+    if k <= 0 {
+      break(websocket.Number.some(i, x))
+    } else {
+      let mk(r, until, total, w) = i;
+      let mk(h, b, at, end, ended) = r;
+      if at < end {
+        let next = b[at];
+        let r = io.Reader.mk(h, b, at + 1, end, ended);
+        continue(http.In.mk(r, until, total, w), k - 1, i64.shl(x, 8) + next)
+      } else {
+        match http.more(http.In.mk(io.Reader.mk(h, b, at, end, ended), until, total, w)) {
+          some(i) => continue(i, k, x),
+          bad(i, problem) => break(websocket.Number.bad(i, problem)),
+        }
+      }
+    }
+  }
+}
+
+proc websocket.head(i: http.In) -> websocket.Head {
+  let some(i, two) = websocket.number(i, 2) else {
+    bad(i, problem) => websocket.Head.bad(i, problem),
+  };
+  let second = i64.and(two, 255);
+  let some(i, long) = websocket.number(i, websocket.extra(i64.and(second, 127))) else {
+    bad(i, problem) => websocket.Head.bad(i, problem),
+  };
+  let some(i, mask) = websocket.number(i, if second < 128 { 0 } else { 4 }) else {
+    bad(i, problem) => websocket.Head.bad(i, problem),
+  };
+  // The mask as `word.load` would read it.
+  websocket.Head.head(i, i64.shr_u(two, 8), second, long, i64.shr_u(word.swap(mask), 32))
+}
+
+// What is wrong with a frame: the code for the goodbye, or 0. `kind`: of the message that has begun, `room`: how much
+// longer it may get.
+fn websocket.wrong(first: i64, second: i64, size: i64, client: Bool, kind: i64, room: i64) -> i64 {
+  let op = i64.and(first, 15);
+  let masked = 128 <= second;
+  // Only clients mask, and three bits belong to extensions, of which there are none here.
+  if i64.and(first, 112) != 0 || size < 0 || (if client { masked } else { !masked }) {
+    1002
+  } else if 8 <= op && op <= 10 {
+    if 128 <= first && size < 126 { 0 } else { 1002 }
+  } else if (op == 0 && kind != 0) || ((op == 1 || op == 2) && kind == 0) {
+    if size <= room { 0 } else { 1009 }
+  } else {
+    1002
+  }
+}
+
+fn websocket.error_of(problem: i64) -> i64 {
+  if problem < 0 {
+    -problem
+  } else if problem == 408 {
+    io.timed_out()
+  } else {
+    // The end in the middle of something, or without a goodbye.
+    io.reset()
+  }
+}
+
+// What a wait for the next frame has brought.
+type websocket.Word : Own {
+  some(i: http.In),
+  // Something came that has no content: under TLS new keys, or a ticket.
+  nothing(i: http.In),
+  silence(i: http.In),
+  // The server ends.
+  over(i: http.In),
+  bad(i: http.In, problem: i64),
+}
+
+proc websocket.heard(i: http.In) -> websocket.Word {
+  if io.buffered(i.r) == 0 { websocket.Word.nothing(i) } else { websocket.Word.some(i) }
+}
+
+// Waits for the first byte of a frame between two messages.
+proc websocket.await(i: http.In) -> websocket.Word {
+  if !http.awaits(i) {
+    if http.ends(i) { websocket.Word.over(i) } else { websocket.Word.silence(i) }
+  } else if i.until != 0 {
+    // A connection that has said goodbye waits no longer than that.
+    match http.more(i) {
+      some(i) => websocket.heard(i),
+      bad(i, problem) => websocket.Word.bad(i, problem),
+    }
+  } else {
+    let mk(r, until, total, w) = i;
+    match http.fill(r, w) {
+      some(r, w) => websocket.heard(http.In.mk(r, until, total, w)),
+      end(r, w) => websocket.Word.bad(http.In.mk(r, until, total, w), 400),
+      bad(r, w, problem) => {
+        let i = http.In.mk(r, until, total, w);
+        if problem == 408 { websocket.Word.silence(i) } else { websocket.Word.bad(i, problem) }
+      },
+    }
+  }
+}
+
+// What came last: another turn, or something for the caller.
+type websocket.Turn(open: Bool) : Own {
+  again(c: websocket.Conn(open)),
+  out(n: websocket.Next(open)),
+}
+
+proc websocket.fail(ghost open: Bool, c: websocket.Conn(open), code: i64) -> websocket.Turn(open) {
+  websocket.abandon(c);
+  websocket.Turn.out(websocket.Next.error(open, code))
+}
+
+proc websocket.refuse(open: Bool, c: websocket.Conn(open), said: i64) -> websocket.Turn(open) {
+  websocket.leave(c, said);
+  websocket.Turn.out(
+    websocket.Next.error(open, if said == 1009 { io.too_long() } else { io.malformed() })
+  )
+}
+
+// After a goodbye from the other side. The answer repeats its code (RFC 6455, 5.5.1).
+proc websocket.goodbye_heard(open: Bool, c: websocket.Conn(open), s: Str) -> websocket.Turn(open) {
+  let n = Str.len(s);
+  let code = if n == 0 { 1005 } else { 256 * text.byte_at(s, 0) + text.byte_at(s, 1) };
+  let why = text.slice(s, 2, n);
+  Str.drop(s);
+  if n != 0 && (n == 1 || !websocket.is_code(code)) {
+    Str.drop(why);
+    websocket.refuse(c, 1002)
+  } else if !websocket.is_text(why) {
+    Str.drop(why);
+    websocket.refuse(c, 1007)
+  } else {
+    websocket.leave(c, code);
+    websocket.Turn.out(websocket.Next.closed(open, code, why))
+  }
+}
+
+// Reads the content of a frame behind `part`, and takes the mask off.
+proc websocket.content(i: http.In, part: Str, size: i64, second: i64, mask: i64) -> http.Piece {
+  let from = Str.len(part);
+  let ok(i, s) = http.exactly(i, part, size) else { bad(i, problem) => http.Piece.bad(i, problem) };
+  http.Piece.ok(
+    i,
+    if second < 128 || size == 0 {
+      s
+    } else {
+      Bytes.to_str(websocket.masked(Str.to_bytes(s), from, mask))
+    },
+  )
+}
+
+// The rest of a frame that is allowed here, and what follows from it.
+proc websocket.take(
+  open: Bool, c: websocket.Conn(open), first: i64, size: i64, second: i64, mask: i64
+) -> websocket.Turn(open) {
+  let mk(i, l, way, client, protocol, kind, part, asked) = c;
+  let op = i64.and(first, 15);
+  if op < 8 {
+    let ok(i, s) = websocket.content(i, part, size, second, mask) else {
+      bad(i, problem) => websocket.fail(
+        websocket.Conn.mk(open, i, l, way, client, protocol, 0, "", false),
+        websocket.error_of(problem)
+      ),
+    };
+    let kind = if op == 0 { kind } else { op };
+    if first < 128 {
+      websocket.Turn.again(websocket.Conn.mk(open, i, l, way, client, protocol, kind, s, false))
+    } else {
+      let i = if open { http.with_until(i, 0) } else { i };
+      let c = websocket.Conn.mk(open, i, l, way, client, protocol, 0, "", false);
+      if kind == 2 {
+        websocket.Turn.out(websocket.Next.binary(open, c, s))
+      } else if websocket.is_text(s) {
+        websocket.Turn.out(websocket.Next.text(open, c, s))
+      } else {
+        Str.drop(s);
+        websocket.refuse(c, 1007)
+      }
+    }
+  } else {
+    let ok(i, s) = websocket.content(i, "", size, second, mask) else {
+      bad(i, problem) => websocket.fail(
+        websocket.Conn.mk(open, i, l, way, client, protocol, kind, part, false),
+        websocket.error_of(problem)
+      ),
+    };
+    // Between two messages the clock for one does not run.
+    let i = if open && kind == 0 { http.with_until(i, 0) } else { i };
+    let c = websocket.Conn.mk(open, i, l, way, client, protocol, kind, part, false);
+    if op == 8 {
+      websocket.goodbye_heard(c, s)
+    } else if op == 9 && open {
+      let wrote(c, code) = websocket.write(c, websocket.pong_frame(), true, s);
+      Str.drop(s);
+      if code == 0 { websocket.Turn.again(c) } else { websocket.fail(c, code) }
+    } else {
+      Str.drop(s);
+      websocket.Turn.again(c)
+    }
+  }
+}
+
+proc websocket.turn(open: Bool, c: websocket.Conn(open)) -> websocket.Turn(open) {
+  let mk(i, l, way, client, protocol, kind, part, asked) = c;
+  // Inside of a message `http.more` waits, and for all of it no longer than `total`.
+  let word = if kind == 0 { websocket.await(i) } else { websocket.Word.some(i) };
+  match word {
+    nothing(i) => websocket.Turn.again(
+      websocket.Conn.mk(open, i, l, way, client, protocol, kind, part, asked)
+    ),
+    over(i) => {
+      websocket.leave(
+        websocket.Conn.mk(open, i, l, way, client, protocol, kind, part, asked), 1001
+      );
+      websocket.Turn.out(websocket.Next.error(open, io.stopped()))
+    },
+    bad(i, problem) => websocket.fail(
+      websocket.Conn.mk(open, i, l, way, client, protocol, kind, part, asked),
+      websocket.error_of(problem)
+    ),
+    silence(i) => {
+      let c = websocket.Conn.mk(open, i, l, way, client, protocol, kind, part, true);
+      if asked {
+        websocket.fail(c, io.timed_out())
+      } else {
+        let wrote(c, code) = websocket.write(c, websocket.ping_frame(), true, "");
+        if code == 0 { websocket.Turn.again(c) } else { websocket.fail(c, code) }
+      }
+    },
+    some(i) => match websocket.head(i) {
+      bad(i, problem) => websocket.fail(
+        websocket.Conn.mk(open, i, l, way, client, protocol, kind, part, asked),
+        websocket.error_of(problem)
+      ),
+      head(i, first, second, long, mask) => {
+        let size = websocket.length(i64.and(second, 127), long);
+        let wrong = websocket.wrong(first, second, size, client, kind, l.body - Str.len(part));
+        let c = websocket.Conn.mk(open, i, l, way, client, protocol, kind, part, asked);
+        if wrong == 0 {
+          websocket.take(c, first, size, second, mask)
+        } else {
+          websocket.refuse(c, wrong)
+        }
+      },
+    },
+  }
+}
+
+// When the other side has asked for new keys of TLS, and another half writes, that one has to take them.
+proc websocket.renewed(ghost open: Bool, c: websocket.Conn(open)) -> websocket.Conn(open) {
+  if http.owes(c.i.w) {
+    let mk(i, l, way, client, protocol, kind, part, asked) = c;
+    let mk(r, until, total, w) = i;
+    let i = http.In.mk(r, until, total, http.owes_nothing(w));
+    match way {
+      own(m) => websocket.Conn.mk(i, l, websocket.Way.own(m), client, protocol, kind, part, asked),
+      shared(c) => {
+        shared.use(c, Unit.unit, proc(o, u) => {
+          let out(i, m, live) = o;
+          let mk(r, until, total, w) = i;
+          let i = http.In.mk(r, until, total, http.renew(w));
+          shared.Did.did(websocket.Out.out(i, m, live), u)
+        });
+        websocket.Conn.mk(i, l, websocket.Way.shared(c), client, protocol, kind, part, asked)
+      },
+    }
+  } else {
+    c
+  }
+}
+
+// Waits for the next message, or for the end. The connection comes back with a message, and only then.
+proc websocket.next(open: Bool, c: websocket.Conn(open)) -> websocket.Next(open) {
+  loop (c: websocket.Conn(open) = c) -> websocket.Next(open) {
+    match websocket.turn(websocket.renewed(c)) {
+      again(c) => continue(c),
+      out(n) => break(n),
+    }
+  }
+}
+
+// ----- Goodbye -----
+
+type websocket.Ended : Own {
+  ok(c: websocket.Conn(false)),
+  // The connection was closed.
+  error(code: i64),
+}
+
+// Says goodbye: 1000 is the usual code, 1001 when one goes away, 1008 that something is not allowed, from 4000 on they are the program's
+// own. Messages that were on their way still come from `websocket.next`, until `closed`.
+proc websocket.finish(c: websocket.Conn(true), code: i64, ref why: Str) -> websocket.Ended
+  where websocket.is_code(code), Str.len(why) <= 123 {
+  let s = websocket.goodbye(code, why);
+  let wrote(c, failed) = websocket.write(c, websocket.close_frame(), true, s);
+  Str.drop(s);
+  if failed == 0 {
+    let mk(i, l, way, client, protocol, kind, part, asked) = c;
+    let i = http.with_until(i, time.after(time.monotonic(), l.wait));
+    websocket.Ended.ok(websocket.Conn.mk(false, i, l, way, client, protocol, kind, part, asked))
+  } else {
+    websocket.abandon(c);
+    websocket.Ended.error(failed)
+  }
+}
+
+// Says goodbye with the code 1000 and waits for the answer. Messages that still come are dropped.
+proc websocket.close(c: websocket.Conn(true)) -> io.Done {
+  match websocket.finish(c, 1000, "") {
+    error(code) => io.Done.error(code),
+    ok(c) => loop (c: websocket.Conn(false) = c) -> io.Done {
+      match websocket.next(c) {
+        text(c, s) => {
+          Str.drop(s);
+          continue(c)
+        },
+        binary(c, s) => {
+          Str.drop(s);
+          continue(c)
+        },
+        closed(code, why) => {
+          Str.drop(why);
+          break(io.Done.ok)
+        },
+        error(code) => break(io.Done.error(code)),
+      }
+    },
+  }
+}
+
+// ----- Sending from other threads -----
+
+// A handle with which any thread can send on a connection, while another waits in `websocket.next`. When the connection is
+// closed every use of it is the error `io.broken_pipe()`.
+type websocket.Sender : Own { sender(c: shared.Cell(websocket.Out)) }
+
+type websocket.Shared : Own {
+  ok(c: websocket.Conn(true), s: websocket.Sender),
+  // The connection was closed.
+  error(code: i64),
+}
+
+proc websocket.sender(c: websocket.Conn(true)) -> websocket.Shared {
+  let mk(i, l, way, client, protocol, kind, part, asked) = c;
+  match way {
+    shared(c) => {
+      let s = websocket.Sender.sender(shared.clone(c));
+      let way = websocket.Way.shared(c);
+      websocket.Shared.ok(
+        websocket.Conn.mk(true, i, l, way, client, protocol, kind, part, asked), s
+      )
+    },
+    own(m) => match http.halve(i) {
+      error(i, code) => {
+        websocket.abandon(
+          websocket.Conn.mk(true, i, l, websocket.Way.own(m), client, protocol, kind, part, asked)
+        );
+        websocket.Shared.error(code)
+      },
+      ok(i, o) => {
+        let c = shared.new(websocket.Out.out(o, m, true));
+        let s = websocket.Sender.sender(shared.clone(c));
+        let way = websocket.Way.shared(c);
+        websocket.Shared.ok(
+          websocket.Conn.mk(true, i, l, way, client, protocol, kind, part, asked), s
+        )
+      },
+    },
+  }
+}
+
+proc websocket.clone_sender(ref s: websocket.Sender) -> websocket.Sender {
+  let sender(c) = s;
+  websocket.Sender.sender(shared.clone(c))
+}
+
+proc websocket.drop_sender(s: websocket.Sender) {
+  let sender(c) = s;
+  shared.drop(c, websocket.drop_out)
+}
+
+proc websocket.post_as(ref s: websocket.Sender, kind: i64, ref t: Str) -> io.Done {
+  let code = shared.use(s.c, Unit.unit, proc(o, u) => {
+    let put(o, code) = websocket.put(o, kind, true, t);
+    shared.Did.did(o, code)
+  });
+  if code == 0 { io.Done.ok } else { io.Done.error(code) }
+}
+
+// Sends a message of bytes, or of text.
+proc websocket.post(ref s: websocket.Sender, ref t: Str) -> io.Done {
+  websocket.post_as(s, websocket.binary_frame(), t)
+}
+
+proc websocket.post_text(ref s: websocket.Sender, ref t: Str) -> io.Done {
+  if websocket.is_text(t) {
+    websocket.post_as(s, websocket.text_frame(), t)
+  } else {
+    io.Done.error(io.invalid())
+  }
+}
+
+// ----- The beginning: a server -----
+
+// What a server answers to this key (RFC 6455, 1.3).
+proc websocket.answer(ref key: Str) -> Str {
+  let whole = $"{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+  let hash = sha1.of(whole);
+  Str.drop(whole);
+  let r = encoding.base64(hash);
+  Str.drop(hash);
+  r
+}
+
+// Whether a key is one: 16 bytes in base64.
+proc websocket.is_key(ref key: Str) -> Bool {
+  if Str.len(key) != 24 {
+    false
+  } else {
+    match encoding.unbase64(key) {
+      ok(s) => {
+        let good = Str.len(s) == 16;
+        Str.drop(s);
+        good
+      },
+      bad(at) => false,
+    }
+  }
+}
+
+// The first of `ours` that is in the list `theirs` as well, or the empty text.
+proc websocket.agreed(ref ours: Str, ref theirs: Str) -> Str {
+  loop (at: i64 = 0) -> Str {
+    let end = option.or(text.find_byte(ours, ',', at), Str.len(ours));
+    let piece = text.slice(ours, at, end);
+    let name = text.trim(piece);
+    Str.drop(piece);
+    if 0 < Str.len(name) && http.lists(theirs, Str.clone(name)) {
+      break(name)
+    } else {
+      Str.drop(name);
+      if end < Str.len(ours) { continue(end + 1) } else { break("") }
+    }
+  }
+}
+
+type websocket.Accepted : Own {
+  ok(c: websocket.Conn(true)),
+  // The request was answered with a status from 400 on, and HTTP goes on.
+  refused(c: http.Conn),
+}
+
+// The status for a request that cannot become a WebSocket, or 0.
+proc websocket.fault(ref q: http.Request, minor: i64) -> i64 {
+  let version = http.get(q.headers, "sec-websocket-version", "");
+  let key = http.get(q.headers, "sec-websocket-key", "");
+  let right = Str.eq(version, "13");
+  let keyed = http.count(q.headers, "sec-websocket-key") == 1 && websocket.is_key(key);
+  Str.drop(version);
+  Str.drop(key);
+  if !Str.eq(q.method, "GET") || minor == 0 || 0 < Str.len(q.body) {
+    400
+  } else if !http.any_lists(q.headers, "upgrade", "websocket")
+    || !http.any_lists(q.headers, "connection", "upgrade") {
+    426
+  } else if !right {
+    426
+  } else if !keyed {
+    400
+  } else {
+    0
+  }
+}
+
+proc websocket.accept_as(
+  w: http.Waiting, q: http.Request, ref protocols: Str, anyone: Bool
+) -> websocket.Accepted {
+  let fault = if http.is_two(w.i) { 426 } else { websocket.fault(q, w.minor) };
+  let fault = if fault == 0 && !anyone && !http.is_own(w, q) { 403 } else { fault };
+  if fault == 0 {
+    let key = http.get(q.headers, "sec-websocket-key", "");
+    let theirs = http.get(q.headers, "sec-websocket-protocol", "");
+    let protocol = websocket.agreed(protocols, theirs);
+    Str.drop(theirs);
+    http.drop_request(q);
+    let answer = websocket.answer(key);
+    Str.drop(key);
+    let s = $"HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: {answer}\r\n";
+    Str.drop(answer);
+    let s = if Str.len(protocol) == 0 {
+      s
+    } else {
+      http.put(s, $"sec-websocket-protocol: {protocol}\r\n")
+    };
+    let s = http.put(s, "\r\n");
+    let mk(i, l, closes, minor, bare) = w;
+    let sent = http.write_in(i, s);
+    Str.drop(s);
+    match sent {
+      ok(i) => websocket.Accepted.ok(websocket.new(i, l, websocket.Masks.none, false, protocol)),
+      error(i, code) => {
+        Str.drop(protocol);
+        websocket.Accepted.refused(http.Conn.mk(i, l, true))
+      },
+    }
+  } else {
+    http.drop_request(q);
+    let hs = http.add(http.Headers.nil, "content-type", "text/plain; charset=utf-8");
+    let hs = if fault == 426 {
+      http.add(http.add(hs, "upgrade", "websocket"), "sec-websocket-version", "13")
+    } else {
+      hs
+    };
+    websocket.Accepted.refused(
+      http.respond(w, http.Response.mk(fault, hs, "This address is for WebSocket.\n"))
+    )
+  }
+}
+
+// Makes a WebSocket of a connection whose client asks for one. `protocols`: those that the server speaks, the best first, with
+// commas between them, or empty. The first one that the client knows, too, is chosen, see `websocket.protocol`; if there is none the client
+// decides whether it goes on.
+//
+// A page of another site is refused: a browser would let it connect and send what it keeps for this server along
+// with it. `websocket.accept_any` lets everybody in, for servers that ask for more than cookies.
+//
+// Afterwards `answer` returns `http.Step.left`, or `http.Turn.left(s)`.
+proc websocket.accept(w: http.Waiting, q: http.Request, ref protocols: Str) -> websocket.Accepted {
+  websocket.accept_as(w, q, protocols, false)
+}
+
+proc websocket.accept_any(
+  w: http.Waiting, q: http.Request, ref protocols: Str
+) -> websocket.Accepted {
+  websocket.accept_as(w, q, protocols, true)
+}
+
+// ----- The beginning: a client -----
+
+type websocket.Connected : Own {
+  ok(c: websocket.Conn(true)),
+  // The server answered with this status, such as 401, 404 or 302.
+  refused(status: i64),
+  error(code: i64),
+}
+
+proc websocket.no_client(i: http.In, host: Str, code: i64) -> websocket.Connected {
+  http.close_in(i);
+  Str.drop(host);
+  websocket.Connected.error(code)
+}
+
+// Whether the answer is the one to our key and to nothing that we did not say.
+proc websocket.is_answer(ref hs: http.Headers, ref key: Str, ref protocols: Str) -> Bool {
+  let want = websocket.answer(key);
+  let got = http.get(hs, "sec-websocket-accept", "");
+  let chosen = http.get(hs, "sec-websocket-protocol", "");
+  let good = Str.eq(want, got) && http.count(hs, "sec-websocket-accept") == 1
+    && http.any_lists(hs, "upgrade", "websocket") && http.any_lists(hs, "connection", "upgrade")
+    && http.count(hs, "sec-websocket-extensions") == 0
+    && (http.count(hs, "sec-websocket-protocol") == 0 || http.lists(protocols, Str.clone(chosen)));
+  Str.drop(want);
+  Str.drop(got);
+  Str.drop(chosen);
+  good
+}
+
+// Asks a server for a WebSocket on a connection of `http.connect`, `http.connect_secure` or one of their siblings.
+// `target`: the path and the query. `headers`: more fields, such as `authorization` or `origin`.
+proc websocket.over(
+  c: http.Client, ref target: Str, ref protocols: Str, headers: http.Headers
+) -> websocket.Connected {
+  let mk(i, l, host, closes) = c;
+  let fine = !closes && !http.is_two(i) && text.byte_at(target, 0) == '/'
+    && http.is_target("GET", target) && http.sendable(headers)
+    && http.is_value(protocols, 0, Str.len(protocols));
+  match random.fill(Bytes.new(256, 0)) {
+    error(b, code) => {
+      Bytes.drop(b);
+      http.drop_headers(headers);
+      websocket.no_client(i, host, code)
+    },
+    ok(b) => if !fine {
+      Bytes.drop(b);
+      http.drop_headers(headers);
+      websocket.no_client(i, host, io.invalid())
+    } else {
+      let raw = text.append_bytes("", 256, b, 0, 16);
+      let key = encoding.base64(raw);
+      Str.drop(raw);
+      let m = websocket.Masks.some(b, 16);
+      let s = $"GET {target} HTTP/1.1\r\nhost: {host}\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-version: 13\r\nsec-websocket-key: {key}\r\n";
+      let s = if Str.len(protocols) == 0 {
+        s
+      } else {
+        http.put(s, $"sec-websocket-protocol: {protocols}\r\n")
+      };
+      let s = http.put(http.put_fields(s, headers), "\r\n");
+      http.drop_headers(headers);
+      let sent = http.write_in(i, s);
+      Str.drop(s);
+      let r = match sent {
+        error(i, code) => {
+          websocket.drop_masks(m);
+          websocket.no_client(i, host, code)
+        },
+        ok(i) => match http.read_head(http.with_until(i, 0), l) {
+          bad(i, problem) => {
+            websocket.drop_masks(m);
+            websocket.no_client(i, host, http.code(problem))
+          },
+          ok(i, status, minor, hs) => if status == 101 {
+            let good = websocket.is_answer(hs, key, protocols);
+            let protocol = http.get(hs, "sec-websocket-protocol", "");
+            http.drop_headers(hs);
+            if good {
+              Str.drop(host);
+              websocket.Connected.ok(websocket.new(i, l, m, true, protocol))
+            } else {
+              Str.drop(protocol);
+              websocket.drop_masks(m);
+              websocket.no_client(i, host, io.malformed())
+            }
+          } else {
+            http.drop_headers(hs);
+            websocket.drop_masks(m);
+            Str.drop(host);
+            http.close_in(i);
+            websocket.Connected.refused(status)
+          },
+        },
+      };
+      Str.drop(key);
+      r
+    },
+  }
+}
+
+// Connects to `ws://host/path`, or with TLS to `wss://host/path`, whose certificate must be one that this machine trusts.
+// `protocols`: those that the program speaks, as in `websocket.accept`.
+proc websocket.connect(ref url: Str, ref protocols: Str, l: http.Limits) -> websocket.Connected {
+  let known = text.starts_with(url, "ws://") || text.starts_with(url, "wss://");
+  let rest = text.slice(url, 2, Str.len(url));
+  let url = Str.concat(if known { "http" } else { "" }, rest);
+  Str.drop(rest);
+  let parsed = http.parse_url(url);
+  Str.drop(url);
+  let ok(secure, host, port, target) = parsed else {
+    error(code) => websocket.Connected.error(code),
+  };
+  let connected = if secure {
+    match tls.system_roots() {
+      error(code) => http.Connected.error(code),
+      ok(roots) => {
+        let c = http.connect_secure(host, port, roots, l);
+        x509.drop(roots);
+        c
+      },
+    }
+  } else {
+    http.connect(host, port, l)
+  };
+  Str.drop(host);
+  let r = match connected {
+    error(code) => websocket.Connected.error(code),
+    ok(c) => websocket.over(c, target, protocols, http.Headers.nil),
+  };
+  Str.drop(target);
+  r
+}

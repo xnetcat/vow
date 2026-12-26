@@ -1,0 +1,185 @@
+// Events that a server sends over HTTP while it has some (`text/event-stream`). `import "std/sse.vow";`
+//
+//     let t = sse.start(w);
+//     let t = sse.send(t, "", "", "the first");        // no name, no number
+//     let t = sse.send(t, "price", "17", "12.50");     // `event: price`, `id: 17`
+//     .. http.finish(t) ..
+//
+// `sse.alive(t)` is false once the client has gone. In a page `ui.events` hears them (`std/ui.vow`).
+//
+// A client gives the answer to `sse.listen` and waits for each event with `sse.hear`.
+
+import "std/http.vow";
+
+// ----- A server -----
+
+// Starts an answer of events. Proxies are told to pass on each at once.
+proc sse.start(w: http.Waiting) -> http.Stream {
+  let hs = http.Headers.cons("cache-control", "no-store", http.Headers.nil);
+  let hs = http.Headers.cons("x-accel-buffering", "no", hs);
+  http.start(http.alone(w), 200, http.Headers.cons("content-type", "text/event-stream", hs))
+}
+
+// Whether what is sent still goes somewhere.
+fn sse.alive(ref t: http.Stream) -> Bool { t.form != 2 }
+
+// The end of the line that begins at `from`: of LF, CR, or both.
+proc sse.line_end(ref s: Str, from: i64) -> i64 {
+  loop (i: i64 = from) -> i64 {
+    let b = text.byte_at(s, i);
+    if b == '\n' || b == '\r' || Str.len(s) <= i { break(i) } else { continue(i + 1) }
+  }
+}
+
+proc sse.after_line(ref s: Str, end: i64) -> i64 {
+  if text.byte_at(s, end) == '\r' && text.byte_at(s, end + 1) == '\n' { end + 2 } else { end + 1 }
+}
+
+proc sse.put_field(out: Str, name: Str, ref s: Str) -> Str {
+  let out = http.put(out, name);
+  text.push_byte(text.append_range(out, s, 0, sse.line_end(s, 0)), '\n')
+}
+
+// An event as it is sent. `name` and `id` end at the first line end in them; those of `data` stay, as LF.
+proc sse.event(ref name: Str, ref id: Str, ref data: Str) -> Str {
+  let out = if Str.len(name) == 0 { "" } else { sse.put_field("", "event: ", name) };
+  let out = if Str.len(id) == 0 { out } else { sse.put_field(out, "id: ", id) };
+  let out = loop (out: Str = out, at: i64 = 0) -> Str {
+    let end = sse.line_end(data, at);
+    let line = http.put(out, "data: ");
+    let line = text.push_byte(text.append_range(line, data, at, end), '\n');
+    if end < Str.len(data) { continue(line, sse.after_line(data, end)) } else { break(line) }
+  };
+  text.push_byte(out, '\n')
+}
+
+proc sse.send(t: http.Stream, ref name: Str, ref id: Str, ref data: Str) -> http.Stream {
+  let s = sse.event(name, id, data);
+  let t = http.send(t, s);
+  Str.drop(s);
+  t
+}
+
+// Sends nothing that a client hears, so that nobody on the way takes the connection for dead.
+proc sse.keep(t: http.Stream) -> http.Stream { http.send(t, ":\n\n") }
+
+// ----- A client -----
+
+// An event out of `s`: `next` is where the text behind it begins. `retry`: how many milliseconds the server asks to wait before connecting
+// again, or -1. `none`: no whole event begins at `at`, and more has to come first.
+type sse.Next : Own { none, some(name: Str, id: Str, data: Str, retry: i64, next: i64) }
+
+// Whether the line from `at` to `colon` is `name`.
+fn sse.names(ref s: Str, at: i64, colon: i64, ref name: Str) -> Bool {
+  colon - at == Str.len(name) && text.matches_at(s, name, at)
+}
+
+// The next event after `at`. What is no event, such as a comment, is passed over. An event without a name is called "message".
+proc sse.next(ref s: Str, at: i64) -> sse.Next {
+  loop (
+    at: i64 = at, name: Str = "", id: Str = "", data: Str = "", lines: i64 = 0, retry: i64 = -1
+  ) -> sse.Next {
+    let end = sse.line_end(s, at);
+    // A CR at the very end may have its LF still to come. Behind the end of an event that would be an empty line, which says nothing.
+    let half = end != at && text.byte_at(s, end) == '\r' && end + 1 == Str.len(s);
+    let whole = end < Str.len(s) && !half;
+    if !whole {
+      Str.drop(name);
+      Str.drop(id);
+      Str.drop(data);
+      break(sse.Next.none)
+    } else {
+      let next = sse.after_line(s, end);
+      if end == at {
+        if lines == 0 {
+          Str.drop(name);
+          Str.drop(data);
+          continue(next, "", id, "", 0, retry)
+        } else {
+          let name = if Str.len(name) == 0 { http.put(name, "message") } else { name };
+          break(sse.Next.some(name, id, data, retry, next))
+        }
+      } else {
+        let found = text.find_byte(s, ':', at);
+        let colon = match found {
+          none => end,
+          some(i) => if i < end { i } else { end },
+        };
+        let from = if text.byte_at(s, colon + 1) == ' ' { colon + 2 } else { colon + 1 };
+        let value = text.slice(s, from, end);
+        if sse.names(s, at, colon, "data") {
+          let data = if lines == 0 { data } else { text.push_byte(data, '\n') };
+          let data = http.put(data, value);
+          continue(next, name, id, data, lines + 1, retry)
+        } else if sse.names(s, at, colon, "event") {
+          Str.drop(name);
+          continue(next, value, id, data, lines, retry)
+        } else if sse.names(s, at, colon, "id") {
+          Str.drop(id);
+          continue(next, name, value, data, lines, retry)
+        } else if sse.names(s, at, colon, "retry") {
+          let n = option.or(text.parse_i64(value), retry);
+          Str.drop(value);
+          continue(next, name, id, data, lines, if n < 0 { retry } else { n })
+        } else {
+          Str.drop(value);
+          continue(next, name, id, data, lines, retry)
+        }
+      }
+    }
+  }
+}
+
+// Events that come on an answer: `client.begin` (`std/client.vow`) or `http.begin` gives the `http.Download`. `s`: what has come from `at` on.
+type sse.Source : Own { mk(d: http.Download, s: Str, at: i64) }
+
+type sse.Heard : Own {
+  some(t: sse.Source, name: Str, id: Str, data: Str, retry: i64),
+  // The server has ended the answer; what stood there without the end of an event is lost, as the standard says.
+  end,
+  error(code: i64),
+}
+
+proc sse.listen(d: http.Download) -> sse.Source { sse.Source.mk(d, "", 0) }
+
+// Stops listening, and closes the connection.
+proc sse.stop(t: sse.Source) {
+  let mk(d, s, at) = t;
+  Str.drop(s);
+  http.leave(d)
+}
+
+// Waits for the next event. For all of them together `http.with_body` is the limit, and nothing may come for as long as `http.with_times` says.
+proc sse.hear(t: sse.Source) -> sse.Heard {
+  loop (t: sse.Source = t) -> sse.Heard {
+    let mk(d, s, at) = t;
+    match sse.next(s, at) {
+      some(name, id, data, retry, next) => break(
+        sse.Heard.some(sse.Source.mk(d, s, next), name, id, data, retry)
+      ),
+      none => {
+        // What was heard is not kept.
+        let rest = if at == 0 {
+          s
+        } else {
+          let rest = text.slice(s, at, Str.len(s));
+          Str.drop(s);
+          rest
+        };
+        match http.pull(d) {
+          some(d, more) => continue(sse.Source.mk(d, http.put(rest, more), 0)),
+          end(c, trailers) => {
+            Str.drop(rest);
+            http.drop_headers(trailers);
+            http.close_client(c);
+            break(sse.Heard.end)
+          },
+          error(code) => {
+            Str.drop(rest);
+            break(sse.Heard.error(code))
+          },
+        }
+      },
+    }
+  }
+}

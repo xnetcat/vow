@@ -1,4 +1,4 @@
-//! Which function a member of an interface is (docs/LANGUAGE.md 5.12).
+//! Which function a member of an interface is (docs/LANGUAGE.md 5.14).
 //!
 //! The parser makes a parameter of each member that a function asks for with `where T: Ord`,
 //! right behind `T` and with the name `T.Ord.le`, and at a call puts a mark in its place. The
@@ -31,7 +31,7 @@ use crate::hash::term_bytes;
 use crate::pretty::render;
 use crate::short::{left_out, Asking};
 use crate::term_util::{mk, spine, unshift, walk};
-use crate::value::{vbad, Ev, Head, Val, V};
+use crate::value::{vbad, Ev, Head, Here, Val, V};
 
 /// How many characters of a type are shown when the steps run out.
 const MOST_SHOWN: usize = 60;
@@ -187,9 +187,9 @@ pub(crate) struct Law {
 
 impl Ev<'_> {
     #[inline(never)]
-    pub(crate) fn law(&self, env: &[V], t: &Term) -> V {
+    pub(crate) fn law(&self, env: &mut Here, t: &Term) -> V {
         let Some((name, member, args)) = short_law(t) else { return vbad() };
-        let args = args.into_iter().map(|a| self.eval(env, a)).collect();
+        let args = args.into_iter().map(|a| self.eval_in(env, a)).collect();
         Rc::new(Val::Neu(Head::Law(Rc::new(Law { name: name.clone(), member: member.clone(), args })), Vec::new()))
     }
 
@@ -515,7 +515,7 @@ impl Checker<'_> {
         }
         let (of, ready) = if left_out(&args) > 0 {
             let fty = g.ty.clone();
-            let mut found = self.follow(ctx, (t.span(), head, &fty), &args, goal, std::mem::take(given), mode)?.0.into_iter();
+            let mut found = self.follow(ctx, (t.span(), head, &fty), &args, goal, std::mem::take(given), (mode, false))?.0.into_iter();
             let Some(of) = found.next() else { return Err(()) };
             (of, found.skip(marks).map(Some).collect())
         } else {

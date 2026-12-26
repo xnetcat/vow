@@ -11,13 +11,13 @@ use vow_recheck::Rechecker;
 
 #[test]
 fn rechecker_within_3x_of_kernel() {
-    let mut progs = vec![Program { name: "std".into(), sources: Vec::new(), retry: true }];
+    let mut progs = vec![Program { name: "std".into(), sources: Vec::new(), file: true }];
     let mut files: Vec<_> = std::fs::read_dir(repo().join("examples"))
         .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "vow")).collect())
         .unwrap_or_default();
     files.sort();
     for f in files {
-        progs.push(Program { name: f.display().to_string(), sources: vec![read(&f)], retry: true });
+        progs.push(Program { name: f.display().to_string(), sources: vec![read(&f)], file: true });
     }
     // Parse once; elaborate once (the kernel's elaborated output is the input of both).
     let elaborated: Vec<_> = progs.iter().filter_map(elaborate).collect();

@@ -596,11 +596,9 @@ proc zone.of_today(ref name: Str) -> zone.Opened {
     some(rule) => {
       // The days before the space are those from which on the rule is right.
       let at = option.or(text.find_byte(rule, ' ', 0), 0);
-      let days = text.slice(rule, 0, at);
-      let since = option.or(text.parse_i64(days), 0);
+      let since = option.or(text.part_i64(text.part(rule, 0, at)), 0);
       let tail = text.slice(rule, at + 1, Str.len(rule));
       let r = zone.posix(tail);
-      Str.drop(days);
       Str.drop(tail);
       Str.drop(rule);
       match r {

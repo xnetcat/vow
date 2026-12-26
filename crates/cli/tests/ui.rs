@@ -1,5 +1,7 @@
 //! The web part of the standard library (`std/html.vow` and what builds on it), driven by the scripts in
 //! `tests/browser/` under Node and, where a Chromium is found, in a real browser.
+// Not on Windows: this makes symbolic links and changes permissions.
+#![cfg(unix)]
 
 mod common;
 

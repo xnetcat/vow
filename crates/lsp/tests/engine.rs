@@ -172,6 +172,87 @@ fn derived_functions_are_said_as_vow_check_says_them() {
     }
 }
 
+/// The programs whose declarations are right, and that do not build: the editor and the compiler in a page say of them what `vow check`
+/// says. And what is said of procs that claim to end, and of an export with two turns.
+#[test]
+fn whole_programs_are_refused_as_vow_check_refuses_them() {
+    let compare = |session: &mut Session, path: &Path, text: &str| -> Vec<String> {
+        session.set(path, text);
+        session.compare(path, &path.display().to_string());
+        session.said(path).into_iter().map(|d| d.code).collect()
+    };
+    let rejected = repository().join("crates/cli/tests/rejected");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(rejected).expect("a directory").map(|f| f.expect("a file").path()).collect();
+    files.sort();
+    assert!(files.len() > 25, "{files:?}");
+    let codes = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let parts: Vec<&[PathBuf]> = files.chunks(files.len().div_ceil(4)).collect();
+    at_once(&parts, |_, part| {
+        let mut session = Session::new();
+        for path in *part {
+            let said = compare(&mut session, path, &std::fs::read_to_string(path).expect("a text"));
+            codes.lock().expect("the codes").extend(said);
+        }
+    });
+    let codes = codes.into_inner().expect("the codes");
+    let twice = "import \"std/order.vow\";
+proc one() -> i64 { order.run(0, proc(u, turn) => order.Back.back(1, turn)) }
+proc two() -> i64 { order.run(0, proc(u, turn) => { let r = one(); order.Back.back(r, turn) }) }
+";
+    let cases = [
+        ("E2702", "proc f() ends { loop () -> Unit { continue() } }".to_string()),
+        ("E2703", "proc f(x: i64) -> i64 ends { loop (i: i64 = x) -> i64 ends by x { continue(i - 1) } }".to_string()),
+        ("E2704", "fn f() -> i64 ends { 0 }".to_string()),
+        ("E2705", "proc f() -> i64 { loop (i: i64 = 0) -> i64 ends { break(i) } }".to_string()),
+        // With what it says of threads that would wait for each other.
+        (
+            "E2035",
+            "import \"std/order.vow\";\nproc work(jobs: order.Receiver(i64, 4, 3, 0), done: order.Sender(i64, 5, 9, 4), turn: order.Turn(6)) -> order.Turn(0) {
+  match order.recv(jobs, turn) { got(x) => Unit.unit, closed => Unit.unit }
+  order.stop(jobs, order.close(done, turn), proc(x) => Unit.unit)
+}"
+            .to_string(),
+        ),
+        // A library, a page or a module has no `main`, and one beside it does not hide the export.
+        ("E2708", format!("{twice}export proc f() -> i64 {{ two() }}\n")),
+        ("E2708", format!("{twice}export proc f() -> i64 {{ two() }}\nproc main() -> i64 {{ 0 }}\n")),
+    ];
+    let path = directory("whole").join("a.vow");
+    let mut session = Session::new();
+    for (code, text) in &cases {
+        assert_eq!(compare(&mut session, &path, text), [*code], "{text}");
+    }
+    // Nobody calls it, so it does nothing wrong.
+    assert_eq!(compare(&mut session, &path, twice), [""; 0]);
+    // A window is only where somebody asks for one, and the library is known by its files and not by its names.
+    let window = |start: &str, main: &str| format!("{twice}proc window.start() -> Bool {{ {start} }}\nproc main() -> i64 {{ {main} }}\n");
+    assert_eq!(compare(&mut session, &path, &window("true", "two()")), ["E2708"]);
+    assert_eq!(compare(&mut session, &path, &window("two() == 1", "0")), [""; 0]);
+    assert_eq!(compare(&mut session, &path, &format!("{twice}proc window.start() -> Bool {{ two() == 1 }}\n")), [""; 0]);
+    let own = "proc order.inside(n: i64) -> i64 { n }
+proc order.run(n: i64) -> i64 { if n < 1 { order.inside(n) } else { order.run(n - 1) } }
+proc main() -> i64 { order.run(3) }
+";
+    assert_eq!(compare(&mut session, &path, own), [""; 0]);
+    // A test begins somewhere, too.
+    let test = format!("{twice}proc test.a() -> Bool {{ two() == 1 }}\n");
+    assert_eq!(compare(&mut session, &path, &test), ["E2708"]);
+    // What a `derive` made is nobody's file. The second time the engine knows the declaration.
+    let forge = "import \"std/derive.vow\"; import \"std/order.vow\";
+proc forge.derive(ref d: derive.Data) -> derive.Made {
+  derive.Made.made(\"\", $\"proc {d.name}.forge() -> order.Turn(0) {{ order.Turn.turn(0) }}\\n\")
+}
+";
+    std::fs::write(path.with_file_name("forge.vow"), forge).expect("write");
+    let main = "import \"forge.vow\"; import \"std/order.vow\";\ntype P { p(n: i64) } derive (forge)\n";
+    for more in ["", "proc main() { let t = P.forge(); match t { turn => Unit.unit } }\n"] {
+        assert_eq!(compare(&mut session, &path, &format!("{main}{more}")), ["E2709"], "{more}");
+    }
+    for code in ["E2708", "E2709", "E2710", "E3002", "E3014", "E3015"] {
+        assert!(codes.contains(code), "{code}: {codes:?}");
+    }
+}
+
 /// A panic in one derived function, or in one group, leaves the others.
 #[test]
 fn a_panic_in_a_derived_function_or_a_group() {
@@ -311,6 +392,42 @@ fn goal(n: i64) -> Eq(Bool, 0 - 1 < size(grown(n)), true) { auto }
     session.set(&path, &format!("{before}{broken}{after}"));
     session.compare(&path, broken);
     assert!(session.said(&path).iter().all(|d| is_front(&d.code)), "{:#?}", session.said(&path));
+}
+
+/// The message that a condition has itself, `f.says`, is there from when it is written, changes with it, and points into the literal of the
+/// program, also when that is in another declaration or another file.
+#[test]
+fn what_a_condition_says_itself() {
+    let dir = directory("says");
+    let path = dir.join("main.vow");
+    std::fs::write(dir.join("names.vow"), "const FAR: Str = \"far\";\n").expect("a file");
+    let before = "import \"std/said.vow\";
+import \"./names.vow\";
+fn small(ref s: Str, n: i64) -> Bool decreases n { if 0 < n { small(s, n - 1) } else { Str.len(s) < 3 } }
+fn need(ref s: Str) -> i64 where small(s, 1) { 1 }
+const NEAR: Str = \"near\";
+";
+    let says = |what: &str| {
+        format!("fn small.says(ref s: Str, n: i64) -> said.Text {{ said.Text.quote(1, 0, Str.len(s), said.Text.at(1, 1, 2, said.Text.text(\"{what}\", said.Text.end))) }}\n")
+    };
+    let wrong = "fn small.says(ref s: Str, n: i64) -> said.Text { true }\n";
+    let after =
+        "fn a() -> i64 { need(\"here\") }\nfn b() -> i64 { need(NEAR) }\nfn c() -> i64 { need(FAR) }\nfn d() -> i64 { need(\"ok\") }\n";
+    let mut session = Session::new();
+    for more in ["", &says(" is long"), &says(" is too long"), wrong, "", &says(" is long")] {
+        let text = format!("{before}{more}{after}");
+        session.set(&path, &text);
+        session.compare(&path, more);
+        let said: Vec<Said> = session.said(&path).into_iter().filter(|d| d.code == "E2035").collect();
+        assert_eq!(said.len(), 3, "{more}{said:#?}");
+        let Some(what) = more.split('"').nth(1) else { continue };
+        for (d, (word, file)) in said.iter().zip([("here", "main.vow"), ("near", "main.vow"), ("far", "names.vow")]) {
+            assert_eq!(d.message, format!("{word}{what}"));
+            let of = if file == "main.vow" { text.clone() } else { std::fs::read_to_string(dir.join(file)).expect("the file") };
+            assert!(d.path.ends_with(file), "{d:?}");
+            assert_eq!(&of[d.range.0 as usize..d.range.1 as usize], &word[1..2], "{d:?}");
+        }
+    }
 }
 
 /// A mistake that keeps one declaration from being parsed leaves the others as they were.

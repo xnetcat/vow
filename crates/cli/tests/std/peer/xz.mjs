@@ -29,7 +29,7 @@ for line in sys.stdin:
 function ask(questions) {
   const run = spawnSync("python3", ["-I", "-c", python], { input: questions.map((q) => JSON.stringify(q) + "\n").join(""), maxBuffer: 1 << 30 });
   if (run.status !== 0) throw new Error(`python3: ${run.stderr}`);
-  return run.stdout.toString().split("\n").slice(0, -1);
+  return run.stdout.toString().split(/\r?\n/).slice(0, -1);
 }
 const refused = (got) => /[^0-9a-f]/.test(got);
 

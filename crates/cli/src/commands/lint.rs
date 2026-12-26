@@ -1,7 +1,6 @@
 //! `vow lint [FILE...]`: what programs that check can do without. The rules are in `vow_lsp::lint`.
 
 use std::collections::HashSet;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use vow_core::{Diag, Span};
@@ -14,7 +13,7 @@ use vow_lsp::session::Session;
 use super::lsp::Driver;
 use super::test::package_files;
 use super::Failure;
-use crate::files::write_file;
+use crate::files::{mode_of, write_file};
 use crate::{complain, render, say, Source};
 
 /// A fix can make room for another one: a variable that only an unused one needed.
@@ -142,7 +141,7 @@ fn prepare(file: &File) -> Result<Ready<'_>, Failure> {
     }
     // One that is read-only is meant to stay as it is, though its directory would let it be replaced.
     std::fs::OpenOptions::new().append(true).open(&file.path).map_err(fail)?;
-    let mode = std::fs::metadata(&file.path).map_err(fail)?.permissions().mode() & 0o7777;
+    let mode = mode_of(&file.path).map_err(fail)?;
     let name = file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let beside = file.path.with_file_name(format!(".{name}.{}.fixed", std::process::id()));
     write_file(&beside, file.text.as_bytes(), mode).map_err(fail)?;

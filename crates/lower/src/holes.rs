@@ -29,7 +29,8 @@
 //! What stands before the hole is evaluated before it, as ever. What stands after it would run
 //! after the call, and now runs before it. So it must be [`movable`]: it neither does anything
 //! nor depends on what the call does. That excludes loads and divisions, too: that an index is in
-//! bounds or a divisor is not 0 may be known only *because* the call has returned.
+//! bounds or a divisor is not 0 may be known only *because* the call has returned. A sum that ends the
+//! program if it does not fit may move: it then does so before the call and not after it (LANGUAGE.md 9.1).
 //!
 //! `let r = f(rest); cons(x, r)`, the form of every proc, is made `cons(x, f(rest))` first
 //! ([`Pass::sink`]), under the same condition for all that stands between.
@@ -70,6 +71,13 @@ pub(crate) struct Filled {
     id: FuncId,
     to: FuncId,
     before: Func,
+}
+
+impl Filled {
+    /// The second version and the first.
+    pub(crate) fn versions(&self) -> (FuncId, FuncId) {
+        (self.to, self.id)
+    }
 }
 
 /// Takes the second versions back: of the functions of which one version is in `over`, or of all.
@@ -452,12 +460,12 @@ impl Pass<'_> {
     }
 }
 
-/// Operations that only compute, for all operands.
+/// Operations that only compute, for all operands, or end the program.
 fn pure(op: PrimOp, args: &[Expr]) -> bool {
     use PrimOp::*;
     match op {
         Div | Rem => matches!(args.get(1), Some(Expr::Int(d)) if *d != 0),
-        Add | Sub | Mul | MulHigh | And | Or | Xor | Shl | ShrU | ShrS | Eq | Lt | Le => true,
+        Add | Sub | Mul | AddOrStop | SubOrStop | MulOrStop | MulHigh | And | Or | Xor | Shl | ShrU | ShrS | Eq | Lt | Le => true,
         FAdd | FSub | FMul | FDiv | FMin | FMax | FSqrt | FAbs | FNeg | FFloor | FCeil | FTrunc | FNearest | FRound32 => true,
         FEq | FLt | FLe | FFromI64 | FToI64 | FFromBits | FToBits => true,
         _ => false,
@@ -483,7 +491,7 @@ fn peel(mut e: Expr) -> (Vec<(LocalId, Expr)>, Expr) {
 }
 
 /// `e` with `f` applied to the tails next to it, if it has some.
-fn tails(e: Expr, f: &mut dyn FnMut(Expr) -> Expr) -> Expr {
+pub(crate) fn tails(e: Expr, f: &mut dyn FnMut(Expr) -> Expr) -> Expr {
     match e {
         Expr::Let { local, val, body } => let_(local, *val, f(*body)),
         Expr::Par { calls, body } => Expr::Par { calls, body: Box::new(f(*body)) },
@@ -557,7 +565,7 @@ fn uses(e: &Expr, l: LocalId) -> bool {
 }
 
 /// Renames every local of `e`.
-fn rename(e: &mut Expr, to: &mut dyn FnMut(LocalId) -> LocalId) {
+pub(crate) fn rename(e: &mut Expr, to: &mut dyn FnMut(LocalId) -> LocalId) {
     match e {
         Expr::Local(l) => *l = to(*l),
         Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => {}

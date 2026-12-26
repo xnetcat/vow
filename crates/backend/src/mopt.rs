@@ -52,7 +52,7 @@ use crate::mir::{
     min_max, verify, Addr, BinOp, Block, Cc, Cfg, Class, Classes, Cond, ConvOp, Edge, Elem, FBinOp, FUnOp, Fun, Inst, Lists, Map, Op, RtFn,
     Term, WideOp, B, NONE, V,
 };
-use crate::range::{dividends, Range, ALL};
+use crate::range::{dividends, fits, Range, ALL};
 use crate::simd::lanewise::{self, Has, Known as Folded};
 use crate::unroll;
 use std::rc::Rc;
@@ -577,7 +577,10 @@ const KEY: V = NONE;
 fn key(i: &Inst) -> Inst {
     let mut k = i.clone();
     k.defs_mut(|d| *d = KEY);
-    if let Inst::Bin { op, a, b, .. } = &mut k {
+    if let Inst::Fits { text, .. } = &mut k {
+        *text = 0;
+    }
+    if let Inst::Bin { op, a, b, .. } | Inst::Fits { op, a, b, .. } = &mut k {
         if op.commutes() {
             if let (Op::V(x), Op::V(y)) = (*a, *b) {
                 if x > y {
@@ -600,6 +603,17 @@ fn key(i: &Inst) -> Inst {
         }
     }
     k
+}
+
+/// Whether the operands alone say that the result of [`Inst::Fits`] fits.
+fn surely_fits(op: BinOp, a: Op, b: Op) -> bool {
+    match (op, a, b) {
+        (_, Op::I(x), Op::I(y)) => fits(op, Range { lo: x, hi: x }, Range { lo: y, hi: y }),
+        (BinOp::Add, _, Op::I(0)) | (BinOp::Add, Op::I(0), _) | (BinOp::Sub, _, Op::I(0)) => true,
+        (BinOp::Mul, _, Op::I(0 | 1)) | (BinOp::Mul, Op::I(0 | 1), _) => true,
+        (BinOp::Sub, a, b) => a == b,
+        _ => false,
+    }
 }
 
 /// The outcome of simplifying one instruction.
@@ -848,6 +862,15 @@ impl Numberer<'_> {
         c
     }
 
+    /// Whether the last instruction tests that `op` of `a` and `b` fits. Such a sum stays as it is: the
+    /// machines compute it with the test ([`join_checks`]), and in another form it would be there twice.
+    fn tested(&self, op: BinOp, a: Op, b: Op) -> bool {
+        match self.out.last() {
+            Some(Inst::Fits { op: o, a: x, b: y, .. }) => *o == op && ((*x, *y) == (a, b) || op.commutes() && (*y, *x) == (a, b)),
+            _ => false,
+        }
+    }
+
     fn bin(&mut self, op: BinOp, dst: V, mut a: Op, mut b: Op) -> Simple {
         use BinOp::*;
         if let (Op::I(x), Op::I(y)) = (a, b) {
@@ -864,7 +887,10 @@ impl Numberer<'_> {
                 (Or, -1) => return Simple::Is(Op::I(-1)),
                 (Shl | ShrU | ShrS, k) if k & 63 == 0 => return Simple::Is(a),
                 (Sub, k) => return self.bin(Add, dst, a, Op::I(k.wrapping_neg())),
-                (Mul, k) if (k as u64).is_power_of_two() => return self.bin(Shl, dst, a, Op::I(i64::from(k.trailing_zeros()))),
+                _ if self.tested(op, a, b) => return mk(op, a, b),
+                (Mul, k) if (k as u64).is_power_of_two() && !self.tested(op, a, b) => {
+                    return self.bin(Shl, dst, a, Op::I(i64::from(k.trailing_zeros())))
+                }
                 (And, k) if k >= 0 && (k as u64).wrapping_add(1).is_power_of_two() && self.bound(a) <= k as u64 => return Simple::Is(a),
                 (Shl | ShrU | ShrS, k) if !(0..64).contains(&k) => return self.bin(op, dst, a, Op::I(k & 63)),
                 _ => {}
@@ -896,6 +922,9 @@ impl Numberer<'_> {
                 Add => return self.bin(Shl, dst, a, Op::I(1)),
                 _ => {}
             }
+        }
+        if self.tested(op, a, b) {
+            return mk(op, a, b);
         }
         // Constants outward, so that sums that differ only in them share the rest:
         // (x + c) + y, x + (y + c), (x + c) - y, x - (y + c)
@@ -1042,6 +1071,11 @@ impl Numberer<'_> {
     fn simple(&mut self, i: &Inst) -> Simple {
         match *i {
             Inst::Bin { op, dst, a, b } => self.bin(op, dst, a, b),
+            // As in `bin`: constants second, and no differences with them.
+            Inst::Fits { op, a: a @ Op::I(_), b: b @ Op::V(_), text } if op.commutes() => Simple::Inst(Inst::Fits { op, a: b, b: a, text }),
+            Inst::Fits { op: BinOp::Sub, a, b: Op::I(k), text } if k != i64::MIN => {
+                Simple::Inst(Inst::Fits { op: BinOp::Add, a, b: Op::I(-k), text })
+            }
             Inst::Div { rem, dst, a, b: Op::I(d) } if d != 0 => match (a, d) {
                 (Op::I(x), d) => Simple::Is(Op::I(if rem { x.wrapping_rem(d) } else { x.wrapping_div(d) })),
                 (_, 1) if !rem => Simple::Is(a),
@@ -1090,6 +1124,14 @@ impl Numberer<'_> {
                     (_, Op::I(0), Op::I(1)) => Simple::Inst(Inst::Set { dst, cond: c.negate() }),
                     _ if c.cc.float() && min_max(c, t, f).is_some() => match min_max(c, t, f) {
                         Some((op, Op::F(x), Op::F(y))) => Simple::Is(Op::F(op.eval(x, y))),
+                        _ => Simple::Inst(Inst::Select { dst, cond: c, t, f }),
+                    },
+                    // `if x { t } else { 0 }`, both 0 or 1.
+                    (_, t @ Op::V(_), Op::I(0)) if self.truth(t, 2) => match c {
+                        Cond { test: false, cc: cc @ (Cc::Ne | Cc::E), a: x @ Op::V(_), b: Op::I(0) } if self.truth(x, 2) => {
+                            let x = if cc == Cc::Ne { x } else { self.value(BinOp::Xor, x, Op::I(1)) };
+                            self.bin(BinOp::And, dst, x, t)
+                        }
                         _ => Simple::Inst(Inst::Select { dst, cond: c, t, f }),
                     },
                     // Only the second value may be a constant in the machine instruction.
@@ -1203,8 +1245,9 @@ impl Numberer<'_> {
                 Inst::Load { wide, addr, dst } => self.loaded(Elem::of(*wide), addr, *dst),
                 Inst::LoadAs { elem, addr, dst } => self.loaded(*elem, addr, *dst),
                 Inst::MemSize { .. } => self.size,
+                Inst::Fits { op, a, b, .. } if surely_fits(*op, *a, *b) => Some(Op::I(0)),
                 // Divisors are never zero, so an equal division before this one is as good.
-                Inst::Check { .. } | Inst::Div { .. } => self.find(&key(&inst)),
+                Inst::Check { .. } | Inst::Fits { .. } | Inst::Div { .. } => self.find(&key(&inst)),
                 _ => None,
             };
             if let Some(op) = replacement {
@@ -1244,7 +1287,7 @@ impl Numberer<'_> {
                         self.remember(Known { addr: *addr, elem: elem.plain(), val: *val });
                     }
                 }
-                Inst::Check { .. } => self.insert(key(&inst), Op::I(0)),
+                Inst::Check { .. } | Inst::Fits { .. } => self.insert(key(&inst), Op::I(0)),
                 Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. } => {
                     let e = effects(&inst, self.funcs);
                     if e.writes {
@@ -1704,18 +1747,7 @@ fn thread(f: &mut Fun) -> bool {
                     continue;
                 }
                 let args = e.args.clone();
-                let target = match &block.term {
-                    Term::Br { cond, t, f } => {
-                        let c = Cond { a: subst1(cond.a, &block.params, &args), b: subst1(cond.b, &block.params, &args), ..*cond };
-                        c.known().map(|b| if b { t } else { f })
-                    }
-                    Term::Switch { v, edges, .. } => match subst1(*v, &block.params, &args) {
-                        Op::I(k) => Some(&edges[switch_edge(k, edges.len())]),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                let Some(target) = target else { continue };
+                let Some(target) = known_edge(&block.term, &block.params, &args) else { continue };
                 let to = Edge { to: target.to, args: subst(&target.args, &block.params, &args) };
                 let copy = f.add_block(vec![], vec![], Term::Jmp(to));
                 *edge_mut(&mut f.blocks[p as usize].term, i) = Edge { to: copy, args: vec![] };
@@ -1997,6 +2029,47 @@ fn escaping(f: &Fun) -> Vec<bool> {
     out
 }
 
+/// The instructions of block `s`, to be computed whether `cond` holds, which leads to it, or not. A sum that
+/// has to fit adds 0 if it does not, which always fits. `args` are the values that leave the block, and
+/// `others` those in their places on the other way: a sum whose first part stands there is what both need in that place, and goes
+/// into `same` with that part. Another place can get the same sum and something else on the other way.
+fn gate(f: &mut Fun, s: B, cond: Cond, args: &[Op], others: &[Op], same: &mut Vec<(Op, Op)>) -> Vec<Inst> {
+    let mut insts = f.blocks[s as usize].insts.clone();
+    let mut out: Vec<Inst> = Vec::with_capacity(insts.len() + 2);
+    for k in 0..insts.len() {
+        if let Inst::Fits { op, a, b, text } = insts[k] {
+            let sum = |i: &Inst| matches!(i, Inst::Bin { op: o, a: x, b: y, .. } if (*o, *x, *y) == (op, a, b));
+            let at = (k + 1..insts.len()).find(|j| sum(&insts[*j]));
+            let dst = at.and_then(|j| insts[j].dst());
+            // Whether the sum has to be this one of its parts somewhere if the side is not taken.
+            let kept = |x: Op| dst.is_some_and(|d| args.iter().zip(others).any(|(a, o)| (*a, *o) == (Op::V(d), x)));
+            let (stays, added) = if op == BinOp::Add && !kept(a) && kept(b) { (b, a) } else { (a, b) };
+            let is_same = kept(stays);
+            let g = f.fresh();
+            let added = match added {
+                Op::I(1) => Inst::Set { dst: g, cond },
+                Op::I(n) => {
+                    let c = f.fresh();
+                    out.push(Inst::Const { dst: c, val: n });
+                    Inst::Select { dst: g, cond, t: Op::V(c), f: Op::I(0) }
+                }
+                added => Inst::Select { dst: g, cond, t: added, f: Op::I(0) },
+            };
+            out.push(added);
+            out.push(Inst::Fits { op, a: stays, b: Op::V(g), text });
+            if let (Some(at), Some(dst)) = (at, dst) {
+                insts[at] = Inst::Bin { op, dst, a: stays, b: Op::V(g) };
+                if is_same {
+                    same.push((Op::V(dst), stays));
+                }
+            }
+        } else {
+            out.push(insts[k].clone());
+        }
+    }
+    out
+}
+
 /// Turns a branch whose sides only compute a few values into conditional moves. A side that
 /// other branches lead to as well is copied, unless a block after it uses its values, which
 /// then would not have one definition.
@@ -2026,6 +2099,8 @@ fn convert_branches(f: &mut Fun) -> bool {
                     let c = match i {
                         Inst::Load { addr, wide, .. } if safe_load(f, &cfg, b, addr, Elem::of(*wide)) => Some(2),
                         Inst::LoadAs { addr, elem, .. } if safe_load(f, &cfg, b, addr, *elem) => Some(2),
+                        // It becomes one that always holds if the side is not taken ([`gate`]), and part of the sum.
+                        Inst::Fits { op: BinOp::Add | BinOp::Sub, .. } => Some(0),
                         _ => speculation_cost(i),
                     };
                     c.map(|c| sum + c)
@@ -2087,6 +2162,7 @@ fn convert_branches(f: &mut Fun) -> bool {
                 continue;
             }
             let mut insts = Vec::new();
+            let mut copies: Vec<(B, Vec<Inst>)> = Vec::new();
             if let Some(t) = tree {
                 for i in t.inner {
                     insts.append(&mut f.blocks[i as usize].insts);
@@ -2094,6 +2170,21 @@ fn convert_branches(f: &mut Fun) -> bool {
                 }
                 let v = t.when.value(f, &mut insts);
                 cond = Cond::cmp(Cc::Ne, v, Op::I(0));
+            }
+            // Sums, each with what it is where its side is not taken.
+            let mut same: Vec<(Op, Op)> = Vec::new();
+            for (s, args, others, cond) in [(x.1, &x.0.args, &y.0.args, cond), (y.1, &y.0.args, &x.0.args, cond.negate())] {
+                let Some(s) = s else { continue };
+                if !f.blocks[s as usize].insts.iter().any(|i| matches!(i, Inst::Fits { .. })) {
+                    continue;
+                }
+                let gated = gate(f, s, cond, args, others, &mut same);
+                if preds[s as usize] == 1 {
+                    f.blocks[s as usize].insts = gated;
+                } else {
+                    // The block stays for the others that lead to it.
+                    copies.push((s, gated));
+                }
             }
             for (edge, s) in [(&mut x.0, x.1), (&mut y.0, y.1)] {
                 let Some(s) = s else { continue };
@@ -2111,7 +2202,8 @@ fn convert_branches(f: &mut Fun) -> bool {
                         }
                     }
                 };
-                for mut i in f.blocks[s as usize].insts.clone() {
+                let copy = copies.iter().find(|c| c.0 == s).map(|c| c.1.clone());
+                for mut i in copy.unwrap_or_else(|| f.blocks[s as usize].insts.clone()) {
                     i.ops_mut(|o| rename(&names, o));
                     i.defs_mut(|v| {
                         let new = f.fresh_like(*v);
@@ -2120,12 +2212,16 @@ fn convert_branches(f: &mut Fun) -> bool {
                     });
                     insts.push(i);
                 }
-                edge.args.iter_mut().for_each(|o| rename(&names, o));
+                edge.args.iter_mut().chain(same.iter_mut().map(|(sum, _)| sum)).for_each(|o| rename(&names, o));
             }
             let mut args = Vec::with_capacity(x.0.args.len());
             for (a, b) in x.0.args.iter().zip(&y.0.args) {
-                if a == b {
+                if a == b || same.contains(&(*a, *b)) {
                     args.push(*a);
+                    continue;
+                }
+                if same.contains(&(*b, *a)) {
+                    args.push(*b);
                     continue;
                 }
                 let dst = f.fresh_of(f.class_of(*a));
@@ -2284,6 +2380,81 @@ pub(crate) fn duplicate(f: &mut Fun, j: B, groups: &[Vec<(B, usize)>]) -> Vec<Re
     defined.into_iter().zip(others).map(|(v, o)| (v, j, o)).collect()
 }
 
+/// The most jumps past a dispatch in a function, and the most tests that one of them leaves out.
+const MAX_PAST: usize = 4096;
+const MAX_LEFT_OUT: usize = 64;
+
+/// The edge that `t`, the end of a block, takes when each of `params` has the value in `args`, if these tell.
+fn known_edge<'a>(t: &'a Term, params: &[V], args: &[Op]) -> Option<&'a Edge> {
+    match t {
+        Term::Br { cond, t, f } => {
+            let c = Cond { a: subst1(cond.a, params, args), b: subst1(cond.b, params, args), ..*cond };
+            c.known().map(|b| if b { t } else { f })
+        }
+        Term::Switch { v, edges, .. } => match subst1(*v, params, args) {
+            Op::I(k) => Some(&edges[switch_edge(k, edges.len())]),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A loop that begins by asking a number which of its parts comes next, where the jump back to it says so: each such jump goes to that
+/// part. This is what the procs of a `rec` group are after `jumps.rs` in `vow-lower` made one function of them, and it leaves the jumps
+/// that the program has: from one state of a machine to the next. What [`thread`] does for other blocks, and the graph is not reducible
+/// after it, so only where a jump may lead anywhere.
+fn past_dispatch(f: &mut Fun) -> bool {
+    let headers: Vec<B> = Cfg::new(f).loops.iter().map(|l| l.header).collect();
+    let mut budget = MAX_PAST;
+    let mut changed = false;
+    for h in headers {
+        let block = &f.blocks[h as usize];
+        if h == 0 || !block.insts.is_empty() || block.params.is_empty() || !matches!(block.term, Term::Br { .. } | Term::Switch { .. }) {
+            continue;
+        }
+        let block = block.clone();
+        let cfg = Cfg::new(f);
+        clear_unreachable(f, &cfg);
+        let mut preds = cfg.preds[h as usize].to_vec();
+        preds.sort_unstable();
+        preds.dedup();
+        let mut copies: Vec<(B, Vec<V>)> = Vec::new();
+        for p in preds {
+            for i in 0..f.blocks[p as usize].term.edges().count() {
+                let e = edge_at(&f.blocks[p as usize].term, i);
+                if e.to != h || budget == 0 {
+                    continue;
+                }
+                let Some(mut on) = known_edge(&block.term, &block.params, &e.args) else { continue };
+                for _ in 0..MAX_LEFT_OUT {
+                    let next = &f.blocks[on.to as usize];
+                    if on.to == h || !next.insts.is_empty() || !next.params.is_empty() {
+                        break;
+                    }
+                    let Some(further) = known_edge(&next.term, &block.params, &e.args) else { break };
+                    on = further;
+                }
+                let on = on.clone();
+                // The values that the header gets have names of their own on this way.
+                let names: Vec<V> = block.params.iter().map(|v| f.fresh_like(*v)).collect();
+                let ops: Vec<Op> = names.iter().map(|v| Op::V(*v)).collect();
+                let to = Edge { to: on.to, args: subst(&on.args, &block.params, &ops) };
+                let copy = f.add_block(names.clone(), vec![], Term::Jmp(to));
+                edge_mut(&mut f.blocks[p as usize].term, i).to = copy;
+                copies.push((copy, names));
+                budget -= 1;
+            }
+        }
+        if copies.is_empty() {
+            continue;
+        }
+        changed = true;
+        let values = block.params.iter().enumerate().map(|(k, v)| (*v, h, copies.iter().map(|(c, names)| (*c, Op::V(names[k]))).collect()));
+        repair(f, values.collect());
+    }
+    changed
+}
+
 /// Limits for copying a dispatch: instructions in it, and copies.
 const MAX_DISPATCH: usize = 8;
 const MAX_DISPATCHES: usize = 24;
@@ -2437,13 +2608,15 @@ fn hoist(f: &mut Fun, funcs: &[Effects], loads: bool) {
         let rare = |b: B| f.blocks[b as usize].rare;
         let seldom: Vec<bool> = lp.blocks.iter().map(|b| rare(*b) && !rare(lp.header)).collect();
         for (&b, _) in lp.blocks.iter().zip(seldom).filter(|(_, seldom)| !seldom) {
-            let mut called = false;
+            let (mut called, mut acted) = (false, false);
             let mut insts = std::mem::take(&mut f.blocks[b as usize].insts);
             kept.reserve(insts.len());
             for i in insts.drain(..) {
                 let kind = match &i {
                     Inst::Load { .. } | Inst::LoadAs { .. } => loads && !e.writes && b == lp.header && !called,
                     Inst::MemSize { .. } => !e.grows,
+                    // It ends the program only where that is the first thing that anybody sees.
+                    Inst::Fits { .. } => b == lp.header && !acted,
                     i => i.pure(),
                 };
                 called |= matches!(i, Inst::Call { .. } | Inst::Rt { .. });
@@ -2456,6 +2629,7 @@ fn hoist(f: &mut Fun, funcs: &[Effects], loads: bool) {
                     i.defs(|v| def[v as usize] = NONE - 1);
                     moved.push(i);
                 } else {
+                    acted |= i.effect();
                     kept.push(i);
                 }
             }
@@ -3064,6 +3238,15 @@ fn legalize(f: &mut Fun) {
                     }
                     x.immediate(b);
                 }
+                Inst::Fits { op, a, b, .. } | Inst::Exact { op, a, b, .. } => {
+                    if op.commutes() && matches!(a, Op::I(_)) {
+                        std::mem::swap(a, b);
+                    }
+                    if *op == BinOp::Sub {
+                        x.register(a);
+                    }
+                    x.immediate(b);
+                }
                 // A constant divisor is zero here, in code that never runs, or 1 or -1.
                 Inst::Div { b, .. } => x.register(b),
                 Inst::MulHi { a, .. } | Inst::Ctz { a, .. } => x.register(a),
@@ -3302,7 +3485,15 @@ fn fold_memory(f: &mut Fun) {
     let cfg = Cfg::new(f);
     let home = crate::mir::def_blocks(f);
     let uses = count_uses(f);
-    let folds = |op: BinOp| matches!(op, BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor);
+    // What an instruction computes if the processor can take an operand of it from the memory.
+    let sum = |i: &Inst| {
+        let (op, dst, a, b, text) = match *i {
+            Inst::Bin { op, dst, a, b } => (op, dst, a, b, None),
+            Inst::Exact { op, dst, a, b, text } => (op, dst, a, b, Some(text)),
+            _ => return None,
+        };
+        matches!(op, BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor).then_some((op, dst, a, b, text))
+    };
     // Where a value is defined, in the block being looked at.
     let mut def: Vec<(B, u32)> = vec![(NONE, 0); f.nv as usize];
     let mut gone: Vec<bool> = Vec::new();
@@ -3334,28 +3525,30 @@ fn fold_memory(f: &mut Fun) {
                     Inst::Store { wide: true, addr, val: Op::V(w) }
                         if updates && fixed(&addr) && uses[w as usize] == 1 && def[w as usize].0 == b =>
                     {
-                        match insts[def[w as usize].1 as usize] {
-                            Inst::Bin { op, a, b, .. } if folds(op) => [(a, b), (b, a)]
+                        let at = def[w as usize].1 as usize;
+                        match sum(&insts[at]) {
+                            // The program must not stop later than it did.
+                            Some((op, _, a, b, text)) if text.is_none() || !insts[at + 1..k].iter().any(Inst::effect) => [(a, b), (b, a)]
                                 .into_iter()
                                 .take(if op.commutes() { 2 } else { 1 })
                                 .find_map(|(x, val)| loaded(x).filter(|l| l.0 == addr).map(|l| (val, l.1)))
                                 .map(|(val, load)| {
                                     gone[load as usize] = true;
-                                    gone[def[w as usize].1 as usize] = true;
-                                    Inst::Update { op, addr, val }
+                                    gone[at] = true;
+                                    Inst::Update { op, addr, val, text }
                                 }),
                             _ => None,
                         }
                     }
-                    Inst::Bin { op, dst, a, b } if !updates && folds(op) && !gone[k] => [(b, a), (a, b)]
-                        .into_iter()
-                        .take(if op.commutes() { 2 } else { 1 })
-                        .filter(|(_, a)| matches!(a, Op::V(_)))
-                        .find_map(|(x, a)| loaded(x).map(|l| (a, l)))
-                        .map(|(a, (addr, load))| {
-                            gone[load as usize] = true;
-                            Inst::BinMem { op, dst, a, addr }
-                        }),
+                    Inst::Bin { .. } | Inst::Exact { .. } if !updates && !gone[k] => sum(&insts[k]).and_then(|(op, dst, a, b, text)| {
+                        let (a, (addr, load)) = [(b, a), (a, b)]
+                            .into_iter()
+                            .take(if op.commutes() { 2 } else { 1 })
+                            .filter(|(_, a)| matches!(a, Op::V(_)))
+                            .find_map(|(x, a)| loaded(x).map(|l| (a, l)))?;
+                        gone[load as usize] = true;
+                        Some(Inst::BinMem { op, dst, a, addr, text })
+                    }),
                     Inst::FBin { op, dst, a, b } if !updates && !matches!(op, FBinOp::Min | FBinOp::Max) => [(b, a), (a, b)]
                         .into_iter()
                         .take(if op.commutes() { 2 } else { 1 })
@@ -3370,7 +3563,9 @@ fn fold_memory(f: &mut Fun) {
                 if let Some(new) = new {
                     insts[k] = new;
                 }
-                if insts[k].effect() && !matches!(insts[k], Inst::Check { .. }) {
+                if insts[k].effect()
+                    && !matches!(insts[k], Inst::Check { .. } | Inst::Fits { .. } | Inst::Exact { .. } | Inst::BinMem { .. })
+                {
                     last_write = k as u32 + 1;
                 }
                 insts[k].defs(|v| def[v as usize] = (b, k as u32));
@@ -3378,6 +3573,36 @@ fn fold_memory(f: &mut Fun) {
         }
         let mut dead = gone.iter();
         insts.retain(|_| dead.next() != Some(&true));
+    }
+}
+
+/// Makes a sum and the test that it fits one instruction, where both are in one block: the machines tell the one with the
+/// other. Not for a sum that nothing needs.
+fn join_checks(f: &mut Fun) {
+    if !f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::Fits { .. }))) {
+        return;
+    }
+    let mut used = vec![false; f.nv as usize];
+    for b in &f.blocks {
+        b.insts.iter().for_each(|i| i.uses(|v| used[v as usize] = true));
+        b.term.uses(|v| used[v as usize] = true);
+    }
+    for block in &mut f.blocks {
+        let mut sums: Map<V, ()> = Map::default();
+        for k in 0..block.insts.len() {
+            let Inst::Fits { op, a, b, text } = block.insts[k] else { continue };
+            let same = |i: &Inst| match *i {
+                Inst::Bin { op: o, dst, a: x, b: y } if o == op && ((x, y) == (a, b) || op.commutes() && (y, x) == (a, b)) => {
+                    used[dst as usize].then_some(dst).filter(|d| !sums.contains_key(d))
+                }
+                _ => None,
+            };
+            if let Some(dst) = block.insts[k + 1..].iter().find_map(same) {
+                sums.insert(dst, ());
+                block.insts[k] = Inst::Exact { op, dst, a, b, text };
+            }
+        }
+        block.insts.retain(|i| !matches!(i, Inst::Bin { dst, .. } if sums.contains_key(dst)));
     }
 }
 
@@ -3557,12 +3782,18 @@ pub(crate) fn begin(f: &mut Fun, funcs: &[Effects], traits: &Traits) {
         check(f, "strength");
         simplify_as(f, funcs, true, ROUNDS);
     }
+    if traits.free_jumps && past_dispatch(f) {
+        check(f, "past_dispatch");
+        simplify_as(f, funcs, true, ROUNDS);
+    }
     if traits.free_jumps && spread_dispatch(f) {
         check(f, "spread_dispatch");
         simplify_as(f, funcs, true, ROUNDS);
     }
     hoist(f, funcs, !bounds_checks);
     check(f, "hoist");
+    // Before a product by a constant becomes shifts and sums.
+    join_checks(f);
     lower(f, traits);
     check(f, "lower");
     drop_params(f);
@@ -3624,6 +3855,8 @@ pub(crate) fn complete(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Optio
             check(f, "tails");
         }
     }
+    join_checks(f);
+    check(f, "join_checks");
     if let Some(registers) = traits.frame {
         tail_calls(f, registers);
     }
@@ -3812,6 +4045,42 @@ mod tests {
         assert_eq!((f.blocks[1].insts.len(), f.blocks[3].insts.len()), (1, 2));
         split_exits(&mut f);
         assert_eq!(f.blocks.len(), 4);
+    }
+
+    /// Five states, of which each says which one comes next, found by number in a tree of tests: every jump that knows it goes there, and
+    /// the tests are left for the call from outside and for the one jump that does not.
+    #[test]
+    fn a_jump_that_knows_its_state_goes_there() {
+        let mut f = Fun::default();
+        let [first, k, n] = [(); 3].map(|()| f.fresh());
+        f.params = vec![first];
+        let to = |to: B, args: Vec<Op>| Edge { to, args };
+        let test = |mid: i64, t: B, e: B| Term::Br { cond: Cond::cmp(Cc::L, Op::V(k), Op::I(mid)), t: to(t, vec![]), f: to(e, vec![]) };
+        // 1 is the dispatch, 2 to 4 are tests, 5 to 9 the states, 10 the end.
+        f.add_block(vec![], vec![], Term::Jmp(to(1, vec![Op::V(first), Op::I(9)])));
+        f.add_block(vec![k, n], vec![], test(2, 2, 3));
+        f.add_block(vec![], vec![], test(1, 5, 6));
+        f.add_block(vec![], vec![], test(3, 7, 4));
+        f.add_block(vec![], vec![], test(4, 8, 9));
+        for state in 0..5 {
+            let less = f.fresh();
+            let next = if state == 3 { Op::V(n) } else { Op::I((state * 2 + 1) % 5) };
+            let done = Cond::cmp(Cc::L, Op::V(n), Op::I(state));
+            let sub = Inst::Bin { op: BinOp::Sub, dst: less, a: Op::V(n), b: Op::I(1) };
+            f.add_block(vec![], vec![sub], Term::Br { cond: done, t: to(10, vec![]), f: to(1, vec![next, Op::V(less)]) });
+        }
+        f.add_block(vec![], vec![], Term::Exit(Op::V(n)));
+        verify(&f, "the program");
+        assert!(past_dispatch(&mut f));
+        verify(&f, "past_dispatch");
+        let after = |b: usize| {
+            let Term::Br { f: e, .. } = &f.blocks[b].term else { panic!("a test") };
+            match &f.blocks[e.to as usize].term {
+                Term::Jmp(e) => e.to,
+                _ => e.to,
+            }
+        };
+        assert_eq!([5, 6, 7, 8, 9].map(after), [6, 8, 5, 1, 9]);
     }
 
     /// Tests of `w & 7` one after the other, some of them as a test of the bits of `w` against 0.

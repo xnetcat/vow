@@ -52,5 +52,13 @@ fn main() {
         fnv1a(&mut hash, &(bytes.len() as u64).to_le_bytes());
         fnv1a(&mut hash, &bytes);
     }
+    // How they are compiled beside that: a compiler with checks for overflow is another one.
+    for name in ["TARGET", "PROFILE", "OPT_LEVEL", "DEBUG"] {
+        println!("cargo:rerun-if-env-changed={name}");
+        fnv1a(&mut hash, std::env::var(name).unwrap_or_default().as_bytes());
+        fnv1a(&mut hash, b";");
+    }
+    let rustc = std::env::var("RUSTC").ok().and_then(|r| std::process::Command::new(r).arg("-vV").output().ok());
+    fnv1a(&mut hash, &rustc.map(|o| o.stdout).unwrap_or_default());
     println!("cargo:rustc-env=VOW_COMPILER_FINGERPRINT={hash:016x}");
 }

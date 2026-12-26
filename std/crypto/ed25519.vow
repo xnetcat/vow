@@ -1,0 +1,428 @@
+// Ed25519 signatures (RFC 8032). `import "std/crypto/ed25519.vow";`
+//
+//     match ed25519.public(seed) { ok(key) => .., bad_key => .. }     // `seed`: 32 random bytes, the secret key
+//     match ed25519.sign(seed, message) { ok(s) => .., bad_key => .. }
+//     if ed25519.verify(key, message, s) { .. }
+//
+// A signature has 64 bytes, a public key 32. The time of `public` and `sign` does not depend on the bytes of
+// the key. `verify` is strict: numbers have to be written in the one shortest way, and there is no factor 8.
+
+import "std/crypto/f25519.vow";
+import "std/crypto/mont.vow";
+import "std/crypto/sha2.vow";
+
+// ----- Points -----
+
+// The point (x / z, y / z), with t = x * y / z. The formulas are right for all points (Hisil and others, 2008).
+type ed25519.Point { mk(x: f25519.Fe, y: f25519.Fe, z: f25519.Fe, t: f25519.Fe) }
+
+fn ed25519.neutral() -> ed25519.Point {
+  let zero = f25519.Fe.mk(0, 0, 0, 0, 0);
+  let one = f25519.Fe.mk(1, 0, 0, 0, 0);
+  ed25519.Point.mk(zero, one, one, zero)
+}
+
+// The point that generates the group.
+fn ed25519.base() -> ed25519.Point {
+  ed25519.Point.mk(
+    f25519.Fe.mk(
+      1738742601995546, 1146398526822698, 2070867633025821, 562264141797630, 587772402128613
+    ),
+    f25519.Fe.mk(
+      1801439850948184, 1351079888211148, 450359962737049, 900719925474099, 1801439850948198
+    ),
+    f25519.Fe.mk(1, 0, 0, 0, 0),
+    f25519.Fe.mk(
+      1841354044333475, 16398895984059, 755974180946558, 900171276175154, 1821297809914039
+    ),
+  )
+}
+
+fn ed25519.add(p: ed25519.Point, q: ed25519.Point) -> ed25519.Point {
+  // Two times the constant d of the curve.
+  let k = f25519.Fe.mk(
+    1859910466990425, 932731440258426, 1072319116312658, 1815898335770999, 633789495995903
+  );
+  let a = f25519.mul(f25519.sub(p.y, p.x), f25519.sub(q.y, q.x));
+  let b = f25519.mul(f25519.add(p.y, p.x), f25519.add(q.y, q.x));
+  let c = f25519.mul(f25519.mul(p.t, k), q.t);
+  let d = f25519.mul(p.z, q.z);
+  let d = f25519.add(d, d);
+  let e = f25519.sub(b, a);
+  let f = f25519.sub(d, c);
+  let g = f25519.add(d, c);
+  let h = f25519.add(b, a);
+  ed25519.Point.mk(f25519.mul(e, f), f25519.mul(g, h), f25519.mul(f, g), f25519.mul(e, h))
+}
+
+fn ed25519.double(p: ed25519.Point) -> ed25519.Point {
+  let a = f25519.square(p.x);
+  let b = f25519.square(p.y);
+  let c = f25519.square(p.z);
+  let h = f25519.add(a, b);
+  // Parts up to 2^53 and a little, which `mul` takes: they may have up to 2^54.
+  let e = f25519.sub(h, f25519.square(f25519.add(p.x, p.y)));
+  let g = f25519.sub(a, b);
+  let f = f25519.add(f25519.add(c, c), g);
+  ed25519.Point.mk(f25519.mul(e, f), f25519.mul(g, h), f25519.mul(f, g), f25519.mul(e, h))
+}
+
+fn ed25519.minus(p: ed25519.Point) -> ed25519.Point {
+  let zero = f25519.Fe.mk(0, 0, 0, 0, 0);
+  let one = f25519.Fe.mk(1, 0, 0, 0, 0);
+  ed25519.Point.mk(
+    f25519.mul(f25519.sub(zero, p.x), one), p.y, p.z, f25519.mul(f25519.sub(zero, p.t), one)
+  )
+}
+
+// ----- Tables -----
+
+// A table has sixteen points, 20 numbers each.
+
+fn ed25519.put(t: Array(i64, 320), at: i64, x: f25519.Fe) -> Array(i64, 320)
+  where 0 <= at, at <= 315 {
+  let t = Array.set(t, at, x.a);
+  let t = Array.set(t, at + 1, x.b);
+  let t = Array.set(t, at + 2, x.c);
+  let t = Array.set(t, at + 3, x.d);
+  Array.set(t, at + 4, x.e)
+}
+
+// 0 to 15 times `p`.
+proc ed25519.table(p: ed25519.Point) -> Array(i64, 320) {
+  loop (
+    i: i64 = 0, q: ed25519.Point = ed25519.neutral(), t: Array(i64, 320) = Array.new(320, 0)
+  ) -> Array(i64, 320) where 0 <= i {
+    if i < 16 {
+      let at = 20 * i;
+      let t = ed25519.put(ed25519.put(t, at, q.x), at + 5, q.y);
+      let t = ed25519.put(ed25519.put(t, at + 10, q.z), at + 15, q.t);
+      continue(i + 1, ed25519.add(q, p), t)
+    } else {
+      break(t)
+    }
+  }
+}
+
+// The five numbers at `at` in the row `j` of the table. Every row is read.
+proc ed25519.choose(ref t: Array(i64, 320), j: i64, at: i64) -> f25519.Fe where 0 <= at, at <= 15 {
+  loop (i: i64 = 0, x: f25519.Fe = f25519.Fe.mk(0, 0, 0, 0, 0)) -> f25519.Fe where 0 <= i {
+    if i < 16 {
+      let mask = ct.same(i, j);
+      let k = 20 * i + at;
+      continue(
+        i + 1,
+        f25519.Fe.mk(
+          i64.or(x.a, i64.and(mask, t[k])), i64.or(x.b, i64.and(mask, t[k + 1])),
+          i64.or(x.c, i64.and(mask, t[k + 2])), i64.or(x.d, i64.and(mask, t[k + 3])),
+          i64.or(x.e, i64.and(mask, t[k + 4]))
+        ),
+      )
+    } else {
+      break(x)
+    }
+  }
+}
+
+proc ed25519.pick(ref t: Array(i64, 320), j: i64) -> ed25519.Point {
+  let x = ed25519.choose(t, j, 0);
+  let y = ed25519.choose(t, j, 5);
+  let z = ed25519.choose(t, j, 10);
+  ed25519.Point.mk(x, y, z, ed25519.choose(t, j, 15))
+}
+
+// Four bits of the number in `k`, whose lowest byte comes first: those from `4 * i` on.
+fn ed25519.digit(ref k: Bytes(32), i: i64) -> i64 where 0 <= i, i < 64 {
+  i64.and(i64.shr_u(k[i64.shr_u(i, 1)], 4 * i64.and(i, 1)), 15)
+}
+
+fn ed25519.sixteen(p: ed25519.Point) -> ed25519.Point {
+  ed25519.double(ed25519.double(ed25519.double(ed25519.double(p))))
+}
+
+// The generator times the number in `k`. The time is always the same.
+proc ed25519.times(ref k: Bytes(32)) -> ed25519.Point {
+  let t = ed25519.table(ed25519.base());
+  let r = loop (i: i64 = 63, r: ed25519.Point = ed25519.neutral()) -> ed25519.Point where i < 64 {
+    if 0 <= i {
+      continue(i - 1, ed25519.add(ed25519.sixteen(r), ed25519.pick(t, ed25519.digit(k, i))))
+    } else {
+      break(r)
+    }
+  };
+  Array.drop(t);
+  r
+}
+
+// The generator times `a`, and `p` times `b`.
+proc ed25519.two_times(ref a: Bytes(32), ref b: Bytes(32), p: ed25519.Point) -> ed25519.Point {
+  let t = ed25519.table(ed25519.base());
+  let u = ed25519.table(p);
+  let r = loop (i: i64 = 63, r: ed25519.Point = ed25519.neutral()) -> ed25519.Point where i < 64 {
+    if 0 <= i {
+      let r = ed25519.add(ed25519.sixteen(r), ed25519.pick(t, ed25519.digit(a, i)));
+      continue(i - 1, ed25519.add(r, ed25519.pick(u, ed25519.digit(b, i))))
+    } else {
+      break(r)
+    }
+  };
+  Array.drop(t);
+  Array.drop(u);
+  r
+}
+
+// ----- Points as bytes -----
+
+// The 32 bytes of a point: y, and in the highest bit whether x is odd.
+proc ed25519.pack(p: ed25519.Point) -> Str {
+  let i = f25519.inverse(p.z);
+  let odd = i64.and(f25519.words(f25519.mul(p.x, i)).a, 1);
+  let w = f25519.words(f25519.mul(p.y, i));
+  let s = text.push_word(text.push_word(text.with_capacity(32), w.a), w.b);
+  text.push_word(text.push_word(s, w.c), i64.or(w.d, i64.shl(odd, 63)))
+}
+
+// Whether two numbers are the same modulo p; parts may have up to 2^53.
+fn ed25519.same(x: f25519.Fe, y: f25519.Fe) -> Bool {
+  let w = f25519.words(f25519.mul(f25519.sub(x, y), f25519.Fe.mk(1, 0, 0, 0, 0)));
+  i64.or(i64.or(w.a, w.b), i64.or(w.c, w.d)) == 0
+}
+
+type ed25519.Unpacked { ok(p: ed25519.Point), bad }
+
+// The point that 32 bytes stand for, if they are one, written in the only way.
+proc ed25519.unpack(ref b: Bytes(32)) -> ed25519.Unpacked {
+  let one = f25519.Fe.mk(1, 0, 0, 0, 0);
+  let d = f25519.Fe.mk(
+    929955233495203, 466365720129213, 1662059464998953, 2033849074728123, 1442794654840575
+  );
+  let y = f25519.load(b, 0);
+  let w = f25519.words(y);
+  let last = word.load(b, 24);
+  let odd = i64.shr_u(last, 63);
+  // The number is below p: then its bytes are those that it is written with.
+  let whole = w.a == word.load(b, 0) && w.b == word.load(b, 8) && w.c == word.load(b, 16)
+    && w.d == i64.and(last, 9223372036854775807);
+  // x^2 = u / v, and a root of it is u v^3 (u v^7)^((p - 5) / 8), perhaps times a root of -1.
+  let yy = f25519.square(y);
+  let u = f25519.mul(f25519.sub(yy, one), one);
+  let v = f25519.mul(f25519.add(f25519.mul(yy, d), one), one);
+  let v3 = f25519.mul(f25519.square(v), v);
+  let uv7 = f25519.mul(f25519.mul(f25519.square(v3), v), u);
+  let mk(low, all) = f25519.powers(uv7);
+  let x = f25519.mul(f25519.mul(f25519.mul(f25519.squares(all, 2), uv7), v3), u);
+  let vxx = f25519.mul(f25519.square(x), v);
+  let first = ed25519.same(vxx, u);
+  let second = ed25519.same(f25519.add(vxx, u), f25519.Fe.mk(0, 0, 0, 0, 0));
+  let root = f25519.Fe.mk(
+    1718705420411056, 234908883556509, 2233514472574048, 2117202627021982, 765476049583133
+  );
+  let x = if first { x } else { f25519.mul(x, root) };
+  let xw = f25519.words(x);
+  let none = i64.or(i64.or(xw.a, xw.b), i64.or(xw.c, xw.d)) == 0;
+  if !whole || !(first || second) || (none && odd == 1) {
+    ed25519.Unpacked.bad
+  } else {
+    let x = if i64.and(xw.a, 1) == odd {
+      x
+    } else {
+      f25519.mul(f25519.sub(f25519.Fe.mk(0, 0, 0, 0, 0), x), one)
+    };
+    ed25519.Unpacked.ok(ed25519.Point.mk(x, y, one, f25519.mul(x, y)))
+  }
+}
+
+// ----- Numbers modulo the order of the group -----
+//
+// The workspace of `std/crypto/mont.vow`: the order with its two places at 0, 2^256 as `mont.enter` makes it
+// at 15, and numbers of five parts from 20 on.
+
+fn ed25519.order() -> mont.Mod { mont.Mod.mk(0, 5, 1439961107955227) }
+
+fn ed25519.five(
+  w: Array(i64, 64), at: i64, a: i64, b: i64, c: i64, d: i64, e: i64
+) -> Array(i64, 64)
+  where 0 <= at, at <= 59 {
+  let w = Array.set(w, at, a);
+  let w = Array.set(w, at + 1, b);
+  let w = Array.set(w, at + 2, c);
+  let w = Array.set(w, at + 3, d);
+  Array.set(w, at + 4, e)
+}
+
+proc ed25519.space() -> Array(i64, 64) {
+  let w = ed25519.five(
+    Array.new(64, 0), 0, 671914833335277, 3916664325105025, 1367801, 0, 17592186044416
+  );
+  let w = ed25519.five(
+    w, 5, 2764609938444603, 3768881411696287, 1616719297148420, 1087343033131391, 10175238647962
+  );
+  ed25519.five(
+    w, 15, 2802540028589129, 3846053654655874, 4323169607501004, 2882708706677271, 10531557065481
+  )
+}
+
+// The bytes of `s` from `from` on, `len` of them, the last first.
+proc ed25519.turned(ref s: Str, from: i64, len: i64) -> Str
+  where 0 <= from, 0 <= len, len <= Str.len(s) - from {
+  let b = loop (i: i64 = 0, b: Bytes(len) = Bytes.new(len, 0)) -> Bytes(len) where 0 <= i {
+    if i < len { continue(i + 1, Bytes.set(b, len - 1 - i, s[from + i])) } else { break(b) }
+  };
+  Bytes.to_str(b)
+}
+
+// The number in the 64 bytes of `hash`, the lowest first, modulo the order and as `mont.enter` makes it, at `r`.
+proc ed25519.load_hash(w: Array(i64, 64), r: i64, ref hash: Str) -> Array(i64, 64)
+  where 20 <= r, r <= 45 {
+  if Str.len(hash) == 64 {
+    let m = ed25519.order();
+    let s = ed25519.turned(hash, 0, 64);
+    let n = Str.len(s);
+    let w = if n == 64 {
+      let w = mont.load(w, 5, r, s, 0, 32);
+      mont.load(w, 5, 50, s, 32, 32)
+    } else {
+      w
+    };
+    ct.wipe_text(s);
+    // The upper half times 2^256, and the lower half.
+    let w = mont.mul(mont.enter(w, m, r, r), m, r, r, 15);
+    let w = mont.enter(w, m, 50, 50);
+    mont.reduce(mont.add(mont.reduce(mont.reduce(w, m, r), m, 50), 5, r, r, 50), m, r)
+  } else {
+    w
+  }
+}
+
+// The number at `a`, below 2^256, as 32 bytes with the lowest first.
+proc ed25519.bytes(ref w: Array(i64, 64), a: i64) -> Bytes(32) where 0 <= a, a <= 59 {
+  let s = mont.store(w, 5, a, 32);
+  let b = if Str.len(s) == 32 {
+    let t = ed25519.turned(s, 0, 32);
+    let b = if Str.len(t) == 32 {
+      word.put_text(Bytes.new(32, 0), 0, t, 0, 32)
+    } else {
+      Bytes.new(32, 0)
+    };
+    ct.wipe_text(t);
+    b
+  } else {
+    Bytes.new(32, 0)
+  };
+  ct.wipe_text(s);
+  b
+}
+
+// ----- Keys and signatures -----
+
+type ed25519.Made : Own {
+  ok(s: Str),
+  // The secret key has not 32 bytes.
+  bad_key,
+}
+
+// The number that a secret key stands for, and the 32 bytes that make each signature another one.
+type ed25519.Secret : Own { mk(a: Bytes(32), prefix: Str) }
+
+proc ed25519.secret(ref seed: Str) -> ed25519.Secret {
+  let h = sha2.of(512, seed);
+  let a = if Str.len(h) == 64 {
+    word.put_text(Bytes.new(32, 0), 0, h, 0, 32)
+  } else {
+    Bytes.new(32, 0)
+  };
+  let low = i64.and(a[0], 248);
+  let high = i64.or(i64.and(a[31], 63), 64);
+  let a = Bytes.set(Bytes.set(a, 0, low), 31, high);
+  let prefix = text.slice(h, 32, 64);
+  ct.wipe_text(h);
+  ed25519.Secret.mk(a, prefix)
+}
+
+// The public key that belongs to a secret one.
+proc ed25519.public(ref seed: Str) -> ed25519.Made {
+  if Str.len(seed) == 32 {
+    let mk(a, prefix) = ed25519.secret(seed);
+    ct.wipe_text(prefix);
+    let s = ed25519.pack(ed25519.times(a));
+    ct.wipe(a);
+    ed25519.Made.ok(s)
+  } else {
+    ed25519.Made.bad_key
+  }
+}
+
+// The signature of `message`. (The public key is part of what is hashed, and is computed here: with one that is
+// given and wrong, two signatures would give the secret away.)
+proc ed25519.sign(ref seed: Str, ref message: Str) -> ed25519.Made {
+  if Str.len(seed) == 32 {
+    let mk(a, prefix) = ed25519.secret(seed);
+    let public = ed25519.pack(ed25519.times(a));
+    let m = ed25519.order();
+    let hash = sha2.finish(sha2.add(sha2.add(sha2.new(512), prefix), message));
+    ct.wipe_text(prefix);
+    // r at 20.
+    let w = ed25519.load_hash(ed25519.space(), 20, hash);
+    ct.wipe_text(hash);
+    let w = mont.leave(w, m, 20, 20, 50);
+    let r = ed25519.bytes(w, 20);
+    let first = ed25519.pack(ed25519.times(r));
+    ct.wipe(r);
+    let hash = sha2.finish(sha2.add(sha2.add(sha2.add(sha2.new(512), first), public), message));
+    Str.drop(public);
+    let w = ed25519.load_hash(w, 25, hash);
+    Str.drop(hash);
+    // The secret number at 30; then r plus the hash times it.
+    let s = Bytes.to_str(a);
+    let t = ed25519.turned(s, 0, Str.len(s));
+    ct.wipe_text(s);
+    let w = mont.load(w, 5, 30, t, 0, Str.len(t));
+    ct.wipe_text(t);
+    let w = mont.reduce(mont.mul(w, m, 30, 25, 30), m, 30);
+    let w = mont.reduce(mont.add(w, 5, 30, 30, 20), m, 30);
+    let s = ed25519.bytes(w, 30);
+    ct.wipe_words(w);
+    let s = Bytes.to_str(s);
+    let r = Str.concat(first, s);
+    Str.drop(s);
+    ed25519.Made.ok(r)
+  } else {
+    ed25519.Made.bad_key
+  }
+}
+
+// Whether `sig` is a signature of `message` by the owner of the public key.
+proc ed25519.verify(ref public: Str, ref message: Str, ref sig: Str) -> Bool {
+  if Str.len(public) == 32 && Str.len(sig) == 64 {
+    let b = word.put_text(Bytes.new(32, 0), 0, public, 0, 32);
+    let p = ed25519.unpack(b);
+    Bytes.drop(b);
+    match p {
+      bad => false,
+      ok(p) => {
+        let m = ed25519.order();
+        let first = text.slice(sig, 0, 32);
+        let hash = sha2.finish(sha2.add(sha2.add(sha2.add(sha2.new(512), first), public), message));
+        let t = ed25519.turned(sig, 32, 32);
+        let w = mont.load(ed25519.space(), 5, 20, t, 0, Str.len(t));
+        Str.drop(t);
+        // The number has to be below the order: otherwise there would be a second signature.
+        let whole = mont.below(w, 5, 20, 0) == -1;
+        let w = mont.leave(ed25519.load_hash(w, 25, hash), m, 25, 25, 50);
+        Str.drop(hash);
+        let s = ed25519.bytes(w, 20);
+        let h = ed25519.bytes(w, 25);
+        Array.drop(w);
+        let r = ed25519.pack(ed25519.two_times(s, h, ed25519.minus(p)));
+        Bytes.drop(s);
+        Bytes.drop(h);
+        let good = whole && Str.eq(r, first);
+        Str.drop(r);
+        Str.drop(first);
+        good
+      },
+    }
+  } else {
+    false
+  }
+}

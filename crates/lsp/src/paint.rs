@@ -88,7 +88,8 @@ pub fn words(view: &View) -> Vec<Word> {
                 Kind::Keyword
             }
             Tok::Ident(w)
-                if ["needs", "provide", "for", "in", "self", "law", "by", "derive"].contains(&&**w) && names.words.contains(&at) =>
+                if ["needs", "provide", "for", "in", "self", "law", "by", "derive", "ends", "forever"].contains(&&**w)
+                    && names.words.contains(&at) =>
             {
                 Kind::Keyword
             }
@@ -133,7 +134,7 @@ pub fn words(view: &View) -> Vec<Word> {
                 out.push((u.parts[last].clone(), Kind::Constructor, false));
             }
             UseKind::Path { variable } => {
-                let whole = view.whole(view.root, &u.path, variable.is_some());
+                let whole = view.whole(view.root, &u.path, variable.map(|_| u.at().start));
                 match (whole.and_then(|t| view.site(t)), variable) {
                     (Some(s), _) => {
                         let owner = if s.kind == SiteKind::Constructor { Kind::Type } else { Kind::Module };

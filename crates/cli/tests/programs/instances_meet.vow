@@ -1,0 +1,42 @@
+// What a function that asks for an instance can be beside: a view, a value of a constant, a group of `fn`s, a proc that ends.
+
+interface Rank(T: Own) {
+  fn le(ref a: T, ref b: T) -> Bool;
+  law total(a: T, b: T) -> le(a, b) || le(b, a);
+}
+interface Zero(T: Type) { fn is(a: T) -> Bool; }
+
+instance Rank(i64) { fn le(a, b) { a <= b } }
+instance Zero(i64) { fn is(a) { a == 0 } }
+type Small = i64 where self in 0..=9;
+instance Rank(Small) { fn le(a, b) { b <= a } }
+instance Zero(Small) { fn is(a) { a == 9 } }
+type Pair(A: Own, B: Own) : Own { p(a: A, b: B) }
+
+// A view of the larger one: the parameters for `Rank` stand between `T` and those that are lent.
+fn largest(ghost T: Own, ref a: T, ref b: T) -> ref T where T: Rank { if Rank.le(a, b) { b } else { a } }
+fn left(ghost T: Own, ref a: T, ref b: T) -> ref(a) T where T: Rank { a }
+
+// A constant is computed once. Each is that of its own instance.
+fn least(ghost T: Type, a: T, b: T) -> T where T: Rank { if Rank.le(a, b) { a } else { b } }
+const FIRST: i64 = 3;
+fn one(u: Unit) -> i64 { least(i64, FIRST, 5) }
+fn other(u: Unit) -> Small { least(Small, FIRST, 5) }
+fn one_is(u: Unit) -> one(u) == 3 { auto }
+fn other_is(u: Unit) -> other(u) == 5 { auto }
+
+rec {
+  fn even(ghost T: Type, x: T, n: i64) -> Bool where T: Zero decreases n { if n <= 0 { Zero.is(x) } else { odd(x, n - 1) } }
+  fn odd(ghost T: Type, x: T, n: i64) -> Bool where T: Zero decreases n { if n <= 0 { !Zero.is(x) } else { even(x, n - 1) } }
+}
+
+proc size(ghost T: Own, ref a: T, n: i64) -> i64 where T: Rank, 0 <= n ends by n {
+  if n == 0 { if Rank.le(a, a) { 1 } else { 0 } } else { size(a, n - 1) }
+}
+
+proc main() -> i64 ends {
+  let a = Pair.p(1, 2);
+  let p(x, y) = a;
+  print_line($"{largest(x, y)} {left(x, y)} {one(Unit.unit)} {other(Unit.unit)} {even(0, 4)} {even(Small, 9, 3)} {size(x, 3)}");
+  0
+}

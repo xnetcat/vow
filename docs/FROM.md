@@ -41,7 +41,7 @@ proc main() {
 
 | | In Rust | In Vow |
 |---|---|---|
-| Borrow | `fn f(s: &str)`, `f(&s)` | `fn f(ref s: Str)`, `f(s)`; there are no lifetimes, because a `ref` cannot be kept or returned |
+| Borrow | `fn f(s: &str)`, `f(&s)` | `fn f(ref s: Str)`, `f(s)`; there are no lifetimes: `-> ref Str` or `-> ref(s) Str` says of which arguments the result is a part |
 | Change in place | `v.push(x);` with `&mut` | `let v = vec.push(v, x);`: the function takes the value and gives it back |
 | Free | `Drop`, at the end of the scope | `Str.drop(s)`, `vec.free_all(v, Item.free)`; the compiler finds what you forget |
 | Index | `v[i]`, which panics | `v[i]`, which needs a proof of `0 <= i && i < vec.len(v)`; there is no test at run time |
@@ -62,7 +62,7 @@ proc main() {
 | Commands | `cargo test`, `cargo fmt`, `cargo add` | `vow test`, `vow fmt`, `vow add` |
 
 Missing: assignment and `let mut`, methods, iterators, `dyn Trait`, macros, `async`, `unsafe`, integers other than `i64`, calls of C from native code, a package registry (a
-dependency is a directory or a git commit). Overflow wraps around in every build. Memory leaks only through a channel or a stored function that contains itself.
+dependency is a directory or a git commit). A sum that does not fit ends the program in every build, unless `vow.pkg` says `overflow prove` or `overflow wrap`. Memory leaks only through a channel or a stored function that contains itself.
 
 ## Python
 
@@ -125,6 +125,7 @@ compiler finds what you forget.
 | Slice, map | `append(s, x)`, `m[k]` | `vec.push(s, x)`, `map.get(m, k, 0)` |
 | Loop | `for i := 0; i < n; i++` | `for i in 0..n { .. }`, or a `loop` with `i` as its variable |
 | Server | `http.ListenAndServe` | `http.serve(listener, threads, http.limits(), answer)` |
+| Parts of HTTP | `http.ServeContent`, `http.Cookie`, `mime/multipart` | `std/content.vow`, `std/cookie.vow`, `std/multipart.vow` |
 | Tests | `go test -race`, `-fuzz` | a data race does not compile; tests with parameters |
 | Tools | `go mod`, `gofmt` | `vow.pkg` with a commit for each dependency, `vow fmt` |
 
@@ -144,7 +145,7 @@ hundred thousand.
 | `NULL` | `if (!p)` | a form of the type |
 | Text | `char *` that ends with 0 | `Str`, which knows its length and may hold any byte |
 | Narrow arrays | `uint8_t b[n]`, `int32_t w[n]` | `Bytes(n)`, `I32s(n)` |
-| Overflow | undefined when signed | wraps around |
+| Overflow | undefined when signed | ends the program; `+%`, `-%`, `*%` wrap around |
 | Errors | `errno`, `strerror` | the result has the code, `io.message(code)` the words |
 | Threads | `pthread_create` | `par let`, `spawn`; a data race does not compile |
 | Vectors | `_mm256_add_epi32` | `std/simd.vow`, `std/simd32.vow`; the same on each processor |
@@ -153,7 +154,7 @@ hundred thousand.
 
 A program calls the C library and others with `extern "C"`, and `vow build --emit` makes a library for C ([FFI](FFI.md)).
 
-Missing: inline assembly, pointer arithmetic, integers other than `i64` in calculations, Windows. The compiler finds what valgrind and
+Missing: inline assembly, pointer arithmetic, integers other than `i64` in calculations, calls of C on Windows. The compiler finds what valgrind and
 the sanitizers find, except an overflow that only makes a number wrong ([Safety](../bench/safety/README.md)).
 
 ## Blood
@@ -168,7 +169,7 @@ is that Vow proves an index and a divisor where Blood traps at run time.
 | Free | by itself; `linear` types by hand | by hand; the compiler finds what you forget |
 | Variable | `n = n + 1` | `let n = n + 1;` |
 | Loop | `loop (i: u64 = 0) { if i > n { break i } continue(i + 1) }` | `loop (i: i64 = 0) -> i64 { if i > n { break(i) } else { continue(i + 1) } }` |
-| Overflow | traps, unless `@overflow(wrap)` | wraps around |
+| Overflow | traps, unless `@overflow(wrap)` | ends the program, unless proved to fit; `+%`, `-%`, `*%` wrap around |
 | Refined type | `type Percent = u64 where self <= 100`, which traps | `type Percent { percent(n: i64) where 0 <= n && n <= 100 }`, which is proved |
 | Errors | `fails { E }`, `fail`, `catch`, `??` | forms of the result type, `?`, `option.or(x, other)` |
 | Services | `needs { std.sys.Clock }`, `provide { std.sys.Clock.Fixed }` | `needs time.Clock`, `provide time.Clock = fake.clock(c) { .. }` |

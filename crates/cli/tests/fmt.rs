@@ -187,6 +187,10 @@ fn the_layout() {
             "rec {\n// one\n\nproc a() -> i64 { 1 } // two\n\n\n\n// three\nproc b() -> i64 { let x = a(); x }\n// four\n} // five",
             "rec {\n  // one\n\n  proc a() -> i64 { 1 } // two\n\n  // three\n  proc b() -> i64 {\n    let x = a();\n    x\n  }\n  // four\n} // five\n",
         ),
+        (
+            "rec{fn a(n:i64)->i64 decreases   n{b(n)}export fn b(n:i64)->i64 decreases 2*n{a(n)}}",
+            "rec {\n  fn a(n: i64) -> i64 decreases n { b(n) }\n  export fn b(n: i64) -> i64 decreases 2 * n { a(n) }\n}\n",
+        ),
         ("proc f(rec:i64)->i64{match rec{0=>1,_=>rec}}", "proc f(rec: i64) -> i64 {\n  match rec {\n    0 => 1,\n    _ => rec,\n  }\n}\n"),
         (
             "type T{a}bench   \"x  y\"{f(1)}  bench \"z\" { // one\nlet bench=1;bench }proc f(bench:i64)->i64{bench}",
@@ -328,6 +332,8 @@ fn the_layout_of_short_forms() {
         ("type T{a(n:i64)where 0<=n,b where ok:1<2,c}", "type T { a(n: i64) where 0 <= n, b where ok: 1 < 2, c }\n".to_string()),
         ("proc p(f:proc(i:i64)where 0<=i){f(1,auto)}", "proc p(f: proc(i: i64) where 0 <= i) { f(1, auto) }\n".to_string()),
         ("proc main(){}", "proc main() {}\n".to_string()),
+        ("fn f(ref a:Str,ref b:Str)->ref(a,b)Str{a}", "fn f(ref a: Str, ref b: Str) -> ref(a, b) Str { a }\n".to_string()),
+        ("fn f(ref a:Str)->ref Str where 0<1{match ref(a){b=>b}}", "fn f(ref a: Str) -> ref Str where 0 < 1 { match ref (a) { b => b } }\n".to_string()),
         // `for`, `in`, `with { .. }` and refinements.
         ("proc f(){for i in 0 .. n{print(i)}for x in v{g(x)}print(1)}", "proc f() {\n  for i in 0..n { print(i) }\n  for x in v { g(x) }\n  print(1)\n}\n".to_string()),
         ("proc f()->i64{for i in a+1..=b with s:i64=0 where 0<=s,s<9{s}}", "proc f() -> i64 { for i in a + 1..=b with s: i64 = 0 where 0 <= s, s < 9 { s } }\n".to_string()),

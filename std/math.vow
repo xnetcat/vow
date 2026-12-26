@@ -89,7 +89,7 @@ fn math.joined(x: math.Two) -> f64 {
 fn math.with_sign(x: f64, sign: f64) -> f64 { if f64.to_bits(sign) < 0 { f64.neg(x) } else { x } }
 
 // 2^k for `k` in -1022..1023.
-fn math.power_of_two(k: i64) -> f64 { f64.from_bits(i64.shl(k + 1023, 52)) }
+fn math.power_of_two(k: i64) -> f64 { f64.from_bits(i64.shl(k +% 1023, 52)) }
 
 // `y * 2^k`, rounded once, for `k` in -1140..1024 and |y| in 2^-10..2^53.
 fn math.scale(y: f64, k: i64) -> f64 {
@@ -136,7 +136,7 @@ fn math.exp_scaled(x: f64, t: f64) -> math.Scaled {
   let a = x -. k *. 0.6931471805598903;
   let b = k *. 5.497923018708371e-14 -. t;
   let r = a -. b;
-  math.exp_near(r, a -. r -. b, f64.to_bits(n) - 4843621399236968448)
+  math.exp_near(r, a -. r -. b, f64.to_bits(n) -% 4843621399236968448)
 }
 
 // The value, rounded once.
@@ -175,7 +175,7 @@ fn math.exp2(x: f64) -> f64 decreases 0 {
     let r = x -. (n -. 6755399441055744.0);
     let mk(p, q) = math.product(r, 0.6931471805599453);
     math.join(
-      math.exp_near(p, q +. r *. 2.3190468138462996e-17, f64.to_bits(n) - 4843621399236968448)
+      math.exp_near(p, q +. r *. 2.3190468138462996e-17, f64.to_bits(n) -% 4843621399236968448)
     )
   }
 }
@@ -210,8 +210,8 @@ fn math.split(x: f64) -> math.Split {
   // Too small a number is made normal first.
   let small = x <. 2.2250738585072014e-308;
   let bits = f64.to_bits(if small { x *. 18014398509481984.0 } else { x });
-  let k = i64.shr_s(bits - 4604544271217802189, 52);
-  math.Split.mk(f64.from_bits(bits - i64.shl(k, 52)), if small { k - 54 } else { k })
+  let k = i64.shr_s(bits -% 4604544271217802189, 52);
+  math.Split.mk(f64.from_bits(bits -% i64.shl(k, 52)), if small { k - 54 } else { k })
 }
 
 // What a logarithm is where it is no number of the usual kind: `x` is 0, negative,
@@ -539,10 +539,10 @@ fn math.reduce_large(x: f64) -> math.Angle {
   let sh = i64.and(at, 63);
   let g2 = math.digits(i + 2, sh);
   let g1 = math.digits(i + 1, sh);
-  let w2 = m * g2;
-  let y1 = m * g1;
-  let w1 = y1 + float.high(m, g2);
-  let w0 = m * math.digits(i, sh) + float.high(m, g1) + float.carry(w1, y1);
+  let w2 = m *% g2;
+  let y1 = m *% g1;
+  let w1 = y1 +% float.high(m, g2);
+  let w0 = m *% math.digits(i, sh) +% float.high(m, g1) +% float.carry(w1, y1);
   // Two bits for the quarter, and the fraction as a number with a sign.
   let f0 = i64.or(i64.shl(w0, 2), i64.shr_u(w1, 62));
   let f1 = i64.or(i64.shl(w1, 2), i64.shr_u(w2, 62));

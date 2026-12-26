@@ -46,10 +46,10 @@ fn talk(parts: &str, seed: u64, step: usize, size: usize) {
     }
     cmd.arg(root().join("crates/cli/tests/tls/talk.mjs")).arg(exe).arg(&dir.0).args([seed.to_string(), step.to_string()]);
     cmd.env("PARTS", parts).env("SIZE", size.to_string());
-    // The script has a time limit for all that it starts.
-    let ran = cmd.output().expect("node");
-    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-    assert!(ran.status.success(), "{parts}: {}{}", text(&ran.stdout), text(&ran.stderr));
+    // The attacks are thousands of connections.
+    let ran = node(&mut cmd, if parts == "web" { 120 } else { 240 });
+    assert!(ran.status == Some(0), "{parts}: {}{}", ran.lossy(), String::from_utf8_lossy(&ran.stderr));
+    eprint!("{}", ran.lossy());
 }
 
 #[test]
@@ -63,8 +63,29 @@ fn certificates_that_are_wrong() {
 }
 
 #[test]
-fn changed_messages_and_bytes() {
-    talk("memory,attacks", 1, 29, 1);
+fn changed_messages() {
+    talk("memory", 1, 29, 1);
+}
+
+#[test]
+fn changed_bytes() {
+    talk("attacks", 1, 29, 1);
+}
+
+#[test]
+fn sessions_that_go_on() {
+    talk("sessions", 1, 1, 1);
+}
+
+/// Also with the first messages cut at every seventh place.
+#[test]
+fn key_exchange_with_ml_kem() {
+    talk("hybrid", 1, 7, 1);
+}
+
+#[test]
+fn certificates_of_clients_and_answers_about_certificates() {
+    talk("clients,answers", 1, 1, 1);
 }
 
 #[test]

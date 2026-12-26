@@ -48,7 +48,7 @@ proc well_made(ref m: ordmap.Map(i64, i64, up)) -> Bool {
 type Acc { acc(last: i64, sum: i64, n: i64, ok: Bool) }
 
 fn follow(a: Acc, k: i64, v: i64) -> Acc {
-  Acc.acc(k, a.sum * 31 + k * 7 + v, a.n + 1, a.ok && a.last < k)
+  Acc.acc(k, a.sum *% 31 +% k * 7 +% v, a.n + 1, a.ok && a.last < k)
 }
 
 // What `follow` gives for the keys from `lo` to `hi` of the array.

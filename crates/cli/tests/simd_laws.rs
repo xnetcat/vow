@@ -184,8 +184,8 @@ fn opened(mut t: &TermRef) -> &TermRef {
 
 const VALUES: &str = r#"
 fn mix(n: i64) -> i64 {
-  let a = i64.xor(n, i64.shr_u(n, 30)) * -4658895280553007687;
-  let b = i64.xor(a, i64.shr_u(a, 27)) * -7723592293110705685;
+  let a = i64.xor(n, i64.shr_u(n, 30)) *% -4658895280553007687;
+  let b = i64.xor(a, i64.shr_u(a, 27)) *% -7723592293110705685;
   i64.xor(b, i64.shr_u(b, 31))
 }
 
@@ -194,7 +194,7 @@ fn edge(n: i64) -> i64 {
   let h = mix(n);
   let one = i64.shl(1, i64.and(i64.shr_u(h, 8), 63));
   let k = i64.and(h, 7);
-  if k == 0 { one } else if k == 1 { one - 1 } else if k == 2 { -one } else if k == 3 { one + 1 }
+  if k == 0 { one } else if k == 1 { one -% 1 } else if k == 2 { 0 -% one } else if k == 3 { one +% 1 }
   else if k == 4 { i64.and(i64.shr_u(h, 8), 31) } else if k == 5 { -i64.and(i64.shr_u(h, 8), 1) } else { mix(h) }
 }
 
@@ -372,6 +372,8 @@ fn wrong(table: &str, kinds: &[&str], only: &str, modes: &[Mode]) -> (Vec<String
         tried += 1;
     }
     write!(program, "proc main() {{\n{main}  print_line({tried})\n}}\n").unwrap();
+    // In a law `+` wraps around, and here it is computed.
+    std::fs::write(dir.path("vow.pkg"), "package laws\nversion 0.1.0\noverflow wrap\n").expect("write");
     let file = dir.path("program.vow");
     std::fs::write(&file, &program).expect("write");
     if let Some(keep) = std::env::var_os("KEEP_SIMD_LAWS") {

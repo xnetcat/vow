@@ -37,6 +37,17 @@ proc test.is_local() -> Bool {
   if outside { false } else { inside }
 }
 
+// What Windows takes for something else than a name in the directory is refused everywhere.
+proc test.is_local_on_windows() -> Bool {
+  let inside = local("12:30/log") && local("ab:c") && local("a/b:c") && local("é:/x") && local("[:/x")
+    && local("@:x") && local("`:x") && local("{:x") && local("..:/a") && local("a/C:") && local(":a");
+  let outside = local("..\\a") || local("a\\b") || local("\\a") || local("a\\") || local("\\")
+    || local("\\\\server\\share") || local("\\\\?\\C:\\x") || local("sub/..\\..\\a")
+    || local("..\\../a") || local("C:/x") || local("C:x") || local("c:") || local("z:/") || local("A:")
+    || local("./C:/x") || local("a/../C:/x") || local(".//z:x") || local("a/../b/.././Z:");
+  !outside && inside
+}
+
 proc test.parts() -> Bool {
   gives(path.name("/a/b/c.txt"), "c.txt") && gives(path.name("a/b//"), "b")
     && gives(path.name("/"), "") && gives(path.name(""), "")

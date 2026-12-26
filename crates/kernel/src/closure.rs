@@ -251,7 +251,7 @@ impl<'c, 'g> Closure<'c, 'g> {
     }
 
     /// The nodes that are equal to `a`.
-    pub fn class(&self, a: usize) -> impl Iterator<Item = usize> + '_ {
+    pub fn class(&self, a: usize) -> impl Iterator<Item = usize> + use<'_, 'c, 'g> {
         let r = self.rep[a];
         (0..self.nodes.len()).filter(move |i| self.rep[*i] == r)
     }

@@ -398,3 +398,57 @@ fn copyable_types_have_no_such_field() {
         rejects(&format!("{TYPES}{src}"), "E3005");
     }
 }
+
+/// The code that loads a value looks for its constructor in a tree: 1,200 constructors in one chain of comparisons
+/// nested deeper than the backends allow.
+#[test]
+fn values_with_many_constructors_are_loaded() {
+    // `c0`, `c1(..)`, .. with numbers and strings, and the same in a tree of comparisons.
+    fn pick(from: i64, to: i64) -> String {
+        if to - from == 1 {
+            return match from % 3 {
+                0 => format!("Many.c{from}"),
+                1 => format!("Many.c{from}(n * 2)"),
+                _ => format!("Many.c{from}(\"x\", n * 3)"),
+            };
+        }
+        let middle = (from + to) / 2;
+        format!("if n < {middle} {{ {} }} else {{ {} }}", pick(from, middle), pick(middle, to))
+    }
+    for count in [2, 3, 16, 17, 32, 33, 49, 1200] {
+        let of = |f: &dyn Fn(i64) -> String| (0..count).map(f).collect::<String>();
+        let list = of(&|k| [format!("c{k}, "), format!("c{k}(a: i64), "), format!("c{k}(s: Str, a: i64), ")][(k % 3) as usize].clone());
+        let values = of(&|k| {
+            [format!("c{k} => {k}, "), format!("c{k}(a) => a + {k}, "), format!("c{k}(s, a) => a + Str.len(s) + {k}, ")][(k % 3) as usize]
+                .clone()
+        });
+        let frees = of(&|k| {
+            [format!("c{k} => Unit.unit, "), format!("c{k}(_) => Unit.unit, "), format!("c{k}(s, _) => Str.drop(s), ")][(k % 3) as usize]
+                .clone()
+        });
+        let out = run_with(
+            &["std/vec.vow"],
+            &format!(
+                "type Many : Own {{ {list} }}
+fn many(n: i64) -> Many {{ {} }}
+fn value(ref x: Many) -> i64 {{ match x {{ {values} }} }}
+fn free(x: Many) -> Unit {{ match x {{ {frees} }} }}
+proc main() -> i64 {{
+  let start: vec.Vec(Many) = vec.new();
+  let v = for n in 0..{count} with v: vec.Vec(Many) = start {{ vec.push(v, many(n)) }};
+  let wrong = for n in 0..vec.len(v) with wrong: i64 = 0 {{
+let m = i64.rem(n, 3);
+    let want = n + (if m == 0 {{ 0 }} else if m == 1 {{ n * 2 }} else {{ n * 3 + 1 }});
+    if value(v[n]) == want {{ wrong }} else {{ wrong + 1 }}
+  }};
+  io.print_i64(vec.len(v));
+  io.print_i64(wrong);
+  vec.free_all(v, free);
+  0
+}}",
+                pick(0, count)
+            ),
+        );
+        assert_eq!(out, format!("{count}\n0\n"));
+    }
+}

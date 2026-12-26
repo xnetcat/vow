@@ -398,7 +398,7 @@ proc answer(ref s: site.Site, ref q: http.Request) -> http.Response {
     site.page(s, "", view, "")
   } else {
     match site.file(s, path) {
-      some(r) => r,
+      some(r) => content.fit(q, r),
       none => http.text(404, "There is nothing here."),
     }
   };

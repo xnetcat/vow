@@ -1,4 +1,4 @@
-//! Interfaces (docs/LANGUAGE.md 5.12) as a program on disk has them: between files and packages, what is
+//! Interfaces (docs/LANGUAGE.md 5.14) as a program on disk has them: between files and packages, what is
 //! said of a law that does not hold, and that an instance that changes is not remembered as it was.
 
 mod common;

@@ -208,9 +208,7 @@ fn graph.relax(
   where 0 <= i decreases vec.len(g.edges) - i {
   if i < end && i < vec.len(g.edges) {
     let e = g.edges[i];
-    // A sum that is too large for an i64 would be negative.
-    let sum = distance + e.weight;
-    let far = if sum < 0 { 9223372036854775807 } else { sum };
+    let far = std.sat_add(distance, e.weight);
     let known = s.p.distance[e.to];
     if known < 0 || far < known {
       let search(p, open) = s;

@@ -99,6 +99,9 @@ pub const PROC_WITHOUT_TYPE: &str = "E1016";
 /// In the range of ownership codes: a rule of `par let`, which only the source can show.
 pub const PAR_EARLIER_RESULT: &str = "E2531";
 
+/// In the range of the codes of views: `-> ref T` where nothing can be lent.
+pub const LENDS: &str = "E2550";
+
 /// A word in `derive (..)` that is not one of those of LANGUAGE.md 5.8, or one that comes twice.
 pub const DERIVE_WORD: &str = "E1040";
 /// A derived function needs a function that does not exist or that the file does not see.
@@ -191,6 +194,11 @@ pub const INSTANCE_MEMBER: &str = "E1126";
 /// `by derive` for an interface of which nothing says how.
 pub const INSTANCE_DERIVE: &str = "E1129";
 
+/// `ends` or `forever` on a `fn`.
+pub const ENDS_ON_FN: &str = "E2704";
+/// A loop with `ends` and no measure.
+pub const ENDS_WITHOUT_MEASURE: &str = "E2705";
+
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
     (UNEXPECTED_CHAR, "a character that cannot start any token"),
@@ -244,7 +252,7 @@ pub const ALL: &[(&str, &str)] = &[
     (DERIVE_OPTION, "an option `@name` that no word of the `derive` reads, that comes twice, or with a value that it cannot have"),
     (DERIVE_MADE, "a `derive` of the program that made something it may not declare"),
     (DERIVE_CAPTURE, "a variable in what a `derive` of the program made that hides a name of the program"),
-    (GROUP_MEMBER, "a group `rec { .. }` that is empty or holds something other than procs"),
+    (GROUP_MEMBER, "a group `rec { .. }` that is empty or holds something other than only procs or only `fn`s"),
     (TEXT_BRACE, "a `}` in a text with values `$\"..\"` that ends no value"),
     (WHERE_CONDITION, "a `where` with something that is not a condition"),
     (WHERE_LIST, "a second condition after the `where` of a constructor, which would be a constructor"),
@@ -268,6 +276,7 @@ pub const ALL: &[(&str, &str)] = &[
     (NO_BOUND, "`type T = ..` without a `where`"),
     (FOR_CONTINUE, "`continue` in a `for` with more values than the loop has"),
     (FOR_OVER, "`for x in v` over a value that nothing owns"),
+    (LENDS, "`-> ref T` on what has no `ref` parameter, on an `export`, an `extern` or an operation of a service, or `ref(a)` with an `a` that is no `ref` parameter"),
     (CONST_VALUE, "a `const` with a value that is not made of literals, operators, constructors and other constants, or a list that does not fit its type"),
     (ARGUMENT_NAME, "an argument with a name that is not that of the parameter at its place"),
     (CONST_PATTERN, "the name of a constant in a pattern, which does not compare with it"),
@@ -279,4 +288,6 @@ pub const ALL: &[(&str, &str)] = &[
     (INSTANCE_TWICE, "a second instance of an interface for a type"),
     (INSTANCE_MEMBER, "an instance that lacks a function or an instance that its interface asks for, or has a member that does not fit"),
     (INSTANCE_DERIVE, "`instance .. by derive` for an interface of which nothing says how to derive it"),
+    (ENDS_ON_FN, "`ends` or `forever` on a `fn`, which always ends"),
+    (ENDS_WITHOUT_MEASURE, "a loop with `ends` that does not say by what"),
 ];

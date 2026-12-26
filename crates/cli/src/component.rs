@@ -3,7 +3,7 @@
 
 use vow_lower::component::{Wit, WitFunc, World, RANDOM};
 
-use crate::{emit, Checked, Target};
+use crate::{emit_module, Checked, Target};
 use std::collections::HashMap;
 use vow_core::Diag;
 
@@ -20,8 +20,8 @@ pub fn build(checked: &Checked, name: &str, options: &vow_backend::Options) -> R
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let (program, world) = vow_lower::lower_component(checked.checker.env(), name)?;
-    let module = emit(checked, program, Target::Component, options)?;
+    let (program, world) = vow_lower::lower_component(checked.given(), name)?;
+    let module = emit_module(checked, &program, Target::Component, options)?;
     let bytes = encode(&module, &world);
     Ok(Component { module, bytes, wit: wit(&world) })
 }

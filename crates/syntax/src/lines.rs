@@ -221,8 +221,21 @@ impl Lines {
     }
 }
 
-/// The raw string at `start`, `r`, `hashes` times `#` and a quote, and the position after it.
-pub(crate) fn raw(file: u32, src: &str, start: usize, hashes: usize, diags: &mut Vec<Diag>) -> (Tok, usize) {
+/// The raw string at `start`, `r`, `hashes` times `#` and a quote, and the position after it. `places` gets where its bytes stand, as
+/// `lexer::places` gives them.
+pub(crate) fn raw(
+    file: u32,
+    src: &str,
+    start: usize,
+    hashes: usize,
+    mut places: Option<&mut Vec<(usize, usize)>>,
+    diags: &mut Vec<Diag>,
+) -> (Tok, usize) {
+    let mut goes_on = |len: usize, at: usize| {
+        if let Some(places) = &mut places {
+            places.push((len, at));
+        }
+    };
     let bytes = src.as_bytes();
     let quote = start + 1 + hashes;
     let mut out = Vec::new();
@@ -233,6 +246,7 @@ pub(crate) fn raw(file: u32, src: &str, start: usize, hashes: usize, diags: &mut
         };
         let (mut i, mut ok) = lines.first(file, src, diags);
         while i < lines.end {
+            goes_on(out.len(), i);
             if let Some(at) = lines.line_feed(bytes, i) {
                 if at >= lines.end {
                     break;
@@ -252,6 +266,7 @@ pub(crate) fn raw(file: u32, src: &str, start: usize, hashes: usize, diags: &mut
     match inline(&bytes[quote + 1..line], &closer, (true, false)) {
         Some(n) => {
             let end = quote + 1 + n;
+            goes_on(0, quote + 1);
             (Tok::Str(bytes[quote + 1..end].to_vec()), end + closer.len())
         }
         None => {

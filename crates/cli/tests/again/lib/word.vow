@@ -1,0 +1,14 @@
+// What `derive (word)` makes: a text about the type.
+import "std/derive.vow";
+import "num.vow";
+
+fn word.of(ref d: derive.Data) -> Str { $"{d.name} has {vec.len(d.ctors) + num.twice(1)}" }
+
+proc word.derive(ref d: derive.Data) -> derive.Made {
+  let all = word.of(d);
+  let q = derive.quote(all);
+  Str.drop(all);
+  let code = $"fn {d.name}.word() -> Str {{ {q} }}\n";
+  Str.drop(q);
+  derive.Made.made("", code)
+}

@@ -1295,7 +1295,7 @@ proc cli.ctor(
     cli.Half.fault(at, why)
   } else {
     Str.drop(why);
-    let value = if vec.len(c.fields) == 0 {
+    let value = if vec.len(c.fields) == 0 && Str.len(c.fact) == 0 {
       $"{d.name}.{c.name}"
     } else {
       $"{d.name}.{c.name}({call})"
@@ -1385,23 +1385,38 @@ proc cli.taken(ref d: derive.Data, ref c: derive.Ctor) -> Str {
   }
 }
 
+// The value for the choice `c`, tested when it has a condition.
+proc cli.chosen(ref d: derive.Data, ref c: derive.Ctor) -> Str {
+  if Str.len(c.fact) == 0 {
+    $"cli.As.ok({d.name}, {d.name}.{c.name})"
+  } else {
+    let why = derive.broken(c.fact);
+    let r = $"if {c.fact} {{ cli.As.ok({d.name}, {d.name}.{c.name}()) }} else {{ cli.As.error({d.name}, std.append(\"this does not hold: \", {why})) }}";
+    Str.drop(why);
+    r
+  }
+}
+
 // A function for a type whose values are single texts: one constructor for each.
 proc cli.choice(ref d: derive.Data) -> Str {
   let arms = for c in d.ctors with out: Str = "" {
     let name = cli.literal(cli.outer(c.attrs, c.name));
-    let out = std.append(out, $"    {name} => cli.As.ok({d.name}, {d.name}.{c.name}),\n");
+    let value = cli.chosen(d, c);
+    let out = std.append(out, $"    {name} => {value},\n");
     Str.drop(name);
     let at = derive.find_from(c.attrs, "alias", 0);
-    if at in 0..vec.len(c.attrs) {
+    let out = if at in 0..vec.len(c.attrs) {
       for a in c.attrs[at].args with out: Str = out {
         let name = derive.quote(a.name);
-        let out = std.append(out, $"    {name} => cli.As.ok({d.name}, {d.name}.{c.name}),\n");
+        let out = std.append(out, $"    {name} => {value},\n");
         Str.drop(name);
         out
       }
     } else {
       out
-    }
+    };
+    Str.drop(value);
+    out
   };
   let names = for c in d.ctors with out: Str = "" {
     if derive.has(c.attrs, "hidden") {

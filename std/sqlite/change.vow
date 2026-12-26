@@ -1,0 +1,1302 @@
+// `insert`, `update` and `delete`: rows and the entries of their indexes, the rules of a table, and foreign keys. Part of
+// std/sqlite.vow.
+
+import "std/sqlite/schema.vow";
+
+// ----- What a statement changes -----
+
+// `on conflict`: about index `index`, the number of the row for -1, or any for -2. `columns` get the values of `codes`, in which
+// slot 0 is the row that is there and slot 1 the one that was to come; without columns nothing happens.
+type sqlite.Up : Own {
+  up(
+    index: i64, columns: vec.Vec(i64), codes: vec.Vec(sqlite.Code), where_: vec.Vec(sqlite.Code),
+    nothing: Bool
+  ),
+} derive (free)
+
+// A foreign key of table `rel` that is checked when the statement is over, with the values that must be there. `child`: they are of a
+// row that refers.
+type sqlite.Owed : Own {
+  owed(rel: i64, key: i64, values: vec.Vec(sql.Value), child: Bool),
+} derive (free)
+
+// What a statement has done so far. `back`: the rows for `returning`. `drops`: the rows go with their table.
+type sqlite.Done : Own {
+  done(
+    count: i64, last: i64, back: sqlite.Held, owed: vec.Vec(sqlite.Owed), foreign: Bool, depth: i64,
+    drops: Bool
+  ),
+}
+
+proc sqlite.free_done(x: sqlite.Done) {
+  let done(count, last, back, owed, foreign, depth, drops) = x;
+  sqlite.Held.free(back);
+  vec.free_all(owed, sqlite.Owed.free)
+}
+
+fn sqlite.counted(x: sqlite.Done, by: i64) -> sqlite.Done { x with { count = x.count + by } }
+
+fn sqlite.add_owed(x: sqlite.Done, o: sqlite.Owed) -> sqlite.Done {
+  let done(count, last, back, owed, foreign, depth, drops) = x;
+  sqlite.Done.done(count, last, back, vec.push(owed, o), foreign, depth, drops)
+}
+
+fn sqlite.add_back(x: sqlite.Done, v: vec.Vec(sql.Value)) -> sqlite.Done {
+  let done(count, last, back, owed, foreign, depth, drops) = x;
+  sqlite.Done.done(count, last, sqlite.push_cells(back, v), owed, foreign, depth, drops)
+}
+
+// ----- Rows of a table -----
+//
+// A row that is changed is a list of its columns and, as the last value, its number. The column that is the number of the row has it,
+// too; in the tree it is null there.
+
+fn sqlite.row_number(ref v: vec.Vec(sql.Value)) -> i64 {
+  let n = vec.len(v);
+  if 0 < n { sqlite.int_of(v[n - 1]) } else { 0 }
+}
+
+fn sqlite.at_cell(ref v: vec.Vec(sql.Value), k: i64) -> sql.Value {
+  if k in 0..vec.len(v) { sql.Value.clone(v[k]) } else { sql.Value.null }
+}
+
+proc sqlite.put_cell(v: vec.Vec(sql.Value), k: i64, x: sql.Value) -> vec.Vec(sql.Value) {
+  if k in 0..vec.len(v) {
+    let taken(v, old) = vec.swap(v, k, x);
+    sql.Value.free(old);
+    v
+  } else {
+    sql.Value.free(x);
+    v
+  }
+}
+
+fn sqlite.clone_values(ref v: vec.Vec(sql.Value)) -> vec.Vec(sql.Value) {
+  vec.clone(v, sql.Value.clone)
+}
+
+// A frame in which slot 0 is this row; `more` is the row of slot 1, if it has cells.
+fn sqlite.row_frame(
+  cells: vec.Vec(sql.Value), more: vec.Vec(sql.Value), pure: Bool
+) -> sqlite.Frame {
+  let one = fn(n: i64) => sqlite.Slot.slot(1, 0, "", vec.new());
+  let slots = vec.push(vec.push(vec.new(sqlite.Slot), one(0)), one(1));
+  let n = vec.len(cells);
+  let m = vec.len(more);
+  let sets = vec.push(vec.new(sqlite.Held), sqlite.Held.held(n, 1, cells));
+  let sets = vec.push(sets, sqlite.Held.held(m, 1, more));
+  sqlite.Frame.frame(slots, sets, vec.new(), vec.new(), vec.new(), vec.new(), vec.new(), pure)
+}
+
+// Columns for real numbers have whole ones as such in the file.
+proc sqlite.reals(v: vec.Vec(sql.Value), ref columns: vec.Vec(sqlite.Info)) -> vec.Vec(sql.Value) {
+  loop (k: i64 = 0, v: vec.Vec(sql.Value) = v) -> vec.Vec(sql.Value) where 0 <= k {
+    if k < vec.len(columns) && k < vec.len(v) {
+      if columns[k].affinity == sqlite.Affinity.real && sqlite.is_int(v[k]) {
+        let x = sql.Value.real(sqlite.real_of(v[k]));
+        continue(k + 1, sqlite.put_cell(v, k, x))
+      } else {
+        continue(k + 1, v)
+      }
+    } else {
+      break(v)
+    }
+  }
+}
+
+// The values of the row with the number `row`, from its record.
+proc sqlite.row_of(ref db: sqlite.Db(), ref x: sqlite.Rel, ref s: Str, row: i64) -> vec.Vec(
+  sql.Value
+) {
+  let v = sqlite.values_of(db, s);
+  let v = loop (v: vec.Vec(sql.Value) = v) -> vec.Vec(sql.Value) {
+    let k = vec.len(v);
+    if k < vec.len(x.columns) {
+      let other = if k < vec.len(x.others) {
+        match x.others[k] {
+          lit(v) => sql.Value.clone(v),
+          _ => sql.Value.null,
+        }
+      } else {
+        sql.Value.null
+      };
+      continue(vec.push(v, sqlite.apply(other, x.columns[k].affinity)))
+    } else {
+      break(v)
+    }
+  };
+  let v = vec.truncate(v, vec.len(x.columns), sql.Value.free);
+  let v = sqlite.reals(v, x.columns);
+  vec.push(sqlite.put_cell(v, x.alias, sql.Value.int(row)), sql.Value.int(row))
+}
+
+// Row `row` of a table as a list of its columns and its number; empty when it is not there.
+proc sqlite.read_row(ref db: sqlite.Db(), ref x: sqlite.Rel, row: i64) -> vec.Vec(sql.Value) {
+  let hit(s, size, next) = sqlite.find_row(db, x.root, row, "");
+  let v = if size < 0 { vec.new(sql.Value) } else { sqlite.row_of(db, x, s, row) };
+  Str.drop(s);
+  v
+}
+
+// The entry that a row has in an index: `there` is false when the index is about other rows.
+type sqlite.Entry : Own { entry(there: Bool, v: vec.Vec(sql.Value)) }
+
+type sqlite.Entered : Own { entered(cells: vec.Vec(sql.Value), e: sqlite.Entry) }
+
+// The row of slot 0 of a frame that `sqlite.row_frame` made.
+proc sqlite.cells_back(f: sqlite.Frame) -> vec.Vec(sql.Value) {
+  let frame(slots, sets, hashes, each, aggs, bare, outer, pure) = f;
+  let cells = if 0 < vec.len(sets) {
+    let taken(sets, x) = vec.swap(sets, 0, sqlite.no_set());
+    vec.free_all(sets, sqlite.Held.free);
+    let held(width, count, cells) = x;
+    cells
+  } else {
+    vec.free(sets);
+    vec.new()
+  };
+  sqlite.free_frame(sqlite.Frame.frame(slots, vec.new(), hashes, each, aggs, bare, outer, pure));
+  cells
+}
+
+proc sqlite.entry_of(
+  ref w: sqlite.Work, ref i: sqlite.Index, cells: vec.Vec(sql.Value)
+) -> sqlite.Entered {
+  let row = sqlite.row_number(cells);
+  let f = sqlite.row_frame(cells, vec.new(), true);
+  let none = vec.new(sqlite.Plan);
+  let there = sqlite.holds(w, none, f, i.where_);
+  let v = if there { sqlite.eval_all(w, none, f, i.terms) } else { vec.new() };
+  vec.free(none);
+  let v = if there { vec.push(v, sql.Value.int(row)) } else { v };
+  let cells = sqlite.cells_back(f);
+  sqlite.Entered.entered(cells, sqlite.Entry.entry(there, v))
+}
+
+proc sqlite.put_index(
+  ref w: sqlite.Work, ref i: sqlite.Index, cells: vec.Vec(sql.Value)
+) -> vec.Vec(sql.Value) {
+  let entered(cells, e) = sqlite.entry_of(w, i, cells);
+  let entry(there, v) = e;
+  if there { sqlite.put_entry(w.db, i.root, v, i.orders) }
+  sqlite.free_values(v);
+  cells
+}
+
+proc sqlite.take_index(
+  ref w: sqlite.Work, ref i: sqlite.Index, cells: vec.Vec(sql.Value)
+) -> vec.Vec(sql.Value) {
+  let entered(cells, e) = sqlite.entry_of(w, i, cells);
+  let entry(there, v) = e;
+  if there {
+    if !sqlite.delete_entry(w.db, i.root, v, i.orders) && sqlite.fine(w.db) {
+      sqlite.set_fault(w.db, sql.Kind.damaged, $"the index `{i.name}` has no entry for a row")
+    }
+  }
+  sqlite.free_values(v);
+  cells
+}
+
+fn sqlite.any_null(ref v: vec.Vec(sql.Value)) -> Bool {
+  vec.fold(v, false, fn(b, ref x) => b || sql.is_null(x))
+}
+
+// The number of another row than `own` that has the same key in an index; `none` when there is none.
+proc sqlite.same_key(
+  ref db: sqlite.Db(), ref i: sqlite.Index, ref key: vec.Vec(sql.Value), own: sqlite.Limit
+) -> sqlite.Limit {
+  if sqlite.any_null(key) {
+    sqlite.Limit.none
+  } else {
+    loop (c: sqlite.Cursor = sqlite.seek_entry(db, i.root, key, i.orders, false)) -> sqlite.Limit {
+      if sqlite.is_past(c) {
+        sqlite.drop_cursor(c);
+        break(sqlite.Limit.none)
+      } else {
+        let s = sqlite.record_here(db, c, "");
+        let same = sqlite.compare_record(key, i.orders, s, 0) == 0;
+        let head = sqlite.head_of(db, vec.new(), s);
+        let row = sqlite.entry_row(s, head);
+        vec.drop(head);
+        Str.drop(s);
+        let mine = match own {
+          none => false,
+          at(n) => n == row,
+        };
+        if !same {
+          sqlite.drop_cursor(c);
+          break(sqlite.Limit.none)
+        } else if mine {
+          continue(sqlite.next(db, c))
+        } else {
+          sqlite.drop_cursor(c);
+          break(sqlite.Limit.at(row))
+        }
+      }
+    }
+  }
+}
+
+// The first row that is in the way of a new one, and the index that says so: -1 for the number of the row, -2 for none.
+type sqlite.Clashing : Own { clashing(cells: vec.Vec(sql.Value), index: i64, row: i64) }
+
+proc sqlite.clash_of(
+  ref w: sqlite.Work, ref x: sqlite.Rel, cells: vec.Vec(sql.Value), own: sqlite.Limit
+) -> sqlite.Clashing {
+  let row = sqlite.row_number(cells);
+  let mine = match own {
+    none => false,
+    at(n) => n == row,
+  };
+  let there = if mine {
+    false
+  } else {
+    let hit(s, size, next) = sqlite.find_row(w.db, x.root, row, "");
+    Str.drop(s);
+    0 <= size
+  };
+  if there {
+    sqlite.Clashing.clashing(cells, -1, row)
+  } else {
+    loop (i: i64 = 0, cells: vec.Vec(sql.Value) = cells) -> sqlite.Clashing where 0 <= i {
+      if i < vec.len(x.indexes) {
+        if x.indexes[i].unique {
+          let entered(cells, e) = sqlite.entry_of(w, x.indexes[i], cells);
+          let entry(there, v) = e;
+          let v = vec.truncate(v, vec.len(x.indexes[i].terms), sql.Value.free);
+          let other = if there {
+            sqlite.same_key(w.db, x.indexes[i], v, own)
+          } else {
+            sqlite.Limit.none
+          };
+          sqlite.free_values(v);
+          match other {
+            none => continue(i + 1, cells),
+            at(n) => break(sqlite.Clashing.clashing(cells, i, n)),
+          }
+        } else {
+          continue(i + 1, cells)
+        }
+      } else {
+        break(sqlite.Clashing.clashing(cells, -2, 0))
+      }
+    }
+  }
+}
+
+// The number of the row that is in the way of a new one in the index `index`, or with its own number for -1.
+proc sqlite.clash_in(
+  ref w: sqlite.Work, ref x: sqlite.Rel, cells: vec.Vec(sql.Value), index: i64
+) -> sqlite.Clashing {
+  if index in 0..vec.len(x.indexes) {
+    let entered(cells, e) = sqlite.entry_of(w, x.indexes[index], cells);
+    let entry(there, v) = e;
+    let v = vec.truncate(v, vec.len(x.indexes[index].terms), sql.Value.free);
+    let other = if there {
+      sqlite.same_key(w.db, x.indexes[index], v, sqlite.Limit.none)
+    } else {
+      sqlite.Limit.none
+    };
+    sqlite.free_values(v);
+    match other {
+      none => sqlite.Clashing.clashing(cells, -2, 0),
+      at(n) => sqlite.Clashing.clashing(cells, index, n),
+    }
+  } else {
+    let row = sqlite.row_number(cells);
+    let hit(s, size, next) = sqlite.find_row(w.db, x.root, row, "");
+    Str.drop(s);
+    sqlite.Clashing.clashing(cells, if 0 <= size { -1 } else { -2 }, row)
+  }
+}
+
+// What the parts `on conflict` say about a new row: the first of them whose key is there already. `index`: its place in `ups`, -1
+// for none. The other rules of the table come after these.
+proc sqlite.clash_up(
+  ref w: sqlite.Work, ref x: sqlite.Rel, cells: vec.Vec(sql.Value), ref ups: vec.Vec(sqlite.Up)
+) -> sqlite.Clashing {
+  loop (i: i64 = 0, cells: vec.Vec(sql.Value) = cells) -> sqlite.Clashing where 0 <= i {
+    if i < vec.len(ups) {
+      let clashing(cells, index, row) = if ups[i].index == -2 {
+        sqlite.clash_of(w, x, cells, sqlite.Limit.none)
+      } else {
+        sqlite.clash_in(w, x, cells, ups[i].index)
+      };
+      if index == -2 {
+        continue(i + 1, cells)
+      } else {
+        break(sqlite.Clashing.clashing(cells, i, row))
+      }
+    } else {
+      break(sqlite.Clashing.clashing(cells, -1, 0))
+    }
+  }
+}
+
+// The columns that a unique index is about, as in `users.email, users.city`.
+proc sqlite.clash_name(ref x: sqlite.Rel, index: i64) -> Str {
+  if index in 0..vec.len(x.indexes) {
+    let names = vec.fold(x.indexes[index].terms, "", fn(out, ref c) => {
+      let out = if out == "" { out } else { std.append(out, ", ") };
+      let k = match c {
+        field(slot, k, affinity, collation) => if k < 0 { x.alias } else { k },
+        _ => -1,
+      };
+      if k in 0..vec.len(x.columns) {
+        let part = $"{x.name}.{x.columns[k].name}";
+        std.append(out, part)
+      } else {
+        std.append(out, "an expression")
+      }
+    });
+    names
+  } else if x.alias in 0..vec.len(x.columns) {
+    $"{x.name}.{x.columns[x.alias].name}"
+  } else {
+    $"{x.name}.rowid"
+  }
+}
+
+// ----- The rules of a table -----
+
+type sqlite.Checked : Own { checked(cells: vec.Vec(sql.Value), good: Bool) }
+
+fn sqlite.fits_strict(ref v: sql.Value, ref kind: Str) -> Bool {
+  match v {
+    null => true,
+    int(n) => text.same_ignoring_case(kind, "int") || text.same_ignoring_case(kind, "integer")
+      || text.same_ignoring_case(kind, "any"),
+    real(x) => text.same_ignoring_case(kind, "real") || text.same_ignoring_case(kind, "any"),
+    text(s) => text.same_ignoring_case(kind, "text") || text.same_ignoring_case(kind, "any"),
+    blob(s) => text.same_ignoring_case(kind, "blob") || text.same_ignoring_case(kind, "any"),
+  }
+}
+
+// What column `k` is when nobody says.
+proc sqlite.default_of(ref w: sqlite.Work, ref x: sqlite.Rel, k: i64) -> sql.Value {
+  if k in 0..vec.len(x.others) {
+    let none = vec.new(sqlite.Plan);
+    let f = sqlite.new_frame(0, vec.new());
+    let v = sqlite.eval(w, none, f, x.others[k]);
+    sqlite.free_frame(f);
+    vec.free(none);
+    v
+  } else {
+    sql.Value.null
+  }
+}
+
+// Gives the values the affinities of their columns, and asks `not null` and `check`. With `ignore` a row that breaks a rule is left
+// out without an error; with `replace` a null becomes what the column is when nobody says.
+proc sqlite.checked(
+  ref w: sqlite.Work, ref x: sqlite.Rel, cells: vec.Vec(sql.Value), clash: sqlite.Clash
+) -> sqlite.Checked {
+  let checked(cells, good) = loop (
+    k: i64 = 0, cells: vec.Vec(sql.Value) = cells, good: Bool = true
+  ) -> sqlite.Checked where 0 <= k {
+    if k < vec.len(x.columns) && k < vec.len(cells) {
+      let any = x.strict && k < vec.len(x.kinds)
+        && (if k < vec.len(x.kinds) { text.same_ignoring_case(x.kinds[k], "any") } else { false });
+      let taken(cells, v) = vec.swap(cells, k, sql.Value.null);
+      let v = if any { v } else { sqlite.apply(v, x.columns[k].affinity) };
+      let must = if k < vec.len(x.not_null) { x.not_null[k] } else { false };
+      let v = if must && k != x.alias && sql.is_null(v) && clash == sqlite.Clash.replace
+        && k < vec.len(x.others) {
+        sql.Value.free(v);
+        sqlite.apply(sqlite.default_of(w, x, k), x.columns[k].affinity)
+      } else {
+        v
+      };
+      let null = must && k != x.alias && sql.is_null(v);
+      let odd = x.strict
+        && (if k < vec.len(x.kinds) { !sqlite.fits_strict(v, x.kinds[k]) } else { false });
+      if null && clash != sqlite.Clash.ignore {
+        sqlite.set_fault(w.db, sql.Kind.constraint, $"{x.name}.{x.columns[k].name} cannot be null")
+      } else if odd {
+        let is = sqlite.type_of(v);
+        sqlite.set_fault(
+          w.db, sql.Kind.mismatch,
+          $"{x.name}.{x.columns[k].name} is no column for values of type {is}"
+        );
+        Str.drop(is)
+      }
+      continue(k + 1, sqlite.put_cell(cells, k, v), good && !null && !odd)
+    } else {
+      break(sqlite.Checked.checked(cells, good))
+    }
+  };
+  if good && 0 < vec.len(x.checks) {
+    let f = sqlite.row_frame(cells, vec.new(), true);
+    let none = vec.new(sqlite.Plan);
+    let bad = loop (i: i64 = 0) -> i64 where 0 <= i {
+      if i < vec.len(x.checks) {
+        // Null is no reason to refuse a row.
+        if sqlite.asked(w, none, f, x.checks[i]) == 0 { break(i) } else { continue(i + 1) }
+      } else {
+        break(-1)
+      }
+    };
+    vec.free(none);
+    if 0 <= bad && clash != sqlite.Clash.ignore {
+      sqlite.set_fault(
+        w.db, sql.Kind.constraint, $"a row of `{x.name}` breaks check number {bad + 1} of the table"
+      )
+    }
+    sqlite.Checked.checked(sqlite.cells_back(f), bad < 0)
+  } else {
+    sqlite.Checked.checked(cells, good)
+  }
+}
+
+// ----- Foreign keys -----
+
+fn sqlite.plain_terms(ref x: sqlite.Index) -> vec.Vec(i64) {
+  vec.fold(
+    x.terms, vec.new(i64), fn(v, ref c) => vec.push(
+      v, match c {
+        field(slot, k, affinity, collation) => k,
+        _ => -2,
+      },
+    ),
+  )
+}
+
+// The columns that a foreign key says it is about, -1 for one that is not there: those it names, or the primary key.
+proc sqlite.named_columns(ref far: sqlite.Rel, ref f: sqlite.Foreign) -> vec.Vec(i64) {
+  if vec.len(f.to) != 0 {
+    vec.fold(f.to, vec.new(i64), fn(v, ref c) => vec.push(v, sqlite.column_from(far.columns, c, 0)))
+  } else if 0 <= far.alias {
+    vec.push(vec.new(i64), far.alias)
+  } else {
+    loop (i: i64 = 0) -> vec.Vec(i64) where 0 <= i {
+      if i < vec.len(far.indexes) {
+        if far.indexes[i].primary {
+          break(sqlite.plain_terms(far.indexes[i]))
+        } else {
+          continue(i + 1)
+        }
+      } else {
+        break(vec.new(i64))
+      }
+    }
+  }
+}
+
+fn sqlite.info_affinity(ref x: sqlite.Rel, k: i64) -> sqlite.Affinity {
+  if k in 0..vec.len(x.columns) { x.columns[k].affinity } else { sqlite.Affinity.none }
+}
+
+fn sqlite.info_collation(ref x: sqlite.Rel, k: i64) -> sqlite.Collation {
+  if k in 0..vec.len(x.columns) { x.columns[k].collation } else { sqlite.Collation.binary }
+}
+
+// Whether no two rows can have the same values in these columns: they are the number of the row, or a unique index has just them,
+// for every row and compared as the columns are.
+proc sqlite.is_key(ref far: sqlite.Rel, ref columns: vec.Vec(i64)) -> Bool {
+  if vec.len(columns) == 1 && vec.fold(columns, true, fn(b, k) => b && 0 <= k && k == far.alias) {
+    true
+  } else {
+    loop (i: i64 = 0) -> Bool where 0 <= i {
+      if i < vec.len(far.indexes) {
+        let x = far.indexes[i].unique && vec.len(far.indexes[i].where_) == 0
+          && vec.len(far.indexes[i].terms) == vec.len(columns);
+        let same = if x {
+          let terms = sqlite.plain_terms(far.indexes[i]);
+          let same = for j in 0..vec.len(terms) with same: Bool = true {
+            let k = terms[j];
+            let there = 0 <= k && k != far.alias
+              && vec.fold(columns, false, fn(b, c) => b || c == k);
+            same && there
+              && sqlite.order_at(far.indexes[i].orders, j).collation
+                == sqlite.info_collation(far, k)
+          };
+          vec.drop(terms);
+          same
+        } else {
+          false
+        };
+        if same { break(true) } else { continue(i + 1) }
+      } else {
+        break(false)
+      }
+    }
+  }
+}
+
+// The columns of the table that a foreign key is about; empty when they are no key of it, and then nothing can refer to it.
+proc sqlite.far_columns(ref far: sqlite.Rel, ref f: sqlite.Foreign) -> vec.Vec(i64) {
+  let v = sqlite.named_columns(far, f);
+  if vec.len(v) == vec.len(f.columns) && 0 < vec.len(v) && sqlite.is_key(far, v) {
+    v
+  } else {
+    vec.truncate(v, 0, fn(k) => Unit.unit)
+  }
+}
+
+// The error for a foreign key of `x` about columns that are no key of `far`.
+proc sqlite.set_no_key(ref w: sqlite.Work, ref x: sqlite.Rel, ref far: sqlite.Rel) {
+  sqlite.set_fault(
+    w.db, sql.Kind.wrong,
+    $"a foreign key of `{x.name}` is about columns that `{far.name}` has no key for"
+  )
+}
+
+// How a cell is compared with a value of the other side of a foreign key. A row refers to another one when its cells, made what they
+// would be in the columns there (`to`), are the same by the collation of those columns. `plain`: the cells are so already.
+type sqlite.Match { match_(by: sqlite.Collation, to: sqlite.Affinity, plain: Bool) }
+
+fn sqlite.same_match(by: sqlite.Collation) -> sqlite.Match {
+  sqlite.Match.match_(by, sqlite.Affinity.none, true)
+}
+
+// The values and how they are compared.
+type sqlite.Search : Own { search(values: vec.Vec(sql.Value), how: vec.Vec(sqlite.Match)) }
+
+proc sqlite.free_search(x: sqlite.Search) {
+  let search(values, how) = x;
+  sqlite.free_values(values);
+  vec.drop(how)
+}
+
+// What a value becomes when it is looked for in this column. For one of real numbers it stays a whole number if it is one: a large one
+// is not the real number next to it.
+fn sqlite.key_affinity(ref x: sqlite.Rel, k: i64) -> sqlite.Affinity {
+  let a = sqlite.info_affinity(x, k);
+  if a == sqlite.Affinity.real { sqlite.Affinity.numeric } else { a }
+}
+
+// The values of a row of the table that refers, for a search in `columns` of the other one: they become what they would be there.
+proc sqlite.search_far(
+  ref values: vec.Vec(sql.Value), ref far: sqlite.Rel, ref columns: vec.Vec(i64)
+) -> sqlite.Search {
+  for i in 0..vec.len(columns) with x: sqlite.Search = sqlite.Search.search(vec.new(), vec.new()) {
+    let search(v, how) = x;
+    let value = sqlite.apply(sqlite.at_cell(values, i), sqlite.key_affinity(far, columns[i]));
+    let by = sqlite.info_collation(far, columns[i]);
+    sqlite.Search.search(vec.push(v, value), vec.push(how, sqlite.same_match(by)))
+  }
+}
+
+// The values of a row that is referred to, for a search in the columns `own` of the table that refers.
+proc sqlite.search_near(
+  ref values: vec.Vec(sql.Value), ref far: sqlite.Rel, ref columns: vec.Vec(i64),
+  ref near: sqlite.Rel, ref own: vec.Vec(i64)
+) -> sqlite.Search {
+  for i in 0..vec.len(own) with x: sqlite.Search = sqlite.Search.search(vec.new(), vec.new()) {
+    let search(v, how) = x;
+    let k = if i in 0..vec.len(columns) { columns[i] } else { -1 };
+    let here = sqlite.info_affinity(near, own[i]);
+    let there = sqlite.key_affinity(far, k);
+    let plain = there == sqlite.Affinity.none || there == sqlite.Affinity.blob || there == here
+      || sqlite.is_numeric(there) && sqlite.is_numeric(here);
+    let m = sqlite.Match.match_(sqlite.info_collation(far, k), there, plain);
+    sqlite.Search.search(vec.push(v, sqlite.at_cell(values, i)), vec.push(how, m))
+  }
+}
+
+// The values themselves.
+proc sqlite.search_same(ref values: vec.Vec(sql.Value)) -> sqlite.Search {
+  let how = vec.fold(
+    values, vec.new(sqlite.Match),
+    fn(v, ref x) => vec.push(v, sqlite.same_match(sqlite.Collation.binary))
+  );
+  sqlite.Search.search(sqlite.clone_values(values), how)
+}
+
+fn sqlite.match_at(ref v: vec.Vec(sqlite.Match), i: i64) -> sqlite.Match {
+  if i in 0..vec.len(v) { v[i] } else { sqlite.same_match(sqlite.Collation.binary) }
+}
+
+// Whether the first terms of an index are these columns, and it has them in the order of the search; -1 of a term is the column `alias`.
+fn sqlite.begins_with(
+  ref x: sqlite.Index, ref columns: vec.Vec(i64), ref how: vec.Vec(sqlite.Match), alias: i64, i: i64
+) -> Bool
+  where 0 <= i decreases vec.len(columns) - i {
+  if i < vec.len(columns) {
+    if i < vec.len(x.terms) {
+      let k = if columns[i] == alias { -1 } else { columns[i] };
+      let same = sqlite.is_plain(x.terms[i], 0, k);
+      let match_(by, to, plain) = sqlite.match_at(how, i);
+      same && plain && sqlite.order_at(x.orders, i).collation == by
+        && sqlite.begins_with(x, columns, how, alias, i + 1)
+    } else {
+      false
+    }
+  } else {
+    vec.len(x.where_) == 0
+  }
+}
+
+proc sqlite.row_has(
+  ref cells: vec.Vec(sql.Value), ref columns: vec.Vec(i64), ref x: sqlite.Search
+) -> Bool {
+  loop (i: i64 = 0) -> Bool where 0 <= i {
+    if i < vec.len(columns) && i < vec.len(x.values) {
+      let match_(by, to, plain) = sqlite.match_at(x.how, i);
+      let v = sqlite.at_cell(cells, columns[i]);
+      let v = if plain { v } else { sqlite.apply(v, to) };
+      let same = !sql.is_null(v) && sqlite.compare(v, x.values[i], by) == 0;
+      sql.Value.free(v);
+      if same { continue(i + 1) } else { break(false) }
+    } else {
+      break(true)
+    }
+  }
+}
+
+// The numbers of the rows whose `columns` have these values, at most `most`: by the number of the row, by an index or one after the
+// other.
+proc sqlite.rows_with(
+  ref db: sqlite.Db(), ref x: sqlite.Rel, ref columns: vec.Vec(i64), ref what: sqlite.Search,
+  most: i64
+) -> vec.Vec(i64) {
+  let index = loop (i: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(x.indexes) {
+      if sqlite.begins_with(x.indexes[i], columns, what.how, x.alias, 0) {
+        break(i)
+      } else {
+        continue(i + 1)
+      }
+    } else {
+      break(-1)
+    }
+  };
+  let match_(by, to, plain) = sqlite.match_at(what.how, 0);
+  if vec.len(columns) == 1 && vec.fold(columns, false, fn(b, k) => b || k == x.alias)
+    && 0 < vec.len(what.values) && (plain || to == sqlite.Affinity.text) {
+    let wanted = sql.Value.clone(what.values[0]);
+    let wanted = if plain { wanted } else { sqlite.apply(wanted, sqlite.Affinity.numeric) };
+    let at = sqlite.row_equal(wanted);
+    sql.Value.free(wanted);
+    match at {
+      none => vec.new(),
+      at(n) => {
+        let hit(s, size, next) = sqlite.find_row(db, x.root, n, "");
+        Str.drop(s);
+        // As a text the number can be another one than what is wanted: `4` and `04`.
+        let v = sqlite.apply(sql.Value.int(n), to);
+        let same = plain || sqlite.compare(v, what.values[0], by) == 0;
+        sql.Value.free(v);
+        if 0 <= size && same { vec.push(vec.new(i64), n) } else { vec.new() }
+      },
+    }
+  } else if index in 0..vec.len(x.indexes) {
+    loop (
+      c: sqlite.Cursor = sqlite.seek_entry(
+        db, x.indexes[index].root, what.values, x.indexes[index].orders, false
+      ),
+      out: vec.Vec(i64) = vec.new()
+    ) -> vec.Vec(i64) {
+      if sqlite.is_past(c) || most <= vec.len(out) {
+        sqlite.drop_cursor(c);
+        break(out)
+      } else {
+        let s = sqlite.record_here(db, c, "");
+        let same = sqlite.compare_record(what.values, x.indexes[index].orders, s, 0) == 0;
+        let head = sqlite.head_of(db, vec.new(), s);
+        let row = sqlite.entry_row(s, head);
+        vec.drop(head);
+        Str.drop(s);
+        if same {
+          continue(sqlite.next(db, c), vec.push(out, row))
+        } else {
+          sqlite.drop_cursor(c);
+          break(out)
+        }
+      }
+    }
+  } else {
+    loop (c: sqlite.Cursor = sqlite.first(db, x.root), out: vec.Vec(i64) = vec.new()) -> vec.Vec(
+      i64
+    ) {
+      if sqlite.is_past(c) || most <= vec.len(out) {
+        sqlite.drop_cursor(c);
+        break(out)
+      } else {
+        let row = sqlite.row_here(c);
+        let cells = sqlite.read_row(db, x, row);
+        let same = sqlite.row_has(cells, columns, what);
+        sqlite.free_values(cells);
+        continue(sqlite.next(db, c), if same { vec.push(out, row) } else { out })
+      }
+    }
+  }
+}
+
+fn sqlite.own_columns(ref x: sqlite.Rel, ref f: sqlite.Foreign) -> vec.Vec(i64) {
+  vec.fold(
+    f.columns, vec.new(i64), fn(v, ref c) => vec.push(v, sqlite.column_from(x.columns, c, 0))
+  )
+}
+
+fn sqlite.values_at(ref cells: vec.Vec(sql.Value), ref columns: vec.Vec(i64)) -> vec.Vec(
+  sql.Value
+) {
+  vec.fold(columns, vec.new(sql.Value), fn(v, k) => vec.push(v, sqlite.at_cell(cells, k)))
+}
+
+// Notes for each foreign key of a new row that its values must be there when the statement is over.
+proc sqlite.owe_child(
+  ref s: sqlite.Schema, k: i64, ref cells: vec.Vec(sql.Value), done: sqlite.Done
+) -> sqlite.Done {
+  if done.foreign && k in 0..vec.len(s.rels) {
+    loop (i: i64 = 0, done: sqlite.Done = done) -> sqlite.Done where 0 <= i {
+      if i < vec.len(s.rels[k].foreign) {
+        let columns = sqlite.own_columns(s.rels[k], s.rels[k].foreign[i]);
+        let v = sqlite.values_at(cells, columns);
+        vec.drop(columns);
+        if sqlite.any_null(v) {
+          sqlite.free_values(v);
+          continue(i + 1, done)
+        } else {
+          continue(i + 1, sqlite.add_owed(done, sqlite.Owed.owed(k, i, v, true)))
+        }
+      } else {
+        break(done)
+      }
+    }
+  } else {
+    done
+  }
+}
+
+fn sqlite.same_values(ref a: vec.Vec(sql.Value), ref b: vec.Vec(sql.Value), i: i64) -> Bool
+  where 0 <= i decreases vec.len(a) - i {
+  if i < vec.len(a) && i < vec.len(b) {
+    sqlite.compare(a[i], b[i], sqlite.Collation.binary) == 0 && sqlite.same_values(a, b, i + 1)
+  } else {
+    vec.len(a) == vec.len(b)
+  }
+}
+
+// Whether two rows are the same for those that refer to them.
+proc sqlite.same_key_values(
+  ref far: sqlite.Rel, ref columns: vec.Vec(i64), ref a: vec.Vec(sql.Value),
+  ref b: vec.Vec(sql.Value)
+) -> Bool {
+  loop (i: i64 = 0) -> Bool where 0 <= i {
+    if i < vec.len(a) && i < vec.len(b) && i < vec.len(columns) {
+      if sqlite.compare(a[i], b[i], sqlite.info_collation(far, columns[i])) == 0 {
+        continue(i + 1)
+      } else {
+        break(false)
+      }
+    } else {
+      break(vec.len(a) == vec.len(b))
+    }
+  }
+}
+
+// Whether table `k`, which a foreign key is about, cannot be read. That is an error: nobody knows then whether the key is in order.
+proc sqlite.is_unknown(ref w: sqlite.Work, ref s: sqlite.Schema, k: i64) -> Bool {
+  if k in 0..vec.len(s.rels) {
+    if s.rels[k].why == "" {
+      false
+    } else {
+      sqlite.set_fault(
+        w.db, sql.Kind.unsupported,
+        $"a foreign key of or to `{s.rels[k].name}` cannot be looked at: {s.rels[k].why}"
+      );
+      true
+    }
+  } else {
+    false
+  }
+}
+
+// Whether the table can have foreign keys that nobody knows, because its words cannot be read.
+fn sqlite.is_hiding(ref x: sqlite.Rel) -> Bool {
+  if x.why == "" || 0 < vec.len(x.columns) {
+    false
+  } else {
+    let words = sqlite.lower(x.text);
+    let r = text.contains(words, "references");
+    let _ = Str.drop(words);
+    r
+  }
+}
+
+// Whether what was noted is broken: a row that refers to another one has none, or somebody refers to the one that went. A key that
+// is about nothing is an error at once.
+proc sqlite.is_unpaid(ref w: sqlite.Work, ref s: sqlite.Schema, ref x: sqlite.Owed) -> Bool {
+  let k = x.rel;
+  let i = x.key;
+  if sqlite.fine(w.db) && k in 0..vec.len(s.rels) {
+    if i in 0..vec.len(s.rels[k].foreign) {
+      let far = sqlite.rel_named(s, s.rels[k].foreign[i].table);
+      if far in 0..vec.len(s.rels) && sqlite.is_unknown(w, s, far) {
+        true
+      } else if far in 0..vec.len(s.rels) {
+        let columns = sqlite.far_columns(s.rels[far], s.rels[k].foreign[i]);
+        let own = sqlite.own_columns(s.rels[k], s.rels[k].foreign[i]);
+        let bad = if vec.len(columns) == 0 {
+          sqlite.set_no_key(w, s.rels[k], s.rels[far]);
+          true
+        } else {
+          let what = sqlite.search_far(x.values, s.rels[far], columns);
+          let there = sqlite.rows_with(w.db, s.rels[far], columns, what, 1);
+          sqlite.free_search(what);
+          let found = 0 < vec.len(there);
+          vec.drop(there);
+          // The row that refers can be gone or be another one since then.
+          if found {
+            false
+          } else {
+            let what = if x.child {
+              sqlite.search_same(x.values)
+            } else {
+              sqlite.search_near(x.values, s.rels[far], columns, s.rels[k], own)
+            };
+            let children = sqlite.rows_with(w.db, s.rels[k], own, what, 1);
+            sqlite.free_search(what);
+            let some = 0 < vec.len(children);
+            vec.drop(children);
+            some
+          }
+        };
+        vec.drop(columns);
+        vec.drop(own);
+        bad
+      } else {
+        sqlite.set_fault(
+          w.db, sql.Kind.wrong,
+          $"a foreign key of `{s.rels[k].name}` is about the table `{s.rels[k].foreign[i].table}`, which is not there",
+        );
+        true
+      }
+    } else {
+      false
+    }
+  } else {
+    false
+  }
+}
+
+// Whether a row refers to the one of table `k` that had the values of `x`.
+proc sqlite.has_child(
+  ref w: sqlite.Work, ref s: sqlite.Schema, k: i64, ref x: sqlite.Owed
+) -> Bool {
+  if k in 0..vec.len(s.rels) && x.rel in 0..vec.len(s.rels) {
+    if x.key in 0..vec.len(s.rels[x.rel].foreign) {
+      let far = sqlite.far_columns(s.rels[k], s.rels[x.rel].foreign[x.key]);
+      let own = sqlite.own_columns(s.rels[x.rel], s.rels[x.rel].foreign[x.key]);
+      let what = sqlite.search_near(x.values, s.rels[k], far, s.rels[x.rel], own);
+      let rows = sqlite.rows_with(w.db, s.rels[x.rel], own, what, 1);
+      sqlite.free_search(what);
+      vec.drop(far);
+      vec.drop(own);
+      let some = 0 < vec.len(rows);
+      vec.drop(rows);
+      some
+    } else {
+      false
+    }
+  } else {
+    false
+  }
+}
+
+// The error for one that is broken.
+proc sqlite.blame(ref w: sqlite.Work, ref s: sqlite.Schema, ref x: sqlite.Owed) {
+  if sqlite.fine(w.db) && x.rel in 0..vec.len(s.rels) {
+    if x.key in 0..vec.len(s.rels[x.rel].foreign) {
+      sqlite.set_fault(
+        w.db, sql.Kind.constraint,
+        $"a foreign key: a row of `{s.rels[x.rel].name}` refers to one that is not in `{s.rels[x.rel].foreign[x.key].table}`",
+      )
+    }
+  }
+}
+
+fn sqlite.may_wait(ref s: sqlite.Schema, ref x: sqlite.Owed) -> Bool {
+  if x.rel in 0..vec.len(s.rels) {
+    if x.key in 0..vec.len(s.rels[x.rel].foreign) {
+      s.rels[x.rel].foreign[x.key].later
+    } else {
+      false
+    }
+  } else {
+    false
+  }
+}
+
+// Asks what was noted. What is broken is an error, or it is given back when the key waits for the end of the transaction and
+// `wait` says that one is open. What is in order is forgotten: every change that could break it later makes a new note.
+proc sqlite.settle_owed(
+  ref w: sqlite.Work, ref s: sqlite.Schema, v: vec.Vec(sqlite.Owed), wait: Bool
+) -> vec.Vec(sqlite.Owed) {
+  loop (v: vec.Vec(sqlite.Owed) = v, out: vec.Vec(sqlite.Owed) = vec.new()) -> vec.Vec(
+    sqlite.Owed
+  ) {
+    if 0 < vec.len(v) {
+      let removed(v, x) = vec.take_last(v);
+      if !sqlite.is_unpaid(w, s, x) {
+        sqlite.Owed.free(x);
+        continue(v, out)
+      } else if wait && sqlite.may_wait(s, x) && sqlite.fine(w.db) {
+        continue(v, vec.push(out, x))
+      } else {
+        sqlite.blame(w, s, x);
+        sqlite.Owed.free(x);
+        continue(v, out)
+      }
+    } else {
+      vec.free(v);
+      break(out)
+    }
+  }
+}
+
+// ----- Writing rows -----
+
+proc sqlite.store_row(ref w: sqlite.Work, ref x: sqlite.Rel, cells: vec.Vec(sql.Value)) -> vec.Vec(
+  sql.Value
+) {
+  let row = sqlite.row_number(cells);
+  let n = vec.len(cells) - 1;
+  let v = loop (k: i64 = 0, v: vec.Vec(sql.Value) = vec.new()) -> vec.Vec(sql.Value) {
+    if k < n {
+      continue(
+        k + 1, vec.push(v, if k == x.alias { sql.Value.null } else { sqlite.at_cell(cells, k) })
+      )
+    } else {
+      break(v)
+    }
+  };
+  let s = sqlite.record(v);
+  sqlite.free_values(v);
+  if 1000000000 < Str.len(s) {
+    sqlite.set_fault(w.db, sql.Kind.full, "a row has at most 1000000000 bytes")
+  } else {
+    sqlite.put_row(w.db, x.root, row, s)
+  }
+  Str.drop(s);
+  cells
+}
+
+// The number of a row that a value says, or an error.
+proc sqlite.wanted_row(ref w: sqlite.Work, ref v: sql.Value) -> i64 {
+  // A text that is a whole number is one here.
+  let x = sqlite.apply(sql.Value.clone(v), sqlite.Affinity.integer);
+  let r = sqlite.row_equal(x);
+  sql.Value.free(x);
+  match r {
+    at(n) => n,
+    none => {
+      sqlite.set_fault(w.db, sql.Kind.mismatch, "the number of a row is a whole number");
+      0
+    },
+  }
+}
+
+type sqlite.Both : Own { both(new: vec.Vec(sql.Value), old: vec.Vec(sql.Value)) }
+
+rec {
+  // Deletes a row, its entries, and what refers to it, as the foreign keys say. `cells` is the row.
+  proc sqlite.remove_row(
+    ref w: sqlite.Work, ref s: sqlite.Schema, k: i64, cells: vec.Vec(sql.Value), done: sqlite.Done
+  ) -> sqlite.Done {
+    if k in 0..vec.len(s.rels) {
+      let row = sqlite.row_number(cells);
+      let cells = loop (i: i64 = 0, cells: vec.Vec(sql.Value) = cells) -> vec.Vec(sql.Value)
+        where 0 <= i {
+        if i < vec.len(s.rels[k].indexes) {
+          continue(i + 1, sqlite.take_index(w, s.rels[k].indexes[i], cells))
+        } else {
+          break(cells)
+        }
+      };
+      sqlite.delete_row(w.db, s.rels[k].root, row);
+      let none = vec.new(sql.Value);
+      let done = sqlite.follow(w, s, k, cells, none, done);
+      vec.free(none);
+      sqlite.free_values(cells);
+      done
+    } else {
+      sqlite.free_values(cells);
+      done
+    }
+  }
+
+  // The rows that refer to a row of table `k` which was `old` and is `new` now, or gone when `new` is empty.
+  proc sqlite.follow(
+    ref w: sqlite.Work, ref s: sqlite.Schema, k: i64, ref old: vec.Vec(sql.Value),
+    ref new: vec.Vec(sql.Value), done: sqlite.Done
+  ) -> sqlite.Done {
+    if done.foreign && k in 0..vec.len(s.rels) {
+      // The newest table and its last key come first, as in SQLite: `restrict` refuses only what an earlier key did not take away.
+      for j in 0..vec.len(s.rels) with done: sqlite.Done = done {
+        let m = vec.len(s.rels) - 1 - j;
+        if !sqlite.fine(w.db)
+          || m != k && sqlite.is_hiding(s.rels[m]) && sqlite.is_unknown(w, s, m) {
+          break(done)
+        } else {
+          let n = vec.len(s.rels[m].foreign);
+          for h in 0..n with done: sqlite.Done = done {
+            let i = n - 1 - h;
+            if !text.same_ignoring_case(s.rels[m].foreign[i].table, s.rels[k].name) {
+              done
+            } else if !sqlite.fine(w.db) {
+              break(done)
+            } else {
+              let columns = sqlite.far_columns(s.rels[k], s.rels[m].foreign[i]);
+              // Without a key nobody can say what refers to the row. A table that goes away does not ask.
+              let odd = vec.len(columns) == 0;
+              let columns = if odd {
+                vec.drop(columns);
+                sqlite.named_columns(s.rels[k], s.rels[m].foreign[i])
+              } else {
+                columns
+              };
+              let was = sqlite.values_at(old, columns);
+              let is = if vec.len(new) == 0 {
+                vec.new(sql.Value)
+              } else {
+                sqlite.values_at(new, columns)
+              };
+              let same = sqlite.same_key_values(s.rels[k], columns, was, is);
+              vec.drop(columns);
+              if odd {
+                sqlite.free_values(was);
+                sqlite.free_values(is);
+                if !done.drops && (vec.len(new) == 0 || !same) {
+                  sqlite.set_no_key(w, s.rels[m], s.rels[k])
+                }
+                done
+              } else if sqlite.any_null(was) || same || m != k && sqlite.is_unknown(w, s, m) {
+                sqlite.free_values(was);
+                sqlite.free_values(is);
+                done
+              } else {
+                sqlite.follow_one(w, s, k, m, i, was, is, done)
+              }
+            }
+          }
+        }
+      }
+    } else {
+      done
+    }
+  }
+
+  // The rows of table `m` whose foreign key `i`, about table `k`, had the values `was`: they get `is`, null or their default, or go,
+  // too.
+  proc sqlite.follow_one(
+    ref w: sqlite.Work, ref s: sqlite.Schema, k: i64, m: i64, i: i64, was: vec.Vec(sql.Value),
+    is: vec.Vec(sql.Value), done: sqlite.Done
+  ) -> sqlite.Done {
+    if m in 0..vec.len(s.rels) && k in 0..vec.len(s.rels) {
+      if i in 0..vec.len(s.rels[m].foreign) {
+        let gone = vec.len(is) == 0;
+        let action = if gone { s.rels[m].foreign[i].deleted } else { s.rels[m].foreign[i].updated };
+        if action == 0 || action == 4 || 500 < done.depth {
+          if 500 < done.depth {
+            sqlite.set_fault(
+              w.db, sql.Kind.unsupported, "foreign keys lead through more than 500 rows"
+            )
+          }
+          sqlite.free_values(is);
+          let x = sqlite.Owed.owed(m, i, was, false);
+          if action == 4 {
+            // `restrict` does not wait for the end of the statement, where another row could have the values again.
+            if sqlite.has_child(w, s, k, x) { sqlite.blame(w, s, x) }
+            sqlite.Owed.free(x);
+            done
+          } else {
+            sqlite.add_owed(done, x)
+          }
+        } else {
+          let columns = sqlite.own_columns(s.rels[m], s.rels[m].foreign[i]);
+          let far = sqlite.far_columns(s.rels[k], s.rels[m].foreign[i]);
+          let what = sqlite.search_near(was, s.rels[k], far, s.rels[m], columns);
+          vec.drop(far);
+          let rows = sqlite.rows_with(w.db, s.rels[m], columns, what, 9223372036854775807);
+          sqlite.free_search(what);
+          sqlite.free_values(was);
+          if 0 < vec.len(rows) && s.rels[m].frozen != "" {
+            sqlite.set_fault(
+              w.db, sql.Kind.unsupported,
+              $"rows of `{s.rels[m].name}` would change with this one: {s.rels[m].frozen}"
+            )
+          }
+          let done = done with { depth = done.depth + 1 };
+          let done = loop (j: i64 = 0, done: sqlite.Done = done) -> sqlite.Done where 0 <= j {
+            if j < vec.len(rows) && sqlite.fine(w.db) {
+              let cells = sqlite.read_row(w.db, s.rels[m], rows[j]);
+              if vec.len(cells) == 0 {
+                // An earlier step deleted it.
+                vec.free(cells);
+                continue(j + 1, done)
+              } else if action == 3 && gone {
+                continue(j + 1, sqlite.remove_row(w, s, m, cells, done))
+              } else {
+                let new = loop (
+                  c: i64 = 0, new: vec.Vec(sql.Value) = sqlite.clone_values(cells)
+                ) -> vec.Vec(sql.Value) where 0 <= c {
+                  if c < vec.len(columns) {
+                    let v = if action == 1 {
+                      sql.Value.null
+                    } else if action == 2 {
+                      sqlite.default_of(w, s.rels[m], columns[c])
+                    } else {
+                      sqlite.at_cell(is, c)
+                    };
+                    if columns[c] == s.rels[m].alias {
+                      let n = sqlite.wanted_row(w, v);
+                      sql.Value.free(v);
+                      let new = sqlite.put_cell(new, vec.len(new) - 1, sql.Value.int(n));
+                      continue(c + 1, sqlite.put_cell(new, columns[c], sql.Value.int(n)))
+                    } else {
+                      continue(c + 1, sqlite.put_cell(new, columns[c], v))
+                    }
+                  } else {
+                    break(new)
+                  }
+                };
+                continue(j + 1, sqlite.replace_row(w, s, m, cells, new, sqlite.Clash.abort, done))
+              }
+            } else {
+              break(done)
+            }
+          };
+          vec.drop(rows);
+          vec.drop(columns);
+          sqlite.free_values(is);
+          done with { depth = done.depth - 1 }
+        }
+      } else {
+        sqlite.free_values(was);
+        sqlite.free_values(is);
+        done
+      }
+    } else {
+      sqlite.free_values(was);
+      sqlite.free_values(is);
+      done
+    }
+  }
+
+  // Puts the row `new` in the place of `old`, or as a new one when `old` is empty. Rows that are in the way go with `replace`; with
+  // `ignore` nothing happens then. The last row of `done.back` is not touched: that is for whoever calls this.
+  proc sqlite.replace_row(
+    ref w: sqlite.Work, ref s: sqlite.Schema, k: i64, old: vec.Vec(sql.Value),
+    new: vec.Vec(sql.Value), clash: sqlite.Clash, done: sqlite.Done
+  ) -> sqlite.Done {
+    if k in 0..vec.len(s.rels) {
+      let checked(new, good) = sqlite.checked(w, s.rels[k], new, clash);
+      let own = if vec.len(old) == 0 {
+        sqlite.Limit.none
+      } else {
+        sqlite.Limit.at(sqlite.row_number(old))
+      };
+      if !good {
+        sqlite.free_values(old);
+        sqlite.free_values(new);
+        done
+      } else {
+        // Every round either ends or takes one row away.
+        loop (
+          new: vec.Vec(sql.Value) = new, old: vec.Vec(sql.Value) = old, done: sqlite.Done = done
+        ) -> sqlite.Done {
+          let clashing(new, index, row) = sqlite.clash_of(w, s.rels[k], new, own);
+          if !sqlite.fine(w.db) {
+            sqlite.free_values(old);
+            sqlite.free_values(new);
+            break(done)
+          } else if index == -2 {
+            break(sqlite.write_row(w, s, k, old, new, done))
+          } else if clash == sqlite.Clash.replace {
+            let other = sqlite.read_row(w.db, s.rels[k], row);
+            if vec.len(other) == 0 {
+              vec.free(other);
+              sqlite.set_fault(
+                w.db, sql.Kind.damaged,
+                $"an index of `{s.rels[k].name}` has a row that is not there"
+              );
+              continue(new, old, done)
+            } else {
+              continue(new, old, sqlite.remove_row(w, s, k, other, done))
+            }
+          } else {
+            if clash == sqlite.Clash.abort {
+              let name = sqlite.clash_name(s.rels[k], index);
+              sqlite.set_fault(w.db, sql.Kind.unique, $"{name} is there already");
+              Str.drop(name)
+            }
+            sqlite.free_values(old);
+            sqlite.free_values(new);
+            break(done)
+          }
+        }
+      }
+    } else {
+      sqlite.free_values(old);
+      sqlite.free_values(new);
+      done
+    }
+  }
+
+  // Writes a row that breaks no rule.
+  proc sqlite.write_row(
+    ref w: sqlite.Work, ref s: sqlite.Schema, k: i64, old: vec.Vec(sql.Value),
+    new: vec.Vec(sql.Value), done: sqlite.Done
+  ) -> sqlite.Done {
+    if k in 0..vec.len(s.rels) {
+      let row = sqlite.row_number(new);
+      let before = sqlite.row_number(old);
+      let there = vec.len(old) != 0;
+      let new = loop (
+        i: i64 = 0, new: vec.Vec(sql.Value) = new, old: vec.Vec(sql.Value) = old
+      ) -> sqlite.Both where 0 <= i {
+        if i < vec.len(s.rels[k].indexes) {
+          let entered(new, e) = sqlite.entry_of(w, s.rels[k].indexes[i], new);
+          let entry(put, v) = e;
+          let same = if there {
+            let entered(old, e) = sqlite.entry_of(w, s.rels[k].indexes[i], old);
+            let entry(was, u) = e;
+            let same = was == put && sqlite.same_values(u, v, 0);
+            if was && !same {
+              if !sqlite.delete_entry(
+                w.db, s.rels[k].indexes[i].root, u, s.rels[k].indexes[i].orders
+              ) && sqlite.fine(w.db) {
+                sqlite.set_fault(
+                  w.db, sql.Kind.damaged,
+                  $"the index `{s.rels[k].indexes[i].name}` has no entry for a row"
+                )
+              }
+            }
+            sqlite.free_values(u);
+            sqlite.Entered.entered(old, sqlite.Entry.entry(same, vec.new()))
+          } else {
+            sqlite.Entered.entered(old, sqlite.Entry.entry(false, vec.new()))
+          };
+          let entered(old, e) = same;
+          let entry(same, none) = e;
+          sqlite.free_values(none);
+          if put && !same {
+            sqlite.put_entry(w.db, s.rels[k].indexes[i].root, v, s.rels[k].indexes[i].orders)
+          }
+          sqlite.free_values(v);
+          continue(i + 1, new, old)
+        } else {
+          break(sqlite.Both.both(new, old))
+        }
+      };
+      let both(new, old) = new;
+      if there && before != row { sqlite.delete_row(w.db, s.rels[k].root, before) }
+      let new = sqlite.store_row(w, s.rels[k], new);
+      let done = sqlite.owe_child(s, k, new, done);
+      let done = if there { sqlite.follow(w, s, k, old, new, done) } else { done };
+      sqlite.free_values(old);
+      sqlite.free_values(new);
+      done with {
+        last = if there { done.last } else { row },
+        count = done.count + if done.depth == 0 { 1 } else { 0 },
+      }
+    } else {
+      sqlite.free_values(old);
+      sqlite.free_values(new);
+      done
+    }
+  }
+}

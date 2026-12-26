@@ -1,0 +1,717 @@
+# The output is that of cksum of GNU coreutils 9.4, and the sums of BLAKE3 are those of its authors: see ../cases.py.
+
+like	env	LC_ALL=C.UTF-8	cksum
+dir	d
+file	a	abc
+file	b\x0ac	hi\x0a
+file	q\\z	x\x0a
+file	e	
+file	s p	1\x0a2\x0a
+file	two  sp	zz
+file	(p) = 12	p
+file	big	\x00\x07\x0e\x15\x1c#*18?FMT[bipw~\x85\x8c\x93\x9a\xa1\xa8\xaf\xb6\xbd\xc4\xcb\xd2\xd9\xe0\xe7\xee\xf5\x01\x08\x0f\x16\x1d$+29@GNU\\cjqx\x7f\x86\x8d\x94\x9b\xa2\xa9\xb0\xb7\xbe\xc5\xcc\xd3\xda\xe1\xe8\xef\xf6\x02\t\x10\x17\x1e%,3:AHOV]dkry\x80\x87\x8e\x95\x9c\xa3\xaa\xb1\xb8\xbf\xc6\xcd\xd4\xdb\xe2\xe9\xf0\xf7\x03\x0a\x11\x18\x1f&-4;BIPW^elsz\x81\x88\x8f\x96\x9d\xa4\xab\xb2\xb9\xc0\xc7\xce\xd5\xdc\xe3\xea\xf1\xf8\x04\x0b\x12\x19 '.5<CJQX_fmt{\x82\x89\x90\x97\x9e\xa5\xac\xb3\xba\xc1\xc8\xcf\xd6\xdd\xe4\xeb\xf2\xf9\x05\x0c\x13\x1a!(/6=DKRY`gnu|\x83\x8a\x91\x98\x9f\xa6\xad\xb4\xbb\xc2\xc9\xd0\xd7\xde\xe5\xec\xf3\xfa\x06\x0d\x14\x1b")07>ELSZahov}\x84\x8b\x92\x99\xa0\xa7\xae\xb5\xbc\xc3\xca\xd1\xd8\xdf\xe6\xed\xf4\x00\x07\x0e\x15\x1c#*18?FMT[bipw~\x85\x8c\x93\x9a\xa1\xa8\xaf\xb6\xbd\xc4\xcb\xd2\xd9\xe0\xe7\xee\xf5\x01\x08\x0f\x16\x1d$+29@GNU\\cjqx\x7f\x86\x8d\x94\x9b\xa2\xa9\xb0\xb7\xbe\xc5\xcc\xd3\xda\xe1\xe8\xef\xf6\x02\t\x10\x17\x1e%,3:AHOV]dkry\x80\x87\x8e\x95\x9c\xa3\xaa\xb1\xb8\xbf\xc6\xcd\xd4\xdb\xe2\xe9\xf0\xf7\x03\x0a\x11\x18\x1f&-4;BIPW^elsz\x81\x88\x8f\x96\x9d\xa4\xab\xb2\xb9\xc0\xc7\xce\xd5\xdc\xe3\xea\xf1\xf8\x04\x0b\x12\x19 '.5<CJQX_fmt{\x82\x89\x90\x97\x9e\xa5\xac\xb3\xba\xc1\xc8\xcf\xd6\xdd\xe4\xeb\xf2\xf9\x05\x0c\x13\x1a!(/6=DKRY`gnu|\x83\x8a\x91\x98\x9f\xa6\xad\xb4\xbb\xc2\xc9\xd0\xd7\xde\xe5\xec\xf3\xfa\x06\x0d\x14\x1b")07>ELSZahov}\x84\x8b\x92\x99\xa0\xa7\xae\xb5\xbc\xc3\xca\xd1\xd8\xdf\xe6\xed\xf4\x00\x07\x0e\x15\x1c#*18?FMT[bipw~\x85\x8c\x93\x9a\xa1\xa8\xaf\xb6\xbd\xc4\xcb\xd2\xd9\xe0\xe7\xee\xf5\x01\x08\x0f\x16\x1d$+29@GNU\\cjqx\x7f\x86\x8d\x94\x9b\xa2\xa9\xb0\xb7\xbe\xc5\xcc\xd3\xda\xe1\xe8\xef\xf6\x02\t\x10\x17\x1e%,3:AHOV]dkry\x80\x87\x8e\x95\x9c\xa3\xaa\xb1\xb8\xbf\xc6\xcd\xd4\xdb\xe2\xe9\xf0\xf7\x03\x0a\x11\x18\x1f&-4;BIPW^elsz\x81\x88\x8f\x96\x9d\xa4\xab\xb2\xb9\xc0\xc7\xce\xd5\xdc\xe3\xea\xf1\xf8\x04\x0b\x12\x19 '.5<CJQX_fmt{\x82\x89\x90\x97\x9e\xa5\xac\xb3\xba\xc1\xc8\xcf\xd6\xdd\xe4\xeb\xf2\xf9\x05\x0c\x13\x1a!(/6=DKRY`gnu|\x83\x8a\x91\x98\x9f\xa6\xad\xb4\xbb\xc2\xc9\xd0\xd7\xde\xe5\xec\xf3\xfa\x06\x0d\x14\x1b")07>ELSZahov}\x84\x8b\x92\x99\xa0\xa7\xae\xb5\xbc\xc3\xca\xd1\xd8\xdf\xe6\xed\xf4\x00\x07\x0e\x15\x1c#*18?FMT[bipw~\x85\x8c\x93\x9a\xa1\xa8\xaf\xb6\xbd\xc4\xcb\xd2\xd9\xe0\xe7\xee\xf5\x01\x08\x0f\x16\x1d$+29@GNU\\cjqx\x7f\x86\x8d\x94\x9b\xa2\xa9\xb0\xb7\xbe\xc5\xcc\xd3\xda\xe1\xe8\xef\xf6\x02\t\x10\x17\x1e%,3:AHOV]dkry\x80\x87\x8e\x95\x9c\xa3\xaa\xb1\xb8\xbf\xc6\xcd\xd4\xdb\xe2\xe9\xf0\xf7\x03\x0a\x11\x18\x1f&-4;BIPW^elsz\x81\x88\x8f\x96\x9d\xa4\xab\xb2\xb9\xc0\xc7\xce\xd5\xdc\xe3\xea\xf1\xf8\x04\x0b\x12\x19 '.5<CJQX_fmt{\x82\x89\x90\x97\x9e\xa5\xac\xb3\xba\xc1\xc8\xcf\xd6\xdd\xe4\xeb\xf2\xf9\x05\x0c\x13\x1a!(/6=DKRY`gnu|\x83\x8a\x91\x98\x9f\xa6\xad\xb4\xbb\xc2\xc9\xd0\xd7\xde\xe5\xec\xf3\xfa\x06\x0d\x14\x1b")07>ELSZahov}\x84\x8b\x92\x99\xa0\xa7\xae\xb5\xbc\xc3\xca\xd1\xd8\xdf\xe6\xed\xf4\x00\x07\x0e\x15\x1c#*18?FMT[bipw~\x85\x8c\x93\x9a\xa1\xa8\xaf\xb6\xbd\xc4\xcb\xd2\xd9\xe0\xe7\xee\xf5\x01\x08\x0f\x16\x1d$+29@GNU\\cjqx\x7f\x86\x8d\x94\x9b\xa2\xa9\xb0\xb7\xbe\xc5\xcc\xd3\xda\xe1\xe8\xef\xf6\x02\t\x10\x17\x1e%,3:AHOV]dkry\x80\x87\x8e\x95\x9c\xa3\xaa\xb1\xb8\xbf\xc6\xcd\xd4\xdb\xe2\xe9\xf0\xf7\x03\x0a\x11\x18\x1f&-4;BIPW^elsz\x81\x88\x8f\x96\x9d\xa4\xab\xb2\xb9\xc0\xc7\xce\xd5\xdc\xe3\xea\xf1\xf8\x04\x0b\x12\x19 '.5<CJQX_fmt{\x82\x89\x90\x97\x9e\xa5\xac\xb3\xba\xc1\xc8\xcf\xd6\xdd\xe4\xeb\xf2\xf9\x05\x0c\x13\x1a!(/6=DKRY`gnu|\x83\x8a\x91\x98\x9f\xa6\xad\xb4\xbb\xc2\xc9\xd0\xd7\xde\xe5\xec\xf3\xfa\x06\x0d\x14\x1b")07>ELSZahov}\x84\x8b\x92\x99\xa0\xa7\xae\xb5\xbc\xc3\xca\xd1\xd8\xdf\xe6\xed\xf4\x00\x07\x0e\x15\x1c#*18?FMT[bipw~\x85\x8c\x93\x9a\xa1\xa8\xaf\xb6\xbd\xc4\xcb\xd2\xd9\xe0\xe7\xee\xf5\x01\x08\x0f\x16\x1d$+29@GNU\\cjqx\x7f\x86\x8d\x94\x9b\xa2\xa9\xb0\xb7\xbe\xc5\xcc\xd3\xda\xe1\xe8\xef\xf6\x02\t\x10\x17\x1e%,3:AHOV]dkry\x80\x87\x8e\x95\x9c\xa3\xaa\xb1\xb8\xbf\xc6\xcd\xd4\xdb\xe2\xe9\xf0\xf7\x03\x0a\x11\x18\x1f&-4;BIPW^elsz\x81\x88\x8f\x96\x9d\xa4\xab\xb2\xb9\xc0\xc7\xce\xd5\xdc\xe3\xea\xf1\xf8\x04\x0b\x12\x19 '.5<CJQX_fmt{\x82\x89\x90\x97\x9e\xa5\xac\xb3\xba\xc1\xc8\xcf\xd6\xdd\xe4\xeb\xf2\xf9\x05\x0c\x13\x1a!(/6=DKRY`gnu|\x83\x8a\x91\x98\x9f\xa6\xad\xb4\xbb\xc2\xc9\xd0\xd7\xde\xe5\xec\xf3\xfa\x06\x0d\x14\x1b")07>ELSZahov}\x84\x8b\x92\x99\xa0\xa7\xae\xb5\xbc\xc3\xca\xd1\xd8\xdf\xe6\xed\xf4\x00\x07\x0e\x15\x1c#*18?FMT[bipw~\x85\x8c\x93\x9a\xa1\xa8\xaf\xb6\xbd\xc4\xcb\xd2\xd9\xe0\xe7\xee\xf5\x01\x08\x0f\x16\x1d$+29@GNU\\cjqx\x7f\x86\x8d\x94\x9b\xa2\xa9\xb0\xb7\xbe\xc5\xcc\xd3\xda\xe1\xe8\xef\xf6\x02\t\x10\x17\x1e%,3:AHOV]dkry\x80\x87\x8e\x95\x9c\xa3\xaa\xb1\xb8\xbf\xc6\xcd\xd4\xdb\xe2\xe9\xf0\xf7\x03\x0a\x11\x18\x1f&-4;BIPW^elsz\x81\x88\x8f\x96\x9d\xa4\xab\xb2\xb9\xc0\xc7\xce\xd5\xdc\xe3\xea\xf1\xf8\x04\x0b\x12\x19 '.5<CJQX_fmt{\x82\x89\x90\x97\x9e\xa5\xac\xb3\xba\xc1\xc8\xcf\xd6\xdd\xe4\xeb\xf2\xf9\x05\x0c\x13\x1a!(/6=DKRY`gnu|\x83\x8a\x91\x98\x9f\xa6\xad\xb4\xbb\xc2\xc9\xd0\xd7\xde\xe5\xec\xf3\xfa\x06\x0d\x14\x1b")07>ELSZahov}\x84\x8b\x92\x99\xa0\xa7\xae\xb5\xbc\xc3\xca\xd1\xd8\xdf\xe6\xed\xf4\x00\x07\x0e\x15\x1c#*18?FMT[bipw~\x85\x8c\x93\x9a\xa1\xa8\xaf\xb6\xbd\xc4\xcb\xd2\xd9\xe0\xe7\xee\xf5\x01\x08\x0f\x16\x1d$+29@GNU\\cjqx\x7f\x86\x8d\x94\x9b\xa2\xa9\xb0\xb7\xbe\xc5\xcc\xd3\xda\xe1\xe8\xef\xf6\x02\t\x10\x17\x1e%,3:AHOV]dkry\x80\x87\x8e\x95\x9c\xa3\xaa\xb1\xb8\xbf\xc6\xcd\xd4\xdb\xe2\xe9\xf0\xf7\x03\x0a\x11\x18\x1f&-4;BIPW^elsz\x81\x88\x8f\x96\x9d\xa4\xab\xb2\xb9\xc0\xc7\xce\xd5\xdc\xe3\xea\xf1\xf8\x04\x0b\x12\x19 '.5<CJQX_fmt{\x82\x89\x90\x97\x9e\xa5\xac\xb3\xba\xc1\xc8\xcf\xd6\xdd\xe4\xeb\xf2\xf9\x05\x0c\x13\x1a!(/6=DKRY`gnu|\x83\x8a\x91\x98\x9f\xa6\xad\xb4\xbb\xc2\xc9\xd0\xd7\xde\xe5\xec\xf3\xfa\x06\x0d\x14\x1b")07>ELSZahov}\x84\x8b\x92\x99\xa0\xa7\xae\xb5\xbc\xc3\xca\xd1\xd8\xdf\xe6\xed\xf4\x00\x07\x0e\x15\x1c#*18?FMT[bipw~\x85\x8c\x93\x9a\xa1\xa8\xaf\xb6\xbd\xc4\xcb\xd2\xd9\xe0\xe7\xee\xf5\x01\x08\x0f\x16\x1d$+29@GNU\\cjqx\x7f\x86\x8d\x94\x9b\xa2\xa9\xb0\xb7\xbe\xc5\xcc\xd3\xda\xe1\xe8\xef\xf6\x02\t\x10\x17\x1e%,3:AHOV]dkry\x80\x87\x8e\x95\x9c\xa3\xaa\xb1\xb8\xbf\xc6\xcd\xd4\xdb\xe2\xe9\xf0\xf7\x03\x0a\x11\x18\x1f&-4;BIPW^elsz\x81\x88\x8f\x96\x9d\xa4\xab\xb2\xb9\xc0\xc7\xce\xd5\xdc\xe3\xea\xf1\xf8\x04\x0b\x12\x19 '.5<CJQX_fmt{\x82\x89\x90\x97\x9e\xa5\xac\xb3\xba\xc1\xc8\xcf\xd6\xdd\xe4\xeb\xf2\xf9\x05\x0c\x13\x1a!(/6=DKRY`gnu|\x83\x8a\x91\x98\x9f\xa6\xad\xb4\xbb\xc2\xc9\xd0\xd7\xde\xe5\xec\xf3\xfa\x06\x0d\x14\x1b")07>ELSZahov}\x84\x8b\x92\x99\xa0\xa7\xae\xb5\xbc\xc3\xca\xd1\xd8\xdf\xe6\xed\xf4\x00\x07\x0e\x15\x1c#*18?FMT[bipw~\x85\x8c\x93\x9a\xa1\xa8\xaf\xb6\xbd\xc4\xcb\xd2\xd9\xe0\xe7\xee\xf5\x01\x08\x0f\x16\x1d$+29@GNU\\cjqx\x7f\x86\x8d\x94\x9b\xa2\xa9\xb0\xb7\xbe\xc5\xcc\xd3\xda\xe1\xe8\xef\xf6\x02\t\x10\x17\x1e%,3:AHOV]dkry\x80\x87\x8e\x95\x9c\xa3\xaa\xb1\xb8\xbf\xc6\xcd\xd4\xdb\xe2\xe9\xf0\xf7\x03\x0a\x11\x18\x1f&-4;BIPW^elsz\x81\x88\x8f\x96\x9d\xa4\xab\xb2\xb9\xc0\xc7\xce\xd5\xdc\xe3\xea\xf1\xf8\x04\x0b\x12\x19 '.5<CJQX_fmt{\x82\x89\x90\x97\x9e\xa5\xac\xb3\xba\xc1\xc8\xcf\xd6\xdd\xe4\xeb\xf2\xf9\x05\x0c\x13\x1a!(/6=DKRY`gnu|\x83\x8a\x91\x98\x9f\xa6\xad\xb4\xbb\xc2\xc9\xd0\xd7\xde\xe5\xec\xf3\xfa\x06\x0d\x14\x1b")07>ELSZahov}\x84\x8b\x92\x99\xa0\xa7\xae\xb5\xbc\xc3\xca\xd1\xd8\xdf\xe6\xed\xf4\x00\x07\x0e\x15\x1c#*18?FMT[bipw~\x85\x8c\x93\x9a\xa1\xa8\xaf\xb6\xbd\xc4\xcb\xd2\xd9\xe0\xe7\xee\xf5\x01\x08\x0f\x16\x1d$+29@GNU\\cjqx\x7f\x86\x8d\x94\x9b\xa2\xa9\xb0\xb7\xbe\xc5\xcc\xd3\xda\xe1\xe8\xef\xf6\x02\t\x10\x17\x1e%,3:AHOV]dkry\x80\x87\x8e\x95\x9c\xa3\xaa\xb1\xb8\xbf\xc6\xcd\xd4\xdb\xe2\xe9\xf0\xf7\x03\x0a\x11\x18\x1f&-4;BIPW^elsz\x81\x88\x8f\x96\x9d\xa4\xab\xb2\xb9\xc0\xc7\xce\xd5\xdc\xe3\xea\xf1\xf8\x04\x0b\x12\x19 '.5<CJQX_fmt{\x82\x89\x90\x97\x9e\xa5\xac\xb3\xba\xc1\xc8\xcf\xd6\xdd\xe4\xeb\xf2\xf9\x05\x0c\x13\x1a!(/6=DKRY`gnu|\x83\x8a\x91\x98\x9f\xa6\xad\xb4\xbb\xc2\xc9\xd0\xd7\xde\xe5\xec\xf3\xfa\x06\x0d\x14\x1b")07>ELSZahov}\x84\x8b\x92\x99\xa0\xa7\xae\xb5\xbc\xc3\xca\xd1\xd8\xdf\xe6\xed\xf4\x00\x07\x0e\x15\x1c#*18?FMT[bipw~\x85\x8c\x93\x9a\xa1\xa8\xaf\xb6\xbd\xc4\xcb\xd2\xd9\xe0\xe7\xee\xf5\x01\x08\x0f\x16\x1d$+29@GNU\\cjqx\x7f\x86\x8d\x94\x9b\xa2\xa9\xb0\xb7\xbe\xc5\xcc\xd3\xda\xe1\xe8\xef\xf6\x02\t\x10\x17\x1e%,3:AHOV]dkry\x80\x87\x8e\x95\x9c\xa3\xaa\xb1\xb8\xbf\xc6\xcd\xd4\xdb\xe2\xe9\xf0\xf7\x03\x0a\x11\x18\x1f&-4;BIPW^elsz\x81\x88\x8f\x96\x9d\xa4\xab\xb2\xb9\xc0\xc7\xce\xd5\xdc\xe3\xea\xf1\xf8\x04\x0b\x12\x19 '.5<CJQX_fmt{\x82\x89\x90\x97\x9e\xa5\xac\xb3\xba\xc1\xc8\xcf\xd6\xdd\xe4\xeb\xf2\xf9\x05\x0c\x13\x1a!(/6=DKRY`gnu|\x83\x8a\x91\x98\x9f\xa6\xad\xb4\xbb\xc2\xc9\xd0\xd7\xde\xe5\xec\xf3\xfa\x06\x0d\x14\x1b")07>ELSZahov}\x84\x8b\x92\x99\xa0\xa7\xae\xb5\xbc\xc3\xca\xd1\xd8\xdf\xe6\xed\xf4\x00\x07\x0e\x15\x1c#*18?FMT[bipw~\x85\x8c\x93\x9a\xa1\xa8\xaf\xb6\xbd\xc4\xcb\xd2\xd9\xe0\xe7\xee\xf5\x01\x08\x0f\x16\x1d$+29@GNU\\cjqx\x7f\x86\x8d\x94\x9b\xa2\xa9\xb0\xb7\xbe\xc5\xcc\xd3\xda\xe1\xe8\xef\xf6\x02\t\x10\x17\x1e%,3:AHOV]dkry\x80\x87\x8e\x95\x9c\xa3\xaa\xb1\xb8\xbf\xc6\xcd\xd4\xdb\xe2\xe9\xf0\xf7\x03\x0a\x11\x18\x1f&-4;BIPW^elsz\x81\x88\x8f\x96\x9d\xa4\xab\xb2\xb9\xc0\xc7\xce\xd5\xdc\xe3\xea\xf1\xf8\x04\x0b\x12\x19 '.5<CJQX_fmt{\x82\x89\x90\x97\x9e\xa5\xac\xb3\xba\xc1\xc8\xcf\xd6\xdd\xe4\xeb\xf2\xf9\x05\x0c\x13\x1a!(/6=DKRY`gnu|\x83\x8a\x91\x98\x9f\xa6\xad\xb4\xbb\xc2\xc9\xd0\xd7\xde\xe5\xec\xf3\xfa\x06\x0d\x14\x1b")07>ELSZahov}\x84\x8b\x92\x99\xa0\xa7\xae\xb5\xbc\xc3\xca\xd1\xd8\xdf\xe6\xed\xf4\x00\x07\x0e\x15\x1c#*18?FMT[bipw~\x85\x8c\x93\x9a\xa1\xa8\xaf\xb6\xbd\xc4\xcb\xd2\xd9\xe0\xe7\xee\xf5\x01\x08\x0f\x16\x1d$+29@GNU\\cjqx\x7f\x86\x8d\x94\x9b\xa2\xa9\xb0\xb7\xbe\xc5\xcc\xd3\xda\xe1\xe8\xef\xf6\x02\t\x10\x17\x1e%,3:AHOV]dkry\x80\x87\x8e\x95\x9c\xa3\xaa\xb1\xb8\xbf\xc6\xcd\xd4\xdb\xe2\xe9\xf0\xf7\x03\x0a\x11\x18\x1f&-4;BIPW^elsz\x81\x88\x8f\x96\x9d\xa4\xab\xb2\xb9\xc0\xc7\xce\xd5\xdc\xe3\xea\xf1\xf8\x04\x0b\x12\x19 '.5<CJQX_fmt{\x82\x89\x90\x97\x9e\xa5\xac\xb3\xba\xc1\xc8\xcf\xd6\xdd\xe4\xeb\xf2\xf9\x05\x0c\x13\x1a!(/6=DKRY`gnu|\x83\x8a\x91\x98\x9f\xa6\xad\xb4\xbb\xc2\xc9\xd0\xd7\xde\xe5\xec\xf3\xfa\x06\x0d\x14\x1b")07>ELSZahov}\x84\x8b\x92\x99\xa0\xa7\xae\xb5\xbc\xc3\xca\xd1\xd8\xdf\xe6\xed\xf4\x00\x07\x0e\x15\x1c#*18?FMT[bipw~\x85\x8c\x93\x9a\xa1\xa8\xaf\xb6\xbd\xc4\xcb\xd2\xd9\xe0\xe7\xee\xf5\x01\x08\x0f\x16\x1d$+29@GNU\\cjqx\x7f\x86\x8d\x94\x9b\xa2\xa9\xb0\xb7\xbe\xc5\xcc\xd3\xda\xe1\xe8\xef\xf6\x02\t\x10\x17\x1e%,3:AHOV]dkry\x80\x87\x8e\x95\x9c\xa3\xaa\xb1\xb8\xbf\xc6\xcd\xd4\xdb\xe2\xe9\xf0\xf7\x03\x0a\x11\x18\x1f&-4;BIPW^elsz\x81\x88\x8f\x96\x9d\xa4\xab\xb2\xb9\xc0\xc7\xce\xd5\xdc\xe3\xea\xf1\xf8\x04\x0b\x12\x19 '.5<CJQX_fmt{\x82\x89\x90\x97\x9e\xa5\xac\xb3\xba\xc1\xc8\xcf\xd6\xdd\xe4\xeb\xf2\xf9\x05\x0c\x13\x1a!(/6=DKRY`gnu|\x83\x8a\x91\x98\x9f\xa6\xad\xb4\xbb\xc2\xc9\xd0\xd7\xde\xe5\xec\xf3\xfa\x06\x0d\x14\x1b")07>ELSZahov}\x84\x8b\x92\x99\xa0\xa7\xae\xb5\xbc\xc3\xca\xd1\xd8\xdf\xe6\xed\xf4\x00\x07\x0e\x15\x1c#*18?FMT[bipw~\x85\x8c\x93\x9a\xa1\xa8\xaf\xb6\xbd\xc4\xcb\xd2\xd9\xe0\xe7\xee\xf5\x01\x08\x0f\x16\x1d$+29@GNU\\cjqx\x7f\x86\x8d\x94\x9b\xa2\xa9\xb0\xb7\xbe\xc5\xcc\xd3\xda\xe1\xe8\xef\xf6\x02\t\x10\x17\x1e%,3:AHOV]dkry\x80\x87\x8e\x95\x9c\xa3\xaa\xb1\xb8\xbf\xc6\xcd\xd4\xdb\xe2\xe9\xf0\xf7\x03\x0a\x11\x18\x1f&-4;BIPW^elsz\x81\x88\x8f\x96\x9d\xa4\xab\xb2\xb9\xc0\xc7\xce\xd5\xdc\xe3\xea\xf1\xf8\x04\x0b\x12\x19 '.5<CJQX_fmt{\x82\x89\x90\x97\x9e\xa5\xac\xb3\xba\xc1\xc8\xcf\xd6\xdd\xe4\xeb\xf2\xf9\x05\x0c\x13\x1a!(/6=DKRY`gnu|\x83\x8a\x91\x98\x9f\xa6\xad\xb4\xbb\xc2\xc9\xd0\xd7\xde\xe5\xec\xf3\xfa\x06\x0d\x14\x1b")07>ELSZahov}\x84\x8b\x92\x99\xa0\xa7\xae\xb5\xbc\xc3\xca\xd1\xd8\xdf\xe6\xed\xf4\x00\x07\x0e\x15\x1c#*18?FMT[bipw~\x85\x8c\x93\x9a\xa1\xa8\xaf\xb6\xbd\xc4\xcb\xd2\xd9\xe0\xe7\xee\xf5\x01\x08\x0f\x16\x1d$+29@GNU\\cjqx\x7f\x86\x8d\x94\x9b\xa2\xa9\xb0\xb7\xbe\xc5\xcc\xd3\xda\xe1\xe8\xef\xf6\x02\t\x10\x17\x1e%,3:AHOV]dkry\x80\x87\x8e\x95\x9c\xa3\xaa\xb1\xb8\xbf\xc6\xcd\xd4\xdb\xe2\xe9\xf0\xf7\x03\x0a\x11\x18\x1f&-4;BIPW^elsz\x81\x88\x8f\x96\x9d\xa4\xab\xb2\xb9\xc0\xc7\xce\xd5\xdc\xe3\xea\xf1\xf8\x04\x0b\x12\x19 '.5<CJQX_fmt{\x82\x89\x90\x97\x9e\xa5\xac\xb3\xba\xc1\xc8\xcf\xd6\xdd\xe4\xeb\xf2\xf9\x05\x0c\x13\x1a!(/6=DKRY`gnu|\x83\x8a\x91\x98\x9f\xa6\xad\xb4\xbb\xc2\xc9\xd0\xd7\xde\xe5\xec\xf3\xfa\x06\x0d\x14\x1b")07>ELSZahov}\x84\x8b\x92\x99\xa0\xa7\xae\xb5\xbc\xc3\xca\xd1\xd8\xdf\xe6\xed\xf4\x00\x07\x0e\x15\x1c#*18?FMT[bipw~\x85\x8c\x93\x9a\xa1\xa8\xaf\xb6\xbd\xc4\xcb\xd2\xd9\xe0\xe7\xee\xf5\x01\x08\x0f\x16\x1d$+29@GNU\\cjqx\x7f\x86\x8d\x94\x9b\xa2\xa9\xb0\xb7\xbe\xc5\xcc\xd3\xda\xe1\xe8\xef\xf6\x02\t\x10\x17\x1e%,3:AHOV]dkry\x80\x87\x8e\x95\x9c\xa3\xaa\xb1\xb8\xbf\xc6\xcd\xd4\xdb\xe2\xe9\xf0\xf7\x03\x0a\x11\x18\x1f&-4;BIPW^elsz\x81\x88\x8f\x96\x9d\xa4\xab\xb2\xb9\xc0\xc7\xce\xd5\xdc\xe3\xea\xf1\xf8\x04\x0b\x12\x19 '.5<CJQX_fmt{\x82\x89\x90\x97\x9e\xa5\xac\xb3\xba\xc1\xc8\xcf\xd6\xdd\xe4\xeb\xf2\xf9\x05\x0c\x13\x1a!(/6=DKRY`gnu|\x83\x8a\x91\x98\x9f\xa6\xad\xb4\xbb\xc2\xc9\xd0\xd7\xde\xe5\xec\xf3\xfa\x06\x0d\x14\x1b")07>ELSZahov}\x84\x8b\x92\x99\xa0\xa7\xae\xb5\xbc\xc3\xca\xd1\xd8\xdf\xe6\xed\xf4\x00\x07\x0e\x15\x1c#*18?FMT[bipw~\x85\x8c\x93\x9a\xa1\xa8\xaf\xb6\xbd\xc4\xcb\xd2\xd9\xe0\xe7\xee\xf5\x01\x08\x0f\x16\x1d$+29@GNU\\cjqx\x7f\x86\x8d\x94\x9b\xa2\xa9\xb0\xb7\xbe\xc5\xcc\xd3\xda\xe1\xe8\xef\xf6\x02\t\x10\x17\x1e%,3:AHOV]dkry\x80\x87\x8e\x95\x9c\xa3\xaa\xb1\xb8\xbf\xc6\xcd\xd4\xdb\xe2\xe9\xf0\xf7\x03\x0a\x11\x18\x1f&-4;BIPW^elsz\x81\x88\x8f\x96\x9d\xa4\xab\xb2\xb9\xc0\xc7\xce\xd5\xdc\xe3\xea\xf1\xf8\x04\x0b\x12\x19 '.5<CJQX_fmt{\x82\x89\x90\x97\x9e\xa5\xac\xb3\xba\xc1\xc8\xcf\xd6\xdd\xe4\xeb\xf2\xf9\x05\x0c\x13\x1a!(/6=DKRY`gnu|\x83\x8a\x91\x98\x9f\xa6\xad\xb4\xbb\xc2\xc9\xd0\xd7\xde\xe5\xec\xf3\xfa\x06\x0d\x14\x1b")07>ELSZahov}\x84\x8b\x92\x99\xa0\xa7\xae\xb5\xbc\xc3\xca\xd1\xd8\xdf\xe6\xed\xf4\x00\x07\x0e\x15\x1c#*18?FMT[bipw~\x85\x8c\x93\x9a\xa1\xa8\xaf\xb6\xbd\xc4\xcb\xd2\xd9\xe0\xe7\xee\xf5\x01\x08\x0f\x16\x1d$+29@GNU\\cjqx\x7f\x86\x8d\x94\x9b\xa2\xa9\xb0\xb7\xbe\xc5\xcc\xd3\xda\xe1\xe8\xef\xf6\x02\t\x10\x17\x1e%,3:AHOV]dkry\x80\x87\x8e\x95\x9c\xa3\xaa\xb1\xb8\xbf\xc6\xcd\xd4\xdb\xe2\xe9\xf0\xf7\x03\x0a\x11\x18\x1f&-4;BIPW^elsz\x81\x88\x8f\x96\x9d\xa4\xab\xb2\xb9\xc0\xc7\xce\xd5\xdc\xe3\xea\xf1\xf8\x04\x0b\x12\x19 '.5<CJQX_fmt{\x82\x89\x90\x97\x9e\xa5\xac\xb3\xba\xc1\xc8\xcf\xd6\xdd\xe4\xeb\xf2\xf9\x05\x0c\x13\x1a!(/6=DKRY`gnu|\x83\x8a\x91\x98\x9f\xa6\xad\xb4\xbb\xc2\xc9\xd0\xd7\xde\xe5\xec\xf3\xfa\x06\x0d\x14\x1b")07>ELSZah
+file	n55	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+file	n56	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+file	n64	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+file	n111	yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy
+file	n112	yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy
+file	n128	yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy
+file	S	ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a\x0ae3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 *e\x0a\\98ea6e4f216f2fb4b69fff9b3a44842c38686ca685f3f55dc48c5d3fb1107be4  b\\nc\x0a
+file	S2	bb7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a\x0ae3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 *e\x0a\\98ea6e4f216f2fb4b69fff9b3a44842c38686ca685f3f55dc48c5d3fb1107be4  b\\nc\x0ajunk\x0a0000000000000000000000000000000000000000000000000000000000000000  gone\x0a
+file	S3	ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a\x0ae3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 *e\x0a\\98ea6e4f216f2fb4b69fff9b3a44842c38686ca685f3f55dc48c5d3fb1107be4  b\\nc\x0a\x0a# comment\x0ax\x0a
+file	CR	ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a\x0d\x0ae3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 *e\x0d\x0a\\98ea6e4f216f2fb4b69fff9b3a44842c38686ca685f3f55dc48c5d3fb1107be4  b\\nc\x0d\x0a
+file	UP	BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD  a\x0aE3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855 *e\x0a\\98EA6E4F216F2FB4B69FFF9B3A44842C38686CA685F3F55DC48C5D3FB1107BE4  b\\nc\x0a
+file	T	SHA256 (a) = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\x0aSHA512 (a) = ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f\x0aSHA384 (e) = 38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b\x0a\\SHA256 (b\\nc) = 98ea6e4f216f2fb4b69fff9b3a44842c38686ca685f3f55dc48c5d3fb1107be4\x0aSHA256 ((p) = 12) = 148de9c5a7a44d19e56cd9ae1a554bf67847afb0c58f6e12fa29ac7ddfca9940\x0a
+file	M	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  gone\x0a
+file	J	junk\x0a
+file	Z	ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a\x0098ea6e4f216f2fb4b69fff9b3a44842c38686ca685f3f55dc48c5d3fb1107be4  b\x0ac\x00
+file	BAD	\\e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  b\\xc\x0aba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad a\x0aba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\x0a
+file	E0	
+file	L1	ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad a\x0aba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad a\x0aba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a\x0a
+file	L2	ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a\x0aba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad a\x0a
+file	L3	SHA256(a)= ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\x0aSHA256  (a) = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\x0aSHA256(a)=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\x0a SHA256 (a) =\tba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\x0aSHA256 (a) ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\x0aSHA256 (a) = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad \x0a
+file	L4	  ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a\x0a\tba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\ta\x0aba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\x0aba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad \x0a
+
+run	-a	sha256	--tag	a
+out	SHA256 (a) = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+status	0
+run	-a	sha256	--tag	b\x0ac
+out	\\SHA256 (b\\nc) = 98ea6e4f216f2fb4b69fff9b3a44842c38686ca685f3f55dc48c5d3fb1107be4
+status	0
+run	-a	sha256	--tag	q\\z
+out	\\SHA256 (q\\\\z) = 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac
+status	0
+run	-a	sha256	--tag	e
+out	SHA256 (e) = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+status	0
+run	-a	sha256	--tag	s p
+out	SHA256 (s p) = a6e2b7a040683432de03a18fd8a1939a2fdf82585b364bfc874bdd4095c4cae1
+status	0
+run	-a	sha256	--tag	two  sp
+out	SHA256 (two  sp) = 4a60bf7d4bc1e485744cf7e8d0860524752fca1ce42331be7c439fd23043f151
+status	0
+run	-a	sha256	--tag	(p) = 12
+out	SHA256 ((p) = 12) = 148de9c5a7a44d19e56cd9ae1a554bf67847afb0c58f6e12fa29ac7ddfca9940
+status	0
+run	-a	sha256	--tag	big
+out	SHA256 (big) = 08026c57be31084b60ded63e3101c86365be4d84b87b43bad97b3feb8152e20f
+status	0
+run	-a	sha256	--tag	n55
+out	SHA256 (n55) = d5e285683cd4efc02d021a5c62014694958901005d6f71e89e0989fac77e4072
+status	0
+run	-a	sha256	--tag	n56
+out	SHA256 (n56) = 04c26261370ee7541549d16dee320c723e3fd14671e66a099afe0a377c16888e
+status	0
+run	-a	sha256	--tag	n64
+out	SHA256 (n64) = 7ce100971f64e7001e8fe5a51973ecdfe1ced42befe7ee8d5fd6219506b5393c
+status	0
+run	-a	sha256	--tag	n111
+out	SHA256 (n111) = fe83b2c017fe941a6ec12beca5184d9c98e07202015e478f718497af98ffbc57
+status	0
+run	-a	sha256	--tag	n112
+out	SHA256 (n112) = 105711f926338dd767e5e6931a4c5f0d8657a75c45cfbf73154eea947c91ff6c
+status	0
+run	-a	sha256	--tag	n128
+out	SHA256 (n128) = 9c62286370de99e85a0b9804dd1be6c927b39b79e74894cc45c4102c6017a0da
+status	0
+run	-a	sha256	--tag
+in	hi\x0a
+out	SHA256 (-) = 98ea6e4f216f2fb4b69fff9b3a44842c38686ca685f3f55dc48c5d3fb1107be4
+status	0
+run	-a	sha256	--tag	a	e	big	s p
+out	SHA256 (a) = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+out	SHA256 (e) = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+out	SHA256 (big) = 08026c57be31084b60ded63e3101c86365be4d84b87b43bad97b3feb8152e20f
+out	SHA256 (s p) = a6e2b7a040683432de03a18fd8a1939a2fdf82585b364bfc874bdd4095c4cae1
+status	0
+run	-a	sha256	--untagged	a
+out	ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a
+status	0
+run	-a	sha256	--untagged	b\x0ac
+out	\\98ea6e4f216f2fb4b69fff9b3a44842c38686ca685f3f55dc48c5d3fb1107be4  b\\nc
+status	0
+run	-a	sha256	--untagged	q\\z
+out	\\73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac  q\\\\z
+status	0
+run	-a	sha256	--untagged	e
+out	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  e
+status	0
+run	-a	sha256	--untagged	s p
+out	a6e2b7a040683432de03a18fd8a1939a2fdf82585b364bfc874bdd4095c4cae1  s p
+status	0
+run	-a	sha256	--untagged	two  sp
+out	4a60bf7d4bc1e485744cf7e8d0860524752fca1ce42331be7c439fd23043f151  two  sp
+status	0
+run	-a	sha256	--untagged	(p) = 12
+out	148de9c5a7a44d19e56cd9ae1a554bf67847afb0c58f6e12fa29ac7ddfca9940  (p) = 12
+status	0
+run	-a	sha256	--untagged	big
+out	08026c57be31084b60ded63e3101c86365be4d84b87b43bad97b3feb8152e20f  big
+status	0
+run	-a	sha256	--untagged	n55
+out	d5e285683cd4efc02d021a5c62014694958901005d6f71e89e0989fac77e4072  n55
+status	0
+run	-a	sha256	--untagged	n56
+out	04c26261370ee7541549d16dee320c723e3fd14671e66a099afe0a377c16888e  n56
+status	0
+run	-a	sha256	--untagged	n64
+out	7ce100971f64e7001e8fe5a51973ecdfe1ced42befe7ee8d5fd6219506b5393c  n64
+status	0
+run	-a	sha256	--untagged	n111
+out	fe83b2c017fe941a6ec12beca5184d9c98e07202015e478f718497af98ffbc57  n111
+status	0
+run	-a	sha256	--untagged	n112
+out	105711f926338dd767e5e6931a4c5f0d8657a75c45cfbf73154eea947c91ff6c  n112
+status	0
+run	-a	sha256	--untagged	n128
+out	9c62286370de99e85a0b9804dd1be6c927b39b79e74894cc45c4102c6017a0da  n128
+status	0
+run	-a	sha256	--untagged
+in	hi\x0a
+out	98ea6e4f216f2fb4b69fff9b3a44842c38686ca685f3f55dc48c5d3fb1107be4  -
+status	0
+run	-a	sha256	--untagged	a	e	big	s p
+out	ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a
+out	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  e
+out	08026c57be31084b60ded63e3101c86365be4d84b87b43bad97b3feb8152e20f  big
+out	a6e2b7a040683432de03a18fd8a1939a2fdf82585b364bfc874bdd4095c4cae1  s p
+status	0
+run	--algorithm=sha256	--tag	-z	a	b\x0ac	q\\z
+out	SHA256 (a) = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\x00SHA256 (b
+out-	c) = 98ea6e4f216f2fb4b69fff9b3a44842c38686ca685f3f55dc48c5d3fb1107be4\x00SHA256 (q\\z) = 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac\x00
+status	0
+run	-a	sha256	--tag	a	nope	e	d
+out	SHA256 (a) = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+out	SHA256 (e) = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+status	1
+run	-a	sha384	--tag	a
+out	SHA384 (a) = cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7
+status	0
+run	-a	sha384	--tag	b\x0ac
+out	\\SHA384 (b\\nc) = 4284b5694ca6c0d2cf4789a0b95ac8025c818de52304364be7cd2981b2d2edc685b322277ec25819962413d8c9b2c1f5
+status	0
+run	-a	sha384	--tag	q\\z
+out	\\SHA384 (q\\\\z) = bed4e0f8b9c0ec8bee077c2d5ffea39f5b8858458f2694cbe3bd50e137dedb806c76781c53e7cf25dd074855dbbfe3d4
+status	0
+run	-a	sha384	--tag	e
+out	SHA384 (e) = 38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b
+status	0
+run	-a	sha384	--tag	s p
+out	SHA384 (s p) = 4c04f3cf96498046239e94890c39a6b38b1f112ef81ffda44c805caffbd4e731a37a4763a2ded7e6a97453d61e7a89fa
+status	0
+run	-a	sha384	--tag	two  sp
+out	SHA384 (two  sp) = f3309d55afedce7f60aaa318e029241880c5ecfb7702789f5f1bcae9fbc64a1216f9f5c0789165db48a0f224009f608a
+status	0
+run	-a	sha384	--tag	(p) = 12
+out	SHA384 ((p) = 12) = 049e7caf67d83409ea363e89c09d67c7f1fd1bd679016ad9f422830ef105435e12a4c2dcad5a9e5a9602924d479574dc
+status	0
+run	-a	sha384	--tag	big
+out	SHA384 (big) = 50ebbfb7ce64856237f2a627b8b03202888313852f42f3f4faa244b8565b785ffda7eba1e3d7a5d7aa233fa9462d89eb
+status	0
+run	-a	sha384	--tag	n55
+out	SHA384 (n55) = a66523395070ed9a9f4be8faab9d76cb2bf631e835177ac1e5a14308f9a56b939964f8597819be798318f3db67a0d995
+status	0
+run	-a	sha384	--tag	n56
+out	SHA384 (n56) = ab8d350a9c9d2b1bf44d3289a3ea0d28aa2917ae128397cfa389d918e32f57d30ad82f6297ef7e6647c4c12dc30efb64
+status	0
+run	-a	sha384	--tag	n64
+out	SHA384 (n64) = 06122472d006e27564bf1287c9623bbd83f33f8358a24668ab81527f114566393f79645fd25bb5713ae8aed491031cbe
+status	0
+run	-a	sha384	--tag	n111
+out	SHA384 (n111) = 40713cba78ead9379eb816d926b0e0c32fe456eb924b95957261a151a412c879644ac052655e07e901f83dca32bba192
+status	0
+run	-a	sha384	--tag	n112
+out	SHA384 (n112) = 2aab29b9194bd1d7adb4b7945b6b3574bd35f0df3a7d72ed2f0bbb2123b8f0bfb1f04653bc7895807e995e864aa607c3
+status	0
+run	-a	sha384	--tag	n128
+out	SHA384 (n128) = 9461566d1314d42112e5e7f79cb33baf21190697d570a095aaf40dd57e926518987253a2b3a2a203911e6939be268ac8
+status	0
+run	-a	sha384	--tag
+in	hi\x0a
+out	SHA384 (-) = 4284b5694ca6c0d2cf4789a0b95ac8025c818de52304364be7cd2981b2d2edc685b322277ec25819962413d8c9b2c1f5
+status	0
+run	-a	sha384	--tag	a	e	big	s p
+out	SHA384 (a) = cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7
+out	SHA384 (e) = 38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b
+out	SHA384 (big) = 50ebbfb7ce64856237f2a627b8b03202888313852f42f3f4faa244b8565b785ffda7eba1e3d7a5d7aa233fa9462d89eb
+out	SHA384 (s p) = 4c04f3cf96498046239e94890c39a6b38b1f112ef81ffda44c805caffbd4e731a37a4763a2ded7e6a97453d61e7a89fa
+status	0
+run	-a	sha384	--untagged	a
+out	cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7  a
+status	0
+run	-a	sha384	--untagged	b\x0ac
+out	\\4284b5694ca6c0d2cf4789a0b95ac8025c818de52304364be7cd2981b2d2edc685b322277ec25819962413d8c9b2c1f5  b\\nc
+status	0
+run	-a	sha384	--untagged	q\\z
+out	\\bed4e0f8b9c0ec8bee077c2d5ffea39f5b8858458f2694cbe3bd50e137dedb806c76781c53e7cf25dd074855dbbfe3d4  q\\\\z
+status	0
+run	-a	sha384	--untagged	e
+out	38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b  e
+status	0
+run	-a	sha384	--untagged	s p
+out	4c04f3cf96498046239e94890c39a6b38b1f112ef81ffda44c805caffbd4e731a37a4763a2ded7e6a97453d61e7a89fa  s p
+status	0
+run	-a	sha384	--untagged	two  sp
+out	f3309d55afedce7f60aaa318e029241880c5ecfb7702789f5f1bcae9fbc64a1216f9f5c0789165db48a0f224009f608a  two  sp
+status	0
+run	-a	sha384	--untagged	(p) = 12
+out	049e7caf67d83409ea363e89c09d67c7f1fd1bd679016ad9f422830ef105435e12a4c2dcad5a9e5a9602924d479574dc  (p) = 12
+status	0
+run	-a	sha384	--untagged	big
+out	50ebbfb7ce64856237f2a627b8b03202888313852f42f3f4faa244b8565b785ffda7eba1e3d7a5d7aa233fa9462d89eb  big
+status	0
+run	-a	sha384	--untagged	n55
+out	a66523395070ed9a9f4be8faab9d76cb2bf631e835177ac1e5a14308f9a56b939964f8597819be798318f3db67a0d995  n55
+status	0
+run	-a	sha384	--untagged	n56
+out	ab8d350a9c9d2b1bf44d3289a3ea0d28aa2917ae128397cfa389d918e32f57d30ad82f6297ef7e6647c4c12dc30efb64  n56
+status	0
+run	-a	sha384	--untagged	n64
+out	06122472d006e27564bf1287c9623bbd83f33f8358a24668ab81527f114566393f79645fd25bb5713ae8aed491031cbe  n64
+status	0
+run	-a	sha384	--untagged	n111
+out	40713cba78ead9379eb816d926b0e0c32fe456eb924b95957261a151a412c879644ac052655e07e901f83dca32bba192  n111
+status	0
+run	-a	sha384	--untagged	n112
+out	2aab29b9194bd1d7adb4b7945b6b3574bd35f0df3a7d72ed2f0bbb2123b8f0bfb1f04653bc7895807e995e864aa607c3  n112
+status	0
+run	-a	sha384	--untagged	n128
+out	9461566d1314d42112e5e7f79cb33baf21190697d570a095aaf40dd57e926518987253a2b3a2a203911e6939be268ac8  n128
+status	0
+run	-a	sha384	--untagged
+in	hi\x0a
+out	4284b5694ca6c0d2cf4789a0b95ac8025c818de52304364be7cd2981b2d2edc685b322277ec25819962413d8c9b2c1f5  -
+status	0
+run	-a	sha384	--untagged	a	e	big	s p
+out	cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7  a
+out	38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b  e
+out	50ebbfb7ce64856237f2a627b8b03202888313852f42f3f4faa244b8565b785ffda7eba1e3d7a5d7aa233fa9462d89eb  big
+out	4c04f3cf96498046239e94890c39a6b38b1f112ef81ffda44c805caffbd4e731a37a4763a2ded7e6a97453d61e7a89fa  s p
+status	0
+run	--algorithm=sha384	--tag	-z	a	b\x0ac	q\\z
+out	SHA384 (a) = cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7\x00SHA384 (b
+out-	c) = 4284b5694ca6c0d2cf4789a0b95ac8025c818de52304364be7cd2981b2d2edc685b322277ec25819962413d8c9b2c1f5\x00SHA384 (q\\z) = bed4e0f8b9c0ec8bee077c2d5ffea39f5b8858458f2694cbe3bd50e137dedb806c76781c53e7cf25dd074855dbbfe3d4\x00
+status	0
+run	-a	sha384	--tag	a	nope	e	d
+out	SHA384 (a) = cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7
+out	SHA384 (e) = 38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b
+status	1
+run	-a	sha512	--tag	a
+out	SHA512 (a) = ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f
+status	0
+run	-a	sha512	--tag	b\x0ac
+out	\\SHA512 (b\\nc) = d78abb0542736865f94704521609c230dac03a2f369d043ac212d6933b91410e06399e37f9c5cc88436a31737330c1c8eccb2c2f9f374d62f716432a32d50fac
+status	0
+run	-a	sha512	--tag	q\\z
+out	\\SHA512 (q\\\\z) = 45843648ecf9da8e513286f136e3f271e7d6dee4d29b947a50dde8c61f3e197694c13bcdc279ce459839757cd8de19c11b23b33565384a97afcf360483578cd4
+status	0
+run	-a	sha512	--tag	e
+out	SHA512 (e) = cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e
+status	0
+run	-a	sha512	--tag	s p
+out	SHA512 (s p) = 6d49b6f9951963a6f3293a8fcf3522f5009ab3c3ee773c951a499b011f72e57d78b8ce6d98ee88caca03b8112450029126c672bd835b3a5705031d00a2b456d7
+status	0
+run	-a	sha512	--tag	two  sp
+out	SHA512 (two  sp) = aa91a7066b85f39d2224771d2660f202b8d123e9dbbdc22c66638ca9ca625b0de96c678a2a235fbbd0531359f104b7e9dec726094d704fb39360563ef8a0cdfd
+status	0
+run	-a	sha512	--tag	(p) = 12
+out	SHA512 ((p) = 12) = 929872838cb9cfe6578e11f0a323438aee5ae7f61d41412d62db72b25dac52019de2d6a355eb2d033336fb70e73f0ec0afeca3ef36dd8a90d83f998fee23b78d
+status	0
+run	-a	sha512	--tag	big
+out	SHA512 (big) = 4cb6723a98c8c7910c8b9db8abf0c3f9fb112502251100013f41e61309b68b5319bcb1ddc4ac0e2e5676468734a060281dd5ef0e7190857adaf005b3522cb5d5
+status	0
+run	-a	sha512	--tag	n55
+out	SHA512 (n55) = db9981645857e59805132f7699e78bbcf39f69380a41aac8e6fa158a0593f2017ffe48764687aa855dae3023fcceefd51a1551d57730423df18503e80ba381ba
+status	0
+run	-a	sha512	--tag	n56
+out	SHA512 (n56) = a9436ec7761f9f0d5fa48e652d72b54622f763b36106e6551900b32f6cd7f4d88dbeaadeb866d7f5311663eda3bbcda04ffb5a8e6779e14b84e95da5327c083e
+status	0
+run	-a	sha512	--tag	n64
+out	SHA512 (n64) = 791c91ff44685987a5c01d2811eede6f3a28d65e43709953c295931afc4941251e3a5dccbacabaf01dd729589b1c4d47da93f6991c414f21188fb8449a2d1064
+status	0
+run	-a	sha512	--tag	n111
+out	SHA512 (n111) = 0462e03e558b3e8322d1f91455f36402ec31358ce5a0b8a90aca93fb6ba55b5f87a246f200cb3b6bb8d43c87ab51c1dbf31c7e5da41364f8ca999a862f1ba9fb
+status	0
+run	-a	sha512	--tag	n112
+out	SHA512 (n112) = 8a9b4960b8ba283f3ff4ae7c0cd9da8c12a9520701122630a9f903be075c19047ec85743ac93b91af5d9b3d428764f19e712f52232d3205a5e8b6d0c04aecd3e
+status	0
+run	-a	sha512	--tag	n128
+out	SHA512 (n128) = dc2b2dbf383fc2b8e5e5bb5330900afb8c59f1cc6b0f92e36cb09afff39b96c774fc43e205177726e6c722876814c9c6fb87f34a321d0ee078edddfcf89b41df
+status	0
+run	-a	sha512	--tag
+in	hi\x0a
+out	SHA512 (-) = d78abb0542736865f94704521609c230dac03a2f369d043ac212d6933b91410e06399e37f9c5cc88436a31737330c1c8eccb2c2f9f374d62f716432a32d50fac
+status	0
+run	-a	sha512	--tag	a	e	big	s p
+out	SHA512 (a) = ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f
+out	SHA512 (e) = cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e
+out	SHA512 (big) = 4cb6723a98c8c7910c8b9db8abf0c3f9fb112502251100013f41e61309b68b5319bcb1ddc4ac0e2e5676468734a060281dd5ef0e7190857adaf005b3522cb5d5
+out	SHA512 (s p) = 6d49b6f9951963a6f3293a8fcf3522f5009ab3c3ee773c951a499b011f72e57d78b8ce6d98ee88caca03b8112450029126c672bd835b3a5705031d00a2b456d7
+status	0
+run	-a	sha512	--untagged	a
+out	ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f  a
+status	0
+run	-a	sha512	--untagged	b\x0ac
+out	\\d78abb0542736865f94704521609c230dac03a2f369d043ac212d6933b91410e06399e37f9c5cc88436a31737330c1c8eccb2c2f9f374d62f716432a32d50fac  b\\nc
+status	0
+run	-a	sha512	--untagged	q\\z
+out	\\45843648ecf9da8e513286f136e3f271e7d6dee4d29b947a50dde8c61f3e197694c13bcdc279ce459839757cd8de19c11b23b33565384a97afcf360483578cd4  q\\\\z
+status	0
+run	-a	sha512	--untagged	e
+out	cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e  e
+status	0
+run	-a	sha512	--untagged	s p
+out	6d49b6f9951963a6f3293a8fcf3522f5009ab3c3ee773c951a499b011f72e57d78b8ce6d98ee88caca03b8112450029126c672bd835b3a5705031d00a2b456d7  s p
+status	0
+run	-a	sha512	--untagged	two  sp
+out	aa91a7066b85f39d2224771d2660f202b8d123e9dbbdc22c66638ca9ca625b0de96c678a2a235fbbd0531359f104b7e9dec726094d704fb39360563ef8a0cdfd  two  sp
+status	0
+run	-a	sha512	--untagged	(p) = 12
+out	929872838cb9cfe6578e11f0a323438aee5ae7f61d41412d62db72b25dac52019de2d6a355eb2d033336fb70e73f0ec0afeca3ef36dd8a90d83f998fee23b78d  (p) = 12
+status	0
+run	-a	sha512	--untagged	big
+out	4cb6723a98c8c7910c8b9db8abf0c3f9fb112502251100013f41e61309b68b5319bcb1ddc4ac0e2e5676468734a060281dd5ef0e7190857adaf005b3522cb5d5  big
+status	0
+run	-a	sha512	--untagged	n55
+out	db9981645857e59805132f7699e78bbcf39f69380a41aac8e6fa158a0593f2017ffe48764687aa855dae3023fcceefd51a1551d57730423df18503e80ba381ba  n55
+status	0
+run	-a	sha512	--untagged	n56
+out	a9436ec7761f9f0d5fa48e652d72b54622f763b36106e6551900b32f6cd7f4d88dbeaadeb866d7f5311663eda3bbcda04ffb5a8e6779e14b84e95da5327c083e  n56
+status	0
+run	-a	sha512	--untagged	n64
+out	791c91ff44685987a5c01d2811eede6f3a28d65e43709953c295931afc4941251e3a5dccbacabaf01dd729589b1c4d47da93f6991c414f21188fb8449a2d1064  n64
+status	0
+run	-a	sha512	--untagged	n111
+out	0462e03e558b3e8322d1f91455f36402ec31358ce5a0b8a90aca93fb6ba55b5f87a246f200cb3b6bb8d43c87ab51c1dbf31c7e5da41364f8ca999a862f1ba9fb  n111
+status	0
+run	-a	sha512	--untagged	n112
+out	8a9b4960b8ba283f3ff4ae7c0cd9da8c12a9520701122630a9f903be075c19047ec85743ac93b91af5d9b3d428764f19e712f52232d3205a5e8b6d0c04aecd3e  n112
+status	0
+run	-a	sha512	--untagged	n128
+out	dc2b2dbf383fc2b8e5e5bb5330900afb8c59f1cc6b0f92e36cb09afff39b96c774fc43e205177726e6c722876814c9c6fb87f34a321d0ee078edddfcf89b41df  n128
+status	0
+run	-a	sha512	--untagged
+in	hi\x0a
+out	d78abb0542736865f94704521609c230dac03a2f369d043ac212d6933b91410e06399e37f9c5cc88436a31737330c1c8eccb2c2f9f374d62f716432a32d50fac  -
+status	0
+run	-a	sha512	--untagged	a	e	big	s p
+out	ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f  a
+out	cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e  e
+out	4cb6723a98c8c7910c8b9db8abf0c3f9fb112502251100013f41e61309b68b5319bcb1ddc4ac0e2e5676468734a060281dd5ef0e7190857adaf005b3522cb5d5  big
+out	6d49b6f9951963a6f3293a8fcf3522f5009ab3c3ee773c951a499b011f72e57d78b8ce6d98ee88caca03b8112450029126c672bd835b3a5705031d00a2b456d7  s p
+status	0
+run	--algorithm=sha512	--tag	-z	a	b\x0ac	q\\z
+out	SHA512 (a) = ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f\x00SHA512 (b
+out-	c) = d78abb0542736865f94704521609c230dac03a2f369d043ac212d6933b91410e06399e37f9c5cc88436a31737330c1c8eccb2c2f9f374d62f716432a32d50fac\x00SHA512 (q\\z) = 45843648ecf9da8e513286f136e3f271e7d6dee4d29b947a50dde8c61f3e197694c13bcdc279ce459839757cd8de19c11b23b33565384a97afcf360483578cd4\x00
+status	0
+run	-a	sha512	--tag	a	nope	e	d
+out	SHA512 (a) = ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f
+out	SHA512 (e) = cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e
+status	1
+run	-a	sha256	-c	S
+out	a: OK
+out	e: OK
+out	\\b\\nc: OK
+status	0
+run	-a	sha256	-c	--quiet	S
+status	0
+run	-a	sha256	-c	--status	S
+status	0
+run	-a	sha256	-c	--strict	S
+out	a: OK
+out	e: OK
+out	\\b\\nc: OK
+status	0
+run	-a	sha256	-c	-w	S
+out	a: OK
+out	e: OK
+out	\\b\\nc: OK
+status	0
+run	-a	sha256	-c	--ignore-missing	S
+out	a: OK
+out	e: OK
+out	\\b\\nc: OK
+status	0
+run	-a	sha256	-c	-w	--strict	--quiet	S
+status	0
+run	-a	sha256	-c	S2
+out	a: FAILED
+out	e: OK
+out	\\b\\nc: OK
+out	gone: FAILED open or read
+status	1
+run	-a	sha256	-c	--quiet	S2
+out	a: FAILED
+out	gone: FAILED open or read
+status	1
+run	-a	sha256	-c	--status	S2
+status	1
+run	-a	sha256	-c	--strict	S2
+out	a: FAILED
+out	e: OK
+out	\\b\\nc: OK
+out	gone: FAILED open or read
+status	1
+run	-a	sha256	-c	-w	S2
+out	a: FAILED
+out	e: OK
+out	\\b\\nc: OK
+out	gone: FAILED open or read
+status	1
+run	-a	sha256	-c	--ignore-missing	S2
+out	a: FAILED
+out	e: OK
+out	\\b\\nc: OK
+status	1
+run	-a	sha256	-c	-w	--strict	--quiet	S2
+out	a: FAILED
+out	gone: FAILED open or read
+status	1
+run	-a	sha256	-c	S3
+out	a: OK
+out	e: OK
+out	\\b\\nc: OK
+status	0
+run	-a	sha256	-c	--quiet	S3
+status	0
+run	-a	sha256	-c	--status	S3
+status	0
+run	-a	sha256	-c	--strict	S3
+out	a: OK
+out	e: OK
+out	\\b\\nc: OK
+status	1
+run	-a	sha256	-c	-w	S3
+out	a: OK
+out	e: OK
+out	\\b\\nc: OK
+status	0
+run	-a	sha256	-c	--ignore-missing	S3
+out	a: OK
+out	e: OK
+out	\\b\\nc: OK
+status	0
+run	-a	sha256	-c	-w	--strict	--quiet	S3
+status	1
+run	-a	sha256	-c	CR
+out	a: OK
+out	e: OK
+out	\\b\\nc: OK
+status	0
+run	-a	sha256	-c	--quiet	CR
+status	0
+run	-a	sha256	-c	--status	CR
+status	0
+run	-a	sha256	-c	--strict	CR
+out	a: OK
+out	e: OK
+out	\\b\\nc: OK
+status	0
+run	-a	sha256	-c	-w	CR
+out	a: OK
+out	e: OK
+out	\\b\\nc: OK
+status	0
+run	-a	sha256	-c	--ignore-missing	CR
+out	a: OK
+out	e: OK
+out	\\b\\nc: OK
+status	0
+run	-a	sha256	-c	-w	--strict	--quiet	CR
+status	0
+run	-a	sha256	-c	UP
+out	a: OK
+out	e: OK
+out	\\b\\nc: OK
+status	0
+run	-a	sha256	-c	--quiet	UP
+status	0
+run	-a	sha256	-c	--status	UP
+status	0
+run	-a	sha256	-c	--strict	UP
+out	a: OK
+out	e: OK
+out	\\b\\nc: OK
+status	0
+run	-a	sha256	-c	-w	UP
+out	a: OK
+out	e: OK
+out	\\b\\nc: OK
+status	0
+run	-a	sha256	-c	--ignore-missing	UP
+out	a: OK
+out	e: OK
+out	\\b\\nc: OK
+status	0
+run	-a	sha256	-c	-w	--strict	--quiet	UP
+status	0
+run	-a	sha256	-c	T
+out	a: OK
+out	\\b\\nc: OK
+out	(p) = 12: OK
+status	0
+run	-a	sha256	-c	--quiet	T
+status	0
+run	-a	sha256	-c	--status	T
+status	0
+run	-a	sha256	-c	--strict	T
+out	a: OK
+out	\\b\\nc: OK
+out	(p) = 12: OK
+status	1
+run	-a	sha256	-c	-w	T
+out	a: OK
+out	\\b\\nc: OK
+out	(p) = 12: OK
+status	0
+run	-a	sha256	-c	--ignore-missing	T
+out	a: OK
+out	\\b\\nc: OK
+out	(p) = 12: OK
+status	0
+run	-a	sha256	-c	-w	--strict	--quiet	T
+status	1
+run	-a	sha256	-c	M
+out	gone: FAILED open or read
+status	1
+run	-a	sha256	-c	--quiet	M
+out	gone: FAILED open or read
+status	1
+run	-a	sha256	-c	--status	M
+status	1
+run	-a	sha256	-c	--strict	M
+out	gone: FAILED open or read
+status	1
+run	-a	sha256	-c	-w	M
+out	gone: FAILED open or read
+status	1
+run	-a	sha256	-c	--ignore-missing	M
+status	1
+run	-a	sha256	-c	-w	--strict	--quiet	M
+out	gone: FAILED open or read
+status	1
+run	-a	sha256	-c	J
+status	1
+run	-a	sha256	-c	--quiet	J
+status	1
+run	-a	sha256	-c	--status	J
+status	1
+run	-a	sha256	-c	--strict	J
+status	1
+run	-a	sha256	-c	-w	J
+status	1
+run	-a	sha256	-c	--ignore-missing	J
+status	1
+run	-a	sha256	-c	-w	--strict	--quiet	J
+status	1
+run	-a	sha256	-c	BAD
+status	1
+run	-a	sha256	-c	--quiet	BAD
+status	1
+run	-a	sha256	-c	--status	BAD
+status	1
+run	-a	sha256	-c	--strict	BAD
+status	1
+run	-a	sha256	-c	-w	BAD
+status	1
+run	-a	sha256	-c	--ignore-missing	BAD
+status	1
+run	-a	sha256	-c	-w	--strict	--quiet	BAD
+status	1
+run	-a	sha256	-c	E0
+status	1
+run	-a	sha256	-c	--quiet	E0
+status	1
+run	-a	sha256	-c	--status	E0
+status	1
+run	-a	sha256	-c	--strict	E0
+status	1
+run	-a	sha256	-c	-w	E0
+status	1
+run	-a	sha256	-c	--ignore-missing	E0
+status	1
+run	-a	sha256	-c	-w	--strict	--quiet	E0
+status	1
+run	-a	sha256	-c	nofile
+status	1
+run	-a	sha256	-c	--quiet	nofile
+status	1
+run	-a	sha256	-c	--status	nofile
+status	1
+run	-a	sha256	-c	--strict	nofile
+status	1
+run	-a	sha256	-c	-w	nofile
+status	1
+run	-a	sha256	-c	--ignore-missing	nofile
+status	1
+run	-a	sha256	-c	-w	--strict	--quiet	nofile
+status	1
+run	-a	sha256	-c	S	M	S
+out	a: OK
+out	e: OK
+out	\\b\\nc: OK
+out	gone: FAILED open or read
+out	a: OK
+out	e: OK
+out	\\b\\nc: OK
+status	1
+run	-c	T
+out	a: OK
+out	a: OK
+out	e: OK
+out	\\b\\nc: OK
+out	(p) = 12: OK
+status	0
+run	-a	sha512	-c	T
+out	a: OK
+status	0
+run	-a	sha256	-c
+in	ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a\x0ae3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 *e\x0a\\98ea6e4f216f2fb4b69fff9b3a44842c38686ca685f3f55dc48c5d3fb1107be4  b\\nc\x0a
+out	a: OK
+out	e: OK
+out	\\b\\nc: OK
+status	0
+run	-a	sha256	-c	-
+in	x\x0a
+status	1
+# ours
+run	a
+out	6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85  a
+status	0
+# ours
+run	a	e	b\x0ac	big
+out	6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85  a
+out	af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262  e
+out	\\0b8b60248fad7ac6dfac221b7e01a8b91c772421a15b387dd1fb2d6a94aee438  b\\nc
+out	7784cd98429d397eb64c7520bf62724a99496fb6efc294787c3f51a0307a1537  big
+status	0
+# ours
+run
+in	hi\x0a
+out	0b8b60248fad7ac6dfac221b7e01a8b91c772421a15b387dd1fb2d6a94aee438  -
+status	0
+# ours
+run	--tag	a	e
+out	BLAKE3 (a) = 6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85
+out	BLAKE3 (e) = af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262
+status	0
+# ours
+run	-l	64	a
+out	6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d851fb250ae7393f5d02813b65d521a0d492d9ba09cf7ce7f4cffd900f23374bf0b  a
+status	0
+# ours
+run	-l	3	a
+out	6437b3  a
+status	0
+# ours
+run	-l	0	a
+status	1
+# ours
+run	-a	md5	a
+status	1
+# ours
+run	-c
+in	6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85  a\x0aBLAKE3 (e) = af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262\x0addaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f  a\x0a
+out	a: OK
+out	e: OK
+out	a: OK
+status	0
+# ours
+run	-c	--quiet
+in	6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85  e\x0a
+out	e: FAILED
+status	1
+run	-a	sha256	-c	L1
+out	a: OK
+out	a: OK
+out	 a: FAILED open or read
+status	1
+run	-a	sha256	-c	-w	--strict	L1
+out	a: OK
+out	a: OK
+out	 a: FAILED open or read
+status	1
+run	-a	sha256	-c	L2
+out	a: OK
+status	0
+run	-a	sha256	-c	-w	--strict	L2
+out	a: OK
+status	1
+run	-a	sha256	-c	L3
+out	a: OK
+out	a: OK
+out	a: OK
+out	a: OK
+status	0
+run	-a	sha256	-c	-w	--strict	L3
+out	a: OK
+out	a: OK
+out	a: OK
+out	a: OK
+status	1
+run	-a	sha256	-c	L4
+out	a: OK
+status	0
+run	-a	sha256	-c	-w	--strict	L4
+out	a: OK
+status	1

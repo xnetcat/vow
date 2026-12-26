@@ -45,6 +45,32 @@ proc shows(o: zone.Opened, t: i64, offset: i64, ref name: Str) -> Bool {
 }
 
 // Not every system has files for these, and a page has none at all.
+// The rule of a zone has the days before it: read as a part of the text here, and out of a copy to compare.
+proc since_is_right(ref name: Str) -> Bool {
+  match zones.find(name) {
+    none => false,
+    some(rule) => {
+      let days = text.slice(rule, 0, option.or(text.find_byte(rule, ' ', 0), 0));
+      let since = option.or(text.parse_i64(days), -1);
+      Str.drop(days);
+      Str.drop(rule);
+      match zone.of_today(name) {
+        ok(z) => {
+          let good = 0 <= since && z.since == since * 86400;
+          zone.free(z);
+          good
+        },
+        _ => false,
+      }
+    },
+  }
+}
+
+proc test.when_a_rule_begins() -> Bool {
+  since_is_right("Europe/Berlin") && since_is_right("America/New_York") && since_is_right("Asia/Tokyo")
+    && since_is_right("Africa/Casablanca")
+}
+
 proc test.old_names() -> Bool {
   shows(zone.open("US/Eastern"), 1782864000, -14400, "US/Eastern")
     && shows(zone.open("Asia/Calcutta"), 1782864000, 19800, "Asia/Calcutta")

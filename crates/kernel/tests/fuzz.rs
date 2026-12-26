@@ -118,6 +118,12 @@ fn rand_term(r: &mut Rng, depth: u32) -> TermRef {
                     })
                     .collect(),
                 ret: rand_term(r, d),
+                ends: match r.below(4) {
+                    0 => vow_core::Rounds::Unsaid,
+                    2 => vow_core::Rounds::Apart,
+                    1 => vow_core::Rounds::By(rand_term(r, d)),
+                    _ => vow_core::Rounds::Forever,
+                },
                 body: rand_term(r, d),
                 span: sp(),
             },

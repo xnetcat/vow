@@ -83,6 +83,15 @@ fn enriched(rng: &mut Rng, w: u32, p: &Problem, atoms: u32) -> (Vec<Fact>, Fact)
         hyps.push(eq(a(v), by));
     }
     let goal = map_fact(&p.goal, &mut |e| go(e, rng, atoms, &values, &again));
+    // Some facts, and the goal, about whether a result fits.
+    let fits = |rng: &mut Rng, f: &mut Fact| {
+        if rng.chance(15) {
+            f.rel = Rel::Fits(rng.pick(&[Exact::Add, Exact::Sub, Exact::Mul]));
+        }
+    };
+    let mut goal = goal;
+    fits(rng, &mut goal);
+    hyps.iter_mut().for_each(|h| fits(rng, h));
     // Some of the facts only inside of others.
     for _ in 0..rng.below(4) {
         let mut f = formula(rng, &hyps, 3);

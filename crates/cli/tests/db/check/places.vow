@@ -1,0 +1,74 @@
+// Where a message points: into the literal of the argument, or into the one that its name stands for, or else at the argument. The same
+// text elsewhere in the file is none of these.
+import "std/query.vow";
+
+fn shop() -> query.Schema { query.sqlite("create table t(id integer primary key, nm text not null, éx text)") }
+
+fn elsewhere() -> i64 { Str.len("select nme from t") + Str.len("select ex from t") + Str.len("select id from u") }
+
+const RAW: Str = r"select nme from t";
+fn part() -> Str { "select ex from t" }
+fn both(n: i64) -> Str { if n == 0 { "select id from u" } else { "select id from t" } }
+
+proc raw(ref c: sql.Conn) -> sql.Answer { query.run(c, shop(), r"select nme from t", query.none()) }
+proc raw_with_signs(ref c: sql.Conn) -> sql.Answer { query.run(c, shop(), r##"select id, "nme" from t"##, query.none()) }
+proc escapes(ref c: sql.Conn) -> sql.Answer { query.run(c, shop(), "select\tid,\n\x20nme \u{e9} from t", query.none()) }
+
+proc lines(ref c: sql.Conn) -> sql.Answer {
+  query.run(c, shop(), """
+    select id,
+      é.nme
+    from t
+    """, query.none())
+}
+
+proc raw_lines(ref c: sql.Conn) -> sql.Answer {
+  query.run(c, shop(), r"""
+    select id, 'é\n',
+      nme
+    from t
+    """, query.none())
+}
+
+proc empty(ref c: sql.Conn) -> sql.Answer { query.run(c, shop(), r"", query.none()) }
+proc at_the_end(ref c: sql.Conn) -> sql.Answer { query.run(c, shop(), "select id from", query.none()) }
+proc twice(ref c: sql.Conn) -> sql.Answer {
+  let _ = query.run(c, shop(), "select id from u", query.none());
+  query.run(c, shop(), "select id from u", query.none())
+}
+proc a_constant(ref c: sql.Conn) -> sql.Answer { query.run(c, shop(), RAW, query.none()) }
+proc a_function(ref c: sql.Conn) -> sql.Answer { query.run(c, shop(), part(), query.none()) }
+
+proc a_name(ref c: sql.Conn) -> sql.Answer {
+  let q = "select ex from t";
+  let r = query.run(c, shop(), q, query.none());
+  Str.drop(q);
+  r
+}
+
+// Here no literal is known to be the one.
+proc computed(ref c: sql.Conn) -> sql.Answer { query.run(c, shop(), both(0), query.none()) }
+
+proc a_name_for_a_call(ref c: sql.Conn) -> sql.Answer {
+  let q = part();
+  let r = query.run(c, shop(), q, query.none());
+  Str.drop(q);
+  r
+}
+
+// A message has steps of its own. `spend` takes about half of what a declaration may take.
+type Tree { leaf, two(a: Tree, b: Tree) }
+fn double(t: Tree) -> Tree { Tree.two(t, t) }
+fn four(t: Tree) -> Tree { double(double(double(double(t)))) }
+fn count(t: Tree, n: i64) -> i64 { match t { leaf => n + 1, two(a, b) => count(b, count(a, n)) } }
+fn spend(t: Tree) -> i64 { count(four(four(four(four(t)))), 0) }
+fn short(n: i64) -> Bool decreases n { if 0 < n { short(n - 1) } else { false } }
+fn short.says(n: i64) -> said.Text { said.Text.number(spend(four(Tree.leaf)), said.Text.text(" leaves", said.Text.end)) }
+fn long(n: i64) -> Bool decreases n { if 0 < n { long(n - 1) } else { false } }
+fn long.says(n: i64) -> said.Text { said.Text.number(spend(double(double(four(Tree.leaf)))), said.Text.end) }
+fn take(n: i64) -> i64 where short(n) { n }
+fn give(n: i64) -> i64 where long(n) { n }
+fn this_is_said() -> i64 { take(spend(four(Tree.leaf))) }
+fn this_is_too_long() -> i64 { give(3) }
+
+proc main() -> i64 { 0 }

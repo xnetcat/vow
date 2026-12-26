@@ -66,7 +66,7 @@ fn only_held(g: &Globals, field_ty: &TermRef, data: &str, np: usize, field: usiz
                 }
             }
             (Term::Global { name, .. }, _) => {
-                let holds: Rc<[bool]> = match g.get(&**name).map(|g| &g.kind) {
+                let holds: Rc<[bool]> = match g.get(name).map(|g| &g.kind) {
                     Some(Kind::BuiltinType) if HANDLES.contains(&&**name) => continue,
                     Some(Kind::BuiltinType) if **name == *VEC => Rc::new([true]),
                     Some(Kind::Data { held, .. }) => held.clone(),
@@ -123,6 +123,8 @@ struct Walk<'a, 'm> {
     arity: usize,
     p: usize,
     smaller: Vec<bool>,
+    /// It is the body of a loop with `arity` variables, and what is called again is the loop, with `continue`.
+    rounds: bool,
 }
 
 impl Walk<'_, '_> {
@@ -224,14 +226,23 @@ impl Walk<'_, '_> {
                 }
                 Ok(true)
             }
-            Term::Loop { vars, ret, body, .. } => {
+            // Its rounds are not those that are looked at.
+            Term::Loop { .. } if self.rounds => Ok(true),
+            Term::Loop { vars, ret, ends, body, .. } => {
                 for (i, v) in vars.iter().enumerate() {
                     if !self.under(&vec![false; i], &v.ty)? || !self.ok(&v.init)? {
                         return Ok(false);
                     }
                 }
-                Ok(self.ok(ret)? && self.under(&vec![false; vars.len()], body)?)
+                let new = vec![false; vars.len()];
+                if let Some(m) = ends.measure() {
+                    if !self.under(&new, m)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(self.ok(ret)? && self.under(&new, body)?)
             }
+            Term::Continue { args, .. } if self.rounds => Ok(args.get(self.p).is_some_and(|a| self.is_smaller(a))),
             Term::Continue { args, .. } => {
                 for a in args {
                     if !self.ok(a)? {
@@ -251,10 +262,22 @@ impl Walk<'_, '_> {
 /// parameter on which every recursive occurrence is a structurally smaller call, if any.
 pub(crate) fn rec_arg(m: &Machine, name: &str, arity: usize, body: &TermRef) -> R<Option<usize>> {
     for p in 0..arity {
-        let mut w = Walk { m, name, arity, p, smaller: vec![false; arity] };
+        let mut w = Walk { m, name, arity, p, smaller: vec![false; arity], rounds: false };
         if w.ok(body)? {
             return Ok(Some(p));
         }
     }
     Ok(None)
+}
+
+/// Whether a loop with `vars` variables and this body goes on only with a part of one of them.
+pub(crate) fn rounds_take_apart(m: &Machine, vars: usize, body: &TermRef) -> R<bool> {
+    for p in 0..vars {
+        // No declaration has this name.
+        let mut w = Walk { m, name: "", arity: vars, p, smaller: vec![false; vars], rounds: true };
+        if w.ok(body)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

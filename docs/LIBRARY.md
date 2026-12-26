@@ -17,7 +17,7 @@ linear or not.
 |---|---|
 | `vec.new(T)`, `vec.with_capacity(T, n)` | An empty vector. `new` allocates nothing. |
 | `vec.len(T, v)` | The number of elements. |
-| `vec.at(T, v, i, ..)` | Element `i`, as a place ([`LANGUAGE.md`](LANGUAGE.md) 7.3). |
+| `vec.at(T, v, i, ..)` | Element `i`, where it is: a view, a part of `v` ([`LANGUAGE.md`](LANGUAGE.md) 7.5). |
 | `vec.push(T, v, x)` | Appends. The memory doubles when it is full. |
 | `vec.pop(T, v, some)` | The vector without its last element, and that element. |
 | `vec.swap(T, v, i, x, ..)` | Puts `x` at `i` and gives back what was there. |
@@ -96,6 +96,8 @@ any type; those of `std.*` ask for a type whose values may be copied.
 
 `std/option.vow` has `option.Owned(T: Own) : Own`, with `none` and `some(value)`, for values that
 may be linear; `option.has` looks at one and `option.free` frees one.
+`option.try_add(a, b)`, `option.try_sub` and `option.try_mul` give an `option.Option(i64)`: `none` if the result is no
+`i64`. `std.sat_add`, `std.sat_sub` and `std.sat_mul`, for which nothing is imported, give the nearest number that is one.
 
 ### `std/list.vow`
 
@@ -114,6 +116,7 @@ table in `std/table.vow`:
 |---|---|
 | `map.new(V)`, `map.len(V, m)` | An empty map, which has no memory yet; the number of keys. |
 | `map.has(V, m, k)`, `map.get(V, m, k, other)` | Whether `k` is there; its value, for a `V` that may be copied. |
+| `map.at(V, m, k)` | `none`, or `some(value)` with the value where it is: a view, a part of `m` ([`LANGUAGE.md`](LANGUAGE.md) 7.5). |
 | `map.look(V, A, m, k, other, f)` | `f` of the value, which is lent to it, or `other`. |
 | `map.find(V, m, k)` | `absent`, or `at(i, lo, khi, vhi, same)`: the position of the key. `vec.at(V, m.values, i, lo, vhi)` is then the value, as a place ([`LANGUAGE.md`](LANGUAGE.md) 7.3), and `same` proves that key number `i` equals `k`. |
 | `map.set(V, m, k, v)`, `map.update(V, m, k, start, f)` | For a `V` that may be copied: sets the value; replaces it by `f` of it, or by `f(start)`. The key is copied when it is new. |
@@ -454,6 +457,7 @@ Addresses by RFC 3986, and query strings. It is strict, and does not repair what
 | `url.normal(u)` | The form in which two addresses are compared: small letters, no `..`, no usual port. |
 | `url.segments(path)`, `url.decoded(s)` | The segments of a path, decoded; one part, decoded. |
 | `url.fields(query)`, `url.field(v, name)`, `url.free_fields(v)` | The fields `name=value`, decoded; the first with a name. |
+| `url.is_split_wrong(s)` | Whether an `@` stands where the user and the password cannot have it: then the parts of the address may show a piece of the password, and a message must not have them. |
 | `url.add_field(q, name, value)`, `url.query_of(v)` | Writes a query. |
 
 ```vow
@@ -499,6 +503,8 @@ is. So there is nothing that looks ahead or back, and no `\1`. The first lines o
 | `regex.group(s, g, k)`, `regex.group_number(r, name)` | The text of group `k`; the number of the group with a name. |
 | `regex.fold(A, r, s, start, f)` | Goes through all matches with their groups. |
 | `regex.each(A, r, s, start, f)` | Goes through the matches without their groups, which is faster: `f(acc, s, from, to)` gives `regex.On.on(A, acc, next)`, and `next` is where the search goes on; -1 ends it. |
+| `regex.each_after(A, r, s, from, start, f)` | The same from the first match on that starts at byte `from` or later. |
+| `regex.each_groups(A, r, s, from, start, f)` | The same with the groups: `f(acc, s, groups)`. |
 | `regex.compile_with(p, fold, lines)` | As `compile`; with `fold` small and capital letters are the same, with `lines` a match is within one line and `^` and `$` are its ends. |
 | `regex.replace(r, s, by)`, `regex.replace_by(r, s, f)` | Replaces all matches: `by` can have `$1`, `${name}`, `$0` and `$$`; `f` appends what it wants. |
 | `regex.split(r, s)`, `regex.escape(s)` | What stands between the matches; an expression for `s` itself. |
@@ -966,6 +972,69 @@ proc main() {
 }
 ```
 
+### `std/u8.vow`, `std/i32.vow` and the others: numbers of a fixed width
+
+`u8`, `u16`, `u32`, `i8`, `i16`, `i32` and `usize` are refinements of `i64` (LANGUAGE.md 5.11), each in the module with its name. A number goes in as it is
+where `auto` proves the bounds, so a literal needs no suffix, and comes out as it is. Every other way in has a name:
+
+| Function | What it does |
+|---|---|
+| `u8.check(x)` | Tests: `some(x)` or `none`. |
+| `u8.wrap(x)` | The lowest 8 bits. For `i8`, `i16` and `i32` the highest of them is the sign. `usize` has none. |
+| `u8.sat(x)` | The nearest number of the type. |
+| `u16.swap(x)`, `u32.swap(x)` | The bytes in the other order: from that of the network to that of the machine, and back. |
+| `u32.turn(x, n)` | Turned left by `n` bits. |
+
+The sum of two `u8` is an `i64`, which it always fits. A value takes 64 bits; `Bytes`, `I16s` and `I32s` hold many in less.
+
+### `std/u64.vow` and `std/i128.vow`
+
+The upper half of the numbers of a `u64` are no `i64`, so it is a type of its own, and nothing goes from one to the other unseen. An `i128` is for the product of
+two `i64`.
+
+| Function | What it does |
+|---|---|
+| `u64.of(n)`, `u64.of_bits(bits)`, `u64.to_i64(a)` | From a number that is proved not to be negative, from any 64 bits, and back if it is an `i64`. `a.bits` are the bits. |
+| `u64.lt(a, b)`, `u64.le(a, b)`, `u64.cmp(a, b)`, `a == b` | Order. |
+| `u64.try_add(a, b)`, `u64.add_wraps(a, b)` | The sum if it fits, and modulo 2^64. `sub` and `mul` have the same. |
+| `u64.div(a, b)`, `u64.rem(a, b)` | Quotient and rest, for a `b` that is proved not to be 0: `b.bits != 0`. |
+| `u64.show(a)`, `u64.push(s, a)`, `u64.parse(s)` | Decimal text. |
+| `u64.max()`, `u64.swap(x)` | 2^64 - 1; the bytes in the other order. |
+| `i128.mul(a, b)`, `i128.of(x)`, `i128.to_i64(a)` | The exact product of two `i64`; from an `i64`, and back if it fits. |
+| `i128.mul_div(a, b, d)` | `a * b / d`, if that is an `i64`. The product alone need not be one. |
+| `i128.try_add(a, b)`, `i128.add_wraps(a, b)`, `i128.lt(a, b)` | As for `u64`; `sub` too. |
+| `i128.div_rem(a, d)`, `i128.show(a)` | Quotient and rest by an `i64`, toward 0; decimal text. |
+
+```vow
+import "std/i128.vow";
+import "std/i32.vow";
+import "std/u64.vow";
+import "std/u8.vow";
+
+type Colour { rgb(red: u8, green: u8, blue: u8) }
+
+// Never outside of its type: `auto` knows the bounds of the three.
+fn grey(c: Colour) -> u8 { i64.div(c.red * 30 + c.green * 59 + c.blue * 11, 100) }
+
+// prints: 156
+// prints: 44
+// prints: 300 is no u8
+// prints: -2147483648
+// prints: 18446744073709551615
+// prints: 3074457345618258602
+proc main() {
+  print_line(grey(Colour.rgb(255, 128, 40)));
+  print_line(u8.wrap(300));
+  match u8.check(300) {
+    some(x) => print_line(x),
+    none => print_line("300 is no u8"),
+  };
+  print_line(i32.wrap(2147483648));
+  print_line(u64.show(u64.max()));
+  print_line(option.or(i128.mul_div(9223372036854775807, 1000000, 3000000), -1));
+}
+```
+
 ### `std/calendar.vow`
 
 Days are numbers, counted from 1 January 1970, so that `day + 14` is two weeks later. A `calendar.Moment` is a point in time with
@@ -1138,6 +1207,75 @@ A type whose constructors have no fields is one of choices, and a type `T = i64 
 | `@alias("rm", "del")` | a constructor | other names of a command or a choice |
 | `@hidden` | a field, a constructor | is not in the help text and the completions |
 
+### `std/row.vow`
+
+`derive (row)` makes what `std/sql.vow` reads and writes a row of a table with ([how a `derive` works](DERIVE.md)).
+
+```vow
+import "std/row.vow";
+
+type Level { member, admin @rename("ADMIN") } derive (row, show)
+
+type User : Own {
+  user(
+    id: i64 @column("primary key"),
+    name: Str @rename("full_name"),
+    level: Level @default(Level.member),
+    score: option.Option(f64),
+  ) where 0 < Str.len(name),
+} derive (free, row)
+
+proc read(ref names: Str, cells: vec.Vec(sql.Value)) {
+  let rows = sql.rows_of(sql.names(names), cells, 1);
+  match User.of_row(rows, 0) {
+    ok(u) => {
+      std.print_line($"{u.id} {u.name} {u.level}");
+      User.free(u)
+    },
+    error(why) => std.print_line(why),
+  };
+  sql.Rows.free(rows)
+}
+
+// prints: "id" integer not null primary key, "full_name" text not null, "level" text, "score" real
+// prints: 7 Ann admin
+// prints: this does not hold: 0 < Str.len(name)
+proc main() {
+  let columns = User.columns();
+  std.print_line($"{columns}");
+  let ann = User.user(7, "Ann", Level.admin, option.Option.none());
+  let cells = User.to_row(ann);
+  User.free(ann);
+  read(columns, cells);
+  let nobody = sql.bind(sql.bind(sql.none(), sql.Value.int(8)), sql.Value.text(""));
+  read(columns, sql.bind(sql.bind(nobody, sql.Value.null), sql.Value.null));
+  Str.drop(columns)
+}
+```
+
+| Made for `User` | What it is |
+|---|---|
+| `User.columns()` | the columns with their types, for a `create table` of SQLite, and for `sql.all`, `sql.first` and `sql.insert` of every database |
+| `User.to_row(x)` | the fields as `sql.Value`s, for `sql.insert` |
+| `User.of_row(rows, i)` | row `i`, or why it is no `User`: the column and what was expected |
+
+`i64` and `Bool` are `integer`, `f64` is `real`, `Str` is `text`, `sql.Blob` is `blob`. An `option.Option` or `option.Owned` may be null, and any other column is `not null`. With `@default(e)` it may
+be null, and is then `e`. A type of choices is a text, and a type such as `type Port = i64 where ..` a number that is tested; both have `derive (row)`, too. `u8`, `u16`, `u32`, `usize`, `i8`, `i16` and `i32` are `integer`, and a cell
+outside of their bounds is an error when it is read; `u64` and `i128` are refused, because an `integer` has 64 bits with a sign: store the text, or the `bits` of a `u64`. `@rename("x")` is another name for a column or a
+choice, and `@column("unique")` stands behind the type of the column. A condition after `where` is tested when a row is read.
+
+A type of your own can be a field when it has `T.to_value(x)`, `T.of_value(v)` and a function whose name says what its column is: `T.column_integer`, `T.column_real`, `T.column_text` or `T.column_blob`, as in
+`fn Zip.column_text() -> Str { "text" }`. It has to be the kind of value that `T.to_value` gives: SQLite makes the number 1234 of the text `01234` in a column that is `integer`. The column of a
+`sql.Value` has no type, so it keeps every value as it is, and may be null.
+
+**For PostgreSQL**, `User.columns()` is not what a `create table` needs: `real` and `integer` have 4 bytes there, so that an `f64` loses digits without an error. [`DATABASES.md`](DATABASES.md#a-table-for-a-type)
+says what to write.
+
+Every column stands in quotes in `User.columns()` and in `sql.insert`, so a word of SQL such as `order` can be a name, and `userId` keeps its capital. In a query of your own you write such a name in quotes:
+`select "order" from ..`, and with PostgreSQL also one with capitals. PostgreSQL has columns `ctid`, `xmin`, `xmax`, `cmin`, `cmax` and `tableoid` of its own in every table, and cuts names at 63 bytes.
+
+SQLite has no `NaN`: it keeps null for it, which a column `not null` refuses and an `option.Option(f64)` reads as `none`.
+
 ### `std/api.vow`, `std/api/wire.vow` and `std/api/page.vow`
 
 A type is an HTTP API: `derive (api)` writes the router of the server, the client and the OpenAPI description ([how a `derive` works](DERIVE.md)). A constructor is a call.
@@ -1295,7 +1433,7 @@ Names of files as text; nothing here looks at the disk.
 |---|---|
 | `path.normal(p)` | The shortest path that means the same: `a/c` for `a/./b//../c/`. |
 | `path.join(dir, name)`, `path.resolve(dir, p)` | `name` under `dir`. `resolve` leaves an absolute `p` as it is, `join` does not. |
-| `path.is_local(p)` | Whether `p`, joined to a directory, stays in it. Ask this for a name that comes from elsewhere. |
+| `path.is_local(p)` | Whether `p`, joined to a directory, stays in it. Ask this for a name that comes from elsewhere. A name with a `\`, or with a letter and `:` in front, is refused on every system: Windows takes `..\a` for a way out and `C:/a` for a place on a disk. Linux allows such names of files. `12:30/log` is local. `!path.is_absolute(p)`, or that `path.resolve(dir, p)` begins with `dir`, is not enough: on Windows `C:/a`, `\a` and `..\a` pass both and lead out. |
 | `path.name(p)`, `path.parent(p)` | `c.txt` and `/a/b` of `/a/b/c.txt`. |
 | `path.stem(p)`, `path.extension(p)`, `path.with_extension(p, e)` | `a.tar` and `.gz` of `a.tar.gz`. |
 | `path.relative(from, to)` | The way from one directory to another, or none. |
@@ -1492,7 +1630,7 @@ Interfaces made of controls. [`UI.md`](UI.md) shows how to write one, with all c
 
 ### Threads
 
-`std/chan.vow` (channels), `std/shared.vow` (a value that several threads use in turn), `std/par.vow` (folds, maps and sorting in pieces) and `std/task.vow` are in
+`std/chan.vow` (channels), `std/shared.vow` (a value that several threads use in turn), `std/order.vow` (pools, pipelines, servers, locks and channels whose threads cannot wait for each other in a circle), `std/par.vow` (folds, maps and sorting in pieces) and `std/task.vow` are in
 [`THREADS.md`](THREADS.md). `std/task.vow` has tokens that end waiting, with deadlines, and groups of calls that run at once: `task.all`, `task.all_ok`, `task.first_ok`, `task.race`,
 `task.each`, `task.jobs`, `task.within`, `task.retry` and `task.every` (section 7 there).
 
@@ -1896,7 +2034,7 @@ put a link in the place of a directory after that was looked at.
 
 | Function | What it does |
 |---|---|
-| `archive.name(s)` | `some(name)` with the path in its shortest form, or `none` if it leads out, is absolute or empty, or has a byte 0. |
+| `archive.name(s)` | `some(name)` with the path in its shortest form, or `none` if it leads out, is absolute or empty, or has a byte 0, a `\` or a disk such as `C:` in front (`path.is_local`). |
 | `archive.create(root, name, mode)` | Begins a file under `root` and makes the directories above it: `ok(d)`, whose `d.h` is open for writing, or `error(code)`. A link in the place of a directory is an error, and so is the name `.`. |
 | `archive.keep(d)`, `archive.discard(d)` | The file is complete and replaces what has its name, in one step; or it is removed. Until then it is called `.vow-0.part`, and what was there stays. |
 | `archive.draft(path, mode)` | The same for any path. |

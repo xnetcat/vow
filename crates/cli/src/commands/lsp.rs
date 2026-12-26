@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use vow_cache::Cache;
-use vow_core::{Decl, Diag};
+use vow_core::{Decl, Diag, Overflow};
 use vow_kernel::Env;
 use vow_lsp::engine::{identity, Engine};
 use vow_lsp::host::{Host, NotFormatted, Open, Program, ProgramFile, Rules};
@@ -15,7 +15,7 @@ use vow_syntax::{Budget, DeriveFile, Derived, Derives};
 
 use super::Failure;
 use crate::fmt::FormatError;
-use crate::{complain, load, render, say, FIRST_USER_FILE, STD_FILES, STD_MODULES, STD_PREFIX, WINDOW_MODULES};
+use crate::{complain, inside, load, render, say, FIRST_USER_FILE, STD_FILES, STD_MODULES, STD_PREFIX, WINDOW_MODULES};
 
 /// `vow lsp`: serves an editor on standard input and output.
 pub fn lsp(argv: &[String]) -> Result<u8, Failure> {
@@ -64,7 +64,12 @@ pub fn query(argv: &[String]) -> Result<u8, Failure> {
             String::from_utf8(bytes).map_err(|_| Failure::Io(format!("{file} is not valid UTF-8")))?
         }
     };
-    let engine = Engine::new(Box::new(Driver), Driver.cache_dir(Some(Path::new(""))).as_deref().filter(|_| at.is_some()), true);
+    let mut engine = Engine::new(Box::new(Driver), None, true);
+    if at.is_some() {
+        if let Err(why) = engine.set_cache(Driver.cache_dir(Some(Path::new(""))).as_deref()) {
+            complain!("warning: {why}");
+        }
+    }
     let mut session = Session::new(engine);
     let answer = match at {
         None => Ok(query::symbols(file, &text, &session.derived_in(file, &text))),
@@ -105,6 +110,12 @@ impl Rules for Loaded {
         crate::explain(d, file_of, &self.0)
     }
 
+    fn point(&self, mut d: Diag, files: &[(&str, &str)]) -> Diag {
+        let all = STD_FILES.iter().chain(files).map(|(path, text)| inside::Source { path, text });
+        inside::point(&mut d, &all.collect::<Vec<_>>());
+        d
+    }
+
     fn package(&self, file: u32) -> Option<String> {
         self.0.file(file)?.package.as_ref().map(|p| p.name.clone())
     }
@@ -128,6 +139,10 @@ impl Rules for Loaded {
 impl Host for Driver {
     fn prelude(&self) -> &'static [(&'static str, &'static str)] {
         STD_FILES
+    }
+
+    fn prelude_overflow(&self, path: &str) -> Overflow {
+        crate::library_overflow(path)
     }
 
     fn modules(&self) -> &'static [(&'static str, &'static str)] {
@@ -161,6 +176,7 @@ impl Host for Driver {
             text: f.text.clone(),
             library: f.library,
             fixed: f.library || f.verified,
+            overflow: f.overflow(),
             imports: loaded.transitive_imports(n),
         });
         Program {

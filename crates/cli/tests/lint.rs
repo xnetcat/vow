@@ -132,6 +132,12 @@ fn each_rule_finds_and_fixes() {
             "fn f(n: i64) -> i64 { n + 1 }\n\nfn g(n: i64) -> i64 where n < 100 { n + 1 }\n\nfn h(n: i64) -> i64 { if 0 < n && n < 100 { n * n } else { 0 } }\n\nproc main() { print(f(1) - g(2)); }\n",
         ),
         (
+            "condition-may-wrap",
+            "type Stay { stay(start: i64, nights: i64) where 0 < nights && start + nights <= 365 }\n\ntype Safe { safe(start: i64, nights: i64) where start in 0..366 && nights in 1..366 && start + nights <= 365 }\n\ntype Even = i64 where self * 2 < 10 && self in 0..9;\n\ntype Far = i64 where 3 < self - 5;\n\nproc main() {}\n",
+            &["1:63", "7:26"],
+            "type Stay { stay(start: i64, nights: i64) where 0 < nights && start + nights <= 365 }\n\ntype Safe { safe(start: i64, nights: i64) where start in 0..366 && nights in 1..366 && start + nights <= 365 }\n\ntype Even = i64 where self * 2 < 10 && self in 0..9;\n\ntype Far = i64 where 3 < self - 5;\n\nproc main() {}\n",
+        ),
+        (
             "unused-allow",
             "// lint: allow unused-variable: the interface asks for it\nfn f(a: i64, b: i64) -> i64 { a + b }\n\nproc main() { print(f(1, 2)); }\n",
             // The other rule has to be looked for, too, to know that.
@@ -503,13 +509,14 @@ fn a_file_that_others_import() {
 /// Either all files are changed or none.
 #[test]
 fn a_file_that_cannot_be_written() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = TempDir::new("lint-written");
     let text = "proc main() {\n  let x = 1;\n  print(2);\n}\n";
     for name in ["a.vow", "b.vow"] {
         std::fs::write(dir.path(name), text).expect("write");
     }
-    std::fs::set_permissions(dir.path("b.vow"), std::fs::Permissions::from_mode(0o444)).expect("chmod");
+    let mut permissions = std::fs::metadata(dir.path("b.vow")).expect("metadata").permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(dir.path("b.vow"), permissions).expect("chmod");
     // Whoever may write everything can write this one.
     if std::fs::OpenOptions::new().append(true).open(dir.path("b.vow")).is_ok() {
         return;

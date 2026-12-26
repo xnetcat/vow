@@ -1,4 +1,4 @@
-//! Instances of interfaces (docs/LANGUAGE.md 5.12) as the second checker and the second reader have them: the function
+//! Instances of interfaces (docs/LANGUAGE.md 5.14) as the second checker and the second reader have them: the function
 //! of another type is never accepted where a type has its own, however the checked terms came about, and what a nested
 //! type takes does not double with each level.
 

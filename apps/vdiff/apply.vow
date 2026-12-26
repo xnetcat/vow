@@ -1,0 +1,875 @@
+// Applying a patch in the unified format, with one file or many. First everything is worked out in memory, then the new files are written beside
+// the old ones, and only then they take their places: if one hunk does not fit, nothing changes.
+import "compare.vow";
+import "pkg:posix/files.vow";
+import "pkg:posix/replace.vow";
+import "script.vow";
+import "std/diff.vow";
+import "std/fs.vow";
+import "std/map.vow";
+import "std/option.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+type vdiff.Apply { apply(strip: i64, back: Bool, check: Bool, fuzz: i64) }
+
+// What becomes of a file. `old`: it is there now. `new`: it is there afterwards. `run`: 1 if it gets the permission to be run, 0 if it loses that, -1
+// if nothing changes. `temp`: where the new content waits. `device`, `inode`: which file it is.
+type vdiff.Change : Own {
+  change(path: Str, s: Str, old: Bool, new: Bool, run: i64, temp: Str, device: i64, inode: i64),
+} derive (free)
+
+fn vdiff.no_change() -> vdiff.Change { vdiff.Change.change("", "", false, false, -1, "", -1, -1) }
+
+type vdiff.Work : Own { work(all: vec.Vec(vdiff.Change), index: map.Map(i64), failed: i64) }
+
+// Lines of the patch: a sign and what stands behind it, without the line end if the patch says that there is none.
+type vdiff.Row { row(sign: i64, from: i64, to: i64) }
+
+type vdiff.Hunk : Own { ok(rows: vec.Vec(vdiff.Row), next: i64), wrong(at: i64) }
+
+fn vdiff.row_at(ref v: vec.Vec(vdiff.Row), i: i64) -> vdiff.Row {
+  if i in 0..vec.len(v) { v[i] } else { vdiff.Row.row(0, 0, 0) }
+}
+
+proc vdiff.read_hunk(ref s: Str, i: i64, old: i64, new: i64, back: Bool) -> vdiff.Hunk {
+  loop (
+    i: i64 = i, old: i64 = old, new: i64 = new, rows: vec.Vec(vdiff.Row) = vec.new()
+  ) -> vdiff.Hunk {
+    if old == 0 && new == 0 {
+      break(vdiff.Hunk.ok(rows, i))
+    } else {
+      let c = text.byte_at(s, i);
+      let end = diff.line_end(s, i);
+      // Some programs take the space away from an empty line.
+      let bare = c == '\n';
+      let sign = if bare { ' ' } else { c };
+      let from = if bare { i } else { i + 1 };
+      let open = text.byte_at(s, end) == '\\';
+      let takes = sign == ' ' || sign == '-';
+      let gives = sign == ' ' || sign == '+';
+      if Str.len(s) <= i || (!takes && !gives) || (takes && old == 0) || (gives && new == 0)
+        || text.byte_at(s, end - 1) != '\n' || (open && end - 1 <= from) {
+        vec.drop(rows);
+        break(vdiff.Hunk.wrong(i))
+      } else {
+        let sign = if !back || sign == ' ' { sign } else if sign == '-' { '+' } else { '-' };
+        continue(
+          if open { diff.line_end(s, end) } else { end }, if takes { old - 1 } else { old },
+          if gives { new - 1 } else { new },
+          vec.push(rows, vdiff.Row.row(sign, from, if open { end - 1 } else { end }))
+        )
+      }
+    }
+  }
+}
+
+// Whether the old lines of the rows `first` up to `last` are those of the text from line `at` on.
+proc vdiff.fits(
+  ref s: Str, ref starts: vec.Vec(i64), at: i64, ref patch: Str, ref rows: vec.Vec(vdiff.Row),
+  first: i64, last: i64
+) -> Bool {
+  let n = vec.len(starts) - 1;
+  loop (k: i64 = first, line: i64 = at) -> Bool {
+    let row(sign, from, to) = vdiff.row_at(rows, k);
+    if last <= k {
+      break(true)
+    } else if sign == '+' {
+      continue(k + 1, line)
+    } else if line < 0 || n <= line {
+      break(false)
+    } else {
+      let i = diff.item(starts, line);
+      if diff.item(starts, line + 1) - i == to - from
+        && diff.same_bytes(s, i, patch, from, to - from) {
+        continue(k + 1, line + 1)
+      } else {
+        break(false)
+      }
+    }
+  }
+}
+
+// Where a hunk fits: the line, and how many lines of the context at each end were left out for it.
+type vdiff.Fit { fit(at: i64, head: i64, tail: i64, fuzz: i64), none }
+
+proc vdiff.place(
+  ref s: Str, ref starts: vec.Vec(i64), least: i64, at: i64, ref patch: Str,
+  ref rows: vec.Vec(vdiff.Row), top: Bool, fuzz: i64
+) -> vdiff.Fit {
+  let count = vec.len(rows);
+  let lines = vec.len(starts) - 1;
+  let head = loop (k: i64 = 0) -> i64 {
+    if k < count && vdiff.row_at(rows, k).sign == ' ' { continue(k + 1) } else { break(k) }
+  };
+  let tail = loop (k: i64 = 0) -> i64 {
+    if k < count - head && vdiff.row_at(rows, count - 1 - k).sign == ' ' {
+      continue(k + 1)
+    } else {
+      break(k)
+    }
+  };
+  let old = loop (k: i64 = 0, n: i64 = 0) -> i64 {
+    if count <= k {
+      break(n)
+    } else {
+      continue(k + 1, if vdiff.row_at(rows, k).sign == '+' { n } else { n + 1 })
+    }
+  };
+  let around = std.max(head, tail);
+  loop (f: i64 = 0) -> vdiff.Fit {
+    if fuzz < f || around < f {
+      break(vdiff.Fit.none)
+    } else {
+      // Of the longer context more lines go.
+      let h = std.max(0, f + head - around);
+      let t = std.max(0, f + tail - around);
+      let need = old - h - t;
+      // A hunk with less context at one end stands at that end of the file.
+      let only_top = top && f + head < around;
+      let only_end = f + tail < around;
+      let r = loop (d: i64 = 0) -> i64 {
+        let down = at + h + d;
+        let up = at + h - d;
+        // Also the lines that are left out have to have a place in the file.
+        let can: proc(p: i64) -> Bool = proc(p: i64) => least <= p - h && p + need <= lines
+          && (!only_top || p == 0) && (!only_end || p + need == lines)
+          && vdiff.fits(s, starts, p, patch, rows, h, count - t);
+        if lines < down && up < least {
+          break(-1)
+        } else if can(down) {
+          break(down)
+        } else if 0 < d && can(up) {
+          break(up)
+        } else {
+          continue(d + 1)
+        }
+      };
+      if 0 <= r { break(vdiff.Fit.fit(r, h, t, f)) } else { continue(f + 1) }
+    }
+  }
+}
+
+// The name in a header line from `i` on: up to a tab or the end of the line, or between quotation marks.
+proc vdiff.header_name(ref s: Str, i: i64) -> Str {
+  if text.byte_at(s, i) == '"' {
+    loop (i: i64 = i + 1, out: Str = "") -> Str {
+      let b = text.byte_at(s, i);
+      if b == '"' || b == '\n' || b < 0 {
+        break(out)
+      } else if b == '\\' {
+        let c = text.byte_at(s, i + 1);
+        if c in '0'..'4' && text.is_digit(text.byte_at(s, i + 2))
+          && text.is_digit(text.byte_at(s, i + 3)) {
+          let x = (c - '0') * 64 + (text.byte_at(s, i + 2) - '0') * 8 + text.byte_at(s, i + 3)
+            - '0';
+          continue(i + 4, text.push_byte(out, x))
+        } else {
+          let x = match c {
+            'a' => 7,
+            'b' => 8,
+            't' => 9,
+            'n' => 10,
+            'v' => 11,
+            'f' => 12,
+            'r' => 13,
+            _ => c,
+          };
+          continue(i + 2, if c < 0 { out } else { text.push_byte(out, x) })
+        }
+      } else {
+        continue(i + 1, text.push_byte(out, b))
+      }
+    }
+  } else {
+    let end = diff.line_end(s, i);
+    let stop = loop (k: i64 = i) -> i64 {
+      let b = text.byte_at(s, k);
+      if end <= k || b == '\t' || b == '\n' || b == '\r' { break(k) } else { continue(k + 1) }
+    };
+    text.slice(s, i, stop)
+  }
+}
+
+// Without the first `n` directories. Below 0: one, if the name begins as in a patch of git.
+proc vdiff.stripped(name: Str, n: i64, git: Bool) -> Str {
+  let n = if n < 0 { if git { 1 } else { 0 } } else { n };
+  let r = if name == "/dev/null" {
+    Str.clone(name)
+  } else {
+    let from = loop (n: i64 = n, i: i64 = 0) -> i64 {
+      if n <= 0 {
+        break(i)
+      } else {
+        match text.find_byte(name, '/', i) {
+          none => break(i),
+          some(k) => {
+            let next = loop (k: i64 = k) -> i64 {
+              if text.byte_at(name, k) == '/' { continue(k + 1) } else { break(k) }
+            };
+            continue(n - 1, next)
+          },
+        }
+      }
+    };
+    text.slice(name, from, Str.len(name))
+  };
+  Str.drop(name);
+  r
+}
+
+// Without `.` and with one slash between two names, so that a file has one name in here; `..` stays, and is refused later.
+proc vdiff.normal_path(name: Str) -> Str {
+  let r = loop (i: i64 = 0, out: Str = "") -> Str {
+    let end = option.or(text.find_byte(name, '/', i), Str.len(name));
+    let skip = end == i && 0 < i || end - i == 1 && text.byte_at(name, i) == '.';
+    let out = if skip { out } else { text.append_range(out, name, i, end) };
+    if Str.len(name) <= end {
+      break(out)
+    } else {
+      continue(end + 1, if skip { out } else { Str.push(out, '/') })
+    }
+  };
+  Str.drop(name);
+  r
+}
+
+// Why a patch may not touch this path, or "": it leads out of the directory where vdiff was started, or to something that is no file.
+proc vdiff.refused(ref path: Str) -> Str {
+  if Str.len(path) == 0 {
+    "the patch has no name for a file"
+  } else if text.byte_at(path, 0) == '/' {
+    "an absolute name in a patch"
+  } else {
+    loop (i: i64 = 0) -> Str {
+      let end = match text.find_byte(path, '/', i) {
+        some(k) => k,
+        none => Str.len(path),
+      };
+      if end - i == 2 && text.matches_at(path, "..", i) {
+        break("a name in the patch leads out of the directory")
+      } else if end == Str.len(path) {
+        break(
+          match posix.link_state(path) {
+            state(kind, _, _, _, _, _, _) => if kind == fs.link() {
+              "a link, and a patch would change the file it leads to"
+            } else if kind == fs.directory() {
+              "a directory"
+            } else if kind != fs.file() {
+              "not a regular file"
+            } else {
+              ""
+            },
+            none(_) => "",
+          }
+        )
+      } else {
+        let dir = text.slice(path, 0, end);
+        let link = match fs.link_metadata(dir) {
+          ok(kind, _, _, _) => kind == fs.link(),
+          error(_) => false,
+        };
+        Str.drop(dir);
+        if link { break("a directory in the name is a link") } else { continue(end + 1) }
+      }
+    }
+  }
+}
+
+// A number of two digits.
+fn vdiff.two(ref s: Str, i: i64) -> i64 {
+  (text.byte_at(s, i) - '0') * 10 + text.byte_at(s, i + 1) - '0'
+}
+
+// Whether the time in the header line at `i` is the first second of 1970: `diff -N` writes it for a file that is not there.
+proc vdiff.is_epoch(ref s: Str, i: i64) -> Bool {
+  let end = diff.line_end(s, i);
+  let tab = loop (k: i64 = i) -> i64 {
+    if end <= k || text.byte_at(s, k) == '\t' { break(std.min(k, end)) } else { continue(k + 1) }
+  };
+  if end <= tab
+    || !(text.matches_at(s, "1970-01-0", tab + 1) || text.matches_at(s, "1969-12-31", tab + 1)) {
+    false
+  } else {
+    // `1970-01-01 01:00:00.000000000 +0100`
+    let clock = vdiff.two(s, tab + 12) * 60 + vdiff.two(s, tab + 15);
+    let sign = option.or(text.find_byte(s, ' ', tab + 20), end);
+    let zone = vdiff.two(s, sign + 2) * 60 + vdiff.two(s, sign + 4);
+    let zone = if text.byte_at(s, sign + 1) == '-' { -zone } else { zone };
+    let zeros = loop (k: i64 = tab + 18) -> Bool {
+      let b = text.byte_at(s, k);
+      if sign <= k {
+        break(true)
+      } else if b == '0' || b == '.' || b == ':' {
+        continue(k + 1)
+      } else {
+        break(false)
+      }
+    };
+    let day = if text.byte_at(s, tab + 1 + 3) == '9' { -1440 } else { 0 };
+    sign < end && zeros && day + clock - zone == 0
+  }
+}
+
+// `was`, `mode`: the permissions before and after as git writes them, or -1.
+type vdiff.Section : Own {
+  section(
+    old: Str, new: Str, born: Bool, dead: Bool, was: i64, mode: i64, moved: Bool, binary: Bool,
+    next: i64, git: Bool
+  ),
+  end,
+}
+
+// The two names in the line `diff --git a/name b/name` at `i`. Without quotation marks they can only be told apart if they are the same.
+type vdiff.GitNames : Own { names(old: Str, new: Str) }
+
+proc vdiff.git_names(ref s: Str, i: i64) -> vdiff.GitNames {
+  let from = i + 11;
+  let last = diff.line_end(s, i);
+  let end = if text.byte_at(s, last - 1) == '\n' { last - 1 } else { last };
+  if text.byte_at(s, from) == '"' {
+    let close = loop (k: i64 = from + 1) -> i64 {
+      let b = text.byte_at(s, k);
+      if end <= k || b == '"' { break(k) } else { continue(if b == '\\' { k + 2 } else { k + 1 }) }
+    };
+    vdiff.GitNames.names(vdiff.header_name(s, from), vdiff.header_name(s, close + 2))
+  } else {
+    let half = i64.div(end - from - 1, 2);
+    let old = text.slice(s, from, from + half);
+    let new = text.slice(s, from + half + 1, end);
+    let skip: proc(ref name: Str) -> i64 = proc(ref name: Str) => option.or(
+      text.find_byte(name, '/', 0), 0
+    );
+    let same = text.byte_at(s, from + half) == ' ' && Str.len(old) == Str.len(new)
+      && diff.same_bytes(old, skip(old), new, skip(new), Str.len(old) - skip(old));
+    if same {
+      vdiff.GitNames.names(old, new)
+    } else {
+      Str.drop(old);
+      Str.drop(new);
+      vdiff.GitNames.names("", "")
+    }
+  }
+}
+
+// The number of eight digits at `i`, or -1.
+proc vdiff.octal(ref s: Str, i: i64) -> i64 {
+  loop (k: i64 = i, n: i64 = 0) -> i64 {
+    let b = text.byte_at(s, k);
+    if b in '0'..'8' && k < i + 7 {
+      continue(k + 1, n * 8 + b - '0')
+    } else {
+      break(if k == i { -1 } else { n })
+    }
+  }
+}
+
+// What stands in a patch of git before the names: `start` is the place of its `diff --git`, or -1.
+type vdiff.Head {
+  head(start: i64, was: i64, mode: i64, born: Bool, dead: Bool, moved: Bool, binary: Bool),
+}
+
+fn vdiff.no_head(start: i64) -> vdiff.Head {
+  vdiff.Head.head(start, -1, -1, false, false, false, false)
+}
+
+// The next header with names in the patch, from `i` on.
+proc vdiff.section(ref s: Str, i: i64) -> vdiff.Section {
+  loop (i: i64 = i, x: vdiff.Head = vdiff.no_head(-1)) -> vdiff.Section {
+    let next = diff.line_end(s, i);
+    let last = Str.len(s) <= i;
+    if last || text.matches_at(s, "diff --git ", i) {
+      // Without lines: only an empty file that comes or goes, permissions, another name, or a binary file.
+      if 0 <= x.start && (x.was != x.mode || x.born || x.dead || x.moved || x.binary) {
+        let names(old, new) = vdiff.git_names(s, x.start);
+        break(
+          vdiff.Section.section(old, new, x.born, x.dead, x.was, x.mode, x.moved, x.binary, i, true)
+        )
+      } else if last {
+        break(vdiff.Section.end)
+      } else {
+        continue(next, vdiff.no_head(i))
+      }
+    } else if text.matches_at(s, "--- ", i) && text.matches_at(s, "+++ ", next) {
+      let old = vdiff.header_name(s, i + 4);
+      let new = vdiff.header_name(s, next + 4);
+      let a = text.matches_at(old, "a/", 0) || old == "/dev/null";
+      let b = text.matches_at(new, "b/", 0) || new == "/dev/null";
+      let born = x.born || old == "/dev/null" || vdiff.is_epoch(s, i);
+      let dead = x.dead || new == "/dev/null" || vdiff.is_epoch(s, next);
+      break(
+        vdiff.Section.section(
+          old, new, born, dead, x.was, x.mode, x.moved, x.binary, diff.line_end(s, next), a && b
+        )
+      )
+    } else if x.start < 0 {
+      continue(next, x)
+    } else if text.matches_at(s, "old mode ", i) {
+      continue(next, x with { was = vdiff.octal(s, i + 9) })
+    } else if text.matches_at(s, "new mode ", i) {
+      continue(next, x with { mode = vdiff.octal(s, i + 9) })
+    } else if text.matches_at(s, "new file mode ", i) {
+      continue(next, x with { mode = vdiff.octal(s, i + 14), born = true })
+    } else if text.matches_at(s, "deleted file mode ", i) {
+      continue(next, x with { was = vdiff.octal(s, i + 18), dead = true })
+    } else if text.matches_at(s, "rename from ", i) || text.matches_at(s, "copy from ", i) {
+      continue(next, x with { moved = true })
+    } else if text.matches_at(s, "GIT binary patch", i) || text.matches_at(s, "Binary files ", i) {
+      continue(next, x with { binary = true })
+    } else {
+      continue(next, x)
+    }
+  }
+}
+
+type vdiff.Loaded : Own { ok(w: vdiff.Work, k: i64), error(w: vdiff.Work, why: Str) }
+
+// Do two paths have the same last part in the same directory?
+proc vdiff.same_place(ref a: Str, ref b: Str) -> Bool {
+  let i = posix.name_start(a);
+  let j = posix.name_start(b);
+  let last = text.slice(b, j, Str.len(b));
+  let same = Str.len(a) - i == Str.len(last) && text.matches_at(a, last, i);
+  Str.drop(last);
+  if !same {
+    false
+  } else {
+    let x = std.append(text.slice(a, 0, i), ".");
+    let y = std.append(text.slice(b, 0, j), ".");
+    let same = match posix.file_state(x) {
+      none(_) => false,
+      state(_, _, _, _, device, inode, _) => match posix.file_state(y) {
+        none(_) => false,
+        state(_, _, _, _, other, node, _) => device == other && inode == node,
+      },
+    };
+    Str.drop(x);
+    Str.drop(y);
+    same
+  }
+}
+
+// The entry for a file, with its content now or as earlier parts of the patch left it.
+proc vdiff.load(w: vdiff.Work, ref path: Str) -> vdiff.Loaded {
+  let now = posix.link_state(path);
+  // The same file under another spelling: through a link to its directory, or where large letters are the same as small ones. A file with
+  // two names becomes two files.
+  let same = match now {
+    none(_) => -1,
+    state(_, _, _, _, device, inode, names) => for k in 0..vec.len(w.all) with r: i64 = -1 {
+      let one = w.all[k].inode == inode && w.all[k].device == device;
+      if one && (names == 1 || vdiff.same_place(w.all[k].path, path)) { k } else { r }
+    },
+  };
+  let known = std.max(map.get(w.index, path, -1), same);
+  let device = match now {
+    state(_, _, _, _, device, _, _) => device,
+    none(_) => -1,
+  };
+  let inode = match now {
+    state(_, _, _, _, _, inode, _) => inode,
+    none(_) => -1,
+  };
+  if 0 <= known {
+    vdiff.Loaded.ok(w, known)
+  } else {
+    let work(all, index, failed) = w;
+    let k = vec.len(all);
+    let read = fs.read(path);
+    match read {
+      error(code) => if code == io.not_found() {
+        let all = vec.push(
+          all, vdiff.Change.change(Str.clone(path), "", false, false, -1, "", -1, -1)
+        );
+        vdiff.Loaded.ok(vdiff.Work.work(all, map.set(index, path, k), failed), k)
+      } else {
+        vdiff.Loaded.error(vdiff.Work.work(all, index, failed), posix.error(code))
+      },
+      ok(s) => {
+        let all = vec.push(
+          all, vdiff.Change.change(Str.clone(path), s, true, true, -1, "", device, inode)
+        );
+        vdiff.Loaded.ok(vdiff.Work.work(all, map.set(index, path, k), failed), k)
+      },
+    }
+  }
+}
+
+// Appends some lines. If the last line so far has no end, it gets one.
+fn vdiff.add(out: Str, ref s: Str, from: i64, to: i64) -> Str {
+  let open = from < to && 0 < Str.len(out) && text.byte_at(out, Str.len(out) - 1) != '\n';
+  text.append_range(if open { Str.push(out, '\n') } else { out }, s, from, to)
+}
+
+// The text after the hunks of one file, the place in the patch after them, and how many did not fit; `seen` is how many there were.
+type vdiff.Result : Own { result(s: Str, next: i64, seen: i64, failed: i64, wrong: i64) }
+
+proc vdiff.hunks(ref s: Str, ref patch: Str, i: i64, how: vdiff.Apply) -> vdiff.Result {
+  let starts = vdiff.starts(s);
+  let r = loop (
+    i: i64 = i, line: i64 = 0, shift: i64 = 0, grown: i64 = 0, out: Str = "", seen: i64 = 0,
+    failed: i64 = 0
+  ) -> vdiff.Result {
+    if !text.matches_at(patch, "@@ -", i) {
+      let out = vdiff.add(out, s, diff.item(starts, line), Str.len(s));
+      break(vdiff.Result.result(out, i, seen, failed, -1))
+    } else {
+      let range(a, n, next) = diff.range(patch, i + 4);
+      let range(b, m, end) = if text.matches_at(patch, " +", next) {
+        diff.range(patch, next + 2)
+      } else {
+        diff.Range.range(-1, -1, next)
+      };
+      if a < 0 || b < 0 || n < 0 || m < 0 || !text.matches_at(patch, " @@", end) {
+        break(vdiff.Result.result(out, i, seen, failed, i))
+      } else {
+        match vdiff.read_hunk(patch, diff.line_end(patch, i), n, m, how.back) {
+          wrong(at) => break(vdiff.Result.result(out, i, seen, failed, at)),
+          ok(rows, next) => {
+            let old = if how.back { m } else { n };
+            let first = if how.back { b } else { a };
+            let first = if old == 0 { first } else { first - 1 };
+            let seen = seen + 1;
+            match vdiff.place(s, starts, line, first + shift, patch, rows, first <= 0, how.fuzz) {
+              none => {
+                vec.drop(rows);
+                let line_there = first + 1;
+                print_line($"Hunk #{seen} FAILED at {line_there}.");
+                continue(next, line, shift, grown, out, seen, failed + 1)
+              },
+              fit(at, head, tail, fuzz) => {
+                let off = at - head - first;
+                if off != shift || 0 < fuzz || off != 0 {
+                  let where_to = at - head + 1 + grown;
+                  let with_fuzz = if 0 < fuzz { $" with fuzz {fuzz}" } else { "" };
+                  let by = if off == 0 {
+                    ""
+                  } else if off == 1 {
+                    " (offset 1 line)"
+                  } else {
+                    $" (offset {off} lines)"
+                  };
+                  print_line($"Hunk #{seen} succeeded at {where_to}{with_fuzz}{by}.");
+                  Str.drop(with_fuzz);
+                  Str.drop(by);
+                }
+                let out = vdiff.add(out, s, diff.item(starts, line), diff.item(starts, at));
+                let count = vec.len(rows) - tail;
+                // Lines that stay come from the text.
+                let done = loop (
+                  k: i64 = head, line: i64 = at, grown: i64 = grown, out: Str = out
+                ) -> vdiff.Result {
+                  let row(sign, from, to) = vdiff.row_at(rows, k);
+                  if count <= k {
+                    break(vdiff.Result.result(out, line, grown, 0, -1))
+                  } else if sign == '+' {
+                    continue(k + 1, line, grown + 1, vdiff.add(out, patch, from, to))
+                  } else if sign == '-' {
+                    continue(k + 1, line + 1, grown - 1, out)
+                  } else {
+                    let out = vdiff.add(
+                      out, s, diff.item(starts, line), diff.item(starts, line + 1)
+                    );
+                    continue(k + 1, line + 1, grown, out)
+                  }
+                };
+                vec.drop(rows);
+                let result(out, line, grown, _, _) = done;
+                continue(next, line, off, grown, out, seen, failed)
+              },
+            }
+          },
+        }
+      }
+    }
+  };
+  vec.drop(starts);
+  r
+}
+
+fn vdiff.line_number(ref s: Str, i: i64, at: i64, n: i64) -> i64 decreases Str.len(s) - at {
+  if 0 <= at && at < Str.len(s) && at < i {
+    vdiff.line_number(s, i, at + 1, if s[at] == '\n' { n + 1 } else { n })
+  } else {
+    n
+  }
+}
+
+proc vdiff.put_change(w: vdiff.Work, k: i64, s: Str, new: Bool, run: i64) -> vdiff.Work {
+  let work(all, index, failed) = w;
+  if k in 0..vec.len(all) {
+    let taken(all, before) = vec.swap(all, k, vdiff.no_change());
+    let change(path, was, old, _, ran, temp, device, inode) = before;
+    Str.drop(was);
+    let taken(all, none) = vec.swap(
+      all, k,
+      vdiff.Change.change(path, s, old, new, if run < 0 { ran } else { run }, temp, device, inode)
+    );
+    vdiff.Change.free(none);
+    vdiff.Work.work(all, index, failed)
+  } else {
+    Str.drop(s);
+    vdiff.Work.work(all, index, failed)
+  }
+}
+
+fn vdiff.with_failed(w: vdiff.Work, n: i64) -> vdiff.Work {
+  let work(all, index, failed) = w;
+  vdiff.Work.work(all, index, failed + n)
+}
+
+// Works through the patch. `failed` counts what did not fit.
+proc vdiff.work(ref patch: Str, how: vdiff.Apply) -> vdiff.Work {
+  let none = vdiff.Work.work(vec.new(), map.new(i64), 0);
+  loop (i: i64 = 0, w: vdiff.Work = none, any: Bool = false) -> vdiff.Work {
+    match vdiff.section(patch, i) {
+      end => {
+        if !any {
+          vdiff.complain("there is no patch in the unified format in the input");
+        }
+        break(if any { w } else { vdiff.with_failed(w, 1) })
+      },
+      section(old, new, born, dead, was, mode, moved, binary, next, git) => {
+        let plain = Str.len(old) == 0 && Str.len(new) == 0;
+        let old = vdiff.normal_path(vdiff.stripped(old, how.strip, git));
+        let new = vdiff.normal_path(vdiff.stripped(new, how.strip, git));
+        let odd = 0 <= was && i64.shr_u(was, 12) != 8 || 0 <= mode && i64.shr_u(mode, 12) != 8;
+        let to_mode = if how.back { was } else { mode };
+        let run = if to_mode < 0 || was == mode {
+          -1
+        } else if i64.and(to_mode, 64) != 0 {
+          1
+        } else {
+          0
+        };
+        let from = if how.back { Str.clone(new) } else { Str.clone(old) };
+        let to = if how.back { Str.clone(old) } else { Str.clone(new) };
+        Str.drop(old);
+        Str.drop(new);
+        // The new name, or the old one if only that is there.
+        let there = to != "/dev/null"
+          && (
+            from == "/dev/null" || 0 <= map.get(w.index, to, -1) || fs.exists(to)
+              || !fs.exists(from)
+          );
+        let path = if there { Str.clone(to) } else { Str.clone(from) };
+        let gone = if how.back { born } else { dead };
+        let begins = text.matches_at(patch, "@@ -0,0 ", next)
+          || how.back && text.matches_at(patch, " +0,0 @@", diff.line_end(patch, next) - 9);
+        let fresh = if how.back { dead } else { born };
+        Str.drop(from);
+        Str.drop(to);
+        let why = if moved {
+          "the patch gives a file another name, which vdiff cannot do"
+        } else if binary {
+          "the patch has a binary file, which vdiff cannot do"
+        } else if odd {
+          "the patch has a symbolic link or a module, which vdiff cannot do"
+        } else if plain {
+          "the patch has no name for a file"
+        } else {
+          vdiff.refused(path)
+        };
+        if 0 < Str.len(why) {
+          let line = vdiff.line_number(patch, next, 0, 0);
+          // For a file that gets another name there is no name here.
+          let shown = if path == "" { "" } else { Str.concat(vdiff.push_quoted("", path), ": ") };
+          vdiff.complain($"line {line} of the patch: {shown}{why}");
+          Str.drop(shown);
+          Str.drop(why);
+          Str.drop(path);
+          break(vdiff.with_failed(w, 1))
+        } else {
+          Str.drop(why);
+          print_line(
+            vdiff.push_quoted(if how.check { "checking file " } else { "patching file " }, path)
+          );
+          match vdiff.load(w, path) {
+            error(w, why) => {
+              vdiff.complain($"{path}: {why}");
+              Str.drop(why);
+              Str.drop(path);
+              break(vdiff.with_failed(w, 1))
+            },
+            ok(w, k) => {
+              let is_there = if k in 0..vec.len(w.all) { w.all[k].new } else { false };
+              let s = if k in 0..vec.len(w.all) { Str.clone(w.all[k].s) } else { "" };
+              let result(out, after, _, failed, wrong) = vdiff.hunks(s, patch, next, how);
+              let empty = Str.len(s) == 0;
+              Str.drop(s);
+              if 0 <= wrong {
+                let line = vdiff.line_number(patch, wrong, 0, 1);
+                vdiff.complain($"line {line} of the patch: the hunk is damaged");
+                Str.drop(out);
+                Str.drop(path);
+                break(vdiff.with_failed(w, 1))
+              } else if fresh && is_there && !empty {
+                vdiff.complain($"{path}: the patch makes this file, and it is there already");
+                Str.drop(out);
+                Str.drop(path);
+                continue(after, vdiff.with_failed(w, 1), true)
+              } else if !fresh && !is_there && !begins {
+                vdiff.complain($"{path}: No such file or directory");
+                Str.drop(out);
+                Str.drop(path);
+                continue(after, vdiff.with_failed(w, 1), true)
+              } else {
+                let left = gone && 0 < Str.len(out) && failed == 0;
+                if left {
+                  vdiff.complain($"{path}: the patch removes this file, but more is in it");
+                }
+                Str.drop(path);
+                let w = vdiff.put_change(w, k, out, !gone, run);
+                continue(after, vdiff.with_failed(w, if left { failed + 1 } else { failed }), true)
+              }
+            },
+          }
+        }
+      },
+    }
+  }
+}
+
+type vdiff.Written : Own { written(name: Str, code: i64) }
+
+// Writes the new contents beside the files; "" or the first error.
+proc vdiff.prepare(w: vdiff.Work) -> vdiff.Work {
+  let work(all, index, failed) = w;
+  loop (k: i64 = 0, all: vec.Vec(vdiff.Change) = all, failed: i64 = failed) -> vdiff.Work {
+    if k in 0..vec.len(all) && failed == 0 {
+      let taken(all, c) = vec.swap(all, k, vdiff.no_change());
+      let change(path, s, old, new, run, temp, device, inode) = c;
+      if !new {
+        let taken(all, x) = vec.swap(
+          all, k, vdiff.Change.change(path, s, old, new, run, temp, device, inode)
+        );
+        vdiff.Change.free(x);
+        continue(k + 1, all, failed)
+      } else {
+        let code = if old {
+          0
+        } else {
+          let dir = text.slice(path, 0, std.max(posix.name_start(path) - 1, 0));
+          let r = if 0 < Str.len(dir) { fs.create_dir_all(dir) } else { io.Done.ok };
+          Str.drop(dir);
+          posix.code(r)
+        };
+        Str.drop(temp);
+        let r = if code != 0 {
+          posix.Fresh.error(code)
+        } else {
+          posix.fresh(path, ".vdiff", false, if run == 1 { 511 } else { 438 })
+        };
+        let filled: vdiff.Written = match r {
+          error(code) => vdiff.Written.written("", code),
+          ok(h, name, to, _) => {
+            let code = posix.code(io.write_all(h, s));
+            let last = posix.done_with(h, to, run, true);
+            Str.drop(to);
+            vdiff.Written.written(name, if code == 0 { last } else { code })
+          },
+        };
+        let written(temp, code) = filled;
+        if code != 0 {
+          let why = posix.error(code);
+          vdiff.complain($"{path}: {why}");
+          Str.drop(why);
+        }
+        let taken(all, x) = vec.swap(
+          all, k, vdiff.Change.change(path, s, old, new, run, temp, device, inode)
+        );
+        vdiff.Change.free(x);
+        continue(k + 1, all, if code == 0 { failed } else { failed + 1 })
+      }
+    } else {
+      break(vdiff.Work.work(all, index, failed))
+    }
+  }
+}
+
+fn vdiff.free_work(w: vdiff.Work) -> Unit {
+  let work(all, index, _) = w;
+  map.free(index, fn(n) => Unit.unit);
+  vec.free_all(all, vdiff.Change.free)
+}
+
+// Says what is at `path` when the empty file `h`, which was made there, could not be replaced. Nothing is removed: another program can put its file
+// there at any time, also after a look at what is there, and a file is removed by its name.
+proc vdiff.tell_what_is_left(ref path: Str, ref h: io.Handle) {
+  match fs.leads_elsewhere(path, h) {
+    ok => if fs.exists(path) {
+      vdiff.complain($"{path} is a file that another program put there");
+    },
+    error(_) => vdiff.complain(
+      $"{path} may be an empty file that was made for this patch; it can go"
+    ),
+  }
+}
+
+// Puts the file `temp` at `path`, where nothing may be: not what came into being since the patch was read, and not another new file of it, whose
+// name can be the same for the disk, as `A` and `a` on macOS. `path` is made here (`O_WRONLY | O_CREAT | O_EXCL`), and `temp` takes its place. Whoever
+// ends the program between the two leaves an empty file. What another program puts at `path` between the two is not noticed: a rename cannot ask. A second
+// name for `temp` (`link`) would do it in one step; `std/fs` cannot make one.
+proc vdiff.place_new(ref temp: Str, ref path: Str) -> io.Done {
+  match fs.open_with(path, 193, 384) {
+    error(code) => io.Done.error(code),
+    ok(h) => {
+      // The file stays open until the end, so that no other one gets its number.
+      let r = match posix.replace(temp, path, false) {
+        ok => io.Done.ok,
+        error(code) => {
+          vdiff.tell_what_is_left(path, h);
+          io.Done.error(code)
+        },
+      };
+      io.close(h);
+      r
+    },
+  }
+}
+
+// Applies a patch to the files that it names. The status.
+proc vdiff.apply_patch(ref patch: Str, how: vdiff.Apply) -> i64 {
+  let w = vdiff.work(patch, how);
+  if w.failed != 0 {
+    if !how.check {
+      vdiff.complain("the patch does not fit; no file was changed");
+    }
+    vdiff.free_work(w);
+    1
+  } else if how.check {
+    vdiff.free_work(w);
+    0
+  } else {
+    let w = vdiff.prepare(w);
+    let ready = w.failed == 0;
+    let status = for c in w.all with status: i64 = if ready { 0 } else { 2 } {
+      let done = if !ready {
+        if 0 < Str.len(c.temp) { fs.remove(c.temp) } else { io.Done.ok }
+      } else if c.new {
+        if c.old { posix.replace(c.temp, c.path, false) } else { vdiff.place_new(c.temp, c.path) }
+      } else if c.old {
+        fs.remove(c.path)
+      } else {
+        io.Done.ok
+      };
+      match done {
+        ok => status,
+        error(code) => {
+          let why = posix.error(code);
+          vdiff.complain($"{c.path}: {why}");
+          if ready && c.new {
+            vdiff.complain($"{c.path} stays as it is; its new content is in {c.temp}");
+          }
+          Str.drop(why);
+          2
+        },
+      }
+    };
+    if !ready {
+      vdiff.complain("no file was changed");
+    }
+    vdiff.free_work(w);
+    status
+  }
+}

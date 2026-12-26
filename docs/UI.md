@@ -368,7 +368,7 @@ A window does things for the program that it calls no proc for: it connects to a
 kind `window` for all of that together ([LANGUAGE.md 4.4](LANGUAGE.md)); `vow effects --window FILE` shows it.
 
 The program is one file, which needs nothing that has to be installed. `vow` draws the window itself, as `picture.of` does, and only what has changed.
-Windows exist on macOS and Linux, for ARM64 and x86-64.
+Windows exist on macOS and Linux, for ARM64 and x86-64. The system Windows has none yet: there `--window` is refused, and the page runs in a browser.
 
 | | On macOS | On Linux |
 |---|---|---|
@@ -553,4 +553,4 @@ A list of 100,000 messages has about 230 elements on the page.
 - `draw.each` keeps a line only in its own list. One that moves to another list is made anew.
 - There is no field for formatted text and none for files.
 - The controls speak English where they have words of their own: the names of months and "The month before", "Keep it".
-- Windows outside of a browser exist on macOS and Linux only ([Windows](#windows)).
+- Windows outside of a browser exist on macOS and Linux only ([Windows](#windows)). Terminals are another screen ([`TERMINAL.md`](TERMINAL.md#programs-that-fill-the-terminal)). [`internals/ui.md`](internals/ui.md) says what a screen has to do.
