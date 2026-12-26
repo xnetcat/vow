@@ -6,3 +6,4 @@
 - SQLite: `update` works out the new values of a row when its turn comes, as SQLite does, and not all of them first. After `update or replace t set id = id + 1, n = n + 1` a row had the name of one row and
   the number of another. A row that a foreign key changes or takes away during the statement is looked at again.
 - SQLite: an index that names a column twice, `on t(b, b)`, hid rows from `where b = ..`, from joins and from `delete`.
+- SQLite: the first number for a new row after negative ones is the greatest plus one, as in SQLite. It was 1.

@@ -223,3 +223,23 @@ fn an_index_that_names_a_column_twice() {
         answers(&text, "5|a\n1|1\n5|5\n5|5\n7\nc\n5\n2|B\n5|c\n7|NULL\nok\n");
     }
 }
+
+/// The number after the greatest one, also when that is below 0; with `autoincrement` it is above 0.
+#[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
+fn the_number_after_negative_ones() {
+    let ask = "insert into t(v) values ('b'),('c'); select * from t order by id;";
+    answers(&format!("create table t(id integer primary key, v); insert into t values(-5,'a'); {ask}"), "-5|a\n-4|b\n-3|c\n");
+    answers(&format!("create table t(id integer primary key, v); insert into t values(-1,'a'); {ask}"), "-1|a\n0|b\n1|c\n");
+    answers(&format!("create table t(id integer primary key, v); {ask}"), "1|b\n2|c\n");
+    answers(
+        &format!(
+            "create table t(id integer primary key autoincrement, v); insert into t values(-5,'a'); {ask} select * from sqlite_sequence;"
+        ),
+        "-5|a\n1|b\n2|c\nt|2\n",
+    );
+    answers(
+        "create table t(v); insert into t(rowid, v) values(-9,'a'); insert into t values('b'); select rowid, * from t;",
+        "-9|a\n-8|b\n",
+    );
+}

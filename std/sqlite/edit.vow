@@ -492,9 +492,11 @@ type sqlite.Result : Own {
   result(rows: sqlite.Held, changed: i64, last: i64, later: vec.Vec(sqlite.Owed)),
 }
 
-// The number for a new row when nobody says one: after the last, and after all that were there with `autoincrement`.
-proc sqlite.new_number(ref w: sqlite.Work, root: i64, seen: i64) -> i64 {
-  let last = std.max(sqlite.last_row(w.db, root), seen);
+// The number for a new row when nobody says one: after the last, which can be below 0, and 1 for the first row. With `autoincrement`,
+// `counted`, also after `seen`, the greatest one that ever was there, which is at least 0.
+proc sqlite.new_number(ref w: sqlite.Work, root: i64, counted: Bool, seen: i64) -> i64 {
+  let last = sqlite.last_row(w.db, root);
+  let last = if counted { std.max(last, seen) } else { last };
   if last == 9223372036854775807 {
     sqlite.set_fault(w.db, sql.Kind.full, "there is no greater number for a row");
     0
@@ -682,7 +684,7 @@ proc sqlite.run_insert(
           sqlite.at_cell(cells, s.rels[k].alias)
         };
         let row = if sql.is_null(said) {
-          sqlite.new_number(w, s.rels[k].root, top)
+          sqlite.new_number(w, s.rels[k].root, counted, top)
         } else {
           sqlite.wanted_row(w, said)
         };
