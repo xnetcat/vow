@@ -21,7 +21,8 @@
 //!
 //! A function of the cycle that calls itself, too, keeps its loop: this becomes a function of its own, whose result says which function
 //! comes next and with which arguments. Such a value is flat, so nothing is allocated. Else each round of a loop would ask which function
-//! runs, and a loop of a few operations took 55 % longer.
+//! runs, and a loop of a few operations took 55 % longer. A call from outside goes to this loop first, and to the one function only when
+//! another function comes next.
 //!
 //! The parameters of the one function are as many of each type as the function with the most of them has. One that
 //! the next function has no use for keeps its value; in the call from outside it is 0, or a value made of zeros.
@@ -46,9 +47,18 @@ pub(crate) fn straighten(program: &mut Program) {
     }
 }
 
+/// One function made of a cycle. Its members have their old numbers and only call it, after their own loop if they have one, and it is
+/// called by nothing else.
+pub(crate) struct Joined {
+    pub(crate) whole: FuncId,
+    pub(crate) members: Vec<FuncId>,
+    /// The loops that became functions of their own, each with the member that it is of. Only this one and `whole` call them.
+    pub(crate) rounds: Vec<(FuncId, FuncId)>,
+}
+
 /// Makes one function of each cycle, without those in `runtime`: how often these call each other is bounded, and the allocator should not
-/// take longer. False when there is none: then the program has no more of anything than before.
-pub(crate) fn join(program: &mut Program, runtime: &HashSet<FuncId>) -> bool {
+/// take longer. If there is none, the program has no more of anything than before.
+pub(crate) fn join(program: &mut Program, runtime: &HashSet<FuncId>) -> Vec<Joined> {
     let calls: Vec<Vec<usize>> = program
         .funcs
         .iter()
@@ -63,16 +73,17 @@ pub(crate) fn join(program: &mut Program, runtime: &HashSet<FuncId>) -> bool {
             out
         })
         .collect();
-    let cycles = cycles(&calls);
-    for members in &cycles {
+    let one = |members: Vec<usize>| {
         members.iter().for_each(|m| plain(&mut program.funcs[*m]));
+        let mut rounds = Vec::new();
         for m in members.iter().filter(|m| calls[**m].contains(m)) {
             let next: Vec<usize> = calls[*m].iter().copied().filter(|g| g != m && members.contains(g)).collect();
-            keep_loop(program, *m, &next);
+            rounds.push((keep_loop(program, *m, &next), FuncId(id(*m))));
         }
-        merge(program, members);
-    }
-    !cycles.is_empty()
+        let whole = merge(program, &members, &rounds);
+        Joined { whole, members: members.into_iter().map(|m| FuncId(id(m))).collect(), rounds }
+    };
+    cycles(&calls).into_iter().map(one).collect()
 }
 
 /// Whether `body` after `let local = ..` gives just this value, under any number of names: `let r = a(n); let q = r; q`.
@@ -164,7 +175,7 @@ fn cycles(calls: &[Vec<usize>]) -> Vec<Vec<usize>> {
 
 /// The function `m` calls itself last, and the functions `next` of its cycle. Its loop becomes a function that says at its end what comes
 /// next, and `m` does that. So a round of the loop costs what it did, and only the way out of it is a jump.
-fn keep_loop(program: &mut Program, m: usize, next: &[usize]) {
+fn keep_loop(program: &mut Program, m: usize, next: &[usize]) -> FuncId {
     let ret = program.funcs[m].ret;
     let own = program.funcs[m].params as usize;
     let ty = TypeId(id(program.types.len()));
@@ -198,6 +209,7 @@ fn keep_loop(program: &mut Program, m: usize, next: &[usize]) {
     drop_unused(&mut looped);
     program.types.push(TypeDef { name: looped.name.clone(), ctors });
     program.funcs.push(looped);
+    whole
 }
 
 /// The ends of a loop that is a function of its own.
@@ -240,7 +252,7 @@ struct Whole {
     of: HashMap<FuncId, (i64, Vec<usize>)>,
 }
 
-fn merge(program: &mut Program, members: &[usize]) {
+fn merge(program: &mut Program, members: &[usize], rounds: &[(FuncId, FuncId)]) -> FuncId {
     let mut params = vec![Ty::I64];
     let mut of = HashMap::new();
     for (number, m) in members.iter().enumerate() {
@@ -261,6 +273,7 @@ fn merge(program: &mut Program, members: &[usize]) {
     }
     let whole = Whole { id: FuncId(id(program.funcs.len())), params, of };
     let mut locals = whole.params.clone();
+    let kept: Vec<Expr> = (0..locals.len()).map(|i| Expr::Local(LocalId(id(i)))).collect();
     let mut bodies = Vec::with_capacity(members.len());
     let mut names = Vec::with_capacity(members.len());
     let ret = program.funcs[members[0]].ret;
@@ -273,23 +286,26 @@ fn merge(program: &mut Program, members: &[usize]) {
         let first = locals.len();
         locals.extend(&f.locals[own..]);
         let mut body = std::mem::replace(&mut f.body, Expr::Unit);
+        let loops = rounds.iter().any(|(_, of)| *of == me).then(|| body.clone());
         rename(&mut body, &mut |l| match places.get(l.0 as usize) {
             Some(at) => LocalId(id(*at)),
             None => LocalId(id(l.0 as usize - own + first)),
         });
-        bodies.push(whole.jump(body, &mut locals));
-        // What has the old name calls the whole.
-        let mut args = zeros;
-        args[0] = Expr::Int(whole.of[&me].0);
-        places.iter().enumerate().for_each(|(i, at)| args[*at] = Expr::Local(LocalId(id(i))));
-        f.locals.truncate(own);
-        f.body = Expr::Call { func: whole.id, args };
+        bodies.push(whole.jump(body, &kept, &mut locals));
+        // What has the old name calls the whole, or first its loop: that often ends with the result, and nothing comes next.
+        if let Some(body) = loops {
+            f.body = whole.jump(body, &zeros, &mut f.locals);
+        } else {
+            f.locals.truncate(own);
+            f.body = whole.call(me, (0..own).map(|l| Expr::Local(LocalId(id(l)))).collect(), &zeros, &mut f.locals);
+        }
         names.push(f.name.clone());
     }
     let body = choose(bodies, 0, ret);
     let mut all = Func { name: names.join("+"), params: id(whole.params.len()), locals, ret, body };
     drop_unused(&mut all);
     program.funcs.push(all);
+    whole.id
 }
 
 /// Takes out the variables that had the result of a call which is a jump now: a program has none that nothing assigns.
@@ -349,17 +365,18 @@ fn zero(types: &[TypeDef], ty: Ty) -> Expr {
 }
 
 impl Whole {
-    /// `e`, the end of a function, with its last calls of the functions of the cycle as jumps.
-    fn jump(&self, e: Expr, locals: &mut Vec<Ty>) -> Expr {
+    /// `e`, the end of a function, with its last calls of the functions of the cycle as jumps. A parameter that the next one has no use
+    /// for gets the value in `rest`.
+    fn jump(&self, e: Expr, rest: &[Expr], locals: &mut Vec<Ty>) -> Expr {
         match e {
-            Expr::Call { func, args } if self.of.contains_key(&func) => self.call(func, args, locals),
-            e => tails(e, &mut |t| self.jump(t, locals)),
+            Expr::Call { func, args } if self.of.contains_key(&func) => self.call(func, args, rest, locals),
+            e => tails(e, &mut |t| self.jump(t, rest, locals)),
         }
     }
 
-    fn call(&self, func: FuncId, args: Vec<Expr>, locals: &mut Vec<Ty>) -> Expr {
+    fn call(&self, func: FuncId, args: Vec<Expr>, rest: &[Expr], locals: &mut Vec<Ty>) -> Expr {
         let (number, places) = &self.of[&func];
-        let mut all: Vec<Expr> = (0..self.params.len()).map(|i| Expr::Local(LocalId(id(i)))).collect();
+        let mut all = rest.to_vec();
         all[0] = Expr::Int(*number);
         let mut lets = Vec::new();
         for (a, at) in args.into_iter().zip(places) {

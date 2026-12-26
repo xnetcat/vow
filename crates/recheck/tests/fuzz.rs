@@ -553,12 +553,12 @@ fn campaign(n: usize, seed: u64) -> Report {
                         (Ok(_), Ok(())) => rep.both_accept += 1,
                         (Err(_), Err(_)) => rep.both_reject += 1,
                         (Ok(elab), Err(_)) => {
-                            let again = rename(elab, &format!("{}~e{id}", d.name()));
                             // Justified only when the kernel changed nothing but annotations
-                            // and the rechecker accepts the kernel's version.
-                            let class = if same_modulo_annotations(&m, elab) && rc.add(&again).is_ok() {
+                            // and the rechecker accepts the kernel's version. It keeps that by
+                            // the same name, which the kernel may use in a later proof.
+                            let class = if same_modulo_annotations(&m, elab) && rc.add(elab).is_ok() {
                                 "kernel-recomputes"
-                            } else if op == "proof-to-auto" && ["E2630", "E2631"].contains(&&*codes(&mine)) && rc.add(&again).is_ok() {
+                            } else if op == "proof-to-auto" && ["E2630", "E2631"].contains(&&*codes(&mine)) && rc.add(elab).is_ok() {
                                 "kernel-proves"
                             } else {
                                 "kernel-accepts-only"

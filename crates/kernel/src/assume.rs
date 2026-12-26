@@ -209,6 +209,7 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
                     env.globals.remove(&f.name);
                 }
             })?;
+            env.is_group(r.members());
             for (f, ty) in measured.into_iter().zip(types) {
                 let lemma = unfold_name(&f.name);
                 let g = Global { ty, kind: Kind::Opaque, decl: Some(Rc::new(Decl::Fn(f.clone()))), checked: true };

@@ -92,6 +92,19 @@ builtin proc fs.entries_once(
 ) -> io.Read(n, len)
   where 0 <= len, len <= n;
 
+// `getcwd`: the name of the directory in which the program runs and a zero behind it, at most `len` bytes. Safe: the first `len` bytes of `b`
+// exist.
+builtin proc fs.current_once(ghost n: i64, b: Bytes(n), len: i64) -> io.Read(n, len)
+  where 0 <= len, len <= n;
+
+// `readlink`: at most `len` bytes of the path to which a symbolic link leads. Safe: the first `len` bytes of `b` exist, and the path ends as in
+// `fs.open_once`.
+builtin proc fs.read_link_once(
+  ghost n: i64, ref path: Str, b: Bytes(n), len: i64, ghost last: i64
+) -> io.Read(n, len)
+  where 0 <= len, len <= n, lo: 0 <= last, hi: last < Str.len(path),
+    Str.byte(path, last, lo, hi) == 0;
+
 // ----- Opening -----
 
 // Again when a signal interrupted it, which happens on slow file systems. Every file is
@@ -376,6 +389,145 @@ proc fs.create_dir(ref path: Str) -> io.Done {
       let r = fs.mkdir_once(p, 511, last, lo, hi);
       Str.drop(p);
       r
+    },
+  }
+}
+
+// The directory in which the program runs, from the root on and without links. It comes from the system and not from the variable `PWD`,
+// which whoever started the program may have left as it was. An error when the directory was removed, when its name is longer than 4095 bytes,
+// and where there is none, as in a browser and on a host of WASI.
+proc fs.current_dir() -> io.Text {
+  let b = Bytes.new(4096, 0);
+  match fs.current_once(b, 4096) {
+    error(b, code) => {
+      Bytes.drop(b);
+      io.Text.error(code)
+    },
+    ok(b, count) => {
+      // Linux gives a name that does not begin with `/` for a directory outside of what the program can see.
+      let r = if 1 < count && b[0] == '/' {
+        io.Text.ok(text.append_bytes("", 4096, b, 0, count - 1))
+      } else {
+        io.Text.error(io.not_found())
+      };
+      Bytes.drop(b);
+      r
+    },
+  }
+}
+
+// Where a symbolic link leads, as it is written in the link. `io.invalid()` for what is no link.
+proc fs.read_link(ref path: Str) -> io.Text {
+  match fs.path(path) {
+    bad => io.Text.error(io.invalid()),
+    ok(p, last, lo, hi) => {
+      let r = match fs.read_link_once(4096, p, Bytes.new(4096, 0), 4096, last) {
+        error(b, code) => {
+          Bytes.drop(b);
+          io.Text.error(code)
+        },
+        ok(b, count) => {
+          // A path as long as this one is cut off; no system lets one be used.
+          let r = if count < 4096 {
+            io.Text.ok(text.append_bytes("", 4096, b, 0, count))
+          } else {
+            io.Text.error(36)
+          };
+          Bytes.drop(b);
+          r
+        },
+      };
+      Str.drop(p);
+      r
+    },
+  }
+}
+
+fn fs.last_slash(ref s: Str, n: i64) -> i64 decreases n {
+  if 0 < n && n <= Str.len(s) {
+    if s[n - 1] == '/' { n - 1 } else { fs.last_slash(s, n - 1) }
+  } else {
+    0
+  }
+}
+
+// `path` from the root on, without links, `.` and `..`. An error if nothing is there, and where `fs.current_dir` gives one for a path that does not
+// begin with `/`.
+proc fs.real_path(ref path: Str) -> io.Text {
+  let start = match fs.metadata(path) {
+    error(code) => io.Text.error(code),
+    ok(_, _, _, _) => if text.byte_at(path, 0) == '/' { io.Text.ok("") } else { fs.current_dir() },
+  };
+  match start {
+    error(code) => io.Text.error(code),
+    // `done` has no `/` at its end, so that it is empty for the root. `left` begins at `i`.
+    ok(dir) => loop (
+      done: Str = if dir == "/" {
+        Str.drop(dir);
+        ""
+      } else {
+        dir
+      },
+      left: Str = Str.clone(path), i: i64 = 0, links: i64 = 0
+    ) -> io.Text {
+      let n = Str.len(left);
+      if n <= i {
+        Str.drop(left);
+        break(
+          io.Text.ok(
+            if Str.len(done) == 0 {
+              Str.drop(done);
+              "/"
+            } else {
+              done
+            },
+          )
+        )
+      } else {
+        let end = option.or(text.find_byte(left, '/', i), n);
+        let name = text.slice(left, i, end);
+        if Str.len(name) == 0 || name == "." {
+          Str.drop(name);
+          continue(done, left, end + 1, links)
+        } else if name == ".." {
+          Str.drop(name);
+          let k = fs.last_slash(done, Str.len(done));
+          continue(text.truncate(done, k), left, end + 1, links)
+        } else {
+          let here = Str.concat(Str.push(Str.clone(done), '/'), name);
+          Str.drop(name);
+          match fs.read_link(here) {
+            ok(to) => {
+              Str.drop(here);
+              let rest = text.slice(left, end, n);
+              Str.drop(left);
+              let far = text.byte_at(to, 0) == '/';
+              let left = Str.concat(to, rest);
+              Str.drop(rest);
+              if 40 <= links {
+                Str.drop(done);
+                Str.drop(left);
+                break(io.Text.error(40))
+              } else if far {
+                Str.drop(done);
+                continue("", left, 0, links + 1)
+              } else {
+                continue(done, left, 0, links + 1)
+              }
+            },
+            error(code) => {
+              Str.drop(done);
+              if code == io.invalid() {
+                continue(here, left, end + 1, links)
+              } else {
+                Str.drop(here);
+                Str.drop(left);
+                break(io.Text.error(code))
+              }
+            },
+          }
+        }
+      }
     },
   }
 }

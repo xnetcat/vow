@@ -93,6 +93,11 @@ fn total_members_have_lemmas() {
     // The cached path declares the same.
     let mut warm = linear_prelude();
     warm.assume_decl(&e).expect("assumed");
+    // How deep they go together is known of both, and the same.
+    for n in ["f", "g"] {
+        assert_eq!(env.depth(n), warm.depth(n), "{n}, checked and from the cache");
+        assert!(env.depth(n).all.is_some(), "{n}");
+    }
     assert!(warm.is_checked("g") && warm.is_derived("g.unfold"));
     ok(&mut warm, func("zero", vec![], same, ap(x("g.unfold"), vec![int(0)])));
 

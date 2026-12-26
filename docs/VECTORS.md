@@ -457,7 +457,7 @@ without Unicode):
 | `\s+$` | 11.2 | 8.4 | 0.07 |
 
 For the last one Rust reads backwards from the end of the text, where every match has to end; `std/regex.vow` does not. Reading 8 MB of JSON
-took 24% fewer cycles when it got vectors. [`examples/tools`](../examples/tools/README.md) has a `grep` and a `jq` that are made of this, measured against ripgrep and jq.
+took 24% fewer cycles when it got vectors. [`apps`](../apps/README.md) has a `grep` and a `jq` that are made of this, measured against ripgrep and jq.
 
 ## Limits
 

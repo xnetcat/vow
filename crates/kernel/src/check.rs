@@ -11,6 +11,7 @@ use vow_core::rewrite::Slot;
 use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, Name, Run, Sort, Span, Term, TermRef};
 
 use crate::auto::{self, Atoms};
+use crate::bound::Deep;
 use crate::codes::*;
 use crate::globals::{Globals, Kind};
 use crate::laws::{extended, told, under_laws, Law, Of, Param, Tried, GOAL_FALSE};
@@ -143,6 +144,8 @@ pub(crate) struct RecInfo {
     /// Which of `members` it is.
     pub me: usize,
     pub members: Vec<Measured>,
+    /// The bodies checked before, and this is about how deep the recursion goes (`bound.rs`).
+    pub deep: Option<Rc<Deep>>,
 }
 
 /// A function with a measure.
@@ -1061,7 +1064,7 @@ impl<'g> Checker<'g> {
             fe = bind_lent(&fe, &lent, t.span());
         }
         if let (Some((_, all)), Some(called)) = (&rec, called) {
-            let laws = self.decreases(ctx, (&all.members[all.me], called), &rec_args, t.span())?;
+            let laws = self.decreases(ctx, (all, called), &rec_args, t.span())?;
             fe = under_laws(&laws, fe, t.span());
         }
         if mode == Mode::Runtime {
@@ -1921,10 +1924,11 @@ impl<'g> Checker<'g> {
         made.ok().filter(|e| clean && self.conv(ctx, v, &self.eval(ctx, e))).unwrap_or(t)
     }
 
-    /// At a call of `called` in the body of `rec`, which is the same function or one of its group, proves
-    /// `m' < m` and `0 <= m'` from the facts in scope, where `m` is the measure of `rec` and `m'` that of
+    /// At a call of `called` in the body of the function that `all` is about, which is the same function or one of its group, proves
+    /// `m' < m` and `0 <= m'` from the facts in scope, where `m` is the measure of that one and `m'` that of
     /// `called` at the call's arguments `args` (section 8.1). Returns the laws that the proofs need in scope.
-    fn decreases(&mut self, ctx: &Ctx, (rec, called): (&Measured, &Measured), args: &[V], span: Span) -> R<Vec<Law>> {
+    fn decreases(&mut self, ctx: &Ctx, (all, called): (&RecInfo, &Measured), args: &[V], span: Span) -> R<Vec<Law>> {
+        let rec = &all.members[all.me];
         let (Some(params), true) = (ctx.env.get(..rec.arity), args.len() == called.arity) else {
             return self.err(E_INTERNAL, span, "a recursive call checked outside the function body");
         };
@@ -1935,6 +1939,9 @@ impl<'g> Checker<'g> {
             let c = Rc::new(Val::Neu(Head::Global(op.into()), vec![a, b]));
             Rc::new(Val::Eq(vglobal(BOOL), c, vglobal(BOOL_TRUE)))
         };
+        if let Some(deep) = &all.deep {
+            return self.deepened(ctx, deep, now, next, span).map(|()| Vec::new());
+        }
         let goals = [cmp(I64_LT, next.clone(), now.clone()), cmp(I64_LE, Rc::new(Val::Int(0)), next.clone())];
         let proved = |me: &Self, ctx: &Ctx| goals.iter().position(|g| !me.proved_shortly(ctx, g));
         if proved(self, ctx).is_none() {

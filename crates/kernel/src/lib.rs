@@ -19,6 +19,7 @@
 
 mod assume;
 mod auto;
+mod bound;
 mod build;
 mod check;
 mod closure;
@@ -66,6 +67,7 @@ use term_util::{app, global, mk, pi, pis, var};
 use value::{vglobal, vvar, Budget, Ev, Val, STEP_LIMIT, V};
 
 pub use auto::facts as arith_facts;
+pub use bound::Depth;
 pub use hash::{decl_hash, deps, sha256, KERNEL_VERSION};
 pub use look::{Look, Shown, Variable};
 pub use passing::{passes_on, Passed};
@@ -80,6 +82,8 @@ pub struct Env {
     axioms: Vec<Name>,
     /// Names the kernel declared itself: the `f.unfold` lemma of each `decreases` function.
     derived: HashSet<Name>,
+    /// The members of its group for each `fn` that is in one.
+    groups: HashMap<Name, Rc<[Name]>>,
     tainted: bool,
     /// The work left to the declaration being checked (`value::Budget`).
     budget: Rc<Budget>,
@@ -333,6 +337,7 @@ impl Env {
             globals: HashMap::new(),
             axioms: Vec::new(),
             derived: HashSet::new(),
+            groups: HashMap::new(),
             tainted: false,
             budget: Budget::new(STEP_LIMIT),
             watch: None,
@@ -746,7 +751,7 @@ impl Env {
         ck.passing.shown = self.watch.as_ref().map(|_| Vec::new());
         ck.rec = match how.group {
             Some(group) => Some(group),
-            None => measured(f).map(|m| Rc::new(RecInfo { me: 0, members: vec![m] })),
+            None => measured(f).map(|m| Rc::new(RecInfo { me: 0, members: vec![m], deep: None })),
         };
         // A lemma with a measure may use itself where that decreases.
         let by = how.by.or_else(|| f.decreases.clone().filter(|_| matches!(**ret, Val::Eq(..))).map(By::Measure));
@@ -867,14 +872,14 @@ impl Env {
             let open = Open { sig: FnDecl { decreases: measure, ..open.sig.clone() }, ..open.clone() };
             // Each has the steps of a declaration, but the searches in all of them share what a failure may cost.
             let budget = self.budget.again();
-            let how = Attempt { by: Some(by.clone()), quiet: true, again: true, group: None, budget: budget.clone() };
+            let how = Attempt { by: Some(by.clone()), quiet: true, again: true, ..Attempt::new(budget.clone()) };
             if let (Ok(checked), false) = (self.terminating(open, how), budget.spent()) {
                 return Ok(checked);
             }
         }
         // Once more for the message, with the cases of the first induction.
         let by = if failed { Some(tries.swap_remove(0)) } else { None };
-        self.terminating(open.clone(), Attempt { by, quiet: false, again: true, group: None, budget: self.budget.again() })
+        self.terminating(open.clone(), Attempt { by, again: true, ..Attempt::new(self.budget.again()) })
     }
 
     fn check_fn(&mut self, f: &FnDecl) -> Result<Decl, Vec<Diag>> {
@@ -967,7 +972,7 @@ impl Env {
         }
         // The measures as they were elaborated, of every member or of none.
         let measures = || open.iter().map(|o| measured(&o.sig)).collect::<Option<Vec<_>>>();
-        let groups: Vec<_> = (0..open.len()).map(|me| measures().map(|members| Rc::new(RecInfo { me, members }))).collect();
+        let groups: Vec<_> = (0..open.len()).map(|me| measures().map(|members| Rc::new(RecInfo { me, members, deep: None }))).collect();
         let mut members = Vec::new();
         for (o, group) in open.into_iter().zip(groups) {
             let checked = self.on_own_budget(o.sig.span, |env| {
@@ -1000,11 +1005,23 @@ impl Env {
                 g.checked = true;
             }
         }
+        self.is_group(&members);
         let mut members = members.into_iter();
         match members.next() {
             Some(first) => Ok(Decl::Rec(RecDecl { first, rest: members.collect(), span: r.span })),
             None => Err(failed(Vec::new(), r.span)),
         }
+    }
+
+    /// Whether `a` and `b` are `fn`s of one group.
+    pub fn are_group(&self, a: &str, b: &str) -> bool {
+        self.groups.get(a).is_some_and(|g| g.iter().any(|n| **n == *b))
+    }
+
+    /// Keeps that the `fn`s among `members` were checked with one measure for all.
+    fn is_group<'a>(&mut self, members: impl IntoIterator<Item = &'a FnDecl>) {
+        let names: Rc<[Name]> = members.into_iter().filter(|f| f.decreases.is_some()).map(|f| f.name.clone()).collect();
+        self.groups.extend(names.iter().map(|n| (n.clone(), names.clone())));
     }
 
     fn check_extern(&mut self, e: &ExternDecl) -> Result<Decl, Vec<Diag>> {
