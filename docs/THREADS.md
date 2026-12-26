@@ -692,7 +692,7 @@ the outermost one waits for none.
 |---|---|
 | Rules 2 and 3, at each call | the kernel, and the second checker: they are conditions of the procs |
 | Rules 1, 4 and 5 | the kernel, and the second checker: they are in the types of the ends |
-| Rule 6, a shape in an `order.run`, and that nobody else makes or opens an end (`E2708`, `E2709`, `E2710`) | the compiler alone |
+| Rule 6, a shape in an `order.run`, and that nobody else makes or opens an end | the compiler alone (`E2710`, `E2708`, `E2709`) |
 | That the six rules are enough | the argument above, which no machine has checked, and a model that looks for a program against it |
 | That the conditions in the library are the rules of the model | a test: 300 random calls, which the compiler accepts or refuses as the model says |
 

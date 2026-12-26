@@ -843,9 +843,9 @@ proc f(s: My(0)) -> order.Turn(0) { match s { end(o, before) => { let asks(c) = 
 }",
             "order.begin",
         ),
-        ("proc f(to: chan.Sender(i64)) { order.produce(i64, i64, -1, -1, 0, to, proc(n) => order.Made.end()) }", "order.produce"),
-        ("proc f(a: chan.Receiver(i64), b: chan.Sender(i64)) { order.step(i64, i64, -10, -20, -12, -18, a, b, proc(n) => n) }", "order.step"),
-        ("proc f(a: chan.Receiver(i64), b: chan.Sender(i64)) { order.reduce(i64, i64, -1, -1, a, 0, proc(n, m) => n, b) }", "order.reduce"),
+        ("proc f(to: chan.Sender(i64)) { order.produce(0, order.Out.out(i64, -1, -1, to), proc(n: i64) => order.Made.end()) }", "order.produce"),
+        ("proc f(a: chan.Receiver(i64), b: chan.Sender(i64)) { order.step(order.In.in(i64, -10, -20, a), order.Out.out(i64, -12, -18, b), proc(n) => n) }", "order.step"),
+        ("proc f(a: chan.Receiver(i64), b: chan.Sender(i64)) { order.reduce(order.In.in(i64, -1, -1, a), 0, proc(n, m) => n, b) }", "order.reduce"),
     ] {
         let err = refused(&whole(more), "E2709");
         assert!(err.contains(&format!("`{what}`")), "{err}");
