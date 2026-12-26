@@ -36,6 +36,7 @@ use vow_core::{Decl, Diag, Mult, Name, Run, Span, Term, TermRef};
 use crate::auto::{self, Atoms};
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
+use crate::globals::Fast;
 use crate::hash::term_bytes;
 use crate::pretty::{render as pretty, unique_names};
 use crate::rest::is_fact;
@@ -89,7 +90,7 @@ pub(crate) struct Law {
 /// of a law need laws themselves, most of them the same ones again.
 pub(crate) struct Tried {
     depth: usize,
-    laws: HashMap<(u8, Vec<u8>), Option<Law>>,
+    laws: HashMap<(u8, Vec<u8>), Option<Law>, Fast>,
 }
 
 /// What a proof is given to.
@@ -178,10 +179,10 @@ impl Checker<'_> {
             return laws;
         }
         if self.in_laws == 0 && !of_calls {
-            self.tried = Some(Tried { depth: ctx.depth(), laws: HashMap::new() });
+            self.tried = Some(Tried { depth: ctx.depth(), laws: HashMap::default() });
         }
         self.in_laws += 1;
-        let mut seen: HashSet<Vec<u8>> = HashSet::new();
+        let mut seen: HashSet<Vec<u8>, Fast> = HashSet::default();
         let (mut calls, mut rewrites) = (0, 0);
         // Each round finds what the laws of the one before say something about.
         loop {

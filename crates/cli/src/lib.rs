@@ -26,6 +26,7 @@ pub mod load;
 pub mod measure;
 pub mod order;
 pub mod pkg;
+pub mod pool;
 pub mod remember;
 pub mod render;
 pub mod say;

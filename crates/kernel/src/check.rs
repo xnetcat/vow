@@ -1949,6 +1949,9 @@ impl<'g> Checker<'g> {
         if self.in_laws > 0 || !matches!(**goal, Val::Eq(..) | Val::Pi(..)) || (self.quiet && !self.diags.is_empty()) {
             return Err(None);
         }
+        if self.soon_false(ctx, goal) {
+            return Err(None);
+        }
         let work = self.work_for(span);
         let found = self.search_within(ctx, goal, laws, span, work.clone());
         self.searched(span, &work, found.is_ok());

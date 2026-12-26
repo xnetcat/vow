@@ -28,6 +28,7 @@ dependencies = [
 name = "vow-cli"
 version = "0.1.0"
 dependencies = [
+ "vow-arith",
  "vow-backend",
  "vow-cache",
  "vow-core",

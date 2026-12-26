@@ -52,7 +52,7 @@ use vow_core::builtins::{
 };
 use vow_core::{Name, Term, TermRef};
 
-use crate::globals::Globals;
+use crate::globals::{Fast, Globals};
 use crate::hash::term_bytes_without;
 use crate::term_util::{has_hole, map_free, spine, walk};
 use crate::value::{vvar, Ev, Head, Val, V};
@@ -64,9 +64,9 @@ pub struct Atoms<'g> {
     /// The globals that the terms mention.
     globals: Option<&'g Globals>,
     /// Which parameters of a global are proofs (`proof_params`).
-    proofs: RefCell<HashMap<Name, Rc<[bool]>>>,
-    ids: HashMap<Vec<u8>, u32>,
-    flags: HashMap<Vec<u8>, u32>,
+    proofs: RefCell<HashMap<Name, Rc<[bool]>, Fast>>,
+    ids: HashMap<Vec<u8>, u32, Fast>,
+    flags: HashMap<Vec<u8>, u32, Fast>,
     /// What each stands for, by number, for diagnostics and laws.
     atom_terms: Vec<TermRef>,
     flag_terms: Vec<TermRef>,

@@ -144,10 +144,11 @@
 //! All arithmetic of the solver itself is checked `i128`, except residues, which are meant to
 //! wrap; an overflow leaves out what overflowed, and exceeding a limit on size makes the
 //! solver answer `false`. Its work is counted in deterministic steps ([`MAX_STEPS`]), so its
-//! running time is bounded independently of the machine.
+//! running time is bounded independently of the machine. A question that was asked before is answered from memory (`asked.rs`).
 
 #![deny(clippy::arithmetic_side_effects)]
 
+mod asked;
 mod explain;
 mod form;
 mod linear;
@@ -156,6 +157,7 @@ mod ring;
 mod simplex;
 mod solver;
 
+pub use asked::questions;
 pub use explain::{explain, Explanation, Unknown};
 use form::Problem;
 use solver::Solver;
@@ -224,7 +226,7 @@ pub struct Fact {
 ///
 /// Sound and incomplete: `true` is a proof, `false` only means no proof was found.
 pub fn prove(hyps: &[Fact], goal: &Fact) -> bool {
-    prove_width(64, hyps, goal)
+    prove_within(hyps, goal, MAX_STEPS).0
 }
 
 /// [`prove`] for integers of `bits` bits (`2..=64`), so that the procedure can be tested
@@ -241,9 +243,9 @@ pub fn prove_width_counted(bits: u32, hyps: &[Fact], goal: &Fact) -> (bool, u64)
 }
 
 /// [`prove`] in at most `steps` steps of work, and the steps it took. When it took all of
-/// them, it gave up.
+/// them, it gave up. A question that was asked before has its answer from then (`asked.rs`), with the same steps.
 pub fn prove_within(hyps: &[Fact], goal: &Fact, steps: u64) -> (bool, u64) {
-    counted(64, hyps, goal, steps.min(MAX_STEPS))
+    asked::answer(hyps, goal, steps.min(MAX_STEPS))
 }
 
 fn counted(bits: u32, hyps: &[Fact], goal: &Fact, steps: u64) -> (bool, u64) {

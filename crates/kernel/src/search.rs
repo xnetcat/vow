@@ -19,7 +19,7 @@
 //! terms, here and in the second checker, so nothing in this file has to be trusted. All limits count work, not time.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use vow_core::builtins::{BOOL, I64, I64_EQ, I64_LE, I64_LT};
@@ -29,9 +29,10 @@ use crate::auto::is_global;
 use crate::build::{self, instantiate};
 use crate::check::{Checker, Ctx, Mode, Pos};
 use crate::closure::{Arg, Closure, Function, Need, Role, Why};
-use crate::globals::{Global, Kind};
+use crate::globals::{Fast, Global, Kind};
 use crate::hash::term_bytes;
 use crate::laws::Law;
+use crate::suggest::Values;
 use crate::term_util::{global, made_binders, mk, shift, spine, tree_size, unshift, var, walk};
 use crate::unfold_name;
 use crate::value::{Budget, Head, Val, V};
@@ -39,7 +40,7 @@ use crate::value::{Budget, Head, Val, V};
 /// The steps that one search may take (`value::Budget`): about twice what the longest proof in `std/` needs.
 const SEARCH_LIMIT: u64 = 1_000_000;
 /// The same when a declaration is tried again, with an induction or for the message.
-const AGAIN_LIMIT: u64 = 150_000;
+pub(crate) const AGAIN_LIMIT: u64 = 150_000;
 /// The steps that the searches of one declaration may take that find nothing. What finds a proof does not count.
 const FAILED_LIMIT: u64 = 1_500_000;
 /// What a search may take in any case, so that a wrong proof does not take away the right ones after it.
@@ -78,8 +79,17 @@ pub(crate) struct Searches {
     failed: Cell<u64>,
     /// The places where one found a proof.
     found: RefCell<HashSet<Span>>,
+    /// The statements for which values were looked for that make them false (`suggest.rs`), and what was found.
+    pub refuted: RefCell<HashMap<Vec<u8>, Values>>,
     /// The work for the notes on what does not check, once there was some.
     pub notes: OnceCell<Rc<Budget>>,
+}
+
+impl Searches {
+    /// Whether the last search had as much work to do as one for a message has.
+    pub(crate) fn had_time(&self) -> bool {
+        self.failed.get() <= FAILED_LIMIT - AGAIN_LIMIT
+    }
 }
 
 /// The lemma that is being checked, when it may use itself.
@@ -206,15 +216,15 @@ fn is_number(ty: &Term) -> bool {
 #[derive(Default)]
 struct Done {
     /// Questions that had no answer, with how much the solver knew then.
-    open: HashSet<(usize, usize, usize)>,
+    open: HashSet<(usize, usize, usize), Fast>,
     /// Nodes with their unfolded bodies.
     bodies: Vec<(usize, Option<usize>)>,
-    looked: HashSet<usize>,
-    told: HashSet<usize>,
-    records: HashSet<usize>,
+    looked: HashSet<usize, Fast>,
+    told: HashSet<usize, Fast>,
+    records: HashSet<usize, Fast>,
     lemmas: Vec<Lemma>,
     heads: BTreeSet<Name>,
-    tried: HashSet<Vec<u8>>,
+    tried: HashSet<Vec<u8>, Fast>,
     uses: usize,
     goal_asked: Option<usize>,
     /// Conditions that were all that kept a lemma from saying something about the goal.
@@ -1118,6 +1128,7 @@ mod tests {
     }
 
     /// A program that is being written has many goals that do not hold or that need a lemma. The time of a step is about 0.2 µs.
+    /// Where small values make the goal false, there is no search (`Checker::soon_false`).
     #[test]
     fn a_failure_costs_little() {
         const SUM: &str = "fn s(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { s(n - 1) + n } }\n";
@@ -1128,11 +1139,11 @@ mod tests {
             if n <= 0 { ack(m - 1, 1, f - 1) } else { ack(m - 1, ack(m, n - 1, f - 1), f - 1) } } } }\n";
         let wrong: String = (1..9).map(|i| format!("  ghost let _: s(n) < s(n + m) + {i} = auto;\\n").replace("\\n", "\n")).collect();
         for (goal, most) in [
-            (format!("{SUM}fn bad(n: i64, m: i64) -> s(n) + s(m) < s(n + m) + 1 where 0 <= n, 0 <= m {{ auto }}"), 1_000_000),
-            (format!("{SUM}fn bad(n: i64) -> s(n) < 5 {{ auto }}"), 400_000),
-            (format!("{LIST}fn bad(a: L) -> Eq(L, rev(rev(a)), a) {{ auto }}"), 1_000_000),
-            (format!("{ACK}fn bad(m: i64, n: i64, f: i64) -> n < ack(m, n, f) where 0 <= n, 0 <= m, 9 < f {{ auto }}"), 1_000_000),
-            (format!("{SUM}proc bad(n: i64, m: i64) -> i64 {{\n{wrong}  0\n}}"), 2_000_000),
+            (format!("{SUM}fn bad(n: i64, m: i64) -> s(n) + s(m) < s(n + m) + 1 where 0 <= n, 0 <= m {{ auto }}"), 500_000),
+            (format!("{SUM}fn bad(n: i64) -> s(n) < 5 {{ auto }}"), 0),
+            (format!("{LIST}fn bad(a: L) -> Eq(L, rev(rev(a)), a) {{ auto }}"), 60_000),
+            (format!("{ACK}fn bad(m: i64, n: i64, f: i64) -> n < ack(m, n, f) where 0 <= n, 0 <= m, 9 < f {{ auto }}"), 0),
+            (format!("{SUM}proc bad(n: i64, m: i64) -> i64 {{\n{wrong}  0\n}}"), 0),
         ] {
             let (steps, checks) = crate::with_big_stack({
                 let goal = goal.clone();

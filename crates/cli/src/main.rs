@@ -23,6 +23,9 @@ use vow_cli::{
 use vow_core::sha256::sha256;
 use vow_core::Diag;
 
+#[global_allocator]
+static MEMORY: vow_cli::pool::Pools = vow_cli::pool::Pools;
+
 const TARGETS: &str = "wasm, wasi, component, linux-x86_64, linux-arm64, macos-arm64, macos-x86_64, windows-x86_64 or web";
 
 /// `vow run` statuses that are not the program's own.

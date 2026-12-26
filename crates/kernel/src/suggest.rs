@@ -11,14 +11,18 @@ use vow_core::{Decl, Ends, FnDecl, FnKind, Mult, Name, Param, Span, Term, TermRe
 use crate::auto::is_global;
 use crate::check::{Checker, Ctx};
 use crate::globals::{Global, Globals, Kept, Kind};
+use crate::hash::term_bytes;
 use crate::pretty::{render, unique_names};
 use crate::refine::is_refinement;
-use crate::search::{By, Induction, Left};
+use crate::search::{By, Induction, Left, AGAIN_LIMIT};
 use crate::term_util::{map_free, mk, spine, walk};
 use crate::value::{vglobal, vvar, Budget, Head, Val, V};
 
-/// Work for all notes on one declaration.
+/// Work for all notes on one declaration, and the most for one of them.
 const NOTES_LIMIT: u64 = 600_000;
+const NOTE_LIMIT: u64 = AGAIN_LIMIT;
+/// Work for values that make a goal false, before a search for its proof.
+const SOON_LIMIT: u64 = 10_000;
 /// Nodes of a goal that a lemma is written for.
 const MAX_STATED: usize = 120;
 /// Facts that a lemma has as conditions.
@@ -36,6 +40,9 @@ const MAX_REACHED: usize = 500;
 /// Types inside of a type that are looked at for one that proves something.
 const MAX_TYPES: usize = 32;
 
+/// The variables of a statement with the values that make it false, as text.
+pub(crate) type Values = Option<Vec<(String, String)>>;
+
 /// A goal on its own: its variables, the facts about them, and what it says.
 struct Statement {
     names: Vec<Name>,
@@ -46,12 +53,25 @@ struct Statement {
     goal: TermRef,
 }
 
+impl Statement {
+    /// The same for the same statement about variables with the same names.
+    fn key(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let texts = self.names.iter().map(|n| n.as_bytes().to_vec());
+        for part in texts.chain(self.tys.iter().chain([&self.goal]).map(|t| term_bytes(t))) {
+            out.extend((part.len() as u64).to_le_bytes());
+            out.extend(part);
+        }
+        out
+    }
+}
+
 impl Checker<'_> {
     /// `f` with a part of the work for notes, which is counted apart from the work of checking: what is said when a proof fails does
     /// not change what checks.
     fn for_a_note<T>(&self, f: impl FnOnce(Rc<Budget>) -> T) -> T {
         let all = self.ev.budget.searches.notes.get_or_init(|| Budget::new(NOTES_LIMIT));
-        let part = Budget::new((NOTES_LIMIT / 4).min(all.limit() - all.used()));
+        let part = Budget::new(NOTE_LIMIT.min(all.limit() - all.used()));
         let r = f(part.clone());
         all.charge(part.used());
         r
@@ -66,12 +86,36 @@ impl Checker<'_> {
         self.refuted(&s)
     }
 
-    /// Values of the variables that make `s` false.
-    fn refuted(&self, s: &Statement) -> Option<Vec<(String, String)>> {
-        self.for_a_note(|budget| self.refuted_within(s, budget))
+    /// Whether [`Checker::false_for`] finds something soon: then nothing proves `goal`, and a search would only take its whole time.
+    /// This is done before every search, also before those that find a proof, so it may take little, and nothing of what the
+    /// notes may take.
+    pub(crate) fn soon_false(&self, ctx: &Ctx, goal: &V) -> bool {
+        let Some(s) = self.in_scope(ctx, goal).filter(|s| !self.functions_in(&s.goal).is_empty()) else { return false };
+        let key = s.key();
+        let known = self.ev.budget.searches.refuted.borrow().get(&key).map(Option::is_some);
+        known.unwrap_or_else(|| {
+            let found = self.refuted_within(&s, Budget::new(SOON_LIMIT));
+            let is_false = found.is_some();
+            // Nothing found in so little time says nothing.
+            if is_false {
+                self.ev.budget.searches.refuted.borrow_mut().insert(key, found);
+            }
+            is_false
+        })
     }
 
-    fn refuted_within(&self, s: &Statement, budget: Rc<Budget>) -> Option<Vec<(String, String)>> {
+    /// Values of the variables that make `s` false.
+    fn refuted(&self, s: &Statement) -> Values {
+        let (key, known) = (s.key(), &self.ev.budget.searches.refuted);
+        if let Some(found) = known.borrow().get(&key) {
+            return found.clone();
+        }
+        let found = self.for_a_note(|budget| self.refuted_within(s, budget));
+        known.borrow_mut().insert(key, found.clone());
+        found
+    }
+
+    fn refuted_within(&self, s: &Statement, budget: Rc<Budget>) -> Values {
         let (running, numbers) = self.that_run(s);
         let globals = running.as_ref().unwrap_or(self.ev.g);
         let ck = Checker::with_budget(globals, false, budget).for_search();
@@ -245,7 +289,10 @@ impl Checker<'_> {
                 let Some(f) = self.as_lemma(&s, span) else { break };
                 let text = written(&f, s.params);
                 let helps = if before.as_ref() == Some(&text) { true } else { self.follows_with(&f, ctx, goal, span) };
-                if helps && before.as_ref() != Some(&text) && self.proves(&f, span) {
+                // Without what else is in scope the goal is not easier than it was for the search that failed.
+                let searched = !rest && self.ev.budget.searches.had_time();
+                let new = !(searched && self.is_own_goal(ctx, goal));
+                if helps && new && before.as_ref() != Some(&text) && self.proves(&f, span, searched) {
                     return Some((format!("hint: declare this lemma before, which `auto` proves and then uses here: {text}"), true));
                 }
                 // The lemma that is being checked is not one to write, and neither is one that says the goal again when there is
@@ -283,11 +330,24 @@ impl Checker<'_> {
         })
     }
 
-    /// Whether `auto` proves the lemma `f`, perhaps by induction.
-    fn proves(&self, f: &FnDecl, span: Span) -> bool {
+    /// Whether `goal` is what the lemma that is being checked says, about its parameters, and every induction was tried for it: that
+    /// is so when it does not say itself what decreases.
+    fn is_own_goal(&self, ctx: &Ctx, goal: &V) -> bool {
+        let Some(own) = self.induction.as_ref().filter(|i| i.arity == ctx.depth() && self.rec.is_none()) else { return false };
+        let Some(g) = self.ev.g.get(&own.name) else { return false };
+        let mut says = g.ty.clone();
+        for l in 0..own.arity {
+            let Val::Pi(.., rest) = &*says else { return false };
+            says = self.ev.inst(rest, vvar(l));
+        }
+        self.ev.conv(ctx.depth(), &says, goal)
+    }
+
+    /// Whether `auto` proves the lemma `f`, perhaps by induction; only by induction if `searched` says that it has no other proof.
+    fn proves(&self, f: &FnDecl, span: Span, searched: bool) -> bool {
         let g = self.with_lemma(f, false, span);
-        let prove = |by: Option<By>, budget: Rc<Budget>| {
-            let mut ck = Checker::with_budget(&g, false, budget.clone());
+        let stated = |budget: Rc<Budget>| {
+            let mut ck = Checker::with_budget(&g, false, budget);
             ck.again = true;
             let mut ctx = Ctx::default();
             for p in &f.params {
@@ -295,12 +355,19 @@ impl Checker<'_> {
                 ctx.push_var(p.name.clone(), p.mult, ty);
             }
             let goal = ck.eval(&ctx, &f.ret);
-            let tries = if by.is_none() { ck.inductions(&ctx, &goal, span) } else { Vec::new() };
-            ck.induction = by.map(|by| Rc::new(Induction { name: f.name.clone(), arity: f.params.len(), by }));
-            (ck.search_within(&ctx, &goal, (&[], &[]), span, budget).is_ok(), tries)
+            (ck, ctx, goal)
         };
-        let (proved, tries) = self.for_a_note(|budget| prove(None, budget));
-        proved || tries.into_iter().any(|by| self.for_a_note(|budget| prove(Some(by), budget)).0)
+        let prove = |by: Option<By>, budget: Rc<Budget>| {
+            let (mut ck, ctx, goal) = stated(budget.clone());
+            ck.induction = by.map(|by| Rc::new(Induction { name: f.name.clone(), arity: f.params.len(), by }));
+            ck.search_within(&ctx, &goal, (&[], &[]), span, budget).is_ok()
+        };
+        let tries = |budget: Rc<Budget>| {
+            let (ck, ctx, goal) = stated(budget);
+            ck.inductions(&ctx, &goal, span)
+        };
+        (!searched && self.for_a_note(|budget| prove(None, budget)))
+            || self.for_a_note(tries).into_iter().any(|by| self.for_a_note(|budget| prove(Some(by), budget)))
     }
 
     /// `goal` with the variables that it mentions, and with `facts` the facts that are about these alone.

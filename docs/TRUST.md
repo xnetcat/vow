@@ -4,11 +4,11 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 9,834 lines | accept a false proof, if the second checker does too |
-| the search for proofs, in `crates/kernel` too (not trusted) | 2,470 lines | miss a proof; the kernel and the second checker check each proof that it finds |
+| `crates/kernel`, the type checker | 9,838 lines | accept a false proof, if the second checker does too |
+| the search for proofs, in `crates/kernel` too (not trusted) | 2,530 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 434 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
 | `crates/recheck`, the second checker | 7,667 lines | written separately; it checks every declaration that the first one accepts |
-| `crates/arith`, the solver behind `auto` | 3,380 lines | accept a false fact; both checkers use it |
+| `crates/arith`, the solver behind `auto` | 3,494 lines | accept a false fact; both checkers use it |
 | `crates/linear`, ownership | 1,555 lines | use after free, double free, a leak, if the second ownership checker does too |
 | the second ownership checker, in `crates/recheck` too | 1,331 lines | nothing alone; both have to accept a program |
 | the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 3,586 lines | read or write anywhere, in a program that calls C or in a library |
@@ -22,6 +22,9 @@ Also trusted:
 
 - The parser and what it rewrites, for the bodies of functions. Both checkers see its output, so a mistake there is a mistake for both. The
   statement of each declaration is read again by a second parser and compared with what was checked ([Language](LANGUAGE.md#96-checking-and-trust)).
+- What the solver keeps of its answers while `vow` runs (`asked.rs` in `crates/arith`). Both checkers put the same questions to the same solver, and what one of them
+  asked is not worked out again for the other. An answer counts for a question that is the same in every byte. Nothing of this is written to a file.
+- What gives `vow` its own memory: `crates/cli/src/pool.rs`, and for large blocks the system.
 - The compiler after the checkers: lowering, optimiser and code generators. They are tested against an interpreter with random programs. Optimised code has no bounds
   checks, so a mistake there can corrupt memory.
 - In a program for Windows, `system.rt` in `crates/backend/src/x86win`: 2,700 lines that do there what the kernel does on Linux.

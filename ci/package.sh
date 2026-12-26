@@ -18,6 +18,8 @@ out=$(cd "$out" && pwd)
 cd "$root"
 # The C library as a part of the program: a Windows without the tools of Microsoft may not have it.
 case $target in *-windows-msvc) export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static" ;; esac
+# One unit of code for all crates takes twice as long to build, and a check with it a sixth less time.
+export CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release -p vow-cli --target "$target"
 built=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])' | tr -d '\r')
 case $target in

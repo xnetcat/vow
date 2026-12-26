@@ -1,0 +1,105 @@
+//! What a check takes when nothing is remembered of an earlier one, by both checkers: the blocks of memory that it asks for, which are
+//! about one for every node that is made, and the questions to the arithmetic solver. Neither depends on the machine.
+//!
+//! A check of `std/vec.vow` once became five times as slow in a few months, and one of an `auto` that fails thirty times, and nobody saw it. When a
+//! number here is too large, look first for work that is done twice. If the library or the checkers have more to do, raise it.
+
+mod common;
+use common::root;
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+use vow_cli::{check_loaded, load, new_checker, FIRST_USER_FILE};
+
+struct Counting;
+
+thread_local!(static BLOCKS: Cell<u64> = const { Cell::new(0) });
+
+// SAFETY: all of it is done by `System`.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        BLOCKS.with(|b| b.set(b.get() + 1));
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(block, layout) }
+    }
+    unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        BLOCKS.with(|b| b.set(b.get() + 1));
+        unsafe { System.realloc(block, layout, size) }
+    }
+}
+
+#[global_allocator]
+static MEMORY: Counting = Counting;
+
+#[derive(Debug, Clone, Copy)]
+struct Work {
+    blocks: u64,
+    /// The questions that the solver worked out.
+    solved: u64,
+    asked: u64,
+    errors: usize,
+}
+
+/// The work of a first check of the program `text`.
+fn check(text: &str) -> Work {
+    let (root, text) = (root().join("first_check.vow"), text.to_string());
+    vow_kernel::with_big_stack(move || {
+        BLOCKS.with(|b| b.set(0));
+        // What this thread knows of another check is forgotten with it: each has a thread of its own.
+        vow_arith::questions();
+        let loaded = load::load(&root.to_string_lossy(), Some(text), FIRST_USER_FILE).unwrap_or_else(|_| panic!("the program is not read"));
+        let checked = check_loaded(new_checker(true, true), &loaded);
+        let (asked, solved) = vow_arith::questions();
+        Work { blocks: BLOCKS.with(Cell::get), solved, asked, errors: checked.diags.len() }
+    })
+}
+
+/// `check` on a thread that has done nothing yet.
+fn alone(text: String) -> Work {
+    std::thread::spawn(move || check(&text)).join().expect("no panic")
+}
+
+#[test]
+fn a_module_is_checked_with_little_work() {
+    let mut too_much = Vec::new();
+    for (module, blocks, solved) in [("vec", 2_500_000, 800), ("map", 3_100_000, 1_100), ("site", 26_000_000, 9_000)] {
+        let w = alone(format!("import \"std/{module}.vow\";\n"));
+        assert_eq!(w.errors, 0);
+        // The second checker asks what the kernel asked before.
+        if w.blocks > blocks || w.solved > solved || w.asked < 2 * w.solved {
+            too_much.push(format!("std/{module}.vow: {w:?}, and {blocks} blocks and {solved} solved are allowed"));
+        }
+    }
+    assert!(too_much.is_empty(), "{too_much:#?}");
+}
+
+#[test]
+fn an_auto_that_fails_costs_little() {
+    const SUM: &str = "fn s(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { s(n - 1) + n } }\n";
+    const LIST: &str = "type L { nil, cons(h: i64, t: L) }
+        fn app(a: L, b: L) -> L { match a { nil => b, cons(h, t) => L.cons(h, app(t, b)) } }
+        fn rev(a: L) -> L { match a { nil => L.nil, cons(h, t) => app(rev(t), L.cons(h, L.nil)) } }\n";
+    const VEC: &str = "import \"std/vec.vow\";\n";
+    let mut too_much = Vec::new();
+    // A goal that is false for a small number, one that needs a lemma, one about numbers alone, and one about a function of the library.
+    for (before, params, goal, blocks) in [
+        (SUM, "n: i64", "s(n) < #", 5_000),
+        (LIST, "a: L", "Eq(L, rev(rev(a)), a)", 110_000),
+        ("", "a: i64, b: i64, ghost h: a <= b", "a < b + # - 40", 9_000),
+        (VEC, "v: vec.Vec(i64), x: i64", "vec.len(vec.push(v, x)) < #", 350_000),
+    ] {
+        const FAILING: u64 = 30;
+        let lemma = |i: u64| format!("fn bad{i}({params}) -> {} {{ auto }}\n", goal.replace('#', &i.to_string()));
+        let without = alone(before.to_string());
+        let with = alone(before.to_string() + &(0..FAILING).map(lemma).collect::<String>());
+        let each = (with.blocks - without.blocks) / FAILING;
+        assert_eq!((without.errors, with.errors as u64), (0, FAILING));
+        if each > blocks {
+            too_much.push(format!("{goal}: {each} blocks for each, and {blocks} are allowed"));
+        }
+    }
+    assert!(too_much.is_empty(), "{too_much:#?}");
+}
