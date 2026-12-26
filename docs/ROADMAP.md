@@ -27,8 +27,10 @@ links. The order within a part is not a schedule.
   another name takes a `ghost let`.
 - **`f.unfold(1, 0)` may not have the type that one writes for it** where `f` calls itself and proves a condition: the proof in its type is not the
   one of a call in the program, and the two are not taken as equal (`E2002`). `auto` proves the same equation.
-- **No equality or order for every type.** `derive` writes them for a type, and containers and sorting take them as arguments; no
-  code can ask for "the" equality of a type parameter.
+- **The library asks for no instances yet.** `derive` writes an equality or an order for a type, and containers and sorting take them as arguments,
+  not by `where T: ..` (LANGUAGE.md 5.14).
+- **`u64` and `i128` have no instances,** so `a < b` and `a + b` are `u64.lt(a, b)` and `u64.try_add(a, b)`, and a function with `where T: std.Ord` does not take them.
+- **`std.Equal by derive` refuses a type with `derive (eq)` and a field `Box(P)`** for a refinement `P` (LANGUAGE.md 5.14 says what to write instead).
 
 ## The language
 
@@ -38,8 +40,6 @@ links. The order within a part is not a schedule.
   table is copied when the program starts. The compiler takes about 22 KB of memory for each element of one.
 - **Narrow numbers in 64 bits.** A field with the type `u8` takes as much room as an `i64`; only `Bytes`, `I16s` and `I32s` hold them in less. `f32` is only in arrays of
   vectors.
-- **Universe polymorphism, indexed families, traits.** Each
-  makes some programs longer or not expressible; none was needed by the programs so far.
 - **An explicit heap cell, and a shared one that counts its owners,** are not in the library. Recursive data types and `std/arena.vow` cover most of
   their uses.
 

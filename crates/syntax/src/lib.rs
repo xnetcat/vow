@@ -17,6 +17,7 @@ mod foreign;
 mod habits;
 mod hoist;
 mod implied;
+mod interfaces;
 mod lexer;
 mod lines;
 mod literal;
@@ -40,6 +41,7 @@ use derive::TypeInfo;
 use implied::{Gives, Implied, Names, Own};
 use notes::Noted;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 use vow_core::builtins::{
     GlobalKind, BUILTINS, I64_DIV, I64_EQ, I64_LE, I64_LT, I64_REM, OVERFLOWING, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL,
@@ -83,6 +85,14 @@ pub struct Globals {
     operations: HashMap<String, implied::Own>,
     /// The procs that need some.
     needs: HashMap<String, services::Needs>,
+    interfaces: HashMap<String, Rc<interfaces::Interface>>,
+    /// The interface and the type of each instance.
+    instances: HashMap<(String, String), interfaces::Declared>,
+    /// The functions that ask for some.
+    bounds: HashMap<String, Rc<interfaces::Bounds>>,
+    /// The functions that instances stand for, and what is said of an error in one that the program
+    /// does not write.
+    members: HashMap<String, Option<String>>,
     /// The file whose tests with parameters get what runs them ([`Globals::run_tests_of`]).
     tested: Option<u32>,
     /// The files of the standard library.
@@ -130,6 +140,10 @@ impl Globals {
             services: HashMap::new(),
             operations: HashMap::new(),
             needs: HashMap::new(),
+            interfaces: HashMap::new(),
+            instances: HashMap::new(),
+            bounds: HashMap::new(),
+            members: HashMap::new(),
             tested: None,
             library: HashSet::new(),
             overflow: HashMap::new(),
@@ -182,6 +196,16 @@ impl Globals {
     /// The kind of the global `name`, whichever file declared it.
     pub fn kind(&self, name: &str) -> Option<GlobalKind> {
         self.map.get(name).map(|(k, _)| *k)
+    }
+
+    /// The name of the type of which `name` is a refinement; empty when that is no name.
+    pub(crate) fn refines(&self, name: &str) -> Option<&str> {
+        self.types.get(name)?.refines.as_deref()
+    }
+
+    /// Whether `name` is an interface, whichever file declared it. It has no [`Globals::kind`]: only its members are globals.
+    pub fn is_interface(&self, name: &str) -> bool {
+        self.interfaces.contains_key(name)
     }
 
     /// The file that declared `name`, or `None` for a builtin or an unknown name.
@@ -270,10 +294,35 @@ impl Globals {
 
     /// What a call of `name` from the file of `vis` may leave out.
     pub(crate) fn implied(&self, name: &str, vis: Vis) -> Implied {
+        let vis = if name.starts_with("%.") { Vis { visible: None, ..vis } } else { vis };
+        let name = name.strip_prefix("%.").unwrap_or(name);
         if let Some(own) = self.operation(name, vis) {
             return own.implied.iter().find(|(n, _)| n == name).map(|(_, i)| *i).unwrap_or_default();
         }
         self.visible_kind(name, vis).and_then(|_| self.implied.get(name)).copied().unwrap_or_default()
+    }
+
+    /// What a call of `name` from the file of `vis` asks of the types in it.
+    pub(crate) fn bounds(&self, name: &str, vis: Vis) -> Option<&Rc<interfaces::Bounds>> {
+        let known = self.bounds.get(name.strip_prefix("%.").unwrap_or(name))?;
+        self.visible_kind(name, vis).map(|_| known)
+    }
+
+    /// Whether `name` is a function that an instance stands for. Its name starts with that of the type,
+    /// whichever file the instance is in.
+    pub fn is_member(&self, name: &str) -> bool {
+        self.members.contains_key(name)
+    }
+
+    /// All of them, each with its [`Globals::member_note`].
+    pub fn members(&self) -> HashMap<String, Option<String>> {
+        self.members.clone()
+    }
+
+    /// What to say of an error in the function `name`, which an instance stands for and the program
+    /// does not write.
+    pub fn member_note(&self, name: &str) -> Option<&str> {
+        self.members.get(name)?.as_deref()
     }
 
     /// The names of the parameters of the global `name`, if it is visible from the file of `vis`.
@@ -311,7 +360,8 @@ impl Globals {
 
     /// Records what calls of `name` may leave out, unless something is known already.
     pub(crate) fn insert_implied(&mut self, name: String, implied: Implied) {
-        if implied.says_something() {
+        // Where a function asks for members, the number of its parameters tells a call that gives these from one that does not.
+        if implied.says_something() || self.bounds.contains_key(&name) {
             self.implied.entry(name).or_insert(implied);
         }
     }
@@ -334,7 +384,7 @@ pub(crate) struct Vis<'a> {
 }
 
 impl Vis<'_> {
-    fn sees(&self, file: u32) -> bool {
+    pub(crate) fn sees(&self, file: u32) -> bool {
         file == self.file || self.visible.is_none_or(|v| v.contains(&file))
     }
 }
@@ -358,6 +408,24 @@ pub fn imports(file: u32, src: &str) -> Result<Vec<Import>, Vec<Diag>> {
         diags.sort_by_key(|d| (d.span.start, d.span.end));
         Err(diags)
     }
+}
+
+/// The interfaces that the operators call, which are in [`OPERATORS`].
+const OPERATED: [&str; 6] = ["Ord", "Equal", "Show", "Add", "Sub", "Mul"];
+/// The module of the library that a file imports by naming one of its interfaces.
+pub const OPERATORS: &str = "std/operators.vow";
+
+/// Where `src` names an interface that the operators call, such as `std.Ord`: a file that does has the module
+/// [`OPERATORS`] without an import. In a comment it counts, too; that is only a module more.
+pub fn names_operators(src: &str) -> Option<Range<usize>> {
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    src.match_indices("std").find_map(|(at, _)| {
+        // `std . Ord` is the same name.
+        let rest = src[at + "std".len()..].trim_start().strip_prefix('.')?.trim_start();
+        let word = &rest[..rest.find(|c| !part(c)).unwrap_or(rest.len())];
+        let whole = !src[..at].ends_with(|c| part(c) || c == '.');
+        (whole && OPERATED.contains(&word)).then(|| at..src.len() - rest.len() + word.len())
+    })
 }
 
 /// The part of `src` that says what [`imports`] returns: the text up to the end of the last import.
@@ -581,7 +649,7 @@ fn parse_file_noted(
     let mut decls = resolve::resolve_items(
         globals,
         items,
-        resolve::File { src, vis, allow_builtin: options.allow_builtin },
+        resolve::File { src, vis, allow_builtin: options.allow_builtin, own: None },
         noted,
         derived,
         &mut diags,

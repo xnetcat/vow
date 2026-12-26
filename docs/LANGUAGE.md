@@ -34,11 +34,11 @@ Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-st
 
 ## 1. Design rules
 
-1. **What is not written follows from what is.** There are no type classes, no overloading, no
+1. **What is not written follows from what is.** There are no
    implicit conversions, no macros and no unification. The type of a `let` is that of its value.
    A call may leave out proofs, which `auto` finds (3.6), and first arguments that the types of the
    others say (3.7). Whether it does is counted, and each is read off one type: there is no search,
-   and nothing depends on what else a program declares.
+   and nothing depends on what else a program declares. The function of an operator is that of the type of its first operand (5.14).
 2. **One meaning for each text.** A short form (3.7) stands for one longer text and is the same core
    term. `vow fmt` has one layout, `vow expand` writes the long text.
 3. **Proofs are data.** A precondition is an argument whose type is a proposition. A
@@ -86,7 +86,8 @@ Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-st
 ```text
 file     := import* (decl | group)*
 import   := "import" STRING ";"
-decl     := type_decl | fn_decl | const_decl | service_decl | axiom_decl | extern_decl | builtin_decl | bench_decl
+decl     := type_decl | fn_decl | const_decl | service_decl | interface_decl | instance_decl | axiom_decl
+              | extern_decl | builtin_decl | bench_decl
 group    := "rec" "{" (("export"? "proc" ..)+ | ("export"? "fn" ..)+) "}"          each member as in fn_decl
 type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" option* derive?
               | "type" path params? (":" sort)? "=" expr "where" condition ";"? option* derive?      a refinement, 5.11
@@ -100,6 +101,11 @@ ends         := "ends" ("by" expr)? | "forever"      whether a proc ends, 5.12
 const_decl   := "const" path ":" expr "=" (expr | "[" expr,* "]") ";"      the value of a constant, 3.7
 service_decl := "service" path params? "{" op,* "}"
 op           := IDENT "(" param,* ")" ("->" expr)? ("where" condition)? ("=" path)?
+interface_decl := "interface" path "(" param ")" bounds? "{" member* "}"
+member       := ("fn" | "law") IDENT "(" param,+ ")" "->" expr where? (block | ";")
+instance_decl := "instance" path "(" path params? ","? ")" bounds? "{" given* "}"
+given        := ("fn" | "law") IDENT "(" IDENT,+ ")" ("decreases" expr)? block
+bounds       := "where" (IDENT ":" path),+      in the `where` of a `fn` or `proc` too, 5.14
 need         := path ("(" expr,+ ")")?
 axiom_decl   := "axiom" path ":" expr ";"
 extern_decl  := "extern" "proc" path "(" param,* ")" ("->" expr)? "=" STRING STRING ";"
@@ -118,9 +124,9 @@ path         := IDENT ("." IDENT)*
 
 Only a `proc` may leave out its result type, and `decreases` is allowed on a `fn` only. `ref` is allowed on a parameter of a `fn`, `proc`, `extern`
 or `builtin`, of a lambda and of a function type, and on a loop variable (7.5), not on a constructor field.
-`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service`, `const`, `needs`, `bench`, `ends`, `by` and
-`forever` are words with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, `where` in 3.7,
-`ends` in 5.12, `bench` in chapter 10.
+`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service`, `interface`, `instance`, `law`, `const`, `needs`, `bench`,
+`ends`, `by` and `forever` are words with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, `where` in 3.7,
+`ends` in 5.12, an interface in 5.14, `bench` in chapter 10.
 
 ### 3.2 Expressions
 
@@ -180,7 +186,8 @@ From the loosest to the tightest:
 - The `i64` operators are the builtins: `a +% b` is `i64.add(a, b)`, `a -% b` is `i64.sub`,
   `a *% b` is `i64.mul`, and `a + b`, `a - b`, `a * b` are the same functions with a proof or a test that the result fits (5.13). `==` `<` `<=` are `i64.eq` `i64.lt` `i64.le`, `a > b` is `i64.lt(b, a)`,
   `a >= b` is `i64.le(b, a)`, `-a` is `0 - a` or a negative literal. `a != b` is
-  `!(a == b)`. For values of other types `==` is their function for it (3.7). Division has no operator: it needs a proof (`i64.div`, `i64.rem`).
+  `!(a == b)`. For values of other types `==` is their function for it (3.7), and `+` `-` `*` `<` `<=` `>` `>=` are those of
+  their instances (5.14). Division has no operator: it needs a proof (`i64.div`, `i64.rem`).
 - The `f64` operators are `f64.add` and so on ([`FLOATS.md`](FLOATS.md)). Mixing operators
   of `i64` and `f64` is a type error. `E0101` is also what two operators without
   an order give.
@@ -445,7 +452,9 @@ gives the one that says what is in it (8.1).
 
 **Elements.** `a[i]` is `Array.get(T, n, a, i)`, `vec.at(T, v, i)`, `Str.byte(s, i)`, `Bytes.get`,
 `I32s.get`, `I16s.get`, `F32s.get`, `vec.part_at` or `text.part_at`, by the type of `a` (`E2072` for others). The facts are left out, so `auto`
-has to prove them. An element of a linear type is lent, as `vec.at` lends it (7.3). There is no form that
+has to prove them. An element of a linear type is lent, as `vec.at` lends it (7.3). For a type `D` of a program `a[i]` is `D.at(a, i)`, if the file of `D` or this one has
+`fn D.at(a: D, i: i64) -> E where 0 <= i, i < ..`; `a` can be `ref`, and the parameters of `D` stand before it as `ghost`. An element of a linear type
+is lent by `-> ref E` (7.5). There is no form that
 writes an element. For a part of a vector or of a text there are `vec.part` and `text.part` (7.5).
 
 **Texts with values.** `$"row {row}: {name}"` is a `Str` that the program owns. The value `{e}` is
@@ -459,7 +468,7 @@ are a brace, and a `}` alone is `E1070`. In a `".."` without the `$` braces are 
 
 **`==` for other types.** `a == b` and `a != b` compare two `Bool`s, two `Str`s (`Str.eq`), or two values of a type `D` with a
 function `D.eq(a: D, b: D) -> Bool` in the file of `D` or in this one, such as `derive (eq)` writes. Both are only lent. `E1100` for a type without
-one, and for `f64`, which has `==.`. Of a refinement (5.11) it compares the values, whether or not there is a `D.eq` for it. In a condition for a proof the comparison of `i64`s is the one that `auto` calculates with.
+one, and for `f64`, which has `==.`. Where there is no `D.eq`, an instance of `std.Equal` (5.14) gives it, and one of `std.Show` a text for `$".."`. Of a refinement (5.11) it compares the values, whether or not there is a `D.eq` for it. In a condition for a proof the comparison of `i64`s is the one that `auto` calculates with.
 
 **Ranges and sets of bytes.** `x in 0..n` is `0 <= x && x < n`, `x in 1..=12` is `1 <= x && x <= 12`, and `b in "+-*/"` is
 `b == '+' || b == '-' || ..`, for a string in ASCII. `x` is computed once and `n` only when `0 <= x` holds, as with `&&`. A range or a string without a number in it is `E0121`.
@@ -552,7 +561,8 @@ The file given on the command line is the root and must contain `main`; it can a
 
 ### 4.2 The standard library
 
-`std/builtins.vow` and `std/std.vow` are always loaded. Every other module is imported by name:
+`std/builtins.vow` and `std/std.vow` are always loaded, and `std/operators.vow` for a file that names one of its interfaces, such as `std.Ord` (5.14). Every
+other module is imported by name:
 `import "std/fs.vow";` loads a file that is part of the compiler (a file in a directory `std` of
 your own is `./std/fs.vow`; an unknown module is `E4002`). Every name a module `NAME.vow`
 declares is `NAME` or starts with `NAME.`, and the prefix `std` is reserved (`E1011`). The same holds for `DIR/NAME.vow`,
@@ -1431,6 +1441,121 @@ proc main() {
 - Which of two tests that both fail ends the program is not said when nothing can be seen between them. In particular a test that stands after a
   recursive call under a constructor comes before that call (9.1).
 
+### 5.14 Interfaces and instances
+
+An `interface` says what a type has to have: functions, and laws about them. An `instance` gives it for one type. A
+function asks for it with `where`.
+
+```vow
+interface Rank(T: Own) {
+  fn le(ref a: T, ref b: T) -> Bool;
+  law le_trans(a: T, b: T, c: T) -> le(a, c) where le(a, b), le(b, c);
+  law le_total(a: T, b: T) -> le(a, b) || le(b, a);
+  law le_refl(a: T) -> le(a, a) { le_total(a, a); auto }
+}
+
+type Seat { at(row: i64, col: i64) }
+
+instance Rank(i64) { fn le(a, b) { a <= b } }
+instance Rank(Seat) { fn le(a, b) { a.row < b.row || a.row == b.row && a.col <= b.col } }
+
+fn least(ghost T: Type, a: T, b: T) -> T where T: Rank { if Rank.le(a, b) { a } else { b } }
+fn least_le(ghost T: Type, a: T, b: T) -> Rank.le(least(a, b), b) where T: Rank {
+  Rank.le_refl(b);
+  Rank.le_total(a, b);
+  auto
+}
+
+// prints: 3 0
+proc main() { print_line($"{least(4, 3)} {least(Seat.at(1, 2), Seat.at(0, 5)).row}") }
+```
+
+1. **`interface I(T: Own) where T: J { .. }`** is about one type `T`. `T: Own` allows every type, `T: Type` only those whose values may be
+   copied. A member is a `fn`, which runs, or a `law`, which is a proof and is gone when the program runs. Each ends with `;`, or with a body
+   that instances get if they do not write their own. A member uses those before it by their short names, and those of the `J` as `J.f`; the
+   name of one that comes later is an error (`E1120`), whatever has that name outside. A law
+   says a condition or an equation, `Eq(T, a, b)`, alone or as the result of a function type; its own conditions stand after `where`. Each member has a parameter, because the values tell which instance is meant.
+2. **`instance I(D) { fn f(a, b) { .. } law l(a) { .. } }`** has every `fn` without a body, and only names for the parameters: their types are those of the
+   interface. A law that is not written is left to `auto` (8.1). What does not prove its law is an error like that of any other proof, with the law and the instance
+   in a note. `decreases e` may stand before a body. For a type with parameters: `instance I(Pair(A: Own, B: Own)) where A: I, B: I { .. }`, always for
+   all types that `Pair` makes.
+   A member may call itself for a part of a value.
+3. **`where T: I, U: J`** stands with the conditions of a `fn` or `proc`, behind the parameters; `T` is a parameter with the type `Own` or `Type`.
+   Inside, `I.f(a, b)` is the function for the type of its arguments. The laws are lemmas: `auto` uses them, and `I.l(a)` calls one.
+   An interface with only a head, `interface Key(T: Own) where T: Rank, T: Hash {}`, asks for several at once.
+4. **One instance.** `D` is the name of a type. There is at most one `instance I(D)` in a program (`E1125`), and it stands in the file of `I` or
+   in the file of `D` (`E1124`). So who sees both sees the instance too, no import changes which one it is, and a second order for a type
+   is a type of its own or an argument (6). The name of the type decides: `I.f` for a `Pair(i64, Str)` is `Pair.I.f`, with what this asks for `i64` and `Str`.
+   Nothing is searched or tried and given up. A refinement type (5.11) is a type of its own for the interfaces of a program, but not for those of
+   the library below; another name of a type is none anywhere.
+   When the arguments of a call have two types with an instance each, as a `Month` and an `i64` can, the call says which it means:
+   `least(Month, m, 2)`. The order of the arguments never decides (`E1127`). The two types can also be inside of arguments: in the result of a
+   function, in a call such as `id(2)`, in a constructor.
+5. **Functions as arguments.** `where T: Rank` stands for parameters right behind `T`, one for each member, and an instance for a function for each,
+   with the names `T.Rank.le` and `Seat.Rank.le`. Both checkers check every law of every instance like any other function. What makes a function the
+   one of an instance is a record in its declaration, which only `instance` writes: a `fn Seat.Rank.le` is none. Both checkers refuse the
+   record on a function that has not the type which the interface says for that type. `vow expand` lists the parameters and
+   what each call takes. When the program runs nothing is looked up or passed (9.2): `least` for `i64` is the same machine code as a function
+   with `<=` in it.
+   A law of a type with parameters that asks for laws itself is passed in short: the function, the parameters of its type, `_` and the
+   names of the members it rests on. It stands for the call with all arguments, which each checker writes out and checks once for each type.
+   Two of them are the same proof when the function and the parameters are the same.
+   A function of an instance, and a default, has parameters only for the members that it uses, itself or through a law that it uses. So a condition
+   `where A: Rank` that a member does not use is not asked of its callers.
+   The work for a type in a type grows with the depth. Where each member uses one function for each part of a value, 24 levels are no problem, with
+   eight functions and eight laws neither. A member that uses two functions for the same part, which use two each again, doubles the work at each level:
+   then about 12 levels are checked. Beyond that `E2038` names the interface, the type and the depth. A type of its own around an inner one, with its own
+   instance, starts from the beginning.
+6. **By hand.** A call that gives all arguments, those for the members too, takes another order: `least(i64, ge, trans, total, refl, a, b)`. Its laws are
+   checked in the same way. The function of another instance cannot stand there: it is for its own type and member only (`E1128`, `E2661`). A
+   function of an instance is called without members, `Pair.Rank.le(p, q)`. Without
+   `where` a function takes its operations as before, as named parameters (5.5): that is better where a second order is common.
+
+**The interfaces of the library** are what operators call when the first operand is not a number. They are in `std/operators.vow`. A file that names one of
+them has that module without an import, so a program that needs none of them does not check their laws:
+
+| Interface | Functions and laws | Used by |
+|---|---|---|
+| `std.Ord(T: Own)` | `le`, total and transitive | `a <= b`, `a >= b`; `a < b` is `!(b <= a)` |
+| `std.Equal(T: Own)` | `eq`, reflexive, symmetric and transitive | `a == b`, `a != b`, for a type without `D.eq` |
+| `std.Add`, `std.Sub`, `std.Mul` | `add`, `sub`, `mul`, without laws | `a + b`, `a - b`, `a * b` |
+| `std.Show` | `show`, to `Str` | `$"{a}"`, for a type without `D.show` |
+
+`i64` has all of them, `Bool` and `Str` have `std.Ord`, `std.Equal` and `std.Show`. `f64` has none: with a NaN `<=.` is not total. The type of the first operand says which
+operator it is, however the operand is written. An operator for numbers stays the builtin. For `Str` and `Bool` `a <= b` is `std.le_str(a, b)` and `std.le_bool(a, b)`, in every program; their instances have the same functions. With `where T: std.Ord` a function can write `a <= b` for a `T`; both operands are lent.
+The value of a `const` can have the operators of numbers, `Str` and `Bool`; one that calls the function of an instance is `E1105`.
+`u8` to `usize` and the other widths made of `i64` (5.13) have the instances of `i64`. `u64` and `i128` are types of their own and have none yet: they have functions, such as `u64.lt(a, b)`.
+What a sum that does not fit does (5.13) is for the file in which the sum stands. On a type with an instance `a + b` and `a +% b` both call `std.Add.add`, in every package. The instance
+of `i64` is in the library: it computes the sum or ends the program, also when a function with `where T: std.Add` is called from a package with `overflow wrap` or `overflow prove`.
+
+**Refinements** have these operators from the type of their values, and never others: for `type P = V where ..` `p <= q` compares the two `V`s, and so does a function with `where T: std.Ord`
+that is called for `P`. The laws of `V` hold for fewer values, too. An `instance std.Ord(P)` would be a second meaning, so it is an error (`E1123`) that names the type to write it for. The
+same holds for a refinement of `i64`, and `p[i]` is `V.at`. A type with another order is a type around `V`: `type Down { of(v: V) }`.
+
+**`by derive`.** `instance std.Ord(D) by derive` compares the constructors in their order and then the fields from the first to the last, each by its own
+`std.Ord`. `instance std.Equal(D) by derive` takes the `D.eq` of `derive (eq)`. The laws are proved from those of the fields. `D` cannot contain itself or have more than 24
+constructors, unless none has a field that is compared, and the squares of the numbers of fields of its constructors are at most 2,500 in sum: 50 fields of one constructor, or 10 of each of 24. An order needs that there is no `D.le` yet (`E1129`).
+A type with `derive (eq)` and a field `Box(P)` for a refinement `P` has a `D.eq` that calls `P.eq`, for which these laws are not proved: write the field as `Box(V)`, or leave `derive (eq)` out and write the instance by hand. An
+instance for a type that has a `D.eq` can also call it, `fn eq(a, b) { D.eq(a, b) }`, and prove the laws by hand; any other function is an error (`E1126`). For an interface of a program `by derive` takes the functions `D.f` that the type has.
+
+```vow
+type Name : Own { of(last: Str, first: Str, age: i64) }
+instance std.Ord(Name) by derive
+
+fn later(ghost T: Type, a: T, b: T) -> T where T: std.Ord { if a < b { b } else { a } }
+
+// prints: true 9
+proc main() {
+  let a = Name.of("Byron", "Ada", 36);
+  let b = Name.of("Byron", "Anne", 78);
+  print_line($"{a < b} {later(4, 9)}");
+  match a { of(s, t, _) => { Str.drop(s); Str.drop(t); } }
+  match b { of(s, t, _) => { Str.drop(s); Str.drop(t); } }
+}
+```
+
+`interface`, `instance` and `law` are words only before a name at these places. `E1128` says that a type has no instance, and where to write it.
+
 ## 6. Terms and typing
 
 ### 6.1 Core terms
@@ -1596,8 +1721,9 @@ so in `body` `auto` knows `a <= i` and `i < b`. `a` and `b` are computed once, b
 
 - `for i in a..b with s: T = e { body }` also passes a value from one round to the next: `s` is `e` at first and then the value
   of `body`. The whole has the last `s` as its value. `where` adds conditions that hold at the start of every round; `i` and `s` may stand in them, and `i` is `b` at the end.
-- `for x in v { body }` goes through the elements of an `Array`, `vec.Vec`, `Str`, `Bytes`, `I32s`, `I16s`, `F32s`, `vec.Part` or `text.Part`. An element that may be copied is, one of a linear type is
-  another name for `v[i]` (7.3), so `body` can look at it and not consume it. `v` has to be a variable or a part of one (`E0125`).
+- `for x in v { body }` goes through the elements of an `Array`, `vec.Vec`, `Str`, `Bytes`, `I32s`, `I16s`, `F32s`, `vec.Part` or `text.Part`, or of a type `D` with `D.at` (3.7) and
+  `fn D.len(a: D) -> i64`: those from 0 to `D.len(v)`, which has to give the conditions of `D.at`. An element that may be copied is, one of a linear type is
+  another name for `v[i]` (7.3), so `body` can look at it and not consume it. A `D.at` that makes a new value of a linear type in each call has nothing to lend (`E1101`): write it with `-> ref E` (7.5), or count with `for i in 0..n`. `v` has to be a variable or a part of one (`E0125`).
 - `continue()` goes on with the next number and `continue(s)` with this value, `break()` and `break(s)` end the loop (`E0124` for more values).
   They stand in tail positions, as in a `loop`.
 
@@ -2460,6 +2586,10 @@ table for `_` itself, and compares the names of arguments with the declaration. 
 a refinement type or out of it (5.11), the text says nothing. The comparison looks through the change, because the value
 is the same and both checkers check the types.
 
+What an `interface` and an `instance` stand for, and the parameters behind `where T: Name` (5.14), are compared with the types that the
+interface says. So a law that was checked is the law in the file. Which instance a call in a statement takes follows from the type before it, and is compared, too. If that type
+has to be computed, the statement is listed as not compared. In every term, in bodies as well, both checkers refuse the function of an instance where it is the argument for another type or member.
+
 Of an `extern "C"` declaration ([`FFI.md`](FFI.md)) three things are compared with the text: the terms, the type `NAME.Result`, and
 what C is told, which is no term: the width and the sign of each number, which pointers are lent and which C keeps, the library
 and the symbol. Whether the function in C is as the text says, nobody checks.
@@ -2795,7 +2925,7 @@ for (5.8), and each declaration that uses short forms (3.7), without its comment
 the backends see. A name in a text that is hidden there by a later variable gets a number after it, which the comment above the
 declaration says. A `for` is its `loop`, a `with` the call of the constructor, a last arm `other => ..` the arms that it stands for, and a value that goes into
 a refinement type (5.11) has its `Month.of(.., auto)`. Such a form stays where its long form would not be the same program: where a variable hides a
-name that it needs, as in `for i in 0..=n { let n = i; .. }`, in a `with` with a `?` in a new value, beside patterns in patterns, and in a text with more than 128 parts. And as comments the parameters that each `needs` adds (5.10) and what each `?` does with a failure (6.9), such as
+name that it needs, as in `for i in 0..=n { let n = i; .. }`, in a `with` with a `?` in a new value, beside patterns in patterns, and in a text with more than 128 parts. And as comments the parameters that each `needs` adds (5.10), those of each `where T: Name`, the functions of each instance and which of them a call takes (5.14), and what each `?` does with a failure (6.9), such as
 
 ```text
 // `?` at prog.vow:10:27
@@ -2961,11 +3091,22 @@ code is missing here):
 | `E1090` | A `derive` that makes something it may not: a name that is not below that of the type, an `axiom`, an `extern`, an `import` |
 | `E1091` | A name in what a `derive` made that means a field, a constructor or a variable, but also something that the `derive` sees or that the type means by it |
 | `E1100` | `==` or `!=` between values of a type that has no function for it |
-| `E1101` | `match ref` on a new value, which nothing would free |
+| `E1101` | `match ref` on a new value, which nothing would free, or a `for` over elements that are such values |
 | `E1102` | The name of a constructor used as `other => ..` for the rest |
 | `E1103` | `with { .. }` on a value whose type does not have exactly one constructor |
 | `E1104` | A value for which the condition of a refinement type is not known, or false |
 | `E1105` | A `const` with a value that is not known when the program is compiled |
+| `E1120` | An interface that is not about one type, asks for nothing, or has a member twice, without a name or without parameters, or a parameter twice |
+| `E1121` | Something that is no interface after `instance`, or after `T:` in a `where` |
+| `E1122` | `where T: Name` for something that is no type parameter, or in a declaration that cannot ask for it |
+| `E1123` | An instance for something that is no type, for only some of the types that a type with parameters makes, or for an owned type when the interface is for `T: Type`; one of `std.Ord` and the like for a refinement |
+| `E1124` | An instance that is neither in the file of its interface nor in that of its type |
+| `E1125` | A second instance of an interface for a type |
+| `E1126` | An instance that lacks a function or an instance that its interface asks for, or has a member that does not fit or names a parameter twice |
+| `E1127` | A call whose arguments have different types, each with its own instance of the interface that the call needs |
+| `E1128` | A type without the instance that a call needs, or a function that is recorded as a member and has another type than the interface says |
+| `E1129` | `instance .. by derive` for an interface or a type of which nothing says how to derive it |
+| `E1130` | A function that would hide what an instance gives the operators |
 | `E1150` | A sum, difference or product that does not fit into an `i64`, or with `overflow prove` one that may not (5.13) |
 | `E2001` | A hole `?`; lists the goal and the variables in scope |
 | `E2002` | Type mismatch; notes give the expected and actual types in normal form |
@@ -3088,6 +3229,7 @@ code is missing here):
 | `E2650` | A projection at run time that is partial, or whose linear result is not in a place position |
 | `E2651` | A match whose `borrow` mark disagrees with what it matches on |
 | `E2660` | A member of a `rec` group that is a `fn` without a measure, or not of the same kind as the others |
+| `E2661` | An argument for a member of an interface that is not the one of the type, or a function recorded as a member that has another type |
 | `E2690` | Terms nested beyond the rechecker's limit; not verified |
 | `E2691` | The reduction budget ran out; not verified |
 | `E2700` | A thread whose stack has no bound, with `vow check --stack --most` |
@@ -3180,10 +3322,14 @@ code is missing here):
 
 ## 12. What the language does not have
 
-- Universe polymorphism and cumulativity; indexed families other than `Eq`, the arrays and the
-  channel, vector and stored function types; data types that are declared
-  together (5.3 shows what to write instead).
-- Pure functions that are stored or returned (procs can be, 5.7); traits, type classes, overloading, methods; default values of parameters (3.7); tuples;
+- Universe polymorphism and cumulativity. All that a program computes with is in `Type` or `Own`, and a container `(T: Own)` holds both. Types of
+  types are for proofs only, where a function takes the type it is about, so nothing in `std/` or `examples/` is written twice for want of it.
+- Indexed families other than `Eq`, the arrays and the channel, vector and stored function types. A type whose index says something of its
+  values is a refinement (5.11), `type Vec3 : Own = vec.Vec(i64) where vec.len(self) == 3`, and a tree with an invariant a type with a `fn` that computes it:
+  `fn typed(e: Expr, t: Ty) -> Bool`, with `where typed(e, t)` where it is needed. `auto` then proves a condition where a family would unify types.
+- Data types that are declared together (5.3 shows what to write instead).
+- Two functions with one name: an operator or a member of an interface (5.14) has one function for each type. Laws for `std.Add`: numbers that wrap or round do not have the same ones.
+- Pure functions that are stored or returned (procs can be, 5.7); methods, values that carry their instance (a type of procs does, 5.7); default values of parameters (3.7); tuples;
   mutation, exceptions, `return` (but 6.9 and `let .. else`, 3.4).
 - Integer types other than `i64` that are built in: `u8` to `i32` are refinements of it in the library, `u64` and `i128` data types
   ([`LIBRARY.md`](LIBRARY.md)), and a field of one of them takes 64 bits (narrow arrays store them narrowly); `f32`; no characters (a byte is an `i64`), no Unicode type.
@@ -3389,12 +3535,45 @@ fn std.cmp_bool(a: Bool, b: Bool) -> i64  // the same; `false` comes first
 fn std.cmp_float(a: f64, b: f64) -> i64  // the same; a NaN comes last
 fn std.cmp_str_from(ref a: Str, ref b: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases Str.len(a) - i  // the next one, from byte `i` on
 fn std.cmp_str(ref a: Str, ref b: Str) -> i64  // the same, by the values of the bytes
+fn std.le_str(ref a: Str, ref b: Str) -> Bool  // `a <= b` for strings: `std.cmp_str(a, b) <= 0`
+fn std.le_bool(a: Bool, b: Bool) -> Bool  // `a <= b` for `Bool`: `false` comes first
 fn std.append(out: Str, s: Str) -> Str  // `out` and then `s`, which is freed
 fn std.close(out: Str, n: i64) -> Str decreases n  // appends `n` closing brackets
 fn std.show_bool(b: Bool) -> Str  // `true` or `false`
 fn std.show_digit(out: Str, d: i64) -> Str  // appends the last hexadecimal digit of `d`
 fn std.show_from(out: Str, ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Str decreases Str.len(s) - i  // the next one, from byte `i` on
 fn std.show_str(ref s: Str) -> Str  // `s` as a literal of the language, with its quotes
+```
+
+### The interfaces of the operators (`std/operators.vow`)
+
+`std.Equal`, `std.Ord`, `std.Show`, `std.Add`, `std.Sub`, `std.Mul` and their instances are described in 5.14. These functions are the proofs behind them; a program
+seldom calls one.
+
+```text
+fn std.cmp_step(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(i64, std.cmp_str_from(a, b, i, lo), std.cmp_str_from(a, b, i + 1, auto)) where ha: i < Str.len(a), hb: i < Str.len(b), Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb)  // `std.cmp_str_from` where the bytes at `i` are equal
+fn std.cmp_differ(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(i64, std.cmp_str_from(a, b, i, lo), std.cmp_int(Str.byte(a, i, lo, ha), Str.byte(b, i, lo, hb))) where ha: i < Str.len(a), hb: i < Str.len(b), !(Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb))  // `std.cmp_str_from` where the bytes at `i` differ
+fn std.cmp_ends(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(i64, std.cmp_str_from(a, b, i, lo), if i < Str.len(b) { -1 } else if i < Str.len(a) { 1 } else { 0 }) where !(i < Str.len(a) && i < Str.len(b))  // `std.cmp_str_from` where one of the two ends at `i`
+fn std.cmp_str_from_sign(ref a: Str, ref b: Str, i: i64, ghost lo: 0 <= i) -> std.cmp_str_from(a, b, i, lo) == -std.cmp_str_from(b, a, i, lo) decreases Str.len(a) - i  // the other way round `std.cmp_str` has the other sign
+fn std.cmp_str_from_trans(ref a: Str, ref b: Str, ref c: Str, i: i64, ghost lo: 0 <= i) -> std.cmp_str_from(a, c, i, lo) <= 0 where ab: std.cmp_str_from(a, b, i, lo) <= 0, bc: std.cmp_str_from(b, c, i, lo) <= 0 decreases Str.len(a) - i  // `std.cmp_str` is transitive
+fn std.or_true(ghost p: Bool) -> p || true  // a part of the proofs of `by derive` (5.14), like those that follow
+fn std.clause(ghost goal: Bool, ghost x: Bool, ghost y: Bool, ghost p: !x || !y || goal, ghost h: x, ghost k: y) -> goal  // a law from its clause and its conditions
+fn std.order_by(ab: Bool, ba: Bool, rest: Bool) -> Bool  // the order of two values from that of their first fields, both ways, and that of the rest
+fn std.ordered(ab: Bool, ba: Bool, bc: Bool, cb: Bool, ac: Bool, ca: Bool) -> Bool  // whether the six comparisons of three values are those of an order
+fn std.order_clause(ghost T: Own, ref a: T, ref b: T, ref c: T) -> !std.Ord.le(a, b) || !std.Ord.le(b, c) || std.Ord.le(a, c) where T: std.Ord  // `le_trans` as a clause
+fn std.order_of(ghost T: Own, ghost a: T, ghost b: T, ghost c: T) -> std.ordered(std.Ord.le(a, b), std.Ord.le(b, a), std.Ord.le(b, c), std.Ord.le(c, b), std.Ord.le(a, c), std.Ord.le(c, a)) where T: std.Ord  // those of an instance of `std.Ord` are
+fn std.order_first(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost xy: Bool, ghost yx: Bool, ghost yz: Bool, ghost zy: Bool, ghost xz: Bool, ghost zx: Bool, ghost p: std.ordered(ab, ba, bc, cb, ac, ca), ghost q: std.ordered(xy, yx, yz, zy, xz, zx)) -> std.ordered(std.order_by(ab, ba, xy), std.order_by(ba, ab, yx), std.order_by(bc, cb, yz), std.order_by(cb, bc, zy), std.order_by(ac, ca, xz), std.order_by(ca, ac, zx))  // so are those with one more field in front
+fn std.order_total(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.ordered(ab, ba, bc, cb, ac, ca)) -> ab || ba  // one of two values is at most the other
+fn std.order_step(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.ordered(ab, ba, bc, cb, ac, ca)) -> !ab || !bc || ac  // transitivity, as a clause
+fn std.both(p: Bool, q: Bool) -> Bool  // `p && q`
+fn std.both_hold(ghost p: Bool, ghost q: Bool, ghost x: p, ghost y: q) -> std.both(p, q)  // `p && q` from both
+fn std.same(ab: Bool, ba: Bool, bc: Bool, cb: Bool, ac: Bool, ca: Bool) -> Bool  // whether the six comparisons of three values are those of an equality
+fn std.same_sides(ghost T: Own, ref a: T, ref b: T) -> std.eq_bool(std.Equal.eq(a, b), std.Equal.eq(b, a)) where T: std.Equal  // `eq_sym` for both sides
+fn std.same_clause(ghost T: Own, ref a: T, ref b: T, ref c: T) -> !std.Equal.eq(a, b) || !std.Equal.eq(b, c) || std.Equal.eq(a, c) where T: std.Equal  // `eq_trans` as a clause
+fn std.same_of(ghost T: Own, ghost a: T, ghost b: T, ghost c: T) -> std.same(std.Equal.eq(a, b), std.Equal.eq(b, a), std.Equal.eq(b, c), std.Equal.eq(c, b), std.Equal.eq(a, c), std.Equal.eq(c, a)) where T: std.Equal  // those of an instance of `std.Equal` are
+fn std.same_both(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost xy: Bool, ghost yx: Bool, ghost yz: Bool, ghost zy: Bool, ghost xz: Bool, ghost zx: Bool, ghost p: std.same(ab, ba, bc, cb, ac, ca), ghost q: std.same(xy, yx, yz, zy, xz, zx)) -> std.same(std.both(ab, xy), std.both(ba, yx), std.both(bc, yz), std.both(cb, zy), std.both(ac, xz), std.both(ca, zx))  // so are those of two fields together
+fn std.same_sym(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.same(ab, ba, bc, cb, ac, ca)) -> !ab || !true || ba  // symmetry, as a clause
+fn std.same_step(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.same(ab, ba, bc, cb, ac, ca)) -> !ab || !bc || ac  // transitivity, as a clause
 ```
 
 ### Floats (`std/builtins.vow`)

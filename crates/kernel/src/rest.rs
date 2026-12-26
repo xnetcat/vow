@@ -16,7 +16,7 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use vow_core::builtins::{BOOL, I64};
+use vow_core::builtins::{BOOL, EACH, I64};
 use vow_core::rewrite::Slot;
 use vow_core::{Arm, CtorDecl, DataDecl, Diag, Mult, Name, Param, Run, Span, Term, TermRef};
 
@@ -75,12 +75,23 @@ pub(crate) fn named_first(t: &Term, scrut: &TermRef, name: &Name, span: Span) ->
 impl Checker<'_> {
     /// Whether `match ref scrut` lends an owned variable. Of a value that may be copied there is
     /// nothing to lend, and a value that nothing owns would be lost.
-    pub(crate) fn lends_whole(&mut self, ctx: &Ctx, scrut: &Term, (se, sty): (&Term, &V), mode: Mode) -> R<bool> {
+    pub(crate) fn lends_whole(&mut self, ctx: &Ctx, (scrut, arms): (&Term, &[Arm]), (se, sty): (&Term, &V), mode: Mode) -> R<bool> {
         if mode == Mode::Ghost || !self.is_linear(ctx, sty) {
             return Ok(false);
         }
         if let Term::Var { .. } = se {
             return Ok(true);
+        }
+        // `for x in v`, where nobody wrote a `match`.
+        if let [Arm { ctor, binders, .. }] = arms {
+            if &**ctor == EACH {
+                let of = self.show(ctx, sty);
+                let x = binders.first().map_or("x", |x| &**x);
+                let message = format!("`for {x} in ..` looks at values that the variable owns: expected an `at` that gives copies or lends, found a new value of the owned type `{of}` in each round");
+                let hint = "hint: let `at` lend a part, `-> ref T`; or count with `for i in 0..n`, give the value of `at` a name with `let`, and free it in the round";
+                self.diags.push(Diag::new(E_LENDS_NOTHING, scrut.span(), message).note(hint));
+                return Err(());
+            }
         }
         let message = "`match ref` looks at a value that something else owns: expected a variable or a part of one, found a new value";
         let d = Diag::new(E_LENDS_NOTHING, scrut.span(), message);

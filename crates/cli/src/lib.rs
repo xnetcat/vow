@@ -129,6 +129,7 @@ const TESTED: &[&str] = &[
     "msgpack.vow",
     "multipart.vow",
     "net.vow",
+    "operators.vow",
     "ordmap.vow",
     "pack.vow",
     "path.vow",
@@ -251,9 +252,10 @@ pub static WINDOW_MODULES: &[(&str, &str)] = &[
 /// The modules of the standard library that a program gets only when it imports them, as
 /// `import "std/NAME.vow";`: the file's name in `std/` and its text. A module `NAME.vow` or
 /// `DIR/NAME.vow` declares only names `NAME.*` (or `NAME`), and a part `DIR/X.vow` of the module
-/// `DIR.vow` also `DIR.*`. No two modules declare one name; tests in load.rs hold this. A module may
+/// `DIR.vow` also `DIR.*`; `operators.vow` declares names `std.*`. No two modules declare one name; tests in load.rs hold this. A module may
 /// contain `builtin` declarations, and imports other modules the same way.
 pub static STD_MODULES: &[(&str, &str)] = &[
+    ("operators.vow", include_str!("../../../std/operators.vow")),
     ("option.vow", include_str!("../../../std/option.vow")),
     ("float.vow", include_str!("../../../std/float.vow")),
     ("simd.vow", include_str!("../../../std/simd.vow")),
@@ -780,6 +782,9 @@ pub struct Parsed {
     pub decls: Vec<(bool, Decl)>,
     /// What each `derive` stands for, in the files' order.
     pub derived: Vec<Derived>,
+    /// The functions that the instances of interfaces stand for, each with what is said of an error in
+    /// one that the program does not write.
+    pub members: HashMap<String, Option<String>>,
     packages: BTreeMap<String, PackageAssumptions>,
     foreign: Vec<foreign::Assumed>,
     libraries: BTreeMap<String, Vec<pkg::manifest::LibraryFile>>,
@@ -832,7 +837,12 @@ fn parse_for(loaded: &load::Loaded, tests: bool, cache: Option<vow_cache::Cache>
                     derived.extend(texts);
                     if let Some(p) = &f.package {
                         if file != loaded.first_file {
-                            diags.extend(ds.iter().flat_map(Decl::named).filter_map(|(name, span)| outside_package(p, name, span)));
+                            diags.extend(
+                                ds.iter()
+                                    .flat_map(Decl::named)
+                                    .filter(|(name, _)| !globals.is_member(name))
+                                    .filter_map(|(name, span)| outside_package(p, name, span)),
+                            );
                         }
                         if p.dependency {
                             record_assumptions(&mut packages, &p.name, ds.iter().filter_map(assumption));
@@ -847,7 +857,8 @@ fn parse_for(loaded: &load::Loaded, tests: bool, cache: Option<vow_cache::Cache>
             }
         }
     }
-    Parsed { sources, diags, decls, derived, packages, foreign, libraries: loaded.ffi.clone(), window: loaded.is_window() }
+    let (libraries, window) = (loaded.ffi.clone(), loaded.is_window());
+    Parsed { sources, diags, decls, derived, members: globals.members(), packages, foreign, libraries, window }
 }
 
 /// The rules about the whole of a program whose declarations are right, for each way of checking one. `own`: the files of the user.
@@ -885,9 +896,9 @@ fn point_inside(diags: &mut [Diag], sources: &[Source]) {
 }
 
 fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
-    let Parsed { sources, diags, decls, derived, packages, foreign, libraries, window } = parsed;
+    let Parsed { sources, diags, decls, derived, members, packages, foreign, libraries, window } = parsed;
     let made_by = effects::made_by(&derived);
-    let mut checking = Checking { diags, ..Checking::default() };
+    let mut checking = Checking { diags, members, ..Checking::default() };
     if checking.diags.is_empty() {
         checking.derived(derived);
         for (user, decl) in &decls {
@@ -946,6 +957,8 @@ struct Checking {
     made: HashSet<vow_core::Name>,
     /// The types that did not check.
     refused: HashSet<String>,
+    /// The functions that instances stand for, and what is said of an error in one ([`Globals::members`]).
+    members: HashMap<String, Option<String>>,
 }
 
 impl Checking {
@@ -969,7 +982,12 @@ impl Checking {
                 if let Decl::Data(d) = decl {
                     self.refused.insert(d.name.to_string());
                 }
-                self.diags.extend(vow_lower::explain_levels(checker.env(), decl, ds));
+                let note = self.members.get(&**decl.name()).and_then(Option::as_deref);
+                let mut ds = vow_lower::explain_levels(checker.env(), decl, ds);
+                // What a field lacks for `by derive` is said once, and not for each function and law again.
+                let known = |d: &Diag| self.diags.iter().any(|o| (o.code, o.span, &o.message) == (d.code, d.span, &d.message));
+                ds.retain(|d| note.is_none() || !known(d));
+                self.diags.extend(ds.into_iter().map(|d| note.iter().fold(d, |d, n| d.note(*n))));
                 None
             }
         };

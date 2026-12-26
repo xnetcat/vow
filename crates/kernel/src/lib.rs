@@ -28,8 +28,11 @@ mod ends;
 mod globals;
 mod hash;
 mod hidden;
+mod instances;
 mod laws;
 mod look;
+mod needed;
+mod operators;
 mod overflow;
 mod passing;
 mod place;
@@ -74,6 +77,7 @@ pub use auto::facts as arith_facts;
 pub use bound::Depth;
 pub use ends::Endless;
 pub use hash::{decl_hash, deps, sha256, KERNEL_VERSION};
+pub use instances::{asks, members_in};
 pub use look::{Look, Shown, Variable};
 pub use passing::{passes_on, Passed};
 pub use pretty::pretty;
@@ -113,9 +117,19 @@ fn gave_up(budget: &Budget, span: Span) -> Vec<Diag> {
         budget.limit(),
         value::DEPTH_LIMIT
     );
-    let diag = Diag::new(E_GAVE_UP, span, msg);
-    vec![vow_core::diag::WHEN_IT_IS_TOO_MUCH.iter().fold(diag, |d, hint| d.note(*hint))]
+    let mut d = Diag::new(E_GAVE_UP, span, msg);
+    let (deep, interface, of) = &*budget.nested.borrow();
+    if *deep >= NESTED {
+        d = d.note(format!("it needs the instance of `{interface}` for a type that is nested {deep} deep: `{of}`")).note(
+            "hint: what such an instance takes grows with each level; declare a type of its own around an inner one, with its own instance"
+                .to_string(),
+        );
+    }
+    vec![vow_core::diag::WHEN_IT_IS_TOO_MUCH.iter().fold(d, |d, hint| d.note(*hint))]
 }
+
+/// From how many types in each other on an instance is worth a word when the steps run out.
+const NESTED: usize = 4;
 
 fn redeclared(name: &str, span: Span) -> Diag {
     Diag::new(E_REDECLARED, span, format!("`{name}` is already declared"))
@@ -186,6 +200,9 @@ pub(crate) fn group_member(r: &RecDecl, f: &FnDecl) -> Result<(), Diag> {
             "hint: a `fn` alone may take a value apart instead, those of a group may not: give each how deep it may go, `d: i64` with \
              `decreases d`, and call with `d - 1`";
         return Err(Diag::new(E_REC_MEMBER, f.span, msg).note(hint).note(depth));
+    }
+    if f.member.is_some() {
+        return Err(Diag::new(E_REC_MEMBER, f.span, format!("the member `{}` of an instance is in a `rec` group", f.name)));
     }
     Ok(())
 }
@@ -456,6 +473,12 @@ impl Env {
         stack::on_big_stack(|| self.check_decl_here(decl))
     }
 
+    /// How many steps the last declaration took, for tests.
+    #[doc(hidden)]
+    pub fn steps(&self) -> u64 {
+        self.budget.used()
+    }
+
     fn check_decl_here(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
         self.budget = Budget::watching(STEP_LIMIT, self.watch.clone(), self.finds.clone());
         let deepest = hash::decl_terms(decl).into_iter().map(stack::nesting).max().unwrap_or(0);
@@ -465,8 +488,10 @@ impl Env {
         } else if self.globals.contains_key(decl.name()) {
             Err(vec![redeclared(decl.name(), decl.span())])
         } else {
-            match decl {
+            let fitting = asks(decl).then(|| needed::marks_that_fit(&self.globals, decl));
+            match fitting.as_ref().unwrap_or(decl) {
                 Decl::Data(d) => self.check_data(d),
+                Decl::Fn(f) if needed::gets_members(f) => self.check_with_members(f),
                 Decl::Fn(f) => self.check_fn(f),
                 Decl::Rec(r) => self.check_rec(r),
                 Decl::Axiom(a) => self.check_axiom(a),
@@ -478,6 +503,14 @@ impl Env {
         // ill-formed values it was handed once the budget was spent. (Nothing is
         // registered as checked after that point: see `within_budget`.)
         let r = if self.budget.spent() { Err(gave_up(&self.budget, decl.span())) } else { r };
+        // Whatever the way that it took: nothing that is not elaborated leaves the kernel.
+        let r = r.and_then(|e| match assume::unelaborated(&self.globals, &e) {
+            Some(what) => {
+                let msg = format!("`{}` was not elaborated: it contains {what}", decl.name());
+                Err(vec![Diag::new(E_INTERNAL, decl.span(), msg)])
+            }
+            None => Ok(e),
+        });
         if r.is_err() {
             self.tainted = true;
         }
@@ -756,6 +789,9 @@ impl Env {
             return Err(ck.diags);
         }
         let ty = ck.ev.eval(&[], &pis(&params, false, ret.clone()));
+        if ck.member_type(f, &ty).is_err() {
+            return Err(failed(ck.diags, f.span));
+        }
         let retv = ck.eval(&ctx, &ret);
         ck.lent_result(&ctx, (&f.lends, &params, f.export), &retv, f.ret.span().to(f.span))?;
         let kind = match f.kind {

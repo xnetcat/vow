@@ -24,6 +24,7 @@ use vow_core::builtins::{Overflowing, BOOL, BOOL_FALSE, BOOL_TRUE, I64, OVERFLOW
 use vow_core::{canonical_f64, Arith, Arm, Decl, Link, Motive, Mult, Name, Span, Term, TermRef};
 
 use crate::globals::{Constant, Global, Globals, Kind, Op};
+use crate::instances::{is_member, is_member_name, Law};
 use crate::look::{Finds, Watch};
 use crate::search::Searches;
 use crate::term_util::{app, global, mk, var};
@@ -38,7 +39,7 @@ pub(crate) struct Clo {
 }
 
 /// The values of the variables of a term that is evaluated: those that it was given and, behind them, those that were bound on the way.
-struct Here<'e> {
+pub(crate) struct Here<'e> {
     outer: &'e [V],
     own: Vec<V>,
 }
@@ -90,6 +91,8 @@ pub(crate) enum Head {
     /// inhabits equations, and in the set model the kernel's theory has (no univalence,
     /// equality proofs are unique) every equation has at most one proof.
     Auto,
+    /// A law of an instance in its short form (instances.rs).
+    Law(Rc<Law>),
 }
 
 /// A match whose scrutinee is not a constructor.
@@ -190,6 +193,8 @@ pub(crate) struct Budget {
     pub watch: Option<Rc<Watch>>,
     /// Where `Env::found` notes what is left out; `None` in every other check.
     pub finds: Option<Finds>,
+    /// The deepest type whose member of an interface was asked for: how deep it is nested, the interface and the type.
+    pub nested: RefCell<(usize, String, String)>,
 }
 
 impl Budget {
@@ -217,7 +222,7 @@ impl Budget {
 
     fn with(limit: u64, watch: Option<Rc<Watch>>, finds: Option<Finds>, searches: Rc<Searches>) -> Rc<Budget> {
         let (left, depth, deepest, spent) = (Cell::new(limit), Cell::new(0), Cell::new(0), Cell::new(false));
-        Rc::new(Budget { left, depth, deepest, spent, limit, searches, watch, finds })
+        Rc::new(Budget { left, depth, deepest, spent, limit, searches, watch, finds, nested: RefCell::default() })
     }
 
     /// Whether the budget ran out (of steps or of depth).
@@ -418,7 +423,7 @@ impl<'g> Ev<'g> {
         v
     }
 
-    fn eval_in(&self, env: &mut Here, t: &Term) -> V {
+    pub(crate) fn eval_in(&self, env: &mut Here, t: &Term) -> V {
         if !self.budget.enter() {
             return vbad();
         }
@@ -603,6 +608,7 @@ impl<'g> Ev<'g> {
             Term::Hole { .. } => Rc::new(Val::Neu(Head::Hole, Vec::new())),
             Term::Own { .. } => Rc::new(Val::Own),
             Term::Float { bits, .. } => Rc::new(Val::Float(canonical_f64(*bits))),
+            Term::Field { field, .. } if is_member_name(field) => self.law(env, t),
             _ => vbad(),
         }
     }
@@ -1023,6 +1029,7 @@ impl<'g> Ev<'g> {
             Head::Var(_) | Head::Hole | Head::Bad => mk(Term::Hole { span: Span::NONE }),
             Head::Global(n) => global(n),
             Head::Auto => mk(Term::Auto { span: Span::NONE }),
+            Head::Law(l) => self.quoted_law(d, l)?,
             Head::Elim(p) => mk(Term::EqElim {
                 ty: self.q(d, &p[0])?,
                 lhs: self.q(d, &p[1])?,
@@ -1098,6 +1105,9 @@ impl<'g> Ev<'g> {
         if is_hole(a) || is_hole(b) {
             return true;
         }
+        if self.same_member(d, a, b) {
+            return true;
+        }
         if self.lamlike(a) || self.lamlike(b) {
             let x = vvar(d);
             return self.conv_in(d + 1, &self.apply(a, x.clone()), &self.apply(b, x));
@@ -1126,6 +1136,35 @@ impl<'g> Ev<'g> {
         }
     }
 
+    /// Whether `a` and `b` are the same member of an instance with equal arguments. Its body need not be looked at then,
+    /// which for nested types has the body of the next one in it, and so on.
+    ///
+    /// Out of line, like all that only values with members need: `conv_in` is in itself once for each level of a value,
+    /// and what it has on the stack decides how deep a value can be in a browser.
+    #[inline(never)]
+    fn same_member(&self, d: usize, a: &V, b: &V) -> bool {
+        fn call(v: &Val) -> Option<(&Name, &[V])> {
+            match v {
+                Val::Neu(Head::Global(n), sp) => Some((n, sp)),
+                Val::Neu(Head::Match(m), sp) if sp.is_empty() => m.call.as_ref().map(|(n, sp)| (n, &sp[..])),
+                _ => None,
+            }
+        }
+        let (Some((f, x)), Some((g, y))) = (call(a), call(b)) else { return false };
+        f == g && x.len() == y.len() && is_member(self.g, f) && x.iter().zip(y).all(|(x, y)| self.conv_in(d, x, y))
+    }
+
+    #[inline(never)]
+    fn same_law(&self, d: usize, a: &Law, b: &Law) -> bool {
+        a.name == b.name && a.args.len() == b.args.len() && a.args.iter().zip(&b.args).all(|(x, y)| self.conv_in(d, x, y))
+    }
+
+    #[inline(never)]
+    fn quoted_law(&self, d: usize, l: &Law) -> Option<TermRef> {
+        let args = l.args.iter().map(|a| self.q(d, a)).collect::<Option<_>>()?;
+        Some(self.written_law(l, args, Span::NONE))
+    }
+
     fn conv_clo(&self, d: usize, c1: &Clo, c2: &Clo) -> bool {
         let x = vvar(d);
         self.conv_in(d + 1, &self.inst(c1, x.clone()), &self.inst(c2, x))
@@ -1136,6 +1175,7 @@ impl<'g> Ev<'g> {
             (Head::Var(a), Head::Var(b)) => a == b,
             (Head::Global(a), Head::Global(b)) => a == b,
             (Head::Auto, Head::Auto) => true,
+            (Head::Law(a), Head::Law(b)) => self.same_law(d, a, b),
             (Head::Elim(p1), Head::Elim(p2)) => p1.iter().zip(p2.iter()).all(|(x, y)| self.conv_in(d, x, y)),
             (Head::Match(m1), Head::Match(m2)) => {
                 self.conv_in(d, &m1.scrut, &m2.scrut)

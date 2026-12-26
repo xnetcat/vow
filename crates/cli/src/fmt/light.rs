@@ -32,14 +32,16 @@ pub type Meaning = Vec<(String, [u8; 32])>;
 impl Before {
     /// What the root file `path` with the text `src` sees of the library and its imports.
     pub fn new(path: &str, src: &str, open: load::Open) -> Result<Before, Vec<Diag>> {
-        Before::seen(path, src, open, STD_FILES.len(), false)
+        let loaded = load::load_open(path, Some(src.to_string()), FIRST_USER_FILE, open).map_err(|_| Vec::new())?;
+        Before::of(&loaded)
     }
 
     /// The same for the file `module` of the library itself, like `crypto/sha2.vow`, which may
     /// declare builtins.
     pub fn library(module: &str, src: &str) -> Result<Before, Vec<Diag>> {
         let first = STD_FILES.iter().position(|(path, _)| path.strip_prefix("<std>/") == Some(module));
-        Before::seen(module, src, &|_| None, first.unwrap_or(STD_FILES.len()), true)
+        let loaded = load::load_module(module, src.to_string(), FIRST_USER_FILE);
+        Before::around(&loaded, first.unwrap_or(STD_FILES.len()), true)
     }
 
     /// The same for the root file of `loaded`.
@@ -47,12 +49,7 @@ impl Before {
         Before::around(loaded, STD_FILES.len(), false)
     }
 
-    /// The first `always` files that every program sees, and what `src` imports.
-    fn seen(path: &str, src: &str, open: load::Open, always: usize, allow_builtin: bool) -> Result<Before, Vec<Diag>> {
-        let loaded = load::load_open(path, Some(src.to_string()), FIRST_USER_FILE, open).map_err(|_| Vec::new())?;
-        Before::around(&loaded, always, allow_builtin)
-    }
-
+    /// The first `always` files that every program sees, and what the root file of `loaded` imports.
     fn around(loaded: &load::Loaded, always: usize, allow_builtin: bool) -> Result<Before, Vec<Diag>> {
         if !loaded.diags.is_empty() {
             return Err(loaded.diags.clone());

@@ -12,9 +12,11 @@ use vow_core::{Arm, DataDecl, Diag, Motive, Mult, Name, Run, Span, Term, TermRef
 
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
+use crate::globals::data_decl;
 use crate::pretty::FIELD_MOTIVE;
+use crate::short::Converted;
 use crate::term_util::{has_loop, mk, shift};
-use crate::value::{vvar, V};
+use crate::value::{vvar, Ev, Head, Val, V};
 
 /// How many refinements of refinements are looked through.
 const MAX_LAYERS: usize = 16;
@@ -31,11 +33,20 @@ pub(crate) fn is_refinement(d: &DataDecl) -> bool {
     }
 }
 
+impl Ev<'_> {
+    /// The type that `ty` is a refinement of.
+    pub(crate) fn refined(&self, ty: &V) -> Option<V> {
+        let Val::Neu(Head::Global(n), args) = &**ty else { return None };
+        let g = self.g.get(n)?;
+        let decl = data_decl(g).filter(|d| is_refinement(d) && d.params.len() == args.len())?;
+        Some(self.eval(args, &decl.ctors.first()?.fields.first()?.ty))
+    }
+}
+
 impl Checker<'_> {
     /// The type that `ty` is a refinement of.
     pub(crate) fn refined(&self, ty: &V) -> Option<V> {
-        let (_, decl, args) = self.data_type(ty).filter(|(_, d, _)| is_refinement(d))?;
-        Some(self.ev.eval(args, &decl.ctors.first()?.fields.first()?.ty))
+        self.ev.refined(ty)
     }
 
     /// `ty` without the refinements around it.
@@ -115,6 +126,9 @@ impl Checker<'_> {
         }
         let pairs = (0..from.len()).flat_map(|i| (0..to.len()).map(move |j| (i, j)));
         let (i, j) = pairs.filter(|(i, j)| self.conv(ctx, &from[*i], &to[*j])).min_by_key(|(i, j)| i + j)?;
+        if i + j > 0 {
+            self.converted.push(Converted { at: t.span(), of: t.span(), from: ty.clone(), to: goal.clone() });
+        }
         if i == 0 && j > 0 {
             self.find(t.span(), Slot::Refines, |me| {
                 let types = to[..j].iter().filter_map(|ty| me.data_type(ty));

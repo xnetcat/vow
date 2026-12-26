@@ -517,7 +517,8 @@ fn declarations(globals: &mut Globals, of: &Of, vis: Vis, making: Making, inner:
     }
     let was = globals.making.replace(Rc::new(making));
     let tested = globals.tested.take();
-    let out = resolve_items(globals, items, File { src: of.text, vis, allow_builtin: false }, &mut Noted::default(), inner, diags);
+    let out =
+        resolve_items(globals, items, File { src: of.text, vis, allow_builtin: false, own: None }, &mut Noted::default(), inner, diags);
     (globals.making, globals.tested) = (was, tested);
     out
 }
@@ -539,6 +540,8 @@ fn allowed(of: &Of, d: &ast::Decl, diags: &mut Vec<Diag>) {
             (name, None)
         }
         ast::Decl::Service { name, .. } => (name, None),
+        ast::Decl::Interface { name, .. } => (name, Some("an `interface`")),
+        ast::Decl::Instance(i) => (&i.interface, Some("an `instance`")),
     };
     let below = name.name.strip_prefix(of.data).is_some_and(|rest| rest.starts_with('.'));
     if let Some(what) = what {

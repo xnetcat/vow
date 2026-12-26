@@ -283,6 +283,10 @@ fn std.cmp_str_from(ref a: Str, ref b: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, t
 // By the values of the bytes: a string comes after its beginnings.
 fn std.cmp_str(ref a: Str, ref b: Str) -> i64 { std.cmp_str_from(a, b, 0) }
 
+// `a <= b` for strings and for `Bool`: what their instances of `std.Ord` have.
+fn std.le_str(ref a: Str, ref b: Str) -> Bool { std.cmp_str(a, b) <= 0 }
+fn std.le_bool(a: Bool, b: Bool) -> Bool { if a { b } else { true } }
+
 // `out` and then `s`, which is freed.
 fn std.append(out: Str, s: Str) -> Str {
   let r = Str.concat(out, s);

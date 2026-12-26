@@ -2081,6 +2081,12 @@ impl<'e> Lowerer<'e> {
                     shown.push(pretty(&a, &scope_names));
                     entry.def = Def::Argument(shift(&a, i as u32));
                 }
+            } else if p.mult != Mult::Ghost && matches!(&*nf.term, Term::Type { .. } | Term::Own { .. }) {
+                // Before what depends on it, such as the functions for `where T: Rank`.
+                let refused = self.classify(&nf, param_span(f, p), &format!("parameter `{}` of `{}`", p.name, f.name));
+                refused.map_err(|d| {
+                    d.note(format!("hint: write `ghost {}: {}`: each call is compiled for the type that it gives", p.name, nf.show()))
+                })?;
             } else if p.mult != Mult::Ghost && matches!(&*nf.term, Term::Pi { .. }) {
                 let what = format!("parameter `{}` of `{}`", p.name, f.name);
                 if let Some(ty) = self.func_ty(&nf, param_span(f, p), &what)? {

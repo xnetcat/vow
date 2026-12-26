@@ -13,8 +13,12 @@ use vow_core::{Arith, Diag, Form, Span, Term, TermRef};
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::E_OVERFLOW;
 use crate::laws::under_laws;
+use crate::operators::{is_number, ADD};
 use crate::term_util::{global, mk, spine};
 use crate::value::{overflowing, vglobal, Head, Val, V};
+
+/// An elaborated operation and its type.
+type Sum = R<(TermRef, V)>;
 
 /// How large an unproved sum may be, written out, for a program that tests the others when it runs. It would take a second to
 /// find out that one round of a hash function does not fit.
@@ -42,23 +46,48 @@ impl Checker<'_> {
         while let (Term::ByType { form: Form::Arith { op, prove }, args, span }, false) = (&*sums[sums.len() - 1].1[0], self.watched()) {
             sums.push(((*op, *prove), args, *span));
         }
+        let mut first = None;
         while let Some((op, args, span)) = sums.pop() {
             let last = sums.is_empty();
             if last {
                 self.expected = expected.clone();
             }
-            let r = self.sum_of(ctx, op, args, span, mode, if last { pos } else { Pos::Other });
+            let r = self.sum_of(ctx, op, (first.take(), args), span, mode, if last { pos } else { Pos::Other });
             if last {
                 return r;
             }
-            self.checked = Some(r.map(|(e, _)| e));
+            first = Some(r);
         }
         Err(())
     }
 
-    fn sum_of(&mut self, ctx: &mut Ctx, op: (Arith, bool), args: &[TermRef; 2], span: Span, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
-        let plain = self.infer_call(ctx, &call(overflowing(op.0).wraps, [&args[0], &args[1]], span), Vec::new(), mode, pos)?;
-        if mode == Mode::Ghost || self.states {
+    /// The operator for `args`, where `first` is the first of them when it is checked already.
+    fn sum_of(
+        &mut self,
+        ctx: &mut Ctx,
+        op: (Arith, bool),
+        (first, args): (Option<Sum>, &[TermRef; 2]),
+        span: Span,
+        mode: Mode,
+        pos: Pos,
+    ) -> R<(TermRef, V)> {
+        let wraps = overflowing(op.0).wraps;
+        let t = call(wraps, [&args[0], &args[1]], span);
+        let plain = match first {
+            // It has the operator of its instance.
+            Some(Ok(first)) if !is_number(&first.1) => {
+                let goal = self.expected.take();
+                self.operator_of(ctx, &t, (goal, vec![first]), mode, pos)?
+            }
+            // What the other operand has to be is not known then, unless there are only numbers.
+            Some(Err(())) if self.ev.g.get(ADD).is_some() => return Err(()),
+            first => {
+                self.checked = first.map(|r| r.map(|(e, _)| e));
+                self.infer_call(ctx, &t, Vec::new(), mode, pos)?
+            }
+        };
+        let number = matches!(spine(&plain.0).0, Term::Global { name, .. } if &**name == wraps);
+        if mode == Mode::Ghost || self.states || !number {
             return Ok(plain);
         }
         self.tested(ctx, op, &args[0], plain, span)

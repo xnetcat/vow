@@ -163,6 +163,7 @@ fn every_decl_and_term_shape_by_hand() {
             body: t.clone(),
             export,
             constant: name == "constant",
+            member: None,
             decreases,
             ends: if export { Ends::Always } else { Ends::Forever },
             span: BASE,
@@ -204,6 +205,7 @@ fn every_decl_and_term_shape_by_hand() {
             body: t.clone(),
             export: false,
             constant: false,
+            member: None,
             decreases: None,
             ends: vow_core::Ends::Unsaid,
             span: BASE,
@@ -396,10 +398,14 @@ impl Rng {
         let decreases = self.opt_term(3);
         let export = self.below(2) == 0;
         let constant = self.below(2) == 0;
+        let member = (self.below(4) == 0).then(|| {
+            let of = (self.below(2) == 0).then(|| self.name());
+            vow_core::MemberOf { of, member: self.name() }
+        });
         let ends = [Ends::Unsaid, Ends::Always, Ends::Forever][self.below(3) as usize];
         let lent = u32::try_from(params.len()).ok().filter(|n| *n > 0 && self.below(2) == 0);
         let lends = lent.map(|n| (0..n).filter(|i| *i == 0 || self.below(2) == 0).collect());
-        FnDecl { kind, name, params, ret, body: self.term(6), export, constant, decreases, ends, span: BASE, lends }
+        FnDecl { kind, name, params, ret, body: self.term(6), export, constant, member, decreases, ends, span: BASE, lends }
     }
 
     fn decl(&mut self) -> Decl {
@@ -510,6 +516,7 @@ fn deep_fn(n: usize) -> Decl {
         body: deep(n),
         export: false,
         constant: false,
+        member: None,
         decreases: None,
         ends: vow_core::Ends::Unsaid,
         span: BASE,

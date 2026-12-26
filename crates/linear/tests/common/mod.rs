@@ -340,6 +340,7 @@ pub fn fn_decl(params: &[(&'static str, Mult)], body: TermRef) -> Decl {
         body,
         export: false,
         constant: false,
+        member: None,
         decreases: None,
         ends: vow_core::Ends::Unsaid,
         span: Span::NONE,

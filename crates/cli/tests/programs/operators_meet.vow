@@ -1,0 +1,62 @@
+// Operators from instances where they meet numbers of a width, sums that wrap, kept values and elements that are lent (3.7, 5.13, 5.14).
+import "std/i128.vow";
+import "std/u8.vow";
+import "std/u64.vow";
+import "std/usize.vow";
+import "std/vec.vow";
+
+type V { at(x: i64, y: i64) } derive (eq, show)
+instance std.Add(V) {
+  fn add(a, b) { V.at(a.x + b.x, a.y + b.y) }
+}
+instance std.Sub(V) {
+  fn sub(a, b) { V.at(a.x - b.x, a.y - b.y) }
+}
+instance std.Mul(V) {
+  fn mul(a, b) { V.at(a.x * b.x, a.y * b.y) }
+}
+instance std.Ord(V) by derive
+instance std.Equal(V) by derive
+instance std.Show(V) by derive
+
+fn total(ghost T: Type, a: T, b: T, c: T) -> T where T: std.Add { a + b + c }
+fn most(ghost T: Type, a: T, b: T) -> T where T: std.Ord { if a <= b { b } else { a } }
+fn same(ghost T: Type, a: T, b: T) -> Bool where T: std.Equal { a == b }
+
+// What is before `+` decides, however deep it stands.
+fn mixed(a: V, b: V, c: V) -> V { a + b * c - a + V.at(1, 1) }
+fn up(a: V) -> a + V.at(0, 1) == V.at(a.x +% 0, a.y +% 1) { auto }
+
+// A `u8` is an `i64`, so it has the instances of that; the sum of two is an `i64`.
+fn small(a: u8, b: u8) -> i64 { a + b }
+fn below(a: usize, b: i64) -> Bool { a <= b }
+
+// A value that is kept stands for one instance.
+const LOW: u8 = 7;
+fn origin() -> V { V.at(0, 0) + V.at(2, 3) }
+
+// `at` lends an element, so nothing is copied.
+type Bag : Own { of(items: vec.Vec(Str)) }
+fn Bag.len(ref a: Bag) -> i64 { match a { of(v) => vec.len(v) } }
+fn Bag.at(ref a: Bag, i: i64) -> ref Str where 0 <= i, i < Bag.len(a) { match a { of(v) => v[i] } }
+fn first(ref b: Bag) -> ref Str where 0 < Bag.len(b) { b[0] }
+proc letters(ref b: Bag) -> i64 {
+  let n = for x in b with n: i64 = 0 { n + Str.len(x) };
+  if 0 < Bag.len(b) { n * 10 + Str.len(b[0]) + Str.len(first(b)) } else { n }
+}
+
+proc main() -> i64 {
+  let v = V.at(1, 2);
+  print_line(
+    $"{mixed(v, V.at(3, 4), V.at(5, 6))} {v < v + V.at(0, 1)} {v +% v == V.at(2, 4)} {v -% v} {v *% v}",
+  );
+  print_line($"{total(1, 2, 3)} {total(v, v, v)} {total(origin(), v, origin())}");
+  print_line(
+    $"{small(200, 100)} {below(3, 2)} {most(u8, LOW, 8)} {most(i64, LOW, -8)} {same(u8, LOW, 7)}"
+  );
+  print_line($"{i128.of(5) == i128.of(5)} {u64.max() == u64.of(1)} {u64.of(3)}");
+  let b = Bag.of(vec.push(vec.push(vec.new(Str), "abc"), "de"));
+  print_line($"{letters(b)}");
+  match b { of(v) => vec.free_all(v, Str.drop) }
+  0
+}

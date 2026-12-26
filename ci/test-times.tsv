@@ -124,6 +124,7 @@ vow-lower:test:borrowing	7
 vow-lower:test:linear	7
 vow-lower:test:stress	7
 vow-recheck:test:groups	7
+vow-recheck:test:instances	7
 vow-arith:test:robust	6
 vow-cli:test:derive	6
 vow-cli:test:web	11

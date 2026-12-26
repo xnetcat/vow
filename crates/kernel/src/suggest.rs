@@ -440,6 +440,7 @@ impl Checker<'_> {
             body: crate::build::auto(span),
             export: false,
             constant: false,
+            member: None,
             decreases: None,
             ends: Ends::Unsaid,
             span,

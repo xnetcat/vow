@@ -346,6 +346,10 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
         foreign.extend(calls_c(loaded, f.number, &decls)?);
         let before = checker.before_file(&decls);
         checking.derived(derived);
+        checking.members.extend(decls.iter().flat_map(Decl::names).filter_map(|n| {
+            let note = names.globals.member_note(n)?;
+            Some((n.to_string(), Some(note.to_string())))
+        }));
         let size = decls.len();
         let mut checked = Vec::with_capacity(size);
         for decl in decls {

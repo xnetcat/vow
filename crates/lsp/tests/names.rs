@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use support::{at_once, repository};
 use vow_cli::derives::Runner;
-use vow_cli::{load, FIRST_USER_FILE, STD_FILES};
+use vow_cli::{load, FIRST_USER_FILE, STD_FILES, STD_MODULES};
 use vow_core::builtins::GlobalKind;
 use vow_core::Decl;
 use vow_lsp::names::{derived, Names, Role, SiteKind, UseKind};
@@ -46,10 +46,14 @@ fn front(path: &Path, text: &str) -> Result<(Vec<Decl>, Globals), String> {
             return Ok((decls, globals));
         }
     }
-    let loaded = load::load_to_read(&path.to_string_lossy(), Some(text.into()), FIRST_USER_FILE, &|_| None).expect("the text is given");
+    let module = path.strip_prefix(repository().join("std")).ok().and_then(|p| p.to_str()).map(|p| p.replace('\\', "/"));
+    let loaded = match module.as_deref().filter(|m| STD_MODULES.iter().any(|(n, _)| n == m)) {
+        Some(m) => load::load_module(m, text.into(), FIRST_USER_FILE),
+        None => load::load_to_read(&path.to_string_lossy(), Some(text.into()), FIRST_USER_FILE, &|_| None).expect("the text is given"),
+    };
     assert!(loaded.diags.is_empty(), "{:?}", loaded.diags);
     globals.run_derives_with(Runner::of(&loaded, || None));
-    // A file of the library that is opened by itself is the first one, and `loaded` does not know what it is.
+    // For one of the modules that open windows, `loaded` does not know that it is the library's.
     let of_library = path.starts_with(repository().join("std"));
     let mut decls = Vec::new();
     for n in &loaded.order {
@@ -89,7 +93,7 @@ fn same_when_renamed(path: &Path, text: &str) -> Rc<Names> {
     let own = before.first().and_then(|d| globals.file_of(d.name()));
     // `x.f` is a constant only where `x` is no variable.
     let beats = |n: &str| globals.kind(n).is_some_and(|k| !(n.contains('.') && matches!(k, GlobalKind::Const)));
-    let names = names.among(|n| beats(n) && globals.file_of(n) != own);
+    let names = names.among(|n| beats(n) && globals.file_of(n) != own, |n| globals.kind(n).is_some());
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     for (i, b) in names.binders.iter().enumerate() {
         if !b.role.is_field() {
@@ -133,7 +137,7 @@ fn same_when_renamed(path: &Path, text: &str) -> Rc<Names> {
         let from = u.at().start;
         let service = names.services.iter().rfind(|s| s.end <= from).map(|s| text[s.end..from].trim());
         let begins = service.is_some_and(|between| between == "=" || between.starts_with('(') && between.ends_with(") ="));
-        let special = special || names.c_word(u).is_some() || operation(&names, &u.path);
+        let special = special || names.c_word(u).is_some() || globals.is_interface(&u.path) || operation(&names, &u.path);
         assert!(special || begins || globals.kind(&u.path).is_some(), "{}: `{}` is unknown", path.display(), u.path);
     }
     names
@@ -151,10 +155,24 @@ fn variables_have_the_scopes_of_the_compiler() {
     });
 }
 
-/// Whether `path` is an operation of a service of this text. One without a standard is no global name of the compiler, as
-/// nothing is declared for it: only a proc that `needs` the service can call it.
+/// `x: c` behind `where` names the condition `c`, also when a parameter is called `x`. Only a type parameter is what it is about.
+#[test]
+fn a_condition_with_the_name_of_a_parameter() {
+    let text = "interface I(T: Own) { fn n(ref x: T) -> i64; }
+instance I(i64) { fn n(x) { x } }
+fn f(x: i64, y: i64) -> Eq(i64, y, 2) where x: Eq(i64, y, 2) { x }
+fn g(x: i64, y: i64) -> i64 where x: 0 <= x, x: x == x { y }
+fn h(ghost T: Type, x: T, y: i64) -> i64 where T: I, x: Eq(i64, y, 2) { I.n(x) + y }
+";
+    let names = same_when_renamed(Path::new("small.vow"), text);
+    let of = |name: &str| names.binders.iter().filter(|b| b.name == name).count();
+    assert_eq!((of("T"), of("x")), (2, 2 + 2 + 3 + 2));
+}
+
+/// Whether `path` is an operation of a service or an interface of this text. An operation without a standard is no global name of the
+/// compiler, as nothing is declared for it: only a proc that `needs` the service can call it. An interface is no value either.
 fn operation(names: &Names, path: &str) -> bool {
-    names.declared_index(path).is_some_and(|i| names.sites[i].kind == SiteKind::Operation)
+    names.declared_index(path).is_some_and(|i| matches!(names.sites[i].kind, SiteKind::Operation | SiteKind::Interface))
 }
 
 #[test]

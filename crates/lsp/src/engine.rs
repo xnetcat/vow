@@ -30,7 +30,9 @@ use vow_core::builtins::UNFOLD_SUFFIX;
 use vow_core::rewrite::Found;
 use vow_core::{Decl, Diag, Name, Overflow, Span};
 use vow_kernel::{sha256, Look, Proofs};
-use vow_syntax::{import_section, parse_file_partly, Budget, DeriveFile, Derived, Derives, Globals, ParseOptions, DERIVE_MODULE};
+use vow_syntax::{
+    import_section, names_operators, parse_file_partly, Budget, DeriveFile, Derived, Derives, Globals, ParseOptions, DERIVE_MODULE,
+};
 
 use crate::disk;
 use crate::host::{Host, Program, Rules};
@@ -782,7 +784,11 @@ impl Engine {
             match self.open.get(canon) {
                 _ if file.fixed => Some(None),
                 Some(d) if Rc::ptr_eq(&d.text, &file.text) || d.text == file.text => Some(None),
-                Some(d) => (import_section(&d.text) == import_section(&file.text)).then(|| Some(d.text.clone())),
+                Some(d) => {
+                    let same = import_section(&d.text) == import_section(&file.text)
+                        && names_operators(&d.text).is_some() == names_operators(&file.text).is_some();
+                    same.then(|| Some(d.text.clone()))
+                }
                 // It was open, or it changed on disk.
                 None if file.stamp.is_some() && file.stamp == stamp(canon) => Some(None),
                 None => None,
@@ -1098,7 +1104,10 @@ impl Engine {
                 if let Decl::Data(d) = &*decl {
                     current.refused.insert(d.name.clone());
                 }
-                let diags = vow_lower::explain_levels(checker.env(), &decl, diags);
+                let mut diags = vow_lower::explain_levels(checker.env(), &decl, diags);
+                if let Some(note) = globals.member_note(decl.name()) {
+                    diags = diags.into_iter().map(|d| d.note(note)).collect();
+                }
                 Checked { decl, elab: None, diags, skipped: false }
             }
         })
@@ -1132,7 +1141,12 @@ impl Engine {
             }
         }
         let front = diags.len();
-        diags.extend(stages.iter().flat_map(|s| &s.report.decls).flat_map(|c| c.diags.iter().cloned()));
+        // What a field lacks for `by derive` is said once, and not for each function and law again.
+        for d in stages.iter().flat_map(|s| &s.report.decls).flat_map(|c| &c.diags) {
+            if !diags.iter().any(|o| (o.code, o.span, &o.message) == (d.code, d.span, &d.message)) {
+                diags.push(d.clone());
+            }
+        }
         if diags.is_empty() {
             if let Some(state) = stages.last().and_then(|s| s.state.borrow().as_ref().map(|s| s.checker.env().clone())) {
                 // The same call as in `vow check`.

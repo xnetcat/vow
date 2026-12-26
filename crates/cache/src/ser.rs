@@ -19,8 +19,8 @@ use std::rc::Rc;
 
 use vow_core::foreign::Foreign;
 use vow_core::{
-    Arith, Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Ends, ExternDecl, FnDecl, FnKind, Form, Lends, Link, LoopVar, Motive, Mult, Name,
-    Param, RecDecl, Rounds, Run, Sort, Span, Term, TermRef, TypeConstDecl,
+    Arith, Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Ends, ExternDecl, FnDecl, FnKind, Form, Lends, Link, LoopVar, MemberOf, Motive, Mult,
+    Name, Param, RecDecl, Rounds, Run, Sort, Span, Term, TermRef, TypeConstDecl,
 };
 
 /// The deepest term nesting the reader accepts. Equal to the kernel's own limit, so
@@ -198,6 +198,14 @@ impl<'b> W<'b> {
         self.term(&f.body);
         self.u8(u8::from(f.export));
         self.u8(u8::from(f.constant));
+        self.u8(u8::from(f.member.is_some()));
+        if let Some(m) = &f.member {
+            self.u8(u8::from(m.of.is_some()));
+            if let Some(of) = &m.of {
+                self.str(of);
+            }
+            self.str(&m.member);
+        }
         self.span(f.span);
     }
 
@@ -667,8 +675,14 @@ impl<'a> Reader<'a> {
         let body = self.term()?;
         let export = self.flag()?;
         let constant = self.flag()?;
+        let member = if self.flag()? {
+            let of = if self.flag()? { Some(self.name()?) } else { None };
+            Some(MemberOf { of, member: self.name()? })
+        } else {
+            None
+        };
         let span = self.span()?;
-        Ok(FnDecl { kind, name, params, ret, lends, body, export, constant, decreases, ends, span })
+        Ok(FnDecl { kind, name, params, ret, lends, body, export, constant, member, decreases, ends, span })
     }
 
     fn decl(&mut self) -> R<Decl> {
@@ -1018,7 +1032,8 @@ pub(crate) fn deps(d: &Decl) -> Vec<Name> {
 }
 
 /// Globals whose meaning checking `d` depends on although `d` does not name them: `Str`,
-/// the type the kernel gives every string literal, and `f64`, that of a float literal.
+/// the type the kernel gives every string literal, `f64`, that of a float literal, and for a function
+/// of an instance the type it is about and the member of the interface, whose type it must have.
 /// Sorted.
 pub(crate) fn implicit_deps(d: &Decl) -> Vec<Name> {
     let (mut string, mut float) = (false, false);
@@ -1035,6 +1050,13 @@ pub(crate) fn implicit_deps(d: &Decl) -> Vec<Name> {
     if float {
         out.push(Name::from(vow_core::builtins::F64));
     }
+    for f in d.fns() {
+        if let Some(MemberOf { of: Some(of), member }) = &f.member {
+            out.extend([of.clone(), member.clone()]);
+        }
+    }
+    out.sort();
+    out.dedup();
     out
 }
 

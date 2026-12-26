@@ -668,11 +668,16 @@ impl<W: Write> Server<'_, W> {
         }
     }
 
+    /// Whether `canon` is a file of the library that [`Self::uri`] wrote. The directory with them can be behind a link.
+    fn is_copy(&self, canon: &Path) -> bool {
+        self.session.engine.host().library_dir().is_some_and(|d| canon.starts_with(identity(&d)))
+    }
+
     /// Tells the client what the analysis of `root` found.
     fn publish(&mut self, root: &Path) {
         let Some(analysis) = self.session.engine.analysis(root).cloned() else { return };
         // A copy of the library is no program of the user's.
-        let library = self.session.engine.host().library_dir().is_some_and(|d| root.starts_with(d));
+        let library = self.is_copy(root);
         let mut by_file: BTreeMap<PathBuf, Vec<Said>> = BTreeMap::new();
         for d in analysis.diags.iter().filter(|_| !library) {
             let Some(file) = analysis.loaded.files.iter().find(|f| f.file == d.span.file).filter(|f| !f.library) else { continue };
@@ -727,7 +732,7 @@ impl<W: Write> Server<'_, W> {
 
     /// What `vow lint` finds in the open file `path` as it is now.
     fn findings(&mut self, path: &Path, stop: Stop) -> Result<&[Finding], lint::Refused> {
-        let library = self.session.engine.host().library_dir().is_some_and(|d| path.starts_with(d));
+        let library = self.is_copy(path);
         let Some(text) = self.session.engine.text(path).filter(|_| !library).cloned() else { return Ok(&[]) };
         if self.linted.get(path).is_none_or(|(of, _)| *of != text) {
             let rules = lint::RULES.iter().filter(|r| !r.asked).map(|r| r.name).collect();
@@ -1160,7 +1165,7 @@ fn symbol_kind(s: &Symbol) -> i64 {
         SiteKind::Type if s.constructors == 1 => 23,
         SiteKind::Type => 10,
         // Interface, and method.
-        SiteKind::Service => 11,
+        SiteKind::Service | SiteKind::Interface => 11,
         SiteKind::Operation => 6,
         SiteKind::Fn | SiteKind::Proc | SiteKind::Derived { .. } => 12,
         // Constant.
@@ -1179,7 +1184,7 @@ fn completion_kind(k: complete::Kind) -> i64 {
         complete::Kind::Site(SiteKind::Fn | SiteKind::Proc | SiteKind::Derived { .. }) => 3,
         complete::Kind::Site(SiteKind::Axiom | SiteKind::Const) => 21,
         complete::Kind::Site(SiteKind::Constructor) => 20,
-        complete::Kind::Site(SiteKind::Service) => 8,
+        complete::Kind::Site(SiteKind::Service | SiteKind::Interface) => 8,
         complete::Kind::Site(SiteKind::Operation) => 2,
     }
 }

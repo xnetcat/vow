@@ -154,6 +154,7 @@ fn a_derive_that_does_something_else_is_refused() {
         ("elsewhere", "", "fn", made("fn T.a1() -> i64 { 1 }\\nfn main2() -> i64 { 1 }"), &["E1090", "found `main2`", "in line 2"]),
         ("library", "", "fn", made("fn Str.mine() -> i64 { 1 }"), &["E1090", "found `Str.mine`"]),
         ("prefix", "", "fn", made("fn T2.x() -> i64 { 1 }"), &["E1090", "found `T2.x`"]),
+        ("instance", "", "fn", made("instance I(T) { fn f(a) { 1 } }"), &["E1090", "cannot make an `instance`"]),
         ("axiom", "", "fn", made("axiom T.no: Eq(i64, 0, 1);"), &["E1090", "cannot make an `axiom`"]),
         ("extern", "", "fn", made("extern proc T.e(a: i64) -> Unit = \\\"m\\\" \\\"n\\\";"), &["E1090", "`extern`"]),
         ("extern c", "", "fn", made("extern \\\"C\\\" proc T.e(a: c.int) -> c.int = \\\"c\\\" \\\"abs\\\";"), &["E1090", "`extern \"C\"`"]),
