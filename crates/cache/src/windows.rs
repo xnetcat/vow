@@ -8,7 +8,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::{Path, PathBuf};
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 
 type Pointer = *mut c_void;
 
@@ -312,7 +312,7 @@ mod tests {
             (["/remove", "*S-1-1-0"], true),
             (["/grant", "*S-1-5-32-545:W"], false),
             (["/remove", "*S-1-5-32-545"], true),
-            (["/deny", "*S-1-1-0:W"], true),
+            (["/deny", "*S-1-1-0:(WD)"], true),
         ] {
             let out = std::process::Command::new("icacls").arg(&file).args(change).output().expect("icacls");
             assert!(out.status.success(), "{change:?}: {out:?}");

@@ -73,7 +73,6 @@ fn timed(dir: &Dir, text: &str) -> (Ran, Duration) {
 /// Random scripts, each statement of which had the same answer from the C library. Where a query does not
 /// order its rows, that library may give them in another order.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn scripts_answer_as_sqlite_does() {
     let dir = Dir::new("sql");
     let mut n = 0;
@@ -110,7 +109,6 @@ const ROWS: &str = "ok\n60|36600|key 1|key 9\n1|key 1|20\n17|key 17|340\n40|key 
 /// `log.db` was written by the C library with pages of 512 bytes, long rows, an index, and a log that was never
 /// copied back; `old.db` has pages of 1024 bytes and a journal of a transaction that did not end.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn files_of_the_c_library_are_read_and_written() {
     for name in ["log", "old"] {
         let dir = Dir::new("files");
@@ -137,7 +135,6 @@ fn files_of_the_c_library_are_read_and_written() {
 
 /// Bytes changed anywhere in a file: an answer or an error, never a crash and no end.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn damaged_files_end_with_an_answer() {
     let dir = Dir::new("damage");
     let whole = data("old.db");
@@ -191,7 +188,6 @@ fn a_crash_after_any_write_loses_nothing() {
 
 /// Four processes write one file at once, with a journal and with a log.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn several_processes_write_one_file() {
     for mode in ["delete", "wal"] {
         let dir = Dir::new("together");
@@ -240,12 +236,27 @@ fn copy_data(from: &str, to: &Path) {
     std::fs::copy(root().join("crates/cli/tests/db").join(from), to).unwrap_or_else(|e| panic!("{from}: {e}"));
 }
 
+/// A link. Windows makes another one for a directory, and has only `\` in it.
+fn symlink(to: impl AsRef<str>, at: std::path::PathBuf) -> std::io::Result<()> {
+    let to = to.as_ref();
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(to, at);
+    #[cfg(windows)]
+    {
+        let to = to.replace('/', "\\");
+        let is_dir = at.parent().expect("a directory").join(&to).is_dir();
+        if is_dir {
+            std::os::windows::fs::symlink_dir(to, at)
+        } else {
+            std::os::windows::fs::symlink_file(to, at)
+        }
+    }
+}
+
 /// The files beside a database belong to the file, by whatever name it was opened: a log that was looked for beside the link would
 /// not be found, and its rows would be gone.
-#[cfg(unix)]
 #[test]
 fn a_link_leads_to_the_files_beside_the_database() {
-    use std::os::unix::fs::symlink;
     for (name, end) in [("log", "-wal"), ("old", "-journal")] {
         let dir = Dir::new("link");
         std::fs::create_dir(dir.path("real")).expect("directory");
@@ -255,7 +266,11 @@ fn a_link_leads_to_the_files_beside_the_database() {
         symlink("real", dir.path("other")).expect("link");
         symlink("a.db", dir.path("real/b.db")).expect("link");
         symlink("other/b.db", dir.path("c.db")).expect("link");
-        assert_eq!(sql(Target::Native, &dir, "c.db", READ), ROWS, "{name}");
+        // And one that begins at the root.
+        symlink(dir.path("real/a.db").to_str().expect("UTF-8"), dir.path("far.db")).expect("link");
+        for link in ["c.db", "far.db"] {
+            assert_eq!(sql(Target::Native, &dir, link, READ), ROWS, "{name} {link}");
+        }
     }
     let dir = Dir::new("link");
     std::fs::create_dir(dir.path("real")).expect("directory");
@@ -280,16 +295,15 @@ fn a_link_leads_to_the_files_beside_the_database() {
     assert!(line == "open\n" && second.status == Some(1) && second.text().contains("another program"), "{line} {second:?}");
 }
 
-/// Linux follows 40 links. A name from the middle of a longer chain would open, but its log would not be where others look for it.
-#[cfg(unix)]
+/// Linux follows 40 links, and Windows 63. A name from the middle of a longer chain would open, but its log would not be where others look for it.
 #[test]
 fn a_chain_of_too_many_links_is_an_error() {
-    use std::os::unix::fs::symlink;
     let dir = Dir::new("chain");
+    let most = if cfg!(windows) { 70 } else { 44 };
     assert_eq!(sql(Target::Native, &dir, "a.db", "pragma journal_mode=wal; create table t(x); insert into t values(7);"), "wal\n");
     assert_eq!(db("kv").run(Target::Native, &["store"], b"s a 1\n", &dir.0).status, Some(0));
     for (name, end) in [("k", "a.db"), ("s", "store")] {
-        for i in 1..=44 {
+        for i in 1..=most {
             let to = if i == 1 { end.to_string() } else { format!("{name}{}", i - 1) };
             symlink(to, dir.path(&format!("{name}{i}"))).expect("link");
         }
@@ -300,9 +314,9 @@ fn a_chain_of_too_many_links_is_an_error() {
         v
     };
     let before = files();
-    let ran = db("sh").run(Target::Native, &["k44"], b"insert into t values(8);", &dir.0);
+    let ran = db("sh").run(Target::Native, &[&format!("k{most}")], b"insert into t values(8);", &dir.0);
     assert!(ran.status == Some(1) && ran.text().contains("too many symbolic links"), "{ran:?}");
-    let ran = db("kv").run(Target::Native, &["s44"], b"g a\n", &dir.0);
+    let ran = db("kv").run(Target::Native, &[&format!("s{most}")], b"g a\n", &dir.0);
     assert!(ran.status == Some(1) && ran.text().contains("too many symbolic links"), "{ran:?}");
     assert_eq!(files(), before, "a file was made beside a link");
     assert_eq!(sql(Target::Native, &dir, "k30", "select x from t;"), "7\n");
@@ -334,7 +348,6 @@ fn a_directory_that_cannot_be_written() {
 /// `commit` with a deferred key that has no partner is refused, also when the schema was forgotten just before: after a `rollback to`,
 /// and after a change of a table that was refused. "I do not know" was once taken for "in order".
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_commit_asks_the_keys_that_wait() {
     let made = "create table p(id integer primary key, k text unique); create index ci on p(k); \
                 create table c(id integer primary key, p int references p deferrable initially deferred);";
@@ -373,7 +386,6 @@ fn a_commit_asks_the_keys_that_wait() {
 /// not known then, so the row stays. `odd.db` has four such tables, each with its parent, and `unread.db` one whose words
 /// cannot be read at all.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn rows_stay_when_a_table_that_refers_to_them_cannot_be_used() {
     let dir = Dir::new("odd");
     for (file, parent, why) in [
@@ -412,7 +424,6 @@ fn rows_stay_when_a_table_that_refers_to_them_cannot_be_used() {
 
 /// A schema that could not be read whole is not kept for the next statement.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_file_of_a_newer_format_is_refused_each_time() {
     let dir = Dir::new("newer");
     assert_eq!(sql(Target::Native, &dir, "a.db", "create table t(x); insert into t values(7);"), "");
@@ -425,7 +436,6 @@ fn a_file_of_a_newer_format_is_refused_each_time() {
 /// A transaction over several files of the C library names a file at the end of each journal. It was committed when that file is
 /// gone: then the journal must not undo it.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_journal_of_a_transaction_that_was_committed_elsewhere() {
     let with = |other: Option<&str>| {
         let dir = Dir::new("several");
@@ -456,7 +466,6 @@ fn a_journal_of_a_transaction_that_was_committed_elsewhere() {
 
 /// Below format 4 a file has all its indexes from the least to the greatest, also where their text says `desc`.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn an_index_of_an_old_format_goes_up() {
     let made = "create table t(id integer primary key, a, b); create index i on t(a, b     ); \
                 with recursive n(i) as (select 1 union all select i + 1 from n where i < 300) insert into t select i, i % 7, i * 37 % 101 from n;";
@@ -490,7 +499,6 @@ fn an_index_of_an_old_format_goes_up() {
 /// A transaction that changes many more pages than the cache is to hold takes time in proportion to them. It copied all changed pages
 /// for each new one before: minutes for these.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_large_transaction_ends_soon() {
     let dir = Dir::new("large");
     let text = "pragma page_size=512; pragma cache_size=10; create table t(id integer primary key, b); \
@@ -503,7 +511,6 @@ fn a_large_transaction_ends_soon() {
 
 /// Pages that say of themselves what cannot be, and chains of pages that lead back: `damaged` at once, whatever is asked.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_chain_that_leads_back_is_damage() {
     let dir = Dir::new("chains");
     let made = "pragma page_size=512; create table t(id integer primary key, b); create table old(b); insert into old values(zeroblob(9000)); \
@@ -560,7 +567,6 @@ fn a_chain_that_leads_back_is_damage() {
 
 /// A parameter that is not a number is null, so that an index never has one.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn what_is_not_a_number_is_null() {
     let dir = Dir::new("nan");
     let ran = case("nan", "", &dir);
@@ -606,7 +612,6 @@ fn files_beside_a_database_have_its_mode() {
 
 /// A step that breaks a rule of the schema is an error, and not one that another process ran.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_migration_that_fails_is_not_one_that_was_done() {
     let dir = Dir::new("steps");
     let ran = case("steps", "", &dir);
@@ -625,9 +630,57 @@ fn a_migration_that_fails_is_not_one_that_was_done() {
     assert_eq!(sql(Target::Native, &dir, "a.db", "select n from h; select count(*) from vow_migrations;"), "11\n3\n");
 }
 
+/// SQLite itself, which every Python has, and this library keep out of each other's way: they lock the same bytes in the same order.
+#[test]
+fn sqlite_and_this_library_wait_for_each_other() {
+    let dir = Dir::new("both");
+    let python = |script: &str| {
+        let mut c = Command::new(if cfg!(windows) { "python" } else { "python3" });
+        c.arg("-c").arg(format!("import sqlite3, sys\nc = sqlite3.connect('a.db', timeout=0, isolation_level=None)\n{script}"));
+        c.current_dir(&dir.0).stdin(Stdio::piped()).stdout(Stdio::piped());
+        c
+    };
+    let ask = |text: &str| sql(Target::Native, &dir, "a.db", &format!("pragma busy_timeout=0; {text}"));
+    let made = run(&mut python("c.execute('create table t(x)')\nc.execute('insert into t values(1)')"), b"");
+    assert_eq!(made.status, Some(0), "{made:?}");
+    for (begin, read, written) in
+        [("begin", "1", ""), ("begin immediate", "1", "Error\nError\n"), ("begin exclusive", "Error", "Error\nError\n")]
+    {
+        let hold = format!("c.execute('{begin}')\nif '{begin}' == 'begin': c.execute('select * from t').fetchall()\nprint('ready', flush=True)\nsys.stdin.read()\nc.execute('commit')");
+        let mut theirs = python(&hold).spawn().expect("python");
+        let mut ready = [0; 5];
+        theirs.stdout.as_mut().expect("stdout").read_exact(&mut ready).expect("ready");
+        assert_eq!(ask("select count(*) from t;"), format!("0\n{read}\n"), "{begin}");
+        assert_eq!(ask("begin immediate; rollback;"), format!("0\n{written}"), "{begin}");
+        drop(theirs.stdin.take());
+        assert!(theirs.wait().expect("wait").success(), "{begin}");
+    }
+    // And the other way round, while a statement runs that takes long.
+    let long = "with recursive n(i) as (select 1 union all select i + 1 from n where i < 100000) select count(*) from n a, n b;";
+    let mut ours = db("sh").command(Target::Native);
+    let mut ours = ours.arg("a.db").current_dir(&dir.0).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().expect("start");
+    ours.stdin.take().expect("stdin").write_all(format!("begin exclusive; insert into t values(2); {long}").as_bytes()).expect("write");
+    // `begin exclusive` is `begin immediate` here (docs/DATABASES.md): others may read, and not write.
+    let count = "print(c.execute('select count(*) from t').fetchone()[0])\ntry: c.execute('begin immediate')\nexcept sqlite3.OperationalError as e: print(e)";
+    let mut said = String::new();
+    for _ in 0..200 {
+        said = run(&mut python(count), b"").lossy();
+        if said.trim() != "1" {
+            break;
+        }
+    }
+    ours.kill().expect("kill");
+    ours.wait().expect("wait");
+    assert_eq!(said.lines().collect::<Vec<_>>(), ["1", "database is locked"]);
+    // What was not committed is gone, whoever looks first.
+    assert_eq!(ask("insert into t values(3); select count(*) from t;"), "0\n2\n");
+    let whole =
+        run(&mut python("print(c.execute('pragma integrity_check').fetchone()[0], c.execute('select sum(x) from t').fetchone()[0])"), b"");
+    assert_eq!(whole.lossy().trim(), "ok 4");
+}
+
 /// Opening a file that somebody else has does not wait: how long a query waits is only said afterwards.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_file_in_use_is_opened_at_once() {
     let dir = Dir::new("in-use");
     assert_eq!(sql(Target::Native, &dir, "a.db", "pragma journal_mode=wal; create table t(x); insert into t values(1);"), "wal\n");
@@ -657,7 +710,6 @@ fn a_file_in_use_is_opened_at_once() {
 /// `kv.write_later` and then a write of nothing, a handle from before the power failed, a value of 5 MiB, and reads that ask for more
 /// than one call of the system gives.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn single_cases_of_a_store() {
     let dir = Dir::new("kv-cases");
     let later: String = (0..5).map(|i| format!("later {i}: ok\n")).collect();
@@ -684,7 +736,6 @@ fn a_directory_that_cannot_be_synced_is_an_error() {
 }
 
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_store_keeps_its_keys() {
     for target in [Target::Native, Target::Plain] {
         let dir = Dir::new("kv");
@@ -703,7 +754,6 @@ fn a_store_keeps_its_keys() {
 
 /// A second process cannot open a store that is open, and can when the first one is killed.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_store_has_one_process() {
     let dir = Dir::new("kv-two");
     let mut first =
@@ -1002,7 +1052,6 @@ fn postgres(c: &mut TcpStream, mut says: impl FnMut(&str) -> Result<Vec<String>,
 /// Of two processes that make the table of the migrations at once, Postgres refuses one with a `unique` error: it tries again. A step
 /// with such an error, whose row is not there, has failed.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn migrations_on_postgres() {
     let (port, server) = serve(|mut c| {
         let (mut tries, mut heard) = (0, Vec::new());
@@ -1337,7 +1386,6 @@ fn redis_with_tls() {
 
 /// `fs.resize`, `fs.lock` and `fs.find_lock` with two handles of one file.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn sizes_and_locks_of_files() {
     let sizes = "made: ok\ncut: ok\ngrow: ok\n5 bytes, zeros true\nless than nothing: invalid argument\n";
     let locks = "a writes 0..9: ok\nb reads 9: timed out\nb asks for 9: 1\nb writes 10: ok\na reads 0..9: ok\nb reads 9: ok\n\

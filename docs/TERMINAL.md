@@ -130,7 +130,7 @@ proc main() {
   only draws the lines that can be seen.
 - **Colours** are those of the theme in what the terminal has: all, 256, 16, or none with `NO_COLOR`. It is asked whether its background is dark.
 - **Effects.** `tui.run_as` takes a proc that does the program's own effects (`ui.custom`), each on a thread of its own, and `ui.fetch` as the kind `fetch`. `ui.store` keeps a file for each key in
-  `$XDG_STATE_HOME` or `~/.local/state`. `ui.go`, `ui.load` and others about addresses do nothing.
+  `$XDG_STATE_HOME` or `~/.local/state`, on Windows `%LOCALAPPDATA%` if there is no `HOME`. `ui.go`, `ui.load` and others about addresses do nothing.
 
 Only cells that changed are written. When the size changes, all are.
 

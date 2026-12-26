@@ -228,36 +228,6 @@ fn a_program_that_calls_c_is_refused() {
     assert!(!dir.path("out").exists());
 }
 
-/// Who does not get a lock must not write, so there is no program that asks for one and only hears of it while it runs.
-#[test]
-fn a_program_that_locks_files_is_refused() {
-    let lock = "import \"std/fs.vow\";\nproc main() -> i64 {\n  let ok(h) = fs.open(\"f\") else { error(code) => code };\n  CALL;\n  io.close(h);\n  0\n}\n";
-    let texts = [
-        lock.replace("CALL", "fs.lock(h, fs.Lock.read, 0, 1)"),
-        lock.replace("CALL", "fs.find_lock(h, fs.Lock.read, 0, 1)"),
-        std::fs::read_to_string(root().join("crates/cli/tests/db/sh.vow")).expect("read"),
-        std::fs::read_to_string(root().join("crates/cli/tests/db/kv.vow")).expect("read"),
-    ];
-    let dir = outside::Dir::new("locks-refused");
-    let main = dir.path("main.vow");
-    let vow = |more: &[&str]| {
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_vow"));
-        c.arg("build").arg(&main).args(["--no-cache", "-o"]).arg(dir.path("out")).args(more).output().expect("run")
-    };
-    for text in &texts {
-        std::fs::write(&main, text).expect("write");
-        for more in [&["--target", "windows-x86_64"][..], &["--target", "windows-x86_64", "--no-opt"]] {
-            let out = vow(more);
-            let said = String::from_utf8_lossy(&out.stderr);
-            assert!(out.status.code() == Some(1) && !dir.path("out").exists(), "{said}");
-            assert!(said.contains("error[E3900]: not supported on this target: locks of files, which `fs.lock`"), "{said}");
-        }
-    }
-    // A program that has them and does not come there.
-    std::fs::write(&main, texts[0].replace("proc main", "proc other").to_string() + "proc main() -> i64 { 0 }\n").expect("write");
-    assert!(vow(&["--target", "windows-x86_64"]).status.success());
-}
-
 /// `fs.resize` through handles of every kind. The position stays, and what is new is zeros.
 #[test]
 fn the_size_of_an_open_file() {
@@ -298,26 +268,25 @@ fn a_file_that_is_renamed_to_itself() {
     }
 }
 
-/// On Windows there is a cache only with a key in `VOW_CACHE_KEY`, and nothing is said without one. With one, the second run is from the cache.
+/// The second run is from the cache, with the key that the first one made and with one of the environment.
 #[test]
-fn a_cache_needs_a_key() {
+fn what_is_remembered() {
     let dir = outside::Dir::new("cached");
     let (main, cache) = (dir.path("main.vow"), dir.path("cache"));
     std::fs::write(&main, "fn twice(n: i64) -> i64 { n + n }\nproc main() { print(twice(4)); }\n").expect("write");
+    // The key is outside of the program.
+    let state = outside::Dir::new("cached-state");
     let vow = |key: Option<&str>, args: &[&str]| {
         let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_vow"));
         c.args(args).current_dir(&dir.0).env(vow_cli::CACHE_DIR_VAR, &cache).env_remove(vow_cache::KEY_VAR);
+        c.env_remove("XDG_STATE_HOME").env("HOME", &state.0).env("LOCALAPPDATA", &state.0);
         let out = c.envs(key.map(|k| (vow_cache::KEY_VAR, k))).output().expect("run");
         let (said, wrong) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
         assert!(out.status.success() && wrong.is_empty(), "{args:?}: {said}{wrong}");
         said
     };
-    if cfg!(windows) {
-        for args in [["check", "main.vow"], ["run", "main.vow"]] {
-            assert_eq!(vow(None, &args), vow(None, &args));
-        }
-        assert!(!cache.exists(), "nothing is written without a key");
-    }
+    let again = [(); 2].map(|()| vow(None, &["check", "main.vow"]));
+    assert!(again[0].contains(" 0 reused") && again[1].contains(" 0 re-checked"), "{again:?}");
     let key = Some("a key for this test, of more than 32");
     let entries = |name: &str| std::fs::read_dir(cache.join(name)).map_or(0, Iterator::count);
     let first = vow(key, &["check", "main.vow"]);
@@ -336,17 +305,46 @@ fn a_cache_needs_a_key() {
     assert!(std::fs::read(dir.path("built.exe")).expect("built") == built);
 }
 
-/// What `unsupported.vow` prints where there is no way to other programs: `io.unsupported()`, and never that a file is missing.
-fn unsupported(open: i64, secret: &str) -> String {
-    format!("cmd: 38\n/bin/echo: 38\nerror(38)\npty: 38\nsend: 38\nid: 0\nterminal: false, unknown\nopen: {open}\n{secret}\n")
+/// A path as the system has it becomes one with `/` on Windows. Elsewhere a `\` is a character of a name.
+#[test]
+fn paths_of_the_system() {
+    let given =
+        ["src\\a.vow", "\\\\?\\C:\\a\\b", "\\\\server\\share\\a", "\\\\?\\UNC\\m\\s\\a", "\\\\?\\Volume{1}\\a", "C:\\", "a/b\\..", ""];
+    let want = ["src/a.vow", "C:/a/b", "\\\\server/share/a", "\\\\m/s/a", "\\\\?/Volume{1}/a", "C:/", "a/b/..", ""];
+    let want = if cfg!(windows) { want } else { given };
+    let p = outside::source(
+        "from_system.vow",
+        r#"import "std/env.vow";
+import "std/fs.vow";
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  loop (l: text.List = args) -> Unit {
+    match l {
+      nil => break(Unit.unit),
+      cons(a, rest) => {
+        print_line(fs.from_system(a));
+        continue(rest)
+      },
+    }
+  }
+  0
+}
+"#,
+    );
+    let dir = outside::Dir::new("from-system");
+    for target in [Target::Native, Target::Plain] {
+        assert_eq!(p.run(target, &given, b"", &dir.0).text().lines().collect::<Vec<_>>(), want, "{target:?}");
+    }
 }
 
-/// WebAssembly gives the errors that Windows gives, and asks for no secret, since nobody knows whether it would be seen.
+/// WebAssembly has neither other programs nor terminals: `io.unsupported()`, and never that a file is missing. It asks for no secret, since nobody knows
+/// whether it would be seen.
 #[test]
 fn other_programs_and_terminals_in_a_module() {
     let module = program("crates/cli/tests/outside/unsupported.vow").build(Target::Wasm);
     let ran = run(std::process::Command::new("node").arg(root().join("crates/cli/tests/program.mjs")).arg(module), b"s3cret\n");
-    assert_eq!((ran.text(), ran.status), (&unsupported(38, "not asked")[..], Some(0)), "{}", String::from_utf8_lossy(&ran.stderr));
+    let want = "cmd: 38\n/bin/echo: 38\nerror(38)\npty: 38\nsend: 38\nid: 0\nterminal: false, unknown\nopen: 38\nnot asked\n";
+    assert_eq!((ran.text(), ran.status), (want, Some(0)), "{}", String::from_utf8_lossy(&ran.stderr));
 }
 
 #[cfg(windows)]
@@ -855,6 +853,7 @@ proc main() -> i64 {
             fn CreatePipe(read: *mut RawHandle, write: *mut RawHandle, security: *const c_void, size: u32) -> i32;
             fn CreatePseudoConsole(size: u32, input: RawHandle, output: RawHandle, flags: u32, console: *mut RawHandle) -> i32;
             fn ClosePseudoConsole(console: RawHandle);
+            fn ResizePseudoConsole(console: RawHandle, size: u32) -> i32;
             fn InitializeProcThreadAttributeList(list: *mut c_void, count: u32, flags: u32, size: *mut usize) -> i32;
             fn UpdateProcThreadAttribute(
                 list: *mut c_void,
@@ -968,6 +967,11 @@ proc main() -> i64 {
                 self.input.write_all(keys.as_bytes()).expect("the console takes it");
             }
 
+            pub fn resize(&self, columns: u32, rows: u32) {
+                // SAFETY: the console is open until `self` is gone.
+                assert_eq!(unsafe { ResizePseudoConsole(self.console, rows << 16 | columns) }, 0);
+            }
+
             pub fn shows(&self, what: &str) {
                 let start = Instant::now();
                 while !self.text().contains(what) {
@@ -1050,27 +1054,342 @@ proc main() -> i64 {
         c.shows("nothing: error 11");
         c.types(&("x".repeat(1500) + "\r"));
         c.shows("a long line: ready");
-        c.shows("piece of 1000");
-        c.shows("the rest: ready");
-        c.shows("piece of 501");
+        c.shows("piece of 1501");
+        // Longer than what one call of the system gives. An older Windows has no more of it.
+        c.types(&("x".repeat(5000) + "\r"));
+        c.shows("a longer line: ready");
+        c.shows("piece of 409");
+        if c.text().contains("piece of 4096") {
+            c.shows("the rest: ready");
+            c.shows("piece of 905");
+        } else {
+            c.shows("the rest: error 11");
+            c.types("z\r");
+            c.shows("piece of 2");
+        }
         c.shows("nothing more: error 11");
         assert_eq!(c.status(), 0, "{:?}", c.text());
     }
 
-    /// Other programs and terminals are not there yet. A program is told so, and does not ask for a secret where it would be seen.
+    /// `started.vow` with its own path, in `dir`: what it prints, and it is done within a minute.
+    fn started(target: Target, dir: &Dir, what: &str, more: &[&str], variables: &[(&str, &str)]) -> Ran {
+        let p = program("crates/cli/tests/outside/started.vow");
+        let mut c = p.command(target);
+        let exe = p.build(target);
+        c.arg(what).arg(exe).args(more).envs(variables.iter().copied()).current_dir(&dir.0);
+        let ran = run(&mut c, b"");
+        assert_eq!(ran.status, Some(0), "{target:?} {what}: {}\n{}", ran.lossy(), String::from_utf8_lossy(&ran.stderr));
+        ran
+    }
+
+    /// `ARG` as `args[i]`, for each of these, and no other output.
+    fn heard(args: &[&[u8]]) -> Vec<u8> {
+        args.iter().flat_map(|a| [b"exited(0) [[", *a, b"]] []\n"].concat()).collect()
+    }
+
+    /// What a program gets is what was passed: quotation marks, spaces, `\` and halves of characters.
     #[test]
-    fn other_programs_and_terminals() {
-        let p = program("crates/cli/tests/outside/unsupported.vow");
+    fn programs_get_their_arguments() {
+        let dir = Dir::new("several args");
+        let args: [&[u8]; 12] = [
+            b"plain",
+            b"",
+            b"a b\tc",
+            b"\"",
+            b"a\\",
+            b"a b\\",
+            b"a b\\\\",
+            b"\\\\\"\\\"x y\\",
+            b"a\nb",
+            b"%PATH% ^&|<>()! * ? 'x'",
+            "ü😀".as_bytes(),
+            b"\xed\xa0\x80",
+        ];
+        // No text of Windows stands for the last two.
+        let want = [&heard(&args)[..], b"error 84\nerror 22\n"].concat();
         for target in [Target::Native, Target::Plain] {
-            let ran = run(&mut p.command(target), b"s3cret\n");
-            let asked = String::from_utf8_lossy(&ran.stderr);
-            assert_eq!((ran.text(), ran.status), (&super::unsupported(25, "[s3cret]")[..], Some(0)), "{target:?}: {asked}");
-            assert!(asked.starts_with("Password: "), "{target:?}: {asked}");
+            let ran = started(target, &dir, "several", &[], &[]);
+            assert_eq!(ran.lossy(), String::from_utf8_lossy(&want), "{target:?}");
+            assert!(ran.stdout == want, "{target:?}");
         }
-        let c = console::Console::start(&p.build(Target::Native), "");
-        c.shows("open: 38");
-        c.shows("not asked");
+    }
+
+    /// `cmd.exe` reads the arguments of a batch file, which hands them on here. None of them is an order, and those that would be are refused.
+    #[test]
+    fn batch_files_get_their_arguments_or_do_not_start() {
+        let dir = Dir::new("batch");
+        let place = dir.path("a & b (c)^!");
+        std::fs::create_dir(&place).expect("directory");
+        let p = program("crates/cli/tests/outside/started.vow");
+        let fine: [&[u8]; 7] = [b"plain", b"", b"a b", b"a&echo x", b"a|b>c<d^e(f)!g!,h;i=j", b"C:\\dir\\", "ü".as_bytes()];
+        let mut want: Vec<u8> = fine.iter().flat_map(|a| [b"exited(0) [[", *a, b"]\n[end]] []\n"].concat()).collect();
+        want.extend(b"error 22\n".repeat(5));
+        for target in [Target::Native, Target::Plain] {
+            let exe = p.build(target);
+            for name in ["x.bat", "y z.CMD", "&calc.bat"] {
+                let file = place.join(name);
+                std::fs::write(&file, format!("@\"{}\" myargs x %*\r\n", exe.display())).expect("write");
+                let mut c = p.command(target);
+                c.arg("batches").arg(&file).env("EXTRA", "x\"&echo wrong").current_dir(&dir.0);
+                let ran = run(&mut c, b"");
+                assert_eq!(ran.lossy(), String::from_utf8_lossy(&want), "{target:?} {name}: {}", String::from_utf8_lossy(&ran.stderr));
+            }
+            // Names that Windows may take for one of a batch file, or that `cmd` reads itself.
+            std::fs::write(dir.path("odd.bat"), "@echo wrong %*\r\n").expect("write");
+            std::fs::write(dir.path("100%.bat"), "@echo wrong %*\r\n").expect("write");
+            std::fs::write(dir.path("%PATH%.cmd"), "@echo wrong %*\r\n").expect("write");
+            std::fs::write(dir.path("bat"), "@echo wrong %*\r\n").expect("write");
+            let odd = [
+                "./odd.bat.",
+                "./odd.bat ",
+                "./odd.bat. .",
+                "./odd.bat::$DATA",
+                "./odd.bat:x",
+                "./odd.bat/",
+                "./odd.bat/.",
+                "./odd.bat\\",
+                "./odd.bat\t",
+                "./100%.bat",
+                "./%PATH%.cmd",
+                "./bat",
+                "./odd.bat\" x",
+                "\\\\?\\C:\\odd.bat",
+            ];
+            let ran = started(target, &dir, "odd", &odd, &[]);
+            let said = ran.lossy();
+            assert_eq!((said.lines().count(), said.contains("exited")), (2 * odd.len(), false), "{target:?}: {said}");
+            assert!(!said.contains("wrong") && said.lines().all(|l| l.starts_with("error ")), "{target:?}: {said}");
+            // Without its ending it is the batch file, too, for which an order is a text or an error.
+            let ran = started(target, &dir, "odd", &["./odd", "./ODD"], &[]);
+            assert_eq!(ran.text(), "error 22\nexited(0) [wrong \"x&echo wrong\" end] []\n".repeat(2), "{target:?}");
+        }
+    }
+
+    /// The number with which a program ends, the exceptions that end it, and why one does not start.
+    #[test]
+    fn how_programs_end() {
+        let dir = Dir::new("ends");
+        let numbers = "exited(0)\nexited(3)\nexited(3010)\nexited(16777215)\nexited(255)\nexited(255)\nkilled(11)\n";
+        // Missing, a directory, no program, and names that are none.
+        let reasons = [2, 2, 13, 8, 2, 2, 2, 20, 22].map(|n| format!("error({n})\n")).concat();
+        for target in [Target::Native, Target::Plain] {
+            let ran = started(target, &dir, "ends", &[], &[]);
+            assert_eq!(ran.text(), format!("{numbers}{reasons}"), "{target:?}");
+            assert_eq!(String::from_utf8_lossy(&ran.stderr), "stack overflow: the recursion is too deep\n", "{target:?}");
+        }
+    }
+
+    /// Names of variables in any capitals are one, and a program has what it is given and `SystemRoot`. A program is found in `PATH` with its ending.
+    #[test]
+    fn variables_of_programs() {
+        let dir = Dir::new("their variables");
+        let tools = dir.path("some;tools");
+        std::fs::create_dir(&tools).expect("directory");
+        std::fs::write(tools.join("vow_tool.cmd"), "@echo found %1\r\n").expect("write");
+        // One without an ending is no program for Windows.
+        std::fs::write(tools.join("vow_tool"), "no program").expect("write");
+        let path = format!("\"{}\";{}", tools.display(), std::env::var("PATH").expect("PATH"));
+        let root = std::env::var("SystemRoot").expect("SystemRoot");
+        for target in [Target::Native, Target::Plain] {
+            let ran = started(target, &dir, "variables", &[], &[("VOW_SET", "yes"), ("PATH", &path)]);
+            let want = format!(
+                "exited(0) [new ü] []\nexited(0) [yes] []\nexited(0) [missing] []\nexited(0) [ONLY=this one;SystemRoot={root};SYSTEMROOT={root}] []\n\
+                 exited(0) [C:/Windows] []\nexited(0) [found x] []\n"
+            );
+            assert_eq!(ran.text(), want, "{target:?}");
+        }
+    }
+
+    /// Two million bytes there and back, a program that does not read them, a line that is too long, and three in a row.
+    #[test]
+    fn much_through_pipes() {
+        let dir = Dir::new("much");
+        for target in [Target::Native, Target::Plain] {
+            let ran = started(target, &dir, "much", &[], &[]);
+            assert_eq!(ran.text(), "exited(0) true true\nexited(0)\nerror 7\nexited(0) [[through three]] []\n", "{target:?}");
+        }
+    }
+
+    /// Waiting with a limit, ending one program and a whole group, and asking one that listens. Halting is not there (38).
+    #[test]
+    fn programs_are_stopped() {
+        let dir = Dir::new("stops");
+        for target in [Target::Native, Target::Plain] {
+            let ran = started(target, &dir, "stops", &[], &[]);
+            let want =
+                "killed(15)\nstill runs\n0\n38\nkilled(15)\n0\n0\nkilled(9) []\n3\n0\nexited(0) asked\n0\nkilled(15)\ntrue\n0\n3\n3\n22\n";
+            assert_eq!(ran.text(), want, "{target:?}");
+        }
+    }
+
+    /// A program has the files that it was given and no others, and one that is open for appending stays so.
+    #[test]
+    fn files_of_programs() {
+        for target in [Target::Native, Target::Plain] {
+            let dir = Dir::new("their files");
+            std::fs::write(dir.path("file.txt"), "first").expect("write");
+            assert_eq!(started(target, &dir, "files", &[], &[]).text(), "exited(0)\nexited(0)\n", "{target:?}");
+            assert_eq!(std::fs::read_to_string(dir.path("file.txt")).expect("read"), "first second third", "{target:?}");
+        }
+    }
+
+    /// 200 programs one after the other, and 9000 that do not start, leave nothing behind.
+    #[test]
+    fn many_programs() {
+        let dir = Dir::new("many");
+        assert_eq!(started(Target::Native, &dir, "many", &[], &[]).text(), "200 9000\n");
+    }
+
+    /// `std/term.vow` at a console: every key by its name, characters of all kinds, and the size.
+    #[test]
+    fn keys_at_a_console() {
+        let mut c = console::Console::start(&program("crates/cli/tests/outside/held.vow").build(Target::Native), "");
+        c.shows("size 100x50");
+        for (typed, shown) in [
+            ("a", "key(\"a\", \"a\")"),
+            ("\x03", "key(\"Ctrl+c\", \"\")"),
+            // Nothing stops the program: the screen is closed and opened again. An older Windows may not show what was there last.
+            ("\x1a", "back 100x50"),
+            ("\r", "key(\"Enter\", \"\")"),
+            ("\t", "key(\"Tab\", \"\")"),
+            ("\x7f", "key(\"Backspace\", \"\")"),
+            ("\x1b[A", "key(\"ArrowUp\", \"\")"),
+            ("\x1b[15~", "key(\"F5\", \"\")"),
+            ("\x1b[1;5C", "key(\"Ctrl+ArrowRight\", \"\")"),
+            ("é", "key(\"é\", \"é\")"),
+            ("日", "key(\"日\", \"日\")"),
+            ("😀", "key(\"😀\", \"😀\")"),
+        ] {
+            c.types(typed);
+            c.shows(shown);
+        }
+        c.resize(90, 30);
+        c.shows("size(90, 30)");
+        c.types("q");
         assert_eq!(c.status(), 0, "{:?}", c.text());
-        assert!(!c.text().contains("Password"), "{:?}", c.text());
+    }
+
+    /// However a program ends that has held the console, a line can be typed and corrected at it afterwards. Not after `TerminateProcess`, as no
+    /// part of the program runs then.
+    #[test]
+    fn a_console_is_what_it_was() {
+        for target in [Target::Native, Target::Plain] {
+            let held = program("crates/cli/tests/outside/held.vow").build(target);
+            let before = program("crates/cli/tests/outside/before.vow").build(Target::Native);
+            let mut c = console::Console::start(&before, &format!("\"{}\" close end deep break", held.display()));
+            // A program that ends itself with 9, one whose stack is full, and one that gets Ctrl-Break.
+            let ways = [("close", "exited(0)"), ("end", "exited(9)"), ("deep", "killed(11)"), ("break", "killed(15)")];
+            for (way, ends) in ways {
+                if way != "break" {
+                    // Each of them begins with this, and another screen.
+                    let start = std::time::Instant::now();
+                    while c.text().matches("size 100x50").count() < 1 + ways.iter().position(|w| w.0 == way).expect("a way") {
+                        assert!(start.elapsed() < std::time::Duration::from_secs(60), "{way}: {:?}", c.text());
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    c.types("q");
+                }
+                c.shows(&format!("{way}: {ends}"));
+                c.types("one\x7f\x7f\x7ftwo\r");
+                c.shows(&format!("{way} [two]"));
+            }
+            c.shows("at the end size(100, 50)");
+            assert_eq!(c.status(), 0, "{:?}", c.text());
+            assert_eq!(c.text().matches("\x1b[?1049h").count(), c.text().matches("\x1b[?1049l").count(), "{:?}", c.text());
+        }
+    }
+
+    /// `std/pty.vow`: `drive.vow` gives `held.vow` a terminal, types into it, and sees what it shows.
+    #[test]
+    fn a_program_in_a_terminal() {
+        let steps = [
+            "+size 60x20",
+            "Ctrl+c",
+            "+key(\"Ctrl+c\", \"\")",
+            "ArrowUp",
+            "+key(\"ArrowUp\", \"\")",
+            "=é日",
+            "+key(\"日\", \"日\")",
+            "%70x22",
+            "+size(70, 22)",
+            "q",
+        ];
+        for target in [Target::Native, Target::Plain] {
+            let held = program("crates/cli/tests/outside/held.vow").build(target);
+            let mut c = program("crates/cli/tests/outside/drive.vow").command(target);
+            let ran = run(c.arg("60x20").args(steps).arg("--").arg(&held), b"");
+            let want = "screen false, mouse false, cursor true, wraps true\nexited(0)\n";
+            assert_eq!((&ran.lossy()[..], ran.status), (want, Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+        }
+    }
+
+    /// The window of a terminal goes away, a terminal that nobody uses ends, and the output of a program is there after its end.
+    #[test]
+    fn terminals_that_end() {
+        let p = source(
+            "terminals.vow",
+            r#"import "std/env.vow";
+import "std/pty.vow";
+proc main() -> i64 {
+  let ok(l) = env.args() else { error(code) => code };
+  let held = text.nth(l, 0, "");
+  text.drop_list(l);
+  match pty.start(process.command(held), 30, 10) {
+    error(code) => print_line(code),
+    ok(p) => {
+      let p = pty.wait_text(p, "size", 60000000000);
+      let pty(outside, child, screen, over) = p;
+      vt.Screen.free(screen);
+      io.close(outside);
+      print_line(process.wait(child))
+    }
+  }
+  match pty.open(80, 24) {
+    error(code) => print_line(code),
+    ok(outside, inside) => {
+      print_line($"{term.size_of(outside)} {term.size_of(inside)} {term.is_terminal(inside)}");
+      io.close(inside);
+      let rest = process.all_of(option.Owned.some(outside));
+      print_line(text.contains(rest, "x"));
+      Str.drop(rest)
+    }
+  }
+  for i in 0..20 {
+    match pty.start(process.arg(process.arg(process.arg(process.command("cmd"), "/d"), "/c"), $"echo word{i}& exit {i}"), 40, 5) {
+      error(code) => print_line(code),
+      ok(p) => {
+        let p = pty.wait_text(p, "never", 60000000000);
+        let word = $"word{i}";
+        let there = vt.has(p.screen, word);
+        Str.drop(word);
+        print_line($"{there} {pty.finish(p, 60000000000)}")
+      }
+    }
+  }
+  0
+}
+"#,
+        );
+        let held = program("crates/cli/tests/outside/held.vow").build(Target::Native);
+        let ends: String = (0..20).map(|i| format!("true exited({i})\n")).collect();
+        let ran = run(p.command(Target::Native).arg(held), b"");
+        assert_eq!(
+            ran.lossy(),
+            format!("killed(1)\nsize(80, 24) size(80, 24) true\nfalse\n{ends}"),
+            "{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+
+    /// Others that read bytes with a `write` lock get an error, and a part of one cannot be given back. A `read` lock can be split.
+    #[test]
+    fn locks_of_windows() {
+        let p = program("crates/cli/tests/outside/locks.vow");
+        for target in [Target::Native, Target::Plain] {
+            let dir = Dir::new("windows locks");
+            let ran = p.run::<&str>(target, &[], b"", &dir.0);
+            assert_eq!(ran.text(), "0 0\nread 16\nwrite 16\nown 5\n38 38 38\n0\n0 0 11 0\n0\n0 11\n38\n0 0\n", "{target:?}");
+            assert_eq!(ran.status, Some(0));
+        }
     }
 }

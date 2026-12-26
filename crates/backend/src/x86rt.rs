@@ -280,7 +280,7 @@ pub(crate) fn emit_runtime(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place
             x86mac::release(asm, rt.release);
         } else if asm.windows.is_some() {
             asm.bind(rt.release);
-            x86win::unsupported(asm);
+            x86win::release(asm);
         } else {
             asm.bind(rt.release);
             x86proc::emit_release(asm);

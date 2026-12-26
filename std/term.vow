@@ -7,7 +7,8 @@
 //
 // While it is open every key comes at once, and none ends the program: `Ctrl+c` is a key like others. `term.close` makes the terminal
 // what it was. So does the end of the program, whatever it is: `process.exit`, an access outside of the memory, a full stack, a signal, and `kill -9`,
-// since a small process of its own waits for it (on macOS not after `kill -9` of a program that leads its session: docs/TERMINAL.md). If the size changes, that is an event, too.
+// since a small process of its own waits for it (on macOS not after `kill -9` of a program that leads its session: docs/TERMINAL.md). On Windows the
+// program does it itself, so not after `TerminateProcess`, as by the task manager. If the size changes, that is an event, too.
 //
 // Text that comes from elsewhere does not belong on a terminal as it is: what is in it could be orders. `term.clean` makes them signs, and
 // `std/cells.vow` and `std/tui.vow` do that by themselves. Works in native programs; elsewhere opening is an error.
@@ -104,7 +105,7 @@ proc term.shows() -> Bool {
   }
 }
 
-// How many colours a terminal has, by the variables `NO_COLOR`, `COLORTERM` and `TERM`.
+// How many colours a terminal has, by the variables `NO_COLOR`, `COLORTERM` and `TERM`. A console of Windows sets none of the last two and has all.
 fn term.colours_of(ref no_color: Str, ref colorterm: Str, ref name: Str) -> cells.Colours {
   if Str.len(no_color) != 0 || name == "dumb" {
     cells.Colours.none
@@ -130,7 +131,12 @@ proc term.colours() -> cells.Colours {
   let no_color = term.var("NO_COLOR");
   let colorterm = term.var("COLORTERM");
   let name = term.var("TERM");
-  let r = term.colours_of(no_color, colorterm, name);
+  let console = Str.len(colorterm) == 0 && Str.len(name) == 0 && fs.has_disks();
+  let r = if console {
+    term.colours_of(no_color, "truecolor", name)
+  } else {
+    term.colours_of(no_color, colorterm, name)
+  };
   Str.drop(no_color);
   Str.drop(colorterm);
   Str.drop(name);

@@ -1,0 +1,61 @@
+// `before HELD WAY ..`: runs `held.vow` (its path is `HELD`) at the console of this program once for each way in which it ends, and reads a line after each. A line that can
+// be corrected while it is typed says that the console is as it was.
+import "std/env.vow";
+import "std/process.vow";
+import "std/term.vow";
+
+proc once(ref held: Str, ref way: Str, r: io.Reader) -> io.Reader {
+  let c = process.command(Str.clone(held));
+  let ends = if way == "break" {
+    // Ctrl-Break, which reaches the program through the console.
+    match process.start(process.group(c)) {
+      ok(c) => {
+        time.sleep(3000000000);
+        process.signal_group(c, process.terminate());
+        process.wait(c)
+      },
+      error(code) => process.End.error(code),
+    }
+  } else {
+    process.run(process.arg(c, Str.clone(way)))
+  };
+  print_line($"{way}: {ends}");
+  io.flush();
+  match io.read_line(r) {
+    line(r, s) => {
+      print_line($"{way} [{s}]");
+      io.flush();
+      // An older Windows shows what is there from time to time, and the next program clears the screen.
+      time.sleep(500000000);
+      Str.drop(s);
+      r
+    },
+    end(r) => r,
+    error(r, code) => {
+      print_line($"error {code}");
+      r
+    },
+  }
+}
+
+proc main() -> i64 {
+  let ok(l) = env.args() else { error(code) => code };
+  let v = text.to_vec(l);
+  let ok(h) = io.stdin() else {
+    error(code) => {
+      vec.free_all(v, Str.drop);
+      code
+    },
+  };
+  let r = for i in 1..vec.len(v) with r: io.Reader = io.reader(h) { once(v[0], v[i], r) };
+  io.close_reader(r);
+  vec.free_all(v, Str.drop);
+  match term.stream(0) {
+    ok(h) => {
+      print_line($"at the end {term.size_of(h)}");
+      io.close(h);
+    },
+    error(code) => print_line(code),
+  }
+  0
+}

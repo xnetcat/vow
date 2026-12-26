@@ -11,7 +11,7 @@
 //   }
 //
 // What the program writes goes into a `vt.Screen`, `p.screen`, which also answers what programs ask a terminal. For the bytes themselves use
-// `pty.open`. Works in native programs on Linux and macOS; elsewhere it is the error `io.unsupported()`.
+// `pty.open`. Works in native programs; elsewhere it is the error `io.unsupported()`.
 
 import "std/cells.vow";
 import "std/process.vow";
@@ -56,7 +56,7 @@ proc pty.start(c: process.Command, columns: i64, rows: i64) -> pty.Started {
       pty.Started.error(code)
     },
     ok(outside, inside) => {
-      let own = !process.is_set(c.settings, 0, "TERM=");
+      let own = !process.is_set(c.settings, 0, "TERM=", false);
       let c = if own { process.env(c, "TERM", "xterm-256color") } else { c };
       match process.share(inside) {
         error(code) => {

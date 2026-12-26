@@ -22,6 +22,8 @@ dll kernel32 {
   u32 WriteConsoleW(handle, from, count, written, zero);
   u32 ReadConsoleW(handle, to, count, got, control);
   u32 GetNumberOfConsoleInputEvents(handle, count);
+  u32 GetConsoleScreenBufferInfo(handle, info);
+  u32 SetConsoleCursorPosition(handle, at);
   u32 PeekConsoleInputW(handle, to, room, got);
   u32 SetConsoleCtrlHandler(handler, add);
   u32 MultiByteToWideChar(page, flags, from, count, to, room);
@@ -45,6 +47,8 @@ dll kernel32 {
   u32 SetFileInformationByHandle(handle, class, from, count);
   u32 SetFilePointerEx(handle, distance, now, from);
   u32 FlushFileBuffers(handle);
+  u32 LockFileEx(handle, flags, zero, low, high, place);
+  u32 UnlockFileEx(handle, zero, low, high, place);
   u32 CreateDirectoryW(path, security);
   u32 RemoveDirectoryW(path);
   u32 MoveFileExW(from, to, flags);
@@ -76,6 +80,21 @@ dll kernel32 {
   u32 TlsAlloc();
   u32 TlsSetValue(slot, value);
   u32 SetHandleInformation(handle, mask, flags);
+  u32 GetCurrentProcessId();
+  u32 CreatePipe(reads, writes, security, size);
+  u32 DuplicateHandle(from, handle, to, new, access, inherited, how);
+  u32 CreateProcessW(program, line, security, other, inherits, flags, variables, dir, start, made);
+  u32 InitializeProcThreadAttributeList(list, count, flags, size);
+  u32 UpdateProcThreadAttribute(list, flags, attribute, value, size, old, got);
+  u32 DeleteProcThreadAttributeList(list);
+  u64 CreateJobObjectW(security, name);
+  u32 TerminateJobObject(job, status);
+  u64 OpenProcess(access, inherited, number);
+  u32 GetExitCodeProcess(process, code);
+  u32 GenerateConsoleCtrlEvent(event, group);
+  u32 CreatePseudoConsole(size, input, output, flags, console);
+  u32 ResizePseudoConsole(console, size);
+  u32 ClosePseudoConsole(console);
 }
 
 dll ntdll {
@@ -113,6 +132,7 @@ const EPERM = 1;
 const ENOENT = 2;
 const EINTR = 4;
 const EIO = 5;
+const ENXIO = 6;
 const EBADF = 9;
 const EAGAIN = 11;
 const ENOMEM = 12;
@@ -203,7 +223,10 @@ fn keep_stack() {
   SetThreadStackGuarantee(size);
 }
 
-fn quit(status) { ExitProcess(status & 255); }
+fn quit(status) {
+  if TERMINAL { leave_terminal(); }
+  ExitProcess(status & 255);
+}
 
 fn complain(text) { say(2, text, length(text)); }
 
@@ -219,6 +242,7 @@ fn fault(info) {
   let at = u64[record + 16];
   if code == STACK_OVERFLOW {
     flush_held();
+    if TERMINAL { leave_terminal(); }
     complain("stack overflow: the recursion is too deep\n");
     TerminateProcess(GetCurrentProcess(), code);
   }
@@ -228,6 +252,7 @@ fn fault(info) {
   if !below(at - image, size) { return 0; }
   // Code that stops itself with this instruction has written out what it held back.
   if code == ACCESS_VIOLATION { flush_held(); }
+  if TERMINAL { leave_terminal(); }
   TerminateProcess(GetCurrentProcess(), code);
 }
 
@@ -422,7 +447,10 @@ fn pause() {
 }
 
 // Reading from a console gives UTF-16, and lines that end with two characters. What does not fit waits here in UTF-8.
-state typed[4096];
+// Windows before 11 (24H2) takes no more of a line than a program asks for at once, with the two characters at its end. Linux takes 4096 bytes.
+const LINE_UNITS = 4096;
+state units[2 * LINE_UNITS + 8];
+state typed[3 * LINE_UNITS + 8];
 state typed_at[8];
 state typed_end[8];
 state typed_half[8];
@@ -430,12 +458,28 @@ state typed_more[8];              // whether the console has the rest of a line 
 state typing[8];
 
 const LINES = 2;                  // the mode of a console that gives whole lines
+const ECHO = 4;                   // and that shows them
+
+// Some versions of Windows begin a new line on the screen after a line that is not shown, and some do not. A program writes its own, as elsewhere.
+// With 0: the column of the cursor. With that: the cursor goes back to it.
+fn silent_line(column) {
+  let screen = open_console(L"CONOUT$");
+  if screen == -1 { return 0; }
+  let info[24];
+  let now = 0;
+  if GetConsoleScreenBufferInfo(screen, info) {
+    now = u16[info + 4];
+    let row = u16[info + 6];
+    if column && now == 0 && row { SetConsoleCursorPosition(screen, column | row - 1 << 16); }
+  }
+  CloseHandle(screen);
+  return now;
+}
 
 fn read_console(handle, to, count) {
   if count == 0 { return 0; }
   AcquireSRWLockExclusive(typing);
   while u64[typed_at] == u64[typed_end] {
-    let units[2056];
     let got[8];
     let have = 0;
     if u64[typed_half] {
@@ -444,20 +488,29 @@ fn read_console(handle, to, count) {
     }
     // Ctrl-C ends the call without an error and without a character, as if the input were at its end. A program that does not
     // listen for it is ended by Windows on another thread, while this one waits here. For all others the line begins again.
+    // A console that gives every key at once (`sys_hold`) has neither: a program gets these characters.
+    let mode[8];
+    let lines = 1;
+    let column = 0;
+    if GetConsoleMode(handle, mode) {
+      lines = u32[mode] & LINES;
+      if lines && u32[mode] & ECHO == 0 { column = silent_line(0); }
+    }
     let again = 1;
     while again {
       SetLastError(0);
-      if !ReadConsoleW(handle, units + 2 * have, 1000, got, 0) {
+      if !ReadConsoleW(handle, units + 2 * have, LINE_UNITS, got, 0) {
         let e = failure();
         ReleaseSRWLockExclusive(typing);
         return e;
       }
-      again = u32[got] == 0 && GetLastError() == 995;
+      again = u32[got] == 0 && (GetLastError() == 995 || !lines);
     }
+    if column { silent_line(column); }
     let n = have + u32[got];
-    u64[typed_more] = u32[got] == 1000 && u16[units + 2 * n - 2] != '\n';
+    u64[typed_more] = lines && u32[got] == LINE_UNITS && u16[units + 2 * n - 2] != '\n';
     // Ctrl-Z at the start of a line is the end.
-    if u32[got] == 0 || u16[units] == 26 {
+    if lines && (u32[got] == 0 || u16[units] == 26) {
       ReleaseSRWLockExclusive(typing);
       return 0;
     }
@@ -470,7 +523,7 @@ fn read_console(handle, to, count) {
     let kept = 0;
     while k < n {
       let c = u16[units + 2 * k];
-      if c != 13 {
+      if c != 13 || !lines {
         u16[units + 2 * kept] = c;
         kept = kept + 1;
       }
@@ -478,7 +531,7 @@ fn read_console(handle, to, count) {
     }
     u64[typed_at] = 0;
     u64[typed_end] = 0;
-    if kept { u64[typed_end] = WideCharToMultiByte(UTF8, 0, units, kept, typed, 4096, 0, 0); }
+    if kept { u64[typed_end] = WideCharToMultiByte(UTF8, 0, units, kept, typed, 3 * LINE_UNITS + 8, 0, 0); }
   }
   let n = least(count, u64[typed_end] - u64[typed_at]);
   copy(to, typed + u64[typed_at], n);
@@ -510,7 +563,19 @@ const SEND_LIMIT = 28;
 const BUFFER = 32;
 const AT = 40;
 const END = 48;
+const TERMINAL_AT = 40;           // of the last two, the terminal
 const REST = 56;                  // as `unfinished`
+const OTHER = 48;                 // of a console that is read and written, the handle to write, or 0
+// The offsets in a terminal of `sys_pty`.
+const SHOWS = 0;                  // the console, or 0 before it is made and once it is closed
+const KEYS = 8;                   // what is typed goes here
+const WIDE = 16;                  // `struct winsize`
+const WITHIN = 24;                // how many are inside
+const GONE = 28;                  // whether the window is gone
+const HOLDERS = 32;               // how many know its address
+const TYPED = 40;                 // before the console is made its two ends of the pipes, else 0
+const SHOWN = 48;
+
 const STOP = 48;                  // of a listener, the socket that says when to stop, or 0
 
 const FILE = 1;
@@ -521,6 +586,8 @@ const SOCKET = 5;
 const DEVICE = 6;
 const TEXT = 7;                   // a file that is not there, whose bytes are in the buffer
 const PAIR = 8;                   // a socket that is one end of a pipe
+const OUTSIDE = 9;                // a terminal of `sys_pty`, where its window is: the handle to read what is shown
+const INSIDE = 10;                // and the end for programs behind it
 
 const WRITE_ONLY = 1;
 const BOTH = 2;
@@ -581,12 +648,25 @@ fn drop(d) {
   let buffer = u64[d + BUFFER];
   let stop = 0;
   if SOCKETS && kind == SOCKET { stop = u64[d + STOP]; }
+  let other = 0;
+  if kind == CONSOLE { other = u64[d + OTHER]; }
+  let terminal = 0;
+  if TERMINALS && kind >= OUTSIDE { terminal = u64[d + TERMINAL_AT]; }
   u32[d + COUNT] = count;
-  if count == 0 { clear(d, 64); }
+  if count == 0 {
+    if LOCKS && kind == FILE { forget_locks(d); }
+    clear(d, 64);
+  }
   ReleaseSRWLockExclusive(files);
   if count { return 0; }
   if buffer { free(buffer); }
   if SOCKETS && stop { closesocket(stop); }
+  if other { CloseHandle(other); }
+  if TERMINALS && terminal {
+    if kind == INSIDE { return leave_inside(terminal); }
+    CloseHandle(handle);
+    return leave_outside(terminal);
+  }
   return close_handle(handle, kind);
 }
 
@@ -1095,7 +1175,8 @@ fn read_from(d, to, count) {
   if kind == DIRECTORY { return -EISDIR; }
   if kind == TEXT { return read_text(d, to, count); }
   if kind == CONSOLE { return read_console(handle, to, count); }
-  if kind == PIPE && u32[d + FLAGS] & NONBLOCK {
+  if kind == INSIDE { return -EOPNOTSUPP; }
+  if (kind == PIPE || kind == OUTSIDE) && u32[d + FLAGS] & NONBLOCK {
     let ready = in_pipe(handle);
     if ready == 0 { return -EAGAIN; }
     if ready == -1 { return 0; }
@@ -1142,6 +1223,7 @@ fn write_to(d, from, count) {
   let handle = u64[d + HANDLE];
   if SOCKETS && (kind == SOCKET || kind == PAIR) { return transmit(d, from, count, 0, 0, 0); }
   if u32[d + FLAGS] & 3 == 0 { return -EBADF; }
+  if kind == INSIDE { return -EOPNOTSUPP; }
   if count == 0 { return 0; }
   if u32[d + FLAGS] & APPEND {
     let end[32];
@@ -1151,7 +1233,13 @@ fn write_to(d, from, count) {
     if !WriteFile(handle, from, least(count, 0x7FFFF000), written, end) { return failure(); }
     return u32[written];
   }
-  return write_handle(handle, from, count, d + REST);
+  return write_handle(handle_to_write(d), from, count, d + REST);
+}
+
+fn handle_to_write(d) {
+  if u32[d + KIND] == CONSOLE && u64[d + OTHER] { return u64[d + OTHER]; }
+  if TERMINALS && u32[d + KIND] == OUTSIDE { return u64[u64[d + TERMINAL_AT] + KEYS]; }
+  return u64[d + HANDLE];
 }
 
 fn sys_lseek(number, distance, from) {
@@ -1167,7 +1255,7 @@ fn sys_lseek(number, distance, from) {
 
 fn seek(d, distance, from) {
   let kind = u32[d + KIND];
-  if kind == PIPE || kind == CONSOLE || kind == SOCKET || kind == PAIR { return -ESPIPE; }
+  if kind == PIPE || kind == CONSOLE || kind == SOCKET || kind == PAIR || kind >= OUTSIDE { return -ESPIPE; }
   if !below(from, 3) { return -EINVAL; }
   if kind == DIRECTORY {
     if distance || from { return -EINVAL; }
@@ -1744,6 +1832,7 @@ fn made_up(text, flags) {
   if u8[text] != '/' { return 0; }
   if same_text(text, "/proc/self/cmdline") { return made(flags, arguments()); }
   if same_text(text, "/proc/self/environ") { return made(flags, environment()); }
+  if same_text(text, "/dev/tty") { return own_console(flags); }
   if SOCKETS {
     if same_text(text, "/etc/hosts") { return hosts(flags); }
     if same_text(text, "/etc/resolv.conf") { return made(flags, name_servers()); }
@@ -1751,6 +1840,30 @@ fn made_up(text, flags) {
   }
   return 0;
 }
+
+// The console in which the program was started, wherever its input and output lead. Windows has two files for it.
+fn own_console(flags) {
+  let keys = 0;
+  let screen = 0;
+  if flags & 3 != WRITE_ONLY {
+    keys = open_console(L"CONIN$");
+    if keys == -1 { return -ENXIO; }
+  }
+  if flags & 3 {
+    screen = open_console(L"CONOUT$");
+    if screen == -1 {
+      if keys { CloseHandle(keys); }
+      return -ENXIO;
+    }
+    show_colours(screen);
+  }
+  if keys == 0 { return number_for(screen, CONSOLE, WRITE_ONLY, 0, 0); }
+  let number = number_for(keys, CONSOLE, flags & 3, 0, screen);
+  if number < 0 && screen { CloseHandle(screen); }
+  return number;
+}
+
+fn open_console(name) { return CreateFileW(name, READ | WRITE, SHARE, 0, EXISTING, 0, 0); }
 
 // `text` is where its bytes are, with their number in the 8 bytes before the first; it was allocated.
 fn made(flags, text) {
@@ -2062,21 +2175,34 @@ fn sys_sigmask(how, set) {
   if how == 1 { new = old & ~u32[set]; }
   if !below(how, 3) { return -EINVAL; }
   u32[blocked] = new;
-  if new && swap(listens, 1) == 0 { SetConsoleCtrlHandler(&on_signal, 1); }
+  if new { hear_signals(); }
   return 0;
+}
+
+fn hear_signals() {
+  if swap(listens, 1) == 0 { SetConsoleCtrlHandler(&on_signal, 1); }
 }
 
 // Windows calls this on a thread of its own.
 fn on_signal(event) {
   let signal = 15;
   if event < 2 { signal = 2; }
+  if !raise(signal) {
+    if TERMINAL { leave_terminal(); }
+    return 0;
+  }
+  // After the others Windows ends the program as soon as this returns, or a few seconds later.
+  if event >= 2 { Sleep(FOREVER); }
+  return 1;
+}
+
+// Whether this program waits for the signal, which then has come.
+fn raise(signal) {
   let bit = 1 << signal - 1;
-  if u32[blocked] & bit == 0 { return 0; }
+  if signal > 32 || u32[blocked] & bit == 0 { return 0; }
   let old = u32[came];
   while cas(came, old, old | bit) != old { old = u32[came]; }
   RtlWakeAddressAll(came);
-  // After the others Windows ends the program as soon as this returns, or a few seconds later.
-  if event >= 2 { Sleep(FOREVER); }
   return 1;
 }
 
@@ -2101,6 +2227,1382 @@ fn sys_sigwait(set) {
       RtlWaitOnAddress(came, value, 4, 0);
     }
   }
+}
+
+// ---------------------------------------------------------------------------------------
+// Other programs
+//
+// A program that this one started keeps its number until somebody has waited for it, because its handle stays open that long. It gets
+// the three standard streams, and no other handle of this program can reach it.
+
+const E2BIG = 7;
+const ENOEXEC = 8;
+const ECHILD = 10;
+const ESRCH = 3;
+
+const CHILDREN = 4096;
+const ENTRY = 40;
+state children[ENTRY * CHILDREN];
+state family[8];                  // the lock
+
+// The offsets in an entry. One that nobody uses is all zeros.
+const PROCESS = 0;
+const JOB = 8;                    // of a group, which has everything that its first program starts
+const PID = 16;                   // -1 before it runs, and 0 once somebody has got its status
+const USES = 20;
+const SIGNAL = 24;                // that this program sent, and that ends it
+const HOW = 28;
+const BEHIND = 32;                // the terminal of `sys_pty` that it has, or 0
+
+const NEW_SESSION = 1;
+const NEW_GROUP = 2;
+const IN_TERMINAL = 4;            // its input is the terminal of its session
+
+const LINE = 32767;               // the units of a command line with the 0 at its end
+const BATCH_LINE = 8191;          // and of one that `cmd.exe` takes
+
+fn sys_getpid() { return GetCurrentProcessId(); }
+
+fn sys_spawn(d, size, input, output, errors, how) {
+  let e = description(d, size);
+  if e { return e; }
+  if how & ~(NEW_SESSION | NEW_GROUP | IN_TERMINAL) { return -EINVAL; }
+  let c = new_child();
+  if c == 0 { return -EAGAIN; }
+  // Where the program is, where it starts, a path of both, and its command line.
+  let room = allocate(4 * UNITS + 8200 + 2 * LINE);
+  let variables = environment_of(d);
+  let handles[24];
+  clear(handles, 24);
+  e = -ENOMEM;
+  if room && variables {
+    e = u64[variables];
+    if e == 0 { e = program_and_line(d, room); }
+    if e == 0 && how & IN_TERMINAL { e = terminal_of(c, input); }
+    if e == 0 { e = streams(c, handles, input, output, errors); }
+    if e == 0 { e = create(c, d, room, variables + 8, handles, how); }
+  }
+  let k = 0;
+  while k < 3 {
+    if u64[handles + 8 * k] > 0 { CloseHandle(u64[handles + 8 * k]); }
+    k = k + 1;
+  }
+  if room { free(room); }
+  if variables { free(variables); }
+  if e < 0 {
+    u32[c + PID] = 0;
+    let_go(c);
+  }
+  return e;
+}
+
+// Whether the words of a description lie inside, its lists end, and every text begins inside: 0, or an error.
+fn description(d, size) {
+  if below(size, 48) || u8[d + size - 1] { return -EINVAL; }
+  let n = u64[d];
+  let e = u64[d + 8];
+  if below(size / 8, n) || below(n, 6) || below(e, 5) || !below(e, n) { return -EINVAL; }
+  if u64[d + 8 * n - 8] || u64[d + 8 * e - 8] || u64[d + 16] == 0 { return -EINVAL; }
+  let k = 2;
+  while k < n {
+    if u64[d + 8 * k] && !below(u64[d + 8 * k], size) { return -EINVAL; }
+    k = k + 1;
+  }
+  return 0;
+}
+
+// The path of the program and of the directory in `room`, and behind them its command line.
+fn program_and_line(d, room) {
+  let slash[8];
+  let file = d + u64[d + 16];
+  if u64[d + 24] {
+    let start = d + u64[d + 24];
+    let e = path(start, room + 2 * UNITS, slash);
+    if e { return e; }
+    let attributes = GetFileAttributesW(room + 2 * UNITS);
+    if attributes == NO_FILE { return path_failure(room + 2 * UNITS); }
+    if attributes & IS_DIRECTORY == 0 { return -ENOTDIR; }
+    // No program can start in one that needs the prefix.
+    if is_long(room + 2 * UNITS) { return -ENAMETOOLONG; }
+    // As on Linux, a path of the program that does not begin at the root begins there.
+    if !slash(u8[file]) && u8[file + 1] != ':' {
+      let whole = room + 4 * UNITS;
+      let n = length(start);
+      if n + length(file) + 2 > 8200 { return -ENAMETOOLONG; }
+      copy(whole, start, n);
+      u8[whole + n] = '/';
+      copy(whole + n + 1, file, length(file) + 1);
+      file = whole;
+    }
+  }
+  let e = path(file, room, slash);
+  if e { return e; }
+  let attributes = GetFileAttributesW(room);
+  if attributes == NO_FILE { return path_failure(room); }
+  if attributes & IS_DIRECTORY { return -EACCES; }
+  if u64[slash] { return -ENOTDIR; }
+  let line[24];
+  u64[line] = room + 4 * UNITS + 8200;
+  u64[line + 8] = u64[line];
+  u64[line + 16] = u64[line] + 2 * LINE;
+  if is_batch(room) { return batch_line(d, room, line); }
+  return command_line(d, line);
+}
+
+fn is_long(path) { return u16[path] == '\' && u16[path + 2] == '\' && u16[path + 4] == '?'; }
+
+fn is_batch(path) {
+  let n = wide_length(path);
+  if n < 5 { return 0; }
+  let end = path + 2 * n - 8;
+  return starts(end, ".BAT") || starts(end, ".CMD");
+}
+
+// A command line that is written: where it begins, where the next unit goes, and where its room ends. What has no room is only counted.
+fn put_unit(line, c) {
+  let at = u64[line + 8];
+  if at < u64[line + 16] { u16[at] = c; }
+  u64[line + 8] = at + 2;
+}
+
+fn put_units(line, from) {
+  while u16[from] {
+    put_unit(line, u16[from]);
+    from = from + 2;
+  }
+}
+
+// Argument `k` of a description in UTF-16, which was allocated: `at` gets its address, or 0 if there is none.
+fn argument(d, k, at) {
+  u64[at] = 0;
+  if u64[d + 8 * k] == 0 { return 0; }
+  let text = d + u64[d + 8 * k];
+  let n = length(text);
+  if n > 3 * LINE { return -E2BIG; }
+  let units = allocate(2 * n + 2);
+  if units == 0 { return -ENOMEM; }
+  if !units_of(text, n + 1, units, n + 1) {
+    free(units);
+    return -EILSEQ;
+  }
+  u64[at] = units;
+  return 0;
+}
+
+// The arguments in one text, so that `split_arguments` and the C library of Windows make the same ones of it. The name of the program is
+// first, for which they have other rules: no name with a quotation mark can be written.
+fn command_line(d, line) {
+  let at[8];
+  let k = 4;
+  while 1 {
+    let e = argument(d, k, at);
+    if e { return e; }
+    let a = u64[at];
+    if a == 0 { break; }
+    if k > 4 {
+      put_unit(line, ' ');
+      quote(line, a);
+    } else {
+      put_unit(line, '"');
+      put_units(line, a);
+      put_unit(line, '"');
+      if has_unit(a, '"') { e = -EINVAL; }
+    }
+    free(a);
+    if e { return e; }
+    k = k + 1;
+  }
+  put_unit(line, 0);
+  if u64[line + 8] > u64[line + 16] { return -E2BIG; }
+  return 0;
+}
+
+fn has_unit(text, c) {
+  while u16[text] {
+    if u16[text] == c { return 1; }
+    text = text + 2;
+  }
+  return 0;
+}
+
+fn quote(line, a) {
+  let marks = u16[a] == 0;
+  let k = 0;
+  while u16[a + 2 * k] {
+    if u16[a + 2 * k] <= ' ' || u16[a + 2 * k] == '"' { marks = 1; }
+    k = k + 1;
+  }
+  if !marks {
+    put_units(line, a);
+    return 0;
+  }
+  put_unit(line, '"');
+  let slashes = 0;
+  let c = u16[a];
+  while 1 {
+    // Those before a quotation mark, also the last one, are written twice, and one more makes the mark a character.
+    if c == 0 || c == '"' {
+      while slashes {
+        put_unit(line, '\');
+        slashes = slashes - 1;
+      }
+      if c == 0 { break; }
+      put_unit(line, '\');
+    }
+    put_unit(line, c);
+    if c == '\' { slashes = slashes + 1; } else { slashes = 0; }
+    a = a + 2;
+    c = u16[a];
+  }
+  put_unit(line, '"');
+}
+
+// A batch file is read by `cmd.exe`, which looks for orders of its own in the arguments: `&` begins another command, `%A%` is a variable,
+// and a quotation mark ends a quoted part, whatever is in front of it. Between two marks it leaves everything alone but `%`, the mark and the end of
+// a line. So an argument with one of these three is refused, and so is one that has to be quoted and ends with a `\`: the batch file
+// may hand it to a program, for which this `\` would make the mark a character. `room` becomes the path of `cmd.exe`.
+fn batch_line(d, room, line) {
+  if is_long(room) { return -ENAMETOOLONG; }
+  if has_unit(room, '%') { return -EINVAL; }
+  // `cmd.exe` would go to the directory of Windows, and start the file there.
+  let here[2 * UNITS];
+  let start = room + 2 * UNITS;
+  if u64[d + 24] == 0 {
+    if GetCurrentDirectoryW(UNITS, here) == 0 { return failure(); }
+    start = here;
+  }
+  if u16[start] == '\' && u16[start + 2] == '\' { return -EINVAL; }
+  let system[600];
+  let n = GetSystemDirectoryW(system, 280);
+  if n == 0 || n >= 280 { return -EIO; }
+  copy(system + 2 * n, L"\\cmd.exe", 18);
+  put_unit(line, '"');
+  put_units(line, system);
+  put_unit(line, '"');
+  put_units(line, L" /e:ON /v:OFF /d /s /c ");
+  // `/s`: it takes away the first mark and the last one, and nothing else.
+  put_unit(line, '"');
+  put_unit(line, '"');
+  put_units(line, room);
+  put_unit(line, '"');
+  copy(room, system, 2 * wide_length(system) + 2);
+  let at[8];
+  let k = 5;
+  while u64[d + 32] {
+    let e = argument(d, k, at);
+    if e { return e; }
+    let a = u64[at];
+    if a == 0 { break; }
+    put_unit(line, ' ');
+    e = quote_for_batch(line, a);
+    free(a);
+    if e { return e; }
+    k = k + 1;
+  }
+  put_unit(line, '"');
+  put_unit(line, 0);
+  if u64[line + 8] > u64[line + 16] || u64[line + 8] - u64[line] > 2 * BATCH_LINE { return -E2BIG; }
+  return 0;
+}
+
+fn quote_for_batch(line, a) {
+  let marks = u16[a] == 0;
+  let k = 0;
+  while u16[a + 2 * k] {
+    let c = u16[a + 2 * k];
+    if c == '"' || c == '%' || c == 10 || c == 13 { return -EINVAL; }
+    let digit = c >= '0' && c <= '9';
+    if !letter(c) && !digit && c != '-' && c != '_' && c != '.' && c != '/' && c != '\' && c != ':' { marks = 1; }
+    k = k + 1;
+  }
+  if !marks {
+    put_units(line, a);
+    return 0;
+  }
+  if k && u16[a + 2 * k - 2] == '\' { return -EINVAL; }
+  put_unit(line, '"');
+  put_units(line, a);
+  put_unit(line, '"');
+  return 0;
+}
+
+// The variables of a description as Windows wants them: in UTF-16, in the order of their names, and none twice in other capitals, of which the last
+// counts. Behind an error or 0 in the first 8 bytes. `SystemRoot` is always there: without it a program gets no sockets, and
+// many do not start.
+fn environment_of(d) {
+  let first = u64[d + 8];
+  let count = 0;
+  let size = 0;
+  while u64[d + 8 * (first + count)] {
+    size = size + length(d + u64[d + 8 * (first + count)]) + 1;
+    count = count + 1;
+  }
+  // The block, the texts and the list of them. No text has more units than bytes.
+  let block = allocate(8 + 4 * (size + 300) + 8 * (count + 1) + 8);
+  if block == 0 { return 0; }
+  u64[block] = 0;
+  let texts = block + 8 + 2 * (size + 300);
+  let list = texts + 2 * (size + 300);
+  list = list + 7 & -8;
+  let root = L"SystemRoot=";
+  copy(texts, root, 22);
+  let n = GetEnvironmentVariableW(L"SystemRoot", texts + 22, 270);
+  let have = 0;
+  if n && n < 270 {
+    u64[list] = texts;
+    have = 1;
+    texts = texts + 24 + 2 * n;
+  }
+  let k = 0;
+  while k < count {
+    let text = d + u64[d + 8 * (first + k)];
+    let units = units_of(text, length(text) + 1, texts, length(text) + 1);
+    if units == 0 {
+      u64[block] = -EILSEQ;
+      return block;
+    }
+    if u16[texts + 2 * name_size(texts)] == '=' {
+      have = place_variable(list, have, texts);
+      texts = texts + 2 * units;
+    }
+    k = k + 1;
+  }
+  let to = block + 8;
+  k = 0;
+  while k < have {
+    n = 2 * wide_length(u64[list + 8 * k]) + 2;
+    copy(to, u64[list + 8 * k], n);
+    to = to + n;
+    k = k + 1;
+  }
+  u32[to] = 0;
+  return block;
+}
+
+// How long the name of a variable is.
+fn name_size(text) {
+  let n = 0;
+  while u16[text + 2 * n] && (n == 0 || u16[text + 2 * n] != '=') { n = n + 1; }
+  return n;
+}
+
+// Puts a variable into the list, which has `have` of them. One that `environment` gives in capitals as well keeps the name that it had.
+fn place_variable(list, have, text) {
+  let size = name_size(text);
+  let from = 0;
+  let to = have;
+  while from < to {
+    let k = (from + to) / 2;
+    let there = u64[list + 8 * k];
+    let order = CompareStringOrdinal(text, size, there, name_size(there), 1);
+    if order == 2 {
+      if CompareStringOrdinal(text + 2 * size, -1, there + 2 * size, -1, 0) != 2 { u64[list + 8 * k] = text; }
+      return have;
+    }
+    if order == 1 { to = k; } else { from = k + 1; }
+  }
+  let k = have;
+  while k > from {
+    u64[list + 8 * k] = u64[list + 8 * k - 8];
+    k = k - 1;
+  }
+  u64[list + 8 * from] = text;
+  return have + 1;
+}
+
+// The three files as handles that the program inherits.
+fn streams(c, handles, input, output, errors) {
+  let e = stream_or_terminal(c, input, handles, 0);
+  if e == 0 { e = stream_or_terminal(c, output, handles + 8, 1); }
+  if e == 0 { e = stream_or_terminal(c, errors, handles + 16, 1); }
+  return e;
+}
+
+// A program that starts at a console opens it for each handle that is -1.
+fn stream_or_terminal(c, number, to, writes) {
+  if TERMINALS && u64[c + BEHIND] {
+    let d = take(number);
+    if d {
+      let same = u32[d + KIND] == INSIDE && u64[d + TERMINAL_AT] == u64[c + BEHIND];
+      drop(d);
+      if same {
+        u64[to] = -1;
+        return 0;
+      }
+    }
+  }
+  return stream(number, to, writes, 1);
+}
+
+// Another handle of a file, to write if `writes`, which programs inherit if `passes`.
+fn stream(number, to, writes, passes) {
+  let d = take(number);
+  if d == 0 { return -EBADF; }
+  let kind = u32[d + KIND];
+  let handle = u64[d + HANDLE];
+  if writes { handle = handle_to_write(d); }
+  let e = 0;
+  if kind == SOCKET || kind == PAIR || kind == TEXT || kind >= OUTSIDE {
+    // Other programs cannot read what is no file for Windows.
+    e = -EOPNOTSUPP;
+  } else if kind == FILE && u32[d + FLAGS] & APPEND {
+    // Only such a handle puts at the end what the other program writes.
+    let access = 4 | 0x100000 | ATTRIBUTES;
+    if u32[d + FLAGS] & 3 == BOTH { access = access | READ; }
+    let own = ReOpenFile(handle, access, SHARE, 0);
+    if own == -1 { e = failure(); } else {
+      SetHandleInformation(own, 1, passes);
+      u64[to] = own;
+    }
+  } else if !DuplicateHandle(GetCurrentProcess(), handle, GetCurrentProcess(), to, 0, passes, 2) {
+    e = failure();
+    u64[to] = 0;
+  }
+  drop(d);
+  return e;
+}
+
+const HANDLES = 0x20002;          // the attributes of a program that is started
+const JOBS = 0x2000D;
+const PSEUDO = 0x20016;           // with the console itself as the value
+
+fn create(c, d, room, variables, handles, how) {
+  let start[112];
+  let attributes[256];
+  let size[8];
+  let made[24];
+  let job[8];
+  clear(start, 112);
+  u32[start] = 112;
+  u32[start + 60] = 0x100;                // the three handles count
+  copy(start + 80, handles, 24);
+  // Those that it inherits: a list with a -1 is refused.
+  let passed[24];
+  let count = 0;
+  let k = 0;
+  while k < 24 {
+    if u64[handles + k] != -1 {
+      u64[passed + count] = u64[handles + k];
+      count = count + 8;
+    }
+    k = k + 8;
+  }
+  let terminal = u64[c + BEHIND];
+  u64[start + 104] = attributes;
+  u64[size] = 256;
+  let flags = 0x80000 | 0x400;            // it has attributes, and variables in UTF-16
+  u64[job] = 0;
+  if how & (NEW_SESSION | NEW_GROUP) {
+    u64[job] = CreateJobObjectW(0, 0);
+    if u64[job] == 0 { return failure(); }
+    // Ctrl-C does not reach it, unless it has a terminal of its own, where somebody types it.
+    if !terminal { flags = flags | 0x200; }
+    if how & NEW_SESSION && !terminal { flags = flags | 0x08000000; }  // a console of its own that nobody sees
+  }
+  let e = 0;
+  // Nobody closes the console before the program is there.
+  if TERMINALS && terminal {
+    AcquireSRWLockExclusive(terminals);
+    if u64[terminal + SHOWS] == 0 { e = -EIO; }
+  }
+  if e == 0 && InitializeProcThreadAttributeList(attributes, 3, 0, size) {
+    let good = 1;
+    if count { good = UpdateProcThreadAttribute(attributes, 0, HANDLES, passed, count, 0, 0); }
+    if good && terminal { good = UpdateProcThreadAttribute(attributes, 0, PSEUDO, u64[terminal + SHOWS], 8, 0, 0); }
+    if good && u64[job] { good = UpdateProcThreadAttribute(attributes, 0, JOBS, job, 8, 0, 0); }
+    let dir = 0;
+    if u64[d + 24] { dir = room + 2 * UNITS; }
+    if good { good = CreateProcessW(room, room + 4 * UNITS + 8200, 0, 0, count != 0, flags, variables, dir, start, made); }
+    if !good { e = start_failure(GetLastError()); }
+    DeleteProcThreadAttributeList(attributes);
+  } else if e == 0 { e = failure(); }
+  if TERMINALS && terminal { ReleaseSRWLockExclusive(terminals); }
+  if e {
+    if u64[job] { CloseHandle(u64[job]); }
+    return e;
+  }
+  CloseHandle(u64[made + 8]);
+  if TERMINALS && terminal { watch(terminal, u64[made]); }
+  AcquireSRWLockExclusive(family);
+  u64[c + PROCESS] = u64[made];
+  u64[c + JOB] = u64[job];
+  u32[c + HOW] = how;
+  u32[c + PID] = u32[made + 16];
+  ReleaseSRWLockExclusive(family);
+  let_go(c);
+  return u32[made + 16];
+}
+
+fn start_failure(code) {
+  // No program, or one for another processor or system.
+  if code >= 188 && code <= 202 || code == 216 || code == 11 { return -ENOEXEC; }
+  // It wants the rights of an administrator, or something on this machine forbids it.
+  if code == 740 || code == 1260 || code == 4551 || code == 225 { return -EACCES; }
+  if code == 206 { return -E2BIG; }
+  return -errno(code);
+}
+
+// An entry for a program that is about to run, counted once, or 0.
+fn new_child() {
+  AcquireSRWLockExclusive(family);
+  let k = 0;
+  while k < CHILDREN && (u32[children + ENTRY * k + PID] || u32[children + ENTRY * k + USES]) { k = k + 1; }
+  let c = 0;
+  if k < CHILDREN {
+    c = children + ENTRY * k;
+    u32[c + PID] = -1;
+    u32[c + USES] = 1;
+  }
+  ReleaseSRWLockExclusive(family);
+  return c;
+}
+
+// The program with this number, which this one started and nobody has waited for, counted, or 0.
+fn child_with(pid) {
+  let c = 0;
+  let k = 0;
+  AcquireSRWLockExclusive(family);
+  while k < CHILDREN && c == 0 {
+    if i32[children + ENTRY * k + PID] == pid { c = children + ENTRY * k; }
+    k = k + 1;
+  }
+  if c { u32[c + USES] = u32[c + USES] + 1; }
+  ReleaseSRWLockExclusive(family);
+  return c;
+}
+
+fn let_go(c) {
+  let process = 0;
+  let job = 0;
+  let terminal = 0;
+  AcquireSRWLockExclusive(family);
+  u32[c + USES] = u32[c + USES] - 1;
+  if u32[c + USES] == 0 && u32[c + PID] == 0 {
+    process = u64[c + PROCESS];
+    job = u64[c + JOB];
+    terminal = u64[c + BEHIND];
+    clear(c, ENTRY);
+  }
+  ReleaseSRWLockExclusive(family);
+  if process { CloseHandle(process); }
+  if job { CloseHandle(job); }
+  if TERMINALS && terminal { forget_terminal(terminal); }
+}
+
+fn sys_wait(pid, to, options, zero) {
+  if options & ~11 { return -EINVAL; }
+  if pid > 0 {
+    let c = child_with(pid);
+    if c == 0 { return -ECHILD; }
+    let limit = FOREVER;
+    if options & 1 { limit = 0; }
+    return status_of(c, limit, to);
+  }
+  // Any of them, or any in a group. Windows can wait for 64 things at once, so this looks at all again and again.
+  while 1 {
+    let some = 0;
+    let k = 0;
+    while k < CHILDREN {
+      let who = i32[children + ENTRY * k + PID];
+      if who > 0 && in_group(children + ENTRY * k, pid) {
+        let c = child_with(who);
+        if c {
+          let n = status_of(c, 0, to);
+          if n > 0 { return n; }
+          if n != -ECHILD { some = 1; }
+        }
+      }
+      k = k + 1;
+    }
+    if !some { return -ECHILD; }
+    if options & 1 { return 0; }
+    Sleep(5);
+  }
+}
+
+fn in_group(c, pid) {
+  if pid == -1 { return 1; }
+  let own = u32[c + HOW] & (NEW_SESSION | NEW_GROUP);
+  if pid == 0 { return !own; }
+  return own && i32[c + PID] == -pid;
+}
+
+// Waits so many milliseconds for `c`, which is counted no more afterwards: its number if it has ended and this is the first who asks, 0 if it runs.
+fn status_of(c, limit, to) {
+  let code[8];
+  if WaitForSingleObject(u64[c + PROCESS], limit) == 258 {
+    let_go(c);
+    return 0;
+  }
+  let known = GetExitCodeProcess(u64[c + PROCESS], code);
+  AcquireSRWLockExclusive(family);
+  let pid = u32[c + PID];
+  let signal = u32[c + SIGNAL];
+  let lost = 0;
+  if TERMINALS && u64[c + BEHIND] { lost = u32[u64[c + BEHIND] + GONE]; }
+  u32[c + PID] = 0;
+  ReleaseSRWLockExclusive(family);
+  let_go(c);
+  if pid == 0 { return -ECHILD; }
+  if !known { u32[code] = 255; }
+  // Who loses the terminal gets SIGHUP elsewhere.
+  if TERMINALS && signal == 0 && lost { signal = 1; }
+  u32[to] = status_word(u32[code], signal);
+  return pid;
+}
+
+const ENDED_BY_CTRL_C = 0xC000013A;
+
+// As `wait4` writes it: a signal in the lowest 7 bits, or the number with which the program ended from bit 8 on. Windows has 32 bits for that
+// number. The largest are the exceptions that end a program, which are signals elsewhere; -1 and other large ones become 255.
+fn status_word(code, signal) {
+  if signal && (code == 128 + signal || code == ENDED_BY_CTRL_C) { return signal; }
+  if below(code, 1 << 24) { return code << 8; }
+  if code == ENDED_BY_CTRL_C { return 2; }
+  if code == ACCESS_VIOLATION || code == STACK_OVERFLOW { return 11; }
+  if code == ILLEGAL_INSTRUCTION { return 4; }
+  if code == 0x80000003 { return 5; }
+  if code >= 0xC000008C && code <= 0xC0000095 { return 8; }
+  if code == 0xC0000374 || code == 0xC0000409 { return 6; }
+  return 255 << 8;
+}
+
+// Windows has no signals between programs. One that would end the other program on Linux ends it, and it cannot ask to be spared; it is written
+// down, so that who waits hears of it. A group can be asked: Ctrl-Break reaches every program in it that has this console.
+fn sys_kill(pid, signal) {
+  if !below(signal, 65) { return -EINVAL; }
+  // Everybody, and everybody in the group of this program.
+  if pid == -1 || pid == 0 && signal { return -EPERM; }
+  if pid == 0 { return 0; }
+  // Those that do nothing if a program does not wait for them.
+  let nothing = signal == 0 || signal == 17 || signal == 18 || signal == 23 || signal == 28;
+  if pid == GetCurrentProcessId() { return signal_here(signal, nothing); }
+  let number = pid;
+  if pid < 0 { number = -pid; }
+  let c = child_with(number);
+  if pid < 0 && c && u64[c + JOB] == 0 {
+    let_go(c);
+    c = 0;
+  }
+  if c == 0 {
+    if pid < 0 { return -ESRCH; }
+    return signal_other(pid, signal, nothing);
+  }
+  let e = 0;
+  // Halting a program is nothing that Windows has.
+  if signal >= 19 && signal <= 22 { e = -ENOSYS; } else if !nothing {
+    e = end_child(c, pid < 0, signal);
+  }
+  let_go(c);
+  return e;
+}
+
+fn end_child(c, group, signal) {
+  if group {
+    let asks = signal == 1 || signal == 2 || signal == 3 || signal == 15;
+    u32[c + SIGNAL] = signal;
+    if asks && u32[c + HOW] & NEW_SESSION == 0 && GenerateConsoleCtrlEvent(1, u32[c + PID]) { return 0; }
+    if !TerminateJobObject(u64[c + JOB], 128 + signal) { return failure(); }
+    return 0;
+  }
+  // It has ended, but nobody has waited for it.
+  if WaitForSingleObject(u64[c + PROCESS], 0) == 0 { return 0; }
+  u32[c + SIGNAL] = signal;
+  if TerminateProcess(u64[c + PROCESS], 128 + signal) || WaitForSingleObject(u64[c + PROCESS], 0) == 0 { return 0; }
+  return failure();
+}
+
+fn signal_here(signal, nothing) {
+  if signal == 0 { return 0; }
+  if raise(signal) || nothing { return 0; }
+  if signal >= 19 && signal <= 22 { return -ENOSYS; }
+  let code = 128 + signal;
+  if signal == 2 { code = ENDED_BY_CTRL_C; }
+  if TERMINAL { leave_terminal(); }
+  TerminateProcess(GetCurrentProcess(), code);
+}
+
+// A program that this one did not start.
+fn signal_other(pid, signal, nothing) {
+  // Windows takes these for the multiple of 4 below.
+  if pid & 3 { return -ESRCH; }
+  let access = 0x101000;
+  if !nothing { access = access | 1; }
+  let process = OpenProcess(access, 0, pid);
+  if process == 0 {
+    let code = GetLastError();
+    if code == 87 { return -ESRCH; }
+    if code == 5 { return -EPERM; }
+    return -errno(code);
+  }
+  let e = 0;
+  if WaitForSingleObject(process, 0) == 0 { e = -ESRCH; } else if signal >= 19 && signal <= 22 { e = -ENOSYS; } else if !nothing {
+    if !TerminateProcess(process, 128 + signal) { e = failure(); }
+  }
+  CloseHandle(process);
+  return e;
+}
+
+// ---------------------------------------------------------------------------------------
+// The console as a terminal
+
+const WINDOW = 10;                // where the left, top, right and bottom end of the window are in what Windows says of a screen
+
+// `struct winsize`: the rows and the columns, both 0 if they are not known.
+fn sys_screen(number, to, set) {
+  let d = take(number);
+  if d == 0 { return -EBADF; }
+  let e = -ENOTTY;
+  if TERMINALS && u32[d + KIND] >= OUTSIDE { e = terminal_size(u64[d + TERMINAL_AT], to, set); }
+  if u32[d + KIND] == CONSOLE {
+    // The window belongs to the user.
+    if set { e = -EOPNOTSUPP; } else { e = screen_size(handle_to_write(d), to); }
+  }
+  drop(d);
+  return e;
+}
+
+fn screen_size(handle, to) {
+  let info[24];
+  u64[to] = 0;
+  if !GetConsoleScreenBufferInfo(handle, info) {
+    // It is the one of the keys.
+    let screen = open_console(L"CONOUT$");
+    if screen == -1 { return 0; }
+    let known = GetConsoleScreenBufferInfo(screen, info);
+    CloseHandle(screen);
+    if !known { return 0; }
+  }
+  u16[to] = u16[info + WINDOW + 6] - u16[info + WINDOW + 2] + 1;
+  u16[to + 2] = u16[info + WINDOW + 4] - u16[info + WINDOW] + 1;
+  return 0;
+}
+
+// What `sys_hold` has to undo. Elsewhere a second process does it. Here the program does it itself, wherever it ends: `quit`, `fault`, `on_signal` and
+// `signal_here`. Nothing does it when another program ends this one with `TerminateProcess`.
+state holding[8];                 // one of these
+const HELD = 1;
+const CHANGING = 2;
+
+state held_keys[8];
+state held_screen[8];
+state held_modes[8];              // of both, as they were
+state held_changes[8];            // which of the two have changed
+state held_text[1024];
+state held_size[8];
+
+const PROCESSED = 1;              // Ctrl-C is a signal
+const MOUSE = 0x10;
+const SELECTS = 0x40;             // the mouse selects text
+const EXTENDED = 0x80;
+const AS_BYTES = 0x200;           // keys that are no characters come as those of a terminal
+
+const HOLD_RAW = 1;
+const HOLD_SILENT = 2;
+
+fn sys_hold(number, mode, text, size, to) {
+  if number < 3 || to < 3 || !below(mode, 3) || !below(size, 1025) { return -EINVAL; }
+  let d = take(number);
+  if d == 0 { return -EBADF; }
+  let kind = u32[d + KIND];
+  drop(d);
+  if kind != CONSOLE { return -ENOTTY; }
+  if cas(holding, 0, CHANGING) { return -EBUSY; }
+  let screen[8];
+  u64[screen] = 0;
+  let keys = open_console(L"CONIN$");
+  let e = 0;
+  if keys == -1 {
+    keys = 0;
+    e = -ENOTTY;
+  } else { e = stream(to, screen, 1, 0); }
+  u64[held_keys] = keys;
+  u64[held_screen] = u64[screen];
+  u32[held_changes] = 0;
+  copy(held_text, text, size);
+  u64[held_size] = size;
+  if e == 0 && mode { e = change_modes(mode); }
+  if e {
+    end_hold(0);
+    return e;
+  }
+  // A signal that ends the program has to undo it, too.
+  hear_signals();
+  swap(holding, HELD);
+  return 0;
+}
+
+fn change_modes(mode) {
+  let was[8];
+  if !GetConsoleMode(u64[held_keys], was) { return -ENOTTY; }
+  let new = u32[was] & ~ECHO;
+  if mode == HOLD_RAW { new = new & ~(PROCESSED | LINES | MOUSE | SELECTS) | EXTENDED | AS_BYTES; }
+  u32[held_modes] = u32[was];
+  if !SetConsoleMode(u64[held_keys], new) { return failure(); }
+  u32[held_changes] = 1;
+  if mode == HOLD_RAW && GetConsoleMode(u64[held_screen], was) {
+    u32[held_modes + 4] = u32[was];
+    // Orders in what is written count, and a line feed goes down and nowhere else.
+    if !SetConsoleMode(u64[held_screen], u32[was] | 1 | 4 | 8) { return failure(); }
+    u32[held_changes] = 3;
+  }
+  return 0;
+}
+
+// For the thread that has set `holding` to `CHANGING`.
+fn end_hold(writes) {
+  let rest[8];
+  u64[rest] = 0;
+  let at = 0;
+  while writes && at < u64[held_size] {
+    let n = write_handle(u64[held_screen], held_text + at, u64[held_size] - at, rest);
+    if n <= 0 { break; }
+    at = at + n;
+  }
+  if u32[held_changes] & 2 { SetConsoleMode(u64[held_screen], u32[held_modes + 4]); }
+  if u32[held_changes] & 1 { SetConsoleMode(u64[held_keys], u32[held_modes]); }
+  if u64[held_screen] { CloseHandle(u64[held_screen]); }
+  if u64[held_keys] { CloseHandle(u64[held_keys]); }
+  swap(holding, 0);
+}
+
+fn sys_release() {
+  while 1 {
+    let was = cas(holding, HELD, CHANGING);
+    if was == HELD { end_hold(1); }
+    if was != CHANGING { return 0; }
+    Sleep(1);
+  }
+}
+
+// At the end of the program. Another thread may be at it, or this one, if that is where it went wrong.
+fn leave_terminal() {
+  let k = 0;
+  while k < 200 {
+    let was = cas(holding, HELD, CHANGING);
+    if was == HELD { end_hold(1); }
+    if was != CHANGING { return 0; }
+    Sleep(5);
+    k = k + 1;
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// Terminals for other programs
+//
+// The console that Windows makes for one (`CreatePseudoConsole`) reads keys from a pipe and writes what is to be seen into another. It stays
+// until somebody closes it, also when nobody is left behind it. So the terminal counts who is inside: the numbers that this
+// program has, and the programs that it started there. When the last one is gone the console is closed, and the window hears the end.
+//
+// It is made for the first program, with the size that the terminal has then. Windows before 11 draws the first picture of a console that gets another
+// size right away in the size that it had.
+
+state terminals[8];               // the lock of all
+
+fn sys_pty(to) {
+  let t = allocate(56);
+  if t == 0 { return -ENOMEM; }
+  clear(t, 56);
+  let typed[16];
+  let shown[16];
+  if !CreatePipe(typed, typed + 8, 0, 0x10000) {
+    let e = failure();
+    free(t);
+    return e;
+  }
+  if !CreatePipe(shown, shown + 8, 0, 0x10000) {
+    let e = failure();
+    CloseHandle(u64[typed]);
+    CloseHandle(u64[typed + 8]);
+    free(t);
+    return e;
+  }
+  u16[t + WIDE] = 24;
+  u16[t + WIDE + 2] = 80;
+  u64[t + TYPED] = u64[typed];
+  u64[t + SHOWN] = u64[shown + 8];
+  u64[t + KEYS] = u64[typed + 8];
+  u32[t + WITHIN] = 1;
+  u32[t + HOLDERS] = 2;
+  let inside = end_of(t, 0, INSIDE);
+  if inside < 0 {
+    leave_inside(t);
+    CloseHandle(u64[shown]);
+    leave_outside(t);
+    return inside;
+  }
+  let outside = end_of(t, u64[shown], OUTSIDE);
+  if outside < 0 {
+    sys_close(inside);
+    leave_outside(t);
+    return outside;
+  }
+  u32[to] = outside;
+  u32[to + 4] = inside;
+  return 0;
+}
+
+fn end_of(t, handle, kind) {
+  let number = number_for(handle, kind, BOTH, 0, 0);
+  if number < 0 { return number; }
+  let d = take(number);
+  u64[d + TERMINAL_AT] = t;
+  drop(d);
+  return number;
+}
+
+// Makes the console if there was none yet. For the thread that has the lock of all terminals.
+fn begin_console(t) {
+  if u64[t + TYPED] == 0 { return 0; }
+  let bad = CreatePseudoConsole(u16[t + WIDE] << 16 | u16[t + WIDE + 2], u64[t + TYPED], u64[t + SHOWN], 0, t + SHOWS);
+  if bad { u64[t + SHOWS] = 0; }
+  no_console(t);
+}
+
+// The console has its ends of the pipes, or there will be none, and who reads hears the end.
+fn no_console(t) {
+  if u64[t + TYPED] {
+    CloseHandle(u64[t + TYPED]);
+    CloseHandle(u64[t + SHOWN]);
+    u64[t + TYPED] = 0;
+  }
+}
+
+// Somebody inside has gone.
+fn leave_inside(t) {
+  let console = 0;
+  AcquireSRWLockExclusive(terminals);
+  u32[t + WITHIN] = u32[t + WITHIN] - 1;
+  if u32[t + WITHIN] == 0 {
+    console = u64[t + SHOWS];
+    u64[t + SHOWS] = 0;
+    no_console(t);
+  }
+  ReleaseSRWLockExclusive(terminals);
+  // What the programs wrote comes before the end. Some versions of Windows wait here until somebody has read it, others do not.
+  if console { close_console(t, console); }
+  forget_terminal(t);
+  return 0;
+}
+
+// The window has gone, and with it the console: every program behind it is told, and ends.
+fn leave_outside(t) {
+  AcquireSRWLockExclusive(terminals);
+  let console = u64[t + SHOWS];
+  u64[t + SHOWS] = 0;
+  u32[t + GONE] = 1;
+  no_console(t);
+  ReleaseSRWLockExclusive(terminals);
+  CloseHandle(u64[t + KEYS]);
+  if console { ClosePseudoConsole(console); }
+  forget_terminal(t);
+  return 0;
+}
+
+fn forget_terminal(t) {
+  AcquireSRWLockExclusive(terminals);
+  let left = u32[t + HOLDERS] - 1;
+  u32[t + HOLDERS] = left;
+  ReleaseSRWLockExclusive(terminals);
+  if left == 0 { free(t); }
+}
+
+// On a thread of its own, since this program may be the one that reads.
+fn close_console(t, console) {
+  let thread = CreateThread(0, 0x10000, &closes, console, 0x10000, 0);
+  if thread { CloseHandle(thread); } else { ClosePseudoConsole(console); }
+}
+
+fn closes(console) {
+  ClosePseudoConsole(console);
+  return 0;
+}
+
+// The terminal behind the number `input`, for the program `c`.
+fn terminal_of(c, input) {
+  if !TERMINALS { return -ENOTTY; }
+  let d = take(input);
+  if d == 0 { return -EBADF; }
+  let e = -ENOTTY;
+  if u32[d + KIND] == INSIDE {
+    let t = u64[d + TERMINAL_AT];
+    AcquireSRWLockExclusive(terminals);
+    begin_console(t);
+    // The window may be gone already.
+    e = -EIO;
+    if u64[t + SHOWS] {
+      u64[c + BEHIND] = t;
+      u32[t + HOLDERS] = u32[t + HOLDERS] + 1;
+      e = 0;
+    }
+    ReleaseSRWLockExclusive(terminals);
+  }
+  drop(d);
+  return e;
+}
+
+// Counts a program as inside until it ends. If there is no thread for that, the terminal ends with its window.
+fn watch(t, process) {
+  AcquireSRWLockExclusive(terminals);
+  u32[t + WITHIN] = u32[t + WITHIN] + 1;
+  u32[t + HOLDERS] = u32[t + HOLDERS] + 1;
+  ReleaseSRWLockExclusive(terminals);
+  let who = allocate(16);
+  if who == 0 { return 0; }
+  u64[who] = t;
+  if !DuplicateHandle(GetCurrentProcess(), process, GetCurrentProcess(), who + 8, 0, 0, 2) {
+    free(who);
+    return 0;
+  }
+  let thread = CreateThread(0, 0x10000, &waits_for, who, 0x10000, 0);
+  if thread { CloseHandle(thread); }
+}
+
+fn waits_for(who) {
+  let t = u64[who];
+  WaitForSingleObject(u64[who + 8], FOREVER);
+  CloseHandle(u64[who + 8]);
+  free(who);
+  leave_inside(t);
+  return 0;
+}
+
+fn terminal_size(t, to, set) {
+  let e = 0;
+  AcquireSRWLockExclusive(terminals);
+  if set {
+    let rows = least(u16[to], 0x7FFF);
+    let columns = least(u16[to + 2], 0x7FFF);
+    if rows == 0 || columns == 0 { e = -EINVAL; } else if u64[t + SHOWS] {
+      if ResizePseudoConsole(u64[t + SHOWS], rows << 16 | columns) { e = -EINVAL; }
+    }
+    if e == 0 {
+      u16[t + WIDE] = rows;
+      u16[t + WIDE + 2] = columns;
+    }
+  } else { u64[to] = u64[t + WIDE]; }
+  ReleaseSRWLockExclusive(terminals);
+  return e;
+}
+
+// ---------------------------------------------------------------------------------------
+// Locks of files
+//
+// `LockFileEx` has the two kinds of locks that `fcntl` has, and they are on the bytes that are named, so they work with those of other programs, such as SQLite. An open
+// file keeps a list of what it has, since four things differ:
+//
+// - A lock is given back with the bytes with which it was taken. A `read` lock is split here; a `write` lock would be lost for a moment, so that is `ENOSYS`.
+// - Nobody gets a `write` lock on bytes that have a lock already, also not the file that has it. So a `read` lock that shall become a
+//   `write` lock is given back first. If that fails, the file takes it again, and if somebody else was faster the lock is lost: `ENOLCK`.
+// - There is no question who has a lock. It is asked with an attempt to take it.
+// - Nobody else can read the bytes of a `write` lock, or write those of any.
+
+const ENOLCK = 37;
+const EOVERFLOW = 75;
+const MOST = 0x7FFFFFFFFFFFFFFF;
+
+state held[8];                    // the first of the locks of all files
+state locking[8];                 // the lock of the list
+
+// The offsets in one.
+const NEXT = 0;
+const OWNER = 8;                  // the description
+const FIRST = 16;
+const LAST = 24;
+const STRONG = 32;                // 1 for `write`
+const MARK = 36;
+
+const NEW = 1;                    // it is not certain yet
+const AWAY = 2;                   // it has been given back, and is taken again if a `write` lock cannot be had
+
+// The first and the last byte that `struct flock` means.
+fn bytes_of_lock(lock, range) {
+  if u16[lock + 2] || u32[lock + 24] { return -EINVAL; }
+  let first = u64[lock + 8];
+  let count = u64[lock + 16];
+  let last = MOST;
+  if first < 0 { return -EINVAL; }
+  if count > 0 {
+    last = first + count - 1;
+    if last < 0 { return -EOVERFLOW; }
+  }
+  if count < 0 {
+    last = first - 1;
+    first = first + count;
+    if first < 0 { return -EINVAL; }
+  }
+  u64[range] = first;
+  u64[range + 8] = last;
+  return 0;
+}
+
+fn sys_lock(number, command, lock) {
+  let d = take(number);
+  if d == 0 { return -EBADF; }
+  let range[16];
+  let kind = u16[lock];
+  let e = bytes_of_lock(lock, range);
+  let opened = u32[d + FLAGS] & 3;
+  if e == 0 && kind > 2 { e = -EINVAL; }
+  if u32[d + KIND] != FILE || kind == 0 && opened == WRITE_ONLY || kind == 1 && opened == 0 { e = -EBADF; }
+  if e == 0 {
+    AcquireSRWLockExclusive(locking);
+    e = change(d, kind, u64[range], u64[range + 8]);
+    ReleaseSRWLockExclusive(locking);
+  }
+  drop(d);
+  return e;
+}
+
+fn change(d, kind, first, last) {
+  let l = u64[held];
+  while l {
+    if kind != 1 && u32[l + STRONG] && meets(l, d, first, last) && !covered(l, first, last) { return -ENOSYS; }
+    l = u64[l + NEXT];
+  }
+  if kind == 0 {
+    // A file may have both kinds on a byte, and what it had is given back afterwards.
+    let e = add(d, first, last, 0);
+    if e < 0 { return e; }
+    give_back(d, first, last, e);
+    return 0;
+  }
+  let e = split(d, first, last);
+  if e { return e; }
+  if kind == 2 {
+    give_back(d, first, last, 0);
+    return 0;
+  }
+  let at = first;
+  while e == 0 {
+    // What the file has for itself stays as it is.
+    let own = 0;
+    let end = last;
+    l = u64[held];
+    while l {
+      if u32[l + STRONG] && meets(l, d, at, last) {
+        if u64[l + FIRST] <= at { own = l; } else { end = least(end, u64[l + FIRST] - 1); }
+      }
+      l = u64[l + NEXT];
+    }
+    if own { end = u64[own + LAST]; } else { e = strengthen(d, at, end); }
+    if end >= last { break; }
+    at = end + 1;
+  }
+  return settle(d, e);
+}
+
+fn meets(l, d, first, last) { return u64[l + OWNER] == d && u64[l + FIRST] <= last && first <= u64[l + LAST]; }
+
+fn covered(l, first, last) { return first <= u64[l + FIRST] && u64[l + LAST] <= last; }
+
+// Takes a lock and puts it into the list: its address, or an error.
+fn add(d, first, last, strong) {
+  let l = allocate(40);
+  if l == 0 { return -ENOMEM; }
+  let e = try_lock(d, first, last, strong);
+  if e {
+    free(l);
+    return e;
+  }
+  u64[l + NEXT] = u64[held];
+  u64[l + OWNER] = d;
+  u64[l + FIRST] = first;
+  u64[l + LAST] = last;
+  u32[l + STRONG] = strong;
+  u32[l + MARK] = 0;
+  u64[held] = l;
+  return l;
+}
+
+// Gives a lock back and takes it out of the list.
+fn take_out(l) {
+  if u32[l + MARK] != AWAY { unlock(u64[l + OWNER], u64[l + FIRST], u64[l + LAST]); }
+  let at = held;
+  while u64[at] != l { at = u64[at] + NEXT; }
+  u64[at] = u64[l + NEXT];
+  free(l);
+}
+
+// Gives back everything in the range but the lock `but`.
+fn give_back(d, first, last, but) {
+  let l = u64[held];
+  while l {
+    let next = u64[l + NEXT];
+    if l != but && meets(l, d, first, last) && covered(l, first, last) { take_out(l); }
+    l = next;
+  }
+}
+
+// Every `read` lock is inside of the range or outside afterwards. The parts are taken before the whole is given back.
+fn split(d, first, last) {
+  let l = u64[held];
+  while l {
+    let next = u64[l + NEXT];
+    if !u32[l + STRONG] && meets(l, d, first, last) && !covered(l, first, last) {
+      let parts[24];
+      clear(parts, 24);
+      let from = u64[l + FIRST];
+      let to = u64[l + LAST];
+      let e = 0;
+      if from < first {
+        e = add(d, from, first - 1, 0);
+        u64[parts] = e;
+        from = first;
+      }
+      if e >= 0 && to > last {
+        e = add(d, last + 1, to, 0);
+        u64[parts + 8] = e;
+        to = last;
+      }
+      if e >= 0 {
+        e = add(d, from, to, 0);
+        u64[parts + 16] = e;
+      }
+      if e < 0 {
+        let k = 0;
+        while k < 24 {
+          if u64[parts + k] > 0 { take_out(u64[parts + k]); }
+          k = k + 8;
+        }
+        return e;
+      }
+      take_out(l);
+    }
+    l = next;
+  }
+  return 0;
+}
+
+// A `write` lock on bytes on which the file has none, and may have `read` locks.
+fn strengthen(d, first, last) {
+  let l = u64[held];
+  while l {
+    if meets(l, d, first, last) {
+      unlock(d, u64[l + FIRST], u64[l + LAST]);
+      u32[l + MARK] = AWAY;
+    }
+    l = u64[l + NEXT];
+  }
+  let new = add(d, first, last, 1);
+  if new < 0 { return new; }
+  u32[new + MARK] = NEW;
+  return 0;
+}
+
+// Keeps what `strengthen` did if there was no error, or puts everything back.
+fn settle(d, e) {
+  let l = u64[held];
+  while l {
+    let next = u64[l + NEXT];
+    if u64[l + OWNER] == d && u32[l + MARK] == AWAY {
+      if e == 0 || try_lock(d, u64[l + FIRST], u64[l + LAST], 0) {
+        take_out(l);
+        if e { e = -ENOLCK; }
+      } else {
+        u32[l + MARK] = 0;
+      }
+    }
+    l = next;
+  }
+  l = u64[held];
+  while l {
+    let next = u64[l + NEXT];
+    if u64[l + OWNER] == d && u32[l + MARK] == NEW {
+      if e { take_out(l); } else { u32[l + MARK] = 0; }
+    }
+    l = next;
+  }
+  return e;
+}
+
+fn try_lock(d, first, last, strong) {
+  let place[32];
+  clear(place, 32);
+  u64[place + 16] = first;
+  let count = last - first + 1;
+  // It does not wait.
+  if LockFileEx(u64[d + HANDLE], 1 | strong << 1, 0, count & 0xFFFFFFFF, count >> 32, place) { return 0; }
+  if GetLastError() == 33 { return -EAGAIN; }
+  return failure();
+}
+
+// Of two locks of a file on the same bytes the `write` lock goes first.
+fn unlock(d, first, last) {
+  let place[32];
+  clear(place, 32);
+  u64[place + 16] = first;
+  let count = last - first + 1;
+  UnlockFileEx(u64[d + HANDLE], 0, count & 0xFFFFFFFF, count >> 32, place);
+}
+
+// Whether somebody else has a lock that would be in the way.
+fn sys_findlock(number, command, lock) {
+  let d = take(number);
+  if d == 0 { return -EBADF; }
+  let range[16];
+  let kind = u16[lock];
+  let e = bytes_of_lock(lock, range);
+  if e == 0 && kind > 1 { e = -EINVAL; }
+  if u32[d + KIND] != FILE { e = -EBADF; }
+  if e == 0 {
+    AcquireSRWLockExclusive(locking);
+    e = in_the_way(d, kind, u64[range], u64[range + 8]);
+    ReleaseSRWLockExclusive(locking);
+  }
+  drop(d);
+  if e < 0 { return e; }
+  // Whose it is, and which bytes it has, nobody says.
+  if e == 0 { u16[lock] = 2; } else {
+    u16[lock] = e - 1;
+    u32[lock + 24] = -1;
+  }
+  return 0;
+}
+
+// 0 if there is none, 1 for a `read` lock and 2 for a `write` lock. Where the file has a `write` lock nobody else has any.
+fn in_the_way(d, kind, first, last) {
+  let at = first;
+  while 1 {
+    let own = 0;
+    let end = last;
+    let l = u64[held];
+    while l {
+      if meets(l, d, at, last) {
+        if u32[l + STRONG] {
+          if u64[l + FIRST] <= at { own = l; } else { end = least(end, u64[l + FIRST] - 1); }
+        } else if kind {
+          // Its own lock would be in the way.
+          return -ENOSYS;
+        }
+      }
+      l = u64[l + NEXT];
+    }
+    if own { end = u64[own + LAST]; } else {
+      let strong = 0;
+      while strong <= kind {
+        let e = try_lock(d, at, end, strong);
+        if e == -EAGAIN { return 2 - strong; }
+        if e { return e; }
+        unlock(d, at, end);
+        strong = strong + 1;
+      }
+    }
+    if end >= last { return 0; }
+    at = end + 1;
+  }
+}
+
+// Of a description that nobody uses any more. Windows would give them back some time after the file is closed.
+fn forget_locks(d) {
+  AcquireSRWLockExclusive(locking);
+  let l = u64[held];
+  while l {
+    let next = u64[l + NEXT];
+    if u64[l + OWNER] == d { take_out(l); }
+    l = next;
+  }
+  ReleaseSRWLockExclusive(locking);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2605,10 +4107,11 @@ fn set_option(d, level, name, value, size) {
   return 0;
 }
 
-// A pipe is a connection of this process with itself, since `select` knows only sockets, and one waits for a pipe
-// together with others.
+// A pipe of the system, which another program can have. One that never waits is for this program alone (a token of `std/task.vow`): it is a
+// connection of this process with itself, since `select` knows only sockets, and one waits for it together with others.
 fn sys_pipe(to, flags) {
   if flags & ~(NONBLOCK | 0x80000) { return -EINVAL; }
+  if flags & NONBLOCK == 0 { return pipe_for_programs(to); }
   let a[16];
   let mine[16];
   let other[16];
@@ -2653,6 +4156,25 @@ fn sys_pipe(to, flags) {
     if reads > 0 { sys_close(reads); }
     if writes > 0 { sys_close(writes); }
     return -EMFILE;
+  }
+  u32[to] = reads;
+  u32[to + 4] = writes;
+  return 0;
+}
+
+fn pipe_for_programs(to) {
+  let ends[16];
+  // As much as a pipe has on Linux.
+  if !CreatePipe(ends, ends + 8, 0, 0x10000) { return failure(); }
+  let reads = number_for(u64[ends], PIPE, 0, 0, 0);
+  if reads < 0 {
+    CloseHandle(u64[ends + 8]);
+    return reads;
+  }
+  let writes = number_for(u64[ends + 8], PIPE, WRITE_ONLY, 0, 0);
+  if writes < 0 {
+    sys_close(reads);
+    return writes;
   }
   u32[to] = reads;
   u32[to + 4] = writes;
@@ -2740,26 +4262,13 @@ fn was_typed(handle) {
       let event = events + EVENT * k;
       let c = u16[event + 14];
       found = u16[event] == KEY && u32[event + 4] && (c == 13 || c && !lines);
+      // A character that was typed by its number comes when Alt is let go.
+      if u16[event] == KEY && u16[event + 10] == 18 && c && !lines { found = 1; }
       k = k + 1;
     }
   }
   free(events);
   return found;
-}
-
-// The size of a terminal and how it reads: not done for the console of Windows yet, and an error for anything else on every system. The two are told
-// apart, so that a program does not ask for a secret where it would be seen.
-fn sys_screen(number, to, set) { return no_terminal(number); }
-
-fn sys_hold(number, mode, text, size, to) { return no_terminal(number); }
-
-fn no_terminal(number) {
-  let d = take(number);
-  if d == 0 { return -EBADF; }
-  let kind = u32[d + KIND];
-  drop(d);
-  if kind == CONSOLE { return -ENOSYS; }
-  return -ENOTTY;
 }
 
 // What is so for something that is no socket.
@@ -2771,7 +4280,7 @@ fn look_at(d, asked) {
     if u64[typed_at] != u64[typed_end] || was_typed(handle) { return asked & (IN | OUT); }
     return asked & OUT;
   }
-  if kind == PIPE && asked & IN {
+  if (kind == PIPE || kind == OUTSIDE) && asked & IN {
     let ready = in_pipe(handle);
     if ready == -1 { return asked & OUT | OVER; }
     if ready == 0 { return asked & OUT; }

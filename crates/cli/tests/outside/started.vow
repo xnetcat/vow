@@ -1,0 +1,432 @@
+// Programs that start others on Windows. The first argument says what to do, and the second, where there is one, is a program to start: this one
+// again, or a batch file. The names of the parts that such a child does begin with `my`.
+import "std/env.vow";
+import "std/process.vow";
+import "std/task.vow";
+import "std/time.vow";
+
+proc show(o: process.Output) {
+  match o {
+    ok(end, out, errors) => {
+      print_line($"{end} [{text.trim(out)}] [{text.trim(errors)}]");
+      Str.drop(out);
+      Str.drop(errors)
+    },
+    error(code) => print_line($"error {code}"),
+  }
+}
+
+fn code(r: io.Done) -> i64 {
+  match r {
+    ok => 0,
+    error(code) => code,
+  }
+}
+
+proc again(ref exe: Str, what: Str) -> process.Command {
+  process.arg(process.arg(process.command(Str.clone(exe)), what), Str.clone(exe))
+}
+
+proc one(ref exe: Str, a: Str) { show(process.output(process.arg(again(exe, "myargs"), a))) }
+
+proc batch(ref exe: Str, a: Str) {
+  show(process.output(process.arg(process.arg(process.command(Str.clone(exe)), a), "end")))
+}
+
+// Each argument is the name of a file, and an order for `cmd` must not get through with any of them.
+proc odd(l: text.List) {
+  loop (l: text.List = l) -> Unit {
+    match l {
+      nil => break(Unit.unit),
+      cons(path, rest) => {
+        batch(path, "\"&echo wrong&\"");
+        batch(path, "x&echo wrong");
+        Str.drop(path);
+        continue(rest)
+      },
+    }
+  }
+}
+
+// `cmd` ends with any number of 32 bits, and Vow with one up to 255.
+proc by_cmd(n: i64) {
+  let c = process.arg(process.arg(process.command("cmd"), "/d"), "/c");
+  print_line(process.run(process.arg(c, $"exit {n}")))
+}
+
+proc ended(ref exe: Str, n: i64) {
+  print_line(process.run(process.arg(again(exe, "myend"), $"{n}")))
+}
+
+proc several(ref exe: Str) {
+  one(exe, "plain");
+  one(exe, "");
+  one(exe, "a b\tc");
+  one(exe, "\"");
+  one(exe, "a\\");
+  one(exe, "a b\\");
+  one(exe, "a b\\\\");
+  one(exe, "\\\\\"\\\"x y\\");
+  one(exe, "a\nb");
+  one(exe, "%PATH% ^&|<>()! * ? 'x'");
+  one(exe, "ü😀");
+  // Half of a character, which a name on Windows can have.
+  one(exe, "\xed\xa0\x80");
+  one(exe, "\xff");
+  one(exe, "a\0b")
+}
+
+proc batches(ref exe: Str) {
+  batch(exe, "plain");
+  batch(exe, "");
+  batch(exe, "a b");
+  batch(exe, "a&echo x");
+  batch(exe, "a|b>c<d^e(f)!g!,h;i=j");
+  batch(exe, "C:\\dir\\");
+  batch(exe, "ü");
+  // These would be orders.
+  batch(exe, "\"&echo x&\"");
+  batch(exe, "%PATH%");
+  batch(exe, "a\nb");
+  batch(exe, "a\rb");
+  batch(exe, "a b\\")
+}
+
+proc ends(ref exe: Str) {
+  ended(exe, 0);
+  ended(exe, 3);
+  by_cmd(3010);
+  by_cmd(16777215);
+  by_cmd(16777216);
+  by_cmd(-1);
+  print_line(process.run(again(exe, "myfault")));
+  print_line(process.run(process.command("no-such-program-anywhere")));
+  print_line(process.run(process.command("C:/no/such/program")));
+  print_line(process.run(process.command("C:/")));
+  print_line(process.run(process.command("C:/Windows/win.ini")));
+  print_line(process.run(process.command("")));
+  print_line(process.run(process.command("cmd\0b")));
+  print_line(process.run(process.dir(again(exe, "myargs"), "C:/no/such/directory")));
+  print_line(process.run(process.dir(again(exe, "myargs"), "C:/Windows/win.ini")));
+  print_line(process.run(process.env(again(exe, "myargs"), "a=b", "c")))
+}
+
+proc variables(ref exe: Str) {
+  let c = process.arg(again(exe, "myenv"), "VOW_A");
+  show(process.output(process.env(process.env(c, "VOW_A", "old"), "Vow_A", "new ü")));
+  show(process.output(process.arg(again(exe, "myenv"), "VOW_SET")));
+  show(process.output(process.without_env(process.arg(again(exe, "myenv"), "VOW_SET"), "vow_set")));
+  // What the program has, and not what this one has besides.
+  show(process.output(process.clear_env(process.env(again(exe, "myenvs"), "ONLY", "this one"))));
+  show(process.output(process.dir(again(exe, "mydir"), "C:/Windows")));
+  // Found in `PATH`, with the ending that it has.
+  show(process.output(process.arg(process.command("vow_tool"), "x")))
+}
+
+proc much(ref exe: Str) {
+  let s = for i in 0..200000 with s: Str = "" { Str.concat(s, "0123456789") };
+  match process.feed(again(exe, "mycopy"), Str.clone(s)) {
+    ok(end, out, errors) => {
+      print_line($"{end} {Str.eq(out, s)} {Str.eq(errors, s)}");
+      Str.drop(out);
+      Str.drop(errors)
+    },
+    error(code) => print_line(code),
+  }
+  // One that does not read what it gets.
+  match process.feed(process.arg(again(exe, "myend"), "0"), Str.clone(s)) {
+    ok(end, out, errors) => {
+      print_line(end);
+      Str.drop(out);
+      Str.drop(errors)
+    },
+    error(code) => print_line(code),
+  }
+  let v = vec.push(vec.new(process.Command), process.arg(again(exe, "mywrite"), Str.clone(s)));
+  Str.drop(s);
+  show(process.pipeline(v));
+  let v = vec.push(vec.new(process.Command), process.arg(again(exe, "myargs"), "through three"));
+  let v = vec.push(vec.push(v, again(exe, "mypass")), again(exe, "mypass"));
+  show(process.pipeline(v))
+}
+
+proc stops(ref exe: Str) {
+  let begin = time.monotonic();
+  match process.start(again(exe, "mysleep")) {
+    ok(c) => print_line(process.stop(c, 5000000000)),
+    error(code) => print_line(code),
+  }
+  let s = task.new_for(300000000);
+  match process.start(process.pipes(again(exe, "mysleep"))) {
+    ok(c) => match process.wait_until(c, s) {
+      ended(end) => print_line(end),
+      running(c) => {
+        print_line("still runs");
+        print_line(code(process.signal(c, 0)));
+        print_line(code(process.signal(c, process.halt())));
+        print_line(process.stop(c, 1000000000))
+      },
+    },
+    error(code) => print_line(code),
+  }
+  task.drop(s);
+  // A whole group: the second program has the pipe, too, so its end shows that both are gone.
+  match process.start(process.group(process.output_to(again(exe, "mytree"), process.Stream.pipe))) {
+    ok(c) => {
+      let child(pid, input, output, errors) = c;
+      time.sleep(1000000000);
+      let c = process.Child.child(pid, input, option.Owned.none(), errors);
+      print_line(code(process.signal_group(c, 0)));
+      print_line(code(process.signal_group(c, process.kill())));
+      let rest = process.all_of(output);
+      print_line($"{process.wait(c)} [{rest}]");
+      Str.drop(rest);
+      print_line(code(process.send(pid, 0)))
+    },
+    error(code) => print_line(code),
+  }
+  // One that can be asked. It says when it listens.
+  match process.start(process.group(process.pipes(process.arg(again(exe, "mylisten"), "x")))) {
+    ok(c) => {
+      let child(pid, input, output, errors) = c;
+      match output {
+        none => print_line(
+          process.wait(process.Child.child(pid, input, option.Owned.none(), errors))
+        ),
+        some(h) => {
+          match io.read_once(h, Bytes.new(8, 0), 0, 1) {
+            ok(b, n) => Bytes.drop(b),
+            error(b, code) => Bytes.drop(b),
+          }
+          let c = process.Child.child(pid, input, option.Owned.none(), errors);
+          print_line(code(process.signal_group(c, process.interrupt())));
+          let rest = process.all_of(option.Owned.some(h));
+          print_line($"{process.wait(c)} {text.trim(rest)}");
+          Str.drop(rest)
+        },
+      }
+    },
+    error(code) => print_line(code),
+  }
+  match process.start(process.session(process.pipes(again(exe, "mysleep")))) {
+    ok(c) => {
+      print_line(code(process.signal_group(c, process.terminate())));
+      print_line(process.wait(c))
+    },
+    error(code) => print_line(code),
+  }
+  print_line(time.monotonic() - begin < 20000000000);
+  print_line(code(process.send(process.id(), 0)));
+  print_line(code(process.send(process.id() + 1, 0)));
+  print_line(code(process.send(2147483644, 0)));
+  print_line(code(process.send(4294967295, 0)))
+}
+
+// What a child has of this program: not the pipe of another one, whose end would not come, and not the file.
+proc files(ref exe: Str, ref file: Str) {
+  match process.start(
+    process.input(process.output_to(again(exe, "mypass"), process.Stream.pipe), process.Stream.pipe)
+  ) {
+    ok(a) => match process.start(again(exe, "mysleep")) {
+      ok(b) => {
+        let a = process.close_input(a);
+        print_line(process.wait(a));
+        process.stop(b, 1);
+      },
+      error(code) => {
+        print_line(code);
+        process.wait(a);
+      },
+    },
+    error(code) => print_line(code),
+  }
+  match fs.append(file) {
+    ok(h) => {
+      match process.share(h) {
+        ok(other) => {
+          print_line(
+            process.run(
+              process.output_to(
+                process.arg(again(exe, "mywrite"), " second"), process.Stream.file(h)
+              ),
+            ),
+          );
+          io.write_all(other, " third");
+          io.close(other);
+        },
+        error(code) => {
+          print_line(code);
+          io.close(h);
+        },
+      }
+    },
+    error(code) => print_line(code),
+  }
+}
+
+proc many(ref exe: Str) {
+  let n = for i in 0..200 with n: i64 = 0 {
+    match process.output(process.arg(again(exe, "myargs"), "x")) {
+      ok(end, out, errors) => {
+        let r = if process.is_fine(end) && out == "[x]\n" { n + 1 } else { n };
+        Str.drop(out);
+        Str.drop(errors);
+        r
+      },
+      error(code) => n,
+    }
+  };
+  // More than there are places for programs and for files.
+  let failed = for i in 0..9000 with n: i64 = 0 {
+    if process.run(process.pipes(process.command("C:/no/such"))) == process.End.error(2) {
+      n + 1
+    } else {
+      n
+    }
+  };
+  print_line($"{n} {failed}")
+}
+
+// Until the stack is full.
+proc deep(n: i64) -> i64 {
+  let x = deep(n + 1);
+  i64.xor(x + n, 5)
+}
+
+proc my(ref what: Str, ref exe: Str, args: text.List) {
+  match what {
+    "myargs" => loop (l: text.List = args) -> Unit {
+      match l {
+        nil => break(Unit.unit),
+        cons(a, rest) => {
+          print_line($"[{a}]");
+          Str.drop(a);
+          continue(rest)
+        },
+      }
+    },
+    "myenv" => {
+      let name = text.join(args, " ");
+      text.drop_list(args);
+      match env.var(name) {
+        value(s) => {
+          print_line(s);
+          Str.drop(s)
+        },
+        missing => print_line("missing"),
+        error(code) => print_line(code),
+      }
+      Str.drop(name)
+    },
+    "myend" => {
+      let s = text.join(args, " ");
+      text.drop_list(args);
+      let n = option.or(text.parse_i64(s), 99);
+      Str.drop(s);
+      process.end(n)
+    },
+    "mywrite" => {
+      let s = text.join(args, " ");
+      text.drop_list(args);
+      io.print_str(s);
+      Str.drop(s)
+    },
+    _ => {
+      text.drop_list(args);
+      match what {
+        "myenvs" => {
+          let path = "/proc/self/environ";
+          match env.strings(path) {
+            ok(l) => {
+              let s = text.join(l, ";");
+              text.drop_list(l);
+              print_line(s);
+              Str.drop(s)
+            },
+            error(code) => print_line(code),
+          }
+          Str.drop(path)
+        },
+        "mydir" => match fs.current_dir() {
+          ok(s) => {
+            print_line(s);
+            Str.drop(s)
+          },
+          error(code) => print_line(code),
+        },
+        "mycopy" => match io.read_stdin() {
+          ok(s) => {
+            io.print_str(s);
+            io.eprint_str(s);
+            Str.drop(s)
+          },
+          error(code) => print_line(code),
+        },
+        "mypass" => match io.read_stdin() {
+          ok(s) => {
+            io.print_str(s);
+            Str.drop(s)
+          },
+          error(code) => print_line(code),
+        },
+        "myfault" => print_line(deep(0)),
+        "mysleep" => {
+          time.sleep(60000000000);
+        },
+        "mytree" => print_line(process.run(again(exe, "mysleep"))),
+        "mylisten" => {
+          let s = task.new();
+          print_line(code(task.on_signals(s)));
+          print_line(if task.sleep(s, 60000000000) { "slept" } else { "asked" });
+          task.drop(s)
+        },
+        _ => print_line("what?"),
+      }
+    },
+  }
+}
+
+proc act(what: Str, exe: Str, args: text.List) {
+  if text.starts_with(what, "my") {
+    my(what, exe, args)
+  } else if what == "odd" {
+    odd(args)
+  } else {
+    match what {
+      "several" => several(exe),
+      "batches" => batches(exe),
+      "ends" => ends(exe),
+      "variables" => variables(exe),
+      "much" => much(exe),
+      "stops" => stops(exe),
+      "many" => many(exe),
+      "files" => {
+        let file = "file.txt";
+        files(exe, file);
+        Str.drop(file)
+      },
+      _ => print_line("what?"),
+    }
+    text.drop_list(args)
+  }
+  Str.drop(what);
+  Str.drop(exe)
+}
+
+// The first argument says what to do, the second is the path of this program.
+proc main() -> i64 {
+  match env.args() {
+    ok(l) => match l {
+      cons(what, rest) => match rest {
+        cons(exe, args) => act(what, exe, args),
+        nil => {
+          Str.drop(what);
+          print_line("which program?")
+        },
+      },
+      nil => print_line("what?"),
+    },
+    error(code) => print_line(code),
+  }
+  0
+}
