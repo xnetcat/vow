@@ -358,7 +358,7 @@ impl<'c, 'g> Closure<'c, 'g> {
     }
 
     fn constructor(&self, name: &Name, args: usize) -> Option<(Name, usize)> {
-        let Kind::Ctor { data, bare, params, fields } = &self.ck.ev.g.get(name)?.kind else { return None };
+        let Kind::Ctor { data, bare, params, fields, .. } = &self.ck.ev.g.get(name)?.kind else { return None };
         let i = self.data(data)?.ctors.iter().position(|c| c.name == *bare)?;
         (args == params + fields).then(|| (data.clone(), i))
     }

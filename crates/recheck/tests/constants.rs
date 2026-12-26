@@ -137,3 +137,79 @@ fn t16() -> T {{ t4(t12()) }}
     order.reverse();
     assert_eq!(said(&start, &order), expected);
 }
+
+/// `src` behind the builtins: the time that each checker takes for all of it. Both accept it.
+fn times(src: &str) -> [Duration; 2] {
+    let src = src.to_string();
+    vow_kernel::with_big_stack(move || {
+        let (mut globals, mut kernel, mut second) = (Globals::with_builtins(), Env::new(), Rechecker::new());
+        let mut took = [Duration::ZERO; 2];
+        for (file, src) in [common::std_sources().swap_remove(0).0, src].into_iter().enumerate() {
+            let options = ParseOptions { allow_builtin: file == 0, visible: None };
+            for d in parse_file(&mut globals, file as u32, &src, &options).unwrap_or_else(|e| panic!("{e:?}")) {
+                let begun = Instant::now();
+                let d = kernel.check_decl(&d).unwrap_or_else(|e| panic!("first: {}: {}", d.name(), e[0].message));
+                took[0] += begun.elapsed();
+                let begun = Instant::now();
+                second.add(&d).unwrap_or_else(|e| panic!("second: {}: {}", d.name(), e[0].message));
+                took[1] += begun.elapsed();
+            }
+        }
+        took
+    })
+}
+
+/// To find a variable takes about as long whether it is the innermost one or one of three thousand further out.
+#[test]
+fn a_function_with_many_variables() {
+    let lets: String = (1..3000).map(|i| format!("let a{i} = a0 + {i}; ")).collect();
+    let claims: String = (0..3)
+        .map(|i| format!("fn claim{i}() -> Eq(i64, run(twice(twice(twice(twice(twice(t4(T.leaf)))))), {i}), 512) {{ refl(i64, 512) }}\n"))
+        .collect();
+    let [first, second] = times(&format!(
+        "{TREES}fn step(a0: i64) -> i64 {{ {lets}1 + a0 - a0 }}
+fn run(t: T, x: i64) -> i64 {{ match t {{ leaf => step(x), two(a, b) => run(b, x) + run(a, x) }} }}
+{claims}"
+    ));
+    // The second one took 14 times as long as the first one when it walked from one variable to the next.
+    assert!(second < 4 * first + Duration::from_secs(2), "{first:?}, {second:?}");
+}
+
+/// The arm for the last of three thousand constructors is found as soon as the one for the first, by both checkers.
+#[test]
+fn a_match_with_many_arms() {
+    let of = |f: &dyn Fn(usize) -> String| (0..3000).map(f).collect::<Vec<_>>().join(", ");
+    let (ctors, arms) = (of(&|i| format!("e{i}")), of(&|i| format!("e{i} => {i}")));
+    let run = |k: usize| {
+        let sum = 65536 * (k + 1);
+        times(&format!(
+            "{TREES}type E {{ {ctors} }}
+fn val(e: E) -> i64 {{ match e {{ {arms} }} }}
+fn run(t: T, e: E) -> i64 {{ match t {{ leaf => val(e) + 1, two(a, b) => run(b, e) + run(a, e) }} }}
+fn claim() -> Eq(i64, run(t4(t12()), E.e{k}), {sum}) {{ refl(i64, {sum}) }}
+fn again() -> Eq(i64, run(t4(t12()), E.e{k}) + 1, {sum} + 1) {{ refl(i64, {sum} + 1) }}"
+        ))
+    };
+    let (near, far) = (run(0), run(2999));
+    for (near, far) in near.into_iter().zip(far) {
+        assert!(far < 2 * near + Duration::from_millis(700), "{near:?}, {far:?}");
+    }
+}
+
+/// A partial call has all the arguments that it was given before, and so does each one that is made of it. That is paid.
+#[test]
+fn partial_calls_with_many_arguments() {
+    let src = |k: usize| {
+        let (params, given) = ((0..k).map(|i| format!("a{i}: i64")).collect::<Vec<_>>().join(", "), vec!["0"; k - 2].join(", "));
+        format!(
+            "{TREES}type F {{ one(g: i64 -> i64), two(a: F, b: F) }}
+fn f({params}) -> i64 {{ a0 }}
+fn all(t: T, g: i64 -> i64 -> i64) -> F {{ match t {{ leaf => F.one(g(0)), two(a, b) => F.two(all(a, g), all(b, g)) }} }}
+fn first(f: F) -> i64 {{ match f {{ one(g) => g(1), two(a, b) => first(a) + first(b) }} }}
+fn claim() -> Eq(i64, first(all(t4(t12()), f({given}))), 0) {{ refl(i64, 0) }}"
+        )
+    };
+    assert_eq!(said(&src(60), &[])["claim"], "ok");
+    // It took 2.9 GB.
+    assert!(said(&src(3000), &[])["claim"].starts_with("first: E2038"));
+}

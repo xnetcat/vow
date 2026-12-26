@@ -53,7 +53,8 @@ pub(crate) enum Kind {
     /// `carried`: see `structural::carried`.
     Data { params: usize, carried: Rc<[bool]> },
     /// A constructor of `data`, with its bare name and its data type's parameter count.
-    Ctor { data: Name, bare: Name, params: usize, fields: usize },
+    /// `at`: its place in the type.
+    Ctor { data: Name, bare: Name, at: usize, params: usize, fields: usize },
     /// A total function. `body` is `None` while the body is being checked or when it
     /// failed to check: then the function never unfolds. `rec_arg` is the structurally
     /// decreasing parameter of a recursive function.
@@ -132,7 +133,9 @@ pub(crate) struct Constant {
     pub value: V,
     pub steps: u64,
     pub depth: u32,
+    /// How many constructors, numbers and strings it has, 0 if it is not to be kept, and how many parts with the types that are in it.
     pub parts: u32,
+    pub all: u32,
 }
 
 /// Values of functions without parameters, so that the next declaration need not compute them. It pays the same steps and levels as one
@@ -257,7 +260,7 @@ impl Globals {
 
     /// Keeps the value of `name`, if all that are kept have at most `most` parts then.
     pub fn keep(&self, name: &Name, c: &Constant, most: u32) {
-        let parts = self.constants.parts.get() + c.parts;
+        let parts = self.constants.parts.get() + c.all;
         if parts <= most && self.constants.known.borrow_mut().insert(name.clone(), c.clone()).is_none() {
             self.constants.parts.set(parts);
         }
