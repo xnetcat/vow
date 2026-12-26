@@ -67,7 +67,8 @@ Also trusted:
 - **Who has the key can write entries**: make a program "check", and choose what `vow run` runs. That is every program that runs as you, which could also change your sources
   and `vow` itself.
 - **On a computer with other users**, `vow` uses the cache and each directory in it only if it belongs to you, is no link, and nobody else can write to it. Otherwise
-  it says so and does that part of the work again. It does not look at the directories above. Who can write to one of those can put another cache there while `vow` runs,
+  it says so and does that part of the work again. Of a `.vow-cache` and the directories in it that it uses, it takes the right to write from others first: version 0.1.0 made them with the
+  rights of all new directories. What others put there before lacks your key and is not used. It does not look at the directories above. Who can write to one of those can put another cache there while `vow` runs,
   and other sources, too.
 - **In CI and in containers** the home is often new for each job. The key is new then, too, and a cache from an earlier job is not used. `VOW_CACHE_KEY` can hold a key
   instead: any text of 32 characters or more, such as `openssl rand -hex 32` prints. Jobs that share a `$VOW_CACHE_DIR` find what the others wrote if they have the same

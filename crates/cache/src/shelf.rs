@@ -1,8 +1,10 @@
 //! Directories of a cache, whom they belong to, and how large they may become.
 //!
 //! What is in a cache is believed, so nothing of it counts when others can write to it or to one of its directories:
-//! [`open`] makes them for the user alone, and refuses what others could have written to. Between that and the last use of
-//! an entry they are found by their names. So whoever can rename the cache itself has to be trusted: who can write to the
+//! [`open`] makes them for the user alone, and refuses what others can write to. Vow 0.1.0 made `.vow-cache` with the rights that all
+//! new directories get, on many systems the group's too. Of a directory with this name others lose the right to write.
+//! What they could put there before is no danger: it lacks the code that is described below, as does what came with a cloned
+//! repository. Between that and the last use of an entry the directories are found by their names. So whoever can rename the cache itself has to be trusted: who can write to the
 //! directory it is in, which for most is that of the program, or to one above.
 //!
 //! A [`Shelf`] is such a directory with one file per key: a mark that names the kind of entry, the key, the contents
@@ -38,9 +40,12 @@ const ENTRY: &[u8] = b"VOW";
 /// What the names of the directories of a cache start with, now and in other versions. A number follows.
 const KINDS: [&str; 7] = ["v", "tests-", "last-", "runs-", "units-", "said-", "code-"];
 
+/// The name of a cache that nobody chose, so that nothing else is in it.
+pub const USUAL: &str = ".vow-cache";
+
 /// The directory `name` in the cache `cache`, and the key that its entries are written with. Both directories are made for their user
-/// alone if they are not there. An error, which says what it is about, when others can write to one of them, when it is another
-/// user's or a link, or when there is no key. Then nothing is made in the cache.
+/// alone if they are not there, and closed to others if the cache has the [`USUAL`] name. An error, which says what it is about, when others can write
+/// to one of them, when it is another user's or a link, or when there is no key. Then nothing is made in the cache.
 pub fn open(cache: &Path, name: &str) -> io::Result<(PathBuf, Key)> {
     debug_assert!(is_ours(name), "{name}: nobody would remove old entries");
     // Without a `/` at the end, which would follow a link.
@@ -49,9 +54,29 @@ pub fn open(cache: &Path, name: &str) -> io::Result<(PathBuf, Key)> {
     fs::create_dir_all(above).map_err(|e| at(above, &e))?;
     let key = Key::mine(above)?;
     let dir = cache.join(name);
-    private(&cache)?;
-    private(&dir)?;
+    for d in [&cache, &dir] {
+        #[cfg(unix)]
+        if cache.ends_with(USUAL) {
+            close(d);
+        }
+        private(d)?;
+    }
     Ok((dir, key))
+}
+
+/// Takes the right to write to the directory `dir` from others, if it is there, no link and this user's. [`private`] looks whether that worked.
+#[cfg(unix)]
+fn close(dir: &Path) {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    if !fs::symlink_metadata(dir).is_ok_and(|found| found.is_dir()) {
+        return;
+    }
+    // By the open directory and not by its name, which others could give to a link meanwhile.
+    let Ok(open) = File::options().read(true).custom_flags(CAREFUL).open(dir) else { return };
+    let Ok(found) = open.metadata() else { return };
+    if found.is_dir() && found.uid() == user() && found.mode() & 0o022 != 0 {
+        let _ = open.set_permissions(fs::Permissions::from_mode(found.mode() & 0o7777 & !0o022));
+    }
 }
 
 fn at(dir: &Path, e: &io::Error) -> io::Error {
@@ -411,6 +436,44 @@ mod tests {
         if user() != 0 {
             assert!(private(Path::new("/usr")).is_err());
         }
+    }
+
+    /// As Vow 0.1.0 left it where new directories are open to the group.
+    #[cfg(unix)]
+    #[test]
+    fn a_cache_with_the_usual_name_is_closed_to_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = Dir::new("usual");
+        let set = |p: &Path, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).expect("chmod");
+        let mode = |p: &Path| fs::metadata(p).expect("there").permissions().mode() & 0o7777;
+        let cache = d.0.join(USUAL);
+        let (old, kind) = (cache.join("v1"), cache.join("runs-1"));
+        [&cache, &old, &kind].iter().for_each(|p| fs::create_dir(p).expect("mkdir"));
+        let open = |p: &Path| Shelf::open(p, "runs-1", b"VOWTRY01");
+        for (before, after) in [(0o775, 0o755), (0o777, 0o755), (0o1777, 0o1755), (0o770, 0o750), (0o700, 0o700)] {
+            [&cache, &old, &kind].iter().for_each(|p| set(p, before));
+            let shelf = open(&cache).expect("opens");
+            assert_eq!([&cache, &kind].map(|p| mode(p)), [after; 2], "{before:o}");
+            // Of what this version does not use nothing is changed.
+            assert_eq!(mode(&old), before);
+            assert!(shelf.put(&[7; 32], b"some") && shelf.get(&[7; 32]).is_some());
+        }
+        set(&cache, 0o755);
+        // What a link leads to is not touched, neither by the name of the cache nor by that of a directory in it.
+        let other = d.0.join("other");
+        fs::create_dir(&other).expect("mkdir");
+        set(&other, 0o775);
+        fs::remove_dir_all(&kind).expect("rm");
+        std::os::unix::fs::symlink(&other, &kind).expect("link");
+        assert!(open(&cache).is_err());
+        let linked = d.0.join("linked").join(USUAL);
+        fs::create_dir(linked.parent().expect("above")).expect("mkdir");
+        std::os::unix::fs::symlink(&other, &linked).expect("link");
+        assert!(open(&linked).is_err());
+        assert_eq!(mode(&other), 0o775);
+        // Somebody chose another name, and may share what is there.
+        assert!(open(&other).is_err());
+        assert_eq!(mode(&other), 0o775);
     }
 
     /// Entries of every kind count, those of other versions too.

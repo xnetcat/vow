@@ -399,7 +399,7 @@ impl DeclChecker for vow_cache::CachedEnv {
 pub const CACHE_DIR_VAR: &str = "VOW_CACHE_DIR";
 /// The cache directory used when [`CACHE_DIR_VAR`] is unset, relative to the working
 /// directory.
-pub const DEFAULT_CACHE_DIR: &str = ".vow-cache";
+pub const DEFAULT_CACHE_DIR: &str = vow_cache::USUAL;
 
 /// The checker to use. Every declaration the kernel accepts is re-verified by the
 /// independent second checker (`vow-recheck`) unless `recheck` is false; a declaration
