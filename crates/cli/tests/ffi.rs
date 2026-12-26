@@ -1,5 +1,7 @@
 //! Programs that call C (docs/FFI.md). The C side, `ffi/lib.c`, is compiled by the C compiler of the system, so that its
 //! convention is the one that counts, and the programs run with the shared library that it makes.
+// Not on Windows, where a program cannot call C yet.
+#![cfg(unix)]
 
 mod common;
 use common::*;
@@ -580,6 +582,27 @@ proc main() { t.call_text(again); }";
     assert!(out.stderr.contains("stack overflow"), "{}", out.stderr);
 }
 
+/// C keeps a proc and calls it from a function that does not mention it: `again` calls itself, and nothing in it says so.
+#[test]
+fn attack_a_circle_through_c_does_not_end() {
+    let program = |word: &str| {
+        format!(
+            "extern \"C\" proc t.keep(f: proc(n: c.long) -> Unit) = \"test\" \"keep\";
+extern \"C\" proc t.fire(n: c.long) = \"test\" \"fire\";
+proc again(n: i64) -> Unit {word} {{ if n < 0 {{ print_line(\"never\") }} else {{ t.fire(n) }} }}
+proc main() {{ t.keep(again); again(1); }}"
+        )
+    };
+    for word in ["ends", "ends by n", "forever"] {
+        Project::with_library(&program(word)).refused("E2702", "a function of C, which may call back");
+    }
+    let p = Project::with_library(&program(""));
+    let out = p.vow(&["check", "--ends"]);
+    assert!(out.stdout.contains("0 of 2 procs end") && out.stdout.contains("a function of C"), "{}{}", out.stdout, out.stderr);
+    let out = p.run();
+    assert!(out.status != Some(0) && out.stderr.contains("stack overflow"), "{}", out.stderr);
+}
+
 /// `fib` alone has a bound. Nobody knows what C takes, so nothing that reaches a call of C has one: not a recursion with a measure,
 /// not what C calls back, and not `main`, whose stack stays the usual one.
 #[test]
@@ -726,6 +749,19 @@ proc main() { go(3); }";
     Project::with_library(src).refused("E4045", "a variable from outside");
 }
 
+/// C knows nothing of borrowing: a proc that it calls gives a value that nobody else has, or none.
+#[test]
+fn c_gets_no_part_of_what_it_lends() {
+    let start = "type Held : Own { held(s: Str) }
+extern \"C\" proc t.pick(ghost T: Own, d: c.data(T), f: proc(ref d: c.data(T)) -> c.data(T)) = \"test\" \"pick\";
+proc same(ref d: Held) -> ref Held { d }
+proc main() { t.pick(Held.held(Str.clone(\"a\")), ";
+    let refused = |f: &str, code: &str, says: &str| Project::with_library(&format!("{start}{f}); }}")).refused(code, says);
+    refused("same", "E2050", "`same`");
+    refused("proc(ref d: Held) => same(d)", "E2050", "");
+    refused("proc(ref d: Held) => d", "E2505", "`d`");
+}
+
 /// What C keeps for a program is one word.
 #[test]
 fn a_value_that_c_passes_on_is_one_word() {
@@ -743,8 +779,34 @@ fn other_targets() {
     let build = |target: &str| p.vow(&["build", "--target", target, "-o", s(&p.0.path("other"))]);
     let out = build("wasm");
     assert!(out.status == Some(1) && out.stderr.contains("error[E3900]"), "{}", out.stderr);
+    let out = build("windows-x86_64");
+    assert!(out.status == Some(1) && out.stderr.contains("error[E4070]"), "{}", out.stderr);
     for target in ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64"] {
         let out = build(target);
         assert_eq!(out.status, Some(0), "{target}: {}", out.stderr);
     }
+}
+
+/// What C holds back is written once: a process that could not become the other program ends without it.
+#[test]
+fn a_program_that_does_not_start_writes_nothing_of_c() {
+    let src = r#"
+import "std/process.vow";
+extern "C" proc t.puts(ref s: c.string) -> c.int = "c" "puts";
+// `process.run` needs threads, which a program that calls C does not have on Linux.
+proc start(c: process.Command) {
+  match process.start(c) {
+    ok(child) => print_line(process.reap(process.drop_ends(child))),
+    error(code) => print_line(code),
+  }
+}
+proc main() -> i64 {
+  t.puts("held back");
+  start(process.command("/none"));
+  start(process.dir(process.command("/bin/sh"), "/none"));
+  0
+}
+"#;
+    // C writes at the end, after all that Vow writes.
+    Project::new("ffi\n", src).gives(Some(0), "2\n2\nheld back\n", "");
 }

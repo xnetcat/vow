@@ -24,6 +24,7 @@ mod build;
 mod check;
 mod closure;
 pub mod codes;
+mod ends;
 mod globals;
 mod hash;
 mod hidden;
@@ -50,13 +51,14 @@ mod uses;
 mod value;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use vow_core::builtins::*;
+use vow_core::later::Later;
 use vow_core::{
-    AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, Mult, Name, Param, RecDecl, Sort, Span, Term, TermRef,
-    TypeConstDecl,
+    AxiomDecl, CtorDecl, DataDecl, Decl, Diag, Ends, ExternDecl, FnDecl, FnKind, Link, Mult, Name, Param, RecDecl, Sort, Span, Term,
+    TermRef, TypeConstDecl,
 };
 
 use check::{level, Checker, Ctx, Mode, Pos, RecInfo};
@@ -69,6 +71,7 @@ use value::{vglobal, vvar, Budget, Ev, Val, STEP_LIMIT, V};
 
 pub use auto::facts as arith_facts;
 pub use bound::Depth;
+pub use ends::Endless;
 pub use hash::{decl_hash, deps, sha256, KERNEL_VERSION};
 pub use look::{Look, Shown, Variable};
 pub use passing::{passes_on, Passed};
@@ -80,7 +83,8 @@ pub use stack::with_big_stack;
 #[derive(Clone)]
 pub struct Env {
     globals: Globals,
-    axioms: Vec<Name>,
+    /// Each with the number of axioms that [`Env::assume_later`] had given when it was declared.
+    axioms: Vec<(usize, Name)>,
     /// Names the kernel declared itself: the `f.unfold` lemma of each `decreases` function.
     derived: HashSet<Name>,
     tainted: bool,
@@ -224,9 +228,29 @@ impl vow_linear::Signatures for Sigs<'_> {
         d.ctors.iter().find(|c| c.name == *bare)?.fields.get(index).cloned()
     }
 
-    fn projection(&self, global: &str) -> bool {
-        let ck = Checker::with_budget(&self.env.globals, false, self.env.budget.clone());
-        ck.projection(global).is_some()
+    fn lends(&self, global: &str) -> Option<Vec<u32>> {
+        if *self.current.name == *global {
+            return self.current.lends.clone();
+        }
+        match self.env.globals.get(global)?.decl.as_deref()? {
+            Decl::Fn(f) if *f.name == *global => {
+                if f.constant {
+                    Some(Vec::new())
+                } else {
+                    f.lends.clone()
+                }
+            }
+            Decl::Extern(e) => e.lends.clone(),
+            _ => None,
+        }
+    }
+
+    fn built(&self, global: &str) -> Option<vow_linear::Built> {
+        let g = self.env.globals.get(global)?;
+        let (Kind::Ctor { bare, .. }, Some(Decl::Data(d))) = (&g.kind, g.decl.as_deref()) else { return None };
+        let c = d.ctors.iter().find(|c| c.name == *bare)?;
+        let inside = c.fields.iter().any(|f| f.mult != Mult::Ghost && term_util::mentions_global(&f.ty, &d.name));
+        Some(if inside { vow_linear::Built::InBlocks } else { vow_linear::Built::InPlace })
     }
 
     fn runs(&self, global: &str) -> Option<FnKind> {
@@ -269,12 +293,14 @@ struct Attempt {
     again: bool,
     /// Finds out how deep the recursion goes, in a body that checked before (`bound.rs`).
     deep: Option<Rc<bound::Deep>>,
+    /// The members of the group of the function that have a measure, with the number of their parameters.
+    group: Vec<(Name, usize, TermRef)>,
     budget: Rc<Budget>,
 }
 
 impl Attempt {
     fn new(budget: Rc<Budget>) -> Attempt {
-        Attempt { by: None, quiet: false, again: false, deep: None, budget }
+        Attempt { by: None, quiet: false, again: false, deep: None, group: Vec::new(), budget }
     }
 }
 
@@ -287,10 +313,10 @@ pub struct Binding {
 }
 
 impl Env {
-    /// An environment containing the builtins of LANGUAGE.md section 5.2.
-    pub fn new() -> Env {
-        let mut env = Env {
-            globals: HashMap::new(),
+    /// An environment that has not even the builtins.
+    fn empty() -> Env {
+        Env {
+            globals: Globals::default(),
             axioms: Vec::new(),
             derived: HashSet::new(),
             tainted: false,
@@ -298,7 +324,12 @@ impl Env {
             watch: None,
             finds: None,
             ownership: None,
-        };
+        }
+    }
+
+    /// An environment containing the builtins of LANGUAGE.md section 5.2.
+    pub fn new() -> Env {
+        let mut env = Env::empty();
         let i64g = Global { ty: Rc::new(Val::Type(0)), kind: Kind::Opaque, decl: None, checked: true };
         env.globals.insert(I64.into(), i64g);
         // `proc : (T: Own) -> Type(0)`, about which nothing else is known.
@@ -353,7 +384,7 @@ impl Env {
         }
         let print = pi(Mult::Many, "x", i64t(), global(UNIT));
         let ty = Ev::new(&env.globals).eval(&[], &print);
-        let g = Global { ty, kind: Kind::Proc { arity: 1 }, decl: None, checked: true };
+        let g = Global { ty, kind: Kind::Proc { arity: 1, group: None }, decl: None, checked: true };
         env.globals.insert(IO_PRINT_I64.into(), g);
         env.tainted = false;
         env
@@ -385,7 +416,7 @@ impl Env {
         let r = if deepest > stack::MAX_NESTING {
             let msg = format!("terms nested {deepest} deep; the kernel supports {}", stack::MAX_NESTING);
             Err(vec![Diag::new(E_TOO_DEEP, decl.span(), msg)])
-        } else if self.globals.contains_key(&**decl.name()) {
+        } else if self.globals.contains_key(decl.name()) {
             Err(vec![redeclared(decl.name(), decl.span())])
         } else {
             match decl {
@@ -407,6 +438,21 @@ impl Env {
         r
     }
 
+    /// Puts what is kept of `checked`, which [`Env::check_decl`] accepted, at `at`: each position in it is that one then. Nothing else
+    /// changes.
+    pub fn place(&mut self, checked: &Decl, at: Span) {
+        // The constructors of a type share its declaration.
+        let mut moved: Option<(Rc<Decl>, Rc<Decl>)> = None;
+        for n in vow_core::later::brings(checked) {
+            let Some(decl) = self.globals.get_mut(&n).and_then(|g| g.decl.as_mut()) else { continue };
+            let new = match &moved {
+                Some((old, new)) if Rc::ptr_eq(old, decl) => new.clone(),
+                _ => Rc::new(vow_core::place::at(decl, at)),
+            };
+            moved = Some((std::mem::replace(decl, new.clone()), new));
+        }
+    }
+
     /// **Trusted.** Registers `elaborated`, a declaration as returned by a successful
     /// [`Env::check_decl`], without type-checking it: its argument is believed. Afterwards
     /// `decl`, `is_checked`, `rec_arg`, `axioms`, `global_type` and later checks behave as
@@ -417,6 +463,12 @@ impl Env {
     /// an environment where every dependency had the same meaning (see `vow-cache`).
     pub fn assume_decl(&mut self, elaborated: &Decl) -> Result<(), Diag> {
         stack::on_big_stack(|| assume::assume_decl(self, elaborated))
+    }
+
+    /// **Trusted.** Takes the declarations of `from` as checked before all others, as [`Env::assume_decl`] does, but
+    /// each only when it is first asked for. For an environment that has none yet.
+    pub fn assume_later(&mut self, from: Rc<dyn Later>) {
+        self.globals.after(from);
     }
 
     /// Whether any declaration failed to check.
@@ -442,7 +494,7 @@ impl Env {
     /// Whether `name` is a builtin or a declaration that checked completely. A name
     /// registered only by its signature after a failure is not.
     pub fn is_checked(&self, name: &str) -> bool {
-        self.globals.get(name).is_some_and(|g| g.checked)
+        self.globals.is_checked(name)
     }
 
     /// For a recursive `fn`, the index of its structurally decreasing parameter.
@@ -456,7 +508,12 @@ impl Env {
     /// Names of the axioms declared so far. Builtin and extern declarations and derived
     /// lemmas are not axioms.
     pub fn axioms(&self) -> Vec<Name> {
-        self.axioms.clone()
+        let before = self.globals.before().map(|b| b.axioms()).unwrap_or_default();
+        vow_core::later::in_order(&before, &self.axioms)
+    }
+
+    fn has_axiom(&mut self, name: &Name) {
+        self.axioms.push((self.globals.before().map_or(0, |b| b.axioms().len()), name.clone()));
     }
 
     /// Whether `name` was declared by the kernel itself rather than by a declaration: the
@@ -464,18 +521,36 @@ impl Env {
     /// the well-founded recursion the kernel checked, not assumed.
     pub fn is_derived(&self, name: &str) -> bool {
         self.derived.contains(name)
+            || self.globals.before().is_some_and(|b| {
+                let of = name.strip_suffix(UNFOLD_SUFFIX).filter(|_| b.place(name).is_some());
+                of.and_then(|f| self.decl(f)).is_some_and(|d| matches!(d, Decl::Fn(f) if f.has_unfold() && *f.name != *name))
+            })
     }
 
     /// Every declaration that checked completely, once each (not once per constructor or
     /// derived lemma), sorted by name. Read only: lowering uses it to find `export`s and
     /// `extern`s that `main` does not reach.
     pub fn decls(&self) -> Vec<&Decl> {
+        self.with_before(|b| b.names())
+    }
+
+    /// Those of [`Env::decls`] that the host sees, `extern` and `export`: the interface of a program.
+    pub fn linked(&self) -> Vec<&Decl> {
+        let mut out = self.with_before(|b| b.linked());
+        out.retain(|d| matches!(d, Decl::Extern(_)) || matches!(d, Decl::Fn(f) if f.export));
+        out
+    }
+
+    /// Every declaration that was checked here, and those that `names` lists of the ones before.
+    fn with_before(&self, names: fn(&dyn Later) -> Vec<&Name>) -> Vec<&Decl> {
         let mut out: Vec<&Decl> = self
             .globals
             .iter()
             .filter(|(name, g)| g.checked && g.decl.as_ref().is_some_and(|d| **d.name() == ***name))
             .filter_map(|(_, g)| g.decl.as_deref())
             .collect();
+        let before = self.globals.before().map(names).unwrap_or_default();
+        out.extend(before.into_iter().filter_map(|n| self.decl(n)));
         out.sort_by(|a, b| a.name().cmp(b.name()));
         out
     }
@@ -485,7 +560,7 @@ impl Env {
     fn param_mults(&self, name: &str) -> Option<Vec<Mult>> {
         let g = self.globals.get(name)?;
         let of = |ps: &[Param]| ps.iter().map(|p| p.mult).collect::<Vec<_>>();
-        if self.derived.contains(name) {
+        if self.is_derived(name) {
             return match g.decl.as_deref() {
                 Some(Decl::Fn(f)) => Some(vec![Mult::Ghost; f.params.len()]),
                 _ => None,
@@ -508,7 +583,7 @@ impl Env {
                 }
                 Some(out)
             }
-            (Kind::Fn { arity, .. } | Kind::Proc { arity }, None) => pi_mults(&Ev::new(&self.globals), &g.ty, *arity),
+            (Kind::Fn { arity, .. } | Kind::Proc { arity, .. }, None) => pi_mults(&Ev::new(&self.globals), &g.ty, *arity),
             (Kind::Builtin(op), _) => pi_mults(&Ev::new(&self.globals), &g.ty, op.arity()),
             _ => None,
         }
@@ -604,7 +679,7 @@ impl Env {
         self.within_budget(a.span)?;
         let g = Global { ty, kind: Kind::Axiom, decl: Some(Rc::new(elab.clone())), checked: true };
         self.globals.insert(a.name.clone(), g);
-        self.axioms.push(a.name.clone());
+        self.has_axiom(&a.name);
         Ok(elab)
     }
 
@@ -636,8 +711,9 @@ impl Env {
         }
         let ty = ck.ev.eval(&[], &pis(&params, false, ret.clone()));
         let retv = ck.eval(&ctx, &ret);
+        ck.lent_result(&ctx, (&f.lends, &params, f.export), &retv, f.ret.span().to(f.span))?;
         let kind = match f.kind {
-            FnKind::Proc => Kind::Proc { arity },
+            FnKind::Proc => Kind::Proc { arity, group: None },
             FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None },
         };
         self.within_budget(f.span)?;
@@ -661,6 +737,7 @@ impl Env {
     fn check_body(&self, open: Open, how: Attempt) -> Result<FnDecl, Vec<Diag>> {
         let Open { sig: f, ctx, ret } = open;
         let shown = self.watch.as_ref().map(|w| w.passed.borrow().len());
+        let group = how.group.clone();
         let (body, taken) = self.check_body_with(&f, ctx.clone(), &ret, None, how)?;
         if taken.is_empty() {
             return Ok(FnDecl { body, ..f });
@@ -676,7 +753,7 @@ impl Env {
         }
         // What was left out is the same as before and noted already.
         let budget = Budget::watching(STEP_LIMIT, None, None);
-        let checked = self.check_body_with(&f, ctx, &ret, Some(alive), Attempt::new(budget.clone()));
+        let checked = self.check_body_with(&f, ctx, &ret, Some(alive), Attempt { group, ..Attempt::new(budget.clone()) });
         if budget.spent() {
             return Err(gave_up(&budget, f.span));
         }
@@ -712,12 +789,19 @@ impl Env {
         ck.states = !is_proc && matches!(**ret, Val::Eq(..));
         ck.passing.known = alive;
         ck.passing.shown = self.watch.as_ref().map(|_| Vec::new());
-        ck.rec =
-            f.decreases.clone().map(|measure| Rc::new(RecInfo { name: f.name.clone(), arity: f.params.len(), measure, deep: how.deep }));
+        ck.rec = f
+            .decreases
+            .clone()
+            .map(|measure| Rc::new(RecInfo { name: f.name.clone(), arity: f.params.len(), measure, deep: how.deep, others: how.group }));
         // A lemma with a measure may use itself where that decreases.
         let by = how.by.or_else(|| f.decreases.clone().filter(|_| matches!(**ret, Val::Eq(..))).map(By::Measure));
         ck.induction = by.map(|by| Rc::new(Induction { name: f.name.clone(), arity: f.params.len(), by }));
-        let pos = if is_proc { Pos::Stmt } else { Pos::Other };
+        let pos = match (is_proc, f.lends.is_some()) {
+            (true, false) => Pos::Stmt,
+            (true, true) => Pos::LendStmt,
+            (false, true) => Pos::Place,
+            (false, false) => Pos::Other,
+        };
         let body = ck.check(&mut ctx, &f.body, ret, Mode::Runtime, pos);
         if let (Some(w), Some(shown)) = (&self.watch, ck.passing.shown.take()) {
             w.passed.borrow_mut().extend(shown);
@@ -841,18 +925,16 @@ impl Env {
     fn check_fn(&mut self, f: &FnDecl) -> Result<Decl, Vec<Diag>> {
         let arity = f.params.len();
         let is_proc = f.kind == FnKind::Proc;
-        if f.decreases.is_some() && is_proc {
-            return Err(vec![Diag::new(E_DECREASES, f.span, "only a fn may have a `decreases` measure")]);
-        }
-        let lemma = f.decreases.as_ref().map(|_| unfold_name(&f.name));
-        if let Some(l) = lemma.as_ref().filter(|l| self.globals.contains_key(&***l)) {
+        let lemma = f.has_unfold().then(|| unfold_name(&f.name));
+        if let Some(l) = lemma.as_ref().filter(|l| self.globals.contains_key(l)) {
             return Err(vec![redeclared(l, f.span)]);
         }
         let signed = self.check_signature(f)?;
         let open = self.register(signed);
         let (elab, rec_arg) = self.check_proof(&open)?;
-        let lemma = elab.decreases.as_ref().map(|_| unfold_name(&f.name));
+        let lemma = elab.has_unfold().then(|| unfold_name(&f.name));
         self.check_ownership(&elab)?;
+        let elab = self.settled(elab, &ends::Group::default())?;
         let rc = Rc::new(Decl::Fn(elab.clone()));
         self.within_budget(f.span)?;
         if let Some(lemma) = lemma {
@@ -882,6 +964,32 @@ impl Env {
         Ok(Decl::Fn(elab))
     }
 
+    /// `f`, a function that checked, with what is known about its end (LANGUAGE.md 5.12). `group` is that of `f`, or empty.
+    fn settled(&self, f: FnDecl, group: &ends::Group) -> Result<FnDecl, Vec<Diag>> {
+        if f.kind == FnKind::Total {
+            return Ok(f);
+        }
+        match ends::settle(&f, ends::endless(&self.globals, &f, group)) {
+            Ok(ends) => Ok(FnDecl { ends, ..f }),
+            Err(place) => {
+                let said = if f.ends == Ends::Forever { "goes on only in loops that say `forever`" } else { "ends" };
+                let d = Diag::new(E_ENDS, place.span, format!("cannot show that `{}` {said}: it {}", f.name, place.what));
+                Err(vec![if place.hint.is_empty() { d } else { d.note(place.hint) }])
+            }
+        }
+    }
+
+    /// The places in the proc `name`, which checked, that may go on for ever, in their order; none if it ends.
+    pub fn endless(&self, name: &str) -> Vec<Endless> {
+        let Some(Decl::Fn(f)) = self.decl(name).filter(|d| d.fns().any(|f| f.kind == FnKind::Proc)) else { return Vec::new() };
+        let alone = ends::Group::default();
+        let group = match self.globals.get(name).map(|g| &g.kind) {
+            Some(Kind::Proc { group: Some(group), .. }) => group,
+            _ => &alone,
+        };
+        ends::endless(&self.globals, f, group)
+    }
+
     /// `rec { .. }` (LANGUAGE.md 5.9): procs whose bodies may call every member of the group.
     ///
     /// Sound for the reason a proc may call itself. A proc never unfolds and no type, proof or
@@ -903,10 +1011,7 @@ impl Env {
                 let msg = format!("`{}` in a `rec` group is no proc: only procs may call each other", f.name);
                 return Err(vec![Diag::new(E_REC_MEMBER, f.span, msg)]);
             }
-            if f.decreases.is_some() {
-                return Err(vec![Diag::new(E_DECREASES, f.span, "only a fn may have a `decreases` measure")]);
-            }
-            if !names.insert(&f.name) || self.globals.contains_key(&*f.name) {
+            if !names.insert(&f.name) || self.globals.contains_key(&f.name) {
                 return Err(vec![redeclared(&f.name, f.span)]);
             }
         }
@@ -922,10 +1027,16 @@ impl Env {
         if !complete {
             return Err(once(diags));
         }
+        let measured = open.iter().filter_map(|o| Some((o.sig.name.clone(), o.sig.params.len(), o.sig.decreases.clone()?)));
+        let measured: Vec<(Name, usize, TermRef)> = measured.collect();
+        let mut group = ends::Group::new(&r.members().collect::<Vec<_>>());
         let mut members = Vec::new();
         for o in open {
             let checked = self.on_own_budget(o.sig.span, |env| {
-                let elab = env.check_body(o, Attempt::new(env.budget.clone()))?;
+                // Only a call that can come back needs a smaller measure.
+                let circle = group.circle(&o.sig.name);
+                let others = measured.iter().filter(|(n, ..)| *n != o.sig.name && circle.contains(n)).cloned().collect();
+                let elab = env.check_body(o, Attempt { group: others, ..Attempt::new(env.budget.clone()) })?;
                 env.check_ownership(&elab)?;
                 Ok(elab)
             });
@@ -934,11 +1045,27 @@ impl Env {
                 Err(ds) => diags.extend(ds),
             }
         }
+        // The circles were read from the bodies as they were written. Elaborating adds no call.
+        if diags.is_empty() && !ends::Group::new(&members.iter().collect::<Vec<_>>()).within(&group) {
+            return Err(vec![Diag::new(E_INTERNAL, r.span, "a member calls another one that it did not call before")]);
+        }
+        for i in group.order() {
+            let Some(f) = members.iter_mut().find(|f| group.is(i, &f.name)) else { continue };
+            match self.settled(f.clone(), &group) {
+                Ok(done) => {
+                    group.settled(&done.name, done.ends);
+                    *f = done;
+                }
+                Err(ds) => diags.extend(ds),
+            }
+        }
         if !diags.is_empty() {
             return Err(once(diags));
         }
+        let group = Rc::new(group);
         for elab in &members {
             if let Some(g) = self.globals.get_mut(&elab.name) {
+                g.kind = Kind::Proc { arity: elab.params.len(), group: Some(group.clone()) };
                 g.decl = Some(Rc::new(Decl::Fn(elab.clone())));
                 g.checked = true;
             }
@@ -968,12 +1095,14 @@ impl Env {
             return Err(ck.diags);
         }
         let ty = ck.ev.eval(&[], &pis(&params, false, ret.clone()));
+        let retv = ck.eval(&ctx, &ret);
+        ck.lent_result(&ctx, (&e.lends, &params, e.link != Link::Builtin), &retv, e.ret.span())?;
         let arity = params.len();
         // Neither kind ever unfolds: a total one is a `fn` without a body. `Ev::unfold` computes the
         // length of a string literal.
         let kind = match e.kind {
             FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None },
-            FnKind::Proc => Kind::Proc { arity },
+            FnKind::Proc => Kind::Proc { arity, group: None },
         };
         let elab = Decl::Extern(ExternDecl { params, ret, ..e.clone() });
         self.within_budget(e.span)?;

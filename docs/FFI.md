@@ -277,6 +277,8 @@ A `const` in the `where` has its value there. The tables and texts of a library 
   called in place of the other.
 - A program without an `export` is `E4050`.
 - A parameter whose name is a word or a macro in C or C++ has another one in the header (`linux_` for `linux`), and the comment says so.
+- No function gives C a part of what it was lent: an `export` with the result `-> ref T` is `E2550`, because C would not know how long it may use
+  it. Give a copy (`Str.clone`). The same holds for a proc that C calls (`E2050`) and for the result of an `extern "C" proc` (`E2550`).
 - A function with `T` takes the value: the pointer is not valid any more. One with `ref T` leaves it.
 
 ### What the caller has to make sure of

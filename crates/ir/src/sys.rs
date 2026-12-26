@@ -1,4 +1,5 @@
-//! The operations of the outside world: files, sockets, clocks, random bytes.
+//! The operations of the outside world: files, sockets, clocks, random bytes. And four that only use what a processor has for
+//! cryptography, since they take ranges of the memory in the same way.
 //!
 //! `PrimOp::Sys(op)` performs one of them. Its operands are `I64`, one per entry of the
 //! operation's [`Row::args`], and its result is an `I64`: what the operation yields, or
@@ -69,20 +70,89 @@ pub enum SysOp {
     Sigmask,
     /// `rt_sigtimedwait` without a limit: the number of a signal of the set that has come.
     Sigwait,
+    /// `ppoll` of many descriptors, without a set of signals. The second operand is the size of their entries in bytes, 8 for
+    /// each, where the system call has their number; the third is how long to wait, which may hold anything afterwards.
+    Watch,
     /// `madvise` with `MADV_DONTNEED`: nobody needs what is in these pages, which may hold anything afterwards and take
     /// no memory until they are written. The address and the number of bytes are multiples of 64 KiB.
     Discard,
+    /// `ftruncate`: the file has this many bytes afterwards; new ones are zeros.
+    Truncate,
+    /// `fcntl` with `F_OFD_SETLK`: takes, changes or gives back a lock on a range of bytes, which belongs to the open file.
+    Lock,
+    /// `fcntl` with `F_OFD_GETLK`: whether another open file has a lock that excludes this one. The kind becomes 2 if none has.
+    FindLock,
+    /// Starts another program. The first operand is the address of what [`SPAWN_WORDS`] describes, then its size, the files that
+    /// become the standard input, output and error of the program, and [`spawn`]. The result is the number of the process, or why
+    /// it could not be started.
+    Spawn,
+    /// `wait4`: the number of a process that ended, whose status is written, or 0 with the option `WNOHANG` when it has not.
+    Wait,
+    Kill,
+    Getpid,
+    /// The size of a terminal, a `struct winsize`: read when the last operand is 0, and set when it is 1.
+    Screen,
+    /// A new terminal: the numbers of the end that a program behind it holds, and of the terminal itself, 32 bits each.
+    Pty,
+    /// Changes how a terminal reads ([`hold`]) until `Release`, or until this program ends in whatever way. The operands: the
+    /// terminal, the mode, a text and its length, at most [`HOLD_TEXT`], that is written then to the last operand, a file. Both
+    /// files have numbers from 3 on. A process of its own waits for the end, so `SIGKILL` changes nothing about it. `EBUSY` when
+    /// a terminal is held already.
+    Hold,
+    /// Ends what `Hold` began, and returns when the terminal is as it was before. Without a `Hold` it does nothing.
+    Release,
     /// `getcwd`: the directory in which the program runs, with a zero byte behind it, and how many bytes that is.
     Getcwd,
     /// `readlink`: where a symbolic link leads, without a zero byte behind it.
     Readlink,
+    Fchmod,
+    /// A number that is -1 as 32 bits leaves the owner or the group as it is.
+    Fchown,
+    /// This and the three after it are no system calls but instructions of the processor; `crypt.rs` in the backend says what
+    /// they do. They come last: whatever is before them is a call of the system. Which of the others there are: a sum of bits.
+    Processor,
+    Cipher,
+    Multiply,
+    Digest,
 }
 
+/// The description of a program for [`SysOp::Spawn`], in words of 8 bytes: the number of words; the index `e` of the first one for
+/// the environment; the name of the file; the directory to start in, or 0; the arguments, then 0; from `e` on the environment,
+/// then 0. A text is given by its distance from the start and ends at a zero byte. An implementation checks that every text begins
+/// inside of the description, whose last byte is zero (`EINVAL`), and may write addresses into the words.
+pub const SPAWN_WORDS: i64 = 4;
+
+/// What the last operand of [`SysOp::Spawn`] asks for, added up.
+pub mod spawn {
+    /// The program begins a session.
+    pub const SESSION: i64 = 1;
+    /// It begins a group of processes.
+    pub const GROUP: i64 = 2;
+    /// Its standard input becomes the terminal of its session.
+    pub const TERMINAL: i64 = 4;
+}
+
+/// The modes of [`SysOp::Hold`].
+pub mod hold {
+    /// The terminal goes on reading as it does.
+    pub const SAME: i64 = 0;
+    /// Every byte comes at once and nothing has a meaning of its own (`cfmakeraw`).
+    pub const RAW: i64 = 1;
+    /// What is typed is not shown.
+    pub const SILENT: i64 = 2;
+}
+
+/// The longest text that [`SysOp::Hold`] takes.
+pub const HOLD_TEXT: i64 = 1024;
+
 /// What an operand is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SysArg {
     /// A number, passed as it is.
     Int,
+    /// A number of which the system reads 32 bits, with their sign. One that does not fit is the error `EINVAL`, and nothing
+    /// happens: 4294967295 is not the process -1, which means every one.
+    Short,
     /// A number that must be the literal given here. (0 where the call takes a pointer
     /// that may be null: the operand is never an address.)
     Is(i64),
@@ -98,7 +168,7 @@ pub enum SysArg {
 }
 
 /// How many bytes an operand's address stands for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Extent {
     Bytes(i64),
     /// As many as this operand, a number, says.
@@ -108,12 +178,12 @@ pub enum Extent {
 }
 
 /// One row of the table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Row {
     pub op: SysOp,
     /// The name of the system call.
     pub name: &'static str,
-    /// Its number on x86-64 Linux, which WebAssembly hosts get, too.
+    /// Its number on x86-64 Linux, which WebAssembly hosts get, too. From 1000 on: several calls, or one that has a row already.
     pub number: i64,
     pub args: &'static [SysArg],
     /// The operation cannot wait for anything outside the program and cannot observe what
@@ -148,13 +218,22 @@ pub const POLL_BYTES: i64 = 16;
 pub const NONBLOCK: i64 = 0x5421;
 /// The bytes of a set of signals.
 const SIGNALS: i64 = 8;
+/// Fifteen keys of 16 bytes, for the 14 rounds of AES with a key of 32 bytes.
+pub const ROUND_KEYS: i64 = 240;
 /// `MADV_DONTNEED`.
 pub const DISCARD: i64 = 4;
+/// `F_OFD_SETLK`.
+pub const SET_LOCK: i64 = 37;
+/// `F_OFD_GETLK`.
+pub const GET_LOCK: i64 = 36;
+/// `sizeof(struct flock)`: the kind (0 to read, 1 to write, 2 none) and where the range counts from, 16 bits each, 4 bytes of
+/// nothing, the first byte and the number of bytes of the range (0: up to the end), 64 bits each, and 8 bytes that have to be 0.
+pub const LOCK_BYTES: i64 = 32;
 /// The first number of a file that is not one of the three standard streams.
 pub const FIRST_HANDLE: i64 = 3;
 
 use Extent::{At, Bytes, Operand};
-use SysArg::{Int, Is, Reads, Text, Updates, Writes};
+use SysArg::{Int, Is, Reads, Short, Text, Updates, Writes};
 
 const fn row(op: SysOp, name: &'static str, number: i64, args: &'static [SysArg]) -> Row {
     Row { op, name, number, args, quiet: false }
@@ -200,9 +279,28 @@ pub const SYS_TABLE: &[Row] = &[
     quiet(SysOp::Nonblock, "ioctl", 16, &[Int, Is(NONBLOCK), Reads(Bytes(4))]),
     quiet(SysOp::Sigmask, "rt_sigprocmask", 14, &[Int, Reads(Bytes(SIGNALS)), Is(0), Is(SIGNALS)]),
     row(SysOp::Sigwait, "rt_sigtimedwait", 128, &[Reads(Bytes(SIGNALS)), Is(0), Is(0), Is(SIGNALS)]),
+    row(SysOp::Watch, "ppoll", 271, &[Updates(Operand(1)), Int, Updates(Bytes(TIMESPEC_BYTES)), Is(0), Is(0)]),
     quiet(SysOp::Discard, "madvise", 28, &[Writes(Operand(1)), Int, Is(DISCARD)]),
+    row(SysOp::Truncate, "ftruncate", 77, &[Int, Int]),
+    row(SysOp::Lock, "fcntl", 72, &[Int, Is(SET_LOCK), Reads(Bytes(LOCK_BYTES))]),
+    row(SysOp::FindLock, "fcntl", 72, &[Int, Is(GET_LOCK), Updates(Bytes(LOCK_BYTES))]),
+    row(SysOp::Spawn, "execve", 59, &[Updates(Operand(1)), Int, Int, Int, Int, Int]),
+    row(SysOp::Wait, "wait4", 61, &[Short, Writes(Bytes(4)), Short, Is(0)]),
+    row(SysOp::Kill, "kill", 62, &[Short, Short]),
+    quiet(SysOp::Getpid, "getpid", 39, &[]),
+    quiet(SysOp::Screen, "winsize", 1000, &[Int, Updates(Bytes(8)), Int]),
+    quiet(SysOp::Pty, "openpty", 1001, &[Writes(Bytes(8))]),
+    row(SysOp::Hold, "hold", 1002, &[Int, Int, Reads(Operand(3)), Int, Int]),
+    row(SysOp::Release, "release", 1003, &[]),
     quiet(SysOp::Getcwd, "getcwd", 79, &[Writes(Operand(1)), Int]),
     row(SysOp::Readlink, "readlink", 89, &[Text, Writes(Operand(2)), Int]),
+    row(SysOp::Fchmod, "fchmod", 91, &[Int, Int]),
+    row(SysOp::Fchown, "fchown", 93, &[Int, Int, Int]),
+    // The numbers are none that Linux has.
+    quiet(SysOp::Processor, "processor", 100_000, &[]),
+    quiet(SysOp::Cipher, "cipher", 100_001, &[Reads(Bytes(ROUND_KEYS)), Int, Reads(Bytes(16)), Updates(Operand(4)), Int]),
+    quiet(SysOp::Multiply, "multiply", 100_002, &[Updates(Bytes(16)), Reads(Bytes(128)), Reads(Operand(3)), Int]),
+    quiet(SysOp::Digest, "digest", 100_003, &[Updates(Bytes(32)), Reads(Operand(2)), Int]),
 ];
 
 impl SysOp {
@@ -217,12 +315,13 @@ mod tests {
 
     #[test]
     fn the_table_is_in_order_and_its_rows_make_sense() {
-        let mut numbers = std::collections::BTreeSet::new();
+        let mut numbers = std::collections::HashSet::new();
         for (i, r) in SYS_TABLE.iter().enumerate() {
             assert_eq!(r.op as usize, i, "{:?} is out of place", r.op);
             assert_eq!(r.op.row(), r);
             assert!(r.args.len() <= MAX_SYS_ARGS);
-            assert!(numbers.insert(r.number), "{} twice", r.number);
+            // `fcntl` is several operations, which its command tells apart.
+            assert!(numbers.insert((r.number, r.args.get(1).filter(|_| r.name == "fcntl"))), "{} twice", r.number);
             for a in r.args {
                 let (Reads(e) | Writes(e) | Updates(e)) = a else { continue };
                 match e {

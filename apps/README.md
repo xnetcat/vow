@@ -5,10 +5,22 @@ stands in its README.
 
 | Tool | Like | For |
 |---|---|---|
+| [`vawk`](vawk/README.md) | gawk | working on lines and their fields by a program |
+| [`vbat`](vbat/README.md) | bat, cat | showing files with line numbers, colours and marks for what git does not have yet |
+| [`vdiff`](vdiff/README.md) | GNU diff, patch | what two files or directories have different, and applying it |
+| [`vdu`](vdu/README.md) | GNU du | how much room files and directories take |
 | [`vfd`](vfd/README.md) | fd | finding files and directories by their names |
 | [`vgrep`](vgrep/README.md) | ripgrep | finding lines in directories full of files |
+| [`vhash`](vhash/README.md) | b3sum, sha256sum, cksum | checksums of files, and checking lists of them |
 | [`vjq`](vjq/README.md) | jq | picking, changing and printing values of JSON |
+| [`vloc`](vloc/README.md) | cloc | counting lines of code, comments and nothing by language |
+| [`vmd`](vmd/README.md) | glow, markdown-it | showing Markdown in a terminal, and as HTML |
+| [`vproto`](vproto/README.md) | protoc | Vow for the messages of Protocol Buffers files |
+| [`vps`](vps/README.md) | ps of procps-ng | what runs on a Linux machine |
+| [`vreplace`](vreplace/README.md) | sd | finding and replacing in files |
+| [`vsed`](vsed/README.md) | GNU sed | editing lines by a script |
 | [`vsort`](vsort/README.md) | GNU sort | sorting lines, also of files that are larger than the memory |
+| [`vtoml`](vtoml/README.md) | taplo, dasel | reading values of TOML, changing them with remarks and layout kept, and one layout for files |
 | [`vwc`](vwc/README.md) | GNU wc | counting lines, words, characters and bytes |
 
 ```sh
@@ -19,8 +31,12 @@ vow build apps/vgrep/main.vow -o vgrep                                          
 A program with one of these names that is there already and did not come from `install.sh` stays as it is, and `install.sh` says so;
 `--tools --force` replaces it.
 
-They are native programs for Linux and macOS, on x86-64 and ARM64, without libraries of the system. What a tool can reach is in its `vow.pkg`:
+They are native programs for Linux and macOS, on x86-64 and ARM64, without libraries of the system, and for Windows on x86-64. What a tool can reach is in its `vow.pkg`:
 `vgrep` has `allow read-files environment arguments clock threads input output`, so the compiler refuses a version of it that writes files or opens connections.
+
+On Windows texts are UTF-8 for `vawk` and `vsed`, unless `LC_ALL`, `LC_CTYPE` or `LANG` says something else. A file that is written again stays
+read-only if it was; other permissions Windows does not have. `vfd` and `vgrep` look for your settings in `HOME` and `XDG_CONFIG_HOME`, which are not
+set there by themselves.
 
 ## The parts of a tool
 
@@ -42,4 +58,5 @@ cargo test -p vow-cli --test apps vgrep            # the tests of one tool
 ci/package_tools.sh x86_64-unknown-linux-musl dist # the archive of a release with all of them
 ```
 
-A directory without a `main.vow` is a package that tools share: `walk` has directories, globs and `.gitignore`.
+A directory without a `main.vow` is a package that tools share: `walk` has directories, globs and `.gitignore`; `posix` has the regular expressions of
+POSIX with the longest match, options as GNU programs take them, and files that get a new text in one step.

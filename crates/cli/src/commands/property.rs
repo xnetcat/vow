@@ -6,9 +6,7 @@
 //! so a test that ends its process, or never ends, is made smaller like any other: the next request
 //! goes to a new process.
 
-use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::thread::JoinHandle;
@@ -171,11 +169,12 @@ impl<'a> Process<'a> {
         command.stdin(Stdio::null()).stdout(output()).stderr(output());
         // Its time is measured here, for each case.
         host::limit(&mut command, settings.memory, u64::from(u32::MAX));
-        host::give(&mut command, requests, answers);
+        let given = host::give(&mut command, requests, answers);
         let mut child = spawn(&mut command)?;
         // Closes the ends that are the child's.
         drop(command);
-        watch.started(child.id());
+        watch.started(&child);
+        given.arrive(&mut child)?;
         let (say, replies) = channel();
         std::thread::spawn(move || {
             let mut from = BufReader::new(from);
@@ -250,12 +249,12 @@ impl<'a> Process<'a> {
 impl Drop for Process<'_> {
     fn drop(&mut self) {
         self.stop(End::Lost);
-        self.watch.ended(self.child.id());
+        self.watch.ended(&self.child);
     }
 }
 
 fn ended(status: std::process::ExitStatus) -> End {
-    match (status.code(), status.signal()) {
+    match host::ended(status) {
         (Some(c), _) => End::Status(c),
         (None, Some(s)) => End::Signal(s),
         (None, None) => End::Lost,
@@ -511,25 +510,6 @@ fn replay(asking: &mut Asking, choices: &[u64], mut report: Report) -> Outcome {
         report.failed = Some(failed);
     }
     Outcome { failure, stdout, stderr, report }
-}
-
-/// Holds the numbers 3 to 5 in this process, so that no file has them that a child process still needs
-/// when it gets its own ([`host::give`], [`host::Program`]).
-pub struct Numbers(#[allow(dead_code)] Vec<File>);
-
-impl Numbers {
-    pub fn hold() -> std::io::Result<Numbers> {
-        use std::os::fd::AsRawFd;
-        let mut held = Vec::new();
-        loop {
-            let f = File::open("/dev/null")?;
-            let last = f.as_raw_fd() >= vow_lower::WHICH as i32;
-            held.push(f);
-            if last {
-                return Ok(Numbers(held));
-            }
-        }
-    }
 }
 
 #[cfg(test)]

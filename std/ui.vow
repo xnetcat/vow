@@ -137,6 +137,30 @@ fn ui.stored(ghost S: Own, ghost M: Type, s: ui.Step(S, M), key: Str, ok: M, fai
   ui.start_effect(s, 6, 0, "", key, "", "", ui.answers(ok, failed))
 }
 
+// A connection to a server that sends messages in both directions (WebSocket): `url` is an address of this site such as
+// "/chat", or a whole one. `heard` comes with each text of the server, `closed` once at the end, or when no connection is
+// made: its text says why, and `number` is the code of RFC 6455, 7.4 (1000 when all is well, 1006 when the connection was lost).
+fn ui.socket(
+  ghost S: Own, ghost M: Type, s: ui.Step(S, M), name: Str, url: Str, heard: M, closed: M
+) -> ui.Step(S, M) {
+  ui.start_effect(s, 8, 0, name, url, "", "", ui.answers(heard, closed))
+}
+
+// Sends `text` over the connection with this name. What is sent before the connection is made waits for it; when there is none with this
+// name, nothing is sent.
+fn ui.send(ghost S: Own, ghost M: Type, s: ui.Step(S, M), name: Str, text: Str) -> ui.Step(S, M) {
+  ui.start_effect(s, 9, 0, name, text, "", "", option.Option.none())
+}
+
+// Events that a server sends under `url` (`std/sse.vow`): `heard` comes with the data of each that is called `event`, which is "message" for
+// those without a name. The browser connects again by itself when the connection is lost; `closed` comes when it gives up.
+fn ui.events(
+  ghost S: Own, ghost M: Type, s: ui.Step(S, M), name: Str, url: Str, event: Str, heard: M,
+  closed: M
+) -> ui.Step(S, M) {
+  ui.start_effect(s, 8, 1, name, url, event, "", ui.answers(heard, closed))
+}
+
 // Ends the effect with this name: no message comes from it any more.
 fn ui.cancel(ghost S: Own, ghost M: Type, s: ui.Step(S, M), name: Str) -> ui.Step(S, M) {
   ui.start_effect(s, 7, 0, name, "", "", "", option.Option.none())
@@ -912,6 +936,20 @@ fn ui.free_effect(ghost M: Type, e: ui.Effect(M)) -> Unit {
   }
 }
 
+// The number of the effect with this name, or 0.
+proc ui.number_of(ghost M: Type, ref v: vec.Vec(ui.Pending(M)), ref name: Str) -> i64 {
+  let i = if Str.len(name) == 0 { -1 } else { ui.find_pending(v, 0, name, true) };
+  if 0 <= i with lo {
+    if i < vec.len(v) with hi {
+      match vec.at(ui.Pending(M), v, i, lo, hi) { pending(id, repeats, name2, answer) => id }
+    } else {
+      0
+    }
+  } else {
+    0
+  }
+}
+
 type ui.Started(M: Type) : Own { started(pending: vec.Vec(ui.Pending(M)), next: i64) }
 
 // Starts the effects of a step, in their order.
@@ -927,14 +965,16 @@ proc ui.run(
         if i < vec.len(effects) with hi {
           match vec.at(ui.Effect(M), effects, i, lo, hi) {
             effect(kind, number, name, a, b, c, answer) => {
-              let pending = ui.stop_named(pending, name);
+              // A message for a connection does not take its place.
+              let id = if kind == 9 { ui.number_of(pending, name) } else { 0 };
+              let pending = if kind == 9 { pending } else { ui.stop_named(pending, name) };
               match answer {
                 none => {
-                  if kind == 7 {} else { ui.host_effect(0, kind, number, a, b, c) }
+                  if kind == 7 {} else { ui.host_effect(id, kind, number, a, b, c) }
                   continue(i + 1, pending, next)
                 },
                 some(x) => {
-                  let repeats = if kind == 3 { true } else { kind == 4 };
+                  let repeats = kind == 3 || kind == 4 || kind == 8;
                   let pending = vec.push(
                     pending, ui.Pending.pending(next, repeats, Str.clone(name), x)
                   );
@@ -1167,7 +1207,9 @@ proc ui.step(
                   ui.host_caught(1);
                   ui.Sent.sent(
                     option.Option.some(m),
-                    if repeats { pending } else { ui.remove_pending(pending, i) }, 32
+                    // `failed` is the last message, also of an effect that repeats.
+                    if repeats && !flag { pending } else { ui.remove_pending(pending, i) },
+                    32
                   )
                 },
               }

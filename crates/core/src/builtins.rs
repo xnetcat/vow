@@ -155,20 +155,41 @@ pub const VEC_EXCHANGE: &str = "vec.exchange";
 pub const VEC_SET: &str = "vec.set";
 pub const VEC_FREE: &str = "vec.free";
 pub const VEC_DROP: &str = "vec.drop";
+/// The views that `std/vec.vow` and `std/text.vow` declare.
+pub const VEC_PART: &str = "vec.Part";
+pub const TEXT_PART: &str = "text.Part";
 
 /// The builtin functions that are projections: applied to a place, such a call is itself a
 /// place, a part of the value that its one `ref` parameter borrows.
 pub const PROJECTIONS: &[&str] = &[VEC_AT];
 
-/// The builtin types with elements by number, each with the function that `a[i]` is for a value
-/// of the type. The parameters of the function are those of the type, the value, the number and
+/// The types with elements by number, each with the function that `a[i]` is for a value
+/// of the type. All are builtin but the parts, which `std/` declares. The parameters of the function are those of the type, the value, the number and
 /// the proofs that it is in bounds.
-pub const INDEXED: &[(&str, &str)] =
-    &[(ARRAY, ARRAY_GET), (VEC, VEC_AT), (STR, STR_BYTE), (BYTES, BYTES_GET), (I32S, "I32s.get"), (I16S, "I16s.get"), (F32S, "F32s.get")];
+pub const INDEXED: &[(&str, &str)] = &[
+    (ARRAY, ARRAY_GET),
+    (VEC, VEC_AT),
+    (STR, STR_BYTE),
+    (BYTES, BYTES_GET),
+    (I32S, "I32s.get"),
+    (I16S, "I16s.get"),
+    (F32S, "F32s.get"),
+    (VEC_PART, "vec.part_at"),
+    (TEXT_PART, "text.part_at"),
+];
 
 /// The function that counts the elements of each of [`INDEXED`].
-pub const COUNTED: &[(&str, &str)] =
-    &[(ARRAY, ARRAY_LEN), (VEC, VEC_LEN), (STR, STR_LEN), (BYTES, BYTES_LEN), (I32S, "I32s.len"), (I16S, "I16s.len"), (F32S, "F32s.len")];
+pub const COUNTED: &[(&str, &str)] = &[
+    (ARRAY, ARRAY_LEN),
+    (VEC, VEC_LEN),
+    (STR, STR_LEN),
+    (BYTES, BYTES_LEN),
+    (I32S, "I32s.len"),
+    (I16S, "I16s.len"),
+    (F32S, "F32s.len"),
+    (VEC_PART, "vec.part_len"),
+    (TEXT_PART, "text.part_len"),
+];
 
 /// The functions of the standard library that the parts of `$"..{x}.."` are, together with
 /// `Str.concat`: each adds something to a text, and `std.append` frees what it added.

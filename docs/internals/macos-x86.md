@@ -18,12 +18,13 @@ the number that Linux has for it. There is a routine only for the system calls t
 numbers, the structs and some of the rules differ from Linux (`a64mac.rs`). They are written once, for ARM64. For Intel the compiler
 translates these routines instruction by instruction (`x86mac/arm.rs`): the registers of ARM64 are words in
 a frame, and each instruction becomes a load, an operation and a store. Such a routine takes some hundred
-instructions around a call into the system. How threads sleep (`wait` and `wake` in `a64par.rs`) is translated, too. A test
+instructions around a call into the system. How threads sleep (`wait` and `wake` in `a64par.rs`) and what lets go of a terminal at the end (`a64proc.rs`) are translated, too. A test
 translates every operation; an instruction that is not known is an internal error of the compiler.
 
-Three things differ between the processors and are in the translation: `open` and `fcntl` take their last argument in
-a register and not on the stack, `stat` and its relatives have `$INODE64` behind their names, and the
-return address of a routine is a word of the frame.
+Four things differ between the processors and are in the translation: `open`, `fcntl` and `ioctl` take their last argument in
+a register and not on the stack, `stat` and its relatives have `$INODE64` behind their names, the
+return address of a routine is a word of the frame, and a store that goes with an exclusive load is a `lock cmpxchg` with what was
+loaded.
 
 **Addresses.** They are fixed, as on Linux, so the file is not position independent:
 

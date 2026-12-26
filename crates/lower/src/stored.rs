@@ -150,7 +150,9 @@ impl Lowerer<'_> {
             export: false,
             constant: false,
             decreases: None,
+            ends: vow_core::Ends::Unsaid,
             span: e.span,
+            lends: None,
         };
         let mut open = Vec::new();
         let params = loop {

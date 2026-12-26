@@ -39,13 +39,15 @@ use crate::{a64par, x86mac, BackendError};
 use vow_ir::{Expr, FuncId, ImportId, Program};
 
 /// More than the routines of the runtime push, in all that call each other, before one of them touches the stack for the last time
-/// (`probe` in `a64par.rs` and `x86par.rs`), or without that. The largest thing is a set of 1024 bytes, for the processors.
-const PUSHED: u64 = 2 << 10;
+/// (`probe` in `a64par.rs` and `x86par.rs`), or without that. The largest things are a set of 1024 bytes, for the processors, and the text that `Hold`
+/// writes at the end of the program, with less than 512 bytes beside it.
+pub(crate) const PUSHED: u64 = 2 << 10;
+const _: () = assert!(vow_ir::HOLD_TEXT as u64 + 512 <= PUSHED);
 /// What the runtime takes below a function that calls it. A routine that takes a lock first touches the stack `ROOM` bytes further
 /// down, whatever it needs itself, so a stack has to have these, too, below all that was pushed before.
 pub(crate) const ROUTINES_X86: u64 = x86par::ROOM as u64 + PUSHED;
 pub(crate) const ROUTINES_ARM64: u64 = a64par::ROOM as u64 + PUSHED;
-/// On macOS, and in a library for C, they call functions of the system.
+/// On macOS, and in a library for C, they call functions of the system. (On Windows, too: `needs` in `x86win.rs`.)
 pub(crate) const ROUTINES_SYSTEM: u64 = 64 << 10;
 const _: () = assert!(ROUTINES_SYSTEM >= 2 * (a64par::ROOM as u64 + PUSHED) && x86mac::PROBE as i64 <= a64par::ROOM);
 
@@ -120,7 +122,7 @@ impl Frames {
     }
 
     /// For a test of one function that calls no other.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     pub(crate) fn of_one() -> Frames {
         Frames { made: vec![None; 2], kernels: 0, first_stub: 2, unknown: Vec::new() }
     }

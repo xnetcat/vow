@@ -20,7 +20,7 @@ pub fn build(checked: &Checked, name: &str, options: &vow_backend::Options) -> R
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let (program, world) = vow_lower::lower_component(vow_lower::Input::new(checked.checker.env(), &|at| checked.place(at)), name)?;
+    let (program, world) = vow_lower::lower_component(checked.given(), name)?;
     let module = emit_module(checked, &program, Target::Component, options)?;
     let bytes = encode(&module, &world);
     Ok(Component { module, bytes, wit: wit(&world) })

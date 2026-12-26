@@ -62,7 +62,7 @@ A test that reads files, starts threads or can have a hash in its hands always r
 | `new` | nothing is known of an earlier run |
 | `failed` | it failed the last time |
 | `conditions` | the compiler, the options or the limits are others |
-| `always` | what is in `because` can make it end differently each time |
+| `always` | what is in `because` can make it end differently each time: a word of `vow effects`, `hashes`, or `system` |
 | `asked` | `--rerun`, `--no-cache`, `--replay` or `--schedules` asked for it |
 
 The site of Vow is the largest package here: 3700 lines, 1770 declarations with those of the library, 26 tests, of which 9 read files. On a machine with
@@ -314,7 +314,7 @@ main.vow:10:14: warning[needless-copy]: this copies `s` only to look at it: `s` 
 | `could-be-fn` | a `proc` whose body is one of a `fn`; not of what a package has for others | writes `fn` |
 | `unused-allow` | a comment that allows what nothing does | removes it |
 | `unused-field` | a name in a pattern that nothing uses; only with `--rule` | writes `_` |
-| `condition-may-wrap` | `+`, `-` or `*` in the condition of a type that wraps around for some values, so that the condition holds for them (docs/LANGUAGE.md 5.12) | |
+| `condition-may-wrap` | `+`, `-` or `*` in the condition of a type that wraps around for some values, so that the condition holds for them (docs/LANGUAGE.md 5.13) | |
 | `may-wrap` | `+`, `-` or `*` of `i64` in a program that nothing shows to fit: it ends the program then, or wraps around with `overflow wrap`; only with `--rule` | |
 
 `--rule NAME,NAME` looks only for these, and `--rule all` for all of them.
@@ -365,6 +365,7 @@ package, and an import of anything but `std/` is [`E5102`](LANGUAGE.md#11-diagno
 of the one that runs. `vow update --check` changes nothing and exits with 1 when there is a newer one. No other command asks for releases.
 
 It needs `curl` and `tar`. The new file has the permissions of the old one. An update that was killed leaves the old `vow` as it was; what else it left goes with the next update.
+Windows does not remove a program that runs, so there the old one stays beside the new one as `.vow.NUMBER.old` until the next update.
 
 The sums come from the same place as the archive: they find a broken download, and not a release that somebody has tampered with. A `vow` that cargo
 built or installed is left alone, and so is one of Homebrew, Nix, Guix, snap, dpkg, rpm, pacman or apk: the message names what replaces it. `VOW_BASE_URL` is a directory with the archive and `SHA256SUMS` to use instead of GitHub, as for `install.sh`.

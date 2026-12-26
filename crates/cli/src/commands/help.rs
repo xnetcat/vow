@@ -35,6 +35,10 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--json", "--json        print one JSON document on stdout instead of text"),
     ("--no-cache", "--no-cache    check every declaration, reading and writing no proof cache"),
     ("--no-recheck", "--no-recheck  check with the kernel alone, without the second checker"),
+    ("--ends", "--ends        say which `proc`s end, and what is in the way in the others"),
+    ("--stack", "--stack       say how much stack each thread needs, and which recursion has no bound"),
+    ("--waits", "--waits       say where threads wait for each other without an order, so that they could do it in a circle"),
+    ("--most", "--most BYTES  with --stack: more than that, as in 65536 or 64K, is an error"),
     ("--no-opt", "--no-opt      do not optimise the generated code"),
     ("--no-simd", "--no-simd     use no vector instructions: for WebAssembly engines without simd128"),
     (
@@ -121,15 +125,15 @@ const COMMON: &[&str] = &["--json", "--no-cache", "--no-recheck", "--no-opt", "-
 pub const ALL: &[Command] = &[
     Command {
         name: "check",
-        usage: "  vow check FILE [--window] [--stack [--most BYTES]] [--json] [--watch] [--no-cache] [--no-recheck]",
+        usage: "  vow check FILE [--window] [--ends] [--waits] [--stack [--most BYTES]] [--json] [--watch] [--no-cache] [--no-recheck]",
         about: "Checks a program and builds nothing. FILE is its root file; the files it imports are loaded with it.
 Exit status: 0 it is right, 1 diagnostics, 2 usage or IO error.",
-        options: &["--window", "--stack", "--most", "--json", "--watch", "--no-cache", "--no-recheck"],
+        options: &["--window", "--ends", "--waits", "--stack", "--most", "--json", "--watch", "--no-cache", "--no-recheck"],
         example: "vow check prog.vow",
     },
     Command {
         name: "build",
-        usage: "  vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--window] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols]
+        usage: "  vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64|windows-x86_64] [-o OUT] [--window] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols]
   vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [..]
   vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [..]",
         about: "Checks a program and writes an executable, a library for C, a WebAssembly module or a page.
@@ -274,6 +278,14 @@ error it prints a program that has it, and its repair; for a module of the libra
 with the types; for a function, such as `vec.push`, all that is said about it.",
         options: &["--list"],
         example: "vow guide proofs",
+    },
+    Command {
+        name: "mcp",
+        usage: "  vow mcp [DIR] [--timeout SECONDS]",
+        about: "Gives a coding agent check, query, expand, guide and test as tools of the Model Context Protocol, over standard input and
+output, for the files in DIR; docs/AGENT_SETUP.md says how a client starts it. A call may take 600 seconds, or --timeout.",
+        options: &[],
+        example: "vow mcp",
     },
     Command {
         name: "update",

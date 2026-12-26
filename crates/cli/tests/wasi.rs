@@ -51,8 +51,11 @@ fn no_path_leads_out_of_a_directory() {
     let dir = Dir::new("sandbox");
     std::fs::create_dir(dir.path("in")).expect("directory");
     std::fs::write(dir.path("secret"), "secret").expect("write");
+    #[cfg(unix)]
     std::os::unix::fs::symlink("../secret", dir.path("in/link")).expect("link");
-    let paths = ["../secret", "./../secret", "x/../../secret", "link", "/../secret", "..", "../"];
+    // Without the link its name is one like any other.
+    let link = if cfg!(unix) { "link" } else { ".." };
+    let paths = ["../secret", "./../secret", "x/../../secret", link, "/../secret", "..", "../"];
     let input: String = paths
         .iter()
         .flat_map(|p| [format!("read {p} \n"), format!("write {p} x\n"), format!("remove {p} \n"), format!("rename {p} got\n")])
@@ -107,6 +110,7 @@ fn a_clock_that_fails() {
 
 /// Hosts may refuse to wait for a stream, and may return from a wait at once. A program looks again as often as it has to, and its stack does not
 /// grow with that: what is read and written is whole after 50,000 looks, and a pause is as long as it should be.
+#[cfg(unix)]
 #[test]
 fn a_host_that_does_not_wait() {
     use std::io::{BufRead, BufReader, Read, Write};

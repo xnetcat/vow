@@ -11,7 +11,7 @@ use vow_recheck::Rechecker;
 fn rechecker_accepts_everything_the_kernel_accepts() {
     // On one big stack, so the kernel does not start a thread per declaration.
     let (programs, agreed, failures) = vow_kernel::with_big_stack(|| {
-        let std = elaborate(&Program { name: "std".into(), sources: Vec::new(), retry: true }).expect("std parses");
+        let std = elaborate(&Program { name: "std".into(), sources: Vec::new(), file: true }).expect("std parses");
         assert_eq!(std.kernel_rejected, 0, "the kernel rejects the standard library");
         let mut base = Rechecker::new();
         let mut failures = Vec::new();

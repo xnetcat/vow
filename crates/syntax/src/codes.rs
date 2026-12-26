@@ -99,6 +99,9 @@ pub const PROC_WITHOUT_TYPE: &str = "E1016";
 /// In the range of ownership codes: a rule of `par let`, which only the source can show.
 pub const PAR_EARLIER_RESULT: &str = "E2531";
 
+/// In the range of the codes of views: `-> ref T` where nothing can be lent.
+pub const LENDS: &str = "E2550";
+
 /// A word in `derive (..)` that is not one of those of LANGUAGE.md 5.8, or one that comes twice.
 pub const DERIVE_WORD: &str = "E1040";
 /// A derived function needs a function that does not exist or that the file does not see.
@@ -174,6 +177,11 @@ pub const ARGUMENT_NAME: &str = "E0126";
 pub const CONST_VALUE: &str = "E0127";
 /// A pattern would give the name of a constant to whatever value is there.
 pub const CONST_PATTERN: &str = "E0128";
+
+/// `ends` or `forever` on a `fn`.
+pub const ENDS_ON_FN: &str = "E2704";
+/// A loop with `ends` and no measure.
+pub const ENDS_WITHOUT_MEASURE: &str = "E2705";
 
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
@@ -252,7 +260,10 @@ pub const ALL: &[(&str, &str)] = &[
     (NO_BOUND, "`type T = ..` without a `where`"),
     (FOR_CONTINUE, "`continue` in a `for` with more values than the loop has"),
     (FOR_OVER, "`for x in v` over a value that nothing owns"),
+    (LENDS, "`-> ref T` on what has no `ref` parameter, on an `export`, an `extern` or an operation of a service, or `ref(a)` with an `a` that is no `ref` parameter"),
     (CONST_VALUE, "a `const` with a value that is not made of literals, operators, constructors and other constants, or a list that does not fit its type"),
     (ARGUMENT_NAME, "an argument with a name that is not that of the parameter at its place"),
     (CONST_PATTERN, "the name of a constant in a pattern, which does not compare with it"),
+    (ENDS_ON_FN, "`ends` or `forever` on a `fn`, which always ends"),
+    (ENDS_WITHOUT_MEASURE, "a loop with `ends` that does not say by what"),
 ];

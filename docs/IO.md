@@ -9,8 +9,14 @@ Everything here is a `proc`, returns its errors as values, and closes what it op
 | `std/env.vow` | arguments and environment variables |
 | `std/time.vow`, `std/random.vow` | clocks, waiting, dates; random numbers |
 | `std/net.vow` | TCP and UDP over IPv4 and IPv6, names |
-| `std/http.vow` | an HTTP/1.1 server and client; with [`TLS.md`](TLS.md) also HTTPS |
+| `std/watch.vow` | waiting for many connections with one thread |
+| `std/http.vow` | an HTTP/1.1 and [HTTP/2](HTTP.md#http2) server and client; with [`TLS.md`](TLS.md) also HTTPS |
+| `std/client.vow`, `std/content.vow`, `std/multipart.vow`, `std/cookie.vow` | what HTTP has besides messages: [`HTTP.md`](HTTP.md) |
+| `std/websocket.vow`, `std/sse.vow` | WebSocket; events that a server sends while it has some |
+| `std/mcp.vow` | the Model Context Protocol, server and client: [`MCP.md`](MCP.md) |
 | `std/text.vow` | searching, splitting, trimming and parsing strings |
+
+Other programs, questions to the user and the terminal are in [`TERMINAL.md`](TERMINAL.md).
 
 `vow guide fs` lists the functions of a module with their types. A file that imports `std/http.vow` can use all the others.
 
@@ -38,6 +44,9 @@ proc main() {
 The results are `io.Text` (`ok(s)`), `io.Value` (`ok(n)`), `io.Done` (`ok`) and `io.Open` (`ok(h)`), each with `error(code)`. The code is the
 Linux error number on every target. The common ones have names, such as `io.not_found()` and `io.timed_out()`. Writing to a closed pipe is
 `io.broken_pipe()` and no signal.
+
+An operation that a signal interrupts is tried again. `io.read`, `io.write`, `io.write_all`, `net.connect`, `net.send_to`, `fs.open_with`, `fs.sync`, `time.sleep_until` and
+`random.fill` do so a million times in a row (`io.tries()`), and then give the error `io.interrupted()`. Each part that was moved starts the count again.
 
 An open file, stream or connection is an `io.Handle`, which has one owner. `io.close` uses it up. Forgetting it is an error:
 
@@ -117,14 +126,17 @@ pipe has gone.
 | `fs.open`, `fs.create`, `fs.create_new`, `fs.append` | a handle; `create_new` fails when the file is there |
 | `fs.copy(from, to)`, `fs.copy_all(from, to)` | by path, and between handles; a file is never copied onto itself |
 | `fs.seek`, `fs.position`, `fs.seek_end`, `fs.sync` | on handles of files |
+| `fs.resize(h, size)` | cuts a file or fills it with zeros |
+| `fs.lock(h, kind, first, count)`, `fs.find_lock` | locks on some bytes of a file, against other processes: `read`, `write` or `none`; not in WebAssembly, and `E3900` in a program for Windows |
+| `fs.set_mode(h, mode)`, `fs.set_owner(h, uid, gid)` | permissions and owner of an open file; the owner first, since that clears setuid; -1 leaves an owner or a group as it is |
 | `fs.sync_path(path)` | `fs.sync` for a file or a directory by its path |
 | `fs.metadata`, `fs.link_metadata`, `fs.metadata_of_handle`, `fs.exists` | kind, size, mode, time of change |
-| `fs.read_link`, `fs.real_path` | where a link leads, and a path from the root on without links, `.` and `..` |
+| `fs.read_link`, `fs.real_path` | where a link leads, and a path from the root on without links, `.` and `..`; an error where a link leads to a place that has no path |
 | `fs.list`, `fs.create_dir`, `fs.create_dir_all`, `fs.current_dir`, `fs.remove`, `fs.remove_dir`, `fs.rename`, `fs.join` | directories |
 
 A path is a string of bytes, which need not be UTF-8. A zero byte in it is the error `io.invalid()`. To replace a file so that nobody sees half of
-it, write a new one beside it, `fs.sync_path` it, and `fs.rename` it over the old one. After `fs.sync_path` of the directory the new one is also there when
-the machine stops. `fake.survives` tests such a save with every step failing ([Library](LIBRARY.md)).
+it, write a new one beside it, give it the mode of the old one, `fs.sync_path` it, and `fs.rename` it over the old one. After `fs.sync_path` of the
+directory the new one is also there when the machine stops. `fake.survives` tests such a save with every step failing ([Library](LIBRARY.md)).
 
 ## Time and random numbers
 
@@ -197,7 +209,8 @@ A connection is an `io.Handle`, so everything of `io` works on it.
 - **Names.** `net.dial(name, port, wait)` connects to the first address that answers. `net.lookup(name, port)` gives all, IPv4 first, from `/etc/hosts` and
   then from the servers in `/etc/resolv.conf`: up to 3, each asked twice, for at most 2 seconds. Search domains and the other options there are not
   used. `io.not_found()` means that there is no such name.
-- **Several threads.** `net.share_listener` gives each thread a handle of the same listener ([`THREADS.md`](THREADS.md), section 4).
+- **Several threads.** `http.serve` has several and keeps up to 10,000 connections open besides (see [slow clients](#http)). For a server of your own, `net.share_listener`
+  gives each thread a handle of the same listener ([`THREADS.md`](THREADS.md), section 4).
 
 ### Waiting that can be stopped
 
@@ -235,19 +248,26 @@ proc run(port: i64) -> io.Done {
 `examples/http_server.vow` is a complete server, with state that its threads share. What the library does by itself:
 
 - **Reading.** Bodies by length and in chunks, several requests on a connection, `Expect: 100-continue`, HTTP/1.0 clients. A request comes as a
-  whole, with its body in memory.
+  whole, with its body in memory, or in pieces ([`HTTP.md`](HTTP.md#bodies-in-pieces)).
 - **Refusing.** What does not have exactly the form of RFC 9112 is answered with a status from 400 on and ends the connection; `http.next` then says
   `closed(status)`. That includes what could hide one request in another: two `Content-Length`, one with a sign or together with
   `Transfer-Encoding`, a line that ends with LF alone, a space before a colon, a wrong size of a chunk, two `Host` or none.
 - **Limits.** `http.limits()` allows a first line of 8 KiB, 100 fields of together 64 KiB, a body of 1 MiB, 10 seconds without a byte, and 60 seconds for a
   request and for each 64 KiB of the answer. `http.with_body` and `http.with_times` change them.
+- **Slow clients.** With `http.serve` and its relatives a request gets a thread when all of it has come. Before that one more thread keeps the connection, up
+  to 10,000 of them, wherever the client stopped: in the handshake of TLS, in a record, a field, the body, a frame. The limit for a request runs from its
+  first byte, and one more byte does not renew it. What is kept of all these connections may have 64 MiB together and one body for each thread: unfinished
+  bodies, fields with 112 bytes more for each (what they cost in memory), and with HTTP/2 the tables of fields. Beyond that those are closed of which the most is kept. The process may use up to
+  about three times as much when the fields are small, as every thread has its own free memory. A client that does not take its answer does hold a thread, once the answer is longer than what the system keeps for a
+  connection (from about 100 KB on, over a network): for 10 seconds when it takes nothing, and for up to 60 for each 64 KiB. So give a server with long answers more threads, or put a proxy
+  that keeps answers in front of it. Your own loop with `http.next` waits for the slowest client with the thread that calls it.
 - **Answering.** `http.respond` adds `date`, `content-length` and `connection`. A name or value that would break the protocol, such as one with a line end,
   makes it the status 500, so text from outside cannot add a header. `http.start`, `http.send` and `http.finish` send an answer in pieces.
 - **Targets.** `http.path`, `http.query(target, name)`, `http.decoded`. A path is not decoded and still has its `..`: treat both before it is the name of a
   file. When a target names a host, that is the field `host` of the request.
 
 As a client, `http.fetch(url, limits)` gets one document, `http.request` sends any request, and `http.connect` with `http.ask` several on one connection, with
-the same limits. Redirections are not followed. `https://` works, with certificates that this machine trusts, and `http.serve_secure` is a server with
+the same limits. `std/client.vow` follows redirections and keeps cookies and connections ([`HTTP.md`](HTTP.md#a-client)). `https://` works, with certificates that this machine trusts, and `http.serve_secure` is a server with
 its own ([`TLS.md`](TLS.md)). `http.fetch_until`, `http.request_until`, `http.connect_until` and `http.serve_until` can be stopped.
 
 ```vow
@@ -267,6 +287,70 @@ proc main() -> i64 {
 // prints: invalid argument
 ```
 
+## WebSocket
+
+`std/websocket.vow` (RFC 6455) makes a WebSocket of a request, or connects to a server that does. This server sends
+back what comes, and says goodbye to who says `bye`:
+
+```vow
+import "std/websocket.vow";
+
+// `c` can send until `websocket.finish` or `websocket.close` has taken it.
+proc talk(c: websocket.Conn(true)) {
+  loop (c: websocket.Conn(true) = c) -> Unit {
+    match websocket.next(c) {
+      text(c, s) => {
+        let bye = Str.eq(s, "bye");
+        let sent = if bye { websocket.Sent.ok(c) } else { websocket.send_text(c, s) };
+        Str.drop(s);
+        match sent {
+          error(code) => break(Unit.unit),
+          ok(c) => if bye { websocket.close(c); break(Unit.unit) } else { continue(c) },
+        }
+      },
+      binary(c, s) => { Str.drop(s); continue(c) },
+      closed(code, why) => { Str.drop(why); break(Unit.unit) },
+      error(code) => break(Unit.unit),
+    }
+  }
+}
+
+proc answer(w: http.Waiting, q: http.Request) -> http.Step {
+  match websocket.accept(w, q, "") {
+    refused(c) => http.Step.go(c),
+    ok(c) => { talk(c); http.Step.left },
+  }
+}
+
+proc main() -> i64 {
+  // A client. Nobody listens on this port.
+  match websocket.connect("ws://127.0.0.1:1/", "", http.limits()) {
+    ok(c) => { websocket.close(c); 0 },
+    refused(status) => { print_line($"The server says {status}."); 1 },
+    error(code) => { print_line(tls.message(code)); 1 },
+  }
+}
+// prints: connection refused
+```
+
+- **Closing.** `websocket.finish(c, code, why)` says goodbye and gives a `websocket.Conn(false)`: `websocket.next` still
+  reads from it, and sending on it does not compile. `websocket.close` also waits for the answer. After `closed` and
+  `error` there is no connection any more.
+- **Who may connect.** A page of any site can open a WebSocket to any server, with the cookies of that server.
+  `websocket.accept` refuses it with 403 when the request names another origin than the server's own;
+  `websocket.accept_any` does not look. Both answer 426 or 400 themselves when the request is for no WebSocket.
+- **Limits** are those of `http.Limits`: `body` for a message, `total` for one to come after it has begun. After `wait`
+  without a word the other side is asked whether it is still there, and after as long again it is `io.timed_out()`.
+- **What is wrong** ends the connection with the code that RFC 6455 has for it: a frame without a mask from a client or with
+  one from a server, a length that is not in its shortest form, bits that nothing has given a meaning, text that is not UTF-8.
+- **Long messages.** `websocket.start`, `piece` and `done` send one in pieces.
+- **Other threads.** `websocket.sender(c)` gives a connection that reads and a `websocket.Sender` for other threads, which
+  `websocket.clone_sender` copies and `websocket.post_text` sends with. `examples/chat.vow` sends what one writes to all.
+- Each connection keeps a thread of `http.serve`: give it as many as there may be connections.
+- `wss://` works as `https://` does. There is no compression (`permessage-deflate`), and no WebSocket over HTTP/2.
+
+In a page `ui.socket` uses the one of the browser: [`WEB.md`](WEB.md).
+
 ## What works where
 
 | | Linux, macOS | WebAssembly in Node | WebAssembly in a browser |
@@ -284,7 +368,7 @@ On macOS the error numbers are those of Linux. What the system does differently 
 
 ## What is trusted
 
-The declarations with `builtin` in the modules are believed, not proved. There are 43 and the type `io.Handle`. Each does one operation of the system
+The declarations with `builtin` in the modules are believed, not proved. There are 50 and the type `io.Handle`. Each does one operation of the system
 or one step on a string, and its comment says why it is safe:
 
 - The system gets the start of a `Bytes` or `Str` that the program holds, and an offset. The declaration demands proofs that the offset and the

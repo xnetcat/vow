@@ -163,10 +163,16 @@ fn a_slower_program_is_found() {
 fn whole_programs_are_compared() {
     let dir = TempDir::new("bench-programs");
     let slow = "i=0; while [ $i -lt 60000 ]; do i=$((i+1)); done";
-    let out = bench(&dir, &["--seconds", "0.5", "--json", "--", "sh", "-c", "true", "--", "sh", "-c", slow]);
+    // `sh` takes 30 ms to start on Windows, and the first time half a second: with five samples that one alone leaves the answer open.
+    let seconds = if cfg!(windows) { "2" } else { "0.5" };
+    let out = bench(&dir, &["--seconds", seconds, "--json", "--", "sh", "-c", "true", "--", "sh", "-c", slow]);
     assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
-    let got = "[j.among[0].verdict, j.among[0].ratio > 2, j.benches.every(b => b.memory > 1e5 && b.cpu > 0 && b.file === null)].join()";
-    assert_eq!(node_json(&out.stdout, got), "slower,true,true", "{}", out.stdout);
+    // Windows counts the time of a processor in steps of 16 ms.
+    let least = if cfg!(windows) { ">=" } else { ">" };
+    let got = format!(
+        "[j.among[0].verdict, j.among[0].ratio > 2, j.benches.every(b => b.memory > 1e5 && b.cpu {least} 0 && b.file === null)].join()"
+    );
+    assert_eq!(node_json(&out.stdout, &got), "slower,true,true", "{}", out.stdout);
     let out = bench(&dir, &["--seconds", "0.1", "--", "true", "--", "false", "--", "./nothing-here"]);
     assert_eq!(out.status, Some(1));
     assert!(

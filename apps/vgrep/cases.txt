@@ -3403,3 +3403,449 @@ status	0
 
 run	--iglob	[z-a]	foo	.marks/cap
 status	2
+
+# More than 20 words, which are no expression any more.
+run	-F	-f	-	code
+in	zebra\nhalfway\nha\nhalf\nhal\nwhole\nwhol\nin\nint\ne\nfn\nHALF\nx.y\nal1\nal2\nal3\nal4\nal5\nal6\nal7\nal8\nal9\nreturn\nb\nhalf\nint\nmain\n(half\n
+out	code/Makefile:all: half
+out	code/crlf:second half\x0d
+out	code/lib.h:int half(int x);
+out	code/lib.h:int whole(int);
+out	code/long:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa half bbbbbbbbbbbbbbbbbbbbbbb half
+out	code/long:half
+out	code/one.vow:fn half(x: i64) -> i64 { x / 2 }
+out	code/one.vow:proc main() -> i64 {
+out	code/one.vow:  let a = half(8);
+out	code/one.vow:  let b = half(a);
+out	code/one.vow:  io.print_i64(a + b);
+out	code/one.vow:  // half of half
+out	code/pat:half
+out	code/pat:whole
+out	code/script:#!/bin/sh
+out	code/script:echo half
+out	code/three.c:int main(void) {
+out	code/three.c:\tprintf("half %d\\n", half(half(3)));
+out	code/three.c:    return 0;  /* half-way */
+out	code/two.vow:fn whole(x: i64) -> i64 {
+out	code/two.vow:fn last() -> i64 { whole(2) }
+out	code/web/page.html:<b>half</b>
+out	code/web/style.css:.half { }
+out	code/x.py:def half(x): return x // 2
+out	code/x{y:half
+status	0
+
+run	-F	-f	-	-o	code
+in	zebra\nhalfway\nha\nhalf\nhal\nwhole\nwhol\nin\nint\ne\nfn\nHALF\nx.y\nal1\nal2\nal3\nal4\nal5\nal6\nal7\nal8\nal9\nreturn\nb\nhalf\nint\nmain\n(half\n
+out	code/Makefile:ha
+out	code/crlf:e
+out	code/crlf:ha
+out	code/lib.h:in
+out	code/lib.h:ha
+out	code/lib.h:in
+out	code/lib.h:in
+out	code/lib.h:whole
+out	code/lib.h:in
+out	code/long:ha
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:ha
+out	code/long:ha
+out	code/one.vow:fn
+out	code/one.vow:ha
+out	code/one.vow:main
+out	code/one.vow:e
+out	code/one.vow:ha
+out	code/one.vow:e
+out	code/one.vow:b
+out	code/one.vow:ha
+out	code/one.vow:in
+out	code/one.vow:b
+out	code/one.vow:ha
+out	code/one.vow:ha
+out	code/pat:ha
+out	code/pat:whole
+out	code/script:b
+out	code/script:in
+out	code/script:e
+out	code/script:ha
+out	code/three.c:in
+out	code/three.c:main
+out	code/three.c:in
+out	code/three.c:ha
+out	code/three.c:ha
+out	code/three.c:(half
+out	code/three.c:return
+out	code/three.c:ha
+out	code/two.vow:fn
+out	code/two.vow:whole
+out	code/two.vow:fn
+out	code/two.vow:whole
+out	code/web/page.html:b
+out	code/web/page.html:ha
+out	code/web/page.html:b
+out	code/web/style.css:ha
+out	code/x.py:e
+out	code/x.py:ha
+out	code/x.py:return
+out	code/x{y:ha
+status	0
+
+run	-F	-f	-	-n	--column	-w	code
+in	zebra\nhalfway\nha\nhalf\nhal\nwhole\nwhol\nin\nint\ne\nfn\nHALF\nx.y\nal1\nal2\nal3\nal4\nal5\nal6\nal7\nal8\nal9\nreturn\nb\nhalf\nint\nmain\n(half\n
+out	code/Makefile:1:6:all: half
+out	code/crlf:2:8:second half\x0d
+out	code/lib.h:1:1:int half(int x);
+out	code/lib.h:2:1:int whole(int);
+out	code/long:1:44:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa half bbbbbbbbbbbbbbbbbbbbbbb half
+out	code/long:2:1:half
+out	code/one.vow:3:1:fn half(x: i64) -> i64 { x / 2 }
+out	code/one.vow:5:6:proc main() -> i64 {
+out	code/one.vow:6:11:  let a = half(8);
+out	code/one.vow:7:7:  let b = half(a);
+out	code/one.vow:8:20:  io.print_i64(a + b);
+out	code/one.vow:10:6:  // half of half
+out	code/pat:1:1:half
+out	code/pat:2:1:whole
+out	code/script:2:6:echo half
+out	code/three.c:1:1:int main(void) {
+out	code/three.c:2:10:\tprintf("half %d\\n", half(half(3)));
+out	code/three.c:3:5:    return 0;  /* half-way */
+out	code/two.vow:1:1:fn whole(x: i64) -> i64 {
+out	code/two.vow:9:1:fn last() -> i64 { whole(2) }
+out	code/web/page.html:1:2:<b>half</b>
+out	code/web/style.css:1:2:.half { }
+out	code/x.py:1:5:def half(x): return x // 2
+out	code/x{y:1:1:half
+status	0
+
+run	-F	-f	-	-x	code
+in	zebra\nhalfway\nha\nhalf\nhal\nwhole\nwhol\nin\nint\ne\nfn\nHALF\nx.y\nal1\nal2\nal3\nal4\nal5\nal6\nal7\nal8\nal9\nreturn\nb\nhalf\nint\nmain\n(half\n
+out	code/long:half
+out	code/pat:half
+out	code/pat:whole
+out	code/x{y:half
+status	0
+
+run	-F	-f	-	-i	-o	-b	code
+in	zebra\nhalfway\nha\nhalf\nhal\nwhole\nwhol\nin\nint\ne\nfn\nHALF\nx.y\nal1\nal2\nal3\nal4\nal5\nal6\nal7\nal8\nal9\nreturn\nb\nhalf\nint\nmain\n(half\n
+out	code/Makefile:5:ha
+out	code/crlf:8:e
+out	code/crlf:14:ha
+out	code/lib.h:0:in
+out	code/lib.h:4:ha
+out	code/lib.h:9:in
+out	code/lib.h:17:in
+out	code/lib.h:21:whole
+out	code/lib.h:27:in
+out	code/long:43:ha
+out	code/long:48:b
+out	code/long:49:b
+out	code/long:50:b
+out	code/long:51:b
+out	code/long:52:b
+out	code/long:53:b
+out	code/long:54:b
+out	code/long:55:b
+out	code/long:56:b
+out	code/long:57:b
+out	code/long:58:b
+out	code/long:59:b
+out	code/long:60:b
+out	code/long:61:b
+out	code/long:62:b
+out	code/long:63:b
+out	code/long:64:b
+out	code/long:65:b
+out	code/long:66:b
+out	code/long:67:b
+out	code/long:68:b
+out	code/long:69:b
+out	code/long:70:b
+out	code/long:72:ha
+out	code/long:77:ha
+out	code/one.vow:22:fn
+out	code/one.vow:25:ha
+out	code/one.vow:61:main
+out	code/one.vow:80:e
+out	code/one.vow:87:ha
+out	code/one.vow:99:e
+out	code/one.vow:102:b
+out	code/one.vow:106:ha
+out	code/one.vow:122:in
+out	code/one.vow:134:b
+out	code/one.vow:144:ha
+out	code/one.vow:152:ha
+out	code/pat:0:ha
+out	code/pat:5:whole
+out	code/script:3:b
+out	code/script:4:in
+out	code/script:10:e
+out	code/script:15:ha
+out	code/three.c:0:in
+out	code/three.c:4:main
+out	code/three.c:20:in
+out	code/three.c:26:ha
+out	code/three.c:38:ha
+out	code/three.c:42:(half
+out	code/three.c:58:return
+out	code/three.c:72:ha
+out	code/two.vow:0:fn
+out	code/two.vow:3:whole
+out	code/two.vow:37:fn
+out	code/two.vow:56:whole
+out	code/web/page.html:1:b
+out	code/web/page.html:3:ha
+out	code/web/page.html:9:b
+out	code/web/style.css:1:ha
+out	code/x.py:1:e
+out	code/x.py:4:ha
+out	code/x.py:13:return
+out	code/x{y:0:ha
+status	0
+
+run	-F	-f	-	-iw	-c	code
+in	zebra\nhalfway\nha\nhalf\nhal\nwhole\nwhol\nin\nint\ne\nfn\nHALF\nx.y\nal1\nal2\nal3\nal4\nal5\nal6\nal7\nal8\nal9\nreturn\nb\nhalf\nint\nmain\n(half\n
+out	code/Makefile:1
+out	code/crlf:1
+out	code/lib.h:2
+out	code/long:2
+out	code/one.vow:6
+out	code/pat:2
+out	code/script:1
+out	code/three.c:3
+out	code/two.vow:2
+out	code/web/page.html:1
+out	code/web/style.css:1
+out	code/x.py:1
+out	code/x{y:1
+status	0
+
+run	-F	-f	-	-v	code/lib.h
+in	zebra\nhalfway\nha\nhalf\nhal\nwhole\nwhol\nin\nint\ne\nfn\nHALF\nx.y\nal1\nal2\nal3\nal4\nal5\nal6\nal7\nal8\nal9\nreturn\nb\nhalf\nint\nmain\n(half\n
+out	// -x and --x
+status	0
+
+run	-F	-f	-	-r	<$0$1>	code
+in	zebra\nhalfway\nha\nhalf\nhal\nwhole\nwhol\nin\nint\ne\nfn\nHALF\nx.y\nal1\nal2\nal3\nal4\nal5\nal6\nal7\nal8\nal9\nreturn\nb\nhalf\nint\nmain\n(half\n
+out	code/Makefile:all: <ha>lf
+out	code/crlf:s<e>cond <ha>lf\x0d
+out	code/lib.h:<in>t <ha>lf(<in>t x);
+out	code/lib.h:<in>t <whole>(<in>t);
+out	code/long:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa <ha>lf <b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b> <ha>lf
+out	code/long:<ha>lf
+out	code/one.vow:<fn> <ha>lf(x: i64) -> i64 { x / 2 }
+out	code/one.vow:proc <main>() -> i64 {
+out	code/one.vow:  l<e>t a = <ha>lf(8);
+out	code/one.vow:  l<e>t <b> = <ha>lf(a);
+out	code/one.vow:  io.pr<in>t_i64(a + <b>);
+out	code/one.vow:  // <ha>lf of <ha>lf
+out	code/pat:<ha>lf
+out	code/pat:<whole>
+out	code/script:#!/<b><in>/sh
+out	code/script:<e>cho <ha>lf
+out	code/three.c:<in>t <main>(void) {
+out	code/three.c:\tpr<in>tf("<ha>lf %d\\n", <ha>lf<(half>(3)));
+out	code/three.c:    <return> 0;  /* <ha>lf-way */
+out	code/two.vow:<fn> <whole>(x: i64) -> i64 {
+out	code/two.vow:<fn> last() -> i64 { <whole>(2) }
+out	code/web/page.html:<<b>><ha>lf</<b>>
+out	code/web/style.css:.<ha>lf { }
+out	code/x.py:d<e>f <ha>lf(x): <return> x // 2
+out	code/x{y:<ha>lf
+status	0
+
+run	-F	-f	-	-o	-r	[$0]	-C1	text
+in	zebra\nhalfway\nha\nhalf\nhal\nwhole\nwhol\nin\nint\ne\nfn\nHALF\nx.y\nal1\nal2\nal3\nal4\nal5\nal6\nal7\nal8\nal9\nreturn\nb\nhalf\nint\nmain\n(half\n
+out	text/words-caf\xc3\xa9 au lait
+out	text/words:[e]
+out	text/words:[ha]
+out	text/words:[ha]
+out	text/words:[b]
+out	text/words:[e]
+out	text/words:[e]
+out	text/words:[b]
+out	text/words:[e]
+out	text/words:[ha]
+status	0
+
+run	-F	-f	-	--count-matches	.
+in	zebra\nhalfway\nha\nhalf\nhal\nwhole\nwhol\nin\nint\ne\nfn\nHALF\nx.y\nal1\nal2\nal3\nal4\nal5\nal6\nal7\nal8\nal9\nreturn\nb\nhalf\nint\nmain\n(half\n
+out	./#c:1
+out	./by_git:1
+out	./cc.t:1
+out	./code/Makefile:1
+out	./code/crlf:2
+out	./code/lib.h:6
+out	./code/long:26
+out	./code/one.vow:12
+out	./code/pat:2
+out	./code/script:4
+out	./code/three.c:8
+out	./code/two.vow:4
+out	./code/web/page.html:3
+out	./code/web/style.css:1
+out	./code/x.py:3
+out	./code/x{y:1
+out	./docs/final:1
+out	./keep.o:1
+out	./other/a.o:1
+out	./qq1.t:1
+out	./sub/a.o:1
+out	./sub/build:1
+out	./sub/top:1
+out	./sub/x/y/m.c:1
+out	./text/words:9
+status	0
+
+run	-F	-f	-	-l	.
+in	zebra\nhalfway\nha\nhalf\nhal\nwhole\nwhol\nin\nint\ne\nfn\nHALF\nx.y\nal1\nal2\nal3\nal4\nal5\nal6\nal7\nal8\nal9\nreturn\nb\nhalf\nint\nmain\n(half\n
+out	./#c
+out	./by_git
+out	./cc.t
+out	./code/Makefile
+out	./code/crlf
+out	./code/lib.h
+out	./code/long
+out	./code/one.vow
+out	./code/pat
+out	./code/script
+out	./code/three.c
+out	./code/two.vow
+out	./code/web/page.html
+out	./code/web/style.css
+out	./code/x.py
+out	./code/x{y
+out	./docs/final
+out	./keep.o
+out	./other/a.o
+out	./qq1.t
+out	./sub/a.o
+out	./sub/build
+out	./sub/top
+out	./sub/x/y/m.c
+out	./text/words
+status	0
+
+run	-F	-f	-	-S	-o	text
+in	zebra\nhalfway\nha\nhalf\nhal\nwhole\nwhol\nin\nint\ne\nfn\nHALF\nx.y\nal1\nal2\nal3\nal4\nal5\nal6\nal7\nal8\nal9\nreturn\nb\nhalf\nint\nmain\n(half\n
+out	text/words:e
+out	text/words:ha
+out	text/words:ha
+out	text/words:b
+out	text/words:e
+out	text/words:e
+out	text/words:b
+out	text/words:e
+out	text/words:ha
+status	0
+
+run	-F	-f	-	--json	code/two.vow	text/binary
+in	zebra\nhalfway\nha\nhalf\nhal\nwhole\nwhol\nin\nint\ne\nfn\nHALF\nx.y\nal1\nal2\nal3\nal4\nal5\nal6\nal7\nal8\nal9\nreturn\nb\nhalf\nint\nmain\n(half\n
+out	{"type":"begin","data":{"path":{"text":"code/two.vow"}}}
+out	{"type":"match","data":{"path":{"text":"code/two.vow"},"lines":{"text":"fn whole(x: i64) -> i64 {\\n"},"line_number":1,"absolute_offset":0,"submatches":[{"match":{"text":"fn"},"start":0,"end":2},{"match":{"text":"whole"},"start":3,"end":8}]}}
+out	{"type":"match","data":{"path":{"text":"code/two.vow"},"lines":{"text":"fn last() -> i64 { whole(2) }"},"line_number":9,"absolute_offset":37,"submatches":[{"match":{"text":"fn"},"start":0,"end":2},{"match":{"text":"whole"},"start":19,"end":24}]}}
+out	{"type":"end","data":{"path":{"text":"code/two.vow"},"binary_offset":null,"stats":{"elapsed":{},"searches":1,"searches_with_match":1,"bytes_searched":66,"bytes_printed":546,"matched_lines":2,"matches":4}}}
+out	{"type":"begin","data":{"path":{"text":"text/binary"}}}
+out	{"type":"match","data":{"path":{"text":"text/binary"},"lines":{"text":"half\\n"},"line_number":1,"absolute_offset":0,"submatches":[{"match":{"text":"ha"},"start":0,"end":2}]}}
+out	{"type":"match","data":{"path":{"text":"text/binary"},"lines":{"text":"\\u0000\\u0001\\u0002 half\\n"},"line_number":2,"absolute_offset":5,"submatches":[{"match":{"text":"ha"},"start":4,"end":6}]}}
+out	{"type":"end","data":{"path":{"text":"text/binary"},"binary_offset":5,"stats":{"elapsed":{},"searches":1,"searches_with_match":1,"bytes_searched":5,"bytes_printed":425,"matched_lines":2,"matches":2}}}
+out	{"data":{"elapsed_total":{},"stats":{"bytes_printed":971,"bytes_searched":71,"elapsed":{},"matched_lines":4,"matches":6,"searches":2,"searches_with_match":2}},"type":"summary"}
+status	0
+
+run	-f	-	-o	code
+in	zebra\nhalfway\nha\nhalf\nhal\nwhole\nwhol\nin\nint\ne\nfn\nHALF\nal1\nal2\nal3\nal4\nal5\nal6\nal7\nal8\nal9\nreturn\nb\nhalf\nint\nmain\n
+out	code/Makefile:ha
+out	code/crlf:e
+out	code/crlf:ha
+out	code/lib.h:in
+out	code/lib.h:ha
+out	code/lib.h:in
+out	code/lib.h:in
+out	code/lib.h:whole
+out	code/lib.h:in
+out	code/long:ha
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:b
+out	code/long:ha
+out	code/long:ha
+out	code/one.vow:fn
+out	code/one.vow:ha
+out	code/one.vow:main
+out	code/one.vow:e
+out	code/one.vow:ha
+out	code/one.vow:e
+out	code/one.vow:b
+out	code/one.vow:ha
+out	code/one.vow:in
+out	code/one.vow:b
+out	code/one.vow:ha
+out	code/one.vow:ha
+out	code/pat:ha
+out	code/pat:whole
+out	code/script:b
+out	code/script:in
+out	code/script:e
+out	code/script:ha
+out	code/three.c:in
+out	code/three.c:main
+out	code/three.c:in
+out	code/three.c:ha
+out	code/three.c:ha
+out	code/three.c:ha
+out	code/three.c:return
+out	code/three.c:ha
+out	code/two.vow:fn
+out	code/two.vow:whole
+out	code/two.vow:fn
+out	code/two.vow:whole
+out	code/web/page.html:b
+out	code/web/page.html:ha
+out	code/web/page.html:b
+out	code/web/style.css:ha
+out	code/x.py:e
+out	code/x.py:ha
+out	code/x.py:return
+out	code/x{y:ha
+status	0

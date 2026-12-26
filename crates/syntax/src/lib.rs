@@ -24,6 +24,7 @@ mod made;
 mod notes;
 mod par;
 mod parser;
+mod part;
 mod patterns;
 mod resolve;
 mod rounds;
@@ -76,6 +77,8 @@ pub struct Globals {
     reserved: Vec<String>,
     /// The services. Each is also a proc of the same name ([`services`]).
     services: HashMap<String, Rc<services::Service>>,
+    /// What is known of calls of the operations of each service. A function of another file may have the name of one.
+    operations: HashMap<String, implied::Own>,
     /// The procs that need some.
     needs: HashMap<String, services::Needs>,
     /// The file whose tests with parameters get what runs them ([`Globals::run_tests_of`]).
@@ -123,6 +126,7 @@ impl Globals {
             types: HashMap::new(),
             reserved: Vec::new(),
             services: HashMap::new(),
+            operations: HashMap::new(),
             needs: HashMap::new(),
             tested: None,
             library: HashSet::new(),
@@ -257,23 +261,35 @@ impl Globals {
         self.types.entry(name).or_insert(info);
     }
 
-    pub(crate) fn type_info(&self, name: &str) -> Option<&TypeInfo> {
-        self.types.get(name)
+    /// What is known of the type `name`, unless the file of `vis` does not see it.
+    pub(crate) fn type_info(&self, name: &str, vis: Vis) -> Option<&TypeInfo> {
+        self.types.get(name).filter(|_| !matches!(self.lookup(name, vis), Lookup::Hidden))
     }
 
     /// What a call of `name` from the file of `vis` may leave out.
     pub(crate) fn implied(&self, name: &str, vis: Vis) -> Implied {
-        // An operation of a service need not be a declaration.
-        let service = name.rsplit_once('.').filter(|(s, _)| self.services.contains_key(*s));
-        let visible = self.visible_kind(service.map_or(name, |(s, _)| s), vis).is_some();
-        self.implied.get(name).filter(|_| visible).copied().unwrap_or_default()
+        if let Some(own) = self.operation(name, vis) {
+            return own.implied.iter().find(|(n, _)| n == name).map(|(_, i)| *i).unwrap_or_default();
+        }
+        self.visible_kind(name, vis).and_then(|_| self.implied.get(name)).copied().unwrap_or_default()
     }
 
-    /// Records what calls of `name` may leave out, unless something is known already.
     /// The names of the parameters of the global `name`, if it is visible from the file of `vis`.
     pub(crate) fn names(&self, name: &str, vis: Vis) -> Option<Names> {
         self.visible_kind(name, vis)?;
-        self.names.get(name).cloned()
+        match self.operation(name, vis) {
+            Some(own) => own.names.iter().find(|(n, _)| n == name).map(|(_, names)| names.clone()),
+            None => self.names.get(name).cloned(),
+        }
+    }
+
+    /// What is known of the operations of the service that `name` is one of, if the file of `vis` sees it. An operation need
+    /// not be a declaration.
+    fn operation(&self, name: &str, vis: Vis) -> Option<&implied::Own> {
+        let (service, _) = name.rsplit_once('.')?;
+        let own = self.operations.get(service)?;
+        self.visible_kind(service, vis)?;
+        own.names.iter().any(|(n, _)| n == name).then_some(own)
     }
 
     /// Takes in what is known of calls of the declarations of an item.
@@ -286,6 +302,12 @@ impl Globals {
         }
     }
 
+    /// The same for the operations of `service`.
+    pub(crate) fn insert_operations(&mut self, service: String, own: Own) {
+        self.operations.entry(service).or_insert(own);
+    }
+
+    /// Records what calls of `name` may leave out, unless something is known already.
     pub(crate) fn insert_implied(&mut self, name: String, implied: Implied) {
         if implied.says_something() {
             self.implied.entry(name).or_insert(implied);
@@ -327,11 +349,7 @@ pub struct Import {
 /// Only diagnostics about the import section are returned: errors in the rest of the file
 /// are left to [`parse_file`].
 pub fn imports(file: u32, src: &str) -> Result<Vec<Import>, Vec<Diag>> {
-    let mut lex_diags = Vec::new();
-    let tokens = lexer::lex(file, src, &mut lex_diags);
-    let mut diags = Vec::new();
-    let (imports, end) = parser::imports(&tokens, &mut diags);
-    diags.extend(lex_diags.into_iter().filter(|d| d.span.start < end));
+    let (_, imports, _, mut diags) = head(file, src);
     if diags.is_empty() {
         Ok(imports)
     } else {
@@ -343,18 +361,28 @@ pub fn imports(file: u32, src: &str) -> Result<Vec<Import>, Vec<Diag>> {
 /// The part of `src` that says what [`imports`] returns: the text up to the end of the last import.
 /// Two texts with the same one import the same, unless the last import is unfinished.
 pub fn import_section(src: &str) -> &str {
+    let (tokens, _, end, _) = head(0, src);
+    let last = tokens.iter().take_while(|t| t.span.start < end).last();
+    &src[..last.map_or(0, |t| t.span.end as usize)]
+}
+
+/// The tokens of a beginning of `src` that has all its imports, the imports, where the first token after them starts, and
+/// what is wrong before it.
+///
+/// It is a beginning of whole lines, and all of `src` if anything is wrong. Then no token of the imports is cut: only a
+/// text over several lines goes on in the next line, and one without its end is an error.
+fn head(file: u32, src: &str) -> (Vec<lexer::Token>, Vec<Import>, u32, Vec<Diag>) {
     let mut size = 1 << 10;
     loop {
-        // No token goes on in the next line, so whole lines have the tokens that they have in `src`.
         let cut = src.as_bytes().iter().skip(size).position(|b| *b == b'\n').map_or(src.len(), |n| size + n);
-        let tokens = lexer::lex(0, &src[..cut], &mut Vec::new());
-        let end = parser::imports(&tokens, &mut Vec::new()).1;
-        if cut < src.len() && end as usize == cut {
-            size *= 4;
-            continue;
+        let (mut lexed, mut diags) = (Vec::new(), Vec::new());
+        let tokens = lexer::lex(file, &src[..cut], &mut lexed);
+        let (imports, end) = parser::imports(&tokens, &mut diags);
+        diags.extend(lexed.into_iter().filter(|d| d.span.start < end));
+        if cut == src.len() || (end as usize) < cut && diags.is_empty() {
+            return (tokens, imports, end, diags);
         }
-        let last = tokens.iter().take_while(|t| t.span.start < end).last();
-        return &src[..last.map_or(0, |t| t.span.end as usize)];
+        size *= 4;
     }
 }
 
@@ -545,8 +573,8 @@ fn parse_file_noted(
         globals.library.remove(&file);
     }
     let vis = Vis { file, visible: options.visible };
-    if let Some(seen) = options.visible.filter(|_| globals.visible_kind(DERIVE_TYPE, vis).is_some()) {
-        globals.sees.insert(file, Rc::new(seen.clone()));
+    if let Some(seen) = options.visible {
+        globals.sees(file, seen);
     }
     let mut decls = resolve::resolve_items(
         globals,
@@ -642,6 +670,26 @@ pub fn declares_tests(src: &str) -> bool {
     })
 }
 
+/// Whether `src` can have a type with a word after `derive` that is not built in, from its tokens alone.
+pub fn derives_by_function(src: &str) -> bool {
+    if !src.contains("derive") {
+        return false;
+    }
+    let tokens = lexer::lex(0, src, &mut Vec::new());
+    let is = |i: usize, t: &lexer::Tok| tokens.get(i).is_some_and(|x| x.tok == *t);
+    let own = |i: usize| {
+        let word = |t: &lexer::Token| matches!(&t.tok, lexer::Tok::Ident(w) if made::is_built_in(w)) || t.tok == lexer::Tok::Comma;
+        tokens[i + 2..].iter().take_while(|t| t.tok != lexer::Tok::RParen).any(|t| !word(t))
+    };
+    // `a.derive(x)` is a call.
+    let clause = |i: usize| {
+        matches!(&tokens[i].tok, lexer::Tok::Ident(n) if n == "derive")
+            && is(i + 1, &lexer::Tok::LParen)
+            && (i == 0 || !is(i - 1, &lexer::Tok::Dot))
+    };
+    (0..tokens.len()).any(|i| clause(i) && own(i))
+}
+
 /// Whether `src` has a `bench "name" { .. }`, from its tokens alone: which files `vow bench` has to look at.
 pub fn declares_benches(src: &str) -> bool {
     let tokens = lexer::lex(0, src, &mut Vec::new());
@@ -679,4 +727,68 @@ pub fn tree_text(src: &str) -> Result<String, Vec<Diag>> {
     }
     out.push_str(rest);
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// [`imports`] reads only the beginning of a long text and says what reading all of it says.
+    #[test]
+    fn the_imports_of_a_beginning_are_those_of_the_whole() {
+        let pieces = [
+            "import \"a.vow\";",
+            "import \"b.vow\"",
+            "import",
+            "\"\"\"",
+            "\"c.vow\"",
+            "\"",
+            ";",
+            "\n",
+            "\n",
+            "\n",
+            " ",
+            "fn f",
+            "service",
+            "rec",
+            "S {",
+            "// import \"d.vow\"; ",
+            "$\"{",
+            "}\"",
+            "r#\"",
+            "\"#",
+            "$",
+            "x",
+        ];
+        let mut at = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut below = |n: usize| {
+            at ^= at << 13;
+            at ^= at >> 7;
+            at ^= at << 17;
+            at as usize % n
+        };
+        let (mut good, mut short) = (0, 0);
+        for round in 0..6_000 {
+            let mut src = String::new();
+            // Something long at a random place moves the cut into any of the pieces.
+            let (count, long) = (1 + below(12), below(12));
+            for k in 0..count {
+                if k == long {
+                    src.push_str(&format!("// {}\n", "x".repeat(900 + below(140))));
+                }
+                src.push_str(pieces[if round % 2 == 0 && k < 4 { 0 } else { below(pieces.len()) }]);
+                src.push_str(["", " ", "\n"][below(3)]);
+            }
+            src.push_str(&"\nfn g() -> i64 { 1 }".repeat(below(80)));
+            let (mut lexed, mut diags) = (Vec::new(), Vec::new());
+            let all = lexer::lex(0, &src, &mut lexed);
+            let (want, end) = parser::imports(&all, &mut diags);
+            diags.extend(lexed.into_iter().filter(|d| d.span.start < end));
+            diags.sort_by_key(|d| (d.span.start, d.span.end));
+            good += usize::from(diags.is_empty());
+            short += usize::from(head(0, &src).0.len() < all.len());
+            assert_eq!(imports(0, &src), if diags.is_empty() { Ok(want) } else { Err(diags) }, "{src}");
+        }
+        assert!(good > 1_500 && short > 300, "{good} {short}");
+    }
 }

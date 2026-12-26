@@ -169,7 +169,7 @@ fn for_each_child<'e>(e: &'e Expr, mut f: impl FnMut(&'e Expr)) {
     }
 }
 
-fn for_each_child_mut(e: &mut Expr, mut f: impl FnMut(&mut Expr)) {
+pub(crate) fn for_each_child_mut(e: &mut Expr, mut f: impl FnMut(&mut Expr)) {
     match e {
         Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => {}
         Expr::Let { val, body, .. } => {

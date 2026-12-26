@@ -672,6 +672,63 @@ fn json.as_items(ghost T: Own, ref v: json.Value, read: (ref x: json.Value) -> T
   }
 }
 
+// A copy that shares nothing with `v`.
+proc json.clone(ref v: json.Value) -> json.Value {
+  match v {
+    null => json.Value.null,
+    bool(b) => json.Value.bool(b),
+    int(n) => json.Value.int(n),
+    num(x) => json.Value.num(x),
+    text(s) => json.Value.text(Str.clone(s)),
+    list(items) => json.Value.list(vec.clone_with(json.Value, items, json.clone)),
+    object(names, values) => json.Value.object(
+      vec.clone(names, fn(ref s) => Str.clone(s)), vec.clone_with(json.Value, values, json.clone)
+    ),
+  }
+}
+
+// `v` with `null` in the place of its member `name`, and what was there; `null` when there was none.
+type json.Taken : Own { taken(rest: json.Value, value: json.Value) }
+
+proc json.take(v: json.Value, name: Str) -> json.Taken {
+  match v {
+    null => {
+      Str.drop(name);
+      json.Taken.taken(json.Value.null, json.Value.null)
+    },
+    bool(b) => {
+      Str.drop(name);
+      json.Taken.taken(json.Value.bool(b), json.Value.null)
+    },
+    int(n) => {
+      Str.drop(name);
+      json.Taken.taken(json.Value.int(n), json.Value.null)
+    },
+    num(x) => {
+      Str.drop(name);
+      json.Taken.taken(json.Value.num(x), json.Value.null)
+    },
+    text(s) => {
+      Str.drop(name);
+      json.Taken.taken(json.Value.text(s), json.Value.null)
+    },
+    list(items) => {
+      Str.drop(name);
+      json.Taken.taken(json.Value.list(items), json.Value.null)
+    },
+    object(names, values) => {
+      let i = json.find_from(names, name, vec.len(names));
+      Str.drop(name);
+      if 0 <= i && i < vec.len(values) {
+        let taken(values, value) = vec.swap(values, i, json.Value.null);
+        json.Taken.taken(json.Value.object(names, values), value)
+      } else {
+        json.Taken.taken(json.Value.object(names, values), json.Value.null)
+      }
+    },
+  }
+}
+
 // The same for the member `name` of the object `v`, with `other` for one that is missing or of another kind.
 
 fn json.int(ref v: json.Value, name: Str, other: i64) -> i64 {
@@ -747,6 +804,25 @@ proc json.put(v: json.Value, name: Str, value: json.Value) -> json.Value {
     list(items) => {
       json.free(json.Value.list(items));
       json.Value.object(vec.push(Str, vec.new(), name), vec.push(json.Value, vec.new(), value))
+    },
+  }
+}
+
+// The list `v` with `item` at its end. A `v` that is no list becomes one with this item alone.
+proc json.add(v: json.Value, item: json.Value) -> json.Value {
+  match v {
+    list(items) => json.Value.list(vec.push(items, item)),
+    null => json.Value.list(vec.push(json.Value, vec.new(), item)),
+    bool(b) => json.Value.list(vec.push(json.Value, vec.new(), item)),
+    int(n) => json.Value.list(vec.push(json.Value, vec.new(), item)),
+    num(x) => json.Value.list(vec.push(json.Value, vec.new(), item)),
+    text(s) => {
+      Str.drop(s);
+      json.Value.list(vec.push(json.Value, vec.new(), item))
+    },
+    object(names, values) => {
+      json.free(json.Value.object(names, values));
+      json.Value.list(vec.push(json.Value, vec.new(), item))
     },
   }
 }
@@ -1178,4 +1254,101 @@ proc json.read(ghost T: Own, ref s: Str, from: proc(ref v: json.Value) -> json.A
     },
     error(e) => json.As.error(json.message(s, e)),
   }
+}
+
+// ----- JSON Schema -----
+
+// `derive (schema)` writes `T.schema()`: what texts `T.from_json` reads, as a schema of the draft 2020-12, for a program that has to
+// make one. These are its parts.
+
+proc json.schema_kind(kind: Str) -> json.Value { json.put_str(json.object(), "type", kind) }
+
+proc json.schema_int() -> json.Value { json.schema_kind("integer") }
+
+proc json.schema_num() -> json.Value { json.schema_kind("number") }
+
+proc json.schema_bool() -> json.Value { json.schema_kind("boolean") }
+
+proc json.schema_str() -> json.Value { json.schema_kind("string") }
+
+proc json.schema_unit() -> json.Value { json.schema_kind("null") }
+
+// The schema `v` with this member, which replaces one of the same name.
+proc json.schema_put(v: json.Value, name: Str, value: json.Value) -> json.Value {
+  match v {
+    object(names, values) => {
+      let i = json.find_from(names, name, vec.len(names));
+      if 0 <= i && i < vec.len(values) {
+        Str.drop(name);
+        let taken(values, old) = vec.swap(values, i, value);
+        json.free(old);
+        json.Value.object(names, values)
+      } else {
+        json.put(json.Value.object(names, values), name, value)
+      }
+    },
+    null => json.put(json.Value.null, name, value),
+    bool(b) => json.put(json.Value.bool(b), name, value),
+    int(n) => json.put(json.Value.int(n), name, value),
+    num(x) => json.put(json.Value.num(x), name, value),
+    text(s) => json.put(json.Value.text(s), name, value),
+    list(items) => json.put(json.Value.list(items), name, value),
+  }
+}
+
+// With the bound `n`, such as `maximum`. The type of a field may have one already: the narrower holds.
+proc json.schema_bound(v: json.Value, name: Str, n: i64) -> json.Value {
+  let old = json.int(v, Str.clone(name), n);
+  let first = if text.starts_with(name, "max") { old < n } else { n < old };
+  json.schema_put(v, name, json.Value.int(if first { old } else { n }))
+}
+
+// With the description `s`, in front of what the type says of itself.
+proc json.schema_about(v: json.Value, s: Str) -> json.Value {
+  let old = json.str(v, "description", "");
+  let s = if Str.len(old) == 0 { s } else { json.push_all(json.push_all(s, " "), Str.clone(old)) };
+  Str.drop(old);
+  json.schema_put(v, "description", json.Value.text(s))
+}
+
+proc json.schema_vec(ghost T: Own, of: proc(u: Unit) -> json.Value) -> json.Value {
+  json.put(json.schema_kind("array"), "items", of(Unit.unit))
+}
+
+proc json.schema_list(ghost T: Own, of: proc(u: Unit) -> json.Value) -> json.Value {
+  json.schema_vec(T, of)
+}
+
+// The value or `null`.
+proc json.schema_or_null(of: json.Value) -> json.Value {
+  json.put(json.object(), "anyOf", json.add(json.add(json.array(), of), json.schema_unit()))
+}
+
+proc json.schema_option(ghost T: Type, of: proc(u: Unit) -> json.Value) -> json.Value {
+  json.schema_or_null(of(Unit.unit))
+}
+
+proc json.schema_owned(ghost T: Own, of: proc(u: Unit) -> json.Value) -> json.Value {
+  json.schema_or_null(of(Unit.unit))
+}
+
+proc json.schema_map(ghost V: Own, of: proc(u: Unit) -> json.Value) -> json.Value {
+  json.put(json.schema_kind("object"), "additionalProperties", of(Unit.unit))
+}
+
+// The members of an object, and the names of those that must be there.
+type json.Fields : Own { fields(members: json.Value, needed: json.Value) }
+
+fn json.schema_fields() -> json.Fields { json.Fields.fields(json.object(), json.array()) }
+
+proc json.schema_field(f: json.Fields, name: Str, needed: Bool, schema: json.Value) -> json.Fields {
+  let fields(members, all) = f;
+  let all = if needed { json.add(all, json.Value.text(Str.clone(name))) } else { all };
+  json.Fields.fields(json.put(members, name, schema), all)
+}
+
+proc json.schema_object(f: json.Fields) -> json.Value {
+  let fields(members, needed) = f;
+  let v = json.put(json.schema_kind("object"), "properties", members);
+  json.put(v, "required", needed)
 }

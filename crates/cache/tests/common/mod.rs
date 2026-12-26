@@ -77,6 +77,9 @@ impl TempDir {
         let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("vow-cache-{tag}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).expect("create temp dir");
+        // It is a cache in most tests.
+        #[cfg(unix)]
+        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o700)).expect("chmod");
         TempDir(p)
     }
 
@@ -237,7 +240,9 @@ pub fn probes(env: &Env, names: &[Name]) -> Vec<Decl> {
                 export: false,
                 constant: false,
                 decreases: None,
+                ends: vow_core::Ends::Unsaid,
                 span: at(0),
+                lends: None,
             }));
         }
     }

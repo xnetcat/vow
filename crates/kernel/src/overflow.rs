@@ -1,4 +1,4 @@
-//! `a + b`, `a - b` and `a * b` where a result that does not fit is not to wrap (docs/LANGUAGE.md 5.12).
+//! `a + b`, `a - b` and `a * b` where a result that does not fit is not to wrap (docs/LANGUAGE.md 5.13).
 //!
 //! The term is `i64.add_exact(a, b, proof)` when `auto` proves that the exact result is an `i64`. When it does not, the operator
 //! is an error (`overflow prove`), or `i64.add_or_stop(a, b)`, which tests the result when the program runs. Both are

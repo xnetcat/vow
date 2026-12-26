@@ -172,6 +172,78 @@ fn derived_functions_are_said_as_vow_check_says_them() {
     }
 }
 
+/// The programs whose declarations are right, and that do not build: the editor and the compiler in a page say of them what `vow check`
+/// says. And what is said of procs that claim to end, and of an export with two turns.
+#[test]
+fn whole_programs_are_refused_as_vow_check_refuses_them() {
+    let compare = |session: &mut Session, path: &Path, text: &str| -> Vec<String> {
+        session.set(path, text);
+        session.compare(path, &path.display().to_string());
+        session.said(path).into_iter().map(|d| d.code).collect()
+    };
+    let rejected = repository().join("crates/cli/tests/rejected");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(rejected).expect("a directory").map(|f| f.expect("a file").path()).collect();
+    files.sort();
+    assert!(files.len() > 25, "{files:?}");
+    let codes = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let parts: Vec<&[PathBuf]> = files.chunks(files.len().div_ceil(4)).collect();
+    at_once(&parts, |_, part| {
+        let mut session = Session::new();
+        for path in *part {
+            let said = compare(&mut session, path, &std::fs::read_to_string(path).expect("a text"));
+            codes.lock().expect("the codes").extend(said);
+        }
+    });
+    let codes = codes.into_inner().expect("the codes");
+    let twice = "import \"std/order.vow\";
+proc one() -> i64 { order.run(0, proc(u, turn) => order.Back.back(1, turn)) }
+proc two() -> i64 { order.run(0, proc(u, turn) => { let r = one(); order.Back.back(r, turn) }) }
+";
+    let cases = [
+        ("E2702", "proc f() ends { loop () -> Unit { continue() } }".to_string()),
+        ("E2703", "proc f(x: i64) -> i64 ends { loop (i: i64 = x) -> i64 ends by x { continue(i - 1) } }".to_string()),
+        ("E2704", "fn f() -> i64 ends { 0 }".to_string()),
+        ("E2705", "proc f() -> i64 { loop (i: i64 = 0) -> i64 ends { break(i) } }".to_string()),
+        // A library, a page or a module has no `main`, and one beside it does not hide the export.
+        ("E2708", format!("{twice}export proc f() -> i64 {{ two() }}\n")),
+        ("E2708", format!("{twice}export proc f() -> i64 {{ two() }}\nproc main() -> i64 {{ 0 }}\n")),
+    ];
+    let path = directory("whole").join("a.vow");
+    let mut session = Session::new();
+    for (code, text) in &cases {
+        assert_eq!(compare(&mut session, &path, text), [*code], "{text}");
+    }
+    // Nobody calls it, so it does nothing wrong.
+    assert_eq!(compare(&mut session, &path, twice), [""; 0]);
+    // A window is only where somebody asks for one, and the library is known by its files and not by its names.
+    let window = |start: &str, main: &str| format!("{twice}proc window.start() -> Bool {{ {start} }}\nproc main() -> i64 {{ {main} }}\n");
+    assert_eq!(compare(&mut session, &path, &window("true", "two()")), ["E2708"]);
+    assert_eq!(compare(&mut session, &path, &window("two() == 1", "0")), [""; 0]);
+    assert_eq!(compare(&mut session, &path, &format!("{twice}proc window.start() -> Bool {{ two() == 1 }}\n")), [""; 0]);
+    let own = "proc order.inside(n: i64) -> i64 { n }
+proc order.run(n: i64) -> i64 { if n < 1 { order.inside(n) } else { order.run(n - 1) } }
+proc main() -> i64 { order.run(3) }
+";
+    assert_eq!(compare(&mut session, &path, own), [""; 0]);
+    // A test begins somewhere, too.
+    let test = format!("{twice}proc test.a() -> Bool {{ two() == 1 }}\n");
+    assert_eq!(compare(&mut session, &path, &test), ["E2708"]);
+    // What a `derive` made is nobody's file. The second time the engine knows the declaration.
+    let forge = "import \"std/derive.vow\"; import \"std/order.vow\";
+proc forge.derive(ref d: derive.Data) -> derive.Made {
+  derive.Made.made(\"\", $\"proc {d.name}.forge() -> order.Turn(0) {{ order.Turn.turn(0) }}\\n\")
+}
+";
+    std::fs::write(path.with_file_name("forge.vow"), forge).expect("write");
+    let main = "import \"forge.vow\"; import \"std/order.vow\";\ntype P { p(n: i64) } derive (forge)\n";
+    for more in ["", "proc main() { let t = P.forge(); match t { turn => Unit.unit } }\n"] {
+        assert_eq!(compare(&mut session, &path, &format!("{main}{more}")), ["E2709"], "{more}");
+    }
+    for code in ["E2708", "E2709", "E2710", "E3002", "E3014", "E3015"] {
+        assert!(codes.contains(code), "{code}: {codes:?}");
+    }
+}
+
 /// A panic in one derived function, or in one group, leaves the others.
 #[test]
 fn a_panic_in_a_derived_function_or_a_group() {

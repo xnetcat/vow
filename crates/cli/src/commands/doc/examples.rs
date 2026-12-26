@@ -203,16 +203,13 @@ fn tried(
         };
         (status, out.join().unwrap_or_default(), err.join().unwrap_or_default())
     });
-    use std::os::unix::process::ExitStatusExt;
-    let why = match status.map_err(fail)? {
+    let status = status.map_err(fail)?.map(host::ended);
+    let why = match status {
         None => Some(format!("it took more than {TIME} s")),
-        Some(s) if program => match s.code() {
-            Some(_) => None,
-            None => verdict(None, s.signal(), &err),
-        },
-        Some(s) if s.code() == Some(i32::from(PASS)) => None,
-        Some(s) if s.code() == Some(i32::from(FAIL)) => Some("it is false".into()),
-        Some(s) => verdict(s.code(), s.signal(), &err),
+        Some((Some(_), _)) if program => None,
+        Some((Some(code), _)) if code == i32::from(PASS) => None,
+        Some((Some(code), _)) if code == i32::from(FAIL) => Some("it is false".into()),
+        Some((code, signal)) => verdict(code, signal, &err),
     };
     let mut d = match (why, &e.prints) {
         (Some(why), _) => Diag::new(codes::E_EXAMPLE, at, format!("this example does not hold: {why}")),

@@ -343,8 +343,13 @@ pub(crate) fn make(globals: &mut Globals, d: &ast::Decl, word: &Ident, file: Fil
     }
     let options = head.trim_start_matches('+').split_whitespace().map(plain).collect();
     let moved = decls.iter().map(|d| vow_core::place::at(d, word.span)).collect();
-    let made = Some(InPlace(decls.into()));
-    inner.iter_mut().for_each(|i: &mut Derived| i.span = word.span);
+    let exact = |ds: &[Decl], by| InPlace(ds.iter().map(|d| vow_core::place::in_file(d, MADE_FILE, word.span.file, by)).collect());
+    let made = Some(exact(&decls, MADE_AT));
+    for i in &mut inner {
+        i.span = word.span;
+        // They are that far on already.
+        i.made = i.made.take().map(|m| exact(&m.0, 0));
+    }
     let by = Some((function, from));
     let derived = Derived { data: name.name.clone(), word: word.name.clone(), span: word.span, text: text.to_string(), made, inner, by };
     Some(Made { decls: moved, derived, options })
@@ -415,6 +420,31 @@ fn placed(mut d: Diag, word: &str, data: &str, at: Span, text: &str) -> Diag {
     d
 }
 
+/// Where the positions in a made text begin, for the checkers. They are in the file with the `derive`, so that whoever asks in which file a
+/// declaration is gets that one, behind the end of any text.
+const MADE_AT: u32 = 1 << 31;
+
+/// `s`, if it is such a position in `file`, in the made text.
+fn from_made(s: Span, file: u32) -> Span {
+    match s.file == file && s.start >= MADE_AT {
+        true => Span::new(MADE_FILE, s.start - MADE_AT, s.end.max(MADE_AT) - MADE_AT),
+        false => s,
+    }
+}
+
+/// `note` with a line and a column for each `START..END` that is a place in the made text `text`.
+fn with_lines(note: &str, text: &str) -> String {
+    let words = note.split_inclusive(|c: char| !c.is_ascii_digit() && c != '.');
+    let one = |word: &str| {
+        let range = word.trim_end_matches(|c: char| !c.is_ascii_digit());
+        let start = range.split_once("..")?.0.parse::<u32>().ok()?.checked_sub(MADE_AT)?;
+        let before = text.get(..(start as usize).min(text.len()))?;
+        let column = before.lines().next_back().filter(|_| !before.ends_with('\n')).map_or(0, |l| l.chars().count()) + 1;
+        Some(format!("line {}, column {column} of what was made{}", before.matches('\n').count() + 1, &word[range.len()..]))
+    };
+    words.map(|w| one(w).unwrap_or_else(|| w.to_string())).collect()
+}
+
 /// The first `most` characters of `line`.
 fn cut(line: &str, most: usize) -> String {
     match line.char_indices().nth(most) {
@@ -424,18 +454,32 @@ fn cut(line: &str, most: usize) -> String {
 }
 
 /// Checks `decl` with `check`. When it is one of `from`, which a `derive` of the program made, `check` gets it with its
-/// positions in the made text, and an error says which line it is.
-pub fn check_made(decl: &Decl, from: Option<&Derived>, check: impl FnOnce(&Decl) -> Result<Decl, Vec<Diag>>) -> Result<Decl, Vec<Diag>> {
+/// positions in the made text, and an error says which line it is. What `checker` keeps of it has them too, until `place` puts it at the
+/// `derive`, where the rest of the program finds it. So it does not matter whether it was checked or known.
+pub fn check_made<C: ?Sized>(
+    decl: &Decl,
+    from: Option<&Derived>,
+    checker: &mut C,
+    check: impl FnOnce(&mut C, &Decl) -> Result<Decl, Vec<Diag>>,
+    place: impl FnOnce(&mut C, &Decl, Span),
+) -> Result<Decl, Vec<Diag>> {
     let exact = from.and_then(|f| f.made.as_ref()?.0.iter().find(|d| d.name() == decl.name()));
-    let told = |d: Diag| match from {
-        Some(f) if d.span.file == MADE_FILE => placed(d, &f.word, &f.data, f.span, &f.text),
-        // Nothing else has a position in such a text to show.
-        None if d.span.file == MADE_FILE => Diag { span: decl.span(), ..d },
-        Some(f) => d.note(crate::derived_note(&f.word)),
-        None => d,
+    let told = |mut d: Diag| {
+        d.span = from_made(d.span, decl.span().file);
+        match from {
+            Some(f) if d.span.file == MADE_FILE => {
+                d.notes.iter_mut().for_each(|n| *n = with_lines(n, &f.text));
+                placed(d, &f.word, &f.data, f.span, &f.text)
+            }
+            Some(f) => d.note(crate::derived_note(&f.word)),
+            None => d,
+        }
     };
-    match (check(exact.unwrap_or(decl)), exact) {
-        (Ok(d), Some(_)) => Ok(vow_core::place::at(&d, decl.span())),
+    match (check(checker, exact.unwrap_or(decl)), exact) {
+        (Ok(d), Some(_)) => {
+            place(checker, &d, decl.span());
+            Ok(vow_core::place::at(&d, decl.span()))
+        }
         (Ok(d), None) => Ok(d),
         (Err(found), _) => Err(found.into_iter().map(told).collect()),
     }

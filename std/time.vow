@@ -72,11 +72,11 @@ proc time.sleep_until(at: i64) -> io.Done {
     let b = Bytes.new(16, 0);
     let b = time.put_word(b, i64.div(at, 1000000000), 0, 0);
     let b = time.put_word(b, i64.rem(at, 1000000000), 8, 0);
-    let r = loop () -> io.Done {
+    let r = loop (tries: i64 = io.tries()) -> io.Done {
       match time.wait_once(b) {
         ok => break(io.Done.ok),
-        error(code) => if code == io.interrupted() {
-          continue()
+        error(code) => if code == io.interrupted() && 0 < tries {
+          continue(tries - 1)
         } else {
           break(io.Done.error(code))
         },

@@ -198,9 +198,11 @@ impl Lowerer<'_> {
             name: format!("{} where {i}", f.name).as_str().into(),
             params: f.params[..i].iter().map(lend).collect(),
             ret: global(BOOL),
+            lends: None,
             body: value.clone(),
             export: false,
             decreases: None,
+            ends: vow_core::Ends::Unsaid,
             constant: false,
             span: f.span,
         };

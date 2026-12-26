@@ -3,9 +3,7 @@
 
 mod common;
 use common::*;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::ExitStatusExt;
-use std::process::{Command, Output};
+use std::process::Output;
 use vow_backend::{emit_native_and_stack, StackUse};
 
 const MESSAGE: &str = "stack overflow: the recursion is too deep\n";
@@ -90,25 +88,30 @@ fn emit(p: &Program, nested: Vec<u64>, optimize: bool, target: Target) -> (Vec<u
     emit_native_and_stack(p, &Options { optimize, nested, ..Options::default() }, target).expect("emit")
 }
 
-/// With a stack of so many KiB as the usual one.
+/// With a stack of so many KiB as the usual one. On Windows the file says how large it is.
+#[cfg(windows)]
+fn run(bytes: &[u8], _stack: u64) -> Output {
+    let path = scratch_path("stack", "exe");
+    write_executable(&path, bytes);
+    let out = program(&path).output().expect("run");
+    let _ = std::fs::remove_file(&path);
+    out
+}
+
+#[cfg(unix)]
 fn run(bytes: &[u8], stack: u64) -> Output {
     run_within(bytes, &format!("ulimit -s {stack}"))
 }
 
 /// With these limits of the shell.
+#[cfg(unix)]
 fn run_within(bytes: &[u8], limits: &str) -> Output {
     let path = scratch_path("stack", "elf");
-    std::fs::write(&path, bytes).expect("write");
-    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).expect("chmod");
-    let script = format!("ulimit -c 0; {limits} && exec '{}'", path.display());
-    let out = loop {
-        let out = Command::new("sh").arg("-c").arg(&script).output().expect("run");
-        // Another test's fork may still have the file open for writing.
-        if out.status.code() != Some(126) {
-            break out;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    };
+    write_executable(&path, bytes);
+    let mut sh = std::process::Command::new("sh");
+    sh.arg("-c").arg(format!("ulimit -c 0; {limits} && exec \"$0\" \"$@\""));
+    let program = program(&path);
+    let out = sh.arg(program.get_program()).args(program.get_args()).output().expect("run");
     let _ = std::fs::remove_file(&path);
     out
 }
@@ -124,7 +127,7 @@ fn a_recursion_with_a_bound_has_the_stack_it_needs() {
             let (bytes, need) = emit(&p, nested(&p, f, DEEP + 1), optimize, host());
             let deepest = need.main.max(need.threads.flatten()).expect("a bound");
             assert!(deepest > 16 * DEEP as u64, "{name} {optimize}: {deepest}");
-            // On macOS the limit does not matter: the file says how much it needs.
+            // On macOS and Windows the limit does not matter: the file says how much it needs.
             let out = run(&bytes, 1024);
             let text = format!("{:?} {need:?} {}", out.status, String::from_utf8_lossy(&out.stderr));
             assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{}\n", times * result(DEEP)), "{name} {optimize}: {text}");
@@ -158,10 +161,8 @@ fn a_recursion_without_a_bound_or_with_a_wrong_one_ends_with_the_message() {
                 assert_eq!(need.main.max(need.threads.flatten()).is_some(), bound > 0 || name == "threads", "{name} {need:?}");
                 let out = run(&bytes, 1024);
                 assert_eq!(String::from_utf8_lossy(&out.stderr), MESSAGE, "{name} {optimize} {bound} {:?} {need:?}", out.status);
-                // On macOS both threads of a `Par` may overflow at once. The first one takes the handler away before it ends the
-                // program, and at that moment the system has no stack for the signal of the other: then it is SIGILL (4).
-                let two = cfg!(target_os = "macos") && name == "par" && out.status.signal() == Some(4);
-                assert!(two || out.status.signal() == Some(11), "{name} {optimize} {bound} {:?}", out.status);
+                // Also when both threads of a `Par` overflow at once.
+                assert_eq!(ended(out.status).1, Some(11), "{name} {optimize} {bound} {:?}", out.status);
                 assert_eq!(out.stdout.len(), 0, "{name} {optimize} {bound}");
             }
         }
@@ -324,4 +325,89 @@ fn every_target_has_a_number() {
             assert_eq!((circle.func, &circle.circle[..]), (Some(f), &[f][..]), "{target:?} {optimize}");
         }
     }
+}
+
+/// The size of the first stack that a file for Windows asks for: `SizeOfStackReserve`.
+fn reserved(file: &[u8]) -> u64 {
+    let word = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().expect("four bytes"));
+    let header = word(60) as usize + 24;
+    u64::from(word(header + 72)) | u64::from(word(header + 76)) << 32
+}
+
+/// The first stack is as large as the usual one on Linux, or as large as `main` needs with what Windows takes of it: 64 KiB for the time after
+/// an overflow, and some pages.
+#[test]
+fn a_file_for_windows_asks_for_the_stack_of_main() {
+    const USUAL: u64 = 8 << 20;
+    const BESIDE: u64 = 128 << 10;
+    for (depth, known) in [(100, true), (DEEP / 4, true), (DEEP, false), (4 * DEEP, true), (400 * DEEP, true)] {
+        let (p, f) = in_main(depth);
+        for optimize in [true, false] {
+            let (bytes, need) = emit(&p, nested(&p, f, if known { depth + 1 } else { 0 }), optimize, Target::X86_64Windows);
+            assert_eq!(need.main.is_some(), known);
+            let (asked, need) = (reserved(&bytes), need.main.unwrap_or(0));
+            assert!(asked.is_multiple_of(64 << 10), "{depth}: {asked}");
+            if need + BESIDE <= USUAL {
+                assert_eq!(asked, USUAL, "{depth} {known}: {need}");
+            } else {
+                assert!(asked >= need + BESIDE && asked < need + 2 * BESIDE, "{depth} {known}: {asked} {need}");
+            }
+        }
+    }
+}
+
+/// How much the functions of Windows take of a stack that `system.rt` calls, by way of the library of Rust, which has frames of its own. A page of a
+/// stack is there once it was touched, and the system writes down which is the last.
+#[test]
+#[cfg(windows)]
+fn what_windows_takes_of_a_stack() {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+    fn taken() -> u64 {
+        let (base, last): (u64, u64);
+        // SAFETY: both words are in the block that every thread has at `gs`.
+        unsafe { std::arch::asm!("mov {}, gs:[8]", "mov {}, gs:[16]", out(reg) base, out(reg) last, options(nostack, readonly)) };
+        base - last
+    }
+    let dir = scratch_path("taken", "d");
+    std::fs::create_dir_all(&dir).expect("directory");
+    let at = dir.clone();
+    let things: Vec<(&str, Box<dyn FnOnce() + Send>)> = vec![
+        ("nothing", Box::new(|| {})),
+        (
+            "files",
+            Box::new(move || {
+                std::fs::write(at.join("a"), b"x").expect("write");
+                std::fs::rename(at.join("a"), at.join("b")).expect("rename");
+                std::fs::canonicalize(at.join("b")).expect("path");
+                assert_eq!(std::fs::read_dir(&at).expect("list").count(), 1);
+                std::fs::remove_file(at.join("b")).expect("remove");
+            }),
+        ),
+        (
+            "sockets",
+            Box::new(|| {
+                let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+                let mut one = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+                let mut other = listener.accept().expect("accept").0;
+                one.write_all(b"x").expect("send");
+                other.read_exact(&mut [0]).expect("receive");
+                UdpSocket::bind("127.0.0.1:0").expect("bind").send_to(b"x", "127.0.0.1:9").expect("send");
+                "localhost:80".to_socket_addrs().expect("name").for_each(drop);
+            }),
+        ),
+        ("a process", Box::new(|| drop(std::process::Command::new("cmd").args(["/c", "exit"]).output().expect("start")))),
+        ("a thread", Box::new(|| std::thread::spawn(|| {}).join().expect("join"))),
+        ("the console", Box::new(|| eprintln!("ä"))),
+    ];
+    for (name, thing) in things {
+        let run = move || {
+            thing();
+            taken()
+        };
+        let bytes = std::thread::Builder::new().stack_size(4 << 20).spawn(run).expect("thread").join().expect(name);
+        eprintln!("{name}: {bytes} bytes");
+        assert!(bytes <= 64 << 10, "{name}: {bytes}");
+    }
+    std::fs::remove_dir_all(&dir).expect("remove");
 }

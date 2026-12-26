@@ -78,7 +78,19 @@ fn app(fun: TermRef, arg: TermRef) -> TermRef {
     Rc::new(Term::App { fun, arg, span: Span::NONE })
 }
 fn proc_of(name: &str, params: Vec<Param>, ret: TermRef, body: TermRef) -> FnDecl {
-    FnDecl { kind: FnKind::Proc, name: name.into(), params, ret, body, export: false, constant: false, decreases: None, span: Span::NONE }
+    FnDecl {
+        kind: FnKind::Proc,
+        name: name.into(),
+        params,
+        ret,
+        body,
+        export: false,
+        constant: false,
+        decreases: None,
+        ends: vow_core::Ends::Unsaid,
+        span: Span::NONE,
+        lends: None,
+    }
 }
 
 const EVEN_ODD: &str = "rec {
@@ -169,8 +181,9 @@ fn the_second_checker_refuses_what_is_no_group_of_procs() {
     // A total function that is allowed to call a later one.
     for at in [0, 1] {
         recheck_rejects(EVEN_ODD, "E2660", |r| member(r, at).kind = FnKind::Total);
-        recheck_rejects(EVEN_ODD, "E2660", |r| member(r, at).decreases = Some(int(0)));
     }
+    // A measure that both have, and that stays what it is.
+    recheck_rejects(EVEN_ODD, "E2633", |r| [0, 1].iter().for_each(|at| member(r, *at).decreases = Some(int(0))));
     // The same name twice, and a name that is taken.
     recheck_rejects(EVEN_ODD, "E2605", |r| r.rest[0].name = "even".into());
     recheck_rejects(EVEN_ODD, "E2605", |r| r.first.name = "std.and".into());

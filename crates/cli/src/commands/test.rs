@@ -4,7 +4,6 @@
 //! (`remember.rs`).
 
 use std::io::{Read, Write};
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -145,7 +144,7 @@ fn parse(argv: &[String]) -> Result<Args, Failure> {
 /// The `.vow` files of the package at `dir` whose text is `wanted`, sorted: not those of
 /// nested packages or hidden directories.
 pub(super) fn package_files(dir: &Path, wanted: impl Fn(&str) -> bool) -> Result<Vec<String>, Failure> {
-    let cwd = std::env::current_dir().and_then(std::fs::canonicalize).ok();
+    let cwd = std::env::current_dir().and_then(crate::disk::canonicalize).ok();
     let mut found = Vec::new();
     let mut todo = vec![dir.to_path_buf()];
     while let Some(at) = todo.pop() {
@@ -258,6 +257,7 @@ impl Why {
             Why::Since(Since::Conditions) => ("conditions", Vec::new()),
             Why::Since(Since::Changed(names)) => ("changed", names.clone()),
             Why::Always(Always::Reaches(k)) => ("always", k.iter().map(|k| k.word().to_string()).collect()),
+            Why::Always(Always::System) => ("always", vec!["system".into()]),
             Why::Always(Always::Hashes) => ("always", vec!["hashes".into()]),
             Why::Always(Always::Unchecked) => ("always", Vec::new()),
         }
@@ -274,6 +274,9 @@ impl Why {
                 (false, format!("{}{more} changed", shown.join(", ")))
             }
             Why::Always(Always::Reaches(k)) => (true, format!("it reaches {}", k.iter().map(|k| k.word()).collect::<Vec<_>>().join(", "))),
+            Why::Always(Always::System) => {
+                (true, "it asks the system or the processor something that can be answered in another way each time".into())
+            }
             Why::Always(Always::Hashes) => (true, "it can have a hash in its hands, which is another one in each process".into()),
             _ => return None,
         })
@@ -344,13 +347,9 @@ const SCRATCH: &str = "vow-";
 
 /// A new directory that only this user can look into, with a name that nobody can know before.
 pub(super) fn scratch() -> Result<Scratch, Failure> {
-    use std::io::Read;
-    use std::os::unix::fs::DirBuilderExt;
-    let mut random = [0; 16];
-    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut random));
-    read.map_err(|e| Failure::Io(format!("cannot read /dev/urandom: {e}")))?;
+    let random = crate::files::random().map_err(|e| Failure::Io(format!("cannot get random bytes: {e}")))?;
     let dir = std::env::temp_dir().join(format!("{SCRATCH}{}-{}", std::process::id(), super::remote::hex(&random)));
-    std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| Failure::Io(format!("cannot create {}: {e}", dir.display())))?;
+    crate::files::private_dir(&dir).map_err(|e| Failure::Io(format!("cannot create {}: {e}", dir.display())))?;
     Ok(Scratch(dir))
 }
 
@@ -366,7 +365,7 @@ pub(super) fn sweep_scratch() {
     let dir = std::env::temp_dir();
     let own = |m: &std::fs::Metadata| m.is_dir() && super::update::is_own(m);
     for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-        let gone = entry.file_name().to_str().and_then(scratch_of).is_some_and(super::update::has_ended);
+        let gone = entry.file_name().to_str().and_then(scratch_of).is_some_and(host::has_ended);
         if gone && entry.path().symlink_metadata().is_ok_and(|m| own(&m)) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
@@ -398,7 +397,7 @@ fn build(
 ) -> Result<Vec<Diag>, Failure> {
     let mut diags = Vec::new();
     let write = |bytes: &[u8], job: usize| {
-        let exe = dir.join(format!("t{job}"));
+        let exe = dir.join(format!("t{job}{}", std::env::consts::EXE_SUFFIX));
         crate::files::write_file(&exe, bytes, 0o700).map_err(|e| Failure::Io(format!("cannot write {}: {e}", exe.display())))?;
         Ok(exe)
     };
@@ -410,7 +409,7 @@ fn build(
                 let exe = write(&bytes, first)?;
                 for (n, (_, job, _)) in group.iter().enumerate() {
                     let which = Program::number(dir, n).map_err(|e| Failure::Io(format!("cannot write in {}: {e}", dir.display())))?;
-                    jobs[*job].what = What::Run(Program { exe: exe.clone(), which: Some(which.into()) });
+                    jobs[*job].what = What::Run(Program { exe: exe.clone(), which: Some(which) });
                 }
                 continue;
             }
@@ -429,6 +428,9 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
     let mut args = parse(argv)?;
     if args.files.is_empty() {
         let dir = super::project::current_package()?;
+        if let Some(why) = load::refused(&dir) {
+            return Err(Failure::Io(format!("cannot read the package {}: {why}", dir.display())));
+        }
         args.files = package_files(&dir, vow_syntax::declares_tests)?;
     } else {
         // A file of the package above: say so early when there is none.
@@ -441,7 +443,7 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
     }
     let target = Target::host().ok_or_else(|| Failure::Io(NO_HOST.into()))?;
     // Before any file is opened that a test process gets.
-    let _numbers = property::Numbers::hold().map_err(|e| Failure::Io(format!("cannot open /dev/null: {e}")))?;
+    let _numbers = host::Numbers::hold().map_err(|e| Failure::Io(format!("cannot open /dev/null: {e}")))?;
     let scratch = scratch()?;
     let most_memory = (!host::LIMITS_MEMORY).then_some(args.memory.saturating_mul(1 << 20));
     let options = vow_backend::Options { optimize: !args.no_opt, most_memory, ..Default::default() };
@@ -685,7 +687,7 @@ fn run_one(job: &Job, program: &Program, args: &Args, watch: &Watch) -> Outcome 
         Ok(c) => c,
         Err(e) => return outcome(Some(format!("cannot be started: {e}")), String::new(), String::new()),
     };
-    watch.started(child.id());
+    watch.started(&child);
     let (out, err) = (child.stdout.take(), child.stderr.take());
     std::thread::scope(|scope| {
         let out = scope.spawn(move || out.map(capture).unwrap_or_default());
@@ -707,11 +709,14 @@ fn run_one(job: &Job, program: &Program, args: &Args, watch: &Watch) -> Outcome 
                 Err(e) => break Err(format!("cannot be waited for: {e}")),
             }
         };
-        watch.ended(child.id());
+        watch.ended(&child);
         let (stdout, stderr) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
         let failure = match status {
             Err(e) => Some(e),
-            Ok(s) => verdict(s.code(), s.signal(), &stderr),
+            Ok(s) => {
+                let (code, signal) = host::ended(s);
+                verdict(code, signal, &stderr)
+            }
         };
         outcome(failure, stdout, stderr)
     })
@@ -740,11 +745,12 @@ pub fn verdict(code: Option<i32>, signal: Option<i32>, stderr: &str) -> Option<S
     })
 }
 
-/// The beginning of the shell command that runs one test again.
+/// The beginning of the shell command that runs one test again: on Windows one for PowerShell.
 fn one_test(file: &str, name: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+,=".contains(c);
+    let (more, quote) = if cfg!(windows) { ("\\:", "''") } else { ("", "'\\''") };
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=".contains(c) || more.contains(c) || c == ',' && !cfg!(windows);
     let quoted =
-        if file.chars().all(plain) && !file.starts_with('-') { file.to_string() } else { format!("'{}'", file.replace('\'', "'\\''")) };
+        if file.chars().all(plain) && !file.starts_with('-') { file.to_string() } else { format!("'{}'", file.replace('\'', quote)) };
     format!("vow test {quoted} --filter {name}")
 }
 

@@ -30,6 +30,17 @@
 //! checks are stored, and a declaration is neither looked up nor stored when a
 //! dependency has no semantic hash (it failed, or depends on a failure).
 //!
+//! The semantic hash of a `proc`, and of the members of a `rec` group, leaves out its body: a
+//! proc never computes in a type, so what uses it depends on its type only (`meaning`), and on whether it ends. The kernel
+//! found that in the body and wrote it into the declaration, where the hash has it.
+//!
+//! # Units
+//!
+//! [`Units`] keep all declarations of a file together, so that a file which did not change is neither
+//! parsed nor hashed again. A unit counts under the same condition as the entries of its declarations: what
+//! they use from other files means what it meant then. Its declarations are read when somebody
+//! asks for them ([`Later`]).
+//!
 //! # Two checkers
 //!
 //! With a second checker ([`CachedEnv::with_recheck`]), every declaration the kernel
@@ -77,31 +88,36 @@
 //!
 //! # Robustness
 //!
-//! Unreadable, truncated or corrupt files, wrong magic or checksum, payloads that fail to
+//! Unreadable, truncated or corrupt files, wrong magic, files without the code of the user's key (`key.rs`), payloads that fail to
 //! deserialise and entries `assume_decl` refuses are all misses: the declaration is
 //! checked and the entry rewritten. Write errors are ignored (the cache is an
 //! optimisation); writes go through a temporary file and a rename, so they never leave a
 //! torn entry under a real name. The deserialiser never panics, never allocates more
 //! than its input justifies and bounds nesting depth.
 
+mod key;
 mod memory;
 mod pack;
 mod ser;
+mod shelf;
 mod stack;
 mod store;
+mod unit;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use vow_core::builtins::{BUILTINS, UNFOLD_SUFFIX};
-use vow_core::{Decl, Diag, Name, Span};
+use vow_core::later::Later;
+use vow_core::{Decl, Diag, FnDecl, FnKind, Name, RecDecl, Span, Term};
 use vow_kernel::{decl_hash, sha256, Env, KERNEL_VERSION};
 
+pub use key::{possible, KEY_VAR};
 pub use memory::{about, Memory};
+pub use shelf::{tidy, Shelf, MOST, USUAL};
 pub use store::Cache;
-
-/// Version of the key derivation and entry format. Bump with `store::FORMAT_DIR`.
-const FORMAT_VERSION: &str = "vow-cache/11";
+use store::FORMAT_VERSION;
+pub use unit::{Contents, Damaged, Folder, Is, Unit, Units};
 
 /// The version of `vow-recheck` this crate is built with: a fingerprint of its source.
 pub const RECHECK_VERSION: &str = concat!("vow-recheck/", env!("VOW_RECHECK_FINGERPRINT"));
@@ -118,6 +134,15 @@ pub trait SecondChecker {
     /// Registers, without checking, an elaborated declaration both checkers verified when
     /// it was stored. Same contract as `vow_recheck::Rechecker::assume`.
     fn assume(&mut self, elaborated: &Decl) -> Result<(), Vec<Diag>>;
+    /// Registers, without checking, the declarations of `later` before all others, each when it is first needed. Same
+    /// contract as `vow_recheck::Rechecker::assume_later`. `false`, and nothing has changed, when it cannot do that.
+    fn assume_later(&mut self, _later: Rc<dyn Later>) -> bool {
+        false
+    }
+    /// The declarations that this checker takes without a proof, as `vow_recheck::Rechecker::assumptions` says them.
+    fn assumptions(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// A checker that has verified the same declarations. `None` when it cannot be copied:
     /// only [`CachedEnv::copy`] needs that.
     fn copy(&self) -> Option<Box<dyn SecondChecker>> {
@@ -136,6 +161,15 @@ impl SecondChecker for vow_recheck::Rechecker {
 
     fn assume(&mut self, elaborated: &Decl) -> Result<(), Vec<Diag>> {
         vow_recheck::Rechecker::assume(self, elaborated)
+    }
+
+    fn assume_later(&mut self, later: Rc<dyn Later>) -> bool {
+        vow_recheck::Rechecker::assume_later(self, later);
+        true
+    }
+
+    fn assumptions(&self) -> Vec<String> {
+        vow_recheck::Rechecker::assumptions(self)
     }
 
     fn copy(&self) -> Option<Box<dyn SecondChecker>> {
@@ -242,12 +276,29 @@ pub struct CachedEnv {
     spans: BTreeMap<(u32, u32), (u32, Name)>,
     reused: usize,
     checked: usize,
+    /// How many were written to the cache directory.
+    stored: usize,
     /// The results kept in memory, when there is a [`Memory`].
     recall: Option<memory::Recall>,
     /// Whether results are written to the cache directory.
     write: bool,
     /// The functions declared so far that a `?` finds by the type of what it frees.
     frees: Vec<Name>,
+    /// What is known of whole files ([`unit`]).
+    units: Option<Rc<Units>>,
+}
+
+/// What of `elab` can matter to those that mention it: of a proc, only its signature and whether it ends (`FnDecl::ends`, as the kernel found
+/// it). A proc never unfolds, so both checkers see of one that is called what these say, and nothing else.
+fn meaning(elab: &Decl) -> Decl {
+    let short = |f: &FnDecl| FnDecl { body: Rc::new(Term::Type { level: 0, span: Span::NONE }), ..f.clone() };
+    match elab {
+        Decl::Fn(f) if f.kind == FnKind::Proc => Decl::Fn(short(f)),
+        Decl::Rec(r) if r.members().all(|f| f.kind == FnKind::Proc) => {
+            Decl::Rec(RecDecl { first: short(&r.first), rest: r.rest.iter().map(short).collect(), span: r.span })
+        }
+        _ => elab.clone(),
+    }
 }
 
 /// Whether `name` is that of a function that a `?` may find by a type (`vow_core::passing::free`; those
@@ -281,9 +332,11 @@ impl CachedEnv {
             spans: BTreeMap::new(),
             reused: 0,
             checked: 0,
+            stored: 0,
             recall: None,
             write: true,
             frees: Vec::new(),
+            units: None,
         }
     }
 
@@ -300,12 +353,17 @@ impl CachedEnv {
         result
     }
 
+    /// See [`Env::place`].
+    pub fn place(&mut self, checked: &Decl, at: Span) {
+        self.env.place(checked, at);
+    }
+
     /// What the outcome of checking `decl` depends on beside the globals it names: what its literals
     /// are, and what a `?` in it can find.
     fn unnamed_deps(&self, decl: &Decl) -> Vec<Name> {
         let mut names = ser::implicit_deps(decl);
-        if !self.frees.is_empty() && ser::passes_on(decl) {
-            names.extend(self.frees.iter().cloned());
+        if ser::passes_on(decl) {
+            names.extend(self.frees.iter().chain(self.units.iter().flat_map(|u| u.frees())).cloned());
         }
         names.retain(|n| decl.names().all(|own| own != n));
         names
@@ -314,6 +372,11 @@ impl CachedEnv {
     /// Whether a second checker runs.
     pub fn rechecks(&self) -> bool {
         self.second.is_some()
+    }
+
+    /// See [`SecondChecker::assumptions`]. Nothing without a second checker.
+    pub fn assumptions(&self) -> Vec<String> {
+        self.second.as_ref().map(|s| s.assumptions()).unwrap_or_default()
     }
 
     /// Number of declarations the second checker has verified so far (not counting those
@@ -336,6 +399,11 @@ impl CachedEnv {
         self.reused
     }
 
+    /// Number of declarations that are in the cache directory now.
+    pub fn kept(&self) -> usize {
+        self.reused + self.stored
+    }
+
     /// Number of declarations checked by the kernel so far.
     pub fn checked(&self) -> usize {
         self.checked
@@ -354,7 +422,7 @@ impl CachedEnv {
         match self.sem.get(&*self.owner(name)) {
             Some(Sem::Done(h)) => Some(*h),
             Some(_) => None,
-            None => is_builtin(name).then(|| builtin_hash(name)),
+            None => self.units.as_ref().and_then(|u| u.sem(name)).or_else(|| is_builtin(name).then(|| builtin_hash(name))),
         }
     }
 
@@ -429,15 +497,19 @@ impl CachedEnv {
 
     /// Where `name` is, as far as that matters for whether the kernel finds it by its name for a goal in the file `file`: whether it
     /// is declared there, and in the file of each of what it is about. `None` if that is not known.
-    fn place(&self, name: &str, file: u32) -> Option<Vec<u8>> {
-        let of = |n: &str| self.env.decl(n).map(|d| d.span().file);
-        let Some(d) = self.env.decl(name) else { return Some(vec![0]) };
-        let mut place = vec![1 + u8::from(d.span().file == file)];
+    fn law_place(&self, name: &str, file: u32) -> Option<Vec<u8>> {
+        let Some(at) = self.span_of(name) else { return Some(vec![0]) };
+        let mut place = vec![1 + u8::from(at.file == file)];
         // One in the file itself is found wherever the others are.
-        if d.span().file != file {
-            place.extend(memory::beside(name, d, of)?);
+        if at.file != file {
+            place.extend(memory::beside(name, at.file, || self.env.decl(name), |n| self.span_of(n).map(|s| s.file))?);
         }
         Some(place)
+    }
+
+    /// The position of the declaration that has `name`.
+    fn span_of(&self, name: &str) -> Option<Span> {
+        self.units.as_ref().and_then(|u| u.span(name)).or_else(|| self.env.decl(name).map(|d| d.span()))
     }
 
     /// The hash of the globals that `elab` names and its source, which names `deps`, does not:
@@ -448,7 +520,7 @@ impl CachedEnv {
             if deps.binary_search_by(|(d, _)| d.cmp(&n)).is_err() {
                 b.extend_from_slice(&(n.len() as u64).to_le_bytes());
                 b.extend_from_slice(n.as_bytes());
-                b.extend(self.place(&n, elab.span().file)?);
+                b.extend(self.law_place(&n, elab.span().file)?);
                 b.extend_from_slice(&self.dep_hash(&n)?);
             }
         }
@@ -492,11 +564,13 @@ impl CachedEnv {
         if added.is_some() {
             self.record(&elab);
         }
-        if let (Some(cache), Some(key), Some(added)) = (self.cache.as_ref().filter(|_| self.write), &key, &added) {
+        if let (Some(cache), Some(key), Some(added)) =
+            (self.cache.as_ref().filter(|_| self.write && self.damaged().is_none()), &key, &added)
+        {
             let anchor = |s: Span| self.anchor(s);
-            let bytes = on_stack_for(&elab, || store::encode_entry(key, added, &ser::encode_decl(&elab, Some(&anchor))));
+            let decl = on_stack_for(&elab, || ser::encode_decl(&elab, Some(&anchor)));
             // The cache is an optimisation: a failed write only costs a later miss.
-            let _ = cache.write(key, &bytes);
+            self.stored += usize::from(cache.keep(key, added, &decl));
         }
         Ok(elab)
     }
@@ -519,7 +593,7 @@ impl CachedEnv {
         self.unverified.extend(elab.names().cloned());
         match elab {
             Decl::Data(d) => self.unverified.extend(d.ctors.iter().map(|c| Name::from(format!("{}.{}", d.name, c.name)))),
-            Decl::Fn(f) if f.decreases.is_some() => {
+            Decl::Fn(f) if f.has_unfold() => {
                 self.unverified.insert(format!("{}{UNFOLD_SUFFIX}", f.name).into());
             }
             _ => {}
@@ -535,8 +609,7 @@ impl CachedEnv {
         // A redeclaration may hit too; `assume_decl` refuses it and the kernel reports it.
         let entry = cache.entry(key)?;
         let (&added, bytes) = entry.parts()?;
-        let env = &self.env;
-        let resolve = |name: &str| env.decl(name).map(|d| d.span());
+        let resolve = |name: &str| self.span_of(name);
         let (base, resolve) = (decl.span(), Some(&resolve as ser::Resolver));
         let (elab, deep) = match ser::decode_decl(bytes, base, resolve, INLINE_DEPTH) {
             Ok(d) => (d, false),
@@ -571,13 +644,18 @@ impl CachedEnv {
         if s == Span::NONE {
             return None;
         }
-        let (&(file, start), (end, name)) = self.spans.range(..=(s.file, s.start)).next_back()?;
+        let Some((&(file, start), (end, name))) = self.spans.range((s.file, 0)..=(s.file, s.start)).next_back() else {
+            return self.units.as_ref()?.anchor(s);
+        };
         (file == s.file && s.start <= s.end && s.end <= *end).then(|| (name.clone(), Span { file, start, end: *end }))
     }
 
     /// Records a declaration just added to the environment, whose dependencies all have
     /// semantic hashes: its hash (computed lazily) and its span.
     fn record(&mut self, elab: &Decl) {
+        if let Some(units) = &self.units {
+            units.checked(elab);
+        }
         for (name, span) in elab.named() {
             if span != Span::NONE {
                 self.spans.insert((span.file, span.start), (span.end, name.clone()));
@@ -600,7 +678,7 @@ impl CachedEnv {
             }
             _ => {}
         }
-        self.sem.insert(elab.name().clone(), Sem::Pending(Rc::new(elab.clone())));
+        self.sem.insert(elab.name().clone(), Sem::Pending(Rc::new(meaning(elab))));
     }
 }
 
@@ -649,6 +727,12 @@ fn disagreement(name: &Name, ds: Vec<Diag>) -> Vec<Diag> {
 pub mod testing {
     use vow_core::{Decl, Span};
 
+    pub use crate::shelf::is_ours;
+
+    fn mine() -> crate::key::Key {
+        crate::key::Key::mine(std::path::Path::new(".")).expect("a key")
+    }
+
     /// The full serialisation of `d`, spans relative to `d`'s own span.
     pub fn encode_decl(d: &Decl) -> Vec<u8> {
         crate::stack::on_big_stack(|| crate::ser::encode_decl(d, None))
@@ -662,7 +746,7 @@ pub mod testing {
     /// The bytes of an entry file holding `d`, which names no more globals than its source,
     /// under `key`.
     pub fn encode_entry(key: &[u8; 32], d: &Decl) -> Vec<u8> {
-        crate::store::encode_entry(key, &vow_kernel::sha256(&[]), &encode_decl(d))
+        crate::store::encode_entry(&mine(), key, &vow_kernel::sha256(&[]), &encode_decl(d))
     }
 
     /// The dependencies of `d` as the cache computes them (equal to `vow_kernel::deps`).
@@ -672,13 +756,13 @@ pub mod testing {
 
     /// The bytes of an entry file with an arbitrary payload in the place of a declaration.
     pub fn encode_entry_raw(key: &[u8; 32], payload: &[u8]) -> Vec<u8> {
-        crate::store::encode_entry(key, &vow_kernel::sha256(&[]), payload)
+        crate::store::encode_entry(&mine(), key, &vow_kernel::sha256(&[]), payload)
     }
 
     /// The declaration in an entry file, as the loader reads it.
     pub fn decode_entry(file: &[u8], key: &[u8; 32], base: Span) -> Option<Decl> {
         crate::stack::on_big_stack(|| {
-            let (_, bytes) = crate::store::decode_entry(file, key)?;
+            let (_, bytes) = crate::store::decode_entry(&mine(), file, key)?;
             crate::ser::decode_decl(bytes, base, None, crate::ser::MAX_DEPTH).ok()
         })
     }

@@ -6,7 +6,7 @@
 //! or a text with values in a statement is [`Unread`], which is reported and never taken for equal.
 
 use vow_core::builtins::{REFINED, REFINED_VALUE};
-use vow_core::{Mult, Span};
+use vow_core::{Ends, Mult, Span};
 
 use crate::foreign::{structure, Procedure};
 use crate::text;
@@ -108,8 +108,12 @@ pub(crate) struct Function<'s> {
     /// The conditions of `where` are the last.
     pub params: Vec<Param<'s>>,
     pub ret: Option<Expr<'s>>,
+    /// `-> ref T`, with the names of `-> ref(a, b) T`.
+    pub lends: Option<Vec<&'s str>>,
     pub needs: Vec<(String, Vec<Expr<'s>>)>,
+    /// Of a proc the measure after `ends by`.
     pub decreases: Option<Expr<'s>>,
+    pub ends: Ends,
     pub link: Link,
 }
 
@@ -556,7 +560,17 @@ impl<'s> Reader<'s> {
                 let text = self.text()?;
                 self.name = format!("bench \"{}\"", String::from_utf8_lossy(&text));
                 let ret = Some(Expr::Name(vec!["Bool"]));
-                let f = Function { is_proc: true, export, params: Vec::new(), ret, needs: Vec::new(), decreases: None, link: Link::Body };
+                let f = Function {
+                    is_proc: true,
+                    export,
+                    params: Vec::new(),
+                    ret,
+                    lends: None,
+                    needs: Vec::new(),
+                    decreases: None,
+                    ends: Ends::Unsaid,
+                    link: Link::Body,
+                };
                 let (name, span) = (self.name.clone(), self.span(from));
                 self.skip_body()?;
                 return Ok(Some(Statement { name, says: Says::Function(f), span }));
@@ -678,10 +692,38 @@ impl<'s> Reader<'s> {
         self.skip()
     }
 
+    /// The `(a, b)` of `-> ref(a, b) T`. In `-> ref (T)` the parentheses belong to the type: it ends there.
+    fn lenders(&mut self) -> R<Vec<&'s str>> {
+        let start = self.at;
+        if self.sign("(") {
+            let mut names = Vec::new();
+            while let Tok::Word(w) = *self.peek() {
+                names.push(w);
+                self.at += 1;
+                if !self.sign(",") {
+                    break;
+                }
+            }
+            let ends = matches!(self.peek(), Tok::Sign(")")) && self.sign(")");
+            let more = match *self.peek() {
+                Tok::Word(w) => !matches!(w, "where" | "needs" | "decreases"),
+                Tok::Sign(s) => s == "(",
+                _ => false,
+            };
+            if ends && more && !names.is_empty() {
+                return Ok(names);
+            }
+            self.at = start;
+        }
+        Ok(Vec::new())
+    }
+
     fn function(&mut self, is_proc: bool, export: bool) -> R<Function<'s>> {
         self.need("(")?;
         let mut params = self.list(")", Self::param)?;
-        let ret = if self.sign("->") { Some(self.expr()?) } else { None };
+        let arrow = self.sign("->");
+        let lends = if arrow && self.word("ref") { Some(self.lenders()?) } else { None };
+        let ret = if arrow { Some(self.expr()?) } else { None };
         self.conditions(&mut params)?;
         let decreases = if self.word("decreases") { Some(self.expr()?) } else { None };
         let mut needs = Vec::new();
@@ -695,18 +737,39 @@ impl<'s> Reader<'s> {
                 }
             }
         }
-        Ok(Function { is_proc, export, params, ret, needs, decreases, link: Link::Body })
+        let mut ends = Ends::Unsaid;
+        let mut decreases = decreases;
+        if is_proc && self.word("forever") {
+            ends = Ends::Forever;
+        } else if is_proc && self.word("ends") {
+            ends = Ends::Always;
+            if self.word("by") {
+                decreases = Some(self.expr()?);
+            }
+        }
+        Ok(Function { is_proc, export, params, ret, lends, needs, decreases, ends, link: Link::Body })
     }
 
     /// `where lo: a, b`: ghost parameters.
     fn conditions(&mut self, params: &mut Vec<Param<'s>>) -> R<()> {
         if self.word("where") {
             params.push(self.condition()?);
-            while self.sign(",") {
+            while self.sign(",") && !self.after_conditions() {
                 params.push(self.condition()?);
             }
         }
         Ok(())
+    }
+
+    /// Whether what stands here follows on conditions that end with a comma. `ends` and `forever` can be the names of variables.
+    fn after_conditions(&self) -> bool {
+        let next = self.toks.get(self.at + 1).map(|t| &t.tok);
+        match self.peek() {
+            Tok::Sign("{" | ";" | "=") | Tok::Word("decreases" | "needs") => true,
+            Tok::Word("ends") => matches!(next, Some(Tok::Word("by") | Tok::Sign("{"))),
+            Tok::Word("forever") => matches!(next, Some(Tok::Sign("{"))),
+            _ => false,
+        }
     }
 
     fn condition(&mut self) -> R<Param<'s>> {

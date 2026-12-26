@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 use vow_core::builtins::{
     BOOL, COUNTED, F64, FLOAT_PUSH, I64, I64_EQ, INDEXED, PROC, STD_APPEND, STD_EQ_BOOL, STD_PUSH_I64, STD_SHOW_BOOL, STR, STR_CONCAT,
-    STR_EQ,
+    STR_EQ, TEXT_PART, VEC_PART,
 };
 use vow_core::rewrite::Slot;
 use vow_core::{Decl, Diag, FnKind, Form, Link, Mult, Name, Span, Term, TermRef};
@@ -54,6 +54,8 @@ struct Call<'a> {
     /// The values of the arguments after them, as far as they were checked.
     rest: Vec<V>,
     mode: Mode,
+    /// Whether it is a constructor whose owned fields may be views.
+    assembles: bool,
 }
 
 /// A parameter of a function type.
@@ -159,10 +161,10 @@ impl Checker<'_> {
         args: &[(&TermRef, Span)],
         goal: Option<&V>,
         given: Vec<(TermRef, V)>,
-        mode: Mode,
+        (mode, assembles): (Mode, bool),
     ) -> R<Vec<TermRef>> {
         let m = left_out(args);
-        let mut call = Call { head, ty: ty.clone(), args, found: vec![None; m], rest: Vec::new(), mode };
+        let mut call = Call { head, ty: ty.clone(), args, found: vec![None; m], rest: Vec::new(), mode, assembles };
         // Which are shown by the type of an argument, and what the whole call has as its type.
         let mut shown = vec![false; m];
         let mut t = ty.clone();
@@ -290,7 +292,7 @@ impl Checker<'_> {
             return self.err(E_NOT_FUNCTION, arg.span(), "applying a term that is not a function");
         };
         let am = if dom.mult == Mult::Ghost { Mode::Ghost } else { call.mode };
-        let pos = if dom.mult == Mult::Ref { Pos::Place } else { Pos::Other };
+        let pos = if dom.mult == Mult::Ref || (call.assembles && dom.mult == Mult::Linear) { Pos::Place } else { Pos::Other };
         let ae = if given.is_none() && self.known(ctx, &dom.ty).is_some() {
             let r = self.check_arg(ctx, arg, &dom.ty, am, pos);
             if r.is_err() {
@@ -301,7 +303,7 @@ impl Checker<'_> {
             let (ae, ty) = match given {
                 Some((ae, ty)) => {
                     // Nothing that a short form calls today takes what it is only lent.
-                    if pos != Pos::Place && am == Mode::Runtime && self.borrows(ctx, &ae) && self.is_linear(ctx, &ty) {
+                    if !pos.lends() && am == Mode::Runtime && self.borrows(ctx, &ae) && self.is_linear(ctx, &ty) {
                         let d = Diag::new(E_NOT_PLACE, arg.span(), "this still belongs to the value it is part of")
                             .note(format!("its type is linear: {}", self.show(ctx, &ty)));
                         self.diags.push(d);
@@ -504,9 +506,14 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether the global `name` is a builtin function, not one that a program declares by itself.
-    fn is_builtin_fn(&self, name: &str) -> bool {
-        matches!(self.ev.g.get(name).and_then(|g| g.decl.as_deref()), Some(Decl::Extern(e)) if e.link == Link::Builtin && e.kind == FnKind::Total)
+    /// Whether the global `name` is a builtin function, not one that a program declares by itself; for a `part`, which
+    /// the library declares, a function.
+    fn is_total(&self, name: &str, part: bool) -> bool {
+        match self.ev.g.get(name).and_then(|g| g.decl.as_deref()) {
+            Some(Decl::Extern(e)) => e.link == Link::Builtin && e.kind == FnKind::Total,
+            Some(Decl::Fn(f)) => part && f.kind == FnKind::Total,
+            _ => false,
+        }
     }
 
     /// `a`, elaborated, with its type, the function that `table` has for the type and the number of
@@ -526,9 +533,11 @@ impl Checker<'_> {
             return Err(());
         }
         let found = match &*aty {
-            Val::Neu(Head::Global(n), sp) => {
-                table.iter().find(|(t, _)| *t == &**n).filter(|(_, f)| self.is_builtin_fn(f)).map(|(_, f)| (*f, sp.len()))
-            }
+            Val::Neu(Head::Global(n), sp) => table
+                .iter()
+                .find(|(t, _)| *t == &**n)
+                .filter(|(t, f)| self.is_total(f, [VEC_PART, TEXT_PART].contains(t)))
+                .map(|(_, f)| (*f, sp.len())),
             _ => None,
         };
         let Some((f, of)) = found else {

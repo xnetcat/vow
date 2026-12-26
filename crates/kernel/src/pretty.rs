@@ -6,7 +6,7 @@ use vow_core::builtins::{
     BOOL_FALSE, BOOL_TRUE, F64_ADD, F64_DIV, F64_EQ, F64_LE, F64_LT, F64_MUL, F64_SUB, I64_ADD, I64_EQ, I64_LE, I64_LT, I64_MUL, I64_SUB,
     OVERFLOWING, PROC, REFINED, REFINED_VALUE,
 };
-use vow_core::{canonical_f64, Arith, Form, Mult, Name, Run, Term};
+use vow_core::{canonical_f64, Arith, Form, Mult, Name, Rounds, Run, Term};
 
 use crate::term_util::{has_var, spine, walk};
 
@@ -378,7 +378,7 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
                 o.push_str(field);
             }
         }
-        Term::Loop { vars, ret, body, .. } => {
+        Term::Loop { vars, ret, ends, body, .. } => {
             o.push_str("loop (");
             let base = s.len();
             let mut xs = Vec::new();
@@ -403,6 +403,14 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
             o.push_str(") -> ");
             pp(ret, s, TOP, o);
             s.extend(inner);
+            match ends {
+                Rounds::Unsaid | Rounds::Apart => {}
+                Rounds::Forever => o.push_str(" forever"),
+                Rounds::By(m) => {
+                    o.push_str(" ends by ");
+                    pp(m, s, TOP, o);
+                }
+            }
             o.push_str(" { ");
             pp(body, s, TOP, o);
             o.push_str(" }");

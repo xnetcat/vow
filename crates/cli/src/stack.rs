@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use vow_backend::stack::Frame;
 use vow_backend::StackUse;
-use vow_core::{Decl, Diag, FnKind, Span};
+use vow_core::{Decl, Diag, Ends, FnKind, Span};
 use vow_ir::{FuncId, Program};
 use vow_lower::{library_functions, LibraryFunction, Nesting};
 
@@ -45,9 +45,9 @@ pub struct Circle {
 pub enum Why {
     /// It is as deep as the data that it takes apart.
     Data,
-    /// Nothing says how large what it `decreases` can be.
+    /// Nothing says how large its measure can be.
     Measure,
-    /// Procs that call each other, which need not end.
+    /// Procs that call each other, and nothing says that they end.
     Proc,
     /// What the compiler adds: groups of tasks end as deep as they are nested.
     Runtime,
@@ -72,7 +72,7 @@ impl Why {
     fn text(self) -> &'static str {
         match self {
             Why::Data => "as deep as the data it takes apart",
-            Why::Measure => "no `where` says how large what it `decreases` can be",
+            Why::Measure => "no `where` says how large its measure can be",
             Why::Proc => "a proc may call itself for ever",
             Why::Runtime => "as deep as groups of tasks are nested",
             Why::C => "nobody knows how much stack the function of C takes that it calls",
@@ -105,8 +105,8 @@ impl Report {
         let functions = if env.decl("main").is_none() { library_functions(&vow_lower::interface(env)) } else { Vec::new() };
         if window || functions.is_empty() {
             let (program, nesting) = match window {
-                true => vow_lower::lower_tests_counted(env, &[crate::load::WINDOW_START], 0, 1)?,
-                false => vow_lower::lower_counted(env)?,
+                true => vow_lower::lower_tests_counted(checked.given(), &[crate::load::WINDOW_START], 0, 1)?,
+                false => vow_lower::lower_counted(checked.given())?,
             };
             let (_, used) = crate::emit_native(checked, program.clone(), &nesting, target, &options)?;
             return Ok(Report::new(checked, target, &program, &nesting, &used, &[]));
@@ -116,7 +116,7 @@ impl Report {
         let library = vow_backend::Library { kind: vow_backend::Kind::Object, name: "f.o".into(), symbols };
         let options = vow_backend::Options { library: Some(library), ..options };
         let target = if crate::library::possible(target) { target } else { Target::LinuxX86_64 };
-        let (program, nesting) = vow_lower::lower_library_counted(env)?;
+        let (program, nesting) = vow_lower::lower_library_counted(checked.given())?;
         let (_, used) = crate::emit_native(checked, program.clone(), &nesting, target, &options)?;
         Ok(Report::new(checked, target, &program, &nesting, &used, &functions))
     }
@@ -231,7 +231,7 @@ impl Report {
         let number = |n: u64| Json::Num(i64::try_from(n).unwrap_or(i64::MAX));
         let place = |p: &Place| {
             let mut out = vec![("name", Json::str(p.name.clone()))];
-            if let Some((file, line, column)) = position(checked, p) {
+            if let Some((file, line, column)) = position(checked, p.span) {
                 out.extend([("file", Json::str(file)), ("line", number(line as u64)), ("column", number(column as u64))]);
             }
             out
@@ -273,10 +273,13 @@ fn why(checked: &Checked, nesting: &Nesting, circle: &[FuncId]) -> Why {
         .collect();
     if fns.is_empty() {
         Why::Runtime
-    } else if fns.iter().any(|f| f.kind == FnKind::Proc) {
+    } else if fns.iter().any(|f| f.kind == FnKind::Proc && f.ends != Ends::Always) {
         Why::Proc
     } else if fns.iter().any(|f| f.decreases.is_none()) {
         Why::Data
+    } else if fns.iter().any(|f| env.is_called_through_others(&f.name)) {
+        // How the measure of one bounds that of the next is not computed, so no `where` would help.
+        Why::Other
     } else if fns.iter().any(|f| env.depth(&f.name).all.is_none()) {
         Why::Measure
     } else {
@@ -284,14 +287,14 @@ fn why(checked: &Checked, nesting: &Nesting, circle: &[FuncId]) -> Why {
     }
 }
 
-fn position(checked: &Checked, p: &Place) -> Option<(String, usize, usize)> {
-    let source = checked.sources.get(p.span.file as usize).filter(|_| p.span != Span::NONE)?;
-    let at = render::position(&source.text, p.span.start as usize);
+pub(crate) fn position(checked: &Checked, span: Span) -> Option<(String, usize, usize)> {
+    let source = checked.sources.get(span.file as usize).filter(|_| span != Span::NONE)?;
+    let at = render::position(&source.text, span.start as usize);
     Some((source.path.clone(), at.line, at.col))
 }
 
-fn place_text(checked: &Checked, p: &Place) -> String {
-    match position(checked, p) {
+pub(crate) fn place_text(checked: &Checked, p: &Place) -> String {
+    match position(checked, p.span) {
         Some((file, line, col)) => format!("`{}` ({file}:{line}:{col})", p.name),
         None => format!("`{}`", p.name),
     }

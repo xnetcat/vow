@@ -155,7 +155,7 @@ mod vec;
 
 pub(crate) use vec::vec_stride;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::types::Types;
 use vow_ir::{Expr, Func, FuncId, Lanes, LocalId, MatchArm, PrimOp, Simd, SimdOp, Ty, TypeId};
@@ -475,6 +475,9 @@ pub(crate) struct FnTable {
     pub silent: bool,
     /// The functions of [`FnTable::box_fn`].
     boxes: HashMap<FuncId, TypeId>,
+    /// The types of the values that are written to memory or read from it, without those of their fields. There is no other way into
+    /// memory than [`FnTable::store_val`], and none out of it than [`FnTable::load_val`].
+    pub in_memory: HashSet<TypeId>,
 }
 
 impl FnTable {
@@ -485,6 +488,11 @@ impl FnTable {
 
     pub(crate) fn define(&mut self, id: FuncId, f: Func) {
         self.funcs[id.0 as usize] = Some(f);
+    }
+
+    /// The functions that [`FnTable::memo`] made.
+    pub(crate) fn runtime(&self) -> HashSet<FuncId> {
+        self.memo.values().copied().collect()
     }
 
     /// The runtime function named `key`, built by `build` (given its own id, for self
@@ -1368,6 +1376,7 @@ impl FnTable {
             Ty::Bool => store(addr, if_(v, int(1), int(0), Ty::I64)),
             Ty::Unit => Expr::Unit,
             Ty::Data(t) => {
+                self.in_memory.insert(t);
                 let f = self.store_fn(types, t);
                 call(f, vec![addr, v])
             }
@@ -1383,6 +1392,7 @@ impl FnTable {
             Ty::Bool => if_(eq(load(addr), int(0)), Expr::Bool(false), Expr::Bool(true), Ty::Bool),
             Ty::Unit => Expr::Unit,
             Ty::Data(t) => {
+                self.in_memory.insert(t);
                 let f = self.load_fn(types, t);
                 call(f, vec![addr])
             }
@@ -1441,11 +1451,30 @@ impl FnTable {
             }
             let tag = fb.fresh(Ty::I64);
             let last = ctors.len().saturating_sub(1);
-            let mut chain = build(t, last);
-            for k in (0..last).rev() {
-                let this = build(t, k);
-                chain = if_(eq(loc(tag), int(k as i64)), this, chain, ty);
+            // Pieces of up to 16 constructors, each a chain of comparisons, under a tree of them: thousands
+            // of constructors in one chain would nest deeper than the backends allow.
+            let mut pieces = Vec::new();
+            for from in (0..=last).step_by(16) {
+                let end = last.min(from + 15);
+                let mut chain = build(t, end);
+                for k in (from..end).rev() {
+                    let this = build(t, k);
+                    chain = if_(eq(loc(tag), int(k as i64)), this, chain, ty);
+                }
+                pieces.push((from, chain));
             }
+            while pieces.len() > 1 {
+                let mut half = Vec::new();
+                let mut rest = pieces.into_iter();
+                while let Some((from, below)) = rest.next() {
+                    half.push(match rest.next() {
+                        Some((middle, above)) => (from, if_(lt(loc(tag), int(middle as i64)), below, above, ty)),
+                        None => (from, below),
+                    });
+                }
+                pieces = half;
+            }
+            let chain = pieces.remove(0).1;
             let body = Expr::Let { local: tag, val: Box::new(load(addr.clone())), body: Box::new(chain) };
             fb.finish(&name, ty, body)
         })
@@ -1475,6 +1504,7 @@ impl FnTable {
 
     /// A new block for a value of the type `tid`, with nothing in it yet.
     pub(crate) fn empty_box(&mut self, types: &Types, tid: TypeId) -> Expr {
+        self.in_memory.insert(tid);
         self.alloc_known(box_block(types, Ty::Data(tid)))
     }
 
@@ -1508,6 +1538,7 @@ impl FnTable {
 
     /// `peek.T(p) -> T`: reads the value in the block `p` (a borrow).
     pub(crate) fn peek_fn(&mut self, types: &Types, tid: TypeId) -> FuncId {
+        self.in_memory.insert(tid);
         self.load_fn(types, tid)
     }
 

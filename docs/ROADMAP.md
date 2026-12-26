@@ -11,8 +11,6 @@ links. The order within a part is not a schedule.
   server and the playground do not compare statements.
 - **The value of a first argument that a call leaves out is not compared with the text**, which does not say it. Both checkers check that
   the types fit it (LANGUAGE.md 9.6).
-- **A generic function that gives back a function which borrows is refused only when the program is built** (`E3003`). `vow check` looks at one
-  declaration at a time and accepts the call (LANGUAGE.md 7.2, rule 9).
 - **Lowering and the backends are tested, not proved.** They are tested against a reference interpreter
   with random programs; optimised code has no bounds checks, so a mistake can corrupt memory.
 - **What a load, a store and a vector instruction do is taken as true**: 38 axioms. Tests evaluate them in a model or run both sides.
@@ -40,10 +38,10 @@ links. The order within a part is not a schedule.
   table is copied when the program starts. The compiler takes about 22 KB of memory for each element of one.
 - **`fn`s that call each other.** Procs do so in a group, `rec { .. }`. For `fn`s it needs one measure for all of them; one
   function with a parameter that says which one is meant does the same today.
-- **Tail calls between procs** may grow the stack; only a proc's tail calls to itself are loops for certain.
 - **Universe polymorphism, indexed families, traits, other integer types.** Each
   makes some programs longer or not expressible; none was needed by the programs so far.
-- **An explicit heap cell** is not in the library; recursive data types cover most of its uses.
+- **An explicit heap cell, and a shared one that counts its owners,** are not in the library. Recursive data types and `std/arena.vow` cover most of
+  their uses.
 
 ## The library
 
@@ -65,23 +63,26 @@ links. The order within a part is not a schedule.
 
 - **A test is no fact.** `a + b` that may not fit ends the program, but `auto` does not know after it that the sum did fit: say so with
   `if i64.add_fits(a, b)`. A loop that counts something without a bound keeps its test in each round.
-- **A `proc` may loop for ever or deadlock, and recursion without a bound may overflow the stack.** `vow check --stack` names that recursion: on
-  data, and in every `proc`. A `fn` cannot loop for ever; nothing
-  says the same of a server's loop or of channels. `vow test --schedules` looks for deadlocks in tests, in many orders of the threads or all.
+- **A `proc` may loop for ever unless it says `ends`, may deadlock, and recursion without a bound may overflow the stack.** `vow check --ends`,
+  `--waits` and `--stack` name what has no reason. Locks of `std/order.vow` cannot be waited for in a circle; channels, cells and tokens have no order. Of the 3,453 procs of the library 2,262 have no known end: 682 of them, most in parsers (Markdown, HTTP, SQL, YAML, XML), have a
+  loop without a measure or call themselves, and the others call these. Freeing a channel is among them, so no program with channels ends by proof, and nothing says that a
+  waiting thread is woken. `vow test --schedules` looks for deadlocks in tests, in many orders of the threads or all.
 
 ## Targets
 
-- **No Windows, no BSD.** They need WebAssembly and a host. FreeBSD has its own numbers, structs and errors of system calls and no futex, so it needs a
+- **Windows** ([`internals/windows.md`](internals/windows.md)): a program there cannot call C, and there are no libraries for C. The first thing to settle is `c.long`,
+  which has 64 bits in the proofs and 32 in the C of Microsoft. There is no target for ARM64: `x28` or another register would have to hold the start of
+  the memory, and `system.rt` a second translation. Windows 11 on ARM64 runs the programs for x86-64.
+- **No BSD.** It needs WebAssembly and a host. FreeBSD has its own numbers, structs and errors of system calls and no futex, so it needs a
   translation as macOS has (`a64mac.rs`), and a machine for the tests: GitHub has none.
-- **Libraries for C** ([`FFI.md`](FFI.md#calling-vow-from-c)) have no threads, and there are none for Intel Macs.
+- **Libraries for C** ([`FFI.md`](FFI.md#calling-vow-from-c)) have no threads, and there are none for Intel Macs and Windows.
   An `export` has no structs, arrays or calls back. For more than one linear parameter there is no form either.
 - **32 GiB of memory at most on Intel Macs** ([`internals/macos-x86.md`](internals/macos-x86.md)).
 - **Programs for WASI have neither threads nor sockets**, because preview 1 has no way to start or open them, and **components have no
   streams, files or clocks**: they are for functions. Both would come with the interfaces of WASI 0.2 and 0.3.
 - **WebAssembly is not tested in Firefox**, and Safari only as Playwright's WebKit on a Mac.
-- **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without resumption, client certificates or
-  Ed25519, it does not ask whether a certificate was revoked, and it uses neither the AES nor the SHA instructions
-  of the processor.
+- **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without 0-RTT, a server
+  has one certificate, and a client learns that a certificate was revoked only from the server's own answer.
 - **The stack of a thread in WebAssembly** is chosen by the engine everywhere but in Node. Bun 1.4 can stand still for ever, inside of the engine,
   when a process starts and ends several programs with threads at the same time (about once in 700); one after the other works.
 
@@ -104,5 +105,5 @@ links. The order within a part is not a schedule.
   when it did not get them.
 - **`view` of `std/ui.vow` builds the whole page again.** A small change on a large page costs five to ten times what
   hand-written DOM code costs. `std/ui/draw.vow` skips parts that did not change; `std/html.vow` has no way to say so.
-- **Interfaces of `std/ui/` have windows on macOS and Linux only.** There is no first picture from the server, and
+- **Interfaces of `std/ui/` are on pages, in the terminal, and in windows on macOS and Linux only.** On Windows `--window` is refused. There is no first picture from the server, and
   no field for formatted text or for files ([`UI.md`](UI.md#limits)).

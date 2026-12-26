@@ -60,6 +60,8 @@ pub(crate) mod x86 {
         AVX2 = PAGE + 32, 1;
         /// Whether the heap still asks for large pages (`large.rs`).
         WISH = PAGE + 40, 8;
+        /// What `Processor` gives, for the whole run (`crypt/x86.rs`).
+        PROCESSOR = PAGE + 48, 8;
         /// The output (`x86rt.rs`): how much is held back, whether it is at all, a `struct pollfd` and a `struct termios`.
         HELD = PAGE + 64, 8;
         MODE = PAGE + 72, 8;
@@ -74,6 +76,11 @@ pub(crate) mod x86 {
         GROW_LOCK = PAGE + 768, 4;
         /// The secret (`x86rt.rs`), away from what is written while the program runs.
         SECRET = PAGE + 1024, 8 * vow_ir::SECRET_WORDS as i64;
+        /// The terminal that is held (`x86proc.rs`): the process that waits for the end, and the end of its pipe plus one.
+        WAITER = PAGE + 1152, 8;
+        PIPE = PAGE + 1160, 8;
+        /// On Windows, how far from `gs` a thread finds its block (`x86win.rs`; `SLOT` of `system.rt` is the same place).
+        SLOT = PAGE + 3072, 8;
     }
 }
 

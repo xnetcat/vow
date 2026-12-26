@@ -1,6 +1,6 @@
 //! The text of an expression of the program inside what is made for it.
 //!
-//! A condition says something about sums that wrap around, whatever `overflow` says for the file (`docs/LANGUAGE.md` 5.12).
+//! A condition says something about sums that wrap around, whatever `overflow` says for the file (`docs/LANGUAGE.md` 5.13).
 //! Code that tests it for a value from outside must do the same: a sum with a test of its own would let the one who sends the
 //! value end the program, and with `overflow prove` it would be an error in code that nobody wrote.
 
@@ -53,8 +53,9 @@ impl Pass for Wraps {
 }
 
 /// `e` as it stands in `src`, with one space where there is any, without comments and with `names` for the variables that have
-/// others there. If it is `computed`, its sums, differences and products wrap around.
-pub(super) fn written(src: &str, e: &Expr, names: &Names, computed: bool) -> String {
+/// others there. If it is `computed`, its sums, differences and products wrap around. `is_global`: whether the name in front of these
+/// tokens is the first part of a global such as `shop.Order`, and so no variable.
+pub(super) fn written(src: &str, e: &Expr, names: &Names, computed: bool, is_global: &dyn Fn(&[lexer::Token]) -> bool) -> String {
     let mut wraps = Wraps::default();
     if computed {
         wraps.expr(&mut e.clone());
@@ -62,7 +63,8 @@ pub(super) fn written(src: &str, e: &Expr, names: &Names, computed: bool) -> Str
     let from = e.span.start;
     let text = src.get(from as usize..e.span.end as usize).unwrap_or("");
     let (mut out, mut at, mut after_dot) = (String::new(), 0, false);
-    for t in lexer::lex(0, text, &mut Vec::new()) {
+    let tokens = lexer::lex(0, text, &mut Vec::new());
+    for (k, t) in tokens.iter().enumerate() {
         if t.tok == Tok::Eof {
             break;
         }
@@ -72,7 +74,7 @@ pub(super) fn written(src: &str, e: &Expr, names: &Names, computed: bool) -> Str
         }
         match (&t.tok, wraps.instead.get(&(from + t.span.start))) {
             (_, Some(new)) => out += new,
-            (Tok::Ident(n), _) if !after_dot && names.contains_key(n) => out += &names[n],
+            (Tok::Ident(n), _) if !after_dot && names.contains_key(n) && !is_global(&tokens[k..]) => out += &names[n],
             _ => out += &text[start..end],
         }
         let closes = wraps.closes.get(&(from + t.span.end)).copied().unwrap_or(0);

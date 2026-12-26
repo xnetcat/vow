@@ -28,10 +28,20 @@ fn build_wasm(source: &Path, dir: &Path, name: &str) -> PathBuf {
     out
 }
 
+/// `web/vow.js` as a module of Node names it: on Windows a path with a drive is none.
+fn loader() -> String {
+    let path = root().join("web/vow.js").display().to_string();
+    if cfg!(windows) {
+        format!("file:///{}", path.trim_start_matches(r"\\?\").replace('\\', "/"))
+    } else {
+        path
+    }
+}
+
 /// Runs a Node ES module whose body may use `loadVow`, `VowAbort`, `assert` and `readFileSync`;
 /// it must print nothing on success.
 fn node(dir: &Path, name: &str, body: &str) {
-    let loader = root().join("web/vow.js");
+    let loader = loader();
     let script = format!(
         "import {{ loadVow, VowAbort, VowHandle }} from {loader:?};\nimport assert from \"node:assert/strict\";\n\
          import {{ readFileSync }} from \"node:fs\";\n{body}\n"
@@ -598,7 +608,7 @@ fn the_loader_implements_the_outside_world() {
         return;
     }
     let dir = work_dir("world");
-    let loader = root().join("web/vow.js");
+    let loader = loader();
     let script = format!(
         r#"
 import {{ systemCalls }} from {loader:?};
@@ -864,7 +874,7 @@ fn a_module_comes_with_its_types() {
     write("good.ts", good);
     let deno = |args: &[&str]| {
         let mut c = std::process::Command::new("deno");
-        run_cmd(c.args(args).current_dir(dir.path("")).env("NO_COLOR", "1"), Duration::from_secs(60))
+        run_cmd(c.args(args).current_dir(dir.path("")).env("NO_COLOR", "1").env_remove("FORCE_COLOR"), Duration::from_secs(60))
     };
     if std::process::Command::new("deno").arg("--version").output().is_err() {
         println!("skipped: the check of the types, for which there is no Deno");

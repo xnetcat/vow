@@ -1,5 +1,7 @@
 //! Programs as libraries for C (docs/FFI.md): `vow build --emit obj|lib|shared`. The callers are compiled and linked by the
 //! tools of the system, which so also read the files.
+// Not on Windows, for which there are no libraries yet.
+#![cfg(unix)]
 
 mod common;
 use common::*;
@@ -813,6 +815,8 @@ fn what_is_no_library() {
         "that this library calls",
     );
     refused("proc f() -> Unit { }\nexport proc g() -> Unit { spawn f(); }", "E3900", "threads");
+    // C would not know how long it may use the result.
+    refused("export fn f(ref s: Str) -> ref Str { s }", "E2550", "no Vow program");
     refused("export fn f(ghost n: i64) -> i64 { 1 }", "E3015", "ghost");
     let month = "type Month = i64 where 1 <= self && self <= 12\n";
     refused(&format!("{month}export fn f(m: Month) -> i64 {{ m }}"), "E3015", "with the condition in a `where`");
@@ -828,7 +832,7 @@ fn what_is_no_library() {
         assert!(out.stderr.contains(says), "{says}: {}", out.stderr);
     };
     usage(&["--emit", "exe"], "unknown kind of library `exe`");
-    for other in ["wasm", "web", "macos-x86_64", "wasi", "component"] {
+    for other in ["wasm", "web", "macos-x86_64", "windows-x86_64", "wasi", "component"] {
         usage(&["--emit", "lib", "--target", other], &format!("not for {other}"));
     }
     // Names that C has already, because of the name of the file.
@@ -873,6 +877,345 @@ fn libraries_for_other_systems() {
             };
             assert!(bytes.starts_with(start), "{target} {kind}");
             assert_eq!(bytes, read("a"), "{target} {kind}");
+        }
+    }
+}
+
+/// A terminal that a library holds stays so until the library lets go of it, or the process ends: not only until C runs again. The
+/// memory of the host is not that of the library, whose process that watches gives its own back.
+#[test]
+fn a_library_holds_a_terminal() {
+    if none_here() {
+        return;
+    }
+    let dir = TempDir::new("library");
+    std::fs::write(
+        dir.path("t.vow"),
+        "import \"std/process.vow\";
+import \"std/term.vow\";
+import \"std/fs.vow\";
+export proc t.hold(ref path: Str) -> Bool {
+  match fs.open_with(path, 2, 0) {
+    ok(h) => {
+      let r = term.hold(h, term.RAW, \"\", h);
+      io.close(h);
+      match r { ok => true, error(code) => false }
+    },
+    error(code) => false,
+  }
+}
+export proc t.release() { term.release(); }
+export proc t.runs() -> i64 { match process.run(process.shell(\"exit 7\")) { exited(n) => n, _ => -1 } }
+",
+    )
+    .expect("write");
+    std::fs::write(dir.path("vow.pkg"), "package t\nversion 0.1.0\n").expect("write");
+    std::fs::write(dir.path("main.c"), HOLDS).expect("write");
+    for options in [&[][..], &["--no-opt"]] {
+        let library = emit(&dir, "t.vow", "shared", options);
+        let exe = link(&dir, &dir.path("main.c"), &library, "holds");
+        let out = run_cmd(&mut Command::new(exe), TIME);
+        assert_eq!(
+            (out.status, &out.stdout[..], &out.stderr[..]),
+            (Some(0), "before 1, held 1 0, a program 7, still 0, then 1, a process held 1 0, then 1\n", ""),
+            "{options:?}"
+        );
+    }
+}
+
+/// The process that watches a terminal for a library is a copy of the host: it gives back the memory of the library, and that of
+/// nobody else.
+#[test]
+#[cfg(target_os = "linux")]
+fn who_watches_a_terminal_gives_back_the_memory_of_the_library() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    if none_here() {
+        return;
+    }
+    // Parts of the memory that lie next to each other are one.
+    fn memory(process: &str) -> Vec<(u64, u64)> {
+        let mut all: Vec<(u64, u64)> = Vec::new();
+        for line in std::fs::read_to_string(format!("/proc/{process}/maps")).expect("maps").lines() {
+            let (from, rest) = line.split_once('-').expect("a range");
+            let to = rest.split(' ').next().expect("an end");
+            let (from, to) = (u64::from_str_radix(from, 16).expect("hex"), u64::from_str_radix(to, 16).expect("hex"));
+            match all.last_mut() {
+                Some(last) if last.1 == from => last.1 = to,
+                _ => all.push((from, to)),
+            }
+        }
+        all
+    }
+    fn less(all: &[(u64, u64)], without: &[(u64, u64)]) -> Vec<(u64, u64)> {
+        let mut left = Vec::new();
+        for &(mut from, to) in all {
+            for &(a, b) in without.iter().filter(|(a, b)| *a < to && from < *b).collect::<Vec<_>>() {
+                if from < a {
+                    left.push((from, a));
+                }
+                from = from.max(b);
+            }
+            if from < to {
+                left.push((from, to));
+            }
+        }
+        left
+    }
+    let dir = TempDir::new("library");
+    let holds = "import \"std/term.vow\";
+import \"std/fs.vow\";
+export proc t.hold(ref path: Str) -> Bool {
+  Bytes.drop(Bytes.new(32000000, 1));
+  match fs.open_with(path, 2, 0) {
+    ok(h) => { let r = term.hold(h, term.RAW, \"\", h); io.close(h); match r { ok => true, error(code) => false } },
+    error(code) => false,
+  }
+}
+";
+    std::fs::write(dir.path("t.vow"), holds).expect("write");
+    std::fs::write(dir.path("vow.pkg"), "package t\nversion 0.1.0\n").expect("write");
+    std::fs::write(dir.path("main.c"), WATCHED).expect("write");
+    for options in [&[][..], &["--no-opt"]] {
+        let library = emit(&dir, "t.vow", "shared", options);
+        let exe = link(&dir, &dir.path("main.c"), &library, "watched");
+        let mut host = Command::new(exe).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("start");
+        let mut line = String::new();
+        BufReader::new(host.stdout.take().expect("stdout")).read_line(&mut line).expect("a line");
+        assert_eq!(line, "held 1\n", "{options:?}");
+        let id = host.id().to_string();
+        // `PID (NAME) STATE PARENT ..`
+        let parent = |of: &str| {
+            let stat = std::fs::read_to_string(format!("/proc/{of}/stat")).ok()?;
+            stat.rsplit_once(") ")?.1.split(' ').nth(1).map(str::to_string)
+        };
+        let watcher = std::fs::read_dir("/proc")
+            .expect("/proc")
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .find(|p| p.bytes().all(|b| b.is_ascii_digit()) && parent(p).as_ref() == Some(&id))
+            .expect("a process that watches");
+        let all = memory(&id);
+        // It may still be about to do it.
+        let mut given = Vec::new();
+        for _ in 0..500 {
+            given = less(&all, &memory(&watcher));
+            if !given.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let more = less(&memory(&watcher), &all);
+        let mut files: Vec<_> =
+            std::fs::read_dir(format!("/proc/{watcher}/fd")).expect("fd").map(|e| e.expect("entry").file_name()).collect();
+        files.sort();
+        drop(host.stdin.take());
+        assert!(host.wait().expect("wait").success());
+        // What the library has used of its memory, 32 MB here. All that it may use is the only part of the host's that is so large.
+        let (first, last) = *all.iter().find(|(from, to)| to - from > 1 << 32).expect("the memory of the library");
+        assert!(
+            matches!(given[..], [(from, to)] if to - from >= 32_000_000 && first <= from && to <= last),
+            "{options:?}: {given:x?} of {all:x?}"
+        );
+        assert_eq!(more, [], "{options:?}");
+        // And the terminal, the pipe and where the last words go are all the files that it keeps.
+        assert_eq!(files, ["0", "1", "2"], "{options:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+const WATCHED: &str = r#"
+#define _GNU_SOURCE
+#include "t.h"
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+int main(void) {
+    int outer = posix_openpt(O_RDWR | O_NOCTTY);
+    if (outer < 0 || grantpt(outer) != 0 || unlockpt(outer) != 0) return 1;
+    const char *name = ptsname(outer);
+    if (dup2(outer, 900) != 900) return 1;
+    /* The memory for this is there before the process that watches. */
+    printf("held ");
+    printf("%d\n", t_hold(name, strlen(name)));
+    fflush(stdout);
+    char end;
+    return (int)read(0, &end, 1);
+}
+"#;
+
+/// What is written at the end waits for room when the other side does not read at once, though the output is one that does not wait.
+#[test]
+fn the_last_words_wait_for_room() {
+    if none_here() {
+        return;
+    }
+    let dir = TempDir::new("library");
+    let holds = "import \"std/term.vow\";
+import \"std/fs.vow\";
+export proc t.hold(ref path: Str, ref to: Str) -> Bool {
+  match fs.open_with(path, 2, 0) {
+    ok(h) => {
+      let good = match fs.open_with(to, 2049, 0) {
+        ok(to) => {
+          let r = term.hold(h, term.RAW, \"undone\", to);
+          io.close(to);
+          match r { ok => true, error(code) => false }
+        },
+        error(code) => false,
+      };
+      io.close(h);
+      good
+    },
+    error(code) => false,
+  }
+}
+export proc t.release() { term.release(); }
+";
+    std::fs::write(dir.path("t.vow"), holds).expect("write");
+    std::fs::write(dir.path("vow.pkg"), "package t\nversion 0.1.0\n").expect("write");
+    std::fs::write(dir.path("main.c"), FULL).expect("write");
+    for options in [&[][..], &["--no-opt"]] {
+        let library = emit(&dir, "t.vow", "shared", options);
+        let exe = link(&dir, &dir.path("main.c"), &library, "full");
+        let pipe = dir.path(&format!("pipe{}", options.len()));
+        let out = run_cmd(Command::new(exe).arg(&pipe), TIME);
+        assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), "held 1, found 1\n", ""), "{options:?}");
+    }
+}
+
+const FULL: &str = r#"
+#define _GNU_SOURCE
+#include "t.h"
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    int outer = posix_openpt(O_RDWR | O_NOCTTY);
+    if (outer < 0 || grantpt(outer) != 0 || unlockpt(outer) != 0 || argc < 2) return 1;
+    const char *name = ptsname(outer), *path = argv[1];
+    int full[2];
+    if (mkfifo(path, 0600) != 0 || pipe(full) != 0) return 1;
+    int both = open(path, O_RDWR | O_NONBLOCK);
+    if (both < 0) return 1;
+    pid_t reader = fork();
+    if (reader == 0) {
+        /* Reads long after the last words should have come. */
+        static char all[1 << 21];
+        size_t n = 0;
+        char c;
+        close(full[1]);
+        if (read(full[0], &c, 1) != 0) exit(2);
+        usleep(500000);
+        for (int i = 0; i < 1000; i++) {
+            ssize_t k = read(both, all + n, sizeof all - n);
+            if (k > 0) n += (size_t)k;
+            if (n >= 6 && memcmp(all + n - 6, "undone", 6) == 0) exit(0);
+            if (k <= 0) usleep(5000);
+        }
+        exit(1);
+    }
+    int held = t_hold(name, strlen(name), path, strlen(path));
+    printf("held %d, ", held);
+    fflush(stdout);
+    while (write(both, "x", 1) == 1) {}
+    close(full[0]);
+    close(full[1]);
+    t_release();
+    int status = 1;
+    waitpid(reader, &status, 0);
+    printf("found %d\n", status == 0);
+    return 0;
+}
+"#;
+
+const HOLDS: &str = r#"
+#define _GNU_SOURCE
+#include "t.h"
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <unistd.h>
+
+static int by_lines(int fd) {
+    struct termios t;
+    return tcgetattr(fd, &t) == 0 && (t.c_lflag & ICANON) != 0;
+}
+
+int main(void) {
+    int outer = posix_openpt(O_RDWR | O_NOCTTY);
+    if (outer < 0 || grantpt(outer) != 0 || unlockpt(outer) != 0) return 1;
+    const char *name = ptsname(outer);
+    int fd = open(name, O_RDWR | O_NOCTTY);
+    printf("before %d, ", by_lines(fd));
+    int held = t_hold(name, strlen(name));
+    printf("held %d %d, ", held, by_lines(fd));
+    int status = (int)t_runs();
+    printf("a program %d, still %d, ", status, by_lines(fd));
+    t_release();
+    printf("then %d, ", by_lines(fd));
+    fflush(stdout);
+    if (fork() == 0) {
+        held = t_hold(name, strlen(name));
+        printf("a process held %d %d, ", held, by_lines(fd));
+        fflush(stdout);
+        kill(getpid(), SIGKILL);
+    }
+    wait(NULL);
+    for (int i = 0; i < 500 && !by_lines(fd); i++) usleep(10000);
+    printf("then %d\n", by_lines(fd));
+    return 0;
+}
+"#;
+
+/// The instructions for AES and SHA-256: a library knows what the processor has as well as a program does. A program reads it from the
+/// stack it starts with, which a library never sees.
+#[test]
+fn what_the_processor_has() {
+    if none_here() {
+        return;
+    }
+    let dir = project(
+        "import \"std/crypto/sha2.vow\";
+import \"std/crypto/hard.vow\";
+export proc one.has(what: i64) -> Bool { hard.has(what) }
+export proc one.hash(ref s: Str) -> i64 {
+  let h = sha2.of(256, s);
+  let n = loop (i: i64 = 0, n: i64 = 0) -> i64 { if i < 7 { continue(i + 1, 256 * n + text.byte_at(h, i)) } else { break(n) } };
+  Str.drop(h);
+  n
+}
+proc main() {
+  let s = loop (i: i64 = 0, s: Str = \"\") -> Str { if i < 1000 { continue(i + 1, Str.push(s, 48 + i64.rem(i, 10))) } else { break(s) } };
+  print_line($\"{one.has(1)} {one.has(2)} {one.hash(s)}\");
+  Str.drop(s);
+}
+",
+    );
+    // The first seven bytes of the hash, as Python's hashlib has them.
+    let hash = 48251377137743185_u64;
+    for options in [&[][..], &["--no-opt"]] {
+        let exe = dir.path("program");
+        let out = vow(&[&["build", s(&dir.path("all.vow")), "-o", s(&exe)], options].concat());
+        assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+        let program = run_cmd(&mut Command::new(&exe), TIME);
+        assert!(program.stdout.ends_with(&format!(" {hash}\n")), "{}{}", program.stdout, program.stderr);
+        for kind in ["obj", "shared"] {
+            let library = emit(&dir, "all.vow", kind, options);
+            let exe = link(&dir, &source("processor.c"), &library, kind);
+            let out = run_cmd(&mut Command::new(&exe), TIME);
+            assert_eq!((out.status, &out.stdout, &out.stderr[..]), (Some(0), &program.stdout, ""), "{kind} {options:?}");
         }
     }
 }

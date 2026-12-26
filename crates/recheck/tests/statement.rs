@@ -6,7 +6,7 @@ mod common;
 use common::{read, repo};
 use std::rc::Rc;
 use vow_core::foreign::{CArg, CType, Foreign};
-use vow_core::{DataDecl, Decl, Link, Sort, Span};
+use vow_core::{DataDecl, Decl, FnDecl, Link, Sort, Span, Term};
 use vow_kernel::Env;
 use vow_recheck::statement::{words, Statements};
 use vow_syntax::{parse_file_expanding, Globals, ParseOptions};
@@ -112,6 +112,58 @@ fn the_library_says_what_was_checked() {
     });
 }
 
+/// Of which parameters the result is a part (LANGUAGE.md 7.5). A caller relies on it.
+#[test]
+fn what_a_result_is_a_part_of() {
+    pairs(&[
+        (
+            "fn f(ref a: Str, ref b: Str) -> ref(a) Str { a }",
+            &[
+                "fn f(ref a: Str, ref b: Str) -> Str { a }",
+                "fn f(ref a: Str, ref b: Str) -> ref Str { a }",
+                "fn f(ref a: Str, ref b: Str) -> ref(b) Str { a }",
+                "fn f(ref a: Str, ref b: Str) -> ref(a, b) Str { a }",
+                "fn f(ref b: Str, ref a: Str) -> ref(a) Str { a }",
+            ],
+        ),
+        ("fn f(ref a: Str, n: i64, ref b: Str) -> ref(a, b) Str { a }", &["fn f(ref a: Str, n: i64, ref b: Str) -> ref(b) Str { a }"]),
+        ("proc f(ref a: Str, ref b: Str) -> ref Str { b }", &["proc f(ref a: Str, ref b: Str) -> ref(b) Str { b }"]),
+        ("fn f(ref a: Str) -> Str { Str.clone(a) }", &["fn f(ref a: Str) -> ref Str { Str.clone(a) }"]),
+        (
+            "proc f(ref a: Str, ref b: Str, n: i64) -> ref(a) Str ends by n { a }",
+            &[
+                "proc f(ref a: Str, ref b: Str, n: i64) -> ref(b) Str ends by n { a }",
+                "proc f(ref a: Str, ref b: Str, n: i64) -> ref(a) Str ends by n + 1 { a }",
+                "proc f(ref a: Str, ref b: Str, n: i64) -> ref(a) Str ends { a }",
+                "proc f(ref a: Str, ref b: Str, n: i64) -> Str ends by n { a }",
+                "proc f(ref a: Str, ref b: Str, n: i64) ends by n { a }",
+            ],
+        ),
+    ]);
+}
+
+/// A proc without a result gives `Unit` and `main` a status, and neither lends anything: what was checked has to say both.
+#[test]
+fn no_result_is_not_lent() {
+    vow_kernel::with_big_stack(|| {
+        let base = base();
+        for (name, other) in [("main", "Unit"), ("g", "i64")] {
+            let mut c = base.clone();
+            c.add(&format!("proc {name}(ref a: Str) {{ }}"), false);
+            assert_eq!(c.against(&c.texts), Vec::<String>::new());
+            let mut s = Statements::default();
+            (0..).zip(&c.texts).for_each(|(file, text)| s.read(file, text));
+            let declared = |n: &str| c.env.decl(n);
+            let Some(Decl::Fn(f)) = c.env.decl(name) else { panic!("`{name}` is a proc") };
+            let found = |f: FnDecl| s.compare(&Decl::Fn(f), &declared).err().unwrap_or_default().iter().map(|d| d.code).collect::<Vec<_>>();
+            assert_eq!(found(f.clone()), [""; 0], "{name}");
+            assert_eq!(found(FnDecl { lends: Some(vec![0]), ..f.clone() }), ["E4109"], "{name}");
+            let ret = Rc::new(Term::Global { name: other.into(), span: Span::NONE });
+            assert_eq!(found(FnDecl { ret, ..f.clone() }), ["E4109"], "{name}");
+        }
+    });
+}
+
 #[test]
 fn parameters_conditions_and_results() {
     pairs(&[
@@ -149,6 +201,26 @@ fn parameters_conditions_and_results() {
             &[
                 "fn down(n: i64) -> i64 { if n <= 0 { 0 } else { down(n - 1) } }",
                 "fn down(n: i64) -> i64 decreases n + 1 { if n <= 0 { 0 } else { down(n - 1) } }",
+            ],
+        ),
+        (
+            "proc f(n: i64) -> i64 ends { n }",
+            &["proc f(n: i64) -> i64 forever { n }", "proc f(n: i64) -> i64 ends by n { n }", "fn f(n: i64) -> i64 { n }"],
+        ),
+        (
+            "proc f(n: i64) -> i64 ends by n { if n <= 0 { 0 } else { f(n - 1) } }",
+            &[
+                "proc f(n: i64) -> i64 { if n <= 0 { 0 } else { f(n - 1) } }",
+                "proc f(n: i64) -> i64 ends { if n <= 0 { 0 } else { f(n - 1) } }",
+                "proc f(n: i64) -> i64 ends by n + 1 { if n <= 0 { 0 } else { f(n - 1) } }",
+                "proc f(n: i64) -> i64 forever { if n <= 0 { 0 } else { f(n - 1) } }",
+            ],
+        ),
+        (
+            "proc f() forever { loop () -> Unit forever { continue() } }",
+            &[
+                "proc f() ends { loop () -> Unit forever { continue() } }",
+                "proc f() -> i64 forever { loop () -> Unit forever { continue() } }",
             ],
         ),
     ]);
@@ -1484,4 +1556,30 @@ fn a_strange_declaration_for_c_is_named() {
         let mut s = Statements::default();
         s.read(0, &FOREIGN[..end]);
     }
+}
+
+/// Only the result of a `main` without one is not as in the file: the status 0.
+#[test]
+fn a_main_without_a_result() {
+    pairs(&[
+        ("proc main() ends { }", &["proc main() forever { }", "proc main() ends by 1 { }", "proc main() -> Bool ends { true }"]),
+        ("proc main() ends by 1 { }", &["proc main() ends by 2 { }", "proc main() ends { }", "proc main() { }"]),
+        (
+            "proc main(n: i64) { }",
+            &["proc main(n: Bool) { }", "proc main(k: i64) { }", "proc main() { }", "proc main(n: i64) where 0 <= n { }"],
+        ),
+    ]);
+}
+
+/// A comma may stand after the last condition.
+#[test]
+fn a_comma_after_the_last_condition() {
+    pairs(&[
+        ("fn f(n: i64) -> i64 where 0 <= n, { n }", &["fn f(n: i64) -> i64 where 1 <= n, { n }"]),
+        ("fn f(n: i64) -> i64 where 0 <= n, decreases n { n }", &["fn f(n: i64) -> i64 where 0 <= n, decreases n + 1 { n }"]),
+        ("proc f(n: i64) -> i64 where 0 <= n, ends by n { n }", &["proc f(n: i64) -> i64 where 0 <= n, ends by n + 1 { n }"]),
+        ("proc f(n: i64) -> i64 where 0 <= n, ends { n }", &["proc f(n: i64) -> i64 where 0 <= n, forever { n }"]),
+        ("proc f(n: i64) -> i64 where 0 <= n, forever { n }", &["proc f(n: i64) -> i64 where 0 <= n, ends { n }"]),
+        ("fn f(ends: i64) -> i64 where 0 <= ends, ends < 9, { ends }", &["fn f(ends: i64) -> i64 where 0 <= ends, ends < 8, { ends }"]),
+    ]);
 }

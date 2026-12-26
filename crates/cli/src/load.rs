@@ -209,6 +209,38 @@ fn identity(path: &Path) -> std::io::Result<PathBuf> {
     disk::canonicalize(path)
 }
 
+/// The directory that programs are read from, for a `vow` that `vow mcp` starts. The library and packages from git are not on this disk, or are
+/// checked against `vow.lock`; everything else has to be in here.
+pub const ONLY_IN_VAR: &str = "VOW_ONLY_IN";
+
+/// Whether `path` names a disk or a machine that `only` is not on. Asking Windows for `\\host\share\a` tells that host who asks, so
+/// this comes before any question to the disk.
+pub fn on_another_disk(path: &Path, only: &Path) -> bool {
+    let first = path.components().next();
+    matches!(first, Some(Component::Prefix(_))) && first != only.components().next()
+}
+
+/// Why the file or directory `path` may not be looked at, when it may not. It is asked before the disk says whether the file is there.
+pub fn refused(path: &Path) -> Option<String> {
+    let only = PathBuf::from(std::env::var_os(ONLY_IN_VAR).filter(|v| !v.is_empty())?);
+    let says =
+        || format!("it is outside of {}, the directory of this server: start `vow mcp` in a directory that has both", only.display());
+    if on_another_disk(path, &only) {
+        return Some(says());
+    }
+    let mut plain = PathBuf::new();
+    for c in std::env::current_dir().unwrap_or_default().join(path).components() {
+        match c {
+            Component::ParentDir => drop(plain.pop()),
+            Component::CurDir => {}
+            c => plain.push(c),
+        }
+    }
+    // Links are followed when there is something to follow.
+    let inside = identity(path).unwrap_or(plain).starts_with(&only);
+    (!inside).then(says)
+}
+
 /// Where the text of a file comes from before the disk is asked: what an editor has open, by
 /// canonical path. A file that was never saved has the canonical path of its directory and its name.
 pub type Open<'a> = &'a dyn Fn(&Path) -> Option<String>;
@@ -251,6 +283,9 @@ fn load_all(
     window: Option<(&str, &str)>,
     to_read: bool,
 ) -> Result<Loaded, RootError> {
+    if let Some(why) = refused(Path::new(root)) {
+        return Err(RootError::Io(std::io::Error::new(std::io::ErrorKind::PermissionDenied, why)));
+    }
     let text = match root_text {
         Some(t) => t,
         None => match text_of(disk::read_named(root)) {
@@ -508,8 +543,8 @@ impl Loader<'_> {
                 self.loaded.diags.push(d);
                 return None;
             };
-            let canon = Path::new(LIBRARY_DIR).join(name);
-            return self.target(import, canon.to_string_lossy().into_owned(), canon, From::Library(text));
+            let canon = PathBuf::from(format!("{LIBRARY_DIR}/{name}"));
+            return self.target(import, format!("{LIBRARY_DIR}/{name}"), canon, From::Library(text));
         }
         if self.far {
             let msg = format!("a program from an address imports only the library (`{LIBRARY}..`), not `{}`", import.path);
@@ -547,6 +582,10 @@ impl Loader<'_> {
         let dir = Path::new(&importer.path).parent().unwrap_or(Path::new(""));
         let display = join_display(dir, &import.path);
         let read_path = dir.join(&import.path);
+        if let Some(why) = refused(&read_path) {
+            self.loaded.diags.push(err(codes::E_IMPORT_UNREADABLE, format!("cannot read imported file `{display}`: {why}")));
+            return None;
+        }
         let canon = match identity(&read_path).or_else(|e| self.unsaved(&read_path).ok_or(e)) {
             Ok(c) => c,
             Err(e) => {
@@ -620,6 +659,9 @@ impl Loader<'_> {
         let display = dep.dir.join(rel).display().to_string();
         if let Some(files) = &dep.files {
             return self.git_target(import, display, rel, files, package);
+        }
+        if let Some(why) = refused(&dep.dir.join(rel)) {
+            return fail(self, codes::E_IMPORT_UNREADABLE, format!("cannot read imported file `{display}`: {why}"));
         }
         let canon = match identity(&dep.dir.join(rel)) {
             Ok(c) => c,
@@ -737,10 +779,13 @@ impl Loader<'_> {
 }
 
 /// The relative path that leads from directory `from` to `to`, both absolute, with `/`
-/// separators.
+/// separators. From one drive of Windows to another there is none: that is `to` itself.
 pub fn relative_path(from: &Path, to: &Path) -> String {
     let a: Vec<Component> = from.components().collect();
     let b: Vec<Component> = to.components().collect();
+    if matches!(b.first(), Some(Component::Prefix(_))) && a.first() != b.first() {
+        return to.to_string_lossy().replace('\\', "/");
+    }
     let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
     let mut parts: Vec<String> = Vec::new();
     for _ in common..a.len() {
@@ -806,8 +851,8 @@ mod tests {
         t.sort();
         assert_eq!(t, [3, 4, 5]);
         assert_eq!(l.transitive_imports(l.order[0]), Vec::<u32>::new());
-        assert!(l.file(3).expect("b").path.ends_with("/b.vow"));
-        assert!(l.file(4).expect("d").path.ends_with("/lib/d.vow"), "{}", l.file(4).expect("d").path);
+        assert!(Path::new(&l.file(3).expect("b").path).ends_with("b.vow"));
+        assert!(Path::new(&l.file(4).expect("d").path).ends_with("lib/d.vow"), "{}", l.file(4).expect("d").path);
     }
 
     #[test]
@@ -894,7 +939,7 @@ mod tests {
             assert_eq!(codes(&load(&root, None, 2).expect("loads")), vec!["E4002"; imports], "{name}");
         }
         // Not so any other file, one that such a source imports, or one in a package.
-        let import = "import \"std/ui/wire.vow\";\n";
+        let import = "import \"std/ui/socket.vow\";\n";
         let other = d.write("other.vow", import);
         assert_eq!(codes(&read(&other, None, 2).expect("loads")), ["E4002"]);
         let source = d.write("std/ui/desk.vow", "import \"../../other.vow\";\n");
@@ -905,35 +950,100 @@ mod tests {
         assert_eq!(codes(&read(&source, None, 2).expect("loads")), ["E4002"]);
     }
 
-    /// Module `NAME.vow` declares only `NAME` and `NAME.*`, so that two modules can never
-    /// clash, and imports only other modules.
-    #[test]
-    fn library_modules_keep_to_their_own_names() {
-        for (file, text) in crate::STD_MODULES {
-            let prefix = crate::module_name(file);
-            for i in vow_syntax::imports(0, text).expect("imports parse") {
-                assert!(i.path.starts_with(LIBRARY), "{file} imports {}", i.path);
-            }
-            let d = Dir::new("names");
-            let root = d.write("main.vow", &format!("import \"std/{file}\";\nproc main() -> i64 {{ 0 }}\n"));
-            let c = crate::check_loaded(crate::new_checker(true, true), &load(&root, None, crate::FIRST_USER_FILE).expect("loads"));
-            assert!(c.ok(), "{file}: {:?}", c.diags);
+    /// The files of the library and the names that each declares: those that a program can import, and those that show a page in a
+    /// window. Each of the two is read as one program, so a name that two files of it have is an error here.
+    fn declared() -> Vec<(&'static str, Vec<String>)> {
+        let mut out = Vec::new();
+        for modules in [crate::STD_MODULES, crate::WINDOW_MODULES] {
+            let d = Dir::new("declared");
+            // The path of a module that may import all others.
+            let root = d.write("std/ui/desk.vow", &modules.iter().map(|(f, _)| format!("import \"std/{f}\";\n")).collect::<String>());
+            let l = load_to_read(&root, None, crate::FIRST_USER_FILE, &|_| None).expect("loads");
+            assert_eq!(codes(&l), [""; 0]);
             let mut globals = vow_syntax::Globals::with_builtins();
             let options = vow_syntax::ParseOptions { allow_builtin: true, visible: None };
             for (i, (_, t)) in crate::STD_FILES.iter().enumerate() {
                 vow_syntax::parse_file(&mut globals, i as u32, t, &options).expect("parses");
             }
-            let l = load(&root, None, crate::FIRST_USER_FILE).expect("loads");
             for &f in &l.order {
                 let x = l.file(f).expect("file");
-                for decl in vow_syntax::parse_file(&mut globals, f, &x.text, &options).expect("parses") {
-                    for n in decl.names() {
-                        assert!(
-                            x.path != format!("<std>/{file}") || **n == *prefix || n.starts_with(&format!("{prefix}.")),
-                            "{file} declares {n}"
-                        );
-                    }
+                let decls = vow_syntax::parse_file(&mut globals, f, &x.text, &options).unwrap_or_else(|e| panic!("{}: {e:?}", x.path));
+                if let Some((file, _)) = modules.iter().find(|(f, _)| x.path == format!("<std>/{f}")) {
+                    out.push((*file, decls.iter().flat_map(|d| d.names()).map(|n| n.to_string()).collect()));
                 }
+            }
+        }
+        assert_eq!(out.len(), crate::STD_MODULES.len() + crate::WINDOW_MODULES.len());
+        out
+    }
+
+    /// The first parts of the names that the module `file` may declare (LANGUAGE.md 4.2): `X` for `X.vow` and `D/X.vow`, and
+    /// also `D` when `D/X.vow` is a part of the module `D.vow`.
+    fn own_prefixes(file: &str) -> Vec<&str> {
+        let mut out = vec![crate::module_name(file)];
+        if file == "ui/window.vow" {
+            // It is another `ui/dom.vow`, too, with the same names, for a page in a window.
+            out.push("dom");
+        }
+        if let Some((dir, _)) = file.split_once('/') {
+            if crate::STD_MODULES.iter().any(|(f, _)| f.strip_suffix(".vow") == Some(dir)) {
+                out.push(dir);
+            }
+        }
+        out
+    }
+
+    /// Module `NAME.vow` declares only `NAME` and `NAME.*`, and imports only other modules.
+    #[test]
+    fn library_modules_keep_to_their_own_names() {
+        let mut imported = std::collections::HashSet::new();
+        for (file, text) in crate::STD_MODULES {
+            for i in vow_syntax::imports(0, text).expect("imports parse") {
+                assert!(i.path.starts_with(LIBRARY), "{file} imports {}", i.path);
+                imported.insert(i.path.to_string());
+            }
+        }
+        for (file, _) in crate::STD_MODULES {
+            // It is checked with what it imports, so only a module that no other one imports needs a program of its own.
+            if imported.contains(&format!("{LIBRARY}{file}")) {
+                continue;
+            }
+            let d = Dir::new("names");
+            let root = d.write("main.vow", &format!("import \"std/{file}\";\nproc main() -> i64 {{ 0 }}\n"));
+            let c = crate::check_loaded(crate::new_checker(true, true), &load(&root, None, crate::FIRST_USER_FILE).expect("loads"));
+            assert!(c.ok(), "{file}: {:?}", c.diags);
+        }
+        for (file, names) in declared() {
+            let own = own_prefixes(file);
+            for n in names {
+                assert!(own.contains(&n.split('.').next().unwrap_or("")), "{file} declares {n}, and may only declare {own:?}");
+            }
+        }
+    }
+
+    /// No two modules declare one name, so any of them can be imported beside each other. A first part belongs to one module, or
+    /// to one and its parts.
+    #[test]
+    fn no_two_library_modules_have_one_name() {
+        let mut names: HashMap<String, &str> = HashMap::new();
+        let mut owners: HashMap<String, &str> = HashMap::new();
+        for (file, own) in declared() {
+            // It has the names of `ui/dom.vow`.
+            if file == "ui/window.vow" {
+                continue;
+            }
+            for n in own {
+                if let Some(other) = names.insert(n.clone(), file) {
+                    panic!("{other} and {file} both declare {n}");
+                }
+                let first = n.split('.').next().unwrap_or("").to_string();
+                // `sqlite/page.vow` is a part of `sqlite.vow` when it declares `sqlite.*`.
+                let part = file.strip_prefix("laws/").unwrap_or(file);
+                let whole = part.split_once('/').map_or(part, |(dir, _)| if dir == first { dir } else { part });
+                let whole = whole.strip_suffix(".vow").unwrap_or(whole);
+                let owner = *owners.entry(first.clone()).or_insert(whole);
+                // Keys of the keyboard are never in one program with those of cryptography: no program can import `ui/keys.vow`.
+                assert!(owner == whole || first == "keys", "{owner} and {whole} both declare names that begin with `{first}.`");
             }
         }
     }
@@ -943,5 +1053,10 @@ mod tests {
         assert_eq!(relative_path(Path::new("/a/b"), Path::new("/a/b/c.vow")), "c.vow");
         assert_eq!(relative_path(Path::new("/a/b"), Path::new("/a/x/c.vow")), "../x/c.vow");
         assert_eq!(relative_path(Path::new("/"), Path::new("/c.vow")), "c.vow");
+        #[cfg(windows)]
+        {
+            assert_eq!(relative_path(Path::new(r"C:\a\b"), Path::new(r"C:\a\x\c.vow")), "../x/c.vow");
+            assert_eq!(relative_path(Path::new(r"C:\a\b"), Path::new(r"D:\x\c.vow")), "D:/x/c.vow");
+        }
     }
 }

@@ -406,7 +406,7 @@ pub fn declared(d: &Decl) -> Vec<Name> {
     if let Decl::Data(d) = d {
         out.extend(d.ctors.iter().map(|c| Name::from(format!("{}.{}", d.name, c.name))));
     }
-    out.extend(d.fns().filter(|f| f.decreases.is_some()).map(|f| Name::from(format!("{}{UNFOLD_SUFFIX}", f.name))));
+    out.extend(d.fns().filter(|f| f.has_unfold()).map(|f| Name::from(format!("{}{UNFOLD_SUFFIX}", f.name))));
     out
 }
 
@@ -480,9 +480,12 @@ impl Engine {
         gave_up
     }
 
-    /// Uses the proof cache in `cache` from now on, or none.
-    pub fn set_cache(&mut self, cache: Option<&Path>) {
-        self.set_results(cache.and_then(|d| Cache::open(d).ok()));
+    /// Uses the proof cache in `cache` from now on, or none. If that one cannot be used, says why.
+    pub fn set_cache(&mut self, cache: Option<&Path>) -> Result<(), String> {
+        let opened = cache.map(|d| Cache::open(d).map_err(|e| format!("the cache cannot be used: {e}"))).transpose();
+        let (cache, said) = opened.map_or_else(|e| (None, Err(e)), |c| (c, Ok(())));
+        self.set_results(cache);
+        said
     }
 
     /// [`Engine::set_cache`] with a cache that is open.
@@ -1071,7 +1074,7 @@ impl Engine {
         let asked = decl.names().any(|n| self.panic_on.as_deref() == Some(&**n));
         let result = catch_unwind(AssertUnwindSafe(|| {
             assert!(!asked, "a test asked for a panic");
-            vow_syntax::check_made(&decl, from, |d| checker.check_decl(d))
+            vow_syntax::check_made(&decl, from, checker, CachedEnv::check_decl, CachedEnv::place)
         }));
         let Ok(result) = result else {
             let message = format!("internal error: checking `{}` failed", decl.name());
@@ -1128,7 +1131,9 @@ impl Engine {
         diags.extend(stages.iter().flat_map(|s| &s.report.decls).flat_map(|c| c.diags.iter().cloned()));
         if diags.is_empty() {
             if let Some(state) = stages.last().and_then(|s| s.state.borrow().as_ref().map(|s| s.checker.env().clone())) {
-                diags = vow_lower::check_interface(&state);
+                // The same call as in `vow check`.
+                let own = loaded.files.iter().filter(|f| !f.library).map(|f| f.file).collect();
+                diags = vow_lower::check_whole(vow_lower::Given { env: &state, own: Some(&own), at: None }, None);
                 if diags.is_empty() {
                     let derived: Vec<&Derived> = stages.iter().flat_map(|s| &*s.report.derived).collect();
                     diags = program.rules.limits(&state, &|file| loaded.number(file), &derived);

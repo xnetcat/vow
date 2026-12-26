@@ -75,14 +75,14 @@ pub fn build(
         )
         .note("write `export` in front of a `fn` or `proc`; docs/FFI.md says which types it can have")]);
     }
-    let (program, nesting) = vow_lower::lower_library_counted(vow_lower::Input::new(env, &|at| checked.place(at)))?;
+    let (program, nesting) = vow_lower::lower_library_counted(checked.given())?;
     let used: Vec<&str> = program.imports.iter().filter(|i| i.c.is_some()).map(|i| &i.name[..]).collect();
     let symbols = symbols(checked, name, &functions, &used)?;
     // Programs that are linked with it look for it in the places that they list, as is usual for each system.
     let file = if target == Target::MacosArm64 { format!("@rpath/{file}") } else { file.to_string() };
     let library = vow_backend::Library { kind, name: file, symbols: symbols.clone() };
     let options = vow_backend::Options { library: Some(library), ..options.clone() };
-    let (bytes, _) = crate::emit_native(checked, program, &nesting, target, &options)?;
+    let bytes = crate::native_code(checked, program, &nesting, target, &options)?;
     Ok(Built { bytes, header: header(name, &interface, &functions, &symbols) })
 }
 

@@ -156,6 +156,14 @@ fn a_derive_that_does_something_else_is_refused() {
             &["E2002", "in line 3 of what `derive (w)` made for `T`: true"],
         ),
         ("leak", "", "fn", made("fn T.n(s: Str) -> i64 { 1 }"), &["E2503", "in line 1"]),
+        // A place in a note is one in the text that was made, too.
+        (
+            "leak in an arm",
+            "",
+            "fn",
+            made("fn T.n(x: T, s: Str) -> i64 {\\n  match x {\\n    a(n) => n,\\n    b => { Str.drop(s); 0 }\\n  }\\n}"),
+            &["E2504", "in line 4 of what", "arm `a` (line 3, column 5 of what was made)"],
+        ),
         (
             "captured",
             "fn size(n: i64) -> i64 { n * 2 }",
@@ -374,6 +382,24 @@ fn a_derive_can_use_another() {
     assert_eq!((out.status, out.stdout.as_str()), (Some(0), "second.Word\nT\n"), "{}{}", out.stdout, out.stderr);
 }
 
+/// What is made can say that it ends. The kernel checks that as in a program, and a wrong measure is an error at the word.
+#[test]
+fn a_derive_can_make_a_proc_that_ends() {
+    let half = |name: &str, next: &str| {
+        let made = format!(
+            "proc {{d.name}}.half(n: i64) -> i64 where 0 <= n ends {{{{ loop (lo: i64 = 0, hi: i64 = n) -> i64 where 0 <= lo, lo <= hi ends by hi - lo \
+             {{{{ if lo < hi - 1 {{{{ continue({next}) }}}} else {{{{ break(lo) }}}} }}}} }}}}\\n"
+        );
+        let text = a_derive("w", "", "proc", &format!("derive.Made.made(\"\", $\"{made}\")"));
+        let user = "import \"w.vow\";\ntype T { a } derive (w)\nproc main() -> i64 ends { T.half(9) }\n";
+        checked(&TempDir::new(name), &[("w.vow", &text), ("use.vow", user)])
+    };
+    let out = half("made-ends", "lo + 1, hi - 1");
+    assert_eq!(out.status, Some(0), "{}", out.stdout);
+    let out = half("made-ends-not", "lo, hi");
+    assert!(out.status == Some(1) && out.stdout.contains("use.vow:2:22: error[E2703]"), "{}", out.stdout);
+}
+
 /// The files in docs/DERIVE.md, which stand in it with their names, print what is said there, and `vow expand` shows the text there.
 #[test]
 fn the_page_about_derive() {
@@ -461,6 +487,39 @@ fn refusals(word: &str, import: &str, before: &str, cases: &[(&str, &str, &str)]
         }
     }
     assert!(wrong.is_empty(), "{wrong}");
+}
+
+#[test]
+fn what_row_refuses() {
+    let cases = [
+        ("{ a }", "row", ""),
+        ("{ a(x: i64), b }", "row", "a row has the fields of one constructor"),
+        ("{ a(x: i64, ghost h: 0 <= x) }", "row", "a `ghost` field"),
+        (": Own { a(x: i64, name: Str) }", "row", "it has no `free`"),
+        ("(T: Type) { a(x: T) }", "row", "a type with parameters"),
+        ("{ a(x: i64, b: i64 @rename(\"X\")) }", "row", "another column is called `X`"),
+        ("{ a(order: i64) }", "row", ""),
+        ("{ a(x: i64 @rename(\"x; drop\")) }", "row", "cannot be the name of a column"),
+        ("{ a(x: i64 @rename(\"\")) }", "row", "cannot be the name of a column"),
+        ("{ a(x: Shade) }", "row", "a value of `Shade` is no cell of a row"),
+        ("{ a(x: i64 @rename(\"a\\\"b\")) }", "row", "cannot be the name of a column"),
+        ("{ a(x: Mark) }", "row", "`Mark` does not say what its column is: write `fn Mark.column_text() -> Str"),
+        (": Own { a(x: option.Owned(sql.Value)) }", "free, row", "a `sql.Value` can be null itself"),
+        (": Own { a(x: sql.Value @default(sql.Value.null)) }", "free, row", "a `@default` is never used"),
+        ("{ a(x: i64 @column(\"check (x in (1, 2))\")) }", "row", "cannot have a comma"),
+        ("{ a(x: i64 @column(\"default 1; drop table t\")) }", "row", "no `;`"),
+        ("{ a(x: i64 @column(\"-- the key\")) }", "row", "no comment"),
+        ("{ a(x: i64 @column(\"/* the key\")) }", "row", "no comment"),
+        ("{ a(x: i64 @column(\"unique) strict\")) }", "row", "no `)` without its `(`"),
+        ("{ a(x: i64 @column(\"check (x < 3\")) }", "row", "has to close its parentheses"),
+        ("{ a(x: i64 @column(\"default '\")) }", "row", "has to close its quotes"),
+        ("{ a(x: i64 @column(\"collate [a\")) }", "row", "has to close its quotes"),
+        ("{ a(x: i64 @column(\"check (x <> 'it''s ;-- (') default (1 - -1)\")) }", "row", ""),
+        ("{ a(x: i64 @column(\"default {1}\")) }", "row", ""),
+        ("{ a(x: option.Option(i64) @default(3)) }", "row", "a `@default` is never used"),
+        ("{ a, b @rename(\"a\") }", "row", "another choice has the same name"),
+    ];
+    refusals("row", "std/row.vow", "type Shade { red }\ntype Mark { mark(n: i64) }\nfn Mark.to_value(x: Mark) -> sql.Value { sql.of_int(x.n) }\nproc Mark.of_value(ref v: sql.Value) -> sql.As(Mark) { let n = sql.read_int(v)?; sql.As.ok(Mark.mark(n)) }", &cases);
 }
 
 /// Each mistake in the description of an API is said at its place, when the program is compiled.

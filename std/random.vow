@@ -8,23 +8,34 @@ import "std/io.vow";
 builtin proc random.fill_once(ghost n: i64, b: Bytes(n), from: i64, len: i64) -> io.Read(n, len)
   where 0 <= from, 0 <= len, len <= n - from;
 
+// `random.fill_once`, again when a signal interrupted it (`io.tries()`).
+proc random.fill_part(ghost n: i64, b: Bytes(n), from: i64, len: i64) -> io.Read(n, len)
+  where 0 <= from, 0 <= len, len <= n - from ends {
+  loop (b: Bytes(n) = b, tries: i64 = io.tries()) -> io.Read(n, len) {
+    match random.fill_once(b, from, len) {
+      ok(b, count) => break(io.Read.ok(b, count)),
+      error(b, code) => if code == io.interrupted() && 0 < tries {
+        continue(b, tries - 1)
+      } else {
+        break(io.Read.error(b, code))
+      },
+    }
+  }
+}
+
 // Fills all of `b` with random bytes from the system.
 proc random.fill(n: i64, b: Bytes(n)) -> io.Filled(n) {
   loop (b: Bytes(n) = b, at: i64 = 0) -> io.Filled(n) where 0 <= at, at <= n {
     if at == n {
       break(io.Filled.ok(b))
     } else {
-      match random.fill_once(b, at, n - at) {
+      match random.fill_part(b, at, n - at) {
         ok(b, count) => if count == 0 {
           break(io.Filled.error(b, io.failed()))
         } else {
           continue(b, at + count)
         },
-        error(b, code) => if code == io.interrupted() {
-          continue(b, at)
-        } else {
-          break(io.Filled.error(b, code))
-        },
+        error(b, code) => break(io.Filled.error(b, code)),
       }
     }
   }

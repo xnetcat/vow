@@ -99,6 +99,10 @@ double call_shape(shape f) {
 
 typedef void (*text)(const char *s);
 void call_text(text f) { f("from C"); }
+typedef void (*number)(int64_t n);
+static number kept;
+void keep(number f) { kept = f; }
+void fire(int64_t n) { kept(n); }
 
 static void *other(void *f) { ((text)f)("on another thread"); return NULL; }
 void on_a_thread(text f) { pthread_t t; pthread_create(&t, NULL, other, (void *)f); pthread_join(t, NULL); }

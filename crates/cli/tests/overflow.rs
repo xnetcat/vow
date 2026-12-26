@@ -1,4 +1,4 @@
-//! `+`, `-` and `*` where a result may not be an `i64` (docs/LANGUAGE.md 5.12): what a package says about it, what a
+//! `+`, `-` and `*` where a result may not be an `i64` (docs/LANGUAGE.md 5.13): what a package says about it, what a
 //! program does that goes too far, on each target, and that nobody gets around it.
 
 mod common;

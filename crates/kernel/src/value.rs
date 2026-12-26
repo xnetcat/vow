@@ -20,7 +20,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use vow_core::builtins::{Overflowing, BOOL_FALSE, BOOL_TRUE, I64, OVERFLOWING, STR, STR_LEN};
+use vow_core::builtins::{Overflowing, BOOL_FALSE, BOOL_TRUE, I64, OVERFLOWING, STR, STR_BYTE, STR_LEN};
 use vow_core::{canonical_f64, Arith, Arm, Decl, Link, Motive, Mult, Name, Span, Term, TermRef};
 
 use crate::globals::{Global, Globals, Kind, Op};
@@ -466,6 +466,17 @@ impl<'g> Ev<'g> {
                     }
                 }
             }
+            Some(Kind::Fn { body: None, .. }) if &*name == STR_BYTE => {
+                // The string, the position and two proofs, which this does not rely on.
+                if let [s, i, _, _] = &sp[..] {
+                    if let (Val::Str(bytes), Val::Int(i)) = (&**s, &**i) {
+                        let byte = usize::try_from(*i).ok().and_then(|i| bytes.get(i)).copied();
+                        if let Some(b) = byte.filter(|_| self.g.get(&name).is_some_and(reads_strings)) {
+                            return Rc::new(Val::Int(i64::from(b)));
+                        }
+                    }
+                }
+            }
             _ => {}
         }
         Rc::new(Val::Neu(Head::Global(name), sp))
@@ -769,6 +780,18 @@ fn measures_strings(g: &Global) -> bool {
     let named = |t: &Term, name: &str| matches!(t, Term::Global { name: n, .. } if **n == *name);
     match g.decl.as_deref() {
         Some(Decl::Extern(e)) => e.link == Link::Builtin && matches!(&e.params[..], [s] if named(&s.ty, STR)) && named(&e.ret, I64),
+        _ => false,
+    }
+}
+
+/// Whether `g`, declared as `Str.byte`, is the builtin of that name: `(ref s: Str, i: i64, lo, hi) -> i64`.
+fn reads_strings(g: &Global) -> bool {
+    let named = |t: &Term, name: &str| matches!(t, Term::Global { name: n, .. } if **n == *name);
+    match g.decl.as_deref() {
+        Some(Decl::Extern(e)) => {
+            let [s, i, _, _] = &e.params[..] else { return false };
+            e.link == Link::Builtin && named(&s.ty, STR) && named(&i.ty, I64) && named(&e.ret, I64)
+        }
         _ => false,
     }
 }

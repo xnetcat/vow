@@ -30,7 +30,11 @@ fn a_call_of_a_variable_follows_its_type() {
 
 #[test]
 fn a_borrowed_argument_is_a_place() {
-    errs(&[("a", L)], with_f(&[R], ap("f", vec![call("Box.mk", vec![v("a")])])), &[(E_REF_NOT_VAR, "")]);
+    errs(&[("a", L)], with_f(&[R], ap("f", vec![call("make", vec![v("a")])])), &[(E_REF_NOT_VAR, "")]);
+    // A value that is put together from parts of others, for the length of the call.
+    let boxed = || with_f(&[R], ap("f", vec![call("Box.mk", vec![v("a")])]));
+    errs(&[("a", L)], boxed(), &[(E_NOT_CONSUMED, "a")]);
+    ok(&[("a", L)], let_(M, "x", boxed(), call("free", vec![v("a")])));
 }
 
 #[test]

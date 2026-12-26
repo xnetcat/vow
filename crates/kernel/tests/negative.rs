@@ -398,7 +398,9 @@ fn never_panics_on_garbage() {
             export: false,
             constant: false,
             decreases: None,
+            ends: vow_core::Ends::Unsaid,
             span: sp,
+            lends: None,
         });
         assert!(env.check_decl(&d).is_err());
         let _ = env.normalize(&g);
