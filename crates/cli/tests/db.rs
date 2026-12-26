@@ -276,6 +276,145 @@ fn a_link_leads_to_the_files_beside_the_database() {
     assert!(line == "open\n" && second.status == Some(1) && second.text().contains("another program"), "{line} {second:?}");
 }
 
+/// Linux follows 40 links. A name from the middle of a longer chain would open, but its log would not be where others look for it.
+#[cfg(unix)]
+#[test]
+fn a_chain_of_too_many_links_is_an_error() {
+    use std::os::unix::fs::symlink;
+    let dir = Dir::new("chain");
+    assert_eq!(sql(Target::Native, &dir, "a.db", "pragma journal_mode=wal; create table t(x); insert into t values(7);"), "wal\n");
+    assert_eq!(db("kv").run(Target::Native, &["store"], b"s a 1\n", &dir.0).status, Some(0));
+    for (name, end) in [("k", "a.db"), ("s", "store")] {
+        for i in 1..=44 {
+            let to = if i == 1 { end.to_string() } else { format!("{name}{}", i - 1) };
+            symlink(to, dir.path(&format!("{name}{i}"))).expect("link");
+        }
+    }
+    let files = || {
+        let mut v: Vec<_> = std::fs::read_dir(&dir.0).expect("directory").map(|e| e.expect("entry").file_name()).collect();
+        v.sort();
+        v
+    };
+    let before = files();
+    let ran = db("sh").run(Target::Native, &["k44"], b"insert into t values(8);", &dir.0);
+    assert!(ran.status == Some(1) && ran.text().contains("too many symbolic links"), "{ran:?}");
+    let ran = db("kv").run(Target::Native, &["s44"], b"g a\n", &dir.0);
+    assert!(ran.status == Some(1) && ran.text().contains("too many symbolic links"), "{ran:?}");
+    assert_eq!(files(), before, "a file was made beside a link");
+    assert_eq!(sql(Target::Native, &dir, "k30", "select x from t;"), "7\n");
+    assert_eq!(db("kv").run(Target::Native, &["s30"], b"g a\n", &dir.0).text(), "1\n");
+}
+
+/// Where nothing may be made, the message is about the rights and not about a file that is missing.
+#[cfg(unix)]
+#[test]
+fn a_directory_that_cannot_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new("rights");
+    std::fs::create_dir(dir.path("d")).expect("directory");
+    assert_eq!(sql(Target::Native, &dir, "d/there.db", "create table t(x); insert into t values(7);"), "");
+    std::fs::set_permissions(dir.path("d"), std::fs::Permissions::from_mode(0o555)).expect("mode");
+    if std::fs::write(dir.path("d/try"), b"").is_ok() {
+        eprintln!("this user may write everything: nothing to see here");
+        return;
+    }
+    let new = db("sh").run(Target::Native, &["d/new.db"], b"select 1;", &dir.0);
+    let store = case("empty", "d/s", &dir);
+    let there = sql(Target::Native, &dir, "d/there.db", "select x from t; insert into t values(8); select x from t;");
+    std::fs::set_permissions(dir.path("d"), std::fs::Permissions::from_mode(0o755)).expect("mode");
+    assert!(new.status == Some(1) && new.text().contains("permission denied"), "{new:?}");
+    assert!(store.status == Some(1) && store.text().contains("permission denied"), "{store:?}");
+    assert_eq!(there, "7\nError\n7\n");
+}
+
+/// `commit` with a deferred key that has no partner is refused, also when the schema was forgotten just before: after a `rollback to`,
+/// and after a change of a table that was refused. "I do not know" was once taken for "in order".
+#[test]
+fn a_commit_asks_the_keys_that_wait() {
+    let made = "create table p(id integer primary key, k text unique); create index ci on p(k); \
+                create table c(id integer primary key, p int references p deferrable initially deferred);";
+    let broken = "insert into c values(1, 77);";
+    let changes = [
+        "create table n(x);",
+        "create index pz on p(k);",
+        "drop table if exists absent;",
+        "alter table p add column z;",
+        "create table if not exists p(x);",
+        "create view vv as select 1;",
+        "drop index ci;",
+    ];
+    let mut ways: Vec<(String, &str)> = Vec::new();
+    for change in changes {
+        // The change is refused while the key waits.
+        ways.push((format!("begin; {broken} {change}"), "Error\n"));
+        ways.push((format!("savepoint a; {broken} {change}"), "Error\n"));
+        // It is made before, and going back to a later point forgets the schema.
+        ways.push((format!("begin; {change} {broken} savepoint b; rollback to b;"), ""));
+        ways.push((format!("savepoint a; {change} {broken} savepoint b; rollback to b;"), ""));
+    }
+    for (way, said) in ways {
+        let end = if way.starts_with("begin") { "commit;" } else { "release a;" };
+        for (more, last, rows) in [("", "Error\n", "0\n"), ("insert into p(id, k) values(77, 'x');", "", "1\n")] {
+            let dir = Dir::new("waiting");
+            assert_eq!(sql(Target::Native, &dir, "a.db", made), "");
+            // Without a partner the transaction stays open, and is gone with the program.
+            assert_eq!(sql(Target::Native, &dir, "a.db", &format!("{way} {more} {end}")), format!("{said}{last}"), "{way} {more} {end}");
+            assert_eq!(sql(Target::Native, &dir, "a.db", "select count(*) from c;"), rows, "{way} {more} {end}");
+        }
+    }
+}
+
+/// Tables that the C library made and that this module cannot read or change whole. What refers to a row, or would change with it, is
+/// not known then, so the row stays. `odd.db` has four such tables, each with its parent, and `unread.db` one whose words
+/// cannot be read at all.
+#[test]
+fn rows_stay_when_a_table_that_refers_to_them_cannot_be_used() {
+    let dir = Dir::new("odd");
+    for (file, parent, why) in [
+        ("odd.db", "p_trigger", "it has the trigger `tr`"),
+        ("odd.db", "p_index", "its index `ix` cannot be read"),
+        ("odd.db", "p_rowid", "without rowid"),
+        ("odd.db", "p_check", "there is no function `json_valid`"),
+        ("unread.db", "p", "the table `c` cannot be read"),
+    ] {
+        copy_data(file, &dir.path("a.db"));
+        let before = std::fs::read(dir.path("a.db")).expect("read");
+        for change in [
+            format!("delete from {parent} where id = 1;"),
+            format!("delete from {parent};"),
+            format!("insert or replace into {parent} values(1, 5);"),
+            format!("drop table {parent};"),
+        ] {
+            let ran = db("sh").run(Target::Native, &["a.db"], change.as_bytes(), &dir.0);
+            assert!(ran.text().starts_with("Error: unsupported") && ran.text().contains(why), "{change} {}", ran.text());
+        }
+        assert!(std::fs::read(dir.path("a.db")).expect("read") == before, "{parent}: the file is another one");
+        // A new row is about nothing, and without the keys nobody asks.
+        let ask = format!("insert into {parent} values(3, 3); update {parent} set x = 4 where id = 3; select count(*) from {parent};");
+        let update = if file == "odd.db" { "" } else { "Error\n" };
+        assert_eq!(sql(Target::Native, &dir, "a.db", &ask), format!("{update}3\n"), "{parent}");
+        let ask = format!("pragma foreign_keys = off; delete from {parent}; select count(*) from {parent};");
+        assert_eq!(sql(Target::Native, &dir, "a.db", &ask), "0\n", "{parent}");
+    }
+    // And the check of the whole file does not say that all is well.
+    for file in ["odd.db", "unread.db"] {
+        copy_data(file, &dir.path("a.db"));
+        assert!(!sql(Target::Native, &dir, "a.db", "pragma integrity_check;").starts_with("ok"), "{file}");
+    }
+    assert_eq!(sql(Target::Native, &dir, "a.db", "pragma table_info(c); pragma foreign_key_list(c);"), "Error\nError\n");
+}
+
+/// A schema that could not be read whole is not kept for the next statement.
+#[test]
+fn a_file_of_a_newer_format_is_refused_each_time() {
+    let dir = Dir::new("newer");
+    assert_eq!(sql(Target::Native, &dir, "a.db", "create table t(x); insert into t values(7);"), "");
+    let mut bytes = std::fs::read(dir.path("a.db")).expect("read");
+    bytes[47] = 5;
+    std::fs::write(dir.path("a.db"), bytes).expect("write");
+    assert_eq!(sql(Target::Native, &dir, "a.db", "select x from t; select x from t; insert into t values(8);"), "Error\nError\nError\n");
+}
+
 /// A transaction over several files of the C library names a file at the end of each journal. It was committed when that file is
 /// gone: then the journal must not undo it.
 #[test]

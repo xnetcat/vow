@@ -470,21 +470,6 @@ type sqlite.Result : Own {
   result(rows: sqlite.Held, changed: i64, last: i64, later: vec.Vec(sqlite.Owed)),
 }
 
-// The number of a row that a value says, or an error.
-proc sqlite.wanted_row(ref w: sqlite.Work, ref v: sql.Value) -> i64 {
-  // A text that is a whole number is one here.
-  let x = sqlite.apply(sql.Value.clone(v), sqlite.Affinity.integer);
-  let r = sqlite.row_equal(x);
-  sql.Value.free(x);
-  match r {
-    at(n) => n,
-    none => {
-      sqlite.set_fault(w.db, sql.Kind.mismatch, "the number of a row is a whole number");
-      0
-    },
-  }
-}
-
 // The number for a new row when nobody says one: after the last, and after all that were there with `autoincrement`.
 proc sqlite.new_number(ref w: sqlite.Work, root: i64, seen: i64) -> i64 {
   let last = std.max(sqlite.last_row(w.db, root), seen);
@@ -772,7 +757,7 @@ fn sqlite.is_referred(ref s: sqlite.Schema, k: i64) -> Bool {
   if k in 0..vec.len(s.rels) {
     vec.fold(
       s.rels, false,
-      fn(b, ref x) => b
+      fn(b, ref x) => b || sqlite.is_hiding(x)
         || vec.fold(
           x.foreign, false, fn(b, ref f) => b || text.same_ignoring_case(f.table, s.rels[k].name)
         ),
@@ -825,7 +810,7 @@ proc sqlite.run_delete(
 proc sqlite.finished(
   ref w: sqlite.Work, ref s: sqlite.Schema, x: sqlite.Done, wait: Bool
 ) -> sqlite.Result {
-  let done(count, last, back, owed, foreign, depth) = x;
+  let done(count, last, back, owed, foreign, depth, drops) = x;
   let later = sqlite.settle_owed(w, s, owed, wait);
   sqlite.Result.result(back, count, last, later)
 }
@@ -835,7 +820,8 @@ proc sqlite.run_change(
   ref w: sqlite.Work, ref s: sqlite.Schema, ref x: sqlite.Prepared, foreign: Bool, wait: Bool
 ) -> sqlite.Result {
   let done = sqlite.Done.done(
-    0, w.facts.last, sqlite.Held.held(vec.len(x.columns), 0, vec.new()), vec.new(), foreign, 0
+    0, w.facts.last, sqlite.Held.held(vec.len(x.columns), 0, vec.new()), vec.new(), foreign, 0,
+    false
   );
   match x.what {
     rows(plan) => {

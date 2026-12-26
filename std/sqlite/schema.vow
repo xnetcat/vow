@@ -231,8 +231,14 @@ fn sqlite.is_same_columns(ref a: sqlite.Index, ref b: sqlite.Index, i: i64) -> B
   }
 }
 
-fn sqlite.has_same(ref v: vec.Vec(sqlite.Index), ref x: sqlite.Index) -> Bool {
-  vec.fold(v, false, fn(b, ref y) => b || sqlite.is_same_columns(x, y, 0))
+// The first index from number `i` on that is about the same columns, or -1.
+fn sqlite.same_index(ref v: vec.Vec(sqlite.Index), ref x: sqlite.Index, i: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if sqlite.is_same_columns(x, v[i], 0) { i } else { sqlite.same_index(v, x, i + 1) }
+  } else {
+    -1
+  }
 }
 
 // The column that is the number of the row: a primary key of one column whose type is `integer`.
@@ -323,11 +329,18 @@ proc sqlite.rel_of(ref s: sqlite.Schema, name: Str, t: sqlite.Table, words: Str)
       let terms(codes, orders, w) = sqlite.index_terms(s, name, columns, number, t.keys[i].terms);
       let n = vec.len(out) + 1;
       let x = sqlite.Index.index(
-        $"sqlite_autoindex_{name}_{n}", 0, codes, orders, vec.new(), true, ""
+        $"sqlite_autoindex_{name}_{n}", 0, codes, orders, vec.new(), true, "", t.keys[i].primary
       );
       let why = sqlite.pick_why(why, w);
-      if t.keys[i].primary && 0 <= number || sqlite.has_same(out, x) {
+      let same = sqlite.same_index(out, x, 0);
+      if t.keys[i].primary && 0 <= number {
         sqlite.Index.free(x);
+        continue(i + 1, out, why)
+      } else if same in 0..vec.len(out) {
+        // `unique` and `primary key` about the same columns have one index.
+        let primary = x.primary;
+        sqlite.Index.free(x);
+        let sized(out) = vec.update(out, same, fn(y) => y with { primary = y.primary || primary });
         continue(i + 1, out, why)
       } else {
         continue(i + 1, vec.push(out, x), why)
@@ -399,12 +412,15 @@ proc sqlite.whole_conds(v: vec.Vec(sqlite.Code), ref plans: vec.Vec(sqlite.Plan)
   }
 }
 
-fn sqlite.no_rel() -> sqlite.Rel {
+// A table of which nothing is known but its words.
+fn sqlite.unread_rel(words: Str) -> sqlite.Rel {
   sqlite.Rel.rel(
     "", 0, vec.new(), vec.new(), -1, vec.new(), vec.new(), vec.new(), vec.new(), vec.new(), false,
-    false, "", "", ""
+    false, "", "", words
   )
 }
+
+fn sqlite.no_rel() -> sqlite.Rel { sqlite.unread_rel("") }
 
 type sqlite.TakenRel : Own { taken(s: sqlite.Schema, x: sqlite.Rel) }
 
@@ -516,13 +532,14 @@ proc sqlite.read_index(ref s: sqlite.Schema, ref words: Str) -> sqlite.IndexRead
         let conds = sqlite.whole_conds(conds, none);
         vec.free(none);
         sqlite.IndexRead.read(
-          sqlite.Index.index(name, 0, codes, orders, conds, unique, kept), table,
+          sqlite.Index.index(name, 0, codes, orders, conds, unique, kept, false), table,
           sqlite.pick_why(why, sqlite.pick_why(why1, why2))
         )
       } else {
         let why = sqlite.pick_why(why, $"there is no table `{table}`");
         sqlite.IndexRead.read(
-          sqlite.Index.index(name, 0, vec.new(), vec.new(), vec.new(), unique, kept), table, why
+          sqlite.Index.index(name, 0, vec.new(), vec.new(), vec.new(), unique, kept, false), table,
+          why
         )
       };
       vec.drain(terms, sqlite.Term.free);
@@ -532,7 +549,7 @@ proc sqlite.read_index(ref s: sqlite.Schema, ref words: Str) -> sqlite.IndexRead
     other => {
       sqlite.Statement.free(other);
       sqlite.IndexRead.read(
-        sqlite.Index.index("", 0, vec.new(), vec.new(), vec.new(), false, ""), "",
+        sqlite.Index.index("", 0, vec.new(), vec.new(), vec.new(), false, "", false), "",
         sqlite.pick_why(why, "this is no `create index`")
       )
     },
@@ -545,13 +562,21 @@ proc sqlite.table_of(ref s: sqlite.Schema, ref words: Str) -> sqlite.Rel2 {
   let why = Str.clone(p.why);
   sqlite.free_parser(p);
   match x {
-    create_table(name, table, maybe, kept, select) => {
-      let rel(x, why2) = sqlite.rel_of(s, name, table, kept);
-      sqlite.Rel2.rel(x, sqlite.pick_why(why, why2))
+    create_table(name, table, maybe, kept, select) => if why == "" {
+      Str.drop(why);
+      sqlite.rel_of(s, name, table, kept)
+    } else {
+      // Its columns and keys are known in part, which is worse than not at all.
+      Str.drop(name);
+      Str.drop(kept);
+      sqlite.Table.free(table);
+      sqlite.Rel2.rel(sqlite.unread_rel(Str.clone(words)), why)
     },
     other => {
       sqlite.Statement.free(other);
-      sqlite.Rel2.rel(sqlite.no_rel(), sqlite.pick_why(why, "this is no `create table`"))
+      sqlite.Rel2.rel(
+        sqlite.unread_rel(Str.clone(words)), sqlite.pick_why(why, "this is no `create table`")
+      )
     },
   }
 }

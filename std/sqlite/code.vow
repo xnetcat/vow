@@ -215,10 +215,11 @@ fn sqlite.empty_plan() -> sqlite.Plan {
 // ----- The schema -----
 
 // `terms` are what is in the index, about slot 0. `name` of an index that belongs to `unique` or `primary key`: `sqlite_autoindex_..`.
+// `primary`: it is the one of the primary key.
 type sqlite.Index : Own {
   index(
     name: Str, root: i64, terms: vec.Vec(sqlite.Code), orders: vec.Vec(sqlite.Order),
-    where_: vec.Vec(sqlite.Code), unique: Bool, text: Str
+    where_: vec.Vec(sqlite.Code), unique: Bool, text: Str, primary: Bool
   ),
 } derive (free)
 

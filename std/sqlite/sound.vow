@@ -63,8 +63,10 @@ proc sqlite.audit_tree(
   ref db: sqlite.Db(), a: sqlite.Audit, n: i64, table: Bool, depth: i64
 ) -> sqlite.High {
   let entering(a, good) = sqlite.enter_page(a, n);
-  if !good || 40 < depth {
+  if !good {
     sqlite.High.high(a, 0)
+  } else if 40 < depth {
+    sqlite.High.high(sqlite.note(a, $"page {n} is more than 40 pages below the top of its tree"), 0)
   } else {
     let page = sqlite.page(db, n);
     let top = sqlite.top_of(page);
@@ -266,13 +268,22 @@ proc sqlite.audited_pages(
     }
   };
   let locks = i64.div(sqlite.pending(), std.max(size, 1)) + 1;
+  // An index that cannot be read has pages, too.
+  let odd = vec.fold(s.rels, "", fn(old, ref x) => sqlite.pick_why(old, Str.clone(x.frozen)));
   let a = if sqlite.is_well_so_far(a) {
     for n in 1..=count with a: sqlite.Audit = a {
-      if intmap.has(a.seen, n) || n == locks { a } else { sqlite.note(a, $"nobody uses page {n}") }
+      if intmap.has(a.seen, n) || n == locks {
+        a
+      } else if odd == "" {
+        sqlite.note(a, $"nobody uses page {n}")
+      } else {
+        sqlite.note(a, $"nobody is known to use page {n}, and of a table: {odd}")
+      }
     }
   } else {
     a
   };
+  Str.drop(odd);
   let audit(seen, bad, rows, last, count) = a;
   intmap.free(seen, sqlite.none);
   bad

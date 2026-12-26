@@ -85,7 +85,8 @@ proc sqlite.is_same_schema(ref st: sqlite.State) -> Bool {
   if 0 < vec.len(st.schema) { st.schema[0].cookie == sqlite.cookie(st.w.db) } else { false }
 }
 
-// Reads the schema when it is not known, or when somebody changed it.
+// Reads the schema when it is not known, or when somebody changed it. Afterwards it is there, or there is an error: one that could be
+// read in part only is not kept, or the next statement would take it for all of it.
 proc sqlite.know_schema(st: sqlite.State) -> sqlite.State {
   let first = sqlite.page(st.w.db, 1);
   Str.drop(first);
@@ -94,8 +95,13 @@ proc sqlite.know_schema(st: sqlite.State) -> sqlite.State {
   } else {
     let st = sqlite.forget_schema(st);
     let s = sqlite.load_schema(st.w.db, sqlite.cookie(st.w.db));
-    let state(w, schema, kept, places, tx, points, foreign, defined, later) = st;
-    sqlite.State.state(w, vec.push(schema, s), kept, places, tx, points, foreign, defined, later)
+    if sqlite.fine(st.w.db) {
+      let state(w, schema, kept, places, tx, points, foreign, defined, later) = st;
+      sqlite.State.state(w, vec.push(schema, s), kept, places, tx, points, foreign, defined, later)
+    } else {
+      sqlite.Schema.free(s);
+      st
+    }
   }
 }
 
@@ -214,26 +220,37 @@ proc sqlite.cut_points(st: sqlite.State, n: i64) -> sqlite.State {
   sqlite.State.state(w, schema, kept, places, tx, points, foreign, defined, later)
 }
 
-// Whether every foreign key that could wait is in order. When one is not, that is an error, and the transaction goes on.
-proc sqlite.is_settled(ref st: sqlite.State) -> Bool {
-  if 0 < vec.len(st.later) && 0 < vec.len(st.schema) {
-    sqlite.start(st, false);
-    let bad = loop (i: i64 = 0) -> i64 where 0 <= i {
-      if i < vec.len(st.later) {
-        if sqlite.is_unpaid(st.w, st.schema[0], st.later[i]) { break(i) } else { continue(i + 1) }
-      } else {
-        break(-1)
-      }
-    };
-    if bad in 0..vec.len(st.later) { sqlite.blame(st.w, st.schema[0], st.later[bad]) }
-    sqlite.fine(st.w.db)
+type sqlite.Settled : Own { settled(st: sqlite.State, good: Bool) }
+
+// Whether every foreign key that waits is in order. When one is not, or when nobody can know, that is an error, and the transaction
+// goes on. A `rollback to` or a change of a table that was refused has forgotten the schema: it is read again.
+proc sqlite.ask_later(st: sqlite.State) -> sqlite.Settled {
+  if vec.len(st.later) == 0 {
+    sqlite.Settled.settled(st, true)
   } else {
-    true
+    sqlite.start(st, false);
+    let st = sqlite.know_schema(st);
+    if 0 < vec.len(st.schema) {
+      let bad = loop (i: i64 = 0) -> i64 where 0 <= i {
+        if i < vec.len(st.later) {
+          if sqlite.is_unpaid(st.w, st.schema[0], st.later[i]) { break(i) } else { continue(i + 1) }
+        } else {
+          break(-1)
+        }
+      };
+      if bad in 0..vec.len(st.later) { sqlite.blame(st.w, st.schema[0], st.later[bad]) }
+      let good = bad == -1 && sqlite.fine(st.w.db);
+      sqlite.Settled.settled(st, good)
+    } else {
+      sqlite.set_fault(st.w.db, sql.Kind.damaged, "the tables of the database cannot be read");
+      sqlite.Settled.settled(st, false)
+    }
   }
 }
 
 proc sqlite.commit_tx(st: sqlite.State) -> sqlite.Said {
-  sqlite.said(if sqlite.is_settled(st) { sqlite.end_tx(st, true) } else { st })
+  let settled(st, good) = sqlite.ask_later(st);
+  sqlite.said(if good { sqlite.end_tx(st, true) } else { st })
 }
 
 // Forgets what was noted after there were `n`.
@@ -246,9 +263,12 @@ fn sqlite.cut_later(st: sqlite.State, n: i64) -> sqlite.State {
 // Before a table changes: what waits is about the tables as they are. When all of it is in order it can be forgotten, except when a
 // savepoint could bring a broken one back.
 proc sqlite.settle_first(st: sqlite.State) -> sqlite.State {
-  if vec.len(st.later) == 0 {
-    st
-  } else if vec.len(st.points) == 0 && sqlite.is_settled(st) {
+  let settled(st, good) = if 0 < vec.len(st.later) && 0 < vec.len(st.points) {
+    sqlite.Settled.settled(st, false)
+  } else {
+    sqlite.ask_later(st)
+  };
+  if good {
     sqlite.cut_later(st, 0)
   } else {
     let fault = sqlite.take_fault(st);
@@ -551,6 +571,11 @@ proc sqlite.about(st: sqlite.State, name: Str, value: Str) -> sqlite.Said {
   sqlite.start(st, false);
   let st = sqlite.know_schema(st);
   let k = sqlite.table_here(st, value);
+  if 0 < vec.len(st.schema) && k in 0..vec.len(st.schema[0].rels) {
+    if vec.len(st.schema[0].rels[k].columns) == 0 && st.schema[0].rels[k].why != "" {
+      sqlite.set_fault(st.w.db, sql.Kind.unsupported, Str.clone(st.schema[0].rels[k].why))
+    }
+  }
   let cells = if 0 < vec.len(st.schema) {
     if name == "index_info" {
       vec.fold(st.schema[0].rels, vec.new(sql.Value), fn(v, ref x) => {

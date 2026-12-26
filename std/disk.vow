@@ -260,18 +260,20 @@ proc disk.in_place(path: Str) -> Str {
 // Where `path` leads when its last part is a symbolic link, also when nothing is there yet. The other files of a database are beside
 // the file itself: somebody who opens it by its other name has to find them.
 proc disk.resolved(ref path: Str) -> Str {
-  // Linux follows no more than 40 links. After that the file cannot be opened by either name.
-  loop (path: Str = Str.clone(path), left: i64 = 40) -> Str {
-    match fs.read_link(path) {
-      error(code) => break(disk.in_place(path)),
+  // Linux follows no more than 40 links. After that `path` is as it was, and the system says what is wrong when it opens it. A name half
+  // way would open, and the files beside it would not be those that others look for.
+  loop (at: Str = Str.clone(path), left: i64 = 40) -> Str {
+    match fs.read_link(at) {
+      error(code) => break(disk.in_place(at)),
       ok(to) => if left == 0 {
         Str.drop(to);
-        break(path)
+        Str.drop(at);
+        break(Str.clone(path))
       } else if text.starts_with(to, "/") {
-        Str.drop(path);
+        Str.drop(at);
         continue(to, left - 1)
       } else {
-        let dir = text.truncate(path, disk.last_part(path, Str.len(path)));
+        let dir = text.truncate(at, disk.last_part(at, Str.len(at)));
         let next = Str.concat(dir, to);
         Str.drop(to);
         continue(next, left - 1)
@@ -377,18 +379,25 @@ proc disk.open(d: disk.Disk, ref name: Str, create: Bool) -> disk.Opened {
   let path = Str.concat(Str.clone(base), name);
   let r = match ref place {
     system => {
-      // A file beside the first one is for the same people.
-      let mode = match fs.metadata(base) {
-        ok(kind, size, mode, modified) => i64.and(mode, 511),
-        error(code) => 420,
+      // A file beside the first one is for the same people. When the first one cannot be there, nothing is made beside it.
+      let first = match fs.metadata(base) {
+        ok(kind, size, mode, modified) => io.Value.ok(i64.and(mode, 511)),
+        error(code) => if code == io.not_found() { io.Value.ok(420) } else { io.Value.error(code) },
       };
       // O_RDWR, and O_CREAT.
-      let r = match fs.open_with(path, if create { 66 } else { 2 }, mode) {
-        ok(h) => io.Open.ok(h),
-        error(code) => if code == io.denied() || code == 30 {
-          fs.open(path)
-        } else {
-          io.Open.error(code)
+      let r = match first {
+        error(code) => io.Open.error(code),
+        ok(mode) => match fs.open_with(path, if create { 66 } else { 2 }, mode) {
+          ok(h) => io.Open.ok(h),
+          error(code) => if code == io.denied() || code == 30 {
+            // A file that is not there and may not be made is about the rights.
+            match fs.open(path) {
+              ok(h) => io.Open.ok(h),
+              error(why) => io.Open.error(if create && why == io.not_found() { code } else { why }),
+            }
+          } else {
+            io.Open.error(code)
+          },
         },
       };
       Str.drop(path);
