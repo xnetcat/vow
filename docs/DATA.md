@@ -224,7 +224,8 @@ YAML 1.2, all of it, except that the names in an object are strings.
 | `yaml.to_str(v)` | A `json.Value` as YAML. Takes it. |
 
 `yes`, `no` and `on` are strings, and so are dates. Every reader of YAML 1.1, where they are not, gets them in quotes. A tag that is not one of the language
-stays as a name: `!Ref a` is `{"!Ref": "a"}`. A name that comes twice, more than 256 levels, and aliases that stand for more than ten million values are errors; those that `<<` only looks at count, too. Comments are not
+stays as a name: `!Ref a` is `{"!Ref": "a"}`. A name that comes twice, more than 256 levels, and aliases that stand for more than ten million values are errors. All that an alias brings counts, by its bytes: names and tags, too, what `<<` only looks at, and for
+`yaml.parse_all` the documents together. Comments are not
 kept.
 
 ```vow
