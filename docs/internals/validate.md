@@ -14,8 +14,12 @@ machines, and works out by itself which registers a call destroys. `crates/backe
 - The bytes of the program, and the address of each function and of each block.
 - For each instruction of the graph that is more than a move: which bytes are its code, and the places (registers,
   words of the stack, constants) where the emitter took its operands from and put its results.
+- For each instruction of the graph, which operands the code may leave out, and whether the result is one of them.
+- The routines of the runtime and the loops in vector instructions, numbered: where each starts, and in which registers it takes its operands and gives
+  its result.
 
-None of that is believed. A wrong place, address or range makes the check fail, as the code does not fit it then. Moves, saved
+A wrong place, address or range makes the check fail, as the code does not fit it then. Two things are believed: the exceptions listed below, which come from the
+operation and its constants, and the table of the routines, which comes from their definitions and not from what a call does. Moves, saved
 registers, spills, the start and the end of a function are not told at all: the validator finds them in the bytes.
 
 ## How it checks
@@ -27,24 +31,46 @@ understood. Then it checks:
 - **Operands.** In front of the code of an instruction each operand is in its place. The code reads no other register and no other
   word of the function's stack. It does not read an
   operand after it has written over it.
+- **What a result is made of.** While it follows the code of an instruction, the validator knows of each register, each word of the stack and the flags which operands
+  went into it. A result has to be written on every way through the code, and all operands have to be in it. The same holds for what is stored,
+  for the address of a store, and for the flags that a branch looks at. So code that is missing, that uses one operand twice, or that computes something and drops it is refused.
+- **Constants.** An operand that is a constant has to be in the code: as the number in an instruction, as the scale of an address, as a zero register, or built in a
+  register or loaded from the data of the program. A comparison may have the number next to it, because `x < 5` is `x <= 4`.
+- **Pairs.** If one machine instruction loads or stores the words of two instructions of the graph, the first register is for the lower address.
 - **Calls.** Arguments and results are where the called function has them. Of a function of C that is the code in front of it. After the call only those registers are known that the
   code of the called function leaves alone, which is taken from the check of that function. For a function that is checked later, and for
-  the runtime, it is what the convention says.
+  the runtime, it is what the convention says. A call to the runtime goes to the start of the routine that the graph names, with all operands of that routine.
 - **Jumps.** They go to the block that the graph names, also through a table. Where ways meet, a value is only in the places that
   it has on all of them; loops are gone through until nothing changes.
 - **Comparisons.** Code that uses the flags of an earlier comparison finds those of the same operands.
 - **The caller.** At each return the stack pointer, the return address and the registers of the caller are back, and nothing above the function's own
   part of the stack was written but its results.
 
-Routines for vector loops have no graph. Their code is followed for the registers they destroy and for their use of the stack.
+Routines for vector loops have no graph. Their code is followed for the registers they destroy and for their use of the stack. They may not store through an address
+of the stack that they did not make for themselves.
+
+Knowledge is kept per block and dropped when the block is done, so memory grows with the size of a block and not with the number of ways into it.
+
+### Where an operand may be missing
+
+`loose` in `told.rs` has the whole list. An operand may be left out if
+
+- it is a part of an address that is not there (0), or one that the operation does not have (some of `Arm`, `Lanes` and `Wide`);
+- it is 0 and the operation is `+`, `-`, a shift, `|` or `^`, or the other operand of `*` or `&` is 0;
+- both operands are constants, so the emitter has the result;
+- both operands of a vector operation are the same;
+- the condition of a choice is known, so one side is left out.
+
+An instruction may have no code at all if its result is an operand that is in the same place already. A shift may have its count modulo the size of the word. A branch whose
+ways all lead to the same block needs no comparison.
 
 ## What it does not check
 
-- **What an instruction computes.** `add` instead of `sub`, the wrong condition or the wrong of two operands of an instruction passes, as long
-  as the registers fit.
+- **What an instruction computes.** `add` instead of `sub`, the wrong condition, the two ways of a branch exchanged, or `a - b` as `b - a` passes: all operands are used.
+- **Where a constant goes.** It has to be in the code of its instruction, but not as the right part of it. If an address has the offset 8 and the scale 8, one of them can stand for the other.
 - **The passes before.** The graph is taken as it comes from the optimiser.
 - **Memory.** Loads and stores outside of the stack are not compared with the graph.
-- **The runtime**, and that a call to it goes to the right routine. The code between a program and C belongs to it. In a library, distances to its
+- **The runtime.** That a call goes to the right routine is checked, not what the routine does. The code between a program and C belongs to it. In a library, distances to its
   data are filled in after the check.
 - **WebAssembly**, where the engine allocates registers, and `--no-opt` for x86-64, where values are on the stack only.
 
@@ -52,12 +78,16 @@ Routines for vector loops have no graph. Their code is followed for the register
 
 `crates/validate/src/tests.rs` has small functions in bytes with one thing wrong. `crates/backend/src/faults.rs` lets the allocator or
 an emitter make one mistake at one place: a value in another register, a register not saved, a move that is missing, moves in the wrong order,
-a register missing from what a call destroys. Two tests make such programs, run them, and count: of those that print something else, 95 in 100 have
+a register missing from what a call destroys, no code for an instruction, an operand in place of another, a wrong constant, the two registers of a pair exchanged,
+the arguments of a routine exchanged. Two tests make such programs, run them, and count: of those that print something else, 95 in 100 have
 to be found. They are `the_validator_finds_mistakes_of_the_compiler` in `crates/backend/tests/random.rs`, on random programs, and
 `crates/cli/tests/validate.rs`, on the examples. `VOW_FAULTS=100` makes more of each kind.
 
 One mistake of the past has a test of its own in `x86opt.rs`: the allocator asked which registers a call destroys with a function that did
 not know the values with other names. It changes no byte of any program in `std/`, `bench/` and `examples/`, so tests that only run programs did not see it.
+
+`vow build --counts` prints how many instructions were compared, and how many constants were found in the code. The number of constants that were not compared is
+that of the exceptions above.
 
 When the validator refuses a program that is right, `vow build --no-validate` builds it. That is a bug of the validator: it does not know an instruction or
 a way to write code. The message has the function, the block, the instruction and the address.

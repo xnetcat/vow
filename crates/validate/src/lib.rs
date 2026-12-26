@@ -12,9 +12,12 @@
 //!   overwritten, spilled to a place that another one has, moved in the wrong order or lost in a call;
 //! - it reads no other register and no other word of the stack than those of its operands, and writes the register
 //!   that the list says for its result;
+//! - each result is written on every way through the code of its instruction, and made of all operands (`origin.rs`);
+//!   the same holds for what a store and a branch look at, and constants have to be in the code. An operand that
+//!   may be missing is in [`Inst::loose`];
 //! - each jump goes to a block that follows in the graph, and each entry of a jump table to the right one;
 //! - a call passes its arguments and takes its results where the called function has them, and that is the function
-//!   of the graph;
+//!   of the graph, or the routine that has the number;
 //! - a function returns with the stack pointer and the return address it began with, gives back the registers that
 //!   belong to its caller, and writes nothing to the caller's part of the stack but its results.
 //!
@@ -25,8 +28,7 @@
 //!
 //! - Whether the bytes of an instruction compute what the graph says, from the operands that were checked.
 //! - Whether a conditional jump tests the right condition.
-//! - The runtime (allocation, output, threads), of which the convention for calls is taken for granted.
-//! - That the list is complete: an instruction of the graph that is not in it is reported.
+//! - What the runtime does (allocation, output, threads). Its convention for calls is taken for granted.
 //!
 //! The model of memory is that of the compiler: a program's loads and stores do not touch the stack.
 
