@@ -123,6 +123,35 @@ fn the_declarations_of_a_file() {
     assert!(found.get("symbols").items().iter().any(|s| s.get("name").as_str() == Some("list.push")));
 }
 
+/// An instance is listed as what it is for, also with conditions, by `derive` and among declarations that are not finished.
+#[test]
+fn the_instances_of_a_file() {
+    let text = "interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; }
+type P(A: Type) { p(a: A) }
+// The first one counts.
+instance Rank(P(A: Type)) where A: Rank { fn le(a, b) { Rank.le(a.a, b.a) } }
+type S { s }
+instance std.Ord(S) by derive
+instance Rank(
+proc main() { }
+";
+    file("instances.vow", text);
+    let (_, out, _) = query(&["instances.vow", "--symbols"]);
+    assert!(out.contains("\n// The first one counts.\n4: instance Rank(P(A: Type))\n5: type S { s }\n6: instance std.Ord(S)\n"), "{out}");
+    let found = json(&["instances.vow", "--symbols", "--json"]);
+    let all =
+        found.get("symbols").items().iter().map(|s| (s.get("name").as_str().expect("a name"), s.get("kind").as_str().expect("a kind")));
+    let wanted = [
+        ("Rank", "interface"),
+        ("P", "type"),
+        ("Rank(P(A: Type))", "instance"),
+        ("S", "type"),
+        ("std.Ord(S)", "instance"),
+        ("main", "proc"),
+    ];
+    assert_eq!(all.collect::<Vec<_>>(), wanted);
+}
+
 /// The scope has the names that the program can write there, and what is proved without a name. It has
 /// no value without a name, none that was moved out of an expression, and no part of a pattern.
 #[test]

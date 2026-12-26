@@ -137,8 +137,11 @@ pub fn of_name(name: &str) -> Option<String> {
     }
     let first = name.split('.').next()?;
     let always = STD_FILES.iter().map(|(_, text)| (String::new(), *text));
-    let there = module(first).into_iter().map(|(import, text)| (format!("import \"{import}\";\n"), text));
-    for (import, text) in there.chain(always) {
+    // A file that names one of the interfaces of the operators imports nothing for it.
+    let std = first == crate::STD_PREFIX;
+    let operators = module("operators").filter(|_| std).map(|(_, text)| (String::new(), text));
+    let there = module(first).filter(|_| !std).into_iter().map(|(import, text)| (format!("import \"{import}\";\n"), text));
+    for (import, text) in there.chain(always).chain(operators) {
         for s in symbols(text) {
             if s.name == name || s.children.iter().any(|c| c.name == name && c.kind.is_member()) {
                 let comment: String = s.comment.lines().map(|l| format!("// {l}\n")).collect();

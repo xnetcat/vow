@@ -156,6 +156,7 @@ fn kind(s: &Symbol) -> &'static str {
         SiteKind::Constructor => "constructor",
         SiteKind::Derived { .. } => "derived",
         SiteKind::Service => "service",
+        SiteKind::Interface if s.signature.starts_with("instance") => "instance",
         SiteKind::Interface => "interface",
         SiteKind::Operation => "operation",
     }

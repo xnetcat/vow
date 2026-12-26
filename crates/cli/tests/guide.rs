@@ -310,6 +310,13 @@ fn the_guide_lists_the_functions_of_a_module() {
     assert_eq!(vow(&["run", s(&file)]).stdout, "-3 -4 -1 -9\n");
     // The name of a part of the guide goes before that of a module.
     assert!(out(&["http"]).starts_with("## An HTTP server"));
+    // What comes without an import is shown without one.
+    for (name, start) in
+        [("std.Ord", "interface std.Ord(T: Own)"), ("std.Ord.le", "interface std.Ord(T: Own)"), ("std.le_str", "fn std.le_str(")]
+    {
+        let out = vow(&["guide", name]).stdout;
+        assert!(out.lines().any(|l| l.starts_with(start)) && !out.contains("import"), "{name}: {out}");
+    }
     let wrong = vow(&["guide", "vec.attach"]);
     assert_eq!(wrong.status, Some(2));
     assert!(wrong.stderr.contains("the library has no `vec.attach`: `vow guide vec`"), "{}", wrong.stderr);
