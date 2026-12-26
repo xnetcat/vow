@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use vow_ir::SysOp;
 
+const EPERM: i64 = 1;
 const ENOENT: i64 = 2;
 const EINTR: i64 = 4;
 const EIO: i64 = 5;
@@ -149,6 +150,8 @@ type Datagrams = Box<dyn FnMut(SocketAddr, &[u8]) -> Vec<(SocketAddr, Vec<u8>)> 
 pub struct World {
     nodes: BTreeMap<Vec<u8>, Node>,
     files: Vec<Vec<u8>>,
+    /// The permissions of files that do not have those of a new one.
+    modes: BTreeMap<usize, u32>,
     stdin: Vec<u8>,
     stdin_at: usize,
     stderr: Vec<u8>,
@@ -188,6 +191,7 @@ impl World {
         let mut world = World {
             nodes: BTreeMap::from([(b"/".to_vec(), Node::Dir)]),
             files: Vec::new(),
+            modes: BTreeMap::new(),
             stdin: Vec::new(),
             stdin_at: 0,
             stderr: Vec::new(),
@@ -411,6 +415,30 @@ impl World {
                 Kind::File { .. } | Kind::Dir { .. } => Ok(0),
                 _ => Err(EINVAL),
             },
+            SysOp::Fchmod => match self.kind(a[0])? {
+                &mut Kind::File { file, .. } => {
+                    self.modes.insert(file, a[1] as u32 & 0o7777);
+                    Ok(0)
+                }
+                // This world does not keep the permissions of a directory.
+                Kind::Dir { .. } => Err(EPERM),
+                _ => Ok(0),
+            },
+            SysOp::Fchown => {
+                // Everything here belongs to 0, who is not allowed to give it away.
+                if a[1..3].iter().any(|n| !matches!(*n as i32, 0 | -1)) {
+                    return Err(EPERM);
+                }
+                if let &mut Kind::File { file, .. } = self.kind(a[0])? {
+                    // As on Linux, a program loses the right to run as its owner or, if it has one, its group.
+                    let mode = self.mode(file);
+                    let group = if mode & 0o10 != 0 { 0o2000 } else { 0 };
+                    self.modes.insert(file, mode & !(0o4000 | group));
+                }
+                Ok(0)
+            }
+            // There are no links here.
+            SysOp::Readlink => self.node(&text(memory, a[0])).and(Err(EINVAL)),
             SysOp::Rename => self.rename(&text(memory, a[0]), &text(memory, a[1])),
             SysOp::Mkdir => {
                 let place = self.place(&text(memory, a[0]))?;
@@ -1063,9 +1091,13 @@ impl World {
         Ok(0)
     }
 
+    fn mode(&self, file: usize) -> u32 {
+        self.modes.get(&file).copied().unwrap_or(0o644)
+    }
+
     fn stat(&self, path: &[u8], node: &Node) -> [u8; 144] {
         match node {
-            Node::File(i) => stat(0o100_644, self.files[*i].len() as i64, *i as u64 + 2),
+            Node::File(i) => stat(0o100_000 | self.mode(*i), self.files[*i].len() as i64, *i as u64 + 2),
             // Files have small numbers; a directory's comes from its path (FNV-1a).
             Node::Dir => {
                 let hash = path.iter().fold(0xCBF2_9CE4_8422_2325, |h: u64, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01B3));

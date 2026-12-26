@@ -64,10 +64,23 @@ builtin proc fs.lstat_once(ref path: Str, b: Bytes(144), ghost last: i64) -> io.
 
 builtin proc fs.fstat_once(ref h: io.Handle, b: Bytes(144)) -> io.Filled(144);
 
+// `readlink(path, b, len)`: what a symbolic link says, without a zero byte. Safe: the first `len` bytes of `b` exist.
+builtin proc fs.read_link_once(
+  ghost n: i64, ref path: Str, b: Bytes(n), len: i64, ghost last: i64
+) -> io.Read(n, len)
+  where lo: 0 <= last, hi: last < Str.len(path), Str.byte(path, last, lo, hi) == 0, 0 <= len,
+    len <= n;
+
 // `lseek(h, offset, whence)`: the new position.
 builtin proc fs.seek_once(ref h: io.Handle, offset: i64, whence: i64) -> io.Value;
 
 builtin proc fs.sync_once(ref h: io.Handle) -> io.Done;
+
+// `fchmod(h, mode)`
+builtin proc fs.set_mode_once(ref h: io.Handle, mode: i64) -> io.Done;
+
+// `fchown(h, uid, gid)`
+builtin proc fs.set_owner_once(ref h: io.Handle, uid: i64, gid: i64) -> io.Done;
 
 builtin proc fs.rename_once(
   ref from: Str, ref to: Str, ghost flast: i64, ghost flo: 0 <= flast,
@@ -190,6 +203,30 @@ proc fs.link_metadata(ref path: Str) -> fs.Metadata {
   let m = fs.metadata_from(fs.lstat_once(p, fs.stat_buffer(), last, lo, hi));
   Str.drop(p);
   m
+}
+
+// The path that a symbolic link has in it, which starts at the directory of the link. What is no link is the error
+// `io.invalid()`, and so is a path of more than 4095 bytes.
+proc fs.read_link(ref path: Str) -> io.Text {
+  let ok(p, last, lo, hi) = fs.path(path) else { bad => io.Text.error(io.invalid()) };
+  let r = match fs.read_link_once(4096, p, Bytes.new(4096, 0), 4096, last, lo, hi) {
+    ok(b, count) => {
+      let s = for i in 0..count with s: Str = "" { text.push_byte(s, b[i]) };
+      Bytes.drop(b);
+      if count < 4096 {
+        io.Text.ok(s)
+      } else {
+        Str.drop(s);
+        io.Text.error(io.invalid())
+      }
+    },
+    error(b, code) => {
+      Bytes.drop(b);
+      io.Text.error(code)
+    },
+  };
+  Str.drop(p);
+  r
 }
 
 proc fs.metadata_of_handle(ref h: io.Handle) -> fs.Metadata {
@@ -350,6 +387,43 @@ proc fs.sync(ref h: io.Handle) -> io.Done {
     match fs.sync_once(h) {
       ok => break(io.Done.ok),
       error(code) => if code == io.interrupted() { continue() } else { break(io.Done.error(code)) },
+    }
+  }
+}
+
+// Gives the file the permissions `mode`, the low 12 bits: those of `fs.Metadata`, whatever the umask is.
+// Setting the owner takes the bits 2048 and 1024 (setuid, setgid) away: `fs.set_owner` comes first.
+proc fs.set_mode(ref h: io.Handle, mode: i64) -> io.Done {
+  if mode < 0 || 4095 < mode {
+    io.Done.error(io.invalid())
+  } else {
+    loop () -> io.Done {
+      match fs.set_mode_once(h, mode) {
+        ok => break(io.Done.ok),
+        error(code) => if code == io.interrupted() {
+          continue()
+        } else {
+          break(io.Done.error(code))
+        },
+      }
+    }
+  }
+}
+
+// Gives the file another owner and another group, by their numbers; -1 leaves one as it is. Mostly only root may.
+proc fs.set_owner(ref h: io.Handle, uid: i64, gid: i64) -> io.Done {
+  if uid < -1 || 4294967294 < uid || gid < -1 || 4294967294 < gid {
+    io.Done.error(io.invalid())
+  } else {
+    loop () -> io.Done {
+      match fs.set_owner_once(h, uid, gid) {
+        ok => break(io.Done.ok),
+        error(code) => if code == io.interrupted() {
+          continue()
+        } else {
+          break(io.Done.error(code))
+        },
+      }
     }
   }
 }

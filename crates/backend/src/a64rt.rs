@@ -1149,6 +1149,12 @@ impl Runtime {
             SysOp::Lseek => self.svc(asm, 62),
             SysOp::Dup => self.svc(asm, 25),
             SysOp::Fsync => self.svc(asm, 82),
+            SysOp::Fchmod => self.svc(asm, 52),
+            SysOp::Fchown => self.svc(asm, 55),
+            SysOp::Readlink => {
+                at_current(asm, 3);
+                self.svc(asm, 78); // readlinkat
+            }
             SysOp::Rename => {
                 asm.put(mov(3, 1));
                 asm.put(mov(1, 0));

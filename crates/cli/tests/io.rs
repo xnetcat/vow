@@ -554,6 +554,75 @@ fn files_agree_with_rust() {
     }
 }
 
+/// The permissions of an open file, whatever the umask is, and what giving it an owner does to them, are what Rust's library makes of them.
+#[test]
+fn the_mode_and_the_owner_of_an_open_file() {
+    use std::os::unix::fs::{fchown, MetadataExt, PermissionsExt};
+    // macOS refuses some of the higher bits, depending on the group of the directory.
+    let modes: &[u32] =
+        if cfg!(target_os = "macos") { &[0, 0o600, 0o666, 0o4755] } else { &[0, 0o600, 0o644, 0o664, 0o666, 0o775, 0o4755, 0o2755, 0o2644, 0o7777] };
+    let model = Dir::new("modes-model");
+    let mut want = String::new();
+    for mode in modes {
+        let f = std::fs::File::create(model.0.join(mode.to_string())).expect("create");
+        let now = || f.metadata().expect("metadata").mode() & 0o7777;
+        f.set_permissions(std::fs::Permissions::from_mode(*mode)).expect("chmod");
+        let first = now();
+        fchown(&f, None, None).expect("chown");
+        let _ = writeln!(want, "ok {first} ok {}", now());
+    }
+    want.push_str(&"22\n".repeat(6));
+    // Only root can give a file away.
+    let root = fchown(std::fs::File::create(model.0.join("root")).expect("create"), Some(12345), None).is_ok();
+    want.push_str(if root { "ok\n" } else { "1\n" });
+
+    let args: Vec<String> = modes.iter().map(|m| m.to_string()).collect();
+    let args: Vec<&str> = args.iter().map(|a| &a[..]).collect();
+    let p = program("crates/cli/tests/outside/modes.vow");
+    let (it, result) = p.interpret(|w| w.set_args(&[&["modes"], &args[..]].concat()));
+    assert_eq!(result, 0);
+    if cfg!(target_os = "linux") && !root {
+        assert_eq!(String::from_utf8_lossy(it.output()), want);
+    }
+    for target in TARGETS {
+        let dir = Dir::new("modes");
+        let ran = p.run(target, &args, b"", &dir.0);
+        assert_eq!((ran.status, ran.text()), (Some(0), &want[..]), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+}
+
+#[test]
+fn what_a_symbolic_link_says() {
+    use std::os::unix::fs::symlink;
+    let long = ["n".repeat(200), "ü".repeat(100)].join("/");
+    let longest = "x/".repeat(500) + "x";
+    let names = ["to-file", "to-nothing", "to-directory", "long", "longest", "file", "directory", "nothing", "file/x", "to-link", ""];
+    let p = program("crates/cli/tests/outside/links.vow");
+    let (it, result) = p.interpret(|w| {
+        w.add_file("/file", "");
+        w.set_args(&["links", "file", "nothing"]);
+    });
+    // There are no links in the interpreter's world.
+    assert_eq!((result, &*String::from_utf8_lossy(it.output())), (0, "error 22\nerror 2\n"));
+    for target in TARGETS {
+        let dir = Dir::new("links");
+        std::fs::write(dir.0.join("file"), "x").expect("write");
+        std::fs::create_dir(dir.0.join("directory")).expect("mkdir");
+        for (name, says) in
+            [("to-file", "file"), ("to-nothing", "../no such\nfile"), ("to-directory", "directory/"), ("long", &long), ("longest", &longest), ("to-link", "to-file")]
+        {
+            symlink(says, dir.0.join(name)).expect("symlink");
+        }
+        let ran = p.run(target, &names, b"", &dir.0);
+        let want = names.map(|n| match std::fs::read_link(dir.0.join(n)) {
+            Ok(to) => format!("{} {}\n", to.as_os_str().len(), to.display()),
+            // An empty name would be the directory of the test.
+            Err(e) => format!("error {}\n", if n.is_empty() { 2 } else { e.raw_os_error().unwrap_or(0) }),
+        });
+        assert_eq!((ran.status, ran.text()), (Some(0), &want.concat()[..]), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+}
+
 // ----- Lines -----
 
 /// What `lines.vow` makes of an input: the numbered lines, or the error.

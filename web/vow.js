@@ -608,6 +608,24 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
       need().fsyncSync(f.fd);
       return 0;
     },
+    89: (p, addr, len) => {
+      const s = need().readlinkSync(named(p), { encoding: "buffer" }).subarray(0, Number(len));
+      if (len <= 0n) throw oserr("EINVAL");
+      at(addr, BigInt(s.length)).set(s);
+      return s.length;
+    },
+    91: (h, mode) => {
+      const f = file(h);
+      if (f.fd === undefined) throw oserr("EINVAL");
+      need().fchmodSync(f.fd, Number(mode));
+      return 0;
+    },
+    93: (h, uid, gid) => {
+      const f = file(h);
+      if (f.fd === undefined) throw oserr("EINVAL");
+      need().fchownSync(f.fd, Number(BigInt.asUintN(32, uid)), Number(BigInt.asUintN(32, gid)));
+      return 0;
+    },
     82: (from, to) => (need().renameSync(named(from), named(to)), 0),
     83: (p, mode) => (need().mkdirSync(named(p), { mode: Number(mode) }), 0),
     84: (p) => (need().rmdirSync(named(p)), 0),
