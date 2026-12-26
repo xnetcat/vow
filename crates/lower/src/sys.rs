@@ -26,6 +26,10 @@ const BAD_ANSWER: i64 = 5;
 const ADDRESS_BYTES: i64 = 28;
 const ADDRESS_LENGTH: i64 = 32;
 
+/// The operations that may wait for as long as nobody answers: `vow check --waits` lists them where the thread may have a lock. Writing
+/// waits, too, when a pipe or a connection is full, but it is what every `print_line` does.
+const WAITS: [&str; 5] = ["io.read_once", "io.read_text_once", "net.accept_once", "net.connect_once", "net.receive_from_once"];
+
 /// One operand of an operation, from the builtin's runtime arguments.
 #[derive(Clone, Copy)]
 enum A {
@@ -259,6 +263,9 @@ impl Lowerer<'_> {
         let runtime = e.params.iter().filter(|p| p.mult != Mult::Ghost).count();
         if args.len() != b.params || runtime != b.runtime {
             return Err(internal(span, b.name, "has no implementation for this signature"));
+        }
+        if let (true, Some(f)) = (WAITS.contains(&b.name), self.lowering) {
+            self.outside.push((f, cx.span_or(span), b.name.to_string()));
         }
         let args: Vec<(&TermRef, ArgPos)> = args
             .iter()

@@ -1,45 +1,19 @@
-//! Threads that wait for each other: what `std/order.vow` may not be used for, and `vow check --waits` (docs/THREADS.md 4).
+//! `vow check --waits`: threads that wait for each other without an order (docs/THREADS.md 4). What `std/order.vow` may not be used for is
+//! found by `vow_lower::check_whole`.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 
-use vow_core::{Decl, Diag, Name, Span};
-use vow_kernel::Env;
+use vow_core::{Diag, Span};
 use vow_lower::Wait;
 
-use crate::codes::E_ORDER_BY_HAND;
-use crate::effects::{mentions, Mention};
 use crate::json::Json;
 use crate::load::WINDOW_START;
 use crate::stack::{place_text, position, Place};
 use crate::Checked;
 
-/// What only `std/order.vow` may use: a turn, or a lock from a cell, that is made elsewhere has any level its maker writes.
-const ITS_OWN: [&str; 4] = ["order.Turn.turn", "order.Lock.lock", "order.Row.row", "order.inside"];
-
-/// The errors of a program that checked and has `std/order.vow`: a turn or a lock made by hand in `user`, its own declarations, and a
-/// thread with two turns.
-pub(crate) fn check(env: &Env, user: &[Decl], library: &HashSet<Name>) -> Vec<Diag> {
-    if !library.contains("order.run") {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    for f in user.iter().flat_map(Decl::fns) {
-        mentions(f, &mut |m, span| {
-            if let Mention::Global(name, _) = m {
-                if ITS_OWN.contains(&&**name) {
-                    let msg = format!("`{name}` outside of `std/order.vow`: nothing shows that its level is right");
-                    let hint = "hint: `order.run` gives a thread its turn, and `order.new` and `order.row` make locks";
-                    out.push(Diag::new(E_ORDER_BY_HAND, span, msg).note(hint));
-                }
-            }
-        });
-    }
-    let window = env.decl(WINDOW_START).is_some();
-    if out.is_empty() && (window || env.decl("main").is_some()) {
-        out = vow_lower::check_order(env, window.then_some(WINDOW_START));
-    }
-    out
-}
+/// What the list does not have.
+const NOT_SEEN: &str =
+    "not looked at: loops that ask again and again, writing, other processes, C, and what is waited for outside without a lock";
 
 /// What `vow check --waits` says.
 pub struct Report {
@@ -55,14 +29,24 @@ impl Report {
     }
 
     pub fn text(&self, checked: &Checked) -> String {
-        if self.waits.is_empty() {
-            return "no threads can wait for each other in a circle: each wait has its place in an order".into();
+        let of = |outside: bool| self.waits.iter().filter(|w| w.outside == outside).collect::<Vec<_>>();
+        let (inside, outside) = (of(false), of(true));
+        let mut out = String::new();
+        if inside.is_empty() {
+            out.push_str("every wait for a lock, a channel, a cell or a token has its place in an order: no threads wait for each other in a circle there\n");
+        } else {
+            let places = count(inside.len());
+            out.push_str(&format!("{places} without a place in an order, so threads may wait for each other in a circle:\n"));
+            inside.iter().for_each(|w| out.push_str(&line(checked, w)));
         }
-        let mut out = format!("{} without a place in an order, so threads may wait for each other in a circle:\n", count(self.waits.len()));
-        for w in &self.waits {
-            let place = Place { name: w.decl.to_string(), span: w.span };
-            out.push_str(&format!("  {}: {}\n", place_text(checked, &place), w.way.join(" -> ")));
+        if !outside.is_empty() {
+            let places = count(outside.len());
+            out.push_str(&format!(
+                "{places} for something outside while the thread may have a lock, which nobody else gets until it comes:\n"
+            ));
+            outside.iter().for_each(|w| out.push_str(&line(checked, w)));
         }
+        out.push_str(NOT_SEEN);
         out
     }
 
@@ -76,6 +60,7 @@ impl Report {
             let mut out = vec![("name", Json::str(w.decl.to_string()))];
             out.extend(at(w.span));
             out.push(("way", Json::Arr(w.way.iter().map(|n| Json::str(n.clone())).collect())));
+            out.push(("outside", Json::Bool(w.outside)));
             Json::Obj(out)
         };
         Json::Arr(self.waits.iter().map(one).collect())
@@ -88,4 +73,9 @@ fn count(n: usize) -> String {
     } else {
         format!("{n} places wait")
     }
+}
+
+fn line(checked: &Checked, w: &Wait) -> String {
+    let place = Place { name: w.decl.to_string(), span: w.span };
+    format!("  {}: {}\n", place_text(checked, &place), w.way.join(" -> "))
 }

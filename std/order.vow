@@ -15,8 +15,9 @@
 //
 // Here `from` is an `order.Lock(i64, 1)` and `to` an `order.Lock(i64, 2)`; with the two the other way round it is an error.
 //
-// A second `order.run` on a thread that is in one is an error, too (E2708), in whatever function it stands, and so is
-// a turn or a lock that is put together by hand (E2709). What waits for something else, such as `chan.recv` or
+// A turn stays on the thread that got it: giving it to `spawn` or putting it into a cell, a channel or a list is an
+// error (E2710). So is a second `order.run` on a thread that is in one (E2708), in whatever function it stands, and a
+// turn or a lock that is put together by hand (E2709). What waits for something else, such as `chan.recv` or
 // `shared.use`, has no level. `vow check --waits` lists it.
 
 import "std/shared.vow";

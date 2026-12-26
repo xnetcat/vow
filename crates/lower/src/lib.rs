@@ -54,6 +54,7 @@ mod holes;
 mod host;
 mod kept;
 mod library;
+pub mod mentions;
 mod narrow;
 mod nest;
 mod order;
@@ -130,6 +131,8 @@ pub mod codes {
     pub const E_INTERNAL: &str = "E3999";
     pub const E_PAGE_WAITS: &str = "E3060";
     pub const E_TURN_IN_TURN: &str = "E2708";
+    pub const E_ORDER_BY_HAND: &str = "E2709";
+    pub const E_TURN_LEAVES: &str = "E2710";
     /// One of the driver (`vow_cli::codes`), which has it in its list.
     pub const E_NOT_THERE: &str = "E3900";
     pub const E_FOREIGN_FUNCTION: &str = "E4045";
@@ -166,6 +169,8 @@ pub mod codes {
             "a page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait",
         ),
         (E_TURN_IN_TURN, "an `order.run` that a thread may reach inside of another one"),
+        (E_ORDER_BY_HAND, "a turn or a lock of `std/order.vow` that a program makes itself"),
+        (E_TURN_LEAVES, "a turn of `std/order.vow` that is given to another thread, or kept in a cell, a list or a stored function"),
         (E_EXPORT_PROMISE, "an `export` for a WebAssembly module with a condition that cannot be tested while it runs"),
         (E_FOREIGN_FUNCTION, "a proc given to C that uses a variable from outside, or a value that C cannot keep in one word"),
     ];
@@ -177,14 +182,18 @@ use codes::*;
 /// WebAssembly view: exports are compiled even when `main` does not reach them). `env`
 /// must have no errors.
 pub fn lower(env: &Env) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Process, holes: true, outside: Outside::Vow }, Start::Main))
+    on_big_stack(|| {
+        lower_here(env, View { exports: true, threads: Threads::Process, holes: true, outside: Outside::Vow, own: None }, Start::Main)
+    })
 }
 
 /// [`lower`] without the pass that makes loops of recursion under a constructor, for the tests that
 /// compare the two.
 #[doc(hidden)]
 pub fn lower_with_recursion(env: &Env) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Process, holes: false, outside: Outside::Vow }, Start::Main))
+    on_big_stack(|| {
+        lower_here(env, View { exports: true, threads: Threads::Process, holes: false, outside: Outside::Vow, own: None }, Start::Main)
+    })
 }
 
 /// Lowers for one target. On a native one `export` has no effect (9.4), so only what `main`
@@ -194,7 +203,9 @@ pub fn lower_for(env: &Env, target: Target) -> Result<Program, Vec<Diag>> {
     if target == Target::Wasm {
         return lower_wasm(env, false);
     }
-    on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow }, Start::Main))
+    on_big_stack(|| {
+        lower_here(env, View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow, own: None }, Start::Main)
+    })
 }
 
 /// Lowers for [`Target::Wasm`]. `parallel`: a `par let` may use threads
@@ -203,7 +214,7 @@ pub fn lower_wasm(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
     on_big_stack(|| {
         lower_here(
             env,
-            View { exports: true, threads: Threads::Module { parallel, sockets: true }, holes: true, outside: Outside::Vow },
+            View { exports: true, threads: Threads::Module { parallel, sockets: true }, holes: true, outside: Outside::Vow, own: None },
             Start::Main,
         )
     })
@@ -212,7 +223,7 @@ pub fn lower_wasm(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
 /// Lowers for a host of WASI preview 1: every operation of the outside world becomes a call of one of its functions
 /// (`wasi.rs`), and a program with a `main` exports `_start`.
 pub fn lower_wasi(env: &Env) -> Result<Program, Vec<Diag>> {
-    let view = View { exports: true, threads: ALONE, holes: true, outside: Outside::Wasi };
+    let view = View { exports: true, threads: ALONE, holes: true, outside: Outside::Wasi, own: None };
     let Lowered { program, has, .. } = on_big_stack(|| lower_places(env, view, Start::Main, None, false))?;
     match has {
         Concurrency { spawn: false, channel: false, socket: false, .. } => Ok(program),
@@ -223,7 +234,7 @@ pub fn lower_wasi(env: &Env) -> Result<Program, Vec<Diag>> {
 
 /// Lowers the exports of a program as a component with this name (`component.rs`), and says what it has and needs.
 pub fn lower_component(env: &Env, name: &str) -> Result<(Program, World), Vec<Diag>> {
-    let view = View { exports: true, threads: ALONE, holes: true, outside: Outside::Component(name) };
+    let view = View { exports: true, threads: ALONE, holes: true, outside: Outside::Component(name), own: None };
     let Lowered { program, has, world, .. } = on_big_stack(|| lower_places(env, view, Start::Exports, None, false))?;
     if has.spawn || has.channel {
         return Err(vec![lacks("a component has no threads, which `spawn` and channels need")]);
@@ -248,7 +259,7 @@ pub fn lower_page(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
     on_big_stack(|| {
         lower_here(
             env,
-            View { exports: true, threads: Threads::Module { parallel, sockets: false }, holes: true, outside: Outside::Vow },
+            View { exports: true, threads: Threads::Module { parallel, sockets: false }, holes: true, outside: Outside::Vow, own: None },
             Start::Page,
         )
     })
@@ -257,12 +268,14 @@ pub fn lower_page(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
 /// Lowers a library for C: the program's `export`s, in the order of [`library_functions`]. Its own `main`, if it has one, is not part
 /// of it. A `par let` runs its calls one after the other.
 pub fn lower_library(env: &Env) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::None, holes: true, outside: Outside::Vow }, Start::Library))
+    on_big_stack(|| {
+        lower_here(env, View { exports: true, threads: Threads::None, holes: true, outside: Outside::Vow, own: None }, Start::Library)
+    })
 }
 
 /// [`lower_library`], and how deep the calls of the program go.
 pub fn lower_library_counted(env: &Env) -> Result<(Program, Nesting), Vec<Diag>> {
-    let view = View { exports: true, threads: Threads::None, holes: true, outside: Outside::Vow };
+    let view = View { exports: true, threads: Threads::None, holes: true, outside: Outside::Vow, own: None };
     on_big_stack(|| lower_places(env, view, Start::Library, None, true).map(|l| (l.program, l.nesting)))
 }
 
@@ -281,14 +294,16 @@ pub const WHICH: i64 = 5;
 /// file first, so the test finds what it finds in a program of its own. With a single name it asks for none.
 pub fn lower_tests(env: &Env, names: &[&str], pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
     let start = Start::Test(TestEntry { names, pass, fail });
-    on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow }, start))
+    on_big_stack(|| {
+        lower_here(env, View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow, own: None }, start)
+    })
 }
 
 /// [`lower_test`] for a run whose threads do what a plan says (`vow_backend::schedule`): the program names the
 /// places in the list, and only the interpreter runs it. `library`: the files that are not the user's.
 pub fn lower_schedules(env: &Env, name: &str, pass: i64, fail: i64, library: &[u32]) -> Result<(Program, Vec<Site>), Vec<Diag>> {
     let start = Start::Test(TestEntry { names: &[name], pass, fail });
-    let view = View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow };
+    let view = View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow, own: None };
     on_big_stack(|| lower_places(env, view, start, Some(library), false).map(|l| (l.program, l.places)))
 }
 
@@ -303,28 +318,47 @@ pub fn lower_tests_counted(env: &Env, names: &[&str], pass: i64, fail: i64) -> R
 }
 
 fn count_native(env: &Env, start: Start) -> Result<(Program, Nesting), Vec<Diag>> {
-    let view = View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow };
+    let view = View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow, own: None };
     on_big_stack(|| lower_places(env, view, start, None, true).map(|l| (l.program, l.nesting)))
 }
 
-/// The error for a program in which a thread may have two turns of `std/order.vow`. Others are those of [`lower`]. It starts at
-/// `main`, or at `test` as [`lower_test`] does.
-pub fn check_order(env: &Env, test: Option<&str>) -> Vec<Diag> {
-    let found = on_big_stack(|| lower_here(env, UNFILLED, start_of(&test)));
-    found.err().unwrap_or_default().into_iter().filter(|d| d.code == E_TURN_IN_TURN).collect()
+/// The rules about a whole program whose declarations are right: [`check_interface`], and those of `std/order.vow` if the program has
+/// it. Whatever checks programs calls this and none of its parts, so that `vow check`, the editor and the compiler in a page say the same.
+///
+/// `own` says of the number of a file whether it is the user's. The program starts at `main` and at its exports, or at `test` as
+/// [`lower_test`] does. What else [`lower`] refuses is not found here.
+pub fn check_whole(env: &Env, own: &dyn Fn(u32) -> bool, test: Option<&str>) -> Vec<Diag> {
+    let mut diags = check_interface(env);
+    if !order::used(env, own) {
+        return diags;
+    }
+    let by_hand = on_big_stack(|| order::by_hand(env, own));
+    if !by_hand.is_empty() {
+        diags.extend(by_hand);
+        return diags;
+    }
+    let turns = |view: View| {
+        let found = on_big_stack(|| lower_here(env, view, start_of(&test)));
+        found.err().unwrap_or_default().into_iter().find(|d| [E_TURN_IN_TURN, E_TURN_LEAVES].contains(&d.code))
+    };
+    // First without the exports: another error in one of them must not hide what `main` does.
+    let alone = (test.is_some() || env.decl("main").is_some()).then(|| turns(View { own: Some(own), ..UNFILLED })).flatten();
+    let exports = || env.decls().iter().flat_map(|d| d.fns()).any(|f| f.export);
+    diags.extend(alone.or_else(|| exports().then(|| turns(View { exports: true, own: Some(own), ..UNFILLED })).flatten()));
+    diags
 }
 
 /// The calls of the program that wait for another thread and have no place in the order of `std/order.vow`. `library`: the files that are
-/// not the user's. `test` as in [`check_order`].
+/// not the user's. `test` as in [`check_whole`].
 pub fn waits(env: &Env, test: Option<&str>, library: &[u32]) -> Result<Vec<Wait>, Vec<Diag>> {
     on_big_stack(|| {
         let l = lower_places(env, UNFILLED, start_of(&test), None, true)?;
-        Ok(order::waits(&l.program, &l.nesting, &l.waits, library))
+        Ok(order::waits(env, &l, library))
     })
 }
 
 /// A native program without the pass that makes loops of recursion under a constructor: what it calls is where it is written.
-const UNFILLED: View = View { exports: false, threads: Threads::Process, holes: false, outside: Outside::Vow };
+const UNFILLED: View = View { exports: false, threads: Threads::Process, holes: false, outside: Outside::Vow, own: None };
 
 fn start_of<'a>(test: &'a Option<&'a str>) -> Start<'a> {
     match test {
@@ -354,6 +388,8 @@ struct View<'a> {
     /// Recursion under a constructor becomes a loop ([`holes`]).
     holes: bool,
     outside: Outside<'a>,
+    /// Whether a file is the user's, for messages. `None`: it is not known.
+    own: Option<&'a dyn Fn(u32) -> bool>,
 }
 
 /// Who runs the program.
@@ -412,7 +448,7 @@ struct TestEntry<'a> {
 /// Checks what a program shows to the outside: the type of `main` (9.1), if there is one,
 /// and every `extern proc` and every `export` in `env` against the rules of the host
 /// interface (9.4), whether or not `main` reaches it, without lowering
-/// anything. These are the checks [`lower`] makes: it reports the same diagnostics.
+/// anything. These are the checks [`lower`] makes: it reports the same diagnostics. A part of [`check_whole`].
 pub fn check_interface(env: &Env) -> Vec<Diag> {
     on_big_stack(|| {
         let mut l = Lowerer::new(env);
@@ -446,6 +482,10 @@ struct Lowered {
     nesting: Nesting,
     /// The calls that may wait for another thread.
     waits: Vec<(FuncId, Span, String)>,
+    /// Those that may wait for something outside of the program.
+    outside: Vec<(FuncId, Span, String)>,
+    /// Where its functions come from.
+    sources: nest::Sources,
     /// What it is as a component.
     world: Option<World>,
 }
@@ -540,7 +580,8 @@ fn lower_with(
     if let (Start::Page, Some(d)) = (start, par::page_waits(&program, &l.waits)) {
         return Err(vec![d]);
     }
-    if let Some(d) = order::turn_in_turn(env, &program, &l.sources.made) {
+    let left = order::turn_leaves(env, &program, &l.fns.in_memory, &l.sources, view.own);
+    if let Some(d) = left.or_else(|| order::turn_in_turn(env, &program, &l.sources.made)) {
         return Err(vec![d]);
     }
     let mut checked = vow_backend::validate(&program);
@@ -559,7 +600,7 @@ fn lower_with(
         Ok(()) => {
             let same: Vec<_> = filled.iter().map(holes::Filled::versions).collect();
             let nesting = if count { Lowerer::nesting(env, &l.sources, &l.templates, &program, &same) } else { Nesting::default() };
-            Ok(Lowered { program, places, has, nesting, world, waits: l.waits })
+            Ok(Lowered { program, places, has, nesting, world, waits: l.waits, outside: l.outside, sources: l.sources })
         }
         Err(e) if e.kind == vow_backend::ErrorKind::Limit => {
             Err(vec![Diag::new(E_LIMIT, main_span, "the program exceeds a backend implementation limit").note(e.message)])
@@ -782,6 +823,8 @@ struct Lowerer<'e> {
     /// function, the place and the name of what is called.
     lowering: Option<FuncId>,
     waits: Vec<(FuncId, Span, String)>,
+    /// The same for operations of the system that may wait.
+    outside: Vec<(FuncId, Span, String)>,
     /// What each function is made for.
     sources: nest::Sources,
     main_span: Span,
@@ -1087,6 +1130,7 @@ impl<'e> Lowerer<'e> {
             concurrency: Concurrency::default(),
             lowering: None,
             waits: Vec::new(),
+            outside: Vec::new(),
             sources: nest::Sources::default(),
             main_span: Span::NONE,
             built: None,

@@ -85,9 +85,6 @@ pub const E_STACK_UNBOUNDED: &str = "E2700";
 /// The same: one that may need more than that.
 pub const E_STACK_TOO_LARGE: &str = "E2701";
 
-/// A turn or a lock of `std/order.vow` that a program makes itself.
-pub const E_ORDER_BY_HAND: &str = "E2709";
-
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
     (E_IMPORT_CYCLE, "an import cycle"),
@@ -125,7 +122,6 @@ pub const ALL: &[(&str, &str)] = &[
     (E_ORDERS_OUTSIDE, "a test for `vow test --schedules` that reaches the outside world"),
     (E_STACK_UNBOUNDED, "a thread whose stack has no bound, with `vow check --stack --most`"),
     (E_STACK_TOO_LARGE, "a thread that may need more stack than `vow check --stack --most` allows"),
-    (E_ORDER_BY_HAND, "a turn or a lock of `std/order.vow` that a program makes itself"),
     (E_FFI_NOT_ALLOWED, "an `extern \"C\" proc` in a file without a package or in a package without the line `ffi`"),
     (E_FFI_DEPENDENCY, "a dependency that calls C, without `ffi` in its `dep` line"),
     (E_NO_LIBRARY, "a library of C without a file for the target, or with two"),

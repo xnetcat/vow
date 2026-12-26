@@ -583,11 +583,12 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     }
     // The rules for `main` (LANGUAGE.md 9.1), if the file has one, and those of the host
     // interface (9.4) for every `extern` and `export`, reachable or not, so that a program
-    // that checks is not refused for them by `build`.
+    // that checks is not refused for them by `build`. And those of `std/order.vow`.
     if diags.is_empty() {
-        diags.extend(vow_lower::check_interface(checker.env()));
-        let library: HashSet<vow_core::Name> = decls.iter().filter(|(user, _)| !user).flat_map(|(_, d)| d.names().cloned()).collect();
-        diags.extend(order::check(checker.env(), &user_decls, &library));
+        let env = checker.env();
+        let own: HashSet<u32> = decls.iter().filter(|(user, _)| *user).map(|(_, d)| d.span().file).collect();
+        let window = env.decl(load::WINDOW_START).map(|_| load::WINDOW_START);
+        diags.extend(vow_lower::check_whole(env, &|file| own.contains(&file), window));
     }
     let (axioms, laws) = axioms_used(checker.env(), &user_decls);
     let packages = packages.into_values().collect();

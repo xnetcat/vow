@@ -388,7 +388,61 @@ proc main() {
 
 ### `std/order.vow`
 
-Locks with levels. A thread that has a lock may only take one of a higher level; anything else is no proof of `k <= level` and does not compile.
+Locks with levels, so that no threads wait for each other's locks in a circle. A thread that has a lock may only take one of a higher level;
+anything else does not compile. The level is a number in the type of the lock, and it can be computed. Here it is the number of an account:
+
+```vow
+import "std/order.vow";
+import "std/task.vow";
+
+// An account. Its number is the level of its lock.
+type Account : Own {
+  open(number: i64, balance: order.Lock(i64, number)) where small: 0 <= number && number < 1000000,
+}
+
+proc pay(
+  ghost i: i64, ghost j: i64, ref from: order.Lock(i64, i), ref to: order.Lock(i64, j), by: i64
+)
+  where 0 <= i, i < j, j < 1000000 {
+  order.run(
+    by, proc(by, turn) => order.use(turn, from, by, proc(x, by, turn) => {
+      let back(u, turn) = order.use(
+        turn, to, by, proc(y, by, turn) => order.Did.did(y + by, Unit.unit, turn)
+      );
+      order.Did.did(x - by, u, turn)
+    }),
+  )
+}
+
+// The lock with the lower number is taken first, whoever pays.
+proc transfer(ref from: Account, ref to: Account, by: i64) {
+  if from.number < to.number {
+    pay(from.balance, to.balance, by)
+  } else if to.number < from.number {
+    pay(to.balance, from.balance, 0 - by)
+  }
+}
+
+proc main() {
+  let a = Account.open(17, order.new(i64, 17, 100));
+  let b = Account.open(4, order.new(i64, 4, 100));
+  task.start(
+    4, proc(k) => for i in 0..1000 { if k < 2 { transfer(a, b, 3) } else { transfer(b, a, 2) } }
+  );
+  let open(n, x) = a;
+  order.drop(x, proc(x) => print_line(x));
+  let open(n, y) = b;
+  order.drop(y, proc(x) => print_line(x));
+}
+
+// prints:
+// -1900
+// 2100
+```
+
+`transfer` is given two accounts that nobody knows before the program runs. In each branch of its `if` one number is less than the other, and
+that is what `pay` asks for. Without the `if`, or with the two exchanged in one branch, it does not compile. Two threads that pay in opposite directions both take the
+lock of account 4 first. For one and the same account nothing is to do, and no branch takes its lock twice.
 
 | Name | |
 |---|---|
@@ -400,27 +454,7 @@ Locks with levels. A thread that has a lock may only take one of a higher level;
 | `order.both(.., turn, a, b, f, g)` | `f(a, turn)` and `g(b, turn)` as a `par let`, each with a turn |
 | `order.clone`, `order.clone_row`, `order.drop`, `order.drop_row` | handles for other threads, as those of a cell |
 
-```vow
-import "std/order.vow";
-
-proc move(ref from: order.Lock(i64, 1), ref to: order.Lock(i64, 2), by: i64) -> i64 {
-  order.run(
-    by, proc(by, turn) => order.use(turn, from, by, proc(x, by, turn) => {
-      let back(now, turn) = order.use(turn, to, by, proc(y, by, turn) => order.Did.did(y + by, y + by, turn));
-      order.Did.did(x - by, now, turn)
-    }),
-  )
-}
-
-// prints: 30
-proc main() {
-  let from: order.Lock(i64, 1) = order.new(100);
-  let to: order.Lock(i64, 2) = order.new(0);
-  print_line(move(from, to, 30));
-  order.drop(from, proc(n) => Unit.unit);
-  order.drop(to, proc(n) => Unit.unit);
-}
-```
+When the levels are constants, there is no more to it than their order:
 
 ```vow-error
 // expect: E2035
@@ -439,19 +473,28 @@ proc both(ref a: order.Lock(i64, 1), ref b: order.Lock(i64, 2)) -> i64 {
 
 `examples/philosophers.vow` has a row of locks whose numbers are computed.
 
-1. **The turn** is linear. `order.use` consumes it and gives it back at its end, so `f` cannot use the one from outside (`E2509`), only the one that it gets.
+1. **A turn stays on the thread that got it, and nobody keeps it** (`E2710`). It may be an argument, a result, and a part of these. It may not be given to
+   `spawn` or to a function of C, and not be written to memory that outlives a call: a cell, a channel, a `vec.Vec`, a value of a type that holds itself, a stored function (`std/fun.vow`), the
+   value of a lock. The same goes for every type with a turn in it.
 2. **One turn for a thread.** An `order.run` inside of another one is an error (`E2708`), also through a function that was passed or stored, a `par let` or a
-   group of `task.start`, and through C: a call of a function of C counts as one of every proc that the program gives to C. This is seen where the whole program is there: `vow check` of a file with a `main`, `vow build`, `vow run` and `vow test`.
+   group of `task.start`, and through C: a call of a function of C counts as one of every proc that the program gives to C.
    A thread that nobody waits for (`spawn`) begins with none and may have its own.
-3. **Nothing by hand.** `order.Turn.turn`, `order.Lock.lock`, `order.Row.row` and `order.inside` are for the library alone (`E2709`).
+3. **The turn is linear.** `order.use` consumes it and gives it back at its end, so `f` cannot use the one from outside (`E2509`), only the one that it gets.
+4. **Nothing by hand.** `order.Turn.turn`, `order.Lock.lock`, `order.Row.row` and `order.inside` are for the library alone (`E2709`).
 
-**Why no threads wait in a circle.** Suppose that some threads wait for each other for ever, and that all of them wait for locks of this kind or for the
+`E2708` and `E2710` are found where a thread begins: at `main`, a test, an `export` and the window of a page. A proc that none of these calls is not looked at.
+Every command that checks says them, and so do the editor and the compiler in a page.
+
+**Why no threads wait in a circle.** By 1, a thread has only turns that began in an `order.run` on it, or on a thread that waits for it at a `par let` or a group. By 2, all that
+these have at one time comes from one `order.run`, and by 4 from nowhere else. So the turns of a thread are what is left of one turn, and by 3 one that has a lock of level `l` has only turns for the levels above `l`.
+Suppose now that some threads wait for each other for ever, and that all of them wait for locks of this kind or for the
 branches of a `par let` or a group. Of the locks that they wait for, take one with the highest level, `l`. A thread that has it is inside of its `f`, with a turn
 for the levels above `l`. If it waits for a lock, that has a higher level, which cannot be. If it waits for branches, these have no turn but one from
-`order.both`, which is for the levels above `l` too, or they would need an `order.run` inside of another one; one of them waits for a lock, again of a higher level.
+`order.both`, which is for the levels above `l` too; one of them waits for a lock, again of a higher level.
 
-**What is not in it.** The kernel proves the levels, and rules 2 and 3 are checks of the compiler that nothing checks a second time. A channel, a `shared.Cell` or a `task.Stop`
+**What is not in it.** The kernel proves the levels, and rules 1, 2 and 4 are checks of the compiler that nothing checks a second time. A channel, a `shared.Cell` or a `task.Stop`
 that a thread waits for has no level: `vow check --waits` lists each such place, and what is said here holds for a program where it lists none.
+It also lists where a thread waits for a connection or for bytes while it may have a lock, and its last line says what it does not look at, such as a loop that asks again and again.
 Locks that C takes are not looked at, and neither is a script that calls an `export` of a WebAssembly module while a thread has its turn.
 A thread that never gives a lock back, since its `f` goes on for ever, lets the others wait: `ends` (LANGUAGE.md 5.12) is the claim against that.
 

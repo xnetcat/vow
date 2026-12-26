@@ -155,7 +155,7 @@ mod vec;
 
 pub(crate) use vec::vec_stride;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::types::Types;
 use vow_ir::{Expr, Func, FuncId, Lanes, LocalId, MatchArm, PrimOp, Simd, SimdOp, Ty, TypeId};
@@ -475,6 +475,9 @@ pub(crate) struct FnTable {
     pub silent: bool,
     /// The functions of [`FnTable::box_fn`].
     boxes: HashMap<FuncId, TypeId>,
+    /// The types of the values that are written to memory or read from it, without those of their fields. There is no other way into
+    /// memory than [`FnTable::store_val`], and none out of it than [`FnTable::load_val`].
+    pub in_memory: HashSet<TypeId>,
 }
 
 impl FnTable {
@@ -1368,6 +1371,7 @@ impl FnTable {
             Ty::Bool => store(addr, if_(v, int(1), int(0), Ty::I64)),
             Ty::Unit => Expr::Unit,
             Ty::Data(t) => {
+                self.in_memory.insert(t);
                 let f = self.store_fn(types, t);
                 call(f, vec![addr, v])
             }
@@ -1383,6 +1387,7 @@ impl FnTable {
             Ty::Bool => if_(eq(load(addr), int(0)), Expr::Bool(false), Expr::Bool(true), Ty::Bool),
             Ty::Unit => Expr::Unit,
             Ty::Data(t) => {
+                self.in_memory.insert(t);
                 let f = self.load_fn(types, t);
                 call(f, vec![addr])
             }
@@ -1475,6 +1480,7 @@ impl FnTable {
 
     /// A new block for a value of the type `tid`, with nothing in it yet.
     pub(crate) fn empty_box(&mut self, types: &Types, tid: TypeId) -> Expr {
+        self.in_memory.insert(tid);
         self.alloc_known(box_block(types, Ty::Data(tid)))
     }
 
@@ -1508,6 +1514,7 @@ impl FnTable {
 
     /// `peek.T(p) -> T`: reads the value in the block `p` (a borrow).
     pub(crate) fn peek_fn(&mut self, types: &Types, tid: TypeId) -> FuncId {
+        self.in_memory.insert(tid);
         self.load_fn(types, tid)
     }
 

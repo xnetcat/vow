@@ -38,7 +38,7 @@ Also trusted:
 - **Numbers wrap around.** An overflow that only makes a number wrong is accepted, unless the program states a bound for it.
 - **A `proc` may not end**, unless it says `ends`: then both checkers proved that it does a finite number of steps, which leaves waiting for a channel or a
   socket for ever ([`LANGUAGE.md`](LANGUAGE.md) 5.12). One that says `forever` ends each round or waits. `vow check --ends` lists the others, and `vow check --stack` says which recursion has no bound. A `fn` always ends. `vow test --schedules` runs a test in many
-  orders of its threads and finds deadlocks. `vow check --waits` lists where threads could wait for each other in a circle; that the list is complete is not checked a second time.
+  orders of its threads and finds deadlocks. `vow check --waits` lists where threads could wait for each other's locks, channels, cells and tokens in a circle, and says what it does not look at; that the list is complete is not checked a second time.
 - **Only what is stated is proved.** If a type says that the result is not less than either argument, a function that returns one more than both is accepted.
 - **The outside world.** What a file holds or a server answers is never a fact. Test it.
 - **The cryptography** is tested against OpenSSL and has not been audited. [TLS](TLS.md) says what it rests on.

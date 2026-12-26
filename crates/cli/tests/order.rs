@@ -108,7 +108,12 @@ proc main() -> i64 {
     let out = on(text, &["run"]);
     assert_eq!((out.status, &*out.stdout), (Some(0), "4003\n4002\n4001\n4000\n36\n21\n42\n"), "{}", out.stderr);
     let out = on(text, &["check", "--waits"]);
-    assert!(out.stdout.contains("no threads can wait for each other in a circle"), "{}{}", out.stdout, out.stderr);
+    assert!(
+        out.stdout.contains("no threads wait for each other in a circle there") && out.stdout.contains("not looked at: "),
+        "{}{}",
+        out.stdout,
+        out.stderr
+    );
 }
 
 #[test]
@@ -232,6 +237,20 @@ proc go(ref a: order.Lock(i64, 1)) -> i64 { hold(a, proc(n) => take(a)) }",
     assert!(out.status == Some(125) && out.stderr.contains("E2708"), "{}", out.stderr);
 }
 
+/// A library for C and a module for JavaScript begin at their exports.
+#[test]
+fn an_export_has_one_turn_too() {
+    let two = "import \"std/order.vow\";
+proc one() -> i64 { order.run(0, proc(u, turn) => order.Back.back(1, turn)) }
+export proc two() -> i64 { order.run(0, proc(u, turn) => { let r = one(); order.Back.back(r, turn) }) }
+";
+    refused(two, "E2708");
+    refused(&format!("{two}proc main() -> i64 {{ 0 }}\n"), "E2708");
+    // An export that cannot be built does not hide what `main` does.
+    let hidden = "axiom magic: i64;\nexport proc wide() -> i64 { magic }\n";
+    refused(&format!("{}{hidden}", holding("let r = take(a);")), "E2708");
+}
+
 #[test]
 fn a_test_has_one_turn_too() {
     let text = holding("let r = take(a);").replace("proc main() -> i64 {", "proc test.it() -> Bool {").replace("  0\n}\n", "  true\n}\n");
@@ -266,18 +285,6 @@ fn what_has_no_order_is_listed() {
     // The cell inside of a lock.
     let cell = "proc go(ref a: order.Lock(i64, 1)) -> i64 { let lock(c) = a; shared.use(c, 0, proc(s, k) => shared.Did.did(s, s)) }";
     assert_eq!(listed(cell), ["shared.use -> shared.take_out -> chan.recv"]);
-    // A turn that another thread could get.
-    let sent = "proc go(ref a: order.Lock(i64, 1)) -> i64 {
-  order.run(0, proc(u, turn) => {
-    let ends(s, r) = chan.new(order.Turn(0), 1);
-    match chan.send(s, turn) { sent => Unit.unit, refused(t) => match t { turn => Unit.unit } }
-    chan.close(s);
-    let t = loop () -> order.Turn(0) { match chan.recv(r) { got(t) => break(t), closed => continue() } };
-    chan.finish(r, proc(t) => match t { turn => Unit.unit });
-    order.Back.back(1, t)
-  })
-}";
-    assert_eq!(listed(sent), ["chan.send", "chan.recv"]);
     // In a thread, in a function of a group, and through a function that is passed.
     let hidden =
         "proc wait(r: chan.Receiver(i64)) { let u = chan.recv(r); match u { got(n) => Unit.unit, closed => Unit.unit } chan.drop(r) }
@@ -348,7 +355,7 @@ fn a_window_is_looked_at_too() {
     };
     let waits = |text: &str| on(text, &["check", "--window", "--waits"]);
     let out = waits(&page);
-    assert!(out.status == Some(0) && out.stdout.contains("no threads can wait"), "{}{}", out.stdout, out.stderr);
+    assert!(out.status == Some(0) && out.stdout.contains("no threads wait"), "{}{}", out.stdout, out.stderr);
     let text = with(
         "proc called() -> i64 {
   let ends(s, r) = chan.new(i64, 1);
@@ -371,6 +378,216 @@ proc called() -> i64 { order.run(0, proc(u, turn) => { let r = one(); order.Back
     );
     let out = on(&text, &["check", "--window"]);
     assert!(out.status == Some(1) && out.stderr.contains("error[E2708]"), "{text}{}{}", out.stdout, out.stderr);
-    let out = on(&text.replace("proc main() {}", ""), &["check", "--waits"]);
+    let out = on(&page.replace("proc main() {}", ""), &["check", "--waits"]);
     assert!(out.status == Some(2) && out.stderr.contains("--window --waits"), "{}{}", out.stdout, out.stderr);
+}
+
+/// Two threads, a lock of the level 1 and one of the level 2. `one` takes them in their order. `giver` has a turn, and `escape` is what it
+/// does with that before it goes on for ever, without a lock.
+fn escaping(more: &str, escape: &str) -> String {
+    format!(
+        r#"import "std/order.vow"; import "std/time.vow"; import "std/shared.vow"; import "std/chan.vow"; import "std/vec.vow"; import "std/fun.vow";
+type Locks : Own {{ locks(lo: order.Lock(i64, 1), hi: order.Lock(i64, 2)) }}
+proc free(l: Locks) {{
+  let locks(lo, hi) = l;
+  order.drop(lo, proc(n) => Unit.unit);
+  order.drop(hi, proc(n) => Unit.unit)
+}}
+proc over(t: order.Turn(0)) {{ match t {{ turn => Unit.unit }} }}
+proc two(old: order.Turn(0), l: Locks) {{
+  let _ = order.run(old, proc(old, turn) => order.use(turn, l.hi, old, proc(x, old, turn) => {{
+    let back(r, old) = order.use(old, l.lo, 0, proc(y, u, t) => order.Did.did(y + 1, 0, t));
+    match old {{ turn => order.Did.did(x + 1, r, turn) }}
+  }}));
+  free(l)
+}}
+{more}
+proc giver(l: Locks) {{
+  order.run(l, proc(l, turn) => {{
+    {escape}
+    loop () -> order.Back(i64, 0) {{ let _ = time.sleep(1000000000); continue() }}
+  }});
+  Unit.unit
+}}
+proc one(ref l: Locks) -> i64 {{
+  order.run(0, proc(u, turn) => order.use(turn, l.lo, 0, proc(x, u, turn) => {{
+    let back(r, turn) = order.use(turn, l.hi, 0, proc(y, u, t) => order.Did.did(y + 1, 0, t));
+    order.Did.did(x + 1, r, turn)
+  }}))
+}}
+proc main() -> i64 {{
+  let l = Locks.locks(order.new(i64, 1, 0), order.new(i64, 2, 0));
+  spawn giver(Locks.locks(order.clone(l.lo), order.clone(l.hi)));
+  for i in 0..100 {{ let _ = one(l); }}
+  free(l);
+  0
+}}
+"#
+    )
+}
+
+/// A thread that is given the turn of another one, which never ends, could have two.
+#[test]
+fn a_turn_does_not_leave_its_thread() {
+    let mine = "type Mine : Own { mine(turn: order.Turn(0), n: i64) }";
+    let ways = [
+        ("given to another thread", "", "spawn two(turn, l);"),
+        // In a type of the program, in a result of the library, and through a function that is passed and has it in its environment.
+        (
+            "given to another thread",
+            &*format!("{mine} proc open(m: Mine, l: Locks) {{ let mine(t, n) = m; two(t, l) }}"),
+            "spawn open(Mine.mine(turn, 1), l);",
+        ),
+        (
+            "given to another thread",
+            "proc open(b: order.Back(i64, 0), l: Locks) { let back(n, t) = b; two(t, l) }",
+            "spawn open(order.Back.back(1, turn), l);",
+        ),
+        // Cells, channels, lists, types that hold themselves, stored functions.
+        (
+            "kept",
+            "proc open(c: shared.Cell(order.Turn(0)), l: Locks) { shared.drop(c, proc(t) => over(t)); free(l) }",
+            "spawn open(shared.new(turn), l);",
+        ),
+        (
+            "kept",
+            "proc open(r: chan.Receiver(order.Turn(0)), l: Locks) {
+  let u = chan.recv(r);
+  chan.finish(r, proc(t) => over(t));
+  match u { got(t) => two(t, l), closed => free(l) }
+}",
+            "let ends(s, r) = chan.new(order.Turn(0), 1);
+    match chan.send(s, turn) { sent => Unit.unit, refused(t) => over(t) }
+    chan.close(s);
+    spawn open(r, l);",
+        ),
+        ("kept", "", "let v = vec.push(vec.new(order.Turn(0)), turn); vec.drain(v, proc(t) => over(t)); free(l);"),
+        (
+            "kept",
+            mine,
+            "let v = vec.push(vec.new(Mine), Mine.mine(turn, 1)); vec.drain(v, proc(m) => { let mine(t, n) = m; over(t) }); free(l);",
+        ),
+        (
+            "kept",
+            "type List : Own { nil, cons(turn: order.Turn(0), rest: List) }
+proc end(l: List) { match l { nil => Unit.unit, cons(t, rest) => { over(t); end(rest) } } }",
+            "end(List.cons(turn, List.nil)); free(l);",
+        ),
+        (
+            "kept",
+            "proc open(f: fun.Once(i64, i64), l: Locks) { let _ = fun.run(f, 1); free(l) }",
+            "spawn open(fun.once(turn, proc(t: order.Turn(0), n: i64) => { over(t); n }, proc(t: order.Turn(0)) => over(t)), l);",
+        ),
+        // A proc for values of any type names no turn.
+        (
+            "kept",
+            "proc keep(ghost T: Own, x: T) -> shared.Cell(T) { shared.new(x) }",
+            "shared.drop(keep(turn), proc(t) => over(t)); free(l);",
+        ),
+    ];
+    for (how, more, escape) in ways {
+        let said = refused(&escaping(more, escape), "E2710");
+        assert!(said.contains(&format!("`order.run` is {how}: ")), "{said}");
+        // The place is in the program, not in the library.
+        let place = if more.contains("(ghost T: Own") { "proc keep(" } else { "proc giver(" };
+        assert!(said.contains(place), "{said}");
+    }
+    // The same on one thread: it calls `order.run` again.
+    refused(&escaping("", "two(turn, l);"), "E2708");
+}
+
+/// What stays on the thread of the turn may be of any type, and so may what the caller waits for.
+#[test]
+fn a_turn_may_be_passed_on() {
+    let text = r#"import "std/order.vow";
+type Mine : Own { mine(turn: order.Turn(0), n: i64) }
+proc open(m: Mine) -> order.Back(i64, 0) { let mine(t, n) = m; order.Back.back(n + 1, t) }
+proc work(turn: order.Turn(0), n: i64) -> order.Back(i64, 0) { order.Back.back(n * 2, turn) }
+proc half(n: i64) -> i64 { i64.div(n, 2) }
+proc main() -> i64 {
+  io.print_i64(order.run(3, proc(n, turn) => open(Mine.mine(turn, n))));
+  io.print_i64(order.run(5, proc(n, turn) => {
+    par let a = work(turn, n), b = half(n);
+    let back(r, turn) = a;
+    order.Back.back(r + b, turn)
+  }));
+  0
+}
+"#;
+    for args in [&["run"][..], &["run", "--no-opt"]] {
+        let out = on(text, args);
+        assert_eq!((out.status, &*out.stdout), (Some(0), "4\n12\n"), "{}", out.stderr);
+    }
+}
+
+/// Nobody comes to the connection who needs the lock first. A loop that asks is not seen, and the text says so.
+#[test]
+fn what_waits_for_something_outside_with_a_lock() {
+    let text = r#"import "std/order.vow"; import "std/net.vow"; import "std/task.vow";
+proc wait(ref l: order.Lock(i64, 1), ref at: net.Listener) -> i64 {
+  order.run(0, proc(u, turn) => order.use(turn, l, 0, proc(x, u, turn) => {
+    let n = match net.accept(at) { ok(c) => { let _ = io.close(c); 1 }, error(code) => 0 };
+    order.Did.did(x, n, turn)
+  }))
+}
+proc ask(ref l: order.Lock(i64, 1), ref s: task.Stop) -> i64 {
+  order.run(0, proc(u, turn) => order.use(turn, l, 0, proc(x, u, turn) => {
+    loop () -> Unit { if task.stopped(s) { break(Unit.unit) } else { continue() } };
+    order.Did.did(x, 0, turn)
+  }))
+}
+proc main() -> i64 {
+  match net.listen(net.local(0)) {
+    ok(at) => {
+      let l: order.Lock(i64, 1) = order.new(0);
+      // Without the lock that is nobody's trouble.
+      match net.accept(at) { ok(c) => { let _ = io.close(c); }, error(code) => Unit.unit }
+      let n = wait(l, at);
+      let s = task.new();
+      let m = ask(l, s);
+      task.drop(s);
+      order.drop(l, proc(n) => Unit.unit);
+      let _ = net.close_listener(at);
+      n + m
+    },
+    error(code) => 1,
+  }
+}
+"#;
+    let out = on(text, &["check", "--waits", "--json"]);
+    let doc = parse(&out.stdout).expect("JSON");
+    let [one] = doc.get("waits").items() else { panic!("{}{}", out.stdout, out.stderr) };
+    assert_eq!((one.get("name").as_str(), one.get("outside").as_bool()), (Some("wait"), Some(true)), "{}", out.stdout);
+    let out = on(text, &["check", "--waits"]);
+    let said = "1 place waits for something outside while the thread may have a lock";
+    assert!(out.stdout.contains(said) && out.stdout.contains("loops that ask again and again"), "{}", out.stdout);
+}
+
+/// The compiler makes one function of two lambdas that are the same. If one is the library's, the other is still listed.
+#[test]
+fn a_lambda_that_the_library_has_too() {
+    use vow_cli::{check_loaded, load, new_checker, FIRST_USER_FILE};
+    let all = "task.all(2, 1, proc(i) => {
+    let ends(s, r) = chan.new(i64, 1);
+    chan.close(s);
+    let n = match chan.recv(r) { got(n) => n, closed => i };
+    chan.drop(r);
+    n
+  })";
+    let imports = "import \"std/chan.vow\"; import \"std/task.vow\"; import \"std/vec.vow\";";
+    let dir = TempDir::new("order-lambda");
+    std::fs::write(dir.path("a.vow"), format!("{imports}\nproc a.first() {{ vec.drop({all}) }}\n")).unwrap();
+    let main = dir.path("main.vow");
+    std::fs::write(&main, format!("import \"a.vow\"; {imports}\nproc main() {{ a.first(); vec.drop({all}) }}\n")).unwrap();
+    let main = main.to_str().unwrap().to_string();
+    vow_kernel::with_big_stack(move || {
+        let checked = check_loaded(new_checker(true, false), &load::load(&main, None, FIRST_USER_FILE).expect("loads"));
+        assert!(checked.ok(), "{:?}", checked.diags);
+        let number = |end: &str| checked.sources.iter().position(|s| s.path.ends_with(end)).expect("a file") as u32;
+        // As if `a.vow` were the library's.
+        let library: Vec<u32> = (0..checked.sources.len() as u32).filter(|n| *n != number("main.vow")).collect();
+        let waits = vow_lower::waits(checked.checker.env(), None, &library).expect("lowers");
+        let found: Vec<(&str, u32)> = waits.iter().map(|w| (&*w.decl, w.span.file)).collect();
+        assert_eq!(found, [("main", number("main.vow"))], "{waits:?}");
+    });
 }

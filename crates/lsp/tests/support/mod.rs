@@ -149,5 +149,6 @@ pub fn fresh(path: &Path, shown: &str, open: &HashMap<PathBuf, String>, cached: 
 /// Whether `code` belongs to loading or to the front end, whose errors keep `vow check` from
 /// running the checkers.
 pub fn is_front(code: &str) -> bool {
-    !code.starts_with("E2") && !code.starts_with("E3") && code != "E5050"
+    // What the parser says of `ends`.
+    matches!(code, "E2704" | "E2705") || !code.starts_with("E2") && !code.starts_with("E3") && code != "E5050"
 }
