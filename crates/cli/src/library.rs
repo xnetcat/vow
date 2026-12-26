@@ -82,7 +82,7 @@ pub fn build(
     let file = if target == Target::MacosArm64 { format!("@rpath/{file}") } else { file.to_string() };
     let library = vow_backend::Library { kind, name: file, symbols: symbols.clone() };
     let options = vow_backend::Options { library: Some(library), ..options.clone() };
-    let (bytes, _) = crate::emit_native(checked, program, &nesting, target, &options)?;
+    let bytes = crate::native_code(checked, program, &nesting, target, &options)?;
     Ok(Built { bytes, header: header(name, &interface, &functions, &symbols) })
 }
 

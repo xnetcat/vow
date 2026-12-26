@@ -1,0 +1,6 @@
+// Written by `vow fetch`. Do not edit.
+lock 1
+path posix "../posix" version 0.1.0 deps
+path vdiff "../vdiff" version 0.1.0 deps posix walk
+path vloc "../vloc" version 0.1.0 deps posix walk
+path walk "../walk" version 0.1.0 deps

@@ -133,8 +133,8 @@ impl Walk<'_, '_> {
             }
             ExprKind::Loop { vars, ret, ends, body } => {
                 self.all(vars.iter().map(|v| &v.init).chain([&**ret]));
-                self.loop_vars(vars, body);
-                ends.measure().into_iter().for_each(|m| self.loop_vars(vars, m));
+                let inside: Vec<&Expr> = [&**body].into_iter().chain(ends.measure()).collect();
+                self.loop_vars(vars, &inside);
             }
             ExprKind::Continue { args, .. } => self.all(args),
             ExprKind::Short(s) => match &**s {
@@ -159,7 +159,7 @@ impl Walk<'_, '_> {
                     self.all(f.carried.iter().map(|c| &c.init));
                     self.under([&f.var], |w| {
                         let vars: Vec<LoopVar> = f.carried.iter().chain(&f.conditions).cloned().collect();
-                        w.loop_vars(&vars, &f.body);
+                        w.loop_vars(&vars, &[&f.body]);
                     });
                 }
                 s => self.all(s.parts()),
@@ -187,12 +187,12 @@ impl Walk<'_, '_> {
         }
     }
 
-    fn loop_vars(&mut self, vars: &[LoopVar], body: &Expr) {
+    fn loop_vars(&mut self, vars: &[LoopVar], inside: &[&Expr]) {
         match vars {
-            [] => self.expr(body),
+            [] => self.all(inside.iter().copied()),
             [v, rest @ ..] => {
                 self.expr(&v.ty);
-                self.under([&v.name], |w| w.loop_vars(rest, body));
+                self.under([&v.name], |w| w.loop_vars(rest, inside));
             }
         }
     }

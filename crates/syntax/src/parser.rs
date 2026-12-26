@@ -839,11 +839,19 @@ impl<'a> Parser<'a> {
         self.bump();
         loop {
             out.push(self.condition()?);
-            if !self.eat(Tok::Comma) || matches!(self.cur(), Tok::LBrace | Tok::Decreases | Tok::Semi | Tok::Assign) || self.at_word(NEEDS)
-            {
+            if !self.eat(Tok::Comma) || self.after_conditions() {
                 return Ok(out);
             }
         }
+    }
+
+    /// Whether what stands here follows on conditions that end with a comma. `ends` and `forever` can be the names of variables.
+    fn after_conditions(&self) -> bool {
+        let body = matches!(self.peek(1), Tok::LBrace);
+        matches!(self.cur(), Tok::LBrace | Tok::Decreases | Tok::Semi | Tok::Assign)
+            || self.at_word(NEEDS)
+            || self.at_word(ENDS) && (body || matches!(self.peek(1), Tok::Ident(n) if n == BY))
+            || self.at_word(FOREVER) && body
     }
 
     /// `("->" expr)?` after the parameters of a function. A proc without it gives a `Unit`; the

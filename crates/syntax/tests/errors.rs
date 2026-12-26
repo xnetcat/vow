@@ -450,6 +450,9 @@ fn par_let_errors() {
     // One error, also where the name is moved in front of the statement.
     only("E2531", "proc t() -> i64 { par let a = q(), b = p(p(a)); b }");
     only("E2531", "proc t() -> i64 { par let a = q(), b: Eq(i64, a, a) = p(1); 1 }");
+    // The names in the type of a loop variable are read once, also when there is a measure: twice for each of these is more than the age of the world.
+    let ty = (0..60).fold("i64".to_string(), |t, _| format!("loop (x: {t} = 0) -> i64 ends by 0 {{ break(0) }}"));
+    assert!(!errs(&format!("{PRELUDE}\nproc t() -> i64 {{ par let a = q(), b = {ty}; 1 }}")).is_empty());
     only("E0100", "proc t() -> i64 { par let a = q(); a }");
     only("E0100", "proc t() -> i64 { par let a = q(), ; a }");
     only("E0100", "proc t() -> i64 { par a = q(), b = q(); a }");

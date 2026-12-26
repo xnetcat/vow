@@ -723,11 +723,22 @@ impl<'s> Reader<'s> {
     fn conditions(&mut self, params: &mut Vec<Param<'s>>) -> R<()> {
         if self.word("where") {
             params.push(self.condition()?);
-            while self.sign(",") {
+            while self.sign(",") && !self.after_conditions() {
                 params.push(self.condition()?);
             }
         }
         Ok(())
+    }
+
+    /// Whether what stands here follows on conditions that end with a comma. `ends` and `forever` can be the names of variables.
+    fn after_conditions(&self) -> bool {
+        let next = self.toks.get(self.at + 1).map(|t| &t.tok);
+        match self.peek() {
+            Tok::Sign("{" | ";" | "=") | Tok::Word("decreases" | "needs") => true,
+            Tok::Word("ends") => matches!(next, Some(Tok::Word("by") | Tok::Sign("{"))),
+            Tok::Word("forever") => matches!(next, Some(Tok::Sign("{"))),
+            _ => false,
+        }
     }
 
     fn condition(&mut self) -> R<Param<'s>> {

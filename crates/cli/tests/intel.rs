@@ -77,6 +77,30 @@ fn files() {
     });
 }
 
+/// The permissions and the owner of an open file. `io.rs` has more of it for the other targets.
+#[test]
+#[cfg(unix)]
+fn permissions() {
+    use std::os::unix::fs::MetadataExt;
+    if !can() {
+        return;
+    }
+    let dir = TempDir::new("intel");
+    let source = root().join("crates/cli/tests/outside/modes.vow");
+    // The program makes its files where it was started.
+    for options in [&["--no-opt"][..], &[]] {
+        let exe = dir.path(&format!("modes{}", options.len()));
+        let out = vow(&[&["build", s(&source), "--target", "macos-x86_64", "-o", s(&exe)], options].concat());
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        let here = TempDir::new("intel-modes");
+        let out = run_cmd(Command::new(&exe).args(["0", "384", "438", "2541"]).current_dir(&here.0), Duration::from_secs(120));
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        assert!(out.stdout.starts_with("ok 0 ok 0\nok 384 ok 384\nok 438 ok 438\nok 2541 ok "), "{}", out.stdout);
+        let mode = |name: &str| here.path(name).metadata().expect("a file").mode() & 0o7777;
+        assert_eq!([mode("file0"), mode("file384"), mode("file438")], [0, 0o600, 0o666]);
+    }
+}
+
 /// Sockets, with a time limit and without: `outside/net.vow` is a server and its client.
 #[test]
 fn sockets() {
@@ -113,4 +137,33 @@ fn a_full_stack() {
             assert_eq!(out.stderr, "stack overflow: the recursion is too deep\n", "{name}");
         });
     }
+}
+
+/// Programs that start others, and one that holds a terminal and ends in every way: `term.rs` has the same for this machine.
+#[test]
+fn programs_and_terminals() {
+    if !can() {
+        return;
+    }
+    let outside = root().join("crates/cli/tests/outside");
+    let dir = TempDir::new("intel");
+    let process = |what: &str, want: &str| {
+        both(&dir, &outside.join("process.vow"), &[what], |out| {
+            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), want, ""), "{what}");
+        });
+    };
+    let wrong = "error(2)\nerror(13)\nerror(13)\nerror(2)\nerror(2)\nerror(22)\nerror(22)\nerror(22)\nerror(22)\nerror(2)\n";
+    process("ends", &format!("exited(0)\nexited(3)\nkilled(9)\n{wrong}"));
+    process("stops", "killed(15)\n0\nkilled(9)\n22\nfalse\nstill runs\nkilled(15)\ntrue\nexited(1) [0\n] []\n");
+    process("numbers", "0\n3\n22\n22\n22\n22\n");
+    process("waits", "error 2\nexited(4)\nstill runs, killed(15)\nstill runs, killed(15)\ntrue\n");
+    let held = dir.path("held");
+    let out = vow(&["build", s(&outside.join("held.vow")), "--target", "macos-x86_64", "-o", s(&held)]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    both(&dir, &outside.join("pty.vow"), &["ends", s(&held)], |out| {
+        let want =
+            "close true\nend true\ndeep true\nKILL true\nTERM true\nABRT true\nSEGV true\nHUP true\noutput true\ninput true\nboth true\n\
+            screen false, mouse false, cursor true, paste false, wraps true, keys 0\nexited(0)\n";
+        assert_eq!((out.status, &out.stdout[..]), (Some(0), want), "{}", out.stderr);
+    });
 }

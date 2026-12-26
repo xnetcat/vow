@@ -454,6 +454,7 @@ Addresses by RFC 3986, and query strings. It is strict, and does not repair what
 | `url.normal(u)` | The form in which two addresses are compared: small letters, no `..`, no usual port. |
 | `url.segments(path)`, `url.decoded(s)` | The segments of a path, decoded; one part, decoded. |
 | `url.fields(query)`, `url.field(v, name)`, `url.free_fields(v)` | The fields `name=value`, decoded; the first with a name. |
+| `url.is_split_wrong(s)` | Whether an `@` stands where the user and the password cannot have it: then the parts of the address may show a piece of the password, and a message must not have them. |
 | `url.add_field(q, name, value)`, `url.query_of(v)` | Writes a query. |
 
 ```vow

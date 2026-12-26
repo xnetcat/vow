@@ -1,0 +1,329 @@
+// A chat window for everybody who can open the same file: each line of it is something that somebody said.
+//
+//   vow build examples/tui/chat.vow -o out/chat && out/chat Ada /tmp/room
+//   vow test examples/tui/chat.vow
+//
+// Enter says what is in the field, and `Ctrl+c` ends. What others say appears at once. The names and the words come from a file that others write: whatever is
+// in it, it cannot give orders to the terminal.
+import "std/fs.vow";
+import "std/time.vow";
+import "std/tui.vow";
+import "std/ui/kit.vow";
+import "std/ui/stage.vow";
+
+type Line : Own { line(who: Str, what: Str) } derive (free)
+
+// `read`: how many bytes of the file are in `lines`.
+type Model : Own {
+  model(me: Str, room: Str, lines: vec.Vec(Line), read: i64, text: Str, wrong: Str),
+}
+
+type Msg { typed, say, came, said, failed, again }
+
+fn free_model(s: Model) -> Unit {
+  match s {
+    model(me, room, lines, read, text, wrong) => {
+      Str.drop(me);
+      Str.drop(room);
+      vec.free_all(lines, Line.free);
+      Str.drop(text);
+      Str.drop(wrong)
+    },
+  }
+}
+
+// Waits for more in the file. The answer comes when there is something, or after a while without.
+fn listens(s: ui.Step(Model, Msg), ref room: Str, read: i64) -> ui.Step(Model, Msg) {
+  ui.custom(s, "room", "wait", $"{read} {room}", Msg.came, Msg.failed)
+}
+
+proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
+  let s = Model.model(Str.clone(data), Str.clone(url), vec.new(), 0, "", "");
+  ui.focus(listens(ui.done(Model, Msg, s), url, 0), "text")
+}
+
+// A line of the file is the name, a tab and the words.
+proc lines_onto(v: vec.Vec(Line), ref s: Str) -> vec.Vec(Line) {
+  let all = text.to_vec(text.lines(s));
+  let v = for i in 0..vec.len(all) with v: vec.Vec(Line) = v {
+    match text.find_byte(all[i], '\t', 0) {
+      some(k) => vec.push(
+        v, Line.line(text.slice(all[i], 0, k), text.slice(all[i], k + 1, Str.len(all[i])))
+      ),
+      none => if Str.len(all[i]) == 0 { v } else { vec.push(v, Line.line("", Str.clone(all[i]))) },
+    }
+  };
+  vec.free_all(all, Str.drop);
+  v
+}
+
+proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
+  match m {
+    typed => ui.done(
+      s with {
+        text = {
+          Str.drop(s.text);
+          Str.clone(input.text)
+        },
+      },
+    ),
+    say => {
+      let what = text.trim(s.text);
+      if Str.len(what) == 0 {
+        Str.drop(what);
+        ui.done(s)
+      } else {
+        let line = $"{s.room}\n{s.me}\t{what}";
+        Str.drop(what);
+        // The field is empty at once. Were the words not written, `failed` says so.
+        ui.custom(
+          ui.done(
+            Model, Msg, s with {
+              text = {
+                Str.drop(s.text);
+                ""
+              },
+            },
+          ),
+          "", "say", line, Msg.said, Msg.failed
+        )
+      }
+    },
+    came => {
+      let s = s with { lines = lines_onto(s.lines, input.text) };
+      let read = s.read + Str.len(input.text);
+      let room = Str.clone(s.room);
+      let next = listens(ui.done(Model, Msg, s with { read = read }), room, read);
+      Str.drop(room);
+      next
+    },
+    said => ui.done(
+      s with {
+        wrong = {
+          Str.drop(s.wrong);
+          ""
+        },
+      },
+    ),
+    failed => ui.after(
+      ui.done(
+        Model, Msg, s with {
+          wrong = {
+            Str.drop(s.wrong);
+            Str.clone(input.text)
+          },
+        },
+      ),
+      "again", 2000, Msg.again
+    ),
+    again => {
+      let room = Str.clone(s.room);
+      let read = s.read;
+      let next = listens(ui.done(Model, Msg, s), room, read);
+      Str.drop(room);
+      next
+    },
+  }
+}
+
+// ----- The picture -----
+
+// One colour for each name.
+fn sum(ref s: Str, i: i64, n: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) { sum(s, i + 1, i64.rem(n * 31 + s[i], 65521)) } else { n }
+}
+fn colour(ref who: Str) -> i64 {
+  match i64.rem(sum(who, 0, 0), 4) {
+    0 => look.accent(),
+    1 => look.good(),
+    2 => look.warn(),
+    _ => look.bad(),
+  }
+}
+
+fn line(d: draw.Draw(Msg), ref l: Line, mine: Bool) -> draw.Draw(Msg) {
+  draw.within(draw.open(d, draw.Role.item, look.leading(look.row(9))), fn(d) => {
+    let n = look.strong(
+      look.colour(
+        look.rigid(look.width(look.lines(look.text_end(look.plain()), 1), 108)),
+        if mine { look.soft() } else { colour(l.who) }
+      ),
+    );
+    let d = draw.says(d, draw.Role.none, n, l.who);
+    draw.says(d, draw.Role.none, look.grow(look.plain()), l.what)
+  })
+}
+
+fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  let n = vec.len(s.lines);
+  draw.within(
+    draw.open(d, draw.Role.main, look.pad_xy(look.tall(look.col(0), look.of_window(100)), 9, 0)),
+    fn(d) => {
+      let d = draw.box(d, look.edges(look.apart(look.row(18)), look.rule(), 0, 0, 1, 0), fn(d) => {
+        let d = draw.says(d, draw.Role.none, look.strong(look.lines(look.plain(), 1)), s.room);
+        draw.words(
+          d, look.colour(look.rigid(look.plain()), look.faint()),
+          if n == 1 { "1 line" } else { $"{n} lines" }
+        )
+      });
+      // The newest line can always be seen.
+      let t = draw.stop(
+        draw.name(
+          draw.open(d, draw.Role.list, look.grow(look.scroll(look.col(0)))), "What was said"
+        ),
+      );
+      let d = draw.within(
+        draw.reach(t, 1000000 + n, 1000000 + n),
+        fn(d) => draw.each(
+          d, "lines", s.lines, fn(ref l) => 0, fn(i, ref l) => i,
+          fn(d, i, ref l) => line(d, l, Str.eq(l.who, s.me))
+        ),
+      );
+      let d = if Str.len(s.wrong) == 0 {
+        d
+      } else {
+        draw.says(d, draw.Role.alert, look.colour(look.plain(), look.bad()), s.wrong)
+      };
+      draw.within(
+        draw.on(draw.open(d, draw.Role.form, look.col(0)), draw.On.submit, Msg.say),
+        fn(d) => kit.field(
+          d, kit.unlabelled(kit.hint(kit.asks("text", "Say"), "Say something")), s.text, Msg.typed
+        ),
+      )
+    },
+  )
+}
+
+// ----- Outside -----
+
+const STEP: i64 = 100000000;
+
+// What is in the file from `read` on, as far as the lines are complete.
+proc more(ref room: Str, read: i64) -> tui.Answer {
+  match fs.open(room) {
+    error(code) => if code == 2 {
+      tui.Answer.ok("")
+    } else {
+      tui.Answer.failed($"The room cannot be read: error {code}")
+    },
+    ok(h) => {
+      fs.seek(h, read);
+      let got = io.read_all(h);
+      io.close(h);
+      match got {
+        error(code) => tui.Answer.failed($"The room cannot be read: error {code}"),
+        ok(s) => {
+          let end = loop (i: i64 = Str.len(s)) -> i64 {
+            if i <= 0 || text.byte_at(s, i - 1) == '\n' {
+              break(std.max(0, i))
+            } else {
+              continue(i - 1)
+            }
+          };
+          tui.Answer.ok(text.truncate(s, end))
+        },
+      }
+    },
+  }
+}
+
+fn is_empty(ref a: tui.Answer) -> Bool {
+  match a {
+    ok(s) => Str.len(s) == 0,
+    failed(s) => false,
+  }
+}
+
+proc does(kind: Str, said: Str) -> tui.Answer {
+  let at = match text.find_byte(said, if Str.eq(kind, "say") { '\n' } else { ' ' }, 0) {
+    none => 0,
+    some(i) => i,
+  };
+  let first = text.slice(said, 0, at);
+  let rest = text.slice(said, at + 1, Str.len(said));
+  let answer = if Str.eq(kind, "say") {
+    // One call that adds to the end: what two people say at once is not mixed.
+    let line = Str.push(Str.clone(rest), '\n');
+    let r = fs.append_text(first, line);
+    Str.drop(line);
+    match r {
+      ok => tui.Answer.ok(""),
+      error(code) => tui.Answer.failed($"This was not said: error {code}"),
+    }
+  } else {
+    let read = option.or(text.parse_i64(first), 0);
+    loop (a: tui.Answer = more(rest, read), left: i64 = 50) -> tui.Answer {
+      if is_empty(a) && 0 < left {
+        tui.Answer.free(a);
+        time.sleep(STEP);
+        continue(more(rest, read), left - 1)
+      } else {
+        break(a)
+      }
+    }
+  };
+  Str.drop(first);
+  Str.drop(rest);
+  Str.drop(kind);
+  Str.drop(said);
+  answer
+}
+
+// A name has no tab and no end of a line in it, or it could speak for others.
+proc is_name(ref s: Str) -> Bool {
+  0 < Str.len(s) && !option.is_some(text.find_byte(s, '\t', 0))
+    && !option.is_some(text.find_byte(s, '\n', 0))
+}
+
+proc main() -> i64 {
+  match env.args() {
+    error(code) => 1,
+    ok(names) => {
+      let v = text.to_vec(names);
+      // A line end is between the room and what is said there, in what `does` gets.
+      let good = vec.len(v) == 2 && is_name(v[0]) && !option.is_some(text.find_byte(v[1], '\n', 0));
+      let r = if good && 1 < vec.len(v) {
+        match tui.run_as("", does, Str.clone(v[0]), Str.clone(v[1]), init, update, show) {
+          ended(s) => {
+            free_model(s);
+            0
+          },
+          error(code) => {
+            io.eprint_str("chat: this needs a terminal\n");
+            1
+          },
+        }
+      } else {
+        io.eprint_str("Usage: chat NAME FILE\n");
+        2
+      };
+      vec.free_all(v, Str.drop);
+      r
+    },
+  }
+}
+
+// ----- Tests -----
+
+proc act(s: stage.Stage(Model, Msg), a: stage.Act) -> stage.Stage(Model, Msg) {
+  stage.act(s, a, update, show)
+}
+
+proc test.a_line_is_said_and_others_are_heard() -> Bool {
+  let me = "Ada";
+  let room = "/tmp/room";
+  let s = stage.begin(init(me, room), show);
+  Str.drop(me);
+  Str.drop(room);
+  let s = act(s, stage.answer("room", true, "Bob\tHello\nBob\tIs anybody there?\n"));
+  let s = act(s, stage.reads("2 lines"));
+  let s = act(s, stage.write("Say", "  Yes  "));
+  let s = act(s, stage.key("Enter"));
+  let s = act(s, stage.answer("room", true, "Ada\tYes\n"));
+  let s = act(s, stage.reads("3 lines"));
+  let s = act(s, stage.answer("room", false, "The room cannot be read: error 13"));
+  let s = act(s, stage.reads("The room cannot be read: error 13"));
+  let s = act(s, stage.wait(2000));
+  let s = act(s, stage.answer("room", true, "no name\n"));
+  stage.end(act(s, stage.reads("4 lines")), fn(s) => free_model(s))
+}

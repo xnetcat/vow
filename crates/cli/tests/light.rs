@@ -266,6 +266,70 @@ fn in_32_mib(src: &str) {
     assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
 }
 
+/// `derive (schema)` reads the comments of a type: `vow fmt --light` and `vow expand` leave it the same schema.
+#[test]
+fn a_schema_keeps_its_comments_both_ways() {
+    let before = "import \"std/json.vow\";
+
+// What to look at.
+//   In two lines.
+type About : Own {
+  about(
+    // A name.
+    topic: Str, most: i64, ghost ok: Eq(Bool, 0 < most, true)
+  ),
+} derive (free, schema)
+
+type Bare : Own { bare(n: i64, ghost ok: Eq(Bool, 0 < n, true)) } derive (free, schema)
+";
+    let start = Before::new("p.vow", before, &|_| None).expect("a program");
+    let mut hidden = Vec::new();
+    let short = both_ways("p.vow", &start, before, &mut hidden);
+    assert_eq!(hidden, [""; 0]);
+    for kept in ["// What to look at.", "//   In two lines.", "// A name.", "0 < most"] {
+        assert!(short.contains(kept) && !short.contains("Eq("), "{short}");
+    }
+    let long = in_full(start, &short).expect("it checks");
+    let texts: Vec<&str> = long.iter().filter_map(|l| l.text.as_ref()).map(|(t, _)| &t[..]).collect();
+    assert!(texts.len() == 2 && texts[0].contains("// A name.") && !texts[0].contains("What to look"), "{texts:?}");
+}
+
+/// A text with so many parts that it would be nested too deeply in full stays, and what is in its values is written out. One with fewer is
+/// written out itself.
+#[test]
+fn long_texts_stay() {
+    for (values, stays) in [(60, false), (100, true), (300, true)] {
+        let src = format!("proc f(n: i64) -> Str {{ $\"// {}\" }}\n", "{n + 1} // ".repeat(values));
+        let start = Before::new("p.vow", &src, &|_| None).expect("a program");
+        let mut hidden = Vec::new();
+        both_ways("p.vow", &start, &src, &mut hidden);
+        assert_eq!(hidden, [""; 0], "{values}");
+        let long = in_full(start, &src).expect("it checks");
+        let kept = long.first().and_then(|l| l.text.as_ref()).is_none_or(|(t, _)| t.contains("$\""));
+        assert_eq!(kept, stays, "{values}");
+    }
+}
+
+/// `//` in a text with values is no comment, and one between its values stays.
+#[test]
+fn addresses_in_texts_with_values() {
+    let src = "proc main() {
+  let host = i64.add(4, 5);
+  print_line($\"http://{host}/{1}\");
+  let n = i64.add(1, 2); // a sum
+  print_line($\"{n} // {n}\")
+}
+";
+    let start = Before::new("p.vow", src, &|_| None).expect("a program");
+    let mut hidden = Vec::new();
+    let short = both_ways("p.vow", &start, src, &mut hidden);
+    assert_eq!(hidden, [""; 0]);
+    assert!(short.contains("// a sum") && short.contains("$\"http://{host}/{1}\""), "{short}");
+    let long = in_full(start, &short).expect("it checks");
+    let (text, exact) = long[0].text.as_ref().expect("in full");
+    assert!(*exact && text.contains("\"http://\"") && !text.contains("$\""), "{text}");
+}
+
 // ----- every file ----------------------------------------------------------------------------
 
 /// Calls `f` with each of `all`, a few at a time.
@@ -304,8 +368,15 @@ fn both_ways(what: &str, before: &Before, src: &str, hidden: &mut Vec<String>) -
     let differ: Vec<&String> = now.iter().zip(&wanted).filter(|(x, y)| x != y).map(|(x, _)| &x.0).collect();
     assert!(now.len() == wanted.len() && differ.is_empty(), "{what}: in full {differ:?} are other declarations");
     let left = in_full(before.clone(), &long).unwrap_or_default();
-    let left = left.iter().filter_map(|l| l.text.as_ref());
-    assert!(left.clone().all(|(text, exact)| !exact || is_refinement(text)), "{what}: a short form is left");
+    for l in &left {
+        if let Some((text, true)) = l.text.as_ref().filter(|(text, _)| !is_refinement(text)) {
+            panic!(
+                "{what}: a short form is left in `{}`:\n{}\nwhich is in full\n{text}",
+                l.name,
+                &long[l.span.start as usize..l.span.end as usize]
+            );
+        }
+    }
     short
 }
 
@@ -1134,8 +1205,10 @@ type Q { q(a: P, n: i64) }
 type G(T: Type) { g(a: T, b: i64) }
 type R { r(lo: i64, hi: i64) where lo <= hi }
 type L : Own { l(items: vec.Vec(i64), n: i64) }
+type O : Own { o(p: P, s: Str) }
 type B : Own { b(l: L, p: P) }
 type Row : Own { row(name: Str, n: i64) }
+type V : Own { v(p: P, q: Q, s: Str) }
 type K { a(n: i64), b(n: i64), c }
 type W { w(k: K, n: i64) }
 type T : Own { s(t: Str), u(n: i64) }
@@ -1273,13 +1346,40 @@ fn new_fields_in_full() {
         ),
         // An owned value is taken apart, and a field that has the name of a variable has a number.
         (
+            "fn t(l: L, n: i64) -> L { l with { items = vec.push(l.items, n) } }",
+            "fn t(l: L, n: i64) -> L { match l { l(items, n1) => L.l(vec.push(i64, items, n), n1) } }",
+        ),
+        // One whose old value nothing uses has no name.
+        (
             "fn t(l: L, n: i64) -> L { l with { items = vec.push(l.items, n), n = 1 } }",
-            "fn t(l: L, n: i64) -> L { match l { l(items, n1) => L.l(vec.push(i64, items, n), 1) } }",
+            "fn t(l: L, n: i64) -> L { match l { l(items, _) => L.l(vec.push(i64, items, n), 1) } }",
+        ),
+        // One without an owner in one that has one: what is left of it is that of the field.
+        (
+            "fn t(v: V, n: i64) -> V { v with { p = v.p with { x = n } } }",
+            "fn t(v: V, n: i64) -> V { match v { v(p, q, s) => V.v(P.p(n, p.y), q, s) } }",
+        ),
+        (
+            "fn t(v: V) -> V { v with { q = v.q with { n = 1 }, p = v.p with { y = v.q.n } } }",
+            "fn t(v: V) -> V { match v { v(p, q, s) => V.v(P.p(p.x, q.n), Q.q(q.a, 1), s) } }",
+        ),
+        // The new value reads the old one, and there are three of them.
+        (
+            "fn t(v: V) -> V { v with { p = v.p with { y = v.p.x + v.p.y } } }",
+            "fn t(v: V) -> V { match v { v(p, q, s) => V.v(P.p(p.x, p.x + p.y), q, s) } }",
+        ),
+        (
+            "fn t(v: V) -> V { v with { q = v.q with { a = v.q.a with { x = v.q.a.y } } } }",
+            "fn t(v: V) -> V { match v { v(p, q, s) => V.v(p, Q.q({ let old2 = q.a; P.p(old2.y, old2.y) }, q.n), s) } }",
         ),
         // The inner one uses a field that the outer one takes out.
         (
             "fn t(b: B, n: i64) -> B { b with { p = b.p with { x = n } } }",
             "fn t(b: B, n: i64) -> B { match b { b(l, p) => B.b(l, P.p(n, p.y)) } }",
+        ),
+        (
+            "fn t(o: O) -> O { o with { p = o.p with { x = o.p.y, y = o.p.x } } }",
+            "fn t(o: O) -> O { match o { o(p, s) => O.o(P.p(p.y, p.x), s) } }",
         ),
     ] {
         in_full_is(short, long);

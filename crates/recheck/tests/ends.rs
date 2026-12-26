@@ -17,6 +17,7 @@ proc server() -> i64 forever { loop () -> i64 forever { continue() } }
 proc call(f: proc(x: i64) -> i64) -> i64 ends { f(1) }
 type Tree : Own { leaf, node(left: Tree, x: i64) }
 extern \"C\" proc t.fire(n: c.long) = \"t\" \"fire\";
+extern proc t.host(n: i64) = \"env\" \"host\";
 ";
 
 #[derive(Clone)]
@@ -128,6 +129,7 @@ fn a_false_claim_is_refused() {
         "proc f(k: fun.Once(Unit, i64)) -> i64 { fun.run(Unit, i64, k, Unit.unit) }",
         "proc f(k: fun.Proc(Unit, i64)) -> i64 { fun.drop(Unit, i64, k); 0 }",
         "proc f(n: i64) -> i64 { t.fire(n); n }",
+        "proc f(n: i64) -> i64 { t.host(n); n }",
         "rec { proc f(n: i64) -> i64 { g(n) } proc g(n: i64) -> i64 { f(n) } }",
     ];
     let only_forever = [
@@ -235,5 +237,90 @@ fn a_false_measure_of_a_proc_is_refused() {
         assert!(!b.codes(&same).is_empty());
         let first = changed(&checked, |f| FnDecl { decreases: f.decreases.clone().filter(|_| *f.name == *"f"), ..f.clone() });
         assert_eq!(b.codes(&first), ["E2706"]);
+    });
+}
+
+/// The measures of a group bound the calls in it, and not the loops of a member. So a call of one that says nothing about its end is no
+/// step to an end, whichever measure it has. Programs cannot say that: `ends by` is both, the claim and the measure.
+#[test]
+fn a_measure_says_nothing_about_the_loops_of_a_member() {
+    let text = "rec {
+      proc f(n: i64) -> i64 where n < 1000 ends by n + 1 { if n < 0 { 0 } else { g(n) } }
+      proc g(n: i64) -> i64 where n < 1000 ends by n {
+        let k = loop (i: i64 = n) -> i64 { if 0 < i { continue(i - 1) } else { break(i) } };
+        if n <= 0 { k } else { f(n - 2) }
+      }
+    }";
+    let says = |d: &Decl, f: Ends, g: Ends, rounds: Option<Rounds>| {
+        changed(d, |x| match &rounds {
+            _ if *x.name == *"f" => FnDecl { ends: f, ..x.clone() },
+            Some(r) => FnDecl { ends: g, body: with_rounds(&x.body, r), ..x.clone() },
+            None => FnDecl { ends: g, ..x.clone() },
+        })
+    };
+    use Ends::{Always, Forever, Unsaid};
+    with_base(|base| {
+        // The claims of `f` and `g`, the loop of `g`, and what the second checker says.
+        let cases = [
+            (Always, Always, None, ""),
+            (Forever, Forever, None, ""),
+            (Forever, Forever, Some(Rounds::Forever), ""),
+            (Unsaid, Unsaid, Some(Rounds::Unsaid), ""),
+            (Always, Unsaid, Some(Rounds::Unsaid), "E2706"),
+            (Forever, Unsaid, Some(Rounds::Unsaid), "E2706"),
+            (Always, Forever, Some(Rounds::Forever), "E2706"),
+            // `g` itself calls one that says less.
+            (Unsaid, Always, None, "E2706"),
+            (Forever, Always, None, "E2706"),
+        ];
+        let mut b = base.clone();
+        let checked = b.first(text, false).pop().expect("one");
+        for (f, g, rounds, code) in cases {
+            let said = b.codes(&says(&checked, f, g, rounds.clone()));
+            assert_eq!(said.first().copied().unwrap_or(""), code, "f: {f:?}, g: {g:?} {rounds:?}");
+        }
+    });
+}
+
+/// Which members are on a circle this checker finds by itself: those on none need no measure, and those on one do.
+#[test]
+fn only_calls_that_come_back_need_measures() {
+    let others = "proc even(n: i64) -> i64 ends by n { if n <= 0 { 1 } else { odd(n - 1) } }
+      proc odd(n: i64) -> i64 ends by n { if n <= 0 { 0 } else { even(n - 1) } }";
+    let good = [
+        "proc top(n: i64) -> i64 ends { even(n) }",
+        "proc top(n: i64) -> i64 ends by n { if n <= 0 { 0 } else { even(n + 5) + top(n - 1) } }",
+        "proc top(n: i64) -> i64 forever { loop () -> i64 forever { if even(n) == 1 { continue() } else { break(3) } } }",
+    ];
+    with_base(|base| {
+        for top in good {
+            base.clone().take(&format!("rec {{ {top} {others} }}"), false);
+        }
+        // A way back that only a lambda has: the measures of `f` and `g` are gone, or do not get smaller.
+        let text = "rec {
+          proc f(n: i64) -> i64 where n < 1000 ends by n + 1 { if n < 0 { 0 } else { g(n) } }
+          proc g(n: i64) -> i64 where n < 1000 ends by n { if n <= 0 { 0 } else { call(proc(x) => f(n - 2)) } }
+        }";
+        let mut b = base.clone();
+        let checked = b.first(text, false).pop().expect("one");
+        assert_eq!(b.codes(&checked), [""; 0]);
+        let none = changed(&checked, |f| FnDecl { decreases: None, ..f.clone() });
+        assert_eq!(b.codes(&none), ["E2706"]);
+        let same = changed(&checked, |f| FnDecl { decreases: Some(var(0)), ..f.clone() });
+        assert!(!b.codes(&same).is_empty());
+        // Three circles that share members are one.
+        let text = "rec {
+          proc a(n: i64) -> i64 ends by n { if n <= 0 { 0 } else { b(n - 1) + d(n - 1) } }
+          proc b(n: i64) -> i64 ends by n { if n <= 0 { 0 } else { a(n - 1) + c(n - 1) } }
+          proc c(n: i64) -> i64 ends by n { if n <= 0 { 0 } else { b(n - 1) } }
+          proc d(n: i64) -> i64 ends by n { if n <= 0 { 0 } else { a(n - 1) } }
+        }";
+        let mut b = base.clone();
+        let checked = b.first(text, false).pop().expect("one");
+        assert_eq!(b.codes(&checked), [""; 0]);
+        for name in ["a", "b", "c", "d"] {
+            let one = changed(&checked, |f| FnDecl { decreases: f.decreases.clone().filter(|_| *f.name != *name), ..f.clone() });
+            assert_eq!(b.codes(&one), ["E2706"], "{name}");
+        }
     });
 }

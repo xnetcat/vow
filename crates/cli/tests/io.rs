@@ -564,6 +564,52 @@ fn compare_files(targets: &[Target], change: impl Fn(Vec<u8>) -> Vec<u8>) {
     }
 }
 
+/// The permissions of an open file, whatever the umask is, and what giving it an owner does to them, are what Rust's library makes of them.
+#[test]
+fn the_mode_and_the_owner_of_an_open_file() {
+    use std::os::unix::fs::{fchown, MetadataExt, PermissionsExt};
+    // macOS refuses some of the higher bits, depending on the group of the directory.
+    let modes: &[u32] = if cfg!(target_os = "macos") {
+        &[0, 0o600, 0o666, 0o4755]
+    } else {
+        &[0, 0o600, 0o644, 0o664, 0o666, 0o775, 0o4755, 0o2755, 0o2644, 0o7777]
+    };
+    let model = Dir::new("modes-model");
+    let mut want = String::new();
+    for mode in modes {
+        let f = std::fs::File::create(model.0.join(mode.to_string())).expect("create");
+        let now = || f.metadata().expect("metadata").mode() & 0o7777;
+        f.set_permissions(std::fs::Permissions::from_mode(*mode)).expect("chmod");
+        let first = now();
+        fchown(&f, None, None).expect("chown");
+        let _ = writeln!(want, "ok {first} ok {}", now());
+    }
+    want.push_str(&"22\n".repeat(6));
+    // Only root can give a file away.
+    let root = fchown(std::fs::File::create(model.0.join("root")).expect("create"), Some(12345), None).is_ok();
+    want.push_str(if root { "ok\n" } else { "1\n" });
+
+    let args: Vec<String> = modes.iter().map(|m| m.to_string()).collect();
+    let args: Vec<&str> = args.iter().map(|a| &a[..]).collect();
+    let p = program("crates/cli/tests/outside/modes.vow");
+    let (it, result) = p.interpret(|w| w.set_args(&[&["modes"], &args[..]].concat()));
+    assert_eq!(result, 0);
+    if cfg!(target_os = "linux") && !root {
+        assert_eq!(String::from_utf8_lossy(it.output()), want);
+    }
+    for target in TARGETS {
+        let dir = Dir::new("modes");
+        let ran = p.run(target, &args, b"", &dir.0);
+        assert_eq!((ran.status, ran.text()), (Some(0), &want[..]), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+
+    // WASI has neither: every call is the error 38, "function not implemented", and the file stays as it is. What the library refuses comes first.
+    let dir = Dir::new("modes-wasi");
+    let ran = p.run(Target::Wasi, &args, b"", &dir.0);
+    let want = "38 0 38 0\n".repeat(modes.len()) + &"22\n".repeat(6) + "38\n";
+    assert_eq!((ran.status, ran.text()), (Some(0), &want[..]), "{}", String::from_utf8_lossy(&ran.stderr));
+}
+
 /// Where a program runs, and paths without links, are what the system says, whatever `PWD` is. Rust's library says the same.
 #[test]
 fn paths_without_links() {
@@ -1214,4 +1260,48 @@ fn misuse_does_not_check() {
         assert_eq!(ran.status, Some(1), "accepted: {text}");
         assert!(said.contains(&format!("error[{code}")), "{code} expected: {said}\n{text}");
     }
+}
+
+/// Every second operation is interrupted, and each moves one byte. All is written, however many interruptions that makes: only those in a row
+/// count (`io.tries`, which is 3 here).
+#[test]
+fn interruptions_are_counted_since_the_last_part() {
+    let text = r#"import "std/io.vow"; import "std/random.vow";
+proc main() -> i64 {
+  match io.stdout() {
+    ok(out) => {
+      match io.write_all(out, "twenty bytes of text") { ok => Unit.unit, error(code) => io.print_i64(code) }
+      let b = Bytes.new(20, 65);
+      match io.write(out, b, 0, 20) { ok => Unit.unit, error(code) => io.print_i64(code) }
+      Bytes.drop(b);
+      let _ = io.close(out);
+    },
+    error(code) => io.print_i64(code),
+  }
+  match random.fill(20, Bytes.new(20, 0)) { ok(b) => { Bytes.drop(b); 0 }, error(b, code) => { Bytes.drop(b); code } }
+}
+"#;
+    let ir = vow_kernel::with_big_stack(move || {
+        let mut loaded = vow_cli::load::load("t.vow", Some(text.into()), vow_cli::FIRST_USER_FILE).expect("loads");
+        for f in &mut loaded.files {
+            f.text = f.text.replace("fn io.tries() -> i64 { 1000000 }", "fn io.tries() -> i64 { 3 }");
+        }
+        assert!(loaded.files.iter().any(|f| f.text.contains("fn io.tries() -> i64 { 3 }")));
+        let checked = vow_cli::check_loaded(vow_cli::new_checker(true, false), &loaded);
+        assert!(checked.ok(), "{:?}", checked.diags);
+        vow_lower::lower(checked.checker.env()).expect("lowers")
+    });
+    let run = |failures: &mut dyn Iterator<Item = u64>| {
+        let mut it = vow_backend::Interpreter::new(&ir).expect("valid");
+        it.world_mut().limit_transfers(1);
+        failures.for_each(|at| it.world_mut().fail_at(at, 4));
+        let exit = it.run_main();
+        (format!("{exit:?}"), String::from_utf8_lossy(it.output()).into_owned())
+    };
+    let all = "twenty bytes of textAAAAAAAAAAAAAAAAAAAA";
+    let (good, said) = run(&mut std::iter::empty());
+    assert_eq!(said, all);
+    assert_eq!(run(&mut (0..2000).step_by(2)), (good, said));
+    // Always interrupted: it gives up.
+    assert_ne!(run(&mut (0..2000)).1, all);
 }

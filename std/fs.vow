@@ -69,6 +69,21 @@ builtin proc fs.seek_once(ref h: io.Handle, offset: i64, whence: i64) -> io.Valu
 
 builtin proc fs.sync_once(ref h: io.Handle) -> io.Done;
 
+// `ftruncate(h, size)`: the file has this many bytes afterwards; new ones are zeros.
+builtin proc fs.resize_once(ref h: io.Handle, size: i64) -> io.Done where 0 <= size;
+
+// `fcntl(h, F_OFD_SETLK, struct flock)`. Safe: the system reads the 32 bytes and no others.
+builtin proc fs.lock_once(ref h: io.Handle, ref lock: Bytes(32)) -> io.Done;
+
+// `fcntl(h, F_OFD_GETLK, struct flock)`. Safe: the system writes the same 32 bytes.
+builtin proc fs.find_lock_once(ref h: io.Handle, lock: Bytes(32)) -> io.Filled(32);
+
+// `fchmod(h, mode)`
+builtin proc fs.set_mode_once(ref h: io.Handle, mode: i64) -> io.Done;
+
+// `fchown(h, uid, gid)`
+builtin proc fs.set_owner_once(ref h: io.Handle, uid: i64, gid: i64) -> io.Done;
+
 builtin proc fs.rename_once(
   ref from: Str, ref to: Str, ghost flast: i64, ghost flo: 0 <= flast,
   ghost fhi: flast < Str.len(from), ghost fzero: Str.byte(from, flast, flo, fhi) == 0,
@@ -371,6 +386,127 @@ proc fs.sync(ref h: io.Handle) -> io.Done {
       } else {
         break(io.Done.error(code))
       },
+    }
+  }
+}
+
+// Cuts the file off after `size` bytes, or makes it longer with zeros. The position stays.
+proc fs.resize(ref h: io.Handle, size: i64) -> io.Done {
+  if 0 <= size {
+    loop () -> io.Done {
+      match fs.resize_once(h, size) {
+        ok => break(io.Done.ok),
+        error(code) => if code == io.interrupted() {
+          continue()
+        } else {
+          break(io.Done.error(code))
+        },
+      }
+    }
+  } else {
+    io.Done.error(io.invalid())
+  }
+}
+
+// ----- Locks -----
+
+fn fs.put_number(b: Bytes(32), at: i64, n: i64, left: i64) -> Bytes(32)
+  where 0 <= at && at <= 24, left <= 8 decreases left {
+  if 0 < left {
+    fs.put_number(
+      Bytes.set(b, at + left - 1, i64.and(i64.shr_u(n, 8 * (left - 1)), 255)), at, n, left - 1
+    )
+  } else {
+    b
+  }
+}
+
+type fs.Lock { read, write, none }
+
+fn fs.lock_bytes(kind: fs.Lock, first: i64, count: i64) -> Bytes(32) {
+  let number = match kind {
+    read => 0,
+    write => 1,
+    none => 2,
+  };
+  let b = Bytes.set(Bytes.new(32, 0), 0, i64.and(number, 255));
+  fs.put_number(fs.put_number(b, 8, first, 8), 16, count, 8)
+}
+
+// Takes a lock on `count` bytes from `first` on, changes it, or gives it back (`none`). A range may lie behind the end of
+// the file; `count` 0 is everything from `first` on. Any number of open files can have a `read` lock on a byte, and a `write`
+// lock only one, while no other has any. It does not wait: `io.timed_out()` when somebody else has it.
+//
+// The lock belongs to the open file, also between two files that one program has opened, and ends when that is closed. Programs
+// only keep to it when they ask, too. It works with the locks of `fcntl` that other programs take, such as SQLite.
+// `io.unsupported()` in WebAssembly, as Node has no locks.
+proc fs.lock(ref h: io.Handle, kind: fs.Lock, first: i64, count: i64) -> io.Done {
+  let b = fs.lock_bytes(kind, first, count);
+  let r = loop () -> io.Done {
+    match fs.lock_once(h, b) {
+      ok => break(io.Done.ok),
+      error(code) => if code == io.interrupted() {
+        continue()
+      } else {
+        // Some systems say EACCES for this.
+        break(io.Done.error(if code == io.denied() { io.timed_out() } else { code }))
+      },
+    }
+  };
+  Bytes.drop(b);
+  r
+}
+
+// 1 when another open file has a lock that `fs.lock` with the same arguments would fail for, else 0. It takes no lock.
+proc fs.find_lock(ref h: io.Handle, kind: fs.Lock, first: i64, count: i64) -> io.Value {
+  loop () -> io.Value {
+    match fs.find_lock_once(h, fs.lock_bytes(kind, first, count)) {
+      ok(b) => {
+        let free = b[0] == 2;
+        Bytes.drop(b);
+        break(io.Value.ok(if free { 0 } else { 1 }))
+      },
+      error(b, code) => {
+        Bytes.drop(b);
+        if code == io.interrupted() { continue() } else { break(io.Value.error(code)) }
+      },
+    }
+  }
+}
+
+// Gives the file the permissions `mode`, the low 12 bits: those of `fs.Metadata`, whatever the umask is.
+// Setting the owner takes the bits 2048 and 1024 (setuid, setgid) away: `fs.set_owner` comes first.
+proc fs.set_mode(ref h: io.Handle, mode: i64) -> io.Done {
+  if mode < 0 || 4095 < mode {
+    io.Done.error(io.invalid())
+  } else {
+    loop () -> io.Done {
+      match fs.set_mode_once(h, mode) {
+        ok => break(io.Done.ok),
+        error(code) => if code == io.interrupted() {
+          continue()
+        } else {
+          break(io.Done.error(code))
+        },
+      }
+    }
+  }
+}
+
+// Gives the file another owner and another group, by their numbers; -1 leaves one as it is. Mostly only root may.
+proc fs.set_owner(ref h: io.Handle, uid: i64, gid: i64) -> io.Done {
+  if uid < -1 || 4294967294 < uid || gid < -1 || 4294967294 < gid {
+    io.Done.error(io.invalid())
+  } else {
+    loop () -> io.Done {
+      match fs.set_owner_once(h, uid, gid) {
+        ok => break(io.Done.ok),
+        error(code) => if code == io.interrupted() {
+          continue()
+        } else {
+          break(io.Done.error(code))
+        },
+      }
     }
   }
 }

@@ -13,12 +13,14 @@ own document:
 |---|---|
 | [`LIBRARY.md`](LIBRARY.md) | containers and sorting, text and packed data, numbers and dates, programs |
 | [`IO.md`](IO.md) | files, streams, time, random numbers, the network, HTTP |
+| [`DATABASES.md`](DATABASES.md) | SQL, SQLite, PostgreSQL, checked queries, Redis, a store of keys and values |
 | [`FLOATS.md`](FLOATS.md) | `f64`, its text and its functions |
 | [`THREADS.md`](THREADS.md) | `par let`, `spawn`, channels, `std/shared.vow`, `std/par.vow`, servers, stopping and groups (`std/task.vow`), and why they are sound; tests in every order of the threads |
 | [`VECTORS.md`](VECTORS.md) | which loops become vector loops, arrays of narrow numbers |
 | [`WEB.md`](WEB.md) | pages in the browser, JSON, the server's part |
 | [`FFI.md`](FFI.md) | calling C: libraries of the system, structs, handles, calls back, Objective-C; libraries for C, Rust, Python and Swift |
 | [`UI.md`](UI.md) | interfaces from controls, and tests of them |
+| [`TERMINAL.md`](TERMINAL.md) | starting programs, questions of a script, programs that fill the terminal |
 | [`internals/`](internals/) | how threads share the runtime, the vector pass, the Wasm emitter, speed of the library |
 
 The declarations of the builtins and `std/std.vow` are listed at the [end](#reference-every-operator-builtin-and-form).
@@ -215,7 +217,8 @@ pattern := "_" | IDENT | IDENT "(" pattern,* ")" | "true" | "false" | "-"? INT |
   `_`: `auto` still uses it when it is a fact (3.6). A ghost number says more than that something
   holds, and keeps its place in the pattern.
 - A variable of a pattern that is not used and has the name of a constructor without fields of
-  that type is `E2083`: `cons(x, nil)` would match every list.
+  that type is `E2083`: `cons(x, nil)` would match every list. Only patterns in the program count: a field `left: Way`
+  may be read and replaced when `Way` has a constructor `left`.
 - `let C(x, y) = e;` is for a type with one constructor. With more,
   `let C(x, y) = e else { arms };` has an arm for each other constructor (one without fields is
   written `let ok() = e else ..`). Such an arm is the value of the whole block, like a `return`
@@ -543,7 +546,9 @@ The file given on the command line is the root and must contain `main`; it can a
 `std/builtins.vow` and `std/std.vow` are always loaded. Every other module is imported by name:
 `import "std/fs.vow";` loads a file that is part of the compiler (a file in a directory `std` of
 your own is `./std/fs.vow`; an unknown module is `E4002`). Every name a module `NAME.vow`
-declares is `NAME` or starts with `NAME.`, and the prefix `std` is reserved (`E1011`). A module
+declares is `NAME` or starts with `NAME.`, and the prefix `std` is reserved (`E1011`). The same holds for `DIR/NAME.vow`,
+which may also declare `DIR.*` when it is a part of the module `DIR.vow`, as `sqlite/page.vow` is. No two modules have
+one name, so any of them can be imported beside each other. A module
 may contain `builtin` declarations; its axioms count as library laws.
 
 The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`, `deque`, `heap`, `set`, `intset`,
@@ -551,7 +556,8 @@ The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, 
 ([`LIBRARY.md`](LIBRARY.md)), `zone`, `dates`, `cron`, `unicode`, `yaml`, `pack`, `msgpack`, `cbor`, `protobuf`, `xml`, `jwt`, `rational`, `matrix`, `stats`, `fft`, `graph`, `lru`, `trie`, `bloom`, `fuzzy`, `rrule`, `grammar`, `jsonrpc`
 ([`DATA.md`](DATA.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
 ([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen`, `bench` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`
-([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), and those in the directory `ui` ([`UI.md`](UI.md)).
+([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), `sql`, `sqlite`, `postgres`, `redis`, `kv`, `disk`, `peer`
+([`DATABASES.md`](DATABASES.md)), those in the directory `ui` ([`UI.md`](UI.md)), and `process`, `prompt`, `term`, `tui` with its directory, `pty`, `vt`, `cells` ([`TERMINAL.md`](TERMINAL.md)).
 
 ### 4.3 Packages
 
@@ -624,9 +630,10 @@ A proc can reach the system it runs on only through procs of the library, an `ex
 | `threads` | `par let`, `spawn` |
 | `input`, `output` | opens the standard input; prints, or opens the standard output or error |
 | `host` | calls an `extern proc`, which can do anything |
+| `programs` | starts, signals or ends programs, this one too; those that it starts can do anything |
 | `window` | has a window (`--window`), which connects to any address for `ui.fetch`, reads and writes files, uses the clipboard and starts other programs, such as the browser for a link |
 
-A program in Vow cannot start other processes. A proc reaches what every proc reaches that its text mentions: called, given to
+A proc reaches what every proc reaches that its text mentions: called, given to
 another proc or stored, also in a branch that is never taken. So the answer can say too much, but never too little. A proc that
 comes in as an argument counts where it is mentioned, not where it is called. A file or connection counts where it is opened, not
 where it is used; `fs.open_with` with flags that are not a number in the call counts as reading and writing. The secret of the maps (`std/table.vow`),
@@ -684,7 +691,8 @@ a power of two rounding down. Every shift is defined for every count: the count 
 `i64.mul_high`, of which it knows nothing: `auto` proves no more about it than that equal
 arguments give equal results. Nor does `auto` know more about `i64.ctz`, but three laws say what it is:
 `i64.ctz_range`, `i64.ctz_bit` and `i64.ctz_is`. The kernel computes `Str.len` of a string literal, the number of its bytes, too:
-`Str.len("é")` is 2.
+`Str.len("é")` is 2. And `Str.byte` of a literal at a position in it: a function that goes through a text by
+structural recursion (6.5) computes on a literal, so `refl` proves what it finds there.
 
 ### 5.3 Data types
 
@@ -1027,6 +1035,7 @@ proc main() -> i64 {
 | `hash` | `T.hash(ref x) -> i64`, the same for values that are equal; it needs `std/hash.vow` and is another one in every process |
 | `show` | `T.show(ref x) -> Str`, the value as the language writes it, without type arguments |
 | `json` | `T.to_json(ref x) -> json.Value` and `T.from_json(ref v: json.Value) -> json.As(T)`; it needs `std/json.vow` |
+| `schema` | `T.schema() -> json.Value`, the JSON Schema of what `T.to_json` writes, with the comments of the fields and the bounds that `where` gives them ([`MCP.md`](MCP.md)); it needs `std/json.vow` |
 | `gen` | `T.gen(ref t: gen.Tape) -> gen.Of(T)`, a proc that makes a value for a test (chapter 10, `vow test`); it needs `std/gen.vow` |
 
 `ref` is there when `T` is linear. `vow expand FILE` prints what is written for the types of a file. It is checked by
@@ -1066,7 +1075,7 @@ itself. It runs while the file is read, gets the type as data and gives the text
 8. **Options.** `@name` or `@name(arguments)` behind the type of a field, behind a constructor before its `where`, or behind the whole type tells the words of the clause
    something. `json` reads `@rename("userId")` for the name of a field or a constructor in the text, `@omit_empty` for a field that is left out
    when it is an empty text, `vec.Vec` or option, and is empty when it is missing, and `@default(e)` for the value of a field that is missing. `@json.rename("x")` is for
-   `json` alone. An option that no word reads there is `E1089`.
+   `json` alone. `schema` describes the text of `json`, so it follows what `json` reads: a field with `@omit_empty` or `@default` is not required. An option that no word reads there is `E1089`.
 9. **A word of the program** is a `fn` or `proc` with the type `(ref d: derive.Data) -> derive.Made`, from another file (`E1085`). It runs in the interpreter, where all of a program have 100 million steps together, with
    64 MiB (`E1086`), and cannot reach the system (`E1087`). So the answer for a type is always the same. When it refuses a type, that is `E1088` at the part
    that does not fit.
@@ -1269,11 +1278,12 @@ thread is no step: a proc that reads from a socket or a channel ends as soon as 
 
 1. **Calls.** It calls only procs that end, also in its lambdas; else `E2702`, with the place and the reason. A proc that is an argument may be
    called: who passes it names it, and is asked there. `fun.call`, `fun.run`, `fun.drop` and `fun.drop_once` run a function that was
-   stored, of which nobody knows whether it ends: such a function could take itself out of the store again. The same holds for a function of C, which may keep a proc and call it later. The other procs
-   of the host (5.6) count as ends.
+   stored, of which nobody knows whether it ends: such a function could take itself out of the store again. A function from outside of the program, of C or of the
+   host (`extern proc`), has no known end either: it may keep a proc and call it later, or call an `export` again from inside of the call. The `builtin` procs of the library count as ends.
 2. **Recursion.** A proc that calls itself takes an argument apart, as a `fn` does (6.5), or says `ends by m`. `m` is an `i64` and ghost, in the scope of
-   the parameters. `auto` proves at each call that it gets smaller and stays at least 0 (`E2037`). In a group (5.9) every member that is on a circle needs
-   a measure, and at a call the measure of the one that is called is less than that of the caller.
+   the parameters. `auto` proves at each call that it gets smaller and stays at least 0 (`E2037`). In a group (5.9) this holds for the calls on a circle, which
+   can come back to the caller: both procs need a measure, and that of the one that is called is less than that of the caller. A call of a member from which no way
+   leads back is as one of any other proc. In both cases the member that is called has to say, or to be known, that it ends.
 3. **Loops.** A loop ends if in every round
    - one of its `i64` variables gets smaller, or larger; the kernel tries each. `i + 1` alone is not larger, since it wraps: what is around the
      `continue` has to say that `i` is less than something, as in `if i < n { .. continue(i + 1) }`;
@@ -1282,14 +1292,16 @@ thread is no step: a proc that reads from a socket or a channel ends as soon as 
 
    `for` always ends.
 4. **`forever`** on a proc says that it may go on for ever, but only by rounds of loops that say `forever`, its own or those of a proc that it calls.
-   All else in it ends, so each round ends or waits. That is what a server claims. An `ends` proc cannot call it.
+   All else in it ends. So a round of such a loop does a finite number of steps, unless it gets to another `forever` loop, which may go on in it.
+   That is what a server claims. An `ends` proc cannot call it.
 5. A proc that says nothing is accepted whatever it does. The kernel writes down for it what it finds, `ends` or `forever`, so it can be called
    where that is asked for. `vow check --ends` (chapter 10) lists which procs end and what is in the way in the others.
 6. A `fn` always ends and does not say so (`E2704`). A loop says why it ends (`E2705` for `ends` alone).
 
-`ends` changes nothing in the code that runs. With a measure for which there is a bound, the stack of a recursive proc has one, too (9.1).
+`ends` changes nothing in the code that runs. With a measure for which there is a bound, the stack of a proc that calls itself has one, too (9.1). Procs of a group that call each other in a circle have none, also with measures.
 
-**Why it is sound.** By induction over the declarations: what a body names was declared before and ends, or is in its group. An
+**Why it is sound.** By induction over the declarations: what a body names was declared before and ends, or is in its group. There the circles of calls have an order: what a circle calls
+outside of itself comes before it, and each member's claim is shown for its own body. An
 `i64` cannot get smaller for ever, and a data value has finitely many parts. So there are finitely many rounds, and finitely many calls inside of each
 other. A proc that is passed has a type made of smaller ones, so passing them around makes no circle. A store can make one, and rule 1 is about that. A
 proc in a field of a data value is not looked at, since no program that has such a value is built (`E3003`).
@@ -2221,9 +2233,11 @@ and the symbol. Whether the function in C is as the text says, nobody checks.
 The language server and the playground do not make this comparison.
 
 Accepted declarations are
-cached in `.vow-cache` (or `$VOW_CACHE_DIR`), keyed by the sources of both checkers; whoever can
-write there can make a program "check", and `--no-cache` checks everything from scratch.
-[`TRUST.md`](TRUST.md) lists all that is trusted.
+cached in `.vow-cache` (or `$VOW_CACHE_DIR`), keyed by the sources of both checkers, and so are whole
+files and whole runs. Only entries that were written with your key count, so a `.vow-cache` that came with
+somebody else's files is not used; `$VOW_CACHE_KEY` can hold a key for CI. `--no-cache` checks
+everything from scratch. If others can write to the cache or to a directory in it, that is not used, and `vow` says so.
+[TRUST.md](TRUST.md) says what is remembered, where the key is, and lists all that is trusted.
 
 ## 10. Tools
 
@@ -2331,7 +2345,8 @@ stack of main (linux-x86_64): no bound
 no bound: `total` (tree.vow:5:1): as deep as the data it takes apart
 ```
 
-`-> C ?` at the end of a way stands for a function of C.
+`-> C ?` at the end of a way stands for a function of C. Procs of a group that call each other in a circle have no bound, also when each has a measure
+(5.12): how one measure bounds the other is not computed.
 
 With `--window` it is about the program that shows a page in a window. That one has no bound: it calls C, on macOS AppKit, which calls
 back into the program, and nobody knows how much stack that takes. `--stack` takes no `--target`: a WebAssembly module and a page run on the
@@ -2392,6 +2407,8 @@ options, the limits on time and memory with those of `ulimit`, and `--cases` and
 changes nothing. These tests always run:
 
 - one that reaches the system (4.4) other than by printing, so also one with threads or a clock;
+- one that asks for something that can be another each time though it does nothing: `process.id`, a pipe, the size of a terminal, or what the processor
+  can do (`std/crypto/hard.vow`);
 - one with a hash in its hands (`T.hash`, `std/hash.vow`, `table.hash_str`, `html.key_text`, the slots of a table), which is another number in each process.
   Using the maps and sets, whose results do not depend on it, is fine;
 - one that failed the last time, and all with `--rerun`, `--no-cache` or `--replay`;
@@ -2400,7 +2417,7 @@ changes nothing. These tests always run:
 The lines before the last say why tests ran again: which declarations changed, that one failed the last time, or what makes it always
 run ([`TOOLS.md`](TOOLS.md)). `vow test --watch` runs again after each change of a file.
 
-Results are kept in the cache directory, `$VOW_CACHE_DIR` or `.vow-cache`, which is trusted like the checked declarations there. An entry that is damaged counts as none.
+Results are kept in the cache directory, `$VOW_CACHE_DIR` or `.vow-cache`, which is trusted like the checked declarations there. An entry that is damaged, or was written with the key of somebody else, counts as none.
 
 **A test with parameters** is a property: it has to hold for all values, and `vow test` makes 200 (`--cases N`) of them.
 
@@ -2543,7 +2560,7 @@ for (5.8), and each declaration that uses short forms (3.7), without its comment
 the backends see. A name in a text that is hidden there by a later variable gets a number after it, which the comment above the
 declaration says. A `for` is its `loop`, a `with` the call of the constructor, a last arm `other => ..` the arms that it stands for, and a value that goes into
 a refinement type (5.11) has its `Month.of(.., auto)`. Such a form stays where its long form would not be the same program: where a variable hides a
-name that it needs, as in `for i in 0..=n { let n = i; .. }`, in a `with` with a `?` in a new value, and beside patterns in patterns. And as comments the parameters that each `needs` adds (5.10) and what each `?` does with a failure (6.9), such as
+name that it needs, as in `for i in 0..=n { let n = i; .. }`, in a `with` with a `?` in a new value, beside patterns in patterns, and in a text with more than 128 parts. And as comments the parameters that each `needs` adds (5.10) and what each `?` does with a failure (6.9), such as
 
 ```text
 // `?` at prog.vow:10:27
@@ -2683,9 +2700,9 @@ code is missing here):
 | `E1014` | Continue with the wrong number of arguments |
 | `E1015` | A global declared in a file that is not imported |
 | `E1016` | A `proc(..) => ..` as the value of a `let` without a type |
-| `E1040` | A word after `derive` that is none of `free`, `clone`, `eq`, `cmp`, `hash`, `show`, `json` and `gen` and no function of an imported file, or one that comes twice |
+| `E1040` | A word after `derive` that is none of `free`, `clone`, `eq`, `cmp`, `hash`, `show`, `json`, `gen` and `schema` and no function of an imported file, or one that comes twice |
 | `E1041` | A function of a type that is needed and that is not there, or has other parameters: one that a derived one would call, or the `gen` of a parameter of a test, which `import "std/gen.vow";` or `derive (gen)` gives |
-| `E1042` | A field whose type has no name to call a function by, such as a function type |
+| `E1042` | A field whose type has no name to call a function by, such as a function type; or `derive (schema)` for a type that contains itself |
 | `E1043` | `derive (json)` or `derive (gen)` for a type with a ghost field that nothing could prove |
 | `E1044` | A `rec` group with something in it that is no proc, or with nothing in it |
 | `E1050` | An operation of a service, or a proc that needs one, where nothing gives it; says who calls whom |
@@ -2829,7 +2846,7 @@ code is missing here):
 | `E2640` | A float literal while `f64` is not a declared builtin type with no parameters of sort Type |
 | `E2650` | A projection at run time that is partial, or whose linear result is not in a place position |
 | `E2651` | A match whose `borrow` mark disagrees with what it matches on |
-| `E2660` | A member of a `rec` group that is not a proc, or that has a measure |
+| `E2660` | A member of a `rec` group that is not a proc |
 | `E2690` | Terms nested beyond the rechecker's limit; not verified |
 | `E2691` | The reduction budget ran out; not verified |
 | `E2700` | A thread whose stack has no bound, with `vow check --stack --most` |

@@ -39,6 +39,7 @@ pub enum Kind {
     Output,
     Wait,
     Host,
+    Programs,
     Window,
 }
 
@@ -48,7 +49,7 @@ const WINDOW: &str = "has a window (`--window`), which connects to any address f
 
 impl Kind {
     /// Every kind with its word in `vow.pkg` and what it means.
-    pub const ALL: [(Kind, &str, &str); 13] = [
+    pub const ALL: [(Kind, &str, &str); 14] = [
         (Kind::ReadFiles, "read-files", "reads files or directories, or what the system says about them"),
         (Kind::WriteFiles, "write-files", "makes, changes or removes files or directories"),
         (Kind::Network, "network", "opens or accepts connections"),
@@ -61,6 +62,7 @@ impl Kind {
         (Kind::Output, "output", "prints, or opens the standard output or error"),
         (Kind::Wait, "wait", "sleeps"),
         (Kind::Host, "host", "calls an `extern proc`, which can do anything"),
+        (Kind::Programs, "programs", "starts, signals or ends programs, this one too; those that it starts can do anything"),
         (Kind::Window, "window", WINDOW),
     ];
 
@@ -137,6 +139,11 @@ const BUILTIN_PROCS: &[(&str, &[Kind])] = &[
     ("fs.read_link_once", &[Kind::ReadFiles]),
     ("fs.seek_once", &[]),
     ("fs.sync_once", &[]),
+    ("fs.resize_once", &[]),
+    ("fs.lock_once", &[]),
+    ("fs.find_lock_once", &[]),
+    ("fs.set_mode_once", &[Kind::WriteFiles]),
+    ("fs.set_owner_once", &[Kind::WriteFiles]),
     ("fs.rename_once", &[Kind::WriteFiles]),
     ("fs.mkdir_once", &[Kind::WriteFiles]),
     ("fs.rmdir_once", &[Kind::WriteFiles]),
@@ -191,6 +198,39 @@ const BUILTIN_PROCS: &[(&str, &[Kind])] = &[
     ("task.mask_once", &[]),
     ("task.signal_once", &[Kind::Wait]),
     ("net.blocking_once", &[Kind::Network]),
+    ("process.pipe_once", &[]),
+    ("process.share", &[]),
+    ("process.start_once", &[Kind::Programs]),
+    ("process.wait_once", &[Kind::Wait]),
+    ("process.signal_once", &[Kind::Programs]),
+    ("process.id_once", &[]),
+    ("process.end", &[Kind::Programs]),
+    ("pty.open_once", &[]),
+    ("term.screen_once", &[]),
+    ("term.hold_once", &[]),
+    ("term.release_once", &[]),
+    ("net.number", &[]),
+    ("net.watch_once", &[Kind::Network]),
+    ("hard.processor_once", &[]),
+    ("hard.cipher_once", &[]),
+    ("hard.multiply_once", &[]),
+    ("hard.digest_once", &[]),
+    ("hard.digest_text_once", &[]),
+];
+
+/// Those that no kind is about, since they do nothing to anybody, but whose answer is that of the system or of the machine and can be another
+/// one the next time.
+pub const ANSWERS: &[&str] = &[
+    "fs.lock_once",
+    "fs.find_lock_once",
+    "process.pipe_once",
+    "process.id_once",
+    "pty.open_once",
+    "term.screen_once",
+    "term.hold_once",
+    "term.release_once",
+    "net.number",
+    "hard.processor_once",
 ];
 
 /// Procs of the library whose call says more than their body: the kinds of `env.args` and `env.var`,
@@ -553,12 +593,30 @@ mod tests {
         assert_eq!(declared, known);
     }
 
+    /// A new operation without a kind has to be put on one side: does a test that calls it end the same way each time?
+    #[test]
+    fn what_has_no_kind_is_an_answer_or_stays_in_the_program() {
+        let stays = |n: &str| {
+            // Stored functions, channels and tokens. Files that are open need something that opened them. Ciphers and sums only count.
+            let own = ["fun.", "chan.", "task.", "io."].iter().any(|m| n.starts_with(m));
+            own || ["fs.seek_once", "fs.sync_once", "fs.resize_once", "process.share"].contains(&n)
+                || (n.starts_with("hard.") && n != "hard.processor_once")
+        };
+        for (n, kinds) in BUILTIN_PROCS {
+            match kinds.is_empty() {
+                true => assert_ne!(stays(n), ANSWERS.contains(n), "{n}: one of the two"),
+                false => assert!(!ANSWERS.contains(n), "{n} has a kind, which says it already"),
+            }
+        }
+        assert!(ANSWERS.iter().all(|a| BUILTIN_PROCS.iter().any(|(n, _)| n == a)));
+    }
+
     #[test]
     fn the_words_are_in_the_order_of_the_kinds() {
         for (i, (kind, word, _)) in Kind::ALL.into_iter().enumerate() {
             assert_eq!((kind as usize, kind.word(), Kinds::named(word)), (i, word, Some(Kinds::of(&[kind]))));
         }
-        assert_eq!(Kinds::every().words().split(' ').count(), 13);
+        assert_eq!(Kinds::every().words().split(' ').count(), Kind::ALL.len());
         assert_eq!((Kinds::named("files").map(Kinds::words), Kinds::named("none")), (Some("read-files write-files".into()), None));
     }
 }

@@ -1,7 +1,7 @@
 # What a screen has to do
 
 `std/ui/draw.vow` describes an interface as a tree of boxes and knows nothing about any screen. This is the contract for whoever puts that tree
-on one. `std/ui/dom.vow` does it for pages. `std/ui/stage.vow` is a screen for tests that shows nothing. A window that draws its own pixels
+on one. `std/ui/dom.vow` does it for pages and `std/tui.vow` for terminals. `std/ui/stage.vow` is a screen for tests that shows nothing. A window that draws its own pixels
 reads the same tree. How to write an interface is in [`docs/UI.md`](../UI.md).
 
 ## One round
@@ -150,13 +150,23 @@ Escape sends `dismiss` to the topmost layer, then to the one below it, until one
 `motion.at(run, now)` is the only place where something is, on every screen. `draw.moving` draws with it and sets `MOVING`. What a look says about motion (`eased`, `arriving`) the screen does by itself, with the same function (`motion.after`), without asking the program. When the user
 wants no motion, things are at their goal at once.
 
+## In the terminal
+
+`std/tui.vow` is a `stage.Stage`, which has the state, the focus, the keyboard, the layers and the timers, with a layout, a painter and the events of a terminal around it.
+
+- A column is 9 pixels and a row is 18. `std/tui/placed.vow` goes over the boxes four times: widths from the leaves up, widths from the window down, heights up, places down. The edge of a box is a line of its own
+  only when it has one on every side or below, and what a page would show as a shadow or a rounded corner is left out. A row that says that it is 40 pixels high gets the rows that its text needs.
+- The painter fills a `cells.Grid` and writes for each cell which box is on top there; the pointer is looked up in that. `cells.changes` compares the grid with the last one that was written.
+- An effect with an answer runs on its own thread and puts the answer into a `shared.Cell`. A `task.Stop` in the cell wakes the wait for the next event.
+- After a new size the whole grid is written, because terminals move lines around when they get narrower.
+
 ## A window that draws its own pixels
 
 `vow run --window` puts these modules in place of `std/ui/dom.vow`. Each knows only those above it, and only the last row knows a system.
 
 | Module | What it does |
 |---|---|
-| `layout.vow` | where each box is, for any screen that says how large a text is. The view calls it with typefaces; a terminal can call it with cells. |
+| `layout.vow` | where each box is, for any screen that says how large a text is. The view calls it with typefaces. The terminal has its own, `std/tui/placed.vow`, in whole cells. |
 | `paint.vow`, `truetype.vow`, `face.vow` | pixels: boxes, shadows, paths, letters |
 | `view.vow` | keeps for each node its place and what was painted, and finds the areas that differ in the next picture |
 | `shell.vow` | the window without a system: events go in (`shell.event`), and out come the pixels, the areas of them that are new (`hurt`), and orders such as "copy this text" |
@@ -170,7 +180,7 @@ wants no motion, things are at their goal at once.
   7,425 slots of the 8,192 that are allowed in `linux.loop_`, and 4,720 on macOS in `shell.move`. A field more in `linux.Host` costs about 26 in `linux.loop_`.
 - The modules that call C cannot be imported by programs. `vow check --window FILE` lists their functions of C. A file at the path `std/ui/NAME` can import them for
   `vow check` and in an editor (`load_to_read`), so that they can be worked on. No command that makes or runs a program allows that.
-- On Linux one loop waits for the connection, for the pipes of the open requests and for the text that is to be pasted (`wire.wait`). A request is sent by a copy of
+- On Linux one loop waits for the connection, for the pipes of the open requests and for the text that is to be pasted (`socket.wait`). A request is sent by a copy of
   the process, which writes the status, the length and the text into its pipe. An answer that is shorter than its length counts as failed, so a process that is ended gives an answer, too.
 - `x11.request` and `wayland.message` ask for a proof (`where`) that the text fits into the two bytes that a message has for its length. X11 gets longer copied texts in
   parts of 16,000 bytes (INCR). By Wayland a file belongs to the message whose signature has one, and is taken from the queue before anything looks at the object.

@@ -124,7 +124,7 @@ fn io.address_in_use() -> i64 { 98 }
 fn io.reset() -> i64 { 104 }
 fn io.refused() -> i64 { 111 }
 
-// How often an operation that a signal interrupted is tried again. After that its error is `io.interrupted()`.
+// How often in a row an operation that a signal interrupted is tried again. After that its error is `io.interrupted()`.
 fn io.tries() -> i64 { 1000000 }
 
 // `io.read_once`, again when a signal interrupted it (`io.tries()`).
@@ -144,29 +144,54 @@ proc io.read(ghost n: i64, ref h: io.Handle, b: Bytes(n), from: i64, len: i64) -
   }
 }
 
+// `io.write_once`, again when a signal interrupted it (`io.tries()`).
+proc io.write_part(
+  ghost n: i64, ref h: io.Handle, ref b: Bytes(n), from: i64, len: i64
+) -> io.Count(len)
+  where 0 <= from, 0 <= len, len <= n - from ends {
+  loop (tries: i64 = io.tries()) -> io.Count(len) {
+    match io.write_once(h, b, from, len) {
+      ok(count) => break(io.Count.ok(count)),
+      error(code) => if code == io.interrupted() && 0 < tries {
+        continue(tries - 1)
+      } else {
+        break(io.Count.error(code))
+      },
+    }
+  }
+}
+
+// `io.write_text_once`, again when a signal interrupted it (`io.tries()`).
+proc io.write_text_part(ref h: io.Handle, ref s: Str, from: i64, len: i64) -> io.Count(len)
+  where 0 <= from, 0 <= len, len <= Str.len(s) - from ends {
+  loop (tries: i64 = io.tries()) -> io.Count(len) {
+    match io.write_text_once(h, s, from, len) {
+      ok(count) => break(io.Count.ok(count)),
+      error(code) => if code == io.interrupted() && 0 < tries {
+        continue(tries - 1)
+      } else {
+        break(io.Count.error(code))
+      },
+    }
+  }
+}
+
 // Writes all of `b[from .. from + len]`. After an error some of it may have been written.
 proc io.write(ghost n: i64, ref h: io.Handle, ref b: Bytes(n), from: i64, len: i64) -> io.Done
   where 0 <= from, 0 <= len, len <= n - from ends {
-  loop (at: i64 = from, left: i64 = len, again: i64 = 0) -> io.Done
-    where 0 <= at, 0 <= left, left <= n - at, again in 0..=io.tries() ends by left - again {
+  loop (at: i64 = from, left: i64 = len) -> io.Done where 0 <= at, 0 <= left, left <= n - at {
     if left == 0 {
       break(io.Done.ok)
     } else {
-      match io.write_once(h, b, at, left) {
+      match io.write_part(h, b, at, left) {
         ok(count) => {
           if count == 0 {
             break(io.Done.error(io.failed()))
           } else {
-            continue(at + count, left - count, again)
+            continue(at + count, left - count)
           }
         },
-        error(code) => {
-          if code == io.interrupted() && again < io.tries() {
-            continue(at, left, again + 1)
-          } else {
-            break(io.Done.error(code))
-          }
-        },
+        error(code) => break(io.Done.error(code)),
       }
     }
   }
@@ -176,22 +201,15 @@ proc io.write(ghost n: i64, ref h: io.Handle, ref b: Bytes(n), from: i64, len: i
 // connection whose other side is closed is the error `io.broken_pipe()`.
 proc io.write_all(ref h: io.Handle, ref s: Str) -> io.Done ends {
   let n = Str.len(s);
-  loop (at: i64 = 0, again: i64 = 0) -> io.Done
-    where 0 <= at, at <= n, again in 0..=io.tries() ends by n - at - again {
+  loop (at: i64 = 0) -> io.Done where 0 <= at, at <= n {
     if at == n {
       break(io.Done.ok)
     } else {
-      match io.write_text_once(h, s, at, n - at) {
+      match io.write_text_part(h, s, at, n - at) {
         ok(count) => {
-          if count == 0 { break(io.Done.error(io.failed())) } else { continue(at + count, again) }
+          if count == 0 { break(io.Done.error(io.failed())) } else { continue(at + count) }
         },
-        error(code) => {
-          if code == io.interrupted() && again < io.tries() {
-            continue(at, again + 1)
-          } else {
-            break(io.Done.error(code))
-          }
-        },
+        error(code) => break(io.Done.error(code)),
       }
     }
   }

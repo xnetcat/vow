@@ -68,11 +68,13 @@ mod a64low;
 mod a64mac;
 mod a64opt;
 mod a64par;
+mod a64proc;
 mod a64rt;
 mod a64twins;
 pub mod abi;
 mod cabi;
 mod check;
+mod crypt;
 mod elf;
 mod elfdyn;
 mod float;
@@ -118,6 +120,7 @@ mod x86c;
 mod x86mac;
 mod x86opt;
 mod x86par;
+mod x86proc;
 mod x86rt;
 
 use stack::{Native, Nested};
@@ -397,6 +400,11 @@ pub fn validate_for(program: &Program, target: Target) -> Result<(), BackendErro
 pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, BackendError> {
     on_big_stack(|| {
         let mut validated = check::validate_for(program, Target::Wasm)?;
+        let bare = validated.uses.crypt().then(|| crypt::without(program));
+        let program = bare.as_ref().unwrap_or(program);
+        if bare.is_some() {
+            validated = check::validate_for(program, Target::Wasm)?;
+        }
         let plain = vectors_go_first(program, &validated, options);
         let program = plain.as_ref().unwrap_or(program);
         if plain.is_some() {
@@ -502,6 +510,7 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
         most_memory: options.most_memory,
         deletes_itself: options.deletes_itself,
         library: options.library.is_some(),
+        memory: None,
     };
     let arm = |origin: Vec<u32>, emit: &dyn Fn(&Nested) -> Result<Native, BackendError>| match os {
         a64rt::Os::Linux => nested(origin, options).emit(emit),

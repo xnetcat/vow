@@ -343,7 +343,7 @@ pub fn check_whole(env: &Env, own: &dyn Fn(u32) -> bool, test: Option<&str>) -> 
     };
     // First without the exports: another error in one of them must not hide what `main` does.
     let alone = (test.is_some() || env.decl("main").is_some()).then(|| turns(View { own: Some(own), ..UNFILLED })).flatten();
-    let exports = || env.decls().iter().flat_map(|d| d.fns()).any(|f| f.export);
+    let exports = || env.linked().iter().flat_map(|d| d.fns()).any(|f| f.export);
     diags.extend(alone.or_else(|| exports().then(|| turns(View { exports: true, own: Some(own), ..UNFILLED })).flatten()));
     diags
 }
@@ -493,7 +493,7 @@ struct Lowered {
 /// The program names the places in the list if `library` is there. `count`: how deep its calls go is found out.
 fn lower_places(env: &Env, view: View<'_>, start: Start, library: Option<&[u32]>, count: bool) -> Result<Lowered, Vec<Diag>> {
     let exports: Vec<&str> = match view.exports {
-        true => env.decls().into_iter().filter(|d| matches!(d, Decl::Fn(f) if f.export)).map(|d| &**d.name()).collect(),
+        true => env.linked().into_iter().filter(|d| matches!(d, Decl::Fn(f) if f.export)).map(|d| &**d.name()).collect(),
         false => Vec::new(),
     };
     // A WebAssembly module may be there only for its exports.
@@ -1248,7 +1248,7 @@ impl<'e> Lowerer<'e> {
     fn check_externs(&mut self) {
         let mut externs: Vec<ExternDecl> = self
             .env
-            .decls()
+            .linked()
             .into_iter()
             .filter_map(|d| match d {
                 Decl::Extern(e) if matches!(e.link, Link::Import { .. }) => Some(e.clone()),
@@ -1368,7 +1368,7 @@ impl<'e> Lowerer<'e> {
     /// Every `export` function, sorted by name. `main` is left out: it is exported anyway.
     fn export_decls(&self) -> Vec<FnDecl> {
         self.env
-            .decls()
+            .linked()
             .into_iter()
             .filter_map(|d| match d {
                 Decl::Fn(f) if f.export && &*f.name != "main" => Some(f.clone()),

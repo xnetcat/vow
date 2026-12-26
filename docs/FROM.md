@@ -124,6 +124,7 @@ compiler finds what you forget.
 | Slice, map | `append(s, x)`, `m[k]` | `vec.push(s, x)`, `map.get(m, k, 0)` |
 | Loop | `for i := 0; i < n; i++` | `for i in 0..n { .. }`, or a `loop` with `i` as its variable |
 | Server | `http.ListenAndServe` | `http.serve(listener, threads, http.limits(), answer)` |
+| Parts of HTTP | `http.ServeContent`, `http.Cookie`, `mime/multipart` | `std/content.vow`, `std/cookie.vow`, `std/multipart.vow` |
 | Tests | `go test -race`, `-fuzz` | a data race does not compile; tests with parameters |
 | Tools | `go mod`, `gofmt` | `vow.pkg` with a commit for each dependency, `vow fmt` |
 

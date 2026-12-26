@@ -19,20 +19,18 @@
 //! tables of the library that changes nothing a program can see, but a test that has such a number in
 //! its hands can end differently, so it always runs ([`hashes`]).
 //!
-//! An entry is a file in the cache directory, written like those of the proof cache
-//! (`crates/cache/src/store.rs`) under a name of its own first, with a checksum: one that is damaged
-//! or half written is none. Like the proof cache, the directory is trusted.
+//! An entry is a file of a [`Shelf`]: one that is damaged or half written is none.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-use vow_core::sha256::{hex, sha256};
+use vow_cache::Shelf;
+use vow_core::sha256::sha256;
 use vow_core::{Decl, FnDecl, Link, Name, Term};
 
-use crate::effects::{function, mentions, Effects, Kind, Kinds, Mention};
+use crate::effects::{function, mentions, Effects, Kind, Kinds, Mention, ANSWERS};
 use crate::{load, Checked};
 
 /// The compiler this is, its library included.
@@ -42,13 +40,14 @@ pub const COMPILER: &str = env!("VOW_COMPILER_FINGERPRINT");
 const DIR: &str = "tests-1";
 const MAGIC: &[u8; 8] = b"VOWTEST1";
 /// The directory for what each test ran with the last time.
-const RUNS: &str = "runs-1";
+const LAST_DIR: &str = "last-1";
 /// Starts an entry there.
-const LAST: &[u8] = b"VOWLAST1";
-/// Larger files are not read. Of each stream 64 KiB are kept.
-const MAX_FILE: u64 = 1 << 20;
+const LAST: &[u8; 8] = b"VOWLAST1";
 
 pub type Key = [u8; 32];
+
+/// Says what the processor can do.
+const MACHINE: &str = "hard.processor_once";
 
 /// What is kept of a test that passed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -61,12 +60,12 @@ pub struct Passed {
 }
 
 /// Bytes with their length before them, so that no two lists of texts give the same bytes.
-fn put(out: &mut Vec<u8>, bytes: &[u8]) {
+pub(crate) fn put(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
     out.extend_from_slice(bytes);
 }
 
-fn take<'a>(from: &mut &'a [u8]) -> Option<&'a [u8]> {
+pub(crate) fn take<'a>(from: &mut &'a [u8]) -> Option<&'a [u8]> {
     let (n, rest) = from.split_first_chunk::<8>()?;
     let (bytes, rest) = rest.split_at_checked(usize::try_from(u64::from_le_bytes(*n)).ok()?)?;
     *from = rest;
@@ -74,21 +73,16 @@ fn take<'a>(from: &mut &'a [u8]) -> Option<&'a [u8]> {
 }
 
 impl Passed {
-    fn encode(&self, key: &Key) -> Vec<u8> {
-        let mut payload = key.to_vec();
+    fn encode(&self) -> Vec<u8> {
+        let mut payload = Vec::new();
         put(&mut payload, self.stdout.as_bytes());
         put(&mut payload, self.stderr.as_bytes());
         let cases = self.cases.map_or(Vec::new(), |c| c.map(u64::to_le_bytes).concat());
         put(&mut payload, &cases);
-        [&MAGIC[..], &payload, &sha256(&payload)].concat()
+        payload
     }
 
-    fn decode(file: &[u8], key: &Key) -> Option<Passed> {
-        let (payload, sum) = file.strip_prefix(MAGIC)?.split_last_chunk::<32>()?;
-        if sha256(payload) != *sum {
-            return None;
-        }
-        let mut rest = payload.strip_prefix(key)?;
+    fn decode(mut rest: &[u8]) -> Option<Passed> {
         let mut text = || String::from_utf8(take(&mut rest)?.to_vec()).ok();
         let (stdout, stderr) = (text()?, text()?);
         let cases = match take(&mut rest)? {
@@ -108,6 +102,8 @@ impl Passed {
 pub enum Always {
     /// It reaches the system: these kinds, but for those that do no harm.
     Reaches(Kinds),
+    /// It asks the system something that no kind is about ([`ANSWERS`]).
+    System,
     /// It can have a hash in its hands.
     Hashes,
     /// It reaches a declaration that was not checked.
@@ -166,8 +162,11 @@ fn since(old: &[u8], new: &[u8]) -> Option<Since> {
     Some(if names.is_empty() { Since::Nothing } else { Since::Changed(names) })
 }
 
-/// The entries on disk: the directory [`DIR`], and [`RUNS`].
-pub struct Store(PathBuf, PathBuf);
+/// The entries on disk: of the tests that passed, and of the last runs.
+pub struct Store {
+    passed: Shelf,
+    last: Shelf,
+}
 
 /// The name of the entry about the last run of a test.
 fn last(file: &Path, name: &str) -> Key {
@@ -178,74 +177,41 @@ fn last(file: &Path, name: &str) -> Key {
     sha256(&b)
 }
 
-static WRITTEN: AtomicU64 = AtomicU64::new(0);
-
 impl Store {
     /// `None` when the directory cannot be used: then every test runs.
     pub fn open(cache: &Path) -> Option<Store> {
-        let dirs = [DIR, RUNS].map(|d| cache.join(d));
-        for dir in &dirs {
-            std::fs::create_dir_all(dir).ok()?;
-        }
-        let [passed, runs] = dirs;
-        Some(Store(passed, runs))
-    }
-
-    fn path(&self, key: &Key) -> PathBuf {
-        self.0.join(hex(key))
-    }
-
-    fn read(path: &Path) -> Option<Vec<u8>> {
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        let file = std::fs::File::open(path).ok()?;
-        file.take(MAX_FILE + 1).read_to_end(&mut bytes).ok()?;
-        Some(bytes)
-    }
-
-    /// A test that cannot be remembered just runs again, so errors do not matter.
-    fn write(path: &Path, bytes: &[u8]) {
-        let n = WRITTEN.fetch_add(1, Ordering::Relaxed);
-        let new = path.with_extension(format!("{}-{n}", std::process::id()));
-        if std::fs::write(&new, bytes).and_then(|()| std::fs::rename(&new, path)).is_err() {
-            let _ = std::fs::remove_file(&new);
-        }
+        let open = |dir, mark| crate::usable(Shelf::open(cache, dir, mark));
+        Some(Store { passed: open(DIR, MAGIC)?, last: open(LAST_DIR, LAST)? })
     }
 
     pub fn get(&self, key: &Key) -> Option<Passed> {
-        Passed::decode(&Store::read(&self.path(key))?, key)
+        Passed::decode(&self.passed.get(key)?)
     }
 
+    /// A test that cannot be remembered just runs again, so errors do not matter.
     pub fn put(&self, key: &Key, passed: &Passed) {
-        Store::write(&self.path(key), &passed.encode(key));
+        self.passed.put(key, &passed.encode());
     }
 
     /// What is different from the last run of the test `name` of `file`. It only explains: whether a test runs is
     /// up to [`Store::get`].
     pub fn since(&self, file: &Path, name: &str, under: &Under) -> Since {
-        let at = self.1.join(hex(&last(file, name)));
-        let read = || {
-            let bytes = Store::read(&at)?;
-            let (payload, sum) = bytes.strip_prefix(LAST)?.split_last_chunk::<32>()?;
-            let (failed, parts) = payload.split_first()?;
-            match (sha256(payload) == *sum, failed) {
-                (false, _) => None,
-                (true, 1) => Some(Since::Failed),
-                (true, _) => since(parts, &under.parts),
-            }
-        };
-        read().unwrap_or(Since::New)
+        let Some(kept) = self.last.get(&last(file, name)) else { return Since::New };
+        match kept.split_first() {
+            Some((1, _)) => Since::Failed,
+            Some((_, parts)) => since(parts, &under.parts).unwrap_or(Since::New),
+            None => Since::New,
+        }
     }
 
     /// Writes down what the test ran with.
     pub fn ran(&self, file: &Path, name: &str, under: &Under, failed: bool) {
-        let payload = [&[u8::from(failed)][..], &under.parts].concat();
-        Store::write(&self.1.join(hex(&last(file, name))), &[LAST, &payload, &sha256(&payload)].concat());
+        self.last.put(&last(file, name), &[&[u8::from(failed)][..], &under.parts].concat());
     }
 
     /// A test that passed once and now failed is not to be believed.
     pub fn forget(&self, key: &Key) {
-        let _ = std::fs::remove_file(self.path(key));
+        self.passed.forget(key);
     }
 }
 
@@ -342,6 +308,10 @@ impl<'a> Contents<'a> {
         Contents { checked, effects: Effects::new(checked, loaded), known: RefCell::default() }
     }
 
+    fn is_library(&self, name: &Name) -> bool {
+        self.checked.checker.env().decl(name).is_some_and(|d| self.effects.is_library(d.span().file))
+    }
+
     fn content(&self, d: &Decl) -> Content {
         if let Some(c) = self.known.borrow().get(d.name()) {
             return c.clone();
@@ -389,6 +359,14 @@ impl<'a> Contents<'a> {
         if r.kinds().with(harmless) != harmless {
             return Err(Always::Reaches(r.kinds().without(harmless)));
         }
+        // Which way the library computes a sum depends on the processor, and the sum does not. A user who asks for it can do anything with it.
+        let env = self.checked.checker.env();
+        let asks = |by: &Name, n: &Name| {
+            ANSWERS.contains(&&**n) && (&**n != MACHINE || !self.is_library(by)) || n.starts_with("hard.") && !self.is_library(by)
+        };
+        if r.procs.iter().any(|by| env.decl(by).is_some_and(|d| self.content(d).1.iter().any(|n| asks(by, n)))) {
+            return Err(Always::System);
+        }
         let mut lends = false;
         for n in &r.procs {
             match hashes(&self.effects, self.checked, n) {
@@ -399,7 +377,6 @@ impl<'a> Contents<'a> {
         }
         // What the library does with hashes depends on them if values that are equal have different ones.
         // What `derive` makes sees to that, but not what a user wrote for a field.
-        let env = self.checked.checker.env();
         let fits = |n: &Name| {
             let f = env.decl(n).and_then(|d| function(d, n));
             !(n.ends_with(".eq") || n.ends_with(".hash")) || !f.is_some_and(|f| written(&self.effects, self.checked, f))
@@ -458,19 +435,14 @@ mod tests {
 
     #[test]
     fn an_entry_that_is_damaged_is_none() {
-        let key = [7; 32];
         for cases in [None, Some([200, 3, u64::MAX])] {
             let p = Passed { stdout: "a\n".into(), stderr: String::new(), cases };
-            let file = p.encode(&key);
-            assert_eq!(Passed::decode(&file, &key), Some(p));
-            assert_eq!(Passed::decode(&file, &[8; 32]), None);
-            for i in 0..file.len() {
-                assert_eq!(Passed::decode(&file[..i], &key), None, "cut at {i}");
-                let mut other = file.clone();
-                other[i] ^= 1;
-                assert_eq!(Passed::decode(&other, &key), None, "changed at {i}");
+            let bytes = p.encode();
+            assert_eq!(Passed::decode(&bytes), Some(p));
+            for i in 0..bytes.len() {
+                assert_eq!(Passed::decode(&bytes[..i]), None, "cut at {i}");
             }
-            assert_eq!(Passed::decode(&[&file[..], b"x"].concat(), &key), None);
+            assert_eq!(Passed::decode(&[&bytes[..], b"x"].concat()), None);
         }
     }
 }

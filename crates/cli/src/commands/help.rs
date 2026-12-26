@@ -280,6 +280,14 @@ with the types; for a function, such as `vec.push`, all that is said about it.",
         example: "vow guide proofs",
     },
     Command {
+        name: "mcp",
+        usage: "  vow mcp [DIR] [--timeout SECONDS]",
+        about: "Gives a coding agent check, query, expand, guide and test as tools of the Model Context Protocol, over standard input and
+output, for the files in DIR; docs/AGENT_SETUP.md says how a client starts it. A call may take 600 seconds, or --timeout.",
+        options: &[],
+        example: "vow mcp",
+    },
+    Command {
         name: "update",
         usage: "  vow update [--check]",
         about: "Puts the newest release in the place of this `vow`, after comparing the archive with its SHA-256 sum. Nothing else asks for

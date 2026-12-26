@@ -258,6 +258,7 @@ impl Why {
             Why::Since(Since::Conditions) => ("conditions", Vec::new()),
             Why::Since(Since::Changed(names)) => ("changed", names.clone()),
             Why::Always(Always::Reaches(k)) => ("always", k.iter().map(|k| k.word().to_string()).collect()),
+            Why::Always(Always::System) => ("always", vec!["system".into()]),
             Why::Always(Always::Hashes) => ("always", vec!["hashes".into()]),
             Why::Always(Always::Unchecked) => ("always", Vec::new()),
         }
@@ -274,6 +275,9 @@ impl Why {
                 (false, format!("{}{more} changed", shown.join(", ")))
             }
             Why::Always(Always::Reaches(k)) => (true, format!("it reaches {}", k.iter().map(|k| k.word()).collect::<Vec<_>>().join(", "))),
+            Why::Always(Always::System) => {
+                (true, "it asks the system or the processor something that can be answered in another way each time".into())
+            }
             Why::Always(Always::Hashes) => (true, "it can have a hash in its hands, which is another one in each process".into()),
             _ => return None,
         })
@@ -429,6 +433,9 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
     let mut args = parse(argv)?;
     if args.files.is_empty() {
         let dir = super::project::current_package()?;
+        if let Some(why) = load::refused(&dir) {
+            return Err(Failure::Io(format!("cannot read the package {}: {why}", dir.display())));
+        }
         args.files = package_files(&dir, vow_syntax::declares_tests)?;
     } else {
         // A file of the package above: say so early when there is none.

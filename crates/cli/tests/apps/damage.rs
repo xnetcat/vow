@@ -1,0 +1,422 @@
+//! The tools that change files: `vsed -i`, `vreplace`, `vtoml set` and `vdiff --apply`. Whatever happens, a file has all of its old content or
+//! all of its new one, under its name, with its rights.
+
+use super::*;
+use std::collections::BTreeSet;
+use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+
+/// Rights that a file can have: those that a umask of 022 takes something from, one that nobody else can read, and one with setuid.
+const MODES: [u32; 6] = [0o600, 0o644, 0o664, 0o666, 0o775, 0o4755];
+
+struct Place {
+    top: TempDir,
+    files: PathBuf,
+}
+
+impl Place {
+    fn new(tag: &str, tools: &[&str]) -> Place {
+        let (top, files) = place(tag);
+        for tool in tools {
+            build(tool, &top.path(tool), &[]);
+        }
+        Place { top, files }
+    }
+
+    fn write(&self, name: &str, text: impl AsRef<[u8]>, mode: u32) {
+        let path = self.files.join(name);
+        std::fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, text).expect("a file");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("rights");
+    }
+
+    fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.files.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+
+    fn mode(&self, name: &str) -> u32 {
+        std::fs::metadata(self.files.join(name)).expect("a file").mode() & 0o7777
+    }
+
+    fn names(&self) -> Vec<String> {
+        let entries = std::fs::read_dir(&self.files).expect("a directory");
+        let names: BTreeSet<String> = entries.map(|e| e.expect("a name").file_name().to_string_lossy().into_owned()).collect();
+        names.into_iter().collect()
+    }
+
+    /// Runs a tool with a umask that takes away what others may write.
+    fn run(&self, tool: &str, args: &[&str]) -> (String, String, Option<i32>) {
+        self.shell("umask 022; exec \"$0\" \"$@\"", tool, args, b"")
+    }
+
+    fn shell(&self, script: &str, tool: &str, args: &[&str], input: &[u8]) -> (String, String, Option<i32>) {
+        say(Command::new("sh").args(["-c", script]).arg(self.top.path(tool)), args, input, &self.files)
+    }
+}
+
+/// `f` with a line at the end that a patch changes, too.
+fn text(lines: usize) -> String {
+    format!("{}k = 1\n", "# aaaa aaaa aaaa\n".repeat(lines))
+}
+
+/// A tool, its arguments, and what `text` becomes.
+type Change = (&'static str, Vec<&'static str>, fn(&str) -> String);
+
+/// The ways to change `f` or, through a link, the same file under the name `l`.
+fn changes() -> Vec<Change> {
+    let letters: fn(&str) -> String = |s| s.replace('a', "b");
+    let number: fn(&str) -> String = |s| s.replace("k = 1", "k = 2");
+    vec![
+        ("vsed", vec!["-i", "s/a/b/g", "f"], letters),
+        ("vsed", vec!["-i.old", "s/a/b/g", "f"], letters),
+        ("vsed", vec!["-i", "--follow-symlinks", "s/a/b/g", "l"], letters),
+        ("vreplace", vec!["a", "b", "f"], letters),
+        ("vreplace", vec!["--sync", "a", "b", "l"], letters),
+        ("vtoml", vec!["set", "f", "k", "2"], number),
+        ("vtoml", vec!["set", "l", "k", "2"], number),
+        ("vdiff", vec!["--apply", "p"], number),
+    ]
+}
+
+fn patch(lines: usize) -> String {
+    format!("--- f\n+++ f\n@@ -{0} +{0} @@\n-k = 1\n+k = 2\n", lines + 1)
+}
+
+#[test]
+fn a_changed_file_keeps_its_rights() {
+    let p = Place::new("rights", &["vsed", "vreplace", "vtoml", "vdiff"]);
+    let old = text(5);
+    symlink("f", p.files.join("l")).expect("a link");
+    p.write("p", patch(5), 0o644);
+    for (tool, args, new) in changes() {
+        for mode in MODES {
+            p.write("f", &old, mode);
+            let owner = std::fs::metadata(p.files.join("f")).map(|m| (m.uid(), m.gid())).expect("a file");
+            let (_, err, status) = p.run(tool, &args);
+            assert_eq!((err.as_str(), status), ("", Some(0)), "{tool} {args:?}");
+            assert_eq!(p.read("f"), new(&old), "{tool} {args:?}");
+            assert_eq!(p.mode("f"), mode, "{tool} {args:?} {mode:o}");
+            assert_eq!(std::fs::metadata(p.files.join("f")).map(|m| (m.uid(), m.gid())).expect("a file"), owner);
+            assert!(p.files.join("l").symlink_metadata().expect("a link").is_symlink());
+            if args[0] == "-i.old" {
+                assert_eq!((p.read("f.old"), p.mode("f.old")), (old.clone(), mode), "the backup, {mode:o}");
+                std::fs::remove_file(p.files.join("f.old")).expect("the backup");
+            }
+        }
+    }
+    assert_eq!(p.names(), ["f", "l", "p"]);
+
+    // The backup stands beside the file that a link leads to, and has its name, as with GNU sed.
+    p.write("d/real", "a\n", 0o640);
+    symlink("d/real", p.files.join("far")).expect("a link");
+    assert_eq!(p.run("vsed", &["-i.b", "--follow-symlinks", "s/a/b/", "far"]).2, Some(0));
+    assert_eq!((p.read("d/real"), p.read("d/real.b"), p.mode("d/real.b")), ("b\n".into(), "a\n".into(), 0o640));
+
+    // Beside the file that a link leads to there can be no new one: only then the old one is written over.
+    p.write("shut/real", &old, 0o664);
+    std::fs::set_permissions(p.files.join("shut"), std::fs::Permissions::from_mode(0o555)).expect("rights");
+    symlink("shut/real", p.files.join("over")).expect("a link");
+    let before = p.names();
+    for (tool, args) in [("vreplace", ["a", "b", "over"].as_slice()), ("vtoml", &["set", "over", "k", "2"])] {
+        let (_, err, status) = p.run(tool, args);
+        assert_eq!((err.as_str(), status, p.mode("over")), ("", Some(0), 0o664), "{tool}");
+    }
+    assert_eq!((p.read("over"), p.names()), (old.replace('a', "b").replace("k = 1", "k = 2"), before));
+    std::fs::set_permissions(p.files.join("shut"), std::fs::Permissions::from_mode(0o755)).expect("rights");
+
+    // Who gives a file to somebody else has to be root.
+    p.write("f", &old, 0o4755);
+    if std::os::unix::fs::chown(p.files.join("f"), Some(12345), Some(12345)).is_ok() {
+        for (tool, args, _) in changes() {
+            p.write("f", &old, 0o664);
+            std::os::unix::fs::chown(p.files.join("f"), Some(12345), Some(12345)).expect("an owner");
+            std::fs::set_permissions(p.files.join("f"), std::fs::Permissions::from_mode(0o4755)).expect("rights");
+            p.run(tool, &args);
+            let now = std::fs::metadata(p.files.join("f")).expect("a file");
+            assert_eq!((now.uid(), now.gid(), now.mode() & 0o7777), (12345, 12345, 0o4755), "{tool} {args:?}");
+        }
+    }
+}
+
+/// `ulimit -f` makes a write fail in the middle of a file, as a full disk does.
+#[test]
+fn a_write_that_fails_leaves_the_old_file() {
+    let p = Place::new("full", &["vsed", "vreplace", "vtoml", "vdiff"]);
+    let old = text(30_000);
+    symlink("f", p.files.join("l")).expect("a link");
+    p.write("p", patch(30_000), 0o644);
+    for (tool, args, _) in changes() {
+        for mode in [0o644, 0o664] {
+            p.write("f", &old, mode);
+            let (_, err, status) = p.shell("umask 022; trap '' XFSZ; ulimit -f 200; exec \"$0\" \"$@\"", tool, &args, b"");
+            assert!(err.contains("File too large"), "{tool} {args:?}: {err}");
+            assert_ne!(status, Some(0), "{tool} {args:?}");
+            assert!(p.read("f") == old, "{tool} {args:?}: {} of {} bytes", p.read("f").len(), old.len());
+            assert_eq!((p.mode("f"), p.names()), (mode, vec!["f".into(), "l".into(), "p".into()]), "{tool} {args:?}");
+        }
+    }
+}
+
+/// A script that ends with an error has not made the whole new file.
+#[test]
+fn vsed_puts_nothing_in_place_after_an_error() {
+    let p = Place::new("error", &["vsed"]);
+    let old = "a\nb\nc\nd\n";
+    for script in ["2s//x/", "/b/!{3s//y/};1s/a/A/w /dev/full", "2w /dev/full"] {
+        for option in ["-i", "-i.old", "-si", "--in-place"] {
+            if script.contains("full") && !cfg!(target_os = "linux") {
+                continue;
+            }
+            p.write("f", old, 0o644);
+            p.write("g", old, 0o644);
+            let option = if option == "-si" { vec!["-s", "-i"] } else { vec![option] };
+            let (_, err, status) = p.run("vsed", &[&option[..], &[script, "f", "g"]].concat());
+            assert!(err.starts_with("vsed: ") && status != Some(0), "{script}: {err}");
+            assert_eq!((p.read("f"), p.read("g")), (old.into(), old.into()), "{script} {option:?}: {err}");
+            for name in p.names() {
+                assert!(["f", "g"].contains(&name.as_str()), "{script} {option:?}: {name}");
+            }
+        }
+    }
+    // An end that the script asks for is none: the file ends there, as with GNU sed.
+    for (script, new, status) in [("2q5", "a\nb\n", 5), ("s/b/x/;2q", "a\nx\n", 0), ("2Q7", "a\n", 7)] {
+        p.write("f", old, 0o644);
+        assert_eq!(p.run("vsed", &["-i", script, "f"]), (String::new(), String::new(), Some(status)), "{script}");
+        assert_eq!(p.read("f"), new, "{script}");
+    }
+}
+
+#[test]
+fn vdiff_applies_to_one_file_under_two_names() {
+    let p = Place::new("spellings", &["vdiff"]);
+    let old = (1..=20).map(|i| format!("{i}\n")).collect::<String>();
+    let new = old.replace("2\n3\n", "2\nthree\n").replace("18\n", "eighteen\n");
+    let patch = |a: &str, b: &str| {
+        format!("--- {a}\n+++ {a}\n@@ -2,3 +2,3 @@\n 2\n-3\n+three\n 4\n--- {b}\n+++ {b}\n@@ -17,3 +17,3 @@\n 17\n-18\n+eighteen\n 19\n")
+    };
+    for (a, b) in [("f", "./f"), ("d/f", "d//f"), ("./d/./f", "d/f"), ("f", "f"), ("d/../f", "f")] {
+        p.write("f", &old, 0o644);
+        p.write("d/f", &old, 0o644);
+        let (out, err, status) = p.shell("exec \"$0\" \"$@\"", "vdiff", &["--apply", "--strip", "0"], patch(a, b).as_bytes());
+        let name = if a.contains("d/") && !a.contains("..") { "d/f" } else { "f" };
+        if status == Some(0) {
+            assert_eq!(p.read(name), new, "{a} {b}: {out}{err}");
+        } else {
+            // `..` in a name may be refused, and then nothing changes.
+            assert!(a.contains("..") && p.read(name) == old, "{a} {b}: {err}");
+        }
+    }
+    // Two names of one file, by a link and by another name on the disk.
+    p.write("f", &old, 0o644);
+    symlink("f", p.files.join("l")).expect("a link");
+    let (_, err, status) = p.shell("exec \"$0\" \"$@\"", "vdiff", &["--apply"], patch("f", "l").as_bytes());
+    assert_eq!((status, p.read("f")), (Some(1), old.clone()), "{err}");
+    std::fs::hard_link(p.files.join("f"), p.files.join("h")).expect("a second name");
+    let (_, err, status) = p.shell("exec \"$0\" \"$@\"", "vdiff", &["--apply"], patch("f", "h").as_bytes());
+    assert_eq!((status, p.read("f").contains("three"), p.read("h").contains("eighteen")), (Some(0), true, true), "{err}");
+}
+
+#[test]
+fn vdiff_changes_only_regular_files_of_the_directory() {
+    let p = Place::new("outside", &["vdiff"]);
+    p.write("secret", "1\n", 0o600);
+    p.write("in/f", "1\n", 0o644);
+    p.write("in/dir/x", "1\n", 0o644);
+    let inside = p.files.join("in");
+    symlink("../secret", inside.join("l")).expect("a link");
+    symlink("../made", inside.join("dangling")).expect("a link");
+    symlink("f", inside.join("near")).expect("a link");
+    assert!(Command::new("mkfifo").arg(inside.join("pipe")).status().expect("mkfifo").success());
+    let run = |patch: &str| say(Command::new(p.top.path("vdiff")).arg("--apply"), &[], patch.as_bytes(), &inside);
+    for (name, why) in [
+        ("l", "a link, and a patch would change the file it leads to"),
+        ("dangling", "a link, and a patch would change the file it leads to"),
+        ("near", "a link, and a patch would change the file it leads to"),
+        ("pipe", "not a regular file"),
+        ("dir", "a directory"),
+    ] {
+        for old in ["-1 +1 @@\n-1\n", "-0,0 +1 @@\n"] {
+            // The first part fits, and is not done either.
+            let patch = format!("--- f\n+++ f\n@@ -1 +1 @@\n-1\n+2\n--- {name}\n+++ {name}\n@@ {old}+2\n");
+            let (_, err, status) = run(&patch);
+            let expected = format!("vdiff: line 7 of the patch: {name}: {why}\nvdiff: the patch does not fit; no file was changed\n");
+            assert_eq!((err, status), (expected, Some(1)), "{name}");
+        }
+        // Nor does a patch of git take one away or change its rights.
+        for patch in [
+            format!("diff --git a/{name} b/{name}\ndeleted file mode 100644\nindex e69de29..0000000\n"),
+            format!("diff --git a/{name} b/{name}\nold mode 100644\nnew mode 100755\n"),
+            format!("diff --git a/{name} b/{name}\nnew file mode 100644\nindex 0000000..e69de29\n"),
+        ] {
+            assert_eq!(run(&patch).2, Some(1), "{patch}");
+        }
+    }
+    assert_eq!((p.read("secret"), p.read("in/f")), ("1\n".into(), "1\n".into()));
+    assert!(!p.files.join("made").exists());
+    assert!(inside.join("l").symlink_metadata().expect("the link").is_symlink());
+}
+
+#[test]
+fn vdiff_does_what_a_patch_of_git_says_without_lines() {
+    let p = Place::new("git_patch", &["vdiff"]);
+    let run = |args: &[&str], patch: &str| p.shell("umask 022; exec \"$0\" --apply \"$@\"", "vdiff", args, patch.as_bytes());
+    let patch = "diff --git a/new b/new\nnew file mode 100755\nindex 0000000..e69de29\n\
+                 diff --git a/gone b/gone\ndeleted file mode 100644\nindex e69de29..0000000\n\
+                 diff --git a/tool b/tool\nold mode 100644\nnew mode 100755\n\
+                 diff --git a/both b/both\nold mode 100644\nnew mode 100755\nindex d00491f..0cfbf08\n--- a/both\n+++ b/both\n@@ -1 +1 @@\n-1\n+2\n\
+                 diff --git \"a/n\\nl\" \"b/n\\nl\"\nnew file mode 100644\nindex 0000000..e69de29\n";
+    p.write("gone", "", 0o644);
+    p.write("tool", "1\n", 0o664);
+    p.write("both", "1\n", 0o644);
+    let (_, err, status) = run(&[], patch);
+    assert_eq!((err.as_str(), status), ("", Some(0)));
+    assert_eq!(p.names(), ["both", "n\nl", "new", "tool"]);
+    assert_eq!((p.read("new"), p.read("both"), p.read("tool")), ("".into(), "2\n".into(), "1\n".into()));
+    assert_eq!(["new", "both", "tool", "n\nl"].map(|n| p.mode(n)), [0o755, 0o755, 0o775, 0o644]);
+    // And back.
+    let (_, err, status) = run(&["--reverse"], patch);
+    assert_eq!((err.as_str(), status), ("", Some(0)));
+    assert_eq!(p.names(), ["both", "gone", "tool"]);
+    assert_eq!((p.read("gone"), p.read("both")), ("".into(), "1\n".into()));
+    assert_eq!(["both", "tool", "gone"].map(|n| p.mode(n)), [0o644, 0o664, 0o644]);
+    // What it cannot do is said, and nothing is done.
+    for (patch, why) in [
+        ("diff --git a/tool b/other\nsimilarity index 100%\nrename from tool\nrename to other\n", "another name"),
+        ("diff --git a/s b/s\nnew file mode 120000\nindex 0000000..e69de29\n", "a symbolic link"),
+        ("diff --git a/tool b/tool\nindex 1..2 100644\nBinary files a/tool and b/tool differ\n", "a binary file"),
+        ("diff --git a/tool b/tool\ndeleted file mode 100644\nindex e69de29..0000000\n", ""),
+    ] {
+        let (_, err, status) = run(&[], patch);
+        assert!(err.contains(why) && status == Some(1), "{patch}: {err}");
+    }
+    assert_eq!((p.names(), p.read("tool")), (vec!["both".into(), "gone".into(), "tool".into()], "1\n".into()));
+}
+
+/// Kills a tool before the system call `n` of its first thread: whether it came that far.
+#[cfg(target_os = "linux")]
+fn killed_at(command: &mut Command, n: usize) -> bool {
+    use std::os::unix::process::CommandExt;
+    extern "C" {
+        fn ptrace(request: i64, pid: i64, address: usize, data: usize) -> i64;
+        fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+    }
+    const TRACE_ME: i64 = 0;
+    const KILL: i64 = 8;
+    const SYSTEM_CALL: i64 = 24;
+    // SAFETY: a system call that only marks the new process, between `fork` and `exec`.
+    unsafe {
+        command.pre_exec(|| if ptrace(TRACE_ME, 0, 0, 0) == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) });
+    }
+    // `waitpid` below waits for it: `Child::wait` does not know a process that stopped.
+    #[allow(clippy::zombie_processes)]
+    let child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("start");
+    let pid = child.id() as i32;
+    let mut status = 0;
+    let mut stops = 0;
+    // It stops first at its start, then before and after each call.
+    loop {
+        // SAFETY: `status` is there for the answer, and `pid` is our own child, which nobody else waits for.
+        assert_eq!(unsafe { waitpid(pid, &mut status, 0) }, pid);
+        if status & 0xff != 0x7f {
+            return false;
+        }
+        if stops == 2 * n + 1 {
+            // SAFETY: as above; the process is stopped before a call.
+            unsafe {
+                ptrace(KILL, pid as i64, 0, 0);
+                waitpid(pid, &mut status, 0);
+            }
+            return true;
+        }
+        stops += 1;
+        // SAFETY: as above.
+        assert_eq!(unsafe { ptrace(SYSTEM_CALL, pid as i64, 0, 0) }, 0);
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_kill_at_any_system_call_leaves_a_whole_file() {
+    let p = Place::new("killed", &["vsed", "vreplace", "vtoml", "vdiff"]);
+    let old = text(1000);
+    symlink("f", p.files.join("l")).expect("a link");
+    p.write("p", patch(1000), 0o644);
+    for (tool, args, new) in changes() {
+        let new = new(&old);
+        for mode in [0o664, 0o4755] {
+            let mut seen = [0, 0];
+            for n in 0.. {
+                p.write("f", &old, mode);
+                assert!(n < 1000, "{tool} {args:?} does not end");
+                let far = killed_at(Command::new(p.top.path(tool)).args(&args).current_dir(&p.files), n);
+                let now = p.read("f");
+                assert!(now == old || now == new, "{tool} {args:?} {mode:o}, call {n}: {} bytes", now.len());
+                assert_eq!(p.mode("f"), mode, "{tool} {args:?}, call {n}");
+                assert!(p.files.join("l").symlink_metadata().expect("a link").is_symlink());
+                seen[(now == new) as usize] += 1;
+                for name in p.names() {
+                    if name == "f.old" {
+                        assert!(p.read(&name) == old, "{tool} {args:?}, call {n}: the backup");
+                    }
+                    if !["f", "l", "p"].contains(&name.as_str()) {
+                        std::fs::remove_file(p.files.join(name)).expect("to remove it");
+                    }
+                }
+                if !far {
+                    break;
+                }
+            }
+            assert!(10 < seen[0] && 0 < seen[1], "{tool} {args:?}: {seen:?}");
+        }
+    }
+}
+
+/// Files of a repository that somebody else has made: one that never ends, and one that waits for ever.
+#[test]
+fn vbat_does_not_wait_for_a_hostile_repository() {
+    let p = Place::new("hostile", &["vbat"]);
+    p.write("f", "one\ntwo\n", 0o644);
+    for name in ["index", "HEAD", "commondir", "packed-refs", "refs/heads/main", "objects/info/alternates", ""] {
+        for kind in ["pipe", "endless", "directory"] {
+            let _ = std::fs::remove_dir_all(p.files.join(".git"));
+            let _ = std::fs::remove_file(p.files.join(".git"));
+            p.write(".git/HEAD", "ref: refs/heads/main\n", 0o644);
+            p.write(".git/index", b"DIRC\0\0\0\x02\0\0\0\0", 0o644);
+            p.write(".git/refs/heads/main", "0123456789012345678901234567890123456789\n", 0o644);
+            std::fs::create_dir_all(p.files.join(".git/objects/info")).expect("a directory");
+            let path = if name.is_empty() { p.files.join(".git") } else { p.files.join(".git").join(name) };
+            if name.is_empty() {
+                std::fs::remove_dir_all(p.files.join(".git")).expect("to remove it");
+            } else {
+                let _ = std::fs::remove_file(&path);
+            }
+            match kind {
+                "pipe" => assert!(Command::new("mkfifo").arg(&path).status().expect("mkfifo").success()),
+                "endless" => symlink("/dev/zero", &path).expect("a link"),
+                _ => std::fs::create_dir_all(&path).expect("a directory"),
+            }
+            let mut command = Command::new("sh");
+            // A limit on memory, too: reading without an end must not take the machine.
+            command.args(["-c", "ulimit -v 4000000 2>/dev/null; exec \"$0\" \"$@\""]).arg(p.top.path("vbat"));
+            let mut child = command
+                .args(["--style=changes", "--decorations=always", "--color=never", "f"])
+                .current_dir(&p.files)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("start");
+            let start = std::time::Instant::now();
+            while child.try_wait().expect("a child").is_none() {
+                if Duration::from_secs(30) < start.elapsed() {
+                    let _ = child.kill();
+                    panic!("{name}: {kind}: no end");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let out = child.wait_with_output().expect("the end");
+            assert_eq!(out.status.code(), Some(0), "{name}: {kind}: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(String::from_utf8_lossy(&out.stdout).contains("two"), "{name}: {kind}");
+        }
+    }
+}

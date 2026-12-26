@@ -868,7 +868,8 @@ fn decreases_on_a_proc() {
     // It has no equation.
     let mut f = fn_decl(&kc::proc_("q", vec![p("n", x("i64"))], x("i64"), x("n")));
     f.body = gl("p.unfold");
-    assert!(s.rc.add(&Decl::Fn(f)).is_err());
+    let said = s.rc.add(&Decl::Fn(f)).expect_err("a name that is not there");
+    assert!(said.iter().any(|d| d.code == "E2604"), "{said:?}");
 }
 
 #[test]
