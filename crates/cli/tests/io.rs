@@ -573,7 +573,8 @@ fn paths_without_links() {
     std::fs::create_dir_all(here.join("a/b/c")).expect("directories");
     std::fs::create_dir_all(here.join("x/y")).expect("directories");
     std::fs::write(here.join("a/b/f"), "").expect("a file");
-    let long = format!("{}a/b", "./".repeat(1500));
+    // On macOS a link holds 1023 bytes at most.
+    let long = format!("{}a/b", "./".repeat(if cfg!(target_os = "macos") { 400 } else { 1500 }));
     let absolute = text(&here.join("a/b/../b/c"));
     let links = [
         ("a/up", ".."),
