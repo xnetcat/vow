@@ -1,5 +1,207 @@
 # Changelog
 
+## 0.2.0 (26 December 2026)
+
+### What has to be changed in a program from 0.1.0
+
+- **`regex`**, and nothing tells you: in a class, `&&`, `--` and `~~` put classes together now, as in Rust: `[a-z&&[^aeiou]]`. Before, these
+  were plain characters. `[a&&b]` still compiles and no longer matches `&`: write each character once. Look through your expressions for them.
+- **`regex`**: a `[` in a class for itself is `\[` now.
+- **`sort.vec` and `sort.array`**, and nothing tells you: elements that compare equal come out in another order than before. Neither ever
+  promised one. Where the order matters, use `sort.stable`, which has not changed.
+- A `match` on `http.Step` or `http.Turn` has a new constructor, `left`: the connection has left HTTP, as with a WebSocket, and is closed by
+  then. Add the arm `left => ..` (`E2017`).
+- `site.is_own(q)` is `site.is_own(w, q)`, with the `http.Waiting` that the server gives.
+- `fs.Files` has a new operation, `sync`. A `provide fs.Files { .. }` that lists the operations needs `sync(path) => ..` as well (`E1053`).
+- A package may not be named like a module of the library (`E4011`), and there are many new modules: `api`, `archive`, `arena`, `bench`, `blake3`,
+  `bloom`, `brotli`, `brotli_words`, `cbor`, `cells`, `checksum`, `cli`, `client`, `content`, `cookie`, `cron`, `dates`, `deflate`, `derive`,
+  `disk`, `fft`, `fuzzy`, `gif`, `grammar`, `graph`, `hpack`, `http2`, `image`, `inflate`, `jpeg`, `jsonrpc`, `jwt`, `kv`, `lru`, `lz`, `lz4`,
+  `matrix`, `mcp`, `msgpack`, `multipart`, `order`, `pack`, `peer`, `png`, `postgres`, `process`, `prompt`, `protobuf`, `pty`, `rational`, `redis`,
+  `row`, `rrule`, `snappy`, `soa`, `sql`, `sqlite`, `sse`, `stats`, `stream`, `sums`, `tar`, `term`, `trie`, `tui`, `unicode`, `unitables`, `vt`,
+  `watch`, `websocket`, `xml`, `xz`, `yaml`, `zip`, `zone`, `zones`, `zstd`, `zstd_pack`, `zstd_unpack`. Give the package another name.
+- A program can no longer declare these names itself (`E1003`): `Str.at`, `Str.at_in`, `Str.at_push`, `Str.at_concat`, `Str.at_to_str`,
+  `Str.Answer`, `Str.counted`, `Str.ext`, `Str.clone_is`, `Str.eq_is`, `Str.eq_same`, `Str.eq_true`, `Bytes.at`, `Bytes.at_in`,
+  `Bytes.at_to_bytes`, `i64.ctz_is` and all that begin with `std.mem.`. Give your own function another name, such as `text.at`.
+- A function of your own with the name of one in a module that the program imports is `E1003`. Modules of the library import more modules
+  than in 0.1.0, so this also happens with a module that the program does not name. `fs`, `args`, `env`, `net`, `site`, `tls` and `fake`
+  bring `path`; `http`, `tls`, `site` and `fake_http` bring parts of `crypto/`; `http`, `site` and `fake_http` bring `hpack`, `http2` and
+  `watch`; `gzip` and `site` bring `checksum`, `deflate`, `inflate`, `lz`, `stream` and `simd`; `csv` brings `search` and `simd`; `url`, `encoding`,
+  `float`, `gen` and `math` bring `simd`. With `import "std/fs.vow";` your own `path.join` needs another name.
+- `http.digits` and `semver.compare_words` take a `text.Part` where they took a `Str`. For a whole text write `http.digits(text.whole(s))`
+  (`E2002`).
+- `http.Limits.mk(..)` has one field more, `known`. Write `http.limits() with { body = 5000000 }`, naming the fields that differ from the
+  defaults; that stays right when fields are added.
+- Types that have another shape: `keys.Key` has a new constructor, `ed`, and `gcm.Key` one called `hard`; `site.File.file` has a `tag`,
+  `fake.Disk.disk` has `past`, `fake.Out.out` has `number`, `x509.Extensions.mk` has `staple`, and `tls.Identity.mk` has eight fields.
+  `text.digits` takes the end of the text too: `text.digits(s, i, Str.len(s), m, negative, first)`. Internal parts of `gzip`, `regex` and
+  `http` are gone.
+- `i64.ctz_range` says more than before. A function whose result type is the old statement no longer takes its result as it is: write
+  `{ let h = i64.ctz_range(a); auto }`, which works in both versions.
+- `path.is_local` is false for a name with a `\` or with a disk in front (`C:/a`, `c:a`), on every system.
+- `vow fetch` and `vow add` refuse a package with a file that is called `vow.pkg` in other capitals.
+- Gone from `std/`, because `auto` finds what they proved: `par.empty`, `par.middle_is`, `par.within`, `heap.last_is_first`,
+  `heap.swapped_first`, `sort.str_in`, `sort.when_false`, `sort.when_true`, `text.no_keys`, `diff.edit_is`, `diff.given`, `diff.otherwise`
+  and `diff.then`. Write `auto` where a program named one.
+- Proofs that use the laws of vectors, `heap`, `ordmap` or `sort`:
+  - `vec.swap_is` and `vec.pop_is` say what each element is afterwards, and not that the whole vector is `vec.put(..)` or `vec.prefix(..)`.
+    Use `vec.len_put`, `vec.at_put_same`, `vec.at_put_other` and `vec.swap_value` for a swap, and `vec.len_rest`, `vec.at_rest` and
+    `vec.pop_value` for a pop.
+  - `vec.put` and `vec.prefix` are functions that run now, for elements that may be copied (`T: Type`). For others write
+    `vec.swap(T, v, i, x, lo, hi).rest` for `vec.put(T, v, i, x, lo, hi)`. Instead of `vec.prefix` compare the elements with `vec.ext`.
+  - `vec.set_is` and `vec.exchange_is` have `vec.swap(..).rest` where they had `vec.put(..)`.
+  - `heap.Popped` has the heap that the value came from as a parameter, `heap.Popped(T, le, h, n)`; `heap.replace` gives a `heap.Replaced`.
+  - `ordmap.Index(n)` is `ordmap.Index(K, left, keys, key)`.
+  - `sort.first`, `sort.longer` and `sort.check_from`, parts of `sort.vec`, are gone.
+- A function made by a call that could keep or lose a value or a borrow passed to it is `E2509`. The checkers of 0.1.0 accepted some such
+  programs, which `vow build` then refused (`E3003`).
+- A `.vow-cache` of 0.1.0 is written anew; there is nothing to do. `vow` takes the right of others to write to it away and uses it. A
+  directory that `VOW_CACHE_DIR` names keeps its rights if it has another name: `chmod go-w DIR DIR/*` once, or delete it. A CI job or
+  container that keeps the cache and begins with an empty home needs the key in `VOW_CACHE_KEY`.
+- `vgrep` and `vjq` are in `apps/`, no longer in `examples/tools`.
+
+### The language and its checkers
+
+- Refinement types: `type Month = i64 where 1 <= self && self <= 12`, also over records, owned types and other refinements, and with
+  parameters. A value whose condition `auto` proves goes in as it is, `Month.check(x)` tests one when the program runs, and a `Month` takes
+  the same memory as an `i64`.
+- `for i in 0..n { .. }` and `for x in v { .. }`, with `with sum: i64 = 0` for a value from round to round. `auto` knows the bounds.
+- `x with { field = e }`, `match ref x { .. }` that leaves `x` whole, and `other => ..` as the last arm, a name for the whole value.
+- `==` for `Bool`, `Str` and every type with an `eq`, such as the one of `derive (eq)`. `x in 0..n`, `b in "+-*/"`.
+- Strings over several lines (`"""`) and without escapes (`r"\d+"`).
+- `const` declares a constant: a number, a text, a record, or a table such as `const PRIMES: vec.Table(i64, _) = [2, 3, 5];`. The length of a
+  table is in its type, so `auto` proves the bounds of an index.
+- An argument can have the name of its parameter: `transfer(bank, from = 0, to = 1, amount = 60)`. So can the values of a `continue`.
+- `auto` proves equations of any type and facts about recursive functions, by induction with a lemma in its own body:
+  `fn sum_is(n: i64) -> Eq(i64, 2 * sum(n), n * (n + 1)) where 0 <= n { auto }`. It multiplies equations. What it finds is a proof that both
+  checkers check. When it fails, the message has the case that is left, values for which the goal is false, or a lemma to paste.
+- `match f(x) { .. }` and `match v[i] { .. }` tell `auto` in each arm what the value is, as `match x` does.
+- A `proc` can say that it `ends`, and both checkers prove it. A loop ends when one of its numbers gets smaller or larger in every round, or
+  goes on with a part of a data value; else `ends by MEASURE` says what gets smaller. A server says `forever`: only its loops with that word
+  may go on (`E2702`, `E2703`). A proc that calls C or the host of a page can say neither.
+- A function may return a part of what it borrows, without a copy: `fn longer(ref a: Str, ref b: Str) -> ref Str`, or `-> ref(a) Str`.
+  `let x = v[i]` and `let x = p.name` name a part in the same way, and a loop variable may be one: `loop (ref rest: List = l) -> ..`
+  ([`docs/LANGUAGE.md`](docs/LANGUAGE.md) 7.5).
+- A tail call between the procs of a `rec` group is a jump, so a state machine with one proc for each state can run for ever.
+- The second checker checks ownership too (`E4100` to `E4108`), and reads the statement of each declaration again from its file with a
+  parser of its own (`E4109`, `E4110`).
+- `extern "C" proc` calls a function of a shared library on macOS and Linux, with structs, buffers, handles that are freed once, variadic
+  functions and calls back. Only a package that says `ffi` may do it ([`docs/FFI.md`](docs/FFI.md)). On macOS the system's frameworks can be
+  used with messages of Objective-C.
+- `derive` takes words that a program declares: `derive (cli)` with `import "std/cli.vow";` calls a Vow function that gets the type as data
+  and returns the text of new functions, which is checked like other code ([`docs/DERIVE.md`](docs/DERIVE.md)). Options behind fields,
+  constructors and types: `port: i64 @default(8080)`. `derive (json)` reads `@rename("userId")`, `@omit_empty` and `@default(5)`.
+- A recursion with a bound, by its `decreases` measures, does not overflow the stack of a native program: each thread gets as much as its
+  calls can need. A program that calls C keeps the usual stack for `main`.
+- Calls may leave out the element type of a map: `map.len(m)`, `let m: map.Map(i64) = map.new();`.
+- `break(x)` may consume an owned `x` from outside the loop, and `a && { .. }` an owned value in its second part. `put(v, i, f(v[i]))` is
+  accepted.
+- Fixed: after the names of two fields were swapped, the cache kept a proof about the old field, and `vow run` read it.
+- Fixed: in the signature of a function `ring.len`, a path `ring.len` that reads the field `len` of its parameter `ring` was `E2004`.
+- Fixed: a field with the name of a constructor of its type, as in `type Box { box(n: i64, left: Way) }` with `type Way { left, right }`, was
+  `E2083` in code that only read the field.
+
+### The compiler and the tools
+
+- `vow check`, `build` and `run` after no change say and write again what the last run did, without checking or building. After a change,
+  only what depends on it is checked. The cache counts
+  only if it was written with your own key, and stays below 512 MiB ([`docs/TRUST.md`](docs/TRUST.md)).
+- `vow check --watch` and `vow test --watch`. `vow test` says why a test ran again, and takes `--exact`. The tests of a file share one
+  executable.
+- `vow bench` and `bench "name" { .. }` blocks, with `--save` and `--against` to compare with an earlier version.
+- `vow lint`, with `--fix`. `vow doc` writes the documentation of a package or of the library, and runs the examples in comments.
+- `vow profile` says where a program spends its time, or with `--heap` what allocates (Linux on x86-64).
+- `vow check` prints the statement of each `export`ed function; with `--json` they are in `exports`.
+- `vow check --stack` says how much stack each thread needs, and with `--most` makes more an error (`E2700`, `E2701`). `vow check --ends`
+  lists which procs end and what is in the way in the others.
+- `vow run` and `vow check` take the address of a program of one file at `https://`, with `#sha256=`.
+- `vow update` puts the newest release in the place of the `vow` that runs. `vow completions bash`, `zsh` and `fish`.
+- `vow mcp` gives an agent `check`, `query`, `expand`, `guide` and `test` as tools.
+- `vow guide vec` prints the functions of a module with their types, `vow guide vec.push` one of them, and `vow guide instead` what to write
+  in Vow for what people write by habit. Messages name the repair in more cases.
+- `vow new NAME --cli`, `--lib`, `--server` and `--page`. Each checks, passes its tests and runs at once.
+- `windows-x86_64` is a native target, and `vow` runs on Windows. `vow build --target windows-x86_64` makes a program for Windows 10
+  (version 1809) and later on every machine. A program for Windows cannot call C (`E4070`), lock files, and so not use `std/sqlite.vow` or
+  `std/kv.vow` (`E3900`), start other programs or run a terminal interface yet ([the list](docs/internals/windows.md#what-is-missing)).
+  `vow` keeps no `.vow-cache` there without `VOW_CACHE_KEY`.
+- `vow check --waits` lists where threads wait without an order of locks, and where one waits while it may have a lock.
+- `macos-x86_64` is a native target: `build`, `run` and `test` work on Macs with an Intel processor
+  ([limits](docs/internals/macos-x86.md)).
+- `vow build --emit obj|lib|shared` makes an object file or a library of the `export`s, with a header for C, for Linux and macOS on ARM64.
+  An `export` can have a `where`, which is tested when the host calls it.
+- `vow build --window` and `vow run --window` give a page of `std/ui/` a window of its own on macOS and Linux, without a browser. A package
+  with `allow` needs the kind `window` for it ([what works where](docs/UI.md#windows)).
+- WebAssembly: `--small` for small modules, `--target wasi` for hosts of WASI preview 1, `--target component` for a component with its
+  `.wit` file, `--stoppable` and a time limit for pages that never come back, sockets in Node, Bun and Deno, and types for TypeScript.
+- `vow build --cpu native|avx2` leaves out the code for x86-64 processors without AVX2. `--symbols` names functions for `perf` and `gdb`.
+- `vow effects` and `allow` know the kinds `programs` and `window`.
+- The language server knows what a `derive` made, shows what `vow lint` finds, and has inlay hints and buttons that run a test, a benchmark
+  or `main`.
+- `vow test --schedules` draws the order of threads that fails, a column for each thread.
+- Programs with threads: numbers go through a channel faster, and threads do not wait for each other to allocate and free blocks of up to
+  256 KiB. Programs for Linux and macOS give memory back to the system while they run. A heap on Linux no longer waits for pages of 2 MB
+  when the system has none.
+- Faster code: sums and counts in loops on ARM64, four numbers at a time in straight-line code on x86-64 with AVX2, loops that write and then
+  test as vector loops, and large numbers, which take about half the cycles for products and divisions
+  ([`docs/internals/speed.md`](docs/internals/speed.md)).
+- Fixed: `vow test` said that a program is stuck when its running thread only slept while calls of a `par let` waited to begin.
+
+### The standard library
+
+- Values that name each other: `std/arena.vow` owns lists in two directions, graphs and trees with a way up. The name of a value that was
+  taken out finds nothing.
+- Locks without deadlock: `std/order.vow` has locks with levels. A thread that has one may only take one of a higher level, or the program
+  does not compile.
+- Without copies: `vec.Part` and `text.Part` are slices with bounds that are proved once, and `map.at`, `intmap.at` and `ordmap.at` give the
+  value at a key.
+- `std/row.vow`: `derive (row)` makes the columns of a table from a type, and reads and writes its rows for `std/sql.vow`.
+- Command lines: `std/cli.vow` makes a type the command line of a program, with `--help` and completions. `std/api.vow` makes a type an HTTP
+  API: `derive (api)` writes the router, a client, the requests of a page and an OpenAPI 3.1 description.
+- The network: WebSocket, HTTP/2 and the Model Context Protocol (`std/websocket.vow`, `std/mcp.vow`, `derive (schema)`). HTTP/1.1 with
+  bodies in pieces, ranges, compression, forms with files, cookies and events (`std/sse.vow`), and `std/client.vow`, which keeps connections
+  and follows redirections. `http.serve` waits for slow and silent connections with one thread. TLS 1.3 resumes sessions and has client
+  certificates, ML-KEM and Ed25519; `std/crypto` has Ed25519, SHA-3 and ML-KEM.
+- Databases: SQLite files written and read in Vow (`std/sqlite.vow`, without triggers and window functions), PostgreSQL (`std/postgres.vow`),
+  Redis (`std/redis.vow`), one interface for SQL (`std/sql.vow`) and a store of keys that survives a crash (`std/kv.vow`).
+- Programs and terminals: `std/process.vow` starts programs, `std/term.vow`, `std/prompt.vow` and `std/pty.vow`, and `std/tui.vow`, which
+  shows the interfaces of `std/ui/` in a terminal ([`docs/TERMINAL.md`](docs/TERMINAL.md)).
+- Interfaces: `std/ui/` has controls for pages, with keys, names for screen readers and tests without a browser (`std/ui/stage.vow`), and
+  `std/ui/picture.vow` draws one as a picture ([`docs/UI.md`](docs/UI.md)).
+- Compression and archives: streams for `gzip`, `std/zstd.vow`, `std/lz4.vow`, `std/snappy.vow`, `std/brotli.vow` (unpacks only),
+  `std/xz.vow` (unpacks only), `std/tar.vow`, `std/zip.vow`, `std/checksum.vow`, `std/blake3.vow`. The words of brotli are under the MIT
+  licence (`std/LICENSE-brotli`), which goes with programs that import the module.
+- Pictures: `std/image.vow`, `std/png.vow`, `std/jpeg.vow`, `std/gif.vow` (reads only).
+- Time and text: time zones (`std/zone.vow`), formats of dates (`std/dates.vow`), `std/cron.vow`, `std/rrule.vow`, `std/unicode.vow`,
+  `std/yaml.vow`, `std/msgpack.vow`, `std/cbor.vow`, `std/protobuf.vow`, `std/xml.vow`, `std/jwt.vow`, `std/jsonrpc.vow`, `std/grammar.vow`.
+  `std/semver.vow` reads ranges, `std/decimal.vow` exponents.
+- Numbers and data: `std/rational.vow`, `std/matrix.vow`, `std/stats.vow`, `std/fft.vow`, `std/graph.vow`, `std/lru.vow`, `std/trie.vow`,
+  `std/bloom.vow`, `std/fuzzy.vow`, `std/sums.vow` (floats added in one order on every target), and `std/soa.vow`, where `derive (soa)` makes
+  a container with one array for each field.
+- `std/laws/` proves more about maps, sorting, big integers and vector instructions. The library rests on 38 axioms where 0.1.0 had 69, and
+  13 of the 38 are about vector instructions ([`docs/TRUST.md`](docs/TRUST.md)).
+- Fixed: `net.parse_v4` took `-0` for a number, so `1.2.3.-0` was an address, and so did what reads an address with it, such as
+  `net.parse_v6`.
+- `regex` has classes in classes, `\b{start}` and `\b{end}`, `[[:alpha:]]`, `regex.each_after` and `regex.each_groups`. `sort.by_key` sorts
+  by a number. `fs.current_dir`, `fs.read_link`, `fs.real_path`, `fs.set_mode`, `fs.set_owner`, `fs.resize`, `fs.lock` and `fs.find_lock`.
+- `io.read`, `io.write`, `io.write_all`, `net.connect`, `net.send_to`, `fs.open_with`, `fs.sync`, `time.sleep_until` and `random.fill` try an
+  operation that a signal interrupted a million times in a row, and then give the error `io.interrupted()`. They tried without an end.
+- `fake.survives` (`std/fake.vow`) tests that a save survives a disk that fails at each of its operations in turn.
+- Faster: base64, hexadecimal digits, UTF-8, CSV, regular expressions, numbers in texts and in JSON, and sorting.
+
+### Around it
+
+- **Seventeen command line tools written in Vow** in `apps/`: `vawk`, `vbat`, `vdiff`, `vdu`,
+  `vfd`, `vgrep`, `vhash`, `vjq`, `vloc`, `vmd`, `vproto`, `vps`, `vreplace`, `vsed`, `vsort`, `vtoml`, `vwc`. A release has an archive with all of them, and
+  `install.sh --tools` installs them, on Windows
+  `install.ps1` with `$env:VOW_TOOLS = 1` ([`apps/README.md`](apps/README.md)). Most print what the program that they are like prints. `vps`
+  shows the processes of a Linux machine, and `vproto` writes Vow for the messages of `.proto` files.
+- On 30 MB of records jq takes 4.3 to 33 times as long as `vjq` ([measured](apps/vjq/README.md)).
+- Documents: [`docs/COOKBOOK.md`](docs/COOKBOOK.md) with tasks as complete programs that the tests run, [`docs/TRUST.md`](docs/TRUST.md) on what has to be
+  right for a proof to mean something, and shorter documents than in 0.1.0.
+- The site has a new start page, a search, programs that can be changed and run in their place, and a playground with more examples.
+- `agents.txt` on the site leads an agent from nothing to a program that runs. `bench/agents` measures the texts for agents.
+- Release archives for Macs with an Intel processor and for Windows on x86-64 (`vow-x86_64-pc-windows-msvc.tar.gz`), which
+  `irm https://raw.githubusercontent.com/xnetcat/vow/main/install.ps1 | iex` installs.
+
 ## 0.1.0 (25 December 2026)
 
 The first published version.
