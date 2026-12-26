@@ -188,6 +188,9 @@ proc test.a_few_keys() -> Bool { compare(40, 6000, 1, 1) }
 
 proc test.two_levels() -> Bool { compare(400, 20000, 7, 2) }
 
+// Half of the keys are there at a time: as many as one node holds, which has 63 places.
+proc test.around_a_full_node() -> Bool { compare(128, 20000, 1, 4) }
+
 proc test.three_levels() -> Bool { compare(9000, 120000, 1501, 3) }
 
 proc test.keys_in_order_and_backwards() -> Bool {
