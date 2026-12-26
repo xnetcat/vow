@@ -27,9 +27,13 @@ type disk.File : Own {
 // The open file `who` has a lock on the bytes `from..to` of the file number `file`.
 type disk.Held { held(who: i64, file: i64, write: Bool, from: i64, to: i64) }
 
-// `left`: how many changes the power lasts for, or -1. `count`: how many there were. `users`: how many files were opened.
+// `left`: how many changes the power lasts for, or -1. `count`: how many there were. `users`: how many files were opened, and `since`: how many
+// when the computer started the last time. A file that was open before is not open any more.
 type disk.State : Own {
-  state(files: vec.Vec(disk.File), locks: vec.Vec(disk.Held), users: i64, left: i64, count: i64),
+  state(
+    files: vec.Vec(disk.File), locks: vec.Vec(disk.Held), users: i64, left: i64, count: i64,
+    since: i64
+  ),
 }
 
 type disk.World : Own { world(s: shared.Cell(disk.State)) }
@@ -43,13 +47,13 @@ fn disk.free_file(f: disk.File) -> Unit {
 }
 
 proc disk.free_state(s: disk.State) {
-  let state(files, locks, users, left, count) = s;
+  let state(files, locks, users, left, count, since) = s;
   vec.free_all(files, disk.free_file);
   vec.drop(locks)
 }
 
 proc disk.world() -> disk.World {
-  disk.World.world(shared.new(disk.State.state(vec.new(), vec.new(), 0, -1, 0)))
+  disk.World.world(shared.new(disk.State.state(vec.new(), vec.new(), 0, -1, 0, 0)))
 }
 
 proc disk.world_drop(w: disk.World) {
@@ -156,7 +160,7 @@ type disk.Rest : Own { rest(files: vec.Vec(disk.File), r: random.Rng) }
 // The files of a computer that starts again. The same `seed` gives the same ones. Whoever had a file open gets errors: open it again.
 proc disk.crash(ref w: disk.World, seed: i64) {
   shared.use(w.s, seed, proc(s, seed) => {
-    let state(files, locks, users, left, count) = s;
+    let state(files, locks, users, left, count, since) = s;
     vec.drop(locks);
     // From the last to the first: a name leads to the file that got it last.
     let rest(kept, _) = loop (
@@ -191,7 +195,7 @@ proc disk.crash(ref w: disk.World, seed: i64) {
         break(disk.Rest.rest(kept, r))
       }
     };
-    shared.Did.did(disk.State.state(kept, vec.new(), users, -1, count), Unit.unit)
+    shared.Did.did(disk.State.state(kept, vec.new(), users, -1, count, users), Unit.unit)
   })
 }
 
@@ -206,7 +210,7 @@ proc disk.content(ref w: disk.World, ref name: Str) -> Str {
 // Makes `bytes` the content of the file `name`, synced: to try damaged files.
 proc disk.set_content(ref w: disk.World, ref name: Str, bytes: Str) {
   shared.use(w.s, bytes, proc(s, bytes) => {
-    let state(files, locks, users, left, count) = s;
+    let state(files, locks, users, left, count, since) = s;
     let i = disk.find(files, name, 0);
     let f = disk.File.file(Str.clone(name), Str.clone(bytes), bytes, vec.new(), true, true);
     let files = if i in 0..vec.len(files) {
@@ -216,7 +220,7 @@ proc disk.set_content(ref w: disk.World, ref name: Str, bytes: Str) {
     } else {
       vec.push(files, f)
     };
-    shared.Did.did(disk.State.state(files, locks, users, left, count), Unit.unit)
+    shared.Did.did(disk.State.state(files, locks, users, left, count, since), Unit.unit)
   })
 }
 
@@ -229,8 +233,36 @@ type disk.Where : Own { system, memory(s: shared.Cell(disk.State)) }
 // The files whose names begin with `base`. `slots` are the ones that are open, by their numbers.
 type disk.Disk : Own { disk(base: Str, place: disk.Where, slots: vec.Vec(disk.Slot)) }
 
+// Where the last part of a path begins.
+fn disk.last_part(ref path: Str, i: i64) -> i64 where i <= Str.len(path) decreases i {
+  if 0 < i { if path[i - 1] == '/' { i } else { disk.last_part(path, i - 1) } } else { 0 }
+}
+
+// Where `path` leads when its last part is a symbolic link, also when nothing is there yet. The other files of a database are beside
+// the file itself: somebody who opens it by its other name has to find them.
+proc disk.resolved(ref path: Str) -> Str {
+  // Linux follows no more than 40 links. After that the file cannot be opened by either name.
+  loop (path: Str = Str.clone(path), left: i64 = 40) -> Str {
+    match fs.read_link(path) {
+      error(code) => break(path),
+      ok(to) => if left == 0 {
+        Str.drop(to);
+        break(path)
+      } else if text.starts_with(to, "/") {
+        Str.drop(path);
+        continue(to, left - 1)
+      } else {
+        let dir = text.truncate(path, disk.last_part(path, Str.len(path)));
+        let next = Str.concat(dir, to);
+        Str.drop(to);
+        continue(next, left - 1)
+      },
+    }
+  }
+}
+
 proc disk.real(ref base: Str) -> disk.Disk {
-  disk.Disk.disk(Str.clone(base), disk.Where.system, vec.new())
+  disk.Disk.disk(disk.resolved(base), disk.Where.system, vec.new())
 }
 
 // The same files for everybody who asks the same world, as if each were a program of its own.
@@ -247,12 +279,12 @@ proc disk.close_slot(ref place: disk.Where, s: disk.Slot) {
     fake(file, who) => match place {
       system => Unit.unit,
       memory(s) => shared.use(s, who, proc(s, who) => {
-        let state(files, locks, users, left, count) = s;
+        let state(files, locks, users, left, count, since) = s;
         let kept = vec.fold(
           locks, vec.new(disk.Held), fn(v, h) => if h.who == who { v } else { vec.push(v, h) }
         );
         vec.drop(locks);
-        shared.Did.did(disk.State.state(files, kept, users, left, count), Unit.unit)
+        shared.Did.did(disk.State.state(files, kept, users, left, count, since), Unit.unit)
       }),
     },
   }
@@ -276,24 +308,26 @@ fn disk.off() -> i64 { io.failed() }
 
 proc disk.open_fake(ref s: shared.Cell(disk.State), name: Str, create: Bool) -> disk.Slot {
   shared.use(s, name, proc(s, name) => {
-    let state(files, locks, users, left, count) = s;
+    let state(files, locks, users, left, count, since) = s;
     let i = disk.find(files, name, 0);
     if 0 <= i {
       Str.drop(name);
       shared.Did.did(
-        disk.State.state(files, locks, users + 1, left, count), disk.Slot.fake(i, users)
+        disk.State.state(files, locks, users + 1, left, count, since), disk.Slot.fake(i, users)
       )
     } else if create && left != 0 {
       let n = vec.len(files);
       let files = vec.push(files, disk.File.file(name, "", "", vec.new(), true, false));
       let left = if 0 < left { left - 1 } else { left };
       shared.Did.did(
-        disk.State.state(files, locks, users + 1, left, count + 1), disk.Slot.fake(n, users)
+        disk.State.state(files, locks, users + 1, left, count + 1, since), disk.Slot.fake(n, users)
       )
     } else {
       Str.drop(name);
       let e = if left == 0 { disk.off() } else { io.not_found() };
-      shared.Did.did(disk.State.state(files, locks, users, left, count), disk.Slot.fake(-e, 0))
+      shared.Did.did(
+        disk.State.state(files, locks, users, left, count, since), disk.Slot.fake(-e, 0)
+      )
     }
   })
 }
@@ -324,8 +358,13 @@ proc disk.open(d: disk.Disk, ref name: Str, create: Bool) -> disk.Opened {
   let path = Str.concat(Str.clone(base), name);
   let r = match ref place {
     system => {
+      // A file beside the first one is for the same people.
+      let mode = match fs.metadata(base) {
+        ok(kind, size, mode, modified) => i64.and(mode, 511),
+        error(code) => 420,
+      };
       // O_RDWR, and O_CREAT.
-      let r = match fs.open_with(path, if create { 66 } else { 2 }, 420) {
+      let r = match fs.open_with(path, if create { 66 } else { 2 }, mode) {
         ok(h) => io.Open.ok(h),
         error(code) => if code == io.denied() || code == 30 {
           fs.open(path)
@@ -397,7 +436,7 @@ proc disk.read(ref d: disk.Disk, file: i64, at: i64, n: i64) -> io.Text {
         memory(s) => shared.read(s, Unit.unit, proc(ref s, u) => {
           if s.left == 0 {
             io.Text.error(disk.off())
-          } else if i in 0..vec.len(s.files) {
+          } else if i in 0..vec.len(s.files) && s.since <= who {
             io.Text.ok(text.slice(s.files[i].now, at, at + n))
           } else {
             io.Text.error(io.bad_handle())
@@ -420,7 +459,7 @@ proc disk.size(ref d: disk.Disk, file: i64) -> io.Value {
         memory(s) => shared.read(s, Unit.unit, proc(ref s, u) => {
           if s.left == 0 {
             io.Value.error(disk.off())
-          } else if i in 0..vec.len(s.files) {
+          } else if i in 0..vec.len(s.files) && s.since <= who {
             io.Value.ok(Str.len(s.files[i].now))
           } else {
             io.Value.error(io.bad_handle())
@@ -436,13 +475,15 @@ proc disk.size(ref d: disk.Disk, file: i64) -> io.Value {
 type disk.Act : Own { change(c: disk.Change), sync } derive (free)
 
 // Changes a file in memory, or fails when there is no power.
-proc disk.act(ref s: shared.Cell(disk.State), i: i64, a: disk.Act) -> io.Done {
+proc disk.act(ref s: shared.Cell(disk.State), i: i64, who: i64, a: disk.Act) -> io.Done {
   shared.use(s, a, proc(s, a) => {
-    let state(files, locks, users, left, count) = s;
+    let state(files, locks, users, left, count, since) = s;
     if left == 0 {
       disk.Act.free(a);
-      shared.Did.did(disk.State.state(files, locks, users, left, count), io.Done.error(disk.off()))
-    } else if i in 0..vec.len(files) {
+      shared.Did.did(
+        disk.State.state(files, locks, users, left, count, since), io.Done.error(disk.off())
+      )
+    } else if i in 0..vec.len(files) && since <= who {
       let n = vec.len(files);
       let blank = disk.File.file("", "", "", vec.new(), false, false);
       if i in 0..n {
@@ -469,18 +510,18 @@ proc disk.act(ref s: shared.Cell(disk.State), i: i64, a: disk.Act) -> io.Done {
         };
         let files = vec.truncate(files, last, disk.free_file);
         let left = if 0 < left { left - 1 } else { left };
-        shared.Did.did(disk.State.state(files, locks, users, left, count + 1), io.Done.ok)
+        shared.Did.did(disk.State.state(files, locks, users, left, count + 1, since), io.Done.ok)
       } else {
         disk.free_file(blank);
         disk.Act.free(a);
         shared.Did.did(
-          disk.State.state(files, locks, users, left, count), io.Done.error(io.bad_handle())
+          disk.State.state(files, locks, users, left, count, since), io.Done.error(io.bad_handle())
         )
       }
     } else {
       disk.Act.free(a);
       shared.Did.did(
-        disk.State.state(files, locks, users, left, count), io.Done.error(io.bad_handle())
+        disk.State.state(files, locks, users, left, count, since), io.Done.error(io.bad_handle())
       )
     }
   })
@@ -497,7 +538,7 @@ proc disk.write(ref d: disk.Disk, file: i64, at: i64, ref bytes: Str) -> io.Done
       },
       fake(i, who) => match d.place {
         system => io.Done.error(io.bad_handle()),
-        memory(s) => disk.act(s, i, disk.Act.change(disk.Change.write(at, Str.clone(bytes)))),
+        memory(s) => disk.act(s, i, who, disk.Act.change(disk.Change.write(at, Str.clone(bytes)))),
       },
     }
   } else {
@@ -513,7 +554,7 @@ proc disk.resize(ref d: disk.Disk, file: i64, size: i64) -> io.Done {
       real(h) => fs.resize(h, size),
       fake(i, who) => match d.place {
         system => io.Done.error(io.bad_handle()),
-        memory(s) => disk.act(s, i, disk.Act.change(disk.Change.resize(size))),
+        memory(s) => disk.act(s, i, who, disk.Act.change(disk.Change.resize(size))),
       },
     }
   } else {
@@ -529,7 +570,7 @@ proc disk.sync(ref d: disk.Disk, file: i64) -> io.Done {
       real(h) => fs.sync(h),
       fake(i, who) => match d.place {
         system => io.Done.error(io.bad_handle()),
-        memory(s) => disk.act(s, i, disk.Act.sync),
+        memory(s) => disk.act(s, i, who, disk.Act.sync),
       },
     }
   } else {
@@ -538,11 +579,6 @@ proc disk.sync(ref d: disk.Disk, file: i64) -> io.Done {
 }
 
 // ----- Names -----
-
-// Where the last part of a path begins.
-fn disk.last_part(ref path: Str, i: i64) -> i64 where i <= Str.len(path) decreases i {
-  if 0 < i { if path[i - 1] == '/' { i } else { disk.last_part(path, i - 1) } } else { 0 }
-}
 
 // Waits until the files that were made or removed are so for good. For that the directory is opened: one that may be written and
 // not read is an error. A file system that has no such operation says so, and that counts as done: nobody can do more there.
@@ -571,10 +607,10 @@ proc disk.sync_names(ref d: disk.Disk) -> io.Done {
       r
     },
     memory(s) => shared.use(s, Unit.unit, proc(s, u) => {
-      let state(files, locks, users, left, count) = s;
+      let state(files, locks, users, left, count, since) = s;
       if left == 0 {
         shared.Did.did(
-          disk.State.state(files, locks, users, left, count), io.Done.error(disk.off())
+          disk.State.state(files, locks, users, left, count, since), io.Done.error(disk.off())
         )
       } else {
         let files = loop (i: i64 = 0, files: vec.Vec(disk.File) = files) -> vec.Vec(disk.File)
@@ -587,7 +623,7 @@ proc disk.sync_names(ref d: disk.Disk) -> io.Done {
           }
         };
         let left = if 0 < left { left - 1 } else { left };
-        shared.Did.did(disk.State.state(files, locks, users, left, count + 1), io.Done.ok)
+        shared.Did.did(disk.State.state(files, locks, users, left, count + 1, since), io.Done.ok)
       }
     }),
   }
@@ -599,19 +635,19 @@ proc disk.remove(ref d: disk.Disk, ref name: Str) -> io.Done {
   let r = match d.place {
     system => fs.remove(path),
     memory(s) => shared.use(s, Unit.unit, proc(s, u) => {
-      let state(files, locks, users, left, count) = s;
+      let state(files, locks, users, left, count, since) = s;
       let i = disk.find(files, path, 0);
       if left == 0 {
         shared.Did.did(
-          disk.State.state(files, locks, users, left, count), io.Done.error(disk.off())
+          disk.State.state(files, locks, users, left, count, since), io.Done.error(disk.off())
         )
       } else if i in 0..vec.len(files) {
         let sized(files) = vec.update(files, i, fn(f) => f with { here = false });
         let left = if 0 < left { left - 1 } else { left };
-        shared.Did.did(disk.State.state(files, locks, users, left, count + 1), io.Done.ok)
+        shared.Did.did(disk.State.state(files, locks, users, left, count + 1, since), io.Done.ok)
       } else {
         shared.Did.did(
-          disk.State.state(files, locks, users, left, count), io.Done.error(io.not_found())
+          disk.State.state(files, locks, users, left, count, since), io.Done.error(io.not_found())
         )
       }
     }),
@@ -630,19 +666,57 @@ proc disk.exists(ref d: disk.Disk, ref name: Str) -> Bool {
   r
 }
 
+// Whether there is a file `path`, which is a whole name here and need not begin with that of the disk: 1 or 0.
+proc disk.is_there(ref d: disk.Disk, ref path: Str) -> io.Value {
+  match d.place {
+    system => match fs.metadata(path) {
+      ok(kind, size, mode, modified) => io.Value.ok(1),
+      // A directory that is a file by now is `ENOTDIR`.
+      error(code) => if code == io.not_found() || code == 20 {
+        io.Value.ok(0)
+      } else {
+        io.Value.error(code)
+      },
+    },
+    memory(s) => shared.read(
+      s, Unit.unit,
+      proc(ref s, u) => if disk.named(s.files, path, 0) { io.Value.ok(1) } else { io.Value.ok(0) }
+    ),
+  }
+}
+
 // ----- Locks -----
 
 fn disk.excludes(h: disk.Held, who: i64, file: i64, write: Bool, from: i64, to: i64) -> Bool {
-  h.file == file && h.who != who && h.from < to && from < h.to && (write || h.write)
+  h.file == file && h.who != who && h.from <= to && from <= h.to && (write || h.write)
 }
 
-// `v` without the bytes `from..to` of what `who` has of this file.
+// The first and the last byte of a range of locks, as the system has them: `count` 0 is everything from `first` on, and one
+// below 0 the bytes before `first`.
+type disk.Range { range(from: i64, to: i64), wrong(code: i64) }
+
+fn disk.range(first: i64, count: i64) -> disk.Range {
+  if first < 0 || count < 0 && first < -count || count == -9223372036854775808 {
+    disk.Range.wrong(io.invalid())
+  } else if count == 0 {
+    disk.Range.range(first, 9223372036854775807)
+  } else if count < 0 {
+    disk.Range.range(first + count, first - 1)
+  } else if 9223372036854775807 - first < count - 1 {
+    // `EOVERFLOW`
+    disk.Range.wrong(75)
+  } else {
+    disk.Range.range(first, first + (count - 1))
+  }
+}
+
+// `v` without the bytes from `from` to `to` of what `who` has of this file.
 fn disk.unlocked(
   v: vec.Vec(disk.Held), h: disk.Held, who: i64, file: i64, from: i64, to: i64
 ) -> vec.Vec(disk.Held) {
   if h.file == file && h.who == who {
-    let v = if h.from < from { vec.push(v, h with { to = std.min(h.to, from) }) } else { v };
-    if to < h.to { vec.push(v, h with { from = std.max(h.from, to) }) } else { v }
+    let v = if h.from < from { vec.push(v, h with { to = std.min(h.to, from - 1) }) } else { v };
+    if to < h.to { vec.push(v, h with { from = std.max(h.from, to + 1) }) } else { v }
   } else {
     vec.push(v, h)
   }
@@ -656,38 +730,42 @@ proc disk.lock(ref d: disk.Disk, file: i64, kind: fs.Lock, first: i64, count: i6
       real(h) => fs.lock(h, kind, first, count),
       fake(i, who) => match d.place {
         system => io.Done.error(io.bad_handle()),
-        memory(s) => shared.use(s, Unit.unit, proc(s, u) => {
-          let to = first + count;
-          let write = match kind {
-            write => true,
-            _ => false,
-          };
-          let none = match kind {
-            none => true,
-            _ => false,
-          };
-          let busy = !none
-            && vec.fold(
-              s.locks, false, fn(b, h) => b || disk.excludes(h, who, i, write, first, to)
-            );
-          if s.left == 0 {
-            shared.Did.did(s, io.Done.error(disk.off()))
-          } else if busy {
-            shared.Did.did(s, io.Done.error(io.timed_out()))
-          } else {
-            let state(files, locks, users, left, n) = s;
-            let new = vec.fold(
-              locks, vec.new(disk.Held), fn(v, h) => disk.unlocked(v, h, who, i, first, to)
-            );
-            vec.drop(locks);
-            let new = if none {
-              new
-            } else {
-              vec.push(new, disk.Held.held(who, i, write, first, to))
+        memory(s) => match disk.range(first, count) {
+          wrong(code) => io.Done.error(code),
+          range(from, to) => shared.use(s, Unit.unit, proc(s, u) => {
+            let write = match kind {
+              write => true,
+              _ => false,
             };
-            shared.Did.did(disk.State.state(files, new, users, left, n), io.Done.ok)
-          }
-        }),
+            let none = match kind {
+              none => true,
+              _ => false,
+            };
+            let busy = !none
+              && vec.fold(
+                s.locks, false, fn(b, h) => b || disk.excludes(h, who, i, write, from, to)
+              );
+            if s.left == 0 {
+              shared.Did.did(s, io.Done.error(disk.off()))
+            } else if who < s.since {
+              shared.Did.did(s, io.Done.error(io.bad_handle()))
+            } else if busy {
+              shared.Did.did(s, io.Done.error(io.timed_out()))
+            } else {
+              let state(files, locks, users, left, n, since) = s;
+              let new = vec.fold(
+                locks, vec.new(disk.Held), fn(v, h) => disk.unlocked(v, h, who, i, from, to)
+              );
+              vec.drop(locks);
+              let new = if none {
+                new
+              } else {
+                vec.push(new, disk.Held.held(who, i, write, from, to))
+              };
+              shared.Did.did(disk.State.state(files, new, users, left, n, since), io.Done.ok)
+            }
+          }),
+        },
       },
     }
   } else {
@@ -703,12 +781,21 @@ proc disk.locked(ref d: disk.Disk, file: i64, first: i64, count: i64) -> io.Valu
       real(h) => fs.find_lock(h, fs.Lock.write, first, count),
       fake(i, who) => match d.place {
         system => io.Value.error(io.bad_handle()),
-        memory(s) => shared.read(s, Unit.unit, proc(ref s, u) => {
-          let b = vec.fold(
-            s.locks, false, fn(b, h) => b || disk.excludes(h, who, i, true, first, first + count)
-          );
-          if s.left == 0 { io.Value.error(disk.off()) } else { io.Value.ok(if b { 1 } else { 0 }) }
-        }),
+        memory(s) => match disk.range(first, count) {
+          wrong(code) => io.Value.error(code),
+          range(from, to) => shared.read(s, Unit.unit, proc(ref s, u) => {
+            let b = vec.fold(
+              s.locks, false, fn(b, h) => b || disk.excludes(h, who, i, true, from, to)
+            );
+            if s.left == 0 {
+              io.Value.error(disk.off())
+            } else if who < s.since {
+              io.Value.error(io.bad_handle())
+            } else {
+              io.Value.ok(if b { 1 } else { 0 })
+            }
+          }),
+        },
       },
     }
   } else {

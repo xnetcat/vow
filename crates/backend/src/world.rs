@@ -122,6 +122,7 @@ enum Kind {
 struct Lock {
     file: usize,
     open: usize,
+    /// The first byte and the last one, as the byte after the last one need not be a number.
     from: i64,
     to: i64,
     write: bool,
@@ -129,7 +130,7 @@ struct Lock {
 
 impl Lock {
     fn meets(&self, file: usize, from: i64, to: i64) -> bool {
-        self.file == file && self.from < to && from < self.to
+        self.file == file && self.from <= to && from <= self.to
     }
 }
 
@@ -457,7 +458,7 @@ impl World {
                 match found {
                     None => b[..2].copy_from_slice(&2u16.to_le_bytes()),
                     Some(l) => {
-                        let len = if l.to == i64::MAX { 0 } else { l.to - l.from };
+                        let len = if l.to == i64::MAX { 0 } else { l.to - l.from + 1 };
                         b[..4].copy_from_slice(&u32::from(l.write).to_le_bytes());
                         b[8..16].copy_from_slice(&l.from.to_le_bytes());
                         b[16..24].copy_from_slice(&len.to_le_bytes());
@@ -504,6 +505,14 @@ impl World {
                 }
                 self.nodes.remove(&place.path);
                 Ok(0)
+            }
+            // There are no links here.
+            SysOp::ReadLink => {
+                if a[2] <= 0 {
+                    return Err(EINVAL);
+                }
+                self.node(&text(memory, a[0]))?;
+                Err(EINVAL)
             }
             SysOp::Getdents => {
                 let Kind::Dir { entries, at: next, .. } = self.kind(a[0])? else { return Err(ENOTDIR) };
@@ -892,7 +901,7 @@ impl World {
         Ok(())
     }
 
-    /// The file that `open` is, and which bytes of it a `struct flock` means: `len` from `start` on, all if `len` is 0.
+    /// The file that `open` is, and the first and the last byte that a `struct flock` means: `len` from `start` on, all if `len` is 0.
     fn lock_range(&self, open: usize, whence: u16, start: i64, len: i64, pid: i64) -> Result<(usize, i64, i64), i64> {
         let Kind::File { file, at, .. } = self.open[open] else { return Err(EBADF) };
         let base = match whence {
@@ -904,8 +913,8 @@ impl World {
         let from = base.checked_add(start).filter(|f| *f >= 0).ok_or(EINVAL)?;
         let (from, to) = match len {
             0 => (from, i64::MAX),
-            1.. => (from, from.checked_add(len).ok_or(EOVERFLOW)?),
-            _ => (from.checked_add(len).filter(|f| *f >= 0).ok_or(EINVAL)?, from),
+            1.. => (from, from.checked_add(len - 1).ok_or(EOVERFLOW)?),
+            _ => (from.checked_add(len).filter(|f| *f >= 0).ok_or(EINVAL)?, from - 1),
         };
         if pid as i32 != 0 {
             return Err(EINVAL);
@@ -932,10 +941,24 @@ impl World {
                 kept.push(l);
                 continue;
             }
-            kept.extend([Lock { to: from.min(l.to), ..l }, Lock { from: to.max(l.from), ..l }].into_iter().filter(|l| l.from < l.to));
+            if l.from < from {
+                kept.push(Lock { to: from - 1, ..l });
+            }
+            if to < l.to {
+                kept.push(Lock { from: to + 1, ..l });
+            }
         }
         if kind < 2 {
-            kept.push(Lock { file, open, from, to, write: kind == 1 });
+            // Neighbours of one kind are one lock.
+            let mut new = Lock { file, open, from, to, write: kind == 1 };
+            kept.retain(|l| {
+                let next = l.open == open && l.file == file && l.write == new.write && (l.to.checked_add(1) == Some(from) || to.checked_add(1) == Some(l.from));
+                if next {
+                    new = Lock { from: new.from.min(l.from), to: new.to.max(l.to), ..new };
+                }
+                !next
+            });
+            kept.push(new);
         }
         self.locks = kept;
         Ok(0)

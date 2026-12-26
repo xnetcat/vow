@@ -35,9 +35,7 @@ type sqlite.Code : Own {
   once(a: sqlite.Code, c: sqlite.Code),
   held,
   // `(a, ..) < (b, ..)`: `rest` counts when `a` and `b` are equal.
-  before(
-    op: sqlite.Op, by: sqlite.Collation, a: sqlite.Code, b: sqlite.Code, rest: sqlite.Code
-  ),
+  before(op: sqlite.Op, by: sqlite.Collation, a: sqlite.Code, b: sqlite.Code, rest: sqlite.Code),
 } derive (free, clone, eq)
 
 fn sqlite.is_plain(ref c: sqlite.Code, slot: i64, k: i64) -> Bool {
@@ -119,11 +117,7 @@ rec {
   // What `w` or one of `v` says for all of them.
   proc sqlite.wish_in(w: sqlite.Wish, ref v: vec.Vec(sqlite.Code)) -> sqlite.Wish {
     loop (i: i64 = 0, w: sqlite.Wish = sqlite.only_said(w)) -> sqlite.Wish where 0 <= i {
-      if i < vec.len(v) {
-        continue(i + 1, sqlite.of_two(w, sqlite.wish(v[i])))
-      } else {
-        break(w)
-      }
+      if i < vec.len(v) { continue(i + 1, sqlite.of_two(w, sqlite.wish(v[i]))) } else { break(w) }
     }
   }
 }
@@ -149,9 +143,9 @@ fn sqlite.is_null_code(ref c: sqlite.Code) -> Bool {
 
 // ----- The way to the rows -----
 
-// What a column is called and how it is.
+// What a column is called and how it is. `level`: how much the collation counts, as in `sqlite.Wish`.
 type sqlite.Info : Own {
-  info(name: Str, affinity: sqlite.Affinity, collation: sqlite.Collation),
+  info(name: Str, affinity: sqlite.Affinity, collation: sqlite.Collation, level: i64),
 } derive (free, clone)
 
 // The end of a range: nothing, or a value that belongs to it or, `open`, does not.
@@ -241,8 +235,9 @@ type sqlite.Rel : Own {
 
 type sqlite.View : Own { view(name: Str, text: Str) } derive (free)
 
+// `falls`: whether `desc` in an index says something. Files of the oldest formats are in rising order whatever is written there.
 type sqlite.Schema : Own {
-  schema(cookie: i64, rels: vec.Vec(sqlite.Rel), views: vec.Vec(sqlite.View)),
+  schema(cookie: i64, falls: Bool, rels: vec.Vec(sqlite.Rel), views: vec.Vec(sqlite.View)),
 } derive (free)
 
 fn sqlite.rel_from(ref v: vec.Vec(sqlite.Rel), ref name: Str, i: i64) -> i64

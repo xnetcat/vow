@@ -1327,11 +1327,10 @@ fn sqlite.is_same_kind(ref a: sqlite.Access) -> i64 {
 
 fn sqlite.is_all_of(ref order: vec.Vec(sqlite.Sort), slot: i64) -> Bool {
   vec.fold(
-    order, true, fn(b, ref x) => b
-      && match x.code {
-        field(s, k, affinity, collation) => s == slot,
-        _ => false,
-      },
+    order, true, fn(b, ref x) => b && match x.code {
+      field(s, k, affinity, collation) => s == slot,
+      _ => false,
+    },
   )
 }
 
@@ -1445,7 +1444,7 @@ proc sqlite.renamed(v: vec.Vec(sqlite.Info), ref names: vec.Vec(Str)) -> sqlite.
     let out = loop (i: i64 = 0, out: vec.Vec(sqlite.Info) = vec.new()) -> vec.Vec(sqlite.Info)
       where 0 <= i {
       if i < vec.len(names) && i < vec.len(v) {
-        let x = sqlite.Info.info(Str.clone(names[i]), v[i].affinity, v[i].collation);
+        let x = sqlite.Info.info(Str.clone(names[i]), v[i].affinity, v[i].collation, v[i].level);
         continue(i + 1, vec.push(out, x))
       } else {
         break(out)
@@ -1656,7 +1655,8 @@ proc sqlite.columns_of(ref items: vec.Vec(sqlite.Code), names: vec.Vec(Str)) -> 
   ) -> vec.Vec(sqlite.Info) where 0 <= i {
     if 0 < vec.len(names) && i < vec.len(items) {
       let removed(names, name) = vec.take_last(names);
-      let info = sqlite.Info.info(name, sqlite.affinity(items[i]), sqlite.wish(items[i]).by);
+      let wish(level, by) = sqlite.wish(items[i]);
+      let info = sqlite.Info.info(name, sqlite.affinity(items[i]), by, level);
       continue(i + 1, names, vec.push(out, info))
     } else {
       vec.free_all(names, Str.drop);
@@ -1671,7 +1671,9 @@ proc sqlite.value_columns(n: i64) -> vec.Vec(sqlite.Info) {
     if i <= n {
       continue(
         i + 1,
-        vec.push(out, sqlite.Info.info($"column{i}", sqlite.Affinity.none, sqlite.Collation.binary))
+        vec.push(
+          out, sqlite.Info.info($"column{i}", sqlite.Affinity.none, sqlite.Collation.binary, 0)
+        ),
       )
     } else {
       break(out)
@@ -1951,9 +1953,7 @@ rec {
             sqlite.Code.free(a);
             sqlite.Code.both(least, most)
           } else {
-            sqlite.Code.once(
-              a, sqlite.Code.both(sqlite.about_held(least), sqlite.about_held(most))
-            )
+            sqlite.Code.once(a, sqlite.Code.both(sqlite.about_held(least), sqlite.about_held(most)))
           };
           sqlite.Coded.coded(b, c)
         },
@@ -1969,8 +1969,9 @@ rec {
             )
           } else {
             let own = columns[0].affinity;
+            let theirs = sqlite.Wish.wish(columns[0].level, columns[0].collation);
             vec.free_all(columns, sqlite.Info.free);
-            let wish(level, by) = sqlite.wish(a);
+            let wish(level, by) = sqlite.better(sqlite.wish(a), theirs);
             let mine = sqlite.affinity(a);
             let a = if sqlite.is_numeric(own) && !sqlite.is_numeric(mine) {
               sqlite.fitted(a, sqlite.Affinity.numeric)

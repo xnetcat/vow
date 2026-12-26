@@ -365,7 +365,8 @@ proc sqlite.drop_named(
             continue(sqlite.remove_row(w, s, k, sqlite.read_row(w.db, s.rels[k], row), done))
           }
         };
-        let result(rows, changed, last) = sqlite.finished(w, s, done);
+        let result(rows, changed, last, later) = sqlite.finished(w, s, done, false);
+        vec.free_all(later, sqlite.Owed.free);
         sqlite.Held.free(rows)
       }
       let n = sqlite.rel_named(s, "sqlite_sequence");
@@ -470,9 +471,8 @@ proc sqlite.verified(
 
 proc sqlite.rename_table(ref w: sqlite.Work, ref s: sqlite.Schema, ref old: Str, ref new: Str) {
   let k = sqlite.rel_named(s, old);
-  let same = text.same_ignoring_case(old, new);
   if sqlite.is_wrong(w, sqlite.unchangeable(s, old))
-    || !same && sqlite.is_wrong(w, sqlite.refused_name(s, new))
+    || sqlite.is_wrong(w, sqlite.refused_name(s, new))
     || sqlite.is_viewed(w, s, old, old) {} else if k in 0..vec.len(s.rels) {
     let none = vec.new(sql.Value);
     let rows = sqlite.read_table(w.db, 1, 5, none);
@@ -573,12 +573,17 @@ proc sqlite.same_rules(ref a: sqlite.Rel, ref b: sqlite.Rel) -> Bool {
   };
   let foreign = loop (i: i64 = 0) -> Bool where 0 <= i {
     if i < vec.len(a.foreign) && i < vec.len(b.foreign) {
-      if sqlite.same_places(a.foreign[i], b.foreign[i], a, b) { continue(i + 1) } else { break(false) }
+      if sqlite.same_places(a.foreign[i], b.foreign[i], a, b) {
+        continue(i + 1)
+      } else {
+        break(false)
+      }
     } else {
       break(vec.len(a.foreign) == vec.len(b.foreign))
     }
   };
-  indexes && foreign && sqlite.same_codes(a.checks, b.checks) && sqlite.same_codes(a.others, b.others)
+  indexes && foreign && sqlite.same_codes(a.checks, b.checks)
+    && sqlite.same_codes(a.others, b.others)
 }
 
 proc sqlite.rename_column_of(
@@ -687,6 +692,11 @@ proc sqlite.add_column_to(
     } else if 0 < vec.len(t.keys) {
       sqlite.wrong(w, "a column that is added later cannot be a key or unique")
     } else {
+      // Rows that are shorter than the table are something that the formats 1 and 2 do not have.
+      shared.use(w.db, Unit.unit, proc(p, u) => {
+        let old = sqlite.peek(p, 1, 44);
+        shared.Did.did(if old < 3 { sqlite.poke(p, 1, 44, 3) } else { p }, Unit.unit)
+      });
       let now = sqlite.verified(w, s, table, n + 1, vec.len(s.rels[k].indexes));
       let m = sqlite.rel_named(now, table);
       if m in 0..vec.len(now.rels) && sqlite.fine(w.db) && rows {

@@ -70,7 +70,7 @@ For a huge `len` the sum `from + len` wraps around to a negative number and pass
 | [Interfaces](docs/UI.md) | forms, tables, dialogs, dates and charts for pages, and tests of them without a browser |
 | [C](docs/FFI.md) | calls libraries of C and frameworks of macOS; libraries in Vow for C, Rust, Python and Swift |
 | [Library](docs/LIBRARY.md) | vectors, maps, sorting, JSON, CSV, TOML, Markdown, regular expressions, dates, large numbers, gzip, zstd and other formats, tar, zip, pictures |
-| [Databases](docs/DATABASES.md) | SQLite files, PostgreSQL, Redis, a store of keys and values; a query that does not fit the schema does not compile |
+| [Databases](docs/DATABASES.md) | SQLite files, PostgreSQL, Redis, a store of keys and values |
 | [Tests](docs/TESTING.md) | made-up values that shrink when a test fails, a clock and files that a test sets, every order of threads, [benchmarks](docs/TOOLS.md) |
 | [`derive`](docs/DERIVE.md) | JSON, a command line, equality and more from a type; write your own in Vow: it runs in the compiler and cannot reach the system |
 | [Tools](docs/LANGUAGE.md#10-tools) | formatter, packages, [lint, profiler, documentation](docs/TOOLS.md), [language server](docs/EDITORS.md), and for [agents](docs/AGENT_SETUP.md) a guide in the compiler and a skill |

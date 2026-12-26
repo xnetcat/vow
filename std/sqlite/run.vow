@@ -57,7 +57,8 @@ fn sqlite.new_frame(slots: i64, outer: vec.Vec(sql.Value)) -> sqlite.Frame {
     sqlite.filled(vec.new(sqlite.Slot), slots, sqlite.new_slot),
     sqlite.filled(vec.new(sqlite.Held), slots, fn(u) => sqlite.no_set()),
     sqlite.filled(vec.new(sqlite.Hash), slots, sqlite.no_hash),
-    sqlite.filled(vec.new(sql.Value), slots, fn(u) => sql.Value.null), vec.new(), vec.new(), outer, false
+    sqlite.filled(vec.new(sql.Value), slots, fn(u) => sql.Value.null), vec.new(), vec.new(), outer,
+    false
   )
 }
 
@@ -90,7 +91,10 @@ proc sqlite.push_key(out: Str, ref v: sql.Value, by: sqlite.Collation) -> Str {
     text(s) => match by {
       binary => Str.concat(sqlite.push_big(text.push_byte(out, 3), Str.len(s), 5), s),
       nocase => {
-        let t = sqlite.lower(s);
+        // As `sqlite.nocase_from` compares them: only the length counts behind a zero.
+        let front = text.slice(s, 0, option.or(text.find_byte(s, 0, 0), Str.len(s)));
+        let t = sqlite.lower(front);
+        Str.drop(front);
         std.append(sqlite.push_big(text.push_byte(out, 3), Str.len(s), 5), t)
       },
       rtrim => {
@@ -729,7 +733,8 @@ proc sqlite.opened(
 
 // Row `row` of a tree, whose record is `s`, goes into slot `i`.
 proc sqlite.load_row(
-  ref db: sqlite.Db(), r: sqlite.Run, i: i64, row: i64, s: Str, head: vec.Vec(i64), ref others: vec.Vec(sql.Value)
+  ref db: sqlite.Db(), r: sqlite.Run, i: i64, row: i64, s: Str, head: vec.Vec(i64),
+  ref others: vec.Vec(sql.Value)
 ) -> sqlite.Run {
   let record(s, head) = sqlite.opened(db, s, head, others);
   sqlite.put_slot(r, i, sqlite.Slot.slot(0, row, s, head))

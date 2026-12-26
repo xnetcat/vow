@@ -41,11 +41,13 @@ type sqlite.Meta {
 type sqlite.Save : Own { save(count: i64, pages: intmap.Map(Str)) }
 
 // `dirty` are the pages that differ from the file; `saves`: the points to go back to, of which the first is the begin of the
-// transaction. `frames`: where in the log a page is.
+// transaction. `frames`: where in the log a page is. `vetted`: the pages of trees that were looked at since they were read, see
+// `sqlite.is_whole`.
 type sqlite.Pager : Own {
   pager(
     d: disk.Disk, m: sqlite.Meta, pages: intmap.Map(Str), dirty: intmap.Map(i64),
-    frames: intmap.Map(i64), saves: vec.Vec(sqlite.Save), fault: vec.Vec(sql.Error)
+    frames: intmap.Map(i64), saves: vec.Vec(sqlite.Save), fault: vec.Vec(sql.Error),
+    vetted: intmap.Map(i64)
   ),
 }
 
@@ -57,13 +59,14 @@ fn sqlite.free_save(s: sqlite.Save) -> Unit {
 }
 
 proc sqlite.drop_pager(p: sqlite.Pager) {
-  let pager(d, m, pages, dirty, frames, saves, fault) = p;
+  let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
   disk.drop(d);
   intmap.free(pages, Str.drop);
   intmap.free(dirty, sqlite.none);
   intmap.free(frames, sqlite.none);
   vec.free_all(saves, sqlite.free_save);
-  vec.free_all(fault, sql.Error.free)
+  vec.free_all(fault, sql.Error.free);
+  intmap.free(vetted, sqlite.none)
 }
 
 fn sqlite.ok(ref p: sqlite.Pager) -> Bool { vec.len(p.fault) == 0 }
@@ -71,9 +74,9 @@ fn sqlite.ok(ref p: sqlite.Pager) -> Bool { vec.len(p.fault) == 0 }
 // Remembers an error, unless there is one.
 fn sqlite.fail(p: sqlite.Pager, kind: sql.Kind, why: Str) -> sqlite.Pager {
   if sqlite.ok(p) {
-    let pager(d, m, pages, dirty, frames, saves, fault) = p;
+    let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
     sqlite.Pager.pager(
-      d, m, pages, dirty, frames, saves, vec.push(fault, sql.Error.error(kind, why))
+      d, m, pages, dirty, frames, saves, vec.push(fault, sql.Error.error(kind, why)), vetted
     )
   } else {
     let _ = Str.drop(why);
@@ -153,23 +156,42 @@ fn sqlite.put_page(t: intmap.Map(Str), n: i64, s: Str) -> intmap.Map(Str) {
 
 // Forgets all pages in memory: nothing is changed.
 fn sqlite.forget(p: sqlite.Pager) -> sqlite.Pager {
-  let pager(d, m, pages, dirty, frames, saves, fault) = p;
+  let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
   let _ = intmap.free(pages, Str.drop);
-  sqlite.Pager.pager(d, m, intmap.new(), dirty, frames, saves, fault)
+  let _ = intmap.free(vetted, sqlite.none);
+  sqlite.Pager.pager(d, m, intmap.new(), dirty, frames, saves, fault, intmap.new())
 }
 
-// Forgets the pages that are as in the file, when there are too many.
+fn sqlite.without(t: intmap.Map(i64), n: i64) -> intmap.Map(i64) {
+  match intmap.remove(t, n) {
+    missing(t) => t,
+    removed(t, _, _) => t,
+  }
+}
+
+type sqlite.Moved : Own { moved(from: intmap.Map(Str), to: intmap.Map(Str)) }
+
+// Forgets the pages that are as in the file, when there are too many: more than `m.room`, and more than those that a transaction
+// changed, which stay until it ends. So the work for each page that is read does not grow with them.
 proc sqlite.make_room(p: sqlite.Pager) -> sqlite.Pager {
-  if p.m.file < 0 || intmap.len(p.pages) < p.m.room {
+  let changed = intmap.len(p.dirty);
+  if p.m.file < 0 || intmap.len(p.pages) - changed < std.max(p.m.room, changed) {
     p
   } else {
-    let pager(d, m, pages, dirty, frames, saves, fault) = p;
-    let kept = intmap.fold(dirty, intmap.new(Str), fn(t, n, _) => match intmap.find(pages, n) {
-      absent => t,
-      at(i) => sqlite.put_page(t, n, Str.clone(pages.values[i])),
-    });
-    intmap.free(pages, Str.drop);
-    sqlite.Pager.pager(d, m, kept, dirty, frames, saves, fault)
+    let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
+    let keys = intmap.fold(dirty, vec.new(i64), fn(v, n, _) => vec.push(v, n));
+    let moved(rest, kept) = for n in keys
+      with a: sqlite.Moved = sqlite.Moved.moved(pages, intmap.new()) {
+      let moved(from, to) = a;
+      match intmap.remove(from, n) {
+        missing(from) => sqlite.Moved.moved(from, to),
+        removed(from, _, s) => sqlite.Moved.moved(from, sqlite.put_page(to, n, s)),
+      }
+    };
+    vec.drop(keys);
+    intmap.free(rest, Str.drop);
+    intmap.free(vetted, sqlite.none);
+    sqlite.Pager.pager(d, m, kept, dirty, frames, saves, fault, intmap.new())
   }
 }
 
@@ -185,8 +207,10 @@ proc sqlite.load(p: sqlite.Pager, n: i64) -> sqlite.Pager {
   match r {
     error(code) => sqlite.fail_io(p, code),
     ok(s) => if Str.len(s) == p.m.size {
-      let pager(d, m, pages, dirty, frames, saves, fault) = p;
-      sqlite.Pager.pager(d, m, sqlite.put_page(pages, n, s), dirty, frames, saves, fault)
+      let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
+      sqlite.Pager.pager(
+        d, m, sqlite.put_page(pages, n, s), dirty, frames, saves, fault, sqlite.without(vetted, n)
+      )
     } else {
       Str.drop(s);
       sqlite.fail(p, sql.Kind.damaged, $"the file ends before page {n}")
@@ -220,11 +244,30 @@ proc sqlite.need(p: sqlite.Pager, n: i64) -> sqlite.Pager {
     sqlite.load(p, n)
   } else if n == 1 && p.m.count == 0 {
     // An empty file is a database without tables.
-    let pager(d, m, pages, dirty, frames, saves, fault) = p;
+    let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
     let s = sqlite.first_page(m.size);
-    sqlite.Pager.pager(d, m, sqlite.put_page(pages, 1, s), dirty, frames, saves, fault)
+    sqlite.Pager.pager(d, m, sqlite.put_page(pages, 1, s), dirty, frames, saves, fault, vetted)
   } else {
     sqlite.fail(p, sql.Kind.damaged, $"there is no page {n}")
+  }
+}
+
+// Page `n` is in memory afterwards and is the page of a tree, or there is an error. A page is looked at once after it was read.
+proc sqlite.need_tree(p: sqlite.Pager, n: i64) -> sqlite.Pager {
+  let p = sqlite.need(p, n);
+  if intmap.has(p.vetted, n) || !sqlite.ok(p) {
+    p
+  } else {
+    let usable = p.m.usable;
+    let good = intmap.look(
+      p.pages, n, false, fn(ref s) => sqlite.is_whole(s, usable, sqlite.top(n))
+    );
+    if good {
+      let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
+      sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault, intmap.set(vetted, n, 1))
+    } else {
+      sqlite.fail(p, sql.Kind.damaged, $"page {n} is not what it should be")
+    }
   }
 }
 
@@ -253,11 +296,11 @@ fn sqlite.keep(saves: vec.Vec(sqlite.Save), n: i64, s: Str) -> vec.Vec(sqlite.Sa
 // Page `n` is `s` from now on. It was in memory, or is a new one.
 proc sqlite.store(p: sqlite.Pager, n: i64, s: Str) -> sqlite.Pager {
   if sqlite.ok(p) && p.m.tx == 2 && Str.len(s) == p.m.size {
-    let pager(d, m, pages, dirty, frames, saves, fault) = p;
+    let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
     let wanted = sqlite.wanted(saves, n);
     let dirty = if m.file < 0 { dirty } else { intmap.set(dirty, n, 1) };
     match intmap.insert(pages, n, s) {
-      fresh(pages) => sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault),
+      fresh(pages) => sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault, vetted),
       replaced(pages, old) => {
         let saves = if wanted {
           sqlite.keep(saves, n, old)
@@ -265,7 +308,7 @@ proc sqlite.store(p: sqlite.Pager, n: i64, s: Str) -> sqlite.Pager {
           Str.drop(old);
           saves
         };
-        sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault)
+        sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault, vetted)
       },
     }
   } else {
@@ -303,7 +346,7 @@ fn sqlite.with_u16(s: Str, at: i64, x: i64) -> Str {
 proc sqlite.poke(p: sqlite.Pager, n: i64, at: i64, x: i64) -> sqlite.Pager {
   let p = sqlite.need(p, n);
   if sqlite.ok(p) && intmap.has(p.pages, n) {
-    let pager(d, m, pages, dirty, frames, saves, fault) = p;
+    let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
     let saves = if sqlite.wanted(saves, n) {
       let old = match intmap.find(pages, n) {
         absent => "",
@@ -318,7 +361,7 @@ proc sqlite.poke(p: sqlite.Pager, n: i64, at: i64, x: i64) -> sqlite.Pager {
       none => "",
       some(s) => sqlite.with_u32(s, at, x),
     });
-    sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault)
+    sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault, vetted)
   } else {
     p
   }
@@ -336,6 +379,8 @@ proc sqlite.peek(ref p: sqlite.Pager, n: i64, at: i64) -> i64 {
 
 type sqlite.New : Own { new(p: sqlite.Pager, n: i64) }
 
+fn sqlite.bad_list() -> Str { "the list of unused pages is wrong" }
+
 // A page to use, with zeros in it: an unused one or a new one at the end of the file.
 proc sqlite.new_page(p: sqlite.Pager) -> sqlite.New {
   let p = sqlite.need(p, 1);
@@ -345,6 +390,9 @@ proc sqlite.new_page(p: sqlite.Pager) -> sqlite.New {
   if !sqlite.ok(p) {
     Str.drop(blank);
     sqlite.New.new(p, 0)
+  } else if trunk == 1 || free < 0 || p.m.count <= free || (trunk == 0) != (free == 0) {
+    Str.drop(blank);
+    sqlite.New.new(sqlite.fail(p, sql.Kind.damaged, sqlite.bad_list()), 0)
   } else if trunk == 0 {
     // The page with the locks is left out.
     let n = p.m.count + 1;
@@ -361,17 +409,17 @@ proc sqlite.new_page(p: sqlite.Pager) -> sqlite.New {
     let next = sqlite.peek(p, trunk, 0);
     let k = sqlite.peek(p, trunk, 4);
     let p = sqlite.poke(p, 1, 36, std.max(free - 1, 0));
-    if k == 0 {
+    if k == 0 && next != trunk {
       let p = sqlite.poke(p, 1, 32, next);
       sqlite.New.new(sqlite.store(p, trunk, blank), trunk)
     } else {
       let n = sqlite.peek(p, trunk, 4 + 4 * k);
-      if k <= i64.div(p.m.usable, 4) - 2 && n in 2..=p.m.count {
+      if k in 1..=i64.div(p.m.usable, 4) - 2 && n in 2..=p.m.count && n != trunk {
         let p = sqlite.need(sqlite.poke(p, trunk, 4, k - 1), n);
         sqlite.New.new(sqlite.store(p, n, blank), n)
       } else {
         Str.drop(blank);
-        sqlite.New.new(sqlite.fail(p, sql.Kind.damaged, "the list of unused pages is wrong"), 0)
+        sqlite.New.new(sqlite.fail(p, sql.Kind.damaged, sqlite.bad_list()), 0)
       }
     }
   }
@@ -382,7 +430,15 @@ proc sqlite.free_page(p: sqlite.Pager, n: i64) -> sqlite.Pager {
   let p = sqlite.need(p, 1);
   let p = sqlite.need(p, n);
   let trunk = sqlite.peek(p, 1, 32);
-  let p = sqlite.poke(p, 1, 36, sqlite.peek(p, 1, 36) + 1);
+  let free = sqlite.peek(p, 1, 36) + 1;
+  // Page 1 is always used. More unused pages than there are: some were given back twice.
+  let p = if n < 2 || trunk == 1 || p.m.count <= free {
+    sqlite.fail(p, sql.Kind.damaged, sqlite.bad_list())
+  } else {
+    sqlite.poke(p, 1, 36, free)
+  };
+  let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
+  let p = sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault, sqlite.without(vetted, n));
   let p = if trunk == 0 { p } else { sqlite.need(p, trunk) };
   let k = sqlite.peek(p, trunk, 4);
   // SQLite leaves the last six places of such a page empty, for the sake of old versions.
@@ -451,20 +507,22 @@ proc sqlite.sync_names(p: sqlite.Pager) -> sqlite.Pager {
 }
 
 proc sqlite.open_journal(p: sqlite.Pager, create: Bool) -> sqlite.Pager {
-  let pager(d, m, pages, dirty, frames, saves, fault) = p;
+  let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
   let opened(d, r) = disk.open(d, "-journal", create);
   match r {
-    ok(n) => sqlite.Pager.pager(d, m with { journal = n }, pages, dirty, frames, saves, fault),
+    ok(n) => sqlite.Pager.pager(
+      d, m with { journal = n }, pages, dirty, frames, saves, fault, vetted
+    ),
     error(code) => sqlite.fail_io(
-      sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault), code
+      sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault, vetted), code
     ),
   }
 }
 
 proc sqlite.close_journal(p: sqlite.Pager) -> sqlite.Pager {
-  let pager(d, m, pages, dirty, frames, saves, fault) = p;
+  let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
   sqlite.Pager.pager(
-    disk.close(d, m.journal), m with { journal = -1 }, pages, dirty, frames, saves, fault
+    disk.close(d, m.journal), m with { journal = -1 }, pages, dirty, frames, saves, fault, vetted
   )
 }
 
@@ -552,14 +610,16 @@ proc sqlite.remove_journal(p: sqlite.Pager) -> sqlite.Pager {
 }
 
 // Puts the pages of one part of the journal back: `count` from `at` on.
-proc sqlite.play(p: sqlite.Pager, at: i64, count: i64, size: i64, start: i64) -> sqlite.Pager {
+proc sqlite.play(
+  p: sqlite.Pager, at: i64, count: i64, size: i64, start: i64, base: i64
+) -> sqlite.Pager {
   loop (p: sqlite.Pager = p, i: i64 = 0, at: i64 = at) -> sqlite.Pager {
     if i < count && sqlite.ok(p) {
       match disk.read(p.d, p.m.journal, at, size + 8) {
         error(code) => break(sqlite.fail_io(p, code)),
         ok(s) => {
           let n = sqlite.u32(s, 0);
-          let good = Str.len(s) == size + 8 && 0 < n
+          let good = Str.len(s) == size + 8 && n in 1..=base
             && sqlite.journal_sum(s, 4, size, start) == sqlite.u32(s, size + 4);
           if good {
             let page = text.slice(s, 4, 4 + size);
@@ -584,13 +644,63 @@ fn sqlite.is_size(n: i64) -> Bool { n in 512..=65536 && i64.and(n, n - 1) == 0 }
 
 fn sqlite.is_journal(ref s: Str) -> Bool { 28 <= Str.len(s) && text.starts_with(s, sqlite.JOURNAL) }
 
-// Undoes what a writer left half done. For somebody with the exclusive lock.
-proc sqlite.undo(p: sqlite.Pager) -> sqlite.Pager {
-  let p = sqlite.open_journal(p, false);
-  let end = match disk.size(p.d, p.m.journal) {
-    ok(n) => n,
-    error(code) => 0,
-  };
+fn sqlite.sum_of(ref s: Str, i: i64, signed: Bool, sum: i64) -> i64
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let b = s[i];
+    sqlite.sum_of(s, i + 1, signed, sum + (if signed && 127 < b { b - 256 } else { b }))
+  } else {
+    i64.and(sum, 4294967295)
+  }
+}
+
+// A transaction over several files, which the C library makes with `attach`, has a file with the names of all journals. The end
+// of each journal has the name of that file: the name, its length, the sum of its bytes, and the eight bytes that a journal begins with. When
+// that file is removed, the transaction has happened. The name, or "" when there is none.
+proc sqlite.common_name(ref p: sqlite.Pager, end: i64) -> io.Text {
+  if end < 16 {
+    io.Text.ok("")
+  } else {
+    let s = disk.read(p.d, p.m.journal, end - 16, 16)?;
+    let len = sqlite.u32(s, 0);
+    let sum = sqlite.u32(s, 4);
+    let last = text.slice(s, 8, 16);
+    let good = last == sqlite.JOURNAL && len in 1..=4096 && len <= end - 16;
+    Str.drop(last);
+    Str.drop(s);
+    if good {
+      let name = disk.read(p.d, p.m.journal, end - 16 - len, len)?;
+      // Whether a byte above 127 counts as one below 0 depends on the computer that wrote it.
+      if sqlite.sum_of(name, 0, true, 0) == sum || sqlite.sum_of(name, 0, false, 0) == sum {
+        io.Text.ok(name)
+      } else {
+        Str.drop(name);
+        io.Text.ok("")
+      }
+    } else {
+      io.Text.ok("")
+    }
+  }
+}
+
+// Whether the journal belongs to a transaction over several files that has happened. (The file with the names is left when it has
+// not: the other databases need it, and it does no harm.)
+proc sqlite.is_over(ref p: sqlite.Pager, end: i64) -> io.Value {
+  match sqlite.common_name(p, end) {
+    error(code) => io.Value.error(code),
+    ok(name) => {
+      let r = if name == "" { io.Value.ok(1) } else { disk.is_there(p.d, name) };
+      Str.drop(name);
+      match r {
+        ok(n) => io.Value.ok(1 - n),
+        error(code) => io.Value.error(code),
+      }
+    },
+  }
+}
+
+// Puts everything back that a journal of `end` bytes has.
+proc sqlite.play_all(p: sqlite.Pager, end: i64) -> sqlite.Pager {
   let p = loop (p: sqlite.Pager = p, at: i64 = 0) -> sqlite.Pager {
     match disk.read(p.d, p.m.journal, at, 28) {
       error(code) => break(sqlite.fail_io(p, code)),
@@ -606,7 +716,7 @@ proc sqlite.undo(p: sqlite.Pager) -> sqlite.Pager {
           let first = at + sector;
           let fit = i64.div(end - first, size + 8);
           let count = if count == 4294967295 || fit < count { std.max(fit, 0) } else { count };
-          let p = sqlite.play(p, first, count, size, start);
+          let p = sqlite.play(p, first, count, size, start, base);
           let p = if at == 0 && sqlite.ok(p) {
             let r = disk.resize(p.d, p.m.file, base * size);
             sqlite.check(p, r)
@@ -623,6 +733,19 @@ proc sqlite.undo(p: sqlite.Pager) -> sqlite.Pager {
     }
   };
   sqlite.remove_journal(sqlite.sync_file(p, p.m.file))
+}
+
+// Undoes what a writer left half done. For somebody with the exclusive lock.
+proc sqlite.undo(p: sqlite.Pager) -> sqlite.Pager {
+  let p = sqlite.open_journal(p, false);
+  match disk.size(p.d, p.m.journal) {
+    error(code) => sqlite.fail_io(p, code),
+    ok(end) => match sqlite.is_over(p, end) {
+      error(code) => sqlite.fail_io(p, code),
+      ok(1) => sqlite.remove_journal(p),
+      ok(_) => sqlite.play_all(p, end),
+    },
+  }
 }
 
 // ----- The log -----
@@ -663,14 +786,14 @@ fn sqlite.set_log(p: sqlite.Pager, l: sqlite.Log) -> sqlite.Pager {
 }
 
 fn sqlite.no_frames(p: sqlite.Pager) -> sqlite.Pager {
-  let pager(d, m, pages, dirty, frames, saves, fault) = p;
+  let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
   let _ = intmap.free(frames, sqlite.none);
-  sqlite.Pager.pager(d, m, pages, dirty, intmap.new(), saves, fault)
+  sqlite.Pager.pager(d, m, pages, dirty, intmap.new(), saves, fault, vetted)
 }
 
 // Page `n` is in the log at `at`; what memory has of it is old.
 fn sqlite.add_frame(p: sqlite.Pager, n: i64, at: i64) -> sqlite.Pager {
-  let pager(d, m, pages, dirty, frames, saves, fault) = p;
+  let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
   let pages = match intmap.remove(pages, n) {
     missing(t) => t,
     removed(t, _, s) => {
@@ -678,7 +801,9 @@ fn sqlite.add_frame(p: sqlite.Pager, n: i64, at: i64) -> sqlite.Pager {
       t
     },
   };
-  sqlite.Pager.pager(d, m, pages, dirty, intmap.set(frames, n, at), saves, fault)
+  sqlite.Pager.pager(
+    d, m, pages, dirty, intmap.set(frames, n, at), saves, fault, sqlite.without(vetted, n)
+  )
 }
 
 // Reads the frames from `m.log.end` on that belong to whole transactions.
@@ -733,11 +858,11 @@ proc sqlite.read_frames(p: sqlite.Pager) -> sqlite.Pager {
 
 // Opens the log and reads what is new in it. For somebody with the exclusive lock: nobody else is at it then.
 proc sqlite.open_log(p: sqlite.Pager) -> sqlite.Pager {
-  let pager(d, m, pages, dirty, frames, saves, fault) = p;
+  let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
   // Another program may have removed it and made a new one.
   let d = disk.close(d, m.log.file);
   let opened(d, r) = disk.open(d, "-wal", true);
-  let p = sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault);
+  let p = sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault, vetted);
   match r {
     error(code) => sqlite.fail_io(sqlite.set_log(p, sqlite.no_log()), code),
     ok(n) => match disk.read(p.d, n, 0, 32) {
@@ -783,6 +908,8 @@ proc sqlite.checkpoint(p: sqlite.Pager) -> sqlite.Pager {
   if p.m.walled && 32 < p.m.log.end && sqlite.ok(p) {
     let size = p.m.size;
     let keys = sqlite.keys(p.frames);
+    // A program that uses the C library may have left it without a sync. Once the file is half written, the log is all there is.
+    let p = sqlite.sync_file(p, p.m.log.file);
     let p = for n in keys with p: sqlite.Pager = p {
       let at = intmap.get(p.frames, n, 0);
       if n <= p.m.count && sqlite.ok(p) {
@@ -884,7 +1011,7 @@ proc sqlite.write_log(p: sqlite.Pager) -> sqlite.Pager {
   // A log that is new has a name that is new.
   let p = if l.end < 32 { sqlite.sync_names(p) } else { p };
   let p = if sqlite.ok(p) {
-    let pager(d, m, pages, dirty, frames, saves, fault) = p;
+    let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
     let frames = loop (i: i64 = 0, frames: intmap.Map(i64) = frames) -> intmap.Map(i64)
       where 0 <= i {
       if i < vec.len(keys) && i < vec.len(places) {
@@ -894,7 +1021,7 @@ proc sqlite.write_log(p: sqlite.Pager) -> sqlite.Pager {
       }
     };
     let l = l with { end = end, s0 = sums.a, s1 = sums.b, pages = m.count };
-    sqlite.Pager.pager(d, m with { log = l }, pages, dirty, frames, saves, fault)
+    sqlite.Pager.pager(d, m with { log = l }, pages, dirty, frames, saves, fault, vetted)
   } else {
     // Perhaps all of it was written: it must not count later.
     disk.resize(p.d, l.file, l.end);
@@ -1056,8 +1183,10 @@ fn sqlite.is_busy(ref p: sqlite.Pager) -> Bool {
 }
 
 fn sqlite.no_fault(p: sqlite.Pager) -> sqlite.Pager {
-  let pager(d, m, pages, dirty, frames, saves, fault) = p;
-  sqlite.Pager.pager(d, m, pages, dirty, frames, saves, vec.truncate(fault, 0, sql.Error.free))
+  let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
+  sqlite.Pager.pager(
+    d, m, pages, dirty, frames, saves, vec.truncate(fault, 0, sql.Error.free), vetted
+  )
 }
 
 // Somebody who writes begins with a first page.
@@ -1071,14 +1200,14 @@ proc sqlite.first_if_empty(p: sqlite.Pager) -> sqlite.Pager {
 }
 
 proc sqlite.set_tx(p: sqlite.Pager, write: Bool) -> sqlite.Pager {
-  let pager(d, m, pages, dirty, frames, saves, fault) = p;
+  let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
   let saves = if write && vec.len(saves) == 0 {
     vec.push(saves, sqlite.Save.save(m.count, intmap.new()))
   } else {
     saves
   };
   let m = m with { tx = if write { 2 } else { 1 }, base = m.count };
-  sqlite.first_if_empty(sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault))
+  sqlite.first_if_empty(sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault, vetted))
 }
 
 // Begins a transaction, and waits for others for as long as `m.wait` says, in milliseconds.
@@ -1118,18 +1247,20 @@ proc sqlite.upgrade(p: sqlite.Pager) -> sqlite.Pager {
 
 // Ends the transaction: nothing is to go back to, and nothing differs from the file.
 proc sqlite.end(p: sqlite.Pager) -> sqlite.Pager {
-  let pager(d, m, pages, dirty, frames, saves, fault) = p;
+  let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
   intmap.free(dirty, sqlite.none);
   let saves = vec.truncate(saves, 0, sqlite.free_save);
-  sqlite.unlock(sqlite.Pager.pager(d, m with { tx = 0 }, pages, intmap.new(), frames, saves, fault))
+  sqlite.unlock(
+    sqlite.Pager.pager(d, m with { tx = 0 }, pages, intmap.new(), frames, saves, fault, vetted)
+  )
 }
 
 // ----- Points to go back to -----
 
 fn sqlite.save(p: sqlite.Pager) -> sqlite.Pager {
-  let pager(d, m, pages, dirty, frames, saves, fault) = p;
+  let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
   let saves = vec.push(saves, sqlite.Save.save(m.count, intmap.new()));
-  sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault)
+  sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault, vetted)
 }
 
 type sqlite.Two : Own { two(saves: vec.Vec(sqlite.Save), kept: intmap.Map(Str)) }
@@ -1137,7 +1268,7 @@ type sqlite.Two : Own { two(saves: vec.Vec(sqlite.Save), kept: intmap.Map(Str)) 
 // Forgets the last one: its changes belong to the one before it.
 proc sqlite.release(p: sqlite.Pager) -> sqlite.Pager {
   if 1 < vec.len(p.saves) {
-    let pager(d, m, pages, dirty, frames, saves, fault) = p;
+    let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
     let removed(saves, save(count, kept)) = vec.take_last(saves);
     let keys = sqlite.keys_of(kept);
     let done = for n in keys with a: sqlite.Two = sqlite.Two.two(saves, kept) {
@@ -1155,16 +1286,9 @@ proc sqlite.release(p: sqlite.Pager) -> sqlite.Pager {
     vec.drop(keys);
     let two(saves, kept) = done;
     intmap.free(kept, Str.drop);
-    sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault)
+    sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault, vetted)
   } else {
     p
-  }
-}
-
-fn sqlite.without(t: intmap.Map(i64), n: i64) -> intmap.Map(i64) {
-  match intmap.remove(t, n) {
-    missing(t) => t,
-    removed(t, _, _) => t,
   }
 }
 
@@ -1182,7 +1306,7 @@ type sqlite.Pair : Own { pair(pages: intmap.Map(Str), dirty: intmap.Map(i64)) }
 // Undoes everything since the last one, which stays. The error, if there is one, is over.
 proc sqlite.back(p: sqlite.Pager) -> sqlite.Pager {
   if 0 < vec.len(p.saves) {
-    let pager(d, m, pages, dirty, frames, saves, fault) = sqlite.no_fault(p);
+    let pager(d, m, pages, dirty, frames, saves, fault, vetted) = sqlite.no_fault(p);
     let removed(saves, save(count, kept)) = vec.take_last(saves);
     // Pages that are new since then.
     let pair(pages, dirty) = for n in count + 1..=m.count
@@ -1209,7 +1333,10 @@ proc sqlite.back(p: sqlite.Pager) -> sqlite.Pager {
     );
     intmap.free(kept, Str.drop);
     let saves = vec.push(saves, sqlite.Save.save(count, intmap.new()));
-    sqlite.Pager.pager(d, m with { count = count }, pages, dirty, frames, saves, fault)
+    intmap.free(vetted, sqlite.none);
+    sqlite.Pager.pager(
+      d, m with { count = count }, pages, dirty, frames, saves, fault, intmap.new()
+    )
   } else {
     p
   }
@@ -1227,22 +1354,24 @@ proc sqlite.undo_all(p: sqlite.Pager) -> sqlite.Pager {
 
 // Undoes the transaction and keeps the error that is the reason.
 proc sqlite.undo_keeping(p: sqlite.Pager) -> sqlite.Pager {
-  let pager(d, m, pages, dirty, frames, saves, fault) = p;
-  let p = sqlite.undo_all(sqlite.Pager.pager(d, m, pages, dirty, frames, saves, vec.new()));
-  let pager(d, m, pages, dirty, frames, saves, none) = p;
+  let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
+  let p = sqlite.undo_all(sqlite.Pager.pager(d, m, pages, dirty, frames, saves, vec.new(), vetted));
+  let pager(d, m, pages, dirty, frames, saves, none, vetted) = p;
   vec.free_all(none, sql.Error.free);
-  sqlite.Pager.pager(d, m with { change = -1 }, pages, dirty, frames, saves, fault)
+  sqlite.Pager.pager(d, m with { change = -1 }, pages, dirty, frames, saves, fault, vetted)
 }
 
 // The new pages are in the file in part. The journal has the old ones: they are put back now or by whoever comes next.
 proc sqlite.failed(p: sqlite.Pager) -> sqlite.Pager {
-  let pager(d, m, pages, dirty, frames, saves, fault) = p;
-  let p = sqlite.Pager.pager(d, m, pages, dirty, frames, saves, vec.new());
+  let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
+  let p = sqlite.Pager.pager(d, m, pages, dirty, frames, saves, vec.new(), vetted);
   let p = sqlite.close_journal(p);
   let p = if disk.exists(p.d, "-journal") { sqlite.undo(p) } else { p };
-  let pager(d, m, pages, dirty, frames, saves, none) = sqlite.forget(p);
+  let pager(d, m, pages, dirty, frames, saves, none, vetted) = sqlite.forget(p);
   vec.free_all(none, sql.Error.free);
-  sqlite.end(sqlite.Pager.pager(d, m with { change = -1 }, pages, dirty, frames, saves, fault))
+  sqlite.end(
+    sqlite.Pager.pager(d, m with { change = -1 }, pages, dirty, frames, saves, fault, vetted)
+  )
 }
 
 proc sqlite.wait_exclusive(p: sqlite.Pager) -> sqlite.Pager {
@@ -1307,7 +1436,9 @@ fn sqlite.empty_meta(file: i64, size: i64) -> sqlite.Meta {
 }
 
 fn sqlite.new_pager(d: disk.Disk, m: sqlite.Meta) -> sqlite.Pager {
-  sqlite.Pager.pager(d, m, intmap.new(), intmap.new(), intmap.new(), vec.new(), vec.new())
+  sqlite.Pager.pager(
+    d, m, intmap.new(), intmap.new(), intmap.new(), vec.new(), vec.new(), intmap.new()
+  )
 }
 
 // The database whose file has the name of the disk. A disk that has no such file gets one, unless `create` is false.

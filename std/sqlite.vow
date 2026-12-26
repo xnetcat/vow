@@ -26,11 +26,14 @@ import "std/sqlite/sound.vow";
 type sqlite.Kept : Own { kept(words: Str, x: sqlite.Prepared) } derive (free)
 
 // `schema` is empty until somebody needs it. `places`: where in `kept` a text is. `tx`: 0 none, 1 a transaction, 2 one that the
-// first of `points` began. `defined`: the schema was changed in it.
+// first of `points` began. `defined`: the schema was changed in it. `later`: the foreign keys that have to be in order at its end.
+type sqlite.Point : Own { point(name: Str, later: i64) } derive (free)
+
 type sqlite.State : Own {
   state(
     w: sqlite.Work, schema: vec.Vec(sqlite.Schema), kept: vec.Vec(sqlite.Kept),
-    places: map.Map(i64), tx: i64, points: vec.Vec(Str), foreign: Bool, defined: Bool
+    places: map.Map(i64), tx: i64, points: vec.Vec(sqlite.Point), foreign: Bool, defined: Bool,
+    later: vec.Vec(sqlite.Owed)
   ),
 }
 
@@ -40,11 +43,11 @@ proc sqlite.state_of(p: sqlite.Pager) -> sqlite.State {
   let w = sqlite.Work.work(
     shared.new(p), shared.new(vec.new(sqlite.Known)), vec.new(), sqlite.Facts.facts(0, 0, 0)
   );
-  sqlite.State.state(w, vec.new(), vec.new(), map.new(), 0, vec.new(), true, false)
+  sqlite.State.state(w, vec.new(), vec.new(), map.new(), 0, vec.new(), true, false, vec.new())
 }
 
 proc sqlite.close_state(st: sqlite.State) {
-  let state(w, schema, kept, places, tx, points, foreign, defined) = st;
+  let state(w, schema, kept, places, tx, points, foreign, defined, later) = st;
   let work(db, known, args, facts) = w;
   shared.drop(db, sqlite.close_pager);
   shared.drop(known, proc(v) => vec.free_all(v, sqlite.free_known));
@@ -52,7 +55,8 @@ proc sqlite.close_state(st: sqlite.State) {
   vec.drain(schema, sqlite.Schema.free);
   vec.drain(kept, sqlite.Kept.free);
   map.free(places, sqlite.none);
-  vec.free_all(points, Str.drop)
+  vec.free_all(points, sqlite.Point.free);
+  vec.free_all(later, sqlite.Owed.free)
 }
 
 // Runs `f` on the pager.
@@ -63,18 +67,18 @@ proc sqlite.on_pager(ref st: sqlite.State, f: proc(p: sqlite.Pager) -> sqlite.Pa
 // The error that is there, if there is one; it is over then.
 proc sqlite.take_fault(ref st: sqlite.State) -> vec.Vec(sql.Error) {
   shared.use(st.w.db, Unit.unit, proc(p, u) => {
-    let pager(d, m, pages, dirty, frames, saves, fault) = p;
-    shared.Did.did(sqlite.Pager.pager(d, m, pages, dirty, frames, saves, vec.new()), fault)
+    let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
+    shared.Did.did(sqlite.Pager.pager(d, m, pages, dirty, frames, saves, vec.new(), vetted), fault)
   })
 }
 
 // Forgets the schema and every plan.
 proc sqlite.forget_schema(st: sqlite.State) -> sqlite.State {
-  let state(w, schema, kept, places, tx, points, foreign, defined) = st;
+  let state(w, schema, kept, places, tx, points, foreign, defined, later) = st;
   vec.drain(schema, sqlite.Schema.free);
   vec.drain(kept, sqlite.Kept.free);
   map.free(places, sqlite.none);
-  sqlite.State.state(w, vec.new(), vec.new(), map.new(), tx, points, foreign, defined)
+  sqlite.State.state(w, vec.new(), vec.new(), map.new(), tx, points, foreign, defined, later)
 }
 
 proc sqlite.is_same_schema(ref st: sqlite.State) -> Bool {
@@ -90,8 +94,8 @@ proc sqlite.know_schema(st: sqlite.State) -> sqlite.State {
   } else {
     let st = sqlite.forget_schema(st);
     let s = sqlite.load_schema(st.w.db, sqlite.cookie(st.w.db));
-    let state(w, schema, kept, places, tx, points, foreign, defined) = st;
-    sqlite.State.state(w, vec.push(schema, s), kept, places, tx, points, foreign, defined)
+    let state(w, schema, kept, places, tx, points, foreign, defined, later) = st;
+    sqlite.State.state(w, vec.push(schema, s), kept, places, tx, points, foreign, defined, later)
   }
 }
 
@@ -149,13 +153,13 @@ proc sqlite.stop(ref st: sqlite.State, write: Bool) {
     } else if alone {
       sqlite.undo_keeping(p)
     } else if write {
-      let pager(d, m, pages, dirty, frames, saves, fault) = p;
+      let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
       let p = sqlite.release(
-        sqlite.back(sqlite.Pager.pager(d, m, pages, dirty, frames, saves, vec.new()))
+        sqlite.back(sqlite.Pager.pager(d, m, pages, dirty, frames, saves, vec.new(), vetted))
       );
-      let pager(d, m, pages, dirty, frames, saves, none) = p;
+      let pager(d, m, pages, dirty, frames, saves, none, vetted) = p;
       vec.free_all(none, sql.Error.free);
-      sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault)
+      sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault, vetted)
     } else {
       p
     };
@@ -172,17 +176,18 @@ proc sqlite.end_tx(st: sqlite.State, keep: Bool) -> sqlite.State {
   sqlite.on_pager(
     st, proc(p) => if keep { sqlite.commit(sqlite.no_fault(p)) } else { sqlite.undo_all(p) }
   );
-  let state(w, schema, kept, places, tx, points, foreign, defined) = st;
-  let points = vec.truncate(points, 0, Str.drop);
-  let st = sqlite.State.state(w, schema, kept, places, 0, points, foreign, false);
+  let state(w, schema, kept, places, tx, points, foreign, defined, later) = st;
+  let points = vec.truncate(points, 0, sqlite.Point.free);
+  let later = vec.truncate(later, 0, sqlite.Owed.free);
+  let st = sqlite.State.state(w, schema, kept, places, 0, points, foreign, false, later);
   // The number of the schema is an old one again, which another schema may have had in between.
   if defined && !(keep && sqlite.fine(st.w.db)) { sqlite.forget_schema(st) } else { st }
 }
 
-proc sqlite.point_named(ref v: vec.Vec(Str), ref name: Str) -> i64 {
+proc sqlite.point_named(ref v: vec.Vec(sqlite.Point), ref name: Str) -> i64 {
   loop (i: i64 = vec.len(v) - 1) -> i64 {
     if i in 0..vec.len(v) {
-      if text.same_ignoring_case(v[i], name) { break(i) } else { continue(i - 1) }
+      if text.same_ignoring_case(v[i].name, name) { break(i) } else { continue(i - 1) }
     } else {
       break(-1)
     }
@@ -190,19 +195,70 @@ proc sqlite.point_named(ref v: vec.Vec(Str), ref name: Str) -> i64 {
 }
 
 fn sqlite.add_point(st: sqlite.State, name: Str) -> sqlite.State {
-  let state(w, schema, kept, places, tx, points, foreign, defined) = st;
-  sqlite.State.state(w, schema, kept, places, tx, vec.push(points, name), foreign, defined)
+  let state(w, schema, kept, places, tx, points, foreign, defined, later) = st;
+  let n = vec.len(later);
+  sqlite.State.state(
+    w, schema, kept, places, tx, vec.push(points, sqlite.Point.point(name, n)), foreign, defined,
+    later
+  )
 }
 
 proc sqlite.cut_points(st: sqlite.State, n: i64) -> sqlite.State {
-  let state(w, schema, kept, places, tx, points, foreign, defined) = st;
+  let state(w, schema, kept, places, tx, points, foreign, defined, later) = st;
   let more = vec.len(points) - n;
   shared.use(w.db, Unit.unit, proc(p, u) => {
     let p = for i in 0..more with p: sqlite.Pager = p { sqlite.release(p) };
     shared.Did.did(p, Unit.unit)
   });
-  let points = vec.truncate(points, std.max(n, 0), Str.drop);
-  sqlite.State.state(w, schema, kept, places, tx, points, foreign, defined)
+  let points = vec.truncate(points, std.max(n, 0), sqlite.Point.free);
+  sqlite.State.state(w, schema, kept, places, tx, points, foreign, defined, later)
+}
+
+// Whether every foreign key that could wait is in order. When one is not, that is an error, and the transaction goes on.
+proc sqlite.is_settled(ref st: sqlite.State) -> Bool {
+  if 0 < vec.len(st.later) && 0 < vec.len(st.schema) {
+    sqlite.start(st, false);
+    let bad = loop (i: i64 = 0) -> i64 where 0 <= i {
+      if i < vec.len(st.later) {
+        if sqlite.is_unpaid(st.w, st.schema[0], st.later[i]) { break(i) } else { continue(i + 1) }
+      } else {
+        break(-1)
+      }
+    };
+    if bad in 0..vec.len(st.later) { sqlite.blame(st.w, st.schema[0], st.later[bad]) }
+    sqlite.fine(st.w.db)
+  } else {
+    true
+  }
+}
+
+proc sqlite.commit_tx(st: sqlite.State) -> sqlite.Said {
+  sqlite.said(if sqlite.is_settled(st) { sqlite.end_tx(st, true) } else { st })
+}
+
+// Forgets what was noted after there were `n`.
+fn sqlite.cut_later(st: sqlite.State, n: i64) -> sqlite.State {
+  let state(w, schema, kept, places, tx, points, foreign, defined, later) = st;
+  let later = vec.truncate(later, std.max(n, 0), sqlite.Owed.free);
+  sqlite.State.state(w, schema, kept, places, tx, points, foreign, defined, later)
+}
+
+// Before a table changes: what waits is about the tables as they are. When all of it is in order it can be forgotten, except when a
+// savepoint could bring a broken one back.
+proc sqlite.settle_first(st: sqlite.State) -> sqlite.State {
+  if vec.len(st.later) == 0 {
+    st
+  } else if vec.len(st.points) == 0 && sqlite.is_settled(st) {
+    sqlite.cut_later(st, 0)
+  } else {
+    let fault = sqlite.take_fault(st);
+    vec.free_all(fault, sql.Error.free);
+    sqlite.set_fault(
+      st.w.db, sql.Kind.unsupported,
+      "a table cannot change while a foreign key waits for the end of the transaction"
+    );
+    st
+  }
 }
 
 // `begin`, `commit` and the like.
@@ -216,7 +272,7 @@ proc sqlite.control(st: sqlite.State, x: sqlite.Statement) -> sqlite.Said {
     commit => if st.tx == 0 {
       sqlite.said_wrong(st, "there is no transaction to commit")
     } else {
-      sqlite.said(sqlite.end_tx(st, true))
+      sqlite.commit_tx(st)
     },
     rollback(to) => if st.tx == 0 {
       Str.drop(to);
@@ -233,6 +289,8 @@ proc sqlite.control(st: sqlite.State, x: sqlite.Statement) -> sqlite.Said {
       } else {
         Str.drop(to);
         let st = sqlite.cut_points(st, i + 1);
+        let n = if i in 0..vec.len(st.points) { st.points[i].later } else { 0 };
+        let st = sqlite.cut_later(st, n);
         sqlite.on_pager(st, sqlite.back);
         sqlite.said(if st.defined { sqlite.forget_schema(st) } else { st })
       }
@@ -256,7 +314,7 @@ proc sqlite.control(st: sqlite.State, x: sqlite.Statement) -> sqlite.Said {
       } else {
         Str.drop(name);
         if i == 0 && st.tx == 2 {
-          sqlite.said(sqlite.end_tx(st, true))
+          sqlite.commit_tx(st)
         } else {
           sqlite.said(sqlite.cut_points(st, i))
         }
@@ -342,11 +400,13 @@ proc sqlite.set_mode(st: sqlite.State, wal: Bool) -> sqlite.State {
   sqlite.stop(st, true);
   if !wal && sqlite.fine(st.w.db) {
     sqlite.on_pager(st, proc(p) => {
-      let pager(d, m, pages, dirty, frames, saves, fault) = p;
+      let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
       let d = disk.close(d, m.log.file);
       disk.remove(d, "-wal");
       sqlite.no_frames(
-        sqlite.Pager.pager(d, m with { log = sqlite.no_log() }, pages, dirty, frames, saves, fault)
+        sqlite.Pager.pager(
+          d, m with { log = sqlite.no_log() }, pages, dirty, frames, saves, fault, vetted
+        ),
       )
     })
   }
@@ -469,6 +529,8 @@ fn sqlite.action_name(n: i64) -> Str {
     "SET DEFAULT"
   } else if n == 3 {
     "CASCADE"
+  } else if n == 4 {
+    "RESTRICT"
   } else {
     "NO ACTION"
   }
@@ -733,7 +795,7 @@ type sqlite.KeptAs : Own { kept(st: sqlite.State, i: i64) }
 
 // Remembers a statement with its text. When there are many, all are forgotten.
 proc sqlite.keep_plan(st: sqlite.State, words: Str, x: sqlite.Prepared) -> sqlite.KeptAs {
-  let state(w, schema, kept, places, tx, points, foreign, defined) = st;
+  let state(w, schema, kept, places, tx, points, foreign, defined, later) = st;
   let full = 200 <= vec.len(kept);
   let places = if full {
     map.free(places, sqlite.none);
@@ -750,23 +812,27 @@ proc sqlite.keep_plan(st: sqlite.State, words: Str, x: sqlite.Prepared) -> sqlit
   let i = vec.len(kept);
   let places = map.set(places, words, i);
   let kept = vec.push(kept, sqlite.Kept.kept(words, x));
-  sqlite.KeptAs.kept(sqlite.State.state(w, schema, kept, places, tx, points, foreign, defined), i)
+  sqlite.KeptAs.kept(
+    sqlite.State.state(w, schema, kept, places, tx, points, foreign, defined, later), i
+  )
 }
 
 fn sqlite.with_args(st: sqlite.State, new: vec.Vec(sql.Value)) -> sqlite.State {
-  let state(w, schema, kept, places, tx, points, foreign, defined) = st;
+  let state(w, schema, kept, places, tx, points, foreign, defined, later) = st;
   let work(db, known, args, facts) = w;
   let _ = sqlite.free_values(args);
   sqlite.State.state(
-    sqlite.Work.work(db, known, new, facts), schema, kept, places, tx, points, foreign, defined
+    sqlite.Work.work(db, known, new, facts), schema, kept, places, tx, points, foreign, defined,
+    later
   )
 }
 
 fn sqlite.with_facts(st: sqlite.State, new: sqlite.Facts) -> sqlite.State {
-  let state(w, schema, kept, places, tx, points, foreign, defined) = st;
+  let state(w, schema, kept, places, tx, points, foreign, defined, later) = st;
   let work(db, known, args, facts) = w;
   sqlite.State.state(
-    sqlite.Work.work(db, known, args, new), schema, kept, places, tx, points, foreign, defined
+    sqlite.Work.work(db, known, args, new), schema, kept, places, tx, points, foreign, defined,
+    later
   )
 }
 
@@ -786,12 +852,12 @@ proc sqlite.run_ready(ref st: sqlite.State, ref x: sqlite.Prepared) -> sqlite.Re
     match x.what {
       other(y) => {
         sqlite.define(st.w, st.schema[0], x, y, st.foreign);
-        sqlite.Result.result(sqlite.no_set(), -1, st.w.facts.last)
+        sqlite.Result.result(sqlite.no_set(), -1, st.w.facts.last, vec.new())
       },
-      _ => sqlite.run_change(st.w, st.schema[0], x, st.foreign),
+      _ => sqlite.run_change(st.w, st.schema[0], x, st.foreign, st.tx != 0),
     }
   } else {
-    sqlite.Result.result(sqlite.no_set(), -1, st.w.facts.last)
+    sqlite.Result.result(sqlite.no_set(), -1, st.w.facts.last, vec.new())
   }
 }
 
@@ -802,11 +868,27 @@ fn sqlite.is_other(ref x: sqlite.Change) -> Bool {
   }
 }
 
+proc sqlite.add_later(st: sqlite.State, more: vec.Vec(sqlite.Owed)) -> sqlite.State {
+  let state(w, schema, kept, places, tx, points, foreign, defined, later) = st;
+  let later = loop (
+    more: vec.Vec(sqlite.Owed) = more, later: vec.Vec(sqlite.Owed) = later
+  ) -> vec.Vec(sqlite.Owed) {
+    if 0 < vec.len(more) {
+      let removed(more, x) = vec.take_last(more);
+      continue(more, vec.push(later, x))
+    } else {
+      vec.free(more);
+      break(later)
+    }
+  };
+  sqlite.State.state(w, schema, kept, places, tx, points, foreign, defined, later)
+}
+
 // The answer of a statement that ran, after it has been ended.
 proc sqlite.end_statement(
   st: sqlite.State, r: sqlite.Result, ref columns: vec.Vec(sqlite.Info), writes: Bool, defines: Bool
 ) -> sqlite.Said {
-  let result(rows, changed, last) = r;
+  let result(rows, changed, last, more) = r;
   sqlite.stop(st, writes);
   let fault = sqlite.take_fault(st);
   let good = vec.len(fault) == 0;
@@ -815,6 +897,12 @@ proc sqlite.end_statement(
   } else if defines {
     sqlite.forget_schema(st)
   } else {
+    st
+  };
+  let st = if good {
+    sqlite.add_later(st, more)
+  } else {
+    vec.free_all(more, sqlite.Owed.free);
     st
   };
   let facts = st.w.facts;
@@ -850,7 +938,7 @@ fn sqlite.is_plain_statement(ref x: sqlite.Statement) -> Bool {
 proc sqlite.answer_query(
   st: sqlite.State, words: Str, args: vec.Vec(sql.Value), keep: Bool
 ) -> sqlite.Said {
-  let st = sqlite.with_args(st, args);
+  let st = sqlite.with_args(st, sqlite.numbers_or_null(args));
   let i = map.get(st.places, words, -1);
   let asked = if 0 <= i {
     vec.new(sqlite.Asking)
@@ -900,7 +988,7 @@ proc sqlite.answer_query(
       Str.drop(words);
       let none = vec.new(sqlite.Info);
       let r = sqlite.end_statement(
-        st, sqlite.Result.result(sqlite.no_set(), -1, 0), none, writes, false
+        st, sqlite.Result.result(sqlite.no_set(), -1, 0, vec.new()), none, writes, false
       );
       vec.free(none);
       r
@@ -925,6 +1013,7 @@ proc sqlite.answer_query(
         let asking(p, x) = a;
         let x = sqlite.prepare(st.schema[0], p, x);
         let defines = sqlite.is_other(x.what);
+        let st = if defines { sqlite.settle_first(st) } else { st };
         let r = sqlite.run_ready(st, x);
         let columns = sqlite.clone_infos(x.columns);
         let good = x.why == "" && keep && !defines;
@@ -1003,7 +1092,7 @@ proc sqlite.conn_of(p: sqlite.Pager) -> sql.Opened {
   if sqlite.ok(p) {
     sql.Opened.ok(sql.conn(sqlite.state_of(p), sqlite.answer, sqlite.close_state))
   } else {
-    let pager(d, m, pages, dirty, frames, saves, fault) = p;
+    let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
     let e = match sqlite.answer_of(fault, sql.no_rows(0, 0)) {
       ok(r) => {
         sql.Rows.free(r);
@@ -1011,7 +1100,7 @@ proc sqlite.conn_of(p: sqlite.Pager) -> sql.Opened {
       },
       error(e) => e,
     };
-    sqlite.drop_pager(sqlite.Pager.pager(d, m, pages, dirty, frames, saves, vec.new()));
+    sqlite.drop_pager(sqlite.Pager.pager(d, m, pages, dirty, frames, saves, vec.new(), vetted));
     sql.Opened.error(e)
   }
 }

@@ -114,9 +114,12 @@ type sqlite.Key : Own {
   key(terms: vec.Vec(sqlite.Term), primary: Bool, unique: Bool),
 } derive (free)
 
-// What happens to the rows that refer to one that goes away: 0 it cannot go, 1 null, 2 the default, 3 the same.
+// What happens to the rows that refer to one that goes away: 0 it cannot go, 1 null, 2 the default, 3 the same, 4 it cannot go
+// for a moment either. `later`: the end of the transaction counts, and not that of the statement.
 type sqlite.Foreign : Own {
-  foreign(columns: vec.Vec(Str), table: Str, to: vec.Vec(Str), deleted: i64, updated: i64),
+  foreign(
+    columns: vec.Vec(Str), table: Str, to: vec.Vec(Str), deleted: i64, updated: i64, later: Bool
+  ),
 } derive (free)
 
 type sqlite.Table : Own {
@@ -542,17 +545,24 @@ proc sqlite.real_number(ref w: Str) -> sql.Value {
   r
 }
 
+// The 64 bits that hexadecimal digits say; null when they are more than 16 without zeros in front.
+proc sqlite.hex_number(ref w: Str, from: i64) -> sql.Value {
+  loop (i: i64 = from, n: i64 = 0, used: i64 = 0) -> sql.Value {
+    let d = text.hex_value(text.byte_at(w, i));
+    if Str.len(w) <= i {
+      break(sql.Value.int(n))
+    } else if d < 0 || 16 <= used {
+      break(sql.Value.null)
+    } else {
+      continue(i + 1, i64.or(i64.shl(n, 4), d), if used == 0 && d == 0 { 0 } else { used + 1 })
+    }
+  }
+}
+
 // A whole number, or the nearest real one when it is too large.
 proc sqlite.number(ref w: Str) -> sql.Value {
-  let hex = Str.len(w) in 3..=18 && text.lower_byte(text.byte_at(w, 1)) == 'x';
-  if hex {
-    let digits = text.slice(w, 2, Str.len(w));
-    let n = text.parse_hex(digits);
-    Str.drop(digits);
-    match n {
-      some(n) => sql.Value.int(n),
-      none => sql.Value.null,
-    }
+  if 2 < Str.len(w) && text.lower_byte(text.byte_at(w, 1)) == 'x' {
+    sqlite.hex_number(w, 2)
   } else {
     match text.parse_i64(w) {
       some(n) => sql.Value.int(n),
@@ -1136,6 +1146,11 @@ rec {
       let w = text.slice(s, t.from, t.to);
       let v = sqlite.number(w);
       Str.drop(w);
+      let p = if sql.is_null(v) {
+        sqlite.complain(p, "a number in hexadecimal has at most 64 bits")
+      } else {
+        p
+      };
       sqlite.Got.got(sqlite.skip(p, 1), sqlite.Expr.lit(v))
     } else if t.kind == 5 {
       let w = text.slice(s, t.from, t.to);
@@ -1631,7 +1646,7 @@ fn sqlite.action(ref s: Str, p: sqlite.Parser) -> sqlite.Action {
   } else if sqlite.at(s, p, "cascade") {
     sqlite.Action.action(sqlite.skip(p, 1), 3)
   } else if sqlite.at(s, p, "restrict") {
-    sqlite.Action.action(sqlite.skip(p, 1), 0)
+    sqlite.Action.action(sqlite.skip(p, 1), 4)
   } else if sqlite.at2(s, p, "no", "action") {
     sqlite.Action.action(sqlite.skip(p, 2), 0)
   } else {
@@ -1645,29 +1660,33 @@ proc sqlite.referred(ref s: Str, p: sqlite.Parser, columns: vec.Vec(Str)) -> sql
   let names(p, to) = sqlite.maybe_list(s, p);
   loop (
     p: sqlite.Parser = p, columns: vec.Vec(Str) = columns, table: Str = table,
-    to: vec.Vec(Str) = to, deleted: i64 = 0, updated: i64 = 0
+    to: vec.Vec(Str) = to, deleted: i64 = 0, updated: i64 = 0, later: Bool = false
   ) -> sqlite.Referred {
     if sqlite.at2(s, p, "on", "delete") {
       let action(p, n) = sqlite.action(s, sqlite.skip(p, 2));
-      continue(p, columns, table, to, n, updated)
+      continue(p, columns, table, to, n, updated, later)
     } else if sqlite.at2(s, p, "on", "update") {
       let action(p, n) = sqlite.action(s, sqlite.skip(p, 2));
-      continue(p, columns, table, to, deleted, n)
+      continue(p, columns, table, to, deleted, n, later)
     } else if sqlite.at2(s, p, "not", "deferrable") {
-      continue(sqlite.skip(p, 2), columns, table, to, deleted, updated)
+      let p = sqlite.skip(p, 2);
+      let more = sqlite.at(s, p, "initially");
+      continue(
+        if more { sqlite.skip(p, 2) } else { p }, columns, table, to, deleted, updated, false
+      )
     } else if sqlite.at(s, p, "deferrable") {
       let p = sqlite.skip(p, 1);
-      let p = if sqlite.at2(s, p, "initially", "deferred") {
-        sqlite.complain(p, "a check that waits for the end of the transaction is not supported")
-      } else {
-        p
-      };
-      continue(p, columns, table, to, deleted, updated)
+      let waits = sqlite.at2(s, p, "initially", "deferred");
+      continue(
+        if waits { sqlite.skip(p, 2) } else { p }, columns, table, to, deleted, updated, waits
+      )
     } else if sqlite.at2(s, p, "initially", "immediate") {
-      continue(sqlite.skip(p, 2), columns, table, to, deleted, updated)
+      continue(sqlite.skip(p, 2), columns, table, to, deleted, updated, false)
     } else {
       break(
-        sqlite.Referred.referred(p, sqlite.Foreign.foreign(columns, table, to, deleted, updated))
+        sqlite.Referred.referred(
+          p, sqlite.Foreign.foreign(columns, table, to, deleted, updated, later)
+        )
       )
     }
   }

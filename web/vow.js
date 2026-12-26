@@ -700,6 +700,14 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
     83: (p, mode) => (need().mkdirSync(named(p), { mode: Number(mode) }), 0),
     84: (p) => (need().rmdirSync(named(p)), 0),
     87: (p) => (need().unlinkSync(named(p)), 0),
+    89: (p, addr, len) => {
+      const s = need().readlinkSync(named(p), { encoding: "buffer" });
+      const to = at(addr, len);
+      if (to.length === 0) throw oserr("EINVAL");
+      const n = Math.min(s.length, to.length);
+      to.set(s.subarray(0, n));
+      return n;
+    },
     217: (h, addr, len) => entries(h, addr, len),
     228: clock,
     230: sleep,

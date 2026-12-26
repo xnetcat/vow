@@ -137,6 +137,7 @@ const BUILTIN_PROCS: &[(&str, &[Kind])] = &[
     ("fs.resize_once", &[]),
     ("fs.lock_once", &[]),
     ("fs.find_lock_once", &[]),
+    ("fs.readlink_once", &[Kind::ReadFiles]),
     ("fs.rename_once", &[Kind::WriteFiles]),
     ("fs.mkdir_once", &[Kind::WriteFiles]),
     ("fs.rmdir_once", &[Kind::WriteFiles]),

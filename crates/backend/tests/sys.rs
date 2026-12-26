@@ -270,7 +270,7 @@ fn every_kind_of_name_gives_the_same_answer() {
     for (kind, name) in names.iter().enumerate() {
         let one = |op, value| (format!("{op:?} {value:o} {name:?}"), op, value, vec![*name]);
         work.extend(flags.iter().map(|f| one(SysOp::Open, *f)));
-        work.extend([SysOp::Mkdir, SysOp::Rmdir, SysOp::Unlink, SysOp::Stat, SysOp::Lstat].map(|op| one(op, kind as i64)));
+        work.extend([SysOp::Mkdir, SysOp::Rmdir, SysOp::Unlink, SysOp::Stat, SysOp::Lstat, SysOp::ReadLink].map(|op| one(op, kind as i64)));
         work.extend(
             names
                 .iter()
@@ -315,6 +315,7 @@ fn every_kind_of_name_gives_the_same_answer() {
                     s.sys(op, &[first, second]);
                 }
                 SysOp::Stat | SysOp::Lstat => s.sys(op, &[first, BUF]),
+                SysOp::ReadLink => s.sys(op, &[first, BUF, 40]),
                 _ => s.sys(op, &[first]),
             }
         }

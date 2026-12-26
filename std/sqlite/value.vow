@@ -409,6 +409,32 @@ fn sqlite.real_value(x: f64) -> sql.Value {
   if x ==. x { sql.Value.real(x) } else { sql.Value.null }
 }
 
+// The real number that is none is null here, as in the C library.
+fn sqlite.is_no_number(ref v: sql.Value) -> Bool {
+  match v {
+    real(x) => x !=. x,
+    null => false,
+    int(n) => false,
+    text(s) => false,
+    blob(s) => false,
+  }
+}
+
+fn sqlite.numbers_or_null(v: vec.Vec(sql.Value)) -> vec.Vec(sql.Value) {
+  if vec.fold(v, false, fn(b, ref x) => b || sqlite.is_no_number(x)) {
+    let r = vec.fold(
+      v, vec.new(sql.Value),
+      fn(r, ref x) => vec.push(
+        r, if sqlite.is_no_number(x) { sql.Value.null } else { sql.Value.clone(x) }
+      ),
+    );
+    let _ = vec.free_all(v, sql.Value.free);
+    r
+  } else {
+    v
+  }
+}
+
 // Whether `a * b` has more than 64 bits.
 fn sqlite.is_wide(a: i64, b: i64) -> Bool {
   if a == 0 || b == 0 {
@@ -1356,6 +1382,26 @@ proc sqlite.padded(s: Str, width: i64, left: Bool, zero: Bool) -> Str {
   }
 }
 
+// A comma before every three digits in front of the point.
+proc sqlite.with_commas(s: Str) -> Str {
+  let from = if text.byte_at(s, 0) in "+-" { 1 } else { 0 };
+  let to = sqlite.end_of_digits(s, from);
+  let out = loop (i: i64 = 0, out: Str = "") -> Str {
+    if i < Str.len(s) {
+      let out = if from < i && i < to && i64.rem(to - i, 3) == 0 {
+        Str.push(out, ',')
+      } else {
+        out
+      };
+      continue(i + 1, text.push_byte(out, text.byte_at(s, i)))
+    } else {
+      break(out)
+    }
+  };
+  Str.drop(s);
+  out
+}
+
 type sqlite.Directive : Own { directive(s: Str, good: Bool, used: Bool) }
 
 fn sqlite.first_hex(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
@@ -1412,7 +1458,7 @@ proc sqlite.directive(
   }
 }
 
-// `format('%05d %-10s %.2f', ..)`: d, i, u, f, s, z, q, Q, c, x, X and %, with `-`, `0`, `+`, a width and a precision.
+// `format('%05d %-10s %.2f', ..)`: d, i, u, f, s, z, q, Q, c, x, X and %, with `-`, `0`, `+`, `,`, a width and a precision.
 proc sqlite.format(ref args: vec.Vec(sql.Value)) -> sql.Value {
   let f = sqlite.arg_text(args, 0);
   let r = loop (i: i64 = 0, k: i64 = 1, out: Str = "") -> sql.Value {
@@ -1423,7 +1469,7 @@ proc sqlite.format(ref args: vec.Vec(sql.Value)) -> sql.Value {
       continue(i + 1, k, text.push_byte(out, b))
     } else {
       let j = loop (j: i64 = i + 1) -> i64 {
-        if text.byte_at(f, j) in "-0+ " { continue(j + 1) } else { break(j) }
+        if text.byte_at(f, j) in "-0+, " { continue(j + 1) } else { break(j) }
       };
       let flags = text.slice(f, i + 1, j);
       let w = sqlite.end_of_digits(f, j);
@@ -1437,7 +1483,12 @@ proc sqlite.format(ref args: vec.Vec(sql.Value)) -> sql.Value {
       let s = if plus { std.append("+", s) } else { s };
       let left = text.contains(flags, "-");
       let zero = number && text.contains(flags, "0");
+      let commas = number && text.contains(flags, ",");
+      let real = text.byte_at(f, e) == 'f';
       Str.drop(flags);
+      // The zeros of a whole number get commas, too; those of a real one do not.
+      let s = if commas && zero && !real { sqlite.padded(s, width, false, true) } else { s };
+      let s = if commas { sqlite.with_commas(s) } else { s };
       if good {
         continue(
           e + 1, if used { k + 1 } else { k }, std.append(out, sqlite.padded(s, width, left, zero))
@@ -1770,12 +1821,10 @@ proc sqlite.call_plain(f: sqlite.F, ref args: vec.Vec(sql.Value)) -> sql.Value {
 }
 
 proc sqlite.call_numbers(f: sqlite.F, ref args: vec.Vec(sql.Value)) -> sql.Value {
-  let v = vec.clone_with(
-    args, proc(ref x) => match x {
-      blob(s) => sql.Value.null,
-      _ => sqlite.apply(sql.Value.clone(x), sqlite.Affinity.numeric),
-    },
-  );
+  let v = vec.clone_with(args, proc(ref x) => match x {
+    blob(s) => sql.Value.null,
+    _ => sqlite.apply(sql.Value.clone(x), sqlite.Affinity.numeric),
+  });
   let good = vec.fold(v, true, fn(b, ref x) => b && (sqlite.is_int(x) || sqlite.is_real(x)));
   let r = if good { sqlite.call_plain(f, v) } else { sql.Value.null };
   vec.free_all(v, sql.Value.free);

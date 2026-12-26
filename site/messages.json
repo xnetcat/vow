@@ -8,10 +8,6 @@
   "message": "prog.vow:2:39: error[E2035]: the arithmetic solver could not prove `hi`, argument 4 of `Str.byte`\n  |\n2 |   if 0 <= i && i + 1 < Str.len(s) { s[i] } else { 0 }\n  |                                       ^\n  = goal: i < Str.len(s)\n  = fact: 0 <= i && i + 1 < Str.len(s)\n  = fact: Str.len_nonneg: 0 <= Str.len(s)\n  = the goal is false, and the facts hold, when i = 9223372036854775807, Str.len(s) = 0\n  = `i + 1` does not fit into an `i64` then: it wraps around to -9223372036854775808\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 4"
  },
  {
-  "program": "import \"std/query.vow\";\n\nconst SHOP: Str = \"\"\"\ncreate table users(id integer primary key, email text not null, name text);\n\"\"\";\n\nproc rename(ref c: sql.Conn, id: i64, name: Str) -> sql.Count {\n  query.exec(c, SHOP, \"update users set nme = ? where id = ?\", query.int(query.text(query.none(), name), id))\n}",
-  "message": "prog.vow:8:109: error[E2035]: the arithmetic solver could not prove `query.right(query.verdict(schema, q, kinds, \"\"))`, argument 6 of `query.exec`, which was left out\n  |\n8 |   query.exec(c, SHOP, \"update users set nme = ? where id = ?\", query.int(query.text(query.none(), name), id))\n  |                                                                                                             ^\n  = goal: query.no_column(17, 20)\n  = the goal is false: its two sides compute to different values"
- },
- {
   "program": "fn largest(a: i64, b: i64) -> i64 {\n  if a < b { return b; }\n  a\n}",
   "message": "prog.vow:2:21: error[E0100]: expected `;` or `}`, found identifier `b`\n  |\n2 |   if a < b { return b; }\n  |                     ^\n  = hint: the last expression of a block is its value, without `;` after it; there is no `return`"
  },

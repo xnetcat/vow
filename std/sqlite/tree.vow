@@ -22,6 +22,24 @@ proc sqlite.page(ref db: sqlite.Db(), n: i64) -> Str {
   })
 }
 
+// A copy of page `n`, which belongs to a tree, for somebody who has been at `steps` pages of it; "" after an error. A walk through a
+// tree comes to no page twice. (It may turn around once, and pages can be added while it goes on.)
+proc sqlite.tree_page(ref db: sqlite.Db(), n: i64, steps: i64) -> Str {
+  shared.use(db, n, proc(p, n) => {
+    let p = sqlite.need_tree(p, n);
+    let p = if 2 * p.m.count + 80 < steps {
+      sqlite.fail(p, sql.Kind.damaged, "a tree leads to itself")
+    } else {
+      p
+    };
+    let s = match intmap.find(p.pages, n) {
+      absent => "",
+      at(i) => if sqlite.ok(p) { Str.clone(p.pages.values[i]) } else { "" },
+    };
+    shared.Did.did(p, s)
+  })
+}
+
 proc sqlite.put(ref db: sqlite.Db(), n: i64, s: Str) {
   shared.use(db, s, proc(p, s) => shared.Did.did(sqlite.store(p, n, s), Unit.unit))
 }
@@ -117,7 +135,8 @@ proc sqlite.payload(ref db: sqlite.Db(), ref page: Str, usable: i64, c: sqlite.C
 // ----- Cursors -----
 
 // A place in a tree: copies of the pages from the root down, and in each the number of the cell or, in all but the last one, of
-// the part below that was taken. The last page is above the leaves when the place is an entry there. No pages: past the end.
+// the part below that was taken. The last page is above the leaves when the place is an entry there. No pages: past the end. `n`: how
+// many pages it has been at.
 type sqlite.Cursor : Own { cursor(pages: vec.Vec(Str), at: vec.Vec(i64), usable: i64, n: i64) }
 
 proc sqlite.drop_cursor(c: sqlite.Cursor) {
@@ -132,11 +151,6 @@ fn sqlite.top_of(ref page: Str) -> i64 {
 }
 
 fn sqlite.is_past(ref c: sqlite.Cursor) -> Bool { vec.len(c.pages) == 0 }
-
-fn sqlite.push_page(c: sqlite.Cursor, page: Str, i: i64) -> sqlite.Cursor {
-  let cursor(pages, at, usable, n) = c;
-  sqlite.Cursor.cursor(vec.push(pages, page), vec.push(at, i), usable, n)
-}
 
 fn sqlite.pop_page(c: sqlite.Cursor) -> sqlite.Cursor {
   let cursor(pages, at, usable, n) = c;
@@ -157,7 +171,7 @@ fn sqlite.move_to(c: sqlite.Cursor, i: i64) -> sqlite.Cursor {
   sqlite.Cursor.cursor(pages, if 0 <= last { vec.set(at, last, i) } else { at }, usable, n)
 }
 
-// How many cells the last page has; `n` in the cursor is this, too.
+// How many cells the last page has.
 fn sqlite.count(ref c: sqlite.Cursor) -> i64 {
   let i = vec.len(c.pages) - 1;
   if 0 <= i { sqlite.cells(c.pages[i], sqlite.top_of(c.pages[i])) } else { 0 }
@@ -188,9 +202,14 @@ type sqlite.Down : Own { down(c: sqlite.Cursor, good: Bool) }
 
 // Adds page `n`. A tree has at most 40 levels: more is a page that leads to itself.
 proc sqlite.enter(ref db: sqlite.Db(), c: sqlite.Cursor, n: i64) -> sqlite.Down {
-  let page = sqlite.page(db, n);
-  if sqlite.is_tree(sqlite.u8(page, sqlite.top_of(page))) && vec.len(c.pages) < 40 {
-    sqlite.Down.down(sqlite.push_page(c, page, 0), true)
+  let page = sqlite.tree_page(db, n, c.n);
+  let kind = sqlite.u8(page, sqlite.top_of(page));
+  // The pages of one tree have all rows or all entries.
+  let same = sqlite.is_past(c) || sqlite.is_table(kind) == sqlite.is_table(sqlite.kind(c));
+  if sqlite.is_tree(kind) && same && vec.len(c.pages) < 40 {
+    let cursor(pages, at, usable, steps) = c;
+    let c = sqlite.Cursor.cursor(vec.push(pages, page), vec.push(at, 0), usable, steps + 1);
+    sqlite.Down.down(c, true)
   } else {
     Str.drop(page);
     sqlite.damaged(db, n);
@@ -520,7 +539,7 @@ proc sqlite.find_row(ref db: sqlite.Db(), root: i64, key: i64, s: Str) -> sqlite
     loop (p: sqlite.Pager = p, n: i64 = root, depth: i64 = 0) -> shared.Did(
       sqlite.Pager, sqlite.Hit
     ) {
-      let p = sqlite.need(p, n);
+      let p = sqlite.need_tree(p, n);
       let step = intmap.look(p.pages, n, sqlite.Step.wrong, fn(ref page) => sqlite.step(page, key));
       match step {
         child(n) => if depth < 40 && sqlite.ok(p) {
@@ -577,7 +596,7 @@ fn sqlite.is_sound(c: sqlite.Cell, at: i64, first: i64, usable: i64) -> Bool {
 }
 
 proc sqlite.node_of(ref db: sqlite.Db(), n: i64) -> sqlite.Node {
-  let page = sqlite.page(db, n);
+  let page = sqlite.tree_page(db, n, 0);
   let usable = sqlite.usable(db);
   let top = sqlite.top_of(page);
   let kind = sqlite.u8(page, top);
@@ -1034,19 +1053,34 @@ proc sqlite.make_cell(ref db: sqlite.Db(), table: Bool, key: i64, ref payload: S
   }
 }
 
-// Gives the pages back that only this cell has.
+// Gives the pages back that only this cell has. All of them are known first: a page that is given back can say something else.
 proc sqlite.free_chain(ref db: sqlite.Db(), c: sqlite.Cell, usable: i64) {
-  loop (n: i64 = c.next, left: i64 = c.size - c.local) -> Unit {
-    if n != 0 && 0 < left && sqlite.fine(db) {
-      let page = sqlite.page(db, n);
-      let next = sqlite.u32(page, 0);
-      Str.drop(page);
-      sqlite.free(db, n);
-      continue(next, left - (usable - 4))
+  let most = sqlite.page_count(db);
+  let v = loop (
+    n: i64 = c.next, left: i64 = c.size - c.local, v: vec.Vec(i64) = vec.new()
+  ) -> vec.Vec(i64) {
+    if 0 < left && sqlite.fine(db) {
+      if n == 0 || most < vec.len(v) {
+        sqlite.damaged(db, n);
+        break(v)
+      } else {
+        let page = sqlite.page(db, n);
+        let next = sqlite.u32(page, 0);
+        Str.drop(page);
+        continue(next, left - (usable - 4), vec.push(v, n))
+      }
     } else {
-      break(Unit.unit)
+      break(v)
     }
+  };
+  let v = sort.vec(v, fn(ref a, ref b) => a <= b);
+  let twice = for i in 1..vec.len(v) with r: Bool = false { r || v[i - 1] == v[i] };
+  if twice {
+    sqlite.damaged(db, c.next)
+  } else {
+    for n in v { if sqlite.fine(db) { sqlite.free(db, n) } }
   }
+  vec.drop(v)
 }
 
 // Puts a cell where the cursor is, which is in a leaf.
@@ -1214,7 +1248,7 @@ proc sqlite.new_tree(ref db: sqlite.Db(), table: Bool) -> i64 {
 
 // Gives back the pages of a tree below its root, and with `all` the root, too; else the root is an empty leaf then.
 proc sqlite.clear_tree(ref db: sqlite.Db(), n: i64, all: Bool, depth: i64) {
-  let page = sqlite.page(db, n);
+  let page = sqlite.tree_page(db, n, 0);
   let top = sqlite.top_of(page);
   let kind = sqlite.u8(page, top);
   let count = sqlite.cells(page, top);

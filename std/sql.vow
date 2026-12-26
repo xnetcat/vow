@@ -690,29 +690,52 @@ proc sql.run_step(ref c: sql.Conn, i: i64, ref s: sql.Step) -> sql.Count {
   match done {
     ok(n) => sql.Count.ok(1),
     error(e) => {
-      if e.kind == sql.Kind.unique {
-        sql.Error.free(e);
-        // The other process did it: it has to be the same step.
-        sql.step_state(c, i, s)?;
-        sql.Count.ok(0)
-      } else {
-        let error(kind, why) = e;
-        let more = $"migration `{s.name}`: {why}";
-        Str.drop(why);
-        sql.Count.error(sql.fault(kind, more))
+      // The step itself may break a rule of the schema, or another process did it: only the row says which.
+      let state = if e.kind == sql.Kind.unique { sql.step_state(c, i, s) } else { sql.Count.ok(0) };
+      match state {
+        ok(1) => {
+          sql.Error.free(e);
+          sql.Count.ok(0)
+        },
+        ok(_) => {
+          let error(kind, why) = e;
+          let more = $"migration `{s.name}`: {why}";
+          Str.drop(why);
+          sql.Count.error(sql.fault(kind, more))
+        },
+        error(other) => {
+          sql.Error.free(e);
+          sql.Count.error(other)
+        },
       }
     },
+  }
+}
+
+// Makes the table of the migrations. When two processes do it at the same time, Postgres refuses one of them although it says
+// `if not exists`. By then the other has made the table, so the second try finds it.
+proc sql.make_history(ref c: sql.Conn) -> sql.Count {
+  loop (again: Bool = true) -> sql.Count {
+    match sql.exec(
+      c,
+      "create table if not exists vow_migrations (id bigint primary key, name text not null, body text not null)",
+      sql.none()
+    ) {
+      ok(n) => break(sql.Count.ok(n)),
+      error(e) => if again && e.kind != sql.Kind.lost {
+        sql.Error.free(e);
+        continue(false)
+      } else {
+        break(sql.Count.error(e))
+      },
+    }
   }
 }
 
 // Runs the steps that this database has not had yet, each in a transaction of its own: how many. The table
 // `vow_migrations` says which it had. Several processes may do this at the same time.
 proc sql.migrate(ref c: sql.Conn, steps: vec.Vec(sql.Step)) -> sql.Count {
-  let r = match sql.exec(
-    c,
-    "create table if not exists vow_migrations (id bigint primary key, name text not null, body text not null)",
-    sql.none()
-  ) {
+  let r = match sql.make_history(c) {
     error(e) => sql.Count.error(e),
     ok(n) => {
       loop (i: i64 = 0, new: i64 = 0) -> sql.Count where 0 <= i {

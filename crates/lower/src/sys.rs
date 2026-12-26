@@ -126,6 +126,7 @@ const BUILTINS: &[Builtin] = &[
     op("fs.resize_once", 3, 2, SysOp::Truncate, &[V(0), V(1)], Done),
     op("fs.lock_once", 2, 2, SysOp::Lock, &[V(0), K(SET_LOCK), Data(1, 0)], Done),
     op("fs.find_lock_once", 2, 2, SysOp::FindLock, &[V(0), K(GET_LOCK), Data(1, 0)], Filled(1)),
+    op("fs.readlink_once", 10, 3, SysOp::ReadLink, &[Data(0, 0), Data(1, 0), V(2)], Read(1, 2)),
     op("fs.rename_once", 10, 2, SysOp::Rename, &[Data(0, 0), Data(1, 0)], Done),
     op("fs.mkdir_once", 6, 2, SysOp::Mkdir, &[Data(0, 0), V(1)], Done),
     op("fs.rmdir_once", 5, 1, SysOp::Rmdir, &[Data(0, 0)], Done),

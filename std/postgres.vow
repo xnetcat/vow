@@ -33,11 +33,12 @@ import "std/peer.vow";
 // ----- Where to -----
 
 // `tls`: whether the connection must have TLS. `roots`: a file with the certificates to trust, or "" for those of the
-// system. `wait`: how many nanoseconds each step may take, 0 for any time; a slow query needs more.
+// system. `connect`: how many nanoseconds pass at most until the connection is ready, and `wait`: how many the server may
+// be silent after that, while a query runs. 0: any time.
 type postgres.Options : Own {
   options(
-    host: Str, port: i64, user: Str, password: Str, database: Str, tls: Bool, roots: Str, wait: i64,
-    program: Str
+    host: Str, port: i64, user: Str, password: Str, database: Str, tls: Bool, roots: Str,
+    connect: i64, wait: i64, program: Str
   ),
 } derive (free, clone)
 
@@ -48,8 +49,8 @@ fn postgres.options(
 ) -> postgres.Options {
   let near = host == "localhost" || host == "127.0.0.1" || host == "::1";
   postgres.Options.options(
-    Str.clone(host), 5432, Str.clone(user), Str.clone(password), Str.clone(database), !near, "", 0,
-    "vow"
+    Str.clone(host), 5432, Str.clone(user), Str.clone(password), Str.clone(database), !near, "",
+    10000000000, 0, "vow"
   )
 }
 
@@ -72,31 +73,42 @@ proc postgres.decoded(p: option.Owned(Str), other: Str) -> Str {
 
 // One `name=value` of an address.
 proc postgres.with_setting(o: postgres.Options, ref name: Str, value: Str) -> postgres.Settings {
-  let options(host, port, user, password, database, tls, roots, wait, program) = o;
+  let options(host, port, user, password, database, tls, roots, connect, wait, program) = o;
   let is_tls = name == "sslmode";
   let strict = value == "require" || value == "verify-ca" || value == "verify-full";
   if is_tls && (strict || value == "disable") {
     Str.drop(value);
     postgres.Settings.ok(
-      postgres.Options.options(host, port, user, password, database, strict, roots, wait, program)
+      postgres.Options.options(
+        host, port, user, password, database, strict, roots, connect, wait, program
+      ),
     )
   } else if name == "sslrootcert" {
     Str.drop(roots);
     postgres.Settings.ok(
-      postgres.Options.options(host, port, user, password, database, true, value, wait, program)
+      postgres.Options.options(
+        host, port, user, password, database, true, value, connect, wait, program
+      ),
     )
   } else if name == "application_name" {
     Str.drop(program);
     postgres.Settings.ok(
-      postgres.Options.options(host, port, user, password, database, tls, roots, wait, value)
+      postgres.Options.options(
+        host, port, user, password, database, tls, roots, connect, wait, value
+      ),
     )
   } else if name == "connect_timeout" {
-    let s = option.or(text.parse_i64(value), 0);
+    let s = option.or(text.parse_i64(value), -1);
     Str.drop(value);
-    let wait = if 0 < s && s < 1000000 { s * 1000000000 } else { 0 };
-    postgres.Settings.ok(
-      postgres.Options.options(host, port, user, password, database, tls, roots, wait, program)
-    )
+    let o = postgres.Options.options(
+      host, port, user, password, database, tls, roots, s * 1000000000, wait, program
+    );
+    if 0 <= s && s <= 1000000 {
+      postgres.Settings.ok(o)
+    } else {
+      postgres.Options.free(o);
+      postgres.Settings.error("`connect_timeout` is a number of seconds, and 0 is any time")
+    }
   } else {
     let why = if is_tls {
       $"sslmode={value}: say `require` or `disable`; this library does not choose while it connects"
@@ -105,7 +117,9 @@ proc postgres.with_setting(o: postgres.Options, ref name: Str, value: Str) -> po
     };
     Str.drop(value);
     postgres.Options.free(
-      postgres.Options.options(host, port, user, password, database, tls, roots, wait, program)
+      postgres.Options.options(
+        host, port, user, password, database, tls, roots, connect, wait, program
+      ),
     );
     postgres.Settings.error(why)
   }
@@ -122,9 +136,7 @@ fn postgres.bare_host(s: Str) -> Str {
   }
 }
 
-// `postgres://USER:PASSWORD@HOST:PORT/DATABASE?sslmode=require`. Without `sslmode`, a connection to this machine has no TLS
-// and every other one must have it. `sslrootcert`, `application_name` and `connect_timeout` (seconds) are known besides.
-proc postgres.parse(ref address: Str) -> postgres.Settings {
+proc postgres.parse_whole(ref address: Str) -> postgres.Settings {
   match url.parse(address) {
     bad(at) => postgres.Settings.error($"the address is wrong at character {at}"),
     ok(u) => {
@@ -197,6 +209,19 @@ proc postgres.parse(ref address: Str) -> postgres.Settings {
   }
 }
 
+// `postgres://USER:PASSWORD@HOST:PORT/DATABASE?sslmode=require`. Without `sslmode`, a connection to this machine has no TLS
+// and every other one must have it. `sslrootcert`, `application_name` and `connect_timeout` (seconds, 10 when nothing is said)
+// are known besides. No error contains a part of the address that can belong to the password.
+proc postgres.parse(ref address: Str) -> postgres.Settings {
+  if url.is_split_wrong(address) {
+    postgres.Settings.error(
+      "in the user and the password of an address the characters @ : / ? # [ ] % are written as %40 %3A %2F %3F %23 %5B %5D %25",
+    )
+  } else {
+    postgres.parse_whole(address)
+  }
+}
+
 // ----- The state of a connection -----
 
 // What somebody said with `notify`, or `pg_notify`. `from`: the number of the server's process for that connection.
@@ -205,10 +230,7 @@ type postgres.Notice : Own { notice(channel: Str, value: Str, from: i64) } deriv
 // `tx`: 'I' outside of transactions, 'T' in one, 'E' in one that failed, and 'G' while the server waits for lines. `known`: the number of the prepared statement for
 // a text. `next`: the next such number.
 type postgres.State : Own {
-  state(
-    w: peer.Peer, tx: i64, known: map.Map(i64), next: i64, notes: deque.Deque(postgres.Notice),
-    wait: i64
-  ),
+  state(w: peer.Peer, tx: i64, known: map.Map(i64), next: i64, notes: deque.Deque(postgres.Notice)),
 }
 
 // A connection. Threads that share it take turns.
@@ -217,17 +239,17 @@ type postgres.Conn : Own { conn(s: shared.Cell(postgres.State)) }
 type postgres.Opened : Own { ok(c: postgres.Conn), error(e: sql.Error) }
 
 proc postgres.on_wire(s: postgres.State, f: proc(w: peer.Peer) -> peer.Peer) -> postgres.State {
-  let state(w, tx, known, next, notes, wait) = s;
-  postgres.State.state(f(w), tx, known, next, notes, wait)
+  let state(w, tx, known, next, notes) = s;
+  postgres.State.state(f(w), tx, known, next, notes)
 }
 
 fn postgres.fine(ref s: postgres.State) -> Bool { peer.fine(s.w) }
 
 proc postgres.send(s: postgres.State, m: Str) -> postgres.State {
-  let state(w, tx, known, next, notes, wait) = s;
+  let state(w, tx, known, next, notes) = s;
   let w = peer.send(w, m);
   Str.drop(m);
-  postgres.State.state(w, tx, known, next, notes, wait)
+  postgres.State.state(w, tx, known, next, notes)
 }
 
 fn postgres.lost(code: i64) -> sql.Error {
@@ -238,6 +260,9 @@ fn postgres.lost(code: i64) -> sql.Error {
 }
 
 // ----- Messages -----
+
+// The longest message that Postgres takes, and the longest that is sent.
+fn postgres.longest() -> i64 { 1073741823 }
 
 fn postgres.push2(s: Str, n: i64) -> Str { text.push_byte(text.push_byte(s, i64.shr_u(n, 8)), n) }
 
@@ -468,7 +493,7 @@ proc postgres.changed(ref w: peer.Peer, end: i64) -> i64 {
 type postgres.Next : Own { next(s: postgres.State, size: i64) }
 
 proc postgres.next(s: postgres.State) -> postgres.Next {
-  let state(w, tx, known, next, notes, wait) = s;
+  let state(w, tx, known, next, notes) = s;
   let w = peer.need(w, 5);
   let size = postgres.get4(w, 1);
   let good = 4 <= size && size <= 1073741820;
@@ -480,22 +505,22 @@ proc postgres.next(s: postgres.State) -> postgres.Next {
     peer.with_code(w, io.malformed())
   };
   let size = if peer.fine(w) { size + 1 } else { 0 };
-  postgres.Next.next(postgres.State.state(w, tx, known, next, notes, wait), size)
+  postgres.Next.next(postgres.State.state(w, tx, known, next, notes), size)
 }
 
 fn postgres.skip(s: postgres.State, n: i64) -> postgres.State {
-  let state(w, tx, known, next, notes, wait) = s;
-  postgres.State.state(peer.skip(w, n), tx, known, next, notes, wait)
+  let state(w, tx, known, next, notes) = s;
+  postgres.State.state(peer.skip(w, n), tx, known, next, notes)
 }
 
 fn postgres.malformed(s: postgres.State) -> postgres.State {
-  let state(w, tx, known, next, notes, wait) = s;
-  postgres.State.state(peer.with_code(w, io.malformed()), tx, known, next, notes, wait)
+  let state(w, tx, known, next, notes) = s;
+  postgres.State.state(peer.with_code(w, io.malformed()), tx, known, next, notes)
 }
 
 fn postgres.with_tx(s: postgres.State, tx: i64) -> postgres.State {
-  let state(w, _, known, next, notes, wait) = s;
-  postgres.State.state(w, tx, known, next, notes, wait)
+  let state(w, _, known, next, notes) = s;
+  postgres.State.state(w, tx, known, next, notes)
 }
 
 fn postgres.notice_at(ref w: peer.Peer, end: i64) -> postgres.Notice {
@@ -504,9 +529,17 @@ fn postgres.notice_at(ref w: peer.Peer, end: i64) -> postgres.Notice {
   postgres.Notice.notice(peer.piece(w, 9, a), peer.piece(w, a + 1, b), postgres.get4(w, 5))
 }
 
+// So many notices wait at most for `postgres.wait`; with one more the connection is over, so that none is lost in silence.
+fn postgres.most_notices() -> i64 { 65536 }
+
 fn postgres.add_notice(s: postgres.State, x: postgres.Notice) -> postgres.State {
-  let state(w, tx, known, next, notes, wait) = s;
-  postgres.State.state(w, tx, known, next, deque.push_back(notes, x), wait)
+  let state(w, tx, known, next, notes) = s;
+  if deque.len(notes) < postgres.most_notices() {
+    postgres.State.state(w, tx, known, next, deque.push_back(notes, x))
+  } else {
+    let _ = postgres.Notice.free(x);
+    postgres.State.state(peer.with_code(w, io.too_long()), tx, known, next, notes)
+  }
 }
 
 // How a statement was sent: `simple` with `Q`, `lines` the same with lines of a copy to follow, `parts` with `Parse` to `Sync`.
@@ -722,6 +755,9 @@ proc postgres.field(ref s: Str, ref name: Str) -> Str {
 // `proof`: what we say, and `sign`: what only a server that knows the password can answer.
 type postgres.Proof : Own { ok(last: Str, sign: Str), error(why: Str) }
 
+// Postgres itself takes 4096 (`scram_iterations`). A server that is not to be trusted could keep a processor busy with more.
+fn postgres.most_rounds() -> i64 { 600000 }
+
 // `nonce`: what we sent. `first`: the first message of the server.
 proc postgres.prove(ref password: Str, ref nonce: Str, ref first: Str) -> postgres.Proof {
   let both = postgres.field(first, "r=");
@@ -735,10 +771,16 @@ proc postgres.prove(ref password: Str, ref nonce: Str, ref first: Str) -> postgr
   };
   Str.drop(salt64);
   let good = text.starts_with(both, nonce) && Str.len(nonce) < Str.len(both) && salt != "";
-  if !good || rounds < 1 || 10000000 < rounds {
+  if !good || rounds < 1 {
     Str.drop(both);
     Str.drop(salt);
     postgres.Proof.error("the server's part of the password exchange is wrong")
+  } else if postgres.most_rounds() < rounds {
+    Str.drop(both);
+    Str.drop(salt);
+    postgres.Proof.error(
+      $"the server wants {rounds} rounds for the password, and {postgres.most_rounds()} are the most that this library does",
+    )
   } else {
     let key = postgres.salted(password, salt, rounds);
     Str.drop(salt);
@@ -925,7 +967,7 @@ proc postgres.secured(w: peer.Peer, ref o: postgres.Options) -> peer.Peer {
     match if o.roots == "" { tls.system_roots() } else { tls.roots(o.roots) } {
       error(code) => peer.with_code(w, code),
       ok(roots) => {
-        let w = peer.secure(peer.skip(w, 1), o.host, roots, o.wait);
+        let w = peer.secure(peer.skip(w, 1), o.host, roots);
         x509.drop(roots);
         w
       },
@@ -937,7 +979,7 @@ proc postgres.secured(w: peer.Peer, ref o: postgres.Options) -> peer.Peer {
 }
 
 proc postgres.free_state(s: postgres.State) {
-  let state(w, _, known, _, notes, _) = s;
+  let state(w, _, known, _, notes) = s;
   let bye = postgres.message("", 'X', "");
   let w = if peer.fine(w) { peer.send(w, bye) } else { w };
   Str.drop(bye);
@@ -950,10 +992,14 @@ proc postgres.free_state(s: postgres.State) {
 proc postgres.connect(o: postgres.Options) -> postgres.Opened {
   let zero = postgres.has_zero(o.user) || postgres.has_zero(o.password)
     || postgres.has_zero(o.database) || postgres.has_zero(o.program);
+  let long = 8000 < Str.len(o.user) + Str.len(o.database) + Str.len(o.program)
+    || 1048576 < Str.len(o.password);
   let r = if zero {
     postgres.Opened.error(sql.fault(sql.Kind.wrong, "a name or the password has a zero in it"))
+  } else if long {
+    postgres.Opened.error(sql.fault(sql.Kind.wrong, "a name or the password is too long"))
   } else {
-    match peer.dial(o.host, o.port, o.wait) {
+    match peer.dial(o.host, o.port, o.connect, o.wait) {
       error(code) => {
         let why = io.message(code);
         let s = $"{o.host}:{o.port}: {why}";
@@ -971,10 +1017,14 @@ proc postgres.connect(o: postgres.Options) -> postgres.Opened {
         let m = postgres.push_name(postgres.push_name(m, "DateStyle"), "ISO");
         let m = text.push_byte(m, 0);
         let head = postgres.push4("", Str.len(m) + 4);
-        let s = postgres.State.state(w, 'I', map.new(), 1, deque.new(), o.wait);
+        let s = postgres.State.state(w, 'I', map.new(), 1, deque.new());
         let s = postgres.send(s, std.append(head, m));
         match postgres.login(s, o) {
-          ok(s) => postgres.Opened.ok(postgres.Conn.conn(shared.new(s))),
+          ok(s) => {
+            let state(w, tx, known, next, notes) = s;
+            let s = postgres.State.state(peer.settled(w), tx, known, next, notes);
+            postgres.Opened.ok(postgres.Conn.conn(shared.new(s)))
+          },
           error(s, e) => {
             postgres.free_state(s);
             postgres.Opened.error(e)
@@ -983,7 +1033,7 @@ proc postgres.connect(o: postgres.Options) -> postgres.Opened {
       },
     }
   };
-  let options(host, port, user, password, database, tls, roots, wait, program) = o;
+  let options(host, port, user, password, database, tls, roots, connect, wait, program) = o;
   Str.drop(host);
   Str.drop(user);
   ct.wipe_text(password);
@@ -1009,7 +1059,12 @@ fn postgres.quote_end(ref q: Str, i: i64, mark: i64, back: Bool) -> i64
   where 0 <= i decreases Str.len(q) - i {
   if i < Str.len(q) {
     if q[i] == mark {
-      i + 1
+      // Two of them are one in the text.
+      if back && i < Str.len(q) - 1 {
+        if q[i + 1] == mark { postgres.quote_end(q, i + 2, mark, back) } else { i + 1 }
+      } else {
+        i + 1
+      }
     } else if back && q[i] == '\\' && i < Str.len(q) - 1 {
       postgres.quote_end(q, i + 2, mark, back)
     } else {
@@ -1188,9 +1243,9 @@ proc postgres.simple(s: postgres.State, ref q: Str, how: postgres.How) -> postgr
 }
 
 proc postgres.forget(s: postgres.State) -> postgres.State {
-  let state(w, tx, known, next, notes, wait) = s;
+  let state(w, tx, known, next, notes) = s;
   map.free(known, fn(n) => Unit.unit);
-  postgres.State.state(w, tx, map.new(), next, notes, wait)
+  postgres.State.state(w, tx, map.new(), next, notes)
 }
 
 // Statements that are prepared for one connection.
@@ -1200,6 +1255,23 @@ fn postgres.is_stale(ref v: vec.Vec(postgres.Fault)) -> Bool {
   0 < vec.len(v) && (v[0].code == "0A000" || v[0].code == "26000")
 }
 
+fn postgres.too_long() -> sql.Answer {
+  sql.wrong(sql.Kind.wrong, "a statement and its parameters have at most one gigabyte together")
+}
+
+// How many bytes the messages of a statement have at most.
+fn postgres.size_of(ref q: Str, ref args: vec.Vec(sql.Value)) -> i64 {
+  vec.fold(
+    args, Str.len(q) + 200, fn(n, ref v) => n + 40 + match v {
+      null => 0,
+      int(i) => 0,
+      real(x) => 400,
+      text(s) => Str.len(s),
+      blob(s) => Str.len(s),
+    },
+  )
+}
+
 proc postgres.answer_query(
   s: postgres.State, ref q: Str, ref args: vec.Vec(sql.Value)
 ) -> postgres.Said {
@@ -1207,6 +1279,8 @@ proc postgres.answer_query(
     postgres.Said.said(s, sql.wrong(sql.Kind.wrong, "the text of a query has a zero in it"))
   } else if 65535 < vec.len(args) {
     postgres.Said.said(s, sql.wrong(sql.Kind.wrong, "a statement has at most 65535 parameters"))
+  } else if postgres.longest() < 2 * Str.len(q) + postgres.size_of(q, args) {
+    postgres.Said.said(s, postgres.too_long())
   } else {
     let words = postgres.numbered(q);
     // The same text with a blob in another place is another statement.
@@ -1237,7 +1311,7 @@ proc postgres.answer_query(
       let stale = !fresh && postgres.is_stale(g.faults);
       let keep = fresh && g.parsed;
       let got(s, names, kinds, cells, count, changed, out, faults, parsed, undone) = g;
-      let state(w, tx, known, next, notes, wait) = s;
+      let state(w, tx, known, next, notes) = s;
       let known = if keep {
         map.set(known, key, id)
       } else if stale {
@@ -1251,7 +1325,7 @@ proc postgres.answer_query(
       } else {
         known
       };
-      let s = postgres.State.state(w, tx, known, next + 1, notes, wait);
+      let s = postgres.State.state(w, tx, known, next + 1, notes);
       let g = postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, parsed, undone);
       // A table has other columns than when the statement was prepared. Outside of a transaction nothing has happened yet.
       if stale && idle && again {
@@ -1288,6 +1362,8 @@ proc postgres.answer(s: postgres.State, a: sql.Ask) -> shared.Did(postgres.State
       let zero = postgres.has_zero(q);
       let r = if zero {
         postgres.said_wrong(s, "the text of a query has a zero in it")
+      } else if postgres.longest() - 200 < Str.len(q) {
+        postgres.Said.said(s, postgres.too_long())
       } else {
         postgres.finish(postgres.simple(s, q, postgres.How.simple))
       };
@@ -1423,6 +1499,8 @@ proc postgres.copy_in(ref c: postgres.Conn, ref q: Str, lines: Str) -> sql.Count
     let copy(q, lines) = x;
     let said(s, r) = if postgres.has_zero(q) {
       postgres.said_wrong(s, "the text of a query has a zero in it")
+    } else if postgres.longest() - 200 < Str.len(q) {
+      postgres.Said.said(s, postgres.too_long())
     } else {
       let g = postgres.simple(s, q, postgres.How.lines);
       if g.s.tx == 'G' {
@@ -1476,10 +1554,13 @@ type postgres.Lines : Own { ok(lines: Str), error(e: sql.Error) }
 // Runs a `copy .. to stdout` and gives its lines.
 proc postgres.copy_out(ref c: postgres.Conn, ref q: Str) -> postgres.Lines {
   shared.use(c.s, Str.clone(q), proc(s, q) => {
-    if postgres.has_zero(q) {
+    if postgres.has_zero(q) || postgres.longest() - 200 < Str.len(q) {
       Str.drop(q);
       shared.Did.did(
-        s, postgres.Lines.error(sql.fault(sql.Kind.wrong, "the text of a query has a zero in it"))
+        s,
+        postgres.Lines.error(
+          sql.fault(sql.Kind.wrong, "the text of a query has a zero in it, or is too long")
+        ),
       )
     } else {
       let got(
@@ -1535,24 +1616,20 @@ proc postgres.wait(ref c: postgres.Conn, wait: i64) -> postgres.Heard {
   let until = time.monotonic() + wait;
   shared.use(c.s, until, proc(s, until) => {
     loop (s: postgres.State = s) -> shared.Did(postgres.State, postgres.Heard) {
-      let state(w, tx, known, next, notes, wait) = s;
+      let state(w, tx, known, next, notes) = s;
       let size = postgres.get4(w, 1);
       if 0 < deque.len(notes) {
         let popped(notes, x) = deque.pop_front(notes);
         break(
-          shared.Did.did(
-            postgres.State.state(w, tx, known, next, notes, wait), postgres.Heard.some(x)
-          )
+          shared.Did.did(postgres.State.state(w, tx, known, next, notes), postgres.Heard.some(x))
         )
       } else if !peer.fine(w) {
         let e = postgres.lost(w.code);
         break(
-          shared.Did.did(
-            postgres.State.state(w, tx, known, next, notes, wait), postgres.Heard.error(e)
-          )
+          shared.Did.did(postgres.State.state(w, tx, known, next, notes), postgres.Heard.error(e))
         )
       } else if 5 <= peer.held(w) && size < peer.held(w) {
-        let s = postgres.State.state(w, tx, known, next, notes, wait);
+        let s = postgres.State.state(w, tx, known, next, notes);
         let k = peer.byte(s.w, 0);
         if size < 4 {
           continue(postgres.malformed(s))
@@ -1570,12 +1647,10 @@ proc postgres.wait(ref c: postgres.Conn, wait: i64) -> postgres.Heard {
         let left = until - time.monotonic();
         if left <= 0 {
           break(
-            shared.Did.did(
-              postgres.State.state(w, tx, known, next, notes, wait), postgres.Heard.none
-            )
+            shared.Did.did(postgres.State.state(w, tx, known, next, notes), postgres.Heard.none)
           )
         } else {
-          continue(postgres.State.state(peer.more_for(w, left, wait), tx, known, next, notes, wait))
+          continue(postgres.State.state(peer.more_for(w, left), tx, known, next, notes))
         }
       }
     }

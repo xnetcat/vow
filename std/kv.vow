@@ -19,7 +19,7 @@
 // One program has a store open at a time: another one gets `busy`. Threads share it with `kv.share`.
 
 import "std/disk.vow";
-import "std/gzip.vow";
+import "std/checksum.vow";
 import "std/option.vow";
 import "std/ordmap.vow";
 import "std/shared.vow";
@@ -89,7 +89,7 @@ fn kv.zeros(s: Str, n: i64) -> Str decreases n {
 
 fn kv.head(turn: i64) -> Str {
   let s = text.push_word("vowkv 1\n", turn);
-  let sum = gzip.crc32(s);
+  let sum = checksum.crc32(s);
   kv.zeros(text.push_word(s, sum), 40)
 }
 
@@ -97,7 +97,7 @@ fn kv.head(turn: i64) -> Str {
 fn kv.turn_of(ref s: Str) -> i64 {
   let turn = kv.word(s, 8);
   let good = 0 < turn && 64 <= Str.len(s) && text.starts_with(s, "vowkv 1\n")
-    && kv.word(s, 16) == gzip.crc_of(s, 0, 16);
+    && kv.word(s, 16) == checksum.crc32_more(0, s, 0, 16);
   if good { turn } else { 0 }
 }
 
@@ -121,7 +121,7 @@ fn kv.frame(ref s: Str, i: i64, base: i64) -> i64 {
   let safe = kv.word(s, i + 16);
   let whole = kv.whole(len, Str.len(s));
   if 0 <= i && 0 < whole && whole <= Str.len(s) - i && 0 <= safe && safe <= base + i {
-    if kv.word(s, i) == gzip.crc_of(s, i + 8, i + whole) { whole } else { 0 }
+    if kv.word(s, i) == checksum.crc32_more(0, s, i + 8, i + whole) { whole } else { 0 }
   } else {
     0
   }
@@ -449,7 +449,7 @@ proc kv.read(ref s: kv.State, e: kv.Entry) -> kv.Got {
   } else {
     match disk.read(s.d, s.file, e.at, e.len) {
       error(code) => kv.Got.error(kv.Error.io(code)),
-      ok(v) => if Str.len(v) == e.len && gzip.crc32(v) == e.sum {
+      ok(v) => if Str.len(v) == e.len && checksum.crc32(v) == e.sum {
         kv.Got.some(v)
       } else {
         Str.drop(v);
@@ -562,7 +562,7 @@ fn kv.batch() -> kv.Batch { kv.Batch.batch("") }
 fn kv.set(b: kv.Batch, ref key: Str, ref value: Str) -> kv.Batch {
   let batch(s) = b;
   let s = text.push_word(
-    text.push_word(text.push_word(s, Str.len(key)), Str.len(value)), gzip.crc32(value)
+    text.push_word(text.push_word(s, Str.len(key)), Str.len(value)), checksum.crc32(value)
   );
   kv.Batch.batch(Str.concat(Str.concat(s, key), value))
 }
@@ -579,7 +579,7 @@ fn kv.framed(ref changes: Str, safe: i64) -> Str {
   let n = Str.len(changes);
   let s = text.push_word(text.push_word(text.with_capacity(n + 32), n), safe);
   let s = kv.zeros(Str.concat(s, changes), i64.and(-n, 7));
-  let sum = gzip.crc32(s);
+  let sum = checksum.crc32(s);
   let all = text.push_word(text.with_capacity(n + 32), sum);
   let out = Str.concat(all, s);
   let _ = Str.drop(s);

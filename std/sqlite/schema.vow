@@ -28,11 +28,11 @@ fn sqlite.cell_int(ref x: sqlite.Held, row: i64, k: i64) -> i64 {
 }
 
 fn sqlite.text_info(name: Str) -> sqlite.Info {
-  sqlite.Info.info(name, sqlite.Affinity.text, sqlite.Collation.binary)
+  sqlite.Info.info(name, sqlite.Affinity.text, sqlite.Collation.binary, 0)
 }
 
 fn sqlite.plain_info(name: Str, affinity: sqlite.Affinity) -> sqlite.Info {
-  sqlite.Info.info(name, affinity, sqlite.Collation.binary)
+  sqlite.Info.info(name, affinity, sqlite.Collation.binary, 0)
 }
 
 fn sqlite.names5(a: Str, b: Str, c: Str, d: Str, e: Str) -> vec.Vec(Str) {
@@ -191,7 +191,7 @@ proc sqlite.index_terms(
       let by = sqlite.wish(c).by;
       continue(
         i + 1, b, vec.push(codes, sqlite.bare_code(c)),
-        vec.push(orders, sqlite.Order.order(by, v[i].down))
+        vec.push(orders, sqlite.Order.order(by, v[i].down && s.falls))
       )
     } else {
       let b = if vec.len(b.plans) == 0 {
@@ -297,7 +297,7 @@ type sqlite.Rel2 : Own { rel(x: sqlite.Rel, why: Str) }
 proc sqlite.rel_of(ref s: sqlite.Schema, name: Str, t: sqlite.Table, words: Str) -> sqlite.Rel2 {
   let columns = vec.fold(
     t.columns, vec.new(sqlite.Info),
-    fn(v, ref c) => vec.push(v, sqlite.Info.info(Str.clone(c.name), c.affinity, c.collation))
+    fn(v, ref c) => vec.push(v, sqlite.Info.info(Str.clone(c.name), c.affinity, c.collation, 1))
   );
   let kinds = vec.fold(t.columns, vec.new(Str), fn(v, ref c) => vec.push(v, Str.clone(c.kind)));
   let number = sqlite.number_column(t, columns);
@@ -409,17 +409,17 @@ fn sqlite.no_rel() -> sqlite.Rel {
 type sqlite.TakenRel : Own { taken(s: sqlite.Schema, x: sqlite.Rel) }
 
 fn sqlite.take_rel(s: sqlite.Schema, i: i64) -> sqlite.TakenRel {
-  let schema(cookie, rels, views) = s;
+  let schema(cookie, falls, rels, views) = s;
   if i in 0..vec.len(rels) {
     let taken(rels, x) = vec.swap(rels, i, sqlite.no_rel());
-    sqlite.TakenRel.taken(sqlite.Schema.schema(cookie, rels, views), x)
+    sqlite.TakenRel.taken(sqlite.Schema.schema(cookie, falls, rels, views), x)
   } else {
-    sqlite.TakenRel.taken(sqlite.Schema.schema(cookie, rels, views), sqlite.no_rel())
+    sqlite.TakenRel.taken(sqlite.Schema.schema(cookie, falls, rels, views), sqlite.no_rel())
   }
 }
 
 proc sqlite.put_rel(s: sqlite.Schema, i: i64, x: sqlite.Rel) -> sqlite.Schema {
-  let schema(cookie, rels, views) = s;
+  let schema(cookie, falls, rels, views) = s;
   let rels = if i in 0..vec.len(rels) {
     let taken(rels, old) = vec.swap(rels, i, x);
     sqlite.Rel.free(old);
@@ -427,12 +427,12 @@ proc sqlite.put_rel(s: sqlite.Schema, i: i64, x: sqlite.Rel) -> sqlite.Schema {
   } else {
     vec.push(rels, x)
   };
-  sqlite.Schema.schema(cookie, rels, views)
+  sqlite.Schema.schema(cookie, falls, rels, views)
 }
 
 fn sqlite.add_view(s: sqlite.Schema, x: sqlite.View) -> sqlite.Schema {
-  let schema(cookie, rels, views) = s;
-  sqlite.Schema.schema(cookie, rels, vec.push(views, x))
+  let schema(cookie, falls, rels, views) = s;
+  sqlite.Schema.schema(cookie, falls, rels, vec.push(views, x))
 }
 
 // The table `x` begins at page `root`. `why` is what is wrong with it.
@@ -561,8 +561,12 @@ proc sqlite.load_schema(ref db: sqlite.Db(), cookie: i64) -> sqlite.Schema {
   let none = vec.new(sql.Value);
   let rows = sqlite.read_table(db, 1, 5, none);
   vec.free(none);
+  let format = shared.read(db, Unit.unit, proc(ref p, u) => sqlite.peek(p, 1, 44));
+  if 4 < format { sqlite.set_fault(db, sql.Kind.unsupported, "the database is of a newer format") }
+  // A file without tables has 0, and gets 4 with its first one.
   let start = sqlite.Schema.schema(
-    cookie, vec.push(vec.new(sqlite.Rel), sqlite.schema_rel()), vec.new()
+    cookie, format == 4 || rows.count == 0, vec.push(vec.new(sqlite.Rel), sqlite.schema_rel()),
+    vec.new()
   );
   let s = loop (i: i64 = 0, s: sqlite.Schema = start) -> sqlite.Schema {
     if i < rows.count {
@@ -677,7 +681,14 @@ proc sqlite.put_schema_row(
 proc sqlite.add_schema_row(
   ref db: sqlite.Db(), kind: Str, name: Str, table: Str, root: i64, words: Str
 ) {
-  sqlite.put_schema_row(db, sqlite.last_row(db, 1) + 1, kind, name, table, root, words)
+  let last = sqlite.last_row(db, 1);
+  if last == 0 {
+    shared.use(db, Unit.unit, proc(p, u) => {
+      let old = sqlite.peek(p, 1, 44);
+      shared.Did.did(if old < 4 { sqlite.poke(p, 1, 44, 4) } else { p }, Unit.unit)
+    })
+  }
+  sqlite.put_schema_row(db, last + 1, kind, name, table, root, words)
 }
 
 proc sqlite.cookie(ref db: sqlite.Db()) -> i64 {

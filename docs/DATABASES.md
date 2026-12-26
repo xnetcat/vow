@@ -5,7 +5,6 @@
 | `std/sql.vow` | one interface for all SQL databases: queries, rows as types, transactions, migrations, pools |
 | `std/sqlite.vow` | databases in files of SQLite 3, and in memory |
 | `std/postgres.vow` | PostgreSQL over the network |
-| `std/query.vow` | queries that are checked against a schema when the program is compiled |
 | `std/redis.vow` | Redis |
 | `std/kv.vow` | keys and values in one file, without SQL |
 
@@ -97,51 +96,6 @@ error of a commit has the kind `lost`, the connection broke while the answer was
 
 A pool (`sql.pool_new`) opens connections when they are needed. A function that says `needs sql.Source` takes its connections from the pool that the program gives it
 with `provide`. A test gives it `sql.pool_of(sqlite.memory())`.
-
-## Queries that are checked
-
-`std/query.vow` takes the text of the `create table` statements beside the query. A name that is not there, a value of another type, `null` where it cannot be, and a
-wrong number of parameters or values do not compile.
-
-```vow-error
-// expect: E2035
-import "std/query.vow";
-
-const SHOP: Str = """
-create table users(id integer primary key, email text not null, name text);
-""";
-
-proc rename(ref c: sql.Conn, id: i64, name: Str) -> sql.Count {
-  query.exec(c, SHOP, "update users set nme = ? where id = ?", query.int(query.text(query.none(), name), id))
-}
-```
-
-The message has the line `goal: query.no_column(17, 20)`: the characters 17 to 20 of the query name no column. The reasons are listed under `query.Verdict`. With `name`
-it compiles:
-
-```vow
-import "std/query.vow";
-
-const SHOP: Str = """
-create table users(id integer primary key, email text not null, name text);
-""";
-
-proc rename(ref c: sql.Conn, id: i64, name: Str) -> sql.Count {
-  query.exec(c, SHOP, "update users set name = ? where id = ?", query.int(query.text(query.none(), name), id))
-}
-```
-
-`query.all` and `query.first` also compare the columns of the result with those of the row type. `query.text_or_null` and its like are for parameters that may be `null`.
-
-The compiler computes `query.verdict`, an ordinary function, and both of its checkers do. No macro and no database is involved. One query takes about 0.2 s of
-compile time. What the check does not see:
-
-- whether the database has these tables: make them from the same text, with `sql.script` or a step of `sql.migrate`;
-- `check`, unique values and foreign keys, and whether `on conflict` names something unique;
-- the rule of Postgres that a column beside `count(*)` must stand in `group by`;
-- `union`, `with`, window functions, `alter table` in the schema, and functions outside of the list in `query.function`. It refuses these; use `sql.all`.
-
-It was compared with SQLite 3.45.1 on random queries: SQLite prepared every query that it accepted, and every value had the type that it said.
 
 ## SQLite
 

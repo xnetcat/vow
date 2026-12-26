@@ -173,7 +173,11 @@ fn sqlite.sound(ref v: vec.Vec(i64), ref s: Str) -> Bool {
 fn sqlite.head(v: vec.Vec(i64), ref s: Str) -> vec.Vec(i64) {
   let var(size, next) = sqlite.var(s, 0);
   let v = sqlite.places(sqlite.clear(v), s, next, size, size, 32767);
-  if 0 < size && size <= Str.len(s) && sqlite.sound(v, s) { v } else { vec.push(sqlite.clear(v), -1) }
+  if 0 < size && size <= Str.len(s) && sqlite.sound(v, s) {
+    v
+  } else {
+    vec.push(sqlite.clear(v), -1)
+  }
 }
 
 // Whether `s` is a whole record.
@@ -290,7 +294,14 @@ fn sqlite.nocase_from(ref a: Str, ref b: Str, i: i64) -> i64 where 0 <= i decrea
   if i < Str.len(a) && i < Str.len(b) {
     let x = text.lower_byte(a[i]);
     let y = text.lower_byte(b[i]);
-    if x == y { sqlite.nocase_from(a, b, i + 1) } else { x - y }
+    // The C library compares nothing behind a zero, and then the lengths.
+    if x == y && x != 0 {
+      sqlite.nocase_from(a, b, i + 1)
+    } else if x != y {
+      x - y
+    } else {
+      sqlite.compare_ints(Str.len(a), Str.len(b))
+    }
   } else {
     sqlite.compare_ints(Str.len(a), Str.len(b))
   }
@@ -464,4 +475,57 @@ fn sqlite.cell(ref p: Str, usable: i64, kind: i64, at: i64) -> sqlite.Cell {
 fn sqlite.cell_size(ref p: Str, usable: i64, kind: i64, at: i64) -> i64 {
   let c = sqlite.cell(p, usable, kind, at);
   std.max(4, c.end - at)
+}
+
+// How many bytes the cells of a page take from number `i` on, and `used`; -1 when one of them is not between `first` and the end.
+fn sqlite.cells_size(
+  ref p: Str, usable: i64, top: i64, i: i64, count: i64, first: i64, used: i64
+) -> i64 decreases count - i {
+  if 0 <= i && i < count {
+    let at = sqlite.cell_at(p, top, i);
+    let c = sqlite.cell(p, usable, sqlite.u8(p, top), at);
+    if first <= at && at <= usable - 4 && 0 <= c.size && at < c.end && c.end <= usable {
+      sqlite.cells_size(p, usable, top, i + 1, count, first, used + std.max(4, c.end - at))
+    } else {
+      -1
+    }
+  } else {
+    used
+  }
+}
+
+// How many bytes the holes between the cells take, each of which has the place of the next one and its own size; -1 when they are
+// not in order.
+fn sqlite.holes_size(ref p: Str, usable: i64, at: i64, used: i64) -> i64 decreases usable - at {
+  if at == 0 {
+    used
+  } else {
+    let next = sqlite.u16(p, at);
+    let size = sqlite.u16(p, at + 2);
+    if size < 4 || usable < at + size {
+      -1
+    } else if next == 0 {
+      used + size
+    } else if 0 <= at && at < next && next < usable && at + size <= next {
+      sqlite.holes_size(p, usable, next, used + size)
+    } else {
+      -1
+    }
+  }
+}
+
+// Whether what the head of a page in a tree says fits the page: how many cells there are, that each is inside, and that they
+// and the holes have room side by side.
+fn sqlite.is_whole(ref p: Str, usable: i64, top: i64) -> Bool {
+  let kind = sqlite.u8(p, top);
+  let count = sqlite.cells(p, top);
+  let first = top + sqlite.head_size(kind) + 2 * count;
+  let from = sqlite.cells_from(p, top);
+  if sqlite.is_tree(kind) && first <= from && from <= usable {
+    let used = sqlite.cells_size(p, usable, top, 0, count, first, sqlite.u8(p, top + 7));
+    let holes = sqlite.holes_size(p, usable, sqlite.u16(p, top + 1), 0);
+    0 <= used && 0 <= holes && used + holes <= usable - first
+  } else {
+    false
+  }
 }
