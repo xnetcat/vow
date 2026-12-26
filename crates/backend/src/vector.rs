@@ -444,20 +444,20 @@ pub(crate) fn arm64_isas(v: Vectors) -> &'static [Isa] {
 }
 
 /// The most operands of a kernel: x86 has no more registers for them.
-const MAX_ARGS: usize = crate::ra::VECTOR_ARGS.len();
+pub(crate) const MAX_ARGS: usize = crate::ra::VECTOR_ARGS.len();
 /// The most tests at run time whether two arrays are apart.
 const MAX_TESTS: usize = 8;
 
 /// Puts vector loops into the functions of `m`. Returns whether any needs to know if the
-/// processor has AVX2.
-pub(crate) fn run(m: &mut Module, isas: &[Isa]) -> bool {
+/// processor has AVX2. No kernel has more than `most` operands.
+pub(crate) fn run(m: &mut Module, isas: &[Isa], most: usize) -> bool {
     let mut wide = false;
     if isas.is_empty() {
         return false;
     }
     for i in &m.order {
         if let Some(f) = &mut m.funs[*i] {
-            wide |= loops(f, isas);
+            wide |= loops(f, isas, most);
         }
     }
     wide
@@ -488,12 +488,12 @@ fn hopeless(f: &Fun, blocks: &[B]) -> bool {
 /// again.
 const MAX_SEARCHES: usize = 32;
 
-fn loops(f: &mut Fun, isas: &[Isa]) -> bool {
+fn loops(f: &mut Fun, isas: &[Isa], most: usize) -> bool {
     let mut wide = false;
     // Headers of loops that were looked at.
     let mut done: Vec<B> = Vec::new();
     for _ in 0..MAX_SEARCHES {
-        if !some_loops(f, isas, &mut done, &mut wide) {
+        if !some_loops(f, isas, most, &mut done, &mut wide) {
             break;
         }
     }
@@ -502,7 +502,7 @@ fn loops(f: &mut Fun, isas: &[Isa]) -> bool {
 
 /// Goes through the loops that are not in `done`, up to the first one that is copied. Returns
 /// whether there was one, so that there may be others left.
-fn some_loops(f: &mut Fun, isas: &[Isa], done: &mut Vec<B>, wide: &mut bool) -> bool {
+fn some_loops(f: &mut Fun, isas: &[Isa], most: usize, done: &mut Vec<B>, wide: &mut bool) -> bool {
     let cfg = Cfg::new(f);
     if cfg.loops.is_empty() {
         return false;
@@ -533,7 +533,7 @@ fn some_loops(f: &mut Fun, isas: &[Isa], done: &mut Vec<B>, wide: &mut bool) -> 
         };
         let made = {
             let now: &Fun = f;
-            plan(now, &cfg, l as u32, &at.0, &|v| defs(now, v), isas)
+            plan(now, &cfg, l as u32, &at.0, &|v| defs(now, v), (isas, most))
         };
         if let Some(made) = made {
             *wide |= made.kernel.wide();
@@ -655,7 +655,7 @@ fn plan(
     l: u32,
     (at, tested): &(Vec<Range>, Map<V, Range>),
     defs: &dyn Fn(V) -> Option<Inst>,
-    isas: &[Isa],
+    (isas, operands): (&[Isa], usize),
 ) -> Option<Made> {
     let mut body = graph::read(f, cfg, l, at, tested, defs)?;
     let header = &f.blocks[cfg.loops[l as usize].header as usize];
@@ -951,7 +951,7 @@ fn plan(
         reductions,
         writes: body.accesses.iter().any(|a| a.store),
     };
-    if kernel.args() > MAX_ARGS {
+    if kernel.args() > operands {
         return None;
     }
     Some(Made { front, kernel: Rc::new(kernel), args, updates: body.updates, single, entry, first, often })

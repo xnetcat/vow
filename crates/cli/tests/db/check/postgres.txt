@@ -1,0 +1,264 @@
+P	create table items(id bigserial primary key, name text not null, qty integer not null, price double precision, cost numeric(10, 2), note varchar(20), day date, at timestamptz not null default now(), ok boolean not null default true, tag uuid, data jsonb, raw bytea); create table lines(id serial primary key, item bigint not null references items(id), n integer not null default 1, who text); create table empty(a integer not null, b text not null); create table keyed(id text primary key, v integer); create table twokeys(a integer, b integer not null, c text, primary key(a, b), unique(c))
+Q	select * from items
+Q	select * from items where ok = 1
+Q	select * from items where ok = ?	b1
+Q	select * from items where ok = ?	i1
+Q	select * from items where ok
+Q	select * from items where ok = true
+Q	select * from items where qty
+Q	select sum(ok) from items
+Q	select sum(qty), sum(id), sum(price), sum(cost), avg(qty), avg(price) from items
+Q	select round(price), round(cost), round(cost, 1) from items
+Q	select round(price, 1) from items
+Q	select id == 1 from items
+Q	select items.id from items join lines
+Q	select items.id from items join lines on true
+Q	select items.id from items join lines on 1
+Q	select items.id from items cross join lines
+Q	select ifnull(note, 'x') from items
+Q	select coalesce(note, 'x') from items
+Q	select coalesce(note, ?) from items	tx
+Q	select coalesce(?, ?)	Ta	tb
+Q	select datetime('now')
+Q	select strftime('%Y', 'now')
+Q	select printf('%d', 1)
+Q	select now(), current_timestamp, current_date
+Q	insert into items(name, qty) values ('z', 2) on conflict do nothing
+Q	insert into items(name, qty) values ('z', 2) on conflict do update set name = 'q'
+Q	insert into items(id, name, qty) values (1, 'z', 2) on conflict(id) do update set name = excluded.name
+Q	insert into items(id, name, qty) values (1, 'z', 2) on conflict(id) do update set name = excluded.name where items.qty > excluded.qty
+Q	insert into items(id, name, qty) values (1, 'z', 2) on conflict(id) do update set name = name || 'x'
+Q	insert into items(id, name, qty) select id, name, qty from items on conflict(id) do nothing
+Q	insert into items(name, qty) values (?, ?) returning id, at	ta	i1
+Q	insert into items(name, qty, day, tag, data) values ('a', 1, '2020-01-01', ?, ?)	tx	ty
+Q	insert into items(name, qty, ok) values ('a', 1, 1)
+Q	insert into items(name, qty, ok) values ('a', 1, 'true')
+Q	insert into items(name, qty, ok) values ('a', 1, ?)	b1
+Q	insert into items(name, qty, price) values ('a', 1, 1.5)
+Q	insert into items(name, qty, price) values ('a', 1.5, 1.5)
+Q	insert into items(name, qty, price) values ('a', '1', 1.5)
+Q	insert into keyed(v) values (1)
+Q	insert into twokeys(b, c) values (1, 'a')
+Q	insert into twokeys values (1, 2, 'a') on conflict(b, a) do nothing
+Q	insert into twokeys values (1, 2, 'a') on conflict(a) do nothing
+Q	insert into twokeys values (1, 2)
+Q	update items set qty = 1.5
+Q	update items set qty = ?	r1.5
+Q	update items set qty = price
+Q	update items set qty = id
+Q	update items set qty = qty + ? where id = ?	i1	i2
+Q	update items set qty = 1, qty = 2
+Q	update items set items.qty = 1
+Q	update items set qty = null
+Q	update items set cost = 1.5, price = cost where day = '2020-01-01' returning cost
+Q	select name || qty from items
+Q	select name || 'x' from items
+Q	select name + 1 from items
+Q	select qty + '1' from items
+Q	select qty + ? from items	i1
+Q	select ? from items	i1
+Q	select ? + ?	i1	i1
+Q	select ? || 'x'	ta
+Q	select cast(? as integer)	i1
+Q	select 'a'
+Q	select name from items where note = ?1 or name = ?1	ta
+Q	select name from items where note = ?2 or name = ?1	ta	tb
+Q	select name from items where note = ?1 or name = ?2	ta	tb
+Q	select name from items where ? is null	ta
+Q	select day from items where day = '2020-01-01'
+Q	select day from items where day = ?	t2020-01-01
+Q	select day from items where day > 1
+Q	select tag from items where tag = ?	ta
+Q	select data from items where data = ?	ta
+Q	select id from items where data = data
+Q	select id from items order by data
+Q	select data from items group by data
+Q	select distinct data from items
+Q	select id from items where cast(data as text) = ? order by cast(data as text)	t
+Q	select raw from items where raw = ?	xff
+Q	select a, count(*) from empty
+Q	select max(b), count(*) from empty
+Q	select a, count(*) from empty group by a
+Q	select a, b, count(*) from empty group by a
+Q	select id, name, count(*) from items group by id
+Q	select i.id, i.name, count(l.id) from items i left join lines l on l.item = i.id group by i.id
+Q	select name n, count(*) from items group by n
+Q	select name, count(*) from items group by 1
+Q	select name, count(*) from items group by 2
+Q	select qty + 1, count(*) from items group by qty
+Q	select qty + 1, count(*) from items group by qty + 1
+Q	select qty, count(*) c from items group by qty having c > 0
+Q	select qty, count(*) c from items group by qty having count(*) > 0 order by c desc nulls last
+Q	select distinct name from items order by qty
+Q	select distinct name from items order by name
+Q	select id from items order by 'a'
+Q	select id from items order by ?	i1
+Q	select id from items order by 2
+Q	select id from items limit ? offset ?	i1	i2
+Q	select id from items offset ?	i2
+Q	select id from items limit 1.5
+Q	select id from items limit 'a'
+Q	select name ilike 'a%', name like ?, name not like 'b' from items	ta
+Q	select qty like 'a' from items
+Q	select day like '2020%' from items
+Q	select [name] from items
+Q	select `name` from items
+Q	select "name" from "items"
+Q	select "NAME" from items
+Q	select NAME from ITEMS
+Q	select user from items
+Q	select id user from items
+Q	select id as user from items
+Q	select id "user" from items
+Q	select name from items where qty in (1, 2, ?)	i1
+Q	select name from items where qty in (select n from lines where item = items.id)
+Q	select name from items where qty in ('a')
+Q	select qty in (select note from items) from items
+Q	select lower(name), length(note), substr(name, 1, 2), replace(name, 'a', 'b'), trim(name), abs(qty), abs(cost), sqrt(price), floor(cost), nullif(qty, 0) from items
+Q	select hex(name) from items
+Q	select unicode(name) from items
+Q	select max(ok) from items
+Q	select max(tag) from items
+Q	select max(at), min(day) from items
+Q	select random()
+Q	select x'ab'
+Q	select e'a\n'
+Q	select $1	i1
+Q	select 1.5, 1e3, 2147483648, 2147483647
+Q	select 9223372036854775808
+Q	select qty / 2, qty % 2, cost / 2, price / 2, id * 2, -qty, qty / 2.5 from items
+Q	select price % 2 from items
+Q	select qty from items where qty = 1.5
+Q	select case when qty then 1 end from items
+Q	select case when ok then 1 end from items
+Q	select case when ok then 1 else 'a' end from items
+Q	select case when ok then 'b' else note end from items
+Q	select case when ok then at else '2020-01-01' end from items
+Q	select cast(price as integer), cast(name as integer), cast(qty as text), cast(ok as integer), cast(day as text), cast(name as uuid) from items
+Q	select cast(price as boolean) from items
+Q	select cast('a' as date)
+Q	select i.id from items i, lines l where l.item = i.id
+Q	select items.id from items i
+Q	select i.id from items i where exists (select 1 from lines where item = i.id and n > ?)	i3
+Q	select (select max(n) from lines where item = i.id) from items i
+Q	select (select id, n from lines) from items i
+Q	select ok and qty > 1 or not ok from items
+Q	select not qty from items
+Q	select count(distinct name), count(note) from items
+Q	select name collate nocase from items
+Q	delete from items where id = ? returning *	i1
+Q	delete from items i where i.id = 1
+Q	select max(count(*)) from items group by qty
+Q	select * from items where note is null and data is not null
+Q	select 1 = 1 = true
+Q	select -9223372036854775808
+Q	select rowid from items
+Q	select length('a'), lower(?), trim('a', ?), substr(name, ?, ?) from items	tx	ty	i1	i2
+Q	select max(b) from empty where a = 1
+Q	select max(b) from empty where a = 1 order by a
+Q	select max(b) from empty where a = 1 having max(b) > 'a'
+P	create table t(a integer not null, b boolean not null, c text, d double precision)
+Q	select a, b, c, d from t	=a integer not null, b boolean not null, c text, d real
+Q	select b from t	=b integer not null
+Q	select a from t	=a boolean not null
+Q	select d from t	=d real not null
+P	create table kinds(c0 integer, c1 int, c2 int4, c3 smallint, c4 int2, c5 bigint, c6 int8, c7 serial, c8 bigserial, c9 real, c10 float4, c11 float8, c12 double precision, c13 text, c14 varchar(20), c15 varchar, c16 character varying(9), c17 char(3), c18 numeric, c19 numeric(10, 2), c20 decimal(10,5), c21 boolean, c22 bool, c23 bytea, c24 date, c25 timestamp, c26 timestamptz, c27 timestamp with time zone, c28 uuid, c29 json, c30 jsonb, c31 inet, c32 citext, c33 integer[], c34 string, c35 blob, c36 datetime, c37 money, c38 interval, c39 time)
+Q	select * from kinds
+P	create table t(a integer, a text)
+Q	select a from t
+P	create table t(a integer); create table t(b integer)
+Q	select a from t
+P	create table t()
+Q	select a from t
+P	create table t(a integer
+Q	select a from t
+P	create tabel t(a integer)
+Q	select a from t
+P	create table t(a integer) create table u(b integer)
+Q	select a from t
+P	create table select(a integer)
+Q	select a from t
+P	create table t(a integer); drop table t
+Q	select a from t
+P	create table t(a integer); alter table t add b text
+Q	select a from t
+P	insert into t values (1)
+Q	select a from t
+P	create view v as select 1
+Q	select a from t
+P	create table t(primary key(a))
+Q	select a from t
+P	create table t(a integer, primary key(b))
+Q	select a from t
+P	create table t(a integer, unique(a, c))
+Q	select a from t
+P	create table t(a integer 'x')
+Q	select a from t
+P	create table t(a integer default)
+Q	select a from t
+P	create table t(a integer check (a > 0)
+Q	select a from t
+P	create table t(a text default 'x)
+Q	select a from t
+P	create table t(a integer not null default (1 + (2)), b text collate nocase)
+Q	select a from t
+P	create table t as select 1
+Q	select a from t
+P	create virtual table t using fts5(a)
+Q	select a from t
+P	create temp table t(a integer)
+Q	select a from t
+P	create table if not exists t(a integer); create table if not exists t(b integer)
+Q	select a from t
+P	-- nothing
+Q	select a from t
+P	
+Q	select a from t
+P	create unique index i on t(a)
+Q	select a from t
+P	create table t(a integer, foreign key(a) references u(b) on delete set null on update cascade)
+Q	select a from t
+P	create table s.t(a integer)
+Q	select a from t
+P	create table t(a integer generated always as (1) stored)
+Q	select a from t
+P	create table t(a integer primary key on conflict replace)
+Q	select a from t
+P	create table items(id bigserial primary key, name text not null, qty integer not null, price double precision, cost numeric(10, 2), note varchar(20), day date, at timestamptz not null default now(), ok boolean not null default true, tag uuid, data jsonb, raw bytea); create table lines(id serial primary key, item bigint not null references items(id), n integer not null default 1, who text); create table empty(a integer not null, b text not null); create table keyed(id text primary key, v integer); create table twokeys(a integer, b integer not null, c text, primary key(a, b), unique(c))
+Q	select id, name from items	="id" integer not null primary key, "name" text not null
+Q	select id, name from items	= "NAME" text,id integer 
+Q	select id as "userId", name as "a""b" from items	="userId" integer not null, "a""b" text
+Q	select id as "userId" from items	="userid" integer not null
+Q	select id as "userId" from items	=userID integer not null
+Q	select id as x, name as "X" from items	="x" integer
+Q	select name as "X", id as x from items	="x" integer
+Q	select id as "nameWithMoreThanEightLetters" from items	="NAMEWITHMORETHANEIGHTLETTERS" integer
+Q	select id as "select" from items	="select" integer
+Q	select id as "Ä" from items	="Ä" integer
+Q	select id as "Ä" from items	="ä" integer
+Q	select id, note from items	="id", "note"
+Q	select id, note from items	="note" primary key, "id" default 'a b'
+Q	select id, note from items	="note" not null, "id" check (id <> '{')
+Q	select id from items	="id" intger not null
+Q	select id from items	="id" any
+Q	select id from items	="id" "integer"
+Q	select note from items	="note" text not null
+Q	select note from items	="note" text check (note is not null)
+Q	select note from items	="note" text default 'not null' not null
+Q	select id, note from items	="id" integer not null check (id & 1 <> '{'), "note" text collate nocase
+Q	select id, note from items	="id" integer not null check (id & 1 <> '{'), "note" real collate nocase
+Q	select id, note from items	="id" integer not null references keep(id), "nope" text unique
+Q	select id from items	="id"
+Q	select id from items	="id
+Q	select id from items	=[id] integer
+Q	select id from items	="" integer
+Q	select id from items	=id integer,
+Q	select id from items	=, id integer
+Q	select id from items	='id' integer
+P	create table t(a text not null check (a ~ '^x' and a !~* ')')); create index i on t(a) where a ~ 'x'; create table u(b integer)
+Q	select a, b from t cross join u
+P	create table t(a text check (a ~/* ) */ 'x'), b interval)
+Q	select a, b, c from t
+P	create table t(a text check (a ~-- )
+P	create table t(a text default 'a' ~ 'b')
+Q	select a from t

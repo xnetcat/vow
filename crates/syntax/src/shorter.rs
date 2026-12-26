@@ -7,7 +7,7 @@ use crate::long;
 use crate::notes::Notes;
 use vow_core::builtins::{BOOL, I64, SPECIAL_EQ, UNIT};
 use vow_core::rewrite::{Change, Piece};
-use vow_core::Span;
+use vow_core::{Mult, Span};
 
 /// The value `Unit.unit`.
 const NOTHING: &str = "Unit.unit";
@@ -55,12 +55,12 @@ fn compares(e: &Expr, wanted: BinOp) -> Option<(&Expr, &Expr)> {
 pub fn rounds(notes: &Notes, vars: &[LoopVar], ret: &Expr, body: &Expr, span: Span) -> Option<Change> {
     let (count, others) = vars.split_first()?;
     let (carried, facts) = match others.split_first()? {
-        (s, facts) if !s.ghost => (Some(s), facts),
+        (s, facts) if s.mult != Mult::Ghost => (Some(s), facts),
         _ => (None, others),
     };
     let i = count.name.name.as_str();
-    let is_fact = |v: &LoopVar| v.ghost && matches!(v.init.kind, ExprKind::Auto) && condition(&v.ty).is_some();
-    if count.ghost || !is_name(&count.ty, I64) || !facts.iter().all(is_fact) {
+    let is_fact = |v: &LoopVar| v.mult == Mult::Ghost && matches!(v.init.kind, ExprKind::Auto) && condition(&v.ty).is_some();
+    if count.mult != Mult::Many || !is_name(&count.ty, I64) || !facts.iter().all(is_fact) {
         return None;
     }
     let (first, facts) = facts.split_first()?;

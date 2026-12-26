@@ -197,7 +197,7 @@ proc macread.changed(o: i64, key: i64, x: i64) -> Bool {
   !same
 }
 
-fn macread.mix(h: i64, x: i64) -> i64 { i64.and(h * 31 + x, 1152921504606846975) }
+fn macread.mix(h: i64, x: i64) -> i64 { i64.and(h *% 31 +% x, 1152921504606846975) }
 
 // Gives the view its parts: those that were there keep their objects, so that a reader stays where it is. `class`: that of the parts; `high`: the height of the view; `focus`: the id of what has the focus.
 proc macread.show(view: i64, class: i64, high: i64, ref parts: vec.Vec(reader.Part), focus: i64) {

@@ -1,4 +1,4 @@
-//! Interfaces and instances (`docs/LANGUAGE.md` 5.12): the functions that a type has to have, with
+//! Interfaces and instances (`docs/LANGUAGE.md` 5.14): the functions that a type has to have, with
 //! the laws they obey. All of it is rewritten here, on the surface tree, into parameters and
 //! ordinary functions, before anything that is left out is filled in. No later part of the
 //! compiler knows of interfaces, but for one thing: which function is meant follows from a type,
@@ -46,9 +46,16 @@ pub(crate) struct Interface {
     members: Vec<Known>,
     /// The interfaces that it asks for.
     above: Vec<String>,
-    file: u32,
+    pub file: u32,
     /// It has an error, which is reported. What uses it gets none of its own.
     broken: bool,
+}
+
+/// Where an instance is declared, and whether its header has no error.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Declared {
+    pub file: u32,
+    pub good: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -89,7 +96,7 @@ impl Known {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Bounds {
     /// The member, and the number of the parameter it belongs to among those that are written.
-    given: Vec<(usize, String)>,
+    pub given: Vec<(usize, String)>,
 }
 
 impl Bounds {
@@ -360,8 +367,10 @@ fn function(name: String, at_: Span, params: Vec<Param>, ret: Expr, decreases: O
         kind: FnKind::Total,
         name: Ident { name, span: at_ },
         params,
+        lends: None,
         ret,
         decreases,
+        ends: vow_core::Ends::Unsaid,
         body,
         export: false,
         constant: false,
@@ -529,7 +538,13 @@ impl Opened {
 
     /// The function that checks the member `m` and stands for it, and the parameters it has before
     /// its own. `None` when its types have an error, which is reported.
-    pub(crate) fn member(&self, m: &Member, env: &Env, later: &HashMap<String, bool>, diags: &mut Vec<Diag>) -> Option<(Made, Bounds)> {
+    pub(crate) fn member(
+        &self,
+        m: &Member,
+        env: &Env,
+        later: &HashMap<String, Option<FnKind>>,
+        diags: &mut Vec<Diag>,
+    ) -> Option<(Made, Bounds)> {
         let full = format!("{}.{}", self.name.name, m.name.name);
         let own_params = Self::params(m);
         // The types, with what they leave out.
@@ -673,7 +688,7 @@ pub(crate) fn members(i: &Instance, env: &Env, diags: &mut Vec<Diag>) -> Vec<Mad
         return Vec::new();
     }
     let key = (i.interface.name.clone(), of.clone());
-    if globals.instances.get(&key) == Some(&true) {
+    if globals.instances.get(&key).is_some_and(|d| d.good) {
         diags.push(
             Diag::new(
                 codes::INSTANCE_TWICE,
@@ -766,7 +781,7 @@ pub(crate) fn members(i: &Instance, env: &Env, diags: &mut Vec<Diag>) -> Vec<Mad
     let mut made = None;
     if let Some(at) = &i.derive {
         let refused = |message: String| Diag::new(codes::INSTANCE_DERIVE, at.span, message);
-        match i.derived_text(globals) {
+        match i.derived_text(globals, env.vis) {
             Ok(text) => made = text.map(|(t, shape)| i.with(&t, shape, at.span)),
             Err(message) => diags.push(refused(message).note("hint: write the function between `{` and `}`")),
         }
@@ -821,7 +836,7 @@ pub(crate) fn members(i: &Instance, env: &Env, diags: &mut Vec<Diag>) -> Vec<Mad
         return Vec::new();
     }
     // Values that may be copied are never lent.
-    let copies = !globals.type_info(of).is_some_and(|t| t.linear);
+    let copies = !globals.type_info(of, env.vis).is_some_and(|t| t.linear);
     let i = made.as_ref().unwrap_or(i);
     mine.into_iter().map(|m| i.member(m, interface, copies, derived.remove(m.name()))).collect()
 }
@@ -870,9 +885,9 @@ impl Derived {
 
 impl Instance {
     /// The members that `by derive` writes for a type with this shape, or why it cannot.
-    fn derived_text<'g>(&self, globals: &'g Globals) -> Result<Option<(String, &'g Shape)>, String> {
+    fn derived_text<'g>(&self, globals: &'g Globals, vis: Vis) -> Result<Option<(String, &'g Shape)>, String> {
         let of = &self.of.name;
-        let Some(shape) = globals.type_info(of).and_then(|t| t.shape.as_ref()) else { return Ok(None) };
+        let Some(shape) = globals.type_info(of, vis).and_then(|t| t.shape.as_ref()) else { return Ok(None) };
         let cannot =
             |why| format!("cannot derive `{}`: expected a type whose fields can be compared in turn, found that {why}", title(self));
         match self.interface.name.as_str() {

@@ -1,4 +1,4 @@
-// Operators, text, `for` and `a[i]` for types that say themselves what these are (3.7, 5.12), and `by derive`.
+// Operators, text, `for` and `a[i]` for types that say themselves what these are (3.7, 5.14), and `by derive`.
 import "std/vec.vow";
 
 type V2 { v(x: i64, y: i64) }

@@ -87,8 +87,8 @@ impl Checker<'_> {
             if &**ctor == EACH {
                 let of = self.show(ctx, sty);
                 let x = binders.first().map_or("x", |x| &**x);
-                let message = format!("`for {x} in ..` looks at values that the variable owns: expected an `at` that gives copies, found a new value of the owned type `{of}` in each round");
-                let hint = "hint: count with `for i in 0..n`, give the value of `at` a name with `let`, and free it in the round";
+                let message = format!("`for {x} in ..` looks at values that the variable owns: expected an `at` that gives copies or lends, found a new value of the owned type `{of}` in each round");
+                let hint = "hint: let `at` lend a part, `-> ref T`; or count with `for i in 0..n`, give the value of `at` a name with `let`, and free it in the round";
                 self.diags.push(Diag::new(E_LENDS_NOTHING, scrut.span(), message).note(hint));
                 return Err(());
             }
@@ -314,13 +314,17 @@ impl Checker<'_> {
         }
     }
 
-    /// Reports a variable `name` of a pattern, unused, for a field of type `ty` that has a
-    /// constructor of this name: `cons(x, nil)` matches every list with a first element.
-    pub(crate) fn looks_like_constructor(&mut self, name: &Name, ty: &V, arm: &Arm) -> R<()> {
-        let Some((data, decl, _)) = self.data_type(ty) else { return Ok(()) };
-        if decl.ctors.len() < 2 || !decl.ctors.iter().any(|c| c.name == *name && c.fields.is_empty()) {
-            return Ok(());
-        }
+    /// Whether a field of type `ty` has a constructor called `name`, which could be meant by an unused variable of this name:
+    /// `cons(x, nil)` matches every list with a first element.
+    pub(crate) fn looks_like_constructor(&mut self, name: &Name, ty: &V) -> bool {
+        let Some((_, decl, _)) = self.data_type(ty) else { return false };
+        decl.ctors.len() >= 2 && decl.ctors.iter().any(|c| c.name == *name && c.fields.is_empty())
+    }
+
+    /// Reports the variable `name` of a pattern in the program, for which [`Checker::looks_like_constructor`] holds and that the arm
+    /// does not use.
+    pub(crate) fn not_a_constructor(&mut self, name: &Name, ty: &V, arm: &Arm) {
+        let Some((data, ..)) = self.data_type(ty) else { return };
         let d = Diag::new(
             E_VARIABLE_IS_CTOR,
             arm.span,
@@ -329,7 +333,6 @@ impl Checker<'_> {
             ),
         );
         self.diags.push(d.note(format!("write `{name}()` for the constructor, or `_` for any value")));
-        Err(())
     }
 
     /// The first field of the constructor `i` that is linear in a value of `data` applied to

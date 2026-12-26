@@ -146,14 +146,14 @@ pub(crate) fn map_terms(t: &TermRef, k: u32, f: &mut dyn FnMut(&TermRef, u32) ->
         | Term::Str { .. }
         | Term::Auto { .. }
         | Term::Float { .. } => t.clone(),
-        Term::Loop { vars, ret, body, span } => {
+        Term::Loop { vars, ret, ends, body, span } => {
             let n = vars.len() as u32;
             let vars = vars
                 .iter()
                 .enumerate()
                 .map(|(i, v)| LoopVar { ty: go(&v.ty, k + i as u32, f), init: go(&v.init, k, f), ..v.clone() })
                 .collect();
-            mk(Term::Loop { vars, ret: go(ret, k, f), body: go(body, k + n, f), span: *span })
+            mk(Term::Loop { vars, ret: go(ret, k, f), ends: ends.map(|m| go(m, k + n, f)), body: go(body, k + n, f), span: *span })
         }
         Term::Continue { args, span } => mk(Term::Continue { args: args.iter().map(|a| go(a, k, f)).collect(), span: *span }),
         Term::Break { value, span } => mk(Term::Break { value: go(value, k, f), span: *span }),

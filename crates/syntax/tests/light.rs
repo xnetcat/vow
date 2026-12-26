@@ -99,6 +99,26 @@ fn where_adds_ghost_parameters() {
         "fn t(n: i64) -> i64 where a: 0 <= n, Eq(Bool, 0 <= n, true) { n }",
         "fn t(n: i64, ghost a: Eq(Bool, 0 <= n, true), ghost _: Eq(Bool, 0 <= n, true)) -> i64 { n }",
     );
+    // A comma in front of what follows on the conditions. `ends` alone is a name.
+    for (with, without) in [
+        ("proc t(n: i64) -> i64 where 0 <= n, ends by n { n }", "proc t(n: i64) -> i64 where 0 <= n ends by n { n }"),
+        ("proc t(n: i64) -> i64 where 0 <= n, ends { n }", "proc t(n: i64) -> i64 where 0 <= n ends { n }"),
+        ("proc t(n: i64) -> i64 where 0 <= n, forever { n }", "proc t(n: i64) -> i64 where 0 <= n forever { n }"),
+        (
+            "proc t() -> i64 { loop (i: i64 = 9) -> i64 where 0 <= i, ends by i { break(i) } }",
+            "proc t() -> i64 { loop (i: i64 = 9) -> i64 where 0 <= i ends by i { break(i) } }",
+        ),
+        (
+            "proc t() -> i64 { loop (i: i64 = 9) -> i64 where 0 <= i, forever { continue(i) } }",
+            "proc t() -> i64 { loop (i: i64 = 9) -> i64 where 0 <= i forever { continue(i) } }",
+        ),
+        (
+            "fn t(ends: i64) -> i64 where 0 <= ends, ends < 9 { ends }",
+            "fn t(ends: i64, ghost _: Eq(Bool, 0 <= ends, true), ghost _: Eq(Bool, ends < 9, true)) -> i64 { ends }",
+        ),
+    ] {
+        same(with, without);
+    }
     same("fn t() -> i64 where 1 < 2 { 1 }", "fn t(ghost _: Eq(Bool, 1 < 2, true)) -> i64 { 1 }");
     same(
         "fn t(n: i64) -> i64 where 0 <= n decreases n { if 0 < n { t(n - 1) } else { 0 } }",

@@ -14,16 +14,16 @@ use std::io::{BufRead, BufReader, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use vow_core::{Decl, Diag};
 use vow_lsp::json::{self, Json, Value};
 
 use self::stats::{Change, Samples, Verdict};
-use super::property::Numbers;
-use super::test::{package_files, scratch, spawn, verdict, FAIL, PASS};
+use super::test::{capture, package_files, scratch, spawn, verdict, FAIL, PASS};
 use super::Failure;
-use crate::host::{self, Program, Watch};
+use crate::host::{self, Numbers, Program, Watch};
 use crate::measure::{self, Counter};
 use crate::{build_test, check_loaded, load, new_checker, render, Checked, Target, FIRST_USER_FILE, NO_HOST};
 
@@ -177,6 +177,8 @@ struct Process<'a> {
     child: Child,
     to: Option<std::io::PipeWriter>,
     replies: Receiver<String>,
+    /// What it writes to its standard error, as why it ended.
+    said: Option<JoinHandle<String>>,
     watch: &'a Watch,
 }
 
@@ -185,12 +187,14 @@ impl<'a> Process<'a> {
         let (requests, to) = std::io::pipe()?;
         let (from, answers) = std::io::pipe()?;
         let mut command = program.command();
-        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
         host::ends_with_us(&mut command);
-        host::give(&mut command, requests, answers);
-        let child = spawn(&mut command)?;
+        let given = host::give(&mut command, requests, answers);
+        let mut child = spawn(&mut command)?;
         drop(command);
-        watch.started(child.id());
+        watch.started(&child);
+        let said = child.stderr.take().map(|s| std::thread::spawn(move || capture(s)));
+        given.arrive(&mut child)?;
         let (say, replies) = channel();
         std::thread::spawn(move || {
             for line in BufReader::new(from).lines().map_while(Result::ok) {
@@ -199,7 +203,7 @@ impl<'a> Process<'a> {
                 }
             }
         });
-        Ok(Process { child, to: Some(to), replies, watch })
+        Ok(Process { child, to: Some(to), replies, said, watch })
     }
 
     /// The next line, or why there is none.
@@ -210,8 +214,9 @@ impl<'a> Process<'a> {
             Err(RecvTimeoutError::Disconnected) => {
                 self.to = None;
                 let status = self.child.wait().map_err(|e| format!("cannot be waited for: {e}"))?;
-                use std::os::unix::process::ExitStatusExt;
-                Err(match verdict(status.code(), status.signal(), "") {
+                let (code, signal) = host::ended(status);
+                let said = self.said.take().and_then(|s| s.join().ok()).unwrap_or_default();
+                Err(match verdict(code, signal, &said) {
                     None => NOTHING.into(),
                     Some(why) => why,
                 })
@@ -248,7 +253,7 @@ impl Drop for Process<'_> {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        self.watch.ended(self.child.id());
+        self.watch.ended(&self.child);
     }
 }
 
@@ -431,22 +436,31 @@ fn build_empty(target: Target, options: &vow_backend::Options, args: &Args, dir:
 
 /// Whether a round of `program` costs no more than one of `empty`. They run in turns, because how long the loop takes depends on the
 /// processor. Where instructions are counted these decide. Of the times it is the shortest: whatever else the machine does makes
-/// them longer. One processor cycle more is about twice the time, so the limit lies between.
+/// them longer. A process whose processor shares its core with another busy one takes twice as long from its beginning to its end,
+/// and all of `program` may be such: so where only the times say that it costs a little, there are more of both.
 fn is_empty(program: &Program, empty: &Program, watch: &Watch) -> Result<bool, String> {
     let (mut ours, mut theirs) = (Taken::default(), Taken::default());
     let mut plans = Vec::new();
-    let end = Instant::now() + Duration::from_millis(500);
-    for _ in 0..LEAST_PROCESSES {
-        processes(&[program, empty], &mut plans, &mut [&mut ours, &mut theirs], watch, end).map_err(|(_, e)| e)?;
+    for _ in 0..4 {
+        let end = Instant::now() + Duration::from_millis(500);
+        for _ in 0..LEAST_PROCESSES {
+            processes(&[program, empty], &mut plans, &mut [&mut ours, &mut theirs], watch, end).map_err(|(_, e)| e)?;
+        }
+        let least = |t: &Taken| stats::sorted(&t.samples).first().copied().unwrap_or(f64::MAX);
+        if let Some(sure) = costs_nothing([&ours, &theirs].map(Taken::instructions), [least(&ours), least(&theirs)]) {
+            return Ok(sure);
+        }
     }
-    let least = |t: &Taken| stats::sorted(&t.samples).first().copied().unwrap_or(f64::MAX);
-    Ok(costs_nothing([&ours, &theirs].map(Taken::instructions), [least(&ours), least(&theirs)]))
+    Ok(false)
 }
 
-fn costs_nothing(instructions: [Option<f64>; 2], times: [f64; 2]) -> bool {
+/// Nothing where the times are too close to tell. One processor cycle more is about twice the time, so the limit lies between.
+fn costs_nothing(instructions: [Option<f64>; 2], times: [f64; 2]) -> Option<bool> {
     match instructions {
-        [Some(ours), Some(empty)] => ours < empty + 0.5,
-        _ => times[0] < 1.5 * times[1],
+        [Some(ours), Some(empty)] => Some(ours < empty + 0.5),
+        _ if times[0] < 1.5 * times[1] => Some(true),
+        _ if times[0] > 4.0 * times[1] => Some(false),
+        _ => None,
     }
 }
 
@@ -890,8 +904,13 @@ mod tests {
     #[test]
     fn a_round_is_compared_with_an_empty_one() {
         let none = [None, None];
-        assert!(costs_nothing(none, [0.42, 0.41]) && costs_nothing(none, [0.29, 0.41]) && costs_nothing(none, [3.1, 2.9]));
-        assert!(!costs_nothing(none, [0.82, 0.41]) && !costs_nothing([None, Some(3.0)], [0.82, 0.41]));
-        assert!(costs_nothing([Some(3.0), Some(3.0)], [0.9, 0.41]) && !costs_nothing([Some(4.0), Some(3.0)], [0.41, 0.41]));
+        for times in [[0.42, 0.41], [0.29, 0.41], [3.1, 2.9]] {
+            assert_eq!(costs_nothing(none, times), Some(true));
+        }
+        // Twice the time may be a cycle more, or a busy neighbour.
+        assert_eq!([costs_nothing(none, [0.82, 0.41]), costs_nothing([None, Some(3.0)], [0.82, 0.41])], [None, None]);
+        assert_eq!(costs_nothing(none, [1.7, 0.41]), Some(false));
+        assert_eq!(costs_nothing([Some(3.0), Some(3.0)], [0.9, 0.41]), Some(true));
+        assert_eq!(costs_nothing([Some(4.0), Some(3.0)], [0.41, 0.41]), Some(false));
     }
 }

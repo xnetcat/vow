@@ -1,0 +1,17 @@
+// The whole numbers of 8 bits without a sign, from 0 to 255, as a type that refines `i64`. `import "std/u8.vow";`
+//
+// It is an `i64` for which the compiler knows the bounds. An `i64` goes in where they are proved, and `u8` goes in wherever an `i64` is
+// expected. The other ways in have names: `u8.check(x)` tests and gives an `option.Option(u8)`, `u8.wrap(x)` keeps the lowest
+// bits, and `u8.sat(x)` takes the nearest number there is. The result of `a + b` is an `i64`.
+//
+// It takes 64 bits, like any number. `Bytes`, `I16s` and `I32s` hold many small ones in less.
+
+import "std/option.vow";
+
+type u8 = i64 where self in 0..=255
+
+// The number that the lowest 8 bits of `x` are: `u8.wrap(-1)` is 255.
+fn u8.wrap(x: i64) -> u8 { i64.and(x, 255) }
+
+// The number of the type that is nearest to `x`.
+fn u8.sat(x: i64) -> u8 { if x < 0 { 0 } else if 255 < x { 255 } else { x } }

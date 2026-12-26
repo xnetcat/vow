@@ -1,4 +1,4 @@
-//! Members of instances (docs/LANGUAGE.md 5.12): which function a type has for a member of an interface, by the record
+//! Members of instances (docs/LANGUAGE.md 5.14): which function a type has for a member of an interface, by the record
 //! of this checker, and the laws of nested types.
 //!
 //! A parameter `T.Ord.le` behind the type parameter `T` is for the member `Ord.le` of whatever type is given for `T`.
@@ -51,9 +51,9 @@ fn is_parameter(ctx: &Ctx, idx: u32) -> bool {
 
 /// The function that is `member` of the instance for the type `of`.
 pub(crate) fn recorded(g: &Globals, of: &str, member: &str) -> Option<Name> {
-    let (name, global) = g.get_key_value(format!("{of}.{member}").as_str())?;
-    match &global.kind {
-        Kind::Fn { member: Some(m), .. } if m.of.as_deref() == Some(of) && *m.member == *member => Some(name.clone()),
+    let name = format!("{of}.{member}");
+    match &g.get(&name)?.kind {
+        Kind::Fn { member: Some(m), .. } if m.of.as_deref() == Some(of) && *m.member == *member => Some(name.into()),
         _ => None,
     }
 }

@@ -1,0 +1,399 @@
+// The files of a program: the lines it reads, what it writes to by name, and the expressions that are made while it runs.
+import "std/map.vow";
+import "std/vec.vow";
+import "std/text.vow";
+import "std/option.vow";
+import "std/fs.vow";
+import "std/io.vow";
+import "std/random.vow";
+import "pkg:posix/posix.vow";
+import "pkg:posix/files.vow";
+import "format.vow";
+import "code.vow";
+import "line.vow";
+
+type vawk.Out : Own { out(name: Str, x: posix.Sink) }
+type vawk.In : Own { in_(name: Str, x: posix.Source) }
+
+// What is needed seldom. `into`: the output that is written to now, or -1 for the standard output, which lies in `outs` meanwhile.
+// `why`: what ended the program. `last`: END has begun.
+type vawk.Cold : Own {
+  cold(
+    vars: map.Map(i64), outs: vec.Vec(vawk.Out), into: i64, ins: vec.Vec(vawk.In),
+    made: vec.Vec(posix.Regex), known: map.Map(i64), between: vec.Vec(posix.Regex), arg: i64,
+    started: Bool, rng: random.Rng, seed: f64, status: i64, why: Str, last: Bool, utf8: Bool
+  ),
+}
+
+proc vawk.free_cold(x: vawk.Cold) {
+  let cold(vars, outs, _, ins, made, known, between, _, _, _, _, _, why, _, _) = x;
+  vec.drain(outs, proc(x) => {
+    let out(name, x) = x;
+    Str.drop(name);
+    posix.close_sink(x);
+  });
+  vec.drain(ins, proc(x) => {
+    let in_(name, x) = x;
+    Str.drop(name);
+    Str.drop(posix.close_source(x));
+  });
+  map.free(vars, fn(n) => Unit.unit);
+  map.free(known, fn(n) => Unit.unit);
+  vec.free_all(made, posix.free);
+  vec.free_all(between, posix.free);
+  Str.drop(why);
+}
+
+fn vawk.cold(vars: map.Map(i64), utf8: Bool) -> vawk.Cold {
+  vawk.Cold.cold(
+    vars, vec.new(), -1, vec.new(), vec.new(), map.new(), vec.new(), 1, false, random.from(0), 0.0,
+    0, "", false, utf8
+  )
+}
+
+proc vawk.complain(s: Str) { io.eprint_line(std.append("vawk: ", s)) }
+
+fn vawk.failed(x: vawk.Cold, why: Str) -> vawk.Cold {
+  if 0 < Str.len(x.why) {
+    let _ = Str.drop(why);
+    x
+  } else {
+    x with { why = std.append(x.why, why), status = 2 }
+  }
+}
+
+// ----- Expressions that are made while the program runs -----
+
+fn vawk.emptied(m: map.Map(i64)) -> map.Map(i64) {
+  let _ = map.free(m, fn(n) => Unit.unit);
+  map.new()
+}
+
+type vawk.Known : Own { known(x: vawk.Cold, k: i64) }
+
+// The number in `made` of the expression that a text is, or -1 with what is wrong.
+proc vawk.made(x: vawk.Cold, ref s: Str) -> vawk.Known {
+  let k = map.get(x.known, s, -1);
+  if 0 <= k {
+    vawk.Known.known(x, k)
+  } else {
+    match posix.compile(s, posix.Options.options(2, false, false, x.utf8, false, false)) {
+      error(why) => vawk.Known.known(vawk.failed(x, std.append(why, $": /{s}/")), -1),
+      ok(r) => {
+        // A program that makes a new one for each line does not keep them all.
+        let x = if vec.len(x.made) < 500 {
+          x
+        } else {
+          x with { made = vec.truncate(x.made, 0, posix.free), known = vawk.emptied(x.known) }
+        };
+        let k = vec.len(x.made);
+        vawk.Known.known(x with { made = vec.push(x.made, r), known = map.set(x.known, s, k) }, k)
+      },
+    }
+  }
+}
+
+type vawk.Parted : Own { ok(x: vawk.Separator), wrong(why: Str) }
+
+// What a text means as a separator of fields. `lines`: the line end separates too.
+proc vawk.separator(ref s: Str, lines: Bool, utf8: Bool) -> vawk.Parted {
+  let n = Str.len(s);
+  if n == 0 {
+    vawk.Parted.ok(vawk.Separator.separator(-3, 0, vec.new()))
+  } else if s == " " {
+    vawk.Parted.ok(vawk.Separator.separator(-1, 0, vec.new()))
+  } else if n == 1 {
+    let b = text.byte_at(s, 0);
+    vawk.Parted.ok(vawk.Separator.separator(b, if lines { 10 } else { b }, vec.new()))
+  } else {
+    let whole = if lines { $"({s})|\n" } else { Str.clone(s) };
+    let r = posix.compile(whole, posix.Options.options(2, false, false, utf8, false, false));
+    Str.drop(whole);
+    match r {
+      error(why) => vawk.Parted.wrong(std.append(why, $": /{s}/")),
+      ok(r) => vawk.Parted.ok(vawk.Separator.separator(-2, 0, vec.push(vec.new(posix.Regex), r))),
+    }
+  }
+}
+
+// ----- Lines -----
+
+// Adds the next line of an input to `s`. `rs`: the byte at its end, -1 for paragraphs, -2 for the expression in `between`.
+proc vawk.read(x: posix.Source, s: Str, rs: i64, ref between: vec.Vec(posix.Regex)) -> posix.Line {
+  if 0 <= rs {
+    posix.line(x, s, rs)
+  } else if rs == -1 {
+    // The empty lines before a paragraph.
+    let x = loop (x: posix.Source = x) -> posix.Source {
+      let more(x, some) = posix.more(x);
+      if some && text.byte_at(x.held, x.at) == 10 {
+        continue(x with { at = x.at + 1 })
+      } else {
+        break(x)
+      }
+    };
+    loop (x: posix.Source = x, s: Str = s, some: Bool = false) -> posix.Line {
+      let before = Str.len(s);
+      let s = if some { Str.push(s, 10) } else { s };
+      let start = Str.len(s);
+      let line(x, s, more, ends) = posix.line(x, s, 10);
+      if !more || Str.len(s) == start {
+        break(posix.Line.line(x, text.truncate(s, before), some, true))
+      } else {
+        continue(x, s, true)
+      }
+    }
+  } else if 0 < vec.len(between) {
+    loop (x: posix.Source = x, s: Str = s) -> posix.Line {
+      let size = Str.len(x.held);
+      // An empty match separates nothing.
+      let span = if size <= x.at {
+        posix.Span.none
+      } else {
+        loop (from: i64 = x.at) -> posix.Span {
+          match posix.find(between[0], x.held, from) {
+            none => break(posix.Span.none),
+            span(a, b) => if a < b {
+              break(posix.Span.span(a, b))
+            } else if size <= b {
+              break(posix.Span.none)
+            } else {
+              continue(b + 1)
+            },
+          }
+        }
+      };
+      match span {
+        span(a, b) => if b < size || x.ended {
+          let s = text.append_range(s, x.held, x.at, a);
+          break(posix.Line.line(x with { at = b }, s, true, true))
+        } else {
+          continue(posix.fill(x), s)
+        },
+        none => if x.ended {
+          let some = x.at < size;
+          let s = if some { text.append_range(s, x.held, x.at, size) } else { s };
+          break(posix.Line.line(x with { at = size }, s, some, false))
+        } else {
+          continue(posix.fill(x), s)
+        },
+      }
+    }
+  } else {
+    posix.Line.line(x, s, false, false)
+  }
+}
+
+// ----- Files by name -----
+
+proc vawk.out_of(ref v: vec.Vec(vawk.Out), ref name: Str) -> i64 {
+  loop (k: i64 = 0) -> i64 where 0 <= k {
+    if k < vec.len(v) {
+      if v[k].name == name { break(k) } else { continue(k + 1) }
+    } else {
+      break(-1)
+    }
+  }
+}
+
+proc vawk.in_of(ref v: vec.Vec(vawk.In), ref name: Str) -> i64 {
+  loop (k: i64 = 0) -> i64 where 0 <= k {
+    if k < vec.len(v) {
+      if v[k].name == name { break(k) } else { continue(k + 1) }
+    } else {
+      break(-1)
+    }
+  }
+}
+
+type vawk.Turned : Own { turned(c: vawk.Cold, out: posix.Sink) }
+
+// Exchanges the output `k` with the one that is written to.
+proc vawk.exchange(c: vawk.Cold, out: posix.Sink, k: i64) -> vawk.Turned {
+  let cold(
+    vars, outs, into, ins, made, known, between, arg, started, rng, seed, status, why, last, utf8
+  ) = c;
+  if k in 0..vec.len(outs) {
+    let removed(outs, x) = vec.remove(outs, k);
+    let out(name, other) = x;
+    let outs = posix.back(outs, k, vawk.Out.out(name, out));
+    let into = if into < 0 { k } else { -1 };
+    vawk.Turned.turned(
+      vawk.Cold.cold(
+        vars, outs, into, ins, made, known, between, arg, started, rng, seed, status, why, last,
+        utf8
+      ),
+      other
+    )
+  } else {
+    vawk.Turned.turned(
+      vawk.Cold.cold(
+        vars, outs, into, ins, made, known, between, arg, started, rng, seed, status, why, last,
+        utf8
+      ),
+      out
+    )
+  }
+}
+
+// Turns to the file with this name; it is opened the first time, `append` or empty.
+proc vawk.turn(c: vawk.Cold, out: posix.Sink, name: Str, append: Bool) -> vawk.Turned {
+  let k = vawk.out_of(c.outs, name);
+  if name == "/dev/stdout" || name == "-" {
+    Str.drop(name);
+    vawk.Turned.turned(c, out)
+  } else if 0 <= k {
+    Str.drop(name);
+    vawk.exchange(c, out, k)
+  } else if name == "" {
+    Str.drop(name);
+    vawk.Turned.turned(vawk.failed(c, "the name of the file to write to is empty"), out)
+  } else {
+    match (
+      if name == "/dev/stderr" {
+        io.stderr()
+      } else if append {
+        fs.append(name)
+      } else {
+        fs.create(name)
+      }
+    ) {
+      error(code) => {
+        let why = posix.error(code);
+        let all = $"cannot redirect to `{name}': {why}";
+        Str.drop(why);
+        Str.drop(name);
+        vawk.Turned.turned(vawk.failed(c, all), out)
+      },
+      ok(h) => {
+        let k = vec.len(c.outs);
+        vawk.exchange(c with { outs = vec.push(c.outs, vawk.Out.out(name, posix.sink(h))) }, out, k)
+      },
+    }
+  }
+}
+
+// Turns back to the standard output. What goes to the standard error is written at once.
+proc vawk.turn_back(c: vawk.Cold, out: posix.Sink) -> vawk.Turned {
+  let k = c.into;
+  if k in 0..vec.len(c.outs) {
+    let out = if c.outs[k].name == "/dev/stderr" { posix.flush(out) } else { posix.ease(out) };
+    let code = out.code;
+    let c = if code == 0 {
+      c
+    } else {
+      let why = posix.error(code);
+      let all = $"cannot write to `{c.outs[k].name}': {why}";
+      Str.drop(why);
+      vawk.failed(c, all)
+    };
+    vawk.exchange(c, out, k)
+  } else {
+    vawk.Turned.turned(c, out)
+  }
+}
+
+type vawk.Shut : Own { shut(outs: vec.Vec(vawk.Out), code: i64) }
+
+type vawk.Closed : Own { closed(c: vawk.Cold, code: i64) }
+
+// Closes what has this name: 0, or -1 if nothing had it or it could not be written.
+proc vawk.close(c: vawk.Cold, ref name: Str) -> vawk.Closed {
+  let cold(
+    vars, outs, into, ins, made, known, between, arg, started, rng, seed, status, why, last, utf8
+  ) = c;
+  let k = vawk.out_of(outs, name);
+  let r = if k in 0..vec.len(outs) {
+    let removed(outs, x) = vec.remove(outs, k);
+    let out(old, x) = x;
+    Str.drop(old);
+    let code = posix.close_sink(x);
+    vawk.Shut.shut(outs, if code == 0 { 0 } else { -1 })
+  } else {
+    vawk.Shut.shut(outs, 1)
+  };
+  let shut(outs, first) = r;
+  let k = vawk.in_of(ins, name);
+  if k in 0..vec.len(ins) {
+    let removed(ins, x) = vec.remove(ins, k);
+    let in_(old, x) = x;
+    Str.drop(old);
+    Str.drop(posix.close_source(x));
+    vawk.Closed.closed(
+      vawk.Cold.cold(
+        vars, outs, into, ins, made, known, between, arg, started, rng, seed, status, why, last,
+        utf8
+      ),
+      std.min(first, 0)
+    )
+  } else {
+    vawk.Closed.closed(
+      vawk.Cold.cold(
+        vars, outs, into, ins, made, known, between, arg, started, rng, seed, status, why, last,
+        utf8
+      ),
+      if first == 1 { -1 } else { first }
+    )
+  }
+}
+
+proc vawk.flush_all(c: vawk.Cold) -> vawk.Cold {
+  c with {
+    outs = loop (v: vec.Vec(vawk.Out) = c.outs, k: i64 = 0) -> vec.Vec(vawk.Out) where 0 <= k {
+      if k < vec.len(v) {
+        let removed(v, x) = vec.remove(v, k);
+        let out(name, x) = x;
+        continue(posix.back(v, k, vawk.Out.out(name, posix.flush(x))), k + 1)
+      } else {
+        break(v)
+      }
+    },
+  }
+}
+
+type vawk.Taken : Own { taken(c: vawk.Cold, s: Str, got: i64) }
+
+// The next line of the file with this name: `got` is 1, 0 at its end, or -1 if it cannot be read.
+proc vawk.read_from(c: vawk.Cold, name: Str, rs: i64) -> vawk.Taken {
+  let k = vawk.in_of(c.ins, name);
+  let opened = if 0 <= k {
+    vawk.Known.known(c, k)
+  } else {
+    match (if name == "-" || name == "/dev/stdin" { io.stdin() } else { fs.open(name) }) {
+      error(code) => vawk.Known.known(c, -1),
+      ok(h) => {
+        let k = vec.len(c.ins);
+        vawk.Known.known(
+          c with { ins = vec.push(c.ins, vawk.In.in_(Str.clone(name), posix.source(h))) }, k
+        )
+      },
+    }
+  };
+  Str.drop(name);
+  let known(c, k) = opened;
+  let cold(
+    vars, outs, into, ins, made, known, between, arg, started, rng, seed, status, why, last, utf8
+  ) = c;
+  if k in 0..vec.len(ins) {
+    let removed(ins, x) = vec.remove(ins, k);
+    let in_(name, x) = x;
+    let line(x, s, some, _) = vawk.read(x, "", rs, between);
+    let got = if some { 1 } else if x.code != 0 { -1 } else { 0 };
+    let ins = posix.back(ins, k, vawk.In.in_(name, x));
+    vawk.Taken.taken(
+      vawk.Cold.cold(
+        vars, outs, into, ins, made, known, between, arg, started, rng, seed, status, why, last,
+        utf8
+      ),
+      s, got
+    )
+  } else {
+    vawk.Taken.taken(
+      vawk.Cold.cold(
+        vars, outs, into, ins, made, known, between, arg, started, rng, seed, status, why, last,
+        utf8
+      ),
+      "", -1
+    )
+  }
+}

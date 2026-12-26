@@ -1,0 +1,305 @@
+L	create table items(id integer primary key, name text not null, qty integer not null, price real, note text, day date, ok boolean not null default 1); create table lines(id integer primary key autoincrement, item integer not null references items(id), n integer not null default 1, who text); create table empty(a integer not null, b text not null); create table keyed(id text primary key, v integer); create table twokeys(a integer, b integer not null, c text, primary key(a, b), unique(c))
+X	insert into items values (1,'a',2,1.5,null,'2020-01-01',1),(2,'b',0,null,'x','12',0); insert into lines values (1,1,3,'w'),(2,1,4,null)
+Q	select * from items
+Q	select count(*) from items
+Q	select id from items where count(*) = 1
+Q	select a, count(*) from empty
+Q	select b, max(a) from empty
+Q	select a, count(*) from empty group by a
+Q	select 1 where 1 in (select note from items)
+Q	select id in (select note from items) from items
+Q	select id in (select qty from items) from items
+Q	select name in (select note from items) from items
+Q	select name not in (select note from items) from items
+Q	select id in (1, null) from items
+Q	select id not in (1, qty) from items
+Q	select items.id from items join lines on n = 1
+Q	select items.id from items join lines on id = item
+Q	select items.id from items join lines on item = items.id
+Q	select items.id from items join lines on qty = 1 join empty on a = 1
+Q	select l.id from lines l join items i on l.item = i.id join lines m on n = 1
+Q	select l.id from lines l join items i on n = 1 join lines m on m.id = l.id
+Q	update items set qty = 1.5
+Q	update items set qty = price
+Q	update items set price = qty
+Q	update items set qty = null
+Q	update items set qty = qty + 1 where id = ?	i1
+Q	update items set qty = ?	r1.5
+Q	update items set price = ?	i1
+Q	update items set qty = 1, qty = 2
+Q	select * from items where ok = 1
+Q	select * from items where ok
+Q	select sum(ok) from items
+Q	select id == 1 from items
+Q	select items.id from items join lines
+Q	select ifnull(note, 'x') from items
+Q	select ifnull(qty, 'x') from items
+Q	select coalesce(qty, 'x') from items
+Q	select nullif(qty, 'x') from items
+Q	select nullif(qty, 1) from items
+Q	select datetime('now'), strftime('%Y', 'now'), printf('%d', 1)
+Q	insert into items(id, name, qty) values (1, 'z', 2) on conflict do nothing
+Q	insert into items(id, name, qty) values (1, 'z', 2) on conflict do update set name = 'q'
+Q	insert into items(id, name, qty) values (1, 'z', 2) on conflict(id) do update set name = excluded.name
+Q	insert into items(id, name, qty) values (1, 'z', 2) on conflict(name) do nothing
+Q	insert into items(id, name, qty) select id, name, qty from items on conflict(id) do nothing
+Q	insert into items(id, name, qty) select id, name, qty from items where true on conflict(id) do nothing
+Q	insert into items(name, qty) values ('k', 2) returning id
+Q	insert into lines(item) values (1) returning *
+Q	insert into keyed(v) values (1)
+Q	insert into keyed(id) values ('a')
+Q	insert into items(name) values ('a')
+Q	insert into items(name, qty) values ('a', null)
+Q	insert into items(name, qty) values ('a', 1.5)
+Q	insert into items(name, qty) values ('a')
+Q	insert into items(name, qty) values ('a', 1, 2)
+Q	insert into items(name, name) values ('a', 1)
+Q	select unicode(''), sqrt(-4), sign('a')
+Q	select unicode('a'), sqrt(4), sign(1)
+Q	select floor('a')
+Q	select floor(price) from items
+Q	select now()
+Q	select name ilike 'a' from items
+Q	select name like 'a' from items
+Q	select order from items
+Q	select id as order from items
+Q	select "order" from items
+Q	select id "order" from items
+Q	select id limit from items
+Q	select id from items limit 1.5
+Q	select id from items limit ?	I
+Q	select id from items limit ?	i1
+Q	select id from items offset 1
+Q	select id from items limit 1 offset 1
+Q	select *
+Q	select items.id from items join items on 1 = 1
+Q	select 1a
+Q	select id from items limit 1offset 1
+Q	select x'abc'
+Q	select x'ab'
+Q	select 9223372036854775808
+Q	select 9223372036854775807
+Q	select -9223372036854775808
+Q	select cast('a' as date)
+Q	select cast('a' as json)
+Q	select cast('a' as boolean)
+Q	select cast('a' as integer)
+Q	select cast(note as integer) from items
+Q	select cast(price as text) from items
+Q	select note is null || name from items
+Q	select hex(name) from items
+Q	select [name] from [items]
+Q	select `name` from `items`
+Q	select name from items where day = 1
+Q	select day from items
+Q	select max(day) from items
+Q	select items.* from items left join lines on item = items.id
+Q	select lines.* from items left join lines on item = items.id
+Q	select id, (select x.n from lines x left join empty y on note = 'a' join items z on z.id = x.item) from items
+Q	select id, (select x.n from lines x left join empty y on z.id = 1 join items z on z.id = x.item) from items z
+Q	select id, (select x.n as qty from lines x left join empty y on qty = 1) from items
+Q	select id, (select x.n from lines x left join empty y on (select note) = 'a' join items z on z.id = x.item) from items
+Q	select id, (select x.n from lines x left join empty y on qty = x.n join lines z on z.id = x.item) from items
+Q	select id, (select x.n from lines x join empty y on note = 'a' join items z on z.id = x.item) from items
+Q	select case when id = 1 then 'a' end from items
+Q	select case when id = 1 then 'a' else 'b' end from items
+Q	select case id when 1 then 'a' when 'x' then 'c' else 'b' end from items
+Q	select case when id = 1 then 'a' else 2 end from items
+Q	select (select name from items where id = 1)
+Q	select (select max(n) from lines where item = items.id) from items
+Q	select exists (select 1 from lines) from items
+Q	select id from items order by 2
+Q	select id from items order by 1
+Q	select id x from items order by x, name
+Q	select distinct name from items order by qty
+Q	select qty, count(*) c from items group by qty having c > 0 order by c desc
+Q	select id from items where name = ?1 or note = ?1	ta
+Q	select id from items where name = ? or note = ?	ta
+Q	select id from items where name between 'a' and 'b'
+Q	select id from items where name between 1 and 2
+Q	select id + 1.5, id / 2, id % 2, -id, price * 2 from items
+Q	select id + name from items
+Q	select name || id from items
+Q	delete from items where id = 9 returning id, name
+Q	delete from items where id
+Q	select id from items;
+Q	select id from items; select 1
+Q	select items.name from items, lines where item = items.id
+Q	select a.id from items a cross join lines b
+Q	select a.id from items a inner join lines b on a.id = b.item and b.n > ? where a.name = ?	i1	ta
+Q	select substr(name, 1), substr(name, 1, 2), replace(name, 'a', 'b'), instr(name, 'a'), length(name), upper(name), trim(name) from items
+Q	select abs(id), round(price), round(price, 1), min(id, 2), random(), changes() from items
+Q	select total(id), avg(id), group_concat(name) from items
+Q	insert into items default values
+Q	select count(distinct name) from items
+Q	select id from items where id in (?, ?)	i1	i2
+Q	select id from (select 1)
+Q	select id from items where not ok and not (id = 1 or qty > 2)
+Q	select 1 = 2 = 3
+Q	select rowid from items
+Q	select max(sum(id)) from items
+Q	select sum(id) + count(*) * 2 from items where id < 3
+Q	select id from items where (select count(*) from lines where item = items.id) > 1
+Q	select max(b), a from empty where a = 1 order by a
+Q	select max(b) from empty where a in (select b from keyed)
+L	create table users(id integer primary key, email text not null unique, name text, age integer not null); create table if not exists orders(id integer primary key, user_id integer not null references users(id) on delete cascade, total real not null check (total > 0), note text, paid integer not null default 0, unique(user_id, total)); create index by_user on orders(user_id);
+Q	select id, email, name from users where email = ?	ta	=id integer not null, email text not null, name text
+Q	SELECT Id FROM Users WHERE NAME IS NULL;	=id integer not null
+Q	select count(*) as n, sum(total) as s from orders where user_id = ?1 or paid = ?1	i1	=n integer not null, s real
+Q	select u.name, max(o.total) as top from users u join orders o on o.user_id = u.id group by u.id having count(*) > ? order by top desc limit ?	i1	i1	=top real
+Q	select o.note, (select name from users where id = o.user_id) as who from orders as o where o.total between ? and ?	r1.5	r1.5	=who text
+Q	insert into users(email, age) values (?, ?), ('b', 2) on conflict(email) do update set age = excluded.age + users.age returning id	ta	i1	=id integer not null
+Q	insert into orders(user_id, total) select id, 1.5 from users where age in (1, 2, ?)	i1
+Q	update orders set note = coalesce(note, '') || ?, paid = 1 where id = ?	ta	i1
+Q	delete from users where not exists (select 1 from orders where user_id = users.id)
+Q	select case when age > 9 then 'old' else name end as x from users order by 1	=x text
+Q	select nme from users
+Q	select u.nme from users u
+Q	select users.id from users u
+Q	select id from user
+Q	select id from users, orders
+Q	select frob(id) from users
+Q	update users set nme = 'x'
+Q	insert into users(email, agee) values('a', 1)
+Q	select id from users where id in (select user_id from orders where emale = 'x')
+Q	select id from users where email = ?	i1
+Q	select id from users where age = 'x'
+Q	insert into users(email, age) values('a', 'b')
+Q	update users set age = ?	ta
+Q	select lower(email) + 1 from users
+Q	insert into users(email, age) values(?, null)	ta
+Q	update users set email = name
+Q	select name from users	=name text not null
+Q	select u.email from orders o left join users u on u.id = o.user_id	=email text not null
+Q	select max(age) as m from users	=m integer not null
+Q	insert into users(email) values('a')
+Q	insert into users(email, age) values('a')
+Q	insert into users(email, age) values('a', 1, 2)
+Q	insert into users(email, age, email) values('a', 1, 'b')
+Q	insert into orders(user_id, total) select id from users
+Q	select id from users where id = ?
+Q	select id from users where id = ?	i1	i1
+Q	select id from users where id in (select id, email from users)
+Q	select id from users order by 2
+Q	select id from users where count(*) > 1
+Q	select id from users	=email text not null
+Q	select id, email from users	=email integer not null
+Q	select id from users where
+Q	select id frm users
+Q	select id from users; drop table users
+Q	select 'x from users
+Q	select id from users union select 1
+Q	selekt id from users
+Q	
+Q	select id, name from users	=id integer not null, name text
+Q	select id, name from users	=id integer, name text
+Q	select id, name from users	=name text, id integer not null
+Q	select id from users	=id real not null
+Q	select total from orders	=total any not null
+Q	select id from users	=id integer not null, name text
+Q	select id, name from users	=id integer not null
+Q	select age * 1.0 as x from users	=x integer
+Q	select null as x	=x text
+Q	select null as x	=x text not null
+Q	select id from users	=id
+Q	select id from users	=id thing
+Q	select id from users	=id integer not
+Q	select id from users	=,
+Q	select paid as ok from orders	=ok boolean not null
+L	create table kinds(c0 integer, c1 INT, c2 int, c3 bigint, c4 smallint, c5 tinyint, c6 mediumint unsigned, c7 unsigned big int, c8 int2, c9 int8, c10 text, c11 varchar(20), c12 character(20), c13 nchar(55), c14 clob, c15 blob, c16 real, c17 double, c18 double precision, c19 float, c20 floating point, c21 numeric, c22 numeric(10, 2), c23 decimal(10,5), c24 boolean, c25 date, c26 datetime, c27 timestamp, c28 json, c29 uuid, c30, c31 string, c32 charint, c33 any)
+Q	select * from kinds
+L	create table t(a integer, a text)
+Q	select a from t
+L	create table t(a integer); create table t(b integer)
+Q	select a from t
+L	create table t()
+Q	select a from t
+L	create table t(a integer
+Q	select a from t
+L	create tabel t(a integer)
+Q	select a from t
+L	create table t(a integer) create table u(b integer)
+Q	select a from t
+L	create table select(a integer)
+Q	select a from t
+L	create table t(a integer); drop table t
+Q	select a from t
+L	create table t(a integer); alter table t add b text
+Q	select a from t
+L	insert into t values (1)
+Q	select a from t
+L	create view v as select 1
+Q	select a from t
+L	create table t(primary key(a))
+Q	select a from t
+L	create table t(a integer, primary key(b))
+Q	select a from t
+L	create table t(a integer, unique(a, c))
+Q	select a from t
+L	create table t(a integer 'x')
+Q	select a from t
+L	create table t(a integer default)
+Q	select a from t
+L	create table t(a integer check (a > 0)
+Q	select a from t
+L	create table t(a text default 'x)
+Q	select a from t
+L	create table t(a integer not null default (1 + (2)), b text collate nocase)
+Q	select a from t
+L	create table t as select 1
+Q	select a from t
+L	create virtual table t using fts5(a)
+Q	select a from t
+L	create temp table t(a integer)
+Q	select a from t
+L	create table if not exists t(a integer); create table if not exists t(b integer)
+Q	select a from t
+L	-- nothing
+Q	select a from t
+L	
+Q	select a from t
+L	create unique index i on t(a)
+Q	select a from t
+L	create table t(a integer, foreign key(a) references u(b) on delete set null on update cascade)
+Q	select a from t
+L	create table s.t(a integer)
+Q	select a from t
+L	create table t(a integer generated always as (1) stored)
+Q	select a from t
+L	create table t(a integer primary key on conflict replace)
+Q	select a from t
+L	create table items(id integer primary key, name text not null, qty integer not null, price real, note text, day date, ok boolean not null default 1); create table lines(id integer primary key autoincrement, item integer not null references items(id), n integer not null default 1, who text); create table empty(a integer not null, b text not null); create table keyed(id text primary key, v integer); create table twokeys(a integer, b integer not null, c text, primary key(a, b), unique(c))
+Q	select id, name from items	="id" integer not null primary key, "name" text not null
+Q	select id, name from items	= "NAME" text,id integer 
+Q	select id as "userId", name as "a""b" from items	="userId" integer not null, "a""b" text
+Q	select id as "userId" from items	="userid" integer not null
+Q	select id as "userId" from items	=userID integer not null
+Q	select id as x, name as "X" from items	="x" integer
+Q	select name as "X", id as x from items	="x" integer
+Q	select id as "nameWithMoreThanEightLetters" from items	="NAMEWITHMORETHANEIGHTLETTERS" integer
+Q	select id as "select" from items	="select" integer
+Q	select id as "Ä" from items	="Ä" integer
+Q	select id as "Ä" from items	="ä" integer
+Q	select id, note from items	="id", "note"
+Q	select id, note from items	="note" primary key, "id" default 'a b'
+Q	select id, note from items	="note" not null, "id" check (id <> '{')
+Q	select id from items	="id" intger not null
+Q	select id from items	="id" any
+Q	select id from items	="id" "integer"
+Q	select note from items	="note" text not null
+Q	select note from items	="note" text check (note is not null)
+Q	select note from items	="note" text default 'not null' not null
+Q	select id, note from items	="id" integer not null check (id & 1 <> '{'), "note" text collate nocase
+Q	select id, note from items	="id" integer not null check (id & 1 <> '{'), "note" real collate nocase
+Q	select id, note from items	="id" integer not null references keep(id), "nope" text unique
+Q	select id from items	="id"
+Q	select id from items	="id
+Q	select id from items	=[id] integer
+Q	select id from items	="" integer
+Q	select id from items	=id integer,
+Q	select id from items	=, id integer
+Q	select id from items	='id' integer
+L	create table t(a integer primary key, b text) without rowid
+Q	select a from t
+L	create table t(a text check (a -> 'x' & 1 >> 2))
+Q	select a from t

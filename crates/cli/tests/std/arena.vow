@@ -1,0 +1,120 @@
+// `std/arena.vow`: names of values that are there, that are gone, and whose place has another value.
+import "std/arena.vow";
+import "std/text.vow";
+
+proc test.a_name_finds_its_value() -> Bool {
+  let added(a, x) = arena.add(arena.new(Str), "one");
+  let added(a, y) = arena.add(a, "two");
+  let a = arena.update(a, x, fn(s) => Str.concat(s, "!"));
+  let good = match arena.at(a, x) {
+    some(s) => s == "one!",
+    none => false,
+  };
+  let other = match arena.at(a, y) {
+    some(s) => s == "two",
+    none => false,
+  };
+  let nobody = option.has(arena.at(a, arena.NONE));
+  let good = good && other && !nobody && arena.len(a) == 2;
+  arena.free(a, Str.drop);
+  good
+}
+
+// The place of `x` is used again, and the old name does not find the new value.
+proc test.a_name_is_never_used_again() -> Bool {
+  let added(a, x) = arena.add(arena.new(Str), "one");
+  let taken(a, value) = arena.take(a, x);
+  let was = match ref value {
+    some(s) => s == "one",
+    none => false,
+  };
+  option.free(value, Str.drop);
+  let added(a, y) = arena.add(a, "two");
+  let good = was && x.at == y.at && !arena.has(a, x) && arena.has(a, y);
+  // Nothing happens for a name without a value.
+  let taken(a, value) = arena.take(
+    arena.update(a, x, fn(s) => {
+      Str.drop(s);
+      "wrong"
+    }),
+    x
+  );
+  let nothing = !option.has(value);
+  option.free(value, Str.drop);
+  let good = good && nothing && (
+    match arena.at(a, y) {
+      some(s) => s == "two",
+      none => false,
+    }
+  );
+  arena.free(a, Str.drop);
+  good
+}
+
+type Known { known(id: arena.Id, value: i64, there: Bool) }
+
+// Every name that was ever given finds what it should, and every value has its name.
+proc right(ref a: arena.Arena(Str), ref all: vec.Vec(Known)) -> Bool {
+  let named = loop (i: i64 = 0) -> Bool {
+    if i < arena.len(a) {
+      let x = arena.id_of(a, i);
+      if arena.index(a, x) == i { continue(i + 1) } else { break(false) }
+    } else {
+      break(true)
+    }
+  };
+  let found = loop (i: i64 = 0, n: i64 = 0) -> i64 {
+    if i in 0..vec.len(all) {
+      let known(id, value, there) = all[i];
+      let good = match arena.at(a, id) {
+        some(s) => there && (
+          match text.parse_i64(s) {
+            some(v) => v == value,
+            none => false,
+          }
+        ),
+        none => !there,
+      };
+      if good { continue(i + 1, if there { n + 1 } else { n }) } else { break(-1) }
+    } else {
+      break(n)
+    }
+  };
+  named && found == arena.len(a)
+}
+
+// 3000 random steps next to a list of all names.
+proc test.the_same_as_a_list() -> Bool {
+  loop (
+    step: i64 = 0, r: i64 = 12345, a: arena.Arena(Str) = arena.new(Str),
+    all: vec.Vec(Known) = vec.new()
+  ) -> Bool {
+    let r = i64.rem(r * 1103515245 + 12345, 2147483648);
+    let what = i64.rem(i64.div(r, 65536), 8);
+    let i = if 0 < vec.len(all) { i64.rem(i64.div(r, 1024), vec.len(all)) } else { -1 };
+    if step == 3000 {
+      let good = right(a, all);
+      arena.free(a, Str.drop);
+      vec.drop(all);
+      break(good)
+    } else if what < 4 {
+      let added(a, id) = arena.add(a, Str.from_i64(r));
+      continue(step + 1, r, a, vec.push(all, Known.known(id, r, true)))
+    } else if i in 0..vec.len(all) {
+      let known(id, value, there) = all[i];
+      if what < 7 {
+        let taken(a, old) = arena.take(a, id);
+        option.free(old, Str.drop);
+        continue(step + 1, r, a, vec.set(all, i, Known.known(id, value, false)))
+      } else {
+        let a = arena.update(a, id, fn(s) => {
+          Str.drop(s);
+          Str.from_i64(r)
+        });
+        continue(step + 1, r, a, vec.set(all, i, Known.known(id, r, there)))
+      }
+    } else {
+      continue(step + 1, r, a, all)
+    }
+  }
+}

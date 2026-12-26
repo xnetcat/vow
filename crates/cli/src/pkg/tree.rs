@@ -4,8 +4,8 @@
 //! **What counts.** Every regular file below the package directory, except anything named
 //! `.git` or `.vow-cache` and every subdirectory that has its own `vow.pkg` (another
 //! package). Empty directories and permissions do not count. A symbolic link or a special
-//! file is not allowed, and neither is a name that is not UTF-8 or has a control
-//! character.
+//! file is not allowed, and neither is a name that is not UTF-8, has a control
+//! character, or is `vow.pkg` in other capitals.
 //!
 //! **The hash** is the SHA-256 of `vow-package-1\n`, the number of files, and then for
 //! each file, in ascending byte order of its path relative to the package directory
@@ -20,6 +20,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::manifest::MANIFEST;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::files::{set_mode, with_mode};
 use vow_core::sha256::{hex, Sha256};
 
 /// The most files and bytes a git package may have.
@@ -40,7 +42,25 @@ pub fn component_error(name: &str) -> Option<&'static str> {
     if name.is_empty() || name == "." || name == ".." || name.contains('/') {
         return Some("is not a file name");
     }
+    // There it would be the manifest of another package, whose files do not count.
+    if name != MANIFEST && name.eq_ignore_ascii_case(MANIFEST) {
+        return Some("differs from `vow.pkg` only in its capitals, which Windows and macOS take for the same name");
+    }
+    if cfg!(windows) && !fits_windows(name) {
+        return Some("cannot be the name of a file on Windows");
+    }
     name.chars().any(char::is_control).then_some("has a control character")
+}
+
+/// Whether Windows can have a file of this name, and takes it for that: `..\a` and `C:a` lead elsewhere, `NUL` and `com1.vow`
+/// are devices, and a dot or a space at the end is dropped.
+fn fits_windows(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end().to_ascii_uppercase();
+    let numbered = |p: &str| {
+        stem.strip_prefix(p).is_some_and(|n| matches!(n, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
+    };
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") || numbered("COM") || numbered("LPT");
+    !device && !name.contains(['\\', ':', '*', '?', '"', '<', '>', '|']) && !name.ends_with(['.', ' '])
 }
 
 impl Tree {
@@ -117,13 +137,16 @@ impl Tree {
 /// The environment variable naming the directory of fetched packages.
 pub const PKG_DIR_VAR: &str = "VOW_PKG_DIR";
 
+/// A variable that names a directory of the user, and where in it the packages are.
+const USER_DIR: (&str, &str) = if cfg!(windows) { ("LOCALAPPDATA", r"vow\pkg") } else { ("HOME", ".cache/vow/pkg") };
+
 /// `$VOW_PKG_DIR`, or `vow/pkg` in the user's cache directory.
 pub fn cache_dir() -> Result<PathBuf, String> {
     let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let dir = var(PKG_DIR_VAR)
         .or_else(|| var("XDG_CACHE_HOME").filter(|d| d.is_absolute()).map(|d| d.join("vow/pkg")))
-        .or_else(|| var("HOME").map(|d| d.join(".cache/vow/pkg")))
-        .ok_or_else(|| format!("neither {PKG_DIR_VAR} nor HOME is set: no place for fetched packages"))?;
+        .or_else(|| var(USER_DIR.0).map(|d| d.join(USER_DIR.1)))
+        .ok_or_else(|| format!("neither {PKG_DIR_VAR} nor {} is set: no place for fetched packages", USER_DIR.0))?;
     std::path::absolute(&dir).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
@@ -138,14 +161,16 @@ pub fn temporary(parent: &Path) -> PathBuf {
 /// Removes a directory of the cache, which is read-only.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn remove_read_only(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let mut todo = vec![dir.to_path_buf()];
     while let Some(d) = todo.pop() {
-        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755))?;
+        set_mode(&d, 0o755)?;
         for e in std::fs::read_dir(&d)? {
             let e = e?;
             if e.file_type()?.is_dir() {
                 todo.push(e.path());
+            } else if cfg!(windows) {
+                // Elsewhere only the directory decides whether a file can be removed.
+                set_mode(&e.path(), 0o644)?;
             }
         }
     }
@@ -155,7 +180,6 @@ pub fn remove_read_only(dir: &Path) -> std::io::Result<()> {
 /// Writes `tree` with everything inside of `dir` read-only, but not `dir` itself: `store` renames it.
 #[cfg(not(target_arch = "wasm32"))]
 fn write_tree(tree: &Tree, dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     std::fs::create_dir(dir)?;
     let mut dirs = Vec::new();
     for (rel, data) in &tree.0 {
@@ -169,14 +193,14 @@ fn write_tree(tree: &Tree, dir: &Path) -> std::io::Result<()> {
                 d = d.parent().unwrap_or(dir);
             }
         }
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o444).open(&path)?;
+        let mut f = with_mode(std::fs::OpenOptions::new().write(true).create_new(true), 0o444).open(&path)?;
         f.write_all(data)?;
         f.sync_all()?;
     }
     dirs.sort();
     dirs.dedup();
     for d in dirs.iter().rev() {
-        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o555))?;
+        set_mode(d, 0o555)?;
     }
     Ok(())
 }
@@ -206,7 +230,7 @@ pub fn store(cache: &Path, tree: &Tree) -> Result<PathBuf, String> {
         Ok(()) => {
             // Only now, as macOS renames no directory that is read-only. This keeps people from changing an entry by
             // mistake and nothing depends on it: whoever uses an entry compares its contents with the hash.
-            let _ = std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o555));
+            let _ = set_mode(&dir, 0o555);
             Ok(dir)
         }
         Err(e) => {
@@ -224,6 +248,24 @@ pub fn store(cache: &Path, tree: &Tree) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_that_windows_takes_for_something_else() {
+        for bad in [r"..\a", "a:b", "C:", "nul", "NUL.vow", "com1", "Lpt9.x.y", "aux .vow", "a.", "a ", "what?", "CONIN$", "COM¹.vow"] {
+            assert!(!fits_windows(bad), "{bad}");
+        }
+        for good in ["a.vow", "vow.pkg", ".a", "com", "com10", "console.vow", "nulls", "a b", "ü"] {
+            assert!(fits_windows(good), "{good}");
+        }
+    }
+
+    #[test]
+    fn a_manifest_has_one_way_to_be_written() {
+        for bad in ["VOW.PKG", "Vow.pkg", "vow.PKG"] {
+            assert!(component_error(bad).is_some_and(|e| e.contains("capitals")), "{bad}");
+        }
+        assert_eq!([MANIFEST, "vow.pkgs", "VOW_PKG"].map(component_error), [None; 3]);
+    }
 
     fn tree(files: &[(&str, &str)]) -> Tree {
         Tree(files.iter().map(|(p, d)| (p.to_string(), d.as_bytes().to_vec())).collect())
@@ -289,14 +331,18 @@ mod tests {
         put("odd/vow.pkg/x", "x");
         assert!(Tree::read(&base).expect("reads").0.contains_key("odd/vow.pkg/x"));
         std::fs::remove_dir_all(base.join("odd")).expect("rm");
+        #[cfg(unix)]
         std::os::unix::fs::symlink("/etc/passwd", base.join("link")).expect("link");
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(r"C:\Windows\win.ini", base.join("link")).expect("link");
         assert!(Tree::read(&base).expect_err("link").contains("symbolic link"));
         std::fs::remove_file(base.join("link")).expect("rm");
 
         let cache = base.join("nested/cache");
         let at = store(&cache, &t).expect("stores");
         assert_eq!(Tree::read(&at).expect("reads"), t);
-        for p in ["", "sub", "sub/a.vow"] {
+        // Windows does not know it of a directory.
+        for p in if cfg!(windows) { &["sub/a.vow"][..] } else { &["", "sub", "sub/a.vow"] } {
             assert!(std::fs::metadata(at.join(p)).expect("meta").permissions().readonly(), "{p}");
         }
         // A damaged entry is replaced.

@@ -1,0 +1,365 @@
+L	create table if not exists users ( id integer primary key autoincrement, email text not null unique collate nocase, name text, password_hash text not null, is_admin integer not null default 0 check (is_admin in (0, 1)), created_at text not null default (datetime('now')), updated_at text default current_timestamp ); create table addresses ( id integer primary key, user_id integer not null references users(id) on delete cascade, kind text not null default 'home' check (kind in ('home', 'work')), street text not null, city text not null, zip varchar(10), country char(2) not null default 'PL' ); create table categories (id integer primary key, parent_id integer references categories(id), slug text not null, title text not null, constraint uq_slug unique (slug)); create table products ( id integer primary key, category_id integer not null, sku text not null unique, title text not null, description text, price_cents integer not null check (price_cents >= 0), weight real, stock integer not null default 0, active boolean not null default true, data blob, foreign key (category_id) references categories(id) on update cascade on delete restrict ); create table orders ( id integer primary key, user_id integer not null references users(id), status text not null default 'new', total_cents integer not null default 0, note text, placed_at datetime not null, shipped_at datetime ); create table order_items ( order_id integer not null references orders(id) on delete cascade, product_id integer not null references products(id), qty integer not null default 1 check (qty > 0), unit_cents integer not null, primary key (order_id, product_id) ); create table reviews (id integer primary key, product_id integer not null, user_id integer not null, stars integer not null, body text, created_at text not null, unique (product_id, user_id)); create table tags (id integer primary key, name text not null unique); create table product_tags (product_id integer not null, tag_id integer not null, primary key (product_id, tag_id)); create table sessions (token text primary key, user_id integer not null, expires_at integer not null); create table "order log" ("id" integer primary key, "group" text not null, "when" text, [weird name] text, `tick` integer); create table settings (key text not null primary key, value text); create index orders_user on orders(user_id, placed_at desc); create unique index one_open on orders(user_id) where status = 'new';
+Q	select id, email, name from users where id = ?	i1
+Q	select * from users where email = ? limit 1	ta
+Q	select count(*) from users
+Q	select u.id, u.email, o.total_cents from users u join orders o on o.user_id = u.id where u.id = ? order by o.placed_at desc	i1
+Q	select u.id, count(o.id) as n from users u left join orders o on o.user_id = u.id group by u.id having count(o.id) > 3 order by n desc
+Q	select u.id, count(o.id) as n from users as u left outer join orders as o on o.user_id = u.id group by u.id having n > 3
+Q	select p.title, sum(oi.qty * oi.unit_cents) as revenue from order_items oi inner join products p on p.id = oi.product_id group by p.id, p.title order by revenue desc limit 10
+Q	select id, title from products where active = 1 order by id limit ? offset ?	i1	i1
+Q	select id, title from products where title like '%' || ? || '%'	ta
+Q	select id from products where lower(title) like lower(?) escape '\' or sku = ?	ta	ta
+Q	select id from products where category_id in (select id from categories where slug in ('a', 'b', 'c'))
+Q	select id from products p where exists (select 1 from order_items oi where oi.product_id = p.id and oi.qty > ?)	i1
+Q	select id from products p where not exists (select 1 from reviews r where r.product_id = p.id)
+Q	select id, case when stock = 0 then 'out' when stock < 5 then 'low' else 'ok' end as state from products
+Q	select id, case status when 'new' then 1 when 'paid' then 2 else 0 end from orders
+Q	select id, coalesce(name, email) as shown from users
+Q	select coalesce(sum(total_cents), 0) from orders where status <> 'cancelled'
+Q	select strftime('%Y-%m', placed_at) as month, sum(total_cents) from orders group by month order by month
+Q	select date(placed_at) d, count(*) from orders where placed_at >= date('now', '-30 days') group by d
+Q	select avg(stars), min(stars), max(stars) from reviews where product_id = 1
+Q	select product_id, round(avg(stars), 1) as a, count(*) from reviews group by product_id having avg(stars) >= 4
+Q	insert into users (email, password_hash) values (?, ?)	ta	ta
+Q	insert into users (email, password_hash) values (?, ?) returning id, created_at	ta	ta
+Q	insert into product_tags (product_id, tag_id) values (?, ?) on conflict do nothing	i1	i1
+Q	insert into settings (key, value) values (?, ?) on conflict (key) do update set value = excluded.value	ta	ta
+Q	insert into settings (key, value) values (?, ?) on conflict (key) do update set value = excluded.value where settings.value is not excluded.value	ta	ta
+Q	insert or replace into settings (key, value) values (?, ?)	ta	ta
+Q	insert or ignore into tags (name) values (?)	ta
+Q	insert into tags (name) values ('a'), ('b'), ('c')
+Q	insert into product_tags (product_id, tag_id) select p.id, t.id from products p cross join tags t where t.name = 'new'
+Q	update orders set status = ? where id = ?	ta	i1
+Q	update products set stock = stock - 1 where id = ? and stock > 0	i1
+Q	update orders set status = 'shipped', shipped_at = datetime('now') where id = ? and shipped_at is null returning id	i1
+Q	update orders set total_cents = (select sum(qty * unit_cents) from order_items where order_id = orders.id) where id = ?	i1
+Q	update orders set total_cents = (select coalesce(sum(qty * unit_cents), 0) from order_items where order_id = orders.id) where id = ?	i1
+Q	delete from sessions where expires_at < ?	i1
+Q	delete from sessions where user_id = ? returning token	i1
+Q	delete from sessions
+Q	select distinct city from addresses order by city collate nocase
+Q	select a.city, u.name from addresses a, users u where a.user_id = u.id
+Q	select c.title, p.title as parent from categories c left join categories p on p.id = c.parent_id
+Q	select max(price_cents) from products where category_id = 3
+Q	select title, price_cents / 100.0 as price from products
+Q	select "group", "when", [weird name], `tick` from "order log"
+Q	select id /* the key */, email -- its mail
+Q	 from users
+Q	select u.*, a.city from users u join addresses a on a.user_id = u.id
+Q	select o.id, (select count(*) from order_items i where i.order_id = o.id) as lines from orders o
+Q	select id from orders where placed_at between '2024-01-01' and '2024-12-31'
+Q	select id from users where name is not null and trim(name) <> ''
+Q	select group_concat(name, ', ') from tags
+Q	select t.name, count(*) from tags t join product_tags pt on pt.tag_id = t.id group by t.name order by 2 desc, 1
+Q	select id from products order by random() limit 5
+Q	select cast(price_cents as real) / 100 from products
+Q	select u.id from users u join orders o using (user_id)
+Q	select oi.qty from orders o join order_items oi on oi.order_id = o.id join products p on oi.product_id = p.id left join categories c on c.id = p.category_id where c.slug = 'books'
+Q	select id from products where weight > 1.5 and stock >= 10 or not active
+Q	select last_insert_rowid()
+Q	select changes()
+Q	select exists(select 1 from users where is_admin = 1)
+Q	select id, title from products where (category_id, stock) = (1, 2)
+Q	select json_extract(data, '$.x') from products
+Q	select count(distinct user_id) from orders
+Q	select count(*) filter (where status = 'paid') from orders
+Q	select sum(case when status = 'paid' then total_cents else 0 end) as paid from orders
+Q	select substr(email, instr(email, '@') + 1) as domain, count(*) c from users group by domain order by c desc
+Q	select id from orders where user_id = ? order by placed_at desc, id desc limit 20	i1
+Q	select id from orders where user_id = ?1 or id = ?1
+Q	select id from orders where user_id = ?1 or id = ?1	i1
+Q	select rowid, email from users
+Q	select p.id, ifnull(r.a, 0) from products p left join (select product_id, avg(stars) as a from reviews group by product_id) r on r.product_id = p.id
+Q	with recent as (select id from orders) select count(*) from recent
+Q	select 1 union select 2
+Q	select id, row_number() over (order by id) from users
+Q	select julianday('now') - julianday(placed_at) from orders
+Q	select replace(title, 'a', 'b'), length(title), upper(title), abs(stock) from products
+Q	select unixepoch()
+Q	select total(total_cents) from orders
+Q	select id from users where email glob '*@x.com'
+Q	select hex(data), typeof(data) from products
+Q	select id from users order by name nulls last
+Q	select max(stock, 5), min(1, 2) from products
+Q	insert into addresses (user_id, street, city) values (1, 'a', 'b'), (2, 'c', 'd')
+Q	insert into users default values
+Q	insert into order_items values (1, 2, 3, 400)
+Q	update users set name = null, updated_at = current_timestamp where id = 1
+Q	update products set price_cents = round(price_cents * 1.1) where id = 1
+Q	update products set price_cents = cast(round(price_cents * 1.1) as integer) where id = 1
+Q	update products set active = not active where id = 1
+Q	update products set active = false
+Q	update order_items set qty = qty + 1 from products where products.id = order_items.product_id and products.active
+Q	replace into settings(key, value) values ('a', 'b')
+Q	update orders set total_cents = coalesce((select sum(qty * unit_cents) from order_items where order_id = orders.id), 0) where id = ?	i1
+Q	insert into settings (key, value) values (?, ?) on conflict (key) do update set value = excluded.value where value is not null	ta	ta
+Q	insert into settings (key, value) values (?, ?) on conflict (key) do update set value = excluded.value where excluded.value is not null	ta	ta
+Q	select 1 from (select 1 as x)
+Q	select count(*) as total from orders
+Q	select id from users where id = -1
+Q	select 'a' || 1
+Q	insert into tags(name) select 'x' where not exists (select 1 from tags where name = 'x')
+Q	select id, emial from users where id = ?	i1
+Q	select id from user where id = ?	i1
+Q	select id from users where id = ?	ta
+Q	select id from users where id = ?
+Q	select id from users where id = ?	i1	i1
+Q	select u.id from users u join orders o on o.usr_id = u.id where u.id = ?	i1
+Q	select id from users u join orders o on o.user_id = u.id
+Q	select o.id from orders o where o.user_id in (select id, email from users)
+Q	insert into users (email) values ('a')
+Q	insert into users (email, password_hash) values ('a')
+Q	insert into users (email, password_hash) values ('a', null)
+Q	insert into users (email, password_hash) values ('a', ?)	T
+Q	update users set email = null
+Q	update users set is_admin = 'yes'
+Q	update products set stock = 1.5
+Q	select lowr(email) from users
+Q	select substr(email) from users
+Q	select id from users where name = 5
+Q	select id from users where name = null
+Q	select id from users group by
+Q	select id from users order by nme
+Q	select id frm users
+Q	select x.id from users u
+Q	insert into settings(key) values ('a') on conflict (value) do nothing
+Q	update settings set ky = 'a'
+Q	delete from setings
+Q	select sum(email) from users
+Q	select id from users limit 'a'
+Q	select id from products where weight like 5
+Q	select id from users where count(*) > 1
+Q	insert into tags values (1)
+Q	insert into tags (id, name) values (1, 'a', 'b')
+Q	update orders set total_cents = (select sum(qty) from order_items)
+Q	select id from orders where note
+Q	select id, email from users where id in ('a')
+Q	insert into sessions(user_id, expires_at) values (1, 2)
+Q	insert into order_items(order_id, product_id, unit_cents) values (1, 2, null)
+Q	select id from users where email = 'a
+Q	select id from users; delete from users
+Q	select name + 1 from users
+Q	insert into reviews(product_id, user_id, stars, created_at) select id, title, 5, 'x' from products
+Q	select count(id, email) from users
+Q	select max(count(*)) from users
+Q	select * from users group by id having emial = 1
+Q	select ? + 1	i1
+Q	select ?	i1
+Q	select coalesce(?, name) from users	ta
+Q	select coalesce(?, name) from users	i1
+Q	select id from users where ? = ?1	i1
+Q	select id from users where id = ? or name = ?1	i1
+Q	select distinct city from addresses order by length(zip)
+Q	select distinct name from users order by id
+Q	select upper(email) as e from users where e = 'A'
+Q	select upper(email) as e from users group by e having e = 'A'
+Q	select id as name, name from users order by name
+Q	select count(*), id from users
+Q	select sum(qty) + qty from order_items
+Q	select u.id from users u, orders o where id = 1
+Q	select 1 from users where 'a'
+Q	select id from users where name like null
+Q	select id from users where 1
+Q	select id from users where id between 1 and 'b'
+Q	select id from users where id in (1, 'b')
+Q	select id from users where id in (1, name)
+Q	select id from users where (select id from orders) = 1
+Q	select id from users where id = (select id, user_id from orders)
+Q	select max(1, 2)
+Q	select sum(distinct title) from products
+Q	select abs(title) from products
+Q	select -(-title) from products
+Q	select id % 2.5 from users
+Q	select weight % 2 from products
+Q	select price_cents % 2 from products
+Q	select stars / 0.5 from reviews
+Q	select id from users limit 1.5
+Q	select id from users limit id
+Q	insert into tags (id) values (1)
+Q	insert into tags (id, name) values (default, 'a'), (2)
+Q	insert into tags (name) select id from tags
+Q	insert into tags (name) select name, id from tags
+Q	insert into tags (name) values ('a') returning nme
+Q	insert into tags (name) values ((select id from users limit 1))
+Q	insert into order_items values (1, 2)
+Q	insert into settings values ('k')
+Q	insert into reviews (product_id, user_id, stars) values (1, 2, 5) on conflict (product_id) do nothing
+Q	insert into reviews (product_id, user_id, stars) values (1, 2, 5) on conflict (user_id, product_id) do nothing
+Q	insert into orders (user_id) values (1) on conflict (user_id) do nothing
+Q	insert into settings (key, value) values ('a', 'b') on conflict (key) do update set value = value
+Q	insert into settings (key, value) values ('a', 'b') on conflict (key) do update set key = excluded.kay
+Q	update settings set value = 'a', value = 'b'
+Q	update settings set settings.value = 'a'
+Q	update settings s set value = 'a' where settings.key = 'x'
+Q	update tags set id = null
+Q	delete from settings s where settings.key = 'a'
+Q	delete from settings returning 1, nope
+Q	select settings.* from settings s
+Q	select u.* from users
+Q	select * from users u join users u on true
+Q	select * from users, users
+Q	select id from users join orders on users.id = orders.user_id
+Q	select case when 1 then 2 end
+Q	select case id when 'a' then 2 end from users
+Q	select cast(is_admin as integer) from users
+Q	select cast(is_admin as bigint) from users
+Q	select cast(created_at as integer) from users
+Q	select cast('a' as nosuch)
+Q	select cast(weight as boolean) from products
+Q	select created_at + 1 from users
+Q	select created_at - created_at from users
+Q	select created_at || 'a' from users
+Q	select id || name from users
+Q	select id || id from users
+Q	select is_admin > 1 from users
+Q	select is_admin + 1 from users
+Q	select is_admin = 'maybe' from users
+Q	select not name from users
+Q	select name is true from users
+Q	select name and true from users
+Q	select substr(title, 'a') from products
+Q	select substr(title, 1, 2, 3) from products
+Q	select replace(title, 1, 2) from products
+Q	select round(price_cents, 1), round(price_cents, weight) from products
+Q	select round('a')
+Q	select avg(created_at) from users
+Q	select sum(1), avg('a')
+Q	select nullif(id, 'a') from users
+Q	select nullif(id, name) from users
+Q	select "ID" from users
+Q	select 'it''s', "email" from USERS
+Q	select U.ID from users u
+Q	select now(1)
+Q	select lower(1)
+Q	select lower(null), length(null), abs(null)
+Q	select null = 1, null + 1, null || 'a'
+Q	select coalesce(null, null)
+Q	select case when true then null else null end
+Q	select id from users group by id, name order by email
+Q	select name from users group by id
+Q	select name from users group by email
+Q	select key, value from settings group by key
+Q	select user_id, product_id, body from reviews group by user_id, product_id
+Q	select o.note, u.name from orders o join users u on u.id = o.user_id group by o.id
+Q	select 1 from orders group by 2
+Q	select id from users order by 2
+Q	select id from users order by 'a'
+Q	select id from users group by 'a'
+Q	select id, id from users order by id
+Q	select id as a, name as a from users order by a
+Q	select id from users where id = 99999999999999999999
+Q	select 9999999999999999999 + id from users
+Q	select 5 from users where stock = 1
+Q	select exists(select nope from users)
+Q	select 1 where exists (select 1 from users where nope = 1)
+Q	select 1 = 1 = 1
+Q	select 1 < 2 < 3
+Q	select a.b.c from users a
+Q	select id from users where id is null = true
+Q	select id from users where not id = 1 is null
+Q	select x.id from (select id from users) as x
+Q	select x.id, x.n from (select id, name as n from users) x
+Q	select id from (select id, name from users) as x where name is null
+Q	select x.email from (select id from users) as x
+Q	select * from (select id, name from users) as x join orders o on o.user_id = x.id
+Q	select x.n from (select count(*) as n from users) as x
+Q	select x.n from (select count(*) from users) as x
+Q	select x.id from (select id, id from users) as x
+Q	select x.a from (select id as a, name as a from users) as x
+Q	select u.id from users u join (select user_id, sum(total_cents) as t from orders group by user_id) as o on o.user_id = u.id
+Q	select u.id from users u join (select user_id from orders where user_id = u.id) as o on o.user_id = u.id
+Q	select u.id from users u left join (select user_id, 1 as one from orders) as o on o.user_id = u.id where o.one is null
+Q	select o.one from users u left join (select user_id, 1 as one from orders) as o on o.user_id = u.id
+Q	select x.id from (select id from users order by id limit 5) as x order by x.id
+Q	select x.id from (select id from users;) as x
+Q	select x.id from (update users set name = 'a') as x
+Q	select x.id from (select id from users) as users
+Q	select users.id from (select id from users) as x
+Q	select x.id from (select y.id from (select id from users) as y) as x
+Q	select x.id from (select y.id from (select id from users) as y where y.name = 'a') as x
+Q	select id from users where exists (select 1 from (select user_id from orders where user_id = users.id) as o)
+Q	select count(*) filter (where total_cents > 5) from orders
+Q	select sum(total_cents) filter (where total_cents > 5) as s from orders
+Q	select count(*) filter (total_cents > 5) from orders
+Q	select lower(name) filter (where id = 1) from users
+Q	select count(*) filter (where count(*) > 1) from orders
+Q	select count(*) filter (where 'a') from orders
+Q	select user_id, count(*) filter (where status = 'x') as n from orders group by user_id having count(*) filter (where status = 'y') > 1
+Q	select user_id from orders where count(*) filter (where status = 'x') > 1
+Q	select id from users where name is distinct from 'a'
+Q	select id from users where name is not distinct from null
+Q	select id from users where name is distinct from 5
+Q	select id from users where name is distinct 'a'
+Q	select id is distinct from 1 from users
+Q	select id is not 1 from users
+Q	select id is 1 and 1 from users
+Q	select name is name from users
+Q	select name is null is null from users
+Q	select id = 1 is null from users
+Q	select id is 1 = 1 from users
+Q	insert or ignore into tags (name) values ('a')
+Q	insert or replace into tags (name) values ('a')
+Q	insert or replace into tags (id, name) values (1, 'a')
+Q	insert or update into tags (name) values ('a')
+Q	insert or abort into tags (name) values ('a')
+Q	replace into tags (name) values ('a')
+Q	insert or replace into tags (name) values ('a') on conflict do nothing
+Q	insert or ignore into tags (name) values ('a') returning id
+Q	insert or ignore into tags (nam) values ('a')
+Q	insert or ignore into settings (key) values ('a')
+Q	insert or ignore into settings (key, value) values ('a', null)
+Q	select id from users where name = 'a' collate nocase
+Q	select id from users order by name collate nocase
+Q	select id from users order by name collate nocase desc
+Q	select id from users order by email collate nosuch
+Q	select id from users where id collate nocase = 1
+Q	select id from users where name like 'a!%' escape '!'
+Q	select id from users where name like 'a!%' escape '!!'
+Q	select id from users where name like 'a!%' escape ''
+Q	select id from users where name like 'a!%' escape name
+Q	select id from users where name like 'a!%' escape 'é'
+Q	select id from users where name not like 'a!%' escape '!' and id = 1
+Q	select id from users where name = 'a' escape '!'
+Q	select id from users where name glob 'a*'
+Q	select id from users where name not glob 'a*'
+Q	select id from users where id glob 'a*'
+Q	select id from users where name glob 'a*' escape '!'
+Q	update orders set status = u.name from users u where u.id = orders.user_id
+Q	update orders set status = u.email from users u where u.id = orders.user_id
+Q	update orders set status = u.email from users u where u.id = orders.user_id returning id
+Q	update orders set status = u.email from users u where u.id = orders.user_id returning u.id
+Q	update orders set status = u.email from users as u join tags t on t.id = u.id where u.id = orders.user_id
+Q	update orders set status = 'x' from users where id = 1
+Q	update orders set status = 'x' from orders where id = 1
+Q	update orders set status = 'x' from orders o where o.id = orders.id
+Q	update orders set status = 'x' from (select id as uid from users) as u where u.uid = orders.user_id
+Q	update orders as o set status = 'x' where o.id = 1
+Q	update orders as o set status = 'x' where orders.id = 1
+Q	update orders as o set o.status = 'x' where o.id = 1
+Q	update orders as o set status = 'x' where id = 1 returning id
+Q	update orders o set status = 'x' where o.id = 1
+Q	delete from orders as o where o.id = 1
+Q	delete from orders o where o.id = 1
+Q	delete from orders using users where users.id = orders.user_id
+Q	select id::text from users
+Q	select id from users for update
+Q	select id is true from users
+Q	select id is not false from users
+Q	select interval '1 day'
+Q	select data->>'a' from products
+Q	select data->'a' from products
+Q	select date '2020-01-01'
+Q	select id from users where id = any(select user_id from orders)
+Q	select coalesce((select count(*) from orders), 0)
+Q	select (select count(*) from orders where user_id = users.id) from users
+Q	select (select count(*) from orders group by user_id) from users
+Q	select (select count(*) from orders having count(*) > 5) from users
+Q	select (select count(*) from orders limit 0) from users
+Q	select (select 1 limit 0)
+Q	select (select 1 where 0)
+Q	update orders set total_cents = (select count(*) from order_items where order_id = orders.id)
+Q	update orders set total_cents = (select count(*) from order_items limit 1)
+Q	update orders set total_cents = (select count(*) from order_items limit 0)
+Q	update orders set total_cents = (select count(*) from order_items having 1 = 2)
+Q	update orders set total_cents = (select 1)
+Q	update orders set total_cents = (select 1 where 1 = 2)

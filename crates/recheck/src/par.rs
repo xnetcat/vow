@@ -62,7 +62,7 @@ impl Checker<'_> {
         let (head, args) = head_and_args(t);
         let (proc, mut ty) = match head {
             Term::Global { name, .. } => {
-                let Some(g) = self.m.g.get(&**name) else { return Ok(None) };
+                let Some(g) = self.m.g.get(name) else { return Ok(None) };
                 match g.kind {
                     Kind::Proc { body: true, .. } => (true, g.ty.clone()),
                     Kind::Fn { .. } => (false, g.ty.clone()),

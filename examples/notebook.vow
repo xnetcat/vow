@@ -1,0 +1,204 @@
+// A notebook for a language model: a server of the Model Context Protocol with tools, a resource and a prompt.
+//
+//   vow build examples/notebook.vow -o notebook
+//   claude mcp add notebook -- "$PWD/notebook"      # a client that starts it itself
+//   ./notebook 8080                                 # or over HTTP, at http://127.0.0.1:8080/mcp
+import "std/mcp.vow";
+import "std/env.vow";
+
+// ----- What the tools take and give -----
+
+type Write : Own {
+  write(
+    // A short name, by which the note is found again.
+    title: Str,
+    text: Str
+  )
+    where 0 < Str.len(title) && Str.len(title) <= 100,
+} derive (free, json, schema)
+
+type Find : Own {
+  find(
+    // What the note has to contain. All notes when it is left out.
+    words: option.Owned(Str),
+    // How many notes at most.
+    most: i64,
+  )
+    where 0 < most && most <= 50,
+} derive (free, json, schema)
+
+type Found : Own { found(titles: vec.Vec(Str), more: Bool) } derive (free, json, schema)
+
+// What to look at.
+type About : Own { about(topic: option.Owned(Str)) } derive (free, json, schema)
+
+type Yes { yes(sure: Bool) } derive (json, schema)
+
+// ----- The notes, which all threads share -----
+
+fn Notes() -> Own { shared.Cell(vec.Vec(Write)) }
+
+proc leave(n: Notes()) { shared.drop(n, proc(v) => vec.free_all(v, Write.free)) }
+
+proc write(ref n: Notes(), ref x: mcp.Call, w: Write) -> mcp.Result {
+  let old = shared.use(n, w, proc(v, w) => {
+    let count = vec.len(v);
+    let v = loop (v: vec.Vec(Write) = v, out: vec.Vec(Write) = vec.new()) -> vec.Vec(Write) {
+      if 0 < vec.len(v) {
+        let taken(v, one) = vec.pop(v);
+        if Str.eq(one.title, w.title) {
+          Write.free(one);
+          continue(v, out)
+        } else {
+          continue(v, vec.push(out, one))
+        }
+      } else {
+        vec.free_all(v, Write.free);
+        break(out)
+      }
+    };
+    let old = vec.len(v) < count;
+    shared.Did.did(vec.push(v, w), old)
+  });
+  mcp.text(if old { "Written in the place of the old one." } else { "Written." })
+}
+
+proc find(ref n: Notes(), ref x: mcp.Call, q: Find) -> mcp.Result {
+  let find(words, most) = q;
+  let words = match words {
+    none => "",
+    some(s) => s,
+  };
+  let found = shared.read(n, words, proc(ref v, words) => {
+    let found = loop (i: i64 = 0, out: vec.Vec(Str) = vec.new()) -> Found where 0 <= i {
+      if i < vec.len(v) {
+        if text.contains(v[i].text, words) || text.contains(v[i].title, words) {
+          if vec.len(out) < most {
+            continue(i + 1, vec.push(out, Str.clone(v[i].title)))
+          } else {
+            break(Found.found(out, true))
+          }
+        } else {
+          continue(i + 1, out)
+        }
+      } else {
+        break(Found.found(out, false))
+      }
+    };
+    Str.drop(words);
+    found
+  });
+  let v = Found.to_json(found);
+  Found.free(found);
+  mcp.value(v)
+}
+
+// Asks the person before anything is lost.
+proc clear(ref n: Notes(), ref x: mcp.Call) -> mcp.Result {
+  match mcp.answer(x, "sure", Yes.from_json) {
+    none => mcp.Result.ask("sure", "Throw all notes away?", Yes.schema(), ""),
+    no => mcp.text("The notes are still there."),
+    wrong(why) => mcp.Result.failed(why),
+    yes(a) => if a.sure {
+      shared.use(n, Unit.unit, proc(v, u) => {
+        vec.free_all(v, Write.free);
+        shared.Did.did(vec.new(Write), u)
+      });
+      mcp.text("There are no notes any more.")
+    } else {
+      mcp.text("The notes are still there.")
+    },
+  }
+}
+
+// `note:///Tea`: the text of the note with this title.
+proc read(ref n: Notes(), uri: Str) -> mcp.Read {
+  let coded = text.slice(uri, 8, Str.len(uri));
+  Str.drop(uri);
+  let title = encoding.unpercent(coded);
+  Str.drop(coded);
+  let ok(title) = title else { bad(at) => mcp.Read.none };
+  shared.read(n, title, proc(ref v, title) => {
+    let r = loop (i: i64 = 0) -> mcp.Read where 0 <= i {
+      if i < vec.len(v) {
+        if Str.eq(v[i].title, title) {
+          break(mcp.Read.text("text/plain", Str.clone(v[i].text)))
+        } else {
+          continue(i + 1)
+        }
+      } else {
+        break(mcp.Read.none)
+      }
+    };
+    Str.drop(title);
+    r
+  })
+}
+
+proc sum_up(a: About) -> mcp.Said {
+  let about(topic) = a;
+  match topic {
+    none => mcp.say("Read all my notes with the tools, and sum them up."),
+    some(t) => {
+      let s = $"Find my notes about {t}, read them, and sum them up.";
+      Str.drop(t);
+      mcp.say(s)
+    },
+  }
+}
+
+// ----- The server -----
+
+proc notebook(ref n: Notes()) -> mcp.Server {
+  let s = mcp.server(
+    "notebook", "1.0.0", "The user's notes. Look here when they speak of something they wrote down."
+  );
+  let s = mcp.tool(
+    s, "write", "Writes a note. One with the same title is replaced.", Write.schema(),
+    Write.from_json, shared.clone(n), write, leave
+  );
+  let s = mcp.tool(
+    s, "find", "Finds notes by a part of their title or text, and gives their titles.",
+    Find.schema(), Find.from_json, shared.clone(n), find, leave
+  );
+  let s = mcp.gives(mcp.only_reads(s), Found.schema());
+  let s = mcp.bare_tool(
+    s, "clear", "Throws all notes away, after asking the user.", shared.clone(n), clear, leave
+  );
+  let s = mcp.resource(
+    s, "note:///{title}", "note", "A note by its title.", "text/plain", shared.clone(n), read, leave
+  );
+  mcp.prompt(
+    s, "sum_up", "What is in my notes?", About.schema(), About.from_json, Unit.unit,
+    proc(ref e: Unit, a: About) => sum_up(a), proc(e) => e
+  )
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let port = text.nth(args, 0, "");
+  text.drop_list(args);
+  let n = option.or(text.parse_i64(port), -1);
+  let stdio = Str.len(port) == 0;
+  Str.drop(port);
+  let notes = shared.new(vec.new(Write));
+  let r = if stdio {
+    mcp.serve_stdio(notes, 4, notebook)
+  } else {
+    match net.listen(net.local(n)) {
+      error(code) => io.Done.error(code),
+      ok(l) => {
+        io.eprint_line($"At http://127.0.0.1:{n}/mcp");
+        mcp.serve_http(l, 16, http.limits(), notes, notebook)
+      },
+    }
+  };
+  leave(notes);
+  match r {
+    ok => 0,
+    error(code) => {
+      io.eprint_line(io.message(code));
+      1
+    },
+  }
+}

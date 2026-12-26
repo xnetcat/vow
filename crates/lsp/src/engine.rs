@@ -28,7 +28,7 @@ use std::time::SystemTime;
 use vow_cache::{Cache, CachedEnv, Memory};
 use vow_core::builtins::UNFOLD_SUFFIX;
 use vow_core::rewrite::Found;
-use vow_core::{Decl, Diag, Name, Span};
+use vow_core::{Decl, Diag, Name, Overflow, Span};
 use vow_kernel::{sha256, Look, Proofs};
 use vow_syntax::{
     import_section, names_operators, parse_file_partly, Budget, DeriveFile, Derived, Derives, Globals, ParseOptions, DERIVE_MODULE,
@@ -94,6 +94,7 @@ pub struct LoadedFile {
     pub text: Rc<str>,
     pub library: bool,
     hash: Hash,
+    overflow: Overflow,
     /// The files whose names it can use, besides its own.
     pub visible: Vec<u32>,
     /// Its age and size, when the text comes from the disk.
@@ -125,6 +126,7 @@ impl Loaded {
                 path: f.path.clone(),
                 text: f.text.clone(),
                 library: f.library,
+                overflow: f.overflow,
                 sees: f.visible.clone(),
             };
             host.derives(self.order().map(of).collect(), cache, budget.clone())
@@ -168,8 +170,11 @@ impl Loaded {
 
     /// `d` of the driver, with the session's number.
     fn ours(&self, d: &Diag) -> Diag {
-        let file = d.span.file.checked_sub(self.program.first).and_then(|i| self.files.get(i as usize));
-        Diag { span: file.map_or(d.span, |f| Span { file: f.file, ..d.span }), ..d.clone() }
+        let own = |s: Span| {
+            let file = s.file.checked_sub(self.program.first).and_then(|i| self.files.get(i as usize));
+            Some(file.map_or(s, |f| Span { file: f.file, ..s }))
+        };
+        d.clone().moved(own).unwrap_or_else(|| d.clone())
     }
 }
 
@@ -406,7 +411,7 @@ pub fn declared(d: &Decl) -> Vec<Name> {
     if let Decl::Data(d) = d {
         out.extend(d.ctors.iter().map(|c| Name::from(format!("{}.{}", d.name, c.name))));
     }
-    out.extend(d.fns().filter(|f| f.decreases.is_some()).map(|f| Name::from(format!("{}{UNFOLD_SUFFIX}", f.name))));
+    out.extend(d.fns().filter(|f| f.has_unfold()).map(|f| Name::from(format!("{}{UNFOLD_SUFFIX}", f.name))));
     out
 }
 
@@ -480,9 +485,12 @@ impl Engine {
         gave_up
     }
 
-    /// Uses the proof cache in `cache` from now on, or none.
-    pub fn set_cache(&mut self, cache: Option<&Path>) {
-        self.set_results(cache.and_then(|d| Cache::open(d).ok()));
+    /// Uses the proof cache in `cache` from now on, or none. If that one cannot be used, says why.
+    pub fn set_cache(&mut self, cache: Option<&Path>) -> Result<(), String> {
+        let opened = cache.map(|d| Cache::open(d).map_err(|e| format!("the cache cannot be used: {e}"))).transpose();
+        let (cache, said) = opened.map_or_else(|e| (None, Err(e)), |c| (c, Ok(())));
+        self.set_results(cache);
+        said
     }
 
     /// [`Engine::set_cache`] with a cache that is open.
@@ -694,6 +702,7 @@ impl Engine {
             b.extend_from_slice(&f.hash);
             b.extend_from_slice(&f.file.to_le_bytes());
             b.push(u8::from(f.library));
+            b.push(f.overflow as u8);
             for v in &f.visible {
                 b.extend_from_slice(&v.to_le_bytes());
             }
@@ -836,6 +845,7 @@ impl Engine {
                 text,
                 library: f.library,
                 hash,
+                overflow: f.overflow,
                 visible,
                 stamp: if f.fixed || open.is_some() || supposed { None } else { stamp(&f.canon) },
                 fixed: f.fixed,
@@ -869,6 +879,7 @@ impl Engine {
             let options = ParseOptions { allow_builtin: file.library, visible: Some(&visible) };
             globals.run_derives_with(loaded.derives(file, &*self.host, self.cache.clone(), &self.budget));
             let mut derived = Vec::new();
+            globals.set_overflow(file.file, file.overflow);
             let (decls, diags) = parse_file_partly(&mut globals, file.file, &file.text, &options, &mut Vec::new(), &mut derived);
             Front { file: file.file, decls, derived, diags }
         });
@@ -889,6 +900,7 @@ impl Engine {
             for file in library {
                 let visible: HashSet<u32> = file.visible.iter().copied().collect();
                 let options = ParseOptions { allow_builtin: true, visible: Some(&visible) };
+                globals.set_overflow(file.file, file.overflow);
                 let _ = parse_file_partly(&mut globals, file.file, &file.text, &options, &mut Vec::new(), &mut Vec::new());
             }
             if self.module_names.len() == KEPT {
@@ -946,8 +958,9 @@ impl Engine {
             broken_law: false,
             broken_free: false,
         };
-        for (i, (_, text)) in self.host.prelude().iter().enumerate() {
+        for (i, (path, text)) in self.host.prelude().iter().enumerate() {
             let options = ParseOptions { allow_builtin: true, visible: None };
+            state.globals.set_overflow(i as u32, self.host.prelude_overflow(path));
             let (decls, _) = parse_file_partly(&mut state.globals, i as u32, text, &options, &mut Vec::new(), &mut Vec::new());
             self.prelude_size += decls.len();
             for d in &decls {
@@ -1028,6 +1041,7 @@ impl Engine {
         let options = ParseOptions { allow_builtin: file.library, visible: Some(&visible) };
         state.globals.run_derives_with(loaded.derives(file, &*self.host, self.cache.clone(), &self.budget));
         let mut derived = Vec::new();
+        state.globals.set_overflow(file.file, file.overflow);
         let (decls, front) = parse_file_partly(&mut state.globals, file.file, &file.text, &options, &mut Vec::new(), &mut derived);
         let named = front.iter().filter_map(|d| quoted(&d.message));
         let declared_in = named.filter_map(|n| Some((n.to_string(), state.globals.file_of(n)?))).collect();
@@ -1069,7 +1083,7 @@ impl Engine {
         let asked = decl.names().any(|n| self.panic_on.as_deref() == Some(&**n));
         let result = catch_unwind(AssertUnwindSafe(|| {
             assert!(!asked, "a test asked for a panic");
-            vow_syntax::check_made(&decl, from, |d| checker.check_decl(d))
+            vow_syntax::check_made(&decl, from, checker, CachedEnv::check_decl, CachedEnv::place)
         }));
         let Ok(result) = result else {
             let message = format!("internal error: checking `{}` failed", decl.name());
@@ -1087,11 +1101,12 @@ impl Engine {
                 if *broken_free {
                     diags.retain(|d| d.code != E_TRY_NOT_FREED);
                 }
-                if let Some(note) = globals.member_note(decl.name()) {
-                    diags = diags.into_iter().map(|d| d.note(note)).collect();
-                }
                 if let Decl::Data(d) = &*decl {
                     current.refused.insert(d.name.clone());
+                }
+                let mut diags = vow_lower::explain_levels(checker.env(), &decl, diags);
+                if let Some(note) = globals.member_note(decl.name()) {
+                    diags = diags.into_iter().map(|d| d.note(note)).collect();
                 }
                 Checked { decl, elab: None, diags, skipped: false }
             }
@@ -1134,7 +1149,9 @@ impl Engine {
         }
         if diags.is_empty() {
             if let Some(state) = stages.last().and_then(|s| s.state.borrow().as_ref().map(|s| s.checker.env().clone())) {
-                diags = vow_lower::check_interface(&state);
+                // The same call as in `vow check`.
+                let own = loaded.files.iter().filter(|f| !f.library).map(|f| f.file).collect();
+                diags = vow_lower::check_whole(vow_lower::Given { env: &state, own: Some(&own), at: None }, None);
                 if diags.is_empty() {
                     let derived: Vec<&Derived> = stages.iter().flat_map(|s| &*s.report.derived).collect();
                     diags = program.rules.limits(&state, &|file| loaded.number(file), &derived);
@@ -1148,6 +1165,11 @@ impl Engine {
         } else {
             diags.len()
         };
+        for d in diags.iter_mut().filter(|d| d.inside.is_some()) {
+            let theirs = d.clone().moved(|s| Some(loaded.number(s.file).map_or(s, |file| Span { file, ..s })));
+            let files: Vec<(&str, &str)> = loaded.files.iter().map(|f| (&*f.path, &*f.text)).collect();
+            *d = loaded.ours(&program.rules.point(theirs.unwrap_or_else(|| d.clone()), &files));
+        }
         let root = self.files.number(path);
         for d in diags.iter_mut().filter(|d| d.span == Span::NONE) {
             d.span = Span { file: root, start: 0, end: 0 };

@@ -21,6 +21,9 @@ const MAX_DEPTH: usize = 2000;
 /// The word before conditions (LANGUAGE.md 3.7). No keyword: it stands only where no name can.
 const WHERE: &str = "where";
 
+/// The words that say whether a proc or a loop ends.
+const ENDS: [&str; 2] = ["ends", "forever"];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SiteKind {
     Type,
@@ -59,6 +62,7 @@ pub fn derived(word: &str) -> &'static [(&'static str, bool)] {
         "show" => &[("show", true), ("show_with", false)],
         "json" => &[("to_json", true), ("from_json", true)],
         "gen" => &[("gen", true)],
+        "schema" => &[("schema", true)],
         _ => &[],
     }
 }
@@ -382,6 +386,18 @@ impl Names {
         (at <= self.items[i].span.end).then_some(i)
     }
 
+    /// Whether nothing at byte `at` can mean `site`, because it is declared later, or by the declaration around `at` (LANGUAGE.md 3.5):
+    /// that can mention only itself, a type everywhere and a function in its body.
+    pub fn is_later(&self, site: usize, at: usize) -> bool {
+        let (site, Some(here)) = (&self.sites[site], self.item_at(at)) else { return false };
+        match site.kind {
+            _ if site.item != here => site.item > here,
+            SiteKind::Fn | SiteKind::Proc => at < self.items[here].span.start + self.signature(here).len(),
+            SiteKind::Constructor | SiteKind::Axiom | SiteKind::Derived { .. } => true,
+            SiteKind::Type | SiteKind::Const | SiteKind::Service | SiteKind::Operation | SiteKind::Interface => false,
+        }
+    }
+
     /// Whether the declaration `item` is one of `extern "C"`.
     pub fn is_c(&self, item: usize) -> bool {
         of_c(&self.tokens, &self.items[item])
@@ -401,6 +417,19 @@ impl Names {
             out.insert(0, (RETURNED, self.typed(range(&self.tokens[i]).end)));
         }
         out
+    }
+
+    /// The word `self` at `at` in the condition of a type, and the type.
+    pub fn itself(&self, at: usize) -> Option<(Range<usize>, &Site)> {
+        let word = self.words.iter().find(|w| w.start <= at && at <= w.end && self.text[(*w).clone()] == *"self")?;
+        let around = |s: &&Site| s.kind == SiteKind::Type && self.items[s.item].span.contains(&word.start);
+        Some((word.clone(), self.sites.iter().find(around)?))
+    }
+
+    /// `T` of the declaration `type NAME = T where ..`, by its index in [`Names::items`].
+    pub(crate) fn refined(&self, item: usize) -> Option<String> {
+        let own = &self.tokens[self.items[item].tokens.clone()];
+        own.iter().find(|t| t.tok == Tok::Assign).map(|t| self.typed(range(t).end))
     }
 
     /// The type that follows the `:` or `->` at or behind byte `at`, on one line.
@@ -513,13 +542,20 @@ impl Names {
         while tok(i)? != &Tok::Arrow {
             i = after(i)?;
         }
-        let (name, _, mut i) = outline::path(&self.tokens, i + 1)?;
+        i += 1;
+        if tok(i) == Some(&Tok::Ref) {
+            i += 1;
+            if tok(i) == Some(&Tok::LParen) {
+                i = after(i)?;
+            }
+        }
+        let (name, _, mut i) = outline::path(&self.tokens, i)?;
         if tok(i) == Some(&Tok::LParen) {
             i = after(i)?;
         }
         let ends = match tok(i)? {
             Tok::LBrace | Tok::Semi | Tok::Decreases => true,
-            Tok::Ident(w) => w == WHERE,
+            Tok::Ident(w) => w == WHERE || w == "needs" || ENDS.contains(&&**w),
             _ => false,
         };
         ends.then_some(name)
@@ -528,16 +564,16 @@ impl Names {
     /// The declaration `item` without its body, and a type or a service with what it has.
     pub fn signature(&self, item: usize) -> &str {
         let item = &self.items[item];
-        let body = matches!(item.kind, outline::Kind::Fn | outline::Kind::Proc | outline::Kind::Bench);
+        let tokens = &self.tokens[item.rest..item.tokens.end];
+        let function = matches!(item.kind, outline::Kind::Fn | outline::Kind::Proc | outline::Kind::Bench);
+        if let Some(body) = outline::body(tokens).filter(|_| function) {
+            return self.text[item.span.start..range(&tokens[body]).start].trim_end();
+        }
         let mut end = item.span.end;
         let mut depth = 0usize;
         // What follows can be of a form that the server does not know.
-        for t in &self.tokens[item.rest..item.tokens.end] {
+        for t in tokens {
             match t.tok {
-                Tok::LBrace if depth == 0 && body => {
-                    end = range(t).start;
-                    break;
-                }
                 Tok::Semi if depth == 0 => {
                     end = range(t).start;
                     break;
@@ -550,7 +586,7 @@ impl Names {
                 Tok::RParen | Tok::RBrace => depth = depth.saturating_sub(1),
                 _ => {}
             }
-            if t.tok == Tok::RBrace && depth == 0 {
+            if t.tok == Tok::RBrace && depth == 0 && !function {
                 end = range(t).end;
                 break;
             }
@@ -706,6 +742,7 @@ impl Scan<'_> {
                 Tok::LBrace => self.block(),
                 _ if self.word(0, WHERE) => self.conditions(Role::Parameter, true, Some(result)),
                 Tok::Ident(_) if item.kind == outline::Kind::Proc && self.at_needs() => self.needs(),
+                Tok::Ident(_) if item.kind == outline::Kind::Proc && self.at_end() => self.end_(),
                 _ => self.expr(true),
             }
             self.i += usize::from(self.i == start);
@@ -884,6 +921,20 @@ impl Scan<'_> {
             if !self.eat(&Tok::Comma) {
                 break;
             }
+        }
+    }
+
+    fn at_end(&self) -> bool {
+        ENDS.iter().any(|w| self.word(0, w))
+    }
+
+    /// `ends`, `ends by m` or `forever`, before the body of a proc or of a loop.
+    fn end_(&mut self) {
+        let by = self.word(0, "ends");
+        self.contextual();
+        if by && self.word(0, "by") {
+            self.contextual();
+            self.expr(true);
         }
     }
 
@@ -1177,12 +1228,18 @@ impl Scan<'_> {
                         // A function type; the variable is in scope in all that follows.
                         self.params(Role::Parameter, false);
                     } else {
+                        // `-> ref(a, b) T`: the type comes after it.
+                        let lends = self.i > 1 && self.tokens[self.i - 1].tok == Tok::Ref && self.tokens[self.i - 2].tok == Tok::Arrow;
                         let before = self.i.checked_sub(1).map(|i| range(&self.tokens[i]).end);
                         let of = self.out.uses.last().filter(|u| !expect && Some(u.at().end) == before);
                         let of = of.filter(|u| matches!(&u.kind, UseKind::Path { variable } if variable.is_none() || u.parts.len() > 1));
                         let kind = of.map(|u| UseKind::Argument { of: u.path.clone() });
                         self.i += 1;
                         self.list(kind);
+                        if lends && matches!(self.tok(), Tok::Ident(_) | Tok::LParen) && !self.word(0, WHERE) && !self.at_needs() {
+                            expect = true;
+                            continue;
+                        }
                     }
                     expect = false;
                 }
@@ -1688,6 +1745,9 @@ impl Scan<'_> {
         self.visible.extend(own);
         if self.word(0, WHERE) {
             self.conditions(Role::Variable, true, None);
+        }
+        if self.at_end() {
+            self.end_();
         }
         if self.tok() == &Tok::LBrace {
             let open = self.here();

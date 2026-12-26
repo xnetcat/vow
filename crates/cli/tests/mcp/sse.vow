@@ -1,0 +1,115 @@
+// `std/sse.vow`: what `sse.event` writes `sse.next` reads, for any text, and streams as others write them.
+import "std/sse.vow";
+import "std/gen.vow";
+
+// `s` with one line end for all, as the events have it.
+proc plain(ref s: Str) -> Str {
+  loop (i: i64 = 0, out: Str = "") -> Str where 0 <= i {
+    if i < Str.len(s) {
+      let b = s[i];
+      if b == '\r' {
+        let skip = if text.byte_at(s, i + 1) == '\n' { 2 } else { 1 };
+        continue(i + skip, text.push_byte(out, '\n'))
+      } else {
+        continue(i + 1, text.push_byte(out, b))
+      }
+    } else {
+      break(out)
+    }
+  }
+}
+
+// What stands before the first line end of `s`.
+proc first(ref s: Str) -> Str { text.slice(s, 0, sse.line_end(s, 0)) }
+
+proc same(a: Str, b: Str) -> Bool {
+  let r = Str.eq(a, b);
+  Str.drop(a);
+  Str.drop(b);
+  r
+}
+
+proc are(n: Str, i: Str, d: Str, name: Str, id: Str, data: Str) -> Bool {
+  let a = same(n, name);
+  let b = same(i, id);
+  let c = same(d, data);
+  a && b && c
+}
+
+// Two events, one behind the other, come out as they went in.
+proc test.there_and_back(name: Str, id: Str, data: Str) -> Bool {
+  let stream = http.put(sse.event("", "", "before"), sse.event(name, id, data));
+  let good = match sse.next(stream, 0) {
+    none => false,
+    some(n, i, d, retry, next) => {
+      let good = are(n, i, d, "message", "", "before") && retry == -1;
+      match sse.next(stream, next) {
+        none => false,
+        some(n, i, d, retry, next) => {
+          let one = first(name);
+          let one = if Str.len(one) == 0 { http.put(one, "message") } else { one };
+          are(n, i, d, one, first(id), plain(data)) && good && next == Str.len(stream)
+        },
+      }
+    },
+  };
+  Str.drop(stream);
+  Str.drop(name);
+  Str.drop(id);
+  Str.drop(data);
+  good
+}
+
+// Any text comes to an end, and each event lies behind the one before.
+proc test.any_text(s: Str) -> Bool {
+  let r = loop (at: i64 = 0, last: i64 = -1) -> Bool {
+    if at <= last {
+      break(false)
+    } else {
+      match sse.next(s, at) {
+        none => break(true),
+        some(n, i, d, retry, next) => {
+          Str.drop(n);
+          Str.drop(i);
+          Str.drop(d);
+          continue(next, at)
+        },
+      }
+    }
+  };
+  Str.drop(s);
+  r
+}
+
+// Every event of `s` as `name|id|data|retry` in a line.
+proc all(s: Str) -> Str {
+  let r = loop (at: i64 = 0, out: Str = "") -> Str {
+    match sse.next(s, at) {
+      none => break(out),
+      some(n, i, d, retry, next) => {
+        let line = $"{n}|{i}|{d}|{retry}/";
+        Str.drop(n);
+        Str.drop(i);
+        Str.drop(d);
+        continue(next, http.put(out, line))
+      },
+    }
+  };
+  Str.drop(s);
+  r
+}
+
+proc test.as_others_write_it() -> Bool {
+  // Comments, fields that nobody knows, no space, two spaces, and fields without a colon.
+  let a = same(
+    all(": hello\n\nfoo: 1\ndata:x\ndata:  y\n\ndata\n\n"), "message||x\n y|-1/message|||-1/"
+  );
+  let b = same(all("event: a\r\nid: 1\r\nretry: 50\r\ndata: z\r\n\r\n"), "a|1|z|50/");
+  let c = same(all("event: a\rdata: z\r\rdata: q\r\r"), "a||z|-1/message||q|-1/");
+  // One without data is none, and one whose end has not come yet neither.
+  let d = same(all("event: a\nid: 4\n\ndata: x\n"), "");
+  let e = same(all("retry: soon\ndata: x\n\n"), "message||x|-1/");
+  // The LF of the last line end may come later.
+  let f = same(all("data: x\r\n\r"), "message||x|-1/") && same(all("data: x\r"), "");
+  a && b && c && d && e && f
+}

@@ -11,7 +11,7 @@
 //! An operation takes one to three instructions with AVX2. With SSE2 the longest are a
 //! product of 32-bit lanes (8) and [`Act::Steps`], a loop over the 16 bytes.
 
-use super::{enc, sse, vex, Code, Form, Gen, Rm, Src, SD};
+use super::{enc, sse, vex, Code, Form, Gen, Reach, Rm, Src, BEHIND, LEA, SD};
 use crate::mir::Op;
 use crate::ra::{Set, FTEMP, RAX, RDX, RSP, XMM0};
 use crate::simd::lanewise::{Act, Lanewise};
@@ -405,31 +405,38 @@ impl Gen<'_> {
 
     /// [`Act::Steps`] behind the end of the stack: the table, a 0 behind it, the indices, and the result.
     fn steps(&mut self, d: u8, args: [Op; 3]) {
-        const TABLE: i32 = -64;
-        const RESULT: i32 = -16;
+        // On Windows nothing behind the end of the stack is safe.
+        let lowered = if self.a.reach == Reach::R15 { BEHIND } else { 0 };
+        let (table, result) = (lowered - 64, lowered - 16);
         let (a, b) = (self.reg(args[0]), self.reg(args[1]));
         let at = |disp: i32| Rm::M { base: Some(RSP), index: None, disp };
         let store = |s: &mut Self, r: u8, disp: i32| sse(&mut s.a, 0, false, 0x11, r, at(disp)); // movups
-        store(self, a, TABLE);
+        if lowered > 0 {
+            enc(&mut self.a, true, false, &[LEA], RSP, at(-lowered));
+        }
+        store(self, a, table);
         self.zero(FTEMP);
-        store(self, FTEMP, TABLE + 16);
+        store(self, FTEMP, table + 16);
         // From 128 on it is 16, where the 0 is.
         self.copy(d, b);
         for (n, byte) in [(0xDB, 0x8F), (0xDA, 16)] {
             let m = self.a.mask(u64::from_le_bytes([byte; 8]));
             sse(&mut self.a, 0x66, false, n, d, m); // pand, pminub
         }
-        store(self, d, TABLE + 32);
+        store(self, d, table + 32);
         let top = self.a.label();
         super::mov_r_imm(&mut self.a, RDX, -16, true);
         self.a.bind(top);
         let next = |disp: i32| Rm::M { base: Some(RSP), index: Some((RDX, 0)), disp };
-        enc(&mut self.a, false, false, &[0x0F, 0xB6], RAX, next(TABLE + 48)); // movzx eax, byte
-        enc(&mut self.a, false, false, &[0x0F, 0xB6], RAX, Rm::M { base: Some(RSP), index: Some((RAX, 0)), disp: TABLE });
-        enc(&mut self.a, false, true, &[0x88], RAX, next(RESULT + 16));
+        enc(&mut self.a, false, false, &[0x0F, 0xB6], RAX, next(table + 48)); // movzx eax, byte
+        enc(&mut self.a, false, false, &[0x0F, 0xB6], RAX, Rm::M { base: Some(RSP), index: Some((RAX, 0)), disp: table });
+        enc(&mut self.a, false, true, &[0x88], RAX, next(result + 16));
         super::alu_imm(&mut self.a, 0, Rm::R(RDX), 1);
         self.a.jcc(super::CC_NE, top);
-        sse(&mut self.a, 0, false, 0x10, d, at(RESULT));
+        sse(&mut self.a, 0, false, 0x10, d, at(result));
+        if lowered > 0 {
+            enc(&mut self.a, true, false, &[LEA], RSP, at(lowered));
+        }
         self.flags = None;
     }
 }

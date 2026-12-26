@@ -483,7 +483,7 @@ fn let_ref() {
         })),
         _ => None,
     });
-    mutant("", tgt, f, "E2625", Kernel::Rejects);
+    mutant("", tgt, f, "E2625", Kernel::Recomputes);
 }
 
 #[test]
@@ -673,6 +673,7 @@ fn extern_fn_rejected() {
         ret: gl("i64"),
         link: Link::Import { module: "m".into(), name: "h".into() },
         span: Span::NONE,
+        lends: None,
     });
     direct("", d, "E2626", Kernel::Rejects);
 }
@@ -682,6 +683,68 @@ fn ref_on_non_linear_parameter() {
     let mut f = fn_decl(&func("f", vec![p("a", x("i64"))], x("i64"), x("a")));
     f.params[0].mult = Mult::Ref;
     direct("", Decl::Fn(f), "E2625", Kernel::Rejects);
+}
+
+/// What a function lends is a claim that callers rely on.
+#[test]
+fn what_a_function_lends() {
+    let lends = |of: Option<Vec<u32>>| {
+        move |d: &Decl| {
+            let mut f = fn_decl(d);
+            f.lends = of.clone();
+            Decl::Fn(f)
+        }
+    };
+    let two = "fn f(ref a: Str, ref b: Str, n: i64) -> ref(b) Str { b }";
+    // It gives a part of `b`, and says that it is one of `a`.
+    mutant("", two, lends(Some(vec![0])), "E2560", Kernel::Rejects);
+    // It says that it is a new value.
+    mutant("", two, lends(None), "E4103", Kernel::Rejects);
+    // Of nothing, of what is copied, of what is not there.
+    for of in [vec![], vec![2], vec![1, 2], vec![3]] {
+        mutant("", two, lends(Some(of)), "E2625", Kernel::Rejects);
+    }
+    // More than it needs is allowed; its callers know less.
+    let mut s = setup("", two);
+    let more = lends(Some(vec![0, 1]))(&s.target[0]);
+    s.rc.add(&more).unwrap_or_else(|e| panic!("{e:?}"));
+    // Nobody frees what is new, and what is copied is no part of anything.
+    mutant("", "fn f(ref a: Str) -> Str { Str.clone(a) }", lends(Some(vec![0])), "E4104", Kernel::Rejects);
+    mutant("", "fn f(ref a: Str) -> i64 { Str.len(a) }", lends(Some(vec![0])), "E2625", Kernel::Rejects);
+    mutant("", "export fn f(ref a: Str) -> i64 { Str.len(a) }", lends(Some(vec![0])), "E2625", Kernel::Rejects);
+}
+
+/// The host and C know nothing of borrowing: no view goes to them or comes from them. The parser says so (`E2550`); each
+/// checker says it, too.
+#[test]
+fn no_view_at_the_border() {
+    use vow_core::foreign::{CArg, CType, Foreign};
+    let part = "fn f(ref a: Str) -> ref Str { a }";
+    let exported = |d: &Decl| Decl::Fn(FnDecl { export: true, ..fn_decl(d) });
+    mutant("", part, exported, "E2625", Kernel::Rejects);
+    mutant("", "proc f(ref a: Str) -> ref Str { a }", exported, "E2625", Kernel::Rejects);
+    let text = CArg::Text;
+    let c = Foreign { library: "c".into(), symbol: "f".into(), args: vec![text], ret: Some(CType::Text { maybe: false }) };
+    let from = |link: &Link, lends: Option<Vec<u32>>| {
+        let params = fn_decl(&func("f", vec![p("a", x("Str"))], x("Str"), x("a"))).params;
+        let params = params.into_iter().map(|p| vow_core::Param { mult: Mult::Ref, ..p }).collect();
+        let (kind, name, ret) = (FnKind::Proc, "g".into(), gl("Str"));
+        Decl::Extern(ExternDecl { kind, name, params, ret, link: link.clone(), span: Span::NONE, lends })
+    };
+    for link in [Link::Import { module: "m".into(), name: "g".into() }, Link::C(std::rc::Rc::new(c))] {
+        direct("", from(&link, Some(vec![0])), "E2625", Kernel::Rejects);
+        // Without the arrow the caller owns what it gets.
+        let mut s = setup("", "");
+        let made = s.env.check_decl(&from(&link, None)).unwrap_or_else(|e| panic!("{e:?}"));
+        s.rc.add(&made).unwrap_or_else(|e| panic!("{e:?}"));
+    }
+    // A proc that somebody else calls, such as C: its type does not say that the result is lent, so it may not be.
+    let taken = "proc copy(ref s: Str) -> Str { Str.clone(s) } proc part(ref s: Str) -> ref Str { s } \
+                 proc take(f: proc(ref s: Str) -> Str) -> Unit { Unit.unit }";
+    let other = |t: &TermRef| is_global(t, "copy").then(|| gl("part"));
+    mutant(taken, "proc go() -> Unit { take(copy) }", body_edit(other), "E2650", Kernel::Rejects);
+    let itself = |t: &TermRef| matches!(&**t, Term::App { fun, .. } if is_global(fun, "Str.clone")).then(|| var(0));
+    mutant(taken, "proc go() -> Unit { take(proc(ref s: Str) => Str.clone(s)) }", body_edit(itself), "E4103", Kernel::Rejects);
 }
 
 #[test]
@@ -863,7 +926,13 @@ fn decreases_wrapping_square() {
 fn decreases_on_a_proc() {
     let mut f = fn_decl(&kc::proc_("p", vec![p("n", x("i64"))], x("i64"), x("n")));
     f.decreases = Some(var(0));
-    direct("", Decl::Fn(f), "E2632", Kernel::Rejects);
+    let mut s = setup("", "");
+    s.rc.add(&Decl::Fn(f)).expect("it is `ends by n`");
+    // It has no equation.
+    let mut f = fn_decl(&kc::proc_("q", vec![p("n", x("i64"))], x("i64"), x("n")));
+    f.body = gl("p.unfold");
+    let said = s.rc.add(&Decl::Fn(f)).expect_err("a name that is not there");
+    assert!(said.iter().any(|d| d.code == "E2604"), "{said:?}");
 }
 
 #[test]

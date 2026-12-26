@@ -151,7 +151,9 @@ fn reflexive(name: &str, a: u64, b: u64) -> Decl {
         constant: false,
         member: None,
         decreases: None,
+        ends: vow_core::Ends::Unsaid,
         span: Span::NONE,
+        lends: None,
     })
 }
 
@@ -195,7 +197,9 @@ fn a_literal_needs_the_builtin_type() {
         constant: false,
         member: None,
         decreases: None,
+        ends: vow_core::Ends::Unsaid,
         span: Span::NONE,
+        lends: None,
     });
     let constant = |params: Vec<Param>, sort: Sort| Decl::TypeConst(TypeConstDecl { name: "f64".into(), params, sort, span: Span::NONE });
     let param = Param { mult: Mult::Ghost, name: "a".into(), ty: mk(Term::Type { level: 0, span: Span::NONE }), span: Span::NONE };

@@ -1,0 +1,1277 @@
+// The trees of a SQLite file: rows by their numbers, and entries of an index in order. Part of std/sqlite.vow.
+//
+// A tree of rows has the rows in its leaves; the pages above say which numbers are where. In a tree of an index every page
+// has entries. The root keeps its page number for as long as the tree lives.
+
+import "std/sqlite/pager.vow";
+
+// A database that is open. Several cursors look at it at the same time; each has copies of the pages it is at.
+fn sqlite.Db() -> Own { shared.Cell(sqlite.Pager) }
+
+// ----- Pages through the cell -----
+
+// A copy of page `n`, "" after an error.
+proc sqlite.page(ref db: sqlite.Db(), n: i64) -> Str {
+  shared.use(db, n, proc(p, n) => {
+    let p = sqlite.need(p, n);
+    let s = match intmap.find(p.pages, n) {
+      absent => "",
+      at(i) => if sqlite.ok(p) { Str.clone(p.pages.values[i]) } else { "" },
+    };
+    shared.Did.did(p, s)
+  })
+}
+
+// A copy of page `n`, which belongs to a tree, for somebody who has been at `steps` pages of it; "" after an error. A walk through a
+// tree comes to no page twice. (It may turn around once, and pages can be added while it goes on.)
+proc sqlite.tree_page(ref db: sqlite.Db(), n: i64, steps: i64) -> Str {
+  shared.use(db, n, proc(p, n) => {
+    let p = sqlite.need_tree(p, n);
+    let p = if 2 * p.m.count + 80 < steps {
+      sqlite.fail(p, sql.Kind.damaged, "a tree leads to itself")
+    } else {
+      p
+    };
+    let s = match intmap.find(p.pages, n) {
+      absent => "",
+      at(i) => if sqlite.ok(p) { Str.clone(p.pages.values[i]) } else { "" },
+    };
+    shared.Did.did(p, s)
+  })
+}
+
+proc sqlite.put(ref db: sqlite.Db(), n: i64, s: Str) {
+  shared.use(db, s, proc(p, s) => shared.Did.did(sqlite.store(p, n, s), Unit.unit))
+}
+
+// A new page, 0 after an error.
+proc sqlite.alloc(ref db: sqlite.Db()) -> i64 {
+  shared.use(db, Unit.unit, proc(p, u) => {
+    let new(p, n) = sqlite.new_page(p);
+    let n = if sqlite.ok(p) { n } else { 0 };
+    shared.Did.did(p, n)
+  })
+}
+
+proc sqlite.free(ref db: sqlite.Db(), n: i64) {
+  shared.use(db, n, proc(p, n) => shared.Did.did(sqlite.free_page(p, n), Unit.unit))
+}
+
+proc sqlite.set_fault(ref db: sqlite.Db(), kind: sql.Kind, why: Str) {
+  shared.use(db, why, proc(p, why) => shared.Did.did(sqlite.fail(p, kind, why), Unit.unit))
+}
+
+proc sqlite.damaged(ref db: sqlite.Db(), n: i64) {
+  sqlite.set_fault(db, sql.Kind.damaged, $"page {n} is not what it should be")
+}
+
+proc sqlite.fine(ref db: sqlite.Db()) -> Bool {
+  shared.read(db, Unit.unit, proc(ref p, u) => sqlite.ok(p))
+}
+
+proc sqlite.usable(ref db: sqlite.Db()) -> i64 {
+  shared.read(db, Unit.unit, proc(ref p, u) => p.m.usable)
+}
+
+fn sqlite.bad_record() -> Str { "a row or an entry of an index is not what it should be" }
+
+// `sqlite.head`; the database is damaged when `s` is no record.
+proc sqlite.head_of(ref db: sqlite.Db(), v: vec.Vec(i64), ref s: Str) -> vec.Vec(i64) {
+  let v = sqlite.head(v, s);
+  if sqlite.is_broken(v) { sqlite.set_fault(db, sql.Kind.damaged, sqlite.bad_record()) }
+  v
+}
+
+proc sqlite.values_of(ref db: sqlite.Db(), ref s: Str) -> vec.Vec(sql.Value) {
+  if !sqlite.is_record(s) { sqlite.set_fault(db, sql.Kind.damaged, sqlite.bad_record()) }
+  sqlite.values(s)
+}
+
+// ----- What a cell has -----
+
+// How many pages the file has.
+proc sqlite.page_count(ref db: sqlite.Db()) -> i64 {
+  shared.read(db, Unit.unit, proc(ref p, u) => p.m.count)
+}
+
+// Appends the part of a payload that is in pages of its own, from page `n` on. In a damaged file the size can be anything, and a
+// page can lead back to an earlier one: `mark` is one of the pages before, the last with a number of steps that is a power of two.
+proc sqlite.read_chain(ref db: sqlite.Db(), s: Str, n: i64, size: i64, usable: i64) -> Str {
+  if (usable - 4) * sqlite.page_count(db) < size - Str.len(s) {
+    sqlite.damaged(db, n);
+    s
+  } else {
+    loop (s: Str = s, n: i64 = n, mark: i64 = 0, steps: i64 = 1, turn: i64 = 1) -> Str {
+      let left = size - Str.len(s);
+      if left <= 0 {
+        break(s)
+      } else if n == 0 || n == mark {
+        sqlite.damaged(db, n);
+        break(s)
+      } else {
+        let page = sqlite.page(db, n);
+        let next = sqlite.u32(page, 0);
+        let before = Str.len(s);
+        let s = text.append_range(s, page, 4, 4 + std.min(left, usable - 4));
+        Str.drop(page);
+        if before == Str.len(s) {
+          break(s)
+        } else if steps == turn {
+          continue(s, next, n, 1, 2 * turn)
+        } else {
+          continue(s, next, mark, steps + 1, turn)
+        }
+      }
+    }
+  }
+}
+
+// The whole payload of a cell.
+proc sqlite.payload(ref db: sqlite.Db(), ref page: Str, usable: i64, c: sqlite.Cell) -> Str {
+  let s = text.slice(page, c.at, c.at + c.local);
+  if c.local == c.size { s } else { sqlite.read_chain(db, s, c.next, c.size, usable) }
+}
+
+// ----- Cursors -----
+
+// A place in a tree: copies of the pages from the root down, and in each the number of the cell or, in all but the last one, of
+// the part below that was taken. The last page is above the leaves when the place is an entry there. No pages: past the end. `n`: how
+// many pages it has been at.
+type sqlite.Cursor : Own { cursor(pages: vec.Vec(Str), at: vec.Vec(i64), usable: i64, n: i64) }
+
+proc sqlite.drop_cursor(c: sqlite.Cursor) {
+  let cursor(pages, at, usable, n) = c;
+  vec.free_all(pages, Str.drop);
+  vec.drop(at)
+}
+
+fn sqlite.top_of(ref page: Str) -> i64 {
+  // Only page 1 begins with the name of the format.
+  if sqlite.u8(page, 0) == 'S' { 100 } else { 0 }
+}
+
+fn sqlite.is_past(ref c: sqlite.Cursor) -> Bool { vec.len(c.pages) == 0 }
+
+fn sqlite.pop_page(c: sqlite.Cursor) -> sqlite.Cursor {
+  let cursor(pages, at, usable, n) = c;
+  let depth = std.max(vec.len(pages) - 1, 0);
+  sqlite.Cursor.cursor(
+    vec.truncate(pages, depth, Str.drop), vec.truncate(at, depth, sqlite.none), usable, n
+  )
+}
+
+fn sqlite.last_at(ref c: sqlite.Cursor) -> i64 {
+  let i = vec.len(c.at) - 1;
+  if 0 <= i { c.at[i] } else { 0 }
+}
+
+fn sqlite.move_to(c: sqlite.Cursor, i: i64) -> sqlite.Cursor {
+  let cursor(pages, at, usable, n) = c;
+  let last = vec.len(at) - 1;
+  sqlite.Cursor.cursor(pages, if 0 <= last { vec.set(at, last, i) } else { at }, usable, n)
+}
+
+// How many cells the last page has.
+fn sqlite.count(ref c: sqlite.Cursor) -> i64 {
+  let i = vec.len(c.pages) - 1;
+  if 0 <= i { sqlite.cells(c.pages[i], sqlite.top_of(c.pages[i])) } else { 0 }
+}
+
+fn sqlite.kind(ref c: sqlite.Cursor) -> i64 {
+  let i = vec.len(c.pages) - 1;
+  if 0 <= i { sqlite.u8(c.pages[i], sqlite.top_of(c.pages[i])) } else { 0 }
+}
+
+// The page below number `i` of a page that is no leaf.
+fn sqlite.below(ref page: Str, i: i64) -> i64 {
+  let top = sqlite.top_of(page);
+  if i < sqlite.cells(page, top) {
+    sqlite.u32(page, sqlite.cell_at(page, top, i))
+  } else {
+    sqlite.u32(page, top + 8)
+  }
+}
+
+// The part below the last page that its `at` says.
+fn sqlite.child(ref c: sqlite.Cursor) -> i64 {
+  let i = vec.len(c.pages) - 1;
+  if 0 <= i { sqlite.below(c.pages[i], sqlite.last_at(c)) } else { 0 }
+}
+
+type sqlite.Down : Own { down(c: sqlite.Cursor, good: Bool) }
+
+// Adds page `n`. A tree has at most 40 levels: more is a page that leads to itself.
+proc sqlite.enter(ref db: sqlite.Db(), c: sqlite.Cursor, n: i64) -> sqlite.Down {
+  let page = sqlite.tree_page(db, n, c.n);
+  let kind = sqlite.u8(page, sqlite.top_of(page));
+  // The pages of one tree have all rows or all entries.
+  let same = sqlite.is_past(c) || sqlite.is_table(kind) == sqlite.is_table(sqlite.kind(c));
+  if sqlite.is_tree(kind) && same && vec.len(c.pages) < 40 {
+    let cursor(pages, at, usable, steps) = c;
+    let c = sqlite.Cursor.cursor(vec.push(pages, page), vec.push(at, 0), usable, steps + 1);
+    sqlite.Down.down(c, true)
+  } else {
+    Str.drop(page);
+    sqlite.damaged(db, n);
+    let cursor(pages, at, usable, n) = c;
+    vec.free_all(pages, Str.drop);
+    vec.drop(at);
+    sqlite.Down.down(sqlite.Cursor.cursor(vec.new(), vec.new(), usable, n), false)
+  }
+}
+
+fn sqlite.at_leaf(ref c: sqlite.Cursor) -> Bool { sqlite.is_leaf(sqlite.kind(c)) }
+
+// Goes down from page `n` to its first leaf, or to its last one.
+proc sqlite.descend(ref db: sqlite.Db(), c: sqlite.Cursor, n: i64, last: Bool) -> sqlite.Cursor {
+  loop (c: sqlite.Cursor = c, n: i64 = n) -> sqlite.Cursor {
+    let down(c, good) = sqlite.enter(db, c, n);
+    if good {
+      let k = sqlite.count(c);
+      let leaf = sqlite.at_leaf(c);
+      let c = if last { sqlite.move_to(c, if leaf { k - 1 } else { k }) } else { c };
+      if leaf {
+        break(c)
+      } else {
+        let n = sqlite.child(c);
+        continue(c, n)
+      }
+    } else {
+      break(c)
+    }
+  }
+}
+
+// From past the last cell of a leaf to the next entry.
+proc sqlite.climb(ref db: sqlite.Db(), c: sqlite.Cursor) -> sqlite.Cursor {
+  loop (c: sqlite.Cursor = c) -> sqlite.Cursor {
+    let c = sqlite.pop_page(c);
+    if sqlite.is_past(c) {
+      break(c)
+    } else {
+      let i = sqlite.last_at(c);
+      if i < sqlite.count(c) {
+        if sqlite.is_table(sqlite.kind(c)) {
+          let c = sqlite.move_to(c, i + 1);
+          let n = sqlite.child(c);
+          let c = sqlite.descend(db, c, n, false);
+          // A leaf without cells is passed over.
+          if sqlite.is_past(c) || 0 < sqlite.count(c) { break(c) } else { continue(c) }
+        } else {
+          break(c)
+        }
+      } else {
+        continue(c)
+      }
+    }
+  }
+}
+
+// If the cursor is behind the last cell of a leaf, goes on to the next entry.
+proc sqlite.settled(ref db: sqlite.Db(), c: sqlite.Cursor) -> sqlite.Cursor {
+  if sqlite.is_past(c) || sqlite.last_at(c) < sqlite.count(c) { c } else { sqlite.climb(db, c) }
+}
+
+proc sqlite.next(ref db: sqlite.Db(), c: sqlite.Cursor) -> sqlite.Cursor {
+  let i = sqlite.last_at(c) + 1;
+  if sqlite.at_leaf(c) {
+    if i < sqlite.count(c) { sqlite.move_to(c, i) } else { sqlite.climb(db, c) }
+  } else if sqlite.is_past(c) {
+    c
+  } else {
+    // An entry above the leaves: what follows is below, on its right.
+    let c = sqlite.move_to(c, i);
+    let n = sqlite.child(c);
+    sqlite.settled(db, sqlite.descend(db, c, n, false))
+  }
+}
+
+// From before the first cell of a leaf to the entry before it.
+proc sqlite.climb_back(ref db: sqlite.Db(), c: sqlite.Cursor) -> sqlite.Cursor {
+  loop (c: sqlite.Cursor = c) -> sqlite.Cursor {
+    let c = sqlite.pop_page(c);
+    let i = sqlite.last_at(c);
+    if sqlite.is_past(c) {
+      break(c)
+    } else if 0 < i {
+      let c = sqlite.move_to(c, i - 1);
+      if sqlite.is_table(sqlite.kind(c)) {
+        let n = sqlite.child(c);
+        let c = sqlite.descend(db, c, n, true);
+        if sqlite.is_past(c) || 0 <= sqlite.last_at(c) { break(c) } else { continue(c) }
+      } else {
+        break(c)
+      }
+    } else {
+      continue(c)
+    }
+  }
+}
+
+proc sqlite.previous(ref db: sqlite.Db(), c: sqlite.Cursor) -> sqlite.Cursor {
+  let i = sqlite.last_at(c);
+  if sqlite.is_past(c) {
+    c
+  } else if sqlite.at_leaf(c) {
+    if 0 < i { sqlite.move_to(c, i - 1) } else { sqlite.climb_back(db, c) }
+  } else {
+    // An entry above the leaves: what is before it is below, on its left.
+    let n = sqlite.child(c);
+    let c = sqlite.descend(db, c, n, true);
+    if sqlite.is_past(c) || 0 <= sqlite.last_at(c) { c } else { sqlite.climb_back(db, c) }
+  }
+}
+
+proc sqlite.new_cursor(ref db: sqlite.Db()) -> sqlite.Cursor {
+  sqlite.Cursor.cursor(vec.new(), vec.new(), sqlite.usable(db), 0)
+}
+
+proc sqlite.first(ref db: sqlite.Db(), root: i64) -> sqlite.Cursor {
+  sqlite.settled(db, sqlite.descend(db, sqlite.new_cursor(db), root, false))
+}
+
+proc sqlite.last(ref db: sqlite.Db(), root: i64) -> sqlite.Cursor {
+  let c = sqlite.descend(db, sqlite.new_cursor(db), root, true);
+  if sqlite.is_past(c) || 0 <= sqlite.last_at(c) { c } else { sqlite.climb_back(db, c) }
+}
+
+// ----- What is at a cursor -----
+
+fn sqlite.cell_here(ref c: sqlite.Cursor) -> sqlite.Cell {
+  let i = vec.len(c.pages) - 1;
+  if 0 <= i {
+    let top = sqlite.top_of(c.pages[i]);
+    let at = sqlite.cell_at(c.pages[i], top, sqlite.last_at(c));
+    sqlite.cell(c.pages[i], c.usable, sqlite.u8(c.pages[i], top), at)
+  } else {
+    sqlite.Cell.cell(0, 0, 0, 0, 0, 0, 0)
+  }
+}
+
+// The number of the row.
+fn sqlite.row_here(ref c: sqlite.Cursor) -> i64 { sqlite.cell_here(c).key }
+
+// Puts the record into `s`, whose memory it uses.
+proc sqlite.record_here(ref db: sqlite.Db(), ref c: sqlite.Cursor, s: Str) -> Str {
+  let i = vec.len(c.pages) - 1;
+  let s = text.clear(s);
+  if 0 <= i {
+    let cell = sqlite.cell_here(c);
+    let s = text.append_range(s, c.pages[i], cell.at, cell.at + cell.local);
+    if cell.local == cell.size {
+      s
+    } else {
+      sqlite.read_chain(db, s, cell.next, cell.size, c.usable)
+    }
+  } else {
+    s
+  }
+}
+
+// ----- Searching -----
+
+// The number of the row in the cell at `at`.
+fn sqlite.key_at(ref page: Str, kind: i64, at: i64) -> i64 {
+  if kind == 5 {
+    sqlite.var(page, at + 4).v
+  } else {
+    let var(_, next) = sqlite.var(page, at);
+    sqlite.var(page, next).v
+  }
+}
+
+// The first of the cells `lo..hi` whose row has at least the number `key`, or `hi`.
+fn sqlite.row_place(ref page: Str, top: i64, kind: i64, key: i64, lo: i64, hi: i64) -> i64
+  where 0 <= lo decreases hi - lo {
+  if lo < hi {
+    let mid = lo + i64.shr_u(hi - lo, 1);
+    if sqlite.key_at(page, kind, sqlite.cell_at(page, top, mid)) < key {
+      sqlite.row_place(page, top, kind, key, mid + 1, hi)
+    } else {
+      sqlite.row_place(page, top, kind, key, lo, mid)
+    }
+  } else {
+    lo
+  }
+}
+
+fn sqlite.row_in(ref page: Str, key: i64) -> i64 {
+  let top = sqlite.top_of(page);
+  let n = sqlite.cells(page, top);
+  let kind = sqlite.u8(page, top);
+  // New rows mostly come last.
+  if 0 < n && sqlite.key_at(page, kind, sqlite.cell_at(page, top, n - 1)) < key {
+    n
+  } else {
+    sqlite.row_place(page, top, kind, key, 0, n)
+  }
+}
+
+// How `key` compares with the entry of an index in cell `i` of a page.
+proc sqlite.compare_cell(
+  ref db: sqlite.Db(), ref page: Str, usable: i64, i: i64, ref key: vec.Vec(sql.Value),
+  ref by: vec.Vec(sqlite.Order)
+) -> i64 {
+  let top = sqlite.top_of(page);
+  let c = sqlite.cell(page, usable, sqlite.u8(page, top), sqlite.cell_at(page, top, i));
+  if c.local == c.size {
+    sqlite.compare_record(key, by, page, c.at)
+  } else {
+    let s = sqlite.payload(db, page, usable, c);
+    let r = sqlite.compare_record(key, by, s, 0);
+    Str.drop(s);
+    r
+  }
+}
+
+// The first cell of the page whose entry is not before `key`; with `after` not equal to it either.
+proc sqlite.entry_in(
+  ref db: sqlite.Db(), ref page: Str, usable: i64, ref key: vec.Vec(sql.Value),
+  ref by: vec.Vec(sqlite.Order), after: Bool
+) -> i64 {
+  loop (lo: i64 = 0, hi: i64 = sqlite.cells(page, sqlite.top_of(page))) -> i64 {
+    if lo < hi {
+      let mid = lo + i64.shr_u(hi - lo, 1);
+      let c = sqlite.compare_cell(db, page, usable, mid, key, by);
+      if 0 < c || after && c == 0 { continue(mid + 1, hi) } else { continue(lo, mid) }
+    } else {
+      break(lo)
+    }
+  }
+}
+
+// At the first row with at least the number `key`; the cursor may be behind the last cell of a leaf.
+proc sqlite.path_to_row(ref db: sqlite.Db(), root: i64, key: i64) -> sqlite.Cursor {
+  loop (c: sqlite.Cursor = sqlite.new_cursor(db), n: i64 = root) -> sqlite.Cursor {
+    let down(c, good) = sqlite.enter(db, c, n);
+    if good {
+      let last = vec.len(c.pages) - 1;
+      let i = if 0 <= last { sqlite.row_in(c.pages[last], key) } else { 0 };
+      let c = sqlite.move_to(c, i);
+      if sqlite.at_leaf(c) {
+        break(c)
+      } else {
+        let n = sqlite.child(c);
+        continue(c, n)
+      }
+    } else {
+      break(c)
+    }
+  }
+}
+
+proc sqlite.seek_row(ref db: sqlite.Db(), root: i64, key: i64) -> sqlite.Cursor {
+  sqlite.settled(db, sqlite.path_to_row(db, root, key))
+}
+
+proc sqlite.path_to_entry(
+  ref db: sqlite.Db(), root: i64, ref key: vec.Vec(sql.Value), ref by: vec.Vec(sqlite.Order),
+  after: Bool
+) -> sqlite.Cursor {
+  loop (c: sqlite.Cursor = sqlite.new_cursor(db), n: i64 = root) -> sqlite.Cursor {
+    let down(c, good) = sqlite.enter(db, c, n);
+    if good {
+      let last = vec.len(c.pages) - 1;
+      let i = if 0 <= last {
+        sqlite.entry_in(db, c.pages[last], c.usable, key, by, after)
+      } else {
+        0
+      };
+      let c = sqlite.move_to(c, i);
+      if sqlite.at_leaf(c) {
+        break(c)
+      } else {
+        let n = sqlite.child(c);
+        continue(c, n)
+      }
+    } else {
+      break(c)
+    }
+  }
+}
+
+// At the first entry that is not before `key`, or with `after` behind all that begin with it.
+proc sqlite.seek_entry(
+  ref db: sqlite.Db(), root: i64, ref key: vec.Vec(sql.Value), ref by: vec.Vec(sqlite.Order),
+  after: Bool
+) -> sqlite.Cursor {
+  sqlite.settled(db, sqlite.path_to_entry(db, root, key, by, after))
+}
+
+// The entry before the cursor, which may be past the end.
+proc sqlite.before(ref db: sqlite.Db(), root: i64, c: sqlite.Cursor) -> sqlite.Cursor {
+  if sqlite.is_past(c) {
+    sqlite.drop_cursor(c);
+    sqlite.last(db, root)
+  } else {
+    sqlite.previous(db, c)
+  }
+}
+
+// What a search for one row finds: the part of its record in the tree, how long all of it is, and the page with the rest. `size` is
+// -1 when there is no such row.
+type sqlite.Hit : Own { hit(s: Str, size: i64, next: i64) }
+
+type sqlite.Step { child(n: i64), row(i: i64), missing, wrong }
+
+fn sqlite.step(ref page: Str, key: i64) -> sqlite.Step {
+  let top = sqlite.top_of(page);
+  let kind = sqlite.u8(page, top);
+  let i = sqlite.row_in(page, key);
+  if kind == 5 {
+    sqlite.Step.child(sqlite.below(page, i))
+  } else if kind == 13 {
+    if i < sqlite.cells(page, top)
+      && sqlite.key_at(page, kind, sqlite.cell_at(page, top, i)) == key {
+      sqlite.Step.row(i)
+    } else {
+      sqlite.Step.missing
+    }
+  } else {
+    sqlite.Step.wrong
+  }
+}
+
+// The record of one row in `s`, or "" when there is no such row, without a copy of the pages above it.
+proc sqlite.find_row(ref db: sqlite.Db(), root: i64, key: i64, s: Str) -> sqlite.Hit {
+  let hit(s, size, next) = shared.use(db, s, proc(p, s) => {
+    let s = text.clear(s);
+    loop (p: sqlite.Pager = p, n: i64 = root, depth: i64 = 0) -> shared.Did(
+      sqlite.Pager, sqlite.Hit
+    ) {
+      let p = sqlite.need_tree(p, n);
+      let step = intmap.look(p.pages, n, sqlite.Step.wrong, fn(ref page) => sqlite.step(page, key));
+      match step {
+        child(n) => if depth < 40 && sqlite.ok(p) {
+          continue(p, n, depth + 1)
+        } else {
+          break(
+            shared.Did.did(
+              sqlite.fail(p, sql.Kind.damaged, "a tree leads to itself"), sqlite.Hit.hit(s, -1, 0)
+            )
+          )
+        },
+        missing => break(shared.Did.did(p, sqlite.Hit.hit(s, -1, 0))),
+        wrong => break(
+          shared.Did.did(
+            sqlite.fail(p, sql.Kind.damaged, $"page {n} is not what it should be"),
+            sqlite.Hit.hit(s, -1, 0)
+          )
+        ),
+        row(i) => {
+          let hit = match intmap.find(p.pages, n) {
+            absent => sqlite.Hit.hit(s, -1, 0),
+            at(k) => {
+              let top = sqlite.top_of(p.pages.values[k]);
+              let at = sqlite.cell_at(p.pages.values[k], top, i);
+              let c = sqlite.cell(p.pages.values[k], p.m.usable, 13, at);
+              let s = text.append_range(s, p.pages.values[k], c.at, c.at + c.local);
+              sqlite.Hit.hit(s, c.size, c.next)
+            },
+          };
+          break(shared.Did.did(p, hit))
+        },
+      }
+    }
+  });
+  if Str.len(s) < size {
+    sqlite.Hit.hit(sqlite.read_chain(db, s, next, size, sqlite.usable(db)), size, 0)
+  } else {
+    sqlite.Hit.hit(s, size, next)
+  }
+}
+
+// ----- Pages as lists of cells -----
+
+// A page that is being changed: its kind, the cells as they are, and the page below on the right.
+type sqlite.Node : Own { node(kind: i64, cells: vec.Vec(Str), right: i64) }
+
+proc sqlite.drop_node(x: sqlite.Node) {
+  let node(kind, cells, right) = x;
+  vec.free_all(cells, Str.drop)
+}
+
+fn sqlite.is_sound(c: sqlite.Cell, at: i64, first: i64, usable: i64) -> Bool {
+  first <= at && at < c.end && c.end <= usable
+}
+
+proc sqlite.node_of(ref db: sqlite.Db(), n: i64) -> sqlite.Node {
+  let page = sqlite.tree_page(db, n, 0);
+  let usable = sqlite.usable(db);
+  let top = sqlite.top_of(page);
+  let kind = sqlite.u8(page, top);
+  let count = sqlite.cells(page, top);
+  let first = top + sqlite.head_size(kind) + 2 * count;
+  let cells = loop (i: i64 = 0, v: vec.Vec(Str) = vec.new()) -> vec.Vec(Str) {
+    if i < count {
+      let at = sqlite.cell_at(page, top, i);
+      let c = sqlite.cell(page, usable, kind, at);
+      if sqlite.is_sound(c, at, first, usable) {
+        continue(i + 1, vec.push(v, text.slice(page, at, c.end)))
+      } else {
+        sqlite.damaged(db, n);
+        break(v)
+      }
+    } else {
+      break(v)
+    }
+  };
+  let right = if sqlite.is_leaf(kind) { 0 } else { sqlite.u32(page, top + 8) };
+  if !sqlite.is_tree(kind) { sqlite.damaged(db, n) }
+  Str.drop(page);
+  sqlite.Node.node(kind, cells, right)
+}
+
+fn sqlite.room_for(ref s: Str) -> i64 { std.max(4, Str.len(s)) }
+
+fn sqlite.fill(ref v: vec.Vec(Str), i: i64, end: i64, n: i64) -> i64
+  where 0 <= i decreases end - i {
+  if i < end {
+    if i < vec.len(v) { sqlite.fill(v, i + 1, end, n + 2 + sqlite.room_for(v[i])) } else { n }
+  } else {
+    n
+  }
+}
+
+// The page with the cells `from..to`. `head`: what comes before it on page 1.
+proc sqlite.build(
+  ref head: Str, kind: i64, ref cells: vec.Vec(Str), from: i64, to: i64, right: i64, size: i64,
+  usable: i64
+) -> Str {
+  let count = to - from;
+  let bytes = (if 0 <= from { sqlite.fill(cells, from, to, 0) } else { 0 }) - 2 * count;
+  let start = usable - bytes;
+  let s = Str.concat(text.with_capacity(size), head);
+  let s = sqlite.push_u16(sqlite.push_u16(text.push_byte(s, kind), 0), count);
+  let s = text.push_byte(sqlite.push_u16(s, start), 0);
+  let s = if sqlite.is_leaf(kind) { s } else { sqlite.push_u32(s, right) };
+  let s = loop (s: Str = s, i: i64 = from, at: i64 = start) -> Str {
+    if i < to && i in 0..vec.len(cells) {
+      continue(sqlite.push_u16(s, at), i + 1, at + sqlite.room_for(cells[i]))
+    } else {
+      break(s)
+    }
+  };
+  let s = disk.sized(s, start);
+  let s = loop (s: Str = s, i: i64 = from) -> Str {
+    if i < to && i in 0..vec.len(cells) {
+      let s = Str.concat(s, cells[i]);
+      let short = 4 - Str.len(cells[i]);
+      let s = if 0 < short {
+        let k = Str.len(s) + short;
+        disk.sized(s, k)
+      } else {
+        s
+      };
+      continue(s, i + 1)
+    } else {
+      break(s)
+    }
+  };
+  disk.sized(s, size)
+}
+
+// ----- Pages that got too full or too empty -----
+
+// Where a list of cells is divided: for each page the first cell and the one after its last. Between two pages of a tree
+// of an index one cell is left out: it goes to the page above. The first page gets `goal` bytes, the others all that fits.
+proc sqlite.divide(ref cells: vec.Vec(Str), kind: i64, room: i64, goal: i64) -> vec.Vec(i64) {
+  let n = vec.len(cells);
+  let moves = kind != 13;
+  loop (
+    v: vec.Vec(i64) = vec.push(vec.new(i64), 0), from: i64 = 0, i: i64 = 0, full: i64 = 0
+  ) -> vec.Vec(i64) where 0 <= i {
+    if i < n && i < vec.len(cells) {
+      let need = 2 + sqlite.room_for(cells[i]);
+      if from < i && (room < full + need || from == 0 && goal <= full) && (!moves || from + 1 < i) {
+        if moves {
+          // Cell `i - 1` goes up.
+          continue(vec.push(vec.push(v, i - 1), i), i, i, 0)
+        } else {
+          continue(vec.push(vec.push(v, i), i), i, i, 0)
+        }
+      } else {
+        continue(v, from, i + 1, full + need)
+      }
+    } else {
+      break(vec.push(v, n))
+    }
+  }
+}
+
+// A cell for the page above: everything up to `cell` is on page `child`.
+fn sqlite.divider(ref cell: Str, kind: i64, child: i64) -> Str {
+  let s = sqlite.push_u32("", child);
+  if kind == 13 {
+    let var(_, next) = sqlite.var(cell, 0);
+    sqlite.push_var(s, sqlite.var(cell, next).v)
+  } else if kind == 10 {
+    Str.concat(s, cell)
+  } else {
+    text.append_range(s, cell, 4, Str.len(cell))
+  }
+}
+
+fn sqlite.path_at(ref path: vec.Vec(i64), i: i64) -> i64 {
+  if i in 0..vec.len(path) { path[i] } else { 0 }
+}
+
+type sqlite.Halves : Own { two(head: vec.Vec(Str), tail: vec.Vec(Str)) }
+
+// `v` and then what `w` has, the last one first.
+proc sqlite.turned_onto(v: vec.Vec(Str), w: vec.Vec(Str)) -> vec.Vec(Str) {
+  loop (v: vec.Vec(Str) = v, w: vec.Vec(Str) = w) -> vec.Vec(Str) {
+    if 0 < vec.len(w) {
+      let removed(w, s) = vec.take_last(w);
+      continue(vec.push(v, s), w)
+    } else {
+      vec.free(w);
+      break(v)
+    }
+  }
+}
+
+// `v` with `new` in the place of the cells `from..to`.
+proc sqlite.replaced(v: vec.Vec(Str), from: i64, to: i64, new: vec.Vec(Str)) -> vec.Vec(Str) {
+  let two(v, tail) = loop (v: vec.Vec(Str) = v, tail: vec.Vec(Str) = vec.new()) -> sqlite.Halves {
+    if to < vec.len(v) && 0 < vec.len(v) {
+      let removed(v, s) = vec.take_last(v);
+      continue(v, vec.push(tail, s))
+    } else {
+      break(sqlite.Halves.two(v, tail))
+    }
+  };
+  let v = vec.truncate(v, std.max(from, 0), Str.drop);
+  sqlite.turned_onto(sqlite.turned_onto(v, sqlite.turned_onto(vec.new(), new)), tail)
+}
+
+// The cells with the page `child` below number `i`.
+fn sqlite.with_child(x: sqlite.Node, i: i64, child: i64) -> sqlite.Node {
+  let node(kind, cells, right) = x;
+  if i in 0..vec.len(cells) {
+    let sized(cells) = vec.update(cells, i, fn(s) => sqlite.with_u32(s, 0, child));
+    sqlite.Node.node(kind, cells, right)
+  } else {
+    sqlite.Node.node(kind, cells, child)
+  }
+}
+
+proc sqlite.write_node(
+  ref db: sqlite.Db(), page: i64, kind: i64, ref cells: vec.Vec(Str), from: i64, to: i64, right: i64
+) {
+  let head = if page == 1 {
+    let p = sqlite.page(db, 1);
+    text.truncate(p, 100)
+  } else {
+    ""
+  };
+  let size = shared.read(db, Unit.unit, proc(ref p, u) => p.m.size);
+  let s = sqlite.build(head, kind, cells, from, to, right, size, sqlite.usable(db));
+  Str.drop(head);
+  sqlite.put(db, page, s)
+}
+
+type sqlite.Spread : Own { spread(dividers: vec.Vec(Str), last: i64) }
+
+// Writes the cells onto the pages `pages`, and new ones, as `parts` divides them. Pages that are not needed are given back.
+proc sqlite.spread(
+  ref db: sqlite.Db(), kind: i64, ref cells: vec.Vec(Str), right: i64, ref parts: vec.Vec(i64),
+  ref pages: vec.Vec(i64)
+) -> sqlite.Spread {
+  let r = loop (k: i64 = 0, dividers: vec.Vec(Str) = vec.new(), last: i64 = 0) -> sqlite.Spread {
+    let from = sqlite.path_at(parts, 2 * k);
+    let to = sqlite.path_at(parts, 2 * k + 1);
+    if 2 * k + 1 < vec.len(parts) {
+      let page = if k < vec.len(pages) { sqlite.path_at(pages, k) } else { sqlite.alloc(db) };
+      if vec.len(parts) <= 2 * k + 2 {
+        sqlite.write_node(db, page, kind, cells, from, to, right);
+        continue(k + 1, dividers, page)
+      } else {
+        let below = if !sqlite.is_leaf(kind) && to in 0..vec.len(cells) {
+          sqlite.u32(cells[to], 0)
+        } else {
+          0
+        };
+        sqlite.write_node(db, page, kind, cells, from, to, below);
+        let i = if kind == 13 { to - 1 } else { to };
+        let d = if i in 0..vec.len(cells) { sqlite.divider(cells[i], kind, page) } else { "" };
+        continue(k + 1, vec.push(dividers, d), page)
+      }
+    } else {
+      break(sqlite.Spread.spread(dividers, last))
+    }
+  };
+  for k in i64.div(vec.len(parts), 2)..vec.len(pages) { sqlite.free(db, sqlite.path_at(pages, k)) }
+  r
+}
+
+fn sqlite.node_child(ref x: sqlite.Node, i: i64) -> i64 {
+  if i in 0..vec.len(x.cells) { sqlite.u32(x.cells[i], 0) } else { x.right }
+}
+
+// The cells of two neighbours, and between them, unless they are leaves with rows, the cell above that divides them.
+proc sqlite.joined(
+  kind: i64, a: vec.Vec(Str), aright: i64, between: Str, b: vec.Vec(Str), right: i64
+) -> sqlite.Node {
+  let a = if kind == 13 {
+    Str.drop(between);
+    a
+  } else if kind == 10 {
+    let s = text.slice(between, 4, Str.len(between));
+    Str.drop(between);
+    vec.push(a, s)
+  } else {
+    vec.push(a, sqlite.with_u32(between, 0, aright))
+  };
+  sqlite.Node.node(kind, sqlite.turned_onto(a, sqlite.turned_onto(vec.new(), b)), right)
+}
+
+// Writes a changed list of cells to the page at `level` of the path, over several pages when it is too long and together
+// with a neighbour when it is short; and then what that changes above. `path`: for each level the page and which part below it was
+// taken. `last`: the cells grew at the end, as when rows come in order; then pages are filled.
+proc sqlite.settle(
+  ref db: sqlite.Db(), ref path: vec.Vec(i64), level: i64, x: sqlite.Node, last: Bool
+) {
+  let node(kind, cells, right) = x;
+  let page = sqlite.path_at(path, 2 * level);
+  let usable = sqlite.usable(db);
+  let n = vec.len(cells);
+  let need = sqlite.head_size(kind) + sqlite.fill(cells, 0, n, 0);
+  let room = if page == 1 { usable - 100 } else { usable };
+  let space = usable - sqlite.head_size(kind);
+  let goal = if last { space } else { i64.div(need, 2) };
+  if !sqlite.fine(db) {
+    vec.free_all(cells, Str.drop)
+  } else if level <= 0 {
+    if need <= room {
+      if n == 0 && !sqlite.is_leaf(kind) && right != 0 {
+        // The root has one page below it: it takes the cells of that, if they fit.
+        let below = sqlite.node_of(db, right);
+        let need = sqlite.head_size(below.kind)
+          + sqlite.fill(below.cells, 0, vec.len(below.cells), 0);
+        if need <= room {
+          sqlite.free(db, right);
+          sqlite.write_node(db, page, below.kind, below.cells, 0, vec.len(below.cells), below.right)
+        } else {
+          sqlite.write_node(db, page, kind, cells, 0, 0, right)
+        }
+        sqlite.drop_node(below);
+        vec.free_all(cells, Str.drop)
+      } else {
+        sqlite.write_node(db, page, kind, cells, 0, n, right);
+        vec.free_all(cells, Str.drop)
+      }
+    } else {
+      // The root stays where it is: all cells go to pages below it.
+      let parts = sqlite.divide(cells, kind, space, goal);
+      let none = vec.new(i64);
+      let spread(dividers, end) = sqlite.spread(db, kind, cells, right, parts, none);
+      vec.drop(none);
+      vec.drop(parts);
+      vec.free_all(cells, Str.drop);
+      let above = if sqlite.is_table(kind) { 5 } else { 2 };
+      sqlite.write_node(db, page, above, dividers, 0, vec.len(dividers), end);
+      vec.free_all(dividers, Str.drop)
+    }
+  } else if room < need {
+    let parts = sqlite.divide(cells, kind, space, goal);
+    let pages = vec.push(vec.new(i64), page);
+    let spread(dividers, end) = sqlite.spread(db, kind, cells, right, parts, pages);
+    vec.drop(pages);
+    vec.drop(parts);
+    vec.free_all(cells, Str.drop);
+    let node(k, above, r) = sqlite.node_of(db, sqlite.path_at(path, 2 * level - 2));
+    let i = sqlite.path_at(path, 2 * level - 1);
+    let more = vec.len(dividers);
+    let last = last && i == vec.len(above);
+    let above = sqlite.with_child(
+      sqlite.Node.node(k, sqlite.replaced(above, i, i, dividers), r), i + more, end
+    );
+    sqlite.settle(db, path, level - 1, above, last)
+  } else if n != 0 && usable < 3 * need {
+    sqlite.write_node(db, page, kind, cells, 0, n, right);
+    vec.free_all(cells, Str.drop)
+  } else {
+    let above = sqlite.node_of(db, sqlite.path_at(path, 2 * level - 2));
+    let i = sqlite.path_at(path, 2 * level - 1);
+    if vec.len(above.cells) == 0 {
+      sqlite.drop_node(above);
+      sqlite.write_node(db, page, kind, cells, 0, n, right);
+      vec.free_all(cells, Str.drop)
+    } else {
+      // Together with the page before it, or the one after it.
+      let j = std.max(i - 1, 0);
+      let other = sqlite.node_child(above, if i == 0 { 1 } else { j });
+      let node(kind2, cells2, right2) = sqlite.node_of(db, other);
+      let between = if j in 0..vec.len(above.cells) { Str.clone(above.cells[j]) } else { "" };
+      let joined = if i == 0 {
+        sqlite.joined(kind, cells, right, between, cells2, right2)
+      } else {
+        sqlite.joined(kind, cells2, right2, between, cells, right)
+      };
+      let node(_, both, right) = joined;
+      let need = sqlite.head_size(kind) + sqlite.fill(both, 0, vec.len(both), 0);
+      if kind != kind2 || other == page || other == 0 {
+        sqlite.damaged(db, page);
+        sqlite.drop_node(above);
+        vec.free_all(both, Str.drop)
+      } else {
+        let goal = if need <= usable { space } else { i64.div(need, 2) };
+        let parts = sqlite.divide(both, kind, space, goal);
+        let pages = vec.new(i64);
+        let pages = if i == 0 {
+          vec.push(vec.push(pages, page), other)
+        } else {
+          vec.push(vec.push(pages, other), page)
+        };
+        let spread(dividers, end) = sqlite.spread(db, kind, both, right, parts, pages);
+        vec.drop(pages);
+        vec.drop(parts);
+        vec.free_all(both, Str.drop);
+        let node(k, cells, r) = above;
+        let more = vec.len(dividers);
+        let above = sqlite.with_child(
+          sqlite.Node.node(k, sqlite.replaced(cells, j, j + 1, dividers), r), j + more, end
+        );
+        sqlite.settle(db, path, level - 1, above, false)
+      }
+    }
+  }
+}
+
+// ----- Inserting and deleting -----
+
+// For each page of the cursor its number and the place in it.
+proc sqlite.path_of(ref c: sqlite.Cursor, root: i64) -> vec.Vec(i64) {
+  loop (i: i64 = 0, n: i64 = root, v: vec.Vec(i64) = vec.new()) -> vec.Vec(i64) where 0 <= i {
+    if i < vec.len(c.pages) && i < vec.len(c.at) {
+      let v = vec.push(vec.push(v, n), c.at[i]);
+      continue(i + 1, sqlite.below(c.pages[i], c.at[i]), v)
+    } else {
+      break(v)
+    }
+  }
+}
+
+// Whether a page has no holes between its cells.
+fn sqlite.is_clean(ref p: Str, top: i64) -> Bool {
+  sqlite.u16(p, top + 1) == 0 && sqlite.u8(p, top + 7) == 0
+}
+
+// The page of a leaf with one more cell, or "" when it does not fit as the page is.
+proc sqlite.with_cell(ref p: Str, i: i64, ref cell: Str) -> Str {
+  let top = sqlite.top_of(p);
+  let count = sqlite.cells(p, top);
+  let start = sqlite.cells_from(p, top);
+  let places = top + 8;
+  let end = places + 2 * count;
+  let room = sqlite.room_for(cell);
+  let gap = start - end - 2 - room;
+  if 0 <= gap && sqlite.is_clean(p, top) && start <= Str.len(p) && i in 0..=count {
+    let s = text.append_range(text.with_capacity(Str.len(p)), p, 0, top + 3);
+    let s = sqlite.push_u16(sqlite.push_u16(s, count + 1), start - room);
+    let s = text.append_range(text.push_byte(s, 0), p, places, places + 2 * i);
+    let s = text.append_range(sqlite.push_u16(s, start - room), p, places + 2 * i, end);
+    let s = text.append_range(s, p, end, end + gap);
+    let s = Str.concat(s, cell);
+    let s = if Str.len(cell) < 4 {
+      let k = start;
+      disk.sized(s, k)
+    } else {
+      s
+    };
+    text.append_range(s, p, start, Str.len(p))
+  } else {
+    ""
+  }
+}
+
+// The page of a leaf without cell `i`, or "" when it has holes or would be too empty.
+proc sqlite.without_cell(ref p: Str, i: i64, usable: i64, few: Bool) -> Str {
+  let top = sqlite.top_of(p);
+  let count = sqlite.cells(p, top);
+  let start = sqlite.cells_from(p, top);
+  let places = top + 8;
+  let end = places + 2 * count;
+  let at = sqlite.cell_at(p, top, i);
+  let room = sqlite.cell_size(p, usable, sqlite.u8(p, top), at);
+  let used = usable - start - room + 2 * (count - 1) + 8;
+  if (few || 1 < count && usable <= 3 * used) && sqlite.is_clean(p, top) && end <= start
+    && start <= at && at + room <= usable && i in 0..count {
+    let s = text.append_range(text.with_capacity(Str.len(p)), p, 0, top + 3);
+    let s = sqlite.push_u16(sqlite.push_u16(s, count - 1), start + room);
+    let s = loop (s: Str = text.push_byte(s, 0), k: i64 = 0) -> Str {
+      if k < count {
+        let x = sqlite.u16(p, places + 2 * k);
+        continue(
+          if k == i { s } else { sqlite.push_u16(s, if x < at { x + room } else { x }) }, k + 1
+        )
+      } else {
+        break(s)
+      }
+    };
+    let s = text.append_range(s, p, end, start);
+    let blank = sqlite.zeros(room + 2);
+    let s = Str.concat(s, blank);
+    Str.drop(blank);
+    text.append_range(text.append_range(s, p, start, at), p, at + room, Str.len(p))
+  } else {
+    ""
+  }
+}
+
+// The cell for a payload; what does not fit into the tree goes to pages of its own.
+proc sqlite.make_cell(ref db: sqlite.Db(), table: Bool, key: i64, ref payload: Str) -> Str {
+  let usable = sqlite.usable(db);
+  let size = Str.len(payload);
+  let local = sqlite.local(usable, table, size);
+  let s = sqlite.push_var(text.with_capacity(local + 22), size);
+  let s = if table { sqlite.push_var(s, key) } else { s };
+  let s = text.append_range(s, payload, 0, local);
+  if local == size {
+    s
+  } else {
+    let full = shared.read(db, Unit.unit, proc(ref p, u) => p.m.size);
+    let each = std.max(usable - 4, 1);
+    // From the last page to the first, as each has the number of the next.
+    let first = loop (k: i64 = i64.div(size - local - 1, each), next: i64 = 0) -> i64 {
+      if 0 <= k && sqlite.fine(db) {
+        let n = sqlite.alloc(db);
+        let from = local + k * each;
+        let page = text.append_range(
+          sqlite.push_u32(text.with_capacity(full), next), payload, from, from + each
+        );
+        let blank = sqlite.zeros(full - Str.len(page));
+        let page = std.append(page, blank);
+        sqlite.put(db, n, page);
+        continue(k - 1, n)
+      } else {
+        break(next)
+      }
+    };
+    sqlite.push_u32(s, first)
+  }
+}
+
+// Gives the pages back that only this cell has. All of them are known first: a page that is given back can say something else.
+proc sqlite.free_chain(ref db: sqlite.Db(), c: sqlite.Cell, usable: i64) {
+  let most = sqlite.page_count(db);
+  let v = loop (
+    n: i64 = c.next, left: i64 = c.size - c.local, v: vec.Vec(i64) = vec.new()
+  ) -> vec.Vec(i64) {
+    if 0 < left && sqlite.fine(db) {
+      if n == 0 || most < vec.len(v) {
+        sqlite.damaged(db, n);
+        break(v)
+      } else {
+        let page = sqlite.page(db, n);
+        let next = sqlite.u32(page, 0);
+        Str.drop(page);
+        continue(next, left - (usable - 4), vec.push(v, n))
+      }
+    } else {
+      break(v)
+    }
+  };
+  let v = sort.vec(v, fn(ref a, ref b) => a <= b);
+  let twice = for i in 1..vec.len(v) with r: Bool = false { r || v[i - 1] == v[i] };
+  if twice {
+    sqlite.damaged(db, c.next)
+  } else {
+    for n in v { if sqlite.fine(db) { sqlite.free(db, n) } }
+  }
+  vec.drop(v)
+}
+
+// Puts a cell where the cursor is, which is in a leaf.
+proc sqlite.insert_at(ref db: sqlite.Db(), root: i64, c: sqlite.Cursor, cell: Str) {
+  let last = vec.len(c.pages) - 1;
+  if 0 <= last {
+    let i = sqlite.last_at(c);
+    let path = sqlite.path_of(c, root);
+    let page = sqlite.path_at(path, 2 * last);
+    let new = sqlite.with_cell(c.pages[last], i, cell);
+    if new == "" {
+      Str.drop(new);
+      let end = i == sqlite.count(c);
+      let node(kind, cells, right) = sqlite.node_of(db, page);
+      let cells = sqlite.replaced(cells, i, i, vec.push(vec.new(Str), cell));
+      sqlite.settle(db, path, last, sqlite.Node.node(kind, cells, right), end)
+    } else {
+      Str.drop(cell);
+      sqlite.put(db, page, new)
+    }
+    vec.drop(path)
+  } else {
+    Str.drop(cell)
+  }
+  sqlite.drop_cursor(c)
+}
+
+// Whether the cursor is at the row with this number.
+fn sqlite.is_row(ref c: sqlite.Cursor, key: i64) -> Bool {
+  !sqlite.is_past(c) && sqlite.last_at(c) < sqlite.count(c) && sqlite.row_here(c) == key
+}
+
+// Puts a row into a tree of rows, or changes it when it is there.
+proc sqlite.put_row(ref db: sqlite.Db(), root: i64, key: i64, ref record: Str) {
+  let c = sqlite.path_to_row(db, root, key);
+  let cell = sqlite.make_cell(db, true, key, record);
+  let last = vec.len(c.pages) - 1;
+  if sqlite.is_row(c, key) && 0 <= last {
+    let i = sqlite.last_at(c);
+    sqlite.free_chain(db, sqlite.cell_here(c), c.usable);
+    let path = sqlite.path_of(c, root);
+    let page = sqlite.path_at(path, 2 * last);
+    let old = sqlite.without_cell(c.pages[last], i, c.usable, true);
+    let new = sqlite.with_cell(old, i, cell);
+    Str.drop(old);
+    if new == "" {
+      Str.drop(new);
+      let node(kind, cells, right) = sqlite.node_of(db, page);
+      let cells = sqlite.replaced(cells, i, i + 1, vec.push(vec.new(Str), cell));
+      sqlite.settle(db, path, last, sqlite.Node.node(kind, cells, right), false)
+    } else {
+      Str.drop(cell);
+      sqlite.put(db, page, new)
+    }
+    vec.drop(path);
+    sqlite.drop_cursor(c)
+  } else {
+    sqlite.insert_at(db, root, c, cell)
+  }
+}
+
+// Takes the cell at the cursor out of its leaf. Its other pages are given back only if `all`.
+proc sqlite.remove_at(ref db: sqlite.Db(), root: i64, c: sqlite.Cursor, all: Bool) {
+  let last = vec.len(c.pages) - 1;
+  if 0 <= last {
+    let i = sqlite.last_at(c);
+    if all { sqlite.free_chain(db, sqlite.cell_here(c), c.usable) }
+    let path = sqlite.path_of(c, root);
+    let page = sqlite.path_at(path, 2 * last);
+    let new = sqlite.without_cell(c.pages[last], i, c.usable, last == 0);
+    if new == "" {
+      Str.drop(new);
+      let node(kind, cells, right) = sqlite.node_of(db, page);
+      let cells = sqlite.replaced(cells, i, i + 1, vec.new());
+      sqlite.settle(db, path, last, sqlite.Node.node(kind, cells, right), false)
+    } else {
+      sqlite.put(db, page, new)
+    }
+    vec.drop(path)
+  }
+  sqlite.drop_cursor(c)
+}
+
+proc sqlite.delete_row(ref db: sqlite.Db(), root: i64, key: i64) {
+  let c = sqlite.path_to_row(db, root, key);
+  if sqlite.is_row(c, key) { sqlite.remove_at(db, root, c, true) } else { sqlite.drop_cursor(c) }
+}
+
+// Puts an entry into the tree of an index, after those that are equal.
+proc sqlite.put_entry(
+  ref db: sqlite.Db(), root: i64, ref key: vec.Vec(sql.Value), ref by: vec.Vec(sqlite.Order)
+) {
+  let c = sqlite.path_to_entry(db, root, key, by, true);
+  let record = sqlite.record(key);
+  let cell = sqlite.make_cell(db, false, 0, record);
+  Str.drop(record);
+  sqlite.insert_at(db, root, c, cell)
+}
+
+// Deletes the entry that is equal to `key`: false when there is none.
+proc sqlite.delete_entry(
+  ref db: sqlite.Db(), root: i64, ref key: vec.Vec(sql.Value), ref by: vec.Vec(sqlite.Order)
+) -> Bool {
+  let c = sqlite.seek_entry(db, root, key, by, false);
+  let last = vec.len(c.pages) - 1;
+  if last < 0 {
+    sqlite.drop_cursor(c);
+    false
+  } else if sqlite.compare_cell(db, c.pages[last], c.usable, sqlite.last_at(c), key, by) != 0 {
+    sqlite.drop_cursor(c);
+    false
+  } else if sqlite.at_leaf(c) {
+    sqlite.remove_at(db, root, c, true);
+    true
+  } else {
+    // An entry above the leaves: the one before it, which is in a leaf, takes its place.
+    sqlite.free_chain(db, sqlite.cell_here(c), c.usable);
+    let path = sqlite.path_of(c, root);
+    let i = sqlite.last_at(c);
+    let below = sqlite.child(c);
+    let page = sqlite.path_at(path, 2 * last);
+    let c = sqlite.previous(db, c);
+    let end = vec.len(c.pages) - 1;
+    if last < end && 0 <= end && sqlite.at_leaf(c) {
+      let cell = sqlite.cell_here(c);
+      let at = sqlite.cell_at(c.pages[end], 0, sqlite.last_at(c));
+      let bytes = text.slice(c.pages[end], at, cell.end);
+      let record = sqlite.payload(db, c.pages[end], c.usable, cell);
+      let moved = sqlite.values_of(db, record);
+      Str.drop(record);
+      let up = sqlite.divider(bytes, 10, below);
+      Str.drop(bytes);
+      let node(kind, cells, right) = sqlite.node_of(db, page);
+      let cells = sqlite.replaced(cells, i, i + 1, vec.push(vec.new(Str), up));
+      sqlite.settle(db, path, last, sqlite.Node.node(kind, cells, right), false);
+      sqlite.drop_cursor(c);
+      // Now it is there twice, and the first of the two is the one in the leaf.
+      let c = sqlite.seek_entry(db, root, moved, by, false);
+      vec.free_all(moved, sql.Value.free);
+      if sqlite.at_leaf(c) {
+        sqlite.remove_at(db, root, c, false)
+      } else {
+        sqlite.damaged(db, page);
+        sqlite.drop_cursor(c)
+      }
+    } else {
+      sqlite.damaged(db, page);
+      sqlite.drop_cursor(c)
+    }
+    vec.drop(path);
+    true
+  }
+}
+
+// ----- Whole trees -----
+
+// A new empty tree: the number of its root.
+proc sqlite.new_tree(ref db: sqlite.Db(), table: Bool) -> i64 {
+  let n = sqlite.alloc(db);
+  let none = vec.new(Str);
+  if n != 0 { sqlite.write_node(db, n, if table { 13 } else { 10 }, none, 0, 0, 0) }
+  vec.free(none);
+  n
+}
+
+// Gives back the pages of a tree below its root, and with `all` the root, too; else the root is an empty leaf then.
+proc sqlite.clear_tree(ref db: sqlite.Db(), n: i64, all: Bool, depth: i64) {
+  let page = sqlite.tree_page(db, n, 0);
+  let top = sqlite.top_of(page);
+  let kind = sqlite.u8(page, top);
+  let count = sqlite.cells(page, top);
+  let usable = sqlite.usable(db);
+  if !sqlite.is_tree(kind) || 40 < depth {
+    sqlite.damaged(db, n)
+  } else {
+    for i in 0..=count {
+      if i < count {
+        let c = sqlite.cell(page, usable, kind, sqlite.cell_at(page, top, i));
+        if sqlite.fine(db) { sqlite.free_chain(db, c, usable) }
+      }
+      if !sqlite.is_leaf(kind) && sqlite.fine(db) {
+        sqlite.clear_tree(db, sqlite.below(page, i), true, depth + 1)
+      }
+    }
+    if all {
+      sqlite.free(db, n)
+    } else {
+      let none = vec.new(Str);
+      sqlite.write_node(db, n, if sqlite.is_table(kind) { 13 } else { 10 }, none, 0, 0, 0);
+      vec.free(none)
+    }
+  }
+  Str.drop(page)
+}

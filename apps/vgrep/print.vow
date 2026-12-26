@@ -1,0 +1,831 @@
+// What `vgrep` prints for the lines that it finds, in the forms of ripgrep.
+import "words.vow";
+import "std/encoding.vow";
+import "std/json.vow";
+import "std/regex.vow";
+import "std/search.vow";
+import "std/text.vow";
+import "std/time.vow";
+
+// `show`: 0 lines, 1 names of files with a match, 2 how many lines, 3 JSON, 4 names of files without a match, 5 nothing. `each`: counts
+// matches and not lines. `spans`: every match of a line is needed, not only the first one. `names`: with the name of the file, which
+// with `heading` stands above its lines. `vim`: a line for each match. `all`: the other lines, too. `limit`: how many lines of a file,
+// or -1. `max`: how many bytes of a line, or -1. `binary`: files with a zero byte are left out (0), said to match (1) or taken as text (2). `by`: what
+// comes instead of a match, if `replaces`. `apart`: whether `separator` stands between lines that do not follow each other. `least` and `most`:
+// the sizes of files.
+type vgrep.Options : Own {
+  options(
+    show: i64, each: Bool, spans: Bool, numbers: Bool, names: Bool, heading: Bool, color: Bool,
+    column: Bool, offset: Bool, null: Bool, trim: Bool, invert: Bool, only: Bool, vim: Bool,
+    all: Bool, before: i64, after: i64, limit: i64, max: i64, preview: Bool, zero: Bool,
+    binary: i64, stats: Bool, replaces: Bool, by: Str, apart: Bool, separator: Str, most: i64
+  ),
+}
+
+fn vgrep.free_options(o: vgrep.Options) -> Unit {
+  let options(
+    _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, by, _, separator, _
+  ) = o;
+  let _ = Str.drop(by);
+  Str.drop(separator)
+}
+
+// Whether a file can be left as soon as one line is found.
+fn vgrep.one_is_enough(ref o: vgrep.Options) -> Bool {
+  (o.show == 1 || o.show == 4 || o.show == 5) && !o.stats
+}
+
+fn vgrep.has_context(ref o: vgrep.Options) -> Bool { 0 < o.before + o.after }
+
+// Whether lines are printed as they are, with nothing around them.
+fn vgrep.is_bare(ref o: vgrep.Options) -> Bool {
+  o.show == 0 && !o.numbers && (!o.names || o.heading) && !o.offset && !o.trim && o.max < 0
+    && o.limit < 0 && !vgrep.has_context(o) && !o.stats
+}
+
+// Where the search in a file is. All places are in the text that is there now, which begins at byte `base` of the file. `number`: of
+// the line that begins at `counted`. `done`: the end of what was printed, if `printed`. `owed`: how many lines after the last one that
+// was found are still to be printed. `lines` that were found, and `matches`. `left`: how many lines may still be found; negative for all.
+// `from` to `to`: a line whose matches are not complete. `cursor`: the first line that was not looked at. `last`: the end of the last line
+// that was found. `marking`: the numbers of lines are not known yet, but only from the beginning of the text on. `hush`: only whether there is
+// a match counts from here on. `opened`: whether the name of the file was printed.
+type vgrep.At {
+  at(
+    base: i64, number: i64, counted: i64, done: i64, printed: Bool, owed: i64, lines: i64,
+    matches: i64, left: i64, from: i64, to: i64, cursor: i64, last: i64, stop: Bool, marking: Bool,
+    hush: Bool, opened: Bool
+  ),
+}
+
+fn vgrep.start(ref o: vgrep.Options, base: i64, marking: Bool) -> vgrep.At {
+  vgrep.At.at(
+    base, if marking { 0 } else { 1 }, 0, 0, false, if o.all { o.after } else { 0 }, 0, 0, o.limit,
+    0, -1, 0, 0, false, marking, false, false
+  )
+}
+
+// `out`: the text to print. `marks`: the places in it where numbers of lines are missing, each with that number.
+type vgrep.Put : Own { put(out: Str, marks: vec.Vec(i64), at: vgrep.At) }
+
+fn vgrep.nothing(at: vgrep.At) -> vgrep.Put { vgrep.Put.put("", vec.new(), at) }
+
+fn vgrep.free_put(p: vgrep.Put) -> Unit {
+  let put(out, marks, _) = p;
+  let _ = Str.drop(out);
+  vec.drop(marks)
+}
+
+// ----- Lines -----
+
+// Where the line that has the place `i` begins; not before `lo`.
+fn vgrep.line_start(ref s: Str, i: i64, lo: i64) -> i64 decreases i - lo {
+  if 0 <= lo && lo < i && i <= Str.len(s) {
+    if s[i - 1] == 10 { i } else { vgrep.line_start(s, i - 1, lo) }
+  } else {
+    i
+  }
+}
+
+// The place of the line feed at the end of the line that has the place `i`, or the length of the text.
+fn vgrep.line_end(ref s: Str, i: i64) -> i64 { option.or(text.find_byte(s, 10, i), Str.len(s)) }
+
+// The beginning of the line `n` lines before the one that begins at `i`; not before `lo`.
+fn vgrep.lines_before(ref s: Str, i: i64, n: i64, lo: i64) -> i64 decreases n {
+  if 0 < n && lo < i { vgrep.lines_before(s, vgrep.line_start(s, i - 1, lo), n - 1, lo) } else { i }
+}
+
+// ----- Matches -----
+//
+// A vector of matches has three numbers for each: where it begins and ends, and where what comes instead of it ends in `made`.
+
+fn vgrep.at(ref v: vec.Vec(i64), i: i64) -> i64 { if 0 <= i && i < vec.len(v) { v[i] } else { 0 } }
+
+// The first of the matches from `lo` up to `hi` that begins at `from` or later.
+fn vgrep.first_span(ref v: vec.Vec(i64), from: i64, lo: i64, hi: i64) -> i64 decreases hi - lo {
+  if lo < hi && 0 <= lo && hi <= 4611686018427387904 {
+    let mid = lo + i64.div(hi - lo, 2);
+    if vgrep.at(v, 3 * mid) < from {
+      vgrep.first_span(v, from, mid + 1, hi)
+    } else {
+      vgrep.first_span(v, from, lo, mid)
+    }
+  } else {
+    lo
+  }
+}
+
+// A line with its replacements, and where they are.
+type vgrep.Line : Own { line(text: Str, spans: vec.Vec(i64)) }
+
+fn vgrep.replaced(
+  ref s: Str, ref spans: vec.Vec(i64), ref made: Str, from: i64, to: i64, i: i64, end: i64,
+  l: vgrep.Line
+) -> vgrep.Line decreases end - i {
+  if 0 <= i && i < end {
+    let a = vgrep.at(spans, 3 * i);
+    let line(out, v) = l;
+    let out = text.append_range(out, s, from, a);
+    let at = Str.len(out);
+    let out = text.append_range(out, made, vgrep.at(spans, 3 * i - 1), vgrep.at(spans, 3 * i + 2));
+    let v = vec.push(vec.push(vec.push(v, at), Str.len(out)), 0);
+    vgrep.replaced(
+      s, spans, made, vgrep.at(spans, 3 * i + 1), to, i + 1, end, vgrep.Line.line(out, v)
+    )
+  } else {
+    l with { text = text.append_range(l.text, s, from, to) }
+  }
+}
+
+// The end of the name at `i`: letters, digits and `_`.
+fn vgrep.name_end(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let c = s[i];
+    if text.is_digit(c) || c == '_' || 'a' <= text.lower_byte(c) && text.lower_byte(c) <= 'z' {
+      vgrep.name_end(s, i + 1)
+    } else {
+      i
+    }
+  } else {
+    i
+  }
+}
+
+// The group with this number or name; -1 if there is none.
+fn vgrep.group(ref r: regex.Regex, ref name: Str) -> i64 {
+  let n = option.or(text.parse_i64(name), -1);
+  if 0 <= n && text.is_digit(text.byte_at(name, 0)) { n } else { regex.group_number(r, name) }
+}
+
+// `by` from byte `i` on, with the groups that it names: `$1`, `$name`, `${name}`; `$$` is a `$`.
+fn vgrep.fill(
+  out: Str, ref r: regex.Regex, ref by: Str, ref s: Str, ref groups: vec.Vec(i64), i: i64
+) -> Str
+  where 0 <= i decreases Str.len(by) - i {
+  if i < Str.len(by) {
+    if by[i] != '$' {
+      let end = option.or(text.find_byte(by, '$', i), Str.len(by));
+      if i < end && end <= Str.len(by) {
+        vgrep.fill(text.append_range(out, by, i, end), r, by, s, groups, end)
+      } else {
+        out
+      }
+    } else if text.byte_at(by, i + 1) == '$' && i < Str.len(by) - 1 {
+      vgrep.fill(Str.push(out, '$'), r, by, s, groups, i + 2)
+    } else {
+      let braces = text.byte_at(by, i + 1) == '{';
+      let from = if braces { i + 2 } else { i + 1 };
+      let to = if braces {
+        option.or(text.find_byte(by, '}', from), -1)
+      } else if 0 <= from {
+        vgrep.name_end(by, from)
+      } else {
+        -1
+      };
+      if to <= from || Str.len(by) < to || to <= i {
+        vgrep.fill(Str.push(out, '$'), r, by, s, groups, i + 1)
+      } else {
+        let name = text.slice(by, from, to);
+        let n = vgrep.group(r, name);
+        let _ = Str.drop(name);
+        let out = if 0 <= n && n < 4611686018427387904 && 2 * n < vec.len(groups) - 1 {
+          text.append_range(out, s, vgrep.at(groups, 2 * n), vgrep.at(groups, 2 * n + 1))
+        } else {
+          out
+        };
+        if braces && to < Str.len(by) {
+          vgrep.fill(out, r, by, s, groups, to + 1)
+        } else {
+          vgrep.fill(out, r, by, s, groups, to)
+        }
+      }
+    }
+  } else {
+    out
+  }
+}
+
+// ----- JSON as ripgrep writes it -----
+
+// `s` from `from` on, in the form that it has in quotes. There is nothing to change before `i`.
+fn vgrep.push_plain(out: Str, ref s: Str, from: i64, i: i64) -> Str
+  where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let b = s[i];
+    if b < 32 || b == '"' || b == '\\' {
+      let out = text.append_range(out, s, from, i);
+      let out = if b == '"' {
+        json.push_all(out, "\\\"")
+      } else if b == '\\' {
+        json.push_all(out, "\\\\")
+      } else if b == 8 {
+        json.push_all(out, "\\b")
+      } else if b == 12 {
+        json.push_all(out, "\\f")
+      } else {
+        json.push_control(out, b)
+      };
+      vgrep.push_plain(out, s, i + 1, i + 1)
+    } else {
+      let next = json.after_plain(s, i);
+      if i < next && next <= Str.len(s) {
+        vgrep.push_plain(out, s, from, next)
+      } else {
+        vgrep.push_plain(out, s, from, i + 1)
+      }
+    }
+  } else {
+    text.append_range(out, s, from, i)
+  }
+}
+
+// `s` from `from` up to `to` as an object: a text, or in base64 when it is not UTF-8.
+fn vgrep.put_text(out: Str, ref s: Str, from: i64, to: i64) -> Str {
+  let part = text.slice(s, from, to);
+  if text.utf8_end(part) == Str.len(part) {
+    let out = json.push_all(out, "{\"text\":\"");
+    let out = vgrep.push_plain(out, part, 0, 0);
+    let _ = Str.drop(part);
+    json.push_all(out, "\"}")
+  } else {
+    let out = json.push_all(out, "{\"bytes\":\"");
+    let code = encoding.base64(part);
+    let _ = Str.drop(part);
+    json.push_all(json.push_all(out, code), "\"}")
+  }
+}
+
+fn vgrep.put_named(out: Str, name: Str, n: i64) -> Str { std.push_i64(json.push_all(out, name), n) }
+
+fn vgrep.json_spans(
+  out: Str, ref s: Str, ref spans: vec.Vec(i64), from: i64, i: i64, end: i64, first: Bool
+) -> Str decreases end - i {
+  if 0 <= i && i < end {
+    let a = vgrep.at(spans, 3 * i);
+    let b = vgrep.at(spans, 3 * i + 1);
+    let out = json.push_all(out, if first { "{\"match\":" } else { ",{\"match\":" });
+    let out = vgrep.put_named(vgrep.put_text(out, s, a, b), ",\"start\":", a - from);
+    let out = Str.push(vgrep.put_named(out, ",\"end\":", b - from), '}');
+    vgrep.json_spans(out, s, spans, from, i + 1, end, false)
+  } else {
+    out
+  }
+}
+
+// ----- What stands before a line -----
+
+fn vgrep.put_name(out: Str, ref name: Str, color: Bool) -> Str {
+  if color {
+    json.push_all(Str.concat(json.push_all(out, "\x1b[0m\x1b[35m"), name), "\x1b[0m")
+  } else {
+    Str.concat(out, name)
+  }
+}
+
+// The number of the line; only a mark if nobody knows it yet.
+fn vgrep.put_number(p: vgrep.Put, number: i64) -> vgrep.Put {
+  if p.at.marking {
+    let at = Str.len(p.out);
+    p with { marks = vec.push(vec.push(p.marks, at), number) }
+  } else {
+    p with { out = std.push_i64(p.out, number) }
+  }
+}
+
+// `mark`: `:` for a line that was found, `-` for one around it. `column`: 0 for none.
+fn vgrep.head(
+  ref o: vgrep.Options, p: vgrep.Put, ref name: Str, mark: i64, number: i64, column: i64,
+  offset: i64
+) -> vgrep.Put {
+  let p = if o.names && !o.heading {
+    p with {
+      out = Str.push(
+        vgrep.put_name(p.out, name, o.color), if o.null { 0 } else { i64.and(mark, 255) }
+      ),
+    }
+  } else {
+    p
+  };
+  let p = if o.numbers {
+    if o.color {
+      let p = vgrep.put_number(p with { out = json.push_all(p.out, "\x1b[0m\x1b[32m") }, number);
+      p with { out = Str.push(json.push_all(p.out, "\x1b[0m"), i64.and(mark, 255)) }
+    } else {
+      let p = vgrep.put_number(p, number);
+      p with { out = Str.push(p.out, i64.and(mark, 255)) }
+    }
+  } else {
+    p
+  };
+  let plain = fn(out: Str, n: i64, color: Bool, mark: i64) => {
+    let out = if color { json.push_all(out, "\x1b[0m") } else { out };
+    let out = std.push_i64(out, n);
+    Str.push(if color { json.push_all(out, "\x1b[0m") } else { out }, i64.and(mark, 255))
+  };
+  let p = if o.column && 0 < column {
+    p with { out = plain(p.out, column, o.color, mark) }
+  } else {
+    p
+  };
+  if o.offset { p with { out = plain(p.out, offset, o.color, mark) } } else { p }
+}
+
+// ----- A line -----
+
+// The end of the matches from `i` on that follow each other without a gap, and which is the next one after them.
+type vgrep.Run { run(to: i64, next: i64) }
+
+fn vgrep.run_of(ref v: vec.Vec(i64), i: i64, end: i64, to: i64) -> vgrep.Run decreases end - i {
+  if 0 <= i && i < end && vgrep.at(v, 3 * i) <= to {
+    vgrep.run_of(v, i + 1, end, vgrep.at(v, 3 * i + 1))
+  } else {
+    vgrep.Run.run(to, i)
+  }
+}
+
+// `t` from `from` up to `to`, with the matches from `i` up to `end` in colour.
+fn vgrep.painted(
+  out: Str, ref t: Str, ref v: vec.Vec(i64), from: i64, to: i64, i: i64, end: i64
+) -> Str decreases end - i {
+  let a = vgrep.at(v, 3 * i);
+  if 0 <= i && i < end && a < to {
+    let run(b, next) = vgrep.run_of(v, i, end, a);
+    let b = std.min(b, to);
+    let next = if i < next && next <= end { next } else { i + 1 };
+    if a == b {
+      vgrep.painted(out, t, v, from, to, next, end)
+    } else {
+      let out = json.push_all(text.append_range(out, t, from, a), "\x1b[0m\x1b[1m\x1b[31m");
+      let out = json.push_all(text.append_range(out, t, a, b), "\x1b[0m");
+      vgrep.painted(out, t, v, b, to, next, end)
+    }
+  } else {
+    text.append_range(out, t, from, to)
+  }
+}
+
+fn vgrep.skip_space(ref t: Str, i: i64, to: i64) -> i64 decreases to - i {
+  if 0 <= i && i < to && text.is_space(text.byte_at(t, i)) {
+    vgrep.skip_space(t, i + 1, to)
+  } else {
+    i
+  }
+}
+
+// The place `n` characters after `i`.
+fn vgrep.characters(ref t: Str, i: i64, to: i64, n: i64) -> i64 decreases to - i {
+  if 0 <= i && i < to && (0 < n || text.is_tail(text.byte_at(t, i))) {
+    vgrep.characters(t, i + 1, to, if text.is_tail(text.byte_at(t, i + 1)) { n } else { n - 1 })
+  } else {
+    i
+  }
+}
+
+// Whether a line of `n` bytes is short enough. As in ripgrep, its line feed counts, but not after a replacement.
+fn vgrep.fits(ref o: vgrep.Options, n: i64, found: Bool) -> Bool {
+  o.max < 0 || n < o.max || n == o.max && o.replaces && found
+}
+
+// `t` from `from` up to `to` and a line feed, or what is said about it if it is too long.
+fn vgrep.content(
+  ref o: vgrep.Options, out: Str, ref t: Str, ref v: vec.Vec(i64), from: i64, to: i64, i: i64,
+  end: i64, mark: i64
+) -> Str {
+  let from = if o.trim { vgrep.skip_space(t, from, to) } else { from };
+  let known = i < end;
+  let out = if vgrep.fits(o, to - from, i < end) {
+    if o.color {
+      vgrep.painted(out, t, v, from, to, i, end)
+    } else {
+      text.append_range(out, t, from, to)
+    }
+  } else if o.preview {
+    let cut = vgrep.characters(t, from, to, o.max);
+    let out = if o.color {
+      vgrep.painted(out, t, v, from, cut, i, end)
+    } else {
+      text.append_range(out, t, from, cut)
+    };
+    if known {
+      let more = end - vgrep.first_span(v, cut, i, end);
+      json.push_all(
+        vgrep.put_named(out, " [... ", more),
+        if more == 1 { " more match]" } else { " more matches]" }
+      )
+    } else {
+      json.push_all(out, " [... omitted end of long line]")
+    }
+  } else if mark != ':' {
+    json.push_all(out, "[Omitted long context line]")
+  } else if known {
+    json.push_all(vgrep.put_named(out, "[Omitted long line with ", end - i), " matches]")
+  } else {
+    json.push_all(out, "[Omitted long matching line]")
+  };
+  Str.push(out, 10)
+}
+
+// One line for each match from `i` up to `end`: the match alone, or all of its line.
+fn vgrep.each_match(
+  ref o: vgrep.Options, p: vgrep.Put, ref name: Str, ref t: Str, ref v: vec.Vec(i64), from: i64,
+  to: i64, i: i64, end: i64, first: i64, mark: i64, number: i64, offset: i64
+) -> vgrep.Put decreases end - i {
+  if 0 <= i && i < end {
+    let a = vgrep.at(v, 3 * i);
+    let b = vgrep.at(v, 3 * i + 1);
+    let p = if o.only {
+      let p = vgrep.head(o, p, name, mark, number, a - from + 1, offset + a - from);
+      let put(out, marks, at) = p;
+      let out = if 0 <= o.max && o.max < b - a {
+        json.push_all(out, "[Omitted long matching line]")
+      } else if o.color {
+        vgrep.painted(out, t, v, a, b, i, i + 1)
+      } else {
+        text.append_range(out, t, a, b)
+      };
+      vgrep.Put.put(Str.push(out, 10), marks, at)
+    } else {
+      let p = vgrep.head(o, p, name, mark, number, a - from + 1, offset + a - from);
+      p with {
+        out = if vgrep.fits(o, to - from, i < end) {
+          vgrep.content(o, p.out, t, v, from, to, i, i + 1, mark)
+        } else {
+          vgrep.content(o, p.out, t, v, from, to, first, end, mark)
+        },
+      }
+    };
+    vgrep.each_match(o, p, name, t, v, from, to, i + 1, end, first, mark, number, offset)
+  } else {
+    p
+  }
+}
+
+fn vgrep.line(
+  ref o: vgrep.Options, p: vgrep.Put, ref name: Str, ref t: Str, ref v: vec.Vec(i64), from: i64,
+  to: i64, i: i64, end: i64, mark: i64, number: i64, offset: i64
+) -> vgrep.Put {
+  if (o.only || o.vim) && i < end {
+    vgrep.each_match(o, p, name, t, v, from, to, i, end, i, mark, number, offset)
+  } else {
+    let column = if i < end { vgrep.at(v, 3 * i) - from + 1 } else { 0 };
+    let p = vgrep.head(o, p, name, mark, number, column, offset);
+    p with { out = vgrep.content(o, p.out, t, v, from, to, i, end, mark) }
+  }
+}
+
+fn vgrep.json_line(
+  ref o: vgrep.Options, p: vgrep.Put, ref name: Str, ref s: Str, ref v: vec.Vec(i64), from: i64,
+  next: i64, i: i64, end: i64, mark: i64, number: i64, offset: i64
+) -> vgrep.Put {
+  let put(out, marks, at) = p;
+  let out = json.push_all(
+    out,
+    if mark == ':' {
+      "{\"type\":\"match\",\"data\":{\"path\":"
+    } else {
+      "{\"type\":\"context\",\"data\":{\"path\":"
+    },
+  );
+  let out = json.push_all(vgrep.put_text(out, name, 0, Str.len(name)), ",\"lines\":");
+  let out = json.push_all(vgrep.put_text(out, s, from, next), ",\"line_number\":");
+  let p = if o.numbers {
+    vgrep.put_number(vgrep.Put.put(out, marks, at), number)
+  } else {
+    vgrep.Put.put(json.push_all(out, "null"), marks, at)
+  };
+  let put(out, marks, at) = p;
+  let out = json.push_all(
+    vgrep.put_named(out, ",\"absolute_offset\":", offset), ",\"submatches\":["
+  );
+  vgrep.Put.put(json.push_all(vgrep.json_spans(out, s, v, from, i, end, true), "]}}\n"), marks, at)
+}
+
+// ----- Lines in their order -----
+
+// Prints the line from `from` up to its end at `to`. The matches in it are among `spans`.
+fn vgrep.print(
+  ref o: vgrep.Options, p: vgrep.Put, ref name: Str, ref s: Str, ref spans: vec.Vec(i64),
+  ref made: Str, from: i64, to: i64, mark: i64
+) -> vgrep.Put {
+  let next = if to < Str.len(s) { to + 1 } else { to };
+  let number = if o.numbers {
+    p.at.number + search.count(s, 10, p.at.counted, from)
+  } else {
+    p.at.number
+  };
+  let count = i64.div(vec.len(spans), 3);
+  let i = if 0 < count { vgrep.first_span(spans, from, 0, count) } else { 0 };
+  let end = if i < count { vgrep.first_span(spans, to + 1, i, count) } else { i };
+  let offset = p.at.base + from;
+  let p = if o.show == 3 {
+    vgrep.json_line(o, p, name, s, spans, from, next, i, end, mark, number, offset)
+  } else if o.replaces && i < end {
+    let l = vgrep.replaced(s, spans, made, from, to, i, end, vgrep.Line.line("", vec.new()));
+    let p = vgrep.line(
+      o, p, name, l.text, l.spans, 0, Str.len(l.text), 0, end - i, mark, number, offset
+    );
+    let line(t, v) = l;
+    let _ = Str.drop(t);
+    let _ = vec.drop(v);
+    p
+  } else {
+    vgrep.line(o, p, name, s, spans, from, to, i, end, mark, number, offset)
+  };
+  let at = p.at with { number = number, counted = from, done = next, printed = true };
+  p with { at = at }
+}
+
+// Prints the lines after the last one that are owed, up to `end`.
+fn vgrep.pay(
+  ref o: vgrep.Options, p: vgrep.Put, ref name: Str, ref s: Str, ref spans: vec.Vec(i64),
+  ref made: Str, end: i64, left: i64
+) -> vgrep.Put decreases left {
+  if 0 < p.at.owed && 0 < left && p.at.done < end {
+    let done = p.at.done;
+    let at = p.at with { owed = p.at.owed - 1 };
+    let p = vgrep.print(
+      o, p with { at = at }, name, s, spans, made, done, vgrep.line_end(s, done), '-'
+    );
+    vgrep.pay(o, p, name, s, spans, made, end, left - 1)
+  } else {
+    p
+  }
+}
+
+// Prints the lines from `from` up to `end` as lines before one that was found.
+fn vgrep.lead(
+  ref o: vgrep.Options, p: vgrep.Put, ref name: Str, ref s: Str, ref spans: vec.Vec(i64),
+  ref made: Str, from: i64, end: i64, left: i64
+) -> vgrep.Put decreases left {
+  if from < end && 0 < left {
+    let to = vgrep.line_end(s, from);
+    let p = vgrep.print(o, p, name, s, spans, made, from, to, '-');
+    vgrep.lead(o, p, name, s, spans, made, to + 1, end, left - 1)
+  } else {
+    p
+  }
+}
+
+// Prints the line from `from` to `to`, which was found, and the lines around it.
+fn vgrep.found(
+  ref o: vgrep.Options, p: vgrep.Put, ref name: Str, ref s: Str, ref spans: vec.Vec(i64),
+  ref made: Str, from: i64, to: i64
+) -> vgrep.Put {
+  let shows = o.show == 0 && !p.at.hush || o.show == 3;
+  let next = if to < Str.len(s) { to + 1 } else { to };
+  if p.at.left == 0 {
+    // As many lines as wanted are there, and only what follows the last one is printed.
+    let p = vgrep.pay(o, p, name, s, spans, made, from, o.after);
+    if 0 < p.at.owed && p.at.done == from {
+      let p = vgrep.print(o, p, name, s, spans, made, from, to, ':');
+      let at = p.at with { owed = p.at.owed - 1, stop = p.at.owed <= 1 };
+      p with { at = at }
+    } else {
+      let at = p.at with { stop = true };
+      p with { at = at }
+    }
+  } else {
+    let p = if !shows {
+      p
+    } else if !vgrep.has_context(o) {
+      vgrep.print(o, p, name, s, spans, made, from, to, ':')
+    } else {
+      let p = vgrep.pay(o, p, name, s, spans, made, from, o.after);
+      let start = vgrep.lines_before(s, from, o.before, std.max(p.at.done, 0));
+      let p = if p.at.printed && p.at.done < start && o.show == 0 && o.apart {
+        p with { out = Str.push(Str.concat(p.out, o.separator), 10) }
+      } else {
+        p
+      };
+      let p = vgrep.lead(o, p, name, s, spans, made, start, from, o.before);
+      vgrep.print(o, p, name, s, spans, made, from, to, ':')
+    };
+    let left = p.at.left - 1;
+    let at = p.at with {
+      lines = p.at.lines + 1,
+      left = left,
+      // With all lines printed, none follows the last one that was wanted.
+      owed = if left == 0 && o.all { 0 } else { o.after },
+      last = p.at.base + next,
+      stop = left == 0 && (o.after == 0 || o.all || !shows),
+    };
+    p with { at = at }
+  }
+}
+
+// ----- What is found in a text -----
+
+type vgrep.Out : Own { out(p: vgrep.Put, spans: vec.Vec(i64), made: Str) }
+
+fn vgrep.no_out(at: vgrep.At) -> vgrep.Out { vgrep.Out.out(vgrep.nothing(at), vec.new(), "") }
+
+// The lines from `from` up to `end` in which there is no match, one after the other.
+fn vgrep.others_from(
+  ref o: vgrep.Options, p: vgrep.Put, ref name: Str, ref s: Str, ref spans: vec.Vec(i64),
+  ref made: Str, from: i64, end: i64, left: i64
+) -> vgrep.Put decreases left {
+  if from < end && !p.at.stop && 0 < left {
+    let to = vgrep.line_end(s, from);
+    vgrep.others_from(
+      o, vgrep.found(o, p, name, s, spans, made, from, to), name, s, spans, made, to + 1, end,
+      left - 1
+    )
+  } else {
+    p
+  }
+}
+
+// The same, all at once where nothing has to be done for each.
+fn vgrep.others(
+  ref o: vgrep.Options, p: vgrep.Put, ref name: Str, ref s: Str, ref spans: vec.Vec(i64),
+  ref made: Str, from: i64, end: i64
+) -> vgrep.Put {
+  if end <= from {
+    p
+  } else if (vgrep.one_is_enough(o) || p.at.hush) && p.at.left != 0 {
+    let at = p.at with { lines = p.at.lines + 1, stop = true };
+    p with { at = at }
+  } else {
+    // The last line may have no line feed.
+    let open = text.byte_at(s, end - 1) != 10;
+    let quick = vgrep.is_bare(o) || o.limit < 0 && 0 < o.show && o.show != 3;
+    if quick {
+      let lines = search.count(s, 10, from, end) + (if open { 1 } else { 0 });
+      let at = p.at with { lines = p.at.lines + lines };
+      let p = p with { at = at };
+      if o.show == 0 {
+        let put(out, marks, at) = p;
+        let out = text.append_range(out, s, from, end);
+        vgrep.Put.put(if open { Str.push(out, 10) } else { out }, marks, at)
+      } else {
+        p
+      }
+    } else {
+      vgrep.others_from(o, p, name, s, spans, made, from, end, end - from)
+    }
+  }
+}
+
+// Deals with the line from `from` to `to`, whose matches are complete.
+fn vgrep.line_done(
+  ref o: vgrep.Options, x: vgrep.Out, ref name: Str, ref s: Str, from: i64, to: i64
+) -> vgrep.Out {
+  let out(p, spans, made) = x;
+  let p = if o.invert {
+    vgrep.others(o, p, name, s, spans, made, p.at.cursor, from)
+  } else {
+    vgrep.found(o, p, name, s, spans, made, from, to)
+  };
+  let at = p.at with { from = 0, to = -1, cursor = if to < Str.len(s) { to + 1 } else { to } };
+  let p = p with { at = at };
+  // Those of lines that may still be printed around others stay.
+  if o.invert && vgrep.has_context(o) {
+    vgrep.Out.out(p, spans, made)
+  } else {
+    vgrep.Out.out(p, vec.truncate(spans, 0, fn(x) => Unit.unit), text.clear(made))
+  }
+}
+
+fn vgrep.flush(ref o: vgrep.Options, x: vgrep.Out, ref name: Str, ref s: Str) -> vgrep.Out {
+  if x.p.at.from <= x.p.at.to {
+    let from = x.p.at.from;
+    let to = x.p.at.to;
+    vgrep.line_done(o, x, name, s, from, to)
+  } else {
+    x
+  }
+}
+
+// As in ripgrep, nothing at the very end of a line without a line feed is no match to print or to count.
+fn vgrep.with_match(x: vgrep.Out, from: i64, to: i64, end: i64) -> vgrep.Out {
+  if end <= from {
+    x
+  } else {
+    let out(p, spans, made) = x;
+    let at = p.at with { matches = p.at.matches + 1 };
+    let last = Str.len(made);
+    vgrep.Out.out(p with { at = at }, vec.push(vec.push(vec.push(spans, from), to), last), made)
+  }
+}
+
+// Takes the match from `from` to `to`, whose replacement is already in `made`. Only what is before `end` counts.
+fn vgrep.take(
+  ref o: vgrep.Options, x: vgrep.Out, ref name: Str, ref s: Str, end: i64, from: i64, to: i64
+) -> regex.On(vgrep.Out) {
+  let n = Str.len(s);
+  if end < from || from == end && (end < 1 || text.byte_at(s, end - 1) == 10) {
+    // Behind the last line feed there is no line.
+    regex.On.on(x, -1)
+  } else if x.p.at.from <= x.p.at.to && from <= x.p.at.to {
+    regex.On.on(vgrep.with_match(x, from, to, end), to)
+  } else {
+    let x = vgrep.flush(o, x, name, s);
+    let at = x.p.at;
+    let set = fn(x: vgrep.Out, at: vgrep.At) => {
+      let out(p, spans, made) = x;
+      vgrep.Out.out(p with { at = at }, spans, made)
+    };
+    if at.stop {
+      regex.On.on(x, -1)
+    } else if !o.invert && (vgrep.one_is_enough(o) || at.hush) {
+      regex.On.on(
+        set(x, at with { lines = at.lines + 1, matches = at.matches + 1, stop = true }), -1
+      )
+    } else if !o.invert && o.show == 2 && o.each && o.limit < 0 && !o.stats {
+      regex.On.on(
+        set(
+          x,
+          at with { lines = at.lines + 1, matches = at.matches + (if from < end { 1 } else { 0 }) }
+        ),
+        to
+      )
+    } else {
+      let stop = vgrep.line_end(s, to);
+      let next = if stop < n { stop + 1 } else { -1 };
+      if o.show == 2 && !o.invert && !o.spans && o.limit < 0 {
+        regex.On.on(set(x, at with { lines = at.lines + 1 }), next)
+      } else {
+        let start = vgrep.line_start(s, from, at.cursor);
+        if o.spans {
+          regex.On.on(
+            set(
+              vgrep.with_match(x, from, to, end),
+              at with { from = start, to = stop, matches = at.matches + 1 }
+            ),
+            to
+          )
+        } else {
+          let x = vgrep.line_done(o, x, name, s, start, stop);
+          let next = if x.p.at.stop { -1 } else { next };
+          regex.On.on(x, next)
+        }
+      }
+    }
+  }
+}
+
+// All of `s` before `end` was searched.
+fn vgrep.settle(
+  ref o: vgrep.Options, x: vgrep.Out, ref name: Str, ref s: Str, end: i64
+) -> vgrep.Out {
+  let out(p, spans, made) = vgrep.flush(o, x, name, s);
+  let p = if o.invert && !p.at.stop {
+    let from = p.at.cursor;
+    vgrep.others(o, p, name, s, spans, made, from, end)
+  } else {
+    p
+  };
+  let at = p.at with { cursor = end };
+  let p = p with { at = at };
+  let p = if 0 < p.at.owed && (o.show == 0 && !p.at.hush || o.show == 3) {
+    vgrep.pay(o, p, name, s, spans, made, end, o.after)
+  } else {
+    p
+  };
+  vgrep.Out.out(p, spans, made)
+}
+
+// `take` for a match with its groups, for which the replacement is made here.
+fn vgrep.take_filled(
+  ref r: regex.Regex, ref o: vgrep.Options, x: vgrep.Out, ref name: Str, ref s: Str, end: i64,
+  ref groups: vec.Vec(i64)
+) -> regex.On(vgrep.Out) {
+  let a = vgrep.at(groups, 0);
+  // What belongs to a line that is complete goes with it.
+  let x = if x.p.at.from <= x.p.at.to && x.p.at.to < a { vgrep.flush(o, x, name, s) } else { x };
+  if x.p.at.stop {
+    regex.On.on(x, -1)
+  } else {
+    let out(p, spans, made) = x;
+    let made = if a < end { vgrep.fill(made, r, o.by, s, groups, 0) } else { made };
+    vgrep.take(o, vgrep.Out.out(p, spans, made), name, s, end, a, vgrep.at(groups, 1))
+  }
+}
+
+// Searches `s` from `from` up to `end`, where a line ends. If `w` has words, they are what is looked for, and `r` has no groups.
+fn vgrep.search(
+  ref r: regex.Regex, ref w: vgrep.Words, ref o: vgrep.Options, x: vgrep.Out, ref name: Str,
+  ref s: Str, from: i64, end: i64
+) -> vgrep.Out {
+  let x = if 0 < vec.len(w.v) {
+    vgrep.each_word(
+      w, s, from, x, fn(x, ref s, from, to) => if o.replaces {
+        let groups = vec.push(vec.push(vec.new(i64), from), to);
+        let on = vgrep.take_filled(r, o, x, name, s, end, groups);
+        let _ = vec.drop(groups);
+        on
+      } else {
+        vgrep.take(o, x, name, s, end, from, to)
+      },
+      Str.len(s)
+    )
+  } else if o.replaces {
+    regex.each_groups(
+      r, s, from, x, fn(x, ref s, ref groups) => vgrep.take_filled(r, o, x, name, s, end, groups)
+    )
+  } else {
+    regex.each_after(
+      r, s, from, x, fn(x, ref s, from, to) => vgrep.take(o, x, name, s, end, from, to)
+    )
+  };
+  vgrep.settle(o, x, name, s, end)
+}

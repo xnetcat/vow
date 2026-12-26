@@ -1,11 +1,17 @@
 // web/vow.js with modules that have threads. `node wasm_threads.mjs MODULE CASE..`, also in Bun and Deno: runs the cases
 // with these names, or all, or with `VOW_PART=1/3` a third of them. `VOW_WEB` is a directory with other files instead of those
 // of `web/`.
-const { loadVow, VowAbort } = await import(`${process.env.VOW_WEB ?? "../../../web"}/vow.js`);
+const web = process.env.VOW_WEB;
+const { loadVow, VowAbort } = await import(web ? pathToFileURL(`${web}/vow.js`) : "../../../web/vow.js");
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import workerThreads from "node:worker_threads";
+
+// The end of a program whose stack is full: the words of a native one, and the engine's own error behind it.
+const isOverflow = (e) =>
+  e instanceof VowAbort && e.code === 139 && e.message === "stack overflow: the recursion is too deep" && e.cause instanceof Error && /call stack/i.test(e.cause.message);
 
 const bytes = readFileSync(process.argv[2]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -20,15 +26,15 @@ const counted = { ...workerThreads, Worker: class extends Worker {
 } };
 process.getBuiltinModule = (name) => (name === "node:worker_threads" ? counted : builtin.call(process, name));
 
-/** The program, with what it printed, and what it told the host. */
-async function load(options = {}) {
+/** The program, with what it printed, and what it told the host, which takes `late` milliseconds for each `half`. */
+async function load({ late = 0, ...options } = {}) {
   const seen = { out: "", errors: "", notes: [], names: [], halves: 0, ended: [] };
   const text = [new TextDecoder(), new TextDecoder()];
   const app = await loadVow(bytes, {
     output: (stream, b) => { seen[stream === 1 ? "out" : "errors"] += text[stream - 1].decode(b, { stream: true }); },
     ended: (error) => { seen.ended.push(error); },
     imports: { host: {
-      half: { params: ["i64"], result: "f64", fn: (n) => { seen.halves++; return n / 2; } },
+      half: { params: ["i64"], result: "f64", fn: (n) => { seen.halves++; for (const t = performance.now(); performance.now() - t < late;); return n / 2; } },
       name: { params: ["str", "i64", "bool"], result: "i64", fn: (s, n, b) => { assert.equal(s, `thread ${n}`); assert.equal(b, n % 2 === 0); seen.names.push(n); return n * 1000; } },
       note: { params: ["i64"], result: "unit", fn: (n) => { seen.notes.push(n); } },
     } },
@@ -88,6 +94,15 @@ const cases = {
     await assert.rejects(app.call("plain", 2, 0.5), /safe integer/);
     assert.equal(app.exports.plain(2, 3), 5, "a call that was refused changes nothing");
     assert.deepEqual(seen.ended, []);
+    await app.stop();
+    await gone();
+  },
+
+  // The thread that asked sleeps when the answer comes.
+  async a_late_answer_wakes_the_thread() {
+    const { app, seen } = await load({ late: 200 });
+    assert.equal(await app.call("ask_all", 2), total(2));
+    assert.equal(seen.halves, 2);
     await app.stop();
     await gone();
   },
@@ -259,7 +274,7 @@ const cases = {
     WebAssembly.Memory = function (limits) { return new Memory({ ...limits, maximum: limits.initial + 1000 }); };
     try {
       for (const [how, right, status, says] of [
-        [1, (e) => /call stack/i.test(e.message), 139, "stack overflow: the recursion is too deep\n"],
+        [1, isOverflow, 139, "stack overflow: the recursion is too deep\n"],
         [2, (e) => e instanceof VowAbort && e.code === 134 && /out of memory/.test(e.message), 134, "out of memory\n"],
       ]) {
         // Nobody waits: `ended` is told, once.
@@ -321,9 +336,10 @@ const cases = {
   },
 
   async a_busy_thread_is_ended() {
-    const { app } = await load();
+    const { app, seen } = await load();
     app.exports.busy();
-    await sleep(50);
+    // On a loaded machine that takes a while, and a thread that has not begun ends without being asked.
+    await until(() => seen.out === "busy\n", "a busy thread");
     await app.stop();
     await gone();
     // Deno says that a worker has ended while it still computes.
@@ -571,7 +587,7 @@ const others = {
       const never = app.call("never").then(() => null, (e) => e);
       // One thread, or two of which the other waits for the lock.
       const call = i % 3 === 0 ? app.call("show", 123456789012) : app.call("repeat", "123456789012\n", 1);
-      for (const e of [await call.then(() => null, (e) => e), await never]) assert(e instanceof RangeError && /call stack/i.test(e.message), `${e}`);
+      for (const e of [await call.then(() => null, (e) => e), await never]) assert(isOverflow(e), `${e}`);
       assert.throws(() => app.exports.show(1), /has stopped/);
       await app.stop();
       assert.deepEqual([seen.out, seen.ended], ["", []]);
@@ -585,7 +601,7 @@ const others = {
     for (let i = 0; i < 5; i++) {
       const { app, seen } = await load();
       const e = await app.call("repeat", "123456789012\n", 1).then(() => null, (e) => e);
-      assert(e instanceof RangeError && /call stack/i.test(e.message), `${e}`);
+      assert(isOverflow(e), `${e}`);
       assert.throws(() => app.exports.show(1), /has stopped/);
       await app.stop();
       assert.deepEqual([seen.out, seen.ended], ["", []]);
@@ -608,7 +624,7 @@ const others = {
     const ends = async (n) => {
       const { app, seen } = await load();
       const e = await app.call("depth", n).then(() => null, (e) => e);
-      assert(e === null ? seen.out === "here\n" : e instanceof RangeError && /call stack/i.test(e.message), `${n}: ${e}`);
+      assert(e === null ? seen.out === "here\n" : isOverflow(e), `${n}: ${e}`);
       await app.stop();
       return e !== null;
     };

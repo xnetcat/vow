@@ -1,0 +1,955 @@
+# The HTML is that of markdown-it-py 3.0 with the preset for CommonMark. What a terminal shows is ours.
+
+like	python3	-I	-c	import sys\x0afrom markdown_it import MarkdownIt\x0asys.stdout.reconfigure(newline="\\n"); sys.stdout.write(MarkdownIt("commonmark").render(sys.stdin.read()))\x0a
+file	a.md	# Tea & *more* `code`\x0a\x0aHot **and *cold*** water with [a link](https://example.org/a) and <https://x.org>, ~~old~~ text that goes on for long enough to be broken into several lines here.  \x0aA hard break. ![pic](a.png)\x0a\x0a## Second\x0a\x0a- one\x0a- two with a long text that goes over the end of the line because it is so long, really\x0a  1. inner\x0a  2. more\x0a\x0a     and a paragraph\x0a- [ ] open\x0a- [x] done\x0a\x0a10. ten\x0a11. eleven\x0a\x0a> quoted text\x0a> > deeper\x0a>\x0a> - x\x0a\x0a```sh\x0aecho\thi   there\x0a  more\x0a```\x0a\x0a| Name | Number | Text with a lot of words in it so that it has to be broken |\x0a|:--|--:|:-:|\x0a| a `b` | 12 | yes |\x0a| \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e | 3 | lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod |\x0a\x0a***\x0a<div>\x0a raw <b>html</b>\x0a</div>\x0a\x0a-\x0a### Third\x0a
+file	t.md	| a | b |\x0a|--|:-:|\x0a| 1 | long words here |\x0a| `x\\|y` | |\x0a
+file	h.md	# One\x0a## Two `x`\x0a# One\x0a
+
+run	--html	--raw	--commonmark
+status	0
+run	--html	--raw	--commonmark
+in	# a
+out	<h1>a</h1>
+status	0
+run	--html	--raw	--commonmark
+in	## a ##
+out	<h2>a</h2>
+status	0
+run	--html	--raw	--commonmark
+in	####### a
+out	<p>####### a</p>
+status	0
+run	--html	--raw	--commonmark
+in	a\x0a===
+out	<h1>a</h1>
+status	0
+run	--html	--raw	--commonmark
+in	a\x0ab\x0a---
+out	<h2>a
+out	b</h2>
+status	0
+run	--html	--raw	--commonmark
+in	a\x0a\x0ab
+out	<p>a</p>
+out	<p>b</p>
+status	0
+run	--html	--raw	--commonmark
+in	a  \x0ab
+out	<p>a<br />
+out	b</p>
+status	0
+run	--html	--raw	--commonmark
+in	a\\\x0ab
+out	<p>a<br />
+out	b</p>
+status	0
+run	--html	--raw	--commonmark
+in	    code\x0a\x0a    more
+out	<pre><code>code
+out	
+out	more
+out	</code></pre>
+status	0
+run	--html	--raw	--commonmark
+in	\tcode
+out	<pre><code>code
+out	</code></pre>
+status	0
+run	--html	--raw	--commonmark
+in	```\x0aa\x0a```
+out	<pre><code>a
+out	</code></pre>
+status	0
+run	--html	--raw	--commonmark
+in	~~~ sh x\x0aa\x0a```\x0a~~~
+out	<pre><code class="language-sh">a
+out	```
+out	</code></pre>
+status	0
+run	--html	--raw	--commonmark
+in	> a\x0ab\x0a> c
+out	<blockquote>
+out	<p>a
+out	b
+out	c</p>
+out	</blockquote>
+status	0
+run	--html	--raw	--commonmark
+in	> > a\x0a> b
+out	<blockquote>
+out	<blockquote>
+out	<p>a
+out	b</p>
+out	</blockquote>
+out	</blockquote>
+status	0
+run	--html	--raw	--commonmark
+in	- a\x0a- b
+out	<ul>
+out	<li>a</li>
+out	<li>b</li>
+out	</ul>
+status	0
+run	--html	--raw	--commonmark
+in	- a\x0a\x0a- b
+out	<ul>
+out	<li>
+out	<p>a</p>
+out	</li>
+out	<li>
+out	<p>b</p>
+out	</li>
+out	</ul>
+status	0
+run	--html	--raw	--commonmark
+in	- a\x0a  - b\x0a    - c
+out	<ul>
+out	<li>a
+out	<ul>
+out	<li>b
+out	<ul>
+out	<li>c</li>
+out	</ul>
+out	</li>
+out	</ul>
+out	</li>
+out	</ul>
+status	0
+run	--html	--raw	--commonmark
+in	1. a\x0a2. b
+out	<ol>
+out	<li>a</li>
+out	<li>b</li>
+out	</ol>
+status	0
+run	--html	--raw	--commonmark
+in	7) a\x0a8) b
+out	<ol start="7">
+out	<li>a</li>
+out	<li>b</li>
+out	</ol>
+status	0
+run	--html	--raw	--commonmark
+in	- a\x0a+ b
+out	<ul>
+out	<li>a</li>
+out	</ul>
+out	<ul>
+out	<li>b</li>
+out	</ul>
+status	0
+run	--html	--raw	--commonmark
+in	-
+out	<ul>
+out	<li></li>
+out	</ul>
+status	0
+run	--html	--raw	--commonmark
+in	1.
+out	<ol>
+out	<li></li>
+out	</ol>
+status	0
+run	--html	--raw	--commonmark
+in	* * *
+out	<hr />
+status	0
+run	--html	--raw	--commonmark
+in	- - -
+out	<hr />
+status	0
+run	--html	--raw	--commonmark
+in	***
+out	<hr />
+status	0
+run	--html	--raw	--commonmark
+in	_ _ _
+out	<hr />
+status	0
+run	--html	--raw	--commonmark
+in	<!-- a\x0a\x0ab -->\x0ac
+out	<!-- a
+out	
+out	b -->
+out	<p>c</p>
+status	0
+run	--html	--raw	--commonmark
+in	a <b c="d">e</b>
+out	<p>a <b c="d">e</b></p>
+status	0
+run	--html	--raw	--commonmark
+in	a <!-- b --> c
+out	<p>a <!-- b --> c</p>
+status	0
+run	--html	--raw	--commonmark
+in	*a* **b** ***c***
+out	<p><em>a</em> <strong>b</strong> <em><strong>c</strong></em></p>
+status	0
+run	--html	--raw	--commonmark
+in	*a **b** c*
+out	<p><em>a <strong>b</strong> c</em></p>
+status	0
+run	--html	--raw	--commonmark
+in	_a_b_
+out	<p><em>a_b</em></p>
+status	0
+run	--html	--raw	--commonmark
+in	a_b_c
+out	<p>a_b_c</p>
+status	0
+run	--html	--raw	--commonmark
+in	**a*
+out	<p>*<em>a</em></p>
+status	0
+run	--html	--raw	--commonmark
+in	*a**
+out	<p><em>a</em>*</p>
+status	0
+run	--html	--raw	--commonmark
+in	`a`
+out	<p><code>a</code></p>
+status	0
+run	--html	--raw	--commonmark
+in	`` a`b ``
+out	<p><code>a`b</code></p>
+status	0
+run	--html	--raw	--commonmark
+in	` a `
+out	<p><code>a</code></p>
+status	0
+run	--html	--raw	--commonmark
+in	`a
+out	<p>`a</p>
+status	0
+run	--html	--raw	--commonmark
+in	[a](b)
+out	<p><a href="b">a</a></p>
+status	0
+run	--html	--raw	--commonmark
+in	[a](<b c> "t")
+out	<p><a href="b%20c" title="t">a</a></p>
+status	0
+run	--html	--raw	--commonmark
+in	[a](b (t))
+out	<p><a href="b" title="t">a</a></p>
+status	0
+run	--html	--raw	--commonmark
+in	[a]: b "t"\x0a\x0a[a] [x][a] [a][]
+out	<p><a href="b" title="t">a</a> <a href="b" title="t">x</a> <a href="b" title="t">a</a></p>
+status	0
+run	--html	--raw	--commonmark
+in	![a *b*](c "d")
+out	<p><img src="c" alt="a b" title="d" /></p>
+status	0
+run	--html	--raw	--commonmark
+in	[![a](b)](c)
+out	<p><a href="c"><img src="b" alt="a" /></a></p>
+status	0
+run	--html	--raw	--commonmark
+in	<https://a.b>
+out	<p><a href="https://a.b">https://a.b</a></p>
+status	0
+run	--html	--raw	--commonmark
+in	<a@b.c>
+out	<p><a href="mailto:a@b.c">a@b.c</a></p>
+status	0
+run	--html	--raw	--commonmark
+in	&amp; &copy; &#65; &#x41; &nope;
+out	<p>&amp; \xc2\xa9 A A &amp;nope;</p>
+status	0
+run	--html	--raw	--commonmark
+in	\\*a\\* \\a
+out	<p>*a* \\a</p>
+status	0
+run	--html	--raw	--commonmark
+in	a & b < c > d "e"
+out	<p>a &amp; b &lt; c &gt; d &quot;e&quot;</p>
+status	0
+run	--html	--raw	--commonmark
+in	[a\\]](b)
+out	<p><a href="b">a]</a></p>
+status	0
+run	--html	--raw	--commonmark
+in	[a](b\\)c)
+out	<p><a href="b)c">a</a></p>
+status	0
+run	--html	--raw	--commonmark
+in	[a](b(c)d)
+out	<p><a href="b(c)d">a</a></p>
+status	0
+run	--html	--raw	--commonmark
+in	- a\x0a\x0a  b\x0a\x0a      c
+out	<ul>
+out	<li>
+out	<p>a</p>
+out	<p>b</p>
+out	<pre><code>c
+out	</code></pre>
+out	</li>
+out	</ul>
+status	0
+run	--html	--raw	--commonmark
+in	- ```\x0a  a\x0a  ```
+out	<ul>
+out	<li>
+out	<pre><code>a
+out	</code></pre>
+out	</li>
+out	</ul>
+status	0
+run	--html	--raw	--commonmark
+in	1. a\x0a\x0a   > b
+out	<ol>
+out	<li>
+out	<p>a</p>
+out	<blockquote>
+out	<p>b</p>
+out	</blockquote>
+out	</li>
+out	</ol>
+status	0
+run	--html	--raw	--commonmark
+in	a\x0a- b
+out	<p>a</p>
+out	<ul>
+out	<li>b</li>
+out	</ul>
+status	0
+run	--html	--raw	--commonmark
+in	a\x0a1. b
+out	<p>a</p>
+out	<ol>
+out	<li>b</li>
+out	</ol>
+status	0
+run	--html	--raw	--commonmark
+in	a\x0a2. b
+out	<p>a
+out	2. b</p>
+status	0
+run	--html	--raw	--commonmark
+in	    a\x0ab
+out	<pre><code>a
+out	</code></pre>
+out	<p>b</p>
+status	0
+run	--html	--raw	--commonmark
+in	a\x0a    b
+out	<p>a
+out	b</p>
+status	0
+run	--html	--raw	--commonmark
+in	> ```\x0a> a\x0a\x0ab
+out	<blockquote>
+out	<pre><code>a
+out	</code></pre>
+out	</blockquote>
+out	<p>b</p>
+status	0
+run	--html	--raw	--commonmark
+in	[a]:\x0ab\x0a\x0a[a]
+out	<p><a href="b">a</a></p>
+status	0
+run	--html	--raw	--commonmark
+in	[A]: /u\x0a\x0a[a]
+out	<p><a href="/u">a</a></p>
+status	0
+run	--html	--raw	--commonmark
+in	\xc3\xa9 [\xc3\xbc](/\xc3\xb6) "x"
+out	<p>\xc3\xa9 <a href="/%C3%B6">\xc3\xbc</a> &quot;x&quot;</p>
+status	0
+run	--html	--raw	--commonmark
+in	a\xc2\xa0b *\xc2\xa0c*
+out	<p>a\xc2\xa0b *\xc2\xa0c*</p>
+status	0
+run	--html	--raw	--commonmark
+in	<a\x0ab="c">
+out	<p><a
+out	b="c"></p>
+status	0
+run	--html	--raw	--commonmark
+in	<script>\x0a\x0aa\x0a</script>\x0ab
+out	<script>
+out	
+out	a
+out	</script>
+out	<p>b</p>
+status	0
+run	--html	--raw	--commonmark
+in	* a\x0a *b*\x0a
+out	<ul>
+out	<li>a
+out	<em>b</em></li>
+out	</ul>
+status	0
+run	--html	--raw	--commonmark
+in	- a\x0a -b\x0a  - c
+out	<ul>
+out	<li>a
+out	-b
+out	<ul>
+out	<li>c</li>
+out	</ul>
+out	</li>
+out	</ul>
+status	0
+run	--html	--raw	--commonmark
+in	\ta\x0a\x0a\tb
+out	<pre><code>a
+out	
+out	b
+out	</code></pre>
+status	0
+run	--html	--raw	--commonmark
+in	#\ta
+out	<h1>a</h1>
+status	0
+run	--html	--raw	--commonmark
+in	#a
+out	<p>#a</p>
+status	0
+run	--html	--raw	--commonmark
+in	# a # b #
+out	<h1>a # b</h1>
+status	0
+run	--html	--raw	--commonmark
+in	Foo\x0a    ---
+out	<p>Foo
+out	---</p>
+status	0
+run	--html	--raw	--commonmark
+in	- foo\x0a***\x0a- bar
+out	<ul>
+out	<li>foo</li>
+out	</ul>
+out	<hr />
+out	<ul>
+out	<li>bar</li>
+out	</ul>
+status	0
+run	--html	--raw	--commonmark
+in	+ a\x0a+\x0a+ c
+out	<ul>
+out	<li>a</li>
+out	<li></li>
+out	<li>c</li>
+out	</ul>
+status	0
+run	--html	--raw	--commonmark
+in	# Tea & *more* `code`\x0a\x0aHot **and *cold*** water with [a link](https://example.org/a) and <https://x.org>, ~~old~~ text that goes on for long enough to be broken into several lines here.  \x0aA hard break. ![pic](a.png)\x0a\x0a## Second\x0a\x0a- one\x0a- two with a long text that goes over the end of the line because it is so long, really\x0a  1. inner\x0a  2. more\x0a\x0a     and a paragraph\x0a- [ ] open\x0a- [x] done\x0a\x0a10. ten\x0a11. eleven\x0a\x0a> quoted text\x0a> > deeper\x0a>\x0a> - x\x0a\x0a```sh\x0aecho\thi   there\x0a  more\x0a```\x0a\x0a| Name | Number | Text with a lot of words in it so that it has to be broken |\x0a|:--|--:|:-:|\x0a| a `b` | 12 | yes |\x0a| \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e | 3 | lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod |\x0a\x0a***\x0a<div>\x0a raw <b>html</b>\x0a</div>\x0a\x0a-\x0a### Third\x0a
+out	<h1>Tea &amp; <em>more</em> <code>code</code></h1>
+out	<p>Hot <strong>and <em>cold</em></strong> water with <a href="https://example.org/a">a link</a> and <a href="https://x.org">https://x.org</a>, ~~old~~ text that goes on for long enough to be broken into several lines here.<br />
+out	A hard break. <img src="a.png" alt="pic" /></p>
+out	<h2>Second</h2>
+out	<ul>
+out	<li>one</li>
+out	<li>two with a long text that goes over the end of the line because it is so long, really
+out	<ol>
+out	<li>
+out	<p>inner</p>
+out	</li>
+out	<li>
+out	<p>more</p>
+out	<p>and a paragraph</p>
+out	</li>
+out	</ol>
+out	</li>
+out	<li>[ ] open</li>
+out	<li>[x] done</li>
+out	</ul>
+out	<ol start="10">
+out	<li>ten</li>
+out	<li>eleven</li>
+out	</ol>
+out	<blockquote>
+out	<p>quoted text</p>
+out	<blockquote>
+out	<p>deeper</p>
+out	</blockquote>
+out	<ul>
+out	<li>x</li>
+out	</ul>
+out	</blockquote>
+out	<pre><code class="language-sh">echo\thi   there
+out	  more
+out	</code></pre>
+out	<p>| Name | Number | Text with a lot of words in it so that it has to be broken |
+out	|:--|--:|:-:|
+out	| a <code>b</code> | 12 | yes |
+out	| \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e | 3 | lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod |</p>
+out	<hr />
+out	<div>
+out	 raw <b>html</b>
+out	</div>
+out	<ul>
+out	<li></li>
+out	</ul>
+out	<h3>Third</h3>
+status	0
+# ours
+run	-w	60	a.md
+out	Tea & more code
+out	\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81
+out	
+out	Hot and cold water with a link (https://example.org/a) and
+out	https://x.org, old text that goes on for long enough to be
+out	broken into several lines here.
+out	A hard break. [image: pic] (a.png)
+out	
+out	Second
+out	\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80
+out	
+out	\xe2\x80\xa2 one
+out	\xe2\x80\xa2 two with a long text that goes over the end of the line
+out	  because it is so long, really
+out	  1. inner
+out	
+out	  2. more
+out	
+out	     and a paragraph
+out	\xe2\x80\xa2 \xe2\x98\x90 open
+out	\xe2\x80\xa2 \xe2\x98\x91 done
+out	
+out	10. ten
+out	11. eleven
+out	
+out	\xe2\x94\x82 quoted text
+out	\xe2\x94\x82
+out	\xe2\x94\x82 \xe2\x94\x82 deeper
+out	\xe2\x94\x82
+out	\xe2\x94\x82 \xe2\x80\xa2 x
+out	
+out	    echo    hi   there
+out	      more
+out	
+out	Name   \xe2\x94\x82 Number \xe2\x94\x82 Text with a lot of words in it so that it
+out	       \xe2\x94\x82        \xe2\x94\x82              has to be broken
+out	\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80
+out	a b    \xe2\x94\x82     12 \xe2\x94\x82                    yes
+out	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \xe2\x94\x82      3 \xe2\x94\x82   lorem ipsum dolor sit amet consectetur
+out	       \xe2\x94\x82        \xe2\x94\x82       adipiscing elit sed do eiusmod
+out	
+out	\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80
+out	
+out	<div>
+out	 raw <b>html</b>
+out	</div>
+out	
+out	\xe2\x80\xa2
+out	
+out	Third
+status	0
+# ours
+run	-w	30	a.md
+out	Tea & more code
+out	\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81
+out	
+out	Hot and cold water with a link
+out	(https://example.org/a) and
+out	https://x.org, old text that
+out	goes on for long enough to be
+out	broken into several lines
+out	here.
+out	A hard break. [image: pic]
+out	(a.png)
+out	
+out	Second
+out	\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80
+out	
+out	\xe2\x80\xa2 one
+out	\xe2\x80\xa2 two with a long text that
+out	  goes over the end of the
+out	  line because it is so long,
+out	  really
+out	  1. inner
+out	
+out	  2. more
+out	
+out	     and a paragraph
+out	\xe2\x80\xa2 \xe2\x98\x90 open
+out	\xe2\x80\xa2 \xe2\x98\x91 done
+out	
+out	10. ten
+out	11. eleven
+out	
+out	\xe2\x94\x82 quoted text
+out	\xe2\x94\x82
+out	\xe2\x94\x82 \xe2\x94\x82 deeper
+out	\xe2\x94\x82
+out	\xe2\x94\x82 \xe2\x80\xa2 x
+out	
+out	    echo    hi   there
+out	      more
+out	
+out	Name   \xe2\x94\x82 Number \xe2\x94\x82 Text with a
+out	       \xe2\x94\x82        \xe2\x94\x82 lot of words
+out	       \xe2\x94\x82        \xe2\x94\x82   in it so
+out	       \xe2\x94\x82        \xe2\x94\x82 that it has
+out	       \xe2\x94\x82        \xe2\x94\x82 to be broken
+out	\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80
+out	a b    \xe2\x94\x82     12 \xe2\x94\x82     yes
+out	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \xe2\x94\x82      3 \xe2\x94\x82 lorem ipsum
+out	       \xe2\x94\x82        \xe2\x94\x82  dolor sit
+out	       \xe2\x94\x82        \xe2\x94\x82     amet
+out	       \xe2\x94\x82        \xe2\x94\x82 consectetur
+out	       \xe2\x94\x82        \xe2\x94\x82  adipiscing
+out	       \xe2\x94\x82        \xe2\x94\x82 elit sed do
+out	       \xe2\x94\x82        \xe2\x94\x82   eiusmod
+out	
+out	\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80
+out	
+out	<div>
+out	 raw <b>html</b>
+out	</div>
+out	
+out	\xe2\x80\xa2
+out	
+out	Third
+status	0
+# ours
+run	-w	8	a.md
+out	Tea &
+out	more
+out	code
+out	\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81
+out	
+out	Hot and
+out	cold
+out	water
+out	with a
+out	link
+out	(https:/
+out	/example
+out	.org/a)
+out	and
+out	https://
+out	x.org,
+out	old text
+out	that
+out	goes on
+out	for long
+out	enough
+out	to be
+out	broken
+out	into
+out	several
+out	lines
+out	here.
+out	A hard
+out	break.
+out	[image:
+out	pic]
+out	(a.png)
+out	
+out	Second
+out	\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80
+out	
+out	\xe2\x80\xa2 one
+out	\xe2\x80\xa2 two
+out	  with a
+out	  long
+out	  text
+out	  that
+out	  goes
+out	  over
+out	  the
+out	  end of
+out	  the
+out	  line
+out	  becaus
+out	  e it
+out	  is so
+out	  long,
+out	  really
+out	  1. inn
+out	     er
+out	
+out	  2. mor
+out	     e
+out	
+out	     and
+out	     a
+out	     par
+out	     agr
+out	     aph
+out	\xe2\x80\xa2 \xe2\x98\x90 open
+out	\xe2\x80\xa2 \xe2\x98\x91 done
+out	
+out	10. ten
+out	11. elev
+out	    en
+out	
+out	\xe2\x94\x82 quoted
+out	\xe2\x94\x82 text
+out	\xe2\x94\x82
+out	\xe2\x94\x82 \xe2\x94\x82 deep
+out	\xe2\x94\x82 \xe2\x94\x82 er
+out	\xe2\x94\x82
+out	\xe2\x94\x82 \xe2\x80\xa2 x
+out	
+out	    echo    hi   there
+out	      more
+out	
+out	Nam \xe2\x94\x82 Num \xe2\x94\x82 Tex
+out	e   \xe2\x94\x82 ber \xe2\x94\x82  t
+out	    \xe2\x94\x82     \xe2\x94\x82 wit
+out	    \xe2\x94\x82     \xe2\x94\x82 h a
+out	    \xe2\x94\x82     \xe2\x94\x82 lot
+out	    \xe2\x94\x82     \xe2\x94\x82 of
+out	    \xe2\x94\x82     \xe2\x94\x82 wor
+out	    \xe2\x94\x82     \xe2\x94\x82 ds
+out	    \xe2\x94\x82     \xe2\x94\x82 in
+out	    \xe2\x94\x82     \xe2\x94\x82 it
+out	    \xe2\x94\x82     \xe2\x94\x82 so
+out	    \xe2\x94\x82     \xe2\x94\x82 tha
+out	    \xe2\x94\x82     \xe2\x94\x82  t
+out	    \xe2\x94\x82     \xe2\x94\x82 it
+out	    \xe2\x94\x82     \xe2\x94\x82 has
+out	    \xe2\x94\x82     \xe2\x94\x82 to
+out	    \xe2\x94\x82     \xe2\x94\x82 be
+out	    \xe2\x94\x82     \xe2\x94\x82 bro
+out	    \xe2\x94\x82     \xe2\x94\x82 ken
+out	\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80
+out	a b \xe2\x94\x82  12 \xe2\x94\x82 yes
+out	\xe6\x97\xa5  \xe2\x94\x82   3 \xe2\x94\x82 lor
+out	\xe6\x9c\xac  \xe2\x94\x82     \xe2\x94\x82 em
+out	\xe8\xaa\x9e  \xe2\x94\x82     \xe2\x94\x82 ips
+out	    \xe2\x94\x82     \xe2\x94\x82 um
+out	    \xe2\x94\x82     \xe2\x94\x82 dol
+out	    \xe2\x94\x82     \xe2\x94\x82 or
+out	    \xe2\x94\x82     \xe2\x94\x82 sit
+out	    \xe2\x94\x82     \xe2\x94\x82 ame
+out	    \xe2\x94\x82     \xe2\x94\x82  t
+out	    \xe2\x94\x82     \xe2\x94\x82 con
+out	    \xe2\x94\x82     \xe2\x94\x82 sec
+out	    \xe2\x94\x82     \xe2\x94\x82 tet
+out	    \xe2\x94\x82     \xe2\x94\x82 ur
+out	    \xe2\x94\x82     \xe2\x94\x82 adi
+out	    \xe2\x94\x82     \xe2\x94\x82 pis
+out	    \xe2\x94\x82     \xe2\x94\x82 cin
+out	    \xe2\x94\x82     \xe2\x94\x82  g
+out	    \xe2\x94\x82     \xe2\x94\x82 eli
+out	    \xe2\x94\x82     \xe2\x94\x82  t
+out	    \xe2\x94\x82     \xe2\x94\x82 sed
+out	    \xe2\x94\x82     \xe2\x94\x82 do
+out	    \xe2\x94\x82     \xe2\x94\x82 eiu
+out	    \xe2\x94\x82     \xe2\x94\x82 smo
+out	    \xe2\x94\x82     \xe2\x94\x82  d
+out	
+out	\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80
+out	
+out	<div>
+out	 raw <b>html</b>
+out	</div>
+out	
+out	\xe2\x80\xa2
+out	
+out	Third
+status	0
+# ours
+run	-w	50	--color=always	a.md
+out	\x1b[0;1;35mTea & \x1b[0;1;3;35mmore\x1b[0;1;35m \x1b[0;1;35mcode\x1b[0m
+out	\x1b[0;2m\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81\x1b[0m
+out	
+out	Hot \x1b[0;1mand \x1b[0;1;3mcold\x1b[0m water with \x1b[0;4;34ma link\x1b[0m
+out	\x1b[0;2m(https://example.org/a)\x1b[0m and \x1b[0;4;34mhttps://x.org\x1b[0m, \x1b[0;9mold\x1b[0m
+out	text that goes on for long enough to be broken
+out	into several lines here.
+out	A hard break. \x1b[0;2m[image: pic] (a.png)\x1b[0m
+out	
+out	\x1b[0;1;35mSecond\x1b[0m
+out	\x1b[0;2m\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\x1b[0m
+out	
+out	\xe2\x80\xa2 one
+out	\xe2\x80\xa2 two with a long text that goes over the end of
+out	  the line because it is so long, really
+out	  1. inner
+out	
+out	  2. more
+out	
+out	     and a paragraph
+out	\xe2\x80\xa2 \xe2\x98\x90 open
+out	\xe2\x80\xa2 \xe2\x98\x91 done
+out	
+out	10. ten
+out	11. eleven
+out	
+out	\x1b[0;2m\xe2\x94\x82\x1b[0m quoted text
+out	\x1b[0;2m\xe2\x94\x82\x1b[0m
+out	\x1b[0;2m\xe2\x94\x82\x1b[0m \x1b[0;2m\xe2\x94\x82\x1b[0m deeper
+out	\x1b[0;2m\xe2\x94\x82\x1b[0m
+out	\x1b[0;2m\xe2\x94\x82\x1b[0m \xe2\x80\xa2 x
+out	
+out	    \x1b[0;36mecho    hi   there\x1b[0m
+out	    \x1b[0;36m  more\x1b[0m
+out	
+out	\x1b[0;1mName\x1b[0m   \x1b[0;2m\xe2\x94\x82\x1b[0m \x1b[0;1mNumber\x1b[0m \x1b[0;2m\xe2\x94\x82\x1b[0m  \x1b[0;1mText with a lot of words in it\x1b[0m
+out	       \x1b[0;2m\xe2\x94\x82\x1b[0m        \x1b[0;2m\xe2\x94\x82\x1b[0m   \x1b[0;1mso that it has to be broken\x1b[0m
+out	\x1b[0;2m\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\x1b[0m
+out	a \x1b[0;36mb\x1b[0m    \x1b[0;2m\xe2\x94\x82\x1b[0m     12 \x1b[0;2m\xe2\x94\x82\x1b[0m               yes
+out	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \x1b[0;2m\xe2\x94\x82\x1b[0m      3 \x1b[0;2m\xe2\x94\x82\x1b[0m    lorem ipsum dolor sit amet
+out	       \x1b[0;2m\xe2\x94\x82\x1b[0m        \x1b[0;2m\xe2\x94\x82\x1b[0m consectetur adipiscing elit sed
+out	       \x1b[0;2m\xe2\x94\x82\x1b[0m        \x1b[0;2m\xe2\x94\x82\x1b[0m            do eiusmod
+out	
+out	\x1b[0;2m\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\x1b[0m
+out	
+out	\x1b[0;2m<div>\x1b[0m
+out	\x1b[0;2m raw <b>html</b>\x1b[0m
+out	\x1b[0;2m</div>\x1b[0m
+out	
+out	\xe2\x80\xa2
+out	
+out	\x1b[0;1;35mThird\x1b[0m
+status	0
+# ours
+run	--html	t.md
+out	<table>
+out	<thead>
+out	<tr>
+out	<th>a</th>
+out	<th align="center">b</th>
+out	</tr>
+out	</thead>
+out	<tbody>
+out	<tr>
+out	<td>1</td>
+out	<td align="center">long words here</td>
+out	</tr>
+out	<tr>
+out	<td><code>x|y</code></td>
+out	<td align="center"></td>
+out	</tr>
+out	</tbody>
+out	</table>
+status	0
+# ours
+run	--headings	h.md	a.md
+out	One  #one
+out	  Two x  #two-x
+out	One  #one-1
+out	Tea & more code  #tea--more-code
+out	  Second  #second
+out	    Third  #third
+status	0
+# ours
+run	--page	h.md
+out	<!DOCTYPE html>
+out	<html>
+out	<head>
+out	<meta charset="utf-8">
+out	<meta name="viewport" content="width=device-width">
+out	<title>One</title>
+out	<style>
+out	body { max-width: 46em; margin: 2em auto; padding: 0 1em; font: 1em/1.5 system-ui, sans-serif }
+out	pre { overflow: auto; padding: 1em; background: #8882 }
+out	table { border-collapse: collapse }
+out	td, th { border: 1px solid #8888; padding: 0.3em 0.6em }
+out	blockquote { margin-left: 0; padding-left: 1em; border-left: 3px solid #8888 }
+out	img { max-width: 100% }
+out	</style>
+out	</head>
+out	<body>
+out	<h1 id="one">One</h1>
+out	<h2 id="two-x">Two <code>x</code></h2>
+out	<h1 id="one-1">One</h1>
+out	</body>
+out	</html>
+status	0
+# ours
+run	--html
+in	<b>x</b> [a](javascript:x) [b](https://c) www.d.org ~~e~~\x0a\x0a- [x] f\x0a
+out	<p>&lt;b&gt;x&lt;/b&gt; <a href="">a</a> <a href="https://c">b</a> <a href="http://www.d.org">www.d.org</a> <del>e</del></p>
+out	<ul>
+out	<li><input type="checkbox" checked="" disabled="" /> f</li>
+out	</ul>
+status	0
+# ours
+run	--html	--raw
+in	<b>x</b> [a](javascript:x)\x0a
+out	<p><b>x</b> <a href="javascript:x">a</a></p>
+status	0
+# ours
+run	-w	20
+in	esc \x1b]0;t\x07 \xc2\x9b31m \x7f\x0a
+out	esc \xe2\x90\x9b]0;t\xe2\x90\x87 \xef\xbf\xbd31m \xe2\x90\xa1
+status	0
+# ours
+run	-w	12
+in	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e e\xcc\x81e\xcc\x81 \xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7 ok\x0a
+out	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e
+out	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e e\xcc\x81e\xcc\x81 \xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7
+out	ok
+status	0
+# ours
+run	-w	20
+in	<br>a<br>b  \x0ac [x](#y) [](z) ![](i)\x0a
+out	
+out	a
+out	b
+out	c x (z) [image] (i)
+status	0
+# ours
+run	-w	20
+in	> \x0a\x0a- \x0a\x0a1. \x0a\x0a`` ``\x0a
+out	\xe2\x94\x82
+out	
+out	\xe2\x80\xa2
+out	
+out	1.
+out	
+out	
+status	0
+# ours
+run	-w	20
+in	| a | b | c | d | e | f | g |\x0a|--|--|--|--|--|--|--|\x0a| lorem ipsum | dolor | sit | amet | con | secte | tur |\x0a
+out	a   \xe2\x94\x82 b   \xe2\x94\x82 c   \xe2\x94\x82 d   \xe2\x94\x82 e   \xe2\x94\x82 f   \xe2\x94\x82 g
+out	\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80
+out	lor \xe2\x94\x82 dol \xe2\x94\x82 sit \xe2\x94\x82 ame \xe2\x94\x82 con \xe2\x94\x82 sec \xe2\x94\x82 tur
+out	em  \xe2\x94\x82 or  \xe2\x94\x82     \xe2\x94\x82 t   \xe2\x94\x82     \xe2\x94\x82 te  \xe2\x94\x82 
+out	ips \xe2\x94\x82     \xe2\x94\x82     \xe2\x94\x82     \xe2\x94\x82     \xe2\x94\x82     \xe2\x94\x82 
+out	um  \xe2\x94\x82     \xe2\x94\x82     \xe2\x94\x82     \xe2\x94\x82     \xe2\x94\x82     \xe2\x94\x82 
+status	0
+# ours
+run	-w	30
+in	  9. a\x0a 10. b\x0a\x0a     c\x0a
+out	 9. a
+out	
+out	10. b
+out	
+out	    c
+status	0
+# ours
+run
+in	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+out	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+out	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+out	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+status	0
+# ours
+run	gone	h.md
+out	One
+out	\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81
+out	
+out	Two x
+out	\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80
+out	
+out	One
+out	\xe2\x94\x81\xe2\x94\x81\xe2\x94\x81
+status	1
+# ours
+run	-w	0
+status	1
+# ours
+run	-w	x
+status	1
+# ours
+run	--color=x
+status	1
+# ours
+run	--nope
+status	1
+# ours
+run	-
+in	\xff\xfe a\x00b\x0a
+out	\xef\xbf\xbd\xef\xbf\xbd a\xef\xbf\xbdb
+status	0

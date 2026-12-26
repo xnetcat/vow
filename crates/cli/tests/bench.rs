@@ -39,7 +39,7 @@ bench "each: with a vector" {
   let v = fill(500);
   bench.each(
     proc(i) => loop (j: i64 = 0, s: i64 = i) -> i64 where 0 <= j {
-      if j < vec.len(v) { continue(j + 1, i64.xor(s * 3, v[j])) } else { break(s) }
+      if j < vec.len(v) { continue(j + 1, i64.xor(s *% 3, v[j])) } else { break(s) }
     },
   );
   vec.drop(v);
@@ -93,14 +93,17 @@ bench "twice" { bench.each(proc(i) => i * i); bench.each(proc(i) => i); }
 bench "inside" { helper() }
 bench "overflows" { deep(0) }
 bench "constant" { 5 }
+bench "too large" { bench.each(proc(i) => (9223372036854775807 - i) + 2 * i); }
 "#,
     );
     let out = bench(&dir, &["b.vow", "--seconds", "0.05", "--json"]);
     assert_eq!(out.status, Some(1), "{}{}", out.stdout, out.stderr);
-    let got = node_json(&out.stdout, "j.benches.map(b => b.name + '=' + (b.reason ?? b.notes.join()).split(':')[0]).join('\\n')");
-    let want =
-        "never=it measures nothing\ntwice=it measures two things\ninside=it measures two things\noverflows=stack overflow (SIGSEGV)\n\
-                constant=this costs no more than the loop around it";
+    let got = node_json(
+        &out.stdout,
+        "j.benches.map(b => b.name + '=' + (b.reason ?? b.notes.join()).replace(/^b\\.vow:\\d+:\\d+: /, '').split(':')[0]).join('\\n')",
+    );
+    let want = "never=it measures nothing\ntwice=it measures two things\ninside=it measures two things\noverflows=stack overflow\n\
+                constant=this costs no more than the loop around it\ntoo large=the sum does not fit into an `i64` (status 134)";
     assert_eq!(got, want);
     // An error is one of the file, as in `vow check`.
     write(&dir, "bad.vow", "bench \"x\" { 1 }\nbench \"\" { 2 }\n");
@@ -160,10 +163,16 @@ fn a_slower_program_is_found() {
 fn whole_programs_are_compared() {
     let dir = TempDir::new("bench-programs");
     let slow = "i=0; while [ $i -lt 60000 ]; do i=$((i+1)); done";
-    let out = bench(&dir, &["--seconds", "0.5", "--json", "--", "sh", "-c", "true", "--", "sh", "-c", slow]);
+    // `sh` takes 30 ms to start on Windows, and the first time half a second: with five samples that one alone leaves the answer open.
+    let seconds = if cfg!(windows) { "2" } else { "0.5" };
+    let out = bench(&dir, &["--seconds", seconds, "--json", "--", "sh", "-c", "true", "--", "sh", "-c", slow]);
     assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
-    let got = "[j.among[0].verdict, j.among[0].ratio > 2, j.benches.every(b => b.memory > 1e5 && b.cpu > 0 && b.file === null)].join()";
-    assert_eq!(node_json(&out.stdout, got), "slower,true,true", "{}", out.stdout);
+    // Windows counts the time of a processor in steps of 16 ms.
+    let least = if cfg!(windows) { ">=" } else { ">" };
+    let got = format!(
+        "[j.among[0].verdict, j.among[0].ratio > 2, j.benches.every(b => b.memory > 1e5 && b.cpu {least} 0 && b.file === null)].join()"
+    );
+    assert_eq!(node_json(&out.stdout, &got), "slower,true,true", "{}", out.stdout);
     let out = bench(&dir, &["--seconds", "0.1", "--", "true", "--", "false", "--", "./nothing-here"]);
     assert_eq!(out.status, Some(1));
     assert!(

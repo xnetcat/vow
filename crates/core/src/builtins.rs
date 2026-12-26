@@ -2,6 +2,8 @@
 //! the kernel (which gives them types and reduction rules). Types are in
 //! `docs/LANGUAGE.md` section 5.2.
 
+use crate::term::Arith;
+
 /// What a global name refers to. The parser keeps one of these per known global.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlobalKind {
@@ -43,6 +45,35 @@ pub const I64_LT: &str = "i64.lt";
 pub const I64_LE: &str = "i64.le";
 /// How many zeros are below the lowest bit that is set; 64 for 0.
 pub const I64_CTZ: &str = "i64.ctz";
+
+/// Whether the exact result of `+`, `-` or `*` is an `i64`.
+pub const I64_ADD_FITS: &str = "i64.add_fits";
+pub const I64_SUB_FITS: &str = "i64.sub_fits";
+pub const I64_MUL_FITS: &str = "i64.mul_fits";
+/// `i64.add` and its like with a proof, the third argument, that the exact result fits.
+pub const I64_ADD_EXACT: &str = "i64.add_exact";
+pub const I64_SUB_EXACT: &str = "i64.sub_exact";
+pub const I64_MUL_EXACT: &str = "i64.mul_exact";
+/// The same without one: a program that computes a result that does not fit stops there. For the
+/// logic the value is that of `i64.add`, since nothing after the stop runs.
+pub const I64_ADD_OR_STOP: &str = "i64.add_or_stop";
+pub const I64_SUB_OR_STOP: &str = "i64.sub_or_stop";
+pub const I64_MUL_OR_STOP: &str = "i64.mul_or_stop";
+
+/// The four functions of each operator on `i64`.
+pub struct Overflowing {
+    pub op: Arith,
+    pub wraps: &'static str,
+    pub fits: &'static str,
+    pub exact: &'static str,
+    pub or_stop: &'static str,
+}
+
+pub const OVERFLOWING: [Overflowing; 3] = [
+    Overflowing { op: Arith::Add, wraps: I64_ADD, fits: I64_ADD_FITS, exact: I64_ADD_EXACT, or_stop: I64_ADD_OR_STOP },
+    Overflowing { op: Arith::Sub, wraps: I64_SUB, fits: I64_SUB_FITS, exact: I64_SUB_EXACT, or_stop: I64_SUB_OR_STOP },
+    Overflowing { op: Arith::Mul, wraps: I64_MUL, fits: I64_MUL_FITS, exact: I64_MUL_EXACT, or_stop: I64_MUL_OR_STOP },
+];
 
 pub const IO_PRINT_I64: &str = "io.print_i64";
 
@@ -124,20 +155,41 @@ pub const VEC_EXCHANGE: &str = "vec.exchange";
 pub const VEC_SET: &str = "vec.set";
 pub const VEC_FREE: &str = "vec.free";
 pub const VEC_DROP: &str = "vec.drop";
+/// The views that `std/vec.vow` and `std/text.vow` declare.
+pub const VEC_PART: &str = "vec.Part";
+pub const TEXT_PART: &str = "text.Part";
 
 /// The builtin functions that are projections: applied to a place, such a call is itself a
 /// place, a part of the value that its one `ref` parameter borrows.
 pub const PROJECTIONS: &[&str] = &[VEC_AT];
 
-/// The builtin types with elements by number, each with the function that `a[i]` is for a value
-/// of the type. The parameters of the function are those of the type, the value, the number and
+/// The types with elements by number, each with the function that `a[i]` is for a value
+/// of the type. All are builtin but the parts, which `std/` declares. The parameters of the function are those of the type, the value, the number and
 /// the proofs that it is in bounds.
-pub const INDEXED: &[(&str, &str)] =
-    &[(ARRAY, ARRAY_GET), (VEC, VEC_AT), (STR, STR_BYTE), (BYTES, BYTES_GET), (I32S, "I32s.get"), (I16S, "I16s.get"), (F32S, "F32s.get")];
+pub const INDEXED: &[(&str, &str)] = &[
+    (ARRAY, ARRAY_GET),
+    (VEC, VEC_AT),
+    (STR, STR_BYTE),
+    (BYTES, BYTES_GET),
+    (I32S, "I32s.get"),
+    (I16S, "I16s.get"),
+    (F32S, "F32s.get"),
+    (VEC_PART, "vec.part_at"),
+    (TEXT_PART, "text.part_at"),
+];
 
 /// The function that counts the elements of each of [`INDEXED`].
-pub const COUNTED: &[(&str, &str)] =
-    &[(ARRAY, ARRAY_LEN), (VEC, VEC_LEN), (STR, STR_LEN), (BYTES, BYTES_LEN), (I32S, "I32s.len"), (I16S, "I16s.len"), (F32S, "F32s.len")];
+pub const COUNTED: &[(&str, &str)] = &[
+    (ARRAY, ARRAY_LEN),
+    (VEC, VEC_LEN),
+    (STR, STR_LEN),
+    (BYTES, BYTES_LEN),
+    (I32S, "I32s.len"),
+    (I16S, "I16s.len"),
+    (F32S, "F32s.len"),
+    (VEC_PART, "vec.part_len"),
+    (TEXT_PART, "text.part_len"),
+];
 
 /// The functions of the standard library that the parts of `$"..{x}.."` are, together with
 /// `Str.concat`: each adds something to a text, and `std.append` frees what it added.
@@ -234,6 +286,15 @@ pub const BUILTINS: &[(&str, GlobalKind)] = &[
     (I64_LT, GlobalKind::Fn { params: 2 }),
     (I64_LE, GlobalKind::Fn { params: 2 }),
     (I64_CTZ, GlobalKind::Fn { params: 1 }),
+    (I64_ADD_FITS, GlobalKind::Fn { params: 2 }),
+    (I64_SUB_FITS, GlobalKind::Fn { params: 2 }),
+    (I64_MUL_FITS, GlobalKind::Fn { params: 2 }),
+    (I64_ADD_EXACT, GlobalKind::Fn { params: 3 }),
+    (I64_SUB_EXACT, GlobalKind::Fn { params: 3 }),
+    (I64_MUL_EXACT, GlobalKind::Fn { params: 3 }),
+    (I64_ADD_OR_STOP, GlobalKind::Fn { params: 2 }),
+    (I64_SUB_OR_STOP, GlobalKind::Fn { params: 2 }),
+    (I64_MUL_OR_STOP, GlobalKind::Fn { params: 2 }),
     (IO_PRINT_I64, GlobalKind::Proc { params: 1 }),
     (PROC, GlobalKind::TypeConst { params: 1 }),
 ];

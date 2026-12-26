@@ -1,0 +1,85 @@
+0 rows, 0 changed
+int(1) | int(2) | real(1.5) | text("x") | null | int(1) | text("12345678901234567890.123") | int(1) | blob("\0ÿ")
+1 rows, 0 changed
+text("a'b;--") | int(5) | real(1.0e300) | blob("\0ÿ'") | null
+1 rows, 0 changed
+int(7) | text("is ? ok") | int(1) | text(" ? ") | text("it's ?")
+1 rows, 0 changed
+int(1) | int(1)
+1 rows, 0 changed
+0 rows, 0 changed
+int(1)
+1 rows, 1 changed
+error: unique: duplicate key value violates unique constraint "u_email_key" (23505). Key (email)=(a@b.c) already exists.
+error: constraint: new row for relation "u" violates check constraint "u_age_check" (23514). Failing row contains (3, z@b.c, -1, null, null, null, null).
+error: constraint: null value in column "email" of relation "u" violates not-null constraint (23502). Failing row contains (4, null, 1, null, null, null, null).
+0 rows, 1 changed
+int(5) | text("x'); drop table u; --") | int(2) | null | null | null | null
+1 rows, 0 changed
+int(1) | text("a@b.c") | int(30) | int(1) | text("2026-01-31") | real(0.1) | blob("Ã©\0")
+int(5) | text("x'); drop table u; --") | int(2) | null | null | null | null
+2 rows, 0 changed
+real(0.1)
+1 rows, 0 changed
+0 rows, 0 changed
+text("0.1")
+1 rows, 0 changed
+0 rows, 2 changed
+0 rows, 0 changed
+0 rows, 0 changed
+error: wrong: a transaction is open already
+0 rows, 1 changed
+0 rows, 0 changed
+int(2)
+1 rows, 0 changed
+0 rows, 0 changed
+0 rows, 1 changed
+error: wrong: column "boom" does not exist (42703), at character 8
+error: wrong: current transaction is aborted, commands ignored until end of transaction block (25P02)
+error: wrong: the transaction had an error, and nothing of it was kept
+0 rows, 0 changed
+0 rows, 1 changed
+0 rows, 0 changed
+int(3)
+1 rows, 0 changed
+error: wrong: no transaction is open
+ok
+error: wrong: column "nonsense" does not exist (42703), at character 18
+int(5)
+1 rows, 0 changed
+ok
+ok
+heard ch"an: hello
+heard nothing
+int(7)
+1 rows, 0 changed
+0 rows, 0 changed
+1000 in
+error: wrong: relation "nothere" does not exist (42P01)
+int(1000) | int(10890) | int(3000) | real(50.00000000000044) | int(1000)
+1 rows, 0 changed
+int(1) | text("a\\b\tc\nd 1") | blob("\0\\x") | real(0.1)
+1 rows, 0 changed
+0	a\\b\tc\nd 0	\\x005c78	\N
+1	a\\b\tc\nd 1	\\x005c78	0.1
+error: wrong: `postgres.copy_in` sends the lines of a copy
+int(1)
+1 rows, 0 changed
+error: wrong: `postgres.copy_out` gives the lines of a copy
+int(2)
+1 rows, 0 changed
+error: wrong: `postgres.copy_in` sends the lines of a copy
+int(3)
+1 rows, 0 changed
+error: wrong: bind message supplies 0 parameters, but prepared statement "v39" requires 1 (08P01)
+error: wrong: could not determine data type of parameter $2 (42P18)
+text("300000 times xend")
+1 rows, 0 changed
+error: mismatch: invalid input syntax for type uuid: "nouuid" (22P02)
+real(NaN) | real(inf) | real(-inf) | real(-2.5e-10) | real(1.0e-7) | real(5.0e-324)
+1 rows, 0 changed
+0 rows, 0 changed
+0 rows, 0 changed
+error: busy: canceling statement due to statement timeout (57014)
+error: lost: terminating connection due to administrator command (57P01)
+error: lost: the connection to Postgres is over: connection reset

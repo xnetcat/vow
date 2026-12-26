@@ -1,5 +1,5 @@
 // The interfaces that the operators call for types that are no numbers, their instances for `i64`, `Bool` and `Str`,
-// and the proofs of `by derive` (LANGUAGE.md 5.12). A file that names one of the interfaces has this module without
+// and the proofs of `by derive` (LANGUAGE.md 5.14). A file that names one of the interfaces has this module without
 // an import. So a program that needs none of it does not check it.
 
 // ----- The laws of `std.cmp_str` -----
@@ -69,7 +69,7 @@ fn std.cmp_str_from_trans(ref a: Str, ref b: Str, ref c: Str, i: i64, ghost lo: 
   } else { ghost let z = std.cmp_ends(a, c, i, lo); auto }
 }
 
-// ----- What the operators call (LANGUAGE.md 5.12) -----
+// ----- What the operators call (LANGUAGE.md 5.14) -----
 
 // `==` and `!=`.
 interface std.Equal(T: Own) {

@@ -1,0 +1,177 @@
+// `std/term.vow` without a terminal: the names of keys, what is no key, and texts that are safe to show. `crates/cli/tests/term.rs` has the terminal.
+import "std/term.vow";
+
+fn is(s: Str, ref want: Str) -> Bool {
+  let r = Str.eq(s, want);
+  let u = Str.drop(s);
+  r
+}
+
+proc word(ref e: term.Event) -> Str {
+  match e {
+    key(name, text) => if name == text {
+      $"{name} "
+    } else {
+      if Str.len(text) == 0 { $"<{name}>" } else { $"<{name}={text}>" }
+    },
+    paste(text) => $"paste({text})",
+    mouse(what, button, x, y, keys) => $"{what}({button},{x},{y},{keys})",
+    focus(on) => $"focus({on})",
+    size(columns, rows) => $"size({columns},{rows})",
+    other(bytes) => $"other({Str.len(bytes)})",
+  }
+}
+
+// Everything that these bytes say, and how many are left that say nothing yet.
+proc told(ref bytes: Str, over: Bool) -> Str {
+  loop (at: i64 = 0, out: Str = "") -> Str {
+    if 0 <= at && at < 1000000 {
+      match term.decode(bytes, at, 0, over) {
+        more => break(
+          if at == Str.len(bytes) { out } else { std.append(out, $"[{Str.len(bytes) - at}]") }
+        ),
+        nothing(next) => {
+          if next <= at {
+            io.print_str("it stays where it is\n");
+            break(out)
+          } else {
+            continue(next, Str.concat(out, "-"))
+          }
+        },
+        event(e, next) => {
+          let s = word(e);
+          term.Event.free(e);
+          let out = std.append(out, s);
+          if next <= at {
+            io.print_str("it stays where it is\n");
+            break(out)
+          } else {
+            continue(next, out)
+          }
+        },
+      }
+    } else {
+      break(out)
+    }
+  }
+}
+
+proc says(ref bytes: Str, ref want: Str) -> Bool {
+  let s = told(bytes, false);
+  let r = Str.eq(s, want);
+  if !r {
+    std.print_line($"wanted {want}, got {s}");
+  }
+  Str.drop(s);
+  r
+}
+
+proc test.keys_that_type() -> Bool { says("aZ?é日👩", "a Z ? é 日 👩 ") }
+
+proc test.keys_with_control_and_alt() -> Bool {
+  says("\x03\x1a\x00\r\t\x7f\x08", "<Ctrl+c><Ctrl+z><Ctrl+ ><Enter><Tab><Backspace><Ctrl+h>")
+    && says(
+      "\x1bx\x1bX\x1b\r\x1b\x7f\x1bé", "<Alt+x><Alt+Shift+x><Alt+Enter><Alt+Backspace><Alt+é>"
+    ) && says("\x1b\x03\x1b\x1b[A", "<Ctrl+Alt+c><Alt+ArrowUp>")
+}
+
+proc test.keys_with_names() -> Bool {
+  says(
+    "\x1b[A\x1bOB\x1b[1;5C\x1b[1;2D\x1b[Z",
+    "<ArrowUp><ArrowDown><Ctrl+ArrowRight><Shift+ArrowLeft><Shift+Tab>"
+  )
+    && says(
+      "\x1b[H\x1bOF\x1b[3~\x1b[5;3~\x1b[15~\x1b[24~\x1bOP",
+      "<Home><End><Delete><Alt+PageUp><F5><F12><F1>"
+    )
+}
+
+proc test.keys_of_the_kitty_protocol() -> Bool {
+  says(
+    "\x1b[97;5u\x1b[27u\x1b[13;2u\x1b[57399u\x1b[57414;5u\x1b[57376u",
+    "<Ctrl+a><Escape><Shift+Enter>0 <Ctrl+Enter><F13>"
+  ) && says("\x1b[97:65;2u\x1b[97;1:3u\x1b[57441;2u\x1b[97;1:2u\x1b[99;9u", "A --a <Meta+c>")
+    && says("\x1b[27;5;97~\x1b[97;69u", "<Ctrl+a><Ctrl+a>")
+}
+
+proc test.an_escape_character_waits_for_more() -> Bool {
+  let late = told("\x1b", true);
+  let cut = told("ab\x1b[1;", true);
+  let alt = told("\x1b[", true);
+  says("\x1b", "[1]") && says("a\x1b[1;5", "a [5]") && says("\xe6\x97", "[2]")
+    && is(late, "<Escape>") && is(cut, "a b other(4)") && is(alt, "<Alt+[>")
+}
+
+proc test.pasted_text_is_no_keys() -> Bool {
+  says("\x1b[200~one\r\ntwo\rthree\x1b[A\x03\x1b[201~x", "paste(one\ntwo\nthree\x1b[A\x03)x ")
+    && says("\x1b[200~never", "[11]")
+}
+
+proc test.the_mouse() -> Bool {
+  says(
+    "\x1b[<0;3;4M\x1b[<0;3;4m\x1b[<35;1;1M\x1b[<64;5;6M\x1b[<18;2;2M",
+    "down(0,2,3,0)up(0,2,3,0)moved(3,0,0,0)wheel(0,4,5,0)down(2,1,1,4)"
+  ) && says("\x1b[<0;0;-5M", "down(0,0,0,0)") && says("\x1b[M !!a", "other(6)a ")
+    && says("\x1b[M", "[3]") && says("\x1b[M !", "[5]") && is(told("\x1b[M !", true), "other(5)")
+}
+
+proc test.what_a_terminal_says_by_itself() -> Bool {
+  says(
+    "\x1b[I\x1b[O\x1b[48;30;100;600;800t\x1b[?2048;2$y\x1b[4;5R\x1b]11;rgb:0/0/0\x07",
+    "focus(true)focus(false)size(100,30)other(11)other(6)other(15)"
+  )
+}
+
+proc test.bytes_that_are_nothing() -> Bool {
+  says("a\xffb\xc3(", "a other(1)b other(1)( ")
+    && says("\x1b[\x1b[A\x1b[é", "other(2)<ArrowUp>other(2)é ")
+    && says("\x1b[99999999999999999999999~\x1b[M!!!", "other(26)other(6)")
+}
+
+const PIECES: vec.Table(Str, 16) = [
+  "\x1b[", "\x1b", ";", "99999999999", "1", "u", "~", "\x1b[<", "M", "\xff", "\xf0\x9f", ":",
+  "\x1b]", "\x1bO", "\x1b[200~", "\x00"
+];
+
+// Every byte is looked at once, whatever they are.
+proc test.no_bytes_break_it() -> Bool {
+  loop (seed: i64 = 1, n: i64 = 0) -> Bool {
+    if n < 500 {
+      let s = for k in 0..8 with s: Str = "" {
+        let w = i64.and(i64.shr_u(seed * (2 * k + 1), k + 3), 15);
+        if 0 <= w && w < 16 { Str.concat(s, PIECES[w]) } else { s }
+      };
+      let a = told(s, false);
+      let b = told(s, true);
+      let whole = !text.ends_with(b, "]");
+      if !whole {
+        std.print_line($"{s}: {b}");
+      }
+      Str.drop(a);
+      Str.drop(b);
+      Str.drop(s);
+      if whole {
+        continue(i64.and(seed * 1103515245 + 12345, 2147483647), n + 1)
+      } else {
+        break(false)
+      }
+    } else {
+      break(true)
+    }
+  }
+}
+
+proc test.texts_from_elsewhere_give_no_orders() -> Bool {
+  is(term.clean("a\x1b[31mb\nc\td\x07\xff\u{202e}"), "a␛[31mb\nc\td␇\u{fffd}\u{fffd}")
+    && is(
+      term.styled("x\x1b", cells.ink(cells.number(2)), cells.Colours.many), "\x1b[0;32mx␛\x1b[0m"
+    ) && is(term.styled("x", cells.ink(cells.number(2)), cells.Colours.none), "x")
+}
+
+proc test.colours_by_the_variables() -> Bool {
+  term.colours_of("1", "truecolor", "xterm-256color") == cells.Colours.none
+    && term.colours_of("", "", "dumb") == cells.Colours.none
+    && term.colours_of("", "truecolor", "xterm-256color") == cells.Colours.all
+    && term.colours_of("", "", "xterm-256color") == cells.Colours.many
+    && term.colours_of("", "", "xterm") == cells.Colours.few
+}

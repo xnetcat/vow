@@ -43,11 +43,11 @@ pub fn bound(e: &Expr) -> u64 {
         ExprKind::Try { value, .. } => bound(value).saturating_add(1),
         ExprKind::Continue { args, .. } => args.iter().map(bound).max().unwrap_or(0).saturating_add(1),
         ExprKind::Break { value } => bound(value).saturating_add(1),
-        ExprKind::Loop { vars, ret, body } => {
+        ExprKind::Loop { vars, ret, ends, body } => {
             // The kernel nests the variables like parameters: the i-th type is in scope
             // of i binders and the body of all of them.
             let n = vars.len() as u64;
-            let mut depth = bound(ret).max(bound(body).saturating_add(n));
+            let mut depth = bound(ret).max(bound(body).max(ends.measure().map_or(0, bound)).saturating_add(n));
             for (i, v) in vars.iter().enumerate() {
                 depth = depth
                     .max(bound(&v.ty).saturating_add(i as u64))

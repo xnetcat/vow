@@ -69,12 +69,13 @@ pub(crate) fn walk(t: &Term, k: u32, f: &mut dyn FnMut(&Term, u32)) {
         | Term::Str { .. }
         | Term::Auto { .. }
         | Term::Float { .. } => {}
-        Term::Loop { vars, ret, body, .. } => {
+        Term::Loop { vars, ret, ends, body, .. } => {
             for (i, v) in vars.iter().enumerate() {
                 walk(&v.ty, bump(k, i), f);
                 walk(&v.init, k, f);
             }
             walk(ret, k, f);
+            ends.measure().into_iter().for_each(|m| walk(m, bump(k, vars.len()), f));
             walk(body, bump(k, vars.len()), f);
         }
         Term::Continue { args, .. } => {
@@ -142,12 +143,13 @@ pub(crate) fn for_children<'t>(t: &'t Term, f: &mut dyn FnMut(&'t Term)) {
         | Term::Str { .. }
         | Term::Auto { .. }
         | Term::Float { .. } => {}
-        Term::Loop { vars, ret, body, .. } => {
+        Term::Loop { vars, ret, ends, body, .. } => {
             for v in vars {
                 f(&v.ty);
                 f(&v.init);
             }
             f(ret);
+            ends.measure().into_iter().for_each(|m| f(m));
             f(body);
         }
         Term::Continue { args, .. } => args.iter().for_each(|a| f(a)),
@@ -214,6 +216,16 @@ pub(crate) fn has_var(t: &Term, idx: u32) -> bool {
     found
 }
 
+/// The binders of an arm for a constructor with `fields` that the kernel makes itself, below which `body` has bound `below` more
+/// variables: the name of each field that `body` uses, and `_` for the others. An unused variable with the name of a field could look
+/// like the constructor that a program meant to write there ([`Checker::looks_like_constructor`]).
+///
+/// [`Checker::looks_like_constructor`]: crate::check::Checker::looks_like_constructor
+pub(crate) fn made_binders(fields: &[Param], body: &Term, below: usize) -> Vec<Name> {
+    let used = |i: usize| has_var(body, u32::try_from(below + fields.len() - 1 - i).unwrap_or(u32::MAX));
+    fields.iter().enumerate().map(|(i, f)| if used(i) { f.name.clone() } else { Name::from("_") }).collect()
+}
+
 /// Adds every global mentioned in `t` to `out`.
 pub(crate) fn collect_globals(t: &Term, out: &mut BTreeSet<Name>) {
     walk(t, 0, &mut |n, _| {
@@ -257,9 +269,10 @@ pub(crate) fn map_terms(t: &TermRef, k: u32, f: &dyn Fn(&TermRef, u32) -> Option
         | Term::Str { .. }
         | Term::Auto { .. }
         | Term::Float { .. } => t.clone(),
-        Term::Loop { vars, ret, body, span } => mk(Term::Loop {
+        Term::Loop { vars, ret, ends, body, span } => mk(Term::Loop {
             vars: vars.iter().enumerate().map(|(i, v)| LoopVar { ty: under(&v.ty, i), init: go(&v.init), ..v.clone() }).collect(),
             ret: go(ret),
+            ends: ends.map(|m| under(m, vars.len())),
             body: under(body, vars.len()),
             span: *span,
         }),

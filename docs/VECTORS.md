@@ -222,7 +222,7 @@ import "std/simd.vow";
 // How many bits of `x` are 1.
 proc ones(x: i64) -> i64 {
   loop (x: i64 = x, k: i64 = 0) -> i64 {
-    if x == 0 { break(k) } else { continue(i64.and(x, x - 1), k + 1) }
+    if x == 0 { break(k) } else { continue(i64.and(x, x -% 1), k + 1) }
   }
 }
 
@@ -457,7 +457,7 @@ without Unicode):
 | `\s+$` | 11.2 | 8.4 | 0.07 |
 
 For the last one Rust reads backwards from the end of the text, where every match has to end; `std/regex.vow` does not. Reading 8 MB of JSON
-took 24% fewer cycles when it got vectors. [`examples/tools`](../examples/tools/README.md) has a `grep` and a `jq` that are made of this, measured against ripgrep and jq.
+took 24% fewer cycles when it got vectors. [`apps`](../apps/README.md) has a `grep` and a `jq` that are made of this, measured against ripgrep and jq.
 
 ## Limits
 

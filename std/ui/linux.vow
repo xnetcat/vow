@@ -20,7 +20,7 @@ import "std/ui/shell.vow";
 import "std/ui/window.vow";
 import "std/ui/face.vow";
 import "std/ui/fonts.vow";
-import "std/ui/wire.vow";
+import "std/ui/socket.vow";
 import "std/ui/desk.vow";
 import "std/ui/x11.vow";
 import "std/ui/wayland.vow";
@@ -31,10 +31,9 @@ extern "C" proc linux.exec(
 
 // Opens the address with the program of the user.
 proc linux.browse(ref url: Str) {
-  let before = wire.children();
-  if wire.fork() == 0 {
+  if socket.apart() {
     let r = linux.exec("xdg-open", "xdg-open", url);
-    wire.exit(127)
+    socket.exit(127)
   }
 }
 
@@ -43,7 +42,7 @@ type linux.Asked : Own { asked(id: i64, from: i64, got: Str) }
 proc linux.free_asked(a: linux.Asked) {
   match a {
     asked(id, from, got) => {
-      let done = wire.close(wire.int(from));
+      let done = socket.close(socket.int(from));
       Str.drop(got)
     },
   }
@@ -51,19 +50,18 @@ proc linux.free_asked(a: linux.Asked) {
 
 // What the other process writes: the status, the length of the text, and the text. A process that is ended before has written less.
 fn linux.reply(status: i64, s: Str) -> Str {
-  wire.join(wire.put(wire.put("", status, 8), Str.len(s), 8), s)
+  socket.join(socket.put(socket.put("", status, 8), Str.len(s), 8), s)
 }
 // Sends the request from a process of its own: this one goes on. That is safe although the other one is no fresh program, because it is a copy of this one
 // thread, and there is no other that could hold a lock: a program that calls C cannot start threads (`crates/backend/src/foreign.rs`).
 // `window`: the connection of the window, which would stay open for as long as the request takes.
 proc linux.fetch(id: i64, method: Str, ref url: Str, body: Str, window: i64) -> linux.Asked {
-  let before = wire.children();
-  let got(result, p) = wire.pipe();
-  if result == 0 && wire.fork() == 0 {
-    let done = wire.close(wire.int(window));
+  let got(result, p) = socket.pipe();
+  if result == 0 && socket.apart() {
+    let done = socket.close(socket.int(window));
     // With this end closed, writing fails once nobody reads any more.
-    let done = wire.close(p.from);
-    let limits = http.Limits.mk(8192, 65536, 100, 16777216, 30000000000, 30000000000);
+    let done = socket.close(p.from);
+    let limits = http.with_times(http.with_body(http.limits(), 16777216), 30000000000, 30000000000);
     let fields = if Str.len(body) == 0 {
       http.Headers.nil
     } else {
@@ -78,15 +76,15 @@ proc linux.fetch(id: i64, method: Str, ref url: Str, body: Str, window: i64) -> 
       },
       error(code) => linux.reply(0, io.message(code)),
     };
-    let ok = wire.write_all(p.to, s);
+    let ok = socket.write_all(p.to, s);
     Str.drop(s);
-    wire.exit(0);
+    socket.exit(0);
     linux.Asked.asked(id, -1, "")
   } else {
     Str.drop(method);
     Str.drop(body);
     if result == 0 {
-      let done = wire.close(p.to);
+      let done = socket.close(p.to);
       linux.Asked.asked(id, p.from, "")
     } else {
       linux.Asked.asked(id, -1, "")
@@ -235,7 +233,7 @@ proc linux.tell(
   ghost S: Own, ghost M: Type, h: linux.Host(S, M), kind: i64, a: i64, b: i64, c: i64, d: i64,
   said: Str
 ) -> linux.Host(S, M) {
-  h with { p = linux.step(h.app, h.p, shell.event(kind, wire.now(), a, b, c, d, said)) }
+  h with { p = linux.step(h.app, h.p, shell.event(kind, socket.now(), a, b, c, d, said)) }
 }
 
 type linux.Named : Own { named(s: Str, state: i64) }
@@ -322,7 +320,7 @@ proc linux.picture(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Ho
     Str.drop(faces);
     linux.tell(h, shell.FRAME(), 0, 0, 0, 0, "")
   };
-  linux.writing(linux.present(h with { last = wire.now() }))
+  linux.writing(linux.present(h with { last = socket.now() }))
 }
 
 // What the server has for the window as a file.
@@ -491,7 +489,7 @@ proc linux.orders(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Hos
               until, quit
             );
             let h = loop (
-              h: linux.Host(S, M) = h, v: vec.Vec(stage.Todo) = wire.back_first(orders)
+              h: linux.Host(S, M) = h, v: vec.Vec(stage.Todo) = socket.back_first(orders)
             ) -> linux.Host(S, M) {
               if 0 < vec.len(v) {
                 match vec.take_last(v) { removed(v, t) => continue(linux.order(h, t), v) }
@@ -568,7 +566,7 @@ proc linux.script(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Hos
   ) => h with { l = linux.fake(h.l, kind, button, x, y, if kind == 5 { 256 } else { 0 }, time) };
   let h = h with { line = if there { i + 1 } else { i } };
   let h = if !there {
-    h with { until = wire.now() + 10 }
+    h with { until = socket.now() + 10 }
   } else {
     match what {
       "press" => mouse(mouse(mouse(h, 6, 0), 4, 1), 5, 1),
@@ -580,7 +578,7 @@ proc linux.script(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Hos
       "text" => linux.tell(h, shell.TYPED(), 0, 0, 0, 0, Str.clone(rest)),
       "work" => linux.tell(h, shell.WORKED(), Str.len(rest), 0, 0, 0, Str.clone(rest)),
       "size" => h with { l = linux.resize(h.l, x, y) },
-      "wait" => h with { until = wire.now() + x },
+      "wait" => h with { until = socket.now() + x },
       "stored" => h,
       "" => h,
       "built" => h with {
@@ -621,11 +619,11 @@ fn linux.first(v: vec.Vec(linux.Asked)) -> linux.Next {
 proc linux.answer(
   ghost S: Own, ghost M: Type, h: linux.Host(S, M), id: i64, ref all: Str
 ) -> linux.Host(S, M) {
-  if Str.len(all) < 16 || wire.get(all, 8, 8) != Str.len(all) - 16 {
+  if Str.len(all) < 16 || socket.get(all, 8, 8) != Str.len(all) - 16 {
     let why = "the process that sent the request has ended before it had the answer";
     linux.tell(h, shell.ANSWER(), id, 0, 0, 0, why)
   } else {
-    let status = wire.get(all, 0, 8);
+    let status = socket.get(all, 0, 8);
     let ok = 200 <= status && status < 300;
     let s = text.slice(all, 16, Str.len(all));
     linux.tell(h, shell.ANSWER(), id, if ok { 1 } else { 0 }, status, 0, s)
@@ -649,7 +647,7 @@ proc linux.answered(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.H
             break(h)
           },
           some(v, a) => match a {
-            asked(id, from, got) => match wire.read_now(from, got) {
+            asked(id, from, got) => match socket.read_now(from, got) {
               piped(got, ended) => if ended {
                 let h = linux.answer(h, id, got);
                 linux.free_asked(linux.Asked.asked(id, from, got));
@@ -677,7 +675,7 @@ proc linux.events(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Hos
             app, l, p, dir, home, faces, cursor, last, asks, wide, high, dark, test, lines, line,
             until, quit
           );
-          loop (h: linux.Host(S, M) = h, v: vec.Vec(Str) = wire.back_first(out)) -> linux.Host(
+          loop (h: linux.Host(S, M) = h, v: vec.Vec(Str) = socket.back_first(out)) -> linux.Host(
             S, M
           ) {
             if 0 < vec.len(v) {
@@ -697,7 +695,7 @@ proc linux.events(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Hos
 
 // How long nothing has to be done, in milliseconds, or -1.
 proc linux.rest(ghost S: Own, ghost M: Type, ref h: linux.Host(S, M)) -> i64 {
-  let now = wire.now();
+  let now = socket.now();
   let rest = shell.rest(h.p, now);
   let picture = if rest == 0 { std.max(h.last + 16 - now, 0) } else { rest };
   if h.test {
@@ -717,7 +715,7 @@ proc linux.loop_(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Host
       let pipes = vec.fold(h.asks, vec.new(i64), fn(v, ref a) => vec.push(v, a.from));
       let h = linux.sized(linux.events(h with { l = linux.poll(h.l, pipes, ms) }));
       let h = linux.orders(linux.tell(linux.answered(h), shell.TIME(), 0, 0, 0, 0, ""));
-      let now = wire.now();
+      let now = socket.now();
       let h = if shell.rest(h.p, now) == 0 && h.last + 16 <= now {
         linux.orders(linux.picture(h))
       } else {

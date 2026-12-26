@@ -110,6 +110,18 @@ proc test.keys_that_are_none() -> Bool {
     && refused(jwt.pem(jwt.Alg.rs256, "nothing"), "there is no key in this text")
 }
 
+// The keys of RFC 8410, 10.1 and 10.3: Ed25519, for which there is no algorithm here.
+proc test.a_key_of_another_kind() -> Bool {
+  let private = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEINTuctv5E1hK1bbY8fdp+K06/nwoy/HU++CXqI9EdVhC\n-----END PRIVATE KEY-----\n";
+  let public = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE=\n-----END PUBLIC KEY-----\n";
+  let good = refused(jwt.pem(jwt.Alg.es256, private), "the key is not one for ES256")
+    && refused(jwt.pem(jwt.Alg.ps256, private), "the key is not one for PS256")
+    && refused(jwt.pem(jwt.Alg.es256, public), "the key is not one for ES256");
+  Str.drop(private);
+  Str.drop(public);
+  good
+}
+
 fn secret_of(ref id: Str) -> Str {
   Str.concat(Str.concat("a secret of 32 bytes or more: ", id), " aaaaaaaa")
 }

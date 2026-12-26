@@ -1,0 +1,825 @@
+// vdiff: what is different in two files or directories, as `diff` of GNU prints it, with the words that changed if you like, and patches applied.
+import "apply.vow";
+import "compare.vow";
+import "pkg:posix/files.vow";
+import "pkg:posix/options.vow";
+import "pkg:posix/posix.vow";
+import "pkg:walk/glob.vow";
+import "print.vow";
+import "std/calendar.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/option.vow";
+import "std/text.vow";
+import "std/time.vow";
+import "std/vec.vow";
+import "std/zone.vow";
+
+fn vdiff.usage() -> Str { """
+  Usage: vdiff [OPTION].. OLD NEW
+  Compares two files line by line, or two directories.
+
+        --normal             the lines that changed (the form without an option)
+    -u, -U N, --unified[=N]  with N lines around them (3), as a patch
+    -c, -C N, --context[=N]  the older form with lines around them
+        --words[=N]          the words that changed in their lines: [-old-]{+new+}
+    -y, --side-by-side       in two columns; -W N columns in all (130),
+                             --left-column, --suppress-common-lines
+    -e, --ed                 commands for ed
+    -q, --brief              only whether the files differ
+    -s, --report-identical-files
+    -r, --recursive          the directories in the directories, too
+    -N, --new-file           a file that is missing is an empty one;
+        --unidirectional-new-file    if it is the first
+    -x, --exclude PATTERN    not the files whose name matches (-X FILE: patterns)
+    -i  no difference between a and A      -E  between tabs and spaces
+    -Z  blanks at the end of a line        -b  how many blanks there are
+    -w  no blanks at all                   -B  lines that are blank
+    -I, --ignore-matching-lines RE         lines that RE matches
+        --strip-trailing-cr  the carriage return at the end of a line
+    -a, --text               every file is a text
+    -d, --minimal            looks longer for a small set of changes
+    -p, --show-c-function    the function around the change (-F RE: the line)
+        --label NAME         for the header, once for each file
+    -t, -T, --tabsize N, --suppress-blank-empty    how lines are printed
+        --color[=WHEN]       never, always or auto
+
+    vdiff --apply [--strip N] [--reverse] [--check] [--fuzz N] [PATCH]
+  Changes files as a patch says: all of them, or none if a part does not fit.
+
+  The status is 0 if there is no difference, 1 if there is one, and 2 on an error.
+  """ }
+
+// ----- Files -----
+
+proc vdiff.stamp(ref z: zone.Zone, ns: i64) -> Str {
+  let seconds = time.floor_div(ns, 1000000000);
+  let m = zone.moment(z, seconds, ns - seconds * 1000000000);
+  let mk(year, month, day, hour, minute, second, nanosecond, _) = calendar.shown(m);
+  let out = Str.push(calendar.push_date("\t", calendar.Date.date(year, month, day)), ' ');
+  let out = Str.push(time.push_time(out, hour, minute, second), '.');
+  let away = if m.offset < 0 { -m.offset } else { m.offset };
+  let out = time.push_padded(out, i64.div(nanosecond, 1000000), 3);
+  let out = time.push_padded(out, i64.rem(i64.div(nanosecond, 1000), 1000), 3);
+  let out = Str.push(
+    Str.push(time.push_padded(out, i64.rem(nanosecond, 1000), 3), ' '),
+    if m.offset < 0 { '-' } else { '+' }
+  );
+  time.push_padded(time.push_padded(out, i64.div(away, 60), 2), i64.rem(away, 60), 2)
+}
+
+type vdiff.Opened : Own { ok(f: vdiff.File), error(code: i64) }
+
+// Without the carriage returns before line ends.
+proc vdiff.without_returns(s: Str) -> Str {
+  match text.find_byte(s, '\r', 0) {
+    none => s,
+    some(_) => {
+      let r = loop (i: i64 = 0, out: Str = text.with_capacity(Str.len(s))) -> Str {
+        match text.find_byte(s, '\r', i) {
+          none => break(text.append_range(out, s, i, Str.len(s))),
+          some(k) => {
+            let out = text.append_range(out, s, i, k);
+            continue(k + 1, if text.byte_at(s, k + 1) == '\n' { out } else { Str.push(out, '\r') })
+          },
+        }
+      };
+      Str.drop(s);
+      r
+    },
+  }
+}
+
+// `missing`: the file counts as an empty one.
+proc vdiff.open(
+  name: Str, label: option.Owned(Str), missing: Bool, ref z: zone.Zone, ref how: vdiff.How
+) -> vdiff.Opened {
+  let s = if missing {
+    io.Text.ok("")
+  } else if name == "-" {
+    io.read_stdin()
+  } else {
+    fs.read(name)
+  };
+  match s {
+    error(code) => {
+      Str.drop(name);
+      option.free(label, Str.drop);
+      vdiff.Opened.error(code)
+    },
+    ok(s) => {
+      let title = match label {
+        some(s) => s,
+        none => {
+          let modified = if missing {
+            0
+          } else if name == "-" {
+            time.now()
+          } else {
+            match fs.metadata(name) {
+              ok(_, _, _, modified) => modified,
+              error(_) => 0,
+            }
+          };
+          let stamp = vdiff.stamp(z, modified);
+          std.append(vdiff.push_name("", name), stamp)
+        },
+      };
+      let s = if how.carriage { vdiff.without_returns(s) } else { s };
+      vdiff.Opened.ok(vdiff.File.file(name, title, s, vec.new()))
+    },
+  }
+}
+
+// What a path leads to: a kind of `fs`, 0 if there is nothing, or below 0 an error.
+proc vdiff.kind(ref name: Str) -> i64 {
+  if name == "-" {
+    fs.file()
+  } else {
+    match fs.metadata(name) {
+      ok(kind, _, _, _) => kind,
+      error(code) => if code == io.not_found() { 0 } else { -code },
+    }
+  }
+}
+
+fn vdiff.below(ref dir: Str, ref name: Str) -> Str {
+  let out = Str.clone(dir);
+  let out = if text.byte_at(dir, Str.len(dir) - 1) == '/' { out } else { Str.push(out, '/') };
+  Str.concat(out, name)
+}
+
+// The place after the last `/` before `i`.
+fn vdiff.after_slash(ref s: Str, i: i64) -> i64 decreases i {
+  if 0 < i && text.byte_at(s, i - 1) != '/' { vdiff.after_slash(s, i - 1) } else { i }
+}
+
+fn vdiff.base(ref name: Str) -> Str {
+  text.slice(name, vdiff.after_slash(name, Str.len(name)), Str.len(name))
+}
+
+fn vdiff.nothing(code: i64) -> i64 { if code == 0 { io.not_found() } else { -code } }
+
+proc vdiff.failed(t: vdiff.Told, ref name: Str, code: i64) -> vdiff.Told {
+  let why = posix.error(code);
+  vdiff.complain($"{name}: {why}");
+  Str.drop(why);
+  t with { wrong = true }
+}
+
+proc vdiff.identity(ref path: Str) -> fs.Identity {
+  match fs.path(path) {
+    bad => fs.Identity.error(io.invalid()),
+    ok(p, last, _, _) => {
+      let r = fs.identity(fs.stat_once(p, fs.stat_buffer(), last));
+      Str.drop(p);
+      r
+    },
+  }
+}
+
+// Whether two names lead to the same file, which then has not to be read.
+proc vdiff.one_file(ref a: Str, ref b: Str) -> Bool {
+  match vdiff.identity(a) {
+    error(_) => false,
+    some(d, n) => match vdiff.identity(b) {
+      error(_) => false,
+      some(device, number) => d == device && n == number,
+    },
+  }
+}
+
+// Two files, of which `old` or `new` may be missing.
+proc vdiff.pair(
+  t: vdiff.Told, a: Str, b: Str, old: Bool, new: Bool, labels: vec.Vec(Str), ref z: zone.Zone,
+  ref how: vdiff.How
+) -> vdiff.Told {
+  let label: proc(i: i64) -> option.Owned(Str) = proc(i: i64) => if i in 0..vec.len(labels) {
+    option.Owned.some(Str.clone(labels[i]))
+  } else {
+    option.Owned.none()
+  };
+  let one = a != "-" && b != "-" && how.style.form != vdiff.Form.side && vdiff.kind(a) == fs.file()
+    && vdiff.one_file(a, b);
+  let r = if one && how.style.form != vdiff.Form.ed {
+    if how.same { vdiff.say(t, $"Files {a} and {b} are identical") } else { t }
+  } else {
+    match vdiff.open(Str.clone(a), label(0), old, z, how) {
+      error(code) => vdiff.failed(t, a, code),
+      ok(x) => match vdiff.open(Str.clone(b), label(1), new, z, how) {
+        error(code) => {
+          vdiff.File.free(x);
+          vdiff.failed(t, b, code)
+        },
+        ok(y) => vdiff.compared(t, x, y, how),
+      },
+    }
+  };
+  Str.drop(a);
+  Str.drop(b);
+  vec.free_all(labels, Str.drop);
+  r
+}
+
+// ----- Directories -----
+
+type vdiff.Tree : Own { tree(recursive: Bool, first: Bool, second: Bool, exclude: vec.Vec(Str)) }
+
+proc vdiff.names(ref dir: Str, ref tree: vdiff.Tree) -> fs.Names {
+  match fs.list(dir) {
+    error(code) => fs.Names.error(code),
+    ok(names) => fs.Names.ok(text.sort(names)),
+  }
+}
+
+proc vdiff.excluded(ref name: Str, ref tree: vdiff.Tree) -> Bool {
+  for p in tree.exclude with r: Bool = false { r || walk.glob.matches(p, name) }
+}
+
+// Whether a directory is a link to one of those above it in the path.
+proc vdiff.loops(ref path: Str) -> Bool {
+  let link = match fs.link_metadata(path) {
+    ok(kind, _, _, _) => kind == fs.link(),
+    error(_) => false,
+  };
+  if link {
+    match vdiff.identity(path) {
+      error(_) => false,
+      some(device, number) => loop (i: i64 = Str.len(path)) -> Bool {
+        let i = vdiff.after_slash(path, i) - 1;
+        if i <= 0 {
+          break(false)
+        } else {
+          let above = text.slice(path, 0, i);
+          let same = match vdiff.identity(above) {
+            error(_) => false,
+            some(d, n) => d == device && n == number,
+          };
+          Str.drop(above);
+          if same { break(true) } else { continue(i) }
+        }
+      },
+    }
+  } else {
+    false
+  }
+}
+
+fn vdiff.kind_name(kind: i64, empty: Bool) -> Str {
+  if kind == fs.directory() {
+    "directory"
+  } else if kind == fs.file() {
+    if empty { "regular empty file" } else { "regular file" }
+  } else if kind == fs.pipe() {
+    "fifo"
+  } else if kind == fs.socket() {
+    "socket"
+  } else if kind == fs.character_device() {
+    "character special file"
+  } else {
+    "block special file"
+  }
+}
+
+proc vdiff.described(ref name: Str, kind: i64) -> Str {
+  let empty = match fs.metadata(name) {
+    ok(_, size, _, _) => size == 0,
+    error(_) => false,
+  };
+  vdiff.kind_name(kind, empty)
+}
+
+proc vdiff.vec_of(n: fs.Names) -> vec.Vec(Str) {
+  match n {
+    ok(l) => text.to_vec(l),
+    error(_) => vec.new(),
+  }
+}
+
+// What still has to be looked at: a pair of paths, whether one of the two is missing, and the message for a name that only one side has.
+type vdiff.Todo : Own {
+  pair(a: Str, b: Str, old: Bool, new: Bool),
+  only(dir: Str, name: Str),
+} derive (free)
+
+// The names of two directories side by side, pushed so that the first is the last.
+proc vdiff.push_names(
+  todo: vec.Vec(vdiff.Todo), ref a: Str, ref b: Str, x: vec.Vec(Str), y: vec.Vec(Str),
+  ref tree: vdiff.Tree
+) -> vec.Vec(vdiff.Todo) {
+  let r = loop (
+    i: i64 = vec.len(x) - 1, j: i64 = vec.len(y) - 1, todo: vec.Vec(vdiff.Todo) = todo
+  ) -> vec.Vec(vdiff.Todo) {
+    let have = i in 0..vec.len(x);
+    let has = j in 0..vec.len(y);
+    if !have && !has {
+      break(todo)
+    } else {
+      let p = if i in 0..vec.len(x) { Str.clone(x[i]) } else { "" };
+      let q = if j in 0..vec.len(y) { Str.clone(y[j]) } else { "" };
+      let left = have && (!has || 0 <= text.compare(p, q));
+      let right = has && (!have || 0 <= text.compare(q, p));
+      let name = if left { Str.clone(p) } else { Str.clone(q) };
+      let excluded = vdiff.excluded(name, tree);
+      let todo = if excluded {
+        todo
+      } else if left && right || (if left { tree.second } else { tree.first }) {
+        vec.push(todo, vdiff.Todo.pair(vdiff.below(a, name), vdiff.below(b, name), !left, !right))
+      } else {
+        vec.push(
+          todo, vdiff.Todo.only(if left { Str.clone(a) } else { Str.clone(b) }, Str.clone(name))
+        )
+      };
+      Str.drop(p);
+      Str.drop(q);
+      Str.drop(name);
+      continue(if left { i - 1 } else { i }, if right { j - 1 } else { j }, todo)
+    }
+  };
+  vec.free_all(x, Str.drop);
+  vec.free_all(y, Str.drop);
+  r
+}
+
+type vdiff.Step : Own { step(t: vdiff.Told, todo: vec.Vec(vdiff.Todo)) }
+
+proc vdiff.next_todo(
+  t: vdiff.Told, x: vdiff.Todo, todo: vec.Vec(vdiff.Todo), top: Bool, ref tree: vdiff.Tree,
+  ref z: zone.Zone, ref how: vdiff.How
+) -> vdiff.Step {
+  match x {
+    only(dir, name) => {
+      let r = vdiff.say(t, $"Only in {dir}: {name}");
+      Str.drop(dir);
+      Str.drop(name);
+      vdiff.Step.step(r with { differ = true }, todo)
+    },
+    pair(a, b, old, new) => {
+      let p = if old { 0 } else { vdiff.kind(a) };
+      let q = if new { 0 } else { vdiff.kind(b) };
+      let dir = fs.directory();
+      if (!old && p <= 0) || (!new && q <= 0) {
+        let t = if !old && p <= 0 { vdiff.failed(t, a, vdiff.nothing(p)) } else { t };
+        let t = if !new && q <= 0 { vdiff.failed(t, b, vdiff.nothing(q)) } else { t };
+        Str.drop(a);
+        Str.drop(b);
+        vdiff.Step.step(t, todo)
+      } else if (old || p == dir) && (new || q == dir) {
+        let x = !old && vdiff.loops(a);
+        let y = !new && vdiff.loops(b);
+        if x || y {
+          if x {
+            vdiff.complain($"{a}: recursive directory loop");
+          } else {
+            vdiff.complain($"{b}: recursive directory loop");
+          }
+          Str.drop(a);
+          Str.drop(b);
+          vdiff.Step.step(t with { wrong = true }, todo)
+        } else if !top && !tree.recursive {
+          let t = vdiff.say(t, $"Common subdirectories: {a} and {b}");
+          Str.drop(a);
+          Str.drop(b);
+          vdiff.Step.step(t, todo)
+        } else {
+          let x = if old { fs.Names.ok(text.List.nil) } else { vdiff.names(a, tree) };
+          let y = if new { fs.Names.ok(text.List.nil) } else { vdiff.names(b, tree) };
+          let t = match ref x {
+            error(code) => vdiff.failed(t, a, code),
+            ok(_) => t,
+          };
+          let t = match ref y {
+            error(code) => vdiff.failed(t, b, code),
+            ok(_) => t,
+          };
+          let unread = match ref x {
+            error(_) => true,
+            ok(_) => match ref y {
+              error(_) => true,
+              ok(_) => false,
+            },
+          };
+          let x = vdiff.vec_of(x);
+          let y = vdiff.vec_of(y);
+          // Nobody knows what a directory has that could not be read: then nothing is said of the other one.
+          let todo = if unread {
+            vec.free_all(x, Str.drop);
+            vec.free_all(y, Str.drop);
+            todo
+          } else {
+            vdiff.push_names(todo, a, b, x, y, tree)
+          };
+          Str.drop(a);
+          Str.drop(b);
+          vdiff.Step.step(t, todo)
+        }
+      } else if p == dir || q == dir
+        || (!top && ((!old && p != fs.file()) || (!new && q != fs.file()))) {
+        let c = if old { vdiff.described(b, q) } else { vdiff.described(a, p) };
+        let d = if new { vdiff.described(a, p) } else { vdiff.described(b, q) };
+        let t = vdiff.say(t, $"File {a} is a {c} while file {b} is a {d}");
+        Str.drop(a);
+        Str.drop(b);
+        Str.drop(c);
+        Str.drop(d);
+        vdiff.Step.step(t with { differ = true }, todo)
+      } else {
+        vdiff.Step.step(vdiff.pair(t, a, b, old, new, vec.new(), z, how), todo)
+      }
+    },
+  }
+}
+
+proc vdiff.walk(
+  t: vdiff.Told, a: Str, b: Str, ref tree: vdiff.Tree, ref z: zone.Zone, ref how: vdiff.How
+) -> vdiff.Told {
+  let start = vec.push(vdiff.Todo, vec.new(), vdiff.Todo.pair(a, b, false, false));
+  loop (
+    t: vdiff.Told = t with { many = true }, todo: vec.Vec(vdiff.Todo) = start, top: Bool = true
+  ) -> vdiff.Told {
+    if 0 < vec.len(todo) {
+      let taken(todo, x) = vec.pop(todo);
+      let step(t, todo) = vdiff.next_todo(t, x, todo, top, tree, z, how);
+      continue(t, todo, false)
+    } else {
+      vec.free_all(todo, vdiff.Todo.free);
+      break(t)
+    }
+  }
+}
+
+// ----- The command line -----
+
+type vdiff.Expression : Own { ok(r: option.Owned(posix.Regex)), wrong(why: Str) }
+
+// One expression that matches what any of the values of an option matches.
+proc vdiff.expression(
+  ref options: vec.Vec(posix.Option), ref name: Str, c: Bool
+) -> vdiff.Expression {
+  let p = for x in options with p: Str = if c { "^[[:alpha:]$_]" } else { "" } {
+    match ref x.value {
+      some(s) => if x.name == name {
+        Str.concat(if 0 < Str.len(p) { Str.concat(p, "\\|") } else { p }, s)
+      } else {
+        p
+      },
+      none => p,
+    }
+  };
+  if Str.len(p) == 0 {
+    Str.drop(p);
+    vdiff.Expression.ok(option.Owned.none())
+  } else {
+    let r = match posix.compile(p, posix.basic()) {
+      ok(r) => vdiff.Expression.ok(option.Owned.some(r)),
+      error(why) => {
+        let text = $"{p}: {why}";
+        Str.drop(why);
+        vdiff.Expression.wrong(text)
+      },
+    };
+    Str.drop(p);
+    r
+  }
+}
+
+// The options as they were written, for the line before the changes of one of many files.
+proc vdiff.command(ref args: vec.Vec(Str), ref rest: vec.Vec(Str)) -> Str {
+  // From the end: the names of the files are left out.
+  let words = loop (
+    i: i64 = vec.len(args) - 1, k: i64 = vec.len(rest) - 1, out: vec.Vec(Str) = vec.new()
+  ) -> vec.Vec(Str) {
+    if i in 0..vec.len(args) {
+      if k in 0..vec.len(rest) {
+        if args[i] == rest[k] {
+          continue(i - 1, k - 1, out)
+        } else {
+          continue(i - 1, k, vec.push(out, Str.clone(args[i])))
+        }
+      } else {
+        continue(i - 1, k, vec.push(out, Str.clone(args[i])))
+      }
+    } else {
+      break(out)
+    }
+  };
+  let r = loop (i: i64 = vec.len(words) - 1, out: Str = "diff") -> Str {
+    if i in 0..vec.len(words) {
+      continue(i - 1, vdiff.push_quoted(Str.push(out, ' '), words[i]))
+    } else {
+      break(out)
+    }
+  };
+  vec.free_all(words, Str.drop);
+  r
+}
+
+// The number that an option has, `other` without one, or -1 if it is none.
+proc vdiff.number(ref options: vec.Vec(posix.Option), ref name: Str, other: i64) -> i64 {
+  let s = posix.option(options, name);
+  let r = if Str.len(s) == 0 {
+    if 0 < posix.given(options, name) { -1 } else { other }
+  } else {
+    match text.parse_i64(s) {
+      some(n) => if n < 0 { -1 } else { std.min(n, 1000000000) },
+      none => -1,
+    }
+  };
+  Str.drop(s);
+  r
+}
+
+type vdiff.Patterns : Own { ok(v: vec.Vec(Str)), error(name: Str, code: i64) }
+
+proc vdiff.patterns(ref options: vec.Vec(posix.Option)) -> vdiff.Patterns {
+  for x in options with r: vdiff.Patterns = vdiff.Patterns.ok(vec.new()) {
+    match r {
+      error(name, code) => vdiff.Patterns.error(name, code),
+      ok(v) => match ref x.value {
+        none => vdiff.Patterns.ok(v),
+        some(s) => if x.name == "x" {
+          vdiff.Patterns.ok(vec.push(v, Str.clone(s)))
+        } else if x.name == "X" {
+          match (if s == "-" { io.read_stdin() } else { fs.read(s) }) {
+            error(code) => {
+              vec.free_all(v, Str.drop);
+              vdiff.Patterns.error(Str.clone(s), code)
+            },
+            ok(all) => {
+              let v = loop (i: i64 = 0, v: vec.Vec(Str) = v) -> vec.Vec(Str) {
+                if Str.len(all) <= i {
+                  break(v)
+                } else {
+                  let end = option.or(text.find_byte(all, '\n', i), Str.len(all));
+                  continue(end + 1, if i < end { vec.push(v, text.slice(all, i, end)) } else { v })
+                }
+              };
+              Str.drop(all);
+              vdiff.Patterns.ok(v)
+            },
+          }
+        } else {
+          vdiff.Patterns.ok(v)
+        },
+      },
+    }
+  }
+}
+
+proc vdiff.wrong_use(why: Str) -> i64 {
+  vdiff.complain(why);
+  vdiff.complain("Try 'vdiff --help' for more information.");
+  2
+}
+
+proc vdiff.run_patch(options: vec.Vec(posix.Option), rest: vec.Vec(Str)) -> i64 {
+  let strip = vdiff.number(options, "strip", -2);
+  let fuzz = vdiff.number(options, "fuzz", 2);
+  let how = vdiff.Apply.apply(
+    strip, 0 < posix.given(options, "reverse"), 0 < posix.given(options, "check"), fuzz
+  );
+  let status = if strip == -1 || fuzz == -1 || 1 < vec.len(rest) {
+    vdiff.wrong_use(
+      if 1 < vec.len(rest) { "one patch at a time" } else { "this option takes a number" }
+    )
+  } else {
+    let name = if 0 < vec.len(rest) { Str.clone(rest[0]) } else { "-" };
+    let r = match (if name == "-" { io.read_stdin() } else { fs.read(name) }) {
+      error(code) => {
+        let why = posix.error(code);
+        vdiff.complain($"{name}: {why}");
+        Str.drop(why);
+        2
+      },
+      ok(patch) => {
+        let r = vdiff.apply_patch(patch, how);
+        Str.drop(patch);
+        r
+      },
+    };
+    Str.drop(name);
+    r
+  };
+  posix.free_given(options, rest);
+  status
+}
+
+fn vdiff.free_how(how: vdiff.How) -> Unit {
+  let how(_, _, _, _, _, _, _, _, _, _, functions, skip, command) = how;
+  option.free(functions, posix.free);
+  option.free(skip, posix.free);
+  Str.drop(command)
+}
+
+proc vdiff.start(
+  a: Str, b: Str, labels: vec.Vec(Str), ref tree: vdiff.Tree, ref how: vdiff.How
+) -> i64 {
+  let z = zone.local();
+  let t = vdiff.Told.told(posix.standard(), false, false, false);
+  let p = vdiff.kind(a);
+  let q = vdiff.kind(b);
+  let old = p == 0 && q != 0 && tree.first && a != "-";
+  let new = q == 0 && p != 0 && tree.second && b != "-";
+  let dir = fs.directory();
+  let t = if (p <= 0 && !old) || (q <= 0 && !new) {
+    let t = if p <= 0 && !old { vdiff.failed(t, a, vdiff.nothing(p)) } else { t };
+    let t = if q <= 0 && !new { vdiff.failed(t, b, vdiff.nothing(q)) } else { t };
+    vec.free_all(labels, Str.drop);
+    Str.drop(a);
+    Str.drop(b);
+    t
+  } else if (p == dir || old) && (q == dir || new) {
+    vec.free_all(labels, Str.drop);
+    vdiff.walk(t, a, b, tree, z, how)
+  } else {
+    // A file and a directory: the file of that name in there.
+    let x = if p == dir {
+      let name = vdiff.base(b);
+      let r = vdiff.below(a, name);
+      Str.drop(name);
+      r
+    } else {
+      Str.clone(a)
+    };
+    let y = if q == dir {
+      let name = vdiff.base(a);
+      let r = vdiff.below(b, name);
+      Str.drop(name);
+      r
+    } else {
+      Str.clone(b)
+    };
+    Str.drop(a);
+    Str.drop(b);
+    vdiff.pair(t, x, y, old, new, labels, z, how)
+  };
+  zone.free(z);
+  let told(out, differ, wrong, _) = t;
+  let code = posix.close_sink(out);
+  if code != 0 && code != io.broken_pipe() {
+    let why = posix.error(code);
+    vdiff.complain($"standard output: {why}");
+    Str.drop(why);
+  }
+  if wrong || code != 0 { 2 } else if differ { 1 } else { 0 }
+}
+
+type vdiff.Pattern : Own { pattern(r: option.Owned(posix.Regex), why: Str) }
+
+proc vdiff.compare(args: vec.Vec(Str), options: vec.Vec(posix.Option), rest: vec.Vec(Str)) -> i64 {
+  let has: proc(ref name: Str) -> Bool = proc(ref name: Str) => 0 < posix.given(options, name);
+  // The last form that was named counts.
+  let form = for x in options with f: vdiff.Form = vdiff.Form.normal {
+    if x.name == "n" {
+      vdiff.Form.normal
+    } else if x.name == "u" || x.name == "U" {
+      vdiff.Form.unified
+    } else if x.name == "c" || x.name == "C" {
+      vdiff.Form.context
+    } else if x.name == "words" {
+      vdiff.Form.words
+    } else if x.name == "y" {
+      vdiff.Form.side
+    } else if x.name == "e" {
+      vdiff.Form.ed
+    } else {
+      f
+    }
+  };
+  let around = std.max(
+    std.max(vdiff.number(options, "U", -2), vdiff.number(options, "C", -2)),
+    vdiff.number(options, "words", -2)
+  );
+  // `--unified` and the others may stand without a number.
+  let bad = for x in options with bad: Str = "" {
+    match ref x.value {
+      some(s) => if 0 < Str.len(bad) || !(x.name == "U" || x.name == "C" || x.name == "words") {
+        bad
+      } else {
+        match text.parse_i64(s) {
+          some(n) => if n < 0 { std.append(bad, Str.clone(s)) } else { bad },
+          none => std.append(bad, Str.clone(s)),
+        }
+      },
+      none => bad,
+    }
+  };
+  let functions_wanted = has("p") || has("F");
+  let form = if functions_wanted && form == vdiff.Form.normal && !has("n") {
+    vdiff.Form.context
+  } else {
+    form
+  };
+  let color = posix.option(options, "color");
+  let colors = has("color") && (color == "always" || (color != "never" && posix.shows_colors()));
+  Str.drop(color);
+  let tab = vdiff.number(options, "tabsize", 8);
+  let width = vdiff.number(options, "W", 130);
+  let style = vdiff.Style.style(
+    form, if around < 0 { 3 } else { around }, colors, has("t"), has("T"), std.max(tab, 1),
+    has("suppress-blank-empty"), functions_wanted, width, has("left-column"),
+    has("suppress-common-lines")
+  );
+  let functions = vdiff.expression(options, "F", has("p"));
+  let skip = vdiff.expression(options, "I", false);
+  let patterns = vdiff.patterns(options);
+  let labels = for x in options with v: vec.Vec(Str) = vec.new() {
+    match ref x.value {
+      some(s) => if x.name == "label" { vec.push(v, Str.clone(s)) } else { v },
+      none => v,
+    }
+  };
+  let space = if has("w") { 3 } else if has("b") { 2 } else if has("Z") { 1 } else { 0 };
+  let why = if 0 < Str.len(bad) {
+    $"invalid context length '{bad}'"
+  } else if tab < 1 || width < 1 {
+    "a number of columns is above 0"
+  } else if vec.len(rest) == 0 {
+    "missing operand after 'vdiff'"
+  } else if vec.len(rest) == 1 {
+    let first = if 0 < vec.len(rest) { Str.clone(rest[0]) } else { "" };
+    let r = $"missing operand after '{first}'";
+    Str.drop(first);
+    r
+  } else if 2 < vec.len(rest) {
+    let third = if 2 < vec.len(rest) { Str.clone(rest[2]) } else { "" };
+    let r = $"extra operand '{third}'";
+    Str.drop(third);
+    r
+  } else {
+    ""
+  };
+  Str.drop(bad);
+  let command = vdiff.command(args, rest);
+  vec.free_all(args, Str.drop);
+  let exclude: vec.Vec(Str) = match patterns {
+    ok(v) => v,
+    error(name, code) => {
+      let text = posix.error(code);
+      vdiff.complain($"{name}: {text}");
+      Str.drop(text);
+      Str.drop(name);
+      vec.new()
+    },
+  };
+  let functions = match functions {
+    ok(r) => vdiff.Pattern.pattern(r, why),
+    wrong(text) => vdiff.Pattern.pattern(option.Owned.none(), std.append(why, text)),
+  };
+  let pattern(functions, why) = functions;
+  let skip = match skip {
+    ok(r) => vdiff.Pattern.pattern(r, why),
+    wrong(text) => vdiff.Pattern.pattern(option.Owned.none(), std.append(why, text)),
+  };
+  let pattern(skip, why) = skip;
+  let how = vdiff.How.how(
+    style, space, has("E"), has("i"), has("B"), has("strip-trailing-cr"), has("d"), has("a"),
+    has("q"), has("s"), functions, skip, command
+  );
+  let tree = vdiff.Tree.tree(has("r"), has("N") || has("P"), has("N"), exclude);
+  let status = if 0 < Str.len(why) || vec.len(rest) < 2 {
+    vec.free_all(labels, Str.drop);
+    vdiff.wrong_use(why)
+  } else {
+    Str.drop(why);
+    vdiff.start(Str.clone(rest[0]), Str.clone(rest[1]), labels, tree, how)
+  };
+  vdiff.free_how(how);
+  let tree(_, _, _, exclude) = tree;
+  vec.free_all(exclude, Str.drop);
+  posix.free_given(options, rest);
+  status
+}
+
+proc main() -> i64 {
+  let ok(list) = env.args() else { error(_) => 2 };
+  let args = text.to_vec(list);
+  let given = posix.options(
+    vec.clone(args, Str.clone), "qscC:uU:eyW:pF:tTrNx:X:iEZbwBI:adhv",
+    "normal=n brief=q report-identical-files=s context::=C unified::=U words::=words ed=e side-by-side=y width:=W left-column=left-column suppress-common-lines=suppress-common-lines show-c-function=p show-function-line:=F label:=label expand-tabs=t initial-tab=T tabsize:=tabsize suppress-blank-empty=suppress-blank-empty recursive=r new-file=N unidirectional-new-file=P exclude:=x exclude-from:=X ignore-case=i ignore-tab-expansion=E ignore-trailing-space=Z ignore-space-change=b ignore-all-space=w ignore-blank-lines=B ignore-matching-lines:=I text=a strip-trailing-cr=strip-trailing-cr minimal=d color::=color apply=apply strip:=strip reverse=reverse check=check fuzz:=fuzz help=h version=v",
+    true
+  );
+  match given {
+    wrong(why) => {
+      vec.free_all(args, Str.drop);
+      vdiff.wrong_use(why)
+    },
+    ok(options, rest) => if 0 < posix.given(options, "h") || 0 < posix.given(options, "v") {
+      let s = if 0 < posix.given(options, "h") {
+        vdiff.usage()
+      } else {
+        "vdiff 0.1.0, after GNU diff 3.10\n"
+      };
+      io.print_str(s);
+      Str.drop(s);
+      vec.free_all(args, Str.drop);
+      posix.free_given(options, rest);
+      0
+    } else if 0 < posix.given(options, "apply") {
+      vec.free_all(args, Str.drop);
+      vdiff.run_patch(options, rest)
+    } else {
+      vdiff.compare(args, options, rest)
+    },
+  }
+}

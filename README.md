@@ -4,11 +4,11 @@
 [![License: Apache-2.0 with LLVM exception](https://img.shields.io/badge/license-Apache--2.0%20WITH%20LLVM--exception-blue)](LICENSE)
 
 Vow is a programming language whose compiler proves that every array index is in range, that no divisor is zero, and that all memory is freed
-exactly once. It finds most of these proofs itself, and it writes executables for Linux and macOS, WebAssembly and web pages without another compiler or linker.
+exactly once. It finds most of these proofs itself, and it writes executables for Linux, macOS and Windows, WebAssembly and web pages without another compiler or linker.
 
 It is made for code that AI agents write: when something cannot be proved, the message says what, and for which values it is false.
 
-Version 0.1.0 is the first release. Expect errors in the compiler; nobody outside of the project has audited it.
+This is version 0.2.0. Expect errors in the compiler; nobody outside of the project has audited it.
 
 ## Install
 
@@ -16,7 +16,13 @@ Version 0.1.0 is the first release. Expect errors in the compiler; nobody outsid
 curl -fsSL https://raw.githubusercontent.com/xnetcat/vow/main/install.sh | sh
 ```
 
-This puts one program, `vow`, into `~/.local/bin`, for Linux and macOS on x86-64 and ARM64. [Install](docs/INSTALL.md) has the other ways, and how to
+This puts one program, `vow`, into `~/.local/bin`, for Linux and macOS on x86-64 and ARM64. On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/xnetcat/vow/main/install.ps1 | iex
+```
+
+[Install](docs/INSTALL.md) has the other ways, and how to
 remove it.
 
 ## A program with a mistake
@@ -55,7 +61,8 @@ window.vow:4:44: error[E2035]: the arithmetic solver could not prove `lo`, argum
   = `from + i` does not fit into an `i64` then: it wraps around to -9223372036854775808
 ```
 
-For a huge `len` the sum `from + len` wraps around to a negative number and passes the test, and the loop would read outside of the array. With
+For a huge `len` the sum `from + len` does not fit into an `i64`. As a number that wraps around it is negative and passes the test, and a proof does not
+rely on the test that ends such a program. With
 `len <= n - from` instead, the program checks, and `vow run window.vow` prints `30` and `-1`. The loop in the executable has no bounds checks.
 
 ## What it can do
@@ -65,24 +72,26 @@ For a huge `len` the sum `from + len` wraps around to a negative number and pass
 | [Proofs](docs/PROOFS.md) | bounds, divisors and what you state about your own types and functions; two separate checkers |
 | [Memory](docs/TOUR.md#4-who-frees-the-memory) | one owner for each value, checked by the compiler; no garbage collector |
 | [Threads](docs/THREADS.md) | `par let`, tasks, channels and shared values; a data race does not compile |
-| [Files and network](docs/IO.md) | files, TCP, UDP, [TLS 1.3](docs/TLS.md), an HTTP/1.1 server and client |
+| [Files and network](docs/IO.md) | files, TCP, UDP, [TLS 1.3](docs/TLS.md), an [HTTP/1.1 and HTTP/2](docs/HTTP.md) server and client, WebSocket |
 | [Web pages](docs/WEB.md) | a page and its server in one program |
 | [Interfaces](docs/UI.md) | forms, tables, dialogs, dates and charts for pages, and tests of them without a browser |
+| [The terminal](docs/TERMINAL.md) | the same controls in a terminal, questions of scripts, starting other programs |
 | [C](docs/FFI.md) | calls libraries of C and frameworks of macOS; libraries in Vow for C, Rust, Python and Swift |
 | [Library](docs/LIBRARY.md) | vectors, maps, sorting, JSON, CSV, TOML, Markdown, regular expressions, dates, large numbers, gzip, zstd and other formats, tar, zip, pictures |
+| [Databases](docs/DATABASES.md) | SQLite files, PostgreSQL, Redis, a store of keys and values; a query that does not fit the schema does not compile |
 | [Tests](docs/TESTING.md) | made-up values that shrink when a test fails, a clock and files that a test sets, every order of threads, [benchmarks](docs/TOOLS.md) |
 | [`derive`](docs/DERIVE.md) | JSON, a command line, equality and more from a type; write your own in Vow: it runs in the compiler and cannot reach the system |
-| [Tools](docs/LANGUAGE.md#10-tools) | formatter, packages, [lint, profiler, documentation](docs/TOOLS.md), [language server](docs/EDITORS.md), and for [agents](docs/AGENT_SETUP.md) a guide in the compiler and a skill |
-| [Targets](docs/LANGUAGE.md#9-runtime-and-targets) | Linux and macOS on x86-64 and ARM64, WebAssembly, a browser page; each machine builds for all |
+| [Tools](docs/LANGUAGE.md#10-tools) | formatter, packages, [lint, profiler, documentation](docs/TOOLS.md), [language server](docs/EDITORS.md), and for [agents](docs/AGENT_SETUP.md) a guide in the compiler, a skill and `vow mcp` |
+| [Targets](docs/LANGUAGE.md#9-runtime-and-targets) | Linux and macOS on x86-64 and ARM64, Windows on x86-64, WebAssembly, a browser page; each machine builds for all |
 
 The [cookbook](docs/COOKBOOK.md) has 30 short programs to copy.
 
 ## Limits
 
-- Arithmetic on `i64` wraps around. An overflow that only makes a number wrong is accepted, unless you state a bound for it.
+- A sum that does not fit into an `i64` ends the program where nothing proves that it fits. With `overflow prove` in `vow.pkg` it does not compile.
 - A loop may run for ever, and threads may wait for each other for ever.
 - There is one integer type, `i64`, and there are no methods or exceptions.
-- Nothing proves what a C library does. WebAssembly in a browser has no sockets. There is no Windows and no package registry.
+- Nothing proves what a C library does. WebAssembly in a browser has no sockets. A program for Windows cannot call C yet and has no windows of its own (`--window`). There is no package registry.
 - The cryptography for TLS is written in Vow and tested against OpenSSL, but not audited.
 
 [Roadmap](docs/ROADMAP.md) has what is missing.
@@ -103,7 +112,7 @@ CPU cycles of seventeen programs that print the same bytes in each language, as 
 | ARM64 (Apple M4) | 0.71 | 1.06 | 1 | 0.40 | 0.44 | 0.42 |
 
 Vow is slower than C where a program is mostly hash maps (1.6 times the cycles), and a small change of a page made with `std/ui.vow` takes five to ten times
-as long as hand-written DOM code. [Results](bench/RESULTS.md) has each program and what it loses. Of [14 common mistakes](bench/safety/README.md), 11 do not compile.
+as long as hand-written DOM code. [Results](bench/RESULTS.md) has each program and what it loses. Of [14 common mistakes](bench/safety/README.md), 11 do not compile and 2 end the program.
 
 ## Where to read on
 

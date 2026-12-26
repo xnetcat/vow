@@ -2,10 +2,11 @@
 //
 // A proc that calls itself in tail position is a loop: the backends compile a self tail
 // call to a jump, so the stack does not grow. `loop (..) -> T { .. }` is another way to
-// write the same. The sum wraps around like all i64 arithmetic.
+// write the same. The sum of the squares does not fit in an i64: `+%` and `*%` wrap around, where `+`
+// and `*` would stop the program.
 
 proc sum_to(i: i64, n: i64, acc: i64) -> i64 {
-  if i == n { acc } else { sum_to(i + 1, n, acc + i * i) }
+  if i == n { acc } else { sum_to(i + 1, n, acc +% i *% i) }
 }
 
 // Counts the steps of the Collatz sequence from x down to 1, also as a loop.

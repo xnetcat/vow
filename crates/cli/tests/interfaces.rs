@@ -1,4 +1,4 @@
-//! Interfaces (docs/LANGUAGE.md 5.12) as a program on disk has them: between files and packages, what is
+//! Interfaces (docs/LANGUAGE.md 5.14) as a program on disk has them: between files and packages, what is
 //! said of a law that does not hold, and that an instance that changes is not remembered as it was.
 
 mod common;
@@ -196,12 +196,15 @@ fn each_refused(types: &str, lines: &[(&str, &str, &str)]) {
     }
 }
 
-/// An operator, a text, `for` and `a[i]` need what the type says about them (3.7, 5.12).
+/// An operator, a text, `for` and `a[i]` need what the type says about them (3.7, 5.14).
 #[test]
 fn operators_without_an_instance() {
     each_refused(
-        "type N { n(x: i64) }
+        "import \"std/i128.vow\";
+import \"std/u64.vow\";
+type N { n(x: i64) }
 type M { m(x: i64) }
+instance std.Add(M) { fn add(a, b) { M.m(a.x + b.x) } }
 instance std.Ord(M) { fn le(a, b) { a.x <= b.x } }
 type B { b(n: i64) }
 fn B.at(x: B, i: i64) -> i64 where 0 <= i, i < 3 { i }
@@ -213,12 +216,18 @@ fn C.len(x: C) -> i64 { 4 }
         &[
             ("fn f(a: N, b: N) -> N { a + b }", "E2002", "`instance std.Add(N) { .. }`"),
             ("fn f(a: N, b: N) -> Bool { a < b }", "E2002", "`instance std.Ord(N) { .. }`"),
+            ("fn f(a: N, b: N) -> N { a + b + b }", "E2002", "`instance std.Add(N) { .. }`"),
+            ("fn f(a: u64, b: u64) -> Bool { a < b }", "E2002", "such as `u64.lt(a, b)`"),
+            ("fn f(a: i128, b: i128) -> i128 { a - b }", "E2002", "`i128.try_add(a, b)`"),
             ("fn f(ghost T: Type, a: T, b: T) -> Bool { a < b }", "E2002", "`where T: std.Ord`"),
             ("fn f(ghost T: Type, a: T, b: T) -> Bool { a == b }", "E1100", "`where T: std.Equal`"),
             ("fn f(ghost T: Type, a: T) -> Str { $\"{a}\" }", "E2073", "`where T: std.Show`"),
             ("fn f(a: M, b: M) -> Bool { a == b }", "E1100", "do not compare"),
             ("fn f(a: M) -> Bool { a < 3 }", "E2002", "expected: M"),
             ("fn f(a: M) -> Bool { 3 < a }", "E2002", "expected: i64"),
+            ("fn f(a: M) -> M { a + a + 1 + a }", "E2002", "argument 2 is for the parameter `b: M` of `M.std.Add.add(a: M, b: M) -> M`"),
+            ("fn f(a: M) -> M { 1 + a }", "E2002", "the first operand is a number, so this one has to be a number, too"),
+            ("const K: M = M.m(1) + M.m(2);", "E1105", "in a `const` an operator is for numbers"),
             ("fn f(a: M, b: M) -> a < b where a <= b { auto }", "E20", ""),
             ("fn f(x: N) -> i64 { x[0] }", "E2072", "`fn N.at(a: .., i: i64) -> .. where 0 <= i, i < ..`"),
             ("proc f(x: N) -> i64 { for y in x with s: i64 = 0 { s } }", "E2072", "`fn N.len(a: ..) -> i64`"),
@@ -228,6 +237,48 @@ fn C.len(x: C) -> i64 { 4 }
             ("proc f(x: C) -> i64 { for y in x with s: i64 = 0 { y } }", "E2035", "i < 3"),
         ],
     );
+}
+
+/// `+` calls the instance whatever the package says of sums that do not fit, and what the instance computes is for its own file to say.
+/// That of `i64` is in the library: it computes the sum or ends the program.
+#[test]
+fn operators_in_a_package_that_says_what_a_sum_is() {
+    let main = |plus: &str, last: &str| {
+        format!(
+            "import \"std/u8.vow\";
+type V {{ at(x: i64) }} derive (eq, show)
+instance std.Equal(V) by derive
+instance std.Add(V) {{ fn add(a, b) {{ V.at(a.x {plus} b.x) }} }}
+fn total(ghost T: Type, a: T, b: T, c: T) -> T where T: std.Add {{ a + b + c }}
+fn small(a: u8, b: u8) -> i64 {{ a + b + 1 }}
+fn is(a: V) -> a + V.at(1) == V.at(a.x +% 1) {{ auto }}
+fn wraps(a: V, b: V) -> a +% b == a + b {{ auto }}
+proc main() {{ let v = V.at(4); print_line($\"{{v + v + v}} {{total(v, v, v).x}} {{total(1, 2, 3)}} {{small(200, 255)}}\"); {last} }}\n"
+        )
+    };
+    let most = "9223372036854775807";
+    let big = format!("print_line($\"{{total({most}, 0, 0)}} {{total({most}, 1, 0)}}\");");
+    let big_v = format!("print_line($\"{{V.at({most}) + V.at(1)}}\");");
+    let of = |says: &str, text: &str| {
+        let dir = TempDir::new("interfaces-overflow");
+        let manifest = format!("package p\nversion 1.0.0\nallow output\noverflow {says}\n");
+        write(&dir, &[("vow.pkg", &manifest), ("main.vow", text)]);
+        let out = vow(&["run", s(&dir.path("main.vow"))]);
+        (out.status, out.stdout, out.stderr)
+    };
+    let good = "at(12) 12 6 456\n";
+    for says in ["wrap", "trap", "prove"] {
+        let (status, out, err) = of(says, &main("+%", &big));
+        assert_eq!((status, &*out), (Some(134), good), "{says}: {err}");
+        assert!(err.contains("std/operators.vow:") && err.contains("the sum does not fit into an `i64`"), "{says}: {err}");
+    }
+    let (status, out, err) = of("wrap", &main("+", &big_v));
+    assert_eq!((status, &*out), (Some(0), &*format!("{good}at(-9223372036854775808)\n")), "{err}");
+    let (status, out, err) = of("trap", &main("+", &big_v));
+    assert_eq!((status, &*out), (Some(134), good));
+    assert!(err.contains("main.vow:4:43: the sum does not fit"), "{err}");
+    let (status, _, err) = of("prove", &main("+", ""));
+    assert!(status == Some(125) && err.contains("main.vow:4:43: error[E1150]"), "{err}");
 }
 
 /// Where an instance is there or would not help, the message does not ask for one, and it speaks of what the program says.

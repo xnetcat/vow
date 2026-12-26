@@ -1,0 +1,107 @@
+// `std/prompt.vow`. Without an argument it asks; with `drive` and its own path it is the person who answers, in a terminal of `std/pty.vow`.
+import "std/env.vow";
+import "std/prompt.vow";
+import "std/pty.vow";
+import "std/time.vow";
+
+const LONG: i64 = 20000000000;
+
+proc options() -> vec.Vec(Str) {
+  vec.push(
+    vec.push(
+      vec.push(vec.push(vec.new(Str), "red"), "green\x1b[2J"),
+      "blue, 日本語 and more words than fit into the line"
+    ),
+    "black"
+  )
+}
+
+proc said(a: prompt.Answer) {
+  match a {
+    said(s) => {
+      print_line($"said {s}");
+      Str.drop(s)
+    },
+    nothing => std.print("nothing\n"),
+  }
+}
+
+proc asks() {
+  said(prompt.ask("Name", "Ada"));
+  said(prompt.ask("Place", ""));
+  said(prompt.secret("Password"));
+  print_line(prompt.confirm("Sure?", false));
+  let v = options();
+  print_line(prompt.choose("Colour\x1b[31m", v, 0));
+  print_line(prompt.choose("Colour", v, 1));
+  vec.free_all(v, Str.drop);
+  let s = prompt.spinner("Building");
+  time.sleep(300000000);
+  prompt.done(s, "Built");
+  let s = prompt.spinner("Sending");
+  prompt.failed(s, "Not sent")
+}
+
+proc show(ref p: pty.Pty) {
+  let s = vt.show(p.screen);
+  std.print($"{s}-----\n");
+  Str.drop(s)
+}
+
+// Whatever comes before it, the answer counts.
+proc patient() { print_line(prompt.confirm("Sure?", false)) }
+
+proc drives(path: Str) {
+  match pty.start(process.command(path), 40, 18) {
+    error(code) => print_line(code),
+    ok(p) => {
+      let p = pty.wait_text(p, "Name (Ada):", LONG);
+      pty.press(p, "Enter");
+      let p = pty.wait_text(p, "Place", LONG);
+      pty.write(p, "Köln\r");
+      // At once: who sees the question may answer.
+      let p = pty.wait_text(p, "Password", LONG);
+      pty.write(p, "geheim\r");
+      let p = pty.wait_text(p, "Sure?", LONG);
+      pty.write(p, "what\r");
+      let p = pty.settle(p, 200000000);
+      pty.write(p, "YES\r");
+      let p = pty.wait_text(p, "❯ red", LONG);
+      show(p);
+      pty.press(p, "ArrowDown");
+      pty.press(p, "b");
+      let p = pty.wait_text(p, "❯ blue", LONG);
+      let p = pty.resize(p, 30, 5);
+      let p = pty.wait_text(p, "❯ blue", LONG);
+      let p = pty.settle(p, 200000000);
+      show(p);
+      let p = pty.resize(p, 60, 24);
+      pty.press(p, "Enter");
+      let p = pty.wait_text(p, "❯ green", LONG);
+      pty.press(p, "Escape");
+      let p = pty.wait_text(p, "Building", LONG);
+      let p = pty.wait_text(p, "Not sent", LONG);
+      show(p);
+      print_line(pty.finish(p, LONG))
+    },
+  }
+}
+
+proc main() -> i64 {
+  match env.args() {
+    error(code) => {
+      asks();
+      0
+    },
+    ok(names) => {
+      let v = text.to_vec(names);
+      if 1 < vec.len(v) {
+        drives(Str.clone(v[1]))
+      } else {
+        if vec.len(v) == 1 { patient() } else { asks() }
+      }
+      vec.free_all(v, Str.drop);
+      0
+    },
+  }
+}

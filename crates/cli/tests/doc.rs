@@ -4,6 +4,7 @@
 mod common;
 use common::*;
 
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
@@ -105,7 +106,9 @@ fn a_package_has_pages() {
     let dir = package("doc-pages");
     let out = vow_in(&dir, &["doc"]);
     assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
-    assert_eq!(out.stdout, "8 declarations in 2 files, 2 of them without a comment; 2 examples were tried\nwrote doc/index.html\n");
+    let index = Path::new("doc").join("index.html");
+    let said = format!("8 declarations in 2 files, 2 of them without a comment; 2 examples were tried\nwrote {}\n", index.display());
+    assert_eq!(out.stdout, said);
     let mut files: Vec<_> =
         std::fs::read_dir(dir.path("doc")).expect("doc").map(|f| f.expect("file").file_name().into_string().expect("name")).collect();
     files.sort();

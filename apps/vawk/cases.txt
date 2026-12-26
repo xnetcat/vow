@@ -1,0 +1,3034 @@
+# The output is that of gawk 5.2.1: see ../cases.py.
+
+like	env	LC_ALL=C.UTF-8	gawk
+file	p	alice 30 berlin\x0abob 25 paris\x0acarol 41 rome\x0a\x0adave 9 oslo extra\x0a  eve   7  \x0a
+file	c.csv	id,name,n\x0a1,"x",5\x0a2,y,\x0a3,,7\x0a
+file	noend	one\x0atwo\x0athree
+file	para	a b\x0ac d\x0a\x0a\x0a\x0ae f\x0ag\x0a\x0a
+file	t	x1y22z333\x0ah\xc3\xa9llo w\xc3\xb6rld \xc3\xa9\x0atab\there\x0a
+file	nums	1.5\x0a-2\x0a+3\x0a0x10\x0a1e3\x0a .5 \x0aabc\x0a12abc\x0ainf\x0anan\x0a+nan\x0a-inf\x0a010\x0a
+file	empty	
+file	prog	BEGIN { print "from file" }\x0a# comment\x0a{ print NR \\\x0a ": " $1 }\x0a
+
+run	{print}	p
+out	alice 30 berlin
+out	bob 25 paris
+out	carol 41 rome
+out	
+out	dave 9 oslo extra
+out	  eve   7  
+status	0
+run	{print $1}	p
+out	alice
+out	bob
+out	carol
+out	
+out	dave
+out	eve
+status	0
+run	{print $NF, NF}	p
+out	berlin 3
+out	paris 3
+out	rome 3
+out	 0
+out	extra 4
+out	7 2
+status	0
+run	{print NR, FNR, FILENAME, $0}	p	noend
+out	1 1 p alice 30 berlin
+out	2 2 p bob 25 paris
+out	3 3 p carol 41 rome
+out	4 4 p 
+out	5 5 p dave 9 oslo extra
+out	6 6 p   eve   7  
+out	7 1 noend one
+out	8 2 noend two
+out	9 3 noend three
+status	0
+run	END{print NR, $0, NF}	p
+out	6   eve   7   2
+status	0
+run	{s+=$2} END{print s, s/NR}	p
+out	112 18.6667
+status	0
+run	-F,	{print $2, NF}	c.csv
+out	name 3
+out	"x" 3
+out	y 3
+out	 3
+status	0
+run	-F,	-v	OFS=;	{$1=$1; print}	c.csv
+out	id;name;n
+out	1;"x";5
+out	2;y;
+out	3;;7
+status	0
+run	-F,	-v	OFS=;	{$5="e"; print; print NF}	c.csv
+out	id;name;n;;e
+out	5
+out	1;"x";5;;e
+out	5
+out	2;y;;;e
+out	5
+out	3;;7;;e
+out	5
+status	0
+run	BEGIN{FS=","; OFS="-"} {print $1,$3}	c.csv
+out	id-n
+out	1-5
+out	2-
+out	3-7
+status	0
+run	/a/	p
+out	alice 30 berlin
+out	bob 25 paris
+out	carol 41 rome
+out	dave 9 oslo extra
+status	0
+run	!/a/	p
+out	
+out	  eve   7  
+status	0
+run	/bob/,/dave/	p
+out	bob 25 paris
+out	carol 41 rome
+out	
+out	dave 9 oslo extra
+status	0
+run	NR==2,NR==4{print NR": "$0}	p
+out	2: bob 25 paris
+out	3: carol 41 rome
+out	4: 
+status	0
+run	$2>10	p
+out	alice 30 berlin
+out	bob 25 paris
+out	carol 41 rome
+status	0
+run	$2>"10"	p
+out	alice 30 berlin
+out	bob 25 paris
+out	carol 41 rome
+out	dave 9 oslo extra
+out	  eve   7  
+status	0
+run	$1 ~ /^[a-c]/ {print $1}	p
+out	alice
+out	bob
+out	carol
+status	0
+run	$1 !~ "o"	p
+out	alice 30 berlin
+out	
+out	dave 9 oslo extra
+out	  eve   7  
+status	0
+run	{a[NR]=$0} END{for(i=NR;i>0;i--) print a[i]}	p
+out	  eve   7  
+out	dave 9 oslo extra
+out	
+out	carol 41 rome
+out	bob 25 paris
+out	alice 30 berlin
+status	0
+run	BEGIN{print length("h\xc3\xa9llo"), length(), length}	p
+out	5 0 0
+status	0
+run	{print length, length($1)}	t
+out	9 9
+out	13 5
+out	8 3
+status	0
+run	{print toupper($0); print tolower($0)}	t
+out	X1Y22Z333
+out	x1y22z333
+out	H\xc3\x89LLO W\xc3\x96RLD \xc3\x89
+out	h\xc3\xa9llo w\xc3\xb6rld \xc3\xa9
+out	TAB\tHERE
+out	tab\there
+status	0
+run	{print substr($0,2,3)}	t
+out	1y2
+out	\xc3\xa9ll
+out	ab\t
+status	0
+run	{print index($0,"l"), index($0,"\xc3\xa9"), index($0,"")}	t
+out	0 0 1
+out	3 2 1
+out	0 0 1
+status	0
+run	{print match($0,/[0-9]+/), RSTART, RLENGTH}	t
+out	2 2 1
+out	0 0 -1
+out	0 0 -1
+status	0
+run	{gsub(/[0-9]+/,"<&>"); print}	t
+out	x<1>y<22>z<333>
+out	h\xc3\xa9llo w\xc3\xb6rld \xc3\xa9
+out	tab\there
+status	0
+run	{sub(/o/,"\\\\&"); print}	t
+out	x1y22z333
+out	h\xc3\xa9ll& w\xc3\xb6rld \xc3\xa9
+out	tab\there
+status	0
+run	{sub(/o/,"\\\\\\\\&"); print}	t
+out	x1y22z333
+out	h\xc3\xa9ll\\o w\xc3\xb6rld \xc3\xa9
+out	tab\there
+status	0
+run	{sub(/o/,"\\\\\\\\\\\\&"); print}	t
+out	x1y22z333
+out	h\xc3\xa9ll\\& w\xc3\xb6rld \xc3\xa9
+out	tab\there
+status	0
+run	{gsub("o","[&&]",$1); print; print NF}	t
+out	x1y22z333
+out	1
+out	h\xc3\xa9ll[oo] w\xc3\xb6rld \xc3\xa9
+out	3
+out	tab\there
+out	2
+status	0
+run	BEGIN{x="aaa"; print gsub("a","b",x), x; print sub(/z/,"",x), x}
+out	3 bbb
+out	0 bbb
+status	0
+run	BEGIN{n=split("a:b:c",a,":"); print n,a[1],a[3]}
+out	3 a c
+status	0
+run	BEGIN{n=split("a1b22c",a,/[0-9]+/); print n,a[1],a[2],a[3]}
+out	3 a b c
+status	0
+run	BEGIN{n=split("  a b  c ",a); print n,a[1],a[2],a[3]}
+out	3 a b c
+status	0
+run	BEGIN{n=split("",a); print n, length(a)}
+out	0 0
+status	0
+run	BEGIN{n=split("h\xc3\xa9y",a,""); print n,a[2]}
+out	3 \xc3\xa9
+status	0
+run	BEGIN{printf "%d %5d|%-5d|%05d %+d % d %x %X %o %c %c %s %5s|%-5s|%.2s\\n",3.9,42,42,42,5,5,255,255,8,65,"hello","s","ab","ab","abcdef"}
+out	3    42|42   |00042 +5  5 ff FF 10 A h s    ab|ab   |ab
+status	0
+run	BEGIN{printf "%f %.2f %e %G %g %g %%\\n",3.14159,2.5,12345.678,0.00001,1e10,1e-5}
+out	3.141590 2.50 1.234568e+04 1E-05 1e+10 1e-05 %
+status	0
+run	BEGIN{printf "%*d|%-*d|%.*f\\n",5,42,5,42,2,3.14159}
+out	   42|42   |3.14
+status	0
+run	BEGIN{printf "%s"}
+status	2
+run	BEGIN{printf "%5c|%-5c|%c\\n","x","y",""}
+out	    x|y    |\x00
+status	0
+run	BEGIN{print 1e6, 1e20, 0.1, 1/3, 100000 * 100000, 2^53, 2^53+1, 1e300}
+out	1000000 100000000000000000000 0.1 0.333333 10000000000 9007199254740992 9007199254740992 1000000000000000052504760255204420248704468581108159154915854115511802457988908195786371375080447864043704443832883878176942523235360430575644792184786706982848387200926575803737830233794788090059368953234970799945081119038967640880074652742780142494579258788820056842838115669472196386865459400540160
+status	0
+run	BEGIN{print 5%3, -5%3, 5.5%2, 2**3, 2^3^2, -2^2}
+out	2 -2 1.5 8 512 -4
+status	0
+run	BEGIN{print 1==1, "a"<"b", 2<10, "2"<"10", 1 " " 2, 1+1 "x"}
+out	1 1 1 0 1 2 2x
+status	0
+run	BEGIN{x; print x+0, x "", (x==0), (x=="")}
+out	0  1 1
+status	0
+run	BEGIN{x=5; print x++, x, ++x, x--, --x}
+out	5 6 7 7 5
+status	0
+run	BEGIN{x+=5; x-=1; x*=3; x/=2; x%=4; x^=2; print x}
+out	4
+status	0
+run	BEGIN{print !0, !1, !"", !"a", !x, -"3x", +"4"}
+out	1 0 1 0 1 -3 4
+status	0
+run	BEGIN{print 1?2:3, 0?2:3, 1&&0, 1||0, (1,2) in a}
+out	2 3 0 1 0
+status	0
+run	BEGIN{a[1,2]=3; for(k in a){split(k,p,SUBSEP); print p[1],p[2]}; print ((1,2) in a)}
+out	1 2
+out	1
+status	0
+run	BEGIN{a["x"]; print ("x" in a), ("y" in a); delete a["x"]; print ("x" in a)}
+out	1 0
+out	0
+status	0
+run	BEGIN{a[1];a[2]; delete a; print length(a)}
+out	0
+status	0
+run	BEGIN{i=0; while(i<5){i++; if(i==2)continue; if(i==4)break; print i}}
+out	1
+out	3
+status	0
+run	BEGIN{do{print i++}while(i<3); for(;;){if(++j>3)break}; print j}
+out	0
+out	1
+out	2
+out	4
+status	0
+run	function f(x){return x*2} BEGIN{print f(3), f(f(2))}
+out	6 8
+status	0
+run	function fib(n){return n<2?n:fib(n-1)+fib(n-2)} BEGIN{print fib(15)}
+out	610
+status	0
+run	function g(a,i){a[i]=1; i=9} BEGIN{i=3; g(z,i); print z[3], i}
+out	1 3
+status	0
+run	function h(  l){l["a"]=1; return length(l)} BEGIN{print h(), h()}
+out	1 1
+status	0
+run	function r(x){if(x)return; print "no"} BEGIN{r(0); y=r(1); print "[" y "]"}
+out	no
+out	[]
+status	0
+run	{print > "out"} END{close("out"); while((getline l < "out")>0) print "got " l}	p
+out	got alice 30 berlin
+out	got bob 25 paris
+out	got carol 41 rome
+out	got 
+out	got dave 9 oslo extra
+out	got   eve   7  
+status	0
+run	{print >> "out2"}	p
+status	0
+run	{print $1 > ($2 ".x")}	p
+status	0
+run	BEGIN{while((getline l < "p")>0) n++; print n; print (getline l < "nosuch")}
+out	6
+out	-1
+status	0
+run	BEGIN{getline; print $1; getline x; print x, NR; print "end"}	p
+out	alice
+out	bob 25 paris 2
+out	end
+status	0
+run	NR==1{getline; print; getline v; print v, NR, $0}	p
+out	bob 25 paris
+out	carol 41 rome 3 bob 25 paris
+status	0
+run	BEGIN{while(getline > 0) n++; print n, $0}	p
+out	6   eve   7  
+status	0
+run	NR==2{next} {print NR}	p
+out	1
+out	3
+out	4
+out	5
+out	6
+status	0
+run	FNR==2{nextfile} {print FILENAME, $0}	p	noend
+out	p alice 30 berlin
+out	noend one
+status	0
+run	NR==2{exit 3} {print} END{print "end"}	p
+out	alice 30 berlin
+out	end
+status	3
+run	BEGIN{exit 4} END{print "end"}	p
+out	end
+status	4
+run	BEGIN{exit} END{exit 2}
+status	2
+run	NR==1{exit 5} END{exit}	p
+status	5
+run	-v	RS=	{print NR": "$0; print NF, $1}	para
+out	1: a b
+out	c d
+out	4 a
+out	2: e f
+out	g
+out	3 e
+status	0
+run	-v	RS=	-F:	{print NF; for(i=1;i<=NF;i++) print i, $i}	para
+out	2
+out	1 a b
+out	2 c d
+out	2
+out	1 e f
+out	2 g
+status	0
+run	BEGIN{RS=""; FS="\\n"} {print $1 "|" $2}	para
+out	a b|c d
+out	e f|g
+status	0
+run	-v	RS= 	{print NR, $0}	p
+out	1 alice
+out	2 30
+out	3 berlin
+out	bob
+out	4 25
+out	5 paris
+out	carol
+out	6 41
+out	7 rome
+out	
+out	dave
+out	8 9
+out	9 oslo
+out	10 extra
+out	
+out	11 
+out	12 eve
+out	13 
+out	14 
+out	15 7
+out	16 
+out	17 
+out	
+status	0
+run	-v	RS=[0-9]+	{print NR, $0}	t
+out	1 x
+out	2 y
+out	3 z
+out	4 
+out	h\xc3\xa9llo w\xc3\xb6rld \xc3\xa9
+out	tab\there
+out	
+status	0
+run	-v	ORS=|	{print $1}	p
+out-	alice|bob|carol||dave|eve|
+status	0
+run	-v	x=a\\tb	BEGIN{print x}
+out	a\tb
+status	0
+run	{print x, $1}	x=1	p	x=2	noend
+out	1 alice
+out	1 bob
+out	1 carol
+out	1 
+out	1 dave
+out	1 eve
+out	2 one
+out	2 two
+out	2 three
+status	0
+run	{print $1}	FS=,	c.csv
+out	id
+out	1
+out	2
+out	3
+status	0
+run	BEGIN{print ARGC, ARGV[1], ARGV[2]}	a	b=c
+out	3 a b=c
+status	0
+run	BEGIN{ARGV[1]=""; ARGV[2]="noend"} {print}	p	p
+out	one
+out	two
+out	three
+status	0
+run	BEGIN{ARGC=2} {print FILENAME}	p	noend
+out	p
+out	p
+out	p
+out	p
+out	p
+out	p
+status	0
+run	-f	prog	p
+out	from file
+out	1: alice
+out	2: bob
+out	3: carol
+out	4: 
+out	5: dave
+out	6: eve
+status	0
+run	{$2=""; print; print NF}	p
+out	alice  berlin
+out	3
+out	bob  paris
+out	3
+out	carol  rome
+out	3
+out	 
+out	2
+out	dave  oslo extra
+out	4
+out	eve 
+out	2
+status	0
+run	{NF=2; print; print $0, NF}	p
+out	alice 30
+out	alice 30 2
+out	bob 25
+out	bob 25 2
+out	carol 41
+out	carol 41 2
+out	 
+out	  2
+out	dave 9
+out	dave 9 2
+out	eve 7
+out	eve 7 2
+status	0
+run	{NF+=2; print}	OFS=,	p
+out	alice,30,berlin,,
+out	bob,25,paris,,
+out	carol,41,rome,,
+out	,
+out	dave,9,oslo,extra,,
+out	eve,7,,
+status	0
+run	{$(NF+2)="z"; print; print NF}	p
+out	alice 30 berlin  z
+out	5
+out	bob 25 paris  z
+out	5
+out	carol 41 rome  z
+out	5
+out	 z
+out	2
+out	dave 9 oslo extra  z
+out	6
+out	eve 7  z
+out	4
+status	0
+run	{$0="x y z"; print $2, NF}	p
+out	y 3
+out	y 3
+out	y 3
+out	y 3
+out	y 3
+out	y 3
+status	0
+run	{$3=$2+0.1234567; print $3*10000000; print}	p
+out	301234567
+out	alice 30 30.1235
+out	2.51235e+08
+out	bob 25 25.1235
+out	411234567
+out	carol 41 41.1235
+out	1234567
+out	  0.123457
+out	91234567
+out	dave 9 9.12346 extra
+out	71234567
+out	eve 7 7.12346
+status	0
+run	{print $1+0, $1, ($1==0), ($1>5), ($1<"5")}	nums
+out	1.5 1.5 0 0 1
+out	-2 -2 0 0 1
+out	3 +3 0 0 1
+out	0 0x10 0 0 1
+out	1000 1e3 0 1 1
+out	0.5 .5 0 0 1
+out	0 abc 0 1 0
+out	12 12abc 0 0 1
+out	0 inf 0 1 0
+out	0 nan 0 1 0
+out	+nan +nan 0 0 1
+out	-inf -inf 0 0 1
+out	10 010 0 1 1
+status	0
+run	{if($1)print "t";else print "f"}	nums
+out	t
+out	t
+out	t
+out	t
+out	t
+out	t
+out	t
+out	t
+out	t
+out	t
+out	t
+out	t
+out	t
+status	0
+run	{x[$1]=$1} END{print x["010"]+0, (x["1e3"]==1000)}	nums
+out	10 1
+status	0
+run	BEGIN{CONVFMT="%.2g"; a=3.14159; b=a ""; print b; print a}
+out	3.1
+out	3.14159
+status	0
+run	BEGIN{OFMT="%.2f"; a=3.14159; print a, a ""}
+out	3.14 3.14159
+status	0
+run	BEGIN{print substr("hello",0), substr("hello",-1,3), substr("hello",2), substr("hello",4,100), substr("hello",1.5,2)}
+out	hello hel ello lo he
+status	0
+run	BEGIN{print int(3.9), int(-3.9), int("4x"), sqrt(16), exp(0), log(1), sin(0), cos(0), atan2(0,-1)}
+out	3 -3 4 4 1 0 0 1 3.14159
+status	0
+run	BEGIN{print index("abc","c"), tolower("ABC") toupper("xyz")}
+out	3 abcXYZ
+status	0
+run	BEGIN{print "a" > "/dev/stderr"}
+status	0
+run	BEGIN{print "a" > "/dev/stdout"; print "b"}
+out	a
+out	b
+status	0
+run	BEGIN{printf "a\\n" > "f"; printf("%s\\n","b") > "f"; close("f"); while((getline x<"f")>0) print x}
+out	a
+out	b
+status	0
+run	BEGIN { if (!(3 in a)) print "no"; if ("a" ~ "a") print "yes" }
+out	no
+out	yes
+status	0
+run	BEGIN{print length()}
+out	0
+status	0
+run	BEGIN{print -3 % 2, 1 - 1, 1 -1, 2 " " -1}
+out	-1 0 0 2-1
+status	0
+run	BEGIN{print 1,2 > "o"; close("o"); getline z < "o"; print z}
+out	1 2
+status	0
+run	BEGIN{$0="a b c"; print NF, $2; $5="e"; print; print NF}
+out	3 b
+out	a b c  e
+out	5
+status	0
+run	BEGIN{$3="x"; print; print NF}
+out	  x
+out	3
+status	0
+run	BEGIN{a="10"; b=9; print (a>b), (a+0>b)}
+out	0 1
+status	0
+run	{print ($2>9)}	p
+out	1
+out	1
+out	1
+out	0
+out	0
+out	0
+status	0
+run	BEGIN{print "\\x41\\101\\t|\\/|\\"q\\""}
+out	AA\t|/|"q"
+status	0
+run	BEGIN{if(1)print "x";else print "y"}
+out	x
+status	0
+run	BEGIN{if(1){print "x"}else{print "y"}}
+out	x
+status	0
+run	BEGIN{if(0)print "x"; else if(1)print "z"; else print "y"}
+out	z
+status	0
+run	BEGIN{x["a"]=1; for(k in x) delete x[k]; print length(x)}
+out	0
+status	0
+run	{ $1 = $1 } 1	p
+out	alice 30 berlin
+out	bob 25 paris
+out	carol 41 rome
+out	
+out	dave 9 oslo extra
+out	eve 7
+status	0
+run	1	p
+out	alice 30 berlin
+out	bob 25 paris
+out	carol 41 rome
+out	
+out	dave 9 oslo extra
+out	  eve   7  
+status	0
+run	0	p
+status	0
+run	NR%2	p
+out	alice 30 berlin
+out	carol 41 rome
+out	dave 9 oslo extra
+status	0
+run	NF	p
+out	alice 30 berlin
+out	bob 25 paris
+out	carol 41 rome
+out	dave 9 oslo extra
+out	  eve   7  
+status	0
+run	$3 == "rome"	p
+out	carol 41 rome
+status	0
+run	{ $2 = $2 + 1 } 1	p
+out	alice 31 berlin
+out	bob 26 paris
+out	carol 42 rome
+out	 1
+out	dave 10 oslo extra
+out	eve 8
+status	0
+run	{ t = $1; $1 = $2; $2 = t; print }	p
+out	30 alice berlin
+out	25 bob paris
+out	41 carol rome
+out	 
+out	9 dave oslo extra
+out	7 eve
+status	0
+run	BEGIN { print substr("x", 1, 0) "|" substr("", 1) "|" }
+out	||
+status	0
+run	BEGIN { print toupper(substr("abc", 1, 1)) substr("abc", 2) }
+out	Abc
+status	0
+run	BEGIN { printf "%s %s %s\\n", "a", "b" }
+status	2
+run	BEGIN { x = 0; print 1/x }
+status	2
+run	BEGIN { print $(-1) }
+status	2
+run	BEGIN { print "x" > "/nonexist/y" }
+status	2
+run	BEGIN { getline x < "/" ; print x "." }
+out	.
+status	0
+run	{ print }	nosuch
+status	2
+run	{ print }	p	nosuch
+out	alice 30 berlin
+out	bob 25 paris
+out	carol 41 rome
+out	
+out	dave 9 oslo extra
+out	  eve   7  
+status	2
+run	{ print } END { print "e" }	.	p
+out	alice 30 berlin
+out	bob 25 paris
+out	carol 41 rome
+out	
+out	dave 9 oslo extra
+out	  eve   7  
+out	e
+status	0
+run	BEGIN { print length(12345), length(1/3) }
+out	5 8
+status	0
+run	BEGIN { print 010, 0x10, 1e2, .5, 5. }
+out	8 16 100 0.5 5
+status	0
+run	BEGIN { a = "x"; a = a a a; print a; a = a "y" a; print a }
+out	xxx
+out	xxxyxxx
+status	0
+run	BEGIN { print gensub(/(a)(b)/, "\\\\2\\\\1", "g", "abab"), gensub(/a/, "X", 2, "aaa") }
+out	baba aXa
+status	0
+run	{ print gensub(/[aeiou]/, "<\\\\0>", "g") }	p
+out	<a>l<i>c<e> 30 b<e>rl<i>n
+out	b<o>b 25 p<a>r<i>s
+out	c<a>r<o>l 41 r<o>m<e>
+out	
+out	d<a>v<e> 9 <o>sl<o> <e>xtr<a>
+out	  <e>v<e>   7  
+status	0
+run	BEGIN { srand(1); a = rand(); srand(1); print (a == rand()), (a < 1), srand(5), srand() }
+out	1 1 1 5
+status	0
+run	BEGIN { "x" in a; print length(a) }
+out	0
+status	0
+run	/[[:digit:]]+/ { print "d", $0 }	t
+out	d x1y22z333
+status	0
+run	/^.{5}$/	noend
+out	three
+status	0
+run	/a{2}/	p
+status	0
+run	/\\./	nums
+out	1.5
+out	 .5 
+status	0
+run	{ gsub(/\\//, "|"); print }	p
+out	alice 30 berlin
+out	bob 25 paris
+out	carol 41 rome
+out	
+out	dave 9 oslo extra
+out	  eve   7  
+status	0
+run	{ gsub("\\\\.", "|"); print }	nums
+out	1|5
+out	-2
+out	+3
+out	0x10
+out	1e3
+out	 |5 
+out	abc
+out	12abc
+out	inf
+out	nan
+out	+nan
+out	-inf
+out	010
+status	0
+run	BEGIN { s = "a.b.c"; gsub(".", "x", s); print s }
+out	xxxxx
+status	0
+run	BEGIN { s = "a.b.c"; gsub(/\\./, "", s); print s }
+out	abc
+status	0
+run	BEGIN { s = "hello"; gsub(/$/, "!", s); print s; gsub(/^/, ">", s); print s }
+out	hello!
+out	>hello!
+status	0
+run	BEGIN { s = "abc"; gsub(//, "-", s); print s }
+out	-a-b-c-
+status	0
+run	BEGIN { s = "a b c"; gsub(/x*/, "-", s); print s }
+out	-a- -b- -c-
+status	0
+run	BEGIN { print match("foobar", "o+"), RSTART, RLENGTH; print match("x", "y"), RSTART, RLENGTH }
+out	2 2 2
+out	0 0 -1
+status	0
+run	BEGIN { print length(x), x == 0, x == "" }
+out	0 1 1
+status	0
+run	BEGIN { printf "%s\\n" , 1e6; printf "%d\\n", "0x1A"; printf "%d\\n", 1e18; printf "%i\\n", -3.7 }
+out	1000000
+out	0
+out	1000000000000000000
+out	-3
+status	0
+run	BEGIN { printf "%.3d|%8.3f|%-8.3f|%+.1e\\n", 5, 3.14159, 3.14159, 12345 }
+out	005|   3.142|3.142   |+1.2e+04
+status	0
+run	BEGIN { print substr("hello", 2, 3) > "/dev/stdout" }
+out	ell
+status	0
+run	BEGIN{while(i<3){i++;for(j=0;j<3;j++){if(j==1)break;print i,j}}}
+out	1 0
+out	2 0
+out	3 0
+status	0
+run	function a(x){x[1]=5} BEGIN{a(q); print q[1]}
+out	5
+status	0
+run	function f(a){a["k"]++; if(a["k"]<4) f(a)} BEGIN{f(b); print b["k"]}
+out	4
+status	0
+run	BEGIN { print; print $0 }
+out	
+out	
+status	0
+run	{ print; next; print "no" }	noend
+out	one
+out	two
+out	three
+status	0
+run	BEGIN { print 1; next }
+status	1
+run	BEGIN { print toupper(1e3), 1e3 "" }
+out	1000 1000
+status	0
+run	BEGIN { x["a"]=1; print x }
+status	2
+run	BEGIN { f(1) }
+status	2
+run	BEGIN { print ( }
+status	1
+run	BEGIN { print "abc }
+status	1
+run	{ print $1, $2 }
+in	alice 30 berlin\x0abob 25 paris\x0acarol 41 rome\x0a\x0adave 9 oslo extra\x0a  eve   7  \x0a
+out	alice 30
+out	bob 25
+out	carol 41
+out	 
+out	dave 9
+out	eve 7
+status	0
+run	-F:	{print NF}	empty
+status	0
+run	-F|	{print $2}
+in	a|b|c\x0a
+out	b
+status	0
+run	-F\\\\|	{print $2}
+in	a|b|c\x0a
+out	b
+status	0
+run	-Ft	{print $2}	t
+out	
+out	
+out	ab\there
+status	0
+run	-F	 +	{print NF, $1}	p
+out	3 alice
+out	3 bob
+out	3 carol
+out	0 
+out	4 dave
+out	4 
+status	0
+run	-F		{print NF, $2}	t
+out	9 1
+out	13 \xc3\xa9
+out	8 a
+status	0
+run	-F	x*	{print NF}	p
+out	1
+out	1
+out	1
+out	0
+out	2
+out	1
+status	0
+run	{ FS = ","; print $1 }	c.csv
+out	id,name,n
+out	1
+out	2
+out	3
+status	0
+run	BEGIN { getline line < "p"; print line; getline line < "p"; print line }
+out	alice 30 berlin
+out	bob 25 paris
+status	0
+run	BEGIN { printf "%s %s\\n", "only" ; print "x" }
+status	2
+run	BEGIN { print index("a.b", "."); print "A" < "B" }
+out	2
+out	1
+status	0
+run	BEGIN { print(1)(2) }
+out	12
+status	0
+run	BEGIN { print (1)(2), (3) }
+out	12 3
+status	0
+run	BEGIN { x = 1; x = x++ + ++x; print x }
+out	4
+status	0
+run	BEGIN { print 1>2 ? "a" : "b" }
+status	1
+run	BEGIN { print (1>2) ? "a" : "b" }
+out	b
+status	0
+run	BEGIN { $2 = "b"; print NF; NF = 1; print $0 "|" }
+out	2
+out	|
+status	0
+run	END { print $1 }	p
+out	eve
+status	0
+run	BEGIN { print -0, 0 * -1, -"0" }
+out	0 0 0
+status	0
+run	BEGIN { print 1e-400, 1e400, -1e400 }
+out	0 +inf -inf
+status	0
+run	BEGIN { print length("a\\0b") }
+out	3
+status	0
+run	BEGIN { print substr("h\xc3\xa9llo", 2, 1), index("h\xc3\xa9llo", "l"), match("h\xc3\xa9llo", "l"), length("h\xc3\xa9llo") }
+out	\xc3\xa9 3 3 5
+status	0
+run	-b	BEGIN { print length("h\xc3\xa9llo") }
+out	6
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0aBEGIN { y = "b"; FS = "," }\x0a(NR ? i : $4) { print $2 }\x0a { print (a[x] / (1+i*0)), $1 }	p
+out	0 alice 30 berlin
+out	0 bob 25 paris
+out	0 carol 41 rome
+out	0 
+out	0 dave 9 oslo extra
+out	0   eve   7  
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0aBEGIN { OFS = "-"; z = 1.5 }\x0a(NR $2) { $2 = ("3x" + a[z]) }\x0a/o$/ { print (y + (z + "b c")); print ($2 * "") }\x0aEND { delete a[(3 / (1+z*1))]; for (k in a) nk++; print nk; print x, y, z, NR }	p
+out	1
+out	--1.5-6
+status	0
+run	function f(u, v) { v = length(u); return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0a { print index((a["abc"] = a[x]),a[x]), $2, a[1] }\x0aEND { print (x = z), (y -= (NR * $2)), $2; for (k in a) nk++; print nk; print x, y, z, NR }	para
+out	1 b 
+out	1 d 
+out	1  
+out	1  
+out	1  
+out	1 f 
+out	1  
+out	1  
+out	 0 
+out	3
+out	 0  8
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0aBEGIN { OFS = "-"; OFS = "-" }\x0a { i = ($1 ~ /(a|b)c?/); print $NF; print match((1 * 1234567.5), /[0-9]+/), RSTART, RLENGTH }\x0aNR == 2, NR == 4 { print $2, 1; y = ((NF in a) * (x ~ /[^a-z]/)) }	c.csv	p
+out	id,name,n
+out	1-1-1
+out	1,"x",5
+out	1-1-1
+out	-1
+out	2,y,
+out	1-1-1
+out	-1
+out	3,,7
+out	1-1-1
+out	-1
+out	berlin
+out	1-1-1
+out	paris
+out	1-1-1
+out	rome
+out	1-1-1
+out	
+out	1-1-1
+out	extra
+out	1-1-1
+out	7
+out	1-1-1
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a$1 ~ /a/, /\\./ { j = 0; while (j < 3) { j++; if (("x.y" < NR)) continue; if (sprintf("%5s%-5s%.3s",NR,$4,a[1])) break; print /e/, (NR / (1+y*1)), sprintf("%d|%s|%5.2f",(z > y),($1 + 3),($3 z)) }; print (a[z] (x = "10")) }\x0aEND { print 0, (-1 + (a[i] NR)); for (k in a) nk++; print nk; print x, y, z, NR }	para
+out	10
+out	10
+out	10
+out	10
+out	10
+out	10
+out	10
+out	10
+out	0 7
+out	2
+out	10   8
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a($4 = $1) { y = ($1 * ($2 - $1)); if ((0 ? NR : $4)) if ((-NR)) { print (i + $3), $1, (0.5 $0) } else { print /x*/, ((y = a[i]) + (NF && $1)), (!$2) }; print match((NR > NF), /e/), RSTART, RLENGTH }	para
+out	0 a 0.5a b  a
+out	0 0 -1
+out	0 c 0.5c d  c
+out	0 0 -1
+out	0 e 0.5e f  e
+out	0 0 -1
+out	0 g 0.5g   g
+out	0 0 -1
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a/l+/ { print (0 a[$1]), ("" + "h\xc3\xa9\xc3\xa9"); j = 0; while (j < 3) { j++; if ((a[$1] >= NF)) continue; if ((z = i)) break; print gsub(/e/, "-") } }\x0a { x = x ($0 ? $2 : $3); print gsub(/[0-9]+/, $1, a["k"]); NF = 1; print; print NF }	para
+out	0
+out	a
+out	1
+out	0
+out	c
+out	1
+out	0
+out	
+out	1
+out	0
+out	
+out	1
+out	0
+out	
+out	1
+out	0
+out	e
+out	1
+out	0
+out	g
+out	1
+out	0
+out	
+out	1
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0aNR == 2, NR == 4 { x = (i = NR); a[($1 * a[1])] = ($2 < a[i]) }\x0aindex("-",$2) { delete a[(z <= z)] }\x0aint(NF) { n = split(($2 ? NR : 0), b, "[ab]"); for (q = 1; q <= n; q++) print q, b[q]; print gsub(/[^a-z]/, "\\\\&", $0) }	p
+out	1 1
+out	4
+out	1 2
+out	4
+out	1 3
+out	4
+out	1 5
+out	4
+out	1 6
+out	8
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0aBEGIN { x = 3; y = "b" }\x0a { if (("" + NF)) a[(NR || x)] = index($3,a[$1]); z = (($1 NR) y); j = 0; while (j < 3) { j++; if (int(a[1])) continue; if ((i * NR)) break; a[($1 $0)] = (NR x) } }\x0aEND { x = ("3x" ? z : i); for (k in a) nk++; print nk; print x, y, z, NR }	nums
+out	14
+out	01013b b 01013b 13
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0a(" 5 " + $2) { if (($4 *= ($2 in a))) { print match((-1 >= x), /\\./), RSTART, RLENGTH } else { NF = 4; print; print NF }; print (i--) }\x0a$1 ~ /./, /x*/ { print (($2 ? z : z) (y - NF)), (y - sprintf("%5s%-5s%.3s",$2,a["k"],z)), 1e3 }\x0a!/(a|b)c?/ { if (int(NR)) { print (NF i) } else { $5 = (i--) }; print gsub(/[0-9]+/, "\\\\&", y) }	t
+out	x1y22z333   0
+out	4
+out	0
+out	-4 0 1000
+out	4-1
+out	0
+out	h\xc3\xa9llo w\xc3\xb6rld \xc3\xa9 0
+out	4
+out	-1
+out	-4 0 1000
+out	4-2
+out	0
+out	tab here  0
+out	4
+out	-2
+out	-4 0 1000
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0aBEGIN { z = 1.5; CONVFMT = "%.3g" }\x0a { print $1, z, $2; print match(($2 / (1+i*0)), /e/), RSTART, RLENGTH; print (a[$1] * ("abc" + 2)), 1e3 }\x0a$1 ~ /./, /o$/ { print ($1 ~ /e/), ($2 + $1) }\x0a(x * 3.7) { print g(x) }	t
+out	x1y22z333 1.5 
+out	0 0 -1
+out	0 1000
+out	0 0
+out	h\xc3\xa9llo 1.5 w\xc3\xb6rld
+out	0 0 -1
+out	0 1000
+out	0 0
+out	tab 1.5 here
+out	0 0 -1
+out	0 1000
+out	0 0
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a { i = (1234567.5 * (NR - NF)) }\x0aNR == 2, NR == 4 { print length((NR "x.y")); NF = 4; print; print NF }\x0a$1 ~ /o$/, /[[:space:]]+/ { delete a[(i++)]; print (1234567.5 ? $2 : NF), "" }	p
+out	4
+out	bob 25 paris 
+out	4
+out	4
+out	carol 41 rome 
+out	4
+out	4
+out	   
+out	4
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0aBEGIN { FS = ","; z = 1.5 }\x0a(x in a) { print (a["k"]--), (x--), (-y) }\x0a!/l+/ { for (j = 0; j < 2; j++) { NF = 5; print; print NF; $2 = (NF y) }; print match((x = $2), /./), RSTART, RLENGTH }\x0aEND { delete a[substr(z,$3)]; for (k in a) nk++; print nk; print x, y, z, NR }	para
+out	a b    
+out	5
+out	a b 5   
+out	5
+out	1 1 1
+out	c d    
+out	5
+out	c d 5   
+out	5
+out	1 1 1
+out	    
+out	5
+out	 5   
+out	5
+out	1 1 1
+out	    
+out	5
+out	 5   
+out	5
+out	1 1 1
+out	    
+out	5
+out	 5   
+out	5
+out	1 1 1
+out	e f    
+out	5
+out	e f 5   
+out	5
+out	1 1 1
+out	g    
+out	5
+out	g 5   
+out	5
+out	1 1 1
+out	    
+out	5
+out	 5   
+out	5
+out	1 1 1
+out	
+out	5  1.5 8
+status	0
+run	function f(u, v) { u = u 1; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0aBEGIN { CONVFMT = "%.3g"; CONVFMT = "%.3g" }\x0a { if (((!$2) $1)) { $0 = ($2 - z) } else { a[($4 = 2)] = (x * $1) } }\x0aEND { print sub(/o$/, "-"); for (k in a) nk++; print nk; print x, y, z, NR }	t
+out	0
+out	
+out	   3
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0a$1 ~ /\\./, /[0-9]+/ { x = x (NR || i) }\x0aEND { print (y = NR); for (k in a) nk++; print nk; print x, y, z, NR }	para
+out	8
+out	
+out	 8  8
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0a { z = (y - (1 ~ /x*/)) }\x0aEND { $5 = (a[1] + $2); for (k in a) nk++; print nk; print x, y, z, NR }	c.csv	p
+out	1
+out	  -1 10
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a$1 ~ /e/, /[[:space:]]+/ { $0 = ($2++); n = split((" 5 " ? "10" : 2), b, " "); for (q = 1; q <= n; q++) print q, b[q] }\x0a/l+/ { print ($4 ~ /e/), i }	nums
+out	1 10
+out	1 10
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0aBEGIN { CONVFMT = "%.3g"; z = 1.5 }\x0a$1 ~ /e/, /a/ { n = split(($1 && $1), b); for (q = 1; q <= n; q++) print q, b[q]; $3 = (z 3) }\x0aEND { a[(y = $0)] = /e/; for (k in a) nk++; print nk; print x, y, z, NR }	t
+out	1
+out	 tab\there 1.5 3
+status	0
+run	function f(u, v) { u = u 1; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a/[^a-z]/ { print ($0 in a), (y && $3); print sub(/(a|b)c?/, "<&>", a["k"]); x = x (NR $0) }	nums
+out	0 0
+out	0
+out	0 0
+out	0
+out	0 0
+out	0
+out	0 0
+out	0
+out	0 0
+out	0
+out	0 0
+out	0
+out	0 0
+out	0
+out	0 0
+out	0
+out	0 0
+out	0
+out	0 0
+out	0
+status	0
+run	function f(u, v) { u = u 1; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0a!/^b/ { NF = 0; print; print NF }\x0a!/[^a-z]/ { if ((NF in a)) { x = x toupper(x) } else { print (a["k"]--), $1 } }\x0aEND { print length((a[z] + "-")); for (k in a) nk++; print nk; print x, y, z, NR }	t
+out	
+out	0
+out	0 
+out	
+out	0
+out	-1 
+out	
+out	0
+out	-2 
+out	1
+out	2
+out	   3
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a { print (10 in a), "1e2", y; if ((y + $0)) { $4 = ($3 || $1) } else { print a[z], z } }\x0a(z * NF) { print $NF }\x0aEND { print match((i || $2), /[0-9]+/), RSTART, RLENGTH; for (k in a) nk++; print nk; print x, y, z, NR }	nums
+out	0 1e2 
+out	0 1e2 
+out	0 1e2 
+out	0 1e2 
+out	 
+out	0 1e2 
+out	0 1e2 
+out	0 1e2 
+out	 
+out	0 1e2 
+out	0 1e2 
+out	 
+out	0 1e2 
+out	 
+out	0 1e2 
+out	0 1e2 
+out	0 1e2 
+out	1 1 1
+out	1
+out	   13
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a!/e/ { if (/[[:space:]]+/) { x = ($1 * (!$1)) } else { if ((NF ~ /./)) print NR, (y + 100000) } }\x0a!/\\./ { delete a[(NF * NF)]; print sub(/e/, "x", $2); x = tolower((z - $3)) }	para
+out	0
+out	0
+out	3 100000
+out	0
+out	4 100000
+out	0
+out	5 100000
+out	0
+out	0
+out	7 100000
+out	0
+out	8 100000
+out	0
+status	0
+run	function f(u, v) { v = length(u); return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a/o$/ { i = (!NF); $5 = sprintf("%x %e %g",int(0.1),i,$1); y = (y = NF) }\x0aNR == 2, NR == 4 { if ((a[i] in a)) print 1, $2; NF = 1; print; print NF; print a[y], $4 }	t
+out	1 w\xc3\xb6rld
+out	h\xc3\xa9llo
+out	1
+out	 
+out	1 here
+out	tab
+out	1
+out	 
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a!/^b/ { print NR, "10"; i = (($1 "-") + i); print (NR in a), z }\x0aEND { if ((x -= ($1 + 3))) { print NF } else { print (!$1), "", (i / (1+i*0)) }; for (k in a) nk++; print nk; print x, y, z, NR }	para
+out	1 10
+out	0 
+out	2 10
+out	0 
+out	3 10
+out	0 
+out	4 10
+out	0 
+out	5 10
+out	0 
+out	6 10
+out	0 
+out	7 10
+out	0 
+out	8 10
+out	0 
+out	0
+out	
+out	-3   8
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0a { print ("b c" - $3); delete a[(i += NF)]; print sub(/./, "") }\x0aNR == 2, NR == 4 { for (j = 0; j < 3; j++) { print $1, (("10" + NR) i); print (a["k"]--), (!$2) }; x = x (z = a[y]) }\x0a/[0-9]+/ { print ((NF / (1+y*1)) (a[y] z)); $2 = ($2 NF); a[(!y)] = /\\./ }	p
+out	0
+out	1
+out	3
+out	0
+out	1
+out	ob 126
+out	0 0
+out	ob 126
+out	-1 0
+out	ob 126
+out	-2 0
+out	3
+out	0
+out	1
+out	arol 139
+out	-3 0
+out	arol 139
+out	-4 0
+out	arol 139
+out	-5 0
+out	3
+out	0
+out	0
+out	 149
+out	-6 1
+out	 149
+out	-7 1
+out	 149
+out	-8 1
+out	0
+out	1
+out	4
+out	0
+out	1
+out	2
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a { n = split((y = NR), b, ","); for (q = 1; q <= n; q++) print q, b[q] }\x0a { print $NF; NF = 1; print; print NF; $3 = ($2 + $4) }\x0a { NF = 2; print; print NF }	p
+out	1 1
+out	berlin
+out	alice
+out	1
+out	alice 
+out	2
+out	1 2
+out	paris
+out	bob
+out	1
+out	bob 
+out	2
+out	1 3
+out	rome
+out	carol
+out	1
+out	carol 
+out	2
+out	1 4
+out	
+out	
+out	1
+out	 
+out	2
+out	1 5
+out	extra
+out	dave
+out	1
+out	dave 
+out	2
+out	1 6
+out	7
+out	eve
+out	1
+out	eve 
+out	2
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0aBEGIN { y = "b"; y = "b" }\x0a(!$1) { i = ("3x" > i) }\x0a { printf "%s,%s\\n", (NR ? $1 : NR), (NR < NR); printf "%s,%s\\n", (-1 - $2), ($2 + 3) }\x0a(NF * $1) { delete a[(i *= NF)] }\x0aEND { print sub(/^b/, "<&>", a["k"]); for (k in a) nk++; print nk; print x, y, z, NR }	para
+out	a,0
+out	-1,3
+out	c,0
+out	-1,3
+out	,0
+out	-1,3
+out	,0
+out	-1,3
+out	,0
+out	-1,3
+out	e,0
+out	-1,3
+out	g,0
+out	-1,3
+out	,0
+out	-1,3
+out	0
+out	1
+out	 b  8
+status	0
+run	function f(u, v) { u = u 1; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a { x = ((x * "a") NR); print (NR ? i : ""), ("3x" < NR) }	nums
+out	 0
+out	 0
+out	 0
+out	 1
+out	 1
+out	 1
+out	 1
+out	 1
+out	 1
+out	 0
+out	 0
+out	 0
+out	 0
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0aBEGIN { FS = ","; OFS = "-" }\x0a($3 ~ /e/) { next }\x0a/l+/ { print; $3 = $3 }\x0a { $2 = (NF + a[$1]); print (0.1 + $1), (x -= ($1 / (1+x*1))), sprintf("%5s%-5s%.3s","%d",a[x],($2 - NF)); print (NR <= 1234567.5), (a[z] > 100000) }\x0aEND { print $2, NF, (NR - "x.y"); for (k in a) nk++; print nk; print x, y, z, NR }	para
+out	0.1-0-   %d     -1
+out	1-0
+out	0.1-0-   %d     -1
+out	1-0
+out	0.1-0-   %d     -2
+out	1-0
+out	0.1-0-   %d     -2
+out	1-0
+out	0.1-0-   %d     -2
+out	1-0
+out	0.1-0-   %d     -1
+out	1-0
+out	0.1-0-   %d     -1
+out	1-0
+out	0.1-0-   %d     -2
+out	1-0
+out	0-2-8
+out	6
+out	0---8
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0aBEGIN { FS = ","; ORS = "\\n--\\n" }\x0a/l+/ { a[(NF - y)] = ($2 = NF); print gsub(/[0-9]+/, "-") }\x0aEND { print substr((NR / (1+i*1)),($1 $2)), $2, $2; for (k in a) nk++; print nk; print x, y, z, NR }	t
+out	1
+out	--
+out	3  
+out	--
+out	1
+out	--
+out	   3
+out	--
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a/[[:space:]]+/ { print ("10" != a[$1]) }\x0aEND { NF = 5; print; print NF; for (k in a) nk++; print nk; print x, y, z, NR }	para
+out	1
+out	1
+out	1
+out	    
+out	5
+out	3
+out	   8
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a { NF = 1; print; print NF }	p
+out	alice
+out	1
+out	bob
+out	1
+out	carol
+out	1
+out	
+out	1
+out	dave
+out	1
+out	eve
+out	1
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a/[^a-z]/ { print (NF - 0), ($1 -1); delete a[(-$3)]; if ((z++)) $1 = (i *= i) }	t
+out	1 -1
+out	3 -1
+out	2 -1
+status	0
+run	function f(u, v) { u = u 1; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0aBEGIN { CONVFMT = "%.3g"; z = 1.5 }\x0a { $0 = (y ? $2 : $2); print $2, (z *= (100000 $1)) }\x0a { for (j = 0; j < 1; j++) { print ((!$2) != $0); a[(a["k"] - 0.5)] = ($1 + "a") }; print (-1 + $2), (index($3,0.5) $0) }\x0aEND { $5 = (NF + NF); for (k in a) nk++; print nk; print x, y, z, NR }	p
+out	 15000045
+out	1
+out	-1 030
+out	 150000825001125
+out	1
+out	-1 025
+out	 1500014400045075136512
+out	1
+out	-1 041
+out	 150001440004507508441874432
+out	1
+out	-1 0
+out	 150002790017467548699285050621952
+out	1
+out	-1 09
+out	 150003840036997669013978842035124174848
+out	1
+out	-1 07
+out	2
+out	  150003840036997669013978842035124174848 6
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0a/[0-9]+/ { print $1, NF, z; print $NF }\x0a!/o$/ { NF = 5; print; print NF; print $1 }	t
+out	x1y22z333 1 
+out	x1y22z333
+out	x1y22z333    
+out	5
+out	x1y22z333
+out	h\xc3\xa9llo w\xc3\xb6rld \xc3\xa9  
+out	5
+out	h\xc3\xa9llo
+out	tab here   
+out	5
+out	tab
+status	0
+run	function f(u, v) { u = u 1; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a$1 ~ /[0-9]+/, /l+/ { if (/(a|b)c?/) { print $2, (z && $1) } else { if ((a[z] $2)) print y, 3 } }\x0a { delete a[(y && 0.1)]; print ($4 -= (1e3 * i)) }\x0a!/(a|b)c?/ { z = (1234567.5 != $2); $1 = substr(NR,NF) }\x0aEND { NF = 4; print; print NF; for (k in a) nk++; print nk; print x, y, z, NR }	c.csv	p
+out	0
+out	0
+out	0
+out	0
+out	30 1
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	 7  0
+out	4
+out	2
+out	  1 10
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0a$1 ~ /o$/, /\\./ { print (y $2), toupper("%d"), (!(a[a[i]] *= 1)); print int(z) }\x0aEND { if (((i += 0.1) - (i + a[$1]))) { print ("10" ? $0 : $0), ((-$1) * /^b/), $1 } else { print ((z - $2) + (1234567.5 z)), length(NR), (NF * NF) }; for (k in a) nk++; print nk; print x, y, z, NR }	para
+out	1234570 1 0
+out	1
+out	   8
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0aBEGIN { OFS = "-"; ORS = "\\n--\\n" }\x0a!/[[:space:]]+/ { j = 0; while (j < 3) { j++; if (($2 - "b c")) continue; if ((x--)) break; a[($1 != $2)] = (x ~ /./) } }\x0aNR == 2, NR == 4 { a[(i || "1e2")] = ($1 / (1+x*0)); print (x 1e3), ($0 "h\xc3\xa9\xc3\xa9") }\x0aNR == 2, NR == 4 { if (((y - y) (NR || 0))) { print $2 } else { x = (a[y] - (NF in a)) } }	t
+out	-21000-h\xc3\xa9llo w\xc3\xb6rld \xc3\xa9h\xc3\xa9\xc3\xa9
+out	--
+out	w\xc3\xb6rld
+out	--
+out	-21000-tab\thereh\xc3\xa9\xc3\xa9
+out	--
+out	here
+out	--
+status	0
+run	function f(u, v) { v = length(u); return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0aBEGIN { z = 1.5; CONVFMT = "%.3g" }\x0a($1 && $0) { print (a[x] - index(y,NF)); if (($2 $2)) delete a[($1 $2)]; a[($2 ~ /[^a-z]/)] = (NF in a) }\x0aNR == 2, NR == 4 { z = (i += $2); $2 = (0 + NR) }\x0aEND { print match((NF + 100000), /[[:space:]]+/), RSTART, RLENGTH; for (k in a) nk++; print nk; print x, y, z, NR }	t
+out	0
+out	0
+out	0
+out	0 0 -1
+out	3
+out	  0 3
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a { j = 0; while (j < 3) { j++; if (substr(z,i)) continue; if ((a[1] ~ /./)) break; print match(($1 && $1), /[0-9]+/), RSTART, RLENGTH }; y = ("b c" i) }\x0aNR == 2, NR == 4 { print (i in a), (a[$2] = a[z]), 3.7; $0 = ($2 ~ /e/) }\x0aEND { print sub(/o$/, "<&>"); for (k in a) nk++; print nk; print x, y, z, NR }	para
+out	1 1 1
+out	1 1 1
+out	1 1 1
+out	1 1 1
+out	1 1 1
+out	1 1 1
+out	0  3.7
+out	1 1 1
+out	1 1 1
+out	1 1 1
+out	1  3.7
+out	1 1 1
+out	1 1 1
+out	1 1 1
+out	1  3.7
+out	1 1 1
+out	1 1 1
+out	1 1 1
+out	1 1 1
+out	1 1 1
+out	1 1 1
+out	1 1 1
+out	1 1 1
+out	1 1 1
+out	1 1 1
+out	1 1 1
+out	1 1 1
+out	0
+out	3
+out	 b c  8
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0aBEGIN { z = 1.5; FS = "," }\x0a!/^b/ { if (((x && 10) NF)) { print sprintf("%x %e %g",int(2),$2,a[z]), NR } else { x = x (z - NR) } }	p
+out	2 0.000000e+00 0 1
+out	2 0.000000e+00 0 3
+out	2 0.000000e+00 0 4
+out	2 0.000000e+00 0 5
+out	2 0.000000e+00 0 6
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0aBEGIN { ORS = "\\n--\\n"; x = 3 }\x0a(!NF) { x = x ("-" || NR); print ((!NF) - $2), ("b c" && (z $4)), x }\x0a/(a|b)c?/ { if ((NF || 3.7)) if (((x < $1) (a["-"] -= a[x]))) { print (!"b c"), g($2), (a[z] a["k"]) } else { print (($2 i) - ("h\xc3\xa9\xc3\xa9" - NF)), ("1e2" + $0), (0.1 NF) } }\x0a/a/ { $1 = ("a" - $2) }	nums
+out	0 1 
+out	--
+out	0 1 
+out	--
+out	0 1 
+out	--
+out	0 1 
+out	--
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a/^b/ { j = 0; while (j < 3) { j++; if (($2 + 100000)) continue; if (("h\xc3\xa9\xc3\xa9" != $1)) break; delete a[(y += NF)] } }\x0a$1 ~ /a/, /a/ { print (3 / (1+x*1)); print match((i >= $2), /e/), RSTART, RLENGTH; print 2, ($0 < $1) }	nums
+out	3
+out	0 0 -1
+out	2 0
+out	3
+out	0 0 -1
+out	2 0
+out	3
+out	0 0 -1
+out	2 0
+out	3
+out	0 0 -1
+out	2 0
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0aBEGIN { FS = ","; CONVFMT = "%.3g" }\x0a(a[x] * y) { if ((y++)) { print tolower($2) } else { if (g($1)) { print ($1 *= "%d"), (i NF) } else { print ((-$3) || (x = " 5 ")), ((NF > a[1]) + (a[x] <= a[1])) } } }\x0aint($1) { print 1e3, (($1 in a) ? NR : $2) }	c.csv	p
+out	1000 "x"
+out	1000 y
+out	1000 
+status	0
+run	function f(u, v) { u = u 1; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0asubstr(NF,y,"3x") { print sub(/l+/, "\\\\&", y); print (y $1), $2 }	para
+out	0
+out	a b
+out	0
+out	c d
+out	0
+out	 
+out	0
+out	 
+out	0
+out	 
+out	0
+out	e f
+out	0
+out	g 
+out	0
+out	 
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a { print NR, (y * ($1 / (1+x*1))), (x 3.7); $5 = length($1); next }	para
+out	1 0 3.7
+out	2 0 3.7
+out	3 0 3.7
+out	4 0 3.7
+out	5 0 3.7
+out	6 0 3.7
+out	7 0 3.7
+out	8 0 3.7
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a($0 a["k"]) { print ((0.1 $2) + a[1]), ($2 * NF) }	para
+out	0.1 0
+out	0.1 0
+out	0.1 0
+out	0.1 0
+status	0
+run	function f(u, v) { u = u 1; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0aBEGIN { y = "b"; ORS = "\\n--\\n" }\x0a!/[[:space:]]+/ { print (($0 ~ /x*/) - 1), $4, $1; print (NF / (1+i*0)), (a["k"] in a), $0 }	c.csv	p
+out	0  id,name,n
+out	--
+out	1 0 id,name,n
+out	--
+out	0  1,"x",5
+out	--
+out	1 0 1,"x",5
+out	--
+out	0  2,y,
+out	--
+out	1 0 2,y,
+out	--
+out	0  3,,7
+out	--
+out	1 0 3,,7
+out	--
+out	0  
+out	--
+out	0 0 
+out	--
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a/(a|b)c?/ { if (index((a[i] $2),($2 ~ /./))) { $2 = substr(x,NF) } else { print ($2++) }; n = split(($2 i), b, ""); for (q = 1; q <= n; q++) print q, b[q]; x = x (NF < 1234567.5) }\x0a { printf "%s,%s\\n", ("b c" ? z : NR), (i *= y) }	t
+out	,0
+out	,0
+out	0
+out	1 1
+out	2 0
+out	,0
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0aBEGIN { x = 3; FS = "," }\x0a { x = x (NF ? "-" : a[z]); y = (a[i] + (" 5 " $1)) }\x0aNR == 2, NR == 4 { print $1, a[y], $2; x = x ($1 > $1); print ($2 ~ /x*/), (a[$1] a[y]) }\x0aEND { print NF, (-1 < z); for (k in a) nk++; print nk; print x, y, z, NR }	c.csv	p
+out	1  "x"
+out	1 
+out	2  y
+out	1 
+out	3  
+out	1 
+out	1 1
+out	5
+out	3--0-0-0----- 5  10
+status	0
+run	function f(u, v) { v = length(u); return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a { NF = 4; print; print NF }\x0aEND { print (NR >= z), "b c"; for (k in a) nk++; print nk; print x, y, z, NR }	c.csv	p
+out	id,name,n   
+out	4
+out	1,"x",5   
+out	4
+out	2,y,   
+out	4
+out	3,,7   
+out	4
+out	alice 30 berlin 
+out	4
+out	bob 25 paris 
+out	4
+out	carol 41 rome 
+out	4
+out	   
+out	4
+out	dave 9 oslo extra
+out	4
+out	eve 7  
+out	4
+out	1 b c
+out	
+out	   10
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a { next; i = ($1 ~ /x*/); NF = 1; print; print NF }\x0a$1 ~ /^b/, /a/ { print (a["k"]--), (($1 z) * NR) }\x0aEND { if ((-NF)) { print i, (!a[$1]), $1 } else { print (x--), toupper(a[i]) }; for (k in a) nk++; print nk; print x, y, z, NR }	p
+out	 1 eve
+out	1
+out	   6
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a/o$/ { x = x (i++); NF = 0; print; print NF }\x0aEND { print match((0 + i), /o$/), RSTART, RLENGTH; for (k in a) nk++; print nk; print x, y, z, NR }	t
+out	0 0 -1
+out	
+out	   3
+status	0
+run	function f(u, v) { u = u 1; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0aBEGIN { FS = ","; z = 1.5 }\x0a { print (y = $1); print (NF > $0); nn += length() }\x0a { a[length(a[x])] = ($1 + NR) }\x0aEND { a[(x ? $2 : $1)] = ($1 - $1); for (k in a) nk++; print nk; print x, y, z, NR }	p
+out	alice 30 berlin
+out	0
+out	bob 25 paris
+out	0
+out	carol 41 rome
+out	0
+out	
+out	1
+out	dave 9 oslo extra
+out	0
+out	  eve   7  
+out	1
+out	3
+out	   eve   7   1.5 6
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a!/e/ { z = ($2 in a); printf "%s,%s\\n", (NF && a[z]), sprintf("%d|%s|%5.2f",a[z],10,NR); y = ($1 ~ /[^a-z]/) }\x0aNR == 2, NR == 4 { delete a[/e/]; print /a/; $5 = (z && i) }	p
+out	0,0|10| 2.00
+out	1
+out	1
+out	0,0|10| 4.00
+out	0
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a { print y; x = x (0 / (1+i*0)); $1 = (y - $1) }\x0a { $3 = (-a[$1]); if ((a[z] + $4)) for (j = 0; j < 3; j++) { print ($2 $2), a[x]; print "a", $2 }; print NR, a[y], a[i] }\x0a(i >= $1) { print $1, ($2 - 1e3), "b c" }\x0aEND { NF = 0; print; print NF; for (k in a) nk++; print nk; print x, y, z, NR }	nums
+out	
+out	1  
+out	-1.5 -1000 b c
+out	
+out	2  
+out	
+out	3  
+out	-3 -1000 b c
+out	
+out	4  
+out	0 -1000 b c
+out	
+out	5  
+out	-1000 -1000 b c
+out	
+out	6  
+out	-0.5 -1000 b c
+out	
+out	7  
+out	0 -1000 b c
+out	
+out	8  
+out	-12 -1000 b c
+out	
+out	9  
+out	0 -1000 b c
+out	
+out	10  
+out	0 -1000 b c
+out	
+out	11  
+out	
+out	12  
+out	
+out	13  
+out	-10 -1000 b c
+out	
+out	0
+out	11
+out	0000000000000   13
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0aBEGIN { z = 1.5; OFMT = "%.2f" }\x0a { printf "%s,%s\\n", ($2 a["k"]), ($1 ? NR : NR); print gsub(/[^a-z]/, "\\\\&", a["k"]); print -1 }\x0aEND { x = x (a["k"]++); for (k in a) nk++; print nk; print x, y, z, NR }	para
+out	b,1
+out	0
+out	-1
+out	d,2
+out	0
+out	-1
+out	,3
+out	0
+out	-1
+out	,4
+out	0
+out	-1
+out	,5
+out	0
+out	-1
+out	f,6
+out	0
+out	-1
+out	,7
+out	0
+out	-1
+out	,8
+out	0
+out	-1
+out	1
+out	0  1.50 8
+status	0
+run	function f(u, v) { u = u 1; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0aBEGIN { CONVFMT = "%.3g"; OFS = "-" }\x0a { NF = 3; print; print NF; print gsub(/^b/, "\\\\&", a["k"]) }\x0a$1 ~ /a/, /^b/ { x = x sprintf("%d|%s|%5.2f",0,$1,$4) }\x0a!/[^a-z]/ { print match((NR < $0), /(a|b)c?/), RSTART, RLENGTH }\x0aEND { z = (($2 x) ? z : ($1 && NF)); for (k in a) nk++; print nk; print x, y, z, NR }	t
+out	x1y22z333--
+out	3
+out	0
+out	h\xc3\xa9llo-w\xc3\xb6rld-\xc3\xa9
+out	3
+out	0
+out	tab-here-
+out	3
+out	0
+out	1
+out	0|tab| 0.00---3
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0aNR == 2, NR == 4 { delete a[(i + "b c")]; print sprintf("%5s%-5s%.3s",a[z],x,$1), (NF * index($1,x)), (-($0 / (1+x*1))) }\x0a { i = ((i = $2) - 3.7); for (j = 0; j < 4; j++) { if ((($2 + $2) && ($4 = x))) { print ($4 $2), z } else { print $1, ((-x) / (1+y*0)), a[z] }; $0 = toupper($1) } }	p
+out	alice 0 
+out	ALICE 0 
+out	ALICE 0 
+out	ALICE 0 
+out	          bob 3 0
+out	bob 0 
+out	BOB 0 
+out	BOB 0 
+out	BOB 0 
+out	          car 3 0
+out	carol 0 
+out	CAROL 0 
+out	CAROL 0 
+out	CAROL 0 
+out	           0 0
+out	 0 
+out	 0 
+out	 0 
+out	 0 
+out	dave 0 
+out	DAVE 0 
+out	DAVE 0 
+out	DAVE 0 
+out	eve 0 
+out	EVE 0 
+out	EVE 0 
+out	EVE 0 
+status	0
+run	function f(u, v) { u = u 1; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0aBEGIN { x = 3; OFMT = "%.2f" }\x0a { NF = 2; print; print NF; print 1e3, (100000 in a), ("b c" in a) }\x0aNR == 2, NR == 4 { if ((($2 in a) - "a")) { NF = 1; print; print NF } else { printf "%s,%s\\n", (NR || $2), ($2 $1) } }	c.csv	p
+out	id,name,n 
+out	2
+out	1000 0 0
+out	1,"x",5 
+out	2
+out	1000 0 0
+out	1,1,"x",5
+out	2,y, 
+out	2
+out	1000 0 0
+out	1,2,y,
+out	3,,7 
+out	2
+out	1000 0 0
+out	1,3,,7
+out	alice 30
+out	2
+out	1000 0 0
+out	bob 25
+out	2
+out	1000 0 0
+out	carol 41
+out	2
+out	1000 0 0
+out	 
+out	2
+out	1000 0 0
+out	dave 9
+out	2
+out	1000 0 0
+out	eve 7
+out	2
+out	1000 0 0
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0a/[[:space:]]+/ { printf "%s,%s\\n", ($0 < NF), ($1 ~ /[[:space:]]+/); print substr("",$4), "%d"; NF = 1; print; print NF }\x0aNR == 2, NR == 4 { print toupper("10"); print gsub(/./, "-") }	para
+out	0,0
+out	 %d
+out	a
+out	1
+out	0,0
+out	 %d
+out	c
+out	1
+out	10
+out	1
+out	10
+out	0
+out	10
+out	0
+out	0,0
+out	 %d
+out	e
+out	1
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0aBEGIN { z = 1.5; ORS = "\\n--\\n" }\x0aNR == 2, NR == 4 { printf "%s,%s\\n", (1234567.5 < x), ($2 <= -1); print (NR - NF); n = split((a["k"]++), b, ""); for (q = 1; q <= n; q++) print q, b[q] }\x0a { next }	para
+out	0,0
+out	0
+out	--
+out	1 0
+out	--
+out	0,1
+out	3
+out	--
+out	1 1
+out	--
+out	0,1
+out	4
+out	--
+out	1 2
+out	--
+status	0
+run	function f(u, v) { v = length(u); return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a { print int(NR) }\x0aNR == 2, NR == 4 { print (a[$1] && a[$1]), NF }\x0a { x = ((NR $1) && (-NF)) }\x0aEND { for (j = 0; j < 3; j++) { print $2, z, length(z); print (($1 != $1) - (y - NF)), ((!"abc") in a), -1 }; for (k in a) nk++; print nk; print x, y, z, NR }	c.csv	p
+out	1
+out	2
+out	0 1
+out	3
+out	0 1
+out	4
+out	0 1
+out	5
+out	6
+out	7
+out	8
+out	9
+out	10
+out	7  0
+out	2 0 -1
+out	7  0
+out	2 0 -1
+out	7  0
+out	2 0 -1
+out	3
+out	1   10
+status	0
+run	function f(u, v) { u = u 1; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a!/a/ { j = 0; while (j < 3) { j++; if ((z + NF)) continue; if ((y NF)) break; if ((z != $0)) print ($1 + sprintf("%d|%s|%5.2f",x,3.7,NF)), "b c" }; print gsub(/\\./, "<&>") }\x0a$1 ~ /e/, /./ { print a[i], (-1e3), sprintf("%d|%s|%5.2f",NR,a[$1],NF); print $1, ((NF + 1) + sprintf("%x %e %g",int(1e3),$2,$3)); x = (-(a[$1] NF)) }	c.csv	p
+out	 -1000 1|| 1.00
+out	id,name,n 300000002
+out	0
+out	0
+out	0
+out	 -1000 5|| 3.00
+out	alice 300000004
+out	0
+out	 -1000 9|| 4.00
+out	dave 300000005
+out	0
+out	 -1000 10|| 2.00
+out	eve 300000003
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0a { x = (NR + 3); nn += length() }\x0aNR == 2, NR == 4 { x = ((z ? $2 : $4) + (NR NR)); i = ((a[$1] + NF) - ($2 NF)) }\x0a!/^b/ { print ($1 + a[y]) }\x0aEND { $1 = ($2 <= y); for (k in a) nk++; print nk; print x, y, z, NR }	p
+out	0
+out	0
+out	0
+out	0
+out	0
+out	3
+out	9   6
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0aBEGIN { FS = ","; y = "b" }\x0aNR == 2, NR == 4 { $2 = (NR + a[i]); print ($1 - (x + $2)) }\x0aEND { for (j = 0; j < 2; j++) { print (NF || x), toupper(x); print $1, a[i] }; for (k in a) nk++; print nk; print x, y, z, NR }	nums
+out	-4
+out	0
+out	-4
+out	1 
+out	010 
+out	1 
+out	010 
+out	1
+out	 b  13
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a { print 3, (("a" in a) <= $2), (x = $1); if ((!("a" ~ /a/))) { print gsub(/(a|b)c?/, "\\\\&", a["k"]) } else { print (y++), ("b c" <= ($1 + $1)) } }\x0a { j = 0; while (j < 3) { j++; if ((y NR)) continue; if (($1 >= NF)) break; $0 = (y + 0.1) }; print gsub(/(a|b)c?/, "-") }	c.csv	p
+out	3 0 id,name,n
+out	0 0
+out	1
+out	3 0 1,"x",5
+out	1 0
+out	0
+out	3 0 2,y,
+out	2 0
+out	0
+out	3 0 3,,7
+out	3 0
+out	0
+out	3 1 alice
+out	4 0
+out	2
+out	3 1 bob
+out	5 0
+out	3
+out	3 1 carol
+out	6 0
+out	1
+out	3 0 
+out	7 0
+out	0
+out	3 1 dave
+out	8 0
+out	2
+out	3 1 eve
+out	9 0
+out	0
+status	0
+run	function f(u, v) { u = u 1; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0aBEGIN { ORS = "\\n--\\n"; z = 1.5 }\x0a$1 ~ /[0-9]+/, /[^a-z]/ { if (((NF * 1e3) / (1+z*1))) { x = x (x z) } else { next }; a[(a["k"] * " 5 ")] = (a["k"]--); print gsub(/[[:space:]]+/, "x", a["k"]) }\x0a$1 ~ /a/, /[0-9]+/ { a[($0 == z)] = (!i) }\x0aEND { x = (tolower("-") || NF); for (k in a) nk++; print nk; print x, y, z, NR }	para
+out	1
+out	--
+out	1  1.5 8
+out	--
+status	0
+run	function f(u, v) { v = length(u); return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a { x = x (y - i); print "b c" }\x0aNR == 2, NR == 4 { x = x (NR in a) }\x0a($1 * x) { j = 0; while (j < 3) { j++; if (("%d" >= "h\xc3\xa9\xc3\xa9")) continue; if ((" 5 " - $1)) break; $5 = (i - $0) } }	t
+out	b c
+out	b c
+out	b c
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a(a[z] * $1) { print (("x.y" || $1) - ($1 / (1+y*0))), (NF || a[x]); if ((2 in a)) { a[("b c" * "1e2")] = (0.1 NR) } else { next }; print match((y = i), /^b/), RSTART, RLENGTH }\x0a!/o$/ { $0 = (y -= $2); print gsub(/[[:space:]]+/, ""); x = ((100000 == $0) z) }\x0aEND { x = (y--); for (k in a) nk++; print nk; print x, y, z, NR }	c.csv	p
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	1
+out	-112 -113  10
+status	0
+run	function f(u, v) { u = u 1; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0aBEGIN { OFS = "-"; y = "b" }\x0a$1 ~ /e/, /o$/ { $5 = (2 || NR); a[/a/] = (NR + 100000) }\x0aEND { print ($2++), (($2 / (1+i*1)) + (a[$1] 2)); for (k in a) nk++; print nk; print x, y, z, NR }	p
+out	7-10
+out	3
+out	-b--6
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a!/(a|b)c?/ { printf "%s,%s\\n", sprintf("%x %e %g",int(0),$1,1), (x--); $2 = ("x.y" in a) }\x0aEND { print z; for (k in a) nk++; print nk; print x, y, z, NR }	para
+out	0 0.000000e+00 1,0
+out	0 0.000000e+00 1,-1
+out	0 0.000000e+00 1,-2
+out	0 0.000000e+00 1,-3
+out	0 0.000000e+00 1,-4
+out	0 0.000000e+00 1,-5
+out	0 0.000000e+00 1,-6
+out	
+out	
+out	-7   8
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0aBEGIN { y = "b"; OFMT = "%.2f" }\x0a!/o$/ { print /[0-9]+/, $2 }	p
+out	1 30
+out	1 25
+out	1 41
+out	0 
+out	1 9
+out	1 7
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0aBEGIN { OFMT = "%.2f"; CONVFMT = "%.3g" }\x0aNR == 2, NR == 4 { $4 = ($3 + i) }\x0a/e/ { for (j = 0; j < 3; j++) { print (NR * a[y]); print ($1 - $2), y }; printf "%s,%s\\n", (i = $3), (x >= NR) }	para
+out	0
+out	0 
+out	0
+out	0 
+out	0
+out	0 
+out	,0
+status	0
+run	function f(u, v) { v = length(u); return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a!/o$/ { printf "%s,%s\\n", (a[i] ~ /l+/), ($2 - x); y = ($0 in a) }\x0a { print $1, f(NF,$4) }\x0a { print (!$1), /[[:space:]]+/ }	para
+out	0,0
+out	a 21
+out	0 1
+out	0,0
+out	c 21
+out	0 1
+out	0,0
+out	 01
+out	1 0
+out	0,0
+out	 01
+out	1 0
+out	0,0
+out	 01
+out	1 0
+out	0,0
+out	e 21
+out	0 1
+out	0,0
+out	g 11
+out	0 0
+out	0,0
+out	 01
+out	1 0
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a$1 ~ /\\./, /\\./ { $(NF+1) = "n" }\x0a { print gsub(/o$/, "<&>"); print (NF + a[z]), $1; print (!$2), $1, ("3x" < 0) }\x0a!/[[:space:]]+/ { print match((a["k"]--), /./), RSTART, RLENGTH; next }\x0aEND { a[(3 in a)] = ($2 * $3); for (k in a) nk++; print nk; print x, y, z, NR }	t
+out	0
+out	1 x1y22z333
+out	1 x1y22z333 0
+out	1 1 1
+out	0
+out	3 h\xc3\xa9llo
+out	0 h\xc3\xa9llo 0
+out	0
+out	2 tab
+out	0 tab 0
+out	3
+out	   3
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a { print (z = NR), ($1 - NF), NF; print $1, NF, (a[NR] = NF); print (a[1] || " 5 ") }\x0aEND { for (j = 0; j < 3; j++) { print $1, (tolower($1) >= ($1 <= $0)); print a[$1] }; for (k in a) nk++; print nk; print x, y, z, NR }	p
+out	1 -3 3
+out	alice 3 3
+out	1
+out	2 -3 3
+out	bob 3 3
+out	1
+out	3 -3 3
+out	carol 3 3
+out	1
+out	4 0 0
+out	 0 0
+out	1
+out	5 -4 4
+out	dave 4 4
+out	1
+out	6 -2 2
+out	eve 2 2
+out	1
+out	eve 1
+out	
+out	eve 1
+out	
+out	eve 1
+out	
+out	7
+out	  6 6
+status	0
+run	function f(u, v) { v = length(u); return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a { print 1, ($2 a[y]), ((x *= "b c") - (" 5 " i)) }\x0a { $(NF+1) = "n"; if ((NR x)) delete a[($2 + NR)]; z = ((NF - i) >= 1) }\x0a($1 $0) { if (length($3)) { print ($2 * a[y]), ($1 y) } else { print gsub(/./, "x", $2) } }	c.csv	p
+out	1  -5
+out	1
+out	1  -5
+out	1
+out	1  -5
+out	1
+out	1  -5
+out	1
+out	1 30 -5
+out	0 alice
+out	1 25 -5
+out	0 bob
+out	1 41 -5
+out	0 carol
+out	1  -5
+out	0
+out	1 9 -5
+out	0 dave
+out	1 7 -5
+out	0 eve
+status	0
+run	function f(u, v) { v = length(u); return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0aBEGIN { FS = ","; y = "b" }\x0a { if ((z / (1+i*0))) print gsub(/^b/, "<&>"); if (((NR $1) $3)) { $5 = (i += 2) } else { x = x (a[z] - y) }; print match((-y), /\\./), RSTART, RLENGTH }\x0aEND { print (" 5 " && $2), (a[$2] += y); for (k in a) nk++; print nk; print x, y, z, NR }	p
+out	0 0 -1
+out	0 0 -1
+out	0 0 -1
+out	0 0 -1
+out	0 0 -1
+out	0 0 -1
+out	0 0
+out	1
+out	 b  6
+status	0
+run	function f(u, v) { u = u 1; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a { print 100000 }\x0aEND { if ((i = $2)) { print $2 } else { print NF, (i *= y) }; for (k in a) nk++; print nk; print x, y, z, NR }	p
+out	100000
+out	100000
+out	100000
+out	100000
+out	100000
+out	100000
+out	7
+out	
+out	   6
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a { print gsub(/e/, ""); x = x (!$2) }	nums
+out	0
+out	0
+out	0
+out	0
+out	1
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0aBEGIN { z = 1.5; OFS = "-" }\x0a$1 ~ /^b/, /[0-9]+/ { NF = 1; print; print NF; x = x ($2--) }\x0aNR == 2, NR == 4 { print (a["k"]++), (x && NF), /x*/; printf "%s,%s\\n", substr(NR," 5 "), (z++) }\x0a/a/ { print (y NF) }	para
+out	2
+out	0-0-1
+out	,1.5
+out	1-0-1
+out	,2.5
+out	2-0-1
+out	,3.5
+status	0
+run	function f(u, v) { v = length(u); return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a(NF * NR) { print (a[NR] += "-") }\x0a($1 / (1+i*0)) { next }	c.csv	p
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+status	0
+run	function f(u, v) { u = u 1; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a!/^b/ { print match((NR && i), /[[:space:]]+/), RSTART, RLENGTH }\x0a(i y) { print $1, ("" - NF); n = split((a[i] ? NF : a[1]), b, /[0-9]+/); for (q = 1; q <= n; q++) print q, b[q]; i = sprintf("%d|%s|%5.2f","10",($2 * $1),z) }\x0aEND { printf "%s,%s\\n", toupper($2), (i += $2); for (k in a) nk++; print nk; print x, y, z, NR }	para
+out	0 0 -1
+out	0 0 -1
+out	0 0 -1
+out	0 0 -1
+out	0 0 -1
+out	0 0 -1
+out	0 0 -1
+out	0 0 -1
+out	,0
+out	
+out	   8
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a { x = x ($2 a[$1]); printf "%s,%s\\n", sprintf("%d|%s|%5.2f",NR,y,$1), (z ~ /\\./); $3 = int(y) }\x0aEND { if (/e/) print int((-$2)), $1; for (k in a) nk++; print nk; print x, y, z, NR }	p
+out	1|| 0.00,0
+out	2|| 0.00,0
+out	3|| 0.00,0
+out	4|| 0.00,0
+out	5|| 0.00,0
+out	6|| 0.00,0
+out	-7 eve
+out	6
+out	30254197   6
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0aBEGIN { ORS = "\\n--\\n"; y = "b" }\x0a { print sub(/(a|b)c?/, ""); printf "%s,%s\\n", (NF "%d"), substr(i,$1,NR); y = (i = (100000 $1)) }\x0aEND { i = (0.5 tolower(z)); for (k in a) nk++; print nk; print x, y, z, NR }	p
+out	1
+out	--
+out	3%d,
+out	1
+out	--
+out	3%d,10
+out	1
+out	--
+out	3%d,100
+out	0
+out	--
+out	0%d,1000
+out	1
+out	--
+out	4%d,10000
+out	0
+out	--
+out	2%d,100000
+out	
+out	--
+out	 100000eve  6
+out	--
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0aBEGIN { FS = ","; ORS = "\\n--\\n" }\x0a { x = x (i--); print ($1 <= a[z]); x = ((0 + $3) != ($2 - $4)) }\x0a!/[0-9]+/ { if ((-a[i])) print x, (($1 <= $1) ~ /^b/); a[($2 * z)] = ($2 || "x.y") }\x0a(NR != 1234567.5) { a[("h\xc3\xa9\xc3\xa9" ? NF : 0.1)] = ($3 $2); a[(NR || x)] = (NF * 0.5); print " 5 " }	c.csv	p
+out	0
+out	--
+out	 5 
+out	--
+out	0
+out	--
+out	 5 
+out	--
+out	0
+out	--
+out	 5 
+out	--
+out	0
+out	--
+out	 5 
+out	--
+out	0
+out	--
+out	 5 
+out	--
+out	0
+out	--
+out	 5 
+out	--
+out	0
+out	--
+out	 5 
+out	--
+out	1
+out	--
+out	 5 
+out	--
+out	0
+out	--
+out	 5 
+out	--
+out	0
+out	--
+out	 5 
+out	--
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0aBEGIN { FS = ","; ORS = "\\n--\\n" }\x0a($2 - a[y]) { a[(2 * x)] = ($1 a[1]); z = (($1 + $1) - ("-" == a[y])) }\x0a { printf "%s,%s\\n", substr($4,a[x]), (y ? NR : $2) }\x0a/^b/ { $5 = (a[1] - $2) }	nums
+out	,
+out	,
+out	,
+out	,
+out	,
+out	,
+out	,
+out	,
+out	,
+out	,
+out	,
+out	,
+out	,
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0aBEGIN { OFS = "-"; OFMT = "%.2f" }\x0a($2 > "x.y") { j = 0; while (j < 3) { j++; if (($2 - -1)) continue; if ((!i)) break; NF = 3; print; print NF } }\x0aEND { print NF; for (k in a) nk++; print nk; print x, y, z, NR }	c.csv	p
+out	2
+out	
+out	---10
+status	0
+run	function f(u, v) { u = u 1; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a/e/ { print sub(/[[:space:]]+/, "-"); if (($1 || (-x))) { if (length((i = $1))) { print i } else { print ($2 * $0), (i *= (-NR)), (a[$1] || (i NR)) } } else { printf "%s,%s\\n", (z = i), ($2 * NF) } }\x0aEND { print NF, sprintf("%d|%s|%5.2f",i,$1,$2), ($2 > "a"); for (k in a) nk++; print nk; print x, y, z, NR }	c.csv	p
+out	0
+out	id,name,n
+out	1
+out	alice-30
+out	1
+out	carol-41
+out	1
+out	dave-9
+out	1
+out	-eve
+out	2 0|-eve| 7.00 0
+out	
+out	   10
+status	0
+run	function f(u, v) { u = u 1; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0aBEGIN { y = "b"; x = 3 }\x0aNR == 2, NR == 4 { z = (NR NF); y = (length("1e2") == (3 * NF)); $4 = ($1 ~ /./) }\x0a { print match(($1 / (1+z*1)), /l+/), RSTART, RLENGTH; next; if (sprintf("%d|%s|%5.2f",a[z],"abc",y)) delete a[tolower(0)] }	nums
+out	0 0 -1
+out	0 0 -1
+out	0 0 -1
+out	0 0 -1
+out	0 0 -1
+out	0 0 -1
+out	0 0 -1
+out	0 0 -1
+out	0 0 -1
+out	0 0 -1
+out	0 0 -1
+out	0 0 -1
+out	0 0 -1
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0aBEGIN { OFS = "-"; x = 3 }\x0a/[^a-z]/ { $4 = (x + NR); for (j = 0; j < 4; j++) { x = x ($1 == x); n = split(sprintf("%5s%-5s%.3s",3.7,NF,i), b, "[ab]"); for (q = 1; q <= n; q++) print q, b[q] } }\x0aEND { print match(($4 + "h\xc3\xa9\xc3\xa9"), /./), RSTART, RLENGTH; for (k in a) nk++; print nk; print x, y, z, NR }	t
+out	1-  3.74    
+out	1-  3.74    
+out	1-  3.74    
+out	1-  3.74    
+out	1-  3.74    
+out	1-  3.74    
+out	1-  3.74    
+out	1-  3.74    
+out	1-  3.74    
+out	1-  3.74    
+out	1-  3.74    
+out	1-  3.74    
+out	1-1-1
+out	
+out	3000000000000---3
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0a { if (($2 NR)) { if ((!NR)) print index(z,($2 >= $2)), ($1 x) } else { print (i && 0), ($0 + NF), (-($1 - z)) }; if (($2 || "abc")) a[($2 * x)] = (NR >= 1); printf "%s,%s\\n", ("abc" $2), (a[y] NF) }\x0a($1 - $2) { NF = 3; print; print NF }\x0aEND { print "3x"; for (k in a) nk++; print nk; print x, y, z, NR }	t
+out	abc,1
+out	abcw\xc3\xb6rld,3
+out	abchere,2
+out	3x
+out	2
+out	   3
+status	0
+run	function f(u, v) { if (u > v) return v; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a { i = ((-"3x") || NF) }\x0a { $3 = (x || $1); if ((-x)) { a[(x - 100000)] = /[[:space:]]+/ } else { printf "%s,%s\\n", (NF - $1), (a["k"] / (1+x*0)) }; print sub(/(a|b)c?/, "x", x) }\x0a { y = ($2 - NF) }	t
+out	3,0
+out	0
+out	3,0
+out	0
+out	3,0
+out	0
+status	0
+run	function f(u, v) { u = u 1; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0aBEGIN { CONVFMT = "%.3g"; OFS = "-" }\x0aNR == 2, NR == 4 { if ((($2 < NF) - NF)) { print ($2 + $2) } else { $3 = (NF != y) } }\x0aNR == 2, NR == 4 { print match(($2 ~ /./), /e/), RSTART, RLENGTH }\x0aEND { print y; for (k in a) nk++; print nk; print x, y, z, NR }	para
+out	0
+out	0-0--1
+out	0
+out	0-0--1
+out	0
+out	0-0--1
+out	
+out	
+out	---8
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a!/[[:space:]]+/ { $3 = ($2--); print sub(/./, "-") }\x0aEND { $4 = ($2 * $4); for (k in a) nk++; print nk; print x, y, z, NR }	nums
+out	1
+out	1
+out	1
+out	1
+out	1
+out	1
+out	1
+out	1
+out	1
+out	1
+out	1
+out	1
+out	
+out	   13
+status	0
+run	function f(u, v) { u = u 1; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a/(a|b)c?/ { if ((x - $4)) j = 0; while (j < 3) { j++; if ((1234567.5 - $3)) continue; if (($2 = NF)) break; print $1, (a[z] = $4) } }\x0aEND { printf "%s,%s\\n", ($2 -1), (a["k"] + a[1]); for (k in a) nk++; print nk; print x, y, z, NR }	p
+out	6,0
+out	2
+out	   6
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0a(z--) { print i }\x0a/[[:space:]]+/ { a[(3 - 1e3)] = (NF in a) }\x0aEND { print (i++); for (k in a) nk++; print nk; print x, y, z, NR }	c.csv	p
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	0
+out	1
+out	  -10 10
+status	0
+run	function f(u, v) { v = length(u); return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a { $5 = ($1 ~ /a/) }\x0aNR == 2, NR == 4 { $4 = (i++) }\x0aEND { print 0.5, (!"a"); for (k in a) nk++; print nk; print x, y, z, NR }	t
+out	0.5 0
+out	
+out	   3
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0aBEGIN { y = "b"; OFS = "-" }\x0a$1 ~ /x*/, /l+/ { print (1 - NF), x; printf "%s,%s\\n", int(NF), int($2) }\x0aEND { j = 0; while (j < 3) { j++; if ((z $3)) continue; if ((!$2)) break; print (z != $1), (NF ? i : NR) }; for (k in a) nk++; print nk; print x, y, z, NR }	t
+out	0-
+out	1,0
+out	-2-
+out	3,0
+out	-1-
+out	2,0
+out	1-
+out	1-
+out	1-
+out	
+out	-b--3
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a { for (j = 0; j < 2; j++) { delete a[(y - $0)]; j = 0; while (j < 3) { j++; if ((NF $4)) continue; if (($0 != a[i])) break; print (i++), NR, (y = ($1 $4)) } }; printf "%s,%s\\n", (NF > $1), ($0 || NF) }\x0a { if (/[[:space:]]+/) { y = ((NR ~ /[^a-z]/) $2) } else { $3 = ($1 + $4) } }	nums
+out	0,1
+out	1,1
+out	0,1
+out	1,1
+out	0,1
+out	1,1
+out	0,1
+out	0,1
+out	0,1
+out	0,1
+out	0,1
+out	1,1
+out	0,1
+status	0
+run	function f(u, v) { v = length(u); return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0a { for (j = 0; j < 3; j++) { j = 0; while (j < 3) { j++; if ((NR $4)) continue; if (f($1,x)) break; print (x += int(a[1])) }; print index((y $2),$2), $4, "-" } }\x0aEND { print (y NF), (100000 ? 1e3 : (NF NR)), (a[y] ($4 z)); for (k in a) nk++; print nk; print x, y, z, NR }	c.csv	p
+out	1  -
+out	1  -
+out	1  -
+out	1  -
+out	1  -
+out	1  -
+out	1  -
+out	1  -
+out	1 extra -
+out	1  -
+out	2 1000 
+out	1
+out	   10
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0aBEGIN { y = "b"; ORS = "\\n--\\n" }\x0aNR == 2, NR == 4 { y = length($4) }\x0a/e/ { NF = 4; print; print NF }\x0a { n = split((y * y), b, ""); for (q = 1; q <= n; q++) print q, b[q]; printf "%s,%s\\n", (x--), ($2 ~ /a/) }	c.csv	p
+out	id,name,n   
+out	--
+out	4
+out	--
+out	1 0
+out	--
+out	0,0
+out	1 0
+out	--
+out	-1,0
+out	1 0
+out	--
+out	-2,0
+out	1 0
+out	--
+out	-3,0
+out	alice 30 berlin 
+out	--
+out	4
+out	--
+out	1 0
+out	--
+out	-4,0
+out	1 0
+out	--
+out	-5,0
+out	carol 41 rome 
+out	--
+out	4
+out	--
+out	1 0
+out	--
+out	-6,0
+out	1 0
+out	--
+out	-7,0
+out	dave 9 oslo extra
+out	--
+out	4
+out	--
+out	1 0
+out	--
+out	-8,0
+out	eve 7  
+out	--
+out	4
+out	--
+out	1 0
+out	--
+out	-9,0
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l "z" }\x0aBEGIN { FS = ","; OFMT = "%.2f" }\x0a { i = (NR / (1+z*1)); if (($4 = $4)) if ((!$2)) print $1 }\x0a(-1 < "a") { x = substr(("abc" / (1+x*0)),(0 $1)); i = ((NF - $0) $1) }\x0aEND { n = split(g(NR), b, "b*"); for (q = 1; q <= n; q++) print q, b[q]; for (k in a) nk++; print nk; print x, y, z, NR }	nums
+out	1 14z
+out	
+out	   13
+status	0
+run	function f(u, v) { v = length(u); return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0aBEGIN { OFMT = "%.2f"; ORS = "\\n--\\n" }\x0a!/e/ { print ($1 += $2) }\x0a(NR z) { print (y / (1+x*0)); $2 = (!"10"); x = x (i * x) }\x0aEND { j = 0; while (j < 3) { j++; if ((a[x] < $2)) continue; if ((y && $1)) break; print (x in a), z, (a[$1] f($2,a[$1])) }; for (k in a) nk++; print nk; print x, y, z, NR }	para
+out	0
+out	--
+out	0
+out	--
+out	0
+out	--
+out	0
+out	--
+out	0
+out	--
+out	0
+out	--
+out	0
+out	--
+out	0
+out	--
+out	0
+out	--
+out	0
+out	--
+out	0
+out	--
+out	0
+out	--
+out	0
+out	--
+out	0
+out	--
+out	0
+out	--
+out	1  01
+out	--
+out	1  01
+out	--
+out	1  01
+out	--
+out	2
+out	--
+out	00000000   8
+out	--
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0aNR == 2, NR == 4 { n = split((-a[1]), b, " "); for (q = 1; q <= n; q++) print q, b[q] }\x0a(x || $2) { print (NF >= (a[x] - y)), (y = NR), (-x); i = (z = NR); print $3 }\x0a { print (z in a) }	t
+out	0
+out	1 0
+out	1 2 0
+out	\xc3\xa9
+out	0
+out	1 0
+out	1 3 0
+out	
+out	0
+status	0
+run	function f(u, v) { v = length(u); return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a { for (j = 0; j < 4; j++) { a[($4 + i)] = (y + "b c"); print sub(/^b/, "") } }\x0aEND { print gsub(/^b/, "<&>", $2); for (k in a) nk++; print nk; print x, y, z, NR }	nums
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	0
+out	1
+out	   13
+status	0
+run	function f(u, v) { u++; return u v }\x0afunction g(u,   l) { l = u + 1; return l u }\x0a { $5 = sprintf("%d|%s|%5.2f","1e2",1234567.5,NF); print gsub(/a/, "<&>", y) }\x0a { a[(y >= NF)] = /(a|b)c?/; j = 0; while (j < 3) { j++; if ((y $1)) continue; if (($2 - $1)) break; i = ((" 5 " in a) - $2) }; n = split((a[1] + a[i]), b, "a"); for (q = 1; q <= n; q++) print q, b[q] }	p
+out	0
+out	1 0
+out	0
+out	1 0
+out	0
+out	1 0
+out	0
+out	1 0
+out	0
+out	1 1
+out	0
+out	1 0
+status	0
+run	function f(u, v) { v = v + u; return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0aBEGIN { z = 1.5; x = 3 }\x0aNR == 2, NR == 4 { print sub(/[[:space:]]+/, "-") }	p
+out	1
+out	1
+out	0
+status	0
+run	function f(u, v) { v = length(u); return u v }\x0afunction g(u,   l) { l = u + 1; return l * 2 }\x0a!/e/ { a[tolower(10)] = (NF + NR); i = ((NR ~ /[[:space:]]+/) < i) }\x0aEND { i = (100000 / (1+y*1)); for (k in a) nk++; print nk; print x, y, z, NR }	t
+out	1
+out	   3
+status	0
+
+# ours
+run	BEGIN { "date" | getline x; print x }
+err	vawk: line 1: `|` is not supported: a program in Vow cannot start another one
+status	1
+# ours
+run	{ n = gsub(/x*/, "-"); print n, $0 }
+in	\xc3\xa9a\n
+out	3 -\xc3\xa9-a-
+status	0
+run	BEGIN{$0=" 3 "; x=$0; $0=x; print ($0==3),($1==3)}
+out	0 1
+status	0
+run	BEGIN{$0=" 0 "; if($0) print "yes"; else print "no"}
+out	yes
+status	0
+run	BEGIN{$0=" 3 "; $3="z"; NF=1; print $0==3}
+out	1
+status	0
+run	BEGIN{$0=3; print $0==3.0}
+out	1
+status	0
+run	BEGIN{print "\\q\\.\\/a\\+b" ~ "a\\+b", "a.b" ~ "a\\.b", "axb" ~ "a\\\\.b"; x="a.b"; gsub("\\.","X",x); print x}
+out	0 1 0
+out	XXX
+status	0
+run	BEGIN{print 1,2 > "/dev/stdout"; print(1,2)(3)}
+status	1
+run	BEGIN{print substr("a")}
+status	1
+run	BEGIN{nofun()}
+status	2
+run	BEGIN{x[1]=1; print x+1}
+status	2
+run	{x=$0; $0=x; print $0==3; $0=" 3 "; $1=$1; print $0==3}
+in	 3 \n
+out	1
+out	1
+status	0
+run	-v	x=a\\.b\\q	BEGIN{print x}
+out	a.bq
+status	0
+run	
+status	0
+run	-f	gone
+status	2
+# In a class `[`, `&&`, `--` and `~~` are characters or a range. In std/regex.vow they combine classes.
+run	{ print gsub(/[[]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	1 a-b <[>c&d] ~e~ x]y &&--~~ aei]xyz]
+status	0
+run	{ print gsub(/[]]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	4 a-b [c&d<]> ~e~ x<]>y &&--~~ aei<]>xyz<]>
+status	0
+run	{ print gsub(/[[&~]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	8 a-b <[>c<&>d] <~>e<~> x]y <&><&>--<~><~> aei]xyz]
+status	0
+run	{ print gsub(/[&&]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	3 a-b [c<&>d] ~e~ x]y <&><&>--~~ aei]xyz]
+status	0
+run	{ print gsub(/[a&&b]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	6 <a>-<b> [c<&>d] ~e~ x]y <&><&>--~~ <a>ei]xyz]
+status	0
+run	{ print gsub(/[~~a]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	6 <a>-b [c&d] <~>e<~> x]y &&--<~><~> <a>ei]xyz]
+status	0
+run	{ print gsub(/[+--]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	3 a<->b [c&d] ~e~ x]y &&<-><->~~ aei]xyz]
+status	0
+run	{ print gsub(/[--a]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	10 <a><->b <[>c&d<]> ~e~ x<]>y &&<-><->~~ <a>ei<]>xyz<]>
+status	0
+run	{ print gsub(/[a--]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+status	1
+run	{ print gsub(/[a-z&&[^aeiou]]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	4 a-b [c&<d]> ~e~ <x]>y &&--~~ ae<i]>xy<z]>
+status	0
+run	{ print gsub(/[a-z--[aeiou]]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+status	1
+run	{ print gsub(/[a-z~~[aeiou]]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	4 a-b [c&<d]> ~e~ <x]>y &&--~~ ae<i]>xy<z]>
+status	0
+run	{ print gsub(/[^[&~-]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	22 <a>-<b>< >[<c>&<d><]>< >~<e>~< ><x><]><y>< >&&--~~< ><a><e><i><]><x><y><z><]>
+status	0
+run	{ print gsub(/[[:alpha:]&&[:punct:]]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	28 <a><-><b> <[><c><&><d><]> <~><e><~> <x><]><y> <&><&><-><-><~><~> <a><e><i><]><x><y><z><]>
+status	0
+run	{ print gsub(/[a[bc]]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	0 a-b [c&d] ~e~ x]y &&--~~ aei]xyz]
+status	0
+run	{ print gsub(/[]a[]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	7 <a>-b <[>c&d<]> ~e~ x<]>y &&--~~ <a>ei<]>xyz<]>
+status	0
+# The same, and what is wrong in braces.
+run	{ print gsub(/[a-z-9]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	1
+run	{ print gsub(/[a-c-e]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	1
+run	{ print gsub(/[a-z-[:digit:]]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	1
+run	{ print gsub(/[[:digit:]-z]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	1
+run	{ print gsub(/[a-z---]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	9 <a><-><b>9[<z>] <a>{2,1} <a><a> <a>{} <a>{1
+status	0
+run	{ print gsub(/[a-z--]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	1
+run	{ print gsub(/[a-[.z.]-9]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	1
+run	{ print gsub(/[a-z-]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	9 <a><-><b>9[<z>] <a>{2,1} <a><a> <a>{} <a>{1
+status	0
+run	{ print gsub(/[-a-c]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	8 <a><-><b>9[z] <a>{2,1} <a><a> <a>{} <a>{1
+status	0
+run	{ print gsub(/[^-a]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	18 a-<b><9><[><z><]>< >a<{><2><,><1><}>< >aa< >a<{><}>< >a<{><1>
+status	0
+run	{ print gsub(/[]-a]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	7 <a>-b9[z<]> <a>{2,1} <a><a> <a>{} <a>{1
+status	0
+run	{ print gsub(/[+--]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	2 a<->b9[z] a{2<,>1} aa a{} a{1
+status	0
+run	{ print gsub(/[--]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	1 a<->b9[z] a{2,1} aa a{} a{1
+status	0
+run	{ print gsub(/[---]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	1 a<->b9[z] a{2,1} aa a{} a{1
+status	0
+run	{ print gsub(/[----]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	1 a<->b9[z] a{2,1} aa a{} a{1
+status	0
+run	{ print gsub(/[a-c&-]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	8 <a><-><b>9[z] <a>{2,1} <a><a> <a>{} <a>{1
+status	0
+run	{ print gsub(/a{2,1}/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	1
+run	{ print gsub(/a{}/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	1
+run	{ print gsub(/a{1/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	1 a-b9[z] a{2,1} aa a{} <a{1>
+status	0
+run	{ print gsub(/a{,}/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	20 <a>-<>b<>9<>[<>z<>]<> <a>{<>2<>,<>1<>}<> <aa> <a>{<>}<> <a>{<>1<>
+status	0
+run	{ print gsub(/a{2,1}{/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	1
+run	{ print gsub(/(/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	1
+run	{ print gsub(/[[:foo:]]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	1
+run	{ print gsub("[a-z-9]", "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	2
+run	{ print gsub("a{2,1}", "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	2
+run	{ x = "("; print $0 ~ x }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+status	2
+# In gawk `---` in a class is one `-`, and no range.
+run	{ print gsub(/[a---c]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	7 <a><->b9[z] <a>{2,1} <a><a> <a>{} <a>{1
+status	0
+run	{ print gsub(/[a---]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	7 <a><->b9[z] <a>{2,1} <a><a> <a>{} <a>{1
+status	0
+run	{ print gsub(/[a----c]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	14 <a><-><b><9><[>z<]> <a>{<2>,<1>} <a><a> <a>{} <a>{<1>
+status	0
+run	{ print gsub(/[+---]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	1 a<->b9[z] a{2,1} aa a{} a{1
+status	0
+run	{ print gsub(/[a-z-----]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	9 <a><-><b>9[<z>] <a>{2,1} <a><a> <a>{} <a>{1
+status	0
+run	{ print gsub(/[----^]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	7 a<->b<9><[>z<]> a{<2>,<1>} aa a{} a{<1>
+status	0
+run	{ print gsub(/[z---]]/, "<&>"), $0 }
+in	a-b9[z] a{2,1} aa a{} a{1\n
+out	1 a-b9[<z]> a{2,1} aa a{} a{1
+status	0
+# A `*`, `+`, `?` or `{` with nothing in front of it, or with a place such as `^`, is a character.
+run	{ print gsub(/+/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	2 <+>a*a?a{2}{1}aa^<+>$*
+status	0
+run	{ print gsub(/*/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	2 +a<*>a?a{2}{1}aa^+$<*>
+status	0
+run	{ print gsub(/?/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 +a*a<?>a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/+a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 <+a>*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/*a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 +a<*a>?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/?a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 +a*a<?a>{2}{1}aa^+$*
+status	0
+run	{ print gsub(/^+/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 <+>a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/^+a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 <+a>*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/^*a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	0 +a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/^?a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	0 +a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/^*/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	0 +a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/(+a)/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 <+a>*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/(*a|?a)/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	2 +a<*a><?a>{2}{1}aa^+$*
+status	0
+run	{ print gsub(/(^+a)/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 <+a>*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/\\y+/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	0 +a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/\\y*a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 +a<*a>?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/\\ya*/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	8 +<a>*<a>?<a>{<>2<>}{<>1<>}<aa>^+$*
+status	0
+run	{ print gsub(/$+/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	0 +a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/$*/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	0 +a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/^{2}a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	0 +a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/\\y{1}/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	0 +a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/a|+a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	5 <+a>*<a>?<a>{2}{1}<a><a>^+$*
+status	0
+run	{ print gsub(/^+*/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 <+>a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/^**/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 <>+a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/++a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 <+a>*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/^^*/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	0 +a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/\\B{1}/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 +a*a?a{2}<{1}>aa^+$*
+status	0
+run	{ print gsub(/{2}/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 +a*a?a<{2}>{1}aa^+$*
+status	0
+run	{ print gsub(/({1})/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 +a*a?a{2}<{1}>aa^+$*
+status	0
+run	{ print gsub(/()*a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	5 +<a>*<a>?<a>{2}{1}<a><a>^+$*
+status	0
+run	{ print gsub(/(|a)+/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	14 <>+<a>*<a>?<a>{<>2<>}<>{<>1<>}<aa>^<>+<>$<>*<>
+status	0
+run	{ print gsub(/(^)*/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	19 <>+<>a<>*<>a<>?<>a<>{<>2<>}<>{<>1<>}<>a<>a<>^<>+<>$<>*<>
+status	0
+run	{ print gsub(/(^){2}/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 <>+a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/\\+*/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	17 <+>a<>*<>a<>?<>a<>{<>2<>}<>{<>1<>}<>a<>a<>^<+>$<>*<>
+status	0
+run	{ print gsub(/+{2}/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	0 +a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/a|*/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	7 +<a><*><a>?<a>{2}{1}<a><a>^+$<*>
+status	0
+run	{ print gsub(/(*)/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	2 +a<*>a?a{2}{1}aa^+$<*>
+status	0
+run	{ print gsub(/a**/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	14 <>+<a>*<a>?<a>{<>2<>}<>{<>1<>}<aa>^<>+<>$<>*<>
+status	0
+run	{ print gsub(/a{1}{2}/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	1 +a*a?a{2}{1}<aa>^+$*
+status	0
+run	{ print gsub(/a$+b/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	0 +a*a?a{2}{1}aa^+$*
+status	0
+run	{ print gsub(/|+a/, "<&>"), $0 }
+in	+a*a?a{2}{1}aa^+$*\n
+out	17 <+a>*<>a<>?<>a<>{<>2<>}<>{<>1<>}<>a<>a<>^<>+<>$<>*<>
+status	0

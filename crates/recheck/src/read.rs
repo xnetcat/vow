@@ -6,7 +6,7 @@
 //! or a text with values in a statement is [`Unread`], which is reported and never taken for equal.
 
 use vow_core::builtins::{REFINED, REFINED_VALUE};
-use vow_core::{Mult, Span};
+use vow_core::{Ends, Mult, Span};
 
 use crate::foreign::{structure, Procedure};
 use crate::interfaces::instance_name;
@@ -111,8 +111,12 @@ pub(crate) struct Function<'s> {
     /// The conditions of `where` are the last.
     pub params: Vec<Param<'s>>,
     pub ret: Option<Expr<'s>>,
+    /// `-> ref T`, with the names of `-> ref(a, b) T`.
+    pub lends: Option<Vec<&'s str>>,
     pub needs: Vec<(String, Vec<Expr<'s>>)>,
+    /// Of a proc the measure after `ends by`.
     pub decreases: Option<Expr<'s>>,
+    pub ends: Ends,
     pub link: Link,
 }
 
@@ -126,7 +130,7 @@ pub(crate) struct Operation<'s> {
     pub real: Option<String>,
 }
 
-/// `T: Name` behind `where` (5.12).
+/// `T: Name` behind `where` (5.14).
 #[derive(Clone, Debug)]
 pub(crate) struct Asked<'s> {
     pub of: &'s str,
@@ -224,8 +228,10 @@ pub(crate) enum Says<'s> {
 pub(crate) struct Statement<'s> {
     pub name: String,
     pub says: Says<'s>,
-    /// From its first word to the end of what it says.
+    /// From its first word to the end of what it says, or the word of a `derive`.
     pub span: Span,
+    /// A `derive` wrote it.
+    pub derived: bool,
 }
 
 /// A declaration that this reader does not understand.
@@ -261,9 +267,9 @@ struct Token<'s> {
 }
 
 /// Longer ones first.
-const SIGNS: [&str; 39] = [
-    "==.", "!=.", "<=.", ">=.", "..=", "..", "->", "=>", "==", "!=", "<=", ">=", "<.", ">.", "+.", "-.", "*.", "/.", "&&", "||", "(", ")",
-    "[", "]", "{", "}", ",", ";", ":", ".", "=", "<", ">", "+", "-", "*", "!", "?", "@",
+const SIGNS: [&str; 42] = [
+    "==.", "!=.", "<=.", ">=.", "..=", "..", "->", "=>", "==", "!=", "<=", ">=", "<.", ">.", "+.", "-.", "*.", "/.", "+%", "-%", "*%",
+    "&&", "||", "(", ")", "[", "]", "{", "}", ",", ";", ":", ".", "=", "<", ">", "+", "-", "*", "!", "?", "@",
 ];
 
 /// The number that starts at `at`, and where it ends.
@@ -445,6 +451,10 @@ impl<'s> Reader<'s> {
         &self.toks[self.at].tok
     }
 
+    fn derives(&self) -> bool {
+        matches!(self.of, Origin::Derive(_))
+    }
+
     fn span(&self, from: usize) -> Span {
         let file = match self.of {
             Origin::File(n) => n,
@@ -604,17 +614,27 @@ impl<'s> Reader<'s> {
                 let f = self.function(word == "proc", export)?;
                 let span = self.span(from);
                 self.skip_body()?;
-                return Ok(Some(Statement { name, says: Says::Function(f), span }));
+                return Ok(Some(Statement { name, says: Says::Function(f), span, derived: self.derives() }));
             }
             // `bench "name" { .. }` is a proc with this name (docs/TOOLS.md).
             "bench" => {
                 let text = self.text()?;
                 self.name = format!("bench \"{}\"", String::from_utf8_lossy(&text));
                 let ret = Some(Expr::Name(vec!["Bool"]));
-                let f = Function { is_proc: true, export, params: Vec::new(), ret, needs: Vec::new(), decreases: None, link: Link::Body };
+                let f = Function {
+                    is_proc: true,
+                    export,
+                    params: Vec::new(),
+                    ret,
+                    lends: None,
+                    needs: Vec::new(),
+                    decreases: None,
+                    ends: Ends::Unsaid,
+                    link: Link::Body,
+                };
                 let (name, span) = (self.name.clone(), self.span(from));
                 self.skip_body()?;
-                return Ok(Some(Statement { name, says: Says::Function(f), span }));
+                return Ok(Some(Statement { name, says: Says::Function(f), span, derived: self.derives() }));
             }
             "type" => {
                 let name = self.named()?;
@@ -696,7 +716,7 @@ impl<'s> Reader<'s> {
                 return self.unread("no declaration");
             }
         };
-        Ok(Some(Statement { name, says, span: self.span(from) }))
+        Ok(Some(Statement { name, says, span: self.span(from), derived: self.derives() }))
     }
 
     /// After `extern "C"` (docs/FFI.md).
@@ -741,10 +761,38 @@ impl<'s> Reader<'s> {
         self.skip()
     }
 
+    /// The `(a, b)` of `-> ref(a, b) T`. In `-> ref (T)` the parentheses belong to the type: it ends there.
+    fn lenders(&mut self) -> R<Vec<&'s str>> {
+        let start = self.at;
+        if self.sign("(") {
+            let mut names = Vec::new();
+            while let Tok::Word(w) = *self.peek() {
+                names.push(w);
+                self.at += 1;
+                if !self.sign(",") {
+                    break;
+                }
+            }
+            let ends = matches!(self.peek(), Tok::Sign(")")) && self.sign(")");
+            let more = match *self.peek() {
+                Tok::Word(w) => !matches!(w, "where" | "needs" | "decreases"),
+                Tok::Sign(s) => s == "(",
+                _ => false,
+            };
+            if ends && more && !names.is_empty() {
+                return Ok(names);
+            }
+            self.at = start;
+        }
+        Ok(Vec::new())
+    }
+
     fn function(&mut self, is_proc: bool, export: bool) -> R<Function<'s>> {
         self.need("(")?;
         let mut params = self.list(")", Self::param)?;
-        let ret = if self.sign("->") { Some(self.expr()?) } else { None };
+        let arrow = self.sign("->");
+        let lends = if arrow && self.word("ref") { Some(self.lenders()?) } else { None };
+        let ret = if arrow { Some(self.expr()?) } else { None };
         self.conditions(&mut params)?;
         let decreases = if self.word("decreases") { Some(self.expr()?) } else { None };
         let mut needs = Vec::new();
@@ -758,24 +806,41 @@ impl<'s> Reader<'s> {
                 }
             }
         }
-        Ok(Function { is_proc, export, params, ret, needs, decreases, link: Link::Body })
+        let mut ends = Ends::Unsaid;
+        let mut decreases = decreases;
+        if is_proc && self.word("forever") {
+            ends = Ends::Forever;
+        } else if is_proc && self.word("ends") {
+            ends = Ends::Always;
+            if self.word("by") {
+                decreases = Some(self.expr()?);
+            }
+        }
+        Ok(Function { is_proc, export, params, ret, lends, needs, decreases, ends, link: Link::Body })
     }
 
     /// `where lo: a, b`: ghost parameters.
     fn conditions(&mut self, params: &mut Vec<Param<'s>>) -> R<()> {
         if self.word("where") {
             params.push(self.condition()?);
-            while self.sign(",") && !self.ends_conditions() {
+            while self.sign(",") && !self.after_conditions() {
                 params.push(self.condition()?);
             }
         }
         Ok(())
     }
 
-    /// Whether what follows a `where` ends here: the last condition can have a comma behind it.
-    fn ends_conditions(&self) -> bool {
-        let by = self.is_word("by") && matches!(self.toks.get(self.at + 1), Some(Token { tok: Tok::Word(_), .. }));
-        self.is_sign("{") || self.is_sign(";") || self.is_sign("=") || self.is_word("decreases") || self.is_word("needs") || by
+    /// Whether what stands here follows on conditions that end with a comma. `ends`, `forever` and `by` can be the names of variables.
+    fn after_conditions(&self) -> bool {
+        let next = self.toks.get(self.at + 1).map(|t| &t.tok);
+        match self.peek() {
+            Tok::Sign("{" | ";" | "=") | Tok::Word("decreases" | "needs") => true,
+            Tok::Word("ends") => matches!(next, Some(Tok::Word("by") | Tok::Sign("{"))),
+            Tok::Word("forever") => matches!(next, Some(Tok::Sign("{"))),
+            // `instance .. by derive`.
+            Tok::Word("by") => matches!(next, Some(Tok::Word(_))),
+            _ => false,
+        }
     }
 
     fn condition(&mut self) -> R<Param<'s>> {
@@ -879,7 +944,7 @@ impl<'s> Reader<'s> {
                 let of = self.identifier()?;
                 self.need(":")?;
                 out.push(Asked { of, interface: self.path()?.join(".") });
-                if !self.sign(",") || self.ends_conditions() {
+                if !self.sign(",") || self.after_conditions() {
                     break;
                 }
             }
@@ -1102,7 +1167,7 @@ impl<'s> Reader<'s> {
 
     fn sum(&mut self) -> R<Expr<'s>> {
         let mut a = self.product()?;
-        while let Some(op) = self.operator(&["+", "-", "+.", "-."]) {
+        while let Some(op) = self.operator(&["+", "-", "+%", "-%", "+.", "-."]) {
             self.link()?;
             a = Expr::Two(op, Box::new(a), Box::new(self.product()?));
         }
@@ -1111,7 +1176,7 @@ impl<'s> Reader<'s> {
 
     fn product(&mut self) -> R<Expr<'s>> {
         let mut a = self.unary()?;
-        while let Some(op) = self.operator(&["*", "*.", "/."]) {
+        while let Some(op) = self.operator(&["*", "*%", "*.", "/."]) {
             self.link()?;
             a = Expr::Two(op, Box::new(a), Box::new(self.unary()?));
         }

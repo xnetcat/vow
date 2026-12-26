@@ -1,0 +1,289 @@
+# The output is that of GNU wc 9.4: see ../cases.py.
+
+like	env	LC_ALL=C.UTF-8	wc
+file	a	one two\nthree\n
+file	none	
+file	open	no line feed
+file	utf8	na\xc3\xafve caf\xc3\xa9\n\xe4\xb8\xad\xe6\x96\x87 a\xc2\xa0b\xe3\x80\x80c\n
+file	bad	a \xff \xe2\x82 b\xffc\n\xed\xa0\x80 \x01 \x7f d\n
+file	tabs	a\tb\x0d\n12345678\t9\x0cxy\n
+file	-l	dash\n
+file	dir/deep/x	x\n
+file	sp ace	1 2 3\n
+file	list	a\x00utf8\x00
+file	list1	a\x00utf8
+file	list2	a\x00missing\x00-l\x00
+file	names/a\nb	x\n
+file	names/\nb c\n	x\n
+file	names/\x01\t1\x7f\n\xc3\xa9	x\n
+file	names/q'\n'	x\n
+file	dash	a\x00-\x00
+link	link	a
+run	a
+out	 2  3 14 a
+status	0
+run	none
+out	0 0 0 none
+status	0
+run	open
+out	 0  3 12 open
+status	0
+run	utf8
+out	 2  6 29 utf8
+status	0
+run	bad
+out	 2  3 21 bad
+status	0
+run	tabs
+out	 2  5 19 tabs
+status	0
+run	link
+out	 2  3 14 link
+status	0
+run	sp ace
+out	1 3 6 sp ace
+status	0
+run	a	none	open	utf8	bad
+out	 2  3 14 a
+out	 0  0  0 none
+out	 0  3 12 open
+out	 2  6 29 utf8
+out	 2  3 21 bad
+out	 6 15 76 total
+status	0
+run	-l	a
+out	2 a
+status	0
+run	-w	a
+out	3 a
+status	0
+run	-c	a
+out	14 a
+status	0
+run	-m	utf8
+out	20 utf8
+status	0
+run	-L	a
+out	7 a
+status	0
+run	-L	tabs
+out	17 tabs
+status	0
+run	-lwmcL	a	tabs
+out	 2  3 14 14  7 a
+out	 2  5 19 19 17 tabs
+out	 4  8 33 33 17 total
+status	0
+run	-c	a	utf8	bad
+out	14 a
+out	29 utf8
+out	21 bad
+out	64 total
+status	0
+run	-m	a	utf8	bad
+out	14 a
+out	20 utf8
+out	14 bad
+out	48 total
+status	0
+run	-l	a	utf8	bad
+out	 2 a
+out	 2 utf8
+out	 2 bad
+out	 6 total
+status	0
+run	-w	a	utf8	bad
+out	 3 a
+out	 6 utf8
+out	 3 bad
+out	12 total
+status	0
+run	-cl	a
+out	 2 14 a
+status	0
+run	-lc	a	bad
+out	 2 14 a
+out	 2 21 bad
+out	 4 35 total
+status	0
+run	--lines	--bytes	a
+out	 2 14 a
+status	0
+run	--words	--chars	utf8
+out	 6 20 utf8
+status	0
+run	--max-line-length	open
+out	12 open
+status	0
+run	--	-l
+out	1 1 5 -l
+status	0
+run	-l	--	-l
+out	1 -l
+status	0
+run	missing
+status	1
+run	a	missing	utf8
+out	 2  3 14 a
+out	 2  6 29 utf8
+out	 4  9 43 total
+status	1
+run	dir
+out	      0       0       0 dir
+status	1
+run	a	dir
+out	      2       3      14 a
+out	      0       0       0 dir
+out	      2       3      14 total
+status	1
+run	-l	dir	a
+out	      0 dir
+out	      2 a
+out	      2 total
+status	1
+run
+in	from a pipe\nand more
+out	      1       5      20
+status	0
+run	-
+in	from a pipe\n
+out	      1       3      12 -
+status	0
+run	-	a
+in	from a pipe\n
+out	      1       3      12 -
+out	      2       3      14 a
+out	      3       6      26 total
+status	0
+run	-c
+in	12345
+out	5
+status	0
+run	-l
+in	1\n2\n3
+out	2
+status	0
+run	-L	-
+in	1\n22\n3
+out	2 -
+status	0
+run	a	-	a
+in	x y\n
+out	      2       3      14 a
+out	      1       2       4 -
+out	      2       3      14 a
+out	      5       8      32 total
+status	0
+run	--files0-from=list
+out	 2  3 14 a
+out	 2  6 29 utf8
+out	 4  9 43 total
+status	0
+run	--files0-from=list1
+out	 2  3 14 a
+out	 2  6 29 utf8
+out	 4  9 43 total
+status	0
+run	--files0-from=list2
+out	 2  3 14 a
+out	 1  1  5 -l
+out	 3  4 19 total
+status	1
+run	-w	--files0-from=list
+out	 3 a
+out	 6 utf8
+out	 9 total
+status	0
+run	--files0-from=-
+in	a\x00bad\x00
+out	2 3 14 a
+out	2 3 21 bad
+out	4 6 35 total
+status	0
+run	--files0-from=missing
+status	1
+run	--files0-from=list	a
+status	1
+run	--files0-from=none
+status	0
+run	--total=always	a
+out	 2  3 14 a
+out	 2  3 14 total
+status	0
+run	--total=never	a	bad
+out	 2  3 14 a
+out	 2  3 21 bad
+status	0
+run	--total=only	a	bad
+out	4 6 35
+status	0
+run	--total=only	-l	a	bad
+out	4
+status	0
+run	--total=auto	a	bad
+out	 2  3 14 a
+out	 2  3 21 bad
+out	 4  6 35 total
+status	0
+run	--total=always	-l	a
+out	2 a
+out	2 total
+status	0
+run	-c	/dev/null
+out	0 /dev/null
+status	0
+run	/dev/null	a
+out	      0       0       0 /dev/null
+out	      2       3      14 a
+out	      2       3      14 total
+status	0
+
+# Names with a line feed, and `-` among names that come from the standard input.
+
+run	-l	names/a\nb
+out	1 'names/a'$'\\n''b'
+status	0
+
+run	-l	names/\nb c\n
+out	1 'names/'$'\\n''b c'$'\\n'
+status	0
+
+run	-l	names/\x01\t1\x7f\n\xc3\xa9
+out	1 'names/'$'\\001\\t''1'$'\\177\\n''\xc3\xa9'
+status	0
+
+run	-l	names/q'\n'
+out	1 'names/q'\\'''$'\\n'\\'''
+status	0
+
+run	-l	names/a\nb	names/\nb c\n	names/\x01\t1\x7f\n\xc3\xa9	names/q'\n'
+out	1 'names/a'$'\\n''b'
+out	1 'names/'$'\\n''b c'$'\\n'
+out	1 'names/'$'\\001\\t''1'$'\\177\\n''\xc3\xa9'
+out	1 'names/q'\\'''$'\\n'\\'''
+out	4 total
+status	0
+
+run	-l	--files0-from=-
+in	a\x00-\x00
+out	2 a
+out	2 total
+status	1
+
+run	-lc	--files0-from=-
+in	a\x00-\x00a\x00
+out	2 14 a
+out	2 14 a
+out	4 28 total
+status	1
+
+run	-l	--files0-from=-
+in	-\x00
+status	1
+
+run	-l	--files0-from=dash
+in	x\n
+out	      2 a
+out	      1 -
+out	      3 total
+status	0

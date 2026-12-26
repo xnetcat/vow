@@ -1,13 +1,14 @@
 //! `+ - * < <= == !=` and the text of a value, for types whose operations an instance of the
-//! library's interfaces gives (docs/LANGUAGE.md 5.12): `a + b` is `std.Add.add(a, b)`.
+//! library's interfaces gives (docs/LANGUAGE.md 5.14): `a + b` is `std.Add.add(a, b)`.
 //!
-//! The parser writes the operators of `i64`. They are replaced here when the first operand has
+//! The parser writes the operators of `i64`, `+ - *` with a mark in a file where a sum that does not fit is not to wrap
+//! (`Checker::arithmetic`, which comes here). They are replaced here when the first operand has
 //! another type and there is an instance for it; if there is none, the call stays as it is, and is
 //! an error. So nothing that is accepted depends on an instance that is missing. The call that
 //! comes out is checked like one from the source.
 
 use vow_core::builtins::*;
-use vow_core::{Diag, Span, Term, TermRef};
+use vow_core::{Diag, Form, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::E_CONSTANT;
@@ -16,8 +17,8 @@ use crate::term_util::{mk, spine};
 use crate::value::{is_hole, vglobal, Head, Val, V};
 
 /// The operators of `i64` with the member that each is for another type.
-const OPERATORS: &[(&str, &str)] =
-    &[(I64_ADD, "std.Add.add"), (I64_SUB, "std.Sub.sub"), (I64_MUL, "std.Mul.mul"), (I64_LE, ORDER), (I64_LT, ORDER)];
+const OPERATORS: &[(&str, &str)] = &[(I64_ADD, ADD), (I64_SUB, "std.Sub.sub"), (I64_MUL, "std.Mul.mul"), (I64_LE, ORDER), (I64_LT, ORDER)];
+pub(crate) const ADD: &str = "std.Add.add";
 const ORDER: &str = "std.Ord.le";
 const NOT: &str = "std.not";
 /// How they are written.
@@ -42,7 +43,11 @@ pub(crate) struct Before {
 impl Checker<'_> {
     /// Whether the type of `a` has to be looked at: not that of a number, which most operands are. What a block and a
     /// branch give is looked at where they end; `inside` is how many variables of theirs are around `a`.
-    fn may_have_instance(&self, ctx: &Ctx, a: &Term, inside: usize) -> bool {
+    fn may_have_instance(&self, ctx: &Ctx, mut a: &Term, inside: usize) -> bool {
+        // A sum has the type of its first operand.
+        while let Term::ByType { form: Form::Arith { .. }, args, .. } = a {
+            a = &args[0];
+        }
         match a {
             Term::Var { idx, .. } => {
                 let Some(idx) = (*idx as usize).checked_sub(inside) else { return true };
@@ -173,7 +178,7 @@ impl Checker<'_> {
 
     /// [`Checker::infer_operator`] when the first operand, in `given`, does not have the type `i64` as it is.
     #[inline(never)]
-    fn operator_of(
+    pub(crate) fn operator_of(
         &mut self,
         ctx: &mut Ctx,
         t: &Term,
@@ -258,6 +263,6 @@ fn is_number_type(ty: &Term) -> bool {
     matches!(ty, Term::Global { name, .. } if &**name == I64)
 }
 
-fn is_number(ty: &V) -> bool {
+pub(crate) fn is_number(ty: &V) -> bool {
     matches!(&**ty, Val::Neu(Head::Global(n), _) if &**n == I64)
 }

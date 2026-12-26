@@ -85,7 +85,38 @@ fn std.min(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
 fn std.max(a: i64, b: i64) -> i64 { if a < b { b } else { a } }
 
 // The magnitude. `std.abs(MIN)` is `MIN`, since 2^63 is not an `i64`.
-fn std.abs(a: i64) -> i64 { if a < 0 { -a } else { a } }
+fn std.abs(a: i64) -> i64 { if a < 0 { 0 -% a } else { a } }
+
+// `a + b`, `a - b` and `a * b`, or the nearest number that is an `i64`.
+fn std.sat_add(a: i64, b: i64) -> i64 {
+  if i64.add_fits(a, b) {
+    a + b
+  } else if a < 0 {
+    -9223372036854775808
+  } else {
+    9223372036854775807
+  }
+}
+
+fn std.sat_sub(a: i64, b: i64) -> i64 {
+  if i64.sub_fits(a, b) {
+    a - b
+  } else if a < 0 {
+    -9223372036854775808
+  } else {
+    9223372036854775807
+  }
+}
+
+fn std.sat_mul(a: i64, b: i64) -> i64 {
+  if i64.mul_fits(a, b) {
+    a * b
+  } else if i64.xor(a, b) < 0 {
+    -9223372036854775808
+  } else {
+    9223372036854775807
+  }
+}
 
 fn std.min_le_left(a: i64, b: i64) -> Eq(Bool, std.min(a, b) <= a, true) {
   match a < b as z returns Eq(Bool, if z { a } else { b } <= a, true) { true => auto, false => auto }
@@ -131,7 +162,7 @@ fn std.push_short(s: Str, v: i64) -> Str {
   if v < 10000 {
     if v < 100 {
       if v < 10 {
-        std.push_first(s, v * 144115188100000000, 1)
+        std.push_first(s, v *% 144115188100000000, 1)
       } else {
         std.push_first(s, v * 14411518810000000, 2)
       }
@@ -151,7 +182,7 @@ fn std.push_short(s: Str, v: i64) -> Str {
   } else if v < 100000000 {
     std.push_first(s, v * 14411518810, 8)
   } else {
-    std.push_first(s, v * 1441151881, 9)
+    std.push_first(s, v *% 1441151881, 9)
   }
 }
 

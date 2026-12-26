@@ -1,0 +1,252 @@
+// Queries that are checked against a schema while the program is compiled. `import "std/query.vow";`
+//
+//   const SHOP: Str = """
+//     create table users(id integer primary key, email text not null, name text);
+//     """;
+//
+//   fn shop() -> query.Schema { query.sqlite(SHOP) }
+//
+//   let args = query.text(query.none(), "a@b.c");
+//   query.all(c, shop(), "select id, name from users where email = ?", args, User.columns(), User.of_row, User.free)
+//
+// With `nme`, with a number for `?`, without the parameter, or with a field `name` of `User` that may not be null, this does not
+// compile, and the message says which word is wrong and why. No database runs for it and nothing is trusted: `query.verdict` is a total
+// function of the texts, and the call asks for a proof that it is `good`, which both checkers find by computing it.
+//
+// `query.postgres` in place of `query.sqlite` checks for PostgreSQL. A connection of the other kind is asked nothing: the call gives an
+// error.
+//
+// The same text makes the tables (`sql.script(c, SHOP)`, or a step of `sql.migrate`), so there is one schema. Whether the
+// database has these tables is known only when the program runs.
+//
+// It knows `create table` with the usual types and rules, and
+//
+//   select [distinct] .. from tables with joins [where] [group by] [having] [order by] [limit] [offset],
+//   insert into .. values / select [on conflict ..] [returning], update .. set [from ..] [where] [returning],
+//   delete from .. [where] [returning]
+//
+// with subqueries, also in place of a table, `case`, `cast`, `in`, `like`, `between`, `exists`, `is distinct from`, `filter (where ..)` and
+// the functions in `query.arity`. SQLite has `insert or ignore` and `or replace`, `glob` and `collate` besides, and PostgreSQL `::`, `->>`,
+// `interval '..'`, `delete .. using` and `for update`. For everything else, such as `union`, `with` and windows, it says that it does not
+// know the word: ask `sql.all`, which finds out when it runs. `docs/DATABASES.md` lists what to write in its place.
+
+import "std/sql.vow";
+import "std/option.vow";
+import "std/text.vow";
+import "std/vec.vow";
+import "std/query/words.vow";
+import "std/query/types.vow";
+import "std/query/schema.vow";
+import "std/query/check.vow";
+import "std/query/says.vow";
+import "std/said.vow";
+
+// ----- The schema -----
+
+// The schema in the text `s` for SQLite. Give it a function without parameters, `fn shop() -> query.Schema { query.sqlite(SHOP) }`: the
+// compiler computes that once, and each query is checked against its value.
+fn query.sqlite(ref s: Str) -> query.Schema { query.Schema.schema(false, query.read(s, false)) }
+
+// The same for PostgreSQL.
+fn query.postgres(ref s: Str) -> query.Schema { query.Schema.schema(true, query.read(s, true)) }
+
+// ----- What a call asks for -----
+
+// What `query.right` is for a query that is not right. It is `false`, but the compiler does not compute a function that counts down, and so
+// it still has the verdict for its message, which `query.wrong.says` writes.
+fn query.wrong(ref q: Str, ref columns: Str, v: query.Verdict, n: i64) -> Bool decreases n {
+  if 0 < n { query.wrong(q, columns, v, n - 1) } else { false }
+}
+
+fn query.wrong.says(ref q: Str, ref columns: Str, v: query.Verdict, n: i64) -> said.Text {
+  query.told(v)
+}
+
+fn query.right(ref q: Str, ref columns: Str, v: query.Verdict) -> Bool {
+  match v {
+    good => true,
+    _ => query.wrong(q, columns, v, 1),
+  }
+}
+
+// For a verdict that is not known: something that it depends on is not.
+fn query.right.says(ref q: Str, ref columns: Str, v: query.Verdict) -> said.Text {
+  said.Text.text(
+    "the query, its schema and the row type have to be known while the program is compiled: each is a literal, a `const` or a function without parameters; for two queries write two calls",
+    said.Text.end
+  )
+}
+
+// ----- Asking -----
+
+// The values of the parameters, with their types in the type.
+type query.Args(kinds: query.Kinds) : Own { args(values: vec.Vec(sql.Value)) }
+
+fn query.none() -> query.Args(query.Kinds.nil) { query.Args.args(query.Kinds.nil, vec.new()) }
+
+fn query.push(
+  ghost before: query.Kinds, a: query.Args(before), kind: i64, v: sql.Value
+) -> query.Args(query.Kinds.and(kind, before)) {
+  match a { args(values) => query.Args.args(query.Kinds.and(kind, before), vec.push(values, v)) }
+}
+
+fn query.int(ghost k: query.Kinds, a: query.Args(k), n: i64) -> query.Args(query.Kinds.and(1, k)) {
+  query.push(a, 1, sql.Value.int(n))
+}
+
+fn query.bool(ghost k: query.Kinds, a: query.Args(k), b: Bool) -> query.Args(
+  query.Kinds.and(6, k)
+) {
+  query.push(a, 6, sql.of_bool(b))
+}
+
+fn query.real(ghost k: query.Kinds, a: query.Args(k), x: f64) -> query.Args(query.Kinds.and(2, k)) {
+  query.push(a, 2, sql.Value.real(x))
+}
+
+fn query.text(ghost k: query.Kinds, a: query.Args(k), s: Str) -> query.Args(query.Kinds.and(3, k)) {
+  query.push(a, 3, sql.Value.text(s))
+}
+
+fn query.blob(ghost k: query.Kinds, a: query.Args(k), b: Str) -> query.Args(query.Kinds.and(4, k)) {
+  query.push(a, 4, sql.Value.blob(b))
+}
+
+// Values that may be missing: they do not go into a column that is `not null`.
+fn query.int_or_null(ghost k: query.Kinds, a: query.Args(k), x: option.Option(i64)) -> query.Args(
+  query.Kinds.and(17, k)
+) {
+  query.push(
+    a, 17, match x {
+      none => sql.Value.null,
+      some(x) => sql.Value.int(x),
+    },
+  )
+}
+
+fn query.bool_or_null(ghost k: query.Kinds, a: query.Args(k), x: option.Option(Bool)) -> query.Args(
+  query.Kinds.and(22, k)
+) {
+  query.push(
+    a, 22, match x {
+      none => sql.Value.null,
+      some(x) => sql.of_bool(x),
+    },
+  )
+}
+
+fn query.real_or_null(ghost k: query.Kinds, a: query.Args(k), x: option.Option(f64)) -> query.Args(
+  query.Kinds.and(18, k)
+) {
+  query.push(
+    a, 18, match x {
+      none => sql.Value.null,
+      some(x) => sql.Value.real(x),
+    },
+  )
+}
+
+fn query.text_or_null(ghost k: query.Kinds, a: query.Args(k), x: option.Owned(Str)) -> query.Args(
+  query.Kinds.and(19, k)
+) {
+  query.push(
+    a, 19, match x {
+      none => sql.Value.null,
+      some(x) => sql.Value.text(x),
+    },
+  )
+}
+
+fn query.blob_or_null(ghost k: query.Kinds, a: query.Args(k), x: option.Owned(Str)) -> query.Args(
+  query.Kinds.and(20, k)
+) {
+  query.push(
+    a, 20, match x {
+      none => sql.Value.null,
+      some(x) => sql.Value.blob(x),
+    },
+  )
+}
+
+fn query.values(ghost k: query.Kinds, a: query.Args(k)) -> vec.Vec(sql.Value) {
+  match a { args(values) => values }
+}
+
+// Whether the database at `c` speaks the SQL that the schema is for.
+fn query.speaks(ref c: sql.Conn, schema: query.Schema) -> Bool {
+  match c.dialect {
+    sqlite => !schema.post,
+    postgres => schema.post,
+    other => false,
+  }
+}
+
+fn query.stranger(schema: query.Schema) -> sql.Error {
+  sql.fault(
+    sql.Kind.unsupported,
+    if schema.post {
+      "the query was checked for PostgreSQL, and the connection is to another database"
+    } else {
+      "the query was checked for SQLite, and the connection is to another database"
+    },
+  )
+}
+
+// As `sql.run`: the rows with their names.
+proc query.run(
+  ghost kinds: query.Kinds, ref c: sql.Conn, schema: query.Schema, ref q: Str,
+  args: query.Args(kinds)
+) -> sql.Answer
+  where query.right(q, "", query.verdict(schema.post, schema.all, q, kinds, "")) {
+  if query.speaks(c, schema) {
+    sql.run(c, q, query.values(args))
+  } else {
+    sql.free_values(query.values(args));
+    sql.Answer.error(query.stranger(schema))
+  }
+}
+
+// As `sql.exec`: how many rows it changed.
+proc query.exec(
+  ghost kinds: query.Kinds, ref c: sql.Conn, schema: query.Schema, ref q: Str,
+  args: query.Args(kinds)
+) -> sql.Count
+  where query.right(q, "", query.verdict(schema.post, schema.all, q, kinds, "")) {
+  if query.speaks(c, schema) {
+    sql.exec(c, q, query.values(args))
+  } else {
+    sql.free_values(query.values(args));
+    sql.Count.error(query.stranger(schema))
+  }
+}
+
+// As `sql.all`, with `T.columns()`, `T.of_row` and `T.free`.
+proc query.all(
+  ghost T: Own, ghost kinds: query.Kinds, ref c: sql.Conn, schema: query.Schema, ref q: Str,
+  args: query.Args(kinds), columns: Str, read: proc(ref r: sql.Rows, row: i64) -> sql.As(T),
+  free: proc(x: T)
+) -> sql.All(T)
+  where query.right(q, columns, query.verdict(schema.post, schema.all, q, kinds, columns)) {
+  if query.speaks(c, schema) {
+    sql.all(c, q, query.values(args), columns, read, free)
+  } else {
+    sql.free_values(query.values(args));
+    Str.drop(columns);
+    sql.All.error(query.stranger(schema))
+  }
+}
+
+// As `sql.first`.
+proc query.first(
+  ghost T: Own, ghost kinds: query.Kinds, ref c: sql.Conn, schema: query.Schema, ref q: Str,
+  args: query.Args(kinds), columns: Str, read: proc(ref r: sql.Rows, row: i64) -> sql.As(T)
+) -> sql.First(T)
+  where query.right(q, columns, query.verdict(schema.post, schema.all, q, kinds, columns)) {
+  if query.speaks(c, schema) {
+    sql.first(c, q, query.values(args), columns, read)
+  } else {
+    sql.free_values(query.values(args));
+    Str.drop(columns);
+    sql.First.error(query.stranger(schema))
+  }
+}

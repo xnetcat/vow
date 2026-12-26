@@ -1,0 +1,178 @@
+// Text with styles, broken into lines for a terminal.
+import "std/text.vow";
+import "std/unicode.vow";
+import "std/vec.vow";
+
+// A styled text has bytes for its styles in it: a byte 1 and then 128 and the sum of these.
+const vmd.BOLD: i64 = 1;
+const vmd.ITALIC: i64 = 2;
+const vmd.STRIKE: i64 = 4;
+const vmd.CODE: i64 = 8;
+const vmd.LINK: i64 = 16;
+const vmd.DIM: i64 = 32;
+const vmd.TITLE: i64 = 64;
+
+fn vmd.push_style(out: Str, style: i64) -> Str {
+  text.push_byte(Str.push(out, '\x01'), 128 + i64.and(style, 127))
+}
+
+// Appends a text of the document. What could move the cursor or change colours comes out as its picture: ESC as U+241B.
+proc vmd.push_text(out: Str, ref s: Str) -> Str {
+  loop (i: i64 = 0, out: Str = out) -> Str {
+    if i < 0 || Str.len(s) <= i {
+      break(out)
+    } else {
+      let b = text.byte_at(s, i);
+      if b == 194 && text.byte_at(s, i + 1) < 160 {
+        // The second set of control characters.
+        continue(i + 2, Str.concat(out, "\u{FFFD}"))
+      } else if b == '\n' {
+        continue(i + 1, Str.push(out, '\n'))
+      } else if b < 32 {
+        continue(i + 1, text.push_byte(Str.concat(out, "\xe2\x90"), 128 + b))
+      } else if b == 127 {
+        continue(i + 1, Str.concat(out, "\u{2421}"))
+      } else {
+        continue(i + 1, text.push_byte(out, b))
+      }
+    }
+  }
+}
+
+fn vmd.push_code(out: Str, code: i64) -> Str { std.push_i64(Str.push(out, ';'), code) }
+
+// The sequence for a style; all others end.
+fn vmd.push_sgr(out: Str, style: i64) -> Str {
+  let has: (bit: i64) -> Bool = fn(bit) => i64.and(style, bit) != 0;
+  let out = Str.concat(out, "\x1b[0");
+  let out = if has(vmd.BOLD) || has(vmd.TITLE) { vmd.push_code(out, 1) } else { out };
+  let out = if has(vmd.DIM) { vmd.push_code(out, 2) } else { out };
+  let out = if has(vmd.ITALIC) { vmd.push_code(out, 3) } else { out };
+  let out = if has(vmd.LINK) { vmd.push_code(out, 4) } else { out };
+  let out = if has(vmd.STRIKE) { vmd.push_code(out, 9) } else { out };
+  let out = if has(vmd.TITLE) {
+    vmd.push_code(out, 35)
+  } else if has(vmd.CODE) {
+    vmd.push_code(out, 36)
+  } else if has(vmd.LINK) {
+    vmd.push_code(out, 34)
+  } else {
+    out
+  };
+  Str.push(out, 'm')
+}
+
+// A line and how many columns it takes. `s` has the sequences of the terminal in it.
+type vmd.Line : Own { line(s: Str, width: i64) } derive (free)
+
+// The line that is made, up to its last word: `style` holds at its end, `shown` is what the terminal was told.
+type vmd.Fill : Own { fill(lines: vec.Vec(vmd.Line), s: Str, width: i64, shown: i64) }
+
+fn vmd.end_line(f: vmd.Fill) -> vmd.Fill {
+  let fill(lines, s, width, shown) = f;
+  let s = if shown == 0 { s } else { Str.concat(s, "\x1b[0m") };
+  vmd.Fill.fill(vec.push(lines, vmd.Line.line(s, width)), "", 0, 0)
+}
+
+// Appends the bytes `from` to `to` of a styled text, as far as they fit into `most` columns, and goes on in new lines.
+proc vmd.put_word(
+  f: vmd.Fill, ref s: Str, from: i64, to: i64, style: i64, most: i64, color: Bool
+) -> vmd.Fill {
+  loop (i: i64 = from, style: i64 = style, f: vmd.Fill = f) -> vmd.Fill {
+    if i < 0 || to <= i {
+      break(f)
+    } else if text.byte_at(s, i) == 1 {
+      continue(i + 2, text.byte_at(s, i + 1) - 128, f)
+    } else {
+      let end = std.max(unicode.cluster_end(s, i), i + 1);
+      let piece = text.slice(s, i, end);
+      let width = unicode.width(piece);
+      let f = if most < f.width + width && 0 < f.width { vmd.end_line(f) } else { f };
+      let fill(lines, out, wide, shown) = f;
+      let want = if color { style } else { 0 };
+      let out = if want == shown { out } else { vmd.push_sgr(out, want) };
+      let out = Str.concat(out, piece);
+      Str.drop(piece);
+      continue(end, style, vmd.Fill.fill(lines, out, wide + width, want))
+    }
+  }
+}
+
+// How many columns the bytes `from` to `to` take.
+proc vmd.width_of(ref s: Str, from: i64, to: i64) -> i64 {
+  loop (i: i64 = from, n: i64 = 0) -> i64 {
+    if i < 0 || to <= i {
+      break(n)
+    } else if text.byte_at(s, i) == 1 {
+      continue(i + 2, n)
+    } else {
+      let end = std.max(unicode.cluster_end(s, i), i + 1);
+      let piece = text.slice(s, i, end);
+      let width = unicode.width(piece);
+      Str.drop(piece);
+      continue(end, n + width)
+    }
+  }
+}
+
+// The style behind the bytes `from` to `to`.
+proc vmd.style_after(ref s: Str, from: i64, to: i64, style: i64) -> i64 {
+  loop (i: i64 = from, style: i64 = style) -> i64 {
+    match text.find_byte(s, 1, i) {
+      some(k) => if k < to { continue(k + 2, text.byte_at(s, k + 1) - 128) } else { break(style) },
+      none => break(style),
+    }
+  }
+}
+
+// Breaks a styled text into lines of at most `most` columns: between words, and in one that is longer than a line. A `\n` in it is always the end of a line.
+proc vmd.wrap(ref s: Str, most: i64, color: Bool) -> vec.Vec(vmd.Line) {
+  let most = std.max(most, 1);
+  let f = loop (
+    i: i64 = 0, style: i64 = 0, gap: Bool = false, f: vmd.Fill = vmd.Fill.fill(vec.new(), "", 0, 0)
+  ) -> vmd.Fill {
+    if i < 0 || Str.len(s) <= i {
+      break(f)
+    } else {
+      let b = text.byte_at(s, i);
+      if b == '\n' {
+        continue(i + 1, style, false, vmd.end_line(f))
+      } else if b == ' ' {
+        continue(i + 1, style, true, f)
+      } else if b == 1 {
+        continue(i + 2, text.byte_at(s, i + 1) - 128, gap, f)
+      } else {
+        let end = loop (k: i64 = i) -> i64 {
+          let c = text.byte_at(s, k);
+          if Str.len(s) <= k || c == ' ' || c == '\n' {
+            break(std.min(k, Str.len(s)))
+          } else {
+            continue(if c == 1 { k + 2 } else { k + 1 })
+          }
+        };
+        let width = vmd.width_of(s, i, end);
+        let f = if 0 < f.width && most < f.width + width + (if gap { 1 } else { 0 }) {
+          // In text without gaps, such as Chinese, it breaks where the line is full.
+          if most < width && 128 <= text.byte_at(s, i) { f } else { vmd.end_line(f) }
+        } else {
+          f
+        };
+        let f = if gap && 0 < f.width && f.width + 1 < most {
+          let fill(lines, out, wide, shown) = f;
+          // The gap has the style of what is on both sides, so that lines under links and through words go on.
+          let want = if color { i64.and(style, shown) } else { 0 };
+          let out = if want == shown { out } else { vmd.push_sgr(out, want) };
+          vmd.Fill.fill(lines, Str.push(out, ' '), wide + 1, want)
+        } else {
+          f
+        };
+        let f = vmd.put_word(f, s, i, end, style, most, color);
+        continue(end, vmd.style_after(s, i, end, style), false, f)
+      }
+    }
+  };
+  let f = if 0 < f.width || vec.len(f.lines) == 0 { vmd.end_line(f) } else { f };
+  let fill(lines, rest, _, _) = f;
+  Str.drop(rest);
+  lines
+}

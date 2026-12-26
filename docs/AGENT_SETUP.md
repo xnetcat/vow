@@ -56,6 +56,25 @@ project, and both list it. OpenCode 2.6.6 gave no clear answer: it listed other 
 
 Each page of the site is there as Markdown, too: write `.md` for `.html` in its address.
 
+## The commands as tools
+
+`vow mcp` is a server of the Model Context Protocol. It gives an agent five tools: `check`, `query`, `expand`, `guide` and `test`. This helps clients that run no commands, and
+those that ask before each one: all but `test` are marked as tools that change nothing. For Claude Code, in the directory of the project:
+
+```sh
+claude mcp add vow -- vow mcp
+```
+
+Other clients take a file with
+
+```json
+{ "mcpServers": { "vow": { "command": "vow", "args": ["mcp", "/path/to/the/project"] } } }
+```
+
+The server reads only programs in the directory that it is given, or else in the one that it is started in, besides the library and the packages that `vow fetch` got. An import
+such as `../other/x.vow` that leads out of it is an error: start the server in the directory above. `test` runs the tests, which
+may do what the user may do. A call ends after 600 seconds, or `--timeout SECONDS`. Up to three calls run at the same time. Claude Code 2.1.354 was tried.
+
 ## In an editor
 
 `vow lsp` gives an editor, and an agent in it, diagnostics while a file is changed: [`EDITORS.md`](EDITORS.md).

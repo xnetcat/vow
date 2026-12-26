@@ -493,7 +493,7 @@ fn fitted(m: &Machine, ctx: &mut Ctx, t: TermRef, want: &TermRef) -> TermRef {
     }
 }
 
-/// What the operator of `i64` with the name `name` is for `a` and `b`, by the type of `a` (5.12).
+/// What the operator of `i64` with the name `name` is for `a` and `b`, by the type of `a` (5.14).
 fn operation(m: &Machine, ctx: &mut Ctx, name: &str, a: TermRef, b: TermRef) -> TermRef {
     let (member, turned) = match name {
         I64_ADD => ("std.Add.add", false),

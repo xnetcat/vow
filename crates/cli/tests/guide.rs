@@ -6,6 +6,8 @@
 //! must fail with the code named on its first line (`// expect: CODE`), so the guide
 //! cannot rot. The tests in a `vow` block are run by `vow test` and must pass, except those that a line
 //! `// fails: test.NAME` names.
+// Not on Windows: this runs the commands of the guide in a shell.
+#![cfg(unix)]
 
 mod common;
 use common::*;
@@ -132,9 +134,27 @@ fn every_sample_in_the_library_text_checks() {
 }
 
 #[test]
+fn every_sample_about_mcp_checks() {
+    let (good, bad) = check_samples("mcp-doc", &doc("MCP.md"));
+    assert!(good >= 2 && bad == 0, "{good} samples, {bad} failing samples");
+}
+
+#[test]
+fn every_sample_about_http_checks() {
+    let (good, bad) = check_samples("http-doc", &doc("HTTP.md"));
+    assert!(good >= 6 && bad == 0, "{good} samples, {bad} failing samples");
+}
+
+#[test]
 fn every_sample_in_the_text_about_data_checks() {
     let (good, bad) = check_samples("data-doc", &doc("DATA.md"));
     assert!(good >= 3 && bad == 0, "{good} samples, {bad} failing samples");
+}
+
+#[test]
+fn every_sample_in_the_text_about_databases_checks() {
+    let (good, bad) = check_samples("databases-doc", &doc("DATABASES.md"));
+    assert!(good >= 6 && bad == 1, "{good} samples, {bad} failing samples");
 }
 
 /// Each of the codes that docs/ERRORS.md treats has programs with exactly this error, and one without it for each.
@@ -193,7 +213,7 @@ fn every_row_of_write_this_not_that_is_true() {
         ("vec.new(i64)", "import \"std/vec.vow\";\nproc f() { let v = @; vec.drop(v) }".into()),
         ("vec.push(v, 1)", "import \"std/vec.vow\";\nfn f(v: vec.Vec(i64)) -> vec.Vec(i64) { @ }".into()),
         (
-            "match v[0] {",
+            "let first = v[0]; first.qty",
             "import \"std/vec.vow\";\ntype Item : Own { item(name: Str, qty: i64) }\n\
              fn f(ref v: vec.Vec(Item)) -> i64 where 0 < vec.len(v) { @ }"
                 .into(),
@@ -291,7 +311,7 @@ fn the_guide_lists_the_functions_of_a_module() {
     assert!(out(&["Str.len"]).starts_with("fn Str.len(") || out(&["Str.len"]).contains("\nfn Str.len("));
     // Numbers and the other types that are always there, whichever file declares their functions.
     let numbers = out(&["i64"]);
-    assert_eq!(numbers.lines().filter(|l| l.starts_with("fn i64.")).count(), 10, "{numbers}");
+    assert_eq!(numbers.lines().filter(|l| l.starts_with("fn i64.")).count(), 12, "{numbers}");
     for l in numbers.lines().filter(|l| l.starts_with("fn ")) {
         let name = l[3..].split('(').next().unwrap_or("");
         assert!(
@@ -581,6 +601,29 @@ fn the_text_on_tls_checks_and_names_what_is_there() {
         }
     }
     assert!(seen >= 20, "{seen} names");
+}
+
+/// The samples of docs/TERMINAL.md, and every name of a function that it gives in code font.
+#[test]
+fn the_text_on_terminals_checks_and_names_what_is_there() {
+    let text = doc("TERMINAL.md");
+    let (good, _) = check_samples("terminal-doc", &text);
+    assert!(good >= 5, "{good} samples");
+    let modules = ["process", "prompt", "term", "tui", "pty", "vt", "cells"];
+    let source = |m: &str| std::fs::read_to_string(root().join(format!("std/{m}.vow"))).expect("module");
+    let all: String = modules.iter().map(|m| source(m)).collect();
+    let mut seen = 0;
+    let prose: String = text.split("```").step_by(2).collect();
+    for code in prose.split('`').skip(1).step_by(2) {
+        let name = code.split('(').next().unwrap_or(code);
+        let Some((module, rest)) = name.split_once('.') else { continue };
+        if modules.contains(&module) && !["vow", "rs"].contains(&rest) {
+            let is = |k: &str| all.match_indices(&format!("\n{k}{name}")).any(|(at, m)| all[at + m.len()..].starts_with(['(', ' ', ':']));
+            assert!(["fn ", "proc ", "type ", "const "].into_iter().any(is), "docs/TERMINAL.md names `{name}`, which is not declared");
+            seen += 1;
+        }
+    }
+    assert!(seen >= 40, "{seen} names");
 }
 
 /// Every `module.name` that docs/IO.md gives in code font is declared, and it says how
@@ -934,7 +977,7 @@ fn the_guide_is_in_the_binary() {
     let start = guide.find("\n## ").expect("a heading") + 1;
     assert_eq!(all.trim_end(), guide[start..].trim_end());
     let codes = explained();
-    assert_eq!(codes.len(), 21);
+    assert_eq!(codes.len(), 23);
     for (code, part) in codes {
         assert_eq!(out(&[&code.to_lowercase()]).trim_end(), part);
         assert!(list.contains(code), "{list}");

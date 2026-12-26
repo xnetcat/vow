@@ -12,9 +12,11 @@
 //! ([`calls`]).
 
 pub(crate) mod calls;
+mod loops;
 
 use crate::mir::{Addr, BinOp, Block, Cc, Cfg, Cond, Edge, Fun, Inst, Map, Op, Term, B, V};
 use calls::Found;
+use loops::Link;
 
 /// All numbers from `lo` to `hi`; never empty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,14 +92,12 @@ impl Range {
 }
 
 pub(crate) fn bin(op: BinOp, a: Range, b: Range) -> Range {
-    let (al, ah, bl, bh) = (i128::from(a.lo), i128::from(a.hi), i128::from(b.lo), i128::from(b.hi));
+    let (al, ah) = (i128::from(a.lo), i128::from(a.hi));
     let count = (b.lo == b.hi).then_some(b.lo & 63);
     match op {
-        BinOp::Add => Range::exact(al + bl, ah + bh),
-        BinOp::Sub => Range::exact(al - bh, ah - bl),
-        BinOp::Mul => {
-            let p = [al * bl, al * bh, ah * bl, ah * bh];
-            Range::exact(p.into_iter().fold(i128::MAX, i128::min), p.into_iter().fold(i128::MIN, i128::max))
+        BinOp::Add | BinOp::Sub | BinOp::Mul => {
+            let (lo, hi) = exactly(op, a, b);
+            Range::exact(lo, hi)
         }
         BinOp::And => match (a.nonneg(), b.nonneg()) {
             (true, true) => Range::up_to(a.hi.min(b.hi)),
@@ -126,6 +126,32 @@ pub(crate) fn bin(op: BinOp, a: Range, b: Range) -> Range {
         BinOp::Rotl => ALL,
         BinOp::Rotl32 => Range::up_to(u32::MAX.into()),
     }
+}
+
+/// The ends of the results of `Add`, `Sub` or `Mul` without wrapping.
+fn exactly(op: BinOp, a: Range, b: Range) -> (i128, i128) {
+    let (al, ah, bl, bh) = (i128::from(a.lo), i128::from(a.hi), i128::from(b.lo), i128::from(b.hi));
+    match op {
+        BinOp::Add => (al + bl, ah + bh),
+        BinOp::Sub => (al - bh, ah - bl),
+        _ => {
+            let p = [al * bl, al * bh, ah * bl, ah * bh];
+            (p.into_iter().fold(i128::MAX, i128::min), p.into_iter().fold(i128::MIN, i128::max))
+        }
+    }
+}
+
+/// Whether [`Inst::Fits`] holds for all numbers in these intervals.
+pub(crate) fn fits(op: BinOp, a: Range, b: Range) -> bool {
+    let (lo, hi) = exactly(op, a, b);
+    lo >= i64::MIN.into() && hi <= i64::MAX.into()
+}
+
+/// The results of a sum behind the test that it fits.
+fn tested(op: BinOp, a: Range, b: Range) -> Range {
+    let (lo, hi) = exactly(op, a, b);
+    let end = |x: i128| x.clamp(i64::MIN.into(), i64::MAX.into()) as i64;
+    Range { lo: end(lo), hi: end(hi) }
 }
 
 /// `a % b`: the sign of `a`, no larger than `a` and smaller than `b`.
@@ -174,9 +200,14 @@ pub(crate) struct Walk<'a> {
     results: &'a [Option<Vec<Range>>],
     /// What the last walk came across, if somebody wants to know.
     found: Option<Found>,
+    /// The sums that were tested ([`Inst::Fits`]) since the start of the block.
+    tested: Vec<(BinOp, Op, Op)>,
     /// Addresses past this do not occur: an access behind which the program goes on had a
     /// smaller one, and not a negative one. 0 if accesses tell nothing.
     memory: i64,
+    /// What the counters of loops say about their other parameters, and which of it starts at each counter.
+    links: Vec<Link>,
+    counters: Map<V, (usize, usize)>,
 }
 
 /// Whether `divide` in `mopt.rs` can use the interval of the dividend.
@@ -203,6 +234,56 @@ pub(crate) fn dividends(f: &Fun, cfg: &Cfg, variables: bool) -> Map<V, Range> {
     Walk::new(f, cfg, 0).map_or(Map::default(), |w| w.dividends)
 }
 
+/// Takes away the tests ([`Inst::Fits`]) that always hold, and makes comparisons of the others if `written`. Returns whether
+/// something changed.
+pub(crate) fn drop_checks(f: &mut Fun, written: bool) -> bool {
+    let tests = |f: &Fun| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::Fits { .. })));
+    if !tests(f) {
+        return false;
+    }
+    // `Some`: the intervals of the operands of a test that stays.
+    type Operands = Option<(Range, Range)>;
+    let mut found: Vec<(B, usize, Operands)> = Vec::new();
+    let cfg = Cfg::new(f);
+    let Some(mut w) = Walk::new(f, &cfg, 0) else { return false };
+    let links = loops::find(&mut w);
+    if !links.is_empty() {
+        let Some(again) = w.with_links(links) else { return false };
+        w = again;
+    }
+    let children = cfg.children(f.blocks.len());
+    let mut stack: Vec<(B, Option<usize>)> = vec![(0, None)];
+    while let Some((b, left)) = stack.pop() {
+        if let Some(mark) = left {
+            w.close(mark);
+            continue;
+        }
+        let mark = w.open(b);
+        stack.push((b, Some(mark)));
+        for (k, i) in f.blocks[b as usize].insts.iter().enumerate() {
+            if let Inst::Fits { op, a, b: c, .. } = i {
+                let (x, y) = (w.at(*a), w.at(*c));
+                if fits(*op, x, y) {
+                    found.push((b, k, None));
+                } else if written {
+                    found.push((b, k, Some((x, y))));
+                }
+            }
+            w.step(i);
+        }
+        stack.extend(children[b as usize].iter().map(|c| (*c, None)));
+    }
+    // From the last one of each block to the first.
+    let mut stops = Map::default();
+    for (b, k, left) in found.iter().rev() {
+        match left {
+            None => drop(f.blocks[*b as usize].insts.remove(*k)),
+            Some(ranges) => crate::overflow::write_out(f, (*b, *k), *ranges, &mut stops),
+        }
+    }
+    !found.is_empty()
+}
+
 impl<'a> Walk<'a> {
     /// The intervals of block parameters, or `None` if they take too long to find. With a
     /// `memory` other than 0 every address behind which the program goes on lies below it.
@@ -212,6 +293,17 @@ impl<'a> Walk<'a> {
 
     /// The same with these intervals of the parameters and of the results of all functions.
     fn with(f: &'a Fun, cfg: &'a Cfg, memory: i64, given: &[Range], results: &'a [Option<Vec<Range>>], find: bool) -> Option<Walk<'a>> {
+        Walk::linking(f, cfg, memory, given, (results, find), Vec::new())
+    }
+
+    fn linking(
+        f: &'a Fun,
+        cfg: &'a Cfg,
+        memory: i64,
+        given: &[Range],
+        (results, find): (&'a [Option<Vec<Range>>], bool),
+        links: Vec<Link>,
+    ) -> Option<Walk<'a>> {
         let size = cfg.rpo.iter().map(|b| f.blocks[*b as usize].insts.len() + 1).sum::<usize>();
         let n = f.nv as usize;
         let mut w = Walk {
@@ -225,7 +317,10 @@ impl<'a> Walk<'a> {
             dividends: Map::default(),
             results,
             found: None,
+            tested: Vec::new(),
             memory,
+            counters: loops::counters(&links),
+            links,
         };
         w.reached[0] = true;
         f.params.iter().zip(given).for_each(|(p, r)| w.now[*p as usize] = *r);
@@ -317,6 +412,7 @@ impl<'a> Walk<'a> {
         if let Op::V(v) = op {
             self.undo.push((v, self.now[v as usize]));
             self.now[v as usize] = r;
+            self.linked(v);
         }
     }
 
@@ -350,6 +446,21 @@ impl<'a> Walk<'a> {
         self.narrow(c.b, y);
     }
 
+    /// Takes in that the sum or the difference of `a` and `b` lies in `i64`.
+    fn fitted(&mut self, op: BinOp, a: Op, b: Op) {
+        let (x, y) = (self.at(a), self.at(b));
+        let end = |x: i128| x.clamp(i64::MIN.into(), i64::MAX.into()) as i64;
+        let wide = |r: Range| (i128::from(r.lo), i128::from(r.hi));
+        let ((xl, xh), (yl, yh), (min, max)) = (wide(x), wide(y), wide(ALL));
+        let (x, y) = match op {
+            BinOp::Add => (x.within(end(min - yh), end(max - yl)), y.within(end(min - xh), end(max - xl))),
+            BinOp::Sub => (x.within(end(min + yl), end(max + yh)), y.within(end(xl - max), end(xh - min))),
+            _ => return,
+        };
+        self.narrow(a, x);
+        self.narrow(b, y);
+    }
+
     /// Takes in the outcome of the branch on `c` at the end of block `b`, where `c` may
     /// compare `x + k` instead of `x`.
     fn branched(&mut self, b: B, c: Cond, holds: bool) {
@@ -366,6 +477,8 @@ impl<'a> Walk<'a> {
 
     fn value(&mut self, i: &Inst) -> Range {
         match i {
+            Inst::Exact { op, a, b, .. } => tested(*op, self.at(*a), self.at(*b)),
+            Inst::Bin { op, a, b, .. } if self.tested.contains(&(*op, *a, *b)) => tested(*op, self.at(*a), self.at(*b)),
             Inst::Bin { op, a, b, .. } => bin(*op, self.at(*a), self.at(*b)),
             Inst::Div { rem, a, b, .. } => (if *rem { remainder } else { quotient })(self.at(*a), self.at(*b)),
             Inst::Set { .. } => Range::up_to(1),
@@ -430,11 +543,18 @@ impl<'a> Walk<'a> {
 
     /// To the start of block `b`.
     fn enter(&mut self, b: B) {
+        self.tested.clear();
         let block: &'a Block = &self.f.blocks[b as usize];
         for p in &block.params {
             self.now[*p as usize] = self.params[*p as usize].range.unwrap_or(ALL);
         }
-        if let [p] = self.cfg.preds[b as usize] {
+        if !self.links.is_empty() {
+            block.params.iter().for_each(|p| self.linked(*p));
+        }
+        // The only way here from outside: the immediate dominator. What its branch compares is not computed anew by a way back, which
+        // stays below `b`, so at the head of a loop the outcome holds in every round.
+        let mut outside = self.cfg.preds[b as usize].iter().filter(|p| !self.cfg.dominates(b, **p));
+        if let (Some(&p), None) = (outside.next(), outside.next()) {
             if let Term::Br { cond, t, f } = &self.f.blocks[p as usize].term {
                 if t.to != f.to {
                     self.branched(p, *cond, t.to == b);
@@ -450,6 +570,10 @@ impl<'a> Walk<'a> {
         }
         if let Inst::Div { dst, a, b: b @ Op::V(_), .. } = i {
             self.dividends.insert(*dst, self.at(*a).join(self.at(*b)));
+        }
+        if let Inst::Fits { op, a, b, .. } = i {
+            self.tested.push((*op, *a, *b));
+            self.fitted(*op, *a, *b);
         }
         if let Inst::Call { func, rets, .. } = i {
             if let Some(Some(ranges)) = self.results.get(*func as usize) {
@@ -543,7 +667,10 @@ mod tests {
                         dividends: Map::default(),
                         results: &[],
                         found: None,
+                        tested: vec![],
                         memory: 0,
+                        links: vec![],
+                        counters: Map::default(),
                     };
                     w.assume(Cond::cmp(cc, Op::V(0), Op::V(1)), holds);
                     for (x, y) in members(a).into_iter().flat_map(|x| members(b).into_iter().map(move |y| (x, y))) {
@@ -597,5 +724,64 @@ mod tests {
         assert_eq!(counting_loop(|i, n| Cond::cmp(Cc::Ne, Op::V(i), Op::V(n)), 1366).1, ALL);
         // A negative factor makes negative remainders.
         assert!(counting_loop(below, -1366).0.lo < 0);
+    }
+
+    /// `if n <= most { loop (i = from, sum = 0) { if i < n { let part = x & mask; continue(i + step, sum + part) } else { exit(sum) } } }`:
+    /// how many of the tests of the two sums are left.
+    fn tests_left(most: Option<i64>, from: i64, step: i64, mask: i64) -> usize {
+        tests_left_from(most, from, step, mask, false)
+    }
+
+    /// The same; with `also` the loop starts too when `n > most` and `x` is 7.
+    fn tests_left_from(most: Option<i64>, from: i64, step: i64, mask: i64, also: bool) -> usize {
+        let mut f = Fun::default();
+        let [n, x, i, sum, part, next, more] = [(); 7].map(|()| f.fresh());
+        f.params = vec![n, x];
+        let edge = |to: B, args: Vec<Op>| Edge { to, args };
+        let enter = edge(1, vec![Op::I(from), Op::I(0)]);
+        f.add_block(
+            vec![],
+            vec![],
+            match most {
+                Some(k) => Term::Br { cond: Cond::cmp(Cc::Le, Op::V(n), Op::I(k)), t: enter, f: edge(4, vec![]) },
+                None => Term::Jmp(enter),
+            },
+        );
+        f.add_block(vec![i, sum], vec![], Term::Br { cond: Cond::cmp(Cc::L, Op::V(i), Op::V(n)), t: edge(2, vec![]), f: edge(3, vec![]) });
+        let tested = |dst: V, a: V, b: Op| {
+            [Inst::Fits { op: BinOp::Add, a: Op::V(a), b, text: 64 }, Inst::Bin { op: BinOp::Add, dst, a: Op::V(a), b }]
+        };
+        let mut body = vec![Inst::Bin { op: BinOp::And, dst: part, a: Op::V(x), b: Op::I(mask) }];
+        body.extend(tested(more, sum, Op::V(part)));
+        body.extend(tested(next, i, Op::I(step)));
+        f.add_block(vec![], body, Term::Jmp(edge(1, vec![Op::V(next), Op::V(more)])));
+        f.add_block(vec![], vec![], Term::Exit(Op::V(sum)));
+        let other = Term::Br { cond: Cond::cmp(Cc::E, Op::V(x), Op::I(7)), t: edge(1, vec![Op::I(from), Op::I(0)]), f: edge(5, vec![]) };
+        f.add_block(vec![], vec![], if also { other } else { Term::Exit(Op::I(0)) });
+        f.add_block(vec![], vec![], Term::Exit(Op::I(1)));
+        drop_checks(&mut f, false);
+        f.blocks.iter().flat_map(|b| &b.insts).filter(|i| matches!(i, Inst::Fits { .. })).count()
+    }
+
+    /// A loop that a counter ends adds up what cannot be too much: neither sum is tested. Where one of the numbers is too large,
+    /// or not known, its test stays.
+    #[test]
+    fn sums_over_a_counted_loop() {
+        assert_eq!(tests_left(Some(1 << 40), 0, 1, 255), 0);
+        assert_eq!(tests_left(Some(1 << 40), -(1 << 40), 1, 255), 0);
+        // 2^40 rounds add up to 2^40 * (2^23 - 1), which is less than 2^63, and not to twice that.
+        assert_eq!(tests_left(Some(1 << 40), 0, 1, (1 << 23) - 1), 0);
+        assert_eq!(tests_left(Some(1 << 40), 0, 1, (1 << 24) - 1), 1);
+        // A larger step makes fewer rounds.
+        assert_eq!(tests_left(Some(1 << 40), 0, 2, (1 << 24) - 1), 0);
+        // `i + 1` fits because `i < n`, for every `n`; what is added up to then does not. A part may be negative with the mask -1.
+        assert_eq!(tests_left(None, 0, 1, 255), 1);
+        assert_eq!(tests_left(None, 0, 2, 0), 1);
+        assert_eq!(tests_left(Some(1 << 40), 0, 1, -1), 1);
+        // A bound that not every way in has is none.
+        assert_eq!(tests_left_from(Some(1 << 40), 0, 1, 255, true), 1);
+        // A counter that does not move says nothing about how often the loop runs.
+        assert_eq!(tests_left(Some(1 << 40), 0, 0, 255), 1);
+        assert_eq!(tests_left(Some(1 << 40), 0, -1, 255), 2);
     }
 }

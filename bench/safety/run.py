@@ -396,7 +396,7 @@ row("overflow_index", "integer overflow leading to a wrong index",
 row("overflow_value", "integer overflow giving a wrong number",
     "C: __builtin_mul_overflow, UBSan. Rust: `checked_mul`, `overflow-checks = true`. "
     "C#: `checked` or CheckForOverflowUnderflow. JavaScript: BigInt.",
-    vow=wrong("-6446744066709551615"), c=wrong("-6446744066709551615"),
+    vow=stop("the product does not fit into an `i64`"), c=wrong("-6446744066709551615"),
     san=(REPORT, "signed integer overflow"), rust=wrong("-6446744066709551615"),
     cs=wrong("-6446744066709551615"), js=wrong("12000000007000000000"))
 row("missing_case", "forgotten case in a match or switch",
@@ -405,11 +405,11 @@ row("missing_case", "forgotten case in a match or switch",
     vow=ce("E2017"), c=wrong("0"), san=wrong("0"), rust=ce("E0004"),
     cs=stop(CS + r"Runtime\.CompilerServices\.SwitchExpressionException"), js=wrong("undefined"))
 # C and Rust release print a number: LLVM turns this recursion into a loop, and that into a
-# formula. Vow turns it into a loop, which has 2^64 steps to go. `deep.vow` is a recursion
-# that no compiler here can turn into a loop.
+# formula. Vow keeps it, because a sum of numbers of both signs may fit in one order and not
+# in another. `deep.vow` is a recursion that no compiler here can turn into a loop.
 row("recursion", "infinite recursion",
     "All four: review and tests for the base case; a loop or a depth limit for deep data.",
-    vow=hang(), c=wrong("-9223372036854775808"), san=stop(ASAN + "stack-overflow"),
+    vow=stop(r"SIGSEGV \| stack overflow: the recursion is too deep"), c=wrong("-9223372036854775808"), san=stop(ASAN + "stack-overflow"),
     rust=wrong("-9223372036854775808"), cs=stop(r"SIGABRT \| Stack overflow"),
     js=stop("RangeError: Maximum call stack size exceeded"))
 # C: clang may assume that this loop ends (its counter would overflow) and removes it.

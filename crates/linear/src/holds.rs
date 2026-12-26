@@ -95,7 +95,7 @@ impl<'a> Checker<'a> {
         }
         let owners: Vec<usize> = match &self.binders[level].held {
             Some(held) => held.iter().map(|(l, _)| *l).collect(),
-            None => self.owner(level).into_iter().collect(),
+            None => self.owners(level),
         };
         for l in &mut self.lambdas {
             if level < l.frame {

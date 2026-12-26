@@ -167,16 +167,25 @@ impl Notes<'_> {
         text.match_indices(name).map(|m| m.0).filter(whole).count() > 1
     }
 
-    /// Whether there is a comment in `span`. A `//` in a string is none.
+    /// Whether there is a comment in `span`. A `//` in a string is none, and `span` may begin or end in one: `} // {` in a
+    /// text with values. So this reads the whole declaration.
     fn has_comment(&self, span: Span) -> bool {
-        let text = self.of(span);
-        if !text.contains("//") {
+        if !self.of(span).contains("//") {
             return false;
         }
+        let (item, start) = if self.item == Span::NONE { (self.src, 0) } else { (self.of(self.item), self.item.start as usize) };
+        let inside = span.start as usize..span.end as usize;
         let mut end = 0;
-        for t in crate::tokens(text) {
-            let between = text.get(end..t.span.start as usize);
-            if between.is_none_or(|s| s.contains("//")) || t.tok == crate::Tok::Error {
+        for t in crate::tokens(item) {
+            let between = end..t.span.start as usize;
+            let comment = item.get(between.clone()).is_none_or(|s| {
+                s.match_indices("//").any(|(at, _)| {
+                    let from = start + between.start + at;
+                    let line = s[at..].find('\n').map_or(start + between.end, |n| from + n);
+                    from < inside.end && inside.start < line
+                })
+            });
+            if comment || t.tok == crate::Tok::Error {
                 return true;
             }
             end = t.span.end as usize;
@@ -637,9 +646,10 @@ impl Notes<'_> {
         }
     }
 
-    /// The text with values at `span`.
+    /// The text with values at `span`. Each part is a call around those before it, so one with very many stays: written out it would be
+    /// deeper than an expression may be.
     pub fn parts(&mut self, span: Span, parts: &[Expr]) {
-        if !self.full() {
+        if !self.full() || parts.len() > crate::MAX_NESTING as usize / 2 {
             return;
         }
         let line = self.lines.contains(&span);

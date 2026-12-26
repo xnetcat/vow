@@ -44,7 +44,7 @@ type derive.Field : Own {
 }
 
 type derive.Ctor : Own {
-  // `fact` is what stands after `where` and `fact_name` its name, both empty if there is none.
+  // `fact` is what stands after `where`, with `+%` for `+` as code that tests it needs, and `fact_name` its name, both empty if there is none.
   ctor(
     name: Str, doc: Str, at: i64, attrs: vec.Vec(derive.Attr), fields: vec.Vec(derive.Field),
     fact: Str, fact_name: Str

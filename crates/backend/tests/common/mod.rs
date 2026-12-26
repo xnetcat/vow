@@ -3,12 +3,11 @@
 
 #![allow(dead_code)]
 
+#[cfg_attr(windows, path = "no_library.rs")]
 pub mod library;
 pub mod race;
 pub mod vectors;
 
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -492,7 +491,8 @@ pub fn expected_interface(p: &Program) -> (String, String) {
     if used.contains(&PrimOp::PrintBytes) {
         imports.push("vow.print_bytes:function".to_string());
     }
-    if used.contains(&PrimOp::Abort) || used.contains(&PrimOp::MemGrow) {
+    let stops = [PrimOp::AddOrStop, PrimOp::SubOrStop, PrimOp::MulOrStop];
+    if used.contains(&PrimOp::Abort) || used.contains(&PrimOp::MemGrow) || stops.iter().any(|op| used.contains(op)) {
         imports.push("vow.abort:function".to_string());
     }
     if sys {
@@ -876,21 +876,35 @@ pub fn run_wasm_batch_in(engine: &str, modules: &[Vec<u8>]) -> Vec<Result<Outcom
     run_wasm_sessions_in(engine, &jobs).into_iter().map(|r| r.map(|(_, s)| Outcome { output: s.output, exit: s.exits[0] })).collect()
 }
 
+/// The command that starts the program at `path`.
+pub fn program(path: &Path) -> Command {
+    Command::new(path)
+}
+
+/// How a program ended: its status, or the signal that ended it. Windows has numbers for the same faults.
+pub fn ended(status: std::process::ExitStatus) -> (Option<i32>, Option<i32>) {
+    #[cfg(unix)]
+    return (status.code(), std::os::unix::process::ExitStatusExt::signal(&status));
+    #[cfg(windows)]
+    match status.code().map(|c| c as u32) {
+        Some(0xC000_0005 | 0xC000_00FD) => (None, Some(11)),
+        Some(0xC000_001D) => (None, Some(4)),
+        _ => (status.code(), None),
+    }
+}
+
 /// Runs an executable for this machine (an ELF file, or a Mach-O file on macOS), under
 /// `ulimit -v limit_kib` if given, which macOS does not have. Returns its standard output and
 /// exit status.
 pub fn run_elf_limited(elf: &[u8], limit_kib: Option<u64>) -> Result<(Vec<u8>, i32), String> {
     let path = scratch_path("program", "elf");
-    {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&path).expect("create elf");
-        f.write_all(elf).expect("write elf");
-    }
+    write_executable(&path, elf);
     // Another test thread may fork while this file is open for writing, which makes exec
     // fail with ETXTBSY until that child execs; retry briefly (the shell reports 126).
     let mut attempt = 0;
     let output = loop {
         let mut command = match limit_kib {
-            None => Command::new(&path),
+            None => program(&path),
             Some(kib) => {
                 let mut c = Command::new("sh");
                 c.arg("-c").arg(format!("ulimit -v {} && exec '{}'", kib, path.display()));
@@ -906,9 +920,9 @@ pub fn run_elf_limited(elf: &[u8], limit_kib: Option<u64>) -> Result<(Vec<u8>, i
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
     let _ = std::fs::remove_file(&path);
-    match output.status.code() {
-        Some(code) => Ok((output.stdout, code)),
-        None => Err(killed(output.status, &output.stdout)),
+    match ended(output.status) {
+        (Some(code), _) => Ok((output.stdout, code)),
+        (None, _) => Err(killed(output.status, &output.stdout)),
     }
 }
 
@@ -924,12 +938,13 @@ pub fn run_with_memory(p: &Program, most: i64) -> (Vec<u8>, i32) {
 /// Which signal ended a program. The number alone: the status also says whether a core was written, which
 /// depends on the machine.
 fn killed(status: std::process::ExitStatus, out: &[u8]) -> String {
-    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+    let (_, signal) = ended(status);
     format!("killed by signal {}; printed {:?}", signal.unwrap_or(0), String::from_utf8_lossy(out))
 }
 
 /// Writes an executable that can be started at once. Written by this process, it could not: another thread may start a process while the
 /// file is open for writing, and that child holds it until its own program begins (`ETXTBSY`). `cp` is never forked again.
+#[cfg(unix)]
 pub fn write_executable(path: &Path, bytes: &[u8]) {
     use std::os::unix::fs::PermissionsExt;
     let temp = path.with_extension("tmp");
@@ -938,6 +953,12 @@ pub fn write_executable(path: &Path, bytes: &[u8]) {
     assert!(Command::new("cp").arg(&temp).arg(path).status().expect("cp").success());
     let _ = std::fs::remove_file(&temp);
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+/// The same on Windows, where a file has no such mode and starting a process copies no handles that are not meant for it.
+#[cfg(windows)]
+pub fn write_executable(path: &Path, bytes: &[u8]) {
+    std::fs::write(path, bytes).expect("write");
 }
 
 pub fn run_elf(elf: &[u8]) -> Result<(Vec<u8>, i32), String> {
@@ -982,9 +1003,9 @@ pub const RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 pub fn run_elf_bounded(elf: &[u8]) -> Result<(Vec<u8>, i32), String> {
     match run_elf_status(elf, RUN_LIMIT) {
         None => Err(format!("still running after {:?}", RUN_LIMIT)),
-        Some((out, status)) => match status.code() {
-            Some(code) => Ok((out, code)),
-            None => Err(killed(status, &out)),
+        Some((out, status)) => match ended(status) {
+            (Some(code), _) => Ok((out, code)),
+            (None, _) => Err(killed(status, &out)),
         },
     }
 }
@@ -992,26 +1013,33 @@ pub fn run_elf_bounded(elf: &[u8]) -> Result<(Vec<u8>, i32), String> {
 /// Runs an ELF executable for at most `timeout`: its output and exit status, or `None`
 /// if it was still running.
 pub fn run_elf_timeout(elf: &[u8], timeout: std::time::Duration) -> Option<(Vec<u8>, i32)> {
-    run_elf_status(elf, timeout).map(|(out, status)| (out, status.code().unwrap_or(-1)))
+    run_elf_status(elf, timeout).map(|(out, status)| (out, ended(status).0.unwrap_or(-1)))
 }
 
+/// The message of [`with_stops`], if there is one, comes behind the output.
 fn run_elf_status(elf: &[u8], timeout: std::time::Duration) -> Option<(Vec<u8>, std::process::ExitStatus)> {
     let path = scratch_path("program", "elf");
-    {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&path).expect("create elf");
-        f.write_all(elf).expect("write elf");
-    }
+    write_executable(&path, elf);
     let mut attempt = 0;
+    let errors = path.with_extension("err");
     let child = loop {
-        match Command::new(&path).stdin(stdin_file()).stdout(std::process::Stdio::piped()).spawn() {
+        let to = std::fs::File::create(&errors).expect("create a file for the errors");
+        match program(&path).stdin(stdin_file()).stdout(std::process::Stdio::piped()).stderr(to).spawn() {
             Err(e) if e.raw_os_error() == Some(26) && attempt < 100 => {}
             other => break other.expect("spawn elf"),
         }
         attempt += 1;
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
-    let result = wait_with_timeout(child, timeout);
+    let mut result = wait_with_timeout(child, timeout);
     let _ = std::fs::remove_file(&path);
+    let said = std::fs::read(&errors).unwrap_or_default();
+    let _ = std::fs::remove_file(&errors);
+    if said.starts_with(STOPPED.as_bytes()) {
+        result.iter_mut().for_each(|(out, _)| out.extend(&said));
+    } else {
+        eprint!("{}", String::from_utf8_lossy(&said));
+    }
     result
 }
 
@@ -1070,13 +1098,96 @@ pub fn runs_natively(i: usize, n: usize) -> bool {
 /// The way in which program `i` runs as a library, too, in place of all of them. On ARM64 the code of a library reaches its
 /// memory as that of a program does, so a few are enough there.
 fn library_mode(i: usize) -> Option<(bool, bool)> {
-    (host() == Target::X86_64Linux || i % 16 == 7).then_some(NATIVE_MODES[i % 3]).filter(|_| host() != Target::X86_64Macos)
+    (host() == Target::X86_64Linux || i % 16 == 7)
+        .then_some(NATIVE_MODES[i % 3])
+        .filter(|_| !matches!(host(), Target::X86_64Macos | Target::X86_64Windows))
 }
 
 /// Runs every program on all three implementations and asserts that they agree: the
 /// interpreter on the original program, Wasm modules and native executables in all
 /// `NATIVE_MODES` (see [`runs_natively`]). Returns the interpreter's outcomes.
+///
+/// Of many programs every fourth runs a second time with sums that stop it ([`with_stops`]).
 pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
+    if programs.len() >= 100 {
+        let some = programs.iter().enumerate().step_by(4);
+        let stopping = some.map(|(i, (name, p))| (format!("{name}, with stops"), with_stops(p, &mut Rng(i as u64))));
+        let all: Vec<_> = programs.iter().cloned().chain(stopping).collect();
+        let mut outcomes = check_these(&all);
+        outcomes.truncate(programs.len());
+        return outcomes;
+    }
+    check_these(programs)
+}
+
+/// `p` where some of the sums, differences and products end the program if they do not fit, each with one of a few messages.
+pub fn with_stops(p: &Program, rng: &mut Rng) -> Program {
+    let mut p = p.clone();
+    let from = p.data.last().map_or(0, |(at, bytes)| at + bytes.len() as i64).max(1 << 21);
+    let texts: Vec<i64> = (0..5).map(|k| from + 64 * k).collect();
+    p.data.extend(texts.iter().enumerate().map(|(k, at)| message(*at, &format!("{STOPPED}{k}\n"))));
+    let share = [3, 15, 50, 100][rng.below(4)];
+    p.funcs.iter_mut().for_each(|f| {
+        each_prim(&mut f.body, &mut |op, args| {
+            let new = match op {
+                PrimOp::Add => PrimOp::AddOrStop,
+                PrimOp::Sub => PrimOp::SubOrStop,
+                PrimOp::Mul => PrimOp::MulOrStop,
+                _ => return,
+            };
+            if rng.chance(share) {
+                *op = new;
+                args.push(int(texts[rng.below(texts.len())]));
+            }
+        });
+    });
+    p
+}
+
+/// What the messages of [`with_stops`] begin with.
+pub const STOPPED: &str = "stopped at ";
+
+/// The text of a sum that does not fit, as data at `at`.
+pub fn message(at: i64, text: &str) -> (i64, Vec<u8>) {
+    let mut bytes = (text.len() as i64).to_le_bytes().to_vec();
+    bytes.extend([0; 8]);
+    bytes.extend(text.as_bytes());
+    (at, bytes)
+}
+
+fn each_prim(e: &mut Expr, f: &mut impl FnMut(&mut PrimOp, &mut Vec<Expr>)) {
+    match e {
+        Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => {}
+        Expr::Let { val, body, .. } => [val, body].into_iter().for_each(|x| each_prim(x, f)),
+        Expr::Prim { op, args } => {
+            args.iter_mut().for_each(|a| each_prim(a, f));
+            f(op, args);
+        }
+        Expr::Call { args, .. } | Expr::CallImport { args, .. } | Expr::Ctor { args, .. } | Expr::Spawn { args, .. } => {
+            args.iter_mut().for_each(|a| each_prim(a, f));
+        }
+        Expr::Par { calls, body } => {
+            calls.iter_mut().flat_map(|c| &mut c.args).for_each(|a| each_prim(a, f));
+            each_prim(body, f);
+        }
+        Expr::If { cond, then, els, .. } => [cond, then, els].into_iter().for_each(|x| each_prim(x, f)),
+        Expr::Match { scrut, arms, .. } => {
+            each_prim(scrut, f);
+            arms.iter_mut().for_each(|a| each_prim(&mut a.body, f));
+        }
+    }
+}
+
+/// What a native program writes for `want`: its output, and the message of a sum that did not fit ([`run_elf_status`]).
+fn written(p: &Program, want: &Outcome) -> Vec<u8> {
+    let mut out = want.output.clone();
+    if let Exit::Abort(code) = want.exit {
+        out.extend(p.data.iter().filter(|(at, _)| code >> 8 == *at && *at != 0).flat_map(|(_, bytes)| &bytes[16..]));
+    }
+    out
+}
+
+fn check_these(programs: &[(String, Program)]) -> Vec<Outcome> {
     if !(0..programs.len()).all(|i| runs_natively(i, programs.len())) {
         println!("skipped: the executables of three programs in four, which macOS starts slowly; VOW_ALL=1 runs them");
     }
@@ -1138,6 +1249,7 @@ pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
             let elf = elf_runs.next().expect("one ELF run per executable");
             let (output, status) = elf.unwrap_or_else(|e| panic!("{}: ELF: {}", name, e));
             let got = Outcome { output, exit: want.exit };
+            let want = &Outcome { output: written(p, want), exit: want.exit };
             assert!(got == *want, "{}: ELF output disagrees with the interpreter:\n{}", name, diff(&got, want));
             assert_eq!(status, want.exit.status(), "{}: ELF exit status disagrees with the interpreter", name);
         }

@@ -765,7 +765,7 @@ impl Declare<'_> {
         };
         params.extend(facts);
         params.extend(own);
-        out.push(Decl::Extern { kind: FnKind::Proc, name: id.clone(), params, ret, link: Link::C(Rc::new(foreign)), span });
+        out.push(Decl::Extern { kind: FnKind::Proc, name: id.clone(), params, ret, lends: None, link: Link::C(Rc::new(foreign)), span });
         Some(out)
     }
 

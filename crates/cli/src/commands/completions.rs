@@ -5,7 +5,7 @@ use super::Failure;
 use crate::say;
 
 const SHELLS: &str = "bash, zsh or fish";
-const TARGETS: &str = "wasm wasi component linux-x86_64 linux-arm64 macos-arm64 macos-x86_64 web";
+const TARGETS: &str = "wasm wasi component linux-x86_64 linux-arm64 macos-arm64 macos-x86_64 windows-x86_64 web";
 const KINDS: &str = "obj lib shared";
 const HELP: &str = "help";
 

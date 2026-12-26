@@ -3,7 +3,7 @@
 //! what has to change.
 
 use vow_core::builtins::UNIT_UNIT;
-use vow_core::{Decl, Diag, Name, Param, Span, Term};
+use vow_core::{Decl, Diag, Mult, Name, Param, Span, Term};
 
 use crate::check::Checker;
 use crate::codes::*;
@@ -56,6 +56,12 @@ fn operand_hint(head: &Term, actual: &str, operand: usize) -> Option<String> {
         _ => None,
     };
     if let (None, Some(i)) = (hint, operator(name)) {
+        // Their file is one of the library, where no program can add an instance.
+        if matches!(actual, "i128" | "u64") {
+            return Some(format!(
+                "hint: this operator is for `i64` and the types made of it; for `{actual}` there are functions, such as `{actual}.lt(a, b)`, `{actual}.try_add(a, b)` and `{actual}.add_wraps(a, b)`"
+            ));
+        }
         // `3 < x` and `-x`: no instance helps.
         if operand > 0 {
             return Some(format!(
@@ -95,14 +101,28 @@ impl Checker<'_> {
         if params.is_empty() || operator {
             return None;
         }
-        let mut scope = Vec::new();
+        let lends = match self.ev.g.get(name)?.decl.as_deref()? {
+            Decl::Fn(f) => f.lends.as_ref(),
+            Decl::Extern(e) => e.lends.as_ref(),
+            _ => None,
+        };
+        let refs = params.iter().filter(|p| p.mult == Mult::Ref).count();
+        let mut scope: Vec<String> = Vec::new();
         let params = params.into_iter().map(|p| {
             let text = format!("{}{}: {}", mult_prefix(p.mult), p.name, render_in(&p.ty, &mut scope));
             scope.push(p.name.to_string());
             text
         });
         let params = params.collect();
-        Some(Signature { name: name.to_string(), params, ret: ret.map(|r| render_in(r, &mut scope)) })
+        let lent = match lends {
+            Some(of) if of.len() == refs => "ref ".to_string(),
+            Some(of) => {
+                let names: Vec<&str> = of.iter().filter_map(|i| scope.get(*i as usize)).map(|n| &**n).collect();
+                format!("ref({}) ", names.join(", "))
+            }
+            _ => String::new(),
+        };
+        Some(Signature { name: name.to_string(), params, ret: ret.map(|r| format!("{lent}{}", render_in(r, &mut scope))) })
     }
 
     /// The name of the function `head` and the names of its parameters.

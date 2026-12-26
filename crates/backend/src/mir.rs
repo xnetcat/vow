@@ -476,23 +476,41 @@ pub(crate) enum Inst {
         addr: Addr,
         val: Op,
     },
-    /// `dst = a op load64(addr)`.
+    /// `dst = a op load64(addr)`; with a `text` it stops the program as [`Inst::Exact`] does.
     BinMem {
         op: BinOp,
         dst: V,
         a: Op,
         addr: Addr,
+        text: Option<i64>,
     },
-    /// `store64(addr, load64(addr) op val)`.
+    /// `store64(addr, load64(addr) op val)`; with a `text` it stops the program as [`Inst::Exact`] does.
     Update {
         op: BinOp,
         addr: Addr,
         val: Op,
+        text: Option<i64>,
     },
     /// Stops the program (`ud2`) unless the access at `addr` lies inside the memory.
     Check {
         wide: bool,
         addr: Op,
+    },
+    /// Ends the program, with the message at `text`, unless `op(a, b)` without wrapping is an `i64`; `op` is `Add`, `Sub` or
+    /// `Mul`. The [`Inst::Bin`] that computes it stands behind this and knows nothing of it.
+    Fits {
+        op: BinOp,
+        a: Op,
+        b: Op,
+        text: i64,
+    },
+    /// Both in one, as the machines do it (`mopt::join_checks`, just before code generation).
+    Exact {
+        op: BinOp,
+        dst: V,
+        a: Op,
+        b: Op,
+        text: i64,
     },
     MemSize {
         dst: V,
@@ -721,6 +739,14 @@ pub(crate) enum Until {
 }
 
 impl Inst {
+    /// The result of a sum that stops the program if it does not fit, and that needs no register if nothing reads it.
+    pub(crate) fn tested_sum(&self) -> Option<V> {
+        match self {
+            Inst::Exact { dst, .. } | Inst::BinMem { dst, text: Some(_), .. } => Some(*dst),
+            _ => None,
+        }
+    }
+
     /// Calls `f` with each operand, how long it is needed, and whether the encoder accepts
     /// it in memory (a spilled vreg then needs no register).
     pub(crate) fn operands(&self, mut f: impl FnMut(Op, Until, bool)) {
@@ -733,7 +759,16 @@ impl Inst {
                 f(*a, Until::Clobber, true);
                 f(*b, Until::Start, true);
             }
-            Inst::Bin { op, a, b, .. } => {
+            // The sum goes into a register of its own.
+            Inst::Fits { op, a, b, .. } if *op != BinOp::Sub => {
+                f(*a, Until::Start, true);
+                f(*b, Until::Clobber, true);
+            }
+            Inst::Fits { a, b, .. } => {
+                f(*a, Until::Start, false);
+                f(*b, Until::Start, true);
+            }
+            Inst::Bin { op, a, b, .. } | Inst::Exact { op, a, b, .. } => {
                 f(*a, Until::Start, true);
                 let u = if op.commutes() || a == b { Until::Start } else { Until::End };
                 f(*b, u, true);
@@ -833,7 +868,12 @@ impl Inst {
             *a = a.normal();
         }
         match self {
-            Inst::Bin { a, b, .. } | Inst::Div { a, b, .. } | Inst::MulHigh { a, b, .. } | Inst::Wide { a, b, .. } => {
+            Inst::Bin { a, b, .. }
+            | Inst::Fits { a, b, .. }
+            | Inst::Exact { a, b, .. }
+            | Inst::Div { a, b, .. }
+            | Inst::MulHigh { a, b, .. }
+            | Inst::Wide { a, b, .. } => {
                 f(a);
                 f(b);
             }
@@ -879,7 +919,7 @@ impl Inst {
         match self {
             Inst::Call { rets, .. } | Inst::Vector { rets, .. } => rets.iter().for_each(|r| f(*r)),
             Inst::Rt { ret, .. } => ret.iter().for_each(|r| f(*r)),
-            Inst::Store { .. } | Inst::StoreAs { .. } | Inst::Update { .. } | Inst::Check { .. } => {}
+            Inst::Store { .. } | Inst::StoreAs { .. } | Inst::Update { .. } | Inst::Check { .. } | Inst::Fits { .. } => {}
             _ => f(self.dst().expect("the others have one result")),
         }
     }
@@ -888,6 +928,7 @@ impl Inst {
     pub(crate) fn dst(&self) -> Option<V> {
         match self {
             Inst::Bin { dst, .. }
+            | Inst::Exact { dst, .. }
             | Inst::Div { dst, .. }
             | Inst::MulHi { dst, .. }
             | Inst::MulHigh { dst, .. }
@@ -915,6 +956,7 @@ impl Inst {
             | Inst::StoreAs { .. }
             | Inst::Update { .. }
             | Inst::Check { .. }
+            | Inst::Fits { .. }
             | Inst::Call { .. }
             | Inst::Rt { .. }
             | Inst::Vector { .. } => None,
@@ -924,6 +966,7 @@ impl Inst {
     pub(crate) fn defs_mut(&mut self, mut f: impl FnMut(&mut V)) {
         match self {
             Inst::Bin { dst, .. }
+            | Inst::Exact { dst, .. }
             | Inst::Div { dst, .. }
             | Inst::MulHi { dst, .. }
             | Inst::MulHigh { dst, .. }
@@ -947,7 +990,7 @@ impl Inst {
             | Inst::Arm { dst, .. }
             | Inst::Lanes { dst, .. }
             | Inst::MemSize { dst } => f(dst),
-            Inst::Store { .. } | Inst::StoreAs { .. } | Inst::Update { .. } | Inst::Check { .. } => {}
+            Inst::Store { .. } | Inst::StoreAs { .. } | Inst::Update { .. } | Inst::Check { .. } | Inst::Fits { .. } => {}
             Inst::Call { rets, .. } | Inst::Vector { rets, .. } => rets.iter_mut().for_each(f),
             Inst::Rt { ret, .. } => ret.iter_mut().for_each(f),
         }
@@ -996,6 +1039,9 @@ impl Inst {
                 | Inst::StoreAs { .. }
                 | Inst::Update { .. }
                 | Inst::Check { .. }
+                | Inst::Fits { .. }
+                | Inst::Exact { .. }
+                | Inst::BinMem { text: Some(_), .. }
                 | Inst::Call { .. }
                 | Inst::Rt { .. }
                 | Inst::Vector { .. }
@@ -1374,12 +1420,53 @@ struct Accumulation {
     insts: Vec<Inst>,
     /// What is added, in order (`Add` or `Sub`), or multiplied (`Mul`).
     parts: Vec<(BinOp, Op)>,
+    /// The messages of the tests that the additions fit.
+    tests: Vec<i64>,
+}
+
+/// 2^32 of these are needed for a sum that does not fit, and as many calls take 32 GiB of stack or more.
+const FEW: i64 = 1 << 31;
+
+/// Whether the results of `f` are sums of numbers that are not negative: constants, and other results of
+/// `f` itself. Then the sum of some of them is no larger than that of all, so that in whatever order they
+/// are added some sum does not fit in `i64` just when the whole does not. And since `f` does nothing that
+/// can be seen, nobody can tell which one it was, or when.
+///
+/// Another test, like that of `n - 1` in `1 + f(n - 1)`, has another message, and the recursion comes to all of them before it adds
+/// anything. So then each part has to be a constant up to [`FEW`]: the sums cannot fail before calls that no stack has room for.
+/// Where each part is one, a call that ends the recursion may return any number `x`: the sums grow from it, so that one of them does
+/// not fit just when `x` and all parts together do not, and that is the last sum of the loop.
+fn only_grows(f: &Fun, fid: u32, sites: &[Accumulation]) -> bool {
+    let mut results = BTreeSet::<V>::new();
+    for i in f.blocks.iter().flat_map(|b| &b.insts) {
+        match i {
+            Inst::Call { func, rets, .. } if *func == fid => results.extend(rets),
+            i if i.effect() && !matches!(i, Inst::Fits { .. }) => return false,
+            _ => {}
+        }
+    }
+    let grows = |o: &Op| match o {
+        Op::I(k) => *k >= 0,
+        Op::V(v) => results.contains(v),
+        Op::F(_) => false,
+    };
+    let tests = f.blocks.iter().flat_map(|b| &b.insts).filter(|i| matches!(i, Inst::Fits { .. })).count();
+    let few = sites.iter().all(|s| s.parts.iter().all(|(_, p)| matches!(p, Op::I(0..=FEW))));
+    (few || tests == sites.iter().map(|s| s.tests.len()).sum::<usize>())
+        && sites.iter().all(|s| s.parts.iter().all(|(op, p)| *op == BinOp::Add && grows(p)))
+        && f.blocks.iter().enumerate().all(|(b, block)| match &block.term {
+            Term::Ret(ret) => few || sites.iter().any(|s| s.block == b as B) || ret.iter().all(grows),
+            Term::Tail { .. } | Term::Exit(_) => false,
+            _ => true,
+        })
 }
 
 /// Turns `return f(x) + v`, in `f` itself, into a jump back to `header` that adds `v` to a
 /// new parameter, which every other return adds to its value; the same for products. Both
 /// wrap around, so the order of the additions does not matter. `v` must not depend on the
 /// call, and all that follows the call must be pure, since it now happens before it.
+///
+/// Sums that stop the program if they do not fit keep doing so: see [`only_grows`].
 fn accumulate(f: &mut Fun, fid: u32, header: B) {
     let mut found: Vec<Accumulation> = Vec::new();
     // The operation of the first call decides; a function has one accumulator.
@@ -1392,7 +1479,12 @@ fn accumulate(f: &mut Fun, fid: u32, header: B) {
         let mut sums = BTreeSet::from([last]);
         let mut insts = block.insts[..at].to_vec();
         let mut parts = Vec::new();
+        let mut tests = Vec::new();
         let ok = block.insts[at + 1..].iter().all(|i| match *i {
+            Inst::Fits { op: BinOp::Add, a, b, text } if a == Op::V(last) || b == Op::V(last) => {
+                tests.push(text);
+                tests.len() == parts.len() + 1
+            }
             Inst::Bin { op, dst, a, b } if a == Op::V(last) && b != a && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) => {
                 parts.push((op, b));
                 last = dst;
@@ -1415,10 +1507,17 @@ fn accumulate(f: &mut Fun, fid: u32, header: B) {
         let Some((first, _)) = parts.first() else { continue };
         let mul = *first == BinOp::Mul;
         if ok && free && parts.iter().all(|(op, _)| (*op == BinOp::Mul) == mul) && *product.get_or_insert(mul) == mul {
-            found.push(Accumulation { block: b as B, args: args.clone(), insts, parts });
+            found.push(Accumulation { block: b as B, args: args.clone(), insts, parts, tests });
         }
     }
     let Some(product) = product else { return };
+    // One message for all sums, or none.
+    let text = found.iter().flat_map(|s| &s.tests).next().copied();
+    if text.is_some_and(|t| {
+        found.iter().any(|s| s.tests.len() != s.parts.len() || s.tests.iter().any(|x| *x != t)) || !only_grows(f, fid, &found)
+    }) {
+        return;
+    }
     // Integers: only their sums and products may be regrouped.
     let mut fresh = || {
         f.nv += 1;
@@ -1431,6 +1530,7 @@ fn accumulate(f: &mut Fun, fid: u32, header: B) {
             let mut sum = total;
             for (op, part) in std::mem::take(&mut site.parts) {
                 let dst = fresh();
+                site.insts.extend(text.map(|text| Inst::Fits { op, a: Op::V(sum), b: part, text }));
                 site.insts.push(Inst::Bin { op, dst, a: Op::V(sum), b: part });
                 sum = dst;
             }
@@ -1445,6 +1545,7 @@ fn accumulate(f: &mut Fun, fid: u32, header: B) {
         if let Term::Ret(ret) = &mut block.term {
             if sites.iter().all(|(s, _)| s.block != b as B) {
                 f.nv += 1;
+                block.insts.extend(text.map(|text| Inst::Fits { op, a: Op::V(total), b: ret[0], text }));
                 block.insts.push(Inst::Bin { op, dst: f.nv - 1, a: Op::V(total), b: ret[0] });
                 ret[0] = Op::V(f.nv - 1);
             }
@@ -1885,6 +1986,16 @@ impl Builder<'_> {
             PrimOp::Own => Inst::Own { dst },
             PrimOp::Secret(word) => Inst::Secret { dst, word },
             PrimOp::MulHigh => Inst::MulHigh { dst, a: a[0], b: a[1] },
+            PrimOp::AddOrStop | PrimOp::SubOrStop | PrimOp::MulOrStop => {
+                let op = match op {
+                    PrimOp::AddOrStop => BinOp::Add,
+                    PrimOp::SubOrStop => BinOp::Sub,
+                    _ => BinOp::Mul,
+                };
+                let Op::I(text) = a[2] else { return Err(BackendError::new("internal error: a message at an unknown address")) };
+                self.push(Inst::Fits { op, a: a[0], b: a[1], text })?;
+                Inst::Bin { op, dst, a: a[0], b: a[1] }
+            }
             PrimOp::Ctz => Inst::Ctz { dst, a: a[0], zero: true },
             PrimOp::LoadWord if self.records.wasm => Inst::Rt { f: RtFn::Thread(Routine::LoadWord), args: a, ret: Some(dst) },
             PrimOp::LoadWord => {
@@ -2341,7 +2452,9 @@ fn well_classed(f: &Fun, i: &Inst) -> bool {
     let addr = |a: &Addr| is(&a.base, Int) && is(&a.index, Int);
     let dst = |c: Class| i.dst().is_some_and(|d| f.class(d) == c);
     match i {
-        Inst::Bin { a, b, .. } | Inst::Div { a, b, .. } | Inst::MulHigh { a, b, .. } => is(a, Int) && is(b, Int) && dst(Int),
+        Inst::Bin { a, b, .. } | Inst::Exact { a, b, .. } | Inst::Div { a, b, .. } | Inst::MulHigh { a, b, .. } => {
+            is(a, Int) && is(b, Int) && dst(Int)
+        }
         Inst::MulHi { a, .. } | Inst::Ctz { a, .. } => is(a, Int) && dst(Int),
         Inst::Lea { addr: a, .. } => addr(a) && dst(Int),
         Inst::Set { cond, .. } => cond_classed(f, cond) && dst(Int),
@@ -2356,6 +2469,7 @@ fn well_classed(f: &Fun, i: &Inst) -> bool {
         Inst::BinMem { a, addr: m, .. } => is(a, Int) && addr(m) && dst(Int),
         Inst::Update { addr: a, val, .. } => addr(a) && is(val, Int),
         Inst::Check { addr: a, .. } => is(a, Int),
+        Inst::Fits { a, b, .. } => is(a, Int) && is(b, Int),
         Inst::Arm { args, .. } => args.iter().all(|a| is(a, Int)) && dst(Int),
         Inst::Call { .. } | Inst::Rt { f: RtFn::Host(_), .. } => true,
         Inst::Rt { args, ret, .. } => args.iter().all(|a| is(a, Int)) && ret.is_none_or(|r| f.class(r) == Int),

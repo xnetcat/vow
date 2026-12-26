@@ -153,8 +153,9 @@ proc main() -> i64 {
   n + missing
 }
 "#;
-    let env = check_files(&["std/option.vow", "std/vec.vow", "std/text.vow", "std/io.vow", "std/fs.vow", "std/env.vow", src])
-        .unwrap_or_else(|d| panic!("check failed: {d:#?}"));
+    let env =
+        check_files(&["std/option.vow", "std/vec.vow", "std/text.vow", "std/io.vow", "std/path.vow", "std/fs.vow", "std/env.vow", src])
+            .unwrap_or_else(|d| panic!("check failed: {d:#?}"));
     let p = vow_lower::lower(&env).unwrap_or_else(|d| panic!("lower failed: {d:#?}"));
     assert_eq!(native(&p).exit, vow_backend::Exit::Return(31));
 }

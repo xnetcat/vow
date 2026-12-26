@@ -1,4 +1,4 @@
-//! Which members a function of an instance gets (docs/LANGUAGE.md 5.12).
+//! Which members a function of an instance gets (docs/LANGUAGE.md 5.14).
 //!
 //! The parser gives each function of `instance I(P(A: Own)) where A: I { .. }`, and the default of a member, a
 //! parameter for every member that is asked for. Most need few of them, and each that is passed is written out with

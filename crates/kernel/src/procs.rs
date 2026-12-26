@@ -73,7 +73,8 @@ impl Checker<'_> {
                     && nargs > 0
                     && self.in_proc
                     && self.lam_depth == 0
-                    && matches!(at, (Mode::Runtime, Pos::Stmt)) =>
+                    && at.0 == Mode::Runtime
+                    && at.1.runs() =>
             {
                 Ok(b)
             }

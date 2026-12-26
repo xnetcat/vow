@@ -1,0 +1,31 @@
+import "shapes.vow";
+import "lib/num.vow";
+import "lib/box.vow";
+import "lib/nat.vow";
+import "std/vec.vow";
+
+service Out { put(n: i64) -> Unit = num.print }
+
+proc say(n: i64) needs Out { Out.put(n) }
+
+fn proof(n: Nat) -> Eq(Nat, plus(n, Nat.zero), n) { plus_zero(n) }
+
+proc main() -> i64 needs Out {
+  say(num.sum(5));
+  say(area(Shape.box(3, 4)));
+  let v = vec.push(vec.push(vec.new(i64), 7), 8);
+  say(at(v, 1));
+  vec.drop(v);
+  print_line(Shape.round(2));
+  print_line(Found.word());
+  match both(2, 3) {
+    ok(b) => {
+      let box(n, s) = b;
+      Str.drop(n);
+      say(s);
+    },
+    none => say(0),
+  }
+  say(count(3));
+  0
+}

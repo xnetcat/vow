@@ -1,0 +1,1859 @@
+# sd is the model, and there was none on the machine: the output is that of re.sub of Python, in which $1 was made what \1 is there.
+
+like	python3	-I	-c	import re,sys\x0aa=sys.argv[1:]; o=''\x0awhile a[0][:1]=='-' and len(a)>2: o+=a.pop(0)[1:]\x0af,b=a\x0an=int(''.join(c for c in o if c.isdigit()) or 0)\x0af=re.escape(f) if 'F' in o else f\x0af=r'(?<!\\w)(?:%s)(?!\\w)'%f if 'w' in o else f\x0adef e(m):\x0a    return b if 'F' in o else re.sub(r'\\$(?:\\$|\\{(\\w+)\\}|(\\d+))',lambda k:'$' if k[0]=='$$' else (m[int(k[1] or k[2]) if (k[1] or k[2]).isdigit() else k[1]] or ''),b)\x0ab=b if 'F' in o else re.sub(r'\\\\(?:n|t|\\\\|x(..))',lambda k:{'\\\\n':'\\n','\\\\t':'\\t','\\\\\\\\':'\\\\'}.get(k[0]) or chr(int(k[1],16)),b)\x0as=sys.stdin.buffer.read().decode('latin-1')\x0aout=re.sub(f,e,s,count=n,flags=re.M|re.A|(re.I if 'i' in o else 0))\x0asys.stdout.buffer.write(out.encode('latin-1'))\x0a
+file	d/a	foo\x0abar\x0afoo foo\x0a
+file	d/b	nothing\x0a
+file	d/bin	foo\x00foo
+file	d/.hid	foo\x0a
+file	d/s/n\x0al	foo
+file	d/.ignore	skipped\x0a
+file	d/skipped	foo\x0a
+file	d/c.txt	one\x0atwo\x0athree\x0afour\x0afive\x0asix\x0aseven\x0aeight\x0afoo\x0a
+link	d/l	a
+
+run	foo	bar
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	bar one
+out	bar bar
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO barbar
+out	a.b.c $5 \\n
+status	0
+run	foo	bar
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	The quick brown fox
+out	jumps over\tthe lazy dog.
+out	  indented
+out-	last line without end
+status	0
+run	-n2	foo	bar
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	bar one
+out	bar bar
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	foo	bar
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	bar one
+out	bar bar
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	bar bar barbar
+out	a.b.c $5 \\n
+status	0
+run	-w	foo	bar
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	bar one
+out	bar bar
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	foo	
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	 one
+out	bar 
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO bar
+out	a.b.c $5 \\n
+status	0
+run	foo	
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	The quick brown fox
+out	jumps over\tthe lazy dog.
+out	  indented
+out-	last line without end
+status	0
+run	-n2	foo	
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	 one
+out	bar 
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	foo	
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	 one
+out	bar 
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	  bar
+out	a.b.c $5 \\n
+status	0
+run	-w	foo	
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	 one
+out	bar 
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	(\\w+) (\\w+)	$2 $1
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	one foo
+out	foo bar
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	FOO Foo foobar
+out	a.b.c $5 \\n
+status	0
+run	(\\w+) (\\w+)	$2 $1
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	quick The fox brown
+out	over jumps\tlazy the dog.
+out	  indented
+out-	line last end without
+status	0
+run	-n2	(\\w+) (\\w+)	$2 $1
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	one foo
+out	foo bar
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	(\\w+) (\\w+)	$2 $1
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	one foo
+out	foo bar
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	FOO Foo foobar
+out	a.b.c $5 \\n
+status	0
+run	-w	(\\w+) (\\w+)	$2 $1
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	one foo
+out	foo bar
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	FOO Foo foobar
+out	a.b.c $5 \\n
+status	0
+run	(\\w+)=(\\w+)	${2}=${1}
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	1=x; 22=y; 333=z
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	(\\w+)=(\\w+)	${2}=${1}
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	The quick brown fox
+out	jumps over\tthe lazy dog.
+out	  indented
+out-	last line without end
+status	0
+run	-n2	(\\w+)=(\\w+)	${2}=${1}
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	1=x; 22=y; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	(\\w+)=(\\w+)	${2}=${1}
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	1=x; 22=y; 333=z
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-w	(\\w+)=(\\w+)	${2}=${1}
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	1=x; 22=y; 333=z
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	^	> 
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	> foo one
+out	> bar foo
+out	> 
+out	> name = "value"
+out	> x=1; y=22; z=333
+out	> Foo FOO foobar
+out	> a.b.c $5 \\n
+out-	> 
+status	0
+run	^	> 
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	> The quick brown fox
+out	> jumps over\tthe lazy dog.
+out	>   indented
+out-	> last line without end
+status	0
+run	-n2	^	> 
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	> foo one
+out	> bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	^	> 
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	> foo one
+out	> bar foo
+out	> 
+out	> name = "value"
+out	> x=1; y=22; z=333
+out	> Foo FOO foobar
+out	> a.b.c $5 \\n
+out-	> 
+status	0
+run	-w	^	> 
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	> 
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+out-	> 
+status	0
+run	$	 <
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one <
+out	bar foo <
+out	 <
+out	name = "value" <
+out	x=1; y=22; z=333 <
+out	Foo FOO foobar <
+out	a.b.c $5 \\n <
+out-	 <
+status	0
+run	$	 <
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	The quick brown fox <
+out	jumps over\tthe lazy dog. <
+out	  indented <
+out-	last line without end <
+status	0
+run	-n2	$	 <
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one <
+out	bar foo <
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	$	 <
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one <
+out	bar foo <
+out	 <
+out	name = "value" <
+out	x=1; y=22; z=333 <
+out	Foo FOO foobar <
+out	a.b.c $5 \\n <
+out-	 <
+status	0
+run	-w	$	 <
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	 <
+out	name = "value" <
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+out-	 <
+status	0
+run	\\n	,
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out-	foo one,bar foo,,name = "value",x=1; y=22; z=333,Foo FOO foobar,a.b.c $5 \\n,
+status	0
+run	\\n	,
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out-	The quick brown fox,jumps over\tthe lazy dog.,  indented,last line without end
+status	0
+run	-n2	\\n	,
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one,bar foo,
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	\\n	,
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out-	foo one,bar foo,,name = "value",x=1; y=22; z=333,Foo FOO foobar,a.b.c $5 \\n,
+status	0
+run	-w	\\n	,
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	\\n\\n	\\n
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	\\n\\n	\\n
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	The quick brown fox
+out	jumps over\tthe lazy dog.
+out	  indented
+out-	last line without end
+status	0
+run	-n2	\\n\\n	\\n
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	\\n\\n	\\n
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-w	\\n\\n	\\n
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	o+	0
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	f0 0ne
+out	bar f0
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	F0 FOO f0bar
+out	a.b.c $5 \\n
+status	0
+run	o+	0
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	The quick br0wn f0x
+out	jumps 0ver\tthe lazy d0g.
+out	  indented
+out-	last line with0ut end
+status	0
+run	-n2	o+	0
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	f0 0ne
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	o+	0
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	f0 0ne
+out	bar f0
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	F0 F0 f0bar
+out	a.b.c $5 \\n
+status	0
+run	-w	o+	0
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	o	$0$0
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foooo oone
+out	bar foooo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foooo FOO foooobar
+out	a.b.c $5 \\n
+status	0
+run	o	$0$0
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	The quick broown foox
+out	jumps oover\tthe lazy doog.
+out	  indented
+out-	last line withoout end
+status	0
+run	-n2	o	$0$0
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foooo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	o	$0$0
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foooo oone
+out	bar foooo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foooo FOOOO foooobar
+out	a.b.c $5 \\n
+status	0
+run	-w	o	$0$0
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	[aeiou]	<$0>
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	f<o><o> <o>n<e>
+out	b<a>r f<o><o>
+out	
+out	n<a>m<e> = "v<a>l<u><e>"
+out	x=1; y=22; z=333
+out	F<o><o> FOO f<o><o>b<a>r
+out	<a>.b.c $5 \\n
+status	0
+run	[aeiou]	<$0>
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	Th<e> q<u><i>ck br<o>wn f<o>x
+out	j<u>mps <o>v<e>r\tth<e> l<a>zy d<o>g.
+out	  <i>nd<e>nt<e>d
+out-	l<a>st l<i>n<e> w<i>th<o><u>t <e>nd
+status	0
+run	-n2	[aeiou]	<$0>
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	f<o><o> one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	[aeiou]	<$0>
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	f<o><o> <o>n<e>
+out	b<a>r f<o><o>
+out	
+out	n<a>m<e> = "v<a>l<u><e>"
+out	x=1; y=22; z=333
+out	F<o><o> F<O><O> f<o><o>b<a>r
+out	<a>.b.c $5 \\n
+status	0
+run	-w	[aeiou]	<$0>
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	<a>.b.c $5 \\n
+status	0
+run	(?P<k>[a-z]+) = "(?P<v>[^"]*)"	${v}: ${k}
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	value: name
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	(?P<k>[a-z]+) = "(?P<v>[^"]*)"	${v}: ${k}
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	The quick brown fox
+out	jumps over\tthe lazy dog.
+out	  indented
+out-	last line without end
+status	0
+run	-n2	(?P<k>[a-z]+) = "(?P<v>[^"]*)"	${v}: ${k}
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	value: name
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	(?P<k>[a-z]+) = "(?P<v>[^"]*)"	${v}: ${k}
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	value: name
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-w	(?P<k>[a-z]+) = "(?P<v>[^"]*)"	${v}: ${k}
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	value: name
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-n2	x*	-
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	-f-oo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-w	x*	-
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	-
+out	name -=- -"value"-
+out	-=1;- y=22;- z=333
+out	Foo FOO foobar
+out	a.b.c -$5 -\\n
+out-	-
+status	0
+run	\\b	|
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	|foo| |one|
+out	|bar| |foo|
+out	
+out	|name| = "|value|"
+out	|x|=|1|; |y|=|22|; |z|=|333|
+out	|Foo| |FOO| |foobar|
+out	|a|.|b|.|c| $|5| \\|n|
+status	0
+run	\\b	|
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	|The| |quick| |brown| |fox|
+out	|jumps| |over|\t|the| |lazy| |dog|.
+out	  |indented|
+out-	|last| |line| |without| |end|
+status	0
+run	-n2	\\b	|
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	|foo| one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	\\b	|
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	|foo| |one|
+out	|bar| |foo|
+out	
+out	|name| = "|value|"
+out	|x|=|1|; |y|=|22|; |z|=|333|
+out	|Foo| |FOO| |foobar|
+out	|a|.|b|.|c| $|5| \\|n|
+status	0
+run	-w	\\b	|
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	\\d+	#
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=#; y=#; z=#
+out	Foo FOO foobar
+out	a.b.c $# \\n
+status	0
+run	\\d+	#
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	The quick brown fox
+out	jumps over\tthe lazy dog.
+out	  indented
+out-	last line without end
+status	0
+run	-n2	\\d+	#
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=#; y=#; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	\\d+	#
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=#; y=#; z=#
+out	Foo FOO foobar
+out	a.b.c $# \\n
+status	0
+run	-w	\\d+	#
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=#; y=#; z=#
+out	Foo FOO foobar
+out	a.b.c $# \\n
+status	0
+run	\\d{2,}	N$$
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=N$; z=N$
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	\\d{2,}	N$$
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	The quick brown fox
+out	jumps over\tthe lazy dog.
+out	  indented
+out-	last line without end
+status	0
+run	-n2	\\d{2,}	N$$
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=N$; z=N$
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	\\d{2,}	N$$
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=N$; z=N$
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-w	\\d{2,}	N$$
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=N$; z=N$
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	(a)|(b)	[$1|$2]
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	[|b][a|]r foo
+out	
+out	n[a|]me = "v[a|]lue"
+out	x=1; y=22; z=333
+out	Foo FOO foo[|b][a|]r
+out	[a|].[|b].c $5 \\n
+status	0
+run	(a)|(b)	[$1|$2]
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	The quick [|b]rown fox
+out	jumps over\tthe l[a|]zy dog.
+out	  indented
+out-	l[a|]st line without end
+status	0
+run	-n2	(a)|(b)	[$1|$2]
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	[|b][a|]r foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	(a)|(b)	[$1|$2]
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	[|b][a|]r foo
+out	
+out	n[a|]me = "v[a|]lue"
+out	x=1; y=22; z=333
+out	Foo FOO foo[|b][a|]r
+out	[a|].[|b].c $5 \\n
+status	0
+run	-w	(a)|(b)	[$1|$2]
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	[a|].[|b].c $5 \\n
+status	0
+run	\\s+	 
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out-	foo one bar foo name = "value" x=1; y=22; z=333 Foo FOO foobar a.b.c $5 \\n 
+status	0
+run	\\s+	 
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out-	The quick brown fox jumps over the lazy dog. indented last line without end
+status	0
+run	-n2	\\s+	 
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	\\s+	 
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out-	foo one bar foo name = "value" x=1; y=22; z=333 Foo FOO foobar a.b.c $5 \\n 
+status	0
+run	-w	\\s+	 
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	^\\s+	
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	^\\s+	
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	The quick brown fox
+out	jumps over\tthe lazy dog.
+out	indented
+out-	last line without end
+status	0
+run	-n2	^\\s+	
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	^\\s+	
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-w	^\\s+	
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	\\s+$	
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out-	a.b.c $5 \\n
+status	0
+run	\\s+$	
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	The quick brown fox
+out	jumps over\tthe lazy dog.
+out	  indented
+out-	last line without end
+status	0
+run	-n2	\\s+$	
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out-	a.b.c $5 \\n
+status	0
+run	-i	\\s+$	
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out-	a.b.c $5 \\n
+status	0
+run	-w	\\s+$	
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	.+	($0)
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	(foo one)
+out	(bar foo)
+out	
+out	(name = "value")
+out	(x=1; y=22; z=333)
+out	(Foo FOO foobar)
+out	(a.b.c $5 \\n)
+status	0
+run	.+	($0)
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	(The quick brown fox)
+out	(jumps over\tthe lazy dog.)
+out	(  indented)
+out-	(last line without end)
+status	0
+run	-n2	.+	($0)
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	(foo one)
+out	(bar foo)
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	.+	($0)
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	(foo one)
+out	(bar foo)
+out	
+out	(name = "value")
+out	(x=1; y=22; z=333)
+out	(Foo FOO foobar)
+out	(a.b.c $5 \\n)
+status	0
+run	-w	.+	($0)
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	(foo one)
+out	(bar foo)
+out	
+out	(name = "value")
+out	(x=1; y=22; z=333)
+out	(Foo FOO foobar)
+out	(a.b.c $5 \\n)
+status	0
+run	(?s).+	all
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out-	all
+status	0
+run	(?s).+	all
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out-	all
+status	0
+run	-n2	(?s).+	all
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out-	all
+status	0
+run	-i	(?s).+	all
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out-	all
+status	0
+run	(?i)foo	x
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	x one
+out	bar x
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	x x xbar
+out	a.b.c $5 \\n
+status	0
+run	(?i)foo	x
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	The quick brown fox
+out	jumps over\tthe lazy dog.
+out	  indented
+out-	last line without end
+status	0
+run	-n2	(?i)foo	x
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	x one
+out	bar x
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	(?i)foo	x
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	x one
+out	bar x
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	x x xbar
+out	a.b.c $5 \\n
+status	0
+run	fo(?:o|ob)	y
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	y one
+out	bar y
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO ybar
+out	a.b.c $5 \\n
+status	0
+run	fo(?:o|ob)	y
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	The quick brown fox
+out	jumps over\tthe lazy dog.
+out	  indented
+out-	last line without end
+status	0
+run	-n2	fo(?:o|ob)	y
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	y one
+out	bar y
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	fo(?:o|ob)	y
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	y one
+out	bar y
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	y y ybar
+out	a.b.c $5 \\n
+status	0
+run	-w	fo(?:o|ob)	y
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	y one
+out	bar y
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	a.b	q
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	q.c $5 \\n
+status	0
+run	a.b	q
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	The quick brown fox
+out	jumps over\tthe lazy dog.
+out	  indented
+out-	last line without end
+status	0
+run	-n2	a.b	q
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	q.c $5 \\n
+status	0
+run	-i	a.b	q
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	q.c $5 \\n
+status	0
+run	-w	a.b	q
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	q.c $5 \\n
+status	0
+run	[^a-z\\n]+	_
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo_one
+out	bar_foo
+out	
+out	name_value_
+out	x_y_z_
+out	_oo_foobar
+out	a_b_c_n
+status	0
+run	[^a-z\\n]+	_
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	_he_quick_brown_fox
+out	jumps_over_the_lazy_dog_
+out	_indented
+out-	last_line_without_end
+status	0
+run	-n2	[^a-z\\n]+	_
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo_one
+out	bar_foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	[^a-z\\n]+	_
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo_one
+out	bar_foo
+out	
+out	name_value_
+out	x_y_z_
+out	Foo_FOO_foobar
+out	a_b_c_n
+status	0
+run	-w	[^a-z\\n]+	_
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name _"value"
+out	x=_ y=_ z=_
+out	Foo _ foobar
+out	a.b.c _\\n
+status	0
+run	(.)(.)(.)	$3$2$1
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	oofno e
+out	rabof o
+out	
+out	man= ev" ulae"
+out	1=xy ;22=z ;33=3
+out	ooFOF f Obooar
+out	b.a c. 5$\\n
+status	0
+run	(.)(.)(.)	$3$2$1
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	ehTuq kcirb nwoof x
+out	muj spevot\tr ehzald y.go
+out	i  ednetnd
+out-	sall teniiw oht tudne
+status	0
+run	-n2	(.)(.)(.)	$3$2$1
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	oofno e
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	(.)(.)(.)	$3$2$1
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	oofno e
+out	rabof o
+out	
+out	man= ev" ulae"
+out	1=xy ;22=z ;33=3
+out	ooFOF f Obooar
+out	b.a c. 5$\\n
+status	0
+run	-w	(.)(.)(.)	$3$2$1
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	oof eno
+out	rab oof
+out	
+out	name = "value"
+out	1=x; y=;22 z=333
+out	ooF OOF foobar
+out	b.a.c  5$\\n
+status	0
+run	t	\\t
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	t	\\t
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	The quick brown fox
+out	jumps over\t\the lazy dog.
+out	  inden\ted
+out-	las\t line wi\thou\t end
+status	0
+run	-n2	t	\\t
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	t	\\t
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-w	t	\\t
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	e	\\x41\\\\
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo onA\\
+out	bar foo
+out	
+out	namA\\ = "valuA\\"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	e	\\x41\\\\
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	ThA\\ quick brown fox
+out	jumps ovA\\r\tthA\\ lazy dog.
+out	  indA\\ntA\\d
+out-	last linA\\ without A\\nd
+status	0
+run	-n2	e	\\x41\\\\
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo onA\\
+out	bar foo
+out	
+out	namA\\ = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	e	\\x41\\\\
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo onA\\
+out	bar foo
+out	
+out	namA\\ = "valuA\\"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-w	e	\\x41\\\\
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	foo$	E
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar E
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	foo$	E
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	The quick brown fox
+out	jumps over\tthe lazy dog.
+out	  indented
+out-	last line without end
+status	0
+run	-n2	foo$	E
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar E
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	foo$	E
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar E
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-w	foo$	E
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar E
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	^foo	B
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	B one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	^foo	B
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	The quick brown fox
+out	jumps over\tthe lazy dog.
+out	  indented
+out-	last line without end
+status	0
+run	-n2	^foo	B
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	B one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	^foo	B
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	B one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	B FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-w	^foo	B
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	B one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	\\$5	five
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c five \\n
+status	0
+run	\\$5	five
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	The quick brown fox
+out	jumps over\tthe lazy dog.
+out	  indented
+out-	last line without end
+status	0
+run	-n2	\\$5	five
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c five \\n
+status	0
+run	-i	\\$5	five
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c five \\n
+status	0
+run	-w	\\$5	five
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c five \\n
+status	0
+run	one|two|three	n
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo n
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	one|two|three	n
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	The quick brown fox
+out	jumps over\tthe lazy dog.
+out	  indented
+out-	last line without end
+status	0
+run	-n2	one|two|three	n
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo n
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i	one|two|three	n
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo n
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-w	one|two|three	n
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo n
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run		.
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	.f.o.o. .o.n.e.
+out	.b.a.r. .f.o.o.
+out	.
+out	.n.a.m.e. .=. .".v.a.l.u.e.".
+out	.x.=.1.;. .y.=.2.2.;. .z.=.3.3.3.
+out	.F.o.o. .F.O.O. .f.o.o.b.a.r.
+out	.a...b...c. .$.5. .\\.n.
+out-	.
+status	0
+run		.
+in	The quick brown fox\x0ajumps over\tthe lazy dog.\x0a  indented\x0alast line without end
+out	.T.h.e. .q.u.i.c.k. .b.r.o.w.n. .f.o.x.
+out	.j.u.m.p.s. .o.v.e.r.\t.t.h.e. .l.a.z.y. .d.o.g...
+out	. . .i.n.d.e.n.t.e.d.
+out-	.l.a.s.t. .l.i.n.e. .w.i.t.h.o.u.t. .e.n.d.
+status	0
+run	-n2		.
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	.f.oo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-i		.
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	.f.o.o. .o.n.e.
+out	.b.a.r. .f.o.o.
+out	.
+out	.n.a.m.e. .=. .".v.a.l.u.e.".
+out	.x.=.1.;. .y.=.2.2.;. .z.=.3.3.3.
+out	.F.o.o. .F.O.O. .f.o.o.b.a.r.
+out	.a...b...c. .$.5. .\\.n.
+out-	.
+status	0
+run	-w		.
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	.
+out	name .=. ."value".
+out	x=1;. y=22;. z=333
+out	Foo FOO foobar
+out	a.b.c .$5 .\\n
+out-	.
+status	0
+run	-F	a.b	$1
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	$1.c $5 \\n
+status	0
+run	-F	-w	a.b	$1
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	$1.c $5 \\n
+status	0
+run	-F	-i	-n1	a.b	$1
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	$1.c $5 \\n
+status	0
+run	-F	$5	\\n
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c \\n \\n
+status	0
+run	-F	-w	$5	\\n
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c \\n \\n
+status	0
+run	-F	-i	-n1	$5	\\n
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c \\n \\n
+status	0
+run	-F	.	!
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a!b!c $5 \\n
+status	0
+run	-F	-w	.	!
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-F	-i	-n1	.	!
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a!b.c $5 \\n
+status	0
+run	-F	foo one\x0abar	x\x0ay
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	x
+out	y foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-F	-w	foo one\x0abar	x\x0ay
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	x
+out	y foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-F	-i	-n1	foo one\x0abar	x\x0ay
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	x
+out	y foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 \\n
+status	0
+run	-F	\\n	
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 
+status	0
+run	-F	-w	\\n	
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 
+status	0
+run	-F	-i	-n1	\\n	
+in	foo one\x0abar foo\x0a\x0aname = "value"\x0ax=1; y=22; z=333\x0aFoo FOO foobar\x0aa.b.c $5 \\n\x0a
+out	foo one
+out	bar foo
+out	
+out	name = "value"
+out	x=1; y=22; z=333
+out	Foo FOO foobar
+out	a.b.c $5 
+status	0
+run	a	b
+status	0
+run	a	b
+in	\xff\xfea\x80a\x0a
+out	\xff\xfeb\x80b
+status	0
+run	foo	x
+in	foofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoofoo
+out-	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+status	0
+# ours
+run	-p	foo	x	d
+out	--- a/d/a
+out	+++ b/d/a
+out	@@ -1,3 +1,3 @@
+out	-foo
+out	+x
+out	 bar
+out	-foo foo
+out	+x x
+out	--- a/d/c.txt
+out	+++ b/d/c.txt
+out	@@ -6,4 +6,4 @@
+out	 six
+out	 seven
+out	 eight
+out	-foo
+out	+x
+out	--- "a/d/s/n\\nl"
+out	+++ "b/d/s/n\\nl"
+out	@@ -1 +1 @@
+out	-foo
+out	\\ No newline at end of file
+out	+x
+out	\\ No newline at end of file
+status	0
+# ours
+run	-p	-l	foo	x	d
+out	d/a
+out	d/c.txt
+out	d/s/n
+out	l
+status	0
+# ours
+run	-pc	foo	x	d
+out	d/a:3
+out	d/c.txt:1
+out	d/s/n
+out	l:1
+status	0
+# ours
+run	-pc0	foo	x	d
+out	d/a\x003
+out	d/c.txt\x001
+out	d/s/n
+out	l\x001
+status	0
+# ours
+run	-pc	-H	foo	x	d
+out	d/.hid:1
+out	d/a:3
+out	d/c.txt:1
+out	d/s/n
+out	l:1
+status	0
+# ours
+run	-pcI	foo	x	d
+out	d/a:3
+out	d/c.txt:1
+out	d/s/n
+out	l:1
+out	d/skipped:1
+status	0
+# ours
+run	-pc	-g	*.txt	foo	x	d
+out	d/c.txt:1
+status	0
+# ours
+run	-pc	-g	!*.txt	foo	x	d
+out	d/a:3
+out	d/s/n
+out	l:1
+status	0
+# ours
+run	-pc	foo	x	d/bin	d/l
+out	d/bin:2
+out	d/l:3
+status	0
+# ours
+run	-pc	foo	x	d/a	d	d/a
+out	d/a:3
+out	d/c.txt:1
+out	d/s/n
+out	l:1
+status	0
+# ours
+run	-pl	foo	foo	d
+status	0
+# ours
+run	-p	(?s)e.*n	-	d/c.txt
+out	--- a/d/c.txt
+out	+++ b/d/c.txt
+out	@@ -1,9 +1,3 @@
+out	-one
+out	-two
+out	-three
+out	-four
+out	-five
+out	-six
+out	-seven
+out	+on-
+out	 eight
+out	 foo
+status	0
+# ours
+run	-p	foo	x	gone	d/a
+out	--- a/d/a
+out	+++ b/d/a
+out	@@ -1,3 +1,3 @@
+out	-foo
+out	+x
+out	 bar
+out	-foo foo
+out	+x x
+status	1
+# ours
+run	-p	a	b
+in	xax\x0ay\x0a
+out	--- a/-
+out	+++ b/-
+out	@@ -1,2 +1,2 @@
+out	-xax
+out	+xbx
+out	 y
+status	0
+# ours
+run	-c	a	b
+in	xax\x0aaa\x0a
+out	3
+status	0
+# ours
+run	a	$1
+in	a
+status	1
+# ours
+run	(a)	$1x
+in	a
+status	1
+# ours
+run	(a)	$2
+in	a
+status	1
+# ours
+run	(a)	${1}x
+in	a
+out-	ax
+status	0
+# ours
+run	(	x
+in	a
+status	1
+# ours
+run	a
+status	1
+# ours
+run
+status	1
+# ours
+run	-n	x	a	b
+status	1
+# ours
+run	--color=often	a	b
+status	1
+# ours
+run	--nope	a	b
+status	1
+# ours
+run	--color=always	-p	two	2	d/c.txt
+out	\x1b[1m--- a/d/c.txt\x1b[0m
+out	\x1b[1m+++ b/d/c.txt\x1b[0m
+out	\x1b[36m@@ -1,5 +1,5 @@\x1b[0m
+out	 one
+out	\x1b[31m-two\x1b[0m
+out	\x1b[32m+2\x1b[0m
+out	 three
+out	 four
+out	 five
+status	0
+# ours: classes of std/regex.vow combine others, which those of Python do not.
+run	[a-z&&[^aeiou]]	<$0>
+in	abc [a&&b] e\n
+out	a<b><c> [a&&<b>] e
+status	0
+# ours: with -F they are text.
+run	-F	[a&&b]	x
+in	abc [a&&b] e\n
+out	abc x e
+status	0

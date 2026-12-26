@@ -25,6 +25,15 @@ fn write(dir: &Path, files: &Texts) {
     }
 }
 
+/// Names of files as the tests write them.
+fn slashes(text: String) -> String {
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text
+    }
+}
+
 /// The files of `dir` with byte `at` of `active` renamed to `new`, or why not.
 fn rename(dir: &Path, files: &Texts, active: &str, at: usize, new: &str) -> Result<Texts, String> {
     let mut session = Session::new(Engine::new(Box::new(Driver), None, true));
@@ -32,12 +41,13 @@ fn rename(dir: &Path, files: &Texts, active: &str, at: usize, new: &str) -> Resu
     let path = dir.join(active);
     session.engine.set_text(&path, &path.to_string_lossy(), files[active].as_str().into());
     let edits = session.rename(&path, at, new, &|| false).map_err(|e| match e {
-        Refused::Because(why) => why,
+        Refused::Because(why) => slashes(why),
         Refused::Stopped => panic!("nobody stopped it"),
     })?;
     let mut out = files.clone();
     for f in edits {
         let name = f.canon.strip_prefix(dir).expect("a file of the workspace").to_string_lossy().into_owned();
+        let name = slashes(name);
         assert_eq!(*f.names.text, *files[&name]);
         out.insert(name, f.apply());
     }
@@ -523,7 +533,7 @@ fn what_is_found_by_its_name() {
 
 /// Pieces of programs in which something is found by its name. `$x` are names that are chosen at
 /// random, `$x!` is the last part of one. Each has declarations, others that use them, and statements.
-const PIECES: [[&str; 3]; 8] = [
+const PIECES: [[&str; 3]; 9] = [
     [
         "type $T : Own { ok(s: Str), none }
 proc $T.free(x: $T) -> Unit { io.print_i64(41); match x { ok(s) => Str.drop(s), none => {} } }
@@ -614,6 +624,17 @@ rec {
         "fn $g(n: i64) -> Eq(i64, $c(n), if 0 < n { 1 + $c(n - 1) } else { 0 }) { $c.unfold(n) }
 ",
         "  io.print_i64($c(3) + $d(5));
+",
+    ],
+    [
+        "rec {
+  fn $h(n: i64) -> i64 decreases n { if n < 1 { 5 } else { $i(n - 1) } }
+  fn $i(n: i64) -> i64 decreases n { if n < 1 { 6 } else { $h(n - 1) } }
+}
+",
+        "fn $j(n: i64) -> Eq(i64, $i(n), if n < 1 { 6 } else { $h(n - 1) }) { $i.unfold(n) }
+",
+        "  io.print_i64($h(4));
 ",
     ],
 ];
