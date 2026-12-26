@@ -95,6 +95,12 @@ Q	select day from items
 Q	select max(day) from items
 Q	select items.* from items left join lines on item = items.id
 Q	select lines.* from items left join lines on item = items.id
+Q	select id, (select x.n from lines x left join empty y on note = 'a' join items z on z.id = x.item) from items
+Q	select id, (select x.n from lines x left join empty y on z.id = 1 join items z on z.id = x.item) from items z
+Q	select id, (select x.n as qty from lines x left join empty y on qty = 1) from items
+Q	select id, (select x.n from lines x left join empty y on (select note) = 'a' join items z on z.id = x.item) from items
+Q	select id, (select x.n from lines x left join empty y on qty = x.n join lines z on z.id = x.item) from items
+Q	select id, (select x.n from lines x join empty y on note = 'a' join items z on z.id = x.item) from items
 Q	select case when id = 1 then 'a' end from items
 Q	select case when id = 1 then 'a' else 'b' end from items
 Q	select case id when 1 then 'a' when 'x' then 'c' else 'b' end from items

@@ -188,6 +188,18 @@ select items.* from items left join lines on item = items.id
     good int text int real? text? any? int
 select lines.* from items left join lines on item = items.id
     good int? int? int? text?
+select id, (select x.n from lines x left join empty y on note = 'a' join items z on z.id = x.item) from items
+    `note`: this is a result of the select or a column of a table that comes later, and the condition of a `left join` is about the tables before it
+select id, (select x.n from lines x left join empty y on z.id = 1 join items z on z.id = x.item) from items z
+    `id`: this is a result of the select or a column of a table that comes later, and the condition of a `left join` is about the tables before it
+select id, (select x.n as qty from lines x left join empty y on qty = 1) from items
+    `qty`: this is a result of the select or a column of a table that comes later, and the condition of a `left join` is about the tables before it
+select id, (select x.n from lines x left join empty y on (select note) = 'a' join items z on z.id = x.item) from items
+    `note`: this is a result of the select or a column of a table that comes later, and the condition of a `left join` is about the tables before it
+select id, (select x.n from lines x left join empty y on qty = x.n join lines z on z.id = x.item) from items
+    good int int?
+select id, (select x.n from lines x join empty y on note = 'a' join items z on z.id = x.item) from items
+    good int int?
 select case when id = 1 then 'a' end from items
     good text?
 select case when id = 1 then 'a' else 'b' end from items

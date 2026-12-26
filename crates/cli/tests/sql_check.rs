@@ -461,8 +461,8 @@ fn random_queries(seeds: std::ops::Range<u64>, each: usize, there: Option<&str>)
 /// What is wrong with `answer`, a line of queries.vow or queries.py.
 fn fault(a: &Asked, answer: &str) -> Option<String> {
     if let Some(e) = answer.strip_prefix("E ") {
-        // A column for whole numbers that is not strict can hold 1.5, which no row can have for its number.
-        let odd = a.odd && ["datatype mismatch", "the number of a row is a whole number"].iter().any(|w| e.contains(w));
+        // A column for whole numbers that is not strict can hold 1.5, which no row can have for its number, and a text, whose `sign` is null.
+        let odd = a.odd && ["datatype mismatch", "the number of a row is a whole number", "cannot be null", "NOT NULL constraint failed"].iter().any(|w| e.contains(w));
         let data = if a.post { of_the_data_there(e, &a.query) } else { of_the_data(e) };
         return (!odd && !data).then(|| "it does not run".to_string());
     }

@@ -186,6 +186,13 @@ fn query.told(v: query.Verdict) -> said.Text {
         },
       ),
     ),
+    later(from, to) => query.say_at(
+      from, to,
+      said.Text.text(
+        "`: this is a result of the select or a column of a table that comes later, and the condition of a `left join` is about the tables before it",
+        said.Text.end
+      ),
+    ),
     unclear(from, to) => query.say_at(
       from, to,
       said.Text.text(

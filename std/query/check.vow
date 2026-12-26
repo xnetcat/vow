@@ -131,6 +131,37 @@ fn query.find(sc: query.Scope, name: query.Word, plain: Bool, h: query.Hit) -> q
   }
 }
 
+// Columns of tables that come later than the condition of a left join: their types have this bit.
+const query.LATER: i64 = 128;
+
+fn query.later_cols(cols: query.Cols) -> query.Cols {
+  match cols {
+    nil => query.Cols.nil,
+    col(name, kind, bit, note, rest) => query.Cols.col(
+      name, i64.or(kind, query.LATER), bit, note, query.later_cols(rest)
+    ),
+  }
+}
+
+// All names of a select, for the condition of the left join with the table `name` in SQLite. There a name is one of the whole select also when
+// it was found outside of it while only the tables before were known, and that is an error when the condition runs.
+fn query.with_later(all: query.Scope, name: query.Word) -> query.Scope {
+  match all {
+    nil => query.Scope.nil,
+    alias(n, kind, sums, deep, rest) => query.Scope.alias(
+      n, i64.or(kind, query.LATER), sums, deep, query.with_later(rest, name)
+    ),
+    mark(what, deep, by, rest) => query.Scope.mark(what, deep, by, query.with_later(rest, name)),
+    entry(n, cols, main, null, deep, apart, rest) => if query.same(n, name) {
+      all
+    } else {
+      query.Scope.entry(
+        n, query.later_cols(cols), main, null, deep, apart, query.with_later(rest, name)
+      )
+    },
+  }
+}
+
 // The table of this name.
 type query.Entry { none, some(cols: query.Cols, main: i64, null: Bool, deep: i64) }
 
@@ -314,6 +345,8 @@ type query.Verdict {
   no_column(from: i64, to: i64, sc: query.Scope),
   // Two tables have a column of this name.
   unclear(from: i64, to: i64),
+  // In the condition of a left join, a result of the select or a column of a table that comes later.
+  later(from: i64, to: i64),
   // This stands here for the second time.
   twice(from: i64, to: i64),
   no_function(from: i64, to: i64),
@@ -587,7 +620,9 @@ fn query.column(
     sums => query.stop(query.Verdict.misplaced(t.from, t.to)),
     one(kind, table, bit, main, deep) => {
       let r = query.reach(sc, e.post, table, bit, main, deep);
-      if r == 2 {
+      if i64.and(kind, query.LATER) != 0 {
+        query.stop(query.Verdict.later(t.from, t.to))
+      } else if r == 2 {
         query.stop(query.Verdict.ungrouped(t.from, t.to))
       } else {
         query.go(i, query.if_null(kind, r == 1), if seen < deep { deep } else { seen }, then)
@@ -1322,7 +1357,13 @@ fn query.join(
       some(cols, keys, main) => {
         let sc = query.Scope.entry(name.word, cols, main, outer, deep, false, sc);
         if query.is(on, query.ON) && !(e.post && cross) {
-          let names = if query.is_nil(all) { sc } else { all };
+          let names = if query.is_nil(all) {
+            sc
+          } else if outer {
+            query.with_later(all, name.word)
+          } else {
+            all
+          };
           query.go(
             on.next, 0, seen,
             query.Work.expr(
