@@ -269,86 +269,168 @@ for k in range(int(n)):
         c.execute('insert into log values(?, zeroblob(3000))', (who + '-' + str(k),))
         c.execute('commit')
         print(who + '-' + str(k), flush=True)
-    except sqlite3.OperationalError as e:
+    except sqlite3.DatabaseError as e:
         print('error', e, flush=True)
+        if 'malformed' in str(e): break
         try: c.execute('rollback')
         except Exception: pass
 """
 
 
-def stress():
+def mix(name, mode, c_mode, vows, cs, kill_vow, kill_c, seconds=9):
+    """Several write one database. What was committed must be there, the sum stays 800, and the file is whole."""
     script = WORK / "w.py"
     script.write_text(WRITER)
-    for mode, c_mode in (("delete", "delete"), ("delete", "persist"), ("wal", "wal")):
-        db = str(WORK / f"s_{mode}_{c_mode}.db")
-        c = sqlite3.connect(db, isolation_level=None)
-        c.execute(f"pragma journal_mode={mode}")
-        c.execute("create table a(id integer primary key, n)")
-        c.execute("create table log(k text primary key, b)")
-        c.executemany("insert into a values(?, 100)", [(i,) for i in range(1, 9)])
-        c.close()
-        end = time.time() + 16
-        done, said, wrong, killed = set(), {}, [], [0, 0]
-        lock = threading.Lock()
+    db = str(WORK / f"{name}.db")
+    c = sqlite3.connect(db, isolation_level=None)
+    c.execute(f"pragma journal_mode={mode}")
+    c.execute("create table a(id integer primary key, n)")
+    c.execute("create table log(k text primary key, b)")
+    c.executemany("insert into a values(?, 100)", [(i,) for i in range(1, 9)])
+    c.close()
+    begin = time.time()
+    stop = threading.Event()
+    done, said, wrong, killed, events = set(), {}, [], [0, 0], []
+    lock = threading.Lock()
 
-        def vow(who):
-            r = random.Random(who)
-            k = 0
-            while time.time() < end:
-                name = f"v{who}-{k}"
-                k += 1
-                a, b = r.sample(range(1, 9), 2)
-                p = subprocess.Popen([SH, db], stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=WORK)
-                p.stdin.write(f"pragma busy_timeout=5000; begin immediate; update a set n=n-1 where id={a}; update a set n=n+1 where id={b}; insert into log values('{name}', zeroblob(3000)); commit;".encode())
-                p.stdin.close()
-                kill = r.random() < 0.4
-                if kill:
-                    time.sleep(r.random() * 0.05)
-                    p.kill()
-                out = p.stdout.read().decode("utf8", "replace").strip()
-                code = p.wait()
-                with lock:
-                    killed[0] += kill and code != 0
-                    if code == 0 and not out:
-                        done.add(name)
-                    elif not kill:
-                        said[out[:100]] = said.get(out[:100], 0) + 1
+    def tell(what):
+        with lock:
+            if not stop.is_set():
+                events.append((round((time.time() - begin) * 1000), what))
+            if "malformed" in what or "damaged" in what:
+                stop.set()
 
-        def python(who):
-            r = random.Random(who)
-            k = 0
-            while time.time() < end:
-                p = subprocess.Popen([sys.executable, str(script), db, c_mode, f"p{who}x{k}", "30"], stdout=subprocess.PIPE, cwd=WORK)
-                k += 1
-                if r.random() < 0.5:
-                    time.sleep(0.1 + r.random() * 0.5)
-                    p.kill()
-                    killed[1] += 1
-                for l in p.stdout.read().decode().splitlines():
+    def going():
+        return time.time() - begin < seconds and not stop.is_set()
+
+    def vow(who):
+        r = random.Random(who)
+        k = 0
+        while going():
+            name = f"v{who}-{k}"
+            k += 1
+            a, b = r.sample(range(1, 9), 2)
+            tell(f"vow {name} starts")
+            p = subprocess.Popen([SH, db], stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=WORK)
+            p.stdin.write(f"pragma busy_timeout=5000; begin immediate; update a set n=n-1 where id={a}; update a set n=n+1 where id={b}; insert into log values('{name}', zeroblob(3000)); commit;".encode())
+            p.stdin.close()
+            kill = r.random() < kill_vow
+            if kill:
+                time.sleep(r.random() * 0.05)
+                p.kill()
+                tell(f"vow {name} killed")
+            out = p.stdout.read().decode("utf8", "replace").replace("\r", "").strip()
+            code = p.wait()
+            tell(f"vow {name} ended {code} {out!r}")
+            with lock:
+                killed[0] += kill and code != 0
+                if code == 0 and out == "5000":
+                    done.add(name)
+                elif not kill:
+                    said[out[:100]] = said.get(out[:100], 0) + 1
+
+    def python(who):
+        r = random.Random(who)
+        k = 0
+        while going():
+            tell(f"C p{who}x{k} starts")
+            p = subprocess.Popen([sys.executable, str(script), db, c_mode, f"p{who}x{k}", "30"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=WORK)
+            if r.random() < kill_c:
+                time.sleep(0.1 + r.random() * 0.5)
+                p.kill()
+                killed[1] += 1
+                tell(f"C p{who}x{k} killed")
+            for l in p.stdout.read().decode().splitlines():
+                l = l.strip()
+                if l.startswith(f"p{who}x"):
                     with lock:
-                        if l.startswith("error"):
-                            said["C: " + l] = said.get("C: " + l, 0) + 1
-                        else:
-                            done.add(l.strip())
-                p.wait()
+                        done.add(l)
+                else:
+                    tell("C " + l)
+                    with lock:
+                        said["C: " + l] = said.get("C: " + l, 0) + 1
+            p.wait()
+            tell(f"C p{who}x{k} ended")
+            k += 1
 
-        def reader():
-            while time.time() < end:
-                code, out = sql(db, "pragma busy_timeout=5000; select sum(n) from a;")
-                with lock:
-                    if out != "800":
-                        wrong.append(out[:200])
-                time.sleep(0.02)
+    def reader():
+        while going():
+            code, out = sql(db, "pragma busy_timeout=5000; select sum(n) from a;")
+            if out.replace("\r", "") != "5000\n800":
+                wrong.append(out[:200])
+                tell("reader " + out[:200])
+            time.sleep(0.05)
 
-        ts = [threading.Thread(target=vow, args=(i,)) for i in range(3)] + [threading.Thread(target=python, args=(i,)) for i in range(2)] + [threading.Thread(target=reader)]
-        [t.start() for t in ts]
-        [t.join() for t in ts]
-        first = sql(db, "pragma busy_timeout=5000; pragma integrity_check; select sum(n) from a;")
+    ts = [threading.Thread(target=vow, args=(i,)) for i in range(vows)] + [threading.Thread(target=python, args=(i,)) for i in range(cs)]
+    if vows:
+        ts.append(threading.Thread(target=reader))
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    first = sql(db, "pragma busy_timeout=5000; pragma integrity_check; select sum(n) from a;")
+    try:
         c = sqlite3.connect(db, timeout=5)
         have = {k for k, in c.execute("select k from log")}
-        print(mode, c_mode, "| committed", len(done), "lost", sorted(done - have)[:5], len(done - have), "| killed", killed, "| vow:", first, "| C:", c.execute("pragma integrity_check").fetchone(),
-              c.execute("select sum(n) from a").fetchone(), "| readers", wrong[:5], len(wrong), "| said", said)
+        end = c.execute("pragma integrity_check").fetchall()[:3], c.execute("select sum(n) from a").fetchone(), "lost", len(done - have)
         c.close()
+    except Exception as e:
+        end = repr(e)
+    good = first[1].endswith("ok\n800") and end == ([("ok",)], (800,), "lost", 0)
+    print(("fine" if good else "DAMAGE"), name, "| committed", len(done), "| killed vow, C", killed, "| vow:", first, "| C:", end, "| readers", wrong[:2], len(wrong), "| said", {k[:90]: v for k, v in list(said.items())[:5]}, flush=True)
+    if not good:
+        for e in events[-16:]:
+            print("   ", *e)
+
+
+def journal():
+    mix("both_delete", "delete", "delete", 3, 2, 0.4, 0.5)
+    mix("both_persist", "delete", "persist", 3, 2, 0.4, 0.5)
+    mix("both_persist_no_kill", "delete", "persist", 3, 2, 0, 0)
+
+
+def wal():
+    mix("wal_C_alone", "wal", "wal", 0, 4, 0, 0.6)
+    mix("wal_vow_alone", "wal", "wal", 5, 0, 0.4, 0)
+    mix("wal_no_kill", "wal", "wal", 3, 2, 0, 0)
+    mix("wal_kill_vow", "wal", "wal", 3, 2, 0.4, 0)
+    for k in range(3):
+        mix(f"wal_kill_C{k}", "wal", "wal", 3, 2, 0, 0.6)
+
+
+def pty_control():
+    """The same as `run terminals`, with the functions of Windows alone: does each console leave a handle?"""
+    import ctypes.wintypes as w
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.GetCurrentProcess.restype = ctypes.c_void_p
+    k.CreatePseudoConsole.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
+    k.ClosePseudoConsole.argtypes = [ctypes.c_void_p]
+    k.CloseHandle.argtypes = [ctypes.c_void_p]
+    k.ReadFile.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
+    k.GetProcessHandleCount.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+
+    def count():
+        n = ctypes.c_uint32()
+        k.GetProcessHandleCount(k.GetCurrentProcess(), ctypes.byref(n))
+        return n.value
+
+    seen = []
+    for i in range(41):
+        a, b, c, d, con = (ctypes.c_void_p() for _ in range(5))
+        k.CreatePipe(ctypes.byref(a), ctypes.byref(b), None, 0)
+        k.CreatePipe(ctypes.byref(c), ctypes.byref(d), None, 0)
+        k.CreatePseudoConsole(80 | 25 << 16, a, d, 0, ctypes.byref(con))
+        k.CloseHandle(a)
+        k.CloseHandle(d)
+        t = threading.Thread(target=k.ClosePseudoConsole, args=(con,))
+        t.start()
+        buf, n = ctypes.create_string_buffer(4096), ctypes.c_uint32()
+        while k.ReadFile(c, buf, 4096, ctypes.byref(n), None) and n.value:
+            pass
+        t.join()
+        k.CloseHandle(b)
+        k.CloseHandle(c)
+        if i in (0, 20, 40):
+            seen.append(count())
+    print("handles of Python after 1, 21 and 41 consoles without a program:", seen)
 
 
 def key():
@@ -442,6 +524,19 @@ Add-Type -Namespace W -Name B -MemberDefinition '[DllImport("advapi32.dll",CharS
         (root / "home").mkdir()
         clean()
         print("the key on", fs, vow(root / "home"))
+
+
+def group():
+    w = Path(sys.executable).with_name("pythonw.exe")
+    deaf = "import ctypes,time; ctypes.windll.kernel32.FreeConsole(); time.sleep(20)"
+    gone = f"import subprocess,sys; subprocess.Popen([{RUN!r}, 'sleep'])"
+    for what, more in [("a program that waits", ["300", "15", RUN, "sleep"]), ("one that has ended", ["1500", "15", RUN, "echo"]), ("ended, and one that it started goes on", ["1500", "15", sys.executable, "-c", gone]),
+                       ("one without a console", ["1500", "15", str(w), "-c", "import time; time.sleep(20)"]), ("one that left the console", ["1500", "15", sys.executable, "-c", deaf]), ("at once", ["0", "15", RUN, "sleep"]),
+                       ("9 for one without a console", ["500", "9", str(w), "-c", "import time; time.sleep(20)"])]:
+        f = WORK / "heard.txt"
+        f.unlink(missing_ok=True)
+        subprocess.run([sys.executable, str(HERE / "console.py"), str(f), RUN, "group", "x", *more], creationflags=0x10, timeout=60)
+        print("group:", what, "->", f.read_text() if f.exists() else "nothing: the console was ended")
 
 
 if __name__ == "__main__":

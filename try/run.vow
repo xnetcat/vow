@@ -259,6 +259,34 @@ proc variables() {
   Str.drop(path)
 }
 
+// Starts a group, waits `n` milliseconds, sends it the signal `signal`, and says what became of it.
+proc group(ref v: vec.Vec(Str), n: i64) {
+  if 5 <= vec.len(v) {
+    let signal = option.or(text.parse_i64(v[3]), 0);
+    let c = for i in 5..vec.len(v) with c: process.Command = process.command(Str.clone(v[4])) {
+      process.arg(c, Str.clone(v[i]))
+    };
+    match process.start(process.group(c)) {
+      error(code) => print_line($"error {code}"),
+      ok(c) => {
+        time.sleep(n * 1000000);
+        print_line($"signal {signal}: {code(process.signal_group(c, signal))}");
+        io.flush();
+        time.sleep(1500000000);
+        match process.try_wait(c) {
+          ended(end) => print_line($"it ended: {end}"),
+          running(c) => {
+            print_line("it still runs");
+            process.signal_group(c, process.kill());
+            process.wait(c);
+          },
+        }
+        print_line("this program lives")
+      },
+    }
+  }
+}
+
 proc main() -> i64 {
   let ok(l) = env.args() else { error(code) => code };
   let v = text.to_vec(l);
@@ -287,6 +315,7 @@ proc main() -> i64 {
       pause()
     },
     "threads" => threads(exe, n),
+    "group" => group(v, n),
     "without" => without(exe, v),
     "variables" => variables(),
     "sleep" => {

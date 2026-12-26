@@ -47,7 +47,8 @@ proc main() -> i64 {
         if i < Str.len(input) {
           let end = sqlite.statement_end(input, i);
           let q = text.slice(input, i, end);
-          match sql.run(c, q, sql.none()) {
+          // Unlike the original it stops at the first error.
+          let fine = match sql.run(c, q, sql.none()) {
             ok(r) => {
               let w = vec.len(r.names);
               for row in 0..r.count {
@@ -60,16 +61,18 @@ proc main() -> i64 {
                 std.print_line(Str.clone(line));
                 Str.drop(line)
               }
-              sql.Rows.free(r)
+              sql.Rows.free(r);
+              true
             },
             error(e) => {
               let s = sql.message(e);
               std.print_line($"Error: {s}");
-              Str.drop(s)
+              Str.drop(s);
+              false
             },
-          }
+          };
           Str.drop(q);
-          if end <= i { break(Unit.unit) } else { continue(end) }
+          if end <= i || !fine { break(Unit.unit) } else { continue(end) }
         } else {
           break(Unit.unit)
         }
