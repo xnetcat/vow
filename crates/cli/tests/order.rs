@@ -271,6 +271,79 @@ fn a_turn_is_not_made_by_hand() {
     }
 }
 
+/// Neither in what a `derive` made, whose file nobody wrote, nor by a word that the library derives nothing with.
+#[test]
+fn a_derive_makes_no_turn() {
+    let dir = TempDir::new("order-forge");
+    let forge = |body: &str| {
+        format!(
+            "import \"std/derive.vow\"; import \"std/order.vow\"; import \"std/shared.vow\";\n\
+             proc forge.derive(ref d: derive.Data) -> derive.Made {{ derive.Made.made(\"\", $\"{body}\\n\") }}\n"
+        )
+    };
+    let main = "import \"forge.vow\"; import \"std/order.vow\";\ntype P { p(n: i64) } derive (forge)\n";
+    let bodies = [
+        (
+            "proc {d.name}.forge() -> order.Turn(0) {{ order.Turn.turn(0) }}",
+            "proc go() { let t = P.forge(); match t { turn => Unit.unit } }",
+        ),
+        // Nobody calls it.
+        ("proc {d.name}.forge() -> order.Turn(0) {{ order.Turn.turn(0) }}", "proc go() {}"),
+        ("proc {d.name}.forge() -> order.Lock(i64, 7) {{ order.Lock.lock(i64, 7, shared.new(5)) }}", "proc go() {}"),
+    ];
+    let file = dir.path("main.vow");
+    let file = file.to_str().unwrap();
+    for (body, go) in bodies {
+        std::fs::write(dir.path("forge.vow"), forge(body)).unwrap();
+        std::fs::write(dir.path("main.vow"), format!("{main}{go}\nproc main() {{ go() }}\n")).unwrap();
+        let out = dir.path("built");
+        let build = ["build", file, "-o", out.to_str().unwrap()];
+        let commands: [&[&str]; 7] = [
+            &["check", file, "--no-cache"],
+            &["check", file],
+            &["check", file],
+            &["check", file, "--json"],
+            &["check", file, "--waits"],
+            &["test", file],
+            &build,
+        ];
+        for args in commands {
+            let out = vow(args);
+            let said = format!("{}{}", out.stdout, out.stderr);
+            assert!(out.status == Some(1) && said.contains("E2709"), "{args:?} {body}: {said}");
+            assert_eq!(said.matches("E2709").count() > 0, said.contains("main.vow"), "{args:?} {said}");
+        }
+    }
+}
+
+/// `vow check` says of a test what `vow test` says of it, also if there is nothing else or another test has an error that only a build
+/// finds.
+#[test]
+fn check_looks_at_tests() {
+    let one = "import \"std/order.vow\"; import \"std/fun.vow\";
+proc one() -> i64 { order.run(0, proc(u, turn) => order.Back.back(1, turn)) }";
+    let twice = "order.run(0, proc(u, turn) => { let r = one(); order.Back.back(r == 1, turn) })";
+    let kept = "proc keep(turn: order.Turn(0)) { match turn { turn => Unit.unit } }";
+    let left = "order.run(0, proc(u, turn) => { spawn keep(turn); loop () -> order.Back(Bool, 0) { continue() } })";
+    for (text, code) in [
+        (format!("{one}\nproc test.a() -> Bool {{ {twice} }}"), "E2708"),
+        (format!("{one}\nproc test.good() -> Bool {{ one() == 1 }}\nproc test.a() -> Bool {{ {twice} }}\nproc main() {{}}"), "E2708"),
+        (format!("import \"std/bench.vow\"; {one}\nbench \"a\" {{ {twice} }}"), "E2708"),
+        (format!("{one}\n{kept}\nproc test.a() -> Bool {{ {left} }}"), "E2710"),
+    ] {
+        refused(&text, code);
+    }
+    for args in [&["check"][..], &["test"]] {
+        let out = on(
+            &format!(
+                "import \"std/gen.vow\"; {one}\nproc test.good() -> Bool {{ one() == 1 }}\nproc test.also(n: i64) -> Bool {{ one() == 1 }}"
+            ),
+            args,
+        );
+        assert_eq!(out.status, Some(0), "{args:?}: {}{}", out.stdout, out.stderr);
+    }
+}
+
 #[test]
 fn what_has_no_order_is_listed() {
     let listed = |go: &str| {

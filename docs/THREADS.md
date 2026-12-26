@@ -479,10 +479,11 @@ proc both(ref a: order.Lock(i64, 1), ref b: order.Lock(i64, 2)) -> i64 {
    group of `task.start`, and through C: a call of a function of C counts as one of every proc that the program gives to C.
    A thread that nobody waits for (`spawn`) begins with none and may have its own.
 3. **The turn is linear.** `order.use` consumes it and gives it back at its end, so `f` cannot use the one from outside (`E2509`), only the one that it gets.
-4. **Nothing by hand.** `order.Turn.turn`, `order.Lock.lock`, `order.Row.row` and `order.inside` are for the library alone (`E2709`).
+4. **Nothing by hand.** `order.Turn.turn`, `order.Lock.lock`, `order.Row.row` and `order.inside` are for `std/order.vow` alone (`E2709`), and for no other file and no
+   declaration that a `derive` makes.
 
-`E2708` and `E2710` are found where a thread begins: at `main`, a test, an `export` and the window of a page. A proc that none of these calls is not looked at.
-Every command that checks says them, and so do the editor and the compiler in a page.
+`E2708` and `E2710` are found where a thread begins: at `main`, a test, a `bench`, an `export` and the window of a page. A proc that none of these calls is not looked at.
+Every command that checks says them, and so do the editor and the compiler in a page. Of a test with parameters only `vow test` says them, which makes its arguments.
 
 **Why no threads wait in a circle.** By 1, a thread has only turns that began in an `order.run` on it, or on a thread that waits for it at a `par let` or a group. By 2, all that
 these have at one time comes from one `order.run`, and by 4 from nowhere else. So the turns of a thread are what is left of one turn, and by 3 one that has a lock of level `l` has only turns for the levels above `l`.

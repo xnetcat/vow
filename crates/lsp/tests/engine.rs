@@ -215,6 +215,20 @@ proc two() -> i64 { order.run(0, proc(u, turn) => { let r = one(); order.Back.ba
     }
     // Nobody calls it, so it does nothing wrong.
     assert_eq!(compare(&mut session, &path, twice), [""; 0]);
+    // A test begins somewhere, too.
+    let test = format!("{twice}proc test.a() -> Bool {{ two() == 1 }}\n");
+    assert_eq!(compare(&mut session, &path, &test), ["E2708"]);
+    // What a `derive` made is nobody's file. The second time the engine knows the declaration.
+    let forge = "import \"std/derive.vow\"; import \"std/order.vow\";
+proc forge.derive(ref d: derive.Data) -> derive.Made {
+  derive.Made.made(\"\", $\"proc {d.name}.forge() -> order.Turn(0) {{ order.Turn.turn(0) }}\\n\")
+}
+";
+    std::fs::write(path.with_file_name("forge.vow"), forge).expect("write");
+    let main = "import \"forge.vow\"; import \"std/order.vow\";\ntype P { p(n: i64) } derive (forge)\n";
+    for more in ["", "proc main() { let t = P.forge(); match t { turn => Unit.unit } }\n"] {
+        assert_eq!(compare(&mut session, &path, &format!("{main}{more}")), ["E2709"], "{more}");
+    }
     for code in ["E2708", "E2709", "E2710", "E3002", "E3014", "E3015"] {
         assert!(codes.contains(code), "{code}: {codes:?}");
     }

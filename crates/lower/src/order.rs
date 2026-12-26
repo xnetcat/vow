@@ -17,7 +17,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use vow_backend::stack::Called;
-use vow_core::{Decl, Diag, Name, Span};
+use vow_core::builtins::BOOL;
+use vow_core::{Decl, Diag, FnDecl, FnKind, Name, Span, Term};
 use vow_ir::{Expr, FuncId, Program, Ty, TypeId};
 use vow_kernel::Env;
 
@@ -104,10 +105,12 @@ pub(crate) fn used(env: &Env, own: &dyn Fn(u32) -> bool) -> bool {
     [RUN, INSIDE].iter().all(|n| matches!(env.decl(n), Some(Decl::Fn(f)) if !own(f.span.file)))
 }
 
-/// The errors for turns and locks that the user's declarations make themselves.
-pub(crate) fn by_hand(env: &Env, own: &dyn Fn(u32) -> bool) -> Vec<Diag> {
+/// The errors for turns and locks that are made anywhere but in the file with `order.run`. Whose the other files are does not matter, nor
+/// whether somebody wrote the declaration or a `derive` made it.
+pub(crate) fn by_hand(env: &Env) -> Vec<Diag> {
+    let home = env.decl(RUN).map(|d| d.span().file);
     let mut out = Vec::new();
-    for f in env.decls().iter().flat_map(|d| d.fns()).filter(|f| own(f.span.file)) {
+    for f in env.decls().iter().flat_map(|d| d.fns()).filter(|f| Some(f.span.file) != home) {
         mentions(f, &mut |m, span| {
             if let Mention::Global(name, _) = m {
                 if ITS_OWN.contains(&&**name) {
@@ -119,7 +122,17 @@ pub(crate) fn by_hand(env: &Env, own: &dyn Fn(u32) -> bool) -> Vec<Diag> {
         });
     }
     out.sort_by_key(|d| (d.span.file, d.span.start));
+    // All that a `derive` made is at its word.
+    out.dedup();
     out
+}
+
+/// The tests and measurements in the files of the user that run without arguments.
+pub(crate) fn tests<'a>(env: &'a Env, own: &dyn Fn(u32) -> bool) -> Vec<&'a str> {
+    let named = |f: &FnDecl| f.name.starts_with("test.") || f.name.starts_with("bench \"");
+    let runs = |f: &&FnDecl| f.kind == FnKind::Proc && f.params.is_empty() && named(f) && own(f.span.file);
+    let gives_bool = |f: &&FnDecl| matches!(&*env.normalize(&f.ret), Term::Global { name, .. } if &**name == BOOL);
+    env.decls().into_iter().flat_map(|d| d.fns()).filter(runs).filter(gives_bool).map(|f| &*f.name).collect()
 }
 
 /// The type of a turn. The library's `order.Back` and `order.Did` have one in them.

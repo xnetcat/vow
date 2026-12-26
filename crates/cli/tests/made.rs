@@ -149,6 +149,14 @@ fn a_derive_that_does_something_else_is_refused() {
             &["E2002", "in line 3 of what `derive (w)` made for `T`: true"],
         ),
         ("leak", "", "fn", made("fn T.n(s: Str) -> i64 { 1 }"), &["E2503", "in line 1"]),
+        // A place in a note is one in the text that was made, too.
+        (
+            "leak in an arm",
+            "",
+            "fn",
+            made("fn T.n(x: T, s: Str) -> i64 {\\n  match x {\\n    a(n) => n,\\n    b => { Str.drop(s); 0 }\\n  }\\n}"),
+            &["E2504", "in line 4 of what", "arm `a` (line 3, column 5 of what was made)"],
+        ),
         (
             "captured",
             "fn size(n: i64) -> i64 { n * 2 }",

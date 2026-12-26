@@ -310,6 +310,8 @@ pub const FIRST_USER_FILE: u32 = STD_FILES.len() as u32;
 pub trait DeclChecker {
     /// Checks one declaration; same contract as [`Env::check_decl`].
     fn check_decl(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>>;
+    /// Same as [`Env::place`].
+    fn place(&mut self, checked: &Decl, at: Span);
     /// The environment of everything checked so far.
     fn env(&self) -> &Env;
     /// How many declarations were taken from a cache instead of being checked.
@@ -341,6 +343,10 @@ impl DeclChecker for Env {
         Env::check_decl(self, decl)
     }
 
+    fn place(&mut self, checked: &Decl, at: Span) {
+        Env::place(self, checked, at);
+    }
+
     fn env(&self) -> &Env {
         self
     }
@@ -357,6 +363,10 @@ impl DeclChecker for Env {
 impl DeclChecker for vow_cache::CachedEnv {
     fn check_decl(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
         vow_cache::CachedEnv::check_decl(self, decl)
+    }
+
+    fn place(&mut self, checked: &Decl, at: Span) {
+        vow_cache::CachedEnv::place(self, checked, at);
     }
 
     fn env(&self) -> &Env {
@@ -712,7 +722,7 @@ impl Checking {
             return None;
         }
         // The only call to the checker.
-        let checked = vow_syntax::check_made(decl, from, |d| checker.check_decl(d));
+        let checked = vow_syntax::check_made(decl, from, checker, |c, d| c.check_decl(d), |c, d, at| c.place(d, at));
         let elaborated = match checked {
             Ok(d) => Some(d),
             Err(ds) => {

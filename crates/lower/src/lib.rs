@@ -325,26 +325,40 @@ fn count_native(env: &Env, start: Start) -> Result<(Program, Nesting), Vec<Diag>
 /// The rules about a whole program whose declarations are right: [`check_interface`], and those of `std/order.vow` if the program has
 /// it. Whatever checks programs calls this and none of its parts, so that `vow check`, the editor and the compiler in a page say the same.
 ///
-/// `own` says of the number of a file whether it is the user's. The program starts at `main` and at its exports, or at `test` as
-/// [`lower_test`] does. What else [`lower`] refuses is not found here.
-pub fn check_whole(env: &Env, own: &dyn Fn(u32) -> bool, test: Option<&str>) -> Vec<Diag> {
+/// `own` says of the number of a file whether it is the user's. The program starts at `main` and at its exports, or at `window` as
+/// [`lower_test`] does, and at the tests and measurements in the user's files. Those with parameters are left out: what makes their
+/// arguments is only there for `vow test`. What else [`lower`] refuses is not found here.
+pub fn check_whole(env: &Env, own: &dyn Fn(u32) -> bool, window: Option<&str>) -> Vec<Diag> {
     let mut diags = check_interface(env);
     if !order::used(env, own) {
         return diags;
     }
-    let by_hand = on_big_stack(|| order::by_hand(env, own));
+    let by_hand = on_big_stack(|| order::by_hand(env));
     if !by_hand.is_empty() {
         diags.extend(by_hand);
         return diags;
     }
-    let turns = |view: View| {
-        let found = on_big_stack(|| lower_here(env, view, start_of(&test)));
-        found.err().unwrap_or_default().into_iter().find(|d| [E_TURN_IN_TURN, E_TURN_LEAVES].contains(&d.code))
+    // Another error may stand in the way, which is not said here.
+    let turns = |exports: bool, start: Start| {
+        let found = on_big_stack(|| lower_here(env, View { exports, own: Some(own), ..UNFILLED }, start));
+        found.map(|_| ()).map_err(|ds| ds.into_iter().find(|d| [E_TURN_IN_TURN, E_TURN_LEAVES].contains(&d.code)))
     };
-    // First without the exports: another error in one of them must not hide what `main` does.
-    let alone = (test.is_some() || env.decl("main").is_some()).then(|| turns(View { own: Some(own), ..UNFILLED })).flatten();
-    let exports = || env.linked().iter().flat_map(|d| d.fns()).any(|f| f.export);
-    diags.extend(alone.or_else(|| exports().then(|| turns(View { exports: true, own: Some(own), ..UNFILLED })).flatten()));
+    let tests = order::tests(env, own);
+    let of_tests = |names: &[&str]| turns(false, Start::Test(TestEntry { names, pass: 0, fail: 1 }));
+    // One after the other, so that another error in one of them does not hide what the next one does.
+    let begins = window.is_some() || env.decl("main").is_some();
+    let found = begins
+        .then(|| turns(false, start_of(&window)).err().flatten())
+        .flatten()
+        .or_else(|| {
+            let exports = env.linked().iter().flat_map(|d| d.fns()).any(|f| f.export);
+            exports.then(|| turns(true, start_of(&window)).err().flatten()).flatten()
+        })
+        .or_else(|| match of_tests(&tests) {
+            Err(None) => tests.iter().find_map(|t| of_tests(&[t]).err().flatten()),
+            one => one.err().flatten(),
+        });
+    diags.extend(found);
     diags
 }
 

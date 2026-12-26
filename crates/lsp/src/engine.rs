@@ -1066,7 +1066,7 @@ impl Engine {
         let asked = decl.names().any(|n| self.panic_on.as_deref() == Some(&**n));
         let result = catch_unwind(AssertUnwindSafe(|| {
             assert!(!asked, "a test asked for a panic");
-            vow_syntax::check_made(&decl, from, |d| checker.check_decl(d))
+            vow_syntax::check_made(&decl, from, checker, CachedEnv::check_decl, CachedEnv::place)
         }));
         let Ok(result) = result else {
             let message = format!("internal error: checking `{}` failed", decl.name());

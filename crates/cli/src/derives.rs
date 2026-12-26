@@ -228,7 +228,7 @@ impl Runner {
             let (decls, derived) = parse_file_expanding(&mut globals, number, text, options).map_err(told)?;
             for d in decls {
                 let from = derived.iter().find(|m| m.span == d.span());
-                check_made(&d, from, |d| checker.check_decl(d)).map_err(told)?;
+                check_made(&d, from, &mut checker, CachedEnv::check_decl, CachedEnv::place).map_err(told)?;
             }
             Ok::<_, Vec<String>>(())
         };
