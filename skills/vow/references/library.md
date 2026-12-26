@@ -36,7 +36,7 @@ fn text.lower_byte(b: i64) -> i64
 fn vec.new(ghost T: Own) -> vec.Vec(T)
 fn vec.len(ghost T: Own, ref v: vec.Vec(T)) -> i64
 fn vec.push(ghost T: Own, v: vec.Vec(T), x: T) -> vec.Vec(T)
-fn vec.at(ghost T: Own, ref v: vec.Vec(T), i: i64) -> T where 0 <= i, i < vec.len(v)  // write `v[i]`
+fn vec.at(ghost T: Own, ref v: vec.Vec(T), i: i64) -> ref T where 0 <= i, i < vec.len(v)  // write `v[i]`
 fn vec.set(ghost T: Type, v: vec.Vec(T), i: i64, x: T) -> vec.Vec(T) where 0 <= i, i < vec.len(v)
 fn vec.pop(ghost T: Own, v: vec.Vec(T)) -> vec.Taken(T) where 0 < vec.len(v)
 type vec.Taken(T: Own) : Own { taken(rest: vec.Vec(T), value: T) }

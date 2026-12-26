@@ -17,7 +17,7 @@
 //!   is a proc, and a `decreases` measure is on a `fn` whose lemma name is free;
 //! - a recursive `fn` has a structurally decreasing parameter, recomputed with the
 //!   kernel's own structural check (needed anyway, because unfolding depends on it);
-//! - every member of a group is a proc without a measure.
+//! - every member of a group is a proc without a measure, or every one is a `fn` with one.
 //!   A `fn` with a `decreases` measure is not re-checked (the solver's verdict is
 //!   believed); it never unfolds and its `f.unfold` lemma is declared again.
 //!
@@ -28,13 +28,13 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use vow_core::{Decl, Diag, FnKind, Link, Name, Sort, Span, Term};
+use vow_core::{Decl, Diag, FnDecl, FnKind, Link, Name, Sort, Span, Term};
 
 use crate::codes::*;
-use crate::globals::{former, Global, Kind};
+use crate::globals::{former, Global, Globals, Kind};
 use crate::term_util::{app, collect_globals, global, pis, var, walk};
 use crate::value::Ev;
-use crate::{hash, redeclared, sort_term, stack, structural, unfold_lemma, unfold_name, Env};
+use crate::{group_member, hash, redeclared, sort_term, stack, structural, unfold_lemma, unfold_name, Env};
 
 fn refuse(code: &'static str, span: Span, msg: impl Into<String>) -> Diag {
     Diag::new(code, span, msg)
@@ -85,6 +85,15 @@ fn unelaborated(t: &Term) -> Option<&'static str> {
     found
 }
 
+/// The globals that `decl` brings, registered in an environment that has `globals` and nothing else. `None` if it is refused.
+pub(crate) fn alone(globals: Globals, decl: &Decl) -> Option<Globals> {
+    stack::on_big_stack(|| {
+        let mut env = Env { globals, ..Env::empty() };
+        assume_decl(&mut env, decl).ok()?;
+        Some(env.globals)
+    })
+}
+
 pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
     let span = decl.span();
     let name = decl.name();
@@ -96,7 +105,7 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
     }
     let mut own = BTreeSet::new();
     for n in decl.names() {
-        if env.globals.contains_key(&**n) || !own.insert(n.clone()) {
+        if env.globals.contains_key(n) || !own.insert(n.clone()) {
             return Err(redeclared(n, span));
         }
     }
@@ -135,7 +144,7 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
         if own.contains(g) {
             return Err(refuse(E_UNKNOWN_GLOBAL, span, format!("`{name}` mentions `{g}` before it is declared")));
         }
-        if !env.is_checked(g) {
+        if !env.globals.is_checked(g) {
             return Err(refuse(E_UNKNOWN_GLOBAL, span, format!("`{name}` depends on `{g}`, which is not checked")));
         }
     }
@@ -144,23 +153,20 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
             let ty = eval_type(env, span, &a.ty)?;
             let g = Global { ty, kind: Kind::Axiom, decl: Some(Rc::new(decl.clone())), checked: true };
             env.globals.insert(a.name.clone(), g);
-            env.axioms.push(a.name.clone());
+            env.has_axiom(&a.name);
         }
         Decl::Fn(f) => {
             let arity = f.params.len();
-            let lemma = f.decreases.as_ref().map(|_| unfold_name(&f.name));
-            if f.decreases.is_some() && f.kind != FnKind::Total {
-                return Err(refuse(E_DECREASES, span, "only a fn may have a `decreases` measure"));
-            }
-            if let Some(l) = lemma.as_ref().filter(|l| env.globals.contains_key(&***l)) {
+            let lemma = f.has_unfold().then(|| unfold_name(&f.name));
+            if let Some(l) = lemma.as_ref().filter(|l| env.globals.contains_key(l)) {
                 return Err(redeclared(l, span));
             }
             let ty = eval_type(env, span, &pis(&f.params, false, f.ret.clone()))?;
             let kind = match f.kind {
-                FnKind::Proc => Kind::Proc { arity },
-                FnKind::Total if lemma.is_some() => Kind::Fn { arity, body: None, rec_arg: None },
+                FnKind::Proc => Kind::Proc { arity, group: None },
+                FnKind::Total if lemma.is_some() => Kind::Fn { arity, body: None, rec_arg: None, group: None },
                 FnKind::Total => match structural::find_rec_arg(&f.name, arity, &f.body) {
-                    Ok(rec_arg) => Kind::Fn { arity, body: Some(f.body.clone()), rec_arg },
+                    Ok(rec_arg) => Kind::Fn { arity, body: Some(f.body.clone()), rec_arg, group: None },
                     Err(()) => {
                         let msg = format!("cannot show that `{}` terminates", f.name);
                         return Err(refuse(E_TERMINATION, span, msg));
@@ -184,14 +190,38 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
             }
         }
         Decl::Rec(r) => {
-            if let Some(f) = r.members().find(|f| f.kind != FnKind::Proc || f.decreases.is_some()) {
-                return Err(refuse(E_REC_MEMBER, f.span, format!("`{}` in a `rec` group is no proc", f.name)));
+            let mut lemmas = BTreeSet::new();
+            for f in r.members() {
+                group_member(r, f)?;
+                let lemma = unfold_name(&f.name);
+                if f.has_unfold() && (env.globals.contains_key(&lemma) || own.contains(&lemma) || !lemmas.insert(lemma.clone())) {
+                    return Err(redeclared(&lemma, span));
+                }
             }
             let types = r.members().map(|f| eval_type(env, span, &pis(&f.params, false, f.ret.clone())));
+            let group = Rc::new(crate::ends::Group::new(&r.members().collect::<Vec<_>>()));
             for (f, ty) in r.members().zip(types.collect::<Result<Vec<_>, _>>()?) {
-                let kind = Kind::Proc { arity: f.params.len() };
+                let arity = f.params.len();
+                let group = Some(group.clone());
+                let kind = match f.kind {
+                    FnKind::Proc => Kind::Proc { arity, group },
+                    FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None, group },
+                };
                 let g = Global { ty, kind, decl: Some(Rc::new(Decl::Fn(f.clone()))), checked: true };
                 env.globals.insert(f.name.clone(), g);
+            }
+            let measured: Vec<&FnDecl> = r.members().filter(|f| f.has_unfold()).collect();
+            let types: Result<Vec<_>, _> = measured.iter().map(|f| eval_type(env, span, &unfold_lemma(f))).collect();
+            let types = types.inspect_err(|_| {
+                for f in r.members() {
+                    env.globals.remove(&f.name);
+                }
+            })?;
+            for (f, ty) in measured.into_iter().zip(types) {
+                let lemma = unfold_name(&f.name);
+                let g = Global { ty, kind: Kind::Opaque, decl: Some(Rc::new(Decl::Fn(f.clone()))), checked: true };
+                env.globals.insert(lemma.clone(), g);
+                env.derived.insert(lemma);
             }
         }
         Decl::Extern(e) => {
@@ -201,8 +231,8 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
             let arity = e.params.len();
             let ty = eval_type(env, span, &pis(&e.params, false, e.ret.clone()))?;
             let kind = match e.kind {
-                FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None },
-                FnKind::Proc => Kind::Proc { arity },
+                FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None, group: None },
+                FnKind::Proc => Kind::Proc { arity, group: None },
             };
             let g = Global { ty, kind, decl: Some(Rc::new(decl.clone())), checked: true };
             env.globals.insert(e.name.clone(), g);

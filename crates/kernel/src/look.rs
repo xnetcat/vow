@@ -19,7 +19,7 @@ use vow_core::{Decl, Mult, Span, Term, TermRef};
 use crate::check::{Checker, Ctx, Mode, Pos, R, SHOW_LIMIT, TOO_LARGE};
 use crate::globals::data_decl;
 use crate::passing::Passed;
-use crate::pretty::{mult_prefix, render_in, unique_names};
+use crate::pretty::{mult_prefix, render_in, unique_names, written};
 use crate::proofs::Proof;
 use crate::stack;
 use crate::term_util::{mk, spine, walk};
@@ -101,7 +101,7 @@ pub(crate) struct Watch {
 /// The notes that are only taken if someone asked for them.
 pub(crate) enum Notes {
     /// The place looked at and what was seen there so far.
-    Place { at: Span, seen: RefCell<Option<Seen>> },
+    Place { at: Span, seen: Box<RefCell<Option<Seen>>> },
     /// What was proved so far (`proofs.rs`).
     Proofs(RefCell<Vec<Proof>>),
 }
@@ -279,11 +279,16 @@ impl Checker<'_> {
 
     /// Notes what stands for `slot` at `at`, if somebody asks. An arm can be checked several times;
     /// the first time counts.
-    pub(crate) fn find(&self, at: Span, slot: Slot, text: impl FnOnce(&Self) -> String) {
+    pub(crate) fn find(&self, at: Span, slot: Slot, text: impl FnOnce(&Self) -> (String, bool)) {
         if let Some(finds) = &self.ev.budget.finds {
-            let text = text(self);
-            finds.borrow_mut().push(Found { at, slot, text });
+            let (text, hidden) = text(self);
+            finds.borrow_mut().push(Found { at, slot, text, hidden });
         }
+    }
+
+    /// `v` for [`Checker::find`].
+    pub(crate) fn write(&self, ctx: &Ctx, v: &V) -> (String, bool) {
+        self.readable(ctx, v).map_or_else(|| (TOO_LARGE.to_string(), true), |t| written(&t, &ctx.names))
     }
 
     fn data_name(&self, ty: &V) -> Option<String> {
@@ -339,7 +344,7 @@ impl Env {
     /// declaration is accepted is not told.
     pub fn look(&self, decl: &Decl, at: Span) -> Option<Look> {
         stack::on_big_stack(|| {
-            let watch = Rc::new(Watch::new(Notes::Place { at, seen: RefCell::new(None) }));
+            let watch = Rc::new(Watch::new(Notes::Place { at, seen: Box::default() }));
             let mut env = self.clone();
             env.watch = Some(watch.clone());
             let _ = env.check_decl(decl);
@@ -362,7 +367,7 @@ impl Env {
     /// order in which they are checked. As with [`Env::look`], whether it is accepted is not told.
     pub fn passed(&self, decl: &Decl) -> Vec<Passed> {
         stack::on_big_stack(|| {
-            let watch = Rc::new(Watch::new(Notes::Place { at: Span::NONE, seen: RefCell::new(None) }));
+            let watch = Rc::new(Watch::new(Notes::Place { at: Span::NONE, seen: Box::default() }));
             let mut env = self.clone();
             env.watch = Some(watch.clone());
             let _ = env.check_decl(decl);

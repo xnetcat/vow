@@ -8,6 +8,7 @@ pub mod builtins;
 pub mod decl;
 pub mod diag;
 pub mod foreign;
+pub mod later;
 pub mod passing;
 pub mod place;
 pub mod rewrite;
@@ -16,6 +17,6 @@ pub mod shown;
 pub mod stack;
 pub mod term;
 
-pub use decl::{AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Link, Param, RecDecl, Sort, TypeConstDecl};
+pub use decl::{AxiomDecl, CtorDecl, DataDecl, Decl, Ends, ExternDecl, FnDecl, FnKind, Lends, Link, Param, RecDecl, Sort, TypeConstDecl};
 pub use diag::{Diag, Span};
-pub use term::{canonical_f64, Arith, Arm, Form, LoopVar, Motive, Mult, Name, Overflow, Run, Term, TermRef, CANONICAL_NAN};
+pub use term::{canonical_f64, Arith, Arm, Form, LoopVar, Motive, Mult, Name, Overflow, Rounds, Run, Term, TermRef, CANONICAL_NAN};

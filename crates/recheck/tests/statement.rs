@@ -6,7 +6,7 @@ mod common;
 use common::{read, repo};
 use std::rc::Rc;
 use vow_core::foreign::{CArg, CType, Foreign};
-use vow_core::{DataDecl, Decl, Link, Sort, Span};
+use vow_core::{DataDecl, Decl, FnDecl, Link, Sort, Span, Term};
 use vow_kernel::Env;
 use vow_recheck::statement::{words, Statements};
 use vow_syntax::{parse_file_expanding, Globals, ParseOptions};
@@ -112,6 +112,79 @@ fn the_library_says_what_was_checked() {
     });
 }
 
+/// The members of a group of `fn`s, and what each of them decreases.
+#[test]
+fn the_members_of_a_group() {
+    let b = "fn b(m: i64) -> i64 decreases m { if 0 < m { a(m - 1) } else { 1 } }";
+    let with = |a: &str| format!("rec {{ {a} {b} }}");
+    let body = "{ if 0 < n { b(n - 1) } else { 0 } }";
+    let others: Vec<String> = [
+        format!("fn a(n: i64, k: i64) -> i64 decreases n {body}"),
+        format!("fn a(n: i64) -> Bool decreases n {body}"),
+        format!("export fn a(n: i64) -> i64 decreases n {body}"),
+        format!("proc a(n: i64) -> i64 {body}"),
+        format!("fn c(n: i64) -> i64 decreases n {body}"),
+        format!("fn a(n: i64) -> i64 decreases 2 * n {body}"),
+    ]
+    .iter()
+    .map(|a| with(a))
+    .chain([with("")])
+    .collect();
+    pairs(&[(&with(&format!("fn a(n: i64) -> i64 decreases n {body}")), &others.iter().map(String::as_str).collect::<Vec<_>>())]);
+}
+
+/// Of which parameters the result is a part (LANGUAGE.md 7.5). A caller relies on it.
+#[test]
+fn what_a_result_is_a_part_of() {
+    pairs(&[
+        (
+            "fn f(ref a: Str, ref b: Str) -> ref(a) Str { a }",
+            &[
+                "fn f(ref a: Str, ref b: Str) -> Str { a }",
+                "fn f(ref a: Str, ref b: Str) -> ref Str { a }",
+                "fn f(ref a: Str, ref b: Str) -> ref(b) Str { a }",
+                "fn f(ref a: Str, ref b: Str) -> ref(a, b) Str { a }",
+                "fn f(ref b: Str, ref a: Str) -> ref(a) Str { a }",
+            ],
+        ),
+        ("fn f(ref a: Str, n: i64, ref b: Str) -> ref(a, b) Str { a }", &["fn f(ref a: Str, n: i64, ref b: Str) -> ref(b) Str { a }"]),
+        ("proc f(ref a: Str, ref b: Str) -> ref Str { b }", &["proc f(ref a: Str, ref b: Str) -> ref(b) Str { b }"]),
+        ("fn f(ref a: Str) -> Str { Str.clone(a) }", &["fn f(ref a: Str) -> ref Str { Str.clone(a) }"]),
+        (
+            "proc f(ref a: Str, ref b: Str, n: i64) -> ref(a) Str ends by n { a }",
+            &[
+                "proc f(ref a: Str, ref b: Str, n: i64) -> ref(b) Str ends by n { a }",
+                "proc f(ref a: Str, ref b: Str, n: i64) -> ref(a) Str ends by n + 1 { a }",
+                "proc f(ref a: Str, ref b: Str, n: i64) -> ref(a) Str ends { a }",
+                "proc f(ref a: Str, ref b: Str, n: i64) -> Str ends by n { a }",
+                "proc f(ref a: Str, ref b: Str, n: i64) ends by n { a }",
+            ],
+        ),
+    ]);
+}
+
+/// A proc without a result gives `Unit` and `main` a status, and neither lends anything: what was checked has to say both.
+#[test]
+fn no_result_is_not_lent() {
+    vow_kernel::with_big_stack(|| {
+        let base = base();
+        for (name, other) in [("main", "Unit"), ("g", "i64")] {
+            let mut c = base.clone();
+            c.add(&format!("proc {name}(ref a: Str) {{ }}"), false);
+            assert_eq!(c.against(&c.texts), Vec::<String>::new());
+            let mut s = Statements::default();
+            (0..).zip(&c.texts).for_each(|(file, text)| s.read(file, text));
+            let declared = |n: &str| c.env.decl(n);
+            let Some(Decl::Fn(f)) = c.env.decl(name) else { panic!("`{name}` is a proc") };
+            let found = |f: FnDecl| s.compare(&Decl::Fn(f), &declared).err().unwrap_or_default().iter().map(|d| d.code).collect::<Vec<_>>();
+            assert_eq!(found(f.clone()), [""; 0], "{name}");
+            assert_eq!(found(FnDecl { lends: Some(vec![0]), ..f.clone() }), ["E4109"], "{name}");
+            let ret = Rc::new(Term::Global { name: other.into(), span: Span::NONE });
+            assert_eq!(found(FnDecl { ret, ..f.clone() }), ["E4109"], "{name}");
+        }
+    });
+}
+
 #[test]
 fn parameters_conditions_and_results() {
     pairs(&[
@@ -149,6 +222,26 @@ fn parameters_conditions_and_results() {
             &[
                 "fn down(n: i64) -> i64 { if n <= 0 { 0 } else { down(n - 1) } }",
                 "fn down(n: i64) -> i64 decreases n + 1 { if n <= 0 { 0 } else { down(n - 1) } }",
+            ],
+        ),
+        (
+            "proc f(n: i64) -> i64 ends { n }",
+            &["proc f(n: i64) -> i64 forever { n }", "proc f(n: i64) -> i64 ends by n { n }", "fn f(n: i64) -> i64 { n }"],
+        ),
+        (
+            "proc f(n: i64) -> i64 ends by n { if n <= 0 { 0 } else { f(n - 1) } }",
+            &[
+                "proc f(n: i64) -> i64 { if n <= 0 { 0 } else { f(n - 1) } }",
+                "proc f(n: i64) -> i64 ends { if n <= 0 { 0 } else { f(n - 1) } }",
+                "proc f(n: i64) -> i64 ends by n + 1 { if n <= 0 { 0 } else { f(n - 1) } }",
+                "proc f(n: i64) -> i64 forever { if n <= 0 { 0 } else { f(n - 1) } }",
+            ],
+        ),
+        (
+            "proc f() forever { loop () -> Unit forever { continue() } }",
+            &[
+                "proc f() ends { loop () -> Unit forever { continue() } }",
+                "proc f() -> i64 forever { loop () -> Unit forever { continue() } }",
             ],
         ),
     ]);
@@ -405,6 +498,66 @@ fn a_field_or_a_function_of_another_file() {
     });
 }
 
+/// 3.5: a path with the name of a declaration means that only behind it, and before it the field.
+#[test]
+fn a_field_with_the_name_of_what_is_declared_later() {
+    let a = "type A { a(n: i64, m: i64) }\n";
+    let of = |t: &str| format!("{a}{t}");
+    // Each with others that say another thing, by another field or by another order.
+    let cases = [
+        // A constructor of the type itself.
+        (
+            "type T { n(T: A, ghost h: 0 <= T.n) }",
+            vec!["type T { n(T: A, ghost h: 0 <= T.m) }", "fn T.m(k: i64) -> i64 { k }\ntype T { n(T: A, ghost h: 0 <= T.m) }"],
+        ),
+        (
+            "type T { m(k: i64), n(T: A) where 0 <= T.n && T.m <= 3 }",
+            vec!["type T { m(k: i64), n(T: A) where 0 <= T.m && T.m <= 3 }", "type T { m(k: i64), n(T: A) where 0 <= T.n && T.n <= 3 }"],
+        ),
+        ("type T(T: A) { n(ghost h: 0 <= T.n) }", vec!["type T(T: A) { n(ghost h: 0 <= T.m) }"]),
+        // The law itself.
+        ("axiom a.n : (a: A) -> 0 <= a.n;", vec!["axiom a.n : (a: A) -> 0 <= a.m;"]),
+        // The function itself, in its parameters, its result and its measure.
+        (
+            "fn g.n(g: A, ghost h: 0 <= g.n) -> Eq(Bool, 0 <= g.n, true) decreases g.n { auto }",
+            vec![
+                "fn g.n(g: A, ghost h: 0 <= g.m) -> Eq(Bool, 0 <= g.n, true) decreases g.n { auto }",
+                "fn g.n(g: A, ghost h: 0 <= g.n) -> Eq(Bool, 0 <= g.m, true) decreases g.n { auto }",
+                "fn g.n(g: A, ghost h: 0 <= g.n) -> Eq(Bool, 0 <= g.n, true) decreases g.m { auto }",
+            ],
+        ),
+        // Later in the file: a function, a constructor, and the law that a measure makes.
+        (
+            "fn f(g: A, ghost h: 0 <= g.n) -> i64 { 0 }\nfn g.n(k: i64) -> i64 { k }",
+            vec![
+                "fn g.n(k: i64) -> i64 { k }\nfn f(g: A, ghost h: 0 <= g.n) -> i64 { 0 }",
+                "fn f(g: A, ghost h: 0 <= g.m) -> i64 { 0 }\nfn g.n(k: i64) -> i64 { k }",
+            ],
+        ),
+        (
+            "type U { u(T: A, ghost h: 0 <= T.n) }\ntype T { n(k: i64) }",
+            vec!["type T { n(k: i64) }\ntype U { u(T: A, ghost h: 0 <= T.n) }"],
+        ),
+        (
+            "type R { r(unfold: i64) }\ntype B { b(n: R) }\nfn f(g: B, ghost h: 0 <= g.n.unfold) -> i64 { 0 }\nfn g.n(k: i64) -> i64 decreases k { if k <= 0 { 0 } else { g.n(k - 1) } }",
+            vec!["type R { r(unfold: i64) }\ntype B { b(n: R) }\nfn g.n(k: i64) -> i64 decreases k { if k <= 0 { 0 } else { g.n(k - 1) } }\nfn f(g: B, ghost h: 0 <= g.n.unfold) -> i64 { 0 }"],
+        ),
+        // A function that is there comes first (3.5), and so does the type itself.
+        (
+            "fn g.n(k: i64) -> i64 { k }\nfn f(g: A, ghost h: g.n(2) <= g.m) -> i64 { 0 }",
+            vec!["fn f(g: A, ghost h: g.n(2) <= g.m) -> i64 { 0 }\nfn g.n(k: i64) -> i64 { k }"],
+        ),
+        (
+            "type t.S { s(t: A), more(t: A, rest: t.S) }",
+            vec!["type t.S { s(t: A), more(t: A, rest: t.n) }"],
+        ),
+    ];
+    let texts: Vec<(String, Vec<String>)> = cases.iter().map(|(t, o)| (of(t), o.iter().map(|o| of(o)).collect())).collect();
+    let others: Vec<Vec<&str>> = texts.iter().map(|(_, o)| o.iter().map(String::as_str).collect()).collect();
+    let all: Vec<(&str, &[&str])> = texts.iter().zip(&others).map(|((t, _), o)| (t.as_str(), o.as_slice())).collect();
+    pairs(&all);
+}
+
 /// 3.7: a name is that of the parameter at its place, and moves nothing.
 #[test]
 fn names_of_arguments() {
@@ -491,6 +644,7 @@ fn every_form_that_a_statement_can_have() {
         "fn f(x: option.Option(i64), ghost h: Eq(option.Option(i64), x, option.Option.none())) -> i64 { 1 }",
         "type B(ghost n: i64) : Own { b(ghost lo: 0 <= n, d: Bytes(n)) } fn f(ghost n: i64, b: B(n)) -> B(n) { b }",
         "rec { proc a(x: i64) -> i64 { if x < 1 { 0 } else { b(x - 1) } } export proc b(y: i64) -> i64 { a(y) } }",
+        "rec { fn a(x: i64) -> i64 decreases x { if x < 1 { 0 } else { b(x - 1) } } export fn b(y: i64) -> i64 decreases y { if 0 < y { a(y - 1) } else { 1 } } }",
         "type C { c(a: i64, b: i64) where a < b, d(n: i64) where ok: 0 < n } derive(eq)",
         "fn f(n: i64, m: i64) -> Eq(i64, (fn(n: i64) => n + m)(n), n + m) { refl(i64, n + m) }",
         "type Big(T: Type(1)) : Type(1) { big(t: T) } fn f(x: Big(Type)) -> Type { match x { big(t) => t } }",
@@ -1258,6 +1412,23 @@ fn bodies_with_every_short_form_are_skipped() {
     assert!(s.written("B").is_some() && s.written("b").is_some());
 }
 
+/// `bench "name" { .. }` is a proc without parameters whose name is in quotes.
+#[test]
+fn measurements() {
+    let each = "proc bench.each(n: i64) { }\n";
+    let with = |rest: &str| format!("{each}{rest}");
+    let text = with("bench \"one: fn two\" { bench.each(1); }\nfn three() -> i64 { 3 }\n");
+    let changed = [
+        with("bench \"one: fn too\" { bench.each(1); }\nfn three() -> i64 { 3 }\n"),
+        with("fn three() -> i64 { 3 }\n"),
+        with("bench \"one: fn two\" { bench.each(1); }\nbench \"one\" { bench.each(1); }\nfn three() -> i64 { 3 }\n"),
+        // What follows one that is not understood is still read.
+        with("proc four(n: ?) { }\nbench \"one: fn two\" { bench.each(1); }\nfn three() -> Bool { 3 }\n"),
+        with("proc four(n: ?) { }\nbench \"one\" { bench.each(1); }\nfn three() -> i64 { 3 }\n"),
+    ];
+    pairs(&[(&text, &changed.each_ref().map(String::as_str))]);
+}
+
 /// Every form of docs/FFI.md.
 const FOREIGN: &str = r#"
 const n: i64 = 4;
@@ -1467,4 +1638,30 @@ fn a_strange_declaration_for_c_is_named() {
         let mut s = Statements::default();
         s.read(0, &FOREIGN[..end]);
     }
+}
+
+/// Only the result of a `main` without one is not as in the file: the status 0.
+#[test]
+fn a_main_without_a_result() {
+    pairs(&[
+        ("proc main() ends { }", &["proc main() forever { }", "proc main() ends by 1 { }", "proc main() -> Bool ends { true }"]),
+        ("proc main() ends by 1 { }", &["proc main() ends by 2 { }", "proc main() ends { }", "proc main() { }"]),
+        (
+            "proc main(n: i64) { }",
+            &["proc main(n: Bool) { }", "proc main(k: i64) { }", "proc main() { }", "proc main(n: i64) where 0 <= n { }"],
+        ),
+    ]);
+}
+
+/// A comma may stand after the last condition.
+#[test]
+fn a_comma_after_the_last_condition() {
+    pairs(&[
+        ("fn f(n: i64) -> i64 where 0 <= n, { n }", &["fn f(n: i64) -> i64 where 1 <= n, { n }"]),
+        ("fn f(n: i64) -> i64 where 0 <= n, decreases n { n }", &["fn f(n: i64) -> i64 where 0 <= n, decreases n + 1 { n }"]),
+        ("proc f(n: i64) -> i64 where 0 <= n, ends by n { n }", &["proc f(n: i64) -> i64 where 0 <= n, ends by n + 1 { n }"]),
+        ("proc f(n: i64) -> i64 where 0 <= n, ends { n }", &["proc f(n: i64) -> i64 where 0 <= n, forever { n }"]),
+        ("proc f(n: i64) -> i64 where 0 <= n, forever { n }", &["proc f(n: i64) -> i64 where 0 <= n, ends { n }"]),
+        ("fn f(ends: i64) -> i64 where 0 <= ends, ends < 9, { ends }", &["fn f(ends: i64) -> i64 where 0 <= ends, ends < 8, { ends }"]),
+    ]);
 }

@@ -65,6 +65,56 @@ fn text.append_range(s: Str, ref b: Str, from: i64, to: i64) -> Str {
 // The bytes from `from` up to and without `to`.
 fn text.slice(ref s: Str, from: i64, to: i64) -> Str { text.append_range("", s, from, to) }
 
+// ----- Parts -----
+
+// Bytes `from` to `to` of `s`, where they are. A part is a view: it holds `s` and copies nothing.
+type text.Part : Own {
+  part(s: Str, from: i64, to: i64) where 0 <= from && from <= to && to <= Str.len(s),
+}
+
+// The bytes from `from` up to and without `to`, as `text.slice` has them.
+fn text.part(ref s: Str, from: i64, to: i64) -> ref text.Part {
+  let n = Str.len(s);
+  let a = if from < 0 { 0 } else { from };
+  let z = if n < to { n } else { to };
+  if 0 <= a && a <= z && z <= n { text.Part.part(s, a, z) } else { text.Part.part("", 0, 0) }
+}
+
+fn text.whole(ref s: Str) -> ref text.Part { text.Part.part(s, 0, Str.len(s)) }
+
+fn text.part_len(ref p: text.Part) -> i64 { p.to - p.from }
+
+// Byte `i`: what `p[i]` calls.
+fn text.part_at(ref p: text.Part, i: i64) -> i64 where 0 <= i, i < p.to - p.from {
+  match p { part(s, from, to) => s[from + i] }
+}
+
+// Byte `i`, or -1 outside.
+fn text.part_byte(ref p: text.Part, i: i64) -> i64 {
+  match p { part(s, from, to) => if 0 <= i && i < to - from { s[from + i] } else { -1 } }
+}
+
+// The bytes from `from` up to and without `to` of `p`.
+fn text.part_of(ref p: text.Part, from: i64, to: i64) -> ref text.Part {
+  match p {
+    part(s, lo, hi) => {
+      let n = hi - lo;
+      let a = if from < 0 { 0 } else { from };
+      let z = if n < to { n } else { to };
+      if 0 <= a && a <= z && z <= n {
+        text.Part.part(s, lo + a, lo + z)
+      } else {
+        text.Part.part("", 0, 0)
+      }
+    },
+  }
+}
+
+// A string of its own with these bytes.
+fn text.copy(ref p: text.Part) -> Str { text.slice(p.s, p.from, p.to) }
+
+// ----- Ends -----
+
 // The first `n` bytes of `s` (all of them, if it has no more), without a copy.
 fn text.truncate(s: Str, n: i64) -> Str {
   if 0 <= n { if n <= Str.len(s) { text.cut(s, n) } else { s } } else { text.cut(s, 0) }
@@ -273,12 +323,96 @@ fn text.trim(ref s: Str) -> Str {
   text.slice(s, text.skip(s, 0, false), text.trimmed_end(s, Str.len(s)))
 }
 
+// ----- Looking at parts -----
+
+// The first place from `i` on with the byte `b`, of which `all` consists, or the end.
+fn text.part_find_from(ref p: text.Part, b: i64, all: i64, i: i64) -> i64
+  where 0 <= i decreases text.part_len(p) - i {
+  match p {
+    part(s, from, to) => if i <= to - from - 8
+      && text.zeros(i64.xor(text.word(s, from + i), all)) == 0 {
+      text.part_find_from(p, b, all, i + 8)
+    } else if i < to - from {
+      if s[from + i] == b { i } else { text.part_find_from(p, b, all, i + 1) }
+    } else {
+      to - from
+    },
+  }
+}
+
+// The first place in `p` with the byte `b`, or the length of `p`. It looks at no byte after `p`.
+fn text.part_find(ref p: text.Part, b: i64) -> i64 {
+  text.part_find_from(p, b, text.eight_times(b), 0)
+}
+
+// What is before the first byte `b`: all of `p`, if there is none.
+fn text.part_before(ref p: text.Part, b: i64) -> ref text.Part {
+  text.part_of(p, 0, text.part_find(p, b))
+}
+
+// What is behind the first byte `b`: nothing, if there is none. So this goes through the lines of a text without a copy:
+//
+//     loop (ref rest: text.Part = text.whole(s)) -> Unit {
+//       if text.part_len(rest) == 0 { break(Unit.unit) }
+//       else { look(text.part_before(rest, '\n')); continue(text.part_after(rest, '\n')) }
+//     }
+fn text.part_after(ref p: text.Part, b: i64) -> ref text.Part {
+  text.part_of(p, text.part_find(p, b) + 1, text.part_len(p))
+}
+
+// As `text.compare`: negative when `a` comes before `b`, 0 when they have the same bytes, else positive.
+fn text.part_compare(ref a: text.Part, ref b: text.Part) -> i64 {
+  match a {
+    part(s, i, x) => match b {
+      part(t, j, y) => {
+        let n = if x - i < y - j { x - i } else { y - j };
+        let k = text.common(s, i, t, j, n);
+        if 0 <= k && k < n { s[i + k] - t[j + k] } else { x - i - (y - j) }
+      },
+    },
+  }
+}
+
+// Whether `p` has the bytes of `s`.
+fn text.part_is(ref p: text.Part, ref s: Str) -> Bool {
+  text.part_len(p) == Str.len(s) && text.part_compare(p, text.whole(s)) == 0
+}
+
+fn text.part_same_from(ref p: text.Part, ref s: Str, i: i64) -> Bool
+  where 0 <= i, text.part_len(p) <= Str.len(s) decreases text.part_len(p) - i {
+  if i < text.part_len(p) {
+    text.lower_byte(p[i]) == text.lower_byte(s[i]) && text.part_same_from(p, s, i + 1)
+  } else {
+    true
+  }
+}
+
+// The same without a difference between large and small letters.
+fn text.part_same(ref p: text.Part, ref s: Str) -> Bool {
+  text.part_len(p) == Str.len(s) && text.part_same_from(p, s, 0)
+}
+
+// `p` without the spaces at both ends.
+fn text.part_trim(ref p: text.Part) -> ref text.Part decreases text.part_len(p) {
+  match p {
+    part(s, from, to) => if from < to && text.is_space(s[from]) {
+      text.part_trim(text.Part.part(s, from + 1, to))
+    } else if from < to && text.is_space(s[to - 1]) {
+      text.part_trim(text.Part.part(s, from, to - 1))
+    } else {
+      p
+    },
+  }
+}
+
 // ----- Numbers -----
 
 // `m` is minus the number read so far: there is one negative number more.
-fn text.digits(ref s: Str, i: i64, m: i64, negative: Bool, first: Bool) -> option.Option(i64)
-  where 0 <= i decreases Str.len(s) - i {
-  if i < Str.len(s) {
+fn text.digits(
+  ref s: Str, i: i64, end: i64, m: i64, negative: Bool, first: Bool
+) -> option.Option(i64)
+  where 0 <= i, end <= Str.len(s) decreases end - i {
+  if i < end {
     let d = s[i] - 48;
     if d < 0 {
       option.Option.none()
@@ -291,7 +425,7 @@ fn text.digits(ref s: Str, i: i64, m: i64, negative: Bool, first: Bool) -> optio
       if t < 0 - 9223372036854775807 + (d - 1) {
         option.Option.none()
       } else {
-        text.digits(s, i + 1, t - d, negative, false)
+        text.digits(s, i + 1, end, t - d, negative, false)
       }
     }
   } else if first {
@@ -309,9 +443,20 @@ fn text.digits(ref s: Str, i: i64, m: i64, negative: Bool, first: Bool) -> optio
 // nothing else. `none`: it is not one, or it does not fit an `i64`.
 fn text.parse_i64(ref s: Str) -> option.Option(i64) {
   if text.byte_at(s, 0) == '-' {
-    text.digits(s, 1, 0, true, true)
+    text.digits(s, 1, Str.len(s), 0, true, true)
   } else {
-    text.digits(s, 0, 0, false, true)
+    text.digits(s, 0, Str.len(s), 0, false, true)
+  }
+}
+
+// The same for the bytes of a part.
+fn text.part_i64(ref p: text.Part) -> option.Option(i64) {
+  match p {
+    part(s, from, to) => if from < to && s[from] == '-' {
+      text.digits(s, from + 1, to, 0, true, true)
+    } else {
+      text.digits(s, from, to, 0, false, true)
+    },
   }
 }
 
@@ -325,16 +470,16 @@ fn text.hex_value(b: i64) -> i64 {
   }
 }
 
-fn text.hex_digits(ref s: Str, i: i64, n: i64) -> option.Option(i64)
-  where 0 <= i decreases Str.len(s) - i {
-  if i < Str.len(s) {
-    let d = text.hex_value(s[i]);
+fn text.hex_digits(ref p: text.Part, i: i64, n: i64) -> option.Option(i64)
+  where 0 <= i decreases text.part_len(p) - i {
+  if i < text.part_len(p) {
+    let d = text.hex_value(p[i]);
     if d < 0 {
       option.Option.none()
     } else if 576460752303423487 < n {
       option.Option.none()
     } else {
-      text.hex_digits(s, i + 1, n * 16 + d)
+      text.hex_digits(p, i + 1, n * 16 + d)
     }
   } else if i == 0 {
     option.Option.none()
@@ -345,7 +490,10 @@ fn text.hex_digits(ref s: Str, i: i64, n: i64) -> option.Option(i64)
 
 // The number a text of hexadecimal digits stands for: digits and nothing else. `none`: it is
 // not one, or it does not fit an `i64` (from 0 on).
-fn text.parse_hex(ref s: Str) -> option.Option(i64) { text.hex_digits(s, 0, 0) }
+fn text.parse_hex(ref s: Str) -> option.Option(i64) { text.hex_digits(text.whole(s), 0, 0) }
+
+// The same for the bytes of a part.
+fn text.part_hex(ref p: text.Part) -> option.Option(i64) { text.hex_digits(p, 0, 0) }
 
 fn text.hex_byte(d: i64) -> i64 { if d < 10 { 48 + d } else { 87 + d } }
 
@@ -696,7 +844,7 @@ proc text.keys_of(ref v: vec.Vec(Str)) -> text.Keys(vec.len(v)) {
 proc text.refill(
   ref v: vec.Vec(Str), ghost n: i64, k: text.Keys(n), i: i64, hi: i64, at: i64
 ) -> text.Keys(n)
-  where 0 <= i, hi <= n {
+  where 0 <= i, hi <= n ends by hi - i {
   if i < hi {
     let number = k.a[i].number;
     let x = text.Key.key(
@@ -729,7 +877,7 @@ fn text.same_until(ghost n: i64, ref k: text.Keys(n), bytes: i64, lo: i64, i: i6
 proc text.groups(
   ghost n: i64, ref k: text.Keys(n), i: i64, hi: i64, at: i64, more: vec.Vec(text.Group(n))
 ) -> vec.Vec(text.Group(n))
-  where 0 <= i, i <= hi, hi <= n {
+  where 0 <= i, i <= hi, hi <= n ends by hi - i {
   if i < hi - 1 {
     let bytes = k.a[i].bytes;
     let end = text.same_until(k, bytes, i, i + 1, hi);

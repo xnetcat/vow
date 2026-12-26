@@ -1,4 +1,4 @@
-//! `i64.add_fits(a, b)` and `i64.add_or_stop(a, b)`, and the same of `sub` and `mul` (docs/LANGUAGE.md 5.12).
+//! `i64.add_fits(a, b)` and `i64.add_or_stop(a, b)`, and the same of `sub` and `mul` (docs/LANGUAGE.md 5.13).
 
 use vow_core::builtins::OVERFLOWING;
 use vow_core::{Arith, Mult, Span, TermRef};
@@ -34,7 +34,7 @@ impl Lowerer<'_> {
                     Arith::Sub => (PrimOp::SubOrStop, "difference"),
                     Arith::Mul => (PrimOp::MulOrStop, "product"),
                 };
-                let at = self.at.map_or(String::new(), |at| format!("{}: ", at(span)));
+                let at = self.at.map_or(String::new(), |at| format!("{}: ", at.place(span)));
                 let text = self.fns.static_str(format!("{at}the {what} does not fit into an `i64`\n").as_bytes());
                 self.with_args(cx, &args, false, |_, _, mut args| {
                     args.push(text);

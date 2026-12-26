@@ -1,0 +1,6 @@
+package vreplace
+version 0.1.0
+allow files random environment arguments threads input output clock
+dep posix path "../posix"
+dep vdiff path "../vdiff"
+dep walk path "../walk"

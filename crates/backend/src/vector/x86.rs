@@ -32,12 +32,13 @@
 use super::{Isa, Kernel, Lane, Mem, ReduceOp, Reg, Version, Vi, Vop, NO};
 use crate::mir::{Fun, Inst, Map};
 use crate::ra::*;
+use crate::state::x86 as state;
 use crate::x86::{Asm, Label};
-use crate::x86opt::{self, alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Body, Code, Mark, Rm, CMP, HEAP, LEA, STATE};
+use crate::x86opt::{self, alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Body, Code, Mark, Reach, Rm, CMP, HEAP, LEA};
 use std::rc::Rc;
 
 /// A byte that is not 0 if the processor has AVX2 and the system saves its registers.
-pub(crate) const AVX2: Rm = Rm::Abs(STATE + 32);
+pub(crate) const AVX2: Rm = Rm::Abs(state::AVX2);
 
 /// The registers a vector loop destroys besides those of its operands.
 pub(crate) const CLOBBERS: Set = 1 << RAX | 1 << RDX | 0xFFFF << XMM0;
@@ -267,20 +268,32 @@ impl Kernels {
     }
 
     /// Appends the routines, to code that starts at address `origin`.
-    pub(crate) fn emit(self, asm: &mut Asm, origin: u64) {
+    /// Returns the most bytes that one takes on the stack.
+    pub(crate) fn emit(self, asm: &mut Asm, origin: u64) -> u64 {
+        let mut most = 0;
         for k in &self.all {
             asm.bind(self.of[k]);
             let mut b = Body::default();
-            b.gs = asm.gs();
-            emit(&mut b, k);
+            b.reach = asm.reach();
+            if b.reach == Reach::R15 {
+                // An address has no room for `r15` beside the pointer and the turns.
+                b.pointers = true;
+                for p in 0..k.ptrs.len() {
+                    enc(&mut b, true, false, &[0x03], VECTOR_ARGS[1 + p], Rm::R(R15));
+                }
+            }
+            // An area at a multiple of its size, and the return address.
+            most = most.max(32 * (u64::from(emit(&mut b, k)) + 2) + 8);
             b.put(&[0xC3]); // ret
             b.flush(asm, origin);
         }
+        most
     }
 }
 
-/// Appends the loops of `k`.
-fn emit(b: &mut Body, k: &Kernel) {
+/// Appends the loops of `k`. Returns the most slots that one needs on the stack.
+fn emit(b: &mut Body, k: &Kernel) -> u32 {
+    let mut most = 0;
     b.put(&[0x31, 0xC0]); // xor eax, eax
     let end = b.label();
     let count = VECTOR_ARGS[0];
@@ -305,11 +318,13 @@ fn emit(b: &mut Body, k: &Kernel) {
         // The size of the stack area is known behind the code that uses it, so it is written twice.
         let slots = Gen::new(&mut Body::default(), k, v, i > 0).version(0, skip, end, last);
         Gen::new(b, k, v, i > 0).version(slots, skip, end, last);
+        most = most.max(slots);
         if !last {
             b.bind(skip);
         }
     }
     b.bind(end);
+    most
 }
 
 impl Gen<'_> {
@@ -638,6 +653,9 @@ impl Gen<'_> {
     fn mem(&self, m: Mem) -> Rm {
         let ptr = VECTOR_ARGS[1 + m.ptr as usize];
         let index = scale(self.k.ptrs[m.ptr as usize]).map(|s| (RAX, s));
+        if self.b.reach == Reach::R15 {
+            return Rm::M { base: Some(ptr), index, disp: m.disp };
+        }
         Rm::Heap { base: Some(ptr), index, disp: m.disp + HEAP }
     }
 

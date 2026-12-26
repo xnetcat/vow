@@ -314,9 +314,12 @@ step. What comes of it is a message.
 | `ui.after(step, name, ms, m)`, `ui.every(..)` | `m` once, or again and again |
 | `ui.listen(step, name, event, m)` | `m` for an event of the window: `popstate`, `online`, `keydown`, `resize`, .. |
 | `ui.shortcut(step, name, key, m)` | `m` for a key pressed anywhere |
+| `ui.socket(step, name, url, heard, closed)` | `heard` with each text that the server sends over a WebSocket; `closed` once with the code in `input.number`, 1006 when there is no connection |
+| `ui.events(step, name, url, event, heard, closed)` | `heard` with the data of each event of that name (`"message"` without one) from the server; the browser connects again by itself, and `closed` comes when it gives up |
 | `ui.stored(step, key, ok, failed)` | `ok` with what is stored in this browser, `failed` when nothing is |
 | `ui.custom(step, name, kind, text, ok, failed)` | what a JavaScript function gives or throws |
 | `ui.cancel(step, name)` | none, and none any more from the effect with this name |
+| `ui.send(step, name, text)` | none: sends `text` over the WebSocket with this name, once it is connected |
 | `ui.store`, `ui.forget`, `ui.go`, `ui.replace`, `ui.back`, `ui.load`, `ui.title`, `ui.focus`, `ui.select`, `ui.reveal` | none |
 
 **Late results.** An effect takes the place of the one before it with the same name, whose result is then dropped, also when it is already on its way.
@@ -410,6 +413,10 @@ proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
   }
 }
 ```
+
+**A WebSocket.** `ui.cancel` with its name closes it. When `closed` comes, start it again after a while with `ui.after`;
+`examples/chat.vow` does, and has the server too (`std/websocket.vow`, [`IO.md`](IO.md)). Messages that are no text close
+the connection, with the code 1003.
 
 **Addresses.** `ui.go` shows another address of the same site without loading it, and `ui.replace` does so without a new entry in the history. `init` gets
 the first address as `url`, and `ui.listen(step, "address", "popstate", m)` the others, from `ui.go` and from the back button. Build such a page
@@ -521,6 +528,8 @@ proc main() {
 // prints: line 1, column 10: a name in quotes is expected here
 ```
 
+- `derive (schema)` writes `T.schema()`, the JSON Schema of `T`, and `json.schema_object`, `json.schema_field` and their neighbours build one by hand.
+- `json.take`, `json.add` and `json.clone` take a tree of values apart and put it together.
 - `json.int`, `json.num`, `json.bool`, `json.str` and `json.items` look for a member and take what to give when it is missing or of another kind.
   `json.maybe_int` and the others tell the difference, and `json.member` reads a member with a function of the program.
 - `json.object`, `json.put_int`, `json.put_str`, `json.put` and `json.list_of` build a value by hand, and `json.to_str` writes it, without spaces.
@@ -703,15 +712,15 @@ proc take_json(s: Shelf, ref body: Str) -> Answer() {
   }
 }
 
-proc route(s: Shelf, ref q: http.Request, ref path: Str) -> Answer() {
+proc route(s: Shelf, own: Bool, ref q: http.Request, ref path: Str) -> Answer() {
   if Str.eq(q.method, "GET") {
     if Str.eq(path, "/") { show_page(s, 200, "") } else {
-      let r = match site.file(s.site, path) { some(file) => file, none => http.text(404, "There is nothing here.") };
+      let r = match site.file(s.site, path) { some(file) => content.fit(q, file), none => http.text(404, "There is nothing here.") };
       answer(s, r)
     }
   }
   // Only from a page of this server: any other site could make a browser send a form here.
-  else if !(Str.eq(q.method, "POST") && site.is_own(q)) { answer(s, http.text(403, "This is only for the page of this server.")) }
+  else if !(Str.eq(q.method, "POST") && own) { answer(s, http.text(403, "This is only for the page of this server.")) }
   else if Str.eq(path, "/") { take_form(s, q.body) }
   else if Str.eq(path, "/entries") { take_json(s, q.body) }
   else { answer(s, http.text(404, "")) }
@@ -722,9 +731,10 @@ fn Handle() -> Own { shared.Cell(Shelf) }
 
 // The answer is the last one of its connection, so that no page keeps a thread.
 proc turn(h: Handle(), w: http.Waiting, q: http.Request) -> http.Turn(Handle()) {
+  let own = site.is_own(w, q);
   let r = shared.use(h, q, proc(s, q) => {
     let path = http.path(q.target);
-    let r = route(s, q, path);
+    let r = route(s, own, q, path);
     Str.drop(path);
     http.drop_request(q);
     r
@@ -761,13 +771,18 @@ proc main() -> i64 {
 // prints: There is no index.html made by `vow build --target web`.
 ```
 
-- `site.open(dir)` reads the directory of the page once. `site.file(s, path)` is the answer for one of its files, or `none`. No path of a request reaches
-  the file system.
+- `site.open(dir)` reads the directory of the page once. `site.file(s, path)` is the answer for one of its files, with its type, a tag and how long to
+  keep it, or `none`. No path of a request reaches the file system. `content.fit(q, r)` then sends it compressed, or not again when the browser has it
+  ([`HTTP.md`](HTTP.md)).
 - `site.page(s, title, view, data)` is the answer with the page: `view` in its place, and `data` for `init`. Where the view is not what the page shows for
   this data, the page is corrected, and what the user has typed is kept.
-- `site.is_own(q)` is false for a request that the page of another site made. Ask it before each request that changes something.
+- `site.is_own(w, q)` is false for a request that the page of another site made, and on a server with TLS for one of a page without. Ask it before each request that changes something.
 - The page has a `content-security-policy` that allows scripts only from files of this server.
-- The book is in a cell (`std/shared.vow`), and one request after the other uses it. The threads wait for their clients outside of that.
+- The book is in a cell (`std/shared.vow`), and one request after the other uses it. The threads wait for their clients outside of that, and a connection
+  on which nothing comes holds none.
+
+A type can say what the server and the page tell each other: `derive (api)` makes the router of the server from it, and `page.fetch` sends a call from the page
+([`LIBRARY.md`](LIBRARY.md#stdapivow-stdapiwirevow-and-stdapipagevow)). `examples/books/` is an application of this kind.
 
 `examples/webapp/` is a larger application, with the shared part, the page and the server in files of their own.
 
@@ -792,7 +807,7 @@ vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--base PATH] [
   needs `--base /`.
 - The server must give `.wasm` the type `application/wasm`, and may compress all files. For a small page they are about 30 KB together with gzip.
 - A program without the three exports is `E3058`. An `extern proc` that nothing implements is `E3900`; `--script` names a JavaScript module that exports
-  `imports` for them and `effects` for `ui.custom`:
+  `imports` for them, `effects` for `ui.custom` and `patience` ("Programs that never end"):
 
 ```text
 export const effects = { copy: (text) => navigator.clipboard.writeText(text) };
@@ -807,8 +822,8 @@ To put a page into one that exists, build with `--target wasm` and call `mount(e
 vow build prog.vow --target wasm --loader    # prog.wasm, and vow.js beside it
 ```
 
-`vow.js` loads the module, in a page, in Node 22, in Bun and in Deno; its first lines describe all of it. A program with threads gets `vow-threads.js` and
-`vow-worker.js` as well. This runs a program with Node:
+`vow.js` loads the module, in a page, in Node 22, in Bun and in Deno; its first lines describe all of it. A program with threads gets
+`vow-threads.js`, `vow-worker.js` and `vow-net.js` as well. This runs a program with Node:
 
 ```text
 import { readFile } from "node:fs/promises";
@@ -820,6 +835,124 @@ process.exitCode = await app.main();
 
 What it prints goes to the standard output, in a page to the console, or to the function given as `stdout`. A file with `export` functions needs no `main`: call
 them as `app.exports.add(2, 3)`.
+
+`--loader` writes types for TypeScript, too: `vow.d.ts`, and `prog.d.ts` with the exports. A handle has the type of its value:
+
+```text
+import type { Exports } from "./prog.d.ts";
+import type { VowHandle } from "./vow.js";
+const app = await loadVow<Exports>(readFile("prog.wasm"));
+const t: VowHandle<"Tally"> = app.exports["tally.new"]("tea");
+```
+
+[`examples/hosts`](../examples/hosts) has one program that answers requests in a server of Node and in a Cloudflare Worker. A worker may not compile a module
+while it runs, so `loadVow` also takes one that is compiled already, which is what `import module from "./shop.wasm"` gives there. The worker is tested in Node
+with the same limits, not at Cloudflare.
+
+## A module for WASI
+
+```sh
+vow build prog.vow --target wasi          # prog.wasm
+wasmtime run --dir . prog.wasm a b
+```
+
+The module imports functions of WASI preview 1, so it needs no `vow.js`: wasmtime, `node:wasi` and Bun run it. An `extern proc` is an import, too, which the
+host has to give it. `--small` works as above.
+
+- The program sees the directories that the host gives it. A path belongs to the longest name that it begins with. An absolute path is looked for only
+  under names that begin with `/`: with `--dir .`, `/etc/hosts` is not `./etc/hosts` as it is for programs in C and Rust. Outside of the directories, the
+  error is 13, "permission denied".
+- `node:wasi` is no protection against a program that you do not trust, as the documents of Node say. It follows a link in the middle of a path, so
+  `up/secret` is outside of the directory when `up` is a link to `..`: for reading, for writing and for new directories. Bun and wasmtime refuse that.
+- `node:wasi` of Node 22 (seen with 22.24) sometimes ends the process with a segmentation fault, with modules of other compilers, too. Node 24 does not, nor does
+  Node 22 with `--no-turbo-fast-api-calls`.
+- `/dev/stdin`, `/dev/stdout` and `/dev/stderr` are the streams of the program, whatever the directories are.
+- WASI cannot say in which directory the program runs: `fs.current_dir` is the error 38, and so is `fs.real_path` of a path that does not begin with `/`.
+- WASI has times of files from 1970 on. A time that seems to be before December 1901 is taken for one after the year 2262, and is the last that an `i64` can say.
+- WASI has no permissions of files: `mode` in `fs.Metadata` is 0, a file that is created has those that the host chooses, and
+  `fs.set_mode` and `fs.set_owner` are the error 38, "function not implemented".
+- WASI preview 1 has neither threads nor a way to open a socket. A program that reaches one of them does not build (`E3900`).
+- wasmtime takes a status from 126 on for an error of its own and ends with another one.
+
+## A component
+
+```text
+type Tally : Own { mk(name: Str, n: i64) }
+
+export fn new(name: Str) -> Tally { Tally.mk(name, 0) }
+export fn add(t: Tally, n: i64) -> Tally { match t { mk(name, m) => Tally.mk(name, m + n) } }
+export fn count(ref t: Tally) -> i64 { match t { mk(name, n) => n } }
+export fn end(t: Tally) -> Str { match t { mk(name, n) => name } }
+```
+
+`vow build tally.vow --target component` writes `tally.wasm`, a component as the
+[component model](https://component-model.bytecodealliance.org) describes it, and `tally.wit`, from which tools for Rust, C, Go, Python and JavaScript make what
+calls it:
+
+```text
+package vow:tally;
+
+interface api {
+  resource tally;
+  add: func(t: tally, n: s64) -> tally;
+  count: func(t: borrow<tally>) -> s64;
+  end: func(t: tally) -> string;
+  new: func(name: string) -> tally;
+}
+
+world tally {
+  export api;
+}
+```
+
+| Vow | WIT |
+|---|---|
+| `i64`, `f64`, `Bool` | `s64`, `f64`, `bool` |
+| `Str`, `ref Str` | `string` |
+| a linear type `T`, `ref T` | a resource `t`, `borrow<t>` |
+| `Unit` as a result | no result |
+| `extern proc f(..) = "host" "name"` | an import `name` of the interface `host` |
+
+- Without a linear type among the exports there is no interface, and the world exports the functions: `wasmtime run --invoke 'add(1, 2)' prog.wasm`.
+- WIT has small letters and `-`: `half.of` and `halfOf` are `half-of`. Two names that become one are `E3900`, also those of an `extern proc` and its host.
+- A host that drops a resource without giving it to a function that takes it leaks its memory, as with `loadVow`. Export a function that ends it.
+- A `Str` that is not UTF-8 ends the component when it is a result.
+- An export tests its conditions (`where`), which stand above it in the `.wit` file, and traps if one is false. One that cannot be tested is `E4048`.
+- The exports may use hash maps, whose secret is from `wasi:random`. Streams, files, clocks and threads are `E3900`, and so are more than 16 parameters
+  (a string counts as two) and an `extern proc` with a string.
+- `main` is not in a component. For a whole program, `--target wasi` makes a module, and `wasm-tools component new prog.wasm --adapt
+  wasi_snapshot_preview1.command.wasm` a component of WASI 0.2 with the adapter that wasmtime publishes.
+
+## Servers
+
+A program that opens a socket has threads as WebAssembly, also without a `spawn` of its own. In Node, Bun and Deno the thread that loaded it does what is asked of
+its sockets, and each other thread sleeps until it has its answer. `net`, `http` and `tls` work as natively, with deadlines, tokens and signals:
+
+```sh
+vow build examples/http_server.vow --target wasm --loader -o server.wasm
+```
+
+```text
+import { readFile } from "node:fs/promises";
+import { loadVow } from "./vow.js";
+
+const app = await loadVow(readFile("server.wasm"), { args: ["8080"] });
+process.exitCode = await app.main();
+```
+
+- The example answered 79,000 requests a second in Node, 87,000 in Bun, 63,000 in Deno and 180,000 as a native program: 8 connections that stay open, from
+  one client in Node on the same Mac (ARM64).
+  That was measured before connections that wait for a request held no thread. The server waits once more for each request now, which in these engines
+  costs about as much as a read.
+- `main` and `app.call(..)` may use sockets. `app.exports.f(..)` runs on the thread that loaded the program, which must not wait: there they are the error
+  `io.unsupported()`, as in a browser.
+- A token that waits for the standard input as well (`task.ready`) is that error, too: Node cannot tell whether something is there without taking it.
+- These engines take every connection at once. Beyond as many as `listen` was told to keep (1024 with `net.listen`), those that nobody has accepted are reset.
+- A signal is for all programs that one process has loaded, and each hears it. It ends the process when none of them listens for it any more.
+- A signal that was ignored when Node started has its usual effect after the program has stopped listening for it.
+- What was sent before the program ends still goes out, for at most two seconds if the other side does not take it.
+- In Deno 2.9 a connection breaks (error 32) if one side has finished writing without having sent anything and the other sends more than the
+  buffers hold. In Node, in Bun and natively the write waits, and a deadline ends it with error 11.
 
 ## What JavaScript may pass to a program
 
@@ -877,9 +1010,38 @@ type Tally : Own { tally(words: Str) }
 export fn both(a: Tally, ref b: Tally) -> Tally { a }
 ```
 
+## Programs that never end
+
+A page whose program computes for more than ten seconds without coming back is ended: it stays as it is, the tab goes on, and the error, whose name is
+`VowPatience`, is given to `failed` or written to the console. `patience` in the options of `mount` is another limit, in milliseconds. For a page of
+`--target web` it stands in the file that `--script` names:
+
+```text
+export const patience = 60000;    // or Infinity
+```
+
+What counts is one call into the program, such as one event, and how long it computes. A function of the page that it calls counts for at most ten
+milliseconds each time, so `confirm()` may wait for the user.
+
+A module that is loaded with `loadVow` is asked to go on for ever, unless it is given a limit. It has to be built for that:
+
+```sh
+vow build prog.vow --target wasm --stoppable --loader
+```
+
+```text
+const app = await loadVow(fetch("prog.wasm"), { patience: 200 });
+app.exports.search("text");       // throws after 200 ms, and then every call does
+```
+
+`patience` for a module that was built without `--stoppable` is an error when it is loaded. Modules with threads and pages of `--target web` do not need the option.
+
+With threads the limit is also for `app.main()` and each `app.call(..)`: for how long one computes without waiting for another thread, the clock or the
+outside world. The threads that the program starts itself, with `spawn` or `par let`, have none; `app.stop()` ends them.
+
 ## Threads
 
-A module with threads ([`THREADS.md`](THREADS.md), section 5) is loaded like any other. `vow-threads.js` and `vow-worker.js` have to be beside `web/vow.js`; `--target web`
+A module with threads ([`THREADS.md`](THREADS.md), section 5) is loaded like any other. `vow-threads.js`, `vow-worker.js` and `vow-net.js` have to be beside `web/vow.js`; `--target web`
 writes what it needs itself. In a page the two headers from "Work in the background" are needed.
 
 ```text
@@ -896,6 +1058,7 @@ app.stop();                             // ends all threads; also when nothing g
 - **The end.** When `main` returns, the program is over, whatever its threads do. When a thread aborts, overflows its stack or finds no memory, or an
   `extern proc` throws, each `app.call` and `app.main` that has not returned fails with the error; if there is none, the function `ended` is told. After the
   end every call is an error.
+- **`app.stop()`** also ends threads that compute, in browsers, Node, Bun and Deno.
 - **Workers** are used again for later threads and calls, and do not keep a process of Node, Bun or Deno from ending.
 - `app.threads` says whether the program can have threads, the option `processors` how many a `par let` may use, and `app.live()` is exact only when no
   thread runs.
@@ -904,6 +1067,7 @@ app.stop();                             // ends all threads; also when nothing g
 
 - `view` runs from the beginning for every frame in which something changed: about 3 milliseconds for a table of 1,000 rows. `bench/WEB.md` compares it with
   other ways. `std/ui/draw.vow` skips parts that did not change ([`UI.md`](UI.md)).
+- `--small` makes the module of a page smaller, and its program slower ([`internals/wasm.md`](internals/wasm.md)).
 - An element that moves to another parent is made anew.
 - A page may have 4 GiB of HTML and 16777215 handlers.
 - An SVG or MathML element is one inside of `svg` or `math`.

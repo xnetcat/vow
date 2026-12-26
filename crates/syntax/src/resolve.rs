@@ -28,8 +28,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use vow_core::builtins::*;
 use vow_core::{
-    Arith, Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Form, Link, LoopVar, Motive, Mult, Name, Overflow,
-    Param, RecDecl, Run, Span, Term, TermRef, TypeConstDecl,
+    Arith, Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Form, Lends, Link, LoopVar, Motive, Mult, Name,
+    Overflow, Param, RecDecl, Rounds, Run, Span, Term, TermRef, TypeConstDecl,
 };
 
 fn name(s: &str) -> Name {
@@ -121,7 +121,8 @@ pub(crate) fn resolve_items(
 ) -> Vec<Decl> {
     let File { src, vis, allow_builtin } = file;
     let mut out = Vec::new();
-    let mut later: HashMap<String, bool> = items.iter().flat_map(|i| declared(i).into_iter().map(move |n| (n, is_proc(i)))).collect();
+    let mut later: HashMap<String, Option<FnKind>> =
+        items.iter().flat_map(|i| declared(i).into_iter().map(move |n| (n, function_kind(i)))).collect();
     for item in items {
         for n in declared(&item) {
             later.remove(&n);
@@ -142,7 +143,9 @@ pub(crate) fn resolve_items(
                     aliases: Vec::new(),
                     loops: Vec::new(),
                     size: false,
+                    signature: None,
                     later: &later,
+                    lemmas: members.iter().filter_map(lemma).collect(),
                     diags,
                 };
                 // Every member is declared before the first body is read. A signature that
@@ -161,8 +164,8 @@ pub(crate) fn resolve_items(
             }
             Item::Decl(mut d) if matches!(*d, ast::Decl::Service { .. }) => {
                 let own = implied::complete(&mut [&mut *d], globals, vis, &later, notes.at(src), diags);
-                globals.insert_own(own);
                 let ast::Decl::Service { name, params, ops, span } = *d else { continue };
+                globals.insert_operations(name.name.clone(), own);
                 let before = diags.len();
                 let (service, decls) = services::declare(&name, &params, &ops, span, globals, vis, diags);
                 for d in decls {
@@ -214,11 +217,12 @@ pub(crate) fn resolve_items(
                 };
                 let own = implied::complete(&mut [&mut *d], globals, vis, &later, notes.at(src), diags);
                 // Its conditions are known as such now.
-                let read_with = derive::read_with(&d, &|n| globals.type_info(n));
+                let read_with = derive::read_with(&d, &|n| globals.type_info(n, vis));
                 let words = match &*d {
                     ast::Decl::Data { derives, refines, .. } if *refines || !derives.is_empty() => Some((d.clone(), derives.clone())),
                     _ => None,
                 };
+                let fields = if words.is_some() { derive::field_paths(&d, src, globals, vis) } else { HashSet::new() };
                 let test = tested(globals, &d, vis);
                 with_services(globals, std::slice::from_mut(&mut *d), src, vis, &later, diags);
                 let mut r = Resolver {
@@ -229,7 +233,9 @@ pub(crate) fn resolve_items(
                     aliases: Vec::new(),
                     loops: Vec::new(),
                     size: false,
+                    signature: None,
                     later: &later,
+                    lemmas: lemma(&d).into_iter().collect(),
                     diags,
                 };
                 if let Some(decl) = r.decl(*d) {
@@ -255,7 +261,7 @@ pub(crate) fn resolve_items(
                         _ => None,
                     };
                     for word in own.iter().chain(sorted) {
-                        let text = match derive::expand(&d, &word.name, word.span, src, globals, vis) {
+                        let text = match derive::expand(&d, word, &fields, src, globals, vis) {
                             Ok(text) => text,
                             Err(_) if word.name == derive::CHECK => continue,
                             Err(e) => {
@@ -281,7 +287,7 @@ pub(crate) fn resolve_items(
                     let of = |w: &str| derive::options(w).iter().map(|o| (w.to_string(), o.to_string())).collect::<Vec<_>>();
                     let mut read: Vec<(String, String)> = words.iter().flat_map(|w| of(&w.name)).collect();
                     for word in words.iter().filter(|w| !made::is_built_in(&w.name)) {
-                        if let Some(m) = made::make(globals, &d, word, file, diags) {
+                        if let Some(m) = made::make(globals, &d, word, &fields, file, diags) {
                             out.extend(m.decls);
                             derived.push(m.derived);
                             read.extend(m.options.into_iter().map(|o| (word.name.clone(), o)));
@@ -304,7 +310,7 @@ fn with_services(
     decls: &mut [ast::Decl],
     src: &str,
     vis: Vis,
-    later: &HashMap<String, bool>,
+    later: &HashMap<String, Option<FnKind>>,
     diags: &mut Vec<Diag>,
 ) {
     let own: Vec<_> = decls.iter().filter_map(|d| services::needs_of(d, src)).collect();
@@ -371,14 +377,18 @@ fn declared(item: &Item) -> Vec<String> {
     with_ctors(name, ctors)
 }
 
-/// Whether `item` declares procs.
-fn is_proc(item: &Item) -> bool {
+/// Whether `item` declares procs or `fn`s, if either.
+fn function_kind(item: &Item) -> Option<FnKind> {
+    let of = |d: &ast::Decl| match d {
+        ast::Decl::Fn { kind, .. } => Some(*kind),
+        ast::Decl::Foreign { what: Declared::Proc { .. }, .. } => Some(FnKind::Proc),
+        _ => None,
+    };
     match item {
-        Item::Group(..) => true,
-        Item::Decl(d) => {
-            matches!(&**d, ast::Decl::Fn { kind: FnKind::Proc, .. } | ast::Decl::Foreign { what: Declared::Proc { .. }, .. })
-        }
-        Item::Failed(h) => matches!(h, Some(Header { kind: HeaderKind::Fn { kind: FnKind::Proc, .. }, .. })),
+        Item::Group(members, _) => members.first().and_then(of),
+        Item::Decl(d) => of(d),
+        Item::Failed(Some(Header { kind: HeaderKind::Fn { kind, .. }, .. })) => Some(*kind),
+        Item::Failed(_) => None,
     }
 }
 
@@ -450,12 +460,21 @@ fn register_header(globals: &mut Globals, h: Header, file: u32) {
     }
 }
 
+/// The name of the lemma that `d` gets for its measure.
+fn lemma(d: &ast::Decl) -> Option<String> {
+    match d {
+        ast::Decl::Fn { kind: FnKind::Total, name, decreases: Some(_), constant: false, .. } => Some(unfold_name(&name.name)),
+        _ => None,
+    }
+}
+
 enum Head {
     /// `K.f..` where this many bytes are the name of a constant `K`.
     Part(usize),
     Underscore,
     Local(u32),
-    /// `x.f..` where `x` is this local variable and no visible global but a constant has that name.
+    /// `x.f..` where `x` is this local variable and no visible global but a constant has that name, or only the function whose
+    /// signature this is.
     Field(u32),
     Special(&'static str, usize),
     Global(GlobalKind),
@@ -478,8 +497,12 @@ struct Resolver<'a> {
     /// Whether the place is an argument in the type of a parameter, where an unknown name is most
     /// likely a size.
     size: bool,
+    /// The function whose signature this is: it can mention everything but itself.
+    signature: Option<String>,
     /// The names that this file declares after the current declaration.
-    later: &'a HashMap<String, bool>,
+    later: &'a HashMap<String, Option<FnKind>>,
+    /// The lemmas `f.unfold` of the functions that are being declared, which are there after them.
+    lemmas: Vec<String>,
     diags: &'a mut Vec<Diag>,
 }
 
@@ -607,9 +630,42 @@ impl<'a> Resolver<'a> {
         ok
     }
 
+    /// The positions of the `ref` parameters that the result of `-> ref T` or `-> ref(a, b) T` is a part of.
+    fn lends(&mut self, lends: Option<&ast::Lends>, params: &[ast::Param], host: Option<&str>) -> Lends {
+        let l = lends?;
+        let at = |i: usize| count(i);
+        let borrowed: Vec<u32> = params.iter().enumerate().filter(|(_, p)| p.mult == Mult::Ref).map(|(i, _)| at(i)).collect();
+        if let Some(what) = host {
+            self.error(
+                codes::LENDS,
+                l.span,
+                format!("expected a result that the caller owns, because {what} has a caller that is no Vow program, found `-> ref`"),
+            );
+        } else if borrowed.is_empty() {
+            let msg = "expected a `ref` parameter that the result `-> ref` is a part of, found none";
+            self.error(codes::LENDS, l.span, msg.to_string());
+        }
+        if l.of.is_empty() {
+            return Some(borrowed);
+        }
+        let mut of = Vec::new();
+        for id in &l.of {
+            let found = params.iter().rposition(|p| p.name.name == id.name).filter(|i| params[*i].mult == Mult::Ref);
+            match found.map(at) {
+                Some(i) if !of.contains(&i) => of.push(i),
+                Some(_) => self.error(codes::LENDS, id.span, format!("expected each parameter once, found `{}` twice", id.name)),
+                None => self.error(codes::LENDS, id.span, format!("expected a `ref` parameter of this function, found `{}`", id.name)),
+            }
+        }
+        of.sort_unstable();
+        Some(of)
+    }
+
     /// The function `d`, for which [`Resolver::declare_function`] returned `ok`.
     fn function(&mut self, d: ast::Decl, ok: bool) -> Option<FnDecl> {
-        let ast::Decl::Fn { kind, name: id, params, ret, decreases, body, export, needs: _, constant, span } = d else { return None };
+        let ast::Decl::Fn { kind, name: id, params, ret, lends, decreases, ends, body, export, needs: _, constant, span } = d else {
+            return None;
+        };
         if constant {
             self.constant(&id.name, &body);
         }
@@ -621,7 +677,7 @@ impl<'a> Resolver<'a> {
         let measure = decreases.iter().map(|m| (m, n));
         let deep = self.too_deep(types.chain([(&ret, n), (&body, n)]).chain(measure));
         // `f.unfold` is declared after `f`'s body, which therefore cannot use it.
-        let unfold = decreases.as_ref().filter(|_| ok).map(|m| m.span);
+        let unfold = decreases.as_ref().filter(|_| ok && kind == FnKind::Total).map(|m| m.span);
         if deep {
             if let Some(at) = unfold {
                 self.declare_unfold(&id.name, count(n), at);
@@ -631,9 +687,11 @@ impl<'a> Resolver<'a> {
         if self.diags.len() == reported {
             unique::check(&mut body);
         }
+        self.signature = Some(id.name.clone());
         let core_params = self.params(&params);
         let ret = self.expr(&ret);
         let decreases = decreases.as_ref().map(|m| self.expr(m));
+        self.signature = None;
         let body = self.expr(&body);
         // A name reported there may have been moved to where it is unknown.
         let par: Vec<Span> = self.diags[reported..].iter().filter(|d| d.code == codes::PAR_EARLIER_RESULT).map(|d| d.span).collect();
@@ -642,7 +700,9 @@ impl<'a> Resolver<'a> {
         if let Some(at) = unfold {
             self.declare_unfold(&id.name, count(n), at);
         }
-        Some(FnDecl { kind, name: name(&id.name), params: core_params, ret, body, export, decreases, constant, span })
+        let host = if export { Some("an `export`") } else { None };
+        let lends = self.lends(lends.as_ref(), &params, host);
+        Some(FnDecl { kind, name: name(&id.name), params: core_params, ret, lends, body, export, decreases, ends, constant, span })
     }
 
     /// Reports the first part of the value `e` of the constant `name` that is not known before the program
@@ -732,7 +792,7 @@ impl<'a> Resolver<'a> {
                 let ok = self.declare_function(&d);
                 self.function(d, ok).map(Decl::Fn)
             }
-            ast::Decl::Extern { kind, name: id, params, ret, link, span } => {
+            ast::Decl::Extern { kind, name: id, params, ret, lends, link, span } => {
                 let allowed = link != Link::Builtin || self.check_builtin_allowed(span);
                 if self.decl_name_ok(&id) {
                     self.insert(id.name.clone(), fn_kind(kind, count(params.len())));
@@ -743,10 +803,13 @@ impl<'a> Resolver<'a> {
                 if !allowed || self.too_deep(types.chain([(&ret, n)])) {
                     return None;
                 }
+                self.signature = Some(id.name.clone());
                 let core_params = self.params(&params);
                 let ret = self.expr(&ret);
+                self.signature = None;
                 self.locals.clear();
-                Some(Decl::Extern(ExternDecl { kind, name: name(&id.name), params: core_params, ret, link, span }))
+                let lends = self.lends(lends.as_ref(), &params, None);
+                Some(Decl::Extern(ExternDecl { kind, name: name(&id.name), params: core_params, ret, lends, link, span }))
             }
             ast::Decl::TypeConst { name: id, params, sort, span } => {
                 let allowed = self.check_builtin_allowed(span);
@@ -849,7 +912,7 @@ impl<'a> Resolver<'a> {
         // A constant looks like a field, so the variable or the shorter constant in front of it wins. A function does not: it
         // is called.
         let constant = self.globals.is_constant(path, self.vis);
-        if constant || !matches!(found, Lookup::Found(_)) {
+        if constant || self.signature.as_deref() == Some(path) || !matches!(found, Lookup::Found(_)) {
             if let Some(i) = path.split_once('.').and_then(|(x, _)| self.lookup(x)) {
                 return Head::Field(i);
             }
@@ -872,6 +935,13 @@ impl<'a> Resolver<'a> {
         let its = &making.its;
         let vis = Vis { file: self.vis.file, visible: Some(its) };
         let sees = |g: &Globals| g.file_of(path).is_some_and(|f| its.contains(&f)) && g.visible_kind(path, vis).is_some();
+        // The other way round: a condition of the type reads a field, and since then the type has declared something with that name.
+        if making.fields.contains(path) && making.is_field(path, span) && matches!(self.classify(path), Head::Global(_)) {
+            let message =
+                format!("`{path}` reads a field in the condition of `{}`, and is a declaration by now: it could be either", making.data);
+            self.diags.push(Diag::new(codes::DERIVE_CAPTURE, span, message).note("give the field another name"));
+            return;
+        }
         let (seen, meant) = (sees(self.globals), making.meant.contains(path) && !making.is_field(path, span));
         if !(seen || meant) || !matches!(self.classify(path), Head::Local(_) | Head::Field(_)) {
             return;
@@ -911,8 +981,17 @@ impl<'a> Resolver<'a> {
         if self.diags.len() > MAX_NOTED {
             return;
         }
-        let note = if self.later.contains_key(path) {
-            let group = if self.later[path] { "; procs that call each other go in one group, `rec { proc .. proc .. }`" } else { "" };
+        let note = if self.lemmas.iter().any(|n| n == path) {
+            let whole = if self.lemmas.len() == 1 { "function whose body it is about" } else { "group" };
+            format!("hint: `{path}` is there after the {whole}: a proof that needs it goes there")
+        } else if self.later.contains_key(path) {
+            let group = match self.later[path] {
+                Some(FnKind::Proc) => "; procs that call each other go in one group, `rec { proc .. proc .. }`",
+                Some(FnKind::Total) => {
+                    "; `fn`s that call each other go in one group, each with a measure: `rec { fn .. decreases n { .. } fn .. }`"
+                }
+                None => "",
+            };
             format!("`{path}` is declared further down in this file; move its declaration up, before this one{group}")
         } else if let Some(hint) = instead_of_name(path) {
             hint.to_string()
@@ -921,7 +1000,9 @@ impl<'a> Resolver<'a> {
         } else {
             let known = || self.locals.iter().map(String::as_str).chain(self.globals.visible_names(self.vis)).filter(|n| !n.contains('%'));
             let quoted = |names: &[&str]| names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(" or ");
-            let mut constructors: Vec<&str> = known().filter(|n| is_constructor(n, path)).collect();
+            // A function can have such a name as well: `Str.at`.
+            let made = |n: &str| self.globals.visible_kind(n, self.vis).is_none_or(|k| matches!(k, GlobalKind::Ctor { .. }));
+            let mut constructors: Vec<&str> = known().filter(|n| is_constructor(n, path) && made(n)).collect();
             constructors.sort_unstable();
             constructors.dedup();
             let last = path.rsplit('.').next().unwrap_or(path);
@@ -1197,7 +1278,7 @@ impl<'a> Resolver<'a> {
                 }
                 acc.unwrap_or_else(|| hole(span))
             }
-            ExprKind::Loop { vars, ret, body } => self.loop_expr(vars, ret, body, span),
+            ExprKind::Loop { vars, ret, ends, body } => self.loop_expr(vars, ret, ends, body, span),
             ExprKind::Continue { args, .. } => {
                 let args = self.args(args);
                 match self.loops.last() {
@@ -1440,7 +1521,7 @@ impl<'a> Resolver<'a> {
     /// `loop (vars) -> ret { body }`: each initial value and `ret` are in the scope outside
     /// the loop, each variable's type in scope of the earlier variables, and the body in
     /// scope of all of them.
-    fn loop_expr(&mut self, vars: &[ast::LoopVar], ret: &Expr, body: &Expr, span: Span) -> TermRef {
+    fn loop_expr(&mut self, vars: &[ast::LoopVar], ret: &Expr, ends: &ast::Rounds, body: &Expr, span: Span) -> TermRef {
         let inits: Vec<TermRef> = vars.iter().map(|v| self.expr(&v.init)).collect();
         let ret = self.expr(ret);
         let mark = self.locals.len();
@@ -1448,13 +1529,18 @@ impl<'a> Resolver<'a> {
         for (v, init) in vars.iter().zip(inits) {
             let ty = self.expr(&v.ty);
             self.locals.push(v.name.name.clone());
-            core_vars.push(LoopVar { mult: mult(v.ghost), name: name(&v.name.name), ty, init, span: v.span });
+            core_vars.push(LoopVar { mult: v.mult, name: name(&v.name.name), ty, init, span: v.span });
         }
+        let ends = match ends {
+            ast::Rounds::Unsaid => Rounds::Unsaid,
+            ast::Rounds::By(m) => Rounds::By(self.expr(m)),
+            ast::Rounds::Forever => Rounds::Forever,
+        };
         self.loops.push(Some(vars.len()));
         let body = self.expr(body);
         self.loops.pop();
         self.locals.truncate(mark);
-        Rc::new(Term::Loop { vars: core_vars, ret, body, span })
+        Rc::new(Term::Loop { vars: core_vars, ret, ends, body, span })
     }
 
     /// An arm in scope of the proof `proof`, which the program named `with_name`.

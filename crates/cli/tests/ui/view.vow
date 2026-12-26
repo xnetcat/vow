@@ -1,0 +1,762 @@
+// Layout, painting, typefaces and fields of the screens that draw their own pixels: `std/ui/layout.vow` to `std/ui/view.vow`.
+import "std/text.vow";
+import "std/vec.vow";
+import "std/option.vow";
+import "std/io.vow";
+import "std/gzip.vow";
+import "std/ui/look.vow";
+import "std/ui/draw.vow";
+import "std/ui/layout.vow";
+import "std/ui/paint.vow";
+import "std/ui/truetype.vow";
+import "std/ui/face.vow";
+import "std/ui/fonts.vow";
+import "std/ui/edit.vow";
+import "std/ui/view.vow";
+import "std/ui/picture.vow";
+
+fn frame(n: i64, tall: i64, scene: (d: draw.Draw(i64), n: i64) -> draw.Draw(i64)) -> draw.Draw(
+  i64
+) {
+  draw.frame(draw.ready(draw.new(i64), 0, 400, tall, 2), fn(d) => scene(d, n))
+}
+
+fn number(s: Str, n: i64) -> Str { std.append(s, Str.from_i64(n)) }
+
+// The places of all boxes with the role `list`, `item` or `group` as `x y w h`, in pixels, with `; ` between.
+proc places(scene: (d: draw.Draw(i64), n: i64) -> draw.Draw(i64)) -> Str {
+  let d = frame(0, 300, scene);
+  let v = view.arrange(d, view.new(face.new(face.built(), 1.0)), 400, 300, view.still(1.0));
+  let out = loop (i: i64 = 0, out: Str = "") -> Str where 0 <= i {
+    if i < vec.len(v.nodes) {
+      let r = v.nodes[i].role;
+      if r == 21 || r == 22 || r == 18 {
+        let b = layout.get_box(v.w.boxes, i);
+        let px = fn(x: i64) => i64.div(x, 64);
+        let out = if Str.len(out) == 0 { out } else { Str.concat(out, "; ") };
+        let out = Str.push(number(Str.push(number(out, px(b.x)), ' '), px(b.y)), ' ');
+        continue(i + 1, number(Str.push(number(out, px(b.w)), ' '), px(b.h)))
+      } else {
+        continue(i + 1, out)
+      }
+    } else {
+      break(out)
+    }
+  };
+  view.free(v);
+  draw.free(d);
+  out
+}
+
+proc is(got: Str, want: Str) -> Bool {
+  let same = Str.eq(got, want);
+  if !same {
+    io.print_str("got  ");
+    io.print_str(got);
+    io.print_str("\nwant ");
+    io.print_str(want);
+    io.print_str("\n")
+  }
+  Str.drop(got);
+  Str.drop(want);
+  same
+}
+
+fn item(d: draw.Draw(i64), l: look.Look) -> draw.Draw(i64) {
+  draw.done(draw.open(d, draw.Role.item, l))
+}
+fn list(
+  d: draw.Draw(i64), l: look.Look, inside: (d: draw.Draw(i64)) -> draw.Draw(i64)
+) -> draw.Draw(i64) {
+  draw.within(draw.open(d, draw.Role.list, l), inside)
+}
+fn sized(w: i64, h: i64) -> look.Look { look.height(look.width(look.plain(), w), h) }
+
+// ----- Layout -----
+
+proc test.a_row_shares_the_room_that_is_left() -> Bool {
+  is(
+    places(
+      fn(d, n) => list(d, look.height(look.pad(look.row(10), 5), 40), fn(d) => {
+        let d = item(d, sized(50, 20));
+        let d = item(d, look.height(look.grow(look.plain()), 10));
+        item(d, look.stretched(look.own_place(look.shares(look.plain(), 2), 5)))
+      }),
+    ),
+    "0 0 400 40; 5 10 50 20; 65 15 106 10; 181 5 213 30"
+  )
+}
+
+proc test.a_row_that_is_too_narrow_shrinks_what_may_shrink() -> Bool {
+  is(
+    places(
+      fn(d, n) => list(d, look.row(0), fn(d) => {
+        let d = item(d, look.rigid(sized(200, 10)));
+        let d = item(d, sized(200, 10));
+        item(d, sized(200, 10))
+      }),
+    ),
+    "0 0 400 10; 0 0 200 10; 200 0 100 10; 300 0 100 10"
+  )
+}
+
+// The same downwards: a box with a height of its own is made lower, but not lower than what is in it.
+proc test.a_column_that_is_too_low_shrinks_what_may_shrink() -> Bool {
+  is(
+    places(
+      fn(d, n) => list(d, look.height(look.col(0), 100), fn(d) => {
+        let d = item(d, look.rigid(sized(10, 60)));
+        let d = draw.box(d, look.height(look.plain(), 60), fn(d) => item(d, sized(10, 30)));
+        item(d, sized(10, 60))
+      }),
+    ),
+    "0 0 400 100; 0 0 10 60; 0 60 10 30; 0 90 10 10"
+  )
+}
+
+proc test.what_has_no_room_goes_to_a_new_line() -> Bool {
+  is(
+    places(
+      fn(d, n) => list(d, look.line_gap(look.wrap(look.row(10)), 4), fn(d) => {
+        let d = item(d, sized(150, 20));
+        let d = item(d, sized(150, 30));
+        item(d, sized(150, 20))
+      }),
+    ),
+    "0 0 400 54; 0 5 150 20; 160 0 150 30; 0 34 150 20"
+  )
+}
+
+proc test.a_column_puts_the_rest_between_or_after() -> Bool {
+  is(
+    places(
+      fn(d, n) => draw.box(d, look.row(0), fn(d) => {
+        let d = list(
+          d, look.apart(look.height(look.width(look.col(0), 100), 100)),
+          fn(d) => item(item(d, sized(10, 10)), sized(20, 10))
+        );
+        list(
+          d, look.trailing(look.ended(look.height(look.width(look.col(0), 100), 100))),
+          fn(d) => item(d, sized(10, 10))
+        )
+      }),
+    ),
+    "0 0 100 100; 0 0 10 10; 0 90 20 10; 100 0 100 100; 190 90 10 10"
+  )
+}
+
+proc test.a_grid_has_columns_of_the_same_width() -> Bool {
+  is(
+    places(fn(d, n) => {
+      let d = list(
+        d, look.grid(3, 20),
+        fn(d) => item(
+          item(item(item(d, sized(10, 10)), look.height(look.plain(), 30)), look.plain()),
+          look.height(look.plain(), 5)
+        ),
+      );
+      list(
+        d, look.tiles(90, 10), fn(d) => item(item(d, look.height(look.plain(), 7)), look.plain())
+      )
+    }),
+    "0 0 400 55; 0 0 10 10; 140 0 120 30; 280 0 120 30; 0 50 120 5; 0 55 400 7; 0 55 92 7; 102 55 92 7",
+  )
+}
+
+proc test.a_stack_puts_boxes_where_they_say() -> Bool {
+  is(
+    places(
+      fn(d, n) => list(d, look.height(look.width(look.stack(), 100), 50), fn(d) => {
+        let d = item(d, look.plain());
+        let d = item(d, look.place(sized(10, 10), 3, 3, -2, -3));
+        item(d, look.place(sized(10, 10), 2, 1, 0, 0))
+      }),
+    ),
+    "0 0 100 50; 0 0 100 50; 88 37 10 10; 45 0 10 10"
+  )
+}
+
+proc test.shares_of_the_parent_and_limits() -> Bool {
+  is(
+    places(
+      fn(d, n) => list(d, look.height(look.width(look.col(0), 200), 100), fn(d) => {
+        let d = item(d, look.tall(look.wide(look.plain(), look.share(50)), look.share(25)));
+        let d = item(d, look.max_width(look.height(look.plain(), 10), 80));
+        item(
+          d,
+          look.at_least_tall(
+            look.min_width(look.wide(look.plain(), look.px(5)), 40), look.of_window(5)
+          ),
+        )
+      }),
+    ),
+    "0 0 200 100; 0 0 100 25; 0 25 80 10; 0 35 40 15"
+  )
+}
+
+// A box that was laid out twice in the same size gave the width of something else as its height: the list then seemed to have nothing to scroll to.
+proc test.a_box_in_a_box_that_grows_keeps_its_height() -> Bool {
+  let d = frame(
+    0, 300, fn(d, n) => draw.box(d, look.tall(look.col(0), look.of_window(100)), fn(d) => {
+      let d = draw.box(d, look.height(look.plain(), 50), fn(d) => d);
+      draw.box(
+        d, look.grow(look.col(0)),
+        fn(d) => draw.box(
+          d, look.scroll(look.grow(look.col(0))),
+          fn(d) => item(d, look.rigid(look.height(look.plain(), 5000)))
+        ),
+      )
+    }),
+  );
+  let v = view.arrange(d, view.new(face.new(face.built(), 1.0)), 400, 300, view.still(1.0));
+  let ok = loop (i: i64 = 0) -> Bool where 0 <= i {
+    if i < vec.len(v.w.nodes) {
+      if v.w.nodes[i].inh == 5000 * 64 && layout.get_box(v.w.boxes, i).h == 250 * 64 {
+        break(true)
+      } else {
+        continue(i + 1)
+      }
+    } else {
+      break(false)
+    }
+  };
+  view.free(v);
+  draw.free(d);
+  ok
+}
+
+fn letters(d: draw.Draw(i64), l: look.Look, ref s: Str) -> draw.Draw(i64) {
+  draw.within(draw.open(d, draw.Role.item, l), fn(d) => draw.show(d, s))
+}
+
+// The pieces of the first text: how many there are, and the last with its dots.
+proc pieces(l: look.Look, s: Str) -> Str {
+  let d = frame(0, 300, fn(d, n) => letters(d, l, s));
+  let v = view.arrange(d, view.new(face.new(face.built(), 1.0)), 400, 300, view.still(1.0));
+  let out = loop (i: i64 = 0, out: Str = "") -> Str where 0 <= i {
+    if i < vec.len(v.w.runs) {
+      let r = v.w.runs[i];
+      let t = layout.text_of(d, v.nodes, r.node);
+      let out = if 0 <= t.scope && t.scope < vec.len(d.back.store) {
+        text.append_range(out, d.back.store[t.scope].body, r.from, r.to)
+      } else {
+        out
+      };
+      continue(i + 1, Str.concat(out, if r.dots { "..|" } else { "|" }))
+    } else {
+      break(out)
+    }
+  };
+  view.free(v);
+  draw.free(d);
+  Str.drop(s);
+  out
+}
+
+proc test.text_is_broken_between_words() -> Bool {
+  let a = is(pieces(look.width(look.plain(), 60), "one two  three\nfour"), "one two|three|four|");
+  let b = is(
+    pieces(look.unbroken(look.width(look.plain(), 60)), "one two three four"), "one two three four|"
+  );
+  let c = is(
+    pieces(look.lines(look.width(look.plain(), 70), 2), "one two three four five six"),
+    "one two|three four..|"
+  );
+  let e = is(pieces(look.as_written(look.width(look.plain(), 60)), "a  b\n\nc"), "a  b|c|");
+  let f = is(pieces(look.width(look.plain(), 30), "unbreakable"), "unbr|eak|able|");
+  let g = is(
+    pieces(look.width(look.plain(), 30), "\u{4f60}\u{597d}\u{4f60}\u{597d}"),
+    "\u{4f60}\u{597d}\u{4f60}|\u{597d}|"
+  );
+  a && b && c && e && f && g
+}
+
+// ----- Painting -----
+
+fn pixel(ref c: paint.Canvas, x: i64, y: i64) -> i64 {
+  let i = (y * c.w + x) * 4;
+  if 0 <= i && 3 <= c.n && i < c.n - 3 {
+    i64.or(i64.or(i64.shl(c.px[i + 2], 16), i64.shl(c.px[i + 1], 8)), c.px[i])
+  } else {
+    -1
+  }
+}
+
+proc test.boxes_cover_whole_pixels_and_stay_in_the_clip() -> Bool {
+  let c = paint.canvas(40, 20, look.hex(16777215));
+  let c = paint.box(
+    c, paint.Area.area(0, 0, 10, 20), paint.Shape.shape(3, 2, 30, 10, 0, 0, 0, 0), look.hex(255),
+    100
+  );
+  let a = pixel(c, 3, 2) == 255 && pixel(c, 9, 11) == 255 && pixel(c, 10, 5) == 16777215
+    && pixel(c, 2, 5) == 16777215;
+  let b = pixel(c, 3, 12) == 16777215 && pixel(c, 3, 1) == 16777215;
+  // Outside of the canvas nothing happens.
+  let c = paint.box(
+    c, paint.Area.area(-90, -90, 900, 900), paint.Shape.shape(-50, -50, 52, 52, 0, 0, 0, 0),
+    look.hex(0), 50
+  );
+  let e = pixel(c, 0, 0) == 8355711 || pixel(c, 0, 0) == 8421504;
+  paint.drop(c);
+  a && b && e
+}
+
+// A canvas of any size and a row of any length: the vectors and the rest give the same as one pixel after the other.
+proc test.a_wash_is_the_same_at_every_place() -> Bool {
+  loop (w: i64 = 1, ok: Bool = true) -> Bool {
+    if 40 < w {
+      break(ok)
+    } else {
+      let c = paint.box(
+        paint.canvas(w, 1, look.hex(1193046)), paint.Area.area(0, 0, w, 1),
+        paint.Shape.shape(0, 0, w, 1, 0, 0, 0, 0), look.hex(16702650), 37
+      );
+      let first = pixel(c, 0, 0);
+      let same = loop (x: i64 = 0) -> Bool {
+        if w <= x {
+          break(true)
+        } else if pixel(c, x, 0) == first {
+          continue(x + 1)
+        } else {
+          break(false)
+        }
+      };
+      paint.drop(c);
+      continue(w + 1, ok && same)
+    }
+  }
+}
+
+proc covered(ref m: paint.Mask) -> i64 {
+  loop (i: i64 = 0, sum: i64 = 0) -> i64 where 0 <= i {
+    if i < m.n { continue(i + 1, sum + m.px[i]) } else { break(sum) }
+  }
+}
+
+fn near(a: i64, b: i64, far: i64) -> Bool { a - b <= far && b - a <= far }
+
+proc area(s: Str, t: paint.Turn) -> i64 {
+  let p = paint.read_path(s, t);
+  let m = paint.filled(p);
+  let n = covered(m);
+  paint.free_mask(m);
+  paint.free_path(p);
+  Str.drop(s);
+  i64.div(n * 10 + 127, 255)
+}
+
+// What a path covers is its area, wherever it lies between the pixels.
+proc test.a_path_covers_its_area() -> Bool {
+  let one = paint.Turn.turn(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+  let part = paint.Turn.turn(1.0, 0.0, 0.0, 1.0, 0.37, 0.61);
+  let a = near(area("M0 0L10 0L10 10L0 10Z", one), 1000, 1);
+  let b = near(area("M0 0L10 0L10 10L0 10Z", part), 1000, 12);
+  let c = near(area("M0 0L10 0L0 10Z", part), 500, 12);
+  // A square with a hole that goes round the other way.
+  let e = near(area("M0 0L10 0L10 10L0 10ZM2 2L2 8L8 8L8 2Z", part), 640, 14);
+  // A circle of curves with the radius 10.
+  let f = near(
+    area(
+      "M10 0C15.523 0 20 4.477 20 10C20 15.523 15.523 20 10 20C4.477 20 0 15.523 0 10C0 4.477 4.477 0 10 0Z",
+      part
+    ),
+    3142, 30
+  );
+  a && b && c && e && f
+}
+
+proc test.a_line_is_as_thick_as_it_should_be() -> Bool {
+  let s = "M5 5L25 5";
+  let p = paint.read_path(s, paint.Turn.turn(1.0, 0.0, 0.0, 1.0, 0.0, 0.0));
+  let m = paint.stroked(p, 2.0);
+  let n = i64.div(covered(m), 255);
+  paint.free_mask(m);
+  paint.free_path(p);
+  Str.drop(s);
+  near(n, 43, 1)
+}
+
+proc test.things_that_are_faint_together() -> Bool {
+  let c = paint.canvas(20, 20, look.hex(0));
+  let all = paint.all(c);
+  let k = paint.keep(c, paint.Area.area(2, 2, 18, 18));
+  let c = paint.box(c, all, paint.Shape.shape(4, 4, 8, 8, 0, 0, 0, 0), look.hex(16777215), 100);
+  let c = paint.box(c, all, paint.Shape.shape(6, 6, 8, 8, 0, 0, 0, 0), look.hex(16777215), 100);
+  let c = paint.fade(c, k, 40);
+  // Where they lie on top of each other it is no lighter than elsewhere.
+  let ok = pixel(c, 5, 5) == pixel(c, 7, 7) && pixel(c, 5, 5) == 6710886 && pixel(c, 3, 3) == 0;
+  paint.drop(c);
+  ok
+}
+
+// ----- Typefaces -----
+
+fn unhex(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) - 1 {
+    unhex(text.push_byte(out, text.hex_value(s[i]) * 16 + text.hex_value(s[i + 1])), s, i + 2)
+  } else {
+    out
+  }
+}
+
+// A typeface with five signs that was made for this test: a box, A, O with a hole, both as one sign at U+00C6, and a space. A and O stand closer together.
+fn tiny() -> Str {
+  let hex = "0001000000090080000300104f532f32000000000000009c00000060636d617000000000000000fc00000044676c79660000000000000140000000e86865616400000000000002280000003668686561000000000000026000000024686d74780000000000000284000000146b65726e0000000000000298000000186c6f636100000000000002b0000000186d61787000000000000002c800000020000401f4019000050000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000300010000000c000400380000000a00080002000200200041004f00c6ffff000000200041004f00c6ffffffe4ffc0ffb3ff3d00010000000000000000000000020032000001c202bc00030007000001010101010101010032000001900000fea2012c0000fed4000002bc0000fd440032000002580000000100000000025802bc0006000001010101010101000000fa006400faff9cff38ff38000002bc0000fd4400000230fdd0000000000200000000025802bc0007000f000001000100010001000100010001000100012cfed400000000012c012c00000000fed400c800000000ff38ff380000000000000000015e015e00000000fea2fea20064000000fa00fa00000000ff06ff06ffff00000000051402bc002300010000000000030002028a000000000001000000010000000000005f0f3cf5000003e80000000000000000000000000000000000000000051402bc000000080002000100000000000100000320ff380000051400000000051400010000000000000000000000000000000501f40000025800000258000005140000012c000000000001000000140001000100060000000000010002ff9c00000000000000380000006c000000cc000000e8000000e80001000000050000000000000000000000000000000000000000000000000000";
+  let s = unhex("", hex, 0);
+  Str.drop(hex);
+  s
+}
+
+proc sign_size(ref t: truetype.Font, g: i64) -> i64 {
+  let m = truetype.draw(t, g, 100.0, 0.0, 0.0, false);
+  let n = i64.div(covered(m), 255);
+  paint.free_mask(m);
+  n
+}
+
+proc test.a_typeface_is_read() -> Bool {
+  match truetype.open(tiny(), 0) {
+    none => false,
+    some(t) => {
+      let a = truetype.sign(t, 'A') == 1 && truetype.sign(t, 'O') == 2 && truetype.sign(t, 198) == 3
+        && truetype.sign(t, 'x') == 0;
+      let b = truetype.width(t, 1) == 600 && truetype.width(t, 3) == 1300
+        && truetype.width(t, 99) == truetype.width(t, 4);
+      let c = truetype.kerning(t, 1, 2) == -100 && truetype.kerning(t, 2, 1) == 0;
+      // At 100 pixels for 1000 units: the O is an ellipse of curves of 60 by 70 with one of 40 by 50 cut out.
+      let o = sign_size(t, 2);
+      let e = near(o, i64.div((60 * 70 - 40 * 50) * 5, 6), 40);
+      let f = near(sign_size(t, 3), sign_size(t, 1) + o, 2);
+      truetype.free(t);
+      a && b && c && e && f
+    },
+  }
+}
+
+// Files that are cut off or have another byte somewhere: they are refused or drawn in some way, and nothing else happens.
+proc test.broken_typefaces_do_no_harm() -> Bool {
+  let whole = tiny();
+  let n = Str.len(whole);
+  let r = loop (i: i64 = 0, seed: i64 = 12345) -> Bool {
+    if 2 * n <= i {
+      break(true)
+    } else {
+      let seed = seed *% 6364136223846793005 +% 1442695040888963407;
+      let s = if i < n {
+        text.slice(whole, 0, i)
+      } else {
+        let at = i - n;
+        let b = i64.and(i64.shr_u(seed, 33), 255);
+        std.append(text.push_byte(text.slice(whole, 0, at), b), text.slice(whole, at + 1, n))
+      };
+      match truetype.open(s, 0) {
+        none => Unit.unit,
+        some(t) => {
+          let g = truetype.sign(t, 'A');
+          let k = truetype.kerning(t, g, truetype.sign(t, 'O'));
+          let m = truetype.draw(t, g, 20.0, 0.25, 0.5, true);
+          paint.free_mask(m);
+          let m = truetype.draw(t, 3, 20.0, 0.0, 0.0, false);
+          paint.free_mask(m);
+          truetype.free(t)
+        },
+      }
+      continue(i + 1, seed)
+    }
+  };
+  Str.drop(whole);
+  r
+}
+
+// ----- Fields -----
+
+proc said(e: edit.Edit, want: Str, at: i64, from: i64) -> Bool {
+  let ok = e.at == at && e.from == from;
+  if !ok { print_line(e.at) }
+  let t = Str.clone(e.text);
+  edit.free(e);
+  is(t, want) && ok
+}
+
+proc test.typing_and_taking_back() -> Bool {
+  let e = edit.new(1, "One");
+  let e = edit.insert(edit.insert(edit.insert(e, " ", 1), "t", 1), "wo", 1);
+  let a = said(edit.undo(edit.replace(edit.new(1, "x"), 0, 1, "y", 0), false), "x", 1, 1);
+  let e = edit.undo(e, false);
+  let b = Str.len(e.text) == 3;
+  let e = edit.undo(e, true);
+  let c = said(edit.undo(e, true), "One two", 7, 7);
+  a && b && c
+}
+
+proc test.words_lines_and_signs() -> Bool {
+  let s = fn(id: i64) => edit.new(id, "a\u{301}b caf\u{e9}, \u{1f469}\u{200d}\u{1f680}!");
+  // The rocket woman is one sign, and so is the letter with its mark.
+  let a = said(edit.rub(edit.left(s(1), false), false, 0), "a\u{301}b caf\u{e9}, !", 12, 12);
+  let b = said(
+    edit.rub(edit.go(s(1), 3, false), false, 0), "b caf\u{e9}, \u{1f469}\u{200d}\u{1f680}!", 0, 0
+  );
+  let c = said(edit.erase(edit.word_at(s(1), 6)), "a\u{301}b , \u{1f469}\u{200d}\u{1f680}!", 5, 5);
+  let e = said(edit.rub(edit.go(s(1), 5, false), true, 2), "a\u{301}b ", 5, 5);
+  a && b && c && e
+}
+
+proc test.what_an_input_method_works_on() -> Bool {
+  let e = edit.compose(edit.new(1, "a"), "ni", 2);
+  let e = edit.compose(e, "ni h", 4);
+  let a = e.mark == 1 && e.end == 5;
+  let e = edit.insert(e, "\u{4f60}", 0);
+  let b = e.mark == -1;
+  let c = said(e, "a\u{4f60}", 4, 4);
+  a && b && c
+}
+
+// ----- No typefaces -----
+
+// On a machine without any typeface the letters of the library are drawn.
+proc test.without_typefaces_there_is_text() -> Bool {
+  let show: (d: draw.Draw(i64), ref n: i64) -> draw.Draw(i64) = fn(d, ref n) => draw.show(d, "Harbour desk");
+  let none = fonts.system(text.List.cons("/nowhere/at/all", text.List.nil), "Inter", "monospace");
+  let a = picture.of(0, show, 120, 30, 1.0, false, none);
+  let b = picture.of(0, show, 120, 30, 1.0, false, face.built());
+  let some = loop (i: i64 = 0) -> Bool where 0 <= i {
+    if b.n <= i { break(false) } else if b.px[i] < 100 { break(true) } else { continue(i + 1) }
+  };
+  let ra = picture.rows(a);
+  let rb = picture.rows(b);
+  let same = Str.eq(ra, rb);
+  Str.drop(ra);
+  Str.drop(rb);
+  paint.drop(a);
+  paint.drop(b);
+  some && same
+}
+
+// ----- What lies on what -----
+
+// A page paints a box that is moved after all that stands still, also when that comes later in the tree and in another box.
+proc test.what_is_moved_lies_above_what_stands() -> Bool {
+  let show: (d: draw.Draw(i64), ref far: i64) -> draw.Draw(i64) = fn(d, ref far) => draw.box(
+    d, look.row(0), fn(d) => {
+      let square = fn(c: i64) => look.fill(
+        look.height(look.width(look.plain(), 20), 20), look.hex(c)
+      );
+      let d = draw.box(
+        d, look.plain(),
+        fn(d) => draw.within(
+          draw.at(draw.open(d, draw.Role.none, square(255)), draw.Put.x, f64.from_i64(far)),
+          fn(d) => d
+        ),
+      );
+      draw.box(d, look.plain(), fn(d) => draw.box(d, square(65280), fn(d) => d))
+    },
+  );
+  let c = picture.of(10, show, 60, 30, 1.0, false, face.built());
+  let r = pixel(c, 5, 5) != 255 && pixel(c, 12, 5) == 255 && pixel(c, 25, 5) == 255
+    && pixel(c, 35, 5) == 65280;
+  paint.drop(c);
+  r
+}
+
+// ----- What is painted anew -----
+
+// A picture of many things that depends on every bit of `n`.
+fn scene(d: draw.Draw(i64), n: i64) -> draw.Draw(i64) {
+  let on = fn(k: i64) => i64.and(i64.shr_u(n, k), 1) == 1;
+  draw.box(d, look.pad(look.fill(look.col(6), look.ground()), 8), fn(d) => {
+    let d = draw.words(d, look.sized(look.plain(), if on(0) { 5 } else { 4 }), "Tea and boats");
+    let d = draw.box(
+      d,
+      look.lifted(
+        look.round(look.pad(look.fill(look.row(8), look.surface()), 6), 3),
+        if on(1) { 2 } else { 1 }
+      ),
+      fn(d) => {
+        let d = letters(
+          d, look.colour(look.plain(), if on(2) { look.accent() } else { look.ink() }), "Aurora"
+        );
+        let d = letters(
+          d,
+          look.faded(
+            look.round(look.fill(look.plain(), look.good_tint()), 2), if on(3) { 40 } else { 100 }
+          ),
+          "paid"
+        );
+        if on(4) {
+          letters(d, look.border(look.dashed(look.plain()), look.rule()), "late")
+        } else {
+          d
+        }
+      },
+    );
+    let d = draw.box(
+      d, look.clip(look.round(look.height(look.width(look.stack(), 120), 40), 4)), fn(d) => {
+        let d = item(
+          d, look.fill(look.plain(), if on(5) { look.warn_tint() } else { look.bad_tint() })
+        );
+        letters(d, look.place(look.plain(), 1, 1, if on(6) { 9 } else { 3 }, 4), "in a round box")
+      },
+    );
+    let d = if on(7) {
+      letters(d, look.underlined(look.plain()), "One line more moves the rest")
+    } else {
+      d
+    };
+    let d = draw.done(
+      draw.value(
+        draw.open(d, draw.Role.field, look.border(look.width(look.plain(), 90), look.rule())),
+        if on(8) { "abc" } else { "abd" }
+      ),
+    );
+    let d = draw.within(
+      draw.open(d, draw.Role.drawing, look.square(look.plain(), 24)),
+      fn(d) => draw.done(
+        draw.along(
+          draw.open(d, draw.Role.path, look.border(look.plain(), look.accent())),
+          if on(9) { "M2 2L20 20" } else { "M2 20L20 2" }
+        ),
+      ),
+    );
+    if on(10) {
+      draw.within(
+        draw.is(
+          draw.open(
+            d, draw.Role.dialog,
+            look.lifted(look.pad(look.fill(look.plain(), look.raised()), 20), 3)
+          ),
+          draw.Is.modal, true
+        ),
+        fn(d) => draw.text(d, "Really?")
+      )
+    } else {
+      d
+    }
+  })
+}
+
+type Both : Own { both(v: view.View, c: paint.Canvas) }
+
+proc again(v: view.View, c: paint.Canvas, n: i64, whole: Bool) -> Both {
+  let now = view.still(1.0);
+  let d = frame(n, 300, scene);
+  let v = view.record(d, view.arrange(d, v, 400, 300, now), now);
+  let areas = if whole { vec.push(vec.new(paint.Area), paint.all(c)) } else { view.changed(v) };
+  let r = loop (v: view.View = v, c: paint.Canvas = c, i: i64 = 0) -> Both where 0 <= i {
+    if i < vec.len(areas) {
+      match view.paint(d, v, c, areas[i]) { painted(v, c) => continue(v, c, i + 1) }
+    } else {
+      break(Both.both(v, c))
+    }
+  };
+  vec.drop(areas);
+  draw.free(d);
+  r
+}
+
+proc same_canvas(ref a: paint.Canvas, ref b: paint.Canvas) -> Bool {
+  if a.n != b.n {
+    false
+  } else {
+    loop (i: i64 = 0) -> Bool where 0 <= i {
+      if i < a.n && i < b.n {
+        if a.px[i] == b.px[i] { continue(i + 1) } else { break(false) }
+      } else {
+        break(true)
+      }
+    }
+  }
+}
+
+// From any picture to any other: what is painted where something changed is what is painted when all of it is.
+proc test.painting_what_changed_gives_the_whole_picture() -> Bool {
+  let start = Both.both(view.new(face.new(face.built(), 1.0)), paint.canvas(400, 300, 255));
+  let end = loop (
+    b: Both = start, k: i64 = 0, n: i64 = 0, seed: i64 = 99, ok: Bool = true
+  ) -> Bool {
+    match b {
+      both(v, c) => if 60 <= k || !ok {
+        view.free(v);
+        paint.drop(c);
+        break(ok)
+      } else {
+        let seed = seed *% 6364136223846793005 +% 1442695040888963407;
+        // Often one thing changes, sometimes many.
+        let bits = i64.shr_u(seed, 40);
+        let n = if i64.and(bits, 7) == 0 {
+          i64.and(i64.shr_u(bits, 3), 2047)
+        } else {
+          i64.xor(n, i64.shl(1, i64.rem(i64.shr_u(bits, 3), 11)))
+        };
+        match again(v, c, n, false) {
+          both(v, c) => match again(
+            view.new(face.new(face.built(), 1.0)), paint.canvas(400, 300, 0), n, true
+          ) {
+            both(w, whole) => {
+              let same = same_canvas(c, whole);
+              if !same { print_line(n) }
+              view.free(w);
+              paint.drop(whole);
+              continue(Both.both(v, c), k + 1, n, seed, ok && same)
+            },
+          },
+        }
+      },
+    }
+  };
+  end
+}
+
+// The same picture needs nothing, and a small change little.
+proc test.little_is_painted_for_a_small_change() -> Bool {
+  match again(view.new(face.new(face.built(), 1.0)), paint.canvas(400, 300, 0), 0, true) {
+    both(v, c) => {
+      let now = view.still(1.0);
+      let d = frame(0, 300, scene);
+      let v = view.record(d, view.arrange(d, v, 400, 300, now), now);
+      let none = view.changed(v);
+      let a = vec.len(none) == 0;
+      vec.drop(none);
+      draw.free(d);
+      let d = frame(256, 300, scene);
+      let v = view.record(d, view.arrange(d, v, 400, 300, now), now);
+      let some = view.changed(v);
+      let b = vec.len(some) == 1
+        && (
+          if 0 < vec.len(some) {
+            (some[0].x1 - some[0].x0) * (some[0].y1 - some[0].y0) < 6000
+          } else {
+            false
+          }
+        );
+      vec.drop(some);
+      draw.free(d);
+      view.free(v);
+      paint.drop(c);
+      a && b
+    },
+  }
+}
+
+// ----- Files -----
+
+proc test.a_picture_as_a_file() -> Bool {
+  let c = paint.fill(
+    paint.canvas(5, 3, look.hex(1193046)), paint.Area.area(0, 0, 9, 9), paint.Area.area(1, 1, 3, 2),
+    look.hex(16777215)
+  );
+  let s = picture.png(c);
+  let head = text.byte_at(s, 0) == 137 && text.byte_at(s, 19) == 5 && text.byte_at(s, 23) == 3;
+  let body = text.slice(s, 41, Str.len(s) - 16);
+  let rows = match gzip.unzlib(body, 1000) {
+    ok(t) => t,
+    too_long => "",
+    bad(why) => why,
+  };
+  let good = Str.len(rows) == 3 * 16 && text.byte_at(rows, 0) == 1 && text.byte_at(rows, 1) == 18
+    && text.byte_at(rows, 4) == 0 && text.byte_at(rows, 20) == 237;
+  Str.drop(rows);
+  Str.drop(body);
+  Str.drop(s);
+  paint.drop(c);
+  head && good
+}

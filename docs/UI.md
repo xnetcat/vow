@@ -311,7 +311,124 @@ done; `stage.end` prints why, with an outline of the picture, and gives `false`.
 | `stage.looks(outline)` | is this the whole picture |
 
 Things are found by the name that a screen reader says. A button without a name cannot be tested, nor used by someone who cannot see it.
-The stage does not know where things are. What depends on the layout needs a look at the page.
+The stage does not know where things are. What depends on the layout is seen in a picture.
+
+## Pictures without a browser
+
+`picture.of` draws what a function like `show` makes of a state, here 420 by 140 pixels of a window at two pixels for each, by day. `picture.png` makes a file of
+it, and the checksum of its pixels is enough for a test.
+
+```vow
+import "std/gzip.vow";
+import "std/ui/kit.vow";
+import "std/ui/face.vow";
+import "std/ui/picture.vow";
+
+type Msg { more }
+
+fn show(d: draw.Draw(Msg), ref name: Str) -> draw.Draw(Msg) {
+  draw.within(draw.open(d, draw.Role.main, look.pad(look.col(12), 24)), fn(d) => {
+    let d = kit.title(d, 1, $"Tea for {name}");
+    kit.button(d, kit.Kind.main, "One more cup", Msg.more)
+  })
+}
+
+proc main() {
+  let c = picture.of("Ane", show, 420, 140, 2.0, false, face.built());
+  let png = picture.png(c); // fs.write("tea.png", png)
+  let rows = picture.rows(c);
+  print_line($"{c.w} by {c.h}, {gzip.crc32(rows)}");
+  Str.drop(rows);
+  Str.drop(png);
+  paint.drop(c)
+}
+// prints: 840 by 280, 3077038642
+```
+
+`face.built()` is a typeface that is part of the library. With it a picture has the same bytes on ARM64, x86-64 and WebAssembly.
+`crates/cli/tests/view.rs` compares the programs of `examples/ui/` in this way. The typefaces that are installed are what
+`fonts.system(text.words("/usr/share/fonts"), "Inter, sans-serif", "monospace")` of `std/ui/fonts.vow` gives.
+
+What it can do with letters: outlines of TrueType (`.ttf`, and the first typeface of a `.ttc`), pairs that are set closer, ligatures, and scripts that are written from left to right with a sign for
+each letter. Files with outlines of PostScript (`.otf`), the axes of variable typefaces, marks that have to be placed on a letter, Arabic and the scripts of India are not covered.
+
+A picture shows boxes, text, borders, corners, shadows and paths. It has no pictures from an address (`draw.source`) yet: their box stays empty.
+
+## Windows
+
+A page can have a window of its own instead of a browser, without a change to the program:
+
+```sh
+vow run --window examples/ui/gallery.vow
+vow build --window examples/ui/gallery.vow -o gallery
+```
+
+A window does things for the program that it calls no proc for: it connects to any address that `ui.fetch` names, reads and writes files (typefaces, settings,
+`ui.store`), uses the clipboard, and starts other programs (the browser for a link, and a copy of itself for a request on Linux). In a package with an `allow`, `--window` needs the
+kind `window` for all of that together ([LANGUAGE.md 4.4](LANGUAGE.md)); `vow effects --window FILE` shows it.
+
+The program is one file, which needs nothing that has to be installed. `vow` draws the window itself, as `picture.of` does, and only what has changed.
+Windows exist on macOS and Linux, for ARM64 and x86-64. The system Windows has none yet: there `--window` is refused, and the page runs in a browser.
+
+| | On macOS | On Linux |
+|---|---|---|
+| Letters | those of the system, through CoreText, so all scripts. Emoji have no colours. | the TrueType typefaces (`.ttf`, `.ttc`) in `/usr/share/fonts`, `/usr/local/share/fonts`, `~/.local/share/fonts` and `~/.fonts`; without any, that of the library. Arabic letters are not joined, and those of India not put together. |
+| Keys | the shortcuts of the program, and in fields those of macOS. Input methods write into the field and show there what they work on. | the shortcuts of the program, and in fields the usual ones with Ctrl. The layout is that of the system, with dead keys and AltGr. Input methods (IBus, Fcitx) write into the field by Wayland, and not at all by X11. |
+| Menus | About, Hide and Quit, New Window, Undo, Cut, Copy, Paste, Select All, and those of the windows. Each new window begins with the first state of the program. | none, and one window for each process |
+| Screen readers | VoiceOver and others get the roles, names, values and states, can press, fill and move the focus, and hear what `alert` and `status` say. The tests ask AppKit for it as they do; nobody has tried it with VoiceOver itself. | nothing (AT-SPI) |
+| `ui.store`, `ui.stored` | files in `~/Library/Application Support/NAME`, one for each key. NAME is that of the program's file without `.vow`. | files in `$XDG_DATA_HOME/NAME` or `~/.local/share/NAME` |
+| `ui.fetch` | addresses that begin with `https://` or `http://`. Cookies are forgotten when the window closes. An answer over 16 MiB fails. | the same. The certificates are those of the system. |
+| Texts from other programs | as macOS gives them | up to 16 MiB. The window goes on while a text comes. A longer one, one that pauses for 10 seconds and one that takes longer than 30 are not pasted, and a line on standard error says so. |
+| Titles | of any length | the first 4,096 bytes by X11, 4,000 by Wayland |
+| `ui.go`, `ui.back` | change the address that the program hears of; nothing shows it | the same |
+| `ui.load`, links to other sites | open the address with the program that the user has for `https://`, `http://` or `mailto:`; other addresses do nothing | the same, through `xdg-open` |
+| `ui.custom` | fails: there is no JavaScript | the same |
+
+On Linux the program speaks to the compositor or the X server over its socket and needs no library but that of C (glibc). Both have to be on the same computer.
+Like every program for Linux that calls C, it cannot use `par let`, threads, channels or locks: `vow build --window` refuses it.
+
+- By Wayland, when `WAYLAND_DISPLAY` is there and the compositor draws title bars (`xdg-decoration`: KDE, Sway and others built on wlroots). The size of the
+  letters follows the compositor, also by parts such as 1.25, where it has `fractional-scale` and `viewporter`; without them it enlarges the picture itself.
+- Otherwise by X11, when `DISPLAY` is there. GNOME draws no title bars for windows by Wayland, so there the program goes through XWayland and gets one. The size of
+  the letters follows `Xft.dpi`.
+- By Wayland without a title bar, when there is no `DISPLAY`.
+
+The tests run it by X11 in Xvfb, and by Wayland in Weston and in a compositor of their own that checks each request. Nobody has tried it on a desktop of KDE, GNOME or Sway yet.
+Dark or light is what the settings of GTK or KDE say when the window opens.
+
+A picture takes 0.4 ms while the 100,000 messages of `examples/ui/mail.vow` scroll, and 6 ms for 10,000 rows of two texts without
+`kit.list`, all of them in the tree (the median of 300 on an Apple M4, 2000 by 1440 pixels, by `std/ui/shell.vow` alone). A new picture of all 10,000 rows, after a
+message, takes 15 ms.
+
+Text can be selected in fields only, and pictures from an address (`draw.source`) stay empty.
+
+For a test, the variable `VOW_WINDOW` names a file with one thing to do in each line. On macOS nobody sees the window then, it does not get
+the keyboard, and its clipboard is its own. On Linux it opens where `WAYLAND_DISPLAY` or `DISPLAY` say, so tests start an `Xvfb` for it. `ui.store` writes into
+`$TMPDIR/vow-window`.
+
+```text
+size 420 400
+press 200 65
+text Åse
+key Meta+a
+picture shown.png
+quit
+```
+
+| Line | Does |
+|---|---|
+| `press X Y`, `down X Y`, `up X Y`, `move X Y` | the pointer, in pixels from the top left corner |
+| `wheel X Y N` | scrolls N pixels down there |
+| `key NAME` | a key, named as for `draw.on_key`. On Linux `#65105` is the dead key with that number (a keysym). |
+| `text T`, `work T` | what an input method writes, and what it still works on |
+| `size W H` | another size |
+| `wait N` | N milliseconds |
+| `stored KEY` | waits until the program has stored something under KEY |
+| `tree FILE` | writes what a screen reader is told, a part in each line (macOS) |
+| `use NAME`, `fill NAME=TEXT` | press the part with this name and put a text into it, as a screen reader does (macOS) |
+| `built` | draws the letters of `face.built()` |
+| `picture FILE` | writes what the window shows as a PNG |
+| `quit` | ends the program, as the end of the file does |
 
 ## The controls
 
@@ -436,4 +553,4 @@ A list of 100,000 messages has about 230 elements on the page.
 - `draw.each` keeps a line only in its own list. One that moves to another list is made anew.
 - There is no field for formatted text and none for files.
 - The controls speak English where they have words of their own: the names of months and "The month before", "Keep it".
-- Windows outside of a browser do not exist yet. [`internals/ui.md`](internals/ui.md) says what a screen has to do.
+- Windows outside of a browser exist on macOS and Linux only ([Windows](#windows)). Terminals are another screen ([`TERMINAL.md`](TERMINAL.md#programs-that-fill-the-terminal)). [`internals/ui.md`](internals/ui.md) says what a screen has to do.

@@ -81,6 +81,8 @@ pub(crate) struct Machine {
 
 pub(crate) static X86: Machine =
     Machine { ints: &ORDER, floats: &XMMS, int_args: &ARG_REGS, float_args: &FARG_REGS, arm64: false, lost: CALLER_SAVED, halves: 0 };
+/// The same for code that has the address of the memory in `r15`.
+pub(crate) static X86_WITHOUT_R15: Machine = Machine { ints: ORDER.split_at(ORDER.len() - 1).0, ..X86 };
 
 /// Where the first argument slots and result slots of a call travel.
 pub(crate) const ARG_REGS: [u8; 6] = [RDI, RSI, RCX, R8, R9, R10];
@@ -433,6 +435,22 @@ fn clobbers(i: &Inst, m: &Machine, calls: &dyn Fn(&Inst) -> Set) -> (Set, Until)
     }
 }
 
+/// The results of tested sums ([`Inst::tested_sum`]) that nothing reads. They get no register, and x86-64 computes the
+/// sum in RAX for its test.
+fn tested_only(f: &Fun, order: &[B]) -> Vec<V> {
+    let insts = || order.iter().flat_map(|b| &f.blocks[*b as usize].insts);
+    let mut unread: Vec<V> = insts().filter_map(Inst::tested_sum).collect();
+    if unread.is_empty() {
+        return unread;
+    }
+    let mut read = vec![false; f.nv as usize];
+    insts().for_each(|i| i.uses(|v| read[v as usize] = true));
+    order.iter().for_each(|b| f.blocks[*b as usize].term.uses(|v| read[v as usize] = true));
+    unread.retain(|v| !read[*v as usize]);
+    unread.sort_unstable();
+    unread
+}
+
 /// Assigns locations. `order` is the order of the code, `calls` the registers a call
 /// instruction destroys, `freq` how often each block runs relative to the entry.
 pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'static Machine, calls: &dyn Fn(&Fun, &Inst) -> Set) -> Alloc {
@@ -444,6 +462,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
         start[b as usize] = next;
         next += f.blocks[b as usize].insts.len() as u32 + 2;
     }
+    let unread = if m.arm64 { Vec::new() } else { tested_only(f, order) };
     // Definitions, uses and their weights.
     let mut def_pos = vec![NONE; nv];
     let mut def_block = vec![NONE; nv];
@@ -514,7 +533,10 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
                 Inst::Wide { op: WideOp::Const(x, y), dst, .. } => constant[*dst as usize] = Some(Loc::P(*x, *y)),
                 _ => {}
             }
-            let (mask, until) = clobbers(i, m, calls);
+            let (mask, until) = match i.tested_sum() {
+                Some(dst) if unread.binary_search(&dst).is_ok() => (1 << RAX, Until::Clobber),
+                _ => clobbers(i, m, calls),
+            };
             if mask != 0 {
                 fixed.list.push((4 * number + 1, 4 * number + until as u32, mask));
                 fixed.calls.push(if moved { w + SIZE } else { u64::MAX });

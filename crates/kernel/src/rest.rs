@@ -108,14 +108,14 @@ impl Checker<'_> {
         };
         let owned = !borrow && self.is_linear(ctx, sty);
         if mode == Mode::Runtime && used > 0 && !owned && !borrow && !matches!(se, Term::Var { .. }) {
-            self.find(last.span, Slot::Rest, |_| "value".into());
+            self.find(last.span, Slot::Rest, |_| ("value".into(), false));
             return Ok(Named::Instead(named_first(t, scrut, name, *span)));
         }
         let mut arms = before.to_vec();
         if owned && used > 0 && mode == Mode::Runtime {
             arms.push(last.clone());
         } else {
-            self.find(last.span, Slot::Rest, |_| "place".into());
+            self.find(last.span, Slot::Rest, |_| ("place".into(), false));
             let body = self.in_place_of_name(&last.body, proof, scrut, last.span)?;
             arms.push(Arm { binders: Vec::new(), body, ..last.clone() });
         }
@@ -148,7 +148,7 @@ impl Checker<'_> {
         let [Arm { binders, body, .. }] = arms.as_slice() else { return Err(()) };
         let [name] = binders.as_slice() else { return Err(()) };
         let copied = mode != Mode::Ghost && !self.is_linear(ctx, ty);
-        self.find(scrut.span(), Slot::Copied, |_| copied.to_string());
+        self.find(scrut.span(), Slot::Copied, |_| (copied.to_string(), false));
         if !copied {
             return self.in_place_of_name(body, 0, scrut, *span);
         }
@@ -212,9 +212,11 @@ impl Checker<'_> {
             self.find(rest.span, Slot::Rest, |me| {
                 let line = |c: &CtorDecl| {
                     let fields: String = c.fields.iter().map(|f| format!("\t{}", f.name)).collect();
-                    format!("\n{}\t{}{fields}", c.name, me.starts(ctx, &format!("{name}.{}", c.name), args))
+                    let (start, hidden) = me.starts(ctx, &format!("{name}.{}", c.name), args);
+                    (format!("\n{}\t{start}{fields}", c.name), hidden)
                 };
-                format!("parts{}", missing.iter().map(|i| line(&data.ctors[*i])).collect::<String>())
+                let all: Vec<_> = missing.iter().map(|i| line(&data.ctors[*i])).collect();
+                (format!("parts{}", all.iter().map(|l| l.0.as_str()).collect::<String>()), all.iter().any(|l| l.1))
             });
         }
         for i in missing {
@@ -301,13 +303,17 @@ impl Checker<'_> {
         }
     }
 
-    /// Reports a variable `name` of a pattern, unused, for a field of type `ty` that has a
-    /// constructor of this name: `cons(x, nil)` matches every list with a first element.
-    pub(crate) fn looks_like_constructor(&mut self, name: &Name, ty: &V, arm: &Arm) -> R<()> {
-        let Some((data, decl, _)) = self.data_type(ty) else { return Ok(()) };
-        if decl.ctors.len() < 2 || !decl.ctors.iter().any(|c| c.name == *name && c.fields.is_empty()) {
-            return Ok(());
-        }
+    /// Whether a field of type `ty` has a constructor called `name`, which could be meant by an unused variable of this name:
+    /// `cons(x, nil)` matches every list with a first element.
+    pub(crate) fn looks_like_constructor(&mut self, name: &Name, ty: &V) -> bool {
+        let Some((_, decl, _)) = self.data_type(ty) else { return false };
+        decl.ctors.len() >= 2 && decl.ctors.iter().any(|c| c.name == *name && c.fields.is_empty())
+    }
+
+    /// Reports the variable `name` of a pattern in the program, for which [`Checker::looks_like_constructor`] holds and that the arm
+    /// does not use.
+    pub(crate) fn not_a_constructor(&mut self, name: &Name, ty: &V, arm: &Arm) {
+        let Some((data, ..)) = self.data_type(ty) else { return };
         let d = Diag::new(
             E_VARIABLE_IS_CTOR,
             arm.span,
@@ -316,7 +322,6 @@ impl Checker<'_> {
             ),
         );
         self.diags.push(d.note(format!("write `{name}()` for the constructor, or `_` for any value")));
-        Err(())
     }
 
     /// The first field of the constructor `i` that is linear in a value of `data` applied to

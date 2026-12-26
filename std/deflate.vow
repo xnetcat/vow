@@ -1,0 +1,933 @@
+// Packs as deflate data (RFC 1951), in one piece or as it comes. `std/gzip.vow` has the formats around it.
+//
+// Proved: that all places are in bounds and that every call ends. Tested: that unpacking gives the input back, by
+// `std/inflate.vow` and by the zlib of Node.
+
+import "std/text.vow";
+
+// ----- Finding matches -----
+
+// How much work packing is. `chain`: how many places to try, `nice`: a length that is good enough, `lazy`: up to which length the
+// next place is tried as well.
+type deflate.Effort { effort(chain: i64, nice: i64, lazy: i64) }
+
+// The levels 1 to 9, as those of zlib.
+fn deflate.effort(level: i64) -> deflate.Effort {
+  if level <= 1 {
+    deflate.Effort.effort(0, 0, 0)
+  } else if level <= 3 {
+    deflate.Effort.effort(level * 2, 32, 0)
+  } else if level <= 5 {
+    deflate.Effort.effort(16, 64, 16)
+  } else if level == 6 {
+    deflate.Effort.effort(32, 128, 32)
+  } else {
+    if level <= 8 {
+      deflate.Effort.effort(96, 258, 258)
+    } else {
+      deflate.Effort.effort(512, 258, 258)
+    }
+  }
+}
+
+// `head` has the last place with each hash of four bytes, and from 32768 on with each hash of three; `before` has for each of the
+// last 32768 places the one before it with the same hash of four. Places are kept modulo 2^16. An entry may say anything: what
+// it leads to is compared before it is used.
+type deflate.Places : Own { places(head: I16s(65536), before: I16s(32768), last: i64, short: i64) }
+
+fn deflate.new_places() -> deflate.Places {
+  deflate.Places.places(I16s.new(65536, 0), I16s.new(32768, 0), 0, 0)
+}
+
+fn deflate.free_places(p: deflate.Places) -> Unit {
+  let places(head, before, _, _) = p;
+  let _ = I16s.drop(head);
+  I16s.drop(before)
+}
+
+// The place `i` as an entry has it.
+fn deflate.short(i: i64) -> i64 { i64.and(i, 65535) - 32768 }
+
+// How far the entry `e` is behind `i`, if it is less than 2^16.
+fn deflate.back(i: i64, e: i64) -> i64 { i64.and(i - e - 32768, 65535) }
+
+fn deflate.hash(x: i64) -> i64 {
+  i64.and(i64.shr_u(i64.shl(x, 32) *% -7046029254386353131, 49), 32767)
+}
+
+fn deflate.hash3(x: i64) -> i64 {
+  32768 + i64.and(i64.shr_u(i64.shl(x, 40) *% -7046029254386353131, 49), 32767)
+}
+
+// Enters the place `i`. `last` and `short`: the places with the same hashes before it.
+fn deflate.enter(ref s: Str, head: I16s(65536), before: I16s(32768), i: i64) -> deflate.Places
+  where 0 <= i && i <= Str.len(s) - 8 {
+  let x = text.word(s, i);
+  let h = deflate.hash(x);
+  let k = deflate.hash3(x);
+  let last = head[h];
+  let short = head[k];
+  let me = deflate.short(i);
+  deflate.Places.places(
+    I16s.set(I16s.set(head, h, me), k, me), I16s.set(before, i64.and(i, 32767), last), last, short
+  )
+}
+
+fn deflate.enter_all(
+  ref s: Str, head: I16s(65536), before: I16s(32768), i: i64, end: i64
+) -> deflate.Places
+  where 0 <= i && 0 <= end && end <= Str.len(s) - 7 decreases end - i {
+  if i < end {
+    let places(head, before, _, _) = deflate.enter(s, head, before, i);
+    deflate.enter_all(s, head, before, i + 1, end)
+  } else {
+    deflate.Places.places(head, before, 0, 0)
+  }
+}
+
+// The longest match for the place `i` that is longer than `best`: its length times 65536 plus its distance. `chain`: how many
+// places to try; `tail`: the four bytes that end where the next longer match has its last one; `far`: the distance of the last
+// place that was tried.
+fn deflate.find(
+  ref s: Str, ref before: I16s(32768), i: i64, e: i64, best: i64, distance: i64, tail: i64,
+  chain: i64, nice: i64, most: i64, far: i64
+) -> i64
+  where 0 <= i, 3 <= best, best <= most, most <= Str.len(s) - i,
+    best <= Str.len(s) - i - 5 decreases chain {
+  let d = deflate.back(i, e);
+  if 0 < chain && far < d && d <= 32768 && d <= i {
+    let j = i - d;
+    let next = before[i64.and(j, 32767)];
+    if i64.shl(text.word(s, j + best - 3), 32) == tail {
+      let n = text.common(s, j, s, i, most);
+      if best < n {
+        if nice <= n || Str.len(s) - i - 5 < n || most < n {
+          n * 65536 + d
+        } else {
+          deflate.find(
+            s, before, i, next, n, d, i64.shl(text.word(s, i + n - 3), 32), chain - 1, nice, most, d
+          )
+        }
+      } else {
+        deflate.find(s, before, i, next, best, distance, tail, chain - 1, nice, most, d)
+      }
+    } else {
+      deflate.find(s, before, i, next, best, distance, tail, chain - 1, nice, most, d)
+    }
+  } else {
+    best * 65536 + distance
+  }
+}
+
+// The match for `i` that is longer than `best`, or one of three bytes that is near if there is no other.
+fn deflate.match_at(
+  ref s: Str, ref before: I16s(32768), i: i64, last: i64, short: i64, best: i64, chain: i64,
+  nice: i64
+) -> i64
+  where 0 <= i, 3 <= best {
+  let left = Str.len(s) - i;
+  let most = if left < 258 { left } else { 258 };
+  if best <= left - 5 && best <= most {
+    let tail = i64.shl(text.word(s, i + best - 3), 32);
+    let m = deflate.find(s, before, i, last, best, 0, tail, chain, nice, most, 0);
+    let d = deflate.back(i, short);
+    if m == 196608 && 0 < d && d <= 4096 && d <= i {
+      if i64.shl(i64.xor(text.word(s, i - d), text.word(s, i)), 40) == 0 { m + d } else { m }
+    } else {
+      m
+    }
+  } else {
+    0
+  }
+}
+
+// The symbols of a block: `count` of `tokens`, a byte or 2^23 + (length - 3) * 2^15 + distance - 1. They say what is in the input
+// up to `i`. `m`: the match for `i` if it was looked for, or -1.
+type deflate.Scan : Own {
+  scan(head: I16s(65536), before: I16s(32768), tokens: I32s(16384), count: i64, i: i64, m: i64),
+}
+
+// Goes on until there are 16384 symbols or the input ends. A match is only taken if the next place has no longer one, unless it
+// has `lazy` bytes already.
+fn deflate.scan(
+  ref s: Str, chain: i64, nice: i64, lazy: i64, head: I16s(65536), before: I16s(32768),
+  tokens: I32s(16384), count: i64, i: i64, m: i64
+) -> deflate.Scan
+  where 0 <= i && 0 <= count decreases Str.len(s) - i {
+  let n = Str.len(s);
+  if i < n && count < 16384 {
+    let places(head, before, m, _) = if m < 0 {
+      if i <= n - 8 {
+        let places(head, before, last, short) = deflate.enter(s, head, before, i);
+        let m = deflate.match_at(s, before, i, last, short, 3, chain, nice);
+        deflate.Places.places(head, before, m, 0)
+      } else {
+        deflate.Places.places(head, before, 0, 0)
+      }
+    } else {
+      deflate.Places.places(head, before, m, 0)
+    };
+    let length = i64.and(i64.shr_u(m, 16), 511);
+    if length < 3 || n - i < length || i64.and(m, 65535) == 0 {
+      deflate.scan(
+        s, chain, nice, lazy, head, before, I32s.set(tokens, count, s[i]), count + 1, i + 1, -1
+      )
+    } else {
+      let look = length < lazy && i < n - 8;
+      let places(head, before, next, _) = if look {
+        let places(head, before, last, short) = deflate.enter(s, head, before, i + 1);
+        let next = deflate.match_at(
+          s, before, i + 1, last, short, length, i64.shr_u(chain, 1), nice
+        );
+        deflate.Places.places(head, before, next, 0)
+      } else {
+        deflate.Places.places(head, before, 0, 0)
+      };
+      let more = i64.shr_u(next, 16) - length;
+      if 1 < more || (more == 1 && i64.and(next, 65535) < 8 * i64.and(m, 65535)) {
+        deflate.scan(
+          s, chain, nice, lazy, head, before, I32s.set(tokens, count, s[i]), count + 1, i + 1, next
+        )
+      } else {
+        let token = 8388608 + i64.and(length - 3, 255) * 32768
+          + i64.and(i64.and(m, 65535) - 1, 32767);
+        let end = if i + length <= n - 7 { i + length } else { n - 7 };
+        let places(head, before, _, _) = if 0 <= end {
+          deflate.enter_all(s, head, before, if look { i + 2 } else { i + 1 }, end)
+        } else {
+          deflate.Places.places(head, before, 0, 0)
+        };
+        deflate.scan(
+          s, chain, nice, lazy, head, before, I32s.set(tokens, count, token), count + 1, i + length,
+          -1
+        )
+      }
+    }
+  } else {
+    deflate.Scan.scan(head, before, tokens, count, i, m)
+  }
+}
+
+// The same for level 1: one place is tried for each hash, and of a match only its last place is entered.
+fn deflate.quick(
+  ref s: Str, head: I16s(65536), before: I16s(32768), tokens: I32s(16384), count: i64, i: i64
+) -> deflate.Scan
+  where 0 <= i && 0 <= count decreases Str.len(s) - i {
+  let n = Str.len(s);
+  if i < n && count < 16384 {
+    if i <= n - 16 {
+      let x = text.word(s, i);
+      let h = deflate.hash(x);
+      let d = deflate.back(i, head[h]);
+      let head = I16s.set(head, h, deflate.short(i));
+      if 0 < d && d <= 32768 && d <= i {
+        let y = i64.xor(x, text.word(s, i - d));
+        if i64.shl(y, 32) == 0 {
+          let length = if y != 0 {
+            i64.and(i64.shr_u(i64.ctz(y), 3), 7)
+          } else {
+            text.common(s, i - d, s, i, if n - i < 258 { n - i } else { 258 })
+          };
+          let length = if 4 <= length && length <= n - i { length } else { 4 };
+          let token = 8388608 + i64.and(length - 3, 255) * 32768 + i64.and(d - 1, 32767);
+          let tokens = I32s.set(tokens, count, token);
+          let end = i + length;
+          let head = if end <= n - 8 {
+            I16s.set(head, deflate.hash(text.word(s, end - 1)), deflate.short(end - 1))
+          } else {
+            head
+          };
+          deflate.quick(s, head, before, tokens, count + 1, end)
+        } else {
+          deflate.quick(s, head, before, I32s.set(tokens, count, i64.and(x, 255)), count + 1, i + 1)
+        }
+      } else {
+        deflate.quick(s, head, before, I32s.set(tokens, count, i64.and(x, 255)), count + 1, i + 1)
+      }
+    } else {
+      deflate.quick(s, head, before, I32s.set(tokens, count, s[i]), count + 1, i + 1)
+    }
+  } else {
+    deflate.Scan.scan(head, before, tokens, count, i, -1)
+  }
+}
+
+// ----- Codes -----
+
+fn deflate.at(ref a: Array(i64, 320), i: i64) -> i64 { if 0 <= i && i < 320 { a[i] } else { 0 } }
+
+fn deflate.put(a: Array(i64, 320), i: i64, x: i64) -> Array(i64, 320) {
+  if 0 <= i && i < 320 { Array.set(a, i, x) } else { a }
+}
+
+fn deflate.add(a: Array(i64, 320), i: i64, x: i64) -> Array(i64, 320) {
+  if 0 <= i && i < 320 {
+    let y = a[i];
+    Array.set(a, i, x + y)
+  } else {
+    a
+  }
+}
+
+// Moves `x` down to its place among the sorted `a[0 .. i]`.
+fn deflate.sink(a: Array(i64, 320), i: i64, x: i64) -> Array(i64, 320) decreases i {
+  if 0 < i {
+    let y = deflate.at(a, i - 1);
+    if x < y { deflate.sink(deflate.put(a, i, y), i - 1, x) } else { deflate.put(a, i, x) }
+  } else {
+    deflate.put(a, 0, x)
+  }
+}
+
+type deflate.Sorted : Own { sorted(a: Array(i64, 320), n: i64) }
+
+// The symbols that occur, the rarest first: how often times 512 plus the symbol. `n` of them are in `a`.
+fn deflate.sorted(
+  ref counts: I32s(320), from: i64, i: i64, size: i64, a: Array(i64, 320), n: i64
+) -> deflate.Sorted
+  where 0 <= from && from <= 320 && 0 <= i && size <= 320 - from decreases size - i {
+  if i < size {
+    let x = counts[from + i];
+    if 0 < x {
+      deflate.sorted(counts, from, i + 1, size, deflate.sink(a, n, x * 512 + i), n + 1)
+    } else {
+      deflate.sorted(counts, from, i + 1, size, a, n)
+    }
+  } else {
+    deflate.Sorted.sorted(a, n)
+  }
+}
+
+// The lengths of the words of the best code, after A. Moffat and J. Katajainen, "In-place calculation of minimum-redundancy
+// codes", 1995. In the first pass `a[next]` becomes the sum of the two smallest of the leaves from `leaf` on and the nodes from
+// `root` on, and each of these nodes the number of its parent.
+fn deflate.join(a: Array(i64, 320), n: i64, next: i64, root: i64, leaf: i64) -> Array(i64, 320)
+  decreases n - next {
+  if 0 <= next && 0 < n && n <= 320 && next < n - 1 {
+    let first = n <= leaf || deflate.at(a, root) < deflate.at(a, leaf);
+    let x = deflate.at(a, if first { root } else { leaf });
+    let a = if first { deflate.put(a, root, next) } else { a };
+    let root = if first { root + 1 } else { root };
+    let leaf = if first { leaf } else { leaf + 1 };
+    let second = n <= leaf || (root < next && deflate.at(a, root) < deflate.at(a, leaf));
+    let y = deflate.at(a, if second { root } else { leaf });
+    let a = if second { deflate.put(a, root, next) } else { a };
+    deflate.join(
+      deflate.put(a, next, x + y), n, next + 1, if second { root + 1 } else { root },
+      if second { leaf } else { leaf + 1 }
+    )
+  } else {
+    a
+  }
+}
+
+// The depth of each node from that of its parent.
+fn deflate.depths(a: Array(i64, 320), i: i64) -> Array(i64, 320) decreases i + 1 {
+  if 0 <= i && i < 320 {
+    let above = deflate.at(a, deflate.at(a, i));
+    deflate.depths(deflate.put(a, i, above + 1), i - 1)
+  } else {
+    a
+  }
+}
+
+// The last node before `root` that has another depth.
+fn deflate.not_deeper(ref a: Array(i64, 320), root: i64, depth: i64) -> i64 decreases root + 1 {
+  if 0 <= root && root < 320 {
+    if deflate.at(a, root) == depth { deflate.not_deeper(a, root - 1, depth) } else { root }
+  } else {
+    root
+  }
+}
+
+// How many leaves each depth has, in `c`; those deeper than `limit` count there. `free`: how many nodes there can be
+// at this depth, `root`: the last node that is not deeper.
+fn deflate.leaves(
+  ref a: Array(i64, 320), c: Array(i64, 320), root: i64, free: i64, depth: i64, limit: i64
+) -> Array(i64, 320) decreases 320 - depth {
+  if 0 < free && 0 <= depth && depth < 320 {
+    let below = deflate.not_deeper(a, root, depth);
+    let inner = root - below;
+    let k = if depth < limit { depth } else { limit };
+    deflate.leaves(a, deflate.add(c, k, free - inner), below, 2 * inner, depth + 1, limit)
+  } else {
+    c
+  }
+}
+
+// How much of the space of all words the lengths up to `limit` take, as a part of 2^limit.
+fn deflate.taken(ref c: Array(i64, 320), k: i64, limit: i64) -> i64 decreases k {
+  if 0 < k { i64.shl(deflate.at(c, k), limit - k) + deflate.taken(c, k - 1, limit) } else { 0 }
+}
+
+// The greatest length below `k` that a word has.
+fn deflate.used_below(ref c: Array(i64, 320), k: i64) -> i64 decreases k {
+  if 1 < k {
+    if 0 < deflate.at(c, k - 1) { k - 1 } else { deflate.used_below(c, k - 1) }
+  } else {
+    0
+  }
+}
+
+// Makes room for the words that were cut to `limit`: `over` times a word of that length goes away, because
+// a shorter one becomes two of the next length.
+fn deflate.fit(c: Array(i64, 320), over: i64, limit: i64) -> Array(i64, 320) decreases over {
+  if 0 < over {
+    let k = deflate.used_below(c, limit);
+    if 0 < k {
+      let c = deflate.add(c, limit, -1);
+      let c = deflate.add(c, k, -1);
+      deflate.fit(deflate.add(c, k + 1, 2), over - 1, limit)
+    } else {
+      c
+    }
+  } else {
+    c
+  }
+}
+
+// Gives the symbols in `a` their lengths: the last ones, which are the most frequent, the shortest. `left`: how many symbols are
+// still to have the length `k`.
+fn deflate.give(
+  ref a: Array(i64, 320), ref c: Array(i64, 320), l: Bytes(320), from: i64, i: i64, k: i64,
+  left: i64, limit: i64
+) -> Bytes(320) decreases (limit - k + 1) * 1024 + i + 1 {
+  if 0 <= i && i < 320 && 0 < k && k <= limit && limit <= 16 {
+    if 0 < left {
+      let at = from + i64.and(deflate.at(a, i), 511);
+      deflate.give(
+        a, c, if 0 <= at && at < 320 { Bytes.set(l, at, k) } else { l }, from, i - 1, k, left - 1,
+        limit
+      )
+    } else {
+      deflate.give(a, c, l, from, i, k + 1, deflate.at(c, k + 1), limit)
+    }
+  } else {
+    l
+  }
+}
+
+// How often the symbols in `a` occur.
+fn deflate.plain_counts(ref a: Array(i64, 320), w: Array(i64, 320), i: i64, n: i64) -> Array(
+  i64, 320
+) decreases n - i {
+  if 0 <= i && i < n && n <= 320 {
+    deflate.plain_counts(a, deflate.put(w, i, i64.shr_u(deflate.at(a, i), 9)), i + 1, n)
+  } else {
+    w
+  }
+}
+
+// `x` in the places from `i` to `end`.
+fn deflate.same_lengths(l: Bytes(320), i: i64, end: i64, x: i64) -> Bytes(320)
+  where 0 <= i && end <= 320 && 0 <= x && x < 256 decreases end - i {
+  if i < end { deflate.same_lengths(Bytes.set(l, i, x), i + 1, end, x) } else { l }
+}
+
+// The lengths of the words of a code for the `size` symbols that `counts` has from `from` on, at most `limit`. Two symbols at
+// least have to occur.
+fn deflate.lengths_for(
+  ref counts: I32s(320), l: Bytes(320), from: i64, size: i64, limit: i64
+) -> Bytes(320)
+  where 0 <= from && from <= 320 && 0 <= size && size <= 320 - from {
+  let sorted(a, n) = deflate.sorted(counts, from, 0, size, Array.new(320, 0), 0);
+  let w = deflate.plain_counts(a, Array.new(320, 0), 0, n);
+  let second = deflate.at(w, 1);
+  let w = deflate.add(w, 0, second);
+  let w = deflate.join(w, n, 1, 0, 2);
+  let w = deflate.depths(deflate.put(w, n - 2, 0), n - 3);
+  let c = deflate.leaves(w, Array.new(320, 0), n - 2, 1, 0, limit);
+  let over = deflate.taken(c, limit, limit) - i64.shl(1, limit);
+  let c = deflate.fit(c, over, limit);
+  let l = deflate.same_lengths(l, from, from + size, 0);
+  let l = deflate.give(a, c, l, from, n - 1, 1, deflate.at(c, 1), limit);
+  let _ = Array.drop(a);
+  let _ = Array.drop(w);
+  let _ = Array.drop(c);
+  l
+}
+
+// The `k` lowest bits of `x` in the opposite order.
+fn deflate.reversed(x: i64, k: i64) -> i64 {
+  let x = i64.or(i64.shl(i64.and(x, 21845), 1), i64.and(i64.shr_u(x, 1), 21845));
+  let x = i64.or(i64.shl(i64.and(x, 13107), 2), i64.and(i64.shr_u(x, 2), 13107));
+  let x = i64.or(i64.shl(i64.and(x, 3855), 4), i64.and(i64.shr_u(x, 4), 3855));
+  let x = i64.or(i64.shl(i64.and(x, 255), 8), i64.and(i64.shr_u(x, 8), 255));
+  i64.shr_u(x, 16 - k)
+}
+
+// The first word of each length, in `c[k]`, from how many words have it.
+fn deflate.first_words(c: Array(i64, 320), k: i64, word: i64) -> Array(i64, 320) decreases 16 - k {
+  if 0 < k && k < 16 {
+    let next = (word + deflate.at(c, k)) * 2;
+    deflate.first_words(deflate.put(c, k, word), k + 1, next)
+  } else {
+    c
+  }
+}
+
+fn deflate.count_lengths(ref l: Bytes(320), i: i64, end: i64, c: Array(i64, 320)) -> Array(i64, 320)
+  where 0 <= i && end <= 320 decreases end - i {
+  if i < end {
+    let k = l[i];
+    deflate.count_lengths(l, i + 1, end, deflate.add(c, k, 1))
+  } else {
+    c
+  }
+}
+
+// How many bits come after the word of a symbol: `i` is its number, or 288 more than that of a distance.
+fn deflate.extra_bits(i: i64) -> i64 {
+  if i < 265 || i == 285 {
+    0
+  } else if i < 285 {
+    i64.shr_u(i - 257, 2) - 1
+  } else {
+    if i < 292 { 0 } else { i64.shr_u(i - 288, 1) - 1 }
+  }
+}
+
+// The words, their first bit lowest, times 256, plus their lengths, plus 16 times the bits that come after them.
+fn deflate.words_from(
+  ref l: Bytes(320), i: i64, end: i64, c: Array(i64, 320), w: I32s(320)
+) -> I32s(320)
+  where 0 <= i && end <= 320 decreases end - i {
+  if i < end {
+    let k = i64.and(l[i], 15);
+    let word = deflate.at(c, k);
+    let x = if k == 0 {
+      0
+    } else {
+      i64.and(deflate.reversed(word, k), 32767) * 256 + i64.and(deflate.extra_bits(i), 15) * 16 + k
+    };
+    deflate.words_from(l, i + 1, end, deflate.put(c, k, word + 1), I32s.set(w, i, x))
+  } else {
+    let _ = Array.drop(c);
+    w
+  }
+}
+
+fn deflate.words_for(ref l: Bytes(320), from: i64, end: i64, w: I32s(320)) -> I32s(320)
+  where 0 <= from && end <= 320 {
+  let c = deflate.count_lengths(l, from, end, Array.new(320, 0));
+  deflate.words_from(l, from, end, deflate.first_words(deflate.put(c, 0, 0), 1, 0), w)
+}
+
+// ----- Blocks -----
+
+// The number of the symbol for each length less 3; from 256 on that for each distance less 1 below 256; and from 512 on that
+// for each distance less 1 divided by 128. `k`: the place of the highest bit of `i`.
+fn deflate.symbols(t: Bytes(768), i: i64, k: i64) -> Bytes(768)
+  where 0 <= i && 0 <= k decreases 256 - i {
+  if i < 256 && k < 9 {
+    let k = if i64.shl(2, k) <= i { k + 1 } else { k };
+    let length = if i < 8 {
+      i
+    } else {
+      if i == 255 { 28 } else { i64.and(4 * (k - 1) + i64.and(i64.shr_u(i, k - 2), 3), 31) }
+    };
+    let near = if i < 4 { i } else { i64.and(2 * k + i64.and(i64.shr_u(i, k - 1), 1), 31) };
+    let far = if i < 1 {
+      0
+    } else {
+      if i == 1 { 14 } else { i64.and(2 * (k + 7) + i64.and(i64.shr_u(i, k - 1), 1), 31) }
+    };
+    let t = Bytes.set(Bytes.set(Bytes.set(t, i, length), 256 + i, near), 512 + i, far);
+    deflate.symbols(t, i + 1, k)
+  } else {
+    t
+  }
+}
+
+fn deflate.distance_symbol(ref t: Bytes(768), d: i64) -> i64 {
+  let d = i64.and(d, 32767);
+  t[if d < 256 { 256 + d } else { 512 + i64.shr_u(d, 7) }]
+}
+
+fn deflate.count_one(c: I32s(320), i: i64) -> I32s(320) {
+  if 0 <= i && i < 320 {
+    let x = c[i];
+    if x < 1000000 { I32s.set(c, i, x + 1) } else { c }
+  } else {
+    c
+  }
+}
+
+fn deflate.count_symbols(
+  ref tokens: I32s(16384), ref t: Bytes(768), i: i64, count: i64, c: I32s(320)
+) -> I32s(320)
+  where 0 <= i && count <= 16384 decreases count - i {
+  if i < count {
+    let x = tokens[i];
+    if x < 8388608 {
+      deflate.count_symbols(tokens, t, i + 1, count, deflate.count_one(c, x))
+    } else {
+      let length = t[i64.and(i64.shr_u(x, 15), 255)];
+      let c = deflate.count_one(
+        deflate.count_one(c, 257 + length), 288 + deflate.distance_symbol(t, x)
+      );
+      deflate.count_symbols(tokens, t, i + 1, count, c)
+    }
+  } else {
+    c
+  }
+}
+
+// The bits that the symbols take with words of these lengths.
+fn deflate.cost(ref c: I32s(320), ref l: Bytes(320), i: i64) -> i64 where 0 <= i decreases 320 - i {
+  if i < 320 { c[i] * (l[i] + deflate.extra_bits(i)) + deflate.cost(c, l, i + 1) } else { 0 }
+}
+
+// What was written: `have` bits, less than 64, are still to come after `out`.
+type deflate.Writer : Own { writer(out: Str, bits: i64, have: i64) }
+
+// Appends the `k` lowest bits of `x`, which has no others; `k` is below 64, so when the word is full, `have` is not 0.
+fn deflate.write(w: deflate.Writer, x: i64, k: i64) -> deflate.Writer {
+  let writer(out, bits, have) = w;
+  let all = i64.or(bits, i64.shl(x, have));
+  if have + k < 64 {
+    deflate.Writer.writer(out, all, have + k)
+  } else {
+    deflate.Writer.writer(text.push_word(out, all), i64.shr_u(x, 64 - have), have + k - 64)
+  }
+}
+
+fn deflate.push_bytes(out: Str, x: i64, k: i64) -> Str decreases k {
+  if 0 < k { deflate.push_bytes(text.push_byte(out, x), i64.shr_u(x, 8), k - 1) } else { out }
+}
+
+// The bytes begun, filled up with zeros.
+fn deflate.flush(w: deflate.Writer) -> Str {
+  let writer(out, bits, have) = w;
+  deflate.push_bytes(out, bits, i64.shr_u(have + 7, 3))
+}
+
+fn deflate.write_symbols(
+  ref tokens: I32s(16384), ref t: Bytes(768), ref words: I32s(320), i: i64, count: i64, out: Str,
+  bits: i64, have: i64
+) -> deflate.Writer
+  where 0 <= i && count <= 16384 decreases count - i {
+  if i < count {
+    let x = tokens[i];
+    if x < 8388608 {
+      let w = words[i64.and(x, 255)];
+      let k = i64.and(w, 15);
+      let w = i64.shr_u(w, 8);
+      let all = i64.or(bits, i64.shl(w, have));
+      if have + k < 64 {
+        deflate.write_symbols(tokens, t, words, i + 1, count, out, all, have + k)
+      } else {
+        deflate.write_symbols(
+          tokens, t, words, i + 1, count, text.push_word(out, all), i64.shr_u(w, 64 - have),
+          have + k - 64
+        )
+      }
+    } else {
+      let length = i64.and(i64.shr_u(x, 15), 255);
+      let a = words[257 + i64.and(t[length], 31)];
+      let b = words[288 + i64.and(deflate.distance_symbol(t, x), 31)];
+      let ka = i64.and(a, 15);
+      let ea = i64.and(i64.shr_u(a, 4), 15);
+      let kb = i64.and(b, 15);
+      let eb = i64.and(i64.shr_u(b, 4), 15);
+      let first = i64.or(i64.shr_u(a, 8), i64.shl(i64.and(length, i64.shl(1, ea) -% 1), ka));
+      let second = i64.or(
+        i64.shr_u(b, 8), i64.shl(i64.and(i64.and(x, 32767), i64.shl(1, eb) -% 1), kb)
+      );
+      let w = i64.or(first, i64.shl(second, ka + ea));
+      let k = ka + ea + kb + eb;
+      let all = i64.or(bits, i64.shl(w, have));
+      if have + k < 64 {
+        deflate.write_symbols(tokens, t, words, i + 1, count, out, all, have + k)
+      } else {
+        deflate.write_symbols(
+          tokens, t, words, i + 1, count, text.push_word(out, all), i64.shr_u(w, 64 - have),
+          have + k - 64
+        )
+      }
+    }
+  } else {
+    deflate.Writer.writer(out, bits, have)
+  }
+}
+
+// The lengths of the words of both codes in a row, packed: `n` items, a symbol of the code for lengths plus 32 times its
+// extra bits. `c`: how often each of these symbols occurs.
+type deflate.Items : Own { items(a: Array(i64, 320), n: i64, c: I32s(320)) }
+
+// The length of the word of symbol `i` in the row; `lits` of them are for literals and lengths.
+fn deflate.length_at(ref l: Bytes(320), lits: i64, i: i64) -> i64 {
+  let j = if i < lits { i } else { 288 + i - lits };
+  if 0 <= j && j < 320 { l[j] } else { 0 }
+}
+
+// How many from `i` on are `x`, up to `most`.
+fn deflate.alike(ref l: Bytes(320), lits: i64, i: i64, x: i64, most: i64) -> i64 decreases most {
+  if 0 < most && deflate.length_at(l, lits, i) == x {
+    1 + deflate.alike(l, lits, i + 1, x, most - 1)
+  } else {
+    0
+  }
+}
+
+// `again`: whether the one before `i` is the same.
+fn deflate.items(
+  ref l: Bytes(320), lits: i64, i: i64, all: i64, a: Array(i64, 320), n: i64, c: I32s(320),
+  again: Bool
+) -> deflate.Items decreases all - i {
+  if i < all && 0 <= i {
+    let x = deflate.length_at(l, lits, i);
+    let left = all - i;
+    if x == 0 {
+      let k = deflate.alike(l, lits, i, 0, if left < 138 { left } else { 138 });
+      if 3 <= k && k <= left {
+        let item = if k < 11 { 17 + 32 * (k - 3) } else { 18 + 32 * (k - 11) };
+        deflate.items(
+          l, lits, i + k, all, deflate.put(a, n, item), n + 1,
+          deflate.count_one(c, i64.and(item, 31)), false
+        )
+      } else {
+        deflate.items(
+          l, lits, i + 1, all, deflate.put(a, n, 0), n + 1, deflate.count_one(c, 0), false
+        )
+      }
+    } else {
+      let k = if again { deflate.alike(l, lits, i, x, if left < 6 { left } else { 6 }) } else { 0 };
+      if 3 <= k && k <= left {
+        deflate.items(
+          l, lits, i + k, all, deflate.put(a, n, 16 + 32 * (k - 3)), n + 1,
+          deflate.count_one(c, 16), deflate.length_at(l, lits, i + k) == x
+        )
+      } else {
+        deflate.items(
+          l, lits, i + 1, all, deflate.put(a, n, x), n + 1, deflate.count_one(c, x),
+          deflate.length_at(l, lits, i + 1) == x
+        )
+      }
+    }
+  } else {
+    deflate.Items.items(a, n, c)
+  }
+}
+
+fn deflate.item_bits(symbol: i64) -> i64 {
+  if symbol < 16 { 0 } else { if symbol == 16 { 2 } else { if symbol == 17 { 3 } else { 7 } } }
+}
+
+fn deflate.write_items(
+  ref a: Array(i64, 320), ref words: I32s(320), i: i64, n: i64, w: deflate.Writer
+) -> deflate.Writer decreases n - i {
+  if 0 <= i && i < n && n <= 320 {
+    let item = deflate.at(a, i);
+    let symbol = i64.and(item, 31);
+    let word = words[symbol];
+    let w = deflate.write(w, i64.shr_u(word, 8), i64.and(word, 15));
+    deflate.write_items(
+      a, words, i + 1, n, deflate.write(w, i64.shr_u(item, 5), deflate.item_bits(symbol))
+    )
+  } else {
+    w
+  }
+}
+
+fn deflate.items_cost(ref a: Array(i64, 320), ref l: Bytes(320), i: i64, n: i64) -> i64
+  decreases n - i {
+  if 0 <= i && i < n && n <= 320 {
+    let symbol = i64.and(deflate.at(a, i), 31);
+    l[symbol] + deflate.item_bits(symbol) + deflate.items_cost(a, l, i + 1, n)
+  } else {
+    0
+  }
+}
+
+// The symbol of the code for lengths that is `i`-th in the header.
+fn deflate.small_symbol(i: i64) -> i64 {
+  text.byte_at("\x10\x11\x12\x00\x08\x07\x09\x06\x0a\x05\x0b\x04\x0c\x03\x0d\x02\x0e\x01\x0f", i)
+}
+
+// How many of the lengths of that code have to be written, at least 4.
+fn deflate.small_count(ref l: Bytes(320), i: i64) -> i64 decreases i {
+  if 4 < i && i < 20 {
+    let symbol = deflate.small_symbol(i - 1);
+    if 0 <= symbol && symbol < 19 {
+      if l[symbol] == 0 { deflate.small_count(l, i - 1) } else { i }
+    } else {
+      i
+    }
+  } else {
+    4
+  }
+}
+
+fn deflate.write_small(ref l: Bytes(320), i: i64, n: i64, w: deflate.Writer) -> deflate.Writer
+  decreases n - i {
+  if 0 <= i && i < n && n < 20 {
+    let symbol = deflate.small_symbol(i);
+    let x = if 0 <= symbol && symbol < 19 { l[symbol] } else { 0 };
+    deflate.write_small(l, i + 1, n, deflate.write(w, x, 3))
+  } else {
+    w
+  }
+}
+
+// The number of symbols of `l[from .. i]` without those at the end that have no word, at least `least`.
+fn deflate.used(ref l: Bytes(320), from: i64, i: i64, least: i64) -> i64
+  where 0 <= from && i <= 320 decreases i - from {
+  if from + least < i && from < i {
+    if l[i - 1] == 0 { deflate.used(l, from, i - 1, least) } else { i - from }
+  } else {
+    least
+  }
+}
+
+// The input from `from` to `to` in blocks as it is. `last`: 1 if nothing comes after it.
+fn deflate.store(ref s: Str, from: i64, to: i64, last: i64, w: deflate.Writer) -> deflate.Writer
+  decreases to - from {
+  let n = if to - from < 65535 { to - from } else { 65535 };
+  let writer(out, bits, have) = deflate.write(w, if n == to - from { last } else { 0 }, 3);
+  let out = deflate.push_bytes(
+    deflate.flush(deflate.Writer.writer(out, bits, have)), i64.or(n, i64.shl(65535 - n, 16)), 4
+  );
+  let w = deflate.Writer.writer(text.append_range(out, s, from, from + n), 0, 0);
+  if 0 < n && n < to - from { deflate.store(s, from + n, to, last, w) } else { w }
+}
+
+fn deflate.fixed_lengths() -> Bytes(320) {
+  let l = deflate.same_lengths(deflate.same_lengths(Bytes.new(320, 0), 0, 144, 8), 144, 256, 9);
+  deflate.same_lengths(
+    deflate.same_lengths(deflate.same_lengths(l, 256, 280, 7), 280, 288, 8), 288, 320, 5
+  )
+}
+
+// The symbols with the words of the code `l`, and the end of the block.
+fn deflate.write_coded(
+  ref tokens: I32s(16384), ref t: Bytes(768), ref l: Bytes(320), count: i64, w: deflate.Writer
+) -> deflate.Writer {
+  let words = deflate.words_for(l, 288, 320, deflate.words_for(l, 0, 288, I32s.new(320, 0)));
+  let writer(out, bits, have) = w;
+  let w = if count <= 16384 {
+    deflate.write_symbols(tokens, t, words, 0, count, out, bits, have)
+  } else {
+    deflate.Writer.writer(out, bits, have)
+  };
+  let end = words[256];
+  let w = deflate.write(w, i64.shr_u(end, 8), i64.and(end, 15));
+  let _ = I32s.drop(words);
+  w
+}
+
+// Two symbols at least get a word: not every program that unpacks can do with one.
+fn deflate.two(c: I32s(320), from: i64) -> I32s(320) {
+  if 0 <= from && from < 319 {
+    let a = c[from];
+    let c = if a == 0 { I32s.set(c, from, 1) } else { c };
+    let b = c[from + 1];
+    if b == 0 { I32s.set(c, from + 1, 1) } else { c }
+  } else {
+    c
+  }
+}
+
+// A block with the `count` symbols in `tokens`, which stand for the input from `from` to `to`: with codes of its own, with the
+// fixed ones or as it is, whichever is shortest.
+fn deflate.write_block(
+  ref s: Str, from: i64, to: i64, last: i64, ref tokens: I32s(16384), ref t: Bytes(768), count: i64,
+  w: deflate.Writer
+) -> deflate.Writer {
+  let c = if count <= 16384 {
+    deflate.count_symbols(tokens, t, 0, count, I32s.new(320, 0))
+  } else {
+    I32s.new(320, 0)
+  };
+  let c = deflate.two(deflate.count_one(c, 256), 288);
+  let l = deflate.lengths_for(
+    c, deflate.lengths_for(c, Bytes.new(320, 0), 0, 286, 15), 288, 30, 15
+  );
+  let lits = deflate.used(l, 0, 286, 257);
+  let dists = deflate.used(l, 288, 318, 1);
+  let items(items, n, small) = deflate.items(
+    l, lits, 0, lits + dists, Array.new(320, 0), 0, I32s.new(320, 0), false
+  );
+  let small = deflate.two(small, 0);
+  let sl = deflate.lengths_for(small, Bytes.new(320, 0), 0, 19, 7);
+  let _ = I32s.drop(small);
+  let k = deflate.small_count(sl, 19);
+  let fixed = deflate.fixed_lengths();
+  let own_cost = 17 + 3 * k + deflate.items_cost(items, sl, 0, n) + deflate.cost(c, l, 0);
+  let fixed_cost = 3 + deflate.cost(c, fixed, 0);
+  let plain_cost = 8 * (to - from) + 42 * (1 + i64.div(to - from, 65535));
+  let w = if plain_cost <= own_cost && plain_cost <= fixed_cost {
+    deflate.store(s, from, to, last, w)
+  } else if fixed_cost <= own_cost {
+    deflate.write_coded(tokens, t, fixed, count, deflate.write(w, last + 2, 3))
+  } else {
+    let w = deflate.write(w, last + 4, 3);
+    let w = deflate.write(w, lits - 257 + 32 * (dists - 1) + 1024 * (k - 4), 14);
+    let words = deflate.words_for(sl, 0, 19, I32s.new(320, 0));
+    let w = deflate.write_items(items, words, 0, n, deflate.write_small(sl, 0, k, w));
+    let _ = I32s.drop(words);
+    deflate.write_coded(tokens, t, l, count, w)
+  };
+  let _ = I32s.drop(c);
+  let _ = Bytes.drop(l);
+  let _ = Bytes.drop(sl);
+  let _ = Bytes.drop(fixed);
+  let _ = Array.drop(items);
+  w
+}
+
+// ----- Packing -----
+
+// The memory of a packing. `t`: the symbols for lengths and distances (`deflate.symbols`).
+type deflate.Tools : Own {
+  tools(head: I16s(65536), before: I16s(32768), tokens: I32s(16384), t: Bytes(768)),
+}
+
+fn deflate.new_tools() -> deflate.Tools {
+  deflate.Tools.tools(
+    I16s.new(65536, 0), I16s.new(32768, 0), I32s.new(16384, 0),
+    deflate.symbols(Bytes.new(768, 0), 0, 0)
+  )
+}
+
+fn deflate.free_tools(t: deflate.Tools) -> Unit {
+  let tools(head, before, tokens, symbols) = t;
+  let _ = I16s.drop(head);
+  let _ = I16s.drop(before);
+  let _ = I32s.drop(tokens);
+  Bytes.drop(symbols)
+}
+
+type deflate.Packed : Own { packed(t: deflate.Tools, w: deflate.Writer) }
+
+// All blocks from the place `i` on. `last`: whether the end of `s` is the end of the data. What is before `i` can be copied from.
+fn deflate.blocks(
+  ref s: Str, chain: i64, nice: i64, lazy: i64, t: deflate.Tools, i: i64, m: i64, last: Bool,
+  w: deflate.Writer
+) -> deflate.Packed
+  where 0 <= i decreases Str.len(s) - i {
+  let tools(head, before, tokens, symbols) = t;
+  let scan(head, before, tokens, count, j, m) = if chain == 0 {
+    deflate.quick(s, head, before, tokens, 0, i)
+  } else {
+    deflate.scan(s, chain, nice, lazy, head, before, tokens, 0, i, m)
+  };
+  let ends = if j < Str.len(s) || !last { 0 } else { 1 };
+  let w = deflate.write_block(s, i, j, ends, tokens, symbols, count, w);
+  let t = deflate.Tools.tools(head, before, tokens, symbols);
+  if i < j && j < Str.len(s) {
+    deflate.blocks(s, chain, nice, lazy, t, j, m, last, w)
+  } else {
+    deflate.Packed.packed(t, w)
+  }
+}
+
+// Appends `s` as deflate data. `level`: from 1, the fastest, to 9.
+fn deflate.push(out: Str, ref s: Str, level: i64) -> Str {
+  let effort(chain, nice, lazy) = deflate.effort(level);
+  let packed(t, w) = deflate.blocks(
+    s, chain, nice, lazy, deflate.new_tools(), 0, -1, true, deflate.Writer.writer(out, 0, 0)
+  );
+  let _ = deflate.free_tools(t);
+  deflate.flush(w)
+}

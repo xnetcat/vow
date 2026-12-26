@@ -222,7 +222,7 @@ import "std/simd.vow";
 // How many bits of `x` are 1.
 proc ones(x: i64) -> i64 {
   loop (x: i64 = x, k: i64 = 0) -> i64 {
-    if x == 0 { break(k) } else { continue(i64.and(x, x - 1), k + 1) }
+    if x == 0 { break(k) } else { continue(i64.and(x, x -% 1), k + 1) }
   }
 }
 
@@ -298,10 +298,86 @@ to the other. `bits` has all lanes in a row.
 - **The results are the same everywhere**, bit for bit, but for which NaN a NaN is. The interpreter, the scalar code of `--no-opt` and
   `--no-simd`, and the instructions of each target are compared with one another by tests, on edge cases for every function and on
   random programs.
-- **Nothing is known in proofs about what is in a vector.** There are no laws about these functions. So a place that comes out
-  of `bits` has to be tested once before it is an index (`if at < n`), which costs next to nothing beside the search, and that a
-  search finds the first place is tested and not proved. The 295 functions and 12 types are [trusted](../README.md#what-is-trusted) to do
-  what the table says.
+- **What is in a vector is known in proofs when a program imports `std/laws/simd.vow`**, see below. Without it a place that comes out
+  of `bits` has to be tested once before it is an index (`if at < n`), which costs next to nothing beside the search. The 295 functions
+  and 12 types are [trusted](../README.md#what-is-trusted) to do what the table says.
+
+### Proofs about vectors
+
+`std/laws/simd.vow` has the table above as a function, `simd.says(k, op, i)`: what lane `i` of the result of the operation `op` on vectors of the type
+`k` is, computed from the lanes of its arguments. 13 axioms say that the functions do that, that loads and stores move the
+elements, that vectors with equal lanes are equal, and which bits `bits` has. A program that does not import the file assumes none of them, and
+`vow check` names those that one uses. A test takes each axiom for every type, operation and lane, lets the kernel compute both sides, and
+compares them in a program.
+
+`simd.run_is` is the axiom for operations on integers. The last arguments are proofs that there is such an operation and such a lane:
+
+```vow
+import "std/laws/simd.vow";
+
+// Adding to every lane adds to lane 2.
+fn third(v: simd.i32x4, x: i64) -> Eq(
+  i64, simd.i32x4.lane(simd.i32x4.add(v, simd.i32x4.splat(x)), 2),
+  i64.shr_s(i64.shl(simd.i32x4.lane(v, 2) + i64.shr_s(i64.shl(x, 32), 32), 32), 32)
+) {
+  ghost let sum = simd.run_is(simd.Ints.i32x4, simd.Op.two(simd.Two.add, v, simd.i32x4.splat(x)), auto, 2, auto, auto);
+  ghost let all = simd.run_is(simd.Ints.i32x4, simd.Op.splat(x), auto, 2, auto, auto);
+  auto
+}
+```
+
+For a search there are theorems that need no table: `no_byte` (the mask is 0, so the byte is none of the 16), `first_byte` (else `i64.ctz` of the
+mask is where it is) and `no_byte_before` (and it is not before that). For 16 bytes they start with `simd.u8x16.`, for 32
+with `simd.u8x32.`. Here the type of the result says that the search finds the first place:
+
+```vow
+import "std/laws/simd.vow";
+
+// Where the byte `b` is first in `s`, from byte `i` on.
+type Found(s: Str, b: i64, i: i64) {
+  nowhere(ghost none: (ghost j: i64) -> (ghost lo: i <= j) -> (ghost hi: j < Str.len(s)) -> Eq(Bool, Str.at(s, j) == b, false)),
+  at(k: i64, ghost is: Str.at(s, k) == b, ghost none: (ghost j: i64) -> (ghost lo: i <= j) -> (ghost hi: j < k) -> Eq(Bool, Str.at(s, j) == b, false)),
+}
+
+// 16 bytes at a time, and the last ones one by one.
+fn find(ref s: Str, b: i64, i: i64) -> Found(s, b, i) where 0 <= b && b < 256, 0 <= i decreases Str.len(s) - i {
+  if i <= Str.len(s) - 16 {
+    let m = simd.u8x16.bits(simd.u8x16.eq(simd.u8x16.load_str(s, i), simd.u8x16.splat(b)));
+    if m == 0 {
+      match find(s, b, i + 16) {
+        nowhere(none) => Found.nowhere(
+          fn(ghost j, ghost lo, ghost hi) => if j < i + 16 { simd.u8x16.no_byte(s, i, auto, auto, b, auto, auto, j, lo, auto) } else { none(j, auto, hi) }
+        ),
+        at(k, is, none) => Found.at(
+          k, is, fn(ghost j, ghost lo, ghost hi) => if j < i + 16 { simd.u8x16.no_byte(s, i, auto, auto, b, auto, auto, j, lo, auto) } else { none(j, auto, hi) }
+        ),
+      }
+    } else {
+      ghost let first = simd.u8x16.first_byte(s, i, auto, auto, b, auto, auto);
+      Found.at(i + i64.ctz(m), auto, fn(ghost j, ghost lo, ghost hi) => simd.u8x16.no_byte_before(s, i, auto, auto, b, auto, auto, j, lo, auto))
+    }
+  } else if i < Str.len(s) {
+    if s[i] == b {
+      Found.at(i, auto, fn(ghost j, ghost lo, ghost hi) => auto)
+    } else {
+      match find(s, b, i + 1) {
+        nowhere(none) => Found.nowhere(fn(ghost j, ghost lo, ghost hi) => if j == i { auto } else { none(j, auto, hi) }),
+        at(k, is, none) => Found.at(k, is, fn(ghost j, ghost lo, ghost hi) => if j == i { auto } else { none(j, auto, hi) }),
+      }
+    }
+  } else {
+    Found.nowhere(fn(ghost j, ghost lo, ghost hi) => auto)
+  }
+}
+
+// prints: 40
+proc main() {
+  match find("a vector is a list of numbers, its lanes!", 33, 0) {
+    nowhere(_) => print_line("nowhere"),
+    at(k, _, _) => print_line(k),
+  }
+}
+```
 
 ### What it becomes
 
@@ -381,7 +457,7 @@ without Unicode):
 | `\s+$` | 11.2 | 8.4 | 0.07 |
 
 For the last one Rust reads backwards from the end of the text, where every match has to end; `std/regex.vow` does not. Reading 8 MB of JSON
-took 24% fewer cycles when it got vectors. [`examples/tools`](../examples/tools/README.md) has a `grep` and a `jq` that are made of this, measured against ripgrep and jq.
+took 24% fewer cycles when it got vectors. [`apps`](../apps/README.md) has a `grep` and a `jq` that are made of this, measured against ripgrep and jq.
 
 ## Limits
 

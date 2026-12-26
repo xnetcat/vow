@@ -2,7 +2,7 @@
 
 Vow is a programming language written by AI agents. Every program is checked by a small
 dependent type theory before it is compiled, and proofs are ordinary terms of that theory.
-The compiler emits WebAssembly modules and executables for Linux and macOS, on x86-64 and ARM64
+The compiler emits WebAssembly modules and executables for Linux and macOS on x86-64 and ARM64 and for Windows on x86-64
 directly, with no external toolchain. There is no garbage collector.
 
 This document is the contract between the parser, the checkers and the backends. To learn to
@@ -13,12 +13,14 @@ own document:
 |---|---|
 | [`LIBRARY.md`](LIBRARY.md) | containers and sorting, text and packed data, numbers and dates, programs |
 | [`IO.md`](IO.md) | files, streams, time, random numbers, the network, HTTP |
+| [`DATABASES.md`](DATABASES.md) | SQL, SQLite, PostgreSQL, checked queries, Redis, a store of keys and values |
 | [`FLOATS.md`](FLOATS.md) | `f64`, its text and its functions |
 | [`THREADS.md`](THREADS.md) | `par let`, `spawn`, channels, `std/shared.vow`, `std/par.vow`, servers, stopping and groups (`std/task.vow`), and why they are sound; tests in every order of the threads |
 | [`VECTORS.md`](VECTORS.md) | which loops become vector loops, arrays of narrow numbers |
 | [`WEB.md`](WEB.md) | pages in the browser, JSON, the server's part |
 | [`FFI.md`](FFI.md) | calling C: libraries of the system, structs, handles, calls back, Objective-C; libraries for C, Rust, Python and Swift |
 | [`UI.md`](UI.md) | interfaces from controls, and tests of them |
+| [`TERMINAL.md`](TERMINAL.md) | starting programs, questions of a script, programs that fill the terminal |
 | [`internals/`](internals/) | how threads share the runtime, the vector pass, the Wasm emitter, speed of the library |
 
 The declarations of the builtins and `std/std.vow` are listed at the [end](#reference-every-operator-builtin-and-form).
@@ -84,16 +86,17 @@ Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-st
 ```text
 file     := import* (decl | group)*
 import   := "import" STRING ";"
-decl     := type_decl | fn_decl | const_decl | service_decl | axiom_decl | extern_decl | builtin_decl
-group    := "rec" "{" ("export"? "proc" ..)+ "}"          each member as in fn_decl
+decl     := type_decl | fn_decl | const_decl | service_decl | axiom_decl | extern_decl | builtin_decl | bench_decl
+group    := "rec" "{" (("export"? "proc" ..)+ | ("export"? "fn" ..)+) "}"          each member as in fn_decl
 type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" option* derive?
               | "type" path params? (":" sort)? "=" expr "where" condition ";"? option* derive?      a refinement, 5.11
 derive       := "derive" "(" path,+ ")"
 option       := "@" path ("(" expr,* ")")?                    for a word of `derive`, 5.8; also behind the type of a param of a ctor
 ctor         := IDENT ("(" param,+ ")")? option* ("where" condition)?
 sort         := "Type" ("(" INT ")")? | "Own"
-fn_decl      := "export"? "fn" path "(" param,* ")" "->" expr where? ("decreases" expr)? block
-              | "export"? "proc" path "(" param,* ")" ("->" expr)? where? ("needs" need,+)? block
+fn_decl      := "export"? "fn" path "(" param,* ")" "->" lent? expr where? ("decreases" expr)? block
+              | "export"? "proc" path "(" param,* ")" ("->" lent? expr)? where? ("needs" need,+)? ends? block
+ends         := "ends" ("by" expr)? | "forever"      whether a proc ends, 5.12
 const_decl   := "const" path ":" expr "=" (expr | "[" expr,* "]") ";"      the value of a constant, 3.7
 service_decl := "service" path params? "{" op,* "}"
 op           := IDENT "(" param,* ")" ("->" expr)? ("where" condition)? ("=" path)?
@@ -102,8 +105,10 @@ axiom_decl   := "axiom" path ":" expr ";"
 extern_decl  := "extern" "proc" path "(" param,* ")" ("->" expr)? "=" STRING STRING ";"
               | "extern" "\"C\"" "proc" path "(" param,* ")" ("->" expr)? where? "=" STRING STRING ";"
               | "extern" "\"C\"" "type" path ("{" ctor "}" | ";")
-builtin_decl := "builtin" ("fn" | "proc") path "(" param,* ")" ("->" expr)? where? ";"
+builtin_decl := "builtin" ("fn" | "proc") path "(" param,* ")" ("->" lent? expr)? where? ";"
               | "builtin" "type" path params? ":" sort ";"
+lent         := "ref" ("(" IDENT,+ ")")?                 the result is a part of these parameters, 7.5
+bench_decl   := "bench" STRING block
 where        := "where" condition,+
 condition    := (IDENT ":")? expr
 params       := "(" param,+ ")"
@@ -112,9 +117,10 @@ path         := IDENT ("." IDENT)*
 ```
 
 Only a `proc` may leave out its result type, and `decreases` is allowed on a `fn` only. `ref` is allowed on a parameter of a `fn`, `proc`, `extern`
-or `builtin`, of a lambda and of a function type, not on a constructor field or a loop variable.
-`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service`, `const` and `needs` are words
-with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, `where` in 3.7.
+or `builtin`, of a lambda and of a function type, and on a loop variable (7.5), not on a constructor field.
+`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service`, `const`, `needs`, `bench`, `ends`, `by` and
+`forever` are words with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, `where` in 3.7,
+`ends` in 5.12, `bench` in chapter 10.
 
 ### 3.2 Expressions
 
@@ -143,9 +149,9 @@ arm      := pattern "=>" expr
 if       := "if" expr ("with" IDENT)? block ("else" (block | if))?
 provide  := "provide" (need "{" given,* "}" | need "=" path ("(" expr,* ")")?),+ block
 given    := IDENT "(" IDENT,* ")" "=>" expr
-loop     := "loop" "(" loop_var,* ")" "->" expr where? block
+loop     := "loop" "(" loop_var,* ")" "->" expr where? ("ends" "by" expr | "forever")? block
 for      := "for" IDENT "in" (sum (".." | "..=") sum | sum) ("with" IDENT ":" expr "=" expr)? where? block    // 6.6
-loop_var := IDENT ":" expr "=" expr | "ghost" IDENT ":" expr ("=" expr)?
+loop_var := "ref"? IDENT ":" expr "=" expr | "ghost" IDENT ":" expr ("=" expr)?
 ```
 
 A `(` starts a dependent function type exactly when it is followed by `ghost IDENT :`,
@@ -172,7 +178,7 @@ From the loosest to the tightest:
   match with the constants `false` and `true`.
 - Comparisons do not chain or mix: `a < b < c` is `E0102` and `a == b < c` is `E0101`.
 - The `i64` operators are the builtins: `a +% b` is `i64.add(a, b)`, `a -% b` is `i64.sub`,
-  `a *% b` is `i64.mul`, and `a + b`, `a - b`, `a * b` are the same functions with a proof or a test that the result fits (5.12). `==` `<` `<=` are `i64.eq` `i64.lt` `i64.le`, `a > b` is `i64.lt(b, a)`,
+  `a *% b` is `i64.mul`, and `a + b`, `a - b`, `a * b` are the same functions with a proof or a test that the result fits (5.13). `==` `<` `<=` are `i64.eq` `i64.lt` `i64.le`, `a > b` is `i64.lt(b, a)`,
   `a >= b` is `i64.le(b, a)`, `-a` is `0 - a` or a negative literal. `a != b` is
   `!(a == b)`. For values of other types `==` is their function for it (3.7). Division has no operator: it needs a proof (`i64.div`, `i64.rem`).
 - The `f64` operators are `f64.add` and so on ([`FLOATS.md`](FLOATS.md)). Mixing operators
@@ -212,7 +218,8 @@ pattern := "_" | IDENT | IDENT "(" pattern,* ")" | "true" | "false" | "-"? INT |
   `_`: `auto` still uses it when it is a fact (3.6). A ghost number says more than that something
   holds, and keeps its place in the pattern.
 - A variable of a pattern that is not used and has the name of a constructor without fields of
-  that type is `E2083`: `cons(x, nil)` would match every list.
+  that type is `E2083`: `cons(x, nil)` would match every list. Only patterns in the program count: a field `left: Way`
+  may be read and replaced when `Way` has a constructor `left`.
 - `let C(x, y) = e;` is for a type with one constructor. With more,
   `let C(x, y) = e else { arms };` has an arm for each other constructor (one without fields is
   written `let ok() = e else ..`). Such an arm is the value of the whole block, like a `return`
@@ -257,8 +264,10 @@ proc main() {
   patterns. `true` and `false` are the constructors of `Bool`; they are written bare.
 - A `fn` or `proc` with no parameters is called as `f()`; a bare `f` is an error. A constructor
   with no fields is written without parentheses.
-- Declarations are checked in order. A `fn` or `proc` may refer to itself, and the procs of a group (5.9) to
-  each other; everything else refers to what is declared before it.
+- Declarations are checked in order. A `fn` or `proc` may refer to itself, and the members of a group (5.9) to
+  each other in their bodies; everything else refers to what is declared before it. So `ring.len` is the field of the parameter `ring`
+  before the declaration of a function `ring.len` and in its signature, and that function in its body and behind it. In the
+  fields of a type `T`, `T.c` is the field `c` of a field `T` also if the type has a constructor `c`.
 
 ### 3.6 Special forms and sugar
 
@@ -430,14 +439,14 @@ so `auto` proves the bounds of an index. For `_` the compiler counts the element
 values of any type that a constructor or a literal can make, not lists.
 
 *Constants belong to the program.* A constant whose type is linear, such as a table, a `Str` or a `Planet`, has no owner, so it can only be
-lent: it is a place (7.3), and where a value is needed it is `E2050`. `vec.clone` and `Str.clone` make a copy that a function owns. Such a constant is a part of the program file
+lent: it is a view (7.5) that is a part of nothing else, and where a value is needed it is `E2050`. `vec.clone` and `Str.clone` make a copy that a function owns. Such a constant is a part of the program file
 (9.3). The equations of a table do not unfold by themselves, because a long one would slow every proof about it down; `ghost let _ = PRIMES.unfold();`
 gives the one that says what is in it (8.1).
 
 **Elements.** `a[i]` is `Array.get(T, n, a, i)`, `vec.at(T, v, i)`, `Str.byte(s, i)`, `Bytes.get`,
-`I32s.get`, `I16s.get` or `F32s.get`, by the type of `a` (`E2072` for others). The facts are left out, so `auto`
+`I32s.get`, `I16s.get`, `F32s.get`, `vec.part_at` or `text.part_at`, by the type of `a` (`E2072` for others). The facts are left out, so `auto`
 has to prove them. An element of a linear type is lent, as `vec.at` lends it (7.3). There is no form that
-writes an element, and none for a part of an array.
+writes an element. For a part of a vector or of a text there are `vec.part` and `text.part` (7.5).
 
 **Texts with values.** `$"row {row}: {name}"` is a `Str` that the program owns. The value `{e}` is
 an expression whose type has a text: `Str`, `i64`, `Bool`, `f64` with `import "std/float.vow";`, and
@@ -540,15 +549,18 @@ The file given on the command line is the root and must contain `main`; it can a
 `std/builtins.vow` and `std/std.vow` are always loaded. Every other module is imported by name:
 `import "std/fs.vow";` loads a file that is part of the compiler (a file in a directory `std` of
 your own is `./std/fs.vow`; an unknown module is `E4002`). Every name a module `NAME.vow`
-declares is `NAME` or starts with `NAME.`, and the prefix `std` is reserved (`E1011`). A module
+declares is `NAME` or starts with `NAME.`, and the prefix `std` is reserved (`E1011`). The same holds for `DIR/NAME.vow`,
+which may also declare `DIR.*` when it is a part of the module `DIR.vow`, as `sqlite/page.vow` is. No two modules have
+one name, so any of them can be imported beside each other. A module
 may contain `builtin` declarations; its axioms count as library laws.
 
 The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`, `deque`, `heap`, `set`, `intset`,
-`ordmap`, `encoding`, `url`, `regex`, `search`, `csv`, `gzip`, `bigint`, `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`, `i128`, `usize`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`, `md`, `toml`, `diff`
+`ordmap`, `encoding`, `url`, `regex`, `search`, `csv`, `gzip`, `zstd`, `lz4`, `snappy`, `brotli`, `xz`, `stream`, `checksum`, `blake3`, `tar`, `zip`, `archive`, `image`, `png`, `jpeg`, `gif`, `bigint`, `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`, `i128`, `usize`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`, `md`, `toml`, `diff`
 ([`LIBRARY.md`](LIBRARY.md)), `zone`, `dates`, `cron`, `unicode`, `yaml`, `pack`, `msgpack`, `cbor`, `protobuf`, `xml`, `jwt`, `rational`, `matrix`, `stats`, `fft`, `graph`, `lru`, `trie`, `bloom`, `fuzzy`, `rrule`, `grammar`, `jsonrpc`
 ([`DATA.md`](DATA.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
-([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`
-([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), and those in the directory `ui` ([`UI.md`](UI.md)).
+([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen`, `bench` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`
+([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), `sql`, `sqlite`, `postgres`, `redis`, `kv`, `disk`, `peer`
+([`DATABASES.md`](DATABASES.md)), those in the directory `ui` ([`UI.md`](UI.md)), and `process`, `prompt`, `term`, `tui` with its directory, `pty`, `vt`, `cells` ([`TERMINAL.md`](TERMINAL.md)).
 
 ### 4.3 Packages
 
@@ -569,7 +581,7 @@ dep NAME git "URL" rev COMMIT allow KIND.. ffi
 ```
 
 The `allow` line, and the `allow` at the end of any `dep` line, may be missing (4.4). So may `overflow`, which says what
-`+`, `-` and `*` do in the files of this package (5.12). `ffi` allows the package, or a dependency, to call
+`+`, `-` and `*` do in the files of this package (5.13). `ffi` allows the package, or a dependency, to call
 C, and a `link` line says which file a library is on a system ([`FFI.md`](FFI.md)); both may be missing.
 
 `NAME` is `[a-z][a-z0-9_]*`, at most 64 characters, and not a keyword, `std`, `test`, `main`, a
@@ -623,8 +635,10 @@ A proc can reach the system it runs on only through procs of the library, an `ex
 | `threads` | `par let`, `spawn` |
 | `input`, `output` | opens the standard input; prints, or opens the standard output or error |
 | `host` | calls an `extern proc`, which can do anything |
+| `programs` | starts, signals or ends programs, this one too; those that it starts can do anything |
+| `window` | has a window (`--window`), which connects to any address for `ui.fetch`, reads and writes files, uses the clipboard and starts other programs, such as the browser for a link |
 
-A program in Vow cannot start other processes. A proc reaches what every proc reaches that its text mentions: called, given to
+A proc reaches what every proc reaches that its text mentions: called, given to
 another proc or stored, also in a branch that is never taken. So the answer can say too much, but never too little. A proc that
 comes in as an argument counts where it is mentioned, not where it is called. A file or connection counts where it is opened, not
 where it is used; `fs.open_with` with flags that are not a number in the call counts as reading and writing. The secret of the maps (`std/table.vow`),
@@ -634,7 +648,7 @@ which each process draws when it starts, does not count.
 reaches any other kind (`E5050`, with the shortest way there). `allow none` allows nothing, and `files` stands for `read-files write-files`.
 What counts is `main` and every `export`, with all that they reach in the library and in dependencies; in a file with neither, every
 proc whose name belongs to the package. An `allow` at the end of a `dep` line limits what the declarations of that dependency reach
-in the same way, for this program; what the program gives to them, such as a proc that prints, is the program's own. The `allow` in the `vow.pkg` of a dependency holds, too, so
+in the same way, for this program; what the program gives to them, such as a proc that prints, is the program's own, and so is `window`: `vow effects --window FILE` shows it. The `allow` in the `vow.pkg` of a dependency holds, too, so
 each can only make it less. A file in no package has no limits, and `vow test` does not look at them: a test may reach more than the program.
 
 ```text
@@ -683,9 +697,10 @@ zeros (logical); `i64.shr_s` fills with copies of the sign bit (arithmetic), whi
 a power of two rounding down. Every shift is defined for every count: the count is taken modulo
 64. The bit operations have no operators. The kernel computes these `i64` functions on literals, all but
 `i64.mul_high`, of which it knows nothing: `auto` proves no more about it than that equal
-arguments give equal results. Nor does `auto` know more about `i64.ctz`, but two laws say what it is:
-`i64.ctz_range` and `i64.ctz_bit`. The kernel computes `Str.len` of a string literal, the number of its bytes, too:
-`Str.len("é")` is 2.
+arguments give equal results. Nor does `auto` know more about `i64.ctz`, but three laws say what it is:
+`i64.ctz_range`, `i64.ctz_bit` and `i64.ctz_is`. The kernel computes `Str.len` of a string literal, the number of its bytes, too:
+`Str.len("é")` is 2. And `Str.byte` of a literal at a position in it: a function that goes through a text by
+structural recursion (6.5) computes on a literal, so `refl` proves what it finds there.
 
 ### 5.3 Data types
 
@@ -869,11 +884,14 @@ proof.
 - `axiom name: T;` assumes an inhabitant of `T`. Axioms are listed in the check report.
 - **Arrays, byte buffers and strings** are declared in `std/builtins.vow`: `Array(T, n)`,
   `Bytes(n)`, `Str`, the narrow arrays `I32s(n)`, `I16s(n)`, `F32s(n)` ([`VECTORS.md`](VECTORS.md)),
-  with laws about them stated as axioms: what a read gives after `new` and after `set`, that a
-  length is never negative, that a byte is in `0..255` (`Bytes.get_lo`, `Str.byte_hi`, ...), and
-  that the conversions between buffers and strings keep every byte. `vow check` lists the laws a
+  with laws about them: what a read gives after `new` and after `set`, that a length is never
+  negative, that a byte is in `0..255` (`Bytes.get_lo`, `Str.byte_hi`, ...), and that the conversions
+  between buffers and strings keep every byte. The laws are theorems. They are proved from 13 axioms:
+  six say for all five kinds of memory what `new`, a read and a write do and that arrays with the same
+  elements are equal (`std.mem.load_store`, `std.mem.ext`, ...), seven say which bytes the string
+  functions give (`Str.at_push`, `Str.eq_is`, ...). `vow check` lists the axioms of the library a
   program uses as *library laws*, apart from the axioms its own files declare. A test
-  (`crates/syntax/tests/laws.rs`) evaluates every law in a model.
+  (`crates/syntax/tests/laws.rs`) evaluates every axiom in a model.
 - **Strings.** A string literal is a term of type `Str`. Two literals are definitionally equal
   exactly when their bytes are equal. Evaluating a literal at run time creates a new string that
   the program owns. A literal (or an `if`, `match` or block that ends in literals only) that is
@@ -1025,6 +1043,7 @@ proc main() -> i64 {
 | `hash` | `T.hash(ref x) -> i64`, the same for values that are equal; it needs `std/hash.vow` and is another one in every process |
 | `show` | `T.show(ref x) -> Str`, the value as the language writes it, without type arguments |
 | `json` | `T.to_json(ref x) -> json.Value` and `T.from_json(ref v: json.Value) -> json.As(T)`; it needs `std/json.vow` |
+| `schema` | `T.schema() -> json.Value`, the JSON Schema of what `T.to_json` writes, with the comments of the fields and the bounds that `where` gives them ([`MCP.md`](MCP.md)); it needs `std/json.vow` |
 | `gen` | `T.gen(ref t: gen.Tape) -> gen.Of(T)`, a proc that makes a value for a test (chapter 10, `vow test`); it needs `std/gen.vow` |
 
 `ref` is there when `T` is linear. `vow expand FILE` prints what is written for the types of a file. It is checked by
@@ -1064,16 +1083,16 @@ itself. It runs while the file is read, gets the type as data and gives the text
 8. **Options.** `@name` or `@name(arguments)` behind the type of a field, behind a constructor before its `where`, or behind the whole type tells the words of the clause
    something. `json` reads `@rename("userId")` for the name of a field or a constructor in the text, `@omit_empty` for a field that is left out
    when it is an empty text, `vec.Vec` or option, and is empty when it is missing, and `@default(e)` for the value of a field that is missing. `@json.rename("x")` is for
-   `json` alone. An option that no word reads there is `E1089`.
+   `json` alone. `schema` describes the text of `json`, so it follows what `json` reads: a field with `@omit_empty` or `@default` is not required. An option that no word reads there is `E1089`.
 9. **A word of the program** is a `fn` or `proc` with the type `(ref d: derive.Data) -> derive.Made`, from another file (`E1085`). It runs in the interpreter, where all of a program have 100 million steps together, with
    64 MiB (`E1086`), and cannot reach the system (`E1087`). So the answer for a type is always the same. When it refuses a type, that is `E1088` at the part
    that does not fit.
 10. **What such a word makes** has names that start with `T.`, and is no `axiom`, `extern`, `export`, `builtin` or `import` (`E1090`). It sees what its own file sees and what the file of the type sees.
    Where a field or a constructor has the name of a function of its file, or of something that an option of the type means, that is `E1091`. An error in the text is reported at the word, with the line of the text.
 
-### 5.9 Procs that call each other
+### 5.9 Functions that call each other
 
-`rec { .. }` holds procs of which each may call all of them, whatever their order:
+`rec { .. }` holds procs of which each may call all of them, whatever their order, or `fn`s that may (below):
 
 ```vow
 rec {
@@ -1083,24 +1102,79 @@ rec {
 proc main() -> i64 { let b = even(10); if b { 0 } else { 1 } }
 ```
 
-1. The members are procs, exported or not (`E1044`). After the group they are procs like others; there is no name for the group.
+1. The members are all procs or all `fn`s, exported or not (`E1044`). After the group they are functions like others; there is no name for the group.
 2. The signatures are checked first, one after another, with only what is declared before the group. A signature cannot mention a member.
    Then each body is checked with all signatures. If one member has an error, none is declared.
 3. The rules for calls of a proc hold inside of the group as they do outside: no call in a type, a proof, a `fn` or a ghost
    argument (`E1010`), and nothing is known about a result besides its type.
 4. Members may have type parameters. At run time each gets the instances that it is called at; members that call each other at ever larger
    types are `E3013`.
-5. Of the calls in a group none is guaranteed not to grow the stack, except those of a proc to itself that 9.1 lists. A state
-   machine that has to run for ever is one proc with the state as a parameter, not one proc for each state.
+5. A call in tail position to a member is a jump and takes no stack (9.1), so a state machine that has to run for ever can be one proc for
+   each state.
 
 It is written as a group, and not found out from the calls, so that the order of the declarations keeps its meaning: what is not
 in a group depends on what stands before it, in the file, in the cache and for the reader. An error in a signature is
 an error of this group and not of whichever proc happened to be looked at first.
 
-`fn`s have no groups. Two that call each other are written as one with a parameter that says which one is meant, and a
-measure or a structural argument for both.
+**`fn`s.** Each member needs a measure (`E2540`), of its own and over its own parameters:
 
-**Why it is sound.** A proc claims: *if* the call returns, the result has this type. Assume that of every member, and check the
+```vow
+rec {
+  fn even(n: i64) -> Bool decreases n { if n <= 0 { true } else { odd(n - 1) } }
+  fn odd(n: i64) -> Bool decreases n { if n <= 0 { false } else { even(n - 1) } }
+}
+fn four() -> Eq(Bool, even(4), true) { auto }
+```
+
+1. Where the body of `f` calls the member `g`, itself or another from which calls lead back to `f`, the measure of `g` at the arguments has to
+   be at least 0 and smaller than that of `f` (`E2037`). When `g` is called with the same number as `f`, let the measures differ: `2 * n + 1` and `2 * n`, with a bound such as
+   `n < 1000000` in a `where`, because `2 * n` wraps around when `n` is large.
+   This holds for every such call, in a proof and in a type, too, and there `g` may only occur as a call with all arguments (`E2036`). A member
+   from which no way leads back to `f` is for `f` like any other function, as for procs that end (5.12). A call that nobody wrote counts, too:
+   `x == y` is one of `A.eq` (3.7), and `?` one of what frees a value (6.9).
+2. The measures are checked with the signatures and mention no member. In the bodies no member unfolds and none has a lemma. After the
+   group each is a function with `decreases` like others, with the lemma `f.unfold` (6.5).
+3. There is no structural recursion through several `fn`s. For types that contain each other (5.3) say how deep a call may go: `d` gets smaller at each
+   step, and what lies deeper is not looked at. The caller gives a `d` that is enough.
+
+   ```vow
+   type Stmt(E: Type(0)) { print(e: E), while_(test: E, body: E) }
+   type Expr { num(n: i64), add(a: Expr, b: Expr), after(first: Stmt(Expr), last: Expr) }
+
+   rec {
+     fn numbers(e: Expr, d: i64) -> i64 decreases d {
+       if d <= 0 {
+         0
+       } else {
+         match e {
+           num(_) => 1,
+           add(a, b) => numbers(a, d - 1) + numbers(b, d - 1),
+           after(first, last) => numbers_of(first, d - 1) + numbers(last, d - 1),
+         }
+       }
+     }
+     fn numbers_of(s: Stmt(Expr), d: i64) -> i64 decreases d {
+       if d <= 0 {
+         0
+       } else {
+         match s {
+           print(e) => numbers(e, d - 1),
+           while_(test, body) => numbers(test, d - 1) + numbers(body, d - 1),
+         }
+       }
+     }
+   }
+   fn both() -> numbers(Expr.after(Stmt.print(Expr.num(7)), Expr.num(8)), 9) == 2 { auto }
+   ```
+
+   The size of the value is no such measure by itself: `1 + size(l) + size(r)` wraps around when it is large, so `size(l)` need not be less than that.
+
+It is sound for the reason of one function with a measure. An endless run of calls through the members would at last stay on one circle of
+them, and there the measures would be an endless row of smaller and smaller numbers that are never below 0. So each call ends, whichever member it goes to, and what the signature says of
+its result holds by induction on the measure. The lemmas come last because one of them says what a body computes, which is a claim about a
+body that was not checked while the group was.
+
+**Why it is sound for procs.** A proc claims: *if* the call returns, the result has this type. Assume that of every member, and check the
 bodies: each is shown to return a value of its type in as many steps as it takes, from the same claim for calls that take fewer
 steps. By induction on the number of steps the claim holds for all. This is the argument for a proc that calls itself, with the signatures of several, and
 it needs three things. The *claims must not depend on the members*, which is why signatures are checked without them. The claim must
@@ -1213,7 +1287,90 @@ proc main() {
 - `derive` works as for other types (5.8). The text and the JSON of a `Month` are those of its number, and reading JSON tests the condition.
 - A value of the type takes the same words as one without the condition, and going from one to the other computes nothing.
 
-### 5.12 Sums that do not fit
+### 5.12 Procs that end
+
+A `proc` that says `ends` does a finite number of steps, and both checkers prove it. `ends`, `ends by MEASURE` or `forever` stands in front of the body:
+
+```vow
+import "std/chan.vow";
+
+type Tree : Own { leaf, node(left: Tree, value: i64, right: Tree) }
+
+proc total(t: Tree) -> i64 ends {
+  match t {
+    leaf => 0,
+    node(l, value, r) => {
+      let a = total(l);
+      let b = total(r);
+      a + value + b
+    },
+  }
+}
+
+proc half(n: i64) -> i64 where 0 <= n ends {
+  loop (lo: i64 = 0, hi: i64 = n) -> i64 where 0 <= lo, lo <= hi ends by hi - lo {
+    if lo < hi - 1 { continue(lo + 1, hi - 1) } else { break(lo) }
+  }
+}
+
+proc hanoi(n: i64, move: proc(disk: i64)) ends by n {
+  if 0 < n {
+    hanoi(n - 1, move);
+    move(n);
+    hanoi(n - 1, move)
+  }
+}
+
+proc serve(ref asked: chan.Receiver(i64)) forever {
+  loop () -> Unit forever {
+    match chan.recv(asked) {
+      got(n) => {
+        hanoi(n, proc(disk) => { print(disk) });
+        continue()
+      },
+      closed => break(Unit.unit),
+    }
+  }
+}
+
+proc main() -> i64 ends { half(9) - 4 + total(Tree.leaf) }
+```
+
+**What `ends` says.** If the procs that are passed to it end, the proc does a finite number of steps. Waiting for something outside of the
+thread is no step: a proc that reads from a socket or a channel ends as soon as it gets what it waits for, and may wait for ever.
+
+1. **Calls.** It calls only procs that end, also in its lambdas; else `E2702`, with the place and the reason. A proc that is an argument may be
+   called: who passes it names it, and is asked there. `fun.call`, `fun.run`, `fun.drop` and `fun.drop_once` run a function that was
+   stored, of which nobody knows whether it ends: such a function could take itself out of the store again. A function from outside of the program, of C or of the
+   host (`extern proc`), has no known end either: it may keep a proc and call it later, or call an `export` again from inside of the call. The `builtin` procs of the library count as ends.
+2. **Recursion.** A proc that calls itself takes an argument apart, as a `fn` does (6.5), or says `ends by m`. `m` is an `i64` and ghost, in the scope of
+   the parameters. `auto` proves at each call that it gets smaller and stays at least 0 (`E2037`). In a group (5.9) this holds for the calls on a circle, which
+   can come back to the caller: both procs need a measure, and that of the one that is called is less than that of the caller. A call of a member from which no way
+   leads back is as one of any other proc. In both cases the member that is called has to say, or to be known, that it ends.
+3. **Loops.** A loop ends if in every round
+   - one of its `i64` variables gets smaller, or larger; the kernel tries each. `i + 1` alone is not larger, since it wraps: what is around the
+     `continue` has to say that `i` is less than something, as in `if i < n { .. continue(i + 1) }`;
+   - or one of its variables is a data value and the next round gets a field of it, as in a walk along a list, also one that is lent (7.5);
+   - or the measure after `ends by` gets smaller (`E2703`). It is in the scope of the body. It need not stay above 0: no `i64` gets smaller for ever.
+
+   `for` always ends.
+4. **`forever`** on a proc says that it may go on for ever, but only by rounds of loops that say `forever`, its own or those of a proc that it calls.
+   All else in it ends. So a round of such a loop does a finite number of steps, unless it gets to another `forever` loop, which may go on in it.
+   That is what a server claims. An `ends` proc cannot call it.
+5. A proc that says nothing is accepted whatever it does. The kernel writes down for it what it finds, `ends` or `forever`, so it can be called
+   where that is asked for. `vow check --ends` (chapter 10) lists which procs end and what is in the way in the others.
+6. A `fn` always ends and does not say so (`E2704`). A loop says why it ends (`E2705` for `ends` alone).
+
+`ends` changes nothing in the code that runs. With a measure for which there is a bound, the stack of a proc that calls itself has one, too (9.1). A call that
+comes last takes no stack (9.1), so procs of a group that call each other only so need none for it, whether they end or not.
+
+**Why it is sound.** By induction over the declarations: what a body names was declared before and ends, or is in its group. There the circles of calls have an order: what a circle calls
+outside of itself comes before it, and each member's claim is shown for its own body. An
+`i64` cannot get smaller for ever, and a data value has finitely many parts. So there are finitely many rounds, and finitely many calls inside of each
+other. A proc that is passed has a type made of smaller ones, so passing them around makes no circle. A store can make one, and rule 1 is about that. A
+proc in a field of a data value is not looked at, since no program that has such a value is built (`E3003`).
+
+### 5.13 Sums that do not fit
 
 An `i64` has 64 bits, so not every sum of two is one. What `a + b`, `a - b`, `a * b` and `-a` do then is said once for a package, by the
 line `overflow` in its `vow.pkg`:
@@ -1224,7 +1381,8 @@ line `overflow` in its `vow.pkg`:
 | `overflow prove` | computed | `E1150`: the program is not accepted |
 | `overflow wrap` | computed | computed modulo 2^64 |
 
-Without the line, and for a file in no package, it is `trap`. A line holds for the files of its own package; a dependency has its own.
+Without the line, and for a file in no package, it is `trap`. A line holds for the files of its own package; a dependency has its own. A result that never fits,
+as in `9223372036854775807 + 1`, is `E1150` under `trap`, too.
 
 ```vow
 import "std/option.vow";
@@ -1255,6 +1413,14 @@ proc main() {
 - For a proof all of these are the same number. `a + b == a +% b` holds by definition, and a test is no fact for what comes after it.
 - In a type, a condition, a `ghost` argument and a function that returns an `Eq`, nothing is computed when the program runs, and `+`, `-`, `*` wrap
   around. So `where i + 1 < n` says something about the sum that wraps; `where i < n - 1`, with a bound for `n`, may be what is meant.
+- A condition means the same where a program tests it: `T.check`, `from_json`, `gen`, a test with parameters and a `derive` of your own compute it with
+  `+%`, `-%` and `*%`. So no value from outside ends the program there, and what they accept is what a proof accepts. That can be more than was meant.
+  `type Stay { stay(start: i64, nights: i64) where 0 < nights && start + nights <= 365 }` has the value `stay(9223372036854775807, 1)`: its sum wraps and is
+  negative. Bound each number first: `where start in 0..366 && nights in 1..366 && start + nights <= 365`. A function that a condition calls is one like all others,
+  and a sum in it that does not fit ends the program.
+- `vow lint` looks for sums in conditions that wrap (`condition-may-wrap`), and with `--rule may-wrap` for those in a program that have a test.
+- A program ends in the same way on every target, WASI included. In a page the error has the text (`VowAbort`). A component (`--target component`) stops
+  with a trap and gives no reason.
 - Under `trap` only a proof that is quick to find saves the test. Under `prove` all of `auto` (8.1) is asked.
 - Which of two tests that both fail ends the program is not said when nothing can be seen between them. In particular a test that stands after a
   recursive call under a constructor comes before that call (9.1).
@@ -1384,8 +1550,8 @@ proc main() -> i64 {
 - There is no measure for a type that contains itself through a vector (`node(kids: vec.Vec(T))`): a `fn`
   that counts the nodes would have to end for the same reason. A walk over such a value is a `proc`;
   `derive (free, clone, ..)` writes one, with `vec.drain` and the like.
-- `proc p(params) -> R { body }` may recurse freely and is never unfolded. Procs of one group may call each
-  other (5.9); there is no mutual recursion of `fn`s.
+- `proc p(params) -> R { body }` may recurse freely, unless it says that it ends (5.12), and is never unfolded. Procs of one group may call each
+  other, and so may `fn`s with measures (5.9).
 - **Proc call placement** (core terms, after 3.6): a saturated proc call may appear only as the
   value of a non-ghost `let` or in tail position, where tail position is the body of a proc, and
   from there the body of a `let` and the arms of a `match`. Its arguments must not contain proc
@@ -1399,7 +1565,7 @@ proc main() -> i64 {
   appear. A variable bound by `let` to a loop is opaque.
 - `ei` is checked against `Ai` with the earlier variables replaced by the earlier initial values.
   A `ghost` loop variable and its values are checked in ghost mode; it is how a loop invariant is
-  carried.
+  carried. The values of a `ref` loop variable are views (7.5).
 - `R` may not mention the loop variables. The loop has type `R`.
 - The **tail positions** of `body` are the body itself and, from a tail position, the body of a
   `let` and the arms of a `match`. Every tail position that is not a `let` or a `match` must be
@@ -1424,7 +1590,7 @@ so in `body` `auto` knows `a <= i` and `i < b`. `a` and `b` are computed once, b
 
 - `for i in a..b with s: T = e { body }` also passes a value from one round to the next: `s` is `e` at first and then the value
   of `body`. The whole has the last `s` as its value. `where` adds conditions that hold at the start of every round; `i` and `s` may stand in them, and `i` is `b` at the end.
-- `for x in v { body }` goes through the elements of an `Array`, `vec.Vec`, `Str`, `Bytes`, `I32s`, `I16s` or `F32s`. An element that may be copied is, one of a linear type is
+- `for x in v { body }` goes through the elements of an `Array`, `vec.Vec`, `Str`, `Bytes`, `I32s`, `I16s`, `F32s`, `vec.Part` or `text.Part`. An element that may be copied is, one of a linear type is
   another name for `v[i]` (7.3), so `body` can look at it and not consume it. `v` has to be a variable or a part of one (`E0125`).
 - `continue()` goes on with the next number and `continue(s)` with this value, `break()` and `break(s)` end the loop (`E0124` for more values).
   They stand in tail positions, as in a `loop`.
@@ -1563,7 +1729,7 @@ program, so a value that was freed twice or not at all would be refused. In a pr
 ### 7.1 Linear types
 
 - A non-ghost binder whose type is linear is a **linear binder**: a parameter, a `let`, a
-  constructor field, a `match` arm binder or a loop variable. A parameter marked `ref` must have a
+  constructor field, a `match` arm binder or a loop variable. A parameter or loop variable marked `ref` must have a
   linear type and is a **borrowed binder**.
 - In ghost mode linearity does not exist: a linear or borrowed variable may be mentioned any
   number of times in types, ghost arguments and proofs, where it denotes its value.
@@ -1640,8 +1806,8 @@ positions are ignored. Evaluation order is left to right.
 3. After a variable is consumed it may not be used again, neither consumed nor borrowed.
 4. In one call, a variable passed as a `ref` argument may not be consumed anywhere in the other
    arguments of that call.
-5. A borrowed variable can only be borrowed again or matched on. It is never consumed, so it
-   cannot be returned, stored in a constructor or bound by `let`.
+5. A borrowed variable can only be borrowed again, matched on or named by a `let`. It is never
+   consumed, so it cannot be returned or stored, except where a view is wanted (7.5).
 6. Matching on a linear variable consumes it and binds its linear fields as linear binders.
    Matching on a borrowed variable binds its linear fields as borrowed binders.
 7. All arms of a `match` must consume the same set of linear variables from outside the match.
@@ -1664,11 +1830,13 @@ positions are ignored. Evaluation order is left to right.
    As with `ref` arguments, a branch of a `par let` may borrow in this way what no other branch
    consumes (`E2532`), and what `spawn` starts may not borrow at all (`E2533`).
 
-   These rules see one declaration. The function that is called might itself keep the one it is
-   given, in a `fun.Proc` or for a thread that it starts, or give it back: `fn same(ghost T: Type, x: T) -> T { x }`
-   with a lambda that borrows. `vow check` accepts such a call. When a program is built or run every
-   function argument is known by its lambda (5.5), and there one that borrows and is kept is
-   `E2521`, and one that is given back is `E3003`. A function cannot be kept in any other way (`E3003`, `E3004`).
+   A call that is given a function that borrows may not give it back. So the type of its result, as it is at this call,
+   may have no function in it that exists at run time, neither as itself, nor in a field, nor in an argument of a type: `same(f)` with
+   `fn same(ghost T: Type, x: T) -> T { x }` and such an `f` is `E2509`.
+
+   The function that is called might still keep the one it is given, in a `fun.Proc` or for a thread that it starts. `vow check`
+   accepts such a call. When a program is built or run every function argument is known by its lambda (5.5), and there one that
+   borrows and is kept is `E2521`. A function cannot be kept in any other way (`E3003`, `E3004`).
 
    A call whose result is a function takes no linear or borrowed argument either: the result might
    keep it (`E2509`). In a generic call the result is what the type given for `T` says. A result counts as a function
@@ -1726,7 +1894,7 @@ A *place* names a part of a value that something else owns:
 
 ```text
 P ::= x                      a variable
-    | vec.at(T, P, i, lo, hi) a projection
+    | f(.. P ..)             a call of a function that returns a part of an argument (7.5), such as vec.at
     | P.f                    a field (6.4)
     | K                      a constant (3.7), which has no owner
 ```
@@ -1738,13 +1906,9 @@ P ::= x                      a variable
 - A `match` on a place other than an owned variable borrows it: the arms see the linear fields as
   `ref` variables, and nothing is consumed. A `match` on an owned variable takes it apart.
 - A projection or a field whose type may be copied can be read anywhere, as a value. One of
-  linear type can stand only where a place is asked for (`E2050`): it cannot be bound with `let`,
-  returned, stored in a constructor or passed to a parameter that owns.
+  linear type can stand only where a view is asked for (`E2050`, `E2505`): it cannot be passed to a
+  parameter that owns, or be the result of a function that gives something new.
 - In a type or a proof there are no such limits: there `vec.at` is an ordinary function.
-
-The functions that make places are fixed (`PROJECTIONS` in `crates/core/src/builtins.rs`): builtins
-of the library whose result is stored inside their one `ref` argument. At run time such a function
-is always called with all its arguments (`E2051`).
 
 The **root** of a place is its variable. A place in a constant has none, so nothing can consume it.
 
@@ -1768,8 +1932,7 @@ proc bad(x: P) -> i64 {
 proc main() -> i64 { 0 }
 ```
 
-**Why it is sound.** A reference is never a value of the program: it cannot be stored or returned,
-so it lives as long as the call or the arm it was made for. While a call runs, its root has not
+**Why it is sound.** A reference lives as long as the call or the arm it was made for, or is a view with a name (7.5). While a call runs, its root has not
 been consumed, by rule 1 (consuming is the only way to free or to change a linear value), and the
 callee cannot consume it either. In an arm the parts are used only while their owner is intact, by
 rule 2. The rule is checked for each path on its own, and `crates/linear/tests/random.rs` compares
@@ -1803,6 +1966,85 @@ spawned owns its arguments) make data races impossible; [`THREADS.md`](THREADS.m
 argues why they are sound. In core terms `par let` is the nested `let`s with a mark and `spawn` a
 `let` with a mark. The marks mean nothing to reduction or equality; a branch of a `par let` is checked
 without the results of the branches before it.
+
+### 7.5 Views
+
+A function may return a part of what it borrows. The arrow says so, and callers know from it what stays borrowed:
+
+```vow
+import "std/vec.vow";
+type Pair : Own { pair(a: Str, b: Str) }
+
+fn longer(ref p: Pair) -> ref Str { if Str.len(p.a) < Str.len(p.b) { p.b } else { p.a } }
+
+// The result is a part of `names`, not of `other`.
+fn at_or(ref names: vec.Vec(Str), i: i64, ref other: Str) -> ref(names) Str {
+  if 0 <= i && i < vec.len(names) { names[i] } else { "" }
+}
+
+proc main() -> i64 {
+  let p = Pair.pair(Str.clone("one"), Str.clone("three"));
+  let x = longer(p); // `x` names the text in `p`; nothing is copied
+  let n = Str.len(x);
+  let pair(a, b) = p; // `p` is taken apart, so `x` may not be used after this
+  Str.drop(a);
+  Str.drop(b);
+  n
+}
+```
+
+The rule, in full:
+
+1. The result of a function `-> ref(a, b) T` is a *view*: a part of what `a` and `b` borrow. `-> ref T` names all `ref` parameters.
+2. A view is a variable, a field of a view, a call of a function `-> ref T`, a constant or a string literal; a constructor, all of whose fields of
+   linear type are views; and a block, an `if`, a `match` or a loop whose ends are all views.
+3. Its *anchors* are the variables that it is a part of: for a variable the variable itself, or its anchors if it is a view with a
+   name; for a call the anchors of the arguments that the arrow names; for the other forms those of all their parts.
+4. `let x = view` gives a view a name. `x` is borrowed, and it may not be used after one of its anchors was consumed (`E2510`). So does
+   `ref x: T = view` in a loop; `continue` gives it a view that has no anchor which the first one had not (`E2553`).
+5. The body of a function `-> ref(a, b) T` is a view with no other anchors than `a` and `b` (`E2553`). The same holds for every block:
+   no anchor is a variable of the block itself (`E2503`, `E2553`).
+6. A view stands as a `ref` argument, as what a `match` looks at, as the value of a `let` or of a `ref` loop variable, as a part of
+   another view and as the result of a function `-> ref T`, and nowhere else (`E2505`, `E2050`).
+
+With a loop variable that is a view, a loop walks along what is there:
+
+```vow
+import "std/text.vow";
+
+// How many lines of `s` are longer than `n` bytes. No line is copied.
+proc long_lines(ref s: Str, n: i64) -> i64 {
+  loop (ref rest: text.Part = text.whole(s), found: i64 = 0) -> i64 {
+    if text.part_len(rest) == 0 {
+      break(found)
+    } else {
+      let line = text.part_before(rest, '\n');
+      continue(text.part_after(rest, '\n'), if n < text.part_len(line) { found + 1 } else { found })
+    }
+  }
+}
+```
+
+What this leaves out, and why:
+
+- A view is not a new kind of type. A `T` whose values may be copied needs no view, since the function gives the value (`E2551`).
+- `vec.Part(T)` and `text.Part` are views of a run of elements or bytes, made with a constructor (2): a vector and two bounds, proved to be
+  inside of it. A type of your own works the same way. Only a constructor with a field whose type names the type itself makes no
+  view: that field is a block on the heap, which nobody would free (`E2552`). So with `type Expr : Own { num(n: i64), add(a: Expr, b: Expr) }`
+  `Expr.num(1)` can be a view, `Expr.add(x, y)` cannot. Ghost fields do not count.
+- A new value inside a view would have no owner: `if b { p.a } else { Str.from_i64(1) }` is `E2506`.
+- A view cannot be changed. To change a part, take it out, change it and put it back (`vec.replace`, `x with { f = e }`).
+- A function `-> ref T` is called by its name and with all its arguments (`E2051`); a function type has no such arrow.
+  A branch of a `par let` borrows views and gives none (`E2050`), and a thread borrows nothing (`E2533`).
+- In types and proofs the arrow means nothing: `longer(p)` is the text.
+
+**Why it is sound.** By induction on the form, what a view shows is stored in its anchors, is static data, or is held in registers that
+show such parts: a constructor allocates only for a field that has its own type inside, and such a one is no view. An anchor that is owned is consumed at
+most once, and no use of the view comes after that (4). An anchor that is a `ref` parameter is owned by a caller, who keeps it
+as long as the call and, by the signature, as long as its result (3). A loop cannot consume what is outside of it, so the
+anchors of its `ref` variables are there in every round (4). No anchor leaves its scope (5). A view is never
+consumed (6), so nothing is freed twice. `crates/linear/tests/random.rs` compares the checker with a reference that
+enumerates paths, on 60,000 random terms; the second checker has the rule in `crates/recheck/src/own.rs`, as sets of anchors for each variable.
 
 ## 8. Proofs
 
@@ -1969,7 +2211,7 @@ values of the types of `std/fun.vow` (5.7).
 exported `main` in WebAssembly. A file without a `main` is a library; a `main` of any other type is
 an error (`E3002`), which `vow check` reports, too. Evaluation is strict and left to right.
 
-Two kinds of recursive calls are guaranteed not to grow the stack, so they may run for any number of iterations:
+Three kinds of recursive calls are guaranteed not to grow the stack, so they may run for any number of iterations:
 
 1. A call in tail position to the enclosing function itself.
 2. A call to the enclosing function whose result goes straight into a constructor in tail position: `cons(x, f(rest))`, also
@@ -1978,7 +2220,7 @@ Two kinds of recursive calls are guaranteed not to grow the stack, so they may r
    - The value has to be of the type that `f` returns. If several fields have such a call, `node(f(l), x, f(r))`, the last one is a
      loop, and the others are calls like any other: a tree takes stack for its depth to the left.
    - What stands after the call in the constructor would run after it. The call is a loop when that is only variables, numbers, constructors and
-     arithmetic of these (a division only by a number; a sum that is tested, 5.12, is tested before the call); else give it a name before the call: `let y = g(x); cons(f(rest), y)`.
+     arithmetic of these (a division only by a number; a sum that is tested, 5.13, is tested before the call); else give it a name before the call: `let y = g(x); cons(f(rest), y)`.
      If `f` is a proc, its call comes before every other field, so this holds for those in front of it, too: `cons(g(x), f(rest))` is
      a loop when `f` is a `fn`.
    - `let r = f(rest); cons(x, r)` is the same, if what stands between the two is of this kind, and so is `if c { r } else { cons(x, r) }` after it.
@@ -1987,13 +2229,40 @@ Two kinds of recursive calls are guaranteed not to grow the stack, so they may r
    Nothing else changes: a program has no name for the value that is not complete yet, so no part of it, no other thread and no
    `extern proc` can look at it, and if the memory runs out in the middle the program ends as it always does.
 
-Any other recursion, a call whose result a function gets (`vec.push(T, f(rest), x)`, `1 + f(n - 1)`) and a tail call to another proc of the
-same group (5.9) included, may use stack space,
-as much as the optimiser leaves it (9.5), and its depth is then bounded by the platform stack: a
-native executable that overflows it prints `stack overflow: the recursion is too deep` on the
-standard error and is killed by `SIGSEGV` (status 139 in a shell). `web/vow.js` prints the same and gives the status 139 for `main` in every WebAssembly
-engine; an overflow in an `export` is the engine's own error. Neither
-is detected at compile time. Running out of memory ends the program with status 134.
+3. A call in tail position to a proc of the same group (5.9), so a state machine can be one proc for each state and run for ever. A loop at the
+   end of a proc counts, too: `loop (..) { .. break(f(x)) }`. The procs that call each other in this way are compiled as one, with a number that
+   says which of them runs, on every target and also with `--no-opt`.
+
+For 1 and 3 the call is in tail position also as `let r = f(x); r`, and as the last statement `f(x);` of a proc without a result. A group that is
+as one proc beyond a limit of the backends (`E3012`: more than 1,000 parameters, for example) keeps its calls.
+
+Any other recursion, a call whose result a function gets (`vec.push(T, f(rest), x)`, `1 + f(n - 1)`) included, may use stack space,
+as much as the optimiser leaves it (9.5). How deep a recursion goes is known when its measure says so,
+`decreases` or that of a proc that `ends by` it (5.12), in one of two ways:
+
+- At every recursive call the measure is at most a number, by the `where`s of the function and the conditions around the call:
+  `fn sum(n: i64) -> i64 where n <= 1000 decreases n` is active at most 1001 times.
+- Every recursive call leaves at most two thirds of the measure, as in what takes one half after the other. Then it is active at most 110 times.
+
+Members of a group (5.9) that call each other in a circle count together. If the measure of each of them is at most `K` wherever it calls
+one of them, at most `K + 1` calls are active, of all of them together, and at most 110 if every such call leaves at most two thirds of it.
+
+The calls in tail position of 1 to 3 do not count here: a group whose procs call each other in no other way takes what one call takes, that of
+the proc that needs the most. If all recursion in a native program has a bound, the compiler adds up what the calls take
+in the finished code, and every thread gets a stack that is large enough, `main` too when the system gives it less (64 KB are taken to be there
+in any case): such a program does not overflow its stack. `vow check --stack` (chapter 10) says how much each thread needs, and names the recursion that
+has no bound: one on data is as deep as the data, and a `proc` that calls itself without a measure may do so for ever.
+No thread gets less than it may need: if the system has no room for its stack, the program ends with status 134 and
+`cannot start a thread with a stack of 1073741824 bytes`. A smaller number in a `where` helps then.
+A function that calls C has no bound either, recursive or not, and nor has what calls it: nobody knows how much stack C takes, or how often it calls back.
+In a program that calls C, `main` keeps the stack that the system gives it. In a library for C every function runs on the stack of its caller, which
+no compiler of Vow can make larger.
+
+A program without a bound has the stack that the system gives to `main`, for every thread. A native executable that overflows it
+prints `stack overflow: the recursion is too deep` on the
+standard error and is killed by `SIGSEGV` (status 139 in a shell; on Windows it ends with `0xC00000FD`); a page below every stack that nothing may touch makes sure of
+it. In WebAssembly the engine decides how large a stack is and what a call takes. `web/vow.js` prints the same and gives the status 139 for `main` in every
+engine, and an `export` throws a `VowAbort` with these words and the code 139. Running out of memory ends the program with status 134.
 
 ### 9.2 Erasure and instantiation
 
@@ -2034,7 +2303,7 @@ Lowering (`crates/lower`) does this:
 - Memory is one linear address space managed by an allocator that is part of every program that
   allocates. Adjacent free blocks are merged, small ones at the latest before the heap would grow,
   so a program whose live memory is bounded has a bounded heap. A string or vector that is the last
-  block in the heap grows where it is. On Linux and macOS the pages inside of free space of 1 MiB and more may go
+  block in the heap grows where it is. In native programs the pages inside of free space of 1 MiB and more may go
   back to the system while the program runs.
 - `Array(T, n)` is a pointer to a block holding the length and `n` elements. `T` must be a closed,
   non-linear runtime type. An element takes the 8-byte words of its representation, except in
@@ -2088,31 +2357,41 @@ Lowering (`crates/lower`) does this:
 
 ### 9.5 Targets and optimisation
 
-| | `linux-x86_64` | `linux-arm64`, `macos-arm64`, `macos-x86_64` | `wasm` in Node | `wasm` in a browser |
-|---|---|---|---|---|
-| Streams, arguments, environment | yes | yes | yes | those given to `loadVow` |
-| Files and directories | yes | yes | yes | `io.unsupported()` |
-| Clocks, random bytes | yes | yes | yes | yes |
-| Waiting | yes | yes | yes | in a worker |
-| Sockets, so `net` and `http` | yes | yes | `io.unsupported()` | `io.unsupported()` |
-| `extern proc` | `E3900` when reached | `E3900` when reached | yes | yes |
-| `extern "C" proc` ([`FFI.md`](FFI.md)) | yes, without threads | yes, on Linux without threads | `E3900` when reached | `E3900` when reached |
-| `export` | in a library (`--emit`) | in a library, but not for `macos-x86_64` | yes | yes |
-| `spawn`, channels | yes | yes | in workers | in workers, on a page that may share memory |
-| `par let` | in threads | in threads | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
+| | `linux-x86_64` | `linux-arm64`, `macos-arm64`, `macos-x86_64` | `windows-x86_64` | `wasm` in Node | `wasm` in a browser |
+|---|---|---|---|---|---|
+| Streams, arguments, environment | yes | yes | yes | yes | those given to `loadVow` |
+| Files and directories | yes | yes | yes | yes | `io.unsupported()` |
+| Locks of files: `fs.lock`, so `std/sqlite.vow` and `std/kv.vow` | yes | yes | `E3900` when reached | `io.unsupported()` | `io.unsupported()` |
+| Clocks, random bytes | yes | yes | yes | yes | yes |
+| Waiting | yes | yes | yes | yes | in a worker |
+| Sockets, so `net` and `http` | yes | yes | yes | in workers | `io.unsupported()` |
+| `extern proc` | `E3900` when reached | `E3900` when reached | `E3900` when reached | yes | yes |
+| `extern "C" proc` ([`FFI.md`](FFI.md)) | yes, without threads | yes, on Linux without threads | `E4070` when reached | `E3900` when reached | `E3900` when reached |
+| `export` | in a library (`--emit`) | in a library, but not for `macos-x86_64` | no | yes | yes |
+| `spawn`, channels | yes | yes | yes | in workers | in workers, on a page that may share memory |
+| `par let` | in threads | in threads | in threads | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
+
+`--target wasi` makes a module for hosts of WASI preview 1, such as wasmtime. It has files, streams, clocks, waiting and random bytes
+as `wasm` in Node does. A program that reaches a socket, a `spawn` or a channel is `E3900` there, and a `par let` runs in order
+([`WEB.md`](WEB.md#a-module-for-wasi)).
+
+`--target component` makes a component of the exports, with a `.wit` file beside it. A program whose exports reach the streams, files,
+clocks, `spawn` or a channel is `E3900` there; hash maps are allowed ([`WEB.md`](WEB.md#a-component)).
 
 Every target can be built on every machine. Without `--target`, `vow build` makes a program for the
 machine it runs on, as `vow run` and `vow test` do. An executable for Linux is static, unless it calls C. One for
 macOS needs macOS 11 or later, uses only `libSystem` and the libraries of C that it names, and has an ad-hoc signature, which the system
 demands of every program for ARM64; a changed byte in it makes the system refuse to start it.
 [`internals/arm64.md`](internals/arm64.md) lists the few things of macOS that show through. On an Intel Mac the memory of a program
-grows to 32 GiB at most ([`internals/macos-x86.md`](internals/macos-x86.md)).
+grows to 32 GiB at most ([`internals/macos-x86.md`](internals/macos-x86.md)). One for Windows needs Windows 10 (version 1809) or later and
+libraries of the system only; its default name ends in `.exe`. [`internals/windows.md`](internals/windows.md) says what of Windows shows through.
 
 `vow build --target web` writes a page: the module, the JavaScript that runs it and `index.html`
 ([`WEB.md`](WEB.md)). A WebAssembly module needs an engine with multi-value functions, saturating
 conversions, bulk memory and, unless built with `--no-simd`, `simd128`. Only a program that reaches a `spawn` or
 a channel, or a `par let` and is built with `--threads`, needs shared memory and atomic instructions, too
-([`THREADS.md`](THREADS.md), section 5).
+([`THREADS.md`](THREADS.md), section 5). `--small` makes a module for size instead of speed, and `--stoppable` one that its host can end
+while it computes; a page and a module with threads always are that ([`WEB.md`](WEB.md)).
 
 `vow build` optimises by default; `--no-opt` turns it off. As long as the stack and the memory are
 enough, optimisation never changes what a program prints, what `main` returns, or whether it ends:
@@ -2163,29 +2442,40 @@ and the symbol. Whether the function in C is as the text says, nobody checks.
 The language server and the playground do not make this comparison.
 
 Accepted declarations are
-cached in `.vow-cache` (or `$VOW_CACHE_DIR`), keyed by the sources of both checkers; whoever can
-write there can make a program "check", and `--no-cache` checks everything from scratch.
-[`TRUST.md`](TRUST.md) lists all that is trusted.
+cached in `.vow-cache` (or `$VOW_CACHE_DIR`), keyed by the sources of both checkers, and so are whole
+files and whole runs. Only entries that were written with your key count, so a `.vow-cache` that came with
+somebody else's files is not used; `$VOW_CACHE_KEY` can hold a key for CI. `--no-cache` checks
+everything from scratch. If others can write to your `.vow-cache`, or to a directory in it that is
+used, `vow` takes that right away. If they can write to a cache with another name, or to a directory in that, it is not used, and `vow` says so.
+[TRUST.md](TRUST.md) says what is remembered, where the key is, and lists all that is trusted.
 
 ## 10. Tools
 
 ```sh
-vow check FILE [--json] [--no-cache] [--no-recheck]
-vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--loader] [--no-cache] [--no-recheck]
+vow check FILE [--window] [--ends] [--waits] [--stack [--most BYTES]] [--json] [--watch] [--no-cache] [--no-recheck]
+vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64|windows-x86_64] [-o OUT] [--window] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols] [--no-cache] [--no-recheck]
 vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2]
-vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads]
-vow run FILE [--no-opt] [--no-simd] [--cpu native|avx2] [--no-cache] [--no-recheck] [-- ARG...]
-vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--rerun]
+vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads] [--small]
+vow run FILE|URL [--window] [--no-opt] [--no-simd] [--cpu native|avx2] [--no-cache] [--no-recheck] [-- ARG...]
+vow test [FILE...] [--filter TEXT] [--exact] [--json] [--timeout S] [--memory MIB] [--jobs N] [--rerun]
          [--cases N] [--seed N] [--shrink S] [--replay CHOICES] [--schedules N] [--order ORDER]
-         [--no-cache] [--no-recheck] [--no-opt]
+         [--watch] [--no-cache] [--no-recheck] [--no-opt]
+vow bench [FILE...] [--filter TEXT] [--exact] [--within PERCENT] [--seconds S] [--save DIR] [--against DIR] [--json] [--no-cache] [--no-recheck] [--no-opt]
+vow bench [--within PERCENT] [--seconds S] [--json] -- CMD.. [-- CMD..]...
+vow lint [FILE...] [--fix] [--rule NAME[,NAME]...] [--json] [--watch] [--no-cache] | vow lint --rules [--json]
+vow doc [FILE...] [-o DIR] [--markdown] [--check] [--json] [--no-cache]
+vow profile FILE [--heap] [--seconds S] [-o OUT.html] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [-- ARG...]
 vow effects FILE [--json]
 vow fmt FILE... [--light] [--check]
 vow expand FILE
 vow query FILE (--at LINE:COL | --symbols) [--json]
 vow lsp
-vow new NAME | vow add NAME (--path DIR | --git URL --rev HASH) | vow fetch
+vow new NAME [--cli | --lib | --server | --page]
+vow add NAME (--path DIR | --git URL --rev HASH) | vow fetch
 vow guide [TOPIC... | CODE... | --list]
 vow help [COMMAND] | vow COMMAND --help
+vow completions bash|zsh|fish
+vow update [--check]
 vow --version
 ```
 
@@ -2202,12 +2492,81 @@ the checked terms (9.6); `--no-recheck` prints none.
 
 ```text
 $ vow check area.vow
-ok: 161 declarations, 0 reused from cache, 161 re-checked by the second checker; axioms used: none
+ok: 204 declarations, 0 reused from cache, 204 re-checked by the second checker; axioms used: none
 export fn area(w: i64, h: i64) -> i64
 ```
 
 With `--json` they are in `exports`, each as `{"name": .., "says": ..}`, and what was not compared is in `unread` as
 `{"name": .., "why": ..}`.
+
+### `vow check --ends`
+
+Says how many procs of the program's files end (5.12), and for each of the others the first place that is in the way:
+
+```text
+1 of 3 procs end
+not known to end: `spin` (t.vow:1:1): it has a loop without a measure (t.vow:1:28)
+goes on `forever`: `serve` (t.vow:2:1): it has a loop that goes on `forever` (t.vow:2:24)
+```
+
+`--json` adds `ends`, a list of `{"name", "ends", "file", "line", "column", "open"}`: `ends` is `ends`, `forever` or `unknown`, and `open` has every such place as
+`{"what", "forever", "file", "line", "column"}`.
+
+### `vow check --waits`
+
+Lists where the program's files wait for another thread without a place in an order ([`THREADS.md`](THREADS.md) 4, `std/order.vow`), with the way
+to the operation that waits:
+
+```text
+2 places wait without a place in an order, so threads may wait for each other in a circle:
+  `keep` (t.vow:9:11): chan.recv
+  `count` (t.vow:21:1): shared.use -> shared.take_out -> chan.recv
+```
+
+If there is none, it says that every wait for a lock, a channel, a cell or a token has its place in an order, so that no threads wait for each
+other in a circle there. It looks at what `main` reaches, and with `--window` at what the window of a page does.
+
+A second list has the places that wait for something outside of the program while the thread may have a lock of `std/order.vow`: a
+connection, bytes from a socket, a file or a terminal. Who is to send them may need that lock.
+
+The last line says what is not looked at: a loop that asks again and again (`task.stopped`), writing, other processes, C,
+and what is waited for outside without a lock. `--json` adds `waits`, a list of `{"name", "file", "line", "column", "way", "outside"}`.
+
+### `vow check --stack`
+
+Says how much stack `main` and the thread that needs the most take at most, with the deepest way there, and which recursion has no bound
+(9.1). The numbers are those of a program that `vow build` makes for this machine.
+
+A file without a `main` that has an `export` is taken as a library for C ([`FFI.md`](FFI.md)): there is one number for each function, as in
+`stack of series.add, called by C (linux-x86_64): at most 65800 bytes`. So much has to be left of the stack of the thread that calls it. 64 KB of it
+are for the functions of the C library and of the system that the runtime calls, such as `malloc` for a text that C gets.
+
+```text
+stack of main (linux-x86_64): at most 4728 bytes
+  main 8 -> fib 24 x 26
+```
+
+`fib 24 x 26`: one call takes 24 bytes, and at most 26 are active at once. The 4096 bytes that the runtime may take are in the
+sum; on ARM64 Linux it is 18 KB, on macOS 64 KB, and on Windows 70 to 145 KB by what the program does, for functions of the system. A program that also adds up a tree has no bound, and `x ?` stands where nobody knows how many calls there are:
+
+```text
+stack of main (linux-x86_64): no bound
+  main 16 -> total 56 x ?
+no bound: `total` (tree.vow:5:1): as deep as the data it takes apart
+```
+
+`-> C ?` at the end of a way stands for a function of C. Procs of a group that call each other in a circle by calls that come last are one
+function that jumps (9.1), and no recursion. With another call around the circle they have a bound if each has a measure (5.12) and the measures have one (9.1).
+
+With `--window` it is about the program that shows a page in a window. That one has no bound: it calls C, on macOS AppKit, which calls
+back into the program, and nobody knows how much stack that takes. `--stack` takes no `--target`: a WebAssembly module and a page run on the
+stack of their host. An overflow there ends the program, too (9.4).
+
+With `--most 1M` (bytes, or `K`, `M`, `G`) it is an error if a thread may need more (`E2701`) or
+has no bound (`E2700`). `--json` adds `"stack": {"target", "main", "exports", "threads", "unbounded"}`: `main` and
+`threads` are `{"bytes", "way": [{"name", "file", "line", "column", "bytes", "times", "calls_c"}]}`, with `null` for what is not known, for `main` of a library, and for `threads` if the program
+starts none; `exports` is a list of the same with a `name`, empty for a program; and
+`unbounded` is a list of `{"why", "functions"}`, where `why` is `data`, `measure`, `proc`, `runtime`, `c` or `other`.
 
 ### `vow guide`
 
@@ -2224,21 +2583,20 @@ more: vow guide E2035 E2503
 
 ### `vow new`
 
-`vow new app` makes the directory `app` with a package: `vow.pkg` and `vow.lock` (4.3), the library `app.vow`, `main.vow`, `tests.vow`,
-and `AGENTS.md`, which tells coding agents the commands, how to work, and ten rules that save the most turns. `CLAUDE.md` holds
-one line that takes in `AGENTS.md`, for Claude Code. Both files are yours to change.
+`vow new app` makes the directory `app` with a package that checks, passes its tests and runs. With `--cli`, `--lib`, `--server` or
+`--page` it is a tool for the command line, a library, a web server or a page. [`TOOLS.md`](TOOLS.md) lists the files.
 
 ### `vow test`
 
 Without files: every `.vow` file of the current package that declares `test.*`, excluding nested
 packages and hidden directories. The tests of a file are the `proc test.NAME(..) -> Bool` it declares
 itself, not those it imports; anything else it declares as a function under `test.` is `E4028`.
-Each file is checked on its own, each test is its own executable and process (`main` is not part of
+Each file is checked on its own, and each test runs in a process of its own (`main` is not part of
 it), with standard input empty, 30 s, 2048 MiB of memory (on Linux of address space) and at most four at
 a time by default; 64 KiB of each output stream is kept. A test fails when it returns `false`, times
 out, overflows the stack, runs out of memory, trips a bounds check or ends in any other way. Exit
 status 1 when a test fails or a file does not check. `--json`: `{"ok", "passed", "failed",
-"unchanged", "filtered", "tests": [{"file", "name", "ok", "reason", "stdout", "stderr", "millis", "unchanged", "property"}], "errors":
+"unchanged", "filtered", "tests": [{"file", "name", "ok", "reason", "stdout", "stderr", "millis", "unchanged", "why", "because", "property"}], "errors":
 [{"file", "diagnostics"}]}`. Put tests in files of their own, which import what they test:
 
 ```vow
@@ -2259,12 +2617,17 @@ options, the limits on time and memory with those of `ulimit`, and `--cases` and
 changes nothing. These tests always run:
 
 - one that reaches the system (4.4) other than by printing, so also one with threads or a clock;
+- one that asks for something that can be another each time though it does nothing: `process.id`, a pipe, the size of a terminal, or what the processor
+  can do (`std/crypto/hard.vow`);
 - one with a hash in its hands (`T.hash`, `std/hash.vow`, `table.hash_str`, `html.key_text`, the slots of a table), which is another number in each process.
   Using the maps and sets, whose results do not depend on it, is fine;
 - one that failed the last time, and all with `--rerun`, `--no-cache` or `--replay`;
 - one that runs in many orders of its threads.
 
-Results are kept in the cache directory, `$VOW_CACHE_DIR` or `.vow-cache`, which is trusted like the checked declarations there. An entry that is damaged counts as none.
+The lines before the last say why tests ran again: which declarations changed, that one failed the last time, or what makes it always
+run ([`TOOLS.md`](TOOLS.md)). `vow test --watch` runs again after each change of a file.
+
+Results are kept in the cache directory, `$VOW_CACHE_DIR` or `.vow-cache`, which is trusted like the checked declarations there. An entry that is damaged, or was written with the key of somebody else, counts as none.
 
 **A test with parameters** is a property: it has to hold for all values, and `vow test` makes 200 (`--cases N`) of them.
 
@@ -2334,6 +2697,37 @@ fakes (5.10). `--timeout` ends the search for a test, after which it has passed 
 `{"orders", "all", "stopped", "seed", "failed"}`; `failed` is `null` or `{"names", "threads", "drawing", "steps": [{"number", "thread", "does", "waits", "starts", "text"}], "waiting", "changes", "fewest", "tried", "order", "again"}`.
 [`THREADS.md`](THREADS.md), section 8, has an example, how it works and what it does not show.
 
+### `vow bench`
+
+`bench "name" { .. }` is a declaration that only `vow bench` runs: a proc without a name to call it by. The file has to import
+`std/bench.vow`. The block is one round, whose value is kept so that it is computed. A block that calls `bench.each` or
+`bench.fresh` itself measures what it gives to that call, and what stands around the call is preparation. In a package, only its own files
+have such blocks. [`TOOLS.md`](TOOLS.md) says how it measures and compares, and what `--json` prints.
+
+```vow
+import "std/bench.vow";
+import "std/vec.vow";
+
+proc fill(n: i64) -> vec.Vec(i64) {
+  loop (i: i64 = 0, v: vec.Vec(i64) = vec.new()) -> vec.Vec(i64) {
+    if i < n { continue(i + 1, vec.push(v, i)) } else { break(v) }
+  }
+}
+
+bench "fill 1000" {
+  let v = fill(1000);
+  let n = vec.len(v);
+  vec.drop(v);
+  n
+}
+
+bench "free 1000" {
+  bench.fresh(proc(i) => fill(1000), proc(v) => vec.drop(v));
+}
+
+proc main() {}
+```
+
 ### `vow effects`
 
 Prints for `main`, every `export` and every test of the file what it reaches (4.4), with a shortest way to each kind, and then the same for
@@ -2376,7 +2770,7 @@ for (5.8), and each declaration that uses short forms (3.7), without its comment
 the backends see. A name in a text that is hidden there by a later variable gets a number after it, which the comment above the
 declaration says. A `for` is its `loop`, a `with` the call of the constructor, a last arm `other => ..` the arms that it stands for, and a value that goes into
 a refinement type (5.11) has its `Month.of(.., auto)`. Such a form stays where its long form would not be the same program: where a variable hides a
-name that it needs, as in `for i in 0..=n { let n = i; .. }`, in a `with` with a `?` in a new value, and beside patterns in patterns. And as comments the parameters that each `needs` adds (5.10) and what each `?` does with a failure (6.9), such as
+name that it needs, as in `for i in 0..=n { let n = i; .. }`, in a `with` with a `?` in a new value, beside patterns in patterns, and in a text with more than 128 parts. And as comments the parameters that each `needs` adds (5.10) and what each `?` does with a failure (6.9), such as
 
 ```text
 // `?` at prog.vow:10:27
@@ -2481,7 +2875,7 @@ code is missing here):
 | `E0103` | Expressions nested too deeply or a core term too deep |
 | `E0104` | A universe level larger than u32::MAX - 1 |
 | `E0105` | `ref` on a parameter that cannot be borrowed |
-| `E0106` | `decreases` on a proc |
+| `E0106` | `decreases` on a proc, which says `ends by` (5.12) |
 | `E0107` | An import after a declaration |
 | `E0108` | An import path or extern name that is not valid UTF-8 |
 | `E0110` | A constructor in a pattern written with its type (`Opt.some(x)`); it is written without |
@@ -2516,11 +2910,11 @@ code is missing here):
 | `E1014` | Continue with the wrong number of arguments |
 | `E1015` | A global declared in a file that is not imported |
 | `E1016` | A `proc(..) => ..` as the value of a `let` without a type |
-| `E1040` | A word after `derive` that is none of `free`, `clone`, `eq`, `cmp`, `hash`, `show`, `json` and `gen` and no function of an imported file, or one that comes twice |
+| `E1040` | A word after `derive` that is none of `free`, `clone`, `eq`, `cmp`, `hash`, `show`, `json`, `gen` and `schema` and no function of an imported file, or one that comes twice |
 | `E1041` | A function of a type that is needed and that is not there, or has other parameters: one that a derived one would call, or the `gen` of a parameter of a test, which `import "std/gen.vow";` or `derive (gen)` gives |
-| `E1042` | A field whose type has no name to call a function by, such as a function type |
+| `E1042` | A field whose type has no name to call a function by, such as a function type; or `derive (schema)` for a type that contains itself |
 | `E1043` | `derive (json)` or `derive (gen)` for a type with a ghost field that nothing could prove |
-| `E1044` | A `rec` group with something in it that is no proc, or with nothing in it |
+| `E1044` | A `rec` group with something in it that is neither a proc nor a `fn`, with both, or with nothing in it |
 | `E1050` | An operation of a service, or a proc that needs one, where nothing gives it; says who calls whom |
 | `E1051` | A name after `needs` or `provide` that is no service, or a service where a value or a type is expected |
 | `E1052` | A service with the wrong number of arguments, or twice in one `needs` or `provide` |
@@ -2547,7 +2941,7 @@ code is missing here):
 | `E1103` | `with { .. }` on a value whose type does not have exactly one constructor |
 | `E1104` | A value for which the condition of a refinement type is not known, or false |
 | `E1105` | A `const` with a value that is not known when the program is compiled |
-| `E1150` | A sum, difference or product that does not fit into an `i64`, or with `overflow prove` one that may not (5.12) |
+| `E1150` | A sum, difference or product that does not fit into an `i64`, or with `overflow prove` one that may not (5.13) |
 | `E2001` | A hole `?`; lists the goal and the variables in scope |
 | `E2002` | Type mismatch; notes give the expected and actual types in normal form |
 | `E2003` | A de Bruijn index outside the variables in scope |
@@ -2583,11 +2977,11 @@ code is missing here):
 | `E2033` | A continue whose number of arguments differs from the number of loop variables |
 | `E2034` | An auto whose goal is unknown, or is no arithmetic fact and was not proved |
 | `E2035` | An auto goal the arithmetic solver could not prove; lists the goal and the facts available |
-| `E2036` | A decreases clause on a proc, or a recursive occurrence that is not a fully applied call |
+| `E2036` | In a function with a measure, a recursive occurrence that is not a fully applied call |
 | `E2037` | A recursive call whose measure the solver could not show to decrease; lists the goals and facts |
 | `E2038` | The kernel gave up after its step budget for evaluation and conversion (or their depth limit): the declaration is not verified |
 | `E2040` | A float literal while `f64` is not a declared builtin type with no parameters of sort Type |
-| `E2050` | A part of a value (a projection or a field) or a constant of linear type where a value is needed: only a `ref` argument or what is matched on may be one |
+| `E2050` | A part of a value (a field, or the result of a function `-> ref T`) or a constant of linear type where a value of its own is needed (7.5) |
 | `E2051` | A projection such as `vec.at` at run time with fewer arguments than parameters |
 | `E2052` | Field access on a value whose type is not a data type with exactly one constructor |
 | `E2053` | Access to a field that the type does not have; lists its fields |
@@ -2609,8 +3003,8 @@ code is missing here):
 | `E2502` | A linear variable is consumed a second time |
 | `E2503` | A linear variable is not consumed on some path through its scope |
 | `E2504` | One arm of a match consumes an outer linear variable and another does not |
-| `E2505` | A borrowed (`ref`) variable is returned, stored, bound or otherwise consumed |
-| `E2506` | An argument of linear type for a `ref` parameter is not a variable, a field, a projection of one or a string literal |
+| `E2505` | A borrowed (`ref`) variable or a view is returned, stored or otherwise consumed |
+| `E2506` | What is borrowed, such as a `ref` argument or the result of a function `-> ref T`, is a new value and not a view |
 | `E2507` | A variable is passed as a `ref` argument and consumed in the same call |
 | `E2508` | A loop body consumes a linear variable declared outside the loop |
 | `E2509` | A function value consumes a linear variable from outside, or borrows one where it may not (7.2, rule 9) |
@@ -2623,8 +3017,13 @@ code is missing here):
 | `E2533` | A `ref` parameter of what `spawn` starts |
 | `E2538` | A `let` marked as a branch of a `par let` or as spawned that breaks a rule for these |
 | `E2539` | A branch of a `par let` in a core term that mentions the result of an earlier one, or a last branch that is missing |
-| `E2540` | A member of a `rec` group that is not a proc |
+| `E2540` | A member of a `rec` group that is a `fn` without a measure, or not of the same kind as the others |
 | `E2549` | Malformed input: the declaration was not elaborated by the kernel as expected |
+| `E2550` | `-> ref` on a function that has no such `ref` parameter, or on one that is exported or comes from outside |
+| `E2551` | `-> ref T` where a `T` may be copied |
+| `E2552` | A view put together with a constructor that has a field of its own type, which is in a block of the heap |
+| `E2553` | A view goes where something that it is a part of is not known or not there any more |
+| `E2560` | The second checker: a view that is `E2552` or `E2553` |
 | `E2600` | Internal failure of the rechecker (a bug in it); the declaration is not verified |
 | `E2601` | A hole `?` in an elaborated declaration |
 | `E2602` | A term whose type is not definitionally equal to the expected type |
@@ -2657,15 +3056,26 @@ code is missing here):
 | `E2629` | A continue whose argument count differs from the loop's variable count |
 | `E2630` | An auto whose goal is not an arithmetic fact |
 | `E2631` | An auto goal the solver did not prove from the facts in scope |
-| `E2632` | A decreases measure on a proc, or a recursive occurrence that is not a full call |
+| `E2632` | In a function with a measure, a recursive occurrence that is not a full call |
 | `E2633` | A recursive call whose measure the solver did not show to decrease and stay non-negative |
 | `E2634` | A match's recorded scrutinee type that is not the scrutinee's type |
 | `E2640` | A float literal while `f64` is not a declared builtin type with no parameters of sort Type |
 | `E2650` | A projection at run time that is partial, or whose linear result is not in a place position |
 | `E2651` | A match whose `borrow` mark disagrees with what it matches on |
-| `E2660` | A member of a `rec` group that is not a proc, or that has a measure |
+| `E2660` | A member of a `rec` group that is a `fn` without a measure, or not of the same kind as the others |
 | `E2690` | Terms nested beyond the rechecker's limit; not verified |
 | `E2691` | The reduction budget ran out; not verified |
+| `E2700` | A thread whose stack has no bound, with `vow check --stack --most` |
+| `E2701` | A thread that may need more stack than `vow check --stack --most` allows |
+| `E2702` | A proc that says that it ends, or that only its loops go on `forever`, and does something of which that is not known |
+| `E2703` | A measure of a loop that is not shown to get smaller in the next round |
+| `E2704` | A `fn` that says whether it ends |
+| `E2705` | A loop that says `ends` without a measure |
+| `E2706` | The second checker: a claim that a proc ends without a reason |
+| `E2707` | The second checker: a loop whose rounds do not get smaller as is claimed |
+| `E2708` | An `order.run` that a thread may reach inside of another one |
+| `E2709` | A turn or a lock of `std/order.vow` that a program makes itself |
+| `E2710` | A turn of `order.run` that is given to another thread or kept |
 | `E3001` | The program has no `main`; only a WebAssembly module may have `export`s alone |
 | `E3002` | `main` is not `proc main() -> i64` |
 | `E3003` | A function used at run time other than by passing it as an argument and calling it |
@@ -2687,7 +3097,7 @@ code is missing here):
 | `E3057` | An `export` function with a name that belongs to the runtime (`vow.*`) |
 | `E3058` | A program without the exports `page.start`, `page.step` and `page.stop`, or with ones that do not fit together, built with `--target web` |
 | `E3060` | A page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait |
-| `E3900` | An `extern proc` in a program built for a native target, or an `extern "C" proc` in one built for WebAssembly |
+| `E3900` | Something that the target does not have: an `extern proc` in a native program, an `extern "C" proc` in WebAssembly, a socket or thread for WASI, the outside world in a component, locks of files for Windows |
 | `E3999` | Lowering produced an invalid program (a compiler bug) |
 | `E4001` | An import cycle |
 | `E4002` | An imported file that does not exist or cannot be read |
@@ -2725,6 +3135,7 @@ code is missing here):
 | `E4048` | An `export` of a WebAssembly module with a condition that cannot be tested while it runs |
 | `E4050` | A library (`vow build --emit`) of a program without an `export` |
 | `E4051` | An `export` whose name cannot be one in C, that has the same one there as another, or that has one of the C library |
+| `E4070` | A program that calls C and is built for `windows-x86_64` |
 | `E4100` | Second ownership checker: a variable, or a part of it, is used after it was consumed |
 | `E4101` | Second ownership checker: a linear variable is not consumed on some path through its scope |
 | `E4102` | Second ownership checker: the arms of a match consume different variables |
@@ -2738,11 +3149,14 @@ code is missing here):
 | `E4110` | A declaration that was checked is not in the file, or one in the file was not checked |
 | `E5050` | A package reaches a part of the system that a `vow.pkg` does not allow (4.4) |
 | `E5070` | A test with threads reaches the outside world, so it cannot run in many orders (chapter 10, `vow test`) |
+| `E5100` | The name of a `bench` block that is empty, too long, or has a control character, a quote, a backslash or a backquote |
+| `E5101` | An example in a comment that does not hold (`vow doc`): it is false, prints something else than the comment says, or does not end well |
+| `E5102` | A program from an address (`vow run URL`) imports something else than the library |
 
 ## 12. What the language does not have
 
 - Universe polymorphism and cumulativity; indexed families other than `Eq`, the arrays and the
-  channel, vector and stored function types; `fn`s that call each other (procs may, 5.9); data types that are declared
+  channel, vector and stored function types; data types that are declared
   together (5.3 shows what to write instead).
 - Pure functions that are stored or returned (procs can be, 5.7); traits, type classes, overloading, methods; default values of parameters (3.7); tuples;
   mutation, exceptions, `return` (but 6.9 and `let .. else`, 3.4).
@@ -2750,13 +3164,13 @@ code is missing here):
   ([`LIBRARY.md`](LIBRARY.md)), and a field of one of them takes 64 bits (narrow arrays store them narrowly); `f32`; no characters (a byte is an `i64`), no Unicode type.
 - In `auto`: a more general statement for an induction than the one that was asked (8.3), division by a number that may be
   negative, products of three unknowns. Floats are opaque to proofs.
-- Protection against deadlock, against endless loops in a `proc` and against stack overflow.
-- Native targets other than Linux and macOS on x86-64 and ARM64; sockets in WebAssembly.
+- Protection against deadlock and against endless loops in a `proc`. Of the stack, only a program whose recursion has a bound is safe (9.1).
+- Native targets other than Linux and macOS on x86-64 and ARM64 and Windows on x86-64; sockets in a browser.
 
 ## Reference: every operator, builtin and form
 
 The declarations of `std/builtins.vow` and `std/std.vow`, one a line: `ref` is borrowed, `ghost`
-erased, anything else is consumed if linear. Laws are axioms. A test keeps this list complete.
+erased, anything else is consumed if linear. A test keeps this list complete.
 The operators are in 3.3; the forms of declarations and expressions in 3.1 and 3.2.
 
 ### Core types and builtins
@@ -2790,8 +3204,9 @@ fn i64.div(a: i64, b: i64, ghost nz: Eq(Bool, i64.eq(b, 0), false)) -> i64  // q
 fn i64.rem(a: i64, b: i64, ghost nz: Eq(Bool, i64.eq(b, 0), false)) -> i64  // remainder, sign of `a`
 fn i64.mul_high(a: i64, b: i64) -> i64  // the high 64 bits of the product of 128, both without sign
 fn i64.ctz(a: i64) -> i64  // how many zeros are below the lowest bit that is set; 64 for 0
-axiom i64.ctz_range: (a: i64) -> Eq(Bool, 0 <= i64.ctz(a) && i64.ctz(a) <= 64, true)  // law: a count from 0 to 64
+axiom i64.ctz_range: (a: i64) -> Eq(Bool, 0 <= i64.ctz(a) && i64.ctz(a) <= 64 && (a == 0 || i64.ctz(a) < 64), true)  // law: a count from 0 to 64, and 64 only for 0
 axiom i64.ctz_bit: (a: i64) -> (ghost nz: Eq(Bool, a == 0, false)) -> Eq(i64, i64.shl(1, i64.ctz(a)), i64.and(a, -a))  // law: where the lowest bit of `a` is, which is `a & -a`
+axiom i64.ctz_is: (ghost a: i64) -> (ghost j: i64) -> (ghost lo: 0 <= j) -> (ghost hi: j < 64) -> Eq(Bool, if j < i64.ctz(a) { i64.and(a, i64.shl(1, j)) == 0 } else { j != i64.ctz(a) || i64.and(a, i64.shl(1, j)) != 0 }, true)  // law: the bits below that one are 0, and it is 1
 proc io.print_i64(x: i64) -> Unit  // writes decimal and a newline
 Eq(A, a, b)  // the proposition that `a` equals `b`, both of type `A`
 refl(A, a)  // proof of `Eq(A, a, a)`
@@ -2809,12 +3224,12 @@ fn Array.len(ghost T: Type, ghost n: i64, ref a: Array(T, n)) -> i64  // the len
 fn Array.get(ghost T: Type, ghost n: i64, ref a: Array(T, n), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> T  // element `i`
 fn Array.set(ghost T: Type, ghost n: i64, a: Array(T, n), i: i64, v: T, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> Array(T, n)  // consumes `a`; element `i` replaced
 fn Array.drop(ghost T: Type, ghost n: i64, a: Array(T, n)) -> Unit  // frees the array
-axiom Array.len_is: (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> Eq(i64, Array.len(T, n, a), n)  // law: the run-time length is `n`
-axiom Array.len_nonneg: (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> Eq(Bool, 0 <= n, true)  // law: every array has `0 <= n`
-axiom Array.get_irrel: (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> (ghost i: i64) -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(T, Array.get(T, n, a, i, lo1, hi1), Array.get(T, n, a, i, lo2, hi2))  // law: a read does not depend on the bound proofs
-axiom Array.get_new: (ghost T: Type) -> (ghost n: i64) -> (ghost fill: T) -> (ghost nonneg: Eq(Bool, 0 <= n, true)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(T, Array.get(T, n, Array.new(T, n, fill, nonneg), i, lo, hi), fill)  // law: a new array holds `fill` everywhere
-axiom Array.get_set_same: (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> (ghost i: i64) -> (ghost v: T) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(T, Array.get(T, n, Array.set(T, n, a, i, v, lo, hi), i, lo2, hi2), v)  // law: read back what was written
-axiom Array.get_set_other: (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> (ghost i: i64) -> (ghost v: T) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true)) -> (ghost ne: Eq(Bool, i == j, false)) -> Eq(T, Array.get(T, n, Array.set(T, n, a, i, v, lo, hi), j, lo2, hi2), Array.get(T, n, a, j, lo2, hi2))  // law: other indices are unchanged
+fn Array.len_is(ghost T: Type, ghost n: i64, ghost a: Array(T, n)) -> Eq(i64, Array.len(T, n, a), n)  // law: the run-time length is `n`
+fn Array.len_nonneg(ghost T: Type, ghost n: i64, ghost a: Array(T, n)) -> 0 <= n  // law: every array has `0 <= n`
+fn Array.get_irrel(ghost T: Type, ghost n: i64, ghost a: Array(T, n), ghost i: i64, ghost lo1: 0 <= i, ghost hi1: i < n, ghost lo2: 0 <= i, ghost hi2: i < n) -> Eq(T, Array.get(T, n, a, i, lo1, hi1), Array.get(T, n, a, i, lo2, hi2))  // law: a read does not depend on the bound proofs
+fn Array.get_new(ghost T: Type, ghost n: i64, ghost fill: T, ghost nonneg: 0 <= n, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> Eq(T, Array.get(T, n, Array.new(T, n, fill, nonneg), i, lo, hi), fill)  // law: a new array holds `fill` everywhere
+fn Array.get_set_same(ghost T: Type, ghost n: i64, ghost a: Array(T, n), ghost i: i64, ghost v: T, ghost lo: 0 <= i, ghost hi: i < n, ghost lo2: 0 <= i, ghost hi2: i < n) -> Eq(T, Array.get(T, n, Array.set(T, n, a, i, v, lo, hi), i, lo2, hi2), v)  // law: read back what was written
+fn Array.get_set_other(ghost T: Type, ghost n: i64, ghost a: Array(T, n), ghost i: i64, ghost v: T, ghost lo: 0 <= i, ghost hi: i < n, ghost j: i64, ghost lo2: 0 <= j, ghost hi2: j < n, ghost ne: Eq(Bool, i == j, false)) -> Eq(T, Array.get(T, n, Array.set(T, n, a, i, v, lo, hi), j, lo2, hi2), Array.get(T, n, a, j, lo2, hi2))  // law: other indices are unchanged
 type Bytes(n: i64) : Own  // linear; `n` bytes, one byte of memory each
 fn Bytes.new(n: i64, fill: i64, ghost nonneg: Eq(Bool, 0 <= n, true), ghost lo: Eq(Bool, 0 <= fill, true), ghost hi: Eq(Bool, fill < 256, true)) -> Bytes(n)  // `n` bytes `fill`
 fn Bytes.len(ghost n: i64, ref b: Bytes(n)) -> i64  // the length, at run time
@@ -2822,16 +3237,16 @@ fn Bytes.get(ghost n: i64, ref b: Bytes(n), i: i64, ghost lo: Eq(Bool, 0 <= i, t
 fn Bytes.set(ghost n: i64, b: Bytes(n), i: i64, v: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true), ghost vlo: Eq(Bool, 0 <= v, true), ghost vhi: Eq(Bool, v < 256, true)) -> Bytes(n)  // consumes `b`; byte `i` replaced
 fn Bytes.drop(ghost n: i64, b: Bytes(n)) -> Unit  // frees the buffer
 fn Bytes.to_str(ghost n: i64, b: Bytes(n)) -> Str  // the string with the bytes of `b`; no copy
-axiom Bytes.len_is: (ghost n: i64) -> (ghost b: Bytes(n)) -> Eq(i64, Bytes.len(n, b), n)  // law: the run-time length is `n`
-axiom Bytes.len_nonneg: (ghost n: i64) -> (ghost b: Bytes(n)) -> Eq(Bool, 0 <= n, true)  // law: every buffer has `0 <= n`
-axiom Bytes.get_lo: (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(Bool, 0 <= Bytes.get(n, b, i, lo, hi), true)  // law: a byte is at least 0
-axiom Bytes.get_hi: (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(Bool, Bytes.get(n, b, i, lo, hi) < 256, true)  // law: a byte is below 256
-axiom Bytes.get_irrel: (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(i64, Bytes.get(n, b, i, lo1, hi1), Bytes.get(n, b, i, lo2, hi2))  // law: a read does not depend on the bound proofs
-axiom Bytes.get_new: (ghost n: i64) -> (ghost fill: i64) -> (ghost nonneg: Eq(Bool, 0 <= n, true)) -> (ghost flo: Eq(Bool, 0 <= fill, true)) -> (ghost fhi: Eq(Bool, fill < 256, true)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(i64, Bytes.get(n, Bytes.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill)  // law: a new buffer holds `fill` everywhere
-axiom Bytes.get_set_same: (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> (ghost v: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost vlo: Eq(Bool, 0 <= v, true)) -> (ghost vhi: Eq(Bool, v < 256, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(i64, Bytes.get(n, Bytes.set(n, b, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v)  // law: read back what was written
-axiom Bytes.get_set_other: (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> (ghost v: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost vlo: Eq(Bool, 0 <= v, true)) -> (ghost vhi: Eq(Bool, v < 256, true)) -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true)) -> (ghost ne: Eq(Bool, i == j, false)) -> Eq(i64, Bytes.get(n, Bytes.set(n, b, i, v, lo, hi, vlo, vhi), j, lo2, hi2), Bytes.get(n, b, j, lo2, hi2))  // law: other indices are unchanged
-axiom Bytes.to_str_len: (ghost n: i64) -> (ghost b: Bytes(n)) -> Eq(i64, Str.len(Bytes.to_str(n, b)), n)  // law: the string has `n` bytes
-axiom Bytes.to_str_byte: (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < Str.len(Bytes.to_str(n, b)), true)) -> Eq(i64, Str.byte(Bytes.to_str(n, b), i, lo2, hi2), Bytes.get(n, b, i, lo, hi))  // law: which are those of the buffer
+fn Bytes.len_is(ghost n: i64, ghost b: Bytes(n)) -> Eq(i64, Bytes.len(n, b), n)  // law: the run-time length is `n`
+fn Bytes.len_nonneg(ghost n: i64, ghost b: Bytes(n)) -> 0 <= n  // law: every buffer has `0 <= n`
+fn Bytes.get_lo(ghost n: i64, ghost b: Bytes(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> 0 <= Bytes.get(n, b, i, lo, hi)  // law: a byte is at least 0
+fn Bytes.get_hi(ghost n: i64, ghost b: Bytes(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> Bytes.get(n, b, i, lo, hi) < 256  // law: a byte is below 256
+fn Bytes.get_irrel(ghost n: i64, ghost b: Bytes(n), ghost i: i64, ghost lo1: 0 <= i, ghost hi1: i < n, ghost lo2: 0 <= i, ghost hi2: i < n) -> Eq(i64, Bytes.get(n, b, i, lo1, hi1), Bytes.get(n, b, i, lo2, hi2))  // law: a read does not depend on the bound proofs
+fn Bytes.get_new(ghost n: i64, ghost fill: i64, ghost nonneg: 0 <= n, ghost flo: 0 <= fill, ghost fhi: fill < 256, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> Eq(i64, Bytes.get(n, Bytes.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill)  // law: a new buffer holds `fill` everywhere
+fn Bytes.get_set_same(ghost n: i64, ghost b: Bytes(n), ghost i: i64, ghost v: i64, ghost lo: 0 <= i, ghost hi: i < n, ghost vlo: 0 <= v, ghost vhi: v < 256, ghost lo2: 0 <= i, ghost hi2: i < n) -> Eq(i64, Bytes.get(n, Bytes.set(n, b, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v)  // law: read back what was written
+fn Bytes.get_set_other(ghost n: i64, ghost b: Bytes(n), ghost i: i64, ghost v: i64, ghost lo: 0 <= i, ghost hi: i < n, ghost vlo: 0 <= v, ghost vhi: v < 256, ghost j: i64, ghost lo2: 0 <= j, ghost hi2: j < n, ghost ne: Eq(Bool, i == j, false)) -> Eq(i64, Bytes.get(n, Bytes.set(n, b, i, v, lo, hi, vlo, vhi), j, lo2, hi2), Bytes.get(n, b, j, lo2, hi2))  // law: other indices are unchanged
+fn Bytes.to_str_len(ghost n: i64, ghost b: Bytes(n)) -> Eq(i64, Str.len(Bytes.to_str(n, b)), n)  // law: the string has `n` bytes
+fn Bytes.to_str_byte(ghost n: i64, ghost b: Bytes(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n, ghost lo2: 0 <= i, ghost hi2: i < Str.len(Bytes.to_str(n, b))) -> Eq(i64, Str.byte(Bytes.to_str(n, b), i, lo2, hi2), Bytes.get(n, b, i, lo, hi))  // law: which are those of the buffer
 type Str : Own  // linear string of bytes
 fn Str.len(ref s: Str) -> i64  // length in bytes
 fn Str.byte(ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < Str.len(s), true)) -> i64  // byte `i`, as 0..255
@@ -2843,12 +3258,59 @@ fn Str.from_i64(n: i64) -> Str  // decimal text of `n`
 fn Str.drop(s: Str) -> Unit  // frees the string
 fn Str.to_bytes(s: Str) -> Bytes(Str.len(s))  // the buffer with the bytes of `s`; no copy
 proc io.print_str(ref s: Str) -> Unit  // writes the bytes, no newline
-axiom Str.len_nonneg: (ghost s: Str) -> Eq(Bool, 0 <= Str.len(s), true)  // law: a length is never negative
-axiom Str.len_push: (ghost s: Str) -> (ghost b: i64) -> (ghost lo: Eq(Bool, 0 <= b, true)) -> (ghost hi: Eq(Bool, b < 256, true)) -> Eq(i64, Str.len(Str.push(s, b, lo, hi)), if Str.len(s) < 9223372036854775807 { Str.len(s) + 1 } else { Str.len(s) })  // law: a push adds one byte, if there is room
-axiom Str.len_concat: (ghost a: Str) -> (ghost b: Str) -> Eq(i64, Str.len(Str.concat(a, b)), if Str.len(b) <= 9223372036854775807 - Str.len(a) { Str.len(a) + Str.len(b) } else { 9223372036854775807 })  // law: joining adds the lengths, if there is room
-axiom Str.byte_lo: (ghost s: Str) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < Str.len(s), true)) -> Eq(Bool, 0 <= Str.byte(s, i, lo, hi), true)  // law: a byte is at least 0
-axiom Str.byte_hi: (ghost s: Str) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < Str.len(s), true)) -> Eq(Bool, Str.byte(s, i, lo, hi) < 256, true)  // law: a byte is below 256
-axiom Str.to_bytes_get: (ghost s: Str) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < Str.len(s), true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < Str.len(s), true)) -> Eq(i64, Bytes.get(Str.len(s), Str.to_bytes(s), i, lo2, hi2), Str.byte(s, i, lo, hi))  // law: the buffer has the bytes of `s`
+fn Str.len_nonneg(ghost s: Str) -> 0 <= Str.len(s)  // law: a length is never negative
+fn Str.len_push(ghost s: Str, ghost b: i64, ghost lo: 0 <= b, ghost hi: b < 256) -> Eq(i64, Str.len(Str.push(s, b, lo, hi)), if Str.len(s) < 9223372036854775807 { Str.len(s) + 1 } else { Str.len(s) })  // law: a push adds one byte, if there is room
+fn Str.len_concat(ghost a: Str, ghost b: Str) -> Eq(i64, Str.len(Str.concat(a, b)), if Str.len(b) <= 9223372036854775807 - Str.len(a) { Str.len(a) + Str.len(b) } else { 9223372036854775807 })  // law: joining adds the lengths, if there is room
+fn Str.byte_lo(ghost s: Str, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < Str.len(s)) -> 0 <= Str.byte(s, i, lo, hi)  // law: a byte is at least 0
+fn Str.byte_hi(ghost s: Str, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < Str.len(s)) -> Str.byte(s, i, lo, hi) < 256  // law: a byte is below 256
+fn Str.to_bytes_get(ghost s: Str, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < Str.len(s), ghost lo2: 0 <= i, ghost hi2: i < Str.len(s)) -> Eq(i64, Bytes.get(Str.len(s), Str.to_bytes(s), i, lo2, hi2), Str.byte(s, i, lo, hi))  // law: the buffer has the bytes of `s`
+fn Bytes.at_in(ghost n: i64, ghost b: Bytes(n), ghost i: i64) -> Eq(Bool, 0 <= Bytes.at(n, b, i), 0 <= i && i < n)  // law: `Bytes.at` is not negative exactly inside of the buffer
+fn Str.at_in(ghost s: Str, ghost i: i64) -> Eq(Bool, 0 <= Str.at(s, i), 0 <= i && i < Str.len(s))  // law: `Str.at` is not negative exactly inside of the string
+fn Str.counted(ghost s: Str, ghost n: i64, ghost nonneg: 0 <= n, ghost has: (ghost i: i64) -> Eq(Bool, 0 <= Str.at(s, i), 0 <= i && i < n)) -> Eq(i64, Str.len(s), n)  // law: a string whose bytes are at `0..n-1` has the length `n`
+fn Str.eq_true(ghost a: Str, ghost b: Str, ghost h: Str.eq(a, b)) -> Eq(Str, a, b)  // law: strings that `Str.eq` finds equal are equal
+fn Str.eq_same(ghost s: Str) -> Str.eq(s, s)  // law: `Str.eq` finds a string equal to itself
+```
+
+### What memory does (`std/builtins.vow`)
+
+The laws of arrays, buffers and strings are theorems, proved from the axioms here: six about every kind of
+memory, and seven about strings. The rest are the steps of those proofs.
+
+```text
+type std.mem.Kind : Type(1)  // the kinds of memory: an array of `T`, a byte buffer, and arrays of narrow numbers
+fn std.mem.Of(k: std.mem.Kind, n: i64) -> Own  // `Array(T, n)`, `Bytes(n)`, `I16s(n)`, `I32s(n)` or `F32s(n)`
+fn std.mem.Element(k: std.mem.Kind) -> Type  // what a read gives: `T`, `i64` or `f64`
+fn std.mem.kept(k: std.mem.Kind) -> (x: std.mem.Element(k)) -> std.mem.Element(k)  // what a place of this kind keeps of a value: all of it, its low bits, or the nearest binary32 number
+fn std.mem.len(k: std.mem.Kind, n: i64) -> (ref a: std.mem.Of(k, n)) -> i64  // the function that gives the length
+fn std.mem.new(k: std.mem.Kind, n: i64, ghost nonneg: 0 <= n) -> (x: std.mem.Element(k)) -> std.mem.Of(k, n)  // the function that makes `n` places with one value
+fn std.mem.load(k: std.mem.Kind, n: i64, i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> (ref a: std.mem.Of(k, n)) -> std.mem.Element(k)  // the function that reads place `i`
+fn std.mem.store(k: std.mem.Kind, n: i64, i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> (a: std.mem.Of(k, n)) -> (x: std.mem.Element(k)) -> std.mem.Of(k, n)  // the function that writes place `i`
+axiom std.mem.nonneg: (ghost k: std.mem.Kind) -> (ghost n: i64) -> (ghost a: std.mem.Of(k, n)) -> 0 <= n  // axiom 1: memory has no negative length
+axiom std.mem.len_is: (ghost k: std.mem.Kind) -> (ghost n: i64) -> (ghost a: std.mem.Of(k, n)) -> Eq(i64, std.mem.len(k, n)(a), n)  // axiom 2: the run-time length is `n`
+axiom std.mem.load_kept: (ghost k: std.mem.Kind) -> (ghost n: i64) -> (ghost a: std.mem.Of(k, n)) -> (ghost i: i64) -> (ghost lo: 0 <= i) -> (ghost hi: i < n) -> Eq(std.mem.Element(k), std.mem.kept(k)(std.mem.load(k, n, i, lo, hi)(a)), std.mem.load(k, n, i, lo, hi)(a))  // axiom 3: what a read gives is a value that the place can keep
+axiom std.mem.load_new: (ghost k: std.mem.Kind) -> (ghost n: i64) -> (ghost nonneg: 0 <= n) -> (ghost x: std.mem.Element(k)) -> (ghost i: i64) -> (ghost lo: 0 <= i) -> (ghost hi: i < n) -> Eq(std.mem.Element(k), std.mem.load(k, n, i, lo, hi)(std.mem.new(k, n, nonneg)(x)), std.mem.kept(k)(x))  // axiom 4: a read of new memory gives what is kept of the value it was made with
+axiom std.mem.load_store: (ghost k: std.mem.Kind) -> (ghost n: i64) -> (ghost a: std.mem.Of(k, n)) -> (ghost i: i64) -> (ghost lo: 0 <= i) -> (ghost hi: i < n) -> (ghost x: std.mem.Element(k)) -> (ghost j: i64) -> (ghost lo2: 0 <= j) -> (ghost hi2: j < n) -> Eq(std.mem.Element(k), std.mem.load(k, n, j, lo2, hi2)(std.mem.store(k, n, i, lo, hi)(a, x)), if i == j { std.mem.kept(k)(x) } else { std.mem.load(k, n, j, lo2, hi2)(a) })  // axiom 5: a read after a write gives what is kept of the value written, and at another place what was there
+axiom std.mem.ext: (ghost k: std.mem.Kind) -> (ghost n: i64) -> (ghost a: std.mem.Of(k, n)) -> (ghost b: std.mem.Of(k, n)) -> (ghost same: (ghost i: i64) -> (ghost lo: 0 <= i) -> (ghost hi: i < n) -> Eq(std.mem.Element(k), std.mem.load(k, n, i, lo, hi)(a), std.mem.load(k, n, i, lo, hi)(b))) -> Eq(std.mem.Of(k, n), a, b)  // axiom 6: two memories with the same elements are equal
+fn Str.at(ref s: Str, i: i64) -> i64  // byte `i`, or -1 outside of the string
+fn Bytes.at(n: i64, ref b: Bytes(n), i: i64) -> i64  // byte `i`, or -1 outside of the buffer
+axiom Str.ext: (ghost a: Str) -> (ghost b: Str) -> (ghost same: (ghost i: i64) -> Eq(i64, Str.at(a, i), Str.at(b, i))) -> Eq(Str, a, b)  // axiom: two strings with the same bytes are equal
+axiom Str.at_to_str: (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> Eq(i64, Str.at(Bytes.to_str(n, b), i), Bytes.at(n, b, i))  // axiom: the string has the bytes of the buffer
+axiom Bytes.at_to_bytes: (ghost s: Str) -> (ghost i: i64) -> Eq(i64, Bytes.at(Str.len(s), Str.to_bytes(s), i), Str.at(s, i))  // axiom: the buffer has the bytes of the string
+axiom Str.at_push: (ghost s: Str) -> (ghost b: i64) -> (ghost lo: 0 <= b) -> (ghost hi: b < 256) -> (ghost i: i64) -> Eq(i64, Str.at(Str.push(s, b, lo, hi), i), if i == Str.len(s) && i < 9223372036854775807 { b } else { Str.at(s, i) })  // axiom: a push writes one byte after the others, unless the string has 2^63 - 1
+axiom Str.at_concat: (ghost a: Str) -> (ghost b: Str) -> (ghost i: i64) -> Eq(i64, Str.at(Str.concat(a, b), i), if i < Str.len(a) { Str.at(a, i) } else if i < 9223372036854775807 { Str.at(b, i - Str.len(a)) } else { -1 })  // axiom: joining writes the bytes of `b` after those of `a`, up to 2^63 - 1 in all
+axiom Str.clone_is: (ghost s: Str) -> Eq(Str, Str.clone(s), s)  // axiom: a copy is the same string
+fn Str.Answer(ghost a: Str, ghost b: Str, e: Bool) -> Type  // what an answer of `Str.eq` says: that the strings are equal, or that they are not
+axiom Str.eq_is: (ghost a: Str) -> (ghost b: Str) -> Str.Answer(a, b, Str.eq(a, b))  // axiom: `Str.eq` says whether two strings are equal
+fn std.mem.Only(y: Bool, p: Eq(Bool, true, y)) -> Type  // that `p` is the only proof of `true = y`, for `y` either value
+fn std.mem.only(ghost p: Eq(Bool, true, true)) -> Eq(Eq(Bool, true, true), p, refl(Bool, true))  // there is one proof of `true = true`
+fn std.mem.any_proof(ghost b: Bool, ghost P: (ghost p: b) -> Type, ghost p: b, ghost q: b, h: P(p)) -> P(q)  // two proofs of one fact about a `Bool` are equal
+fn std.mem.in_range(ghost lo: i64, ghost hi: i64, ghost P: (z: i64) -> (ghost a: lo <= z) -> (ghost b: z < hi) -> Type, ghost x: i64, ghost y: i64, ghost same: Eq(i64, x, y), ghost a: lo <= x, ghost b: x < hi, ghost a2: lo <= y, ghost b2: y < hi, h: P(x, a, b)) -> P(y, a2, b2)  // what holds of a number in a range holds of an equal one, whatever the proofs of the range are
+fn std.mem.load_irrel(ghost k: std.mem.Kind, ghost n: i64, ghost a: std.mem.Of(k, n), ghost i: i64, ghost lo1: 0 <= i, ghost hi1: i < n, ghost lo2: 0 <= i, ghost hi2: i < n) -> Eq(std.mem.Element(k), std.mem.load(k, n, i, lo1, hi1)(a), std.mem.load(k, n, i, lo2, hi2)(a))  // what a read gives does not depend on the proofs
+fn std.mem.then(ghost A: Own, ghost c: Bool, ghost x: A, ghost y: A, ghost h: c) -> Eq(A, if c { x } else { y }, x)  // an `if` whose condition holds is its first arm
+fn std.mem.other(ghost A: Own, ghost c: Bool, ghost x: A, ghost y: A, ghost h: Eq(Bool, c, false)) -> Eq(A, if c { x } else { y }, y)  // an `if` whose condition does not hold is its second arm
+fn std.mem.eq_trans(ghost A: Own, ghost a: A, ghost b: A, ghost c: A, h1: Eq(A, a, b), ghost h2: Eq(A, b, c)) -> Eq(A, a, c)  // two equations in a row
+fn std.mem.load_same(ghost k: std.mem.Kind, ghost n: i64, ghost a: std.mem.Of(k, n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n, ghost x: std.mem.Element(k), ghost lo2: 0 <= i, ghost hi2: i < n, ghost y: std.mem.Element(k), ghost is: Eq(std.mem.Element(k), std.mem.kept(k)(x), y)) -> Eq(std.mem.Element(k), std.mem.load(k, n, i, lo2, hi2)(std.mem.store(k, n, i, lo, hi)(a, x)), y)  // a read of the place just written
+fn std.mem.load_other(ghost k: std.mem.Kind, ghost n: i64, ghost a: std.mem.Of(k, n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n, ghost x: std.mem.Element(k), ghost j: i64, ghost lo2: 0 <= j, ghost hi2: j < n, ghost ne: Eq(Bool, i == j, false)) -> Eq(std.mem.Element(k), std.mem.load(k, n, j, lo2, hi2)(std.mem.store(k, n, i, lo, hi)(a, x)), std.mem.load(k, n, j, lo2, hi2)(a))  // a read of another place
 ```
 
 ### The standard library (`std/std.vow`)
@@ -2945,28 +3407,28 @@ fn I32s.len(ghost n: i64, ref a: I32s(n)) -> i64  // the length, at run time
 fn I32s.get(ghost n: i64, ref a: I32s(n), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> i64  // element `i`
 fn I32s.set(ghost n: i64, a: I32s(n), i: i64, v: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true), ghost vlo: Eq(Bool, -2147483648 <= v, true), ghost vhi: Eq(Bool, v < 2147483648, true)) -> I32s(n)  // consumes `a`; element `i` becomes `v`
 fn I32s.drop(ghost n: i64, a: I32s(n)) -> Unit  // frees the array
-axiom I32s.len_is: (ghost n: i64) -> (ghost a: I32s(n)) -> Eq(i64, I32s.len(n, a), n)  // law: the run-time length is `n`
-axiom I32s.len_nonneg: (ghost n: i64) -> (ghost a: I32s(n)) -> Eq(Bool, 0 <= n, true)  // law: every array has `0 <= n`
-axiom I32s.get_lo: (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(Bool, -2147483648 <= I32s.get(n, a, i, lo, hi), true)  // law: an element is in the range
-axiom I32s.get_hi: (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(Bool, I32s.get(n, a, i, lo, hi) < 2147483648, true)  // law: an element is in the range
-axiom I32s.get_irrel: (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64) -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(i64, I32s.get(n, a, i, lo1, hi1), I32s.get(n, a, i, lo2, hi2))  // law: a read does not depend on the bound proofs
-axiom I32s.get_new: (ghost n: i64) -> (ghost fill: i64) -> (ghost nonneg: Eq(Bool, 0 <= n, true)) -> (ghost flo: Eq(Bool, -2147483648 <= fill, true)) -> (ghost fhi: Eq(Bool, fill < 2147483648, true)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(i64, I32s.get(n, I32s.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill)  // law: a new array holds `fill` everywhere
-axiom I32s.get_set_same: (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64) -> (ghost v: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost vlo: Eq(Bool, -2147483648 <= v, true)) -> (ghost vhi: Eq(Bool, v < 2147483648, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(i64, I32s.get(n, I32s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v)  // law: a read of what was written
-axiom I32s.get_set_other: (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64) -> (ghost v: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost vlo: Eq(Bool, -2147483648 <= v, true)) -> (ghost vhi: Eq(Bool, v < 2147483648, true)) -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true)) -> (ghost ne: Eq(Bool, i == j, false)) -> Eq(i64, I32s.get(n, I32s.set(n, a, i, v, lo, hi, vlo, vhi), j, lo2, hi2), I32s.get(n, a, j, lo2, hi2))  // law: a write leaves the other elements alone
+fn I32s.len_is(ghost n: i64, ghost a: I32s(n)) -> Eq(i64, I32s.len(n, a), n)  // law: the run-time length is `n`
+fn I32s.len_nonneg(ghost n: i64, ghost a: I32s(n)) -> 0 <= n  // law: every array has `0 <= n`
+fn I32s.get_lo(ghost n: i64, ghost a: I32s(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> -2147483648 <= I32s.get(n, a, i, lo, hi)  // law: an element is in the range
+fn I32s.get_hi(ghost n: i64, ghost a: I32s(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> I32s.get(n, a, i, lo, hi) < 2147483648  // law: an element is in the range
+fn I32s.get_irrel(ghost n: i64, ghost a: I32s(n), ghost i: i64, ghost lo1: 0 <= i, ghost hi1: i < n, ghost lo2: 0 <= i, ghost hi2: i < n) -> Eq(i64, I32s.get(n, a, i, lo1, hi1), I32s.get(n, a, i, lo2, hi2))  // law: a read does not depend on the bound proofs
+fn I32s.get_new(ghost n: i64, ghost fill: i64, ghost nonneg: 0 <= n, ghost flo: -2147483648 <= fill, ghost fhi: fill < 2147483648, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> Eq(i64, I32s.get(n, I32s.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill)  // law: a new array holds `fill` everywhere
+fn I32s.get_set_same(ghost n: i64, ghost a: I32s(n), ghost i: i64, ghost v: i64, ghost lo: 0 <= i, ghost hi: i < n, ghost vlo: -2147483648 <= v, ghost vhi: v < 2147483648, ghost lo2: 0 <= i, ghost hi2: i < n) -> Eq(i64, I32s.get(n, I32s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v)  // law: a read of what was written
+fn I32s.get_set_other(ghost n: i64, ghost a: I32s(n), ghost i: i64, ghost v: i64, ghost lo: 0 <= i, ghost hi: i < n, ghost vlo: -2147483648 <= v, ghost vhi: v < 2147483648, ghost j: i64, ghost lo2: 0 <= j, ghost hi2: j < n, ghost ne: Eq(Bool, i == j, false)) -> Eq(i64, I32s.get(n, I32s.set(n, a, i, v, lo, hi, vlo, vhi), j, lo2, hi2), I32s.get(n, a, j, lo2, hi2))  // law: a write leaves the other elements alone
 type I16s(n: i64) : Own  // linear; `n` numbers of 2 bytes each, in -32768..32767
 fn I16s.new(n: i64, fill: i64, ghost nonneg: Eq(Bool, 0 <= n, true), ghost lo: Eq(Bool, -32768 <= fill, true), ghost hi: Eq(Bool, fill < 32768, true)) -> I16s(n)  // `n` elements `fill`
 fn I16s.len(ghost n: i64, ref a: I16s(n)) -> i64  // the length, at run time
 fn I16s.get(ghost n: i64, ref a: I16s(n), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> i64  // element `i`
 fn I16s.set(ghost n: i64, a: I16s(n), i: i64, v: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true), ghost vlo: Eq(Bool, -32768 <= v, true), ghost vhi: Eq(Bool, v < 32768, true)) -> I16s(n)  // consumes `a`; element `i` becomes `v`
 fn I16s.drop(ghost n: i64, a: I16s(n)) -> Unit  // frees the array
-axiom I16s.len_is: (ghost n: i64) -> (ghost a: I16s(n)) -> Eq(i64, I16s.len(n, a), n)  // law: the run-time length is `n`
-axiom I16s.len_nonneg: (ghost n: i64) -> (ghost a: I16s(n)) -> Eq(Bool, 0 <= n, true)  // law: every array has `0 <= n`
-axiom I16s.get_lo: (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(Bool, -32768 <= I16s.get(n, a, i, lo, hi), true)  // law: an element is in the range
-axiom I16s.get_hi: (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(Bool, I16s.get(n, a, i, lo, hi) < 32768, true)  // law: an element is in the range
-axiom I16s.get_irrel: (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64) -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(i64, I16s.get(n, a, i, lo1, hi1), I16s.get(n, a, i, lo2, hi2))  // law: a read does not depend on the bound proofs
-axiom I16s.get_new: (ghost n: i64) -> (ghost fill: i64) -> (ghost nonneg: Eq(Bool, 0 <= n, true)) -> (ghost flo: Eq(Bool, -32768 <= fill, true)) -> (ghost fhi: Eq(Bool, fill < 32768, true)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(i64, I16s.get(n, I16s.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill)  // law: a new array holds `fill` everywhere
-axiom I16s.get_set_same: (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64) -> (ghost v: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost vlo: Eq(Bool, -32768 <= v, true)) -> (ghost vhi: Eq(Bool, v < 32768, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(i64, I16s.get(n, I16s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v)  // law: a read of what was written
-axiom I16s.get_set_other: (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64) -> (ghost v: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost vlo: Eq(Bool, -32768 <= v, true)) -> (ghost vhi: Eq(Bool, v < 32768, true)) -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true)) -> (ghost ne: Eq(Bool, i == j, false)) -> Eq(i64, I16s.get(n, I16s.set(n, a, i, v, lo, hi, vlo, vhi), j, lo2, hi2), I16s.get(n, a, j, lo2, hi2))  // law: a write leaves the other elements alone
+fn I16s.len_is(ghost n: i64, ghost a: I16s(n)) -> Eq(i64, I16s.len(n, a), n)  // law: the run-time length is `n`
+fn I16s.len_nonneg(ghost n: i64, ghost a: I16s(n)) -> 0 <= n  // law: every array has `0 <= n`
+fn I16s.get_lo(ghost n: i64, ghost a: I16s(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> -32768 <= I16s.get(n, a, i, lo, hi)  // law: an element is in the range
+fn I16s.get_hi(ghost n: i64, ghost a: I16s(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> I16s.get(n, a, i, lo, hi) < 32768  // law: an element is in the range
+fn I16s.get_irrel(ghost n: i64, ghost a: I16s(n), ghost i: i64, ghost lo1: 0 <= i, ghost hi1: i < n, ghost lo2: 0 <= i, ghost hi2: i < n) -> Eq(i64, I16s.get(n, a, i, lo1, hi1), I16s.get(n, a, i, lo2, hi2))  // law: a read does not depend on the bound proofs
+fn I16s.get_new(ghost n: i64, ghost fill: i64, ghost nonneg: 0 <= n, ghost flo: -32768 <= fill, ghost fhi: fill < 32768, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> Eq(i64, I16s.get(n, I16s.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill)  // law: a new array holds `fill` everywhere
+fn I16s.get_set_same(ghost n: i64, ghost a: I16s(n), ghost i: i64, ghost v: i64, ghost lo: 0 <= i, ghost hi: i < n, ghost vlo: -32768 <= v, ghost vhi: v < 32768, ghost lo2: 0 <= i, ghost hi2: i < n) -> Eq(i64, I16s.get(n, I16s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v)  // law: a read of what was written
+fn I16s.get_set_other(ghost n: i64, ghost a: I16s(n), ghost i: i64, ghost v: i64, ghost lo: 0 <= i, ghost hi: i < n, ghost vlo: -32768 <= v, ghost vhi: v < 32768, ghost j: i64, ghost lo2: 0 <= j, ghost hi2: j < n, ghost ne: Eq(Bool, i == j, false)) -> Eq(i64, I16s.get(n, I16s.set(n, a, i, v, lo, hi, vlo, vhi), j, lo2, hi2), I16s.get(n, a, j, lo2, hi2))  // law: a write leaves the other elements alone
 fn F32s.round(x: f64) -> f64  // the nearest binary32 number, ties to even; an infinity from 2^128 - 2^103 on; NaN for NaN
 type F32s(n: i64) : Own  // linear; `n` numbers of 4 bytes each, IEEE 754 binary32
 fn F32s.new(n: i64, fill: f64, ghost nonneg: Eq(Bool, 0 <= n, true)) -> F32s(n)  // `n` elements `F32s.round(fill)`
@@ -2974,13 +3436,13 @@ fn F32s.len(ghost n: i64, ref a: F32s(n)) -> i64  // the length, at run time
 fn F32s.get(ghost n: i64, ref a: F32s(n), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> f64  // element `i`, as the `f64` equal to it
 fn F32s.set(ghost n: i64, a: F32s(n), i: i64, v: f64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> F32s(n)  // consumes `a`; element `i` becomes `F32s.round(v)`
 fn F32s.drop(ghost n: i64, a: F32s(n)) -> Unit  // frees the array
-axiom F32s.round_twice: (ghost x: f64) -> Eq(f64, F32s.round(F32s.round(x)), F32s.round(x))  // law: a rounded number stays as it is
-axiom F32s.len_is: (ghost n: i64) -> (ghost a: F32s(n)) -> Eq(i64, F32s.len(n, a), n)  // law: the run-time length is `n`
-axiom F32s.len_nonneg: (ghost n: i64) -> (ghost a: F32s(n)) -> Eq(Bool, 0 <= n, true)  // law: every array has `0 <= n`
-axiom F32s.get_rounded: (ghost n: i64) -> (ghost a: F32s(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(f64, F32s.round(F32s.get(n, a, i, lo, hi)), F32s.get(n, a, i, lo, hi))  // law: an element is a rounded number
-axiom F32s.get_irrel: (ghost n: i64) -> (ghost a: F32s(n)) -> (ghost i: i64) -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(f64, F32s.get(n, a, i, lo1, hi1), F32s.get(n, a, i, lo2, hi2))  // law: a read does not depend on the bound proofs
-axiom F32s.get_new: (ghost n: i64) -> (ghost fill: f64) -> (ghost nonneg: Eq(Bool, 0 <= n, true)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(f64, F32s.get(n, F32s.new(n, fill, nonneg), i, lo, hi), F32s.round(fill))  // law: a new array holds `fill` everywhere, rounded
-axiom F32s.get_set_same: (ghost n: i64) -> (ghost a: F32s(n)) -> (ghost i: i64) -> (ghost v: f64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(f64, F32s.get(n, F32s.set(n, a, i, v, lo, hi), i, lo2, hi2), F32s.round(v))  // law: a read of what was written, rounded
-axiom F32s.get_set_other: (ghost n: i64) -> (ghost a: F32s(n)) -> (ghost i: i64) -> (ghost v: f64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true)) -> (ghost ne: Eq(Bool, i == j, false)) -> Eq(f64, F32s.get(n, F32s.set(n, a, i, v, lo, hi), j, lo2, hi2), F32s.get(n, a, j, lo2, hi2))  // law: a write leaves the other elements alone
+fn F32s.round_twice(ghost x: f64) -> Eq(f64, F32s.round(F32s.round(x)), F32s.round(x))  // law: a rounded number stays as it is
+fn F32s.len_is(ghost n: i64, ghost a: F32s(n)) -> Eq(i64, F32s.len(n, a), n)  // law: the run-time length is `n`
+fn F32s.len_nonneg(ghost n: i64, ghost a: F32s(n)) -> 0 <= n  // law: every array has `0 <= n`
+fn F32s.get_rounded(ghost n: i64, ghost a: F32s(n), ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> Eq(f64, F32s.round(F32s.get(n, a, i, lo, hi)), F32s.get(n, a, i, lo, hi))  // law: an element is a rounded number
+fn F32s.get_irrel(ghost n: i64, ghost a: F32s(n), ghost i: i64, ghost lo1: 0 <= i, ghost hi1: i < n, ghost lo2: 0 <= i, ghost hi2: i < n) -> Eq(f64, F32s.get(n, a, i, lo1, hi1), F32s.get(n, a, i, lo2, hi2))  // law: a read does not depend on the bound proofs
+fn F32s.get_new(ghost n: i64, ghost fill: f64, ghost nonneg: 0 <= n, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> Eq(f64, F32s.get(n, F32s.new(n, fill, nonneg), i, lo, hi), F32s.round(fill))  // law: a new array holds `fill` everywhere, rounded
+fn F32s.get_set_same(ghost n: i64, ghost a: F32s(n), ghost i: i64, ghost v: f64, ghost lo: 0 <= i, ghost hi: i < n, ghost lo2: 0 <= i, ghost hi2: i < n) -> Eq(f64, F32s.get(n, F32s.set(n, a, i, v, lo, hi), i, lo2, hi2), F32s.round(v))  // law: a read of what was written, rounded
+fn F32s.get_set_other(ghost n: i64, ghost a: F32s(n), ghost i: i64, ghost v: f64, ghost lo: 0 <= i, ghost hi: i < n, ghost j: i64, ghost lo2: 0 <= j, ghost hi2: j < n, ghost ne: Eq(Bool, i == j, false)) -> Eq(f64, F32s.get(n, F32s.set(n, a, i, v, lo, hi), j, lo2, hi2), F32s.get(n, a, j, lo2, hi2))  // law: a write leaves the other elements alone
 ```
 

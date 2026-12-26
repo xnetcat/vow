@@ -1592,7 +1592,7 @@ fn draw.free(ghost M: Type, d: draw.Draw(M)) -> Unit {
 // ----- Finding the way -----
 
 fn draw.ones(m: i64, left: i64) -> i64 decreases left {
-  if left <= 0 || m == 0 { 0 } else { 1 + draw.ones(i64.and(m, m - 1), left - 1) }
+  if left <= 0 || m == 0 { 0 } else { 1 + draw.ones(i64.and(m, m -% 1), left - 1) }
 }
 
 // Where the facts of the box at `at` begin, and where its children do.

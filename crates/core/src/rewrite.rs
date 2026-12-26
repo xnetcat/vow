@@ -13,6 +13,10 @@ pub enum Slot {
     Argument(usize),
     /// The type of the parameter of a lambda whose name is at the place.
     Parameter,
+    /// The type of the variable of a `let` whose value is at the place.
+    Variable,
+    /// The type of this variable, from 0, of the pattern of the arm at the place.
+    Pattern(usize),
     /// The call that the `a[i]` at the place stands for, up to `a`.
     Element,
     /// The function that adds a value to a text; the place is the text up to that value.
@@ -46,6 +50,9 @@ pub struct Found {
     pub at: Span,
     pub slot: Slot,
     pub text: String,
+    /// Whether it has a variable that cannot be named there: one that a later variable of the same name hides, which
+    /// has a number after its name in `text`, or one without a name.
+    pub hidden: bool,
 }
 
 /// A piece of what is written in place of something.
@@ -108,15 +115,15 @@ impl Taken<'_> {
     }
 }
 
+/// Whether `name` is a word of `text` that does not follow a `.`.
+fn mentions(text: &str, name: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(at, _)| !text[at + name.len()..].starts_with(word) && !text[..at].ends_with(|c| word(c) || c == '.'))
+}
+
 /// A name for the field `f` in a pattern around `inside`, places in `src`: `f`, or with a number when that is a variable there.
 fn binder(src: &str, f: &str, inside: &[Span]) -> String {
-    let word = |c: char| c.is_alphanumeric() || c == '_';
-    let used = |n: &str| {
-        inside
-            .iter()
-            .filter_map(|s| src.get(s.start as usize..s.end as usize))
-            .any(|t| t.match_indices(n).any(|(at, _)| !t[at + n.len()..].starts_with(word) && !t[..at].ends_with(|c| word(c) || c == '.')))
-    };
+    let used = |n: &str| inside.iter().filter_map(|s| src.get(s.start as usize..s.end as usize)).any(|t| mentions(t, n));
     let numbered = (1..).map(|i| format!("{f}{i}"));
     std::iter::once(f.to_string()).chain(numbered).find(|n| !used(n)).unwrap_or_default()
 }
@@ -188,7 +195,7 @@ pub fn apply(src: &str, within: Span, changes: &[&Change], found: &dyn Fn(Span, 
         long => (e.span.start, 2, 0, u32::MAX - long),
     });
     let edits: Vec<&Edit> = edits.into_iter().map(|(_, e)| e).collect();
-    render(src, within, &edits, found)
+    render(src, within, &edits, &edits, found)
 }
 
 /// Writes `pieces` to `out`. `source` gives the text of a part of the source `src` with its changes.
@@ -207,7 +214,7 @@ fn write(
             Piece::New(new) => new.write(out, src, source, &Taken::read(&found(new.at, Slot::With)?)?)?,
             Piece::Field(new, field) => {
                 let text = found(new.at, Slot::With)?;
-                match new.old(src, Taken::read(&text)?.how) {
+                match new.old(source, Taken::read(&text)?.how)? {
                     Some(old) => out.push_str(&format!("{old}.{field}")),
                     None => out.push_str(&binder(src, field, &new.new)),
                 }
@@ -224,38 +231,45 @@ fn write(
 }
 
 impl New {
-    /// What the old value is called in the call, and `None` where a match gives its fields names.
-    fn old(&self, src: &str, how: &str) -> Option<String> {
-        match how {
+    /// What the old value is called in the call, and `None` inside where a match gives its fields names. The value may be a
+    /// field of one that a `with` around this one takes apart, and is called as that says then.
+    fn old(&self, source: &mut dyn FnMut(Span) -> Option<String>, how: &str) -> Option<Option<String>> {
+        Some(match how {
             "parts" => None,
-            "place" if !self.always => src.get(self.value.start as usize..self.value.end as usize).map(String::from),
+            "place" if !self.always => Some(source(self.value)?),
             _ => Some(self.name.clone()),
-        }
+        })
     }
 
     fn write(&self, out: &mut String, src: &str, source: &mut dyn FnMut(Span) -> Option<String>, taken: &Taken) -> Option<()> {
         let [(ctor, call, fields)] = taken.ctors.as_slice() else { return None };
-        let old = self.old(src, taken.how);
+        let old = self.old(source, taken.how)?;
         let first = self.always || taken.how == "value";
         if first {
             out.push_str(&format!("{{ let {} = {}; ", self.name, source(self.value)?));
         }
-        if old.is_none() {
-            let of = if first { self.name.clone() } else { source(self.value)? };
-            let names: Vec<String> = fields.iter().map(|f| binder(src, f.split(' ').next().unwrap_or(f), &self.new)).collect();
-            out.push_str(&format!("match {of} {{ {ctor}({}) => ", names.join(", ")));
-        }
-        out.push_str(call);
-        for (i, f) in fields.iter().enumerate() {
-            let value = match (f.split_once(' '), &old) {
+        let of = match old {
+            None if first => self.name.clone(),
+            None => source(self.value)?,
+            Some(_) => String::new(),
+        };
+        let mut values = Vec::new();
+        for f in fields {
+            values.push(match (f.split_once(' '), &old) {
                 (Some((_, "auto")), _) => "auto".to_string(),
                 (Some((_, new)), _) => source(*self.new.get(new.parse::<usize>().ok()?)?)?,
                 (None, Some(old)) => format!("{old}.{f}"),
                 (None, None) => binder(src, f, &self.new),
-            };
-            out.push_str(&format!("{}{value}", if i == 0 { "" } else { ", " }));
+            });
         }
-        out.push(')');
+        let values = values.join(", ");
+        if old.is_none() {
+            // An unused variable could have the name of a constructor, which a pattern may not have.
+            let name = |f: &&str| Some(binder(src, f.split(' ').next()?, &self.new)).filter(|n| mentions(&values, n));
+            let names: Vec<String> = fields.iter().map(|f| name(f).unwrap_or_else(|| "_".into())).collect();
+            out.push_str(&format!("match {of} {{ {ctor}({}) => ", names.join(", ")));
+        }
+        out.push_str(&format!("{call}{values})"));
         out.push_str(if old.is_none() { " }" } else { "" });
         out.push_str(if first { " }" } else { "" });
         Some(())
@@ -284,13 +298,14 @@ impl Other {
     }
 }
 
-fn render(src: &str, within: Span, edits: &[&Edit], found: &dyn Fn(Span, Slot) -> Option<String>) -> Option<String> {
+/// The bytes `within` with those of the `edits` that are in them. `all` are those of the whole text.
+fn render(src: &str, within: Span, edits: &[&Edit], all: &[&Edit], found: &dyn Fn(Span, Slot) -> Option<String>) -> Option<String> {
     let mut out = String::new();
     let mut at = within.start;
     // The last piece of the source that was moved: what belongs to its end is with it.
     let mut moved: Option<Span> = None;
     let first = edits.partition_point(|e| e.span.start < within.start);
-    for (i, e) in edits.iter().enumerate().skip(first) {
+    for e in edits.iter().skip(first) {
         let (start, end) = (e.span.start, e.span.end);
         if start > within.end || (start == within.end && e.after.is_none() && within.start < within.end) {
             break;
@@ -309,15 +324,18 @@ fn render(src: &str, within: Span, edits: &[&Edit], found: &dyn Fn(Span, Slot) -
         }
         out.push_str(src.get(at as usize..start as usize)?);
         let mut source = |s: Span| {
-            // All of it lies in what this edit takes away or outside of every edit, so this ends.
-            let own: Vec<&Edit> = edits
+            // All of it lies in what this edit takes away or outside of every edit, so this ends. The old value of a `with` lies
+            // before the new ones, in which a field of it is read: what is changed there is not among `edits`.
+            let near = if within.start <= s.start && s.end <= within.end { edits } else { all };
+            let own: Vec<&Edit> = near
                 .iter()
-                .enumerate()
-                .filter(|(j, o)| *j != i && o.span.start >= s.start && o.span.end <= s.end && o.after.is_none_or(|from| s.start <= from))
-                .map(|(_, o)| *o)
+                .filter(|o| {
+                    !std::ptr::eq(**o, *e) && o.span.start >= s.start && o.span.end <= s.end && o.after.is_none_or(|from| s.start <= from)
+                })
+                .copied()
                 .collect();
             moved = Some(s);
-            render(src, s, &own, found)
+            render(src, s, &own, all, found)
         };
         write(&mut out, src, &e.by, &mut source, found)?;
         at = end;
@@ -378,6 +396,11 @@ mod tests {
         assert_eq!(parts, "match l { l(items1, n, _) => L.l(items1, f(items, n), auto) }");
         assert_eq!(found("place\nl\tL.l(\titems\tn 0").as_deref(), Some("L.l(l.items, f(items, l.n))"));
         assert_eq!(found("value\nl\tL.l(\titems\tn 0").as_deref(), Some("{ let old = l; L.l(old.items, f(items, old.n)) }"));
+        // An old value that the new one does not use has no name: `n` could be a constructor.
+        let mut alone = Change::default();
+        alone.replace(0, src.len() as u32, 0, vec![Piece::New(of.clone())]).replace(new.start, new.end, 0, vec!["7".into()]);
+        let parts = apply(src, whole(src), &[&alone], &|_, _| Some("parts\nl\tL.l(\titems\tn 0".to_string()));
+        assert_eq!(parts.as_deref(), Some("match l { l(items1, _) => L.l(items1, 7) }"));
         // What it does not say is no text, and neither is a new value that is not there.
         assert_eq!(found("place"), None);
         assert_eq!(found("place\nl\tL.l(\tn 7"), None);

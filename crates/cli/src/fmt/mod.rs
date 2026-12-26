@@ -337,6 +337,8 @@ impl Formatter<'_> {
             (Minus, _) if a == 0 || !ends_operand(self.s.tok(a - 1)) => false,
             // `where (a)` and `x in (a)..b` are no calls.
             (Ident(w), LParen) if matches!(w.as_str(), "where" | "in") && a > 0 && ends_operand(self.s.tok(a - 1)) => true,
+            // `-> ref(a, b) T`; `match ref (e) ..` has a space.
+            (Ref, LParen) if a > 0 && *self.s.tok(a - 1) == Arrow => false,
             (Ident(_) | RParen | RBracket | Universe | Continue | Break | Fn | Proc, LParen) => false,
             _ => true,
         }
@@ -869,6 +871,10 @@ impl Formatter<'_> {
     /// Whether the `{` at `open` starts the constructor list of a `type` declaration: the
     /// nearest declaration keyword or closing brace before it is `type`.
     fn is_type_body(&self, open: usize) -> bool {
+        // `bench "name" {`.
+        if open > 0 && matches!(self.s.tok(open - 1), Tok::Str(_)) {
+            return false;
+        }
         (0..open).rev().map(|i| self.s.tok(i)).find_map(|t| match t {
             Tok::Type => Some(true),
             Tok::Fn | Tok::Proc | Tok::Axiom | Tok::LBrace | Tok::RBrace => Some(false),
@@ -918,7 +924,7 @@ impl Formatter<'_> {
         Doc::Concat(out)
     }
 
-    /// The braces of a group of procs `rec { .. }`, if `nodes` starts with one.
+    /// The braces of a group `rec { .. }`, if `nodes` starts with one.
     fn rec_group<'n>(&self, nodes: &'n [Node]) -> Option<&'n Node> {
         let [Node::Tok(word), braces @ Node::Group { open, inside, .. }, ..] = nodes else { return None };
         let kind = |i: usize| match inside.get(i) {
@@ -926,7 +932,7 @@ impl Formatter<'_> {
             _ => None,
         };
         // `rec` can be a name elsewhere, but no block starts like this.
-        let member = matches!((kind(0), kind(1)), (Some(Tok::Export), _) | (Some(Tok::Proc), Some(Tok::Ident(_))));
+        let member = matches!((kind(0), kind(1)), (Some(Tok::Export), _) | (Some(Tok::Proc | Tok::Fn), Some(Tok::Ident(_))));
         let rec = matches!(self.s.tok(*word), Tok::Ident(w) if &**w == "rec") && *self.s.tok(*open) == Tok::LBrace;
         (rec && member).then_some(braces)
     }
@@ -943,6 +949,7 @@ impl Formatter<'_> {
             Some(Tok::Fn) => matches!(rest.get(1).and_then(kind), Some(Tok::Ident(_))),
             // `service` can be a name elsewhere, but not before another one.
             Some(Tok::Ident(w)) if &**w == "service" => matches!(rest.get(1).and_then(kind), Some(Tok::Ident(_))),
+            Some(Tok::Ident(w)) if &**w == "bench" => matches!(rest.get(1).and_then(kind), Some(Tok::Str(_))),
             Some(Tok::Ident(w)) if &**w == "const" => {
                 let name = rest.iter().skip(1).map(kind).take_while(|t| matches!(t, Some(Tok::Ident(_) | Tok::Dot))).count();
                 name > 0 && rest.get(1 + name).and_then(kind) == Some(&Tok::Colon)
@@ -976,7 +983,7 @@ impl Formatter<'_> {
         }
     }
 
-    /// `rec { .. }`: the procs of the group below each other, further in.
+    /// `rec { .. }`: the members of the group below each other, further in.
     fn members(&self, word: usize, open: usize, inside: &[Node], close: usize) -> Doc {
         let mut out = Vec::new();
         self.token(word, &mut out);

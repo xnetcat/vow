@@ -39,7 +39,7 @@ fn label(name: &str) -> u64 {
 impl Gen<'_> {
     fn inside(&self, c: &Ctor) -> Inside {
         let of = |f: &Field| match head(f.ty) {
-            _ if !mentions(&self.ty(f.ty, &Names::new()), self.data) => Inside::Never,
+            _ if !has_type(&self.ty(f.ty, &Names::new()), self.data) => Inside::Never,
             Some((h, _)) if MAY_BE_EMPTY.contains(&h) => Inside::Perhaps,
             _ => Inside::Always,
         };
@@ -98,18 +98,19 @@ impl Gen<'_> {
     }
 
     /// `if CONDITION`, for a ghost field of the type `ty`, and what to do when it does not hold: `None`
-    /// when it is left to `auto`.
-    pub(super) fn tested(&self, ty: &Expr, names: &Names) -> Option<(String, bool)> {
+    /// when it is left to `auto`. With `computed` it is the text for a program, else that of the type, for a message.
+    pub(super) fn tested(&self, ty: &Expr, names: &Names, computed: bool) -> Option<(String, bool)> {
+        let text = |e: &Expr| wraps::written(self.src, e, names, computed, &|rest| self.is_global_path(rest));
         if let ExprKind::Holds(cond) = &ty.kind {
-            return Some((self.ty(cond, names), true));
+            return Some((text(cond), true));
         }
         let (_, args) = head(ty).filter(|(h, _)| *h == SPECIAL_EQ)?;
         if let Some((cond, value)) = condition(&args) {
-            return Some((self.ty(cond, names), value));
+            return Some((text(cond), value));
         }
         match args.as_slice() {
             [ty, a, b] if (self.op == Op::Gen || self.refines) && head(ty).is_some_and(|(h, _)| h == "i64") => {
-                Some((format!("({}) == ({})", self.ty(a, names), self.ty(b, names)), true))
+                Some((format!("({}) == ({})", text(a), text(b)), true))
             }
             _ => None,
         }

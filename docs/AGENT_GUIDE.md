@@ -44,7 +44,7 @@ proc main() {                               // or `proc main() -> i64`, for anot
 // prints: total: 14
 ```
 
-- Declare before use. Procs that call each other go in one `rec { .. }`; two `fn`s cannot call each other. A `fn` contains no loop and calls no `proc`.
+- Declare before use. Procs that call each other go in one `rec { .. }`, and so do `fn`s, each with `decreases`. A `fn` contains no loop and calls no `proc`.
 - A block is statements and then its value: `{ let x = 1; x + 1 }`. One that ends with `;` gives `Unit.unit`.
 - `if`, `match`, `for` and `loop` as statements need no `;`. A `proc` without `-> T` gives `Unit`.
 - An import adds no name in front: `import "lib.vow";` makes its `f` callable as `f`. In a package `app` every name of an imported file starts with
@@ -72,11 +72,11 @@ proc main() {                               // or `proc main() -> i64`, for anot
 | `Colour.green` | `Colour.green()` | and none where it has not |
 | `vec.new(i64)` | `vec.new()` | a type is written where no argument and no annotation says it |
 | `vec.push(v, 1)` | `vec.push(i64, v)` | leave out all types or none |
-| `match v[0] { item(name, qty) => qty }` | `let first = v[0]; first.qty` | an owned element is looked at in place, or cloned |
+| `let first = v[0]; first.qty` | `let item(name, qty) = v[0]; Str.drop(name); qty` | an owned element is looked at in place, or cloned |
 | `vec.drain(v, close_item)` | `vec.free_all(v, close_item)` | `free_all` takes a `fn`, `drain` a `proc` |
 | `fn(x: i64) => x + 1` | `(x: i64) => x + 1` | `proc(x: i64) => e` when `e` has effects |
-| `i < Str.len(s) - 1` | `i + 1 < Str.len(s)` | `i + 1` can wrap: it does not give `i < Str.len(s)` |
-| `let j = end_of(s, i); if i < j { continue(j) } else { break(i) }` | `let k = length_of(s, i); continue(i + k)` | a helper returns the new place, not how far it is: one test, and no sum that can wrap |
+| `i < Str.len(s) - 1` | `i + 1 < Str.len(s)` | in a condition `i + 1` wraps: it does not give `i < Str.len(s)` |
+| `let j = end_of(s, i); if i < j { continue(j) } else { break(i) }` | `let k = length_of(s, i); continue(i + k)` | a helper returns the new place, not how far it is: one test, and no sum to prove |
 
 More: `struct P { x: i64 }` is `type P { p(x: i64) }`, and a changed field is a new value, `q with { y = 5 }`. `fn f<T>(x: T)` is `fn f(ghost T: Own, x: T) -> T`.
 `try` is `let s = fs.read(path)?;`. A tuple is a type that you declare. An argument may name its parameter, `area(3, height = 4)`, and stays at its place. There are no default values: `Options.new() with { width = 80 }`.
@@ -95,7 +95,7 @@ A name that is used in a type is a parameter itself, which calls leave out: `fn 
 
 ## Types and operators
 
-`i64` is the only whole number, and its arithmetic **wraps silently**. The others are `f64`, `Bool`, `Unit`, `Str` (owned bytes), `Array(T, n)`, `Bytes(n)`,
+`i64` is the only whole number. A result of `+` `-` `*` that does not fit **stops the program**; `+%` `-%` `*%` wrap, and so does `+` in a condition. The others are `f64`, `Bool`, `Unit`, `Str` (owned bytes), `Array(T, n)`, `Bytes(n)`,
 your own types, `vec.Vec(T)` and the other containers.
 
 Operators from the loosest: `||`, `&&`, comparisons (`a < b < c` is an error), `+ -`, `*`, `!a -a`. For `f64` they are `+. -. *. /. <. <=. ==.` and so on.
@@ -225,9 +225,9 @@ A type may contain itself through a vector, a `list.List` or an `option.Owned`, 
 - All arms of an `if` or `match` use up the same outer variables (E2504).
 - A loop body cannot use up an outer variable (E2508), except in the value of a `break(..)`, after which it does not run again. Make it a variable of the loop.
 - What a call reads of a value that it also uses up is read first: `vec.set(v, i, 2 * v[i])`.
-- What a function got as `ref` it can read, lend and match, not return, store or free (E2505). Return `Str.clone(x)`.
+- What a function got as `ref` it can read, lend and match, not store or free (E2505). `-> ref Str` returns a part of it, `Str.clone(x)` a copy.
 - A `ref` argument is a variable, a field, an element or a literal (E2506): a new `Str` needs a name first.
-- An owned element `v[i]` cannot be bound by `let` (E2050): lend it, match it, or take it out with `vec.remove`.
+- `let x = v[i];` names an owned element, for as long as `v` is not used up (E2510); `vec.remove` takes it out.
 - A lambda may lend an outer variable, not use it up (E2509).
 
 ```vow-error
@@ -310,7 +310,7 @@ fn pick(n: i64, ref a: Array(i64, n), x: i64) -> i64 where 0 <= x {
 ```
 
 - `auto` finds a lemma about `f` that is named `f_..` and declared before its use. Any other needs `ghost let _ = lemma(x);`.
-- State both bounds, as here. With `0 <= half(n)` alone the sum `half(n - 2) + 1` could wrap.
+- State both bounds, as here. With `0 <= half(n)` alone the sum `half(n - 2) + 1` may not fit.
 - With an accumulator, state the lemma for every value of it and not for the first one.
 - When it fails, read the end of the message. "Is false when" is a counterexample; "cannot exclude" may be a missing fact. Paste a lemma that "`auto` proves".
 - In a proof write `match f(x) { .. }`: each arm knows what `f(x)` is.
@@ -354,7 +354,7 @@ type Found(n: i64) { at(i: i64) where ok: 0 <= i && i < n, missing }
 proc search(n: i64, ref a: Array(i64, n), key: i64) -> Found(n) where 0 <= n {
   loop (lo: i64 = 0, hi: i64 = n) -> Found(n) where 0 <= lo, lo <= hi, hi <= n {
     if lo < hi {
-      let mid = lo + i64.div(hi - lo, 2);    // not (lo + hi) / 2, which can wrap
+      let mid = lo + i64.div(hi - lo, 2);    // not (lo + hi) / 2: that sum may not fit
       let x = a[mid];
       if x == key { break(Found.at(mid)) }
       else if x < key { continue(mid + 1, hi) }
@@ -764,7 +764,7 @@ fn text.lower_byte(b: i64) -> i64
 fn vec.new(ghost T: Own) -> vec.Vec(T)
 fn vec.len(ghost T: Own, ref v: vec.Vec(T)) -> i64
 fn vec.push(ghost T: Own, v: vec.Vec(T), x: T) -> vec.Vec(T)
-fn vec.at(ghost T: Own, ref v: vec.Vec(T), i: i64) -> T where 0 <= i, i < vec.len(v)  // write `v[i]`
+fn vec.at(ghost T: Own, ref v: vec.Vec(T), i: i64) -> ref T where 0 <= i, i < vec.len(v)  // write `v[i]`
 fn vec.set(ghost T: Type, v: vec.Vec(T), i: i64, x: T) -> vec.Vec(T) where 0 <= i, i < vec.len(v)
 fn vec.pop(ghost T: Own, v: vec.Vec(T)) -> vec.Taken(T) where 0 < vec.len(v)
 type vec.Taken(T: Own) : Own { taken(rest: vec.Vec(T), value: T) }
@@ -853,7 +853,7 @@ E2001, E2002, E2011, E2012, E2014, E2035, E2037, E2050, E2070 and E2501 to E2509
 
 ## What Vow cannot do
 
-- **Not caught:** a sum that wraps and only makes a number wrong, a loop or `proc` that never ends, recursion that is too deep (the program stops with `stack overflow`), deadlock.
+- **Not caught:** a condition whose sum wraps (`start + nights <= 365` holds for the largest `start`: bound each number first), a loop or `proc` that never ends, recursion that is too deep (the program stops with `stack overflow`), deadlock.
 - **Not there:** assignment, exceptions, `return`, tuples, traits, overloading, methods, two `fn`s that call each other, unsigned numbers.
 - **Strings** are bytes. Keys of hash maps are `Str` or `i64`; `std/ordmap.vow` takes any.
 - **Targets:** Linux and macOS, each on x86-64 and ARM64, and WebAssembly. Sockets and `extern "C"` only natively, `extern` without `"C"` only in WebAssembly.

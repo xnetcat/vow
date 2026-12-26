@@ -18,9 +18,10 @@
 // insertion, which does not depend on the hash. Printing the index of a map, or a hash, gives
 // the secret away.
 //
-// What is proved: no access is out of bounds, everything is freed once, every function ends,
-// and a key that is found is the one that was looked for (`same` in `table.Place`). What is
-// tested only: that a key that is in the map is found.
+// What is proved: no access is out of bounds, everything is freed once, every function ends, and
+// a key that is found is the one that was looked for (`same` in `table.Place`). `std/laws/intmap.vow`
+// proves that a key that is put in is found with its value until it is taken out, and that no
+// change of one key changes another, for all but `intmap.change`, which is tested only.
 
 import "std/option.vow";
 import "std/vec.vow";
@@ -52,6 +53,14 @@ fn intmap.get(ghost V: Type, ref m: intmap.Map(V), key: i64, other: V) -> V {
   match intmap.find(m, key) {
     absent => other,
     at(i) => m.values[i],
+  }
+}
+
+// The value at `key`, where it is.
+fn intmap.at(ghost V: Own, ref m: intmap.Map(V), key: i64) -> ref(m) option.Owned(V) {
+  match intmap.find(m, key) {
+    absent => option.Owned.none(),
+    at(i) => option.Owned.some(m.values[i]),
   }
 }
 

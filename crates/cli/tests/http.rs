@@ -925,7 +925,7 @@ fn the_largest_limits_are_no_limits() {
         });
         assert_eq!(check_answers(input.as_bytes(), &it.world().connections()[0].sent, "interpreter"), 0);
     }
-    for target in NATIVE {
+    for target in SOCKETS {
         let mut s = Running::start(server(), target, &args);
         let mut c = s.connect();
         for piece in input.as_bytes().chunks(50) {
@@ -1038,14 +1038,15 @@ impl Drop for Running {
     }
 }
 
-const NATIVE: [Target; 2] = [Target::Native, Target::Plain];
+/// Where a program has sockets.
+const SOCKETS: [Target; 3] = [Target::Native, Target::Plain, Target::Loaded];
 
 /// A client that goes on sending after the last request that is answered still gets the
 /// answer: a server that closes with something unread makes the system throw it away.
 #[test]
 fn an_answer_is_not_lost_when_more_is_sent_after_it() {
     for (target, last) in
-        NATIVE.into_iter().flat_map(|t| [(t, "GET /a HTTP/1.0\r\n\r\n"), (t, "GET /a HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")])
+        SOCKETS.into_iter().flat_map(|t| [(t, "GET /a HTTP/1.0\r\n\r\n"), (t, "GET /a HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")])
     {
         let mut s = Running::start(server(), target, &["1"]);
         let mut c = s.connect();
@@ -1069,7 +1070,7 @@ fn requests_over_real_connections() {
     let mut rng = Rng(5);
     let mut inputs: Vec<Vec<u8>> = table().into_iter().map(|(i, _)| i).collect();
     inputs.extend((0..150).map(|_| some_requests(&mut rng)));
-    for target in NATIVE {
+    for target in SOCKETS {
         let mut s = Running::start(server(), target, &[&inputs.len().to_string()]);
         for input in &inputs {
             let mut c = s.connect();
@@ -1093,7 +1094,7 @@ fn requests_over_real_connections() {
 #[test]
 fn slow_and_broken_clients() {
     let get = "GET / HTTP/1.1\r\nHost: h\r\n\r\n";
-    for target in NATIVE {
+    for target in SOCKETS {
         // 400 ms of silence, 1 s for a request.
         let mut s = Running::start(server(), target, &["3", "20000000", "400", "1000"]);
         // Silence.
@@ -1159,7 +1160,7 @@ fn slow_and_broken_clients() {
 /// The program in `examples/`, asked by a client of this test and by the one in the library.
 #[test]
 fn the_example_server_works() {
-    for target in NATIVE {
+    for target in SOCKETS {
         let mut s = Running::start(program("examples/http_server.vow"), target, &[]);
         let c = s.connect();
         let mut from = BufReader::new(c.try_clone().expect("clone"));
@@ -1259,7 +1260,7 @@ fn every_thread_has_a_state_of_its_own() {
     }
 }
 
-/// When a listener cannot be shared, or none accepts any more, the states that were made are freed as well.
+/// When something fails, the states that were made are freed as well.
 #[test]
 fn states_are_freed_after_every_error() {
     let setup = |w: &mut World| {
@@ -1268,7 +1269,7 @@ fn states_are_freed_after_every_error() {
     };
     let end = |o: &[u8]| String::from_utf8_lossy(o).lines().last().filter(|l| l.contains(' ')).map(at_the_end);
     let operations = states().interpret(setup).0.world().operations();
-    let (mut fewer, mut unwritten) = (0, 0);
+    let mut unwritten = 0;
     for (at, error) in (0..operations).flat_map(|at| [(at, 24), (at, 104)]) {
         let (it, result) = states().interpret(|w| {
             setup(w);
@@ -1284,16 +1285,14 @@ fn states_are_freed_after_every_error() {
             continue;
         };
         assert_eq!((e[0], e[2], e[3]), (e[1], e[4], e[4]), "operation {at} failed with {error}");
-        fewer += i64::from(e[0] == 1);
     }
-    assert!(fewer > 0, "the second listener never failed");
     assert!(unwritten <= 2, "{unwritten} runs did not say how they ended");
 }
 
 /// With real threads: more clients than threads, and no request is counted twice or not at all.
 #[test]
 fn states_under_load() {
-    for target in NATIVE {
+    for target in SOCKETS {
         let mut s = Running::start(states(), target, &["5"]);
         let ask = |s: &Running, targets: &[&str]| -> Vec<Vec<i64>> {
             let c = s.connect();
@@ -1320,6 +1319,43 @@ fn states_under_load() {
         }
         assert_eq!(at_the_end(&s.line()), [5, 5, n, n, n], "{target:?}");
         assert_eq!(s.end(), Some(0));
+    }
+}
+
+/// Connections on which nothing comes hold no thread: with six of them 300 are open, and each is answered whenever it asks, also when it sends several
+/// requests at once, or all at the same time as the others.
+#[test]
+fn silent_clients_hold_no_thread() {
+    for target in SOCKETS {
+        let s = Running::start(program("examples/http_server.vow"), target, &["0", "6"]);
+        let all: Vec<TcpStream> = (0..300).map(|_| s.connect()).collect();
+        for round in 0..3 {
+            for (i, c) in all.iter().enumerate().skip(round).step_by(7) {
+                echo(c, &mut BufReader::new(c), &format!("{round}-{i}"));
+            }
+            // 250 in one piece: more than a thread answers before it lets others in between.
+            let c = &all[round];
+            let get = "GET /hello?name=a HTTP/1.1\r\nHost: h\r\n\r\n".repeat(250);
+            let mut to = c;
+            to.write_all(get.as_bytes()).expect("write");
+            let mut from = BufReader::new(c);
+            for _ in 0..250 {
+                assert_eq!(read_answer(&mut from, false).expect("answer").body, b"Hello, a\n");
+            }
+            for mut c in &all {
+                c.write_all(b"GET / HTTP/1.1\r\nHost: h\r\n\r\n").expect("write");
+            }
+            for c in &all {
+                assert_eq!(read_answer(&mut BufReader::new(c), false).expect("answer").status, 200, "{target:?}");
+            }
+        }
+        // Those that go are forgotten, and the server ends when the others have gone.
+        let mut stop = s.connect();
+        drop(all);
+        stop.write_all(b"POST /stop HTTP/1.1\r\nHost: h\r\nContent-Length: 0\r\n\r\n").expect("write");
+        assert_eq!(read_answer(&mut BufReader::new(&stop), false).expect("answer").status, 200);
+        drop(stop);
+        assert_eq!(s.end(), Some(0), "{target:?}");
     }
 }
 
@@ -1353,6 +1389,8 @@ fn a_server_on_several_threads() {
             let a = read_answer(&mut BufReader::new(&c), false).expect("answer");
             assert_eq!(a.status, 200);
         }
+        #[cfg(windows)]
+        let before = outside::usage(&s.child).1;
         // More clients than threads, each with many requests of different lengths.
         std::thread::scope(|scope| {
             for k in 0..16 {
@@ -1369,8 +1407,15 @@ fn a_server_on_several_threads() {
             }
         });
         // Every connection was closed: what is open is as much as at the start, the standard
-        // streams and one listener for each thread.
+        // streams, the listener and the bell that wakes the thread that waits for all of them. On Windows threads and the system's own
+        // libraries have handles, too, so it is compared with how many there were before, and 48 connections would show.
+        #[cfg(windows)]
+        let (open, most) = (|| outside::usage(&s.child).1, before + 20);
+        #[cfg(unix)]
         let id = s.child.id();
+        #[cfg(unix)]
+        let most = 3 + 2;
+        #[cfg(unix)]
         let open = || match std::fs::read_dir(format!("/proc/{id}/fd")) {
             Ok(files) => files.count(),
             // One line `fN` for each handle N, on macOS.
@@ -1380,7 +1425,7 @@ fn a_server_on_several_threads() {
             }
         };
         let start = Instant::now();
-        while open() > 3 + 6 {
+        while open() > most {
             assert!(start.elapsed() < Duration::from_secs(20), "{target:?}: {} handles are open", open());
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -1404,11 +1449,16 @@ fn a_server_on_several_threads() {
 /// The client in the interpreter: what it prints, what it sent, against a server that sends
 /// these pieces.
 fn ask_in_world(events: Vec<Event>, method: &str, times: usize) -> (String, Vec<u8>) {
+    ask_with(events, method, times, "")
+}
+
+/// The same with this in the place of the body, see `ask.vow`.
+fn ask_with(events: Vec<Event>, method: &str, times: usize, body: &str) -> (String, Vec<u8>) {
     let (it, _) = client().interpret(|w| {
         w.add_server("127.0.0.1:81".parse().expect("address"), events);
         let mut args = vec!["ask", "127.0.0.1", "81", "1000", "10000", "60000"];
         for _ in 0..times {
-            args.extend([method, "/a?b", ""]);
+            args.extend([method, "/a?b", body]);
         }
         w.set_args(&args);
     });
@@ -1467,8 +1517,10 @@ fn the_client_reads_right_and_wrong_answers() {
                 continue;
             }
             let events: Vec<Event> = answer.as_bytes().chunks(size).map(|c| Event::Data(c.to_vec())).collect();
-            let (got, _) = ask_in_world(events, "GET", 1);
+            let (got, _) = ask_in_world(events.clone(), "GET", 1);
             assert_eq!(&got, want, "{answer:?}");
+            let (got, _) = ask_with(events, "GET", 1, "pieces");
+            assert_eq!(&got, want, "in pieces: {answer:?}");
         }
     }
     let data = |s: &str| Event::Data(s.as_bytes().to_vec());
@@ -1591,6 +1643,8 @@ fn random_answers() {
         let (first, _) = ask_in_world(whole(&v), "GET", 1);
         let (second, _) = ask_in_world(some_pieces(&mut rng, &v), "GET", 1);
         assert_eq!(first, second, "{:?}", String::from_utf8_lossy(&v));
+        let (pieces, _) = ask_with(some_pieces(&mut rng, &v), "GET", 1, "pieces");
+        assert_eq!(first, pieces, "in pieces: {:?}", String::from_utf8_lossy(&v));
         errors += first.starts_with("error") as i32;
     }
     assert!((100..600).contains(&errors), "{errors} errors");
@@ -1602,8 +1656,9 @@ fn long_bodies_over_a_real_connection() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("address").port().to_string();
     let dir = Dir::new("long");
-    let body = "0123456789abcdef".repeat(6000);
-    for target in NATIVE {
+    // The body is on the command line, where Windows has room for 32 KiB. That is still several pieces.
+    let body = "0123456789abcdef".repeat(if cfg!(windows) { 1900 } else { 6000 });
+    for target in SOCKETS {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 let (c, _) = listener.accept().expect("accept");
@@ -1641,9 +1696,9 @@ fn no_server() {
     let port = listener.local_addr().expect("address").port().to_string();
     drop(listener);
     let dir = Dir::new("none");
-    for target in TARGETS {
+    for target in TARGETS.into_iter().chain([Target::Loaded]) {
         let ran = client().run(target, &["127.0.0.1", &port, "10", "1000", "1000", "GET", "/", ""], b"", &dir.0);
-        // Node has no sockets for a program that waits: `io.unsupported()`.
+        // A module without threads has no sockets, as nothing in it can wait: `io.unsupported()`.
         assert_eq!(ran.text(), if target == Target::Wasm { "error 38\n" } else { "error 111\n" });
     }
 }

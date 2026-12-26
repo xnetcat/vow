@@ -13,6 +13,7 @@ are listed at the end, and in the summary of a GitHub Actions job. The tests sta
 programs, so they need a system that Vow has a native target for. Standard library only."""
 
 import argparse
+import glob
 import json
 import os
 import platform
@@ -23,6 +24,9 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if os.name == "nt":
+    # On Windows `vow` has a cache only with a key from here (docs/TRUST.md).
+    os.environ.setdefault("VOW_CACHE_KEY", "the key of the tests, which hide nothing")
 TIMES = os.path.join(ROOT, "ci", "test-times.tsv")
 UNKNOWN_SECONDS = 30.0
 
@@ -34,10 +38,12 @@ TOOLS = {
     "strace": "the tests that count system calls do not count them",
     "taskset": "the tests of threads fail",
     "readelf": "the headers of executables are not checked with readelf",
+    "Xvfb": "the tests that open windows skip",
+    "weston": "windows by Wayland are tried only with the compositor of the tests",
     "browser": "the parts of the web tests that need a browser are skipped",
     "peers": "the modules of the library that `python3 ci/data_test.py --peers` names are not compared with another program",
 }
-LINUX_ONLY_TOOLS = ("strace", "taskset", "readelf")
+LINUX_ONLY_TOOLS = ("strace", "taskset", "readelf", "Xvfb", "weston")
 
 
 def targets():
@@ -89,7 +95,8 @@ def browser():
 
 def native():
     """Whether this system runs the native executables that the tests build."""
-    return (platform.system(), platform.machine()) in (("Linux", "x86_64"), ("Linux", "aarch64"), ("Darwin", "arm64"), ("Darwin", "x86_64"))
+    return (platform.system(), platform.machine()) in (("Linux", "x86_64"), ("Linux", "aarch64"), ("Darwin", "arm64"), ("Darwin", "x86_64"),
+                                                          ("Windows", "AMD64"))
 
 
 def peers():
@@ -114,17 +121,33 @@ def cargo_command(target):
     return ["cargo", "test", "-p", package, *select, "--", "--show-output"]
 
 
+def crash_report(program, folder="~/Library/Logs/DiagnosticReports", wait=30):
+    """What macOS wrote about `program`, which a signal ended: its threads and what each was doing.
+    The system writes it some seconds later. `None` elsewhere, and if there is none."""
+    end = time.monotonic() + wait
+    while platform.system() == "Darwin":
+        found = glob.glob(os.path.join(os.path.expanduser(folder), f"{program}*.ips"))
+        if found:
+            with open(max(found, key=os.path.getmtime), encoding="utf-8", errors="replace") as f:
+                return f.read(100_000)
+        if time.monotonic() >= end:
+            break
+        time.sleep(1)
+    return None
+
+
 def run(target):
     """Runs one target, passing its output on. Returns a record of what happened."""
     print(f"::group::{target}" if "GITHUB_ACTIONS" in os.environ else f"==== {target}", flush=True)
     start = time.monotonic()
     process = subprocess.Popen(cargo_command(target), cwd=ROOT, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, text=True, errors="replace")
+                               stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     record = {"target": target, "passed": 0, "failed": 0, "ignored": 0, "messages": []}
-    test = None
+    test = killed = None
     for line in process.stdout:
         sys.stdout.write(line)
         sys.stdout.flush()
+        killed = re.match(r"  process didn't exit successfully: `([^` ]+).*\(signal: ", line) or killed
         header = re.match(r"---- (\S+) stdout ----", line)
         if header:
             test = header.group(1)
@@ -135,7 +158,11 @@ def run(target):
             for key, value in zip(("passed", "failed", "ignored"), result.groups()):
                 record[key] += int(value)
     record["status"] = process.wait()
+    if killed:
+        print(crash_report(os.path.basename(killed.group(1))) or "no report of the crash", flush=True)
     record["seconds"] = time.monotonic() - start
+    if platform.system() == "Windows" and not record["passed"] + record["failed"] + record["ignored"] and ":doc:" not in target:
+        record["messages"].append("skipped: the whole file, whose first lines say why it needs Unix")
     if "GITHUB_ACTIONS" in os.environ:
         print("::endgroup::", flush=True)
     return record
@@ -165,6 +192,8 @@ def main():
     parser.add_argument("--require", default="", help=f"comma separated, of: {', '.join(TOOLS)}")
     parser.add_argument("--only", help="run only the targets whose name contains this")
     args = parser.parse_args()
+    # Elsewhere it is, and what Windows takes instead has not all letters.
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
     seconds = {k: float(v) for k, v in read_table(TIMES).items()}
     names = targets()
@@ -176,7 +205,7 @@ def main():
         return 0
 
     if not native():
-        sys.exit("the tests need x86-64 or ARM64 Linux, or a Mac with an Apple processor")
+        sys.exit("the tests need Linux or macOS on x86-64 or ARM64, or Windows on x86-64")
     required = [t for t in args.require.split(",") if t]
     unknown = [t for t in required if t not in TOOLS]
     if unknown:

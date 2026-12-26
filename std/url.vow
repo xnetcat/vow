@@ -338,6 +338,23 @@ fn url.parse(ref s: Str) -> url.Parsed {
   }
 }
 
+// Whether an `@` stands behind the host, or two of them in the address: then a user or a password has a character that has to
+// be written with `%`, and the parts that `url.parse` gives, or its error, may show a piece of the password.
+fn url.is_split_wrong(ref s: Str) -> Bool {
+  let from = match text.find(s, "//", 0) {
+    some(i) => i + 2,
+    none => 0,
+  };
+  match text.find_byte(s, '@', from) {
+    none => false,
+    some(at) => {
+      let end = fn(c: i64) => option.or(text.find_byte(s, c, from), at + 1);
+      option.is_some(text.find_byte(s, '@', at + 1)) || end('/') < at || end('?') < at
+        || end('#') < at
+    },
+  }
+}
+
 // ----- Putting one together -----
 
 fn url.has_colon(ref s: Str, i: i64) -> Bool where 0 <= i decreases Str.len(s) - i {
@@ -592,20 +609,20 @@ fn url.normal(u: url.Url) -> url.Url {
 
 // ----- What the parts say -----
 
-// `s` without its `%`. In a part that `url.parse` gave, each has two digits; one that has not stays.
-fn url.decoded(ref s: Str) -> Str {
-  match encoding.unpercent(s) {
+// `p` without its `%`. In a part that `url.parse` gave, each has two digits; one that has not stays.
+fn url.decoded_part(ref p: text.Part) -> Str {
+  match encoding.unpercent_part(p) {
     ok(r) => r,
-    bad(_) => Str.clone(s),
+    bad(_) => text.copy(p),
   }
 }
+
+fn url.decoded(ref s: Str) -> Str { url.decoded_part(text.whole(s)) }
 
 fn url.segments_from(ref p: Str, i: i64, v: vec.Vec(Str)) -> vec.Vec(Str)
   where 0 <= i, i <= Str.len(p) decreases Str.len(p) - i {
   let at(end) = url.up_to(p, '/', i, Str.len(p));
-  let s = text.slice(p, i, end);
-  let v = vec.push(v, url.decoded(s));
-  let _ = Str.drop(s);
+  let v = vec.push(v, url.decoded_part(text.part(p, i, end)));
   if end < Str.len(p) { url.segments_from(p, end + 1, v) } else { v }
 }
 
@@ -639,12 +656,8 @@ fn url.fields_from(ref q: Str, i: i64, v: vec.Vec(url.Field)) -> url.Fields
   where 0 <= i, i <= Str.len(q) decreases Str.len(q) - i {
   let at(end) = url.up_to(q, '&', i, Str.len(q));
   let at(mid) = url.up_to(q, '=', i, end);
-  let first = text.slice(q, i, mid);
-  let second = text.slice(q, mid + 1, end);
-  let name = encoding.unform(first);
-  let value = encoding.unform(second);
-  let _ = Str.drop(first);
-  let _ = Str.drop(second);
+  let name = encoding.unform_part(text.part(q, i, mid));
+  let value = encoding.unform_part(text.part(q, mid + 1, end));
   match name {
     bad(at) => {
       let _ = match value {

@@ -16,10 +16,19 @@ fn compare(target: Target, what: &str, asked: &[(String, String)]) {
     let ran = program(TOOL).run::<&str>(target, &[], questions.as_bytes(), Path::new("."));
     assert_eq!(ran.status, Some(0), "{what} on {target:?}: {}", ran.text());
     let answers: Vec<&str> = ran.text().lines().collect();
+    // Which of the algorithms are wrong, how often, and one example of each.
+    let mut wrong: std::collections::BTreeMap<&str, (usize, String)> = Default::default();
     for ((question, want), answer) in asked.iter().zip(&answers) {
-        let right = want.strip_prefix('!').map_or(want == answer, |not| not != *answer);
-        assert!(right, "{what} on {target:?}: {question}\n  gives {answer}\n  not   {want}");
+        if !want.strip_prefix('!').map_or(want == answer, |not| not != *answer) {
+            let of = wrong.entry(question.split(' ').next().unwrap_or("")).or_default();
+            of.0 += 1;
+            if of.0 == 1 {
+                of.1 = format!("{question}\n  gives {answer}\n  not   {want}");
+            }
+        }
     }
+    let wrong: Vec<String> = wrong.iter().map(|(name, (n, example))| format!("{name}: {n} wrong, such as {example}")).collect();
+    assert!(wrong.is_empty(), "{what} on {target:?}:\n{}", wrong.join("\n"));
     assert_eq!(answers.len(), asked.len(), "{what} on {target:?}");
 }
 
@@ -57,6 +66,9 @@ const GROUPS: &[(&str, usize)] = &[
     ("gcm", 380),
     ("f25519", 2000),
     ("x25519", 60),
+    ("ed25519", 25),
+    ("sha3", 420),
+    ("mlkem", 6),
     ("power", 120),
     ("ecdsa", 24),
     ("rsa", 10),
@@ -76,11 +88,29 @@ fn random_inputs_give_what_openssl_gives() {
     }
 }
 
+/// The test vectors of Project Wycheproof and of NIST, which hold what other implementations got wrong. They are not in this repository:
+/// `VOW_VECTORS=DIRECTORY cargo test --release --test crypto -- --ignored vectors_of_others`; `vectors.mjs` says which files it takes.
+#[test]
+#[ignore = "needs files from elsewhere"]
+fn vectors_of_others() {
+    let directory = std::env::var("VOW_VECTORS").expect("VOW_VECTORS: the directory with the files");
+    let asked = asked_of("vectors.mjs", &[&directory]);
+    for target in [Target::Native, Target::Wasm] {
+        compare(target, "vectors of others", &asked);
+    }
+}
+
 /// Certificates that are good or wrong in one way each, and one with every third byte changed or missing.
 #[test]
 fn certificates() {
+    let asked = asked_of("certs.mjs", &[]);
     for target in TARGETS {
-        compare(target, "certificates", &asked_of("certs.mjs", &[]));
+        // In four processes: without optimisation one would take over a minute.
+        std::thread::scope(|scope| {
+            for part in asked.chunks(asked.len().div_ceil(4)) {
+                scope.spawn(move || compare(target, "certificates", part));
+            }
+        });
     }
 }
 
@@ -93,9 +123,7 @@ fn certificates_that_take_much_work() {
     assert!(asked.len() >= 12);
     for (question, answer) in asked {
         let (answer, what) = answer.split_once('\t').unwrap();
-        let mut cmd = Command::new("bash");
-        cmd.args(["-c", "ulimit -t 1; exec \"$0\""]).arg(&exe);
-        let ran = run(&mut cmd, format!("{question}\n").as_bytes());
+        let ran = run_for_a_second(&exe, format!("{question}\n").as_bytes());
         assert_eq!((ran.status, ran.text()), (Some(0), &*format!("{answer}\n")), "{what}");
     }
 }
@@ -149,7 +177,12 @@ fn the_same_work_for_all_secrets() {
         ("aes128-seal", 1516),
         ("aes256-seal", 1532),
         ("aes256-open", 1532),
+        ("aes128-plain", 1516),
+        ("aes256-plain", 1532),
+        ("sha256-plain", 128),
         ("x25519", 64),
+        ("ed25519", 32),
+        ("mlkem", 64),
         ("power", 384),
         ("ecdsa-256", 32),
         ("ecdsa-384", 48),
@@ -192,4 +225,51 @@ fn same_work(what: &str, inputs: &[Vec<u8>]) {
     assert!(high - low <= noise, "{what}: {counts:?}");
     let branches = |f: fn(i64, i64) -> i64| counts.iter().map(|c| c.1).reduce(f).unwrap();
     assert!(branches(i64::max) - branches(i64::min) <= noise, "{what}: {counts:?}");
+}
+
+/// The operations on instructions of the processor read and write whole blocks, up to 240 bytes of keys and 128 of powers, so their proofs are all
+/// that keeps them inside. Every call here would leave a buffer.
+#[test]
+fn instructions_of_the_processor_stay_inside() {
+    let check = |body: &str| {
+        let text = format!(
+            "import \"std/crypto/hard.vow\";\nproc f(n: i64, b: Bytes(n), ref k: Bytes(240), ref c: Bytes(16), ref p: Bytes(128), s: Bytes(32), z: Bytes(16), ref t: Str, at: i64, len: i64) -> Unit {{\n{body}\n}}\nproc main() -> i64 {{ 0 }}\n"
+        );
+        let checked = vow_cli::check_program(vow_cli::new_checker(true, false), "hard_t.vow", &text);
+        checked.diags.iter().map(|d| d.code.to_string()).collect::<Vec<_>>()
+    };
+    let rest = [
+        ("Bytes.drop(hard.done(CALL)); Bytes.drop(s); Bytes.drop(z);", "hard.cipher_once(k, 10, c, b, AT, LEN)", "n"),
+        ("Bytes.drop(hard.done(CALL)); Bytes.drop(s); Bytes.drop(b);", "hard.multiply_once(z, p, b, AT, LEN)", "n"),
+        ("Bytes.drop(hard.done(CALL)); Bytes.drop(z); Bytes.drop(b);", "hard.digest_once(s, b, AT, LEN)", "n"),
+        ("Bytes.drop(hard.done(CALL)); Bytes.drop(z); Bytes.drop(b);", "hard.digest_text_once(s, t, AT, LEN)", "Str.len(t)"),
+    ];
+    for (body, call, size) in rest {
+        let with = |guard: &str| {
+            let call = call.replace("AT", "at").replace("LEN", "len");
+            check(&format!(
+                "if {} {{ {} }} else {{ Bytes.drop(s); Bytes.drop(z); Bytes.drop(b); }}",
+                guard.replace("SIZE", size),
+                body.replace("CALL", &call)
+            ))
+        };
+        assert_eq!(with("0 <= at && 0 <= len && len <= SIZE - at"), [""; 0], "{call}");
+        for wrong in [
+            "0 <= at && 0 <= len && at <= SIZE",
+            "0 <= at && len <= SIZE - at",
+            "0 <= len && len <= SIZE - at",
+            "0 <= at && 0 <= len && at + len <= SIZE",
+        ] {
+            assert_eq!(with(wrong), ["E2035"], "{call} if {wrong}");
+        }
+    }
+    // Buffers of another size.
+    for wrong in [
+        "Bytes.drop(hard.done(hard.cipher_once(p, 10, c, z, 0, 16))); Bytes.drop(s); Bytes.drop(b);",
+        "Bytes.drop(hard.done(hard.cipher_once(k, 10, p, z, 0, 16))); Bytes.drop(s); Bytes.drop(b);",
+        "Bytes.drop(hard.done(hard.multiply_once(z, c, s, 0, 32))); Bytes.drop(b);",
+        "Bytes.drop(hard.done(hard.digest_once(z, s, 0, 32))); Bytes.drop(b);",
+    ] {
+        assert!(!check(wrong).is_empty(), "{wrong}");
+    }
 }

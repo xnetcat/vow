@@ -98,6 +98,27 @@ from = ["docs/IO.md#HTTP"]
 
 [[page]]
 group = "Guide"
+title = "More of HTTP"
+url = "http-more"
+about = "Tags, ranges, compression, forms with files, cookies, bodies in pieces, a client that keeps its connections, HTTP/2 and events."
+from = ["docs/HTTP.md"]
+
+[[page]]
+group = "Guide"
+title = "WebSocket"
+url = "websocket"
+about = "std/websocket.vow: a connection on which both sides send when they like."
+from = ["docs/IO.md#WebSocket"]
+
+[[page]]
+group = "Guide"
+title = "Tools for language models"
+url = "mcp"
+about = "std/mcp.vow: servers and clients of the Model Context Protocol."
+from = ["docs/MCP.md"]
+
+[[page]]
+group = "Guide"
 title = "TLS"
 url = "tls"
 about = "HTTPS for clients and servers, what is spoken, and what the cryptography rests on."
@@ -108,7 +129,7 @@ group = "Guide"
 title = "Web pages"
 url = "web"
 about = "State, messages and a view: how a page in the browser is written with std/ui.vow."
-when = "you write something that runs in a browser"
+when = "something runs in a browser"
 from = ["docs/WEB.md"]
 
 [[page]]
@@ -116,8 +137,16 @@ group = "Guide"
 title = "Interfaces from controls"
 url = "ui"
 about = "Buttons, fields, dialogs, tables and other controls, what their types prove, and tests without a browser."
-when = "you want an interface and not to write its HTML and CSS"
+when = "an interface without HTML and CSS"
 from = ["docs/UI.md"]
+
+[[page]]
+group = "Guide"
+title = "Programs and terminals"
+url = "terminal"
+about = "Starting other programs, questions of scripts, and interfaces that fill the terminal, with tests."
+when = "you start programs, ask the user, or draw in a terminal"
+from = ["docs/TERMINAL.md"]
 
 [[page]]
 group = "Guide"
@@ -151,7 +180,7 @@ group = "Guide"
 title = "Threads and channels"
 url = "threads"
 about = "par let, spawn and channels: the rules, why they are sound, and threads in WebAssembly."
-when = "a program does several things at the same time"
+when = "several things at the same time"
 from = ["docs/THREADS.md", "docs/THREADS.md#Channels: std/chan.vow"]
 
 [[page]]
@@ -183,7 +212,7 @@ group = "Reference"
 title = "Words and grammar"
 url = "grammar"
 about = "Comments, names, literals, declarations, expressions, operators, patterns, and what the short forms stand for."
-when = "the parser says E01xx, or you do not know how something is written"
+when = "the parser says E01xx, or how something is written"
 from = ["docs/LANGUAGE.md#Lexical structure", "docs/LANGUAGE.md#Grammar"]
 
 [[page]]
@@ -198,7 +227,7 @@ group = "Reference"
 title = "Types"
 url = "types"
 about = "Data types, equality, functions as arguments, stored functions, derive, and how match, fields, recursion and loops are checked."
-when = "you declare generic or recursive types, pass or store functions, or use derive"
+when = "generic or recursive types, functions as values, derive"
 from = ["docs/LANGUAGE.md#Types", "docs/LANGUAGE.md#Terms and typing"]
 
 [[page]]
@@ -221,7 +250,7 @@ group = "Reference"
 title = "Proofs"
 url = "proofs"
 about = "What the solver behind auto can prove, which facts it is given, and the laws of the library."
-when = "auto cannot prove something that you think is true"
+when = "auto cannot prove something true"
 from = ["docs/LANGUAGE.md#Proofs"]
 
 [[page]]
@@ -250,7 +279,7 @@ group = "Reference"
 title = "Every builtin"
 url = "builtins"
 about = "The declarations that every program has without an import, one on a line."
-when = "you need the exact signature of something in Str, Array, Bytes, i64, f64, io or std"
+when = "exact signatures in Str, Array, Bytes, i64, f64, io, std"
 from = ["docs/LANGUAGE.md#Reference: every operator, builtin and form"]
 
 [[page]]
@@ -258,7 +287,6 @@ group = "Reference"
 title = "Error codes"
 url = "errors"
 about = "Every code of the compiler, and what to do about it."
-when = "the message of an error does not say enough"
 from = ["docs/ERRORS.md", "docs/LANGUAGE.md#Diagnostics"]
 
 # ---- Library
@@ -299,6 +327,13 @@ title = "Searching, regular expressions"
 url = "searching"
 about = "std/search.vow for words, 32 places at once, and std/regex.vow, in time that is linear in the text."
 from = ["docs/LIBRARY.md#std/search.vow", "docs/LIBRARY.md#std/regex.vow"]
+
+[[page]]
+group = "Library"
+title = "Databases"
+url = "databases"
+about = "SQLite, PostgreSQL, Redis, a store of keys and values, and queries that are checked when the program is compiled."
+from = ["docs/DATABASES.md"]
 
 [[page]]
 group = "Library"
@@ -386,6 +421,13 @@ from = ["docs/LANGUAGE.md#Tools"]
 
 [[page]]
 group = "Tools"
+title = "Work on a package"
+url = "tools"
+about = "vow new, and checks and tests that run again after each change."
+from = ["docs/TOOLS.md"]
+
+[[page]]
+group = "Tools"
 title = "Editors"
 url = "editors"
 about = "The language server in VS Code, Neovim, Helix, Zed and others."
@@ -431,10 +473,10 @@ from = ["bench/RESULTS.md", "bench/README.md#What is measured", "bench/README.md
 
 [[page]]
 group = "Internals"
-title = "A grep and a jq in Vow"
-url = "vgrep-vjq"
-about = "Two programs of the repository, what they can do, and their time and memory next to ripgrep, grep and jq."
-from = ["examples/tools/README.md", "bench/tools/README.md"]
+title = "Tools written in Vow"
+url = "tools-in-vow"
+about = "Command line tools of the repository, what they can do, and their speed next to ripgrep, jq and the others."
+from = ["apps/README.md", "apps/vfd/README.md", "apps/vgrep/README.md", "apps/vjq/README.md", "apps/vsort/README.md", "apps/vwc/README.md"]
 
 [[page]]
 group = "Internals"

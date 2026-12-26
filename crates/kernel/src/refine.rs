@@ -51,7 +51,7 @@ impl Checker<'_> {
     /// The value inside `se`, a value of the refinement `sty` of `base`. An owned one is taken out,
     /// unless its place is wanted.
     fn unwrapped(&mut self, ctx: &mut Ctx, (se, sty): (TermRef, V), base: &V, span: Span, mode: Mode, pos: Pos) -> R<TermRef> {
-        let takes = mode == Mode::Runtime && pos != Pos::Place && self.is_linear(ctx, base) && !self.borrows(ctx, &se);
+        let takes = mode == Mode::Runtime && !pos.wants_place() && self.is_linear(ctx, base) && !self.borrows(ctx, &se);
         if !takes {
             return self.field_of(ctx, (&se.clone(), se, sty), &REFINED_VALUE.into(), span, mode, pos).map(|r| r.0);
         }
@@ -60,7 +60,7 @@ impl Checker<'_> {
         let binders = vec![REFINED_VALUE.into(), "_".into()];
         let arm = Arm { ctor: REFINED.into(), binders, mults: Vec::new(), body, span };
         let motive = Some(Motive { name: FIELD_MOTIVE.into(), body: ty });
-        self.match_on(ctx, (&se.clone(), se, sty), &None, &motive, &[arm], false, span, None, mode, Pos::Other).map(|r| r.0)
+        self.match_on(ctx, (&se.clone(), se, sty), &None, &motive, &[arm], false, span, None, mode, Pos::Other, false).map(|r| r.0)
     }
 
     /// `se`, a value of the type `sty`, without the refinements around it until `done` is true of its
@@ -118,9 +118,10 @@ impl Checker<'_> {
         if i == 0 && j > 0 {
             self.find(t.span(), Slot::Refines, |me| {
                 let types = to[..j].iter().filter_map(|ty| me.data_type(ty));
-                types.map(|(name, _, args)| me.starts(ctx, &format!("{name}.{REFINED}"), args)).collect()
+                let all: Vec<_> = types.map(|(name, _, args)| me.starts(ctx, &format!("{name}.{REFINED}"), args)).collect();
+                (all.iter().map(|a| a.0.as_str()).collect(), all.iter().any(|a| a.1))
             });
-            self.find(t.span(), Slot::Refined, |_| ", auto)".repeat(j));
+            self.find(t.span(), Slot::Refined, |_| (", auto)".repeat(j), false));
         }
         Some(self.convert(ctx, t, e, (&from[..=i], &to[..=j]), mode, pos))
     }

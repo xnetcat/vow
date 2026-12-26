@@ -9,6 +9,7 @@ use std::io::{BufRead, Write};
 use std::ops::Range;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -16,12 +17,15 @@ use vow_core::shown::conditions;
 use vow_kernel::sha256;
 
 use crate::complete;
+use crate::edits::Edits;
 use crate::engine::{identity, Engine, Step};
 use crate::host::{Host, NotFormatted};
 use crate::json::{Json, Value};
+use crate::lens::{self, Runs};
+use crate::lint::{self, Finding};
 use crate::names::SiteKind;
 use crate::paint::{self, KINDS};
-use crate::rename::{FileEdits, Refused};
+use crate::rename::{self, FileEdits};
 use crate::rpc::{self, Incoming};
 use crate::session::{Hover, Place, Session, Stop, Stopped, Symbol};
 use crate::text::{Encoding, Lines, Place as Position};
@@ -46,6 +50,9 @@ const NOT_INITIALIZED: i64 = -32002;
 const REQUEST_FAILED: i64 = -32803;
 const MODIFIED: i64 = -32801;
 const CANCELLED: i64 = -32800;
+
+/// The kind of the action that applies every fix of `vow lint`.
+const FIX_ALL: &str = "source.fixAll.vow";
 
 /// What the two threads share.
 #[derive(Default)]
@@ -160,6 +167,12 @@ struct Client {
     versioned_edits: bool,
     label_offsets: bool,
     watches_files: bool,
+    // What it asks for with its `initializationOptions`.
+    /// Whether it has the commands `vow.run`, `vow.test` and `vow.bench` for the lenses.
+    commands: bool,
+    /// Whether the arguments that a call leaves out are shown, and not only types.
+    arguments: bool,
+    lint: bool,
 }
 
 struct Open {
@@ -178,11 +191,11 @@ impl From<Stopped> for Failure {
     }
 }
 
-impl From<Refused> for Failure {
-    fn from(r: Refused) -> Failure {
+impl From<rename::Refused> for Failure {
+    fn from(r: rename::Refused) -> Failure {
         match r {
-            Refused::Stopped => Stopped.into(),
-            Refused::Because(why) => Failure(REQUEST_FAILED, why),
+            rename::Refused::Stopped => Stopped.into(),
+            rename::Refused::Because(why) => Failure(REQUEST_FAILED, why),
         }
     }
 }
@@ -205,6 +218,10 @@ struct Server<'a, W: Write> {
     open: BTreeMap<String, Open>,
     /// What each root says about each file.
     said: HashMap<PathBuf, BTreeMap<PathBuf, Vec<Said>>>,
+    /// The files to lint when there is nothing else to do: those that were opened or saved.
+    to_lint: Vec<PathBuf>,
+    /// What was found in them, and in which text.
+    linted: HashMap<PathBuf, (Rc<str>, Vec<Finding>)>,
     /// The files about which the client was told something.
     told: HashSet<PathBuf>,
     panic_on: Option<String>,
@@ -235,6 +252,8 @@ pub fn run(host: Box<dyn Host>, input: impl BufRead + Send + 'static, output: im
         shut_down: false,
         open: BTreeMap::new(),
         said: HashMap::new(),
+        to_lint: Vec::new(),
+        linted: HashMap::new(),
         told: HashSet::new(),
         next_id: 0,
         panic_on,
@@ -269,6 +288,7 @@ pub fn path_of(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     // `file://host/path`: the host is this machine.
     let bytes = &rest.as_bytes()[rest.find('/')?..];
+    let host = &rest[..rest.len() - bytes.len()];
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -287,14 +307,46 @@ pub fn path_of(uri: &str) -> Option<PathBuf> {
     #[cfg(unix)]
     let path = PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(out));
     #[cfg(not(unix))]
-    let path = PathBuf::from(String::from_utf8(out).ok()?);
+    let path =
+        PathBuf::from(if cfg!(windows) { windows_path(host, &String::from_utf8(out).ok()?) } else { String::from_utf8(out).ok()? });
+    #[cfg(unix)]
+    let _ = host;
     (!path.as_os_str().as_encoded_bytes().contains(&0)).then_some(path)
+}
+
+/// The path on Windows that `/c:/a` of `host` stands for: `C:\a`, or `\\host\a` on another machine. The letter of a disk is
+/// written large, as the system does: editors send it either way, and it is the same file.
+#[cfg(any(windows, test, not(unix)))]
+fn windows_path(host: &str, path: &str) -> String {
+    let own = host.is_empty() || host.eq_ignore_ascii_case("localhost");
+    match path.as_bytes() {
+        [b'/', disk, b':', ..] if own && disk.is_ascii_alphabetic() => {
+            format!("{}{}", disk.to_ascii_uppercase() as char, path[2..].replace('/', "\\"))
+        }
+        _ if own => path.replace('/', "\\"),
+        _ => format!(r"\\{host}{}", path.replace('/', "\\")),
+    }
+}
+
+/// What follows `file://` for a path on Windows, before anything is escaped.
+fn of_windows_path(path: &str) -> String {
+    let slashes = |p: &str| p.replace('\\', "/");
+    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+        return slashes(share);
+    }
+    let plain = path.strip_prefix(r"\\?\").unwrap_or(path);
+    match plain.strip_prefix(r"\\") {
+        Some(share) => slashes(share),
+        None => format!("/{}", slashes(plain)),
+    }
 }
 
 /// The URI of a path.
 pub fn uri_of(path: &Path) -> String {
     let mut out = String::from("file://");
-    for b in path.as_os_str().as_encoded_bytes() {
+    let on_windows = if cfg!(windows) { path.to_str().map(of_windows_path) } else { None };
+    let bytes = on_windows.as_ref().map_or(path.as_os_str().as_encoded_bytes(), |p| p.as_bytes());
+    for b in bytes {
         if b.is_ascii_alphanumeric() || b"/-._~".contains(b) {
             out.push(*b as char);
         } else {
@@ -319,6 +371,10 @@ impl<W: Write> Server<'_, W> {
             }
             match self.session.engine.step() {
                 Step::Idle => {
+                    if let Some(path) = self.to_lint.pop() {
+                        self.lint(path);
+                        continue;
+                    }
                     // Wait for the next message.
                     if let Some(m) = self.shared.next(true) {
                         if let Some(status) = self.message(m) {
@@ -460,6 +516,9 @@ impl<W: Write> Server<'_, W> {
             versioned_edits: has(&["workspace", "workspaceEdit", "documentChanges"]),
             label_offsets: has(&["textDocument", "signatureHelp", "signatureInformation", "parameterInformation", "labelOffsetSupport"]),
             watches_files: has(&["workspace", "didChangeWatchedFiles", "dynamicRegistration"]),
+            commands: params.at(&["initializationOptions", "commands"]).as_bool() == Some(true),
+            arguments: params.at(&["initializationOptions", "hints"]).as_str() == Some("all"),
+            lint: params.at(&["initializationOptions", "lint"]).as_bool() != Some(false),
         };
         let folders = params.get("workspaceFolders").items().iter().filter_map(|f| f.get("uri").as_str());
         let mut folders: Vec<PathBuf> = folders.filter_map(path_of).collect();
@@ -469,7 +528,10 @@ impl<W: Write> Server<'_, W> {
         }
         self.session.folders = folders.iter().map(|f| identity(f)).collect();
         let cache = self.session.engine.host().cache_dir(self.session.folders.first().map(PathBuf::as_path));
-        self.session.engine.set_cache(cache.as_deref());
+        if let Err(why) = self.session.engine.set_cache(cache.as_deref()) {
+            let text = Json::Str(format!("vow: {why}"));
+            self.notify("window/logMessage", obj(vec![("type", Json::Num(2)), ("message", text)]));
+        }
 
         let yes = || Json::Bool(true);
         let list = |items: &[&str]| Json::Arr(items.iter().map(|i| Json::str(*i)).collect());
@@ -480,7 +542,7 @@ impl<W: Write> Server<'_, W> {
         ]);
         let folders = obj(vec![("supported", yes()), ("changeNotifications", yes())]);
         let sync = vec![("openClose", yes()), ("change", Json::Num(2)), ("save", obj(vec![("includeText", Json::Bool(false))]))];
-        let capabilities = vec![
+        let mut capabilities = vec![
             ("positionEncoding", Json::str(encoding.name())),
             ("textDocumentSync", obj(sync)),
             ("hoverProvider", yes()),
@@ -493,9 +555,13 @@ impl<W: Write> Server<'_, W> {
             ("renameProvider", if rename { obj(vec![("prepareProvider", yes())]) } else { yes() }),
             ("documentFormattingProvider", yes()),
             ("semanticTokensProvider", obj(vec![("legend", legend), ("full", yes()), ("range", yes())])),
-            ("codeActionProvider", obj(vec![("codeActionKinds", list(&["quickfix"]))])),
+            ("codeActionProvider", obj(vec![("codeActionKinds", list(&["quickfix", FIX_ALL]))])),
+            ("inlayHintProvider", yes()),
             ("workspace", obj(vec![("workspaceFolders", folders)])),
         ];
+        if self.client.commands {
+            capabilities.push(("codeLensProvider", obj(Vec::new())));
+        }
         let info = obj(vec![("name", Json::str("vow lsp")), ("version", Json::str(env!("CARGO_PKG_VERSION")))]);
         obj(vec![("capabilities", obj(capabilities)), ("serverInfo", info)])
     }
@@ -526,6 +592,7 @@ impl<W: Write> Server<'_, W> {
             "textDocument/didOpen" => {
                 let (Some(path), Some(text)) = (path_of(uri), params.at(&["textDocument", "text"]).as_str()) else { return };
                 let canon = identity(&path);
+                self.lint_later(&canon);
                 self.open.insert(uri.to_string(), Open { canon, version, text: text.to_string() });
                 self.text_changed(uri);
             }
@@ -548,8 +615,9 @@ impl<W: Write> Server<'_, W> {
                 self.text_changed(uri);
             }
             "textDocument/didSave" => {
-                if let Some(open) = self.open.get(uri) {
-                    self.session.engine.saved(&open.canon);
+                if let Some(canon) = self.open.get(uri).map(|o| o.canon.clone()) {
+                    self.session.engine.saved(&canon);
+                    self.lint_later(&canon);
                 }
             }
             "textDocument/didClose" => {
@@ -559,6 +627,8 @@ impl<W: Write> Server<'_, W> {
                     return self.text_changed(&other);
                 }
                 self.session.engine.close(&closed.canon);
+                self.linted.remove(&closed.canon);
+                self.to_lint.retain(|p| *p != closed.canon);
                 let files: Vec<PathBuf> = self.said.remove(&closed.canon).unwrap_or_default().into_keys().chain([closed.canon]).collect();
                 for f in files {
                     self.tell(&f);
@@ -632,9 +702,83 @@ impl<W: Write> Server<'_, W> {
         }
     }
 
+    // ---- lint ----
+
+    fn lint_later(&mut self, path: &Path) {
+        if self.client.lint {
+            self.to_lint.retain(|p| p != path);
+            self.to_lint.push(path.to_path_buf());
+        }
+    }
+
+    /// Lints an open file until a message comes, and then again later. What was found out before is remembered.
+    fn lint(&mut self, path: PathBuf) {
+        let shared = self.shared;
+        let stop = || {
+            let waiting = shared.lock();
+            waiting.ended || !waiting.messages.is_empty()
+        };
+        match self.findings(&path, &stop) {
+            Ok(_) => self.tell(&path),
+            Err(lint::Refused::Stopped) => self.to_lint.push(path),
+            Err(lint::Refused::Errors(_)) => {}
+        }
+    }
+
+    /// What `vow lint` finds in the open file `path` as it is now.
+    fn findings(&mut self, path: &Path, stop: Stop) -> Result<&[Finding], lint::Refused> {
+        let library = self.session.engine.host().library_dir().is_some_and(|d| path.starts_with(d));
+        let Some(text) = self.session.engine.text(path).filter(|_| !library).cloned() else { return Ok(&[]) };
+        if self.linted.get(path).is_none_or(|(of, _)| *of != text) {
+            let rules = lint::RULES.iter().filter(|r| !r.asked).map(|r| r.name).collect();
+            let files = [path.to_path_buf()];
+            let found = catch_unwind(AssertUnwindSafe(|| self.session.lint(&files, &rules, &HashSet::new(), stop, None)));
+            let found = found.unwrap_or_else(|_| {
+                // Its trials change the text.
+                self.session.engine.set_text(path, &path.to_string_lossy(), text.clone());
+                Ok(Vec::new())
+            });
+            // The client has the diagnostics of this text already.
+            for other in self.session.engine.take_finished() {
+                if other != path {
+                    self.publish(&other);
+                }
+            }
+            self.linted.insert(path.to_path_buf(), (text, found?.into_iter().next().unwrap_or_default()));
+        }
+        Ok(self.linted.get(path).map_or(&[], |l| &l.1))
+    }
+
+    /// The findings in `file` as diagnostics, if they are about its present text.
+    fn told_by_lint(&mut self, file: &Path) -> Vec<Json> {
+        let Some(text) = self.session.engine.text(file).cloned() else { return Vec::new() };
+        let lines = self.session.lines(&text);
+        let encoding = self.encoding();
+        let Some((_, found)) = self.linted.get(file).filter(|(of, _)| *of == text) else { return Vec::new() };
+        let one = |f: &Finding| {
+            let whole = f.help.iter().fold(f.message.clone(), |m, h| format!("{m}\n{h}"));
+            let notes = f.help.iter().map(|h| Json::str(h.as_str())).collect();
+            let mut said = vec![
+                ("range", range_json(&lines, &text, &f.at, encoding)),
+                ("severity", Json::Num(2)),
+                ("code", Json::str(f.rule)),
+                ("source", Json::str("vow lint")),
+                ("message", Json::Str(whole)),
+                ("data", obj(vec![("message", Json::str(f.message.as_str())), ("notes", Json::Arr(notes))])),
+            ];
+            if f.rule.starts_with("unused") {
+                // Editors show it paler.
+                said.push(("tags", Json::Arr(vec![Json::Num(1)])));
+            }
+            obj(said)
+        };
+        found.iter().map(one).collect()
+    }
+
     /// Sends what all roots say about `file`. The words of a root that is being checked again
     /// can be about an old text, and count only for itself.
     fn tell(&mut self, file: &Path) {
+        let found = self.told_by_lint(file);
         let mut all: Vec<&Said> = Vec::new();
         let roots = self.said.iter().filter(|(root, _)| *root == file || !self.session.engine.is_pending(root));
         let mut roots: Vec<_> = roots.filter_map(|(root, said)| Some((root != file, root, said.get(file)?))).collect();
@@ -650,7 +794,7 @@ impl<W: Write> Server<'_, W> {
         if all.is_empty() && !is_open && !self.told.contains(file) {
             return;
         }
-        let list: Vec<Json> = all.into_iter().map(|s| s.1.clone()).collect();
+        let list: Vec<Json> = all.into_iter().map(|s| s.1.clone()).chain(found).collect();
         if list.is_empty() {
             self.told.remove(file);
         } else {
@@ -685,6 +829,8 @@ impl<W: Write> Server<'_, W> {
             "textDocument/semanticTokens/full",
             "textDocument/semanticTokens/range",
             "textDocument/codeAction",
+            "textDocument/inlayHint",
+            "textDocument/codeLens",
         ];
         if !known.contains(&method) {
             return Err(Failure(METHOD_NOT_FOUND, format!("`{method}` is not supported")));
@@ -822,27 +968,73 @@ impl<W: Write> Server<'_, W> {
                 let words = words.into_iter().filter(|w| w.0.start < within.end && within.start < w.0.end);
                 Ok(obj(vec![("data", Json::Arr(painted(words, &lines, &text, encoding)))]))
             }
+            "textDocument/codeLens" => {
+                let all = lens::lenses(&names).into_iter().map(|l| {
+                    let (title, command) = match l.runs {
+                        Runs::Main => ("Run", "vow.run"),
+                        Runs::Test => ("Run test", "vow.test"),
+                        Runs::Bench => ("Run benchmark", "vow.bench"),
+                    };
+                    let mut what = vec![("file", Json::str(path.to_string_lossy()))];
+                    if l.runs != Runs::Main {
+                        what.push(("name", Json::Str(l.name)));
+                    }
+                    let arguments = Json::Arr(vec![obj(what)]);
+                    let command = obj(vec![("title", Json::str(title)), ("command", Json::str(command)), ("arguments", arguments)]);
+                    obj(vec![("range", range(&l.at)), ("command", command)])
+                });
+                Ok(Json::Arr(all.collect()))
+            }
             _ => {
                 let end = |end: &str| offset(&lines, &text, params.at(&["range", end]), encoding);
                 let (Some(a), Some(b)) = (end("start"), end("end")) else {
                     return Err(Failure(INVALID_PARAMS, "expected a `range`".into()));
                 };
-                let only = params.at(&["context", "only"]).items();
-                if !only.is_empty() && only.iter().all(|k| !matches!(k.as_str(), Some("quickfix" | ""))) {
-                    return Ok(Json::Arr(Vec::new()));
+                let within = a.min(b)..b.max(a);
+                if method == "textDocument/inlayHint" {
+                    let all = self.session.hints(&path, within, self.client.arguments, stop)?.into_iter().map(|h| {
+                        let mut hint = vec![
+                            ("position", position_json(&lines, &text, h.at, encoding)),
+                            ("label", Json::Str(h.text)),
+                            ("kind", Json::Num(if h.argument { 2 } else { 1 })),
+                        ];
+                        hint.extend(h.whole.map(|w| ("tooltip", Json::Str(w))));
+                        obj(hint)
+                    });
+                    return Ok(Json::Arr(all.collect()));
                 }
-                let actions = self.session.actions(&path, a.min(b)..b.max(a), stop)?;
-                let all = actions.into_iter().map(|a| {
-                    let file = FileEdits { canon: path.clone(), names: names.clone(), edits: a.edits };
-                    let edit = self.workspace_edit(&[file]);
-                    obj(vec![
-                        ("title", Json::Str(a.title)),
-                        ("kind", Json::str("quickfix")),
-                        ("isPreferred", Json::Bool(true)),
-                        ("edit", edit),
-                    ])
-                });
-                Ok(Json::Arr(all.collect()))
+                let only = params.at(&["context", "only"]).items();
+                // `source` asks for `source.fixAll`, too.
+                let wants = |kind: &str| {
+                    let within = |k: &str| k.is_empty() || kind == k || kind.strip_prefix(k).is_some_and(|rest| rest.starts_with('.'));
+                    only.iter().filter_map(Value::as_str).any(within)
+                };
+                let action = |title: String, kind: &'static str, edits: Edits, me: &Self| {
+                    let file = FileEdits { canon: path.clone(), names: names.clone(), edits };
+                    let edit = me.workspace_edit(&[file]);
+                    obj(vec![("title", Json::Str(title)), ("kind", Json::str(kind)), ("isPreferred", Json::Bool(true)), ("edit", edit)])
+                };
+                let mut all = Vec::new();
+                if only.is_empty() || wants("quickfix") {
+                    let actions = self.session.actions(&path, within.clone(), stop)?;
+                    all.extend(actions.into_iter().map(|a| action(a.title, "quickfix", a.edits, self)));
+                    let found = self.linted.get(&path).filter(|(of, _)| *of == text).map_or(&[][..], |l| &l.1);
+                    let here = found.iter().filter(|f| f.at.start <= within.end && within.start <= f.at.end);
+                    let fixes = here.filter_map(|f| f.fix.as_ref());
+                    all.extend(fixes.map(|f| action(f.title.clone(), "quickfix", f.edits.clone(), self)));
+                }
+                // Whoever saves with fixes asks for this. It can take some seconds, so nobody else gets it.
+                if wants(FIX_ALL) {
+                    let edits: Edits = match self.findings(&path, stop) {
+                        Ok(found) => found.iter().filter_map(|f| f.fix.as_ref()).flat_map(|f| f.edits.iter().cloned()).collect(),
+                        Err(lint::Refused::Stopped) => return Err(Stopped.into()),
+                        Err(lint::Refused::Errors(_)) => Vec::new(),
+                    };
+                    if !edits.is_empty() {
+                        all.push(action("Fix what `vow lint` finds".into(), FIX_ALL, edits, self));
+                    }
+                }
+                Ok(Json::Arr(all))
             }
         }
     }
@@ -855,7 +1047,7 @@ impl<W: Write> Server<'_, W> {
         }
         let host = self.session.engine.host();
         let library = host.prelude().iter().map(|(path, text)| (*path, *text));
-        let library = library.chain(host.modules().iter().map(|(name, text)| (*name, *text)));
+        let library = library.chain(host.modules().iter().chain(host.hidden_modules()).map(|(name, text)| (*name, *text)));
         // These paths are none of the disk.
         let name = canon.strip_prefix(LIBRARY).ok();
         let Some(name) = name else { return Some((uri_of(canon), None)) };
@@ -915,11 +1107,13 @@ fn offset(lines: &Lines, text: &str, v: &Value, encoding: Encoding) -> Option<us
 }
 
 fn range_json(lines: &Lines, text: &str, r: &Range<usize>, encoding: Encoding) -> Json {
-    let end = |at: usize| {
-        let p = lines.place(text, at, encoding);
-        obj(vec![("line", num(p.line)), ("character", num(p.unit))])
-    };
+    let end = |at: usize| position_json(lines, text, at, encoding);
     obj(vec![("start", end(r.start)), ("end", end(r.end))])
+}
+
+fn position_json(lines: &Lines, text: &str, at: usize, encoding: Encoding) -> Json {
+    let p = lines.place(text, at, encoding);
+    obj(vec![("line", num(p.line)), ("character", num(p.unit))])
 }
 
 fn edit_json(range: Json, new: String) -> Json {
@@ -1016,12 +1210,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn paths_of_windows() {
+        for (host, path, there) in
+            [("", "/c:/a b/c.vow", r"C:\a b\c.vow"), ("localhost", "/C:/", r"C:\"), ("server", "/share/a.vow", r"\\server\share\a.vow")]
+        {
+            assert_eq!(windows_path(host, path), there);
+        }
+        for (path, there) in [
+            (r"C:\a b\c.vow", "/C:/a b/c.vow"),
+            (r"\\?\C:\nul.vow", "/C:/nul.vow"),
+            (r"\\server\share\a", "server/share/a"),
+            (r"\\?\UNC\server\share\a", "server/share/a"),
+        ] {
+            assert_eq!(of_windows_path(path), there);
+        }
+    }
+
+    #[test]
     fn uris_and_paths() {
-        for path in ["/a/b.vow", "/a b/ü%41&#?.vow", "/"] {
+        #[cfg(windows)]
+        let (paths, plus, local) = ([r"C:\a\b.vow", r"C:\a b\ü%41&#.vow", r"C:\"], r"C:\a+b\%zz%4", r"C:\a");
+        #[cfg(not(windows))]
+        let (paths, plus, local) = (["/a/b.vow", "/a b/ü%41&#?.vow", "/"], "/a+b/%zz%4", "/a");
+        let drive = if cfg!(windows) { "/c:" } else { "" };
+        for path in paths {
             assert_eq!(path_of(&uri_of(Path::new(path))).as_deref(), Some(Path::new(path)));
         }
-        assert_eq!(path_of("file:///a%2Bb/%zz%4"), Some("/a+b/%zz%4".into()));
-        assert_eq!(path_of("file://localhost/a"), Some("/a".into()));
+        assert_eq!(path_of(&format!("file://{drive}/a%2Bb/%zz%4")), Some(plus.into()));
+        assert_eq!(path_of(&format!("file://localhost{drive}/a")), Some(local.into()));
         for bad in ["untitled:a", "file://", "/a", "file:///a%00b"] {
             assert_eq!(path_of(bad), None, "{bad}");
         }

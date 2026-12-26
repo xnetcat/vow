@@ -53,7 +53,7 @@ Such a number never becomes the length of a buffer: in `size: c.inout(c.size), b
 
 ```text
 $ vow check count.vow
-ok: 161 declarations, 159 reused from cache, 2 re-checked by the second checker; axioms used: none
+ok: 204 declarations, 202 reused from cache, 2 re-checked by the second checker; axioms used: none
 assumed of C by package count: 1 function
   count.crc is "z" uint64_t crc32(uint64_t, const void * /* lent */, uint32_t)
 ```
@@ -277,6 +277,8 @@ A `const` in the `where` has its value there. The tables and texts of a library 
   called in place of the other.
 - A program without an `export` is `E4050`.
 - A parameter whose name is a word or a macro in C or C++ has another one in the header (`linux_` for `linux`), and the comment says so.
+- No function gives C a part of what it was lent: an `export` with the result `-> ref T` is `E2550`, because C would not know how long it may use
+  it. Give a copy (`Str.clone`). The same holds for a proc that C calls (`E2050`) and for the result of an `extern "C" proc` (`E2550`).
 - A function with `T` takes the value: the pointer is not valid any more. One with `ref T` leaves it.
 
 ### What the caller has to make sure of
@@ -300,6 +302,7 @@ Rust, Python and Swift need the same care, so wrap the functions in a type of th
 - A `fork` while another thread is in the library leaves the lock closed in the new process, where a call then waits forever: call `exec` there, or fork before
   there are threads.
 - The library uses the stack of the thread that calls it. A recursion that is too deep hits the guard page of that stack, and the process ends.
+  `vow check --stack series.vow` says how many bytes each function needs at most, so a host can give its threads enough. A function that calls C has no such number.
 - When memory runs out or a sum does not fit into an `i64` (status 134), or a condition is false, the whole process ends. So it does when a library that was built with `--cpu avx2` is called on a processor
   without AVX2 (status 134). It ends at once, because other threads may wait for the library: handlers of `atexit` and destructors do not run, and what
   the host holds back in its `stdio` is lost. What the library printed is written.

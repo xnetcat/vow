@@ -12,10 +12,12 @@
 //! `sockaddr_in6`. It has no links, no permissions and no devices, and an operation that
 //! would wait for ever yields `EAGAIN`, as if a time limit had passed.
 
+use crate::crypt;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use vow_ir::SysOp;
 
+const EPERM: i64 = 1;
 const ENOENT: i64 = 2;
 const EINTR: i64 = 4;
 const EIO: i64 = 5;
@@ -27,18 +29,24 @@ const ENOTDIR: i64 = 20;
 const EISDIR: i64 = 21;
 const EINVAL: i64 = 22;
 const EMFILE: i64 = 24;
+const EFBIG: i64 = 27;
 const ESPIPE: i64 = 29;
 const EPIPE: i64 = 32;
 const ENAMETOOLONG: i64 = 36;
 const ENOTEMPTY: i64 = 39;
+const EOVERFLOW: i64 = 75;
 const ENOTSOCK: i64 = 88;
 const EMSGSIZE: i64 = 90;
+const ERANGE: i64 = 34;
 const EADDRINUSE: i64 = 98;
 const ENOTCONN: i64 = 107;
 const ECONNREFUSED: i64 = 111;
 const EAFNOSUPPORT: i64 = 97;
 
 const NS: i64 = 1_000_000_000;
+
+/// How large a file can be.
+const FILE_LIMIT: usize = 1 << 30;
 
 /// What the other side of a connection does, in order. After the last event it has
 /// finished sending: a read yields 0.
@@ -107,9 +115,28 @@ enum Kind {
         v6: bool,
         bound: Option<SocketAddr>,
         arrived: VecDeque<(SocketAddr, Vec<u8>)>,
+        /// It is connected to itself: what it sends arrives.
+        own: bool,
     },
     /// An end of the pipe with this number; `true`: the one to write to.
     Pipe(usize, bool),
+}
+
+/// A lock on the bytes `from..to` of a file, which `open` has.
+#[derive(Clone, Copy, Debug)]
+struct Lock {
+    file: usize,
+    open: usize,
+    /// The first byte and the last one, as the byte after the last one need not be a number.
+    from: i64,
+    to: i64,
+    write: bool,
+}
+
+impl Lock {
+    fn meets(&self, file: usize, from: i64, to: i64) -> bool {
+        self.file == file && self.from <= to && from <= self.to
+    }
 }
 
 /// Where a path leads, whether or not something is there.
@@ -149,6 +176,8 @@ type Datagrams = Box<dyn FnMut(SocketAddr, &[u8]) -> Vec<(SocketAddr, Vec<u8>)> 
 pub struct World {
     nodes: BTreeMap<Vec<u8>, Node>,
     files: Vec<Vec<u8>>,
+    /// The permissions of files that do not have those of a new one.
+    modes: BTreeMap<usize, u32>,
     stdin: Vec<u8>,
     stdin_at: usize,
     stderr: Vec<u8>,
@@ -173,6 +202,7 @@ pub struct World {
     operations: u64,
     failures: BTreeMap<u64, i64>,
     transfer: usize,
+    locks: Vec<Lock>,
 }
 
 impl Default for World {
@@ -188,6 +218,7 @@ impl World {
         let mut world = World {
             nodes: BTreeMap::from([(b"/".to_vec(), Node::Dir)]),
             files: Vec::new(),
+            modes: BTreeMap::new(),
             stdin: Vec::new(),
             stdin_at: 0,
             stderr: Vec::new(),
@@ -208,6 +239,7 @@ impl World {
             operations: 0,
             failures: BTreeMap::new(),
             transfer: usize::MAX,
+            locks: Vec::new(),
         };
         world.set_args(&["program"]);
         world.set_env(&[]);
@@ -328,6 +360,9 @@ impl World {
 
     /// Performs an operation whose ranges were checked against `memory`.
     pub(crate) fn perform(&mut self, op: SysOp, args: &[i64], memory: &mut [u8], output: &mut Vec<u8>) -> i64 {
+        if crypt::is(op) {
+            return instructions(op, args, memory);
+        }
         let n = self.operations;
         self.operations += 1;
         let waits = matches!(
@@ -407,10 +442,69 @@ impl World {
                 let open = *self.handles.get(&a[0]).ok_or(EBADF)?;
                 self.handle(open)
             }
+            SysOp::Truncate => {
+                // Linux looks at the size before the handle.
+                let size = usize::try_from(a[1]).map_err(|_| EINVAL)?;
+                let Kind::File { file, write: true, .. } = *self.kind(a[0])? else { return Err(EINVAL) };
+                if size > FILE_LIMIT {
+                    return Err(EFBIG);
+                }
+                self.files[file].resize(size, 0);
+                Ok(0)
+            }
+            SysOp::Lock => {
+                let open = *self.handles.get(&a[0]).ok_or(EBADF)?;
+                let word = |i: usize| i64::from_le_bytes(memory[at(2) + i..][..8].try_into().unwrap());
+                self.lock(open, word(0) as u16, (word(0) >> 16) as u16, word(8), word(16), word(24))
+            }
+            SysOp::FindLock => {
+                let open = *self.handles.get(&a[0]).ok_or(EBADF)?;
+                let b = &mut memory[at(2)..][..vow_ir::LOCK_BYTES as usize];
+                let word = |i: usize| i64::from_le_bytes(b[i..][..8].try_into().unwrap());
+                let kind = word(0) as u16;
+                let (file, from, to) = self.lock_range(open, (word(0) >> 16) as u16, word(8), word(16))?;
+                if kind > 1 || word(24) as i32 != 0 {
+                    return Err(EINVAL);
+                }
+                let found = self.locks.iter().find(|l| l.open != open && l.meets(file, from, to) && (kind == 1 || l.write));
+                match found {
+                    None => b[..2].copy_from_slice(&2u16.to_le_bytes()),
+                    Some(l) => {
+                        let len = if l.to == i64::MAX { 0 } else { l.to - l.from + 1 };
+                        b[..4].copy_from_slice(&u32::from(l.write).to_le_bytes());
+                        b[8..16].copy_from_slice(&l.from.to_le_bytes());
+                        b[16..24].copy_from_slice(&len.to_le_bytes());
+                        b[24..28].copy_from_slice(&(-1i32).to_le_bytes());
+                    }
+                }
+                Ok(0)
+            }
             SysOp::Fsync => match self.kind(a[0])? {
                 Kind::File { .. } | Kind::Dir { .. } => Ok(0),
                 _ => Err(EINVAL),
             },
+            SysOp::Fchmod => match self.kind(a[0])? {
+                &mut Kind::File { file, .. } => {
+                    self.modes.insert(file, a[1] as u32 & 0o7777);
+                    Ok(0)
+                }
+                // This world does not keep the permissions of a directory.
+                Kind::Dir { .. } => Err(EPERM),
+                _ => Ok(0),
+            },
+            SysOp::Fchown => {
+                // Everything here belongs to 0, who is not allowed to give it away.
+                if a[1..3].iter().any(|n| !matches!(*n as i32, 0 | -1)) {
+                    return Err(EPERM);
+                }
+                if let &mut Kind::File { file, .. } = self.kind(a[0])? {
+                    // As on Linux, a program loses the right to run as its owner or, if it has one, its group.
+                    let mode = self.mode(file);
+                    let group = if mode & 0o10 != 0 { 0o2000 } else { 0 };
+                    self.modes.insert(file, mode & !(0o4000 | group));
+                }
+                Ok(0)
+            }
             SysOp::Rename => self.rename(&text(memory, a[0]), &text(memory, a[1])),
             SysOp::Mkdir => {
                 let place = self.place(&text(memory, a[0]))?;
@@ -513,13 +607,18 @@ impl World {
                 // The low bits are the type; the rest are SOCK_CLOEXEC and SOCK_NONBLOCK.
                 self.add(match a[1] & 0xF {
                     1 => Kind::Socket { v6, bound: None },
-                    2 => Kind::Datagram { v6, bound: None, arrived: VecDeque::new() },
+                    2 => Kind::Datagram { v6, bound: None, arrived: VecDeque::new(), own: false },
                     _ => return Err(EINVAL),
                 })
             }
             SysOp::Connect => {
                 let far = address(&memory[at(1)..][..at(2)])?;
                 let near = self.unused_address(far.is_ipv6());
+                if let Kind::Datagram { bound, own, .. } = self.kind(a[0])? {
+                    // Only with itself, which is a way to wake a thread that waits for it.
+                    *own = *bound == Some(far);
+                    return if *own { Ok(0) } else { Err(ECONNREFUSED) };
+                }
                 match self.kind(a[0])? {
                     Kind::Socket { v6, .. } if *v6 == far.is_ipv6() => {}
                     Kind::Socket { .. } => return Err(EAFNOSUPPORT),
@@ -648,35 +747,15 @@ impl World {
                 Ok(0)
             }
             SysOp::Poll => {
-                let polled = [0, 8].map(|i| {
-                    let entry = at(0) + i;
-                    let handle = i64::from(i32::from_le_bytes(memory[entry..][..4].try_into().unwrap()));
-                    (entry, handle, u16::from_le_bytes(memory[entry + 4..][..2].try_into().unwrap()))
-                });
                 let limit = (a[2] >= 0).then(|| a[2].saturating_mul(1_000_000));
-                let first = polled.iter().filter_map(|(_, h, asked)| Some(self.polled(*h, *asked)?.0)).min();
-                let waited = match (first, limit) {
-                    (Some(ns), Some(limit)) => Some(ns.min(limit)),
-                    (ns, limit) => ns.or(limit),
-                };
-                self.pass(waited.unwrap_or(0));
-                let mut ready = 0;
-                for (entry, handle, asked) in polled {
-                    let mut so = 0;
-                    match self.polled(handle, asked) {
-                        Some((ns, what)) if Some(ns) <= waited => so = what,
-                        _ => {}
-                    }
-                    self.waited(handle, waited.unwrap_or(0), so == 0);
-                    memory[entry + 6..][..2].copy_from_slice(&so.to_le_bytes());
-                    ready += i64::from(so != 0);
-                }
-                // Without a limit nothing that could happen is left, but another thread may do something.
-                if waited.is_none() {
-                    return Err(EINTR);
-                }
-                Ok(ready)
+                self.poll(&mut memory[at(0)..][..16], limit)
             }
+            SysOp::Watch => {
+                let word = |at: usize| i64::from_le_bytes(memory[at..][..8].try_into().unwrap());
+                let limit = word(at(2)).saturating_mul(NS).saturating_add(word(at(2) + 8));
+                self.poll(&mut memory[at(0)..][..a[1] as usize / 8 * 8], Some(limit))
+            }
+            SysOp::Processor | SysOp::Cipher | SysOp::Multiply | SysOp::Digest => unreachable!("instructions, of `crypt.rs`"),
             SysOp::Pipe => {
                 if a[1] & !0o2_004_000 != 0 {
                     return Err(EINVAL);
@@ -696,6 +775,13 @@ impl World {
                 };
                 Ok(0)
             }
+            // There are no other programs, and no terminals.
+            SysOp::Spawn | SysOp::Pty => Err(38),
+            SysOp::Wait => Err(10), // ECHILD
+            SysOp::Kill => Err(3),  // ESRCH
+            SysOp::Getpid => Ok(1),
+            SysOp::Screen | SysOp::Hold => self.kind(a[0]).and(Err(25)), // ENOTTY
+            SysOp::Release => Ok(0),
             // There are no signals.
             SysOp::Sigmask | SysOp::Sigwait => Err(38),
             // Whoever reads that finds something else than was there, and no zeros either.
@@ -703,7 +789,53 @@ impl World {
                 memory[at(0)..][..at(1)].fill(0xDB);
                 Ok(0)
             }
+            SysOp::Getcwd => {
+                if at(1) < 2 {
+                    return Err(ERANGE);
+                }
+                memory[at(0)..][..2].copy_from_slice(b"/\0");
+                Ok(2)
+            }
+            // There are no links here.
+            SysOp::Readlink => {
+                if a[2] <= 0 {
+                    return Err(EINVAL);
+                }
+                self.node(&text(memory, a[0])).and(Err(EINVAL))
+            }
         }
+    }
+
+    /// `poll` of these entries, which has `limit` nanoseconds.
+    fn poll(&mut self, entries: &mut [u8], limit: Option<i64>) -> Result<i64, i64> {
+        let polled: Vec<_> = entries
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|e| (i64::from(i32::from_le_bytes([e[0], e[1], e[2], e[3]])), u16::from_le_bytes([e[4], e[5]])))
+            .collect();
+        let first = polled.iter().filter_map(|(h, asked)| Some(self.polled(*h, *asked)?.0)).min();
+        let waited = match (first, limit) {
+            (Some(ns), Some(limit)) => Some(ns.min(limit)),
+            (ns, limit) => ns.or(limit),
+        };
+        self.pass(waited.unwrap_or(0));
+        let mut ready = 0;
+        for (entry, (handle, asked)) in entries.as_chunks_mut::<8>().0.iter_mut().zip(polled) {
+            let mut so = 0;
+            match self.polled(handle, asked) {
+                Some((ns, what)) if Some(ns) <= waited => so = what,
+                _ => {}
+            }
+            self.waited(handle, waited.unwrap_or(0), so == 0);
+            entry[6..].copy_from_slice(&so.to_le_bytes());
+            ready += i64::from(so != 0);
+        }
+        // Without a limit nothing that could happen is left, but another thread may do something.
+        if waited.is_none() {
+            return Err(EINTR);
+        }
+        Ok(ready)
     }
 
     /// In how many nanoseconds something that was asked for, or an end, is so for this handle, and what; `None`: never.
@@ -822,6 +954,7 @@ impl World {
     fn close(&mut self, handle: i64) -> Result<(), i64> {
         let open = self.handles.remove(&handle).ok_or(EBADF)?;
         if self.handles.values().all(|o| *o != open) {
+            self.locks.retain(|l| l.open != open);
             if let Kind::Stream { connection, .. } = self.open[open] {
                 self.connections[connection].closed = true;
             }
@@ -830,6 +963,73 @@ impl World {
             }
         }
         Ok(())
+    }
+
+    /// The file that `open` is, and the first and the last byte that a `struct flock` means: `len` from `start` on, all if `len` is 0.
+    fn lock_range(&self, open: usize, whence: u16, start: i64, len: i64) -> Result<(usize, i64, i64), i64> {
+        let Kind::File { file, at, .. } = self.open[open] else { return Err(EBADF) };
+        let base = match whence {
+            0 => 0,
+            1 => at as i64,
+            2 => self.files[file].len() as i64,
+            _ => return Err(EINVAL),
+        };
+        let from = Some(base.checked_add(start).ok_or(EOVERFLOW)?).filter(|f| *f >= 0).ok_or(EINVAL)?;
+        let (from, to) = match len {
+            0 => (from, i64::MAX),
+            1.. => (from, from.checked_add(len - 1).ok_or(EOVERFLOW)?),
+            _ => (from.checked_add(len).filter(|f| *f >= 0).ok_or(EINVAL)?, from - 1),
+        };
+        Ok((file, from, to))
+    }
+
+    /// `F_OFD_SETLK`: `open` has the lock on these bytes afterwards.
+    fn lock(&mut self, open: usize, kind: u16, whence: u16, start: i64, len: i64, pid: i64) -> Result<i64, i64> {
+        let (file, from, to) = self.lock_range(open, whence, start, len)?;
+        let Kind::File { read, write, .. } = self.open[open] else { return Err(EBADF) };
+        if kind > 2 {
+            return Err(EINVAL);
+        }
+        if kind == 0 && !read || kind == 1 && !write {
+            return Err(EBADF);
+        }
+        // Linux looks at this last.
+        if pid as i32 != 0 {
+            return Err(EINVAL);
+        }
+        if kind < 2 && self.locks.iter().any(|l| l.open != open && l.meets(file, from, to) && (kind == 1 || l.write)) {
+            return Err(EAGAIN);
+        }
+        let mut kept = Vec::new();
+        for l in std::mem::take(&mut self.locks) {
+            if l.open != open || !l.meets(file, from, to) {
+                kept.push(l);
+                continue;
+            }
+            if l.from < from {
+                kept.push(Lock { to: from - 1, ..l });
+            }
+            if to < l.to {
+                kept.push(Lock { from: to + 1, ..l });
+            }
+        }
+        if kind < 2 {
+            // Neighbours of one kind are one lock.
+            let mut new = Lock { file, open, from, to, write: kind == 1 };
+            kept.retain(|l| {
+                let next = l.open == open
+                    && l.file == file
+                    && l.write == new.write
+                    && (l.to.checked_add(1) == Some(from) || to.checked_add(1) == Some(l.from));
+                if next {
+                    new = Lock { from: new.from.min(l.from), to: new.to.max(l.to), ..new };
+                }
+                !next
+            });
+            kept.push(new);
+        }
+        self.locks = kept;
+        Ok(0)
     }
 
     fn connect(&mut self, events: Vec<Event>) -> usize {
@@ -904,7 +1104,7 @@ impl World {
                 if *append {
                     *at = file.len();
                 }
-                let end = at.checked_add(bytes.len()).filter(|end| *end <= 1 << 30).ok_or(27i64)?; // EFBIG
+                let end = at.checked_add(bytes.len()).filter(|end| *end <= FILE_LIMIT).ok_or(EFBIG)?;
                 if !bytes.is_empty() {
                     if file.len() < end {
                         file.resize(end, 0);
@@ -922,6 +1122,7 @@ impl World {
                 c.sent.extend_from_slice(bytes);
             }
             Kind::Socket { .. } | Kind::Listener { .. } => return Err(EPIPE),
+            Kind::Datagram { own: true, bound: Some(bound), arrived, .. } => arrived.push_back((*bound, bytes.to_vec())),
             Kind::Datagram { .. } => return Err(89), // EDESTADDRREQ
             Kind::Pipe(..) => return Err(EBADF),
         }
@@ -1063,9 +1264,13 @@ impl World {
         Ok(0)
     }
 
+    fn mode(&self, file: usize) -> u32 {
+        self.modes.get(&file).copied().unwrap_or(0o644)
+    }
+
     fn stat(&self, path: &[u8], node: &Node) -> [u8; 144] {
         match node {
-            Node::File(i) => stat(0o100_644, self.files[*i].len() as i64, *i as u64 + 2),
+            Node::File(i) => stat(0o100_000 | self.mode(*i), self.files[*i].len() as i64, *i as u64 + 2),
             // Files have small numbers; a directory's comes from its path (FNV-1a).
             Node::Dir => {
                 let hash = path.iter().fold(0xCBF2_9CE4_8422_2325, |h: u64, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01B3));
@@ -1150,4 +1355,25 @@ fn put_address(memory: &mut [u8], at: usize, length: usize, address: SocketAddr)
     let n = room.min(bytes.len());
     memory[at..at + n].copy_from_slice(&bytes[..n]);
     memory[length..length + 4].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+}
+
+/// What `crypt.rs` says. Two ranges may overlap, so what is read is copied.
+fn instructions(op: SysOp, a: &[i64], memory: &mut [u8]) -> i64 {
+    let of = |memory: &[u8], at: i64, len: i64| memory[at as usize..][..len as usize].to_vec();
+    match op {
+        SysOp::Cipher => {
+            let (keys, counter) = (of(memory, a[0], vow_ir::ROUND_KEYS), of(memory, a[2], 16));
+            return crypt::cipher(&keys, a[1], &counter, &mut memory[a[3] as usize..][..a[4] as usize]);
+        }
+        SysOp::Multiply => {
+            let (powers, data) = (of(memory, a[1], 128), of(memory, a[2], a[3]));
+            crypt::multiply(&mut memory[a[0] as usize..][..16], &powers, &data);
+        }
+        SysOp::Digest => {
+            let data = of(memory, a[1], a[2]);
+            crypt::digest(&mut memory[a[0] as usize..][..32], &data);
+        }
+        _ => {}
+    }
+    0
 }

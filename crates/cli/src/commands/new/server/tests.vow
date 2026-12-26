@@ -1,0 +1,23 @@
+// Run with `vow test`.
+import "NAME.vow";
+
+// Whether the answer to a GET of `target` has this status and body.
+proc says(ref target: Str, status: i64, ref body: Str) -> Bool {
+  let r = NAME.answer("GET", target);
+  let ok = r.status == status && Str.eq(r.body, body);
+  http.drop_response(r);
+  ok
+}
+
+proc test.greets() -> Bool { says("/hello?name=Ada", 200, "{\"hello\":\"Ada\"}") }
+
+proc test.asks_for_a_name() -> Bool { says("/hello", 400, "who? /hello?name=Ada\n") }
+
+proc test.knows_no_other_page() -> Bool { says("/other", 404, "not found\n") }
+
+proc test.only_get() -> Bool {
+  let r = NAME.answer("POST", "/");
+  let ok = r.status == 405;
+  http.drop_response(r);
+  ok
+}

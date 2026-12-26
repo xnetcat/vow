@@ -49,8 +49,8 @@ fn members_call_each_other_in_any_order() {
 }
 
 #[test]
-fn only_procs_are_members() {
-    // Two total functions that call each other would prove anything.
+fn a_fn_without_a_measure_is_no_member() {
+    // Two total functions that call each other without an end would prove anything.
     let mut env = prelude();
     let bad = |n: &str, m: &str| func(n, vec![], x("Empty"), ap(x(m), vec![]));
     let g = rec_(vec![bad("f", "g"), bad("g", "f")]);
@@ -63,13 +63,82 @@ fn only_procs_are_members() {
     let g = rec_(vec![func("one", vec![], x("i64"), int(1)), step("p1", "p1")]);
     rejects(&mut env, g.clone(), "E2540");
     nothing_left(&env, &g);
-    // And no measure.
+}
+
+#[test]
+fn a_measure_of_one_member_says_nothing_about_the_others() {
+    let mut env = prelude();
     let mut g = even_odd();
     if let Decl::Rec(r) = &mut g {
         r.rest[0].decreases = Some(int(0).closed());
     }
-    rejects(&mut env, g.clone(), "E2036");
+    let checked = ok(&mut env, g.clone());
+    assert!(checked.fns().all(|f| f.ends == vow_core::Ends::Unsaid), "{checked:?}");
+    // With one in both the calls are looked at.
+    let mut env = prelude();
+    if let Decl::Rec(r) = &mut g {
+        r.first.decreases = Some(int(0).closed());
+    }
+    rejects(&mut env, g.clone(), "E2037");
     nothing_left(&env, &g);
+}
+
+/// `fn name(n: i64) -> i64 decreases measure { callee(n) }`, or `{ 0 }` with no callee. The measures are numbers, because there is no
+/// solver without the library; `crates/recheck/tests/groups.rs` has those that need one.
+fn down(name: &str, measure: i64, callee: &str) -> Decl {
+    let body = if callee.is_empty() { int(0) } else { ap(x(callee), vec![x("n")]) };
+    func_dec(name, vec![p("n", x("i64"))], x("i64"), int(measure), body)
+}
+
+/// Every member of a group of `fn`s has a lemma, and none is left of a group that fails.
+#[test]
+fn total_members_have_lemmas() {
+    let mut env = linear_prelude();
+    let e = ok(&mut env, rec_(vec![down("f", 1, "g"), down("g", 0, "")]));
+    for n in ["f", "g"] {
+        assert!(env.is_checked(n) && env.is_derived(&format!("{n}.unfold")));
+        ok(&mut env, func(&format!("use_{n}"), vec![], x("i64"), ap(x(n), vec![int(3)])));
+    }
+    let same = eq(x("i64"), ap(x("g"), vec![int(0)]), int(0));
+    ok(&mut env, func("zero", vec![], same.clone(), ap(x("g.unfold"), vec![int(0)])));
+    // The cached path declares the same.
+    let mut warm = linear_prelude();
+    warm.assume_decl(&e).expect("assumed");
+    // How deep they go together is known of both, and the same.
+    for n in ["f", "g"] {
+        assert_eq!(env.depth(n), warm.depth(n), "{n}, checked and from the cache");
+        assert!(env.depth(n).all.is_some(), "{n}");
+    }
+    // What calls no member back needs no smaller measure, and says nothing about how deep the others go.
+    let mut env2 = linear_prelude();
+    ok(&mut env2, rec_(vec![down("f", 0, "g"), down("g", 7, "h"), down("h", 7, "")]));
+    assert!(["f", "g", "h"].iter().all(|n| env2.depth(n).all.is_some()));
+    assert!(warm.is_checked("g") && warm.is_derived("g.unfold"));
+    ok(&mut warm, func("zero", vec![], same, ap(x("g.unfold"), vec![int(0)])));
+
+    let fails = [
+        // A member that is wrong, one that does not decrease, and names that lemmas have.
+        rec_(vec![down("a", 1, "b"), func_dec("b", vec![p("n", x("i64"))], x("i64"), int(0), x("true"))]),
+        rec_(vec![down("a", 1, "b"), down("b", 0, "a")]),
+        rec_(vec![down("a", 1, "b"), down("b", 1, "a")]),
+        rec_(vec![down("a", 0, "b"), down("b", -1, "a")]),
+        rec_(vec![down("a", 2, "b"), down("b", 1, "c"), down("c", 0, "a")]),
+        rec_(vec![down("a", 2, "a"), down("b", 1, "a")]),
+        rec_(vec![down("a", 1, "b"), down("b", 0, ""), down("a.unfold", 1, "b")]),
+        rec_(vec![down("a.unfold", 1, "b"), down("b", 0, ""), down("a", 1, "b")]),
+        rec_(vec![
+            func_dec("a", vec![], x("Empty"), int(0), ap(x("b"), vec![])),
+            func_dec("b", vec![], x("Empty"), int(0), ap(x("a"), vec![])),
+        ]),
+    ];
+    for (i, g) in fails.into_iter().enumerate() {
+        let mut env = linear_prelude();
+        assert!(env.check_decl(&g).is_err(), "group {i}");
+        nothing_left(&env, &g);
+        for n in g.names() {
+            assert!(!env.is_derived(&format!("{n}.unfold")), "group {i}: {n}");
+        }
+    }
 }
 
 #[test]
@@ -248,6 +317,10 @@ fn an_assumed_group_is_the_checked_one() {
     refused(rec_(vec![func("f", vec![], x("i64"), int(1)), step("g", "g")]));
     refused(rec_(vec![step("g", "g"), func("f", vec![], x("i64"), int(1))]));
     refused(rec_(vec![step("g", "g"), step("g", "g")]));
+    refused(rec_(vec![step("g", "g"), down("h", 0, "")]));
+    refused(rec_(vec![down("h", 0, ""), func("f", vec![], x("i64"), int(1))]));
+    refused(rec_(vec![down("h", 0, ""), down("h.unfold", 0, "")]));
+    refused(rec_(vec![down("h.unfold", 0, ""), down("h", 0, "")]));
     refused(rec_(vec![step("g", "g"), step("add", "g")]));
     refused(rec_(vec![step("g", "nowhere"), step("h", "g")]));
     refused(rec_(vec![step("g", "g"), proc_("h", vec![], eq(x("i64"), ap(x("g"), vec![int(1)]), int(0)), int(0))]));
@@ -275,4 +348,29 @@ fn the_hash_covers_every_member() {
     let of: Vec<String> = deps(&even_odd()).iter().map(|n| n.to_string()).collect();
     assert!(!of.iter().any(|n| n == "even" || n == "odd"), "{of:?}");
     assert!(of.iter().any(|n| n == "i64.sub"), "{of:?}");
+}
+
+/// The measures of a group bound the calls in it, and not the loops of a member: `b` goes round for ever, and says nothing about it.
+#[test]
+fn a_member_with_a_measure_has_to_say_that_it_ends() {
+    use vow_core::Ends;
+    let group = |a: Ends, b: Ends| {
+        let mut g = rec_(vec![
+            proc_("a", vec![], x("i64"), ap(x("b"), vec![])),
+            proc_("b", vec![], x("i64"), loop_(vec![], x("i64"), cont(vec![]))),
+        ]);
+        if let Decl::Rec(r) = &mut g {
+            (r.first.ends, r.first.decreases) = (a, Some(int(1).closed()));
+            (r.rest[0].ends, r.rest[0].decreases) = (b, Some(int(0).closed()));
+        }
+        g
+    };
+    rejects(&mut prelude(), group(Ends::Always, Ends::Unsaid), "E2702");
+    rejects(&mut prelude(), group(Ends::Forever, Ends::Unsaid), "E2702");
+    rejects(&mut prelude(), group(Ends::Always, Ends::Always), "E2702");
+    let mut env = prelude();
+    let checked = ok(&mut env, group(Ends::Unsaid, Ends::Unsaid));
+    assert!(checked.fns().all(|f| f.ends == Ends::Unsaid), "{checked:?}");
+    // The reason is known later, too, when each member is a proc of its own.
+    assert!(env.endless("a").iter().any(|e| e.what.contains("calls `b`")), "{:?}", env.endless("a"));
 }

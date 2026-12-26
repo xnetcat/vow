@@ -1,0 +1,29 @@
+// `std/archive.vow`: names, and what is made on the disk for them. `peer/archive.mjs` compares tar and zip with a reader and a writer of
+// its own.
+import "std/archive.vow";
+
+proc becomes(ref s: Str, ref want: Str) -> Bool {
+  match archive.name(s) {
+    none => Str.eq(want, "refused"),
+    some(name) => {
+      let good = Str.eq(name.s, want);
+      archive.free_name(name);
+      good
+    },
+  }
+}
+
+proc test.names() -> Bool {
+  becomes("a", "a") && becomes("./a//b/", "a/b") && becomes("a/../b", "b")
+    && becomes("..a/b..", "..a/b..") && becomes(".", ".") && becomes("", "refused")
+    && becomes("/etc/passwd", "refused") && becomes("..", "refused") && becomes("../a", "refused")
+    && becomes("a/../../b", "refused") && becomes("a\x00b", "refused")
+}
+
+// On every system, also where `\` and `:` are characters like others.
+proc test.names_of_windows() -> Bool {
+  becomes("..\\a", "refused") && becomes("a\\b", "refused") && becomes("sub/..\\..\\a", "refused")
+    && becomes("\\x", "refused") && becomes("\\\\server\\share", "refused") && becomes("C:/x", "refused")
+    && becomes("C:x", "refused") && becomes("./c:/x", "refused") && becomes("a/../C:/x", "refused")
+    && becomes("12:30/log", "12:30/log") && becomes("a/C:", "a/C:")
+}

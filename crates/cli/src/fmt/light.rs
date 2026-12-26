@@ -128,12 +128,15 @@ impl Before {
             .is_ok_and(|(_, derived)| derived.iter().any(|d| d.made.is_some()))
     }
 
-    /// `text`, one declaration, without a short form and without comments (but see [`Before::gives_its_text`]), and whether it means the
-    /// same: see [`Longer::text`]. `None` when it has no short form.
-    fn longer(&self, text: &str) -> Result<Option<(String, bool)>, Vec<Diag>> {
-        // What a comment says can be in what such a `derive` makes.
+    /// `text`, one declaration below the comment `above`, without a short form and without comments (but see [`Before::gives_its_text`]),
+    /// and whether it means the same: see [`Longer::text`]. `None` when it has no short form.
+    fn longer(&self, above: &str, text: &str) -> Result<Option<(String, bool)>, Vec<Diag>> {
+        let below = |text: &str| self.meaning(&format!("{above}{text}"));
+        // What a comment says can be in what such a `derive` makes, and `derive (schema)` reads the comments of a type.
         let reads = self.gives_its_text(text);
-        let text = &if reads { text.to_string() } else { without_comments(text) };
+        let bare = without_comments(text);
+        let kept = reads || bare != text && text.starts_with("type") && below(&bare).ok() != below(text).ok();
+        let text = if kept { text } else { &bare };
         let (decls, mut changes) = self.changes(text, Wanted::Full)?;
         let mut env = self.env.clone();
         let mut found = Vec::new();
@@ -150,15 +153,15 @@ impl Before {
         let means = |long: &str, m: &Meaning| {
             // A refinement also has a function `T.check`, which its type in full does not say.
             let rest = |n: &Meaning| m.iter().filter(|d| !d.0.ends_with(".check") || n.contains(d)).eq(n.iter());
-            self.meaning(long).is_ok_and(|n| rest(&n))
+            below(long).is_ok_and(|n| rest(&n))
         };
-        let meaning = self.meaning(text)?;
+        let meaning = below(text)?;
         let (may_stay, always): (Vec<usize>, Vec<usize>) = (0..changes.len()).partition(|i| changes[*i].may_stay);
         let all: Vec<usize> = (0..changes.len()).collect();
         let same = |long: &String| means(long, &meaning);
         let mut long = with(&all).filter(same);
         if long.is_none() && reads {
-            long = Some(most(Vec::new(), all.clone(), &|picked| with(picked).filter(same)).map_or(text.clone(), |m| m.1));
+            long = Some(most(Vec::new(), all.clone(), &|picked| with(picked).filter(same)).map_or(text.to_string(), |m| m.1));
         }
         let (long, exact) = match long {
             Some(long) => (long, true),
@@ -166,10 +169,18 @@ impl Before {
                 let base = with(&always).ok_or_else(Vec::new)?;
                 let exact = means(&base, &meaning);
                 // A hidden variable has another name in the text, so that is not the program. What can be added to it is.
-                let meaning = if exact { Ok(meaning) } else { self.meaning(&base) };
+                let meaning = if exact { Ok(meaning) } else { below(&base) };
                 let more = meaning.ok().and_then(|m| most(always, may_stay, &|picked| with(picked).filter(|long| means(long, &m))));
                 (more.map_or(base, |m| m.1), exact)
             }
+        };
+        // A `with` in the field of another one is another text once the outer one is written out: that takes a second time.
+        let fewer = exact
+            && long != *text
+            && self.changes(&long, Wanted::Full).is_ok_and(|(_, left)| !left.is_empty() && left.len() < changes.len());
+        let long = match fewer.then(|| self.longer(above, &long)) {
+            Some(Ok(Some((longer, true)))) => longer,
+            _ => long,
         };
         // `a == b` between numbers is what it says.
         Ok((long != *text).then_some((long, exact)))
@@ -218,12 +229,29 @@ fn most(mut made: Vec<usize>, more: Vec<usize>, with: &dyn Fn(&[usize]) -> Optio
 /// A declaration without its short forms.
 pub struct Longer {
     pub name: String,
-    /// The text without comments, unless a `derive` of the program can say them, and whether it means the same as the short one. It does not when
+    /// The text without comments, unless they are part of what it means, and whether it means the same as the short one. It does not when
     /// something it has to name is hidden by another variable of that name: then it has a number
     /// after its name. `None` when the declaration does not check.
     pub text: Option<(String, bool)>,
     /// The place in the file of what it is the text of.
     pub span: Span,
+}
+
+/// Where the lines of comment directly above the declaration at `at` begin, or `at`: `derive (schema)` reads them.
+fn with_comment(src: &str, at: usize) -> usize {
+    let line = |end: usize| src[..end].rfind('\n').map_or(0, |i| i + 1);
+    let mut from = line(at);
+    if !src[from..at].trim().is_empty() {
+        return at;
+    }
+    while from > 0 && src[line(from - 1)..from].trim_start().starts_with("//") {
+        from = line(from - 1);
+    }
+    if src[from..at].trim().is_empty() {
+        at
+    } else {
+        from
+    }
 }
 
 fn without_comments(text: &str) -> String {
@@ -273,10 +301,10 @@ pub fn lighten_from(start: Before, src: &str) -> Result<String, FormatError> {
     let mut out = String::with_capacity(src.len());
     let mut from = 0;
     for item in &items {
-        let (a, b) = (item.start as usize, item.end as usize);
+        let (a, b) = (with_comment(src, item.start as usize), item.end as usize);
         let text = &src[a..b];
         // A diagnostic is about a place in the declaration.
-        let moved = |ds: Vec<Diag>| FormatError::Syntax(ds.into_iter().map(|d| shifted(d, start.file, item.start)).collect());
+        let moved = |ds: Vec<Diag>| FormatError::Syntax(ds.into_iter().map(|d| shifted(d, start.file, a as u32)).collect());
         out.push_str(&src[from..a]);
         let mut after = before.clone();
         let meaning = after.add(text).map_err(moved)?;
@@ -312,9 +340,10 @@ fn shifted(mut d: Diag, file: u32, by: u32) -> Diag {
 pub fn in_full(mut before: Before, src: &str) -> Result<Vec<Longer>, Vec<Diag>> {
     let mut out = Vec::new();
     for item in item_spans(before.file, src)? {
-        let text = &src[item.start as usize..item.end as usize];
+        let (above, text) = src[with_comment(src, item.start as usize)..item.end as usize]
+            .split_at(item.start as usize - with_comment(src, item.start as usize));
         let name = || before.parse(text).ok().and_then(|d| d.first().map(|d| d.name().to_string())).unwrap_or_default();
-        match before.longer(text) {
+        match before.longer(above, text) {
             Ok(None) => {}
             Ok(text) => out.push(Longer { name: name(), text, span: item }),
             Err(_) => out.push(Longer { name: name(), text: None, span: item }),

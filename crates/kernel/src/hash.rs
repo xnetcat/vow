@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use vow_core::builtins::FORMS;
-use vow_core::{Arith, Decl, FnDecl, FnKind, Form, Link, Mult, Name, Param, Sort, Term};
+use vow_core::{Arith, Decl, Ends, FnDecl, FnKind, Form, Lends, Link, Mult, Name, Param, Rounds, Sort, Term};
 
 use crate::term_util::{collect_globals, spine};
 
@@ -205,14 +205,28 @@ fn put_params(b: &mut Out, ps: &[Param]) {
     }
 }
 
+fn put_lends(b: &mut Out, lends: &Lends) {
+    b.push(u8::from(lends.is_some()));
+    if let Some(of) = lends {
+        put_len(b, of.len());
+        of.iter().for_each(|i| put_len(b, *i as usize));
+    }
+}
+
 fn ser_fn(f: &FnDecl, b: &mut Out) {
     put_kind(b, f.kind);
     put_str(b, &f.name);
     put_params(b, &f.params);
     ser_term(&f.ret, b);
+    put_lends(b, &f.lends);
     ser_term(&f.body, b);
     b.push(u8::from(f.export) | u8::from(f.constant) << 1);
     put_opt(b, f.decreases.as_deref());
+    b.push(match f.ends {
+        Ends::Unsaid => 0,
+        Ends::Always => 1,
+        Ends::Forever => 2,
+    });
 }
 
 fn ser_decl(decl: &Decl, b: &mut Out) {
@@ -251,6 +265,7 @@ fn ser_decl(decl: &Decl, b: &mut Out) {
             put_str(b, &e.name);
             put_params(b, &e.params);
             ser_term(&e.ret, b);
+            put_lends(b, &e.lends);
             match &e.link {
                 Link::Builtin => b.push(0),
                 Link::Import { module, name } => {
@@ -389,7 +404,7 @@ fn ser_term(t: &Term, b: &mut Out) {
             b.extend_from_slice(bytes);
         }
         Term::Auto { .. } => b.push(15),
-        Term::Loop { vars, ret, body, .. } => {
+        Term::Loop { vars, ret, ends, body, .. } => {
             b.push(16);
             put_len(b, vars.len());
             for v in vars {
@@ -398,6 +413,13 @@ fn ser_term(t: &Term, b: &mut Out) {
                 ser_term(&v.init, b);
             }
             ser_term(ret, b);
+            b.push(match ends {
+                Rounds::Unsaid => 0,
+                Rounds::By(_) => 1,
+                Rounds::Forever => 2,
+                Rounds::Apart => 3,
+            });
+            ends.measure().into_iter().for_each(|m| ser_term(m, b));
             ser_term(body, b);
         }
         Term::Continue { args, .. } => {
@@ -524,7 +546,13 @@ mod tests {
             Term::Own { span },
             Term::Str { bytes: std::rc::Rc::from([]), span },
             Term::Auto { span },
-            Term::Loop { vars: vec![LoopVar { mult: Mult::Many, name: n(), ty: x(), init: x(), span }], ret: x(), body: x(), span },
+            Term::Loop {
+                vars: vec![LoopVar { mult: Mult::Many, name: n(), ty: x(), init: x(), span }],
+                ret: x(),
+                ends: vow_core::Rounds::Unsaid,
+                body: x(),
+                span,
+            },
             Term::Continue { args: vec![], span },
             Term::Break { value: x(), span },
             Term::Float { bits: 0, span },

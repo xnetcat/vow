@@ -1,0 +1,1396 @@
+// Sorts the lines of files, and prints what GNU sort prints in the locale C, where the order is that of the bytes:
+//
+//   vow build apps/vsort/main.vow -o vsort
+//   ./vsort [OPTION...] [FILE...]
+//
+// The text is cut into pieces, whose lines are put in order on all processors and then merged. What does not fit into the memory is sorted in parts,
+// which wait in files without a name.
+import "order.vow";
+import "std/args.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/io.vow";
+import "std/json.vow";
+import "std/time.vow";
+
+fn vsort.free_texts(v: vec.Vec(Str)) -> Unit { vec.free_all(v, fn(s) => Str.drop(s)) }
+
+proc vsort.free_order(o: vsort.Order) {
+  let order(keys, _, _, _, _, _, _, _) = o;
+  vec.drop(keys);
+}
+
+// ----- In memory -----
+
+// The first byte `b` from `i` on, or `hi` if there is none before.
+proc vsort.find(ref s: Str, b: i64, i: i64, hi: i64) -> i64 {
+  let all = text.eight_times(b);
+  loop (i: i64 = i) -> i64 {
+    if hi <= i {
+      break(hi)
+    } else if 0 <= i && i <= Str.len(s) - 8 {
+      let marks = text.zeros(i64.xor(text.word(s, i), all));
+      if marks == 0 { continue(i + 8) } else { break(std.min(i + text.first_mark(marks), hi)) }
+    } else if text.byte_at(s, i) == b {
+      break(i)
+    } else {
+      continue(i + 1)
+    }
+  }
+}
+
+// The line that begins at byte `at`; its end is searched before `to`.
+proc vsort.line_at(ref o: vsort.Order, ref s: Str, at: i64, end: i64) -> vsort.Line {
+  let l = vsort.Line.line(0, at, end);
+  l with { key = vsort.number(o, s, l) }
+}
+
+// Two lists into one, whose last elements come first in the order of the result: from the lowest on, or with `down` from the highest on.
+// Lines that are the same keep their order, and those of `a` stand before those of `b`.
+proc vsort.merge(
+  ref o: vsort.Order, ref s: Str, a: vec.Vec(vsort.Line), b: vec.Vec(vsort.Line), down: Bool
+) -> vec.Vec(vsort.Line) {
+  let room = vec.len(a) + vec.len(b);
+  loop (
+    a: vec.Vec(vsort.Line) = a, b: vec.Vec(vsort.Line) = b,
+    r: vec.Vec(vsort.Line) = vec.with_capacity(room)
+  ) -> vec.Vec(vsort.Line) {
+    let i = vec.len(a) - 1;
+    let j = vec.len(b) - 1;
+    if 0 <= i && 0 <= j {
+      let x = a[i];
+      let y = b[j];
+      let first = if x.key != y.key { x.key < y.key } else { vsort.compare(o, s, x, s, y) <= 0 };
+      if first != down {
+        let taken(a, x) = vec.pop(a);
+        continue(a, b, vec.push(r, x))
+      } else {
+        let taken(b, y) = vec.pop(b);
+        continue(a, b, vec.push(r, y))
+      }
+    } else if 0 <= i {
+      let taken(a, x) = vec.pop(a);
+      continue(a, b, vec.push(r, x))
+    } else if 0 <= j {
+      let taken(b, y) = vec.pop(b);
+      continue(a, b, vec.push(r, y))
+    } else {
+      vec.drop(a);
+      vec.drop(b);
+      break(r)
+    }
+  }
+}
+
+// The same lines twice; sorting goes back and forth between the two.
+type vsort.Twice(n: i64) : Own {
+  twice(
+    a: vec.Vec(vsort.Line), b: vec.Vec(vsort.Line), ghost la: Eq(i64, vec.len(a), n),
+    ghost lb: Eq(i64, vec.len(b), n)
+  ),
+}
+
+// Replaces line `i` of the first one.
+fn vsort.put(ghost n: i64, k: vsort.Twice(n), i: i64, x: vsort.Line) -> vsort.Twice(n)
+  where 0 <= i, i < n {
+  let twice(a, b, la, lb) = k;
+  ghost let same = vec.len_set(vsort.Line, a, i, x);
+  vsort.Twice.twice(vec.set(vsort.Line, a, i, x), b)
+}
+
+fn vsort.exchanged(ghost n: i64, k: vsort.Twice(n)) -> vsort.Twice(n) {
+  let twice(a, b, la, lb) = k;
+  vsort.Twice.twice(b, a)
+}
+
+proc vsort.before(ref o: vsort.Order, ref s: Str, x: vsort.Line, y: vsort.Line) -> Bool {
+  if x.key != y.key { x.key < y.key } else { vsort.compare(o, s, x, s, y) < 0 }
+}
+
+// Puts `x` in its place among the lines of the first one from `lo` to `i`, which are in order.
+proc vsort.insert(
+  ref o: vsort.Order, ref s: Str, ghost n: i64, k: vsort.Twice(n), x: vsort.Line, lo: i64, i: i64
+) -> vsort.Twice(n)
+  where 0 <= lo, lo <= i, i < n {
+  if lo < i with more {
+    let y = k.a[i - 1];
+    if vsort.before(o, s, x, y) {
+      vsort.insert(o, s, n, vsort.put(k, i, y), x, lo, i - 1)
+    } else {
+      vsort.put(k, i, x)
+    }
+  } else {
+    vsort.put(k, i, x)
+  }
+}
+
+proc vsort.insert_all(
+  ref o: vsort.Order, ref s: Str, ghost n: i64, k: vsort.Twice(n), lo: i64, i: i64, hi: i64
+) -> vsort.Twice(n)
+  where 0 <= lo, lo <= i, hi <= n {
+  if i < hi {
+    let x = k.a[i];
+    vsort.insert_all(o, s, n, vsort.insert(o, s, n, k, x, lo, i), lo, i + 1, hi)
+  } else {
+    k
+  }
+}
+
+// Copies the lines from `i` to `hi` of the second one to the first one, from `to` on.
+proc vsort.copy(ghost n: i64, k: vsort.Twice(n), i: i64, hi: i64, to: i64) -> vsort.Twice(n)
+  where 0 <= i, hi <= n, 0 <= to, hi - i <= n - to {
+  if i < hi {
+    let x = k.b[i];
+    vsort.copy(n, vsort.put(k, to, x), i + 1, hi, to + 1)
+  } else {
+    k
+  }
+}
+
+// Merges the lines of the second one from `i` to `mid` with those from `j` to `hi` into the first one.
+proc vsort.join(
+  ref o: vsort.Order, ref s: Str, ghost n: i64, k: vsort.Twice(n), i: i64, mid: i64, j: i64, hi: i64
+) -> vsort.Twice(n)
+  where 0 <= i, i <= mid, mid <= j, j <= hi, hi <= n {
+  let to = i + (j - mid);
+  if i < mid {
+    if j < hi {
+      let x = k.b[i];
+      let y = k.b[j];
+      if vsort.before(o, s, y, x) {
+        vsort.join(o, s, n, vsort.put(k, to, y), i, mid, j + 1, hi)
+      } else {
+        vsort.join(o, s, n, vsort.put(k, to, x), i + 1, mid, j, hi)
+      }
+    } else {
+      vsort.copy(n, k, i, mid, to)
+    }
+  } else {
+    vsort.copy(n, k, j, hi, to)
+  }
+}
+
+// Puts the lines from `lo` to `hi`, which are the same in both, in order in the first one.
+proc vsort.sorted(
+  ref o: vsort.Order, ref s: Str, ghost n: i64, k: vsort.Twice(n), lo: i64, hi: i64
+) -> vsort.Twice(n)
+  where 0 <= lo, lo <= hi, hi <= n {
+  if hi - lo <= 8 {
+    vsort.insert_all(o, s, n, k, lo, lo, hi)
+  } else {
+    let mid = lo + i64.shr_u(hi - lo, 1);
+    let k = vsort.sorted(o, s, n, vsort.exchanged(k), lo, mid);
+    let k = vsort.exchanged(vsort.sorted(o, s, n, k, mid, hi));
+    vsort.join(o, s, n, k, lo, mid, mid, hi)
+  }
+}
+
+// `a` in order, or with `down` in the opposite one; `b` has the same lines.
+proc vsort.sort(
+  ref o: vsort.Order, ref s: Str, a: vec.Vec(vsort.Line), b: vec.Vec(vsort.Line), down: Bool
+) -> vec.Vec(vsort.Line) {
+  let n = vec.len(a);
+  ghost let some = vec.len_nonneg(a);
+  let a = if n == vec.len(b) with same {
+    let twice(a, b, _, _) = vsort.sorted(o, s, n, vsort.Twice.twice(n, a, b), 0, n);
+    vec.drop(b);
+    a
+  } else {
+    vec.drop(b);
+    a
+  };
+  if down {
+    loop (i: i64 = 0, a: vec.Vec(vsort.Line) = a) -> vec.Vec(vsort.Line) {
+      let j = n - 1 - i;
+      if 0 <= i && i < j && j < vec.len(a) {
+        continue(i + 1, vec.exchange(a, i, j))
+      } else {
+        break(a)
+      }
+    }
+  } else {
+    a
+  }
+}
+
+// How many lines end in the bytes from `lo` on and before `hi`.
+proc vsort.count(ref s: Str, end: i64, lo: i64, hi: i64) -> i64 {
+  if hi - lo <= 1048576 {
+    loop (i: i64 = lo, n: i64 = 0) -> i64 {
+      let k = vsort.find(s, end, i, hi);
+      if k < hi { continue(k + 1, n + 1) } else { break(n) }
+    }
+  } else {
+    let mid = lo + i64.shr_u(hi - lo, 1);
+    par let a = vsort.count(s, end, lo, mid), b = vsort.count(s, end, mid, hi);
+    a + b
+  }
+}
+
+// The lines that begin from byte `lo` on and before `hi`, in order. Pieces of `grain` bytes are sorted by one processor.
+proc vsort.part(
+  ref o: vsort.Order, ref s: Str, first: i64, lo: i64, hi: i64, grain: i64, down: Bool
+) -> vec.Vec(vsort.Line) {
+  if hi - lo <= grain {
+    let from = if lo == first { lo } else { vsort.find(s, o.end, lo - 1, hi) + 1 };
+    let n = vsort.count(s, o.end, from, hi) + 1;
+    loop (
+      i: i64 = from, a: vec.Vec(vsort.Line) = vec.with_capacity(n),
+      b: vec.Vec(vsort.Line) = vec.with_capacity(n)
+    ) -> vec.Vec(vsort.Line) {
+      if i < hi {
+        let end = option.or(text.find_byte(s, o.end, i), Str.len(s));
+        let l = vsort.line_at(o, s, i, end);
+        continue(end + 1, vec.push(a, l), vec.push(b, l))
+      } else {
+        break(vsort.sort(o, s, a, b, down))
+      }
+    }
+  } else {
+    let mid = lo + i64.shr_u(hi - lo, 1);
+    let up = !down;
+    par let a = vsort.part(o, s, first, lo, mid, grain, up),
+      b = vsort.part(o, s, first, mid, hi, grain, up);
+    vsort.merge(o, s, a, b, down)
+  }
+}
+
+// ----- Writing -----
+
+// `code`: that of the first error.
+type vsort.Out : Own { out(h: io.Handle, buffer: Str, code: i64) }
+
+proc vsort.flush(w: vsort.Out) -> vsort.Out {
+  let out(h, buffer, code) = w;
+  let code = if code != 0 || Str.len(buffer) == 0 {
+    code
+  } else {
+    match io.write_all(h, buffer) {
+      ok => 0,
+      error(code) => code,
+    }
+  };
+  vsort.Out.out(h, text.clear(buffer), code)
+}
+
+proc vsort.close(w: vsort.Out) -> i64 {
+  let out(h, buffer, code) = vsort.flush(w);
+  Str.drop(buffer);
+  match io.close(h) {
+    ok => code,
+    error(other) => if code == 0 { other } else { code },
+  }
+}
+
+proc vsort.append(a: vec.Vec(Str), b: vec.Vec(Str)) -> vec.Vec(Str) {
+  let turned = loop (b: vec.Vec(Str) = b, r: vec.Vec(Str) = vec.new()) -> vec.Vec(Str) {
+    if 0 < vec.len(b) {
+      let taken(b, x) = vec.pop(b);
+      continue(b, vec.push(r, x))
+    } else {
+      vsort.free_texts(b);
+      break(r)
+    }
+  };
+  loop (a: vec.Vec(Str) = a, b: vec.Vec(Str) = turned) -> vec.Vec(Str) {
+    if 0 < vec.len(b) {
+      let taken(b, x) = vec.pop(b);
+      continue(vec.push(a, x), b)
+    } else {
+      vsort.free_texts(b);
+      break(a)
+    }
+  }
+}
+
+// How many of the first `k` lines of both lists together are from `a`.
+proc vsort.split(
+  ref o: vsort.Order, ref s: Str, ref a: vec.Vec(vsort.Line), ref b: vec.Vec(vsort.Line), k: i64
+) -> i64 {
+  loop (lo: i64 = std.max(0, k - vec.len(b)), hi: i64 = std.min(k, vec.len(a))) -> i64 {
+    let mid = lo + i64.shr_u(hi - lo, 1);
+    let j = k - mid - 1;
+    if lo < hi && 0 <= mid && mid < vec.len(a) && 0 <= j && j < vec.len(b) {
+      if vsort.before(o, s, b[j], a[mid]) { continue(lo, mid) } else { continue(mid + 1, hi) }
+    } else {
+      break(lo)
+    }
+  }
+}
+
+type vsort.Joined : Own { joined(r: Str, last: vsort.Line, some: Bool) }
+
+proc vsort.add(ref o: vsort.Order, ref s: Str, r: vsort.Joined, l: vsort.Line) -> vsort.Joined {
+  let joined(r, last, some) = r;
+  let same = o.unique && some && vsort.compare_keys(o, s, last, s, l) == 0;
+  vsort.Joined.joined(if same { r } else { text.append_range(r, s, l.at, l.end + 1) }, l, true)
+}
+
+// The text of the lines from `lo` on and before `hi` of both lists together, in pieces.
+proc vsort.texts(
+  ref o: vsort.Order, ref s: Str, ref a: vec.Vec(vsort.Line), ref b: vec.Vec(vsort.Line), lo: i64,
+  hi: i64
+) -> vec.Vec(Str) {
+  if hi - lo <= 16384 {
+    let i = vsort.split(o, s, a, b, lo);
+    let j = lo - i;
+    let x = if 0 < i && i <= vec.len(a) { a[i - 1] } else { vsort.Line.line(0, 0, -1) };
+    let y = if 0 < j && j <= vec.len(b) { b[j - 1] } else { vsort.Line.line(0, 0, -1) };
+    // The line before the first one.
+    let last = if x.end < 0 {
+      y
+    } else if y.end < 0 {
+      x
+    } else if vsort.before(o, s, y, x) {
+      x
+    } else {
+      y
+    };
+    let r = loop (
+      i: i64 = i, j: i64 = j, r: vsort.Joined = vsort.Joined.joined("", last, 0 < lo)
+    ) -> vsort.Joined {
+      if hi <= i + j {
+        break(r)
+      } else if 0 <= i && i < vec.len(a) {
+        if 0 <= j && j < vec.len(b) {
+          if vsort.before(o, s, b[j], a[i]) {
+            continue(i, j + 1, vsort.add(o, s, r, b[j]))
+          } else {
+            continue(i + 1, j, vsort.add(o, s, r, a[i]))
+          }
+        } else {
+          continue(i + 1, j, vsort.add(o, s, r, a[i]))
+        }
+      } else if 0 <= j && j < vec.len(b) {
+        continue(i, j + 1, vsort.add(o, s, r, b[j]))
+      } else {
+        break(r)
+      }
+    };
+    let joined(r, _, _) = r;
+    vec.push(vec.new(Str), r)
+  } else {
+    let mid = lo + i64.shr_u(hi - lo, 1);
+    par let x = vsort.texts(o, s, a, b, lo, mid), y = vsort.texts(o, s, a, b, mid, hi);
+    vsort.append(x, y)
+  }
+}
+
+// How many bytes, `most` at most, all lines that begin from byte `lo` on and before `hi` have in common with the one at `first`.
+proc vsort.shared(ref s: Str, end: i64, first: i64, lo: i64, hi: i64, most: i64) -> i64 {
+  if hi - lo <= 1048576 {
+    loop (
+      i: i64 = if lo == first { lo } else { vsort.find(s, end, lo - 1, hi) + 1 }, n: i64 = most
+    ) -> i64 {
+      if hi <= i || n <= 0 {
+        break(n)
+      } else {
+        let to = option.or(text.find_byte(s, end, i), Str.len(s));
+        let n = std.min(n, to - i);
+        if 0 <= first && first <= i && 0 <= n && n <= Str.len(s) - i {
+          continue(to + 1, text.common(s, first, s, i, n))
+        } else {
+          break(0)
+        }
+      }
+    }
+  } else {
+    let mid = lo + i64.shr_u(hi - lo, 1);
+    par let a = vsort.shared(s, end, first, lo, mid, most),
+      b = vsort.shared(s, end, first, mid, hi, most);
+    std.min(a, b)
+  }
+}
+
+// Writes the lines from byte `from` on and before `to` in order.
+proc vsort.write(
+  ref order: vsort.Order, ref s: Str, from: i64, to: i64, w: vsort.Out
+) -> vsort.Out {
+  // Up to a thousand bytes, and only if the first lines have some.
+  let line = vsort.find(s, order.end, from, to) - from;
+  let some = if 0 < vec.len(order.keys) || to <= from {
+    0
+  } else {
+    vsort.shared(s, order.end, from, from, std.min(to, from + 4096), std.min(line, 1000))
+  };
+  let skip = if some == 0 { 0 } else { vsort.shared(s, order.end, from, from, to, some) };
+  let o = vsort.Order.order(
+    vec.clone(order.keys, fn(k) => k), order.tab, order.whole, order.last, order.back, order.unique,
+    order.end, skip
+  );
+  let mid = from + i64.shr_u(to - from, 1);
+  let grain = std.max(131072, i64.div(to - from, 32));
+  par let a = vsort.part(o, s, from, from, mid, grain, false),
+    b = vsort.part(o, s, from, mid, to, grain, false);
+  let n = vec.len(a) + vec.len(b);
+  // Half a million lines at a time.
+  let w = loop (i: i64 = 0, w: vsort.Out = vsort.flush(w)) -> vsort.Out {
+    if n <= i || w.code != 0 {
+      break(w)
+    } else {
+      let hi = std.min(i + 524288, n);
+      let pieces = vsort.texts(o, s, a, b, i, hi);
+      let w = loop (k: i64 = 0, w: vsort.Out = w) -> vsort.Out where 0 <= k {
+        if k < vec.len(pieces) && w.code == 0 {
+          let code = match io.write_all(w.h, pieces[k]) {
+            ok => 0,
+            error(code) => code,
+          };
+          continue(k + 1, w with { code = code })
+        } else {
+          break(w)
+        }
+      };
+      vsort.free_texts(pieces);
+      continue(hi, w)
+    }
+  };
+  vec.drop(a);
+  vec.drop(b);
+  vsort.free_order(o);
+  w
+}
+
+// ----- Parts in files -----
+
+// A text of which `s` is a piece; `ended`: there is nothing behind it.
+type vsort.Source : Own { source(h: option.Owned(io.Handle), s: Str, ended: Bool) }
+
+proc vsort.free_source(r: vsort.Source) {
+  let source(h, s, _) = r;
+  Str.drop(s);
+  match h {
+    none => {},
+    some(h) => {
+      let _ = io.close(h);
+    },
+  }
+}
+
+// `s` from byte `from` on with more behind it. `code`: that of an error.
+type vsort.More : Own { more(r: vsort.Source, code: i64) }
+
+proc vsort.more(r: vsort.Source, from: i64, end: i64) -> vsort.More {
+  let source(h, s, ended) = r;
+  let rest = text.slice(s, from, Str.len(s));
+  Str.drop(s);
+  match h {
+    none => vsort.More.more(vsort.Source.source(option.Owned.none(), rest, true), 0),
+    some(h) => {
+      let grown = loop (s: Str = rest) -> io.Grown {
+        match io.read_text_once(h, s, std.min(std.max(Str.len(s), 1048576), 1073741824)) {
+          ok(s, count) => break(io.Grown.ok(s, count)),
+          error(s, code) => if code == io.interrupted() {
+            continue(s)
+          } else {
+            break(io.Grown.error(s, code))
+          },
+        }
+      };
+      match grown {
+        error(s, code) => vsort.More.more(vsort.Source.source(option.Owned.some(h), s, true), code),
+        ok(s, count) => {
+          let n = Str.len(s);
+          let s = if count == 0 && 0 < n && text.byte_at(s, n - 1) != end {
+            text.push_byte(s, end)
+          } else {
+            s
+          };
+          vsort.More.more(vsort.Source.source(option.Owned.some(h), s, count == 0), 0)
+        },
+      }
+    },
+  }
+}
+
+// `lines[i]`: the first line of `sources[i]` that was not written yet; its end is -1 before the first one. `heap`: the numbers of those that have
+// one; no line stands before the one at half its place.
+type vsort.Merge : Own {
+  merge(sources: vec.Vec(vsort.Source), lines: vec.Vec(vsort.Line), heap: vec.Vec(i64), code: i64),
+}
+
+proc vsort.earlier(
+  ref o: vsort.Order, ref sources: vec.Vec(vsort.Source), ref lines: vec.Vec(vsort.Line), i: i64,
+  j: i64
+) -> Bool {
+  if 0 <= i && 0 <= j && i < vec.len(sources) && j < vec.len(sources) && i < vec.len(lines)
+    && j < vec.len(lines) {
+    let x = lines[i];
+    let y = lines[j];
+    if x.key != y.key {
+      x.key < y.key
+    } else {
+      let r = vsort.compare(o, sources[i].s, x, sources[j].s, y);
+      r < 0 || r == 0 && i < j
+    }
+  } else {
+    false
+  }
+}
+
+// Goes to the next line of source `i`. `heap` is not changed; the end of the line is -1 if there is none.
+proc vsort.advance(ref o: vsort.Order, m: vsort.Merge, i: i64) -> vsort.Merge {
+  loop (m: vsort.Merge = m) -> vsort.Merge {
+    let merge(sources, lines, heap, code) = m;
+    if 0 <= i && i < vec.len(sources) && i < vec.len(lines) {
+      let from = lines[i].end + 1;
+      match text.find_byte(sources[i].s, o.end, from) {
+        some(end) => {
+          let l = vsort.line_at(o, sources[i].s, from, end);
+          break(vsort.Merge.merge(sources, vec.set(lines, i, l), heap, code))
+        },
+        none => if sources[i].ended {
+          break(
+            vsort.Merge.merge(sources, vec.set(lines, i, vsort.Line.line(0, 0, -1)), heap, code)
+          )
+        } else {
+          let taken(sources, r) = vec.swap(
+            sources, i, vsort.Source.source(option.Owned.none(), "", true)
+          );
+          let more(r, failed) = vsort.more(r, from, o.end);
+          if i < vec.len(sources) {
+            let taken(sources, old) = vec.swap(sources, i, r);
+            vsort.free_source(old);
+            continue(
+              vsort.Merge.merge(
+                sources, vec.set(lines, i, vsort.Line.line(0, 0, -1)), heap,
+                if code == 0 { failed } else { code }
+              ),
+            )
+          } else {
+            vsort.free_source(r);
+            break(vsort.Merge.merge(sources, lines, heap, code))
+          }
+        },
+      }
+    } else {
+      break(vsort.Merge.merge(sources, lines, heap, code))
+    }
+  }
+}
+
+// Puts the number at `at` where it belongs, further down.
+proc vsort.settle(
+  ref o: vsort.Order, ref sources: vec.Vec(vsort.Source), ref lines: vec.Vec(vsort.Line),
+  heap: vec.Vec(i64), at: i64
+) -> vec.Vec(i64) {
+  loop (at: i64 = at, heap: vec.Vec(i64) = heap) -> vec.Vec(i64) {
+    let a = 2 * at + 1;
+    if 0 <= at && at < a && a < vec.len(heap) {
+      let b = a + 1;
+      let k = if b < vec.len(heap) && vsort.earlier(o, sources, lines, heap[b], heap[a]) {
+        b
+      } else {
+        a
+      };
+      if 0 <= k && k < vec.len(heap) && at < vec.len(heap)
+        && vsort.earlier(o, sources, lines, heap[k], heap[at]) {
+        continue(k, vec.exchange(heap, at, k))
+      } else {
+        break(heap)
+      }
+    } else {
+      break(heap)
+    }
+  }
+}
+
+type vsort.Written : Own { written(w: vsort.Out, code: i64) }
+
+// Writes all lines of the sources, each of which is in order. `code`: that of an error of reading.
+proc vsort.merged(
+  ref o: vsort.Order, sources: vec.Vec(vsort.Source), w: vsort.Out
+) -> vsort.Written {
+  let n = vec.len(sources);
+  let lines = loop (i: i64 = 0, v: vec.Vec(vsort.Line) = vec.new()) -> vec.Vec(vsort.Line) {
+    if i < n { continue(i + 1, vec.push(v, vsort.Line.line(0, 0, -1))) } else { break(v) }
+  };
+  let m = loop (
+    i: i64 = 0, m: vsort.Merge = vsort.Merge.merge(sources, lines, vec.new(), 0)
+  ) -> vsort.Merge where 0 <= i {
+    if i < n {
+      let merge(sources, lines, heap, code) = vsort.advance(o, m, i);
+      let some = i < vec.len(lines) && 0 <= lines[i].end;
+      continue(
+        i + 1, vsort.Merge.merge(sources, lines, if some { vec.push(heap, i) } else { heap }, code)
+      )
+    } else {
+      break(m)
+    }
+  };
+  let merge(sources, lines, heap, code) = m;
+  let heap = loop (i: i64 = i64.shr_u(vec.len(heap), 1), heap: vec.Vec(i64) = heap) -> vec.Vec(
+    i64
+  ) {
+    if i < 0 { break(heap) } else { continue(i - 1, vsort.settle(o, sources, lines, heap, i)) }
+  };
+  // `last`: the last line that was written, for `-u`; `key` is -1 before the first one, or else its number.
+  loop (
+    m: vsort.Merge = vsort.Merge.merge(sources, lines, heap, code), w: vsort.Out = w,
+    last: Str = "", key: i64 = 0, first: Bool = true
+  ) -> vsort.Written {
+    let merge(sources, lines, heap, code) = m;
+    let i = if 0 < vec.len(heap) { heap[0] } else { -1 };
+    if 0 <= i && i < vec.len(sources) && i < vec.len(lines) && w.code == 0 {
+      let l = lines[i];
+      let same = o.unique && !first
+        && vsort.compare_keys(o, last, vsort.Line.line(key, 0, Str.len(last)), sources[i].s, l)
+          == 0;
+      let w = if same {
+        w
+      } else {
+        let w = w with { buffer = text.append_range(w.buffer, sources[i].s, l.at, l.end + 1) };
+        if 262144 < Str.len(w.buffer) { vsort.flush(w) } else { w }
+      };
+      let last = if o.unique && !same {
+        text.append_range(text.clear(last), sources[i].s, l.at, l.end)
+      } else {
+        last
+      };
+      let merge(sources, lines, heap, code) = vsort.advance(
+        o, vsort.Merge.merge(sources, lines, heap, code), i
+      );
+      let some = i < vec.len(lines) && 0 <= lines[i].end;
+      let heap = if some {
+        heap
+      } else if 0 < vec.len(heap) {
+        let heap = vec.exchange(heap, 0, vec.len(heap) - 1);
+        let taken(heap, _) = vec.pop(heap);
+        heap
+      } else {
+        heap
+      };
+      let heap = vsort.settle(o, sources, lines, heap, 0);
+      continue(vsort.Merge.merge(sources, lines, heap, code), w, last, l.key, false)
+    } else {
+      Str.drop(last);
+      vec.drop(lines);
+      vec.drop(heap);
+      vec.drain(sources, vsort.free_source);
+      break(vsort.Written.written(vsort.flush(w), code))
+    }
+  }
+}
+
+// ----- Reading and sorting -----
+
+// `limit`: the bytes of memory to use. `dir`: where parts wait. `parts`: those that wait, in the order of the input. `most`: how many may wait
+// at the same time, or 0 as long as none was made. `fault`: what went wrong.
+type vsort.Job : Own {
+  job(
+    o: vsort.Order, limit: i64, dir: Str, parts: vec.Vec(io.Handle), most: i64, made: i64,
+    fault: Str
+  ),
+}
+
+proc vsort.fail(j: vsort.Job, ref what: Str, code: i64) -> vsort.Job {
+  if 0 < Str.len(j.fault) {
+    j
+  } else {
+    j with {
+      fault = json.push_all(json.push_all(Str.concat(j.fault, what), ": "), io.message(code)),
+    }
+  }
+}
+
+proc vsort.fail_to(j: vsort.Job, ref output: Str, code: i64) -> vsort.Job {
+  if Str.len(output) == 0 { vsort.fail(j, "the output", code) } else { vsort.fail(j, output, code) }
+}
+
+// A new file in `dir` without a name: it is gone when the program ends, in whatever way.
+proc vsort.nameless(ref dir: Str, made: i64) -> io.Open {
+  let now = time.now();
+  let name = $"vsort.{now}.{made}";
+  let path = fs.join(dir, name);
+  Str.drop(name);
+  // For reading and writing, only for this user, and only if there is no such file.
+  let r = fs.open_with(path, 194, 384);
+  let r = match r {
+    error(code) => io.Open.error(code),
+    ok(h) => {
+      let _ = fs.remove(path);
+      io.Open.ok(h)
+    },
+  };
+  Str.drop(path);
+  r
+}
+
+// A part that was written waits until it is read again.
+proc vsort.keep(j: vsort.Job, w: vsort.Out) -> vsort.Job {
+  let out(h, buffer, code) = vsort.flush(w);
+  Str.drop(buffer);
+  let code = if code != 0 {
+    code
+  } else {
+    match fs.seek(h, 0) {
+      ok(_) => 0,
+      error(code) => code,
+    }
+  };
+  let j = if code == 0 { j } else { vsort.fail(j, "a part that waits in a file", code) };
+  j with { parts = vec.push(j.parts, h), made = j.made + 1 }
+}
+
+proc vsort.sources(parts: vec.Vec(io.Handle)) -> vec.Vec(vsort.Source) {
+  let turned = loop (
+    v: vec.Vec(io.Handle) = parts, r: vec.Vec(vsort.Source) = vec.new()
+  ) -> vec.Vec(vsort.Source) {
+    if 0 < vec.len(v) {
+      let taken(v, h) = vec.pop(v);
+      continue(v, vec.push(r, vsort.Source.source(option.Owned.some(h), "", false)))
+    } else {
+      vec.free(v);
+      break(r)
+    }
+  };
+  loop (v: vec.Vec(vsort.Source) = turned, r: vec.Vec(vsort.Source) = vec.new()) -> vec.Vec(
+    vsort.Source
+  ) {
+    if 0 < vec.len(v) {
+      let taken(v, x) = vec.pop(v);
+      continue(v, vec.push(r, x))
+    } else {
+      vec.free(v);
+      break(r)
+    }
+  }
+}
+
+fn vsort.is_good(ref j: vsort.Job) -> Bool { Str.len(j.fault) == 0 }
+
+// How many parts may wait, each of which is an open file: 200, or fewer where the system lets a program have only a few. One more
+// is needed for what they are put together into.
+proc vsort.most_parts() -> i64 {
+  loop (v: vec.Vec(io.Handle) = vec.new()) -> i64 {
+    let next = if vec.len(v) < 201 { fs.open("/") } else { io.Open.error(0) };
+    match next {
+      ok(h) => continue(vec.push(v, h)),
+      error(_) => {
+        let n = vec.len(v);
+        vec.drain(v, proc(h) => {
+          let _ = io.close(h);
+        });
+        break(std.max(n - 1, 2))
+      },
+    }
+  }
+}
+
+// All parts into one, so that no more files are open than a program may have.
+proc vsort.shorten(j: vsort.Job) -> vsort.Job {
+  let j = if j.most == 0 { j with { most = vsort.most_parts() } } else { j };
+  if vec.len(j.parts) < j.most || !vsort.is_good(j) {
+    j
+  } else {
+    match vsort.nameless(j.dir, j.made) {
+      error(code) => {
+        let dir = Str.clone(j.dir);
+        let j = vsort.fail(j, dir, code);
+        Str.drop(dir);
+        j
+      },
+      ok(h) => {
+        let job(o, limit, dir, parts, most, made, fault) = j;
+        let written(w, code) = vsort.merged(o, vsort.sources(parts), vsort.Out.out(h, "", 0));
+        let j = vsort.Job.job(o, limit, dir, vec.new(), most, made, fault);
+        let j = if code == 0 { j } else { vsort.fail(j, "a part that waits in a file", code) };
+        vsort.keep(j, w)
+      },
+    }
+  }
+}
+
+// Sorts the first `end` bytes of `s`, which are whole lines, into parts that wait.
+proc vsort.spill(j: vsort.Job, ref s: Str, end: i64) -> vsort.Job {
+  let lines = vsort.count(s, j.o.end, 0, end);
+  // A line needs up to 48 bytes besides its text.
+  let pieces = std.max(1, i64.div(lines, std.max(i64.div(j.limit, 100), 1)) + 1);
+  loop (k: i64 = 1, from: i64 = 0, j: vsort.Job = vsort.shorten(j)) -> vsort.Job {
+    if end <= from || !vsort.is_good(j) {
+      break(j)
+    } else {
+      let to = if pieces <= k {
+        end
+      } else {
+        let at = std.max(from, i64.div(end, pieces) * k);
+        std.min(option.or(text.find_byte(s, j.o.end, at), end) + 1, end)
+      };
+      match vsort.nameless(j.dir, j.made) {
+        error(code) => {
+          let dir = Str.clone(j.dir);
+          let j = vsort.fail(j, dir, code);
+          Str.drop(dir);
+          break(j)
+        },
+        ok(h) => {
+          let w = vsort.write(j.o, s, from, to, vsort.Out.out(h, "", 0));
+          continue(k + 1, to, vsort.shorten(vsort.keep(j, w)))
+        },
+      }
+    }
+  }
+}
+
+// The byte behind the last end of a line before `n`, and not before `from`, or -1.
+proc vsort.last_end(ref s: Str, end: i64, from: i64, n: i64) -> i64 {
+  loop (i: i64 = n) -> i64 {
+    if i <= from {
+      break(-1)
+    } else if text.byte_at(s, i - 1) == end {
+      break(i)
+    } else {
+      continue(i - 1)
+    }
+  }
+}
+
+type vsort.Read : Own { read(j: vsort.Job, s: Str) }
+
+// Reads what `h` has behind `s`. As soon as there is a third of the memory, all whole lines go into a part.
+proc vsort.read_all(j: vsort.Job, s: Str, h: io.Handle, ref name: Str) -> vsort.Read {
+  let size = match fs.metadata_of_handle(h) {
+    ok(_, size, _, _) => size,
+    error(_) => 0,
+  };
+  let most = std.max(i64.div(j.limit, 3), 65536);
+  let start = Str.len(s);
+  let r = loop (j: vsort.Job = j, s: Str = s, left: i64 = size, start: i64 = start) -> vsort.Read {
+    let n = Str.len(s);
+    let room = std.min(std.max(left + 1, 65536), std.max(most - n, 65536));
+    let room = std.min(room, 67108864);
+    if room < 0 || !vsort.is_good(j) {
+      break(vsort.Read.read(j, s))
+    } else {
+      match io.read_text_once(h, s, room) {
+        error(s, code) => if code == io.interrupted() {
+          continue(j, s, left, start)
+        } else {
+          break(vsort.Read.read(vsort.fail(j, name, code), s))
+        },
+        ok(s, count) => if count == 0 {
+          // The last line of a file ends, too.
+          let s = if start < Str.len(s) && text.byte_at(s, Str.len(s) - 1) != j.o.end {
+            text.push_byte(s, j.o.end)
+          } else {
+            s
+          };
+          break(vsort.Read.read(j, s))
+        } else {
+          let to = if Str.len(s) < most { -1 } else { vsort.last_end(s, j.o.end, n, Str.len(s)) };
+          if to < 0 {
+            continue(j, s, left - count, start)
+          } else {
+            let j = vsort.spill(j, s, to);
+            let rest = text.slice(s, to, Str.len(s));
+            Str.drop(s);
+            continue(j, rest, left - count, 0)
+          }
+        },
+      }
+    }
+  };
+  io.close(h);
+  r
+}
+
+proc vsort.open(ref path: Str) -> io.Open { if path == "-" { io.stdin() } else { fs.open(path) } }
+
+// Writes the lines of `s`, and of the parts, in order to `output`, or to the standard output if that has no name.
+proc vsort.finish(j: vsort.Job, s: Str, ref output: Str) -> vsort.Job {
+  let lines = if Str.len(s) < 16777216 { 0 } else { vsort.count(s, j.o.end, 0, Str.len(s)) };
+  let whole = vec.len(j.parts) == 0 && lines <= i64.div(j.limit, 100);
+  let j = if whole { j } else { vsort.spill(j, s, Str.len(s)) };
+  if !vsort.is_good(j) {
+    Str.drop(s);
+    j
+  } else {
+    let r = match if Str.len(output) == 0 { io.stdout() } else { fs.create(output) } {
+      error(code) => vsort.fail_to(j, output, code),
+      ok(h) => {
+        let w = vsort.Out.out(h, "", 0);
+        let job(o, limit, dir, parts, most, made, fault) = j;
+        let written(w, code) = if whole {
+          vec.drain(parts, proc(h) => {
+            let _ = io.close(h);
+          });
+          vsort.Written.written(vsort.write(o, s, 0, Str.len(s), w), 0)
+        } else {
+          vsort.merged(o, vsort.sources(parts), w)
+        };
+        let j = vsort.Job.job(o, limit, dir, vec.new(), most, made, fault);
+        let j = if code == 0 { j } else { vsort.fail(j, "a part that waits in a file", code) };
+        let code = vsort.close(w);
+        if code == 0 || code == io.broken_pipe() { j } else { vsort.fail_to(j, output, code) }
+      },
+    };
+    Str.drop(s);
+    r
+  }
+}
+
+proc vsort.complain(s: Str) -> i64 {
+  io.eprint_line(json.push_all("vsort: ", s));
+  2
+}
+
+// ----- Is it in order? -----
+
+// The status: 0 if the lines of the file are in order, 1 if not, and 2 after an error. `loud`: says which line is not.
+proc vsort.check(ref o: vsort.Order, ref path: Str, loud: Bool) -> i64 {
+  match vsort.open(path) {
+    error(code) => vsort.complain(
+      json.push_all(json.push_all(Str.clone(path), ": "), io.message(code))
+    ),
+    ok(h) => {
+      let sources = vec.push(
+        vec.new(vsort.Source), vsort.Source.source(option.Owned.some(h), "", false)
+      );
+      let lines = vec.push(vec.new(vsort.Line), vsort.Line.line(0, 0, -1));
+      loop (
+        m: vsort.Merge = vsort.Merge.merge(sources, lines, vec.new(), 0), last: Str = "",
+        key: i64 = 0, n: i64 = 0
+      ) -> i64 {
+        let merge(sources, lines, heap, code) = vsort.advance(o, m, 0);
+        let l = if 0 < vec.len(lines) { lines[0] } else { vsort.Line.line(0, 0, -1) };
+        let r = if l.end < 0 || code != 0 || vec.len(sources) == 0 {
+          0
+        } else if n == 0 {
+          -1
+        } else {
+          let r = vsort.compare(o, last, vsort.Line.line(key, 0, Str.len(last)), sources[0].s, l);
+          r
+        };
+        let bad = 0 < n && 0 <= l.end && code == 0 && (0 < r || r == 0 && o.unique);
+        if bad || l.end < 0 || code != 0 || vec.len(sources) == 0 {
+          if bad && loud && 0 < vec.len(sources) {
+            let line = text.slice(sources[0].s, l.at, l.end + 1);
+            let place = $"vsort: {path}:{n + 1}: disorder: {line}";
+            io.eprint_str(place);
+            Str.drop(place);
+            Str.drop(line);
+          }
+          Str.drop(last);
+          vec.drop(lines);
+          vec.drop(heap);
+          vec.drain(sources, vsort.free_source);
+          break(
+            if code != 0 {
+              vsort.complain(json.push_all(json.push_all(Str.clone(path), ": "), io.message(code)))
+            } else if bad {
+              1
+            } else {
+              0
+            }
+          )
+        } else {
+          let last = text.append_range(text.clear(last), sources[0].s, l.at, l.end);
+          continue(vsort.Merge.merge(sources, lines, heap, code), last, l.key, n + 1)
+        }
+      }
+    },
+  }
+}
+
+// ----- The command line -----
+
+fn vsort.plain_key() -> vsort.Key {
+  vsort.Key.key(0, 0, -1, 0, 0, false, false, false, false, false, false)
+}
+
+// `k` with the option `b`; `end`: it stands behind the end of the key. A kind of -1: two kinds do not go together, or there is no such option.
+fn vsort.option(k: vsort.Key, b: i64, end: Bool) -> vsort.Key {
+  if b == 'b' {
+    if end { k with { right = true } } else { k with { left = true } }
+  } else if b == 'r' {
+    k with { back = true }
+  } else if b == 'f' {
+    k with { fold = true }
+  } else if b == 'd' {
+    k with { words = true }
+  } else if b == 'i' {
+    k with { seen = true }
+  } else if b == 'n' || b == 'g' || b == 'h' || b == 'M' || b == 'V' {
+    k with { kind = if k.kind == 0 || k.kind == b { b } else { -1 } }
+  } else {
+    k with { kind = -1 }
+  }
+}
+
+type vsort.Spec { bad, spec(field: i64, skip: i64, end: i64, dot: Bool) }
+
+// `3` or `3.2` at byte `i`.
+proc vsort.place(ref s: Str, i: i64) -> vsort.Spec {
+  let a = vsort.digits_end(s, i, Str.len(s));
+  let dot = a < Str.len(s) && text.byte_at(s, a) == '.';
+  let b = if dot { vsort.digits_end(s, a + 1, Str.len(s)) } else { a };
+  let one = text.slice(s, i, a);
+  let two = text.slice(s, a + 1, b);
+  let field = if 18 < a - i { 1000000000000000000 } else { option.or(text.parse_i64(one), 0) };
+  let skip = if !dot {
+    0
+  } else if 18 < b - a {
+    1000000000000000000
+  } else {
+    option.or(text.parse_i64(two), -1)
+  };
+  Str.drop(one);
+  Str.drop(two);
+  if field < 1 || skip < 0 { vsort.Spec.bad } else { vsort.Spec.spec(field, skip, b, dot) }
+}
+
+proc vsort.with_all(k: vsort.Key, ref s: Str, i: i64, to: i64, end: Bool) -> vsort.Key {
+  loop (i: i64 = i, k: vsort.Key = k) -> vsort.Key {
+    if i < to && 0 <= k.kind {
+      continue(i + 1, vsort.option(k, text.byte_at(s, i), end))
+    } else {
+      break(k)
+    }
+  }
+}
+
+// `2,3n` or `1.2b,1.5`. Without options of its own a key has those of the command line, `all`.
+proc vsort.key_of(ref s: Str, all: vsort.Key) -> vsort.Key {
+  match vsort.place(s, 0) {
+    bad => vsort.plain_key() with { kind = -1 },
+    spec(field, skip, i, dot) => if dot && skip == 0 {
+      vsort.plain_key() with { kind = -1 }
+    } else {
+      let k = vsort.plain_key() with { first = field - 1, skip = std.max(skip - 1, 0) };
+      let comma = option.or(text.find_byte(s, ',', i), Str.len(s));
+      let k = vsort.with_all(k, s, i, comma, false);
+      let own = i < comma;
+      let k = if comma == Str.len(s) {
+        k
+      } else {
+        match vsort.place(s, comma + 1) {
+          bad => k with { kind = -1 },
+          spec(field, skip, i, _) => vsort.with_all(
+            k with { last = field - 1, count = skip }, s, i, Str.len(s), true
+          ),
+        }
+      };
+      let plain = k.kind == 0 && !k.back && !k.left && !k.right && !k.fold && !k.words && !k.seen;
+      if own && k.kind < 0 || !plain {
+        k
+      } else {
+        all with { first = k.first, skip = k.skip, last = k.last, count = k.count }
+      }
+    },
+  }
+}
+
+// The memory for `-S`: a number with K, M, G, T, b or %; without one K is meant. -1 if it is no such text.
+proc vsort.memory(ref s: Str, all: i64) -> i64 {
+  let end = vsort.digits_end(s, 0, Str.len(s));
+  let digits = text.slice(s, 0, end);
+  let n = option.or(text.parse_i64(digits), -1);
+  Str.drop(digits);
+  let b = text.lower_byte(text.byte_at(s, end));
+  let unit = if end == Str.len(s) || b == 'k' {
+    1024
+  } else if b == 'b' {
+    1
+  } else if b == 'm' {
+    1048576
+  } else if b == 'g' {
+    1073741824
+  } else if b == 't' {
+    1099511627776
+  } else if b == '%' {
+    i64.div(all, 100)
+  } else {
+    -1
+  };
+  if n < 0 || unit < 0 || end + 1 < Str.len(s) {
+    -1
+  } else if unit != 0 && i64.div(4611686018427387904, unit) < n {
+    4611686018427387904
+  } else {
+    n * unit
+  }
+}
+
+// The bytes of memory that are free, as Linux says it, or 2 GB.
+proc vsort.free_memory() -> i64 {
+  match fs.read("/proc/meminfo") {
+    error(_) => 2147483648,
+    ok(s) => {
+      let n = match text.find(s, "MemAvailable:", 0) {
+        none => 0,
+        some(i) => {
+          let from = vsort.skip(s, i + 13, Str.len(s), true);
+          let digits = text.slice(s, from, vsort.digits_end(s, from, Str.len(s)));
+          let n = option.or(text.parse_i64(digits), 0);
+          Str.drop(digits);
+          n
+        },
+      };
+      Str.drop(s);
+      if 0 < n && n < 1099511627776 { n * 1024 } else { 2147483648 }
+    },
+  }
+}
+
+fn vsort.is_there(ref a: args.Result, key: args.Text) -> Bool {
+  let v = args.get(a, key);
+  let r = option.has(v);
+  let _ = option.free(v, Str.drop);
+  r
+}
+
+// Where files for a while go: Windows has a variable for that, and no `/tmp`.
+proc vsort.usual_dir() -> Str {
+  if fs.exists("/tmp") {
+    "/tmp"
+  } else {
+    match env.var("TEMP") {
+      value(s) => s,
+      missing => "/tmp",
+      error(_) => "/tmp",
+    }
+  }
+}
+
+proc main() -> i64 {
+  let p = args.program("vsort", "Sorts the lines of files.");
+  let added(p, numbers) = args.flag(p, "numeric-sort", "n", "By the number at the beginning.");
+  let added(p, general) = args.flag(
+    p, "general-numeric-sort", "g", "The same with numbers such as 1e3, inf and nan."
+  );
+  let added(p, human) = args.flag(
+    p, "human-numeric-sort", "h", "The same with units: 2K stands before 1G."
+  );
+  let added(p, months) = args.flag(p, "month-sort", "M", "By the English name of a month.");
+  let added(p, versions) = args.flag(
+    p, "version-sort", "V", "Texts, and the numbers in them by their value."
+  );
+  let added(p, back) = args.flag(p, "reverse", "r", "In the opposite order.");
+  let added(p, fold) = args.flag(p, "ignore-case", "f", "Small letters count as capital ones.");
+  let added(p, words) = args.flag(
+    p, "dictionary-order", "d", "Only letters, digits and blanks count."
+  );
+  let added(p, seen) = args.flag(
+    p, "ignore-nonprinting", "i", "Only the bytes from space to ~ count."
+  );
+  let added(p, blanks) = args.flag(
+    p, "ignore-leading-blanks", "b", "Blanks in front do not count."
+  );
+  let added(p, keys) = args.option(
+    p, "key", "k", "FROM[,TO]",
+    "By a part of the line: 2,2 is the second field, 1.3,1.5 bytes 3 to 5 of the first; options may follow, as in 2,2nr.",
+  );
+  let p = args.many(p);
+  let added(p, tab) = args.option(
+    p, "field-separator", "t", "BYTE",
+    "What stands between fields, instead of the place where blanks begin."
+  );
+  let added(p, unique) = args.flag(
+    p, "unique", "u", "Only the first of the lines with the same keys."
+  );
+  let added(p, stable) = args.flag(
+    p, "stable", "s", "Lines with the same keys stay in the order of the input."
+  );
+  let added(p, check) = args.flag(
+    p, "check", "c", "Says which line is the first that is not in order; the status is 1 then."
+  );
+  let added(p, silent) = args.flag(p, "check-silent", "C", "The same without a word.");
+  let added(p, merge) = args.flag(
+    p, "merge", "m", "The files are in order already; they are sorted all the same."
+  );
+  let added(p, output) = args.option(
+    p, "output", "o", "FILE", "Writes there, also if it is one of the files that are read."
+  );
+  let added(p, zero) = args.flag(p, "zero-terminated", "z", "Lines end with a zero byte.");
+  let added(p, memory) = args.option(
+    p, "buffer-size", "S", "SIZE",
+    "How much memory to use: 500M, 2G or 30%; half of what is free without this."
+  );
+  let added(p, dir) = args.option(
+    p, "temporary-directory", "T", "DIRECTORY",
+    "Where parts wait that have no room in the memory; TMPDIR or /tmp without this."
+  );
+  let added(p, files) = args.positional(
+    p, "FILE", "What to sort; - is the standard input, as without any."
+  );
+  let p = args.many(args.optional(p));
+  match args.read(p) {
+    stop(status) => status,
+    ok(a) => {
+      let all = vsort.plain_key();
+      let all = if args.has(a, numbers) { vsort.option(all, 'n', false) } else { all };
+      let all = if args.has(a, general) { vsort.option(all, 'g', false) } else { all };
+      let all = if args.has(a, human) { vsort.option(all, 'h', false) } else { all };
+      let all = if args.has(a, months) { vsort.option(all, 'M', false) } else { all };
+      let all = if args.has(a, versions) { vsort.option(all, 'V', false) } else { all };
+      let b = args.has(a, blanks);
+      let all = all with {
+        back = args.has(a, back),
+        fold = args.has(a, fold),
+        words = args.has(a, words),
+        seen = args.has(a, seen),
+        left = b,
+        right = b,
+      };
+      let end = if args.has(a, zero) { 0 } else { 10 };
+      let given = args.texts(a, keys);
+      let both = "-n, -g, -h, -M and -V do not go together";
+      // They may if every key has an order of its own. -2 is what the others get.
+      let all = if all.kind < 0 { all with { kind = -2 } } else { all };
+      let fault = if all.kind < 0 && vec.len(given) == 0 { Str.clone(both) } else { "" };
+      let plain = all.kind == 0 && !b && !all.fold && !all.words && !all.seen;
+      let keys = loop (i: i64 = 0, v: vec.Vec(vsort.Key) = vec.new()) -> vec.Vec(vsort.Key)
+        where 0 <= i {
+        if i < vec.len(given) {
+          let k = vsort.key_of(given[i], all);
+          continue(i + 1, vec.push(v, k))
+        } else {
+          break(if vec.len(given) == 0 && !plain { vec.push(v, all) } else { v })
+        }
+      };
+      let fault = loop (i: i64 = 0, fault: Str = fault) -> Str where 0 <= i {
+        if i < vec.len(given) && i < vec.len(keys) {
+          let k = keys[i];
+          let fault = if Str.len(fault) != 0 {
+            fault
+          } else if k.kind == -2 {
+            Str.concat(fault, both)
+          } else if k.kind < 0 {
+            json.push_all(fault, $"{given[i]} is no key; 2, 2,2nr and 1.3,1.5 are")
+          } else {
+            fault
+          };
+          continue(i + 1, fault)
+        } else {
+          break(fault)
+        }
+      };
+      let mixed = loop (i: i64 = 0) -> Bool where 0 <= i {
+        if i < vec.len(keys) {
+          let k = keys[i];
+          if (k.words || k.seen) && 0 < k.kind && k.kind != 'V' {
+            break(true)
+          } else {
+            continue(i + 1)
+          }
+        } else {
+          break(false)
+        }
+      };
+      let fault = if mixed && Str.len(fault) == 0 {
+        json.push_all(fault, "-d and -i do not go together with -n, -g, -h and -M")
+      } else {
+        fault
+      };
+      vsort.free_texts(given);
+      Str.drop(both);
+      let tab_option = tab;
+      let tab = args.or(a, tab, "");
+      let fault = if vsort.is_there(a, tab_option) && Str.len(tab) != 1 && tab != "\\0" {
+        json.push_all(fault, "-t takes one byte")
+      } else {
+        fault
+      };
+      let between = if tab == "\\0" { 0 } else { text.byte_at(tab, 0) };
+      Str.drop(tab);
+      let there = vsort.free_memory();
+      let size = args.or(a, memory, "50%");
+      let limit = vsort.memory(size, there);
+      let fault = if limit < 0 {
+        json.push_all(fault, $"{size} is no size of memory; 500M, 2G and 30% are")
+      } else {
+        fault
+      };
+      Str.drop(size);
+      let dir = args.or(a, dir, "");
+      let dir = if 0 < Str.len(dir) {
+        dir
+      } else {
+        Str.drop(dir);
+        match env.var("TMPDIR") {
+          value(s) => if 0 < Str.len(s) {
+            s
+          } else {
+            Str.drop(s);
+            vsort.usual_dir()
+          },
+          missing => vsort.usual_dir(),
+          error(_) => vsort.usual_dir(),
+        }
+      };
+      let unique = args.has(a, unique);
+      let o = vsort.Order.order(
+        keys, between, vec.len(keys) == 0, 0 < vec.len(keys) && !unique && !args.has(a, stable),
+        all.back, unique, end, 0
+      );
+      let files = args.texts(a, files);
+      let files = if vec.len(files) == 0 { vec.push(files, "-") } else { files };
+      let silent = args.has(a, silent);
+      let two = args.has(a, check) && silent;
+      let check = args.has(a, check) || silent;
+      let written = vsort.is_there(a, output);
+      let output = args.or(a, output, "");
+      args.free_result(a);
+      let fault = if Str.len(fault) != 0 {
+        fault
+      } else if two {
+        json.push_all(fault, "-c and -C do not go together")
+      } else if check && written {
+        json.push_all(fault, "-c and -C write nothing, so that -o has no meaning")
+      } else if written && Str.len(output) == 0 {
+        json.push_all(fault, "-o needs the name of a file")
+      } else if check && 1 < vec.len(files) {
+        json.push_all(fault, "-c and -C look at one file")
+      } else {
+        fault
+      };
+      let status = if 0 < Str.len(fault) {
+        Str.drop(dir);
+        vsort.free_order(o);
+        vsort.complain(Str.clone(fault))
+      } else if check {
+        Str.drop(dir);
+        let r = if 0 < vec.len(files) { vsort.check(o, files[0], !silent) } else { 0 };
+        vsort.free_order(o);
+        r
+      } else {
+        // At least enough for a few lines.
+        let j = vsort.Job.job(o, std.max(limit, 262144), dir, vec.new(), 0, 0, "");
+        let read(j, s) = loop (i: i64 = 0, r: vsort.Read = vsort.Read.read(j, "")) -> vsort.Read
+          where 0 <= i {
+          if i < vec.len(files) && vsort.is_good(r.j) {
+            let read(j, s) = r;
+            match vsort.open(files[i]) {
+              error(code) => continue(i + 1, vsort.Read.read(vsort.fail(j, files[i], code), s)),
+              ok(h) => continue(i + 1, vsort.read_all(j, s, h, files[i])),
+            }
+          } else {
+            break(r)
+          }
+        };
+        let j = if vsort.is_good(j) {
+          vsort.finish(j, s, output)
+        } else {
+          Str.drop(s);
+          j
+        };
+        let job(o, _, dir, parts, _, _, fault) = j;
+        vsort.free_order(o);
+        Str.drop(dir);
+        vec.drain(parts, proc(h) => {
+          let _ = io.close(h);
+        });
+        if 0 < Str.len(fault) {
+          vsort.complain(fault)
+        } else {
+          Str.drop(fault);
+          0
+        }
+      };
+      Str.drop(fault);
+      Str.drop(output);
+      vsort.free_texts(files);
+      status
+    },
+  }
+}

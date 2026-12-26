@@ -140,13 +140,7 @@ pub fn prepare(checked: &Checked, effects: &Effects, name: &str) -> Result<Optio
         return Err(outside.into_iter().map(refuse).collect());
     }
     let library: Vec<u32> = (0..checked.sources.len() as u32).filter(|f| effects.is_library(*f)).collect();
-    let (program, sites) = vow_lower::lower_schedules(
-        vow_lower::Input::new(checked.checker.env(), &|at| checked.place(at)),
-        name,
-        i64::from(PASS),
-        i64::from(FAIL),
-        &library,
-    )?;
+    let (program, sites) = vow_lower::lower_schedules(checked.given(), name, i64::from(PASS), i64::from(FAIL), &library)?;
     if !schedule::has_orders(&program) {
         return Ok(None);
     }

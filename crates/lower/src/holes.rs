@@ -73,6 +73,13 @@ pub(crate) struct Filled {
     before: Func,
 }
 
+impl Filled {
+    /// The second version and the first.
+    pub(crate) fn versions(&self) -> (FuncId, FuncId) {
+        (self.to, self.id)
+    }
+}
+
 /// Takes the second versions back: of the functions of which one version is in `over`, or of all.
 /// A computed field becomes a local, so a function with many large values can grow out of what
 /// the backends have room for.
@@ -484,7 +491,7 @@ fn peel(mut e: Expr) -> (Vec<(LocalId, Expr)>, Expr) {
 }
 
 /// `e` with `f` applied to the tails next to it, if it has some.
-fn tails(e: Expr, f: &mut dyn FnMut(Expr) -> Expr) -> Expr {
+pub(crate) fn tails(e: Expr, f: &mut dyn FnMut(Expr) -> Expr) -> Expr {
     match e {
         Expr::Let { local, val, body } => let_(local, *val, f(*body)),
         Expr::Par { calls, body } => Expr::Par { calls, body: Box::new(f(*body)) },
@@ -558,7 +565,7 @@ fn uses(e: &Expr, l: LocalId) -> bool {
 }
 
 /// Renames every local of `e`.
-fn rename(e: &mut Expr, to: &mut dyn FnMut(LocalId) -> LocalId) {
+pub(crate) fn rename(e: &mut Expr, to: &mut dyn FnMut(LocalId) -> LocalId) {
     match e {
         Expr::Local(l) => *l = to(*l),
         Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => {}

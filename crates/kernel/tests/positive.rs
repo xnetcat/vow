@@ -489,9 +489,10 @@ fn scramble(t: &TermRef) -> TermRef {
         Term::Auto { .. } => Term::Auto { span: sp },
         Term::Str { bytes, .. } => Term::Str { bytes: bytes.clone(), span: sp },
         Term::Float { bits, .. } => Term::Float { bits: *bits, span: sp },
-        Term::Loop { vars, ret, body, .. } => Term::Loop {
+        Term::Loop { vars, ret, ends, body, .. } => Term::Loop {
             vars: vars.iter().map(|v| vow_core::LoopVar { mult: v.mult, name: nm(), ty: s(&v.ty), init: s(&v.init), span: sp }).collect(),
             ret: s(ret),
+            ends: ends.map(s),
             body: s(body),
             span: sp,
         },

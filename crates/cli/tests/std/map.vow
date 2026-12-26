@@ -1,0 +1,200 @@
+// Programs that prove something about their maps with the laws of `std/laws/map.vow` and
+// `std/laws/intmap.vow`.
+
+import "std/map.vow";
+import "std/intmap.vow";
+import "std/vec.vow";
+import "std/table.vow";
+import "std/laws/map.vow";
+import "std/laws/intmap.vow";
+import "std/laws/table.vow";
+import "std/eq.vow";
+
+// A count that goes up is one more than it was.
+fn laws.counted(
+  ghost m: map.Map(i64), ghost word: Str, ghost right: map.Right(i64, m)
+) -> map.get(map.update(m, word, 0, fn(n) => n + 1), word, 0) == map.get(m, word, 0) + 1
+  where room: map.len(m) < 3221225472 {
+  ghost let is = map.get_put(map.update_put(right, word, 0, fn(n) => n + 1), 0);
+  auto
+}
+
+// Two changes at different keys do not touch each other.
+fn laws.both(
+  ghost m: intmap.Map(i64), ghost a: i64, ghost b: i64, ghost x: i64, ghost y: i64,
+  ghost right: intmap.Right(i64, m)
+) -> intmap.get(intmap.set(intmap.set(m, a, x), b, y), a, 0) == x
+  where room: intmap.len(m) < 3221225470, ne: a != b {
+  ghost let len = intmap.len_put(intmap.set_put(right, a, x));
+  ghost let old = intmap.get_set(right, a, x, 0);
+  ghost let same = intmap.get_set_other(intmap.set_right(right, a, x), b, y, a, 0);
+  auto
+}
+
+// How often `k` is among the first `i` numbers.
+fn laws.count(ref v: vec.Vec(i64), k: i64, i: i64) -> i64 decreases i {
+  if 0 < i && i <= vec.len(v) {
+    laws.count(v, k, i - 1) + (if v[i - 1] == k { 1 } else { 0 })
+  } else {
+    0
+  }
+}
+
+fn laws.count_next(ghost v: vec.Vec(i64), ghost k: i64, ghost i: i64) -> laws.count(v, k, i + 1)
+  == laws.count(v, k, i) + (if vec.at(v, i) == k { 1 } else { 0 })
+  where 0 <= i, i < vec.len(v) {
+  ghost let is = laws.count.unfold(v, k, i + 1);
+  ghost let back: Eq(i64, i + 1 - 1, i) = auto;
+  ghost let before = eq.cong(i64, i64, fn(i: i64) => laws.count(v, k, i), i + 1 - 1, i, back);
+  ghost let here = table.same_at(i64, v, i + 1 - 1, i, auto, auto, auto, auto, back);
+  auto
+}
+
+// `m` counts the first `i` numbers.
+type laws.Counts(v: vec.Vec(i64), i: i64, m: intmap.Map(i64)) {
+  counts(
+    ghost right: intmap.Right(i64, m), ghost few: intmap.len(m) <= i,
+    ghost is: (ghost k: i64) -> intmap.get(m, k, 0) == laws.count(v, k, i)
+  ),
+}
+
+fn laws.step(
+  ghost v: vec.Vec(i64), ghost i: i64, ghost m: intmap.Map(i64), ghost old: laws.Counts(v, i, m)
+) -> laws.Counts(v, i + 1, intmap.update(m, vec.at(v, i), 0, fn(n) => n + 1))
+  where 0 <= i, i < vec.len(v), i < 3221225472 {
+  ghost let few = old.few;
+  ghost let put = intmap.update_put(old.right, vec.at(v, i), 0, fn(n) => n + 1);
+  ghost let len = intmap.len_put(put);
+  laws.Counts.counts(
+    v, i + 1, intmap.update(m, vec.at(v, i), 0, fn(n) => n + 1), intmap.put_right(put), auto, fn(
+      ghost k
+    ) => {
+      ghost let was = old.is(k);
+      ghost let next = laws.count_next(v, k, i);
+      ghost let is: intmap.get(intmap.update(m, vec.at(v, i), 0, fn(n) => n + 1), k, 0)
+        == laws.count(v, k, i + 1) = if vec.at(v, i) == k {
+          ghost let same = intmap.get_put(put, 0);
+          auto
+        } else {
+          ghost let same = intmap.get_put_other(put, k, 0);
+          auto
+        };
+      auto
+    },
+  )
+}
+
+// Counts all numbers, and proves it.
+type laws.Table(v: vec.Vec(i64)) : Own {
+  table(m: intmap.Map(i64), ghost is: laws.Counts(v, vec.len(v), m)),
+}
+
+fn laws.start(ghost v: vec.Vec(i64)) -> laws.Counts(v, 0, intmap.new(i64)) {
+  laws.Counts.counts(v, 0, intmap.new(i64), intmap.new_right(i64), auto, fn(ghost k) => {
+    ghost let none = intmap.get_new(i64, k, 0);
+    ghost let zero = laws.count.unfold(v, k, 0);
+    auto
+  })
+}
+
+fn laws.count_all(
+  ref v: vec.Vec(i64), i: i64, m: intmap.Map(i64), ghost is: laws.Counts(v, i, m)
+) -> laws.Table(v)
+  where 0 <= i, i <= vec.len(v), few: vec.len(v) < 3221225472 decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    ghost let next = laws.step(v, i, m, is);
+    laws.count_all(v, i + 1, intmap.update(m, v[i], 0, fn(n) => n + 1), next)
+  } else {
+    ghost let end: Eq(i64, i, vec.len(v)) = auto;
+    laws.Table.table(
+      v, m,
+      Eq.elim(
+        i64, i, vec.len(v), fn(ghost j: i64, ghost _: Eq(i64, i, j)) => laws.Counts(v, j, m), end,
+        is
+      ),
+    )
+  }
+}
+
+proc test.counts() -> Bool {
+  let v = loop (i: i64 = 0, v: vec.Vec(i64) = vec.new()) -> vec.Vec(i64) {
+    if i < 5000 { continue(i + 1, vec.push(v, i64.rem(i * i, 97) - 48)) } else { break(v) }
+  };
+  if vec.len(v) < 3221225472 {
+    let table(m, is) = laws.count_all(v, 0, intmap.new(), laws.start(v));
+    // `laws.Table` has proved the first two for every key.
+    let some = intmap.get(m, -48, 0) == laws.count(v, -48, vec.len(v));
+    let none = intmap.get(m, 49, 0) == laws.count(v, 49, vec.len(v));
+    let len = intmap.len(m) == 49;
+    intmap.free(m, fn(n) => Unit.unit);
+    vec.drop(v);
+    some && none && len
+  } else {
+    vec.drop(v);
+    false
+  }
+}
+
+// What `remove` says, for any map: the key is gone, the others stay.
+fn laws.removed(
+  ghost m: map.Map(Str), ghost key: Str, ghost other: Str, ghost u: map.Map(Str), ghost k: Str,
+  ghost old: Str, ghost right: map.Right(Str, m),
+  ghost is: Eq(table.Removed(Str, Str), map.remove(m, key), table.Removed.removed(u, k, old))
+) -> !map.has(u, key) && map.has(u, other) == map.has(m, other)
+  where ne: !Str.eq(key, other) {
+  ghost let cut = map.remove_removed(right, key, u, k, old, is);
+  ghost let gone = map.has_cut(cut);
+  ghost let same = map.has_cut_other(cut, other);
+  auto
+}
+
+// Puts strings in and takes some out again, with keys enough for the index to grow many times.
+proc test.remove() -> Bool {
+  let m = loop (i: i64 = 0, m: map.Map(Str) = map.new()) -> map.Map(Str) {
+    if i < 3000 {
+      let key = $"k{i}";
+      match map.insert(m, key, $"v{i}") {
+        fresh(m) => continue(i + 1, m),
+        replaced(m, old) => {
+          Str.drop(old);
+          continue(i + 1, m)
+        },
+      }
+    } else {
+      break(m)
+    }
+  };
+  let m = loop (i: i64 = 0, m: map.Map(Str) = m) -> map.Map(Str) {
+    if i < 3000 {
+      let key = $"k{i}";
+      let m = match map.remove(m, key) {
+        missing(m) => m,
+        removed(m, k, old) => {
+          Str.drop(k);
+          Str.drop(old);
+          m
+        },
+      };
+      Str.drop(key);
+      continue(i + 2, m)
+    } else {
+      break(m)
+    }
+  };
+  let good = loop (i: i64 = 0, good: Bool = map.len(m) == 1500) -> Bool {
+    if i < 3000 {
+      let key = $"k{i}";
+      let value = $"v{i}";
+      let here = map.look(m, key, false, fn(ref v) => Str.eq(v, value));
+      let odd = i64.rem(i, 2) == 1;
+      let ok = here == odd && map.has(m, key) == odd;
+      Str.drop(key);
+      Str.drop(value);
+      continue(i + 1, good && ok)
+    } else {
+      break(good)
+    }
+  };
+  map.free(m, Str.drop);
+  good
+}

@@ -2,7 +2,7 @@
   "name": "vow",
   "displayName": "Vow",
   "description": "The Vow programming language: diagnostics, types and goals, completion and renaming with `vow lsp`, and highlighting",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "xnetcat",
   "license": "Apache-2.0 WITH LLVM-exception",
   "repository": { "type": "git", "url": "https://github.com/xnetcat/vow", "directory": "editors/vscode" },
@@ -19,7 +19,9 @@
     "configuration": {
       "title": "Vow",
       "properties": {
-        "vow.path": { "type": "string", "default": "vow", "scope": "machine-overridable", "description": "The compiler. `vow lsp` of it is the language server." }
+        "vow.path": { "type": "string", "default": "vow", "scope": "machine-overridable", "description": "The compiler. `vow lsp` of it is the language server." },
+        "vow.lint": { "type": "boolean", "default": true, "description": "Show what `vow lint` finds after a file is opened or saved." },
+        "vow.hints": { "type": "string", "enum": ["types", "all"], "default": "types", "description": "Inlay hints: the types that are not written, or also the arguments that a call leaves out." }
       }
     },
     "languages": [{ "id": "vow", "aliases": ["Vow"], "extensions": [".vow"], "configuration": "./language-configuration.json" }],

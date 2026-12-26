@@ -1,4 +1,4 @@
-//! The forms of LANGUAGE.md 5.12, which stand for others: each is the same core term as what it
+//! The forms of LANGUAGE.md 3.8, which stand for others: each is the same core term as what it
 //! stands for, whatever the names around it are.
 
 mod common;

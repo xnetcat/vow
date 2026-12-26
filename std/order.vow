@@ -1,0 +1,148 @@
+// Locks in an order, so that no threads wait for each other in a circle. `import "std/order.vow";`
+//
+// Every lock has a level, a number in its type. A thread that has a lock may only take one of a higher level: anything
+// else does not compile. So of all locks that are waited for, the one with the highest level is held by a thread that
+// waits for no lock.
+//
+// What a thread may take is in the type of its turn: `order.Turn(k)` is for the levels from `k` on. `order.run` gives a
+// thread its turn, `order.use` takes a lock and gives the function a turn for the levels above it. Nothing copies a turn.
+//
+//     order.run(0, proc(u, turn) =>
+//       order.use(turn, from, 5, proc(x, by, turn) => {
+//         let back(more, turn) = order.use(turn, to, by, proc(y, by, turn) => order.Did.did(y + by, 0, turn));
+//         order.Did.did(x - by, more, turn)
+//       }))
+//
+// Here `from` is an `order.Lock(i64, 1)` and `to` an `order.Lock(i64, 2)`; with the two the other way round it is an error.
+//
+// A turn stays on the thread that got it: giving it to `spawn` or putting it into a cell, a channel or a list is an
+// error (E2710). So is a second `order.run` on a thread that is in one (E2708), in whatever function it stands, and a
+// turn or a lock that is put together by hand (E2709). What waits for something else, such as `chan.recv` or
+// `shared.use`, has no level. `vow check --waits` lists it.
+
+import "std/shared.vow";
+import "std/vec.vow";
+
+// The right to take locks of the levels from `level` on.
+type order.Turn(level: i64) : Own { turn }
+
+// A handle to a value that threads use in turn.
+type order.Lock(S: Own, level: i64) : Own { lock(cell: shared.Cell(S)) }
+
+// `n` locks of the levels from `first` on.
+type order.Row(S: Own, first: i64, n: i64) : Own {
+  row(cells: vec.Vec(shared.Cell(S))) where is: vec.len(cells) == n,
+}
+
+// A result, and the turn.
+type order.Back(R: Own, level: i64) : Own { back(r: R, turn: order.Turn(level)) }
+
+// What a function leaves in a lock, its result, and the turn.
+type order.Did(S: Own, R: Own, level: i64) : Own { did(s: S, r: R, turn: order.Turn(level)) }
+
+// The results of two procs.
+type order.Two(A: Own, B: Own) : Own { two(a: A, b: B) }
+
+// Calls `f` with `a` and a turn for all levels from 0 on.
+proc order.run(
+  ghost A: Own, ghost R: Own, a: A, f: proc(a: A, turn: order.Turn(0)) -> order.Back(R, 0)
+) -> R {
+  let back(r, turn) = f(a, order.Turn.turn(0));
+  match turn { turn => r }
+}
+
+// A lock with the value `s`.
+proc order.new(ghost S: Own, ghost level: i64, s: S) -> order.Lock(S, level) {
+  order.Lock.lock(S, level, shared.new(s))
+}
+
+// One more handle to the same value, for another thread.
+proc order.clone(ghost S: Own, ghost level: i64, ref l: order.Lock(S, level)) -> order.Lock(
+  S, level
+) {
+  let lock(cell) = l;
+  order.Lock.lock(S, level, shared.clone(cell))
+}
+
+// Gives a handle back. With the last one `free` gets the value.
+proc order.drop(ghost S: Own, ghost level: i64, l: order.Lock(S, level), free: proc(s: S)) {
+  let lock(cell) = l;
+  shared.drop(cell, free)
+}
+
+// The function of `order.use` on the value of a cell.
+proc order.inside(
+  ghost S: Own, ghost A: Own, ghost R: Own, ghost next: i64, ref cell: shared.Cell(S), a: A,
+  f: proc(s: S, a: A, turn: order.Turn(next)) -> order.Did(S, R, next)
+) -> R {
+  shared.use(cell, a, proc(s, a) => {
+    let did(s, r, turn) = f(s, a, order.Turn.turn(next));
+    match turn { turn => shared.Did.did(s, r) }
+  })
+}
+
+// Waits for the lock and runs `f` with its value, `a` and a turn for the levels above it. Nobody else has the value meanwhile.
+proc order.use(
+  ghost S: Own, ghost A: Own, ghost R: Own, ghost k: i64, ghost level: i64, turn: order.Turn(k),
+  ref l: order.Lock(S, level), a: A,
+  f: proc(s: S, a: A, turn: order.Turn(level + 1)) -> order.Did(S, R, level + 1)
+) -> order.Back(R, k)
+  where k <= level, level < 9223372036854775807 {
+  let lock(cell) = l;
+  order.Back.back(order.inside(cell, a, f), turn)
+}
+
+// `n` locks of the levels from `first` on, with the values `make(0)`, `make(1)` ..
+proc order.row(
+  ghost S: Own, ghost first: i64, n: i64, make: proc(i: i64) -> S
+) -> order.Row(S, first, n)
+  where 0 <= n {
+  loop (i: i64 = 0, v: vec.Vec(shared.Cell(S)) = vec.new()) -> order.Row(S, first, n)
+    where 0 <= i, i <= n, vec.len(v) == i {
+    if i < n {
+      continue(i + 1, vec.push(v, shared.new(make(i))))
+    } else {
+      break(order.Row.row(S, first, n, v))
+    }
+  }
+}
+
+// One more handle to each of the same locks, for another thread.
+proc order.clone_row(
+  ghost S: Own, ghost first: i64, ghost n: i64, ref l: order.Row(S, first, n)
+) -> order.Row(S, first, n) {
+  let row(cells) = l;
+  let sized(more) = vec.clone_sized_with(cells, proc(ref c) => shared.clone(c));
+  order.Row.row(S, first, n, more)
+}
+
+// Gives all handles back, the one of the highest level first. `free` gets each value whose last handle it was.
+proc order.drop_row(
+  ghost S: Own, ghost first: i64, ghost n: i64, l: order.Row(S, first, n), free: proc(s: S)
+) {
+  let row(cells) = l;
+  vec.drain(cells, proc(c) => shared.drop(c, free))
+}
+
+// `order.use` for the lock `i` of a row, whose level is `first + i`.
+proc order.use_at(
+  ghost S: Own, ghost A: Own, ghost R: Own, ghost k: i64, ghost first: i64, ghost n: i64,
+  turn: order.Turn(k), ref l: order.Row(S, first, n), i: i64, a: A,
+  f: proc(s: S, a: A, turn: order.Turn(first + i + 1)) -> order.Did(S, R, first + i + 1)
+) -> order.Back(R, k)
+  where 0 <= i, i < n, k <= first + i, first <= first + i, first + i < 9223372036854775807 {
+  let row(cells) = l;
+  order.Back.back(order.inside(vec.at(cells, i), a, f), turn)
+}
+
+// `f(a, ..)` and `g(b, ..)`, at the same time if a processor is free (`par let`), each with a turn like the one that is given.
+proc order.both(
+  ghost A: Own, ghost B: Own, ghost P: Own, ghost Q: Own, ghost k: i64, turn: order.Turn(k), a: A,
+  b: B, f: proc(a: A, turn: order.Turn(k)) -> order.Back(P, k),
+  g: proc(b: B, turn: order.Turn(k)) -> order.Back(Q, k)
+) -> order.Back(order.Two(P, Q), k) {
+  par let x = f(a, order.Turn.turn(k)), y = g(b, order.Turn.turn(k));
+  let back(p, one) = x;
+  let back(q, other) = y;
+  match one { turn => match other { turn => order.Back.back(order.Two.two(p, q), turn) } }
+}

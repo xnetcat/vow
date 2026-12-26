@@ -65,6 +65,11 @@ fn every_kind_is_found() {
         ("proc quiet(n: i64) -> Unit { let a = n; }", "spawn quiet(1)", "threads"),
         ("proc one(n: i64) -> i64 { n }", "par let a = one(1), b = one(2)", "threads"),
         ("extern proc h.f(n: i64) -> i64 = \"h\" \"f\";", "let a = h.f(1)", "host"),
+        ("import \"std/process.vow\";", "let a = process.send(1, 0)", "programs"),
+        // It ends this program.
+        ("import \"std/process.vow\";", "process.end(1)", "programs"),
+        ("import \"std/process.vow\";", "process.exit(Unit, 1)", "programs"),
+        ("import \"std/process.vow\";", "let a = process.id()", "none"),
     ];
     for (before, body, want) in cases {
         assert_eq!(kinds(before, body), want, "{before} {body}");
@@ -185,6 +190,48 @@ fn a_dependency_answers_for_its_extern_procs() {
     assert!(out.stderr.contains("  = main -> lib.send\n"), "{}", out.stderr);
     let out = vow_in(&dir, "app", &["effects", "main.vow"]);
     assert!(out.stdout.contains("\npackage lib: host\n  host: main -> lib.send\n"), "{}", out.stdout);
+}
+
+/// A package that may do nothing starts, signals or ends no program, however it is written.
+#[test]
+fn a_package_that_may_nothing_starts_no_program() {
+    let dir = packages(&format!("{LIB} allow none"), "", "");
+    let run = "import \"std/process.vow\"; import \"std/fun.vow\"; import \"std/term.vow\"; import \"std/pty.vow\"; proc lib.run(n: i64) -> i64 { match process.run(process.command(\"true\")) { exited(s) => s, killed(s) => s, error(s) => s } }";
+    let cases = [
+        // By itself, in a closure, and as an argument of another proc.
+        "proc lib.go(n: i64) -> i64 { lib.run(n) }".to_string(),
+        "proc lib.on(f: proc(n: i64) -> i64) -> i64 { f(3) } proc lib.go(n: i64) -> i64 { lib.on(proc(m: i64) => { let r = lib.run(m); r + n }) }"
+            .to_string(),
+        "proc lib.on(f: proc(n: i64) -> i64) -> i64 { 3 } proc lib.go(n: i64) -> i64 { lib.on(lib.run) }".to_string(),
+        // Kept in a value, and called from there or only thrown away.
+        "proc lib.free(e: Str) -> Unit { Str.drop(e) } proc lib.call(ref e: Str, a: i64) -> i64 { lib.run(a) } \
+         proc lib.go(n: i64) -> i64 { let f = fun.new(Str, i64, i64, \"x\", lib.call, lib.free); let a = fun.call(i64, i64, f, n); fun.drop(i64, i64, f); a }"
+            .to_string(),
+        "proc lib.free(e: Str) -> Unit { lib.run(1); Str.drop(e) } proc lib.call(ref e: Str, a: i64) -> i64 { a } \
+         proc lib.go(n: i64) -> i64 { fun.drop(i64, i64, fun.new(Str, i64, i64, \"x\", lib.call, lib.free)); n }"
+            .to_string(),
+        // A type of its own that has one.
+        "type lib.Job : Own { job(run: proc(n: i64) -> i64, s: Str) } proc lib.make() -> lib.Job { lib.Job.job(lib.run, \"\") } \
+         proc lib.go(n: i64) -> i64 { match lib.make() { job(run, s) => { Str.drop(s); run(n) } } }"
+            .to_string(),
+        // The smaller parts of the library, the others that count, and the operations themselves.
+        "proc lib.go(n: i64) -> i64 { process.send(n, 0); n }".to_string(),
+        "proc lib.go(n: i64) -> i64 { process.exit(i64, n) }".to_string(),
+        "proc lib.go(n: i64) -> i64 { process.end(n); n }".to_string(),
+        "proc lib.go(n: i64) -> i64 { match term.open(0) { error(c) => c, ok(t) => match term.suspend(t) { error(c) => c, ok(t) => { term.close(t); 0 } } } }".to_string(),
+        "proc lib.go(n: i64) -> i64 { match pty.start(process.command(\"true\"), 9, 9) { error(c) => c, ok(p) => { pty.finish(p, 1); 0 } } }".to_string(),
+    ];
+    put(&dir, "app/main.vow", "import \"pkg:lib/lib.vow\";\nproc main() -> i64 { lib.go(3) }\n");
+    for text in &cases {
+        put(&dir, "lib/lib.vow", &format!("{run}\n{text}\n"));
+        let out = vow_in(&dir, "app", &["check", "main.vow"]);
+        assert_eq!(out.status, Some(1), "{text}\n{}{}", out.stdout, out.stderr);
+        assert!(out.stderr.contains("error[E5050]: package `lib` reaches `programs`, which is not allowed"), "{text}\n{}", out.stderr);
+    }
+    // One that does nothing of this passes.
+    put(&dir, "lib/lib.vow", &format!("{run}\nproc lib.go(n: i64) -> i64 {{ process.id() }}\n"));
+    let out = vow_in(&dir, "app", &["check", "main.vow"]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
 }
 
 #[test]
@@ -324,4 +371,126 @@ fn a_dependency_answers_for_what_its_derive_made() {
     put(&dir, "app/main.vow", &main.replace("if T.peek() { 1 } else { 0 }", "T.quiet()"));
     let out = vow_in(&dir, "app", &["check", "main.vow"]);
     assert_eq!(out.status, Some(0), "{}", out.stderr);
+}
+
+/// The module that calls C for a window is no module of a program, wherever the program lies: `vow check` lets who edits the
+/// library read its sources, and nothing that makes code or runs it goes by the path.
+#[cfg(unix)]
+#[test]
+fn a_path_like_the_library_gives_no_rights() {
+    let dir = TempDir::new("effects");
+    let text = "import \"std/ui/socket.vow\";\nproc main() -> i64 { socket.exit(7); 0 }\nproc test.t() -> Bool { true }\n";
+    put(&dir, "std/ui/desk.vow", text);
+    std::os::unix::fs::symlink(dir.path("std/ui/desk.vow"), dir.path("link.vow")).expect("a link");
+    let checked = vow_in(&dir, ".", &["check", "std/ui/desk.vow"]);
+    assert_eq!(checked.status, Some(0), "{}", checked.stderr);
+    for file in ["std/ui/desk.vow", "link.vow"] {
+        for command in [
+            &["run"] as &[&str],
+            &["run", "--window"],
+            &["build", "-o", "out"],
+            &["build", "--window", "-o", "out"],
+            &["build", "--target", "web", "-o", "out"],
+            &["build", "--target", "linux-x86_64", "-o", "out"],
+            &["test"],
+            &["effects"],
+            &["effects", "--window"],
+            &["expand"],
+        ] {
+            let args: Vec<&str> = command[..1].iter().chain([&file]).chain(&command[1..]).copied().collect();
+            let out = vow_in(&dir, ".", &args);
+            assert!(out.status != Some(0) && out.status != Some(7), "{args:?}: {:?}", out.status);
+            let said = format!("{}{}", out.stdout, out.stderr);
+            assert!(said.contains("E4002") && said.contains("has no module `std/ui/socket.vow`"), "{args:?}: {said}");
+            assert!(!dir.path("out").exists(), "{args:?}");
+        }
+    }
+}
+
+/// `--window` gives a program what it calls no proc for, so an `allow` has to name it.
+#[cfg(unix)]
+#[test]
+fn a_window_is_a_kind() {
+    let dir = TempDir::new("effects");
+    put(&dir, "app/main.vow", include_str!("ui/window.vow"));
+    let vow = |args: &[&str]| vow_in(&dir, "app", args);
+    let package = |allow: &str| put(&dir, "app/vow.pkg", &format!("package app\nversion 0.1.0\n{allow}\n"));
+    // As a page it calls the browser, by the `extern proc`s of std/ui.vow.
+    package("allow host");
+    assert_eq!(vow(&["check", "main.vow"]).status, Some(0));
+    package("allow none");
+    for command in [&["check"] as &[&str], &["run"], &["build", "-o", "out"], &["build", "--target", "linux-arm64", "-o", "out"]] {
+        let args: Vec<&str> = [command[0], "--window", "main.vow"].iter().chain(&command[1..]).copied().collect();
+        let out = vow(&args);
+        assert!(out.status != Some(0) && !dir.path("app/out").exists(), "{args:?}");
+        for part in [
+            "error[E5050]: package `app` reaches `window`, which is not allowed",
+            "connects to any address for `ui.fetch`, reads and writes files, uses the clipboard and starts other programs",
+            "vow.pkg:3 says `allow none`; add `window` there if it is meant",
+        ] {
+            assert!(out.stderr.contains(part), "{args:?}: {}", out.stderr);
+        }
+    }
+    for allow in ["allow output window", "allow window clock output", ""] {
+        package(allow);
+        let out = vow(&["check", "--window", "main.vow"]);
+        assert_eq!(out.status, Some(0), "{allow}: {}", out.stderr);
+    }
+    // `host` is about what the program calls itself.
+    package("allow host network files output");
+    assert_eq!(vow(&["check", "--window", "main.vow"]).status, Some(1));
+    // It says what is reached, allowed or not, and only for a window.
+    let said = vow(&["effects", "--window", "main.vow"]).stdout;
+    assert!(said.ends_with("window.start: window\n  window: window.start\n"), "{said}");
+    assert!(!vow(&["effects", "main.vow"]).stdout.contains("window"), "{said}");
+    let json = vow(&["effects", "--window", "--json", "main.vow"]).stdout;
+    assert!(json.contains(r#"{"name":"window.start","reaches":[{"kind":"window","#), "{json}");
+    put(&dir, "app/other.vow", "proc main() -> i64 { 0 }\n");
+    let out = vow(&["effects", "--window", "other.vow"]);
+    assert!(out.status == Some(1) && out.stderr.contains("E3058"), "{}", out.stderr);
+}
+
+/// What a window starts for a link and what a program starts by itself are two kinds: `window` allows no `programs`, and `programs` no
+/// `window`. A program in a terminal has no window.
+#[cfg(unix)]
+#[test]
+fn programs_and_windows_are_two_kinds() {
+    let dir = TempDir::new("effects");
+    let vow = |args: &[&str]| vow_in(&dir, "app", args);
+    let plain = include_str!("ui/window.vow");
+    let kit = "import \"std/ui/kit.vow\";";
+    let ask = "ask => ui.done(Model, Msg, s with { asks = true }),";
+    assert!(plain.contains(kit) && plain.contains(ask));
+    let both = plain
+        .replace(kit, &format!("{kit}\nimport \"std/process.vow\";"))
+        .replace(ask, "ask => { process.send(process.id(), 0); ui.done(Model, Msg, s with { asks = true }) },");
+    put(&dir, "app/plain.vow", plain);
+    put(&dir, "app/both.vow", &both);
+    put(&dir, "app/screen.vow", "import \"std/term.vow\";\nproc main() -> i64 { match term.open(0) { error(c) => c, ok(t) => match term.suspend(t) { error(c) => c, ok(t) => { term.close(t); 0 } } } }\n");
+    let rest = "output input clock wait read-files write-files environment";
+    // The program, whether it has a window, what the package allows beside the rest, and what is refused.
+    let cases = [
+        (&["--window", "plain.vow"][..], "", &["window"][..]),
+        (&["--window", "plain.vow"], "programs", &["window"]),
+        (&["--window", "plain.vow"], "window", &[]),
+        (&["--window", "both.vow"], "", &["programs", "window"]),
+        (&["--window", "both.vow"], "programs", &["window"]),
+        (&["--window", "both.vow"], "window", &["programs"]),
+        (&["--window", "both.vow"], "programs window", &[]),
+        (&["screen.vow"], "window", &["programs"]),
+        (&["screen.vow"], "programs", &[]),
+    ];
+    for (args, allow, refused) in cases {
+        put(&dir, "app/vow.pkg", &format!("package app\nversion 0.1.0\nallow {rest} {allow}\n"));
+        let out = vow(&[&["check"], args].concat());
+        assert_eq!(out.status, Some(i32::from(!refused.is_empty())), "{args:?} {allow}: {}", out.stderr);
+        for kind in ["programs", "window"] {
+            let said = out.stderr.contains(&format!("error[E5050]: package `app` reaches `{kind}`, which is not allowed"));
+            assert_eq!(said, refused.contains(&kind), "{args:?} {allow} {kind}: {}", out.stderr);
+        }
+    }
+    // Both are said, each with its own way.
+    let said = vow(&["effects", "--window", "both.vow"]).stdout;
+    assert!(said.contains("\n  programs: page.step -> update -> process.send -> process.signal_once\n"), "{said}");
+    assert!(said.ends_with("window.start: window\n  window: window.start\n"), "{said}");
 }

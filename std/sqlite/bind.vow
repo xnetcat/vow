@@ -1,0 +1,2865 @@
+// From the tree of a query to its plan: which column a name is, how values are compared, and in which order the tables are read.
+// Part of std/sqlite.vow.
+
+import "std/sqlite/code.vow";
+
+// ----- Scopes -----
+
+// A table that a query sees. `number`: the column that is the number of the row; -1 when the row has a number that is no column, -2
+// when it has none. `hidden`: columns that `using` made one with those of a table before it.
+type sqlite.Shown : Own {
+  shown(alias: Str, columns: vec.Vec(sqlite.Info), slot: i64, number: i64, hidden: vec.Vec(i64)),
+} derive (free, clone)
+
+// One query while its names are looked up. `select` is its number. `grouped` and `after`: names stand for a row of a group.
+// `sums`: whether `sum` and the like may stand here. `wall`: what is around it is not seen, as in a view.
+type sqlite.Scope : Own {
+  scope(
+    select: i64, tables: vec.Vec(sqlite.Shown), captures: vec.Vec(sqlite.Code),
+    aggs: vec.Vec(sqlite.Agg), bare: vec.Vec(sqlite.Code), grouped: Bool, after: Bool, wall: Bool
+  ),
+} derive (free)
+
+// A query of `with` that is about itself, while it is read.
+type sqlite.Loop : Own {
+  loop_(select: i64, plan: i64, columns: vec.Vec(sqlite.Info)),
+} derive (free)
+
+// `why` is the first thing that is wrong. `depth`: how far queries, views and names lead to each other.
+type sqlite.Binder : Own {
+  binder(
+    scopes: vec.Vec(sqlite.Scope), plans: vec.Vec(sqlite.Plan), loops: vec.Vec(sqlite.Loop),
+    kind: sql.Kind, why: Str, depth: i64
+  ),
+}
+
+fn sqlite.new_binder() -> sqlite.Binder {
+  sqlite.Binder.binder(vec.new(), vec.new(), vec.new(), sql.Kind.wrong, "", 0)
+}
+
+proc sqlite.free_binder(b: sqlite.Binder) {
+  let binder(scopes, plans, loops, kind, why, depth) = b;
+  vec.drain(scopes, sqlite.Scope.free);
+  vec.drain(plans, sqlite.Plan.free);
+  vec.drain(loops, sqlite.Loop.free);
+  Str.drop(why)
+}
+
+fn sqlite.refuse(b: sqlite.Binder, kind: sql.Kind, why: Str) -> sqlite.Binder {
+  let binder(scopes, plans, loops, old_kind, old, depth) = b;
+  if Str.len(old) == 0 {
+    let _ = Str.drop(old);
+    sqlite.Binder.binder(scopes, plans, loops, kind, why, depth)
+  } else {
+    let _ = Str.drop(why);
+    sqlite.Binder.binder(scopes, plans, loops, old_kind, old, depth)
+  }
+}
+
+fn sqlite.is_well(ref b: sqlite.Binder) -> Bool { Str.len(b.why) == 0 }
+
+fn sqlite.deeper(b: sqlite.Binder, by: i64) -> sqlite.Binder { b with { depth = b.depth + by } }
+
+fn sqlite.push_scope(b: sqlite.Binder, select: i64, grouped: Bool, wall: Bool) -> sqlite.Binder {
+  let binder(scopes, plans, loops, kind, why, depth) = b;
+  let x = sqlite.Scope.scope(
+    select, vec.new(), vec.new(), vec.new(), vec.new(), grouped, false, wall
+  );
+  sqlite.Binder.binder(vec.push(scopes, x), plans, loops, kind, why, depth)
+}
+
+fn sqlite.no_scope() -> sqlite.Scope {
+  sqlite.Scope.scope(-1, vec.new(), vec.new(), vec.new(), vec.new(), false, false, true)
+}
+
+type sqlite.Popped : Own { popped(b: sqlite.Binder, x: sqlite.Scope) }
+
+fn sqlite.pop_scope(b: sqlite.Binder) -> sqlite.Popped {
+  let binder(scopes, plans, loops, kind, why, depth) = b;
+  if 0 < vec.len(scopes) {
+    let removed(scopes, x) = vec.take_last(scopes);
+    sqlite.Popped.popped(sqlite.Binder.binder(scopes, plans, loops, kind, why, depth), x)
+  } else {
+    sqlite.Popped.popped(
+      sqlite.Binder.binder(scopes, plans, loops, kind, why, depth), sqlite.no_scope()
+    )
+  }
+}
+
+// Changes scope `i`.
+fn sqlite.at_scope(
+  b: sqlite.Binder, i: i64, f: (x: sqlite.Scope) -> sqlite.Scope
+) -> sqlite.Binder {
+  let binder(scopes, plans, loops, kind, why, depth) = b;
+  let scopes = if i in 0..vec.len(scopes) {
+    let sized(v) = vec.update(scopes, i, f);
+    v
+  } else {
+    scopes
+  };
+  sqlite.Binder.binder(scopes, plans, loops, kind, why, depth)
+}
+
+fn sqlite.top_scope(ref b: sqlite.Binder) -> i64 { vec.len(b.scopes) - 1 }
+
+fn sqlite.is_after(ref b: sqlite.Binder) -> Bool {
+  let i = vec.len(b.scopes) - 1;
+  if 0 <= i { b.scopes[i].after } else { false }
+}
+
+fn sqlite.set_after(b: sqlite.Binder, yes: Bool) -> sqlite.Binder {
+  let i = sqlite.top_scope(b);
+  sqlite.at_scope(b, i, fn(x) => x with { after = yes })
+}
+
+fn sqlite.set_tables(b: sqlite.Binder, v: vec.Vec(sqlite.Shown)) -> sqlite.Binder {
+  let binder(scopes, plans, loops, kind, why, depth) = b;
+  if 0 < vec.len(scopes) {
+    let removed(scopes, x) = vec.take_last(scopes);
+    let scope(select, old, captures, aggs, bare, grouped, after, wall) = x;
+    let _ = vec.free_all(old, sqlite.Shown.free);
+    let x = sqlite.Scope.scope(select, v, captures, aggs, bare, grouped, after, wall);
+    sqlite.Binder.binder(vec.push(scopes, x), plans, loops, kind, why, depth)
+  } else {
+    let _ = vec.free_all(v, sqlite.Shown.free);
+    sqlite.Binder.binder(scopes, plans, loops, kind, why, depth)
+  }
+}
+
+type sqlite.Planned : Own { planned(b: sqlite.Binder, n: i64) }
+
+fn sqlite.add_plan(b: sqlite.Binder, x: sqlite.Plan) -> sqlite.Planned {
+  let binder(scopes, plans, loops, kind, why, depth) = b;
+  let n = vec.len(plans);
+  sqlite.Planned.planned(
+    sqlite.Binder.binder(scopes, vec.push(plans, x), loops, kind, why, depth), n
+  )
+}
+
+proc sqlite.set_plan(b: sqlite.Binder, n: i64, x: sqlite.Plan) -> sqlite.Binder {
+  let binder(scopes, plans, loops, kind, why, depth) = b;
+  let plans = if n in 0..vec.len(plans) {
+    let taken(plans, old) = vec.swap(plans, n, x);
+    sqlite.Plan.free(old);
+    plans
+  } else {
+    sqlite.Plan.free(x);
+    plans
+  };
+  sqlite.Binder.binder(scopes, plans, loops, kind, why, depth)
+}
+
+type sqlite.TakenPlan : Own { taken(b: sqlite.Binder, x: sqlite.Plan) }
+
+fn sqlite.take_plan(b: sqlite.Binder, n: i64) -> sqlite.TakenPlan {
+  let binder(scopes, plans, loops, kind, why, depth) = b;
+  if n in 0..vec.len(plans) {
+    let taken(plans, x) = vec.swap(plans, n, sqlite.empty_plan());
+    sqlite.TakenPlan.taken(sqlite.Binder.binder(scopes, plans, loops, kind, why, depth), x)
+  } else {
+    sqlite.TakenPlan.taken(
+      sqlite.Binder.binder(scopes, plans, loops, kind, why, depth), sqlite.empty_plan()
+    )
+  }
+}
+
+fn sqlite.add_loop(b: sqlite.Binder, x: sqlite.Loop) -> sqlite.Binder {
+  let binder(scopes, plans, loops, kind, why, depth) = b;
+  sqlite.Binder.binder(scopes, plans, vec.push(loops, x), kind, why, depth)
+}
+
+proc sqlite.drop_loop(b: sqlite.Binder) -> sqlite.Binder {
+  let binder(scopes, plans, loops, kind, why, depth) = b;
+  if 0 < vec.len(loops) {
+    let removed(loops, x) = vec.take_last(loops);
+    sqlite.Loop.free(x);
+    sqlite.Binder.binder(scopes, plans, loops, kind, why, depth)
+  } else {
+    sqlite.Binder.binder(scopes, plans, loops, kind, why, depth)
+  }
+}
+
+fn sqlite.loop_of(ref v: vec.Vec(sqlite.Loop), select: i64, i: i64) -> i64
+  where i <= vec.len(v) decreases i {
+  if 0 < i {
+    if v[i - 1].select == select { i - 1 } else { sqlite.loop_of(v, select, i - 1) }
+  } else {
+    -1
+  }
+}
+
+// ----- Names -----
+
+type sqlite.Look {
+  missing,
+  twice,
+  at(slot: i64, k: i64, affinity: sqlite.Affinity, collation: sqlite.Collation),
+}
+
+fn sqlite.is_hidden(ref v: vec.Vec(i64), k: i64) -> Bool {
+  vec.fold(v, false, fn(b, x) => b || x == k)
+}
+
+fn sqlite.look_in(ref t: sqlite.Shown, ref column: Str, any: Bool) -> sqlite.Look {
+  let k = sqlite.column_from(t.columns, column, 0);
+  if 0 <= k && k < vec.len(t.columns) {
+    if any && sqlite.is_hidden(t.hidden, k) {
+      sqlite.Look.missing
+    } else {
+      let k2 = if k == t.number { -1 } else { k };
+      sqlite.Look.at(t.slot, k2, t.columns[k].affinity, t.columns[k].collation)
+    }
+  } else if -2 < t.number && sqlite.is_row_name(column)
+    && !(any && sqlite.is_hidden(t.hidden, -1)) {
+    sqlite.Look.at(t.slot, -1, sqlite.Affinity.integer, sqlite.Collation.binary)
+  } else {
+    sqlite.Look.missing
+  }
+}
+
+fn sqlite.look_up(ref v: vec.Vec(sqlite.Shown), ref table: Str, ref column: Str) -> sqlite.Look {
+  let any = Str.len(table) == 0;
+  vec.fold(
+    v, sqlite.Look.missing, fn(found, ref t) => if any || text.same_ignoring_case(t.alias, table) {
+      let here = sqlite.look_in(t, column, any);
+      match found {
+        missing => here,
+        twice => found,
+        at(slot, k, affinity, collation) => match here {
+          missing => found,
+          _ => sqlite.Look.twice,
+        },
+      }
+    } else {
+      found
+    },
+  )
+}
+
+type sqlite.Coded : Own { coded(b: sqlite.Binder, c: sqlite.Code) }
+
+type sqlite.Codes : Own { codes(b: sqlite.Binder, v: vec.Vec(sqlite.Code)) }
+
+fn sqlite.no_code() -> sqlite.Code { sqlite.Code.lit(sql.Value.null) }
+
+// The place of `c` in `v`, or -1.
+proc sqlite.code_place(ref v: vec.Vec(sqlite.Code), ref c: sqlite.Code) -> i64 {
+  loop (i: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(v) {
+      if sqlite.Code.eq(v[i], c) { break(i) } else { continue(i + 1) }
+    } else {
+      break(-1)
+    }
+  }
+}
+
+type sqlite.Placed : Own { placed(v: vec.Vec(sqlite.Code), k: i64) }
+
+// Puts `c` into `v`, unless it is there.
+proc sqlite.place_code(v: vec.Vec(sqlite.Code), c: sqlite.Code) -> sqlite.Placed {
+  let k = sqlite.code_place(v, c);
+  if 0 <= k {
+    sqlite.Code.free(c);
+    sqlite.Placed.placed(v, k)
+  } else {
+    let n = vec.len(v);
+    sqlite.Placed.placed(vec.push(v, c), n)
+  }
+}
+
+// What a field of scope `i` is there: itself, or the field of a row of the group.
+proc sqlite.in_group(b: sqlite.Binder, i: i64, c: sqlite.Code) -> sqlite.Coded {
+  let binder(scopes, plans, loops, kind, why, depth) = b;
+  if i in 0..vec.len(scopes) {
+    if scopes[i].after {
+      let taken(scopes, x) = vec.swap(scopes, i, sqlite.no_scope());
+      let scope(select, tables, captures, aggs, bare, grouped, after, wall) = x;
+      let affinity = sqlite.affinity(c);
+      let wish(level, by) = sqlite.wish(c);
+      let placed(bare, k) = sqlite.place_code(bare, c);
+      let x = sqlite.Scope.scope(select, tables, captures, aggs, bare, grouped, after, wall);
+      let taken(scopes, no) = vec.swap(scopes, i, x);
+      sqlite.Scope.free(no);
+      sqlite.Coded.coded(
+        sqlite.Binder.binder(scopes, plans, loops, kind, why, depth),
+        sqlite.Code.bare(k, affinity, by)
+      )
+    } else {
+      sqlite.Coded.coded(sqlite.Binder.binder(scopes, plans, loops, kind, why, depth), c)
+    }
+  } else {
+    sqlite.Coded.coded(sqlite.Binder.binder(scopes, plans, loops, kind, why, depth), c)
+  }
+}
+
+// Scope `i` takes `c`, which its parent sees, as one of its values from outside.
+proc sqlite.capture(b: sqlite.Binder, i: i64, c: sqlite.Code) -> sqlite.Coded {
+  let binder(scopes, plans, loops, kind, why, depth) = b;
+  if i in 0..vec.len(scopes) {
+    let taken(scopes, x) = vec.swap(scopes, i, sqlite.no_scope());
+    let scope(select, tables, captures, aggs, bare, grouped, after, wall) = x;
+    let affinity = sqlite.affinity(c);
+    let wish(level, by) = sqlite.wish(c);
+    let placed(captures, k) = sqlite.place_code(captures, c);
+    let x = sqlite.Scope.scope(select, tables, captures, aggs, bare, grouped, after, wall);
+    let taken(scopes, no) = vec.swap(scopes, i, x);
+    sqlite.Scope.free(no);
+    sqlite.Coded.coded(
+      sqlite.Binder.binder(scopes, plans, loops, kind, why, depth),
+      sqlite.Code.outer(k, affinity, by)
+    )
+  } else {
+    sqlite.Coded.coded(sqlite.Binder.binder(scopes, plans, loops, kind, why, depth), c)
+  }
+}
+
+type sqlite.Found : Own { found(b: sqlite.Binder, c: vec.Vec(sqlite.Code), twice: Bool) }
+
+fn sqlite.one_code(c: sqlite.Code) -> vec.Vec(sqlite.Code) { vec.push(vec.new(sqlite.Code), c) }
+
+// What a name is, looked for in scope `i` and then around it.
+proc sqlite.resolve(b: sqlite.Binder, i: i64, ref table: Str, ref column: Str) -> sqlite.Found {
+  if i in 0..vec.len(b.scopes) {
+    let wall = b.scopes[i].wall;
+    match sqlite.look_up(b.scopes[i].tables, table, column) {
+      twice => sqlite.Found.found(b, vec.new(), true),
+      at(slot, k, affinity, collation) => {
+        let coded(b, c) = sqlite.in_group(b, i, sqlite.Code.field(slot, k, affinity, collation));
+        sqlite.Found.found(b, sqlite.one_code(c), false)
+      },
+      missing => if wall {
+        sqlite.Found.found(b, vec.new(), false)
+      } else {
+        let found(b, c, twice) = sqlite.resolve(b, i - 1, table, column);
+        if vec.len(c) == 1 {
+          let removed(rest, c) = vec.take_last(c);
+          vec.free(rest);
+          let coded(b, c) = sqlite.capture(b, i, c);
+          sqlite.Found.found(b, sqlite.one_code(c), false)
+        } else {
+          sqlite.Found.found(b, c, twice)
+        }
+      },
+    }
+  } else {
+    sqlite.Found.found(b, vec.new(), false)
+  }
+}
+
+// The item of query `n` that is called `name`, or -1.
+fn sqlite.item_named(ref v: vec.Vec(sqlite.Item), ref name: Str, i: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    let here = match v[i] {
+      item(e, alias, words) => Str.len(alias) != 0 && text.same_ignoring_case(alias, name),
+      _ => false,
+    };
+    if here { i } else { sqlite.item_named(v, name, i + 1) }
+  } else {
+    -1
+  }
+}
+
+// ----- Comparisons -----
+
+// `a` as it is compared with something of affinity `to`. A value is converted here and now.
+fn sqlite.fitted(a: sqlite.Code, to: sqlite.Affinity) -> sqlite.Code {
+  match a {
+    lit(v) => sqlite.Code.lit(sqlite.apply(v, to)),
+    other => sqlite.Code.fit(other, to),
+  }
+}
+
+proc sqlite.first_of(v: vec.Vec(sqlite.Code)) -> sqlite.Code {
+  if 0 < vec.len(v) {
+    let taken(v, c) = vec.swap(v, 0, sqlite.no_code());
+    vec.drain(v, sqlite.Code.free);
+    c
+  } else {
+    vec.free(v);
+    sqlite.no_code()
+  }
+}
+
+type sqlite.Sides : Own { sides(a: sqlite.Code, b: sqlite.Code) }
+
+// A column of a table without a type has the affinity `blob`, and an expression has none. Between two columns a text is not
+// given to a blob; between a column and an expression it is.
+// The two sides of a comparison, with the affinity of one given to the other where SQLite does it.
+fn sqlite.sides(a: sqlite.Code, b: sqlite.Code) -> sqlite.Sides {
+  let x = sqlite.affinity(a);
+  let y = sqlite.affinity(b);
+  if sqlite.is_numeric(x) && !sqlite.is_numeric(y) {
+    sqlite.Sides.sides(a, sqlite.fitted(b, sqlite.Affinity.numeric))
+  } else if sqlite.is_numeric(y) && !sqlite.is_numeric(x) {
+    sqlite.Sides.sides(sqlite.fitted(a, sqlite.Affinity.numeric), b)
+  } else if x == sqlite.Affinity.text && y == sqlite.Affinity.none {
+    sqlite.Sides.sides(a, sqlite.fitted(b, sqlite.Affinity.text))
+  } else if y == sqlite.Affinity.text && x == sqlite.Affinity.none {
+    sqlite.Sides.sides(sqlite.fitted(a, sqlite.Affinity.text), b)
+  } else {
+    sqlite.Sides.sides(a, b)
+  }
+}
+
+proc sqlite.comparison(op: sqlite.Op, a: sqlite.Code, b: sqlite.Code) -> sqlite.Code {
+  let x = sqlite.wish(a);
+  let y = sqlite.wish(b);
+  let by = sqlite.better(x, y).by;
+  let sides(a, b) = sqlite.sides(a, b);
+  sqlite.Code.test(op, by, a, b)
+}
+
+fn sqlite.is_lit(ref c: sqlite.Code) -> Bool {
+  match c {
+    lit(v) => true,
+    _ => false,
+  }
+}
+
+fn sqlite.is_constant(ref c: sqlite.Code) -> Bool {
+  match c {
+    lit(v) => true,
+    param(i) => true,
+    collate(a, by) => sqlite.is_constant(a),
+    cast(a, to) => sqlite.is_constant(a),
+    un(op, a) => sqlite.is_constant(a),
+    math(op, a, b) => sqlite.is_constant(a) && sqlite.is_constant(b),
+    concat(a, b) => sqlite.is_constant(a) && sqlite.is_constant(b),
+    _ => false,
+  }
+}
+
+fn sqlite.is_order(op: sqlite.Op) -> Bool {
+  match op {
+    equal => true,
+    unequal => true,
+    is => true,
+    is_not => true,
+    lt => true,
+    le => true,
+    gt => true,
+    ge => true,
+    _ => false,
+  }
+}
+
+fn sqlite.truth_code(yes: Bool) -> sqlite.Code {
+  sqlite.Code.lit(sql.Value.int(if yes { 1 } else { 0 }))
+}
+
+// `(a, b) = (c, d)` and `(a, b) < (c, d)` in terms of single values.
+proc sqlite.compare_rows(
+  op: sqlite.Op, a: vec.Vec(sqlite.Code), b: vec.Vec(sqlite.Code)
+) -> sqlite.Code {
+  let same = op == sqlite.Op.equal || op == sqlite.Op.is;
+  let other = op == sqlite.Op.unequal || op == sqlite.Op.is_not;
+  // The last pair comes first here.
+  let strict = if op == sqlite.Op.le {
+    sqlite.Op.lt
+  } else if op == sqlite.Op.ge {
+    sqlite.Op.gt
+  } else {
+    op
+  };
+  loop (
+    a: vec.Vec(sqlite.Code) = a, b: vec.Vec(sqlite.Code) = b,
+    rest: sqlite.Code = sqlite.truth_code(true), first: Bool = true
+  ) -> sqlite.Code {
+    if 0 < vec.len(a) && 0 < vec.len(b) {
+      let removed(a, x) = vec.take_last(a);
+      let removed(b, y) = vec.take_last(b);
+      if first {
+        sqlite.Code.free(rest);
+        continue(a, b, sqlite.comparison(op, x, y), false)
+      } else if same {
+        continue(a, b, sqlite.Code.both(sqlite.comparison(op, x, y), rest), false)
+      } else if other {
+        continue(a, b, sqlite.Code.either(sqlite.comparison(op, x, y), rest), false)
+      } else {
+        let c = match sqlite.comparison(strict, x, y) {
+          test(op, by, x, y) => sqlite.Code.before(op, by, x, y, rest),
+          odd => {
+            sqlite.Code.free(rest);
+            odd
+          },
+        };
+        continue(a, b, c, false)
+      }
+    } else {
+      vec.drain(a, sqlite.Code.free);
+      vec.drain(b, sqlite.Code.free);
+      break(rest)
+    }
+  }
+}
+
+// ----- Sums -----
+
+fn sqlite.sum_named(ref name: Str, args: i64, star: Bool) -> option.Option(sqlite.Sum) {
+  if name == "count" {
+    option.Option.some(if star || args == 0 { sqlite.Sum.count_all } else { sqlite.Sum.count })
+  } else if name == "sum" {
+    option.Option.some(sqlite.Sum.sum)
+  } else if name == "total" {
+    option.Option.some(sqlite.Sum.total)
+  } else if name == "avg" {
+    option.Option.some(sqlite.Sum.avg)
+  } else if name == "min" && args == 1 {
+    option.Option.some(sqlite.Sum.min)
+  } else if name == "max" && args == 1 {
+    option.Option.some(sqlite.Sum.max)
+  } else if name == "group_concat" || name == "string_agg" {
+    option.Option.some(sqlite.Sum.group_concat)
+  } else {
+    option.Option.none()
+  }
+}
+
+rec {
+  // Whether `sum` or the like stands in an expression, but not in a query inside of it.
+  proc sqlite.has_sum(ref e: sqlite.Expr) -> Bool {
+    match e {
+      un(op, a) => sqlite.has_sum(a),
+      bin(op, a, b) => if sqlite.has_sum(a) { true } else { sqlite.has_sum(b) },
+      between(a, lo, hi) => if sqlite.has_sum(a) {
+        true
+      } else if sqlite.has_sum(lo) {
+        true
+      } else {
+        sqlite.has_sum(hi)
+      },
+      list(a, items) => if sqlite.has_sum(a) { true } else { sqlite.any_sum(items) },
+      within(a, select) => sqlite.has_sum(a),
+      case(base, whens, other) => if sqlite.any_sum(base) {
+        true
+      } else if sqlite.any_sum(whens) {
+        true
+      } else {
+        sqlite.any_sum(other)
+      },
+      call(name, args, distinct, star, only) => if option.is_some(
+        sqlite.sum_named(name, vec.len(args), star)
+      ) {
+        true
+      } else {
+        sqlite.any_sum(args)
+      },
+      cast(a, to) => sqlite.has_sum(a),
+      collate(a, by) => sqlite.has_sum(a),
+      row(items) => sqlite.any_sum(items),
+      _ => false,
+    }
+  }
+
+  proc sqlite.any_sum(ref v: vec.Vec(sqlite.Expr)) -> Bool {
+    loop (i: i64 = 0) -> Bool where 0 <= i {
+      if i < vec.len(v) {
+        if sqlite.has_sum(v[i]) { break(true) } else { continue(i + 1) }
+      } else {
+        break(false)
+      }
+    }
+  }
+}
+
+proc sqlite.item_sum(ref v: vec.Vec(sqlite.Item)) -> Bool {
+  loop (i: i64 = 0) -> Bool where 0 <= i {
+    if i < vec.len(v) {
+      let yes = match v[i] {
+        item(e, alias, words) => sqlite.has_sum(e),
+        _ => false,
+      };
+      if yes { break(true) } else { continue(i + 1) }
+    } else {
+      break(false)
+    }
+  }
+}
+
+proc sqlite.term_sum(ref v: vec.Vec(sqlite.Term)) -> Bool {
+  loop (i: i64 = 0) -> Bool where 0 <= i {
+    if i < vec.len(v) {
+      if sqlite.has_sum(v[i].e) { break(true) } else { continue(i + 1) }
+    } else {
+      break(false)
+    }
+  }
+}
+
+proc sqlite.add_agg(b: sqlite.Binder, x: sqlite.Agg) -> sqlite.Coded {
+  let popped(b, scope) = sqlite.pop_scope(b);
+  let scope(select, tables, captures, aggs, bare, grouped, after, wall) = scope;
+  let k = loop (i: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(aggs) {
+      if sqlite.Agg.eq(aggs[i], x) { break(i) } else { continue(i + 1) }
+    } else {
+      break(-1)
+    }
+  };
+  let n = vec.len(aggs);
+  let aggs = if 0 <= k {
+    sqlite.Agg.free(x);
+    aggs
+  } else {
+    vec.push(aggs, x)
+  };
+  let binder(scopes, plans, loops, kind, why, depth) = b;
+  let scope = sqlite.Scope.scope(select, tables, captures, aggs, bare, grouped, after, wall);
+  sqlite.Coded.coded(
+    sqlite.Binder.binder(vec.push(scopes, scope), plans, loops, kind, why, depth),
+    sqlite.Code.agg(if 0 <= k { k } else { n })
+  )
+}
+
+// ----- Conditions -----
+
+// A part of a condition that must be true, and which slots it is about.
+type sqlite.Conj : Own { conj(c: sqlite.Code, mask: i64) } derive (free, clone)
+
+// Whether `a = x or a = y` can be `a in (x, y)`: both compare the same field.
+fn sqlite.same_field(ref a: sqlite.Code, ref b: sqlite.Code) -> Bool {
+  match a {
+    field(s, k, affinity, collation) => sqlite.is_plain(b, s, k),
+    _ => false,
+  }
+}
+
+fn sqlite.in_list(ref a: sqlite.Code, ref b: sqlite.Code) -> Bool {
+  match b {
+    test(op, by, x, y) => if op == sqlite.Op.equal {
+      match a {
+        test(op2, by2, x2, y2) => if op2 == sqlite.Op.equal && by == by2 {
+          sqlite.same_field(x, x2)
+        } else {
+          false
+        },
+        list(x2, items, by2) => if by == by2 { sqlite.same_field(x, x2) } else { false },
+        _ => false,
+      }
+    } else {
+      false
+    },
+    _ => false,
+  }
+}
+
+proc sqlite.as_list(a: sqlite.Code, b: sqlite.Code) -> sqlite.Code {
+  match b {
+    test(op, by, x, y) => {
+      sqlite.Code.free(x);
+      match a {
+        test(op2, by2, x2, y2) => sqlite.Code.list(x2, vec.push(sqlite.one_code(y2), y), by),
+        list(x2, items, by2) => sqlite.Code.list(x2, vec.push(items, y), by),
+        other => {
+          sqlite.Code.free(y);
+          other
+        },
+      }
+    },
+    other => {
+      sqlite.Code.free(other);
+      a
+    },
+  }
+}
+
+rec {
+  // `or` as `in`, where it is about one field.
+  proc sqlite.joined_or(c: sqlite.Code) -> sqlite.Code {
+    match c {
+      either(a, b) => {
+        let a = sqlite.joined_or(a);
+        if sqlite.in_list(a, b) { sqlite.as_list(a, b) } else { sqlite.Code.either(a, b) }
+      },
+      other => other,
+    }
+  }
+
+  // Splits at `and`.
+  proc sqlite.split_and(
+    v: vec.Vec(sqlite.Conj), ref plans: vec.Vec(sqlite.Plan), c: sqlite.Code
+  ) -> vec.Vec(sqlite.Conj) {
+    match c {
+      both(a, b) => sqlite.split_and(sqlite.split_and(v, plans, a), plans, b),
+      other => {
+        let c = sqlite.joined_or(other);
+        let m = sqlite.mask(plans, c);
+        vec.push(v, sqlite.Conj.conj(c, m))
+      },
+    }
+  }
+}
+
+// ----- The way to one table -----
+
+// A table of the query before its scan is there.
+type sqlite.Raw : Own {
+  raw(name: Str, from: sqlite.From, rel: i64, width: i64, left: Bool, on: vec.Vec(sqlite.Conj)),
+} derive (free)
+
+// How a table is best read when the slots `bound` are known. `kind`: 0 all of it, 1 by the number of the row, 2 a range of
+// these, 3 by an index, 4 from a list in memory. `same`: how many columns of the index are known; `each`: the condition with
+// the list for the last of them, or for the number, -1 without; `lo` and `hi`: conditions, or -1.
+type sqlite.Choice {
+  choice(
+    rows: f64, cost: f64, once: f64, kind: i64, index: i64, same: i64, each: i64, lo: i64, hi: i64
+  ),
+}
+
+// What condition `c` says about the column that `term` is, in slot `slot`: 0 nothing, 1 `=`, 2 is null, 3 in a list, 4 `>` or `>=`,
+// 5 `<` or `<=`. `turned`: the column stands on the right.
+type sqlite.Says { says(what: i64, turned: Bool) }
+
+fn sqlite.says_op(op: sqlite.Op, turned: Bool) -> i64 {
+  match op {
+    equal => 1,
+    lt => if turned { 4 } else { 5 },
+    le => if turned { 4 } else { 5 },
+    gt => if turned { 5 } else { 4 },
+    ge => if turned { 5 } else { 4 },
+    _ => 0,
+  }
+}
+
+fn sqlite.no_bits(m: i64, bound: i64) -> Bool { i64.and(m, i64.xor(bound, -1)) == 0 }
+
+proc sqlite.says(
+  ref plans: vec.Vec(sqlite.Plan), ref c: sqlite.Conj, ref term: sqlite.Code, by: sqlite.Collation,
+  bound: i64
+) -> sqlite.Says {
+  match c.c {
+    // `a = null` is never true, and looking for a null would find some.
+    test(op, coll, a, b) => if coll != by || sqlite.is_null_code(a) || sqlite.is_null_code(b) {
+      sqlite.Says.says(0, false)
+    } else if sqlite.Code.eq(a, term) {
+      if sqlite.no_bits(sqlite.mask(plans, b), bound) {
+        sqlite.Says.says(sqlite.says_op(op, false), false)
+      } else {
+        sqlite.Says.says(0, false)
+      }
+    } else if sqlite.Code.eq(b, term) {
+      if sqlite.no_bits(sqlite.mask(plans, a), bound) {
+        sqlite.Says.says(sqlite.says_op(op, true), true)
+      } else {
+        sqlite.Says.says(0, false)
+      }
+    } else {
+      sqlite.Says.says(0, false)
+    },
+    un(op, a) => if op == sqlite.Unary.is_null {
+      if sqlite.Code.eq(a, term) { sqlite.Says.says(2, false) } else { sqlite.Says.says(0, false) }
+    } else {
+      sqlite.Says.says(0, false)
+    },
+    list(a, items, coll) => if coll == by && sqlite.Code.eq(a, term) {
+      if sqlite.no_bits(sqlite.mask_all(plans, items), bound) {
+        sqlite.Says.says(3, false)
+      } else {
+        sqlite.Says.says(0, false)
+      }
+    } else {
+      sqlite.Says.says(0, false)
+    },
+    within(a, plan, to, coll) => if coll == by && sqlite.Code.eq(a, term) {
+      if sqlite.no_bits(sqlite.mask_plan(plans, plan), bound) {
+        sqlite.Says.says(3, false)
+      } else {
+        sqlite.Says.says(0, false)
+      }
+    } else {
+      sqlite.Says.says(0, false)
+    },
+    _ => sqlite.Says.says(0, false),
+  }
+}
+
+// The first condition that says `what` about a term, or -1.
+proc sqlite.which(
+  ref plans: vec.Vec(sqlite.Plan), ref v: vec.Vec(sqlite.Conj), ref term: sqlite.Code,
+  by: sqlite.Collation, bound: i64, what: i64
+) -> i64 {
+  loop (i: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(v) {
+      if sqlite.says(plans, v[i], term, by, bound).what == what {
+        break(i)
+      } else {
+        continue(i + 1)
+      }
+    } else {
+      break(-1)
+    }
+  }
+}
+
+fn sqlite.row_term(slot: i64) -> sqlite.Code {
+  sqlite.Code.field(slot, -1, sqlite.Affinity.integer, sqlite.Collation.binary)
+}
+
+fn sqlite.cheaper(a: sqlite.Choice, b: sqlite.Choice) -> sqlite.Choice {
+  if b.cost <. a.cost { b } else { a }
+}
+
+// Whether each condition of an index about a part of the table is one of the query, too.
+proc sqlite.is_implied(
+  ref v: vec.Vec(sqlite.Conj), ref where_: vec.Vec(sqlite.Code), slot: i64
+) -> Bool {
+  loop (i: i64 = 0) -> Bool where 0 <= i {
+    if i < vec.len(where_) {
+      let c = sqlite.moved(sqlite.Code.clone(where_[i]), slot);
+      let there = loop (k: i64 = 0) -> Bool where 0 <= k {
+        if k < vec.len(v) {
+          if sqlite.Code.eq(v[k].c, c) { break(true) } else { continue(k + 1) }
+        } else {
+          break(false)
+        }
+      };
+      sqlite.Code.free(c);
+      if there { continue(i + 1) } else { break(false) }
+    } else {
+      break(true)
+    }
+  }
+}
+
+fn sqlite.table_rows() -> f64 { 100000.0 }
+
+// How much of a tree is left by a range.
+fn sqlite.range_part(lo: i64, hi: i64) -> f64 {
+  if 0 <= lo && 0 <= hi { 0.05 } else if 0 <= lo || 0 <= hi { 0.25 } else { 1.0 }
+}
+
+proc sqlite.index_choice(
+  ref plans: vec.Vec(sqlite.Plan), ref x: sqlite.Index, k: i64, ref v: vec.Vec(sqlite.Conj),
+  slot: i64, bound: i64
+) -> sqlite.Choice {
+  let none = sqlite.Choice.choice(0.0, 1.0e18, 0.0, 0, -1, 0, -1, -1, -1);
+  if !sqlite.is_implied(v, x.where_, slot) {
+    none
+  } else {
+    loop (i: i64 = 0, rows: f64 = sqlite.table_rows(), times: f64 = 1.0) -> sqlite.Choice
+      where 0 <= i {
+      let done = fn(
+        same: i64, each: i64, lo: i64, hi: i64, rows: f64, times: f64
+      ) => sqlite.Choice.choice(rows, 3.0 *. times +. 3.0 *. rows, 0.0, 3, k, same, each, lo, hi);
+      if i < vec.len(x.terms) {
+        let term = sqlite.moved(sqlite.Code.clone(x.terms[i]), slot);
+        let by = sqlite.order_at(x.orders, i).collation;
+        let same = sqlite.which(plans, v, term, by, bound, 1);
+        let same = if same < 0 { sqlite.which(plans, v, term, by, bound, 2) } else { same };
+        let last = i + 1 == vec.len(x.terms);
+        let fewer = if last && x.unique { 1.0 } else { f64.max(2.0, rows *. 0.005) };
+        if 0 <= same {
+          sqlite.Code.free(term);
+          if last {
+            break(done(i + 1, -1, -1, -1, fewer, times))
+          } else {
+            continue(i + 1, fewer, times)
+          }
+        } else {
+          let each = sqlite.which(plans, v, term, by, bound, 3);
+          let lo = sqlite.which(plans, v, term, by, bound, 4);
+          let hi = sqlite.which(plans, v, term, by, bound, 5);
+          sqlite.Code.free(term);
+          if 0 <= each {
+            break(done(i + 1, each, -1, -1, fewer *. 5.0, 5.0))
+          } else if i == 0 && lo < 0 && hi < 0 {
+            break(none)
+          } else {
+            break(done(i, -1, lo, hi, rows *. sqlite.range_part(lo, hi), times))
+          }
+        }
+      } else {
+        break(done(i, -1, -1, -1, rows, times))
+      }
+    }
+  }
+}
+
+// Whether condition `c` is `=` between something of this slot alone and something that is known.
+proc sqlite.hashes(
+  ref plans: vec.Vec(sqlite.Plan), ref c: sqlite.Conj, slot: i64, bound: i64
+) -> sqlite.Says {
+  match c.c {
+    test(op, by, a, b) => if op == sqlite.Op.equal {
+      let x = sqlite.mask(plans, a);
+      let y = sqlite.mask(plans, b);
+      if x == sqlite.bit(slot) && sqlite.no_bits(y, bound) {
+        sqlite.Says.says(1, false)
+      } else if y == sqlite.bit(slot) && sqlite.no_bits(x, bound) {
+        sqlite.Says.says(1, true)
+      } else {
+        sqlite.Says.says(0, false)
+      }
+    } else {
+      sqlite.Says.says(0, false)
+    },
+    _ => sqlite.Says.says(0, false),
+  }
+}
+
+proc sqlite.can_hash(
+  ref plans: vec.Vec(sqlite.Plan), ref v: vec.Vec(sqlite.Conj), slot: i64, bound: i64
+) -> Bool {
+  loop (i: i64 = 0) -> Bool where 0 <= i {
+    if i < vec.len(v) {
+      if sqlite.hashes(plans, v[i], slot, bound).what == 1 { break(true) } else { continue(i + 1) }
+    } else {
+      break(false)
+    }
+  }
+}
+
+fn sqlite.fold_masks(ref v: vec.Vec(sqlite.Conj)) -> i64 {
+  vec.fold(v, 0, fn(m, ref c) => i64.or(m, c.mask))
+}
+
+proc sqlite.choose(
+  ref s: sqlite.Schema, ref plans: vec.Vec(sqlite.Plan), ref raw: sqlite.Raw,
+  ref v: vec.Vec(sqlite.Conj), slot: i64, bound: i64
+) -> sqlite.Choice {
+  let table = raw.rel in 0..vec.len(s.rels);
+  let n = if table { sqlite.table_rows() } else { 1000.0 };
+  let some = i64.and(i64.xor(sqlite.fold_masks(v), -1), sqlite.bit(slot)) == 0;
+  let all = sqlite.Choice.choice(if some { n *. 0.25 } else { n }, n, 0.0, 0, -1, 0, -1, -1, -1);
+  let hash = if bound != 0 && sqlite.can_hash(plans, v, slot, bound) {
+    sqlite.Choice.choice(10.0, 12.0, 2.0 *. n, 4, -1, 0, -1, -1, -1)
+  } else {
+    all
+  };
+  if raw.rel in 0..vec.len(s.rels) {
+    let term = sqlite.row_term(slot);
+    let binary = sqlite.Collation.binary;
+    let same = sqlite.which(plans, v, term, binary, bound, 1);
+    let each = sqlite.which(plans, v, term, binary, bound, 3);
+    let lo = sqlite.which(plans, v, term, binary, bound, 4);
+    let hi = sqlite.which(plans, v, term, binary, bound, 5);
+    sqlite.Code.free(term);
+    let best = if 0 <= same {
+      sqlite.Choice.choice(1.0, 2.0, 0.0, 1, -1, 1, -1, -1, -1)
+    } else if 0 <= each {
+      sqlite.Choice.choice(5.0, 10.0, 0.0, 1, -1, 1, each, -1, -1)
+    } else if 0 <= lo || 0 <= hi {
+      let part = n *. sqlite.range_part(lo, hi);
+      sqlite.Choice.choice(part, part, 0.0, 2, -1, 0, -1, lo, hi)
+    } else {
+      all
+    };
+    let best = loop (i: i64 = 0, best: sqlite.Choice = best) -> sqlite.Choice where 0 <= i {
+      if i < vec.len(s.rels[raw.rel].indexes) {
+        let c = sqlite.index_choice(plans, s.rels[raw.rel].indexes[i], i, v, slot, bound);
+        continue(i + 1, sqlite.cheaper(best, c))
+      } else {
+        break(best)
+      }
+    };
+    if best.kind == 1 || best.kind == 3 && best.rows <. 1000.0 {
+      best
+    } else {
+      if hash.kind == 4 { hash } else { best }
+    }
+  } else {
+    hash
+  }
+}
+
+// ----- The order of the tables -----
+
+// The conditions that `raw` is looked up by: those of its `on` when it is joined with `left`, else all.
+proc sqlite.sim(
+  ref s: sqlite.Schema, ref plans: vec.Vec(sqlite.Plan), ref raws: vec.Vec(sqlite.Raw),
+  ref v: vec.Vec(sqlite.Conj), slot: i64, bound: i64
+) -> sqlite.Choice {
+  if slot in 0..vec.len(raws) {
+    if raws[slot].left {
+      sqlite.choose(s, plans, raws[slot], raws[slot].on, slot, bound)
+    } else {
+      sqlite.choose(s, plans, raws[slot], v, slot, bound)
+    }
+  } else {
+    sqlite.Choice.choice(0.0, 0.0, 0.0, 0, -1, 0, -1, -1, -1)
+  }
+}
+
+// Whether table `slot` may come next: one that is joined with `left` comes after all that stand before it.
+fn sqlite.may_come(ref raws: vec.Vec(sqlite.Raw), slot: i64, bound: i64) -> Bool {
+  if slot in 0..vec.len(raws) {
+    let early = sqlite.bit(slot) - 1;
+    i64.and(bound, sqlite.bit(slot)) == 0 && (!raws[slot].left || i64.and(bound, early) == early)
+  } else {
+    false
+  }
+}
+
+type sqlite.Next { next(slot: i64, rows: f64, cost: f64) }
+
+// The table that is read with the least work when those in `bound` are known, and give `rows` rows.
+proc sqlite.next_table(
+  ref s: sqlite.Schema, ref plans: vec.Vec(sqlite.Plan), ref raws: vec.Vec(sqlite.Raw),
+  ref v: vec.Vec(sqlite.Conj), bound: i64, rows: f64
+) -> sqlite.Next {
+  loop (k: i64 = 0, best: sqlite.Next = sqlite.Next.next(-1, 0.0, 0.0)) -> sqlite.Next {
+    if k < vec.len(raws) {
+      if sqlite.may_come(raws, k, bound) {
+        let c = sqlite.sim(s, plans, raws, v, k, bound);
+        let cost = rows *. c.cost +. c.once;
+        let here = sqlite.Next.next(k, f64.max(1.0, rows *. c.rows), cost);
+        continue(k + 1, if best.slot < 0 || cost <. best.cost { here } else { best })
+      } else {
+        continue(k + 1, best)
+      }
+    } else {
+      break(best)
+    }
+  }
+}
+
+type sqlite.Way : Own { way(slots: vec.Vec(i64), cost: f64) }
+
+// The way that begins with `first` and then always takes what costs least.
+proc sqlite.way(
+  ref s: sqlite.Schema, ref plans: vec.Vec(sqlite.Plan), ref raws: vec.Vec(sqlite.Raw),
+  ref v: vec.Vec(sqlite.Conj), first: i64
+) -> sqlite.Way {
+  let c = sqlite.sim(s, plans, raws, v, first, 0);
+  loop (
+    slots: vec.Vec(i64) = vec.push(vec.new(i64), first), bound: i64 = sqlite.bit(first),
+    rows: f64 = f64.max(1.0, c.rows), cost: f64 = c.cost +. c.once
+  ) -> sqlite.Way {
+    let next(slot, more, extra) = sqlite.next_table(s, plans, raws, v, bound, rows);
+    if slot < 0 {
+      break(sqlite.Way.way(slots, cost))
+    } else {
+      continue(vec.push(slots, slot), i64.or(bound, sqlite.bit(slot)), more, cost +. extra)
+    }
+  }
+}
+
+// In which order the tables are read. With more than eight only the first one that may begin is tried.
+proc sqlite.best_way(
+  ref s: sqlite.Schema, ref plans: vec.Vec(sqlite.Plan), ref raws: vec.Vec(sqlite.Raw),
+  ref v: vec.Vec(sqlite.Conj)
+) -> vec.Vec(i64) {
+  let n = if 8 < vec.len(raws) { 1 } else { vec.len(raws) };
+  let way(slots, cost) = loop (
+    k: i64 = 1, best: sqlite.Way = sqlite.way(s, plans, raws, v, 0)
+  ) -> sqlite.Way {
+    if k < n {
+      if sqlite.may_come(raws, k, 0) {
+        let way(slots, cost) = sqlite.way(s, plans, raws, v, k);
+        let way(old, old_cost) = best;
+        if cost <. old_cost {
+          vec.drop(old);
+          continue(k + 1, sqlite.Way.way(slots, cost))
+        } else {
+          vec.drop(slots);
+          continue(k + 1, sqlite.Way.way(old, old_cost))
+        }
+      } else {
+        continue(k + 1, best)
+      }
+    } else {
+      break(best)
+    }
+  };
+  slots
+}
+
+// ----- Scans -----
+
+// The side of condition `c` that is not the column.
+proc sqlite.other_side(c: sqlite.Code, turned: Bool) -> sqlite.Code {
+  match c {
+    test(op, by, a, b) => if turned {
+      sqlite.Code.free(b);
+      a
+    } else {
+      sqlite.Code.free(a);
+      b
+    },
+    other => {
+      sqlite.Code.free(other);
+      sqlite.no_code()
+    },
+  }
+}
+
+fn sqlite.is_open(ref c: sqlite.Code) -> Bool {
+  match c {
+    test(op, by, a, b) => op == sqlite.Op.lt || op == sqlite.Op.gt,
+    _ => false,
+  }
+}
+
+type sqlite.TakenConj : Own { taken(v: vec.Vec(sqlite.Conj), c: sqlite.Code) }
+
+// Condition `i`, with `true` in its place.
+proc sqlite.take_conj(v: vec.Vec(sqlite.Conj), i: i64) -> sqlite.TakenConj {
+  if i in 0..vec.len(v) {
+    let taken(v, x) = vec.swap(v, i, sqlite.Conj.conj(sqlite.truth_code(true), 0));
+    let conj(c, mask) = x;
+    sqlite.TakenConj.taken(v, c)
+  } else {
+    sqlite.TakenConj.taken(v, sqlite.no_code())
+  }
+}
+
+type sqlite.Bounded : Own { bounded(v: vec.Vec(sqlite.Conj), b: sqlite.Bound) }
+
+proc sqlite.bound_of(
+  ref plans: vec.Vec(sqlite.Plan), v: vec.Vec(sqlite.Conj), i: i64, ref term: sqlite.Code,
+  by: sqlite.Collation, bound: i64
+) -> sqlite.Bounded {
+  if i in 0..vec.len(v) {
+    let turned = sqlite.says(plans, v[i], term, by, bound).turned;
+    let taken(v, c) = sqlite.take_conj(v, i);
+    let open = sqlite.is_open(c);
+    sqlite.Bounded.bounded(v, sqlite.Bound.some(sqlite.other_side(c, turned), open))
+  } else {
+    sqlite.Bounded.bounded(v, sqlite.Bound.none)
+  }
+}
+
+type sqlite.Reach : Own {
+  reach(v: vec.Vec(sqlite.Conj), how: sqlite.Access, each: vec.Vec(sqlite.Code)),
+}
+
+proc sqlite.keys_of_index(
+  ref plans: vec.Vec(sqlite.Plan), v: vec.Vec(sqlite.Conj), ref x: sqlite.Index, c: sqlite.Choice,
+  slot: i64, bound: i64
+) -> sqlite.Reach {
+  let orders = vec.fold(x.orders, vec.new(sqlite.Order), fn(o, y) => vec.push(o, y));
+  loop (
+    i: i64 = 0, v: vec.Vec(sqlite.Conj) = v, same: vec.Vec(sqlite.Code) = vec.new(),
+    each: vec.Vec(sqlite.Code) = vec.new(), orders: vec.Vec(sqlite.Order) = orders
+  ) -> sqlite.Reach where 0 <= i {
+    if i < c.same && i < vec.len(x.terms) {
+      let term = sqlite.moved(sqlite.Code.clone(x.terms[i]), slot);
+      let by = sqlite.order_at(x.orders, i).collation;
+      if i + 1 == c.same && 0 <= c.each {
+        sqlite.Code.free(term);
+        let taken(v, list) = sqlite.take_conj(v, c.each);
+        continue(i + 1, v, vec.push(same, sqlite.Code.each(slot)), vec.push(each, list), orders)
+      } else {
+        let k = sqlite.which(plans, v, term, by, bound, 1);
+        let turned = if k in 0..vec.len(v) {
+          sqlite.says(plans, v[k], term, by, bound).turned
+        } else {
+          false
+        };
+        let null = if k < 0 { sqlite.which(plans, v, term, by, bound, 2) } else { -1 };
+        sqlite.Code.free(term);
+        let taken(v, x) = sqlite.take_conj(v, if k < 0 { null } else { k });
+        if k < 0 {
+          sqlite.Code.free(x);
+          continue(i + 1, v, vec.push(same, sqlite.no_code()), each, orders)
+        } else {
+          continue(i + 1, v, vec.push(same, sqlite.other_side(x, turned)), each, orders)
+        }
+      }
+    } else if i < vec.len(x.terms) && (0 <= c.lo || 0 <= c.hi) {
+      let term = sqlite.moved(sqlite.Code.clone(x.terms[i]), slot);
+      let by = sqlite.order_at(x.orders, i).collation;
+      let bounded(v, lo) = sqlite.bound_of(plans, v, c.lo, term, by, bound);
+      let bounded(v, hi) = sqlite.bound_of(plans, v, c.hi, term, by, bound);
+      sqlite.Code.free(term);
+      break(sqlite.Reach.reach(v, sqlite.Access.entry(c.index, x.root, orders, same, lo, hi), each))
+    } else {
+      break(
+        sqlite.Reach.reach(
+          v,
+          sqlite.Access.entry(c.index, x.root, orders, same, sqlite.Bound.none, sqlite.Bound.none),
+          each
+        )
+      )
+    }
+  }
+}
+
+// Makes choice `c` a way to the rows. The conditions that it stands for are `true` from then on.
+proc sqlite.reach(
+  ref s: sqlite.Schema, ref plans: vec.Vec(sqlite.Plan), v: vec.Vec(sqlite.Conj), rel: i64,
+  c: sqlite.Choice, slot: i64, bound: i64
+) -> sqlite.Reach {
+  let binary = sqlite.Collation.binary;
+  if c.kind == 1 && c.each < 0 {
+    let term = sqlite.row_term(slot);
+    let i = sqlite.which(plans, v, term, binary, bound, 1);
+    let turned = if i in 0..vec.len(v) {
+      sqlite.says(plans, v[i], term, binary, bound).turned
+    } else {
+      false
+    };
+    sqlite.Code.free(term);
+    let taken(v, x) = sqlite.take_conj(v, i);
+    sqlite.Reach.reach(v, sqlite.Access.row(sqlite.other_side(x, turned)), vec.new())
+  } else if c.kind == 1 {
+    let taken(v, x) = sqlite.take_conj(v, c.each);
+    sqlite.Reach.reach(v, sqlite.Access.row(sqlite.Code.each(slot)), sqlite.one_code(x))
+  } else if c.kind == 2 {
+    let term = sqlite.row_term(slot);
+    let bounded(v, lo) = sqlite.bound_of(plans, v, c.lo, term, binary, bound);
+    let bounded(v, hi) = sqlite.bound_of(plans, v, c.hi, term, binary, bound);
+    sqlite.Code.free(term);
+    sqlite.Reach.reach(v, sqlite.Access.rows(lo, hi), vec.new())
+  } else if c.kind == 3 && rel in 0..vec.len(s.rels) {
+    if c.index in 0..vec.len(s.rels[rel].indexes) {
+      sqlite.keys_of_index(plans, v, s.rels[rel].indexes[c.index], c, slot, bound)
+    } else {
+      sqlite.Reach.reach(v, sqlite.Access.all, vec.new())
+    }
+  } else if c.kind == 4 {
+    loop (
+      i: i64 = 0, v: vec.Vec(sqlite.Conj) = v, keys: vec.Vec(sqlite.Code) = vec.new(),
+      own: vec.Vec(sqlite.Code) = vec.new(), by: vec.Vec(sqlite.Collation) = vec.new()
+    ) -> sqlite.Reach where 0 <= i {
+      if i < vec.len(v) {
+        let says(what, turned) = sqlite.hashes(plans, v[i], slot, bound);
+        if what == 1 {
+          let taken(v, x) = sqlite.take_conj(v, i);
+          match x {
+            test(op, coll, a, b) => if turned {
+              continue(i + 1, v, vec.push(keys, a), vec.push(own, b), vec.push(by, coll))
+            } else {
+              continue(i + 1, v, vec.push(keys, b), vec.push(own, a), vec.push(by, coll))
+            },
+            other => {
+              sqlite.Code.free(other);
+              continue(i + 1, v, keys, own, by)
+            },
+          }
+        } else {
+          continue(i + 1, v, keys, own, by)
+        }
+      } else {
+        break(sqlite.Reach.reach(v, sqlite.Access.hash(keys, own, by), vec.new()))
+      }
+    }
+  } else {
+    sqlite.Reach.reach(v, sqlite.Access.all, vec.new())
+  }
+}
+
+fn sqlite.is_true(ref c: sqlite.Code) -> Bool {
+  match c {
+    lit(v) => sqlite.truth(v) == 1,
+    _ => false,
+  }
+}
+
+type sqlite.Ready : Own { ready(rest: vec.Vec(sqlite.Conj), now: vec.Vec(sqlite.Code)) }
+
+// Splits the conditions in those that can be asked when `bound` is known and the rest.
+proc sqlite.ready(v: vec.Vec(sqlite.Conj), bound: i64) -> sqlite.Ready {
+  loop (
+    v: vec.Vec(sqlite.Conj) = sqlite.poured(vec.new(sqlite.Conj), v),
+    rest: vec.Vec(sqlite.Conj) = vec.new(), now: vec.Vec(sqlite.Code) = vec.new()
+  ) -> sqlite.Ready {
+    if 0 < vec.len(v) {
+      let removed(v, x) = vec.take_last(v);
+      let conj(c, mask) = x;
+      if sqlite.is_true(c) {
+        sqlite.Code.free(c);
+        continue(v, rest, now)
+      } else if sqlite.no_bits(mask, bound) {
+        continue(v, rest, vec.push(now, c))
+      } else {
+        continue(v, vec.push(rest, sqlite.Conj.conj(c, mask)), now)
+      }
+    } else {
+      vec.free(v);
+      break(sqlite.Ready.ready(rest, now))
+    }
+  }
+}
+
+// ----- Orders that an index has already -----
+
+// Whether the rows come in the order of `order` when they are read by `terms`, whose first `same` ones do not change: 1 as they are,
+// 2 from the end, 0 not. `alone`: no rows of other tables come between them.
+proc sqlite.fits_order(
+  ref order: vec.Vec(sqlite.Sort), ref terms: vec.Vec(sqlite.Code),
+  ref orders: vec.Vec(sqlite.Order), same: i64, slot: i64, alone: Bool
+) -> i64 {
+  loop (i: i64 = 0, k: i64 = 0, way: i64 = 0) -> i64 where 0 <= i, 0 <= k {
+    if i < vec.len(order) {
+      let row = sqlite.is_plain(order[i].code, slot, -1);
+      let here = if k < vec.len(terms) {
+        let term = sqlite.moved(sqlite.Code.clone(terms[k]), slot);
+        let yes = sqlite.Code.eq(term, order[i].code);
+        sqlite.Code.free(term);
+        yes && sqlite.order_at(orders, k).collation == order[i].order.collation
+      } else {
+        row
+      };
+      let down = if k < vec.len(terms) { sqlite.order_at(orders, k).down } else { false };
+      let need = if order[i].order.down == down { 1 } else { 2 };
+      if order[i].nulls != 0 {
+        break(0)
+      } else if here && (way == 0 || way == need) {
+        // There is one row with a number: what comes behind it orders only the rows of other tables.
+        if vec.len(terms) <= k {
+          break(if alone || i + 1 == vec.len(order) { need } else { 0 })
+        } else {
+          continue(i + 1, k + 1, need)
+        }
+      } else if k < same && k < vec.len(terms) {
+        // This one is the same for all rows that are read.
+        continue(i, k + 1, way)
+      } else {
+        break(0)
+      }
+    } else {
+      break(if way == 0 { 1 } else { way })
+    }
+  }
+}
+
+fn sqlite.is_same_kind(ref a: sqlite.Access) -> i64 {
+  match a {
+    all => 0,
+    row(at) => 1,
+    rows(lo, hi) => 2,
+    entry(index, root, orders, same, lo, hi) => 3,
+    hash(keys, own, by) => 4,
+  }
+}
+
+fn sqlite.is_all_of(ref order: vec.Vec(sqlite.Sort), slot: i64) -> Bool {
+  vec.fold(
+    order, true, fn(b, ref x) => b && match x.code {
+      field(s, k, affinity, collation) => s == slot,
+      _ => false,
+    },
+  )
+}
+
+type sqlite.Given : Own { given(how: sqlite.Access, way: i64) }
+
+// Whether reading a table by `how` gives `order`; with `free` an index may be taken for it that is not needed otherwise.
+proc sqlite.given(
+  ref x: sqlite.Rel, how: sqlite.Access, ref order: vec.Vec(sqlite.Sort), slot: i64, free: Bool,
+  alone: Bool
+) -> sqlite.Given {
+  let none = vec.new(sqlite.Code);
+  let no_orders = vec.new(sqlite.Order);
+  let by_row = sqlite.fits_order(order, none, no_orders, 0, slot, alone);
+  vec.free(none);
+  vec.free(no_orders);
+  match how {
+    entry(index, root, orders, same, lo, hi) => {
+      let way = if index in 0..vec.len(x.indexes) {
+        sqlite.fits_order(order, x.indexes[index].terms, orders, vec.len(same), slot, alone)
+      } else {
+        0
+      };
+      sqlite.Given.given(sqlite.Access.entry(index, root, orders, same, lo, hi), way)
+    },
+    rows(lo, hi) => sqlite.Given.given(sqlite.Access.rows(lo, hi), by_row),
+    // One row at most is in every order of its own columns.
+    row(at) => sqlite.Given.given(
+      sqlite.Access.row(at), if alone || sqlite.is_all_of(order, slot) { 1 } else { 0 }
+    ),
+    all => if by_row != 0 || !free {
+      sqlite.Given.given(sqlite.Access.all, by_row)
+    } else {
+      loop (i: i64 = 0) -> sqlite.Given where 0 <= i {
+        if i < vec.len(x.indexes) {
+          let way = if vec.len(x.indexes[i].where_) == 0 {
+            sqlite.fits_order(order, x.indexes[i].terms, x.indexes[i].orders, 0, slot, alone)
+          } else {
+            0
+          };
+          if way != 0 {
+            let orders = vec.fold(
+              x.indexes[i].orders, vec.new(sqlite.Order), fn(o, y) => vec.push(o, y)
+            );
+            break(
+              sqlite.Given.given(
+                sqlite.Access.entry(
+                  i, x.indexes[i].root, orders, vec.new(), sqlite.Bound.none, sqlite.Bound.none
+                ),
+                way
+              )
+            )
+          } else {
+            continue(i + 1)
+          }
+        } else {
+          break(sqlite.Given.given(sqlite.Access.all, 0))
+        }
+      }
+    },
+    other => sqlite.Given.given(other, 0),
+  }
+}
+
+// ----- Expressions and queries -----
+
+type sqlite.Tables : Own {
+  tables(
+    b: sqlite.Binder, raws: vec.Vec(sqlite.Raw), shown: vec.Vec(sqlite.Shown),
+    conds: vec.Vec(sqlite.Conj)
+  ),
+}
+
+type sqlite.Items2 : Own {
+  items(b: sqlite.Binder, codes: vec.Vec(sqlite.Code), names: vec.Vec(Str)),
+}
+
+type sqlite.Sorts : Own { sorts(b: sqlite.Binder, v: vec.Vec(sqlite.Sort)) }
+
+type sqlite.Conds : Own { conds(b: sqlite.Binder, v: vec.Vec(sqlite.Conj)) }
+
+type sqlite.Scans : Own {
+  scans(b: sqlite.Binder, v: vec.Vec(sqlite.Scan), fixed: vec.Vec(sqlite.Code)),
+}
+
+type sqlite.Core : Own { core(b: sqlite.Binder, x: sqlite.Plan) }
+
+fn sqlite.shown_name(ref table: Str, ref column: Str) -> Str {
+  if Str.len(table) == 0 { Str.clone(column) } else { $"{table}.{column}" }
+}
+
+// The affinity that the list behind `in` gets from what stands before it.
+fn sqlite.list_affinity(a: sqlite.Affinity) -> sqlite.Affinity {
+  if sqlite.is_numeric(a) { sqlite.Affinity.numeric } else { a }
+}
+
+// `a = x` for each two of them, joined with `or`: what `(a, b) in ((1, 2), (3, 4))` means.
+fn sqlite.any_of(a: sqlite.Code, b: sqlite.Code) -> sqlite.Code { sqlite.Code.either(a, b) }
+
+fn sqlite.clone_infos(ref v: vec.Vec(sqlite.Info)) -> vec.Vec(sqlite.Info) {
+  vec.clone(v, sqlite.Info.clone)
+}
+
+// The columns with other names, as `with t(a, b)` gives them. Too few or too many names: false.
+type sqlite.Renamed : Own { renamed(v: vec.Vec(sqlite.Info), good: Bool) }
+
+proc sqlite.renamed(v: vec.Vec(sqlite.Info), ref names: vec.Vec(Str)) -> sqlite.Renamed {
+  if vec.len(names) == 0 {
+    sqlite.Renamed.renamed(v, true)
+  } else {
+    let good = vec.len(names) == vec.len(v);
+    let out = loop (i: i64 = 0, out: vec.Vec(sqlite.Info) = vec.new()) -> vec.Vec(sqlite.Info)
+      where 0 <= i {
+      if i < vec.len(names) && i < vec.len(v) {
+        let x = sqlite.Info.info(Str.clone(names[i]), v[i].affinity, v[i].collation, v[i].level);
+        continue(i + 1, vec.push(out, x))
+      } else {
+        break(out)
+      }
+    };
+    vec.free_all(v, sqlite.Info.free);
+    sqlite.Renamed.renamed(out, good)
+  }
+}
+
+// The columns of a query as others see them. What `sqlite.compared` found for one without a collation of its own counts only inside.
+fn sqlite.plan_columns(ref b: sqlite.Binder, n: i64) -> vec.Vec(sqlite.Info) {
+  if n in 0..vec.len(b.plans) {
+    vec.fold(
+      b.plans[n].columns, vec.new(sqlite.Info),
+      fn(out, ref x) => vec.push(
+        out,
+        sqlite.Info.info(
+          Str.clone(x.name), x.affinity,
+          if x.level == 0 { sqlite.Collation.binary } else { x.collation }, x.level
+        ),
+      ),
+    )
+  } else {
+    vec.new()
+  }
+}
+
+// The collation of column `i` in the first of the joined queries that has one for it.
+proc sqlite.first_said(
+  ref b: sqlite.Binder, ref parts: vec.Vec(sqlite.Part), i: i64
+) -> sqlite.Collation {
+  loop (k: i64 = 0) -> sqlite.Collation where 0 <= k {
+    if k < vec.len(parts) {
+      let n = parts[k].select;
+      if n in 0..vec.len(b.plans) && i in 0..vec.len(b.plans[n].columns)
+        && 0 < b.plans[n].columns[i].level {
+        break(b.plans[n].columns[i].collation)
+      } else {
+        continue(k + 1)
+      }
+    } else {
+      break(sqlite.Collation.binary)
+    }
+  }
+}
+
+// How rows of joined queries are compared: `select 'A' union select name from t` as `name` is.
+proc sqlite.compared(
+  ref b: sqlite.Binder, ref parts: vec.Vec(sqlite.Part), v: vec.Vec(sqlite.Info)
+) -> vec.Vec(sqlite.Info) {
+  let out = loop (i: i64 = 0, out: vec.Vec(sqlite.Info) = vec.new()) -> vec.Vec(sqlite.Info)
+    where 0 <= i {
+    if i < vec.len(v) {
+      let by = if v[i].level == 0 { sqlite.first_said(b, parts, i) } else { v[i].collation };
+      let x = sqlite.Info.info(Str.clone(v[i].name), v[i].affinity, by, v[i].level);
+      continue(i + 1, vec.push(out, x))
+    } else {
+      break(out)
+    }
+  };
+  vec.free_all(v, sqlite.Info.free);
+  out
+}
+
+// A query of which one row is enough stops after it.
+proc sqlite.only_one(b: sqlite.Binder, n: i64) -> sqlite.Binder {
+  let taken(b, x) = sqlite.take_plan(b, n);
+  if vec.len(x.limit) == 0 {
+    let plan(
+      scans, fixed, grouped, group, aggs, bare, having, items, columns, distinct, order, limit,
+      offset, rows, parts, recursive, captures, slots, sorted, first
+    ) = x;
+    let limit = vec.push(limit, sqlite.truth_code(true));
+    sqlite.set_plan(
+      b, n,
+      sqlite.Plan.plan(
+        scans, fixed, grouped, group, aggs, bare, having, items, columns, distinct, order, limit,
+        offset, rows, parts, recursive, captures, slots, sorted, first
+      ),
+    )
+  } else {
+    sqlite.set_plan(b, n, x)
+  }
+}
+
+type sqlite.Numbered : Own { numbered(b: sqlite.Binder, parts: vec.Vec(sqlite.Part)) }
+
+fn sqlite.no_raw() -> sqlite.Raw {
+  sqlite.Raw.raw("", sqlite.From.plan(-1), -1, 0, false, vec.new())
+}
+
+// A list of one scan and one of what is seen of it.
+proc sqlite.one_table(
+  b: sqlite.Binder, ref name: Str, called: Str, from: sqlite.From, rel: i64,
+  columns: vec.Vec(sqlite.Info), slot: i64, number: i64
+) -> sqlite.Tables {
+  let width = vec.len(columns);
+  let raw = sqlite.Raw.raw(Str.clone(name), from, rel, width, false, vec.new());
+  let shown = sqlite.Shown.shown(called, columns, slot, number, vec.new());
+  sqlite.Tables.tables(
+    b, vec.push(vec.new(sqlite.Raw), raw), vec.push(vec.new(sqlite.Shown), shown), vec.new()
+  )
+}
+
+proc sqlite.last_shown(v: vec.Vec(sqlite.Shown), slot: i64) -> sqlite.Shown {
+  if 0 < vec.len(v) {
+    let removed(rest, x) = vec.take_last(v);
+    vec.free_all(rest, sqlite.Shown.free);
+    x
+  } else {
+    vec.free(v);
+    sqlite.Shown.shown("", vec.new(), slot, -2, vec.new())
+  }
+}
+
+proc sqlite.last_raw(v: vec.Vec(sqlite.Raw)) -> sqlite.Raw {
+  if 0 < vec.len(v) {
+    let removed(rest, x) = vec.take_last(v);
+    vec.drain(rest, sqlite.Raw.free);
+    x
+  } else {
+    vec.free(v);
+    sqlite.no_raw()
+  }
+}
+
+type sqlite.Shares : Own { halves(own: vec.Vec(sqlite.Conj), all: vec.Vec(sqlite.Conj)) }
+
+type sqlite.JoinedNames : Own { joined(t: sqlite.Shown, on: vec.Vec(sqlite.Conj), why: Str) }
+
+fn sqlite.name_at(ref using: vec.Vec(Str), ref t: sqlite.Shown, natural: Bool, i: i64) -> Str {
+  if natural {
+    if i in 0..vec.len(t.columns) { Str.clone(t.columns[i].name) } else { "" }
+  } else if i in 0..vec.len(using) {
+    Str.clone(using[i])
+  } else {
+    ""
+  }
+}
+
+// What `using` and `natural` say: columns with the same name are equal, and the second one is hidden.
+proc sqlite.join_names(
+  ref before: vec.Vec(sqlite.Shown), t: sqlite.Shown, ref using: vec.Vec(Str), natural: Bool
+) -> sqlite.JoinedNames {
+  let n = if natural { vec.len(t.columns) } else { vec.len(using) };
+  loop (
+    i: i64 = 0, t: sqlite.Shown = t, on: vec.Vec(sqlite.Conj) = vec.new(), why: Str = ""
+  ) -> sqlite.JoinedNames {
+    if i < n {
+      let name = sqlite.name_at(using, t, natural, i);
+      let left = sqlite.look_up(before, "", name);
+      let right = sqlite.look_in(t, name, false);
+      match left {
+        at(slot, k, affinity, collation) => match right {
+          at(slot2, k2, affinity2, collation2) => {
+            let a = sqlite.Code.field(slot, k, affinity, collation);
+            let b = sqlite.Code.field(slot2, k2, affinity2, collation2);
+            let mask = i64.or(sqlite.bit(slot), sqlite.bit(slot2));
+            let c = sqlite.Conj.conj(sqlite.comparison(sqlite.Op.equal, a, b), mask);
+            let own = sqlite.column_from(t.columns, name, 0);
+            Str.drop(name);
+            let shown(alias, columns, slot, number, hidden) = t;
+            let t = sqlite.Shown.shown(alias, columns, slot, number, vec.push(hidden, own));
+            continue(i + 1, t, vec.push(on, c), why)
+          },
+          _ => {
+            Str.drop(why);
+            let why = $"there is no column `{name}` on both sides";
+            Str.drop(name);
+            continue(i + 1, t, on, why)
+          },
+        },
+        _ => if natural {
+          Str.drop(name);
+          continue(i + 1, t, on, why)
+        } else {
+          Str.drop(why);
+          let why = $"there is no column `{name}` on both sides";
+          Str.drop(name);
+          continue(i + 1, t, on, why)
+        },
+      }
+    } else {
+      break(sqlite.JoinedNames.joined(t, on, why))
+    }
+  }
+}
+
+// The name of a column as its table has it.
+fn sqlite.name_of(ref b: sqlite.Binder, ref table: Str, ref column: Str) -> Str {
+  let i = vec.len(b.scopes) - 1;
+  if 0 <= i {
+    match sqlite.look_up(b.scopes[i].tables, table, column) {
+      at(slot, k, affinity, collation) => if slot in 0..vec.len(b.scopes[i].tables) {
+        let own = sqlite.column_from(b.scopes[i].tables[slot].columns, column, 0);
+        if own in 0..vec.len(b.scopes[i].tables[slot].columns) {
+          Str.clone(b.scopes[i].tables[slot].columns[own].name)
+        } else {
+          Str.clone(column)
+        }
+      } else {
+        Str.clone(column)
+      },
+      _ => Str.clone(column),
+    }
+  } else {
+    Str.clone(column)
+  }
+}
+
+// Appends the columns of one table, or with "" of all of them.
+proc sqlite.all_columns(
+  b: sqlite.Binder, ref table: Str, codes: vec.Vec(sqlite.Code), names: vec.Vec(Str)
+) -> sqlite.Items2 {
+  let top = vec.len(b.scopes) - 1;
+  let tables = if 0 <= top {
+    vec.clone(b.scopes[top].tables, sqlite.Shown.clone)
+  } else {
+    vec.new()
+  };
+  let any = Str.len(table) == 0;
+  let r = loop (
+    i: i64 = 0, k: i64 = 0, b: sqlite.Binder = b, codes: vec.Vec(sqlite.Code) = codes,
+    names: vec.Vec(Str) = names
+  ) -> sqlite.Items2 where 0 <= i, 0 <= k {
+    if i < vec.len(tables) {
+      if k < vec.len(tables[i].columns)
+        && (any || text.same_ignoring_case(tables[i].alias, table)) {
+        if any && sqlite.is_hidden(tables[i].hidden, k) {
+          continue(i, k + 1, b, codes, names)
+        } else {
+          let c = sqlite.Code.field(
+            tables[i].slot, if k == tables[i].number { -1 } else { k },
+            tables[i].columns[k].affinity, tables[i].columns[k].collation
+          );
+          let coded(b, c) = sqlite.in_group(b, top, c);
+          continue(
+            i, k + 1, b, vec.push(codes, c), vec.push(names, Str.clone(tables[i].columns[k].name))
+          )
+        }
+      } else {
+        continue(i + 1, 0, b, codes, names)
+      }
+    } else {
+      break(sqlite.Items2.items(b, codes, names))
+    }
+  };
+  vec.free_all(tables, sqlite.Shown.free);
+  r
+}
+
+proc sqlite.columns_of(ref items: vec.Vec(sqlite.Code), names: vec.Vec(Str)) -> vec.Vec(
+  sqlite.Info
+) {
+  loop (
+    i: i64 = 0, names: vec.Vec(Str) = sqlite.poured(vec.new(Str), names),
+    out: vec.Vec(sqlite.Info) = vec.new()
+  ) -> vec.Vec(sqlite.Info) where 0 <= i {
+    if 0 < vec.len(names) && i < vec.len(items) {
+      let removed(names, name) = vec.take_last(names);
+      let wish(level, by) = sqlite.wish(items[i]);
+      let info = sqlite.Info.info(name, sqlite.affinity(items[i]), by, level);
+      continue(i + 1, names, vec.push(out, info))
+    } else {
+      vec.free_all(names, Str.drop);
+      break(out)
+    }
+  }
+}
+
+// The columns of `values`: `column1` and so on.
+proc sqlite.value_columns(n: i64) -> vec.Vec(sqlite.Info) {
+  loop (i: i64 = 1, out: vec.Vec(sqlite.Info) = vec.new()) -> vec.Vec(sqlite.Info) {
+    if i <= n {
+      continue(
+        i + 1,
+        vec.push(
+          out, sqlite.Info.info($"column{i}", sqlite.Affinity.none, sqlite.Collation.binary, 0)
+        ),
+      )
+    } else {
+      break(out)
+    }
+  }
+}
+
+// `collate` has done its work when a comparison knows the order.
+fn sqlite.bare_code(c: sqlite.Code) -> sqlite.Code {
+  match c {
+    collate(a, by) => a,
+    other => other,
+  }
+}
+
+fn sqlite.result_name(ref e: sqlite.Expr, ref columns: vec.Vec(sqlite.Info)) -> i64 {
+  match e {
+    lit(v) => if sqlite.is_int(v) { sqlite.int_of(v) - 1 } else { -1 },
+    name(table, column) => if Str.len(table) == 0 {
+      sqlite.column_from(columns, column, 0)
+    } else {
+      -1
+    },
+    _ => -1,
+  }
+}
+
+fn sqlite.result_column(ref e: sqlite.Expr, ref columns: vec.Vec(sqlite.Info)) -> i64 {
+  match e {
+    collate(a, by) => sqlite.result_name(a, columns),
+    _ => sqlite.result_name(e, columns),
+  }
+}
+
+// `order by` behind a `union`: names or numbers of the columns of the result.
+proc sqlite.bind_result_order(
+  b: sqlite.Binder, ref v: vec.Vec(sqlite.Term), ref columns: vec.Vec(sqlite.Info)
+) -> sqlite.Sorts {
+  loop (i: i64 = 0, b: sqlite.Binder = b, out: vec.Vec(sqlite.Sort) = vec.new()) -> sqlite.Sorts
+    where 0 <= i {
+    if i < vec.len(v) {
+      let k = sqlite.result_column(v[i].e, columns);
+      if k in 0..vec.len(columns) {
+        let by = match v[i].e {
+          collate(a, by) => by,
+          _ => columns[k].collation,
+        };
+        let c = sqlite.Code.field(0, k, columns[k].affinity, by);
+        let x = sqlite.Sort.sort(c, sqlite.Order.order(by, v[i].down), v[i].nulls);
+        continue(i + 1, b, vec.push(out, x))
+      } else {
+        let b = sqlite.refuse(
+          b, sql.Kind.wrong, "`order by` behind `union` is about a column of the result"
+        );
+        continue(i + 1, b, out)
+      }
+    } else {
+      break(sqlite.Sorts.sorts(b, out))
+    }
+  }
+}
+
+// What columns are that a row does not have, because they came later.
+proc sqlite.later_columns(ref s: sqlite.Schema, rel: i64) -> vec.Vec(sql.Value) {
+  if rel in 0..vec.len(s.rels) {
+    loop (i: i64 = 0, out: vec.Vec(sql.Value) = vec.new()) -> vec.Vec(sql.Value) where 0 <= i {
+      if i < vec.len(s.rels[rel].others) {
+        let v = match s.rels[rel].others[i] {
+          lit(v) => sql.Value.clone(v),
+          _ => sql.Value.null,
+        };
+        let v = if i < vec.len(s.rels[rel].columns) {
+          sqlite.apply(v, s.rels[rel].columns[i].affinity)
+        } else {
+          v
+        };
+        continue(i + 1, vec.push(out, v))
+      } else {
+        break(out)
+      }
+    }
+  } else {
+    vec.new()
+  }
+}
+
+type sqlite.Made : Own {
+  made(raws: vec.Vec(sqlite.Raw), conds: vec.Vec(sqlite.Conj), out: vec.Vec(sqlite.Scan)),
+}
+
+// The scans of a query in the order in which they are nested, and the conditions about no table.
+proc sqlite.make_scans(
+  ref s: sqlite.Schema, b: sqlite.Binder, raws: vec.Vec(sqlite.Raw), conds: vec.Vec(sqlite.Conj)
+) -> sqlite.Scans {
+  let n = vec.len(raws);
+  let ready(conds, fixed) = sqlite.ready(conds, if n == 0 { -1 } else { 0 });
+  let binder(scopes, plans, loops, kind, why, depth) = b;
+  if n == 0 {
+    vec.drain(conds, sqlite.Conj.free);
+    vec.drain(raws, sqlite.Raw.free);
+    sqlite.Scans.scans(
+      sqlite.Binder.binder(scopes, plans, loops, kind, why, depth), vec.new(), fixed
+    )
+  } else {
+    let way = sqlite.best_way(s, plans, raws, conds);
+    let made(raws, conds, out) = loop (
+      i: i64 = 0, bound: i64 = 0, raws: vec.Vec(sqlite.Raw) = raws,
+      conds: vec.Vec(sqlite.Conj) = conds, out: vec.Vec(sqlite.Scan) = vec.new()
+    ) -> sqlite.Made where 0 <= i {
+      if i < vec.len(way) {
+        let slot = way[i];
+        let c = sqlite.sim(s, plans, raws, conds, slot, bound);
+        if slot in 0..vec.len(raws) {
+          let taken(raws, x) = vec.swap(raws, slot, sqlite.no_raw());
+          let raw(name, from, rel, width, left, on) = x;
+          let others = sqlite.later_columns(s, rel);
+          let now = if i + 1 == vec.len(way) { -1 } else { i64.or(bound, sqlite.bit(slot)) };
+          if left {
+            let reach(on, how, each) = sqlite.reach(s, plans, on, rel, c, slot, bound);
+            let ready(none, on) = sqlite.ready(on, -1);
+            vec.drain(none, sqlite.Conj.free);
+            let ready(conds, tests) = sqlite.ready(conds, now);
+            let scan = sqlite.Scan.scan(
+              name, slot, from, width, how, false, each, on, true, tests, others
+            );
+            continue(i + 1, now, raws, conds, vec.push(out, scan))
+          } else {
+            vec.drain(on, sqlite.Conj.free);
+            let reach(conds, how, each) = sqlite.reach(s, plans, conds, rel, c, slot, bound);
+            let ready(conds, tests) = sqlite.ready(conds, now);
+            let scan = sqlite.Scan.scan(
+              name, slot, from, width, how, false, each, vec.new(), false, tests, others
+            );
+            continue(i + 1, now, raws, conds, vec.push(out, scan))
+          }
+        } else {
+          continue(i + 1, bound, raws, conds, out)
+        }
+      } else {
+        break(sqlite.Made.made(raws, conds, out))
+      }
+    };
+    vec.drop(way);
+    vec.drain(raws, sqlite.Raw.free);
+    vec.drain(conds, sqlite.Conj.free);
+    sqlite.Scans.scans(sqlite.Binder.binder(scopes, plans, loops, kind, why, depth), out, fixed)
+  }
+}
+
+// The table whose tree begins at page `root`.
+fn sqlite.rel_at(ref v: vec.Vec(sqlite.Rel), root: i64, i: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if v[i].root == root { i } else { sqlite.rel_at(v, root, i + 1) }
+  } else {
+    -1
+  }
+}
+
+proc sqlite.clone_sorts(ref v: vec.Vec(sqlite.Sort)) -> vec.Vec(sqlite.Sort) {
+  vec.clone_with(v, sqlite.Sort.clone)
+}
+
+// The order in which the first row has what the only `min` or `max` of a query without groups wants; nothing when there is none.
+proc sqlite.extreme_order(ref x: sqlite.Plan) -> vec.Vec(sqlite.Sort) {
+  if x.grouped && vec.len(x.group) == 0 && vec.len(x.aggs) == 1 && vec.len(x.scans) == 1 {
+    let kind = x.aggs[0].kind;
+    if (kind == sqlite.Sum.min || kind == sqlite.Sum.max) && vec.len(x.aggs[0].only) == 0
+      && vec.len(x.aggs[0].args) == 1 {
+      let c = sqlite.bare_code(sqlite.Code.clone(x.aggs[0].args[0]));
+      let order = sqlite.Order.order(x.aggs[0].by, kind == sqlite.Sum.max);
+      vec.push(vec.new(sqlite.Sort), sqlite.Sort.sort(c, order, 0))
+    } else {
+      vec.new()
+    }
+  } else {
+    vec.new()
+  }
+}
+
+fn sqlite.no_scan() -> sqlite.Scan {
+  sqlite.Scan.scan(
+    "", 0, sqlite.From.plan(-1), 0, sqlite.Access.all, false, vec.new(), vec.new(), false,
+    vec.new(), vec.new()
+  )
+}
+
+// Lets an index give the order that is wanted, where one can.
+proc sqlite.with_order(ref s: sqlite.Schema, x: sqlite.Plan) -> sqlite.Plan {
+  let extreme = sqlite.extreme_order(x);
+  let first = 0 < vec.len(extreme);
+  let order = if first {
+    extreme
+  } else {
+    vec.free(extreme);
+    if x.grouped { vec.new() } else { sqlite.clone_sorts(x.order) }
+  };
+  if vec.len(order) == 0 || vec.len(x.scans) == 0 {
+    vec.drain(order, sqlite.Sort.free);
+    x
+  } else {
+    let plan(
+      scans, fixed, grouped, group, aggs, bare, having, items, columns, distinct, sort, limit,
+      offset, rows, parts, recursive, captures, slots, sorted, no
+    ) = x;
+    let taken(scans, scan) = vec.swap(scans, 0, sqlite.no_scan());
+    let scan(name, slot, from, width, how, down, each, on, left, tests, others) = scan;
+    let rel = match from {
+      tree(root) => sqlite.rel_at(s.rels, root, 0),
+      _ => -1,
+    };
+    let given(how, way) = if rel in 0..vec.len(s.rels) && vec.len(each) == 0 {
+      sqlite.given(s.rels[rel], how, order, slot, first || 0 < vec.len(limit), vec.len(scans) == 1)
+    } else {
+      sqlite.Given.given(how, 0)
+    };
+    // The nulls of an index come first; `min` and `max` skip them.
+    let tests = if first && way != 0 && 0 < vec.len(order) {
+      vec.push(tests, sqlite.Code.un(sqlite.Unary.not_null, sqlite.Code.clone(order[0].code)))
+    } else {
+      tests
+    };
+    vec.drain(order, sqlite.Sort.free);
+    let scan = sqlite.Scan.scan(
+      name, slot, from, width, how, way == 2, each, on, left, tests, others
+    );
+    let scans = if 0 < vec.len(scans) {
+      let taken(scans, no) = vec.swap(scans, 0, scan);
+      sqlite.Scan.free(no);
+      scans
+    } else {
+      vec.push(scans, scan)
+    };
+    sqlite.Plan.plan(
+      scans, fixed, grouped, group, aggs, bare, having, items, columns, distinct, sort, limit,
+      offset, rows, parts, recursive, captures, slots, !first && way != 0, first && way != 0
+    )
+  }
+}
+
+rec {
+  proc sqlite.bind_expr(
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, ref e: sqlite.Expr
+  ) -> sqlite.Coded {
+    if !sqlite.is_well(b) {
+      sqlite.Coded.coded(b, sqlite.no_code())
+    } else {
+      match e {
+        lit(v) => sqlite.Coded.coded(b, sqlite.Code.lit(sql.Value.clone(v))),
+        param(i) => sqlite.Coded.coded(b, sqlite.Code.param(i)),
+        name(table, column) => sqlite.bind_name(s, q, b, table, column, false),
+        word(yes) => sqlite.bind_name(s, q, b, "", if yes { "true" } else { "false" }, true),
+        un(op, a) => {
+          let coded(b, c) = sqlite.bind_expr(s, q, b, a);
+          if op == sqlite.Unary.neg {
+            match c {
+              lit(v) => {
+                let x = sqlite.negative(v);
+                sql.Value.free(v);
+                sqlite.Coded.coded(b, sqlite.Code.lit(x))
+              },
+              other => sqlite.Coded.coded(b, sqlite.Code.un(op, other)),
+            }
+          } else {
+            sqlite.Coded.coded(b, sqlite.Code.un(op, c))
+          }
+        },
+        bin(op, x, y) => sqlite.bind_two(s, q, b, op, x, y),
+        between(a, lo, hi) => {
+          let coded(b, a) = sqlite.bind_expr(s, q, b, a);
+          let coded(b, lo) = sqlite.bind_expr(s, q, b, lo);
+          let coded(b, hi) = sqlite.bind_expr(s, q, b, hi);
+          let least = sqlite.comparison(sqlite.Op.ge, sqlite.Code.clone(a), lo);
+          let most = sqlite.comparison(sqlite.Op.le, sqlite.Code.clone(a), hi);
+          // Two tests can use an index.
+          let c = if sqlite.is_steady(a, false) {
+            sqlite.Code.free(a);
+            sqlite.Code.both(least, most)
+          } else {
+            sqlite.Code.once(a, sqlite.Code.both(sqlite.about_held(least), sqlite.about_held(most)))
+          };
+          sqlite.Coded.coded(b, c)
+        },
+        list(a, items) => sqlite.bind_list(s, q, b, a, items),
+        within(a, select) => {
+          let coded(b, a) = sqlite.bind_expr(s, q, b, a);
+          let planned(b, n) = sqlite.bind_query(s, q, b, select);
+          let columns = sqlite.plan_columns(b, n);
+          if vec.len(columns) != 1 {
+            vec.free_all(columns, sqlite.Info.free);
+            sqlite.Coded.coded(
+              sqlite.refuse(b, sql.Kind.wrong, "the query behind `in` has one column"), a
+            )
+          } else {
+            let own = columns[0].affinity;
+            let theirs = sqlite.Wish.wish(columns[0].level, columns[0].collation);
+            vec.free_all(columns, sqlite.Info.free);
+            let wish(level, by) = sqlite.better(sqlite.wish(a), theirs);
+            let mine = sqlite.affinity(a);
+            let a = if sqlite.is_numeric(own) && !sqlite.is_numeric(mine) {
+              sqlite.fitted(a, sqlite.Affinity.numeric)
+            } else if own == sqlite.Affinity.text && mine == sqlite.Affinity.none {
+              sqlite.fitted(a, sqlite.Affinity.text)
+            } else {
+              a
+            };
+            let to = if sqlite.is_numeric(mine) && !sqlite.is_numeric(own) {
+              sqlite.Affinity.numeric
+            } else if mine == sqlite.Affinity.text && own == sqlite.Affinity.none {
+              sqlite.Affinity.text
+            } else {
+              sqlite.Affinity.none
+            };
+            sqlite.Coded.coded(b, sqlite.Code.within(a, n, to, by))
+          }
+        },
+        case(base, whens, other) => sqlite.bind_case(s, q, b, base, whens, other),
+        call(name, args, distinct, star, only) => sqlite.bind_call(
+          s, q, b, name, args, distinct, star, only
+        ),
+        cast(a, to) => {
+          let coded(b, a) = sqlite.bind_expr(s, q, b, a);
+          sqlite.Coded.coded(b, sqlite.Code.cast(a, to))
+        },
+        collate(a, by) => {
+          let coded(b, a) = sqlite.bind_expr(s, q, b, a);
+          sqlite.Coded.coded(b, sqlite.Code.collate(a, by))
+        },
+        query(select) => {
+          let planned(b, n) = sqlite.bind_query(s, q, b, select);
+          let columns = sqlite.plan_columns(b, n);
+          let good = vec.len(columns) == 1;
+          let own = if 0 < vec.len(columns) { columns[0].affinity } else { sqlite.Affinity.none };
+          vec.free_all(columns, sqlite.Info.free);
+          let b = if good {
+            b
+          } else {
+            sqlite.refuse(b, sql.Kind.wrong, "a query that stands for a value has one column")
+          };
+          sqlite.Coded.coded(sqlite.only_one(b, n), sqlite.Code.query(n, own))
+        },
+        exists(select) => {
+          let planned(b, n) = sqlite.bind_query(s, q, b, select);
+          sqlite.Coded.coded(sqlite.only_one(b, n), sqlite.Code.exists(n))
+        },
+        row(items) => sqlite.Coded.coded(
+          sqlite.refuse(b, sql.Kind.wrong, "several values stand where one is expected"),
+          sqlite.no_code()
+        ),
+      }
+    }
+  }
+
+  proc sqlite.bind_exprs(
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder,
+    ref v: vec.Vec(sqlite.Expr)
+  ) -> sqlite.Codes {
+    loop (i: i64 = 0, b: sqlite.Binder = b, out: vec.Vec(sqlite.Code) = vec.new()) -> sqlite.Codes
+      where 0 <= i {
+      if i < vec.len(v) {
+        let coded(b, c) = sqlite.bind_expr(s, q, b, v[i]);
+        continue(i + 1, b, vec.push(out, c))
+      } else {
+        break(sqlite.Codes.codes(b, out))
+      }
+    }
+  }
+
+  proc sqlite.bind_name(
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, ref table: Str,
+    ref column: Str, word: Bool
+  ) -> sqlite.Coded {
+    let top = vec.len(b.scopes) - 1;
+    let found(b, c, twice) = sqlite.resolve(b, top, table, column);
+    if vec.len(c) == 1 {
+      let removed(rest, c) = vec.take_last(c);
+      vec.free(rest);
+      sqlite.Coded.coded(b, c)
+    } else {
+      vec.drain(c, sqlite.Code.free);
+      let n = if top in 0..vec.len(b.scopes) { b.scopes[top].select } else { -1 };
+      let k = if n in 0..vec.len(q) && Str.len(table) == 0 && !twice {
+        sqlite.item_named(q[n].items, column, 0)
+      } else {
+        -1
+      };
+      if n in 0..vec.len(q) && 0 <= k && b.depth < 200 {
+        if k < vec.len(q[n].items) {
+          let b = sqlite.deeper(b, 100);
+          let coded(b, c) = match q[n].items[k] {
+            item(e, alias, words) => sqlite.bind_expr(s, q, b, e),
+            _ => sqlite.Coded.coded(b, sqlite.no_code()),
+          };
+          sqlite.Coded.coded(sqlite.deeper(b, -100), c)
+        } else {
+          sqlite.Coded.coded(b, sqlite.no_code())
+        }
+      } else if word && !twice {
+        sqlite.Coded.coded(b, sqlite.truth_code(column == "true"))
+      } else {
+        let shown = sqlite.shown_name(table, column);
+        let why = if twice {
+          $"several tables have a column `{shown}`"
+        } else {
+          $"there is no column `{shown}`"
+        };
+        Str.drop(shown);
+        sqlite.Coded.coded(sqlite.refuse(b, sql.Kind.wrong, why), sqlite.no_code())
+      }
+    }
+  }
+
+  proc sqlite.bind_two(
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, op: sqlite.Op,
+    ref x: sqlite.Expr, ref y: sqlite.Expr
+  ) -> sqlite.Coded {
+    let rows = match x {
+      row(items) => match y {
+        row(others) => sqlite.is_order(op) && vec.len(items) == vec.len(others),
+        _ => false,
+      },
+      _ => false,
+    };
+    if rows {
+      match x {
+        row(items) => match y {
+          row(others) => {
+            let codes(b, v) = sqlite.bind_exprs(s, q, b, items);
+            let codes(b, w) = sqlite.bind_exprs(s, q, b, others);
+            sqlite.Coded.coded(b, sqlite.compare_rows(op, v, w))
+          },
+          _ => sqlite.Coded.coded(b, sqlite.no_code()),
+        },
+        _ => sqlite.Coded.coded(b, sqlite.no_code()),
+      }
+    } else {
+      let word = match y {
+        word(yes) => op == sqlite.Op.is || op == sqlite.Op.is_not,
+        _ => false,
+      };
+      let coded(b, x) = sqlite.bind_expr(s, q, b, x);
+      let coded(b, y) = sqlite.bind_expr(s, q, b, y);
+      let truth = word && sqlite.is_lit(y);
+      if op == sqlite.Op.and {
+        sqlite.Coded.coded(b, sqlite.Code.both(x, y))
+      } else if op == sqlite.Op.or {
+        sqlite.Coded.coded(b, sqlite.Code.either(x, y))
+      } else if truth {
+        // `x is true` asks whether `x` counts as true, not whether it is 1.
+        let x = sqlite.Code.un(sqlite.Unary.not, sqlite.Code.un(sqlite.Unary.not, x));
+        sqlite.Coded.coded(b, sqlite.Code.test(op, sqlite.Collation.binary, x, y))
+      } else if sqlite.is_order(op) {
+        sqlite.Coded.coded(b, sqlite.comparison(op, x, y))
+      } else if op == sqlite.Op.concat {
+        sqlite.Coded.coded(b, sqlite.Code.concat(x, y))
+      } else if op == sqlite.Op.get || op == sqlite.Op.get_text {
+        sqlite.Code.free(y);
+        sqlite.Coded.coded(
+          sqlite.refuse(
+            b, sql.Kind.unsupported, "`->` and the functions for JSON are not supported"
+          ),
+          x
+        )
+      } else {
+        sqlite.Coded.coded(b, sqlite.Code.math(op, x, y))
+      }
+    }
+  }
+
+  proc sqlite.bind_list(
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, ref a: sqlite.Expr,
+    ref items: vec.Vec(sqlite.Expr)
+  ) -> sqlite.Coded {
+    let several = match a {
+      row(v) => true,
+      _ => false,
+    };
+    if several {
+      // `(a, b) in ((1, 2), (3, 4))`
+      loop (
+        i: i64 = 0, b: sqlite.Binder = b, out: sqlite.Code = sqlite.truth_code(false)
+      ) -> sqlite.Coded where 0 <= i {
+        if i < vec.len(items) {
+          let coded(b, c) = sqlite.bind_two(s, q, b, sqlite.Op.equal, a, items[i]);
+          continue(i + 1, b, sqlite.any_of(out, c))
+        } else {
+          break(sqlite.Coded.coded(b, out))
+        }
+      }
+    } else {
+      let coded(b, a) = sqlite.bind_expr(s, q, b, a);
+      let codes(b, v) = sqlite.bind_exprs(s, q, b, items);
+      let to = sqlite.list_affinity(sqlite.affinity(a));
+      let own = sqlite.wish(a);
+      // A list of one value is a comparison with it.
+      let by = if vec.len(v) == 1 {
+        for i in 0..vec.len(v) with w: sqlite.Wish = own {
+          if sqlite.is_constant(v[i]) { sqlite.better(w, sqlite.wish(v[i])) } else { w }
+        }.by
+      } else {
+        own.by
+      };
+      let v = if to == sqlite.Affinity.none || to == sqlite.Affinity.blob {
+        v
+      } else {
+        sqlite.map_codes(v, proc(c) => sqlite.fitted(c, to))
+      };
+      sqlite.Coded.coded(b, sqlite.Code.list(a, v, by))
+    }
+  }
+
+  proc sqlite.bind_case(
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder,
+    ref base: vec.Vec(sqlite.Expr), ref whens: vec.Vec(sqlite.Expr), ref other: vec.Vec(sqlite.Expr)
+  ) -> sqlite.Coded {
+    let codes(b, base) = sqlite.bind_exprs(s, q, b, base);
+    let hold = if 0 < vec.len(base) { !sqlite.is_steady(base[0], true) } else { false };
+    let codes(b, whens) = loop (
+      i: i64 = 0, b: sqlite.Binder = b, out: vec.Vec(sqlite.Code) = vec.new()
+    ) -> sqlite.Codes where 0 <= i {
+      if i < vec.len(whens) {
+        let coded(b, c) = sqlite.bind_expr(s, q, b, whens[i]);
+        let c = if i64.rem(i, 2) == 0 && 0 < vec.len(base) {
+          let c = sqlite.comparison(sqlite.Op.equal, sqlite.Code.clone(base[0]), c);
+          if hold { sqlite.about_held(c) } else { c }
+        } else {
+          c
+        };
+        continue(i + 1, b, vec.push(out, c))
+      } else {
+        break(sqlite.Codes.codes(b, out))
+      }
+    };
+    let codes(b, other) = sqlite.bind_exprs(s, q, b, other);
+    if hold {
+      let base = sqlite.first_of(base);
+      sqlite.Coded.coded(b, sqlite.Code.once(base, sqlite.Code.case(whens, other)))
+    } else {
+      vec.drain(base, sqlite.Code.free);
+      sqlite.Coded.coded(b, sqlite.Code.case(whens, other))
+    }
+  }
+
+  proc sqlite.bind_call(
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, ref name: Str,
+    ref args: vec.Vec(sqlite.Expr), distinct: Bool, star: Bool, ref only: vec.Vec(sqlite.Expr)
+  ) -> sqlite.Coded {
+    match sqlite.sum_named(name, vec.len(args), star) {
+      some(kind) => if sqlite.is_after(b) {
+        let b = sqlite.set_after(b, false);
+        let codes(b, args) = sqlite.bind_exprs(s, q, b, args);
+        let codes(b, only) = sqlite.bind_exprs(s, q, b, only);
+        let b = sqlite.set_after(b, true);
+        let wish(level, by) = if 0 < vec.len(args) {
+          sqlite.wish(args[0])
+        } else {
+          sqlite.Wish.wish(0, sqlite.Collation.binary)
+        };
+        let most = if kind == sqlite.Sum.group_concat { 2 } else { 1 };
+        let least = if kind == sqlite.Sum.count_all { 0 } else { 1 };
+        let n = vec.len(args);
+        let args = if kind == sqlite.Sum.group_concat && n == 1 {
+          vec.push(args, sqlite.Code.lit(sql.Value.text(",")))
+        } else {
+          args
+        };
+        let coded(b, c) = sqlite.add_agg(b, sqlite.Agg.agg(kind, args, distinct, only, by));
+        // What `collate` says in the argument counts for the result, too.
+        let c = if level == 2 { sqlite.Code.collate(c, by) } else { c };
+        if n in least..=most {
+          sqlite.Coded.coded(b, c)
+        } else {
+          sqlite.Coded.coded(
+            sqlite.refuse(b, sql.Kind.wrong, $"`{name}` takes another number of arguments"), c
+          )
+        }
+      } else {
+        sqlite.Coded.coded(
+          sqlite.refuse(b, sql.Kind.wrong, $"`{name}` is about a group and cannot stand here"),
+          sqlite.no_code()
+        )
+      },
+      none => {
+        let codes(b, args) = sqlite.bind_exprs(s, q, b, args);
+        let k = sqlite.function_named(name);
+        if k in 0..vec.len(sqlite.FUNCTIONS) {
+          let arity(f, least, most) = sqlite.FUNCTIONS[k];
+          let n = vec.len(args);
+          let good = least <= n && (most < 0 || n <= most);
+          let c = sqlite.Code.call(f, args);
+          if good && !distinct && !star && vec.len(only) == 0 {
+            sqlite.Coded.coded(b, c)
+          } else {
+            sqlite.Coded.coded(
+              sqlite.refuse(b, sql.Kind.wrong, $"`{name}` takes another number of arguments"), c
+            )
+          }
+        } else {
+          vec.drain(args, sqlite.Code.free);
+          sqlite.Coded.coded(
+            sqlite.refuse(b, sql.Kind.wrong, $"there is no function `{name}`"), sqlite.no_code()
+          )
+        }
+      },
+    }
+  }
+
+  // The tables behind `from`, without their conditions.
+  proc sqlite.bind_tables(
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder,
+    ref v: vec.Vec(sqlite.Source), from: i64
+  ) -> sqlite.Tables {
+    loop (
+      i: i64 = 0, b: sqlite.Binder = b, raws: vec.Vec(sqlite.Raw) = vec.new(),
+      shown: vec.Vec(sqlite.Shown) = vec.new(), conds: vec.Vec(sqlite.Conj) = vec.new()
+    ) -> sqlite.Tables where 0 <= i {
+      if i < vec.len(v) {
+        let tables(b, raw, table, none) = sqlite.bind_table(
+          s, q, b, v[i].name, v[i].alias, v[i].select, from + i
+        );
+        vec.drain(none, sqlite.Conj.free);
+        let left = match v[i].join {
+          left => true,
+          inner => false,
+        };
+        let table = sqlite.last_shown(table, from + i);
+        let joined(table, on, why) = sqlite.join_names(shown, table, v[i].using, v[i].natural);
+        let b = if why == "" {
+          Str.drop(why);
+          b
+        } else {
+          sqlite.refuse(b, sql.Kind.wrong, why)
+        };
+        let raw = sqlite.last_raw(raw);
+        let raw(name, from, rel, width, no, none) = raw;
+        vec.drain(none, sqlite.Conj.free);
+        let halves(own, on) = if left {
+          sqlite.Shares.halves(on, vec.new())
+        } else {
+          sqlite.Shares.halves(vec.new(), on)
+        };
+        let raw = sqlite.Raw.raw(name, from, rel, width, left, own);
+        let conds = sqlite.poured(conds, on);
+        continue(i + 1, b, vec.push(raws, raw), vec.push(shown, table), conds)
+      } else {
+        break(sqlite.Tables.tables(b, raws, shown, conds))
+      }
+    }
+  }
+
+  // One table: a list with its scan and one with what is seen of it.
+  proc sqlite.bind_table(
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, ref name: Str,
+    ref alias: Str, select: i64, slot: i64
+  ) -> sqlite.Tables {
+    let called = if Str.len(alias) == 0 { Str.clone(name) } else { Str.clone(alias) };
+    let recursive = sqlite.loop_of(b.loops, select, vec.len(b.loops));
+    let k = sqlite.rel_named(s, name);
+    let view = sqlite.view_from(s.views, name, 0);
+    if recursive in 0..vec.len(b.loops) {
+      let columns = sqlite.clone_infos(b.loops[recursive].columns);
+      let n = b.loops[recursive].plan;
+      sqlite.one_table(b, name, called, sqlite.From.last(n), -1, columns, slot, -2)
+    } else if 0 <= select {
+      let planned(b, n) = sqlite.bind_query(s, q, b, select);
+      let columns = sqlite.plan_columns(b, n);
+      if select in 0..vec.len(q) {
+        let renamed(columns, good) = sqlite.renamed(columns, q[select].names);
+        let b = if good {
+          b
+        } else {
+          sqlite.refuse(b, sql.Kind.wrong, $"`{name}` has another number of columns")
+        };
+        sqlite.one_table(b, name, called, sqlite.From.plan(n), -1, columns, slot, -2)
+      } else {
+        sqlite.one_table(b, name, called, sqlite.From.plan(n), -1, columns, slot, -2)
+      }
+    } else if k in 0..vec.len(s.rels) {
+      let b = if s.rels[k].why == "" {
+        b
+      } else {
+        let why = Str.clone(s.rels[k].why);
+        sqlite.refuse(b, sql.Kind.unsupported, why)
+      };
+      let columns = sqlite.clone_infos(s.rels[k].columns);
+      sqlite.one_table(
+        b, name, called, sqlite.From.tree(s.rels[k].root), k, columns, slot, s.rels[k].alias
+      )
+    } else if view in 0..vec.len(s.views) {
+      let planned(b, n) = sqlite.bind_view(s, b, s.views[view]);
+      let columns = sqlite.plan_columns(b, n);
+      sqlite.one_table(b, name, called, sqlite.From.plan(n), -1, columns, slot, -2)
+    } else {
+      let b = sqlite.refuse(b, sql.Kind.wrong, $"there is no table `{name}`");
+      sqlite.one_table(b, name, called, sqlite.From.plan(-1), -1, vec.new(), slot, -2)
+    }
+  }
+
+  // The text of a view is a query that sees nothing of what is around it.
+  proc sqlite.bind_view(
+    ref s: sqlite.Schema, b: sqlite.Binder, ref v: sqlite.View
+  ) -> sqlite.Planned {
+    let parsed(p, x) = sqlite.parse(v.text);
+    if 40 < b.depth {
+      sqlite.free_parser(p);
+      sqlite.Statement.free(x);
+      sqlite.Planned.planned(sqlite.refuse(b, sql.Kind.wrong, "views lead to each other"), -1)
+    } else {
+      match x {
+        create_view(name, columns, select, maybe, words) => {
+          Str.drop(name);
+          Str.drop(words);
+          let b = sqlite.push_scope(sqlite.deeper(b, 1), -1, false, true);
+          let planned(b, n) = sqlite.bind_query(s, p.selects, b, select);
+          let popped(b, scope) = sqlite.pop_scope(b);
+          sqlite.Scope.free(scope);
+          let taken(b, plan) = sqlite.take_plan(b, n);
+          let plan(
+            scans, fixed, grouped, group, aggs, bare, having, items, infos, distinct, order, limit,
+            offset, rows, parts, recursive, captures, slots, sorted, first
+          ) = plan;
+          let renamed(infos, good) = sqlite.renamed(infos, columns);
+          vec.free_all(columns, Str.drop);
+          let b = sqlite.set_plan(
+            b, n,
+            sqlite.Plan.plan(
+              scans, fixed, grouped, group, aggs, bare, having, items, infos, distinct, order,
+              limit, offset, rows, parts, recursive, captures, slots, sorted, first
+            ),
+          );
+          let b = if good && sqlite.good(p) {
+            b
+          } else {
+            sqlite.refuse(b, sql.Kind.wrong, $"the view `{v.name}` cannot be read")
+          };
+          sqlite.free_parser(p);
+          sqlite.Planned.planned(sqlite.deeper(b, -1), n)
+        },
+        other => {
+          sqlite.Statement.free(other);
+          sqlite.free_parser(p);
+          sqlite.Planned.planned(
+            sqlite.refuse(b, sql.Kind.damaged, $"the view `{v.name}` cannot be read"), -1
+          )
+        },
+      }
+    }
+  }
+
+  proc sqlite.bind_conds(
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder,
+    ref v: vec.Vec(sqlite.Expr), out: vec.Vec(sqlite.Conj)
+  ) -> sqlite.Conds {
+    let codes(b, v) = sqlite.bind_exprs(s, q, b, v);
+    loop (
+      v: vec.Vec(sqlite.Code) = sqlite.poured(vec.new(sqlite.Code), v), b: sqlite.Binder = b,
+      out: vec.Vec(sqlite.Conj) = out
+    ) -> sqlite.Conds {
+      if 0 < vec.len(v) {
+        let removed(v, c) = vec.take_last(v);
+        let out = sqlite.split_and(out, b.plans, c);
+        continue(v, b, out)
+      } else {
+        vec.free(v);
+        break(sqlite.Conds.conds(b, out))
+      }
+    }
+  }
+
+  // The conditions behind `on`: those of a `left` join stay with their table.
+  proc sqlite.bind_ons(
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder,
+    ref v: vec.Vec(sqlite.Source), raws: vec.Vec(sqlite.Raw), conds: vec.Vec(sqlite.Conj)
+  ) -> sqlite.Tables {
+    loop (
+      i: i64 = 0, b: sqlite.Binder = b, raws: vec.Vec(sqlite.Raw) = raws,
+      conds: vec.Vec(sqlite.Conj) = conds
+    ) -> sqlite.Tables where 0 <= i {
+      if i < vec.len(v) && i < vec.len(raws) {
+        if raws[i].left {
+          let taken(raws, x) = vec.swap(raws, i, sqlite.no_raw());
+          let raw(name, from, rel, width, left, on) = x;
+          let conds(b, on) = sqlite.bind_conds(s, q, b, v[i].on, on);
+          // What comes later is not there yet.
+          let late = i64.xor(sqlite.bit(i + 1) - 1, -1);
+          let b = if i64.and(sqlite.fold_masks(on), late) == 0 {
+            b
+          } else {
+            sqlite.refuse(b, sql.Kind.wrong, "`on` is about a table that comes later")
+          };
+          let taken(raws, no) = vec.swap(raws, i, sqlite.Raw.raw(name, from, rel, width, left, on));
+          sqlite.Raw.free(no);
+          continue(i + 1, b, raws, conds)
+        } else {
+          let conds(b, conds) = sqlite.bind_conds(s, q, b, v[i].on, conds);
+          continue(i + 1, b, raws, conds)
+        }
+      } else {
+        break(sqlite.Tables.tables(b, raws, vec.new(), conds))
+      }
+    }
+  }
+
+  proc sqlite.bind_items(
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder,
+    ref v: vec.Vec(sqlite.Item)
+  ) -> sqlite.Items2 {
+    loop (
+      i: i64 = 0, b: sqlite.Binder = b, codes: vec.Vec(sqlite.Code) = vec.new(),
+      names: vec.Vec(Str) = vec.new()
+    ) -> sqlite.Items2 where 0 <= i {
+      if i < vec.len(v) {
+        match v[i] {
+          star => {
+            let n = vec.len(codes);
+            let items(b, codes, names) = sqlite.all_columns(b, "", codes, names);
+            let b = if vec.len(codes) == n {
+              sqlite.refuse(
+                b, sql.Kind.wrong, "`*` stands for the columns of tables, and there is none"
+              )
+            } else {
+              b
+            };
+            continue(i + 1, b, codes, names)
+          },
+          star_of(table) => {
+            let n = vec.len(codes);
+            let items(b, codes, names) = sqlite.all_columns(b, table, codes, names);
+            let b = if vec.len(codes) == n {
+              sqlite.refuse(b, sql.Kind.wrong, $"there is no table `{table}`")
+            } else {
+              b
+            };
+            continue(i + 1, b, codes, names)
+          },
+          item(e, alias, words) => {
+            let coded(b, c) = sqlite.bind_expr(s, q, b, e);
+            let name = if Str.len(alias) != 0 {
+              Str.clone(alias)
+            } else {
+              match e {
+                name(table, column) => sqlite.name_of(b, table, column),
+                _ => Str.clone(words),
+              }
+            };
+            continue(i + 1, b, vec.push(codes, c), vec.push(names, name))
+          },
+        }
+      } else {
+        break(sqlite.Items2.items(b, codes, names))
+      }
+    }
+  }
+
+  proc sqlite.bind_order(
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, ref e: sqlite.Expr,
+    ref items: vec.Vec(sqlite.Code), n: i64
+  ) -> sqlite.Coded {
+    match e {
+      lit(v) => {
+        let k = sqlite.int_of(v);
+        if !sqlite.is_int(v) {
+          sqlite.Coded.coded(b, sqlite.Code.lit(sql.Value.clone(v)))
+        } else if k in 1..=vec.len(items) {
+          sqlite.Coded.coded(b, sqlite.Code.clone(items[k - 1]))
+        } else {
+          sqlite.Coded.coded(
+            sqlite.refuse(b, sql.Kind.wrong, $"there is no column number {k}"), sqlite.no_code()
+          )
+        }
+      },
+      collate(a, by) => {
+        let coded(b, c) = sqlite.bind_order(s, q, b, a, items, n);
+        sqlite.Coded.coded(b, sqlite.Code.collate(c, by))
+      },
+      name(table, column) => {
+        let k = if n in 0..vec.len(q) && Str.len(table) == 0 {
+          sqlite.item_named(q[n].items, column, 0)
+        } else {
+          -1
+        };
+        if n in 0..vec.len(q) && 0 <= k {
+          if k < vec.len(q[n].items) {
+            match q[n].items[k] {
+              item(e, alias, words) => sqlite.bind_expr(s, q, b, e),
+              _ => sqlite.bind_expr(s, q, b, e),
+            }
+          } else {
+            sqlite.bind_expr(s, q, b, e)
+          }
+        } else {
+          sqlite.bind_expr(s, q, b, e)
+        }
+      },
+      _ => sqlite.bind_expr(s, q, b, e),
+    }
+  }
+
+  proc sqlite.bind_sorts(
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder,
+    ref v: vec.Vec(sqlite.Term), ref items: vec.Vec(sqlite.Code), n: i64
+  ) -> sqlite.Sorts {
+    loop (i: i64 = 0, b: sqlite.Binder = b, out: vec.Vec(sqlite.Sort) = vec.new()) -> sqlite.Sorts
+      where 0 <= i {
+      if i < vec.len(v) {
+        let coded(b, c) = sqlite.bind_order(s, q, b, v[i].e, items, n);
+        let by = sqlite.wish(c).by;
+        let x = sqlite.Sort.sort(
+          sqlite.bare_code(c), sqlite.Order.order(by, v[i].down), v[i].nulls
+        );
+        continue(i + 1, b, vec.push(out, x))
+      } else {
+        break(sqlite.Sorts.sorts(b, out))
+      }
+    }
+  }
+
+  // One `select` without what comes after `union` and the like. `last`: `order by` and `limit` belong to it.
+  proc sqlite.bind_core(
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, n: i64, last: Bool
+  ) -> sqlite.Core {
+    if n in 0..vec.len(q) && b.depth < 60 {
+      let sums = if vec.len(q[n].group) != 0 {
+        true
+      } else if sqlite.item_sum(q[n].items) {
+        true
+      } else if sqlite.any_sum(q[n].having) {
+        true
+      } else if last {
+        sqlite.term_sum(q[n].order)
+      } else {
+        false
+      };
+      let b = sqlite.push_scope(sqlite.deeper(b, 1), n, sums, false);
+      let tables(b, raws, shown, conds) = sqlite.bind_tables(s, q, b, q[n].from, 0);
+      let b = if 60 < vec.len(raws) {
+        sqlite.refuse(b, sql.Kind.unsupported, "a query is about at most 60 tables")
+      } else {
+        b
+      };
+      let b = sqlite.set_tables(b, shown);
+      let tables(b, raws, none, conds) = sqlite.bind_ons(s, q, b, q[n].from, raws, conds);
+      vec.free_all(none, sqlite.Shown.free);
+      let conds(b, conds) = sqlite.bind_conds(s, q, b, q[n].where_, conds);
+      let codes(b, group) = sqlite.bind_groups(s, q, b, n);
+      let b = sqlite.set_after(b, sums);
+      let items(b, items, names) = sqlite.bind_items(s, q, b, q[n].items);
+      let codes(b, having) = sqlite.bind_exprs(s, q, b, q[n].having);
+      let b = if 0 < vec.len(having) && !sums {
+        sqlite.refuse(b, sql.Kind.wrong, "`having` is about groups, and there are none")
+      } else {
+        b
+      };
+      let sorts(b, order) = if last {
+        sqlite.bind_sorts(s, q, b, q[n].order, items, n)
+      } else {
+        sqlite.Sorts.sorts(b, vec.new())
+      };
+      let b = sqlite.set_after(b, false);
+      let codes(b, limit) = if last {
+        sqlite.bind_exprs(s, q, b, q[n].limit)
+      } else {
+        sqlite.Codes.codes(b, vec.new())
+      };
+      let codes(b, offset) = if last {
+        sqlite.bind_exprs(s, q, b, q[n].offset)
+      } else {
+        sqlite.Codes.codes(b, vec.new())
+      };
+      let alone = i64.or(sqlite.mask_all(b.plans, limit), sqlite.mask_all(b.plans, offset)) == 0;
+      let b = if alone {
+        b
+      } else {
+        sqlite.refuse(b, sql.Kind.wrong, "`limit` cannot depend on a row")
+      };
+      let slots = vec.len(raws);
+      let scans(b, scans, fixed) = sqlite.make_scans(s, b, raws, conds);
+      let popped(b, scope) = sqlite.pop_scope(b);
+      let scope(select, tables, captures, aggs, bare, grouped, after, wall) = scope;
+      vec.free_all(tables, sqlite.Shown.free);
+      let columns = if 0 < q[n].rows {
+        vec.free_all(names, Str.drop);
+        sqlite.value_columns(i64.div(vec.len(items), q[n].rows))
+      } else {
+        sqlite.columns_of(items, names)
+      };
+      let x = sqlite.Plan.plan(
+        scans, fixed, sums, group, aggs, bare, having, items, columns, q[n].distinct, order, limit,
+        offset, q[n].rows, vec.new(), false, captures, slots, false, false
+      );
+      sqlite.Core.core(sqlite.deeper(b, -1), sqlite.with_order(s, x))
+    } else {
+      sqlite.Core.core(
+        sqlite.refuse(b, sql.Kind.wrong, "queries are nested too deeply"), sqlite.empty_plan()
+      )
+    }
+  }
+
+  proc sqlite.bind_groups(
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, n: i64
+  ) -> sqlite.Codes {
+    loop (i: i64 = 0, b: sqlite.Binder = b, out: vec.Vec(sqlite.Code) = vec.new()) -> sqlite.Codes
+      where 0 <= i {
+      if n in 0..vec.len(q) {
+        if i < vec.len(q[n].group) {
+          let number = match q[n].group[i] {
+            lit(v) => sqlite.is_int(v),
+            un(op, a) => match a {
+              lit(v) => op == sqlite.Unary.neg && sqlite.is_int(v),
+              _ => false,
+            },
+            _ => false,
+          };
+          let k = match q[n].group[i] {
+            lit(v) => if sqlite.is_int(v) { sqlite.int_of(v) } else { 0 },
+            _ => 0,
+          };
+          if k in 1..=vec.len(q[n].items) {
+            let coded(b, c) = match q[n].items[k - 1] {
+              item(e, alias, words) => sqlite.bind_expr(s, q, b, e),
+              _ => sqlite.Coded.coded(
+                sqlite.refuse(b, sql.Kind.wrong, "`group by` with a number is about one column"),
+                sqlite.no_code()
+              ),
+            };
+            continue(i + 1, b, vec.push(out, c))
+          } else if number {
+            continue(
+              i + 1, sqlite.refuse(b, sql.Kind.wrong, $"`group by {k}`: there is no such column"),
+              out
+            )
+          } else {
+            let coded(b, c) = sqlite.bind_expr(s, q, b, q[n].group[i]);
+            continue(i + 1, b, vec.push(out, c))
+          }
+        } else {
+          break(sqlite.Codes.codes(b, out))
+        }
+      } else {
+        break(sqlite.Codes.codes(b, out))
+      }
+    }
+  }
+
+  // Query `n` as a plan: its number.
+  proc sqlite.bind_query(
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, n: i64
+  ) -> sqlite.Planned {
+    let b = if 2000 < vec.len(b.plans) {
+      sqlite.refuse(b, sql.Kind.unsupported, "this is more than 2000 queries in one")
+    } else {
+      b
+    };
+    if !sqlite.is_well(b) {
+      sqlite.add_plan(b, sqlite.empty_plan())
+    } else if n in 0..vec.len(q) {
+      if vec.len(q[n].parts) == 0 {
+        let core(b, x) = sqlite.bind_core(s, q, b, n, true);
+        sqlite.add_plan(b, x)
+      } else {
+        sqlite.bind_parts(s, q, b, n)
+      }
+    } else {
+      sqlite.add_plan(sqlite.refuse(b, sql.Kind.wrong, "a query is missing"), sqlite.empty_plan())
+    }
+  }
+
+  // Queries that `union`, `intersect` and `except` join.
+  proc sqlite.bind_parts(
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, n: i64
+  ) -> sqlite.Planned {
+    // All parts see what is around the query through one scope, so that there is one list of values from outside.
+    let b = sqlite.push_scope(b, -1, false, false);
+    let planned(b, own) = sqlite.add_plan(b, sqlite.empty_plan());
+    let core(b, first) = sqlite.bind_core(s, q, b, n, false);
+    let columns = sqlite.clone_infos(first.columns);
+    let planned(b, k) = sqlite.add_plan(b, first);
+    if n in 0..vec.len(q) {
+      let recursive = q[n].recursive;
+      let renamed(columns, good) = sqlite.renamed(columns, q[n].names);
+      let b = if good {
+        b
+      } else {
+        sqlite.refuse(b, sql.Kind.wrong, "there are not as many names as columns")
+      };
+      let b = if recursive {
+        sqlite.add_loop(b, sqlite.Loop.loop_(n, own, sqlite.clone_infos(columns)))
+      } else {
+        b
+      };
+      let width = vec.len(columns);
+      let numbered(b, parts) = loop (
+        i: i64 = 0, b: sqlite.Binder = b,
+        parts: vec.Vec(sqlite.Part) = vec.push(vec.new(sqlite.Part), sqlite.Part.part(0, k))
+      ) -> sqlite.Numbered where 0 <= i {
+        if i < vec.len(q[n].parts) {
+          let part(op, select) = q[n].parts[i];
+          let core(b, x) = sqlite.bind_core(s, q, b, select, false);
+          let same = vec.len(x.columns) == width;
+          let b = if same {
+            b
+          } else {
+            sqlite.refuse(
+              b, sql.Kind.wrong, "the queries of a `union` have the same number of columns"
+            )
+          };
+          let planned(b, k) = sqlite.add_plan(b, x);
+          continue(i + 1, b, vec.push(parts, sqlite.Part.part(op, k)))
+        } else {
+          break(sqlite.Numbered.numbered(b, parts))
+        }
+      };
+      let b = if recursive { sqlite.drop_loop(b) } else { b };
+      let columns = sqlite.compared(b, parts, columns);
+      let sorts(b, order) = sqlite.bind_result_order(b, q[n].order, columns);
+      let b = if recursive && 0 < vec.len(order) {
+        sqlite.refuse(b, sql.Kind.unsupported, "`order by` in a recursive query is not supported")
+      } else {
+        b
+      };
+      let codes(b, limit) = sqlite.bind_exprs(s, q, b, q[n].limit);
+      let codes(b, offset) = sqlite.bind_exprs(s, q, b, q[n].offset);
+      let popped(b, scope) = sqlite.pop_scope(b);
+      let scope(select, tables, captures, aggs, bare, grouped, after, wall) = scope;
+      vec.free_all(tables, sqlite.Shown.free);
+      vec.drain(aggs, sqlite.Agg.free);
+      vec.drain(bare, sqlite.Code.free);
+      let x = sqlite.Plan.plan(
+        vec.new(), vec.new(), false, vec.new(), vec.new(), vec.new(), vec.new(), vec.new(), columns,
+        false, order, limit, offset, 0, parts, recursive, captures, 1, false, false
+      );
+      sqlite.Planned.planned(sqlite.set_plan(b, own, x), own)
+    } else {
+      vec.free_all(columns, sqlite.Info.free);
+      sqlite.Planned.planned(b, own)
+    }
+  }
+}

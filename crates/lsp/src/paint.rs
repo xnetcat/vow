@@ -91,7 +91,12 @@ pub fn words(view: &View) -> Vec<Word> {
             {
                 Kind::Keyword
             }
-            Tok::Ident(w) if ["needs", "provide", "for", "in", "self"].contains(&&**w) && names.words.contains(&at) => Kind::Keyword,
+            Tok::Ident(w) if w == "bench" && matches!(names.tokens.get(i + 1).map(|n| &n.tok), Some(Tok::Str(_))) => Kind::Keyword,
+            Tok::Ident(w)
+                if ["needs", "provide", "for", "in", "self", "ends", "by", "forever"].contains(&&**w) && names.words.contains(&at) =>
+            {
+                Kind::Keyword
+            }
             Tok::Ident(w) if w == "par" && next(&Tok::Let) => Kind::Keyword,
             Tok::Ident(w) if w == "spawn" && matches!(names.tokens.get(i + 1).map(|n| &n.tok), Some(Tok::Ident(_))) => Kind::Keyword,
             Tok::Ident(_) | Tok::Error | Tok::Eof => continue,
@@ -106,7 +111,8 @@ pub fn words(view: &View) -> Vec<Word> {
         };
         out.push((at, kind, false));
     }
-    for s in &names.sites {
+    // The name of a measurement is a text.
+    for s in names.sites.iter().filter(|s| !names.text[s.at.clone()].starts_with('"')) {
         let start = names.text[s.at.clone()].rfind('.').map_or(s.at.start, |d| s.at.start + d + 1);
         if start > s.at.start {
             out.push((s.at.start..start - 1, Kind::Module, false));
@@ -131,7 +137,7 @@ pub fn words(view: &View) -> Vec<Word> {
                 out.push((u.parts[last].clone(), Kind::Constructor, false));
             }
             UseKind::Path { variable } => {
-                let whole = view.whole(view.root, &u.path, variable.is_some());
+                let whole = view.whole(view.root, &u.path, variable.map(|_| u.at().start));
                 match (whole.and_then(|t| view.site(t)), variable) {
                     (Some(s), _) => {
                         let owner = if s.kind == SiteKind::Constructor { Kind::Type } else { Kind::Module };
@@ -153,6 +159,10 @@ pub fn words(view: &View) -> Vec<Word> {
                         } else if names.c_word(u).is_some() {
                             out.extend(before(Kind::Module));
                             out.push((u.parts[last].clone(), Kind::Type, false));
+                        } else if view.promised(view.root, &u.path).is_some() {
+                            // It is not known yet, and nearly all that a `derive` makes are functions.
+                            out.extend(before(Kind::Module));
+                            out.push((u.parts[last].clone(), Kind::Function, false));
                         }
                     }
                 }

@@ -239,7 +239,7 @@ fn of_decl(d: &Decl, globals: &Globals, vis: Vis) -> Vec<(String, Implied)> {
     let is_type = |n: &str| own == Some(n) || is_type_name(n, globals, vis);
     let gives = |params: &[P], ty: &Expr| gives(ty, &|n| params.iter().any(|(_, p, _)| *p == n));
     match d {
-        Decl::Fn { name, params, decreases, ret, body, .. } => {
+        Decl::Fn { kind, name, params, decreases, ret, body, .. } => {
             let params = listed(params);
             let body = match &body.kind {
                 ExprKind::Block(Block { stmts, tail }) if stmts.is_empty() => &**tail,
@@ -248,7 +248,7 @@ fn of_decl(d: &Decl, globals: &Globals, vis: Vis) -> Vec<(String, Implied)> {
             let shown = if is_sort(ret) && decreases.is_none() { all_shown(body, &is_type) } else { HashSet::new() };
             let renames = matches!(body.kind, ExprKind::Call { .. }) && params.iter().all(|(_, p, _)| shown.contains(p));
             let i = Implied { renames, ..of_params(&params, gives(&params, ret), &all_shown(ret, &is_type), &is_type) };
-            let unfold = decreases.iter().map(|_| {
+            let unfold = decreases.iter().filter(|_| *kind == FnKind::Total).map(|_| {
                 // It has the parameters of the function and gives a proof.
                 (format!("{}{UNFOLD_SUFFIX}", name.name), Implied { first: 0, gives: Gives::Other, ..i })
             });
@@ -312,10 +312,17 @@ pub type Names = Rc<[String]>;
 
 /// What is known of the declarations of an item: what calls of each may leave out, and the names of
 /// its parameters.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Own {
     pub implied: Vec<(String, Implied)>,
     pub names: Vec<(String, Names)>,
+}
+
+impl Own {
+    /// [`Globals::beats_variable`] in the bodies of these declarations, which are not among the globals yet.
+    fn beats_variable(&self, path: &str, globals: &Globals, vis: Vis) -> bool {
+        self.implied.iter().any(|(n, _)| n == path) || globals.beats_variable(path, vis)
+    }
 }
 
 /// The names of the parameters of all that `d` declares.
@@ -323,9 +330,13 @@ fn names_of(d: &Decl) -> Vec<(String, Names)> {
     // A type of results marks the names of its parameters (`crate::foreign`).
     let names = |params: &[Param]| -> Names { params.iter().map(|p| p.name.name.trim_start_matches('%').to_string()).collect() };
     match d {
-        Decl::Fn { name, params, decreases, .. } => {
+        Decl::Fn { kind, name, params, decreases, .. } => {
             let own = names(params);
-            let unfold = decreases.iter().map(|_| (format!("{}{UNFOLD_SUFFIX}", name.name), own.clone())).collect::<Vec<_>>();
+            let unfold = decreases
+                .iter()
+                .filter(|_| *kind == FnKind::Total)
+                .map(|_| (format!("{}{UNFOLD_SUFFIX}", name.name), own.clone()))
+                .collect::<Vec<_>>();
             [(name.name.clone(), own)].into_iter().chain(unfold).collect()
         }
         Decl::Extern { name, params, .. } | Decl::TypeConst { name, params, .. } => vec![(name.name.clone(), names(params))],
@@ -391,7 +402,7 @@ pub fn complete(
     ds: &mut [&mut Decl],
     globals: &Globals,
     vis: Vis,
-    later: &HashMap<String, bool>,
+    later: &HashMap<String, Option<FnKind>>,
     notes: Notes,
     diags: &mut Vec<Diag>,
 ) -> Own {
@@ -480,7 +491,7 @@ struct Completer<'a> {
     globals: &'a Globals,
     vis: Vis<'a>,
     /// The names that the file declares after this declaration.
-    later: &'a HashMap<String, bool>,
+    later: &'a HashMap<String, Option<FnKind>>,
     locals: Vec<Local>,
     /// What `continue` may leave out in the enclosing loops, innermost last, and their variables.
     loops: Vec<(Implied, Names)>,
@@ -805,7 +816,7 @@ impl Completer<'_> {
         self.local(name).is_none()
             && !self.own.implied.iter().any(|(n, _)| n == name)
             && self.globals.visible_kind(name, self.vis).is_none()
-            && par::mention(used, &[name], &|path| self.globals.beats_variable(path, self.vis)).is_some()
+            && par::mention(used, &[name], &|path| self.own.beats_variable(path, self.globals, self.vis)).is_some()
     }
 
     /// Makes the last arm `other => ..` of `m` one for the rest, where `other` is the value.
@@ -833,7 +844,7 @@ impl Completer<'_> {
         let ExprKind::Short(s) = std::mem::replace(&mut e.kind, ExprKind::Hole) else { return };
         let full = {
             let local = |n: &str| self.locals.iter().any(|l| l.name == n);
-            let global = |n: &str| self.globals.beats_variable(n, self.vis);
+            let global = |n: &str| self.own.beats_variable(n, self.globals, self.vis);
             self.notes.short_form(&s, span, &local, &global)
         };
         let s = match *s {
@@ -842,7 +853,7 @@ impl Completer<'_> {
                 fields.iter_mut().for_each(|(_, new)| self.expr(new));
                 let mut spent = std::mem::take(&mut self.spent);
                 let local = |n: &str| self.local(n).is_some();
-                let global = |n: &str| self.globals.beats_variable(n, self.vis);
+                let global = |n: &str| self.own.beats_variable(n, self.globals, self.vis);
                 *e = short::with(value, fields, span, &mut spent, &local, &global);
                 self.spent = spent;
                 self.notes.written_out(full);
@@ -860,7 +871,7 @@ impl Completer<'_> {
                     self.expr(of);
                 }
                 let local = |n: &str| self.locals.iter().any(|l| l.name == n);
-                let global = |n: &str| self.globals.beats_variable(n, self.vis);
+                let global = |n: &str| self.own.beats_variable(n, self.globals, self.vis);
                 let constant = |n: &str| self.globals.is_of_constant(n, self.vis);
                 rounds::written_out(*f, span, &mut self.spent, &local, &global, &constant, self.diags)
             }
@@ -897,8 +908,8 @@ impl Completer<'_> {
             | ExprKind::Float(_) => {}
             ExprKind::Str(bytes) => self.notes.string(span, bytes),
             ExprKind::Condition(e) | ExprKind::Holds(e) => self.expr(e),
-            ExprKind::Loop { vars, ret, body } => {
-                let short = self.notes.counted(vars, ret, body, span);
+            ExprKind::Loop { vars, ret, ends, body } => {
+                let short = self.notes.counted(vars, ret, body, span).filter(|_| matches!(ends, Rounds::Unsaid));
                 for v in vars.iter_mut() {
                     self.expr(&mut v.init);
                 }
@@ -909,8 +920,7 @@ impl Completer<'_> {
                     self.bind(&v.name, &v.ty);
                 }
                 let facts = {
-                    let list: Vec<_> =
-                        vars.iter().map(|v| (if v.ghost { Mult::Ghost } else { Mult::Many }, v.name.name.as_str(), &v.ty)).collect();
+                    let list: Vec<_> = vars.iter().map(|v| (v.mult, v.name.name.as_str(), &v.ty)).collect();
                     let shadowed = |n: &str| self.locals.get(..mark).is_some_and(|l| l.iter().any(|x| x.name == n));
                     let shadowed = [SPECIAL_EQ, BOOL, I64].into_iter().any(shadowed);
                     // What is written as a condition is one whatever those names are.
@@ -930,6 +940,7 @@ impl Completer<'_> {
                     self.notes.facts(&all, starts, span.start + 4, ret.span.end, Some(span), " = auto");
                 }
                 let names = vars.iter().map(|v| v.name.name.clone()).collect();
+                ends.measure_mut().into_iter().for_each(|m| self.expr(m));
                 self.loops.push((Implied { params: count(vars.len()), facts: count(facts), ..Implied::default() }, names));
                 self.expr(body);
                 self.loops.pop();
@@ -1090,7 +1101,7 @@ impl Completer<'_> {
                 self.expr(&mut m.scrut);
                 self.name_rest(m);
                 let before = patterns::looked_at_once(m, &mut self.spent);
-                let globals = |n: &str| self.globals.beats_variable(n, self.vis);
+                let globals = |n: &str| self.own.beats_variable(n, self.globals, self.vis);
                 let full = self.notes.rest(m, span, &globals);
                 if let Some(r) = &mut m.returns {
                     let mark = self.locals.len();

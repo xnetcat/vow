@@ -1,0 +1,1014 @@
+// vbat: files with numbers in front of their lines, colours, and marks for what has changed since `git add`.
+import "colour.vow";
+import "git.vow";
+import "pkg:posix/files.vow";
+import "pkg:posix/options.vow";
+import "pkg:posix/posix.vow";
+import "pkg:vdiff/script.vow";
+import "pkg:vloc/languages.vow";
+import "pkg:walk/walk.vow";
+import "std/diff.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/map.vow";
+import "std/option.vow";
+import "std/text.vow";
+import "std/unicode.vow";
+import "std/vec.vow";
+
+fn vbat.usage() -> Str { """
+  Usage: vbat [OPTION].. [FILE]..
+  Prints files, or the standard input for `-` or without any: on a terminal with numbers, colours and
+  marks for lines that differ from the index of git, and elsewhere as they are.
+
+    -l, --language L          colours for this language; -L lists them
+    -r, --line-range N:M      only these lines; also N, N:, :M, N:+K and N:-K, more than once
+    -H, --highlight-line N:M  these lines on another background
+    -d, --diff                only lines that have changed, and two around them
+        --diff-context N      N around them
+    -A, --show-all            blanks, tabs, line ends and control characters as pictures
+    -p, --plain               no decorations
+    -n, --number              only the numbers
+        --style LIST          of default, full, plain, header, header-filename, header-filesize, grid,
+                              rule, numbers, changes and snip, with commas between
+        --tabs N              a tab goes on to the next multiple of N columns; 0 leaves it
+        --wrap character      or never: whether long lines go on below
+    -S, --chop-long-lines     the same as --wrap never
+        --terminal-width N    without it, COLUMNS or 80
+        --file-name NAME      the name to show, and to know the language by
+        --color WHEN          auto, always or never
+        --decorations WHEN    the same for all that is around the text
+    -f, --force-colorization  the same as --color always --decorations always
+
+  The status is 0, or 1 if a file could not be read.
+  """ }
+
+proc vbat.complain(s: Str) { io.eprint_line(std.append("vbat: ", s)) }
+
+type vbat.Range { range(from: i64, to: i64) }
+
+type vbat.How : Own {
+  how(
+    numbers: Bool, changes: Bool, grid: Bool, name: Bool, size: Bool, rule: Bool, snip: Bool,
+    width: i64, wrap: Bool, tabs: i64, all: Bool, color: Bool, around: Bool,
+    only: vec.Vec(vbat.Range), lights: vec.Vec(vbat.Range), language: Str, title: Str, near: i64
+  ),
+}
+
+fn vbat.free_how(h: vbat.How) -> Unit {
+  let how(_, _, _, _, _, _, _, _, _, _, _, _, _, only, lights, language, title, _) = h;
+  vec.drop(only);
+  vec.drop(lights);
+  Str.drop(language);
+  Str.drop(title)
+}
+
+fn vbat.within(ref v: vec.Vec(vbat.Range), n: i64, k: i64) -> Bool
+  where 0 <= k decreases vec.len(v) - k {
+  k < vec.len(v) && (v[k].from <= n && n <= v[k].to || vbat.within(v, n, k + 1))
+}
+
+// Whether a range begins after line `n`.
+fn vbat.later(ref v: vec.Vec(vbat.Range), n: i64, k: i64) -> Bool
+  where 0 <= k decreases vec.len(v) - k {
+  k < vec.len(v) && (n < v[k].to || vbat.later(v, n, k + 1))
+}
+
+// ----- Around the lines -----
+
+// The columns in front of the lines without the line of the grid, or 0 if nothing is there.
+fn vbat.panel(ref h: vbat.How) -> i64 {
+  let n = (if h.numbers { 5 } else { 0 }) + (if h.changes { 2 } else { 0 });
+  if h.width < n + (if h.grid { 2 } else { 0 }) + 5 { 0 } else { n }
+}
+
+fn vbat.repeat(out: Str, ref s: Str, n: i64) -> Str decreases n {
+  if 0 < n { vbat.repeat(Str.concat(out, s), s, n - 1) } else { out }
+}
+
+fn vbat.dim(out: Str, ref h: vbat.How, on: Bool) -> Str {
+  if h.color { Str.concat(out, if on { "\x1b[90m" } else { "\x1b[0m" }) } else { out }
+}
+
+proc vbat.line(out: Str, ref h: vbat.How, ref cross: Str) -> Str {
+  let n = vbat.panel(h);
+  let out = vbat.dim(out, h, true);
+  let out = if n == 0 {
+    vbat.repeat(out, "─", h.width)
+  } else {
+    vbat.repeat(Str.concat(vbat.repeat(out, "─", n), cross), "─", h.width - n - 1)
+  };
+  Str.push(vbat.dim(out, h, false), '\n')
+}
+
+proc vbat.snip(out: Str, ref h: vbat.How) -> Str {
+  let n = vbat.panel(h);
+  let front = if n == 0 { 0 } else if h.grid { n + 2 } else { n };
+  let out = vbat.dim(out, h, true);
+  let out = if n == 0 {
+    out
+  } else {
+    let out = text.append_range(out, " ...", 0, n - 1);
+    vbat.repeat(out, " ", n - std.min(n - 1, 4))
+  };
+  let out = if 0 < n && h.grid { std.append(out, "│ ") } else { out };
+  let left = i64.div(h.width - front - 1, 4);
+  let out = std.append(vbat.repeat(out, "─ ", left), "8<");
+  let out = vbat.repeat(out, " ─", i64.div(h.width - front - 2 * left - 2, 2));
+  Str.push(vbat.dim(out, h, false), '\n')
+}
+
+fn vbat.push_number(out: Str, n: i64) -> Str {
+  let s = $"{n}";
+  let r = Str.concat(vbat.repeat(out, " ", 4 - Str.len(s)), s);
+  let _ = Str.drop(s);
+  r
+}
+
+fn vbat.digits(n: i64) -> i64 {
+  let s = $"{n}";
+  let r = Str.len(s);
+  let _ = Str.drop(s);
+  std.max(r, 4)
+}
+
+// What stands in front of line `n`, or of its second row if `again`. `mark`: 0 for none, 1 new, 2 other, 3 something is gone below, 4 above.
+proc vbat.front(out: Str, ref h: vbat.How, n: i64, mark: i64, again: Bool) -> Str {
+  if vbat.panel(h) == 0 {
+    out
+  } else {
+    let out = if h.numbers {
+      let out = vbat.dim(out, h, true);
+      let out = if again {
+        vbat.repeat(out, " ", vbat.digits(n))
+      } else {
+        vbat.push_number(out, n)
+      };
+      Str.push(vbat.dim(out, h, false), ' ')
+    } else {
+      out
+    };
+    let out = if h.changes {
+      let sign = if mark == 1 {
+        "+"
+      } else if mark == 2 {
+        "~"
+      } else if mark == 3 {
+        "_"
+      } else if mark == 4 {
+        "‾"
+      } else {
+        " "
+      };
+      if h.color && mark != 0 && !again {
+        let out = std.append(
+          out, if mark == 1 { "\x1b[32m" } else if mark == 2 { "\x1b[33m" } else { "\x1b[31m" }
+        );
+        std.append(std.append(out, sign), "\x1b[0m ")
+      } else if again {
+        Str.drop(sign);
+        std.append(out, "  ")
+      } else {
+        Str.push(std.append(out, sign), ' ')
+      }
+    } else {
+      out
+    };
+    if h.grid {
+      Str.push(vbat.dim(std.append(vbat.dim(out, h, true), "│"), h, false), ' ')
+    } else {
+      out
+    }
+  }
+}
+
+// ----- A line -----
+
+// The end of a sequence at `i` that sets colours or the like, or `i`.
+proc vbat.behind_escape(ref s: Str, i: i64) -> i64 {
+  if text.byte_at(s, i) == 27 && text.byte_at(s, i + 1) == '[' {
+    loop (k: i64 = i + 2) -> i64 {
+      let b = text.byte_at(s, k);
+      if b in 32..64 { continue(k + 1) } else if b in 64..127 { break(k + 1) } else { break(i) }
+    }
+  } else {
+    i
+  }
+}
+
+// A text, and a byte of colour for each of its bytes, or none at all.
+type vbat.Row : Own { row(s: Str, paint: Str) }
+
+proc vbat.put(r: vbat.Row, s: Str, style: i64) -> vbat.Row {
+  let row(t, paint) = r;
+  let paint = if style < 0 { paint } else { vbat.fill(paint, style, Str.len(s)) };
+  vbat.Row.row(std.append(t, s), paint)
+}
+
+fn vbat.upper_hex(b: i64) -> i64 { if b < 10 { 48 + b } else { 55 + b } }
+
+// `\xE9` for each byte.
+fn vbat.bytes(out: Str, ref s: Str, i: i64, end: i64) -> Str decreases end - i {
+  if 0 <= i && i < end {
+    let b = text.byte_at(s, i);
+    let out = text.push_byte(std.append(out, "\\x"), vbat.upper_hex(i64.shr_u(b, 4)));
+    vbat.bytes(text.push_byte(out, vbat.upper_hex(i64.and(b, 15))), s, i + 1, end)
+  } else {
+    out
+  }
+}
+
+proc vbat.hex(c: i64) -> Str {
+  let digits = loop (c: i64 = c, s: Str = "") -> Str {
+    let s = text.push_byte(s, text.hex_byte(i64.and(c, 15)));
+    if c < 16 { break(s) } else { continue(i64.shr_u(c, 4), s) }
+  };
+  let r = loop (i: i64 = Str.len(digits) - 1, s: Str = "\\u{") -> Str {
+    if i < 0 { break(s) } else { continue(i - 1, text.push_byte(s, text.byte_at(digits, i))) }
+  };
+  Str.drop(digits);
+  Str.push(r, '}')
+}
+
+proc vbat.picture(c: i64) -> Str {
+  if c == ' ' {
+    "·"
+  } else if c == 10 {
+    "␊"
+  } else if c == 13 {
+    "␍"
+  } else if c == 0 {
+    "␀"
+  } else if c == 7 {
+    "␇"
+  } else if c == 8 {
+    "␈"
+  } else if c == 27 {
+    "␛"
+  } else if c in 33..127 {
+    text.push_byte("", c)
+  } else {
+    vbat.hex(c)
+  }
+}
+
+// The line from `i` to `end` as it is shown: tabs, pictures, and signs for bytes that are no UTF-8.
+proc vbat.shown(ref h: vbat.How, ref s: Str, i: i64, end: i64, ref paint: Str) -> vbat.Row {
+  let tabs = if h.all && h.tabs == 0 { 4 } else { h.tabs };
+  loop (
+    i: i64 = i, column: i64 = 0, r: vbat.Row = vbat.Row.row(text.with_capacity(end - i + 16), "")
+  ) -> vbat.Row {
+    if i in 0..Str.len(s) && i < end {
+      let char(c, next) = unicode.at(s, i);
+      let style = text.byte_at(paint, i);
+      let escape = if h.all { i } else { vbat.behind_escape(s, i) };
+      if i < escape {
+        continue(escape, column, vbat.put(r, text.slice(s, i, escape), style))
+      } else if c == '\t' && 0 < tabs {
+        let n = tabs - i64.rem(column, tabs);
+        let sign = if !h.all {
+          vbat.repeat("", " ", n)
+        } else if n == 1 {
+          "↹"
+        } else {
+          std.append(vbat.repeat("├", "─", n - 2), "┤")
+        };
+        continue(next, column + n, vbat.put(r, sign, style))
+      } else {
+        let sign = if h.all && c < 0 {
+          vbat.bytes("", s, i, next)
+        } else if h.all {
+          vbat.picture(c)
+        } else if c < 0 {
+          "\u{fffd}"
+        } else {
+          text.slice(s, i, next)
+        };
+        let wide = if h.all { unicode.width(sign) } else { unicode.columns(c) };
+        continue(next, column + wide, vbat.put(r, sign, style))
+      }
+    } else {
+      break(r)
+    }
+  }
+}
+
+fn vbat.is_plain(ref s: Str, i: i64, end: i64) -> Bool decreases end - i {
+  if 0 <= i && i < end {
+    text.byte_at(s, i) in 32..127 && vbat.is_plain(s, i + 1, end)
+  } else {
+    true
+  }
+}
+
+proc vbat.set(out: Str, style: i64, light: Bool) -> Str {
+  if style <= 0 && !light {
+    out
+  } else {
+    let out = std.append(out, "\x1b[");
+    let out = if light { std.append(out, "48;5;236") } else { out };
+    let out = if light && 0 < style { Str.push(out, ';') } else { out };
+    Str.push(if 0 < style { std.append(out, vbat.code(style)) } else { out }, 'm')
+  }
+}
+
+proc vbat.unset(out: Str, style: i64, light: Bool) -> Str {
+  if style <= 0 && !light { out } else { std.append(out, "\x1b[0m") }
+}
+
+// Appends the row, on as many rows of the terminal as it needs.
+proc vbat.push_row(out: Str, ref h: vbat.How, ref r: vbat.Row, n: i64, light: Bool) -> Str {
+  let panel = vbat.panel(h);
+  let front = if panel == 0 {
+    0
+  } else {
+    panel + (if h.numbers { vbat.digits(n) - 4 } else { 0 }) + (if h.grid { 2 } else { 0 })
+  };
+  let room = std.max(h.width - front, 1);
+  loop (i: i64 = 0, column: i64 = 0, style: i64 = -1, out: Str = out) -> Str {
+    if i in 0..Str.len(r.s) {
+      let char(c, next) = unicode.at(r.s, i);
+      let escape = if h.all { i } else { vbat.behind_escape(r.s, i) };
+      let next = std.max(next, escape);
+      let wide = if i < escape { 0 } else { unicode.columns(c) };
+      let now = text.byte_at(r.paint, i);
+      if h.wrap && room < column + wide && 0 < column {
+        let out = Str.push(vbat.unset(out, style, light && 0 <= style), '\n');
+        let out = vbat.front(out, h, n, 0, true);
+        continue(i, 0, -1, out)
+      } else {
+        let now = std.max(now, 0);
+        let out = if now == style {
+          out
+        } else {
+          vbat.set(vbat.unset(out, style, light && 0 <= style), now, light)
+        };
+        continue(next, column + wide, now, text.append_range(out, r.s, i, next))
+      }
+    } else {
+      let out = vbat.unset(out, style, light && 0 <= style);
+      break(
+        if light && column < room {
+          std.append(vbat.repeat(std.append(out, "\x1b[48;5;236m"), " ", room - column), "\x1b[0m")
+        } else {
+          out
+        }
+      )
+    }
+  }
+}
+
+// ----- What has changed -----
+
+// For each line a byte as `vbat.front` takes it, or "".
+proc vbat.marks(ref old: Str, ref new: Str) -> Str {
+  let x = vdiff.starts(old);
+  let y = vdiff.starts(new);
+  let least = std.min(vec.len(x), vec.len(y)) - 1;
+  let first = vdiff.equal_lines(old, x, new, y, 0, least, false);
+  let last = vdiff.equal_lines(old, x, new, y, 0, least - first, true);
+  let edits = vdiff.changes(old, x, new, y, first, last, 0, false);
+  let r = for e in edits with r: Str = "" {
+    if e.new == 0 {
+      if e.to == 0 {
+        text.push_byte(r, 4)
+      } else {
+        let r = vbat.fill(r, 0, e.to - 1 - Str.len(r));
+        // A line can have a mark of its own already.
+        if Str.len(r) < e.to { text.push_byte(r, 3) } else { r }
+      }
+    } else {
+      let r = vbat.fill(r, 0, e.to - Str.len(r));
+      vbat.fill(r, if e.old == 0 { 1 } else { 2 }, e.new)
+    }
+  };
+  vec.drop(edits);
+  vec.drop(x);
+  vec.drop(y);
+  r
+}
+
+proc vbat.changed(ref path: Str, ref s: Str) -> Str {
+  // As in bat, the file to which a link leads.
+  let ok(full) = walk.absolute(path) else { error(_) => "" };
+  let r = match vbat.indexed(full) {
+    none => "",
+    some(old) => {
+      let r = vbat.marks(old, s);
+      Str.drop(old);
+      r
+    },
+  };
+  Str.drop(full);
+  r
+}
+
+// The lines with a mark and `near` around them.
+proc vbat.near(ref marks: Str, near: i64) -> vec.Vec(vbat.Range) {
+  loop (i: i64 = 0, v: vec.Vec(vbat.Range) = vec.new()) -> vec.Vec(vbat.Range) {
+    if Str.len(marks) <= i {
+      break(v)
+    } else if text.byte_at(marks, i) == 0 {
+      continue(i + 1, v)
+    } else {
+      continue(i + 1, vec.push(v, vbat.Range.range(i + 1 - near, i + 1 + near)))
+    }
+  }
+}
+
+// ----- A file -----
+
+// 0 for text, 1 for nothing at all, 2 for something else.
+fn vbat.kind(ref s: Str) -> i64 {
+  if Str.len(s) == 0 {
+    1
+  } else if text.starts_with(s, "%PDF") || option.or(text.find_byte(s, 0, 0), 1024) < 1024 {
+    2
+  } else {
+    0
+  }
+}
+
+proc vbat.size(n: i64) -> Str {
+  if n < 1000 {
+    $"{n} B"
+  } else {
+    let powers = loop (k: i64 = 0, unit: i64 = 1000) -> i64 {
+      if unit <= i64.div(n, 1000) && k < 4 { continue(k + 1, unit * 1000) } else { break(k) }
+    };
+    let unit = loop (k: i64 = powers, unit: i64 = 1000) -> i64 {
+      if k <= 0 { break(unit) } else { continue(k - 1, unit * 1000) }
+    };
+    if 0 < unit {
+      let tenths = i64.div(n, std.max(i64.div(unit, 10), 1));
+      let rest = i64.rem(n, std.max(i64.div(unit, 10), 1));
+      let tenths = if i64.div(unit, 10) <= 2 * rest { tenths + 1 } else { tenths };
+      let whole = i64.div(tenths, 10);
+      let part = i64.rem(tenths, 10);
+      let name = text.slice("KMGTP", powers, powers + 1);
+      let r = $"{whole}.{part} {name}B";
+      Str.drop(name);
+      r
+    } else {
+      ""
+    }
+  }
+}
+
+// `name` as it can stand in one line.
+proc vbat.push_name(out: Str, ref name: Str) -> Str {
+  for i in 0..Str.len(name) with out: Str = out {
+    let b = name[i];
+    if b < 32 || b == 127 { text.push_byte(out, '?') } else { text.push_byte(out, b) }
+  }
+}
+
+proc vbat.head(
+  out: Str, ref h: vbat.How, ref title: Str, size: i64, kind: i64, first: Bool
+) -> Str {
+  if !h.name && !h.size {
+    if h.grid { vbat.line(out, h, "┬") } else { out }
+  } else {
+    let panel = vbat.panel(h);
+    let out = if h.grid {
+      vbat.line(out, h, "┬")
+    } else if !first && !h.rule {
+      Str.push(out, '\n')
+    } else {
+      out
+    };
+    let front: proc(out: Str) -> Str = proc(out: Str) => {
+      let out = vbat.repeat(out, " ", panel);
+      if h.grid && 0 < panel {
+        Str.push(vbat.dim(std.append(vbat.dim(out, h, true), "│"), h, false), ' ')
+      } else {
+        out
+      }
+    };
+    let out = if h.name {
+      let out = front(out);
+      let known = title != "";
+      let out = if known { std.append(out, "File: ") } else { out };
+      let out = if h.color { std.append(out, "\x1b[1m") } else { out };
+      let out = if known { vbat.push_name(out, title) } else { std.append(out, "STDIN") };
+      let out = if h.color { std.append(out, "\x1b[0m") } else { out };
+      Str.push(
+        std.append(
+          out, if kind == 1 { "   <EMPTY>" } else if kind == 2 { "   <BINARY>" } else { "" }
+        ),
+        '\n'
+      )
+    } else {
+      out
+    };
+    let out = if h.size {
+      let out = std.append(front(out), "Size: ");
+      Str.push(std.append(out, if size < 0 { "-" } else { vbat.size(size) }), '\n')
+    } else {
+      out
+    };
+    if h.grid { vbat.line(out, h, if kind == 0 || h.all { "┼" } else { "┴" }) } else { out }
+  }
+}
+
+// The lines that are asked for. `marks`: what `vbat.marks` says.
+proc vbat.body(
+  out: posix.Sink, ref h: vbat.How, ref s: Str, ref paint: Str, ref marks: Str,
+  ref only: vec.Vec(vbat.Range)
+) -> posix.Sink {
+  let every = vec.len(only) == 0;
+  let bare = !h.around;
+  loop (
+    i: i64 = if text.starts_with(s, "\xef\xbb\xbf") && !h.all { 3 } else { 0 }, n: i64 = 1,
+    last: i64 = -1, out: posix.Sink = out
+  ) -> posix.Sink {
+    if Str.len(s) <= i || i < 0 || !every && !vbat.later(only, n - 1, 0) || out.code != 0 {
+      break(out)
+    } else {
+      let end = option.or(text.find_byte(s, '\n', i), Str.len(s));
+      let next = std.min(end + 1, Str.len(s));
+      if every || vbat.within(only, n, 0) {
+        let sink(to, held, open, code) = posix.ease(out);
+        let held = if 0 < last && last != n - 1 && h.snip { vbat.snip(held, h) } else { held };
+        let mark = std.max(text.byte_at(marks, n - 1), 0);
+        let held = vbat.front(held, h, n, mark, false);
+        let stop = loop (k: i64 = end) -> i64 {
+          if !h.all && i < k && text.byte_at(s, k - 1) == '\r' { continue(k - 1) } else { break(k) }
+        };
+        let light = vbat.within(h.lights, n, 0) && h.color;
+        let held = if Str.len(paint) == 0 && !light && !h.all
+          && (end - i <= h.width - 9 - vbat.digits(n) || !h.wrap) && vbat.is_plain(s, i, stop) {
+          text.append_range(held, s, i, stop)
+        } else {
+          let r = vbat.shown(h, s, i, if h.all { next } else { stop }, paint);
+          let held = vbat.push_row(held, h, r, n, light);
+          let row(t, p) = r;
+          Str.drop(t);
+          Str.drop(p);
+          held
+        };
+        let held = if h.wrap || h.all { held } else { text.append_range(held, s, stop, end) };
+        let held = if bare && next == end && !h.all && !h.wrap {
+          held
+        } else {
+          Str.push(held, '\n')
+        };
+        continue(next, n + 1, n, posix.Sink.sink(to, held, open, code))
+      } else {
+        continue(next, n + 1, last, out)
+      }
+    }
+  }
+}
+
+// The language with this name, capital or not, or for files with this end.
+proc vbat.by_word(ref k: vloc.Known, ref word: Str) -> i64 {
+  let n = loop (i: i64 = 0) -> i64 {
+    if i in 0..vec.len(k.all) {
+      if text.same_ignoring_case(k.all[i].name, word) { break(i) } else { continue(i + 1) }
+    } else {
+      break(-1)
+    }
+  };
+  if 0 <= n {
+    n
+  } else {
+    let small = walk.lower(word);
+    let a = map.get(k.names, word, -1);
+    let b = map.get(k.names, small, -1);
+    Str.drop(small);
+    let program = Str.concat("!", word);
+    let c = map.get(k.names, program, -1);
+    Str.drop(program);
+    std.max(a, std.max(b, c))
+  }
+}
+
+// The colours for a file, or "".
+proc vbat.colours(ref h: vbat.How, known: vloc.Known, ref title: Str, ref s: Str) -> Str {
+  let named = if h.language != "" {
+    vbat.by_word(known, h.language)
+  } else {
+    vloc.by_name(known, title)
+  };
+  let which = if named < 0 && h.language == "" { vloc.by_program(known, s) } else { named };
+  let known(all, names) = known;
+  let r = if which in 0..vec.len(all) {
+    let taken(rest, l) = vec.swap(
+      all, which, vloc.Language.language("", "", vec.new(), false, vec.new(), vec.new())
+    );
+    vec.free_all(rest, vloc.free_language);
+    let p = vbat.painter(l);
+    let r = vbat.paint(p, s);
+    vbat.free_painter(p);
+    r
+  } else {
+    vec.free_all(all, vloc.free_language);
+    ""
+  };
+  map.free(names, fn(n) => Unit.unit);
+  r
+}
+
+// Shows what is in `s`, which the file `path` has, or none if that is "". The answer says whether something was shown.
+type vbat.Shown : Own { shown(out: posix.Sink, some: Bool) }
+
+proc vbat.repeat_line(out: Str, ref h: vbat.How) -> Str {
+  Str.push(vbat.dim(vbat.repeat(vbat.dim(out, h, true), "─", h.width), h, false), '\n')
+}
+
+proc vbat.show(
+  out: posix.Sink, ref h: vbat.How, ref path: Str, ref s: Str, first: Bool
+) -> vbat.Shown {
+  let kind = vbat.kind(s);
+  let marks = if (h.changes || 0 <= h.near) && path != "" && kind != 2 {
+    vbat.changed(path, s)
+  } else {
+    ""
+  };
+  if 0 <= h.near && Str.len(marks) == 0 || kind == 1 && !h.name && !h.size {
+    Str.drop(marks);
+    vbat.Shown.shown(out, false)
+  } else {
+    let only = if 0 <= h.near {
+      vbat.near(marks, h.near)
+    } else {
+      for x in h.only with v: vec.Vec(vbat.Range) = vec.new() { vec.push(v, x) }
+    };
+    let title = if h.title != "" { Str.clone(h.title) } else { Str.clone(path) };
+    let sink(to, held, open, code) = out;
+    let held = if !first && h.rule && !h.grid { vbat.repeat_line(held, h) } else { held };
+    let held = vbat.head(held, h, title, if path == "" { -1 } else { Str.len(s) }, kind, first);
+    let out = posix.Sink.sink(to, held, open, code);
+    let out = if kind == 1 || kind == 2 && !h.all {
+      if kind == 2 && !h.name {
+        vbat.complain($"{title}: this is no text, and is not shown on a terminal");
+      }
+      if h.all && h.grid { out with { held = vbat.line(out.held, h, "┴") } } else { out }
+    } else {
+      let paint = if h.color && !h.all && Str.len(s) < 33554432 {
+        vbat.colours(h, vloc.known(), title, s)
+      } else {
+        ""
+      };
+      let out = vbat.body(out, h, s, paint, marks, only);
+      Str.drop(paint);
+      if h.grid { out with { held = vbat.line(out.held, h, "┴") } } else { out }
+    };
+    Str.drop(title);
+    Str.drop(marks);
+    vec.drop(only);
+    vbat.Shown.shown(out, true)
+  }
+}
+
+// ----- As it is -----
+
+type vbat.Copied : Own { copied(out: posix.Sink, code: i64) }
+
+proc vbat.copy(out: posix.Sink, h: io.Handle) -> vbat.Copied {
+  loop (out: posix.Sink = posix.flush(out)) -> vbat.Copied {
+    let sink(to, held, open, was) = out;
+    match io.read_text_once(h, text.clear(held), 1048576) {
+      ok(s, count) => {
+        let out = posix.flush(posix.Sink.sink(to, s, open, was));
+        if count == 0 || out.code != 0 {
+          io.close(h);
+          break(vbat.Copied.copied(out, 0))
+        } else {
+          continue(out)
+        }
+      },
+      error(s, code) => {
+        let out = posix.flush(posix.Sink.sink(to, s, open, was));
+        if code == io.interrupted() {
+          continue(out)
+        } else {
+          io.close(h);
+          break(vbat.Copied.copied(out, code))
+        }
+      },
+    }
+  }
+}
+
+// ----- The options -----
+
+type vbat.Ranged { range(r: vbat.Range), wrong }
+
+proc vbat.range(ref s: Str) -> vbat.Ranged {
+  let far = 2305843009213693952;
+  let number: proc(from: i64, to: i64, none: i64) -> i64 = proc(from: i64, to: i64, none: i64) => {
+    let part = text.slice(s, from, to);
+    let r = if part == "" {
+      none
+    } else if text.is_digit(text.byte_at(part, 0)) {
+      option.or(text.parse_i64(part), -1)
+    } else {
+      -1
+    };
+    Str.drop(part);
+    std.min(r, far)
+  };
+  let n = Str.len(s);
+  let colon = option.or(text.find_byte(s, ':', 0), -1);
+  if colon < 0 {
+    let at = number(0, n, -1);
+    if at < 0 { vbat.Ranged.wrong } else { vbat.Ranged.range(vbat.Range.range(at, at)) }
+  } else {
+    let from = number(0, colon, 0);
+    let sign = text.byte_at(s, colon + 1);
+    let signed = (sign == '+' || sign == '-') && 0 < colon;
+    let to = number(
+      if signed { colon + 2 } else { colon + 1 }, n, if signed || colon == 0 { -1 } else { far }
+    );
+    if from < 0 || to < 0 {
+      vbat.Ranged.wrong
+    } else if signed {
+      vbat.Ranged.range(
+        if sign == '+' {
+          vbat.Range.range(from, std.min(from, far) + to)
+        } else {
+          vbat.Range.range(from - to, from)
+        },
+      )
+    } else {
+      vbat.Ranged.range(vbat.Range.range(from, to))
+    }
+  }
+}
+
+type vbat.Ranges : Own { ranges(v: vec.Vec(vbat.Range), wrong: Str) }
+
+proc vbat.ranges(ref options: vec.Vec(posix.Option), ref name: Str) -> vbat.Ranges {
+  for o in options with r: vbat.Ranges = vbat.Ranges.ranges(vec.new(), "") {
+    if o.name != name {
+      r
+    } else {
+      let ranges(v, wrong) = r;
+      let value = match o.value {
+        some(s) => Str.clone(s),
+        none => "",
+      };
+      match vbat.range(value) {
+        range(x) => {
+          Str.drop(value);
+          vbat.Ranges.ranges(vec.push(v, x), wrong)
+        },
+        wrong => {
+          Str.drop(wrong);
+          vbat.Ranges.ranges(v, value)
+        },
+      }
+    }
+  }
+}
+
+proc vbat.wrong_use(why: Str) -> i64 {
+  vbat.complain(why);
+  io.eprint_line("Try 'vbat --help' for more information.");
+  1
+}
+
+proc vbat.on_terminal() -> Bool {
+  match io.stdout() {
+    error(_) => false,
+    ok(h) => {
+      let r = match fs.metadata_of_handle(h) {
+        ok(kind, _, _, _) => kind == fs.character_device(),
+        error(_) => false,
+      };
+      io.close(h);
+      r
+    },
+  }
+}
+
+// Sets the parts of `list`: what is wrong, or "".
+type vbat.Styled : Own { styled(h: vbat.How, wrong: Str) }
+
+proc vbat.style(h: vbat.How, ref list: Str) -> vbat.Styled {
+  let parts = text.to_vec(text.split(list, ","));
+  let r = for w in parts with r: vbat.Styled = vbat.Styled.styled(h, "") {
+    let styled(h, wrong) = r;
+    if w == "full" || w == "default" || w == "auto" {
+      vbat.Styled.styled(
+        h with {
+          numbers = true,
+          changes = true,
+          grid = true,
+          name = true,
+          snip = true,
+          size = h.size || w == "full",
+        },
+        wrong
+      )
+    } else if w == "header" || w == "header-filename" {
+      vbat.Styled.styled(h with { name = true }, wrong)
+    } else if w == "header-filesize" {
+      vbat.Styled.styled(h with { size = true }, wrong)
+    } else if w == "grid" {
+      vbat.Styled.styled(h with { grid = true }, wrong)
+    } else if w == "rule" {
+      vbat.Styled.styled(h with { rule = true }, wrong)
+    } else if w == "numbers" {
+      vbat.Styled.styled(h with { numbers = true }, wrong)
+    } else if w == "changes" {
+      vbat.Styled.styled(h with { changes = true }, wrong)
+    } else if w == "snip" {
+      vbat.Styled.styled(h with { snip = true }, wrong)
+    } else if w == "plain" {
+      vbat.Styled.styled(h, wrong)
+    } else {
+      Str.drop(wrong);
+      vbat.Styled.styled(h, Str.clone(w))
+    }
+  };
+  vec.free_all(parts, Str.drop);
+  r
+}
+
+// `some`: a file was shown before.
+type vbat.Work : Own { work(out: posix.Sink, some: Bool, failed: Bool) }
+
+proc vbat.files(ref h: vbat.How, copy: Bool, names: vec.Vec(Str)) -> i64 {
+  let r = for name in names with r: vbat.Work = vbat.Work.work(posix.standard(), false, false) {
+    let work(out, some, failed) = r;
+    let fail: proc(out: posix.Sink, code: i64) -> posix.Sink = proc(out: posix.Sink, code: i64) => {
+      let out = posix.flush(out);
+      let why = posix.error(code);
+      vbat.complain($"{name}: {why}");
+      Str.drop(why);
+      out
+    };
+    if copy {
+      match (if name == "-" { io.stdin() } else { fs.open(name) }) {
+        error(code) => vbat.Work.work(fail(out, code), some, true),
+        ok(f) => {
+          let copied(out, code) = vbat.copy(out, f);
+          if code == 0 {
+            vbat.Work.work(out, true, failed)
+          } else {
+            vbat.Work.work(fail(out, code), some, true)
+          }
+        },
+      }
+    } else {
+      match (if name == "-" { io.read_stdin() } else { fs.read(name) }) {
+        error(code) => vbat.Work.work(fail(out, code), some, true),
+        ok(s) => {
+          let path = if name == "-" { "" } else { Str.clone(name) };
+          let shown(out, more) = vbat.show(out, h, path, s, !some);
+          Str.drop(path);
+          Str.drop(s);
+          vbat.Work.work(posix.ease(out), some || more, failed)
+        },
+      }
+    }
+  };
+  vec.free_all(names, Str.drop);
+  let work(out, _, failed) = r;
+  let code = posix.close_sink(out);
+  if code != 0 && code != io.broken_pipe() {
+    let why = posix.error(code);
+    vbat.complain($"standard output: {why}");
+    Str.drop(why);
+  }
+  if failed || code != 0 && code != io.broken_pipe() { 1 } else { 0 }
+}
+
+proc vbat.start(options: vec.Vec(posix.Option), names: vec.Vec(Str)) -> i64 {
+  let has: proc(ref name: Str) -> Bool = proc(ref name: Str) => 0 < posix.given(options, name);
+  // auto, always and never: 0, 1, -1, and 2 for something else.
+  let when: proc(ref name: Str) -> i64 = proc(ref name: Str) => {
+    let s = posix.option(options, name);
+    let r = if s == "" || s == "auto" {
+      0
+    } else if s == "always" {
+      1
+    } else if s == "never" {
+      -1
+    } else {
+      2
+    };
+    Str.drop(s);
+    r
+  };
+  let number: proc(ref name: Str, none: i64) -> i64 = proc(ref name: Str, none: i64) => {
+    let s = posix.option(options, name);
+    let r = if has(name) { option.or(text.parse_i64(s), -1) } else { none };
+    Str.drop(s);
+    if r < 0 || 1000000 < r { -1 } else { r }
+  };
+  let terminal = vbat.on_terminal();
+  let columns = posix.variable("COLUMNS");
+  let wide = std.max(option.or(text.parse_i64(columns), 80), 1);
+  Str.drop(columns);
+  let color = when("color");
+  let around = when("decorations");
+  let wrap = posix.option(options, "wrap");
+  let width = number("width", std.min(wide, 1000000));
+  let tabs = number("tabs", 4);
+  let near = number("near", 2);
+  let ranges(only, bad) = vbat.ranges(options, "r");
+  let ranges(lights, worse) = vbat.ranges(options, "H");
+  let language = posix.option(options, "l");
+  let known = vloc.known();
+  let strange = language != "" && vbat.by_word(known, language) < 0;
+  vloc.free_known(known);
+  let list = posix.option(options, "style");
+  let shown = has("f") || 0 < around || around == 0 && terminal;
+  let painted = has("f") || 0 < color || color == 0 && posix.shows_colors();
+  let how = vbat.How.how(
+    false, false, false, false, false, false, false, width, true, tabs, has("A"), painted, shown,
+    only, lights, language, posix.option(options, "title"), if has("d") { near } else { -1 }
+  );
+  let plain = has("p") || !shown;
+  let parts = if plain {
+    "plain"
+  } else if has("n") {
+    "numbers"
+  } else if list == "" {
+    "default"
+  } else {
+    Str.clone(list)
+  };
+  let styled(how, wrong) = vbat.style(how, parts);
+  Str.drop(parts);
+  let bare = !how.numbers && !how.changes && !how.grid && !how.name && !how.size && !how.rule
+    && !how.snip;
+  let how = how with {
+    tabs = if bare && !has("tabs") { 0 } else { how.tabs },
+    wrap = wrap == "character" || wrap != "never" && !has("S") && !bare,
+    around = shown && !has("p") && list != "plain",
+  };
+  let why = if 1 < color || 1 < around {
+    "--color and --decorations are auto, always or never"
+  } else if wrap != "" && wrap != "auto" && wrap != "character" && wrap != "never" {
+    "--wrap is auto, character or never"
+  } else if width < 1 {
+    "--terminal-width takes a number of 1 or more"
+  } else if tabs < 0 || near < 0 {
+    "--tabs and --diff-context take a number"
+  } else if bad != "" {
+    $"'{bad}' is no range of lines"
+  } else if worse != "" {
+    $"'{worse}' is no range of lines"
+  } else if wrong != "" {
+    $"there is no style '{wrong}'"
+  } else if strange {
+    $"there is no language '{how.language}'; -L lists them"
+  } else {
+    ""
+  };
+  Str.drop(wrap);
+  Str.drop(bad);
+  Str.drop(worse);
+  Str.drop(wrong);
+  Str.drop(list);
+  let copy = bare && !how.all && !how.color && vec.len(how.only) == 0 && how.near < 0 && !shown;
+  vec.free_all(options, posix.Option.free);
+  let code = if why == "" {
+    Str.drop(why);
+    vbat.files(how, copy, if vec.len(names) == 0 { vec.push(names, "-") } else { names })
+  } else {
+    vec.free_all(names, Str.drop);
+    vbat.wrong_use(why)
+  };
+  vbat.free_how(how);
+  code
+}
+
+proc vbat.languages() {
+  let known = vloc.known();
+  let out = for l in known.all with out: Str = "" { Str.push(Str.concat(out, l.name), '\n') };
+  vloc.free_known(known);
+  io.print_str(out);
+  Str.drop(out);
+}
+
+proc main() -> i64 {
+  let ok(list) = env.args() else { error(_) => 1 };
+  let given = posix.options(
+    text.to_vec(list), "l:Lr:H:dApnSfP",
+    "language:=l list-languages=L line-range:=r highlight-line:=H diff=d diff-context:=near show-all=A plain=p number=n style:=style tabs:=tabs wrap:=wrap chop-long-lines=S terminal-width:=width file-name:=title color:=color decorations:=decorations force-colorization=f paging:=paging no-paging=P help=help version=version",
+    true
+  );
+  match given {
+    wrong(why) => vbat.wrong_use(why),
+    ok(options, names) => if 0 < posix.given(options, "help")
+      || 0 < posix.given(options, "version") {
+      let s = if 0 < posix.given(options, "help") { vbat.usage() } else { "vbat 0.1.0\n" };
+      io.print_str(s);
+      Str.drop(s);
+      posix.free_given(options, names);
+      0
+    } else if 0 < posix.given(options, "L") {
+      vbat.languages();
+      posix.free_given(options, names);
+      0
+    } else {
+      vbat.start(options, names)
+    },
+  }
+}

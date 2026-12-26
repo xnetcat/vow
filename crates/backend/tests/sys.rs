@@ -7,8 +7,6 @@ mod common;
 use common::*;
 use std::fmt::Write as _;
 use std::io::{Read, Write};
-use std::os::fd::OwnedFd;
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use vow_backend::{Event, World};
@@ -89,8 +87,7 @@ impl Drop for Program_ {
 
 fn install(p: &Program, mode: (bool, bool)) -> Program_ {
     let path = scratch_path("sys", "elf");
-    std::fs::write(&path, emit_native(p, mode).expect("emit")).expect("write elf");
-    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+    write_executable(&path, &emit_native(p, mode).expect("emit"));
     Program_(path)
 }
 
@@ -110,7 +107,7 @@ fn output(c: &mut Command) -> Output {
     for _ in 0..200 {
         let got = spawn(c).wait_with_output().expect("wait");
         // How a shell says that the executable is busy, as in `spawn`.
-        if got.status.code() != Some(126) {
+        if ended(got.status).0 != Some(126) {
             return got;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -123,7 +120,7 @@ fn output(c: &mut Command) -> Output {
 /// that moment by another thread gets it.
 fn with_own_handles(program: &Path) -> Command {
     if !cfg!(target_os = "macos") {
-        return Command::new(program);
+        return common::program(program);
     }
     let mut c = Command::new("/bin/sh");
     c.arg("-c").arg("exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; exec \"$0\"").arg(program);
@@ -181,7 +178,7 @@ fn file_operations(rng: &mut Rng) -> Program {
         // Handles 3 to 6: some open, some not.
         let h = 3 + rng.below(4) as i64;
         let n = rng.below(40) as i64;
-        match rng.below(16) {
+        match rng.below(19) {
             0..=3 => {
                 let flags = [0, 0, 1 | 0o100, 2 | 0o100, 1 | 0o100 | 0o1000, 1 | 0o2000 | 0o100, 2, 1 | 0o100 | 0o200, 0o200_000];
                 s.sys(SysOp::Open, &[name, flags[rng.below(flags.len())] | 0o2_000_000, 0o644]);
@@ -208,6 +205,20 @@ fn file_operations(rng: &mut Rng) -> Program {
                 s.push(print(kind(BUF + 64)));
                 s.push(if_(eq(kind(BUF + 64), int(0o100_000)), print(load64(int(BUF + 64 + 48))), Expr::Unit, Ty::Unit));
             }
+            // Only files: the world has no permissions of directories, and they say nothing about a stream. The program has to
+            // be able to open the file again, and a write takes the higher bits away. Windows keeps only whether the owner may write.
+            15 | 16 => {
+                s.quietly(SysOp::Fstat, &[h, BUF + 64]);
+                let set = match rng.below(3) {
+                    0 => sys(SysOp::Fchown, vec![int(h), int(-1), int(-1)]),
+                    _ => sys(SysOp::Fchmod, vec![int(h), int(0o600 | rng.below(0o100) as i64)]),
+                };
+                s.push(if_(eq(kind(BUF + 64), int(0o100_000)), print(set), Expr::Unit, Ty::Unit));
+                s.quietly(SysOp::Fstat, &[h, BUF + 64]);
+                let mode = prim(PrimOp::And, vec![load64(int(BUF + 64 + 24)), int(if cfg!(windows) { 0o600 } else { 0o7777 })]);
+                s.push(if_(eq(kind(BUF + 64), int(0o100_000)), print(mode), Expr::Unit, Ty::Unit));
+            }
+            18 => s.sys(SysOp::Truncate, &[h, rng.below(60) as i64 - 10]),
             _ => s.sys(SysOp::Dup, &[h, 1030, 3]),
         }
     }
@@ -223,12 +234,12 @@ fn files_in_the_world_and_on_linux_agree() {
         it.run_main().unwrap_or_else(|e| panic!("seed {}: {}", seed, e));
         for mode in NATIVE_MODES {
             let dir = temp_dir();
-            let program = install(&p, mode);
-            let got = output(with_own_handles(&program.0).current_dir(&dir));
+            let installed = install(&p, mode);
+            let got = output(with_own_handles(&installed.0).current_dir(&dir));
             let files = tree(&dir);
             std::fs::remove_dir_all(&dir).expect("remove temp dir");
             let show = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-            assert_eq!(show(&got.stdout), show(it.output()), "seed {} {:?}", seed, mode);
+            assert_eq!(show(&got.stdout), show(it.output()), "seed {} {:?}: {:?} {}", seed, mode, got.status, show(&got.stderr));
             assert!(got.status.success(), "seed {} {:?}: {:?}", seed, mode, got.status);
             for (path, contents) in &files {
                 match contents {
@@ -237,6 +248,54 @@ fn files_in_the_world_and_on_linux_agree() {
                 }
             }
         }
+    });
+}
+
+/// Random locks by two handles of one file: what each operation says, and which lock is found, with every way to name the bytes.
+#[cfg(target_os = "linux")]
+#[test]
+fn locks_in_the_world_and_on_linux_agree() {
+    let locks = |rng: &mut Rng| {
+        let mut s = Steps::new();
+        let name = s.text("f");
+        let words = s.bytes(b"some words");
+        s.sys(SysOp::Open, &[name, 0o102, 0o644]);
+        s.sys(SysOp::Open, &[name, [0, 2][rng.below(2)], 0]);
+        s.sys(SysOp::Write, &[3, words, 10]);
+        for _ in 0..60 {
+            let h = 3 + rng.below(2) as i64;
+            let odd = rng.chance(10);
+            let find = rng.chance(40);
+            let kind = if odd { [3, 8, 65535][rng.below(3)] } else { rng.below(if find { 2 } else { 3 }) as i64 };
+            let whence = if rng.chance(5) { 7 } else { [0, 0, 0, 1, 2][rng.below(5)] };
+            let far = [i64::MAX, i64::MAX - 1, i64::MAX - 5, i64::MIN, -11, -10, -1];
+            let start = if rng.chance(15) { far[rng.below(far.len())] } else { rng.below(14) as i64 };
+            // Of two locks that are in the way, each side may find another one, so one byte is asked for.
+            let len = if find { 1 } else { [0, 1, 2, 3, 5, 9, -1, -2, i64::MAX, i64::MIN][rng.below(10)] };
+            let pid = i64::from(rng.chance(4));
+            for (i, word) in [kind | whence << 16, start, len, pid].into_iter().enumerate() {
+                s.push(store64(int(BUF + 8 * i as i64), int(word)));
+            }
+            s.sys(if find { SysOp::FindLock } else { SysOp::Lock }, &[h, if find { 36 } else { 37 }, BUF]);
+            (0..4).for_each(|i| s.push(print(load64(int(BUF + 8 * i)))));
+            if rng.chance(3) {
+                // Every lock of a handle goes with it.
+                s.sys(SysOp::Close, &[4]);
+                s.sys(SysOp::Open, &[name, 2, 0]);
+            }
+        }
+        s.program(int(0))
+    };
+    let seeds: Vec<u64> = (0..1000).collect();
+    parallel(&seeds, |seed| {
+        let p = locks(&mut Rng(*seed));
+        let (said, ..) = interp(&p, |_| {});
+        let dir = temp_dir();
+        let got = output(Command::new(&install(&p, NATIVE_MODES[*seed as usize % NATIVE_MODES.len()]).0).current_dir(&dir));
+        std::fs::remove_dir_all(&dir).expect("remove temp dir");
+        let (want, got) = (String::from_utf8_lossy(&got.stdout).into_owned(), String::from_utf8_lossy(&said).into_owned());
+        let line = want.lines().zip(got.lines()).position(|(a, b)| a != b);
+        assert!(want == got, "seed {seed}, line {line:?}: {:?}", line.map(|i| (want.lines().nth(i), got.lines().nth(i))));
     });
 }
 
@@ -258,7 +317,11 @@ fn every_kind_of_name_gives_the_same_answer() {
     type Work = (String, SysOp, i64, Vec<&'static str>);
     let mut work: Vec<Work> = Vec::new();
     // Between two file systems, Linux says only that.
+    #[cfg(unix)]
     let device = |path: &Path| std::os::unix::fs::MetadataExt::dev(&std::fs::metadata(path).expect("metadata"));
+    // There, `/` is the root of the disk that the program is on.
+    #[cfg(windows)]
+    let device = |_: &Path| 0;
     let here = temp_dir();
     let elsewhere = device(&here) != device(Path::new("/"));
     std::fs::remove_dir(&here).expect("remove temp dir");
@@ -270,7 +333,7 @@ fn every_kind_of_name_gives_the_same_answer() {
     for (kind, name) in names.iter().enumerate() {
         let one = |op, value| (format!("{op:?} {value:o} {name:?}"), op, value, vec![*name]);
         work.extend(flags.iter().map(|f| one(SysOp::Open, *f)));
-        work.extend([SysOp::Mkdir, SysOp::Rmdir, SysOp::Unlink, SysOp::Stat, SysOp::Lstat].map(|op| one(op, kind as i64)));
+        work.extend([SysOp::Mkdir, SysOp::Rmdir, SysOp::Unlink, SysOp::Stat, SysOp::Lstat, SysOp::Readlink].map(|op| one(op, kind as i64)));
         work.extend(
             names
                 .iter()
@@ -315,6 +378,7 @@ fn every_kind_of_name_gives_the_same_answer() {
                     s.sys(op, &[first, second]);
                 }
                 SysOp::Stat | SysOp::Lstat => s.sys(op, &[first, BUF]),
+                SysOp::Readlink => s.sys(op, &[first, BUF, 64]),
                 _ => s.sys(op, &[first]),
             }
         }
@@ -324,8 +388,8 @@ fn every_kind_of_name_gives_the_same_answer() {
         let mut different = Vec::new();
         for mode in NATIVE_MODES {
             let dir = temp_dir();
-            let program = install(&p, mode);
-            let got = output(with_own_handles(&program.0).current_dir(&dir));
+            let installed = install(&p, mode);
+            let got = output(with_own_handles(&installed.0).current_dir(&dir));
             let files = tree(&dir);
             std::fs::remove_dir_all(&dir).expect("remove temp dir");
             assert!(got.status.success(), "{:?}", got.status);
@@ -409,7 +473,7 @@ fn directories_list_their_entries_in_every_buffer_size() {
     names.iter().for_each(|n| std::fs::write(dir.join(n), "").expect("write"));
     for mode in NATIVE_MODES {
         let got = output(with_own_handles(&install(&p, mode).0).current_dir(&dir));
-        assert_eq!((got.status.code(), sorted(&got.stdout)), (Some(0), want.clone()));
+        assert_eq!((ended(got.status).0, sorted(&got.stdout)), (Some(0), want.clone()));
     }
     std::fs::remove_dir_all(&dir).expect("remove");
 }
@@ -460,8 +524,8 @@ fn a_connection_works_in_the_world_and_on_linux() {
     assert_eq!(it.world().open_handles(), 0);
 
     for mode in NATIVE_MODES {
-        let program = install(&p, mode);
-        let mut child = spawn(Command::new(&program.0).stdout(Stdio::piped()));
+        let installed = install(&p, mode);
+        let mut child = spawn(with_own_handles(&installed.0).stdout(Stdio::piped()));
         let mut out = child.stdout.take().expect("piped");
         // The port is visible before the program waits for a connection.
         let mut text = String::new();
@@ -524,23 +588,48 @@ fn files_that_are_waited_for() {
     poll(&mut s, 6, 3, 1, -1); // POLLHUP
     s.sys(SysOp::Nonblock, &[6, 0x5421, no]);
     poll(&mut s, 99, 3, 1, -1); // POLLNVAL
+                                // The same with `Watch`, of three and of one: 5 ms, and never less than nothing.
+    let watch = |s: &mut Steps, handles: &[i64], ns: i64| {
+        s.push(store64(int(BUF + 128), int(0)));
+        s.push(store64(int(BUF + 136), int(ns)));
+        for (i, h) in handles.iter().enumerate() {
+            s.push(store64(int(BUF + 144 + 8 * i as i64), int(h | 1 << 32)));
+        }
+        s.sys(SysOp::Watch, &[BUF + 144, 8 * handles.len() as i64, BUF + 128, 0, 0]);
+        for i in 0..handles.len() as i64 {
+            s.push(print(prim(PrimOp::ShrU, vec![load64(int(BUF + 144 + 8 * i)), int(48)])));
+        }
+    };
+    watch(&mut s, &[3, 6, 99], 5_000_000);
+    watch(&mut s, &[6], 5_000_000);
+    watch(&mut s, &[], 0);
     let p = s.program(int(7));
     // On macOS what is over can be read as well: `POLLHUP | POLLIN`.
     let want = |port: &str, over: i64| {
         let first = format!("0\n{}\n0\n0\n0\n0\n0\n0\n0\n5\n0\n0\nport {port}\n", 3 | 4i64 << 32);
-        first + &format!("1\n1\n0\n6\n0\n-11\n1\n4\n0\n1\n1\n1\n0\n5\n-11\n0\n0\n0\n0\n1\n0\n{over}\n0\n2\n32\n{over}\n")
+        first
+            + &format!(
+                "1\n1\n0\n6\n0\n-11\n1\n4\n0\n1\n1\n1\n0\n5\n-11\n0\n0\n0\n0\n1\n0\n{over}\n0\n2\n32\n{over}\n2\n{over}\n0\n32\n0\n0\n0\n"
+            )
     };
     let port = |out: &str| out.lines().find_map(|l| l.strip_prefix("port ").map(String::from)).expect("a port");
 
     let mut it = Interpreter::new(&p).expect("valid");
-    it.world_mut().add_incoming(vec![Event::Pause(3_000_000), Event::Data(b"hello".to_vec()), Event::Silence, Event::Silence]);
+    it.world_mut().add_incoming(vec![
+        Event::Pause(3_000_000),
+        Event::Data(b"hello".to_vec()),
+        Event::Silence,
+        Event::Silence,
+        Event::Silence,
+        Event::Silence,
+    ]);
     assert_eq!(it.run_main().expect("runs"), Exit::Return(7));
     let out = String::from_utf8(it.take_output()).expect("text");
     assert_eq!(out, want(&port(&out), 16));
 
     for mode in NATIVE_MODES {
-        let program = install(&p, mode);
-        let mut child = spawn(Command::new(&program.0).stdout(Stdio::piped()));
+        let installed = install(&p, mode);
+        let mut child = spawn(with_own_handles(&installed.0).stdout(Stdio::piped()));
         let mut out = child.stdout.take().expect("piped");
         let mut text = String::new();
         let mut byte = [0];
@@ -555,6 +644,46 @@ fn files_that_are_waited_for() {
         out.read_to_string(&mut text).expect("the rest");
         assert_eq!(text, want(&port(&text), if cfg!(target_os = "macos") { 17 } else { 16 }), "{mode:?}");
         assert_eq!(child.wait().expect("wait").code(), Some(7));
+    }
+}
+
+/// A listener that is stopped gives no connection, and says so to whoever waits for one. Windows has nothing like it, so that the
+/// runtime does it (macOS does it in its own way, and the world without the numbers).
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_listener_that_is_stopped() {
+    let mut s = Steps::new();
+    let address = s.bytes(&[2, 0, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+    s.sys(SysOp::Socket, &[2, 1 | 0o2_000_000, 0]);
+    s.sys(SysOp::Shutdown, &[3, 0]); // ENOTCONN
+    s.sys(SysOp::Bind, &[3, address, 16]);
+    s.sys(SysOp::Listen, &[3, 16]);
+    let poll = |s: &mut Steps, what: i64, ms: i64| {
+        s.push(store64(int(BUF), int(3 | what << 32)));
+        s.push(store64(int(BUF + 8), int(0xFFFF_FFFF)));
+        s.sys(SysOp::Poll, &[BUF, 2, ms]);
+        s.push(print(prim(PrimOp::ShrU, vec![load64(int(BUF)), int(48)])));
+    };
+    s.sys(SysOp::Shutdown, &[3, 3]); // EINVAL
+    s.sys(SysOp::Shutdown, &[3, 1]); // there is nothing to end
+    poll(&mut s, 1, 0);
+    for how in [2, 0] {
+        s.sys(SysOp::Shutdown, &[3, how]);
+        poll(&mut s, 1, -1); // POLLHUP, and accept does not wait
+        poll(&mut s, 5, 0);
+        s.sys(SysOp::Accept, &[3, 0, 0, 0o2_000_000]); // EINVAL
+        s.sys(SysOp::Accept, &[3, 0, 0, 0o2_000_000]);
+        s.sys(SysOp::Shutdown, &[3, 2]); // ENOTCONN
+        s.sys(SysOp::Listen, &[3, 16]); // and it listens again
+        poll(&mut s, 1, 0);
+    }
+    s.sys(SysOp::Close, &[3]);
+    let p = s.program(int(7));
+    let stopped = "0\n1\n16\n1\n20\n-22\n-22\n-107\n0\n0\n0\n";
+    let want = format!("3\n-107\n0\n0\n-22\n0\n0\n0\n{stopped}{stopped}0\n");
+    for mode in NATIVE_MODES {
+        let got = output(program(&install(&p, mode).0).stdout(Stdio::piped()));
+        assert_eq!((String::from_utf8(got.stdout).expect("text"), got.status.code()), (want.clone(), Some(7)), "{mode:?}");
     }
 }
 
@@ -605,9 +734,9 @@ fn datagrams_of_every_length() {
         let (out, exit, _) = interp(&p, |w| w.set_datagrams(|at, bytes| vec![(at, bytes.to_vec())]));
         assert_eq!((String::from_utf8_lossy(&out).as_ref(), exit), (&want[..], Exit::Return(0)));
         for mode in NATIVE_MODES {
-            let program = install(&p, mode);
-            let out = output(&mut Command::new(&program.0));
-            assert_eq!((String::from_utf8_lossy(&out.stdout).as_ref(), out.status.code()), (&want[..], Some(0)), "{mode:?}, {family}");
+            let installed = install(&p, mode);
+            let out = output(&mut with_own_handles(&installed.0));
+            assert_eq!((String::from_utf8_lossy(&out.stdout).as_ref(), ended(out.status).0), (&want[..], Some(0)), "{mode:?}, {family}");
         }
     }
 }
@@ -664,14 +793,14 @@ fn output_survives_every_way_to_end() {
             if *name == "outside" && !mode.1 {
                 continue; // nothing is checked in this mode, and nothing is promised
             }
-            let program = install(p, mode);
-            let got = output(&mut Command::new(&program.0));
+            let installed = install(p, mode);
+            let got = output(&mut common::program(&installed.0));
             let err = String::from_utf8_lossy(&got.stderr);
             assert!(got.stdout == countdown(1000), "{} {:?}: {} bytes, {:?}", name, mode, got.stdout.len(), got.status);
-            assert_eq!(got.status.code(), *status, "{} {:?}: {}", name, mode, err);
+            assert_eq!(ended(got.status).0, *status, "{} {:?}: {}", name, mode, err);
             assert!(err.contains(message), "{} {:?}: {}", name, mode, err);
             if status.is_none() {
-                let signal = got.status.signal();
+                let signal = ended(got.status).1;
                 assert!(matches!(signal, Some(4 | 11)), "{} {:?}: {:?}", name, mode, signal);
             }
         }
@@ -694,12 +823,12 @@ fn ordered_with_every_other_way_to_the_same_output() {
     let (out, _, _) = interp(&p, |_| {});
     assert_eq!(String::from_utf8_lossy(&out), want);
     for mode in NATIVE_MODES {
-        let program = install(&p, mode);
-        assert_eq!(String::from_utf8_lossy(&output(&mut Command::new(&program.0)).stdout), want, "{:?}", mode);
+        let installed = install(&p, mode);
+        assert_eq!(String::from_utf8_lossy(&output(&mut common::program(&installed.0)).stdout), want, "{:?}", mode);
         // Into a file, too.
         let path = scratch_path("out", "txt");
         let file = std::fs::File::create(&path).expect("create");
-        assert!(spawn(Command::new(&program.0).stdout(file)).wait().expect("wait").success());
+        assert!(spawn(program(&installed.0).stdout(file)).wait().expect("wait").success());
         assert_eq!(std::fs::read_to_string(&path).expect("read"), want);
         std::fs::remove_file(&path).expect("remove");
     }
@@ -733,6 +862,9 @@ fn large_pieces_and_every_length_come_out_whole() {
     check("large pieces", b.finish(main));
 }
 
+/// The device that is always empty.
+const NOTHING: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
+
 #[test]
 fn a_closed_or_full_output_ends_the_program() {
     // Many prints: the buffer runs over long before the end.
@@ -740,33 +872,37 @@ fn a_closed_or_full_output_ends_the_program() {
     let short = printing(10, |_| int(0));
     for mode in NATIVE_MODES {
         for p in [&long, &short] {
-            let program = install(p, mode);
+            let installed = install(p, mode);
             // A file that is only read takes no output either, where there is no device for this.
             let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
-            let full = full.unwrap_or_else(|_| std::fs::File::open("/dev/null").expect("/dev/null"));
-            let got = spawn(Command::new(&program.0).stdout(full).stderr(Stdio::piped())).wait_with_output().expect("wait");
-            assert_eq!(got.status.code(), Some(1), "{:?}", mode);
+            let full = full.unwrap_or_else(|_| std::fs::File::open(NOTHING).expect("the empty device"));
+            let got = spawn(program(&installed.0).stdout(full).stderr(Stdio::piped())).wait_with_output().expect("wait");
+            assert_eq!(ended(got.status).0, Some(1), "{:?}", mode);
             assert_eq!(String::from_utf8_lossy(&got.stderr), "cannot write to standard output\n");
 
+            if cfg!(windows) {
+                continue; // `printing_to_a_closed_pipe_ends_with_status_1` has the rest.
+            }
             // A reader that is gone: the signal, as for every filter. (Rust ignores it, and
             // a program inherits that; so the default is set again.)
             let (reader, writer) = std::io::pipe().expect("pipe");
             drop(reader);
             let mut c = Command::new("sh");
-            c.arg("-c").arg("exec \"$0\"").arg(&program.0).stdout(writer).stderr(Stdio::piped());
+            c.arg("-c").arg("exec \"$0\"").arg(&installed.0).stdout(writer).stderr(Stdio::piped());
             let got = spawn(&mut c).wait_with_output().expect("wait");
-            assert!(got.status.signal() == Some(13) || got.status.code() == Some(1), "{:?} {:?}", mode, got.status);
+            assert!(ended(got.status).1 == Some(13) || ended(got.status).0 == Some(1), "{:?} {:?}", mode, got.status);
             assert!(got.stderr.is_empty(), "nothing is said about a reader that is gone");
 
             // No standard output at all.
             let mut c = Command::new("sh");
-            c.arg("-c").arg("exec \"$0\" >&-").arg(&program.0).stderr(Stdio::piped());
+            c.arg("-c").arg("exec \"$0\" >&-").arg(&installed.0).stderr(Stdio::piped());
             let got = spawn(&mut c).wait_with_output().expect("wait");
-            assert_eq!(got.status.code(), Some(1), "{:?}", mode);
+            assert_eq!(ended(got.status).0, Some(1), "{:?}", mode);
         }
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn an_output_that_does_not_block_is_waited_for() {
     let p = printing(200_000, |_| int(0));
@@ -774,8 +910,8 @@ fn an_output_that_does_not_block_is_waited_for() {
         // One end of a socket pair in non-blocking mode; the other is read slowly.
         let (ours, theirs) = std::os::unix::net::UnixStream::pair().expect("pair");
         theirs.set_nonblocking(true).expect("nonblocking");
-        let program = install(&p, mode);
-        let mut child = spawn(Command::new(&program.0).stdout(OwnedFd::from(theirs)));
+        let installed = install(&p, mode);
+        let mut child = spawn(program(&installed.0).stdout(std::os::fd::OwnedFd::from(theirs)));
         std::thread::sleep(std::time::Duration::from_millis(100));
         let (mut got, mut ours) = (Vec::new(), ours);
         ours.read_to_end(&mut got).expect("read");
@@ -786,16 +922,17 @@ fn an_output_that_does_not_block_is_waited_for() {
 
 #[test]
 fn output_is_written_in_large_pieces() {
-    if Command::new("strace").arg("-V").output().is_err() {
+    // Git for Windows has a program of this name that does something else.
+    if !cfg!(target_os = "linux") || Command::new("strace").arg("-V").output().is_err() {
         eprintln!("no strace: not counted");
         return;
     }
     let trace = |p: &Program, mode| {
-        let program = install(p, mode);
+        let installed = install(p, mode);
         let log = scratch_path("strace", "log");
         // A copy that nothing holds open for writing: strace cannot tell us it was busy.
         std::thread::sleep(std::time::Duration::from_millis(50));
-        let got = output(Command::new("strace").arg("-f").arg("-o").arg(&log).arg(&program.0));
+        let got = output(Command::new("strace").arg("-f").arg("-o").arg(&log).arg(&installed.0));
         assert!(got.status.success(), "{:?}: {}", got.status, String::from_utf8_lossy(&got.stderr));
         let calls: Vec<String> = std::fs::read_to_string(&log)
             .expect("log")
@@ -830,7 +967,7 @@ fn harmless(op: SysOp) -> Vec<i64> {
         .map(|(i, a)| match a {
             SysArg::Is(n) => *n,
             SysArg::Text => TEXT, // empty text: no such file
-            SysArg::Reads(_) | SysArg::Writes(_) => BUF + 256 * i as i64,
+            SysArg::Reads(_) | SysArg::Writes(_) | SysArg::Updates(Extent::Operand(_)) => BUF + 256 * i as i64,
             SysArg::Updates(_) => TEXT + 8, // a length of 0
             // No flags: a newer Linux may give one a meaning that the world does not know.
             SysArg::Int if op == SysOp::Open => 0,
@@ -839,27 +976,36 @@ fn harmless(op: SysOp) -> Vec<i64> {
                 if row
                     .args
                     .iter()
-                    .any(|b| matches!(b, SysArg::Reads(Extent::Operand(j)) | SysArg::Writes(Extent::Operand(j)) if *j as usize == i)) =>
+                    .any(|b| matches!(b, SysArg::Reads(Extent::Operand(j)) | SysArg::Writes(Extent::Operand(j)) | SysArg::Updates(Extent::Operand(j)) if *j as usize == i)) =>
             {
                 8
             }
-            SysArg::Int => -1,
+            SysArg::Int | SysArg::Short => -1,
         })
         .collect()
 }
 
+/// A program for Windows with one of these is not made (`x86win.rs`).
+fn refused(op: SysOp) -> bool {
+    cfg!(windows) && matches!(op, SysOp::Lock | SysOp::FindLock)
+}
+
 #[test]
 fn every_operation_runs_on_every_target() {
+    // `crypt.rs` has the last four, which no system performs.
+    let rows = || SYS_TABLE.iter().filter(|r| r.op < SysOp::Processor && !refused(r.op));
     let mut s = Steps::new();
-    for row in SYS_TABLE {
+    for row in rows() {
         s.sys(row.op, &harmless(row.op));
     }
     let p = s.program(int(0));
     vow_backend::validate(&p).expect("valid");
-    // The two that would wait for ever on Linux (`files_that_are_waited_for`, and `tasks.rs` of the command line).
-    let waits = |op| matches!(op, SysOp::Poll | SysOp::Sigwait);
-    // And the one that finds nothing wrong (`only_the_pages_that_are_discarded_change`).
-    let table: Vec<_> = SYS_TABLE.iter().filter(|r| !waits(r.op) && r.op != SysOp::Discard).collect();
+    // The three that would wait for ever on Linux (`files_that_are_waited_for`, and `tasks.rs` of the command line).
+    let waits = |op| matches!(op, SysOp::Poll | SysOp::Sigwait | SysOp::Watch);
+    // And those that find nothing wrong (`only_the_pages_that_are_discarded_change`, `programs_are_started`,
+    // `the_directory_in_which_it_runs`).
+    let fine = |op| matches!(op, SysOp::Discard | SysOp::Getpid | SysOp::Release | SysOp::Pty | SysOp::Getcwd);
+    let table: Vec<_> = rows().filter(|r| !waits(r.op) && !fine(r.op)).collect();
     let mut s = Steps::new();
     for row in &table {
         s.sys(row.op, &harmless(row.op));
@@ -879,8 +1025,7 @@ fn every_operation_runs_on_every_target() {
         }
     }
     // The module passes each number, the operands and zeros to `vow.sys`.
-    let calls = SYS_TABLE
-        .iter()
+    let calls = rows()
         .map(|r| {
             let mut c = vec![r.number];
             c.extend(harmless(r.op));
@@ -914,10 +1059,10 @@ fn calls_of_sys(module: &[u8]) -> Vec<String> {
 fn no_operation_leaves_the_memory() {
     let end = INITIAL_MEMORY;
     let mut jobs: Vec<(String, Program)> = Vec::new();
-    for row in SYS_TABLE {
+    for row in SYS_TABLE.iter().filter(|r| !refused(r.op)) {
         for (i, a) in row.args.iter().enumerate() {
             let len = match a {
-                SysArg::Int | SysArg::Is(_) => continue,
+                SysArg::Int | SysArg::Short | SysArg::Is(_) => continue,
                 SysArg::Text => 1,
                 SysArg::Reads(e) | SysArg::Writes(e) | SysArg::Updates(e) => match e {
                     Extent::Bytes(n) => *n,
@@ -948,7 +1093,7 @@ fn no_operation_leaves_the_memory() {
             try_("negative", &|a| a[i] = -len);
             try_("far away", &|a| a[i] = i64::MAX - 3);
             try_("wrapping", &|a| a[i] = -1);
-            if let SysArg::Reads(Extent::Operand(j)) | SysArg::Writes(Extent::Operand(j)) = a {
+            if let SysArg::Reads(Extent::Operand(j)) | SysArg::Writes(Extent::Operand(j)) | SysArg::Updates(Extent::Operand(j)) = a {
                 try_("negative count", &|a| a[*j as usize] = -1);
                 try_("smallest count", &|a| a[*j as usize] = i64::MIN);
                 try_("largest count", &|a| a[*j as usize] = i64::MAX);
@@ -963,7 +1108,7 @@ fn no_operation_leaves_the_memory() {
         assert!(e.message.contains("outside the memory"), "{}: {}", name, e);
         for mode in NATIVE_MODES {
             let got = output(&mut with_own_handles(&install(p, mode).0));
-            assert_eq!((got.status.signal(), &got.stdout[..]), (Some(4), &b"1\n"[..]), "{} {:?}", name, mode);
+            assert_eq!((ended(got.status).1, &got.stdout[..]), (Some(4), &b"1\n"[..]), "{} {:?}", name, mode);
         }
     });
 }
@@ -987,8 +1132,8 @@ fn the_edges_of_the_memory_are_inside() {
     let (out, _, _) = interp(&p, |w| w.set_stdin("Z"));
     assert_eq!(String::from_utf8_lossy(&out), want);
     for mode in NATIVE_MODES {
-        let program = install(&p, mode);
-        let mut child = spawn(Command::new(&program.0).stdin(Stdio::piped()).stdout(Stdio::piped()));
+        let installed = install(&p, mode);
+        let mut child = spawn(program(&installed.0).stdin(Stdio::piped()).stdout(Stdio::piped()));
         child.stdin.take().expect("piped").write_all(b"Z").expect("write");
         let got = child.wait_with_output().expect("wait");
         assert_eq!(String::from_utf8_lossy(&got.stdout), want, "{:?}", mode);
@@ -1042,8 +1187,31 @@ fn only_the_pages_that_are_discarded_change() {
     // Not in WebAssembly, whose hosts do not have the operation.
     assert_eq!(String::from_utf8_lossy(&interp(&p, |_| {}).0), want);
     for mode in NATIVE_MODES {
-        let got = output(&mut Command::new(&install(&p, mode).0));
-        assert_eq!((String::from_utf8_lossy(&got.stdout).into_owned(), got.status.code()), (want.clone(), Some(0)), "{mode:?}");
+        let got = output(&mut program(&install(&p, mode).0));
+        assert_eq!((String::from_utf8_lossy(&got.stdout).into_owned(), ended(got.status).0), (want.clone(), Some(0)), "{mode:?}");
+    }
+}
+
+/// The name of the directory and the zero behind it count, and without room for them nothing is written.
+#[test]
+fn the_directory_in_which_it_runs() {
+    let mut s = Steps::new();
+    s.push(store64(int(BUF), int(7)));
+    s.sys(SysOp::Getcwd, &[BUF, 1]);
+    s.push(print(load64(int(BUF))));
+    s.sys(SysOp::Getcwd, &[BUF, 4096]);
+    s.sys(SysOp::Getcwd, &[BUF, 2]);
+    let p = s.program(int(0));
+    assert_eq!(String::from_utf8_lossy(&interp(&p, |_| {}).0), "-34\n7\n2\n2\n");
+    let here = std::env::temp_dir().canonicalize().expect("a directory");
+    // Rust's library puts a mark in front that says nothing.
+    #[cfg(windows)]
+    let here = std::path::PathBuf::from(here.to_str().expect("a text").trim_start_matches(r"\\?\"));
+    let bytes = here.as_os_str().len() + 1;
+    for mode in NATIVE_MODES {
+        let got = output(common::program(&install(&p, mode).0).current_dir(&here).env("PWD", "/elsewhere"));
+        let want = format!("-34\n7\n{bytes}\n-34\n");
+        assert_eq!((String::from_utf8_lossy(&got.stdout).into_owned(), got.status.code()), (want, Some(0)), "{mode:?}");
     }
 }
 
@@ -1089,9 +1257,12 @@ fn a_duplicate_is_never_a_standard_stream() {
         w.add_file("/dev/null", "");
     });
     assert_eq!(out, b"0\n3\n");
+    if cfg!(windows) {
+        return; // No shell starts a program without a standard input there.
+    }
     for mode in NATIVE_MODES {
-        let program = install(&p, mode);
-        let got = output(Command::new("sh").arg("-c").arg("exec \"$0\" <&-").arg(&program.0));
+        let installed = install(&p, mode);
+        let got = output(Command::new("sh").arg("-c").arg("exec \"$0\" <&-").arg(&installed.0));
         assert_eq!(String::from_utf8_lossy(&got.stdout), "0\n3\n", "{:?}", mode);
     }
 }
@@ -1115,10 +1286,10 @@ fn a_program_that_prints_nothing_says_why_it_ends() {
         ("abort", gives_up, Some(134), "out of memory\n"),
     ] {
         for mode in NATIVE_MODES {
-            let program = install(&p, mode);
-            let got = output(&mut Command::new(&program.0));
+            let installed = install(&p, mode);
+            let got = output(&mut common::program(&installed.0));
             assert_eq!(String::from_utf8_lossy(&got.stderr), message, "{} {:?}", name, mode);
-            assert_eq!((got.status.code(), got.stdout.len()), (status, 0), "{} {:?}", name, mode);
+            assert_eq!((ended(got.status).0, got.stdout.len()), (status, 0), "{} {:?}", name, mode);
         }
     }
 }
@@ -1171,11 +1342,11 @@ fn a_thread_that_fails_says_why_the_program_ends() {
         ("no memory", memory, Some(134), "out of memory\n"),
     ] {
         for mode in NATIVE_MODES {
-            let program = install(&p, mode);
+            let installed = install(&p, mode);
             for i in 0..10 {
-                let got = output(&mut Command::new(&program.0));
+                let got = output(&mut common::program(&installed.0));
                 assert_eq!(String::from_utf8_lossy(&got.stderr), message, "{name} {mode:?} run {i}");
-                assert_eq!((got.status.code(), got.stdout.len()), (status, 0), "{name} {mode:?} run {i}");
+                assert_eq!((ended(got.status).0, got.stdout.len()), (status, 0), "{name} {mode:?} run {i}");
             }
         }
     }
@@ -1192,9 +1363,9 @@ fn printing_to_a_closed_pipe_ends_with_status_1() {
         for mode in NATIVE_MODES {
             let (reader, writer) = std::io::pipe().expect("pipe");
             drop(reader);
-            let program = install(&p, mode);
-            let got = spawn(Command::new(&program.0).stdout(writer).stderr(Stdio::piped())).wait_with_output().expect("wait");
-            assert_eq!(got.status.code(), Some(1), "{:?} {:?}", mode, got.status);
+            let installed = install(&p, mode);
+            let got = spawn(program(&installed.0).stdout(writer).stderr(Stdio::piped())).wait_with_output().expect("wait");
+            assert_eq!(ended(got.status).0, Some(1), "{:?} {:?}", mode, got.status);
             assert_eq!(String::from_utf8_lossy(&got.stderr), "", "{:?}", mode);
         }
     }
@@ -1210,8 +1381,185 @@ fn writing_to_a_closed_pipe_is_an_error_value() {
     for mode in NATIVE_MODES {
         let (reader, writer) = std::io::pipe().expect("pipe");
         drop(reader);
-        let program = install(&p, mode);
-        let status = spawn(Command::new(&program.0).stdout(writer)).wait().expect("wait");
-        assert_eq!(status.code(), Some(9), "{:?} {:?}", mode, status);
+        let installed = install(&p, mode);
+        let status = spawn(program(&installed.0).stdout(writer)).wait().expect("wait");
+        assert_eq!(ended(status).0, Some(9), "{:?} {:?}", mode, status);
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Other programs
+
+/// What `Spawn` takes: the words, then the texts.
+#[cfg(unix)]
+fn description(path: &str, dir: &str, args: &[&str], env: &[&str]) -> Vec<u8> {
+    let count = vow_ir::SPAWN_WORDS as usize + args.len() + env.len() + 2;
+    let (mut words, mut texts) = (Vec::new(), Vec::new());
+    let mut place = |s: &str| {
+        let at = 8 * count + texts.len();
+        texts.extend(s.bytes().chain([0]));
+        at as i64
+    };
+    words.extend([count as i64, vow_ir::SPAWN_WORDS + args.len() as i64 + 1, place(path)]);
+    words.push(if dir.is_empty() { 0 } else { place(dir) });
+    words.extend(args.iter().map(|a| place(a)));
+    words.push(0);
+    words.extend(env.iter().map(|a| place(a)));
+    words.push(0);
+    words.iter().flat_map(|w| w.to_le_bytes()).chain(texts).collect()
+}
+
+/// A program starts with its arguments, variables and directory, and says how it ended.
+#[cfg(unix)]
+#[test]
+fn programs_are_started() {
+    let mut s = Steps::new();
+    let script = "echo \"$0 $1 $V $W $(pwd) $#\"; exit 7";
+    let d = description("/bin/sh", "/usr", &["sh", "-c", script, "zero", "a b"], &["V=v w", "PATH=/bin:/usr/bin"]);
+    let at = s.bytes(&d);
+    s.push(sys(SysOp::Spawn, vec![int(at), int(d.len() as i64), int(0), int(1), int(2), int(0)]));
+    s.push(sys(SysOp::Wait, vec![int(-1), int(BUF), int(0), int(0)]));
+    s.push(print(load64(int(BUF))));
+    let missing = description("/no/such/program", "", &["x"], &[]);
+    let at = s.bytes(&missing);
+    s.sys(SysOp::Spawn, &[at, missing.len() as i64, 0, 1, 2, 0]);
+    let nowhere = description("/bin/sh", "/no/such/directory", &["x"], &[]);
+    let at = s.bytes(&nowhere);
+    s.sys(SysOp::Spawn, &[at, nowhere.len() as i64, 0, 1, 2, 0]);
+    // Nobody is left to wait for, and a program that did not start leaves nothing behind.
+    s.sys(SysOp::Wait, &[-1, BUF, 0, 0]);
+    s.sys(SysOp::Release, &[]);
+    let p = s.program(int(0));
+    for mode in NATIVE_MODES {
+        let got = output(&mut with_own_handles(&install(&p, mode).0));
+        let want = "zero a b v w  /usr 1\n1792\n-2\n-2\n-10\n0\n";
+        assert_eq!(String::from_utf8_lossy(&got.stdout), want, "{mode:?}: {:?}", got.status);
+    }
+}
+
+/// The system reads 32 bits of these numbers: of 4294967295 it would see -1, which is every process for a signal and every child
+/// for a wait. Only signal 0 is sent here, which does nothing.
+#[test]
+fn a_process_has_no_number_beyond_32_bits() {
+    let mut s = Steps::new();
+    let beyond = [1 << 31, (1 << 32) - 1, 1 << 32, (1 << 32) + 1, -(1 << 31) - 1, -(1 << 32), i64::MAX, i64::MIN];
+    for n in beyond {
+        s.sys(SysOp::Kill, &[n, 0]);
+        s.sys(SysOp::Wait, &[n, BUF, 0, 0]);
+    }
+    // Their lower halves are the signal 0 and no option.
+    s.sys(SysOp::Kill, &[0, 1 << 32]);
+    s.sys(SysOp::Wait, &[-1, BUF, 1 << 32, 0]);
+    let refused = 2 * beyond.len() + 2;
+    // The largest number is one, though nobody has it.
+    s.sys(SysOp::Kill, &[i64::from(i32::MAX), 0]);
+    s.sys(SysOp::Wait, &[i64::from(i32::MAX), BUF, 0, 0]);
+    let p = s.program(int(0));
+    let lines =
+        |out: Vec<u8>| -> Vec<i64> { String::from_utf8(out).expect("text").lines().map(|l| l.parse().expect("a number")).collect() };
+    let there = lines(interp(&p, |_| {}).0);
+    assert_eq!((&there[..refused], &there[refused..]), (&vec![-22; refused][..], &[-3, -10][..]));
+    for mode in NATIVE_MODES {
+        let here = lines(output(&mut with_own_handles(&install(&p, mode).0)).stdout);
+        // Windows has neither operation yet.
+        let nobody = if cfg!(windows) { [-38, -38] } else { [-3, -10] };
+        assert_eq!((&here[..refused], &here[refused..]), (&vec![-22; refused][..], &nobody[..]), "{mode:?}");
+    }
+}
+
+/// A description that is not one is refused before anything is done with it.
+#[cfg(unix)]
+#[test]
+fn damaged_descriptions_of_programs_are_refused() {
+    // A text may begin anywhere in the description, whose last byte ends it.
+    let good = description("/bin/sh", "/", &["sh", "-c", "echo started"], &["A=b"]);
+    let (words, len) = (10, good.len() as i64);
+    let change = |word: usize, to: i64| {
+        let mut d = good.clone();
+        d[8 * word..8 * word + 8].copy_from_slice(&to.to_le_bytes());
+        d
+    };
+    let mut bad: Vec<Vec<u8>> = Vec::new();
+    for to in [i64::MIN, -1, 0, 1, 4, 5, words - 1, words + 1, len / 8, len, i64::MAX / 8 + 2, i64::MAX] {
+        bad.push(change(0, to));
+    }
+    for to in [i64::MIN, -1, 0, 3, 4, 6, 7, 9, words, words + 1, len, i64::MAX] {
+        bad.push(change(1, to));
+    }
+    for word in [2, 3, 4, 5, 6, 8] {
+        for to in [i64::MIN, -8, -1, len, len + 1, i64::MAX] {
+            bad.push(change(word, to));
+        }
+    }
+    bad.push(change(2, 0));
+    // The last text does not end.
+    let mut open = good.clone();
+    *open.last_mut().expect("a byte") = b'x';
+    bad.push(open);
+    bad.push(good[..good.len() - 1].to_vec());
+    bad.push(good[..24].to_vec());
+    bad.push(good[..7].to_vec());
+    let programs: Vec<Program> = bad
+        .chunks(8)
+        .map(|some| {
+            let mut s = Steps::new();
+            for d in some {
+                let at = s.bytes(d);
+                s.sys(SysOp::Spawn, &[at, d.len() as i64, 0, 1, 2, 0]);
+            }
+            s.program(int(0))
+        })
+        .collect();
+    for mode in NATIVE_MODES {
+        let mut results = Vec::new();
+        for p in &programs {
+            let got = output(&mut with_own_handles(&install(p, mode).0));
+            results.extend(String::from_utf8(got.stdout).expect("text").lines().map(String::from));
+        }
+        let taken: Vec<_> = results.iter().enumerate().filter(|(_, r)| *r != "-22").collect();
+        assert!(taken.is_empty() && results.len() == bad.len(), "{mode:?}: {taken:?} of {}", bad.len());
+    }
+}
+
+/// What does not hold a terminal says why, and leaves nothing that `Release` would end.
+#[cfg(unix)]
+#[test]
+fn only_a_terminal_is_held() {
+    let mut s = Steps::new();
+    let name = s.text("/dev/null");
+    s.push(sys(SysOp::Open, vec![int(name), int(2), int(0)]));
+    s.sys(SysOp::Hold, &[3, 1, TEXT, 1, 3]);
+    s.sys(SysOp::Hold, &[3, 1, TEXT, vow_ir::HOLD_TEXT + 1, 3]);
+    s.sys(SysOp::Hold, &[3, 9, TEXT, 1, 3]);
+    s.sys(SysOp::Hold, &[0, 1, TEXT, 1, 3]);
+    s.sys(SysOp::Hold, &[99, 1, TEXT, 1, 3]);
+    s.sys(SysOp::Screen, &[3, BUF, 0]);
+    s.sys(SysOp::Release, &[]);
+    let p = s.program(int(0));
+    for mode in NATIVE_MODES {
+        let got = output(&mut with_own_handles(&install(&p, mode).0));
+        let text = String::from_utf8(got.stdout).expect("text");
+        let lines: Vec<i64> = text.lines().map(|l| l.parse().expect("a number")).collect();
+        // `ENOTTY`; macOS has `ENODEV` or another reason for `/dev/null`.
+        assert!(lines.len() == 7 && lines[..6].iter().all(|n| *n < 0) && lines[6] == 0, "{mode:?}: {lines:?}");
+        assert_eq!(lines[1..4], [-22; 3], "{mode:?}");
+    }
+}
+
+/// On Windows what is no console is no terminal, and what is no file has no number.
+#[cfg(windows)]
+#[test]
+fn a_file_is_no_terminal() {
+    let mut s = Steps::new();
+    let name = s.text("/dev/null");
+    s.push(sys(SysOp::Open, vec![int(name), int(2), int(0)]));
+    s.sys(SysOp::Hold, &[3, 1, TEXT, 1, 3]);
+    s.sys(SysOp::Screen, &[3, BUF, 0]);
+    s.sys(SysOp::Hold, &[99, 1, TEXT, 1, 3]);
+    s.sys(SysOp::Screen, &[99, BUF, 0]);
+    let p = s.program(int(0));
+    for mode in NATIVE_MODES {
+        let got = output(&mut with_own_handles(&install(&p, mode).0));
+        assert_eq!(String::from_utf8_lossy(&got.stdout), "-25\n-25\n-9\n-9\n", "{mode:?}");
     }
 }

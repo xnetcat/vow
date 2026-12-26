@@ -4,13 +4,14 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use vow_cli::load::load_open;
+use vow_cli::load::load_to_read;
 use vow_cli::{check_loaded, new_checker, FIRST_USER_FILE};
 use vow_core::Span;
+use vow_lsp::engine::identity;
 
-/// The root of the repository.
+/// The root of the repository, as the engine names its files.
 pub fn repository() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("the repository")
+    identity(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
 }
 
 /// An empty directory for the test `name`.
@@ -18,7 +19,7 @@ pub fn directory(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("lsp-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a directory for the test");
-    dir.canonicalize().expect("the directory")
+    identity(&dir)
 }
 
 /// Runs `f` for each of `items` in a thread of its own.
@@ -130,7 +131,7 @@ pub struct Said {
 /// What `vow check PATH` says when the files have the texts `open`.
 pub fn fresh(path: &Path, shown: &str, open: &HashMap<PathBuf, String>, cached: bool) -> Vec<Said> {
     let text = open.get(path).cloned();
-    let loaded = load_open(shown, text, FIRST_USER_FILE, &|p| open.get(p).cloned()).expect("the root is there");
+    let loaded = load_to_read(shown, text, FIRST_USER_FILE, &|p| open.get(p).cloned()).expect("the root is there");
     let checked = check_loaded(new_checker(!cached, true), &loaded);
     let said = checked.diags.iter().map(|d| {
         let none = d.span == Span::NONE;
@@ -149,5 +150,6 @@ pub fn fresh(path: &Path, shown: &str, open: &HashMap<PathBuf, String>, cached: 
 /// Whether `code` belongs to loading or to the front end, whose errors keep `vow check` from
 /// running the checkers.
 pub fn is_front(code: &str) -> bool {
-    !code.starts_with("E2") && !code.starts_with("E3") && code != "E5050"
+    // What the parser says of `ends`.
+    matches!(code, "E2704" | "E2705") || !code.starts_with("E2") && !code.starts_with("E3") && code != "E5050"
 }

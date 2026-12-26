@@ -1,15 +1,15 @@
 # Vow
 
-> Vow is a small programming language in which the compiler proves, before a program runs, that no index is out of bounds, nothing is divided by zero, no memory is used after it was freed, and every value that needs freeing is used up exactly once. One program, `vow`, checks, runs, formats, tests and builds for Linux, macOS, WebAssembly and web pages.
+> A small programming language. Before a program runs, the compiler proves that no index is out of bounds, nothing is divided by zero, no memory is used after it was freed, and what has to be freed is used up exactly once. One program, `vow`, checks, runs, tests and builds for Linux, macOS, WebAssembly and web pages.
 
-Vow is young. Nobody outside of the project has audited it, and it has no package registry. It looks like Rust and is not Rust: there is no assignment, no `while`, no `return`, no method, no trait. `for i in 0..n { .. }` and `for x in v { .. }` are there, only in a `proc`; what changes from round to round stands after `with`. Do not guess the syntax.
+Vow is young: nobody outside of the project has audited it, and there is no package registry. It looks like Rust, but there is no assignment, `while`, `return`, method or trait. `for i in 0..n { .. }` and `for x in v { .. }` are only for a `proc`; what changes from round to round stands after `with`. Do not guess the syntax.
 
 ## Set up and work
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/xnetcat/vow/main/install.sh | sh   # ~/.local/bin/vow; Linux, macOS
-vow new NAME    # a package, with an AGENTS.md that has the commands and the rules
-vow guide       # the first document below, for the version that is installed; `vow guide instead library` is the part to begin with
+vow new NAME    # a package, with the rules in AGENTS.md
+vow guide       # the guide for this version; begin with `vow guide instead library`
 ```
 
 Write one function, run `vow check FILE`, correct the first error. This loop goes one too far:
@@ -38,6 +38,6 @@ With `0..8` it compiles. `vow guide E2035` explains the code, `vow guide vec` li
 {{pages}}
 ## Optional
 
-- [Everything in one file]({{base}}llms-full.txt): guide, reference, library and tools
-- [A skill for coding agents]({{base}}skills/vow/SKILL.md): the guide in small files, read when they are needed
-- [All pages]({{base}}docs/index.md): the list, each with one line on what is in it
+- [Everything in one file]({{base}}llms-full.txt)
+- [A skill for coding agents]({{base}}skills/vow/SKILL.md): the guide in small files
+- [All pages]({{base}}docs/index.md)

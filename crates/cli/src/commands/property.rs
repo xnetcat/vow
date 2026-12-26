@@ -6,17 +6,14 @@
 //! so a test that ends its process, or never ends, is made smaller like any other: the next request
 //! goes to a new process.
 
-use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::process::ExitStatusExt;
-use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::test::{capture, spawn, verdict};
-use crate::host::{self, Watch};
+use crate::host::{self, Program, Watch};
 use crate::shrink::{shrink, Part, Tape};
 
 pub const DEFAULT_CASES: u64 = 200;
@@ -164,19 +161,20 @@ struct Process<'a> {
 }
 
 impl<'a> Process<'a> {
-    fn start(exe: &Path, settings: &Settings, keep_output: bool, watch: &'a Watch) -> std::io::Result<Process<'a>> {
+    fn start(program: &Program, settings: &Settings, keep_output: bool, watch: &'a Watch) -> std::io::Result<Process<'a>> {
         let (requests, to) = std::io::pipe()?;
         let (from, answers) = std::io::pipe()?;
-        let mut command = Command::new(exe);
+        let mut command = program.command();
         let output = || if keep_output { Stdio::piped() } else { Stdio::null() };
         command.stdin(Stdio::null()).stdout(output()).stderr(output());
         // Its time is measured here, for each case.
         host::limit(&mut command, settings.memory, u64::from(u32::MAX));
-        host::give(&mut command, requests, answers);
+        let given = host::give(&mut command, requests, answers);
         let mut child = spawn(&mut command)?;
         // Closes the ends that are the child's.
         drop(command);
-        watch.started(child.id());
+        watch.started(&child);
+        given.arrive(&mut child)?;
         let (say, replies) = channel();
         std::thread::spawn(move || {
             let mut from = BufReader::new(from);
@@ -251,12 +249,12 @@ impl<'a> Process<'a> {
 impl Drop for Process<'_> {
     fn drop(&mut self) {
         self.stop(End::Lost);
-        self.watch.ended(self.child.id());
+        self.watch.ended(&self.child);
     }
 }
 
 fn ended(status: std::process::ExitStatus) -> End {
-    match (status.code(), status.signal()) {
+    match host::ended(status) {
         (Some(c), _) => End::Status(c),
         (None, Some(s)) => End::Signal(s),
         (None, None) => End::Lost,
@@ -273,7 +271,7 @@ struct Ran {
 
 /// A test, with the process that answers for it, if one runs.
 struct Asking<'a> {
-    exe: &'a Path,
+    program: &'a Program,
     settings: &'a Settings,
     watch: &'a Watch,
     process: Option<Process<'a>>,
@@ -284,7 +282,7 @@ struct Asking<'a> {
 impl<'a> Asking<'a> {
     fn process(&mut self, keep_output: bool) -> Result<&mut Process<'a>, End> {
         if self.process.is_none() {
-            self.process = Process::start(self.exe, self.settings, keep_output, self.watch).ok();
+            self.process = Process::start(self.program, self.settings, keep_output, self.watch).ok();
         }
         self.process.as_mut().ok_or(End::Lost)
     }
@@ -348,9 +346,9 @@ pub struct Outcome {
     pub report: Report,
 }
 
-/// Runs the test whose program is `exe`.
-pub fn run(exe: &Path, settings: &Settings, watch: &Watch) -> Outcome {
-    let mut asking = Asking { exe, settings, watch, process: None, printed: Default::default() };
+/// Runs the test that `program` is.
+pub fn run(program: &Program, settings: &Settings, watch: &Watch) -> Outcome {
+    let mut asking = Asking { program, settings, watch, process: None, printed: Default::default() };
     let mut report = Report::default();
     if let Some(choices) = &settings.replay {
         return replay(&mut asking, choices, report);
@@ -514,28 +512,11 @@ fn replay(asking: &mut Asking, choices: &[u64], mut report: Report) -> Outcome {
     Outcome { failure, stdout, stderr, report }
 }
 
-/// Holds the numbers 3 and 4 in this process, so that no file has them that a child process still needs
-/// when it gets its own ([`host::give`]).
-pub struct Numbers(#[allow(dead_code)] Vec<File>);
-
-impl Numbers {
-    pub fn hold() -> std::io::Result<Numbers> {
-        use std::os::fd::AsRawFd;
-        let mut held = Vec::new();
-        loop {
-            let f = File::open("/dev/null")?;
-            let last = f.as_raw_fd() >= host::REPLIES;
-            held.push(f);
-            if last {
-                return Ok(Numbers(held));
-            }
-        }
-    }
-}
-
-#[cfg(test)]
+// Without `sh`, as on Windows, there is nothing here to start.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     /// On a busy machine the end of the process is seen before its last replies are.
     #[test]

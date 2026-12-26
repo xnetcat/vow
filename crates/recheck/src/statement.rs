@@ -12,10 +12,11 @@
 //! Not compared: the bodies of functions. The text that `derive` writes is compared like a file; that it is the
 //! right text for the type is for the reader of `vow expand`.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 
 use vow_core::builtins::*;
-use vow_core::{Arm, CtorDecl, DataDecl, Decl, Diag, FnDecl, FnKind, Link, Mult, Name, Param, Sort, Span, Term, TermRef};
+use vow_core::{Arm, CtorDecl, DataDecl, Decl, Diag, Ends, FnDecl, FnKind, Lends, Link, Mult, Name, Param, Sort, Span, Term, TermRef};
 
 use crate::codes::*;
 use crate::computed::*;
@@ -32,6 +33,8 @@ pub struct Statements<'s> {
     all: HashMap<String, Statement<'s>>,
     unread: Vec<Unread>,
     pub(crate) known: Known,
+    /// The names that were looked for since [`Statements::start`].
+    asked: RefCell<BTreeSet<String>>,
 }
 
 /// Finds a checked declaration by its name, or by that of one of its constructors.
@@ -39,7 +42,7 @@ pub type Declared<'d> = &'d dyn Fn(&str) -> Option<&'d Decl>;
 
 impl Default for Statements<'_> {
     fn default() -> Self {
-        Statements { all: HashMap::new(), unread: Vec::new(), known: no_declarations() }
+        Statements { all: HashMap::new(), unread: Vec::new(), known: no_declarations(), asked: RefCell::default() }
     }
 }
 
@@ -74,20 +77,51 @@ impl<'s> Statements<'s> {
         self.all.get(name).map(|s| s.span)
     }
 
+    /// The statement of `name`. All that a comparison learns from the texts goes through here.
+    fn find(&self, name: &str) -> Option<&Statement<'s>> {
+        let mut asked = self.asked.borrow_mut();
+        if !asked.contains(name) {
+            asked.insert(name.to_string());
+        }
+        self.all.get(name)
+    }
+
+    /// Forgets what the comparisons so far have learned of the declarations. What they say of a file between two calls
+    /// of this depends on what the file says, on its declarations, on what `declared` answers and on the statements of
+    /// the names in [`Statements::asked`].
+    pub fn start(&self) {
+        self.known.replace(no_declarations().into_inner());
+        self.asked.take();
+    }
+
+    /// The names whose statements were looked for since [`Statements::start`], those that have none included.
+    pub fn asked(&self) -> BTreeSet<String> {
+        self.asked.borrow().clone()
+    }
+
+    /// The hash of all that each statement of the file number `file` says, but not of its place.
+    pub fn marks(&self, file: u32) -> Vec<(String, [u8; 32])> {
+        let of_file = self.all.values().filter(|s| s.span.file == file);
+        // `Debug` leaves nothing out.
+        let mut out: Vec<_> = of_file.map(|s| (s.name.clone(), vow_core::sha256::sha256(format!("{:?}", s.says).as_bytes()))).collect();
+        out.sort();
+        out
+    }
+
     pub(crate) fn says(&self, name: &str) -> Option<&Says<'s>> {
-        self.all.get(name).map(|s| &s.says)
+        self.find(name).map(|s| &s.says)
     }
 
     /// The declaration that says what `name` is. Only the type of the results of an `extern "C" proc` has another name.
     fn source<'n>(&self, name: &'n str) -> &'n str {
         match name.rsplit_once('.') {
-            Some((of, RESULT)) if !self.all.contains_key(name) => of,
+            Some((of, RESULT)) if self.find(name).is_none() => of,
             _ => name,
         }
     }
 
     fn service(&self, name: &str) -> Option<(&[Written<'s>], &[Operation<'s>])> {
-        match &self.all.get(name)?.says {
+        match &self.find(name)?.says {
             Says::Service { params, ops } => Some((params, ops)),
             _ => None,
         }
@@ -110,14 +144,14 @@ impl<'s> Statements<'s> {
         let mut wrong = Vec::new();
         let mut unsure = Vec::new();
         let mut look = |name: &str, span: Span, what: What<'_, 'p, 's>| {
-            let Some(s) = self.all.get(name) else {
+            let Some(s) = self.find(name) else {
                 if !self.unread.iter().any(|u| u.name == name) {
                     let msg = format!("`{name}` was checked, and no declaration of this name is in the file");
                     wrong.push(Diag::new(E_NO_STATEMENT, span, msg));
                 }
                 return;
             };
-            let mut l = Look::new(self, s.span.file, declared);
+            let mut l = Look::new(self, s, declared);
             if let Err(part) = what(&mut l, s) {
                 let msg = format!("the checked statement of `{name}` does not say what the file says: {part}");
                 wrong.push(Diag::new(E_STATEMENT, s.span, msg));
@@ -132,7 +166,7 @@ impl<'s> Statements<'s> {
             Decl::Fn(_) | Decl::Rec(_) => {
                 for f in decl.fns() {
                     // The real operation `S.op` of a service `S` is written in `S`.
-                    match f.name.rsplit_once('.').filter(|(of, _)| !self.all.contains_key(&*f.name) && self.service(of).is_some()) {
+                    match f.name.rsplit_once('.').filter(|(of, _)| self.find(&f.name).is_none() && self.service(of).is_some()) {
                         Some((of, op)) => look(of, f.span, &|l, _| l.real(f, of, op)),
                         None => look(&f.name, f.span, &|l, s| l.function(f, s)),
                     }
@@ -155,7 +189,7 @@ impl<'s> Statements<'s> {
                 if !link || f.is_proc != (e.kind == FnKind::Proc) {
                     return Err("the kind of the declaration".into());
                 }
-                l.signature(f, &e.params, &e.ret, false)
+                l.signature(f, &e.params, (&e.ret, &e.lends), false, UNIT)
             }),
             Decl::TypeConst(t) => look(&t.name, t.span, &|l, s| match &s.says {
                 Says::BuiltinType { params, sort } if same_sort(*sort, t.sort) => l.params(params, &t.params),
@@ -172,8 +206,13 @@ impl<'s> Statements<'s> {
 
     /// The declarations of the files that are not among the checked ones.
     pub fn missing(&self, declared: Declared) -> Vec<Diag> {
+        self.missing_of(declared, |_| true)
+    }
+
+    /// Those of the files whose numbers `of` accepts.
+    pub fn missing_of(&self, declared: Declared, of: impl Fn(u32) -> bool) -> Vec<Diag> {
         let mut out = Vec::new();
-        for s in self.all.values() {
+        for s in self.all.values().filter(|s| of(s.span.file)) {
             let real = match &s.says {
                 Says::Service { ops, .. } => ops.as_slice(),
                 _ => &[],
@@ -231,8 +270,8 @@ enum Base<'b> {
 
 pub(crate) struct Look<'p, 's, 'd> {
     pub(crate) all: &'p Statements<'s>,
-    /// The file of the statement.
-    file: u32,
+    /// The statement, for what is declared before it.
+    of: &'p Statement<'s>,
     pub(crate) declared: Declared<'d>,
     /// The names in scope, the innermost last. `_` is one that nothing finds.
     pub(crate) names: Vec<(&'p str, Means<'p, 's>)>,
@@ -302,10 +341,10 @@ impl<'p, 's, 'd> Look<'p, 's, 'd>
 where
     's: 'p,
 {
-    fn new(all: &'p Statements<'s>, file: u32, declared: Declared<'d>) -> Self {
+    fn new(all: &'p Statements<'s>, of: &'p Statement<'s>, declared: Declared<'d>) -> Self {
         Look {
             all,
-            file,
+            of,
             declared,
             names: Vec::new(),
             depth: 0,
@@ -380,11 +419,18 @@ where
 
     /// `first` says that nobody calls the function, so that it gets the real operations of what it needs and has no
     /// parameters for them (5.10).
-    fn signature(&mut self, f: &'p Function<'s>, params: &[Param], ret: &TermRef, first: bool) -> Said {
+    fn signature(&mut self, f: &'p Function<'s>, params: &[Param], (ret, lends): (&TermRef, &Lends), first: bool, nothing: &str) -> Said {
         let Some((own, services)) = params.split_at_checked(f.params.len()) else {
             return Err(format!("it has {} parameters and not {}", params.len(), f.params.len()));
         };
         self.params(&f.params, own)?;
+        let written = f.lends.as_ref().map(|names| {
+            let lent = |p: &read::Param| p.mult == Mult::Ref && (names.is_empty() || names.contains(&p.name));
+            (0..).zip(&f.params).filter(|(_, p)| lent(p)).map(|(i, _)| i).collect::<Vec<u32>>()
+        });
+        if written != *lends {
+            return Err("what its result is a part of".into());
+        }
         // The result does not depend on what is needed: it is compared in the scope that it is written in.
         let mut services = services.iter();
         let around = self.names.len();
@@ -397,7 +443,7 @@ where
         let hidden = self.names.split_off(around);
         let same = match &f.ret {
             Some(e) => self.same(e, ret),
-            None => f.is_proc && is_global(ret, UNIT),
+            None => f.is_proc && is_global(ret, nothing),
         };
         self.names.extend(hidden);
         if same {
@@ -507,12 +553,14 @@ where
         if f.constant || w.is_proc != (f.kind == FnKind::Proc) || w.export != f.export || w.link != read::Link::Body {
             return Err("the kind of the declaration".into());
         }
-        // `proc main() { .. }` ends with the status 0.
-        if w.ret.is_none() && s.name == "main" {
-            return if is_global(&f.ret, I64) && f.params.len() == w.params.len() { Ok(()) } else { Err("its result".into()) };
-        }
         let started = w.export || s.name == "main" || (s.name.starts_with("test.") && w.params.is_empty());
-        self.signature(w, &f.params, &f.ret, started && w.is_proc)?;
+        // `proc main() { .. }` ends with the status 0.
+        let nothing = if s.name == "main" { I64 } else { UNIT };
+        self.signature(w, &f.params, (&f.ret, &f.lends), started && w.is_proc, nothing)?;
+        // What the kernel found out about one that says nothing was checked with its body.
+        if w.ends != Ends::Unsaid && w.ends != f.ends {
+            return Err("whether it ends".into());
+        }
         match (&w.decreases, &f.decreases) {
             (None, None) => Ok(()),
             (Some(w), Some(c)) if self.same(w, c) => Ok(()),
@@ -773,8 +821,8 @@ where
         }
     }
 
-    /// What `path`, which has more than one part, means (3.5): a declaration that is no constant comes first, then a variable, then
-    /// a constant with a part of the name, then one with all of it. Another meaning is there if this depends on what the file
+    /// What `path`, which has more than one part, means (3.5): an earlier declaration that is no constant comes first, then a variable,
+    /// then a constant with a part of the name, then one with all of it. Another meaning is there if this depends on what the file
     /// imports, which is not read here.
     pub(crate) fn means(&self, path: &[&str]) -> (Path<'p, 's>, Option<Path<'p, 's>>) {
         let name = path.join(".");
@@ -792,7 +840,7 @@ where
         }
         let fields = variable.or_else(|| part().map(Path::Constant));
         let is_builtin = BUILTINS.iter().any(|(b, _)| *b == name);
-        if !is_builtin && (self.declared)(&name).is_none() {
+        if !is_builtin && ((self.declared)(&name).is_none() || self.is_later(&name)) {
             return (fields.unwrap_or(Path::Global), None);
         }
         // A constant has the field, or nothing has that name.
@@ -811,8 +859,22 @@ where
 
     /// Whether the declaration `name` is in the file of this statement.
     fn is_here(&self, name: &str) -> bool {
-        let of = |name: &str| self.all.all.get(name).map(|s| s.span.file == self.file);
-        of(name).or_else(|| of(name.rsplit_once('.')?.0)).unwrap_or(false)
+        self.declares(name).is_some_and(|s| s.span.file == self.of.span.file)
+    }
+
+    /// The statement that declares `name`, which can be a constructor.
+    fn declares(&self, name: &str) -> Option<&'p Statement<'s>> {
+        self.all.find(name).or_else(|| self.all.find(name.rsplit_once('.')?.0))
+    }
+
+    /// Whether the file declares `name` and has not yet where this statement stands. Of itself, a declaration can mention only the type
+    /// that it is. All that is written for the words of one `derive` is at that place, and there only its own name is new.
+    fn is_later(&self, name: &str) -> bool {
+        let Some(s) = self.declares(name) else { return false };
+        if s.name == self.of.name {
+            return s.name != name || !matches!(s.says, Says::Data { .. });
+        }
+        s.span.file == self.of.span.file && s.span.start > self.of.span.start && !(s.derived && self.of.derived)
     }
 
     fn path(&mut self, path: &'p [&'s str], t: &TermRef) -> bool {
@@ -1121,9 +1183,9 @@ where
             }
         };
         let all = self.all;
-        all.all.get(name).and_then(of).or_else(|| self.of_results(name)).or_else(|| {
+        all.find(name).and_then(of).or_else(|| self.of_results(name)).or_else(|| {
             let (data, ctor) = name.rsplit_once('.')?;
-            let Says::Data { params, ctors, .. } = &all.all.get(data)?.says else { return None };
+            let Says::Data { params, ctors, .. } = &all.find(data)?.says else { return None };
             let fields = &ctors.iter().find(|(c, _)| *c == ctor)?.1;
             Some((params.iter().chain(fields).collect(), params.len(), None))
         })
@@ -1182,7 +1244,7 @@ where
     /// Whether a value of the type `name(..)` shows the arguments: of a data type or a builtin type, and of a `fn` that is
     /// another name for a type which shows all its parameters.
     fn shows_arguments(&self, name: &str) -> bool {
-        if matches!(self.all.all.get(name).map(|s| &s.says), Some(Says::Data { .. } | Says::BuiltinType { .. })) {
+        if matches!(self.all.find(name).map(|s| &s.says), Some(Says::Data { .. } | Says::BuiltinType { .. })) {
             return true;
         }
         // The body is not read a second time. It says here only what a call may leave out, and the arguments that were
@@ -1217,8 +1279,8 @@ where
         // The number of arguments before the array.
         let before = match &**name {
             "Array.get" => 2,
-            "vec.at" | "Bytes.get" | "I32s.get" | "I16s.get" | "F32s.get" => 1,
-            "Str.byte" => 0,
+            "vec.at" | "vec.part_at" | "Bytes.get" | "I32s.get" | "I16s.get" | "F32s.get" => 1,
+            "Str.byte" | "text.part_at" => 0,
             _ => return false,
         };
         let [of, at, facts @ ..] = args.get(before..).unwrap_or_default() else { return false };
@@ -1463,7 +1525,7 @@ fn operands<'t>(t: &'t TermRef, name: &str) -> Option<(&'t TermRef, &'t TermRef)
 }
 
 /// The same where the value of a constant is computed: with a proof that the result of `wraps` fits, which the second checker has
-/// looked at, or with a test (5.12). Both are equal to `wraps` by definition.
+/// looked at, or with a test (5.13). Both are equal to `wraps` by definition.
 fn computed<'t>(t: &'t TermRef, wraps: &str) -> Option<(&'t TermRef, &'t TermRef)> {
     let of = OVERFLOWING.iter().find(|of| of.wraps == wraps)?;
     operands(t, of.or_stop).or_else(|| match &**t {
@@ -1505,7 +1567,7 @@ pub(crate) fn at_variable<'t>(pattern: &Term, idx: u32, ty: &'t TermRef, inside:
 /// The function of an operator (3.3), and whether it takes the operands the other way round.
 pub(crate) fn operator(op: &str) -> Option<(&'static str, bool)> {
     Some(match op {
-        // Nothing is computed in a statement, so a sum that does not fit is the one that wraps around (5.12).
+        // Nothing is computed in a statement, so a sum that does not fit is the one that wraps around (5.13).
         "+" | "+%" => (I64_ADD, false),
         "-" | "-%" => (I64_SUB, false),
         "*" | "*%" => (I64_MUL, false),

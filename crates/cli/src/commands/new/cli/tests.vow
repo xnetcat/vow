@@ -1,0 +1,21 @@
+// Run with `vow test`.
+import "std/fake.vow";
+import "NAME.vow";
+
+proc test.counts_lines() -> Bool { NAME.count("a pear\nan apple\na pear tree\n", "pear") == 2 }
+
+// The count for a file, or minus the code of the error.
+proc count(ref files: fake.Files, ref path: Str) -> i64 {
+  match provide fs.Files = fake.files(files) { NAME.count_file(path, "pear") } {
+    ok(n) => n,
+    error(code) => -code,
+  }
+}
+
+proc test.reads_the_file() -> Bool {
+  let files = fake.files.new();
+  fake.files.write(files, "list", "pear\nfig\n");
+  let ok = count(files, "list") == 1 && count(files, "missing") == -io.not_found();
+  fake.files.drop(files);
+  ok
+}

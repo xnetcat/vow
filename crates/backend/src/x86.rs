@@ -83,10 +83,13 @@ use crate::float;
 use crate::layout::Layout;
 use crate::ra::RSP;
 use crate::resources::Resources;
-use crate::x86opt::{alu_imm, based, emit_complain, emit_fault_handler, emit_handle_faults, mov_r_imm, mov_r_rm, mov_rm_r, Rm};
+use crate::stack::{Frames, Native, Nested};
+use crate::x86opt::{
+    alu_imm, based, emit_complain, emit_fault_handler, emit_handle_faults, emit_main_stack, mov_r_imm, mov_r_rm, mov_rm_r, Rm,
+};
 use crate::x86par::{self, Around, Records, Routine, Threads};
 use crate::x86rt::{self, Labels, Place};
-use crate::{x86c, x86mac, BackendError, Library};
+use crate::{x86c, x86mac, x86win, BackendError, Library};
 use vow_ir::{Expr, Func, FuncId, ParCall, PrimOp, Program, Ty};
 
 /// The address space reserved for the linear memory when the kernel allows it.
@@ -115,6 +118,8 @@ pub(crate) struct Asm {
     pub(crate) foreign: Option<x86c::Foreign>,
     /// Only in a program for macOS.
     pub(crate) mac: Option<x86mac::Mac>,
+    /// Only in a program for Windows.
+    pub(crate) windows: Option<x86win::Windows>,
     /// In a library: each distance to its data, by its place in the code, and which byte of the data it is.
     pub(crate) data_refs: Vec<(usize, u64)>,
 }
@@ -149,12 +154,18 @@ enum Mem {
 
 impl Asm {
     pub(crate) fn bytes(&mut self, b: &[u8]) {
+        // Windows would take the numbers of Linux for calls of its own, which are others in every version.
+        assert!(self.windows.is_none() || b != [0x0F, 0x05], "a `syscall` in a program for Windows");
         self.code.extend_from_slice(b);
     }
 
     pub(crate) fn label(&mut self) -> Label {
         self.labels.push(None);
         Label(self.labels.len() - 1)
+    }
+
+    pub(crate) fn label_count(&self) -> usize {
+        self.labels.len()
     }
 
     /// `n > 0` labels; the first is returned.
@@ -289,16 +300,40 @@ struct Runtime {
     threads: Option<Threads>,
 }
 
-/// The executable, for macOS if `mac` says how, or the library.
+/// The system that a program is for, and how it is made if that is not Linux.
+#[derive(Clone, Copy)]
+pub(crate) enum System {
+    Linux,
+    Mac(x86mac::Settings),
+    Windows(x86win::Settings),
+}
+
+impl System {
+    pub(crate) fn mac(self) -> Option<x86mac::Settings> {
+        if let System::Mac(s) = self {
+            Some(s)
+        } else {
+            None
+        }
+    }
+}
+
+/// The executable, or the library.
 pub(crate) fn emit(
     program: &Program,
     validated: &Validated,
-    mac: Option<x86mac::Settings>,
+    system: System,
     library: Option<&Library>,
-) -> Result<Vec<u8>, BackendError> {
+    nested: &Nested,
+) -> Result<Native, BackendError> {
+    crate::symbols::restart();
+    let mac = system.mac();
     let layout = &validated.layout;
     let uses = validated.uses;
     let mut asm = Asm::default();
+    if let System::Windows(settings) = system {
+        x86win::start(&mut asm, &uses, settings, program.initial_memory());
+    }
     let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
     if program.calls_c() {
         func_labels.extend(program.imports.iter().map(|_| asm.label()));
@@ -328,17 +363,22 @@ pub(crate) fn emit(
     let around = Around { uses: &uses, io: &rt.io, place: Place::Registers, fault: rt.fault, handler: true, records: &records };
     let (on_fault, end_of_handler) = (asm.label(), asm.label());
     let mut data = Vec::new();
-    let moves = asm.foreign.is_none() && mac.is_none();
+    let moves = asm.foreign.is_none() && mac.is_none() && asm.windows.is_none();
 
     if library.is_some() {
         x86c::setup(&mut asm, &uses, &rt.io, None);
     } else {
         emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
+        if nested.main > 0 {
+            emit_main_stack(&mut asm, nested.main);
+        }
         x86rt::emit_ignore_sigpipe(&mut asm, &uses);
     }
     if uses.memory {
         if mac.is_some() {
             x86mac::memory_setup(&mut asm, Place::Registers, abort_134, program.initial_memory());
+        } else if asm.windows.is_some() {
+            x86win::memory_setup(&mut asm, Place::Registers, program.initial_memory());
         } else {
             emit_memory_setup(&mut asm, abort_134, program.initial_memory());
         }
@@ -349,6 +389,9 @@ pub(crate) fn emit(
         });
     }
     x86rt::emit_draw_secret(&mut asm, &uses);
+    if uses.crypt() {
+        crate::crypt::x86::emit_detect(&mut asm);
+    }
     if let Some(t) = threads {
         x86par::emit_start(&mut asm, t, &around);
     }
@@ -399,15 +442,21 @@ pub(crate) fn emit(
         emit_fill(&mut asm, rt.fault, size, base);
     }
 
+    let mut frames = Frames::new(program, usize::MAX);
     for (index, func) in program.funcs.iter().enumerate() {
         asm.bind(func_labels[index]);
+        let start = asm.code.len();
         let mut gen = FuncGen::new(program, layout, &mut asm, &func_labels, rt, uses, &records, FuncId(index as u32), func);
-        gen.generate(&validated.resources[index])
+        let frame = gen
+            .generate(&validated.resources[index])
             .map_err(|e| BackendError { kind: e.kind, message: format!("function {} ({}): {}", index, func.name, e.message) })?;
+        frames.add_plain(index, frame, program);
+        crate::symbols::function(program, index, start, asm.code.len(), 0);
     }
 
     if let (Some(t), false) = (threads, records.targets.is_empty()) {
-        emit_run(&mut asm, t.run, program, layout, &records, &func_labels)?;
+        let frame = emit_run(&mut asm, t.run, program, layout, &records, &func_labels)?;
+        frames.add_run(frame, &records.targets);
     }
 
     if program.calls_c() {
@@ -417,16 +466,24 @@ pub(crate) fn emit(
     if mac.is_some() {
         x86mac::routines(&mut asm, &uses, &records, threads.map(|t| (t, &around)));
     }
-    let segment = x86rt::segment(&uses, uses.secret != 0 || threads.is_some());
+    if asm.windows.is_some() {
+        x86win::routines(&mut asm, &uses, &rt.io, threads.map(|t| (t, &around)));
+    }
+    let segment = x86rt::segment(&uses, uses.crypt() || uses.secret != 0 || threads.is_some());
     emit_data_bytes(&mut asm, program, &data, moves.then(|| code_address(segment.is_some())));
+    let need = nested.need(&frames, program, crate::x86opt::routines(&asm, library.is_some()));
+    crate::x86opt::emit_thread_stack(&mut asm, &need, threads);
+    if asm.windows.is_some() {
+        return Ok((x86win::finish(asm, &need)?, need));
+    }
     if let Some(library) = library {
-        return x86c::finish_library(asm, library);
+        return Ok((x86c::finish_library(asm, library)?, need));
     }
     if asm.foreign.is_some() {
-        return x86c::finish(asm, segment, uses.memory);
+        return Ok((x86c::finish(asm, segment, uses.memory, need.for_main())?, need));
     }
     let code = asm.finish()?;
-    Ok(elf_with_bss(&code, segment))
+    Ok((elf_with_bss(&code, segment), need))
 }
 
 /// `mmap(0, rbx, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0)` into
@@ -513,7 +570,7 @@ fn pages(at: i64, len: usize) -> Option<(usize, usize)> {
 /// `rdi`, `r8`, `r10` and `r11`.
 ///
 /// Only if `moves`: what else is in the file has to be there for the program alone. A library would have a hole then, where the
-/// host can get other memory, and `dlclose` would take that away. macOS has no such call.
+/// host can get other memory, and `dlclose` would take that away. macOS and Windows have no such call.
 pub(crate) fn emit_data(asm: &mut Asm, program: &Program, moves: bool, to: impl Fn(&mut Asm, i64)) -> Vec<Label> {
     let copy = |asm: &mut Asm, bytes: usize| {
         asm.bytes(&[0xB9]); // mov ecx, length
@@ -711,7 +768,8 @@ fn emit_grow(asm: &mut Asm, abort_134: Label) {
     asm.bytes(&[0xC3]); // ret
 }
 
-/// `run(edi = which, rsi = record)`: makes the call in a record and writes its results there.
+/// `run(edi = which, rsi = record)`: makes the call in a record and writes its results there. Returns the size of its
+/// largest frame.
 fn emit_run(
     asm: &mut Asm,
     run: Label,
@@ -719,7 +777,8 @@ fn emit_run(
     layout: &Layout,
     records: &Records,
     func_labels: &[Label],
-) -> Result<(), BackendError> {
+) -> Result<u64, BackendError> {
+    let mut most = 0;
     asm.bind(run);
     let labels: Vec<Label> = records.targets.iter().map(|_| asm.label()).collect();
     for (i, l) in labels.iter().enumerate() {
@@ -735,6 +794,7 @@ fn emit_run(
         // The record, above the arguments and the results.
         let slots = i64::from(params) + i64::from(results);
         let frame = disp(slots + 1 + (slots & 1), 8)?;
+        most = most.max(frame as u64 + 8);
         asm.bind(l);
         alu_imm(asm, 5, Rm::R(RSP), frame);
         asm.store(Mem::Rsp(disp(slots, 0)?), RSI);
@@ -751,7 +811,7 @@ fn emit_run(
         alu_imm(asm, 0, Rm::R(RSP), frame);
         asm.bytes(&[0xC3]); // ret
     }
-    Ok(())
+    Ok(most)
 }
 
 /// Where an IR local's slots live.
@@ -830,8 +890,9 @@ impl<'a> FuncGen<'a> {
     }
 
     /// The function's code. The frame is sized from `bounds`, which `validate` measured;
-    /// using more than it would be a bug in `resources`, reported as an internal error.
-    fn generate(&mut self, bounds: &Resources) -> Result<(), BackendError> {
+    /// using more than it would be a bug in `resources`, reported as an internal error. Returns its bytes, with the
+    /// return address.
+    fn generate(&mut self, bounds: &Resources) -> Result<u64, BackendError> {
         let start = self.asm.code.len();
         let mut frame = u64::from(self.local_slots) + bounds.temps + bounds.out;
         frame += frame % 2;
@@ -853,6 +914,7 @@ impl<'a> FuncGen<'a> {
         self.asm.bytes(&[0x48, 0x89, 0xEC]); // mov rsp, rbp
         self.asm.bytes(&[0x5D]); // pop rbp
         self.asm.bytes(&[0xC3]); // ret
+        x86win::framed(self.asm, start);
 
         let bytes = (self.asm.code.len() - start) as u64;
         if u64::from(self.temps_used) > bounds.temps || u64::from(self.out_used) > bounds.out || bytes > bounds.x86_bytes {
@@ -862,7 +924,7 @@ impl<'a> FuncGen<'a> {
                 self.temps_used, bounds.temps, self.out_used, bounds.out, bytes, bounds.x86_bytes
             )));
         }
-        Ok(())
+        Ok(frame_bytes as u64 + 16)
     }
 
     fn param(&self, slot: u32) -> Result<Mem, BackendError> {

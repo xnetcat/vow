@@ -9,17 +9,20 @@ use std::rc::Rc;
 
 use vow_core::Decl;
 use vow_kernel::{Look, Variable};
-use vow_syntax::{Derived, Tok, Token, RETURNED};
+use vow_syntax::{Derived, Tok, Token, DERIVE_WORDS, RETURNED};
 
 use crate::engine::{Engine, Loaded, Stage};
-use crate::names::{Binder, Names, Role, SiteKind, Use, UseKind};
+use crate::names::{Binder, Names, Role, Site, SiteKind, Use, UseKind};
 use crate::outline::range;
-use crate::program::{FileView, Reference, Target, Types, View};
+use crate::program::{FileView, Made, Reference, Target, Types, View};
 use crate::reach::Uncovered;
 use crate::text::Lines;
 
 /// The files of a workspace that are looked at.
 pub(crate) const MAX_FILES: usize = 10_000;
+
+/// The names of what a word of a `derive` wrote that are listed at it.
+const MAX_NAMES: usize = 12;
 
 /// The request was cancelled, or a text changed before there was an answer.
 #[derive(Debug, PartialEq, Eq)]
@@ -72,9 +75,14 @@ pub struct Session {
     primitives: Rc<Vec<(String, String)>>,
     /// By the address of the text, which `Names` keeps alive.
     names: HashMap<*const u8, Rc<Names>>,
+    /// The names in what the `derive`s of a program made in one file, by the address of that.
+    made: HashMap<*const Derived, MadeTexts>,
     /// The lines of the text that was asked for last.
     lines: Option<(Rc<str>, Rc<Lines>)>,
 }
+
+/// What the `derive`s of a program made in one file: each text with its names, and which of `all` it is a part of.
+type MadeTexts = (Rc<[Derived]>, Vec<(usize, String, String, Rc<Names>)>);
 
 fn stopped<T>(found: Option<T>, stop: Stop) -> Result<Option<T>, Stopped> {
     if found.is_none() && stop() {
@@ -91,10 +99,18 @@ fn operations(view: &View, names: &Names, module: &str) -> Option<String> {
     let named = sites.filter_map(|s| s.name.strip_prefix(&**service)?.strip_prefix('.'));
     let written = named.filter_map(|op| {
         let target = view.global(view.root, &format!("{module}.{op}"))?;
-        Some(view.place(target).0.names.signature(view.site(target)?.item).to_string())
+        Some(view.text_of(target).names.signature(view.site(target)?.item).to_string())
     });
     let all: Vec<String> = written.collect();
     (!all.is_empty()).then(|| all.join("\n"))
+}
+
+/// What the word of a `derive` at the bytes `at` of the root wrote, if it is a function of the program.
+fn made_at(view: &View, at: &Range<usize>) -> Option<String> {
+    let texts = view.files.iter().filter(|f| f.made.as_ref().is_some_and(|m| m.host == view.root && m.at == *at));
+    let names: Vec<String> = texts.flat_map(|f| &f.names.items).filter_map(|i| Some(format!("`{}`", i.name.as_ref()?.0))).collect();
+    let more = if names.len() > MAX_NAMES { format!(" and {} more", names.len() - MAX_NAMES) } else { String::new() };
+    (!names.is_empty()).then(|| format!("It wrote {}{more}.", names[..names.len().min(MAX_NAMES)].join(", ")))
 }
 
 /// The types in the declaration around byte `at` of the file of `stage`, if it checked.
@@ -132,7 +148,7 @@ impl Session {
         let prelude = engine.host().prelude().iter().map(|(path, text)| (PathBuf::from(path), Rc::new(Names::of(Rc::from(*text)))));
         let prelude = prelude.collect();
         let primitives = Rc::new(vow_kernel::Env::primitives());
-        Session { engine, folders: Vec::new(), prelude, primitives, names: HashMap::new(), lines: None }
+        Session { engine, folders: Vec::new(), prelude, primitives, names: HashMap::new(), made: HashMap::new(), lines: None }
     }
 
     pub fn names(&mut self, text: &Rc<str>) -> Rc<Names> {
@@ -156,8 +172,22 @@ impl Session {
         lines
     }
 
-    /// The files of `loaded` with their names.
-    pub fn view_of(&mut self, loaded: &Loaded) -> View {
+    /// The names in what `all`, the `derive`s in one file, stand for, as far as functions of the program made it.
+    fn made_texts(&mut self, all: &Rc<[Derived]>) -> &[(usize, String, String, Rc<Names>)] {
+        let key = all.as_ptr();
+        if !self.made.contains_key(&key) {
+            // The key is the address of something that nobody else has.
+            self.made.retain(|_, (kept, _)| Rc::strong_count(kept) > 1);
+            let each = all.iter().enumerate().flat_map(|(i, d)| d.all().map(move |t| (i, t)));
+            let made = each.filter(|(_, t)| !DERIVE_WORDS.contains(&t.word.as_str()));
+            let texts = made.map(|(i, t)| (i, t.word.clone(), t.data.clone(), Rc::new(Names::of(t.text.as_str().into())))).collect();
+            self.made.insert(key, (all.clone(), texts));
+        }
+        self.made.get(&key).map_or(&[], |m| &m.1)
+    }
+
+    /// The files of `loaded` with their names, and after them what `derived` says that the `derive`s in a file stand for.
+    pub fn view_of(&mut self, loaded: &Loaded, derived: &[(u32, Rc<[Derived]>)]) -> View {
         let all: Vec<u32> = (0..self.prelude.len() as u32).collect();
         let prelude = self.prelude.iter().enumerate().map(|(i, (canon, names))| FileView {
             file: i as u32,
@@ -166,6 +196,7 @@ impl Session {
             fixed: true,
             visible: all.clone(),
             names: names.clone(),
+            made: None,
         });
         let mut files: Vec<FileView> = prelude.collect();
         for f in &loaded.files {
@@ -176,24 +207,66 @@ impl Session {
                 fixed: f.fixed,
                 visible: f.visible.clone(),
                 names: self.names(&f.text),
+                made: None,
             });
         }
         let mut view = View { files, primitives: self.primitives.clone(), root: all.len() };
-        // A name alone as a last arm is a constructor when another file declares it.
         for f in 0..view.files.len() {
             let names = view.files[f].names.clone();
-            let taken: HashSet<String> = names.wholes.iter().filter(|n| view.global(f, n).is_some()).cloned().collect();
-            if !taken.is_empty() {
-                view.files[f].names = Rc::new(Names::beside(names.text.clone(), &taken));
+            let elsewhere = |n: &str| matches!(view.whole(f, n, n.contains('.').then_some(0)), Some(Target::Site(g, _)) if g != f);
+            view.files[f].names = names.among(elsewhere);
+        }
+        for (file, derived) in derived {
+            let Some(host) = view.position(*file) else { continue };
+            for (index, word, data, names) in self.made_texts(derived) {
+                // The text can have changed since.
+                let own = &view.files[host];
+                let Some((item, at)) = own.names.word_of(&derived[*index].data, &derived[*index].word) else { continue };
+                let made = Made { host, item, at, all: derived.clone(), index: *index, word: word.clone(), data: data.clone() };
+                let (canon, visible) = (own.canon.clone(), own.visible.clone());
+                let (library, fixed) = (own.library, own.fixed);
+                view.files.push(FileView { file: *file, canon, library, fixed, visible, names: names.clone(), made: Some(made) });
             }
         }
         view
     }
 
-    /// The program of the open file `path`.
+    /// The files of `loaded` with a `derive` that is a function of the program.
+    fn with_made(&mut self, loaded: &Loaded) -> Vec<(u32, Rc<str>)> {
+        loaded.files.iter().filter(|f| self.names(&f.text).has_made()).map(|f| (f.file, f.text.clone())).collect()
+    }
+
+    /// The program of the open file `path`, with what is known by now of what its `derive`s make.
     pub fn view(&mut self, path: &Path) -> Option<View> {
         let loaded = self.engine.program(path)?;
-        (!loaded.files.is_empty()).then(|| self.view_of(&loaded))
+        if loaded.files.is_empty() {
+            return None;
+        }
+        let files = self.with_made(&loaded);
+        let made: Vec<_> = files.iter().filter_map(|(f, _)| Some((*f, self.engine.derived_before(path, *f)?))).collect();
+        Some(self.view_of(&loaded, &made))
+    }
+
+    /// [`Session::view`], after the `derive`s in the files that it imports have run, and with `own` those in the file itself, too.
+    pub fn settled(&mut self, path: &Path, own: bool, stop: Stop) -> Result<Option<View>, Stopped> {
+        let Some(loaded) = self.engine.program(path) else { return Ok(None) };
+        let root = loaded.root().map(|f| f.file);
+        for (file, text) in self.with_made(&loaded) {
+            if (own || Some(file) != root) && self.engine.derived(path, file, &text, stop).is_none() && stop() {
+                return Err(Stopped);
+            }
+        }
+        Ok(self.view(path))
+    }
+
+    /// The program `loaded`, which no editor has open, with what its `derive`s make.
+    pub fn view_alone(&mut self, loaded: &Loaded) -> View {
+        let made = if self.with_made(loaded).is_empty() {
+            Vec::new()
+        } else {
+            self.engine.front(loaded, false).into_iter().map(|f| (f.file, f.derived.into())).collect()
+        };
+        self.view_of(loaded, &made)
     }
 
     pub fn place(&self, view: &View, target: Target) -> Place {
@@ -211,7 +284,17 @@ impl Session {
 
     /// What is named at byte `at` of the open file `path`.
     pub fn named(&mut self, path: &Path, at: usize, stop: Stop) -> Result<Option<(View, Reference)>, Stopped> {
-        let Some(view) = self.view(path) else { return Ok(None) };
+        let Some(mut view) = self.view(path) else { return Ok(None) };
+        // What was made is waited for where it can matter.
+        let sure = |v: &View| {
+            let Some((u, _)) = v.root().names.use_at(at) else { return true };
+            let found = v.refers(v.root, u, None).into_iter().rfind(|r| r.at.start <= at && at <= r.at.end);
+            found.is_some_and(|r| r.targets.len() == 1 && !v.is_open(v.root, &r) && v.made(r.targets[0]).is_none())
+        };
+        if view.files.iter().any(|f| f.names.has_made()) && !sure(&view) {
+            let Some(settled) = self.settled(path, true, stop)? else { return Ok(None) };
+            view = settled;
+        }
         let root = view.root();
         let around = |r: &Range<usize>| r.start <= at && at <= r.end;
         let at_root = |t| view.place(t).1;
@@ -316,6 +399,11 @@ impl Session {
             if let Some((u, meaning)) = own.and_then(|(u, _)| Some((u, names.c_word(u)?))) {
                 return Ok(Some(Hover { range: u.at(), code: u.path.clone(), declaration: false, comment: format!("{meaning}.") }));
             }
+            if let Some((range, site)) = names.itself(at) {
+                let code = format!("self: {}", names.refined(site.item).unwrap_or_default());
+                let comment = format!("The value that the condition of `{}` is about.", site.name);
+                return Ok(Some(Hover { range, code, declaration: false, comment }));
+            }
             let typed = own.zip(self.view(path)).and_then(|((u, _), v)| {
                 let primitive = v.primitive(&u.path).map(|t| format!("{}: {t}", u.path));
                 Some((u.at(), primitive.or_else(|| operations(&v, &names, &u.path))?))
@@ -332,14 +420,15 @@ impl Session {
             }
         }
         if let Some(site) = view.site(target) {
-            let file = view.place(target).0;
+            let file = view.text_of(target);
             if let SiteKind::Derived { .. } = site.kind {
-                let texts = self.engine.derived(path, file.file, &file.names.text, stop);
-                if texts.is_none() && stop() {
+                let texts = if file.made.is_some() { None } else { self.engine.derived(path, file.file, &file.names.text, stop) };
+                if texts.is_none() && file.made.is_none() && stop() {
                     return Err(Stopped);
                 }
                 let data = site.name.rsplit_once('.').map_or("", |n| n.0);
-                let written = written(texts.as_deref().unwrap_or_default(), data);
+                let texts = file.made.as_ref().map(Made::inner).or(texts.as_deref());
+                let written = written(texts.unwrap_or_default(), data);
                 let meant = found
                     .targets
                     .iter()
@@ -350,7 +439,14 @@ impl Session {
                 return Ok((!code.is_empty()).then(|| Hover { range: found.at.clone(), code, declaration: true, comment }));
             }
             let item = &file.names.items[site.item];
-            let comment = file.names.comment_above(item.span.start);
+            let mut comment = file.names.comment_above(item.span.start);
+            let more = match &file.made {
+                Some(made) => Some(format!("Written by `derive ({})` of `{}`.", made.word, made.data)),
+                None => made_at(&view, &found.at),
+            };
+            if let Some(more) = more {
+                comment = if comment.is_empty() { more } else { format!("{comment}\n\n{more}") };
+            }
             let code =
                 if site.kind == SiteKind::Operation { file.names.declaration(site) } else { file.names.signature(site.item).to_string() };
             return Ok(Some(Hover { range: found.at.clone(), code, declaration: true, comment }));
@@ -362,11 +458,14 @@ impl Session {
             return typed(format!("{written}: {ty}"));
         }
         if let Role::Field(site) = binder.role {
-            let file = view.place(target).0;
+            let file = view.text_of(target);
             return typed(one_line(&file.names.text[file.names.sites[site].whole.clone()]));
         }
+        if binder.role == Role::Parameter && view.made(target).is_some() {
+            return typed(format!("{written}: {}", view.text_of(target).names.typed(binder.at.end)));
+        }
         if let Role::Result(item) = binder.role {
-            let file = view.place(target).0;
+            let file = view.text_of(target);
             let ty = file.names.results(item).into_iter().find(|r| r.0 == binder.name).map(|r| r.1);
             return typed(format!("{written}: {}", ty.unwrap_or_default()));
         }
@@ -382,7 +481,12 @@ impl Session {
             let file = self.imported(&view, path, import);
             return Ok(file.map(|f| Place { canon: f.canon.clone(), names: f.names.clone(), range: 0..0 }).into_iter().collect());
         }
-        let Some((view, found)) = self.named(path, at, stop)? else { return Ok(Vec::new()) };
+        let Some((view, found)) = self.named(path, at, stop)? else {
+            // `self` in the condition of a type stands for a value of the type.
+            let root = view.root();
+            let place = |(_, site): (_, &Site)| Place { canon: root.canon.clone(), names: root.names.clone(), range: site.at.clone() };
+            return Ok(root.names.itself(at).map(place).into_iter().collect());
+        };
         let (view, found) =
             if found.targets.is_empty() { self.results_of_c(path, at, stop)?.unwrap_or((view, found)) } else { (view, found) };
         let mut places: Vec<Place> = found.targets.iter().map(|t| self.place(&view, *t)).collect();
@@ -437,10 +541,10 @@ impl Session {
         }
     }
 
-    /// The program of the open file `path`.
-    pub fn candidate(&mut self, path: &Path) -> Option<Candidate> {
-        let loaded = self.engine.program(path).filter(|l| !l.files.is_empty())?;
-        Some(Candidate { root: path.to_path_buf(), view: self.view_of(&loaded), loaded })
+    /// The program of the open file `path`, with all that its `derive`s make.
+    pub fn candidate(&mut self, path: &Path, stop: Stop) -> Result<Option<Candidate>, Stopped> {
+        let Some(view) = self.settled(path, true, stop)? else { return Ok(None) };
+        Ok(self.engine.program(path).map(|loaded| Candidate { root: path.to_path_buf(), view, loaded }))
     }
 
     /// The uses in file `file` of `program` that refer to one of `targets`, and whether that is certain.
@@ -517,7 +621,7 @@ impl Session {
         if declaration {
             out.extend(found.targets.iter().map(|t| self.place(&view, *t)));
         }
-        let Some(own) = self.candidate(path) else { return Ok((out, uncovered)) };
+        let Some(own) = self.candidate(path, stop)? else { return Ok((out, uncovered)) };
         let local = |t: &Target| view.binder(*t).is_some_and(|b| !b.role.is_field());
         let (local, global): (Vec<Target>, Vec<Target>) = found.targets.iter().partition(|t| local(t));
         if !local.is_empty() {
@@ -534,16 +638,8 @@ impl Session {
             uncovered = reached.uncovered;
             for (i, program) in reached.programs.into_iter().enumerate() {
                 let other = &program.view;
-                let there = |t: &Target| {
-                    let declaring = &view.place(*t).0.canon;
-                    let file = other.files.iter().position(|f| f.canon == *declaring)?;
-                    Some(match *t {
-                        Target::Site(_, s) => Target::Site(file, s),
-                        Target::Binder(_, b) => Target::Binder(file, b),
-                    })
-                };
-                let targets: Vec<Target> = global.iter().filter_map(there).collect();
-                let files = if i == 0 { 0..other.files.len() } else { other.root..other.root + 1 };
+                let targets: Vec<Target> = global.iter().filter_map(|t| view.same_in(*t, other)).collect();
+                let files = if i == 0 { other.written() } else { other.root..other.root + 1 };
                 for f in files {
                     if !done.insert(other.files[f].canon.clone()) {
                         continue;

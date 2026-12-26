@@ -1,0 +1,406 @@
+// Which lines two texts have in common. The search is that of `std/diff.vow`. Two steps are here that decide which of several shortest
+// scripts it is, so that a hunk stands where people and GNU `diff` put it: lines that are frequent do not count between lines that
+// changed, and a group of changed lines goes as far down as it can, or to the place where the other text changed too.
+import "std/diff.vow";
+import "std/hash.vow";
+import "std/simd32.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// The places after the line ends that `marks` has, one bit for each byte from `i` on.
+fn vdiff.push_marks(v: vec.Vec(i64), i: i64, marks: i64, left: i64) -> vec.Vec(i64) decreases left {
+  if marks != 0 && 0 < left {
+    vdiff.push_marks(vec.push(v, i + i64.ctz(marks) + 1), i, i64.and(marks, marks -% 1), left - 1)
+  } else {
+    v
+  }
+}
+
+// The place where each line begins, and then the end of the text.
+proc vdiff.starts(ref s: Str) -> vec.Vec(i64) {
+  let n = Str.len(s);
+  let ends = simd32.u8x32.splat('\n');
+  let begin: vec.Vec(i64) = vec.push(vec.with_capacity(i64, i64.div(n, 32) + 2), 0);
+  let v = loop (i: i64 = 0, v: vec.Vec(i64) = begin) -> vec.Vec(i64) {
+    if 0 <= i && i <= Str.len(s) - 32 {
+      let marks = simd32.u8x32.bits(simd32.u8x32.eq(simd32.u8x32.load_str(s, i), ends));
+      continue(i + 32, vdiff.push_marks(v, i, marks, 32))
+    } else if i < n {
+      continue(i + 1, if text.byte_at(s, i) == '\n' { vec.push(v, i + 1) } else { v })
+    } else {
+      break(v)
+    }
+  };
+  if diff.item(v, vec.len(v) - 1) < n { vec.push(v, n) } else { v }
+}
+
+// The bytes from `i` up to `end` as a number, the first one lowest, as in `text.word`.
+fn vdiff.tail(ref s: Str, i: i64, end: i64, x: i64) -> i64 decreases end - i {
+  if 0 <= i && i < end { vdiff.tail(s, i, end - 1, x * 256 + text.byte_at(s, end - 1)) } else { x }
+}
+
+fn vdiff.hash(ref s: Str, i: i64, end: i64, h: i64) -> i64 decreases end - i {
+  if 0 <= i && i <= Str.len(s) - 8 {
+    let x = text.word(s, i);
+    if i + 8 <= end && i < end {
+      vdiff.hash(s, i + 8, end, hash.add(h, x))
+    } else {
+      // The low bytes of the word are the last ones of the line.
+      hash.add(h + end - i, i64.and(x, i64.shl(1, 8 * (end - i)) - 1))
+    }
+  } else {
+    hash.add(h + end - i, vdiff.tail(s, i, end, 0))
+  }
+}
+
+// The same number for the same lines, 0, 1, .. in the order in which they come. `rows` has a number + 1 or 0 at the place of a hash, `hashes`
+// the hash of each number, and `at` where its line begins and ends: in the first text, or in the second one after `split`.
+type vdiff.Names : Own {
+  names(rows: vec.Vec(i64), hashes: vec.Vec(i64), from: vec.Vec(i64), to: vec.Vec(i64), split: i64),
+}
+
+type vdiff.Named : Own { named(n: vdiff.Names, v: vec.Vec(i64)) }
+
+proc vdiff.name_lines(
+  n: vdiff.Names, ref a: Str, ref s: Str, ref starts: vec.Vec(i64), first: i64, last: i64,
+  second: Bool
+) -> vdiff.Named {
+  let names(rows, hashes, from, to, split) = n;
+  let mask = vec.len(rows) - 1;
+  let split = if second { vec.len(hashes) } else { 9223372036854775807 };
+  loop (
+    k: i64 = first, rows: vec.Vec(i64) = rows, hashes: vec.Vec(i64) = hashes,
+    from: vec.Vec(i64) = from, to: vec.Vec(i64) = to,
+    v: vec.Vec(i64) = vec.with_capacity(std.max(last - first, 0))
+  ) -> vdiff.Named {
+    if last <= k {
+      break(vdiff.Named.named(vdiff.Names.names(rows, hashes, from, to, split), v))
+    } else {
+      let i = diff.item(starts, k);
+      let end = diff.item(starts, k + 1);
+      let h = vdiff.hash(s, i, end, 0);
+      let found = loop (at: i64 = i64.and(h, mask)) -> i64 {
+        let x = diff.item(rows, at) - 1;
+        if x < 0 {
+          break(-1 - at)
+        } else {
+          let begin = diff.item(from, x);
+          let n = end - i;
+          let same = diff.item(hashes, x) == h && diff.item(to, x) - begin == n
+            && if x < split {
+              diff.same_bytes(a, begin, s, i, n)
+            } else {
+              diff.same_bytes(s, begin, s, i, n)
+            };
+          if same { break(x) } else { continue(i64.and(at + 1, mask)) }
+        }
+      };
+      if 0 <= found {
+        continue(k + 1, rows, hashes, from, to, vec.push(v, found))
+      } else {
+        let new = vec.len(hashes);
+        continue(
+          k + 1, diff.put(rows, -1 - found, new + 1), vec.push(hashes, h), vec.push(from, i),
+          vec.push(to, end), vec.push(v, new)
+        )
+      }
+    }
+  }
+}
+
+fn vdiff.power(n: i64, p: i64) -> i64 decreases n - p {
+  if 0 < p && p < n && p <= n - p { vdiff.power(n, p * 2) } else { p }
+}
+
+proc vdiff.counts(ref v: vec.Vec(i64), n: i64) -> vec.Vec(i64) {
+  loop (i: i64 = 0, out: vec.Vec(i64) = diff.zeros(n)) -> vec.Vec(i64) {
+    if i < vec.len(v) {
+      let x = diff.item(v, i);
+      let c = diff.item(out, x);
+      continue(i + 1, diff.put(out, x, c + 1))
+    } else {
+      break(out)
+    }
+  }
+}
+
+// About the square root of `n`: 1, and twice as much for each time that `n` can be divided by 4.
+fn vdiff.root(n: i64, r: i64, left: i64) -> i64 decreases left {
+  let n = i64.shr_u(n, 2);
+  if 0 < n && 0 < left { vdiff.root(n, r * 2, left - 1) } else { r }
+}
+
+// Going from `i` in steps of `step` over `n` lines of a run: the frequent ones count again until three rare lines stand together, or until
+// a rare line that is at least the ninth.
+proc vdiff.free_edge(v: vec.Vec(i64), i: i64, step: i64, n: i64) -> vec.Vec(i64) {
+  loop (k: i64 = 0, rare: i64 = 0, v: vec.Vec(i64) = v) -> vec.Vec(i64) {
+    let kind = diff.item(v, i + k * step);
+    if n <= k || rare == 3 || (8 <= k && kind == 1) {
+      break(v)
+    } else if kind == 1 {
+      continue(k + 1, rare + 1, v)
+    } else {
+      continue(k + 1, 0, diff.put(v, i + k * step, 0))
+    }
+  }
+}
+
+proc vdiff.free_all(v: vec.Vec(i64), from: i64, end: i64) -> vec.Vec(i64) {
+  loop (k: i64 = from, v: vec.Vec(i64) = v) -> vec.Vec(i64) {
+    if end <= k {
+      break(v)
+    } else if diff.item(v, k) == 2 {
+      continue(k + 1, diff.put(v, k, 0))
+    } else {
+      continue(k + 1, v)
+    }
+  }
+}
+
+// Which lines the search leaves out: 1 for one that the other text does not have, 2 for one that it has often. A frequent line is left out only
+// inside of a run of lines that are left out, which begins and ends with rare ones, and only if there are few frequent ones in it.
+proc vdiff.aside(ref v: vec.Vec(i64), ref others: vec.Vec(i64)) -> vec.Vec(i64) {
+  let n = vec.len(v);
+  let many = 5 * vdiff.root(i64.div(n, 64), 1, 64);
+  let marks = loop (i: i64 = 0, out: vec.Vec(i64) = vec.with_capacity(n)) -> vec.Vec(i64) {
+    if i < n {
+      let c = diff.item(others, diff.item(v, i));
+      continue(i + 1, vec.push(out, if c == 0 { 1 } else if many < c { 2 } else { 0 }))
+    } else {
+      break(out)
+    }
+  };
+  loop (i: i64 = 0, m: vec.Vec(i64) = marks) -> vec.Vec(i64) {
+    let kind = diff.item(m, i);
+    if n <= i {
+      break(m)
+    } else if kind == 0 {
+      continue(i + 1, m)
+    } else if kind == 2 {
+      continue(i + 1, diff.put(m, i, 0))
+    } else {
+      // The run ends behind its last rare line.
+      let end = loop (k: i64 = i, end: i64 = i, some: i64 = 0) -> i64 {
+        match diff.item(m, k) {
+          1 => continue(k + 1, k + 1, some),
+          2 => continue(k + 1, end, some + 1),
+          _ => break(end),
+        }
+      };
+      let frequent = loop (k: i64 = i, c: i64 = 0) -> i64 {
+        if end <= k {
+          break(c)
+        } else {
+          continue(k + 1, if diff.item(m, k) == 2 { c + 1 } else { c })
+        }
+      };
+      let after = diff.run_end(m, 2, end);
+      let m = vdiff.free_all(m, end, after);
+      let len = end - i;
+      if frequent == 0 {
+        continue(after, m)
+      } else if len < frequent * 4 {
+        continue(after, vdiff.free_all(m, i, end))
+      } else {
+        let most = vdiff.root(i64.div(len, 4), 1, 64) + 1;
+        let m = loop (k: i64 = i, m: vec.Vec(i64) = m) -> vec.Vec(i64) {
+          if end <= k {
+            break(m)
+          } else if diff.item(m, k) == 2 {
+            let stop = diff.run_end(m, 2, k);
+            continue(stop, if most <= stop - k { vdiff.free_all(m, k, stop) } else { m })
+          } else {
+            continue(k + 1, m)
+          }
+        };
+        continue(after, vdiff.free_edge(vdiff.free_edge(m, i, 1, len), end - 1, -1, len))
+      }
+    }
+  }
+}
+
+// The numbers of the lines that are not left out, and where they stand.
+proc vdiff.rest(ref v: vec.Vec(i64), marks: vec.Vec(i64), all: Bool) -> diff.Some {
+  let n = vec.len(v);
+  let r = loop (
+    i: i64 = 0, items: vec.Vec(i64) = vec.with_capacity(n),
+    places: vec.Vec(i64) = vec.with_capacity(n)
+  ) -> diff.Some {
+    if n <= i {
+      break(diff.Some.some(items, places))
+    } else if all || diff.item(marks, i) == 0 {
+      continue(i + 1, vec.push(items, diff.item(v, i)), vec.push(places, i))
+    } else {
+      continue(i + 1, items, places)
+    }
+  };
+  vec.drop(marks);
+  r
+}
+
+fn vdiff.gone(ref v: vec.Vec(i64), i: i64) -> Bool {
+  if i in 0..vec.len(v) { v[i] == 0 } else { false }
+}
+
+// The place of the last line before `j` that did not change.
+fn vdiff.before(ref v: vec.Vec(i64), j: i64) -> i64 decreases j {
+  if 0 < j && vdiff.gone(v, j - 1) { vdiff.before(v, j - 1) } else { j - 1 }
+}
+
+// The first line of the changed ones that end before `i`.
+fn vdiff.group(ref v: vec.Vec(i64), i: i64) -> i64 decreases i {
+  if 0 < i && vdiff.gone(v, i - 1) { vdiff.group(v, i - 1) } else { i }
+}
+
+// A group of changed lines, `start` up to `end`, and the place in the other text of the line after it. `meets`: the last end at which the other
+// text had changed too, or -1.
+type vdiff.Group : Own { group(v: vec.Vec(i64), start: i64, end: i64, other: i64, meets: i64) }
+
+proc vdiff.slide(
+  v: vec.Vec(i64), ref other: vec.Vec(i64), ref names: vec.Vec(i64), start: i64, end: i64, j: i64
+) -> vdiff.Group {
+  let n = vec.len(names);
+  loop (v: vec.Vec(i64) = v, start: i64 = start, end: i64 = end, j: i64 = j) -> vdiff.Group {
+    let size = end - start;
+    // Up, as long as the line before is the same as the last one; groups that it touches become part of it.
+    let up = loop (
+      v: vec.Vec(i64) = v, start: i64 = start, end: i64 = end, j: i64 = j
+    ) -> vdiff.Group {
+      if 0 < start && diff.item(names, start - 1) == diff.item(names, end - 1) {
+        let v = diff.put(diff.put(v, start - 1, 0), end - 1, 1);
+        let start = vdiff.group(v, start - 1);
+        let j = vdiff.before(other, j);
+        continue(v, start, end - 1, j)
+      } else {
+        break(vdiff.Group.group(v, start, end, j, if vdiff.gone(other, j - 1) { end } else { -1 }))
+      }
+    };
+    let group(v, start, end, j, meets) = up;
+    let down = loop (
+      v: vec.Vec(i64) = v, start: i64 = start, end: i64 = end, j: i64 = j, meets: i64 = meets
+    ) -> vdiff.Group {
+      if end < n && diff.item(names, start) == diff.item(names, end) {
+        let v = diff.put(diff.put(v, start, 1), end, 0);
+        let end = diff.run_end(v, 0, end);
+        let next = diff.run_end(other, 0, j + 1);
+        continue(v, start + 1, end, next, if j + 1 < next { end } else { meets })
+      } else {
+        break(vdiff.Group.group(v, start, end, j, meets))
+      }
+    };
+    let group(v, start, end, j, meets) = down;
+    if end - start == size {
+      break(vdiff.Group.group(v, start, end, j, meets))
+    } else {
+      continue(v, start, end, j)
+    }
+  }
+}
+
+// Moves the groups of `v`: `v` and `other` have 0 for a line that changed and 1 for one that both texts have.
+proc vdiff.settle(v: vec.Vec(i64), ref other: vec.Vec(i64), ref names: vec.Vec(i64)) -> vec.Vec(
+  i64
+) {
+  let n = vec.len(names);
+  loop (i: i64 = 0, j: i64 = 0, v: vec.Vec(i64) = v) -> vec.Vec(i64) {
+    if n <= i {
+      break(v)
+    } else if !vdiff.gone(v, i) {
+      continue(i + 1, diff.run_end(other, 0, j) + 1, v)
+    } else {
+      let end = diff.run_end(v, 0, i);
+      let group(v, start, end, j, meets) = vdiff.slide(
+        v, other, names, i, end, diff.run_end(other, 0, j)
+      );
+      if meets < 0 {
+        continue(end, j, v)
+      } else {
+        let back = loop (
+          v: vec.Vec(i64) = v, start: i64 = start, end: i64 = end, j: i64 = j
+        ) -> vdiff.Group {
+          if meets < end {
+            continue(
+              diff.put(diff.put(v, start - 1, 0), end - 1, 1), start - 1, end - 1,
+              vdiff.before(other, j)
+            )
+          } else {
+            break(vdiff.Group.group(v, start, end, j, 0))
+          }
+        };
+        let group(v, _, end, j, _) = back;
+        continue(end, j, v)
+      }
+    }
+  }
+}
+
+// How many lines two texts have in common at the beginning, up to `most`.
+fn vdiff.equal_lines(
+  ref a: Str, ref x: vec.Vec(i64), ref b: Str, ref y: vec.Vec(i64), i: i64, most: i64, back: Bool
+) -> i64 decreases most - i {
+  if 0 <= i && i < most {
+    let p = if back { vec.len(x) - 2 - i } else { i };
+    let q = if back { vec.len(y) - 2 - i } else { i };
+    let n = diff.item(x, p + 1) - diff.item(x, p);
+    if diff.item(y, q + 1) - diff.item(y, q) == n
+      && diff.same_bytes(a, diff.item(x, p), b, diff.item(y, q), n) {
+      vdiff.equal_lines(a, x, b, y, i + 1, most, back)
+    } else {
+      i
+    }
+  } else {
+    i
+  }
+}
+
+// The changes from `a` to `b`, counted in lines. `context` lines of what they have in common at the beginning and at the end take part in the choice.
+// `all`: no line is left out of the search.
+proc vdiff.changes(
+  ref a: Str, ref x: vec.Vec(i64), ref b: Str, ref y: vec.Vec(i64), first: i64, last: i64,
+  context: i64, all: Bool
+) -> vec.Vec(diff.Edit) {
+  let skip = std.max(first - context, 0);
+  let n = vec.len(x) - 1;
+  let m = vec.len(y) - 1;
+  let same = std.max(std.min(last, std.min(n, m) - skip) - context, 0);
+  if n - skip - same == 0 && m - skip - same == 0 {
+    vec.new()
+  } else {
+    let size = vdiff.power((n + m - 2 * (skip + same)) * 3, 16);
+    let none = vdiff.Names.names(diff.zeros(size), vec.new(), vec.new(), vec.new(), 0);
+    let named(names, p) = vdiff.name_lines(none, a, a, x, skip, n - same, false);
+    let named(names, q) = vdiff.name_lines(names, a, b, y, skip, m - same, true);
+    let names(rows, hashes, from, to, _) = names;
+    let count = vec.len(hashes);
+    vec.drop(rows);
+    vec.drop(hashes);
+    vec.drop(from);
+    vec.drop(to);
+    let in_p = vdiff.counts(p, count);
+    let in_q = vdiff.counts(q, count);
+    let some(s, ps) = vdiff.rest(p, vdiff.aside(p, in_q), all);
+    let some(t, pt) = vdiff.rest(q, vdiff.aside(q, in_p), all);
+    vec.drop(in_p);
+    vec.drop(in_q);
+    let kept(u, v) = diff.search(
+      s, t, ps, pt, diff.Kept.kept(diff.zeros(vec.len(p)), diff.zeros(vec.len(q)))
+    );
+    vec.drop(s);
+    vec.drop(t);
+    vec.drop(ps);
+    vec.drop(pt);
+    let u = vdiff.settle(u, v, p);
+    let v = vdiff.settle(v, u, q);
+    vec.drop(p);
+    vec.drop(q);
+    let edits = diff.edits(diff.Kept.kept(u, v));
+    loop (k: i64 = 0, edits: vec.Vec(diff.Edit) = edits) -> vec.Vec(diff.Edit) {
+      if k < vec.len(edits) && 0 <= k {
+        let edit(at, old, to, new) = edits[k];
+        continue(k + 1, vec.set(edits, k, diff.Edit.edit(at + skip, old, to + skip, new)))
+      } else {
+        break(edits)
+      }
+    }
+  }
+}

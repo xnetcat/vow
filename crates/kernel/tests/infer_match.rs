@@ -110,7 +110,9 @@ fn arms_of_different_types_point_at_the_second_arm() {
         export: false,
         constant: false,
         decreases: None,
+        ends: vow_core::Ends::Unsaid,
         span: sp(50),
+        lends: None,
     });
     let ds = errs(&mut env, d);
     assert_eq!(codes(&ds), vec!["E2002"]);

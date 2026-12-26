@@ -1,6 +1,8 @@
 //! Packages (LANGUAGE.md 4.3): `vow new`, `add`, `fetch`, `pkg:` imports, the lock and
 //! the content hashes, and every way a package might reach outside itself. Git
 //! dependencies come from bare repositories in temporary directories, never the network.
+// Not on Windows: this makes symbolic links and changes permissions.
+#![cfg(unix)]
 
 mod common;
 use common::*;
@@ -132,10 +134,11 @@ fn a_new_package_tells_agents_how_to_work_in_it() {
     assert_eq!(w.read("app/CLAUDE.md"), "@AGENTS.md\n");
     let text = w.read("app/AGENTS.md");
     assert!(text.lines().count() <= 60, "{} lines", text.lines().count());
+    assert!(!text.contains("NAME") && !text.contains("MAIN"), "{text}");
     let commands: Vec<&str> = text.split("```sh\n").nth(1).expect("commands").split("```").next().unwrap().lines().collect();
     assert!(commands.len() >= 6, "{commands:?}");
     for line in commands {
-        let line = line.split(" #").next().unwrap().replace("NAME", "dep").replace("DIR", "../dep").replace("7:3", "4:20");
+        let line = line.split(" #").next().unwrap().replace("OTHER", "dep").replace("DIR", "../dep").replace("7:3", "4:20");
         let args: Vec<&str> = line.split_whitespace().skip(1).collect();
         w.ok("app", &args);
     }
@@ -145,6 +148,51 @@ fn a_new_package_tells_agents_how_to_work_in_it() {
     }
     // The files are in the layout that they are to be kept in.
     w.ok("app", &["fmt", "--check", "app.vow", "main.vow", "tests.vow"]);
+    // A package without a `main` has no command that runs it.
+    for (kind, runs) in [("--cli", 1), ("--lib", 0), ("--server", 1), ("--page", 1)] {
+        // The library has names like `cli`.
+        let name = format!("p{}", &kind[2..]);
+        w.ok(".", &["new", kind, &name]);
+        let text = w.read(&format!("{name}/AGENTS.md"));
+        assert_eq!(text.lines().filter(|l| l.starts_with("vow ") && l.contains("vow run ")).count(), runs, "{kind}: {text}");
+        assert_eq!(text.contains("vow run serve.vow"), kind == "--page");
+        assert!(!text.contains("NAME") && !text.contains("MAIN"), "{text}");
+    }
+}
+
+/// Every kind of package is in the layout, checks, passes its tests and, where it has a program, builds.
+#[test]
+fn every_kind_of_new_package_works_at_once() {
+    let w = World::new("pkg-kinds");
+    for (kind, tests, builds) in [("", 1, true), ("--cli", 2, true), ("--lib", 2, false), ("--server", 4, true), ("--page", 3, true)] {
+        let name = format!("p{}", kind.trim_start_matches('-'));
+        let args: Vec<&str> = ["new", &name, kind].into_iter().filter(|a| !a.is_empty()).collect();
+        let out = w.ok(".", &args);
+        let files: Vec<String> = vow_files(&w.path(&name)).iter().map(|f| s(f).to_string()).collect();
+        let mut fmt = vec!["fmt", "--check"];
+        fmt.extend(files.iter().map(String::as_str));
+        w.ok(&name, &fmt);
+        for f in &files {
+            w.ok(&name, &["check", f]);
+        }
+        let run = w.ok(&name, &["test"]);
+        assert!(run.stdout.contains(&format!("{tests} passed, 0 failed")), "{kind}: {}", run.stdout);
+        assert_eq!(w.path(&name).join("main.vow").exists(), builds, "{kind}");
+        // The command that the message names is one that works there.
+        assert!(out.stdout.contains(if builds { "vow run" } else { "vow test" }), "{}", out.stdout);
+        let ignored = w.read(&format!("{name}/.gitignore"));
+        assert!(ignored.lines().any(|l| l == ".vow-cache/") && ignored.lines().any(|l| l == format!("/{name}")), "{ignored}");
+    }
+    w.ok("pcli", &["build", "main.vow", "-o", "pcli"]);
+    w.put("pcli/fruit", "an apple\na pear\n");
+    let run = w.ok("pcli", &["run", "main.vow", "--", "pear", "fruit"]);
+    assert_eq!(run.stdout, "1\n");
+    w.ok("ppage", &["build", "main.vow", "--target", "web", "-o", "out"]);
+    w.ok("ppage", &["build", "serve.vow", "-o", "ppage"]);
+    for bad in [&["new", "x", "--cli", "--lib"][..], &["new", "x", "--other"], &["new", "--cli"], &["new", "x", "y"]] {
+        assert_eq!(w.vow_in(".", bad).status, Some(2), "{bad:?}");
+    }
+    assert!(!w.path("x").exists());
 }
 
 #[test]
@@ -257,6 +305,27 @@ fn the_lock_must_match_the_manifests() {
     let out = w.fails("outer/inner", &["check", "main.vow"], "E4015");
     assert!(out.stderr.contains("vow.pkg: No such file"), "{}", out.stderr);
     w.ok("outer", &["test"]);
+}
+
+/// `snappy` was the name of a package before `std/snappy.vow` took it. The dependency has another name since, and the lock
+/// with the old one can be written again.
+#[test]
+fn a_lock_with_a_name_that_the_library_took_later() {
+    let w = World::new("pkg-lock-name");
+    w.package("squeeze", "squeeze", "", &[("squeeze.vow", "fn squeeze.f() -> i64 { 1 }\n")]);
+    w.package("other", "other", "", &[("other.vow", "fn other.f() -> i64 { 2 }\n")]);
+    w.package("app", "app", "dep other path \"../other\"\ndep squeeze path \"../squeeze\"\n", &[]);
+    w.ok("app", &["fetch"]);
+    let right = w.read("app/vow.lock");
+    let old = right.replace("path squeeze \"../squeeze\"", "path snappy \"../snappy\"").replace("deps\n", "deps snappy\n");
+    assert!(old != right && old.contains("path snappy"));
+    w.put("app/vow.lock", &old);
+    w.ok("app", &["fetch"]);
+    assert_eq!(w.read("app/vow.lock"), right);
+    // In a manifest it is still refused.
+    w.package("app", "app", "dep snappy path \"../squeeze\"\n", &[]);
+    let out = w.vow_in("app", &["fetch"]);
+    assert!(out.status == Some(1) && out.stderr.contains("the standard library uses it"), "{}", out.stderr);
 }
 
 #[test]
@@ -496,6 +565,41 @@ fn git_dependencies_are_fetched_once_hashed_and_used_offline() {
     assert_eq!(w.read("app/vow.lock"), forged);
 }
 
+/// What a package remembers of its own checks stays where it is: a fetched one has no cache, and that of its own is not part of what
+/// it is.
+#[test]
+fn a_cache_in_a_package_is_not_fetched() {
+    let w = World::new("pkg-cache");
+    w.package("lib", "lib", "", &[("lib.vow", "fn lib.two() -> i64 { 2 }\n")]);
+    let ours = |out: Out| (out.status, out.stdout, out.stderr);
+    let clean = ours(w.vow_in("lib", &["check", "lib.vow", "--no-cache"]));
+    let mut c = Command::new(vow_bin());
+    c.args(["check", "lib.vow"]).current_dir(w.path("lib")).env(vow_cli::CACHE_DIR_VAR, ".vow-cache");
+    assert_eq!(run_cmd(&mut c, Duration::from_secs(120)).status, Some(0));
+    assert!(w.path("lib/.vow-cache").is_dir());
+    for (file, text) in [(".vow-cache/.vow-size", "0"), (".vow-cache/more", "x"), ("deep/.vow-cache/v14/more", "x")] {
+        w.put(&format!("lib/{file}"), text);
+    }
+    let (url, rev) = w.publish("lib");
+    let there = w.git("lib", &["ls-files"]);
+    assert!(there.contains(".vow-cache/.vow-size") && there.contains("deep/.vow-cache/v14/more"), "{there}");
+    w.package("app", "app", "", &[("main.vow", "import \"pkg:lib/lib.vow\";\nproc main() -> i64 { io.print_i64(lib.two()); 0 }\n")]);
+    w.ok("app", &["add", "lib", "--git", &url, "--rev", &rev]);
+    assert_eq!(w.ok("app", &["run", "main.vow"]).stdout, "2\n");
+    let [dir] = &w.cached()[..] else { panic!("{:?}", w.cached()) };
+    let mut files: Vec<_> = std::fs::read_dir(dir).expect("reads").flatten().map(|f| f.file_name()).collect();
+    files.sort();
+    assert_eq!(files, ["lib.vow", "vow.pkg"]);
+    // One that is put there later is not looked at.
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    std::fs::create_dir_all(dir.join(".vow-cache/v14")).expect("mkdir");
+    std::fs::write(dir.join(".vow-cache/.vow-size"), "0").expect("write");
+    assert_eq!(w.ok("app", &["run", "main.vow"]).stdout, "2\n");
+    assert_eq!(std::fs::read(dir.join(".vow-cache/.vow-size")).expect("there"), b"0");
+    assert_eq!(ours(w.vow_in("lib", &["check", "lib.vow", "--no-cache"])), clean);
+}
+
 #[test]
 fn git_packages_cannot_reach_outside_or_carry_links() {
     let w = World::new("pkg-git-bad");
@@ -541,6 +645,10 @@ fn git_packages_cannot_reach_outside_or_carry_links() {
         assert!(!out.stderr.contains("secret"), "a password is not echoed: {}", out.stderr);
     }
     assert!(!w.path("app/pwned").exists());
+    // For Windows and macOS this is the manifest of another package: a program would be another one there.
+    w.package("capitals", "capitals", "", &[("demo/VOW.PKG", "package demo\nversion 0.1.0\n"), ("demo/d.vow", "")]);
+    let (url, rev) = w.publish("capitals");
+    rejected(add(&url, &rev), "differs from `vow.pkg` only in its capitals");
     // Submodules are left out, and a nested package is not part of the package.
     w.package("g", "g", "", &[("g.vow", "fn g.x() -> i64 { 1 }\n"), ("demo/vow.pkg", "package demo\nversion 0.1.0\n"), ("demo/d.vow", "")]);
     std::fs::write(w.path("g/.gitattributes"), "*.vow text eol=crlf filter=nope\n").expect("write");

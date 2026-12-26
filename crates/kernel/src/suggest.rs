@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::rc::Rc;
 
 use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64, REFINED};
-use vow_core::{Decl, FnDecl, FnKind, Mult, Name, Param, Span, Term, TermRef};
+use vow_core::{Decl, Ends, FnDecl, FnKind, Mult, Name, Param, Span, Term, TermRef};
 
 use crate::auto::is_global;
 use crate::check::{Checker, Ctx};
@@ -120,8 +120,8 @@ impl Checker<'_> {
                     return;
                 }
                 todo.push_back(f.body.clone());
-                if f.decreases.is_some() {
-                    let kind = Kind::Fn { arity: *arity, body: Some(f.body.clone()), rec_arg: None };
+                if f.has_unfold() {
+                    let kind = Kind::Fn { arity: *arity, body: Some(f.body.clone()), rec_arg: None, group: None };
                     let runs = Global { ty: g.ty.clone(), kind, decl: g.decl.clone(), checked: true };
                     out.get_or_insert_with(|| self.ev.g.clone()).insert(name.clone(), runs);
                 }
@@ -221,7 +221,7 @@ impl Checker<'_> {
     pub(crate) fn lemma_for(&self, ctx: &Ctx, goal: &V, left: Option<&Left>, span: Span) -> Option<(String, bool)> {
         let recursive = |n: &Name| match self.ev.g.get(n).map(|g| (&g.kind, g.decl.as_deref())) {
             Some((Kind::Fn { rec_arg: Some(_), .. }, _)) => true,
-            Some((_, Some(Decl::Fn(f)))) => f.decreases.is_some(),
+            Some((_, Some(Decl::Fn(f)))) => f.has_unfold(),
             _ => false,
         };
         let mut open = None;
@@ -435,7 +435,9 @@ impl Checker<'_> {
             export: false,
             constant: false,
             decreases: None,
+            ends: Ends::Unsaid,
             span,
+            lends: None,
         })
     }
 }

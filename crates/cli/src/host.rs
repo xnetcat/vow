@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command};
 
 /// Replaces this process with the executable at `exe`, which was made with `Options::deletes_itself`,
 /// so that every signal, its exit status and the terminal are the program's own, and its file is
@@ -95,6 +95,11 @@ pub fn limit(command: &mut Command, memory: u64, seconds: u64) {
     }
 }
 
+/// Lets a process die with this one, however that ends (on macOS, [`Watch`] sees to it).
+pub fn ends_with_us(command: &mut Command) {
+    limit(command, u64::MAX, u64::MAX);
+}
+
 /// What the system lets a new program use of the processor, its data, its stack and its addresses. The size of the
 /// stack decides how deep it can recurse.
 pub fn inherited_limits() -> [u64; 4] {
@@ -123,9 +128,68 @@ pub fn inherited_limits() -> [u64; 4] {
 pub const REQUESTS: i32 = 3;
 pub const REPLIES: i32 = 4;
 
+/// Holds the numbers 3 to 5 in this process, so that no file has them that a child process still needs
+/// when it gets its own ([`give`], [`Program`]).
+pub struct Numbers(#[allow(dead_code)] Vec<std::fs::File>);
+
+impl Numbers {
+    pub fn hold() -> std::io::Result<Numbers> {
+        use std::os::fd::AsRawFd;
+        let mut held = Vec::new();
+        loop {
+            let f = std::fs::File::open("/dev/null")?;
+            let last = f.as_raw_fd() >= vow_lower::WHICH as i32;
+            held.push(f);
+            if last {
+                return Ok(Numbers(held));
+            }
+        }
+    }
+}
+
+/// Says which of several tests in an executable is meant: a file that is as long as the number of the test
+/// (`vow_lower::WHICH`).
+pub type Which = std::sync::Arc<std::fs::File>;
+
+/// An executable that `vow test` or `vow bench` made, and what it has to be told so that it does its part.
+#[derive(Clone, Debug)]
+pub struct Program {
+    pub exe: std::path::PathBuf,
+    pub which: Option<Which>,
+}
+
+impl Program {
+    /// What asks for number `n`; its file is made in `dir`.
+    pub fn number(dir: &Path, n: usize) -> std::io::Result<Which> {
+        let path = dir.join(format!("n{n}"));
+        std::fs::File::create(&path)?.set_len(n as u64)?;
+        std::fs::File::open(&path).map(Which::new)
+    }
+
+    /// Starts it. The caller sees to it that no other file of this process has the number.
+    pub fn command(&self) -> Command {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        extern "C" {
+            fn dup2(from: i32, to: i32) -> i32;
+        }
+        let mut command = Command::new(&self.exe);
+        if let Some(file) = self.which.clone() {
+            // SAFETY: as in [`give`].
+            unsafe {
+                command.pre_exec(move || match dup2(file.as_raw_fd(), vow_lower::WHICH as i32) {
+                    n if n < 0 => Err(std::io::Error::last_os_error()),
+                    _ => Ok(()),
+                });
+            }
+        }
+        command
+    }
+}
+
 /// Gives a child process these ends of two pipes as its files [`REQUESTS`] and [`REPLIES`]. The
 /// caller sees to it that no other file of this process has these numbers.
-pub fn give(command: &mut Command, requests: std::io::PipeReader, replies: std::io::PipeWriter) {
+pub fn give(command: &mut Command, requests: std::io::PipeReader, replies: std::io::PipeWriter) -> Given {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     extern "C" {
@@ -144,6 +208,30 @@ pub fn give(command: &mut Command, requests: std::io::PipeReader, replies: std::
             Ok(())
         });
     }
+    Given
+}
+
+/// What [`give`] has promised to a process; here it takes the files along when it starts.
+pub struct Given;
+
+impl Given {
+    pub fn arrive(self, _child: &mut Child) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// How a program ended: with a status or by a signal.
+pub fn ended(status: std::process::ExitStatus) -> (Option<i32>, Option<i32>) {
+    (status.code(), std::os::unix::process::ExitStatusExt::signal(&status))
+}
+
+/// Whether there is no process `pid` any more. When that is not known, there may be one.
+pub fn has_ended(pid: u32) -> bool {
+    if Path::new("/proc/self").exists() {
+        return !Path::new("/proc").join(pid.to_string()).exists();
+    }
+    let asked = Command::new("kill").args(["-0", &pid.to_string()]).stdin(std::process::Stdio::null()).output();
+    asked.is_ok_and(|o| !o.status.success())
 }
 
 /// Kills the tests that still run when this process ends, however it ends. Linux does that itself
@@ -151,7 +239,7 @@ pub fn give(command: &mut Command, requests: std::io::PipeReader, replies: std::
 /// system closes with it, and knows which tests there are.
 pub struct Watch {
     #[cfg(not(target_os = "linux"))]
-    shell: std::sync::Mutex<Option<std::process::Child>>,
+    shell: std::sync::Mutex<Option<Child>>,
 }
 
 #[cfg(target_os = "linux")]
@@ -160,11 +248,11 @@ impl Watch {
         Watch {}
     }
 
-    /// The test with this process number runs now.
-    pub fn started(&self, _pid: u32) {}
+    /// This test runs now.
+    pub fn started(&self, _child: &Child) {}
 
     /// It does not run any more.
-    pub fn ended(&self, _pid: u32) {}
+    pub fn ended(&self, _child: &Child) {}
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -186,14 +274,14 @@ for pid in $live; do kill -9 "$pid"; done"#;
         Watch { shell: std::sync::Mutex::new(shell.spawn().ok()) }
     }
 
-    /// The test with this process number runs now.
-    pub fn started(&self, pid: u32) {
-        self.say('+', pid);
+    /// This test runs now.
+    pub fn started(&self, child: &Child) {
+        self.say('+', child.id());
     }
 
     /// It does not run any more.
-    pub fn ended(&self, pid: u32) {
-        self.say('-', pid);
+    pub fn ended(&self, child: &Child) {
+        self.say('-', child.id());
     }
 
     fn say(&self, what: char, pid: u32) {

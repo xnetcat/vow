@@ -8,7 +8,7 @@
 use vow_core::builtins::GlobalKind;
 use vow_core::{Mult, Sort, Span};
 
-use super::{head, param_sorts, ParamSort};
+use super::{head, param_sorts, wraps, Names, ParamSort};
 use crate::ast::{self, Attr, Expr, ExprKind, Place};
 use crate::lexer::{self, Tok};
 use crate::{Globals, Vis};
@@ -67,6 +67,7 @@ fn comment(src: &str, span: Span) -> String {
 struct Giver<'a> {
     src: &'a str,
     globals: &'a Globals,
+    vis: Vis<'a>,
     data: &'a str,
     owned: bool,
     params: Vec<(&'a str, ParamSort)>,
@@ -88,7 +89,7 @@ impl Giver<'_> {
         match self.params.iter().find(|p| p.0 == name) {
             Some((_, sort)) => *sort == ParamSort::Owned,
             None if name == self.data => self.owned,
-            None => self.globals.type_info(name).is_some_and(|i| i.linear),
+            None => self.globals.type_info(name, self.vis).is_some_and(|i| i.linear),
         }
     }
 
@@ -108,7 +109,7 @@ impl Giver<'_> {
             _ => match head(e) {
                 Some((name, args)) => {
                     put("name", name);
-                    if self.globals.type_info(name).is_some() && !self.known.iter().any(|k| k == name) {
+                    if self.globals.type_info(name, self.vis).is_some() && !self.known.iter().any(|k| k == name) {
                         self.known.push(name.to_string());
                     }
                     out.number(u8::from(self.is_owned(name)));
@@ -153,6 +154,7 @@ pub(crate) fn given(d: &ast::Decl, word: &str, src: &str, globals: &Globals, vis
     let mut g = Giver {
         src,
         globals,
+        vis,
         data: &name.name,
         owned: *sort == Sort::Own,
         params: params.iter().zip(&sorts).map(|(p, s)| (p.name.name.as_str(), *s)).collect(),
@@ -197,7 +199,8 @@ pub(crate) fn given(d: &ast::Decl, word: &str, src: &str, globals: &Globals, vis
             g.term(&f.ty, out);
             g.attributes(Place::Field(*i, *j), out);
         });
-        out.text(&fact.map_or(String::new(), |f| plain(src, f.ty.span)));
+        // Its text is for code that tests it.
+        out.text(&fact.map_or(String::new(), |f| wraps::written(src, &f.ty, &Names::new(), true, &|_| false)));
         out.text(fact.filter(|f| f.name.name != "_").map_or("", |f| &f.name.name));
     });
     // What the types in it have. Those of the library are the same everywhere, so nothing is said of them.
@@ -206,7 +209,7 @@ pub(crate) fn given(d: &ast::Decl, word: &str, src: &str, globals: &Globals, vis
     known.sort();
     out.list(&known, |out, n| {
         out.text(n);
-        out.number(u8::from(globals.type_info(n).is_some_and(|i| i.linear)));
+        out.number(u8::from(globals.type_info(n, vis).is_some_and(|i| i.linear)));
         out.list(&functions(n, globals, vis), |out, f| out.text(f));
     });
     let own = functions(&name.name, globals, vis);

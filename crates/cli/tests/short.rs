@@ -443,6 +443,16 @@ fn misused() {
         MISUSED,
         &[
             ("fn f(a: L) -> L { a with { a = \"x\" } }", "E2503", "`a` is never consumed"),
+            // Only where the program itself has a `.` is the value before it what nothing frees.
+            ("fn f() -> Str { L.l(\"x\", \"y\", 1).a }", "E2503", "nothing would free the value that `b` is a field of"),
+            ("fn f(a: L) -> Str { a with { n = 1 }; \"x\" }", "E2503", "this `L` value is discarded"),
+            ("fn f(a: L) -> Str { match a { l(x, y, n) => x } }", "E2503", "`y` is never consumed"),
+            ("fn f(a: L) -> Str { match a { l(x, _, _) => x } }", "E2503", "the wildcard discards the linear field `b`; bind it"),
+            ("fn f(a: L) -> Str { let l(x, y, n) = a; x }", "E2503", "`y` is never consumed"),
+            ("fn f(a: T) -> Str { let node(s) = a else { leaf => \"x\", two(a, b) => a }; s }", "E2503", "`b` is never consumed"),
+            ("fn f(a: T) -> Str { match a { node(s) => s, two(a, b) => a, _ => \"x\" } }", "E2503", "`b` is never consumed"),
+            ("proc f(ref v: vec.Vec(i64)) -> i64 { for x in v with s: Str = \"\" { s }; 0 }", "E2503", "is discarded"),
+            ("fn f(ref v: vec.Vec(i64), s: Str) -> i64 { match vec.len(v) == 0 { true => 0, false => 1 } }", "E2503", "`s` is never consumed"),
             ("fn f(a: L) -> L { a with { a = Str.concat(a.a, a.a) } }", "E2507", "`a` is borrowed and consumed in the same call"),
             ("fn f(a: L) -> L { a with { m = 1 } }", "E2053", "`L` has no field `m`"),
             ("fn f(a: E) -> E { a with { x = 1 } }", "E1103", "`with` needs a type with one constructor, and `E` has 2"),
@@ -1117,14 +1127,14 @@ fn wrong_constants() {
         "import \"std/vec.vow\";\ntype P : Own { p(name: Str, n: i64) }\nconst T: vec.Table(i64, _) = [2, 3];\n\
          const W: vec.Table(Str, _) = [\"a\"];\nconst S: Str = \"s\";\nconst H: P = P.p(\"h\", 1);\nfn g() -> i64 { 3 }\n",
         &[
-            ("proc f() { let t = T; vec.drop(t); }", "E2050", "the constant `T` belongs to the program: it can only be lent"),
+            ("proc f() { let t = T; vec.drop(t); }", "E2050", "this is only borrowed here"),
             ("proc f() { vec.drop(vec.push(T, 4)); }", "E2050", "to own such a value, make a copy"),
             ("proc f() { Str.drop(S); }", "E2050", "the constant `S` belongs"),
             ("fn f() -> Str { S }", "E2050", "the constant `S` belongs"),
             ("proc f() { Str.drop(H.name); }", "E2050", ""),
-            ("proc f() { let s = W[0]; Str.drop(s); }", "E2050", ""),
+            ("proc f() { let s = W[0]; Str.drop(s); }", "E2505", "borrowed variable `s`"),
             ("proc f() { match H { p(name, n) => Str.drop(name) } }", "E2505", "borrowed variable `name`"),
-            ("proc f(b: Bool) { let s = if b { S } else { \"\" }; Str.drop(s); }", "E2050", "the constant `S` belongs"),
+            ("proc f(b: Bool) { let s = if b { S } else { \"\" }; Str.drop(s); }", "E2505", "borrowed variable `s`"),
             ("fn f() -> P { P.p(S, 1) }", "E2050", "the constant `S` belongs"),
             ("const U: vec.Table(Str, _) = [S];", "E2050", "the constant `S` belongs"),
             ("fn f() -> i64 { T[2] }", "E2035", "2 < vec.len(i64, T)"),
@@ -1431,5 +1441,50 @@ proc main() {
 }
 "#,
         "1 2 99 7 3 4 5\n2\nx 4\n",
+    );
+}
+
+/// A function whose name begins with that of a constructor can call itself, and one of its group, in the last arm.
+#[test]
+fn a_function_can_call_itself_in_a_last_arm_with_the_first_part_of_its_name() {
+    prints(
+        r#"type Kind { raw, zlib, gzip }
+fn gzip.f(k: Kind, n: i64) -> i64 decreases n {
+  match k { raw => 0, zlib => 1, gzip => if 0 < n { gzip.f(k, n - 1) } else { 7 } }
+}
+rec {
+  proc gzip.g(k: Kind, n: i64) -> i64 {
+    match k { raw => 0, zlib => 1, gzip => if 0 < n { gzip.h(k, n - 1) } else { 8 } }
+  }
+  proc gzip.h(k: Kind, n: i64) -> i64 {
+    match k { raw => 2, zlib => 3, gzip => if 0 < n { gzip.g(k, n - 1) } else { 9 } }
+  }
+}
+proc main() {
+  print_line($"{gzip.f(Kind.gzip, 3)} {gzip.f(Kind.zlib, 3)} {gzip.g(Kind.gzip, 3)} {gzip.g(Kind.gzip, 4)} {gzip.h(Kind.raw, 1)}");
+}
+"#,
+        "7 1 9 8 2\n",
+    );
+}
+
+/// The same where the first part is a variable that a `with` or a `for` renames or reads.
+#[test]
+fn a_function_can_call_itself_beside_a_variable_with_the_first_part_of_its_name() {
+    prints(
+        r#"type Two { two(a: i64, b: i64) }
+fn gzip.f(n: i64) -> Two decreases n {
+  let gzip = Two.two(n, 5);
+  if n <= 0 { gzip } else { gzip with { a = 1 + gzip.f(n - 1).b + gzip.a } }
+}
+proc gzip.sum(n: i64) -> i64 {
+  if n <= 0 { 1 } else { for i in 0..2 with gzip: i64 = 0 { gzip + i + gzip.sum(n - 1) } }
+}
+proc main() {
+  let x = gzip.f(3);
+  print_line($"{x.a} {x.b} {gzip.sum(3)}");
+}
+"#,
+        "9 5 15\n",
     );
 }

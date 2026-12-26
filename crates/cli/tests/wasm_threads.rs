@@ -37,6 +37,9 @@ fn cases(engine: &str, module: &PathBuf, web: &PathBuf, cases: &[&str], part: &s
     if fails {
         c.env("VOW_LIMIT", if engine == "node" { "6000" } else { "40000" }).env("VOW_PROGRAMS", "40");
     }
+    // On Windows the whole stack of each worker counts from its start, 32 MiB, and for all programs at once there is not enough.
+    static ALONE: Mutex<()> = Mutex::new(());
+    let _alone = cfg!(windows).then(|| ALONE.lock().unwrap_or_else(|e| e.into_inner()));
     run_fed(&mut c, Duration::from_secs(limit), |mut stdin| {
         std::thread::sleep(Duration::from_millis(300));
         let _ = std::io::Write::write_all(&mut stdin, &[0; 200_000]); // a program may have ended without reading it
@@ -46,7 +49,7 @@ fn cases(engine: &str, module: &PathBuf, web: &PathBuf, cases: &[&str], part: &s
 /// A directory with the files of `web/`, with each `(file, from, to)` of `changes` done.
 fn changed_web(web: &std::path::Path, changes: &[(&str, &str, &str)]) {
     std::fs::create_dir(web).unwrap();
-    for name in ["vow.js", "vow-threads.js", "vow-worker.js"] {
+    for name in ["vow.js", "vow-threads.js", "vow-worker.js", "vow-net.js"] {
         let mut text = std::fs::read_to_string(root().join("web").join(name)).unwrap();
         for (file, from, to) in changes {
             if name == format!("vow-{file}.js") || name == format!("{file}.js") {
@@ -144,7 +147,7 @@ fn what_the_host_does_is_needed() {
         ("worker", "    if (!held) lock(); // for ever", "    // for ever", "the_end_cuts_no_text"),
         ("threads", "    Atomics.notify(common, TAIL);\n", "", "long_texts"),
         ("threads", "    Atomics.store(common, TOLD, 0);\n", "", "output_of_threads"),
-        ("threads", "      Atomics.notify(to, 0);\n", "", "exports_start_threads_and_wait_for_them"),
+        ("threads", "      Atomics.notify(to, 0);\n", "", "a_late_answer_wakes_the_thread"),
         ("threads", "    drain(); // so that what was printed before the call is there\n", "", "output_of_threads"),
         ("threads", "          drain();\n          const { resolve }", "          const { resolve }", "output_of_threads"),
         ("threads", "          idle.push(self);\n", "", "workers_are_used_again"),
@@ -152,7 +155,10 @@ fn what_the_host_does_is_needed() {
         ("threads", "      while (!held && Atomics.load(common, CLOSED) === 0 && Atomics.compareExchange(common, LOCK, 0, 1) !== 0 && waits()) drain();\n", "", "the_end_cuts_no_text"),
         ("threads", "for (const w of workers) w.wake();", "", "a_hundred_programs_leave_no_worker"),
         ("worker", "          stay();\n        },\n        print_i64", "        },\n        print_i64", "a_hundred_programs_leave_no_worker"),
-        ("worker", "          stay(); // it may have been woken\n", "", "a_hundred_programs_leave_no_worker"),
+        ("worker", "        tick,\n", "        tick: () => {},\n", "a_busy_thread_is_ended"),
+        ("worker", "        tick,\n", "        tick: stay,\n", "patience_in_workers"),
+        ("worker", "        since = null;\n        return slept", "        return slept", "patience_in_workers"),
+        ("worker", "        limit = m.limit;\n        since = null;\n", "        limit = m.limit;\n", "patience_in_workers"),
         ("vow", "    if (team?.runs()) ", "    if (false) ", "one_main"),
         ("threads", "    take();\n    if (pieces", "    drain();\n    if (pieces", "no_code_of_the_page_inside_the_runtime"),
         ("threads", "      deliver();\n      return f();", "      return f();", "output_calls_the_program_before_the_next_text"),
@@ -182,7 +188,7 @@ fn what_the_host_does_is_needed() {
                     // Bun asks a worker to leave, which has to come out of its loop for that.
                     let engine = if case.starts_with("a_hundred") {
                         "deno"
-                    } else if from.contains("Atomics.wait(words") {
+                    } else if from.contains("Atomics.wait(words") || from.contains("tick") {
                         "bun"
                     } else {
                         "node"

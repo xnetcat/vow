@@ -155,6 +155,25 @@ proc test.white_space() -> Bool {
   spaced(' ', 9) && spaced(9, 13) && spaced(13, 10) && spaced(10, ' ')
 }
 
+// A copy says the same; `json.take` takes the value of a member out, and `json.add` puts one at the end of a list.
+proc test.parts() -> Bool {
+  let ok(v) = json.parse("{\"a\":[1,2.5,null,true],\"b\":{\"c\":\"d\"},\"e\":0}") else { error(e) => false };
+  let copy = json.clone(v);
+  let taken(rest, b) = json.take(v, "b");
+  let taken(rest, no) = json.take(rest, "nobody");
+  let taken(rest, a) = json.take(rest, "a");
+  // What is no object has no members.
+  let taken(list, none) = json.take(json.array(), "a");
+  let one = is(json.to_str(rest), "{\"a\":null,\"b\":null,\"e\":0}");
+  let two = is(json.to_str(b), "{\"c\":\"d\"}");
+  let three = is(json.to_str(no), "null");
+  let four = is(json.to_str(json.add(a, json.Value.text("x"))), "[1,2.5,null,true,\"x\"]");
+  let five = is(json.to_str(list), "[]");
+  let six = is(json.to_str(none), "null");
+  let seven = is(json.to_str(copy), "{\"a\":[1,2.5,null,true],\"b\":{\"c\":\"d\"},\"e\":0}");
+  one && two && three && four && five && six && seven
+}
+
 // `s` read and written again, alone and as the last of a list, where the text ends right behind it and where it does not.
 proc number(s: Str, want: Str) -> Bool {
   let many = is(

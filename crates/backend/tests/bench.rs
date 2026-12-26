@@ -317,8 +317,7 @@ fn benchmarks() {
         for opt in MODES {
             let elf = emit_executable_with(&p, opt).unwrap();
             let path = dir.join(format!("vow-{}", opt));
-            std::fs::write(&path, &elf).unwrap();
-            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            write_executable(&path, &elf);
             times.push(best_of_three(&[path.as_os_str()], &mut want, &format!("{} native optimize {}", name, opt), plain));
         }
         let (runner, spec) = node_job(&emit_wasm_with(&p, true).unwrap());
@@ -376,6 +375,21 @@ pub fn many_functions(n: usize) -> Program {
 
 /// The processor time this process has used, which other work on the machine does not
 /// change much. In steps of 10 ms.
+#[cfg(windows)]
+fn cpu_time() -> Duration {
+    extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn GetProcessTimes(process: *mut std::ffi::c_void, made: *mut u64, ended: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+    }
+    let (mut made, mut ended, mut kernel, mut user) = (0, 0, 0, 0);
+    // SAFETY: each of the four has room for a `FILETIME`, which is 64 bits, in steps of 100 ns.
+    let ok = unsafe { GetProcessTimes(GetCurrentProcess(), &mut made, &mut ended, &mut kernel, &mut user) };
+    assert!(ok != 0, "{}", std::io::Error::last_os_error());
+    Duration::from_nanos((kernel + user) * 100)
+}
+
+/// The same.
+#[cfg(not(windows))]
 fn cpu_time() -> Duration {
     let Ok(stat) = std::fs::read_to_string("/proc/self/stat") else {
         // macOS: minutes, seconds and hundredths.

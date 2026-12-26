@@ -257,13 +257,17 @@ const RESERVED: &[&str] = &[
     "spawn",
 ];
 
+/// Whether `name` is written like the name of a package.
+fn is_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && name.len() <= 64
+}
+
 /// Why `name` cannot be a package name, or `None` if it can.
 pub fn name_error(name: &str) -> Option<String> {
-    let mut chars = name.chars();
-    if !chars.next().is_some_and(|c| c.is_ascii_lowercase())
-        || !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-        || name.len() > 64
-    {
+    if !is_name(name) {
         return Some(format!(
             "`{name}` is not a package name: expected a lower-case letter followed by at most 63 lower-case letters, \
              digits and `_`"
@@ -293,6 +297,12 @@ pub fn is_commit(rev: &str) -> bool {
 
 fn is_hex(s: &str) -> bool {
     s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Whether `path` does not start at the directory it is read from: `/a`, and on Windows also `C:\a`, `C:a` and `\a`.
+fn starts_at_root(path: &str) -> bool {
+    use std::path::Component;
+    path.starts_with('/') || matches!(std::path::Path::new(path).components().next(), Some(Component::Prefix(_) | Component::RootDir))
 }
 
 /// Why a git address is refused, or `None` if it may be fetched. Only `https:`, `ssh:` and
@@ -488,7 +498,7 @@ pub fn parse_manifest(file: u32, text: &str) -> Result<Manifest, Vec<Diag>> {
                     diags.push(Diag::new(codes::E_PACKAGE_NAME, n.span, e));
                 }
                 match &source {
-                    Source::Path(p) if p.is_empty() || p.starts_with('/') => diags.push(Diag::new(
+                    Source::Path(p) if p.is_empty() || starts_at_root(p) => diags.push(Diag::new(
                         codes::E_DEPENDENCY_SOURCE,
                         at,
                         format!("`{p}` is not a relative directory: a path dependency is relative to the directory of vow.pkg"),
@@ -559,11 +569,10 @@ pub fn parse_lock(file: u32, text: &str) -> Result<Lock, Vec<Diag>> {
             }
             _ => None,
         };
+        // The library may have taken a name after the lock was written. The manifests say so; the lock has to be
+        // read all the same, or `vow fetch` could not write it again and keep the other entries.
         let ok = parsed.filter(|(name, _, v, _, deps)| {
-            name_error(name).is_none()
-                && is_version(v)
-                && deps.iter().all(|d| name_error(d).is_none())
-                && packages.last().is_none_or(|p| p.name.as_str() < **name)
+            is_name(name) && is_version(v) && deps.iter().all(|d| is_name(d)) && packages.last().is_none_or(|p| p.name.as_str() < **name)
         });
         match ok {
             Some((name, source, version, sha256, deps)) => packages.push(Locked {

@@ -27,6 +27,7 @@ use std::time::SystemTime;
 
 use vow_cache::{Cache, CachedEnv, Memory};
 use vow_core::builtins::UNFOLD_SUFFIX;
+use vow_core::rewrite::Found;
 use vow_core::{Decl, Diag, Name, Overflow, Span};
 use vow_kernel::{sha256, Look, Proofs};
 use vow_syntax::{import_section, parse_file_partly, Budget, DeriveFile, Derived, Derives, Globals, ParseOptions, DERIVE_MODULE};
@@ -34,6 +35,9 @@ use vow_syntax::{import_section, parse_file_partly, Budget, DeriveFile, Derived,
 use crate::disk;
 use crate::host::{Host, Program, Rules};
 use crate::outline;
+
+/// How many declarations [`Engine::found`] keeps its answers for.
+const MAX_FOUND: usize = 2000;
 
 /// The bytes of results that stay in memory.
 const MEMORY: usize = 128 << 20;
@@ -299,6 +303,8 @@ pub struct Engine {
     looked: Option<Looked>,
     /// What [`Engine::proofs`] found the last time, by what it depends on, and where the declaration started then.
     proofs: HashMap<Hash, (u32, Rc<Proofs>)>,
+    /// The same for [`Engine::found`].
+    found: HashMap<Hash, (u32, Rc<[Found]>)>,
     /// The open files with a new analysis that nobody took yet.
     finished: Vec<PathBuf>,
     /// The texts of library modules, by file: all programs share them.
@@ -400,7 +406,7 @@ pub fn declared(d: &Decl) -> Vec<Name> {
     if let Decl::Data(d) = d {
         out.extend(d.ctors.iter().map(|c| Name::from(format!("{}.{}", d.name, c.name))));
     }
-    out.extend(d.fns().filter(|f| f.decreases.is_some()).map(|f| Name::from(format!("{}{UNFOLD_SUFFIX}", f.name))));
+    out.extend(d.fns().filter(|f| f.has_unfold()).map(|f| Name::from(format!("{}{UNFOLD_SUFFIX}", f.name))));
     out
 }
 
@@ -435,6 +441,7 @@ impl Engine {
             refused: HashMap::new(),
             looked: None,
             proofs: HashMap::new(),
+            found: HashMap::new(),
             finished: Vec::new(),
             modules: HashMap::new(),
             texts: HashMap::new(),
@@ -473,9 +480,12 @@ impl Engine {
         gave_up
     }
 
-    /// Uses the proof cache in `cache` from now on, or none.
-    pub fn set_cache(&mut self, cache: Option<&Path>) {
-        self.set_results(cache.and_then(|d| Cache::open(d).ok()));
+    /// Uses the proof cache in `cache` from now on, or none. If that one cannot be used, says why.
+    pub fn set_cache(&mut self, cache: Option<&Path>) -> Result<(), String> {
+        let opened = cache.map(|d| Cache::open(d).map_err(|e| format!("the cache cannot be used: {e}"))).transpose();
+        let (cache, said) = opened.map_or_else(|e| (None, Err(e)), |c| (c, Ok(())));
+        self.set_results(cache);
+        said
     }
 
     /// [`Engine::set_cache`] with a cache that is open.
@@ -1064,7 +1074,7 @@ impl Engine {
         let asked = decl.names().any(|n| self.panic_on.as_deref() == Some(&**n));
         let result = catch_unwind(AssertUnwindSafe(|| {
             assert!(!asked, "a test asked for a panic");
-            vow_syntax::check_made(&decl, from, |d| checker.check_decl(d))
+            vow_syntax::check_made(&decl, from, checker, CachedEnv::check_decl, CachedEnv::place)
         }));
         let Ok(result) = result else {
             let message = format!("internal error: checking `{}` failed", decl.name());
@@ -1121,7 +1131,9 @@ impl Engine {
         diags.extend(stages.iter().flat_map(|s| &s.report.decls).flat_map(|c| c.diags.iter().cloned()));
         if diags.is_empty() {
             if let Some(state) = stages.last().and_then(|s| s.state.borrow().as_ref().map(|s| s.checker.env().clone())) {
-                diags = vow_lower::check_interface(&state);
+                // The same call as in `vow check`.
+                let own = loaded.files.iter().filter(|f| !f.library).map(|f| f.file).collect();
+                diags = vow_lower::check_whole(vow_lower::Given { env: &state, own: Some(&own), at: None }, None);
                 if diags.is_empty() {
                     let derived: Vec<&Derived> = stages.iter().flat_map(|s| &*s.report.derived).collect();
                     diags = program.rules.limits(&state, &|file| loaded.number(file), &derived);
@@ -1280,6 +1292,53 @@ impl Engine {
         }
         self.proofs = kept;
         found
+    }
+
+    /// What the declarations of the open file `path` that check leave out and the kernel finds, as far as they have bytes of
+    /// `within`. `None` when `stop` said so.
+    pub fn found(&mut self, path: &Path, within: std::ops::Range<usize>, stop: &dyn Fn() -> bool) -> Option<Vec<Found>> {
+        let analysis = self.complete(path, stop)?;
+        let (Some(report), Some(before)) = (analysis.stages.last().map(|s| &s.report), analysis.stages.len().checked_sub(1)) else {
+            return Some(Vec::new());
+        };
+        let around = |d: &Decl| (d.span().start as usize) < within.end && within.start < d.span().end as usize;
+        let wanted = |c: &Checked| c.elab.is_some() && around(&c.decl) && report.derived.iter().all(|d| d.span != c.decl.span());
+        let Some(last) = report.decls.iter().rposition(wanted) else { return Some(Vec::new()) };
+        let Some(state) = self.state_after(&analysis.loaded, &analysis.stages, before) else { return Some(Vec::new()) };
+        let mut checker = state.checker;
+        checker.write_results(false);
+        if self.found.len() > MAX_FOUND {
+            self.found.clear();
+        }
+        let mut out = Vec::new();
+        for c in &report.decls[..=last] {
+            if stop() {
+                return None;
+            }
+            if wanted(c) {
+                let span = c.decl.span();
+                // The places in it are part of the outcome, as in [`Engine::proofs`].
+                let text = report.text.get(span.start as usize..span.end as usize).unwrap_or_default();
+                let key = checker.key(&c.decl).map(|k| sha256(&[&k, text.as_bytes()].concat()));
+                let known = key.and_then(|k| self.found.get(&k)).cloned();
+                let (start, found) = known.unwrap_or_else(|| {
+                    checker.settle_for(&c.decl);
+                    (span.start, checker.env().found(&c.decl).into())
+                });
+                let moved = |at: u32| at.wrapping_sub(start).wrapping_add(span.start);
+                out.extend(
+                    found
+                        .iter()
+                        .filter(|f| f.at != Span::NONE)
+                        .map(|f| Found { at: Span { file: span.file, start: moved(f.at.start), end: moved(f.at.end) }, ..f.clone() }),
+                );
+                self.found.extend(key.map(|k| (k, (start, found))));
+            }
+            if !c.skipped {
+                let _ = checker.check_decl(&c.decl);
+            }
+        }
+        Some(out)
     }
 
     /// What every `derive` stands for in `file`, with this text, of the program of the open file

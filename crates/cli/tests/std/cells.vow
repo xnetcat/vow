@@ -1,0 +1,235 @@
+// `std/cells.vow`: what is written into cells, what can not get into one, and that the orders for a terminal make it show the same.
+import "std/cells.vow";
+import "std/vt.vow";
+
+fn is(s: Str, ref want: Str) -> Bool {
+  let r = Str.eq(s, want);
+  let u = Str.drop(s);
+  r
+}
+
+proc shows(g: cells.Grid, ref want: Str) -> Bool {
+  let s = cells.show(g);
+  let r = Str.eq(s, want);
+  if !r {
+    io.print_str(s);
+  }
+  Str.drop(s);
+  cells.Grid.free(g);
+  r
+}
+
+proc put(columns: i64, x: i64, ref s: Str) -> cells.Grid {
+  cells.put_text(cells.new(columns, 1), x, 0, s, cells.plain())
+}
+
+proc test.text_takes_the_cells_that_it_is_wide() -> Bool {
+  shows(put(20, 2, "héllo 日本"), "  héllo 日本\n") && shows(put(20, 0, "日本x"), "日本x\n")
+    && shows(put(20, 0, "e\u{301}👩‍👩‍👧z"), "e\u{301}👩‍👩‍👧z\n")
+}
+
+proc test.a_wide_character_that_does_not_fit_is_a_space() -> Bool {
+  // Two columns are left, then one, then half of it lies before the field.
+  shows(put(4, 2, "日"), "  日\n") && shows(put(4, 3, "日"), "") && shows(put(4, 0 - 1, "日x"), " x\n")
+    && shows(put(1, 0, "日"), "")
+}
+
+proc test.half_of_a_wide_character_never_stays() -> Bool {
+  let g = cells.put_text(put(6, 0, "日本語"), 1, 0, "x", cells.plain());
+  let a = shows(g, " x本語\n");
+  let g = cells.put_text(put(6, 0, "日本語"), 2, 0, "x", cells.plain());
+  let b = shows(g, "日x 語\n");
+  let g = cells.put_text(put(6, 0, "日本語"), 1, 0, "字", cells.plain());
+  let c = shows(g, " 字 語\n");
+  a && b && c
+}
+
+proc test.orders_and_bytes_that_are_no_text_become_signs() -> Bool {
+  shows(put(40, 0, "a\x1b[2Jb\x07\r\n\x7f\xffc\xc3"), "a␛[2Jb␇␍␡\u{fffd}c\u{fffd}\n")
+    && shows(put(40, 0, "\u{202e}txt.exe\u{9b}31m"), "\u{fffd}txt.exe\u{fffd}31m\n")
+}
+
+proc test.a_letter_with_thousands_of_accents_is_one_letter() -> Bool {
+  let t = for i in 0..5000 with s: Str = "a" { Str.concat(s, "\u{301}") };
+  let g = put(10, 0, t);
+  Str.drop(t);
+  shows(g, "a\n")
+}
+
+proc test.clipped_text_stays_between_its_borders() -> Bool {
+  let g = cells.put_text_in(cells.new(10, 1), 0 - 2, 0, "0123456789", cells.plain(), 1, 4);
+  shows(g, " 345\n")
+}
+
+proc test.what_lies_outside_changes_nothing() -> Bool {
+  let l = cells.plain();
+  let g = cells.new(3, 2);
+  let g = cells.put(cells.put(g, 0 - 1, 0, 'x', 1, l), 3, 1, 'x', 1, l);
+  let g = cells.put_text(g, 9223372036854775807, 0, "xx", l);
+  let g = cells.put_text(cells.put_text(g, 0, 2, "xx", l), 0, 0 - 1, "xx", l);
+  let g = cells.fill(g, 5, 5, 10, 10, 'x', l);
+  let g = cells.scroll(g, 1, 9, 100, l);
+  shows(g, "")
+}
+
+proc test.fields_have_a_least_and_a_largest_size() -> Bool {
+  let a = cells.new(0, 0 - 5);
+  let b = cells.new(65535, 1);
+  let r = a.columns == 1 && a.rows == 1 && b.columns == cells.WIDEST;
+  cells.Grid.free(a);
+  cells.Grid.free(b);
+  r
+}
+
+proc lines() -> cells.Grid {
+  let l = cells.plain();
+  let g = cells.put_text(cells.new(4, 4), 0, 0, "aa", l);
+  let g = cells.put_text(g, 0, 1, "bb", l);
+  cells.put_text(cells.put_text(g, 0, 2, "cc", l), 0, 3, "dd", l)
+}
+
+proc test.rows_move_inside_of_a_region() -> Bool {
+  let l = cells.plain();
+  shows(cells.scroll(lines(), 0, 4, 1, l), "bb\ncc\ndd\n")
+    && shows(cells.scroll(lines(), 1, 3, 1, l), "aa\ncc\n\ndd\n")
+    && shows(cells.scroll(lines(), 0, 4, 0 - 1, l), "\naa\nbb\ncc\n")
+    && shows(cells.scroll(lines(), 1, 4, 0 - 9, l), "aa\n")
+}
+
+proc test.a_field_takes_another_size() -> Bool {
+  let l = cells.plain();
+  shows(cells.resized(lines(), 1, 2, 1, l), "b\nc\n")
+    && shows(cells.resized(put(6, 0, "a日本"), 4, 1, 0, l), "a日\n")
+}
+
+proc test.colours_that_a_terminal_lacks_are_replaced_by_near_ones() -> Bool {
+  let red = cells.rgb(250, 10, 10);
+  let say = fn(colour: i64, have: cells.Colours) => cells.push_colour("", colour, 30, have);
+  is(say(red, cells.Colours.all), ";38;2;250;10;10")
+    && is(say(red, cells.Colours.many), ";38;5;196") && is(say(red, cells.Colours.few), ";91")
+    && is(say(red, cells.Colours.none), "") && is(say(cells.number(3), cells.Colours.all), ";33")
+    && is(say(cells.number(200), cells.Colours.many), ";38;5;200")
+}
+
+// ----- Changes: a terminal that gets them shows the new field -----
+
+const PIECES: vec.Table(Str, 12) = [
+  "a", "bc", " ", "   ", "日", "本語", "é", "e\u{301}", "👩‍👩‍👧", "\x1b[H", "\xff", "word "
+];
+
+proc drawn(g: cells.Grid, seed: i64, n: i64) -> cells.Grid {
+  for i in 0..n with g: cells.Grid = g {
+    let k = seed * 7919 + i * 104729;
+    let at = i64.and(i64.mul(k, 2654435761), 2147483647);
+    let x = i64.rem(at, std.max(1, g.columns + 4)) - 2;
+    let y = i64.rem(i64.shr_u(at, 8), std.max(1, g.rows));
+    let l = cells.Look.look(
+      if i64.and(at, 3) == 0 { cells.number(i64.and(i64.shr_u(at, 3), 255)) } else { 0 },
+      if i64.and(at, 12) == 0 { cells.rgb(i64.and(at, 255), 100, 7) } else { 0 },
+      if i64.and(at, 48) == 0 { i64.and(i64.shr_u(at, 11), 255) } else { 0 }
+    );
+    let w = i64.rem(i64.shr_u(at, 5), 12);
+    if 0 <= w && w < 12 { cells.put_text(g, x, y, PIECES[w], l) } else { g }
+  }
+}
+
+proc same_cells(ref a: cells.Grid, ref b: cells.Grid) -> Bool {
+  loop (i: i64 = 0) -> Bool {
+    if i < a.columns * a.rows {
+      if cells.same(a, b, i) { continue(i + 1) } else { break(false) }
+    } else {
+      break(true)
+    }
+  }
+}
+
+proc agrees(columns: i64, rows: i64, seed: i64) -> Bool {
+  let start = cells.new(columns, rows);
+  let s = vt.feed(vt.new(columns, rows), "\x1b[?7l");
+  // Drawn one over the other, so that most cells stay what they are.
+  loop (old: cells.Grid = start, s: vt.Screen = s, round: i64 = 0) -> Bool {
+    if round < 12 {
+      let fresh = if i64.rem(round, 4) == 3 {
+        cells.new(columns, rows)
+      } else {
+        cells.Grid.clone(old)
+      };
+      let new = drawn(fresh, seed + round, 5);
+      let out = cells.changes(old, new, round == 7, cells.Colours.all);
+      cells.Grid.free(old);
+      let s = vt.feed(s, out);
+      Str.drop(out);
+      if same_cells(s.now, new) {
+        continue(new, s, round + 1)
+      } else {
+        let a = cells.show(new);
+        let b = vt.show(s);
+        std.print_line($"{columns}x{rows}, {seed}, {round}: wanted\n{a}shown\n{b}");
+        Str.drop(a);
+        Str.drop(b);
+        cells.Grid.free(new);
+        vt.Screen.free(s);
+        break(false)
+      }
+    } else {
+      cells.Grid.free(old);
+      vt.Screen.free(s);
+      break(true)
+    }
+  }
+}
+
+proc test.a_terminal_shows_what_was_drawn_after_the_changes() -> Bool {
+  loop (seed: i64 = 0) -> Bool {
+    if seed < 60 {
+      if agrees(12, 4, seed * 100) && agrees(1, 1, seed * 100) && agrees(2, 3, seed * 100) {
+        continue(seed + 1)
+      } else {
+        break(false)
+      }
+    } else {
+      break(true)
+    }
+  }
+}
+
+proc test.nothing_is_written_when_nothing_changed() -> Bool {
+  let g = drawn(cells.new(30, 5), 3, 20);
+  let s = cells.changes(g, g, false, cells.Colours.all);
+  cells.Grid.free(g);
+  is(s, "")
+}
+
+proc test.one_letter_is_one_move_and_one_letter() -> Bool {
+  let a = put(30, 0, "the same words here");
+  let b = cells.put_text(cells.Grid.clone(a), 4, 0, "S", cells.plain());
+  let s = cells.changes(a, b, false, cells.Colours.all);
+  cells.Grid.free(a);
+  cells.Grid.free(b);
+  is(s, "\x1b[1;5H\x1b[0mS")
+}
+
+// A character that takes two cells has one look, whichever of the two is shaded.
+proc test.both_halves_of_a_wide_character_are_shaded() -> Bool {
+  loop (x: i64 = 1) -> Bool {
+    if x < 4 {
+      let old = put(6, 1, "日本");
+      let new = cells.shade(cells.Grid.clone(old), x, 0, 1, 1, -1, -1, cells.REVERSED);
+      let first = if x < 3 { 1 } else { 3 };
+      let good = for i in 0..6 with good: Bool = true {
+        let on = i64.and(cells.get(new.marks, i), cells.REVERSED) != 0;
+        good && on == (first <= i && i < first + 2)
+      };
+      let out = cells.changes(old, new, true, cells.Colours.all);
+      let s = vt.feed(vt.feed(vt.new(6, 1), "\x1b[?7l"), out);
+      let same = same_cells(s.now, new);
+      vt.Screen.free(s);
+      Str.drop(out);
+      cells.Grid.free(old);
+      cells.Grid.free(new);
+      if good && same { continue(x + 1) } else { break(false) }
+    } else {
+      break(true)
+    }
+  }
+}

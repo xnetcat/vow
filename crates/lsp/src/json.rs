@@ -12,6 +12,8 @@ pub enum Json {
     Null,
     Bool(bool),
     Num(i64),
+    /// `null` when it is no number.
+    Float(f64),
     Str(String),
     Arr(Vec<Json>),
     Obj(Vec<(&'static str, Json)>),
@@ -37,6 +39,10 @@ impl Json {
             Json::Num(n) => {
                 let _ = write!(out, "{n}");
             }
+            Json::Float(n) if n.is_finite() => {
+                let _ = write!(out, "{n}");
+            }
+            Json::Float(_) => out.push_str("null"),
             Json::Str(s) => escape(s, out),
             Json::Arr(items) => {
                 out.push('[');

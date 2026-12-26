@@ -129,6 +129,16 @@ proc sums(a: i64, b: i64) -> Bool {
     && !option.is_some(i128.try_sub(least, i128.of(1))) && i128.lt(least, p) && !i128.lt(p, p) && i128.lt(p, i128.add_wraps(p, i128.of(1)))
 }
 
+// 2^127 is no `i128`, as 2^63 is no `i64`: the quotient is the least number again.
+proc test.the_least_by_minus_one() -> Bool {
+  let half = i128.mul(-9223372036854775808, -9223372036854775808);
+  let least = i128.sub_wraps(i128.sub_wraps(i128.of(0), half), half);
+  let parts(q, r) = i128.div_rem(least, -1);
+  let parts(next, rest) = i128.div_rem(i128.add_wraps(least, i128.of(1)), -1);
+  let small = -9223372036854775808;
+  q == least && r == 0 && next == i128.sub_wraps(i128.of(-1), least) && rest == 0 && i64.div(small, -1) == small && i64.rem(small, -1) == 0
+}
+
 // The ends, and numbers of all sizes.
 fn number(i: i64) -> i64 {
   match i {

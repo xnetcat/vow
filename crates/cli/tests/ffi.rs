@@ -1,5 +1,7 @@
 //! Programs that call C (docs/FFI.md). The C side, `ffi/lib.c`, is compiled by the C compiler of the system, so that its
 //! convention is the one that counts, and the programs run with the shared library that it makes.
+// Not on Windows, where a program cannot call C yet.
+#![cfg(unix)]
 
 mod common;
 use common::*;
@@ -111,6 +113,21 @@ extern "C" proc t.sure(n: c.long) -> t.Counter = "test" "counter_new";
 extern "C" proc t.count(ref c: t.Counter) -> c.long = "test" "counter_next";
 extern "C" proc t.Counter.free(c: t.Counter) = "test" "counter_free";
 "#;
+
+/// The version of a program that has no vectors has other numbers for its types, also for what C gives.
+#[test]
+fn vectors_and_structs_of_c_in_one_program() {
+    let src = r#"import "std/simd.vow";
+extern "C" type t.Pair { pair(a: c.long, b: c.long) }
+extern "C" proc t.copy(to: c.out(t.Pair), from: c.in(t.Pair), size: c.is(16)) = "c" "memcpy";
+proc main() {
+  let p = t.copy(t.Pair.pair(3, 4));
+  let v = simd.i64x2.add(simd.i64x2.splat(p.a), simd.i64x2.splat(p.b));
+  print_line(simd.i64x2.lane(v, 0))
+}
+"#;
+    assert_eq!(Project::new("ffi\n", src).run().stdout, "7\n");
+}
 
 #[test]
 fn every_kind_of_value_reaches_c_and_comes_back() {
@@ -565,6 +582,57 @@ proc main() { t.call_text(again); }";
     assert!(out.stderr.contains("stack overflow"), "{}", out.stderr);
 }
 
+/// C keeps a proc and calls it from a function that does not mention it: `again` calls itself, and nothing in it says so.
+#[test]
+fn attack_a_circle_through_c_does_not_end() {
+    let program = |word: &str| {
+        format!(
+            "extern \"C\" proc t.keep(f: proc(n: c.long) -> Unit) = \"test\" \"keep\";
+extern \"C\" proc t.fire(n: c.long) = \"test\" \"fire\";
+proc again(n: i64) -> Unit {word} {{ if n < 0 {{ print_line(\"never\") }} else {{ t.fire(n) }} }}
+proc main() {{ t.keep(again); again(1); }}"
+        )
+    };
+    for word in ["ends", "ends by n", "forever"] {
+        Project::with_library(&program(word)).refused("E2702", "a function of C, which may call back");
+    }
+    let p = Project::with_library(&program(""));
+    let out = p.vow(&["check", "--ends"]);
+    assert!(out.stdout.contains("0 of 2 procs end") && out.stdout.contains("a function of C"), "{}{}", out.stdout, out.stderr);
+    let out = p.run();
+    assert!(out.status != Some(0) && out.stderr.contains("stack overflow"), "{}", out.stderr);
+}
+
+/// `fib` alone has a bound. Nobody knows what C takes, so nothing that reaches a call of C has one: not a recursion with a measure,
+/// not what C calls back, and not `main`, whose stack stays the usual one.
+#[test]
+fn a_call_of_c_leaves_no_bound_for_the_stack() {
+    let fib = "fn fib(n: i64) -> i64 where n <= 25 decreases n { if n < 2 { n } else { fib(n - 1) + i64.xor(fib(n - 2), n) } }";
+    let deep = format!(
+        "extern \"C\" proc t.labs(n: c.long) -> c.long = \"c\" \"labs\";
+extern \"C\" proc t.call_text(f: proc(ref s: c.string) -> Unit) = \"test\" \"call_text\";
+{fib}
+proc down(n: i64) -> i64 {{ if n <= 0 {{ 0 }} else {{ let r = down(n - 1); i64.xor(t.labs(0 - r), n) }} }}
+proc hear(ref s: Str) -> Unit {{ print_line(s); io.print_i64(fib(20)); }}
+proc main() {{ t.call_text(hear); io.print_i64(down(3)); }}"
+    );
+    let p = Project::with_library(&deep);
+    let out = p.vow(&["check", "--stack"]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    assert!(out.stdout.contains("stack of main (") && out.stdout.contains("): no bound"), "{}", out.stdout);
+    assert!(out.stdout.lines().any(|l| l.starts_with("no bound: ") && l.contains("the function of C takes")), "{}", out.stdout);
+    let out = p.vow(&["check", "--stack", "--most", "1G"]);
+    assert!(out.status == Some(1) && out.stderr.contains("E2700") && out.stderr.contains("-> C ?"), "{}", out.stderr);
+    assert_eq!(p.run().status, Some(0));
+    // The declaration alone does not matter.
+    let p = Project::with_library(&format!(
+        "extern \"C\" proc t.labs(n: c.long) -> c.long = \"c\" \"labs\";\n{fib}\nproc main() {{ io.print_i64(fib(25)); }}"
+    ));
+    // On macOS 64 KB are for the functions of the system alone.
+    let out = p.vow(&["check", "--stack", "--most", "1M"]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+}
+
 #[test]
 fn only_a_package_that_says_ffi_calls_c() {
     let src = "extern \"C\" proc t.abs(n: c.int) -> c.int = \"c\" \"abs\";\nproc main() -> i64 { t.abs(-3) }";
@@ -681,6 +749,19 @@ proc main() { go(3); }";
     Project::with_library(src).refused("E4045", "a variable from outside");
 }
 
+/// C knows nothing of borrowing: a proc that it calls gives a value that nobody else has, or none.
+#[test]
+fn c_gets_no_part_of_what_it_lends() {
+    let start = "type Held : Own { held(s: Str) }
+extern \"C\" proc t.pick(ghost T: Own, d: c.data(T), f: proc(ref d: c.data(T)) -> c.data(T)) = \"test\" \"pick\";
+proc same(ref d: Held) -> ref Held { d }
+proc main() { t.pick(Held.held(Str.clone(\"a\")), ";
+    let refused = |f: &str, code: &str, says: &str| Project::with_library(&format!("{start}{f}); }}")).refused(code, says);
+    refused("same", "E2050", "`same`");
+    refused("proc(ref d: Held) => same(d)", "E2050", "");
+    refused("proc(ref d: Held) => d", "E2505", "`d`");
+}
+
 /// What C keeps for a program is one word.
 #[test]
 fn a_value_that_c_passes_on_is_one_word() {
@@ -698,8 +779,34 @@ fn other_targets() {
     let build = |target: &str| p.vow(&["build", "--target", target, "-o", s(&p.0.path("other"))]);
     let out = build("wasm");
     assert!(out.status == Some(1) && out.stderr.contains("error[E3900]"), "{}", out.stderr);
+    let out = build("windows-x86_64");
+    assert!(out.status == Some(1) && out.stderr.contains("error[E4070]"), "{}", out.stderr);
     for target in ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64"] {
         let out = build(target);
         assert_eq!(out.status, Some(0), "{target}: {}", out.stderr);
     }
+}
+
+/// What C holds back is written once: a process that could not become the other program ends without it.
+#[test]
+fn a_program_that_does_not_start_writes_nothing_of_c() {
+    let src = r#"
+import "std/process.vow";
+extern "C" proc t.puts(ref s: c.string) -> c.int = "c" "puts";
+// `process.run` needs threads, which a program that calls C does not have on Linux.
+proc start(c: process.Command) {
+  match process.start(c) {
+    ok(child) => print_line(process.reap(process.drop_ends(child))),
+    error(code) => print_line(code),
+  }
+}
+proc main() -> i64 {
+  t.puts("held back");
+  start(process.command("/none"));
+  start(process.dir(process.command("/bin/sh"), "/none"));
+  0
+}
+"#;
+    // C writes at the end, after all that Vow writes.
+    Project::new("ffi\n", src).gives(Some(0), "2\n2\nheld back\n", "");
 }

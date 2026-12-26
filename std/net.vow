@@ -78,6 +78,17 @@ builtin proc net.receive_from_once(
 ) -> io.Read(n, len)
   where 0 <= len, len <= n - 40;
 
+// ----- Waiting for many -----
+
+// The number of an open file for the system. Nothing makes a handle of a number, so it says something only to `net.watch_once`.
+builtin proc net.number(ref h: io.Handle) -> i64;
+
+// `ppoll` for the entries in the `size` bytes of `b` from 16 on. An entry has eight bytes: a number of `net.number` in four, what is
+// asked in two (1: whether there is something to read), and what is so in two. The first sixteen bytes say for how long to wait:
+// seconds and nanoseconds. Safe: the kernel changes these bytes and no others, and checks each number.
+builtin proc net.watch_once(ghost n: i64, b: Bytes(n), size: i64) -> io.Filled(n)
+  where 0 <= size, size <= n - 16;
+
 // ----- Addresses -----
 
 // An IP address and a port. `v4`: the address as a number of 32 bits. `v6`: its two halves of
@@ -262,38 +273,33 @@ fn net.show(a: net.Address) -> Str {
 
 // Four numbers from 0 to 255 with dots between them, and nothing else. A number has no zero
 // before it: some programs read those as octal.
-proc net.parse_v4(ref s: Str) -> option.Option(i64) {
-  loop (at: i64 = 0, part: i64 = 0, ip: i64 = 0) -> option.Option(i64) {
-    let end = if part == 3 { Str.len(s) } else { option.or(text.find_byte(s, '.', at), 0 - 1) };
-    let piece = text.slice(s, at, end);
-    let n = Str.len(piece);
-    let value = option.or(text.parse_i64(piece), 0 - 1);
-    let zero = text.byte_at(piece, 0) == '0';
-    Str.drop(piece);
-    let good = if end < at {
-      false
-    } else if n < 1 {
-      false
-    } else if 3 < n {
-      false
-    } else if zero {
-      n == 1
-    } else if value < 0 {
-      false
-    } else {
-      value < 256
-    };
-    if good {
-      if part == 3 {
-        break(option.Option.some(ip * 256 + value))
+proc net.part_v4(ref s: text.Part) -> option.Option(i64) {
+  // `n` is the number so far, or -1 before its first digit.
+  loop (i: i64 = 0, part: i64 = 0, n: i64 = -1, ip: i64 = 0) -> option.Option(i64) where 0 <= i {
+    if i < text.part_len(s) {
+      let b = s[i];
+      if text.is_digit(b) {
+        let next = if n < 0 { b - '0' } else { n * 10 + b - '0' };
+        if n == 0 || 255 < next {
+          break(option.Option.none())
+        } else {
+          continue(i + 1, part, next, ip)
+        }
+      } else if b == '.' && 0 <= n && part < 3 {
+        continue(i + 1, part + 1, -1, ip * 256 + n)
       } else {
-        continue(end + 1, part + 1, ip * 256 + value)
+        break(option.Option.none())
       }
+    } else if part == 3 && 0 <= n {
+      break(option.Option.some(ip * 256 + n))
     } else {
       break(option.Option.none())
     }
   }
 }
+
+// The same for a whole text.
+proc net.parse_v4(ref s: Str) -> option.Option(i64) { net.part_v4(text.whole(s)) }
 
 type net.V6 { none, some(high: i64, low: i64) }
 
@@ -313,11 +319,10 @@ proc net.parse_groups(ref s: Str, from: i64, to: i64) -> net.Groups {
     loop (at: i64 = from, count: i64 = 0, high: i64 = 0, low: i64 = 0) -> net.Groups {
       let colon = option.or(text.find_byte(s, ':', at), to);
       let end = if colon < to { colon } else { to };
-      let piece = text.slice(s, at, end);
-      let dotted = if end == to { net.parse_v4(piece) } else { option.Option.none() };
-      let value = option.or(text.parse_hex(piece), 0 - 1);
-      let n = Str.len(piece);
-      Str.drop(piece);
+      let piece = text.part(s, at, end);
+      let dotted = if end == to { net.part_v4(piece) } else { option.Option.none() };
+      let value = option.or(text.part_hex(piece), 0 - 1);
+      let n = text.part_len(piece);
       match dotted {
         some(ip) => {
           let some(high, low) = net.shift_in(high, low, i64.shr_u(ip, 16)) else {
@@ -539,6 +544,20 @@ proc net.accept_until(ref l: net.Listener, ref s: task.Stop) -> io.Open {
   }
 }
 
+// A connection that is there already, or the error `io.timed_out()`. The listener must not wait by itself: `net.set_at_once(l.h, true)`.
+proc net.accept_now(ref l: net.Listener) -> io.Open {
+  loop () -> io.Open {
+    match net.accept_once(l.h) {
+      ok(c) => break(io.Open.ok(c)),
+      error(code) => if code == io.interrupted() || net.gone_before(code) {
+        continue()
+      } else {
+        break(io.Open.error(code))
+      },
+    }
+  }
+}
+
 // How long `net.accept` may wait. 0: for ever.
 proc net.set_accept_timeout(ref l: net.Listener, ns: i64) -> io.Done {
   let mk(h) = l;
@@ -583,11 +602,15 @@ proc net.connect(a: net.Address, wait: i64) -> io.Open {
   let b = net.encoded(a)?;
   let h = net.socket(a, 1)?;
   net.set_timeout(h, 21, wait);
-  let r = loop () -> io.Done {
+  let r = loop (tries: i64 = io.tries()) -> io.Done {
     match net.connect_once(h, b, 28) {
       ok => break(io.Done.ok),
       // Connecting goes on, and the same call again waits for it.
-      error(code) => if code == io.interrupted() { continue() } else { break(io.Done.error(code)) },
+      error(code) => if code == io.interrupted() && 0 < tries {
+        continue(tries - 1)
+      } else {
+        break(io.Done.error(code))
+      },
     }
   };
   Bytes.drop(b);
@@ -738,10 +761,14 @@ proc net.set_udp_timeout(ref u: net.Udp, ns: i64) -> io.Done {
 proc net.send_to(ref u: net.Udp, a: net.Address, ref s: Str) -> io.Done {
   let mk(h) = u;
   let b = net.encoded(a)?;
-  let r = loop () -> io.Done {
+  let r = loop (tries: i64 = io.tries()) -> io.Done {
     match net.send_to_once(h, b, 28, s, 0, Str.len(s)) {
       ok(count) => break(io.Done.ok),
-      error(code) => if code == io.interrupted() { continue() } else { break(io.Done.error(code)) },
+      error(code) => if code == io.interrupted() && 0 < tries {
+        continue(tries - 1)
+      } else {
+        break(io.Done.error(code))
+      },
     }
   };
   Bytes.drop(b);

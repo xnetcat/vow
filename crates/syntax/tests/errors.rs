@@ -340,9 +340,15 @@ fn version_1_syntax_errors() {
     let m = only("E0105", "type T { mk(ref x: i64) }");
     assert!(m.contains("a constructor field"), "{m}");
     only("E0105", "type T(ref A: Type) { mk }");
-    only("E0105", "proc t() -> i64 { loop (ref i: i64 = 0) -> i64 { break(i) } }");
     let m = only("E0106", "proc t(n: i64) -> i64 decreases n { 0 }");
     assert!(m.contains("only a `fn`"), "{m}");
+    only("E2704", "fn t(n: i64) -> i64 ends { 0 }");
+    only("E2704", "fn t(n: i64) -> i64 where 0 <= n ends by n { 0 }");
+    only("E2704", "fn t(n: i64) -> i64 forever { 0 }");
+    only("E2705", "proc t() -> i64 { loop (i: i64 = 0) -> i64 ends { break(i) } }");
+    only("E0100", "proc t() -> i64 ends forever { 0 }");
+    only("E0100", "proc t() -> i64 forever by 3 { 0 }");
+    only("E0100", "proc t() -> i64 { loop (i: i64 = 0) -> i64 ends by { break(i) } }");
     only("E0107", "import \"a.vow\";");
     only("E0108", "extern proc e() -> i64 = \"\\xff\" \"n\";");
     only("E0108", "extern proc e() -> i64 = \"m\" \"\\xc3\";");
@@ -412,7 +418,8 @@ fn every_code_is_documented_and_unique() {
         assert!(!desc.is_empty() && !desc.contains('\n'));
         assert!(
             code.len() == 5
-                && (code.starts_with("E0") || code.starts_with("E1") || code.starts_with("E404") || *code == codes::PAR_EARLIER_RESULT)
+                && (["E0", "E1", "E27", "E404"].iter().any(|c| code.starts_with(c))
+                    || [codes::PAR_EARLIER_RESULT, codes::BENCH_NAME, codes::LENDS].contains(code))
         );
     }
 }
@@ -435,6 +442,24 @@ fn pattern_errors() {
     only("E0115", &int(&format!("{many}_ => 0")));
 }
 
+/// `-> ref T` needs somebody who lends (LANGUAGE.md 7.5).
+#[test]
+fn lent_result_errors() {
+    let m = only("E2550", "fn t(a: Nat) -> ref Nat { a }");
+    assert!(m.contains("no") || m.contains("none"), "{m}");
+    let m = only("E2550", "fn t(ref a: Nat, b: Nat) -> ref(b) Nat { a }");
+    assert!(m.contains("`b`"), "{m}");
+    only("E2550", "fn t(ref a: Nat) -> ref(c) Nat { a }");
+    only("E2550", "fn t(ref a: Nat) -> ref(a, a) Nat { a }");
+    only("E2550", "export fn t(ref a: Nat) -> ref Nat { a }");
+    only("E2550", "extern proc t(ref a: Nat) -> ref Nat = \"m\" \"t\";");
+    only("E2550", "extern \"C\" proc t(ref a: c.string) -> ref c.string = \"c\" \"t\";");
+    only("E2550", "extern \"C\" proc t(f: proc(ref a: c.string) -> ref c.int) = \"c\" \"t\";");
+    only("E2550", "service s { get(ref a: Nat) -> ref Nat }");
+    only("E0100", "fn t(ref a: Nat) -> ref() Nat { a }");
+    only("E0100", "fn t(f: (ref a: Nat) -> ref Nat) -> i64 { 0 }");
+}
+
 #[test]
 fn par_let_errors() {
     let m = only("E2531", "proc t() -> i64 { par let a = q(), b = p(a); b }");
@@ -442,6 +467,9 @@ fn par_let_errors() {
     // One error, also where the name is moved in front of the statement.
     only("E2531", "proc t() -> i64 { par let a = q(), b = p(p(a)); b }");
     only("E2531", "proc t() -> i64 { par let a = q(), b: Eq(i64, a, a) = p(1); 1 }");
+    // The names in the type of a loop variable are read once, also when there is a measure: twice for each of these is more than the age of the world.
+    let ty = (0..60).fold("i64".to_string(), |t, _| format!("loop (x: {t} = 0) -> i64 ends by 0 {{ break(0) }}"));
+    assert!(!errs(&format!("{PRELUDE}\nproc t() -> i64 {{ par let a = q(), b = {ty}; 1 }}")).is_empty());
     only("E0100", "proc t() -> i64 { par let a = q(); a }");
     only("E0100", "proc t() -> i64 { par let a = q(), ; a }");
     only("E0100", "proc t() -> i64 { par a = q(), b = q(); a }");
@@ -538,7 +566,9 @@ fn group_errors() {
     let after = "proc after() -> i64 { let x = a(); let y = b(); x + y }";
     let b = "proc b() -> i64 { a() }";
     let m = only("E1044", &format!("rec {{ fn a() -> i64 {{ 1 }} {b} }} {after}"));
-    assert!(m.contains("`fn`"), "{m}");
+    assert!(m.contains("`fn`") && m.contains("found keyword `proc`"), "{m}");
+    only("E1044", "rec { fn a() -> i64 { 1 } type A { a } } fn d() -> i64 { a() }");
+    only("E0100", "rec { fn a(n: i64) -> i64 decreases { 1 } fn b(n: i64) -> i64 decreases n { 1 } } fn d() -> i64 { a(b(1)) }");
     only("E1044", &format!("rec {{ {b} export fn a() -> i64 {{ 1 }} }} {after}"));
     only("E1044", "rec { type A { a } proc c() -> i64 { 1 } } proc d() -> i64 { c() }");
     only("E1044", "rec { axiom c: i64; }");
@@ -551,6 +581,11 @@ fn group_errors() {
     only("E0100", &format!("rec {{ proc a() -> i64 {{ 1 }} ; {b} }} {after}"));
     only("E0100", &format!("rec {{ proc a() -> i64 {{ 1 }} let {b} }} {after}"));
     only("E0100", "rec { export }");
+    // An error before a group does not reach into it.
+    only(
+        "E0100",
+        "fn z() -> i64 { 1 + rec { fn a(n: i64) -> i64 decreases n { b(n) } fn b(n: i64) -> i64 decreases n { 1 } } fn d() -> i64 { a(1) }",
+    );
     only("E0100", "rec proc c() -> i64 { 1 }");
     only("E0100", "rec { proc c() -> i64 { 1 }");
     // A group is no member, and a word of that name is free everywhere else.
@@ -573,9 +608,9 @@ fn a_call_of_a_later_proc_says_what_to_do() {
     };
     assert!(note("proc a() -> i64 { b() } proc b() -> i64 { a() }").contains("`rec { proc .. proc .. }`"));
     assert!(note("proc a() -> i64 { b() } rec { proc c() -> i64 { b() } proc b() -> i64 { a() } }").contains("`rec { proc .. proc .. }`"));
-    // No group helps a `fn`, or a call of one.
-    assert!(!note("fn a() -> i64 { b() } fn b() -> i64 { a() }").contains("rec"));
-    assert!(!note("proc a() -> i64 { b() } fn b() -> i64 { 1 }").contains("rec"));
+    // A group of `fn`s needs measures, and nothing else goes in one.
+    assert!(note("fn a() -> i64 { b() } fn b() -> i64 { a() }").contains("`rec { fn .. decreases n { .. } fn .. }`"));
+    assert!(!note("type A { a(b: B) } type B { b }").contains("rec"));
 }
 
 /// The codes of the short forms (LANGUAGE.md 3.7); `light.rs` says more about them.
@@ -614,6 +649,20 @@ fn short_form_errors() {
     only("E0100", "proc t() { for i in 0..3 with s {} }");
     only("E0100", "type P { p(x: i64) } fn t(p: P) -> P { p with {} }");
     only("E0100", "type P { p(x: i64) } fn t(p: P) -> P { p with { x: 1 } }");
+}
+
+#[test]
+fn bench_errors() {
+    let long = "x".repeat(101);
+    for name in ["", "  ", "a`b", "a\\\"b", "a\\\\b", "a\\nb", &long] {
+        only("E5100", &format!("proc bench.each(run: proc(i: i64) -> i64) {{ }} bench \"{name}\" {{ 1 }}"));
+    }
+    // Its own proc for the round, which the library has.
+    only("E1001", "bench \"a\" { 1 }");
+    only("E1003", "proc bench.each(run: proc(i: i64) -> i64) { } bench \"a\" { 1 } bench \"a\" { 2 }");
+    only("E0100", "bench \"a\" 1");
+    // The word is a name elsewhere, and a block never has the name of a proc.
+    ok("proc bench.each(run: proc(i: i64) -> i64) { } proc bench(bench: i64) -> i64 { bench } bench \"each\" { bench(1) }");
 }
 
 const CLOCK: &str = "service Clock { now() -> i64 = q, sleep(ns: i64) -> i64 = p } service Fake { get() -> i64 }";
@@ -832,6 +881,7 @@ fn every_code_is_exercised() {
     not_visible_error();
     pattern_errors();
     par_let_errors();
+    lent_result_errors();
     derive_errors();
     errors_of_a_derive_of_the_program();
     property_errors();
@@ -839,6 +889,7 @@ fn every_code_is_exercised() {
     short_form_errors();
     service_errors();
     service_syntax_and_name_errors();
+    bench_errors();
     foreign_errors();
     // Its places are tested in `tests/hoist.rs`.
     only("E1058", "proc t(x: i64) -> i64 { let a = if x < 1 { p(x)? } else { 2 }; a }");

@@ -4,16 +4,16 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 8,749 lines | accept a false proof, if the second checker does too |
-| the search for proofs, in `crates/kernel` too (not trusted) | 2,324 lines | miss a proof; the kernel and the second checker check each proof that it finds |
-| what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 431 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
-| `crates/recheck`, the second checker | 6,757 lines | written separately; it checks every declaration that the first one accepts |
+| `crates/kernel`, the type checker | 9,772 lines | accept a false proof, if the second checker does too |
+| the search for proofs, in `crates/kernel` too (not trusted) | 2,495 lines | miss a proof; the kernel and the second checker check each proof that it finds |
+| what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 434 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
+| `crates/recheck`, the second checker | 7,247 lines | written separately; it checks every declaration that the first one accepts |
 | `crates/arith`, the solver behind `auto` | 3,443 lines | accept a false fact; both checkers use it |
-| `crates/linear`, ownership | 1,364 lines | use after free, double free, a leak, if the second ownership checker does too |
-| the second ownership checker, in `crates/recheck` too | 1,116 lines | nothing alone; both have to accept a program |
-| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 3,553 lines | read or write anywhere, in a program that calls C or in a library |
-| `axiom`s in `std/` | 69 | 46 on arrays, byte buffers and strings, 21 on vectors, 2 on `i64.ctz` |
-| trusted `builtin`s in `std/` | 444 functions, 26 types; 295 and 12 of them are vectors, about which nothing is stated | a signature that promises more than the code does |
+| `crates/linear`, ownership | 1,555 lines | use after free, double free, a leak, if the second ownership checker does too |
+| the second ownership checker, in `crates/recheck` too | 1,331 lines | nothing alone; both have to accept a program |
+| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 3,586 lines | read or write anywhere, in a program that calls C or in a library |
+| `axiom`s in `std/` | 38 | 6 on what memory does, 7 on strings, 9 on `vec.Vec`, 3 on `i64.ctz`; 13 on vector instructions, in a file that only programs with proofs about them import |
+| trusted `builtin`s in `std/` | 469 functions, 26 types; 295 and 12 of them are vectors, about which only the 13 axioms of `std/laws/simd.vow` say something | a signature that promises more than the code does |
 
 The other short forms are part of the first row. For types like `i64 where 0 <= self`, named arguments and `==`, the first checker builds finished terms and compares the types itself. If it left out
 a comparison, only the second checker would find it.
@@ -24,20 +24,71 @@ Also trusted:
   statement of each declaration is read again by a second parser and compared with what was checked ([Language](LANGUAGE.md#96-checking-and-trust)).
 - The compiler after the checkers: lowering, optimiser and code generators. They are tested against an interpreter with random programs. Optimised code has no bounds
   checks, so a mistake there can corrupt memory.
-- In a program that calls C ([FFI](FFI.md)): each `extern "C"` declaration, which `vow check` lists, and the C library itself. (That the program calls C as the
+- In a program for Windows, `system.rt` in `crates/backend/src/x86win`: 2,700 lines that do there what the kernel does on Linux.
+- In a program that calls C ([FFI](FFI.md)): each `extern "C"` declaration, which `vow check` lists, and the C library itself. A program with `--window` calls C, too: the declarations are those of
+  the library, and `vow check --window` lists them. (That the program calls C as the
   declaration says is compared a second time, too.) A mistake in one of them can read or write
   anywhere.
 - In a library for C (`vow build --emit`): whoever calls it. A function tests its conditions where a program can test them; the header lists the others.
-- Whoever can write to the directory `.vow-cache`, which says what was checked already. `vow check --no-cache` checks everything again.
+- What `vow` remembers of earlier runs, in the directory `.vow-cache`: see below. `--no-cache` uses none of it.
 
 `vow check FILE` lists the `axiom`s that your own files declare and the laws of the library that the program uses.
+
+## What is remembered
+
+`vow check`, `vow build` and `vow run` keep six kinds of entries in `.vow-cache` (or `$VOW_CACHE_DIR`), so that a second run is short.
+
+| Entry | What it is believed to say | When it counts |
+|---|---|---|
+| a declaration | both checkers accepted it, and this is its elaborated form | the same declaration, and everything it mentions means the same |
+| a file | the same of all its declarations | the same text and names from the files that it imports, and everything it mentions means the same |
+| what a `derive` of the program made | the function gave this text for the type, in so many steps | the same type, and the same text of the file with the function and of all that it imports |
+| a comparison | the second parser read the same in the file as was checked | the same file, and all that it asked about other files is answered the same |
+| code | this is what the code generator makes of the program | the same lowered program, target and options |
+| a run | what the command said and built | the same command and options in the same directory, and the same files at the same paths |
+
+- **Every entry belongs to one compiler.** The key has a hash of the sources of both checkers, and that of all others a hash of the whole compiler with its library.
+- **With and without the second checker are two worlds.** What was checked with `--no-recheck` is found by runs with `--no-recheck` only. A run with the second checker
+  checks it again. Code does not say that anything was checked, so both use the same.
+- **What a `proc` does is not part of its meaning, but for whether it ends.** A proc never computes in a type, so a declaration that calls one depends on its type, and on what
+  the kernel found in its body about its end ([`LANGUAGE.md`](LANGUAGE.md) 5.12): `ends`, `forever` or nothing. Both checkers keep to that; if
+  one did not, a change in the body of a proc could go unnoticed by its callers.
+- **Files are compared by their SHA-256**, not by their times. The hash is of the text that was checked, also when the file changes during the run.
+- **Only what you wrote counts.** Each entry has a code (HMAC-SHA256) that is made with a key of yours: 32 random bytes in a file that only you can read, outside of
+  every project. A `.vow-cache` that came with a cloned repository or an archive was written with another key, so nothing in it is used, and your own entries take its
+  place. An entry that is cut, changed or under another name counts as none, too.
+- **The key** is `~/.local/state/vow/key`, or `$XDG_STATE_HOME/vow/key`, and on macOS `~/Library/Application Support/vow/key`. The first command that needs it makes it.
+  If you delete it, everything is checked once more. `vow` says so and works without a cache if there is no key and none can be made, if the mode of the file lets others read or
+  write it, or if the directory that it would be made in belongs to another user, as with `sudo` in the home of who called it. It does not look at access control lists,
+  which macOS and some Linux systems have besides the mode.
+- **On Windows there is no such file.** `vow` would have to ask there who made it and who can read it, and does not do that yet. So nothing is kept, and each run checks everything, as with
+  `--no-cache`. With a key in `VOW_CACHE_KEY` there is a cache as elsewhere, but `vow` does not look at who can write to its directories.
+- **A key that is with the program is refused**, because it can have come with it: files that you unpacked belong to you. With links resolved, that is a key below the directory that
+  holds the cache, below the one that `vow` runs in, or below one with a `vow.pkg`. One place counts always: the usual one that is named above, `.local/state` or `Library/Application Support`, in the home that the system's list
+  of users has for you. `$HOME` does not decide that. So a program directly in your home, or in `/` of a container, has a cache, and a directory with a program that is only
+  declared to be the home has none. `vow` says so then, and `VOW_CACHE_KEY` can hold a key.
+- **Who has the key can write entries**: make a program "check", and choose what `vow run` runs. That is every program that runs as you, which could also change your sources
+  and `vow` itself.
+- **On a computer with other users**, `vow` uses the cache and each directory in it only if it belongs to you, is no link, and nobody else can write to it. Otherwise
+  it says so and does that part of the work again. Of a `.vow-cache` and the directories in it that it uses, it takes the right to write from others first: version 0.1.0 made them with the
+  rights of all new directories. What others put there before lacks your key and is not used. It does not look at the directories above. Who can write to one of those can put another cache there while `vow` runs,
+  and other sources, too.
+- **In CI and in containers** the home is often new for each job. The key is new then, too, and a cache from an earlier job is not used. `VOW_CACHE_KEY` can hold a key
+  instead: any text of 32 characters or more, such as `openssl rand -hex 32` prints. Jobs that share a `$VOW_CACHE_DIR` find what the others wrote if they have the same
+  one, and otherwise each replaces the entries of the others. Treat it as a secret, and do not give it to jobs that run changes of strangers, which could write entries for all others:
+  without it they only do not find what the others wrote. A program that `vow run` or `vow test` starts can read it.
+- **The entries stay below 512 MiB.** Those that were not used for the longest time go first. Files that `vow` did not write stay, also if `$VOW_CACHE_DIR` has other things in it.
+
+An entry of a file or a run is a shorter way to what the entries of the declarations said before. Neither makes something count that would not have counted declaration by
+declaration, but for a mistake in `crates/cache` or in `units.rs`, `compared.rs`, `code.rs` or `again.rs` of `crates/cli/src`. A release should be built with `--no-cache`.
 
 ## What a check does not say
 
 - **A number may be too large.** Where nothing proves that a sum, a difference or a product fits into an `i64`, the program tests it and ends if it does
   not. A package with `overflow prove` compiles only with the proofs; in one with `overflow wrap` such a number is wrong and nothing says so.
-- **A `proc` may not end.** It can loop for ever, wait for a channel for ever, or run out of stack. A `fn` always ends. `vow test --schedules` runs a test in many
-  orders of its threads and finds deadlocks.
+- **A `proc` may not end**, unless it says `ends`: then both checkers proved that it does a finite number of steps, which leaves waiting for a channel or a
+  socket for ever ([`LANGUAGE.md`](LANGUAGE.md) 5.12). One that says `forever` goes on only in loops with that word. `vow check --ends` lists the others, and `vow check --stack` says which recursion has no bound. A `fn` always ends. `vow test --schedules` runs a test in many
+  orders of its threads and finds deadlocks. `vow check --waits` lists where threads could wait for each other's locks, channels, cells and tokens in a circle, and says what it does not look at; that the list is complete is not checked a second time.
 - **Only what is stated is proved.** If a type says that the result is not less than either argument, a function that returns one more than both is accepted.
 - **The outside world.** What a file holds or a server answers is never a fact. Test it.
 - **The cryptography** is tested against OpenSSL and has not been audited. [TLS](TLS.md) says what it rests on.

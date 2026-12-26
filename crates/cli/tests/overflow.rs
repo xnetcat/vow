@@ -1,4 +1,4 @@
-//! `+`, `-` and `*` where a result may not be an `i64` (docs/LANGUAGE.md 5.12): what a package says about it, what a
+//! `+`, `-` and `*` where a result may not be an `i64` (docs/LANGUAGE.md 5.13): what a package says about it, what a
 //! program does that goes too far, on each target, and that nobody gets around it.
 
 mod common;
@@ -55,6 +55,33 @@ fn everywhere(dir: &TempDir) -> Out {
         assert!(wasm.stderr.contains(&format!("vow abort 134: {}\n", out.stderr.trim())), "as WebAssembly: {}", wasm.stderr);
     }
     out
+}
+
+/// `app.main()` of `web/vow.js` ends as the native program does, and says why, also where the sum is in another thread.
+#[test]
+fn a_module_in_every_engine() {
+    let sum = "fn far(n: i64) -> i64 { n + 4611686018427387904 }\n";
+    let alone = "proc main() { print_line(far(1)); print_line(far(4611686018427387904)); }\n";
+    let threads = "proc main() {\n  par let a = far(4611686018427387904), b = far(1);\n  print_line(a);\n  print_line(b);\n}\n";
+    for (name, main, more) in [("engine", alone, &[][..]), ("engine-threads", threads, &["--threads"])] {
+        let main = format!("{sum}{main}");
+        let dir = files(name, &[("main.vow", &main)]);
+        let native = vow(&["run", s(&dir.path("main.vow")), "--no-cache"]);
+        assert_eq!(native.status, Some(134), "{name}: {}", native.stderr);
+        assert!(native.stderr.ends_with("the sum does not fit into an `i64`\n"), "{name}: {}", native.stderr);
+        let module = dir.path("m.wasm");
+        let main = dir.path("main.vow");
+        let built = vow(&[&["build", s(&main), "--target", "wasm", "-o", s(&module), "--no-cache"], more].concat());
+        assert_eq!(built.status, Some(0), "{}", built.stderr);
+        for engine in engines() {
+            let out = run_cmd(&mut in_engine(engine, &module), Duration::from_secs(60));
+            assert_eq!(
+                (out.stdout, out.stderr, out.status),
+                (native.stdout.clone(), native.stderr.clone(), native.status),
+                "{name}: {engine}"
+            );
+        }
+    }
 }
 
 /// The three operations, and the negation, at the first number for which they do not fit. The arguments are not known to the
@@ -337,8 +364,8 @@ fn constants_and_tables() {
 /// A function that C calls ends the process like a program of its own: with the place in the text, in every kind of file.
 #[test]
 fn a_library_for_c() {
-    if native() == "macos-x86_64" {
-        return; // It has no libraries.
+    if ["macos-x86_64", "windows-x86_64"].contains(&native()) {
+        return; // They have no libraries.
     }
     let text = "export fn t.next(a: i64) -> i64 { a + 1 }\nexport fn t.wraps(a: i64) -> i64 { a +% 1 }\n";
     let c = "#include <stdint.h>\n#include <stdio.h>\nint64_t t_next(int64_t); int64_t t_wraps(int64_t);\n\
@@ -370,7 +397,7 @@ fn a_library_for_c() {
 fn every_target_is_built() {
     let dir = files("overflow-targets", &[("main.vow", GROWS)]);
     let (main, to) = (dir.path("main.vow"), dir.path("out"));
-    for target in ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64", "wasm"] {
+    for target in ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64", "windows-x86_64", "wasm"] {
         for options in [&[][..], &["--no-opt"]] {
             let args = ["build", s(&main), "--target", target, "-o", s(&to), "--no-cache"];
             let built = vow(&[&args[..], options].concat());
@@ -383,15 +410,17 @@ fn every_target_is_built() {
 }
 
 /// A recursion that adds a constant to its result is a loop, with a test of `n - 1` in it too, and what ends it is what ends the
-/// recursion: that test where it comes first, and else the sum.
+/// recursion: that test where it comes first, and else the sum. What it starts from may be any number.
 #[test]
 fn a_recursion_that_counts() {
-    let count = |part: &str, from: &str| {
+    let count_from = |part: &str, from: &str, x: &str| {
         let text = format!(
-            "proc f(n: i64) -> i64 {{ if n == 0 {{ 0 }} else {{ {part} + f(n - 1) }} }}\nproc main() {{ print_line(1); print_line(f({from})); }}\n"
+            "proc f(n: i64, x: i64) -> i64 {{ if n == 0 {{ x }} else {{ {part} + f(n - 1, x) }} }}\n\
+             proc main() {{ print_line(1); print_line(f({from}, {x})); }}\n"
         );
         files("overflow-count", &[("main.vow", &text)])
     };
+    let count = |part: &str, from: &str| count_from(part, from, "0");
     for (part, from, stdout, says) in [
         ("3", "1000", "1\n3000\n", ""),
         ("2147483648", "-9223372036854775805", "1\n", "difference"),
@@ -409,8 +438,229 @@ fn a_recursion_that_counts() {
         );
         assert!(out.stderr.contains(says), "{part} {from}: {}", out.stderr);
     }
+    for (from, x, ends) in
+        [("5", MIN, Some("-9223372036854775803")), ("5", "9223372036854775802", Some(MAX)), ("6", "9223372036854775802", None)]
+    {
+        let out = everywhere(&count_from("1", from, x));
+        let want = ends.map_or("1\n".to_string(), |end| format!("1\n{end}\n"));
+        assert_eq!((out.stdout, out.status), (want, Some(if ends.is_some() { 0 } else { 134 })), "{from} from {x}: {}", out.stderr);
+    }
     // Deeper than any stack.
-    let dir = count("1", "20000000");
-    let out = vow(&["run", s(&dir.path("main.vow"))]);
-    assert_eq!((out.stdout.as_str(), out.status), ("1\n20000000\n", Some(0)), "{}", out.stderr);
+    for x in ["0", "-7"] {
+        let dir = count_from("1", "20000000", x);
+        let out = vow(&["run", s(&dir.path("main.vow"))]);
+        let end = 20_000_000 + x.parse::<i64>().expect("a number");
+        assert_eq!((out.stdout, out.status), (format!("1\n{end}\n"), Some(0)), "{}", out.stderr);
+    }
+}
+
+/// Loops that the optimiser once got wrong: the bound of a sum that itself did not fit, a sum that is the next value of two
+/// variables where the other side keeps only one of them, and a test whose result nothing reads, computed in a register that held
+/// something else. `crates/backend/tests/sums.rs` makes such loops at random.
+#[test]
+fn loops_that_were_wrong() {
+    const NUM: &str = "import \"std/text.vow\";\nimport \"std/option.vow\";\n\
+        proc num(s: Str) -> i64 { let r = option.or(text.parse_i64(s), 0); Str.drop(s); r }\n";
+    let fits_not = |at: &str| (Some(134), format!("main.vow:{at}: the sum does not fit into an `i64`"));
+    let prints = |n: i64| (Some(0), n.to_string());
+    let cases = [
+        (
+            "a bound that did not fit",
+            r#"proc f(p: i64, x: i64, y: i64, z: i64, s: i64, rounds: i64, stop: i64) -> i64 { if 1 <= x && 1 <= y && 1 <= z && 0 <= p && 0 <= s && s <= 144115188075855872 { loop (c: i64 = 0, k: i64 = 0, sum: i64 = 0) -> i64 { if c < 100 && k != rounds { let t = loop (j: i64 = -9223372036854775808, acc: i64 = c) -> i64 { if j < 9223372036854775807 && j != stop { continue(j + 1, acc +% p) } else { break(acc) } }; continue(t +% x +% y +% z, k +% 1, sum + s) } else { break(sum) } } } else { -1 } }
+proc main() -> i64 { io.print_i64(f(num("5"), num("9223372036854775807"), num("9223372036854775807"), num("2"), num("144115188075855872"), num("80"), num("-9223372036854775808"))); 0 }"#,
+            fits_not("4:437"),
+        ),
+        (
+            "a sum for two variables",
+            r#"proc both(n: i64, m: i64) -> i64 { loop (i: i64 = 0, a: i64 = 0, b: i64 = 0) -> i64 { if i == n { break(a * 1000 + b) } else if i < 5 { continue(i + 1, a + 1, a + 1) } else { continue(i + 1, a, m) } } }
+proc main() -> i64 { io.print_i64(both(num("6"), num("7"))); 0 }"#,
+            prints(5007),
+        ),
+        (
+            "a test alone",
+            r#"proc f(p: i64, x: i64) -> i64 { loop (i: i64 = 0, c: i64 = p) -> i64 { if i < p { if 0 > p { continue(i + 1, c - 1) } else { continue(i + 1, i +% x) } } else { break(c) } } }
+proc main() -> i64 { io.print_i64(f(num("18"), num("100"))); 0 }"#,
+            prints(117),
+        ),
+        (
+            "a sum for two variables, one of them the counter",
+            r#"proc f0(p_1: i64, p_2: i64, p_3: i64) -> i64 { let v_4 = if ((-1) +% p_2) <= p_2 { (p_2 - 1) } else { i64.shr_s(p_3, 63) }; let v_5 = loop (i_6: i64 = p_3, i_7: i64 = p_3, i_8: i64 = 0) -> i64 { if (i_6 < v_4) || ((p_1 + 2) <= i_6) { if (v_4 != i_7) && ((-3) <= p_2) { continue(i_8, i_8, v_4) } else { let v_9 = (i_8 + 1); continue(v_9, p_2, v_9) } } else { break((v_4 * v_4)) } }; if (p_3 != v_5) && (v_5 != p_1) { std.min((p_3 + (-3)), i64.and(v_5, 2147483647)) } else { p_1 } }
+proc main() -> i64 { io.print_i64(f0(num("9223372036854775806"), num("9"), num("2"))); 0 }"#,
+            fits_not("4:216"),
+        ),
+        (
+            "a test alone, in a loop that did not end",
+            r#"proc g6(p: i64, x: i64) -> i64 { loop (i: i64 = 0, v0: i64 = 0) -> i64 { if i < p { if (v0 -% v0) > p { let s = p - p; continue(i + 1, v0 - 1) } else { if i64.and(v0, 0) == 1 { let s = x - 1; continue(i + 1, x) } else { let s = p - p; continue(i + 1, i - x) } } } else { break(v0) } } }
+proc main() -> i64 { io.print_i64(g6(num("18"), num("100"))); 0 }"#,
+            prints(-83),
+        ),
+    ];
+    for (i, (what, text, want)) in cases.into_iter().enumerate() {
+        let out = everywhere(&files(&format!("overflow-loops-{i}"), &[("main.vow", &format!("{NUM}{text}\n"))]));
+        let said = if out.status == Some(0) { out.stdout.trim() } else { out.stderr.trim() };
+        assert!(out.status == want.0 && said.ends_with(&want.1), "{what}: {:?} {said}, not {want:?}", out.status);
+    }
+}
+
+/// A condition says something about sums that wrap around. What is made of a type or a test computes them like that: no value from
+/// outside ends the program by its condition, and with `overflow prove` there is nothing to prove.
+#[test]
+fn conditions_that_are_computed() {
+    let told = r#"import "std/derive.vow";
+proc app.told(ref d: derive.Data) -> derive.Made {
+  let code = for c in d.ctors with out: Str = "" {
+    std.append(out, $"fn {d.name}.told(start: i64, nights: i64) -> Bool {{ {c.fact} }}\n")
+  };
+  derive.Made.made("", code)
+}
+"#;
+    let text = r#"import "std/json.vow";
+import "std/option.vow";
+import "std/gen.vow";
+import "told.vow";
+
+type Stay { stay(start: i64, nights: i64) where 0 < nights && start + nights <= 365 } derive (json, gen, show)
+type Safe { safe(start: i64, nights: i64) where start in 0..366 && nights in 1..366 && start + nights <= 365 } derive (json)
+type Half = i64 where self * 2 - 1 < 1000 && -self < 5
+type Less { less(a: i64, b: i64) where -(a - b) * 2 <= 10 } derive (json)
+
+type Trip { trip(start: i64, nights: i64) where 0 < nights && start + nights <= 365 } derive (app.told)
+
+proc read(from: proc(ref v: json.Value) -> Str, s: Str) {
+  let parsed = json.parse(s);
+  Str.drop(s);
+  match parsed {
+    ok(v) => {
+      let said = from(v);
+      print_line(said);
+      Str.drop(said);
+      json.free(v);
+    },
+    error(_) => print_line("no JSON"),
+  }
+}
+
+proc stay(ref v: json.Value) -> Str { match Stay.from_json(v) { ok(_) => "read", error(why) => why } }
+proc safe(ref v: json.Value) -> Str { match Safe.from_json(v) { ok(_) => "read", error(why) => why } }
+proc less(ref v: json.Value) -> Str { match Less.from_json(v) { ok(_) => "read", error(why) => why } }
+proc half(n: i64) { match Half.check(n) { some(_) => print_line("half"), none => print_line("none") } }
+
+proc main() {
+  let largest = "{\"start\": 9223372036854775807, \"nights\": 1}";
+  read(stay, Str.clone(largest));
+  read(safe, largest);
+  read(stay, "{\"start\": 300, \"nights\": 100}");
+  read(less, "{\"a\": -9223372036854775808, \"b\": 1}");
+  half(-9223372036854775808);
+  half(9223372036854775807);
+  half(501);
+  print_line(Trip.told(9223372036854775807, 1));
+}
+
+proc test.near(a: i64) -> Bool where a + 1 < 1000 { a < 999 || a == 9223372036854775807 }
+proc test.stay(s: Stay) -> Bool { let stay(start, nights) = s; start +% nights <= 365 }
+"#;
+    for line in ["overflow trap", "overflow prove", "overflow wrap"] {
+        let manifest = format!("package app\nversion 1.0.0\n{line}\n");
+        let dir = files("overflow-conditions", &[("vow.pkg", &manifest), ("told.vow", told), ("main.vow", text)]);
+        let out = if line == "overflow trap" { everywhere(&dir) } else { vow(&["run", s(&dir.path("main.vow"))]) };
+        // The sum that wraps is below 366, as the condition of `Stay` has it. That of `Safe` says what is meant.
+        let want = [
+            "read",
+            "this does not hold: start in 0..366 && nights in 1..366 && start + nights <= 365",
+            "this does not hold: 0 < nights && start + nights <= 365",
+            "read",
+            "half",
+            "half",
+            "none",
+            "true",
+        ];
+        assert_eq!((out.stdout.lines().collect::<Vec<_>>(), out.status), (want.to_vec(), Some(0)), "{line}: {}", out.stderr);
+        let out = vow(&["test", s(&dir.path("main.vow"))]);
+        assert!(out.status == Some(0) && out.stdout.contains("2 passed, 0 failed"), "{line}: {}{}", out.stdout, out.stderr);
+    }
+}
+
+/// `fn`s in a group `rec { .. }`: their sums are tested and proved as others are, their measures are not computed, and their lemmas
+/// `f.unfold` speak of the sums as they stand in the bodies.
+#[test]
+fn functions_that_call_each_other() {
+    let text = r#"rec {
+  // The sum of the numbers up to `n`, every other one here.
+  fn odd_sum(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { n + even_sum(n - 1) } }
+  fn even_sum(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { odd_sum(n - 1) + n } }
+}
+
+// Of a circle with the same number the measures differ.
+rec {
+  fn up(n: i64) -> i64 where 0 <= n, n < 1000000 decreases 2 * n + 1 { 1 + down(n) }
+  fn down(n: i64) -> i64 where 0 <= n, n < 1000000 decreases 2 * n { if n == 0 { 0 } else { up(n - 1) * 2 } }
+}
+
+fn unfolded(n: i64) -> Eq(i64, odd_sum(n), if n <= 0 { 0 } else { n + even_sum(n - 1) }) { odd_sum.unfold(n) }
+
+rec {
+  fn odd_is(n: i64) -> Eq(i64, 2 * odd_sum(n), n * (n + 1)) where 0 <= n decreases n {
+    let h = odd_sum.unfold(n);
+    if n <= 0 { auto } else { let g = even_is(n - 1); auto }
+  }
+  fn even_is(n: i64) -> Eq(i64, 2 * even_sum(n), n * (n + 1)) where 0 <= n decreases n {
+    let h = even_sum.unfold(n);
+    if n <= 0 { auto } else { let g = odd_is(n - 1); auto }
+  }
+}
+
+rec {
+  fn left(n: i64, x: i64) -> i64 decreases n { if n <= 0 { x } else { right(n - 1, x * 3) - 1 } }
+  fn right(n: i64, x: i64) -> i64 decreases n { if n <= 0 { x } else { left(n - 1, x + 5) } }
+}
+
+proc main() {
+  print_line(odd_sum(10));
+  print_line(odd_sum(1001));
+  print_line(up(20));
+  print_line(left(9, 7));
+  print_line(up(61));
+  print_line(up(63));
+}
+"#;
+    let shown = "55\n501501\n2097151\n2296\n4611686018427387903\n";
+    let far = "main.vow:10:93: the product does not fit into an `i64`\n";
+    let dir = package("group", "", text);
+    let out = everywhere(&dir);
+    assert_eq!((&out.stdout[..], out.status), (shown, Some(134)), "{}", out.stderr);
+    assert!(out.stderr.ends_with(far), "{}", out.stderr);
+    let out = everywhere(&package("group-wraps", "overflow wrap", text));
+    assert_eq!((out.stdout, out.status), (format!("{shown}-1\n"), Some(0)), "{}", out.stderr);
+
+    let out = everywhere(&package(
+        "group-proves",
+        "overflow prove",
+        r#"type Small = i64 where self in 0..=1000
+
+rec {
+  // The bound of the result comes from the type of the other one.
+  fn a(n: i64) -> Small where n <= 30 decreases n { if n <= 0 { 0 } else { let x = b(n - 1); if x < 900 { x + 1 } else { x } } }
+  fn b(n: i64) -> Small where n <= 30 decreases n { if n <= 0 { 1 } else { let x = a(n - 1); if x < 900 { x + 2 } else { x } } }
+}
+rec {
+  fn c(n: i64) -> i64 where 0 <= n, n < 1000 decreases 2 * n + 1 { i64.div(d(n), 2) + n * 3 }
+  fn d(n: i64) -> i64 where 0 <= n, n < 1000 decreases 2 * n { if n == 0 { 7 } else { c(n - 1) } }
+}
+fn seen(n: i64) -> Eq(i64, a(n), a(n)) where n <= 30 { let h = a.unfold(n); auto }
+proc main() { print_line(a(30)); print_line(c(999)); }
+"#,
+    ));
+    assert_eq!((&out.stdout[..], out.status), ("45\n5988\n", Some(0)), "{}", out.stderr);
+    let out = check(&package(
+        "group-unproved",
+        "overflow prove",
+        r#"rec {
+  fn a(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { n + b(n - 1) } }
+  fn b(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { a(n - 1) *% 2 } }
+}
+proc main() { print_line(a(3)); }
+"#,
+    ));
+    assert_eq!(errors(&out), ["2:60: error[E1150]: this sum may not fit into an `i64`"]);
 }

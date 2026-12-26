@@ -1,0 +1,916 @@
+// Unpacks deflate data (RFC 1951), in one piece or as it comes. `std/gzip.vow` has the formats around it.
+//
+// A symbol is looked up with the next 11 bits. In a long block one entry of the table says up to two literals and the length
+// of a copy after them; it is made only after the first 8 kB of the block, which most small blocks do not reach.
+//
+// Proved: that all places are in bounds and that every call ends. Tested: what comes out, against the zlib of Node.
+
+import "std/lz.vow";
+import "std/simd.vow";
+import "std/text.vow";
+
+// ----- Codes -----
+//
+// A code gives each symbol a word of 1 to 15 bits. An entry of a table for literals and lengths is
+//
+//   bits 0 to 5     how many bits it takes, with those that belong to the length
+//   bits 6 and 7    how many literals it has, less 1 if there is no length
+//   bits 8 to 23    the literals
+//   bits 24 to 28   the symbol of a length less 256; 0 if there is none, 30 for the end of the block, and 31 for a word that is
+//                   not in the table
+//
+// and of one for distances
+//
+//   bits 0 to 5     the bits it takes
+//   bits 8 to 12    those before the ones to add
+//   bits 16 to 30   the smallest distance less 1
+//   negative        no word in the table
+
+fn inflate.the_end() -> i64 { 503316480 }
+fn inflate.no_word() -> i64 { 520093696 }
+
+fn inflate.is_literal(e: i64) -> Bool { e < 16777216 }
+
+// How many bits are added to the length with the symbol 256 + `i`, and the least of these lengths, less 3.
+fn inflate.more_of(i: i64) -> i64 {
+  Str.byte(
+    "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x01\x01\x01\x02\x02\x02\x02\x03\x03\x03\x03\x04\x04\x04\x04\x05\x05\x05\x05\x00\x00\x00",
+    i64.and(i, 31)
+  )
+}
+
+fn inflate.least_of(i: i64) -> i64 {
+  Str.byte(
+    "\x00\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0a\x0c\x0e\x10\x14\x18\x1c\x20\x28\x30\x38\x40\x50\x60\x70\x80\xa0\xc0\xe0\xff\x00\x00",
+    i64.and(i, 31)
+  )
+}
+
+// The entry for `symbol`, a literal or a length, with a word of `n` bits.
+fn inflate.entry(symbol: i64, n: i64) -> i64 {
+  if symbol < 256 {
+    n + 256 * symbol
+  } else if symbol == 256 {
+    inflate.the_end() + n
+  } else {
+    if symbol < 286 {
+      n + inflate.more_of(symbol - 256) + 16777216 * (symbol - 256)
+    } else {
+      inflate.no_word()
+    }
+  }
+}
+
+fn inflate.distance_entry(symbol: i64, n: i64) -> i64 {
+  if symbol < 30 {
+    let extra = if symbol < 4 { 0 } else { i64.shr_u(symbol, 1) - 1 };
+    let base = if symbol < 4 { symbol } else { i64.shl(2 + i64.and(symbol, 1), extra) };
+    n + extra + 256 * n + 65536 * base
+  } else {
+    -1
+  }
+}
+
+fn inflate.entry_of(symbol: i64, n: i64, distances: Bool) -> i64 {
+  if distances { inflate.distance_entry(symbol, n) } else { inflate.entry(symbol, n) }
+}
+
+fn inflate.none(distances: Bool) -> i64 { if distances { -1 } else { inflate.no_word() } }
+
+// A code. `words`: how many words there are of each length, in 0 to 15, from 16 on the symbols in the order of their words,
+// and from 336 on what is needed to put them there. `table`: the entries for the next bits, `n` of them.
+type inflate.Code(n: i64) : Own { code(table: I32s(n), words: I16s(352)) }
+
+fn inflate.free_code(ghost n: i64, c: inflate.Code(n)) -> Unit {
+  let code(table, words) = c;
+  let _ = I32s.drop(table);
+  I16s.drop(words)
+}
+
+fn inflate.new_code(n: i64) -> inflate.Code(n) where 0 <= n {
+  inflate.Code.code(I32s.new(n, -1), I16s.new(352, 0))
+}
+
+fn inflate.clear(w: I16s(352), i: i64) -> I16s(352) where 0 <= i decreases 16 - i {
+  if i < 16 { inflate.clear(I16s.set(w, i, 0), i + 1) } else { w }
+}
+
+// Counts the lengths `l[i .. end]`.
+fn inflate.count(w: I16s(352), ref l: Bytes(320), i: i64, end: i64) -> I16s(352)
+  where 0 <= i && end <= 320 decreases end - i {
+  if i < end {
+    let k = i64.and(l[i], 15);
+    let x = w[k];
+    inflate.count(if x < 1000 { I16s.set(w, k, x + 1) } else { w }, l, i + 1, end)
+  } else {
+    w
+  }
+}
+
+// How much of the space of all words is left after the lengths up to 15, as a part of 2^15; negative if there are
+// more words than fit.
+fn inflate.room_left(ref w: I16s(352), k: i64, left: i64) -> i64 where 1 <= k decreases 16 - k {
+  if k < 16 {
+    let left = left * 2 - w[k];
+    if left < 0 { left } else { inflate.room_left(w, k + 1, left) }
+  } else {
+    left
+  }
+}
+
+// Where the symbols with words of each length begin.
+fn inflate.starts(w: I16s(352), k: i64, at: i64) -> I16s(352)
+  where 1 <= k && 0 <= at decreases 16 - k {
+  if k < 16 && at < 336 {
+    let n = w[k];
+    inflate.starts(I16s.set(w, 336 + k, at), k + 1, if 0 <= n { at + n } else { 336 })
+  } else {
+    w
+  }
+}
+
+// Puts the symbols in their places. `l[from ..]` has the length of the word of each.
+fn inflate.place(w: I16s(352), ref l: Bytes(320), from: i64, i: i64, end: i64) -> I16s(352)
+  where 0 <= from && from <= i && end <= 320 decreases end - i {
+  if i < end {
+    let k = i64.and(l[i], 15);
+    let at = w[336 + k];
+    if 0 < k && 16 <= at && at < 336 {
+      inflate.place(I16s.set(I16s.set(w, at, i - from), 336 + k, at + 1), l, from, i + 1, end)
+    } else {
+      inflate.place(w, l, from, i + 1, end)
+    }
+  } else {
+    w
+  }
+}
+
+// The word after `word`, both with their bits in the opposite order: adds 1 at the bit `bit`, which carries downwards.
+fn inflate.after(word: i64, bit: i64) -> i64 decreases bit {
+  if 0 < bit && i64.and(word, bit) != 0 {
+    inflate.after(word - bit, i64.shr_u(bit, 1))
+  } else {
+    word + bit
+  }
+}
+
+// Entries fit into 32 bits, which the prover does not see.
+fn inflate.put(ghost n: i64, t: I32s(n), i: i64, x: i64) -> I32s(n) where 0 <= i, i < n {
+  if -2147483648 <= x && x < 2147483648 { I32s.set(t, i, x) } else { t }
+}
+
+// Copies the first `size` entries behind themselves.
+fn inflate.double(ghost n: i64, t: I32s(n), size: i64, i: i64) -> I32s(n)
+  where 0 <= i, 0 <= size, size <= n - size decreases size - i {
+  if i < size {
+    let x = t[i];
+    inflate.double(I32s.set(t, size + i, x), size, i + 1)
+  } else {
+    t
+  }
+}
+
+// The entries of all words that are not longer than the table can tell. The first `size` = 2^k entries are right for words of up
+// to `k` bits, `left` of which are still to come; `word`: the next one, its first bit lowest; `at`: where its symbol is.
+fn inflate.fill(
+  n: i64, t: I32s(n), ref w: I16s(352), distances: Bool, k: i64, size: i64, left: i64, word: i64,
+  at: i64
+) -> I32s(n)
+  where 1 <= k, n <= 32768, 0 < size, size <= n, 16 <= at,
+    0 <= left && left < 65536 decreases (16 - k) * 65536 + left {
+  if k < 16 {
+    if 0 < left && at < 336 && 0 <= word && word < size {
+      let t = inflate.put(t, word, inflate.entry_of(w[at], k, distances));
+      let next = inflate.after(word, i64.shr_u(size, 1));
+      inflate.fill(t, w, distances, k, size, left - 1, next, at + 1)
+    } else if size <= n - size {
+      inflate.fill(
+        inflate.double(t, size, 0), w, distances, k + 1, 2 * size,
+        i64.and(w[i64.and(k + 1, 15)], 511), word, at
+      )
+    } else {
+      t
+    }
+  } else {
+    t
+  }
+}
+
+// Makes the code whose words have the lengths `l[from .. end]`, 0 for a symbol that does not occur. `-1` in the first of
+// `words` says that there is no such code: too many words, or too few, but for a code with one word of one bit
+// or none at all, which `few` allows.
+fn inflate.build(
+  n: i64, c: inflate.Code(n), ref l: Bytes(320), from: i64, end: i64, distances: Bool, few: Bool
+) -> inflate.Code(n)
+  where 0 <= from && from <= end && end <= 320 && 2 <= n && n <= 32768 {
+  let code(t, w) = c;
+  let w = inflate.count(inflate.clear(w, 0), l, from, end);
+  let left = inflate.room_left(w, 1, 1);
+  let single = w[1] == 1 && left == 16384;
+  if left == 0 || (few && (left == 32768 || single)) {
+    let w = I16s.set(inflate.place(inflate.starts(w, 1, 16), l, from, from, end), 0, 0);
+    let none = inflate.none(distances);
+    let t = I32s.set(I32s.set(t, 0, none), 1, none);
+    let first = i64.and(w[1], 511);
+    inflate.Code.code(inflate.fill(t, w, distances, 1, 2, first, 0, 16), w)
+  } else {
+    inflate.Code.code(t, I16s.set(w, 0, -1))
+  }
+}
+
+fn inflate.is_code(ghost n: i64, ref c: inflate.Code(n)) -> Bool { c.words[0] == 0 }
+
+// The entry for the next bits, bit by bit, or `none`. `word`: the bits so far, the first one highest, less the first word of the
+// length `k`; `at`: where the symbols of that length begin.
+fn inflate.walk(ref w: I16s(352), bits: i64, distances: Bool, k: i64, word: i64, at: i64) -> i64
+  where 1 <= k decreases 16 - k {
+  if k < 16 {
+    let word = word * 2 + i64.and(bits, 1);
+    let n = w[k];
+    if word < n {
+      let i = at + word;
+      if 16 <= i && i < 336 {
+        inflate.entry_of(w[i], k, distances)
+      } else {
+        inflate.none(distances)
+      }
+    } else {
+      inflate.walk(w, i64.shr_u(bits, 1), distances, k + 1, word - n, at + n)
+    }
+  } else {
+    inflate.none(distances)
+  }
+}
+
+// The entry `e` of a literal, and what comes after it in the 11 bits of its place `i`: a second literal, a length, or both.
+// `t` has the entries for one symbol at the places below `i`.
+fn inflate.joined(ref t: I32s(2560), i: i64, e: i64) -> i64 {
+  let n = i64.and(e, 63);
+  let next = t[i64.and(i64.shr_u(i, n), 2047)];
+  let m = n + i64.and(next, 63);
+  if inflate.the_end() <= next {
+    e
+  } else if inflate.is_literal(next) {
+    if m <= 11 {
+      let two = i64.and(e, 65280) + 256 * i64.and(next, 65280) + 64 + m;
+      let last = t[i64.and(i64.shr_u(i, m), 2047)];
+      let more = m + i64.and(last, 63);
+      if last < 16777216 || inflate.the_end() <= last
+        || 11 < more - inflate.more_of(i64.shr_u(last, 24)) {
+        two
+      } else {
+        two + 64 + more - m + i64.shl(i64.shr_u(last, 24), 24)
+      }
+    } else {
+      e
+    }
+  } else {
+    if m - inflate.more_of(i64.shr_u(next, 24)) <= 11 { e + 64 + next } else { e }
+  }
+}
+
+// Joins the entries of the places below `i`, from the last one on: what an entry needs stands before it.
+fn inflate.join(t: I32s(2560), i: i64) -> I32s(2560) where i <= 2048 decreases i {
+  if 0 < i {
+    let e = t[i - 1];
+    if inflate.is_literal(e) {
+      let e = inflate.joined(t, i - 1, e);
+      inflate.join(inflate.put(t, i - 1, e), i - 1)
+    } else {
+      inflate.join(t, i - 1)
+    }
+  } else {
+    t
+  }
+}
+
+fn inflate.eight(x: i64) -> simd.u8x16 { simd.i64x2.bytes(simd.i64x2.splat(x)) }
+
+// ----- Blocks with codes -----
+
+// Where unpacking is: `at` bytes are in `b`, and the next bit is `p`. `why`: 0 at the end of a block, 1 if there is no room in
+// `b`, 2 if more input is needed, 3 for a word that the code does not have, and 4 for a distance to before the beginning.
+type inflate.Run(cap: i64) : Own { run(b: Bytes(cap), at: i64, p: i64, why: i64) }
+
+type inflate.Copied(cap: i64) : Own {
+  copied(b: Bytes(cap), at: i64, bits: i64, have: i64, why: i64, ghost fits: at <= cap - 8),
+}
+
+// The length that `bits` begin with, the entry for which is `e`.
+fn inflate.length(bits: i64, e: i64) -> i64 {
+  let symbol = i64.shr_u(e, 24);
+  let more = i64.shr_u(i64.and(bits, i64.shl(1, e) -% 1), e - inflate.more_of(symbol));
+  3 + inflate.least_of(symbol) + i64.and(more, 31)
+}
+
+fn inflate.distance(bits: i64, d: i64) -> i64 {
+  let more = i64.shr_u(i64.and(bits, i64.shl(1, d) -% 1), i64.shr_u(d, 8));
+  1 + i64.shr_u(d, 16) + i64.and(more, 8191)
+}
+
+// The copy whose length begins with the entry `e`, once its literals are written. `t` has the entries for lengths, and from 2048
+// on those for distances.
+fn inflate.copied(
+  ghost cap: i64, b: Bytes(cap), ref t: I32s(2560), ref dist_words: I16s(352), base: i64, at: i64,
+  bits: i64, have: i64, e: i64
+) -> inflate.Copied(cap)
+  where 0 <= base, base <= at, at <= cap - 600 {
+  let length = inflate.length(bits, e);
+  let bits = i64.shr_u(bits, e);
+  let have = have - e;
+  let d = t[2048 + i64.and(bits, 511)];
+  let d = if 0 <= d { d } else { inflate.walk(dist_words, bits, true, 1, 0, 16) };
+  if 0 <= d {
+    let distance = inflate.distance(bits, d);
+    if distance <= at - base {
+      let b = lz.copy(b, distance, at, length);
+      inflate.Copied.copied(b, at + length, i64.shr_u(bits, d), have - d, 0)
+    } else {
+      inflate.Copied.copied(b, at, bits, have - d, 4)
+    }
+  } else {
+    inflate.Copied.copied(b, at, bits, have, 3)
+  }
+}
+
+// A word that is not in the table, or the end of the block.
+fn inflate.rare(
+  ghost cap: i64, b: Bytes(cap), ref t: I32s(2560), ref lit_words: I16s(352),
+  ref dist_words: I16s(352), base: i64, at: i64, bits: i64, have: i64
+) -> inflate.Copied(cap)
+  where 0 <= base, base <= at, at <= cap - 600 {
+  let e = inflate.walk(lit_words, bits, false, 1, 0, 16);
+  if inflate.the_end() <= e {
+    inflate.Copied.copied(b, at, bits, have - e, if inflate.no_word() <= e { 3 } else { 0 })
+  } else if inflate.is_literal(e) {
+    let b = Bytes.set(b, at, i64.and(i64.shr_u(e, 8), 255));
+    inflate.Copied.copied(b, at + 1, i64.shr_u(bits, e), have - e, 0)
+  } else {
+    inflate.copied(b, t, dist_words, base, at, bits, have, e)
+  }
+}
+
+// The symbols of a block, as long as `at` is not above `stop` and `pos` not above `limit`. `base`: where the data began. `e`: the
+// entry for the next `bits`, of which at least 56 are there.
+//
+// A first entry with literals only takes 11 at most, one with a length 16, and a distance 28. A length whose word is not in the
+// table takes up to 20, so it has to be the first entry.
+fn inflate.turn(
+  ref s: Str, ref t: I32s(2560), ref lit_words: I16s(352), ref dist_words: I16s(352),
+  ghost cap: i64, b: Bytes(cap), base: i64, at: i64, stop: i64, pos: i64, limit: i64, bits: i64,
+  have: i64, e: i64
+) -> inflate.Run(cap)
+  where 0 <= base, base <= at, 0 <= pos, stop <= cap - 640, 0 <= cap,
+    limit <= Str.len(s) - 8 decreases cap - at {
+  if at <= stop && pos <= limit {
+    let b = simd.u8x16.store(b, at, inflate.eight(i64.shr_u(e, 8)));
+    if inflate.is_literal(e) {
+      let at = at + 1 + i64.and(i64.shr_u(e, 6), 3);
+      let bits = i64.shr_u(bits, e);
+      let have = have - e;
+      let e = t[i64.and(bits, 2047)];
+      let b = simd.u8x16.store(b, at, inflate.eight(i64.shr_u(e, 8)));
+      if inflate.is_literal(e) {
+        let at = at + 1 + i64.and(i64.shr_u(e, 6), 3);
+        let bits = i64.shr_u(bits, e);
+        let have = have - e;
+        let bits = i64.or(bits, i64.shl(text.word(s, pos), have));
+        let pos = pos + i64.and(i64.shr_u(i64.xor(have, 63), 3), 7);
+        let have = i64.or(have, 56);
+        let e = t[i64.and(bits, 2047)];
+        inflate.turn(s, t, lit_words, dist_words, cap, b, base, at, stop, pos, limit, bits, have, e)
+      } else if inflate.the_end() <= e {
+        // Too few bits may be left for a copy: the next turn reads the word again.
+        let bits = i64.or(bits, i64.shl(text.word(s, pos), have));
+        let pos = pos + i64.and(i64.shr_u(i64.xor(have, 63), 3), 7);
+        let have = i64.or(have, 56);
+        let e = t[i64.and(bits, 2047)];
+        inflate.turn(s, t, lit_words, dist_words, cap, b, base, at, stop, pos, limit, bits, have, e)
+      } else {
+        let at = at + i64.and(i64.shr_u(e, 6), 3);
+        let after = i64.shr_u(bits, e);
+        let d = t[2048 + i64.and(after, 511)];
+        let distance = inflate.distance(after, d);
+        if 0 <= d && distance <= at - base {
+          let length = inflate.length(bits, e);
+          let b = lz.copy(b, distance, at, length);
+          let have = have - e - d;
+          let bits = i64.shr_u(after, d);
+          let bits = i64.or(bits, i64.shl(text.word(s, pos), have));
+          let pos = pos + i64.and(i64.shr_u(i64.xor(have, 63), 3), 7);
+          let have = i64.or(have, 56);
+          let e = t[i64.and(bits, 2047)];
+          inflate.turn(
+            s, t, lit_words, dist_words, cap, b, base, at + length, stop, pos, limit, bits, have, e
+          )
+        } else {
+          let copied(b, to, bits, have, why) = inflate.copied(
+            b, t, dist_words, base, at, bits, have, e
+          );
+          if at < to {
+            let bits = i64.or(bits, i64.shl(text.word(s, pos), have));
+            let pos = pos + i64.and(i64.shr_u(i64.xor(have, 63), 3), 7);
+            let have = i64.or(have, 56);
+            let e = t[i64.and(bits, 2047)];
+            inflate.turn(
+              s, t, lit_words, dist_words, cap, b, base, to, stop, pos, limit, bits, have, e
+            )
+          } else {
+            inflate.Run.run(b, at, 8 * pos - i64.and(have, 63), why)
+          }
+        }
+      }
+    } else if inflate.the_end() <= e {
+      let copied(b, to, bits, have, why) = inflate.rare(
+        b, t, lit_words, dist_words, base, at, bits, have
+      );
+      if at < to {
+        let bits = i64.or(bits, i64.shl(text.word(s, pos), have));
+        let pos = pos + i64.and(i64.shr_u(i64.xor(have, 63), 3), 7);
+        let have = i64.or(have, 56);
+        let e = t[i64.and(bits, 2047)];
+        inflate.turn(s, t, lit_words, dist_words, cap, b, base, to, stop, pos, limit, bits, have, e)
+      } else {
+        inflate.Run.run(b, at, 8 * pos - i64.and(have, 63), why)
+      }
+    } else {
+      let at = at + i64.and(i64.shr_u(e, 6), 3);
+      let after = i64.shr_u(bits, e);
+      let d = t[2048 + i64.and(after, 511)];
+      let distance = inflate.distance(after, d);
+      if 0 <= d && distance <= at - base {
+        let length = inflate.length(bits, e);
+        let b = lz.copy(b, distance, at, length);
+        let have = have - e - d;
+        let bits = i64.shr_u(after, d);
+        let bits = i64.or(bits, i64.shl(text.word(s, pos), have));
+        let pos = pos + i64.and(i64.shr_u(i64.xor(have, 63), 3), 7);
+        let have = i64.or(have, 56);
+        let e = t[i64.and(bits, 2047)];
+        inflate.turn(
+          s, t, lit_words, dist_words, cap, b, base, at + length, stop, pos, limit, bits, have, e
+        )
+      } else {
+        let copied(b, to, bits, have, why) = inflate.copied(
+          b, t, dist_words, base, at, bits, have, e
+        );
+        if at < to {
+          let bits = i64.or(bits, i64.shl(text.word(s, pos), have));
+          let pos = pos + i64.and(i64.shr_u(i64.xor(have, 63), 3), 7);
+          let have = i64.or(have, 56);
+          let e = t[i64.and(bits, 2047)];
+          inflate.turn(
+            s, t, lit_words, dist_words, cap, b, base, to, stop, pos, limit, bits, have, e
+          )
+        } else {
+          inflate.Run.run(b, at, 8 * pos - i64.and(have, 63), why)
+        }
+      }
+    }
+  } else {
+    inflate.Run.run(b, at, 8 * pos - i64.and(have, 63), if at <= stop { 2 } else { 1 })
+  }
+}
+
+// The same from bit `p` on.
+fn inflate.run(
+  ref s: Str, ref t: I32s(2560), ref lit_words: I16s(352), ref dist_words: I16s(352),
+  ghost cap: i64, b: Bytes(cap), base: i64, at: i64, stop: i64, p: i64
+) -> inflate.Run(cap)
+  where 0 <= base, base <= at, stop <= cap - 640, 0 <= cap {
+  let i = i64.shr_u(p, 3);
+  if 0 <= i && i <= Str.len(s) - 8 {
+    let bits = i64.shr_u(text.word(s, i), i64.and(p, 7));
+    inflate.turn(
+      s, t, lit_words, dist_words, cap, b, base, at, stop, i + 7, Str.len(s) - 8, bits,
+      56 - i64.and(p, 7), t[i64.and(bits, 2047)]
+    )
+  } else {
+    inflate.Run.run(b, at, p, 2)
+  }
+}
+
+// ----- The end of the input -----
+
+fn inflate.gather(ref s: Str, i: i64, k: i64, x: i64) -> i64 where 0 <= i decreases 8 - k {
+  if k < 8 && 0 <= k && i < Str.len(s) {
+    inflate.gather(s, i + 1, k + 1, i64.or(x, i64.shl(s[i], 8 * k)))
+  } else {
+    x
+  }
+}
+
+// The bits from bit `p` on, at least 57 of them; zeros behind the end.
+fn inflate.peek(ref s: Str, p: i64) -> i64 {
+  let i = i64.shr_u(p, 3);
+  if 0 <= i && i <= Str.len(s) - 8 {
+    i64.shr_u(text.word(s, i), i64.and(p, 7))
+  } else if 0 <= i {
+    i64.shr_u(inflate.gather(s, i, 0, 0), i64.and(p, 7))
+  } else {
+    0
+  }
+}
+
+// The symbols of a block one by one, as far as all bits of a symbol are there: `total` is the number of bits in `s`.
+fn inflate.creep(
+  ref s: Str, total: i64, ref lit_words: I16s(352), ref t: I32s(2560), ref dist_words: I16s(352),
+  ghost cap: i64, b: Bytes(cap), base: i64, at: i64, stop: i64, p: i64
+) -> inflate.Run(cap)
+  where 0 <= base, base <= at, stop <= cap - 640, 0 <= cap decreases cap - at {
+  if at <= stop {
+    let x = inflate.peek(s, p);
+    let e = inflate.walk(lit_words, x, false, 1, 0, 16);
+    let n = i64.and(e, 63);
+    if inflate.the_end() <= e {
+      if e < inflate.no_word() && p + n <= total {
+        inflate.Run.run(b, at, p + n, 0)
+      } else {
+        inflate.Run.run(b, at, p, if p + 15 <= total { 3 } else { 2 })
+      }
+    } else if total < p + n {
+      inflate.Run.run(b, at, p, 2)
+    } else if inflate.is_literal(e) {
+      let b = Bytes.set(b, at, i64.and(i64.shr_u(e, 8), 255));
+      inflate.creep(s, total, lit_words, t, dist_words, cap, b, base, at + 1, stop, p + n)
+    } else {
+      let copied(b, to, _, have, why) = inflate.copied(b, t, dist_words, base, at, x, 64, e);
+      let q = p + i64.and(-have, 63);
+      if why == 0 && at < to && q <= total {
+        inflate.creep(s, total, lit_words, t, dist_words, cap, b, base, to, stop, q)
+      } else {
+        inflate.Run.run(b, at, p, if total < q || (why == 3 && total < q + 15) { 2 } else { why })
+      }
+    }
+  } else {
+    inflate.Run.run(b, at, p, 1)
+  }
+}
+
+// ----- Blocks -----
+
+// The memory of an unpacking besides its output. `small`: the code of the lengths of words; `fixed`: whether `lit` and `dist`
+// have the fixed codes now, so that many short blocks with them do not build them again; `joined`: whether the entries of `lit`
+// have several symbols.
+type inflate.Tools : Own {
+  tools(
+    lit: inflate.Code(2560), dist: inflate.Code(512), small: inflate.Code(128), lengths: Bytes(320),
+    fixed: Bool, joined: Bool
+  ),
+}
+
+fn inflate.new_tools() -> inflate.Tools {
+  inflate.Tools.tools(
+    inflate.new_code(2560), inflate.new_code(512), inflate.new_code(128), Bytes.new(320, 0), false,
+    false
+  )
+}
+
+fn inflate.free_tools(t: inflate.Tools) -> Unit {
+  let tools(lit, dist, small, lengths, fixed, joined) = t;
+  let _ = inflate.free_code(lit);
+  let _ = inflate.free_code(dist);
+  let _ = inflate.free_code(small);
+  Bytes.drop(lengths)
+}
+
+// `x` in the places from `i` to `end`.
+fn inflate.same_lengths(l: Bytes(320), i: i64, end: i64, x: i64) -> Bytes(320)
+  where 0 <= i && end <= 320 && 0 <= x && x < 16 decreases end - i {
+  if i < end { inflate.same_lengths(Bytes.set(l, i, x), i + 1, end, x) } else { l }
+}
+
+// The lengths of the fixed codes: 288 for literals and lengths, then 32 for distances.
+fn inflate.fixed_lengths(l: Bytes(320)) -> Bytes(320) {
+  let l = inflate.same_lengths(inflate.same_lengths(l, 0, 144, 8), 144, 256, 9);
+  let l = inflate.same_lengths(inflate.same_lengths(l, 256, 280, 7), 280, 288, 8);
+  inflate.same_lengths(l, 288, 320, 5)
+}
+
+// Puts the entries for distances behind those for literals and lengths, where unpacking looks for them.
+fn inflate.beside(t: I32s(2560), ref d: I32s(512), i: i64) -> I32s(2560)
+  where 0 <= i decreases 512 - i {
+  if i < 512 { inflate.beside(I32s.set(t, 2048 + i, d[i]), d, i + 1) } else { t }
+}
+
+fn inflate.both(lit: inflate.Code(2560), ref dist: inflate.Code(512)) -> inflate.Code(2560) {
+  let code(t, w) = lit;
+  inflate.Code.code(inflate.beside(t, dist.table, 0), w)
+}
+
+fn inflate.fixed_tools(t: inflate.Tools) -> inflate.Tools {
+  let tools(lit, dist, small, l, fixed, joined) = t;
+  if fixed {
+    inflate.Tools.tools(lit, dist, small, l, true, joined)
+  } else {
+    let l = inflate.fixed_lengths(l);
+    let lit = inflate.build(lit, l, 0, 288, false, false);
+    let dist = inflate.build(dist, l, 288, 320, true, false);
+    let lit = inflate.both(lit, dist);
+    inflate.Tools.tools(lit, dist, small, l, true, false)
+  }
+}
+
+fn inflate.joined_tools(t: inflate.Tools) -> inflate.Tools {
+  let tools(lit, dist, small, l, fixed, joined) = t;
+  let code(table, words) = lit;
+  let table = if joined { table } else { inflate.join(table, 2048) };
+  inflate.Tools.tools(inflate.Code.code(table, words), dist, small, l, fixed, true)
+}
+
+// The symbol of the code for lengths that is `i`-th in the header: the rare ones are last.
+fn inflate.small_symbol(i: i64) -> i64 {
+  text.byte_at("\x10\x11\x12\x00\x08\x07\x09\x06\x0a\x05\x0b\x04\x0c\x03\x0d\x02\x0e\x01\x0f", i)
+}
+
+// The lengths of the words of that code: three bits each.
+fn inflate.small_lengths(l: Bytes(320), x: i64, i: i64, n: i64) -> Bytes(320)
+  where 0 <= i decreases 19 - i {
+  if i < 19 {
+    let symbol = inflate.small_symbol(i);
+    let l = if 0 <= symbol && symbol < 19 {
+      Bytes.set(l, symbol, if i < n { i64.and(i64.shr_u(x, 3 * i), 7) } else { 0 })
+    } else {
+      l
+    };
+    inflate.small_lengths(l, x, i + 1, n)
+  } else {
+    l
+  }
+}
+
+// `p`: the bit after what was read. `good`: whether there are such lengths.
+type inflate.Lengths : Own { lengths(l: Bytes(320), p: i64, good: Bool) }
+
+// The lengths of the words of both codes, `n` together; `last` is the one before `i`.
+fn inflate.read_lengths(
+  ref s: Str, ref small: inflate.Code(128), l: Bytes(320), p: i64, i: i64, n: i64, last: i64
+) -> inflate.Lengths
+  where 0 <= i && n <= 320 && 0 <= last && last < 16 decreases n - i {
+  if i < n {
+    let x = inflate.peek(s, p);
+    let e = small.table[i64.and(x, 127)];
+    if 0 <= e && inflate.is_literal(e) {
+      let symbol = i64.and(i64.shr_u(e, 8), 31);
+      let k = i64.and(e, 15);
+      let x = i64.shr_u(x, k);
+      if symbol < 16 {
+        inflate.read_lengths(s, small, Bytes.set(l, i, symbol), p + k, i + 1, n, symbol)
+      } else {
+        // 16: the last one 3 to 6 times; 17 and 18: 3 to 10 and 11 to 138 zeros.
+        let bits = if symbol == 16 { 2 } else { if symbol == 17 { 3 } else { 7 } };
+        let times = if symbol == 16 {
+          3 + i64.and(x, 3)
+        } else {
+          if symbol == 17 { 3 + i64.and(x, 7) } else { 11 + i64.and(x, 127) }
+        };
+        let value = if symbol == 16 { last } else { 0 };
+        if times <= n - i && (symbol != 16 || 0 < i) {
+          inflate.read_lengths(
+            s, small, inflate.same_lengths(l, i, i + times, value), p + k + bits, i + times, n,
+            value
+          )
+        } else {
+          inflate.Lengths.lengths(l, p + k + bits, false)
+        }
+      }
+    } else {
+      inflate.Lengths.lengths(l, p, false)
+    }
+  } else {
+    inflate.Lengths.lengths(l, p, true)
+  }
+}
+
+type inflate.Ready : Own { ready(t: inflate.Tools, p: i64, why: i64) }
+
+// Reads the codes that a block brings along, from bit `p` on. The answer has the bit after what was read, also if it is wrong.
+fn inflate.read_codes(ref s: Str, t: inflate.Tools, p: i64) -> inflate.Ready {
+  let tools(lit, dist, small, l, fixed, joined) = t;
+  let x = inflate.peek(s, p);
+  let lits = i64.and(x, 31) + 257;
+  let dists = i64.and(i64.shr_u(x, 5), 31) + 1;
+  let n = i64.and(i64.shr_u(x, 10), 15) + 4;
+  if 286 < lits || 30 < dists {
+    inflate.Ready.ready(inflate.Tools.tools(lit, dist, small, l, fixed, joined), p + 14, 8)
+  } else {
+    let q = p + 14 + 3 * n;
+    let l = inflate.small_lengths(l, inflate.peek(s, p + 14), 0, n);
+    let small = inflate.build(small, l, 0, 19, false, false);
+    if inflate.is_code(small) {
+      let lengths(l, q, good) = inflate.read_lengths(s, small, l, q, 0, lits + dists, 0);
+      if !good || l[256] == 0 {
+        inflate.Ready.ready(
+          inflate.Tools.tools(lit, dist, small, l, false, false), q, if good { 10 } else { 9 }
+        )
+      } else {
+        let lit = inflate.build(lit, l, 0, lits, false, true);
+        let dist = inflate.build(dist, l, lits, lits + dists, true, true);
+        let good = inflate.is_code(lit) && inflate.is_code(dist);
+        let lit = if good { inflate.both(lit, dist) } else { lit };
+        inflate.Ready.ready(
+          inflate.Tools.tools(lit, dist, small, l, false, false), q, if good { 0 } else { 9 }
+        )
+      }
+    } else {
+      inflate.Ready.ready(inflate.Tools.tools(lit, dist, small, l, fixed, joined), q, 9)
+    }
+  }
+}
+
+// Unpacking between two calls. `phase`: 0 in front of a block, 1 in one of bytes as they are, `left` of which are to come, 2 in
+// one with codes, 3 behind the last one. `last`: whether this block is the last one.
+type inflate.State : Own { state(t: inflate.Tools, phase: i64, last: Bool, left: i64) }
+
+fn inflate.start() -> inflate.State { inflate.State.state(inflate.new_tools(), 0, false, 0) }
+
+fn inflate.free(st: inflate.State) -> Unit {
+  let state(t, phase, last, left) = st;
+  inflate.free_tools(t)
+}
+
+// The same memory for other data.
+fn inflate.again(st: inflate.State) -> inflate.State {
+  let state(t, phase, last, left) = st;
+  inflate.State.state(t, 0, false, 0)
+}
+
+// `why`: 0 behind the last block, 1 if there is no room in `b`, 2 if more input is needed, else what is wrong (`inflate.reason`).
+type inflate.Went(cap: i64) : Own {
+  went(st: inflate.State, b: Bytes(cap), at: i64, p: i64, why: i64),
+}
+
+type inflate.Coded(cap: i64) : Own { coded(t: inflate.Tools, r: inflate.Run(cap)) }
+
+// Goes on with the last bytes of the input if that is why `inflate.run` stopped.
+fn inflate.ends(
+  ghost cap: i64, b: Bytes(cap), ref s: Str, total: i64, t: inflate.Tools, base: i64, at: i64,
+  stop: i64, p: i64, why: i64
+) -> inflate.Coded(cap)
+  where 0 <= base, stop <= cap - 640, 0 <= cap {
+  if (why == 2 || (why == 1 && at <= stop)) && base <= at {
+    let r = inflate.creep(
+      s, total, t.lit.words, t.lit.table, t.dist.words, cap, b, base, at, stop, p
+    );
+    inflate.Coded.coded(t, r)
+  } else {
+    inflate.Coded.coded(t, inflate.Run.run(b, at, p, why))
+  }
+}
+
+// A block with codes, or the rest of it, from bit `p` on.
+fn inflate.coded(
+  ghost cap: i64, b: Bytes(cap), ref s: Str, total: i64, t: inflate.Tools, base: i64, at: i64,
+  stop: i64, p: i64
+) -> inflate.Coded(cap)
+  where 0 <= base, base <= at, 0 <= stop, stop <= cap - 640 {
+  // The first time only until it is known that the block is worth a better table.
+  let near = if t.joined || stop - at < 8192 { stop } else { at + 8192 };
+  let run(b, at, p, why) = inflate.run(
+    s, t.lit.table, t.lit.words, t.dist.words, cap, b, base, at, near, p
+  );
+  if why == 1 && at <= stop && base <= at {
+    let t = inflate.joined_tools(t);
+    let run(b, at, p, why) = inflate.run(
+      s, t.lit.table, t.lit.words, t.dist.words, cap, b, base, at, stop, p
+    );
+    inflate.ends(b, s, total, t, base, at, stop, p, why)
+  } else {
+    inflate.ends(b, s, total, t, base, at, stop, p, why)
+  }
+}
+
+// Goes on from bit `p` of `s`, as far as there is input and `at` is not above `stop`. A copy reaches back
+// to `b[base]`. The bits before the answer's `p` are not needed any more.
+fn inflate.go(
+  cap: i64, b: Bytes(cap), st: inflate.State, ref s: Str, base: i64, at: i64, stop: i64, p: i64
+) -> inflate.Went(cap)
+  where 0 <= base, 0 <= stop, stop <= cap - 640, 0 <= p,
+    Str.len(s) <= 0x100000000000000 decreases 8 * Str.len(s) - p {
+  let total = 8 * Str.len(s);
+  let state(t, phase, last, left) = st;
+  if phase == 0 {
+    let x = inflate.peek(s, p);
+    let last = i64.and(x, 1) == 1;
+    let kind = i64.and(i64.shr_u(x, 1), 3);
+    if kind == 0 {
+      // Two lengths of 16 bits, the second one with all bits the other way, from the next whole byte on.
+      let q = i64.and(p + 10, -8);
+      let x = inflate.peek(s, q);
+      let n = i64.and(x, 65535);
+      let good = i64.xor(n, 65535) == i64.and(i64.shr_u(x, 16), 65535);
+      if total < q + 32 {
+        inflate.Went.went(inflate.State.state(t, 0, false, 0), b, at, p, 2)
+      } else if good && p < q + 32 {
+        let phase = if 0 < n { 1 } else { if last { 3 } else { 0 } };
+        inflate.go(b, inflate.State.state(t, phase, last, n), s, base, at, stop, q + 32)
+      } else {
+        inflate.Went.went(inflate.State.state(t, 0, false, 0), b, at, p, 6)
+      }
+    } else {
+      let ready(t, q, why) = if kind == 1 {
+        inflate.Ready.ready(inflate.fixed_tools(t), p + 3, 0)
+      } else {
+        if kind == 2 { inflate.read_codes(s, t, p + 3) } else { inflate.Ready.ready(t, p + 3, 7) }
+      };
+      if total < q {
+        inflate.Went.went(inflate.State.state(t, 0, false, 0), b, at, p, 2)
+      } else if why == 0 && p < q {
+        inflate.go(b, inflate.State.state(t, 2, last, 0), s, base, at, stop, q)
+      } else {
+        inflate.Went.went(inflate.State.state(t, 0, false, 0), b, at, p, why)
+      }
+    }
+  } else if phase == 1 {
+    let from = i64.shr_u(p, 3);
+    let have = i64.shr_u(total - p, 3);
+    let room = stop + 1 - at;
+    let k = if left < have { left } else { have };
+    let k = if k < room { k } else { room };
+    if 0 < k && k <= 65536 && 0 <= at && 0 <= from && at + k <= stop + 1 && k <= Str.len(s) - from
+      && 0 < left {
+      let b = lz.bring(b, s, from, at, k);
+      let q = p + 8 * k;
+      if k == left && p < q && q <= total {
+        let next = if last { 3 } else { 0 };
+        inflate.go(b, inflate.State.state(t, next, last, 0), s, base, at + k, stop, q)
+      } else {
+        inflate.Went.went(
+          inflate.State.state(t, 1, last, left - k), b, at + k, q, if k == room { 1 } else { 2 }
+        )
+      }
+    } else {
+      inflate.Went.went(
+        inflate.State.state(t, 1, last, left), b, at, p, if room <= 0 { 1 } else { 2 }
+      )
+    }
+  } else if phase == 2 && base <= at {
+    let coded(t, r) = inflate.coded(b, s, total, t, base, at, stop, p);
+    let run(b, at, q, why) = r;
+    if why == 0 && !last && p < q && q <= total {
+      inflate.go(b, inflate.State.state(t, 0, false, 0), s, base, at, stop, q)
+    } else {
+      inflate.Went.went(
+        inflate.State.state(t, if why == 0 { 3 } else { 2 }, last, 0), b, at, q, why
+      )
+    }
+  } else {
+    inflate.Went.went(inflate.State.state(t, 3, last, 0), b, at, p, 0)
+  }
+}
+
+// ----- A text at once -----
+
+// `at` bytes are in `b`, and the next bit is `p`. `why`: 0, or what is wrong (`inflate.reason`).
+type inflate.All : Own {
+  all(st: inflate.State, cap: i64, b: Bytes(cap), at: i64, p: i64, why: i64),
+}
+
+// Goes on to the end of the data. The buffer grows when it is full, up to `most` bytes and the room behind them.
+fn inflate.all(
+  ref s: Str, st: inflate.State, most: i64, cap: i64, b: Bytes(cap), base: i64, at: i64, p: i64
+) -> inflate.All
+  where 0 <= base, 0 <= p, 640 <= cap, cap <= most + 640, most <= 0x10000000000,
+    Str.len(s) <= 0x100000000000000 decreases most + 640 - cap {
+  let went(st, b, at, q, why) = inflate.go(cap, b, st, s, base, at, cap - 640, p);
+  if why == 1 {
+    let more = 2 * cap + 4096;
+    let buffer(size, b) = lz.grow(b, at, if more < most + 640 { more } else { most + 640 });
+    if cap < size && size <= most + 640 && 0 <= q {
+      inflate.all(s, st, most, size, b, base, at, q)
+    } else {
+      inflate.All.all(st, size, b, at, q, 5)
+    }
+  } else {
+    inflate.All.all(st, cap, b, at, q, why)
+  }
+}
+
+// What the numbers of reasons mean.
+fn inflate.reason(why: i64) -> Str {
+  if why == 2 {
+    "the data ends too early"
+  } else if why == 3 {
+    "a word that no code has"
+  } else if why == 4 {
+    "a copy from before the beginning"
+  } else if why == 6 {
+    "the two lengths of a stored block do not match"
+  } else if why == 7 {
+    "a block of an unknown kind"
+  } else if why == 8 {
+    "too many symbols"
+  } else if why == 9 {
+    "lengths of words that make no code"
+  } else if why == 10 {
+    "a block without an end"
+  } else if why == 11 {
+    "the checksum is wrong"
+  } else if why == 12 {
+    "the length is wrong"
+  } else if why == 13 {
+    "something after the end"
+  } else {
+    if why == 14 { "no such format" } else { "it needs a dictionary" }
+  }
+}

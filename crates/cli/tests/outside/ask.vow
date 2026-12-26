@@ -2,7 +2,7 @@
 // the port, the longest body, the two times of `http.Limits` in milliseconds (a negative one
 // is the longest there is), and then a method, a target and a body for each request. The text
 // `host` in the place of a body stands for an empty one, and a `Host` field with the request;
-// `hosts` for two of them.
+// `hosts` for two of them, and `pieces` for an empty one and an answer that is read in pieces.
 
 import "std/http.vow";
 import "std/env.vow";
@@ -49,6 +49,20 @@ proc a.hosts(hs: http.Headers, ref body: Str) -> http.Headers {
 
 fn a.time(ms: i64) -> i64 { if ms < 0 { 9223372036854775807 } else { ms * 1000000 } }
 
+// `http.ask` by the parts of which it is made.
+proc a.ask_pieces(c: http.Client, method: Str, target: Str, hs: http.Headers) -> http.Asked {
+  match http.begin(c, method, target, hs, "") {
+    error(code) => http.Asked.error(code),
+    ok(d, status, headers) => loop (d: http.Download = d, headers: http.Headers = headers, all: Str = "") -> http.Asked {
+      match http.pull(d) {
+        some(d, s) => continue(d, headers, http.put(all, s)),
+        end(c, trailers) => { http.drop_headers(trailers); break(http.Asked.ok(c, http.Response.mk(status, headers, all))) },
+        error(code) => { http.drop_headers(headers); Str.drop(all); break(http.Asked.error(code)) },
+      }
+    },
+  }
+}
+
 proc a.asks(c: http.Client, args: text.List) -> i64 {
   loop (c: http.Client = c, args: text.List = args) -> i64 {
     match args {
@@ -57,8 +71,9 @@ proc a.asks(c: http.Client, args: text.List) -> i64 {
         let target = text.nth(rest, 0, "");
         let body = text.nth(rest, 1, "");
         let hs = a.hosts(http.add(http.Headers.nil, "x-from", "vow"), body);
-        let body = if 0 < a.count(body) { Str.drop(body); "" } else { body };
-        match http.ask(c, method, target, hs, body) {
+        let pieces = text.same_from("pieces", body, 0);
+        let body = if 0 < a.count(body) || pieces { Str.drop(body); "" } else { body };
+        match if pieces { Str.drop(body); a.ask_pieces(c, method, target, hs) } else { http.ask(c, method, target, hs, body) } {
           error(code) => { text.drop_list(rest); break(a.error(code)) },
           ok(c, r) => { a.show(r); continue(c, a.skip(rest, 2)) },
         }

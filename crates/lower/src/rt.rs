@@ -20,7 +20,7 @@
 //! | [`GROUP_BASE`] (80) + 8 g | how many size classes of group g have a free block, for g in 0..39; group g is the classes 8 g to 8 g + 7 |
 //! | [`CLASS_BASE`] (392) + 8 c | the first free block of size class c, or 0, for c in 0..312 |
 //! | [`QUICK_BASE`] (2888) + s / 2 | the contents of the first block in the quick list for blocks of s bytes, or 0, for s below 1024 |
-//! | [`back::FREED`] (3400) .. | seven words for giving memory back to the system |
+//! | [`back::FREED`] (3400) .. | six words for giving memory back to the system |
 //! | [`HEAP_START`] (3456) .. | blocks, one after another up to the heap top |
 //!
 //! # Blocks
@@ -155,7 +155,7 @@ mod vec;
 
 pub(crate) use vec::vec_stride;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::types::Types;
 use vow_ir::{Expr, Func, FuncId, Lanes, LocalId, MatchArm, PrimOp, Simd, SimdOp, Ty, TypeId};
@@ -228,12 +228,12 @@ pub(crate) fn mul(a: Expr, b: Expr) -> Expr {
 }
 
 /// Division by a non-zero constant.
-fn div(a: Expr, b: i64) -> Expr {
+pub(crate) fn div(a: Expr, b: i64) -> Expr {
     debug_assert!(b != 0);
     prim(PrimOp::Div, vec![a, int(b)])
 }
 
-fn rem(a: Expr, b: i64) -> Expr {
+pub(crate) fn rem(a: Expr, b: i64) -> Expr {
     debug_assert!(b != 0);
     prim(PrimOp::Rem, vec![a, int(b)])
 }
@@ -274,7 +274,7 @@ pub(crate) fn if_(cond: Expr, then: Expr, els: Expr, result: Ty) -> Expr {
     Expr::If { cond: Box::new(cond), then: Box::new(then), els: Box::new(els), result }
 }
 
-fn and(a: Expr, b: i64) -> Expr {
+pub(crate) fn and(a: Expr, b: i64) -> Expr {
     prim(PrimOp::And, vec![a, int(b)])
 }
 
@@ -357,7 +357,7 @@ fn pop_quick(fb: &mut Fb, slow: FuncId, total: Expr) -> Expr {
     })
 }
 
-fn ne0(a: Expr, then: Expr, els: Expr, ty: Ty) -> Expr {
+pub(crate) fn ne0(a: Expr, then: Expr, els: Expr, ty: Ty) -> Expr {
     if_(eq(a, int(0)), els, then, ty)
 }
 
@@ -471,8 +471,13 @@ pub(crate) struct FnTable {
     pub threaded: bool,
     /// It gives memory back to the system in pieces of this size, a power of two, or 0: it does not ([`back`]).
     pub gives_back: i64,
+    /// Nobody is there who could read what a failure says: a component has no standard error.
+    pub silent: bool,
     /// The functions of [`FnTable::box_fn`].
     boxes: HashMap<FuncId, TypeId>,
+    /// The types of the values that are written to memory or read from it, without those of their fields. There is no other way into
+    /// memory than [`FnTable::store_val`], and none out of it than [`FnTable::load_val`].
+    pub in_memory: HashSet<TypeId>,
 }
 
 impl FnTable {
@@ -483,6 +488,11 @@ impl FnTable {
 
     pub(crate) fn define(&mut self, id: FuncId, f: Func) {
         self.funcs[id.0 as usize] = Some(f);
+    }
+
+    /// The functions that [`FnTable::memo`] made.
+    pub(crate) fn runtime(&self) -> HashSet<FuncId> {
+        self.memo.values().copied().collect()
     }
 
     /// The runtime function named `key`, built by `build` (given its own id, for self
@@ -511,6 +521,18 @@ impl FnTable {
             let body = fb.seq(call(func, args), call(leave, vec![]));
             fb.finish("rt.spawned", Ty::Unit, body)
         })
+    }
+
+    /// The functions of the allocator that call each other, with how often each is active at once at most.
+    ///
+    /// - [`FnTable::more`] tries again after it has given back what kept it from raising the heap top, for each such thing once. In
+    ///   a program with threads that are two, and the lock is held meanwhile.
+    /// - `rt.slice` begins again without a region when what is left of it is too small. That gets a new one, which is not.
+    pub(crate) fn tries(&self) -> impl Iterator<Item = (FuncId, u64)> + '_ {
+        let most = if self.threaded { 3 } else { 2 };
+        let tries = ["rt.take", "rt.search", "rt.more"].map(|k| (k, most));
+        let regions = ["rt.slice", "rt.cut", "rt.refill"].map(|k| (k, 2));
+        tries.into_iter().chain(regions).filter_map(|(k, n)| self.memo.get(k).map(|id| (*id, n)))
     }
 
     // ----- Allocator -----
@@ -1354,6 +1376,7 @@ impl FnTable {
             Ty::Bool => store(addr, if_(v, int(1), int(0), Ty::I64)),
             Ty::Unit => Expr::Unit,
             Ty::Data(t) => {
+                self.in_memory.insert(t);
                 let f = self.store_fn(types, t);
                 call(f, vec![addr, v])
             }
@@ -1369,6 +1392,7 @@ impl FnTable {
             Ty::Bool => if_(eq(load(addr), int(0)), Expr::Bool(false), Expr::Bool(true), Ty::Bool),
             Ty::Unit => Expr::Unit,
             Ty::Data(t) => {
+                self.in_memory.insert(t);
                 let f = self.load_fn(types, t);
                 call(f, vec![addr])
             }
@@ -1427,11 +1451,30 @@ impl FnTable {
             }
             let tag = fb.fresh(Ty::I64);
             let last = ctors.len().saturating_sub(1);
-            let mut chain = build(t, last);
-            for k in (0..last).rev() {
-                let this = build(t, k);
-                chain = if_(eq(loc(tag), int(k as i64)), this, chain, ty);
+            // Pieces of up to 16 constructors, each a chain of comparisons, under a tree of them: thousands
+            // of constructors in one chain would nest deeper than the backends allow.
+            let mut pieces = Vec::new();
+            for from in (0..=last).step_by(16) {
+                let end = last.min(from + 15);
+                let mut chain = build(t, end);
+                for k in (from..end).rev() {
+                    let this = build(t, k);
+                    chain = if_(eq(loc(tag), int(k as i64)), this, chain, ty);
+                }
+                pieces.push((from, chain));
             }
+            while pieces.len() > 1 {
+                let mut half = Vec::new();
+                let mut rest = pieces.into_iter();
+                while let Some((from, below)) = rest.next() {
+                    half.push(match rest.next() {
+                        Some((middle, above)) => (from, if_(lt(loc(tag), int(middle as i64)), below, above, ty)),
+                        None => (from, below),
+                    });
+                }
+                pieces = half;
+            }
+            let chain = pieces.remove(0).1;
             let body = Expr::Let { local: tag, val: Box::new(load(addr.clone())), body: Box::new(chain) };
             fb.finish(&name, ty, body)
         })
@@ -1461,6 +1504,7 @@ impl FnTable {
 
     /// A new block for a value of the type `tid`, with nothing in it yet.
     pub(crate) fn empty_box(&mut self, types: &Types, tid: TypeId) -> Expr {
+        self.in_memory.insert(tid);
         self.alloc_known(box_block(types, Ty::Data(tid)))
     }
 
@@ -1494,6 +1538,7 @@ impl FnTable {
 
     /// `peek.T(p) -> T`: reads the value in the block `p` (a borrow).
     pub(crate) fn peek_fn(&mut self, types: &Types, tid: TypeId) -> FuncId {
+        self.in_memory.insert(tid);
         self.load_fn(types, tid)
     }
 

@@ -67,7 +67,7 @@ fn constructs_of_other_languages() {
         ("type C { red, green } fn f(a: C) -> Bool { a == C.red }", "`derive (eq)`"),
         ("fn f(ref s: Str) -> i64 { Str.len(ref s) }", "a call says nothing about lending"),
         ("import \"std/option.vow\"; fn f() -> option.Option(i64) { option.Option.none }", "write `option.Option.none()`"),
-        ("type P { at(x: i64) } fn f() -> P { at(1) }", "a constructor has its type in front: `P.at`"),
+        ("type P { at(x: i64) } fn f() -> P { at(1) }", "a constructor has its type in front: `P.at`\n"),
         ("fn g() -> i64 { 1 } fn f() -> i64 { main.g() }", "`g` is there without a name in front"),
         (
             "import \"std/vec.vow\"; proc d(s: Str) { Str.drop(s) } proc f(v: vec.Vec(Str)) { vec.free_all(v, d) }",
@@ -230,7 +230,14 @@ fn every_command_has_help_and_an_example() {
             c.example.replace("7:3", "2:7").replace("vow new app", "vow new other").split(' ').skip(1).map(String::from).collect();
         let done = run(&app, &args.iter().map(String::as_str).collect::<Vec<_>>());
         // The language server ends with 1 when its input ends without the word for it.
-        assert_eq!(done.status, Some(i32::from(c.name == "lsp")), "{}: {}{}", c.example, done.stdout, done.stderr);
+        // `vow update` leaves what cargo built alone, before it asks the network for anything.
+        let status = match c.name {
+            "lsp" => 1,
+            "update" => 2,
+            "profile" if !cfg!(all(target_os = "linux", target_arch = "x86_64")) => 2,
+            _ => 0,
+        };
+        assert_eq!(done.status, Some(status), "{}: {}{}", c.example, done.stdout, done.stderr);
     }
 }
 
@@ -260,6 +267,14 @@ proc n(ref words: vec.Vec(Str)) -> i64 { vec.len(words) }
 proc main() { match env.args() { ok(words) => { print_line(n(words)); text.drop_list(words) }, error(_) => {} } }";
     assert!(refused(args).contains("hint: `text.to_vec` converts it"), "{}", refused(args));
     assert!(refused("fn h(n: i64) -> Str { n }").contains("hint: `Str.from_i64` converts it"));
+    // A slice is made of a text without a copy.
+    let part = refused("import \"std/http.vow\"; proc f(ref s: Str) -> i64 { http.digits(s) }");
+    assert!(part.contains("expected: text.Part") && part.contains("hint: `text.whole` converts it"), "{part}");
+    // A loop variable that is a part of nothing at first.
+    let list = "type L : Own { nil, cons(x: Str, r: L) }
+proc last(ref l: L) -> i64 { loop (ref best: Str = \"\", ref l: L = l) -> i64 { match l { nil => break(Str.len(best)), cons(x, r) => continue(x, r) } } }";
+    let first = refused(list);
+    assert!(first.contains("E2553") && first.contains("begin with a part of this one, too"), "{first}");
     // Functions that make something else of it do not count.
     assert!(!refused("fn h(s: Str) -> i64 { s }").contains("converts it"));
     assert!(refused("type P { p(x: i64) } fn f(ref p: P) -> i64 { p.x }").contains("leave out `ref`; where it is needed"));
@@ -291,4 +306,40 @@ fn the_program_gets_its_own_help_option() {
     .expect("write");
     let out = vow(&["run", s(&file), "--", "--help"]);
     assert_eq!((out.status, &*out.stdout), (Some(1), "--help\n"), "{}", out.stderr);
+}
+
+/// A group of `fn`s: what stands in for a value that is taken apart, a measure that is the same on both sides, and what is there
+/// only after the group.
+#[test]
+fn groups_of_functions() {
+    let two = |a: &str, b: &str| format!("rec {{\n  {a}\n  {b}\n}}\nproc main() -> i64 {{ 0 }}\n");
+    let down = "fn down(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { up(n - 1) } }";
+    let up = "fn up(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { down(n - 1) } }";
+    for (src, code, says) in [
+        (two("fn up(n: i64) -> i64 { down(n) }", down), "E2540", "those of a group may not: give each how deep it may go, `d: i64`"),
+        (
+            two("fn up(n: i64) -> i64 where n < 9 decreases n { if n <= 0 { 0 } else { down(n) } }", down),
+            "E2037",
+            "give `up` the measure `2 * n + 1` and `down` `2 * n`",
+        ),
+        // Its own lemma, in a group and alone, that of another member, and a type that mentions a member.
+        (two("fn up(n: i64) -> i64 decreases n { ghost let h = up.unfold(n); 0 }", down), "E1001", "`up.unfold` is there after the group"),
+        (
+            "fn up(n: i64) -> i64 decreases n { ghost let h = up.unfold(n); 0 }\n".to_string(),
+            "E1001",
+            "`up.unfold` is there after the function whose body it is about",
+        ),
+        (two(up, "fn down(n: i64) -> i64 decreases n { ghost let h = up.unfold(n); 0 }"), "E2004", "`up.unfold` is there after the group"),
+        (
+            two("fn up(n: i64) -> i64 decreases n { 0 }", "fn law(n: i64) -> up(n) == 0 decreases n { auto }"),
+            "E2004",
+            "what is said about `up` goes after the group",
+        ),
+    ] {
+        let said = refused(&src);
+        assert!(said.contains(code) && said.contains(says), "{src}\n{said}");
+    }
+    // Where the measures differ, and one is only not known to be smaller, the advice would be wrong.
+    let said = refused(&two("fn up(n: i64) -> i64 decreases n { down(n + 1) }", down));
+    assert!(said.contains("E2037") && !said.contains("2 * n"), "{said}");
 }

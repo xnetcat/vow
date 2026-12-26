@@ -11,15 +11,13 @@ links. The order within a part is not a schedule.
   server and the playground do not compare statements.
 - **The value of a first argument that a call leaves out is not compared with the text**, which does not say it. Both checkers check that
   the types fit it (LANGUAGE.md 9.6).
-- **A generic function that gives back a function which borrows is refused only when the program is built** (`E3003`). `vow check` looks at one
-  declaration at a time and accepts the call (LANGUAGE.md 7.2, rule 9).
 - **Lowering and the backends are tested, not proved.** They are tested against a reference interpreter
   with random programs; optimised code has no bounds checks, so a mistake can corrupt memory.
-- **The laws of arrays, strings and vectors are axioms.** Tests evaluate them in a model; proving them
-  from a definition of memory would take them out of the trusted base.
-- **Some properties of the library are only tested.** That a key in a map is found, and that
-  `sort.stable` keeps the order of equal elements, are not proved, nor that `heap` and `ordmap` keep
-  their order, that a regex finds the leftmost match, and that unpacking gives back what was packed.
+- **What a load, a store and a vector instruction do is taken as true**: 38 axioms. Tests evaluate them in a model or run both sides.
+- **Some properties of the library are only tested**: that `ordmap` keeps its order when a key is put in or taken out, what
+  `map.change` does, that a regex finds the leftmost match, that base64, hex, UTF-8, varints and JSON read back what was written, that
+  unpacking gives back what was packed (`gzip.checked` proves it for one text, by unpacking it), that a `deque` is a list, and that
+  products and quotients of `bigint` are right.
 
 ## Proving
 
@@ -38,20 +36,16 @@ links. The order within a part is not a schedule.
   type for its environment in the logic, and has not been needed.
 - **Constants are numbers, texts, data and tables.** There is no list in a list and no `Array`. On ARM64, and below 32 KiB on every processor, a
   table is copied when the program starts. The compiler takes about 22 KB of memory for each element of one.
-- **`fn`s that call each other.** Procs do so in a group, `rec { .. }`. For `fn`s it needs one measure for all of them; one
-  function with a parameter that says which one is meant does the same today.
-- **Tail calls between procs** may grow the stack; only a proc's tail calls to itself are loops for certain.
 - **Narrow numbers in 64 bits.** A field with the type `u8` takes as much room as an `i64`; only `Bytes`, `I16s` and `I32s` hold them in less. `f32` is only in arrays of
   vectors.
 - **Universe polymorphism, indexed families, traits.** Each
   makes some programs longer or not expressible; none was needed by the programs so far.
-- **An explicit heap cell** is not in the library; recursive data types cover most of its uses.
+- **An explicit heap cell, and a shared one that counts its owners,** are not in the library. Recursive data types and `std/arena.vow` cover most of
+  their uses.
 
 ## The library
 
 - **`regex` knows no letters beyond ASCII** in the classes `\w` and `(?i)`. `std/unicode.vow` has what it needs for them.
-- **`gzip` packs and unpacks whole texts.** A stream that does not fit into memory needs a version that
-  goes on from where it stopped, as `csv` does.
 - **`regex` reads forwards only.** Where every match ends at the end of the text (`\s+$`), Rust's crate begins there and takes a hundredth of
   the time. Expressions without a word, with bytes at the beginning that are everywhere (`[0-9]+`), take up to 1.9 times what Rust's take.
 - **`deque` is two vectors back to back**, not a ring, and takes 1.2 to 1.4 times what Rust's takes for a queue. A ring has empty places, and
@@ -61,31 +55,36 @@ links. The order within a part is not a schedule.
 - **`sort.vec` for numbers** compares two at a time and takes 1.1 to 1.7 times what `sort_unstable` of Rust takes.
 - **The search for several words** (`std/search.vow`) looks up tables of 16 bytes, which is one instruction with AVX2, NEON and `simd128` and a
   loop on x86-64 without AVX2: `unlikely|likely|barrier` takes 60 times as long there. Few words could be compared without tables.
+- **`std/fs.vow` opens files by their whole path**, not below an open directory (`openat`, `O_NOFOLLOW`). So
+  `archive.create` cannot keep out a process that puts a link in the place of a directory while an archive is
+  unpacked, nor can a program that packs a directory.
 
 ## Safety
 
 - **A test is no fact.** `a + b` that may not fit ends the program, but `auto` does not know after it that the sum did fit: say so with
   `if i64.add_fits(a, b)`. A loop that counts something without a bound keeps its test in each round.
-- **A `proc` may loop for ever, deadlock or overflow the stack.** A `fn` cannot loop for ever; nothing
-  says the same of a server's loop or of channels. `vow test --schedules` looks for deadlocks in tests, in many orders of the threads or all.
+- **A `proc` may loop for ever unless it says `ends`, may deadlock, and recursion without a bound may overflow the stack.** `vow check --ends`,
+  `--waits` and `--stack` name what has no reason. Locks of `std/order.vow` cannot be waited for in a circle; channels, cells and tokens have no order. Of the 3,453 procs of the library 2,262 have no known end: 682 of them, most in parsers (Markdown, HTTP, SQL, YAML, XML), have a
+  loop without a measure or call themselves, and the others call these. Freeing a channel is among them, so no program with channels ends by proof, and nothing says that a
+  waiting thread is woken. `vow test --schedules` looks for deadlocks in tests, in many orders of the threads or all.
 
 ## Targets
 
-- **No Windows, no BSD.** They need WebAssembly and a host. FreeBSD has its own numbers, structs and errors of system calls and no futex, so it needs a
+- **Windows** ([`internals/windows.md`](internals/windows.md)): a program there cannot call C, and there are no libraries for C. The first thing to settle is `c.long`,
+  which has 64 bits in the proofs and 32 in the C of Microsoft. There is no target for ARM64: `x28` or another register would have to hold the start of
+  the memory, and `system.rt` a second translation. Windows 11 on ARM64 runs the programs for x86-64.
+- **No BSD.** It needs WebAssembly and a host. FreeBSD has its own numbers, structs and errors of system calls and no futex, so it needs a
   translation as macOS has (`a64mac.rs`), and a machine for the tests: GitHub has none.
-- **Libraries for C** ([`FFI.md`](FFI.md#calling-vow-from-c)) have no threads, and there are none for Intel Macs.
+- **Libraries for C** ([`FFI.md`](FFI.md#calling-vow-from-c)) have no threads, and there are none for Intel Macs and Windows.
   An `export` has no structs, arrays or calls back. For more than one linear parameter there is no form either.
 - **32 GiB of memory at most on Intel Macs** ([`internals/macos-x86.md`](internals/macos-x86.md)).
-- **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without resumption, client certificates or
-  Ed25519, it does not ask whether a certificate was revoked, and it uses neither the AES nor the SHA instructions
-  of the processor.
-- **No sockets in WebAssembly.**
-- **A page that never ends stops its tab.** The playground ends a program with a `main` after ten seconds, but one that draws a
-  page runs where the page does.
-- **Threads in WebAssembly need a host that can stop them.** Bun and Deno do not end a worker that computes without ever
-  waiting, so such a thread runs on after `app.stop()` until the process ends. The stack of a worker is chosen by the
-  engine everywhere but in Node. Bun 1.4 can stand still for ever, inside of the engine, when a process starts and ends several such
-  programs at the same time (about once in 700); one after the other works.
+- **Programs for WASI have neither threads nor sockets**, because preview 1 has no way to start or open them, and **components have no
+  streams, files or clocks**: they are for functions. Both would come with the interfaces of WASI 0.2 and 0.3.
+- **WebAssembly is not tested in Firefox**, and Safari only as Playwright's WebKit on a Mac.
+- **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without 0-RTT, a server
+  has one certificate, and a client learns that a certificate was revoked only from the server's own answer.
+- **The stack of a thread in WebAssembly** is chosen by the engine everywhere but in Node. Bun 1.4 can stand still for ever, inside of the engine,
+  when a process starts and ends several programs with threads at the same time (about once in 700); one after the other works.
 
 ## Speed
 
@@ -93,13 +92,19 @@ links. The order within a part is not a schedule.
   memory accesses.
 - **Straight-line code is vectorised four numbers at a time only with AVX2.** AVX-512 is not used. Divisions by unknown numbers are
   not vectorised, and floats are only added in another order by `std/sums.vow`.
+- **A quotient of 128 bits takes 64 steps** (`i128.divided`, also for `i128.mul_div`), where x86-64 has one instruction for 128 bits by 64.
 - **The register allocator parts a value's life only at calls.** Between them a value is in one place, and
   what memory holds is read again where two ways meet, if only one of them knows it: the length of a
   string after an append that may have made room.
 - **`trees` gains less from four processors than C and Rust do** (on x86-64), and threads allocate blocks above 256 KB under one lock.
 - **Blocks under 1 KB that a program has freed stay with it** until it allocates more than it ever had; only then are they merged, and only
   free space of 1 MiB in one piece goes back to the system. WebAssembly gives nothing back.
+- **The heap asks for pages of 2 MB, and Linux searches for them while the program waits.** That is what the kernel does for `MADV_HUGEPAGE` with its
+  usual setting (`transparent_hugepage/defrag` is `madvise`). Where the memory is scattered it finds none: on a machine with 9 of 23 GB free, but in pieces
+  of 1 MB at most, `vsort` with 50 MB of words took 13.8 s and 10,300 M cycles in the kernel, and with huge pages switched off for the process 2.4 s and
+  1,300 M. `/proc/buddyinfo` shows such a machine by zeros in its last two columns, and `compact_fail` in `/proc/vmstat` grows while a program runs. The heap could stop asking
+  when it did not get them.
 - **`view` of `std/ui.vow` builds the whole page again.** A small change on a large page costs five to ten times what
   hand-written DOM code costs. `std/ui/draw.vow` skips parts that did not change; `std/html.vow` has no way to say so.
-- **The controls of `std/ui/` are only on pages.** There is no window of an operating system for them, no first picture from the server, and
+- **Interfaces of `std/ui/` are on pages, in the terminal, and in windows on macOS and Linux only.** On Windows `--window` is refused. There is no first picture from the server, and
   no field for formatted text or for files ([`UI.md`](UI.md#limits)).

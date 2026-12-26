@@ -17,7 +17,7 @@
  },
  {
   "program": "fn area(side: i64) -> i64 { square(side) }\nfn square(n: i64) -> i64 { n * n }",
-  "message": "prog.vow:1:29: error[E1001]: unknown name: expected a local variable or a global declared earlier, found `square`\n  |\n1 | fn area(side: i64) -> i64 { square(side) }\n  |                             ^^^^^^\n  = `square` is declared further down in this file; move its declaration up, before this one"
+  "message": "prog.vow:1:29: error[E1001]: unknown name: expected a local variable or a global declared earlier, found `square`\n  |\n1 | fn area(side: i64) -> i64 { square(side) }\n  |                             ^^^^^^\n  = `square` is declared further down in this file; move its declaration up, before this one; `fn`s that call each other go in one group, each with a measure: `rec { fn .. decreases n { .. } fn .. }`"
  },
  {
   "program": "type Shape { dot, square(side: i64) }\nfn unit() -> Shape { square(1) }",
@@ -69,7 +69,7 @@
  },
  {
   "program": "type Person : Own { person(name: Str, age: i64) }\n\nfn name(ref p: Person) -> Str { p.name }",
-  "message": "prog.vow:3:33: error[E2050]: field `name` still belongs to the value it is part of\n  |\n3 | fn name(ref p: Person) -> Str { p.name }\n  |                                 ^^^^^^\n  = its type is linear: Str\n  = hint: pass it as a `ref` argument or `match` on it; to own it, take the value apart with `match`"
+  "message": "prog.vow:3:33: error[E2050]: field `name` still belongs to the value it is part of\n  |\n3 | fn name(ref p: Person) -> Str { p.name }\n  |                                 ^^^^^^\n  = its type is linear: Str\n  = hint: give it a name with `let`, pass it as a `ref` argument or `match` on it; to own it, take the value apart with `match`"
  },
  {
   "program": "import \"std/vec.vow\";\n\nfn threes() -> vec.Vec(i64) {\n  let v = vec.new();\n  vec.push(v, 3)\n}",
@@ -93,11 +93,11 @@
  },
  {
   "program": "fn with_point(ref s: Str) -> Str { Str.push(s, '.') }",
-  "message": "prog.vow:1:45: error[E2505]: borrowed variable `s` cannot be consumed\n  |\n1 | fn with_point(ref s: Str) -> Str { Str.push(s, '.') }\n  |                                             ^\n  = variable: s\n  = borrowed (`ref`) since: 1:15\n  = hint: a borrowed value can only be passed as a `ref` argument or matched on; it cannot be returned, stored in a constructor or bound by `let`"
+  "message": "prog.vow:1:45: error[E2505]: borrowed variable `s` cannot be consumed\n  |\n1 | fn with_point(ref s: Str) -> Str { Str.push(s, '.') }\n  |                                             ^\n  = variable: s\n  = borrowed (`ref`) since: 1:15\n  = hint: a borrowed value can be named with `let`, passed as a `ref` argument, matched on and be the result of a function `-> ref T`; to give it away or keep it, clone it"
  },
  {
   "program": "fn digits(n: i64) -> i64 { Str.len($\"{n}\") }",
-  "message": "prog.vow:1:36: error[E2506]: a `ref` argument must be a variable, a field, an element or a string literal\n  |\n1 | fn digits(n: i64) -> i64 { Str.len($\"{n}\") }\n  |                                    ^^^^\n  = hint: bind the value with `let` first, pass the variable as `ref`, and free it afterwards if it is owned"
+  "message": "prog.vow:1:36: error[E2506]: a `ref` argument must be a variable, a field, an element, a view or a string literal\n  |\n1 | fn digits(n: i64) -> i64 { Str.len($\"{n}\") }\n  |                                    ^^^^\n  = hint: bind the value with `let` first, pass the variable as `ref`, and free it afterwards if it is owned"
  },
  {
   "program": "proc dots(n: i64) {\n  let dot = \".\";\n  for i in 0..n { std.print(dot) }\n}",
@@ -106,6 +106,14 @@
  {
   "program": "import \"std/vec.vow\";\n\nfn listed(ref v: vec.Vec(i64), title: Str) -> Str {\n  vec.fold(v, \"\", fn(text, x) => std.push_i64(Str.concat(title, text), x))\n}",
   "message": "prog.vow:4:58: error[E2509]: linear variable `title` is used inside a function value\n  |\n4 |   vec.fold(v, \"\", fn(text, x) => std.push_i64(Str.concat(title, text), x))\n  |                                                          ^^^^^\n  = variable: title\n  = declared here: 3:32\n  = hint: a function value can be called any number of times; pass the value as an argument of the call instead\nprog.vow:4:19: error[E2503]: `text` is never consumed\n  |\n4 |   vec.fold(v, \"\", fn(text, x) => std.push_i64(Str.concat(title, text), x))\n  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  = variable: text\n  = its scope, the function body, ends here: 4:73\n  = hint: free it with `Str.drop`, return it or pass it on"
+ },
+ {
+  "program": "type Person : Own { person(name: Str, age: i64) }\n\nfn free(p: Person) -> Unit { let person(name, age) = p; Str.drop(name) }\nfn size(p: Person) -> i64 {\n  let x = p.name;\n  free(p);\n  Str.len(x)\n}",
+  "message": "prog.vow:7:11: error[E2510]: `x` is used after `p`, which it is a part of, was consumed\n  |\n7 |   Str.len(x)\n  |           ^\n  = variable: x\n  = `p` was consumed here: 6:8\n  = hint: use `x` before `p` is consumed, or match on `p` itself to own its parts"
+ },
+ {
+  "program": "fn longer(ref a: Str, ref b: Str) -> ref(a) Str { if Str.len(a) < Str.len(b) { b } else { a } }",
+  "message": "prog.vow:1:80: error[E2553]: this is a part of `b`, which `-> ref` does not name\n  |\n1 | fn longer(ref a: Str, ref b: Str) -> ref(a) Str { if Str.len(a) < Str.len(b) { b } else { a } }\n  |                                                                                ^\n  = variable: b\n  = declared here: 1:23\n  = hint: a view can go where all that it is a part of is still there; to give away the value, clone it"
  },
  {
   "program": "proc main() {\n  let a = Array.new(3, 7);\n  print_line(a[3]);\n  Array.drop(a);\n}",
@@ -170,6 +178,10 @@
  {
   "program": "proc show(ref s: Str) -> Unit { io.print_str(s) }\nproc main() -> i64 {\n  let s = \"text\";\n  spawn show(s);\n  Str.drop(s);\n  0\n}",
   "message": "prog.vow:4:14: error[E2533]: a `ref` parameter of what `spawn` starts\n  |\n4 |   spawn show(s);\n  |              ^\n  = nothing says how long the thread needs what it borrows\n  = hint: give the thread the value, and let it send it back through a channel"
+ },
+ {
+  "program": "import \"std/order.vow\";\n\n// `b` is taken first, and then `a`, whose level is lower.\nproc both(ref a: order.Lock(i64, 1), ref b: order.Lock(i64, 2)) -> i64 {\n  order.run(\n    0, proc(u, turn) => order.use(turn, b, 0, proc(y, u, turn) => {\n      let back(r, turn) = order.use(turn, a, 0, proc(x, u, turn) => order.Did.did(x, x, turn));\n      order.Did.did(y, r, turn)\n    }),\n  )\n}",
+  "message": "prog.vow:7:94: error[E2035]: the arithmetic solver could not prove `k <= level`, argument 10 of `order.use`, which was left out\n  |\n7 |       let back(r, turn) = order.use(turn, a, 0, proc(x, u, turn) => order.Did.did(x, x, turn));\n  |                                                                                              ^\n  = this fact is false: `3 <= 1` computes to `false`; change the values or the statement"
  },
  {
   "program": "proc main() {\n  let s = $\"{6 * 7}\";\n  Str.drop(s);\n  Str.drop(s);\n}",

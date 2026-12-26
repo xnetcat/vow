@@ -61,7 +61,7 @@ fn under(overflow: Overflow, path: &str, text: &str) -> Option<Vec<Test>> {
     let names = checked.user_decls.iter().flat_map(|d| d.names()).filter(|n| n.starts_with("test."));
     let one = |n: &vow_core::Name| {
         let program = build_test(&checked, Target::LinuxX86_64, n, (0, 1), &Default::default()).expect("a program");
-        (n.to_string(), contents.key(n, false, ""), program)
+        (n.to_string(), contents.key(n, false, "").ok().map(|u| u.key), program)
     };
     Some(names.map(one).collect())
 }
@@ -261,6 +261,38 @@ fn what_depends_on_the_outside_always_runs() {
     assert_eq!(said(&test_in(&dir, &["t.vow"]))[1], "FAIL t.vow: test.stat: returned false");
 }
 
+/// Some operations have no kind in `vow effects`, because they do nothing to anything: they only ask. What they say can be another thing the next time.
+/// The ciphers of the library ask what the processor can do and give the same either way, so tests with them are remembered.
+#[test]
+fn what_only_asks_the_system_always_runs() {
+    let dir = TempDir::new("remembered-asks");
+    let text = r#"import "std/process.vow";
+import "std/pty.vow";
+import "std/term.vow";
+import "std/crypto/hard.vow";
+import "std/crypto/sha2.vow";
+proc mine() -> i64 { process.id() }
+proc test.number() -> Bool { mine() >= 0 }
+proc test.processor() -> Bool { let has = hard.has(1); has || !has }
+proc test.pair() -> Bool { match pty.open(80, 24) { ok(outside, inside) => { io.close(outside); io.close(inside); true }, error(_) => true } }
+proc test.starts() -> Bool { match process.run(process.command("true")) { exited(n) => n == 0, _ => true } }
+proc test.digest() -> Bool { let s = sha2.of(256, "abc"); let n = Str.len(s); Str.drop(s); n > 0 }
+proc test.plain() -> Bool { 1 + 1 == 2 }
+"#;
+    write(&dir, "t.vow", text);
+    let first = test_in(&dir, &["t.vow"]);
+    assert_eq!(first.status, Some(0), "{}{}", first.stdout, first.stderr);
+    let mut want = said(&first);
+    for (line, name) in want[4..].iter_mut().zip(["digest", "plain"]) {
+        assert!(line.contains(&format!("test.{name} ")), "{line}");
+        *line = line.replace(" ran", " unchanged");
+    }
+    let second = test_in(&dir, &["t.vow"]);
+    assert_eq!(said(&second), want);
+    let why = "it asks the system or the processor something that can be answered in another way each time";
+    assert!(second.stdout.lines().any(|l| l.starts_with("always runs: ") && l.ends_with(why)), "{}", second.stdout);
+}
+
 /// `std/model.vow` keeps the hashes that it asks for to itself, so what it finds does not depend on them, but
 /// only when values that are equal have equal hashes. `derive` sees to that; whoever writes `eq` or `hash` by hand may not.
 const MODELS: &str = r#"import "std/model.vow";
@@ -377,8 +409,14 @@ fn only_what_changed_runs() {
     expect("seed", &["--seed", "4", "t.vow"], [same, same, ran]);
     let out = test_in(&dir, &["--cases", "30", "t.vow"]);
     assert_eq!(said(&out)[2], "t.vow: test.sums (30 cases) ran", "{}", out.stdout);
-    // macOS refuses every limit for the data.
-    let limits: &[&str] = if cfg!(target_os = "macos") { &["-s 4096", "-t 100"] } else { &["-s 4096", "-t 100", "-d 4000000"] };
+    // macOS refuses every limit for the data, and Windows has none of these.
+    let limits: &[&str] = if cfg!(windows) {
+        &[]
+    } else if cfg!(target_os = "macos") {
+        &["-s 4096", "-t 100"]
+    } else {
+        &["-s 4096", "-t 100", "-d 4000000"]
+    };
     for limit in limits {
         let mut c = Command::new("sh");
         c.args(["-c", &format!("ulimit {limit}; exec \"$0\" test t.vow"), vow_bin()]);
@@ -483,7 +521,7 @@ fn several_processes_at_once() {
 #[test]
 fn a_failure_removes_the_entry() {
     let dir = TempDir::new("remembered-store");
-    let store = Store::open(&dir.0).expect("a store");
+    let store = Store::open(&dir.path("cache")).expect("a store");
     let (key, other) = ([1; 32], [2; 32]);
     let passed = Passed { stdout: "a".into(), stderr: String::new(), cases: None };
     store.put(&key, &passed);
@@ -518,8 +556,8 @@ fn the_fingerprint_covers_what_is_compiled_in() {
         let text = std::fs::read_to_string(&file).expect("read");
         for (at, _) in text.match_indices("include_str!(\"").chain(text.match_indices("include_bytes!(\"")) {
             let path = text[at..].split('"').nth(1).expect("a path");
-            let full =
-                file.parent().expect("a directory").join(path).canonicalize().unwrap_or_else(|e| panic!("{}: {path}: {e}", file.display()));
+            let full = vow_cli::disk::canonicalize(file.parent().expect("a directory").join(path))
+                .unwrap_or_else(|e| panic!("{}: {path}: {e}", file.display()));
             let rel = full.strip_prefix(root()).expect("in the repository").to_path_buf();
             let first = rel.components().next().expect("a part").as_os_str().to_string_lossy().into_owned();
             assert!(
@@ -570,14 +608,118 @@ fn hashes_do_not_leave_the_library_unseen() {
     // fakes and `md` take an entry by its number, which is the one of its turn. `draw` names its parts and locals by the hash of a
     // text, and `dom` finds the class of a look by one; both only compare them, and who opens one of `HOLDERS` is noticed.
     let ui = ["dom.class", "dom.grown", "draw.each_in", "draw.fill_index", "draw.local", "draw.look_up", "draw.part"];
-    let others = ["fake.env.var", "fake.files.read", "json.of_map", "md.link_node", "md.size_of", "ui.look_up", "ui.plan"];
+    let others = [
+        "fake.crashed",
+        "fake.env.var",
+        "fake.files.read",
+        "fake.files.sync",
+        "json.of_map",
+        "md.link_node",
+        "md.size_of",
+        "ui.look_up",
+        "ui.plan",
+    ];
     // `lru` is a map with a list through its entries. `each` goes along the list, from the entry used last to the oldest. `find` gives the number of an
     // entry, which is that of its turn, and `take` looks for a slot to give it to `table.take`. `put` changes the value of an entry by its number.
     let lru = ["lru.each", "lru.find", "lru.put", "lru.take"];
     // This hash is seen, but it has no secret: it takes the rounds of `table.sip` with the seed of the filter as the key, as a filter can be
     // saved. `test.same_everywhere` in `std/bloom.vow` has the bits of one.
     let bloom = ["bloom.hash"];
-    let mut seen = [&ui[..], &others[..], &lru[..], &bloom[..]].concat();
+    // The pages of a database are found by their number. `tree_page` changes the note that a page was looked at. The writers sort the numbers
+    // first (`sqlite.keys`). `make_room` counts pages: the proof that a difference of two numbers of entries fits looks into the table.
+    let sqlite =
+        ["find_row", "make_room", "page", "poke", "tree_page", "write_journal", "write_log", "write_pages"].map(|n| format!("sqlite.{n}"));
+    let mut seen = [&ui[..], &others[..], &lru[..], &bloom[..], &sqlite.each_ref().map(String::as_str)[..]].concat();
     seen.sort_unstable();
     assert_eq!(using.iter().map(String::as_str).collect::<Vec<_>>(), seen);
+}
+
+/// What ran although there was a run before is told with the reason, in the text and in the JSON.
+#[test]
+fn the_reason_why_a_test_runs_is_told() {
+    let dir = TempDir::new("remembered-why");
+    write(&dir, "t.vow", DEEP);
+    write(&dir, "lib.vow", LIB);
+    let told = |args: &[&str]| -> Vec<String> {
+        let out = test_in(&dir, args);
+        out.stdout.lines().filter(|l| l.starts_with("ran again") || l.starts_with("always")).map(String::from).collect()
+    };
+    let json = |args: &[&str]| {
+        let out = test_in(&dir, &[args, &["--json", "t.vow"]].concat());
+        node_json(&out.stdout, "j.tests.map(t => [t.why, ...t.because].join(':')).join()")
+    };
+    assert_eq!(told(&["t.vow"]), [""; 0], "nothing ran before");
+    assert_eq!(told(&["t.vow"]), [""; 0], "nothing ran");
+    assert_eq!(json(&[]), "unchanged,unchanged,unchanged");
+    write(&dir, "lib.vow", &LIB.replace("{ 6 }", "{ 5 }"));
+    assert_eq!(told(&["t.vow"]), ["ran again: test.deep: `lib.one` changed"]);
+    assert_eq!(told(&["t.vow"]), ["ran again: test.deep: the last time it failed"]);
+    assert_eq!(json(&[]), "failed,unchanged,unchanged");
+    write(&dir, "lib.vow", &LIB.replace("{ 6 }", "{ 7 - 1 }"));
+    // It failed the last time, which says more than what changed.
+    assert_eq!(json(&[]), "failed,unchanged,unchanged");
+    write(&dir, "lib.vow", &LIB.replace("{ 6 }", "{ 8 - 2 }"));
+    assert_eq!(json(&[]), "changed:lib.one,unchanged,unchanged");
+    write(&dir, "lib.vow", LIB);
+    test_in(&dir, &["t.vow"]);
+    let conditions = "ran again: test.deep and 2 more: the compiler, the options or the limits are others";
+    assert_eq!(told(&["--no-opt", "t.vow"]), [conditions]);
+    assert_eq!(json(&["--rerun"]), "asked,asked,asked");
+    assert_eq!(json(&["--no-cache"]), "asked,asked,asked");
+    write(&dir, "f.vow", "import \"std/fs.vow\";\nproc test.x() -> Bool { fs.exists(\"f.vow\") }\nproc test.y() -> Bool { true }\n");
+    test_in(&dir, &["f.vow"]);
+    // What is damaged is as good as nothing.
+    for entry in std::fs::read_dir(dir.path("cache").join("last-1")).expect("entries") {
+        let path = entry.expect("entry").path();
+        let mut bytes = std::fs::read(&path).expect("read");
+        bytes[20] ^= 1;
+        std::fs::write(&path, bytes).expect("write");
+    }
+    write(&dir, "lib.vow", &LIB.replace("{ 6 }", "{ 9 - 3 }"));
+    assert_eq!(json(&[]), "new,unchanged,unchanged");
+    assert_eq!(told(&["f.vow"]), ["always runs: test.x: it reaches read-files"]);
+}
+
+/// The tests of a file share an executable. Each finds what it finds in one of its own: the same files, no arguments, an empty
+/// input, memory that nobody used. How one of them ends is nothing to the others.
+#[test]
+fn tests_that_share_a_program_do_not_meet() {
+    let dir = TempDir::new("remembered-shared");
+    let mut text = String::from(
+        r#"import "std/env.vow";
+import "std/fs.vow";
+import "std/gen.vow";
+proc deep(n: i64) -> i64 { deep(n + 1) + deep(n + 2) }
+proc count(l: text.List, n: i64) -> i64 { match l { nil => n, cons(s, l) => { Str.drop(s); count(l, n + 1) } } }
+proc test.arguments() -> Bool { match env.args() { ok(a) => count(a, 0) == 0, error(_) => false } }
+proc test.number() -> Bool { match fs.list("/dev/fd") { ok(a) => count(a, 0) == 4, error(_) => false } }
+proc test.input() -> Bool { match io.read_stdin() { ok(s) => { let n = Str.len(s); Str.drop(s); n == 0 }, error(_) => false } }
+proc test.wrong() -> Bool { io.print_str("mine\n"); false }
+proc test.overflows() -> Bool { deep(0) == 1 }
+proc test.property(x: i64) -> Bool { x == x }
+proc test.other(x: i64) -> Bool { x < 5 }
+proc deepest(n: i64) -> i64 { n }
+proc two() -> i64 { par let a = deepest(3), b = deepest(4); a + b }
+proc test.threads() -> Bool { two() == 7 }
+"#,
+    );
+    if cfg!(windows) {
+        // There the number comes in a variable, and nothing shows the files of a process.
+        let count = r#"match fs.list("/dev/fd") { ok(a) => count(a, 0) == 4, error(_) => false }"#;
+        assert!(text.contains(count));
+        text = text.replace(
+            count,
+            r#"match env.var("VOW_TEST_NUMBER") { missing => true, value(s) => { Str.drop(s); false }, error(_) => false }"#,
+        );
+    }
+    // As many as one choice after the other would nest too deep for.
+    text.extend((0..150).map(|i| format!("proc test.n{i}() -> Bool {{ io.print_i64({i}); {i} >= 0 }}\n")));
+    write(&dir, "t.vow", &text);
+    let out = test_in(&dir, &["t.vow", "--json"]);
+    let look = "j.errors.map(e => e.diagnostics.map(d => d.message)).join() + j.tests.filter(t => !t.name.startsWith('test.n') || t.name == 'test.number').map(t => t.name.slice(5) + '=' + (t.reason ?? 'ok')).join()";
+    let ends = "arguments=ok,number=ok,input=ok,wrong=returned false,overflows=stack overflow,\
+                property=ok,other=returned false,threads=ok";
+    assert_eq!(node_json(&out.stdout, look), ends, "{}", out.stderr);
+    let own = "j.tests.filter(t => t.name.match(/n[0-9]+$/)).every((t, i) => t.ok && t.stdout == i + '\\n') + ',' + j.tests.length";
+    assert_eq!(node_json(&out.stdout, own), "true,158");
 }

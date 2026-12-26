@@ -1,0 +1,197 @@
+// SHA3-256, SHA3-512, SHAKE128 and SHAKE256 (FIPS 202). `import "std/crypto/sha3.vow";`
+//
+//     let h = sha3.of(256, message);              // 32 bytes, or 64 with 512
+//     let s = sha3.shake(128, message, 100);      // as many bytes as one wants, here 100
+//
+// The time depends on the lengths only.
+
+import "std/crypto/ct.vow";
+import "std/text.vow";
+
+type sha3.State {
+  mk(
+    a0: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64, a7: i64, a8: i64, a9: i64,
+    a10: i64, a11: i64, a12: i64, a13: i64, a14: i64, a15: i64, a16: i64, a17: i64, a18: i64,
+    a19: i64, a20: i64, a21: i64, a22: i64, a23: i64, a24: i64
+  ),
+}
+
+fn sha3.chi(a: i64, b: i64, c: i64) -> i64 { i64.xor(a, i64.and(i64.xor(b, -1), c)) }
+
+fn sha3.round(s: sha3.State, k: i64) -> sha3.State {
+  let c0 = i64.xor(i64.xor(i64.xor(i64.xor(s.a0, s.a5), s.a10), s.a15), s.a20);
+  let c1 = i64.xor(i64.xor(i64.xor(i64.xor(s.a1, s.a6), s.a11), s.a16), s.a21);
+  let c2 = i64.xor(i64.xor(i64.xor(i64.xor(s.a2, s.a7), s.a12), s.a17), s.a22);
+  let c3 = i64.xor(i64.xor(i64.xor(i64.xor(s.a3, s.a8), s.a13), s.a18), s.a23);
+  let c4 = i64.xor(i64.xor(i64.xor(i64.xor(s.a4, s.a9), s.a14), s.a19), s.a24);
+  let d0 = i64.xor(c4, word.turn(c1, 63));
+  let d1 = i64.xor(c0, word.turn(c2, 63));
+  let d2 = i64.xor(c1, word.turn(c3, 63));
+  let d3 = i64.xor(c2, word.turn(c4, 63));
+  let d4 = i64.xor(c3, word.turn(c0, 63));
+  let b0 = i64.xor(s.a0, d0);
+  let b1 = word.turn(i64.xor(s.a6, d1), 20);
+  let b2 = word.turn(i64.xor(s.a12, d2), 21);
+  let b3 = word.turn(i64.xor(s.a18, d3), 43);
+  let b4 = word.turn(i64.xor(s.a24, d4), 50);
+  let b5 = word.turn(i64.xor(s.a3, d3), 36);
+  let b6 = word.turn(i64.xor(s.a9, d4), 44);
+  let b7 = word.turn(i64.xor(s.a10, d0), 61);
+  let b8 = word.turn(i64.xor(s.a16, d1), 19);
+  let b9 = word.turn(i64.xor(s.a22, d2), 3);
+  let b10 = word.turn(i64.xor(s.a1, d1), 63);
+  let b11 = word.turn(i64.xor(s.a7, d2), 58);
+  let b12 = word.turn(i64.xor(s.a13, d3), 39);
+  let b13 = word.turn(i64.xor(s.a19, d4), 56);
+  let b14 = word.turn(i64.xor(s.a20, d0), 46);
+  let b15 = word.turn(i64.xor(s.a4, d4), 37);
+  let b16 = word.turn(i64.xor(s.a5, d0), 28);
+  let b17 = word.turn(i64.xor(s.a11, d1), 54);
+  let b18 = word.turn(i64.xor(s.a17, d2), 49);
+  let b19 = word.turn(i64.xor(s.a23, d3), 8);
+  let b20 = word.turn(i64.xor(s.a2, d2), 2);
+  let b21 = word.turn(i64.xor(s.a8, d3), 9);
+  let b22 = word.turn(i64.xor(s.a14, d4), 25);
+  let b23 = word.turn(i64.xor(s.a15, d0), 23);
+  let b24 = word.turn(i64.xor(s.a21, d1), 62);
+  sha3.State.mk(
+    i64.xor(sha3.chi(b0, b1, b2), k), sha3.chi(b1, b2, b3), sha3.chi(b2, b3, b4),
+    sha3.chi(b3, b4, b0), sha3.chi(b4, b0, b1), sha3.chi(b5, b6, b7), sha3.chi(b6, b7, b8),
+    sha3.chi(b7, b8, b9), sha3.chi(b8, b9, b5), sha3.chi(b9, b5, b6), sha3.chi(b10, b11, b12),
+    sha3.chi(b11, b12, b13), sha3.chi(b12, b13, b14), sha3.chi(b13, b14, b10),
+    sha3.chi(b14, b10, b11), sha3.chi(b15, b16, b17), sha3.chi(b16, b17, b18),
+    sha3.chi(b17, b18, b19), sha3.chi(b18, b19, b15), sha3.chi(b19, b15, b16),
+    sha3.chi(b20, b21, b22), sha3.chi(b21, b22, b23), sha3.chi(b22, b23, b24),
+    sha3.chi(b23, b24, b20), sha3.chi(b24, b20, b21)
+  )
+}
+
+proc sha3.mix(s: sha3.State) -> sha3.State {
+  let s = sha3.round(s, 1);
+  let s = sha3.round(s, 32898);
+  let s = sha3.round(s, 0 - 9223372036854742902);
+  let s = sha3.round(s, 0 - 9223372034707259392);
+  let s = sha3.round(s, 32907);
+  let s = sha3.round(s, 2147483649);
+  let s = sha3.round(s, 0 - 9223372034707259263);
+  let s = sha3.round(s, 0 - 9223372036854743031);
+  let s = sha3.round(s, 138);
+  let s = sha3.round(s, 136);
+  let s = sha3.round(s, 2147516425);
+  let s = sha3.round(s, 2147483658);
+  let s = sha3.round(s, 2147516555);
+  let s = sha3.round(s, 0 - 9223372036854775669);
+  let s = sha3.round(s, 0 - 9223372036854742903);
+  let s = sha3.round(s, 0 - 9223372036854743037);
+  let s = sha3.round(s, 0 - 9223372036854743038);
+  let s = sha3.round(s, 0 - 9223372036854775680);
+  let s = sha3.round(s, 32778);
+  let s = sha3.round(s, 0 - 9223372034707292150);
+  let s = sha3.round(s, 0 - 9223372034707259263);
+  let s = sha3.round(s, 0 - 9223372036854742912);
+  let s = sha3.round(s, 2147483649);
+  sha3.round(s, 0 - 9223372034707259384)
+}
+
+// With the 25 words of `b` added.
+fn sha3.xored(s: sha3.State, ref b: Bytes(200)) -> sha3.State {
+  sha3.State.mk(
+    i64.xor(s.a0, word.load(b, 0)), i64.xor(s.a1, word.load(b, 8)), i64.xor(s.a2, word.load(b, 16)),
+    i64.xor(s.a3, word.load(b, 24)), i64.xor(s.a4, word.load(b, 32)),
+    i64.xor(s.a5, word.load(b, 40)), i64.xor(s.a6, word.load(b, 48)),
+    i64.xor(s.a7, word.load(b, 56)), i64.xor(s.a8, word.load(b, 64)),
+    i64.xor(s.a9, word.load(b, 72)), i64.xor(s.a10, word.load(b, 80)),
+    i64.xor(s.a11, word.load(b, 88)), i64.xor(s.a12, word.load(b, 96)),
+    i64.xor(s.a13, word.load(b, 104)), i64.xor(s.a14, word.load(b, 112)),
+    i64.xor(s.a15, word.load(b, 120)), i64.xor(s.a16, word.load(b, 128)),
+    i64.xor(s.a17, word.load(b, 136)), i64.xor(s.a18, word.load(b, 144)),
+    i64.xor(s.a19, word.load(b, 152)), i64.xor(s.a20, word.load(b, 160)),
+    i64.xor(s.a21, word.load(b, 168)), i64.xor(s.a22, word.load(b, 176)),
+    i64.xor(s.a23, word.load(b, 184)), i64.xor(s.a24, word.load(b, 192))
+  )
+}
+
+fn sha3.stored(s: sha3.State, b: Bytes(200)) -> Bytes(200) {
+  let b = word.store(b, 0, s.a0);
+  let b = word.store(b, 8, s.a1);
+  let b = word.store(b, 16, s.a2);
+  let b = word.store(b, 24, s.a3);
+  let b = word.store(b, 32, s.a4);
+  let b = word.store(b, 40, s.a5);
+  let b = word.store(b, 48, s.a6);
+  let b = word.store(b, 56, s.a7);
+  let b = word.store(b, 64, s.a8);
+  let b = word.store(b, 72, s.a9);
+  let b = word.store(b, 80, s.a10);
+  let b = word.store(b, 88, s.a11);
+  let b = word.store(b, 96, s.a12);
+  let b = word.store(b, 104, s.a13);
+  let b = word.store(b, 112, s.a14);
+  let b = word.store(b, 120, s.a15);
+  let b = word.store(b, 128, s.a16);
+  let b = word.store(b, 136, s.a17);
+  let b = word.store(b, 144, s.a18);
+  let b = word.store(b, 152, s.a19);
+  let b = word.store(b, 160, s.a20);
+  let b = word.store(b, 168, s.a21);
+  let b = word.store(b, 176, s.a22);
+  let b = word.store(b, 184, s.a23);
+  word.store(b, 192, s.a24)
+}
+
+fn sha3.zero() -> sha3.State {
+  sha3.State.mk(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+}
+
+// How many bytes go in and out between two mixings, for a strength of 128, 256 or 512 bits.
+fn sha3.rate(kind: i64) -> i64 { if kind == 128 { 168 } else if kind == 256 { 136 } else { 72 } }
+
+// The state after all of `m`, with `end` behind it: 6 for SHA3, 31 for SHAKE.
+proc sha3.absorb(rate: i64, end: i64, ref m: Str) -> sha3.State
+  where 0 < rate && rate <= 200, 0 <= end && end < 128 {
+  let n = Str.len(m);
+  loop (at: i64 = 0, s: sha3.State = sha3.zero()) -> sha3.State where 0 <= at, at <= n {
+    if rate <= n - at {
+      let b = word.put_text(Bytes.new(200, 0), 0, m, at, rate);
+      let s = sha3.mix(sha3.xored(s, b));
+      ct.wipe(b);
+      continue(at + rate, s)
+    } else {
+      let len = n - at;
+      let b = word.put_text(Bytes.new(200, 0), 0, m, at, len);
+      let b = Bytes.set(b, len, end);
+      let last = i64.xor(b[rate - 1], 128);
+      let b = Bytes.set(b, rate - 1, i64.and(last, 255));
+      let s = sha3.mix(sha3.xored(s, b));
+      ct.wipe(b);
+      break(s)
+    }
+  }
+}
+
+// The first `n` bytes that come out of a state.
+proc sha3.squeeze(rate: i64, s: sha3.State, n: i64) -> Str where 0 < rate && rate <= 200 {
+  loop (r: Str = text.with_capacity(n), s: sha3.State = s, left: i64 = n) -> Str {
+    if left <= 0 {
+      break(r)
+    } else {
+      let len = if left < rate { left } else { rate };
+      let all = Bytes.to_str(sha3.stored(s, Bytes.new(200, 0)));
+      let r = text.append(r, all, 0, if len <= Str.len(all) { len } else { 0 });
+      ct.wipe_text(all);
+      if left <= rate { break(r) } else { continue(r, sha3.mix(s), left - rate) }
+    }
+  }
+}
+
+// SHA3-256 or SHA3-512 of `m`.
+proc sha3.of(kind: i64, ref m: Str) -> Str {
+  let rate = sha3.rate(kind);
+  sha3.squeeze(rate, sha3.absorb(rate, 6, m), if kind == 256 { 32 } else { 64 })
+}
+
+// `n` bytes of SHAKE128 or SHAKE256 of `m`.
+proc sha3.shake(kind: i64, ref m: Str, n: i64) -> Str {
+  let rate = sha3.rate(kind);
+  sha3.squeeze(rate, sha3.absorb(rate, 31, m), n)
+}

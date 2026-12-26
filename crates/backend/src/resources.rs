@@ -47,8 +47,8 @@ pub(crate) fn measure(program: &Program, layout: &Layout, fid: FuncId, func: &Fu
     let ret = u64::from(layout.slots(func.ret));
     m.expr(&func.body, 0, 0, true);
     // Wasm: locals declaration (<= 8, and 6 for each run of locals of one type when some are
-    // floats), loop + block type (<= 6), two `end`s.
-    m.r.wasm_bytes = m.r.wasm_bytes.saturating_add(16);
+    // floats), loop + block type (<= 6), two `end`s, and a call that counts the turn (<= 6).
+    m.r.wasm_bytes = m.r.wasm_bytes.saturating_add(22);
     let floats = func.locals[func.params as usize..].iter().filter(|t| **t == Ty::F64).count() as u64;
     m.r.wasm_bytes = m.r.wasm_bytes.saturating_add(floats.saturating_mul(12));
     // x86: prologue (11), copying the result out, epilogue (5).

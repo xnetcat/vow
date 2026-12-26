@@ -76,6 +76,8 @@ pub(crate) struct Uses {
     pub(crate) secret: u8,
     /// Operations on vectors.
     pub(crate) simd: bool,
+    /// The host can end the program (`Options::stoppable`): not from the program, but from who builds it.
+    pub(crate) turns: bool,
     /// Calls of C.
     pub(crate) foreign: bool,
 }
@@ -96,6 +98,7 @@ impl Uses {
             sync: self.sync || other.sync,
             secret: self.secret | other.secret,
             simd: self.simd || other.simd,
+            turns: self.turns || other.turns,
             foreign: self.foreign || other.foreign,
         }
     }
@@ -112,6 +115,16 @@ impl Uses {
 
     pub(crate) fn has_sys(&self, op: SysOp) -> bool {
         self.sys >> op as u8 & 1 != 0
+    }
+
+    /// Whether the program may hold a terminal (`SysOp::Hold`).
+    pub(crate) fn holds(&self) -> bool {
+        self.has_sys(SysOp::Hold) || self.has_sys(SysOp::Release)
+    }
+
+    /// Whether the program asks what the processor has.
+    pub(crate) fn crypt(&self) -> bool {
+        [SysOp::Processor, SysOp::Cipher, SysOp::Multiply, SysOp::Digest].iter().any(|op| self.has_sys(*op))
     }
 
     fn note(&mut self, op: PrimOp) {

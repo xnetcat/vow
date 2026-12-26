@@ -55,6 +55,8 @@ pub(crate) const INLINE_SMALL: usize = 40;
 /// The same for Wasm, where the size of the code counts: `mopt.rs` inlines, too, and looks at
 /// what is left of a function once it is optimised, and at where it is called.
 pub(crate) const INLINE_SMALL_WASM: usize = 10;
+/// And for `Options::small`.
+pub(crate) const INLINE_SMALLEST: usize = 3;
 /// A function called from one place is inlined if it has at most this many nodes.
 const INLINE_ONCE: usize = 5_000;
 /// Inlining stops growing a caller past these.
@@ -65,9 +67,9 @@ const MAX_CALLER_SLOTS: u64 = 3_000;
 /// (inlining a function called once does not count: its original is removed).
 const GROWTH_SLACK: usize = 2_000;
 
-/// The optimised program, or `None` if it is too large to optimise. The result still has
-/// to be validated by the caller.
-pub(crate) fn optimize(program: &Program, layout: &Layout, small: usize) -> Option<Program> {
+/// The optimised program, and for each of its functions which one of `program` it was; or `None` if it is too large to
+/// optimise. The result still has to be validated by the caller.
+pub(crate) fn optimize(program: &Program, layout: &Layout, small: usize) -> Option<(Program, Vec<u32>)> {
     let mut total = 0usize;
     for f in &program.funcs {
         let n = size(&f.body);
@@ -80,6 +82,7 @@ pub(crate) fn optimize(program: &Program, layout: &Layout, small: usize) -> Opti
         return None;
     }
     let mut p = program.clone();
+    let mut origin: Vec<u32> = (0..p.funcs.len() as u32).collect();
     let mut budget = total / 2 + GROWTH_SLACK;
     // Functions whose body changed since they were last simplified.
     let mut dirty = vec![true; p.funcs.len()];
@@ -99,7 +102,8 @@ pub(crate) fn optimize(program: &Program, layout: &Layout, small: usize) -> Opti
         dirty = inline(&mut p, &info, layout, small, &mut budget);
         changed |= dirty.contains(&true);
         if let Some(kept) = remove_unreachable(&mut p) {
-            dirty = dirty.into_iter().zip(kept).filter(|(_, k)| *k).map(|(d, _)| d).collect();
+            dirty = dirty.into_iter().zip(&kept).filter(|(_, k)| **k).map(|(d, _)| d).collect();
+            origin = origin.into_iter().zip(&kept).filter(|(_, k)| **k).map(|(f, _)| f).collect();
             changed = true;
         }
         if !changed {
@@ -114,7 +118,7 @@ pub(crate) fn optimize(program: &Program, layout: &Layout, small: usize) -> Opti
         }
         compact_locals(func);
     }
-    Some(p)
+    Some((p, origin))
 }
 
 /// The intraprocedural passes, to a fixed point (bounded).
@@ -165,7 +169,7 @@ fn for_each_child<'e>(e: &'e Expr, mut f: impl FnMut(&'e Expr)) {
     }
 }
 
-fn for_each_child_mut(e: &mut Expr, mut f: impl FnMut(&mut Expr)) {
+pub(crate) fn for_each_child_mut(e: &mut Expr, mut f: impl FnMut(&mut Expr)) {
     match e {
         Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => {}
         Expr::Let { val, body, .. } => {
@@ -217,7 +221,7 @@ fn lets(bindings: Vec<(LocalId, Expr)>, body: Expr) -> Expr {
     bindings.into_iter().rev().fold(body, |body, (local, val)| Expr::Let { local, val: Box::new(val), body: Box::new(body) })
 }
 
-fn callees(e: &Expr, out: &mut Vec<u32>) {
+pub(crate) fn callees(e: &Expr, out: &mut Vec<u32>) {
     match e {
         Expr::Call { func, .. } | Expr::Spawn { func, .. } => out.push(func.0),
         Expr::Par { calls, .. } => out.extend(calls.iter().map(|c| c.func.0)),
@@ -788,13 +792,14 @@ pub(crate) fn inline(p: &mut Program, info: &Info, layout: &Layout, small: usize
     for f in p.entries() {
         root[f.0 as usize] = true;
     }
+    let apart = crate::symbols::apart(p);
     // Copies of the functions that may be inlined, as they are before this round.
     let snapshot: Vec<Option<Func>> = p
         .funcs
         .iter()
         .enumerate()
         .map(|(f, func)| {
-            let candidate = !info.recursive[f] && (info.size[f] <= small || (info.calls[f] == 1 && !root[f]));
+            let candidate = !info.recursive[f] && !apart[f] && (info.size[f] <= small || (info.calls[f] == 1 && !root[f]));
             candidate.then(|| func.clone())
         })
         .collect();
@@ -1037,7 +1042,7 @@ mod tests {
     /// Optimises `p`, checks the result is valid, and returns it.
     fn optimized(p: &Program) -> Program {
         crate::check::validate(p).expect("the test program is valid");
-        let out = optimize(p, &layout(p), INLINE_SMALL).expect("optimised");
+        let (out, _) = optimize(p, &layout(p), INLINE_SMALL).expect("optimised");
         if let Err(e) = crate::check::validate(&out) {
             panic!("optimised program is invalid: {}\n{:#?}", e, out);
         }

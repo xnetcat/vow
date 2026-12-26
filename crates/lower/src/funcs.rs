@@ -22,7 +22,7 @@ use vow_kernel::pretty;
 
 use crate::codes::*;
 use crate::term::{app, free_vars, global, key, mk, shift, spine, subst_params, var};
-use crate::{err, internal, ArgPos, Context, Cx, Def, Entry, LResult, Lowerer, Nf, Rt, Sig, Slot};
+use crate::{err, internal, nest, ArgPos, Context, Cx, Def, Entry, LResult, Lowerer, Nf, Rt, Sig, Slot};
 
 /// How one parameter of a function value is passed.
 #[derive(Clone, Debug)]
@@ -53,7 +53,7 @@ pub(crate) struct FuncVal {
 pub(crate) struct Template {
     /// The entries the lambda depends on. The captures are the locals from 0 on, in the
     /// order of the entries.
-    entries: Vec<Entry>,
+    pub(crate) entries: Vec<Entry>,
     captured: Vec<Ty>,
     params: Vec<(Mult, Name, TermRef)>,
     body: TermRef,
@@ -266,10 +266,12 @@ impl Lowerer<'_> {
                     name: format!("{}.fn{}", cx.name, self.templates.len()),
                     borrows,
                 }));
+                self.sources.written_in.push(Default::default());
                 self.template_by_key.insert(id, self.templates.len() - 1);
                 self.templates.len() - 1
             }
         };
+        self.sources.written_in[template].extend(self.lowering);
         Ok(Rc::new(FuncVal { template, captured, ty: ty.clone() }))
     }
 
@@ -356,7 +358,9 @@ impl Lowerer<'_> {
             entries.push(Entry::new(name, dom, Def::Abstract, slot).bound(*mult));
         }
         let id = self.fns.reserve();
+        self.sources.made.insert(id, nest::Made::Lambda(f.template));
         let sig = Sig {
+            lends: false,
             body: template.body.clone(),
             span: template.span,
             entries,

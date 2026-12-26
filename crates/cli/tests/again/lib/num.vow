@@ -1,0 +1,16 @@
+// Numbers.
+const num.limit: i64 = 10;
+
+fn num.up(x: i64) -> i64 { if x < 0 { 0 } else { x } }
+
+fn num.up_nonneg(x: i64) -> 0 <= num.up(x) { auto }
+
+fn num.twice(x: i64) -> i64 { x + x }
+
+proc num.sum(n: i64) -> i64 {
+  loop (i: i64 = 0, sum: i64 = 0) -> i64 {
+    if i < n { continue(i + 1, sum + num.twice(i)) } else { break(sum) }
+  }
+}
+
+proc num.print(n: i64) { io.print_i64(n) }

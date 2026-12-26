@@ -1,0 +1,210 @@
+# Databases
+
+| Import | Has |
+|---|---|
+| `std/sql.vow` | one interface for all SQL databases: queries, rows as types, transactions, migrations, pools |
+| `std/sqlite.vow` | databases in files of SQLite 3, and in memory |
+| `std/postgres.vow` | PostgreSQL over the network |
+| `std/redis.vow` | Redis |
+| `std/kv.vow` | keys and values in one file, without SQL |
+
+`std/sqlite.vow` and `std/kv.vow` need locks of files. A program for Windows that reaches them does not build yet (`E3900`), and in WebAssembly they give `io.unsupported()`.
+
+All of them are written in Vow; no library of C is loaded. `vow guide sqlite` lists the functions of a module with their types. `std/disk.vow` and `std/peer.vow` are parts that several of them use. The examples are checked by
+`crates/cli/tests/guide.rs`, and what each module is tested against is in `crates/cli/tests/db.rs`.
+
+## A database in a file
+
+```vow
+import "std/row.vow";
+import "std/sqlite.vow";
+
+type User : Own { user(id: i64, name: Str) } derive (free, row)
+
+proc work(ref c: sql.Conn) -> sql.Done {
+  sql.script(c, "create table if not exists users(id integer primary key, name text not null)")?;
+  sql.exec(c, "insert into users(name) values (?)", sql.bind(sql.none(), sql.of_str("Ada")))?;
+  let below = sql.bind(sql.none(), sql.of_int(100));
+  let all = sql.all(c, "select name, id from users where id < ?", below, User.columns(), User.of_row, User.free)?;
+  for i in 0..vec.len(all) { print_line($"{all[i].id}: {all[i].name}") };
+  vec.free_all(all, User.free);
+  sql.Done.ok
+}
+
+// prints: 1: Ada
+proc main() -> i64 {
+  let c = sqlite.memory();                   // sqlite.open("shop.db") gives `ok(c)` or `error(e)`
+  let r = work(c);
+  sql.close(c);
+  match r {
+    ok => 0,
+    error(e) => {
+      let s = sql.message(e);
+      print_line(Str.clone(s));
+      Str.drop(s);
+      1
+    },
+  }
+}
+```
+
+A value is a `sql.Value`: `null`, `int`, `real`, `text` or `blob`. Values are parameters, `?` or `?1`, and never become part of the text of a
+query. A name that a program chooses, such as that of a table, goes through `sql.quoted`.
+
+A type is a row when it has `T.columns`, `T.to_row` and `T.of_row`. `derive (row)` makes them ([`LIBRARY.md`](LIBRARY.md#stdrowvow)), and the first lines of `std/sql.vow` describe them for those who write them by hand. The columns of a query are found by their names,
+in any order. A missing column, a value of another type and an unexpected `null` are errors with the name of the column.
+
+### A table for a type
+
+`T.columns()` can stand in a `create table` of SQLite: `$"create table users({columns})"`. PostgreSQL has other types, so write the table by hand there, with the same names in quotes. `T.to_row` and `T.of_row` are for both.
+
+| Field | SQLite, `T.columns()` | PostgreSQL |
+|---|---|---|
+| `i64` | `integer` | `bigint`; an `integer` has 4 bytes, and a larger number is an error |
+| `f64` | `real` | `double precision`; **a `real` has 4 bytes, and the other digits are lost without an error** |
+| `Bool` | `integer` | `boolean` |
+| `Str`, a type of choices | `text` | `text` |
+| `sql.Blob` | `blob` | `bytea` |
+| `sql.Value` | no type: it keeps every value as it is | the type that you need |
+
+A table of SQLite that is `strict` wants a type for each column: write `any` for a `sql.Value` there. In a table that is not, `any` makes a number of the text `007`.
+
+| Function | What it does |
+|---|---|
+| `sql.exec(c, q, args)` | runs one statement; how many rows it changed |
+| `sql.all(c, q, args, columns, of_row, free)` | all rows as values of a type |
+| `sql.first(c, q, args, columns, of_row)` | the first row, or none |
+| `sql.one(c, q, args)`, `sql.number(c, q, args)` | the one value of a query such as `select count(*) from users` |
+| `sql.run(c, q, args)` | the rows as they came, for queries that a user types |
+| `sql.insert(c, table, columns, row)` | one row of a type |
+| `sql.script(c, text)` | several statements, without parameters |
+
+## Transactions
+
+`sql.within` runs a function in a transaction. It commits if the function gives `ok`, and undoes everything if it gives an error, also by `?`.
+
+```vow
+import "std/sql.vow";
+
+proc moved(ref c: sql.Conn, from: i64, to: i64, sum: i64) -> sql.Result(Unit) {
+  let less = sql.bind(sql.bind(sql.none(), sql.of_int(sum)), sql.of_int(from));
+  let more = sql.bind(sql.bind(sql.none(), sql.of_int(sum)), sql.of_int(to));
+  sql.exec(c, "update accounts set n = n - ? where id = ?", less)?;
+  sql.exec(c, "update accounts set n = n + ? where id = ?", more)?;
+  sql.Result.ok(Unit.unit)
+}
+
+proc move(ref c: sql.Conn, from: i64, to: i64, sum: i64) -> sql.Result(Unit) {
+  sql.within(c, proc(ref c) => moved(c, from, to, sum), proc(u) => u)
+}
+```
+
+`sql.begin(c)` turns a connection into a `sql.Tx`, which has to be used exactly once: a program that forgets `sql.commit` or `sql.rollback` does not compile. If the
+error of a commit has the kind `lost`, the connection broke while the answer was on its way, and only a look at the rows says whether the changes were kept.
+
+`sql.migrate(c, steps)` runs the steps that a database has not had yet, each in a transaction. It refuses a step whose text was changed after it ran. Several processes may
+call it at the same time: each step is run by one of them, and the others wait.
+
+A pool (`sql.pool_new`) opens connections when they are needed. A function that says `needs sql.Source` takes its connections from the pool that the program gives it
+with `provide`. A test gives it `sql.pool_of(sqlite.memory())`.
+
+## SQLite
+
+The files are those of SQLite 3, in both directions, with a rollback journal or a write-ahead log. SQL has joins, subqueries, common table expressions, `union`, groups,
+`returning`, `on conflict`, foreign keys, `check`, views, `alter table`, savepoints, and indexes on expressions or on some of the rows.
+
+- **Not supported**, each with an error that says so: triggers, window functions, `right join`, tables `without rowid`, virtual tables such as full text search, and
+  text in UTF-16.
+- **Other than in the C library:** foreign keys are checked unless `pragma foreign_keys = off`, and a missing parameter is an error. `begin exclusive` is `begin immediate`:
+  others can read until the commit.
+  A subquery in `update` sees the table as it was before the statement, where the C library shows it rows that are changed already. When several rows of
+  `update .. from` match, SQLite does not say which one counts, and it can be another one here.
+- **Other results:** the last digits of a sum of real numbers; `sum` is an error when the whole numbers go over 64 bits, also when a real one follows; `1 or abs(-9223372036854775808)` is 1 and
+  no error; dates before the year 0 are null; `substr` with positions near the greatest number; `like` and `glob` on text that is not UTF-8; `printf('%.0f', 1.6)` is 2 (1 in
+  SQLite 3.45.1), and digits behind the 17th that `!` asks for; the numbers of new rows after the greatest one was used; the order of rows without `order by`, and what depends on it: which of `1` and `1.0`
+  or `a` and `A` stands for a group. `insert or fail` and `insert or rollback` are errors, and so is a function that this module
+  does not have, such as `degrees`.
+- **Errors of SQLite 3.45.1 that are not here:** `1 in (select a from t)` is null when `t` has a null and no 1, also with an index on `a desc` (0 there), and `pragma integrity_check` does not
+  complain about a `not null` column with a default that `alter table` added. `insert or replace` into a table that refers to itself does not accept a row whose partner is missing, and a statement
+  that failed because of two foreign keys, one of them deferred, does not make a later `commit` fail.
+- **Deferred foreign keys** (`deferrable initially deferred`) are checked when the transaction commits. While a row still misses its partner, `create`, `drop` and `alter table` are refused.
+- **A table that this module cannot read, or cannot change** because it has a trigger or an index with an unknown function: a row that such a table refers to cannot be deleted, nor get another
+  key, and its table cannot be dropped, when nobody can know what else would have to change. The error is `unsupported` and names the reason. `pragma foreign_keys = off` allows it.
+- **A foreign key between columns of different types.** A row refers to another one when its value, made what it would be in the column there, is the same. `delete` and `update` find the rows by this
+  rule, too. SQLite 3.45.1 finds others then: a text `2.0` that refers to the number 2 makes `on delete cascade` an error, and with a number in a column without a type that refers to a text the row stays without its partner.
+- **Several processes.** They can use one file, also together with programs that use the C library. One writes at a time. In the mode `wal` readers wait for each other too, because
+  the shared memory of SQLite is not used. `pragma busy_timeout = 5000` says how many milliseconds to wait. For the same reason a program with the C library that has a file in the mode
+  `wal` open keeps this module out, for reading too: the answer is `busy` until it closes the file. With a rollback journal both take turns.
+- **Files beside the database** (`-journal`, `-wal`) have the mode of the database, whatever the umask of the process is. When root writes a database of another user, they belong to root, where the C library gives them to
+  that user. A symbolic link is followed first, so they stand beside the
+  file that it leads to.
+- **Memory.** A transaction keeps the pages that it changed in memory until it commits, about three times their size: an update of 100,000 pages of 4096 bytes took 1.2 GB. Divide a larger one.
+- **Speed.** Slower than the C library, most of all when writing. Instructions on a table of 200,000 rows, as a multiple of what the shell of SQLite 3.45.1 needs: sorting 0.5,
+  groups 1.4, lookups by key 2.9, sums 4.3, `create index` 4.2, joins 7.4, inserting 8.4, deleting 9.7, updating 13.
+
+## PostgreSQL
+
+```vow
+import "std/postgres.vow";
+
+proc users(ref address: Str) -> sql.Count {
+  let c = postgres.open(address)?;           // postgres://ada:secret@db.example.com/shop
+  let n = sql.number(c, "select count(*) from users where joined > ?", sql.bind(sql.none(), sql.of_str("2026-01-31")));
+  sql.close(c);
+  n
+}
+```
+
+Everything of `std/sql.vow` works on such a connection. `postgres.connect` gives one that also has `postgres.copy_in` and `postgres.copy_out` for many rows at once,
+and `postgres.listen`, `postgres.notify` and `postgres.wait`.
+
+- `?` becomes `$1`; `??` is the operator `?` of Postgres.
+- Whole numbers, `bool`, real numbers and `bytea` have types of their own. All other types come as the text that Postgres prints, so `numeric` keeps its digits.
+- `connect_timeout` in the address is the time to connect, in seconds, and 10 when nothing is said. A query may take as long as it wants, unless the options of `postgres.connect` have a `wait`.
+- A user or a password with one of the characters `@ : / ? # [ ] %` is written with `%40` and so on in an address. An error never shows a part of the address that can belong to it.
+- **Limits:** 1 GB for a statement or a parameter, as in the server, 600,000 rounds of SCRAM, and 65,536 notifications that nobody has asked for with `postgres.wait`. More is an error.
+- TLS is used unless the server is on this machine; `sslmode` in the address says otherwise. The certificate is always checked. A password is proved with SCRAM-SHA-256, and sent as
+  it is only over TLS. MD5 is refused.
+- **Not supported:** Unix sockets, cancelling a query, channel binding, and sending several queries at once.
+
+## Redis
+
+```vow
+import "std/redis.vow";
+
+proc visit(ref c: redis.Conn, ref who: Str) -> redis.Got {
+  redis.add(c, "visits", 1)?;
+  redis.set(c, "last", who, 60000)?;         // for a minute
+  redis.get(c, "last")
+}
+```
+
+`redis.ask(c, command)` sends any command. `redis.all` sends many at once, and `redis.together` runs them as one transaction. `redis.subscribe` and `redis.wait` receive
+messages. A connection that has subscribed takes only commands about subscriptions, as Redis has it. A command that has no answer or several, such as `monitor` or `subscribe a b`, is refused before it
+is sent. Connecting takes at most 10 seconds, unless the options of `redis.connect` say otherwise. 65,536 messages wait at most for `redis.wait`. Clusters and sentinels are not supported. This client was tested against a server that the tests script, and not against Redis itself.
+
+## Keys and values in a file
+
+```vow
+import "std/kv.vow";
+
+proc visit(ref db: kv.Db) -> kv.Done {
+  kv.put(db, "user/1", "Ada")?;                                    // on the disk when it answers `ok`
+  kv.write(db, kv.unset(kv.set(kv.batch(), "user/2", "Bob"), "user/1"))   // both or none
+}
+```
+
+`kv.open("shop.kv")` opens a store. `kv.prefix(db, "user/", 100)` gives keys and values in order. All keys are in memory, about 100 bytes and the key for each; values stay in
+the file. One program has a store open at a time, and its threads share it with `kv.share`.
+
+## What a crash leaves
+
+What `std/sqlite.vow` and `std/kv.vow` reported as done is there after a power failure. `kv.write_later` is the exception: it reports before the disk has the change. The next `kv.write`, also an empty
+one, or `kv.sync` makes it certain. This rests on the system and the disk doing what `fsync` promises. On macOS it is `F_FULLFSYNC`.
+
+- A new file also needs its directory synced. A file system that has no such operation says so, and that counts as done. A directory that the program may write and not read is an error,
+  because nothing can be said about the file then.
+- Every commit is synced: `pragma synchronous` has the value `full` and takes no other.
+
+The tests stop the disk of `std/disk.vow` after each single change of a file, drop some of what was not synced, open the file again and compare. They do the same when only the program ended there and
+another one was at the file when the power failed.

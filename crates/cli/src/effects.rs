@@ -15,8 +15,9 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use vow_core::builtins::IO_PRINT_I64;
-use vow_core::{Arm, Decl, Diag, FnDecl, FnKind, Link, Name, Run, Span, Term};
+use vow_core::{Decl, Diag, FnDecl, FnKind, Link, Name, Span, Term};
 use vow_kernel::Env;
+pub use vow_lower::mentions::{mentions, Mention};
 use vow_syntax::Derived;
 
 use crate::pkg::manifest::MANIFEST;
@@ -38,11 +39,17 @@ pub enum Kind {
     Output,
     Wait,
     Host,
+    Programs,
+    Window,
 }
+
+/// What a window can do for a program, which asks for it with values such as `ui.fetch` and calls no proc.
+const WINDOW: &str = "has a window (`--window`), which connects to any address for `ui.fetch`, reads and writes files, \
+    uses the clipboard and starts other programs, such as the browser for a link";
 
 impl Kind {
     /// Every kind with its word in `vow.pkg` and what it means.
-    pub const ALL: [(Kind, &str, &str); 12] = [
+    pub const ALL: [(Kind, &str, &str); 14] = [
         (Kind::ReadFiles, "read-files", "reads files or directories, or what the system says about them"),
         (Kind::WriteFiles, "write-files", "makes, changes or removes files or directories"),
         (Kind::Network, "network", "opens or accepts connections"),
@@ -55,6 +62,8 @@ impl Kind {
         (Kind::Output, "output", "prints, or opens the standard output or error"),
         (Kind::Wait, "wait", "sleeps"),
         (Kind::Host, "host", "calls an `extern proc`, which can do anything"),
+        (Kind::Programs, "programs", "starts, signals or ends programs, this one too; those that it starts can do anything"),
+        (Kind::Window, "window", WINDOW),
     ];
 
     pub fn word(self) -> &'static str {
@@ -83,6 +92,10 @@ impl Kinds {
 
     pub fn with(self, other: Kinds) -> Kinds {
         Kinds(self.0 | other.0)
+    }
+
+    pub fn without(self, other: Kinds) -> Kinds {
+        Kinds(self.0 & !other.0)
     }
 
     pub fn iter(self) -> impl Iterator<Item = Kind> {
@@ -122,8 +135,15 @@ const BUILTIN_PROCS: &[(&str, &[Kind])] = &[
     ("fs.lstat_once", &[Kind::ReadFiles]),
     ("fs.fstat_once", &[Kind::ReadFiles]),
     ("fs.entries_once", &[Kind::ReadFiles]),
+    ("fs.current_once", &[Kind::ReadFiles]),
+    ("fs.read_link_once", &[Kind::ReadFiles]),
     ("fs.seek_once", &[]),
     ("fs.sync_once", &[]),
+    ("fs.resize_once", &[]),
+    ("fs.lock_once", &[]),
+    ("fs.find_lock_once", &[]),
+    ("fs.set_mode_once", &[Kind::WriteFiles]),
+    ("fs.set_owner_once", &[Kind::WriteFiles]),
     ("fs.rename_once", &[Kind::WriteFiles]),
     ("fs.mkdir_once", &[Kind::WriteFiles]),
     ("fs.rmdir_once", &[Kind::WriteFiles]),
@@ -178,6 +198,39 @@ const BUILTIN_PROCS: &[(&str, &[Kind])] = &[
     ("task.mask_once", &[]),
     ("task.signal_once", &[Kind::Wait]),
     ("net.blocking_once", &[Kind::Network]),
+    ("process.pipe_once", &[]),
+    ("process.share", &[]),
+    ("process.start_once", &[Kind::Programs]),
+    ("process.wait_once", &[Kind::Wait]),
+    ("process.signal_once", &[Kind::Programs]),
+    ("process.id_once", &[]),
+    ("process.end", &[Kind::Programs]),
+    ("pty.open_once", &[]),
+    ("term.screen_once", &[]),
+    ("term.hold_once", &[]),
+    ("term.release_once", &[]),
+    ("net.number", &[]),
+    ("net.watch_once", &[Kind::Network]),
+    ("hard.processor_once", &[]),
+    ("hard.cipher_once", &[]),
+    ("hard.multiply_once", &[]),
+    ("hard.digest_once", &[]),
+    ("hard.digest_text_once", &[]),
+];
+
+/// Those that no kind is about, since they do nothing to anybody, but whose answer is that of the system or of the machine and can be another
+/// one the next time.
+pub const ANSWERS: &[&str] = &[
+    "fs.lock_once",
+    "fs.find_lock_once",
+    "process.pipe_once",
+    "process.id_once",
+    "pty.open_once",
+    "term.screen_once",
+    "term.hold_once",
+    "term.release_once",
+    "net.number",
+    "hard.processor_once",
 ];
 
 /// Procs of the library whose call says more than their body: the kinds of `env.args` and `env.var`,
@@ -270,88 +323,6 @@ pub struct Effects<'a> {
 /// The function `name` in `d`, the declaration that `Env::decl` gives for it.
 pub fn function<'d>(d: &'d Decl, name: &str) -> Option<&'d FnDecl> {
     d.fns().find(|f| &*f.name == name)
-}
-
-/// Something in the text of a function.
-pub enum Mention<'t, 'm> {
-    /// A global, with the arguments that follow it. Those are mentioned by themselves, too.
-    Global(&'t Name, &'m [&'t Term]),
-    /// `par let` or `spawn`.
-    Threads(&'static str),
-    /// A match on a value of this data type, or an access to a field of it: the arms, and whether each binds
-    /// an equation (`with`).
-    Opened(&'t Name, &'t [Arm], bool),
-}
-
-/// Everything in `f` that matters here, in source order. Without recursion: the terms can be deep.
-pub fn mentions<'t>(f: &'t FnDecl, found: &mut dyn FnMut(Mention<'t, '_>, Span)) {
-    let mut todo: Vec<&'t Term> = vec![&*f.body, &*f.ret];
-    todo.extend(f.params.iter().rev().map(|p| &*p.ty));
-    let mut args: Vec<&'t Term> = Vec::new();
-    while let Some(t) = todo.pop() {
-        match t {
-            Term::Global { name, span } => found(Mention::Global(name, &[]), *span),
-            Term::Var { .. }
-            | Term::Type { .. }
-            | Term::Int { .. }
-            | Term::Hole { .. }
-            | Term::Own { .. }
-            | Term::Str { .. }
-            | Term::Auto { .. }
-            | Term::LeftOut { .. }
-            | Term::Float { .. } => {}
-            Term::App { .. } => {
-                args.clear();
-                let mut head = t;
-                while let Term::App { fun, arg, .. } = head {
-                    args.push(arg);
-                    head = fun;
-                }
-                todo.extend(&args);
-                args.reverse();
-                match head {
-                    Term::Global { name, span } => found(Mention::Global(name, &args), *span),
-                    other => todo.push(other),
-                }
-            }
-            Term::Pi { dom, cod: body, .. } | Term::Lam { dom, body, .. } => todo.extend([&**body, dom]),
-            Term::Let { ty, val, body, run, span, .. } => {
-                match run {
-                    Run::Here => {}
-                    Run::WithNext => found(Mention::Threads("par let"), *span),
-                    Run::Spawn => found(Mention::Threads("spawn"), *span),
-                }
-                todo.extend([&**body, val]);
-                todo.extend(ty.as_deref());
-            }
-            Term::Eq { ty, lhs, rhs, .. } => todo.extend([&**rhs, lhs, ty]),
-            Term::Refl { ty, val, .. } => todo.extend([&**val, ty]),
-            Term::EqElim { ty, lhs, rhs, motive, proof, base, .. } => todo.extend([&**base, proof, motive, rhs, lhs, ty]),
-            Term::Match { scrut, scrut_ty, motive, arms, eq_name, span, .. } => {
-                let mut ty = scrut_ty.as_deref();
-                while let Some(Term::App { fun, .. }) = ty {
-                    ty = Some(fun);
-                }
-                if let Some(Term::Global { name, .. }) = ty {
-                    found(Mention::Opened(name, arms, eq_name.is_some()), *span);
-                }
-                todo.extend(arms.iter().rev().map(|a| &*a.body));
-                todo.extend(motive.iter().map(|m| &*m.body));
-                todo.extend(scrut_ty.as_deref());
-                todo.push(scrut);
-            }
-            Term::Loop { vars, ret, body, .. } => {
-                todo.extend([&**body, ret]);
-                todo.extend(vars.iter().rev().flat_map(|v| [&*v.init, &*v.ty]));
-            }
-            Term::Continue { args, .. } => todo.extend(args.iter().rev().map(|a| &**a)),
-            Term::Break { value, .. } => todo.push(value),
-            // These two and `LeftOut` are gone in a checked declaration: the kernel replaces them, and
-            // `vow_recheck` refuses one that is left. So no call stays unseen here.
-            Term::Field { scrut, .. } => todo.push(scrut),
-            Term::ByType { args, .. } => todo.extend(args.iter().rev().map(|a| &**a)),
-        }
-    }
 }
 
 /// The procs that are reached from some, with the way to each and to each kind.
@@ -540,6 +511,12 @@ impl<'a> Effects<'a> {
         found
     }
 
+    /// The way to what a program in a window reaches through it. It begins in the file that shows the window, not in the program.
+    pub fn window(&self) -> Option<(Kind, Vec<Step>)> {
+        let start = Step { name: load::WINDOW_START.into(), span: Span::NONE, by: None };
+        self.loaded.is_window().then(|| (Kind::Window, vec![start]))
+    }
+
     /// Where a program starts: `main` and every `export`. A file with neither is a library or has
     /// tests, and what counts are its procs for which `callable` holds.
     pub fn starts(&self, callable: &dyn Fn(&str) -> bool) -> Vec<Name> {
@@ -571,7 +548,7 @@ pub fn check_limits(effects: &Effects) -> Vec<Diag> {
     for limit in &loaded.limits {
         let whole;
         let ways = if limit.package == own.name {
-            whole = program.ways();
+            whole = program.ways().into_iter().chain(effects.window()).collect();
             &whole
         } else {
             match packages.get(&limit.package) {
@@ -586,9 +563,10 @@ pub fn check_limits(effects: &Effects) -> Vec<Diag> {
             let (file, line) = loaded.file(limit.span.file).map_or((MANIFEST, 0), |f| {
                 (f.path.as_str(), f.text.as_bytes().iter().take(limit.span.start as usize).filter(|b| **b == b'\n').count() + 1)
             });
+            let what = if *kind == Kind::Window { format!("a program with this kind {WINDOW}") } else { shown(way) };
             out.push(
                 Diag::new(codes::E_NOT_ALLOWED, at, format!("package `{}` reaches `{}`, which is not allowed", limit.package, kind.word()))
-                    .note(shown(way))
+                    .note(what)
                     .note(format!("{file}:{line} says `allow {}`; add `{}` there if it is meant", limit.kinds.words(), kind.word())),
             );
         }
@@ -615,12 +593,30 @@ mod tests {
         assert_eq!(declared, known);
     }
 
+    /// A new operation without a kind has to be put on one side: does a test that calls it end the same way each time?
+    #[test]
+    fn what_has_no_kind_is_an_answer_or_stays_in_the_program() {
+        let stays = |n: &str| {
+            // Stored functions, channels and tokens. Files that are open need something that opened them. Ciphers and sums only count.
+            let own = ["fun.", "chan.", "task.", "io."].iter().any(|m| n.starts_with(m));
+            own || ["fs.seek_once", "fs.sync_once", "fs.resize_once", "process.share"].contains(&n)
+                || (n.starts_with("hard.") && n != "hard.processor_once")
+        };
+        for (n, kinds) in BUILTIN_PROCS {
+            match kinds.is_empty() {
+                true => assert_ne!(stays(n), ANSWERS.contains(n), "{n}: one of the two"),
+                false => assert!(!ANSWERS.contains(n), "{n} has a kind, which says it already"),
+            }
+        }
+        assert!(ANSWERS.iter().all(|a| BUILTIN_PROCS.iter().any(|(n, _)| n == a)));
+    }
+
     #[test]
     fn the_words_are_in_the_order_of_the_kinds() {
         for (i, (kind, word, _)) in Kind::ALL.into_iter().enumerate() {
             assert_eq!((kind as usize, kind.word(), Kinds::named(word)), (i, word, Some(Kinds::of(&[kind]))));
         }
-        assert_eq!(Kinds::every().words().split(' ').count(), 12);
+        assert_eq!(Kinds::every().words().split(' ').count(), Kind::ALL.len());
         assert_eq!((Kinds::named("files").map(Kinds::words), Kinds::named("none")), (Some("read-files write-files".into()), None));
     }
 }

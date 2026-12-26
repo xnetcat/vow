@@ -6,9 +6,9 @@ use vow_core::builtins::{
     BOOL_FALSE, BOOL_TRUE, F64_ADD, F64_DIV, F64_EQ, F64_LE, F64_LT, F64_MUL, F64_SUB, I64_ADD, I64_EQ, I64_LE, I64_LT, I64_MUL, I64_SUB,
     OVERFLOWING, PROC, REFINED, REFINED_VALUE,
 };
-use vow_core::{canonical_f64, Arith, Form, Mult, Name, Run, Term};
+use vow_core::{canonical_f64, Arith, Form, Mult, Name, Rounds, Run, Term};
 
-use crate::term_util::{has_var, spine};
+use crate::term_util::{has_var, spine, walk};
 
 const TOP: u8 = 0; // any expression: arrows, lambdas
 const BIN: u8 = 1; // the left of an arrow, and the operands of `||`
@@ -29,6 +29,22 @@ pub fn pretty(term: &Term, names: &[Name]) -> String {
 pub(crate) fn render(term: &Term, names: &[Name]) -> String {
     let mut scope = unique_names(names);
     render_in(term, &mut scope)
+}
+
+/// Prints `term` as a program can have it where the variables `names` are in scope: the last one of a name has that name, and
+/// those that it hides have a number after theirs. Also whether `term` has one of these, or one without a name.
+pub(crate) fn written(term: &Term, names: &[Name]) -> (String, bool) {
+    let last_first: Vec<Name> = names.iter().rev().cloned().collect();
+    let mut scope = unique_names(&last_first);
+    scope.reverse();
+    let mut hidden = false;
+    walk(term, 0, &mut |t, depth| {
+        if let Term::Var { idx, .. } = t {
+            let level = idx.checked_sub(depth).and_then(|i| names.len().checked_sub(1 + i as usize));
+            hidden |= level.is_some_and(|l| scope[l] != *names[l]);
+        }
+    });
+    (render_in(term, &mut scope), hidden)
 }
 
 /// Prints `term` in a scope whose names are already distinct (a prefix of
@@ -362,7 +378,7 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
                 o.push_str(field);
             }
         }
-        Term::Loop { vars, ret, body, .. } => {
+        Term::Loop { vars, ret, ends, body, .. } => {
             o.push_str("loop (");
             let base = s.len();
             let mut xs = Vec::new();
@@ -387,6 +403,14 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
             o.push_str(") -> ");
             pp(ret, s, TOP, o);
             s.extend(inner);
+            match ends {
+                Rounds::Unsaid | Rounds::Apart => {}
+                Rounds::Forever => o.push_str(" forever"),
+                Rounds::By(m) => {
+                    o.push_str(" ends by ");
+                    pp(m, s, TOP, o);
+                }
+            }
             o.push_str(" { ");
             pp(body, s, TOP, o);
             o.push_str(" }");

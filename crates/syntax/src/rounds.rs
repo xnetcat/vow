@@ -10,7 +10,7 @@ use crate::parser::nothing;
 use crate::patterns::Spent;
 use crate::short::{is_simple, outside};
 use vow_core::builtins::{EACH, I64, LENGTH, UNIT};
-use vow_core::{Diag, Span};
+use vow_core::{Diag, Mult, Span};
 
 /// The number of the round, in the body and what follows it.
 const AT: &str = "at";
@@ -227,10 +227,10 @@ pub fn written_out(
     let nowhere = Span::new(at.file, at.end, at.end);
     let above = binary(BinOp::Le, from.clone(), name(&counter.name, nowhere), nowhere);
     let above = expr(ExprKind::Condition(Box::new(above)), nowhere);
-    let bound = LoopVar { ghost: true, name: ident("_", at), ty: above, init: expr(ExprKind::Auto, nowhere), span: at };
-    let first = LoopVar { ghost: false, name: counter, ty: expr(ExprKind::Global(I64), at), init: from, span: at };
+    let bound = LoopVar { mult: Mult::Ghost, name: ident("_", at), ty: above, init: expr(ExprKind::Auto, nowhere), span: at };
+    let first = LoopVar { mult: Mult::Many, name: counter, ty: expr(ExprKind::Global(I64), at), init: from, span: at };
     let vars = [first].into_iter().chain(carried).chain([bound]).chain(conditions).collect();
-    let whole = expr(ExprKind::Loop { vars, ret: Box::new(ret), body: Box::new(all) }, span);
+    let whole = expr(ExprKind::Loop { vars, ret: Box::new(ret), ends: crate::ast::Rounds::Unsaid, body: Box::new(all) }, span);
     let whole = if before.is_empty() { whole } else { block(before, whole, span) };
     if names.is_empty() {
         return whole;

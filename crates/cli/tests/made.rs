@@ -32,6 +32,21 @@ fn told(name: &str, text: &str) -> Out {
     checked(&dir, &[("w.vow", text), ("use.vow", user)])
 }
 
+/// A condition that a `derive` copies reads a field. If the type has a constructor with the name of that path, the copy could mean both.
+#[test]
+fn a_condition_that_means_a_constructor_by_now() {
+    let text = "fn T.low(T: A) -> Bool { 0 <= T.n }";
+    let derive = a_derive("w", "", "fn", &format!("derive.Made.made(\"\", \"{text}\")"));
+    let user = |ctor: &str| {
+        format!("import \"w.vow\";\ntype A {{ a(n: i64) }}\ntype T {{ {ctor}(T: A) where 0 <= T.n }} derive (w)\nproc main() -> i64 {{ if T.low(A.a(1)) {{ 0 }} else {{ 1 }} }}\n")
+    };
+    let dir = TempDir::new("copied");
+    let out = checked(&dir, &[("w.vow", &derive), ("use.vow", &user("n"))]);
+    assert!(out.status == Some(1) && out.stdout.contains("E1091") && out.stdout.contains("`T.n` reads a field"), "{}", out.stdout);
+    let out = checked(&dir, &[("w.vow", &derive), ("use.vow", &user("t"))]);
+    assert_eq!(out.status, Some(0), "{}", out.stdout);
+}
+
 /// What a `derive` is not to do, with the code and a part of the message.
 #[test]
 fn a_derive_that_does_something_else_is_refused() {
@@ -156,6 +171,14 @@ fn a_derive_that_does_something_else_is_refused() {
             &["E2002", "in line 3 of what `derive (w)` made for `T`: true"],
         ),
         ("leak", "", "fn", made("fn T.n(s: Str) -> i64 { 1 }"), &["E2503", "in line 1"]),
+        // A place in a note is one in the text that was made, too.
+        (
+            "leak in an arm",
+            "",
+            "fn",
+            made("fn T.n(x: T, s: Str) -> i64 {\\n  match x {\\n    a(n) => n,\\n    b => { Str.drop(s); 0 }\\n  }\\n}"),
+            &["E2504", "in line 4 of what", "arm `a` (line 3, column 5 of what was made)"],
+        ),
         (
             "captured",
             "fn size(n: i64) -> i64 { n * 2 }",
@@ -374,6 +397,24 @@ fn a_derive_can_use_another() {
     assert_eq!((out.status, out.stdout.as_str()), (Some(0), "second.Word\nT\n"), "{}{}", out.stdout, out.stderr);
 }
 
+/// What is made can say that it ends. The kernel checks that as in a program, and a wrong measure is an error at the word.
+#[test]
+fn a_derive_can_make_a_proc_that_ends() {
+    let half = |name: &str, next: &str| {
+        let made = format!(
+            "proc {{d.name}}.half(n: i64) -> i64 where 0 <= n ends {{{{ loop (lo: i64 = 0, hi: i64 = n) -> i64 where 0 <= lo, lo <= hi ends by hi - lo \
+             {{{{ if lo < hi - 1 {{{{ continue({next}) }}}} else {{{{ break(lo) }}}} }}}} }}}}\\n"
+        );
+        let text = a_derive("w", "", "proc", &format!("derive.Made.made(\"\", $\"{made}\")"));
+        let user = "import \"w.vow\";\ntype T { a } derive (w)\nproc main() -> i64 ends { T.half(9) }\n";
+        checked(&TempDir::new(name), &[("w.vow", &text), ("use.vow", user)])
+    };
+    let out = half("made-ends", "lo + 1, hi - 1");
+    assert_eq!(out.status, Some(0), "{}", out.stdout);
+    let out = half("made-ends-not", "lo, hi");
+    assert!(out.status == Some(1) && out.stdout.contains("use.vow:2:22: error[E2703]"), "{}", out.stdout);
+}
+
 /// The files in docs/DERIVE.md, which stand in it with their names, print what is said there, and `vow expand` shows the text there.
 #[test]
 fn the_page_about_derive() {
@@ -442,6 +483,149 @@ proc main() {
                 a(7, \"q\", [1], small, some(4), \"\")\n{\"theX\":7,\"s\":\"q\",\"v\":[1],\"k\":\"S\",\"o\":4,\"t\":\"\"}\ntrue\n\
                 this does not hold: 0 <= x\n.s: a string is expected\n.k.W.w\"{x}: a whole number is expected\n";
     assert_eq!((out.status, out.stdout.as_str()), (Some(0), want), "{}", out.stderr);
+}
+
+/// What `derive (WORD)` of `import` says of each type: a part of the message, or nothing when it takes it.
+fn refusals(word: &str, import: &str, before: &str, cases: &[(&str, &str, &str)]) {
+    let mut wrong = String::new();
+    for (i, (body, words, want)) in cases.iter().enumerate() {
+        let dir = TempDir::new(&format!("made-{word}-{i}"));
+        let text = format!("import \"{import}\";\n{before}\ntype A {body} derive ({words})\nproc main() {{}}\n");
+        let out = checked(&dir, &[("use.vow", &text)]);
+        let good = if want.is_empty() {
+            out.status == Some(0)
+        } else {
+            out.status == Some(1) && out.stdout.contains("error[E1088]") && out.stdout.contains(want)
+        };
+        if !good {
+            wrong += &format!("{body}: {:?}, no `{want}` in\n{}\n", out.status, out.stdout);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+#[test]
+fn what_row_refuses() {
+    let cases = [
+        ("{ a }", "row", ""),
+        ("{ a(x: i64), b }", "row", "a row has the fields of one constructor"),
+        ("{ a(x: i64, ghost h: 0 <= x) }", "row", "a `ghost` field"),
+        (": Own { a(x: i64, name: Str) }", "row", "it has no `free`"),
+        ("(T: Type) { a(x: T) }", "row", "a type with parameters"),
+        ("{ a(x: i64, b: i64 @rename(\"X\")) }", "row", "another column is called `X`"),
+        ("{ a(order: i64) }", "row", ""),
+        ("{ a(x: i64 @rename(\"x; drop\")) }", "row", "cannot be the name of a column"),
+        ("{ a(x: i64 @rename(\"\")) }", "row", "cannot be the name of a column"),
+        ("{ a(x: Shade) }", "row", "a value of `Shade` is no cell of a row"),
+        ("{ a(x: i64 @rename(\"a\\\"b\")) }", "row", "cannot be the name of a column"),
+        ("{ a(x: Mark) }", "row", "`Mark` does not say what its column is: write `fn Mark.column_text() -> Str"),
+        (": Own { a(x: option.Owned(sql.Value)) }", "free, row", "a `sql.Value` can be null itself"),
+        (": Own { a(x: sql.Value @default(sql.Value.null)) }", "free, row", "a `@default` is never used"),
+        ("{ a(x: i64 @column(\"check (x in (1, 2))\")) }", "row", "cannot have a comma"),
+        ("{ a(x: i64 @column(\"default 1; drop table t\")) }", "row", "no `;`"),
+        ("{ a(x: i64 @column(\"-- the key\")) }", "row", "no comment"),
+        ("{ a(x: i64 @column(\"/* the key\")) }", "row", "no comment"),
+        ("{ a(x: i64 @column(\"unique) strict\")) }", "row", "no `)` without its `(`"),
+        ("{ a(x: i64 @column(\"check (x < 3\")) }", "row", "has to close its parentheses"),
+        ("{ a(x: i64 @column(\"default '\")) }", "row", "has to close its quotes"),
+        ("{ a(x: i64 @column(\"collate [a\")) }", "row", "has to close its quotes"),
+        ("{ a(x: i64 @column(\"check (x <> 'it''s ;-- (') default (1 - -1)\")) }", "row", ""),
+        ("{ a(x: i64 @column(\"default {1}\")) }", "row", ""),
+        ("{ a(x: option.Option(i64) @default(3)) }", "row", "a `@default` is never used"),
+        ("{ a, b @rename(\"a\") }", "row", "another choice has the same name"),
+    ];
+    refusals("row", "std/row.vow", "type Shade { red }\ntype Mark { mark(n: i64) }\nfn Mark.to_value(x: Mark) -> sql.Value { sql.of_int(x.n) }\nproc Mark.of_value(ref v: sql.Value) -> sql.As(Mark) { let n = sql.read_int(v)?; sql.As.ok(Mark.mark(n)) }", &cases);
+}
+
+/// Numbers that a column cannot hold: 64 bits without a sign, and 128. What refines `i64` is an integer (`std/row.vow` in the tests).
+#[test]
+fn wide_numbers_are_no_cells() {
+    let cases = [
+        (
+            "{ a(x: u64) }",
+            "row",
+            "a value of `u64` is no cell of a row, because a column `integer` holds an `i64`: store its text, or `x.bits`",
+        ),
+        (
+            "{ a(x: option.Option(i128)) }",
+            "row",
+            "a value of `i128` is no cell of a row, because a column `integer` holds an `i64`: store its text",
+        ),
+        ("{ a(x: i32) }", "row", ""),
+    ];
+    refusals("row", "std/row.vow", "import \"std/u64.vow\";\nimport \"std/i128.vow\";\nimport \"std/i32.vow\";", &cases);
+    // Types of the program with these names are types like others.
+    let cases = [
+        ("{ a(x: i32) }", "row", "a value of `i32` is no cell of a row: write"),
+        ("{ a(x: u64) }", "row", "a value of `u64` is no cell of a row: write"),
+        ("{ a(x: u8) }", "row", ""),
+    ];
+    refusals("row", "std/row.vow", "type i32 { red }\ntype u64 { u64(bits: i64) }\ntype u8 = i64 where 0 <= self", &cases);
+}
+
+/// Each mistake in the description of an API is said at its place, when the program is compiled.
+#[test]
+fn what_api_refuses() {
+    let before = "type Book : Own { book(id: i64, title: Str) } derive (free, clone, json)\ntype Shade { red, blue }";
+    let all = [
+        ("x(id: i64) @get(\"/b/{id}/{id}\", Book)", "the path has `{id}` twice"),
+        ("x(id: i64) @get(\"/b/x/x/{id}\", Book)", ""),
+        ("x(id: i64) @get(\"/b/{ix}\", Book)", "there is no field `ix`"),
+        ("x(id: i64) @get(\"b\", Book)", "a path starts with `/`"),
+        ("x(id: i64) @get(\"/b c\", Book)", "`b c` in the path"),
+        ("x(id: i64) @get(\"/b/../c\", Book)", "`..` in the path"),
+        ("x(id: i64)", "a call has one of `@get"),
+        ("x(id: i64) @get(\"/b\") @post(\"/b\")", "a call has one of `@get"),
+        ("x(id: i64) @get()", "`@get` takes the path and the type of the answer"),
+        ("x(id: i64) @get(\"/b\", Shade)", "the answer: a value of `Shade` is no JSON"),
+        ("x(id: Shade) @get(\"/b\", Book)", "a value of `Shade` is no JSON"),
+        ("x(f: proc(a: i64) -> i64) @post(\"/b\", Book)", "a value of `proc(a: i64) -> i64` is no JSON"),
+        ("x(id: i64) @get(\"/b/{id}\", Book) @status(404)", "200 to 299"),
+        ("x(id: i64) @get(\"/b/{id}\", Book), y(no: i64) @get(\"/b/{no}\")", "`x` has the same method and the same path"),
+        ("x(id: i64) @get(\"/b/{id}\", Book), y(no: i64) @delete(\"/b/{no}\")", ""),
+        ("x(id: vec.Vec(i64)) @get(\"/b/{id}\", Book)", "is no part of a path"),
+        ("x(b: Book @body) @get(\"/b\", Book)", "have no body"),
+        ("x(b: Book @body, c: i64) @post(\"/b\", Book)", "it is the whole body"),
+        ("x(b: Book @body, c: i64 @query) @post(\"/b\", Book)", ""),
+        ("x(b: i64, c: i64 @rename(\"b\")) @post(\"/b\", Book)", "another field is called `b`"),
+        ("x(b: option.Option(i64) @default(3)) @get(\"/b\", Book)", "a `@default` is never used"),
+        ("x(id: i64 @default(5)) @get(\"/b/{id}\", Book)", "a `@default` is never used"),
+        ("x(id: i64 @query) @get(\"/b/{id}\", Book)", "it is in the path"),
+        ("x(id: i64, ghost h: 0 <= id) @get(\"/b\", Book)", "a `ghost` field is in no request"),
+        ("x(id: i64) @get(\"/b\", Book) where 0 <= id", ""),
+        // A client sends an empty list as no field at all, so the default would come instead of it.
+        ("x(l: vec.Vec(i64) @default(vec.new(i64))) @get(\"/b\", Book)", "in a query an empty list and one that is missing are the same"),
+        ("x(l: vec.Vec(i64) @default(vec.new(i64))) @post(\"/b\", Book)", ""),
+        ("x(l: vec.Vec(i64)) @get(\"/b\", Book)", ""),
+        ("route(id: i64) @get(\"/b\", Book)", "a function of its own with this name"),
+    ];
+    let bodies: Vec<String> = all.iter().map(|c| format!(": Own {{ {} }}", c.0)).collect();
+    let mut cases: Vec<(&str, &str, &str)> = bodies.iter().zip(&all).map(|(b, c)| (b.as_str(), "free, api", c.1)).collect();
+    cases.push((": Own { x(id: i64) @get(\"/b\") }", "api", "it has no `free`"));
+    cases.push(("(T: Own) : Own { x(v: T) @get(\"/b\") }", "api", "a type with parameters is no API"));
+    refusals("api", "std/api.vow", before, &cases);
+}
+
+#[test]
+fn what_soa_refuses() {
+    let many = |n: usize| format!("{{ t({}) }}", (0..n).map(|i| format!("f{i}: i64")).collect::<Vec<_>>().join(", "));
+    let (most, more) = (many(16), many(17));
+    let cases = [
+        (most.as_str(), "soa", ""),
+        (&more, "soa", "it has 17 fields"),
+        ("{ a(x: i64), b }", "soa", "one constructor"),
+        ("{ a }", "soa", "it has no field"),
+        ("= i64 where 0 <= self", "soa", "one constructor"),
+        ("{ a(x: i64) where 0 <= x }", "soa", "it has a condition"),
+        ("{ a(x: i64, ghost h: 0 <= x) }", "soa", "a `ghost` field"),
+        (": Own { a(x: i64, name: Str) }", "soa", "a `Str` has one owner"),
+        (": Own { a(x: i64) }", "soa", "a value of it has one owner"),
+        (": Own { a(v: vec.Vec(i64)) }", "soa", "a `vec.Vec(i64)` has one owner"),
+        ("(T: Type) { a(x: T) }", "soa", "a type with parameters"),
+        // Fields with the names of variables of the made code.
+        ("{ v(v: i64, i: i64, a: i64, x0: i64, q0: i64, len: i64, hi: i64, soa: i64) }", "soa", ""),
+    ];
+    refusals("soa", "std/soa.vow", "", &cases);
 }
 
 /// A name in an expression of the type means what it means outside, also when a field has it: in what the library makes, and an
@@ -687,5 +871,151 @@ fn a_derive_does_not_reach_c() {
         let out = checked(&dir, &[("vow.pkg", package), ("w.vow", &w), ("use.vow", user)]);
         let good = if wants.is_empty() { out.status == Some(0) } else { out.stdout.contains("error[E1087]") && out.stdout.contains(wants) };
         assert!(good, "{value}: no {wants:?} in\n{}", out.stdout);
+    }
+}
+
+/// `wire.answer`: a page of another site can make a browser send a form here, or anything by `GET`. Nothing that changes something is called.
+#[test]
+fn pages_of_other_sites_call_nothing() {
+    let program = r#"import "std/api/wire.vow";
+type Shop : Own {
+  pay(id: i64, cents: i64 @query) @post("/pay/{id}", Str),
+  add(name: Str) @post("/add", Str),
+  show(id: i64) @get("/pay/{id}", Str),
+} derive (free, api)
+
+proc said(word: Str) -> api.Answer(Str) { std.print($"[{word}] "); api.Answer.ok(word) }
+
+proc routed(ref method: Str, ref target: Str, ref body: Str) -> option.Owned(api.Reply) {
+  let s = "";
+  let r = Shop.route(
+    s, method, target, body,
+    pay = proc(ref s: Str, id: i64, cents: i64) => said($"paid {id} {cents}"),
+    add = proc(ref s: Str, name: Str) => said(name),
+    show = proc(ref s: Str, id: i64) => said($"shown {id}")
+  );
+  Str.drop(s);
+  r
+}
+
+proc ask(hosts: Str, sites: Str, method: Str, target: Str, headers: Str, body: Str) {
+  let lines = text.to_vec(text.lines(headers));
+  let hs = for l in lines with hs: http.Headers = http.Headers.nil {
+    let at = option.or(text.find(l, ": ", 0), 0);
+    http.add(hs, text.slice(l, 0, at), text.slice(l, at + 2, Str.len(l)))
+  };
+  vec.free_all(lines, Str.drop);
+  Str.drop(headers);
+  let q = http.Request.mk(method, target, 1, hs, body);
+  let r = if hosts == "" { wire.answer(q, routed) } else { wire.answer_to(hosts, sites, q, routed) };
+  Str.drop(hosts);
+  Str.drop(sites);
+  http.drop_request(q);
+  match r {
+    none => std.print_line("none"),
+    some(r) => { let mk(status, headers, body) = r; http.drop_headers(headers); Str.drop(body); std.print_line($"{status}") },
+  }
+}
+
+proc main() {
+CALLS}
+"#;
+    let (pay, form) = ("/pay/7?cents=100000", "content-type: application/x-www-form-urlencoded");
+    // The sites that may ask, the method, the target, the headers, the body, and what comes of it.
+    type Ask<'a> = (&'a str, &'a str, &'a str, &'a [&'a str], &'a str, &'a str);
+    let cases: &[Ask] = &[
+        // The attack: the body says nothing, and the call needs none.
+        ("", "POST", pay, &["host: shop.example", "origin: http://evil.example", form], "a=b", "403"),
+        ("", "POST", pay, &["host: shop.example", "origin: http://evil.example"], "", "403"),
+        ("", "POST", pay, &["host: shop.example", "origin: null"], "", "403"),
+        ("", "POST", pay, &["host: shop.example", "sec-fetch-site: cross-site"], "", "403"),
+        ("", "POST", pay, &["host: shop.example", "sec-fetch-site: same-site", "origin: https://a.shop.example"], "", "403"),
+        ("", "POST", pay, &["host: shop.example", "origin: http://shop.example:81"], "", "403"),
+        ("", "POST", pay, &["host: shop.example", "origin: http://shop.example.evil.example"], "", "403"),
+        ("", "POST", pay, &["origin: http://"], "", "403"),
+        ("", "POST", pay, &["host: shop.example", "origin: http://shop.example", "origin: http://evil.example"], "", "403"),
+        ("", "PUT", pay, &["host: shop.example", "origin: http://evil.example"], "", "403"),
+        ("", "OPTIONS", pay, &["host: shop.example", "origin: http://evil.example"], "", "403"),
+        // Without an `origin`, as an old browser sends it.
+        ("", "POST", pay, &["host: shop.example", form], "a=b", "415"),
+        ("", "POST", pay, &["host: shop.example"], "a=b", "415"),
+        ("", "POST", pay, &["host: shop.example", "content-type: text/plain; x=application/json"], "{}", "415"),
+        ("", "GET", "/pay/7", &["host: shop.example", form], "a=b", "415"),
+        // Elsewhere the program goes on.
+        ("", "POST", "/other", &["host: shop.example", "origin: http://evil.example", form], "a=b", "none"),
+        // The pages of this server, programs, and pages that the program names.
+        ("", "POST", pay, &["host: shop.example", "origin: https://Shop.example"], "", "[paid 7 100000] 200"),
+        ("", "POST", pay, &["host: 127.0.0.1:9", "origin: https://shop.example", "sec-fetch-site: same-origin"], "", "[paid 7 100000] 200"),
+        ("", "POST", pay, &["host: shop.example"], "", "[paid 7 100000] 200"),
+        ("", "POST", "/add", &["host: h", "Content-Type: Application/JSON; charset=utf-8"], "{\\\"name\\\":\\\"x\\\"}", "[x] 200"),
+        ("", "GET", "/pay/7", &["host: shop.example", "origin: http://evil.example", "sec-fetch-site: cross-site"], "", "[shown 7] 200"),
+        (
+            "https://b.example https://app.example",
+            "POST",
+            pay,
+            &["host: h", "origin: https://app.example", "sec-fetch-site: cross-site"],
+            "",
+            "[paid 7 100000] 200",
+        ),
+        ("https://b.example https://app.example", "POST", pay, &["host: h", "origin: http://app.example"], "", "403"),
+        ("https://b.example", "POST", pay, &["host: h", "origin: https://b.example", form], "a=b", "415"),
+    ];
+    // The names of the server, "" for those of this machine, the `host` headers, and whether it is asked under one of them.
+    let names: &[(&str, &[&str], bool)] = &[
+        ("", &["host: localhost:8080"], true),
+        ("", &["host: LocalHost"], true),
+        ("", &["host: 127.0.0.1:8080"], true),
+        ("", &["host: [::1]:8080"], true),
+        ("", &["host: [::1]"], true),
+        // A page whose name leads to this machine by now: for the browser all is of one site.
+        ("", &["host: evil.example:8080", "origin: http://evil.example:8080", "sec-fetch-site: same-origin"], false),
+        ("", &["host: evil.example:8080"], false),
+        ("", &["host: localhost.evil.example"], false),
+        ("", &["host: 127.0.0.1.evil.example:8080"], false),
+        ("", &["host: [::1].evil.example"], false),
+        ("", &["host: [::1"], false),
+        ("", &["host: ::1"], false),
+        ("", &["host: localhost, 127.0.0.1"], false),
+        ("", &["host: localhost", "host: evil.example"], false),
+        ("", &["host: "], false),
+        ("", &["host: :8080"], false),
+        ("", &[], false),
+        ("shop.example, h", &["host: Shop.example:443"], true),
+        ("shop.example, h", &["host: h"], true),
+        ("shop.example, h", &["host: localhost"], false),
+        ("shop.example, h", &["host: a.shop.example"], false),
+        ("shop.example,", &["host: "], false),
+        ("shop.example,", &[], false),
+    ];
+    let mut calls = String::new();
+    let mut wants: Vec<(&str, String)> = Vec::new();
+    for (hosts, headers, known) in names {
+        let from = headers.join("\\n");
+        for (method, target, does) in
+            [("GET", "/pay/7", "[shown 7] 200"), ("HEAD", "/pay/7", ""), ("POST", pay, "[paid 7 100000] 200"), ("GET", "/x", "none")]
+        {
+            // What the program itself has at a path is its own matter.
+            let want = if *known || does == "none" { does } else { "403" };
+            if want.is_empty() {
+                continue;
+            }
+            calls += &format!("  ask(\"{hosts}\", \"\", \"{method}\", \"{target}\", \"{from}\", \"\");\n");
+            wants.push((want, format!("{method} {target} of {hosts:?} with {headers:?}")));
+        }
+    }
+    for (sites, method, target, headers, body, want) in cases {
+        wants.push((want, format!("{method} {target} for {sites:?} with {headers:?} and {body:?}")));
+        calls += &format!(
+            "  ask(\"shop.example, 127.0.0.1, h\", \"{sites}\", \"{method}\", \"{target}\", \"{}\", \"{body}\");\n",
+            headers.join("\\n")
+        );
+    }
+    let dir = TempDir::new("made-wire");
+    let out = vow_in(&dir, &[("use.vow", &program.replace("CALLS", &calls))], &["run", "use.vow"]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    let found: Vec<&str> = out.stdout.lines().collect();
+    assert_eq!(found.len(), wants.len(), "{}", out.stdout);
+    for (found, (want, asked)) in found.iter().zip(&wants) {
+        assert_eq!(found, want, "{asked}");
     }
 }

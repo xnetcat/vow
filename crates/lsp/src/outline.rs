@@ -14,6 +14,8 @@ pub enum Kind {
     Proc,
     Axiom,
     Service,
+    /// `bench "name" { .. }`, whose name is `bench "name"`, at the text.
+    Bench,
     Const,
 }
 
@@ -25,6 +27,7 @@ impl Kind {
             Kind::Proc => "proc",
             Kind::Axiom => "axiom",
             Kind::Service => "service",
+            Kind::Bench => "bench",
             Kind::Const => "const",
         }
     }
@@ -85,6 +88,7 @@ fn start(tokens: &[Token], i: usize) -> Option<(Kind, usize)> {
         Tok::Type | Tok::Axiom => kind(i).map(|k| (k, i)),
         // `service` can be a name elsewhere, but not before another one.
         Tok::Ident(ref w) if w == "service" && matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_))) => Some((Kind::Service, i)),
+        Tok::Ident(ref w) if w == "bench" && matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Str(_))) => Some((Kind::Bench, i)),
         // So can `const`.
         Tok::Ident(ref w) if w == "const" => {
             let (_, _, next) = path(tokens, i + 1)?;
@@ -95,14 +99,15 @@ fn start(tokens: &[Token], i: usize) -> Option<(Kind, usize)> {
     }
 }
 
-/// The last token of the group `rec { proc NAME ..` at token `i`, if one starts there, and whether
+/// The last token of the group `rec { proc NAME ..` or `rec { fn NAME ..` at token `i`, if one starts there, and whether
 /// that is its `}`. `rec` can be a name elsewhere, but no block starts like this.
 fn group(tokens: &[Token], i: usize) -> Option<(usize, bool)> {
     let tok = |i: usize| tokens.get(i).map(|t| &t.tok);
-    let member = matches!((tok(i + 2), tok(i + 3)), (Some(Tok::Export), _) | (Some(Tok::Proc), Some(Tok::Ident(_))));
+    let member = matches!((tok(i + 2), tok(i + 3)), (Some(Tok::Export), _) | (Some(Tok::Proc | Tok::Fn), Some(Tok::Ident(_))));
     if !(member && matches!(tok(i), Some(Tok::Ident(w)) if w == "rec") && tok(i + 1) == Some(&Tok::LBrace)) {
         return None;
     }
+    let first = start(tokens, i + 2)?.0;
     let mut open = 0usize;
     for j in i + 1..tokens.len() {
         match tokens[j].tok {
@@ -111,7 +116,7 @@ fn group(tokens: &[Token], i: usize) -> Option<(usize, bool)> {
             Tok::RBrace => open -= 1,
             _ => match start(tokens, j) {
                 // A member that is being written ends where the next one starts.
-                Some((Kind::Proc, _)) => open = 1,
+                Some((k, _)) if k == first => open = 1,
                 // And the group before what cannot be in it.
                 Some((_, k)) if tokens[k].tok != Tok::Export => return Some((j - 1, false)),
                 _ => {}
@@ -121,7 +126,52 @@ fn group(tokens: &[Token], i: usize) -> Option<(usize, bool)> {
     Some((tokens.len() - 1, false))
 }
 
-/// The declarations among `tokens`, in order; the procs of a group each for itself.
+/// Whether a value can end with `t`, so that a `{` after it is a body and not a block that is a value.
+pub fn ends_value(t: &Tok) -> bool {
+    match t {
+        Tok::Ident(w) => w != "in" && w != "where",
+        Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::TextClose(_) | Tok::True | Tok::False | Tok::Question => true,
+        Tok::RParen | Tok::RBracket | Tok::RBrace | Tok::Own | Tok::Universe | Tok::Auto => true,
+        _ => false,
+    }
+}
+
+/// The `{` with which the body of a function starts, among the `tokens` that follow its name. The types, the conditions and
+/// the measure before it can have braces, too: those of an `if` or a `match`, and those of a block that is a value.
+pub fn body(tokens: &[Token]) -> Option<usize> {
+    let mut depth = 0usize;
+    // How many `if`, `match` and `loop` still wait for their braces, and the braces where the type of the result should be.
+    let (mut heads, mut untyped) = (0usize, None);
+    for (i, t) in tokens.iter().enumerate() {
+        match t.tok {
+            Tok::RParen | Tok::RBrace => depth = depth.saturating_sub(1),
+            Tok::LParen => depth += 1,
+            Tok::LBrace => {
+                depth += 1;
+                if depth > 1 {
+                    continue;
+                }
+                let before = i.checked_sub(1).map(|i| &tokens[i].tok);
+                // Conditions can end with a comma.
+                let word = |back: usize, w: &str| matches!(i.checked_sub(back).map(|i| &tokens[i].tok), Some(Tok::Ident(x)) if x == w);
+                let measure = word(1, "by") && word(2, "ends");
+                if measure || before.is_some_and(|b| *b != Tok::Comma && !ends_value(b)) {
+                    untyped = untyped.or((before == Some(&Tok::Arrow)).then_some(i));
+                } else if heads > 0 {
+                    heads -= 1;
+                } else {
+                    return Some(i);
+                }
+            }
+            Tok::If | Tok::Match | Tok::Loop if depth == 0 => heads += 1,
+            Tok::Semi if depth == 0 => break,
+            _ => {}
+        }
+    }
+    untyped
+}
+
+/// The declarations among `tokens`, in order; the members of a group each for itself.
 pub fn items(tokens: &[Token]) -> Vec<Item> {
     let mut out: Vec<Item> = Vec::new();
     let mut i = 0;
@@ -153,7 +203,12 @@ pub fn items(tokens: &[Token]) -> Vec<Item> {
             i += 1;
             continue;
         };
-        let name = path(tokens, keyword + 1);
+        let name = match tokens.get(keyword + 1) {
+            Some(t @ Token { tok: Tok::Str(text), .. }) if kind == Kind::Bench => {
+                Some((format!("{}{}\"", vow_syntax::BENCH, String::from_utf8_lossy(text)), range(t), keyword + 2))
+            }
+            _ => path(tokens, keyword + 1),
+        };
         let rest = name.as_ref().map_or(keyword + 1, |n| n.2);
         let from = range(&tokens[i]).start;
         let to = range(&tokens[rest - 1]).end;
@@ -178,6 +233,36 @@ pub fn names(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_body_of_a_function_is_not_the_first_brace() {
+        for (header, rest) in [
+            ("fn f(n: i64) -> i64", "{ if n < 0 { 0 } else { n } }"),
+            ("fn f(n: i64) -> i64 decreases if n < 0 { 0 } else { n }", "{ n }"),
+            ("fn f(n: i64) -> i64 decreases if n < 0 { 0 } else if n < 9 { 1 } else { n }", "{ match n { _ => 1 } }"),
+            ("fn f(n: i64) -> i64 decreases if { let a = n; a < 0 } { 0 } else { n }", "{ n }"),
+            ("fn f(n: i64) -> i64 decreases match n { 0 => 0, _ => n } + { let m = n; m }", "{ n }"),
+            ("fn f(n: i64) -> i64 decreases g(if n < 0 { 0 } else { n })", "{ n }"),
+            ("fn f(n: i64) -> if 0 < 1 { i64 } else { Bool }", "{ n }"),
+            ("fn f(n: i64) -> { i64 }", "{ n }"),
+            ("fn f(n: i64) -> i64 where n < 5, if n < 0 { false } else { true },", "{ n }"),
+            ("proc f(n: i64) -> i64 needs Clock ends by if n < 0 { 0 } else { n }", "{ n }"),
+            ("proc f(n: i64) -> i64 ends by { n }", "{ n }"),
+            ("proc f(n: i64) -> i64 forever", "{ n }"),
+            // One that is being written.
+            ("fn f(n: i64) ->", "{ n }"),
+            ("fn f(n: i64) -> i64 decreases if n < 0 { 0 } else { n }", ""),
+            ("fn f(n: i64) -> i64 decreases if n < 0 { 0 } else {", ""),
+            ("fn f(n: i64) -> i64 decreases if n < 0 { 0 } else { n }", "{ if n"),
+        ] {
+            let text = format!("{header} {rest}");
+            let tokens = vow_syntax::tokens(&text);
+            let item = items(&tokens).pop().expect("a function");
+            let found = body(&tokens[item.rest..item.tokens.end]).map(|i| range(&tokens[item.rest + i]).start);
+            assert_eq!(found, (!rest.is_empty()).then_some(header.len() + 1), "{text}");
+            assert_eq!(crate::names::Names::of(text.as_str().into()).signature(0), header, "{text}");
+        }
+    }
 
     #[test]
     fn the_procs_of_a_group_are_declarations_of_their_own() {
@@ -213,7 +298,33 @@ mod tests {
             shown(&format!("{open} fn c() -> i64 {{ 1 }}")),
             [("a", "proc a() -> i64 { b(", open), ("c", "fn c() -> i64 { 1 }", "")].map(own)
         );
+        // `fn`s are members like procs, with what they decrease.
+        let group = "rec { fn a(n: i64) -> i64 decreases n { b(n) } export fn b(n: i64) -> i64 decreases n { 1 } }";
+        let want = [
+            ("a", "fn a(n: i64) -> i64 decreases n { b(n) }", group),
+            ("b", "export fn b(n: i64) -> i64 decreases n { 1 }", group),
+            ("c", "fn c() -> i64 { 1 }", ""),
+        ];
+        assert_eq!(shown(&format!("{group} fn c() -> i64 {{ 1 }}")), want.map(own));
+        let open = "rec { fn a() -> i64 { b( fn b() -> i64 { (fn(x: i64) => x)(1) }";
+        assert_eq!(
+            shown(&format!("{open} proc c() -> i64 {{ 1 }}")),
+            [("a", "fn a() -> i64 { b(", open), ("b", "fn b() -> i64 { (fn(x: i64) => x)(1) }", open), ("c", "proc c() -> i64 { 1 }", "")]
+                .map(own)
+        );
         assert_eq!(shown("rec {").len() + shown("rec").len() + shown("rec { proc").len(), 0);
+    }
+
+    #[test]
+    fn a_measurement_is_a_declaration_and_its_word_a_name() {
+        let text = "proc a(bench: i64) -> i64 { bench } bench \"b c\" { a(1) } proc c() { bench.each(f, \"x\") }";
+        let got: Vec<_> = items(&vow_syntax::tokens(text)).into_iter().map(|i| (i.kind, i.name.unwrap().0, &text[i.span])).collect();
+        let want = [
+            (Kind::Proc, "a", "proc a(bench: i64) -> i64 { bench }"),
+            (Kind::Bench, "bench \"b c\"", "bench \"b c\" { a(1) }"),
+            (Kind::Proc, "c", "proc c() { bench.each(f, \"x\") }"),
+        ];
+        assert_eq!(got, want.map(|(k, n, s)| (k, n.to_string(), s)));
     }
 
     #[test]

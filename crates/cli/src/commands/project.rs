@@ -10,7 +10,7 @@ use crate::files::write_file;
 use crate::load::{package_dir, relative_path};
 use crate::pkg::graph::{resolve, Graph, Mode, Sources};
 use crate::pkg::manifest::{self, Lock, Manifest, Source, LOCK, MANIFEST};
-use crate::{render, say, Source as Shown};
+use crate::{disk, render, say, Source as Shown};
 
 /// The diagnostics as text, in the files of `sources`.
 fn rejected(diags: Vec<Diag>, sources: &Sources) -> Failure {
@@ -22,11 +22,16 @@ fn rejected(diags: Vec<Diag>, sources: &Sources) -> Failure {
 
 /// The directory of the package the working directory is in.
 pub fn current_package() -> Result<PathBuf, Failure> {
-    let cwd = std::env::current_dir()
-        .and_then(std::fs::canonicalize)
-        .map_err(|e| Failure::Io(format!("cannot find the working directory: {e}")))?;
+    let cwd =
+        std::env::current_dir().and_then(disk::canonicalize).map_err(|e| Failure::Io(format!("cannot find the working directory: {e}")))?;
     package_dir(&cwd.join("x"))
         .ok_or_else(|| Failure::Io(format!("no {MANIFEST} here or in a directory above (`vow new NAME` creates a package)")))
+}
+
+/// The name of the package at `dir`, if its manifest has one.
+pub fn name(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join(MANIFEST)).ok()?;
+    manifest::parse_manifest(0, &text).ok().map(|m| m.name)
 }
 
 fn read(path: &Path) -> Result<String, Failure> {
@@ -114,7 +119,7 @@ pub fn add(args: &[String]) -> Result<u8, Failure> {
     let dir = current_package()?;
     let source = match (path, url, rev) {
         (Some(p), None, None) => {
-            let to = std::fs::canonicalize(&p).map_err(|e| Failure::Io(format!("cannot read {p}: {e}")))?;
+            let to = disk::canonicalize(&p).map_err(|e| Failure::Io(format!("cannot read {p}: {e}")))?;
             let rel = relative_path(&dir, &to);
             if rel.is_empty() {
                 return Err(usage("a package cannot depend on itself"));
@@ -147,37 +152,108 @@ pub fn add(args: &[String]) -> Result<u8, Failure> {
     Ok(0)
 }
 
+/// The files of a new package, in the directory `new/`. In all of them `NAME` stands for its name, and in `AGENTS.md`
+/// `MAIN` for the file to check.
+struct Kind {
+    /// The option that asks for it; the one without is what `vow new NAME` makes.
+    option: Option<&'static str>,
+    files: &'static [(&'static str, &'static str)],
+    main: &'static str,
+    /// What to try there.
+    first: &'static str,
+}
+
+macro_rules! template {
+    ($dir:literal: $($file:literal),+) => { &[$(($file, include_str!(concat!("new/", $dir, "/", $file)))),+] };
+}
+
+impl Kind {
+    /// AGENTS.md, with the commands that work in such a package.
+    fn notes(&self) -> String {
+        const RUN: &str = "vow run MAIN -- ARG     # check, build and run it\n";
+        const PAGE: &str = "vow build MAIN --target web -o out --style style.css && vow run serve.vow   # build the page and serve it\n";
+        let text = include_str!("new/AGENTS.md");
+        let text = match self.option {
+            Some("--lib") => text.replace(RUN, ""),
+            Some("--page") => text.replace(RUN, PAGE),
+            _ => text.to_string(),
+        };
+        text.replace("MAIN", self.main)
+    }
+}
+
+const KINDS: &[Kind] = &[
+    Kind {
+        option: None,
+        files: template!("plain": "NAME.vow", "main.vow", "tests.vow"),
+        main: "main.vow",
+        first: "`vow test` and `vow run main.vow`",
+    },
+    Kind {
+        option: Some("--cli"),
+        files: template!("cli": "NAME.vow", "main.vow", "tests.vow"),
+        main: "main.vow",
+        first: "`vow test` and `vow run main.vow -- --help`",
+    },
+    Kind { option: Some("--lib"), files: template!("lib": "NAME.vow", "tests.vow"), main: "NAME.vow", first: "`vow test`" },
+    Kind {
+        option: Some("--server"),
+        files: template!("server": "NAME.vow", "main.vow", "tests.vow"),
+        main: "main.vow",
+        first: "`vow test` and `vow run main.vow`",
+    },
+    Kind {
+        option: Some("--page"),
+        files: template!("page": "NAME.vow", "main.vow", "serve.vow", "tests.vow", "style.css"),
+        main: "main.vow",
+        first: "`vow test`, and `vow build main.vow --target web -o out --style style.css && vow run serve.vow`",
+    },
+];
+
+const IGNORED: &str = ".vow-cache/\n# What `vow build` writes\n/NAME\n/main\n/out/\n*.wasm\n# What `vow profile` writes\n*.profile.html\n";
+
 pub fn new(args: &[String]) -> Result<u8, Failure> {
-    let [name] = args else {
-        return Err(Failure::Usage("expected one NAME".into()));
-    };
+    let (mut name, mut kind) = (None, None);
+    for a in args {
+        if let Some(k) = KINDS.iter().find(|k| k.option == Some(a)) {
+            if kind.replace(k).is_some() {
+                return Err(Failure::Usage("a package is of one kind".into()));
+            }
+        } else if a.starts_with("--") {
+            return Err(Failure::Usage(format!("unknown option `{a}`")));
+        } else if name.replace(a).is_some() {
+            return Err(Failure::Usage(format!("unexpected argument `{a}`")));
+        }
+    }
+    let name = name.ok_or_else(|| Failure::Usage("missing NAME".into()))?;
     if let Some(e) = manifest::name_error(name) {
         return Err(Failure::Usage(e));
+    }
+    let kind = kind.unwrap_or(&KINDS[0]);
+    let named = |text: &str| text.replace("NAME", name);
+    let mut files = vec![
+        (MANIFEST.to_string(), named("package NAME\nversion 0.1.0\n")),
+        (LOCK.to_string(), Lock::default().to_text()),
+        (".gitignore".to_string(), named(IGNORED)),
+        // For coding agents: most read AGENTS.md, Claude Code reads CLAUDE.md, where this line stands for the other file.
+        ("AGENTS.md".to_string(), named(&kind.notes())),
+        ("CLAUDE.md".to_string(), "@AGENTS.md\n".to_string()),
+    ];
+    for (file, text) in kind.files {
+        let mut text = named(text);
+        if file.ends_with(".vow") {
+            // Where a line breaks depends on the length of the name.
+            text = crate::fmt::format(&text).map_err(|_| Failure::Io(format!("{file}: the template cannot be parsed")))?;
+        }
+        files.push((named(file), text));
     }
     let dir = Path::new(name);
     let fail = |e: std::io::Error| Failure::Io(format!("cannot create {name}: {e}"));
     // Never write into a directory that exists: its files are someone's.
     std::fs::create_dir(dir).map_err(fail)?;
-    let files = [
-        (MANIFEST.to_string(), format!("package {name}\nversion 0.1.0\n")),
-        (LOCK.to_string(), Lock::default().to_text()),
-        (
-            format!("{name}.vow"),
-            format!("// The library of package `{name}`. Every name here starts with `{name}.`.\n\nfn {name}.answer() -> i64 {{ 42 }}\n"),
-        ),
-        ("main.vow".to_string(), format!("import \"{name}.vow\";\n\nproc main() {{\n  print_line({name}.answer());\n}}\n")),
-        (
-            "tests.vow".to_string(),
-            format!("// Run with `vow test`.\nimport \"{name}.vow\";\n\nproc test.answer() -> Bool {{ {name}.answer() == 42 }}\n"),
-        ),
-        (".gitignore".to_string(), ".vow-cache/\n# What `vow build` writes\n/main\n*.wasm\n".to_string()),
-        // For coding agents: most read AGENTS.md, Claude Code reads CLAUDE.md, where this line stands for the other file.
-        ("AGENTS.md".to_string(), include_str!("new/AGENTS.md").replace("NAME.", &format!("{name}."))),
-        ("CLAUDE.md".to_string(), "@AGENTS.md\n".to_string()),
-    ];
     for (file, text) in files {
         write(&dir.join(file), &text)?;
     }
-    say!("created package `{name}` in {name}/ (try `vow test` and `vow run main.vow` there)");
+    say!("created package `{name}` in {name}/; try {} there", kind.first);
     Ok(0)
 }

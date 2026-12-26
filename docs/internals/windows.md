@@ -1,0 +1,112 @@
+# Windows on x86-64
+
+`vow build --target windows-x86_64` makes a program for Windows 10 (version 1809) or later, on every machine and without other
+tools. The file uses `kernel32.dll`, for sockets `ws2_32.dll`, for threads `ntdll.dll`, and nothing else that it names; a few functions of other
+libraries of the system are looked up when a program needs them (random numbers, certificates, the addresses of name servers).
+
+A program does the same as on the other targets. What of Windows shows through:
+
+| | |
+|---|---|
+| Names of files | are UTF-8; one that is not gives the error 84. A `/` and a `\` both separate. Capitals do not matter, as the disk has it. A name may have half of a character of UTF-16, which has no UTF-8: it is written as three bytes (`ED A0 80` to `ED BF BF`), also in arguments, and these lead to the file. |
+| `nul`, `com1.txt`, `a.`, `a `, `a:b` | give the error 22. Windows takes them for devices, for `a`, and for data that is hidden in `a`; a program that puts a name from elsewhere behind a directory would not get the file that it asked for. |
+| `a/..` | gives an error if `a` is no directory, as on Linux. If `a` is a link, it is the directory that the link is in, and on Linux the one above its target. |
+| `std/path.vow` | takes names apart only at `/`. A `\` in an argument is a character like any other for it: `fs.open` opens `src\main.vow`, and `path.name` of it is all of it. `path.is_absolute` of `C:/x` and `C:\x` is false, and `path.resolve("D:/w", "C:/x")` is `D:/w/C:/x`, which gives the error 22 when it is opened. `path.is_local` refuses names with `\` or a disk, on every system. |
+| `/dev/null`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr` | work as elsewhere |
+| `/a` | is `a` on the disk that the program runs on, and `//a` is the same. `\\server\share\a` is on another machine. |
+| Permissions | only one: whether the owner may write, which is the attribute "read-only". A file has the mode 0644 or 0444, a directory 0755. `fs.set_mode` sets the attribute by the bit 0200 and does not keep the other bits; for a directory it is the error 1. All files belong to 0: `fs.set_owner` does nothing for 0 and -1, and gives the error 1 for any other number. `fs.sync_path` of a file that is read-only gives the error 13: Windows lets only those store a file who may write to it. Sync it before, by the handle that wrote it (`fs.sync`). |
+| Links | `fs.link_metadata` sees them, and removing one leaves what it leads to. A junction is one, too. The size of a link is the length of what `fs.read_link` gives, or 0 where that is an error. `fs.read_link` gives the error 22 only for what is no link. A link may lead to a disk by its number (`\\?\Volume{..}\a`), which is no path for programs: `fs.read_link` then gives the path by which Windows calls the place, and the error 95 if there is none, or if programs cannot have the name (`a.`). `fs.real_path` does the same. A disk that is mounted in a directory and has no letter is there and nowhere else: `fs.link_metadata` says that it is a link, `fs.read_link` gives 22, and `fs.real_path` leaves the directory in the path. |
+| `fs.current_dir`, `fs.real_path`, `fs.read_link` | give paths with `/` between the names: `C:/a` and `\\server/share/a`. `fs.disk_end` says where the disk or the machine ends in one. `fs.real_path` takes what `fs.open` takes, also `src\a` and `\\?\C:\a`. |
+| The environment | `env.var` finds a variable by the name that Windows has for it (`Path`, `http_proxy`) and by that name in capitals (`PATH`, `HTTP_PROXY`). Any other spelling is `missing`. A variable that was set as `HTTP_PROXY` is not found as `http_proxy`, so `client.with_env` does not take it, as elsewhere. |
+| Arguments | are split as `CommandLineToArgvW` and the C library do; no `*` is replaced |
+| `C:` | is `C:\`, and `C:a` gives the error 22: for Windows it is in the directory that a program used last on this disk |
+| `net.stop_listening` | wakes all that wait, as elsewhere. Who connects between that and the end of the listener is not refused at once; the connection ends when the listener is closed. |
+| The console | shows UTF-8 and colours. A line that is typed arrives as UTF-8. The settings of the terminal stay as they are. |
+| `task.ready` | says of a console that it is ready when a line is complete. Moves of the mouse and keys before Enter do not count. |
+| 0.0.0.0 and `::` | are this machine for whoever connects or sends there, as on Linux |
+| Signals | Ctrl-C and Ctrl-Break are `SIGINT`; closing the window, logging off and shutting down are `SIGTERM`, and the system then waits some seconds |
+| The status | is that of `main` from 0 to 255. A full stack ends with `0xC00000FD`, a check that fails with `0xC000001D`. |
+| Name servers and certificates | are those of the system. Windows downloads some roots only when a program of its own needs them; those that it has not downloaded yet are missing. |
+| Renaming over an empty directory | takes two steps, and another program can see that there is none for a moment |
+| Renaming over a file that is open | works on NTFS; on a file system without that, such as FAT, it is error 13 |
+
+## What is missing
+
+- Calls of C and libraries for C (`E4070`), and windows for `std/ui` (`--window` is refused).
+- Locks of files: a program that reaches `fs.lock` or `fs.find_lock` is refused when it is built (`E3900`), and with them `std/sqlite.vow` and `std/kv.vow`. An error while it
+  runs would come too late for a program that ignores it and writes. `LockFileEx` cannot take their place as it is: it keeps others from reading the bytes, and has no
+  question who has a lock. (`Lock`, `FindLock`)
+- The cache of `vow` itself, `.vow-cache`, without a key in `VOW_CACHE_KEY` ([TRUST.md](../TRUST.md#what-is-remembered)).
+- Other programs: everything in `std/process.vow` that starts one or sends a signal gives `io.unsupported()` (38), as in WebAssembly. `process.id()` is 0. `process.exit`
+  works. In the operations of the system these are `Spawn`, `Wait`, `Kill` and `Getpid`.
+- The console as a terminal of `std/term.vow`: `term.open`, `term.hold` and `term.resize` give `io.unsupported()`, `term.is_terminal` is false and `term.size_of` unknown, so
+  `std/tui.vow` does not run there. `term.shows` is false. `prompt.secret` does not ask at a console, where what is typed would be seen; it reads a secret from a file or a
+  pipe. The other questions of `std/prompt.vow` work, with `prompt.choose` as for an input that is no terminal. (`Screen`, `Hold`, `Release`)
+- A terminal for another program: `pty.open` and `pty.start` give `io.unsupported()`. (`Pty`)
+- `path` functions for names as Windows writes them. `path.name` of `src\main.vow` is all of it, and `path.resolve(dir, "C:/x")` is a path in `dir`.
+
+## How it works
+
+The code of the program and most of the runtime are those of x86-64 Linux (`x86opt.rs`, `x86.rs`, `x86rt.rs`, `x86par.rs`). Four things differ.
+
+**Where the memory is.** On Linux it starts at a fixed address below 4 GiB. Windows chooses addresses itself and other programs may be in the way, so
+the start is in `r15` for the whole run, and an access is `[r15 + index + offset]`. The program has one register less for that. The code does not
+depend on its own address either, so the file can be loaded anywhere (`HIGH_ENTROPY_VA`). The memory is reserved at the start
+and a part becomes usable when the program needs it. In front of it are the output buffer and the state of the runtime.
+
+**The stack.** Windows makes it usable page by page, and only in order. A function with a frame of more than a page touches each page of it
+first. Nothing is kept below `rsp`. Where a function moves values in a circle and has no register left, it lowers `rsp` by 128 for a few instructions. The
+unwind data does not say so: a profiler that stops a thread just there reads a wrong caller. No function is called in between.
+
+The first thread has 8 MiB, or more if `main` may need more (`vow check --stack`). That number is in the file, because Windows makes this stack before the program
+starts. Every other thread gets what the calls of the program take, if that has a bound, and as much as the first one if not. The sum has three parts:
+
+- the frames of the program. They are the same as on Linux: Vow calls its own functions with its own convention.
+- the runtime, 70 to 145 KiB by what the program asks of the system. Its way to Windows is a call of `system.rt`, whose frames `x86win.rs` adds up along the deepest way that the program can
+  reach (a path takes up to 16 KiB), with the registers that are saved and the 32 bytes that a function of Windows may use above its return address. 64 KiB are for the functions of
+  Windows. They keep `xmm6` to `xmm15` themselves, in that part. No document says how much they take; a test on Windows measures files, sockets, processes and threads.
+- 128 KiB on top, which `--stack` does not name, since no call of the program can use them: 64 KiB that Windows keeps to report an overflow, its guard pages,
+  and what is on the stack before the program starts.
+
+Windows only reserves the addresses. A page takes memory when it is touched, and if the system has none left at that moment, the program ends as if its stack
+were full.
+
+**What the program asks of the system.** The numbers, the structs and many rules differ from Linux: a socket is no file there, a console wants UTF-16,
+a file that is open cannot be removed, and a name can be a device. All of that is in
+`x86win/system.rt`, 3000 lines in a small language with functions, `if`, `while`, 64-bit numbers and memory. `x86win/lang.rs` describes it and
+translates the functions that a program reaches. Every operation gives the numbers that Linux gives, so the library in Vow is the same.
+A routine of `x86win.rs` leads from the registers of Vow to those of the Microsoft convention.
+
+- *Handles* are numbers from 3 on, in a table that counts who uses each. A program has at most 8192 open at once; then it gets the error 24, as on Linux.
+- *Waiting* for one or two sockets is `select`, and for many (`std/watch.vow`, `http.serve`) `WSAPoll`. For what is no socket (a pipe, the console) both look
+  every 10 ms, and for a connection that is on its way, since `WSAPoll` did not say before Windows 10 2004 that one failed.
+- *A listener* has a second socket, which is connected to itself. Windows refuses `shutdown` for a listener, and a thread that waits for a connection
+  would wait for ever. So `shutdown` sends a byte to the second socket, and all that wait in `select` for the listener also wait for that one.
+- *Sending* on a stream is in pieces of 64 KiB. Windows takes any `send` whole, however slowly the other side reads, and keeps it in memory.
+- *Threads* sleep with `RtlWaitOnAddress`. The address of a thread's block is in a slot of `TlsAlloc`.
+- *A pipe* between threads of a program is a pair of sockets on this machine, because Windows can wait for those with a time limit.
+
+**The file.** `x86win/pe.rs` writes it. `.text` has no address that the loader would change, and nothing that can be written can be run.
+
+## Safety
+
+- `DYNAMICBASE`, `HIGHENTROPYVA` and `NXCOMPAT` are set.
+- Control Flow Guard: the file lists the functions that may be called by address. The calls that the runtime makes through an address ask
+  Windows first. Those of a program through its tables of functions stay inside of the table by their check, as on every target.
+- Libraries are loaded only from the directory of the system, so a `ws2_32.dll` next to the program is not used.
+- Every function has unwind data, so a debugger or a profiler can walk the stack. The hand-written routines of `x86rt.rs` and `x86par.rs` have none; a
+  walk that begins inside of one of them goes wrong.
+
+## `vow` on Windows
+
+- `vow run` starts the program as a child in a job, which ends it with `vow`. Ctrl-C reaches the program.
+- `vow test` cannot give a program files with the numbers 3 to 5. The program finds the ends of two pipes as handles in its standard input when
+  `VOW_TEST_FILES` is set, and the number of its test in `VOW_TEST_NUMBER`, which it removes before the test starts (`given_files` and `test_number` in `system.rt`).
+- `vow mcp` refuses a file on another disk or machine than its directory without asking for it: Windows would tell that machine who asks.
+- `vow bench` counts the time and the memory of a program without those that it starts, and no instructions. `vow profile` is for Linux only.
+
+## Tests
+
+`crates/cli/tests/windows.rs` reads the files that the compiler writes on every system. On Windows `python3 ci/test.py` runs the tests that need no
+other tools of Unix, among them all that compare compiled programs with the interpreter, and `crates/backend/tests/sys.rs`, which gives the same thousands of
+operations on files to Windows and to the model of Linux in `crates/backend/src/world.rs`.

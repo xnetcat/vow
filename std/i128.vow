@@ -91,6 +91,7 @@ fn i128.divided(high: i64, low: i64, d: i64) -> i128.Parts where d != 0 {
 fn i128.negated(a: i128, yes: Bool) -> i128 { if yes { i128.sub_wraps(i128.of(0), a) } else { a } }
 
 // The quotient, cut toward zero, and the rest with the sign of `a`, as `i64.div` and `i64.rem` have them.
+// The least number, -2^127, by -1 is 2^127, which is no `i128`: the quotient is the least number again, as for `i64.div`.
 fn i128.div_rem(a: i128, d: i64) -> i128.Parts where d != 0 {
   let size = i128.negated(a, a.high < 0);
   let parts(q, r) = i128.divided(size.high, size.low, if d < 0 { 0 -% d } else { d });

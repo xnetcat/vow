@@ -20,7 +20,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use vow_core::builtins::{Overflowing, BOOL_FALSE, BOOL_TRUE, I64, OVERFLOWING, STR, STR_LEN};
+use vow_core::builtins::{Overflowing, BOOL_FALSE, BOOL_TRUE, I64, OVERFLOWING, STR, STR_BYTE, STR_LEN};
 use vow_core::{canonical_f64, Arith, Arm, Decl, Link, Motive, Mult, Name, Span, Term, TermRef};
 
 use crate::globals::{Global, Globals, Kind, Op};
@@ -244,6 +244,21 @@ pub(crate) struct Ev<'g> {
     pub budget: Rc<Budget>,
 }
 
+/// The most `let`s that [`only_auto`] looks behind, more than a proof by the solver has laws. A longer proof is evaluated as it stands.
+const MAX_BEHIND: usize = 64;
+
+/// Whether `t` is `auto` behind ghost `let`s: what the solver proved, with the laws that it used. It has the same value in every
+/// environment, whatever the laws are.
+fn only_auto(mut t: &Term) -> bool {
+    for _ in 0..MAX_BEHIND {
+        match t {
+            Term::Let { mult: Mult::Ghost, body, .. } => t = body,
+            _ => return matches!(t, Term::Auto { .. }),
+        }
+    }
+    false
+}
+
 impl<'g> Ev<'g> {
     /// An evaluator with a budget of its own.
     pub fn new(g: &'g Globals) -> Self {
@@ -288,6 +303,9 @@ impl<'g> Ev<'g> {
                 let a = self.eval(env, arg);
                 self.apply(&f, a)
             }
+            Term::Auto { .. } => Rc::new(Val::Neu(Head::Auto, Vec::new())),
+            // The laws, which may be long proofs themselves, are not evaluated for that.
+            Term::Let { .. } if only_auto(t) => Rc::new(Val::Neu(Head::Auto, Vec::new())),
             Term::Let { val, body, .. } => {
                 let v = self.eval(env, val);
                 self.eval(&self.extend(env, [v]), body)
@@ -336,7 +354,6 @@ impl<'g> Ev<'g> {
             Term::Hole { .. } => Rc::new(Val::Neu(Head::Hole, Vec::new())),
             Term::Own { .. } => Rc::new(Val::Own),
             Term::Str { bytes, .. } => Rc::new(Val::Str(bytes.clone())),
-            Term::Auto { .. } => Rc::new(Val::Neu(Head::Auto, Vec::new())),
             Term::Float { bits, .. } => Rc::new(Val::Float(canonical_f64(*bits))),
             Term::Loop { .. }
             | Term::Continue { .. }
@@ -411,7 +428,7 @@ impl<'g> Ev<'g> {
     /// `name` applied to `sp`, unfolded when the rules allow it.
     fn unfold(&self, name: Name, sp: Vec<V>) -> V {
         match self.g.get(&name).map(|g| &g.kind) {
-            Some(Kind::Fn { arity, body: Some(body), rec_arg }) if sp.len() == *arity => {
+            Some(Kind::Fn { arity, body: Some(body), rec_arg, .. }) if sp.len() == *arity => {
                 let go = match rec_arg {
                     None => true,
                     Some(i) => sp.get(*i).is_some_and(|a| self.is_ctor_app(a)),
@@ -449,6 +466,17 @@ impl<'g> Ev<'g> {
                     }
                 }
             }
+            Some(Kind::Fn { body: None, .. }) if &*name == STR_BYTE => {
+                // The string, the position and two proofs, which this does not rely on.
+                if let [s, i, _, _] = &sp[..] {
+                    if let (Val::Str(bytes), Val::Int(i)) = (&**s, &**i) {
+                        let byte = usize::try_from(*i).ok().and_then(|i| bytes.get(i)).copied();
+                        if let Some(b) = byte.filter(|_| self.g.get(&name).is_some_and(reads_strings)) {
+                            return Rc::new(Val::Int(i64::from(b)));
+                        }
+                    }
+                }
+            }
             _ => {}
         }
         Rc::new(Val::Neu(Head::Global(name), sp))
@@ -461,7 +489,7 @@ impl<'g> Ev<'g> {
             Val::Lam(..) => true,
             Val::Neu(Head::Global(n), sp) => matches!(
                 self.g.get(n).map(|g| &g.kind),
-                Some(Kind::Fn { arity, body: Some(_), rec_arg: None }) if sp.len() < *arity
+                Some(Kind::Fn { arity, body: Some(_), rec_arg: None, .. }) if sp.len() < *arity
             ),
             _ => false,
         }
@@ -756,6 +784,18 @@ fn measures_strings(g: &Global) -> bool {
     }
 }
 
+/// Whether `g`, declared as `Str.byte`, is the builtin of that name: `(ref s: Str, i: i64, lo, hi) -> i64`.
+fn reads_strings(g: &Global) -> bool {
+    let named = |t: &Term, name: &str| matches!(t, Term::Global { name: n, .. } if **n == *name);
+    match g.decl.as_deref() {
+        Some(Decl::Extern(e)) => {
+            let [s, i, _, _] = &e.params[..] else { return false };
+            e.link == Link::Builtin && named(&s.ty, STR) && named(&i.ty, I64) && named(&e.ret, I64)
+        }
+        _ => false,
+    }
+}
+
 /// Computes a saturated `i64` builtin on literals. Division and remainder by zero stay
 /// stuck: they are only reachable with a false proof of non-zeroness.
 fn compute(op: Op, sp: &[V]) -> Option<V> {
@@ -804,4 +844,40 @@ pub(crate) fn overflowing(op: Arith) -> &'static Overflowing {
         Arith::Sub => 1,
         Arith::Mul => 2,
     }]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `body` behind `n` lets of the multiplicity `mult`, each with a value that takes many steps.
+    fn behind(n: usize, mult: Mult, body: Term) -> TermRef {
+        let int = |value| mk(Term::Int { value, span: Span::NONE });
+        let sum = (0..100).fold(int(0), |s, i| app(app(global("i64.add"), s), int(i)));
+        (0..n).fold(mk(body), |body, _| {
+            let (ty, val) = (Some(global(I64)), sum.clone());
+            mk(Term::Let { mult, name: "_".into(), ty, val, body, span: Span::NONE, run: Default::default() })
+        })
+    }
+
+    #[test]
+    fn the_laws_behind_auto_are_not_evaluated() {
+        let auto = || Term::Auto { span: Span::NONE };
+        let globals = crate::Env::new().globals;
+        let steps = |t: &TermRef| {
+            let ev = Ev::new(&globals);
+            let v = ev.eval(&[], t);
+            (ev.budget.used(), matches!(&*v, Val::Neu(Head::Auto, sp) if sp.is_empty()))
+        };
+        assert_eq!(steps(&behind(0, Mult::Ghost, auto())), (1, true));
+        assert_eq!(steps(&behind(32, Mult::Ghost, auto())), (1, true));
+        // The same value where they are evaluated: behind too many, and behind one that the program runs.
+        for t in [behind(MAX_BEHIND + 1, Mult::Ghost, auto()), behind(1, Mult::Many, auto())] {
+            let (n, is_auto) = steps(&t);
+            assert!(n > 100 && is_auto, "{n} steps");
+        }
+        // What is not `auto` has the values of the lets.
+        let last = behind(1, Mult::Ghost, Term::Var { idx: 0, span: Span::NONE });
+        assert!(matches!(&*Ev::new(&globals).eval(&[], &last), Val::Int(4950)));
+    }
 }

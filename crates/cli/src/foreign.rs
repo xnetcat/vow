@@ -41,6 +41,9 @@ pub(crate) fn assumed(f: &load::LoadedFile, decls: &[Decl]) -> Vec<Assumed> {
 
 /// `E4040` for a file that calls C without a package that says so: at its first function.
 pub(crate) fn undeclared(f: &load::LoadedFile, first: &Assumed, ffi: &BTreeMap<String, Vec<LibraryFile>>) -> Option<Diag> {
+    if f.library {
+        return None;
+    }
     let what = format!("`{}` is a function of C, whose declaration nothing checks", first.name);
     match &f.package {
         Some(p) if ffi.contains_key(&p.name) => None,
@@ -62,7 +65,8 @@ pub fn listed(all: &[Assumed], each: bool) -> String {
     packages.dedup();
     for p in packages {
         let of: Vec<&Assumed> = all.iter().filter(|a| a.package == p).collect();
-        out.push_str(&format!("\nassumed of C by package {p}: {} function{}", of.len(), if of.len() == 1 { "" } else { "s" }));
+        let by = if p.is_empty() { "the standard library".to_string() } else { format!("package {p}") };
+        out.push_str(&format!("\nassumed of C by {by}: {} function{}", of.len(), if of.len() == 1 { "" } else { "s" }));
         if !each {
             out.push_str(", which `vow check` lists");
             continue;
@@ -77,9 +81,10 @@ pub fn listed(all: &[Assumed], each: bool) -> String {
 /// The system of a target, as a `link` line has it.
 fn system(target: Target) -> Option<&'static str> {
     match target {
-        Target::Wasm => None,
+        Target::Wasm | Target::Wasi | Target::Component => None,
         Target::LinuxX86_64 | Target::LinuxArm64 => Some("linux"),
         Target::MacosArm64 | Target::MacosX86_64 => Some("macos"),
+        Target::WindowsX86_64 => Some("windows"),
     }
 }
 
@@ -140,14 +145,26 @@ pub(crate) fn find_libraries(checked: &Checked, program: &mut vow_ir::Program, t
     }
 }
 
+/// The declaration of a function of C, for a diagnostic: where it is and what to call it.
+fn declared(checked: &Checked, library: &str, symbol: &str) -> (Span, String) {
+    let declared = checked.foreign.iter().find(|a| a.library == library && a.prototype.contains(symbol));
+    declared.map_or_else(|| (Span::NONE, format!("\"{library}\" \"{symbol}\"")), |a| (a.span, format!("`{}`", a.name)))
+}
+
 /// `E3900` for a program that calls C on a target without it.
 pub(crate) fn no_c(checked: &Checked, target: Target, library: &str, symbol: &str) -> Diag {
-    let declared = checked.foreign.iter().find(|a| a.library == library && a.prototype.contains(symbol));
-    let what = declared.map_or_else(|| format!("\"{library}\" \"{symbol}\""), |a| format!("`{}`", a.name));
+    let (span, what) = declared(checked, library, symbol);
     Diag::new(
         codes::E_UNSUPPORTED_ON_TARGET,
-        declared.map_or(Span::NONE, |a| a.span),
+        span,
         format!("{what} is a function of C and is reachable at run time, but {} has no C", target.name()),
     )
     .note("build for a native target, or do not call it from `main`")
+}
+
+/// `E4070` for a program that calls C and is built for Windows.
+pub(crate) fn not_on_windows(checked: &Checked, library: &str, symbol: &str) -> Diag {
+    let (span, what) = declared(checked, library, symbol);
+    Diag::new(codes::E_NO_C_ON_WINDOWS, span, format!("{what} is a function of C, and a program for Windows cannot call C yet"))
+        .note("build for Linux or macOS, or do not call it from `main`")
 }

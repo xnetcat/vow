@@ -25,6 +25,15 @@ fn write(dir: &Path, files: &Texts) {
     }
 }
 
+/// Names of files as the tests write them.
+fn slashes(text: String) -> String {
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text
+    }
+}
+
 /// The files of `dir` with byte `at` of `active` renamed to `new`, or why not.
 fn rename(dir: &Path, files: &Texts, active: &str, at: usize, new: &str) -> Result<Texts, String> {
     let mut session = Session::new(Engine::new(Box::new(Driver), None, true));
@@ -32,12 +41,13 @@ fn rename(dir: &Path, files: &Texts, active: &str, at: usize, new: &str) -> Resu
     let path = dir.join(active);
     session.engine.set_text(&path, &path.to_string_lossy(), files[active].as_str().into());
     let edits = session.rename(&path, at, new, &|| false).map_err(|e| match e {
-        Refused::Because(why) => why,
+        Refused::Because(why) => slashes(why),
         Refused::Stopped => panic!("nobody stopped it"),
     })?;
     let mut out = files.clone();
     for f in edits {
         let name = f.canon.strip_prefix(dir).expect("a file of the workspace").to_string_lossy().into_owned();
+        let name = slashes(name);
         assert_eq!(*f.names.text, *files[&name]);
         out.insert(name, f.apply());
     }
@@ -77,6 +87,13 @@ const USES_LAW: &str = "import \"a.vow\";\nfn use(l: L, x: i64) -> Eq(Bool, 0 - 
 const SERVICE: &str = "proc real(x: i64) -> i64 { x }\nservice S { get(x: i64) -> i64 = real }\n";
 const MINE: &str = "proc mine.get(k: i64, x: i64) -> i64 { k + x }\n";
 const PROVIDES: &str = "import \"s.vow\";\nimport \"m.vow\";\nproc main() -> i64 { provide S = mine(3) { S.get(4) } }\n";
+/// It writes a function, one for each constructor, and one that shows the name of the type.
+const WRITES: &str = "import \"std/derive.vow\";
+proc w.derive(ref d: derive.Data) -> derive.Made {
+  let all = for c in d.ctors with s: Str = \"\" { std.append(s, $\"fn {d.name}.is_{c.name}(x: {d.name}) -> Bool {{ match x {{ {c.name} => true, _ => false }} }}\\n\") };
+  derive.Made.made(\"\", std.append(all, $\"fn {d.name}.size(by: i64) -> i64 {{ by }}\\nfn {d.name}.name() -> Str {{ \\\"{d.name}\\\" }}\\n\"))
+}
+";
 const MANIFEST: &str = "package geom\nversion 0.1.0\n";
 
 /// The names that no file writes where they are needed (`?`, `auto`, `derive`, `provide`), and those
@@ -363,6 +380,42 @@ fn what_is_found_by_its_name() {
             expected: Err("`server` means something else in `f`"),
         },
         Case {
+            what: "a type takes along what a `derive` of the program makes for it",
+            files: &[("w.vow", WRITES), ("a.vow", "import \"w.vow\";\ntype |Shop { open, shut } derive (eq, w)\n"), ("b.vow", "import \"a.vow\";\nfn f(n: i64) -> i64 { Shop.size(by = n) }\nfn g(x: Shop) -> Bool { Shop.is_open(x) }\n")],
+            new: "Store",
+            expected: Ok(&[("Shop", "Store")]),
+        },
+        Case {
+            what: "from where that is used",
+            files: &[("w.vow", WRITES), ("a.vow", "import \"w.vow\";\ntype Shop { open, shut } derive (eq, w)\n"), ("b.vow", "import \"a.vow\";\nfn f(n: i64) -> i64 { |Shop.size(by = n) }\nfn g(x: Shop) -> Bool { Shop.is_open(x) }\n")],
+            new: "Store",
+            expected: Ok(&[("Shop", "Store")]),
+        },
+        Case {
+            what: "a function that a `derive` of the program makes",
+            files: &[("w.vow", WRITES), ("a.vow", "import \"w.vow\";\ntype Shop { open, shut } derive (eq, w)\n"), ("b.vow", "import \"a.vow\";\nfn f(n: i64) -> i64 { Shop.|size(by = n) }\nfn g(x: Shop) -> Bool { Shop.is_open(x) }\n")],
+            new: "length",
+            expected: Err("`derive (w)` of `Shop` writes `size`: its name comes from there"),
+        },
+        Case {
+            what: "its parameter",
+            files: &[("w.vow", WRITES), ("a.vow", "import \"w.vow\";\ntype Shop { open, shut } derive (eq, w)\n"), ("b.vow", "import \"a.vow\";\nfn f(n: i64) -> i64 { Shop.size(|by = n) }\nfn g(x: Shop) -> Bool { Shop.is_open(x) }\n")],
+            new: "times",
+            expected: Err("`derive (w)` of `Shop` writes `by`: its name comes from there"),
+        },
+        Case {
+            what: "a constructor that names such a function",
+            files: &[("w.vow", WRITES), ("a.vow", "import \"w.vow\";\ntype Shop { |open, shut } derive (eq, w)\n"), ("b.vow", "import \"a.vow\";\nfn f(n: i64) -> i64 { Shop.size(by = n) }\nfn g(x: Shop) -> Bool { Shop.is_open(x) }\n")],
+            new: "busy",
+            expected: Err("with the name `busy` `derive (w)` of `Shop` would write `Shop.is_busy` instead of `Shop.is_open`"),
+        },
+        Case {
+            what: "a constructor whose function nobody uses",
+            files: &[("w.vow", WRITES), ("a.vow", "import \"w.vow\";\ntype Shop { open, |shut } derive (eq, w)\n"), ("b.vow", "import \"a.vow\";\nfn f(n: i64) -> i64 { Shop.size(by = n) }\nfn g(x: Shop) -> Bool { Shop.is_open(x) }\n")],
+            new: "closed",
+            expected: Err("with the name `closed` `derive (w)` of `Shop` would write `Shop.is_closed` instead of `Shop.is_shut`"),
+        },
+        Case {
             what: "a constant that a pattern would name",
             files: &[("a.vow", "const |LIM: i64 = 80;\ntype P { p(x: i64) }\nfn f(q: P) -> i64 { let p(a) = q; a }\n")],
             new: "a",
@@ -406,7 +459,7 @@ fn what_is_found_by_its_name() {
 
 /// Pieces of programs in which something is found by its name. `$x` are names that are chosen at
 /// random, `$x!` is the last part of one. Each has declarations, others that use them, and statements.
-const PIECES: [[&str; 3]; 8] = [
+const PIECES: [[&str; 3]; 9] = [
     [
         "type $T : Own { ok(s: Str), none }
 proc $T.free(x: $T) -> Unit { io.print_i64(41); match x { ok(s) => Str.drop(s), none => {} } }
@@ -497,6 +550,17 @@ rec {
         "fn $g(n: i64) -> Eq(i64, $c(n), if 0 < n { 1 + $c(n - 1) } else { 0 }) { $c.unfold(n) }
 ",
         "  io.print_i64($c(3) + $d(5));
+",
+    ],
+    [
+        "rec {
+  fn $h(n: i64) -> i64 decreases n { if n < 1 { 5 } else { $i(n - 1) } }
+  fn $i(n: i64) -> i64 decreases n { if n < 1 { 6 } else { $h(n - 1) } }
+}
+",
+        "fn $j(n: i64) -> Eq(i64, $i(n), if n < 1 { 6 } else { $h(n - 1) }) { $i.unfold(n) }
+",
+        "  io.print_i64($h(4));
 ",
     ],
 ];
