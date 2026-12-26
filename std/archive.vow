@@ -13,7 +13,9 @@ import "std/path.vow";
 import "std/text.vow";
 import "std/option.vow";
 
-// A path that stays in the directory it is joined to: it is not absolute, no `..` leads out of it, no byte is 0.
+// A path that stays in the directory it is joined to, on every system: it is not absolute, no `..` leads out of it, no byte is 0 or
+// `\`, and it does not begin with a disk such as `C:`. So a file that is called `a\b` on Linux cannot be in an archive that is written
+// here, and is left out of one that is read.
 type archive.Name : Own { name(s: Str) where local: path.is_local(s) }
 
 // `s` as such a path, without `.`, `..` and doubled slashes, or `none`.

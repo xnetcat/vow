@@ -43,15 +43,21 @@ def shells():
 
 def attempt(shell, site, into):
     env = dict(os.environ, VOW_BASE_URL=site, VOW_INSTALL_DIR=into, VOW_KEEP_PATH="1")
+    # A pattern for PowerShell, and letters that no code page of the West has.
+    temp = os.path.join(os.path.dirname(os.path.dirname(into)), "Łódź [x]")
+    os.makedirs(temp, exist_ok=True)
+    env.update(TMPDIR=temp, TEMP=temp, TMP=temp)
     # PowerShell 7 names its modules there, and Windows PowerShell cannot load them.
     env = {k: v for k, v in env.items() if k.upper() != "PSMODULEPATH"}
     done = subprocess.run(shell, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
+    left = [name for name in os.listdir(temp) if "vow" in name]
+    assert not left, f"{shell[0]} leaves {left}"
     return done.returncode, done.stdout.decode(errors="replace")
 
 
 def try_with(shell, tmp, site, sums):
-    # A name with a blank and one that is not ASCII.
-    into = os.path.join(tmp, "somewhere else", "ü")
+    # A name with a blank, and one that is not ASCII and a pattern.
+    into = os.path.join(tmp, "somewhere else", "üŁ[x]")
     installed = os.path.join(into, VOW)
 
     def version():
@@ -63,6 +69,10 @@ def try_with(shell, tmp, site, sums):
         status, out = attempt(shell, site, into)
         assert status != 0 and says in out, f"{shell[0]}: status {status}, {out}"
         assert not os.path.exists(installed), out
+    if WINDOWS:
+        # An archive that is as it should be, without the program in it: `tar` says why.
+        status, out = attempt(shell, site + "/empty", into)
+        assert status != 0 and "cannot unpack" in out and "ot found in archive" in out, f"{shell[0]}: status {status}, {out}"
     with open(os.path.join(tmp, "site", "SHA256SUMS"), "w", encoding="utf-8", newline="\n") as f:
         f.write(sums)
 
@@ -97,6 +107,12 @@ def main():
             tar.add(os.path.join(ROOT, "target", "release", VOW), VOW)
         with open(path, "rb") as f:
             sums = f"{hashlib.sha256(f.read()).hexdigest()}  {archive}\n"
+        empty = os.path.join(tmp, "site", "empty")
+        os.mkdir(empty)
+        with tarfile.open(os.path.join(empty, archive), "w:gz") as tar:
+            tar.add(__file__, "something")
+        with open(os.path.join(empty, archive), "rb") as f, open(os.path.join(empty, "SHA256SUMS"), "w", encoding="utf-8") as to:
+            to.write(f"{hashlib.sha256(f.read()).hexdigest()}  {archive}\n")
         handler = functools.partial(Quiet, directory=os.path.join(tmp, "site"))
         with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()

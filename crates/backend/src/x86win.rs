@@ -40,6 +40,8 @@ use crate::{BackendError, Options};
 use std::collections::{BTreeMap, BTreeSet};
 use vow_ir::{Row, SysOp};
 
+#[cfg(test)]
+mod eval;
 mod lang;
 mod pe;
 
@@ -526,6 +528,16 @@ mod tests {
             load_block(&mut asm, r);
             assert!(asm.code.ends_with(&bytes), "{:x?}", asm.code);
         }
+    }
+
+    /// Every routine writes a `syscall` as an instruction of its own, so no build for Windows gets by this.
+    #[test]
+    #[should_panic(expected = "a `syscall` in a program for Windows")]
+    fn a_program_calls_only_libraries() {
+        let mut asm = Asm::default();
+        asm.bytes(&[0x0F, 0x05]);
+        start(&mut asm, &Uses::default(), Settings { most_memory: None }, 0);
+        asm.bytes(&[0x0F, 0x05]);
     }
 
     #[test]

@@ -406,6 +406,29 @@ fn tree(dir: &Path, name: &str, into: &mut Vec<(String, Vec<u8>)>) {
     into.sort();
 }
 
+/// The file `name` with the text `bad`, as it stands in a zip file, and what the directory at the end says of it if it begins at `at`.
+fn zip_entry(name: &str, at: usize) -> [Vec<u8>; 2] {
+    let n = (name.len() as u16).to_le_bytes();
+    // Stored, no time, the checksum, 3 bytes twice, the length of the name.
+    let about = [&[20, 0, 0, 0, 0, 0, 0, 0, 0, 0][..], &0x822b_39fbu32.to_le_bytes(), &[3, 0, 0, 0, 3, 0, 0, 0], &n, &[0, 0]].concat();
+    let file = [b"PK\x03\x04", &about[..], name.as_bytes(), b"bad"].concat();
+    let central = [b"PK\x01\x02\x14\x00", &about[..], &[0; 10], &(at as u32).to_le_bytes(), name.as_bytes()].concat();
+    [file, central]
+}
+
+/// A zip file with a file `bad` for each of the names.
+fn zip_of(names: &[&str]) -> Vec<u8> {
+    let (mut files, mut central) = (Vec::new(), Vec::new());
+    for name in names {
+        let [file, about] = zip_entry(name, files.len());
+        files.extend(file);
+        central.extend(about);
+    }
+    let n = (names.len() as u16).to_le_bytes();
+    let (size, at) = ((central.len() as u32).to_le_bytes(), (files.len() as u32).to_le_bytes());
+    [&files[..], &central, b"PK\x05\x06\0\0\0\0", &n, &n, &size, &at, &[0, 0]].concat()
+}
+
 /// The file `name` with the text `bad`, as it stands in a tar file.
 fn tar_entry(name: &str) -> Vec<u8> {
     let mut h = [0u8; 512];
@@ -496,6 +519,62 @@ fn varc_packs_and_unpacks_a_directory() {
         assert_eq!(std::fs::read(top.path("victim")).expect("a file"), b"safe");
         assert_eq!(std::fs::read(top.path("linked/fine")).expect("a file"), b"bad");
         assert!(!top.path("in").exists());
+    }
+}
+
+/// What Windows takes for a way out of the directory is left out on every system.
+#[test]
+fn varc_leaves_out_names_that_lead_out_on_windows() {
+    let top = TempDir::new("varc-names");
+    let exe = top.path("varc");
+    build("varc", &exe, &[]);
+    std::fs::create_dir_all(top.path("deep/er/in")).expect("directories");
+    let bad = [
+        r"..\evil",
+        r"..\..\evil",
+        r"sub/..\..\..\evil",
+        r"in\evil",
+        r"\evil",
+        r"\\localhost\C$\evil",
+        "C:/evil",
+        "C:evil",
+        "a/../C:/evil",
+    ];
+    let names: Vec<&str> = bad.into_iter().chain(["12-30/fine"]).collect();
+    let tar: Vec<u8> = names.iter().flat_map(|n| tar_entry(n)).chain([0; 1024]).collect();
+    std::fs::write(top.path("deep/er/x.tar"), tar).expect("a file");
+    std::fs::write(top.path("deep/er/x.zip"), zip_of(&names)).expect("a file");
+    let left: String = bad.iter().map(|n| format!("varc: {n}: leads out of the directory, left out\n")).collect();
+    for (file, to) in [("x.tar", "in"), ("x.zip", "in2"), ("x.zip", "in")] {
+        let r = Command::new(&exe).args(["unpack", file, to]).current_dir(top.path("deep/er")).output().expect("start");
+        assert_eq!((r.status.code(), &*String::from_utf8_lossy(&r.stderr)), (Some(1), &left[..]), "{file}");
+    }
+    let mut got = Vec::new();
+    tree(&top.path("deep"), "", &mut got);
+    let got: Vec<&str> = got.iter().map(|(n, _)| &n[..]).collect();
+    let fine = ["/er/in", "/er/in/12-30", "/er/in/12-30/fine", "/er/in2", "/er/in2/12-30", "/er/in2/12-30/fine"];
+    assert_eq!(got, [&["/er"], &fine[..], &["/er/x.tar", "/er/x.zip"]].concat());
+    assert!(!top.path("evil").exists() && !Path::new("C:/evil").exists());
+    // A junction needs no rights on Windows. A name goes neither through it nor in its place.
+    #[cfg(windows)]
+    {
+        std::fs::create_dir(top.path("j")).expect("a directory");
+        std::fs::create_dir(top.path("victim")).expect("a directory");
+        let made = Command::new("cmd").args(["/c", "mklink", "/J", r"j\there", "victim"]).current_dir(&top.0).output().expect("start");
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        for (name, status, said) in [
+            (r"there\through", 1, "varc: there\\through: leads out of the directory, left out\n"),
+            ("there/through", 2, "varc: there/through: not a directory\n"),
+            ("there", 2, "varc: there: is a directory\n"),
+        ] {
+            std::fs::write(top.path("j.tar"), [&tar_entry(name)[..], &[0; 1024]].concat()).expect("a file");
+            std::fs::write(top.path("j.zip"), zip_of(&[name])).expect("a file");
+            for file in ["j.tar", "j.zip"] {
+                let r = Command::new(&exe).args(["unpack", file, "j"]).current_dir(&top.0).output().expect("start");
+                assert_eq!((r.status.code(), &*String::from_utf8_lossy(&r.stderr)), (Some(status), said), "{file}: {name}");
+                assert_eq!(std::fs::read_dir(top.path("victim")).expect("a list").count(), 0, "{file}: {name}");
+            }
+        }
     }
 }
 

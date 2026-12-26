@@ -396,4 +396,279 @@ mod here {
         assert_eq!((out.status.code(), &out.stdout[..]), (Some(0), &b"1 2 8\n"[..]));
         assert_eq!(std::fs::read_dir(&temp).expect("list").count(), 0);
     }
+
+    /// A name may have half of a character, which has no UTF-8. Each such name has a text of its own that leads to its file.
+    #[test]
+    fn names_that_are_no_text() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+        let dir = Dir::new("halves");
+        let half = |u: u16| OsString::from_wide(&[0x61, u, 0x62]);
+        std::fs::write(dir.0.join(half(0xD800)), "one").expect("write");
+        std::fs::write(dir.0.join(half(0xDFFF)), "two").expect("write");
+        let input = "list %2e\nread a%ed%a0%80b\nread a%ed%bf%bfb\nread a%ed%a0%81b\nrename a%ed%a0%80b %ed%b0%80\nlist %2e\n\
+                     write %ed%a0%bd%ed%b8%80 x\nwrite %ed%a0 x\nremove %ed%b0%80\nremove a%ed%bf%bfb\nlist %2e\n";
+        let want = "ok a%ed%a0%80b,a%ed%bf%bfb,\nok one\nok two\n2\nok\nok %ed%b0%80,a%ed%bf%bfb,\n84\n84\nok\nok\nok \n";
+        let ran = program("crates/cli/tests/outside/files.vow").run::<&str>(Target::Native, &[], input.as_bytes(), &dir.0);
+        assert_eq!(ran.text(), want);
+        // As an argument it is the same text.
+        let ran =
+            run(program("crates/cli/tests/outside/environment.vow").command(Target::Native).arg(half(0xD800)).current_dir(&dir.0), b"");
+        assert_eq!(ran.stdout.split(|b| *b == b'\n').next(), Some(&b"a\xed\xa0\x80b"[..]));
+    }
+
+    /// A new file is new. A link in its place is an error, and what it leads to is not made.
+    #[test]
+    fn a_new_file_goes_through_no_link() {
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+        let dir = Dir::new("planted");
+        symlink_file("target", dir.path("nowhere")).expect("a link");
+        symlink_dir("targets", dir.path("nowhere_too")).expect("a link");
+        let input = "new nowhere x\nnew nowhere%5ftoo x\nmkdir nowhere%5ftoo\nlist %2e\nwrite nowhere y\nread target\n";
+        let want = "17\n17\n17\nok nowhere,nowhere%5ftoo,\nok\nok y\n";
+        for got in files(input, &dir.0).into_iter().take(1) {
+            assert_eq!(got, want);
+        }
+    }
+
+    /// A console, a program in it, and somebody who types.
+    #[allow(non_snake_case)]
+    mod console {
+        use std::ffi::c_void;
+        use std::fs::File;
+        use std::io::{Read, Write};
+        use std::mem::size_of;
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::io::{FromRawHandle, OwnedHandle, RawHandle};
+        use std::path::Path;
+        use std::ptr::{null, null_mut};
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        #[repr(C)]
+        struct Startup {
+            cb: u32,
+            names: [*mut u16; 3],
+            numbers: [u32; 7],
+            flags: u32,
+            show: u16,
+            more: u16,
+            reserved: *mut u8,
+            standard: [RawHandle; 3],
+            attributes: *mut c_void,
+        }
+
+        #[repr(C)]
+        struct Started {
+            process: RawHandle,
+            thread: RawHandle,
+            numbers: [u32; 2],
+        }
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreatePipe(read: *mut RawHandle, write: *mut RawHandle, security: *const c_void, size: u32) -> i32;
+            fn CreatePseudoConsole(size: u32, input: RawHandle, output: RawHandle, flags: u32, console: *mut RawHandle) -> i32;
+            fn ClosePseudoConsole(console: RawHandle);
+            fn InitializeProcThreadAttributeList(list: *mut c_void, count: u32, flags: u32, size: *mut usize) -> i32;
+            fn UpdateProcThreadAttribute(
+                list: *mut c_void,
+                flags: u32,
+                attribute: usize,
+                value: *const c_void,
+                size: usize,
+                before: *mut c_void,
+                got: *mut usize,
+            ) -> i32;
+            fn CreateProcessW(
+                program: *const u16,
+                line: *mut u16,
+                process: *const c_void,
+                thread: *const c_void,
+                inherit: i32,
+                flags: u32,
+                environment: *const c_void,
+                directory: *const u16,
+                startup: *const Startup,
+                started: *mut Started,
+            ) -> i32;
+            fn WaitForSingleObject(handle: RawHandle, milliseconds: u32) -> u32;
+            fn GetExitCodeProcess(process: RawHandle, status: *mut u32) -> i32;
+            fn TerminateProcess(process: RawHandle, status: u32) -> i32;
+        }
+
+        pub struct Console {
+            console: RawHandle,
+            process: RawHandle,
+            input: File,
+            shown: Arc<Mutex<Vec<u8>>>,
+            _open: [OwnedHandle; 2],
+        }
+
+        fn good(ok: bool) {
+            assert!(ok, "{}", std::io::Error::last_os_error());
+        }
+
+        impl Console {
+            pub fn start(program: &Path, argument: &str) -> Console {
+                // SAFETY: every pointer is to a variable here that lives until the call is over, and has the layout that the function
+                // documents: `CreatePipe` and `CreatePseudoConsole` write handles, the list of attributes has the size that Windows asks for
+                // and stays until the process is there, and the texts end with a 0. Each handle has one owner, which closes it.
+                unsafe {
+                    let (mut theirs, mut input, mut output, mut write) = (null_mut(), null_mut(), null_mut(), null_mut());
+                    good(CreatePipe(&mut theirs, &mut input, null(), 0) != 0);
+                    good(CreatePipe(&mut output, &mut write, null(), 0) != 0);
+                    let _open = [OwnedHandle::from_raw_handle(theirs), OwnedHandle::from_raw_handle(write)];
+                    let (input, mut output) = (File::from_raw_handle(input), File::from_raw_handle(output));
+                    let mut console = null_mut();
+                    // 100 columns and 50 rows.
+                    let made = CreatePseudoConsole(50 << 16 | 100, theirs, write, 0, &mut console);
+                    assert_eq!(made, 0, "{made:x}");
+                    let mut size = 0;
+                    InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size);
+                    let mut list = vec![0usize; size.div_ceil(size_of::<usize>())];
+                    let attributes = list.as_mut_ptr().cast();
+                    good(InitializeProcThreadAttributeList(attributes, 1, 0, &mut size) != 0);
+                    // PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: the value is the handle itself.
+                    let set =
+                        UpdateProcThreadAttribute(attributes, 0, 0x0002_0016, console, size_of::<RawHandle>(), null_mut(), null_mut());
+                    good(set != 0);
+                    // With handles that are none the program does not get those of this test.
+                    let startup = Startup {
+                        cb: size_of::<Startup>() as u32,
+                        names: [null_mut(); 3],
+                        numbers: [0; 7],
+                        flags: 0x100,
+                        show: 0,
+                        more: 0,
+                        reserved: null_mut(),
+                        standard: [usize::MAX as RawHandle; 3],
+                        attributes,
+                    };
+                    let mut started = Started { process: null_mut(), thread: null_mut(), numbers: [0; 2] };
+                    let name: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
+                    let mut line: Vec<u16> = format!("console {argument}\0").encode_utf16().collect();
+                    let (startup, info) = (&startup, &mut started);
+                    let ok = CreateProcessW(
+                        name.as_ptr(),
+                        line.as_mut_ptr(),
+                        null(),
+                        null(),
+                        0,
+                        0x0008_0000, // EXTENDED_STARTUPINFO_PRESENT
+                        null(),
+                        null(),
+                        startup,
+                        info,
+                    );
+                    good(ok != 0);
+                    drop(OwnedHandle::from_raw_handle(started.thread));
+                    let shown = Arc::new(Mutex::new(Vec::new()));
+                    let to = shown.clone();
+                    std::thread::spawn(move || {
+                        let mut piece = [0; 4096];
+                        while let Ok(n @ 1..) = output.read(&mut piece) {
+                            to.lock().expect("no panic").extend(&piece[..n]);
+                        }
+                    });
+                    Console { console, process: started.process, input, shown, _open }
+                }
+            }
+
+            pub fn text(&self) -> String {
+                String::from_utf8_lossy(&self.shown.lock().expect("no panic")).into_owned()
+            }
+
+            pub fn types(&mut self, keys: &str) {
+                self.input.write_all(keys.as_bytes()).expect("the console takes it");
+            }
+
+            pub fn shows(&self, what: &str) {
+                let start = Instant::now();
+                while !self.text().contains(what) {
+                    assert!(start.elapsed() < Duration::from_secs(60), "{what:?} does not come: {:?}", self.text());
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+
+            pub fn status(&self) -> u32 {
+                let mut status = 0;
+                // SAFETY: the handle is open until `self` is gone, and `status` has room for the result.
+                unsafe {
+                    assert_eq!(WaitForSingleObject(self.process, 60_000), 0, "it does not end: {:?}", self.text());
+                    good(GetExitCodeProcess(self.process, &mut status) != 0);
+                }
+                status
+            }
+        }
+
+        impl Drop for Console {
+            fn drop(&mut self) {
+                // SAFETY: both are open, and nobody uses them after this.
+                unsafe {
+                    TerminateProcess(self.process, 1);
+                    ClosePseudoConsole(self.console);
+                    drop(OwnedHandle::from_raw_handle(self.process));
+                }
+            }
+        }
+    }
+
+    fn console(argument: &str) -> console::Console {
+        console::Console::start(&program("crates/cli/tests/outside/console.vow").build(Target::Native), argument)
+    }
+
+    /// While a program waits for a line, Ctrl-C ends it, and the input is not complete.
+    #[test]
+    fn ctrl_c_at_a_console() {
+        let mut c = console("lines");
+        c.shows("begins");
+        c.types("łone\r");
+        c.shows("line [łone]");
+        c.types("half\x03");
+        assert_eq!(c.status(), 0xC000_013A, "{:?}", c.text());
+        assert!(!c.text().contains("the end") && !c.text().contains("error"), "{:?}", c.text());
+        // Ctrl-Z is the end.
+        let mut c = console("lines");
+        c.shows("begins");
+        c.types("two\r\x1a\r");
+        c.shows("the end");
+        assert_eq!(c.status(), 0, "{:?}", c.text());
+    }
+
+    /// One that listens for Ctrl-C reads on.
+    #[test]
+    fn ctrl_c_for_a_program_that_listens() {
+        let mut c = console("signals");
+        c.shows("listens");
+        c.types("one\r");
+        c.shows("line [one]");
+        c.types("half\x03");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!c.text().contains("the end"), "{:?}", c.text());
+        c.types("two\r");
+        c.shows("line [two]");
+        c.types("\x1a\r");
+        c.shows("a signal came");
+        assert_eq!(c.status(), 0, "{:?}", c.text());
+    }
+
+    /// A console can be read when a line is complete, and as long as something of it is left.
+    #[test]
+    fn a_console_that_is_ready() {
+        let mut c = console("ready");
+        c.types("a");
+        c.shows("a letter: error 110");
+        c.types("b\r");
+        c.shows("a line: ready");
+        c.shows("piece of 3");
+        c.shows("nothing: error 110");
+        c.types(&("x".repeat(1500) + "\r"));
+        c.shows("a long line: ready");
+        c.shows("piece of 1000");
+        c.shows("the rest: ready");
+        c.shows("piece of 501");
+        c.shows("nothing more: error 110");
+        assert_eq!(c.status(), 0, "{:?}", c.text());
+    }
 }

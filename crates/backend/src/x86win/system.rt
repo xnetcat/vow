@@ -14,6 +14,7 @@ dll kernel32 {
   u32 TerminateProcess(process, status);
   u32 ExitProcess(status);
   u32 GetLastError();
+  u32 SetLastError(code);
   u64 GetStdHandle(number);
   u32 SetStdHandle(number, handle);
   u32 GetConsoleMode(handle, mode);
@@ -21,6 +22,7 @@ dll kernel32 {
   u32 WriteConsoleW(handle, from, count, written, zero);
   u32 ReadConsoleW(handle, to, count, got, control);
   u32 GetNumberOfConsoleInputEvents(handle, count);
+  u32 PeekConsoleInputW(handle, to, room, got);
   u32 SetConsoleCtrlHandler(handler, add);
   u32 MultiByteToWideChar(page, flags, from, count, to, room);
   u32 WideCharToMultiByte(page, flags, from, count, to, room, instead, used);
@@ -417,7 +419,10 @@ state typed[4096];
 state typed_at[8];
 state typed_end[8];
 state typed_half[8];
+state typed_more[8];              // whether the console has the rest of a line that was read
 state typing[8];
+
+const LINES = 2;                  // the mode of a console that gives whole lines
 
 fn read_console(handle, to, count) {
   if count == 0 { return 0; }
@@ -430,12 +435,20 @@ fn read_console(handle, to, count) {
       u16[units] = u64[typed_half];
       have = 1;
     }
-    if !ReadConsoleW(handle, units + 2 * have, 1000, got, 0) {
-      let e = failure();
-      ReleaseSRWLockExclusive(typing);
-      return e;
+    // Ctrl-C ends the call without an error and without a character, as if the input were at its end. A program that does not
+    // listen for it is ended by Windows on another thread, while this one waits here. For all others the line begins again.
+    let again = 1;
+    while again {
+      SetLastError(0);
+      if !ReadConsoleW(handle, units + 2 * have, 1000, got, 0) {
+        let e = failure();
+        ReleaseSRWLockExclusive(typing);
+        return e;
+      }
+      again = u32[got] == 0 && GetLastError() == 995;
     }
     let n = have + u32[got];
+    u64[typed_more] = u32[got] == 1000 && u16[units + 2 * n - 2] != '\n';
     // Ctrl-Z at the start of a line is the end.
     if u32[got] == 0 || u16[units] == 26 {
       ReleaseSRWLockExclusive(typing);
@@ -717,8 +730,7 @@ fn path(text, to, slash) {
     return 0;
   }
   let units[8200];
-  let count = MultiByteToWideChar(UTF8, 8, text, n + 1, units, 4096);
-  if count == 0 { return -EILSEQ; }
+  if !units_of(text, n + 1, units, 4096) { return -EILSEQ; }
   // `//a` is `/a`. A machine in the network has backslashes in front.
   let from = units;
   while slash(u16[from]) && slash(u16[from + 2]) && (u16[from] == '/' || u16[from + 2] == '/') { from = from + 2; }
@@ -728,7 +740,69 @@ fn path(text, to, slash) {
   return full_path(from, to, slash);
 }
 
-// The same for a name that `names` has looked at, in UTF-16.
+// A name for Windows is any sequence of numbers with 16 bits. One that is no UTF-16 has halves of characters. A half has three
+// bytes here, as if it were a character, so that every name has a text, no two have the same, and the text leads to the file.
+// (Others call it WTF-8.)
+
+// `count` units as at most 3 * `count` bytes: how many.
+fn bytes_of(from, count, to) {
+  let n = 0;
+  let k = 0;
+  while k < count {
+    let c = u16[from + 2 * k];
+    k = k + 1;
+    if c & 0xFC00 == 0xD800 && k < count && u16[from + 2 * k] & 0xFC00 == 0xDC00 {
+      c = 0x10000 + ((c & 0x3FF) << 10) + (u16[from + 2 * k] & 0x3FF);
+      k = k + 1;
+    }
+    if c < 0x80 {
+      u8[to + n] = c;
+      n = n + 1;
+    } else {
+      if c < 0x800 { u8[to + n] = 0xC0 | c >> 6; } else {
+        if c < 0x10000 { u8[to + n] = 0xE0 | c >> 12; } else {
+          u8[to + n] = 0xF0 | c >> 18;
+          n = n + 1;
+          u8[to + n] = 0x80 | c >> 12 & 63;
+        }
+        n = n + 1;
+        u8[to + n] = 0x80 | c >> 6 & 63;
+      }
+      u8[to + n + 1] = 0x80 | c & 63;
+      n = n + 2;
+    }
+  }
+  return n;
+}
+
+// The way back, for `n` bytes with a 0 at the end: how many units, or 0 if it is no such text. Two halves that make a character are none:
+// it has a form of its own, and a file only one name.
+fn units_of(text, n, to, room) {
+  let done = 0;
+  let start = 0;
+  let k = 0;
+  while k <= n {
+    let half = k < n && u8[text + k] == 0xED && u8[text + k + 1] >= 0xA0;
+    if k > start && (half || k == n) {
+      let count = MultiByteToWideChar(UTF8, 8, text + start, k - start, to + 2 * done, room - done);
+      if count == 0 { return 0; }
+      done = done + count;
+    }
+    if half {
+      if u8[text + k + 1] > 0xBF || u8[text + k + 2] & 0xC0 != 0x80 { return 0; }
+      let c = 0xD000 | (u8[text + k + 1] & 63) << 6 | u8[text + k + 2] & 63;
+      if c >= 0xDC00 && done && u16[to + 2 * done - 2] & 0xFC00 == 0xD800 { return 0; }
+      u16[to + 2 * done] = c;
+      done = done + 1;
+      k = k + 2;
+      start = k + 1;
+    }
+    k = k + 1;
+  }
+  return done;
+}
+
+// As `path`, for a name that `names` has looked at, in UTF-16.
 fn full_path(from, to, slash) {
   let whole = GetFullPathNameW(from, UNITS - 16, to, 0);
   if whole == 0 { return failure(); }
@@ -947,7 +1021,8 @@ fn sys_open(text, flags, mode) {
     if flags & 0x80 { disposition = 1; }
   }
   let how = ANY_KIND;
-  if flags & 0x20000 { how = how | LINK_ITSELF; }
+  // A new file is new: a link that leads nowhere is there, too, and Windows would make the file that it leads to.
+  if flags & 0x20000 || disposition == 1 { how = how | LINK_ITSELF; }
   if creates && mode & 0x80 == 0 { how = how | IS_READ_ONLY; }
   let handle = CreateFileW(to, access | ATTRIBUTES, SHARE, 0, disposition, how, 0);
   if handle == -1 { return path_failure(to); }
@@ -1247,7 +1322,7 @@ fn list(d, to, size) {
     }
     let entry = u64[d + BUFFER] + u64[d + AT];
     let name[1024];
-    let n = WideCharToMultiByte(UTF8, 0, entry + 104, u32[entry + 60] / 2, name, 1023, 0, 0);
+    let n = bytes_of(entry + 104, least(u32[entry + 60] / 2, 341), name);
     u8[name + n] = 0;
     let bytes = 19 + n + 8 & -8;
     if done + bytes > size {
@@ -1441,10 +1516,7 @@ fn arguments() {
   if units == 0 { return 0; }
   let count = split_arguments(line, units);
   let to = allocate(3 * count + 16);
-  if to {
-    u64[to] = 0;
-    if count { u64[to] = WideCharToMultiByte(UTF8, 0, units, count, to + 8, 3 * count, 0, 0); }
-  }
+  if to { u64[to] = bytes_of(units, count, to + 8); }
   free(units);
   return to;
 }
@@ -1520,7 +1592,7 @@ fn environment() {
     while u16[at] {
       let size = wide_length(at) + 1;
       if u16[at] != '=' {
-        let k = WideCharToMultiByte(UTF8, 0, at, size, to + 8 + n, 3 * units - n, 0, 0);
+        let k = bytes_of(at, size, to + 8 + n);
         let c = to + 8 + n;
         while u8[c] && u8[c] != '=' {
           if u8[c] >= 'a' && u8[c] <= 'z' { u8[c] = u8[c] - 32; }
@@ -1798,6 +1870,8 @@ fn start_sockets() {
 fn socket_failure() { return -socket_errno(WSAGetLastError()); }
 
 fn socket_errno(code) {
+  // Some have the numbers of kernel32, such as 8 for no memory.
+  if code <= 10000 { return errno(code); }
   if code < 10035 { return code - 10000; }
   if code == 10035 { return EAGAIN; }
   if code == 10036 { return EINPROGRESS; }
@@ -1880,12 +1954,23 @@ fn address_out(from, size, to, room) {
 
 fn local_address(a) {
   if u16[a] == 2 { return u8[a + 4] == 127; }
+  if u64[a + 8] == 0 && u32[a + 16] == 0xFFFF0000 { return u8[a + 20] == 127; }
   return u64[a + 8] == 0 && u64[a + 16] == 1 << 56;
+}
+
+// Whoever sends to 0.0.0.0 or `::` means this machine, on Linux and macOS. Windows does not know that.
+fn to_this_machine(a, size) {
+  if u16[a] == 2 && size >= 8 && u32[a + 4] == 0 { u32[a + 4] = 127 | 1 << 24; }
+  if u16[a] == 23 && size >= 24 && u64[a + 8] == 0 {
+    if u64[a + 16] == 0 { u64[a + 16] = 1 << 56; }
+    if u64[a + 16] == 0xFFFF0000 { u32[a + 20] = 127 | 1 << 24; }
+  }
 }
 
 fn sys_connect(number, address, size) {
   let a[128];
   let e = address_in(address, size, a);
+  if e == 0 { to_this_machine(a, size); }
   if e { return e; }
   let d = take_socket(number);
   if d < 0 { return d; }
@@ -2014,6 +2099,7 @@ fn transmit(d, from, count, flags, address, size) {
   if address {
     let e = address_in(address, size, a);
     if e { return e; }
+    to_this_machine(a, size);
   }
   if u32[d + KIND] == PAIR {
     if u32[d + FLAGS] & 3 == 0 { return -EBADF; }
@@ -2370,16 +2456,42 @@ fn waits_in_select(d) {
   return 0;
 }
 
+const KEY = 1;                    // what an event is
+const EVENT = 20;                 // how many bytes it has
+
+// Whether reading from a console would give something now: a line is there when somebody has pressed Enter. The movements of the
+// mouse, a new size of the window, and keys before Enter are events, too, and none of them ends a read.
+fn was_typed(handle) {
+  let mode[8];
+  let count[8];
+  u32[count] = 0;
+  GetConsoleMode(handle, mode);
+  let lines = u32[mode] & LINES;
+  if lines && u64[typed_more] { return 1; }
+  if !GetNumberOfConsoleInputEvents(handle, count) || u32[count] == 0 { return 0; }
+  let events = allocate(EVENT * u32[count]);
+  if events == 0 { return 0; }
+  let found = 0;
+  if PeekConsoleInputW(handle, events, u32[count], count) {
+    let k = 0;
+    while k < u32[count] && !found {
+      let event = events + EVENT * k;
+      let c = u16[event + 14];
+      found = u16[event] == KEY && u32[event + 4] && (c == 13 || c && !lines);
+      k = k + 1;
+    }
+  }
+  free(events);
+  return found;
+}
+
 // What is so for something that is no socket.
 fn look_at(d, asked) {
   if d == 0 { return NO_NUMBER; }
   let kind = u32[d + KIND];
   let handle = u64[d + HANDLE];
   if kind == CONSOLE && asked & IN {
-    let events[8];
-    u32[events] = 0;
-    GetNumberOfConsoleInputEvents(handle, events);
-    if u64[typed_at] != u64[typed_end] || u32[events] { return asked & (IN | OUT); }
+    if u64[typed_at] != u64[typed_end] || was_typed(handle) { return asked & (IN | OUT); }
     return asked & OUT;
   }
   if kind == PIPE && asked & IN {

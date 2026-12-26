@@ -49,47 +49,66 @@ function Install-Vow {
 
   # Windows PowerShell on an old .NET would offer only TLS 1.0.
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  # The two directories can have any name, also `[x]` or one with letters that the code page of the system has not. Many commands of
+  # PowerShell take the first for a pattern, and `tar.exe` cannot open the second. So files are copied and moved with .NET, and
+  # programs start in the directory itself and get only names in it.
   $download = {
-    param($name, $to)
-    try { Invoke-WebRequest -UseBasicParsing -Uri "$base/$name" -OutFile $to } catch { Fail "cannot download $base/${name}: $_" }
+    param($name)
+    try {
+      (New-Object Net.WebClient).DownloadFile("$base/$name", "$work\$name")
+    } catch {
+      Fail "cannot download $base/$name to ${work}: $($_.Exception.GetBaseException().Message)"
+    }
+  }
+  # Runs a program there, and gives what it said.
+  $run = {
+    param($where, $program, $arguments)
+    $ErrorActionPreference = 'Continue'
+    # Stays so if the program does not even start.
+    $global:LASTEXITCODE = $null
+    Push-Location -LiteralPath $where
+    try { (& $program $arguments 2>&1 | ForEach-Object { "$_" }) -join ' ' } finally { Pop-Location }
   }
 
   $work = Join-Path ([IO.Path]::GetTempPath()) ('vow-install-' + [Guid]::NewGuid().ToString('N'))
-  $null = New-Item -ItemType Directory -Path $work
+  $null = [IO.Directory]::CreateDirectory($work)
   $staged = $null
   try {
-    & $download 'SHA256SUMS' "$work\SHA256SUMS"
+    & $download 'SHA256SUMS'
     $want = $null
     foreach ($line in Get-Content -LiteralPath "$work\SHA256SUMS") {
       if ($line -match '^([0-9a-fA-F]{64}) [ *](.+)$' -and $Matches[2] -ceq $archive) { $want = $Matches[1] }
     }
     if (-not $want) { Fail "this release has no $archive; build from source: https://github.com/xnetcat/vow" }
-    & $download $archive "$work\$archive"
+    & $download $archive
     $have = (Get-FileHash -Algorithm SHA256 -LiteralPath "$work\$archive").Hash
     if ($have -ne $want) { Fail "the checksum of $archive is $($have.ToLower()), not $($want.ToLower()); nothing was installed" }
 
-    & $tar -xzf "$work\$archive" -C $work vow.exe
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath "$work\vow.exe" -PathType Leaf)) { Fail "$archive does not hold the file ``vow.exe``" }
+    $said = & $run $work $tar @('-xzf', $archive, 'vow.exe')
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath "$work\vow.exe" -PathType Leaf)) {
+      Fail "cannot unpack ``vow.exe`` from $archive in ${work}: tar.exe ended with the status $LASTEXITCODE and said: $said"
+    }
 
-    $null = New-Item -ItemType Directory -Force -Path $dir
+    $null = [IO.Directory]::CreateDirectory($dir)
     $to = Join-Path $dir 'vow.exe'
     if (Test-Path -LiteralPath $to -PathType Container) { Fail "$to is a directory" }
     # Copied next to the target first and then renamed: an install that is interrupted never leaves half of a file.
-    $staged = Join-Path $dir (".vow-" + [Guid]::NewGuid().ToString('N') + '.exe')
-    Copy-Item -LiteralPath "$work\vow.exe" -Destination $staged
-    $null = & $staged --version
-    if ($LASTEXITCODE -ne 0) { Fail 'the downloaded `vow.exe` does not run on this system' }
+    $name = '.vow-' + [Guid]::NewGuid().ToString('N') + '.exe'
+    $staged = Join-Path $dir $name
+    [IO.File]::Copy("$work\vow.exe", $staged)
+    $said = & $run $dir ".\$name" @('--version')
+    if ($LASTEXITCODE -ne 0) { Fail "the downloaded ``vow.exe`` does not run on this system: $said" }
     # A `vow` that is running can be renamed but not replaced; the next install removes it.
     Get-ChildItem -LiteralPath $dir -Filter '.vow-*.old' -Force | Remove-Item -Force -ErrorAction SilentlyContinue
     $old = $null
     if (Test-Path -LiteralPath $to) {
       $old = Join-Path $dir (".vow-" + [Guid]::NewGuid().ToString('N') + '.old')
-      Move-Item -LiteralPath $to -Destination $old
+      [IO.File]::Move($to, $old)
     }
     try {
-      Move-Item -LiteralPath $staged -Destination $to
+      [IO.File]::Move($staged, $to)
     } catch {
-      if ($old) { Move-Item -LiteralPath $old -Destination $to }
+      if ($old) { [IO.File]::Move($old, $to) }
       throw
     }
     $staged = $null

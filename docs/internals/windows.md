@@ -8,19 +8,21 @@ A program does the same as on the other targets. What of Windows shows through:
 
 | | |
 |---|---|
-| Names of files | are UTF-8; one that is not gives the error 84. A `/` and a `\` both separate. Capitals do not matter, as the disk has it. |
+| Names of files | are UTF-8; one that is not gives the error 84. A `/` and a `\` both separate. Capitals do not matter, as the disk has it. A name may have half of a character of UTF-16, which has no UTF-8: it is written as three bytes (`ED A0 80` to `ED BF BF`), also in arguments, and these lead to the file. |
 | `nul`, `com1.txt`, `a.`, `a `, `a:b` | give the error 22. Windows takes them for devices, for `a`, and for data that is hidden in `a`; a program that puts a name from elsewhere behind a directory would not get the file that it asked for. |
 | `a/..` | gives an error if `a` is no directory, as on Linux. If `a` is a link, it is the directory that the link is in, and on Linux the one above its target. |
-| `std/path.vow` | takes names apart only at `/`. A `\` in an argument is a character like any other for it. |
+| `std/path.vow` | takes names apart only at `/`. A `\` in an argument is a character like any other for it: `fs.open` opens `src\main.vow`, and `path.name` of it is all of it. `path.is_absolute` of `C:/x` and `C:\x` is false, and `path.resolve("D:/w", "C:/x")` is `D:/w/C:/x`, which gives the error 22 when it is opened. `path.is_local` refuses names with `\` or a disk, on every system. |
 | `/dev/null`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr` | work as elsewhere |
 | `/a` | is `a` on the disk that the program runs on, and `//a` is the same. `\\server\share\a` is on another machine. |
-| Permissions | only "read-only" of the owner's write permission |
+| Permissions | only "read-only" of the owner's write permission. `fs.sync_path` of a file that is read-only gives the error 13: Windows lets only those store a file who may write to it. Sync it before, by the handle that wrote it (`fs.sync`). |
 | Links | `fs.lstat` sees them, and removing one leaves what it leads to |
 | The environment | has names in capitals: `PATH`, also where Windows has `Path` |
 | Arguments | are split as `CommandLineToArgvW` and the C library do; no `*` is replaced |
 | `C:` | is `C:\`, and `C:a` gives the error 22: for Windows it is in the directory that a program used last on this disk |
 | `net.stop_listening` | wakes all that wait, as elsewhere. Who connects between that and the end of the listener is not refused at once; the connection ends when the listener is closed. |
 | The console | shows UTF-8 and colours. A line that is typed arrives as UTF-8. The settings of the terminal stay as they are. |
+| `task.ready` | says of a console that it is ready when a line is complete. Moves of the mouse and keys before Enter do not count. |
+| 0.0.0.0 and `::` | are this machine for whoever connects or sends there, as on Linux |
 | Signals | Ctrl-C and Ctrl-Break are `SIGINT`; closing the window, logging off and shutting down are `SIGTERM`, and the system then waits some seconds |
 | The status | is that of `main` from 0 to 255. A full stack ends with `0xC00000FD`, a check that fails with `0xC000001D`. |
 | Name servers and certificates | are those of the system. Windows downloads some roots only when a program of its own needs them; those that it has not downloaded yet are missing. |
@@ -38,7 +40,8 @@ depend on its own address either, so the file can be loaded anywhere (`HIGH_ENTR
 and a part becomes usable when the program needs it. In front of it are the output buffer and the state of the runtime.
 
 **The stack.** Windows makes it usable page by page, and only in order. A function with a frame of more than a page touches each page of it
-first. Nothing is kept below `rsp`.
+first. Nothing is kept below `rsp`. Where a function moves values in a circle and has no register left, it lowers `rsp` by 128 for a few instructions. The
+unwind data does not say so: a profiler that stops a thread just there reads a wrong caller. No function is called in between.
 
 The first thread has 8 MiB, or more if `main` may need more (`vow check --stack`). That number is in the file, because Windows makes this stack before the program
 starts. Every other thread gets what the calls of the program take, if that has a bound, and as much as the first one if not. The sum has three parts:
