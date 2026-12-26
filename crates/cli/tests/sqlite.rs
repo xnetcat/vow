@@ -420,3 +420,51 @@ fn dates_are_those_of_the_c_library() {
     assert_eq!(shell(&dir, "a.db", &format!("{table} {made} select count(*) from t where date(a) = '2023-03-02';")), "1\n");
     is_whole(&dir, "a.db", made);
 }
+
+/// The limits of the C library for what is deep or wide. A long chain of operators ended the program, and so did a join of 64 tables.
+#[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
+fn a_deep_expression_and_a_wide_join_have_limits() {
+    let table = "create table t(a, b); insert into t values(1, 'x'),(2, 'y');";
+    let too_deep = "Error: wrong: Expression tree is too large (maximum depth 1000)";
+    let chain = |op: &str, n: usize| vec!["a"; n].join(&format!(" {op} "));
+    let ask = |text: &str| shell(&Dir::new("deep"), "a.db", &format!("{table} {text};"));
+    for op in ["or", "and", "||", "+", "=", "is", "like"] {
+        let got = ask(&format!("select count(*) from t where ({}) is not null", chain(op, 999)));
+        assert_eq!(got, "2\n", "{op}");
+        for n in [1001, 20_000] {
+            let got = ask(&format!("select {} from t", chain(op, n)));
+            assert!(got.starts_with(too_deep), "{n} {op}: {got}");
+        }
+    }
+    for deep in [
+        format!("select 1{}", " collate nocase".repeat(20_000)),
+        format!("select 1{}", " isnull".repeat(20_000)),
+        // Each chain is short enough for itself.
+        format!("select {}1{}", "(".repeat(40), format!(" + {})", vec!["1"; 900].join(" + ")).repeat(40)),
+        format!("select {}1{}", "abs(".repeat(15), format!(" + {})", vec!["1"; 900].join(" + ")).repeat(15)),
+        format!("create index i on t({})", chain("or", 1001)),
+        format!("create view v as select {} from t", chain("||", 1001)),
+        format!("update t set b = 0 where {}", chain("or", 1001)),
+    ] {
+        let got = ask(&deep);
+        assert!(got.starts_with(too_deep), "{}: {got}", &deep[..60]);
+    }
+    let joined = |n: usize, by: &str| {
+        let from: Vec<String> = (0..n).map(|i| format!("t t{i}")).collect();
+        let rule: Vec<String> = (0..n).map(|i| format!("t{i}.a = 2")).collect();
+        ask(&format!("select max(t{}.b), count(*) from {} where {}", n - 1, from.join(by), rule.join(" and ")))
+    };
+    let left = |n: usize| {
+        let more: String = (1..n).map(|i| format!(" left join t t{i} on t{i}.a = t{}.a + 1", i - 1)).collect();
+        ask(&format!("select count(t1.a), count(t{}.a), count(*) from t t0{more}", n - 1))
+    };
+    for n in [61, 63, 64] {
+        assert_eq!(joined(n, ", "), "y|1\n", "{n}");
+        assert_eq!(left(n), "1|0|2\n", "{n}");
+    }
+    for n in [65, 66, 128, 300] {
+        assert!(joined(n, ", ").starts_with("Error: wrong: at most 64 tables in a join"), "{n}");
+        assert!(left(n).starts_with("Error: wrong: at most 64 tables in a join"), "{n}");
+    }
+}

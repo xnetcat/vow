@@ -13,3 +13,4 @@
 - SQLite: the functions of dates give what the C library gives. `date('2023-02-30')` was null and is `2023-03-02`; the modifier `utc` did nothing; `localtime`, `%k`, `%l` and years before 0 were null;
   `subsec` was ignored; `unixepoch` took any text. `localtime` and `utc` use the zone of `TZ` or `/etc/localtime`, and an error says so when it cannot be read. An index or a check with them is refused, as one with `now` is.
   `now` is one moment for a whole statement. An index on a date that an older version wrote can have other values: `reindex` is not there, so drop it and create it again.
+- SQLite: a chain like `a = 1 or a = 2 or ..` with thousands of parts and a join of 64 tables ended the program. The limits are those of the C library now, each with an error: 1000 operators in each other, and 64 tables (it was 60).

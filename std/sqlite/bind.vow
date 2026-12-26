@@ -990,7 +990,7 @@ proc sqlite.sim(
 // Whether table `slot` may come next: one that is joined with `left` comes after all that stand before it.
 fn sqlite.may_come(ref raws: vec.Vec(sqlite.Raw), slot: i64, bound: i64) -> Bool {
   if slot in 0..vec.len(raws) {
-    let early = sqlite.bit(slot) - 1;
+    let early = sqlite.bits_before(slot);
     i64.and(bound, sqlite.bit(slot)) == 0 && (!raws[slot].left || i64.and(bound, early) == early)
   } else {
     false
@@ -2515,7 +2515,7 @@ rec {
           let raw(name, from, rel, width, left, on) = x;
           let conds(b, on) = sqlite.bind_conds(s, q, b, v[i].on, on);
           // What comes later is not there yet.
-          let late = i64.xor(sqlite.bit(i + 1) - 1, -1);
+          let late = i64.xor(sqlite.bits_before(i + 1), -1);
           let b = if i64.and(sqlite.fold_masks(on), late) == 0 {
             b
           } else {
@@ -2666,10 +2666,18 @@ rec {
       };
       let b = sqlite.push_scope(sqlite.deeper(b, 1), n, sums, false);
       let tables(b, raws, shown, conds) = sqlite.bind_tables(s, q, b, q[n].from, 0);
-      let b = if 60 < vec.len(raws) {
-        sqlite.refuse(b, sql.Kind.unsupported, "a query is about at most 60 tables")
+      let many = sqlite.most_tables() < vec.len(raws);
+      let b = if many {
+        sqlite.refuse(b, sql.Kind.wrong, "at most 64 tables in a join")
       } else {
         b
+      };
+      // Without a bit for each of them nobody can say in which order to read them.
+      let raws = if many {
+        vec.drain(raws, sqlite.Raw.free);
+        vec.new(sqlite.Raw)
+      } else {
+        raws
       };
       let b = sqlite.set_tables(b, shown);
       let tables(b, raws, none, conds) = sqlite.bind_ons(s, q, b, q[n].from, raws, conds);
