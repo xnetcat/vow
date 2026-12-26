@@ -153,7 +153,7 @@ impl Session {
                 uncovered.push(Uncovered { file: path.clone(), why });
             }
             if loaded.files.iter().any(|f| self.engine.path(f.file).is_some_and(|p| declaring.contains(p))) {
-                programs.push(Candidate { view: self.view_of(&loaded), loaded, root: path });
+                programs.push(Candidate { view: self.view_alone(&loaded), loaded, root: path });
             }
         }
         Ok(Reached { programs, uncovered })

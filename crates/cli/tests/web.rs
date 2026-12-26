@@ -792,7 +792,7 @@ fn a_module_comes_with_what_loads_it() {
 
     let out = build("team.vow", &["--loader"]);
     assert_eq!(out.status, Some(0), "{}", out.stderr);
-    assert!(there("vow-threads.js") && there("vow-worker.js"));
+    assert!(there("vow-threads.js") && there("vow-worker.js") && there("vow-net.js"));
 
     std::fs::remove_file(dir.path("lib.wasm")).expect("remove");
     for mine in [&b"export const mine = 1;\n"[..], b"", b"\xff\xfe\n\x00"] {
@@ -802,12 +802,341 @@ fn a_module_comes_with_what_loads_it() {
         assert!(std::fs::read(dir.path("vow.js")).expect("read") == mine && !there("lib.wasm"));
     }
 
+    // The types of the exports and those of vow.js would be one file.
+    std::fs::remove_file(dir.path("vow.js")).expect("remove");
+    let before = std::fs::read(dir.path("vow.d.ts")).expect("the types");
+    for name in ["vow.wasm", "VOW.wasm"] {
+        let out = build("lib.vow", &["--loader", "-o", s(&dir.path(name))]);
+        assert!(out.status == Some(2) && out.stderr.contains("choose another name"), "{}", out.stderr);
+        assert!(std::fs::read(dir.path("vow.d.ts")).expect("read") == before && !there("vow.js"));
+    }
+    assert_eq!(build("lib.vow", &["-o", s(&dir.path("vow.wasm"))]).status, Some(0), "without the loader there is no such file");
+
     // An executable begins somewhere, and it has no use for a loader.
     let file = dir.path("lib.vow");
     let out = vow(&["build", s(&file)]);
     assert!(out.status == Some(1) && out.stderr.contains("E3001") && out.stderr.contains("add `proc main() { .. }`"), "{}", out.stderr);
     let out = vow(&["build", s(&file), "--loader"]);
     assert!(out.status == Some(2) && out.stderr.contains("--loader is an option of --target wasm"), "{}", out.stderr);
+}
+
+/// `--loader` also writes types for TypeScript: those of vow.js, and those of the exports. Where Deno is, its checker reads them.
+#[test]
+fn a_module_comes_with_its_types() {
+    let dir = TempDir::new("web-types");
+    let write = |name: &str, text: &str| std::fs::write(dir.path(name), text).expect("write");
+    write(
+        "kinds.vow",
+        "type Tally : Own { mk(n: i64, name: Str) }\n\
+         export fn tally.new(name: Str) -> Tally { Tally.mk(0, name) }\n\
+         export fn tally.add(t: Tally, n: i64, new: Bool) -> Tally { match t { mk(m, name) => Tally.mk(if new { n } else { m + n }, name) } }\n\
+         export fn tally.count(ref t: Tally) -> i64 { match t { mk(n, name) => n } }\n\
+         export fn tally.end(t: Tally) -> Str { match t { mk(n, name) => name } }\n\
+         export fn half(x: f64, this: f64) -> f64 { x *. this }\n\
+         export fn even(n: i64) -> Bool { i64.rem(n, 2) == 0 }\n\
+         export fn twice(n: i64, n: i64, n2: i64, n: f64) -> i64 { n2 }\n\
+         export fn unnamed(_: i64, _: i64) -> i64 { 7 }\n\
+         export proc nothing() { }\n",
+    );
+    let out = vow(&["build", s(&dir.path("kinds.vow")), "--target", "wasm", "--loader", "--stoppable"]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    let types = std::fs::read_to_string(dir.path("kinds.d.ts")).expect("types");
+    let interface = types.split_once("export interface").expect("an interface").1;
+    assert_eq!(
+        interface,
+        " Exports {\n  \"even\"(n: number | bigint): boolean;\n  \"half\"(x: number, this$: number): number;\n  \"nothing\"(): undefined;\n  \
+         \"tally.add\"(t: /* used up */ VowHandle<\"Tally\">, n: number | bigint, new$: boolean): VowHandle<\"Tally\">;\n  \
+         \"tally.count\"(t: VowHandle<\"Tally\">): number;\n  \"tally.end\"(t: /* used up */ VowHandle<\"Tally\">): string;\n  \
+         \"tally.new\"(name: string | Uint8Array): VowHandle<\"Tally\">;\n  \
+         \"twice\"(n: number | bigint, n3: number | bigint, n2: number | bigint, n4: number): number;\n  \"unnamed\"(_: number | bigint, _2: number | bigint): number;\n}\n"
+    );
+    let good = "import { loadVow, VowAbort, type VowHandle } from \"./vow.js\";\nimport type { Exports } from \"./kinds.d.ts\";\n\
+        import { readFile } from \"node:fs/promises\";\n\
+        const app = await loadVow<Exports>(readFile(new URL(\"kinds.wasm\", import.meta.url)), { stdout: (s) => { s.length; }, patience: 100 });\n\
+        const t: VowHandle<\"Tally\"> = app.exports[\"tally.add\"](app.exports[\"tally.new\"](\"n\"), 2, false);\n\
+        const n: number = await app.call(\"tally.count\", t);\nconst name: string = app.exports[\"tally.end\"](t);\n\
+        const status: number = await app.main();\nconsole.log(n, name, status, new VowAbort(3).code);\n\
+        const any = await loadVow(await WebAssembly.compile(new Uint8Array(await readFile(new URL(\"kinds.wasm\", import.meta.url)))));\nconsole.log(any.exports.even(2));\n";
+    write("good.ts", good);
+    let deno = |args: &[&str]| {
+        let mut c = std::process::Command::new("deno");
+        run_cmd(c.args(args).current_dir(dir.path("")).env("NO_COLOR", "1"), Duration::from_secs(60))
+    };
+    if std::process::Command::new("deno").arg("--version").output().is_err() {
+        println!("skipped: the check of the types, for which there is no Deno");
+        return;
+    }
+    let out = deno(&["check", "good.ts"]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    let out = deno(&["run", "--allow-read", "good.ts"]);
+    assert_eq!((out.status, &*out.stdout), (Some(0), "2 n 0 3\ntrue\n"), "{}", out.stderr);
+    let wrong = [
+        ("app.exports.even(\"2\")", "TS2345"),
+        ("app.exports.even()", "TS2554"),
+        ("app.exports.odd(2)", "TS2339"),
+        ("app.exports[\"tally.end\"]({ type: \"Tally\", used: false })", "TS2345"),
+        ("await app.call(\"half\", 1)", "TS2554"),
+        ("await loadVow(new Uint8Array(), { stdin: 3 })", "TS2322"),
+    ];
+    let text: String = wrong.iter().map(|(line, _)| format!("{line};\n")).collect();
+    write("wrong.ts", &format!("{good}{text}"));
+    let out = deno(&["check", "wrong.ts"]);
+    let found: Vec<&str> = out.stderr.lines().filter_map(|l| l.strip_prefix("TS").and_then(|l| l.split(' ').next())).collect();
+    assert_eq!(found, wrong.iter().map(|(_, code)| &code[2..]).collect::<Vec<_>>(), "{}", out.stderr);
+}
+
+/// `examples/hosts`: one program in a server of Node, and in a worker, whose host is Node as far as it is like Cloudflare's: no
+/// module is compiled while it runs, a `.wasm` file is imported as one that is, and there is no `process`.
+#[test]
+fn examples_for_hosts() {
+    let dir = TempDir::new("web-hosts");
+    for name in ["node.mjs", "worker.mjs"] {
+        std::fs::copy(root().join("examples/hosts").join(name), dir.path(name)).expect("copy");
+    }
+    let main = root().join("examples/hosts/main.vow");
+    let out = vow(&["build", s(&main), "--target", "wasm", "--loader", "-o", s(&dir.path("shop.wasm"))]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    // A program that ends itself when the order is "break", and then answers nothing more.
+    let vow_js = std::fs::read_to_string(dir.path("vow.js")).expect("the loader");
+    assert_eq!(vow_js.matches("export async function loadVow(").count(), 1);
+    let breaks = r#"
+        export async function loadVow(module) {
+          const { exports } = await load(module);
+          let over = false;
+          return { exports: { quote(order) {
+            over ||= new TextDecoder().decode(order) === "break";
+            if (over) throw new Error("the program has ended");
+            return exports.quote(order);
+          } } };
+        }"#;
+    std::fs::write(dir.path("vow.js"), vow_js.replace("export async function loadVow(", "async function load(") + breaks).expect("write");
+    let run = |name: &str, script: &str| {
+        std::fs::write(dir.path(name), script).expect("write");
+        let out = run_cmd(std::process::Command::new("node").arg(name).current_dir(dir.path("")), Duration::from_secs(60));
+        assert_eq!((out.status, &*out.stdout), (Some(0), "done\n"), "{name}: {}", out.stderr);
+    };
+    const CHECK: &str = r#"
+        const order = (items) => JSON.stringify({ items });
+        const cases = [
+          [order([{ price: 250, count: 2 }]), { sum: 500, pay: 500 }],
+          [order([{ price: 5000, count: 3 }]), { sum: 15000, pay: 13500 }],
+          [order([]), { sum: 0, pay: 0 }],
+          [order([{ price: 1, count: 0 }]), { error: "a price or a count is out of range" }],
+          ["\u00fc", { error: "line 1, column 1: a value is expected here" }],
+        ];
+        for (const [body, want] of cases) {
+          const answer = await ask({ method: "POST", body });
+          assert.equal(answer.headers.get("content-type"), "application/json");
+          assert.deepEqual([answer.status, await answer.json()], [200, want]);
+        }
+        assert.equal((await ask({})).status, 405);
+        assert.equal((await ask({ method: "POST", body: "x".repeat(200_000) })).status, 413);
+        // A body without an end is not waited for.
+        const stop = new AbortController(), zeros = new Uint8Array(10_000);
+        const endless = new ReadableStream({ async pull(c) { await new Promise(setImmediate); c.enqueue(zeros); } });
+        assert.equal((await ask({ method: "POST", body: endless, duplex: "half", signal: stop.signal })).status, 413);
+        stop.abort();
+        assert.equal((await ask({ method: "POST", body: "break" })).status, 500);
+        const all = await Promise.all(Array.from({ length: 50 }, (_, i) => ask({ method: "POST", body: order([{ price: i, count: 1 }]) }).then((r) => r.json())));
+        assert.deepEqual(all.map((a) => a.pay), all.map((_, i) => i));
+        console.log("done");
+    "#;
+    run(
+        "server_test.mjs",
+        &format!(
+            r#"import assert from "node:assert/strict";
+        import {{ spawn }} from "node:child_process";
+        const server = spawn(process.execPath, ["node.mjs", "0"], {{ stdio: ["ignore", "pipe", "inherit"] }});
+        process.on("exit", () => server.kill());
+        const at = String((await server.stdout[Symbol.asyncIterator]().next()).value).trim();
+        const ask = (init) => fetch(at, init);
+        const {{ connect }} = await import("node:net");
+        for (const end of ["destroy", "resetAndDestroy"]) {{
+          const c = connect(new URL(at).port, "127.0.0.1");
+          await new Promise((r) => c.write("POST / HTTP/1.1\r\nhost: here\r\ncontent-length: 1000\r\n\r\n{{", r));
+          await new Promise((r) => setTimeout(r, 50));
+          c[end]();
+        }}
+        {CHECK}
+        process.exit(0);"#
+        ),
+    );
+    run(
+        "worker_test.mjs",
+        &format!(
+            r#"import assert from "node:assert/strict";
+        import {{ register }} from "node:module";
+        register("data:text/javascript," + encodeURIComponent(`export async function load(url, context, next) {{
+          if (!url.endsWith(".wasm")) return next(url, context);
+          const read = "readFileSync(new URL(" + JSON.stringify(url) + "))";
+          return {{ format: "module", shortCircuit: true, source: 'import {{ readFileSync }} from "node:fs"; export default new WebAssembly.Module(' + read + ");" }};
+        }}`));
+        const {{ default: worker }} = await import("./worker.mjs");
+        // Node loads its own requests, which have a module, when the first is made.
+        await new Response(new Request("https://shop.example/").body).text();
+        const refuse = () => {{ throw new Error("Wasm code generation disallowed by embedder"); }};
+        WebAssembly.compile = refuse;
+        WebAssembly.compileStreaming = refuse;
+        WebAssembly.Module = new Proxy(WebAssembly.Module, {{ construct: refuse }});
+        delete globalThis.process;
+        const ask = (init) => worker.fetch(new Request("https://shop.example/", init));
+        const broken = new ReadableStream({{ pull(c) {{ c.error(new Error("gone")); }} }});
+        assert.equal((await ask({{ method: "POST", body: broken, duplex: "half" }})).status, 400);
+        {CHECK}"#
+        ),
+    );
+}
+
+/// Programs that do not end, each in another way: nothing but the counting stops them.
+const ENDLESS: &str = r#"
+export proc turns(n: i64) -> i64 { loop (i: i64 = n) -> i64 { if i == n - 1 { break(i) } else { continue(i64.xor(i * 3, 5)) } } }
+
+export proc counted(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { if i == -1 { break(n) } else { continue(i + 2) } } }
+
+// Loops of 1000 turns in each other, none of which counts for itself.
+proc inner(n: i64) -> i64 { for i in 0..1000 with s: i64 = n { i64.xor(s * 31, i) } }
+
+proc middle(n: i64) -> i64 { for i in 0..1000 with s: i64 = n { s + inner(s) } }
+
+export proc nested(n: i64) -> i64 {
+  for i in 0..1000 with s: i64 = n { for j in 0..1000 with s: i64 = s { s + middle(s) } }
+}
+
+fn fib(n: i64) -> i64 decreases n { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+
+export proc calls(n: i64) -> i64 { fib(n) }
+
+rec {
+  proc even(n: i64, left: i64) -> i64 { if left == 0 { n } else { odd(n * 3 + 1, left - 1) + odd(n, left - 1) } }
+
+  proc odd(n: i64, left: i64) -> i64 { if left == 0 { n } else { even(n * 5, left - 1) + even(n - 7, left - 1) } }
+}
+
+export proc circle(n: i64) -> i64 { even(n, 90) }
+
+proc nothing(n: i64) -> i64 { n - n }
+
+export proc fine(n: i64) -> i64 { nothing(inner(n)) }
+DOUBLING
+proc main() {}
+"#;
+
+/// A limit that a module cannot keep is an error, and not something that does nothing.
+#[test]
+fn a_limit_needs_a_module_that_can_be_ended() {
+    let dir = work_dir("limit");
+    let source = dir.join("limit.vow");
+    std::fs::write(&source, "export fn next(n: i64) -> i64 { n + 1 }\n").unwrap();
+    let build = |name: &str, options: &[&str]| {
+        let out = dir.join(name);
+        let res = vow(&[&["build", source.to_str().unwrap(), "--target", "wasm", "-o", out.to_str().unwrap()], options].concat());
+        assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+        out
+    };
+    let (plain, stoppable) = (build("plain.wasm", &[]), build("stoppable.wasm", &["--stoppable"]));
+    node(
+        &dir,
+        "limit",
+        &format!(
+            r#"const [plain, stoppable] = [readFileSync({plain:?}), readFileSync({stoppable:?})];
+            await assert.rejects(loadVow(plain, {{ patience: 200 }}), /built without `--stoppable`.*`vow build --stoppable`/);
+            await assert.rejects(loadVow(await WebAssembly.compile(plain), {{ patience: 0 }}), /--stoppable/);
+            for (const options of [{{}}, {{ patience: undefined }}, {{ patience: Infinity }}, {{ usually: 200 }}]) assert.equal((await loadVow(plain, options)).exports.next(1), 2);
+            assert.equal((await loadVow(stoppable, {{ patience: 200 }})).exports.next(1), 2);"#
+        ),
+    );
+}
+
+#[test]
+fn a_program_that_never_ends_is_stopped() {
+    let dir = work_dir("endless");
+    // No loop and no recursion, but every function calls the one before it twice.
+    let mut doubling = String::from("proc d0(n: i64) -> i64 { i64.xor(i64.div(n, 3) * 7, i64.rem(n, 11)) }\n");
+    for i in 1..70 {
+        let turns = if i % 9 == 0 { "for i in 0..3 with n: i64 = n { i64.xor(n, i64.div(n, 5 + i64.and(i, 7))) }" } else { "n + 1" };
+        doubling += &format!("proc d{i}(n: i64) -> i64 {{ let a = d{}(n); d{}(i64.xor(a, {turns})) }}\n", i - 1, i - 1);
+    }
+    doubling += "export proc doubling(n: i64) -> i64 { d69(n) }\n";
+    let source = dir.join("endless.vow");
+    std::fs::write(&source, ENDLESS.replace("DOUBLING", &doubling)).unwrap();
+    for options in [&["--stoppable"][..], &["--stoppable", "--small"], &["--stoppable", "--no-opt"], &["--stoppable", "--no-simd"]] {
+        let name = format!("endless{}", options.concat());
+        let out = dir.join(format!("{name}.wasm"));
+        let mut args = vec!["build", source.to_str().unwrap(), "--target", "wasm", "-o", out.to_str().unwrap()];
+        args.extend(options);
+        let res = vow(&args);
+        assert_eq!(res.status, Some(0), "{options:?}:\n{}{}", res.stdout, res.stderr);
+        node(
+            &dir,
+            &name,
+            &format!(
+                r#"const bytes = readFileSync({out:?});
+                for (const [name, n] of [["turns", 1], ["counted", 0], ["nested", 1], ["calls", 90], ["circle", 1], ["doubling", 1000003]]) {{
+                  const app = await loadVow(bytes, {{ patience: 200 }});
+                  const from = performance.now(); // the time of `fine` counts, too
+                  assert.equal(app.exports.fine(n), 0);
+                  assert.throws(() => app.exports[name](n), {{ name: "VowPatience", message: /did not end within 200 milliseconds/ }}, name);
+                  const took = performance.now() - from;
+                  assert(took >= 195 && took < 4000, `${{name}} was stopped after ${{took}} ms`);
+                  assert.throws(() => app.exports.fine(1), /has stopped/);
+                }}
+                // Each call counts for itself, also without a pause between them.
+                const app = await loadVow(bytes, {{ patience: 200 }});
+                for (const from = performance.now(); performance.now() - from < 500;) assert.equal(app.exports.fine(7), 0);
+                for (const from = performance.now(); performance.now() - from < 400; await new Promise((r) => setTimeout(r))) {{
+                  for (let i = 0; i < 100; i++) assert.equal(app.exports.fine(i), 0);
+                }}
+                assert.equal(await app.main(), 0);"#
+            ),
+        );
+    }
+    let calls = "extern proc ask(n: i64) -> i64 = \"page\" \"ask\";\nproc spin(n: i64) -> i64 { loop (i: i64 = n) -> i64 { if i == 0 { break(0) } else { continue(i64.or(i * 3, 1)) } } }\n\
+                 proc turns(n: i64, k: i64) -> i64 { loop (i: i64 = k, s: i64 = n) -> i64 { if i < 1 { break(i64.and(s, 1023)) } else { continue(i - 1, i64.xor(s * 31, i)) } } }\n\
+                 export proc asks(n: i64) -> i64 { loop (k: i64 = 0) -> i64 { if k == n { break(turns(k, 1000000)) } else { let a = ask(k); continue(k + 1) } } }\n\
+                 export proc spins() -> i64 { spin(1) }\nexport proc small(n: i64) -> i64 { turns(n, 1000000) }\n";
+    let source_of_calls = dir.join("asks.vow");
+    std::fs::write(&source_of_calls, calls).unwrap();
+    let out = dir.join("asks.wasm");
+    let res = vow(&["build", source_of_calls.to_str().unwrap(), "--target", "wasm", "--stoppable", "-o", out.to_str().unwrap()]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    node(
+        &dir,
+        "asks",
+        &format!(
+            r#"const bytes = readFileSync({out:?});
+            const block = (ms) => {{ for (const from = performance.now(); performance.now() - from < ms;); return 0; }};
+            const load = async (fn) => {{ const app = await loadVow(bytes, {{ patience: 200, imports: {{ page: {{ ask: {{ params: ["i64"], result: "i64", fn: (n) => fn(app, n) }} }} }} }}); return app; }};
+            const late = {{ name: "VowPatience" }};
+            // The user takes a while to answer, and then the program goes on.
+            let app = await load(() => block(500));
+            app.exports.asks(2);
+            await app.call("asks", 1);
+            // What the page calls meanwhile does not count that time either, and adds to the call around it.
+            app = await load((app) => {{ block(300); app.exports.small(1); return 0; }});
+            app.exports.asks(2);
+            // A loop that calls the page ends, whether that takes no time, a moment or a while.
+            for (const ms of [0, 1, 30]) {{
+              app = await load(() => block(ms));
+              const from = performance.now();
+              assert.throws(() => app.exports.asks(-1), late);
+              const took = performance.now() - from;
+              assert(took >= 200 && took < 8000, `${{ms}}: ${{took}}`);
+            }}
+            // So does a loop inside of such a call.
+            app = await load((app) => app.exports.spins());
+            assert.throws(() => app.exports.asks(1), late);
+            // Without `app`, what one turn of the event loop does is one call.
+            app = await load(() => 0);
+            assert.throws(() => app.instance.exports.spins(), late);"#
+        ),
+    );
+    let without = build_wasm(&source, &dir, "without");
+    node(&dir, "without", &format!("assert(!readFileSync({without:?}).includes('tick'));"));
+    for args in ["wasm --small --no-opt", "macos-arm64 --small", "linux-x86_64 --stoppable", "web --stoppable"] {
+        let args: Vec<&str> = ["build", source.to_str().unwrap(), "--target"].into_iter().chain(args.split(' ')).collect();
+        let res = vow(&args);
+        assert!(res.status == Some(2) && res.stderr.contains(args[4]), "{args:?}: {:?} {}", res.status, res.stderr);
+    }
 }
 
 /// JavaScript proves nothing, so an export tests its conditions, and one that has no test is refused.

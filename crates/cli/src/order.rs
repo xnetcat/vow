@@ -9,6 +9,7 @@ use vow_lower::Wait;
 use crate::codes::E_ORDER_BY_HAND;
 use crate::effects::{mentions, Mention};
 use crate::json::Json;
+use crate::load::WINDOW_START;
 use crate::stack::{place_text, position, Place};
 use crate::Checked;
 
@@ -33,8 +34,9 @@ pub(crate) fn check(env: &Env, user: &[Decl], library: &HashSet<Name>) -> Vec<Di
             }
         });
     }
-    if out.is_empty() && env.decl("main").is_some() {
-        out = vow_lower::check_order(env);
+    let window = env.decl(WINDOW_START).is_some();
+    if out.is_empty() && (window || env.decl("main").is_some()) {
+        out = vow_lower::check_order(env, window.then_some(WINDOW_START));
     }
     out
 }
@@ -45,11 +47,11 @@ pub struct Report {
 }
 
 impl Report {
-    /// For a checked program with a `main`.
-    pub fn of(checked: &Checked) -> Result<Report, Vec<Diag>> {
+    /// For a checked program with a `main`, or for a page with its `window` (`load::load_window`).
+    pub fn of(checked: &Checked, window: bool) -> Result<Report, Vec<Diag>> {
         let own: BTreeSet<u32> = checked.user_decls.iter().map(|d| d.span().file).collect();
         let library: Vec<u32> = (0..checked.sources.len() as u32).filter(|f| !own.contains(f)).collect();
-        Ok(Report { waits: vow_lower::waits(checked.checker.env(), &library)? })
+        Ok(Report { waits: vow_lower::waits(checked.checker.env(), window.then_some(WINDOW_START), &library)? })
     }
 
     pub fn text(&self, checked: &Checked) -> String {

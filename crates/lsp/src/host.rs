@@ -67,6 +67,8 @@ pub trait Host {
     fn prelude(&self) -> &'static [(&'static str, &'static str)];
     /// The library's modules, as `(NAME.vow, text)`.
     fn modules(&self) -> &'static [(&'static str, &'static str)];
+    /// Those that no program can import, but only the library itself.
+    fn hidden_modules(&self) -> &'static [(&'static str, &'static str)];
     /// The first part of a name that only the library may use.
     fn reserved(&self) -> &'static str;
     /// Loads the program whose root is `root`, with the contents `text`.
@@ -78,6 +80,9 @@ pub trait Host {
     /// The message and the notes of a diagnostic as `vow check` shows them. `text` is that of its
     /// file.
     fn shown(&self, d: &Diag, text: Option<&str>) -> (String, Vec<String>);
+    /// The other files that can import the file `path`, by canonical path, with their texts: those of its package, or without one of its
+    /// directory. `None` when they are not known.
+    fn beside(&self, path: &Path) -> Option<Vec<(PathBuf, String)>>;
     /// A directory for copies of the library's files, which editors can open.
     fn library_dir(&self) -> Option<PathBuf>;
     /// Where `vow check` would keep its cache when started in `dir`.

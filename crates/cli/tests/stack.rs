@@ -158,3 +158,98 @@ export fn small(n: i64) -> i64 { i64.xor(n, 5) }
     assert!(out.contains("a proc may call itself") && out.contains("stack of small, called by C ("), "{out}");
     assert_eq!(out.matches("): at most ").count(), 1, "{out}");
 }
+
+/// AppKit calls the program back, and on Linux the window speaks to the screen by functions of C: nobody knows how much stack that takes.
+#[test]
+fn a_window_has_no_bound() {
+    use vow_cli::{check_loaded, load, new_checker, stack::Report, window_host, Target, FIRST_USER_FILE};
+    let page = root().join("crates/cli/tests/ui/window.vow");
+    let page = page.to_str().unwrap();
+    let check = |targets: [Target; 2]| {
+        let loaded = load::load_window(page, FIRST_USER_FILE, window_host(targets[0]).unwrap(), "w").expect("load");
+        let checked = check_loaded(new_checker(true, false), &loaded);
+        assert!(checked.ok(), "{:?}", checked.diags);
+        for target in targets {
+            assert_eq!(window_host(target), window_host(targets[0]));
+            let report = Report::of(&checked, target, true).unwrap_or_else(|d| panic!("{d:?}"));
+            let (need, way) = report.main.as_ref().expect("a thread for the window");
+            let text = report.text(&checked);
+            assert!(need.is_none() && !way.is_empty() && report.exports.is_empty() && report.threads.is_none(), "{text}");
+            assert_eq!(report.check(1 << 40).iter().map(|d| d.code).collect::<Vec<_>>(), ["E2700"], "{text}");
+            assert!(text.starts_with(&format!("stack of main ({}): no bound\n", target.name())), "{text}");
+            assert!(text.contains("nobody knows how much stack the function of C takes"), "{text}");
+        }
+    };
+    let mac = std::thread::scope(|s| {
+        let mac = s.spawn(|| vow_kernel::with_big_stack(|| check([Target::MacosArm64, Target::MacosX86_64])));
+        vow_kernel::with_big_stack(|| check([Target::LinuxX86_64, Target::LinuxArm64]));
+        mac.join()
+    });
+    assert!(mac.is_ok());
+    // By the command: the window has an answer, and a page without a `main` is no library for C.
+    let out = vow(&["check", "--window", "--stack", page]);
+    assert!(
+        out.status == Some(0) && out.stdout.contains("no bound") && !out.stdout.contains("called by C"),
+        "{}{}",
+        out.stdout,
+        out.stderr
+    );
+    let out = vow(&["check", "--window", "--stack", "--most", "8M", page]);
+    assert!(out.status == Some(1) && out.stderr.contains("error[E2700]"), "{}{}", out.stdout, out.stderr);
+    let dir = TempDir::new("stack-page");
+    let alone = dir.path("page.vow");
+    let text = std::fs::read_to_string(page).unwrap();
+    assert_eq!(text.matches("proc main() {}").count(), 1);
+    std::fs::write(&alone, text.replace("proc main() {}", "")).unwrap();
+    let out = vow(&["check", "--stack", alone.to_str().unwrap()]);
+    assert!(out.status == Some(2) && out.stdout.is_empty() && out.stderr.contains("--window --stack"), "{}{}", out.stdout, out.stderr);
+}
+
+/// A module of WebAssembly runs on the stack of its host.
+#[test]
+fn a_module_is_refused() {
+    let text = format!("{FIB}proc main() -> i64 {{ fib(25) }}");
+    for target in ["wasm", "wasi", "component", "web"] {
+        for more in [&["--target", target][..], &["--target", target, "--most", "1M"]] {
+            let out = check(&text, more);
+            assert!(
+                out.status == Some(2) && out.stdout.is_empty() && out.stderr.contains("stack of its host"),
+                "{}{}",
+                out.stdout,
+                out.stderr
+            );
+        }
+    }
+    // What only a host in JavaScript has is no number of this machine either.
+    let out = check("extern proc now() -> i64 = \"js\" \"now\";\nproc main() -> i64 { now() }", &["--most", "1M"]);
+    assert!(out.status == Some(1) && out.stderr.contains("error[E3900]"), "{}{}", out.stdout, out.stderr);
+}
+
+/// 80 MB of frames: far more than the system gives to `main`.
+const DEEP: &str = "fn down(n: i64) -> i64 where 0 <= n, n <= 5000000 decreases n {
+  if n <= 0 { 0 } else { i64.xor(down(n - 1), n) }
+}
+";
+
+/// Every way to make a program gives it the stack that it needs: with tables for `perf`, and several tests in one.
+#[test]
+fn whatever_builds_a_program_gives_it_its_stack() {
+    let dir = TempDir::new("stack-ways");
+    let file = dir.path("t.vow");
+    std::fs::write(&file, format!("{DEEP}proc main() -> i64 {{ print_line(down(5000000)); 0 }}\nproc test.a() -> Bool {{ down(5000000) != 1 }}\nproc test.b() -> Bool {{ down(4999999) != 1 }}\n")).unwrap();
+    let file = file.to_str().unwrap();
+    let out = vow(&["check", "--stack", file]);
+    assert!(out.stdout.contains(" x 5000001"), "{}{}", out.stdout, out.stderr);
+    let want = (1..=5000000).fold(0i64, |x, n| x ^ n);
+    let out = vow(&["run", file]);
+    assert_eq!((out.status, out.stdout), (Some(0), format!("{want}\n")), "{}", out.stderr);
+    if cfg!(target_os = "linux") {
+        let exe = dir.path("p");
+        let out = vow(&["build", file, "--symbols", "-o", exe.to_str().unwrap()]);
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        let out = run_cmd(&mut std::process::Command::new(&exe), std::time::Duration::from_secs(60));
+        assert_eq!((out.status, out.stdout), (Some(0), format!("{want}\n")), "{}", out.stderr);
+    }
+    let out = vow(&["test", file]);
+    assert!(out.status == Some(0) && out.stdout.contains("2 passed"), "{}{}", out.stdout, out.stderr);
+}

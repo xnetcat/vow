@@ -333,3 +333,44 @@ proc go(",
     let out = check(&text);
     assert_eq!(out.status, Some(0), "{}", out.stderr);
 }
+
+/// A page has no `main` that counts: what its window calls does.
+#[test]
+fn a_window_is_looked_at_too() {
+    let page = std::fs::read_to_string(root().join("crates/cli/tests/ui/window.vow")).unwrap();
+    let ask = "ask => ui.done(Model, Msg, s with { asks = true }),";
+    assert_eq!(page.matches(ask).count(), 1);
+    // `more` has the proc that the page calls when it is asked.
+    let with = |more: &str| {
+        let imports = "import \"std/order.vow\"; import \"std/chan.vow\"; import \"std/fun.vow\";";
+        let calls = "ask => { let _ = called(); ui.done(Model, Msg, s with { asks = true }) },";
+        format!("{imports}\n{}\n{more}\n", page.replace(ask, calls))
+    };
+    let waits = |text: &str| on(text, &["check", "--window", "--waits"]);
+    let out = waits(&page);
+    assert!(out.status == Some(0) && out.stdout.contains("no threads can wait"), "{}{}", out.stdout, out.stderr);
+    let text = with(
+        "proc called() -> i64 {
+  let ends(s, r) = chan.new(i64, 1);
+  chan.close(s);
+  let n = match chan.recv(r) { got(n) => n, closed => 0 };
+  chan.drop(r);
+  n
+}",
+    );
+    let out = waits(&text);
+    assert!(
+        out.status == Some(0) && out.stdout.contains("`called` ") && out.stdout.contains("chan.recv"),
+        "{text}{}{}",
+        out.stdout,
+        out.stderr
+    );
+    let text = with(
+        "proc one() -> i64 { order.run(0, proc(u, turn) => order.Back.back(1, turn)) }
+proc called() -> i64 { order.run(0, proc(u, turn) => { let r = one(); order.Back.back(r, turn) }) }",
+    );
+    let out = on(&text, &["check", "--window"]);
+    assert!(out.status == Some(1) && out.stderr.contains("error[E2708]"), "{text}{}{}", out.stdout, out.stderr);
+    let out = on(&text.replace("proc main() {}", ""), &["check", "--waits"]);
+    assert!(out.status == Some(2) && out.stderr.contains("--window --waits"), "{}{}", out.stdout, out.stderr);
+}
