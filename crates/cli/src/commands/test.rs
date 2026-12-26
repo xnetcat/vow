@@ -429,6 +429,9 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
     let mut args = parse(argv)?;
     if args.files.is_empty() {
         let dir = super::project::current_package()?;
+        if let Some(why) = load::refused(&dir) {
+            return Err(Failure::Io(format!("cannot read the package {}: {why}", dir.display())));
+        }
         args.files = package_files(&dir, vow_syntax::declares_tests)?;
     } else {
         // A file of the package above: say so early when there is none.

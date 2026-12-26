@@ -712,6 +712,18 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
       need().fsyncSync(f.fd);
       return 0;
     },
+    91: (h, mode) => {
+      const f = file(h);
+      if (f.fd === undefined) throw oserr("EINVAL");
+      need().fchmodSync(f.fd, Number(mode));
+      return 0;
+    },
+    93: (h, uid, gid) => {
+      const f = file(h);
+      if (f.fd === undefined) throw oserr("EINVAL");
+      need().fchownSync(f.fd, Number(BigInt.asUintN(32, uid)), Number(BigInt.asUintN(32, gid)));
+      return 0;
+    },
     79: (addr, len) => {
       need();
       const name = Buffer.from(`${process.cwd()}\0`);

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The sizes of what is trusted, in docs/TRUST.md and on the start page of the site.
+"""The sizes of what is trusted, in docs/TRUST.md, docs/IO.md and on the start page of the site.
 
-    python3 ci/trusted.py            fails if a number in the two tables is not right
+    python3 ci/trusted.py            fails if a number there is not right
     python3 ci/trusted.py --update   writes the right numbers
 
 Lines are those of Rust without blank lines, comment lines and test modules. Files of the kernel that only search for
@@ -42,6 +42,9 @@ FORMS = {
 
 # Files of `crates/recheck/src` that check ownership a second time.
 OWNERSHIP = ("own.rs", "hidden.rs")
+
+# The modules that docs/IO.md is about. `crates/cli/tests/guide.rs` counts them, too.
+OUTSIDE = ("io", "fs", "env", "time", "random", "net", "http", "text")
 
 
 def lines(crate, only=None, without=()):
@@ -100,6 +103,7 @@ def main():
     search, forms = (f"{lines('kernel', only=files):,}" for files in (SEARCH, FORMS))
     to_c = f"{lines('', only=TO_C):,}"
     ownership = f"{lines('recheck', only=OWNERSHIP):,}"
+    outside = sum(len(re.findall(r"^builtin (?!type )", (ROOT / f"std/{name}.vow").read_text(), re.M)) for name in OUTSIDE)
     by_file = {}
     for name, _ in axioms:
         by_file[name] = by_file.get(name, 0) + 1
@@ -116,6 +120,7 @@ def main():
         + [(r"(\| `axiom`s in `std/` \| )\d+( \|)", str(len(axioms)))]
         + [(r"(\| trusted `builtin`s in `std/` \| )\d+( functions)", str(len(builtins) - len(types)))]
         + [(r"(\| trusted `builtin`s in `std/` \| \d+ functions, )\d+( types)", str(len(types)))],
+        "docs/IO.md": [(r"(There are )\d+( and the type `io\.Handle`)", str(outside))],
         "site/index.html": [
             (rf"(<tr><th scope=\"row\">{part}</th><td>)[\d,]+( lines)", sizes[crate])
             for part, crate in (("The checker", "kernel"), ("The second checker", "recheck"), ("The arithmetic solver", "arith"), ("The ownership checker", "linear"))

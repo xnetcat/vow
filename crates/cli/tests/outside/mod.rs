@@ -8,7 +8,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use vow_backend::{Exit, Interpreter, World};
 
@@ -74,6 +75,11 @@ impl Ran {
     pub fn text(&self) -> &str {
         std::str::from_utf8(&self.stdout).expect("text")
     }
+
+    /// The same for output that may be anything, such as that of a script that failed.
+    pub fn lossy(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).into_owned()
+    }
 }
 
 /// The program in `path` below the repository, checked and lowered once per test process.
@@ -101,6 +107,11 @@ pub fn source(name: &str, text: &str) -> &'static Program {
 
 /// Waits for a child, and kills it after `limit`.
 pub fn wait(child: &mut Child, limit: Duration) -> Option<i32> {
+    wait_saying(child, limit, String::new)
+}
+
+/// The same; `so_far` says what is known of a child that had to be killed.
+fn wait_saying(child: &mut Child, limit: Duration, so_far: impl FnOnce() -> String) -> Option<i32> {
     let start = Instant::now();
     loop {
         match child.try_wait().expect("wait") {
@@ -108,11 +119,64 @@ pub fn wait(child: &mut Child, limit: Duration) -> Option<i32> {
             None if start.elapsed() > limit => {
                 let _ = child.kill();
                 let _ = child.wait();
-                panic!("the program did not end within {limit:?}");
+                panic!("the program did not end within {limit:?}{}", so_far());
             }
             None => std::thread::sleep(Duration::from_millis(2)),
         }
     }
+}
+
+/// Reads a stream on a thread of its own. What came is there before the end, too: programs that the child started may
+/// have the other end for ever.
+fn collect(mut from: impl Read + Send + 'static) -> (Arc<Mutex<Vec<u8>>>, JoinHandle<()>) {
+    let all = Arc::new(Mutex::new(Vec::new()));
+    let to = all.clone();
+    let thread = std::thread::spawn(move || {
+        let mut part = [0; 65536];
+        while let Ok(n @ 1..) = from.read(&mut part) {
+            to.lock().expect("no panic").extend_from_slice(&part[..n]);
+        }
+    });
+    (all, thread)
+}
+
+/// Runs a script with Node for at most so many seconds. Then `children.mjs` ends it and says what every program had said. If
+/// the script does not even do that, it is killed. No program that it started is left behind: it would hold the pipes open,
+/// and the test would wait for ever.
+pub fn node(cmd: &mut Command, seconds: u64) -> Ran {
+    use std::os::unix::process::CommandExt;
+    let mut child = cmd
+        .env("LIMIT_MS", (seconds * 1000).to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .unwrap_or_else(|e| panic!("cannot start {cmd:?}: {e}"));
+    let collect = |mut from: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut v = Vec::new();
+            let _ = from.read_to_end(&mut v);
+            v
+        })
+    };
+    let out = collect(Box::new(child.stdout.take().expect("stdout")));
+    let err = collect(Box::new(child.stderr.take().expect("stderr")));
+    let start = Instant::now();
+    let limit = Duration::from_secs(seconds + 20);
+    let mut status = None;
+    while status.is_none() && start.elapsed() < limit {
+        status = child.try_wait().expect("wait");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let group = format!("kill -9 -{}", child.id());
+    let _ = Command::new("sh").args(["-c", &group]).stderr(Stdio::null()).status();
+    let _ = child.wait();
+    let mut ran = Ran { status: status.and_then(|s| s.code()), stdout: out.join().expect("stdout"), stderr: err.join().expect("stderr") };
+    if status.is_none() {
+        ran.stderr.extend_from_slice(format!("killed after {limit:?}\n").as_bytes());
+    }
+    ran
 }
 
 /// Runs a command with this standard input and collects what it writes.
@@ -124,26 +188,24 @@ pub fn run(cmd: &mut Command, stdin: &[u8]) -> Ran {
         .spawn()
         .unwrap_or_else(|e| panic!("cannot start {cmd:?}: {e}"));
     let mut input = child.stdin.take().expect("stdin");
-    let mut out = child.stdout.take().expect("stdout");
-    let mut err = child.stderr.take().expect("stderr");
-    let (status, stdout, stderr) = std::thread::scope(|scope| {
+    let (out, reads) = collect(child.stdout.take().expect("stdout"));
+    let (err, reads_errors) = collect(child.stderr.take().expect("stderr"));
+    let status = std::thread::scope(|scope| {
         scope.spawn(move || {
             // The program may end without reading everything.
             let _ = input.write_all(stdin);
         });
-        let out = scope.spawn(move || {
-            let mut v = Vec::new();
-            let _ = out.read_to_end(&mut v);
-            v
-        });
-        let err = scope.spawn(move || {
-            let mut v = Vec::new();
-            let _ = err.read_to_end(&mut v);
-            v
-        });
-        let status = wait(&mut child, Duration::from_secs(120));
-        (status, out.join().expect("stdout"), err.join().expect("stderr"))
+        wait_saying(&mut child, Duration::from_secs(120), || {
+            // What was written before it was killed is on its way.
+            std::thread::sleep(Duration::from_millis(200));
+            let text = |v: &Mutex<Vec<u8>>| String::from_utf8_lossy(&v.lock().expect("no panic")).into_owned();
+            format!(": {cmd:?}\nIts output so far:\n{}\nits errors:\n{}", text(&out), text(&err))
+        })
     });
+    reads.join().expect("stdout");
+    reads_errors.join().expect("stderr");
+    let all = |v: &Mutex<Vec<u8>>| std::mem::take(&mut *v.lock().expect("no panic"));
+    let (stdout, stderr) = (all(&out), all(&err));
     Ran { status, stdout, stderr }
 }
 

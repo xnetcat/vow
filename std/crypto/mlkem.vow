@@ -1,0 +1,509 @@
+// ML-KEM-768 (FIPS 203): a secret for two that a quantum computer does not find, as far as anyone knows.
+// `import "std/crypto/mlkem.vow";`
+//
+//     let mk(secret, public) = mlkem.keys(d, z);          // `d` and `z`: 32 random bytes each; 1184 bytes are sent
+//     match mlkem.seal(public, m) { ok(key, sealed) => .., refused => .. }   // `m`: 32 random bytes; 1088 are sent back
+//     match mlkem.open(secret, sealed) { ok(key) => .., refused => .. }      // the same key of 32 bytes
+//
+// Whoever changes what is sent back gets another key and no error, as the standard wants it. The time does not
+// depend on the secrets. It is young: `std/tls.vow` uses it only together with X25519, so that both have to be broken.
+
+import "std/crypto/sha3.vow";
+
+// ----- The workspace -----
+//
+// Polynomials of 256 numbers modulo 3329, each at its place. The first 128 words are the powers of 17 in the
+// order in which the transform takes them, the next 128 those for products.
+
+// The workspace with a number, or with a text, beside it.
+type mlkem.Layer : Own { mk(w: Array(i64, 4096), i: i64) }
+type mlkem.Written : Own { mk(w: Array(i64, 4096), r: Str) }
+
+fn mlkem.poly(a: i64) -> Bool { 0 <= a && a <= 3840 }
+
+// The rest of `x` modulo 3329, for `0 <= x < 2^28`. The factor is 2^40 / 3329, rounded up; there is no division.
+fn mlkem.rest(x: i64) -> i64 { x - 3329 * i64.shr_u(x * 330282857, 40) }
+
+// The seven low bits of `i` in the opposite order.
+fn mlkem.turned(i: i64) -> i64 {
+  let x = i64.or(i64.shl(i64.and(i, 15), 4), i64.and(i64.shr_u(i, 4), 7));
+  let x = i64.or(i64.shl(i64.and(x, 51), 2), i64.and(i64.shr_u(x, 2), 51));
+  let x = i64.or(i64.shl(i64.and(x, 85), 1), i64.and(i64.shr_u(x, 1), 85));
+  i64.shr_u(x, 1)
+}
+
+proc mlkem.space() -> Array(i64, 4096) {
+  // The powers one after the other at 128, then each at its place.
+  let w = loop (i: i64 = 0, x: i64 = 1, w: Array(i64, 4096) = Array.new(4096, 0)) -> Array(
+    i64, 4096
+  )
+    where 0 <= i {
+    if i < 128 { continue(i + 1, mlkem.rest(17 * x), Array.set(w, 128 + i, x)) } else { break(w) }
+  };
+  let w = loop (i: i64 = 0, w: Array(i64, 4096) = w) -> Array(i64, 4096) where 0 <= i {
+    if i < 128 {
+      let x = w[128 + i64.and(mlkem.turned(i), 127)];
+      continue(i + 1, Array.set(w, i, x))
+    } else {
+      break(w)
+    }
+  };
+  loop (i: i64 = 0, w: Array(i64, 4096) = w) -> Array(i64, 4096) where 0 <= i {
+    if i < 128 {
+      let x = w[i];
+      continue(i + 1, Array.set(w, 128 + i, mlkem.rest(17 * mlkem.rest(x * x))))
+    } else {
+      break(w)
+    }
+  }
+}
+
+// ----- Polynomials -----
+
+proc mlkem.reduced(w: Array(i64, 4096), a: i64) -> Array(i64, 4096) where mlkem.poly(a) {
+  loop (j: i64 = 0, w: Array(i64, 4096) = w) -> Array(i64, 4096) where 0 <= j {
+    if j < 256 {
+      let x = w[a + j];
+      continue(j + 1, Array.set(w, a + j, mlkem.rest(x)))
+    } else {
+      break(w)
+    }
+  }
+}
+
+// The transform of the polynomial at `a`, whose numbers are below 3329, in its place.
+proc mlkem.forward(w: Array(i64, 4096), a: i64) -> Array(i64, 4096) where mlkem.poly(a) {
+  let w = loop (len: i64 = 128, i: i64 = 1, w: Array(i64, 4096) = w) -> Array(i64, 4096) {
+    if 2 <= len && len <= 128 {
+      let mk(w, i) = loop (from: i64 = 0, i: i64 = i, w: Array(i64, 4096) = w) -> mlkem.Layer
+        where 0 <= from {
+        if from <= 256 - 2 * len {
+          let z = w[i64.and(i, 127)];
+          // Every layer adds at most 3329, so they stay below 2^15.
+          let w = loop (j: i64 = 0, w: Array(i64, 4096) = w) -> Array(i64, 4096) where 0 <= j {
+            if j < len {
+              let x = w[a + from + j];
+              let t = mlkem.rest(z * w[a + from + j + len]);
+              let w = Array.set(w, a + from + j + len, x + 3329 - t);
+              continue(j + 1, Array.set(w, a + from + j, x + t))
+            } else {
+              break(w)
+            }
+          };
+          continue(from + 2 * len, i + 1, w)
+        } else {
+          break(mlkem.Layer.mk(w, i))
+        }
+      };
+      continue(i64.shr_u(len, 1), i, w)
+    } else {
+      break(w)
+    }
+  };
+  mlkem.reduced(w, a)
+}
+
+// `mlkem.forward` undone.
+proc mlkem.back(w: Array(i64, 4096), a: i64) -> Array(i64, 4096) where mlkem.poly(a) {
+  let w = loop (len: i64 = 2, i: i64 = 127, w: Array(i64, 4096) = w) -> Array(i64, 4096) {
+    if 2 <= len && len <= 128 {
+      let mk(w, i) = loop (from: i64 = 0, i: i64 = i, w: Array(i64, 4096) = w) -> mlkem.Layer
+        where 0 <= from {
+        if from <= 256 - 2 * len {
+          let z = w[i64.and(i, 127)];
+          let w = loop (j: i64 = 0, w: Array(i64, 4096) = w) -> Array(i64, 4096) where 0 <= j {
+            if j < len {
+              let x = w[a + from + j];
+              let y = w[a + from + j + len];
+              let w = Array.set(w, a + from + j + len, mlkem.rest(z * (y + 3329 - x)));
+              continue(j + 1, Array.set(w, a + from + j, mlkem.rest(x + y)))
+            } else {
+              break(w)
+            }
+          };
+          continue(from + 2 * len, i - 1, w)
+        } else {
+          break(mlkem.Layer.mk(w, i))
+        }
+      };
+      continue(2 * len, i, w)
+    } else {
+      break(w)
+    }
+  };
+  // Divided by 128.
+  loop (j: i64 = 0, w: Array(i64, 4096) = w) -> Array(i64, 4096) where 0 <= j {
+    if j < 256 {
+      let x = w[a + j];
+      continue(j + 1, Array.set(w, a + j, mlkem.rest(x * 3303)))
+    } else {
+      break(w)
+    }
+  }
+}
+
+// Adds the product of the transformed polynomials at `a` and `b` to what is at `r`. After four of them
+// `mlkem.reduced` has to follow.
+proc mlkem.add_product(w: Array(i64, 4096), r: i64, a: i64, b: i64) -> Array(i64, 4096)
+  where mlkem.poly(r), mlkem.poly(a), mlkem.poly(b) {
+  loop (i: i64 = 0, w: Array(i64, 4096) = w) -> Array(i64, 4096) where 0 <= i {
+    if i < 128 {
+      let x0 = w[a + 2 * i];
+      let x1 = w[a + 2 * i + 1];
+      let y0 = w[b + 2 * i];
+      let y1 = w[b + 2 * i + 1];
+      let low = w[r + 2 * i] + x0 * y0 + mlkem.rest(x1 * y1) * w[128 + i];
+      let high = w[r + 2 * i + 1] + x0 * y1 + x1 * y0;
+      continue(i + 1, Array.set(Array.set(w, r + 2 * i, low), r + 2 * i + 1, high))
+    } else {
+      break(w)
+    }
+  }
+}
+
+// Adds `k` times what is at `b` to what is at `a`.
+proc mlkem.add(w: Array(i64, 4096), a: i64, k: i64, b: i64) -> Array(i64, 4096)
+  where mlkem.poly(a), mlkem.poly(b) {
+  loop (j: i64 = 0, w: Array(i64, 4096) = w) -> Array(i64, 4096) where 0 <= j {
+    if j < 256 {
+      let x = w[a + j] + k * w[b + j];
+      continue(j + 1, Array.set(w, a + j, mlkem.rest(x)))
+    } else {
+      break(w)
+    }
+  }
+}
+
+proc mlkem.clear(w: Array(i64, 4096), a: i64) -> Array(i64, 4096) where mlkem.poly(a) {
+  loop (j: i64 = 0, w: Array(i64, 4096) = w) -> Array(i64, 4096) where 0 <= j {
+    if j < 256 { continue(j + 1, Array.set(w, a + j, 0)) } else { break(w) }
+  }
+}
+
+// ----- Random ones -----
+
+// A polynomial with evenly distributed numbers from the public `seed` and two bytes, at `a`, as if transformed.
+proc mlkem.even(w: Array(i64, 4096), a: i64, ref seed: Str, i: i64, j: i64) -> Array(i64, 4096)
+  where mlkem.poly(a) {
+  let m = text.push_byte(text.push_byte(Str.clone(seed), i), j);
+  let s = sha3.absorb(168, 31, m);
+  Str.drop(m);
+  loop (
+    s: sha3.State = s, b: Bytes(200) = sha3.stored(s, Bytes.new(200, 0)), at: i64 = 0, n: i64 = 0,
+    w: Array(i64, 4096) = w
+  ) -> Array(i64, 4096) where 0 <= at, 0 <= n, n <= 256 {
+    if 256 <= n {
+      Bytes.drop(b);
+      break(w)
+    } else if 165 < at {
+      let s = sha3.mix(s);
+      continue(s, sha3.stored(s, b), 0, n, w)
+    } else {
+      let x = b[at] + 256 * i64.and(b[at + 1], 15);
+      let y = i64.shr_u(b[at + 1], 4) + 16 * b[at + 2];
+      let mk(w, n) = if x < 3329 {
+        mlkem.Layer.mk(Array.set(w, a + n, x), n + 1)
+      } else {
+        mlkem.Layer.mk(w, n)
+      };
+      if y < 3329 && 0 <= n && n < 256 {
+        continue(s, b, at + 3, n + 1, Array.set(w, a + n, y))
+      } else {
+        continue(s, b, at + 3, if 0 <= n && n <= 256 { n } else { 256 }, w)
+      }
+    }
+  }
+}
+
+// A polynomial with small secret numbers, from -2 to 2, from the secret `seed` and a byte, at `a`.
+proc mlkem.small(w: Array(i64, 4096), a: i64, ref seed: Str, n: i64) -> Array(i64, 4096)
+  where mlkem.poly(a) {
+  let m = text.push_byte(text.append(text.with_capacity(33), seed, 0, Str.len(seed)), n);
+  let s = sha3.shake(256, m, 128);
+  ct.wipe_text(m);
+  let w = loop (i: i64 = 0, w: Array(i64, 4096) = w) -> Array(i64, 4096) where 0 <= i {
+    if i < 128 {
+      let b = text.byte_at(s, i);
+      let pairs = i64.and(b, 85) + i64.and(i64.shr_u(b, 1), 85);
+      let x = i64.and(pairs, 3) - i64.and(i64.shr_u(pairs, 2), 3);
+      let y = i64.and(i64.shr_u(pairs, 4), 3) - i64.shr_u(pairs, 6);
+      let w = Array.set(w, a + 2 * i, x + i64.and(i64.shr_s(x, 63), 3329));
+      continue(i + 1, Array.set(w, a + 2 * i + 1, y + i64.and(i64.shr_s(y, 63), 3329)))
+    } else {
+      break(w)
+    }
+  };
+  ct.wipe_text(s);
+  w
+}
+
+// ----- In and out -----
+
+// Appends the 256 numbers at `a` with `bits` bits each. With less than 12 only the upper bits are kept.
+proc mlkem.pack(r: Str, ref w: Array(i64, 4096), a: i64, bits: i64) -> Str
+  where mlkem.poly(a), 0 < bits && bits <= 12 {
+  let mask = i64.shl(1, bits) - 1;
+  loop (i: i64 = 0, x: i64 = 0, have: i64 = 0, r: Str = r) -> Str where 0 <= i, i <= 256 {
+    if 8 <= have {
+      continue(i, i64.shr_u(x, 8), have - 8, text.push_byte(r, i64.and(x, 255)))
+    } else if i < 256 {
+      let y = w[a + i];
+      let y = if bits == 12 {
+        y
+      } else {
+        // y * 2^bits / 3329, rounded, without a division.
+        i64.and(i64.shr_u((i64.shl(y, bits) + 1664) * 330282857, 40), mask)
+      };
+      continue(i + 1, i64.or(x, i64.shl(y, have)), have + bits, r)
+    } else {
+      break(r)
+    }
+  }
+}
+
+// `mlkem.pack` undone, with the bytes of `s` from `from` on.
+proc mlkem.unpack(w: Array(i64, 4096), a: i64, bits: i64, ref s: Str, from: i64) -> Array(i64, 4096)
+  where mlkem.poly(a), 0 < bits && bits <= 12 {
+  let mask = i64.shl(1, bits) - 1;
+  loop (i: i64 = 0, at: i64 = from, x: i64 = 0, have: i64 = 0, w: Array(i64, 4096) = w) -> Array(
+    i64, 4096
+  )
+    where 0 <= i {
+    if i < 256 {
+      if have < bits {
+        let b = i64.and(text.byte_at(s, at), 255);
+        continue(i, at + 1, i64.or(x, i64.shl(b, have)), have + 8, w)
+      } else {
+        let y = i64.and(x, mask);
+        let y = if bits == 12 { y } else { i64.shr_u(y * 3329 + i64.shl(1, bits - 1), bits) };
+        continue(i + 1, at, i64.shr_u(x, bits), have - bits, Array.set(w, a + i, y))
+      }
+    } else {
+      break(w)
+    }
+  }
+}
+
+// ----- Encryption -----
+//
+// What is where: the secret or random vector at 256, 512 and 768, one of the public polynomials at 1024, sums at
+// 1280, 1536 and 1792, the public key at 2048, 2304 and 2560, one more at 2816 and what is small at 3072.
+
+// The transformed small vector from numbers `n` to `n + 2`, at 256.
+proc mlkem.vector(w: Array(i64, 4096), ref seed: Str, n: i64) -> Array(i64, 4096) {
+  let w = mlkem.forward(mlkem.small(w, 256, seed, n), 256);
+  let w = mlkem.forward(mlkem.small(w, 512, seed, n + 1), 512);
+  mlkem.forward(mlkem.small(w, 768, seed, n + 2), 768)
+}
+
+// Line `i` of the public matrix times the vector at 256, at `r`; `across`: its column.
+proc mlkem.line(
+  w: Array(i64, 4096), r: i64, ref seed: Str, i: i64, across: Bool
+) -> Array(i64, 4096)
+  where mlkem.poly(r) {
+  let w = loop (j: i64 = 0, w: Array(i64, 4096) = mlkem.clear(w, r)) -> Array(i64, 4096)
+    where 0 <= j {
+    if j < 3 {
+      let w = if across {
+        mlkem.even(w, 1024, seed, i, j)
+      } else {
+        mlkem.even(w, 1024, seed, j, i)
+      };
+      continue(j + 1, mlkem.add_product(w, r, 1024, 256 + 256 * j))
+    } else {
+      break(w)
+    }
+  };
+  mlkem.reduced(w, r)
+}
+
+// What encrypts the 32 bytes `m` with the random bytes `coins`. `public` was looked at before.
+proc mlkem.encrypt(ref public: Str, ref m: Str, ref coins: Str) -> Str {
+  let seed = text.slice(public, 1152, 1184);
+  let w = mlkem.vector(mlkem.space(), coins, 0);
+  let mk(w, r) = loop (
+    i: i64 = 0, w: Array(i64, 4096) = w, r: Str = text.with_capacity(1088)
+  ) -> mlkem.Written where 0 <= i {
+    if i < 3 {
+      let w = mlkem.back(mlkem.line(w, 1280, seed, i, true), 1280);
+      let w = mlkem.add(mlkem.small(w, 3072, coins, 3 + i), 1280, 1, 3072);
+      let r = mlkem.pack(r, w, 1280, 10);
+      continue(i + 1, w, r)
+    } else {
+      break(mlkem.Written.mk(w, r))
+    }
+  };
+  Str.drop(seed);
+  let w = mlkem.unpack(w, 2048, 12, public, 0);
+  let w = mlkem.unpack(w, 2304, 12, public, 384);
+  let w = mlkem.unpack(w, 2560, 12, public, 768);
+  let w = mlkem.add_product(mlkem.clear(w, 2816), 2816, 2048, 256);
+  let w = mlkem.add_product(mlkem.add_product(w, 2816, 2304, 512), 2816, 2560, 768);
+  let w = mlkem.back(mlkem.reduced(w, 2816), 2816);
+  let w = mlkem.add(mlkem.small(w, 3072, coins, 6), 2816, 1, 3072);
+  let w = mlkem.add(mlkem.unpack(w, 3072, 1, m, 0), 2816, 1, 3072);
+  let r = mlkem.pack(r, w, 2816, 4);
+  ct.wipe_words(w);
+  r
+}
+
+// The 32 bytes that were encrypted.
+proc mlkem.decrypt(ref secret: Str, ref sealed: Str) -> Str {
+  let w = mlkem.clear(mlkem.space(), 2816);
+  let w = loop (i: i64 = 0, w: Array(i64, 4096) = w) -> Array(i64, 4096) where 0 <= i {
+    if i < 3 {
+      let w = mlkem.forward(mlkem.unpack(w, 1024, 10, sealed, 320 * i), 1024);
+      let w = mlkem.unpack(w, 256, 12, secret, 384 * i);
+      continue(i + 1, mlkem.add_product(w, 2816, 1024, 256))
+    } else {
+      break(w)
+    }
+  };
+  let w = mlkem.back(mlkem.reduced(w, 2816), 2816);
+  let w = mlkem.add(mlkem.unpack(w, 3072, 4, sealed, 960), 3072, 3328, 2816);
+  let r = mlkem.pack(text.with_capacity(32), w, 3072, 1);
+  ct.wipe_words(w);
+  r
+}
+
+// ----- Keys -----
+
+// The two after each other; the second is wiped.
+proc mlkem.joined(a: Str, b: Str) -> Str {
+  let r = text.append(a, b, 0, Str.len(b));
+  ct.wipe_text(b);
+  r
+}
+
+// `x` if `a` is `b`, else `y`, always in the same time. `x` and `y` have 32 bytes.
+proc mlkem.either(ref a: Str, ref b: Str, ref x: Str, ref y: Str) -> Str {
+  let n = Str.len(a);
+  let differ = loop (i: i64 = 0, d: i64 = i64.xor(n, Str.len(b))) -> i64 {
+    if i < n {
+      continue(i + 1, i64.or(d, i64.xor(text.byte_at(a, i), text.byte_at(b, i))))
+    } else {
+      break(d)
+    }
+  };
+  let same = ct.is_zero(differ);
+  loop (i: i64 = 0, r: Str = text.with_capacity(32)) -> Str {
+    if i < 32 {
+      continue(i + 1, text.push_byte(r, ct.pick(same, text.byte_at(x, i), text.byte_at(y, i))))
+    } else {
+      break(r)
+    }
+  }
+}
+
+// The secret key of 2400 bytes, and the public one of 1184.
+type mlkem.Keys : Own { mk(secret: Str, public: Str) }
+
+// The keys that belong to two times 32 random bytes.
+proc mlkem.keys(ref d: Str, ref z: Str) -> mlkem.Keys {
+  let m = text.push_byte(text.append(text.with_capacity(33), d, 0, Str.len(d)), 3);
+  let both = sha3.of(512, m);
+  ct.wipe_text(m);
+  let seed = text.slice(both, 0, 32);
+  let noise = text.slice(both, 32, 64);
+  ct.wipe_text(both);
+  let w = mlkem.vector(mlkem.space(), noise, 0);
+  let mk(w, public) = loop (
+    i: i64 = 0, w: Array(i64, 4096) = w, r: Str = text.with_capacity(1184)
+  ) -> mlkem.Written where 0 <= i {
+    if i < 3 {
+      let w = mlkem.line(w, 1280, seed, i, false);
+      let w = mlkem.forward(mlkem.small(w, 3072, noise, 3 + i), 3072);
+      let w = mlkem.add(w, 1280, 1, 3072);
+      let r = mlkem.pack(r, w, 1280, 12);
+      continue(i + 1, w, r)
+    } else {
+      break(mlkem.Written.mk(w, r))
+    }
+  };
+  ct.wipe_text(noise);
+  let public = mlkem.joined(public, seed);
+  let s = mlkem.pack(text.with_capacity(2400), w, 256, 12);
+  let s = mlkem.pack(mlkem.pack(s, w, 512, 12), w, 768, 12);
+  ct.wipe_words(w);
+  let s = text.append(s, public, 0, Str.len(public));
+  let s = mlkem.joined(s, sha3.of(256, public));
+  mlkem.Keys.mk(text.append(s, z, 0, Str.len(z)), public)
+}
+
+// Whether a public key has the right length, and all its numbers are below 3329.
+proc mlkem.is_public(ref public: Str) -> Bool {
+  Str.len(public) == 1184 && (
+    loop (at: i64 = 0) -> Bool {
+      if at == 1152 {
+        break(true)
+      } else {
+        let b = text.byte_at(public, at + 1);
+        let x = text.byte_at(public, at) + 256 * i64.and(b, 15);
+        let y = i64.shr_u(b, 4) + 16 * text.byte_at(public, at + 2);
+        if x < 3329 && y < 3329 { continue(at + 3) } else { break(false) }
+      }
+    }
+  )
+}
+
+type mlkem.Sealed : Own {
+  // The common key, and what the owner of the public key has to be sent.
+  ok(key: Str, sealed: Str),
+  // This is no public key, or `m` has not 32 bytes.
+  refused,
+}
+
+// A key for us and the owner of `public`, from the 32 random bytes `m`.
+proc mlkem.seal(ref public: Str, ref m: Str) -> mlkem.Sealed {
+  if Str.len(m) == 32 && mlkem.is_public(public) {
+    let all = text.append(text.with_capacity(64), m, 0, 32);
+    let both = mlkem.joined(all, sha3.of(256, public));
+    let r = sha3.of(512, both);
+    ct.wipe_text(both);
+    let key = text.slice(r, 0, 32);
+    let coins = text.slice(r, 32, 64);
+    ct.wipe_text(r);
+    let sealed = mlkem.encrypt(public, m, coins);
+    ct.wipe_text(coins);
+    mlkem.Sealed.ok(key, sealed)
+  } else {
+    mlkem.Sealed.refused
+  }
+}
+
+type mlkem.Opened : Own {
+  ok(key: Str),
+  // One of the two has not the right length.
+  refused,
+}
+
+// The key that `mlkem.seal` gave to the other side. If what came was changed, it is another one that nobody knows.
+proc mlkem.open(ref secret: Str, ref sealed: Str) -> mlkem.Opened {
+  if Str.len(secret) == 2400 && Str.len(sealed) == 1088 {
+    let m = mlkem.decrypt(secret, sealed);
+    let public = text.slice(secret, 1152, 2336);
+    let both = text.append(text.with_capacity(64), m, 0, Str.len(m));
+    let both = text.append(both, secret, 2336, 32);
+    let r = sha3.of(512, both);
+    ct.wipe_text(both);
+    let key = text.slice(r, 0, 32);
+    let coins = text.slice(r, 32, 64);
+    ct.wipe_text(r);
+    let again = mlkem.encrypt(public, m, coins);
+    ct.wipe_text(coins);
+    ct.wipe_text(m);
+    Str.drop(public);
+    let other = text.append(text.with_capacity(1120), secret, 2368, 32);
+    let other = text.append(other, sealed, 0, 1088);
+    let none = sha3.shake(256, other, 32);
+    ct.wipe_text(other);
+    // Which of the two it is, is a secret, too.
+    let r = mlkem.either(again, sealed, key, none);
+    ct.wipe_text(again);
+    ct.wipe_text(key);
+    ct.wipe_text(none);
+    mlkem.Opened.ok(r)
+  } else {
+    mlkem.Opened.refused
+  }
+}

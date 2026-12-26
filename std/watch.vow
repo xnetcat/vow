@@ -1,0 +1,313 @@
+// Waiting for many connections with one thread. `import "std/watch.vow";`
+//
+// A `watch.Set(T)` has connections, each with a value of the program's and a time. `watch.wait` waits until there is something to read on one of them, or
+// somebody rings the bell of the set; `watch.next` then takes out those that are ready, one after the other. `http.serve` keeps the connections of
+// clients that say nothing in one.
+//
+//     let s = watch.add(s, h, time.after(time.monotonic(), 10000000000), Str.len(name), name, Str.drop);
+//     let s = watch.wait(s, bell, -1, 1000000000);
+//     match watch.next(s) { some(s, h, size, name) => .., none(s) => .. }
+
+import "std/net.vow";
+import "std/vec.vow";
+import "std/crypto/word.vow";
+
+// ----- A bell -----
+
+// Wakes a thread that waits with a set. It is a datagram socket that is connected to itself: the kernel gives it nothing from anybody else.
+type watch.Bell : Own { mk(h: io.Handle) }
+
+type watch.Hung : Own { ok(b: watch.Bell), error(code: i64) }
+
+proc watch.bell() -> watch.Hung {
+  let u = net.udp(net.local(0))?;
+  let mk(h) = u;
+  let r = match net.near_address(h) {
+    error(code) => io.Done.error(code),
+    ok(a) => match net.encoded(a) {
+      error(code) => io.Done.error(code),
+      ok(b) => {
+        let r = net.connect_once(h, b, 28);
+        Bytes.drop(b);
+        r
+      },
+    },
+  };
+  let r = match r {
+    ok => net.set_at_once(h, true),
+    error(code) => io.Done.error(code),
+  };
+  match r {
+    ok => watch.Hung.ok(watch.Bell.mk(h)),
+    error(code) => {
+      io.close(h);
+      watch.Hung.error(code)
+    },
+  }
+}
+
+// Never waits. When nobody has listened for long there is no room for more, and none is needed.
+proc watch.ring(ref b: watch.Bell) {
+  let mk(h) = b;
+  let s = "!";
+  io.write_text_once(h, s, 0, 1);
+  Str.drop(s)
+}
+
+proc watch.hush(ref b: watch.Bell) {
+  let mk(h) = b;
+  loop (b: Bytes(8) = Bytes.new(8, 0)) -> Unit {
+    match io.read_once(h, b, 0, 8) {
+      ok(b, count) => continue(b),
+      error(b, code) => break(Bytes.drop(b)),
+    }
+  }
+}
+
+proc watch.drop_bell(b: watch.Bell) {
+  let mk(h) = b;
+  io.close(h);
+}
+
+// ----- A set -----
+
+// `size`: how much the value holds, as `watch.add` was told.
+type watch.Entry(T: Own) : Own { entry(h: io.Handle, until: i64, size: i64, value: T) }
+
+// How many connections a set can have.
+fn watch.most() -> i64 { 10000 }
+
+// `b`: how long to wait, and an entry for the bell, one for a listener, and one for each of `v`, as `net.watch_once` has them. `look`: where
+// `watch.next` goes on. `held`: the sizes of all together.
+type watch.Set(T: Own) : Own {
+  set(b: Bytes(80032), v: vec.Vec(watch.Entry(T)), look: i64, held: i64),
+}
+
+fn watch.new(ghost T: Own) -> watch.Set(T) {
+  watch.Set.set(Bytes.new(80032, 0), vec.new(watch.Entry(T)), 0, 0)
+}
+
+fn watch.count(ghost T: Own, ref s: watch.Set(T)) -> i64 { vec.len(s.v) }
+
+// How much the values of all connections hold.
+fn watch.held(ghost T: Own, ref s: watch.Set(T)) -> i64 { s.held }
+
+fn watch.is_full(ghost T: Own, ref s: watch.Set(T)) -> Bool { watch.most() <= vec.len(s.v) }
+
+// The entry `i` asks whether there is something to read on the file `number`; a negative one is none.
+fn watch.ask(b: Bytes(80032), i: i64, number: i64) -> Bytes(80032) {
+  if 0 <= i && i < 10002 {
+    word.store(b, 16 + i * 8, i64.and(number, 4294967295) + 4294967296)
+  } else {
+    b
+  }
+}
+
+// What the kernel says about the entry `i`: 0 is nothing.
+fn watch.answer(ref b: Bytes(80032), i: i64) -> i64 {
+  if 0 <= i && i < 10002 { i64.shr_u(word.load(b, 16 + i * 8), 48) } else { 0 }
+}
+
+// Adds a connection that is to be there until `until`, on `time.monotonic`, with a value that holds `size` bytes. The set must have room
+// (`watch.is_full`); without, the connection is closed and `free` has the value.
+proc watch.add(
+  ghost T: Own, s: watch.Set(T), h: io.Handle, until: i64, size: i64, value: T, free: proc(value: T)
+) -> watch.Set(T) {
+  if watch.is_full(s) {
+    io.close(h);
+    free(value);
+    s
+  } else {
+    let set(b, v, look, held) = s;
+    let b = watch.ask(b, vec.len(v) + 2, net.number(h));
+    watch.Set.set(b, vec.push(v, watch.Entry.entry(h, until, size, value)), look, held + size)
+  }
+}
+
+type watch.Out(T: Own) : Own {
+  none(s: watch.Set(T)),
+  // `size`: as `watch.add` was told.
+  some(s: watch.Set(T), h: io.Handle, size: i64, value: T),
+}
+
+// Takes the connection `i` out. The last one takes its place.
+proc watch.take(ghost T: Own, s: watch.Set(T), i: i64) -> watch.Out(T) {
+  let set(b, v, look, held) = s;
+  if 0 < vec.len(v) {
+    let last = vec.len(v) - 1;
+    let old = if 0 <= last && last < 10000 { word.load(b, 32 + last * 8) } else { 0 };
+    let taken(v, end) = vec.pop(v);
+    if 0 <= i && i < vec.len(v) {
+      let taken(v, entry) = vec.swap(v, i, end);
+      let entry(h, until, size, value) = entry;
+      let b = if i < 10000 { word.store(b, 32 + i * 8, old) } else { b };
+      watch.Out.some(watch.Set.set(b, v, look, held - size), h, size, value)
+    } else {
+      let entry(h, until, size, value) = end;
+      watch.Out.some(watch.Set.set(b, v, look, held - size), h, size, value)
+    }
+  } else {
+    watch.Out.none(watch.Set.set(b, v, look, held))
+  }
+}
+
+// `b` with the answer that nobody is ready.
+proc watch.quiet(b: Bytes(80032)) -> Bytes(80032) {
+  loop (i: i64 = 0, b: Bytes(80032) = b) -> Bytes(80032) {
+    if 0 <= i && i < 10002 {
+      let x = word.load(b, 16 + i * 8);
+      continue(i + 1, word.store(b, 16 + i * 8, i64.and(x, 281474976710655)))
+    } else {
+      break(b)
+    }
+  }
+}
+
+// Waits for `ns` nanoseconds at most until there is something to read on a connection of the set, a connection for the listener `door`, or the bell
+// rings. That ends the ringing.
+proc watch.wait(
+  ghost T: Own, s: watch.Set(T), ref bell: watch.Bell, ref door: option.Owned(net.Listener), ns: i64
+) -> watch.Set(T) {
+  let set(b, v, look, held) = s;
+  let ns = if ns < 0 { 0 } else { ns };
+  let b = word.store(word.store(b, 0, i64.div(ns, 1000000000)), 8, i64.rem(ns, 1000000000));
+  let b = watch.ask(b, 0, net.number(bell.h));
+  let b = watch.ask(
+    b, 1, match door {
+      none => -1,
+      some(l) => net.number(l.h),
+    },
+  );
+  let size = (vec.len(v) + 2) * 8;
+  let b = if 0 <= size && size <= 80016 {
+    match net.watch_once(b, size) {
+      ok(b) => b,
+      // A signal came, or there is no memory: nobody is ready.
+      error(b, code) => watch.quiet(b),
+    }
+  } else {
+    b
+  };
+  if 0 < watch.answer(b, 0) { watch.hush(bell) }
+  watch.Set.set(b, v, 0, held)
+}
+
+// Whether somebody wants to come in through `door`.
+fn watch.knocks(ghost T: Own, ref s: watch.Set(T)) -> Bool { 0 < watch.answer(s.b, 1) }
+
+// The next connection on which there is something to read, or that is over.
+proc watch.next(ghost T: Own, s: watch.Set(T)) -> watch.Out(T) {
+  let set(b, v, look, held) = s;
+  let n = vec.len(v);
+  let at = loop (i: i64 = look) -> i64 {
+    if n <= i || 0 < watch.answer(b, i + 2) { break(i) } else { continue(i + 1) }
+  };
+  if at < n {
+    watch.take(watch.Set.set(b, v, at, held), at)
+  } else {
+    watch.Out.none(watch.Set.set(b, v, 0, held))
+  }
+}
+
+// The next connection whose time is over. Go on until there is none.
+proc watch.late(ghost T: Own, s: watch.Set(T), now: i64) -> watch.Out(T) {
+  let set(b, v, look, held) = s;
+  let i = loop (i: i64 = look) -> i64 {
+    if 0 <= i && i < vec.len(v) {
+      if vec.at(v, i).until <= now { break(i) } else { continue(i + 1) }
+    } else {
+      break(-1)
+    }
+  };
+  if i < 0 {
+    watch.Out.none(watch.Set.set(b, v, 0, held))
+  } else {
+    watch.take(watch.Set.set(b, v, i, held), i)
+  }
+}
+
+// The connection whose time is over first.
+proc watch.oldest(ghost T: Own, s: watch.Set(T)) -> watch.Out(T) {
+  let i = loop (i: i64 = 0, best: i64 = -1, until: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(s.v) {
+      let t = vec.at(s.v, i).until;
+      if best < 0 || t < until { continue(i + 1, i, t) } else { continue(i + 1, best, until) }
+    } else {
+      break(best)
+    }
+  };
+  if i < 0 { watch.Out.none(s) } else { watch.take(s, i) }
+}
+
+// Closes all of them.
+proc watch.empty(ghost T: Own, s: watch.Set(T), free: proc(value: T)) -> watch.Set(T) {
+  loop (s: watch.Set(T) = s) -> watch.Set(T) {
+    match watch.take(s, 0) {
+      none(s) => break(s),
+      some(s, h, size, value) => {
+        io.close(h);
+        free(value);
+        continue(s)
+      },
+    }
+  }
+}
+
+// The next connection whose value `wants` asks for. Go on until there is none.
+proc watch.first(ghost T: Own, s: watch.Set(T), wants: proc(ref value: T) -> Bool) -> watch.Out(T) {
+  let set(b, v, look, held) = s;
+  let i = loop (i: i64 = look) -> i64 {
+    if 0 <= i && i < vec.len(v) {
+      if wants(vec.at(v, i).value) { break(i) } else { continue(i + 1) }
+    } else {
+      break(-1)
+    }
+  };
+  if i < 0 {
+    watch.Out.none(watch.Set.set(b, v, 0, held))
+  } else {
+    watch.take(watch.Set.set(b, v, i, held), i)
+  }
+}
+
+// The connection whose value holds the most.
+proc watch.largest(ghost T: Own, s: watch.Set(T)) -> watch.Out(T) {
+  let i = loop (i: i64 = 0, best: i64 = -1, most: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(s.v) {
+      let n = vec.at(s.v, i).size;
+      if best < 0 || most < n { continue(i + 1, i, n) } else { continue(i + 1, best, most) }
+    } else {
+      break(best)
+    }
+  };
+  if i < 0 { watch.Out.none(s) } else { watch.take(s, i) }
+}
+
+proc watch.drop(ghost T: Own, s: watch.Set(T), free: proc(value: T)) {
+  let set(b, v, look, held) = watch.empty(s, free);
+  Bytes.drop(b);
+  vec.drain(v, proc(e) => {
+    let entry(h, until, size, value) = e;
+    io.close(h);
+    free(value)
+  })
+}
+
+// Whether there is something to read on `h`, or it is over, within `ns` nanoseconds.
+proc watch.readable(ref h: io.Handle, ns: i64) -> Bool {
+  let ns = if ns < 0 { 0 } else { ns };
+  let b = word.store(Bytes.new(24, 0), 0, i64.div(ns, 1000000000));
+  let b = word.store(b, 8, i64.rem(ns, 1000000000));
+  let b = word.store(b, 16, i64.and(net.number(h), 4294967295) + 4294967296);
+  match net.watch_once(b, 8) {
+    ok(b) => {
+      let r = 0 < i64.shr_u(word.load(b, 16), 48);
+      Bytes.drop(b);
+      r
+    },
+    error(b, code) => {
+      Bytes.drop(b);
+      false
+    },
+  }
+}
