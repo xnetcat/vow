@@ -209,6 +209,8 @@ fn vps_finds_the_processes_that_ps_does() {
         let args: Vec<&str> = ["--proc", "p"].into_iter().chain(words.split(' ')).collect();
         say(&mut vps(&exe), &args, b"", &files)
     };
+    // The name of the group 0 of the computer that runs the test.
+    let zero = if cfg!(target_os = "macos") { "-g wheel,4242" } else { "-g root,4242" };
     for (words, pids) in [
         ("-t S1", "31"),
         ("-t ttyS1", "31"),
@@ -224,7 +226,7 @@ fn vps_finds_the_processes_that_ps_does() {
         ("-g 30,60", "31 40 60"),
         ("-g 0", "1"),
         ("-g 30,0", "1 50"),
-        ("-g root,4242", "1 31 60"),
+        (zero, "1 31 60"),
         ("-g 4242", "50"),
         ("--group 4242", "31 60"),
         ("--group 30", "50"),
