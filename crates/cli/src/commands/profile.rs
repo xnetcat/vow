@@ -84,7 +84,6 @@ pub use here::profile;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod here {
     use std::collections::{BTreeMap, HashMap, HashSet};
-    use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
 
@@ -95,7 +94,7 @@ mod here {
     use crate::commands::{guide, test::verdict};
     use crate::files::write_file;
     use crate::json::Json;
-    use crate::{build_with_symbols, check_loaded, load, new_checker, render, say, Target, WithSymbols, FIRST_USER_FILE};
+    use crate::{build_with_symbols, check_loaded, complain, load, new_checker, render, say, Target, WithSymbols, FIRST_USER_FILE};
 
     /// The first line of a page: a file that begins with it may be written again.
     const MARK: &str = "<!doctype html><!-- vow profile -->";
@@ -380,7 +379,7 @@ mod here {
         if !args.heap && p.total.times < 20 {
             text += "these are too few to say much: give the program more to do\n";
         }
-        let _ = writeln!(std::io::stderr(), "{text}wrote {}", out.display());
+        complain!("{text}wrote {}", out.display());
         Ok(0)
     }
 

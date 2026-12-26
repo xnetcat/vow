@@ -1,5 +1,46 @@
 //! Names and types as they are shown to people.
 
+use std::borrow::Cow;
+
+/// Whether `c` does something to a terminal and is no letter: a control character, but for a new line and a tab, or one that turns the
+/// direction in which the letters around it are written.
+pub fn is_command(c: char) -> bool {
+    c.is_control() && c != '\n' && c != '\t' || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// `text` for a terminal, for the log of a CI job, and for whoever else follows what is in it. The names of files, the sources and what programs
+/// print can have commands in them; each is one visible character here, so columns stay what they are.
+pub fn visible(text: &str) -> Cow<'_, str> {
+    if !text.contains(is_command) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let ends_line = c == '\r' && chars.peek() == Some(&'\n');
+        out.push(if is_command(c) && !ends_line { sign(c) } else { c });
+    }
+    Cow::Owned(out)
+}
+
+/// [`visible`], in one line: for the name of a file, which can have a new line in it.
+pub fn visible_name(name: &str) -> Cow<'_, str> {
+    if name.contains(['\n', '\r', '\t']) {
+        let one: String = name.chars().map(|c| if matches!(c, '\n' | '\r' | '\t') { sign(c) } else { c }).collect();
+        return Cow::Owned(visible(&one).into_owned());
+    }
+    visible(name)
+}
+
+/// The picture of a control character, such as `␛`, where there is one.
+fn sign(c: char) -> char {
+    match c {
+        '\0'..='\u{1f}' => char::from_u32(0x2400 + c as u32).unwrap_or('\u{fffd}'),
+        '\u{7f}' => '\u{2421}',
+        _ => '\u{fffd}',
+    }
+}
+
 /// The name `name` of a variable in a term, without the `%` of one that the program does not write:
 /// the front end puts it before the names of its own (a value moved to its sequence point, a part of a
 /// pattern without a name), so that nothing takes them for the program's.

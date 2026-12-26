@@ -95,7 +95,7 @@ declaration, but for a mistake in `crates/cache` or in `units.rs`, `compared.rs`
 The lenses **Run**, **Run test** and **Run benchmark** of an editor start `vow run`, `vow test` and `vow bench` when you click them. `vow add` and `vow fetch` start `git`, which runs nothing of what it fetches.
 
 For all of them a project is only text. They read what is in its directory, what its `vow.pkg` names as a path, and what an import names with `..`; a link that leads to anything else is an error, and `vow mcp` reads nothing outside of
-its directory.
+its directory. Control characters in names, sources and the output of tests are printed as signs such as `␛`, so that a project cannot give commands to your terminal.
 
 ## What a check does not say
 
