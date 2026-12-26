@@ -312,6 +312,7 @@ fn build() -> [&'static str; 6] {
     ["build", "main.vow", "-o", "built", "--target", native()]
 }
 
+#[cfg(unix)]
 #[test]
 fn what_was_built_is_there_again_whatever_happened_to_it() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -460,6 +461,7 @@ fn entries_of_another_program_are_not_believed() {
     assert_eq!(out.status, Some(1), "{}", out.stdout);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_cache_that_others_can_write_to_is_not_believed() {
     use std::os::unix::fs::PermissionsExt;
@@ -501,6 +503,7 @@ fn a_cache_that_others_can_write_to_is_not_believed() {
 }
 
 /// Vow 0.1.0 made the cache with the rights of all new directories, on many systems the group's too.
+#[cfg(unix)]
 #[test]
 fn a_cache_of_an_earlier_version_is_closed_to_others_and_used() {
     use std::os::unix::fs::PermissionsExt;
@@ -592,6 +595,7 @@ fn a_file_that_cannot_be_written_is_an_error_though_it_is_there() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_cache_that_cannot_be_written_costs_only_time() {
     let (dir, cache) = start("full");
@@ -696,6 +700,7 @@ fn what_a_file_does_not_import_changes_nothing_in_it() {
     good(&files, &[("a.vow", twice.replace("x + x }", "x + x + 1 }")), ("main.vow", itself + "// More.\n")], "in the file itself");
 }
 
+#[cfg(unix)]
 #[test]
 fn what_comes_out_of_a_pipe_is_checked_each_time() {
     let (dir, cache) = start("pipe");
@@ -714,6 +719,7 @@ fn what_comes_out_of_a_pipe_is_checked_each_time() {
 /// What a program says of C is in several files: the types in one, the functions in another, and in the manifest who may call C and where the
 /// libraries are. A change to each of them counts.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows cannot call C yet")]
 fn a_program_that_calls_c() {
     let dir = TempDir::new("again-c");
     let cache = dir.path("cache");
@@ -765,6 +771,7 @@ fn a_program_that_calls_c() {
 
 /// What the library assumes of C for a window is listed after a change, too, when its files are not read again.
 #[test]
+#[cfg_attr(windows, ignore = "there are no windows of std/ui on Windows")]
 fn what_a_window_assumes_of_c_is_listed_each_time() {
     let page = std::fs::read_to_string(root().join("crates/cli/tests/ui/odd.vow")).expect("the page");
     let dir = TempDir::new("again-window-c");
@@ -1054,7 +1061,8 @@ fn what_may_be_imported_is_asked_again() {
     let cache = dir.path("cache");
     let inside = dir.path("inside");
     std::fs::create_dir(&inside).expect("mkdir");
-    let inside = inside.canonicalize().expect("a path");
+    // As `vow mcp` writes it.
+    let inside = vow_cli::disk::canonicalize(&inside).expect("a path");
     std::fs::write(dir.path("lib.vow"), "fn one() -> i64 { 1 }\n").expect("write");
     std::fs::write(inside.join("main.vow"), "import \"../lib.vow\";\n\nproc main() { print(one()); }\n").expect("write");
     for args in [&["check", "main.vow"][..], &["build", "main.vow", "-o", "built"], &["check", "main.vow", "--json"]] {
@@ -1210,7 +1218,6 @@ fn no_command_gets_the_answer_of_another() {
 /// `vow build --emit` makes two files, and both are there again.
 #[test]
 fn a_library_and_its_header_are_there_again() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = TempDir::new("again-library");
     let cache = dir.path("cache");
     let text = std::fs::read_to_string(root().join("examples/library/series.vow")).expect("the example");
@@ -1219,7 +1226,7 @@ fn a_library_and_its_header_are_there_again() {
         let args = ["build", "series.vow", "--emit", kind, "-o", to, "--target", "linux-x86_64"];
         let out = vow(&dir.0, &cache, &[&args, more].concat());
         assert_eq!(out.status, Some(0), "{kind} {to}: {}", out.stderr);
-        let mode = dir.path(to).metadata().expect("built").permissions().mode() & 0o777;
+        let mode = vow_cli::files::mode_of(&dir.path(to)).expect("built");
         let read = |name: &str| std::fs::read(dir.path(name)).expect("a file");
         let files = (mode, read(to), read("series.h"));
         std::fs::remove_file(dir.path(to)).expect("rm");

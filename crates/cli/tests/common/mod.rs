@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 pub fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("workspace root")
+    vow_cli::disk::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).expect("workspace root")
 }
 
 pub fn vow_bin() -> &'static str {
@@ -37,6 +37,7 @@ pub const ULIMIT: bool = cfg!(target_os = "linux");
 
 /// Writes an executable that can be started at once. Written by this process, it could not: another thread may start a process while the
 /// file is open for writing, and that child holds it until its own program begins (`ETXTBSY`). `cp` is never forked again.
+#[cfg(unix)]
 pub fn write_executable(path: &Path, bytes: &[u8]) {
     use std::os::unix::fs::PermissionsExt;
     let temp = path.with_extension("tmp");
@@ -46,11 +47,20 @@ pub fn write_executable(path: &Path, bytes: &[u8]) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 }
 
+/// The same on Windows, where a file has no such mode and starting a process copies no handles that are not meant for it.
+#[cfg(windows)]
+pub fn write_executable(path: &Path, bytes: &[u8]) {
+    std::fs::write(path, bytes).expect("write");
+}
+
 /// A copy of the executable `from`, for the same reason by a process of its own.
 pub fn copy_executable(from: &Path, to: &Path) {
     // Removed first: macOS remembers the signature of a file that was run, and one that runs cannot be written.
     let _ = std::fs::remove_file(to);
+    #[cfg(unix)]
     assert!(std::process::Command::new("cp").arg(from).arg(to).status().expect("cp").success(), "cp {} {}", from.display(), to.display());
+    #[cfg(windows)]
+    std::fs::copy(from, to).unwrap_or_else(|e| panic!("copy {} {}: {e}", from.display(), to.display()));
 }
 
 /// Builds `file` for this machine so that its memory cannot grow over `kib`.

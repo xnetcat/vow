@@ -15,6 +15,7 @@ pub mod files;
 pub mod fmt;
 pub mod foreign;
 #[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(windows, path = "host/windows.rs")]
 pub mod host;
 pub mod library;
 pub use vow_lsp::{disk, json};
@@ -427,11 +428,12 @@ pub fn new_checker_with(no_cache: bool, second: Option<Box<dyn vow_cache::Second
 }
 
 /// A part of the cache that was opened. If it cannot be used, that is said, once in each run, and everything goes on without it.
+/// Where there is none for anybody (docs/TRUST.md), nobody wants to read that each time.
 pub fn usable<T>(opened: std::io::Result<T>) -> Option<T> {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     opened
         .inspect_err(|e| {
-            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            if vow_cache::possible() && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 complain!("warning: the cache, or a part of it, cannot be used: {e}");
             }
         })
@@ -882,11 +884,12 @@ pub enum Target {
     LinuxArm64,
     MacosArm64,
     MacosX86_64,
+    WindowsX86_64,
 }
 
 impl Target {
     /// Every target with the name that `--target` takes.
-    pub const ALL: [(&str, Target); 7] = [
+    pub const ALL: [(&str, Target); 8] = [
         ("wasm", Target::Wasm),
         ("wasi", Target::Wasi),
         ("component", Target::Component),
@@ -894,6 +897,7 @@ impl Target {
         ("linux-arm64", Target::LinuxArm64),
         ("macos-arm64", Target::MacosArm64),
         ("macos-x86_64", Target::MacosX86_64),
+        ("windows-x86_64", Target::WindowsX86_64),
     ];
 
     pub fn name(self) -> &'static str {
@@ -919,13 +923,14 @@ impl Target {
             Target::LinuxArm64 => vow_backend::Target::Arm64Linux,
             Target::MacosArm64 => vow_backend::Target::Arm64Macos,
             Target::MacosX86_64 => vow_backend::Target::X86_64Macos,
+            Target::WindowsX86_64 => vow_backend::Target::X86_64Windows,
         }
     }
 }
 
 /// What `vow run` and `vow test` say where they cannot build a program.
 pub const NO_HOST: &str =
-    "there is no native target for this machine and system (vow has linux-x86_64, linux-arm64, macos-arm64 and macos-x86_64)";
+    "there is no native target for this machine and system (vow has linux-x86_64, linux-arm64, macos-arm64, macos-x86_64 and windows-x86_64)";
 
 /// Lowers and emits a checked program. Errors are `E3xxx` diagnostics; a program that
 /// did not check (or that either checker rejected) is never emitted: its diagnostics are
@@ -1061,6 +1066,9 @@ fn native_by<T>(
 ) -> Result<T, Vec<Diag>> {
     if let Some(import) = program.imports.iter().find(|i| i.c.is_none()) {
         return Err(vec![extern_without_host(checked, target, &import.module, &import.name)]);
+    }
+    if let Some(import) = program.imports.iter().find(|i| i.c.is_some() && target == Target::WindowsX86_64) {
+        return Err(vec![foreign::not_on_windows(checked, &import.module, &import.name)]);
     }
     foreign::find_libraries(checked, &mut program, target)?;
     let options = vow_backend::Options { nested: nesting.nested.clone(), ..options.clone() };

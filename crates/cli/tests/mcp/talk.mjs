@@ -311,7 +311,7 @@ if (parts.includes("tools")) {
   check("test", !tests.failed && /1 passed, 1 failed/.test(tests.text), tests);
   check("one test", !four.failed && /1 passed, 0 failed/.test(four.text), four);
   for (const [name, args, why] of [["check", {}, "missing"], ["check", { file: 5 }, "text"], ["check", { file: "gone.vow" }, "cannot read"], ["check", { file: "notes.txt" }, "no .vow file"], ["check", { file: "../x.vow" }, ""],
-    ["check", { file: "/etc/passwd" }, "not in the directory"], ["check", { file: "--json" }, "cannot read"], ["query", { file: "good.vow", line: 0 }, "from 1"], ["guide", { topics: ["--list"] }, "no part"], ["guide", { topics: ["nothing"] }, "nothing"], ["test", { name: "x" }, "no argument `name`"]]) {
+    ["check", { file: process.platform === "win32" ? "C:/Windows/win.ini" : "/etc/passwd" }, "not in the directory"], ["check", { file: "--json" }, "cannot read"], ["query", { file: "good.vow", line: 0 }, "from 1"], ["guide", { topics: ["--list"] }, "no part"], ["guide", { topics: ["nothing"] }, "nothing"], ["test", { name: "x" }, "no argument `name`"]]) {
     r = await v.tool(name, args);
     check(`wrong use of ${name}: ${JSON.stringify(args)}`, r.failed && r.text.includes(why) && !r.text.includes("unspoken"), r);
   }

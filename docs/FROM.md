@@ -153,7 +153,7 @@ hundred thousand.
 
 A program calls the C library and others with `extern "C"`, and `vow build --emit` makes a library for C ([FFI](FFI.md)).
 
-Missing: inline assembly, pointer arithmetic, integers other than `i64` in calculations, Windows. The compiler finds what valgrind and
+Missing: inline assembly, pointer arithmetic, integers other than `i64` in calculations, calls of C on Windows. The compiler finds what valgrind and
 the sanitizers find, except an overflow that only makes a number wrong ([Safety](../bench/safety/README.md)).
 
 ## Blood

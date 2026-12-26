@@ -564,7 +564,8 @@ pub fn codes(ds: &[Diag]) -> Vec<&'static str> {
 pub fn watchdog<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
-        .stack_size(2 << 20)
+        // A test drops here the terms that it made, thousands deep. The calls need more room on Windows.
+        .stack_size(if cfg!(windows) { 4 << 20 } else { 2 << 20 })
         .spawn(move || {
             let _ = tx.send(f());
         })

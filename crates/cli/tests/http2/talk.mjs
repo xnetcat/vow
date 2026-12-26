@@ -19,6 +19,10 @@ const listen = (s) => new Promise((r) => s.listen(0, "127.0.0.1", () => r(s.addr
 const freePort = async () => { const s = net.createServer(); const p = await listen(s); await new Promise((r) => s.close(r)); return p; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const bytes = (n) => { const b = Buffer.alloc(n); for (let i = 0; i < n; i++) b[i] = (i * 7) % 251; return b; };
+const windows = process.platform === "win32";
+// The curl that comes with Windows speaks HTTP/1.1 only; the one of Git speaks both.
+const curlHasTwo = !windows || execFileSync("curl", ["-V"], { encoding: "latin1" }).includes("HTTP2");
+const versions = (two) => ["--http1.1", ...(curlHasTwo ? [two] : [])];
 const sum = (b, x = 0) => { for (const c of b) x = (x * 31 + c + 1) % 1000000007; return x; };
 
 async function serve({ threads = 4, wait = 5000, secure = false, old = false } = {}) {
@@ -127,14 +131,16 @@ if (parts.includes("server")) {
   const old = await fetch(`${url}/what`);
   check("HTTP/1.1 at the same door", (await old.text()).startsWith("http/1.1 GET"), old.status);
   const curl = async (...a) => (await promisify(execFile)("curl", ["-s", "-m", "20", ...a])).stdout;
-  check("curl", (await curl("--http2-prior-knowledge", `${url}/what`)).startsWith("h2 GET /what"), "");
+  if (!curlHasTwo) console.log("curl has no HTTP/2 here: only HTTP/1.1 is tried with it");
+  if (curlHasTwo) check("curl", (await curl("--http2-prior-knowledge", `${url}/what`)).startsWith("h2 GET /what"), "");
   same("events over HTTP/1.1", await (await fetch(`${url}/events?n=3`)).text(), "data: 0\n\ndata: 1\n\ndata: 2\n\n");
   // A proxy with TLS may be in front of a server without it, so both forms of the name are its own.
   for (const [from, want] of [[url, "own"], [url.replace("http:", "https:"), "own"], ["http://other.test", "another"], ["null", "another"]])
-    for (const v of ["--http1.1", "--http2-prior-knowledge"]) same(`${v}: a page from ${from}`, await curl(v, "-H", `origin: ${from}`, `${url}/own`), want);
-  same("curl: two on one connection", await curl("--http2-prior-knowledge", "-w", "%{http_version} %{num_connects};", "-o", "/dev/null", `${url}/a`, "-o", "/dev/null", `${url}/b`), "2 1;2 0;");
+    for (const v of versions("--http2-prior-knowledge")) same(`${v}: a page from ${from}`, await curl(v, "-H", `origin: ${from}`, `${url}/own`), want);
+  const nowhere = windows ? "NUL" : "/dev/null";
+  if (curlHasTwo) same("curl: two on one connection", await curl("--http2-prior-knowledge", "-w", "%{http_version} %{num_connects};", "-o", nowhere, `${url}/a`, "-o", nowhere, `${url}/b`), "2 1;2 0;");
   fs.writeFileSync(`${dir}/big`, bytes(2000000));
-  same("curl: an upload", await curl("--http2-prior-knowledge", "--data-binary", `@${dir}/big`, `${url}/count`), `2000000 ${sum(bytes(2000000))} -`);
+  if (curlHasTwo) same("curl: an upload", await curl("--http2-prior-knowledge", "--data-binary", `@${dir}/big`, `${url}/count`), `2000000 ${sum(bytes(2000000))} -`);
   // Events keep their connection for themselves: the client is sent to another one, and hears them to the end.
   const e = await connect(url);
   const away = new Promise((r) => e.on("goaway", (code, last) => r([code, last])));
@@ -165,12 +171,12 @@ if (parts.includes("tls")) {
   const s = await serve({ secure: true });
   const ca = fs.readFileSync(`${dir}/cert.pem`);
   await talkTo("tls", `https://localhost:${s.port}`, { ca }, s);
-  const curl = async (...a) => (await promisify(execFile)("curl", ["-s", "-m", "20", "--cacert", `${dir}/cert.pem`, ...a])).stdout;
-  check("curl chooses HTTP/2", (await curl(`https://localhost:${s.port}/what`)).startsWith("h2 GET /what"), "");
+  const curl = async (...a) => (await promisify(execFile)("curl", ["-s", "-m", "20", "--cacert", `${dir}/cert.pem`, ...(windows ? ["--ssl-no-revoke"] : []), ...a])).stdout;
+  if (curlHasTwo) check("curl chooses HTTP/2", (await curl(`https://localhost:${s.port}/what`)).startsWith("h2 GET /what"), "");
   check("curl with HTTP/1.1", (await curl("--http1.1", `https://localhost:${s.port}/what`)).startsWith("http/1.1 GET /what"), "");
   // A page of the same name without TLS is another's: anybody on the way could have written it.
   for (const [from, want] of [["https:", "own"], ["http:", "another"], ["HTTPS:", "another"]])
-    for (const v of ["--http1.1", "--http2"]) same(`${v}: a page from ${from}`, await curl(v, "-H", `origin: ${from}//localhost:${s.port}`, `https://localhost:${s.port}/own`), want);
+    for (const v of versions("--http2")) same(`${v}: a page from ${from}`, await curl(v, "-H", `origin: ${from}//localhost:${s.port}`, `https://localhost:${s.port}/own`), want);
   s.p.kill();
 }
 
@@ -428,7 +434,10 @@ if (parts.includes("floods")) {
   ];
   const got = await Promise.all(list.map(async ([what, raw]) => [what, await hand(s.port, [HELLO, raw], { ms: 8000 })]));
   // On macOS a client whose bytes nobody takes any more is not always told that the server has closed. The system knows it.
-  const closed = (port) => { const r = spawnSync("lsof", ["-a", "-nP", "-p", String(s.p.pid), `-iTCP:${port}`], { encoding: "latin1" }); return r.status === 1 && r.stdout === ""; };
+  const closed = (port) => {
+    if (windows) return !execFileSync("netstat", ["-ano", "-p", "TCP"], { encoding: "latin1" }).split("\r\n").some((l) => l.includes(`:${port} `) && l.endsWith(` ${s.p.pid}`) && /ESTABLISHED|CLOSE_WAIT/.test(l));
+    const r = spawnSync("lsof", ["-a", "-nP", "-p", String(s.p.pid), `-iTCP:${port}`], { encoding: "latin1" }); return r.status === 1 && r.stdout === "";
+  };
   for (const [what, r] of got) check(`a flood of ${what}`, (goodbye(r) === 11 || goodbye(r) === undefined) && (r.why !== "time" || closed(r.from)), [goodbye(r), r.why]);
   check("floods: most hear why", got.filter(([, r]) => goodbye(r) === 11).length >= 5, got.map(([w, r]) => [w, goodbye(r), r.why]));
   // An entry of 4000 bytes, and then many references to it, each a byte: 64 MB in 16 KB.

@@ -20,6 +20,7 @@ use vow_cache::Shelf;
 use vow_core::sha256::sha256;
 
 use crate::disk::{self, Asked};
+use crate::files::{bytes_of, has_mode, path_of, renew};
 use crate::pkg::tree::Tree;
 use crate::remember::COMPILER;
 
@@ -73,7 +74,7 @@ fn put(out: &mut Vec<u8>, bytes: &[u8]) {
 }
 
 fn put_path(out: &mut Vec<u8>, path: &Path) {
-    put(out, std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()));
+    put(out, &bytes_of(path));
 }
 
 /// Reads what [`put`] wrote. Everything is `None` for bytes that are something else.
@@ -108,7 +109,7 @@ impl<'a> Reader<'a> {
     }
 
     fn path(&mut self) -> Option<PathBuf> {
-        Some(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(self.bytes()?).into())
+        Some(path_of(self.bytes()?))
     }
 
     fn list<T>(&mut self, mut one: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
@@ -203,7 +204,7 @@ impl Again {
         }
         // What names of files are relative to, where fetched packages are, and which files may be read at all.
         put_path(&mut b, &std::env::current_dir().ok()?);
-        for name in [crate::pkg::tree::PKG_DIR_VAR, crate::load::ONLY_IN_VAR, "XDG_CACHE_HOME", "HOME"] {
+        for name in [crate::pkg::tree::PKG_DIR_VAR, crate::load::ONLY_IN_VAR, "XDG_CACHE_HOME", "HOME", "LOCALAPPDATA"] {
             put_path(&mut b, Path::new(&std::env::var_os(name).unwrap_or_default()));
         }
         for part in conditions {
@@ -248,12 +249,11 @@ impl Built {
     /// Whether the file `path` has these contents and `mode` already, and could be written. Its time becomes now, as if it had
     /// been.
     pub fn is_at(&self, path: &Path, mode: u32) -> bool {
-        use std::os::unix::fs::PermissionsExt;
-        let fits = |m: std::fs::Metadata| m.is_file() && m.len() == self.size as u64 && m.permissions().mode() & 0o7777 == mode;
+        let fits = |m: std::fs::Metadata| m.is_file() && m.len() == self.size as u64 && has_mode(&m, mode);
         // A link is replaced by a file, and not followed.
         path.symlink_metadata().is_ok_and(fits)
             && std::fs::read(path).is_ok_and(|b| sha256(&b) == self.hash)
-            && std::fs::File::open(path).and_then(|f| f.set_modified(std::time::SystemTime::now())).is_ok()
+            && renew(path).is_ok()
             && crate::files::can_replace(path)
     }
 }

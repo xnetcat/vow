@@ -37,6 +37,9 @@ fn cases(engine: &str, module: &PathBuf, web: &PathBuf, cases: &[&str], part: &s
     if fails {
         c.env("VOW_LIMIT", if engine == "node" { "6000" } else { "40000" }).env("VOW_PROGRAMS", "40");
     }
+    // On Windows the whole stack of each worker counts from its start, 32 MiB, and for all programs at once there is not enough.
+    static ALONE: Mutex<()> = Mutex::new(());
+    let _alone = cfg!(windows).then(|| ALONE.lock().unwrap_or_else(|e| e.into_inner()));
     run_fed(&mut c, Duration::from_secs(limit), |mut stdin| {
         std::thread::sleep(Duration::from_millis(300));
         let _ = std::io::Write::write_all(&mut stdin, &[0; 200_000]); // a program may have ended without reading it
