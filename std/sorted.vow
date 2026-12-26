@@ -1058,7 +1058,8 @@ fn sorted.parts(
     let lo = starts[d];
     let end = if d < 255 { starts[d + 1] } else { hi };
     sorted.parts(
-      if lo < end -% 1 { vec.push(todo, sort.Range.range(lo, end)) } else { todo }, starts, d - 1, hi
+      if lo < end -% 1 { vec.push(todo, sort.Range.range(lo, end)) } else { todo }, starts, d - 1,
+      hi
     )
   } else {
     todo

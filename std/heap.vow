@@ -859,9 +859,8 @@ fn heap.order.down_stop(
   ghost bh: heap.below(T, le, n, v, i) < vec.len(v),
   ghost fine: le(vec.at(v, i), vec.at(v, heap.below(T, le, n, v, i)))
 ) -> Eq(vec.Vec(T), heap.down(T, le, n, v, i, len, lo).value, v) {
-  ghost let go: vec.Sized(T, n) = heap.down(
-    T, le, n, vec.exchange(T, v, i, heap.below(T, le, n, v, i)), heap.below(T, le, n, v, i)
-  );
+  ghost let b: i64 = heap.below(T, le, n, v, i);
+  ghost let go: vec.Sized(T, n) = heap.down(T, le, n, vec.exchange(T, v, i, b), b);
   eq.cong(
     vec.Sized(T, n), vec.Vec(T), fn(s: vec.Sized(T, n)) => s.value,
     heap.down(T, le, n, v, i, len, lo), vec.Sized.sized(T, n, v),
@@ -870,16 +869,11 @@ fn heap.order.down_stop(
       eq.trans(
         std.mem.then(
           vec.Sized(T, n), i < i64.shr_u(n, 1),
-          if le(vec.at(v, i), vec.at(v, heap.below(T, le, n, v, i))) {
-            vec.Sized.sized(T, n, v)
-          } else {
-            go
-          },
+          if le(vec.at(v, i), vec.at(v, b)) { vec.Sized.sized(T, n, v) } else { go },
           vec.Sized.sized(T, n, v), inside
         ),
         std.mem.then(
-          vec.Sized(T, n), le(vec.at(v, i), vec.at(v, heap.below(T, le, n, v, i))),
-          vec.Sized.sized(T, n, v), go, fine
+          vec.Sized(T, n), le(vec.at(v, i), vec.at(v, b)), vec.Sized.sized(T, n, v), go, fine
         ),
       ),
     ),
@@ -898,9 +892,8 @@ fn heap.order.down_go(
     T, le, n, vec.exchange(T, v, i, heap.below(T, le, n, v, i)), heap.below(T, le, n, v, i)
   ).value,
 ) {
-  ghost let go: vec.Sized(T, n) = heap.down(
-    T, le, n, vec.exchange(T, v, i, heap.below(T, le, n, v, i)), heap.below(T, le, n, v, i)
-  );
+  ghost let b: i64 = heap.below(T, le, n, v, i);
+  ghost let go: vec.Sized(T, n) = heap.down(T, le, n, vec.exchange(T, v, i, b), b);
   eq.cong(
     vec.Sized(T, n), vec.Vec(T), fn(s: vec.Sized(T, n)) => s.value,
     heap.down(T, le, n, v, i, len, lo), go,
@@ -909,16 +902,11 @@ fn heap.order.down_go(
       eq.trans(
         std.mem.then(
           vec.Sized(T, n), i < i64.shr_u(n, 1),
-          if le(vec.at(v, i), vec.at(v, heap.below(T, le, n, v, i))) {
-            vec.Sized.sized(T, n, v)
-          } else {
-            go
-          },
+          if le(vec.at(v, i), vec.at(v, b)) { vec.Sized.sized(T, n, v) } else { go },
           vec.Sized.sized(T, n, v), inside
         ),
         std.mem.other(
-          vec.Sized(T, n), le(vec.at(v, i), vec.at(v, heap.below(T, le, n, v, i))),
-          vec.Sized.sized(T, n, v), go, no
+          vec.Sized(T, n), le(vec.at(v, i), vec.at(v, b)), vec.Sized.sized(T, n, v), go, no
         ),
       ),
     ),
@@ -943,6 +931,505 @@ fn heap.order.le_less(
   auto
 }
 
+// ----- Two levels at a time -----
+
+// What `heap.fast` gives: the vector `goal`.
+type heap.Fell(T: Own, n: i64, goal: vec.Vec(T)) : Own {
+  fell(
+    items: vec.Vec(T), ghost len: Eq(i64, vec.len(items), n), ghost is: Eq(vec.Vec(T), goal, items)
+  ),
+}
+
+fn heap.order.le_places(
+  ghost T: Own, ghost le: (ref x: T, ref y: T) -> Bool, ghost v: vec.Vec(T), ghost i: i64,
+  ghost b: i64, ghost c: i64, ghost is: Eq(i64, c, b), ghost ilo: 0 <= i, ghost ihi: i < vec.len(v),
+  ghost blo: 0 <= b, ghost bhi: b < vec.len(v), ghost ilo2: 0 <= i, ghost ihi2: i < vec.len(v),
+  ghost clo: 0 <= c, ghost chi: c < vec.len(v)
+) -> Eq(
+  Bool, le(vec.at(T, v, i, ilo2, ihi2), vec.at(T, v, c, clo, chi)),
+  le(vec.at(T, v, i, ilo, ihi), vec.at(T, v, b, blo, bhi))
+) {
+  eq.trans(
+    eq.cong(
+      T, Bool, fn(ref z: T) => le(z, vec.at(T, v, c, clo, chi)), vec.at(T, v, i, ilo2, ihi2),
+      vec.at(T, v, i, ilo, ihi), vec.at_irrel(T, v, i, ilo2, ihi2, ilo, ihi)
+    ),
+    eq.cong(
+      T, Bool, fn(ref z: T) => le(vec.at(T, v, i, ilo, ihi), z), vec.at(T, v, c, clo, chi),
+      vec.at(T, v, b, blo, bhi), heap.order.at_index(T, v, c, b, is, clo, chi, blo, bhi)
+    ),
+  )
+}
+
+// Neither the proofs nor the way to the vector and to the place change what these two give.
+fn heap.order.exchange_same(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost b: i64, ghost c: i64,
+  ghost is: Eq(i64, c, b), ghost ilo: 0 <= i, ghost ihi: i < vec.len(v), ghost blo: 0 <= b,
+  ghost bhi: b < vec.len(v), ghost ilo2: 0 <= i, ghost ihi2: i < vec.len(v), ghost clo: 0 <= c,
+  ghost chi: c < vec.len(v)
+) -> Eq(
+  vec.Vec(T), vec.exchange(T, v, i, c, ilo2, ihi2, clo, chi),
+  vec.exchange(T, v, i, b, ilo, ihi, blo, bhi)
+) {
+  std.mem.in_range(
+    0, vec.len(v),
+    fn(z: i64, ghost p: 0 <= z, ghost q: z < vec.len(v)) => Eq(
+      vec.Vec(T), vec.exchange(T, v, i, c, ilo2, ihi2, clo, chi),
+      vec.exchange(T, v, i, z, ilo, ihi, p, q)
+    ),
+    c, b, is, clo, chi, blo, bhi,
+    std.mem.in_range(
+      0, vec.len(v),
+      fn(z: i64, ghost p: 0 <= z, ghost q: z < vec.len(v)) => Eq(
+        vec.Vec(T), vec.exchange(T, v, i, c, ilo2, ihi2, clo, chi),
+        vec.exchange(T, v, z, c, p, q, clo, chi)
+      ),
+      i, i, refl(i64, i), ilo2, ihi2, ilo, ihi,
+      refl(vec.Vec(T), vec.exchange(T, v, i, c, ilo2, ihi2, clo, chi))
+    ),
+  )
+}
+
+fn heap.order.down_len(
+  ghost T: Own, ghost le: (ref x: T, ref y: T) -> Bool, ghost n: i64, ghost v: vec.Vec(T),
+  ghost i: i64, ghost len: Eq(i64, vec.len(v), n), ghost lo: 0 <= i, ghost lo2: 0 <= i
+) -> Eq(
+  vec.Vec(T), heap.down(T, le, vec.len(v), v, i, refl(i64, vec.len(v)), lo2).value,
+  heap.down(T, le, n, v, i, len, lo).value
+) {
+  Eq.elim(
+    i64, vec.len(v), n,
+    fn(n: i64, len: Eq(i64, vec.len(v), n)) => Eq(
+      vec.Vec(T), heap.down(T, le, vec.len(v), v, i, refl(i64, vec.len(v)), lo2).value,
+      heap.down(T, le, n, v, i, len, lo).value
+    ),
+    len,
+    std.mem.any_proof(
+      0 <= i,
+      fn(ghost p: 0 <= i) => Eq(
+        vec.Vec(T), heap.down(T, le, vec.len(v), v, i, refl(i64, vec.len(v)), lo2).value,
+        heap.down(T, le, vec.len(v), v, i, refl(i64, vec.len(v)), p).value
+      ),
+      lo2, lo,
+      refl(vec.Vec(T), heap.down(T, le, vec.len(v), v, i, refl(i64, vec.len(v)), lo2).value)
+    ),
+  )
+}
+
+fn heap.order.down_same(
+  ghost T: Own, ghost le: (ref x: T, ref y: T) -> Bool, ghost n: i64, ghost v: vec.Vec(T),
+  ghost w: vec.Vec(T), ghost i: i64, ghost b: i64, ghost vw: Eq(vec.Vec(T), v, w),
+  ghost ib: Eq(i64, i, b), ghost vl: Eq(i64, vec.len(v), n), ghost ilo: 0 <= i,
+  ghost wl: Eq(i64, vec.len(w), n), ghost blo: 0 <= b
+) -> Eq(
+  vec.Vec(T), heap.down(T, le, n, v, i, vl, ilo).value, heap.down(T, le, n, w, b, wl, blo).value
+) {
+  Eq.elim(
+    vec.Vec(T), v, w,
+    fn(w: vec.Vec(T), _: Eq(vec.Vec(T), v, w)) => (ghost wl: Eq(i64, vec.len(w), n)) -> Eq(
+      vec.Vec(T), heap.down(T, le, n, v, i, vl, ilo).value, heap.down(T, le, n, w, b, wl, blo).value
+    ),
+    vw,
+    Eq.elim(
+      i64, i, b,
+      fn(b: i64, _: Eq(i64, i, b)) => (ghost blo: 0 <= b) -> (ghost wl: Eq(i64, vec.len(v), n))
+        -> Eq(
+          vec.Vec(T), heap.down(T, le, n, v, i, vl, ilo).value,
+          heap.down(T, le, n, v, b, wl, blo).value
+        ),
+      ib,
+      fn(ghost blo: 0 <= i, ghost wl: Eq(i64, vec.len(v), n)) => eq.trans(
+        eq.sym(heap.order.down_len(T, le, n, v, i, vl, ilo, ilo)),
+        heap.order.down_len(T, le, n, v, i, wl, blo, ilo)
+      ),
+    )(blo),
+  )(wl)
+}
+
+// `heap.down` where `b` is what `heap.below` gives: the item stays, or it changes places with `b`.
+fn heap.order.stays(
+  ghost T: Own, ghost le: (ref x: T, ref y: T) -> Bool, ghost n: i64, ghost v: vec.Vec(T),
+  ghost i: i64, ghost len: Eq(i64, vec.len(v), n), ghost lo: 0 <= i,
+  ghost inside: i < i64.shr_u(n, 1), ghost b: i64,
+  ghost is: Eq(i64, heap.below(T, le, n, v, i, len, lo, inside), b), ghost ihi: i < vec.len(v),
+  ghost blo: 0 <= b, ghost bhi: b < vec.len(v),
+  ghost fine: le(vec.at(T, v, i, lo, ihi), vec.at(T, v, b, blo, bhi))
+) -> Eq(vec.Vec(T), heap.down(T, le, n, v, i, len, lo).value, v) {
+  heap.order.down_stop(
+    T, le, n, v, i, len, lo, inside, auto, auto,
+    eq.trans(
+      heap.order.le_places(T, le, v, i, b, heap.below(T, le, n, v, i), is, lo, ihi, blo, bhi), fine
+    ),
+  )
+}
+
+fn heap.order.goes(
+  ghost T: Own, ghost le: (ref x: T, ref y: T) -> Bool, ghost n: i64, ghost v: vec.Vec(T),
+  ghost i: i64, ghost len: Eq(i64, vec.len(v), n), ghost lo: 0 <= i,
+  ghost inside: i < i64.shr_u(n, 1), ghost b: i64,
+  ghost is: Eq(i64, heap.below(T, le, n, v, i, len, lo, inside), b), ghost ihi: i < vec.len(v),
+  ghost blo: 0 <= b, ghost bhi: b < vec.len(v),
+  ghost no: Eq(Bool, le(vec.at(T, v, i, lo, ihi), vec.at(T, v, b, blo, bhi)), false),
+  ghost w: vec.Vec(T), ghost wis: Eq(vec.Vec(T), vec.exchange(T, v, i, b, lo, ihi, blo, bhi), w),
+  ghost wl: Eq(i64, vec.len(w), n)
+) -> Eq(
+  vec.Vec(T), heap.down(T, le, n, v, i, len, lo).value, heap.down(T, le, n, w, b, wl, blo).value
+) {
+  ghost let c: i64 = heap.below(T, le, n, v, i, len, lo, inside);
+  ghost let clo: 0 <= c = heap.order.below_lo(T, le, n, v, i, len, lo, inside);
+  ghost let chi: c < vec.len(v) = heap.order.below_hi(T, le, n, v, i, len, lo, inside);
+  ghost let ia: 0 <= i = auto;
+  ghost let ib: i < vec.len(v) = auto;
+  eq.trans(
+    heap.order.down_go(
+      T, le, n, v, i, len, lo, inside, clo, chi,
+      eq.trans(heap.order.le_places(T, le, v, i, b, c, is, lo, ihi, blo, bhi, ia, ib, clo, chi), no)
+    ),
+    heap.order.down_same(
+      T, le, n, vec.exchange(T, v, i, c, ia, ib, clo, chi), w, c, b,
+      eq.trans(
+        heap.order.exchange_same(T, v, i, b, c, is, lo, ihi, blo, bhi, ia, ib, clo, chi), wis
+      ),
+      is, auto, clo, wl, blo
+    ),
+  )
+}
+
+// Whether item `c + 1` has to stand above item `c`, and which of the two that is.
+fn heap.second(
+  ghost T: Own, le: (ref x: T, ref y: T) -> Bool, ref v: vec.Vec(T), c: i64, ghost lo: 0 <= c,
+  ghost hi: c < vec.len(v) - 1
+) -> Bool {
+  !le(v[c], v[c + 1])
+}
+
+fn heap.first(
+  ghost T: Own, le: (ref x: T, ref y: T) -> Bool, ref v: vec.Vec(T), c: i64, ghost lo: 0 <= c,
+  ghost hi: c < vec.len(v) - 1
+) -> i64 {
+  if heap.second(T, le, v, c, lo, hi) { c + 1 } else { c }
+}
+
+fn heap.order.below_is(
+  ghost T: Own, ghost le: (ref x: T, ref y: T) -> Bool, ghost n: i64, ghost v: vec.Vec(T),
+  ghost i: i64, ghost len: Eq(i64, vec.len(v), n), ghost lo: 0 <= i,
+  ghost inside: i < i64.shr_u(n, 1), ghost clo: 0 <= 2 * i + 1,
+  ghost chi: 2 * i + 1 < vec.len(v) - 1
+) -> Eq(
+  i64, heap.below(T, le, n, v, i, len, lo, inside), heap.first(T, le, v, 2 * i + 1, clo, chi)
+) {
+  auto
+}
+
+fn heap.order.first_at(
+  ghost T: Own, ghost le: (ref x: T, ref y: T) -> Bool, ghost v: vec.Vec(T), ghost c: i64,
+  ghost a: i64, ghost is: Eq(i64, c, a), ghost lo: 0 <= c, ghost hi: c < vec.len(v) - 1,
+  ghost lo2: 0 <= a, ghost hi2: a < vec.len(v) - 1
+) -> Eq(i64, heap.first(T, le, v, c, lo, hi), heap.first(T, le, v, a, lo2, hi2)) {
+  std.mem.in_range(
+    0, vec.len(v) - 1,
+    fn(z: i64, ghost p: 0 <= z, ghost q: z < vec.len(v) - 1) => Eq(
+      i64, heap.first(T, le, v, c, lo, hi), heap.first(T, le, v, z, p, q)
+    ),
+    c, a, is, lo, hi, lo2, hi2, refl(i64, heap.first(T, le, v, c, lo, hi))
+  )
+}
+
+// An item that `vec.exchange` leaves where it is.
+fn heap.order.kept_at(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost b: i64, ghost w: vec.Vec(T), ghost k: i64,
+  ghost ilo: 0 <= i, ghost ihi: i < vec.len(v), ghost blo: 0 <= b, ghost bhi: b < vec.len(v),
+  ghost wis: Eq(vec.Vec(T), vec.exchange(T, v, i, b, ilo, ihi, blo, bhi), w), ghost more: i < k,
+  ghost far: b < k, ghost lo: 0 <= k, ghost hi: k < vec.len(w), ghost lo2: 0 <= k,
+  ghost hi2: k < vec.len(v)
+) -> Eq(T, vec.at(T, w, k, lo, hi), vec.at(T, v, k, lo2, hi2)) {
+  ghost let _ = vec.len_exchange(T, v, i, b, ilo, ihi, blo, bhi);
+  ghost let hx: k < vec.len(vec.exchange(T, v, i, b, ilo, ihi, blo, bhi)) = auto;
+  ghost let ox: heap.other(i, b, k) < vec.len(v) = auto;
+  ghost let oy: 0 <= heap.other(i, b, k) = auto;
+  eq.trans(
+    vec.equal_at(T, w, vec.exchange(T, v, i, b, ilo, ihi, blo, bhi), eq.sym(wis), k, lo, hi, hx),
+    eq.trans(
+      heap.order.at_exchange(T, v, i, b, ilo, ihi, blo, bhi, k, lo, hx, oy, ox),
+      heap.order.at_index(T, v, heap.other(i, b, k), k, auto, oy, ox, lo2, hi2)
+    ),
+  )
+}
+
+fn heap.order.len_of(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost b: i64, ghost w: vec.Vec(T),
+  ghost ilo: 0 <= i, ghost ihi: i < vec.len(v), ghost blo: 0 <= b, ghost bhi: b < vec.len(v),
+  ghost wis: Eq(vec.Vec(T), vec.exchange(T, v, i, b, ilo, ihi, blo, bhi), w)
+) -> Eq(i64, vec.len(w), vec.len(v)) {
+  eq.trans(
+    eq.cong(
+      vec.Vec(T), i64, fn(ref v: vec.Vec(T)) => vec.len(v), w,
+      vec.exchange(T, v, i, b, ilo, ihi, blo, bhi), eq.sym(wis)
+    ),
+    vec.len_exchange(T, v, i, b, ilo, ihi, blo, bhi)
+  )
+}
+
+fn heap.order.first_kept(
+  ghost T: Own, ghost le: (ref x: T, ref y: T) -> Bool, ghost v: vec.Vec(T), ghost i: i64,
+  ghost b: i64, ghost w: vec.Vec(T), ghost c: i64, ghost ilo: 0 <= i, ghost ihi: i < vec.len(v),
+  ghost blo: 0 <= b, ghost bhi: b < vec.len(v),
+  ghost wis: Eq(vec.Vec(T), vec.exchange(T, v, i, b, ilo, ihi, blo, bhi), w), ghost more: i < c,
+  ghost far: b < c, ghost lo: 0 <= c, ghost hi: c < vec.len(w) - 1, ghost hi2: c < vec.len(v) - 1
+) -> Eq(i64, heap.first(T, le, w, c, lo, hi), heap.first(T, le, v, c, lo, hi2)) {
+  eq.cong(
+    Bool, i64, fn(g: Bool) => if !g { c + 1 } else { c }, le(vec.at(T, w, c), vec.at(T, w, c + 1)),
+    le(vec.at(T, v, c), vec.at(T, v, c + 1)),
+    eq.trans(
+      eq.cong(
+        T, Bool, fn(ref z: T) => le(z, vec.at(T, w, c + 1)), vec.at(T, w, c), vec.at(T, v, c),
+        heap.order.kept_at(T, v, i, b, w, c, ilo, ihi, blo, bhi, wis, more, far)
+      ),
+      eq.cong(
+        T, Bool, fn(ref z: T) => le(vec.at(T, v, c), z), vec.at(T, w, c + 1), vec.at(T, v, c + 1),
+        heap.order.kept_at(T, v, i, b, w, c + 1, ilo, ihi, blo, bhi, wis)
+      ),
+    ),
+  )
+}
+
+// The places that `heap.fast` looks at, as facts about numbers.
+type heap.Far(n: i64, m: i64, i: i64) {
+  far(
+    ghost ihi: i < m, ghost inside: i < i64.shr_u(n, 1), ghost llo: 0 <= 2 * i + 1,
+    ghost lhi: 2 * i + 1 < m - 1, ghost plo: 0 <= 2 * (2 * i + 1) + 1,
+    ghost phi: 2 * (2 * i + 1) + 1 < m - 1, ghost qlo: 0 <= 2 * (2 * i + 1) + 1 + 2,
+    ghost qhi: 2 * (2 * i + 1) + 1 + 2 < m - 1
+  ),
+}
+
+fn heap.order.few(
+  ghost n: i64, ghost i: i64, ghost lo: 0 <= i, ghost two: i < i64.shr_u(n, 2) - 2, ghost nn: 0 <= n
+) -> i < 2305843009213693950 {
+  auto
+}
+
+fn heap.order.four(
+  ghost n: i64, ghost m: i64, ghost i: i64, ghost len: Eq(i64, m, n), ghost nn: 0 <= m,
+  ghost lo: 0 <= i, ghost two: i < i64.shr_u(n, 2) - 2
+) -> 4 * i + 8 < n {
+  auto
+}
+
+fn heap.order.far(
+  ghost n: i64, ghost m: i64, ghost i: i64, ghost len: Eq(i64, m, n), ghost nn: 0 <= m,
+  ghost lo: 0 <= i, ghost two: i < i64.shr_u(n, 2) - 2
+) -> heap.Far(n, m, i) {
+  ghost let four: 4 * i + 8 < n = auto;
+  heap.Far.far(n, m, i)
+}
+
+type heap.Near(n: i64, m: i64, i: i64, right: Bool, b: i64, next: i64) {
+  near(
+    ghost blo: 0 <= b, ghost bhi: b < m, ghost half: b < i64.shr_u(n, 1), ghost more: i < 2 * b + 1,
+    ghost far: b < 2 * b + 1, ghost clo: 0 <= 2 * b + 1, ghost chi: 2 * b + 1 < m - 1,
+    ghost nlo: 0 <= next, ghost nhi: next < m, ghost on: i < next,
+    ghost is: Eq(i64, 2 * b + 1, if right { 2 * (2 * i + 1) + 1 + 2 } else { 2 * (2 * i + 1) + 1 })
+  ),
+}
+
+// Facts about the two choices alone, so that nothing else is looked at.
+fn heap.order.near_low(
+  ghost right: Bool, ghost l: i64, ghost b: i64,
+  ghost is: Eq(i64, b, if right { l + 1 } else { l }), ghost lo: 0 <= l,
+  ghost hi: l < 4611686018427387900
+) -> l <= b && b <= l + 1 {
+  auto
+}
+
+fn heap.order.near_next(
+  ghost right: Bool, ghost gl: Bool, ghost gr: Bool, ghost p: i64, ghost next: i64,
+  ghost is: Eq(
+    i64, next, if right { if gr { p + 2 + 1 } else { p + 2 } } else { if gl { p + 1 } else { p } }
+  ),
+  ghost lo: 0 <= p, ghost hi: p < 9223372036854775800
+) -> p <= next && next <= p + 3 {
+  auto
+}
+
+fn heap.order.near_at(
+  ghost right: Bool, ghost l: i64, ghost b: i64,
+  ghost is: Eq(i64, b, if right { l + 1 } else { l }), ghost lo: 0 <= l,
+  ghost hi: l < 4611686018427387900
+) -> Eq(i64, 2 * b + 1, if right { 2 * l + 1 + 2 } else { 2 * l + 1 }) {
+  auto
+}
+
+fn heap.order.near_of(
+  ghost n: i64, ghost m: i64, ghost i: i64, ghost len: Eq(i64, m, n), ghost lo: 0 <= i,
+  ghost hi: i < 2305843009213693950, ghost four: 4 * i + 8 < n, ghost right: Bool, ghost b: i64,
+  ghost next: i64, ghost b1: 2 * i + 1 <= b && b <= 2 * i + 1 + 1,
+  ghost n1: 2 * (2 * i + 1) + 1 <= next && next <= 2 * (2 * i + 1) + 1 + 3,
+  ghost is: Eq(i64, 2 * b + 1, if right { 2 * (2 * i + 1) + 1 + 2 } else { 2 * (2 * i + 1) + 1 })
+) -> heap.Near(n, m, i, right, b, next) {
+  heap.Near.near(
+    n, m, i, right, b, next, auto, auto, auto, auto, auto, auto, auto, auto, auto, auto, is
+  )
+}
+
+fn heap.order.near(
+  ghost n: i64, ghost m: i64, ghost i: i64, ghost len: Eq(i64, m, n), ghost nn: 0 <= m,
+  ghost lo: 0 <= i, ghost two: i < i64.shr_u(n, 2) - 2, ghost right: Bool, ghost b: i64,
+  ghost bis: Eq(i64, b, if right { 2 * i + 1 + 1 } else { 2 * i + 1 }), ghost gl: Bool,
+  ghost gr: Bool, ghost next: i64,
+  ghost nis: Eq(
+    i64, next,
+    if right {
+      if gr { 2 * (2 * i + 1) + 1 + 2 + 1 } else { 2 * (2 * i + 1) + 1 + 2 }
+    } else {
+      if gl { 2 * (2 * i + 1) + 1 + 1 } else { 2 * (2 * i + 1) + 1 }
+    },
+  ),
+) -> heap.Near(n, m, i, right, b, next) {
+  ghost let four: 4 * i + 8 < n = heap.order.four(n, m, i, len, nn, lo, two);
+  ghost let hi: i < 2305843009213693950 = heap.order.few(n, i, lo, two);
+  heap.order.near_of(
+    n, m, i, len, lo, hi, four, right, b, next, heap.order.near_low(right, 2 * i + 1, b, bis),
+    heap.order.near_next(right, gl, gr, 2 * (2 * i + 1) + 1, next, nis),
+    heap.order.near_at(right, 2 * i + 1, b, bis)
+  )
+}
+
+// `heap.below` one level further down, after the exchange above it, from what is known of the vector before.
+fn heap.order.next_is(
+  ghost T: Own, ghost le: (ref x: T, ref y: T) -> Bool, ghost n: i64, ghost v: vec.Vec(T),
+  ghost i: i64, ghost ilo: 0 <= i, ghost b: i64, ghost ihi: i < vec.len(v), ghost blo: 0 <= b,
+  ghost bhi: b < vec.len(v), ghost w: vec.Vec(T),
+  ghost wis: Eq(vec.Vec(T), vec.exchange(T, v, i, b, ilo, ihi, blo, bhi), w),
+  ghost wl: Eq(i64, vec.len(w), n), ghost inside: b < i64.shr_u(n, 1), ghost more: i < 2 * b + 1,
+  ghost far: b < 2 * b + 1, ghost clo: 0 <= 2 * b + 1, ghost chi: 2 * b + 1 < vec.len(v) - 1,
+  ghost right: Bool, ghost p: i64, ghost plo: 0 <= p, ghost phi: p < vec.len(v) - 1, ghost q: i64,
+  ghost qlo: 0 <= q, ghost qhi: q < vec.len(v) - 1,
+  ghost is: Eq(i64, 2 * b + 1, if right { q } else { p })
+) -> Eq(
+  i64, heap.below(T, le, n, w, b, wl, blo, inside),
+  if right { heap.first(T, le, v, q, qlo, qhi) } else { heap.first(T, le, v, p, plo, phi) }
+) {
+  ghost let whi: 2 * b + 1
+    < vec.len(w)
+      - 1 = eq.trans(
+        eq.cong(
+          i64, Bool, fn(m: i64) => 2 * b + 1 < m - 1, vec.len(w), vec.len(v),
+          heap.order.len_of(T, v, i, b, w, ilo, ihi, blo, bhi, wis)
+        ),
+        chi
+      );
+  eq.trans(
+    heap.order.below_is(T, le, n, w, b, wl, blo, inside, clo, whi), eq.trans(
+      heap.order.first_kept(
+        T, le, v, i, b, w, 2 * b + 1, ilo, ihi, blo, bhi, wis, more, far, clo, whi, chi
+      ),
+      match right as r returns (ghost is: Eq(i64, 2 * b + 1, if r { q } else { p })) -> Eq(
+        i64, heap.first(T, le, v, 2 * b + 1, clo, chi),
+        if r { heap.first(T, le, v, q, qlo, qhi) } else { heap.first(T, le, v, p, plo, phi) }
+      ) {
+        true => fn(ghost is) => heap.order.first_at(T, le, v, 2 * b + 1, q, is, clo, chi, qlo, qhi),
+        false => fn(ghost is) => heap.order.first_at(
+          T, le, v, 2 * b + 1, p, is, clo, chi, plo, phi
+        ),
+      } (is),
+    ),
+  )
+}
+
+// `vec.exchange` with the length.
+fn heap.swapped(
+  ghost T: Own, ghost n: i64, v: vec.Vec(T), i: i64, j: i64, ghost len: Eq(i64, vec.len(v), n),
+  ghost ilo: 0 <= i, ghost ihi: i < vec.len(v), ghost jlo: 0 <= j, ghost jhi: j < vec.len(v)
+) -> heap.Fell(T, n, vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi)) {
+  heap.Fell.fell(
+    T, n, vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi),
+    vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi),
+    heap.order.len_same(T, v, i, j, n, ilo, ihi, jlo, jhi, len),
+    refl(vec.Vec(T), vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi))
+  )
+}
+
+// `heap.down` that looks at two levels at a time: the items two below are read before it is known which of them matter, so
+// that the reads do not wait for the comparisons. The result is the same.
+fn heap.fast(
+  ghost T: Own, le: (ref x: T, ref y: T) -> Bool, n: i64, v: vec.Vec(T), i: i64,
+  ghost goal: vec.Vec(T), ghost len: Eq(i64, vec.len(v), n), ghost lo: 0 <= i,
+  ghost is: Eq(vec.Vec(T), goal, heap.down(T, le, n, v, i, len, lo).value)
+) -> heap.Fell(T, n, goal) decreases n - i {
+  if i < i64.shr_u(n, 2) - 2 with two {
+    ghost let nn: 0 <= vec.len(v) = vec.len_nonneg(T, v);
+    let far(ihi, inside, llo, lhi, plo, phi, qlo, qhi) = heap.order.far(
+      n, vec.len(v), i, len, nn, lo, two
+    );
+    let l = 2 * i + 1;
+    let p = 2 * l + 1;
+    let q = p + 2;
+    let right = heap.second(T, le, v, l, llo, lhi);
+    let gl = heap.second(T, le, v, p, plo, phi);
+    let gr = heap.second(T, le, v, q, qlo, qhi);
+    let below = if right { l + 1 } else { l };
+    let next = if right { if gr { q + 1 } else { q } } else { if gl { p + 1 } else { p } };
+    let near(blo, bhi, half, more, under, clo, chi, nlo, nhi, on, at) = heap.order.near(
+      n, vec.len(v), i, len, nn, lo, two, right, below, refl(i64, below), gl, gr, next,
+      refl(i64, next)
+    );
+    ghost let b: Eq(i64, heap.below(T, le, n, v, i, len, lo, inside), below) = heap.order.below_is(
+      T, le, n, v, i, len, lo, inside, llo, lhi
+    );
+    if le(vec.at(T, v, i, lo, ihi), vec.at(T, v, below, blo, bhi)) with fine {
+      heap.Fell.fell(
+        T, n, goal, v, len,
+        eq.trans(
+          is, heap.order.stays(T, le, n, v, i, len, lo, inside, below, b, ihi, blo, bhi, fine)
+        ),
+      )
+    } else {
+      ghost let u: vec.Vec(T) = v;
+      let fell(w, wl, wis) = heap.swapped(T, n, v, i, below, len, lo, ihi, blo, bhi);
+      ghost let gone: Eq(vec.Vec(T), goal, heap.down(T, le, n, w, below, wl, blo).value) = eq.trans(
+        is,
+        heap.order.goes(T, le, n, u, i, len, lo, inside, below, b, ihi, blo, bhi, fine, w, wis, wl)
+      );
+      ghost let c: Eq(
+        i64, heap.below(T, le, n, w, below, wl, blo, half), next
+      ) = heap.order.next_is(
+        T, le, n, u, i, lo, below, ihi, blo, bhi, w, wis, wl, half, more, under, clo, chi, right, p,
+        plo, phi, q, qlo, qhi, at
+      );
+      ghost let same: Eq(i64, vec.len(w), vec.len(u)) = heap.order.len_of(
+        T, u, i, below, w, lo, ihi, blo, bhi, wis
+      );
+      ghost let bhi: below
+        < vec.len(w) = heap.order.less_of(below, vec.len(u), vec.len(w), same, bhi);
+      ghost let nhi: next
+        < vec.len(w) = heap.order.less_of(next, vec.len(u), vec.len(w), same, nhi);
+      if le(vec.at(T, w, below, blo, bhi), vec.at(T, w, next, nlo, nhi)) with fine {
+        heap.Fell.fell(
+          T, n, goal, w, wl,
+          eq.trans(
+            gone, heap.order.stays(T, le, n, w, below, wl, blo, half, next, c, bhi, nlo, nhi, fine)
+          ),
+        )
+      } else {
+        ghost let t: vec.Vec(T) = w;
+        let fell(x, xl, xis) = heap.swapped(T, n, w, below, next, wl, blo, bhi, nlo, nhi);
+        ghost let end: Eq(vec.Vec(T), goal, heap.down(T, le, n, x, next, xl, nlo).value) = eq.trans(
+          gone,
+          heap.order.goes(
+            T, le, n, t, below, wl, blo, half, next, c, bhi, nlo, nhi, fine, x, xis, xl
+          ),
+        );
+        heap.fast(T, le, n, x, next, goal, xl, nlo, end)
+      }
+    }
+  } else {
+    match heap.down(T, le, n, v, i, len, lo) with down {
+      sized(w, wl) => heap.Fell.fell(T, n, goal, w, wl, eq.trans(is, auto)),
+    }
+  }
+}
+
 fn heap.order.out(
   ghost T: Own, ghost le: (ref x: T, ref y: T) -> Bool, ghost v: vec.Vec(T), ghost i: i64,
   ghost j: i64, ghost out: vec.len(v) <= j
@@ -965,22 +1452,20 @@ fn heap.order.down_ordered(
   fn(ghost j, ghost some, ghost from) => {
     ghost let is: heap.rel(T, le, heap.down(T, le, n, v, i, len, lo).value, heap.above(j), j) = if i
       < i64.shr_u(n, 1) with inside {
-      ghost let more: i
-        < heap.below(T, le, n, v, i) = heap.order.below_more(T, le, n, v, i, len, lo, inside);
-      ghost let blo: 0
-        <= heap.below(T, le, n, v, i) = heap.order.below_lo(T, le, n, v, i, len, lo, inside);
-      ghost let bhi: heap.below(T, le, n, v, i)
-        < vec.len(v) = heap.order.below_hi(T, le, n, v, i, len, lo, inside);
+      ghost let b: i64 = heap.below(T, le, n, v, i);
+      ghost let more: i < b = heap.order.below_more(T, le, n, v, i, len, lo, inside);
+      ghost let blo: 0 <= b = heap.order.below_lo(T, le, n, v, i, len, lo, inside);
+      ghost let bhi: b < vec.len(v) = heap.order.below_hi(T, le, n, v, i, len, lo, inside);
       ghost let ihi: i
         < vec.len(v) = heap.order.less_of(
           i, n, vec.len(v), len, heap.order.half(i, n, heap.order.nonneg(T, v, n, len), lo, inside)
         );
       ghost let first: (ghost jn: i64) -> (ghost some: 0 < jn)
         -> (ghost of: Eq(i64, heap.above(jn), i))
-        -> heap.rel(T, le, v, heap.below(T, le, n, v, i), jn) = fn(
-          ghost jn, ghost some, ghost of
-        ) => heap.order.below_first(T, le, o, n, v, i, len, lo, inside, jn, some, of);
-      if le(vec.at(v, i), vec.at(v, heap.below(T, le, n, v, i))) with fine {
+        -> heap.rel(T, le, v, b, jn) = fn(ghost jn, ghost some, ghost of) => heap.order.below_first(
+          T, le, o, n, v, i, len, lo, inside, jn, some, of
+        );
+      if le(vec.at(v, i), vec.at(v, b)) with fine {
         heap.order.vec(
           T, le, heap.down(T, le, n, v, i, len, lo).value, v, heap.above(j), j,
           heap.order.down_stop(T, le, n, v, i, len, lo, inside, blo, bhi, fine),
@@ -988,9 +1473,8 @@ fn heap.order.down_ordered(
             heap.order.at(
               T, le, v, i, j, heap.above(j), j, auto, refl(i64, j),
               heap.order.trans(
-                T, le, o, v, i, heap.below(T, le, n, v, i), j, blo, bhi,
-                heap.order.le(T, le, v, i, heap.below(T, le, n, v, i), auto, auto, blo, bhi, fine),
-                first(j, some, auto)
+                T, le, o, v, i, b, j, blo, bhi,
+                heap.order.le(T, le, v, i, b, auto, auto, blo, bhi, fine), first(j, some, auto)
               ),
             )
           } else {
@@ -998,30 +1482,24 @@ fn heap.order.down_ordered(
           },
         )
       } else {
-        ghost let back = heap.order.no(
-          T, le, o, v, i, heap.below(T, le, n, v, i), auto, auto, blo, bhi, fine
-        );
-        ghost let up: Eq(i64, heap.above(heap.below(T, le, n, v, i)), i) = heap.order.below_up(
+        ghost let back = heap.order.no(T, le, o, v, i, b, auto, auto, blo, bhi, fine);
+        ghost let up: Eq(i64, heap.above(b), i) = heap.order.below_up(
           T, le, n, v, i, len, lo, inside
         );
         heap.order.vec(
           T, le, heap.down(T, le, n, v, i, len, lo).value,
-          heap.down(
-            T, le, n, vec.exchange(T, v, i, heap.below(T, le, n, v, i)), heap.below(T, le, n, v, i)
-          ).value,
-          heap.above(j), j, heap.order.down_go(T, le, n, v, i, len, lo, inside, blo, bhi, fine),
+          heap.down(T, le, n, vec.exchange(T, v, i, b), b).value, heap.above(j), j,
+          heap.order.down_go(T, le, n, v, i, len, lo, inside, blo, bhi, fine),
           heap.order.down_ordered(
-            T, le, o, n, vec.exchange(T, v, i, heap.below(T, le, n, v, i)),
-            heap.below(T, le, n, v, i), k,
-            heap.order.len_same(T, v, i, heap.below(T, le, n, v, i), n, auto, auto, blo, bhi, len),
-            blo, heap.order.le_less(k, i, heap.below(T, le, n, v, i), ki, more),
+            T, le, o, n, vec.exchange(T, v, i, b), b, k,
+            heap.order.len_same(T, v, i, b, n, auto, auto, blo, bhi, len), blo,
+            heap.order.le_less(k, i, b, ki, more),
             fn(ghost jn, ghost some, ghost from, ghost ne) => heap.order.down_rest(
-              T, le, v, i, heap.below(T, le, n, v, i), auto, auto, blo, bhi, k, more, up, rest,
-              over, first, back, jn, some, from, ne
+              T, le, v, i, b, auto, auto, blo, bhi, k, more, up, rest, over, first, back, jn, some,
+              from, ne
             ),
             fn(ghost jn, ghost some, ghost of, ghost pos, ghost from) => heap.order.down_over(
-              T, le, v, i, heap.below(T, le, n, v, i), auto, auto, blo, bhi, k, more, up, ki, rest,
-              jn, some, of
+              T, le, v, i, b, auto, auto, blo, bhi, k, more, up, ki, rest, jn, some, of
             ),
           )(j, some, from),
         )
@@ -1180,17 +1658,15 @@ fn heap.order.down_after(
   fn(ghost j) => {
     ghost let is: heap.after(T, le, x, heap.down(T, le, n, v, i, len, lo).value, j) = if i
       < i64.shr_u(n, 1) with inside {
-      ghost let more: i
-        < heap.below(T, le, n, v, i) = heap.order.below_more(T, le, n, v, i, len, lo, inside);
-      ghost let blo: 0
-        <= heap.below(T, le, n, v, i) = heap.order.below_lo(T, le, n, v, i, len, lo, inside);
-      ghost let bhi: heap.below(T, le, n, v, i)
-        < vec.len(v) = heap.order.below_hi(T, le, n, v, i, len, lo, inside);
+      ghost let b: i64 = heap.below(T, le, n, v, i);
+      ghost let more: i < b = heap.order.below_more(T, le, n, v, i, len, lo, inside);
+      ghost let blo: 0 <= b = heap.order.below_lo(T, le, n, v, i, len, lo, inside);
+      ghost let bhi: b < vec.len(v) = heap.order.below_hi(T, le, n, v, i, len, lo, inside);
       ghost let ihi: i
         < vec.len(v) = heap.order.less_of(
           i, n, vec.len(v), len, heap.order.half(i, n, heap.order.nonneg(T, v, n, len), lo, inside)
         );
-      if le(vec.at(v, i), vec.at(v, heap.below(T, le, n, v, i))) with fine {
+      if le(vec.at(v, i), vec.at(v, b)) with fine {
         heap.order.after_vec(
           T, le, x, heap.down(T, le, n, v, i, len, lo).value, v, j,
           heap.order.down_stop(T, le, n, v, i, len, lo, inside, blo, bhi, fine), all(j)
@@ -1198,17 +1674,12 @@ fn heap.order.down_after(
       } else {
         heap.order.after_vec(
           T, le, x, heap.down(T, le, n, v, i, len, lo).value,
-          heap.down(
-            T, le, n, vec.exchange(T, v, i, heap.below(T, le, n, v, i)), heap.below(T, le, n, v, i)
-          ).value,
-          j, heap.order.down_go(T, le, n, v, i, len, lo, inside, blo, bhi, fine),
+          heap.down(T, le, n, vec.exchange(T, v, i, b), b).value, j,
+          heap.order.down_go(T, le, n, v, i, len, lo, inside, blo, bhi, fine),
           heap.order.down_after(
-            T, le, n, vec.exchange(T, v, i, heap.below(T, le, n, v, i)), heap.below(T, le, n, v, i),
-            heap.order.len_same(T, v, i, heap.below(T, le, n, v, i), n, auto, auto, blo, bhi, len),
-            blo, x,
-            heap.order.after_exchange(
-              T, le, x, v, i, heap.below(T, le, n, v, i), auto, auto, blo, bhi, all
-            ),
+            T, le, n, vec.exchange(T, v, i, b), b,
+            heap.order.len_same(T, v, i, b, n, auto, auto, blo, bhi, len), blo, x,
+            heap.order.after_exchange(T, le, x, v, i, b, auto, auto, blo, bhi, all)
           )(j),
         )
       }
@@ -1357,10 +1828,7 @@ fn heap.order.top_ordered(
   ghost first: T,
   ghost swapped: Eq(vec.Taken(T), vec.swap(T, v, 0, x, auto, some), vec.Taken.taken(all, first)),
   ghost w: vec.Vec(T), ghost len: Eq(i64, vec.len(w), vec.len(all)),
-  ghost down: Eq(
-    vec.Sized(T, vec.len(all)), heap.down(T, le, vec.len(all), all, 0),
-    vec.Sized.sized(T, vec.len(all), w, len)
-  ),
+  ghost down: Eq(vec.Vec(T), heap.down(T, le, vec.len(all), all, 0).value, w),
   ghost was: heap.Ordered(T, le, v)
 ) -> heap.Ordered(T, le, w) {
   ghost let is: Eq(vec.Vec(T), all, vec.swap(T, v, 0, x, auto, some).rest) = auto;
@@ -1369,12 +1837,7 @@ fn heap.order.top_ordered(
   );
   fn(ghost j, ghost pos) => {
     heap.order.vec(
-      T, le, w, heap.down(T, le, vec.len(all), all, 0).value, heap.above(j), j,
-      eq.cong(
-        vec.Sized(T, vec.len(all)), vec.Vec(T), fn(s: vec.Sized(T, vec.len(all))) => s.value,
-        vec.Sized.sized(T, vec.len(all), w, len), heap.down(T, le, vec.len(all), all, 0),
-        eq.sym(down)
-      ),
+      T, le, w, heap.down(T, le, vec.len(all), all, 0).value, heap.above(j), j, eq.sym(down),
       heap.order.down_ordered(
         T, le, o, vec.len(all), all, 0, 0, auto, auto, auto, fn(
           ghost jn, ghost pos, ghost from, ghost ne
@@ -1528,10 +1991,7 @@ fn heap.order.top_least(
   ghost some: 0 < vec.len(v), ghost all: vec.Vec(T), ghost first: T,
   ghost swapped: Eq(vec.Taken(T), vec.swap(T, v, 0, x, auto, some), vec.Taken.taken(all, first)),
   ghost w: vec.Vec(T), ghost len: Eq(i64, vec.len(w), vec.len(all)),
-  ghost down: Eq(
-    vec.Sized(T, vec.len(all)), heap.down(T, le, vec.len(all), all, 0),
-    vec.Sized.sized(T, vec.len(all), w, len)
-  ),
+  ghost down: Eq(vec.Vec(T), heap.down(T, le, vec.len(all), all, 0).value, w),
   ghost least: heap.Least(T, le, z, v), ghost zx: le(z, x)
 ) -> heap.Least(T, le, z, w) {
   ghost let is: Eq(vec.Vec(T), all, vec.swap(T, v, 0, x, auto, some).rest) = auto;
@@ -1540,12 +2000,7 @@ fn heap.order.top_least(
   );
   fn(ghost j) => {
     heap.order.after_vec(
-      T, le, z, w, heap.down(T, le, vec.len(all), all, 0).value, j,
-      eq.cong(
-        vec.Sized(T, vec.len(all)), vec.Vec(T), fn(s: vec.Sized(T, vec.len(all))) => s.value,
-        vec.Sized.sized(T, vec.len(all), w, len), heap.down(T, le, vec.len(all), all, 0),
-        eq.sym(down)
-      ),
+      T, le, z, w, heap.down(T, le, vec.len(all), all, 0).value, j, eq.sym(down),
       heap.order.down_after(T, le, vec.len(all), all, 0, auto, auto, z, fn(ghost jn) => {
         ghost let r: heap.after(T, le, z, vec.swap(T, v, 0, x, auto, some).rest, jn) = if 0 <= jn
           && jn < vec.len(vec.swap(T, v, 0, x, auto, some).rest) with inside {
@@ -1590,10 +2045,7 @@ fn heap.order.taken_least(
     vec.Taken(T), vec.swap(T, rest, 0, last, auto, more), vec.Taken.taken(all, first)
   ),
   ghost w: vec.Vec(T), ghost len: Eq(i64, vec.len(w), vec.len(all)),
-  ghost down: Eq(
-    vec.Sized(T, vec.len(all)), heap.down(T, le, vec.len(all), all, 0),
-    vec.Sized.sized(T, vec.len(all), w, len)
-  ),
+  ghost down: Eq(vec.Vec(T), heap.down(T, le, vec.len(all), all, 0).value, w),
   ghost is: Eq(T, first, vec.at(T, v, 0, auto, some)), ghost was: heap.Ordered(T, le, v)
 ) -> heap.Least(T, le, first, w) {
   ghost let least: heap.Least(T, le, first, v) = heap.order.least_same(
@@ -1652,8 +2104,11 @@ fn heap.pop(
                 T, first, vec.at(T, rest, 0, lo, more), vec.at(T, from.items, 0, lo, hi), auto,
                 heap.first_stays(T, from.items, some, rest, last, popped, lo, more, hi)
               );
-            match heap.down(T, le, vec.len(all), all, 0) with down {
-              sized(w, wl) => heap.Popped.popped(
+            match heap.fast(
+              T, le, vec.len(all), all, 0, heap.down(T, le, vec.len(all), all, 0).value, auto, auto,
+              refl(vec.Vec(T), heap.down(T, le, vec.len(all), all, 0).value)
+            ) {
+              fell(w, wl, down) => heap.Popped.popped(
                 T, le, from, heap.len(from) - 1, heap.Heap.heap(w), first, auto, is,
                 fn(ghost o, ghost was) => heap.order.top_ordered(
                   T, le, o, rest, last, more, all, first, swapped, w, wl, down,
@@ -1723,8 +2178,11 @@ fn heap.replace(
   ghost let from: heap.Heap(T, le) = heap.Heap.heap(v);
   ghost let put: T = x;
   match vec.swap(T, v, 0, x, auto, some) with swapped {
-    taken(all, first) => match heap.down(T, le, vec.len(all), all, 0) with down {
-      sized(w, wl) => heap.Replaced.popped(
+    taken(all, first) => match heap.fast(
+      T, le, vec.len(all), all, 0, heap.down(T, le, vec.len(all), all, 0).value, auto, auto,
+      refl(vec.Vec(T), heap.down(T, le, vec.len(all), all, 0).value)
+    ) {
+      fell(w, wl, down) => heap.Replaced.popped(
         T, le, from, put, heap.Heap.heap(w), first, auto,
         fn(ghost lo: 0 <= 0, ghost hi: 0 < vec.len(from.items)) => auto,
         fn(ghost o, ghost was) => heap.order.top_ordered(
