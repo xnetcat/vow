@@ -6,7 +6,7 @@
 
 - **A sum, difference or product that does not fit into an `i64`** ends the program; before, it wrapped around. Where it is meant to wrap, write
   `+%`, `-%` or `*%`, or put `overflow wrap` into `vow.pkg`.
-- `sql.conn(..)`, for a driver of your own, takes the dialect in front of the state, such as `sql.Dialect.other()` (`E2002`).
+- `sql.conn(..)`, for a driver of your own, takes the dialect in front of the state, such as `sql.Dialect.other()` (`E1008`).
 - A package may not be named like one of the new modules (`E4011`): `i8`, `i16`, `i32`, `i128`, `u8`, `u16`, `u32`, `u64`, `usize`, `operators`, `query`, `said`.
 - A program can no longer declare `i64.add_fits`, `i64.add_exact` or `i64.add_or_stop`, nor those of `sub` and `mul` (`E1003`).
 
