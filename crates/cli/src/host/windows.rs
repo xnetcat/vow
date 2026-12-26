@@ -102,6 +102,12 @@ pub const LIMITS_MEMORY: bool = false;
 /// Nothing to do before a test starts: its time is measured by `vow test`, and [`Watch`] ends it.
 pub fn limit(_command: &mut Command, _memory: u64, _seconds: u64) {}
 
+/// There is no such limit here.
+pub fn limit_files(_command: &mut Command, _bytes: u64) {}
+
+/// There is no such question here.
+pub fn ask_to_end(_child: &Child) {}
+
 /// The stack of a program is a part of its file here, and nothing else is inherited.
 pub fn inherited_limits() -> [u64; 4] {
     [0; 4]

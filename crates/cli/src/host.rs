@@ -95,6 +95,39 @@ pub fn limit(command: &mut Command, memory: u64, seconds: u64) {
     }
 }
 
+/// The most bytes that a process, and what it starts, may write to one file.
+pub fn limit_files(command: &mut Command, bytes: u64) {
+    use std::os::unix::process::CommandExt;
+    #[repr(C)]
+    struct RLimit {
+        current: u64,
+        maximum: u64,
+    }
+    extern "C" {
+        fn setrlimit(resource: i32, limit: *const RLimit) -> i32;
+    }
+    const RLIMIT_FSIZE: i32 = 1;
+    // SAFETY: the closure runs between `fork` and `exec` and only makes a system call, on a value it owns.
+    unsafe {
+        command.pre_exec(move || {
+            // A limit that is lower already stays: raising it fails, harmlessly.
+            setrlimit(RLIMIT_FSIZE, &RLimit { current: bytes, maximum: bytes });
+            Ok(())
+        });
+    }
+}
+
+/// Asks a process to end, so that it can end what it started, too.
+pub fn ask_to_end(child: &Child) {
+    extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    if let Ok(pid) = i32::try_from(child.id()) {
+        // SAFETY: the process was not waited for yet, so the number is still its own. 15 is SIGTERM.
+        unsafe { kill(pid, 15) };
+    }
+}
+
 /// Lets a process die with this one, however that ends (on macOS, [`Watch`] sees to it).
 pub fn ends_with_us(command: &mut Command) {
     limit(command, u64::MAX, u64::MAX);

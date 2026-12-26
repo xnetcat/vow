@@ -402,4 +402,33 @@ mod tests {
         }
         std::fs::remove_dir_all(&cache).expect("rm");
     }
+
+    #[test]
+    fn a_tree_that_names_itself_many_times_is_given_up_early() {
+        let mut s = Store::default();
+        let blob = s.put("blob", b"x".to_vec());
+        let mut tree = s.put("tree", (0..8).flat_map(|i| entry("100644", &format!("f{i}"), &blob)).collect());
+        let mut empty = s.put("tree", Vec::new());
+        for _ in 0..40 {
+            tree = s.put("tree", (0..8).flat_map(|i| entry("40000", &format!("d{i}"), &tree)).collect());
+            empty = s.put("tree", (0..8).flat_map(|i| entry("40000", &format!("d{i}"), &empty)).collect());
+        }
+        for t in [tree, empty] {
+            let rev = s.commit(&[("40000", "sub", &t)]);
+            let mut asked = 0;
+            let all = files_of(&rev, |name, _, _| {
+                asked += 1;
+                s.0.get(name).cloned().ok_or_else(|| "gone".into())
+            });
+            assert_eq!(all.expect_err("too much"), too_many());
+            assert!(asked < 50, "each tree is asked for once, not {asked} times");
+        }
+        // One that goes down and down.
+        let mut deep = s.put("tree", entry("100644", "f", &blob));
+        for _ in 0..3000 {
+            deep = s.put("tree", entry("40000", "d", &deep));
+        }
+        let rev = s.commit(&[("40000", "sub", &deep)]);
+        assert!(s.files(&rev).expect_err("too deep").contains("4096"));
+    }
 }
