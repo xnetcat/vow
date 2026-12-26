@@ -7,7 +7,8 @@
 //!
 //! A [`Shelf`] is such a directory with one file per key: a mark that names the kind of entry, the key, the contents
 //! and a code of all three that only the user's key makes (`key.rs`). What does not fit together counts as nothing. Files are written under
-//! another name and renamed, so that who reads sees all of one or nothing.
+//! another name and renamed, so that who reads sees all of one or nothing. What came into a cache from elsewhere can be a link or a pipe:
+//! [`regular`] opens neither, and nothing is done to a file before its code fits.
 //!
 //! [`tidy`] keeps the cache below [`MOST`]. Each use of an entry that has not been used for a day renews the time of its
 //! file, and what was not used for longest goes first. A cache can be put anywhere, so files that no cache wrote stay.
@@ -37,19 +38,20 @@ const ENTRY: &[u8] = b"VOW";
 /// What the names of the directories of a cache start with, now and in other versions. A number follows.
 const KINDS: [&str; 7] = ["v", "tests-", "last-", "runs-", "units-", "said-", "code-"];
 
-/// The directory `name` in the cache `cache`. Both are made for their user alone if they are not there. An error, which says
-/// which directory it is, when others can write to one of them, or when it is another user's or a link.
-pub fn open(cache: &Path, name: &str) -> io::Result<PathBuf> {
+/// The directory `name` in the cache `cache`, and the key that its entries are written with. Both directories are made for their user
+/// alone if they are not there. An error, which says what it is about, when others can write to one of them, when it is another
+/// user's or a link, or when there is no key. Then nothing is made in the cache.
+pub fn open(cache: &Path, name: &str) -> io::Result<(PathBuf, Key)> {
     debug_assert!(is_ours(name), "{name}: nobody would remove old entries");
     // Without a `/` at the end, which would follow a link.
     let cache: PathBuf = cache.components().collect();
-    if let Some(above) = cache.parent() {
-        fs::create_dir_all(above).map_err(|e| at(above, &e))?;
-    }
+    let above = cache.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    fs::create_dir_all(above).map_err(|e| at(above, &e))?;
+    let key = Key::mine(above)?;
     let dir = cache.join(name);
     private(&cache)?;
     private(&dir)?;
-    Ok(dir)
+    Ok((dir, key))
 }
 
 fn at(dir: &Path, e: &io::Error) -> io::Error {
@@ -105,7 +107,8 @@ pub struct Shelf {
 impl Shelf {
     /// The directory `name` in the cache `cache`, whose entries start with `mark`.
     pub fn open(cache: &Path, name: &str, mark: &[u8; 8]) -> io::Result<Shelf> {
-        Ok(Shelf { dir: open(cache, name)?, mark: *mark, mine: Key::mine()? })
+        let (dir, mine) = open(cache, name)?;
+        Ok(Shelf { dir, mark: *mark, mine })
     }
 
     /// The file for `key`.
@@ -115,11 +118,12 @@ impl Shelf {
 
     /// What was kept for `key`, if it is there and whole.
     pub fn get(&self, key: &[u8; 32]) -> Option<Vec<u8>> {
-        let mut file = read(&self.path(key))?;
+        let (mut file, used) = read(&self.path(key))?;
         let head = self.mark.len() + key.len();
         let end = file.len().checked_sub(32).filter(|end| *end >= head)?;
         let whole = file[..8] == self.mark && file[8..head] == *key && self.mine.fits(&file[end..], &[&file[..end]]);
         whole.then(|| {
+            used.now();
             file.truncate(end);
             file.drain(..head);
             file
@@ -138,19 +142,56 @@ impl Shelf {
     }
 }
 
-/// The bytes of an entry, which counts as used from now on.
-pub(crate) fn read(path: &Path) -> Option<Vec<u8>> {
-    let mut f = File::open(path).ok()?;
-    let found = f.metadata().ok()?;
-    if !found.is_file() || found.len() > MAX_FILE {
-        return None;
+/// For `open`: a link is an error, and a pipe is not waited for (`O_NOFOLLOW | O_NONBLOCK`). 0 where the numbers are not known.
+const CAREFUL: i32 = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    0o400_000 | 0o4_000
+} else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+    0o100_000 | 0o4_000
+} else if cfg!(target_os = "macos") {
+    0x100 | 0x4
+} else {
+    0
+};
+
+/// Opens `path` as `how` says, if it is a regular file itself.
+pub(crate) fn regular(path: &Path, how: &mut fs::OpenOptions) -> io::Result<(File, fs::Metadata)> {
+    let none = || io::Error::other("not a regular file");
+    if CAREFUL == 0 && fs::symlink_metadata(path).is_ok_and(|m| !m.is_file()) {
+        return Err(none());
     }
-    if found.modified().is_ok_and(|t| t.elapsed().is_ok_and(|e| e > DAY)) {
-        let _ = f.set_modified(SystemTime::now());
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(how, CAREFUL);
+    let file = how.open(path)?;
+    let found = file.metadata()?;
+    if found.is_file() {
+        Ok((file, found))
+    } else {
+        Err(none())
+    }
+}
+
+/// An entry that was read and may be anything yet.
+pub(crate) struct Used(Option<File>);
+
+impl Used {
+    /// It is an entry of this user, so it counts as used now.
+    pub(crate) fn now(self) {
+        if let Some(f) = self.0 {
+            let _ = f.set_modified(SystemTime::now());
+        }
+    }
+}
+
+/// The bytes of the file of an entry. Nothing is changed before [`Used::now`].
+pub(crate) fn read(path: &Path) -> Option<(Vec<u8>, Used)> {
+    let (mut f, found) = regular(path, File::options().read(true)).ok()?;
+    if found.len() > MAX_FILE {
+        return None;
     }
     let mut bytes = Vec::with_capacity(usize::try_from(found.len()).ok()? + 1);
     Read::by_ref(&mut f).take(MAX_FILE + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() as u64 <= MAX_FILE).then_some(bytes)
+    let old = found.modified().is_ok_and(|t| t.elapsed().is_ok_and(|e| e > DAY));
+    (bytes.len() as u64 <= MAX_FILE).then_some((bytes, Used(old.then_some(f))))
 }
 
 static WRITTEN: AtomicU64 = AtomicU64::new(0);
@@ -191,7 +232,11 @@ pub fn tidy(cache: &Path, most: u64) {
     }
     let file = cache.join(SIZE);
     let there = fs::symlink_metadata(&file).ok();
-    let text = there.as_ref().filter(|m| m.is_file()).and_then(|_| fs::read_to_string(&file).ok());
+    let text = regular(&file, File::options().read(true)).ok().and_then(|(f, _)| {
+        let mut text = String::new();
+        // No number is longer, and something else can be of any size.
+        f.take(32).read_to_string(&mut text).ok().map(|_| text)
+    });
     // Nothing depends on the number but when it is counted again.
     let before = text.as_ref().and_then(|t| t.trim().parse::<u64>().ok());
     let time = there.as_ref().and_then(|m| m.modified().ok()).filter(|t| t.elapsed().is_ok_and(|e| e < 7 * DAY));
@@ -202,11 +247,13 @@ pub fn tidy(cache: &Path, most: u64) {
     if there.is_some() && before.is_none() && text.is_none_or(|t| !t.is_empty()) {
         return;
     }
-    if fs::write(&file, now.to_string()).is_ok() && !counted {
+    let written = regular(&file, File::options().write(true).create(true).truncate(false)).and_then(|(mut f, _)| {
+        f.set_len(0)?;
+        f.write_all(now.to_string().as_bytes()).map(|()| f)
+    });
+    if let (Ok(f), Some(time), false) = (written, time, counted) {
         // It stays as old as the last count.
-        if let (Some(time), Ok(f)) = (time, File::options().write(true).open(&file)) {
-            let _ = f.set_modified(time);
-        }
+        let _ = f.set_modified(time);
     }
 }
 
@@ -266,7 +313,7 @@ fn sweep(cache: &Path, most: u64) -> u64 {
     // Now some will go, so the names are not enough.
     found.retain(|(_, size, path)| {
         let mut start = [0; ENTRY.len()];
-        let is = File::open(path).and_then(|mut f| f.read_exact(&mut start)).is_ok() && start == *ENTRY;
+        let is = regular(path, File::options().read(true)).and_then(|(mut f, _)| f.read_exact(&mut start)).is_ok() && start == *ENTRY;
         total -= if is { 0 } else { *size };
         is
     });
@@ -426,12 +473,24 @@ mod tests {
         assert!(count().expect("there").parse::<u64>().is_ok(), "a process was stopped when it wrote it");
         fs::write(&file, "my notes").expect("write");
         assert_eq!(count().expect("there"), "my notes");
+        let long = "1".repeat(1 << 20);
+        fs::write(&file, &long).expect("write");
+        assert!(count().expect("there") == long, "no number is so long");
+        // A number that came with somebody else's files: it only says when to count.
+        fs::write(&file, u64::MAX.to_string()).expect("write");
+        assert!(count().expect("there").parse::<u64>().expect("a number") < 1 << 30, "counted again");
+        assert!(shelf.get(&[1; 32]).is_some(), "nothing is removed for it");
         fs::remove_file(&file).expect("rm");
         fs::write(d.0.join("elsewhere"), "7").expect("write");
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink("elsewhere", &file).expect("link");
             assert_eq!(count().expect("there"), "7", "a link is not followed");
+            fs::remove_file(&file).expect("rm");
+            pipe(&file);
+            assert!(shelf.put(&[1; 32], &[1; 10_000]));
+            tidy(&d.0, 1 << 30);
+            assert!(!fs::symlink_metadata(&file).expect("there").is_file(), "a pipe is not waited for");
         }
     }
 
@@ -458,5 +517,50 @@ mod tests {
         let there: Vec<u8> = (0..10).filter(|k| shelf.path(&[*k; 32]).exists()).collect();
         assert!(there.contains(&0) && there.contains(&9) && !there.contains(&1), "{there:?}");
         assert!(foreign.join("mine").exists(), "a directory that is not of a cache");
+    }
+
+    #[cfg(unix)]
+    fn pipe(at: &Path) {
+        assert!(std::process::Command::new("mkfifo").arg(at).status().expect("mkfifo").success());
+    }
+
+    /// What came with somebody else's files can be a link or a pipe, or a file whose time says something.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_done_to_what_is_no_entry() {
+        let d = Dir::new("strange");
+        let shelf = Shelf::open(&d.0.join("cache"), "runs-1", b"VOWTRY01").expect("opens");
+        let (key, long_ago) = ([7; 32], SystemTime::UNIX_EPOCH + 1_000 * DAY);
+        let old = |p: &Path| File::options().write(true).open(p).and_then(|f| f.set_modified(long_ago)).expect("its time");
+        let time = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).expect("its time");
+        assert!(shelf.put(&key, b"some contents"));
+        let (at, good) = (shelf.path(&key), fs::read(shelf.path(&key)).expect("the entry"));
+        // A link to a file of the user, also when that would be right.
+        let outside = d.0.join("outside");
+        for text in [&b"a letter"[..], &good] {
+            fs::write(&outside, text).expect("write");
+            old(&outside);
+            fs::remove_file(&at).expect("rm");
+            std::os::unix::fs::symlink(&outside, &at).expect("link");
+            assert_eq!(shelf.get(&key), None);
+            assert_eq!(time(&outside), long_ago);
+        }
+        // Another name of that file, with something that is no entry.
+        fs::write(&outside, "a letter").expect("write");
+        old(&outside);
+        fs::remove_file(&at).expect("rm");
+        fs::hard_link(&outside, &at).expect("link");
+        assert_eq!(shelf.get(&key), None);
+        assert_eq!(time(&outside), long_ago);
+        // Only an entry counts as used.
+        fs::remove_file(&at).expect("rm");
+        fs::write(&at, &good).expect("write");
+        old(&at);
+        assert!(shelf.get(&key).is_some() && time(&at) > long_ago);
+        // A pipe that nobody writes to.
+        fs::remove_file(&at).expect("rm");
+        pipe(&at);
+        assert_eq!(shelf.get(&key), None);
+        assert!(shelf.put(&key, b"some contents") && shelf.get(&key).is_some(), "a pipe is replaced");
     }
 }

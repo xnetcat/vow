@@ -19,8 +19,17 @@ use crate::key::Key;
 use crate::pack::{self, Packs};
 use crate::shelf;
 
-/// Subdirectory for this entry format. Bump together with `FORMAT_VERSION`.
-pub(crate) const FORMAT_DIR: &str = "v13";
+/// The number of the entry format and of how keys are made: a change of either is a new one.
+macro_rules! format_number {
+    () => {
+        "14"
+    };
+}
+
+/// Subdirectory for this entry format.
+pub(crate) const FORMAT_DIR: &str = concat!("v", format_number!());
+/// The same in every key.
+pub(crate) const FORMAT_VERSION: &str = concat!("vow-cache/", format_number!());
 pub(crate) const MAGIC: &[u8; 8] = b"VOWCACH3";
 const KEY: usize = 32;
 const SUM: usize = 32;
@@ -90,7 +99,8 @@ impl Cache {
     /// after the entry format, so incompatible formats never meet. An error when others can write to it, or when the user
     /// has no key.
     pub fn open(dir: &Path) -> io::Result<Cache> {
-        Ok(Cache { root: shelf::open(dir, FORMAT_DIR)?, key: Some(Key::mine()?), packs: None })
+        let (root, key) = shelf::open(dir, FORMAT_DIR)?;
+        Ok(Cache { root, key: Some(key), packs: None })
     }
 
     /// The entries of the directory that are not in `packed` as one text, for [`Cache::add`]. They are in
@@ -133,8 +143,9 @@ impl Cache {
             let (added, text, decl) = packs.read().unwrap_or_else(PoisonError::into_inner).get(key)?;
             return Some(Entry::Packed(added, text, decl));
         }
-        let file = self.read(key)?;
+        let (file, used) = shelf::read(&self.entry_path(key))?;
         decode_entry(self.key.as_ref()?, &file, key)?;
+        used.now();
         Some(Entry::File(file))
     }
 
@@ -155,11 +166,6 @@ impl Cache {
 
     pub(crate) fn entry_path(&self, key: &[u8; 32]) -> PathBuf {
         self.root.join(hex(key))
-    }
-
-    /// The raw bytes of the entry file for `key`, if it can be read.
-    fn read(&self, key: &[u8; 32]) -> Option<Vec<u8>> {
-        shelf::read(&self.entry_path(key))
     }
 
     /// Atomically replaces the entry for `key`. On error nothing is left behind but possibly the old entry. `false` if that did not go;

@@ -113,12 +113,10 @@ use vow_kernel::{decl_hash, sha256, Env, KERNEL_VERSION};
 
 pub use key::KEY_VAR;
 pub use memory::{about, Memory};
-pub use shelf::{open, tidy, Shelf, MOST};
+pub use shelf::{tidy, Shelf, MOST};
 pub use store::Cache;
+use store::FORMAT_VERSION;
 pub use unit::{Contents, Damaged, Folder, Is, Unit, Units};
-
-/// Version of the key derivation and entry format. Bump with `store::FORMAT_DIR`.
-const FORMAT_VERSION: &str = "vow-cache/14";
 
 /// The version of `vow-recheck` this crate is built with: a fingerprint of its source.
 pub const RECHECK_VERSION: &str = concat!("vow-recheck/", env!("VOW_RECHECK_FINGERPRINT"));
@@ -726,7 +724,7 @@ pub mod testing {
     pub use crate::shelf::is_ours;
 
     fn mine() -> crate::key::Key {
-        crate::key::Key::mine().expect("a key")
+        crate::key::Key::mine(std::path::Path::new(".")).expect("a key")
     }
 
     /// The full serialisation of `d`, spans relative to `d`'s own span.

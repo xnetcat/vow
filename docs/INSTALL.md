@@ -63,6 +63,7 @@ cargo install --path crates/cli
 ```sh
 rm ~/.local/bin/vow
 rm -rf ~/.cache/vow ~/.local/state/vow
+rm -rf ~/Library/Application\ Support/vow  # on macOS
 ```
 
 `~/.cache/vow` has the packages that were fetched and a copy of the library for editors. `~/.local/state/vow`, on macOS `~/Library/Application Support/vow`, has the key that your

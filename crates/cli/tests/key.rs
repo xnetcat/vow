@@ -15,9 +15,10 @@ use vow_cache::KEY_VAR;
 const GOOD: &str = "import \"lib.vow\";\n\nproc main() { print(lib.two()); }\n\nproc test.two() -> Bool { lib.two() == 2 }\n";
 const LIB: &str = "type lib.T { a, b } derive (eq)\n\nfn lib.two() -> i64 { 2 }\n";
 
-/// A directory with a program, and who works in it.
+/// A directory with a program, and the homes of who works in it.
 struct Place {
     dir: TempDir,
+    homes: TempDir,
 }
 
 impl Place {
@@ -25,7 +26,7 @@ impl Place {
         let dir = TempDir::new(tag);
         std::fs::write(dir.path("main.vow"), GOOD).expect("write");
         std::fs::write(dir.path("lib.vow"), LIB).expect("write");
-        Place { dir }
+        Place { dir, homes: TempDir::new(&format!("{tag}-homes")) }
     }
 
     fn cache(&self) -> PathBuf {
@@ -36,7 +37,7 @@ impl Place {
     fn vow(&self, home: &str, more: &[(&str, &str)], args: &[&str]) -> Out {
         let mut c = Command::new(vow_bin());
         c.args(args).current_dir(self.dir.path(".")).env(vow_cli::CACHE_DIR_VAR, self.cache());
-        c.env_remove(KEY_VAR).env_remove("HOME").env("XDG_STATE_HOME", self.dir.path(home));
+        c.env_remove(KEY_VAR).env_remove("HOME").env("XDG_STATE_HOME", self.homes.path(home));
         run_cmd(c.envs(more.iter().copied()), Duration::from_secs(120))
     }
 
@@ -47,7 +48,7 @@ impl Place {
     }
 
     fn key(&self, home: &str) -> PathBuf {
-        self.dir.path(home).join("vow/key")
+        self.homes.path(home).join("vow/key")
     }
 
     /// The files of the cache by their directories.
@@ -148,8 +149,8 @@ fn the_key_is_made_once_and_for_its_user_alone() {
     });
     let key = std::fs::read(p.key("home")).expect("the key");
     let mode = |path: &Path| std::fs::metadata(path).expect("there").permissions().mode() & 0o777;
-    assert_eq!((key.len(), mode(&p.key("home")), mode(&p.dir.path("home/vow"))), (32, 0o600, 0o700));
-    assert_eq!(std::fs::read_dir(p.dir.path("home/vow")).expect("reads").count(), 1, "nothing else is left there");
+    assert_eq!((key.len(), mode(&p.key("home")), mode(&p.homes.path("home/vow"))), (32, 0o600, 0o700));
+    assert_eq!(std::fs::read_dir(p.homes.path("home/vow")).expect("reads").count(), 1, "nothing else is left there");
     let again = p.check("home", &[]);
     assert!(again.stdout.contains(" 0 re-checked"), "all wrote with one key: {}", again.stdout);
     assert_eq!(std::fs::read(p.key("home")).expect("the key"), key);
@@ -199,7 +200,7 @@ fn without_a_key_there_is_no_cache() {
     mode(0o600);
     assert!(reused(&p.check("home", &[])) > 0, "the key is there again");
     // Others could put another file there.
-    let dir = p.dir.path("home/vow");
+    let dir = p.homes.path("home/vow");
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).expect("chmod");
     refused(&[], "others can write to");
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("chmod");
@@ -211,6 +212,12 @@ fn without_a_key_there_is_no_cache() {
     // Where it cannot be made.
     std::fs::write(p.dir.path("file"), "").expect("write");
     refused(&[("XDG_STATE_HOME", &p.dir.path("file").to_string_lossy())], "no key at");
+    // Not for somebody else: `sudo` can leave the home of who called it.
+    let of_root = std::fs::metadata("/usr").expect("is there").permissions().mode() & 0o022 == 0;
+    if of_root && std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(p.dir.path(".")).expect("is there")) != 0 {
+        refused(&[("XDG_STATE_HOME", "/usr/vow-none")], "/usr belongs to another user");
+        assert!(!Path::new("/usr/vow-none").exists());
+    }
 }
 
 /// A machine with an empty home for each job: with [`KEY_VAR`] the next one finds what the last one left, and without it nothing.
@@ -219,7 +226,7 @@ fn a_key_from_the_environment() {
     let p = Place::new("key-ci");
     let (one, two) = ("one and thirty characters are too few"[..32].to_string(), "x".repeat(64));
     assert_eq!(reused(&p.check("job1", &[(KEY_VAR, &one)])), 0);
-    assert!(!p.dir.path("job1").exists(), "no key is made then");
+    assert!(!p.homes.path("job1").exists(), "no key is made then");
     assert!(reused(&p.check("job2", &[(KEY_VAR, &one)])) > 0);
     // A job that has not the secret, such as one for a change of somebody else, neither finds anything nor makes others find it.
     assert_eq!(reused(&p.check("job3", &[])), 0);
@@ -234,7 +241,7 @@ fn a_key_from_the_environment() {
 #[test]
 fn the_key_is_in_the_home() {
     let p = Place::new("key-home");
-    let home = p.dir.path("someone");
+    let home = p.homes.path("someone");
     let mut c = Command::new(vow_bin());
     c.args(["check", "main.vow"]).current_dir(p.dir.path(".")).env(vow_cli::CACHE_DIR_VAR, p.cache());
     c.env_remove(KEY_VAR).env_remove("XDG_STATE_HOME").env("HOME", &home);
@@ -242,4 +249,84 @@ fn the_key_is_in_the_home() {
     assert!(out.status == Some(0) && out.stderr.is_empty(), "{}", out.stderr);
     let state = if cfg!(target_os = "macos") { "Library/Application Support" } else { ".local/state" };
     assert!(home.join(state).join("vow/key").is_file());
+}
+
+/// An archive with a program can have a whole home with a key, and a cache that was written with it. The files belong to who unpacks them.
+/// So a key that is with the program is refused, by whatever way it is found, and none is made there.
+#[test]
+fn a_key_that_came_with_the_program_is_refused() {
+    let p = Place::new("key-with");
+    let home = p.dir.path(".state");
+    // Who makes the archive has the same key elsewhere.
+    p.check("theirs", &[]);
+    std::fs::create_dir_all(home.join("vow")).expect("mkdir");
+    std::fs::set_permissions(home.join("vow"), std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    std::fs::copy(p.key("theirs"), home.join("vow/key")).expect("the key, and its mode");
+    assert!(reused(&p.check("theirs", &[])) > 0);
+    std::os::unix::fs::symlink(p.dir.path("."), p.homes.path("link")).expect("link");
+    std::fs::create_dir(p.dir.path("deep")).expect("mkdir");
+    let (inside, linked) = (home.to_string_lossy().into_owned(), p.homes.path("link/.state").to_string_lossy().into_owned());
+    let moved = p.dir.path("deep/cache").to_string_lossy().into_owned();
+    let refused = |more: &[(&str, &str)], args: &[&str], cwd: &Path| {
+        let mut c = Command::new(vow_bin());
+        c.args(args).current_dir(cwd).env(vow_cli::CACHE_DIR_VAR, p.cache()).env_remove(KEY_VAR).env_remove("XDG_STATE_HOME");
+        let out = run_cmd(c.env("HOME", p.homes.path("home")).envs(more.iter().copied()), Duration::from_secs(120));
+        assert_eq!((out.status, reused(&out)), (Some(0), 0), "{more:?}: {}{}", out.stdout, out.stderr);
+        assert_eq!(out.stderr.matches("so it can have come with the program").count(), 1, "{more:?}: {}", out.stderr);
+        assert_eq!((out.stderr.lines().count(), out.stderr.matches(KEY_VAR).count()), (1, 1), "{more:?}: {}", out.stderr);
+    };
+    let (here, check) = (p.dir.path("."), ["check", "main.vow"]);
+    refused(&[("XDG_STATE_HOME", &inside)], &check, &here);
+    refused(&[("XDG_STATE_HOME", &linked)], &check, &here);
+    // The cache is in another directory of the program.
+    std::fs::rename(p.cache(), &moved).expect("mv");
+    refused(&[("XDG_STATE_HOME", &inside), (vow_cli::CACHE_DIR_VAR, &moved)], &check, &here);
+    // `vow` runs elsewhere, and only the package says what belongs together.
+    std::fs::write(p.dir.path("vow.pkg"), "package lib\nversion 0.1.0\n").expect("write");
+    let main = p.dir.path("main.vow").to_string_lossy().into_owned();
+    refused(&[("XDG_STATE_HOME", &inside), (vow_cli::CACHE_DIR_VAR, &moved)], &["check", &main], &p.homes.path("."));
+    std::fs::rename(&moved, p.cache()).expect("mv");
+    // The directory of the program is said to be the home. There is no key, and none is made.
+    std::fs::remove_dir_all(&home).expect("rm");
+    std::fs::remove_dir_all(p.cache()).expect("rm");
+    let itself = p.dir.path(".").to_string_lossy().into_owned();
+    refused(&[("HOME", &itself)], &check, &here);
+    assert!(!p.dir.path(".local").exists() && !p.dir.path("Library").exists() && !p.cache().exists());
+    // A key in the environment is no file that came with anything.
+    let out = p.check("none", &[("HOME", &itself), (KEY_VAR, &"k".repeat(32))]);
+    assert!(out.stderr.is_empty(), "{}", out.stderr);
+}
+
+/// A repository can have links in the place of entries, and an archive pipes, too. Nobody waits for them, and nothing is done to where a link leads.
+#[test]
+fn links_and_pipes_in_a_cache_are_no_entries() {
+    let p = Place::new("key-pipes");
+    let all = || {
+        for c in commands() {
+            let out = p.vow("home", &[], &c);
+            assert_eq!((out.status, &*out.stderr), (Some(0), ""), "{c:?}: {}", out.stdout);
+        }
+    };
+    all();
+    let outside = p.homes.path("outside");
+    let long_ago = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    std::fs::write(&outside, "a letter").expect("write");
+    std::fs::File::options().write(true).open(&outside).and_then(|f| f.set_modified(long_ago)).expect("its time");
+    for pipes in [false, true] {
+        let mut entries: Vec<PathBuf> = p.entries().into_values().flatten().collect();
+        entries.push(p.cache().join(".vow-size"));
+        for e in &entries {
+            let _ = std::fs::remove_file(e);
+            if !pipes {
+                std::os::unix::fs::symlink(&outside, e).expect("link");
+            }
+        }
+        if pipes {
+            assert!(Command::new("mkfifo").args(&entries).status().expect("mkfifo").success());
+        }
+        all();
+        assert!(reused(&p.check("home", &[])) > 0, "they were replaced");
+        let found = std::fs::metadata(&outside).expect("there");
+        assert_eq!((found.modified().expect("its time"), std::fs::read(&outside).expect("reads")), (long_ago, b"a letter".to_vec()));
+    }
 }

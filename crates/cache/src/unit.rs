@@ -619,14 +619,19 @@ pub struct Folder {
     mine: Key,
 }
 
-/// How much of a unit has the code of the user's key: the magic, the key and the checksum of the first part, which has those of
-/// all others.
+/// What the code of the user's key is made of: the magic, the key and the checksum of the first part, which has those of all others,
+/// and how long the unit is, so that nothing can be put behind them. `None` for what is too short to be a unit.
 const SIGNED: usize = 8 + 32 + 32;
+
+fn signed(unit: &[u8]) -> Option<([u8; 8], &[u8])> {
+    Some(((unit.len() as u64).to_le_bytes(), unit.get(..SIGNED)?))
+}
 
 impl Folder {
     /// An error when there is no directory that only its owner can write to, or no key.
     pub fn open(cache: &Path) -> io::Result<Folder> {
-        Ok(Folder { dir: shelf::open(cache, UNITS)?, mine: Key::mine()? })
+        let (dir, mine) = shelf::open(cache, UNITS)?;
+        Ok(Folder { dir, mine })
     }
 
     fn path(&self, key: &Hash) -> PathBuf {
@@ -635,13 +640,22 @@ impl Folder {
 
     /// The unit under `key` for a file with the number `file`, if there is one that is not damaged.
     pub fn get(&self, key: &Hash, file: u32) -> Option<Unit> {
-        let mut bytes = shelf::read(&self.path(key))?;
-        let end = bytes.len().checked_sub(32).filter(|end| *end >= SIGNED)?;
-        if !self.mine.fits(&bytes[end..], &[&bytes[..SIGNED]]) {
+        let (bytes, used) = self.signed(key)?;
+        let unit = Unit::read(bytes, key, file)?;
+        used.now();
+        Some(unit)
+    }
+
+    /// The bytes of a unit with the code of the user's key.
+    fn signed(&self, key: &Hash) -> Option<(Vec<u8>, shelf::Used)> {
+        let (mut bytes, used) = shelf::read(&self.path(key))?;
+        let (unit, code) = bytes.split_last_chunk::<32>()?;
+        let (long, start) = signed(unit)?;
+        if !self.mine.fits(code, &[&long, start]) {
             return None;
         }
-        bytes.truncate(end);
-        Unit::read(bytes, key, file)
+        bytes.truncate(bytes.len() - 32);
+        Some((bytes, used))
     }
 
     /// Removes the unit under `key`.
@@ -651,7 +665,31 @@ impl Folder {
 
     /// Keeps what [`CachedEnv::unit`] made. That it cannot be written costs time later and nothing else.
     pub fn put(&self, key: &Hash, unit: &[u8]) -> bool {
-        let Some(signed) = unit.get(..SIGNED) else { return false };
-        shelf::write(&self.dir, &self.path(key), &[unit, &self.mine.code(&[signed])].concat()).is_ok()
+        let Some((long, start)) = signed(unit) else { return false };
+        shelf::write(&self.dir, &self.path(key), &[unit, &self.mine.code(&[&long, start])].concat()).is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The code is of the first part and the length, and that has the hashes of all behind it.
+    #[test]
+    fn nothing_is_put_behind_a_unit() {
+        let cache = std::env::temp_dir().join(format!("vow-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        let folder = Folder::open(&cache).expect("opens");
+        let (key, unit) = ([3; 32], [5; SIGNED + 10]);
+        assert!(folder.put(&key, &unit) && !folder.put(&[4; 32], &unit[..SIGNED - 1]));
+        let read = || folder.signed(&key).map(|(bytes, _)| bytes);
+        assert_eq!(read().as_deref(), Some(&unit[..]));
+        let file = std::fs::read(folder.path(&key)).expect("the file");
+        let (inside, code) = file.split_at(file.len() - 32);
+        for other in [[inside, b"x", code].concat(), [inside, code, b"x"].concat(), [&inside[..SIGNED + 9], code].concat(), code.to_vec()] {
+            std::fs::write(folder.path(&key), other).expect("write");
+            assert_eq!(read(), None);
+        }
+        std::fs::remove_dir_all(&cache).expect("rm");
     }
 }
