@@ -2241,7 +2241,7 @@ pub(crate) fn emit(
     func_labels.extend((0..foreign::stubs(program)).map(|_| asm.label()));
     let rt = Runtime {
         io: Labels::new(&mut asm, threads.is_some()),
-        prints: uses.prints() || uses.foreign || mac.is_some(),
+        prints: uses.prints() || uses.holds() || uses.foreign || mac.is_some(),
         mac: mac.is_some(),
         library: library.is_some(),
         grow: asm.label(),
@@ -2255,7 +2255,7 @@ pub(crate) fn emit(
     let (on_fault, end_of_handler) = (asm.label(), asm.label());
     let mut data = Vec::new();
     let moves = asm.foreign.is_none() && mac.is_none();
-    let segment = x86rt::segment(&uses, uses.memory || uses.secret != 0 || threads.is_some());
+    let segment = x86rt::segment(&uses, uses.memory || uses.crypt() || uses.secret != 0 || threads.is_some());
     let origin = if asm.foreign.is_some() { x86c::code_address(&asm, segment.is_some()) } else { x86::code_address(segment.is_some()) };
 
     if library.is_some() {
@@ -2276,6 +2276,9 @@ pub(crate) fn emit(
         data = x86::emit_data(&mut asm, program, moves, |asm, at| address(asm, RDI, i64::from(HEAP) + at));
     }
     x86rt::emit_draw_secret(&mut asm, &uses);
+    if uses.crypt() {
+        crate::crypt::x86::emit_detect(&mut asm);
+    }
     if detect {
         vector::x86::emit_detect(&mut asm);
     }
@@ -2748,8 +2751,8 @@ pub(crate) fn emit_main_stack(asm: &mut Asm, size: u64) {
 }
 
 /// `handler(rdi = signal, rsi = siginfo_t *, rdx = ucontext_t *)`: writes out what is held
-/// back, and says so if the stack is full. Either way the access is then tried again, and the signal, no longer handled, ends
-/// the program as it would have at first.
+/// back, and says so if the stack is full. Either way the signal then comes once more, no longer handled, and ends the program as it
+/// would have at first. (The access alone, which is tried again, would not do: a signal that somebody sent has none.)
 pub(crate) fn emit_fault_handler(
     asm: &mut Asm,
     handler: Label,
@@ -2767,17 +2770,20 @@ pub(crate) fn emit_fault_handler(
     mov_r_rm(asm, RBP, Rm::R(RDX));
     match threads {
         // Also when there is nothing to write: a second thread waits here.
-        Some(t) if !uses.prints() => x86par::emit_last_output(asm, t),
+        Some(t) if !uses.prints() => {
+            x86par::emit_last_output(asm, t);
+            x86rt::emit_call_flush(asm, uses, io, threads);
+        }
         _ => x86rt::emit_call_flush(asm, uses, io, threads),
     }
     mov_r_rm(asm, RAX, based(RBX, 16)); // si_addr
     enc(asm, true, false, &[SUB], RAX, based(RBP, 160)); // the interrupted rsp
     alu_imm(asm, 0, Rm::R(RAX), NEAR_STACK);
     alu_imm(asm, 7, Rm::R(RAX), 2 * NEAR_STACK);
-    asm.jcc(CC_A, end);
+    let other = asm.label();
+    asm.jcc(CC_A, other);
     emit_complain(asm, b"stack overflow: the recursion is too deep\n");
-    asm.bytes(&[0xC3]); // ret, to `end`
-    asm.bind(end);
+    asm.bind(other);
     if threads.is_some() {
         // rt_sigaction(SIGSEGV, &{ SIG_DFL, 0, 0, no signals }, NULL, 8)
         asm.bytes(&[0x6A, 0x00, 0x6A, 0x00, 0x6A, 0x00, 0x6A, 0x00]); // push 0, four times
@@ -2789,6 +2795,15 @@ pub(crate) fn emit_fault_handler(
         asm.bytes(&[0x0F, 0x05]); // syscall
         alu_imm(asm, 0, Rm::R(RSP), 32);
     }
+    // kill(getpid(), SIGSEGV), which waits until the handler has returned
+    mov_r_imm(asm, RAX, 39, false);
+    asm.bytes(&[0x0F, 0x05]); // syscall
+    mov_r_rm(asm, RDI, Rm::R(RAX));
+    mov_r_imm(asm, RSI, 11, false);
+    mov_r_imm(asm, RAX, 62, false);
+    asm.bytes(&[0x0F, 0x05]); // syscall
+    asm.bytes(&[0xC3]); // ret, to `end`
+    asm.bind(end);
     mov_r_imm(asm, RAX, 15, false); // rt_sigreturn
     asm.bytes(&[0x0F, 0x05]); // syscall
 }

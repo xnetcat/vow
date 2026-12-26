@@ -2,6 +2,7 @@
 // module (OpenSSL) or of BigInts: `QUESTION<tab>ANSWER` on each line. The same seed gives the same
 // questions, except for signatures with random numbers in them.
 import crypto from "node:crypto";
+import * as mlkem from "./mlkem.mjs";
 
 const [group, count, seed] = process.argv.slice(2);
 let state = BigInt(seed ?? 1);
@@ -73,6 +74,10 @@ const groups = {
     const sealed = Buffer.concat([c.update(s), c.final(), c.getAuthTag()]);
     ask(sealed, "aead-seal", suite, key, nonce, ad, s);
     ask(s, "aead-open", suite, key, nonce, ad, sealed);
+    // Without the instructions that not every processor has.
+    ask(sealed, "aead-seal", suite + 10000, key, nonce, ad, s);
+    ask(s, "aead-open", suite + 10000, key, nonce, ad, sealed);
+    ask("forged", "aead-open", suite + 10000, key, nonce, ad, flip(sealed));
     ask("forged", "aead-open", suite, key, nonce, ad, flip(sealed));
     ask("forged", "aead-open", suite, key, flip(nonce), ad, sealed);
     if (ad.length) ask("forged", "aead-open", suite, key, nonce, flip(ad), sealed);
@@ -99,6 +104,53 @@ const groups = {
     try { answer = crypto.diffieHellman({ privateKey: secret, publicKey: crypto.createPublicKey({ key: Buffer.concat([spki, u]), format: "der", type: "spki" }) }); } catch {}
     ask(answer, "x25519", k, u);
     ask("refused", "x25519", k, u.subarray(0, below(32)));
+  },
+  ed25519() {
+    const pkcs = Buffer.from("302e020100300506032b657004220420", "hex"), spki = Buffer.from("302a300506032b6570032100", "hex");
+    const seed = some(32), s = some(border());
+    const secret = crypto.createPrivateKey({ key: Buffer.concat([pkcs, seed]), format: "der", type: "pkcs8" });
+    const public_ = crypto.createPublicKey(secret).export({ format: "der", type: "spki" }).subarray(12);
+    const sig = crypto.sign(null, s, secret);
+    ask(Buffer.concat([public_, sig]), "ed-sign", seed, s);
+    ask("bad key", "ed-sign", bytes(pick([0, 31, 33, 64])), s);
+    ask("good", "ed-verify", public_, s, sig);
+    const check = (key, text, sig) => {
+      let good = false;
+      try { good = crypto.verify(null, text, crypto.createPublicKey({ key: Buffer.concat([spki, key]), format: "der", type: "spki" }), sig); } catch {}
+      return good ? "good" : "bad";
+    };
+    for (const [k, t, g] of [[flip(public_), s, sig], [public_, Buffer.concat([s, Buffer.from([0])]), sig], [public_, s, flip(sig)], [bytes(32), s, sig], [public_, s, sig.subarray(0, below(64))], [public_, s, Buffer.concat([sig, Buffer.from([0])])]])
+      ask(check(k, t, g), "ed-verify", k, t, g);
+    // The same number plus the order of the group, as often as it fits.
+    const order = 2n ** 252n + 27742317777372353535851937790883648493n;
+    for (let n = num(Buffer.from(sig.subarray(32)).reverse()) + order; n < 2n ** 256n; n += order)
+      ask("bad", "ed-verify", public_, s, Buffer.concat([sig.subarray(0, 32), big(n, 32).reverse()]));
+    // Points of small order, y = 0, 1, -1 and what is not below the prime: they are only good for what they have signed.
+    const small = pick(["00".repeat(32), "01" + "00".repeat(31), "ec" + "ff".repeat(30) + "7f", "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05", "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a"]);
+    ask(check(Buffer.from(small, "hex"), s, sig), "ed-verify", Buffer.from(small, "hex"), s, sig);
+    for (const twice of ["ed" + "ff".repeat(30) + "7f", "ee" + "ff".repeat(30) + "7f", "01" + "00".repeat(30) + "80", "ec" + "ff".repeat(31)])
+      ask("bad", "ed-verify", Buffer.from(twice, "hex"), s, Buffer.concat([Buffer.from("01" + "00".repeat(31), "hex"), Buffer.alloc(32)]));
+  },
+  sha3(i) {
+    const s = some(i < 410 ? i : border()), kind = pick([256, 512]), strength = pick([128, 256]), n = pick([0, 1, 31, 32, 135, 136, 137, 167, 168, 169, below(700)]);
+    ask(crypto.createHash("sha3-" + kind).update(s).digest(), "sha3", kind, s);
+    ask(n ? crypto.createHash("shake" + strength, { outputLength: n }).update(s).digest() : Buffer.alloc(0), "shake", strength, s, n);
+  },
+  mlkem() {
+    const [d, z, m] = [some(32), some(32), some(32)];
+    const { public_, secret } = mlkem.keys(d, z);
+    const { key, sealed } = mlkem.seal(public_, m);
+    ask(Buffer.concat([public_, secret]), "mlkem-keys", d, z);
+    ask(Buffer.concat([key, sealed]), "mlkem-seal", public_, m);
+    ask(key, "mlkem-open", secret, sealed);
+    // Another key, and not a word about it.
+    for (const other of [flip(sealed), some(1088)]) ask(mlkem.open(secret, other), "mlkem-open", secret, other);
+    for (const bad of [public_.subarray(0, below(1184)), Buffer.concat([public_, Buffer.alloc(1)]), Buffer.alloc(0)]) ask("refused", "mlkem-seal", bad, m);
+    for (const bad of [sealed.subarray(0, below(1088)), Buffer.concat([sealed, Buffer.alloc(1)])]) ask("refused", "mlkem-open", secret, bad);
+    // A number that is 3329 or more.
+    const large = Buffer.from(public_), at = 3 * below(384), x = 3329 + below(767);
+    if (below(2)) { large[at] = x & 255; large[at + 1] = (large[at + 1] & 240) | (x >> 8); } else { large[at + 1] = (large[at + 1] & 15) | ((x & 15) << 4); large[at + 2] = x >> 4; }
+    ask("refused", "mlkem-seal", large, m);
   },
   // Powers modulo odd numbers of all sizes, those next to a power of 2 included.
   power(i) {
@@ -265,7 +317,11 @@ const groups = {
       x[below(40)] ^= 1 << below(8);
       ask("!what?", "key", Buffer.from(wrap(label, x)));
     }
-    for (const other of [["ec", { namedCurve: "P-521" }], ["ec", { namedCurve: "secp256k1" }], ["rsa", { modulusLength: 1024 }], ["ed25519", {}], ["x25519", {}]])
+    const ed = crypto.generateKeyPairSync("ed25519"), form = ed.privateKey.export({ format: "der", type: "pkcs8" });
+    ask(Buffer.from(ed.publicKey.export({ format: "jwk" }).x, "base64url"), "key", Buffer.from(wrap("PRIVATE KEY", form)));
+    for (let at = 0; at < form.length; at++) ask("bad", "key", Buffer.from(wrap("PRIVATE KEY", form.subarray(0, at))));
+    for (const label of ["EC PRIVATE KEY", "RSA PRIVATE KEY"]) ask("bad", "key", Buffer.from(wrap(label, form)));
+    for (const other of [["ec", { namedCurve: "P-521" }], ["ec", { namedCurve: "secp256k1" }], ["rsa", { modulusLength: 1024 }], ["x25519", {}], ["ed448", {}]])
       ask("bad", "key", Buffer.from(crypto.generateKeyPairSync(...other).privateKey.export({ format: "pem", type: "pkcs8" })));
   },
 };

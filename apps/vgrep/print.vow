@@ -1,4 +1,5 @@
 // What `vgrep` prints for the lines that it finds, in the forms of ripgrep.
+import "words.vow";
 import "std/encoding.vow";
 import "std/json.vow";
 import "std/regex.vow";
@@ -783,30 +784,44 @@ fn vgrep.settle(
   vgrep.Out.out(p, spans, made)
 }
 
-// Searches `s` from `from` up to `end`, where a line ends.
+// `take` for a match with its groups, for which the replacement is made here.
+fn vgrep.take_filled(
+  ref r: regex.Regex, ref o: vgrep.Options, x: vgrep.Out, ref name: Str, ref s: Str, end: i64,
+  ref groups: vec.Vec(i64)
+) -> regex.On(vgrep.Out) {
+  let a = vgrep.at(groups, 0);
+  // What belongs to a line that is complete goes with it.
+  let x = if x.p.at.from <= x.p.at.to && x.p.at.to < a { vgrep.flush(o, x, name, s) } else { x };
+  if x.p.at.stop {
+    regex.On.on(x, -1)
+  } else {
+    let out(p, spans, made) = x;
+    let made = if a < end { vgrep.fill(made, r, o.by, s, groups, 0) } else { made };
+    vgrep.take(o, vgrep.Out.out(p, spans, made), name, s, end, a, vgrep.at(groups, 1))
+  }
+}
+
+// Searches `s` from `from` up to `end`, where a line ends. If `w` has words, they are what is looked for, and `r` has no groups.
 fn vgrep.search(
-  ref r: regex.Regex, ref o: vgrep.Options, x: vgrep.Out, ref name: Str, ref s: Str, from: i64,
-  end: i64
+  ref r: regex.Regex, ref w: vgrep.Words, ref o: vgrep.Options, x: vgrep.Out, ref name: Str,
+  ref s: Str, from: i64, end: i64
 ) -> vgrep.Out {
-  let x = if o.replaces {
-    regex.each_groups(r, s, from, x, fn(x, ref s, ref groups) => {
-      let out(p, spans, made) = x;
-      // What belongs to a line that is complete goes with it.
-      let a = vgrep.at(groups, 0);
-      let x = vgrep.Out.out(p, spans, made);
-      let x = if x.p.at.from <= x.p.at.to && x.p.at.to < a {
-        vgrep.flush(o, x, name, s)
+  let x = if 0 < vec.len(w.v) {
+    vgrep.each_word(
+      w, s, from, x, fn(x, ref s, from, to) => if o.replaces {
+        let groups = vec.push(vec.push(vec.new(i64), from), to);
+        let on = vgrep.take_filled(r, o, x, name, s, end, groups);
+        let _ = vec.drop(groups);
+        on
       } else {
-        x
-      };
-      if x.p.at.stop {
-        regex.On.on(x, -1)
-      } else {
-        let out(p, spans, made) = x;
-        let made = if a < end { vgrep.fill(made, r, o.by, s, groups, 0) } else { made };
-        vgrep.take(o, vgrep.Out.out(p, spans, made), name, s, end, a, vgrep.at(groups, 1))
-      }
-    })
+        vgrep.take(o, x, name, s, end, from, to)
+      },
+      Str.len(s)
+    )
+  } else if o.replaces {
+    regex.each_groups(
+      r, s, from, x, fn(x, ref s, ref groups) => vgrep.take_filled(r, o, x, name, s, end, groups)
+    )
   } else {
     regex.each_after(
       r, s, from, x, fn(x, ref s, from, to) => vgrep.take(o, x, name, s, end, from, to)

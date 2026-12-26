@@ -80,9 +80,8 @@ links. The order within a part is not a schedule.
 - **Programs for WASI have neither threads nor sockets**, because preview 1 has no way to start or open them, and **components have no
   streams, files or clocks**: they are for functions. Both would come with the interfaces of WASI 0.2 and 0.3.
 - **WebAssembly is not tested in Firefox**, and Safari only as Playwright's WebKit on a Mac.
-- **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without resumption, client certificates or
-  Ed25519, it does not ask whether a certificate was revoked, and it uses neither the AES nor the SHA instructions
-  of the processor.
+- **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without 0-RTT, a server
+  has one certificate, and a client learns that a certificate was revoked only from the server's own answer.
 - **The stack of a thread in WebAssembly** is chosen by the engine everywhere but in Node. Bun 1.4 can stand still for ever, inside of the engine,
   when a process starts and ends several programs with threads at the same time (about once in 700); one after the other works.
 
@@ -105,5 +104,5 @@ links. The order within a part is not a schedule.
   when it did not get them.
 - **`view` of `std/ui.vow` builds the whole page again.** A small change on a large page costs five to ten times what
   hand-written DOM code costs. `std/ui/draw.vow` skips parts that did not change; `std/html.vow` has no way to say so.
-- **Interfaces of `std/ui/` have windows on macOS and Linux only.** There is no first picture from the server, and
+- **Interfaces of `std/ui/` are on pages, in the terminal, and in windows on macOS and Linux only.** There is no first picture from the server, and
   no field for formatted text or for files ([`UI.md`](UI.md#limits)).

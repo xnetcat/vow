@@ -1174,6 +1174,15 @@ def jwt(rnd):
     def known(key):
         return loaded.get(key, key)
 
+    def written(kind, public):
+        """The key as JSON. PyJWT 2.7 leaves out the zeros a coordinate begins with; RFC 7518, 6.2.1.2 wants all of its bytes."""
+        jwk = json.loads(kind.to_jwk(public))
+        jwk.pop("key_ops", None)
+        if jwk["kty"] == "EC":
+            n, size = public.public_numbers(), public.curve.key_size // 8
+            jwk |= {"x": part(n.x.to_bytes(size, "big")), "y": part(n.y.to_bytes(size, "big"))}
+        return jwk
+
     def claims():
         c = {}
         for name in ("exp", "nbf", "iat"):
@@ -1257,8 +1266,7 @@ def jwt(rnd):
     for kid, alg in (("a", "RS256"), ("b", "ES256"), ("c", "ES384"), ("d", "PS384")):
         kind = {"R": py.algorithms.RSAAlgorithm, "P": py.algorithms.RSAAlgorithm, "E": py.algorithms.ECAlgorithm}[alg[0]]
         public = ser.load_pem_public_key(keys[alg][1][0].encode())
-        jwk = json.loads(kind.to_jwk(public))
-        jwks.append({k: v for k, v in jwk.items() if k != "key_ops"} | {"kid": kid} | ({} if alg == "RS256" else {"alg": alg}))
+        jwks.append(written(kind, public) | {"kid": kid} | ({} if alg == "RS256" else {"alg": alg}))
         tokens.append((kid, alg, keys[alg][0][0]))
     file = json.dumps({"keys": jwks})
     for kid, alg, key in tokens:
@@ -1266,13 +1274,18 @@ def jwt(rnd):
             token = py.encode({"sub": kid}, known(key), algorithm=alg, headers={"kid": named} if named else {})
             same("set", token, f"- {now} 0 - - endless\n{file}", '{"sub":"' + kid + '"}' if named == kid else is_no)
     # Keys that are for something else, or whose curve is not that of the algorithm.
-    es = json.loads(py.algorithms.ECAlgorithm.to_jwk(ser.load_pem_public_key(p256[1][0].encode())))
-    es.pop("key_ops", None)
+    es = written(py.algorithms.ECAlgorithm, ser.load_pem_public_key(p256[1][0].encode()))
     token = py.encode({"sub": "1"}, known(p256[0][0]), algorithm="ES256")
     for more, right in (({}, True), ({"use": "sig"}, True), ({"use": "enc"}, False), ({"use": 1}, False), ({"key_ops": ["verify"]}, True), ({"key_ops": ["sign", "verify"]}, True), ({"key_ops": ["sign"]}, False), ({"key_ops": []}, False),
                         ({"key_ops": "verify"}, False), ({"alg": "ES256"}, True), ({"alg": "ES256", "crv": "P-384"}, False), ({"alg": "ES256", "crv": "secp256k1"}, False), ({"alg": "ES384"}, False), ({"alg": "RS256"}, False)):
         same("set", token, f"- {now} 0 - - endless\n" + json.dumps({"keys": [es | more]}), '{"sub":"1"}' if right else "no: no key fits the token")
     same("set", good, f"- {now} 0 - - endless\n{{}}", "no: no key fits the token")
+    # A coordinate that begins with a zero, as one in 256 does, has all of its bytes.
+    key = next(k for k in (ec.generate_private_key(ec.SECP256R1()) for _ in iter(int, 1)) if k.public_key().public_numbers().x >> 248 == 0)
+    es, token = written(py.algorithms.ECAlgorithm, key.public_key()), py.encode({"sub": "1"}, key, algorithm="ES256")
+    short = es | {"x": part(base64.urlsafe_b64decode(es["x"] + "=").lstrip(b"\0"))}
+    for jwk, want in ((es, '{"sub":"1"}'), (short, "no: no key fits the token")):
+        same("set", token, f"- {now} 0 - - endless\n" + json.dumps({"keys": [jwk]}), want)
 
 
 # ----- std/matrix.vow -----

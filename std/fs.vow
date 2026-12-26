@@ -69,6 +69,12 @@ builtin proc fs.seek_once(ref h: io.Handle, offset: i64, whence: i64) -> io.Valu
 
 builtin proc fs.sync_once(ref h: io.Handle) -> io.Done;
 
+// `fchmod(h, mode)`
+builtin proc fs.set_mode_once(ref h: io.Handle, mode: i64) -> io.Done;
+
+// `fchown(h, uid, gid)`
+builtin proc fs.set_owner_once(ref h: io.Handle, uid: i64, gid: i64) -> io.Done;
+
 builtin proc fs.rename_once(
   ref from: Str, ref to: Str, ghost flast: i64, ghost flo: 0 <= flast,
   ghost fhi: flast < Str.len(from), ghost fzero: Str.byte(from, flast, flo, fhi) == 0,
@@ -371,6 +377,43 @@ proc fs.sync(ref h: io.Handle) -> io.Done {
       } else {
         break(io.Done.error(code))
       },
+    }
+  }
+}
+
+// Gives the file the permissions `mode`, the low 12 bits: those of `fs.Metadata`, whatever the umask is.
+// Setting the owner takes the bits 2048 and 1024 (setuid, setgid) away: `fs.set_owner` comes first.
+proc fs.set_mode(ref h: io.Handle, mode: i64) -> io.Done {
+  if mode < 0 || 4095 < mode {
+    io.Done.error(io.invalid())
+  } else {
+    loop () -> io.Done {
+      match fs.set_mode_once(h, mode) {
+        ok => break(io.Done.ok),
+        error(code) => if code == io.interrupted() {
+          continue()
+        } else {
+          break(io.Done.error(code))
+        },
+      }
+    }
+  }
+}
+
+// Gives the file another owner and another group, by their numbers; -1 leaves one as it is. Mostly only root may.
+proc fs.set_owner(ref h: io.Handle, uid: i64, gid: i64) -> io.Done {
+  if uid < -1 || 4294967294 < uid || gid < -1 || 4294967294 < gid {
+    io.Done.error(io.invalid())
+  } else {
+    loop () -> io.Done {
+      match fs.set_owner_once(h, uid, gid) {
+        ok => break(io.Done.ok),
+        error(code) => if code == io.interrupted() {
+          continue()
+        } else {
+          break(io.Done.error(code))
+        },
+      }
     }
   }
 }

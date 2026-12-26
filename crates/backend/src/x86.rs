@@ -354,6 +354,9 @@ pub(crate) fn emit(
         });
     }
     x86rt::emit_draw_secret(&mut asm, &uses);
+    if uses.crypt() {
+        crate::crypt::x86::emit_detect(&mut asm);
+    }
     if let Some(t) = threads {
         x86par::emit_start(&mut asm, t, &around);
     }
@@ -424,7 +427,7 @@ pub(crate) fn emit(
     if mac.is_some() {
         x86mac::routines(&mut asm, &uses, &records, threads.map(|t| (t, &around)));
     }
-    let segment = x86rt::segment(&uses, uses.secret != 0 || threads.is_some());
+    let segment = x86rt::segment(&uses, uses.crypt() || uses.secret != 0 || threads.is_some());
     emit_data_bytes(&mut asm, program, &data, moves.then(|| code_address(segment.is_some())));
     let need = nested.need(&frames, program, crate::x86opt::routines(mac.is_some() || library.is_some()));
     crate::x86opt::emit_thread_stack(&mut asm, &need, threads);

@@ -78,6 +78,17 @@ builtin proc net.receive_from_once(
 ) -> io.Read(n, len)
   where 0 <= len, len <= n - 40;
 
+// ----- Waiting for many -----
+
+// The number of an open file for the system. Nothing makes a handle of a number, so it says something only to `net.watch_once`.
+builtin proc net.number(ref h: io.Handle) -> i64;
+
+// `ppoll` for the entries in the `size` bytes of `b` from 16 on. An entry has eight bytes: a number of `net.number` in four, what is
+// asked in two (1: whether there is something to read), and what is so in two. The first sixteen bytes say for how long to wait:
+// seconds and nanoseconds. Safe: the kernel changes these bytes and no others, and checks each number.
+builtin proc net.watch_once(ghost n: i64, b: Bytes(n), size: i64) -> io.Filled(n)
+  where 0 <= size, size <= n - 16;
+
 // ----- Addresses -----
 
 // An IP address and a port. `v4`: the address as a number of 32 bits. `v6`: its two halves of
@@ -534,6 +545,20 @@ proc net.accept_until(ref l: net.Listener, ref s: task.Stop) -> io.Open {
         } else {
           break(io.Open.error(code))
         },
+      },
+    }
+  }
+}
+
+// A connection that is there already, or the error `io.timed_out()`. The listener must not wait by itself: `net.set_at_once(l.h, true)`.
+proc net.accept_now(ref l: net.Listener) -> io.Open {
+  loop () -> io.Open {
+    match net.accept_once(l.h) {
+      ok(c) => break(io.Open.ok(c)),
+      error(code) => if code == io.interrupted() || net.gone_before(code) {
+        continue()
+      } else {
+        break(io.Open.error(code))
       },
     }
   }

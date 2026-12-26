@@ -1,0 +1,7 @@
+package vbat
+version 0.1.0
+allow read-files environment arguments input output
+dep posix path "../posix"
+dep vdiff path "../vdiff"
+dep vloc path "../vloc"
+dep walk path "../walk"

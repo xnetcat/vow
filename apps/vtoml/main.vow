@@ -1,0 +1,511 @@
+// vtoml: TOML files from the command line: what is in them, changes that leave the rest as it is, and one layout.
+import "edit.vow";
+import "lines.vow";
+import "pkg:posix/files.vow";
+import "pkg:posix/options.vow";
+import "pkg:posix/replace.vow";
+import "shape.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/json.vow";
+import "std/option.vow";
+import "std/text.vow";
+import "std/toml.vow";
+import "std/vec.vow";
+
+fn vtoml.usage() -> Str { """
+  Usage: vtoml get [-j] FILE [PATH]     prints a value: texts and dates as they are, anything else as JSON
+         vtoml set [-s] FILE PATH VALUE puts a value there, written as in TOML, or a text with -s
+         vtoml del FILE PATH            takes a value out, or a table with all that is in it
+         vtoml fmt FILE..               writes files in one layout
+         vtoml check FILE..             says what is wrong in files
+
+  A PATH is like dependencies."a.b".version, and a number is a place in a list, from 0 on. The place
+  behind the last one adds to the list. FILE - is the standard input, and the result goes to the output.
+
+    -j, --json     texts as JSON, too
+    -s, --string   VALUE is a text without quotes
+    -p, --print    prints the new file, and leaves the old one as it is
+    -c, --check    with fmt: only names the files that would change, with the status 1
+  """ }
+
+proc vtoml.complain(s: Str) { io.eprint_line(std.append("vtoml: ", s)) }
+
+proc vtoml.push_json(out: Str, ref v: toml.Value, left: i64) -> Str {
+  let rest = left - 1;
+  if left <= 0 {
+    out
+  } else {
+    match v {
+      list(items) => {
+        let out = for i in 0..vec.len(items) with out: Str = Str.push(out, '[') {
+          vtoml.push_json(if i == 0 { out } else { Str.push(out, ',') }, items[i], rest)
+        };
+        Str.push(out, ']')
+      },
+      table(names, values) => {
+        let out = loop (i: i64 = 0, out: Str = Str.push(out, '{')) -> Str {
+          if i in 0..vec.len(values) && i < vec.len(names) {
+            let out = json.push_str(if i == 0 { out } else { Str.push(out, ',') }, names[i]);
+            continue(i + 1, vtoml.push_json(Str.push(out, ':'), values[i], rest))
+          } else {
+            break(out)
+          }
+        };
+        Str.push(out, '}')
+      },
+      text(s) => json.push_str(out, s),
+      bool(_) => toml.push_value(out, v),
+      int(_) => toml.push_value(out, v),
+      num(_) => {
+        // JSON has no `inf` and no `nan`.
+        let s = toml.push_value("", v);
+        let odd = text.ends_with(s, "inf") || text.ends_with(s, "nan");
+        let out = if odd { json.push_str(out, s) } else { Str.concat(out, s) };
+        Str.drop(s);
+        out
+      },
+      _ => Str.push(toml.push_value(Str.push(out, '"'), v), '"'),
+    }
+  }
+}
+
+// What is at `path` from `k` on, as JSON or, a text, as it is.
+type vtoml.Got : Own { ok(s: Str), missing }
+
+proc vtoml.at(ref v: toml.Value, ref path: Str, k: i64, quoted: Bool, left: i64) -> vtoml.Got {
+  let rest = left - 1;
+  if left <= 0 {
+    vtoml.Got.missing
+  } else if Str.len(path) <= k {
+    match v {
+      text(s) => vtoml.Got.ok(if quoted { json.push_str("", s) } else { Str.clone(s) }),
+      _ => {
+        // Dates and times are texts for JSON.
+        let s = vtoml.push_json("", v, 300);
+        let n = Str.len(s);
+        if !quoted && text.byte_at(s, 0) == '"' {
+          let r = text.slice(s, 1, n - 1);
+          Str.drop(s);
+          vtoml.Got.ok(r)
+        } else {
+          vtoml.Got.ok(s)
+        }
+      },
+    }
+  } else {
+    let end = vtoml.part_end(path, k);
+    let part = text.slice(path, k, end);
+    let r = match v {
+      table(names, values) => {
+        let i = toml.find_from(names, part, vec.len(names));
+        if i in 0..vec.len(values) {
+          vtoml.at(values[i], path, end + 1, quoted, rest)
+        } else {
+          vtoml.Got.missing
+        }
+      },
+      list(items) => {
+        let i = option.or(text.parse_i64(part), -1);
+        if i in 0..vec.len(items) {
+          vtoml.at(items[i], path, end + 1, quoted, rest)
+        } else {
+          vtoml.Got.missing
+        }
+      },
+      _ => vtoml.Got.missing,
+    };
+    Str.drop(part);
+    r
+  }
+}
+
+// ----- Files -----
+
+type vtoml.Read : Own { ok(s: Str, v: toml.Value), failed }
+
+proc vtoml.read(ref path: Str) -> vtoml.Read {
+  match (if path == "-" { io.read_stdin() } else { fs.read(path) }) {
+    error(code) => {
+      let why = posix.error(code);
+      vtoml.complain($"{path}: {why}");
+      Str.drop(why);
+      vtoml.Read.failed
+    },
+    ok(s) => match toml.parse(s) {
+      ok(v) => vtoml.Read.ok(s, v),
+      error(e) => {
+        let why = toml.message(s, e);
+        vtoml.complain($"{path}: {why}");
+        Str.drop(why);
+        Str.drop(s);
+        vtoml.Read.failed
+      },
+    },
+  }
+}
+
+// Prints `s`: 0, or 1 if that is not possible.
+proc vtoml.print(s: Str) -> i64 {
+  let out = posix.standard();
+  let sink(h, held, open, code) = out;
+  Str.drop(held);
+  let code = posix.close_sink(posix.Sink.sink(h, s, open, code));
+  if code == 0 || code == io.broken_pipe() {
+    0
+  } else {
+    let why = posix.error(code);
+    vtoml.complain($"standard output: {why}");
+    Str.drop(why);
+    1
+  }
+}
+
+// Writes the file beside the old one, down to the disk, and gives it the name in one step, if the old one still says `old`.
+proc vtoml.store(ref path: Str, ref old: Str, s: Str) -> i64 {
+  let code = match posix.fresh(path, ".vtoml", true, 438) {
+    error(code) => {
+      Str.drop(s);
+      code
+    },
+    ok(h, temp, to, over) => {
+      let first = posix.code(io.write_all(h, s));
+      Str.drop(s);
+      let last = posix.done_with(h, to, -1, true);
+      let changed = match fs.read(to) {
+        ok(now) => {
+          let r = now != old;
+          Str.drop(now);
+          r
+        },
+        error(_) => true,
+      };
+      let code = if first != 0 {
+        first
+      } else if last != 0 {
+        last
+      } else if changed {
+        -1
+      } else {
+        posix.code(posix.replace(temp, to, over))
+      };
+      if code != 0 {
+        let more = posix.give_up(temp, over && first == 0 && last == 0 && !changed);
+        if 0 < Str.len(more) {
+          vtoml.complain($"{path}{more}");
+        }
+        Str.drop(more);
+      }
+      Str.drop(temp);
+      Str.drop(to);
+      code
+    },
+  };
+  if code == 0 {
+    0
+  } else {
+    let why = if code < 0 {
+      "it has changed in the meantime, and stays as it is"
+    } else {
+      posix.error(code)
+    };
+    vtoml.complain($"{path}: {why}");
+    Str.drop(why);
+    1
+  }
+}
+
+proc vtoml.finish(ref path: Str, old: Str, s: Str, print: Bool) -> i64 {
+  let r = if print || path == "-" {
+    vtoml.print(s)
+  } else if s == old {
+    Str.drop(s);
+    0
+  } else {
+    vtoml.store(path, old, s)
+  };
+  Str.drop(old);
+  r
+}
+
+// ----- Commands -----
+
+type vtoml.Where : Own { ok(path: Str), wrong }
+
+proc vtoml.path(ref s: Str) -> vtoml.Where {
+  match toml.path(s, 0) {
+    failed(_, _) => vtoml.Where.wrong,
+    path(names, next) => {
+      let r = if next == Str.len(s) {
+        vtoml.Where.ok(for name in names with r: Str = "" { vtoml.push_part(r, name) })
+      } else {
+        vtoml.Where.wrong
+      };
+      toml.free_names(names);
+      r
+    },
+  }
+}
+
+proc vtoml.wrong_use(why: Str) -> i64 {
+  vtoml.complain(why);
+  io.eprint_line("Try 'vtoml --help' for more information.");
+  2
+}
+
+proc vtoml.get(ref file: Str, ref where: Str, quoted: Bool) -> i64 {
+  match (if where == "" { vtoml.Where.ok("") } else { vtoml.path(where) }) {
+    wrong => vtoml.wrong_use($"'{where}' is no path"),
+    ok(path) => {
+      let r = match vtoml.read(file) {
+        failed => 1,
+        ok(s, v) => {
+          Str.drop(s);
+          let r = match vtoml.at(v, path, 0, quoted, 300) {
+            ok(s) => vtoml.print(Str.push(s, '\n')),
+            missing => {
+              vtoml.complain($"{file}: there is no {where}");
+              1
+            },
+          };
+          toml.free(v);
+          r
+        },
+      };
+      Str.drop(path);
+      r
+    },
+  }
+}
+
+// The path without its last part, if that is a place in a list: the places behind it change.
+proc vtoml.shifted(ref v: toml.Value, ref path: Str) -> Str {
+  let above = text.slice(path, 0, vtoml.last_part(path, Str.len(path) - 1));
+  let list = match vtoml.at(v, above, 0, true, 300) {
+    ok(s) => {
+      let r = text.starts_with(s, "[");
+      Str.drop(s);
+      r
+    },
+    missing => false,
+  };
+  if list {
+    above
+  } else {
+    Str.drop(above);
+    Str.clone(path)
+  }
+}
+
+// Whether `x` is the JSON of `value`.
+proc vtoml.is_value(ref value: Str, ref x: Str) -> Bool {
+  let t = std.append("x = ", Str.clone(value));
+  let r = match toml.parse(t) {
+    error(_) => false,
+    ok(v) => {
+      let r = match vtoml.at(v, "x\0", 0, true, 300) {
+        ok(y) => {
+          let r = x == y;
+          Str.drop(y);
+          r
+        },
+        missing => false,
+      };
+      toml.free(v);
+      r
+    },
+  };
+  Str.drop(t);
+  r
+}
+
+// Puts `value` at `where`, or takes out what is there if `value` is "".
+proc vtoml.change(ref file: Str, ref where: Str, ref value: Str, print: Bool) -> i64 {
+  match vtoml.path(where) {
+    wrong => vtoml.wrong_use($"'{where}' is no path"),
+    ok(path) => {
+      let r = match vtoml.read(file) {
+        failed => 1,
+        ok(s, v) => {
+          let made = if value == "" { vtoml.del(s, path) } else { vtoml.set(s, path, value) };
+          let r = match made {
+            missing => {
+              vtoml.complain($"{file}: there is no {where}");
+              Str.drop(s);
+              1
+            },
+            wrong(why) => {
+              vtoml.complain($"{file}: {where}: {why}");
+              Str.drop(why);
+              Str.drop(s);
+              1
+            },
+            ok(t) => {
+              // Whatever happened to the text: nothing else may say something else now.
+              let good = match toml.parse(t) {
+                error(_) => false,
+                ok(w) => {
+                  let free = if value == "" { vtoml.shifted(v, path) } else { Str.clone(path) };
+                  let same = vtoml.same(v, w, free);
+                  Str.drop(free);
+                  let there = match vtoml.at(w, path, 0, true, 300) {
+                    missing => value == "",
+                    ok(x) => {
+                      let r = value == "" || vtoml.is_value(value, x);
+                      Str.drop(x);
+                      r
+                    },
+                  };
+                  toml.free(w);
+                  same && there
+                },
+              };
+              if good {
+                vtoml.finish(file, s, t, print)
+              } else {
+                Str.drop(s);
+                Str.drop(t);
+                vtoml.complain(
+                  $"{file}: {where}: this cannot be changed without changing something else"
+                );
+                1
+              }
+            },
+          };
+          toml.free(v);
+          r
+        },
+      };
+      Str.drop(path);
+      r
+    },
+  }
+}
+
+// Whether this is one value, and nothing more.
+proc vtoml.one_value(ref value: Str) -> Bool {
+  let t = std.append("x = ", Str.clone(value));
+  let r = match toml.parse(t) {
+    error(_) => false,
+    ok(v) => {
+      toml.free(v);
+      vtoml.value_end(t, toml.skip(t, 3), vtoml.deep()) == Str.len(t)
+    },
+  };
+  Str.drop(t);
+  r
+}
+
+proc vtoml.format(ref files: vec.Vec(Str), only_say: Bool, print: Bool) -> i64 {
+  for i in 1..vec.len(files) with status: i64 = 0 {
+    match vtoml.read(files[i]) {
+      failed => 2,
+      ok(s, v) => {
+        let t = vtoml.shape(s);
+        let good = match toml.parse(t) {
+          error(_) => false,
+          ok(w) => {
+            let r = vtoml.same(v, w, "");
+            toml.free(w);
+            r
+          },
+        };
+        toml.free(v);
+        let code = if !good {
+          vtoml.complain($"{files[i]}: this file would say something else, and stays as it is");
+          Str.drop(s);
+          Str.drop(t);
+          2
+        } else if only_say {
+          let r = if s == t { 0 } else { vtoml.print($"{files[i]}\n") + 1 };
+          Str.drop(s);
+          Str.drop(t);
+          r
+        } else {
+          vtoml.finish(files[i], s, t, print)
+        };
+        std.max(status, code)
+      },
+    }
+  }
+}
+
+proc vtoml.check(ref files: vec.Vec(Str)) -> i64 {
+  for i in 1..vec.len(files) with status: i64 = 0 {
+    match vtoml.read(files[i]) {
+      failed => 1,
+      ok(s, v) => {
+        Str.drop(s);
+        toml.free(v);
+        status
+      },
+    }
+  }
+}
+
+proc vtoml.start(ref options: vec.Vec(posix.Option), ref v: vec.Vec(Str)) -> i64 {
+  let has: proc(ref name: Str) -> Bool = proc(ref name: Str) => 0 < posix.given(options, name);
+  let n = vec.len(v);
+  if n < 2 {
+    vtoml.wrong_use("there is a command and a file")
+  } else if v[0] == "get" && n <= 3 {
+    if 2 < n { vtoml.get(v[1], v[2], has("j")) } else { vtoml.get(v[1], "", has("j")) }
+  } else if v[0] == "set" && n == 4 {
+    let value = if has("s") { toml.push_str("", v[3]) } else { Str.clone(v[3]) };
+    let r = if vtoml.one_value(value) {
+      vtoml.change(v[1], v[2], value, has("p"))
+    } else {
+      vtoml.wrong_use($"'{value}' is no value of TOML; with -s it is a text")
+    };
+    Str.drop(value);
+    r
+  } else if v[0] == "del" && n == 3 {
+    vtoml.change(v[1], v[2], "", has("p"))
+  } else if v[0] == "fmt" {
+    vtoml.format(v, has("c"), has("p"))
+  } else if v[0] == "check" {
+    vtoml.check(v)
+  } else {
+    vtoml.wrong_use("this is not how it is called")
+  }
+}
+
+// The arguments, with `--` before the first that is a number like `-5` and no option.
+proc vtoml.with_numbers(args: vec.Vec(Str)) -> vec.Vec(Str) {
+  let r = for a in args with r: vec.Vec(Str) = vec.new() {
+    let last = 0 < vec.len(r)
+      && loop (i: i64 = 0) -> Bool {
+        if i in 0..vec.len(r) {
+          if r[i] == "--" { break(true) } else { continue(i + 1) }
+        } else {
+          break(false)
+        }
+      };
+    let number = text.byte_at(a, 0) == '-'
+      && (text.is_digit(text.byte_at(a, 1)) || a == "-inf" || a == "-nan");
+    vec.push(if number && !last { vec.push(r, "--") } else { r }, Str.clone(a))
+  };
+  vec.free_all(args, Str.drop);
+  r
+}
+
+proc main() -> i64 {
+  let ok(list) = env.args() else { error(_) => 1 };
+  match posix.options(
+    vtoml.with_numbers(text.to_vec(list)), "jspchV",
+    "json=j string=s print=p check=c help=h version=V", true
+  ) {
+    wrong(why) => vtoml.wrong_use(why),
+    ok(options, names) => {
+      let r = if 0 < posix.given(options, "h") {
+        vtoml.print(vtoml.usage())
+      } else if 0 < posix.given(options, "V") {
+        vtoml.print("vtoml 0.1.0\n")
+      } else {
+        vtoml.start(options, names)
+      };
+      posix.free_given(options, names);
+      r
+    },
+  }
+}

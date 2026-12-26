@@ -1,0 +1,5 @@
+package vdiff
+version 0.1.0
+allow files random environment arguments input output clock
+dep posix path "../posix"
+dep walk path "../walk"

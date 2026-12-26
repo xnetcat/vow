@@ -5,11 +5,23 @@
 mod common;
 use common::*;
 
+#[cfg(unix)]
+mod damage;
 mod install;
+mod vawk;
+mod vbat;
+mod vdiff;
+mod vdu;
 mod vfd;
 mod vgrep;
+mod vhash;
 mod vjq;
+mod vloc;
+mod vmd;
+mod vreplace;
+mod vsed;
 mod vsort;
+mod vtoml;
 mod vwc;
 
 use std::io::{Read, Write};
@@ -101,7 +113,7 @@ fn cases(tool: &str, dir: &Path) -> Vec<Case> {
             if path.symlink_metadata().is_err() {
                 std::os::unix::fs::symlink(name(to), path).expect("a link");
             }
-        } else if kind == "like" || kind == "errors" || kind == "sorted" || kind == "steady" {
+        } else if kind == "like" || kind == "errors" || kind == "sorted" || kind == "unordered" || kind == "steady" {
             // For apps/cases.py.
         } else if kind == "run" {
             let args = line.split('\t').skip(1).map(|a| String::from_utf8(plain(a)).expect("an argument")).collect();
@@ -176,6 +188,16 @@ fn build(tool: &str, exe: &Path, options: &[&str]) {
 fn compare(tool: &str, dir: &Path, errors: bool, step: usize, command: impl Fn() -> Command + Sync) {
     let cases = cases(tool, dir);
     assert!(50 < cases.len(), "{} cases", cases.len());
+    let text = std::fs::read_to_string(root().join("apps").join(tool).join("cases.txt")).expect("the cases");
+    let unordered = text.lines().any(|line| line == "unordered");
+    let in_order = |out: &[u8]| {
+        let text = String::from_utf8_lossy(out).into_owned();
+        let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
+        if unordered {
+            lines.sort();
+        }
+        lines.concat()
+    };
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for _ in 0..4 {
@@ -185,7 +207,7 @@ fn compare(tool: &str, dir: &Path, errors: bool, step: usize, command: impl Fn()
                     command.envs(case.env.iter().map(|(name, value)| (name, value)));
                     let ran = run(&mut command, &case.args, &case.input, dir);
                     let place = format!("apps/{tool}/cases.txt:{}: {:?}", case.line, case.args);
-                    assert_eq!(String::from_utf8_lossy(&ran.out), String::from_utf8_lossy(&case.out), "{place}");
+                    assert_eq!(in_order(&ran.out), in_order(&case.out), "{place}");
                     assert_eq!(ran.status, Some(case.status), "{place}: {}", String::from_utf8_lossy(&ran.err));
                     if errors {
                         // The same but for the name in front.
@@ -205,6 +227,25 @@ fn say(tool: &mut Command, args: &[&str], input: &[u8], dir: &Path) -> (String, 
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     let ran = run(tool, &args, input, dir);
     (String::from_utf8_lossy(&ran.out).into_owned(), String::from_utf8_lossy(&ran.err).into_owned(), ran.status)
+}
+
+/// Runs a tool whose output nobody reads any more after ten bytes: it has to end soon, and to say nothing. Its status.
+#[cfg(unix)]
+fn unread(tool: &mut Command, args: &[&str], dir: &Path) -> Option<i32> {
+    let mut child =
+        tool.args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start");
+    child.stdout.take().expect("an output").read_exact(&mut [0; 10]).expect("ten bytes");
+    let start = std::time::Instant::now();
+    while child.try_wait().expect("a child").is_none() {
+        if Duration::from_secs(60) < start.elapsed() {
+            let _ = child.kill();
+            panic!("{args:?}: no end");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let out = child.wait_with_output().expect("the end");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{args:?}");
+    out.status.code()
 }
 
 /// A directory of files, and beside it the tools.

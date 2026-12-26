@@ -564,6 +564,52 @@ fn compare_files(targets: &[Target], change: impl Fn(Vec<u8>) -> Vec<u8>) {
     }
 }
 
+/// The permissions of an open file, whatever the umask is, and what giving it an owner does to them, are what Rust's library makes of them.
+#[test]
+fn the_mode_and_the_owner_of_an_open_file() {
+    use std::os::unix::fs::{fchown, MetadataExt, PermissionsExt};
+    // macOS refuses some of the higher bits, depending on the group of the directory.
+    let modes: &[u32] = if cfg!(target_os = "macos") {
+        &[0, 0o600, 0o666, 0o4755]
+    } else {
+        &[0, 0o600, 0o644, 0o664, 0o666, 0o775, 0o4755, 0o2755, 0o2644, 0o7777]
+    };
+    let model = Dir::new("modes-model");
+    let mut want = String::new();
+    for mode in modes {
+        let f = std::fs::File::create(model.0.join(mode.to_string())).expect("create");
+        let now = || f.metadata().expect("metadata").mode() & 0o7777;
+        f.set_permissions(std::fs::Permissions::from_mode(*mode)).expect("chmod");
+        let first = now();
+        fchown(&f, None, None).expect("chown");
+        let _ = writeln!(want, "ok {first} ok {}", now());
+    }
+    want.push_str(&"22\n".repeat(6));
+    // Only root can give a file away.
+    let root = fchown(std::fs::File::create(model.0.join("root")).expect("create"), Some(12345), None).is_ok();
+    want.push_str(if root { "ok\n" } else { "1\n" });
+
+    let args: Vec<String> = modes.iter().map(|m| m.to_string()).collect();
+    let args: Vec<&str> = args.iter().map(|a| &a[..]).collect();
+    let p = program("crates/cli/tests/outside/modes.vow");
+    let (it, result) = p.interpret(|w| w.set_args(&[&["modes"], &args[..]].concat()));
+    assert_eq!(result, 0);
+    if cfg!(target_os = "linux") && !root {
+        assert_eq!(String::from_utf8_lossy(it.output()), want);
+    }
+    for target in TARGETS {
+        let dir = Dir::new("modes");
+        let ran = p.run(target, &args, b"", &dir.0);
+        assert_eq!((ran.status, ran.text()), (Some(0), &want[..]), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+
+    // WASI has neither: every call is the error 38, "function not implemented", and the file stays as it is. What the library refuses comes first.
+    let dir = Dir::new("modes-wasi");
+    let ran = p.run(Target::Wasi, &args, b"", &dir.0);
+    let want = "38 0 38 0\n".repeat(modes.len()) + &"22\n".repeat(6) + "38\n";
+    assert_eq!((ran.status, ran.text()), (Some(0), &want[..]), "{}", String::from_utf8_lossy(&ran.stderr));
+}
+
 /// Where a program runs, and paths without links, are what the system says, whatever `PWD` is. Rust's library says the same.
 #[test]
 fn paths_without_links() {
