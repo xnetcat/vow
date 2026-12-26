@@ -28,6 +28,18 @@
 //!
 //! A loop is a function that calls itself last, which is no call (`vow-ir`). The second version of a function
 //! (`holes.rs`) counts as the first: each calls the other where that would have called itself.
+//!
+//! # Functions that are compiled as one
+//!
+//! Tail calls in a cycle become jumps in one function, the whole ([`super::jumps`]), and what was said above does not hold for it: a jump starts
+//! one of its members, but no call does. So the numbers come from the program before that. A stack of the new program is one of the
+//! old one without the calls that ended in a jump, so no member and nothing else is active more often than there. The whole is
+//! called by its members only, and each of these is called where it was called other than last. So it is active at most as often as the
+//! members in its circle together, and once more if the circle can be entered through another member. A loop of a member that
+//! became a function of its own is active at most as often as the member was.
+//!
+//! In a circle without a whole every call is one that was there before, so it is counted like any other. If the calls of a cycle are all
+//! jumps, the whole is in no circle and is active once, whatever its members `decrease`.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -37,6 +49,7 @@ use vow_ir::{FuncId, Program};
 use vow_kernel::{Depth, Env};
 
 use super::funcs::Template;
+use super::jumps::Joined;
 use super::{walk_globals, Lowerer, Slot};
 
 /// What a function of the lowered program was made for.
@@ -89,17 +102,21 @@ struct Nest<'a> {
     second: HashSet<u32>,
     depths: HashMap<Name, Depth>,
     mentions: HashMap<Name, HashSet<Name>>,
+    /// What was found out before some functions became one, and these.
+    joined: Option<(&'a Nesting, &'a [Joined])>,
     nested: Vec<u64>,
 }
 
 impl Lowerer<'_> {
-    /// `program` is what came out of this, and `same` its functions that are second versions, with the first.
+    /// `program` is what came out of this, and `same` its functions that are second versions, with the first. `joined`: the answer for the program
+    /// before tail calls became jumps, and the functions that it has not.
     pub(crate) fn nesting(
         env: &Env,
         sources: &Sources,
         templates: &[std::rc::Rc<Template>],
         program: &Program,
         same: &[(FuncId, FuncId)],
+        joined: Option<(&Nesting, &[Joined])>,
     ) -> Nesting {
         let n = program.funcs.len();
         let mut sources_of = Sources { made: sources.made.clone(), written_in: sources.written_in.clone() };
@@ -126,6 +143,7 @@ impl Lowerer<'_> {
             second: same.iter().map(|(second, _)| second.0).collect(),
             depths: HashMap::new(),
             mentions: HashMap::new(),
+            joined,
             nested: vec![1; n],
         };
         nest.text = (0..n).map(|i| nest.decls(FuncId(i as u32), &mut HashSet::new()).into_iter().collect()).collect();
@@ -150,7 +168,48 @@ impl Nest<'_> {
         }
     }
 
+    /// The function of the program before the jumps that says where `i` comes from. Of the members of a whole it is one without a bound, if there is one:
+    /// that is the reason why the whole has none.
+    fn first_was(&self, i: usize) -> usize {
+        let Some((before, made)) = self.joined.filter(|(before, _)| i >= before.nested.len()) else { return i };
+        for j in made {
+            if let Some((_, m)) = j.rounds.iter().find(|(r, _)| r.0 as usize == i) {
+                return m.0 as usize;
+            }
+            if j.whole.0 as usize == i {
+                let known = |m: &&FuncId| before.origins[m.0 as usize].is_some();
+                let least = j.members.iter().filter(known).min_by_key(|m| before.nested[m.0 as usize] != 0);
+                return least.map_or(i, |m| m.0 as usize);
+            }
+        }
+        i
+    }
+
+    /// The numbers for a circle with a whole in it.
+    fn carried(&self, group: &[u32], before: &Nesting, made: &[Joined]) -> Vec<u64> {
+        // 0 stands for "nobody knows".
+        let was = |f: u32| before.nested[f as usize];
+        let number = |i: &u32| {
+            if (*i as usize) < before.nested.len() {
+                return Some(was(*i));
+            }
+            made.iter().find_map(|j| {
+                if j.whole.0 != *i {
+                    return j.rounds.iter().find(|(r, _)| r.0 == *i).map(|(_, m)| was(m.0));
+                }
+                let (inside, outside): (Vec<u32>, Vec<u32>) = j.members.iter().map(|m| m.0).partition(|m| group.contains(m));
+                let sum = inside.iter().try_fold(u64::from(!outside.is_empty()), |sum, m| match was(*m) {
+                    0 => None,
+                    n => sum.checked_add(n),
+                });
+                Some(sum.unwrap_or(0))
+            })
+        };
+        group.iter().map(|i| number(i).unwrap_or(0)).collect()
+    }
+
     fn origin(&self, i: usize) -> Option<Origin> {
+        let i = self.first_was(i);
         let decl = self.text[i].first()?.clone();
         let span = match self.sources.made.get(&FuncId(i as u32)) {
             Some(Made::Lambda(t)) => self.templates[*t].span,
@@ -214,6 +273,12 @@ impl Nest<'_> {
             let group: Vec<u32> = group.iter().map(|k| nodes[*k]).collect();
             if !circle {
                 self.nested[group[0] as usize] = times;
+                continue;
+            }
+            if let Some((before, made)) = self.joined.filter(|(_, made)| made.iter().any(|j| group.contains(&j.whole.0))) {
+                // It is not a part of another one: only a circle without a whole is taken apart.
+                let numbers = self.carried(&group, before, made);
+                group.iter().zip(numbers).for_each(|(i, n)| self.nested[*i as usize] = n);
                 continue;
             }
             let runtime = |i: &u32| match self.sources.made.get(&FuncId(*i)) {

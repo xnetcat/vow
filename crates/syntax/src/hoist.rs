@@ -33,7 +33,7 @@
 use crate::ast::*;
 use crate::{codes, services, short, Globals, Vis};
 use vow_core::builtins::{GlobalKind, PROC, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL};
-use vow_core::{passing, Diag, FnKind, Span};
+use vow_core::{passing, Diag, FnKind, Mult, Span};
 
 /// What ends when an `e?` in a sequence point is no success.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -878,7 +878,7 @@ impl<'a> Hoister<'a> {
         let vars: Vec<LoopVar> = vars
             .into_iter()
             .map(|v| {
-                let init = if v.ghost {
+                let init = if v.mult == Mult::Ghost {
                     self.forbid(&v.init, Ctx::GhostLoopVar);
                     v.init
                 } else {
@@ -894,7 +894,7 @@ impl<'a> Hoister<'a> {
             self.bind(&v.name, Some(&v.ty));
         }
         ends.measure().into_iter().for_each(|m| self.forbid(m, Ctx::Measure));
-        self.loops.push(vars.iter().map(|v| v.ghost).collect());
+        self.loops.push(vars.iter().map(|v| v.mult == Mult::Ghost).collect());
         let outer = std::mem::replace(&mut self.tail_exit, exit);
         let body = self.seq_point(body, true);
         self.tail_exit = outer;

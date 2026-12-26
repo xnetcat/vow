@@ -41,7 +41,7 @@ proc main() {
 
 | | In Rust | In Vow |
 |---|---|---|
-| Borrow | `fn f(s: &str)`, `f(&s)` | `fn f(ref s: Str)`, `f(s)`; there are no lifetimes, because a `ref` cannot be kept or returned |
+| Borrow | `fn f(s: &str)`, `f(&s)` | `fn f(ref s: Str)`, `f(s)`; there are no lifetimes: `-> ref Str` or `-> ref(s) Str` says of which arguments the result is a part |
 | Change in place | `v.push(x);` with `&mut` | `let v = vec.push(v, x);`: the function takes the value and gives it back |
 | Free | `Drop`, at the end of the scope | `Str.drop(s)`, `vec.free_all(v, Item.free)`; the compiler finds what you forget |
 | Index | `v[i]`, which panics | `v[i]`, which needs a proof of `0 <= i && i < vec.len(v)`; there is no test at run time |

@@ -44,7 +44,8 @@ fn the_root_is_not_consumed_in_the_same_call() {
     let deep = field(at(v("v"), N::Int), MK, "a");
     errs(&[("v", L)], call("f", vec![deep, v("v")]), &[(E_BORROW_AND_CONSUME, "v")]);
     // Before the call it is gone.
-    errs(&[("v", L)], call("f2", vec![v("v"), at(v("v"), N::Int)]), &[(E_BORROW_AND_CONSUME, "v")]);
+    // The lookup itself is a call and runs after the consumption.
+    errs(&[("v", L)], call("f2", vec![v("v"), at(v("v"), N::Int)]), &[(E_USE_AFTER_CONSUME, "v")]);
 }
 
 #[test]

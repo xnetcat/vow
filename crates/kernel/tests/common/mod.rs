@@ -345,6 +345,7 @@ fn fn_decl(kind: FnKind, name: &str, ps: Vec<P>, ret: N, body: N) -> Decl {
         decreases: None,
         ends: vow_core::Ends::Unsaid,
         span: Span::NONE,
+        lends: None,
     })
 }
 
@@ -366,6 +367,7 @@ pub fn func_dec(name: &str, ps: Vec<P>, ret: N, measure: N, body: N) -> Decl {
         decreases: Some(measure),
         ends: vow_core::Ends::Unsaid,
         span: Span::NONE,
+        lends: None,
     })
 }
 
@@ -374,7 +376,7 @@ pub fn ext(kind: FnKind, name: &str, ps: Vec<P>, ret: N, link: Link) -> Decl {
     let mut scope = Vec::new();
     let params = params(&ps, &mut scope);
     let ret = ret.core(&mut scope);
-    Decl::Extern(ExternDecl { kind, name: name.into(), params, ret, link, span: Span::NONE })
+    Decl::Extern(ExternDecl { kind, name: name.into(), params, ret, link, span: Span::NONE, lends: None })
 }
 
 pub fn builtin_fn(name: &str, ps: Vec<P>, ret: N) -> Decl {

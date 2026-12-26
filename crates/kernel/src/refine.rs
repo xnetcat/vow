@@ -51,7 +51,7 @@ impl Checker<'_> {
     /// The value inside `se`, a value of the refinement `sty` of `base`. An owned one is taken out,
     /// unless its place is wanted.
     fn unwrapped(&mut self, ctx: &mut Ctx, (se, sty): (TermRef, V), base: &V, span: Span, mode: Mode, pos: Pos) -> R<TermRef> {
-        let takes = mode == Mode::Runtime && pos != Pos::Place && self.is_linear(ctx, base) && !self.borrows(ctx, &se);
+        let takes = mode == Mode::Runtime && !pos.wants_place() && self.is_linear(ctx, base) && !self.borrows(ctx, &se);
         if !takes {
             return self.field_of(ctx, (&se.clone(), se, sty), &REFINED_VALUE.into(), span, mode, pos).map(|r| r.0);
         }

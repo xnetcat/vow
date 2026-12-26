@@ -94,8 +94,8 @@ derive       := "derive" "(" path,+ ")"
 option       := "@" path ("(" expr,* ")")?                    for a word of `derive`, 5.8; also behind the type of a param of a ctor
 ctor         := IDENT ("(" param,+ ")")? option* ("where" condition)?
 sort         := "Type" ("(" INT ")")? | "Own"
-fn_decl      := "export"? "fn" path "(" param,* ")" "->" expr where? ("decreases" expr)? block
-              | "export"? "proc" path "(" param,* ")" ("->" expr)? where? ("needs" need,+)? ends? block
+fn_decl      := "export"? "fn" path "(" param,* ")" "->" lent? expr where? ("decreases" expr)? block
+              | "export"? "proc" path "(" param,* ")" ("->" lent? expr)? where? ("needs" need,+)? ends? block
 ends         := "ends" ("by" expr)? | "forever"      whether a proc ends, 5.12
 const_decl   := "const" path ":" expr "=" (expr | "[" expr,* "]") ";"      the value of a constant, 3.7
 service_decl := "service" path params? "{" op,* "}"
@@ -105,8 +105,9 @@ axiom_decl   := "axiom" path ":" expr ";"
 extern_decl  := "extern" "proc" path "(" param,* ")" ("->" expr)? "=" STRING STRING ";"
               | "extern" "\"C\"" "proc" path "(" param,* ")" ("->" expr)? where? "=" STRING STRING ";"
               | "extern" "\"C\"" "type" path ("{" ctor "}" | ";")
-builtin_decl := "builtin" ("fn" | "proc") path "(" param,* ")" ("->" expr)? where? ";"
+builtin_decl := "builtin" ("fn" | "proc") path "(" param,* ")" ("->" lent? expr)? where? ";"
               | "builtin" "type" path params? ":" sort ";"
+lent         := "ref" ("(" IDENT,+ ")")?                 the result is a part of these parameters, 7.5
 bench_decl   := "bench" STRING block
 where        := "where" condition,+
 condition    := (IDENT ":")? expr
@@ -116,7 +117,7 @@ path         := IDENT ("." IDENT)*
 ```
 
 Only a `proc` may leave out its result type, and `decreases` is allowed on a `fn` only. `ref` is allowed on a parameter of a `fn`, `proc`, `extern`
-or `builtin`, of a lambda and of a function type, not on a constructor field or a loop variable.
+or `builtin`, of a lambda and of a function type, and on a loop variable (7.5), not on a constructor field.
 `builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive`, `where`, `service`, `const`, `needs`, `bench`, `ends`, `by` and
 `forever` are words with a meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, a service in 5.10, `where` in 3.7,
 `ends` in 5.12, `bench` in chapter 10.
@@ -150,7 +151,7 @@ provide  := "provide" (need "{" given,* "}" | need "=" path ("(" expr,* ")")?),+
 given    := IDENT "(" IDENT,* ")" "=>" expr
 loop     := "loop" "(" loop_var,* ")" "->" expr where? ("ends" "by" expr | "forever")? block
 for      := "for" IDENT "in" (sum (".." | "..=") sum | sum) ("with" IDENT ":" expr "=" expr)? where? block    // 6.6
-loop_var := IDENT ":" expr "=" expr | "ghost" IDENT ":" expr ("=" expr)?
+loop_var := "ref"? IDENT ":" expr "=" expr | "ghost" IDENT ":" expr ("=" expr)?
 ```
 
 A `(` starts a dependent function type exactly when it is followed by `ghost IDENT :`,
@@ -436,14 +437,14 @@ so `auto` proves the bounds of an index. For `_` the compiler counts the element
 values of any type that a constructor or a literal can make, not lists.
 
 *Constants belong to the program.* A constant whose type is linear, such as a table, a `Str` or a `Planet`, has no owner, so it can only be
-lent: it is a place (7.3), and where a value is needed it is `E2050`. `vec.clone` and `Str.clone` make a copy that a function owns. Such a constant is a part of the program file
+lent: it is a view (7.5) that is a part of nothing else, and where a value is needed it is `E2050`. `vec.clone` and `Str.clone` make a copy that a function owns. Such a constant is a part of the program file
 (9.3). The equations of a table do not unfold by themselves, because a long one would slow every proof about it down; `ghost let _ = PRIMES.unfold();`
 gives the one that says what is in it (8.1).
 
 **Elements.** `a[i]` is `Array.get(T, n, a, i)`, `vec.at(T, v, i)`, `Str.byte(s, i)`, `Bytes.get`,
-`I32s.get`, `I16s.get` or `F32s.get`, by the type of `a` (`E2072` for others). The facts are left out, so `auto`
+`I32s.get`, `I16s.get`, `F32s.get`, `vec.part_at` or `text.part_at`, by the type of `a` (`E2072` for others). The facts are left out, so `auto`
 has to prove them. An element of a linear type is lent, as `vec.at` lends it (7.3). There is no form that
-writes an element, and none for a part of an array.
+writes an element. For a part of a vector or of a text there are `vec.part` and `text.part` (7.5).
 
 **Texts with values.** `$"row {row}: {name}"` is a `Str` that the program owns. The value `{e}` is
 an expression whose type has a text: `Str`, `i64`, `Bool`, `f64` with `import "std/float.vow";`, and
@@ -1101,8 +1102,8 @@ proc main() -> i64 { let b = even(10); if b { 0 } else { 1 } }
    argument (`E1010`), and nothing is known about a result besides its type.
 4. Members may have type parameters. At run time each gets the instances that it is called at; members that call each other at ever larger
    types are `E3013`.
-5. Of the calls in a group none is guaranteed not to grow the stack, except those of a proc to itself that 9.1 lists. A state
-   machine that has to run for ever is one proc with the state as a parameter, not one proc for each state.
+5. A call in tail position to a member is a jump and takes no stack (9.1), so a state machine that has to run for ever can be one proc for
+   each state.
 
 It is written as a group, and not found out from the calls, so that the order of the declarations keeps its meaning: what is not
 in a group depends on what stands before it, in the file, in the cache and for the reader. An error in a signature is
@@ -1287,7 +1288,7 @@ thread is no step: a proc that reads from a socket or a channel ends as soon as 
 3. **Loops.** A loop ends if in every round
    - one of its `i64` variables gets smaller, or larger; the kernel tries each. `i + 1` alone is not larger, since it wraps: what is around the
      `continue` has to say that `i` is less than something, as in `if i < n { .. continue(i + 1) }`;
-   - or one of its variables is a data value and the next round gets a field of it, as in a walk along a list;
+   - or one of its variables is a data value and the next round gets a field of it, as in a walk along a list, also one that is lent (7.5);
    - or the measure after `ends by` gets smaller (`E2703`). It is in the scope of the body. It need not stay above 0: no `i64` gets smaller for ever.
 
    `for` always ends.
@@ -1298,7 +1299,9 @@ thread is no step: a proc that reads from a socket or a channel ends as soon as 
    where that is asked for. `vow check --ends` (chapter 10) lists which procs end and what is in the way in the others.
 6. A `fn` always ends and does not say so (`E2704`). A loop says why it ends (`E2705` for `ends` alone).
 
-`ends` changes nothing in the code that runs. With a measure for which there is a bound, the stack of a proc that calls itself has one, too (9.1). Procs of a group that call each other in a circle have none, also with measures.
+`ends` changes nothing in the code that runs. With a measure for which there is a bound, the stack of a proc that calls itself has one, too (9.1). A call that
+comes last takes no stack (9.1), so procs of a group that call each other only so need none for it, whether they end or not. If another call leads around the
+circle there is no bound, also with measures.
 
 **Why it is sound.** By induction over the declarations: what a body names was declared before and ends, or is in its group. There the circles of calls have an order: what a circle calls
 outside of itself comes before it, and each member's claim is shown for its own body. An
@@ -1446,7 +1449,7 @@ proc main() -> i64 {
   appear. A variable bound by `let` to a loop is opaque.
 - `ei` is checked against `Ai` with the earlier variables replaced by the earlier initial values.
   A `ghost` loop variable and its values are checked in ghost mode; it is how a loop invariant is
-  carried.
+  carried. The values of a `ref` loop variable are views (7.5).
 - `R` may not mention the loop variables. The loop has type `R`.
 - The **tail positions** of `body` are the body itself and, from a tail position, the body of a
   `let` and the arms of a `match`. Every tail position that is not a `let` or a `match` must be
@@ -1471,7 +1474,7 @@ so in `body` `auto` knows `a <= i` and `i < b`. `a` and `b` are computed once, b
 
 - `for i in a..b with s: T = e { body }` also passes a value from one round to the next: `s` is `e` at first and then the value
   of `body`. The whole has the last `s` as its value. `where` adds conditions that hold at the start of every round; `i` and `s` may stand in them, and `i` is `b` at the end.
-- `for x in v { body }` goes through the elements of an `Array`, `vec.Vec`, `Str`, `Bytes`, `I32s`, `I16s` or `F32s`. An element that may be copied is, one of a linear type is
+- `for x in v { body }` goes through the elements of an `Array`, `vec.Vec`, `Str`, `Bytes`, `I32s`, `I16s`, `F32s`, `vec.Part` or `text.Part`. An element that may be copied is, one of a linear type is
   another name for `v[i]` (7.3), so `body` can look at it and not consume it. `v` has to be a variable or a part of one (`E0125`).
 - `continue()` goes on with the next number and `continue(s)` with this value, `break()` and `break(s)` end the loop (`E0124` for more values).
   They stand in tail positions, as in a `loop`.
@@ -1610,7 +1613,7 @@ program, so a value that was freed twice or not at all would be refused. In a pr
 ### 7.1 Linear types
 
 - A non-ghost binder whose type is linear is a **linear binder**: a parameter, a `let`, a
-  constructor field, a `match` arm binder or a loop variable. A parameter marked `ref` must have a
+  constructor field, a `match` arm binder or a loop variable. A parameter or loop variable marked `ref` must have a
   linear type and is a **borrowed binder**.
 - In ghost mode linearity does not exist: a linear or borrowed variable may be mentioned any
   number of times in types, ghost arguments and proofs, where it denotes its value.
@@ -1687,8 +1690,8 @@ positions are ignored. Evaluation order is left to right.
 3. After a variable is consumed it may not be used again, neither consumed nor borrowed.
 4. In one call, a variable passed as a `ref` argument may not be consumed anywhere in the other
    arguments of that call.
-5. A borrowed variable can only be borrowed again or matched on. It is never consumed, so it
-   cannot be returned, stored in a constructor or bound by `let`.
+5. A borrowed variable can only be borrowed again, matched on or named by a `let`. It is never
+   consumed, so it cannot be returned or stored, except where a view is wanted (7.5).
 6. Matching on a linear variable consumes it and binds its linear fields as linear binders.
    Matching on a borrowed variable binds its linear fields as borrowed binders.
 7. All arms of a `match` must consume the same set of linear variables from outside the match.
@@ -1711,11 +1714,13 @@ positions are ignored. Evaluation order is left to right.
    As with `ref` arguments, a branch of a `par let` may borrow in this way what no other branch
    consumes (`E2532`), and what `spawn` starts may not borrow at all (`E2533`).
 
-   These rules see one declaration. The function that is called might itself keep the one it is
-   given, in a `fun.Proc` or for a thread that it starts, or give it back: `fn same(ghost T: Type, x: T) -> T { x }`
-   with a lambda that borrows. `vow check` accepts such a call. When a program is built or run every
-   function argument is known by its lambda (5.5), and there one that borrows and is kept is
-   `E2521`, and one that is given back is `E3003`. A function cannot be kept in any other way (`E3003`, `E3004`).
+   A call that is given a function that borrows may not give it back. So the type of its result, as it is at this call,
+   may have no function in it that exists at run time, neither as itself, nor in a field, nor in an argument of a type: `same(f)` with
+   `fn same(ghost T: Type, x: T) -> T { x }` and such an `f` is `E2509`.
+
+   The function that is called might still keep the one it is given, in a `fun.Proc` or for a thread that it starts. `vow check`
+   accepts such a call. When a program is built or run every function argument is known by its lambda (5.5), and there one that
+   borrows and is kept is `E2521`. A function cannot be kept in any other way (`E3003`, `E3004`).
 
    A call whose result is a function takes no linear or borrowed argument either: the result might
    keep it (`E2509`). In a generic call the result is what the type given for `T` says. A result counts as a function
@@ -1773,7 +1778,7 @@ A *place* names a part of a value that something else owns:
 
 ```text
 P ::= x                      a variable
-    | vec.at(T, P, i, lo, hi) a projection
+    | f(.. P ..)             a call of a function that returns a part of an argument (7.5), such as vec.at
     | P.f                    a field (6.4)
     | K                      a constant (3.7), which has no owner
 ```
@@ -1785,13 +1790,9 @@ P ::= x                      a variable
 - A `match` on a place other than an owned variable borrows it: the arms see the linear fields as
   `ref` variables, and nothing is consumed. A `match` on an owned variable takes it apart.
 - A projection or a field whose type may be copied can be read anywhere, as a value. One of
-  linear type can stand only where a place is asked for (`E2050`): it cannot be bound with `let`,
-  returned, stored in a constructor or passed to a parameter that owns.
+  linear type can stand only where a view is asked for (`E2050`, `E2505`): it cannot be passed to a
+  parameter that owns, or be the result of a function that gives something new.
 - In a type or a proof there are no such limits: there `vec.at` is an ordinary function.
-
-The functions that make places are fixed (`PROJECTIONS` in `crates/core/src/builtins.rs`): builtins
-of the library whose result is stored inside their one `ref` argument. At run time such a function
-is always called with all its arguments (`E2051`).
 
 The **root** of a place is its variable. A place in a constant has none, so nothing can consume it.
 
@@ -1815,8 +1816,7 @@ proc bad(x: P) -> i64 {
 proc main() -> i64 { 0 }
 ```
 
-**Why it is sound.** A reference is never a value of the program: it cannot be stored or returned,
-so it lives as long as the call or the arm it was made for. While a call runs, its root has not
+**Why it is sound.** A reference lives as long as the call or the arm it was made for, or is a view with a name (7.5). While a call runs, its root has not
 been consumed, by rule 1 (consuming is the only way to free or to change a linear value), and the
 callee cannot consume it either. In an arm the parts are used only while their owner is intact, by
 rule 2. The rule is checked for each path on its own, and `crates/linear/tests/random.rs` compares
@@ -1850,6 +1850,85 @@ spawned owns its arguments) make data races impossible; [`THREADS.md`](THREADS.m
 argues why they are sound. In core terms `par let` is the nested `let`s with a mark and `spawn` a
 `let` with a mark. The marks mean nothing to reduction or equality; a branch of a `par let` is checked
 without the results of the branches before it.
+
+### 7.5 Views
+
+A function may return a part of what it borrows. The arrow says so, and callers know from it what stays borrowed:
+
+```vow
+import "std/vec.vow";
+type Pair : Own { pair(a: Str, b: Str) }
+
+fn longer(ref p: Pair) -> ref Str { if Str.len(p.a) < Str.len(p.b) { p.b } else { p.a } }
+
+// The result is a part of `names`, not of `other`.
+fn at_or(ref names: vec.Vec(Str), i: i64, ref other: Str) -> ref(names) Str {
+  if 0 <= i && i < vec.len(names) { names[i] } else { "" }
+}
+
+proc main() -> i64 {
+  let p = Pair.pair(Str.clone("one"), Str.clone("three"));
+  let x = longer(p); // `x` names the text in `p`; nothing is copied
+  let n = Str.len(x);
+  let pair(a, b) = p; // `p` is taken apart, so `x` may not be used after this
+  Str.drop(a);
+  Str.drop(b);
+  n
+}
+```
+
+The rule, in full:
+
+1. The result of a function `-> ref(a, b) T` is a *view*: a part of what `a` and `b` borrow. `-> ref T` names all `ref` parameters.
+2. A view is a variable, a field of a view, a call of a function `-> ref T`, a constant or a string literal; a constructor, all of whose fields of
+   linear type are views; and a block, an `if`, a `match` or a loop whose ends are all views.
+3. Its *anchors* are the variables that it is a part of: for a variable the variable itself, or its anchors if it is a view with a
+   name; for a call the anchors of the arguments that the arrow names; for the other forms those of all their parts.
+4. `let x = view` gives a view a name. `x` is borrowed, and it may not be used after one of its anchors was consumed (`E2510`). So does
+   `ref x: T = view` in a loop; `continue` gives it a view that has no anchor which the first one had not (`E2553`).
+5. The body of a function `-> ref(a, b) T` is a view with no other anchors than `a` and `b` (`E2553`). The same holds for every block:
+   no anchor is a variable of the block itself (`E2503`, `E2553`).
+6. A view stands as a `ref` argument, as what a `match` looks at, as the value of a `let` or of a `ref` loop variable, as a part of
+   another view and as the result of a function `-> ref T`, and nowhere else (`E2505`, `E2050`).
+
+With a loop variable that is a view, a loop walks along what is there:
+
+```vow
+import "std/text.vow";
+
+// How many lines of `s` are longer than `n` bytes. No line is copied.
+proc long_lines(ref s: Str, n: i64) -> i64 {
+  loop (ref rest: text.Part = text.whole(s), found: i64 = 0) -> i64 {
+    if text.part_len(rest) == 0 {
+      break(found)
+    } else {
+      let line = text.part_before(rest, '\n');
+      continue(text.part_after(rest, '\n'), if n < text.part_len(line) { found + 1 } else { found })
+    }
+  }
+}
+```
+
+What this leaves out, and why:
+
+- A view is not a new kind of type. A `T` whose values may be copied needs no view, since the function gives the value (`E2551`).
+- `vec.Part(T)` and `text.Part` are views of a run of elements or bytes, made with a constructor (2): a vector and two bounds, proved to be
+  inside of it. A type of your own works the same way. Only a constructor with a field whose type names the type itself makes no
+  view: that field is a block on the heap, which nobody would free (`E2552`). So with `type Expr : Own { num(n: i64), add(a: Expr, b: Expr) }`
+  `Expr.num(1)` can be a view, `Expr.add(x, y)` cannot. Ghost fields do not count.
+- A new value inside a view would have no owner: `if b { p.a } else { Str.from_i64(1) }` is `E2506`.
+- A view cannot be changed. To change a part, take it out, change it and put it back (`vec.replace`, `x with { f = e }`).
+- A function `-> ref T` is called by its name and with all its arguments (`E2051`); a function type has no such arrow.
+  A branch of a `par let` borrows views and gives none (`E2050`), and a thread borrows nothing (`E2533`).
+- In types and proofs the arrow means nothing: `longer(p)` is the text.
+
+**Why it is sound.** By induction on the form, what a view shows is stored in its anchors, is static data, or is held in registers that
+show such parts: a constructor allocates only for a field that has its own type inside, and such a one is no view. An anchor that is owned is consumed at
+most once, and no use of the view comes after that (4). An anchor that is a `ref` parameter is owned by a caller, who keeps it
+as long as the call and, by the signature, as long as its result (3). A loop cannot consume what is outside of it, so the
+anchors of its `ref` variables are there in every round (4). No anchor leaves its scope (5). A view is never
+consumed (6), so nothing is freed twice. `crates/linear/tests/random.rs` compares the checker with a reference that
+enumerates paths, on 60,000 random terms; the second checker has the rule in `crates/recheck/src/own.rs`, as sets of anchors for each variable.
 
 ## 8. Proofs
 
@@ -2015,7 +2094,7 @@ values of the types of `std/fun.vow` (5.7).
 exported `main` in WebAssembly. A file without a `main` is a library; a `main` of any other type is
 an error (`E3002`), which `vow check` reports, too. Evaluation is strict and left to right.
 
-Two kinds of recursive calls are guaranteed not to grow the stack, so they may run for any number of iterations:
+Three kinds of recursive calls are guaranteed not to grow the stack, so they may run for any number of iterations:
 
 1. A call in tail position to the enclosing function itself.
 2. A call to the enclosing function whose result goes straight into a constructor in tail position: `cons(x, f(rest))`, also
@@ -2033,15 +2112,23 @@ Two kinds of recursive calls are guaranteed not to grow the stack, so they may r
    Nothing else changes: a program has no name for the value that is not complete yet, so no part of it, no other thread and no
    `extern proc` can look at it, and if the memory runs out in the middle the program ends as it always does.
 
-Any other recursion, a call whose result a function gets (`vec.push(T, f(rest), x)`, `1 + f(n - 1)`) and a tail call to another proc of the
-same group (5.9) included, may use stack space,
-as much as the optimiser leaves it (9.5). How deep a recursion goes is known when its measure says so, `decreases` or that of a proc that `ends by` it (5.12), in one of two ways:
+3. A call in tail position to a proc of the same group (5.9), so a state machine can be one proc for each state and run for ever. A loop at the
+   end of a proc counts, too: `loop (..) { .. break(f(x)) }`. The procs that call each other in this way are compiled as one, with a number that
+   says which of them runs, on every target and also with `--no-opt`.
+
+For 1 and 3 the call is in tail position also as `let r = f(x); r`, and as the last statement `f(x);` of a proc without a result. A group that is
+as one proc beyond a limit of the backends (`E3012`: more than 1,000 parameters, for example) keeps its calls.
+
+Any other recursion, a call whose result a function gets (`vec.push(T, f(rest), x)`, `1 + f(n - 1)`) included, may use stack space,
+as much as the optimiser leaves it (9.5). How deep a recursion goes is known when its measure says so,
+`decreases` or that of a proc that `ends by` it (5.12), in one of two ways:
 
 - At every recursive call the measure is at most a number, by the `where`s of the function and the conditions around the call:
   `fn sum(n: i64) -> i64 where n <= 1000 decreases n` is active at most 1001 times.
 - Every recursive call leaves at most two thirds of the measure, as in what takes one half after the other. Then it is active at most 110 times.
 
-Calls in tail position that are loops do not count here. If all recursion in a native program has a bound, the compiler adds up what the calls take
+The calls in tail position of 1 to 3 do not count here: a group whose procs call each other in no other way takes what one call takes, that of
+the proc that needs the most. If all recursion in a native program has a bound, the compiler adds up what the calls take
 in the finished code, and every thread gets a stack that is large enough, `main` too when the system gives it less (64 KB are taken to be there
 in any case): such a program does not overflow its stack. `vow check --stack` (chapter 10) says how much each thread needs, and names the recursion that
 has no bound: one on data is as deep as the data, and a `proc` that calls itself without a measure may do so for ever.
@@ -2328,8 +2415,9 @@ stack of main (linux-x86_64): no bound
 no bound: `total` (tree.vow:5:1): as deep as the data it takes apart
 ```
 
-`-> C ?` at the end of a way stands for a function of C. Procs of a group that call each other in a circle have no bound, also when each has a measure
-(5.12): how one measure bounds the other is not computed.
+`-> C ?` at the end of a way stands for a function of C. Procs of a group that call each other in a circle by calls that come last are one
+function that jumps (9.1), and no recursion. With another call around the circle they have no bound, also when each has a measure (5.12): how one measure bounds the
+other is not computed, and `why` is `other`.
 
 With `--window` it is about the program that shows a page in a window. That one has no bound: it calls C, on macOS AppKit, which calls
 back into the program, and nobody knows how much stack that takes. `--stack` takes no `--target`: a WebAssembly module and a page run on the
@@ -2753,7 +2841,7 @@ code is missing here):
 | `E2037` | A recursive call whose measure the solver could not show to decrease; lists the goals and facts |
 | `E2038` | The kernel gave up after its step budget for evaluation and conversion (or their depth limit): the declaration is not verified |
 | `E2040` | A float literal while `f64` is not a declared builtin type with no parameters of sort Type |
-| `E2050` | A part of a value (a projection or a field) or a constant of linear type where a value is needed: only a `ref` argument or what is matched on may be one |
+| `E2050` | A part of a value (a field, or the result of a function `-> ref T`) or a constant of linear type where a value of its own is needed (7.5) |
 | `E2051` | A projection such as `vec.at` at run time with fewer arguments than parameters |
 | `E2052` | Field access on a value whose type is not a data type with exactly one constructor |
 | `E2053` | Access to a field that the type does not have; lists its fields |
@@ -2775,8 +2863,8 @@ code is missing here):
 | `E2502` | A linear variable is consumed a second time |
 | `E2503` | A linear variable is not consumed on some path through its scope |
 | `E2504` | One arm of a match consumes an outer linear variable and another does not |
-| `E2505` | A borrowed (`ref`) variable is returned, stored, bound or otherwise consumed |
-| `E2506` | An argument of linear type for a `ref` parameter is not a variable, a field, a projection of one or a string literal |
+| `E2505` | A borrowed (`ref`) variable or a view is returned, stored or otherwise consumed |
+| `E2506` | What is borrowed, such as a `ref` argument or the result of a function `-> ref T`, is a new value and not a view |
 | `E2507` | A variable is passed as a `ref` argument and consumed in the same call |
 | `E2508` | A loop body consumes a linear variable declared outside the loop |
 | `E2509` | A function value consumes a linear variable from outside, or borrows one where it may not (7.2, rule 9) |
@@ -2791,6 +2879,11 @@ code is missing here):
 | `E2539` | A branch of a `par let` in a core term that mentions the result of an earlier one, or a last branch that is missing |
 | `E2540` | A member of a `rec` group that is not a proc |
 | `E2549` | Malformed input: the declaration was not elaborated by the kernel as expected |
+| `E2550` | `-> ref` on a function that has no such `ref` parameter, or on one that is exported or comes from outside |
+| `E2551` | `-> ref T` where a `T` may be copied |
+| `E2552` | A view put together with a constructor that has a field of its own type, which is in a block of the heap |
+| `E2553` | A view goes where something that it is a part of is not known or not there any more |
+| `E2560` | The second checker: a view that is `E2552` or `E2553` |
 | `E2600` | Internal failure of the rechecker (a bug in it); the declaration is not verified |
 | `E2601` | A hole `?` in an elaborated declaration |
 | `E2602` | A term whose type is not definitionally equal to the expected type |

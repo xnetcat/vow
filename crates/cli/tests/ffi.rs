@@ -749,6 +749,19 @@ proc main() { go(3); }";
     Project::with_library(src).refused("E4045", "a variable from outside");
 }
 
+/// C knows nothing of borrowing: a proc that it calls gives a value that nobody else has, or none.
+#[test]
+fn c_gets_no_part_of_what_it_lends() {
+    let start = "type Held : Own { held(s: Str) }
+extern \"C\" proc t.pick(ghost T: Own, d: c.data(T), f: proc(ref d: c.data(T)) -> c.data(T)) = \"test\" \"pick\";
+proc same(ref d: Held) -> ref Held { d }
+proc main() { t.pick(Held.held(Str.clone(\"a\")), ";
+    let refused = |f: &str, code: &str, says: &str| Project::with_library(&format!("{start}{f}); }}")).refused(code, says);
+    refused("same", "E2050", "`same`");
+    refused("proc(ref d: Held) => same(d)", "E2050", "");
+    refused("proc(ref d: Held) => d", "E2505", "`d`");
+}
+
 /// What C keeps for a program is one word.
 #[test]
 fn a_value_that_c_passes_on_is_one_word() {

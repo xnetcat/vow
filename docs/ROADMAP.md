@@ -11,8 +11,6 @@ links. The order within a part is not a schedule.
   server and the playground do not compare statements.
 - **The value of a first argument that a call leaves out is not compared with the text**, which does not say it. Both checkers check that
   the types fit it (LANGUAGE.md 9.6).
-- **A generic function that gives back a function which borrows is refused only when the program is built** (`E3003`). `vow check` looks at one
-  declaration at a time and accepts the call (LANGUAGE.md 7.2, rule 9).
 - **Lowering and the backends are tested, not proved.** They are tested against a reference interpreter
   with random programs; optimised code has no bounds checks, so a mistake can corrupt memory.
 - **What a load, a store and a vector instruction do is taken as true**: 38 axioms. Tests evaluate them in a model or run both sides.
@@ -40,10 +38,10 @@ links. The order within a part is not a schedule.
   table is copied when the program starts. The compiler takes about 22 KB of memory for each element of one.
 - **`fn`s that call each other.** Procs do so in a group, `rec { .. }`. For `fn`s it needs one measure for all of them; one
   function with a parameter that says which one is meant does the same today.
-- **Tail calls between procs** may grow the stack; only a proc's tail calls to itself are loops for certain.
 - **Universe polymorphism, indexed families, traits, other integer types.** Each
   makes some programs longer or not expressible; none was needed by the programs so far.
-- **An explicit heap cell** is not in the library; recursive data types cover most of its uses.
+- **An explicit heap cell, and a shared one that counts its owners,** are not in the library. Recursive data types and `std/arena.vow` cover most of
+  their uses.
 
 ## The library
 

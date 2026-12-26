@@ -277,6 +277,9 @@ fn why(checked: &Checked, nesting: &Nesting, circle: &[FuncId]) -> Why {
         Why::Proc
     } else if fns.iter().any(|f| f.decreases.is_none()) {
         Why::Data
+    } else if fns.iter().any(|f| env.is_called_through_others(&f.name)) {
+        // How the measure of one bounds that of the next is not computed, so no `where` would help.
+        Why::Other
     } else if fns.iter().any(|f| env.depth(&f.name).all.is_none()) {
         Why::Measure
     } else {

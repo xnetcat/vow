@@ -227,9 +227,29 @@ impl vow_linear::Signatures for Sigs<'_> {
         d.ctors.iter().find(|c| c.name == *bare)?.fields.get(index).cloned()
     }
 
-    fn projection(&self, global: &str) -> bool {
-        let ck = Checker::with_budget(&self.env.globals, false, self.env.budget.clone());
-        ck.projection(global).is_some()
+    fn lends(&self, global: &str) -> Option<Vec<u32>> {
+        if *self.current.name == *global {
+            return self.current.lends.clone();
+        }
+        match self.env.globals.get(global)?.decl.as_deref()? {
+            Decl::Fn(f) if *f.name == *global => {
+                if f.constant {
+                    Some(Vec::new())
+                } else {
+                    f.lends.clone()
+                }
+            }
+            Decl::Extern(e) => e.lends.clone(),
+            _ => None,
+        }
+    }
+
+    fn built(&self, global: &str) -> Option<vow_linear::Built> {
+        let g = self.env.globals.get(global)?;
+        let (Kind::Ctor { bare, .. }, Some(Decl::Data(d))) = (&g.kind, g.decl.as_deref()) else { return None };
+        let c = d.ctors.iter().find(|c| c.name == *bare)?;
+        let inside = c.fields.iter().any(|f| f.mult != Mult::Ghost && term_util::mentions_global(&f.ty, &d.name));
+        Some(if inside { vow_linear::Built::InBlocks } else { vow_linear::Built::InPlace })
     }
 
     fn runs(&self, global: &str) -> Option<FnKind> {
@@ -666,6 +686,7 @@ impl Env {
         }
         let ty = ck.ev.eval(&[], &pis(&params, false, ret.clone()));
         let retv = ck.eval(&ctx, &ret);
+        ck.lent_result(&ctx, (&f.lends, &params, f.export), &retv, f.ret.span().to(f.span))?;
         let kind = match f.kind {
             FnKind::Proc => Kind::Proc { arity, group: None },
             FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None },
@@ -749,7 +770,12 @@ impl Env {
         // A lemma with a measure may use itself where that decreases.
         let by = how.by.or_else(|| f.decreases.clone().filter(|_| matches!(**ret, Val::Eq(..))).map(By::Measure));
         ck.induction = by.map(|by| Rc::new(Induction { name: f.name.clone(), arity: f.params.len(), by }));
-        let pos = if is_proc { Pos::Stmt } else { Pos::Other };
+        let pos = match (is_proc, f.lends.is_some()) {
+            (true, false) => Pos::Stmt,
+            (true, true) => Pos::LendStmt,
+            (false, true) => Pos::Place,
+            (false, false) => Pos::Other,
+        };
         let body = ck.check(&mut ctx, &f.body, ret, Mode::Runtime, pos);
         if let (Some(w), Some(shown)) = (&self.watch, ck.passing.shown.take()) {
             w.passed.borrow_mut().extend(shown);
@@ -1043,6 +1069,8 @@ impl Env {
             return Err(ck.diags);
         }
         let ty = ck.ev.eval(&[], &pis(&params, false, ret.clone()));
+        let retv = ck.eval(&ctx, &ret);
+        ck.lent_result(&ctx, (&e.lends, &params, e.link != Link::Builtin), &retv, e.ret.span())?;
         let arity = params.len();
         // Neither kind ever unfolds: a total one is a `fn` without a body. `Ev::unfold` computes the
         // length of a string literal.

@@ -511,7 +511,14 @@ impl Names {
         while tok(i)? != &Tok::Arrow {
             i = after(i)?;
         }
-        let (name, _, mut i) = outline::path(&self.tokens, i + 1)?;
+        i += 1;
+        if tok(i) == Some(&Tok::Ref) {
+            i += 1;
+            if tok(i) == Some(&Tok::LParen) {
+                i = after(i)?;
+            }
+        }
+        let (name, _, mut i) = outline::path(&self.tokens, i)?;
         if tok(i) == Some(&Tok::LParen) {
             i = after(i)?;
         }
@@ -1088,12 +1095,18 @@ impl Scan<'_> {
                         // A function type; the variable is in scope in all that follows.
                         self.params(Role::Parameter, false);
                     } else {
+                        // `-> ref(a, b) T`: the type comes after it.
+                        let lends = self.i > 1 && self.tokens[self.i - 1].tok == Tok::Ref && self.tokens[self.i - 2].tok == Tok::Arrow;
                         let before = self.i.checked_sub(1).map(|i| range(&self.tokens[i]).end);
                         let of = self.out.uses.last().filter(|u| !expect && Some(u.at().end) == before);
                         let of = of.filter(|u| matches!(&u.kind, UseKind::Path { variable } if variable.is_none() || u.parts.len() > 1));
                         let kind = of.map(|u| UseKind::Argument { of: u.path.clone() });
                         self.i += 1;
                         self.list(kind);
+                        if lends && matches!(self.tok(), Tok::Ident(_) | Tok::LParen) && !self.word(0, WHERE) && !self.at_needs() {
+                            expect = true;
+                            continue;
+                        }
                     }
                     expect = false;
                 }

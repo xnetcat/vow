@@ -76,6 +76,60 @@ proc main() -> i64 { again(3) }
     assert!(out.lines().any(|l| l.starts_with("no bound: ") && (l.contains("`even`") || l.contains("`odd`"))), "{out}");
 }
 
+/// A state machine of procs that only jump takes one frame, and that is large enough for the proc that needs the most: here
+/// `large`, which has 40 numbers that it still needs after a call. The first one needs next to nothing.
+#[test]
+fn a_jump_takes_the_frame_of_the_largest() {
+    let names = |f: &dyn Fn(usize) -> String, by: &str| (0..40).map(f).collect::<Vec<_>>().join(by);
+    let lets = names(&|i| format!("let a{i} = i64.xor(n * {}, m);", 2 * i + 3), " ");
+    let sum = names(&|i| format!("a{i} * r"), " + ");
+    let machine = format!(
+        "{FIB}rec {{
+proc small(n: i64, m: i64) -> i64 {{ if n <= 0 {{ m }} else {{ large(n - 1, m) }} }}
+proc large(n: i64, m: i64) -> i64 {{ {lets} let r = fib(i64.shr_u(m, 60) + 1); small(n - 1, {sum}) }}
+}}
+"
+    );
+    let doc = |main: &str| json(&format!("{machine}proc main() -> i64 {{ {main} }}"), &[]);
+    let bytes = |d: &Value, who: &str| d.get("stack").get(who).get("bytes").as_int();
+    let jumps = doc("io.print_i64(small(1_000_001, 5)); 0");
+    let largest = jumps.at(&["stack", "main", "way"]).items().iter().filter_map(|s| s.get("bytes").as_int()).max();
+    assert!(largest.is_some_and(|b| (200..5_000).contains(&b)), "{jumps:?}");
+    assert!(!jumps.at(&["stack", "unbounded"]).is_null() && jumps.at(&["stack", "unbounded"]).items().is_empty(), "{jumps:?}");
+    assert!(bytes(&jumps, "main").is_some());
+    // A thread has just what it was promised, with a page below that nothing may touch. A million steps with a frame each take more.
+    let text = format!(
+        "{machine}proc main() -> i64 {{ par let a = small(1_000_001, 5), b = small(1_000_000, 6); io.print_i64(a); io.print_i64(b); 0 }}"
+    );
+    assert!(bytes(&json(&text, &[]), "threads").is_some_and(|b| b < 200_000));
+    // The same steps in Rust: no number of one frame may have got lost on the way.
+    fn fib(n: i64) -> i64 {
+        if n < 2 {
+            n
+        } else {
+            fib(n - 1) + (fib(n - 2) ^ n)
+        }
+    }
+    let steps = |mut n: i64, mut m: i64| {
+        while n > 0 {
+            let r = fib((m as u64 >> 60) as i64 + 1);
+            m = (0..40).fold(0i64, |all, i| all.wrapping_add(((n - 1).wrapping_mul(2 * i + 3) ^ m).wrapping_mul(r)));
+            n -= 2;
+        }
+        m
+    };
+    let right = format!("{}\n{}\n", steps(1_000_001, 5), steps(1_000_000, 6));
+    let dir = TempDir::new("stack-jumps");
+    std::fs::write(dir.path("t.vow"), &text).unwrap();
+    for more in [&[][..], &["--no-opt"]] {
+        let exe = dir.path("t");
+        let built = vow(&[&["build", dir.path("t.vow").to_str().unwrap(), "-o", exe.to_str().unwrap()], more].concat());
+        assert_eq!(built.status, Some(0), "{}", built.stderr);
+        let ran = run_cmd(&mut std::process::Command::new(&exe), std::time::Duration::from_secs(60));
+        assert_eq!((ran.status, &ran.stdout), (Some(0), &right), "{more:?}: {}", ran.stderr);
+    }
+}
+
 #[test]
 fn threads_have_an_answer_of_their_own() {
     let text = format!(
@@ -258,4 +312,41 @@ fn whatever_builds_a_program_gives_it_its_stack() {
     }
     let out = vow(&["test", file]);
     assert!(out.status == Some(0) && out.stdout.contains("2 passed"), "{}{}", out.stdout, out.stderr);
+}
+
+/// Procs that call each other last are no recursion, whether they end or not (LANGUAGE.md 5.12, 9.1). With another call around the circle there is
+/// no bound, though each has a measure and ends: `--stack` and `--ends` say so both.
+#[test]
+fn a_circle_of_procs_with_measures() {
+    let group = |ends: &str, call: &str| {
+        format!(
+            "rec {{
+  proc even(n: i64) -> i64 where n <= 100{ends} {{ if n <= 0 {{ 1 }} else {{ {call} }} }}
+  proc odd(n: i64) -> i64 where n <= 100{ends} {{ if n <= 0 {{ 0 }} else {{ even(n - 1) }} }}
+}}
+proc main() -> i64 {{ io.print_i64(even(99)); 0 }}
+"
+        )
+    };
+    let unbounded =
+        |d: &Value| d.at(&["stack", "unbounded"]).items().iter().map(|c| c.get("why").as_str().map(String::from)).collect::<Vec<_>>();
+    let ends = |d: &Value| d.get("ends").items().iter().map(|p| p.get("ends").as_str().map(String::from)).collect::<Vec<_>>();
+    let said = |s: &str| Some(s.to_string());
+    // What each says of its end, the call of `odd`, what is in the way of a bound, and whether the two end.
+    let cases = [
+        (" ends by n", "odd(n - 1)", None, "ends"),
+        ("", "odd(n - 1)", None, "unknown"),
+        (" ends by n", "let r = odd(n - 1); r", None, "ends"),
+        (" ends by n", "1 + odd(n - 1)", Some("other"), "ends"),
+        ("", "1 + odd(n - 1)", Some("proc"), "unknown"),
+        // `even` alone has a bound, and it says nothing about the circle.
+        (" ends by n", "1 + even(n - 1) + odd(n - 1)", Some("other"), "ends"),
+    ];
+    for (measure, call, why, end) in cases {
+        let text = group(measure, call);
+        let doc = json(&text, &["--ends"]);
+        assert_eq!(unbounded(&doc), why.map(said).into_iter().collect::<Vec<_>>(), "{text}");
+        assert_eq!(doc.at(&["stack", "main", "bytes"]).as_int().is_some(), why.is_none(), "{text}");
+        assert_eq!(ends(&doc)[..2], [said(end), said(end)], "{text}");
+    }
 }

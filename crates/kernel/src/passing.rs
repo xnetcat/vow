@@ -328,7 +328,7 @@ impl Checker<'_> {
             let mentioned = |l: &usize| has_var(&success.body, idx(ctx.depth() - l + proof));
             (from..ctx.depth()).filter(|&l| ctx.mults[l] == Mult::Linear).filter(mentioned).collect()
         });
-        let procs = self.in_proc && self.lam_depth == 0 && matches!(pos, Pos::Stmt | Pos::LoopTail);
+        let procs = self.in_proc && self.lam_depth == 0 && (pos == Pos::LoopTail || pos.runs());
         let (mut out, mut ok) = (Vec::new(), true);
         for &level in alive.iter().rev() {
             let ty = ctx.tys[level].clone();

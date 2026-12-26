@@ -951,6 +951,41 @@ fn the_depth_of_a_recursion_is_up_to_date() {
     }
 }
 
+/// A call lends what the arrow of the function says, also when the function comes from an earlier run: another arrow is noticed in the files that did
+/// not change, and another body of a `proc` behind the same arrow changes nothing for them.
+#[test]
+fn what_a_call_lends_is_up_to_date() {
+    let part = "type Two : Own { two(x: Str, y: Str) }\n\n\
+                fn pick(ref a: Str, ref b: Str) -> ref(a) Str { a }\n\n\
+                proc hold(ref c: Str, ref d: Str) -> ref(c) Str { c }\n\n\
+                fn both(ref e: Str, ref g: Str) -> ref Two { Two.two(e, g) }\n";
+    let uses = "import \"part.vow\";\n\n\
+                fn by_pick(p: Str, q: Str) -> i64 {\n  let x = pick(p, q);\n  Str.drop(q);\n  let n = Str.len(x);\n  Str.drop(p);\n  n\n}\n\n\
+                proc by_hold(p: Str, q: Str) -> i64 {\n  let x = hold(p, q);\n  Str.drop(q);\n  let n = Str.len(x);\n  Str.drop(p);\n  n\n}\n\n\
+                fn of_both(ref p: Str) -> ref Str { let t = both(p, \"none\"); t.x }\n";
+    let main = "import \"uses.vow\";\n\nproc main() {\n  let s = Str.clone(\"twelve\");\n  print_line(Str.len(of_both(s)));\n  \
+                print_line(by_pick(s, Str.clone(\"b\")) + by_hold(Str.clone(\"six\"), Str.clone(\"c\")));\n}\n";
+    let steps = [
+        // Another body, and more comes back than before.
+        ("part.vow", "ref(c) Str { c }", "ref(c) Str { if Str.len(d) < 1 { c } else { \"longer\" } }", true),
+        ("part.vow", "ref(a) Str { a }", "ref Str { a }", false),
+        ("part.vow", "ref Str { a }", "ref(a) Str { a }", true),
+        ("part.vow", "ref(a) Str { a }", "ref(b) Str { b }", false),
+        ("part.vow", "ref(b) Str { b }", "ref(a) Str { \"a\" }", true),
+        ("part.vow", "ref(c) Str", "ref(c, d) Str", false),
+        ("part.vow", "ref(c, d) Str", "ref(c) Str", true),
+        // A new value in the place of a view: nobody frees it.
+        ("part.vow", "ref(a) Str { \"a\" }", "Str { Str.clone(a) }", false),
+        ("part.vow", "Str { Str.clone(a) }", "ref(a) Str { a }", true),
+        ("part.vow", "two(x: Str, y: Str)", "two(y: Str, x: Str)", true),
+        ("part.vow", "ref Two { Two.two(e, g) }", "ref(e) Two { Two.two(e, e) }", true),
+        // A part of `"none"` now, which belongs to the program.
+        ("uses.vow", "both(p, \"none\")", "both(\"none\", p)", true),
+    ];
+    let files = [("part.vow", part), ("uses.vow", uses), ("main.vow", main)];
+    step_by_step("again-lends", &files, &steps, &[&["check", "main.vow", "--json"], &["run", "main.vow"]]);
+}
+
 /// Whether a proc ends is found in its body, which those that call it do not depend on otherwise. `main.vow` never changes, or not for the
 /// reason that is looked at, and what is said of it is up to date.
 #[test]
