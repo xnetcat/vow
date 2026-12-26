@@ -12,7 +12,7 @@ fn vps_prints_what_ps_would() {
     let (top, files) = place("vps");
     let exe = top.path("vps");
     build("vps", &exe, &[]);
-    compare("vps", &files, false, 1, || vps(&exe));
+    compare("vps", &files, true, 1, || vps(&exe));
 }
 
 /// Processes that sleep look the same to `ps` and to `vps`.
@@ -243,10 +243,18 @@ fn vps_finds_the_processes_that_ps_does() {
         ("g -p 1", "1 31 40"),
         ("a -p 1", "1 31 40 50"),
         ("ax -p 1", "1 31 40 50 60"),
+        // `-u` without a name is `u`.
+        ("-p 1 -u", "1"),
+        ("-u --pid 1", "1"),
+        ("-u --pid=1", "1"),
+        ("-u -p 1", "1"),
+        ("-u root", "1 50"),
     ] {
-        let own = if words.contains("-o") { words.to_string() } else { format!("-o pid {words}") };
+        // `u` has columns of its own: the number is the second.
+        let form = words.ends_with("-u") || words.starts_with("-u -");
+        let own = if words.contains("-o") || form { words.to_string() } else { format!("-o pid {words}") };
         let (out, err, status) = ask(&own);
-        let got: Vec<&str> = out.lines().skip(1).filter_map(|l| l.split_whitespace().next()).collect();
+        let got: Vec<&str> = out.lines().skip(1).filter_map(|l| l.split_whitespace().nth(usize::from(form))).collect();
         assert_eq!((got.join(" "), err.as_str(), status), (pids.to_string(), "", Some(i32::from(pids.is_empty()))), "{words}\n{out}");
     }
     for (words, why) in [
@@ -256,6 +264,7 @@ fn vps_finds_the_processes_that_ps_does() {
         ("-p 0", "'0' is not a number of a process"),
         ("-0", "'0' is not a number of a process"),
         ("-5x", "'-5x' is not a number of a process"),
+        ("-u -f", "there is no user '-f'"),
         ("-31 -e", "'-e' is not a number of a process"),
         ("--proc", "a directory has to follow '--proc'"),
         ("-e --proc=", "a directory has to follow '--proc'"),
@@ -310,7 +319,7 @@ fn vps_and_ps_find_the_same() {
         |what: &str| String::from_utf8(Command::new("id").arg(what).output().expect("id").stdout).expect("a number").trim().to_string();
     let forms = format!(
         "-t S1|-t -|-t ?|-g 0|-g root,4242|-g 1|-g 1,0|-g nosuch_|--group 1|--group 0|--group {gid}|-G {gid}|-o pid -{group}|-o pid 1 -1|-0|0|-5x|-p 0|--ppid 0|\
-         x -p 1|a -p 1|g -p 1|ax -p 1|x|ax|-C --help|-C --version|-C -V|-C --sort=pid|-C --proc=p|-fC --help|--sort --help|-p --help|--sort|-C sleep|-C",
+         x -p 1|a -p 1|g -p 1|ax -p 1|x|ax|-C --help|-C --version|-C -V|-C --sort=pid|-C --proc=p|-fC --help|--sort --help|-p --help|--sort|-C sleep|-C|-u --pid 1|-u --pid=1|--pid 1 -u|-u -p 1|-u -C sleep|-u -f",
         gid = id("-g")
     );
     for form in forms.split('|') {
@@ -318,7 +327,9 @@ fn vps_and_ps_find_the_same() {
             let form =
                 if form.contains("-o") || !form.contains(['x', 'a', 'g', 't']) { form.to_string() } else { format!("{form} -o pid") };
             let (out, _, status) = say(&mut vps(program), &form.split(' ').collect::<Vec<_>>(), b"", &files);
-            let mut pids: Vec<String> = out.lines().filter_map(|l| l.split_whitespace().next()).map(String::from).collect();
+            // `-u` without a name has the number in the second column.
+            let column = usize::from(form.starts_with("-u -") || form.ends_with("-u"));
+            let mut pids: Vec<String> = out.lines().filter_map(|l| l.split_whitespace().nth(column)).map(String::from).collect();
             pids.retain(|pid| ours.contains(pid));
             (pids, status)
         };
