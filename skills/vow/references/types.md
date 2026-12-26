@@ -1,6 +1,6 @@
 # Types and operators
 
-`i64` is the only whole number, and its arithmetic **wraps silently**. The others are `f64`, `Bool`, `Unit`, `Str` (owned bytes), `Array(T, n)`, `Bytes(n)`,
+`i64` is the only whole number. A result of `+` `-` `*` that does not fit **stops the program**; `+%` `-%` `*%` wrap, and so does `+` in a condition. The others are `f64`, `Bool`, `Unit`, `Str` (owned bytes), `Array(T, n)`, `Bytes(n)`,
 your own types, `vec.Vec(T)` and the other containers.
 
 Operators from the loosest: `||`, `&&`, comparisons (`a < b < c` is an error), `+ -`, `*`, `!a -a`. For `f64` they are `+. -. *. /. <. <=. ==.` and so on.

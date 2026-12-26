@@ -4,7 +4,7 @@
 //! The bytes are the same for two texts exactly if every other file is parsed the same after them: they say which names
 //! there are, of which kind, what calls may leave out, and what a type of C is in C, which nothing else says to a file that
 //! gives C a value of it. They do not say what the names mean; that is for the checkers.
-//! A file with services has no such bytes: what it adds is source text, which other files copy.
+//! A file with services or interfaces has no such bytes: what it adds is source text, which other files copy.
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -12,9 +12,10 @@ use std::rc::Rc;
 use vow_core::builtins::GlobalKind;
 use vow_core::foreign::{CType, Foreign};
 
-use crate::derive::{ParamSort, TypeInfo};
+use crate::derive::{ParamSort, Shape, TypeInfo};
 use crate::foreign::Known;
 use crate::implied::{Gives, Implied};
+use crate::interfaces::{Bounds, Declared};
 use crate::{Globals, Vis, DERIVE_TYPE};
 
 struct Reader<'a>(&'a [u8]);
@@ -111,7 +112,7 @@ fn implied(r: &mut Reader) -> Option<Implied> {
 }
 
 fn put_type(out: &mut Vec<u8>, t: &TypeInfo) {
-    let TypeInfo { linear, params, read_with } = t;
+    let TypeInfo { linear, params, read_with, shape, refines } = t;
     out.push(u8::from(*linear));
     put(out, params.len());
     out.extend(params.iter().map(|p| match p {
@@ -123,6 +124,31 @@ fn put_type(out: &mut Vec<u8>, t: &TypeInfo) {
     for n in read_with {
         put(out, *n);
     }
+    put_option(out, shape.as_ref(), put_shape);
+    put_option(out, refines.as_deref(), put_str);
+}
+
+fn put_shape(out: &mut Vec<u8>, s: &Shape) {
+    let Shape { ctors, layers, within, eq } = s;
+    out.extend([u8::from(*within), u8::from(*eq)]);
+    put(out, ctors.len());
+    for (name, compared) in ctors {
+        put_str(out, name);
+        put(out, compared.len());
+        out.extend(compared.iter().map(|c| u8::from(*c)));
+    }
+    put(out, layers.len());
+    for fields in layers {
+        put(out, fields.len());
+        fields.iter().for_each(|n| put(out, *n));
+    }
+}
+
+fn shape(r: &mut Reader) -> Option<Shape> {
+    let (within, eq) = (r.u8()? == 1, r.u8()? == 1);
+    let ctors = r.list(|r| Some((r.str()?.to_string(), r.list(|r| Some(r.u8()? == 1))?)))?;
+    let layers = r.list(|r| r.list(|r| r.u32().map(|n| n as usize)))?;
+    Some(Shape { ctors, layers, within, eq })
 }
 
 fn type_info(r: &mut Reader) -> Option<TypeInfo> {
@@ -135,7 +161,10 @@ fn type_info(r: &mut Reader) -> Option<TypeInfo> {
             _ => return None,
         })
     })?;
-    Some(TypeInfo { linear, params, read_with: r.list(|r| r.u32().map(|n| n as usize))? })
+    let read_with = r.list(|r| r.u32().map(|n| n as usize))?;
+    let shape = if r.u8()? == 1 { Some(shape(r)?) } else { None };
+    let refines = if r.u8()? == 1 { Some(r.str()?.to_string()) } else { None };
+    Some(TypeInfo { linear, params, read_with, shape, refines })
 }
 
 /// A struct as what a function of C gives, for which there is a text that is read as it was written.
@@ -163,11 +192,14 @@ fn put_option<T>(out: &mut Vec<u8>, x: Option<T>, one: impl FnOnce(&mut Vec<u8>,
 }
 
 impl Globals {
-    /// What `file`, which parsed without an error, added. `None` when it has services or procs that need some.
+    /// What `file`, which parsed without an error, added. `None` when it has services, procs that need some, or interfaces.
     pub fn part(&self, file: u32) -> Option<Vec<u8>> {
         let mut own: Vec<(&String, GlobalKind)> =
             self.map.iter().filter(|(_, (_, f))| *f == Some(file)).map(|(n, (k, _))| (n, *k)).collect();
         if own.iter().any(|(n, _)| self.services.contains_key(*n) || self.needs.contains_key(*n)) {
+            return None;
+        }
+        if self.interfaces.values().any(|i| i.file == file) {
             return None;
         }
         own.sort_by_key(|(n, _)| *n);
@@ -184,6 +216,21 @@ impl Globals {
                 names.iter().for_each(|n| put_str(out, n));
             });
             put_option(&mut out, self.foreign.get(name), put_foreign);
+            put_option(&mut out, self.bounds.get(name), |out, b| {
+                put(out, b.given.len());
+                for (of, member) in &b.given {
+                    put(out, *of);
+                    put_str(out, member);
+                }
+            });
+            put_option(&mut out, self.members.get(name), |out, note| put_option(out, note.as_deref(), put_str));
+        }
+        let mut instances: Vec<_> = self.instances.iter().filter(|(_, d)| d.file == file).map(|(of, _)| of).collect();
+        instances.sort();
+        put(&mut out, instances.len());
+        for (interface, of) in instances {
+            put_str(&mut out, interface);
+            put_str(&mut out, of);
         }
         Some(out)
     }
@@ -221,7 +268,20 @@ impl Globals {
                 let known = foreign(&mut r)?;
                 self.foreign.insert(name.clone(), known);
             }
+            if r.u8()? == 1 {
+                let given = r.list(|r| Some((r.u32()? as usize, r.str()?.to_string())))?;
+                self.bounds.insert(name.clone(), Rc::new(Bounds { given }));
+            }
+            if r.u8()? == 1 {
+                let note = if r.u8()? == 1 { Some(r.str()?.to_string()) } else { None };
+                self.members.insert(name.clone(), note);
+            }
             self.insert(name, kind, file);
+        }
+        for of in r.list(|r| Some((r.str()?.to_string(), r.str()?.to_string())))? {
+            if self.instances.insert(of, Declared { file, good: true }).is_some() {
+                return None;
+            }
         }
         r.0.is_empty().then_some(())
     }
@@ -235,9 +295,10 @@ impl Globals {
         all.iter().any(|c| c.match_indices('.').skip(1).any(|(n, _)| known.contains(&c[..n])))
     }
 
-    /// The names that `file` declares.
+    /// The names that `file` declares, those of its interfaces included.
     pub fn declared_in(&self, file: u32) -> impl Iterator<Item = &str> {
-        self.map.iter().filter(move |(_, (_, f))| *f == Some(file)).map(|(n, _)| n.as_str())
+        let interfaces = self.interfaces.iter().filter(move |(_, i)| i.file == file).map(|(n, _)| n.as_str());
+        self.map.iter().filter(move |(_, (_, f))| *f == Some(file)).map(|(n, _)| n.as_str()).chain(interfaces)
     }
 
     /// Takes out all that `file` declares, which then can be parsed again.
@@ -253,7 +314,11 @@ impl Globals {
             self.needs.remove(&n);
             self.constants.remove(&n);
             self.foreign.remove(&n);
+            self.bounds.remove(&n);
+            self.members.remove(&n);
         }
+        self.interfaces.retain(|_, i| i.file != file);
+        self.instances.retain(|_, d| d.file != file);
         self.library.remove(&file);
         self.sees.remove(&file);
     }

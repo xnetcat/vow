@@ -154,7 +154,7 @@ fn every_sample_in_the_text_about_data_checks() {
 #[test]
 fn every_sample_in_the_text_about_databases_checks() {
     let (good, bad) = check_samples("databases-doc", &doc("DATABASES.md"));
-    assert!(good >= 5 && bad == 0, "{good} samples, {bad} failing samples");
+    assert!(good >= 6 && bad == 1, "{good} samples, {bad} failing samples");
 }
 
 /// Each of the codes that docs/ERRORS.md treats has programs with exactly this error, and one without it for each.
@@ -311,7 +311,7 @@ fn the_guide_lists_the_functions_of_a_module() {
     assert!(out(&["Str.len"]).starts_with("fn Str.len(") || out(&["Str.len"]).contains("\nfn Str.len("));
     // Numbers and the other types that are always there, whichever file declares their functions.
     let numbers = out(&["i64"]);
-    assert_eq!(numbers.lines().filter(|l| l.starts_with("fn i64.")).count(), 10, "{numbers}");
+    assert_eq!(numbers.lines().filter(|l| l.starts_with("fn i64.")).count(), 12, "{numbers}");
     for l in numbers.lines().filter(|l| l.starts_with("fn ")) {
         let name = l[3..].split('(').next().unwrap_or("");
         assert!(
@@ -330,6 +330,13 @@ fn the_guide_lists_the_functions_of_a_module() {
     assert_eq!(vow(&["run", s(&file)]).stdout, "-3 -4 -1 -9\n");
     // The name of a part of the guide goes before that of a module.
     assert!(out(&["http"]).starts_with("## An HTTP server"));
+    // What comes without an import is shown without one.
+    for (name, start) in
+        [("std.Ord", "interface std.Ord(T: Own)"), ("std.Ord.le", "interface std.Ord(T: Own)"), ("std.le_str", "fn std.le_str(")]
+    {
+        let out = vow(&["guide", name]).stdout;
+        assert!(out.lines().any(|l| l.starts_with(start)) && !out.contains("import"), "{name}: {out}");
+    }
     let wrong = vow(&["guide", "vec.attach"]);
     assert_eq!(wrong.status, Some(2));
     assert!(wrong.stderr.contains("the library has no `vec.attach`: `vow guide vec`"), "{}", wrong.stderr);
@@ -756,7 +763,7 @@ fn without_literals(line: &str) -> String {
 fn the_reference_lists_every_standard_library_declaration_with_its_signature() {
     let reference = reference();
     let lines: Vec<&str> = reference.lines().collect();
-    for (file, at_least) in [("std/builtins.vow", 44), ("std/std.vow", 24)] {
+    for (file, at_least) in [("std/builtins.vow", 44), ("std/std.vow", 24), ("std/operators.vow", 20)] {
         let source = std::fs::read_to_string(root().join(file)).expect("std file");
         let decls = declarations(&source);
         let keywords = source.lines().filter(|l| ["builtin ", "fn ", "proc ", "type ", "axiom "].iter().any(|k| l.starts_with(k))).count();

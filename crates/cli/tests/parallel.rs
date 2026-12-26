@@ -132,7 +132,7 @@ fn mix(x: i64) -> i64 {
   i64.xor(x, i64.shl(x, 17))
 }
 proc pause(seed: i64) -> i64 {
-  let r = i64.and(mix((seed * 7919) + 12345), 65535);
+  let r = i64.and(mix((seed *% 7919) +% 12345), 65535);
   if r < 200 {
     match time.sleep(r * 100) { ok => 0, error(code) => 0 }
   } else {
@@ -175,7 +175,7 @@ proc grow(depth: i64, seed: i64) -> Str {{
 }}
 proc sum(ref s: Str) -> i64 {{
   loop (i: i64 = 0, h: i64 = 7) -> i64 {{
-    if i < Str.len(s) with more {{ continue(i + 1, (h * 31) + text.byte_at(s, i)) }} else {{ break(h) }}
+    if i < Str.len(s) with more {{ continue(i + 1, (h *% 31) +% text.byte_at(s, i)) }} else {{ break(h) }}
   }}
 }}
 proc rounds(n: i64, h: i64) -> i64 {{
@@ -404,9 +404,9 @@ fn the_end_of_main_ends_the_program() {
     let src = "
 import \"std/chan.vow\";
 import \"std/time.vow\";
-proc spin(n: i64) -> Unit { loop (i: i64 = n) -> Unit { if i == 0 { break(Unit.unit) } else { continue(i64.or(i * 3, 1)) } } }
+proc spin(n: i64) -> Unit { loop (i: i64 = n) -> Unit { if i == 0 { break(Unit.unit) } else { continue(i64.or(i *% 3, 1)) } } }
 proc talk(n: i64) -> Unit { loop (i: i64 = n) -> Unit { if i == 0 { break(Unit.unit) } else { std.print_line(\"abcdefghijklmnopqrstuvwxyz\"); continue(i) } } }
-proc churn(n: i64) -> Unit { loop (i: i64 = n) -> Unit { if i == 0 { break(Unit.unit) } else { let s = Str.from_i64(i); Str.drop(s); continue(i64.or(i * 3, 1)) } } }
+proc churn(n: i64) -> Unit { loop (i: i64 = n) -> Unit { if i == 0 { break(Unit.unit) } else { let s = Str.from_i64(i); Str.drop(s); continue(i64.or(i *% 3, 1)) } } }
 proc wait(r: chan.Receiver(i64)) -> Unit { match chan.recv(i64, r) { closed => Unit.unit, got(x) => io.print_i64(x) }; chan.drop(i64, r) }
 proc main() -> i64 {
   match chan.new(i64, 1, auto) { ends(s, r) => {
@@ -694,10 +694,19 @@ proc main() -> i64 {
 fn the_example_with_workers() {
     let src = std::fs::read_to_string(root().join("examples/workers.vow")).expect("the example");
     let digits: usize = (0..20000).map(|n: i32| n.to_string().len()).sum();
-    let b = built("workers", &src);
-    b.executables_print(10, 0, &format!("{digits}\n"));
+    built("workers", &src).prints(10, 0, &format!("{digits}\n"));
+}
+
+/// Threads whose channels have an order (`std/order.vow`): the shapes, which need no level, and all that there is for channels with levels.
+#[test]
+fn channels_in_an_order() {
+    let read = |name: &str| std::fs::read_to_string(root().join("crates/cli/tests/order").join(name)).expect(name);
+    let squares: String = (1..=9).map(|n: i32| format!("{};", n * n)).collect();
+    built("shapes", &read("shapes.vow")).prints(10, 0, &format!("4890\n5\n{squares}\n100\n5050\n100\n"));
+    let (b, sum) = (built("levels", &read("levels.vow")), "499500\n2330\n");
+    b.executables_print(10, 0, sum);
     // One of its threads may still have its channel when `main` returns.
-    b.modules(MOST, |out, what| assert_eq!((out.status, out.stdout), (Some(0), format!("{digits}\n")), "{what}: {}", out.stderr));
+    b.modules(MOST, |out, what| assert_eq!((out.status, &*out.stdout), (Some(0), sum), "{what}: {}", out.stderr));
 }
 
 /// A cell of `std/shared.vow` whose value has a stored function, which the threads call and replace, in procs that

@@ -70,7 +70,7 @@ fn bigint.copy(ref a: bigint.Nat) -> bigint.Nat {
 // `t` divided by 100000000, rounded down, for a `t` of at least -2^62: 2^36 times that is added first, so that a product of
 // numbers without sign does it, and taken off the quotient.
 fn bigint.hundred_millions(t: i64) -> i64 {
-  i64.shr_u(i64.mul_high(t + 6871947673600000000, -6067343680855748867), 26) - 68719476736
+  i64.shr_u(i64.mul_high(t +% 6871947673600000000, -6067343680855748867), 26) - 68719476736
 }
 
 // The digits `r`, which may be too large or negative, as proper ones.
@@ -122,13 +122,13 @@ fn bigint.compare_nat(ref a: bigint.Nat, ref b: bigint.Nat) -> i64 {
   }
 }
 
-// `r[at + i] += a[from + i]` for `i < len`.
+// `r[at + i] += a[from + i]` for `i < len`. (Nothing wraps, here and in `bigint.minus`: `r` holds the sums of a few digits.)
 fn bigint.plus(
   ghost n: i64, r: Array(i64, n), at: i64, ghost m: i64, ref a: I32s(m), from: i64, len: i64, i: i64
 ) -> Array(i64, n)
   where 0 <= i && 0 <= at && 0 <= from && at <= n - len && from <= m - len decreases len - i {
   if i < len {
-    let x = r[at + i] + a[from + i];
+    let x = r[at + i] +% a[from + i];
     bigint.plus(Array.set(r, at + i, x), at, m, a, from, len, i + 1)
   } else {
     r
@@ -141,7 +141,7 @@ fn bigint.minus(
 ) -> Array(i64, n)
   where 0 <= i && 0 <= at && 0 <= from && at <= n - len && from <= m - len decreases len - i {
   if i < len {
-    let x = r[at + i] - a[from + i];
+    let x = r[at + i] -% a[from + i];
     bigint.minus(Array.set(r, at + i, x), at, m, a, from, len, i + 1)
   } else {
     r
@@ -194,6 +194,7 @@ fn bigint.sub_nat(ref a: bigint.Nat, ref b: bigint.Nat) -> bigint.Nat {
 // ----- Multiplying -----
 
 // `r[at + i] += a[from + i] * b[k]` for `i < len`. (`b[k]` is read each time so that it is seen to have 32 bits.)
+// Nothing wraps: the digits are below 2^28, and the callers sweep the carries out after 64 rows. (Nor in `bigint.middle`.)
 fn bigint.row(
   ghost n: i64, r: Array(i64, n), at: i64, ghost m: i64, ref a: I32s(m), from: i64, len: i64,
   ghost bn: i64, ref b: I32s(bn), k: i64, i: i64
@@ -201,7 +202,7 @@ fn bigint.row(
   where 0 <= at && 0 <= from && 0 <= i && at <= n - len && from <= m - len && 0 <= k && k < bn
     decreases len - i {
   if i < len {
-    let x = r[at + i] + a[from + i] * b[k];
+    let x = r[at + i] +% a[from + i] *% b[k];
     bigint.row(Array.set(r, at + i, x), at, m, a, from, len, bn, b, k, i + 1)
   } else {
     r
@@ -217,8 +218,8 @@ fn bigint.middle(
   where 0 <= at && 0 <= from && 3 <= i && at <= n - len && from <= m - len && 0 <= k && k <= bn - 4
     decreases len - i {
   if i < len {
-    let x = r[at + i] + a[from + i] * b[k] + a[from + i - 1] * b[k + 1] + a[from + i - 2] * b[k + 2]
-      + a[from + i - 3] * b[k + 3];
+    let x = r[at + i] +% a[from + i] *% b[k] +% a[from + i - 1] *% b[k + 1] +% a[from + i - 2] *% b[k + 2]
+      +% a[from + i - 3] *% b[k + 3];
     bigint.middle(Array.set(r, at + i, x), at, m, a, from, len, bn, b, k, i + 1)
   } else {
     r
@@ -1052,7 +1053,7 @@ fn bigint.signed(negative: Bool, m: bigint.Nat) -> bigint.Int {
 }
 
 fn bigint.of(x: i64) -> bigint.Int {
-  bigint.signed(x < 0, bigint.small(if x < 0 { -x } else { x }))
+  bigint.signed(x < 0, bigint.small(if x < 0 { 0 -% x } else { x }))
 }
 
 fn bigint.free(a: bigint.Int) -> Unit {
@@ -1076,7 +1077,7 @@ fn bigint.to_i64(ref a: bigint.Int) -> option.Option(i64) {
     i64.or(i64.shl(top, 56), i64.shl(bigint.digit(a.m.d, a.m.len, 1), 28)),
     bigint.digit(a.m.d, a.m.len, 0)
   );
-  let x = if a.negative { -x } else { x };
+  let x = if a.negative { 0 -% x } else { x };
   if a.m.len <= 3 && top < 256 && (if x < 0 { a.negative } else { !a.negative }) {
     option.Option.some(x)
   } else {
@@ -1236,11 +1237,11 @@ fn bigint.pow(ref a: bigint.Int, n: i64) -> bigint.Int where 0 <= n {
 
 // `x` with `x * d + 1` a multiple of 2^28, for an odd `d`: each round doubles the number of bits that are right.
 fn bigint.unit(d: i64) -> i64 {
-  let x = d * (2 - d * d);
-  let x = x * (2 - d * x);
-  let x = x * (2 - d * x);
-  let x = x * (2 - d * x);
-  i64.and(-x, 268435455)
+  let x = d *% (2 -% d *% d);
+  let x = x *% (2 -% d *% x);
+  let x = x *% (2 -% d *% x);
+  let x = x *% (2 -% d *% x);
+  i64.and(0 -% x, 268435455)
 }
 
 type bigint.Reduced(n: i64, k: i64) : Own { reduced(r: Array(i64, n), u: I32s(k)) }

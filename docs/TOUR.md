@@ -30,7 +30,8 @@ proc main() {
 
 `let` names a value. There is no assignment: instead of `width += 1` you make a new value, which may have the old name.
 
-- Whole numbers are `i64`, with 64 bits. One more than the largest is the smallest: they wrap around. This matters in [How to prove things](PROOFS.md).
+- Whole numbers are `i64`, with 64 bits. A program that computes one more than the largest ends there and says in which line. `+%`, `-%` and `*%`
+  wrap around instead: one more than the largest is the smallest.
 - Numbers with a point are `f64` and have operators of their own: `1.5 +. 2.0`, `*.`, `<.`.
 - Texts are `Str`. With `$` in front, values can stand in them.
 - `Str.drop(size)` frees the text; step 4 is about that.

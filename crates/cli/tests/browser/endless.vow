@@ -10,7 +10,7 @@ proc init(ref data: Str, ref url: Str) -> ui.Step(State, Msg) {
 }
 
 proc for_ever(n: i64) -> i64 {
-  loop (i: i64 = n) -> i64 { if i == -1 { break(i) } else { continue(i64.xor(i * 3, 6)) } }
+  loop (i: i64 = n) -> i64 { if i == -1 { break(i) } else { continue(i64.xor(i *% 3, 6)) } }
 }
 
 proc update(s: State, m: Msg, ref input: ui.Input) -> ui.Step(State, Msg) {

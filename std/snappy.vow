@@ -204,7 +204,7 @@ fn snappy.put_copy(cap: i64, b: Bytes(cap), at: i64, d: i64, n: i64) -> snappy.P
 }
 
 fn snappy.hash(x: i64) -> i64 {
-  i64.and(i64.shr_u(i64.shl(x, 32) * -7046029254386353131, 51), 8191)
+  i64.and(i64.shr_u(i64.shl(x, 32) *% -7046029254386353131, 51), 8191)
 }
 
 type snappy.Scan(cap: i64) : Own { scan(t: I16s(8192), b: Bytes(cap), at: i64) }

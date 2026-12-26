@@ -12,8 +12,8 @@ use vow_kernel::{Look, Variable};
 use vow_syntax::{Derived, Tok, Token, DERIVE_WORDS, RETURNED};
 
 use crate::engine::{Engine, Loaded, Stage};
-use crate::names::{Binder, Names, Role, SiteKind, Use, UseKind};
-use crate::outline::range;
+use crate::names::{Binder, Names, Role, Site, SiteKind, Use, UseKind};
+use crate::outline::{path, range, Kind};
 use crate::program::{FileView, Made, Reference, Target, Types, View};
 use crate::reach::Uncovered;
 use crate::text::Lines;
@@ -143,6 +143,25 @@ pub fn one_line(text: &str) -> String {
         .replace(", }", " }")
 }
 
+/// The bytes of `Rank(Seat)` in the instance `span` of `text`, when it is written that far.
+fn head_of_instance(text: &str, span: &Range<usize>) -> Option<Range<usize>> {
+    let tokens = vow_syntax::tokens(&text[span.clone()]);
+    let (_, name, mut i) = path(&tokens, 1)?;
+    let mut depth = 0;
+    loop {
+        match tokens.get(i)?.tok {
+            Tok::LParen => depth += 1,
+            Tok::RParen => depth -= 1,
+            Tok::Eof | Tok::LBrace => return None,
+            _ => {}
+        }
+        if depth == 0 {
+            return Some(span.start + name.start..span.start + range(&tokens[i]).end);
+        }
+        i += 1;
+    }
+}
+
 impl Session {
     pub fn new(engine: Engine) -> Session {
         let prelude = engine.host().prelude().iter().map(|(path, text)| (PathBuf::from(path), Rc::new(Names::of(Rc::from(*text)))));
@@ -214,7 +233,8 @@ impl Session {
         for f in 0..view.files.len() {
             let names = view.files[f].names.clone();
             let elsewhere = |n: &str| matches!(view.whole(f, n, n.contains('.').then_some(0)), Some(Target::Site(g, _)) if g != f);
-            view.files[f].names = names.among(elsewhere);
+            let member = |n: &str| view.global(f, n).and_then(|t| view.site(t)).is_some_and(|s| s.kind == SiteKind::Operation);
+            view.files[f].names = names.among(elsewhere, member);
         }
         for (file, derived) in derived {
             let Some(host) = view.position(*file) else { continue };
@@ -399,6 +419,11 @@ impl Session {
             if let Some((u, meaning)) = own.and_then(|(u, _)| Some((u, names.c_word(u)?))) {
                 return Ok(Some(Hover { range: u.at(), code: u.path.clone(), declaration: false, comment: format!("{meaning}.") }));
             }
+            if let Some((range, site)) = names.itself(at) {
+                let code = format!("self: {}", names.refined(site.item).unwrap_or_default());
+                let comment = format!("The value that the condition of `{}` is about.", site.name);
+                return Ok(Some(Hover { range, code, declaration: false, comment }));
+            }
             let typed = own.zip(self.view(path)).and_then(|((u, _), v)| {
                 let primitive = v.primitive(&u.path).map(|t| format!("{}: {t}", u.path));
                 Some((u.at(), primitive.or_else(|| operations(&v, &names, &u.path))?))
@@ -476,7 +501,12 @@ impl Session {
             let file = self.imported(&view, path, import);
             return Ok(file.map(|f| Place { canon: f.canon.clone(), names: f.names.clone(), range: 0..0 }).into_iter().collect());
         }
-        let Some((view, found)) = self.named(path, at, stop)? else { return Ok(Vec::new()) };
+        let Some((view, found)) = self.named(path, at, stop)? else {
+            // `self` in the condition of a type stands for a value of the type.
+            let root = view.root();
+            let place = |(_, site): (_, &Site)| Place { canon: root.canon.clone(), names: root.names.clone(), range: site.at.clone() };
+            return Ok(root.names.itself(at).map(place).into_iter().collect());
+        };
         let (view, found) =
             if found.targets.is_empty() { self.results_of_c(path, at, stop)?.unwrap_or((view, found)) } else { (view, found) };
         let mut places: Vec<Place> = found.targets.iter().map(|t| self.place(&view, *t)).collect();
@@ -673,6 +703,21 @@ impl Session {
                 _ => out.push(symbol),
             }
         }
+        // An instance declares no name of its own. It is listed as what it is for, `Rank(Seat)`.
+        for item in names.items.iter().filter(|i| i.kind == Kind::Instance) {
+            let Some(at) = head_of_instance(&names.text, &item.span) else { continue };
+            out.push(Symbol {
+                name: names.text[at.clone()].to_string(),
+                kind: SiteKind::Interface,
+                constructors: 0,
+                signature: one_line(&names.text[item.span.start..at.end]),
+                comment: names.comment_above(item.span.start),
+                at,
+                whole: item.span.clone(),
+                children: Vec::new(),
+            });
+        }
+        out.sort_by_key(|s| s.whole.start);
         out
     }
 

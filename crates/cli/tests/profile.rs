@@ -21,7 +21,7 @@ fn write(dir: &TempDir, name: &str, text: &str) {
 
 const BUSY: &str = r#"proc mixing(n: i64) -> i64 {
   loop (i: i64 = 0, x: i64 = n) -> i64 {
-    if i < n { continue(i + 1, i64.xor(x * 6364136223846793005 + 1, i64.shr_u(x, 7))) } else { break(x) }
+    if i < n { continue(i + 1, i64.xor(x *% 6364136223846793005 +% 1, i64.shr_u(x, 7))) } else { break(x) }
   }
 }
 

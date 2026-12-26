@@ -22,6 +22,10 @@ pub enum BinOp {
     Le,
     Gt,
     Ge,
+    // Modulo 2^64, in every file.
+    AddWraps,
+    SubWraps,
+    MulWraps,
     // On `f64`.
     AddF,
     SubF,
@@ -50,8 +54,8 @@ impl BinOp {
     pub fn level(self) -> Level {
         use BinOp::*;
         match self {
-            Mul | MulF | DivF => Level::Product,
-            Add | Sub | AddF | SubF => Level::Sum,
+            Mul | MulWraps | MulF | DivF => Level::Product,
+            Add | Sub | AddWraps | SubWraps | AddF | SubF => Level::Sum,
             Eq | Lt | Le | Gt | Ge | EqF | LtF | LeF | GtF | GeF | Ne | NeF => Level::Comparison,
         }
     }
@@ -66,6 +70,9 @@ impl BinOp {
             BinOp::Le => "<=",
             BinOp::Gt => ">",
             BinOp::Ge => ">=",
+            BinOp::AddWraps => "+%",
+            BinOp::SubWraps => "-%",
+            BinOp::MulWraps => "*%",
             BinOp::AddF => "+.",
             BinOp::SubF => "-.",
             BinOp::MulF => "*.",
@@ -561,12 +568,59 @@ pub enum Decl {
         ops: Vec<Op>,
         span: Span,
     },
+    /// `interface name(params) where .. { members }`.
+    Interface {
+        name: Ident,
+        params: Vec<Param>,
+        /// `where T: I`, as the parser gives conditions.
+        bounds: Vec<Param>,
+        members: Vec<Member>,
+        span: Span,
+    },
+    /// `instance interface(of(params)) where .. { members }`.
+    Instance(Box<Instance>),
     /// `extern "C" ..`, which [`crate::foreign`] turns into ordinary declarations.
     Foreign {
         name: Ident,
         what: crate::foreign::Declared,
         span: Span,
     },
+}
+
+/// `fn name(params) -> ret;` or `law name(params) -> ret;` in an interface, or with a body, which
+/// an instance without this member gets. The conditions are the last parameters.
+#[derive(Clone, Debug)]
+pub struct Member {
+    pub law: bool,
+    pub name: Ident,
+    pub params: Vec<Param>,
+    pub ret: Expr,
+    pub body: Option<Expr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Instance {
+    pub interface: Ident,
+    /// The type, and the parameters that it is applied to.
+    pub of: Ident,
+    pub params: Vec<Param>,
+    pub bounds: Vec<Param>,
+    /// The word of `by derive`, instead of members.
+    pub derive: Option<Ident>,
+    pub members: Vec<Written>,
+    pub span: Span,
+}
+
+/// `fn name(params) { body }` or `law name(params) { body }` in an instance.
+#[derive(Clone, Debug)]
+pub struct Written {
+    pub law: bool,
+    pub name: Ident,
+    pub params: Vec<Ident>,
+    pub decreases: Option<Expr>,
+    pub body: Expr,
+    pub span: Span,
 }
 
 impl Decl {
@@ -577,8 +631,10 @@ impl Decl {
             | Decl::Extern { span, .. }
             | Decl::TypeConst { span, .. }
             | Decl::Axiom { span, .. }
+            | Decl::Interface { span, .. }
             | Decl::Service { span, .. }
             | Decl::Foreign { span, .. } => *span,
+            Decl::Instance(i) => i.span,
         }
     }
 }

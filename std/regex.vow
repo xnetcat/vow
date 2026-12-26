@@ -283,7 +283,7 @@ fn regex.add_folded(v: vec.Vec(regex.Range), lo: i64, hi: i64, fold: Bool) -> ve
 // The end of the longest piece of `lo` to `hi` that begins at `lo` and whose characters, in UTF-8, are all
 // combinations of a range for each byte.
 fn regex.piece(lo: i64, hi: i64, bits: i64, left: i64) -> i64 decreases left {
-  let m = i64.shl(1, bits) - 1;
+  let m = i64.shl(1, bits) -% 1;
   if left <= 0 {
     hi
   } else if i64.or(lo, m) == i64.or(hi, m) {
@@ -2067,7 +2067,7 @@ fn regex.takers(
 fn regex.hash(ref sets: vec.Vec(i64), i: i64, h: i64) -> i64
   where 0 <= i decreases vec.len(sets) - i {
   if i < vec.len(sets) {
-    let h = i64.xor(h, sets[i]) * -7046029254386353131;
+    let h = i64.xor(h, sets[i]) *% -7046029254386353131;
     regex.hash(sets, i + 1, i64.xor(h, i64.shr_u(h, 32)))
   } else {
     h

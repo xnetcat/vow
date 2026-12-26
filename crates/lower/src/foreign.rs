@@ -219,6 +219,7 @@ impl Lowerer<'_> {
             decreases: None,
             ends: vow_core::Ends::Unsaid,
             constant: false,
+            member: None,
             span: e.span,
         };
         let params = loop {

@@ -51,7 +51,7 @@ fn vgrep.same_case(fold: Bool) -> i64 { if fold { 538976288 } else { 0 } }
 
 // The place of four bytes in the table, from the upper bits of a product with an odd number.
 fn vgrep.place_of(four: i64, shift: i64) -> i64 {
-  i64.shr_u(i64.and(four * 2654435761, 4294967295), shift)
+  i64.shr_u(i64.and(four *% 2654435761, 4294967295), shift)
 }
 
 fn vgrep.has_bit(ref v: vec.Vec(i64), i: i64) -> Bool {

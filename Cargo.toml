@@ -17,6 +17,29 @@ debug = "line-tables-only"
 [profile.dev.package.vow-backend]
 opt-level = 3
 
+# A sum that wraps around in what decides (is this proved, may this test go) can make a wrong program. A compiler that
+# stops is better, and this costs 0.5 % of its instructions at most.
+[profile.release.package.vow-arith]
+overflow-checks = true
+
+[profile.release.package.vow-backend]
+overflow-checks = true
+
+[profile.release.package.vow-ir]
+overflow-checks = true
+
+[profile.release.package.vow-kernel]
+overflow-checks = true
+
+[profile.release.package.vow-linear]
+overflow-checks = true
+
+[profile.release.package.vow-lower]
+overflow-checks = true
+
+[profile.release.package.vow-recheck]
+overflow-checks = true
+
 # The compiler as a module for a page (crates/play): what a visitor downloads. A panic ends the module there,
 # and `site/play` starts another.
 [profile.play]

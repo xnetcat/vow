@@ -945,9 +945,7 @@ proc http.chunk_size(ref s: Str) -> i64 {
   if 15 < end {
     0 - 1
   } else {
-    let digits = text.slice(s, 0, end);
-    let n = option.or(text.parse_hex(digits), 0 - 1);
-    Str.drop(digits);
+    let n = option.or(text.part_hex(text.part(s, 0, end)), 0 - 1);
     if http.is_value(s, end, Str.len(s)) { n } else { 0 - 1 }
   }
 }

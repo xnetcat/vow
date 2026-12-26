@@ -89,7 +89,7 @@ type Sum = ([Range<usize>; 3], &'static str);
 pub fn candidates(files: &[File], own: usize, env: Option<&Env>, rules: &HashSet<&'static str>) -> Vec<Candidate> {
     let file = &files[own];
     let mut r = Rules { file, names: &file.names, text: &file.names.text, out: Vec::new() };
-    let runs: [(&str, Run); 11] = [
+    let runs: [(&str, Run); 12] = [
         ("unused-import", &|r| r.unused_imports()),
         ("constant-condition", &|r| r.constant_conditions()),
         ("allocates-in-loop", &|r| r.allocates_in_loop()),
@@ -101,6 +101,7 @@ pub fn candidates(files: &[File], own: usize, env: Option<&Env>, rules: &HashSet
         ("unused-field", &|r| r.unused_variables(true)),
         ("could-be-fn", &|r| r.could_be_fn()),
         ("may-wrap", &|r| r.may_wrap(env)),
+        ("condition-may-wrap", &|r| r.conditions_that_wrap()),
     ];
     for (name, run) in runs {
         if rules.contains(name) {
@@ -642,48 +643,95 @@ impl Rules<'_> {
         }
     }
 
-    /// Of a sum, a difference and a product at run time whether `auto` can show that it is the number of the same name.
+    /// `a + b` as it is written, if `t` is one: where it, `a` and `b` are, and the operator.
+    fn sum(&self, t: &Term) -> Option<Sum> {
+        let Term::App { fun, arg: b, span } = t else { return None };
+        let Term::App { fun, arg: a, .. } = &**fun else { return None };
+        let Term::Global { name, .. } = &**fun else { return None };
+        let sign = match &**name {
+            "i64.add" | "i64.add_or_stop" => "+",
+            "i64.sub" | "i64.sub_or_stop" => "-",
+            "i64.mul" | "i64.mul_or_stop" => "*",
+            _ => return None,
+        };
+        let bytes = |s: Span| s.start as usize..s.end as usize;
+        let (at, a, b) = (bytes(*span), bytes(a.span()), bytes(b.span()));
+        // Written like that, and not what something short stands for.
+        let written = at.start == a.start && at.end == b.end && a.end < b.start;
+        (written && self.text.get(a.end..b.start).is_some_and(|m| m.trim() == sign)).then_some(([at, a, b], sign))
+    }
+
+    /// In a condition `+` wraps around, whatever holds for the program. Values from outside meet the condition of a type (`T.check`,
+    /// `from_json`), so each sum in one has to fit where all of the condition holds. `auto` is asked in a function behind the type.
+    fn conditions_that_wrap(&mut self) {
+        let mut found: Vec<(Sum, usize, String)> = Vec::new();
+        for d in self.file.decls() {
+            let Decl::Data(d) = d else { continue };
+            let text = |t: &Term| self.part(&(t.span().start as usize..t.span().end as usize)).to_string();
+            let params: Vec<String> = d.params.iter().map(|p| format!("{}: {}", p.name, text(&p.ty))).collect();
+            let end = d.span.end as usize;
+            // `type T = i64 where ..;` ends before its semicolon.
+            let end = self.text[end..]
+                .find(|c: char| !c.is_whitespace())
+                .filter(|i| self.text[end + i..].starts_with(';'))
+                .map_or(end, |i| end + i + 1);
+            for c in &d.ctors {
+                let (conditions, values): (Vec<_>, Vec<_>) = c.fields.iter().partition(|f| f.mult == Mult::Ghost && proves(&f.ty));
+                let values = values.iter().map(|f| format!("ghost {}: {}", f.name, text(&f.ty)));
+                let given = params.iter().cloned().chain(values).collect::<Vec<_>>().join(", ");
+                let holds = conditions.iter().map(|f| text(&f.ty)).collect::<Vec<_>>().join(", ");
+                for f in &conditions {
+                    let Term::Eq { lhs, .. } = &*f.ty else { continue };
+                    walk(lhs, true, &mut |t, _| {
+                        found.extend(
+                            self.sum(t).map(|s| {
+                                (s, end, format!("\nfn {}.fits({given}) -> Eq(Bool, FACT, true) where {holds} {{ auto }}", d.name))
+                            }),
+                        );
+                    });
+                }
+            }
+        }
+        found.sort_by_key(|f| (f.0 .0[0].start, f.0 .0[0].end));
+        found.dedup_by_key(|f| f.0 .0[0].clone());
+        for (([at, a, b], sign), end, function) in found {
+            let (a, b) = (self.part(&a), self.part(&b));
+            let name = named(sign);
+            let asks = |fact: &str| vec![(end..end, function.replace("FACT", fact))];
+            // What has variables of its own cannot be said behind the type.
+            let (plain, fits) =
+                (asks(&format!("i64.eq(({a}) {sign} ({b}), ({a}) {sign} ({b}))")), asks(&format!("i64.{name}_fits({a}, {b})")));
+            let shown = self.part(&at).split_whitespace().collect::<Vec<_>>().join(" ");
+            self.add("condition-may-wrap", at, move |answers| match answers {
+                [] => Next::Ask(plain.clone()),
+                [true] => Next::Ask(fits.clone()),
+                [false, ..] | [_, true, ..] => never(),
+                _ => Next::Found(Verdict {
+                    message: format!("`{shown}` wraps around for some values, and the condition can hold for them"),
+                    help: Some("bound each number first, as in `a in 0..=1000 && b in 0..=1000 && a + b <= 1000`".into()),
+                    fixes: Vec::new(),
+                    certain: false,
+                }),
+            });
+        }
+    }
+
+    /// Of a sum, a difference and a product at run time whether `auto` can show that it fits. Such a one ends the program, or wraps
+    /// around with `overflow wrap`.
     fn may_wrap(&mut self, env: Option<&Env>) {
         let mut found: Vec<Sum> = Vec::new();
         let mults = Mults { env, known: std::cell::RefCell::default() };
         for f in self.file.decls().flat_map(Decl::fns).filter(|f| !proves(&f.ret)) {
-            walk_run(&f.body, &mults, &mut |t| {
-                let Term::App { fun, arg: b, span } = t else { return };
-                let Term::App { fun, arg: a, .. } = &**fun else { return };
-                let Term::Global { name, .. } = &**fun else { return };
-                let sign = match &**name {
-                    "i64.add" => "+",
-                    "i64.sub" => "-",
-                    "i64.mul" => "*",
-                    _ => return,
-                };
-                let bytes = |s: Span| s.start as usize..s.end as usize;
-                let (at, a, b) = (bytes(*span), bytes(a.span()), bytes(b.span()));
-                // Written like that, and not what something short stands for.
-                if at.start == a.start
-                    && at.end == b.end
-                    && a.end < b.start
-                    && self.text.get(a.end..b.start).is_some_and(|m| m.trim() == sign)
-                {
-                    found.push(([at, a, b], sign));
-                }
-            });
+            walk_run(&f.body, &mults, &mut |t| found.extend(self.sum(t)));
         }
         found.sort_by_key(|f| (f.0[0].start, f.0[0].end));
         found.dedup_by_key(|f| f.0[0].clone());
         for ([at, a, b], sign) in found {
             let (x, y, whole) = (self.part(&a).to_string(), self.part(&b).to_string(), self.part(&at).to_string());
-            let limit = |n: i64| (i64::MIN / n, i64::MAX / n);
-            let bound = match (sign, x.parse::<i64>(), y.parse::<i64>()) {
-                ("+", _, _) => format!("(0 <= ({y}) && ({x}) <= ({x}) + ({y})) || (({y}) < 0 && ({x}) + ({y}) < ({x}))"),
-                ("-", _, _) => format!("(0 <= ({y}) && ({x}) - ({y}) <= ({x})) || (({y}) < 0 && ({x}) < ({x}) - ({y}))"),
-                (_, Ok(n @ 1..), _) => format!("{} <= ({y}) && ({y}) <= {}", limit(n).0, limit(n).1),
-                (_, _, Ok(n @ 1..)) => format!("{} <= ({x}) && ({x}) <= {}", limit(n).0, limit(n).1),
-                _ => format!("-3037000499 <= ({x}) && ({x}) <= 3037000499 && -3037000499 <= ({y}) && ({y}) <= 3037000499"),
-            };
+            let fits = format!("Eq(Bool, i64.{}_fits({x}, {y}), true)", named(sign));
             // The fact stands where the sum does, so that it sees the same.
             let place = |fact: &str| vec![(at.clone(), format!("({{ ghost let _: {fact} = auto; {whole} }})"))];
-            let (plain, bounded) = (place("0 <= 0"), place(&bound));
+            let (plain, bounded) = (place("0 <= 0"), place(&fits));
             let shown = whole.split_whitespace().collect::<Vec<_>>().join(" ");
             self.add("may-wrap", at.clone(), move |answers| match answers {
                 [] => Next::Ask(plain.clone()),
@@ -692,13 +740,22 @@ impl Rules<'_> {
                 [true] => Next::Ask(bounded.clone()),
                 [_, true, ..] => never(),
                 _ => Next::Found(Verdict {
-                    message: format!("`{shown}` may wrap: nothing here says how large it can be"),
+                    message: format!("`{shown}` may not fit into an `i64`: nothing here says how large it can be"),
                     help: Some("a condition on the parameters (`where`), or a test before it, says that".into()),
                     fixes: Vec::new(),
                     certain: false,
                 }),
             });
         }
+    }
+}
+
+/// The middle of the names `i64.add_fits` and so on.
+fn named(sign: &str) -> &'static str {
+    match sign {
+        "+" => "add",
+        "-" => "sub",
+        _ => "mul",
     }
 }
 

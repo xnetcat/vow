@@ -92,6 +92,7 @@ mod mopt;
 mod near;
 mod object;
 mod opt;
+mod overflow;
 mod par;
 mod ra;
 mod range;
@@ -432,14 +433,27 @@ pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, Backen
         }
         validated.uses.turns = options.stoppable || threads;
         if options.optimize {
-            match optimizing_wasm(program, &validated, options, wasm::emit) {
+            match optimizing_wasm(program, &validated, options, plain_wasm) {
                 // As on x86-64: the plain emitter's bounds were checked by `validate`.
                 Err(e) if e.kind == ErrorKind::Limit => {}
                 other => return other,
             }
         }
-        without_vectors(program, &validated, Target::Wasm, wasm::emit)
+        without_vectors(program, &validated, Target::Wasm, plain_wasm)
     })
+}
+
+/// The plain emitter, which knows nothing of sums that stop the program: it gets the tests as other operations.
+/// The module keeps what `validated` says of its interface, as whether the host can end it.
+fn plain_wasm(program: &Program, validated: &check::Validated) -> Result<Vec<u8>, BackendError> {
+    match overflow::by_tests(program) {
+        Some(p) => {
+            let mut v = check::validate_for(&p, Target::Wasm)?;
+            v.uses = v.uses.union(validated.uses);
+            wasm::emit(&p, &v)
+        }
+        None => wasm::emit(program, validated),
+    }
 }
 
 /// What the optimising emitter makes of `program`, with `instead` in its place if the optimised

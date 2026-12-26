@@ -8,11 +8,11 @@ type Msg { next, pressed(id: i64) }
 
 // Not `table.mix`, which is another function in every run.
 fn stir(x: i64) -> i64 {
-  let x = i64.xor(x, i64.shr_u(x, 31)) * 6364136223846793005;
+  let x = i64.xor(x, i64.shr_u(x, 31)) *% 6364136223846793005;
   i64.xor(x, i64.shr_u(x, 29))
 }
 fn mix(a: i64, b: i64) -> i64 {
-  i64.shr_u(stir(a * 1442695040888963407 + b * 7046029254386353131 + 1), 1)
+  i64.shr_u(stir(a *% 1442695040888963407 +% b *% 7046029254386353131 +% 1), 1)
 }
 
 // What the box `id` is made from in the picture `n`: each box changes at times of its own.

@@ -227,7 +227,7 @@ proc fall(how: i64) -> Unit {
 // A thread that ends the program, after a while.
 export proc trip(how: i64) -> i64 { spawn fall(how); how }
 
-proc spin(n: i64) -> Unit { loop (i: i64 = n) -> Unit { if i == 0 { break(Unit.unit) } else { continue(i64.or(i * 3, 1)) } } }
+proc spin(n: i64) -> Unit { loop (i: i64 = n) -> Unit { if i == 0 { break(Unit.unit) } else { continue(i64.or(i *% 3, 1)) } } }
 
 // A thread that never ends and calls nothing, once it has said that it runs.
 proc says_and_spins() -> Unit { print_line("busy"); spin(1) }
@@ -325,7 +325,7 @@ proc down(n: i64, m: i64) -> i64 {
   if n < 1 { io.print_str("here\n"); m } else {
     let r = down(n - 1, m + 1);
     let q = if r == 7 { down(n - 2, r) } else { r };
-    r * q + n
+    r *% q +% n
   }
 }
 export proc depth(n: i64) -> i64 { let r = down(n, 0); n }

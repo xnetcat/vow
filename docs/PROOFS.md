@@ -60,7 +60,7 @@ proc main() {
 In `average` the fact `0 < n` is known, because it stands after `where`, so the division is accepted. `report` may call `average` inside of the `if` that says the
 same. The finished program has one test, the one in `report`.
 
-## Sums wrap around
+## Sums that do not fit
 
 This looks right:
 
@@ -72,7 +72,8 @@ fn doubled(ref s: Str, i: i64) -> Bool {
 }
 ```
 
-The message names the `i` for which it fails: 9223372036854775807, the largest number. One more is the smallest, which is less than any length. Put the 1 on the other side:
+The message names the `i` for which it fails: 9223372036854775807, the largest number. One more does not fit into an `i64`. The program would end there, but a
+proof is about the number as it wraps around, and that is the smallest, less than any length. Put the 1 on the other side:
 
 ```vow
 // Is the byte at `i` followed by the same one?
@@ -185,7 +186,7 @@ proc main() {
 // prints: 70
 ```
 
-Without `0 <= sum` it is not: a sum far below zero would make the balance wrap around.
+Without `0 <= sum` it is not: for a sum far below zero the balance would not fit into an `i64`.
 
 ## Prove something about your own function
 

@@ -21,8 +21,8 @@
 
 use crate::rt::{add, and, call, div, eq, if_, int, le, load, load8, lt, mul, ne0, prim, rem, store, store8, sub};
 use crate::rt::{Fb, FnTable, STR_BYTES};
-use vow_backend::abi::EXIT;
-use vow_ir::{Expr, FuncId, Import, ImportId, LocalId, ParCall, PrimOp, SysOp, Ty, FIRST_HANDLE, SECRET_WORDS, STAT_BYTES};
+use vow_backend::abi::{EXIT, STOP};
+use vow_ir::{Export, Expr, FuncId, Import, ImportId, LocalId, ParCall, PrimOp, SysOp, Ty, FIRST_HANDLE, SECRET_WORDS, STAT_BYTES};
 
 /// The first handle of a file, and of a block.
 const FILES: i64 = 16;
@@ -200,28 +200,39 @@ pub(crate) fn rewrite(e: &mut Expr, by: &mut dyn FnMut(PrimOp, &mut Vec<Expr>) -
     }
 }
 
-/// Makes a lowered program one for WASI: `_start`, which calls `main` and ends the program with its status, is returned.
-pub(crate) fn adapt(fns: &mut FnTable, imports: &mut Vec<Import>, main: Option<FuncId>, opens: bool) -> Option<FuncId> {
+/// Makes a lowered program one for WASI and returns its exports: `_start`, which calls `main` and ends the program with its
+/// status, and [`STOP`] if the program has sums that end it.
+pub(crate) fn adapt(fns: &mut FnTable, imports: &mut Vec<Import>, main: Option<FuncId>, opens: bool) -> Vec<Export> {
     let room = Room(fns.static_block(&[0; ROOM]));
     let errors = fns.static_block(&[&ERRORS[..], &KINDS[..]].concat());
     let mut w = Wasi { fns, imports, room: &room, errors, opens };
     // Also those that this adds, which may allocate.
-    let mut i = 0;
+    let (mut i, mut stops) = (0, false);
     while i < w.fns.funcs.len() {
         if let Some(mut f) = w.fns.funcs[i].take() {
-            rewrite(&mut f.body, &mut |op, args| w.replaced(op, args));
+            rewrite(&mut f.body, &mut |op, args| {
+                stops |= matches!(op, PrimOp::AddOrStop | PrimOp::SubOrStop | PrimOp::MulOrStop);
+                w.replaced(op, args)
+            });
+            if stops {
+                // It writes with functions that are looked at here, too.
+                w.stop();
+            }
             w.fns.funcs[i] = Some(f);
         }
         i += 1;
     }
-    main.map(|main| {
-        w.func("wasi.start", 0, Ty::Unit, |w, b, _| {
+    let stop = stops.then(|| Export { name: STOP.into(), func: w.stop() });
+    let start = main.map(|main| {
+        let func = w.func("wasi.start", 0, Ty::Unit, |w, b, _| {
             let status = b.set(call(main, vec![]));
             let end = w.host(EXIT, vec![status.clone()]);
             // To return is the same as the status 0, and leaves a host that embeds the program alone.
             ne0(and(status, 0xFF), end, Expr::Unit, Ty::Unit)
-        })
-    })
+        });
+        Export { name: START.into(), func }
+    });
+    start.into_iter().chain(stop).collect()
 }
 
 impl Wasi<'_> {
@@ -251,6 +262,21 @@ impl Wasi<'_> {
             let mut steps = Steps::new(&vec![Ty::I64; params]);
             let body = steps.branch(|b| body(&mut w, b, me));
             steps.fb.finish(name, ret, body)
+        })
+    }
+
+    /// `wasi.stop(code)`: ends the program with the status in the lowest byte of `code`. The rest is the address of a text to
+    /// write before, or 0.
+    fn stop(&mut self) -> FuncId {
+        self.func("wasi.stop", 1, Ty::Unit, |w, b, _| {
+            let (code, write) = (b.p(0), w.write());
+            let text = b.set(prim(PrimOp::ShrU, vec![code.clone(), int(8)]));
+            let say = b.branch(|b| {
+                b.set(call(write, vec![int(2), add(text.clone(), int(STR_BYTES)), load(text.clone())]));
+                Expr::Unit
+            });
+            b.run(ne0(text, say, Expr::Unit, Ty::Unit));
+            w.host(EXIT, vec![and(code, 0xFF)])
         })
     }
 

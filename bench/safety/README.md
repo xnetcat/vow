@@ -17,15 +17,16 @@ What the words mean is [below](#outcomes). Rust is the optimised build; in one w
 | missing (null) value used | compile error | silently wrong | stopped at run time | stopped at run time | stopped at run time | stopped at run time |
 | division by zero | compile error | stopped at run time | stopped at run time | stopped at run time | stopped at run time | silently wrong |
 | integer overflow leading to a wrong index | compile error | silently wrong | stopped at run time | stopped at run time | stopped at run time | silently wrong |
-| integer overflow giving a wrong number | silently wrong | silently wrong | reported, continued | silently wrong | silently wrong | silently wrong |
+| integer overflow giving a wrong number | stopped at run time | silently wrong | reported, continued | silently wrong | silently wrong | silently wrong |
 | forgotten case in a match or switch | compile error | silently wrong | silently wrong | compile error | stopped at run time | silently wrong |
-| infinite recursion | undetected | silently wrong | stopped at run time | silently wrong | stopped at run time | stopped at run time |
+| infinite recursion | stopped at run time | silently wrong | stopped at run time | silently wrong | stopped at run time | stopped at run time |
 | infinite loop | undetected | silently wrong | undetected | undetected | undetected | undetected |
 | data race | compile error | silently wrong | silently wrong | compile error | silently wrong | silently wrong |
 | clamp that breaks its specification | compile error | stopped at run time | stopped at run time | stopped at run time | silently wrong | stopped at run time |
 
-An overflow that only makes a number wrong stops none of these programs; the sanitizers of C report it. In Vow it is a
-compile error as soon as the program states a bound for the number.
+In a Vow package that says `overflow prove`, the program with the overflow that gives a wrong number is a compile error. Of the 14 mistakes Vow does not
+find the infinite loop. An infinite recursion in tail position is one, too, and is not found; the one of the table runs out of stack. In a `fn` both
+are compile errors.
 
 ## Running it
 

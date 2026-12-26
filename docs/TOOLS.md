@@ -87,7 +87,7 @@ import "std/vec.vow";
 
 proc mixed(n: i64) -> vec.Vec(i64) {
   loop (i: i64 = 0, x: i64 = 1, v: vec.Vec(i64) = vec.with_capacity(n)) -> vec.Vec(i64) {
-    if i < n { continue(i + 1, x * 6364136223846793005 + 1, vec.push(v, x)) } else { break(v) }
+    if i < n { continue(i + 1, x *% 6364136223846793005 +% 1, vec.push(v, x)) } else { break(v) }
   }
 }
 
@@ -131,7 +131,8 @@ times between which 80 % of the samples lie, and the instructions of a round. Th
 
 **How it measures.** A program is started again and again, since where its memory lies can change its speed more than all noise within one process. Each process
 warms up for 20 ms and gives 20 samples of at least 2 ms. After five processes it stops as soon as the median is known to ±1 % (`--within 1`) with 95 % confidence,
-and after 3 s (`--seconds 3`) in any case; a `!` then says that it is less exact. The interval comes from drawing processes and samples again at random
+and after 3 s (`--seconds 3`) in any case; a `!` then says that it is less exact. A comparison that is still open after five processes gets up to eight, so that
+one that the system held up does not decide. The interval comes from drawing processes and samples again at random
 (a bootstrap). The value of a round is kept, so it is computed; a computation that is the same in every round may still be done once for all of them. The output says so when a round costs no
 more than an empty one, which `vow bench` measures beside it.
 
@@ -314,7 +315,8 @@ main.vow:10:14: warning[needless-copy]: this copies `s` only to look at it: `s` 
 | `could-be-fn` | a `proc` whose body is one of a `fn`; not of what a package has for others | writes `fn` |
 | `unused-allow` | a comment that allows what nothing does | removes it |
 | `unused-field` | a name in a pattern that nothing uses; only with `--rule` | writes `_` |
-| `may-wrap` | `+`, `-` or `*` of `i64` that nothing shows to stay in range; only with `--rule` | |
+| `condition-may-wrap` | `+`, `-` or `*` in the condition of a type that wraps around for some values, so that the condition holds for them (docs/LANGUAGE.md 5.13) | |
+| `may-wrap` | `+`, `-` or `*` of `i64` in a program that nothing shows to fit: it ends the program then, or wraps around with `overflow wrap`; only with `--rule` | |
 
 `--rule NAME,NAME` looks only for these, and `--rule all` for all of them.
 

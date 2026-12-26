@@ -19,6 +19,8 @@ pub enum Slot {
     Pattern(usize),
     /// The call that the `a[i]` at the place stands for, up to `a`.
     Element,
+    /// There, what follows the number: the facts that the function asks for, and the end of the call.
+    Facts,
     /// The function that adds a value to a text; the place is the text up to that value.
     Adds,
     /// There, the call that gives the text of the value, up to the value. Empty if there is none.

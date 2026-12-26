@@ -28,8 +28,12 @@ mod ends;
 mod globals;
 mod hash;
 mod hidden;
+mod instances;
 mod laws;
 mod look;
+mod needed;
+mod operators;
+mod overflow;
 mod passing;
 mod place;
 mod pretty;
@@ -38,6 +42,7 @@ mod proofs;
 mod refine;
 mod rest;
 mod returned;
+mod said;
 mod search;
 mod short;
 mod signature;
@@ -72,6 +77,7 @@ pub use auto::facts as arith_facts;
 pub use bound::Depth;
 pub use ends::Endless;
 pub use hash::{decl_hash, deps, sha256, KERNEL_VERSION};
+pub use instances::{asks, members_in};
 pub use look::{Look, Shown, Variable};
 pub use passing::{passes_on, Passed};
 pub use pretty::pretty;
@@ -111,8 +117,19 @@ fn gave_up(budget: &Budget, span: Span) -> Vec<Diag> {
         budget.limit(),
         value::DEPTH_LIMIT
     );
-    vec![Diag::new(E_GAVE_UP, span, msg)]
+    let mut d = Diag::new(E_GAVE_UP, span, msg);
+    let (deep, interface, of) = &*budget.nested.borrow();
+    if *deep >= NESTED {
+        d = d.note(format!("it needs the instance of `{interface}` for a type that is nested {deep} deep: `{of}`")).note(
+            "hint: what such an instance takes grows with each level; declare a type of its own around an inner one, with its own instance"
+                .to_string(),
+        );
+    }
+    vec![vow_core::diag::WHEN_IT_IS_TOO_MUCH.iter().fold(d, |d, hint| d.note(*hint))]
 }
+
+/// From how many types in each other on an instance is worth a word when the steps run out.
+const NESTED: usize = 4;
 
 fn redeclared(name: &str, span: Span) -> Diag {
     Diag::new(E_REDECLARED, span, format!("`{name}` is already declared"))
@@ -183,6 +200,9 @@ pub(crate) fn group_member(r: &RecDecl, f: &FnDecl) -> Result<(), Diag> {
             "hint: a `fn` alone may take a value apart instead, those of a group may not: give each how deep it may go, `d: i64` with \
              `decreases d`, and call with `d - 1`";
         return Err(Diag::new(E_REC_MEMBER, f.span, msg).note(hint).note(depth));
+    }
+    if f.member.is_some() {
+        return Err(Diag::new(E_REC_MEMBER, f.span, format!("the member `{}` of an instance is in a `rec` group", f.name)));
     }
     Ok(())
 }
@@ -395,6 +415,15 @@ impl Env {
             span: Span::NONE,
         });
         let divop = pi(Mult::Many, "a", i64t(), pi(Mult::Many, "b", i64t(), pi(Mult::Ghost, "nz", nz, i64t())));
+        // `fits : Eq(Bool, i64.add_fits(a, b), true)`.
+        let exact = |fits: &str| {
+            let fits = app(app(global(fits), var(1)), var(0));
+            let fits = mk(Term::Eq { ty: global(BOOL), lhs: fits, rhs: global(BOOL_TRUE), span: Span::NONE });
+            pi(Mult::Many, "a", i64t(), pi(Mult::Many, "b", i64t(), pi(Mult::Ghost, "fits", fits, i64t())))
+        };
+        let overflowing = OVERFLOWING.iter().flat_map(|o| {
+            [(o.fits, Op::Fits(o.op), binop(BOOL)), (o.exact, Op::Exact(o.op), exact(o.fits)), (o.or_stop, Op::OrStop(o.op), binop(I64))]
+        });
         let ops = [
             (I64_ADD, Op::Add, binop(I64)),
             (I64_SUB, Op::Sub, binop(I64)),
@@ -412,7 +441,7 @@ impl Env {
             (I64_LE, Op::Le, binop(BOOL)),
             (I64_CTZ, Op::Ctz, pi(Mult::Many, "a", i64t(), i64t())),
         ];
-        for (name, op, ty) in ops {
+        for (name, op, ty) in ops.into_iter().chain(overflowing) {
             let ty = Ev::new(&env.globals).eval(&[], &ty);
             env.globals.insert(name.into(), Global { ty, kind: Kind::Builtin(op), decl: None, checked: true });
         }
@@ -444,6 +473,12 @@ impl Env {
         stack::on_big_stack(|| self.check_decl_here(decl))
     }
 
+    /// How many steps the last declaration took, for tests.
+    #[doc(hidden)]
+    pub fn steps(&self) -> u64 {
+        self.budget.used()
+    }
+
     fn check_decl_here(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
         self.budget = Budget::watching(STEP_LIMIT, self.watch.clone(), self.finds.clone());
         let deepest = hash::decl_terms(decl).into_iter().map(stack::nesting).max().unwrap_or(0);
@@ -453,8 +488,10 @@ impl Env {
         } else if self.globals.contains_key(decl.name()) {
             Err(vec![redeclared(decl.name(), decl.span())])
         } else {
-            match decl {
+            let fitting = asks(decl).then(|| needed::marks_that_fit(&self.globals, decl));
+            match fitting.as_ref().unwrap_or(decl) {
                 Decl::Data(d) => self.check_data(d),
+                Decl::Fn(f) if needed::gets_members(f) => self.check_with_members(f),
                 Decl::Fn(f) => self.check_fn(f),
                 Decl::Rec(r) => self.check_rec(r),
                 Decl::Axiom(a) => self.check_axiom(a),
@@ -466,6 +503,14 @@ impl Env {
         // ill-formed values it was handed once the budget was spent. (Nothing is
         // registered as checked after that point: see `within_budget`.)
         let r = if self.budget.spent() { Err(gave_up(&self.budget, decl.span())) } else { r };
+        // Whatever the way that it took: nothing that is not elaborated leaves the kernel.
+        let r = r.and_then(|e| match assume::unelaborated(&self.globals, &e) {
+            Some(what) => {
+                let msg = format!("`{}` was not elaborated: it contains {what}", decl.name());
+                Err(vec![Diag::new(E_INTERNAL, decl.span(), msg)])
+            }
+            None => Ok(e),
+        });
         if r.is_err() {
             self.tainted = true;
         }
@@ -744,6 +789,9 @@ impl Env {
             return Err(ck.diags);
         }
         let ty = ck.ev.eval(&[], &pis(&params, false, ret.clone()));
+        if ck.member_type(f, &ty).is_err() {
+            return Err(failed(ck.diags, f.span));
+        }
         let retv = ck.eval(&ctx, &ret);
         ck.lent_result(&ctx, (&f.lends, &params, f.export), &retv, f.ret.span().to(f.span))?;
         let kind = match f.kind {
@@ -820,6 +868,7 @@ impl Env {
         ck.quiet = how.quiet;
         ck.in_constant = f.constant;
         ck.again = how.again;
+        ck.states = !is_proc && matches!(**ret, Val::Eq(..));
         ck.passing.known = alive;
         ck.passing.shown = self.watch.as_ref().map(|_| Vec::new());
         ck.rec = f
@@ -1042,7 +1091,7 @@ impl Env {
     ///   back to `f`, the measure of `g` at the arguments is at least 0 and less than that of `f`. An endless
     ///   chain of calls would stay on one such circle at last, so there is none. An `==` and a `?` may
     ///   call a member that nobody names, so the bodies are checked until all calls in what was made of
-    ///   them were known. The second checker reads the circles from these same bodies, and finds the same;
+    ///   them were known. The second checker reads the circles from these same bodies, and finds the same.
     ///   No member unfolds, and the lemmas `f.unfold` come after all bodies;
     /// - the signatures are checked while no member is declared, so none depends on a claim
     ///   that is not established yet;
@@ -1316,8 +1365,8 @@ impl Env {
         let carried = structural::carried(&elab, &former);
         let rc = Rc::new(Decl::Data(elab.clone()));
         self.within_budget(d.span)?;
-        for (c, ty) in elab.ctors.iter().zip(ctor_tys) {
-            let kind = Kind::Ctor { data: d.name.clone(), bare: c.name.clone(), params: np, fields: c.fields.len() };
+        for (at, (c, ty)) in elab.ctors.iter().zip(ctor_tys).enumerate() {
+            let kind = Kind::Ctor { data: d.name.clone(), bare: c.name.clone(), at, params: np, fields: c.fields.len() };
             let name: Name = format!("{}.{}", d.name, c.name).into();
             self.globals.insert(name, Global { ty, kind, decl: Some(rc.clone()), checked: true });
         }

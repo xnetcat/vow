@@ -2,6 +2,13 @@
 import "std/io.vow";
 import "std/row.vow";
 import "std/sqlite.vow";
+import "std/i8.vow";
+import "std/i16.vow";
+import "std/i32.vow";
+import "std/u8.vow";
+import "std/u16.vow";
+import "std/u32.vow";
+import "std/usize.vow";
 
 type Level { low, high @rename("HIGH") } derive (row, show, eq)
 
@@ -401,4 +408,81 @@ proc test.names_in_quotes() -> Bool {
   let r2 = vec.len(open) == 1;
   vec.free_all(open, Str.drop);
   r && r2
+}
+
+// ----- Numbers of a fixed width -----
+
+type Small = u16 where 0 < self derive (row)
+
+type Narrow {
+  narrow(
+    a: u8 @column("primary key"),
+    b: i32 @default(-7),
+    c: option.Option(i8),
+    d: Small,
+    e: u32,
+    f: usize,
+    g: u16,
+    h: i16,
+  ),
+} derive (row)
+
+proc narrow(ref made: Str) -> Str {
+  let c = sqlite.memory();
+  let columns = Narrow.columns();
+  let text = $"create table t ({columns}); insert into t values {made}";
+  Str.drop(columns);
+  match sql.script(c, text) {
+    ok => Unit.unit,
+    error(e) => sql.Error.free(e),
+  }
+  Str.drop(text);
+  let columns = Narrow.columns();
+  let all = sql.all(
+    c, "select * from t order by a", sql.none(), columns, Narrow.of_row,
+    proc(x: Narrow) => Unit.unit
+  );
+  let r = match all {
+    ok(v) => {
+      let s = for x in v with s: Str = "" {
+        let more = Narrow.to_row(x);
+        let n = vec.len(more);
+        sql.free_values(more);
+        std.append(
+          s, $"{x.a} {x.b} {option.or(x.c, 99)} {x.d.self} {x.e} {x.f} {x.g} {x.h}, {n} cells|"
+        )
+      };
+      vec.drain(v, proc(x: Narrow) => Unit.unit);
+      s
+    },
+    error(e) => { sql.message(e) },
+  };
+  sql.close(c);
+  r
+}
+
+proc narrow_says(made: Str, want: Str) -> Bool {
+  let s = narrow(made);
+  let r = text.contains(s, want);
+  if !r { io.eprint_line($"{made}: {s}") }
+  Str.drop(s);
+  Str.drop(made);
+  Str.drop(want);
+  r
+}
+
+proc test.numbers_of_a_fixed_width() -> Bool {
+  narrow_says(
+    "(0, null, null, 1, 0, 0, 0, -32768), (255, -2147483648, -128, 65535, 4294967295, 9223372036854775807, 65535, 32767)",
+    "0 -7 99 1 0 0 0 -32768, 8 cells|255 -2147483648 -128 65535 4294967295 9223372036854775807 65535 32767, 8 cells|",
+  ) && narrow_says("(256, 0, 0, 1, 0, 0, 0, 0)", "a number of `u8` is expected and 256 is there")
+    && narrow_says("(-1, 0, 0, 1, 0, 0, 0, 0)", "a number of `u8` is expected and -1 is there")
+    && narrow_says("(1, 2147483648, 0, 1, 0, 0, 0, 0)", "a number of `i32` is expected")
+    && narrow_says("(1, 0, -129, 1, 0, 0, 0, 0)", "a number of `i8` is expected and -129 is there")
+    && narrow_says("(1, 0, 0, 0, 0, 0, 0, 0)", "this does not hold: 0 < self")
+    && narrow_says("(1, 0, 0, 65536, 0, 0, 0, 0)", "a number of `u16` is expected")
+    && narrow_says("(1, 0, 0, 1, 4294967296, 0, 0, 0)", "a number of `u32` is expected")
+    && narrow_says("(1, 0, 0, 1, 0, -1, 0, 0)", "a number of `usize` is expected and -1 is there")
+    && narrow_says("(1, 0, 0, 1, 0, 0, 0, 40000)", "a number of `i16` is expected")
+    && narrow_says("(1, 0, 0, 1, 0, 0, 'x', 0)", "a whole number is expected and a text is there")
 }

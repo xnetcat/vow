@@ -87,7 +87,7 @@ type calendar.Moment { moment(seconds: i64, nanosecond: i64, offset: i64) }
 // The moment of a time of `time.now()`.
 fn calendar.of_ns(ns: i64, offset: i64) -> calendar.Moment {
   let seconds = time.floor_div(ns, 1000000000);
-  calendar.Moment.moment(seconds, ns - seconds * 1000000000, offset)
+  calendar.Moment.moment(seconds, ns -% seconds *% 1000000000, offset)
 }
 
 // Its nanoseconds since 1970; none before the year 1678 and after 2261, where they do not fit into an `i64`.

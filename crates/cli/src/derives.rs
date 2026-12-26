@@ -17,7 +17,7 @@ use std::rc::{Rc, Weak};
 
 use vow_backend::{Exit, Interpreter, ValidProgram};
 use vow_cache::{Cache, CachedEnv};
-use vow_core::{Diag, Name, Span};
+use vow_core::{Diag, Name, Overflow, Span};
 use vow_kernel::sha256;
 use vow_syntax::{
     check_made, codes, not_a_derive, parse_file_expanding, Budget, DeriveCall, DeriveFile, Derives, Globals, ParseOptions, DERIVE_MODULE,
@@ -25,7 +25,7 @@ use vow_syntax::{
 };
 
 use crate::effects::{Effects, Kind, MadeBy};
-use crate::{load, render, FIRST_USER_FILE, STD_FILES};
+use crate::{library_overflow, load, place_in, render, FIRST_USER_FILE, STD_FILES};
 
 /// What a byte of what is made costs, which is read and checked after that, in steps.
 const STEPS_A_BYTE: u64 = 16;
@@ -33,7 +33,7 @@ const STEPS_A_BYTE: u64 = 16;
 pub const MOST_MEMORY: i64 = 64 << 20;
 
 /// Changes when the same files and the same type may give another answer.
-const VERSION: &str = concat!("derive/2 ", env!("CARGO_PKG_VERSION"));
+const VERSION: &str = concat!("derive/3 ", env!("CARGO_PKG_VERSION"));
 
 /// The proc that runs one, and the one that gives it the type. Their names belong to the library, so that no file has them.
 const START: &str = "std.derive_main";
@@ -161,7 +161,14 @@ impl Runner {
         let file = |n: &u32| {
             let f = loaded.file(*n)?;
             let sees = loaded.transitive_imports(*n);
-            Some(DeriveFile { number: *n, path: f.path.clone(), text: Rc::from(f.text.as_str()), library: f.library, sees })
+            Some(DeriveFile {
+                number: *n,
+                path: f.path.clone(),
+                text: Rc::from(f.text.as_str()),
+                library: f.library,
+                overflow: f.overflow(),
+                sees,
+            })
         };
         Some(Runner::new(loaded.order.iter().filter_map(file).collect(), cache(), Budget::new()))
     }
@@ -181,7 +188,10 @@ impl Runner {
     }
 
     fn hash(&self, file: &DeriveFile) -> Hash {
-        *self.hashes.borrow_mut().entry(file.number).or_insert_with(|| sha256(file.text.as_bytes()))
+        *self.hashes.borrow_mut().entry(file.number).or_insert_with(|| {
+            // The same text with another setting is another program.
+            sha256(&[&[file.overflow as u8][..], file.text.as_bytes()].concat())
+        })
     }
 
     fn key(&self, call: &DeriveCall, file: &DeriveFile) -> Hash {
@@ -223,7 +233,8 @@ impl Runner {
         let mut globals = Globals::with_builtins();
         globals.run_derives_with(self.me.upgrade().map(|me| me as Rc<dyn Derives>));
         let mut checker = CachedEnv::with_recheck(self.cache.clone());
-        let mut add = |number: u32, path: &str, text: &str, options: &ParseOptions| {
+        let mut add = |number: u32, path: &str, text: &str, overflow: Overflow, options: &ParseOptions| {
+            globals.set_overflow(number, overflow);
             let told = |ds: Vec<Diag>| ds.iter().take(1).map(|d| self.told(d, number, path, text)).collect::<Vec<_>>();
             let (decls, derived) = parse_file_expanding(&mut globals, number, text, options).map_err(told)?;
             for d in decls {
@@ -233,11 +244,12 @@ impl Runner {
             Ok::<_, Vec<String>>(())
         };
         for (i, (path, text)) in STD_FILES.iter().enumerate() {
-            add(i as u32, path, text, &ParseOptions { allow_builtin: true, visible: None })?;
+            let options = ParseOptions { allow_builtin: true, visible: None };
+            add(i as u32, path, text, library_overflow(path), &options)?;
         }
         for f in self.needed(file) {
             let visible: HashSet<u32> = (0..STD_FILES.len() as u32).chain(f.sees.iter().copied()).collect();
-            add(f.number, &f.path, &f.text, &ParseOptions { allow_builtin: f.library, visible: Some(&visible) })?;
+            add(f.number, &f.path, &f.text, f.overflow, &ParseOptions { allow_builtin: f.library, visible: Some(&visible) })?;
         }
         Ok(Checked { globals, checker, programs: RefCell::default() })
     }
@@ -279,7 +291,12 @@ impl Runner {
         for d in &decls {
             env.check_decl(d).map_err(|_| wrong())?;
         }
-        let program = vow_lower::lower_test(&env, START, 0, 1)
+        // Where a sum did not fit.
+        let place = |at: Span| match STD_FILES.get(at.file as usize) {
+            Some((path, text)) => place_in(path, text, at),
+            None => self.file(at.file).map_or_else(|| "vow".into(), |f| place_in(&f.path, &f.text, at)),
+        };
+        let program = vow_lower::lower_test(vow_lower::Given { env: &env, own: None, at: Some(&place) }, START, 0, 1)
             .map_err(|ds| cannot(ds.iter().take(1).map(|d| format!("{}: {}", d.code, d.message)).collect()))?;
         ValidProgram::new(program).map_err(|e| cannot(vec![e.message]))
     }
@@ -320,6 +337,7 @@ impl Runner {
         let answer = match end {
             Ok(Exit::Return(0)) => String::from_utf8(machine.take_output()).or_else(|_| failed("made a text that is not UTF-8".into())),
             Ok(Exit::Abort(134)) => failed(format!("needs more than {} MiB of memory", MOST_MEMORY >> 20)),
+            Ok(Exit::Abort(n)) if n & 255 == 134 => failed(format!("stopped: {}", program.program().message(n >> 8))),
             Ok(Exit::Return(n) | Exit::Abort(n)) => failed(format!("stopped with the status {n}")),
             Err(e) => failed(format!("stopped: {}", e.message)),
         };

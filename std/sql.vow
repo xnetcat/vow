@@ -412,15 +412,19 @@ type sql.Ask : Own {
   check,
 }
 
+// The kind of SQL that a database speaks. std/query.vow asks no other than the one that a query was checked for.
+type sql.Dialect { sqlite, postgres, other } derive (eq, show)
+
 // A connection to a database. Several threads may use one: they take turns. It is closed once, by `sql.close`.
-type sql.Conn : Own { conn(ask: fun.Proc(sql.Ask, sql.Answer)) }
+type sql.Conn : Own { conn(dialect: sql.Dialect, ask: fun.Proc(sql.Ask, sql.Answer)) }
 
 // A connection over a driver with the state `S`.
 proc sql.conn(
-  ghost S: Own, state: S, answer: proc(s: S, a: sql.Ask) -> shared.Did(S, sql.Answer),
-  free: proc(s: S)
+  ghost S: Own, dialect: sql.Dialect, state: S,
+  answer: proc(s: S, a: sql.Ask) -> shared.Did(S, sql.Answer), free: proc(s: S)
 ) -> sql.Conn {
   sql.Conn.conn(
+    dialect,
     fun.new(
       shared.new(state), proc(ref c: shared.Cell(S), a: sql.Ask) => shared.use(c, a, answer),
       proc(c: shared.Cell(S)) => shared.drop(c, free)
@@ -430,7 +434,7 @@ proc sql.conn(
 
 // Ends the connection, and with it a transaction that was not ended by a commit.
 proc sql.close(c: sql.Conn) {
-  let conn(ask) = c;
+  let conn(dialect, ask) = c;
   fun.drop(ask)
 }
 
@@ -464,7 +468,8 @@ type sql.All(T: Own) : Own { ok(rows: vec.Vec(T)), error(e: sql.Error) }
 
 type sql.First(T: Own) : Own { ok(found: option.Owned(T)), error(e: sql.Error) }
 
-// All rows of a query as values of `T`. The columns are found by their names.
+// All rows of a query as values of `T`. The columns are found by their names. The statement has run before its rows are read: when one with
+// `returning` gives an error of the kind `mismatch`, what it wrote is there. `sql.within` undoes that. `sql.first` does the same.
 proc sql.all(
   ghost T: Own, ref c: sql.Conn, ref q: Str, args: vec.Vec(sql.Value), columns: Str,
   read: proc(ref r: sql.Rows, row: i64) -> sql.As(T), free: proc(x: T)

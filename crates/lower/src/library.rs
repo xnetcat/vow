@@ -204,6 +204,7 @@ impl Lowerer<'_> {
             decreases: None,
             ends: vow_core::Ends::Unsaid,
             constant: false,
+            member: None,
             span: f.span,
         };
         // Whether it has code is known once it was made.

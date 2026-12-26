@@ -56,6 +56,7 @@ fn comparing_huge_numerals_gives_up_with_a_diagnostic() {
     let e = env.check_decl(&claim("bad", 40, succ(big))).expect_err("must be rejected");
     assert_eq!(e[0].code, "E2038", "{e:?}");
     assert!(e[0].message.contains("gave up after"), "{}", e[0].message);
+    assert!(e[0].notes.iter().any(|n| n.contains("`fn` without parameters")), "it says what to do: {:?}", e[0].notes);
     assert!(!env.is_checked("bad"), "a declaration that ran out is not believed");
     // Even the true statement is out of reach: running out is a rejection, not a proof.
     let big = ap(x("pow2"), vec![numeral(40)]);

@@ -346,6 +346,7 @@ fn assembled(d: &DataDecl) -> Vec<Mutant> {
                 body: applied(global(format!("{}.{}", d.name, c.name)), all, n),
                 export: false,
                 constant: false,
+                member: None,
                 decreases: None,
                 ends: vow_core::Ends::Unsaid,
                 span: Span::NONE,

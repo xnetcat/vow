@@ -705,6 +705,28 @@ fn a_file_in_use_is_opened_at_once() {
     assert_eq!(sql(Target::Native, &dir, "a.db", "select x from t;"), "1\n");
 }
 
+/// The C library trusts the index of the log, `-shm`, as long as another process has it open. We do not write to it, so nobody may have
+/// it when we write to the log: what we committed would be written over. The lock on the database alone does not say so when a process was killed,
+/// because the system takes its locks away one after the other.
+#[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
+fn nobody_has_the_index_of_the_log_when_we_use_it() {
+    let busy = "busy: somebody else uses the database";
+    let want = format!(
+        "insert into t values(1) returning x: {busy}\nselect count(*) from t: {busy}\ninsert into t values(2) returning x: 2\nselect count(*) from t: 1\n"
+    );
+    // The second time it can only be read.
+    for only_read in [false, true] {
+        let dir = Dir::new("index");
+        let index = dir.path("a.db-shm");
+        std::fs::write(&index, b"").expect("write");
+        let mut may = std::fs::metadata(&index).expect("the index").permissions();
+        may.set_readonly(only_read);
+        std::fs::set_permissions(&index, may).expect("permissions");
+        assert_eq!(case("index", "a.db", &dir).text(), want, "{only_read}");
+    }
+}
+
 // ----- std/kv.vow -----------------------------------------------------------------------
 
 /// `kv.write_later` and then a write of nothing, a handle from before the power failed, a value of 5 MiB, and reads that ask for more
@@ -1380,6 +1402,38 @@ fn redis_with_tls() {
     assert!(ran.status == Some(1) && ran.text().contains("certificate"), "{}", ran.text());
     assert_eq!(ask("root.pem").text(), "ok\nheard nothing\nheard c: hi\n");
     thread.join().expect("server");
+}
+
+// ----- std/query.vow --------------------------------------------------------------------
+
+/// Checked queries with a schema, parameters and rows as types; what the check says of queries is in `sql_check.rs`.
+#[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
+fn checked_queries_run() {
+    let dir = Dir::new("query");
+    for target in TARGETS {
+        let ran = if target == Target::Wasm { in_node("query", &[], b"", &dir) } else { db("query").run(target, &[""; 0], b"", &dir.0) };
+        let want = "1 1 1\n1 a@b.c Ada\n2 x'); drop table users; -- nobody\n\
+             unsupported: the query was checked for PostgreSQL, and the connection is to another database\n2 users\n";
+        assert_eq!((ran.status, ran.text()), (Some(0), want), "{target:?}");
+    }
+}
+
+/// Rows with `derive (row)`: names with capitals, a field that takes every value, and texts of `@column` behind the types. The same type fits a table
+/// of PostgreSQL with `bigint`, `double precision`, `boolean` and `bytea`.
+#[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
+fn checked_queries_of_derived_rows() {
+    let dir = Dir::new("query-rows");
+    for target in TARGETS {
+        let ran = if target == Target::Wasm {
+            in_node("query_rows", &[], b"", &dir)
+        } else {
+            db("query_rows").run(target, &[""; 0], b"", &dir.0)
+        };
+        let want = "1 Ada a b true true text(\"007\") 0\n2 Bob a b false false null 1\nanother database\n";
+        assert_eq!((ran.status, ran.text()), (Some(0), want), "{target:?}");
+    }
 }
 
 // ----- Files ----------------------------------------------------------------------------

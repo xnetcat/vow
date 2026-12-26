@@ -22,10 +22,10 @@ type mont.Mod { mk(at: i64, k: i64, inv: i64) }
 
 // Whether the three places of a modulus lie in the array.
 fn mont.fits(n: i64, m: mont.Mod) -> Bool {
-  0 < m.k && m.k <= 80 && n <= 1000000 && 0 <= m.at && m.at <= n - 3 * m.k && 0 <= n
+  0 < m.k && m.k <= 80 && n <= 1000000 && 0 <= m.at && m.at <= n -% 3 * m.k && 0 <= n
 }
 
-fn mont.square_at(m: mont.Mod) -> i64 { m.at + m.k }
+fn mont.square_at(m: mont.Mod) -> i64 { m.at +% m.k }
 
 type mont.Sums { mk(l: i64, h: i64) }
 
@@ -43,13 +43,13 @@ proc mont.column(
     0 <= from && to <= k && 0 <= c && to <= c + 1 && c - from < k && c < 1000000 {
   loop (i: i64 = from, l: i64 = s.l, h: i64 = s.h) -> mont.Sums where from <= i {
     if i < to {
-      let x = w[a + i];
-      let y = w[b + (c - i)];
-      let p = w[t + i];
-      let q = w[m + (c - i)];
+      let x = w[a +% i];
+      let y = w[b +% (c - i)];
+      let p = w[t +% i];
+      let q = w[m +% (c - i)];
       continue(
-        i + 1, l + x * y + p * q,
-        h + i64.mul_high(x, i64.shl(y, 12)) + i64.mul_high(p, i64.shl(q, 12))
+        i + 1, l +% x *% y +% p *% q,
+        h +% i64.mul_high(x, i64.shl(y, 12)) +% i64.mul_high(p, i64.shl(q, 12))
       )
     } else {
       break(mont.Sums.mk(l, h))
@@ -62,21 +62,21 @@ proc mont.mul(ghost n: i64, w: Array(i64, n), m: mont.Mod, r: i64, a: i64, b: i6
   where mont.fits(n, m), mont.slot(n, m.k, r), mont.slot(n, m.k, a), mont.slot(n, m.k, b) {
   let at = m.at;
   let k = m.k;
-  let t = at + 2 * k;
+  let t = at +% 2 *% k;
   let mask = 4503599627370495;
   // The lower half: every column is made 0 by a multiple of m, whose factor is kept at `t`.
   let half = loop (c: i64 = 0, w: Array(i64, n) = w, more: i64 = 0) -> mont.Half(n) where 0 <= c {
     if c < k {
       let mk(l, h) = mont.column(w, a, b, t, at, c, 0, c, mont.Sums.mk(more, 0), k);
-      let x = w[a + c];
+      let x = w[a +% c];
       let y = w[b];
       let q = w[at];
-      let l = l + x * y;
-      let h = h + i64.mul_high(x, i64.shl(y, 12));
-      let p = i64.and((l - i64.shl(h, 52)) * m.inv, mask);
-      let l = l + p * q;
-      let h = h + i64.mul_high(p, i64.shl(q, 12));
-      continue(c + 1, Array.set(w, t + c, p), h + i64.shr_u(l - i64.shl(h, 52), 52))
+      let l = l +% x *% y;
+      let h = h +% i64.mul_high(x, i64.shl(y, 12));
+      let p = i64.and((l -% i64.shl(h, 52)) *% m.inv, mask);
+      let l = l +% p *% q;
+      let h = h +% i64.mul_high(p, i64.shl(q, 12));
+      continue(c + 1, Array.set(w, t +% c, p), h +% i64.shr_u(l -% i64.shl(h, 52), 52))
     } else {
       break(mont.Half.mk(w, more))
     }
@@ -84,16 +84,16 @@ proc mont.mul(ghost n: i64, w: Array(i64, n), m: mont.Mod, r: i64, a: i64, b: i6
   let mk(w, more) = half;
   let half = loop (c: i64 = k, w: Array(i64, n) = w, more: i64 = more) -> mont.Half(n)
     where k <= c {
-    if c < 2 * k - 1 {
-      let mk(l, h) = mont.column(w, a, b, t, at, c, c - k + 1, k, mont.Sums.mk(more, 0), k);
-      let low = l - i64.shl(h, 52);
-      continue(c + 1, Array.set(w, r + (c - k), i64.and(low, mask)), h + i64.shr_u(low, 52))
+    if c < 2 *% k -% 1 {
+      let mk(l, h) = mont.column(w, a, b, t, at, c, c -% k +% 1, k, mont.Sums.mk(more, 0), k);
+      let low = l -% i64.shl(h, 52);
+      continue(c + 1, Array.set(w, r +% (c -% k), i64.and(low, mask)), h +% i64.shr_u(low, 52))
     } else {
       break(mont.Half.mk(w, more))
     }
   };
   let mk(w, more) = half;
-  Array.set(w, r + (k - 1), more)
+  Array.set(w, r +% (k -% 1), more)
 }
 
 // ----- Sums, copies, choices -----
@@ -103,8 +103,8 @@ proc mont.add(ghost n: i64, w: Array(i64, n), k: i64, r: i64, a: i64, b: i64) ->
   where mont.slot(n, k, r), mont.slot(n, k, a), mont.slot(n, k, b) {
   loop (i: i64 = 0, w: Array(i64, n) = w, more: i64 = 0) -> Array(i64, n) where 0 <= i {
     if i < k {
-      let x = w[a + i] + w[b + i] + more;
-      continue(i + 1, Array.set(w, r + i, i64.and(x, 4503599627370495)), i64.shr_s(x, 52))
+      let x = w[a +% i] +% w[b +% i] +% more;
+      continue(i + 1, Array.set(w, r +% i, i64.and(x, 4503599627370495)), i64.shr_s(x, 52))
     } else {
       break(w)
     }
@@ -119,8 +119,8 @@ proc mont.sub(
   let k = m.k;
   loop (i: i64 = 0, w: Array(i64, n) = w, more: i64 = 0) -> Array(i64, n) where 0 <= i {
     if i < k {
-      let x = w[a + i] - w[b + i] + i64.shl(w[m.at + i], s) + more;
-      continue(i + 1, Array.set(w, r + i, i64.and(x, 4503599627370495)), i64.shr_s(x, 52))
+      let x = w[a +% i] -% w[b +% i] +% i64.shl(w[m.at +% i], s) +% more;
+      continue(i + 1, Array.set(w, r +% i, i64.and(x, 4503599627370495)), i64.shr_s(x, 52))
     } else {
       break(w)
     }
@@ -131,8 +131,8 @@ proc mont.copy(ghost n: i64, w: Array(i64, n), k: i64, r: i64, a: i64) -> Array(
   where mont.slot(n, k, r), mont.slot(n, k, a) {
   loop (i: i64 = 0, w: Array(i64, n) = w) -> Array(i64, n) where 0 <= i {
     if i < k {
-      let x = w[a + i];
-      continue(i + 1, Array.set(w, r + i, x))
+      let x = w[a +% i];
+      continue(i + 1, Array.set(w, r +% i, x))
     } else {
       break(w)
     }
@@ -144,8 +144,8 @@ proc mont.pick(ghost n: i64, w: Array(i64, n), k: i64, mask: i64, r: i64, a: i64
   where mont.slot(n, k, r), mont.slot(n, k, a) {
   loop (i: i64 = 0, w: Array(i64, n) = w) -> Array(i64, n) where 0 <= i {
     if i < k {
-      let x = ct.pick(mask, w[a + i], w[r + i]);
-      continue(i + 1, Array.set(w, r + i, x))
+      let x = ct.pick(mask, w[a +% i], w[r +% i]);
+      continue(i + 1, Array.set(w, r +% i, x))
     } else {
       break(w)
     }
@@ -156,7 +156,7 @@ proc mont.pick(ghost n: i64, w: Array(i64, n), k: i64, mask: i64, r: i64, a: i64
 proc mont.set(ghost n: i64, w: Array(i64, n), k: i64, r: i64, x: i64) -> Array(i64, n)
   where mont.slot(n, k, r) {
   loop (i: i64 = 0, w: Array(i64, n) = w) -> Array(i64, n) where 0 <= i {
-    if i < k { continue(i + 1, Array.set(w, r + i, if i == 0 { x } else { 0 })) } else { break(w) }
+    if i < k { continue(i + 1, Array.set(w, r +% i, if i == 0 { x } else { 0 })) } else { break(w) }
   }
 }
 
@@ -164,7 +164,7 @@ proc mont.set(ghost n: i64, w: Array(i64, n), k: i64, r: i64, x: i64) -> Array(i
 proc mont.below(ghost n: i64, ref w: Array(i64, n), k: i64, a: i64, b: i64) -> i64
   where mont.slot(n, k, a), mont.slot(n, k, b) {
   loop (i: i64 = 0, more: i64 = 0) -> i64 where 0 <= i {
-    if i < k { continue(i + 1, i64.shr_s(w[a + i] - w[b + i] + more, 52)) } else { break(more) }
+    if i < k { continue(i + 1, i64.shr_s(w[a +% i] -% w[b +% i] +% more, 52)) } else { break(more) }
   }
 }
 
@@ -173,7 +173,7 @@ proc mont.is_zero(ghost n: i64, ref w: Array(i64, n), k: i64, a: i64) -> i64
   where mont.slot(n, k, a) {
   ct.is_zero(
     loop (i: i64 = 0, all: i64 = 0) -> i64 where 0 <= i {
-      if i < k { continue(i + 1, i64.or(all, w[a + i])) } else { break(all) }
+      if i < k { continue(i + 1, i64.or(all, w[a +% i])) } else { break(all) }
     },
   )
 }
@@ -183,7 +183,7 @@ proc mont.same(ghost n: i64, ref w: Array(i64, n), k: i64, a: i64, b: i64) -> i6
   where mont.slot(n, k, a), mont.slot(n, k, b) {
   ct.is_zero(
     loop (i: i64 = 0, all: i64 = 0) -> i64 where 0 <= i {
-      if i < k { continue(i + 1, i64.or(all, i64.xor(w[a + i], w[b + i]))) } else { break(all) }
+      if i < k { continue(i + 1, i64.or(all, i64.xor(w[a +% i], w[b +% i]))) } else { break(all) }
     },
   )
 }
@@ -195,8 +195,8 @@ proc mont.reduce(ghost n: i64, w: Array(i64, n), m: mont.Mod, r: i64) -> Array(i
   let keep = mont.below(w, k, r, m.at);
   loop (i: i64 = 0, w: Array(i64, n) = w, more: i64 = 0) -> Array(i64, n) where 0 <= i {
     if i < k {
-      let x = w[r + i] - i64.and(w[m.at + i], i64.xor(keep, -1)) + more;
-      continue(i + 1, Array.set(w, r + i, i64.and(x, 4503599627370495)), i64.shr_s(x, 52))
+      let x = w[r +% i] -% i64.and(w[m.at +% i], i64.xor(keep, -1)) +% more;
+      continue(i + 1, Array.set(w, r +% i, i64.and(x, 4503599627370495)), i64.shr_s(x, 52))
     } else {
       break(w)
     }
@@ -225,13 +225,13 @@ proc mont.load(
           let x = i64.or(x, i64.shl(b, bits));
           continue(
             i + 1, at - 1, i64.shr_u(x, 52), bits - 44,
-            Array.set(w, r + i, i64.and(x, 4503599627370495))
+            Array.set(w, r +% i, i64.and(x, 4503599627370495))
           )
         }
       } else {
         continue(
           i + 1, at, i64.shr_u(x, 52), if bits < 52 { 0 } else { bits - 52 },
-          Array.set(w, r + i, i64.and(x, 4503599627370495))
+          Array.set(w, r +% i, i64.and(x, 4503599627370495))
         )
       }
     } else {
@@ -249,8 +249,8 @@ proc mont.store(ghost n: i64, ref w: Array(i64, n), k: i64, a: i64, len: i64) ->
       // Byte `at` from the end: bits `8 * at` to `8 * at + 7`.
       let i = i64.div(8 * at, 52);
       let off = 8 * at - 52 * i;
-      let x = if 0 <= i && i < k { i64.shr_u(w[a + i], off) } else { 0 };
-      let y = if 44 < off && 0 <= i && i < k - 1 { i64.shl(w[a + i + 1], 52 - off) } else { 0 };
+      let x = if 0 <= i && i < k { i64.shr_u(w[a +% i], off) } else { 0 };
+      let y = if 44 < off && 0 <= i && i < k -% 1 { i64.shl(w[a +% i +% 1], 52 - off) } else { 0 };
       continue(at + 1, Bytes.set(b, len - 1 - at, i64.and(i64.or(x, y), 255)))
     } else {
       break(b)
@@ -275,25 +275,25 @@ proc mont.prepare(ghost n: i64, w: Array(i64, n), at: i64, k: i64, bits: i64) ->
   where mont.fits(n, mont.Mod.mk(at, k, 0)), 0 < bits && bits <= 52 * k {
   let x = w[at];
   // Every step doubles how many low bits of the inverse are right: 3, 6, 12, 24, 48, 96.
-  let y = x * (2 - x * x);
-  let y = y * (2 - x * y);
-  let y = y * (2 - x * y);
-  let y = y * (2 - x * y);
-  let y = y * (2 - x * y);
-  let inv = i64.and(0 - y, 4503599627370495);
+  let y = x *% (2 -% x *% x);
+  let y = y *% (2 -% x *% y);
+  let y = y *% (2 -% x *% y);
+  let y = y *% (2 -% x *% y);
+  let y = y *% (2 -% x *% y);
+  let inv = i64.and(0 -% y, 4503599627370495);
   let m = mont.Mod.mk(at, k, inv);
-  let r = at + k;
+  let r = at +% k;
   // 2^(bits - 1) is below m; doubled `52 * k - bits + 1` times it is R modulo m.
   let w = mont.set(w, k, r, 0);
-  let w = Array.set(w, r + i64.div(bits - 1, 52), i64.shl(1, i64.rem(bits - 1, 52)));
+  let w = Array.set(w, r +% i64.div(bits - 1, 52), i64.shl(1, i64.rem(bits - 1, 52)));
   let w = loop (i: i64 = bits - 1, w: Array(i64, n) = w) -> Array(i64, n) {
-    if i < 52 * k { continue(i + 1, mont.double(w, m, r)) } else { break(w) }
+    if i < 52 *% k { continue(i + 1, mont.double(w, m, r)) } else { break(w) }
   };
   // From 2^e R to 2^(2 e) R and 2^(e + 1) R, until e is 52 * k.
   let w = loop (bit: i64 = 12, w: Array(i64, n) = w) -> Array(i64, n) {
     if 0 <= bit {
       let w = mont.reduce(mont.mul(w, m, r, r, r), m, r);
-      let w = if i64.and(i64.shr_u(52 * k, bit), 1) == 1 { mont.double(w, m, r) } else { w };
+      let w = if i64.and(i64.shr_u(52 *% k, bit), 1) == 1 { mont.double(w, m, r) } else { w };
       continue(bit - 1, w)
     } else {
       break(w)
@@ -305,7 +305,7 @@ proc mont.prepare(ghost n: i64, w: Array(i64, n), at: i64, k: i64, bits: i64) ->
 // The number at `a` times R modulo m, at `r`: what `mont.mul` works with.
 proc mont.enter(ghost n: i64, w: Array(i64, n), m: mont.Mod, r: i64, a: i64) -> Array(i64, n)
   where mont.fits(n, m), mont.slot(n, m.k, r), mont.slot(n, m.k, a) {
-  mont.mul(w, m, r, a, m.at + m.k)
+  mont.mul(w, m, r, a, m.at +% m.k)
 }
 
 // The number at `a` divided by R modulo m, below m, at `r`: `mont.enter` undone.
@@ -353,14 +353,14 @@ fn mont.table(n: i64, t: i64) -> Bool { mont.slot(n, 1360, t) }
 // Number `j` of the table at `t`, at `t + 1280`. Every number of the table is read.
 proc mont.choose(ghost n: i64, w: Array(i64, n), k: i64, t: i64, j: i64) -> Array(i64, n)
   where mont.table(n, t), 0 <= k && k <= 80 {
-  loop (i: i64 = 0, w: Array(i64, n) = mont.set(w, k, t + 1280, 0)) -> Array(i64, n) where 0 <= i {
+  loop (i: i64 = 0, w: Array(i64, n) = mont.set(w, k, t +% 1280, 0)) -> Array(i64, n) where 0 <= i {
     if i < 16 {
       let mask = ct.same(i, j);
-      let from = t + 80 * i;
+      let from = t +% 80 * i;
       let w = loop (at: i64 = 0, w: Array(i64, n) = w) -> Array(i64, n) where 0 <= at {
         if at < k {
-          let x = i64.or(w[t + 1280 + at], i64.and(mask, w[from + at]));
-          continue(at + 1, Array.set(w, t + 1280 + at, x))
+          let x = i64.or(w[t +% 1280 +% at], i64.and(mask, w[from +% at]));
+          continue(at + 1, Array.set(w, t +% 1280 +% at, x))
         } else {
           break(w)
         }
@@ -379,7 +379,7 @@ proc mont.window(
   where mont.fits(n, m), mont.slot(n, m.k, r), mont.table(n, t) {
   let w = mont.mul(mont.mul(w, m, r, r, r), m, r, r, r);
   let w = mont.mul(mont.mul(w, m, r, r, r), m, r, r, r);
-  mont.mul(mont.choose(w, m.k, t, digit), m, r, r, t + 1280)
+  mont.mul(mont.choose(w, m.k, t, digit), m, r, r, t +% 1280)
 }
 
 // As `mont.power`, for a secret `e`: the time depends on its length only. The table at `t` holds
@@ -392,7 +392,11 @@ proc mont.secret_power(
   let len = Str.len(e);
   let w = mont.enter(mont.set(w, k, t, 1), m, t, t);
   let w = loop (i: i64 = 1, w: Array(i64, n) = w) -> Array(i64, n) where 1 <= i {
-    if i < 16 { continue(i + 1, mont.mul(w, m, t + 80 * i, t + 80 * (i - 1), a)) } else { break(w) }
+    if i < 16 {
+      continue(i + 1, mont.mul(w, m, t +% 80 * i, t +% 80 * (i - 1), a))
+    } else {
+      break(w)
+    }
   };
   loop (i: i64 = 0, w: Array(i64, n) = mont.copy(w, k, r, t)) -> Array(i64, n) where 0 <= i {
     if i < len {
@@ -437,7 +441,7 @@ proc mont.bits(ref s: Str) -> i64 {
   loop (i: i64 = 0) -> i64 where 0 <= i {
     if i < n {
       let b = s[i];
-      if b == 0 { continue(i + 1) } else { break(8 * (n - i - 1) + mont.byte_bits(b)) }
+      if b == 0 { continue(i + 1) } else { break(8 *% (n - i - 1) +% mont.byte_bits(b)) }
     } else {
       break(0)
     }
@@ -445,4 +449,4 @@ proc mont.bits(ref s: Str) -> i64 {
 }
 
 // How many parts a modulus of `bits` bits needs, with the two bits that `mont.mul` wants to spare.
-fn mont.parts(bits: i64) -> i64 { i64.div(bits + 53, 52) }
+fn mont.parts(bits: i64) -> i64 { i64.div(bits +% 53, 52) }

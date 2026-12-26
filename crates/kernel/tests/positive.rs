@@ -266,6 +266,36 @@ fn i64_computes_by_refl() {
     ok(&mut env, cmp("lt2", "i64.lt", 0, 0, "Bool.false"));
     ok(&mut env, cmp("le1", "i64.le", 0, 0, "Bool.true"));
     ok(&mut env, cmp("le2", "i64.le", 1, -1, "Bool.false"));
+    // The exact results at the ends, and the operations that are the same as the wrapping ones.
+    for (i, (op, a, c, fits)) in [
+        ("add", MAX, 0, true),
+        ("add", MAX, 1, false),
+        ("add", MIN, -1, false),
+        ("sub", MIN, 1, false),
+        ("sub", 0, MIN, false),
+        ("sub", -1, MIN, true),
+        ("mul", MIN, -1, false),
+        ("mul", MIN, 1, true),
+        ("mul", 1 << 32, 1 << 31, false),
+        ("mul", 1 << 32, -(1 << 31), true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = if fits { "Bool.true" } else { "Bool.false" };
+        ok(&mut env, cmp(&format!("fits{i}"), &format!("i64.{op}_fits"), a, c, r));
+        let wrong = if fits { "Bool.false" } else { "Bool.true" };
+        rejects(&mut env, cmp(&format!("not_fits{i}"), &format!("i64.{op}_fits"), a, c, wrong), "E2002");
+        let plain = bin(&format!("i64.{op}"), int(a), int(c));
+        let same = |name: String, l: N| func(&name, vec![], eq(x("i64"), l, plain.clone()), refl(x("i64"), plain.clone()));
+        ok(&mut env, same(format!("stops{i}"), bin(&format!("i64.{op}_or_stop"), int(a), int(c))));
+        let exact = same(format!("exact{i}"), ap(x(&format!("i64.{op}_exact")), vec![int(a), int(c), refl(x("Bool"), x("Bool.true"))]));
+        if fits {
+            ok(&mut env, exact);
+        } else {
+            rejects(&mut env, exact, "E2002");
+        }
+    }
     // And wrong results are rejected.
     rejects(&mut env, by_refl("bad", bin("i64.add", int(2), int(2)), 5), "E2002");
     rejects(&mut env, by_refl("bad_and", bin("i64.and", int(-10), int(12)), 5), "E2002");

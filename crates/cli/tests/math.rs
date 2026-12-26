@@ -518,8 +518,8 @@ const COMMON: &str = r#"
 import "std/math.vow";
 
 fn mix(x: i64) -> i64 {
-  let a = (i64.xor(x, i64.shr_u(x, 30))) * -4658895280553007687;
-  let b = (i64.xor(a, i64.shr_u(a, 27))) * -7723592293110705685;
+  let a = (i64.xor(x, i64.shr_u(x, 30))) *% -4658895280553007687;
+  let b = (i64.xor(a, i64.shr_u(a, 27))) *% -7723592293110705685;
   i64.xor(b, i64.shr_u(b, 31))
 }
 
@@ -592,7 +592,7 @@ fn second(kind: i64, x: f64, q: i64) -> f64 {{ {y} }}
 proc main() -> i64 {{
   loop (i: i64 = 0, s: Str = "") -> i64 {{
     if i < {n} {{
-      let r = mix((i + {seed}) * -7046029254386353131);
+      let r = mix((i + {seed}) *% -7046029254386353131);
       let q = mix(r);
       let kind = i64.and(i, 7);
       let x = first(kind, r, q);
@@ -854,7 +854,7 @@ fn {name}_second(kind: i64, x: f64, q: i64) -> f64 {{ {y} }}
 proc {name}_hash() -> i64 {{
   loop (i: i64 = 0, h: i64 = 7) -> i64 {{
     if i < 4000 {{
-      let r = mix((i + 1) * -7046029254386353131);
+      let r = mix((i + 1) *% -7046029254386353131);
       let q = mix(r);
       let x = {name}_first(i64.and(i, 7), r, q);
       let y = {name}_second(i64.and(i, 7), x, q);
@@ -863,7 +863,7 @@ proc {name}_hash() -> i64 {{
       let back = match float.parse_part(text, 0, std.min(Str.len(text), i64.and(r, 31)), refl(Bool, true), std.min_le_left(Str.len(text), i64.and(r, 31))) {{ none => 1.5, some(v) => v }};
       let n = (Str.len(text) * 1000) + (if 0 < Str.len(text) with some {{ Str.byte(text, Str.len(text) - 1, auto, auto) }} else {{ 0 }});
       Str.drop(text);
-      continue(i + 1, mix(i64.xor(h, f64.to_bits(z)) + i64.xor(n, f64.to_bits(back))))
+      continue(i + 1, mix(i64.xor(h, f64.to_bits(z)) +% i64.xor(n, f64.to_bits(back))))
     }} else {{ break(h) }}
   }}
 }}

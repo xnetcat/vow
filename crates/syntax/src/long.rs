@@ -147,7 +147,8 @@ pub fn rounds(notes: &mut Notes, f: &For, span: Span, local: &dyn Fn(&str) -> bo
     // The element.
     if let Over::Each(of) = &f.over {
         let at = f.var.span;
-        let element = vec![Piece::Found(at, Slot::Element), Piece::Source(of.span), text(format!(", {number}, auto, auto)"))];
+        let element =
+            vec![Piece::Found(at, Slot::Element), Piece::Source(of.span), text(format!(", {number}")), Piece::Found(at, Slot::Facts)];
         let mut first = vec![text(format!(" let {var} = "))];
         first.extend(element.clone());
         first.push(text(";"));

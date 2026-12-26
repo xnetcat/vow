@@ -35,7 +35,7 @@ fn free_model(s: Model) -> Unit {
 // A message is made from its number, so that the page need not load any.
 
 fn stir(x: i64, by: i64) -> i64 {
-  let x = x * by;
+  let x = x *% by;
   i64.xor(x, i64.shr_u(x, 31))
 }
 fn pick(i: i64, by: i64, n: i64) -> i64 {

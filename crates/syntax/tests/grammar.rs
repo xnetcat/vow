@@ -122,7 +122,9 @@ fn comparisons_take_arithmetic_operands() {
     };
     same("a - b < c - d", "(a - b) < (c - d)", "(i64.lt (i64.sub a@3 b@2) (i64.sub c@1 d@0))");
     same("a + 1 < b", "(a + 1) < b", "(i64.lt (i64.add a@3 1) b@2)");
-    same("a + b == c", "(a + b) == c", "(i64.eq (i64.add a@3 b@2) c@1)");
+    // By the type of the sum, which can have an instance, unless there is a number in it.
+    same("a + b == c", "(a + b) == c", "(Equal (i64.add a@3 b@2) c@1)");
+    same("a + 1 == c", "(a + 1) == c", "(i64.eq (i64.add a@3 1) c@1)");
     same("0 <= a - 1", "0 <= (a - 1)", "(i64.le 0 (i64.sub a@3 1))");
     same("a * b > c + d", "(a * b) > (c + d)", "(i64.lt (i64.add c@1 d@0) (i64.mul a@3 b@2))");
     same("a + b + c >= d", "(a + b + c) >= d", "(i64.le d@0 (i64.add (i64.add a@3 b@2) c@1))");

@@ -155,11 +155,10 @@ pub fn compare(
     let find = |name: &str| -> Option<(usize, &Hash)> {
         checked_now.get(name).copied().or_else(|| units.body(name).and_then(|(file, h)| Some((*index.get(&file)?, h))))
     };
-    let answer = |name: &str| -> Answer {
-        let Some((i, body)) = find(name) else { return (None, None) };
-        let statement = marks[i].binary_search_by(|(n, _)| n.as_str().cmp(name)).ok().map(|at| marks[i][at].1);
-        (Some(*body), statement)
-    };
+    let mark = |i: usize, name: &str| marks[i].binary_search_by(|(n, _)| n.as_str().cmp(name)).ok().map(|at| marks[i][at].1);
+    // An interface and an instance have a statement and are no declaration.
+    let place = |name: &str| find(name).map(|(i, _)| i).or_else(|| (0..files.len()).find(|i| mark(*i, name).is_some()));
+    let answer = |name: &str| -> Answer { (find(name).map(|(_, body)| *body), place(name).and_then(|i| mark(i, name))) };
 
     let mut said: BTreeMap<u32, Said> = BTreeMap::new();
     for (i, f) in files.iter().enumerate() {
@@ -182,7 +181,7 @@ pub fn compare(
                     asked.append(&mut seen.take());
                     // What it asked about a text that was not read has to be asked again, whatever came out.
                     let not_read: BTreeSet<usize> =
-                        asked.iter().filter_map(|n| find(n)).map(|(j, _)| j).filter(|j| !texts.has(files[*j].number)).collect();
+                        asked.iter().filter_map(|n| place(n)).filter(|j| !texts.has(files[*j].number)).collect();
                     if not_read.is_empty() {
                         if !texts.statements.missing_of(&declared, |file| file == f.number).is_empty() {
                             return None;
@@ -191,7 +190,7 @@ pub fn compare(
                     }
                     not_read.into_iter().for_each(|j| texts.read(files[j].number, &made[j]));
                 };
-                let foreign = asked.into_iter().filter(|n| find(n).is_none_or(|(j, _)| j != i));
+                let foreign = asked.into_iter().filter(|n| place(n) != Some(i));
                 let asked = foreign.map(|n| (n.clone(), answer(&n))).collect();
                 let entry = Entry { said: of, derived: made[i].clone(), marks: marks[i].clone(), asked };
                 shelf.put(&keys[i], &entry.encode());

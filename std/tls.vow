@@ -2313,7 +2313,7 @@ proc tls.set_limit(
   ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
 ) -> io.Done {
   let mk(wait, until) = l;
-  let left = if until == 0 { 0 } else { until - time.monotonic() };
+  let left = if until == 0 { 0 } else { std.sat_sub(until, time.monotonic()) };
   if until != 0 && left <= 0 {
     io.Done.error(io.timed_out())
   } else {
