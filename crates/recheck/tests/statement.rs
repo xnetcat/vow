@@ -112,6 +112,27 @@ fn the_library_says_what_was_checked() {
     });
 }
 
+/// The members of a group of `fn`s, and what each of them decreases.
+#[test]
+fn the_members_of_a_group() {
+    let b = "fn b(m: i64) -> i64 decreases m { if 0 < m { a(m - 1) } else { 1 } }";
+    let with = |a: &str| format!("rec {{ {a} {b} }}");
+    let body = "{ if 0 < n { b(n - 1) } else { 0 } }";
+    let others: Vec<String> = [
+        format!("fn a(n: i64, k: i64) -> i64 decreases n {body}"),
+        format!("fn a(n: i64) -> Bool decreases n {body}"),
+        format!("export fn a(n: i64) -> i64 decreases n {body}"),
+        format!("proc a(n: i64) -> i64 {body}"),
+        format!("fn c(n: i64) -> i64 decreases n {body}"),
+        format!("fn a(n: i64) -> i64 decreases 2 * n {body}"),
+    ]
+    .iter()
+    .map(|a| with(a))
+    .chain([with("")])
+    .collect();
+    pairs(&[(&with(&format!("fn a(n: i64) -> i64 decreases n {body}")), &others.iter().map(String::as_str).collect::<Vec<_>>())]);
+}
+
 /// Of which parameters the result is a part (LANGUAGE.md 7.5). A caller relies on it.
 #[test]
 fn what_a_result_is_a_part_of() {
@@ -611,6 +632,7 @@ fn every_form_that_a_statement_can_have() {
         "fn f(x: option.Option(i64), ghost h: Eq(option.Option(i64), x, option.Option.none())) -> i64 { 1 }",
         "type B(ghost n: i64) : Own { b(ghost lo: 0 <= n, d: Bytes(n)) } fn f(ghost n: i64, b: B(n)) -> B(n) { b }",
         "rec { proc a(x: i64) -> i64 { if x < 1 { 0 } else { b(x - 1) } } export proc b(y: i64) -> i64 { a(y) } }",
+        "rec { fn a(x: i64) -> i64 decreases x { if x < 1 { 0 } else { b(x - 1) } } export fn b(y: i64) -> i64 decreases y { if 0 < y { a(y - 1) } else { 1 } } }",
         "type C { c(a: i64, b: i64) where a < b, d(n: i64) where ok: 0 < n } derive(eq)",
         "fn f(n: i64, m: i64) -> Eq(i64, (fn(n: i64) => n + m)(n), n + m) { refl(i64, n + m) }",
         "type Big(T: Type(1)) : Type(1) { big(t: T) } fn f(x: Big(Type)) -> Type { match x { big(t) => t } }",

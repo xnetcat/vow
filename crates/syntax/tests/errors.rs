@@ -566,7 +566,9 @@ fn group_errors() {
     let after = "proc after() -> i64 { let x = a(); let y = b(); x + y }";
     let b = "proc b() -> i64 { a() }";
     let m = only("E1044", &format!("rec {{ fn a() -> i64 {{ 1 }} {b} }} {after}"));
-    assert!(m.contains("`fn`"), "{m}");
+    assert!(m.contains("`fn`") && m.contains("found keyword `proc`"), "{m}");
+    only("E1044", "rec { fn a() -> i64 { 1 } type A { a } } fn d() -> i64 { a() }");
+    only("E0100", "rec { fn a(n: i64) -> i64 decreases { 1 } fn b(n: i64) -> i64 decreases n { 1 } } fn d() -> i64 { a(b(1)) }");
     only("E1044", &format!("rec {{ {b} export fn a() -> i64 {{ 1 }} }} {after}"));
     only("E1044", "rec { type A { a } proc c() -> i64 { 1 } } proc d() -> i64 { c() }");
     only("E1044", "rec { axiom c: i64; }");
@@ -579,6 +581,11 @@ fn group_errors() {
     only("E0100", &format!("rec {{ proc a() -> i64 {{ 1 }} ; {b} }} {after}"));
     only("E0100", &format!("rec {{ proc a() -> i64 {{ 1 }} let {b} }} {after}"));
     only("E0100", "rec { export }");
+    // An error before a group does not reach into it.
+    only(
+        "E0100",
+        "fn z() -> i64 { 1 + rec { fn a(n: i64) -> i64 decreases n { b(n) } fn b(n: i64) -> i64 decreases n { 1 } } fn d() -> i64 { a(1) }",
+    );
     only("E0100", "rec proc c() -> i64 { 1 }");
     only("E0100", "rec { proc c() -> i64 { 1 }");
     // A group is no member, and a word of that name is free everywhere else.
@@ -601,9 +608,9 @@ fn a_call_of_a_later_proc_says_what_to_do() {
     };
     assert!(note("proc a() -> i64 { b() } proc b() -> i64 { a() }").contains("`rec { proc .. proc .. }`"));
     assert!(note("proc a() -> i64 { b() } rec { proc c() -> i64 { b() } proc b() -> i64 { a() } }").contains("`rec { proc .. proc .. }`"));
-    // No group helps a `fn`, or a call of one.
-    assert!(!note("fn a() -> i64 { b() } fn b() -> i64 { a() }").contains("rec"));
-    assert!(!note("proc a() -> i64 { b() } fn b() -> i64 { 1 }").contains("rec"));
+    // A group of `fn`s needs measures, and nothing else goes in one.
+    assert!(note("fn a() -> i64 { b() } fn b() -> i64 { a() }").contains("`rec { fn .. decreases n { .. } fn .. }`"));
+    assert!(!note("type A { a(b: B) } type B { b }").contains("rec"));
 }
 
 /// The codes of the short forms (LANGUAGE.md 3.7); `light.rs` says more about them.

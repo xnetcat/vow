@@ -17,7 +17,7 @@
  },
  {
   "program": "fn area(side: i64) -> i64 { square(side) }\nfn square(n: i64) -> i64 { n * n }",
-  "message": "prog.vow:1:29: error[E1001]: unknown name: expected a local variable or a global declared earlier, found `square`\n  |\n1 | fn area(side: i64) -> i64 { square(side) }\n  |                             ^^^^^^\n  = `square` is declared further down in this file; move its declaration up, before this one"
+  "message": "prog.vow:1:29: error[E1001]: unknown name: expected a local variable or a global declared earlier, found `square`\n  |\n1 | fn area(side: i64) -> i64 { square(side) }\n  |                             ^^^^^^\n  = `square` is declared further down in this file; move its declaration up, before this one; `fn`s that call each other go in one group, each with a measure: `rec { fn .. decreases n { .. } fn .. }`"
  },
  {
   "program": "type Shape { dot, square(side: i64) }\nfn unit() -> Shape { square(1) }",

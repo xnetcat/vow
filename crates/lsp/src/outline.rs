@@ -99,14 +99,15 @@ fn start(tokens: &[Token], i: usize) -> Option<(Kind, usize)> {
     }
 }
 
-/// The last token of the group `rec { proc NAME ..` at token `i`, if one starts there, and whether
+/// The last token of the group `rec { proc NAME ..` or `rec { fn NAME ..` at token `i`, if one starts there, and whether
 /// that is its `}`. `rec` can be a name elsewhere, but no block starts like this.
 fn group(tokens: &[Token], i: usize) -> Option<(usize, bool)> {
     let tok = |i: usize| tokens.get(i).map(|t| &t.tok);
-    let member = matches!((tok(i + 2), tok(i + 3)), (Some(Tok::Export), _) | (Some(Tok::Proc), Some(Tok::Ident(_))));
+    let member = matches!((tok(i + 2), tok(i + 3)), (Some(Tok::Export), _) | (Some(Tok::Proc | Tok::Fn), Some(Tok::Ident(_))));
     if !(member && matches!(tok(i), Some(Tok::Ident(w)) if w == "rec") && tok(i + 1) == Some(&Tok::LBrace)) {
         return None;
     }
+    let first = start(tokens, i + 2)?.0;
     let mut open = 0usize;
     for j in i + 1..tokens.len() {
         match tokens[j].tok {
@@ -115,7 +116,7 @@ fn group(tokens: &[Token], i: usize) -> Option<(usize, bool)> {
             Tok::RBrace => open -= 1,
             _ => match start(tokens, j) {
                 // A member that is being written ends where the next one starts.
-                Some((Kind::Proc, _)) => open = 1,
+                Some((k, _)) if k == first => open = 1,
                 // And the group before what cannot be in it.
                 Some((_, k)) if tokens[k].tok != Tok::Export => return Some((j - 1, false)),
                 _ => {}
@@ -125,7 +126,7 @@ fn group(tokens: &[Token], i: usize) -> Option<(usize, bool)> {
     Some((tokens.len() - 1, false))
 }
 
-/// The declarations among `tokens`, in order; the procs of a group each for itself.
+/// The declarations among `tokens`, in order; the members of a group each for itself.
 pub fn items(tokens: &[Token]) -> Vec<Item> {
     let mut out: Vec<Item> = Vec::new();
     let mut i = 0;
@@ -221,6 +222,20 @@ mod tests {
         assert_eq!(
             shown(&format!("{open} fn c() -> i64 {{ 1 }}")),
             [("a", "proc a() -> i64 { b(", open), ("c", "fn c() -> i64 { 1 }", "")].map(own)
+        );
+        // `fn`s are members like procs, with what they decrease.
+        let group = "rec { fn a(n: i64) -> i64 decreases n { b(n) } export fn b(n: i64) -> i64 decreases n { 1 } }";
+        let want = [
+            ("a", "fn a(n: i64) -> i64 decreases n { b(n) }", group),
+            ("b", "export fn b(n: i64) -> i64 decreases n { 1 }", group),
+            ("c", "fn c() -> i64 { 1 }", ""),
+        ];
+        assert_eq!(shown(&format!("{group} fn c() -> i64 {{ 1 }}")), want.map(own));
+        let open = "rec { fn a() -> i64 { b( fn b() -> i64 { (fn(x: i64) => x)(1) }";
+        assert_eq!(
+            shown(&format!("{open} proc c() -> i64 {{ 1 }}")),
+            [("a", "fn a() -> i64 { b(", open), ("b", "fn b() -> i64 { (fn(x: i64) => x)(1) }", open), ("c", "proc c() -> i64 { 1 }", "")]
+                .map(own)
         );
         assert_eq!(shown("rec {").len() + shown("rec").len() + shown("rec { proc").len(), 0);
     }

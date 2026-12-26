@@ -47,7 +47,7 @@ pub(crate) struct Rec {
     pub arity: usize,
     /// In scope of the parameters.
     pub measure: TermRef,
-    /// The same of the other members of its group that have one.
+    /// The same of the others that are on a circle of calls with it and have one.
     pub others: Vec<(Name, usize, TermRef)>,
 }
 
@@ -427,7 +427,11 @@ impl<'g> Checker<'g> {
                 if let Some(r) = &self.rec {
                     if let Some((arity, _)) = r.called(name) {
                         if args.len() < arity {
-                            return err(E_DECREASES, t.span(), format!("`{name}` may occur in its body only fully applied"));
+                            return err(
+                                E_DECREASES,
+                                t.span(),
+                                format!("`{name}` may occur in its body, and in its group, only fully applied"),
+                            );
                         }
                         rec_call = Some(name.clone());
                     }
@@ -825,8 +829,8 @@ impl<'g> Checker<'g> {
         }
     }
 
-    /// At a recursive call of a `decreases` function: `m' < m` and `0 <= m'` (8.1), each a goal
-    /// like those of `auto`.
+    /// At a call of `name`, which is the function itself or one on a circle of calls with it: `m' < m` and `0 <= m'` (8.1), each a
+    /// goal like those of `auto`, where `m` is the measure of the function that is checked and `m'` that of `name`.
     fn obligations(&mut self, ctx: &mut Ctx, name: &str, args: &[TermRef], span: Span) -> R<()> {
         let Some((rec, (arity, called))) = self.rec.as_ref().and_then(|r| Some((r, r.called(name)?))) else { return Ok(()) };
         let (measure, called) = (rec.measure.clone(), called.clone());

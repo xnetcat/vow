@@ -305,3 +305,100 @@ proc main() -> i64 {
     assert!(all.iter().any(|(_, _, d)| *d > 3), "nothing is recursive: {all:#?}");
     assert!(all.iter().all(|(_, n, _)| *n > 0), "{all:#?}");
 }
+
+/// The `fn`s of a group decrease one measure together, so their calls together are at most as many as it allows.
+#[test]
+fn functions_that_call_each_other() {
+    let all = counted(&[r#"
+rec {
+  fn up(n: i64) -> i64 where n <= 30 decreases n { if n <= 0 { 1 } else { down(n - 1) + n } }
+  fn down(n: i64) -> i64 where n <= 30 decreases n { if n <= 0 { 2 } else { up(n - 1) * 3 - up(n - 1) } }
+}
+proc main() -> i64 { i64.rem(up(18), 100) }
+"#]);
+    assert_eq!((of(&all, "up").0, of(&all, "down").0), (31, 31), "{all:#?}");
+    // Each step takes one of the measure, and `half` calls itself, too.
+    let all = counted(&[r#"
+rec {
+  fn whole(n: i64) -> i64 where n <= 20 decreases 2 * n + 1 { if n <= 0 { 0 } else { half(n) + 1 } }
+  fn half(n: i64) -> i64 where 0 <= n, n <= 20 decreases 2 * n { if n <= 1 { 0 } else if n < 5 { half(n - 1) + 1 } else { whole(n - 1) + 2 } }
+}
+proc main() -> i64 { i64.rem(whole(20), 100) }
+"#]);
+    let (n, d) = of(&all, "whole");
+    assert!((d..=60).contains(&n) && d > 10, "{all:#?}");
+}
+
+/// One member without a bound takes it from all: the other would count only its own calls.
+#[test]
+fn attack_a_group_with_one_bound() {
+    let all = counted(&[r#"
+rec {
+  fn first(n: i64) -> i64 where n <= 1000 decreases n { if n <= 0 { 1 } else if n < 5 { first(n - 1) + 1 } else { second(n - 1) + n } }
+  fn second(n: i64) -> i64 decreases n { if n <= 0 { 2 } else if n < 900 { first(n - 1) + 1 } else { second(n - 1) + 1 } }
+}
+proc main() -> i64 { i64.rem(second(5000), 100) }
+"#]);
+    assert_eq!((of(&all, "first").0, of(&all, "second").0), (0, 0), "{all:#?}");
+    assert!(of(&all, "second").1 > 4000, "{all:#?}");
+}
+
+/// A member calls the other in a function that it passes on, and a function of the circle that is no member calls itself in between.
+#[test]
+fn attack_a_group_through_a_function() {
+    let all = counted(&[r#"
+fn times(k: i64, f: (x: i64) -> i64) -> i64 where k <= 4 decreases k { if k <= 0 { 0 } else { times(k - 1, f) + f(k) } }
+rec {
+  fn left(n: i64) -> i64 where n <= 6 decreases n { if n <= 0 { 1 } else { times(2, fn(x: i64) => right(n - 1) + x) + 1 } }
+  fn right(n: i64) -> i64 where n <= 6 decreases n { if n <= 0 { 1 } else { times(3, fn(x: i64) => left(n - 1) - x) + 1 } }
+}
+proc main() -> i64 { i64.rem(left(6), 100) }
+"#]);
+    assert!(all.iter().filter(|(f, ..)| f.starts_with("left") || f.starts_with("right")).all(|(_, n, _)| *n > 0), "{all:#?}");
+    assert!(all.iter().any(|(f, _, d)| f.starts_with("times") && *d > 6), "{all:#?}");
+}
+
+/// The same of procs that say what they end by, also where only some of the calls take stack, and with a member that is on no circle.
+#[test]
+fn procs_that_call_each_other_and_end() {
+    let all = counted(&[r#"
+rec {
+  proc up(n: i64) -> i64 where n <= 30 ends by n { if n <= 0 { 1 } else { let r = down(n - 1); r + n } }
+  proc down(n: i64) -> i64 where n <= 30 ends by n { if n <= 0 { out(4) } else { let a = up(n - 1); let b = up(n - 1); a * 3 - b } }
+  proc out(n: i64) -> i64 where n <= 5 ends by n { if n <= 0 { 1 } else { let r = out(n - 1); r + 1 } }
+}
+proc main() -> i64 { let r = up(18); i64.rem(r, 100) }
+"#]);
+    assert_eq!((of(&all, "up").0, of(&all, "down").0, of(&all, "out").0), (31, 31, 6), "{all:#?}");
+    let all = counted(&[r#"
+rec {
+  proc a(n: i64) -> i64 where n <= 40 ends by n { if n <= 0 { 1 } else if n < 20 { b(n - 1) } else { let r = b(n - 1); r + n } }
+  proc b(n: i64) -> i64 where n <= 40 ends by n { if n <= 0 { 2 } else if n < 10 { let r = a(n - 1); r + 1 } else { a(n - 1) } }
+}
+proc main() -> i64 { let r = a(40); i64.rem(r, 100) }
+"#]);
+    assert!(all.iter().any(|(_, _, d)| *d > 5) && all.iter().all(|(_, n, _)| *n > 0), "{all:#?}");
+    // Nothing says how large the measure of one of them is, so nobody knows.
+    let all = counted(&[r#"
+rec {
+  proc a(n: i64) -> i64 where n <= 40 ends by n { if n <= 0 { 1 } else { let r = b(n - 1); r + n } }
+  proc b(n: i64) -> i64 ends by n { if n <= 0 { 2 } else if n < 40 { let r = a(n - 1); r + 1 } else { let r = b(n - 1); r + 1 } }
+}
+proc main() -> i64 { let r = b(300); i64.rem(r, 100) }
+"#]);
+    assert_eq!((of(&all, "a").0, of(&all, "b").0), (0, 0), "{all:#?}");
+    assert!(of(&all, "b").1 > 200, "{all:#?}");
+}
+
+/// Members that go on with each other last are jumps, and take one frame whatever the measure.
+#[test]
+fn members_that_only_jump() {
+    let all = counted(&[r#"
+rec {
+  fn even(n: i64) -> Bool decreases n { if n <= 0 { true } else { odd(n - 1) } }
+  fn odd(n: i64) -> Bool decreases n { if n <= 0 { false } else { even(n - 1) } }
+}
+proc main() -> i64 { if even(100000) { 0 } else { 1 } }
+"#]);
+    assert_eq!(of(&all, "even+odd").0, 1, "{all:#?}");
+}

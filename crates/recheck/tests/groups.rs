@@ -169,7 +169,9 @@ fn a_question_mark_frees_through_a_member() {
     assert_eq!(ends(&line), [Ends::Always; 2]);
     // Only the call that nobody wrote closes the circle, and nothing gets smaller there; then only one member has a measure.
     let free = freed_by_a_question_mark("ends by x.n", "ends by n", "n");
-    rejects(&free, "E2062");
+    let Err((code, said)) = elaborate(&free) else { panic!("accepted:\n{free}") };
+    assert!(code == "E2062" && said.contains("the measure of `H.free` is smaller here than that of `work`"), "{code} {said}");
+    assert!(said.contains("goal: n < n"), "{said}");
     rejects(&freed_by_a_question_mark("", "ends by n", "n - 1"), "E2702");
     rejects(&freed_by_a_question_mark("ends by x.n", "", "n - 1"), "E2702");
 }
@@ -342,4 +344,273 @@ fn each_member_is_a_proc_of_its_own_afterwards() {
         assert!(matches!(m.env.decl(n), Some(Decl::Fn(f)) if &*f.name == n && f.kind == FnKind::Proc));
     }
     assert!(m.env.decls().iter().all(|d| !matches!(d, Decl::Rec(_))));
+}
+
+// ----- `fn`s that call each other -----
+
+const TOTAL: &str = "rec {
+  fn even(n: i64) -> Bool decreases n { if n <= 0 { true } else { odd(n - 1) } }
+  fn odd(k: i64) -> Bool decreases k { if k <= 0 { false } else { even(k - 1) } }
+}
+";
+
+/// `f` has the measure `2 * n` and `g`, whose number is its second parameter, `2 * m + 1`.
+const TWO: &str = "rec {
+  fn f(n: i64, up: Bool) -> i64 decreases 2 * n { if 1 <= n && n < 1000 { g(up, n - 1) } else { 0 } }
+  fn g(up: Bool, m: i64) -> i64 decreases 2 * m + 1 { if 0 <= m && m < 1000 { f(m, up) } else { 1 } }
+}
+";
+
+#[test]
+fn both_accept_groups_of_total_functions() {
+    for src in [
+        format!("{TOTAL}proc main() -> i64 {{ let e = even(10); if e {{ 0 }} else {{ 1 }} }}"),
+        TWO.to_string(),
+        // The lemmas are there after the group, and each is what its body says.
+        format!("{TOTAL}fn two(n: i64, h: Eq(Bool, n <= 0, true)) -> Eq(Bool, odd(n), if n <= 0 {{ false }} else {{ even(n - 1) }}) {{ odd.unfold(n) }}"),
+        // Lemmas that use each other where that decreases, and values that are borrowed and owned.
+        "rec {
+           fn a(n: i64) -> Eq(i64, n, n) decreases n { if 0 < n { b(n - 1); refl(i64, n) } else { refl(i64, n) } }
+           fn b(n: i64) -> Eq(i64, n, n) decreases n { if 0 < n { a(n - 1); refl(i64, n) } else { refl(i64, n) } }
+         }".to_string(),
+        "rec {
+           fn eat(s: Str, n: i64) -> i64 decreases n { if n <= 0 { Str.drop(s); 0 } else { let k = look(s, n - 1); Str.drop(s); k } }
+           fn look(ref s: Str, n: i64) -> i64 decreases n { if n <= 0 { Str.len(s) } else { eat(Str.clone(s), n - 1) } }
+         }".to_string(),
+        // Type parameters, a type function among them, and one that calls only itself.
+        "rec {
+           fn A(n: i64) -> Type decreases n { if n <= 0 { i64 } else { B(n - 1) } }
+           fn B(n: i64) -> Type decreases n { if n <= 0 { Bool } else { A(n - 1) } }
+           fn alone(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { alone(n - 1) } }
+         }".to_string(),
+        // A member that does not lead back is called like any other function: with a larger measure, and passed on as it is.
+        "rec {
+           fn a(n: i64) -> i64 decreases n { let g = other; if 0 < n { b(n - 1) + g(n) } else { other(9) } }
+           fn other(n: i64) -> i64 decreases 5 { n }
+           fn b(n: i64) -> i64 decreases n { if 0 < n { a(n - 1) } else { other(n + 1) } }
+         }".to_string(),
+        // A proof by induction that was found calls the lemma itself, which nobody wrote.
+        "rec {
+           fn sum(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { twice(n - 1) } }
+           fn twice(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { sum(n - 1) } }
+         }
+         rec {
+           fn zero(n: i64) -> sum(n) == 0 decreases n { sum.unfold(n); if n <= 0 { auto } else { other(n - 1); auto } }
+           fn other(n: i64) -> twice(n) == 0 decreases n { twice.unfold(n); if n <= 0 { auto } else { zero(n - 1); auto } }
+         }".to_string(),
+    ] {
+        both(&src);
+    }
+    let m = both(TOTAL);
+    for n in ["even", "odd"] {
+        assert!(matches!(m.env.decl(n), Some(Decl::Fn(f)) if &*f.name == n && f.kind == FnKind::Total));
+        assert!(m.env.is_derived(&format!("{n}.unfold")));
+    }
+}
+
+/// Everything that would let a group prove what is false.
+#[test]
+fn what_the_kernel_refuses_of_total_groups() {
+    for (src, code) in [
+        // Nothing decreases, in the first call, in the second, or in either.
+        ("rec { fn a(n: i64) -> std.Empty decreases n { b(n) } fn b(n: i64) -> std.Empty decreases n { a(n) } }", "E2037"),
+        ("rec { fn a(n: i64) -> std.Empty decreases n { b(n) } fn b(n: i64) -> std.Empty decreases n - 1 { a(n) } }", "E2037"),
+        ("rec { fn a(n: i64) -> std.Empty decreases n - 1 { b(n) } fn b(n: i64) -> std.Empty decreases n { a(n) } }", "E2037"),
+        // It decreases for ever, below 0.
+        ("rec { fn a(n: i64) -> std.Empty decreases n { b(n - 1) } fn b(n: i64) -> std.Empty decreases n { a(n - 1) } }", "E2037"),
+        ("rec { fn a(n: i64) -> Eq(i64, 0, 1) decreases 1 { b(n) } fn b(n: i64) -> Eq(i64, 0, 1) decreases 0 { a(n) } }", "E2037"),
+        // A cycle of three with one step that does not decrease.
+        ("rec {
+            fn a(n: i64) -> i64 decreases n { if 5 <= n { b(n - 1) } else { 0 } }
+            fn b(n: i64) -> i64 decreases n { if 5 <= n { c(n - 1) } else { 0 } }
+            fn c(n: i64) -> i64 decreases n { if 5 <= n { a(n + 2) } else { 0 } }
+          }", "E2037"),
+        // It is the measure of the one that is called that counts, at its parameters: `y`, not `x`.
+        ("rec {
+            fn a(x: i64, y: i64) -> i64 decreases y { if 0 < x { b(x - 1, y) } else { 0 } }
+            fn b(x: i64, y: i64) -> i64 decreases x { if 0 < x { a(y, x) } else { 0 } }
+          }", "E2037"),
+        // One calls itself without an end.
+        ("rec { fn a(n: i64) -> i64 decreases n { a(n) } fn b(n: i64) -> i64 decreases n { 0 } }", "E2037"),
+        // In a proof, a type and a ghost argument a call has to decrease as well.
+        ("rec {
+            fn a(n: i64) -> i64 decreases n { ghost let e = b(n); 0 }
+            fn b(n: i64) -> std.Empty decreases n { match a(n) { _ => b(n) } }
+          }", "E2037"),
+        ("rec { fn a(n: i64) -> i64 decreases n { ghost let h: Eq(i64, b(n), b(n)) = refl(i64, b(n)); 0 } fn b(n: i64) -> i64 decreases n { if 0 < n { a(n - 1) } else { 0 } } }", "E2037"),
+        // Without parameters.
+        ("rec { fn a() -> std.Empty decreases 1 { b() } fn b() -> std.Empty decreases 1 { a() } }", "E2037"),
+        // In a lambda the facts of the call are not there, and its variable is not the parameter.
+        ("rec { fn a(n: i64) -> i64 decreases n { let g = fn(n: i64) => b(n - 1); g(n) } fn b(n: i64) -> i64 decreases n { a(n) } }", "E2037"),
+        // The product wraps: `4611686018427387904 * 2` is less than 0, and `* 4` is 0.
+        ("rec { fn a(n: i64) -> i64 decreases 4 * n { if 0 < n { b(n - 1) } else { 0 } } fn b(n: i64) -> i64 decreases 4 * n { if 0 < n { a(n - 1) } else { 0 } } }", "E2037"),
+        // Without all arguments it could be called by somebody else.
+        ("rec { fn a(n: i64) -> i64 decreases n { let g = b; g(n) } fn b(n: i64) -> i64 decreases n { a(n) } }", "E2036"),
+        // One without a measure, also where it is structural by itself.
+        ("rec { fn a(n: i64) -> i64 { b(n) } fn b(n: i64) -> i64 decreases n { 0 } }", "E2540"),
+        ("rec { fn a(n: i64) -> i64 decreases n { 0 } fn b(n: i64) -> i64 { a(n) } }", "E2540"),
+        ("type N { z, s(n: N) } rec { fn a(n: N) -> i64 { match n { z => 0, s(m) => b(m) } } fn b(n: N) -> i64 { a(n) } }", "E2540"),
+        // A signature or a measure that mentions a member.
+        ("rec { fn a(n: i64) -> i64 decreases n { 0 } fn b(n: i64, ghost h: Eq(i64, a(n), 1)) -> i64 decreases n { 0 } }", "E2004"),
+        ("rec { fn a(n: i64) -> i64 decreases b(n) { 0 } fn b(n: i64) -> i64 decreases n { 0 } }", "E2004"),
+        ("rec { fn a(n: i64) -> i64 decreases n { 0 } fn b(n: i64) -> i64 decreases a(n) { 0 } }", "E2004"),
+        // The lemma of a member is not there before the group is, and no name is taken twice.
+        ("rec { fn a(n: i64) -> i64 decreases n { 0 } fn b(n: i64) -> Eq(i64, a(n), 0) decreases n { a.unfold(n) } }", "E2004"),
+        ("rec { fn a(n: i64) -> i64 decreases n { 0 } fn a(n: i64) -> i64 decreases n { 0 } }", "E1003"),
+        // Nothing unfolds inside of the group.
+        ("rec { fn a(n: i64) -> i64 decreases n { 1 } fn b(n: i64) -> i64 decreases n { if 0 < n { ghost let h: Eq(i64, a(n - 1), 1) = refl(i64, 1); 0 } else { 0 } } }", "E2002"),
+        // A wrong measure, a wrong body, and ownership.
+        ("rec { fn a(n: i64) -> i64 decreases true { 0 } fn b(n: i64) -> i64 decreases n { 0 } }", "E2002"),
+        ("rec { fn a(n: i64) -> i64 decreases n { true } fn b(n: i64) -> i64 decreases n { 0 } }", "E2002"),
+        ("rec { fn a(n: i64) -> i64 decreases n { 0 } fn b(s: Str, n: i64) -> i64 decreases n { a(n - 1) } }", "E2503"),
+        ("rec { fn a(n: i64) -> i64 decreases n { 0 } fn b(s: Str, n: i64) -> i64 decreases n { if 0 < n { a(n - 1) } else { 0 } } }", "E2503"),
+    ] {
+        rejects(src, code);
+    }
+}
+
+/// The same in the terms that the second checker reads, whatever the kernel said of them.
+#[test]
+fn the_second_checker_checks_the_measures_of_a_group() {
+    let n = || Rc::new(Term::Var { idx: 0, span: Span::NONE });
+    let minus = |by: i64| app(app(global("i64.sub"), n()), int(by));
+    for at in [0, 1] {
+        let other = ["odd", "even"][at];
+        recheck_rejects(TOTAL, "E2660", |r| member(r, at).decreases = None);
+        recheck_rejects(TOTAL, "E2660", |r| member(r, at).kind = FnKind::Proc);
+        recheck_rejects(TOTAL, "E2660", |r| member(r, at).constant = true);
+        // A measure that is always the same, that is smaller where it calls, or larger where it is called.
+        recheck_rejects(TOTAL, "E2633", |r| member(r, at).decreases = Some(int(0)));
+        recheck_rejects(TOTAL, "E2633", |r| member(r, at).decreases = Some(minus(1)));
+        recheck_rejects(TOTAL, "E2633", |r| member(r, at).decreases = Some(minus(-1)));
+        // A call with the same number, or with none.
+        recheck_rejects(TOTAL, "E2633", |r| member(r, at).body = call(other, 0));
+        recheck_rejects(TOTAL, "E2632", |r| member(r, at).body = global(other));
+        // A measure, or a type, that mentions a member or its lemma.
+        recheck_rejects(TOTAL, "E2604", |r| member(r, at).decreases = Some(call(other, 0)));
+        recheck_rejects(TOTAL, "E2604", |r| member(r, at).ret = call(other, 0));
+        recheck_rejects(TOTAL, "E2604", |r| member(r, at).body = call(&format!("{other}.unfold"), 0));
+        // A name that is that of a lemma.
+        recheck_rejects(TOTAL, "E2605", |r| member(r, at).name = format!("{other}.unfold").into());
+    }
+    // The measures exchanged: each is then in scope of the other one's parameters.
+    recheck_rejects(TWO, "E2602", |r| {
+        let first = r.first.decreases.clone();
+        r.first.decreases = std::mem::replace(&mut r.rest[0].decreases, first);
+    });
+}
+
+const TWO_TYPES: &str = "type A { a(n: i64) }
+type B { b(n: i64) }
+rec {
+  fn A.eq(x: A, y: A) -> Bool decreases x.n { if 0 < x.n { B.b(x.n - 1) == B.b(y.n) } else { true } }
+  fn B.eq(x: B, y: B) -> Bool decreases x.n { if 0 < x.n { A.a(x.n - 1) == A.a(y.n) } else { false } }
+}
+";
+
+/// `x == y` for a type of the program is a call of its `eq` that nobody wrote. It may lead to a member, and close a circle.
+#[test]
+fn an_equality_calls_a_member() {
+    for src in [
+        // Nothing leads back from `A.eq`, before and after the one that uses it.
+        "type A { a(n: i64) }
+         rec {
+           fn A.eq(x: A, y: A) -> Bool decreases 1 { x.n == y.n }
+           fn find(x: A, n: i64) -> Bool decreases n { if n <= 0 { x == A.a(n) } else { find(x, n - 1) } }
+         }",
+        "type A { a(n: i64) }
+         rec {
+           fn find(x: A, n: i64) -> Bool decreases n { if n <= 0 { x != A.a(n) } else { find(x, n - 1) } }
+           fn A.eq(x: A, y: A) -> Bool decreases 1 { x.n == y.n }
+         }",
+        // A circle that only the two `==` make, and one of three in which one call is written.
+        TWO_TYPES,
+        "type A { a(n: i64) }
+         rec {
+           fn A.eq(x: A, y: A) -> Bool decreases x.n { if 0 < x.n { step(x.n - 1) } else { y.n == 0 } }
+           fn step(n: i64) -> Bool decreases n { if 0 < n { last(n - 1) } else { true } }
+           fn last(n: i64) -> Bool decreases n { if 0 < n { A.a(n - 1) == A.a(n) } else { false } }
+         }",
+    ] {
+        let m = both(src);
+        // The group of a program that was read from the cache is made from these bodies. It has the same circles.
+        let mut again = elaborate(src.split("rec {").next().expect("the types")).unwrap_or_else(|(_, d)| panic!("{d}")).env;
+        again.assume_decl(m.decls.last().expect("the group")).expect("it is taken from the cache");
+        let names: Vec<_> = m.decls.last().expect("the group").fns().map(|f| f.name.clone()).collect();
+        for a in &names {
+            assert_eq!(m.env.depth(a), again.depth(a), "{a}\n{src}");
+            names.iter().for_each(|b| assert_eq!(m.env.call_each_other(a, b), again.call_each_other(a, b), "{a}, {b}\n{src}"));
+        }
+    }
+    let m = both(TWO_TYPES);
+    assert!(m.env.call_each_other("A.eq", "B.eq") && m.env.call_each_other("B.eq", "A.eq"));
+}
+
+/// The same with a circle whose measure does not get smaller at the call that nobody wrote. It is that call which is named.
+#[test]
+fn attack_a_circle_that_an_equality_closes() {
+    for (src, calls) in [
+        (
+            "type A { a(n: i64) }
+             rec {
+               fn A.eq(x: A, y: A) -> Bool decreases 5 { find(x, y.n) }
+               fn find(x: A, n: i64) -> Bool decreases 4 { x == A.a(n) }
+             }",
+            "`A.eq` is smaller here than that of `find`",
+        ),
+        (&TWO_TYPES.replace("B.b(x.n - 1)", "B.b(x.n)"), "`B.eq` is smaller here than that of `A.eq`"),
+        (&TWO_TYPES.replace("A.a(x.n - 1)", "A.a(x.n + 1)"), "`A.eq` is smaller here than that of `B.eq`"),
+    ] {
+        let Err((code, said)) = elaborate(src) else { panic!("accepted:\n{src}") };
+        assert!(code == "E2037" && said.contains(calls), "{code} {said}\n{src}");
+    }
+    // The second checker, from the terms alone.
+    for at in [0, 1] {
+        recheck_rejects(TWO_TYPES, "E2633", |r| member(r, at).decreases = Some(int(1)));
+    }
+}
+
+/// A `fn` with a `?` that frees through a member: no circle, one that gets smaller, and one that does not.
+#[test]
+fn a_question_mark_in_a_function() {
+    let src = |measure: &str, work: &str, value: &str| {
+        format!(
+            "type H : Own {{ h(n: i64) }}
+             type R {{ ok(n: i64), error(code: i64) }}
+             fn get(n: i64) -> R {{ if n < 5 {{ R.ok(n) }} else {{ R.error(n) }} }}
+             fn both(a: R, b: Unit) -> Unit {{ Unit.unit }}
+             rec {{
+               fn H.free(x: H) -> Unit decreases {measure} {{ let h(n) = x; if 0 < n && n < 100 {{ {work} }} else {{ Unit.unit }} }}
+               fn work(n: i64) -> R decreases n {{
+                 if n <= 0 {{ R.ok(0) }} else {{ let x = H.h({value}); let v = get(n)?; let h(k) = x; if 1 < n {{ work(n - 2) }} else {{ R.ok(v) }} }}
+               }}
+             }}"
+        )
+    };
+    let m = both(&src("7", "Unit.unit", "n"));
+    assert!(!m.env.call_each_other("work", "H.free"));
+    let m = both(&src("x.n", "both(work(n - 1), Unit.unit)", "n - 1"));
+    assert!(m.env.call_each_other("work", "H.free"));
+    for bad in [src("x.n", "both(work(n - 1), Unit.unit)", "n"), src("x.n + 1", "both(work(n), Unit.unit)", "n - 1")] {
+        let Err((code, said)) = elaborate(&bad) else { panic!("accepted:\n{bad}") };
+        assert!(code == "E2062" && said.contains("the measure of `H.free` is smaller here than that of `work`"), "{code} {said}");
+    }
+}
+
+/// Where one member has an error, what the others say about their end is looked at with the calls that nobody wrote, too.
+#[test]
+fn an_error_in_one_member_makes_none_in_another() {
+    let src = "type H : Own { h(n: i64) }
+        type R { ok(n: i64), error(code: i64) }
+        proc get(n: i64) -> R { if n < 5 { R.ok(n) } else { R.error(n) } }
+        rec {
+          proc work(n: i64) -> R ends { let x = H.h(n); let v = get(n)?; let h(k) = x; R.ok(v) }
+          proc bad(n: i64) -> i64 { \"x\" }
+          proc H.free(x: H) { let h(n) = x; }
+        }";
+    let Err((code, said)) = elaborate(src) else { panic!("accepted") };
+    assert!(code == "E2002" && said.matches("code: ").count() == 1, "{said}");
+    let m = both(&src.replace("\"x\"", "n"));
+    let ends = m.decls.last().expect("the group").fns().map(|f| f.ends).collect::<Vec<_>>();
+    assert_eq!(ends, [vow_core::Ends::Always; 3]);
 }

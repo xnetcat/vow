@@ -236,7 +236,7 @@ pub const ALL: &[(&str, &str)] = &[
     (DERIVE_OPTION, "an option `@name` that no word of the `derive` reads, that comes twice, or with a value that it cannot have"),
     (DERIVE_MADE, "a `derive` of the program that made something it may not declare"),
     (DERIVE_CAPTURE, "a variable in what a `derive` of the program made that hides a name of the program"),
-    (GROUP_MEMBER, "a group `rec { .. }` that is empty or holds something other than procs"),
+    (GROUP_MEMBER, "a group `rec { .. }` that is empty or holds something other than only procs or only `fn`s"),
     (TEXT_BRACE, "a `}` in a text with values `$\"..\"` that ends no value"),
     (WHERE_CONDITION, "a `where` with something that is not a condition"),
     (WHERE_LIST, "a second condition after the `where` of a constructor, which would be a constructor"),
