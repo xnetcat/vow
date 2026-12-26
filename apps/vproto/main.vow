@@ -298,7 +298,7 @@ proc vproto.save(ref to: Str, ref s: Str) -> i64 {
       error(code) => vproto.Tried.tried(code, ""),
       ok(h, temp, place, over) => {
         let first = posix.code(io.write_all(h, s));
-        let last = posix.done_with(h, place, -1, over);
+        let last = posix.done_with(h, place, over, -1, false);
         let code = if first != 0 {
           first
         } else if last != 0 {

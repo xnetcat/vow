@@ -221,7 +221,7 @@ proc vreplace.write(ref path: Str, ref s: Str, sync: Bool) -> vreplace.Written {
     error(code) => vreplace.Written.error(code),
     ok(h, temp, to, over) => {
       let first = posix.code(io.write_all(h, s));
-      let last = posix.done_with(h, to, -1, sync || over);
+      let last = posix.done_with(h, to, over, -1, sync);
       let code = if first == 0 { last } else { first };
       if code == 0 {
         vreplace.Written.ok(temp, to, over)
