@@ -31,8 +31,8 @@ use crate::{on_stack_for, ser, stack, CachedEnv, Hash, Sem, INLINE_DEPTH};
 
 /// What the kernel adds to a name to look for another one that no declaration mentions: the laws of
 /// `auto` (LANGUAGE.md 8.2), which are `f_nonneg`, or `f_g` for `f(g(..))`, `D.ext` and the functions that
-/// `$"..{x}.."` finds by a type (3.7). With those that `a[i]` finds, all of them are called laws here.
-const BEHIND_A_TYPE: [&str; 2] = [".len_nonneg", ".show"];
+/// `$"..{x}.."` finds by a type (3.7), and `f.says`, the message of the condition `f`. With those that `a[i]` finds, all of them are called laws here.
+const BEHIND_A_TYPE: [&str; 3] = [".len_nonneg", ".show", ".says"];
 const EXT: &str = ".ext";
 const BY_TYPE: [&str; 5] = [STD_PUSH_I64, STD_APPEND, STD_SHOW_BOOL, FLOAT_PUSH, STR_CONCAT];
 
