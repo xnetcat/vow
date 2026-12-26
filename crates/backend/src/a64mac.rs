@@ -844,6 +844,24 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
         // `madvise` only marks the pages there, and they count until the system is short of memory. New ones in their
         // place are what the call gives on Linux.
         SysOp::Discard => rt.map_again(asm),
+        SysOp::Getcwd => {
+            // It gives its first operand, or 0 for an error.
+            let (there, byte, out) = (asm.label(), asm.label(), asm.label());
+            rt.function(asm, "_getcwd");
+            asm.jump_not_zero(0, there);
+            asm.mov_imm(0, -1);
+            rt.or_error(asm);
+            asm.jump(out);
+            asm.bind(there);
+            asm.put(mov(9, 0));
+            asm.bind(byte);
+            asm.put(load(Mem::B, 10, 9, 0));
+            asm.add_imm(9, 9, 1);
+            asm.jump_not_zero(10, byte);
+            asm.put(a64::sub(0, 9, 0));
+            asm.bind(out);
+        }
+        SysOp::Readlink => long(rt, asm, "_readlink"),
     }
     asm.bind(done);
 }

@@ -867,6 +867,7 @@ host has to give it. `--small` works as above.
 - `node:wasi` of Node 22 (seen with 22.24) sometimes ends the process with a segmentation fault, with modules of other compilers, too. Node 24 does not, nor does
   Node 22 with `--no-turbo-fast-api-calls`.
 - `/dev/stdin`, `/dev/stdout` and `/dev/stderr` are the streams of the program, whatever the directories are.
+- WASI cannot say in which directory the program runs: `fs.current_dir` is the error 38, and so is `fs.real_path` of a path that does not begin with `/`.
 - WASI has times of files from 1970 on. A time that seems to be before December 1901 is taken for one after the year 2262, and is the last that an `i64` can say.
 - WASI has no permissions of files: `mode` in `fs.Metadata` is 0, and a file that is created has those that the host chooses.
 - WASI preview 1 has neither threads nor a way to open a socket. A program that reaches one of them does not build (`E3900`).

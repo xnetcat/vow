@@ -130,6 +130,8 @@ const BUILTINS: &[Builtin] = &[
     op("fs.rmdir_once", 5, 1, SysOp::Rmdir, &[Data(0, 0)], Done),
     op("fs.unlink_once", 5, 1, SysOp::Unlink, &[Data(0, 0)], Done),
     op("fs.entries_once", 6, 3, SysOp::Getdents, &[V(0), Data(1, 0), V(2)], Read(1, 2)),
+    op("fs.current_once", 5, 2, SysOp::Getcwd, &[Data(0, 0), V(1)], Read(0, 1)),
+    op("fs.read_link_once", 10, 3, SysOp::Readlink, &[Data(0, 0), Data(1, 0), V(2)], Read(1, 2)),
     op("time.clock_once", 2, 2, SysOp::ClockGettime, &[V(0), Data(1, 0)], Filled(1)),
     op("time.wait_once", 1, 1, SysOp::Sleep, &[K(1), K(1), Data(0, 0), K(0)], Done),
     op("random.fill_once", 7, 3, SysOp::Getrandom, &[At(0, 1), V(2), K(0)], Read(0, 2)),

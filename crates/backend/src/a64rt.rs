@@ -1263,6 +1263,11 @@ impl Runtime {
             }
             SysOp::Processor | SysOp::Cipher | SysOp::Multiply | SysOp::Digest => unreachable!("instructions, of `crypt.rs`"),
             SysOp::Discard => self.svc(asm, 233),
+            SysOp::Getcwd => self.svc(asm, 17),
+            SysOp::Readlink => {
+                at_current(asm, 3);
+                self.svc(asm, 78); // readlinkat
+            }
         }
     }
 

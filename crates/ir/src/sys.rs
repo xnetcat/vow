@@ -76,8 +76,12 @@ pub enum SysOp {
     /// `madvise` with `MADV_DONTNEED`: nobody needs what is in these pages, which may hold anything afterwards and take
     /// no memory until they are written. The address and the number of bytes are multiples of 64 KiB.
     Discard,
+    /// `getcwd`: the directory in which the program runs, with a zero byte behind it, and how many bytes that is.
+    Getcwd,
+    /// `readlink`: where a symbolic link leads, without a zero byte behind it.
+    Readlink,
     /// This and the three after it are no system calls but instructions of the processor; `crypt.rs` in the backend says what
-    /// they do. Which of the others there are: a sum of bits.
+    /// they do. They come last: whatever is before them is a call of the system. Which of the others there are: a sum of bits.
     Processor,
     Cipher,
     Multiply,
@@ -210,6 +214,8 @@ pub const SYS_TABLE: &[Row] = &[
     row(SysOp::Sigwait, "rt_sigtimedwait", 128, &[Reads(Bytes(SIGNALS)), Is(0), Is(0), Is(SIGNALS)]),
     row(SysOp::Watch, "ppoll", 271, &[Updates(Operand(1)), Int, Updates(Bytes(TIMESPEC_BYTES)), Is(0), Is(0)]),
     quiet(SysOp::Discard, "madvise", 28, &[Writes(Operand(1)), Int, Is(DISCARD)]),
+    quiet(SysOp::Getcwd, "getcwd", 79, &[Writes(Operand(1)), Int]),
+    row(SysOp::Readlink, "readlink", 89, &[Text, Writes(Operand(2)), Int]),
     // The numbers are none that Linux has.
     quiet(SysOp::Processor, "processor", 100_000, &[]),
     quiet(SysOp::Cipher, "cipher", 100_001, &[Reads(Bytes(ROUND_KEYS)), Int, Reads(Bytes(16)), Updates(Operand(4)), Int]),
