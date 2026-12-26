@@ -64,8 +64,16 @@ type Next : Own { next(q: vec.Vec(vec.Vec(Str)), mode: i64) }
 proc main() -> i64 {
   let ok(args) = env.args() else { error(code) => code };
   let address = text.nth(args, 0, "");
+  let roots = text.nth(args, 1, "");
   text.drop_list(args);
-  let opened = redis.open(address);
+  // With the certificates to trust the address is the port of a server on this machine.
+  let opened = if roots == "" {
+    Str.drop(roots);
+    redis.open(address)
+  } else {
+    let port = option.or(text.parse_i64(address), 0);
+    redis.connect(redis.Options.options("127.0.0.1", port, "", "", 0, true, roots, 5000000000, 0))
+  };
   Str.drop(address);
   let ok(c) = opened else {
     error(e) => {

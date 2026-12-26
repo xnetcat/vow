@@ -1072,22 +1072,91 @@ fn answers_and_messages_of_redis() {
 /// Half a message: waiting ends in time, and the other half completes it later.
 #[test]
 fn waiting_for_messages_ends_in_time() {
-    let (port, server) = serve(|mut c| {
-        let mut some = [0; 200];
-        let mut hears = |c: &mut TcpStream| c.read(&mut some).expect("read");
-        hears(&mut c);
-        c.write_all(b"+PONG\r\n").expect("write");
-        hears(&mut c);
-        c.write_all(b"*3\r\n$9\r\nsubscribe\r\n$1\r\nc\r\n:1\r\n*3\r\n$7\r\nmess").expect("write");
-        std::thread::sleep(Duration::from_secs(3));
-        c.write_all(b"age\r\n$1\r\nc\r\n$2\r\nhi\r\n").expect("write");
-        let _ = c.read(&mut some);
-    });
+    let (port, server) = serve(half_a_message);
     let dir = Dir::new("wait");
-    let ran =
-        db("redis").run(Target::Native, &[&format!("redis://127.0.0.1:{port}")], b"\\listen\tc\n\\wait\t100\n\\wait\t20000\n", &dir.0);
+    let ran = db("redis").run(Target::Native, &[&format!("redis://127.0.0.1:{port}")], WAITS, &dir.0);
     server.join().expect("server");
     assert_eq!(ran.text(), "ok\nheard nothing\nheard c: hi\n");
+}
+
+const WAITS: &[u8] = b"\\listen\tc\n\\wait\t100\n\\wait\t20000\n";
+
+/// A server that says half of a message, and the rest three seconds later.
+fn half_a_message(mut c: TcpStream) {
+    let mut some = [0; 200];
+    let mut hears = |c: &mut TcpStream| c.read(&mut some).expect("read");
+    hears(&mut c);
+    c.write_all(b"+PONG\r\n").expect("write");
+    hears(&mut c);
+    c.write_all(b"*3\r\n$9\r\nsubscribe\r\n$1\r\nc\r\n:1\r\n*3\r\n$7\r\nmess").expect("write");
+    std::thread::sleep(Duration::from_secs(3));
+    c.write_all(b"age\r\n$1\r\nc\r\n$2\r\nhi\r\n").expect("write");
+    let _ = c.read(&mut some);
+}
+
+// ----- TLS ------------------------------------------------------------------------------
+
+/// `db/tls.mjs` in front of a server, until it is dropped.
+struct Safe(std::process::Child, u16);
+
+impl Safe {
+    fn new(kind: &str, server: u16, dir: &Dir) -> Safe {
+        let mut node = Command::new("node");
+        node.arg(root().join("crates/cli/tests/db/tls.mjs")).args([kind, &server.to_string()]).arg(&dir.0);
+        let mut child = node.stdout(Stdio::piped()).spawn().expect("node");
+        let mut port = String::new();
+        BufReader::new(child.stdout.take().expect("stdout")).read_line(&mut port).expect("read");
+        Safe(child, port.trim().parse().expect("a port"))
+    }
+}
+
+impl Drop for Safe {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// An answer in hundreds of records, and a wait whose time is over, after which the connection goes on. A server whose certificate is
+/// for another name or from somebody unknown hears nothing from us, and so no password.
+#[test]
+fn postgres_with_tls() {
+    let long = "x".repeat(300_000);
+    let (says, dir) = (long.clone(), Dir::new("safe"));
+    let (server, thread) = serve(move |mut c| {
+        postgres(&mut c, |q| {
+            Ok(if q.starts_with("select") { vec![if q.contains("long") { says.clone() } else { "1".into() }] } else { vec![] })
+        });
+    });
+    let safe = Safe::new("postgres", server, &dir);
+    let ask = |host: &str, trusted: &str| {
+        let address = format!("postgres://ada:secret@{host}:{}/shop?sslmode=require&sslrootcert={trusted}", safe.1);
+        let text = b"select n from t\n\\wait\t200\nselect long from t\ninsert into t values (?)\tt:a\nselect n from t\n";
+        db("postgres").run(Target::Native, &[&address], text, &dir.0)
+    };
+    for (host, trusted, why) in [("localhost", "root.pem", "name"), ("127.0.0.1", "other.pem", "certificate")] {
+        let ran = ask(host, trusted);
+        let text = ran.text();
+        assert!(ran.status == Some(1) && text.contains(why) && !text.contains("secret"), "{host} {trusted}: {text}");
+    }
+    // The server had no connection until now: `serve` takes one, and this is it.
+    let ran = ask("127.0.0.1", "root.pem");
+    let want = format!("text(\"1\")\n1 rows, 0 changed\nheard nothing\ntext(\"{long}\")\n1 rows, 0 changed\n0 rows, 1 changed\ntext(\"1\")\n1 rows, 0 changed\n");
+    assert!(ran.text() == want, "{}", ran.text().replace(&long, "LONG"));
+    thread.join().expect("server");
+}
+
+/// A message that ends in a later record, after a wait that ended in the middle of it.
+#[test]
+fn redis_with_tls() {
+    let (server, thread) = serve(half_a_message);
+    let dir = Dir::new("safe");
+    let safe = Safe::new("redis", server, &dir);
+    let ask = |trusted: &str| db("redis").run(Target::Native, &[&safe.1.to_string(), trusted], WAITS, &dir.0);
+    let ran = ask("other.pem");
+    assert!(ran.status == Some(1) && ran.text().contains("certificate"), "{}", ran.text());
+    assert_eq!(ask("root.pem").text(), "ok\nheard nothing\nheard c: hi\n");
+    thread.join().expect("server");
 }
 
 // ----- Files ----------------------------------------------------------------------------
