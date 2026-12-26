@@ -1,7 +1,7 @@
 //! What `vow bench` asks of the system: the instructions that a process executed, where the processor counts them for us, and the
 //! time and memory of a program that has ended.
 
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
 /// The instructions so far, and for how many nanoseconds they were to be counted and were.
@@ -84,6 +84,30 @@ pub struct Took {
 
 /// Runs `command` to its end. The second value is how it ended, if not with the status 0.
 pub fn run(command: &mut Command, counter: Option<&Counter>) -> std::io::Result<(Took, Option<String>)> {
+    let before = counter.and_then(Counter::read);
+    let start = Instant::now();
+    let child = command.spawn()?;
+    let (ended, Used { user, system, memory }) = wait(child)?;
+    let wall = start.elapsed();
+    let instructions = before.zip(counter.and_then(Counter::read)).and_then(|(a, b)| b.since(a)).filter(|n| *n > 0);
+    let failed = (!ended.success()).then(|| match crate::host::ended(ended) {
+        (Some(c), _) => format!("ended with status {c}"),
+        (_, Some(s)) => format!("was killed by signal {s}"),
+        _ => "ended without a status".into(),
+    });
+    Ok((Took { wall, user, system, memory, instructions }, failed))
+}
+
+/// The times and the memory of a process that has ended, as in [`Took`].
+struct Used {
+    user: Duration,
+    system: Duration,
+    memory: u64,
+}
+
+/// Waits for the end of `child`.
+#[cfg(unix)]
+fn wait(child: Child) -> std::io::Result<(ExitStatus, Used)> {
     /// The fields of `struct rusage` up to the memory, which are the same in 64 bits on both systems but for the unit.
     #[repr(C)]
     struct Usage {
@@ -95,9 +119,6 @@ pub fn run(command: &mut Command, counter: Option<&Counter>) -> std::io::Result<
     extern "C" {
         fn wait4(pid: i32, status: *mut i32, options: i32, usage: *mut Usage) -> i32;
     }
-    let before = counter.and_then(Counter::read);
-    let start = Instant::now();
-    let child = command.spawn()?;
     let mut usage = Usage { user: [0; 2], system: [0; 2], memory: 0, others: [0; 13] };
     let mut status = 0;
     // SAFETY: the process is a child of this one that nobody else waits for, and the two places are of the types that the call
@@ -108,26 +129,68 @@ pub fn run(command: &mut Command, counter: Option<&Counter>) -> std::io::Result<
             return Err(e);
         }
     }
-    let wall = start.elapsed();
     let _ = usage.others;
     // On macOS the upper half of the second number is padding.
     let time = |[s, us]: [i64; 2]| Duration::from_secs(s.max(0) as u64) + Duration::from_micros((us as i32).max(0) as u64);
     let memory = usage.memory.max(0) as u64 * if cfg!(target_os = "macos") { 1 } else { 1024 };
-    let instructions = before.zip(counter.and_then(Counter::read)).and_then(|(a, b)| b.since(a)).filter(|n| *n > 0);
-    use std::os::unix::process::ExitStatusExt;
-    let ended = std::process::ExitStatus::from_raw(status);
-    let failed = (!ended.success()).then(|| match (ended.code(), ended.signal()) {
-        (Some(c), _) => format!("ended with status {c}"),
-        (_, Some(s)) => format!("was killed by signal {s}"),
-        _ => "ended without a status".into(),
-    });
-    Ok((Took { wall, user: time(usage.user), system: time(usage.system), memory, instructions }, failed))
+    let ended = std::os::unix::process::ExitStatusExt::from_raw(status);
+    Ok((ended, Used { user: time(usage.user), system: time(usage.system), memory }))
+}
+
+/// Waits for the end of `child`. What it uses is that of the process alone, without those that it started.
+#[cfg(windows)]
+fn wait(mut child: Child) -> std::io::Result<(ExitStatus, Used)> {
+    use std::os::windows::io::AsRawHandle;
+    /// `PROCESS_MEMORY_COUNTERS`: the third field is the most memory that the process had at one time.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Memory {
+        size: u32,
+        faults: u32,
+        most: usize,
+        others: [usize; 7],
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetProcessTimes(process: *mut std::ffi::c_void, made: *mut u64, ended: *mut u64, system: *mut u64, user: *mut u64) -> i32;
+        fn K32GetProcessMemoryInfo(process: *mut std::ffi::c_void, memory: *mut Memory, size: u32) -> i32;
+    }
+    let status = child.wait()?;
+    let size = size_of::<Memory>() as u32;
+    let (mut made, mut ended, mut system, mut user) = (0, 0, 0, 0);
+    let mut memory = Memory { size, ..Memory::default() };
+    // SAFETY: `child` still has the handle of the process, and each call writes the values and the bytes that it is given places
+    // for. The times are two words of 32 bits each, the lower one first, which is a number of 64 bits.
+    let known = unsafe {
+        GetProcessTimes(child.as_raw_handle(), &mut made, &mut ended, &mut system, &mut user) != 0
+            && K32GetProcessMemoryInfo(child.as_raw_handle(), &mut memory, size) != 0
+    };
+    if !known {
+        return Err(std::io::Error::last_os_error());
+    }
+    // In units of 100 ns.
+    let time = |n: u64| Duration::from_nanos(n.saturating_mul(100));
+    Ok((status, Used { user: time(user), system: time(system), memory: memory.most as u64 }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn a_program_is_measured() {
+        let cmd = |line: &str| run(Command::new("cmd").args(["/d", "/c", line]).stdout(std::process::Stdio::null()), None).expect("cmd");
+        // It waits a second between two of them.
+        let (took, failed) = cmd("ping -n 2 127.0.0.1");
+        assert!(failed.is_none() && took.wall >= Duration::from_millis(500) && took.wall < Duration::from_secs(20), "{took:?}");
+        assert!(took.user + took.system < Duration::from_secs(1) && took.memory > 100_000 && took.memory < 1 << 30, "{took:?}");
+        let (took, _) = cmd("for /l %i in (1,1,300000) do @rem");
+        assert!(took.user + took.system > Duration::from_millis(10), "{took:?}");
+        assert_eq!(cmd("exit 3").1.as_deref(), Some("ended with status 3"));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_program_is_measured() {
         let counter = Counter::new(None);
@@ -143,6 +206,7 @@ mod tests {
         assert_eq!(failed.as_deref(), Some("was killed by signal 9"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_same_work_takes_the_same_instructions() {
         let Some(counter) = Counter::new(None) else { return };

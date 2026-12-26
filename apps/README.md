@@ -15,6 +15,8 @@ stands in its README.
 | [`vjq`](vjq/README.md) | jq | picking, changing and printing values of JSON |
 | [`vloc`](vloc/README.md) | cloc | counting lines of code, comments and nothing by language |
 | [`vmd`](vmd/README.md) | glow, markdown-it | showing Markdown in a terminal, and as HTML |
+| [`vproto`](vproto/README.md) | protoc | Vow for the messages of Protocol Buffers files |
+| [`vps`](vps/README.md) | ps of procps-ng | what runs on a Linux machine |
 | [`vreplace`](vreplace/README.md) | sd | finding and replacing in files |
 | [`vsed`](vsed/README.md) | GNU sed | editing lines by a script |
 | [`vsort`](vsort/README.md) | GNU sort | sorting lines, also of files that are larger than the memory |
@@ -29,8 +31,12 @@ vow build apps/vgrep/main.vow -o vgrep                                          
 A program with one of these names that is there already and did not come from `install.sh` stays as it is, and `install.sh` says so;
 `--tools --force` replaces it.
 
-They are native programs for Linux and macOS, on x86-64 and ARM64, without libraries of the system. What a tool can reach is in its `vow.pkg`:
+They are native programs for Linux and macOS, on x86-64 and ARM64, without libraries of the system, and for Windows on x86-64. What a tool can reach is in its `vow.pkg`:
 `vgrep` has `allow read-files environment arguments clock threads input output`, so the compiler refuses a version of it that writes files or opens connections.
+
+On Windows texts are UTF-8 for `vawk` and `vsed`, unless `LC_ALL`, `LC_CTYPE` or `LANG` says something else. A file that is written again stays
+read-only if it was; other permissions Windows does not have. `vfd` and `vgrep` look for your settings in `HOME` and `XDG_CONFIG_HOME`, which are not
+set there by themselves.
 
 ## The parts of a tool
 

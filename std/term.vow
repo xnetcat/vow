@@ -73,18 +73,24 @@ proc term.resize(ref h: io.Handle, columns: i64, rows: i64) -> io.Done {
   }
 }
 
-proc term.is_terminal(ref h: io.Handle) -> Bool {
+// Neither the input nor the output is a terminal, and the program has none.
+fn term.not_terminal() -> i64 { 25 }
+
+// Why `h` is no terminal: `io.unsupported()` if this system has no operations on terminals, else `term.not_terminal()`; 0 if it is one.
+proc term.why_none(ref h: io.Handle) -> i64 {
   match term.screen_once(h, Bytes.new(8, 0), 0) {
     ok(b) => {
       Bytes.drop(b);
-      true
+      0
     },
     error(b, code) => {
       Bytes.drop(b);
-      false
+      if code == io.unsupported() { code } else { term.not_terminal() }
     },
   }
 }
+
+proc term.is_terminal(ref h: io.Handle) -> Bool { term.why_none(h) == 0 }
 
 // Whether what this program prints goes to a terminal, and not to a file or another program.
 proc term.shows() -> Bool {
@@ -542,17 +548,17 @@ type term.Term : Own {
 
 type term.Opened : Own { ok(t: term.Term), error(code: i64) }
 
-// Neither the input nor the output is a terminal, and the program has none.
-fn term.not_terminal() -> i64 { 25 }
-
 // The first of these that is a terminal: this stream, or the terminal in which the program was started.
 proc term.stream(which: i64) -> io.Open where 0 <= which, which < 3 {
   let own = match io.standard(which) {
-    ok(h) => if term.is_terminal(h) {
-      io.Open.ok(h)
-    } else {
-      io.close(h);
-      io.Open.error(term.not_terminal())
+    ok(h) => {
+      let why = term.why_none(h);
+      if why == 0 {
+        io.Open.ok(h)
+      } else {
+        io.close(h);
+        io.Open.error(why)
+      }
     },
     error(code) => io.Open.error(term.not_terminal()),
   };

@@ -6,7 +6,7 @@ mod common;
 use common::{read, repo};
 use std::rc::Rc;
 use vow_core::foreign::{CArg, CType, Foreign};
-use vow_core::{DataDecl, Decl, Link, Sort, Span};
+use vow_core::{DataDecl, Decl, FnDecl, Link, Sort, Span, Term};
 use vow_kernel::Env;
 use vow_recheck::statement::{words, Statements};
 use vow_syntax::{parse_file_expanding, Globals, ParseOptions};
@@ -109,6 +109,58 @@ fn the_library_says_what_was_checked() {
     vow_kernel::with_big_stack(|| {
         let c = Checked::library(&["builtins", "std", "eq", "option", "vec", "sort"]);
         assert_eq!(c.against(&c.texts), Vec::<String>::new());
+    });
+}
+
+/// Of which parameters the result is a part (LANGUAGE.md 7.5). A caller relies on it.
+#[test]
+fn what_a_result_is_a_part_of() {
+    pairs(&[
+        (
+            "fn f(ref a: Str, ref b: Str) -> ref(a) Str { a }",
+            &[
+                "fn f(ref a: Str, ref b: Str) -> Str { a }",
+                "fn f(ref a: Str, ref b: Str) -> ref Str { a }",
+                "fn f(ref a: Str, ref b: Str) -> ref(b) Str { a }",
+                "fn f(ref a: Str, ref b: Str) -> ref(a, b) Str { a }",
+                "fn f(ref b: Str, ref a: Str) -> ref(a) Str { a }",
+            ],
+        ),
+        ("fn f(ref a: Str, n: i64, ref b: Str) -> ref(a, b) Str { a }", &["fn f(ref a: Str, n: i64, ref b: Str) -> ref(b) Str { a }"]),
+        ("proc f(ref a: Str, ref b: Str) -> ref Str { b }", &["proc f(ref a: Str, ref b: Str) -> ref(b) Str { b }"]),
+        ("fn f(ref a: Str) -> Str { Str.clone(a) }", &["fn f(ref a: Str) -> ref Str { Str.clone(a) }"]),
+        (
+            "proc f(ref a: Str, ref b: Str, n: i64) -> ref(a) Str ends by n { a }",
+            &[
+                "proc f(ref a: Str, ref b: Str, n: i64) -> ref(b) Str ends by n { a }",
+                "proc f(ref a: Str, ref b: Str, n: i64) -> ref(a) Str ends by n + 1 { a }",
+                "proc f(ref a: Str, ref b: Str, n: i64) -> ref(a) Str ends { a }",
+                "proc f(ref a: Str, ref b: Str, n: i64) -> Str ends by n { a }",
+                "proc f(ref a: Str, ref b: Str, n: i64) ends by n { a }",
+            ],
+        ),
+    ]);
+}
+
+/// A proc without a result gives `Unit` and `main` a status, and neither lends anything: what was checked has to say both.
+#[test]
+fn no_result_is_not_lent() {
+    vow_kernel::with_big_stack(|| {
+        let base = base();
+        for (name, other) in [("main", "Unit"), ("g", "i64")] {
+            let mut c = base.clone();
+            c.add(&format!("proc {name}(ref a: Str) {{ }}"), false);
+            assert_eq!(c.against(&c.texts), Vec::<String>::new());
+            let mut s = Statements::default();
+            (0..).zip(&c.texts).for_each(|(file, text)| s.read(file, text));
+            let declared = |n: &str| c.env.decl(n);
+            let Some(Decl::Fn(f)) = c.env.decl(name) else { panic!("`{name}` is a proc") };
+            let found = |f: FnDecl| s.compare(&Decl::Fn(f), &declared).err().unwrap_or_default().iter().map(|d| d.code).collect::<Vec<_>>();
+            assert_eq!(found(f.clone()), [""; 0], "{name}");
+            assert_eq!(found(FnDecl { lends: Some(vec![0]), ..f.clone() }), ["E4109"], "{name}");
+            let ret = Rc::new(Term::Global { name: other.into(), span: Span::NONE });
+            assert_eq!(found(FnDecl { ret, ..f.clone() }), ["E4109"], "{name}");
+        }
     });
 }
 

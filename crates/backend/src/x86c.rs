@@ -24,7 +24,7 @@ use crate::ra::{
 };
 use crate::state::c as state;
 use crate::x86::{self, Asm, Label, BASE};
-use crate::x86opt::{alu_imm, based, emit_complain, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, COMMITTED, HEAP, LEA, SIZE};
+use crate::x86opt::{alu_imm, based, emit_complain, enc, mov_r_imm, mov_r_rm, mov_rm_r, Code as _, Reach, Rm, COMMITTED, HEAP, LEA, SIZE};
 use crate::x86rt::Labels;
 use crate::{macho, object, x86mac, x86rt, BackendError, Target};
 use vow_core::foreign::Message;
@@ -891,9 +891,9 @@ pub(crate) fn touches(frame: i32) -> Vec<u8> {
     steps.flat_map(|at| [&[0x48, 0x83, 0x8C, 0x24][..], &(-at).to_le_bytes(), &[0]].concat()).collect()
 }
 
-/// The same in the code of a library, and nothing in that of a program.
+/// The same in the code of a library or a program for Windows, and nothing in that of another program.
 pub(crate) fn touch(asm: &mut Asm, frame: i32) {
-    if is_library(asm) {
+    if asm.reach() != Reach::Fixed {
         asm.bytes(&touches(frame));
     }
 }
@@ -928,8 +928,11 @@ pub(crate) fn is_library(asm: &Asm) -> bool {
     asm.foreign.as_ref().is_some_and(|f| f.library.is_some())
 }
 
-/// In a library: the address in `r` becomes the real one. Destroys the flags.
+/// In a library and on Windows: the address in `r` becomes the real one. Destroys the flags.
 pub(crate) fn moved(asm: &mut Asm, r: u8) {
+    if asm.reach() == Reach::R15 {
+        lea(asm, r, Rm::M { base: Some(R15), index: Some((r, 0)), disp: -HEAP });
+    }
     if is_library(asm) {
         own(asm, 0x03, r, OWN + GS); // add
     }

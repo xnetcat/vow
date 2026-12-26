@@ -313,6 +313,43 @@ fn only_functions_of_the_library() {
     }
 }
 
+/// The name of a field can be the first part of the name of a type, and the name of a type the first part of that of another one.
+#[test]
+fn names_that_begin_with_other_names() {
+    let dir = TempDir::new("derive-names");
+    let file = dir.path("p.vow");
+    let words = "derive (free, clone, eq, cmp, hash, show, json, gen)";
+    let head = "import \"std/gen.vow\";\nimport \"std/hash.vow\";\nimport \"std/json.vow\";\nimport \"std/option.vow\";\n";
+    let src = format!(
+        "{head}type shop.Line : Own {{ line(text: Str) }} {words}
+type Order.kind : Own {{ none, some(value: Str) }} {words}
+type Order : Own {{ order(shop: i64, line: shop.Line, option: Bool, last: option.Owned(shop.Line), kind: Order.kind) }} {words}
+proc main() -> i64 {{
+  let x = Order.order(1, shop.Line.line(\"ink\"), true, option.Owned.none(), Order.kind.some(\"a\"));
+  let y = Order.clone(x);
+  print_line(Order.show(y));
+  print_line(json.write(y, Order.to_json));
+  let same = Order.eq(x, y) && Order.cmp(x, y) == 0 && Order.hash(x) == Order.hash(y);
+  Order.free(x);
+  Order.free(y);
+  if same {{ 0 }} else {{ 1 }}
+}}
+proc test.made(ref x: Order) -> Bool {{ Order.eq(x, x) }}
+"
+    );
+    std::fs::write(&file, &src).expect("write");
+    let out = vow(&["run", s(&file), "--no-cache"]);
+    let said = "order(1, line(\"ink\"), true, none, some(\"a\"))\n\
+                {\"shop\":1,\"line\":{\"text\":\"ink\"},\"option\":true,\"last\":null,\"kind\":{\"some\":{\"value\":\"a\"}}}\n";
+    assert_eq!((out.status, out.stdout.as_str()), (Some(0), said), "{}", out.stderr);
+    let out = vow(&["test", s(&file), "--no-cache"]);
+    assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+    // A name with a dot that each of its values has in it again is found, too.
+    std::fs::write(&file, format!("{head}type a.T : Own {{ t(next: a.T) }} derive (gen)\n")).expect("write");
+    let out = vow(&["check", s(&file), "--no-cache"]);
+    assert!(out.status == Some(1) && out.stderr.contains("error[E1060]"), "{}", out.stderr);
+}
+
 /// `with` for a value that has an owner is written as a `match`. A field it replaces has no variable there, since that could have the
 /// name of a constructor.
 #[test]

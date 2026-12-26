@@ -94,9 +94,11 @@ use crate::layout::Layout;
 use crate::ra::*;
 use crate::state::x86 as state;
 use crate::x86::{Asm, Label};
+use crate::x86c;
 use crate::x86mac;
-use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, COMMITTED, HEAP, LEA, SIZE};
+use crate::x86opt::{address, alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Code as _, Rm, COMMITTED, HEAP, LEA, SIZE};
 use crate::x86rt::{self, Labels, Place};
+use crate::x86win;
 use vow_ir::{Expr, FuncId, Program};
 
 /// The routines that generated code calls, with operands in `rdi` and `rsi` and the result
@@ -376,10 +378,14 @@ fn syscall(asm: &mut Asm, number: i64) {
 fn ret(asm: &mut Asm) {
     asm.bytes(&[0xC3]);
 }
-/// `mov r, fs:[at]`, or on macOS from the block that `gs` leads to.
+/// `mov r, fs:[at]`, or on macOS and Windows from the block that `gs` leads to.
 pub(crate) fn load_block(asm: &mut impl crate::x86opt::Code, mac: bool, r: u8, at: i32) {
-    if mac {
-        x86mac::load_block(asm, r);
+    if mac || asm.r15() {
+        if mac {
+            x86mac::load_block(asm, r);
+        } else {
+            x86win::load_block(asm, r);
+        }
         return if at != SELF {
             crate::x86opt::follow(asm, r, at)
         };
@@ -402,6 +408,8 @@ fn futex(asm: &mut Asm, operation: i64) {
 fn futex_within(asm: &mut Asm, operation: i64) {
     if x86mac::is_mac(asm) {
         x86mac::futex(asm, operation == FUTEX_WAIT);
+    } else if asm.windows.is_some() {
+        x86win::futex(asm, operation == FUTEX_WAIT);
     } else {
         syscall(asm, 202);
     }
@@ -421,6 +429,9 @@ fn probe(asm: &mut Asm) {
     if x86mac::is_mac(asm) {
         return x86mac::probe(asm);
     }
+    if asm.windows.is_some() {
+        return x86win::probe(asm);
+    }
     enc(asm, true, false, &[0x83], 1, based(RSP, -ROOM)); // or qword [rsp - ROOM], 0
     asm.bytes(&[0]);
 }
@@ -428,7 +439,7 @@ fn probe(asm: &mut Asm) {
 /// Takes the lock of the output for ever, on the way out of the program. Keeps no register but `rbx`, `rbp`
 /// and `r12`-`r15`.
 pub(crate) fn emit_last_output(asm: &mut Asm, t: &Threads) {
-    mov_r_imm(asm, RDI, i64::from(OUT_LOCK), false);
+    address(asm, RDI, OUT_LOCK.into());
     asm.call(t.lock);
 }
 
@@ -436,12 +447,12 @@ pub(crate) fn emit_last_output(asm: &mut Asm, t: &Threads) {
 fn with_lock(asm: &mut Asm, t: &Threads, lock: i32, args: &[u8], inner: Label) {
     probe(asm);
     args.iter().for_each(|r| x86rt::push(asm, *r));
-    mov_r_imm(asm, RDI, i64::from(lock), false);
+    address(asm, RDI, lock.into());
     asm.call(t.lock);
     args.iter().rev().for_each(|r| x86rt::pop(asm, *r));
     asm.call(inner);
     x86rt::push(asm, RAX);
-    mov_r_imm(asm, RDI, i64::from(lock), false);
+    address(asm, RDI, lock.into());
     asm.call(t.unlock);
     x86rt::pop(asm, RAX);
     ret(asm);
@@ -497,6 +508,15 @@ fn word_pointer(asm: &mut Asm, x: &Around) {
 fn record_pointer(asm: &mut Asm, r: u8, x: &Around) {
     if x.place == Place::Fixed {
         alu_imm(asm, 0, Rm::R(r), HEAP);
+        x86c::moved(asm, r);
+    }
+}
+/// The way back: `lea r, m` with [`record_offset`] in `m`, and what is left where the memory has no fixed address.
+fn record_address(asm: &mut Asm, r: u8, m: Rm, x: &Around) {
+    enc(asm, true, false, &[LEA], r, m);
+    if x.place == Place::Fixed && asm.r15() {
+        alu_imm(asm, 0, Rm::R(r), HEAP);
+        enc(asm, true, false, &[0x2B], r, Rm::R(R15)); // sub
     }
 }
 fn record_offset(x: &Around) -> i32 {
@@ -524,6 +544,9 @@ pub(crate) fn emit_start(asm: &mut Asm, t: &Threads, x: &Around) {
     put(asm, true, IDLE, 1); // the first push starts the pool
     if x86mac::is_mac(asm) {
         return x86mac::first_block(asm);
+    }
+    if asm.windows.is_some() {
+        return x86win::first_block(asm);
     }
     mov_r_imm(asm, RDI, 0x1002, false); // ARCH_SET_FS
     reg(asm, MOV, RSI, RAX);
@@ -554,7 +577,7 @@ pub(crate) fn emit_runtime(asm: &mut Asm, t: &Threads, x: &Around) {
         asm.call(t.block);
         reg(asm, TEST, RAX, RAX);
         asm.jcc(CC_E, t.no_thread);
-        enc(asm, true, false, &[LEA], RAX, based(RAX, x.records.own() + record_offset(x)));
+        record_address(asm, RAX, based(RAX, x.records.own() + record_offset(x)), x);
         ret(asm);
 
         asm.bind(t.label(Routine::Start));
@@ -687,7 +710,7 @@ fn emit_locks(asm: &mut Asm, t: &Threads, x: &Around) {
         ret(asm);
     }
     asm.bind(t.label(Routine::SetOwn));
-    if x86mac::is_mac(asm) {
+    if x86mac::is_mac(asm) || asm.windows.is_some() {
         this_block(asm, RAX);
         store(asm, based(RAX, OWN), RDI);
     } else {
@@ -712,10 +735,13 @@ fn emit_blocks(asm: &mut Asm, t: &Threads, x: &Around) {
     cmpxchg(asm, true, based(RDX, BUSY), RCX);
     asm.jcc(CC_NE, next);
     // Its last thread may still be on its way out.
-    let mac = x86mac::is_mac(asm);
+    let (mac, windows) = (x86mac::is_mac(asm), asm.windows.is_some());
     if mac {
         reg(asm, MOV, RDI, RDX);
         x86mac::join(asm);
+        asm.jmp(taken);
+    } else if windows {
+        // It uses nothing of the block any more, and its stack is not here.
         asm.jmp(taken);
     } else {
         cmp32(asm, based(RDX, TID), 0);
@@ -732,50 +758,18 @@ fn emit_blocks(asm: &mut Asm, t: &Threads, x: &Around) {
     reg(asm, MOV, RAX, RDX);
     ret(asm);
 
-    // As much as is needed, if that is known, else getrlimit(RLIMIT_STACK).
-    let known = asm.label();
     asm.bind(new);
     alu_imm(asm, 5, Rm::R(RSP), 24);
-    asm.address(RAX, t.stack);
-    load(asm, RAX, based(RAX, 0));
-    reg(asm, TEST, RAX, RAX);
-    asm.jcc(CC_NE, known);
-    mov_r_imm(asm, RDI, 3, false);
-    reg(asm, MOV, RSI, RSP);
-    syscall(asm, 97);
-    load(asm, RAX, based(RSP, 0));
-    alu_imm(asm, 7, Rm::R(RAX), MAX_STACK); // unsigned: no limit is the largest number
-    asm.jcc(CC_B, limited);
-    mov_r_imm(asm, RAX, i64::from(MAX_STACK), false);
-    asm.bind(limited);
-    alu_imm(asm, 4, Rm::R(RAX), -4096);
-    asm.bind(known);
-    store(asm, based(RSP, 8), RAX);
-    mov_r_imm(asm, RDI, 0, false);
-    enc(asm, true, false, &[LEA], RSI, based(RAX, GUARD + x.records.block()));
-    mov_r_imm(asm, RDX, 0, false); // PROT_NONE
-    mmap(asm);
-    asm.jcc(CC_A, failed);
-    enc(asm, true, false, &[LEA], RDI, based(RAX, GUARD));
-    store(asm, based(RSP, 16), RDI);
-    load(asm, RSI, based(RSP, 8));
-    alu_imm(asm, 0, Rm::R(RSI), x.records.block());
-    mov_r_imm(asm, RDX, 3, false);
-    syscall(asm, 10); // mprotect
-    reg(asm, TEST, RAX, RAX);
-    asm.jcc(CC_NE, failed);
-    if !mac {
-        // No huge pages: a thread that needs little must not take 2 MiB. (rdi and rsi are still there.)
-        mov_r_imm(asm, RDX, 15, false); // MADV_NOHUGEPAGE
-        syscall(asm, 28); // madvise
-    }
-    load(asm, RDX, based(RSP, 16));
-    enc(asm, true, false, &[0x03], RDX, based(RSP, 8));
-    if mac {
-        reg(asm, MOV, RDI, RDX);
-        load(asm, RAX, based(RSP, 16));
-        load(asm, RCX, based(RSP, 8));
-        x86mac::new_block(asm, RAX, RCX);
+    if windows {
+        // Windows makes the stack.
+        mov_r_imm(asm, RDI, 0, false);
+        mov_r_imm(asm, RSI, x.records.block().into(), false);
+        mov_r_imm(asm, RDX, 3, false);
+        mmap(asm);
+        reg(asm, MOV, RDX, RAX);
+        asm.jcc(CC_A, failed);
+    } else {
+        new_stack(asm, t, x, mac, (limited, failed));
     }
     alu_imm(asm, 0, Rm::R(RSP), 24);
     store(asm, based(RDX, SELF), RDX);
@@ -795,9 +789,13 @@ fn emit_blocks(asm: &mut Asm, t: &Threads, x: &Around) {
     // clone(flags, stack, where the kernel writes the thread's number, where it clears it, fs)
     let (child, started) = (asm.label(), asm.label());
     asm.bind(t.launch);
-    if mac {
+    if mac || windows {
         probe(asm);
-        x86mac::launch_thread(asm);
+        if asm.windows.is_some() {
+            x86win::launch_thread(asm, t.stack);
+        } else {
+            x86mac::launch_thread(asm);
+        }
         reg(asm, TEST, RAX, RAX);
         asm.jcc(CC_E, started);
         put(asm, true, based(RDI, BUSY), 0);
@@ -839,6 +837,53 @@ fn emit_blocks(asm: &mut Asm, t: &Threads, x: &Around) {
     });
 }
 
+/// `rdx` = a new block, behind the stack of its thread. There are 24 bytes at `rsp` for this.
+fn new_stack(asm: &mut Asm, t: &Threads, x: &Around, mac: bool, (limited, failed): (Label, Label)) {
+    // As much as is needed, if that is known, else getrlimit(RLIMIT_STACK).
+    let known = asm.label();
+    asm.address(RAX, t.stack);
+    load(asm, RAX, based(RAX, 0));
+    reg(asm, TEST, RAX, RAX);
+    asm.jcc(CC_NE, known);
+    mov_r_imm(asm, RDI, 3, false);
+    reg(asm, MOV, RSI, RSP);
+    syscall(asm, 97);
+    load(asm, RAX, based(RSP, 0));
+    alu_imm(asm, 7, Rm::R(RAX), MAX_STACK); // unsigned: no limit is the largest number
+    asm.jcc(CC_B, limited);
+    mov_r_imm(asm, RAX, i64::from(MAX_STACK), false);
+    asm.bind(limited);
+    alu_imm(asm, 4, Rm::R(RAX), -4096);
+    asm.bind(known);
+    store(asm, based(RSP, 8), RAX);
+    mov_r_imm(asm, RDI, 0, false);
+    enc(asm, true, false, &[LEA], RSI, based(RAX, GUARD + x.records.block()));
+    mov_r_imm(asm, RDX, 0, false); // PROT_NONE
+    mmap(asm);
+    asm.jcc(CC_A, failed);
+    enc(asm, true, false, &[LEA], RDI, based(RAX, GUARD));
+    store(asm, based(RSP, 16), RDI);
+    load(asm, RSI, based(RSP, 8));
+    alu_imm(asm, 0, Rm::R(RSI), x.records.block());
+    mov_r_imm(asm, RDX, 3, false);
+    syscall(asm, 10); // mprotect
+    reg(asm, TEST, RAX, RAX);
+    asm.jcc(CC_NE, failed);
+    if !mac {
+        // No huge pages: a thread that needs little must not take 2 MiB. (rdi and rsi are still there.)
+        mov_r_imm(asm, RDX, 15, false); // MADV_NOHUGEPAGE
+        syscall(asm, 28); // madvise
+    }
+    load(asm, RDX, based(RSP, 16));
+    enc(asm, true, false, &[0x03], RDX, based(RSP, 8));
+    if mac {
+        reg(asm, MOV, RDI, RDX);
+        load(asm, RAX, based(RSP, 16));
+        load(asm, RCX, based(RSP, 8));
+        x86mac::new_block(asm, RAX, RCX);
+    }
+}
+
 /// What a new thread does, with its record in `r9`, or 0 there for one of the pool. `leave` ends it.
 pub(crate) fn emit_child(asm: &mut Asm, t: &Threads, x: &Around, leave: impl FnOnce(&mut Asm)) {
     if x.uses.par {
@@ -848,7 +893,7 @@ pub(crate) fn emit_child(asm: &mut Asm, t: &Threads, x: &Around, leave: impl FnO
     if x.uses.spawn {
         reload_size(asm, x);
         load32(asm, RDI, based(R9, CODE));
-        enc(asm, true, false, &[LEA], RSI, based(R9, record_offset(x)));
+        record_address(asm, RSI, based(R9, record_offset(x)), x);
         asm.call(t.run);
         this_block(asm, RDX);
         put(asm, true, based(RDX, BUSY), 0);
@@ -870,7 +915,7 @@ fn emit_queue(asm: &mut Asm, t: &Threads, x: &Around) {
     asm.jcc(CC_A, full);
     enc(asm, true, false, &[0x69], RCX, Rm::R(RCX)); // imul rcx, rcx, size
     asm.bytes(&size.to_le_bytes());
-    enc(asm, true, false, &[LEA], RAX, Rm::M { base: Some(RAX), index: Some((RCX, 0)), disp: x.records.first() + record_offset(x) });
+    record_address(asm, RAX, Rm::M { base: Some(RAX), index: Some((RCX, 0)), disp: x.records.first() + record_offset(x) }, x);
     ret(asm);
     asm.bind(full);
     mov_r_imm(asm, RAX, 0, false);
@@ -955,7 +1000,7 @@ fn emit_await(asm: &mut Asm, t: &Threads, x: &Around) {
     asm.bind(t.task);
     x86rt::push(asm, RDI);
     reload_size(asm, x);
-    enc(asm, true, false, &[LEA], RSI, based(RDI, record_offset(x)));
+    record_address(asm, RSI, based(RDI, record_offset(x)), x);
     load32(asm, RDI, based(RDI, CODE));
     asm.call(t.run);
     x86rt::pop(asm, RDI);
@@ -1058,7 +1103,7 @@ fn emit_pool(asm: &mut Asm, t: &Threads, _: &Around) {
     asm.jcc(CC_E, start);
     mov_r_imm(asm, RAX, 1, false);
     locked_add(asm, false, Rm::Abs(TOKENS), RAX);
-    mov_r_imm(asm, RDI, i64::from(TOKENS), false);
+    address(asm, RDI, TOKENS.into());
     mov_r_imm(asm, RDX, 1, false);
     futex(asm, FUTEX_WAKE);
     asm.bind(nobody);
@@ -1071,8 +1116,12 @@ fn emit_pool(asm: &mut Asm, t: &Threads, _: &Around) {
     asm.bind(start);
     put(asm, false, POOL, 1);
     alu_imm(asm, 5, Rm::R(RSP), MASK + 16);
-    if x86mac::is_mac(asm) {
-        x86mac::processors(asm);
+    if x86mac::is_mac(asm) || asm.windows.is_some() {
+        if asm.windows.is_some() {
+            x86win::processors(asm);
+        } else {
+            x86mac::processors(asm);
+        }
         enc(asm, true, false, &[LEA], RDX, based(RAX, -1));
         asm.jmp(counted);
     } else {
@@ -1157,7 +1206,7 @@ fn emit_pool(asm: &mut Asm, t: &Threads, _: &Around) {
     asm.jcc(CC_NE, sleep);
     asm.jmp(t.search);
     asm.bind(wait);
-    mov_r_imm(asm, RDI, i64::from(TOKENS), false);
+    address(asm, RDI, TOKENS.into());
     mov_r_imm(asm, RDX, 0, false);
     futex(asm, FUTEX_WAIT);
     asm.jmp(sleep);

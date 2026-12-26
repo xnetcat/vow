@@ -69,6 +69,7 @@ fn call(b: &ExternDecl, ret: &TermRef, extra: Option<(usize, TermRef)>) -> Decl 
         name: "calls".into(),
         params,
         ret: ret.clone(),
+        lends: None,
         body: app(gl(&b.name), &args),
         export: false,
         constant: false,

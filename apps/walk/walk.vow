@@ -205,7 +205,7 @@ proc walk.leads_to(ref dir: Str, ref name: Str, ref front: Str) -> Str {
       let n = Str.len(front);
       let to = if n < end && text.starts_with(s, front) { text.slice(s, n, end) } else { "" };
       Str.drop(s);
-      if Str.len(to) == 0 || text.byte_at(to, 0) == '/' {
+      if Str.len(to) == 0 || text.byte_at(to, 0) == '/' || 0 < fs.disk_end(to) {
         to
       } else {
         let r = fs.join(dir, to);
@@ -288,10 +288,11 @@ proc walk.rules_around(ref o: walk.Options, ref path: Str) -> walk.Around {
       error(code) => walk.Around.error(code),
       ok(full) => {
         let base = walk.base_of(path);
-        // Nothing is around the root.
-        let n = if Str.len(full) == 1 { 0 } else { Str.len(full) };
+        // On Windows the root is that of a disk, as in `C:/`. Nothing is around it.
+        let root = fs.disk_end(full);
+        let n = if Str.len(full) <= root + 1 { 0 } else { Str.len(full) };
         let r = loop (
-          i: i64 = 0, r: walk.ignore.Rules = walk.ignore.nothing()
+          i: i64 = root, r: walk.ignore.Rules = walk.ignore.nothing()
         ) -> walk.ignore.Rules {
           if i < n {
             let dir = if i == 0 { "/" } else { text.slice(full, 0, i) };

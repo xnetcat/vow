@@ -360,6 +360,7 @@ impl Lowerer<'_> {
         let id = self.fns.reserve();
         self.sources.made.insert(id, nest::Made::Lambda(f.template));
         let sig = Sig {
+            lends: false,
             body: template.body.clone(),
             span: template.span,
             entries,

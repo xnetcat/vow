@@ -1,5 +1,6 @@
 //! Programs that start others, and programs in a terminal: `std/process.vow`, `std/term.vow` and `std/pty.vow` as executables. What
-//! needs no other program is in `tests/std/term.vow`, `vt.vow` and `cells.vow`.
+//! needs no other program is in `tests/std/term.vow`, `vt.vow` and `cells.vow`. What Windows says to it is in `windows.rs`.
+#![cfg(unix)]
 
 mod outside;
 

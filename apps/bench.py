@@ -26,8 +26,10 @@ WORK = os.path.join(ROOT, "target/tmp/apps")
 
 
 class Bench:
-    def __init__(self, size):
+    def __init__(self, size, vow):
         self.size = size
+        # A bare name is looked for in PATH, as the shell does.
+        self.vow = os.path.abspath(shutil.which(vow) or vow)
         self.work = WORK
 
     def tool(self, name):
@@ -116,7 +118,7 @@ def main():
         spec = importlib.util.spec_from_file_location(tool, os.path.join(HERE, tool, "bench.py"))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        for title, rows in module.tables(Bench(a.size)):
+        for title, rows in module.tables(Bench(a.size, a.vow)):
             table(title, rows, a.runs)
 
 

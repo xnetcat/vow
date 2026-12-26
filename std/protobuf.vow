@@ -182,9 +182,15 @@ type protobuf.Message : Own {
 
 type protobuf.Enum : Own { values(names: vec.Vec(Str), numbers: vec.Vec(i64)) }
 
+// The name of a `oneof`, with the message that has it and its number in there.
+type protobuf.Choice : Own { choice(message: Str, name: Str, number: i64) } derive (free)
+
 // `names`: the full name of each message, twice its place, and of each enum, twice its place and one.
 type protobuf.Schema : Own {
-  schema(messages: vec.Vec(protobuf.Message), enums: vec.Vec(protobuf.Enum), names: map.Map(i64)),
+  schema(
+    messages: vec.Vec(protobuf.Message), enums: vec.Vec(protobuf.Enum), names: map.Map(i64),
+    choices: vec.Vec(protobuf.Choice)
+  ),
 }
 
 fn protobuf.free_member(m: protobuf.Member) -> Unit {
@@ -192,6 +198,13 @@ fn protobuf.free_member(m: protobuf.Member) -> Unit {
   Str.drop(name);
   Str.drop(of);
   Str.drop(other)
+}
+
+fn protobuf.clone_member(ref m: protobuf.Member) -> protobuf.Member {
+  protobuf.Member.member(
+    Str.clone(m.name), m.number, m.kind, Str.clone(m.of), m.target, m.repeated, m.packed, m.shown,
+    m.required, m.map, m.choice, Str.clone(m.other)
+  )
 }
 
 fn protobuf.free_message(m: protobuf.Message) -> Unit {
@@ -208,9 +221,10 @@ fn protobuf.free_enum(e: protobuf.Enum) -> Unit {
 }
 
 fn protobuf.free(p: protobuf.Schema) -> Unit {
-  let schema(messages, enums, names) = p;
+  let schema(messages, enums, names, choices) = p;
   vec.free_all(messages, protobuf.free_message);
   vec.free_all(enums, protobuf.free_enum);
+  vec.free_all(choices, protobuf.Choice.free);
   map.free(names, fn(n) => Unit.unit)
 }
 
@@ -245,7 +259,22 @@ fn protobuf.is_letter(b: i64) -> Bool {
   ('a' <= i64.or(b, 32) && i64.or(b, 32) <= 'z') || b == '_' || ('0' <= b && b <= '9') || b == '.'
 }
 
+// Whether `t` is a name, with points in it only if `points`.
+proc protobuf.is_name(ref s: Str, t: protobuf.Token, points: Bool) -> Bool {
+  if t.kind != 1 {
+    false
+  } else {
+    for i in t.from..t.to with r: Bool = text.byte_at(s, t.to - 1) != '.' {
+      let after = i == t.from || text.byte_at(s, i - 1) == '.';
+      let b = text.byte_at(s, i);
+      r && (points || b != '.') && !(after && (b == '.' || text.is_digit(b)))
+    }
+  }
+}
+
 proc protobuf.next(ref s: Str, i: i64) -> protobuf.Token {
+  // A byte order mark is no part of the text.
+  let i = if i == 0 && text.starts_with(s, "\u{feff}") { 3 } else { i };
   loop (i: i64 = i) -> protobuf.Token {
     let i = text.skip(s, i, false);
     let b = text.byte_at(s, i);
@@ -468,9 +497,9 @@ fn protobuf.clash(ref members: vec.Vec(protobuf.Member), ref name: Str, number: 
 }
 
 fn protobuf.push_message(p: protobuf.Schema, m: protobuf.Message) -> protobuf.Schema {
-  let schema(messages, enums, names) = p;
+  let schema(messages, enums, names, choices) = p;
   let names = map.set(names, m.name, 2 * vec.len(messages));
-  protobuf.Schema.schema(vec.push(messages, m), enums, names)
+  protobuf.Schema.schema(vec.push(messages, m), enums, names, choices)
 }
 
 // Members while a message is read.
@@ -528,7 +557,7 @@ proc protobuf.read_member(
         || std.not(protobuf.is_sign(s, comma, ',') && protobuf.is_sign(s, close, '>'))
     ) {
     protobuf.fail_members(p, members, 14, kind.from)
-  } else if name.kind != 1 {
+  } else if !protobuf.is_name(s, name, false) {
     protobuf.fail_members(p, members, 1, name.from)
   } else if std.not(protobuf.is_sign(s, equal, '=')) {
     protobuf.fail_members(p, members, 6, equal.from)
@@ -641,18 +670,19 @@ proc protobuf.read_enum(p: protobuf.Schema, ref s: Str, i: i64, name: Str) -> pr
     let minus = protobuf.is_sign(s, first, '-');
     let number = if minus { protobuf.next(s, first.to) } else { first };
     if protobuf.is_sign(s, word, '}') {
-      let schema(messages, enums, all) = p;
+      let schema(messages, enums, all, choices) = p;
       let all = map.set(all, name, 2 * vec.len(enums) + 1);
       Str.drop(name);
       break(
         protobuf.Step.step(
           protobuf.Schema.schema(
-            messages, vec.push(enums, protobuf.Enum.values(names, numbers)), all
+            messages, vec.push(enums, protobuf.Enum.values(names, numbers)), all, choices
           ),
           word.to
         )
       )
-    } else if protobuf.is_sign(s, equal, '=') && word.kind == 1 && number.kind == 2 {
+    } else if protobuf.is_sign(s, equal, '=') && protobuf.is_name(s, word, false)
+      && number.kind == 2 {
       let n = protobuf.number(s, number, 0);
       let end = protobuf.skip(s, number.to);
       if end < 0 {
@@ -696,7 +726,7 @@ rec {
   ) -> protobuf.Step {
     let name = protobuf.next(s, i);
     let open = protobuf.next(s, name.to);
-    if name.kind != 1 {
+    if !protobuf.is_name(s, name, false) {
       protobuf.Step.failed(p, 1, name.from)
     } else if std.not(protobuf.is_sign(s, open, '{')) || depth < 1 {
       protobuf.Step.failed(p, 3, open.from)
@@ -744,7 +774,11 @@ rec {
           failed(p, what, at) => break(protobuf.fail_members(p, members, what, at)),
           step(p, i) => continue(p, members, i, choice),
         }
-      } else if declares && protobuf.is_word(s, t, "oneof") {
+      } else if declares && protobuf.is_word(s, t, "oneof") && protobuf.is_name(s, second, false) {
+        let schema(messages, enums, names, choices) = p;
+        let word = text.slice(s, second.from, second.to);
+        let choices = vec.push(choices, protobuf.Choice.choice(Str.clone(name), word, -1 - choice));
+        let p = protobuf.Schema.schema(messages, enums, names, choices);
         continue(p, members, third.to, -1 - choice)
       } else if declares && protobuf.is_word(s, t, "extend") {
         break(protobuf.fail_members(p, members, 11, t.from))
@@ -809,7 +843,7 @@ proc protobuf.read_file(p: protobuf.Schema, ref s: Str) -> protobuf.Step {
         Str.drop(scope);
         break(protobuf.Step.failed(p, if good { 5 } else { 13 }, third.from))
       }
-    } else if protobuf.is_word(s, t, "package") && second.kind == 1 {
+    } else if protobuf.is_word(s, t, "package") && protobuf.is_name(s, second, true) {
       Str.drop(scope);
       continue(p, second.to, text.slice(s, second.from, second.to), proto3)
     } else if protobuf.is_word(s, t, "message") || protobuf.is_word(s, t, "enum") {
@@ -926,10 +960,10 @@ proc protobuf.find_all(
 }
 
 proc protobuf.link(p: protobuf.Schema) -> protobuf.Read {
-  let schema(messages, enums, names) = p;
+  let schema(messages, enums, names, choices) = p;
   loop (
     messages: vec.Vec(protobuf.Message) = messages, enums: vec.Vec(protobuf.Enum) = enums,
-    names: map.Map(i64) = names, i: i64 = 0
+    names: map.Map(i64) = names, choices: vec.Vec(protobuf.Choice) = choices, i: i64 = 0
   ) -> protobuf.Read where 0 <= i {
     if i < vec.len(messages) {
       let empty = protobuf.Message.message("", vec.new(), vec.new(), false);
@@ -941,17 +975,17 @@ proc protobuf.link(p: protobuf.Schema) -> protobuf.Read {
             messages, i, protobuf.Message.message(name, members, order, strict)
           );
           protobuf.free_message(empty);
-          continue(messages, enums, names, i + 1)
+          continue(messages, enums, names, choices, i + 1)
         },
         missing(why) => {
           Str.drop(name);
           vec.drop(order);
-          protobuf.free(protobuf.Schema.schema(messages, enums, names));
+          protobuf.free(protobuf.Schema.schema(messages, enums, names, choices));
           break(protobuf.Read.error(why))
         },
       }
     } else {
-      break(protobuf.Read.ok(protobuf.Schema.schema(messages, enums, names)))
+      break(protobuf.Read.ok(protobuf.Schema.schema(messages, enums, names, choices)))
     }
   }
 }
@@ -971,7 +1005,7 @@ fn protobuf.line_of(ref s: Str, i: i64, at: i64, line: i64) -> i64
 
 // What all of `files`, the texts of `.proto` files, declare together.
 proc protobuf.schemas(ref files: vec.Vec(Str)) -> protobuf.Read {
-  let empty = protobuf.Schema.schema(vec.new(), vec.new(), map.new(i64));
+  let empty = protobuf.Schema.schema(vec.new(), vec.new(), map.new(i64), vec.new());
   loop (p: protobuf.Schema = empty, i: i64 = 0) -> protobuf.Read where 0 <= i {
     if i < vec.len(files) {
       match protobuf.read_file(p, files[i]) {
@@ -2091,5 +2125,175 @@ proc protobuf.read(
         error(why) => json.As.error(why),
       }
     },
+  }
+}
+
+// ----- For the code that `apps/vproto` writes -----
+
+// A message that was read, and why it could not be read to its end, or "".
+type protobuf.Got(T: Own) : Own { got(x: T, why: Str) }
+
+// A value behind a pointer, `x.at.it`: a large message has its parts there. A type that is among its own parameters is stored that way.
+type protobuf.There(T: Own, In: Own) : Own { there(it: T) } derive (free)
+
+type protobuf.Far(T: Own) : Own { far(at: protobuf.There(T, protobuf.Far(T))) } derive (free)
+
+fn protobuf.away(ghost T: Own, x: T) -> protobuf.Far(T) {
+  protobuf.Far.far(protobuf.There.there(T, protobuf.Far(T), x))
+}
+
+proc protobuf.fresh(ghost T: Own, empty: proc(u: Unit) -> T) -> protobuf.Far(T) {
+  protobuf.away(empty(Unit.unit))
+}
+
+fn protobuf.back(ghost T: Own, x: protobuf.Far(T)) -> T {
+  let far(at) = x;
+  let there(it) = at;
+  it
+}
+
+// Where the bytes of a message with fields that have to be there are, in those of the message around it. They can be in several pieces, each with some of
+// the fields, so they are read when all pieces are known. `number`: that of its field, or 0. `from`, `to`: the first piece, and `more`: there are others.
+type protobuf.Seen { seen(number: i64, from: i64, to: i64, more: Bool) }
+
+fn protobuf.unseen() -> protobuf.Seen { protobuf.Seen.seen(0, 0, 0, false) }
+
+fn protobuf.see(w: protobuf.Seen, number: i64, from: i64, to: i64) -> protobuf.Seen {
+  if w.number == number {
+    protobuf.Seen.seen(number, w.from, w.to, true)
+  } else {
+    protobuf.Seen.seen(number, from, to, false)
+  }
+}
+
+// All pieces behind each other, which means the same as one message. The message around it ends at `end`.
+proc protobuf.pieces(ref s: Str, w: protobuf.Seen, end: i64) -> Str {
+  loop (out: Str = text.slice(s, w.from, w.to), i: i64 = w.to) -> Str {
+    let field(number, wire, value, next) = protobuf.field(s, i, end);
+    if end <= i || next < 0 {
+      break(out)
+    } else if number == w.number && wire == 2 {
+      let piece = text.slice(s, value, next);
+      let out = Str.concat(out, piece);
+      Str.drop(piece);
+      continue(out, next)
+    } else {
+      continue(out, next)
+    }
+  }
+}
+
+// Reads the bytes of `s` from `from` to `to` into the message `x`. It stands in a proc of its own so that the caller does not have the whole message among
+// its variables.
+proc protobuf.onto(
+  ghost T: Own, x: protobuf.Far(T),
+  read: proc(x: T, ref s: Str, from: i64, to: i64, depth: i64) -> protobuf.Got(T), ref s: Str,
+  from: i64, to: i64, depth: i64
+) -> protobuf.Got(protobuf.Far(T)) {
+  let got(x, why) = read(protobuf.back(x), s, from, to, depth);
+  protobuf.Got.got(protobuf.away(x), why)
+}
+
+// Appends the message `x` as the field `number`.
+proc protobuf.push_far(
+  ghost T: Own, out: Str, number: i64, ref x: protobuf.Far(T), push: proc(out: Str, ref x: T) -> Str
+) -> Str {
+  let part = push("", x.at.it);
+  let out = protobuf.push_bytes(out, number, part);
+  Str.drop(part);
+  out
+}
+
+// What the number of a field of this kind means: its sign, and whether it has 32 bits. A `float` has the bits of the `f64`.
+fn protobuf.meaning(kind: i64, n: i64) -> i64 {
+  match kind {
+    2 => f64.to_bits(pack.widen(n, 23, 127)),
+    5 => protobuf.low32(n),
+    14 => protobuf.low32(n),
+    15 => protobuf.low32(n),
+    7 => i64.and(n, 4294967295),
+    13 => i64.and(n, 4294967295),
+    8 => if n == 0 { 0 } else { 1 },
+    17 => protobuf.low32(protobuf.unzigzag(i64.and(n, 4294967295))),
+    18 => protobuf.unzigzag(n),
+    _ => n,
+  }
+}
+
+// Appends a number without its field; the way back from `protobuf.meaning`. Of a number that is too large for 32 bits the lower ones are written.
+fn protobuf.push_meant(out: Str, kind: i64, n: i64) -> Str {
+  let n = match kind {
+    2 => pack.single(f64.from_bits(n)),
+    5 => protobuf.low32(n),
+    14 => protobuf.low32(n),
+    17 => protobuf.low32(n),
+    13 => i64.and(n, 4294967295),
+    _ => n,
+  };
+  protobuf.push_number(out, kind, n)
+}
+
+// Appends a field with a number.
+fn protobuf.put(out: Str, number: i64, kind: i64, n: i64) -> Str {
+  protobuf.push_meant(protobuf.push_tag(out, number, protobuf.wire(kind)), kind, n)
+}
+
+// Appends a list of numbers, `packed` in one row or each for itself.
+proc protobuf.put_all(
+  ghost T: Type, out: Str, number: i64, kind: i64, packed: Bool, ref v: vec.Vec(T),
+  raw: (x: T) -> i64
+) -> Str {
+  if vec.len(v) == 0 {
+    out
+  } else if packed {
+    let row = for x in v with row: Str = "" { protobuf.push_meant(row, kind, raw(x)) };
+    let out = protobuf.push_bytes(out, number, row);
+    Str.drop(row);
+    out
+  } else {
+    for x in v with out: Str = out { protobuf.put(out, number, kind, raw(x)) }
+  }
+}
+
+// Adds the numbers of a field to a list: one, or a row of them. `why`: "the numbers in a row are cut off", or "".
+proc protobuf.take_all(
+  ghost T: Type, v: vec.Vec(T), ref s: Str, f: protobuf.Field, kind: i64, make: (n: i64) -> T
+) -> protobuf.Got(vec.Vec(T)) {
+  let wire = protobuf.wire(kind);
+  if f.wire != 2 {
+    protobuf.Got.got(vec.push(v, make(protobuf.meaning(kind, f.value))), "")
+  } else {
+    let size = if wire == 1 { 8 } else { 4 };
+    loop (v: vec.Vec(T) = v, i: i64 = f.value) -> protobuf.Got(vec.Vec(T)) {
+      let varint(n, next) = if wire == 0 {
+        protobuf.varint(s, i, f.next)
+      } else if f.next - i < size {
+        protobuf.Varint.varint(0, -1)
+      } else {
+        protobuf.Varint.varint(protobuf.little(s, i, size), i + size)
+      };
+      if f.next <= i {
+        break(protobuf.Got.got(v, ""))
+      } else if next < 0 {
+        break(protobuf.Got.got(v, "the numbers in a row are cut off"))
+      } else {
+        continue(vec.push(v, make(protobuf.meaning(kind, n))), next)
+      }
+    }
+  }
+}
+
+// Whether the bytes of a string are UTF-8.
+fn protobuf.is_text(ref s: Str) -> Bool { text.utf8_end(s) == Str.len(s) }
+
+// The first of two errors: `why`, or if that is "" the one of the field `at`, or "".
+fn protobuf.why(why: Str, at: Str, bad: Str) -> Str {
+  if Str.len(why) == 0 && 0 < Str.len(bad) {
+    let _ = Str.drop(why);
+    json.within(at, bad)
+  } else {
+    let _ = Str.drop(at);
+    let _ = Str.drop(bad);
+    why
   }
 }

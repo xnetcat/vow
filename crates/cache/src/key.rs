@@ -90,10 +90,18 @@ fn of_text(text: &[u8]) -> Result<Key, String> {
 /// Where programs keep what they remember, below a home.
 const STATE: &str = if cfg!(target_os = "macos") { "Library/Application Support" } else { ".local/state" };
 
+/// Whether there can be a key: on Windows only the one in [`KEY_VAR`], since nothing here asks there who made a file and who can read it.
+pub fn possible() -> bool {
+    cfg!(unix) || std::env::var_os(KEY_VAR).is_some_and(|v| !v.is_empty())
+}
+
 /// Where the key of this user is, in the place for what programs remember on this system.
 fn file() -> Result<PathBuf, String> {
     let named = |var: &str| std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute());
-    let state = if cfg!(windows) { named("LOCALAPPDATA") } else { named("XDG_STATE_HOME").or_else(|| Some(named("HOME")?.join(STATE))) };
+    if !possible() {
+        return Err(format!("vow keeps no key in a file on this system; {KEY_VAR} can have one"));
+    }
+    let state = named("XDG_STATE_HOME").or_else(|| Some(named("HOME")?.join(STATE)));
     state.map(|s| s.join("vow").join("key")).ok_or_else(|| format!("no home directory is set to keep a key in, and no {KEY_VAR}"))
 }
 

@@ -15,6 +15,7 @@ pub mod files;
 pub mod fmt;
 pub mod foreign;
 #[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(windows, path = "host/windows.rs")]
 pub mod host;
 pub mod library;
 pub use vow_lsp::{disk, json};
@@ -22,6 +23,7 @@ pub mod ends;
 pub mod load;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod measure;
+pub mod order;
 pub mod pkg;
 pub mod remember;
 pub mod render;
@@ -76,6 +78,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("search.vow", include_str!("../../../std/search.vow")),
     ("derive.vow", include_str!("../../../std/derive.vow")),
     ("cli.vow", include_str!("../../../std/cli.vow")),
+    ("row.vow", include_str!("../../../std/row.vow")),
     ("api.vow", include_str!("../../../std/api.vow")),
     ("api/wire.vow", include_str!("../../../std/api/wire.vow")),
     ("api/page.vow", include_str!("../../../std/api/page.vow")),
@@ -186,6 +189,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("fun.vow", include_str!("../../../std/fun.vow")),
     ("hash.vow", include_str!("../../../std/hash.vow")),
     ("shared.vow", include_str!("../../../std/shared.vow")),
+    ("order.vow", include_str!("../../../std/order.vow")),
     ("md.vow", include_str!("../../../std/md.vow")),
     ("mdtables.vow", include_str!("../../../std/mdtables.vow")),
     ("toml.vow", include_str!("../../../std/toml.vow")),
@@ -228,6 +232,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("stats.vow", include_str!("../../../std/stats.vow")),
     ("fft.vow", include_str!("../../../std/fft.vow")),
     ("graph.vow", include_str!("../../../std/graph.vow")),
+    ("arena.vow", include_str!("../../../std/arena.vow")),
     ("lru.vow", include_str!("../../../std/lru.vow")),
     ("trie.vow", include_str!("../../../std/trie.vow")),
     ("bloom.vow", include_str!("../../../std/bloom.vow")),
@@ -308,6 +313,8 @@ pub const FIRST_USER_FILE: u32 = STD_FILES.len() as u32;
 pub trait DeclChecker {
     /// Checks one declaration; same contract as [`Env::check_decl`].
     fn check_decl(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>>;
+    /// Same as [`Env::place`].
+    fn place(&mut self, checked: &Decl, at: Span);
     /// The environment of everything checked so far.
     fn env(&self) -> &Env;
     /// How many declarations were taken from a cache instead of being checked.
@@ -339,6 +346,10 @@ impl DeclChecker for Env {
         Env::check_decl(self, decl)
     }
 
+    fn place(&mut self, checked: &Decl, at: Span) {
+        Env::place(self, checked, at);
+    }
+
     fn env(&self) -> &Env {
         self
     }
@@ -355,6 +366,10 @@ impl DeclChecker for Env {
 impl DeclChecker for vow_cache::CachedEnv {
     fn check_decl(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
         vow_cache::CachedEnv::check_decl(self, decl)
+    }
+
+    fn place(&mut self, checked: &Decl, at: Span) {
+        vow_cache::CachedEnv::place(self, checked, at);
     }
 
     fn env(&self) -> &Env {
@@ -390,7 +405,7 @@ impl DeclChecker for vow_cache::CachedEnv {
 pub const CACHE_DIR_VAR: &str = "VOW_CACHE_DIR";
 /// The cache directory used when [`CACHE_DIR_VAR`] is unset, relative to the working
 /// directory.
-pub const DEFAULT_CACHE_DIR: &str = ".vow-cache";
+pub const DEFAULT_CACHE_DIR: &str = vow_cache::USUAL;
 
 /// The checker to use. Every declaration the kernel accepts is re-verified by the
 /// independent second checker (`vow-recheck`) unless `recheck` is false; a declaration
@@ -426,11 +441,12 @@ pub fn new_checker_with(no_cache: bool, second: Option<Box<dyn vow_cache::Second
 }
 
 /// A part of the cache that was opened. If it cannot be used, that is said, once in each run, and everything goes on without it.
+/// Where there is none for anybody (docs/TRUST.md), nobody wants to read that each time.
 pub fn usable<T>(opened: std::io::Result<T>) -> Option<T> {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     opened
         .inspect_err(|e| {
-            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            if vow_cache::possible() && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 complain!("warning: the cache, or a part of it, cannot be used: {e}");
             }
         })
@@ -605,6 +621,12 @@ fn parse_for(loaded: &load::Loaded, tests: bool, cache: Option<vow_cache::Cache>
     Parsed { sources, diags, decls, derived, packages, foreign, libraries: loaded.ffi.clone() }
 }
 
+/// The rules about the whole of a program whose declarations are right, for each way of checking one. `own`: the files of the user.
+pub(crate) fn check_whole(env: &vow_kernel::Env, own: &HashSet<u32>) -> Vec<Diag> {
+    let window = env.decl(load::WINDOW_START).map(|_| load::WINDOW_START);
+    vow_lower::check_whole(env, &|file| own.contains(&file), window)
+}
+
 /// Parses the standard library and the loaded files, then checks every declaration in
 /// order. Nothing is checked when loading or parsing reported an error. When every
 /// declaration checks, the type of `main` (if there is one) and the signatures of `extern`s
@@ -650,9 +672,11 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     }
     // The rules for `main` (LANGUAGE.md 9.1), if the file has one, and those of the host
     // interface (9.4) for every `extern` and `export`, reachable or not, so that a program
-    // that checks is not refused for them by `build`.
+    // that checks is not refused for them by `build`. And those of `std/order.vow`.
     if diags.is_empty() {
-        diags.extend(vow_lower::check_interface(checker.env()));
+        let env = checker.env();
+        let own: HashSet<u32> = decls.iter().filter(|(user, _)| *user).map(|(_, d)| d.span().file).collect();
+        diags.extend(check_whole(env, &own));
     }
     let (axioms, laws) = axioms_used(checker.env(), &own);
     let packages = packages.into_values().collect();
@@ -702,7 +726,7 @@ impl Checking {
             return None;
         }
         // The only call to the checker.
-        let checked = vow_syntax::check_made(decl, from, |d| checker.check_decl(d));
+        let checked = vow_syntax::check_made(decl, from, checker, |c, d| c.check_decl(d), |c, d, at| c.place(d, at));
         let elaborated = match checked {
             Ok(d) => Some(d),
             Err(ds) => {
@@ -881,11 +905,12 @@ pub enum Target {
     LinuxArm64,
     MacosArm64,
     MacosX86_64,
+    WindowsX86_64,
 }
 
 impl Target {
     /// Every target with the name that `--target` takes.
-    pub const ALL: [(&str, Target); 7] = [
+    pub const ALL: [(&str, Target); 8] = [
         ("wasm", Target::Wasm),
         ("wasi", Target::Wasi),
         ("component", Target::Component),
@@ -893,6 +918,7 @@ impl Target {
         ("linux-arm64", Target::LinuxArm64),
         ("macos-arm64", Target::MacosArm64),
         ("macos-x86_64", Target::MacosX86_64),
+        ("windows-x86_64", Target::WindowsX86_64),
     ];
 
     pub fn name(self) -> &'static str {
@@ -918,13 +944,14 @@ impl Target {
             Target::LinuxArm64 => vow_backend::Target::Arm64Linux,
             Target::MacosArm64 => vow_backend::Target::Arm64Macos,
             Target::MacosX86_64 => vow_backend::Target::X86_64Macos,
+            Target::WindowsX86_64 => vow_backend::Target::X86_64Windows,
         }
     }
 }
 
 /// What `vow run` and `vow test` say where they cannot build a program.
 pub const NO_HOST: &str =
-    "there is no native target for this machine and system (vow has linux-x86_64, linux-arm64, macos-arm64 and macos-x86_64)";
+    "there is no native target for this machine and system (vow has linux-x86_64, linux-arm64, macos-arm64, macos-x86_64 and windows-x86_64)";
 
 /// Lowers and emits a checked program. Errors are `E3xxx` diagnostics; a program that
 /// did not check (or that either checker rejected) is never emitted: its diagnostics are
@@ -1060,6 +1087,9 @@ fn native_by<T>(
 ) -> Result<T, Vec<Diag>> {
     if let Some(import) = program.imports.iter().find(|i| i.c.is_none()) {
         return Err(vec![extern_without_host(checked, target, &import.module, &import.name)]);
+    }
+    if let Some(import) = program.imports.iter().find(|i| i.c.is_some() && target == Target::WindowsX86_64) {
+        return Err(vec![foreign::not_on_windows(checked, &import.module, &import.name)]);
     }
     foreign::find_libraries(checked, &mut program, target)?;
     let options = vow_backend::Options { nested: nesting.nested.clone(), ..options.clone() };

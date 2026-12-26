@@ -125,6 +125,7 @@ fn emulated(elf: &[u8]) -> Option<Vec<u8>> {
     let path = std::env::temp_dir().join(format!("vow-crypt-{}.elf", std::process::id()));
     std::fs::write(&path, elf).expect("write");
     // The emulator refuses a file that is not executable.
+    #[cfg(unix)]
     std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700)).expect("mode");
     let ran = ["qemu-aarch64", "qemu-aarch64-static"].iter().find_map(|q| std::process::Command::new(q).arg(&path).output().ok());
     let _ = std::fs::remove_file(&path);

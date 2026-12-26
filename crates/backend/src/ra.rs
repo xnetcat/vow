@@ -81,6 +81,8 @@ pub(crate) struct Machine {
 
 pub(crate) static X86: Machine =
     Machine { ints: &ORDER, floats: &XMMS, int_args: &ARG_REGS, float_args: &FARG_REGS, arm64: false, lost: CALLER_SAVED, halves: 0 };
+/// The same for code that has the address of the memory in `r15`.
+pub(crate) static X86_WITHOUT_R15: Machine = Machine { ints: ORDER.split_at(ORDER.len() - 1).0, ..X86 };
 
 /// Where the first argument slots and result slots of a call travel.
 pub(crate) const ARG_REGS: [u8; 6] = [RDI, RSI, RCX, R8, R9, R10];

@@ -907,21 +907,21 @@ fn encoding.form(ref s: Str) -> Str {
   )
 }
 
-fn encoding.unpercent_from(ref s: Str, plus: Bool, i: i64, r: Str) -> encoding.Decoded
-  where 0 <= i decreases Str.len(s) - i {
-  if i < Str.len(s) {
-    let c = s[i];
+fn encoding.unpercent_from(ref p: text.Part, plus: Bool, i: i64, r: Str) -> encoding.Decoded
+  where 0 <= i decreases text.part_len(p) - i {
+  if i < text.part_len(p) {
+    let c = p[i];
     if c != '%' {
       encoding.unpercent_from(
-        s, plus, i + 1, text.push_byte(r, if plus && c == '+' { ' ' } else { c })
+        p, plus, i + 1, text.push_byte(r, if plus && c == '+' { ' ' } else { c })
       )
     } else {
-      let high = encoding.nibble_value(text.byte_at(s, i + 1));
-      let low = encoding.nibble_value(text.byte_at(s, i + 2));
+      let high = encoding.nibble_value(text.part_byte(p, i + 1));
+      let low = encoding.nibble_value(text.part_byte(p, i + 2));
       if high < 0 || low < 0 {
         encoding.wrong(r, i)
-      } else if i < Str.len(s) - 2 {
-        encoding.unpercent_from(s, plus, i + 3, text.push_byte(r, high * 16 + low))
+      } else if i < text.part_len(p) - 2 {
+        encoding.unpercent_from(p, plus, i + 3, text.push_byte(r, high * 16 + low))
       } else {
         encoding.wrong(r, i)
       }
@@ -931,16 +931,20 @@ fn encoding.unpercent_from(ref s: Str, plus: Bool, i: i64, r: Str) -> encoding.D
   }
 }
 
-// The bytes that `s` stands for: `%` and two digits is a byte, and everything else is itself. A `%`
-// without two digits is an error at its place.
-fn encoding.unpercent(ref s: Str) -> encoding.Decoded {
-  encoding.unpercent_from(s, false, 0, text.with_capacity(Str.len(s)))
+// The bytes that `p` stands for: `%` and two digits is a byte, and everything else is itself. A `%`
+// without two digits is an error at its place, counted from the beginning of `p`.
+fn encoding.unpercent_part(ref p: text.Part) -> encoding.Decoded {
+  encoding.unpercent_from(p, false, 0, text.with_capacity(text.part_len(p)))
 }
 
+fn encoding.unpercent(ref s: Str) -> encoding.Decoded { encoding.unpercent_part(text.whole(s)) }
+
 // The same for a field of a form, where `+` is a space.
-fn encoding.unform(ref s: Str) -> encoding.Decoded {
-  encoding.unpercent_from(s, true, 0, text.with_capacity(Str.len(s)))
+fn encoding.unform_part(ref p: text.Part) -> encoding.Decoded {
+  encoding.unpercent_from(p, true, 0, text.with_capacity(text.part_len(p)))
 }
+
+fn encoding.unform(ref s: Str) -> encoding.Decoded { encoding.unform_part(text.whole(s)) }
 
 // ----- Characters in UTF-8 -----
 

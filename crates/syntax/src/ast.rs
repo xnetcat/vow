@@ -441,7 +441,8 @@ impl Rounds {
 /// `ghost? name: ty = init`.
 #[derive(Clone, Debug)]
 pub struct LoopVar {
-    pub ghost: bool,
+    /// `Ghost`, `Many`, or `Ref` for one that is a view.
+    pub mult: Mult,
     pub name: Ident,
     pub ty: Expr,
     pub init: Expr,
@@ -456,6 +457,13 @@ pub struct Param {
     pub mult: Mult,
     pub name: Ident,
     pub ty: Expr,
+    pub span: Span,
+}
+
+/// The `ref` of `-> ref T`, or `ref(a, b)` with the parameters that the result is a part of.
+#[derive(Clone, Debug)]
+pub struct Lends {
+    pub of: Vec<Ident>,
     pub span: Span,
 }
 
@@ -510,6 +518,7 @@ pub enum Decl {
         name: Ident,
         params: Vec<Param>,
         ret: Expr,
+        lends: Option<Lends>,
         /// `decreases m` of a `fn`, or the `m` of `ends by m` of a `proc`.
         decreases: Option<Expr>,
         /// `ends` or `forever`, only of a `proc`.
@@ -529,6 +538,7 @@ pub enum Decl {
         name: Ident,
         params: Vec<Param>,
         ret: Expr,
+        lends: Option<Lends>,
         link: Link,
         span: Span,
     },

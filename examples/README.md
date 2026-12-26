@@ -15,6 +15,7 @@ call C (`cocoa/`, `sqlite/`) run only on the systems that their `vow.pkg` names,
 | `div.vow` | checked division: the proof that the divisor is not zero comes from `if b == 0` |
 | `bounded.vow` | a bounded type whose bounds are ghost fields, with proofs that the compiler finds; `std.subst` at run time |
 | `loop.vow` | a tail-recursive loop over 200 million iterations, and Collatz steps |
+| `views.vow` | the longest word of a text, found through views: functions that return a part of what they borrow (`-> ref`), and no copy |
 | `light.vow` | a state machine over an enum, with a proof that three steps return to the start |
 | `nat.vow` | natural numbers with proofs by induction, next to runtime code on i64 |
 | `generic.vow` | polymorphic data and functions instantiated at closed types; `Unit` results |
@@ -36,6 +37,8 @@ call C (`cocoa/`, `sqlite/`) run only on the systems that their `vow.pkg` names,
 | `matrix.vow` | the product of two matrices in flat arrays: `r * w + c < h * w` for every index |
 | `wrap.vow` | wraps text to a width |
 | `queue.vow` | a priority queue as a binary heap in a vector |
+| `playlist.vow` | a list in two directions, whose songs name each other and are owned by an arena (`std/arena.vow`) |
+| `friends.vow` | a graph with cycles: whom one can reach, also after somebody left |
 | `turnstile.vow` | a small state machine, and that nothing leaves one of its states |
 | `gate.vow` | a turnstile with every way to use it (`std/model.vow`): what holds in all states, a shortest way to one where it does not, and what is never reached |
 | `lock.vow` | a lock whose threads sleep, in every order in which three threads can use it: the first version loses a wake-up, the second is repaired |
@@ -49,6 +52,7 @@ call C (`cocoa/`, `sqlite/`) run only on the systems that their `vow.pkg` names,
 | `parallel.vow` | primes counted with `par let`; a vector made, folded and sorted by several threads (`std/par.vow`) |
 | `ledger/` | three files with imports; an account type whose balance is proved to stay in `0..=limit` |
 | `workers.vow` | threads and channels (`spawn`, `std/chan.vow`): workers that take jobs, and a thread that keeps what they share and answers questions about it |
+| `philosophers.vow` | five threads and five locks, of which each thread needs two: the levels of `std/order.vow` prove that they never wait for each other in a circle |
 | `wc.vow` | counts lines, words and bytes of files or the standard input, as the system's `wc` does |
 | `grep.vow` | prints the lines with a word in them; the statuses 0, 1 and 2 of `grep` |
 | `copy.vow` | copies a file, reads both back and compares them byte by byte |
