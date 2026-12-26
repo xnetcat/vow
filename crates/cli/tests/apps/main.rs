@@ -377,3 +377,36 @@ fn the_cases_on_windows() {
     }
     assert!(all.is_empty(), "{} faults\n{}", all.len(), all.join("\n"));
 }
+
+/// The tools that write a file again, on Windows: it has the new content, stays read-only if it was, and nothing else is left in the directory.
+#[cfg(windows)]
+#[test]
+fn a_changed_file_on_windows() {
+    let top = TempDir::new("changed");
+    let patch = "--- f\n+++ f\n@@ -1 +1 @@\n-a = 1\n+a = 2\n";
+    let work: [(&str, &[&str], &str); 4] = [
+        ("vsed", &["-i", "s/1/2/", "f"], ""),
+        ("vreplace", &["1", "2", "f"], ""),
+        ("vtoml", &["set", "f", "a", "2"], ""),
+        ("vdiff", &["--apply"], patch),
+    ];
+    for (tool, args, input) in work {
+        let exe = top.path(&format!("{tool}.exe"));
+        build(tool, &exe, &[]);
+        for read_only in [false, true] {
+            let files = top.path(&format!("{tool}-{read_only}"));
+            std::fs::create_dir(&files).expect("a directory");
+            let f = files.join("f");
+            std::fs::write(&f, "a = 1\n").expect("a file");
+            let mut mode = f.metadata().expect("metadata").permissions();
+            mode.set_readonly(read_only);
+            std::fs::set_permissions(&f, mode).expect("permissions");
+            let (_, err, status) = say(&mut Command::new(&exe), args, input.as_bytes(), &files);
+            assert_eq!((status, &err[..]), (Some(0), ""), "{tool}, read-only: {read_only}");
+            assert_eq!(std::fs::read_to_string(&f).expect("a text"), "a = 2\n", "{tool}");
+            assert_eq!(f.metadata().expect("metadata").permissions().readonly(), read_only, "{tool}");
+            let names: Vec<_> = std::fs::read_dir(&files).expect("a directory").map(|e| e.expect("an entry").file_name()).collect();
+            assert_eq!(names, ["f"], "{tool}");
+        }
+    }
+}

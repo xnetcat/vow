@@ -576,7 +576,7 @@ mod here {
             assert!(made.status.success(), "{made:?}");
             let path = sub.to_str().expect("a text").replace('\\', "/");
             let ran = p.run(target, &["short", "dead", "whole", "junction"], b"", &dir.0);
-            let want: String = ["a", "sub/ü/gone", &path, &path].map(|to| format!("{to} {}\n", to.len())).concat();
+            let want: String = ["a", "sub/ü/gone", path.as_str(), path.as_str()].map(|to| format!("{to} {}\n", to.len())).concat();
             assert_eq!((ran.text(), ran.status), (&want[..], Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
         }
     }
