@@ -626,8 +626,9 @@ fn hashes_do_not_leave_the_library_unseen() {
     // saved. `test.same_everywhere` in `std/bloom.vow` has the bits of one.
     let bloom = ["bloom.hash"];
     // The pages of a database are found by their number. `tree_page` changes the note that a page was looked at. The writers sort the numbers
-    // first (`sqlite.keys`).
-    let sqlite = ["find_row", "page", "poke", "tree_page", "write_journal", "write_log", "write_pages"].map(|n| format!("sqlite.{n}"));
+    // first (`sqlite.keys`). `make_room` counts pages: the proof that a difference of two numbers of entries fits looks into the table.
+    let sqlite =
+        ["find_row", "make_room", "page", "poke", "tree_page", "write_journal", "write_log", "write_pages"].map(|n| format!("sqlite.{n}"));
     let mut seen = [&ui[..], &others[..], &lru[..], &bloom[..], &sqlite.each_ref().map(String::as_str)[..]].concat();
     seen.sort_unstable();
     assert_eq!(using.iter().map(String::as_str).collect::<Vec<_>>(), seen);

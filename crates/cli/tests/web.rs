@@ -1105,8 +1105,8 @@ fn a_program_that_never_ends_is_stopped() {
             ),
         );
     }
-    let calls = "extern proc ask(n: i64) -> i64 = \"page\" \"ask\";\nproc spin(n: i64) -> i64 { loop (i: i64 = n) -> i64 { if i == 0 { break(0) } else { continue(i64.or(i * 3, 1)) } } }\n\
-                 proc turns(n: i64, k: i64) -> i64 { loop (i: i64 = k, s: i64 = n) -> i64 { if i < 1 { break(i64.and(s, 1023)) } else { continue(i - 1, i64.xor(s * 31, i)) } } }\n\
+    let calls = "extern proc ask(n: i64) -> i64 = \"page\" \"ask\";\nproc spin(n: i64) -> i64 { loop (i: i64 = n) -> i64 { if i == 0 { break(0) } else { continue(i64.or(i *% 3, 1)) } } }\n\
+                 proc turns(n: i64, k: i64) -> i64 { loop (i: i64 = k, s: i64 = n) -> i64 { if i < 1 { break(i64.and(s, 1023)) } else { continue(i - 1, i64.xor(s *% 31, i)) } } }\n\
                  export proc asks(n: i64) -> i64 { loop (k: i64 = 0) -> i64 { if k == n { break(turns(k, 1000000)) } else { let a = ask(k); continue(k + 1) } } }\n\
                  export proc spins() -> i64 { spin(1) }\nexport proc small(n: i64) -> i64 { turns(n, 1000000) }\n";
     let source_of_calls = dir.join("asks.vow");

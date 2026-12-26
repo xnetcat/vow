@@ -364,8 +364,8 @@ fn constants_and_tables() {
 /// A function that C calls ends the process like a program of its own: with the place in the text, in every kind of file.
 #[test]
 fn a_library_for_c() {
-    if native() == "macos-x86_64" {
-        return; // It has no libraries.
+    if ["macos-x86_64", "windows-x86_64"].contains(&native()) {
+        return; // They have no libraries.
     }
     let text = "export fn t.next(a: i64) -> i64 { a + 1 }\nexport fn t.wraps(a: i64) -> i64 { a +% 1 }\n";
     let c = "#include <stdint.h>\n#include <stdio.h>\nint64_t t_next(int64_t); int64_t t_wraps(int64_t);\n\

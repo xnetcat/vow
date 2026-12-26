@@ -198,6 +198,7 @@ const TESTED: &[&str] = &[
     "ui/picture.vow",
     "ui/reader.vow",
     "ui/shell.vow",
+    "ui/socket.vow",
     "ui/stage.vow",
     "ui/truetype.vow",
     "ui/valid.vow",

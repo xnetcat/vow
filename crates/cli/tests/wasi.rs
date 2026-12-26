@@ -269,7 +269,7 @@ fn a_sum_that_does_not_fit() {
         }
     }
     let (_, exports) = interface(&build("export fn double(n: i64) -> i64 { n * 2 }\n").expect("built"));
-    assert_eq!(exports, ["double", "memory"]);
+    assert_eq!(exports, ["main", "double", "memory"]);
 }
 
 fn build(text: &str) -> Result<Vec<u8>, String> {

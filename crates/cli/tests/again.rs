@@ -372,8 +372,10 @@ fn code_is_made_again_only_for_another_program() {
     let plain = build();
     let no_opt = [&plain[..], &["--no-opt"]].concat();
     let wasm = ["build", "main.vow", "-o", "built", "--target", "wasm"];
-    let cases: [(&str, String, bool, &[&str]); 6] = [
-        ("a comment", format!("// Numbers.\n{num}"), true, &plain),
+    let cases: [(&str, String, bool, &[&str]); 7] = [
+        ("a comment", format!("{num}// Numbers.\n"), true, &plain),
+        // The program says in which line a sum does not fit.
+        ("a line above a sum", format!("// Numbers.\n{num}"), false, &plain),
         ("a proof", num.replace("0 <= num.up(x) { auto }", "0 <= num.up(x) { if x < 0 { auto } else { auto } }"), true, &plain),
         ("something nobody uses", format!("{num}\nfn num.more(x: i64) -> i64 {{ x * 3 }}\n"), true, &plain),
         ("a function", num.replace("{ x + x }", "{ x + x + x }"), false, &plain),
