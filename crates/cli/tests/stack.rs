@@ -159,32 +159,34 @@ export fn small(n: i64) -> i64 { i64.xor(n, 5) }
     assert_eq!(out.matches("): at most ").count(), 1, "{out}");
 }
 
-/// AppKit calls the program back, and on Linux the window starts other programs by C: nobody knows how much stack that takes.
+/// AppKit calls the program back, and on Linux the window speaks to the screen by functions of C: nobody knows how much stack that takes.
 #[test]
 fn a_window_has_no_bound() {
     use vow_cli::{check_loaded, load, new_checker, stack::Report, window_host, Target, FIRST_USER_FILE};
     let page = root().join("crates/cli/tests/ui/window.vow");
     let page = page.to_str().unwrap();
-    let check = |target| {
-        let loaded = load::load_window(page, FIRST_USER_FILE, window_host(target).unwrap(), "w").ok().expect("load");
-        let checked = check_loaded(new_checker(false, true), &loaded);
+    let check = |targets: [Target; 2]| {
+        let loaded = load::load_window(page, FIRST_USER_FILE, window_host(targets[0]).unwrap(), "w").expect("load");
+        let checked = check_loaded(new_checker(true, false), &loaded);
         assert!(checked.ok(), "{:?}", checked.diags);
-        let report = Report::of(&checked, target, true).unwrap_or_else(|d| panic!("{d:?}"));
-        let (need, way) = report.main.as_ref().expect("a thread for the window");
-        assert!(need.is_none() && !way.is_empty() && report.exports.is_empty() && report.threads.is_none(), "{}", target.name());
-        assert_eq!(report.check(1 << 40).iter().map(|d| d.code).collect::<Vec<_>>(), ["E2700"], "{}", target.name());
-        report.text(&checked)
-    };
-    std::thread::scope(|s| {
-        for target in [Target::LinuxX86_64, Target::LinuxArm64, Target::MacosArm64, Target::MacosX86_64] {
-            s.spawn(move || {
-                let text = vow_kernel::with_big_stack(|| check(target));
-                assert!(text.starts_with(&format!("stack of main ({}): no bound\n", target.name())), "{text}");
-                assert!(text.contains("nobody knows how much stack the function of C takes"), "{text}");
-            });
+        for target in targets {
+            assert_eq!(window_host(target), window_host(targets[0]));
+            let report = Report::of(&checked, target, true).unwrap_or_else(|d| panic!("{d:?}"));
+            let (need, way) = report.main.as_ref().expect("a thread for the window");
+            let text = report.text(&checked);
+            assert!(need.is_none() && !way.is_empty() && report.exports.is_empty() && report.threads.is_none(), "{text}");
+            assert_eq!(report.check(1 << 40).iter().map(|d| d.code).collect::<Vec<_>>(), ["E2700"], "{text}");
+            assert!(text.starts_with(&format!("stack of main ({}): no bound\n", target.name())), "{text}");
+            assert!(text.contains("nobody knows how much stack the function of C takes"), "{text}");
         }
+    };
+    let mac = std::thread::scope(|s| {
+        let mac = s.spawn(|| vow_kernel::with_big_stack(|| check([Target::MacosArm64, Target::MacosX86_64])));
+        vow_kernel::with_big_stack(|| check([Target::LinuxX86_64, Target::LinuxArm64]));
+        mac.join()
     });
-    // By the command: the window has an answer, and the page alone is no library for C.
+    assert!(mac.is_ok());
+    // By the command: the window has an answer, and a page without a `main` is no library for C.
     let out = vow(&["check", "--window", "--stack", page]);
     assert!(
         out.status == Some(0) && out.stdout.contains("no bound") && !out.stdout.contains("called by C"),
@@ -194,7 +196,12 @@ fn a_window_has_no_bound() {
     );
     let out = vow(&["check", "--window", "--stack", "--most", "8M", page]);
     assert!(out.status == Some(1) && out.stderr.contains("error[E2700]"), "{}{}", out.stdout, out.stderr);
-    let out = vow(&["check", "--stack", page]);
+    let dir = TempDir::new("stack-page");
+    let alone = dir.path("page.vow");
+    let text = std::fs::read_to_string(page).unwrap();
+    assert_eq!(text.matches("proc main() {}").count(), 1);
+    std::fs::write(&alone, text.replace("proc main() {}", "")).unwrap();
+    let out = vow(&["check", "--stack", alone.to_str().unwrap()]);
     assert!(out.status == Some(2) && out.stdout.is_empty() && out.stderr.contains("--window --stack"), "{}{}", out.stdout, out.stderr);
 }
 

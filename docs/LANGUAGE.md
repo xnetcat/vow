@@ -2313,7 +2313,7 @@ no bound: `total` (tree.vow:5:1): as deep as the data it takes apart
 
 `-> C ?` at the end of a way stands for a function of C.
 
-With `--window` it is about the program that shows a page in a window. That one has no bound: it calls the system, on macOS AppKit, which calls
+With `--window` it is about the program that shows a page in a window. That one has no bound: it calls C, on macOS AppKit, which calls
 back into the program, and nobody knows how much stack that takes. `--stack` takes no `--target`: a WebAssembly module and a page run on the
 stack of their host. An overflow there ends the program, too (9.4).
 
