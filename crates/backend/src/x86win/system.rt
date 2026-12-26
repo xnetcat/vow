@@ -1202,10 +1202,11 @@ fn sys_fsync(number) {
 }
 
 fn sys_truncate(number, size) {
+  if size < 0 { return -EINVAL; }
   let d = take(number);
   if d == 0 { return -EBADF; }
   let e = -EINVAL;
-  if u32[d + KIND] == FILE && u32[d + FLAGS] & 3 && size >= 0 {
+  if u32[d + KIND] == FILE && u32[d + FLAGS] & 3 {
     // The new end of the file. The position of nobody changes, and what is new is zeros.
     let end[8];
     u64[end] = size;
@@ -1689,7 +1690,10 @@ fn rename_handle(handle, from, info, slash) {
     CloseHandle(there);
     if !known { return failure(); }
     let same = u32[mine + 28] == u32[other + 28] && u64[mine + 44] == u64[other + 44];
-    if !same {
+    if same {
+      // Nothing happens, also between two names of one file. Windows would take one of them away, and refuses a directory with open files.
+      if !other_capitals(from, to) { return 0; }
+    } else {
       if directory && !target { return -ENOTDIR; }
       if !directory && target { return -EISDIR; }
       // Windows does not replace a directory, not even one without files.
@@ -1712,6 +1716,18 @@ fn rename_handle(handle, from, info, slash) {
   }
   if removed { CreateDirectoryW(to, 0); }
   return -errno(code);
+}
+
+// Whether two paths of one file differ in the capitals of the last name, and in no letters.
+fn other_capitals(a, b) {
+  let n = wide_length(a);
+  if wide_length(b) != n || CompareStringOrdinal(a, n, b, n, 1) != 2 { return 0; }
+  while n > 0 {
+    n = n - 1;
+    if u16[a + 2 * n] != u16[b + 2 * n] { return 1; }
+    if u16[a + 2 * n] == '\' { return 0; }
+  }
+  return 0;
 }
 
 // Whether the path `b` is in the directory `a`, for which capitals and small letters are the same.

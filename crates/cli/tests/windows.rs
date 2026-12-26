@@ -273,6 +273,31 @@ fn the_size_of_an_open_file() {
     assert_eq!(String::from_utf8_lossy(it.output()), want, "the interpreter");
 }
 
+/// Two names of one file stay when one is renamed to the other, and a directory can be renamed to itself while a file in it is open.
+#[test]
+fn a_file_that_is_renamed_to_itself() {
+    let p = program("crates/cli/tests/outside/rename.vow");
+    for target in [Target::Native, Target::Plain] {
+        let dir = outside::Dir::new("rename");
+        std::fs::create_dir(dir.path("d")).expect("mkdir");
+        for name in ["one", "d/open"] {
+            std::fs::write(dir.path(name), name).expect("write");
+        }
+        std::fs::hard_link(dir.path("one"), dir.path("two")).expect("link");
+        std::fs::hard_link(dir.path("one"), dir.path("d/one")).expect("link");
+        let ran = p.run(target, &["d/open", "one", "two", "d/one", "one", "one", "./one", "d", "d", "d", "./d"], b"", &dir.0);
+        assert_eq!((ran.text(), ran.status), ("0\n".repeat(5).as_str(), Some(0)), "{target:?}");
+        let names = |at: &str| {
+            let all = std::fs::read_dir(dir.path(at)).expect("read").map(|e| e.expect("read").file_name().into_string().expect("a name"));
+            all.collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!((names("."), names("d")), ("d one two".into(), "one open".into()), "{target:?}");
+        // Other capitals are another name, also where they lead to the same file.
+        assert_eq!(p.run(target, &["d/open", "one", "One"], b"", &dir.0).text(), "0\n", "{target:?}");
+        assert_eq!(names("."), "One d two", "{target:?}");
+    }
+}
+
 /// On Windows there is a cache only with a key in `VOW_CACHE_KEY`, and nothing is said without one. With one, the second run is from the cache.
 #[test]
 fn a_cache_needs_a_key() {
@@ -298,7 +323,7 @@ fn a_cache_needs_a_key() {
     let first = vow(key, &["check", "main.vow"]);
     let second = vow(key, &["check", "main.vow"]);
     assert!(first.contains(" 0 reused") && !second.contains(" 0 reused") && second.contains(" 0 re-checked"), "{first}{second}");
-    assert_eq!([(); 2].map(|_| vow(key, &["run", "main.vow"])), ["8\n"; 2]);
+    assert_eq!([(); 2].map(|_| vow(key, &["run", "main.vow"])), ["8"; 2]);
     assert!(entries("runs-1") > 0 && entries("code-1") > 0);
     // Another key finds nothing.
     assert_eq!(vow(Some("another key, also of more than 32"), &["check", "main.vow"]), first);

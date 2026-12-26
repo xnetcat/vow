@@ -1002,6 +1002,7 @@ fn postgres(c: &mut TcpStream, mut says: impl FnMut(&str) -> Result<Vec<String>,
 /// Of two processes that make the table of the migrations at once, Postgres refuses one with a `unique` error: it tries again. A step
 /// with such an error, whose row is not there, has failed.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn migrations_on_postgres() {
     let (port, server) = serve(|mut c| {
         let (mut tries, mut heard) = (0, Vec::new());

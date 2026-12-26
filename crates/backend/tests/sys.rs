@@ -985,10 +985,15 @@ fn harmless(op: SysOp) -> Vec<i64> {
         .collect()
 }
 
+/// A program for Windows with one of these is not made (`x86win.rs`).
+fn refused(op: SysOp) -> bool {
+    cfg!(windows) && matches!(op, SysOp::Lock | SysOp::FindLock)
+}
+
 #[test]
 fn every_operation_runs_on_every_target() {
     // `crypt.rs` has the last four, which no system performs.
-    let rows = || SYS_TABLE.iter().filter(|r| r.op < SysOp::Processor);
+    let rows = || SYS_TABLE.iter().filter(|r| r.op < SysOp::Processor && !refused(r.op));
     let mut s = Steps::new();
     for row in rows() {
         s.sys(row.op, &harmless(row.op));
@@ -1054,7 +1059,7 @@ fn calls_of_sys(module: &[u8]) -> Vec<String> {
 fn no_operation_leaves_the_memory() {
     let end = INITIAL_MEMORY;
     let mut jobs: Vec<(String, Program)> = Vec::new();
-    for row in SYS_TABLE {
+    for row in SYS_TABLE.iter().filter(|r| !refused(r.op)) {
         for (i, a) in row.args.iter().enumerate() {
             let len = match a {
                 SysArg::Int | SysArg::Short | SysArg::Is(_) => continue,

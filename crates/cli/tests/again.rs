@@ -697,6 +697,7 @@ fn what_comes_out_of_a_pipe_is_checked_each_time() {
 /// What a program says of C is in several files: the types in one, the functions in another, and in the manifest who may call C and where the
 /// libraries are. A change to each of them counts.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows cannot call C yet")]
 fn a_program_that_calls_c() {
     let dir = TempDir::new("again-c");
     let cache = dir.path("cache");
@@ -748,6 +749,7 @@ fn a_program_that_calls_c() {
 
 /// What the library assumes of C for a window is listed after a change, too, when its files are not read again.
 #[test]
+#[cfg_attr(windows, ignore = "there are no windows of std/ui on Windows")]
 fn what_a_window_assumes_of_c_is_listed_each_time() {
     let page = std::fs::read_to_string(root().join("crates/cli/tests/ui/odd.vow")).expect("the page");
     let dir = TempDir::new("again-window-c");
@@ -948,7 +950,8 @@ fn what_may_be_imported_is_asked_again() {
     let cache = dir.path("cache");
     let inside = dir.path("inside");
     std::fs::create_dir(&inside).expect("mkdir");
-    let inside = inside.canonicalize().expect("a path");
+    // As `vow mcp` writes it.
+    let inside = vow_cli::disk::canonicalize(&inside).expect("a path");
     std::fs::write(dir.path("lib.vow"), "fn one() -> i64 { 1 }\n").expect("write");
     std::fs::write(inside.join("main.vow"), "import \"../lib.vow\";\n\nproc main() { print(one()); }\n").expect("write");
     for args in [&["check", "main.vow"][..], &["build", "main.vow", "-o", "built"], &["check", "main.vow", "--json"]] {
