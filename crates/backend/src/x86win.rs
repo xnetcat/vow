@@ -33,7 +33,7 @@ use crate::check::Uses;
 use crate::ra::{R10, R12, R13, R14, R15, R8, R9, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP};
 use crate::stack::{self, StackUse};
 use crate::x86::{Asm, Label};
-use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Code, Rm, Stack, COMMITTED, LEA, RESERVED, SIZE, SIZE_7, STATE};
+use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Code, Rm, Stack, COMMITTED, LEA, RESERVED, SIZE, SIZE_7};
 use crate::x86par::{self, Around, Threads};
 use crate::x86rt::{self, pop, push, Labels, Place};
 use crate::{BackendError, Options};
@@ -53,7 +53,7 @@ fn text() -> &'static str {
 /// Where the code is, as far as the emitters need an address: it starts a section.
 pub(crate) const ORIGIN: u64 = pe::BASE + pe::TEXT as u64;
 /// Where the runtime has how far from `gs` the address of the thread's block is.
-const SLOT: Rm = Rm::Abs(STATE + 3072);
+const SLOT: Rm = Rm::Abs(crate::state::x86::SLOT);
 /// Where a new thread finds its record, and what `x86.rs` has in `rbx`.
 const TASK: i32 = crate::a64par::TASK as i32;
 /// What [`probe`] makes sure of: more than a routine needs that is called with a lock.
@@ -512,11 +512,11 @@ mod tests {
     use super::*;
     use crate::x86opt::HEAP;
 
-    /// The memory of a program starts where `x86opt.rs` says, right behind the page with the state.
+    /// `system.rt` counts from the memory downwards to the same word.
     #[test]
-    fn the_slot_is_in_the_page_of_the_state() {
-        let Rm::Abs(at) = SLOT else { unreachable!() };
-        assert!((STATE + 1024 + 8 * i32::from(vow_ir::SECRET_WORDS)..HEAP - 8).contains(&at));
+    fn the_slot_is_the_same_in_the_runtime() {
+        assert_eq!(crate::state::x86::SLOT, HEAP - 0x1000 + 3072);
+        assert!(text().contains("\nconst SLOT = 0x1000 - 3072;"));
     }
 
     #[test]

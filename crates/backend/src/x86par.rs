@@ -92,10 +92,11 @@
 use crate::check::Uses;
 use crate::layout::Layout;
 use crate::ra::*;
+use crate::state::x86 as state;
 use crate::x86::{Asm, Label};
 use crate::x86c;
 use crate::x86mac;
-use crate::x86opt::{address, alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Code as _, Rm, COMMITTED, HEAP, LEA, SIZE, STATE};
+use crate::x86opt::{address, alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Code as _, Rm, COMMITTED, HEAP, LEA, SIZE};
 use crate::x86rt::{self, Labels, Place};
 use crate::x86win;
 use vow_ir::{Expr, FuncId, Program};
@@ -241,13 +242,13 @@ const MAX_STACK: i32 = 256 << 20;
 
 /// What all threads share, in the state page: the list of blocks, whether the pool was started, the size of a stack,
 /// and words that threads change often, each in a cache line of its own.
-const BLOCKS: Rm = Rm::Abs(STATE + 256);
-const POOL: Rm = Rm::Abs(STATE + 264);
-const IDLE: Rm = Rm::Abs(STATE + 384);
-const IDLE_HIGH: Rm = Rm::Abs(STATE + 388);
-const TOKENS: i32 = STATE + 512;
-const OUT_LOCK: i32 = STATE + 640;
-const GROW_LOCK: i32 = STATE + 768;
+const BLOCKS: Rm = Rm::Abs(state::BLOCKS);
+const POOL: Rm = Rm::Abs(state::POOL);
+const IDLE: Rm = Rm::Abs(state::IDLE);
+const IDLE_HIGH: Rm = Rm::Abs(state::IDLE + 4);
+const TOKENS: i32 = state::TOKENS;
+const OUT_LOCK: i32 = state::OUT_LOCK;
+const GROW_LOCK: i32 = state::GROW_LOCK;
 
 /// How often a thread looks for something before it sleeps, some tens of nanoseconds each.
 const SPINS: i64 = 200;
