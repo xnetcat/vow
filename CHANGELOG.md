@@ -6,9 +6,14 @@
 
 - **A sum, difference or product that does not fit into an `i64`** ends the program; before, it wrapped around. Where it is meant to wrap, write
   `+%`, `-%` or `*%`, or put `overflow wrap` into `vow.pkg`.
-- `sql.conn(..)`, for a driver of your own, takes the dialect in front of the state, such as `sql.Dialect.other()` (`E1008`).
+- `sql.conn(..)`, for a driver of your own, takes the dialect in front of the state, such as `sql.Dialect.other()` (`E1008`). The constructor
+  `sql.Conn.conn(..)` has the dialect in front, too, where it builds a connection (`E2002`) and in an arm of a `match` (`E2019`).
+- `text.hex_digits` takes a `text.Part` and not a `Str` (`E2002`): give it `text.whole(s)`.
 - A package may not be named like one of the new modules (`E4011`): `i8`, `i16`, `i32`, `i128`, `u8`, `u16`, `u32`, `u64`, `usize`, `operators`, `query`, `said`.
 - A program can no longer declare `i64.add_fits`, `i64.add_exact` or `i64.add_or_stop`, nor those of `sub` and `mul` (`E1003`).
+- The same holds for a new name of a module that the program imports: `net.part_v4`, `option.try_add`, `option.try_sub`, `option.try_mul`,
+  `row.within`, `row.reading`, `row.reader`, `row.is_narrow`, `row.is_own`, `sql.Dialect`, `sqlite.no_index`, `text.part_hex` and the new names of
+  `std/order.vow` (`E1003`).
 
 ### The language and its checkers
 
@@ -26,6 +31,13 @@
   says what a type has to have, `instance Rank(Seat) { fn le(a, b) { .. } }` gives it for one, and
   `fn least(ghost T: Type, a: T, b: T) -> T where T: Rank` asks for it. An instance with a law that is not proved does not compile. There is one instance for each type and
   interface, in the file of one of them, and calls cost nothing: they are specialised like all functions that are given as arguments.
+- `+`, `-`, `*`, `<`, `<=`, `>`, `>=`, `==` and `$"{x}"` work for every type with an instance of `std.Add`, `std.Sub`, `std.Mul`, `std.Ord`,
+  `std.Equal` or `std.Show`, and in a function with `where T: std.Ord`. An order has to be total and transitive, or the program does not compile.
+- A refinement type uses the instances of the type of its values, so `p <= q` means the same in every function. An instance of these interfaces for the
+  refinement itself is an error.
+- `instance std.Ord(D) by derive` and `instance std.Equal(D) by derive` write the comparison of all fields with the proofs of its laws; `std.Equal` takes
+  the `D.eq` of `derive (eq)`.
+- `for x in v` and `v[i]` work for a type `D` with functions `D.len` and `D.at`. An `at` with the result `-> ref T` lends the element.
 - A type parameter without `ghost` in a function that runs is `E3006` at that parameter, also in a function with `where T: ..`, and the message says what to write.
 - A name that comes twice among the parameters of a member or of the type in `instance I(Pair(A: Own, A: Own))` is an error at the second one, and so is an instance of
   an interface for `T: Type` for an owned type.
@@ -55,6 +67,7 @@
   parameter is called `x`.
 - In an editor a measure with braces, as in `decreases if n < 0 { 0 } else { n }`, belongs to the signature of its function. It was cut at the first `{`,
   and in a `rec` group no fields were offered for the result of such a function that comes later.
+- The editor shows no errors in the files of the library when the cache of the user is behind a symbolic link.
 - `vow bench` takes up to eight runs, not five, when a comparison is still open at the end of its time. Before, one run that the system had held up was
   enough for "no verdict", also when one program took twelve times as long as the other.
 
@@ -68,7 +81,8 @@
 - Channels with levels for other shapes: `order.open`, `order.send`, `order.recv`, `order.ask`, `order.next` and more. A thread may wait only above what it owes for
   the ends that it holds, and anything else does not compile. They cost what `std/chan.vow` does.
 - `std/query.vow`: a query is checked against the text of a schema while the program is compiled, for SQLite or for PostgreSQL. A wrong name, type or number of parameters, or a `null` where none can be, does not compile, and the message points at the place in the query.
-- `floor` of a real number is a real number in `std/sqlite.vow`, and `group by 2` counts the columns that `*` stands for.
+- `floor` of a real number is a real number in `std/sqlite.vow`: read it with `sql.read_real`, or write `cast(floor(x) as integer)`. `group by 2`
+  counts the columns that `*` stands for.
 - `std/u8.vow`, `u16`, `u32`, `i8`, `i16`, `i32` and `usize`: numbers of a fixed width, as refinements of `i64`. A number goes in where its bounds are proved;
   `u8.check(x)` tests, `u8.wrap(x)` keeps the lowest bits, and `u8.sat(x)` takes the nearest one. `u16.swap` and `u32.swap` change the order of the bytes.
 - `std/u64.vow`: whole numbers from 0 to 2^64 - 1 with their own comparison, division and decimal text.
