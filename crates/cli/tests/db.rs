@@ -1060,8 +1060,8 @@ fn time_to_connect() {
                     break;
                 }
                 let mut one = [0];
-                c.set_read_timeout(Some(Duration::from_millis(1))).expect("timeout");
-                if matches!(c.read(&mut one), Ok(0)) {
+                // macOS refuses a limit (EINVAL) once the client is gone.
+                if c.set_read_timeout(Some(Duration::from_millis(1))).is_err() || matches!(c.read(&mut one), Ok(0)) {
                     break;
                 }
             }
