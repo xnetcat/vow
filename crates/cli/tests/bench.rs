@@ -179,12 +179,13 @@ fn whole_programs_are_compared() {
     let seconds = if cfg!(windows) { "2" } else { "0.5" };
     let out = bench(&dir, &["--seconds", seconds, "--json", "--", "sh", "-c", "true", "--", "sh", "-c", slow]);
     assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+    // How many runs agree is up to the machine, on which other tests run, too; the rule has a test of its own beside `programs`.
+    let verdict = "['slower', 'unclear'].includes(j.among[0].verdict)";
     // Windows counts the time of a processor in steps of 16 ms.
     let least = if cfg!(windows) { ">=" } else { ">" };
-    let got = format!(
-        "[j.among[0].verdict, j.among[0].ratio > 2, j.benches.every(b => b.memory > 1e5 && b.cpu {least} 0 && b.file === null)].join()"
-    );
-    assert_eq!(node_json(&out.stdout, &got), "slower,true,true", "{}", out.stdout);
+    let got =
+        format!("[{verdict}, j.among[0].ratio > 2, j.benches.every(b => b.memory > 1e5 && b.cpu {least} 0 && b.file === null)].join()");
+    assert_eq!(node_json(&out.stdout, &got), "true,true,true", "{}", out.stdout);
     let out = bench(&dir, &["--seconds", "0.1", "--", "true", "--", "false", "--", "./nothing-here"]);
     assert_eq!(out.status, Some(1));
     assert!(
