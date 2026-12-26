@@ -1,0 +1,9 @@
+// expect: E2035
+// The archive ends before the file has the 6 bytes that its header says.
+import "std/tar.vow";
+
+fn archive_of(ref name: archive.Name) -> Str {
+  tar.finish(tar.data(tar.file(tar.writer(), name, 6, 420, 0), "hello", 5))
+}
+
+proc main() {}

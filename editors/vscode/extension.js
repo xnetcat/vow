@@ -3,6 +3,7 @@
 // extension needs neither a build nor dependencies.
 'use strict';
 
+const path = require('path');
 const vscode = require('vscode');
 const { spawn } = require('child_process');
 
@@ -35,8 +36,33 @@ function diagnostic(d) {
   const out = new vscode.Diagnostic(range(d.range), d.message, code(d.severity));
   out.code = d.code;
   out.source = d.source;
+  if (d.tags) out.tags = d.tags;
   return out;
 }
+
+function hint(h) {
+  const out = new vscode.InlayHint(position(h.position), h.label, h.kind);
+  out.tooltip = h.tooltip;
+  return out;
+}
+
+function lens(l) {
+  return new vscode.CodeLens(range(l.range), l.command);
+}
+
+/** What a lens starts: `vow run`, `vow test` or `vow bench` in a terminal. */
+function start(verb, { file, name }) {
+  const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(file));
+  const args = [verb, file, ...(name === undefined ? [] : ['--filter', name, '--exact'])];
+  const title = `${verb} ${name === undefined ? path.basename(file) : name}`;
+  // Without a shell: no name means anything else.
+  const process = new vscode.ProcessExecution(compiler(), args, { cwd: folder ? folder.uri.fsPath : path.dirname(file) });
+  const task = new vscode.Task({ type: 'vow', verb, file, name }, folder || vscode.TaskScope.Workspace, title, 'vow', process);
+  task.presentationOptions = { clear: true };
+  return vscode.tasks.executeTask(task);
+}
+
+const compiler = () => vscode.workspace.getConfiguration('vow').get('path') || 'vow';
 
 function completion(c) {
   const out = new vscode.CompletionItem(c.label, code(c.kind));
@@ -168,9 +194,9 @@ class Server {
     });
   }
 
-  async initialize(folders) {
+  async initialize(folders, options) {
     const uris = folders.map((f) => ({ uri: f.uri.toString(), name: f.name }));
-    const params = { processId: process.pid, rootUri: uris.length ? uris[0].uri : null, workspaceFolders: uris, capabilities: CAPABILITIES };
+    const params = { processId: process.pid, rootUri: uris.length ? uris[0].uri : null, workspaceFolders: uris, capabilities: CAPABILITIES, initializationOptions: options };
     const { capabilities } = await this.request('initialize', params);
     this.notify('initialized', {});
     return capabilities;
@@ -187,6 +213,7 @@ class Server {
   }
 }
 
+const FIX_ALL = vscode.CodeActionKind.SourceFixAll.append('vow');
 const SELECTOR = { language: 'vow', scheme: 'file' };
 const isOurs = (document) => document.languageId === 'vow' && document.uri.scheme === 'file';
 
@@ -217,8 +244,9 @@ class Client {
         const all = (folders) => folders.map((f) => ({ uri: f.uri.toString(), name: f.name }));
         return { event: { added: all(added), removed: all(removed) } };
       }),
-      vscode.workspace.onDidChangeConfiguration((e) => e.affectsConfiguration('vow.path') && this.restart()),
+      vscode.workspace.onDidChangeConfiguration((e) => ['vow.path', 'vow.lint', 'vow.hints'].some((k) => e.affectsConfiguration(k)) && this.restart()),
       vscode.commands.registerCommand('vow.restart', () => this.restart()),
+      ...['run', 'test', 'bench'].map((verb) => vscode.commands.registerCommand(`vow.${verb}`, (what) => start(verb, what))),
     );
     const watcher = vscode.workspace.createFileSystemWatcher('**/{*.vow,vow.pkg,vow.lock}');
     const changed = (type) => (uri) => this.server && this.server.notify('workspace/didChangeWatchedFiles', { changes: [{ uri: uri.toString(), type }] });
@@ -242,7 +270,9 @@ class Client {
   }
 
   async start() {
-    const command = vscode.workspace.getConfiguration('vow').get('path') || 'vow';
+    const command = compiler();
+    const settings = vscode.workspace.getConfiguration('vow');
+    const options = { commands: true, lint: settings.get('lint') !== false, hints: settings.get('hints') || 'types' };
     let server;
     const ended = (why) => {
       if (this.server === server) this.gone();
@@ -251,7 +281,7 @@ class Client {
     server = new Server(command, this.log, (said) => this.said(server, said), ended);
     let can;
     try {
-      can = await server.initialize(vscode.workspace.workspaceFolders || []);
+      can = await server.initialize(vscode.workspace.workspaceFolders || [], options);
     } catch (e) {
       this.log.appendLine(e.message);
       return;
@@ -356,19 +386,24 @@ class Client {
         SELECTOR,
         {
           provideCodeActions: (d, r, context, t) => {
-            const params = { ...about(d), range: { start: r.start, end: r.end }, context: { diagnostics: [] } };
+            const only = context.only && { only: [context.only.value] };
+            const params = { ...about(d), range: { start: r.start, end: r.end }, context: { diagnostics: [], ...only } };
             const turn = (a) => {
-              const out = new vscode.CodeAction(a.title, vscode.CodeActionKind.QuickFix);
+              const out = new vscode.CodeAction(a.title, a.kind === 'quickfix' ? vscode.CodeActionKind.QuickFix : FIX_ALL);
               out.edit = workspaceEdit(a.edit);
               out.isPreferred = a.isPreferred;
-              out.diagnostics = context.diagnostics.filter((x) => x.source === 'vow' && x.range.intersection(r));
+              out.diagnostics = context.diagnostics.filter((x) => x.source.startsWith('vow') && x.range.intersection(r));
               return out;
             };
             return ask('textDocument/codeAction', params, t, all(turn));
           },
         },
-        { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] },
+        { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix, FIX_ALL] },
       ),
+      l.registerInlayHintsProvider(SELECTOR, {
+        provideInlayHints: (d, r, t) => ask('textDocument/inlayHint', { ...about(d), range: { start: r.start, end: r.end } }, t, all(hint)),
+      }),
+      l.registerCodeLensProvider(SELECTOR, { provideCodeLenses: (d, t) => ask('textDocument/codeLens', about(d), t, all(lens)) }),
     ];
   }
 }

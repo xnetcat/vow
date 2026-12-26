@@ -1,0 +1,11 @@
+// Run with `vow test`.
+import "std/gen.vow";
+import "NAME.vow";
+
+proc test.clamp_keeps_what_fits() -> Bool { NAME.clamp(5, 0, 10) == 5 }
+
+// A test with parameters has to hold for all values: `vow test` makes 200 of them.
+proc test.clamp_stays_between(x: i64, lo: i64, hi: i64) -> Bool where lo <= hi {
+  let y = NAME.clamp(x, lo, hi);
+  lo <= y && y <= hi
+}

@@ -7,8 +7,10 @@
 // digits take a second and not an hour. Division and `gcd` take the time of the product of both lengths.
 // How long a function takes depends on the numbers: this is not for secret keys.
 //
-// Proved: that everything ends, and that all places are within their arrays, so that no loop asks at run time. That the
-// results are right is tested, against the BigInt of Node on random numbers and on those with the largest digits.
+// Proved: that everything ends, and that all places are within their arrays, so that no loop asks at run time. And, in
+// `std/laws/bigint.vow`, that `of`, `add`, `sub`, `neg` and `compare` are right for all numbers with fewer than 2^40 digits.
+// That products, division and text are right is tested, against the BigInt of Node on random numbers and on those with the
+// largest digits.
 
 import "std/option.vow";
 import "std/text.vow";

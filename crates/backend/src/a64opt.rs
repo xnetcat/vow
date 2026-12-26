@@ -826,6 +826,7 @@ impl Gen<'_> {
                     RtFn::Sys(op) => self.rt.sys(*op),
                     RtFn::Thread(r) => self.rt.threads.expect("the program has threads").label(*r),
                     RtFn::Host(_) => unreachable!("`validate_for` rejects imports"),
+                    RtFn::Fuel | RtFn::Turn => unreachable!("only made for Wasm"),
                 };
                 self.tell_call(given, ret.as_slice(), std::iter::once(Src::R(0)), to);
                 if let Some(r) = ret.filter(|r| self.alloc.loc[*r as usize] != Loc::None) {
@@ -1480,6 +1481,7 @@ fn executable(
     functions: impl Iterator<Item = Made>,
 ) -> Result<Vec<u8>, BackendError> {
     let limit = if optimized { MAX_PROGRAM_BYTES } else { MOST_PLAIN };
+    crate::symbols::restart();
     let mut asm = Asm::new(way.reach);
     asm.on_any_stack = way.library;
     let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
@@ -1502,11 +1504,13 @@ fn executable(
         let (i, f, split) = made?;
         asm.align(if optimized { 16 } else { 4 });
         asm.bind(func_labels[i]);
+        let start = asm.len();
         kernels.add(&f, &mut asm);
         let name = way.validate.then(|| program.funcs.get(i).map_or("run", |f| &f.name));
         let tale = function(&f, split, &mut asks, &mut destroys, i, &func_labels, &labels, &kernels, &mut asm, checks, optimized, name)
             .map_err(|e| in_func(program, i, e))?;
         tales.extend(tale);
+        crate::symbols::function(program, i, start as usize, asm.len() as usize, 0);
         if asm.len() > limit {
             return Err(BackendError::limit("the program exceeds the code size limit"));
         }
@@ -1521,7 +1525,7 @@ fn executable(
             RtFn::Fill => Some(labels.fill),
             RtFn::Sys(op) => Some(labels.sys(op)),
             RtFn::Thread(r) => labels.threads.map(|t| t.label(r)),
-            RtFn::Host(_) => None,
+            RtFn::Host(_) | RtFn::Fuel | RtFn::Turn => None,
         };
         let mut routines = told::routines(label, &[0, 1, 2, 3, 4, 5], 0);
         routines.extend(told::loops(loops));

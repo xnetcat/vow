@@ -364,18 +364,30 @@ proc main() -> i64 { let v = vec.Vec.one(i64, 5); io.print_i64(vec.at(i64, v, 9)
     assert_eq!(run_all(src), ("5\n".into(), 0));
 }
 
+/// The first `n` elements, a function that the proofs use, are also what a program gets.
 #[test]
-fn sequences_of_the_laws_do_not_run() {
+fn a_prefix_has_the_first_elements() {
     let src = r#"
+proc show(v: vec.Vec(i64), n: i64, ghost lo: Eq(Bool, 0 <= n, true)) -> vec.Vec(i64) {
+  if n <= vec.len(i64, v) with h {
+    let p = vec.prefix(i64, v, n, lo, h);
+    io.print_i64(vec.len(i64, p));
+    let sum = loop (i: i64 = 0, s: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = auto) -> i64 {
+      if i < vec.len(i64, p) with h { continue(i + 1, s * 10 + vec.at(i64, p, i, lo, h), auto) } else { break(s) }
+    };
+    io.print_i64(sum);
+    vec.drop(i64, p); v
+  } else { v }
+}
 proc main() -> i64 {
-  let v = vec.prefix(i64, vec.new(i64), 0, auto, auto);
+  let v = vec.push(i64, vec.push(i64, vec.push(i64, vec.new(i64), 7), 8), 9);
+  let v = show(v, 0, auto);
+  let v = show(v, 2, auto);
+  let v = show(v, 3, auto);
   vec.drop(i64, v); 0
 }
 "#;
-    let env = check_files(&[VEC, &src.replace("vec.new(i64), 0, auto, auto", "vec.new(i64), 0, auto, vec.len_nonneg(i64, vec.new(i64))")])
-        .unwrap_or_else(|d| panic!("{d:#?}"));
-    let d = vow_lower::lower(&env).unwrap_err();
-    assert_eq!(d[0].code, "E3008", "{d:#?}");
+    assert_eq!(run(src), ("0\n0\n2\n78\n3\n789\n".into(), 0));
 }
 
 /// Random operations on a vector of strings and one of numbers, compared with Rust.

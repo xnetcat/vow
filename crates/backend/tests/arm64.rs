@@ -328,8 +328,7 @@ fn a_program_can_delete_its_own_file() {
     for optimize in MODES {
         let options = Options { optimize, deletes_itself: true, ..Options::default() };
         let path = scratch_path("deletes itself", "macho");
-        std::fs::write(&path, vow_backend::emit_native(&p, &options, host()).expect("emit")).expect("write");
-        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+        write_executable(&path, &vow_backend::emit_native(&p, &options, host()).expect("emit"));
         let out = Command::new(&path).output().expect("runs");
         assert_eq!((out.stdout, out.status.code()), (b"5\n".to_vec(), Some(3)));
         assert!(!path.exists());

@@ -455,7 +455,7 @@ proc main() -> i64 {
 #[test]
 fn errors_name_the_field_and_the_function() {
     for (src, code, text) in [
-        ("type A { a } derive (free, copy)", "E1040", "expected each of the words once, found `copy`"),
+        ("type A { a } derive (free, copy)", "E1040", "expected a built-in word or a function that this file sees, found no `copy.derive`"),
         ("type A { a } derive (eq, eq)", "E1040", "found `eq` again"),
         ("type A { a } derive ()", "E0100", "expected a word such as `free` or `eq`"),
         (

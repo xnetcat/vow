@@ -95,6 +95,11 @@ pub fn limit(command: &mut Command, memory: u64, seconds: u64) {
     }
 }
 
+/// Lets a process die with this one, however that ends (on macOS, [`Watch`] sees to it).
+pub fn ends_with_us(command: &mut Command) {
+    limit(command, u64::MAX, u64::MAX);
+}
+
 /// What the system lets a new program use of the processor, its data, its stack and its addresses. The size of the
 /// stack decides how deep it can recurse.
 pub fn inherited_limits() -> [u64; 4] {
@@ -122,6 +127,43 @@ pub fn inherited_limits() -> [u64; 4] {
 /// replies (`gen.requests_once` and `gen.replies_once` in `crates/lower/src/sys.rs`).
 pub const REQUESTS: i32 = 3;
 pub const REPLIES: i32 = 4;
+
+/// An executable that `vow test` or `vow bench` made, and what it has to be told so that it does its part.
+#[derive(Clone, Debug)]
+pub struct Program {
+    pub exe: std::path::PathBuf,
+    /// When there are several in the executable, a file that is as long as the number of this one (`vow_lower::WHICH`).
+    pub which: Option<std::sync::Arc<std::fs::File>>,
+}
+
+impl Program {
+    /// The file that asks for number `n`, made in `dir`.
+    pub fn number(dir: &Path, n: usize) -> std::io::Result<std::fs::File> {
+        let path = dir.join(format!("n{n}"));
+        std::fs::File::create(&path)?.set_len(n as u64)?;
+        std::fs::File::open(&path)
+    }
+
+    /// Starts it. The caller sees to it that no other file of this process has the number.
+    pub fn command(&self) -> Command {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        extern "C" {
+            fn dup2(from: i32, to: i32) -> i32;
+        }
+        let mut command = Command::new(&self.exe);
+        if let Some(file) = self.which.clone() {
+            // SAFETY: as in [`give`].
+            unsafe {
+                command.pre_exec(move || match dup2(file.as_raw_fd(), vow_lower::WHICH as i32) {
+                    n if n < 0 => Err(std::io::Error::last_os_error()),
+                    _ => Ok(()),
+                });
+            }
+        }
+        command
+    }
+}
 
 /// Gives a child process these ends of two pipes as its files [`REQUESTS`] and [`REPLIES`]. The
 /// caller sees to it that no other file of this process has these numbers.

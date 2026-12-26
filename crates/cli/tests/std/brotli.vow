@@ -1,0 +1,107 @@
+// `std/brotli.vow`: what the brotli library wrote, each thing that can be wrong, and the limit. `peer/brotli.mjs` compares it with this
+// library in Node, on random and damaged data, and with every way to change a word that brotli knows.
+import "std/brotli.vow";
+import "std/checksum.vow";
+
+// The text, `long`, or the reason.
+fn shown(most: i64, r: stream.Unpacked(most)) -> Str {
+  match r {
+    ok(s) => s,
+    too_long => "long",
+    bad(why) => why,
+  }
+}
+
+proc reads(ref b: Str, most: i64, ref want: Str) -> Bool {
+  let r = shown(most, brotli.decompress(b, most));
+  let good = Str.eq(r, want);
+  Str.drop(r);
+  good
+}
+
+proc test.texts() -> Bool {
+  reads(";", 0, "") && reads("\x06", 9, "") && reads("\x0b\x00\x80x\x03", 1, "x")
+    && reads("\x0b\x00\x80x\x03", 0, "long")
+  // Bytes as they are.
+  && reads("\x03\x02\x80hello\x03", 5, "hello")
+  // Three bytes to pass over, and nothing else.
+  && reads("\x2c\x01abc\x03", 9, "")
+}
+
+fn words() -> Str {
+  "\x1bG\x00\xe0%\x00\x12\x98B\x84\x81\x89\x9cY\x94\xb6\xc3\xad\xaa\xfa\xearF-\xdf\x8b\x1c"
+}
+
+// Most of it comes from the words that brotli knows.
+proc test.words() -> Bool {
+  let b = words();
+  let good = reads(
+    b, 72, "The time of the people, the government and the international information"
+  ) && reads(b, 71, "long");
+  Str.drop(b);
+  good
+}
+
+// The words are those of RFC 7932, which gives this number for them.
+proc test.dictionary() -> Bool {
+  let b = brotli_words.bring(Bytes.new(122824, 0), 0, 0, 122784);
+  let s = text.truncate(Bytes.to_str(b), 122784);
+  let good = checksum.crc32(s) == 0x5136cb04;
+  Str.drop(s);
+  good
+}
+
+proc test.damaged() -> Bool {
+  reads("", 9, "the data ends too early") && reads("\x0b\x00\x80x", 9, "the data ends too early")
+    && reads("\x03\x02\x80hell", 9, "the data ends too early")
+    && reads("\x0e", 9, "a header is wrong") && reads("\x11", 9, "it needs too much memory")
+    && reads("\x06\x00\x80x\x03", 9, "something after the end")
+    && reads("\x00\xe7\x03\xf8%\xc2\xa2\xb1@\x04", 1000, "a code is wrong")
+    && reads("\x1b\xe7\x03\xf8%\xc2\xa2\x80@\x04", 1000, "a length is wrong")
+    && reads("\x1b\xe7\x03\xf8%\xc2\xa2\x88@\x04", 1000, "a distance is wrong")
+}
+
+// A piece at a time, the input a byte at a time.
+fn slowly(u: brotli.Stream, ref s: Str, i: i64, out: Str, turns: i64) -> Str decreases turns {
+  if turns <= 0 {
+    let _ = brotli.free(u);
+    out
+  } else {
+    match brotli.next(u) {
+      some(u, piece) => slowly(u, s, i, stream.joined(out, piece), turns - 1),
+      wants(u) => if i < Str.len(s) {
+        slowly(brotli.feed(u, text.slice(s, i, i + 1)), s, i + 1, out, turns - 1)
+      } else {
+        slowly(brotli.end(u), s, i, out, turns - 1)
+      },
+      done => out,
+      bad(why) => {
+        let _ = Str.drop(out);
+        why
+      },
+    }
+  }
+}
+
+proc comes_slowly(ref b: Str, ref want: Str) -> Bool {
+  let s = slowly(brotli.unpacking(), b, 0, "", 5000);
+  let good = Str.eq(s, want);
+  Str.drop(s);
+  good
+}
+
+proc test.a_byte_at_a_time() -> Bool {
+  let b = words();
+  let good = comes_slowly(
+    b, "The time of the people, the government and the international information"
+  );
+  Str.drop(b);
+  good && comes_slowly("\x03\x02\x80hello\x03", "hello")
+    && comes_slowly("\x03\x02\x80hello\x03x", "something after the end")
+}
+
+// What is wrong behind some output is said at once: the stream does not go on from there.
+proc test.wrong_after_output() -> Bool {
+  comes_slowly("\x1d\x06\xa7\x00$h@\x00", "the data ends too early")
+    && comes_slowly("\x1b\xe7\x03\xf8%\xc2\xa2\x80@\x04", "a length is wrong")
+}

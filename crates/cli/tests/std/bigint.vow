@@ -1,6 +1,7 @@
 // `std/bigint.vow`: known numbers, signs, sizes at which the way of calculating changes, and hostile text.
 // `peer/bigint.mjs` compares it with the BigInt of Node on random numbers.
 import "std/bigint.vow";
+import "std/laws/bigint.vow";
 
 fn is(a: bigint.Int, ref want: Str) -> Bool {
   let s = bigint.text(a);
@@ -166,8 +167,7 @@ proc test.many_sizes() -> Bool {
 }
 
 // The Fibonacci numbers `n` and `n + 1`, the first of which is `a`.
-fn fib(n: i64, a: bigint.Int, b: bigint.Int) -> bigint.Int
-  decreases n {
+fn fib(n: i64, a: bigint.Int, b: bigint.Int) -> bigint.Int decreases n {
   if 0 < n {
     let c = bigint.add(a, b);
     let _ = bigint.free(a);
@@ -249,5 +249,108 @@ proc test.long_text() -> Bool {
   Str.drop(bad);
   Str.drop(s);
   Str.drop(t);
+  good
+}
+
+// ----- The laws of `std/laws/bigint.vow` in a program -----
+
+fn laws.order(
+  ghost s: natural.N, ghost t: natural.N, ghost bm: natural.N, ghost bp: natural.N,
+  ghost x: natural.N, ghost y: natural.N, ghost p: natural.N, ghost q: natural.N,
+  ghost four: Eq(natural.N, natural.add(p, q), natural.add(natural.add(bm, bp), natural.add(x, y)))
+) -> Eq(
+  natural.N, natural.add(natural.add(s, p), natural.add(t, q)),
+  natural.add(natural.add(natural.add(s, t), natural.add(bm, bp)), natural.add(x, y))
+) {
+  ghost let a = natural.add_four(s, p, t, q);
+  ghost let b = natural.add_group(natural.add(s, t), natural.add(bm, bp), natural.add(x, y));
+  auto
+}
+fn laws.four(am: natural.N, bm: natural.N, bp: natural.N, x: natural.N) -> Eq(
+  natural.N, natural.add(natural.add(am, bm), natural.add(bp, x)),
+  natural.add(natural.add(bm, bp), natural.add(x, am))
+) {
+  auto
+}
+fn laws.four2(ap: natural.N, bm: natural.N, bp: natural.N, x: natural.N) -> Eq(
+  natural.N, natural.add(natural.add(bm, x), natural.add(ap, bp)),
+  natural.add(natural.add(bm, bp), natural.add(ap, x))
+) {
+  auto
+}
+
+// From `s = a + b` and `s = b + d`: `d = a`.
+fn laws.taken_back(
+  ghost ap: natural.N, ghost am: natural.N, ghost bp: natural.N, ghost bm: natural.N,
+  ghost sp: natural.N, ghost sm: natural.N, ghost dp: natural.N, ghost dm: natural.N,
+  ghost s: Eq(
+    natural.N, natural.add(sp, natural.add(am, bm)), natural.add(sm, natural.add(ap, bp))
+  ),
+  ghost d: Eq(natural.N, natural.add(sp, natural.add(bm, dm)), natural.add(sm, natural.add(bp, dp)))
+) -> Eq(natural.N, natural.add(dp, am), natural.add(ap, dm)) {
+  ghost let o1 = laws.order(
+    sp, sm, bm, bp, dp, am, natural.add(am, bm), natural.add(bp, dp), laws.four(am, bm, bp, dp)
+  );
+  ghost let o2 = laws.order(
+    sp, sm, bm, bp, ap, dm, natural.add(bm, dm), natural.add(ap, bp), laws.four2(ap, bm, bp, dm)
+  );
+  ghost let o3 = natural.add_swap(
+    natural.add(sm, natural.add(ap, bp)), natural.add(sp, natural.add(bm, dm))
+  );
+  ghost let sums: Eq(
+    natural.N,
+    natural.add(natural.add(sp, natural.add(am, bm)), natural.add(sm, natural.add(bp, dp))),
+    natural.add(natural.add(sm, natural.add(ap, bp)), natural.add(sp, natural.add(bm, dm)))
+  ) = auto;
+  ghost let r = natural.add_cancel(
+    natural.add(natural.add(sp, sm), natural.add(bm, bp)), natural.add(dp, am), natural.add(ap, dm),
+    auto
+  );
+  auto
+}
+
+// `a + b - b` is `a`, for all numbers with fewer than 1,000,000 digits of 28 bits.
+fn laws.back(
+  ref a: bigint.Int, ref b: bigint.Int, wa: bigint.Within(a, 1000000), wb: bigint.Within(b, 1000000)
+) -> bigint.compare(bigint.sub(bigint.add(a, b), b), a) == 0 {
+  let ws = bigint.sum_within(a, b, false, 1000000, wa, wb);
+  let within(gb, lb, sb) = wb;
+  let within(ga, la, sa) = wa;
+  let wb1: bigint.Within(b, 1000001) = bigint.Within.within(b, 1000001, gb, auto, sb);
+  ghost let s: bigint.IsSum(a, b, bigint.add(a, b)) = bigint.add_right(a, b, 1000000, wa, wb);
+  ghost let d: bigint.IsSum(
+    b, bigint.sub(bigint.add(a, b), b), bigint.add(a, b)
+  ) = bigint.sub_right(bigint.add(a, b), b, 1000001, ws, wb1);
+  ghost let is: bigint.compare(bigint.sub(bigint.add(a, b), b), a)
+    == 0 = natural.ordered_zero(
+      natural.add(bigint.above(bigint.sub(bigint.add(a, b), b)), bigint.below(a)),
+      natural.add(bigint.above(a), bigint.below(bigint.sub(bigint.add(a, b), b))),
+      bigint.compare(bigint.sub(bigint.add(a, b), b), a),
+      bigint.compare_right(
+        bigint.sub(bigint.add(a, b), b), a, 1000002,
+        bigint.sum_within(bigint.add(a, b), b, true, 1000001, ws, wb1),
+        bigint.Within.within(a, 1000002, ga, auto, sa)
+      ),
+      laws.taken_back(
+        bigint.above(a), bigint.below(a), bigint.above(b), bigint.below(b),
+        bigint.above(bigint.add(a, b)), bigint.below(bigint.add(a, b)),
+        bigint.above(bigint.sub(bigint.add(a, b), b)),
+        bigint.below(bigint.sub(bigint.add(a, b), b)), s, d
+      ),
+    );
+  auto
+}
+
+proc test.laws() -> Bool {
+  let a = bigint.of(-9223372036854775808);
+  let b = bigint.of(9223372036854775807);
+  let s = bigint.add(a, b);
+  let d = bigint.sub(s, b);
+  // `laws.back` has proved this for all numbers.
+  let good = bigint.compare(d, a) == 0 && !bigint.eq(s, d);
+  bigint.free(a);
+  bigint.free(b);
+  bigint.free(s);
+  bigint.free(d);
   good
 }

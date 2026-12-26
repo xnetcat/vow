@@ -121,7 +121,8 @@ impl Checker<'_> {
                 Given::Again => format!("\t{} auto", f.name),
                 Given::Old => format!("\t{}", f.name),
             });
-            format!("{how}\n{ctor}\t{}{}", me.starts(ctx, &u.ctor, args), fields.collect::<String>())
+            let (start, hidden) = me.starts(ctx, &u.ctor, args);
+            (format!("{how}\n{ctor}\t{start}{}", fields.collect::<String>()), hidden)
         });
     }
 

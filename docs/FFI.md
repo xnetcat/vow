@@ -53,7 +53,7 @@ Such a number never becomes the length of a buffer: in `size: c.inout(c.size), b
 
 ```text
 $ vow check count.vow
-ok: 161 declarations, 159 reused from cache, 2 re-checked by the second checker; axioms used: none
+ok: 204 declarations, 202 reused from cache, 2 re-checked by the second checker; axioms used: none
 assumed of C by package count: 1 function
   count.crc is "z" uint64_t crc32(uint64_t, const void * /* lent */, uint32_t)
 ```

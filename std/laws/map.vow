@@ -1,0 +1,522 @@
+// A key that is put into a map of `std/map.vow` is found with its value until it is taken out, and no
+// change of one key changes another. `import "std/laws/map.vow";`. `std/laws/intmap.vow` has the same laws
+// for the other map.
+//
+// `map.Right(m)` says that `m` was made by the library: `map.new_right` gives it for a new map and
+// `map.set_right` for one after a `set`. With it, `map.get_set` and `map.get_set_other` say what
+// `get` finds after a `set`. For any change there are two types:
+//
+// - `map.Put(m, key, value, u)`, "`u` is `m` with `value` at `key`", which `map.set_put`,
+//   `map.update_put`, `map.insert_fresh` and `map.insert_replaced` give;
+// - `map.Cut(m, key, u)`, "`u` is `m` without `key`", from `map.remove_missing` and
+//   `map.remove_removed`.
+//
+// `map.put_right`, `get_put`, `look_put`, `has_put` and `len_put` say what follows from the first, and
+// the same names with `cut` what follows from the second; `.._other` is about the other keys. All
+// arguments are ghosts: a proof costs nothing at run time.
+//
+// A map has room for 3221225472 keys, so what adds one asks for fewer than that before it. Not proved
+// is `map.change`.
+
+import "std/map.vow";
+import "std/laws/table.vow";
+import "std/option.vow";
+import "std/table.vow";
+import "std/vec.vow";
+
+// What is true of every map that these functions make: the search for a key that is there finds it,
+// no key is there twice, and the table has room.
+type map.Right(V: Own, m: map.Map(V)) {
+  right(ghost is: table.Right(Str, table.hash_str, Str.eq, m.keys, m.index)),
+}
+
+// `u` is what a change of the value at `key` to `value` makes of `m`.
+type map.Put(V: Own, m: map.Map(V), key: Str, value: V, u: map.Map(V)) {
+  put(
+    ghost had: table.Right(Str, table.hash_str, Str.eq, m.keys, m.index),
+    ghost is: table.Set(Str, V, table.hash_str, Str.eq, m, key, value, u)
+  ),
+}
+
+fn map.keys() -> table.Keys(Str, table.hash_str, Str.eq) {
+  table.Keys.keys(
+    Str, table.hash_str, Str.eq,
+    fn(ghost a, ghost b, ghost is) => eq.cong(
+      Str, i64, table.hash_str, a, b, Str.eq_true(a, b, is)
+    ),
+    fn(ghost a, ghost b, ghost is) => eq.trans(
+      Bool, Str.eq(b, a), Str.eq(a, a), true,
+      eq.cong(
+        Str, Bool, fn(x: Str) => Str.eq(x, a), b, a, eq.sym(Str, a, b, Str.eq_true(a, b, is))
+      ),
+      Str.eq_same(a)
+    ),
+    fn(ghost a, ghost b, ghost c, ghost ab, ghost bc) => eq.trans(
+      Bool, Str.eq(a, c), Str.eq(a, b), true,
+      eq.cong(
+        Str, Bool, fn(x: Str) => Str.eq(a, x), c, b, eq.sym(Str, b, c, Str.eq_true(b, c, bc))
+      ),
+      ab
+    ),
+  )
+}
+
+fn map.same_key(ghost k: Str) -> Str.eq(Str.clone(k), k) {
+  ghost let c: Eq(Bool, Str.eq(Str.clone(k), k), Str.eq(k, k)) = eq.cong(
+    Str, Bool, fn(x: Str) => Str.eq(x, k), Str.clone(k), k, Str.clone_is(k)
+  );
+  eq.trans(Bool, Str.eq(Str.clone(k), k), Str.eq(k, k), true, c, Str.eq_same(k))
+}
+
+// ----- A new map -----
+
+fn map.new_right(ghost V: Own) -> map.Right(V, map.new(V)) {
+  map.Right.right(V, map.new(V), table.new_right(Str, table.hash_str, Str.eq))
+}
+
+fn map.look_new(
+  ghost V: Own, ghost A: Type, ghost key: Str, ghost other: A, ghost f: (ref value: V) -> A
+) -> Eq(A, map.look(V, A, map.new(V), key, other, f), other) {
+  ghost let is: Eq(A, map.look(V, A, map.new(V), key, other, f), other) = table.look_lacking(
+    Str, V, A, table.hash_str, Str.eq, map.new(V), key,
+    table.Lacks.lacks(Str, V, Str.eq, map.new(V), key, fn(ghost i, ghost lo, ghost hi) => auto),
+    other, f
+  );
+  eq.trans(A, map.look(V, A, map.new(V), key, other, f), other, other, is, refl(A, other))
+}
+
+fn map.get_new(ghost V: Type, ghost key: Str, ghost other: V) -> Eq(
+  V, map.get(V, map.new(V), key, other), other
+) {
+  ghost let is: Eq(V, map.get(V, map.new(V), key, other), other) = map.look_new(
+    V, V, key, other, fn(x: V) => x
+  );
+  eq.trans(V, map.get(V, map.new(V), key, other), other, other, is, refl(V, other))
+}
+
+fn map.has_new(ghost V: Own, ghost key: Str) -> Eq(Bool, map.has(V, map.new(V), key), false) {
+  ghost let is: Eq(Bool, map.has(V, map.new(V), key), false) = table.has_none(
+    Str, V, Str.eq, map.new(V), key,
+    table.Lacks.lacks(Str, V, Str.eq, map.new(V), key, fn(ghost i, ghost lo, ghost hi) => auto),
+    table.slot_of(Str, Str.eq, map.new(V).keys, map.new(V).index, key, table.hash_str(key))
+  );
+  eq.trans(Bool, map.has(V, map.new(V), key), false, false, is, refl(Bool, false))
+}
+
+// ----- What changes a map -----
+
+fn map.set_put(
+  ghost V: Type, ghost m: map.Map(V), ghost right: map.Right(V, m), ghost key: Str, ghost value: V
+) -> map.Put(V, m, key, value, map.set(V, m, key, value))
+  where room: map.len(V, m) < 3221225472 {
+  map.Put.put(
+    V, m, key, value, map.set(V, m, key, value), right.is,
+    table.set_is(
+      Str, V, table.hash_str, Str.eq, Str.clone, m, key, value, map.keys(), map.same_key, right.is,
+      room
+    ),
+  )
+}
+
+// `update` puts what `f` makes of the value that `get` finds.
+fn map.update_set(
+  ghost V: Type, ghost m: map.Map(V), ghost key: Str, ghost start: V, ghost f: (value: V) -> V
+) -> Eq(
+  map.Map(V), map.update(V, m, key, start, f), map.set(V, m, key, f(map.get(V, m, key, start)))
+) {
+  ghost let is: Eq(
+    map.Map(V), map.update(V, m, key, start, f), map.set(V, m, key, f(map.get(V, m, key, start)))
+  ) = table.update_is(Str, V, table.hash_str, Str.eq, Str.clone, m, key, start, f);
+  eq.trans(
+    map.Map(V), map.update(V, m, key, start, f), map.set(V, m, key, f(map.get(V, m, key, start))),
+    map.set(V, m, key, f(map.get(V, m, key, start))), is,
+    refl(map.Map(V), map.set(V, m, key, f(map.get(V, m, key, start))))
+  )
+}
+
+fn map.update_put(
+  ghost V: Type, ghost m: map.Map(V), ghost right: map.Right(V, m), ghost key: Str, ghost start: V,
+  ghost f: (value: V) -> V
+) -> map.Put(V, m, key, f(map.get(V, m, key, start)), map.update(V, m, key, start, f))
+  where room: map.len(V, m) < 3221225472 {
+  map.Put.put(
+    V, m, key, f(map.get(V, m, key, start)), map.update(V, m, key, start, f), right.is,
+    Eq.elim(
+      map.Map(V), map.set(V, m, key, f(map.get(V, m, key, start))), map.update(V, m, key, start, f),
+      fn(
+        ghost u: map.Map(V),
+        ghost _: Eq(map.Map(V), map.set(V, m, key, f(map.get(V, m, key, start))), u)
+      ) => table.Set(Str, V, table.hash_str, Str.eq, m, key, f(map.get(V, m, key, start)), u),
+      eq.sym(
+        map.Map(V), map.update(V, m, key, start, f),
+        map.set(V, m, key, f(map.get(V, m, key, start))), map.update_set(V, m, key, start, f)
+      ),
+      map.set_put(V, m, right, key, f(map.get(V, m, key, start)), room).is
+    ),
+  )
+}
+
+// `insert` gives the map in one of two ways: `match map.insert(m, key, value) with is { .. }` has the
+// equation that these two ask for.
+fn map.insert_as(
+  ghost V: Own, ghost m: map.Map(V), ghost key: Str, ghost value: V,
+  ghost r: table.Inserted(Str, V), ghost right: map.Right(V, m),
+  ghost is: Eq(table.Inserted(Str, V), map.insert(V, m, key, value), r)
+) -> map.Put(
+  V, m, key, value, match r {
+    fresh(t) => t,
+    replaced(t, old) => t,
+  },
+)
+  where room: map.len(V, m) < 3221225472 {
+  map.Put.put(
+    V, m, key, value, match r {
+      fresh(t) => t,
+      replaced(t, old) => t,
+    },
+    right.is, Eq.elim(
+      table.Inserted(Str, V), map.insert(V, m, key, value), r, fn(
+        ghost r: table.Inserted(Str, V),
+        ghost _: Eq(table.Inserted(Str, V), map.insert(V, m, key, value), r)
+      ) => table.Set(
+        Str, V, table.hash_str, Str.eq, m, key, value, match r {
+          fresh(t) => t,
+          replaced(t, old) => t,
+        },
+      ),
+      is,
+      (
+        match table.insert_is(
+          Str, V, table.hash_str, Str.eq, Str.drop, m, key, value, map.keys(), Str.eq_same(key),
+          right.is, room
+        ) { proof(is) => is }
+      ),
+    ),
+  )
+}
+
+fn map.insert_fresh(
+  ghost V: Own, ghost m: map.Map(V), ghost right: map.Right(V, m), ghost key: Str, ghost value: V,
+  ghost t: map.Map(V),
+  ghost is: Eq(
+    table.Inserted(Str, V), map.insert(V, m, key, value), table.Inserted.fresh(Str, V, t)
+  ),
+) -> map.Put(V, m, key, value, t)
+  where room: map.len(V, m) < 3221225472 {
+  map.insert_as(V, m, key, value, table.Inserted.fresh(Str, V, t), right, is, room)
+}
+
+fn map.insert_replaced(
+  ghost V: Own, ghost m: map.Map(V), ghost right: map.Right(V, m), ghost key: Str, ghost value: V,
+  ghost t: map.Map(V), ghost old: V,
+  ghost is: Eq(
+    table.Inserted(Str, V), map.insert(V, m, key, value), table.Inserted.replaced(Str, V, t, old)
+  ),
+) -> map.Put(V, m, key, value, t)
+  where room: map.len(V, m) < 3221225472 {
+  map.insert_as(V, m, key, value, table.Inserted.replaced(Str, V, t, old), right, is, room)
+}
+
+// ----- What a changed map has -----
+
+fn map.put_right(
+  ghost V: Own, ghost m: map.Map(V), ghost key: Str, ghost value: V, ghost u: map.Map(V),
+  ghost put: map.Put(V, m, key, value, u)
+) -> map.Right(V, u) {
+  map.Right.right(V, u, (match put.is { set(changed, right) => right }))
+}
+
+// The key has the new value, and every other key what it had.
+fn map.look_put(
+  ghost V: Own, ghost A: Type, ghost m: map.Map(V), ghost key: Str, ghost value: V,
+  ghost u: map.Map(V), ghost put: map.Put(V, m, key, value, u), ghost other: A,
+  ghost f: (ref value: V) -> A
+) -> Eq(A, map.look(V, A, u, key, other, f), f(value)) {
+  ghost let is: Eq(A, map.look(V, A, u, key, other, f), f(value)) = table.look_same(
+    Str, V, A, table.hash_str, Str.eq, m, key, value, u, map.keys(), put.is, other, f
+  );
+  eq.trans(A, map.look(V, A, u, key, other, f), f(value), f(value), is, refl(A, f(value)))
+}
+
+fn map.look_put_other(
+  ghost V: Own, ghost A: Type, ghost m: map.Map(V), ghost key: Str, ghost value: V,
+  ghost u: map.Map(V), ghost put: map.Put(V, m, key, value, u), ghost key2: Str, ghost other: A,
+  ghost f: (ref value: V) -> A
+) -> Eq(A, map.look(V, A, u, key2, other, f), map.look(V, A, m, key2, other, f))
+  where ne: !Str.eq(key, key2) {
+  ghost let is: Eq(
+    A, map.look(V, A, u, key2, other, f), map.look(V, A, m, key2, other, f)
+  ) = table.look_other(
+    Str, V, A, table.hash_str, Str.eq, m, key, value, u, map.keys(), put.had, put.is, key2, auto,
+    other, f
+  );
+  eq.trans(
+    A, map.look(V, A, u, key2, other, f), map.look(V, A, m, key2, other, f),
+    map.look(V, A, m, key2, other, f), is, refl(A, map.look(V, A, m, key2, other, f))
+  )
+}
+
+fn map.get_put(
+  ghost V: Type, ghost m: map.Map(V), ghost key: Str, ghost value: V, ghost u: map.Map(V),
+  ghost put: map.Put(V, m, key, value, u), ghost other: V
+) -> Eq(V, map.get(V, u, key, other), value) {
+  ghost let is: Eq(V, map.get(V, u, key, other), value) = map.look_put(
+    V, V, m, key, value, u, put, other, fn(x: V) => x
+  );
+  eq.trans(V, map.get(V, u, key, other), value, value, is, refl(V, value))
+}
+
+fn map.get_put_other(
+  ghost V: Type, ghost m: map.Map(V), ghost key: Str, ghost value: V, ghost u: map.Map(V),
+  ghost put: map.Put(V, m, key, value, u), ghost key2: Str, ghost other: V
+) -> Eq(V, map.get(V, u, key2, other), map.get(V, m, key2, other))
+  where ne: !Str.eq(key, key2) {
+  ghost let is: Eq(V, map.get(V, u, key2, other), map.get(V, m, key2, other)) = map.look_put_other(
+    V, V, m, key, value, u, put, key2, other, fn(x: V) => x, ne
+  );
+  eq.trans(
+    V, map.get(V, u, key2, other), map.get(V, m, key2, other), map.get(V, m, key2, other), is,
+    refl(V, map.get(V, m, key2, other))
+  )
+}
+
+fn map.has_put(
+  ghost V: Own, ghost m: map.Map(V), ghost key: Str, ghost value: V, ghost u: map.Map(V),
+  ghost put: map.Put(V, m, key, value, u)
+) -> map.has(V, u, key) {
+  ghost let is: map.has(V, u, key) = table.has_same(
+    Str, V, table.hash_str, Str.eq, m, key, value, u, map.keys(), put.is
+  );
+  eq.trans(Bool, map.has(V, u, key), true, true, is, refl(Bool, true))
+}
+
+fn map.has_put_other(
+  ghost V: Own, ghost m: map.Map(V), ghost key: Str, ghost value: V, ghost u: map.Map(V),
+  ghost put: map.Put(V, m, key, value, u), ghost key2: Str
+) -> Eq(Bool, map.has(V, u, key2), map.has(V, m, key2))
+  where ne: !Str.eq(key, key2) {
+  ghost let is: Eq(Bool, map.has(V, u, key2), map.has(V, m, key2)) = table.has_other(
+    Str, V, table.hash_str, Str.eq, m, key, value, u, map.keys(), put.had, put.is, key2
+  );
+  eq.trans(
+    Bool, map.has(V, u, key2), map.has(V, m, key2), map.has(V, m, key2), is,
+    refl(Bool, map.has(V, m, key2))
+  )
+}
+
+// How many keys there are.
+fn map.len_put(
+  ghost V: Own, ghost m: map.Map(V), ghost key: Str, ghost value: V, ghost u: map.Map(V),
+  ghost put: map.Put(V, m, key, value, u)
+) -> map.len(V, u) == (if map.has(V, m, key) { map.len(V, m) } else { map.len(V, m) + 1 }) {
+  ghost let is: map.len(V, u)
+    == (if map.has(V, m, key) { map.len(V, m) } else { map.len(V, m) + 1 }) = table.changed_len(
+      Str, V, table.hash_str, Str.eq, m, key, value, u, map.keys(), put.had,
+      (match put.is { set(changed, right) => changed })
+    );
+  eq.trans(
+    Bool, map.len(V, u) == (if map.has(V, m, key) { map.len(V, m) } else { map.len(V, m) + 1 }),
+    true, true, is, refl(Bool, true)
+  )
+}
+
+// The same for `set`, in one step.
+fn map.set_right(
+  ghost V: Type, ghost m: map.Map(V), ghost right: map.Right(V, m), ghost key: Str, ghost value: V
+) -> map.Right(V, map.set(V, m, key, value))
+  where room: map.len(V, m) < 3221225472 {
+  map.put_right(
+    V, m, key, value, map.set(V, m, key, value), map.set_put(V, m, right, key, value, room)
+  )
+}
+
+fn map.get_set(
+  ghost V: Type, ghost m: map.Map(V), ghost right: map.Right(V, m), ghost key: Str, ghost value: V,
+  ghost other: V
+) -> Eq(V, map.get(V, map.set(V, m, key, value), key, other), value)
+  where room: map.len(V, m) < 3221225472 {
+  ghost let is: Eq(V, map.get(V, map.set(V, m, key, value), key, other), value) = map.get_put(
+    V, m, key, value, map.set(V, m, key, value), map.set_put(V, m, right, key, value, room), other
+  );
+  eq.trans(V, map.get(V, map.set(V, m, key, value), key, other), value, value, is, refl(V, value))
+}
+
+fn map.get_set_other(
+  ghost V: Type, ghost m: map.Map(V), ghost right: map.Right(V, m), ghost key: Str, ghost value: V,
+  ghost key2: Str, ghost other: V
+) -> Eq(V, map.get(V, map.set(V, m, key, value), key2, other), map.get(V, m, key2, other))
+  where room: map.len(V, m) < 3221225472, ne: !Str.eq(key, key2) {
+  ghost let is: Eq(
+    V, map.get(V, map.set(V, m, key, value), key2, other), map.get(V, m, key2, other)
+  ) = map.get_put_other(
+    V, m, key, value, map.set(V, m, key, value), map.set_put(V, m, right, key, value, room), key2,
+    other, ne
+  );
+  eq.trans(
+    V, map.get(V, map.set(V, m, key, value), key2, other), map.get(V, m, key2, other),
+    map.get(V, m, key2, other), is, refl(V, map.get(V, m, key2, other))
+  )
+}
+
+// ----- Taking a key out -----
+
+// `u` is `m` without `key`.
+type map.Cut(V: Own, m: map.Map(V), key: Str, u: map.Map(V)) {
+  cut(
+    ghost had: table.Right(Str, table.hash_str, Str.eq, m.keys, m.index),
+    ghost is: table.Gone(Str, V, table.hash_str, Str.eq, m, key, u),
+    ghost len: map.len(V, u) == (if map.has(V, m, key) { map.len(V, m) - 1 } else { map.len(V, m) })
+  ),
+}
+
+// `match map.remove(m, key) with is { .. }` has the equation that these ask for.
+fn map.remove_as(
+  ghost V: Own, ghost m: map.Map(V), ghost key: Str, ghost r: table.Removed(Str, V),
+  ghost right: map.Right(V, m), ghost is: Eq(table.Removed(Str, V), map.remove(V, m, key), r)
+) -> table.Proof(table.Took(Str, V, table.hash_str, Str.eq, m, key, r)) {
+  table.Proof.proof(
+    Eq.elim(
+      table.Removed(Str, V), map.remove(V, m, key), r,
+      fn(
+        ghost r: table.Removed(Str, V), ghost _: Eq(table.Removed(Str, V), map.remove(V, m, key), r)
+      ) => table.Took(Str, V, table.hash_str, Str.eq, m, key, r),
+      is, table.remove_is(Str, V, table.hash_str, Str.eq, m, key, map.keys(), right.is).is
+    ),
+  )
+}
+
+fn map.remove_missing(
+  ghost V: Own, ghost m: map.Map(V), ghost right: map.Right(V, m), ghost key: Str,
+  ghost u: map.Map(V),
+  ghost is: Eq(table.Removed(Str, V), map.remove(V, m, key), table.Removed.missing(Str, V, u))
+) -> map.Cut(V, m, key, u) {
+  map.Cut.cut(
+    V, m, key, u, right.is,
+    map.remove_as(V, m, key, table.Removed.missing(Str, V, u), right, is).is.gone,
+    map.remove_as(V, m, key, table.Removed.missing(Str, V, u), right, is).is.len
+  )
+}
+
+fn map.remove_removed(
+  ghost V: Own, ghost m: map.Map(V), ghost right: map.Right(V, m), ghost key: Str,
+  ghost u: map.Map(V), ghost k: Str, ghost old: V,
+  ghost is: Eq(
+    table.Removed(Str, V), map.remove(V, m, key), table.Removed.removed(Str, V, u, k, old)
+  ),
+) -> map.Cut(V, m, key, u) {
+  map.Cut.cut(
+    V, m, key, u, right.is,
+    map.remove_as(V, m, key, table.Removed.removed(Str, V, u, k, old), right, is).is.gone,
+    map.remove_as(V, m, key, table.Removed.removed(Str, V, u, k, old), right, is).is.len
+  )
+}
+
+// The value that `remove` gives is the one that was at the key.
+fn map.look_removed(
+  ghost V: Own, ghost A: Type, ghost m: map.Map(V), ghost right: map.Right(V, m), ghost key: Str,
+  ghost u: map.Map(V), ghost k: Str, ghost old: V,
+  ghost is: Eq(
+    table.Removed(Str, V), map.remove(V, m, key), table.Removed.removed(Str, V, u, k, old)
+  ),
+  ghost other: A, ghost f: (ref value: V) -> A
+) -> Eq(A, map.look(V, A, m, key, other, f), f(old)) {
+  ghost let is: Eq(A, map.look(V, A, m, key, other, f), f(old)) = table.look_held(
+    Str, V, A, table.hash_str, Str.eq, m, key, old, map.keys(), right.is,
+    map.remove_as(V, m, key, table.Removed.removed(Str, V, u, k, old), right, is).is.value, other, f
+  );
+  eq.trans(A, map.look(V, A, m, key, other, f), f(old), f(old), is, refl(A, f(old)))
+}
+
+fn map.cut_right(
+  ghost V: Own, ghost m: map.Map(V), ghost key: Str, ghost u: map.Map(V),
+  ghost cut: map.Cut(V, m, key, u)
+) -> map.Right(V, u) {
+  map.Right.right(V, u, (match cut.is { gone(right, lacks, holds, none) => right }))
+}
+
+// The key is not there, and every other key has what it had.
+fn map.look_cut(
+  ghost V: Own, ghost A: Type, ghost m: map.Map(V), ghost key: Str, ghost u: map.Map(V),
+  ghost cut: map.Cut(V, m, key, u), ghost other: A, ghost f: (ref value: V) -> A
+) -> Eq(A, map.look(V, A, u, key, other, f), other) {
+  ghost let is: Eq(A, map.look(V, A, u, key, other, f), other) = table.look_gone(
+    Str, V, A, table.hash_str, Str.eq, m, key, u, cut.is, other, f
+  );
+  eq.trans(A, map.look(V, A, u, key, other, f), other, other, is, refl(A, other))
+}
+
+fn map.look_cut_other(
+  ghost V: Own, ghost A: Type, ghost m: map.Map(V), ghost key: Str, ghost u: map.Map(V),
+  ghost cut: map.Cut(V, m, key, u), ghost key2: Str, ghost other: A, ghost f: (ref value: V) -> A
+) -> Eq(A, map.look(V, A, u, key2, other, f), map.look(V, A, m, key2, other, f))
+  where ne: !Str.eq(key, key2) {
+  ghost let is: Eq(
+    A, map.look(V, A, u, key2, other, f), map.look(V, A, m, key2, other, f)
+  ) = table.look_kept(
+    Str, V, A, table.hash_str, Str.eq, m, key, u, map.keys(), cut.had, cut.is, key2, auto, other, f
+  );
+  eq.trans(
+    A, map.look(V, A, u, key2, other, f), map.look(V, A, m, key2, other, f),
+    map.look(V, A, m, key2, other, f), is, refl(A, map.look(V, A, m, key2, other, f))
+  )
+}
+
+fn map.get_cut(
+  ghost V: Type, ghost m: map.Map(V), ghost key: Str, ghost u: map.Map(V),
+  ghost cut: map.Cut(V, m, key, u), ghost other: V
+) -> Eq(V, map.get(V, u, key, other), other) {
+  ghost let is: Eq(V, map.get(V, u, key, other), other) = map.look_cut(
+    V, V, m, key, u, cut, other, fn(x: V) => x
+  );
+  eq.trans(V, map.get(V, u, key, other), other, other, is, refl(V, other))
+}
+
+fn map.get_cut_other(
+  ghost V: Type, ghost m: map.Map(V), ghost key: Str, ghost u: map.Map(V),
+  ghost cut: map.Cut(V, m, key, u), ghost key2: Str, ghost other: V
+) -> Eq(V, map.get(V, u, key2, other), map.get(V, m, key2, other))
+  where ne: !Str.eq(key, key2) {
+  ghost let is: Eq(V, map.get(V, u, key2, other), map.get(V, m, key2, other)) = map.look_cut_other(
+    V, V, m, key, u, cut, key2, other, fn(x: V) => x, ne
+  );
+  eq.trans(
+    V, map.get(V, u, key2, other), map.get(V, m, key2, other), map.get(V, m, key2, other), is,
+    refl(V, map.get(V, m, key2, other))
+  )
+}
+
+fn map.has_cut(
+  ghost V: Own, ghost m: map.Map(V), ghost key: Str, ghost u: map.Map(V),
+  ghost cut: map.Cut(V, m, key, u)
+) -> Eq(Bool, map.has(V, u, key), false) {
+  ghost let is: Eq(Bool, map.has(V, u, key), false) = table.has_gone(
+    Str, V, table.hash_str, Str.eq, m, key, u, cut.is
+  );
+  eq.trans(Bool, map.has(V, u, key), false, false, is, refl(Bool, false))
+}
+
+fn map.has_cut_other(
+  ghost V: Own, ghost m: map.Map(V), ghost key: Str, ghost u: map.Map(V),
+  ghost cut: map.Cut(V, m, key, u), ghost key2: Str
+) -> Eq(Bool, map.has(V, u, key2), map.has(V, m, key2))
+  where ne: !Str.eq(key, key2) {
+  ghost let is: Eq(Bool, map.has(V, u, key2), map.has(V, m, key2)) = table.has_kept(
+    Str, V, table.hash_str, Str.eq, m, key, u, map.keys(), cut.had, cut.is, key2
+  );
+  eq.trans(
+    Bool, map.has(V, u, key2), map.has(V, m, key2), map.has(V, m, key2), is,
+    refl(Bool, map.has(V, m, key2))
+  )
+}
+
+fn map.len_cut(
+  ghost V: Own, ghost m: map.Map(V), ghost key: Str, ghost u: map.Map(V),
+  ghost cut: map.Cut(V, m, key, u)
+) -> map.len(V, u) == (if map.has(V, m, key) { map.len(V, m) - 1 } else { map.len(V, m) }) {
+  ghost let is: map.len(V, u)
+    == (if map.has(V, m, key) { map.len(V, m) - 1 } else { map.len(V, m) }) = cut.len;
+  eq.trans(
+    Bool, map.len(V, u) == (if map.has(V, m, key) { map.len(V, m) - 1 } else { map.len(V, m) }),
+    true, true, is, refl(Bool, true)
+  )
+}

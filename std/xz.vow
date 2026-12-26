@@ -1,0 +1,786 @@
+// Unpacks xz files, which pack better than all others here and are slow. `import "std/xz.vow";`
+//
+// `xz.decompress(text, most)`, and `xz.unpacking()`, a stream with the functions of `std/stream.vow` for data that comes in pieces. All checks of
+// a file are made: CRC-32 of the headers, CRC-32 or CRC-64 of the data, and the list of the blocks at its end.
+//
+// Proved: that all places are in bounds and that every call ends. Tested: what comes out, against liblzma.
+
+import "std/checksum.vow";
+import "std/io.vow";
+import "std/lz.vow";
+import "std/stream.vow";
+import "std/text.vow";
+
+// ----- One bit after the other -----
+//
+// Every bit has a probability of 0 to 2048 for being 0, which the bits before it have made: `p` has those of all places where a
+// bit can stand. `range` and `code`: the bit is 0 if `code` is below the part of `range` that belongs to 0. `i`: the next byte of `s`.
+//
+//   0      whether a copy comes: 16 for each of the 12 states
+//   192    whether its distance is one of the last four; 204, 216, 228: which one; 240: whether it has one byte
+//   432    how large the distance is: 64 for each of 4 kinds of lengths
+//   688    the bits of distances up to 127; 816: the lowest four of the larger ones
+//   832    lengths; 1346: lengths with one of the last four distances
+//   1860   literals: 768 for each of up to 16 kinds
+
+type xz.Bit : Own { bit(p: I16s(16384), range: i64, code: i64, i: i64, x: i64) }
+
+fn xz.byte(ref s: Str, i: i64) -> i64 { if 0 <= i && i < Str.len(s) { s[i] } else { 0 } }
+
+// More for a probability that was right, less for one that was not. It stays in 31 to 2017, which the prover does not see.
+fn xz.put(p: I16s(16384), k: i64, x: i64) -> I16s(16384) {
+  if 0 <= x && x < 4096 { I16s.set(p, i64.and(k, 16383), x) } else { p }
+}
+
+// The bit at the place `k`.
+fn xz.bit(ref s: Str, p: I16s(16384), k: i64, range: i64, code: i64, i: i64) -> xz.Bit {
+  let short = range < 16777216;
+  let code = if short { 256 * code + xz.byte(s, i) } else { code };
+  let i = if short { i + 1 } else { i };
+  let range = if short { 256 * range } else { range };
+  let x = p[i64.and(k, 16383)];
+  let bound = i64.shr_u(range, 11) * x;
+  if code < bound {
+    xz.Bit.bit(xz.put(p, k, x + i64.shr_u(2048 - x, 5)), bound, code, i, 0)
+  } else {
+    xz.Bit.bit(xz.put(p, k, x - i64.shr_u(x, 5)), range - bound, code - bound, i, 1)
+  }
+}
+
+// Bits, the highest first, until `m`, which has a 1 in front of them, is `end` or more. The place of a bit depends on those before it.
+fn xz.tree(
+  ref s: Str, p: I16s(16384), k: i64, m: i64, end: i64, range: i64, code: i64, i: i64
+) -> xz.Bit
+  where 1 <= m, end <= 256 decreases 512 - m {
+  if m < end {
+    let short = range < 16777216;
+    let code = if short { 256 * code + xz.byte(s, i) } else { code };
+    let i = if short { i + 1 } else { i };
+    let range = if short { 256 * range } else { range };
+    let x = p[i64.and(k + m, 16383)];
+    let bound = i64.shr_u(range, 11) * x;
+    if code < bound {
+      let p = xz.put(p, k + m, x + i64.shr_u(2048 - x, 5));
+      xz.tree(s, p, k, 2 * m, end, bound, code, i)
+    } else {
+      let p = xz.put(p, k + m, x - i64.shr_u(x, 5));
+      xz.tree(s, p, k, 2 * m + 1, end, range - bound, code - bound, i)
+    }
+  } else {
+    xz.Bit.bit(p, range, code, i, m)
+  }
+}
+
+// A literal behind a copy: as long as its bits are those of `near`, the byte that the copy would have had next, they have places of
+// their own. `off`: 256 until a bit differs, and then 0.
+fn xz.unlike(
+  ref s: Str, p: I16s(16384), k: i64, m: i64, near: i64, off: i64, range: i64, code: i64, i: i64
+) -> xz.Bit
+  where 1 <= m decreases 512 - m {
+  if m < 256 {
+    let near = 2 * near;
+    let same = i64.and(near, off);
+    let at = k + off + same + m;
+    let short = range < 16777216;
+    let code = if short { 256 * code + xz.byte(s, i) } else { code };
+    let i = if short { i + 1 } else { i };
+    let range = if short { 256 * range } else { range };
+    let x = p[i64.and(at, 16383)];
+    let bound = i64.shr_u(range, 11) * x;
+    if code < bound {
+      let p = xz.put(p, at, x + i64.shr_u(2048 - x, 5));
+      xz.unlike(s, p, k, 2 * m, near, off - same, bound, code, i)
+    } else {
+      let p = xz.put(p, at, x - i64.shr_u(x, 5));
+      xz.unlike(s, p, k, 2 * m + 1, near, same, range - bound, code - bound, i)
+    }
+  } else {
+    xz.Bit.bit(p, range, code, i, m)
+  }
+}
+
+// `n` bits, the lowest first. `m` as in `xz.tree`; `x`: the bits so far, `j` of them.
+fn xz.lowest_first(
+  ref s: Str, p: I16s(16384), k: i64, m: i64, j: i64, n: i64, range: i64, code: i64, i: i64, x: i64
+) -> xz.Bit
+  where 0 <= j decreases n - j {
+  if j < n {
+    let bit(p, range, code, i, b) = xz.bit(s, p, k + m, range, code, i);
+    let x = x + i64.shl(b, j);
+    xz.lowest_first(s, p, k, 2 * m + b, j + 1, n, range, code, i, x)
+  } else {
+    xz.Bit.bit(p, range, code, i, x)
+  }
+}
+
+// `n` bits that are 0 as often as 1, the highest first, behind those of `x`.
+fn xz.plain(ref s: Str, p: I16s(16384), n: i64, range: i64, code: i64, i: i64, x: i64) -> xz.Bit
+  decreases n {
+  if 0 < n {
+    let short = range < 16777216;
+    let code = if short { 256 * code + xz.byte(s, i) } else { code };
+    let i = if short { i + 1 } else { i };
+    let range = if short { 128 * range } else { i64.shr_u(range, 1) };
+    let one = range <= code;
+    xz.plain(
+      s, p, n - 1, range, if one { code - range } else { code }, i,
+      2 * x + (if one { 1 } else { 0 })
+    )
+  } else {
+    xz.Bit.bit(p, range, code, i, x)
+  }
+}
+
+// A length, from 2 to 273. `k`: where its places are; `low`: the lowest bits of where it stands.
+fn xz.length(
+  ref s: Str, p: I16s(16384), k: i64, low: i64, range: i64, code: i64, i: i64
+) -> xz.Bit {
+  let bit(p, range, code, i, long) = xz.bit(s, p, k, range, code, i);
+  if long == 0 {
+    let bit(p, range, code, i, x) = xz.tree(s, p, k + 2 + 8 * low, 1, 8, range, code, i);
+    xz.Bit.bit(p, range, code, i, x - 6)
+  } else {
+    let bit(p, range, code, i, longer) = xz.bit(s, p, k + 1, range, code, i);
+    if longer == 0 {
+      let bit(p, range, code, i, x) = xz.tree(s, p, k + 130 + 8 * low, 1, 8, range, code, i);
+      xz.Bit.bit(p, range, code, i, x + 2)
+    } else {
+      let bit(p, range, code, i, x) = xz.tree(s, p, k + 258, 1, 256, range, code, i);
+      xz.Bit.bit(p, range, code, i, x - 238)
+    }
+  }
+}
+
+// A distance less 1, for a copy of `length` bytes.
+fn xz.distance(ref s: Str, p: I16s(16384), length: i64, range: i64, code: i64, i: i64) -> xz.Bit {
+  let kind = if length < 6 { length - 2 } else { 3 };
+  let bit(p, range, code, i, slot) = xz.tree(s, p, 432 + 64 * kind, 1, 64, range, code, i);
+  let slot = slot - 64;
+  let n = i64.shr_u(slot, 1) - 1;
+  let first = 2 + i64.and(slot, 1);
+  if slot < 4 {
+    xz.Bit.bit(p, range, code, i, slot)
+  } else if slot < 14 {
+    let least = i64.shl(first, n);
+    xz.lowest_first(s, p, 688 + least - slot - 1, 1, 0, n, range, code, i, least)
+  } else {
+    let bit(p, range, code, i, high) = xz.plain(s, p, n - 4, range, code, i, first);
+    xz.lowest_first(s, p, 816, 1, 0, 4, range, code, i, 16 * high)
+  }
+}
+
+// ----- A chunk -----
+
+// What stays from one chunk to the next: which of the 12 states, by what came last; the last four distances less 1; and how literals are
+// told apart: `lc` bits of the byte before, `lp` bits of where they stand, and `pb` bits of that for the rest.
+type xz.Last { last(state: i64, a: i64, b: i64, c: i64, d: i64, lc: i64, lp: i64, pb: i64) }
+
+type xz.Run(cap: i64) : Own {
+  run(b: Bytes(cap), p: I16s(16384), at: i64, i: i64, code: i64, last: xz.Last, good: Bool),
+}
+
+// Unpacks up to `end`. A copy reaches back to `base`, but no more than `window` bytes, and places are counted from `zero` on.
+fn xz.run(
+  ref s: Str, ghost cap: i64, b: Bytes(cap), p: I16s(16384), base: i64, window: i64, zero: i64,
+  at: i64, end: i64, range: i64, code: i64, i: i64, last: xz.Last
+) -> xz.Run(cap)
+  where 0 <= base, base <= at, end <= cap - 400, end <= 0x100000000000 decreases end - at {
+  let last(state, d1, d2, d3, d4, lc, lp, pb) = last;
+  if at < end {
+    let here = at - zero;
+    let low = i64.and(here, i64.shl(1, pb) - 1);
+    let bit(p, range, code, i, copy) = xz.bit(s, p, 16 * state + low, range, code, i);
+    if copy == 0 {
+      let before = if base < at { b[at - 1] } else { 0 };
+      let kind = i64.shl(i64.and(here, i64.shl(1, lp) - 1), lc) + i64.shr_u(before, 8 - lc);
+      let k = 1860 + 768 * kind;
+      let far = d1 < at - base;
+      let bit(p, range, code, i, x) = if state < 7 || !far || d1 < 0 {
+        xz.tree(s, p, k, 1, 256, range, code, i)
+      } else {
+        xz.unlike(s, p, k, 1, b[at - d1 - 1], 256, range, code, i)
+      };
+      let b = Bytes.set(b, at, i64.and(x, 255));
+      let state = if state < 4 { 0 } else { if state < 10 { state - 3 } else { state - 6 } };
+      let last = xz.Last.last(state, d1, d2, d3, d4, lc, lp, pb);
+      xz.run(s, cap, b, p, base, window, zero, at + 1, end, range, code, i, last)
+    } else {
+      let bit(p, range, code, i, again) = xz.bit(s, p, 192 + state, range, code, i);
+      if again == 0 {
+        let bit(p, range, code, i, n) = xz.length(s, p, 832, low, range, code, i);
+        let bit(p, range, code, i, d) = xz.distance(s, p, n, range, code, i);
+        let last = xz.Last.last(if state < 7 { 7 } else { 10 }, d, d1, d2, d3, lc, lp, pb);
+        if 0 <= d && d < at - base && d < window && 0 < n && n <= 300 && n <= end - at {
+          let b = lz.copy(b, d + 1, at, n);
+          xz.run(s, cap, b, p, base, window, zero, at + n, end, range, code, i, last)
+        } else {
+          xz.Run.run(b, p, at, i, code, last, false)
+        }
+      } else {
+        let bit(p, range, code, i, x) = xz.bit(s, p, 204 + state, range, code, i);
+        let bit(p, range, code, i, which) = if x == 0 {
+          let bit(p, range, code, i, y) = xz.bit(s, p, 240 + 16 * state + low, range, code, i);
+          xz.Bit.bit(p, range, code, i, if y == 0 { 0 } else { 1 })
+        } else {
+          let bit(p, range, code, i, y) = xz.bit(s, p, 216 + state, range, code, i);
+          if y == 0 {
+            xz.Bit.bit(p, range, code, i, 2)
+          } else {
+            let bit(p, range, code, i, z) = xz.bit(s, p, 228 + state, range, code, i);
+            xz.Bit.bit(p, range, code, i, 3 + z)
+          }
+        };
+        let d = if which < 2 {
+          d1
+        } else {
+          if which == 2 { d2 } else { if which == 3 { d3 } else { d4 } }
+        };
+        let e2 = if which < 2 { d2 } else { d1 };
+        let e3 = if which < 3 { d3 } else { d2 };
+        let e4 = if which < 4 { d4 } else { d3 };
+        let one = which == 0;
+        let bit(p, range, code, i, n) = if one {
+          xz.Bit.bit(p, range, code, i, 1)
+        } else {
+          xz.length(s, p, 1346, low, range, code, i)
+        };
+        let state = if state < 7 { if one { 9 } else { 8 } } else { 11 };
+        let last = xz.Last.last(state, d, e2, e3, e4, lc, lp, pb);
+        if 0 <= d && d < at - base && d < window && 0 < n && n <= 300 && n <= end - at {
+          let b = lz.copy(b, d + 1, at, n);
+          xz.run(s, cap, b, p, base, window, zero, at + n, end, range, code, i, last)
+        } else {
+          xz.Run.run(b, p, at, i, code, last, false)
+        }
+      }
+    }
+  } else {
+    // What is not read yet of the next byte belongs to this chunk, too.
+    let short = range < 16777216;
+    let code = if short { 256 * code + xz.byte(s, i) } else { code };
+    let i = if short { i + 1 } else { i };
+    xz.Run.run(b, p, at, i, code, xz.Last.last(state, d1, d2, d3, d4, lc, lp, pb), true)
+  }
+}
+
+// ----- The file -----
+
+// `r`, the numbers of an unpacking:
+//
+//   0    what comes next: 0 the header of a stream, 1 a block or the list, 2 a chunk, 3 the end of a block, 4 the list, 5 the end of the
+//        stream, 6 what is behind it
+//   1    the next byte of the input         2    how far a copy may reach back
+//   3    which check there is               4    how many blocks there were
+//   5    how long the block is packed, if its header says so, or -1; 6: how long unpacked
+//   7    how long its header is             8    how many bytes of its chunks were read
+//   9    how many bytes came out of it      10   their checksum
+//   11   what the next chunk has to bring: 0 all, 1 how literals are told apart, 2 new probabilities, 3 nothing
+//   12   the state, 13 to 16 the distances, 17 to 19 `lc`, `lp`, `pb`
+//   20   a copy may not begin before this place of the buffer; 21: from where on places are counted
+//   22   the longest reach that is allowed, or -1 if everything stays in the buffer; 23: how much the last chunk gave
+type xz.Stream : Own {
+  stream(
+    input: Str, ended: Bool, p: I16s(16384), r: Array(i64, 24), list: Str, cap: i64, b: Bytes(cap),
+    at: i64
+  ),
+}
+
+fn xz.reason(why: i64) -> Str {
+  if why == 2 {
+    "the data ends too early"
+  } else if why == 3 {
+    "no such format"
+  } else if why == 4 {
+    "a header is wrong"
+  } else if why == 5 {
+    "it needs a filter or a check that is not here"
+  } else if why == 6 {
+    "it needs too much memory"
+  } else if why == 7 {
+    "the packed data is wrong"
+  } else {
+    if why == 8 { "the checksum is wrong" } else { "the list of the blocks is wrong" }
+  }
+}
+
+fn xz.start(input: Str, ended: Bool, window: i64) -> xz.Stream {
+  xz.Stream.stream(
+    input, ended, I16s.new(16384, 1024), Array.set(Array.new(24, 0), 22, window), "", 0,
+    Bytes.new(0, 0), 0
+  )
+}
+
+// For files whose copies reach back `window` bytes at most, which is also about the memory that this takes.
+fn xz.unpacking_within(window: i64) -> xz.Stream {
+  xz.start("", false, if window < 0 { 0 } else { window })
+}
+
+// With 128 MB at most; `xz -9` makes files that need 64 MB. A stream gets this much memory only when so much data came out.
+fn xz.unpacking() -> xz.Stream { xz.unpacking_within(0x8000000) }
+
+fn xz.free(u: xz.Stream) -> Unit {
+  let stream(input, _, p, r, list, cap, b, _) = u;
+  let _ = Str.drop(input);
+  let _ = I16s.drop(p);
+  let _ = Array.drop(r);
+  let _ = Str.drop(list);
+  Bytes.drop(b)
+}
+
+fn xz.feed(u: xz.Stream, s: Str) -> xz.Stream {
+  let stream(input, ended, p, r, list, cap, b, at) = u;
+  let i = r[1];
+  xz.Stream.stream(stream.behind(input, i, s), ended, p, Array.set(r, 1, 0), list, cap, b, at)
+}
+
+fn xz.end(u: xz.Stream) -> xz.Stream {
+  let stream(input, _, p, r, list, cap, b, at) = u;
+  xz.Stream.stream(input, true, p, r, list, cap, b, at)
+}
+
+fn xz.set(u: xz.Stream, k: i64, x: i64) -> xz.Stream where 0 <= k, k < 24 {
+  let stream(input, ended, p, r, list, cap, b, at) = u;
+  xz.Stream.stream(input, ended, p, Array.set(r, k, x), list, cap, b, at)
+}
+
+// `why`: -1 if it can go on, 0 at the end, 1 behind a chunk that gave something, 2 if more input is needed, else what is wrong.
+// 10: more than is wanted.
+type xz.Turned : Own { turned(u: xz.Stream, why: i64) }
+
+fn xz.wrong(u: xz.Stream, why: i64) -> xz.Turned { xz.Turned.turned(u, why) }
+
+// Goes on with the step `k` at the byte `i`.
+fn xz.then(u: xz.Stream, k: i64, i: i64) -> xz.Turned {
+  xz.Turned.turned(xz.set(xz.set(u, 0, k), 1, i), -1)
+}
+
+// The `n` bytes from `i` on as a number, the lowest first, or -1.
+fn xz.low_first(ref s: Str, i: i64, n: i64) -> i64 decreases n {
+  if 0 < n && i < 0x1000000000000000 {
+    xz.byte(s, i) + 256 * xz.low_first(s, i + 1, n - 1)
+  } else {
+    0
+  }
+}
+
+// Whether the CRC-32 of `s[from .. to]` stands at `to`.
+fn xz.summed(ref s: Str, from: i64, to: i64) -> Bool {
+  checksum.crc32_more(0, s, from, to) == xz.low_first(s, to, 4)
+}
+
+fn xz.zeros(ref s: Str, i: i64, end: i64) -> Bool where 0 <= i decreases end - i {
+  if i < end { xz.byte(s, i) == 0 && xz.zeros(s, i + 1, end) } else { true }
+}
+
+fn xz.no_more(ref s: Str, i: i64, end: i64) -> Bool { 0 <= i && xz.zeros(s, i, end) }
+
+// A number in groups of 7 bits, the lowest first: `x`, or -1 if it is none, and the place behind it.
+type xz.Number { number(x: i64, i: i64) }
+
+fn xz.number(ref s: Str, i: i64, end: i64, k: i64, x: i64) -> xz.Number
+  where 0 <= k decreases 9 - k {
+  if k < 9 && i < end {
+    let c = xz.byte(s, i);
+    let x = x + i64.shl(i64.and(c, 127), 7 * k);
+    if c < 128 {
+      xz.Number.number(if c == 0 && 0 < k { -1 } else { x }, i + 1)
+    } else {
+      xz.number(s, i + 1, end, k + 1, x)
+    }
+  } else {
+    xz.Number.number(-1, i)
+  }
+}
+
+fn xz.push_number(s: Str, x: i64, k: i64) -> Str decreases k {
+  if x < 128 || k <= 0 {
+    text.push_byte(s, i64.and(x, 127))
+  } else {
+    xz.push_number(text.push_byte(s, 128 + i64.and(x, 127)), i64.shr_u(x, 7), k - 1)
+  }
+}
+
+fn xz.at_stream(u: xz.Stream) -> xz.Turned {
+  let i = u.r[1];
+  let have = Str.len(u.input) - i;
+  let magic = "\xfd7zXZ\0";
+  let n = if have < 6 { have } else { 6 };
+  let good = xz.low_first(u.input, i, n) == xz.low_first(magic, 0, n);
+  let _ = Str.drop(magic);
+  if !good {
+    xz.wrong(u, 3)
+  } else if have < 12 {
+    xz.wrong(u, 2)
+  } else {
+    let kind = xz.byte(u.input, i + 7);
+    let first = xz.byte(u.input, i + 6);
+    if !xz.summed(u.input, i + 6, i + 8) {
+      xz.wrong(u, 8)
+    } else if first != 0 || (kind != 0 && kind != 1 && kind != 4) {
+      xz.wrong(u, 5)
+    } else {
+      let stream(input, ended, p, r, list, cap, b, at) = u;
+      let _ = Str.drop(list);
+      let r = Array.set(Array.set(r, 3, kind), 4, 0);
+      xz.then(xz.Stream.stream(input, ended, p, r, "", cap, b, at), 1, i + 12)
+    }
+  }
+}
+
+// The header of a block, or the 0 that the list begins with.
+fn xz.at_block(u: xz.Stream) -> xz.Turned {
+  let i = u.r[1];
+  let have = Str.len(u.input) - i;
+  let size = 4 * xz.byte(u.input, i) + 4;
+  let end = i + size - 4;
+  if have < 1 {
+    xz.wrong(u, 2)
+  } else if size == 4 {
+    xz.then(u, 4, i)
+  } else if have < size {
+    xz.wrong(u, 2)
+  } else if !xz.summed(u.input, i, end) {
+    xz.wrong(u, 8)
+  } else {
+    let flags = xz.byte(u.input, i + 1);
+    let a = if i64.and(flags, 64) != 0 {
+      xz.number(u.input, i + 2, end, 0, 0)
+    } else {
+      xz.Number.number(0, i + 2)
+    };
+    let b = if i64.and(flags, 128) != 0 {
+      xz.number(u.input, a.i, end, 0, 0)
+    } else {
+      xz.Number.number(0, a.i)
+    };
+    let filter = xz.number(u.input, b.i, end, 0, 0);
+    let reach = xz.byte(u.input, filter.i + 1);
+    let window = if reach < 40 {
+      i64.shl(2 + i64.and(reach, 1), i64.shr_u(reach, 1) + 11)
+    } else {
+      0xffffffff
+    };
+    let most = u.r[22];
+    if i64.and(flags, 60) != 0 || a.x < 0 || b.x < 0 || filter.x < 0
+      || (i64.and(flags, 64) != 0 && a.x == 0) {
+      xz.wrong(u, 4)
+    } else if i64.and(flags, 3) != 0 || filter.x != 33 {
+      xz.wrong(u, 5)
+    } else if xz.byte(u.input, filter.i) != 1 || 40 < reach || end < filter.i + 2 || filter.i < 0
+      || !xz.no_more(u.input, filter.i + 2, end) {
+      xz.wrong(u, 4)
+    } else if 0 <= most && most < window {
+      xz.wrong(u, 6)
+    } else {
+      let u = xz.set(xz.set(u, 2, window), 7, size);
+      let u = xz.set(u, 5, if i64.and(flags, 64) != 0 { a.x } else { -1 });
+      let u = xz.set(u, 6, if i64.and(flags, 128) != 0 { b.x } else { -1 });
+      xz.then(xz.set(xz.set(xz.set(xz.set(u, 8, 0), 9, 0), 10, 0), 11, 0), 2, i + size)
+    }
+  }
+}
+
+fn xz.even(p: I16s(16384), k: i64) -> I16s(16384) where 0 <= k decreases 16384 - k {
+  if k < 16384 { xz.even(I16s.set(p, k, 1024), k + 1) } else { p }
+}
+
+// Room for `n` bytes more. What moves to the front takes the places 20 and 21 of `r` along.
+fn xz.room(u: xz.Stream, n: i64) -> xz.Stream {
+  let stream(input, ended, p, r, list, cap, b, at) = u;
+  if r[22] < 0 {
+    let need = at + n + 400;
+    let buffer(cap, b) = if need <= cap {
+      lz.Buffer.buffer(cap, b)
+    } else {
+      lz.grow(cap, b, at, if need < 2 * cap { 2 * cap } else { need })
+    };
+    xz.Stream.stream(input, ended, p, r, list, cap, b, at)
+  } else {
+    let room(cap, b, now) = lz.room(cap, b, at, r[2], n + 400);
+    let base = r[20] - (at - now);
+    let zero = r[21] - (at - now);
+    let r = Array.set(Array.set(r, 20, if base < 0 { 0 } else { base }), 21, zero);
+    xz.Stream.stream(input, ended, p, r, list, cap, b, now)
+  }
+}
+
+fn xz.last(ref r: Array(i64, 24)) -> xz.Last {
+  xz.Last.last(r[12], r[13], r[14], r[15], r[16], r[17], r[18], r[19])
+}
+
+fn xz.keep(r: Array(i64, 24), last: xz.Last) -> Array(i64, 24) {
+  let last(state, d1, d2, d3, d4, lc, lp, pb) = last;
+  let r = Array.set(Array.set(Array.set(Array.set(r, 12, state), 13, d1), 14, d2), 15, d3);
+  Array.set(Array.set(Array.set(Array.set(r, 16, d4), 17, lc), 18, lp), 19, pb)
+}
+
+// The chunk with `n` bytes packed as `packed` ones at `i`, once there is room.
+fn xz.unpack(u: xz.Stream, i: i64, packed: i64, n: i64) -> xz.Turned {
+  let stream(input, ended, p, r, list, cap, b, at) = u;
+  let base = r[20];
+  let code = i64.shl(xz.byte(input, i + 1), 24) + i64.shl(xz.byte(input, i + 2), 16)
+    + i64.shl(xz.byte(input, i + 3), 8) + xz.byte(input, i + 4);
+  if 0 <= base && base <= at && 0 < n && n <= 0x200000 && at <= cap - 400 - n
+    && cap <= 0x100000000000 && 5 <= packed && xz.byte(input, i) == 0 {
+    let run(b, p, to, j, code, last, good) = xz.run(
+      input, cap, b, p, base, r[2], r[21], at, at + n, 0xffffffff, code, i + 5, xz.last(r)
+    );
+    let u = xz.Stream.stream(input, ended, p, xz.keep(r, last), list, cap, b, to);
+    if good && code == 0 && j == i + packed { xz.then(u, 2, j) } else { xz.wrong(u, 7) }
+  } else {
+    xz.wrong(xz.Stream.stream(input, ended, p, r, list, cap, b, at), 7)
+  }
+}
+
+// The bytes that came out since `from` count for the block.
+fn xz.count(u: xz.Stream, from: i64) -> xz.Turned {
+  let stream(input, ended, p, r, list, cap, b, at) = u;
+  if 0 <= from && from < at && at <= cap && at - from <= 0x200000 {
+    let kind = r[3];
+    let old = r[10];
+    let sum = if kind == 0 {
+      0
+    } else {
+      let piece = text.append_bytes("", cap, b, from, at - from);
+      let sum = if kind == 1 {
+        checksum.crc32_more(old, piece, 0, at - from)
+      } else {
+        checksum.crc64_more(old, piece, 0, at - from)
+      };
+      let _ = Str.drop(piece);
+      sum
+    };
+    let out = r[9] + (at - from);
+    let r = Array.set(Array.set(Array.set(r, 10, sum), 9, out), 23, at - from);
+    xz.Turned.turned(xz.Stream.stream(input, ended, p, r, list, cap, b, at), 1)
+  } else {
+    xz.wrong(xz.Stream.stream(input, ended, p, r, list, cap, b, at), 7)
+  }
+}
+
+fn xz.at_chunk(u: xz.Stream, most: i64) -> xz.Turned {
+  let i = u.r[1];
+  let have = Str.len(u.input) - i;
+  let c = xz.byte(u.input, i);
+  let needs = u.r[11];
+  let read = u.r[8];
+  let coded = 128 <= c;
+  let n = 256 * xz.byte(u.input, i + 1) + xz.byte(u.input, i + 2) + 1;
+  let n = if coded { n + 65536 * i64.and(c, 31) } else { n };
+  let how = if coded { i64.and(i64.shr_u(c, 5), 3) } else { 0 };
+  let packed = if coded { 256 * xz.byte(u.input, i + 3) + xz.byte(u.input, i + 4) + 1 } else { n };
+  let head = if coded { if 2 <= how { 6 } else { 5 } } else { 3 };
+  if have < 1 {
+    xz.wrong(u, 2)
+  } else if c == 0 {
+    xz.then(xz.set(u, 8, read + 1), 3, i + 1)
+  } else if (2 < c && !coded) || (needs == 0 && c != 1 && how != 3)
+    || (coded && 0 < needs && how < 3 - needs) {
+    xz.wrong(u, 7)
+  } else if have < head || have < head + packed {
+    xz.wrong(u, 2)
+  } else if most - u.at < n {
+    xz.wrong(u, 10)
+  } else {
+    let u = xz.set(u, 8, read + head + packed);
+    let u = if c == 1 || how == 3 {
+      let at = u.at;
+      xz.set(xz.set(u, 20, at), 21, at)
+    } else {
+      u
+    };
+    let u = xz.set(u, 11, if coded { 3 } else { if c == 1 { 1 } else { needs } });
+    let u = xz.room(u, n);
+    let from = u.at;
+    if coded {
+      let shape = if 2 <= how { xz.byte(u.input, i + 5) } else { 0 };
+      let pb = i64.div(shape, 45);
+      let lp = i64.div(shape - 45 * pb, 9);
+      let lc = shape - 45 * pb - 9 * lp;
+      if 224 < shape || 4 < lc + lp {
+        xz.wrong(u, 7)
+      } else {
+        let u = if 2 <= how { xz.set(xz.set(xz.set(u, 17, lc), 18, lp), 19, pb) } else { u };
+        let u = if 1 <= how {
+          let stream(input, ended, p, r, list, cap, b, at) = u;
+          let last = xz.Last.last(0, 0, 0, 0, 0, r[17], r[18], r[19]);
+          xz.Stream.stream(input, ended, xz.even(p, 0), xz.keep(r, last), list, cap, b, at)
+        } else {
+          u
+        };
+        let turned(u, why) = xz.unpack(u, i + head, packed, n);
+        if why == -1 { xz.count(u, from) } else { xz.wrong(u, why) }
+      }
+    } else {
+      let stream(input, ended, p, r, list, cap, b, at) = u;
+      if 0 <= i && 0 <= at && 0 < n && n <= 65536 && n <= Str.len(input) - (i + 3)
+        && i < 0x1000000000000000 && at <= cap - 40 - n {
+        let b = lz.bring(b, input, i + 3, at, n);
+        let r = Array.set(r, 1, i + 3 + n);
+        xz.count(xz.Stream.stream(input, ended, p, r, list, cap, b, at + n), from)
+      } else {
+        xz.wrong(xz.Stream.stream(input, ended, p, r, list, cap, b, at), 7)
+      }
+    }
+  }
+}
+
+// Behind the last chunk of a block.
+fn xz.at_block_end(u: xz.Stream) -> xz.Turned {
+  let i = u.r[1];
+  let read = u.r[8];
+  let kind = u.r[3];
+  let fill = i64.and(-read, 3);
+  let size = if kind == 0 { 0 } else { if kind == 1 { 4 } else { 8 } };
+  let j = i + fill;
+  let out = u.r[9];
+  let sum = if kind == 1 {
+    xz.low_first(u.input, j, 4)
+  } else {
+    xz.low_first(u.input, j, 4) + i64.shl(xz.low_first(u.input, j + 4, 4), 32)
+  };
+  if Str.len(u.input) - i < fill + size {
+    xz.wrong(u, 2)
+  } else if !xz.no_more(u.input, i, j) || (u.r[5] != -1 && u.r[5] != read)
+    || (u.r[6] != -1 && u.r[6] != out) {
+    xz.wrong(u, 4)
+  } else if kind != 0 && sum != u.r[10] {
+    xz.wrong(u, 8)
+  } else {
+    let stream(input, ended, p, r, list, cap, b, at) = u;
+    let list = xz.push_number(xz.push_number(list, r[7] + read + size, 9), out, 9);
+    let blocks = r[4] + 1;
+    let r = Array.set(r, 4, blocks);
+    xz.then(xz.Stream.stream(input, ended, p, r, list, cap, b, at), 1, j + size)
+  }
+}
+
+fn xz.fill(s: Str, n: i64) -> Str decreases n {
+  if 0 < n { xz.fill(text.push_byte(s, 0), n - 1) } else { s }
+}
+
+// The list of the blocks at the end: it is made here from the blocks that came, and has to be the same.
+fn xz.at_list(u: xz.Stream) -> xz.Turned {
+  let stream(input, ended, p, r, list, cap, b, at) = u;
+  let i = r[1];
+  let made = xz.push_number(text.push_byte("", 0), r[4], 9);
+  let made = text.append_range(made, list, 0, Str.len(list));
+  let fill = i64.and(-Str.len(made), 3);
+  let made = xz.fill(made, fill);
+  let n = Str.len(made);
+  let short = Str.len(input) - i < n + 4;
+  let good = 0 <= i && n <= Str.len(input) - i && !short && text.common(input, i, made, 0, n) == n
+    && xz.summed(input, i, i + n);
+  let _ = Str.drop(made);
+  let u = xz.Stream.stream(input, ended, p, Array.set(r, 5, n + 4), list, cap, b, at);
+  if short { xz.wrong(u, 2) } else { if good { xz.then(u, 5, i + n + 4) } else { xz.wrong(u, 9) } }
+}
+
+fn xz.at_stream_end(u: xz.Stream) -> xz.Turned {
+  let i = u.r[1];
+  if Str.len(u.input) - i < 12 {
+    xz.wrong(u, 2)
+  } else {
+    let good = checksum.crc32_more(0, u.input, i + 4, i + 10) == xz.low_first(u.input, i, 4);
+    let same = 4 * xz.low_first(u.input, i + 4, 4) + 4 == u.r[5] && xz.byte(u.input, i + 8) == 0
+      && xz.byte(u.input, i + 9) == u.r[3] && xz.byte(u.input, i + 10) == 'Y'
+      && xz.byte(u.input, i + 11) == 'Z';
+    if good && same { xz.then(u, 6, i + 12) } else { xz.wrong(u, if same { 8 } else { 4 }) }
+  }
+}
+
+// Behind a stream another one may come, or zeros, four at a time.
+fn xz.behind(u: xz.Stream) -> xz.Turned {
+  let i = u.r[1];
+  let have = Str.len(u.input) - i;
+  let ended = u.ended;
+  if 0 < have && xz.byte(u.input, i) != 0 {
+    xz.then(u, 0, i)
+  } else if 4 <= have {
+    if xz.low_first(u.input, i, 4) == 0 { xz.then(u, 6, i + 4) } else { xz.wrong(u, 3) }
+  } else {
+    xz.wrong(u, if ended && have <= 0 { 0 } else { 2 })
+  }
+}
+
+// One step. No more than `most` bytes may be in the buffer after it.
+fn xz.step(u: xz.Stream, most: i64) -> xz.Turned {
+  let k = u.r[0];
+  if k == 2 {
+    xz.at_chunk(u, most)
+  } else if k < 2 {
+    if k == 0 { xz.at_stream(u) } else { xz.at_block(u) }
+  } else {
+    if k < 5 {
+      if k == 3 { xz.at_block_end(u) } else { xz.at_list(u) }
+    } else {
+      if k == 5 { xz.at_stream_end(u) } else { xz.behind(u) }
+    }
+  }
+}
+
+// Every step uses up a byte or goes on to the next kind of step, so `turns` does not run out.
+fn xz.next_of(u: xz.Stream, turns: i64) -> stream.Step(xz.Stream) decreases turns {
+  let turned(u, why) = xz.step(u, 0x7000000000000000);
+  if why == -1 && 0 < turns {
+    xz.next_of(u, turns - 1)
+  } else if why == 1 {
+    let n = u.r[23];
+    if 0 < n && n <= u.at && u.at <= u.cap {
+      let piece = text.append_bytes("", u.cap, u.b, u.at - n, n);
+      stream.Step.some(u, piece)
+    } else {
+      let _ = xz.free(u);
+      stream.Step.bad(xz.reason(7))
+    }
+  } else if why == 2 && !u.ended {
+    stream.Step.wants(u)
+  } else {
+    let _ = xz.free(u);
+    if why == 0 {
+      stream.Step.done()
+    } else {
+      stream.Step.bad(xz.reason(if why == -1 { 7 } else { why }))
+    }
+  }
+}
+
+fn xz.next(u: xz.Stream) -> stream.Step(xz.Stream) {
+  let turns = 2 * Str.len(u.input) + 16;
+  xz.next_of(u, turns)
+}
+
+// ----- A text at once -----
+
+fn xz.all(u: xz.Stream, most: i64, turns: i64) -> stream.Unpacked(most) decreases turns {
+  let turned(u, why) = xz.step(u, most);
+  if (why == -1 || why == 1) && 0 < turns {
+    xz.all(u, most, turns - 1)
+  } else if why == 0 {
+    let stream(input, _, p, r, list, cap, b, at) = u;
+    let _ = Str.drop(input);
+    let _ = I16s.drop(p);
+    let _ = Array.drop(r);
+    let _ = Str.drop(list);
+    let s = text.truncate(Bytes.to_str(b), at);
+    if Str.len(s) <= most with fits {
+      stream.Unpacked.ok(s)
+    } else {
+      let _ = Str.drop(s);
+      stream.Unpacked.too_long()
+    }
+  } else {
+    let _ = xz.free(u);
+    if why == 10 { stream.Unpacked.too_long() } else { stream.Unpacked.bad(xz.reason(why)) }
+  }
+}
+
+// The text of all streams in `s`, if it has `most` bytes or fewer.
+fn xz.decompress(ref s: Str, most: i64) -> stream.Unpacked(most) {
+  let n = Str.len(s);
+  xz.all(xz.start(text.slice(s, 0, n), true, -1), most, 2 * n + 16)
+}
+
+proc xz.unpack_file(ref from: io.Handle, ref to: io.Handle) -> stream.Moved {
+  stream.through(xz.unpacking(), from, to, xz.feed, xz.end, xz.next, xz.free)
+}

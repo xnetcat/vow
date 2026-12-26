@@ -1,0 +1,67 @@
+// The programs' half of the comparisons of packers: a stream of any of them, fed in pieces of `size` bytes.
+import "cases.vow";
+import "std/encoding.vow";
+import "std/stream.vow";
+import "std/text.vow";
+
+fn streams.number(ref s: Str) -> i64 {
+  match text.parse_i64(s) {
+    none => 0,
+    some(n) => n,
+  }
+}
+
+fn streams.hex(s: Str) -> Str {
+  let h = encoding.hex(s);
+  let _ = Str.drop(s);
+  h
+}
+
+// The text in hexadecimal digits, `long`, or the reason.
+fn streams.shown(most: i64, r: stream.Unpacked(most)) -> Str {
+  match r {
+    ok(s) => streams.hex(s),
+    too_long => "long",
+    bad(why) => why,
+  }
+}
+
+proc streams.through(
+  ghost U: Own, u: U, ref s: Str, size: i64, feed: (u: U, s: Str) -> U, end: (u: U) -> U,
+  next: (u: U) -> stream.Step(U), free: (u: U) -> Unit
+) -> Str {
+  loop (u: U = u, i: i64 = 0, ended: Bool = false, out: Str = "") -> Str {
+    match next(u) {
+      some(u, piece) => {
+        let all = Str.concat(out, piece);
+        Str.drop(piece);
+        continue(u, i, ended, all)
+      },
+      wants(u) => {
+        if ended {
+          free(u);
+          Str.drop(out);
+          break("it wants more after the end")
+        } else if i < Str.len(s) {
+          let j = i + (if size < 1 { 1 } else { size });
+          continue(feed(u, text.slice(s, i, j)), j, false, out)
+        } else {
+          continue(end(u), i, true, out)
+        }
+      },
+      done => {
+        let left = i < Str.len(s);
+        if left {
+          Str.drop(out);
+          break("done before the end")
+        } else {
+          break(streams.hex(out))
+        }
+      },
+      bad(why) => {
+        Str.drop(out);
+        break(why)
+      },
+    }
+  }
+}

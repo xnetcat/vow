@@ -1,0 +1,100 @@
+// A program for the tests of real windows that gives its window what no window expects: long texts, bytes that are no text, and many requests at once.
+import "std/ui/dom.vow";
+import "std/ui/kit.vow";
+import "std/text.vow";
+
+type Model : Own { model(text: Str, broken: Bool, good: i64, bad: i64) }
+type Msg { typed, fill, title, broken, ask, good, bad, done }
+
+// The numbers from 0 on, `n` of them.
+proc numbers(n: i64) -> Str {
+  loop (s: Str = "", i: i64 = 0) -> Str {
+    if n <= i { break(s) } else { continue(std.append(s, $"{i} "), i + 1) }
+  }
+}
+// As the title of a window by X11 this once was a request of its own, from the place on where the length did not fit into two bytes any more:
+// the server made the name `VOW_INJECTED_BY_TEXT`.
+proc request() -> Str {
+  let s = loop (s: Str = "") -> Str {
+    if 37856 <= Str.len(s) { break(s) } else { continue(text.push_byte(s, 113)) }
+  };
+  let four: proc(s: Str, a: i64, b: i64, c: i64) -> Str = proc(s, a, b, c) => text.push_byte(
+    text.push_byte(text.push_byte(text.push_byte(s, a), 0), b), c
+  );
+  let s = std.append(four(four(s, 16, 7, 0), 20, 0, 0), "VOW_INJECTED_BY_TEXT");
+  loop (s: Str = s) -> Str {
+    if 300000 <= Str.len(s) { break(s) } else { continue(four(s, 127, 1, 0)) }
+  }
+}
+// Not UTF-8, and with a zero.
+fn no_text() -> Str { Str.concat(text.push_byte(text.push_byte("a", 255), 0), "b") }
+
+fn start(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
+  ui.done(Model, Msg, Model.model("", false, 0, 0))
+}
+fn free_model(s: Model) -> Unit { match s { model(text, broken, good, bad) => Str.drop(text) } }
+
+proc answered(s: Model) -> ui.Step(Model, Msg) {
+  let said = $"{s.good} good, {s.bad} bad";
+  let all = s.good + s.bad == 100;
+  let s = ui.done(Model, Msg, s);
+  if all {
+    ui.store(s, "answers", said)
+  } else {
+    Str.drop(said);
+    s
+  }
+}
+proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
+  match m {
+    typed => {
+      let s = s with { text = std.append(text.clear(s.text), Str.clone(input.text)) };
+      ui.store(ui.done(Model, Msg, s), "typed", Str.clone(input.text))
+    },
+    fill => {
+      let s = s with { text = std.append(text.clear(s.text), numbers(60000)) };
+      ui.store(ui.done(Model, Msg, s), "filled", "")
+    },
+    title => ui.store(ui.title(ui.done(Model, Msg, s), request()), "titled", ""),
+    broken => {
+      let s = ui.title(ui.done(Model, Msg, s with { broken = true }), no_text());
+      ui.store(s, "broken", "")
+    },
+    ask => {
+      let url = Str.clone(s.text);
+      let r = loop (r: ui.Step(Model, Msg) = ui.done(Model, Msg, s), i: i64 = 0) -> ui.Step(
+        Model, Msg
+      ) {
+        if 100 <= i {
+          break(r)
+        } else {
+          continue(ui.fetch(r, $"{i}", "GET", Str.clone(url), "", Msg.good, Msg.bad), i + 1)
+        }
+      };
+      Str.drop(url);
+      r
+    },
+    good => answered(s with { good = s.good + 1 }),
+    bad => ui.store(answered(s with { bad = s.bad + 1 }), "why", Str.clone(input.text)),
+    done => ui.done(Model, Msg, s),
+  }
+}
+
+fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  draw.box(d, look.pad(look.col(16), 24), fn(d) => {
+    let d = kit.field(d, kit.asks("text", "Text"), s.text, Msg.typed);
+    let d = kit.button(d, kit.Kind.plain, "Fill", Msg.fill);
+    let d = kit.button(d, kit.Kind.plain, "Title", Msg.title);
+    let d = kit.button(d, kit.Kind.plain, "Broken", Msg.broken);
+    let d = kit.button(d, kit.Kind.plain, "Ask", Msg.ask);
+    if s.broken { kit.prose(d, no_text()) } else { d }
+  })
+}
+
+export proc page.start(data: Str, url: Str) -> dom.Page(Model, Msg) { dom.start(data, url, start) }
+export proc page.step(p: dom.Page(Model, Msg), event: Str) -> dom.Page(Model, Msg) {
+  dom.step(p, event, update, show)
+}
+export proc page.stop(p: dom.Page(Model, Msg)) { dom.stop(p, fn(s) => free_model(s)) }
+
+proc main() {}

@@ -27,7 +27,51 @@ fn shown(most: i64, r: gzip.Unpacked(most)) -> Str {
   }
 }
 
-// To pack is `level format`, and to unpack is a format and, in `b`, the limit.
+// `a` in pieces of `size` bytes through a stream: what came out, or why nothing more did.
+type Came : Own { came(out: Str), why(why: Str) }
+
+fn through(u: gzip.Stream, ref a: Str, at: i64, size: i64, out: Str, turns: i64) -> Came
+  decreases turns {
+  if 0 < turns {
+    match gzip.next(u) {
+      some(u, piece) => {
+        // A piece has something in it.
+        let turns = if Str.len(piece) == 0 { 0 } else { turns - 1 };
+        let out = Str.concat(out, piece);
+        let _ = Str.drop(piece);
+        through(u, a, at, size, out, turns)
+      },
+      wants(u) => if at < Str.len(a) {
+        through(gzip.feed(u, text.slice(a, at, at + size)), a, at + size, size, out, turns - 1)
+      } else {
+        through(gzip.end(u), a, at, size, out, turns - 1)
+      },
+      done => Came.came(out),
+      bad(why) => {
+        let _ = Str.drop(out);
+        Came.why(why)
+      },
+    }
+  } else {
+    let _ = gzip.free(u);
+    let _ = Str.drop(out);
+    Came.why("no end")
+  }
+}
+
+fn streamed(u: gzip.Stream, ref a: Str, size: i64) -> Came {
+  let size = if size < 1 { 1 } else { size };
+  through(u, a, 0, size, "", 3 * Str.len(a) + 100000)
+}
+
+fn whole(s: Str) -> gzip.Unpacked(Str.len(s)) { gzip.Unpacked.ok(s) }
+
+fn format(c: i64) -> gzip.Format {
+  if c == 'g' { gzip.Format.gzip } else if c == 'z' { gzip.Format.zlib } else { gzip.Format.raw }
+}
+
+// To pack is `level format`, and to unpack is a format and, in `b`, the limit. The same with `s` before it goes in pieces of `b`
+// bytes.
 fn answer(ref op: Str, a: Str, b: Str) -> Str {
   let kind = text.byte_at(op, 0);
   let most = number(b);
@@ -36,7 +80,29 @@ fn answer(ref op: Str, a: Str, b: Str) -> Str {
   } else {
     if kind == '2' { gzip.Level.usual } else { gzip.Level.best }
   };
-  let packed = if kind < '1' || '3' < kind {
+  let packed = if kind == 's' {
+    let how = text.byte_at(op, 1);
+    if '1' <= how && how <= '3' {
+      let level = if how == '1' {
+        gzip.Level.fast
+      } else {
+        if how == '2' { gzip.Level.usual } else { gzip.Level.best }
+      };
+      match streamed(gzip.packing(format(text.byte_at(op, 2)), level), a, most) {
+        came(s) => {
+          let h = encoding.hex(s);
+          let _ = Str.drop(s);
+          h
+        },
+        why(why) => why,
+      }
+    } else {
+      match streamed(gzip.unpacking(format(how)), a, most) {
+        came(s) => shown(Str.len(s), whole(s)),
+        why(why) => shown(0, gzip.Unpacked.bad(0, why)),
+      }
+    }
+  } else if kind < '1' || '3' < kind {
     ""
   } else {
     let format = text.byte_at(op, 1);
@@ -49,7 +115,7 @@ fn answer(ref op: Str, a: Str, b: Str) -> Str {
     let _ = Str.drop(s);
     h
   };
-  let r = if '1' <= kind && kind <= '3' {
+  let r = if '1' <= kind && kind <= '3' || kind == 's' {
     packed
   } else {
     let _ = Str.drop(packed);

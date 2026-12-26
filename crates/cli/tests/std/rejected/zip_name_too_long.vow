@@ -1,0 +1,9 @@
+// expect: E2035
+// `./` 32766 times and `/..x` stays inside, but its first 65535 bytes end with `/..`. So a name is never cut.
+import "std/zip.vow";
+
+fn archive_of(ref name: archive.Name) -> Str {
+  zip.finish(zip.add(zip.writer(), name, "", gzip.Level.fast, 420, 0))
+}
+
+proc main() {}

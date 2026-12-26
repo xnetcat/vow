@@ -1,0 +1,34 @@
+import "cases.vow";
+import "std/checksum.vow";
+
+fn number(ref s: Str) -> i64 {
+  match text.parse_i64(s) {
+    none => 0,
+    some(n) => n,
+  }
+}
+
+// All sums of `a`, each at once and in two parts, the second one from the place in `b` on.
+fn answer(ref op: Str, a: Str, b: Str) -> Str {
+  let n = Str.len(a);
+  let cut = number(b);
+  let cut = if cut < 0 || n < cut { n } else { cut };
+  let crc = checksum.crc32(a);
+  let crc2 = checksum.crc32_more(checksum.crc32_more(0, a, 0, cut), a, cut, n);
+  let c = checksum.crc32c(a);
+  let c2 = checksum.crc32c_more(checksum.crc32c_more(0, a, 0, cut), a, cut, n);
+  let adler = checksum.adler32(a);
+  let adler2 = checksum.adler32_more(checksum.adler32_more(1, a, 0, cut), a, cut, n);
+  let x = checksum.xxh64(a, 5);
+  let y = checksum.xxh64_add(checksum.xxh64_add(checksum.xxh64_start(5), a, 0, cut), a, cut, n);
+  let x2 = checksum.xxh64_end(y);
+  let z = checksum.xxh32(a, 5);
+  let y = checksum.xxh32_add(checksum.xxh32_add(checksum.xxh32_start(5), a, 0, cut), a, cut, n);
+  let z2 = checksum.xxh32_end(y);
+  let _ = Str.drop(a);
+  let _ = Str.drop(b);
+  let good = crc == crc2 && c == c2 && adler == adler2 && x == x2 && z == z2;
+  $"{good} {crc} {c} {adler} {x} {z}"
+}
+
+proc main() -> i64 { cases.run(answer) }

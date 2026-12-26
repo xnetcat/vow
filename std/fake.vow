@@ -17,6 +17,7 @@
 
 import "std/env.vow";
 import "std/fs.vow";
+import "std/intmap.vow";
 import "std/io.vow";
 import "std/log.vow";
 import "std/map.vow";
@@ -88,23 +89,69 @@ proc fake.random.fill(ref r: fake.Random, n: i64, b: Bytes(n)) -> io.Filled(n) {
 
 // ----- fs.Files -----
 
+// What the disk has after a crash of what nobody synced.
+type fake.Left {
+  // Nothing: each name and each file is as at its last `sync`.
+  synced,
+  // The names, and the first half of what was written.
+  torn,
+  // All of it.
+  all,
+}
+
+type fake.Fault {
+  none,
+  // The operation does nothing and gives this error.
+  error(code: i64),
+  // The same, but a `write` or `append` still stores the first `bytes` bytes, as when the disk gets full.
+  cut(bytes: i64, code: i64),
+  // The machine stops before the operation. This one and those after it are errors until `fake.files.restart`.
+  crash(left: fake.Left),
+}
+
+// The contents of a file at its last `sync`, and how many bytes at its beginning nobody has written since.
+type fake.Kept : Own { kept(text: Str, sure: i64) }
+
+fn fake.drop_kept(k: fake.Kept) -> Unit {
+  let kept(text, sure) = k;
+  Str.drop(text)
+}
+
+// What a crash and the faults need to know. A file has a number, which it keeps when it is renamed: `numbers` are those
+// of the paths now, `names` those of the paths on the disk, and `kept` says what is there of each number.
+// `count` operations are over, number `at` gets the `fault`, and `hit` is that operation once it came.
+type fake.Past : Own {
+  past(
+    numbers: map.Map(i64), names: map.Map(i64), kept: intmap.Map(fake.Kept), next: i64, count: i64,
+    at: i64, fault: fake.Fault, hit: Str, down: Bool
+  ),
+}
+
 // The files by their paths, and the paths that fail, with the code.
-type fake.Disk : Own { disk(files: map.Map(Str), broken: map.Map(i64)) }
+type fake.Disk : Own { disk(files: map.Map(Str), broken: map.Map(i64), past: fake.Past) }
 
 // Files in memory. A path is its text: `a/b` and `./a/b` are two files. A directory is there while a file
 // is in it; the files that `list(".")` sees are those whose path begins with neither `/` nor `./`.
 type fake.Files : Own { files(disk: shared.Cell(fake.Disk)) }
 
 proc fake.files.new() -> fake.Files {
-  fake.Files.files(shared.new(fake.Disk.disk(map.new(Str), map.new(i64))))
+  let past = fake.Past.past(
+    map.new(i64), map.new(i64), intmap.new(fake.Kept), 1, 0, 0, fake.Fault.none, "", false
+  );
+  fake.Files.files(shared.new(fake.Disk.disk(map.new(Str), map.new(i64), past)))
 }
 
 proc fake.files.drop(f: fake.Files) {
   let files(disk) = f;
   shared.drop(disk, proc(d) => {
-    let disk(files, broken) = d;
+    let disk(files, broken, past) = d;
+    let past(numbers, names, kept, next, count, at, fault, hit, down) = past;
     map.free(files, Str.drop);
-    map.free(broken, fn(code) => Unit.unit)
+    map.free(broken, fn(code) => Unit.unit);
+    map.free(numbers, fn(n) => Unit.unit);
+    map.free(names, fn(n) => Unit.unit);
+    intmap.free(kept, fake.drop_kept);
+    Str.drop(hit)
   })
 }
 
@@ -112,9 +159,161 @@ proc fake.files.drop(f: fake.Files) {
 // somebody else's; with the code 0 no longer.
 proc fake.files.fail(ref f: fake.Files, ref path: Str, code: i64) {
   shared.use(f.disk, code, proc(d, code) => {
-    let disk(files, broken) = d;
-    shared.Did.did(fake.Disk.disk(files, map.set(broken, path, code)), Unit.unit)
+    let disk(files, broken, past) = d;
+    shared.Did.did(fake.Disk.disk(files, map.set(broken, path, code), past), Unit.unit)
   })
+}
+
+// The operation number `n` from now on, counted from 1, gets the fault, and no other. `exists` has no errors and does not count.
+proc fake.files.fault(ref f: fake.Files, n: i64, fault: fake.Fault) {
+  shared.use(f.disk, n, proc(d, n) => {
+    let disk(files, broken, past) = d;
+    let past(numbers, names, kept, next, count, at, old, hit, down) = past;
+    Str.drop(hit);
+    let past = fake.Past.past(numbers, names, kept, next, 0, n, fault, "", down);
+    shared.Did.did(fake.Disk.disk(files, broken, past), Unit.unit)
+  })
+}
+
+// How many operations there were since the last `fake.files.fault`, or since the beginning.
+proc fake.files.count(ref f: fake.Files) -> i64 {
+  shared.read(f.disk, Unit.unit, proc(ref d, u) => d.past.count)
+}
+
+// The operation that got the fault, such as `write notes`, or nothing when none has yet.
+proc fake.files.hit(ref f: fake.Files) -> Str {
+  shared.read(f.disk, Unit.unit, proc(ref d, u) => Str.clone(d.past.hit))
+}
+
+fn fake.keep(all: intmap.Map(fake.Kept), number: i64, text: Str, sure: i64) -> intmap.Map(
+  fake.Kept
+) {
+  match intmap.insert(all, number, fake.Kept.kept(text, sure)) {
+    fresh(all) => all,
+    replaced(all, old) => {
+      let _ = fake.drop_kept(old);
+      all
+    },
+  }
+}
+
+// `files`, and all of it is on the disk. `numbers` has a number for each of them.
+proc fake.settled(
+  files: map.Map(Str), broken: map.Map(i64), numbers: map.Map(i64), past: fake.Past
+) -> fake.Disk {
+  let past(old, names, kept, next, count, at, fault, hit, down) = past;
+  map.free(old, fn(n) => Unit.unit);
+  map.free(names, fn(n) => Unit.unit);
+  intmap.free(kept, fake.drop_kept);
+  let kept = map.fold(
+    files, intmap.new(fake.Kept),
+    fn(all, ref name, ref s) => fake.keep(all, map.get(numbers, name, 0), Str.clone(s), Str.len(s))
+  );
+  let names = map.clone(numbers, fn(ref n) => n);
+  fake.Disk.disk(
+    files, broken, fake.Past.past(numbers, names, kept, next, count, at, fault, hit, down)
+  )
+}
+
+fn fake.insert(files: map.Map(Str), ref name: Str, s: Str) -> map.Map(Str) {
+  match map.insert(files, Str.clone(name), s) {
+    fresh(files) => files,
+    replaced(files, old) => {
+      let _ = Str.drop(old);
+      files
+    },
+  }
+}
+
+// The machine stops and starts again.
+proc fake.crashed(d: fake.Disk, left: fake.Left) -> fake.Disk {
+  let disk(files, broken, past) = d;
+  let all = match left {
+    all => true,
+    torn => false,
+    synced => false,
+  };
+  let none = match left {
+    all => false,
+    torn => false,
+    synced => true,
+  };
+  let after = if none {
+    map.fold(
+      past.names, map.new(Str), fn(after, ref name, ref n) => match intmap.find(past.kept, n) {
+        absent => after,
+        at(i) => fake.insert(after, name, Str.clone(past.kept.values[i].text)),
+      },
+    )
+  } else {
+    map.fold(files, map.new(Str), fn(after, ref name, ref s) => {
+      let sure = if all {
+        Str.len(s)
+      } else {
+        match intmap.find(past.kept, map.get(past.numbers, name, 0)) {
+          absent => 0,
+          at(i) => past.kept.values[i].sure,
+        }
+      };
+      fake.insert(after, name, text.slice(s, 0, sure + i64.div(Str.len(s) - sure, 2)))
+    })
+  };
+  map.free(files, Str.drop);
+  let numbers = if none {
+    map.clone(past.names, fn(ref n) => n)
+  } else {
+    map.clone(past.numbers, fn(ref n) => n)
+  };
+  fake.settled(after, broken, numbers, past)
+}
+
+// The machine stops now and starts again: of what nobody synced the disk has what `left` says.
+proc fake.files.crash(ref f: fake.Files, left: fake.Left) {
+  shared.use(f.disk, left, proc(d, left) => shared.Did.did(fake.crashed(d, left), Unit.unit))
+}
+
+// All that was written is on the disk, as long after it.
+proc fake.files.settle(ref f: fake.Files) { fake.files.crash(f, fake.Left.all) }
+
+// The machine that a `fake.Fault.crash` stopped is there again.
+proc fake.files.restart(ref f: fake.Files) {
+  shared.use(f.disk, Unit.unit, proc(d, u) => {
+    let disk(files, broken, past) = d;
+    let past(numbers, names, kept, next, count, at, fault, hit, down) = past;
+    let past = fake.Past.past(numbers, names, kept, next, count, at, fault, hit, false);
+    shared.Did.did(fake.Disk.disk(files, broken, past), Unit.unit)
+  })
+}
+
+// An operation begins. `code` is its error, 0 without one. Of what it writes `bytes` bytes are stored before the error; when
+// that is negative, nothing happens to the file at all.
+type fake.Begun : Own { begun(d: fake.Disk, code: i64, bytes: i64) }
+
+proc fake.begin(d: fake.Disk, ref what: Str, ref path: Str) -> fake.Begun {
+  let disk(files, broken, past) = d;
+  let past(numbers, names, kept, next, count, at, fault, hit, down) = past;
+  let now = count + 1 == at;
+  let hit = if now { Str.concat(Str.concat(hit, what), path) } else { hit };
+  let d = fake.Disk.disk(
+    files, broken, fake.Past.past(numbers, names, kept, next, count + 1, at, fault, hit, down)
+  );
+  if down {
+    fake.Begun.begun(d, io.failed(), 0 - 1)
+  } else if !now {
+    fake.Begun.begun(d, 0, 0)
+  } else {
+    match fault {
+      none => fake.Begun.begun(d, 0, 0),
+      error(code) => fake.Begun.begun(d, code, 0 - 1),
+      cut(bytes, code) => fake.Begun.begun(d, code, bytes),
+      crash(left) => {
+        let disk(files, broken, past) = fake.crashed(d, left);
+        let past(numbers, names, kept, next, count, at, fault, hit, up) = past;
+        let past = fake.Past.past(numbers, names, kept, next, count, at, fault, hit, true);
+        fake.Begun.begun(fake.Disk.disk(files, broken, past), io.failed(), 0 - 1)
+      },
+    }
+  }
 }
 
 // Where the name of a file in the directory `dir` begins in its path `name`; -1 when it is not in it.
@@ -143,9 +342,10 @@ fn fake.is_directory(ref files: map.Map(Str), ref path: Str) -> Bool {
 }
 
 proc fake.files.read(ref f: fake.Files, ref path: Str) -> io.Text {
-  shared.read(f.disk, Unit.unit, proc(ref d, u) => {
-    let code = map.get(d.broken, path, 0);
-    if code != 0 {
+  shared.use(f.disk, Unit.unit, proc(d, u) => {
+    let begun(d, wrong, bytes) = fake.begin(d, "read ", path);
+    let code = if wrong != 0 { wrong } else { map.get(d.broken, path, 0) };
+    let r = if code != 0 {
       io.Text.error(code)
     } else {
       match map.find(d.files, path) {
@@ -154,7 +354,8 @@ proc fake.files.read(ref f: fake.Files, ref path: Str) -> io.Text {
         ),
         at(i) => io.Text.ok(Str.clone(d.files.values[i])),
       }
-    }
+    };
+    shared.Did.did(d, r)
   })
 }
 
@@ -164,33 +365,60 @@ fn fake.refusal(ref d: fake.Disk, ref path: Str) -> i64 {
   if code != 0 { code } else if fake.is_directory(d.files, path) { io.is_directory() } else { 0 }
 }
 
-proc fake.files.put(ref f: fake.Files, ref path: Str, ref s: Str, keep: Bool) -> io.Done {
-  shared.use(f.disk, Unit.unit, proc(d, u) => {
-    let code = fake.refusal(d, path);
-    if code != 0 {
-      shared.Did.did(d, io.Done.error(code))
+// Writes `s` to the file, after what is there when `keep`.
+proc fake.put(d: fake.Disk, ref path: Str, ref s: Str, keep: Bool) -> fake.Disk {
+  let disk(files, broken, past) = d;
+  let past(numbers, names, kept, next, count, at, fault, hit, down) = past;
+  let files = map.change(files, path, fn(old) => match old {
+    none => Str.clone(s),
+    some(before) => if keep {
+      Str.concat(before, s)
     } else {
-      let disk(files, broken) = d;
-      let files = map.change(files, path, fn(old) => match old {
-        none => Str.clone(s),
-        some(before) => if keep {
-          Str.concat(before, s)
-        } else {
-          let _ = Str.drop(before);
-          Str.clone(s)
-        },
-      });
-      shared.Did.did(fake.Disk.disk(files, broken), io.Done.ok)
+      let _ = Str.drop(before);
+      Str.clone(s)
+    },
+  });
+  let number = map.get(numbers, path, next);
+  let kept = intmap.change(kept, number, fn(old) => match old {
+    none => fake.Kept.kept("", 0),
+    some(before) => {
+      let kept(text, sure) = before;
+      fake.Kept.kept(text, if keep { sure } else { 0 })
+    },
+  });
+  let numbers = map.set(numbers, path, number);
+  fake.Disk.disk(
+    files, broken, fake.Past.past(numbers, names, kept, next + 1, count, at, fault, hit, down)
+  )
+}
+
+proc fake.files.put(
+  ref f: fake.Files, ref what: Str, ref path: Str, ref s: Str, keep: Bool
+) -> io.Done {
+  shared.use(f.disk, Unit.unit, proc(d, u) => {
+    let begun(d, wrong, bytes) = fake.begin(d, what, path);
+    let code = fake.refusal(d, path);
+    if wrong != 0 && (bytes < 0 || code != 0) {
+      shared.Did.did(d, io.Done.error(wrong))
+    } else if code != 0 {
+      shared.Did.did(d, io.Done.error(code))
+    } else if wrong != 0 {
+      let part = text.slice(s, 0, if bytes < Str.len(s) { bytes } else { Str.len(s) });
+      let d = fake.put(d, path, part, keep);
+      Str.drop(part);
+      shared.Did.did(d, io.Done.error(wrong))
+    } else {
+      shared.Did.did(fake.put(d, path, s, keep), io.Done.ok)
     }
   })
 }
 
 proc fake.files.write(ref f: fake.Files, ref path: Str, ref s: Str) -> io.Done {
-  fake.files.put(f, path, s, false)
+  fake.files.put(f, "write ", path, s, false)
 }
 
 proc fake.files.append(ref f: fake.Files, ref path: Str, ref s: Str) -> io.Done {
-  fake.files.put(f, path, s, true)
+  fake.files.put(f, "append ", path, s, true)
 }
 
 proc fake.files.exists(ref f: fake.Files, ref path: Str) -> Bool {
@@ -200,56 +428,125 @@ proc fake.files.exists(ref f: fake.Files, ref path: Str) -> Bool {
   )
 }
 
-// Takes the file at `path` out.
-type fake.Out : Own { out(d: fake.Disk, s: Str), error(d: fake.Disk, code: i64) }
+fn fake.without(numbers: map.Map(i64), ref path: Str) -> map.Map(i64) {
+  match map.remove(numbers, path) {
+    missing(numbers) => numbers,
+    removed(numbers, name, n) => {
+      let _ = Str.drop(name);
+      numbers
+    },
+  }
+}
+
+// Takes the file at `path` out, with its number.
+type fake.Out : Own { out(d: fake.Disk, s: Str, number: i64), error(d: fake.Disk, code: i64) }
 
 proc fake.take(d: fake.Disk, ref path: Str) -> fake.Out {
   let code = fake.refusal(d, path);
   if code != 0 {
     fake.Out.error(d, code)
   } else {
-    let disk(files, broken) = d;
+    let number = map.get(d.past.numbers, path, 0);
+    let disk(files, broken, past) = d;
     match map.remove(files, path) {
-      missing(files) => fake.Out.error(fake.Disk.disk(files, broken), io.not_found()),
+      missing(files) => fake.Out.error(fake.Disk.disk(files, broken, past), io.not_found()),
       removed(files, name, s) => {
         Str.drop(name);
-        fake.Out.out(fake.Disk.disk(files, broken), s)
+        let past(numbers, names, kept, next, count, at, fault, hit, down) = past;
+        let numbers = fake.without(numbers, path);
+        let past = fake.Past.past(numbers, names, kept, next, count, at, fault, hit, down);
+        fake.Out.out(fake.Disk.disk(files, broken, past), s, number)
       },
     }
   }
 }
 
 proc fake.files.remove(ref f: fake.Files, ref path: Str) -> io.Done {
-  shared.use(f.disk, Unit.unit, proc(d, u) => match fake.take(d, path) {
-    out(d, s) => {
-      Str.drop(s);
-      shared.Did.did(d, io.Done.ok)
-    },
-    error(d, code) => shared.Did.did(d, io.Done.error(code)),
+  shared.use(f.disk, Unit.unit, proc(d, u) => {
+    let begun(d, wrong, bytes) = fake.begin(d, "remove ", path);
+    if wrong != 0 {
+      shared.Did.did(d, io.Done.error(wrong))
+    } else {
+      match fake.take(d, path) {
+        out(d, s, number) => {
+          Str.drop(s);
+          shared.Did.did(d, io.Done.ok)
+        },
+        error(d, code) => shared.Did.did(d, io.Done.error(code)),
+      }
+    }
   })
 }
 
 // Only files, not whole directories.
 proc fake.files.rename(ref f: fake.Files, ref from: Str, ref to: Str) -> io.Done {
   shared.use(f.disk, Unit.unit, proc(d, u) => {
-    let code = fake.refusal(d, to);
+    let begun(d, wrong, bytes) = fake.begin(d, "rename ", from);
+    let code = if wrong != 0 { wrong } else { fake.refusal(d, to) };
     if code != 0 {
       shared.Did.did(d, io.Done.error(code))
     } else {
       match fake.take(d, from) {
         error(d, code) => shared.Did.did(d, io.Done.error(code)),
-        out(d, s) => {
-          let disk(files, broken) = d;
-          let files = match map.insert(files, Str.clone(to), s) {
-            fresh(files) => files,
-            replaced(files, old) => {
-              Str.drop(old);
-              files
-            },
-          };
-          shared.Did.did(fake.Disk.disk(files, broken), io.Done.ok)
+        out(d, s, number) => {
+          let disk(files, broken, past) = d;
+          let past(numbers, names, kept, next, count, at, fault, hit, down) = past;
+          let numbers = map.set(numbers, to, number);
+          let past = fake.Past.past(numbers, names, kept, next, count, at, fault, hit, down);
+          shared.Did.did(fake.Disk.disk(fake.insert(files, to, s), broken, past), io.Done.ok)
         },
       }
+    }
+  })
+}
+
+// Whether the file `name` is in the directory `dir` itself and not further down.
+fn fake.directly(ref name: Str, ref dir: Str) -> Bool {
+  let i = fake.inside(name, dir);
+  0 <= i && option.or(text.find_byte(name, '/', i), 0 - 1) < 0
+}
+
+// `names`, but in the directory `dir` those that `numbers` has.
+fn fake.sync_names(names: map.Map(i64), ref numbers: map.Map(i64), ref dir: Str) -> map.Map(i64) {
+  let others = map.fold(
+    names, map.new(i64),
+    fn(all, ref name, ref n) => if fake.directly(name, dir) { all } else { map.set(all, name, n) }
+  );
+  let _ = map.free(names, fn(n) => Unit.unit);
+  map.fold(
+    numbers, others,
+    fn(all, ref name, ref n) => if fake.directly(name, dir) { map.set(all, name, n) } else { all }
+  )
+}
+
+// Of a file its contents, of a directory which files are in it, by which names.
+proc fake.files.sync(ref f: fake.Files, ref path: Str) -> io.Done {
+  shared.use(f.disk, Unit.unit, proc(d, u) => {
+    let begun(d, wrong, bytes) = fake.begin(d, "sync ", path);
+    let code = if wrong != 0 { wrong } else { map.get(d.broken, path, 0) };
+    if code != 0 {
+      shared.Did.did(d, io.Done.error(code))
+    } else {
+      let disk(files, broken, past) = d;
+      let past(numbers, names, kept, next, count, at, fault, hit, down) = past;
+      let is_file = map.has(Str, files, path);
+      // A directory of which the last file was removed is known from the disk.
+      let is_dir = Str.eq(path, ".") || fake.is_directory(files, path)
+        || map.fold(
+          names, false, fn(found, ref name, ref n) => found || 0 <= fake.inside(name, path)
+        );
+      let kept = match map.find(files, path) {
+        absent => kept,
+        at(i) => fake.keep(
+          kept, map.get(numbers, path, 0), Str.clone(files.values[i]), Str.len(files.values[i])
+        ),
+      };
+      let names = if !is_file && is_dir { fake.sync_names(names, numbers, path) } else { names };
+      let past = fake.Past.past(numbers, names, kept, next, count, at, fault, hit, down);
+      shared.Did.did(
+        fake.Disk.disk(files, broken, past),
+        if is_file || is_dir { io.Done.ok } else { io.Done.error(io.not_found()) }
+      )
     }
   })
 }
@@ -277,9 +574,10 @@ proc fake.unique(l: text.List) -> text.List {
 }
 
 proc fake.files.list(ref f: fake.Files, ref path: Str) -> fs.Names {
-  shared.read(f.disk, Unit.unit, proc(ref d, u) => {
-    let code = map.get(d.broken, path, 0);
-    if code != 0 {
+  shared.use(f.disk, Unit.unit, proc(d, u) => {
+    let begun(d, wrong, bytes) = fake.begin(d, "list ", path);
+    let code = if wrong != 0 { wrong } else { map.get(d.broken, path, 0) };
+    let r = if code != 0 {
       fs.Names.error(code)
     } else if map.has(Str, d.files, path) {
       fs.Names.error(io.not_directory())
@@ -302,8 +600,159 @@ proc fake.files.list(ref f: fake.Files, ref path: Str) -> fs.Names {
         },
         cons(name, rest) => fs.Names.ok(fake.unique(text.sort(text.List.cons(name, rest)))),
       }
-    }
+    };
+    shared.Did.did(d, r)
   })
+}
+
+// ----- A disk that fails at every operation in turn -----
+
+// Whether the file `path` is there with exactly this text.
+proc fake.files.has(ref f: fake.Files, ref path: Str, ref s: Str) -> Bool {
+  match fake.files.read(f, path) {
+    ok(got) => {
+      let same = Str.eq(got, s);
+      Str.drop(got);
+      same
+    },
+    error(code) => false,
+  }
+}
+
+fn fake.left(n: i64) -> fake.Left {
+  if n == 0 { fake.Left.synced } else if n == 1 { fake.Left.torn } else { fake.Left.all }
+}
+
+fn fake.add_left(s: Str, n: i64) -> Str {
+  if n == 0 {
+    Str.concat(s, ": only what was synced is left")
+  } else if n == 1 {
+    Str.concat(s, ": the names and half of what was written are left")
+  } else {
+    Str.concat(s, ": all that was written is left")
+  }
+}
+
+fn fake.kind(n: i64) -> fake.Fault {
+  if n < 3 {
+    fake.Fault.crash(fake.left(n))
+  } else if n < 6 {
+    fake.Fault.error(io.failed())
+  } else if n < 9 {
+    fake.Fault.cut(0, io.no_space())
+  } else {
+    fake.Fault.cut(1, io.no_space())
+  }
+}
+
+fn fake.add_kind(s: Str, n: i64) -> Str {
+  if n < 3 {
+    Str.concat(s, "a crash before ")
+  } else if n < 6 {
+    Str.concat(s, "error 5 (it failed) of ")
+  } else if n < 9 {
+    Str.concat(s, "error 28 (no space, nothing written) of ")
+  } else {
+    Str.concat(s, "error 28 (no space, 1 byte written) of ")
+  }
+}
+
+// Prints what was wrong: operation `n`, which is `hit`, had the fault `kind`, and `run` said `done`.
+proc fake.report(n: i64, ref hit: Str, kind: i64, end: i64, done: Bool) {
+  let s = "fake.survives: the files are wrong after ";
+  let s = if n == 0 {
+    Str.concat(s, "a run without a fault")
+  } else {
+    let s = std.push_i64(Str.concat(fake.add_kind(s, kind), "operation "), n);
+    Str.concat(Str.concat(Str.concat(s, ", `"), hit), "`")
+  };
+  let s = if kind < 3 {
+    fake.add_left(s, kind)
+  } else if end == 0 {
+    s
+  } else {
+    fake.add_left(Str.concat(s, " and a crash at the end"), end - 1)
+  };
+  std.print(
+    if done {
+      Str.concat(s, "; `run` had said true\n")
+    } else {
+      Str.concat(s, "; `run` had said false\n")
+    },
+  )
+}
+
+proc fake.trial(
+  start: proc(ref f: fake.Files), run: proc(ref f: fake.Files) -> Bool,
+  sound: proc(ref f: fake.Files, done: Bool) -> Bool, n: i64, kind: i64
+) -> Bool {
+  let f = fake.files.new();
+  start(f);
+  fake.files.settle(f);
+  fake.files.fault(f, n, fake.kind(kind));
+  let done = run(f);
+  let hit = fake.files.hit(f);
+  fake.files.fault(f, 0, fake.Fault.none);
+  fake.files.restart(f);
+  // The end of an error: the machine goes on, or stops.
+  let end = if kind < 3 { 0 } else { i64.rem(kind, 3) };
+  if end != 0 { fake.files.crash(f, fake.left(end - 1)) }
+  let good = sound(f, done);
+  fake.files.drop(f);
+  if !good { fake.report(n, hit, kind, end, done) }
+  Str.drop(hit);
+  good
+}
+
+// Runs `run` once without a fault, and then again and again, each time on files that are as `start` made them: with an error
+// at its first operation, at its second, and so on, and with a crash before each and after the last. `run` says whether it did
+// what it should, and `sound` whether the files are then as they may be. The first time that they are not is printed, and the
+// result is `false`.
+//
+// The errors are io.failed() with nothing done, and io.no_space() with 0 bytes and with 1 byte written. After each of them the
+// machine goes on, or stops at the end of `run`. A crash leaves what was synced, or the names and half of what was written, or all.
+//
+//     proc test.save_survives() -> Bool {
+//       fake.survives(
+//         proc(ref f) => { fake.files.write(f, "notes", "old"); Unit.unit },
+//         proc(ref f) => provide fs.Files = fake.files(f) { save("notes", "new") },
+//         proc(ref f, saved) => fake.files.has(f, "notes", "new") || !saved && fake.files.has(f, "notes", "old")
+//       )
+//     }
+proc fake.survives(
+  start: proc(ref f: fake.Files), run: proc(ref f: fake.Files) -> Bool,
+  sound: proc(ref f: fake.Files, done: Bool) -> Bool
+) -> Bool {
+  // How many operations it has without a fault: the fault can come at each of these.
+  let f = fake.files.new();
+  start(f);
+  fake.files.fault(f, 0, fake.Fault.none);
+  let done = run(f);
+  let count = fake.files.count(f);
+  fake.files.drop(f);
+  if !done || count < 1 {
+    std.print(
+      if done {
+        "fake.survives: it did nothing with the files of the fake\n"
+      } else {
+        "fake.survives: it fails without a fault\n"
+      },
+    );
+    false
+  } else {
+    // 0 to 2 are crashes, and 3 to 11 the three errors with the three ends; without a fault only the ends.
+    loop (n: i64 = 0, kind: i64 = 3) -> Bool {
+      if count < n {
+        break(true)
+      } else if 11 < kind || n == 0 && 5 < kind {
+        continue(n + 1, 0)
+      } else if fake.trial(start, run, sound, n, kind) {
+        continue(n, kind + 1)
+      } else {
+        break(false)
+      }
+    }
+  }
 }
 
 // ----- env.Env -----

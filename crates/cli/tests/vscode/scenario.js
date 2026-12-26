@@ -133,6 +133,30 @@ exports.run = async () => {
   const tokens = await run('vscode.provideDocumentSemanticTokens', uri);
   assert.deepStrictEqual([legend.tokenTypes[tokens.data[3]], tokens.data[2]], ['keyword', 6]);
 
+  // What nobody wrote, and what `vow lint` finds after a file is opened, one by one and all at once.
+  const small = file('small.vow');
+  fs.writeFileSync(small.fsPath, 'fn twice(n: i64) -> i64 {\n  let unused = n * 3;\n  let m = n + n;\n  m\n}\n\nproc test.twice() -> Bool { twice(2) == 4 }\n');
+  const other = await vscode.workspace.openTextDocument(small);
+  const whole = new vscode.Range(new vscode.Position(0, 0), new vscode.Position(7, 0));
+  const hints = await run('vscode.executeInlayHintProvider', small, whole);
+  assert.deepStrictEqual(hints.map((h) => [other.offsetAt(h.position), h.label]), [[38, ': i64'], [55, ': i64']]);
+  await says(['unused-variable'], small);
+  const [found1] = vscode.languages.getDiagnostics(small);
+  assert.strictEqual(found1.severity, vscode.DiagnosticSeverity.Warning);
+  const fixes = await run('vscode.executeCodeActionProvider', small, found1.range);
+  assert(fixes[0].edit && fixes[0].diagnostics.length === 1, JSON.stringify(fixes));
+  const [fixAll] = await run('vscode.executeCodeActionProvider', small, whole, 'source.fixAll.vow');
+  assert(await vscode.workspace.applyEdit(fixAll.edit));
+  assert(!other.getText().includes('unused'), other.getText());
+  await says([], small);
+  const [button] = await run('vscode.executeCodeLensProvider', small, 10);
+  assert.strictEqual(button.command.title, 'Run test');
+  const started = await run(button.command.command, ...button.command.arguments);
+  if (started && started.execution) {
+    const args = started.execution.args || [];
+    assert.deepStrictEqual(args.slice(-4), [small.fsPath, '--filter', 'test.twice', '--exact']);
+  }
+
   // The server dies, and starts again by itself; and it is told to.
   await change('=> {', '=> { let z = true + 1;');
   await until(() => 'an error', () => codes().length > 0);

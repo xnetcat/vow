@@ -1,0 +1,162 @@
+// What a page is when it gets a window (`vow run --window`): `std/ui/dom.vow` for `std/ui/shell.vow`. No program can import it; `docs/UI.md`, "Windows", says how it is used.
+// What all systems share is here, too: where what a program stores is kept.
+
+import "std/text.vow";
+import "std/vec.vow";
+import "std/option.vow";
+import "std/fun.vow";
+import "std/io.vow";
+import "std/fs.vow";
+import "std/env.vow";
+import "std/path.vow";
+import "std/table.vow";
+import "std/html.vow";
+import "std/ui.vow";
+import "std/ui/look.vow";
+import "std/ui/motion.vow";
+import "std/ui/draw.vow";
+import "std/ui/face.vow";
+import "std/ui/shell.vow";
+
+type dom.Page(S: Own, M: Type) : Own { page(p: shell.Shell(S, M)) }
+
+proc dom.start(
+  ghost S: Own, ghost M: Type, data: Str, url: Str,
+  init: proc(ref data: Str, ref url: Str) -> ui.Step(S, M)
+) -> dom.Page(S, M) {
+  dom.Page.page(shell.start(data, url, init, face.built()))
+}
+proc dom.step(
+  ghost S: Own, ghost M: Type, p: dom.Page(S, M), event: Str,
+  update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
+  show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
+) -> dom.Page(S, M) {
+  match p { page(p) => dom.Page.page(shell.step(p, event, update, show)) }
+}
+proc dom.stop(ghost S: Own, ghost M: Type, p: dom.Page(S, M), free: proc(s: S)) {
+  match p { page(p) => shell.free(p, free) }
+}
+
+// ----- What a program is asked by its window -----
+
+// The three exports of a page as one value.
+type window.Next(S: Own, M: Type) : Own { next(p: shell.Shell(S, M), event: Str) }
+type window.Program(S: Own, M: Type) : Own {
+  program(
+    start: fun.Proc(Str, shell.Shell(S, M)), step: fun.Proc(window.Next(S, M), shell.Shell(S, M)),
+    stop: fun.Proc(shell.Shell(S, M), Unit)
+  ),
+}
+
+proc window.program(
+  ghost S: Own, ghost M: Type, start: proc(data: Str, url: Str) -> dom.Page(S, M),
+  step: proc(p: dom.Page(S, M), event: Str) -> dom.Page(S, M), stop: proc(p: dom.Page(S, M))
+) -> window.Program(S, M) {
+  window.Program.program(
+    fun.new(
+      Unit, Str, shell.Shell(S, M), Unit.unit,
+      proc(ref e, url) => match start("", url) { page(p) => p }, proc(e) => Unit.unit
+    ),
+    fun.new(
+      Unit, window.Next(S, M), shell.Shell(S, M), Unit.unit,
+      proc(ref e, a) => match a {
+        next(p, event) => match step(dom.Page.page(p), event) { page(p) => p },
+      },
+      proc(e) => Unit.unit
+    ),
+    fun.new(
+      Unit, shell.Shell(S, M), Unit, Unit.unit, proc(ref e, p) => stop(dom.Page.page(p)),
+      proc(e) => Unit.unit
+    ),
+  )
+}
+proc window.free(ghost S: Own, ghost M: Type, p: window.Program(S, M)) {
+  match p {
+    program(start, step, stop) => {
+      fun.drop(start);
+      fun.drop(step);
+      fun.drop(stop)
+    },
+  }
+}
+
+// ----- What is stored -----
+
+fn window.file_name(out: Str, ref key: Str, i: i64) -> Str where 0 <= i decreases Str.len(key) - i {
+  if i < Str.len(key) {
+    let b = key[i];
+    let plain = (97 <= b && b <= 122) || (48 <= b && b <= 57) || b == '-' || b == '_';
+    // Large letters too: for most Macs `A.txt` and `a.txt` are one file.
+    let hex = fn(x: i64) => i64.and(if x < 10 { 48 + x } else { 55 + x }, 255);
+    let out = if plain {
+      Str.push(out, b)
+    } else {
+      Str.push(Str.push(Str.push(out, '%'), hex(i64.shr_u(b, 4))), hex(i64.and(b, 15)))
+    };
+    window.file_name(out, key, i + 1)
+  } else {
+    out
+  }
+}
+// The file for `key` in the directory `dir`. Any key has one, and no two have the same.
+proc window.file(ref dir: Str, ref key: Str) -> Str {
+  let name = window.file_name("", key, 0);
+  let path = $"{dir}/{name}.txt";
+  Str.drop(name);
+  path
+}
+proc window.store(ref dir: Str, ref key: Str, ref value: Str) -> io.Done {
+  match fs.create_dir_all(dir) {
+    error(code) => io.Done.error(code),
+    ok => {
+      // Another file first, so that a program that is ended while it writes leaves the old one.
+      let path = window.file(dir, key);
+      let new = $"{path}.new";
+      let r = match fs.write(new, value) {
+        ok => fs.rename(new, path),
+        error(code) => io.Done.error(code),
+      };
+      Str.drop(new);
+      Str.drop(path);
+      r
+    },
+  }
+}
+proc window.stored(ref dir: Str, ref key: Str) -> io.Text {
+  let path = window.file(dir, key);
+  let r = fs.read(path);
+  Str.drop(path);
+  r
+}
+proc window.forget(ref dir: Str, ref key: Str) {
+  let path = window.file(dir, key);
+  let r = fs.remove(path);
+  Str.drop(path)
+}
+
+// Whether the line of a script need not wait any more: it is not `stored KEY`, or there is something under the key.
+proc window.is_there(ref dir: Str, ref line: Str) -> Bool {
+  let waits = "stored ";
+  let r = if text.starts_with(line, waits) {
+    let key = text.slice(line, Str.len(waits), Str.len(line));
+    let r = match window.stored(dir, key) {
+      ok(s) => {
+        Str.drop(s);
+        true
+      },
+      error(code) => false,
+    };
+    Str.drop(key);
+    r
+  } else {
+    true
+  };
+  Str.drop(waits);
+  r
+}
+
+// Whether the user's programs get an address that this program wants to open: a page or a letter, and no file or program of this computer.
+proc window.opens(ref url: Str) -> Bool {
+  text.starts_with(url, "https://") || text.starts_with(url, "http://")
+    || text.starts_with(url, "mailto:")
+}

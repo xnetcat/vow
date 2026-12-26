@@ -1,0 +1,25 @@
+// The page for the browser:
+//
+//     vow build main.vow --target web -o out --title "NAME" --style style.css
+//     vow run serve.vow
+//
+// `vow run main.vow` prints how it looks at first.
+import "NAME.vow";
+
+export proc page.start(data: Str, url: Str) -> ui.Page(NAME.Model, NAME.Msg) {
+  ui.start(data, url, NAME.init)
+}
+
+export proc page.step(p: ui.Page(NAME.Model, NAME.Msg), event: Str) -> ui.Page(
+  NAME.Model, NAME.Msg
+) {
+  ui.step(p, event, NAME.update, NAME.view)
+}
+
+export proc page.stop(p: ui.Page(NAME.Model, NAME.Msg)) { ui.stop(p, NAME.Model.free) }
+
+proc main() {
+  let e = NAME.first();
+  print_line(html.render(e));
+  html.free(e);
+}

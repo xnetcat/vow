@@ -1,0 +1,19 @@
+// What the program does, apart from its command line, so that tests can call it.
+import "std/fs.vow";
+import "std/vec.vow";
+
+// How many lines of `s` have `word` in them.
+proc NAME.count(ref s: Str, ref word: Str) -> i64 {
+  let lines = text.to_vec(text.lines(s));
+  let n = vec.fold(lines, 0, fn(n, ref line) => if text.contains(line, word) { n + 1 } else { n });
+  vec.free_all(lines, Str.drop);
+  n
+}
+
+// The same for the file `path`. `needs fs.Files`: a test can give it files that are not on the disk.
+proc NAME.count_file(ref path: Str, ref word: Str) -> io.Value needs fs.Files {
+  let s = fs.Files.read(path)?;
+  let n = NAME.count(s, word);
+  Str.drop(s);
+  io.Value.ok(n)
+}

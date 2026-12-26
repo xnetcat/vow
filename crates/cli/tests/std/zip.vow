@@ -1,0 +1,167 @@
+// `std/zip.vow`: an archive that Python's zipfile wrote, what can be wrong with one, and archives of its own.
+import "std/zip.vow";
+
+// `a/hello.txt`, packed, and `b`, stored.
+fn sample() -> Str {
+  "PK\x03\x04\x14\x00\x00\x00\x08\x00\x5cd\x99]\xe3Q=\x8d\x0a\x00\x00\x00\x17\x00\x00\x00\x0b\x00\x00\x00a/hello.txt\xcbH\xcd\xc9\xc9W\xc8@'\x01PK\x03\x04\x14\x00\x00\x00\x00\x00\x5cd\x99]\xcfb \x19\x05\x00\x00\x00\x05\x00\x00\x00\x01\x00\x00\x00bplainPK\x01\x02\x14\x03\x14\x00\x00\x00\x08\x00\x5cd\x99]\xe3Q=\x8d\x0a\x00\x00\x00\x17\x00\x00\x00\x0b\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xa0\x81\x00\x00\x00\x00a/hello.txtPK\x01\x02\x14\x03\x14\x00\x00\x00\x00\x00\x5cd\x99]\xcfb \x19\x05\x00\x00\x00\x05\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xa4\x813\x00\x00\x00bPK\x05\x06\x00\x00\x00\x00\x02\x00\x02\x00h\x00\x00\x00W\x00\x00\x00\x00\x00"
+}
+
+// `s` with the byte `b` at `i`.
+fn changed(s: Str, i: i64, b: i64) -> Str {
+  let head = text.push_byte(text.slice(s, 0, i), b);
+  let r = text.append_range(head, s, i + 1, Str.len(s));
+  let _ = Str.drop(s);
+  r
+}
+
+proc told(s: Str) -> Str {
+  match zip.open_text(s) {
+    error(code) => $"error {code}",
+    bad(why) => why,
+    ok(a) => {
+      let r = loop (i: i64 = 0, out: Str = "") -> Str where 0 <= i {
+        if i < vec.len(a.entries) {
+          let kind = match a.entries[i].e.kind {
+            file => "file",
+            directory => "directory",
+            link => "link",
+            hard_link => "hard link",
+            other => "other",
+          };
+          let data = match zip.read(a, i, 30) {
+            ok(s) => s,
+            too_long => "too long",
+            bad(why) => why,
+            error(code) => $"error {code}",
+          };
+          let next = $"{out}{kind} {a.entries[i].e.name} {a.entries[i].e.mode} {a.entries[i].e.modified}:{data}\n";
+          Str.drop(out);
+          Str.drop(kind);
+          Str.drop(data);
+          continue(i + 1, next)
+        } else {
+          break(out)
+        }
+      };
+      zip.close(a);
+      r
+    },
+  }
+}
+
+proc is(got: Str, ref want: Str) -> Bool {
+  let good = Str.eq(got, want);
+  if !good { print_line($"got {got}") }
+  Str.drop(got);
+  good
+}
+
+proc test.of_python() -> Bool {
+  is(
+    told(sample()),
+    "file a/hello.txt 416 1798202096:hello hello hello hello\nfile b 420 1798202096:plain\n"
+  )
+}
+
+// Something in front, as in archives that unpack themselves, and a comment behind.
+proc test.around() -> Bool {
+  let s = sample();
+  let b = Str.concat(stream.joined("#!/bin/sh\n", s), "PK\x05\x06 a comment");
+  is(
+    told(changed(b, 10 + 211, 14)),
+    "file a/hello.txt 416 1798202096:hello hello hello hello\nfile b 420 1798202096:plain\n"
+  )
+}
+
+proc test.damaged() -> Bool {
+  let hello = "file a/hello.txt 416 1798202096:hello hello hello hello\n";
+  let wrong = Str.concat(Str.clone(hello), "file b 420 1798202096:the checksum is wrong\n");
+  let other = Str.concat(
+    Str.clone(hello), "file b 420 1798202096:an entry is not what the directory says\n"
+  );
+  let locked = Str.concat(Str.clone(hello), "file b 420 1798202096:it is encrypted\n");
+  let method = Str.concat(
+    Str.clone(hello), "file b 420 1798202096:it is packed with a method that is not known here\n"
+  );
+  let good = is(told(""), "no zip file, or the end of one is missing")
+    && is(told(text.slice("PK\x05\x06", 0, 4)), "no zip file, or the end of one is missing")
+    && is(told(changed(sample(), 86, 'X')), wrong) && is(told(changed(sample(), 81, 'c')), other)
+    && is(told(changed(sample(), 144 + 8, 1)), locked)
+    && is(told(changed(sample(), 144 + 10, 12)), method)
+  // The second entry where the first one is.
+  && is(
+    told(changed(changed(sample(), 144 + 42, 0), 144 + 20, 50)),
+    "entries of the zip file lie on top of each other"
+  ) && is(told(changed(sample(), 144 + 20, 200)), "the directory of the zip file is wrong")
+    && is(told(changed(sample(), 191 + 10, 3)), "the directory of the zip file is wrong")
+    && is(told(changed(sample(), 191 + 16, 200)), "the directory of the zip file is wrong");
+  Str.drop(hello);
+  Str.drop(wrong);
+  Str.drop(other);
+  Str.drop(locked);
+  Str.drop(method);
+  good
+}
+
+fn put(w: zip.Writer, ref name: Str, ref data: Str, kind: i64, modified: i64) -> zip.Writer {
+  match archive.name(name) {
+    none => w,
+    some(n) => {
+      let w = if 65534 < Str.len(n.s) {
+        w
+      } else if kind == 0 {
+        zip.directory(w, n, 493, modified)
+      } else if kind == 1 {
+        zip.add(w, n, data, gzip.Level.best, 420, modified)
+      } else if kind == 2 {
+        // In two parts.
+        let f = zip.begin_file(w, n, gzip.Level.usual, 384, modified);
+        zip.end_file(
+          zip.data(zip.data(f, text.slice(data, 0, 9)), text.slice(data, 9, Str.len(data)))
+        )
+      } else {
+        zip.link(w, n, data, modified)
+      };
+      let _ = archive.free_name(n);
+      w
+    },
+  }
+}
+
+proc test.there_and_back() -> Bool {
+  let w = put(put(zip.writer(), "dir", "", 0, 1700000000), "dir/one", "one", 1, 1700000001);
+  let taken(w, first) = zip.take(w);
+  let w = put(w, "dir/zwei \xc3\xa4", "to and fro, to and fro", 2, -5);
+  let s = stream.joined(first, zip.finish(put(w, "link", "dir/one", 3, 0)));
+  is(
+    told(s),
+    "directory dir/ 493 1700000000:\nfile dir/one 420 1700000001:one\nfile dir/zwei \xc3\xa4 384 -5:to and fro, to and fro\nlink link 511 0:dir/one\n",
+  )
+}
+
+// A name has two bytes for its length. This one fits, and `rejected/zip_name_too_long.vow` has one that may not.
+proc test.the_longest_name() -> Bool {
+  let name = loop (s: Str = "", i: i64 = 0) -> Str {
+    if i < 65534 { continue(Str.push(s, 'n'), i + 1) } else { break(s) }
+  };
+  let w = put(put(zip.writer(), name, "", 0, 0), name, "one", 1, 0);
+  let r = match zip.open_text(zip.finish(put(w, name, "two", 2, 0))) {
+    error(_) => false,
+    bad(why) => {
+      Str.drop(why);
+      false
+    },
+    ok(a) => {
+      let good = if 3 == vec.len(a.entries) {
+        Str.eq(a.entries[1].e.name, name) && Str.eq(a.entries[2].e.name, name)
+          && Str.len(a.entries[0].e.name) == 65535
+      } else {
+        false
+      };
+      zip.close(a);
+      good
+    },
+  };
+  Str.drop(name);
+  r
+}

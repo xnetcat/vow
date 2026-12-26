@@ -132,3 +132,12 @@ fn a_statement_that_is_not_read_is_named() {
     assert_eq!(diags, Vec::<String>::new());
     assert_eq!(said.unread.iter().map(|u| u.0.as_str()).collect::<Vec<_>>(), ["f"]);
 }
+
+/// What a `derive` of the program makes is compared with its text, too, and options do not keep a type from it.
+#[test]
+fn types_with_options_and_what_a_derive_makes_are_read() {
+    let text = "import \"std/cli.vow\";\ntype Way : Own { way(n: i64 @short(\"n\") @default(3), to: Str) where 0 < n } @version(\"1\") derive (free, cli)\nproc main() { }\n";
+    let (said, diags) = said(text, true);
+    assert_eq!(diags, Vec::<String>::new());
+    assert_eq!(said.unread, []);
+}

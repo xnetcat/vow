@@ -95,7 +95,7 @@ use crate::told::{self, Told};
 use crate::x86::{self, Asm, Label};
 use crate::x86par::{self, Around, Records, Threads};
 use crate::x86rt::{self, Labels};
-use crate::{foreign, slp, split, vector, x86c, x86mac, BackendError, Options, Vectors};
+use crate::{foreign, slp, split, symbols, vector, x86c, x86mac, BackendError, Options, Vectors};
 use vow_ir::Program;
 
 pub(crate) mod lanes;
@@ -1767,6 +1767,7 @@ impl Gen<'_> {
                     RtFn::PrintBytes => self.rt.io.print_bytes,
                     RtFn::Fill => self.rt.fill,
                     RtFn::Host(_) => unreachable!("validate_for rejects imports"),
+                    RtFn::Fuel | RtFn::Turn => unreachable!("only made for Wasm"),
                     RtFn::Sys(op) => self.rt.io.sys(*op),
                     RtFn::Thread(r) => self.rt.threads.expect("a program with threads").label(*r),
                 };
@@ -2292,6 +2293,7 @@ pub(crate) fn emit(
 ) -> Result<Vec<u8>, BackendError> {
     let library = options.library.as_ref();
     mopt::start_checks();
+    symbols::restart();
     let uses = validated.uses;
     let mut records = Records::new(program, &validated.layout);
     if mac.is_some() {
@@ -2455,6 +2457,7 @@ pub(crate) fn emit(
             kernels.add(&f, &mut asm);
             let here = origin + asm.code.len() as u64;
             pad(&mut asm, padding(here, 0) as usize);
+            let begin = asm.code.len();
             asm.bind(label.unwrap_or(func_labels[i]));
             let start = origin + asm.code.len() as u64;
             if let (Some(to), None) = (second, label) {
@@ -2467,7 +2470,7 @@ pub(crate) fn emit(
             let vex = (has == Has::Avx2).then(|| (0..f.nv).any(|v| f.class(v) == Class::Quad));
             let tell = options.validate.then_some(&mut told);
             let name = (program.funcs.get(i).map_or("run", |f| &f.name), start);
-            function(
+            let on_stack = function(
                 f,
                 frame,
                 vex,
@@ -2484,6 +2487,7 @@ pub(crate) fn emit(
                 name,
             )
             .map_err(|e| in_func(program, i, e))?;
+            symbols::function(program, i, begin, asm.code.len(), on_stack);
             destroyed |= destroys[i];
         }
         destroys[i] = destroyed;
@@ -2513,7 +2517,7 @@ pub(crate) fn emit(
             RtFn::Fill => Some(rt.fill),
             RtFn::Sys(op) => Some(rt.io.sys(op)),
             RtFn::Thread(r) => rt.threads.map(|t| t.label(r)),
-            RtFn::Host(_) => None,
+            RtFn::Host(_) | RtFn::Fuel | RtFn::Turn => None,
         };
         let mut routines = told::routines(label, &x86rt::SYS_REGS, RAX);
         routines.extend(told::loops(loops));
@@ -2617,7 +2621,7 @@ fn function(
     // For the validator: what is known of the functions, and the name and the address of this one.
     tell: Option<&mut Vec<vow_validate::Compiled>>,
     (name, start): (&str, u64),
-) -> Result<(), BackendError> {
+) -> Result<u64, BackendError> {
     let cfg = Cfg::new(&f);
     let mut order = layout(&f, &cfg);
     let freq = freq::frequencies(&f, &cfg, asks);
@@ -2819,7 +2823,7 @@ fn function(
     destroys[index] = writes & CALLER_SAVED;
     #[cfg(debug_assertions)]
     (destroys[index] = crate::faults::fewer(crate::faults::Fault::Destroyed, destroys[index]));
-    Ok(())
+    Ok(8 * slots)
 }
 
 // ---------------------------------------------------------------------------------------

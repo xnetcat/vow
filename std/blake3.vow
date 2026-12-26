@@ -1,0 +1,789 @@
+// BLAKE3, a cryptographic hash: 32 bytes, or as many as are wanted, for data of any length. `import "std/blake3.vow";`
+//
+//   blake3.hash(s)                             // 32 bytes
+//   blake3.keyed(key, s)                       // the same with a key of 32 bytes: a code that says who made it
+//   blake3.derive(context, secret, n)          // a key of `n` bytes for one purpose
+//   blake3.finish(blake3.add(blake3.start(), s), 32)   // piece by piece
+//
+// The data is cut into chunks of 1024 bytes, which are the leaves of a binary tree, so eight of them are hashed at once in
+// the eight lanes of a vector. The time depends on lengths only. (J. O'Connor, J.-P. Aumasson, S. Neves, Z. Wilcox-O'Hearn,
+// "BLAKE3: one function, fast everywhere", 2020.)
+//
+// Proved: that all places are in bounds and that every call ends. Tested: the hashes, against the vectors of the authors.
+
+import "std/simd32.vow";
+import "std/text.vow";
+
+// ----- Eight blocks at once -----
+//
+// The numbers of eight blocks stand in memory in rows of eight: number `k` of all of them is one vector, `row(k)`. They stay there
+// between the rounds, since a vector that a loop carries is split into halves.
+
+type blake3.Quad { quad(a: simd32.i32x8, b: simd32.i32x8, c: simd32.i32x8, d: simd32.i32x8) }
+
+fn blake3.row(ref m: I32s(128), k: i64) -> simd32.i32x8 where 0 <= k, k < 16 {
+  simd32.i32x8.load(m, 8 * k)
+}
+
+fn blake3.set_row(m: I32s(128), k: i64, v: simd32.i32x8) -> I32s(128) where 0 <= k, k < 16 {
+  simd32.i32x8.store(m, 8 * k, v)
+}
+
+fn blake3.moved(v: simd32.i32x8, at: simd32.u8x32) -> simd32.i32x8 {
+  simd32.i32x8.of_bytes(simd32.u8x32.shuffle(simd32.i32x8.bytes(v), at))
+}
+
+// All numbers turned right by 16, 12, 8 or 7 bits.
+fn blake3.turn16(v: simd32.i32x8) -> simd32.i32x8 {
+  blake3.moved(
+    v,
+    simd32.u8x32.load_str(
+      "\x02\x03\x00\x01\x06\x07\x04\x05\x0a\x0b\x08\x09\x0e\x0f\x0c\x0d\x02\x03\x00\x01\x06\x07\x04\x05\x0a\x0b\x08\x09\x0e\x0f\x0c\x0d",
+      0
+    ),
+  )
+}
+
+fn blake3.turn8(v: simd32.i32x8) -> simd32.i32x8 {
+  blake3.moved(
+    v,
+    simd32.u8x32.load_str(
+      "\x01\x02\x03\x00\x05\x06\x07\x04\x09\x0a\x0b\x08\x0d\x0e\x0f\x0c\x01\x02\x03\x00\x05\x06\x07\x04\x09\x0a\x0b\x08\x0d\x0e\x0f\x0c",
+      0
+    ),
+  )
+}
+
+fn blake3.turn12(v: simd32.i32x8) -> simd32.i32x8 {
+  simd32.i32x8.or(simd32.i32x8.shr_u(v, 12), simd32.i32x8.shl(v, 20))
+}
+
+fn blake3.turn7(v: simd32.i32x8) -> simd32.i32x8 {
+  simd32.i32x8.or(simd32.i32x8.shr_u(v, 7), simd32.i32x8.shl(v, 25))
+}
+
+fn blake3.quarter(
+  a: simd32.i32x8, b: simd32.i32x8, c: simd32.i32x8, d: simd32.i32x8, x: simd32.i32x8,
+  y: simd32.i32x8
+) -> blake3.Quad {
+  let a = simd32.i32x8.add(simd32.i32x8.add(a, b), x);
+  let d = blake3.turn16(simd32.i32x8.xor(d, a));
+  let c = simd32.i32x8.add(c, d);
+  let b = blake3.turn12(simd32.i32x8.xor(b, c));
+  let a = simd32.i32x8.add(simd32.i32x8.add(a, b), y);
+  let d = blake3.turn8(simd32.i32x8.xor(d, a));
+  let c = simd32.i32x8.add(c, d);
+  let b = blake3.turn7(simd32.i32x8.xor(b, c));
+  blake3.Quad.quad(a, b, c, d)
+}
+
+// The words that step `k` of a round adds. `w` has the number of a word in every four bits.
+fn blake3.word(ref m: I32s(128), w: i64, k: i64) -> simd32.i32x8 {
+  blake3.row(m, i64.and(i64.shr_u(w, 4 * k), 15))
+}
+
+// The rounds from `r` on. Each one takes the words in another order.
+fn blake3.rounds(ref m: I32s(128), r: i64, v: I32s(128)) -> I32s(128) where 0 <= r decreases 7 - r {
+  if r < 7 {
+    let w = text.word(
+      "\x10\x32\x54\x76\x98\xba\xdc\xfe\x62\xa3\x07\xd4\xb1\x5c\xe9\x8f\x43\xca\x2d\xe7\x56\x09\xfb\x18\x7a\x9c\x3e\xfd\x04\x2b\x85\x61\xdc\xb9\xaf\x8e\x27\x35\x10\x46\xe9\x5b\xc8\x1f\x3d\xa0\x62\x74\xfb\x05\x91\x68\xae\xc2\x43\xd7",
+      8 * r
+    );
+    let v0 = blake3.row(v, 0);
+    let v1 = blake3.row(v, 1);
+    let v2 = blake3.row(v, 2);
+    let v3 = blake3.row(v, 3);
+    let v4 = blake3.row(v, 4);
+    let v5 = blake3.row(v, 5);
+    let v6 = blake3.row(v, 6);
+    let v7 = blake3.row(v, 7);
+    let v8 = blake3.row(v, 8);
+    let v9 = blake3.row(v, 9);
+    let v10 = blake3.row(v, 10);
+    let v11 = blake3.row(v, 11);
+    let v12 = blake3.row(v, 12);
+    let v13 = blake3.row(v, 13);
+    let v14 = blake3.row(v, 14);
+    let v15 = blake3.row(v, 15);
+    let quad(v0, v4, v8, v12) = blake3.quarter(
+      v0, v4, v8, v12, blake3.word(m, w, 0), blake3.word(m, w, 1)
+    );
+    let quad(v1, v5, v9, v13) = blake3.quarter(
+      v1, v5, v9, v13, blake3.word(m, w, 2), blake3.word(m, w, 3)
+    );
+    let quad(v2, v6, v10, v14) = blake3.quarter(
+      v2, v6, v10, v14, blake3.word(m, w, 4), blake3.word(m, w, 5)
+    );
+    let quad(v3, v7, v11, v15) = blake3.quarter(
+      v3, v7, v11, v15, blake3.word(m, w, 6), blake3.word(m, w, 7)
+    );
+    let quad(v0, v5, v10, v15) = blake3.quarter(
+      v0, v5, v10, v15, blake3.word(m, w, 8), blake3.word(m, w, 9)
+    );
+    let quad(v1, v6, v11, v12) = blake3.quarter(
+      v1, v6, v11, v12, blake3.word(m, w, 10), blake3.word(m, w, 11)
+    );
+    let quad(v2, v7, v8, v13) = blake3.quarter(
+      v2, v7, v8, v13, blake3.word(m, w, 12), blake3.word(m, w, 13)
+    );
+    let quad(v3, v4, v9, v14) = blake3.quarter(
+      v3, v4, v9, v14, blake3.word(m, w, 14), blake3.word(m, w, 15)
+    );
+    let v = blake3.set_row(v, 0, v0);
+    let v = blake3.set_row(v, 1, v1);
+    let v = blake3.set_row(v, 2, v2);
+    let v = blake3.set_row(v, 3, v3);
+    let v = blake3.set_row(v, 4, v4);
+    let v = blake3.set_row(v, 5, v5);
+    let v = blake3.set_row(v, 6, v6);
+    let v = blake3.set_row(v, 7, v7);
+    let v = blake3.set_row(v, 8, v8);
+    let v = blake3.set_row(v, 9, v9);
+    let v = blake3.set_row(v, 10, v10);
+    let v = blake3.set_row(v, 11, v11);
+    let v = blake3.set_row(v, 12, v12);
+    let v = blake3.set_row(v, 13, v13);
+    let v = blake3.set_row(v, 14, v14);
+    let v = blake3.set_row(v, 15, v15);
+    blake3.rounds(m, r + 1, v)
+  } else {
+    v
+  }
+}
+
+// Adds the second half of the state to the first, which makes the values of the nodes.
+fn blake3.fold(v: I32s(128), k: i64) -> I32s(128) where 0 <= k decreases 8 - k {
+  if k < 8 {
+    let x = simd32.i32x8.xor(blake3.row(v, k), blake3.row(v, k + 8));
+    blake3.fold(blake3.set_row(v, k, x), k + 1)
+  } else {
+    v
+  }
+}
+
+// ----- Eight blocks from the input -----
+
+fn blake3.bytes_at(ref s: Str, i: i64) -> simd32.i64x4 where 0 <= i, i <= Str.len(s) - 32 {
+  simd32.i64x4.of_bytes(simd32.u8x32.load_str(s, i))
+}
+
+// Words 0, 2, 4 and 6 of `a` and `b` in turn, and words 1, 3, 5 and 7.
+fn blake3.evens(a: simd32.i64x4, b: simd32.i64x4) -> simd32.i64x4 {
+  simd32.i64x4.or(simd32.i64x4.and(a, simd32.i64x4.splat(0xffffffff)), simd32.i64x4.shl(b, 32))
+}
+
+fn blake3.odds(a: simd32.i64x4, b: simd32.i64x4) -> simd32.i64x4 {
+  simd32.i64x4.or(simd32.i64x4.shr_u(a, 32), simd32.i64x4.and(b, simd32.i64x4.splat(-4294967296)))
+}
+
+fn blake3.upper_mask() -> simd32.u8x32 {
+  simd32.u8x32.load_str(
+    "\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff",
+    0
+  )
+}
+
+// The lower halves of the halves of `a` and `b`, and the upper ones.
+fn blake3.lower(a: simd32.i64x4, b: simd32.i64x4) -> simd32.i64x4 {
+  let up = simd32.u8x32.shuffle(
+    simd32.i64x4.bytes(b),
+    simd32.u8x32.load_str(
+      "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x02\x03\x04\x05\x06\x07\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x02\x03\x04\x05\x06\x07",
+      0
+    ),
+  );
+  simd32.i64x4.of_bytes(simd32.u8x32.select(blake3.upper_mask(), up, simd32.i64x4.bytes(a)))
+}
+
+fn blake3.upper(a: simd32.i64x4, b: simd32.i64x4) -> simd32.i64x4 {
+  let down = simd32.u8x32.shuffle(
+    simd32.i64x4.bytes(a),
+    simd32.u8x32.load_str(
+      "\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x00\x00\x00\x00\x00\x00\x00\x00\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x00\x00\x00\x00\x00\x00\x00\x00",
+      0
+    ),
+  );
+  simd32.i64x4.of_bytes(simd32.u8x32.select(blake3.upper_mask(), simd32.i64x4.bytes(b), down))
+}
+
+fn blake3.los(a: simd32.i64x4, b: simd32.i64x4) -> simd32.i32x8 {
+  simd32.i32x8.of_bytes(
+    simd32.i64x4.bytes(simd32.i64x4.join(simd32.i64x4.lo(a), simd32.i64x4.lo(b)))
+  )
+}
+
+fn blake3.his(a: simd32.i64x4, b: simd32.i64x4) -> simd32.i32x8 {
+  simd32.i32x8.of_bytes(
+    simd32.i64x4.bytes(simd32.i64x4.join(simd32.i64x4.hi(a), simd32.i64x4.hi(b)))
+  )
+}
+
+// Eight words of each of eight blocks, the first of which has them at `i` and the others every `step` bytes after it, into
+// `m[to ..]` with the first words of all of them first.
+fn blake3.load(ref s: Str, i: i64, step: i64, m: I32s(128), to: i64) -> I32s(128)
+  where 0 <= i, step == 64 || step == 1024, i + 7 * step <= Str.len(s) - 32,
+    i <= 0x2000000000000000, 0 <= to, to <= 64 {
+  let r0 = blake3.bytes_at(s, i + 0 * step);
+  let r1 = blake3.bytes_at(s, i + 1 * step);
+  let r2 = blake3.bytes_at(s, i + 2 * step);
+  let r3 = blake3.bytes_at(s, i + 3 * step);
+  let r4 = blake3.bytes_at(s, i + 4 * step);
+  let r5 = blake3.bytes_at(s, i + 5 * step);
+  let r6 = blake3.bytes_at(s, i + 6 * step);
+  let r7 = blake3.bytes_at(s, i + 7 * step);
+  let even_ab = blake3.evens(r0, r1);
+  let odd_ab = blake3.odds(r0, r1);
+  let even_cd = blake3.evens(r2, r3);
+  let odd_cd = blake3.odds(r2, r3);
+  let even_ef = blake3.evens(r4, r5);
+  let odd_ef = blake3.odds(r4, r5);
+  let even_gh = blake3.evens(r6, r7);
+  let odd_gh = blake3.odds(r6, r7);
+  let even_l1 = blake3.lower(even_ab, even_cd);
+  let even_h1 = blake3.upper(even_ab, even_cd);
+  let even_l2 = blake3.lower(even_ef, even_gh);
+  let even_h2 = blake3.upper(even_ef, even_gh);
+  let odd_l1 = blake3.lower(odd_ab, odd_cd);
+  let odd_h1 = blake3.upper(odd_ab, odd_cd);
+  let odd_l2 = blake3.lower(odd_ef, odd_gh);
+  let odd_h2 = blake3.upper(odd_ef, odd_gh);
+  let w0 = blake3.los(even_l1, even_l2);
+  let w1 = blake3.los(odd_l1, odd_l2);
+  let w2 = blake3.los(even_h1, even_h2);
+  let w3 = blake3.los(odd_h1, odd_h2);
+  let w4 = blake3.his(even_l1, even_l2);
+  let w5 = blake3.his(odd_l1, odd_l2);
+  let w6 = blake3.his(even_h1, even_h2);
+  let w7 = blake3.his(odd_h1, odd_h2);
+  let m = simd32.i32x8.store(m, to + 0, w0);
+  let m = simd32.i32x8.store(m, to + 8, w1);
+  let m = simd32.i32x8.store(m, to + 16, w2);
+  let m = simd32.i32x8.store(m, to + 24, w3);
+  let m = simd32.i32x8.store(m, to + 32, w4);
+  let m = simd32.i32x8.store(m, to + 40, w5);
+  let m = simd32.i32x8.store(m, to + 48, w6);
+  let m = simd32.i32x8.store(m, to + 56, w7);
+  m
+}
+
+fn blake3.wide(v: simd32.i32x8) -> simd32.i64x4 { simd32.i64x4.of_bytes(simd32.i32x8.bytes(v)) }
+
+// ----- Nodes -----
+//
+// What begins a block besides its words: the value before it, the number of its chunk, its length and its flags.
+
+fn blake3.chunk_start() -> i64 { 1 }
+fn blake3.chunk_end() -> i64 { 2 }
+fn blake3.parent() -> i64 { 4 }
+fn blake3.root() -> i64 { 8 }
+
+// The eight numbers `x`, `x + step`, .. of 64 bits, their lower halves if `low`, else their upper ones.
+fn blake3.numbers(x: i64, step: i64, low: Bool) -> simd32.i32x8 {
+  let shift = if low { 0 } else { 32 };
+  let v = simd32.i32x8.splat(0);
+  let v = simd32.i32x8.with_lane(v, 0, i64.shr_u(x, shift));
+  let v = simd32.i32x8.with_lane(v, 1, i64.shr_u(x + step, shift));
+  let v = simd32.i32x8.with_lane(v, 2, i64.shr_u(x + 2 * step, shift));
+  let v = simd32.i32x8.with_lane(v, 3, i64.shr_u(x + 3 * step, shift));
+  let v = simd32.i32x8.with_lane(v, 4, i64.shr_u(x + 4 * step, shift));
+  let v = simd32.i32x8.with_lane(v, 5, i64.shr_u(x + 5 * step, shift));
+  let v = simd32.i32x8.with_lane(v, 6, i64.shr_u(x + 6 * step, shift));
+  simd32.i32x8.with_lane(v, 7, i64.shr_u(x + 7 * step, shift))
+}
+
+// The 32 bytes of `s` from `i` on in the rows from `k` on, the same for all nodes.
+fn blake3.fill(m: I32s(128), k: i64, ref s: Str, i: i64) -> I32s(128)
+  where 0 <= k, k <= 8, 0 <= i, i <= Str.len(s) - 32 {
+  let a = text.word(s, i);
+  let b = text.word(s, i + 8);
+  let c = text.word(s, i + 16);
+  let d = text.word(s, i + 24);
+  let m = blake3.set_row(
+    blake3.set_row(m, k, simd32.i32x8.splat(a)), k + 1, simd32.i32x8.splat(i64.shr_u(a, 32))
+  );
+  let m = blake3.set_row(
+    blake3.set_row(m, k + 2, simd32.i32x8.splat(b)), k + 3, simd32.i32x8.splat(i64.shr_u(b, 32))
+  );
+  let m = blake3.set_row(
+    blake3.set_row(m, k + 4, simd32.i32x8.splat(c)), k + 5, simd32.i32x8.splat(i64.shr_u(c, 32))
+  );
+  blake3.set_row(
+    blake3.set_row(m, k + 6, simd32.i32x8.splat(d)), k + 7, simd32.i32x8.splat(i64.shr_u(d, 32))
+  )
+}
+
+// The second half of the state in front of the rounds. Node `j` counts `count + j * step`.
+fn blake3.begin(v: I32s(128), count: i64, step: i64, size: i64, flags: i64) -> I32s(128) {
+  let v = blake3.set_row(
+    blake3.set_row(v, 8, simd32.i32x8.splat(0x6a09e667)), 9, simd32.i32x8.splat(0xbb67ae85)
+  );
+  let v = blake3.set_row(
+    blake3.set_row(v, 10, simd32.i32x8.splat(0x3c6ef372)), 11, simd32.i32x8.splat(0xa54ff53a)
+  );
+  let v = blake3.set_row(v, 12, blake3.numbers(count, step, true));
+  let v = blake3.set_row(v, 13, blake3.numbers(count, step, false));
+  blake3.set_row(blake3.set_row(v, 14, simd32.i32x8.splat(size)), 15, simd32.i32x8.splat(flags))
+}
+
+// Goes over the `blocks` blocks of eight nodes, from block `b` on. The nodes are `step` bytes apart, the first at `i`, and have
+// their values in the first half of `v`.
+fn blake3.nodes(
+  ref s: Str, i: i64, step: i64, blocks: i64, b: i64, m: I32s(128), v: I32s(128), count: i64,
+  flags: i64
+) -> I32s(128)
+  where 0 <= i, step == 64 || step == 1024, 0 <= b, blocks <= 16, 64 * blocks <= step,
+    i + 8 * step <= Str.len(s), i <= 0x1000000000000000 decreases blocks - b {
+  if b < blocks {
+    let m = blake3.load(s, i + 64 * b, step, m, 0);
+    let m = blake3.load(s, i + 64 * b + 32, step, m, 64);
+    let more = if step == 64 {
+      blake3.parent()
+    } else {
+      (if b == 0 { blake3.chunk_start() } else { 0 })
+        + (if b == blocks - 1 { blake3.chunk_end() } else { 0 })
+    };
+    let v = blake3.begin(v, count, if step == 64 { 0 } else { 1 }, 64, i64.or(flags, more));
+    let v = blake3.fold(blake3.rounds(m, 0, v), 0);
+    blake3.nodes(s, i, step, blocks, b + 1, m, v, count, flags)
+  } else {
+    let _ = I32s.drop(m);
+    v
+  }
+}
+
+fn blake3.memory() -> I32s(128) { I32s.new(128, 0) }
+
+// Appends the four words of 64 bits of a vector.
+fn blake3.push_row(out: Str, v: simd32.i32x8) -> Str {
+  let v = blake3.wide(v);
+  let out = text.push_word(text.push_word(out, simd32.i64x4.lane(v, 0)), simd32.i64x4.lane(v, 1));
+  text.push_word(text.push_word(out, simd32.i64x4.lane(v, 2)), simd32.i64x4.lane(v, 3))
+}
+
+// Appends 32 bytes for each of the first `n` nodes, from the rows of `v` from `k` on.
+fn blake3.push_rows(out: Str, ref v: I32s(128), k: i64, n: i64) -> Str where 0 <= k, k <= 8 {
+  let even_ab = blake3.evens(blake3.wide(blake3.row(v, k)), blake3.wide(blake3.row(v, k + 1)));
+  let odd_ab = blake3.odds(blake3.wide(blake3.row(v, k)), blake3.wide(blake3.row(v, k + 1)));
+  let even_cd = blake3.evens(blake3.wide(blake3.row(v, k + 2)), blake3.wide(blake3.row(v, k + 3)));
+  let odd_cd = blake3.odds(blake3.wide(blake3.row(v, k + 2)), blake3.wide(blake3.row(v, k + 3)));
+  let even_ef = blake3.evens(blake3.wide(blake3.row(v, k + 4)), blake3.wide(blake3.row(v, k + 5)));
+  let odd_ef = blake3.odds(blake3.wide(blake3.row(v, k + 4)), blake3.wide(blake3.row(v, k + 5)));
+  let even_gh = blake3.evens(blake3.wide(blake3.row(v, k + 6)), blake3.wide(blake3.row(v, k + 7)));
+  let odd_gh = blake3.odds(blake3.wide(blake3.row(v, k + 6)), blake3.wide(blake3.row(v, k + 7)));
+  let even_l1 = blake3.lower(even_ab, even_cd);
+  let even_h1 = blake3.upper(even_ab, even_cd);
+  let even_l2 = blake3.lower(even_ef, even_gh);
+  let even_h2 = blake3.upper(even_ef, even_gh);
+  let odd_l1 = blake3.lower(odd_ab, odd_cd);
+  let odd_h1 = blake3.upper(odd_ab, odd_cd);
+  let odd_l2 = blake3.lower(odd_ef, odd_gh);
+  let odd_h2 = blake3.upper(odd_ef, odd_gh);
+  let r0 = blake3.los(even_l1, even_l2);
+  let r1 = blake3.los(odd_l1, odd_l2);
+  let r2 = blake3.los(even_h1, even_h2);
+  let r3 = blake3.los(odd_h1, odd_h2);
+  let r4 = blake3.his(even_l1, even_l2);
+  let r5 = blake3.his(odd_l1, odd_l2);
+  let r6 = blake3.his(even_h1, even_h2);
+  let r7 = blake3.his(odd_h1, odd_h2);
+  let out = if 0 < n { blake3.push_row(out, r0) } else { out };
+  let out = if 1 < n { blake3.push_row(out, r1) } else { out };
+  let out = if 2 < n { blake3.push_row(out, r2) } else { out };
+  let out = if 3 < n { blake3.push_row(out, r3) } else { out };
+  let out = if 4 < n { blake3.push_row(out, r4) } else { out };
+  let out = if 5 < n { blake3.push_row(out, r5) } else { out };
+  let out = if 6 < n { blake3.push_row(out, r6) } else { out };
+  let out = if 7 < n { blake3.push_row(out, r7) } else { out };
+  out
+}
+
+fn blake3.push_values(out: Str, v: I32s(128), n: i64) -> Str {
+  let out = blake3.push_rows(out, v, 0, n);
+  let _ = I32s.drop(v);
+  out
+}
+
+// The values of the whole chunks of `s[i .. end]`, the first of which has the number `count`. `s` has zeros behind `end`, enough
+// for seven more chunks.
+fn blake3.chunks(
+  ref s: Str, i: i64, end: i64, ref key: Str, count: i64, flags: i64, out: Str
+) -> Str
+  where 0 <= i, 0 <= end, 32 <= Str.len(key), end <= Str.len(s) - 8192, i <= 0x1000000000000000,
+    end <= 0x1000000000000000 decreases end - i {
+  let left = i64.shr_s(end - i, 10);
+  if 0 < left {
+    let v = blake3.nodes(
+      s, i, 1024, 16, 0, blake3.memory(), blake3.fill(blake3.memory(), 0, key, 0), count, flags
+    );
+    if 8 <= left {
+      blake3.chunks(s, i + 8192, end, key, count + 8, flags, blake3.push_values(out, v, 8))
+    } else {
+      blake3.push_values(out, v, left)
+    }
+  } else {
+    out
+  }
+}
+
+// The values of the chunks of `s[i .. end]`, eight at a time.
+fn blake3.groups(
+  ref s: Str, i: i64, end: i64, ref key: Str, count: i64, flags: i64, out: Str
+) -> Str
+  where 0 <= i, 0 <= end, 32 <= Str.len(key), end <= Str.len(s), i <= 0x1000000000000000,
+    end <= 0x1000000000000000 decreases end - i {
+  if 8192 <= end - i {
+    let v = blake3.nodes(
+      s, i, 1024, 16, 0, blake3.memory(), blake3.fill(blake3.memory(), 0, key, 0), count, flags
+    );
+    blake3.groups(s, i + 8192, end, key, count + 8, flags, blake3.push_values(out, v, 8))
+  } else {
+    out
+  }
+}
+
+// The values of the parents of the pairs in `s[i .. end]`. `s` has 448 bytes more behind `end`.
+fn blake3.parents(ref s: Str, i: i64, end: i64, ref key: Str, flags: i64, out: Str) -> Str
+  where 0 <= i, 0 <= end, 32 <= Str.len(key), end <= Str.len(s) - 512, i <= 0x1000000000000000,
+    end <= 0x1000000000000000 decreases end - i {
+  let left = i64.shr_s(end - i, 6);
+  if 0 < left {
+    let v = blake3.nodes(
+      s, i, 64, 1, 0, blake3.memory(), blake3.fill(blake3.memory(), 0, key, 0), 0, flags
+    );
+    if 8 <= left {
+      blake3.parents(s, i + 512, end, key, flags, blake3.push_values(out, v, 8))
+    } else {
+      blake3.push_values(out, v, left)
+    }
+  } else {
+    out
+  }
+}
+
+fn blake3.push_zeros(out: Str, n: i64) -> Str decreases n + 8 {
+  if 0 < n && n <= 0x1000000000000000 {
+    blake3.push_zeros(text.push_word(out, 0), n - 8)
+  } else {
+    out
+  }
+}
+
+// ----- The tree -----
+
+// The last node of a tree or of a part of it: the value before its last block, that block with zeros behind it, and the rest
+// of what begins a block.
+type blake3.Node : Own { node(before: Str, block: Str, count: i64, size: i64, flags: i64) }
+
+fn blake3.free_node(n: blake3.Node) -> Unit {
+  let node(before, block, count, size, flags) = n;
+  let _ = Str.drop(before);
+  Str.drop(block)
+}
+
+// The block of `size` bytes at `i` in all lanes; lane `j` counts `count + j * step`. The second half of the state is only for the
+// root.
+fn blake3.once(
+  ref before: Str, ref block: Str, i: i64, count: i64, step: i64, size: i64, flags: i64
+) -> I32s(128)
+  where 32 <= Str.len(before), 0 <= i, i <= Str.len(block) - 64 {
+  let m = blake3.fill(blake3.fill(blake3.memory(), 0, block, i), 8, block, i + 32);
+  let v = blake3.begin(blake3.fill(blake3.memory(), 0, before, 0), count, step, size, flags);
+  let v = blake3.fold(blake3.rounds(m, 0, v), 0);
+  let _ = I32s.drop(m);
+  v
+}
+
+// Appends the value of a node that is not the root.
+fn blake3.push_value(out: Str, n: blake3.Node) -> Str {
+  let node(before, block, count, size, flags) = n;
+  let out = if 32 <= Str.len(before) && 64 <= Str.len(block) {
+    let v = blake3.once(before, block, 0, count, 0, size, flags);
+    blake3.push_values(out, v, 1)
+  } else {
+    out
+  };
+  let _ = Str.drop(before);
+  let _ = Str.drop(block);
+  out
+}
+
+// The blocks of the chunk `s[i .. end]` but for the last one, which the node keeps.
+fn blake3.chunk(
+  ref s: Str, i: i64, end: i64, before: Str, first: Bool, count: i64, flags: i64
+) -> blake3.Node
+  where 0 <= i, 0 <= end, end <= Str.len(s) decreases end - i {
+  let flags2 = if first { i64.or(flags, blake3.chunk_start()) } else { flags };
+  if 64 < end - i && i < end && 32 <= Str.len(before) {
+    let v = blake3.once(before, s, i, count, 0, 64, flags2);
+    blake3.chunk(s, i + 64, end, blake3.push_values(text.clear(before), v, 1), false, count, flags)
+  } else {
+    let block = blake3.push_zeros(text.slice(s, i, end), 64);
+    blake3.Node.node(before, block, count, end - i, i64.or(flags2, blake3.chunk_end()))
+  }
+}
+
+fn blake3.parent_of(ref key: Str, pair: Str, flags: i64) -> blake3.Node {
+  blake3.Node.node(Str.clone(key), pair, 0, 64, i64.or(flags, blake3.parent()))
+}
+
+// Puts pairs of values together until there are `stop` of them. One without a partner moves up as it is.
+fn blake3.join(v: Str, ref key: Str, flags: i64, stop: i64, turns: i64) -> Str decreases turns {
+  let n = Str.len(v);
+  if 32 * stop < n && 0 < turns && n <= 0x1000000000000000 && 32 <= Str.len(key) {
+    let v = blake3.push_zeros(v, 512);
+    let pairs = i64.and(n, -64);
+    let out = text.with_capacity(i64.shr_u(n, 1) + 1024);
+    let out = if 0 <= pairs && pairs <= Str.len(v) - 512 && pairs <= 0x1000000000000000 {
+      blake3.parents(v, 0, pairs, key, flags, out)
+    } else {
+      out
+    };
+    let out = text.append_range(out, v, pairs, n);
+    let _ = Str.drop(v);
+    blake3.join(out, key, flags, stop, turns - 1)
+  } else {
+    v
+  }
+}
+
+// The values of the chunks of `s[i .. end]`, a whole number of them but for the last one of all.
+fn blake3.values(ref s: Str, i: i64, end: i64, ref key: Str, count: i64, flags: i64) -> Str
+  where 0 <= i, i <= end, end <= Str.len(s), end <= 0x1000000000000000, 32 <= Str.len(key) {
+  let groups = i64.and(end - i, -8192);
+  let whole = i64.and(end - i, -1024);
+  let out = text.with_capacity(i64.shr_u(end - i, 5) + 64);
+  // Eight chunks at a time where they are, and the rest from a copy with room behind it.
+  let out = if 0 < groups && i + groups <= Str.len(s) {
+    blake3.groups(s, i, i + groups, key, count, flags, out)
+  } else {
+    out
+  };
+  let count = count + i64.shr_u(groups, 10);
+  let tail = text.append_range(text.with_capacity(16384), s, i + groups, i + whole);
+  let n = Str.len(tail);
+  let out = if 0 < n {
+    let tail = blake3.push_zeros(tail, 8192);
+    let out = if n <= Str.len(tail) - 8192 && n <= 0x1000000000000000 {
+      blake3.chunks(tail, 0, n, key, count, flags, out)
+    } else {
+      out
+    };
+    let _ = Str.drop(tail);
+    out
+  } else {
+    let _ = Str.drop(tail);
+    out
+  };
+  if i + whole < end && 0 <= i + whole {
+    let count = count + i64.shr_u(whole - groups, 10);
+    blake3.push_value(
+      out, blake3.chunk(s, i + whole, end, text.slice(key, 0, 32), true, count, flags)
+    )
+  } else {
+    out
+  }
+}
+
+// The node on top of `s[i .. end]`, without the parts of the tree before it.
+fn blake3.top(ref s: Str, i: i64, end: i64, ref key: Str, count: i64, flags: i64) -> blake3.Node
+  where 0 <= i, i <= end, end <= Str.len(s), end <= 0x1000000000000000, 32 <= Str.len(key) {
+  if end - i <= 1024 {
+    blake3.chunk(s, i, end, text.slice(key, 0, 32), true, count, flags)
+  } else {
+    blake3.parent_of(
+      key, blake3.join(blake3.values(s, i, end, key, count, flags), key, flags, 2, 64), flags
+    )
+  }
+}
+
+// ----- Data that comes in pieces -----
+
+// `held`: at most 65536 bytes that are not in the tree yet, because the last ones of all are treated in another way. `stack`:
+// the values of the full trees on the left, the largest first, as the binary digits of `groups` say.
+type blake3.Hasher : Own { hasher(key: Str, flags: i64, held: Str, stack: Str, groups: i64) }
+
+fn blake3.with_key(key: Str, flags: i64) -> blake3.Hasher {
+  blake3.Hasher.hasher(key, flags, "", "", 0)
+}
+
+fn blake3.no_key() -> Str {
+  "\x67\xe6\x09\x6a\x85\xae\x67\xbb\x72\xf3\x6e\x3c\x3a\xf5\x4f\xa5\x7f\x52\x0e\x51\x8c\x68\x05\x9b\xab\xd9\x83\x1f\x19\xcd\xe0\x5b"
+}
+
+fn blake3.start() -> blake3.Hasher { blake3.with_key(blake3.no_key(), 0) }
+
+// With a key of 32 bytes.
+fn blake3.start_keyed(ref key: Str) -> blake3.Hasher where Str.len(key) == 32 {
+  blake3.with_key(Str.clone(key), 16)
+}
+
+fn blake3.drop(h: blake3.Hasher) -> Unit {
+  let hasher(key, flags, held, stack, groups) = h;
+  let _ = Str.drop(key);
+  let _ = Str.drop(held);
+  Str.drop(stack)
+}
+
+// Puts a value on the stack, after the trees as large as its own that are there: one for each 1 at the end of `groups`.
+fn blake3.stacked(stack: Str, value: Str, ref key: Str, flags: i64, groups: i64, turns: i64) -> Str
+  decreases turns {
+  let n = Str.len(stack);
+  if 0 < turns && i64.and(groups, 1) == 1 && 32 <= n {
+    let pair = Str.concat(text.slice(stack, n - 32, n), value);
+    let value = blake3.push_value(text.clear(value), blake3.parent_of(key, pair, flags));
+    blake3.stacked(text.truncate(stack, n - 32), value, key, flags, i64.shr_u(groups, 1), turns - 1)
+  } else {
+    let r = Str.concat(stack, value);
+    let _ = Str.drop(value);
+    r
+  }
+}
+
+type blake3.Stack : Own { stack(s: Str, groups: i64, at: i64) }
+
+// Takes groups of 65536 bytes from `s[at .. end]` as long as there is something behind them.
+fn blake3.take(
+  ref s: Str, at: i64, end: i64, stack: Str, groups: i64, ref key: Str, flags: i64
+) -> blake3.Stack
+  where 0 <= at, at <= end, end <= Str.len(s), end <= 0x1000000000000000,
+    32 <= Str.len(key) decreases end - at {
+  if 65536 < end - at {
+    let v = blake3.values(s, at, at + 65536, key, 64 * groups, flags);
+    let v = blake3.join(v, key, flags, 1, 64);
+    blake3.take(
+      s, at + 65536, end, blake3.stacked(stack, v, key, flags, groups, 64), groups + 1, key, flags
+    )
+  } else {
+    blake3.Stack.stack(stack, groups, at)
+  }
+}
+
+// Adds `s[from .. to]`; a range that is not in `s` adds nothing.
+fn blake3.add_range(h: blake3.Hasher, ref s: Str, from: i64, to: i64) -> blake3.Hasher {
+  let hasher(key, flags, held, stack, groups) = h;
+  if 0 <= from && from <= to && to <= Str.len(s) && to <= 0x1000000000000000 && 32 <= Str.len(key) {
+    let room = 65536 - Str.len(held);
+    if to - from <= room {
+      blake3.Hasher.hasher(key, flags, text.append_range(held, s, from, to), stack, groups)
+    } else if Str.len(held) == 0 {
+      let stack(stack, groups, at) = blake3.take(s, from, to, stack, groups, key, flags);
+      blake3.Hasher.hasher(key, flags, text.append_range(held, s, at, to), stack, groups)
+    } else {
+      // One byte more, so that the first group is taken.
+      let held = text.append_range(held, s, from, from + room + 1);
+      let n = Str.len(held);
+      let stack(stack, groups, at) = if n <= 0x1000000000000000 {
+        blake3.take(held, 0, n, stack, groups, key, flags)
+      } else {
+        blake3.Stack.stack(stack, groups, 0)
+      };
+      let from = from + room;
+      if 0 <= from && from <= to {
+        let stack(stack, groups, at) = blake3.take(s, from, to, stack, groups, key, flags);
+        blake3.Hasher.hasher(
+          key, flags, text.append_range(text.clear(held), s, at, to), stack, groups
+        )
+      } else {
+        blake3.Hasher.hasher(key, flags, held, stack, groups)
+      }
+    }
+  } else {
+    blake3.Hasher.hasher(key, flags, held, stack, groups)
+  }
+}
+
+fn blake3.add(h: blake3.Hasher, ref s: Str) -> blake3.Hasher {
+  blake3.add_range(h, s, 0, Str.len(s))
+}
+
+// The root, from the node on the right and the trees on its left, the last `size` bytes of `stack` first.
+fn blake3.unstack(n: blake3.Node, stack: Str, size: i64, ref key: Str, flags: i64) -> blake3.Node
+  decreases size {
+  if 32 <= size {
+    let pair = blake3.push_value(text.slice(stack, size - 32, size), n);
+    blake3.unstack(blake3.parent_of(key, pair, flags), stack, size - 32, key, flags)
+  } else {
+    let _ = Str.drop(stack);
+    n
+  }
+}
+
+// 32 bytes of `a` and 32 of `b` in turn.
+fn blake3.braid(out: Str, ref a: Str, ref b: Str, i: i64) -> Str decreases 288 - i {
+  if i < 256 && 0 <= i {
+    let out = text.append_range(out, a, i, i + 32);
+    blake3.braid(text.append_range(out, b, i, i + 32), a, b, i + 32)
+  } else {
+    out
+  }
+}
+
+// The second half of the state with the value added from before the block.
+fn blake3.add_before(v: I32s(128), ref before: Str, k: i64) -> I32s(128)
+  where 32 <= Str.len(before), 0 <= k decreases 8 - k {
+  if k < 8 {
+    let w = text.word(before, 8 * i64.shr_u(k, 1));
+    let w = if i64.and(k, 1) == 0 { w } else { i64.shr_u(w, 32) };
+    let x = simd32.i32x8.xor(blake3.row(v, k + 8), simd32.i32x8.splat(w));
+    blake3.add_before(blake3.set_row(v, k + 8, x), before, k + 1)
+  } else {
+    v
+  }
+}
+
+fn blake3.push_root(out: Str, ref n: blake3.Node, count: i64, left: i64) -> Str
+  decreases left + 512 {
+  if 0 < left && left <= 0x1000000000000000 && 32 <= Str.len(n.before) && 64 <= Str.len(n.block) {
+    let v = blake3.once(n.before, n.block, 0, count, 1, n.size, i64.or(n.flags, blake3.root()));
+    if left <= 32 {
+      blake3.push_values(out, v, 1)
+    } else {
+      let v = blake3.add_before(v, n.before, 0);
+      let a = blake3.push_rows("", v, 0, 8);
+      let b = blake3.push_rows("", v, 8, 8);
+      let _ = I32s.drop(v);
+      let out = blake3.braid(out, a, b, 0);
+      let _ = Str.drop(a);
+      let _ = Str.drop(b);
+      blake3.push_root(out, n, count + 8, left - 512)
+    }
+  } else {
+    out
+  }
+}
+
+// The first `n` bytes of the hash, at least 0 of them. Fewer bytes are the beginning of more.
+fn blake3.finish(h: blake3.Hasher, n: i64) -> Str {
+  let hasher(key, flags, held, stack, groups) = h;
+  let end = Str.len(held);
+  if 32 <= Str.len(key) && end <= 0x1000000000000000 {
+    let size = Str.len(stack);
+    let top = blake3.top(held, 0, end, key, 64 * groups, flags);
+    let top = blake3.unstack(top, stack, size, key, flags);
+    let n = if n < 0 { 0 } else { n };
+    let r = text.truncate(blake3.push_root("", top, 0, n), n);
+    let _ = blake3.free_node(top);
+    let _ = Str.drop(key);
+    let _ = Str.drop(held);
+    r
+  } else {
+    let _ = Str.drop(held);
+    let _ = Str.drop(stack);
+    key
+  }
+}
+
+// The hash of `s`: 32 bytes.
+fn blake3.hash(ref s: Str) -> Str { blake3.finish(blake3.add(blake3.start(), s), 32) }
+
+// The hash of `s` with a key of 32 bytes. Who does not have the key cannot make it. Compare it with `ct.same_text`.
+fn blake3.keyed(ref key: Str, ref s: Str) -> Str where Str.len(key) == 32 {
+  blake3.finish(blake3.add(blake3.start_keyed(key), s), 32)
+}
+
+// `n` bytes for one purpose from a secret with much chance in it, such as another key. `context` says what for, and is the
+// same text each time: "example.org 2026-12-25 cookies".
+fn blake3.derive(ref context: Str, ref secret: Str, n: i64) -> Str {
+  let key = blake3.finish(blake3.add(blake3.with_key(blake3.no_key(), 32), context), 32);
+  blake3.finish(blake3.add(blake3.with_key(key, 64), secret), n)
+}

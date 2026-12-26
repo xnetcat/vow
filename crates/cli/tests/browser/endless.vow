@@ -1,0 +1,49 @@
+// For endless.mjs: a page that counts, and never comes back from one of its events.
+import "std/ui.vow";
+
+type State : Own { state(n: i64) }
+
+type Msg { count, hang }
+
+proc init(ref data: Str, ref url: Str) -> ui.Step(State, Msg) {
+  ui.done(State, Msg, State.state(0))
+}
+
+proc for_ever(n: i64) -> i64 {
+  loop (i: i64 = n) -> i64 { if i == -1 { break(i) } else { continue(i64.xor(i * 3, 6)) } }
+}
+
+proc update(s: State, m: Msg, ref input: ui.Input) -> ui.Step(State, Msg) {
+  let state(n) = s;
+  match m {
+    count => ui.done(State, Msg, State.state(n + 1)),
+    hang => ui.done(State, Msg, State.state(for_ever(n))),
+  }
+}
+
+fn button(id: Str, text: Str, m: Msg) -> html.Node(Msg) {
+  html.on(Msg, html.attr(Msg, html.text(Msg, html.el(Msg, "button"), text), "id", id), "click", m)
+}
+
+fn view(ref s: State) -> html.Node(Msg) {
+  html.add(
+    Msg, html.add(Msg, html.el(Msg, "div"), button("count", Str.from_i64(s.n), Msg.count)),
+    button("hang", "hang", Msg.hang)
+  )
+}
+
+export proc page.start(data: Str, url: Str) -> ui.Page(State, Msg) {
+  ui.start(State, Msg, data, url, init)
+}
+
+export proc page.step(p: ui.Page(State, Msg), event: Str) -> ui.Page(State, Msg) {
+  ui.step(State, Msg, p, event, update, view)
+}
+
+export proc page.stop(p: ui.Page(State, Msg)) -> Unit {
+  ui.stop(State, Msg, p, fn(s: State) => {
+    let state(n) = s;
+  })
+}
+
+proc main() -> i64 { 0 }

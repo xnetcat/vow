@@ -133,12 +133,17 @@ fn ranges_to_positions(note: &str, text: &str) -> String {
 /// The human-readable form of one diagnostic, ending with a newline. Unlike [`json`] it shows
 /// `Eq(Bool, e, true)` as `e` and `Eq(Bool, e, false)` as `not e`.
 pub fn human(d: &Diag, sources: &[Source], fallback: &str) -> String {
+    labelled("error", d, sources, fallback)
+}
+
+/// [`human`], with another word in the place of `error`.
+pub fn labelled(word: &str, d: &Diag, sources: &[Source], fallback: &str) -> String {
     let (path, pos) = locate(d, sources, fallback);
     let (message, notes) = readable(d, sources.get(d.span.file as usize).map(|s| s.text.as_str()));
     let mut out = String::new();
     match pos {
         Some((start, end)) => {
-            out.push_str(&format!("{path}:{}:{}: error[{}]: {}\n", start.line, start.col, d.code, message));
+            out.push_str(&format!("{path}:{}:{}: {word}[{}]: {}\n", start.line, start.col, d.code, message));
             let text = &sources[d.span.file as usize].text;
             if let Some(line) = text.lines().nth(start.line - 1) {
                 let line = line.trim_end_matches('\r');
@@ -153,7 +158,7 @@ pub fn human(d: &Diag, sources: &[Source], fallback: &str) -> String {
                 out.push_str(&format!("{} | {}{}\n", " ".repeat(gutter.len()), " ".repeat(first - 1), "^".repeat(carets)));
             }
         }
-        None => out.push_str(&format!("{path}: error[{}]: {}\n", d.code, message)),
+        None => out.push_str(&format!("{path}: {word}[{}]: {}\n", d.code, message)),
     }
     for n in notes {
         out.push_str(&format!("  = {n}\n"));

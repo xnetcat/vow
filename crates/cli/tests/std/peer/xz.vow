@@ -1,0 +1,24 @@
+import "streams.vow";
+import "std/checksum.vow";
+import "std/xz.vow";
+
+// `u`: `a` unpacked, if it has `b` bytes or fewer; `s`: the same as a stream that is fed in pieces of `b` bytes; `c`: its CRC-64, and in two
+// parts.
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let n = streams.number(b);
+  let how = text.byte_at(op, 0);
+  let r = if how == 'u' {
+    streams.shown(n, xz.decompress(a, n))
+  } else if how == 's' {
+    streams.through(xz.unpacking(), a, n, xz.feed, xz.end, xz.next, xz.free)
+  } else {
+    let all = checksum.crc64(a);
+    let parts = checksum.crc64_more(checksum.crc64_more(0, a, 0, n), a, n, Str.len(a));
+    if all == parts { $"{all}" } else { $"{all} {parts}" }
+  };
+  Str.drop(a);
+  Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

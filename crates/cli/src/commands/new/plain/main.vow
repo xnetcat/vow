@@ -1,0 +1,3 @@
+import "NAME.vow";
+
+proc main() { print_line(NAME.answer()); }

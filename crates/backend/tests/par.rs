@@ -801,7 +801,8 @@ fn every_atomic_instruction_is_needed() {
     }
     // The runtime is the same in all programs that use the same of it, and with both emitters, so that one module is
     // enough to show it. The key is the number of the function, from the first of the runtime, or before that in
-    // one of the programs; but the one before it is that which makes the memory larger, if one does.
+    // one of the programs; but `GROWER` for the one that makes the memory larger, if one does.
+    const GROWER: isize = -1;
     let mut changes: std::collections::BTreeMap<(isize, usize, u8), Vec<(usize, Module)>> = Default::default();
     for (k, (p, _)) in programs.iter().enumerate() {
         let module = module_for_races(p, false);
@@ -812,10 +813,10 @@ fn every_atomic_instruction_is_needed() {
             let mut m = module.clone();
             m.weaken((f, at, op));
             let from_runtime = f as isize - module.runtime() as isize;
-            let key = if from_runtime < if module.refreshes()[0].is_empty() { 0 } else { -1 } {
-                from_runtime - 1000 * k as isize
-            } else {
-                from_runtime
+            let key = match from_runtime {
+                _ if module.grower() == Some(f) => GROWER,
+                0.. => from_runtime,
+                _ => from_runtime - 1000 * (k as isize + 1),
             };
             changes.entry((key, at, op)).or_default().push((k, m));
         }
@@ -848,6 +849,7 @@ fn every_atomic_instruction_is_needed() {
         let found = all.iter().any(|(k, m)| fails(*k, m, orders).is_some());
         (!found).then_some(name)
     });
+    assert!(changes.iter().any(|((f, ..), _)| *f == GROWER), "no instruction of what makes the memory larger was changed");
     assert!(changes.len() > 60, "only {} instructions", changes.len());
     let mut left: Vec<String> = left.into_iter().flatten().collect();
     left.dedup(); // where the runtime has it at more than one place

@@ -55,8 +55,16 @@ pub(crate) fn property(d: &ast::Decl, src: &str, globals: &Globals, vis: Vis) ->
     let names: Vec<String> =
         params.iter().map(|p| if p.name.name == "_" { free.next().unwrap_or_default() } else { p.name.name.clone() }).collect();
     drop(free);
-    let fields = params.iter().zip(&names).map(|(p, name)| Field { name, ghost: p.mult == Mult::Ghost, ty: &p.ty, span: p.span });
-    let ctors = vec![Ctor { name: "case", fields: fields.collect() }];
+    let fields = params.iter().zip(&names).map(|(p, name)| Field {
+        name,
+        ghost: p.mult == Mult::Ghost,
+        ty: &p.ty,
+        span: p.span,
+        json: String::new(),
+        omit: false,
+        default: None,
+    });
+    let ctors = vec![Ctor { name: "case", json: String::new(), fields: fields.collect() }];
     if globals.kind(&data).is_some() {
         let message = format!("`{}` cannot be tested: `{data}` is what `vow test` declares for its parameters", name.name);
         return Some(Err(vec![Diag::new(codes::PROPERTY_PARAM, name.span, message).note(format!("give the other `{data}` another name"))]));

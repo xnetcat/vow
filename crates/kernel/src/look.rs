@@ -19,7 +19,7 @@ use vow_core::{Decl, Mult, Span, Term, TermRef};
 use crate::check::{Checker, Ctx, Mode, Pos, R, SHOW_LIMIT, TOO_LARGE};
 use crate::globals::data_decl;
 use crate::passing::Passed;
-use crate::pretty::{mult_prefix, render_in, unique_names};
+use crate::pretty::{mult_prefix, render_in, unique_names, written};
 use crate::proofs::Proof;
 use crate::stack;
 use crate::term_util::{mk, spine, walk};
@@ -279,11 +279,16 @@ impl Checker<'_> {
 
     /// Notes what stands for `slot` at `at`, if somebody asks. An arm can be checked several times;
     /// the first time counts.
-    pub(crate) fn find(&self, at: Span, slot: Slot, text: impl FnOnce(&Self) -> String) {
+    pub(crate) fn find(&self, at: Span, slot: Slot, text: impl FnOnce(&Self) -> (String, bool)) {
         if let Some(finds) = &self.ev.budget.finds {
-            let text = text(self);
-            finds.borrow_mut().push(Found { at, slot, text });
+            let (text, hidden) = text(self);
+            finds.borrow_mut().push(Found { at, slot, text, hidden });
         }
+    }
+
+    /// `v` for [`Checker::find`].
+    pub(crate) fn write(&self, ctx: &Ctx, v: &V) -> (String, bool) {
+        self.readable(ctx, v).map_or_else(|| (TOO_LARGE.to_string(), true), |t| written(&t, &ctx.names))
     }
 
     fn data_name(&self, ty: &V) -> Option<String> {

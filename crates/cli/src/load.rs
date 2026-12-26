@@ -90,6 +90,11 @@ pub struct Loaded {
 }
 
 impl Loaded {
+    /// Whether the program was loaded to show itself in a window ([`load_window`]).
+    pub fn is_window(&self) -> bool {
+        self.files.iter().any(|f| f.library && f.path == WINDOW_FILE)
+    }
+
     pub fn file(&self, number: u32) -> Option<&LoadedFile> {
         self.files.get(number.checked_sub(self.first_file)? as usize)
     }
@@ -202,8 +207,37 @@ pub fn load(root: &str, root_text: Option<String>, first_file: u32) -> Result<Lo
     load_open(root, root_text, first_file, &|_| None)
 }
 
+/// [`load`] for a page that is to be a window: `host` is the module that opens windows on the system, and `name` what the window is called.
+/// The program gets `std/ui/window.vow` for its `import "std/ui/dom.vow";`, and one file more, which begins at [`WINDOW_START`].
+pub fn load_window(root: &str, first_file: u32, host: &str, name: &str) -> Result<Loaded, RootError> {
+    load_all(root, None, first_file, &|_| None, Some((host, name)), false)
+}
+
+/// The proc without parameters where a program in a window begins.
+pub const WINDOW_START: &str = "window.start";
+/// The path that the file with it is shown as.
+pub const WINDOW_FILE: &str = "<window>";
+
 /// [`load`], with the texts of the files that are `open`.
 pub fn load_open(root: &str, root_text: Option<String>, first_file: u32, open: Open) -> Result<Loaded, RootError> {
+    load_all(root, root_text, first_file, open, None, false)
+}
+
+/// [`load_open`] for `vow check` and the language server, whose answer nobody runs. The source of a module of
+/// [`crate::WINDOW_MODULES`] finds the others here, which call C without a `vow.pkg` that says so. It is told by its path,
+/// which any file can have: whatever makes code of a program, or runs it, uses the other functions.
+pub fn load_to_read(root: &str, root_text: Option<String>, first_file: u32, open: Open) -> Result<Loaded, RootError> {
+    load_all(root, root_text, first_file, open, None, true)
+}
+
+fn load_all(
+    root: &str,
+    root_text: Option<String>,
+    first_file: u32,
+    open: Open,
+    window: Option<(&str, &str)>,
+    to_read: bool,
+) -> Result<Loaded, RootError> {
     let text = match root_text {
         Some(t) => t,
         None => match text_of(disk::read_named(root)) {
@@ -213,6 +247,7 @@ pub fn load_open(root: &str, root_text: Option<String>, first_file: u32, open: O
         },
     };
     let canon = vow_lsp::engine::identity(Path::new(root));
+    let package = package_dir(&canon);
     let mut l = Loader {
         loaded: Loaded { first_file, files: Vec::new(), order: Vec::new(), diags: Vec::new(), limits: Vec::new(), ffi: BTreeMap::new() },
         by_canon: HashMap::new(),
@@ -221,15 +256,44 @@ pub fn load_open(root: &str, root_text: Option<String>, first_file: u32, open: O
         full: false,
         graph: None,
         open,
+        far: false,
+        window: window.is_some(),
+        window_source: to_read && package.is_none() && is_window_source(&canon),
     };
-    let package = package_dir(&canon);
     let own = package.map(|dir| FilePackage { name: String::new(), dir, dependency: false });
     l.enter(root.to_string(), text, canon, false, own.clone());
     if let Some(own) = own {
         l.load_packages(&own.dir);
     }
     l.run();
+    if let Some((host, name)) = window {
+        l.add_window(host, name);
+    }
     Ok(l.loaded)
+}
+
+/// Loads the program `text` from the address `root`. It belongs to no package, and imports only the library.
+pub fn load_far(root: &str, text: String, first_file: u32) -> Loaded {
+    let mut l = Loader {
+        loaded: Loaded { first_file, files: Vec::new(), order: Vec::new(), diags: Vec::new(), limits: Vec::new(), ffi: BTreeMap::new() },
+        by_canon: HashMap::new(),
+        stack: Vec::new(),
+        on_stack: Vec::new(),
+        full: false,
+        graph: None,
+        open: &|_| None,
+        far: true,
+        window: false,
+        window_source: false,
+    };
+    l.enter(root.to_string(), text, PathBuf::from(root), false, None);
+    l.run();
+    l.loaded
+}
+
+/// Whether `file` is where the library keeps one of [`crate::WINDOW_MODULES`]: somebody reads or edits the library itself.
+fn is_window_source(file: &Path) -> bool {
+    crate::WINDOW_MODULES.iter().any(|(name, _)| file.ends_with(Path::new(LIBRARY).join(name)))
 }
 
 /// Where the text of an imported file comes from.
@@ -295,6 +359,12 @@ struct Loader<'a> {
     /// The packages of the program, when the root package has dependencies.
     graph: Option<Graph>,
     open: Open<'a>,
+    /// Whether the root comes from the network, and may import nothing but the library.
+    far: bool,
+    /// Whether the program is to be a window.
+    window: bool,
+    /// Whether the root file is the source of one of [`crate::WINDOW_MODULES`], which imports the others, and is only read.
+    window_source: bool,
 }
 
 /// Whether `dir` is a package: it has a `vow.pkg`. A link counts wherever it leads. When that is
@@ -341,6 +411,20 @@ impl Loader<'_> {
                 self.loaded.order.push(self.number(0));
             }
         }
+    }
+
+    /// Adds the file that shows the page of the root file in a window.
+    fn add_window(&mut self, host: &str, name: &str) {
+        let name: String = name.chars().map(|c| if c.is_control() || "\\\"${}".contains(c) { ' ' } else { c }).collect();
+        let stem = Path::new(host).file_stem().unwrap_or_default().to_string_lossy();
+        let text = format!(
+            "import \"{LIBRARY}{host}\";\nproc {WINDOW_START}() -> Bool {{ {stem}.run(\"{name}\", page.start, page.step, page.stop) }}\n"
+        );
+        let file = self.enter(WINDOW_FILE.into(), text, WINDOW_FILE.into(), true, None);
+        let root = self.loaded.first_file;
+        let i = self.index(file);
+        self.loaded.files[i].imports.push(root);
+        self.run();
     }
 
     /// Registers a new file and pushes it on the stack.
@@ -392,7 +476,13 @@ impl Loader<'_> {
     fn resolve(&mut self, from: u32, import: &vow_syntax::Import) -> Option<u32> {
         let err = |code, msg: String| Diag::new(code, import.span, msg);
         if let Some(name) = import.path.strip_prefix(LIBRARY) {
-            let Some((name, text)) = crate::STD_MODULES.iter().find(|(n, _)| *n == name) else {
+            let name = if self.window && name == "ui/dom.vow" { "ui/window.vow" } else { name };
+            // What calls the system is only for the file that opens the window, and for its own source.
+            let library = self.loaded.files[self.index(from)].library;
+            let seen = if self.window_source { library || from == self.loaded.first_file } else { library || name == "ui/window.vow" };
+            let hidden = if self.window || self.window_source { crate::WINDOW_MODULES } else { &[] };
+            let hidden = hidden.iter().filter(|_| seen);
+            let Some((name, text)) = crate::STD_MODULES.iter().chain(hidden).find(|(n, _)| *n == name) else {
                 let known: Vec<String> = crate::STD_MODULES.iter().map(|(n, _)| format!("`{LIBRARY}{n}`")).collect();
                 let d = err(codes::E_IMPORT_UNREADABLE, format!("the standard library has no module `{}`", import.path)).note(format!(
                     "its modules are {}; for a directory of your own write `./{}`",
@@ -404,6 +494,13 @@ impl Loader<'_> {
             };
             let canon = Path::new(LIBRARY_DIR).join(name);
             return self.target(import, canon.to_string_lossy().into_owned(), canon, From::Library(text));
+        }
+        if self.far {
+            let msg = format!("a program from an address imports only the library (`{LIBRARY}..`), not `{}`", import.path);
+            self.loaded
+                .diags
+                .push(err(codes::E_FAR_IMPORT, msg).note("download the program and what it imports, and run the file".to_string()));
+            return None;
         }
         if let Some(rest) = import.path.strip_prefix(PACKAGE) {
             return self.resolve_package(from, import, rest);
@@ -765,6 +862,31 @@ mod tests {
         assert_eq!(library_import(&l.files[1]), "std/option.vow");
         assert!(!l.files[1].text.is_empty() && l.files[2].text.is_empty());
         assert_eq!(l.files[3].imports, [3], "the same module, loaded once");
+    }
+
+    /// Whoever opens the source of a module that shows windows sees no other errors than in the rest of the library.
+    #[test]
+    fn the_source_of_window_modules_finds_the_others() {
+        let read = |root: &str, text, first| load_to_read(root, text, first, &|_| None);
+        let d = Dir::new("window_source");
+        for (name, text) in crate::WINDOW_MODULES {
+            d.write(&format!("std/{name}"), text);
+            let root = d.0.join("std").join(name).to_string_lossy().into_owned();
+            assert_eq!(codes(&read(&root, None, 2).expect("loads")), [""; 0], "{name}");
+            // What makes code of a file does not go by its path.
+            let imports = crate::WINDOW_MODULES.iter().filter(|(m, _)| text.contains(&format!("import \"std/{m}\";"))).count();
+            assert_eq!(codes(&load(&root, None, 2).expect("loads")), vec!["E4002"; imports], "{name}");
+        }
+        // Not so any other file, one that such a source imports, or one in a package.
+        let import = "import \"std/ui/wire.vow\";\n";
+        let other = d.write("other.vow", import);
+        assert_eq!(codes(&read(&other, None, 2).expect("loads")), ["E4002"]);
+        let source = d.write("std/ui/desk.vow", "import \"../../other.vow\";\n");
+        assert_eq!(codes(&read(&source, None, 2).expect("loads")), ["E4002"]);
+        let source = d.write("std/ui/desk.vow", import);
+        assert_eq!(codes(&read(&source, None, 2).expect("loads")), [""; 0]);
+        d.write("vow.pkg", "package own\nversion 0.1.0\n");
+        assert_eq!(codes(&read(&source, None, 2).expect("loads")), ["E4002"]);
     }
 
     /// Module `NAME.vow` declares only `NAME` and `NAME.*`, so that two modules can never

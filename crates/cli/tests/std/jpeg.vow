@@ -1,0 +1,244 @@
+import "std/image.vow";
+import "std/jpeg.vow";
+import "std/option.vow";
+import "std/text.vow";
+
+// `ok`, or why there is no picture. The text is freed.
+fn told(s: Str, most: i64) -> Str {
+  let r = jpeg.read(s, most);
+  let _ = Str.drop(s);
+  match r {
+    ok(p) => {
+      let _ = image.free(p);
+      "ok"
+    },
+    too_large => "too large",
+    bad(why) => why,
+  }
+}
+
+fn is(s: Str, ref want: Str) -> Bool {
+  let r = Str.eq(s, want);
+  let _ = Str.drop(s);
+  r
+}
+
+// 8 by 8 pixels of one grey: the first number is 4 times 16, the code has the words 0 for the size 7 and 0 for the end.
+fn small() -> Str {
+  let out = "\xff\xd8";
+  let steps = Str.concat("\x00", "\x10\x01\x01\x01\x01\x01\x01\x01");
+  let steps = Str.concat(
+    steps,
+    "\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01",
+  );
+  let steps = Str.concat(
+    steps,
+    "\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01",
+  );
+  let out = jpeg.push_part(out, 0xdb, steps);
+  let out = jpeg.push_part(out, 0xc0, "\x08\x00\x08\x00\x08\x01\x01\x11\x00");
+  let out = jpeg.push_part(
+    out, 0xc4, "\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x03"
+  );
+  let out = jpeg.push_part(
+    out, 0xc4, "\x10\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+  );
+  let out = jpeg.push_part(out, 0xda, "\x01\x01\x00\x00\x3f\x00");
+  // 0 for three bits more, 100 for four, 0 for the end, and ones.
+  Str.concat(out, "\x47\xff\xd9")
+}
+
+proc test.a_file_byte_by_byte() -> Bool {
+  let s = small();
+  let r = match jpeg.read(s, 64) {
+    ok(p) => {
+      // 4 * 16 / 8 + 128
+      let q = image.new(8, 8, 0x888888ff);
+      let same = image.equal(p, q);
+      image.free(p);
+      image.free(q);
+      same
+    },
+    too_large => false,
+    bad(why) => {
+      Str.drop(why);
+      false
+    },
+  };
+  let size = match jpeg.size(s) {
+    some(x) => x.width == 8 && x.height == 8,
+    none => false,
+  };
+  let large = is(told(s, 63), "too large");
+  r && size && large
+}
+
+// `s` with the byte `i` changed.
+fn put(s: Str, i: i64, x: i64) -> Str {
+  let out = text.push_byte(text.slice(s, 0, i), x);
+  let out = text.append_range(out, s, i + 1, Str.len(s));
+  let _ = Str.drop(s);
+  out
+}
+
+proc test.what_is_wrong() -> Bool {
+  let s = small();
+  let n = Str.len(s);
+  let long = n == 141;
+  let cut = is(told(text.slice(s, 0, n - 2), 64), "the file ends too early");
+  let short = is(told(text.slice(s, 0, 40), 64), "the file ends too early");
+  let none = is(told(text.slice(s, 0, n - 17), 64), "the file ends too early");
+  Str.drop(s);
+  let other = is(told("\x89PNG", 64), "no JPEG file");
+  // The header of the picture begins at 71: marker, length, 8 bits, height and width.
+  let bits = is(told(put(small(), 75, 12), 64), "a kind of JPEG that is not read here");
+  let kind = is(told(put(small(), 72, 0xc9), 64), "a kind of JPEG that is not read here");
+  let empty = is(told(put(small(), 77, 0), 64), "the header of the picture is wrong");
+  let word = is(told(put(small(), n - 3, 0xc7), 64), "a word that no code has");
+  let steps = is(told(put(small(), 83, 1), 64), "a table is missing");
+  long && cut && short && none && other && bits && kind && empty && word && steps
+}
+
+// Sixty bytes that claim a picture of 65535 by 65535 pixels are refused before memory is taken for it.
+proc test.a_claim_without_data() -> Bool {
+  let s = put(put(put(put(small(), 76, 255), 77, 255), 78, 255), 79, 255);
+  let t = Str.clone(s);
+  let large = is(told(s, 1000000), "too large");
+  let early = is(told(t, 4294967296), "the file ends too early");
+  large && early
+}
+
+// The greatest difference between a picture and what its file gives.
+proc far(p: image.Image, quality: i64, half: Bool) -> i64 {
+  if p.width <= 65535 && p.height <= 65535 {
+    let s = jpeg.write(p, quality, half);
+    let r = match jpeg.read(s, 1000000) {
+      ok(q) => {
+        let a = image.bytes(p);
+        let b = image.bytes(q);
+        image.free(q);
+        let n = Str.len(a);
+        let r = loop (i: i64 = 0, most: i64 = 0) -> i64 {
+          if i < n {
+            let d = text.byte_at(a, i) - text.byte_at(b, i);
+            continue(i + 1, image.max(most, if d < 0 { -d } else { d }))
+          } else {
+            break(most)
+          }
+        };
+        Str.drop(a);
+        Str.drop(b);
+        r
+      },
+      too_large => 1000,
+      bad(why) => {
+        Str.drop(why);
+        1000
+      },
+    };
+    Str.drop(s);
+    image.free(p);
+    r
+  } else {
+    image.free(p);
+    1000
+  }
+}
+
+proc test.what_is_written_is_read() -> Bool {
+  let soft = fn(x: i64, y: i64) => image.rgb(3 * x, 255 - 2 * y, x + y);
+  far(image.draw(50, 37, soft), 100, false) <= 3 && far(image.draw(50, 37, soft), 100, true) <= 8
+    && far(image.draw(50, 37, soft), 80, false) <= 16 && far(image.draw(1, 1, soft), 100, true) <= 3
+    && far(image.new(33, 17, 0x336699ff), 90, true) <= 3
+    && far(image.draw(40, 9, fn(x: i64, y: i64) => image.rgb(6 * x, 6 * x, 6 * x)), 95, true) <= 6
+}
+
+// What lets something through is laid upon white.
+proc test.alpha() -> Bool {
+  let p = image.new(3, 3, 0x00000000);
+  let r = if p.width <= 65535 && p.height <= 65535 {
+    let s = jpeg.write(p, 90, true);
+    let r = match jpeg.read(s, 9) {
+      ok(q) => {
+        let c = image.get(q, 1, 1);
+        image.free(q);
+        c == 0xffffffff
+      },
+      too_large => false,
+      bad(why) => {
+        Str.drop(why);
+        false
+      },
+    };
+    Str.drop(s);
+    r
+  } else {
+    false
+  };
+  image.free(p);
+  r
+}
+
+fn ones(s: Str, n: i64) -> Str decreases n { if 0 < n { ones(Str.push(s, 1), n - 1) } else { s } }
+
+fn steps(step: i64) -> Str { ones(text.push_byte("\x00", step), 63) }
+
+// 8 by 8 pixels of a progressive file with a table of steps `step` for the first numbers, up to the first scan.
+fn progressive(step: i64) -> Str {
+  let out = jpeg.push_part("\xff\xd8", 0xdb, steps(step));
+  let out = jpeg.push_part(out, 0xc2, "\x08\x00\x08\x00\x08\x01\x01\x11\x00");
+  jpeg.push_part(
+    out, 0xc4, "\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x03"
+  )
+}
+
+// A scan of the numbers `from` to `end`, with `bits` for how exact they were and are.
+fn push_scan(s: Str, from: i64, end: i64, bits: i64, ref data: Str) -> Str {
+  let head = text.push_byte(text.push_byte(text.push_byte("\x01\x01\x00", from), end), bits);
+  Str.concat(jpeg.push_part(s, 0xda, head), data)
+}
+
+fn ended(s: Str) -> Str { Str.concat(s, "\xff\xd9") }
+
+// Bits more for numbers that never came.
+proc test.bits_without_a_number() -> Bool {
+  let first = is(
+    told(ended(push_scan(progressive(16), 0, 0, 0x10, "\x7f")), 64), "the header of a scan is wrong"
+  );
+  // The first numbers are there, the others are not.
+  let s = push_scan(progressive(16), 0, 0, 0, "\x4f");
+  let s = jpeg.push_part(
+    s, 0xc4, "\x10\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+  );
+  let others = is(
+    told(ended(push_scan(s, 1, 63, 0x10, "\x7f")), 64), "the header of a scan is wrong"
+  );
+  // One bit is left out at first and comes in the second scan; two are not.
+  let s = push_scan(progressive(16), 0, 0, 1, "\x4f");
+  let good = is(told(ended(push_scan(s, 0, 0, 0x10, "\x7f")), 64), "ok");
+  let s = push_scan(progressive(16), 0, 0, 2, "\x4f");
+  let gap = is(told(ended(push_scan(s, 0, 0, 0x10, "\x7f")), 64), "the header of a scan is wrong");
+  first && others && good && gap
+}
+
+// The table of steps that was there when the numbers of a component began counts, also if another one takes its place later.
+proc test.a_table_that_is_replaced() -> Bool {
+  let s = push_scan(progressive(16), 0, 0, 0, "\x4f");
+  let s = ended(jpeg.push_part(s, 0xdb, steps(200)));
+  let r = match jpeg.read(s, 64) {
+    ok(p) => {
+      let q = image.new(8, 8, 0x888888ff);
+      let same = image.equal(p, q);
+      image.free(p);
+      image.free(q);
+      same
+    },
+    too_large => false,
+    bad(why) => {
+      Str.drop(why);
+      false
+    },
+  };
+  Str.drop(s);
+  r
+}

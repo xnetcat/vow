@@ -1,0 +1,864 @@
+// Packs a directory into an archive, unpacks one, and lists what is in one:
+//
+//   vow build examples/tools/varc/varc.vow -o varc
+//   ./varc pack DIRECTORY FILE      ./varc unpack FILE DIRECTORY      ./varc list FILE
+//
+// The end of the name of the file says what it is: .tar, .tar.gz or .tgz, .tar.zst, .tar.lz4, .zip, and .tar.xz, which it only
+// unpacks. Files are read and written in pieces, so they may be larger than the memory. A name in an archive that leads out of DIRECTORY is not written: `archive.create` takes only
+// an `archive.Name`, whose type has the proof that it stays inside. The status is 0, 1 if something was left out, and 2 after an error.
+//
+// A new archive takes the place of an old one when it is complete, and so does each file that is unpacked: until then it is called `.vow-0.part`,
+// and after an error it is removed.
+//
+// That a file is complete does not say that its bytes are right. In a .zip each file has a checksum, which is compared before the file takes
+// its name. In .tar.gz, .tar.xz, .tar.zst and .tar.lz4 the checksum comes after many files or all of them: if it is wrong, the status is 2, and
+// the files before it are there already, in the place of older ones. A .tar has none for the bytes of files, and in .tar.zst and .tar.lz4 the program
+// that wrote them may have left it out: damage in such an archive can stay unnoticed.
+import "std/archive.vow";
+import "std/calendar.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/gzip.vow";
+import "std/lz4.vow";
+import "std/stream.vow";
+import "std/tar.vow";
+import "std/xz.vow";
+import "std/zip.vow";
+import "std/zstd.vow";
+
+// ----- What is around a tar file -----
+
+type varc.Format { plain, gzip, zstd, lz4, xz, zip, unknown }
+
+fn varc.format(ref file: Str) -> varc.Format {
+  if text.ends_with(file, ".tar") {
+    varc.Format.plain
+  } else if text.ends_with(file, ".tar.gz") || text.ends_with(file, ".tgz") {
+    varc.Format.gzip
+  } else if text.ends_with(file, ".tar.zst") {
+    varc.Format.zstd
+  } else if text.ends_with(file, ".tar.lz4") {
+    varc.Format.lz4
+  } else if text.ends_with(file, ".tar.xz") {
+    varc.Format.xz
+  } else {
+    if text.ends_with(file, ".zip") { varc.Format.zip } else { varc.Format.unknown }
+  }
+}
+
+// A stream of any of these formats. `plain` gives back what it is fed.
+type varc.Codec : Own {
+  plain(s: Str, ended: Bool),
+  gzip(u: gzip.Stream),
+  zstd(u: zstd.Stream),
+  lz4(u: lz4.Stream),
+  xz(u: xz.Stream),
+}
+
+fn varc.packing(f: varc.Format) -> varc.Codec {
+  match f {
+    gzip => varc.Codec.gzip(gzip.packing(gzip.Format.gzip, gzip.Level.usual)),
+    zstd => varc.Codec.zstd(zstd.packing(zstd.Level.usual)),
+    lz4 => varc.Codec.lz4(lz4.packing()),
+    _ => varc.Codec.plain("", false),
+  }
+}
+
+fn varc.unpacking(f: varc.Format) -> varc.Codec {
+  match f {
+    gzip => varc.Codec.gzip(gzip.unpacking(gzip.Format.gzip)),
+    zstd => varc.Codec.zstd(zstd.unpacking()),
+    lz4 => varc.Codec.lz4(lz4.unpacking()),
+    xz => varc.Codec.xz(xz.unpacking()),
+    _ => varc.Codec.plain("", false),
+  }
+}
+
+fn varc.feed(c: varc.Codec, s: Str) -> varc.Codec {
+  match c {
+    plain(t, ended) => varc.Codec.plain(stream.behind(t, 0, s), ended),
+    gzip(u) => varc.Codec.gzip(gzip.feed(u, s)),
+    zstd(u) => varc.Codec.zstd(zstd.feed(u, s)),
+    lz4(u) => varc.Codec.lz4(lz4.feed(u, s)),
+    xz(u) => varc.Codec.xz(xz.feed(u, s)),
+  }
+}
+
+fn varc.end(c: varc.Codec) -> varc.Codec {
+  match c {
+    plain(s, _) => varc.Codec.plain(s, true),
+    gzip(u) => varc.Codec.gzip(gzip.end(u)),
+    zstd(u) => varc.Codec.zstd(zstd.end(u)),
+    lz4(u) => varc.Codec.lz4(lz4.end(u)),
+    xz(u) => varc.Codec.xz(xz.end(u)),
+  }
+}
+
+fn varc.wrapped(ghost U: Own, r: stream.Step(U), wrap: (u: U) -> varc.Codec) -> stream.Step(
+  varc.Codec
+) {
+  match r {
+    some(u, piece) => stream.Step.some(wrap(u), piece),
+    wants(u) => stream.Step.wants(wrap(u)),
+    done => stream.Step.done(varc.Codec),
+    bad(why) => stream.Step.bad(varc.Codec, why),
+  }
+}
+
+fn varc.next(c: varc.Codec) -> stream.Step(varc.Codec) {
+  match c {
+    plain(s, ended) => if 0 < Str.len(s) {
+      stream.Step.some(varc.Codec.plain("", ended), s)
+    } else if ended {
+      let _ = Str.drop(s);
+      stream.Step.done(varc.Codec)
+    } else {
+      stream.Step.wants(varc.Codec.plain(s, ended))
+    },
+    gzip(u) => varc.wrapped(gzip.next(u), fn(u) => varc.Codec.gzip(u)),
+    zstd(u) => varc.wrapped(zstd.next(u), fn(u) => varc.Codec.zstd(u)),
+    lz4(u) => varc.wrapped(lz4.next(u), fn(u) => varc.Codec.lz4(u)),
+    xz(u) => varc.wrapped(xz.next(u), fn(u) => varc.Codec.xz(u)),
+  }
+}
+
+fn varc.free(c: varc.Codec) -> Unit {
+  match c {
+    plain(s, _) => Str.drop(s),
+    gzip(u) => gzip.free(u),
+    zstd(u) => zstd.free(u),
+    lz4(u) => lz4.free(u),
+    xz(u) => xz.free(u),
+  }
+}
+
+// ----- Messages -----
+
+proc varc.say(ref name: Str, ref what: Str) { io.eprint_line($"varc: {name}: {what}") }
+
+proc varc.say_error(ref name: Str, code: i64) {
+  let what = io.message(code);
+  varc.say(name, what);
+  Str.drop(what);
+}
+
+fn varc.two(out: Str, n: i64) -> Str {
+  text.push_byte(text.push_byte(out, 48 + i64.div(n, 10)), 48 + i64.rem(n, 10))
+}
+
+fn varc.letters(out: Str, ref letters: Str, mode: i64, k: i64) -> Str decreases 9 - k {
+  if 0 <= k && k < 9 {
+    let on = i64.and(i64.shr_u(mode, 8 - k), 1) == 1;
+    varc.letters(
+      text.push_byte(out, if on { text.byte_at(letters, k) } else { '-' }), letters, mode, k + 1
+    )
+  } else {
+    out
+  }
+}
+
+fn varc.spaces(out: Str, n: i64) -> Str decreases n {
+  if 0 < n { varc.spaces(Str.push(out, ' '), n - 1) } else { out }
+}
+
+// `drwxr-xr-x       1234 2026-12-25 12:34 name`
+fn varc.line(ref e: archive.Entry) -> Str {
+  let kind = match e.kind {
+    directory => "d",
+    link => "l",
+    hard_link => "h",
+    file => "-",
+    other => "?",
+  };
+  let letters = "rwxrwxrwx";
+  let out = varc.letters(kind, letters, e.mode, 0);
+  let _ = Str.drop(letters);
+  let size = $"{e.size}";
+  let out = varc.spaces(out, 12 - Str.len(size));
+  let out = text.append_range(out, size, 0, Str.len(size));
+  let _ = Str.drop(size);
+  let days = time.floor_div(e.modified, 86400);
+  let rest = i64.rem(e.modified - 86400 * days, 86400);
+  let out = calendar.push_date(Str.push(out, ' '), calendar.date_of(days));
+  let out = varc.two(Str.push(out, ' '), i64.div(rest, 3600));
+  let out = Str.push(varc.two(Str.push(out, ':'), i64.rem(i64.div(rest, 60), 60)), ' ');
+  let out = text.append_range(out, e.name, 0, Str.len(e.name));
+  if 0 < Str.len(e.target) {
+    text.append_range(text.append_range(out, " -> ", 0, 4), e.target, 0, Str.len(e.target))
+  } else {
+    out
+  }
+}
+
+// ----- Unpacking -----
+
+// Where the entries go: under `root`, or on the screen as a list. `d`: the file that is being written, if the entry is one. `left_out`: how
+// many entries were; `code`: an error that ends it all, or 0.
+type varc.Target : Own {
+  target(root: Str, listing: Bool, d: option.Owned(archive.Draft), left_out: i64, code: i64),
+}
+
+// The same between two entries, when no file is open.
+type varc.Between : Own { between(root: Str, listing: Bool, left_out: i64, code: i64) }
+
+// The entry is complete, if `good`, and its file takes its name; or it is not, and what was there stays.
+proc varc.close(t: varc.Target, good: Bool) -> varc.Between {
+  let target(root, listing, d, left_out, code) = t;
+  let new = match d {
+    none => 0,
+    some(d) => if good && code == 0 {
+      let name = Str.clone(d.to);
+      let new = match archive.keep(d) {
+        ok => 0,
+        error(new) => new,
+      };
+      if new != 0 { varc.say_error(name, new) }
+      Str.drop(name);
+      new
+    } else {
+      archive.discard(d);
+      0
+    },
+  };
+  varc.Between.between(root, listing, left_out, if code == 0 { new } else { code })
+}
+
+proc varc.closed(t: varc.Target, good: Bool) -> varc.Target {
+  let between(root, listing, left_out, code) = varc.close(t, good);
+  varc.Target.target(root, listing, option.Owned.none(archive.Draft), left_out, code)
+}
+
+// What the end of a target means for the status. A file that is still open is not complete.
+proc varc.status(t: varc.Target) -> i64 {
+  let between(root, _, left_out, code) = varc.close(t, false);
+  Str.drop(root);
+  if code != 0 { 2 } else { if 0 < left_out { 1 } else { 0 } }
+}
+
+// The file for an entry, if it is to be written. `why`: "" or why the entry is left out.
+type varc.Made : Own { made(d: option.Owned(archive.Draft), code: i64, why: Str) }
+
+proc varc.make(ref root: Str, ref e: archive.Entry) -> varc.Made {
+  match archive.name(e.name) {
+    none => varc.Made.made(
+      option.Owned.none(archive.Draft), 0, "leads out of the directory, left out"
+    ),
+    some(name) => {
+      let made = match e.kind {
+        directory => match archive.make_dir(root, name) {
+          ok => varc.Made.made(option.Owned.none(archive.Draft), 0, ""),
+          error(code) => varc.Made.made(option.Owned.none(archive.Draft), code, ""),
+        },
+        file => match archive.create(root, name, e.mode) {
+          ok(d) => varc.Made.made(option.Owned.some(d), 0, ""),
+          error(code) => varc.Made.made(option.Owned.none(archive.Draft), code, ""),
+        },
+        _ => varc.Made.made(option.Owned.none(archive.Draft), 0, "a link or a device, left out"),
+      };
+      archive.free_name(name);
+      made
+    },
+  }
+}
+
+// An entry begins.
+proc varc.begin(t: varc.Target, ref e: archive.Entry) -> varc.Target {
+  let between(root, listing, left_out, code) = varc.close(t, false);
+  if listing {
+    print_line(varc.line(e));
+    varc.Target.target(root, true, option.Owned.none(archive.Draft), left_out, code)
+  } else {
+    let made(d, new, why) = varc.make(root, e);
+    let out = 0 < Str.len(why);
+    if new != 0 { varc.say_error(e.name, new) } else { if out { varc.say(e.name, why) } }
+    Str.drop(why);
+    varc.Target.target(
+      root, false, d, if out { left_out + 1 } else { left_out }, if code == 0 { new } else { code }
+    )
+  }
+}
+
+// Bytes of the entry.
+proc varc.write(t: varc.Target, ref piece: Str) -> varc.Target {
+  let target(root, listing, d, left_out, code) = t;
+  match d {
+    none => varc.Target.target(root, listing, option.Owned.none(archive.Draft), left_out, code),
+    some(d) => {
+      let new = match io.write_all(d.h, piece) {
+        ok => 0,
+        error(new) => new,
+      };
+      if new != 0 { varc.say_error(d.to, new) }
+      varc.Target.target(
+        root, listing, option.Owned.some(d), left_out, if code == 0 { new } else { code }
+      )
+    },
+  }
+}
+
+// The reader of a tar file while its bytes come out of the stream around it. `why`: "" or what is wrong with it.
+type varc.Untar : Own { untar(r: option.Owned(tar.Reader), t: varc.Target, why: Str) }
+
+// Takes all entries that the reader has by now.
+proc varc.entries(r: tar.Reader, t: varc.Target) -> varc.Untar {
+  loop (r: tar.Reader = r, t: varc.Target = t) -> varc.Untar {
+    match tar.next(r) {
+      entry(r, e) => {
+        let t = varc.begin(t, e);
+        archive.free(e);
+        continue(r, t)
+      },
+      data(r, piece) => {
+        let t = varc.write(t, piece);
+        Str.drop(piece);
+        continue(r, t)
+      },
+      finished(r) => {
+        let t = varc.closed(t, true);
+        if t.code == 0 {
+          continue(r, t)
+        } else {
+          break(varc.Untar.untar(option.Owned.some(r), t, ""))
+        }
+      },
+      wants(r) => break(varc.Untar.untar(option.Owned.some(r), t, "")),
+      done => break(varc.Untar.untar(option.Owned.none(tar.Reader), t, "")),
+      bad(why) => break(varc.Untar.untar(option.Owned.none(tar.Reader), t, why)),
+    }
+  }
+}
+
+proc varc.untar_piece(x: varc.Untar, piece: Str) -> stream.Turn(varc.Untar) {
+  let untar(r, t, why) = x;
+  match r {
+    none => {
+      Str.drop(piece);
+      stream.Turn.stop(varc.Untar.untar(option.Owned.none(tar.Reader), t, why))
+    },
+    some(r) => {
+      Str.drop(why);
+      let x = varc.entries(tar.feed(r, piece), t);
+      if x.t.code == 0 && Str.len(x.why) == 0 { stream.Turn.on(x) } else { stream.Turn.stop(x) }
+    },
+  }
+}
+
+proc varc.finish_untar(ref file: Str, x: varc.Untar, ended: Bool) -> i64 {
+  let untar(r, t, why) = x;
+  let untar(r, t, why) = match r {
+    none => varc.Untar.untar(option.Owned.none(tar.Reader), t, why),
+    some(r) => if ended {
+      Str.drop(why);
+      varc.entries(tar.end(r), t)
+    } else {
+      varc.Untar.untar(option.Owned.some(r), t, why)
+    },
+  };
+  option.free(r, tar.free);
+  let wrong = 0 < Str.len(why);
+  if wrong { varc.say(file, why) }
+  Str.drop(why);
+  let status = varc.status(t);
+  if wrong { 2 } else { status }
+}
+
+proc varc.read_tar(f: varc.Format, h: io.Handle, ref file: Str, t: varc.Target) -> i64 {
+  let r = stream.each(
+    varc.unpacking(f), h, varc.Untar.untar(option.Owned.some(tar.reader()), t, ""), varc.feed,
+    varc.end, varc.next, varc.free, varc.untar_piece
+  );
+  let _ = io.close(h);
+  match r {
+    ok(x) => varc.finish_untar(file, x, true),
+    stopped(x) => varc.finish_untar(file, x, false),
+    bad(x, why) => {
+      varc.say(file, why);
+      Str.drop(why);
+      let _ = varc.finish_untar(file, x, false);
+      2
+    },
+    error(x, code) => {
+      varc.say_error(file, code);
+      let _ = varc.finish_untar(file, x, false);
+      2
+    },
+  }
+}
+
+proc varc.read_zip(h: io.Handle, ref file: Str, t: varc.Target) -> i64 {
+  match zip.open(h) {
+    error(code) => {
+      varc.say_error(file, code);
+      let _ = varc.status(t);
+      2
+    },
+    bad(why) => {
+      varc.say(file, why);
+      Str.drop(why);
+      let _ = varc.status(t);
+      2
+    },
+    ok(a) => {
+      let status = loop (i: i64 = 0, t: varc.Target = t, wrong: Bool = false) -> i64 where 0 <= i {
+        if i < vec.len(a.entries) && t.code == 0 {
+          let t = varc.begin(t, a.entries[i].e);
+          let writes = option.has(t.d);
+          if writes {
+            let ended = zip.each(a, i, t, proc(t: varc.Target, piece: Str) => {
+              let t = varc.write(t, piece);
+              Str.drop(piece);
+              if t.code == 0 { stream.Turn.on(t) } else { stream.Turn.stop(t) }
+            });
+            match ended {
+              ok(t) => {
+                let t = varc.closed(t, true);
+                continue(i + 1, t, wrong)
+              },
+              stopped(t) => continue(i + 1, t, true),
+              bad(t, why) => {
+                varc.say(a.entries[i].e.name, why);
+                Str.drop(why);
+                continue(i + 1, t, true)
+              },
+              error(t, code) => {
+                varc.say_error(a.entries[i].e.name, code);
+                continue(i + 1, t, true)
+              },
+            }
+          } else {
+            continue(i + 1, t, wrong)
+          }
+        } else {
+          let status = varc.status(t);
+          break(if wrong { 2 } else { status })
+        }
+      };
+      zip.close(a);
+      status
+    },
+  }
+}
+
+// `to`: a directory, which is made if it is missing, or "" for a list.
+proc varc.unpack(ref file: Str, ref to: Str) -> i64 {
+  let f = varc.format(file);
+  let listing = Str.len(to) == 0;
+  let made = if listing { io.Done.ok } else { fs.create_dir_all(to) };
+  match made {
+    error(code) => {
+      varc.say_error(to, code);
+      2
+    },
+    ok => match fs.open(file) {
+      error(code) => {
+        varc.say_error(file, code);
+        2
+      },
+      ok(h) => {
+        let t = varc.Target.target(Str.clone(to), listing, option.Owned.none(archive.Draft), 0, 0);
+        match f {
+          zip => varc.read_zip(h, file, t),
+          _ => varc.read_tar(f, h, file, t),
+        }
+      },
+    },
+  }
+}
+
+// ----- Packing -----
+
+// Where the archive goes. `old`: the one that has the name now, if there is one. `code`: an error, or 0.
+type varc.Sink : Own {
+  sink(c: varc.Codec, d: archive.Draft, old: option.Owned(io.Handle), code: i64),
+}
+
+type varc.Drained : Own { drained(c: option.Owned(varc.Codec), code: i64) }
+
+// Writes what the stream has to give.
+proc varc.drain(c: varc.Codec, ref h: io.Handle, code: i64) -> varc.Drained {
+  loop (c: varc.Codec = c, code: i64 = code) -> varc.Drained {
+    match varc.next(c) {
+      some(c, piece) => {
+        let r = if code == 0 { io.write_all(h, piece) } else { io.Done.error(code) };
+        Str.drop(piece);
+        continue(
+          c, match r {
+            ok => 0,
+            error(code) => code,
+          },
+        )
+      },
+      wants(c) => break(varc.Drained.drained(option.Owned.some(c), code)),
+      done => break(varc.Drained.drained(option.Owned.none(varc.Codec), code)),
+      bad(why) => {
+        Str.drop(why);
+        break(varc.Drained.drained(option.Owned.none(varc.Codec), io.failed()))
+      },
+    }
+  }
+}
+
+// Whether the path leads to the file that is open.
+proc varc.leads_to(ref path: Str, ref h: io.Handle) -> Bool {
+  match fs.leads_elsewhere(path, h) {
+    ok => false,
+    error(code) => code == io.exists(),
+  }
+}
+
+// `code`: an error, or 0. `s` is empty at the end of the file and after an error.
+type varc.Read : Own { read(s: Str, code: i64) }
+
+proc varc.read(ref h: io.Handle) -> varc.Read {
+  match stream.read(h) {
+    ok(s, _) => varc.Read.read(s, 0),
+    error(s, code) => varc.Read.read(text.clear(s), code),
+  }
+}
+
+proc varc.put(x: varc.Sink, s: Str) -> varc.Sink {
+  let sink(c, d, old, code) = x;
+  if code != 0 {
+    Str.drop(s);
+    varc.Sink.sink(c, d, old, code)
+  } else {
+    let drained(c, code) = varc.drain(varc.feed(c, s), d.h, code);
+    let c = match c {
+      some(c) => c,
+      none => varc.Codec.plain("", false),
+    };
+    varc.Sink.sink(c, d, old, code)
+  }
+}
+
+// After an error nothing more is written, and the archive is given up.
+proc varc.fails(x: varc.Sink, new: i64) -> varc.Sink {
+  let sink(c, d, old, code) = x;
+  varc.Sink.sink(c, d, old, if code == 0 { new } else { code })
+}
+
+proc varc.close_old(old: option.Owned(io.Handle)) {
+  match old {
+    none => {},
+    some(h) => {
+      let _ = io.close(h);
+    },
+  }
+}
+
+// The last bytes, and the archive has its name: an error, or 0.
+proc varc.finish(x: varc.Sink) -> i64 {
+  let sink(c, d, old, code) = x;
+  let drained(c, code) = varc.drain(varc.end(c), d.h, code);
+  option.free(c, varc.free);
+  varc.close_old(old);
+  let done = if code == 0 { fs.sync(d.h) } else { io.Done.error(code) };
+  match done {
+    error(code) => {
+      archive.discard(d);
+      code
+    },
+    ok => match archive.keep(d) {
+      ok => 0,
+      error(code) => code,
+    },
+  }
+}
+
+// An archive that is being written.
+type varc.Archive : Own { tar(x: varc.Sink, w: tar.Writer(0)), zip(x: varc.Sink, w: zip.Writer) }
+
+proc varc.failed(ref a: varc.Archive) -> i64 {
+  match a {
+    tar(x, _) => x.code,
+    zip(x, _) => x.code,
+  }
+}
+
+// Whether the path leads to the archive that is being written, or to the one it takes the place of. Neither is packed.
+proc varc.is_its_own(ref x: varc.Sink, ref path: Str) -> Bool {
+  let old = match x.old {
+    none => false,
+    some(h) => varc.leads_to(path, h),
+  };
+  if old { varc.say(path, "is the archive itself, not packed") }
+  old || varc.leads_to(path, x.d.h)
+}
+
+proc varc.is_archive(ref a: varc.Archive, ref path: Str) -> Bool {
+  match a {
+    tar(x, _) => varc.is_its_own(x, path),
+    zip(x, _) => varc.is_its_own(x, path),
+  }
+}
+
+type varc.Packed : Own { packed(a: varc.Archive, left_out: i64) }
+
+proc varc.too_long(a: varc.Archive, ref name: archive.Name) -> varc.Packed {
+  varc.say(name.s, "the name is too long for a zip file, left out");
+  varc.Packed.packed(a, 1)
+}
+
+proc varc.add_dir(
+  a: varc.Archive, ref name: archive.Name, mode: i64, modified: i64
+) -> varc.Packed {
+  match a {
+    tar(x, w) => varc.Packed.packed(varc.Archive.tar(x, tar.directory(w, name, mode, modified)), 0),
+    zip(x, w) => if Str.len(name.s) <= 65534 {
+      varc.Packed.packed(varc.Archive.zip(x, zip.directory(w, name, mode, modified)), 0)
+    } else {
+      varc.too_long(varc.Archive.zip(x, w), name)
+    },
+  }
+}
+
+// The file `h` as `size` bytes. A file that shrinks while it is read is filled up with zeros and counts as left out, and what it grows by is not
+// packed: the type of `tar.data` lets neither more bytes through nor the next entry begin before all are there. After an error nothing is written
+// any more, so a new writer takes the place of the one that waits for the rest.
+proc varc.add_tar(
+  x: varc.Sink, w: tar.Writer(0), ref h: io.Handle, ref path: Str, ref name: archive.Name,
+  size: i64, mode: i64, modified: i64
+) -> varc.Packed
+  where 0 <= size {
+  let w = tar.file(w, name, size, mode, modified);
+  loop (
+    left: i64 = size, w: tar.Writer(left) = w, x: varc.Sink = x, ended: Bool = false
+  ) -> varc.Packed where 0 <= left {
+    let taken(w, piece) = tar.take(w);
+    let x = varc.put(x, piece);
+    if x.code != 0 {
+      let writer(rest, _) = w;
+      Str.drop(rest);
+      break(varc.Packed.packed(varc.Archive.tar(x, tar.writer()), 0))
+    } else if left == 0 {
+      if ended {
+        varc.say(path, "became shorter while it was read, with zeros in the place of the rest")
+      }
+      break(varc.Packed.packed(varc.Archive.tar(x, tar.end_file(w)), if ended { 1 } else { 0 }))
+    } else {
+      let read(s, code) = if ended {
+        varc.Read.read(tar.push_zeros("", if left < 65536 { left } else { 65536 }), 0)
+      } else {
+        varc.read(h)
+      };
+      if code != 0 { varc.say_error(path, code) }
+      let n = if Str.len(s) < left { Str.len(s) } else { left };
+      let w = tar.data(w, s, n);
+      Str.drop(s);
+      continue(left - n, w, varc.fails(x, code), ended || n == 0)
+    }
+  }
+}
+
+proc varc.add_zip(
+  x: varc.Sink, w: zip.Writer, ref h: io.Handle, ref path: Str, ref name: archive.Name, mode: i64,
+  modified: i64
+) -> varc.Archive
+  where Str.len(name.s) <= 65535 {
+  loop (
+    x: varc.Sink = x, f: zip.File = zip.begin_file(w, name, gzip.Level.usual, mode, modified)
+  ) -> varc.Archive {
+    let taken(f, piece) = zip.take_file(f);
+    let x = varc.put(x, piece);
+    let read(s, code) = varc.read(h);
+    if code != 0 { varc.say_error(path, code) }
+    if Str.len(s) == 0 {
+      Str.drop(s);
+      break(varc.Archive.zip(varc.fails(x, code), zip.end_file(f)))
+    } else {
+      continue(x, zip.data(f, s))
+    }
+  }
+}
+
+proc varc.add_file(a: varc.Archive, ref path: Str, ref name: archive.Name) -> varc.Packed {
+  match fs.open(path) {
+    error(code) => {
+      varc.say_error(path, code);
+      varc.Packed.packed(a, 1)
+    },
+    ok(h) => {
+      let r = match fs.metadata_of_handle(h) {
+        error(code) => {
+          varc.say_error(path, code);
+          varc.Packed.packed(a, 1)
+        },
+        ok(kind, size, mode, modified) => {
+          let seconds = time.floor_div(modified, 1000000000);
+          if kind != fs.file() {
+            varc.say(path, "is no file any more, left out");
+            varc.Packed.packed(a, 1)
+          } else {
+            match a {
+              tar(x, w) => varc.add_tar(
+                x, w, h, path, name, if 0 <= size { size } else { 0 }, mode, seconds
+              ),
+              zip(x, w) => if Str.len(name.s) <= 65535 {
+                varc.Packed.packed(varc.add_zip(x, w, h, path, name, mode, seconds), 0)
+              } else {
+                varc.too_long(varc.Archive.zip(x, w), name)
+              },
+            }
+          }
+        },
+      };
+      let _ = io.close(h);
+      r
+    },
+  }
+}
+
+rec {
+  // The entries `names` of the directory `path`, and what is in them. In the archive they are called `prefix/..`.
+  proc varc.add_all(
+    a: varc.Archive, ref path: Str, ref prefix: Str, names: text.List
+  ) -> varc.Packed {
+    loop (names: text.List = names, a: varc.Archive = a, left_out: i64 = 0) -> varc.Packed {
+      match names {
+        nil => break(varc.Packed.packed(a, left_out)),
+        cons(one, rest) => {
+          let here = fs.join(path, one);
+          let inside = if Str.len(prefix) == 0 { Str.clone(one) } else { fs.join(prefix, one) };
+          Str.drop(one);
+          let packed(a, more) = varc.add(a, here, inside);
+          Str.drop(here);
+          Str.drop(inside);
+          if varc.failed(a) == 0 {
+            continue(rest, a, left_out + more)
+          } else {
+            text.drop_list(rest);
+            break(varc.Packed.packed(a, left_out + more))
+          }
+        },
+      }
+    }
+  }
+
+  proc varc.add(a: varc.Archive, ref path: Str, ref inside: Str) -> varc.Packed {
+    match archive.name(inside) {
+      none => {
+        varc.say(path, "has a name that cannot stand in an archive");
+        varc.Packed.packed(a, 1)
+      },
+      some(name) => {
+        let r = match fs.link_metadata(path) {
+          error(code) => {
+            varc.say_error(path, code);
+            varc.Packed.packed(a, 1)
+          },
+          ok(kind, _, mode, modified) => if kind == fs.directory() {
+            let packed(a, out) = varc.add_dir(a, name, mode, time.floor_div(modified, 1000000000));
+            match fs.list(path) {
+              error(code) => {
+                varc.say_error(path, code);
+                varc.Packed.packed(a, out + 1)
+              },
+              ok(names) => {
+                let packed(a, more) = varc.add_all(a, path, inside, names);
+                varc.Packed.packed(a, out + more)
+              },
+            }
+          } else if kind == fs.file() {
+            if varc.is_archive(a, path) {
+              varc.Packed.packed(a, 0)
+            } else {
+              varc.add_file(a, path, name)
+            }
+          } else {
+            varc.say(path, "a link or a device, left out");
+            varc.Packed.packed(a, 1)
+          },
+        };
+        archive.free_name(name);
+        r
+      },
+    }
+  }
+}
+
+// Puts `names`, the entries of the directory `from`, into the archive `file`.
+proc varc.pack_all(ref from: Str, names: text.List, ref file: Str) -> i64 {
+  match archive.draft(Str.clone(file), 438) {
+    error(code) => {
+      text.drop_list(names);
+      varc.say_error(file, code);
+      2
+    },
+    ok(d) => {
+      let f = varc.format(file);
+      let old = match fs.open(file) {
+        ok(h) => option.Owned.some(h),
+        error(_) => option.Owned.none(io.Handle),
+      };
+      let x = varc.Sink.sink(varc.packing(f), d, old, 0);
+      let a = match f {
+        zip => varc.Archive.zip(x, zip.writer()),
+        _ => varc.Archive.tar(x, tar.writer()),
+      };
+      let packed(a, left_out) = varc.add_all(a, from, "", names);
+      let code = match a {
+        tar(x, w) => varc.finish(varc.put(x, tar.finish(w))),
+        zip(x, w) => varc.finish(varc.put(x, zip.finish(w))),
+      };
+      if code != 0 {
+        let what = io.message(code);
+        let why = $"not written, {what}";
+        varc.say(file, why);
+        Str.drop(what);
+        Str.drop(why);
+      }
+      if code != 0 { 2 } else { if 0 < left_out { 1 } else { 0 } }
+    },
+  }
+}
+
+// A directory that cannot be read is an error before anything is written, and an old archive stays.
+proc varc.pack(ref from: Str, ref file: Str) -> i64 {
+  match fs.list(from) {
+    error(code) => {
+      varc.say_error(from, code);
+      2
+    },
+    ok(names) => varc.pack_all(from, names, file),
+  }
+}
+
+proc varc.known(ref file: Str) -> Bool {
+  match varc.format(file) {
+    unknown => {
+      varc.say(
+        file, "the name has to end with .tar, .tar.gz, .tgz, .tar.zst, .tar.lz4, .tar.xz or .zip"
+      );
+      false
+    },
+    _ => true,
+  }
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(_) => 2 };
+  let what = text.nth(args, 0, "");
+  let one = text.nth(args, 1, "");
+  let two = text.nth(args, 2, "");
+  let n = text.length(args);
+  text.drop_list(args);
+  let status = if n == 3 && Str.eq(what, "pack") {
+    if text.ends_with(two, ".tar.xz") {
+      varc.say(two, "files of this kind are only unpacked");
+      2
+    } else {
+      if varc.known(two) { varc.pack(one, two) } else { 2 }
+    }
+  } else if n == 3 && Str.eq(what, "unpack") && 0 < Str.len(two) {
+    if varc.known(one) { varc.unpack(one, two) } else { 2 }
+  } else if n == 2 && Str.eq(what, "list") {
+    if varc.known(one) { varc.unpack(one, "") } else { 2 }
+  } else {
+    io.eprint_line("usage: varc pack DIRECTORY FILE | varc unpack FILE DIRECTORY | varc list FILE");
+    2
+  };
+  Str.drop(what);
+  Str.drop(one);
+  Str.drop(two);
+  status
+}

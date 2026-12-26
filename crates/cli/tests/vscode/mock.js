@@ -133,8 +133,14 @@ const vscode = {
   SemanticTokens: record('data'),
   SemanticTokensLegend: record('tokenTypes', 'tokenModifiers'),
   CodeAction: record('title', 'kind'),
-  CodeActionKind: { QuickFix: 'quickfix' },
-  DiagnosticSeverity: { Error: 0 },
+  CodeActionKind: { QuickFix: 'quickfix', SourceFixAll: { append: (part) => ({ value: `source.fixAll.${part}` }) } },
+  InlayHint: record('position', 'label', 'kind'),
+  CodeLens: record('range', 'command'),
+  Task: record('definition', 'scope', 'name', 'source', 'execution'),
+  ProcessExecution: record('process', 'args', 'options'),
+  TaskScope: { Workspace: 2 },
+  tasks: { executeTask: async (task) => task },
+  DiagnosticSeverity: { Error: 0, Warning: 1 },
   SymbolKind: { EnumMember: 21 },
   CompletionItemKind: { Field: 4 },
   window: {
@@ -155,7 +161,8 @@ const vscode = {
   workspace: {
     textDocuments: documents,
     workspaceFolders: [{ uri: Uri.file(dir), name: 'work' }],
-    getConfiguration: () => ({ get: () => vow }),
+    getConfiguration: () => ({ get: (key) => (key === 'path' ? vow : undefined) }),
+    getWorkspaceFolder: () => vscode.workspace.workspaceFolders[0],
     createFileSystemWatcher: () => ({ onDidCreate: event('create'), onDidChange: event('write'), onDidDelete: event('delete'), dispose() {} }),
     onDidOpenTextDocument: event('open'),
     onDidCloseTextDocument: event('close'),
@@ -192,6 +199,7 @@ const vscode = {
 for (const name of [
   'HoverProvider', 'DefinitionProvider', 'ReferenceProvider', 'DocumentSymbolProvider', 'WorkspaceSymbolProvider', 'CompletionItemProvider',
   'SignatureHelpProvider', 'RenameProvider', 'DocumentFormattingEditProvider', 'DocumentSemanticTokensProvider', 'CodeActionsProvider',
+  'InlayHintsProvider', 'CodeLensProvider',
 ]) {
   vscode.languages[`register${name}`] = register(name);
 }
@@ -206,8 +214,10 @@ Object.assign(commands, {
   'vscode.executeSignatureHelpProvider': (uri, p) => about('SignatureHelpProvider', 'provideSignatureHelp')(uri, p),
   'vscode.executeDocumentRenameProvider': about('RenameProvider', 'provideRenameEdits'),
   'vscode.executeFormatDocumentProvider': about('DocumentFormattingEditProvider', 'provideDocumentFormattingEdits'),
-  'vscode.executeCodeActionProvider': list((uri, r) =>
-    about('CodeActionsProvider', 'provideCodeActions')(uri, r, { diagnostics: vscode.languages.getDiagnostics(uri) })),
+  'vscode.executeCodeActionProvider': list((uri, r, kind) =>
+    about('CodeActionsProvider', 'provideCodeActions')(uri, r, { diagnostics: vscode.languages.getDiagnostics(uri), only: kind && { value: kind } })),
+  'vscode.executeInlayHintProvider': list(about('InlayHintsProvider', 'provideInlayHints')),
+  'vscode.executeCodeLensProvider': list((uri) => about('CodeLensProvider', 'provideCodeLenses')(uri)),
   'vscode.provideDocumentSemanticTokens': about('DocumentSemanticTokensProvider', 'provideDocumentSemanticTokens'),
   'vscode.provideDocumentSemanticTokensLegend': async () => providers.DocumentSemanticTokensProvider.at(-1),
 });

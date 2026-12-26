@@ -1,0 +1,1658 @@
+// Unpacks brotli data (RFC 7932), which web servers send. `import "std/brotli.vow";`
+//
+// `brotli.decompress(text, most)`, and `brotli.unpacking()`, a stream with the functions of `std/stream.vow` for data that comes in pieces.
+// A copy may reach back 16 MB at most, so a stream needs up to 25 MB; it gets this much only when so much data came out.
+//
+// Proved: that all places are in bounds and that every call ends. Tested: what comes out, against the brotli library.
+
+import "std/brotli_words.vow";
+import "std/inflate.vow";
+import "std/io.vow";
+import "std/lz.vow";
+import "std/stream.vow";
+import "std/text.vow";
+
+// ----- Memory -----
+//
+// `t` has the tables of all codes, one behind the other; `n` is a power of two. The first 256 entries of a code belong to its next 8
+// bits:
+//
+//   bits 0 to 3   how many bits the word takes, or how many bits more to look at
+//   bit 7         whether more bits are to be looked at
+//   bits 8 on     the symbol, or where the entries for the bits after these 8 begin, counted from the beginning of the code
+//
+// `maps`:
+//
+//   0       which code a literal has: 64 for each type of block. First a number, then the place in `t`
+//   16384   the same for distances, 4 for each type of block
+//   17408   where the code of commands is for each type of block
+//   17664   how the bytes before a literal are looked at in each type of block, times 512
+//   17920   1 for a type of block in which all literals have one code
+//   18432   where each code begins in `t`: those for literals, for commands, for distances
+//   20480   two for each command: the least length and, from bit 16 on, how many bits are added to it. From bit 24 on the second one has
+//           which code the distance has, and 4 if the command has none
+//
+// `near`: for each of the 4 ways 256 numbers for the last byte, and 256 for the one before it. `l`: the lengths of words, or a list to
+// read a map with. `w`: how many words there are of each length, from 16 on where their symbols begin, and from 32 on the symbols.
+//
+// `r`, with literals, commands and distances as 0, 1, 2:
+//
+//   0       how many more of each are in the block        3    the type of the block
+//   6       the type of the block before it               9    how many types there are
+//   12      where the code of the types is                15   where the code of the counts is
+//   18, 19  how distances are written: bits that are behind, and distances that stand for themselves
+//   20      the last four distances                       24   where the code for commands is
+//   25      1 if all literals of the block have one code, the place of which is in 26
+//   27      which part of a command is to be done: 0 none, 1 literals, 2 the distance, 3 a copy
+//   28, 29  how many literals and how long a copy are to come
+//   30      the distance, or the second number of the command
+//   31      how far a copy may reach back                 32   how many codes for literals there are
+//   33      how many for distances                        34   how many codes are read
+//   35      how much of `t` is used                       36   how many bytes are left of this part of the data
+//   37      1 if it is the last one                       38   what is to be read, see `brotli.step`
+type brotli.Tools : Own {
+  tools(
+    n: i64, t: I32s(n), maps: I32s(32768), near: Bytes(2048), l: Bytes(1024), w: I16s(1024),
+    r: Array(i64, 40)
+  ),
+}
+
+// This table, there with 4 times the numbers, and the two for the lengths of lengths further down are those of the brotli library:
+// `LICENSE-brotli` has their licence.
+fn brotli.utf8_last(c: i64) -> i64 {
+  if c < 128 {
+    4
+      * i64.and(
+        Str.byte(
+          "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x03\x04\x03\x03\x05\x03\x04\x06\x07\x03\x03\x08\x03\x09\x03\x0b\x0b\x0b\x0b\x0b\x0b\x0b\x0b\x0b\x0b\x08\x08\x06\x0a\x07\x03\x03\x0c\x0d\x0d\x0d\x0c\x0d\x0d\x0d\x0c\x0d\x0d\x0d\x0d\x0d\x0c\x0d\x0d\x0d\x0d\x0d\x0c\x0d\x0d\x0d\x0d\x0d\x06\x03\x07\x03\x03\x03\x0e\x0f\x0f\x0f\x0e\x0f\x0f\x0f\x0e\x0f\x0f\x0f\x0f\x0f\x0e\x0f\x0f\x0f\x0f\x0f\x0e\x0f\x0f\x0f\x0f\x0f\x06\x03\x07\x03\x00",
+          i64.and(c, 127)
+        ),
+        15
+      )
+  } else {
+    i64.and(c, 1) + (if c < 192 { 0 } else { 2 })
+  }
+}
+
+fn brotli.utf8_before(c: i64) -> i64 {
+  if c <= 32 || (127 <= c && c < 224) {
+    0
+  } else if 224 <= c || ('0' <= c && c <= '9') || ('A' <= c && c <= 'Z') {
+    2
+  } else {
+    if 'a' <= c && c <= 'z' { 3 } else { 1 }
+  }
+}
+
+fn brotli.size_of(c: i64) -> i64 {
+  if c < 16 {
+    if c == 0 { 0 } else { 1 }
+  } else if c < 128 {
+    if c < 64 { 2 } else { 3 }
+  } else {
+    if c < 192 { 4 } else { if c < 240 { 5 } else { if c < 255 { 6 } else { 7 } } }
+  }
+}
+
+fn brotli.near(b: Bytes(2048), c: i64) -> Bytes(2048) where 0 <= c decreases 256 - c {
+  if c < 256 {
+    let b = Bytes.set(b, c, i64.and(c, 63));
+    let b = Bytes.set(b, 512 + c, i64.shr_u(i64.and(c, 255), 2));
+    let b = Bytes.set(b, 1024 + c, i64.and(brotli.utf8_last(c), 63));
+    let b = Bytes.set(b, 1280 + c, i64.and(brotli.utf8_before(c), 3));
+    let b = Bytes.set(b, 1536 + c, 8 * brotli.size_of(c));
+    let b = Bytes.set(b, 1792 + c, brotli.size_of(c));
+    brotli.near(b, c + 1)
+  } else {
+    b
+  }
+}
+
+// Which of the 24 kinds of lengths the command `i` has for its literals and for its copy.
+fn brotli.kinds(i: i64) -> i64 {
+  let cell = i64.and(i64.shr_u(i, 6), 15);
+  let a = i64.and(Str.byte("\0\0\0\0\x08\x08\0\x10\x08\x10\x10\0\0\0\0\0", cell), 16 + 8);
+  let c = i64.and(Str.byte("\0\x08\0\x08\0\x08\x10\0\x10\x08\x10\0\0\0\0\0", cell), 16 + 8);
+  a + i64.and(i64.shr_u(i, 3), 7) + 256 * (c + i64.and(i, 7))
+}
+
+// The entry `k` of a table of numbers with 16 bits, the lowest byte first.
+fn brotli.pair(ref s: Str, k: i64) -> i64 {
+  if 0 <= k && k < 1000 && 2 * k + 1 < Str.len(s) { s[2 * k] + 256 * s[2 * k + 1] } else { 0 }
+}
+
+fn brotli.commands(maps: I32s(32768), i: i64) -> I32s(32768) where 0 <= i decreases 704 - i {
+  if i < 704 {
+    let k = brotli.kinds(i);
+    let a = i64.and(k, 31);
+    let c = i64.shr_u(k, 8);
+    let least = brotli.pair(
+      "\x00\x00\x01\x00\x02\x00\x03\x00\x04\x00\x05\x00\x06\x00\x08\x00\x0a\x00\x0e\x00\x12\x00\x1a\x00\x22\x00\x32\x00\x42\x00\x62\x00\x82\x00\xc2\x00\x42\x01\x42\x02\x42\x04\x42\x08\x42\x18\x42\x58",
+      a
+    );
+    let more = text.byte_at(
+      "\x00\x00\x00\x00\x00\x00\x01\x01\x02\x02\x03\x03\x04\x04\x05\x05\x06\x07\x08\x09\x0a\x0c\x0e\x18",
+      a
+    );
+    let least_copy = brotli.pair(
+      "\x02\x00\x03\x00\x04\x00\x05\x00\x06\x00\x07\x00\x08\x00\x09\x00\x0a\x00\x0c\x00\x0e\x00\x12\x00\x16\x00\x1e\x00\x26\x00\x36\x00\x46\x00\x66\x00\x86\x00\xc6\x00\x46\x01\x46\x02\x46\x04\x46\x08",
+      c
+    );
+    let more_copy = text.byte_at(
+      "\x00\x00\x00\x00\x00\x00\x00\x00\x01\x01\x02\x02\x03\x03\x04\x04\x05\x05\x06\x07\x08\x09\x0a\x18",
+      c
+    );
+    let which = (if least_copy < 5 { least_copy - 2 } else { 3 }) + (if i < 128 { 4 } else { 0 });
+    let maps = inflate.put(maps, 20480 + 2 * i, least + 65536 * more);
+    let maps = inflate.put(maps, 20481 + 2 * i, least_copy + 65536 * more_copy + 16777216 * which);
+    brotli.commands(maps, i + 1)
+  } else {
+    maps
+  }
+}
+
+fn brotli.tools() -> brotli.Tools {
+  let r = Array.new(40, 0);
+  let r = Array.set(Array.set(r, 20, 4), 21, 11);
+  let r = Array.set(Array.set(r, 22, 15), 23, 16);
+  brotli.Tools.tools(
+    8192, I32s.new(8192, 0), brotli.commands(I32s.new(32768, 0), 0),
+    brotli.near(Bytes.new(2048, 0), 0), Bytes.new(1024, 0), I16s.new(1024, 0), r
+  )
+}
+
+fn brotli.free_tools(x: brotli.Tools) -> Unit {
+  let tools(n, t, maps, near, l, w, r) = x;
+  let _ = I32s.drop(t);
+  let _ = I32s.drop(maps);
+  let _ = Bytes.drop(near);
+  let _ = Bytes.drop(l);
+  let _ = I16s.drop(w);
+  Array.drop(r)
+}
+
+// ----- Codes -----
+
+// The entry for the next bits `x` in the code that begins at `at`.
+fn brotli.entry(ghost n: i64, ref t: I32s(n), mask: i64, at: i64, x: i64) -> i64
+  where 0 <= mask, mask < n {
+  let e = t[i64.and(at + i64.and(x, 255), mask)];
+  if i64.and(e, 128) == 0 {
+    e
+  } else {
+    let more = i64.and(i64.shr_u(x, 8), i64.shl(1, i64.and(e, 15)) - 1);
+    t[i64.and(at + i64.shr_u(e, 8) + more, mask)]
+  }
+}
+
+fn brotli.clear(l: Bytes(1024), i: i64, end: i64) -> Bytes(1024)
+  where 0 <= i, end <= 1024 decreases end - i {
+  if i < end { brotli.clear(Bytes.set(l, i, 0), i + 1, end) } else { l }
+}
+
+fn brotli.clear_counts(w: I16s(1024), i: i64) -> I16s(1024) where 0 <= i decreases 16 - i {
+  if i < 16 { brotli.clear_counts(I16s.set(w, i, 0), i + 1) } else { w }
+}
+
+// Counts the lengths `l[i .. end]`.
+fn brotli.count(w: I16s(1024), ref l: Bytes(1024), i: i64, end: i64) -> I16s(1024)
+  where 0 <= i, end <= 1024 decreases end - i {
+  if i < end {
+    let k = i64.and(l[i], 15);
+    let x = w[k];
+    brotli.count(if x < 1024 { I16s.set(w, k, x + 1) } else { w }, l, i + 1, end)
+  } else {
+    w
+  }
+}
+
+fn brotli.starts(w: I16s(1024), k: i64, at: i64) -> I16s(1024)
+  where 1 <= k, 0 <= at decreases 16 - k {
+  if k < 16 && at < 1024 {
+    let n = w[k];
+    brotli.starts(I16s.set(w, 16 + k, at), k + 1, if 0 <= n { at + n } else { 1024 })
+  } else {
+    w
+  }
+}
+
+// Puts the symbols, which begin at `l[from]`, in the order of their words.
+fn brotli.place(w: I16s(1024), ref l: Bytes(1024), from: i64, i: i64, end: i64) -> I16s(1024)
+  where 0 <= from, from <= i, end <= 1024 decreases end - i {
+  if i < end {
+    let k = i64.and(l[i], 15);
+    let at = w[16 + k];
+    if 0 < k && 32 <= at && at < 1024 {
+      brotli.place(I16s.set(I16s.set(w, at, i - from), 16 + k, at + 1), l, from, i + 1, end)
+    } else {
+      brotli.place(w, l, from, i + 1, end)
+    }
+  } else {
+    w
+  }
+}
+
+// `x` in every `step`th entry from `i` on, before `end`.
+fn brotli.every(ghost n: i64, t: I32s(n), mask: i64, i: i64, end: i64, step: i64, x: i64) -> I32s(n)
+  where 0 <= mask, mask < n, 0 <= i, 0 < step, step <= 65536,
+    end <= 0x100000000 decreases end - i + 65536 {
+  if i < end {
+    brotli.every(inflate.put(t, i64.and(i, mask), x), mask, i + step, end, step, x)
+  } else {
+    t
+  }
+}
+
+// How many bits the words need that begin with the same 8 as the next one, which has `k`; `left` words of this length are to come.
+fn brotli.width(ref w: I16s(1024), k: i64, left: i64, room: i64) -> i64 decreases 16 - k {
+  let room = room - left;
+  if 1 <= k && k < 15 && 0 < room { brotli.width(w, k + 1, w[k + 1], 2 * room) } else { k - 8 }
+}
+
+// `used`: the first place behind the code.
+type brotli.Table(n: i64) : Own { table(t: I32s(n), used: i64) }
+
+// The entries for the words with more than 8 bits, `left` of which have `k`. `low`: the first 8 bits of the word before, the entries
+// after which begin at `sub`; there are 2^`width` of them.
+fn brotli.fill_long(
+  ghost n: i64, t: I32s(n), mask: i64, ref w: I16s(1024), at: i64, k: i64, left: i64, word: i64,
+  i: i64, low: i64, sub: i64, width: i64, next: i64
+) -> brotli.Table(n)
+  where 0 <= mask, mask < n, 9 <= k, 0 <= i,
+    0 <= left && left < 65536 decreases (16 - k) * 65536 + left {
+  if k < 16 {
+    if 0 < left && i < 1024 {
+      let new = i64.and(word, 255);
+      let other = new != low;
+      let width = if other {
+        brotli.width(w, k, left, i64.shl(1, i64.and(k - 8, 7)))
+      } else {
+        width
+      };
+      let size = i64.shl(1, i64.and(width, 7));
+      let sub = if other { next } else { sub };
+      let next = if other { next + size } else { next };
+      let t = if other {
+        inflate.put(t, i64.and(at + new, mask), 256 * (sub - at) + 128 + i64.and(width, 7))
+      } else {
+        t
+      };
+      let from = sub + i64.shr_u(word, 8);
+      let end = sub + size;
+      let step = i64.shl(1, i64.and(k - 8, 7));
+      let t = if 0 <= from && 0 < step && step <= 65536 && end <= 0x100000000 {
+        brotli.every(t, mask, from, end, step, 256 * w[i] + k)
+      } else {
+        t
+      };
+      let after = inflate.after(word, i64.shl(1, k - 1));
+      brotli.fill_long(t, mask, w, at, k, left - 1, after, i + 1, new, sub, width, next)
+    } else {
+      let left = i64.and(w[i64.and(k + 1, 15)], 2047);
+      brotli.fill_long(t, mask, w, at, k + 1, left, word, i, low, sub, width, next)
+    }
+  } else {
+    brotli.Table.table(t, next)
+  }
+}
+
+// Copies the `size` entries from `at` on behind themselves.
+fn brotli.double(ghost n: i64, t: I32s(n), mask: i64, at: i64, size: i64, i: i64) -> I32s(n)
+  where 0 <= mask, mask < n, 0 <= i decreases size - i {
+  if i < size {
+    let x = t[i64.and(at + i, mask)];
+    brotli.double(I32s.set(t, i64.and(at + size + i, mask), x), mask, at, size, i + 1)
+  } else {
+    t
+  }
+}
+
+// The entries for the words of up to `top` bits, and then the others. The first `size` = 2^k entries are right for words of up to `k` bits,
+// `left` of which are to come; `word`: the next one, its first bit lowest; `i`: where its symbol is.
+fn brotli.fill(
+  ghost n: i64, t: I32s(n), mask: i64, ref w: I16s(1024), at: i64, top: i64, k: i64, size: i64,
+  left: i64, word: i64, i: i64
+) -> brotli.Table(n)
+  where 0 <= mask, mask < n, 1 <= k, k <= top, top <= 8, 0 <= i,
+    0 <= left && left < 65536 decreases (16 - k) * 65536 + left {
+  if 0 < left && i < 1024 {
+    let t = inflate.put(t, i64.and(at + word, mask), 256 * w[i] + k);
+    let after = inflate.after(word, i64.shr_u(size, 1));
+    brotli.fill(t, mask, w, at, top, k, size, left - 1, after, i + 1)
+  } else if k < top {
+    let t = brotli.double(t, mask, at, size, 0);
+    brotli.fill(t, mask, w, at, top, k + 1, 2 * size, i64.and(w[k + 1], 2047), word, i)
+  } else if top < 8 {
+    brotli.Table.table(t, at + size)
+  } else {
+    brotli.fill_long(t, mask, w, at, 9, i64.and(w[9], 2047), word, i, -1, 0, 0, at + 256)
+  }
+}
+
+type brotli.Built(n: i64) : Own { built(t: I32s(n), w: I16s(1024), used: i64) }
+
+// Makes the table of the code whose words have the lengths `l[from .. end]`, which use up all words there are.
+fn brotli.build(
+  ghost n: i64, t: I32s(n), mask: i64, w: I16s(1024), ref l: Bytes(1024), from: i64, end: i64,
+  at: i64, top: i64
+) -> brotli.Built(n)
+  where 0 <= mask, mask < n, 0 <= from, from <= end, end <= 1024, 1 <= top, top <= 8 {
+  let w = brotli.count(brotli.clear_counts(w, 0), l, from, end);
+  let w = brotli.place(brotli.starts(w, 1, 32), l, from, from, end);
+  let table(t, used) = brotli.fill(t, mask, w, at, top, 1, 2, i64.and(w[1], 2047), 0, 32);
+  brotli.Built.built(t, w, used)
+}
+
+// What came of reading a code: `p` is the bit behind it.
+type brotli.Code(n: i64) : Own {
+  code(t: I32s(n), l: Bytes(1024), w: I16s(1024), p: i64, used: i64, good: Bool),
+}
+
+// How many bits the numbers up to `x` need.
+fn brotli.bits(x: i64) -> i64 decreases x {
+  if 0 < x { 1 + brotli.bits(i64.shr_u(x, 1)) } else { 0 }
+}
+
+fn brotli.some(l: Bytes(1024), i: i64, x: i64) -> Bytes(1024) {
+  if 0 <= i && i < 1024 { Bytes.set(l, i, i64.and(x, 255)) } else { l }
+}
+
+// A code with 1 to 4 symbols, which are written one by one. `x` are the bits from `p` on.
+fn brotli.few(
+  ghost n: i64, t: I32s(n), mask: i64, l: Bytes(1024), w: I16s(1024), p: i64, x: i64, size: i64,
+  at: i64
+) -> brotli.Code(n)
+  where 0 <= mask, mask < n, 1 <= size, size <= 1000, 0 <= at, at <= 0x10000000 {
+  let k = i64.and(i64.shr_u(x, 2), 3) + 1;
+  let bits = i64.and(brotli.bits(size - 1), 15);
+  let all = i64.shl(1, bits) - 1;
+  let a = i64.and(i64.shr_u(x, 4), all);
+  let b = i64.and(i64.shr_u(x, 4 + bits), all);
+  let c = i64.and(i64.shr_u(x, 4 + 2 * bits), all);
+  let d = i64.and(i64.shr_u(x, 4 + 3 * bits), all);
+  let q = p + 4 + k * bits;
+  let inside = a < size && (k < 2 || b < size) && (k < 3 || c < size) && (k < 4 || d < size);
+  let same = (2 <= k && a == b) || (3 <= k && (a == c || b == c))
+    || (4 <= k && (a == d || b == d || c == d));
+  if !inside || same {
+    brotli.Code.code(t, l, w, q, at, false)
+  } else if k == 1 {
+    let t = brotli.every(t, mask, at, at + 256, 1, 256 * a);
+    brotli.Code.code(t, l, w, q, at + 256, true)
+  } else {
+    let skewed = k == 4 && i64.and(i64.shr_u(x, 4 + 4 * bits), 1) == 1;
+    let l = brotli.clear(l, 0, size);
+    let l = brotli.some(l, a, if k == 2 || k == 3 || skewed { 1 } else { 2 });
+    let l = brotli.some(l, b, if k == 2 { 1 } else { 2 });
+    let l = if 3 <= k { brotli.some(l, c, if skewed { 3 } else { 2 }) } else { l };
+    let l = if 4 <= k { brotli.some(l, d, if skewed { 3 } else { 2 }) } else { l };
+    let built(t, w, used) = brotli.build(t, mask, w, l, 0, size, at, 8);
+    brotli.Code.code(t, l, w, if k == 4 { q + 1 } else { q }, used, true)
+  }
+}
+
+type brotli.Lengths : Own { lengths(l: Bytes(1024), p: i64, room: i64, some: i64, last: i64) }
+
+// The lengths of the words for lengths, in `l[1000 .. 1018]`. `room`: how much is left of 32; `some`: how many are not 0, and `last` is the
+// last of these.
+fn brotli.small_lengths(
+  ref s: Str, l: Bytes(1024), p: i64, i: i64, room: i64, some: i64, last: i64
+) -> brotli.Lengths
+  where 0 <= i decreases 18 - i {
+  if i < 18 && 0 < room {
+    let x = i64.and(inflate.peek(s, p), 15);
+    let k = i64.and(
+      Str.byte("\x00\x04\x03\x02\x00\x04\x03\x01\x00\x04\x03\x02\x00\x04\x03\x05", x), 7
+    );
+    let p = p
+      + i64.and(Str.byte("\x02\x02\x02\x03\x02\x02\x02\x04\x02\x02\x02\x03\x02\x02\x02\x04", x), 7);
+    let symbol = i64.and(
+      Str.byte(
+        "\x01\x02\x03\x04\x00\x05\x11\x06\x10\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+        i64.and(i, 31)
+      ),
+      31
+    );
+    let l = brotli.some(l, 1000 + symbol, k);
+    if k == 0 {
+      brotli.small_lengths(s, l, p, i + 1, room, some, last)
+    } else {
+      brotli.small_lengths(s, l, p, i + 1, room - i64.shr_u(32, k), some + 1, symbol)
+    }
+  } else {
+    brotli.Lengths.lengths(l, p, room, some, last)
+  }
+}
+
+fn brotli.same(l: Bytes(1024), i: i64, end: i64, x: i64) -> Bytes(1024)
+  where 0 <= i, end <= 1024 decreases end - i {
+  if i < end { brotli.same(Bytes.set(l, i, i64.and(x, 15)), i + 1, end, x) } else { l }
+}
+
+// The lengths `l[i .. size]`, with the code at `at`. `room`: how much is left of 2^15; `last`: the last length that is not 0; `again`: what
+// was repeated just now, `times` times, and -1 if nothing was.
+fn brotli.lengths(
+  ghost n: i64, ref s: Str, ref t: I32s(n), mask: i64, at: i64, l: Bytes(1024), p: i64, i: i64,
+  size: i64, room: i64, last: i64, again: i64, times: i64
+) -> brotli.Lengths
+  where 0 <= mask, mask < n, 0 <= i, size <= 1000 decreases size - i {
+  if i < size && 0 < room {
+    let x = inflate.peek(s, p);
+    let e = t[i64.and(at + i64.and(x, 31), mask)];
+    let x = i64.shr_u(x, i64.and(e, 7));
+    let p = p + i64.and(e, 7);
+    let symbol = i64.and(i64.shr_u(e, 8), 31);
+    if symbol < 16 {
+      let l = Bytes.set(l, i, symbol);
+      if symbol == 0 {
+        brotli.lengths(s, t, mask, at, l, p, i + 1, size, room, last, -1, 0)
+      } else {
+        let room = room - i64.shr_u(32768, symbol);
+        brotli.lengths(s, t, mask, at, l, p, i + 1, size, room, symbol, -1, 0)
+      }
+    } else {
+      // The last length 3 to 6 times, or 3 to 10 zeros. One right behind the other makes both one larger number.
+      let bits = if symbol == 16 { 2 } else { 3 };
+      let value = if symbol == 16 { last } else { 0 };
+      let times = if again == value { times } else { 0 };
+      let all = 3 + i64.and(x, i64.shl(1, bits) - 1)
+        + (if 0 < times { i64.shl(times - 2, bits) } else { 0 });
+      let end = i + all - times;
+      if i < end && end <= size {
+        let l = brotli.same(l, i, end, value);
+        let room = if value == 0 {
+          room
+        } else {
+          room - (end - i) * i64.shr_u(32768, i64.and(value, 15))
+        };
+        brotli.lengths(s, t, mask, at, l, p + bits, end, size, room, last, value, all)
+      } else {
+        brotli.Lengths.lengths(l, p + bits, -1, 0, 0)
+      }
+    }
+  } else {
+    brotli.Lengths.lengths(l, p, room, 0, 0)
+  }
+}
+
+// Reads a code for `size` symbols from bit `p` on and puts its table at `at`.
+fn brotli.read_code(
+  ghost n: i64, ref s: Str, t: I32s(n), mask: i64, l: Bytes(1024), w: I16s(1024), p: i64, size: i64,
+  at: i64
+) -> brotli.Code(n)
+  where 0 <= mask, mask < n, 1 <= size, size <= 1000, 0 <= at, at <= 0x10000000 {
+  let x = inflate.peek(s, p);
+  let kind = i64.and(x, 3);
+  if kind == 1 {
+    brotli.few(t, mask, l, w, p, x, size, at)
+  } else {
+    let lengths(l, q, room, some, last) = brotli.small_lengths(
+      s, brotli.clear(l, 1000, 1018), p + 2, kind, 32, 0, 0
+    );
+    if room != 0 && some != 1 {
+      brotli.Code.code(t, l, w, q, at, false)
+    } else {
+      let built(t, w, _) = if some == 1 {
+        brotli.Built.built(brotli.every(t, mask, at, at + 32, 1, 256 * last), w, 0)
+      } else {
+        brotli.build(t, mask, w, l, 1000, 1018, at, 5)
+      };
+      let l = brotli.clear(l, 0, size);
+      let lengths(l, q, room, _, _) = brotli.lengths(
+        s, t, mask, at, l, q, 0, size, 32768, 8, -1, 0
+      );
+      if room == 0 {
+        let built(t, w, used) = brotli.build(t, mask, w, l, 0, size, at, 8);
+        brotli.Code.code(t, l, w, q, used, true)
+      } else {
+        brotli.Code.code(t, l, w, q, at, false)
+      }
+    }
+  }
+}
+
+// ----- Words that are known beforehand -----
+
+// Makes a letter a capital, or three bytes something like it. The answer: how many bytes it had.
+type brotli.Upper(cap: i64) : Own { upper(b: Bytes(cap), k: i64) }
+
+fn brotli.upper(ghost cap: i64, b: Bytes(cap), i: i64) -> brotli.Upper(cap)
+  where 0 <= i, i < cap - 2 {
+  let c = b[i];
+  if c < 192 {
+    brotli.Upper.upper(
+      if 'a' <= c && c <= 'z' { Bytes.set(b, i, i64.and(i64.xor(c, 32), 255)) } else { b }, 1
+    )
+  } else if c < 224 {
+    let x = i64.and(i64.xor(b[i + 1], 32), 255);
+    brotli.Upper.upper(Bytes.set(b, i + 1, x), 2)
+  } else {
+    let x = i64.and(i64.xor(b[i + 2], 5), 255);
+    brotli.Upper.upper(Bytes.set(b, i + 2, x), 3)
+  }
+}
+
+fn brotli.uppers(ghost cap: i64, b: Bytes(cap), i: i64, end: i64) -> Bytes(cap)
+  where 0 <= i, end <= cap - 2 decreases if i < end { end - i } else { 0 } {
+  if i < end {
+    let upper(b, k) = brotli.upper(b, i);
+    if 0 < k && k < 4 { brotli.uppers(b, i + k, end) } else { b }
+  } else {
+    b
+  }
+}
+
+type brotli.Put(cap: i64) : Own { put(b: Bytes(cap), at: i64) }
+
+// The piece `k` that is put before or behind a word.
+fn brotli.piece(ghost cap: i64, b: Bytes(cap), at: i64, k: i64) -> brotli.Put(cap)
+  where 0 <= at, at <= cap - 64 {
+  let k = i64.and(k, 63);
+  if k < 50 {
+    brotli.Put.put(brotli_words.piece(b, k, at), at + i64.and(brotli_words.length(k), 15))
+  } else {
+    brotli.Put.put(b, at)
+  }
+}
+
+// How many bits the numbers of the words with `length` letters have; 0 if there are none.
+fn brotli.many(length: i64) -> i64 {
+  i64.and(
+    Str.byte(
+      "\0\0\0\0\x0a\x0a\x0b\x0b\x0a\x0a\x0a\x0a\x0a\x09\x09\x08\x07\x07\x08\x07\x07\x06\x06\x05\x05\0\0\0\0\0\0\0",
+      i64.and(length, 31)
+    ),
+    15
+  )
+}
+
+// Where the words with `length` letters begin.
+fn brotli.first(length: i64) -> i64 {
+  32
+    * brotli.pair(
+      "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x80\x00\x20\x01\xa0\x02\x60\x04\x60\x05\x80\x06\xc0\x07\x20\x09\xa0\x0a\x70\x0b\x50\x0c\xc8\x0c\x08\x0d\x4c\x0d\xdc\x0d\x28\x0e\x78\x0e\xa2\x0e\xce\x0e\xe5\x0e",
+      length
+    )
+}
+
+// The word `i` of those with `length` letters, changed in the way that belongs to it. An answer before `at`: there is no such word.
+fn brotli.word(ghost cap: i64, b: Bytes(cap), at: i64, length: i64, i: i64) -> brotli.Put(cap)
+  where 0 <= at, at <= cap - 200, cap <= 0x1000000000000000 {
+  let many = brotli.many(length);
+  let way = i64.shr_u(i, many);
+  if 4 <= length && length <= 24 && 0 <= i && way < 121 {
+    let from = brotli.first(length) + length * i64.and(i, i64.shl(1, many) - 1);
+    let before = brotli_words.change(3 * way);
+    let how = brotli_words.change(3 * way + 1);
+    let behind = brotli_words.change(3 * way + 2);
+    let skip = if 12 <= how { how - 11 } else { 0 };
+    let n = length - skip - (if how < 10 { how } else { 0 });
+    let put(b, start) = brotli.piece(b, at, before);
+    let from = from + skip;
+    let some = 0 < n && n <= 24 && 0 <= from && from <= 122784 && n <= 122784 - from && at <= start
+      && start <= at + 15;
+    let end = if some { start + n } else { start };
+    let b = if some {
+      let b = brotli_words.bring(b, from, start, n);
+      if how == 11 {
+        brotli.uppers(b, start, start + n)
+      } else if how == 10 {
+        let upper(b, _) = brotli.upper(b, start);
+        b
+      } else {
+        b
+      }
+    } else {
+      b
+    };
+    if at <= end && end <= at + 100 { brotli.piece(b, end, behind) } else { brotli.Put.put(b, -1) }
+  } else {
+    brotli.Put.put(b, -1)
+  }
+}
+
+// ----- Commands -----
+
+// Where unpacking is: `at` bytes are in `b`, the next bit is `p`, and `left` bytes of this part of the data are to come. `why`: 0 at its
+// end, 1 if there is no room in `b`, 2 if more input is needed, -1 behind a command, else what is wrong (`brotli.reason`).
+type brotli.Run(cap: i64) : Own {
+  run(b: Bytes(cap), r: Array(i64, 40), at: i64, p: i64, left: i64, why: i64),
+}
+
+// `enough`: whether all bits were there; if not, nothing has changed.
+type brotli.Switched : Own { switched(r: Array(i64, 40), p: i64, enough: Bool) }
+
+// How many bits are added to the count with the entry `e`.
+fn brotli.count_bits(e: i64) -> i64 {
+  i64.and(
+    Str.byte(
+      "\x02\x02\x02\x02\x03\x03\x03\x03\x04\x04\x04\x04\x05\x05\x05\x05\x06\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x18\0\0\0\0\0\0",
+      i64.and(i64.shr_u(e, 8), 31)
+    ),
+    31
+  )
+}
+
+// How long a block is: the count with the entry `e`, which `x` begins with.
+fn brotli.count_of(x: i64, e: i64) -> i64 {
+  let more = i64.and(i64.shr_u(x, i64.and(e, 15)), i64.shl(1, brotli.count_bits(e)) - 1);
+  more
+    + brotli.pair(
+      "\x01\x00\x05\x00\x09\x00\x0d\x00\x11\x00\x19\x00\x21\x00\x29\x00\x31\x00\x41\x00\x51\x00\x61\x00\x71\x00\x91\x00\xb1\x00\xd1\x00\xf1\x00\x31\x01\x71\x01\xf1\x01\xf1\x02\xf1\x04\xf1\x08\xf1\x10\xf1\x20\xf1\x40",
+      i64.and(i64.shr_u(e, 8), 31)
+    )
+}
+
+// The place of the code for the literals of a block of the type `k`, and whether there is only one.
+fn brotli.for_literals(r: Array(i64, 40), ref maps: I32s(32768), k: i64) -> Array(i64, 40) {
+  let k = i64.and(k, 255);
+  Array.set(Array.set(r, 25, maps[17920 + k]), 26, maps[64 * k])
+}
+
+// Goes on to the next block of the kind `k`.
+fn brotli.switch(
+  ghost n: i64, ref s: Str, total: i64, ref t: I32s(n), mask: i64, ref maps: I32s(32768),
+  r: Array(i64, 40), k: i64, p: i64
+) -> brotli.Switched
+  where 0 <= mask, mask < n, 0 <= k, k < 3 {
+  let types = r[9 + k];
+  if types < 2 {
+    brotli.Switched.switched(Array.set(r, k, 16777216), p, true)
+  } else {
+    let x = inflate.peek(s, p);
+    let e = brotli.entry(t, mask, r[12 + k], x);
+    let bits = i64.and(e, 15);
+    let x = i64.shr_u(x, bits);
+    let symbol = i64.shr_u(e, 8);
+    let e = brotli.entry(t, mask, r[15 + k], x);
+    let q = p + bits + i64.and(e, 15) + brotli.count_bits(e);
+    if total < q {
+      brotli.Switched.switched(r, p, false)
+    } else {
+      let now = r[3 + k];
+      let next = if symbol == 0 {
+        r[6 + k]
+      } else {
+        if symbol == 1 { now + 1 } else { symbol - 2 }
+      };
+      let next = if types <= next { next - types } else { next };
+      let r = Array.set(Array.set(Array.set(r, 6 + k, now), 3 + k, next), k, brotli.count_of(x, e));
+      let r = if k == 0 {
+        brotli.for_literals(r, maps, next)
+      } else {
+        if k == 1 { Array.set(r, 24, maps[17408 + i64.and(next, 255)]) } else { r }
+      };
+      brotli.Switched.switched(r, q, true)
+    }
+  }
+}
+
+// The literals up to `end`, all with the code at `code`, as far as there is input.
+type brotli.Wrote(cap: i64) : Own { wrote(b: Bytes(cap), at: i64, p: i64) }
+
+fn brotli.plain(
+  ghost n: i64, ghost cap: i64, ref s: Str, total: i64, ref t: I32s(n), mask: i64, code: i64,
+  b: Bytes(cap), at: i64, end: i64, p: i64
+) -> brotli.Wrote(cap)
+  where 0 <= mask, mask < n, 0 <= at, 0 <= end, end <= cap decreases end - at {
+  if at < end - 2 && p < total - 64 {
+    // Three words have 45 bits at most.
+    let x = inflate.peek(s, p);
+    let e = brotli.entry(t, mask, code, x);
+    let b = Bytes.set(b, at, i64.and(i64.shr_u(e, 8), 255));
+    let x = i64.shr_u(x, i64.and(e, 15));
+    let p = p + i64.and(e, 15);
+    let e = brotli.entry(t, mask, code, x);
+    let b = Bytes.set(b, at + 1, i64.and(i64.shr_u(e, 8), 255));
+    let x = i64.shr_u(x, i64.and(e, 15));
+    let p = p + i64.and(e, 15);
+    let e = brotli.entry(t, mask, code, x);
+    let b = Bytes.set(b, at + 2, i64.and(i64.shr_u(e, 8), 255));
+    brotli.plain(n, cap, s, total, t, mask, code, b, at + 3, end, p + i64.and(e, 15))
+  } else if at < end {
+    let e = brotli.entry(t, mask, code, inflate.peek(s, p));
+    let q = p + i64.and(e, 15);
+    if total < q {
+      brotli.Wrote.wrote(b, at, p)
+    } else {
+      let b = Bytes.set(b, at, i64.and(i64.shr_u(e, 8), 255));
+      brotli.plain(n, cap, s, total, t, mask, code, b, at + 1, end, q)
+    }
+  } else {
+    brotli.Wrote.wrote(b, at, p)
+  }
+}
+
+// The same if the code depends on the last byte `c` and what the one before it says, `before`. The codes are in `maps` from `map` on, and
+// `way` is how the bytes are looked at.
+fn brotli.by_near(
+  ghost n: i64, ghost cap: i64, ref s: Str, total: i64, ref t: I32s(n), mask: i64,
+  ref maps: I32s(32768), ref near: Bytes(2048), map: i64, way: i64, b: Bytes(cap), at: i64,
+  end: i64, p: i64, c: i64, before: i64
+) -> brotli.Wrote(cap)
+  where 0 <= mask, mask < n, 0 <= at, 0 <= end, end <= cap decreases end - at {
+  if at < end {
+    let k = i64.or(near[i64.and(way + c, 2047)], before);
+    let e = brotli.entry(t, mask, maps[i64.and(map + k, 32767)], inflate.peek(s, p));
+    let q = p + i64.and(e, 15);
+    if total < q {
+      brotli.Wrote.wrote(b, at, p)
+    } else {
+      let next = i64.and(i64.shr_u(e, 8), 255);
+      let before = near[i64.and(way + 256 + c, 2047)];
+      let b = Bytes.set(b, at, next);
+      brotli.by_near(
+        n, cap, s, total, t, mask, maps, near, map, way, b, at + 1, end, q, next, before
+      )
+    }
+  } else {
+    brotli.Wrote.wrote(b, at, p)
+  }
+}
+
+type brotli.Literals(cap: i64) : Own { literals(b: Bytes(cap), r: Array(i64, 40), at: i64, p: i64) }
+
+// The literals up to `end`, through as many blocks as it takes. There is too little input if the answer has less.
+fn brotli.literals(
+  ghost n: i64, ghost cap: i64, ref s: Str, total: i64, ref t: I32s(n), mask: i64,
+  ref maps: I32s(32768), ref near: Bytes(2048), b: Bytes(cap), r: Array(i64, 40), at: i64, end: i64,
+  p: i64, turns: i64
+) -> brotli.Literals(cap)
+  where 0 <= mask, mask < n, 0 <= at, 0 <= end, end <= cap decreases turns {
+  if at < end && 0 < turns {
+    let some = r[0];
+    if some <= 0 {
+      let switched(r, q, enough) = brotli.switch(s, total, t, mask, maps, r, 0, p);
+      if enough {
+        brotli.literals(n, cap, s, total, t, mask, maps, near, b, r, at, end, q, turns - 1)
+      } else {
+        brotli.Literals.literals(b, r, at, p)
+      }
+    } else {
+      let to = if some < end - at { at + some } else { end };
+      let wrote(b, now, q) = if r[25] == 1 {
+        brotli.plain(s, total, t, mask, r[26], b, at, to, p)
+      } else {
+        let k = i64.and(r[3], 255);
+        let way = maps[17664 + k];
+        let c = if 1 <= at { b[at - 1] } else { 0 };
+        let before = if 2 <= at { b[at - 2] } else { 0 };
+        let before = near[i64.and(way + 256 + before, 2047)];
+        brotli.by_near(s, total, t, mask, maps, near, 64 * k, way, b, at, to, p, c, before)
+      };
+      let r = Array.set(r, 0, some - (now - at));
+      if now == to && at < to && to < end {
+        brotli.literals(n, cap, s, total, t, mask, maps, near, b, r, to, end, q, turns - 1)
+      } else {
+        brotli.Literals.literals(b, r, now, q)
+      }
+    }
+  } else {
+    brotli.Literals.literals(b, r, at, p)
+  }
+}
+
+// The distance that the number `symbol` stands for, `x` being the bits behind it; the last four are in `r`.
+fn brotli.distance(ref r: Array(i64, 40), symbol: i64, x: i64) -> i64 {
+  if symbol < 16 {
+    let which = i64.and(
+      Str.byte("\x00\x01\x02\x03\0\0\0\0\0\0\x01\x01\x01\x01\x01\x01", i64.and(symbol, 15)), 3
+    );
+    let more = Str.byte(
+      "\x03\x03\x03\x03\x02\x04\x01\x05\x00\x06\x02\x04\x01\x05\x00\x06", i64.and(symbol, 15)
+    );
+    r[20 + which] + more - 3
+  } else {
+    let behind = i64.and(r[18], 3);
+    let k = symbol - 16 - r[19];
+    if k < 0 {
+      symbol - 15
+    } else {
+      let bits = 1 + i64.shr_u(k, behind + 1);
+      let high = i64.shr_u(k, behind);
+      let more = i64.and(x, i64.shl(1, bits) - 1);
+      i64.shl(i64.shl(2 + i64.and(high, 1), bits) - 4 + more, behind)
+        + i64.and(k, i64.shl(1, behind) - 1) + r[19] + 1
+    }
+  }
+}
+
+fn brotli.distance_bits(ref r: Array(i64, 40), symbol: i64) -> i64 {
+  let k = symbol - 16 - r[19];
+  if k < 0 { 0 } else { 1 + i64.shr_u(k, i64.and(r[18], 3) + 1) }
+}
+
+// What is left of a command when the input or the room ends: `part` as in `r[27]`.
+fn brotli.keep(r: Array(i64, 40), part: i64, literals: i64, copy: i64, distance: i64) -> Array(
+  i64, 40
+) {
+  Array.set(Array.set(Array.set(Array.set(r, 27, part), 28, literals), 29, copy), 30, distance)
+}
+
+// The copy of a command from `distance` bytes before.
+fn brotli.copy(
+  ghost cap: i64, b: Bytes(cap), r: Array(i64, 40), at: i64, stop: i64, p: i64, left: i64,
+  copy: i64, distance: i64
+) -> brotli.Run(cap)
+  where 0 <= at, 0 <= stop, stop <= cap - 640, cap <= 0x1000000000000000 {
+  let room = stop + 1 - at;
+  let k = if copy < room { copy } else { room };
+  if 0 < k && 0 < distance && distance <= at && k <= 0x100000000 && at <= stop
+    && k <= stop + 1 - at {
+    let b = lz.copy(b, distance, at, k);
+    if k == copy {
+      brotli.Run.run(b, r, at + k, p, left - k, if left == k { 0 } else { -1 })
+    } else {
+      brotli.Run.run(b, brotli.keep(r, 3, 0, copy - k, distance), at + k, p, left - k, 1)
+    }
+  } else {
+    brotli.Run.run(
+      b, brotli.keep(r, 3, 0, copy, distance), at, p, left, if room <= 0 { 1 } else { 6 }
+    )
+  }
+}
+
+// The second half of a command: its distance, and `copy` bytes from there or a word. `c`: the second number of the command.
+fn brotli.reach(
+  ghost n: i64, ghost cap: i64, ref s: Str, total: i64, ref t: I32s(n), mask: i64,
+  ref maps: I32s(32768), b: Bytes(cap), r: Array(i64, 40), at: i64, stop: i64, p: i64, left: i64,
+  copy: i64, c: i64, turns: i64
+) -> brotli.Run(cap)
+  where 0 <= mask, mask < n, 0 <= at, 0 <= stop, stop <= cap - 640,
+    cap <= 0x1000000000000000 decreases turns {
+  let which = i64.shr_u(c, 24);
+  let some = r[2];
+  if which < 4 && some <= 0 && 0 < turns {
+    let switched(r, q, enough) = brotli.switch(s, total, t, mask, maps, r, 2, p);
+    if enough {
+      brotli.reach(n, cap, s, total, t, mask, maps, b, r, at, stop, q, left, copy, c, turns - 1)
+    } else {
+      brotli.Run.run(b, brotli.keep(r, 2, 0, copy, c), at, p, left, 2)
+    }
+  } else {
+    let e = if which < 4 {
+      let code = maps[16384 + i64.and(4 * r[5] + which, 1023)];
+      brotli.entry(t, mask, code, inflate.peek(s, p))
+    } else {
+      0
+    };
+    let symbol = i64.shr_u(e, 8);
+    let bits = i64.and(e, 15);
+    let x = if 16 <= symbol { i64.shr_u(inflate.peek(s, p), bits) } else { 0 };
+    let distance = brotli.distance(r, symbol, x);
+    let q = p + bits + (if 16 <= symbol { brotli.distance_bits(r, symbol) } else { 0 });
+    let far = r[31];
+    let far = if at < far { at } else { far };
+    if total < q {
+      brotli.Run.run(b, brotli.keep(r, 2, 0, copy, c), at, p, left, 2)
+    } else {
+      let r = if which < 4 { Array.set(r, 2, some - 1) } else { r };
+      if distance <= 0 {
+        brotli.Run.run(b, r, at, q, left, 6)
+      } else if distance <= far {
+        let r = if symbol == 0 {
+          r
+        } else {
+          let a = r[20];
+          let b = r[21];
+          let c = r[22];
+          Array.set(Array.set(Array.set(Array.set(r, 23, c), 22, b), 21, a), 20, distance)
+        };
+        if left < copy {
+          brotli.Run.run(b, r, at, q, left, 7)
+        } else {
+          brotli.copy(b, r, at, stop, q, left, copy, distance)
+        }
+      } else if at <= stop {
+        let put(b, to) = brotli.word(b, at, copy, distance - far - 1);
+        if to < at {
+          brotli.Run.run(b, r, at, q, left, 6)
+        } else if left < to - at {
+          brotli.Run.run(b, r, at, q, left, 7)
+        } else {
+          let left = left - (to - at);
+          brotli.Run.run(b, r, to, q, left, if left == 0 { 0 } else { -1 })
+        }
+      } else {
+        // Not even one word fits: the distance is read again.
+        let r = if which < 4 { Array.set(r, 2, some) } else { r };
+        brotli.Run.run(b, brotli.keep(r, 2, 0, copy, c), at, p, left, 1)
+      }
+    }
+  }
+}
+
+// A command whose literals are to come, `some` of them, and then its copy.
+fn brotli.finish(
+  ghost n: i64, ghost cap: i64, ref s: Str, total: i64, ref t: I32s(n), mask: i64,
+  ref maps: I32s(32768), ref near: Bytes(2048), b: Bytes(cap), r: Array(i64, 40), at: i64,
+  stop: i64, p: i64, left: i64, some: i64, copy: i64, c: i64
+) -> brotli.Run(cap)
+  where 0 <= mask, mask < n, 0 <= at, 0 <= stop, stop <= cap - 640, cap <= 0x1000000000000000 {
+  if some <= 0 {
+    brotli.reach(s, total, t, mask, maps, b, r, at, stop, p, left, copy, c, 2)
+  } else if left < some {
+    brotli.Run.run(b, r, at, p, left, 7)
+  } else {
+    let end = if stop + 1 - at < some { stop + 1 } else { at + some };
+    let literals(b, r, now, p) = if at < end && 0 <= end && end <= stop + 1 {
+      brotli.literals(s, total, t, mask, maps, near, b, r, at, end, p, 2 * some)
+    } else {
+      brotli.Literals.literals(b, r, at, p)
+    };
+    let left = left - (now - at);
+    let some = some - (now - at);
+    if 0 < some || now < at || now < 0 {
+      brotli.Run.run(
+        b, brotli.keep(r, 1, some, copy, c), now, p, left, if now < end { 2 } else { 1 }
+      )
+    } else if left == 0 {
+      brotli.Run.run(b, r, now, p, 0, 0)
+    } else {
+      brotli.reach(s, total, t, mask, maps, b, r, now, stop, p, left, copy, c, 2)
+    }
+  }
+}
+
+// Commands, as long as `at` is not above `stop` and there is input.
+fn brotli.run(
+  ghost n: i64, ghost cap: i64, ref s: Str, total: i64, ref t: I32s(n), mask: i64,
+  ref maps: I32s(32768), ref near: Bytes(2048), b: Bytes(cap), r: Array(i64, 40), at: i64,
+  stop: i64, p: i64, left: i64
+) -> brotli.Run(cap)
+  where 0 <= mask, mask < n, 0 <= at, at <= cap, 0 <= p, p <= total, total <= 0x1000000000000000,
+    0 <= stop, stop <= cap - 640, cap <= 0x1000000000000000 decreases total - p + (cap - at) {
+  if stop < at {
+    brotli.Run.run(b, brotli.keep(r, 0, 0, 0, 0), at, p, left, 1)
+  } else if r[1] <= 0 {
+    let switched(r, q, enough) = brotli.switch(s, total, t, mask, maps, r, 1, p);
+    if enough && p < q && q <= total {
+      brotli.run(n, cap, s, total, t, mask, maps, near, b, r, at, stop, q, left)
+    } else {
+      brotli.Run.run(b, brotli.keep(r, 0, 0, 0, 0), at, p, left, 2)
+    }
+  } else {
+    let x = inflate.peek(s, p);
+    let e = brotli.entry(t, mask, r[24], x);
+    let symbol = i64.and(i64.shr_u(e, 8), 1023);
+    let a = maps[20480 + 2 * symbol];
+    let c = maps[20481 + 2 * symbol];
+    let bits = i64.and(e, 15);
+    let more = i64.and(i64.shr_u(a, 16), 31);
+    let some = i64.and(a, 65535) + i64.and(i64.shr_u(x, bits), i64.shl(1, more) - 1);
+    let more_copy = i64.and(i64.shr_u(c, 16), 31);
+    let q = p + bits + more;
+    let x = if bits + more + more_copy <= 57 {
+      i64.shr_u(x, bits + more)
+    } else {
+      inflate.peek(s, q)
+    };
+    let copy = i64.and(c, 65535) + i64.and(x, i64.shl(1, more_copy) - 1);
+    let q = q + more_copy;
+    if total < q {
+      brotli.Run.run(b, brotli.keep(r, 0, 0, 0, 0), at, p, left, 2)
+    } else {
+      let more = r[1] - 1;
+      let r = Array.set(r, 1, more);
+      let run(b, r, now, q, left, why) = brotli.finish(
+        s, total, t, mask, maps, near, b, r, at, stop, q, left, some, copy, c
+      );
+      if why == -1 && at <= now && now <= stop + 640 && p <= q && q <= total
+        && (at < now || p < q) {
+        brotli.run(n, cap, s, total, t, mask, maps, near, b, r, now, stop, q, left)
+      } else {
+        brotli.Run.run(b, r, now, q, left, if why == -1 { 6 } else { why })
+      }
+    }
+  }
+}
+
+// The same, but first what is left of the last command.
+fn brotli.go_on(
+  ghost n: i64, ghost cap: i64, ref s: Str, total: i64, ref t: I32s(n), mask: i64,
+  ref maps: I32s(32768), ref near: Bytes(2048), b: Bytes(cap), r: Array(i64, 40), at: i64,
+  stop: i64, p: i64, left: i64
+) -> brotli.Run(cap)
+  where 0 <= mask, mask < n, 0 <= at, at <= cap, 0 <= p, p <= total, total <= 0x1000000000000000,
+    0 <= stop, stop <= cap - 640, cap <= 0x1000000000000000 {
+  let part = r[27];
+  let some = r[28];
+  let copy = r[29];
+  let c = r[30];
+  let run(b, r, now, q, left, why) = if part == 0 {
+    brotli.Run.run(b, r, at, p, left, -1)
+  } else if part == 3 {
+    brotli.copy(b, r, at, stop, p, left, copy, c)
+  } else {
+    brotli.finish(s, total, t, mask, maps, near, b, r, at, stop, p, left, some, copy, c)
+  };
+  if why == -1 && 0 <= now && now <= stop + 640 && 0 <= q && q <= total {
+    brotli.run(s, total, t, mask, maps, near, b, r, now, stop, q, left)
+  } else {
+    brotli.Run.run(b, r, now, q, left, why)
+  }
+}
+
+// ----- What is in front of the commands -----
+
+type brotli.Stepped : Own { stepped(x: brotli.Tools, p: i64, why: i64) }
+
+// What the code at `at` has for the next bits `v`, as `brotli.entry` gives it.
+fn brotli.found(ref x: brotli.Tools, at: i64, v: i64) -> i64 {
+  match x {
+    tools(n, t, maps, near, l, w, r) => if 1 <= n { brotli.entry(t, n - 1, at, v) } else { 0 },
+  }
+}
+
+type brotli.Wide : Own { wide(n: i64, t: I32s(n)) }
+
+fn brotli.moved(ghost n: i64, ref t: I32s(n), ghost m: i64, u: I32s(m), i: i64) -> I32s(m)
+  where 0 <= i, n <= m decreases n - i {
+  if i < I32s.len(t) { brotli.moved(n, t, m, I32s.set(u, i, t[i]), i + 1) } else { u }
+}
+
+// Room for one more code behind the first `used` entries. The largest code has 1080.
+fn brotli.wide(n: i64, t: I32s(n), used: i64) -> brotli.Wide {
+  if used <= n - 2048 || 4194304 < n || n < 1 {
+    brotli.Wide.wide(n, t)
+  } else {
+    let u = brotli.moved(t, 2 * n, I32s.new(2 * n, 0), 0);
+    let _ = I32s.drop(t);
+    brotli.Wide.wide(2 * n, u)
+  }
+}
+
+type brotli.Coded : Own { coded(x: brotli.Tools, p: i64, used: i64, good: Bool) }
+
+// Reads a code for `size` symbols and puts it at `at`.
+fn brotli.code(ref s: Str, x: brotli.Tools, p: i64, size: i64, at: i64) -> brotli.Coded {
+  let tools(had, t, maps, near, l, w, r) = x;
+  let wide(n, t) = brotli.wide(had, t, at);
+  if 1 <= n && 1 <= size && size <= 1000 && 0 <= at && at <= 0x10000000 {
+    let code(t, l, w, q, used, good) = brotli.read_code(s, t, n - 1, l, w, p, size, at);
+    brotli.Coded.coded(brotli.Tools.tools(n, t, maps, near, l, w, r), q, used, good)
+  } else {
+    brotli.Coded.coded(brotli.Tools.tools(n, t, maps, near, l, w, r), p, at, false)
+  }
+}
+
+// `x` with the registers changed.
+fn brotli.set(x: brotli.Tools, k: i64, v: i64) -> brotli.Tools where 0 <= k, k < 40 {
+  let tools(n, t, maps, near, l, w, r) = x;
+  brotli.Tools.tools(n, t, maps, near, l, w, Array.set(r, k, v))
+}
+
+fn brotli.set_map(x: brotli.Tools, i: i64, v: i64) -> brotli.Tools {
+  let tools(n, t, maps, near, l, w, r) = x;
+  let maps = inflate.put(maps, i64.and(i, 32767), v);
+  brotli.Tools.tools(n, t, maps, near, l, w, r)
+}
+
+fn brotli.get(ref x: brotli.Tools, k: i64) -> i64 where 0 <= k, k < 40 { x.r[k] }
+
+// The next step is `k`.
+fn brotli.then(x: brotli.Tools, k: i64, p: i64) -> brotli.Stepped {
+  brotli.Stepped.stepped(brotli.set(x, 38, k), p, 0)
+}
+
+// How far a copy may reach back.
+fn brotli.window(x: brotli.Tools, p: i64, ref s: Str) -> brotli.Stepped {
+  let v = inflate.peek(s, p);
+  let a = i64.and(i64.shr_u(v, 1), 7);
+  let b = i64.and(i64.shr_u(v, 4), 7);
+  let long = i64.and(v, 1) == 1;
+  let bits = if !long { 16 } else { if a != 0 { 17 + a } else { if b == 0 { 17 } else { 8 + b } } };
+  if bits == 9 {
+    brotli.Stepped.stepped(x, p + 7, 3)
+  } else {
+    let q = p + (if !long { 1 } else { if a != 0 { 4 } else { 7 } });
+    brotli.then(brotli.set(x, 31, i64.shl(1, bits) - 16), 1, q)
+  }
+}
+
+// Whether the bits up to the next whole byte are 0.
+fn brotli.even(ref s: Str, p: i64) -> Bool {
+  i64.and(inflate.peek(s, p), i64.shl(1, i64.and(-p, 7)) - 1) == 0
+}
+
+// In front of a part of the data.
+fn brotli.head(x: brotli.Tools, p: i64, ref s: Str) -> brotli.Stepped {
+  let v = inflate.peek(s, p);
+  let last = i64.and(v, 1);
+  let v = i64.shr_u(v, 1);
+  if last == 1 && i64.and(v, 1) == 1 {
+    let good = brotli.even(s, p + 2);
+    let q = i64.and(p + 9, -8);
+    if good { brotli.then(brotli.set(x, 37, 1), 12, q) } else { brotli.Stepped.stepped(x, q, 4) }
+  } else {
+    let v = if last == 1 { i64.shr_u(v, 1) } else { v };
+    let q = p + 1 + last;
+    let digits = i64.and(v, 3);
+    let v = i64.shr_u(v, 2);
+    let x = brotli.set(x, 37, last);
+    if digits == 3 {
+      // Something for others, which is passed over.
+      let k = i64.and(i64.shr_u(v, 1), 3);
+      let n = i64.and(i64.shr_u(v, 3), i64.shl(1, 8 * k) - 1);
+      let q = q + 5 + 8 * k;
+      let bad = i64.and(v, 1) != 0 || (1 < k && i64.shr_u(n, 8 * (k - 1)) == 0)
+        || !brotli.even(s, q);
+      let q = i64.and(q + 7, -8);
+      if bad {
+        brotli.Stepped.stepped(x, q, 4)
+      } else {
+        brotli.then(brotli.set(x, 36, if k == 0 { 0 } else { n + 1 }), 2, q)
+      }
+    } else {
+      let bits = 16 + 4 * digits;
+      let n = i64.and(v, i64.shl(1, bits) - 1);
+      let q = q + 2 + bits;
+      let x = brotli.set(x, 36, n + 1);
+      if 0 < digits && i64.shr_u(n, bits - 4) == 0 {
+        brotli.Stepped.stepped(x, q, 4)
+      } else if last == 0 && i64.and(i64.shr_u(v, bits), 1) == 1 {
+        let good = brotli.even(s, q + 1);
+        let q = i64.and(q + 8, -8);
+        if good { brotli.then(x, 3, q) } else { brotli.Stepped.stepped(x, q, 4) }
+      } else {
+        brotli.then(brotli.set(x, 35, 0), 4, if last == 0 { q + 1 } else { q })
+      }
+    }
+  }
+}
+
+// A number from 1 to 256, which the bits `v` begin with, and how many they are.
+fn brotli.small(v: i64) -> i64 {
+  if i64.and(v, 1) == 0 {
+    1
+  } else {
+    let k = i64.and(i64.shr_u(v, 1), 7);
+    1 + i64.shl(1, k) + i64.and(i64.shr_u(v, 4), i64.shl(1, k) - 1)
+  }
+}
+
+fn brotli.small_bits(v: i64) -> i64 {
+  if i64.and(v, 1) == 0 { 1 } else { 4 + i64.and(i64.shr_u(v, 1), 7) }
+}
+
+// The types of the blocks of the kind `k`, and how long the first one is.
+fn brotli.types(x: brotli.Tools, p: i64, ref s: Str, k: i64) -> brotli.Stepped where 0 <= k, k < 3 {
+  let v = inflate.peek(s, p);
+  let types = brotli.small(v);
+  let p = p + brotli.small_bits(v);
+  let x = brotli.set(brotli.set(brotli.set(x, 9 + k, types), 3 + k, 0), 6 + k, 1);
+  if types < 2 {
+    brotli.then(brotli.set(x, k, 16777216), 5 + k, p)
+  } else {
+    let at = brotli.get(x, 35);
+    let coded(x, p, used, good) = brotli.code(s, x, p, types + 2, at);
+    if good {
+      let from = used;
+      let coded(x, p, used, good) = brotli.code(s, x, p, 26, from);
+      if good {
+        let v = inflate.peek(s, p);
+        let e = brotli.found(x, from, v);
+        let count = brotli.count_of(v, e);
+        let q = p + i64.and(e, 15) + brotli.count_bits(e);
+        if 8 * Str.len(s) < q {
+          brotli.Stepped.stepped(x, q, 2)
+        } else {
+          let x = brotli.set(brotli.set(brotli.set(x, 12 + k, at), 15 + k, from), 35, used);
+          brotli.then(brotli.set(x, k, count), 5 + k, q)
+        }
+      } else {
+        brotli.Stepped.stepped(x, p, 5)
+      }
+    } else {
+      brotli.Stepped.stepped(x, p, 5)
+    }
+  }
+}
+
+fn brotli.ways(x: brotli.Tools, p: i64, ref s: Str, i: i64, n: i64) -> brotli.Stepped
+  where 0 <= i decreases n - i {
+  if i < n {
+    let x = brotli.set_map(x, 17664 + i64.and(i, 255), 512 * i64.and(inflate.peek(s, p), 3));
+    brotli.ways(x, p + 2, s, i + 1, n)
+  } else {
+    brotli.then(x, 8, p)
+  }
+}
+
+// How distances are written, and how the bytes before a literal are looked at.
+fn brotli.manners(x: brotli.Tools, p: i64, ref s: Str) -> brotli.Stepped {
+  let v = inflate.peek(s, p);
+  let behind = i64.and(v, 3);
+  let x = brotli.set(
+    brotli.set(brotli.set(x, 34, 0), 18, behind), 19, i64.shl(i64.and(i64.shr_u(v, 2), 15), behind)
+  );
+  let n = brotli.get(x, 9);
+  brotli.ways(x, p + 6, s, 0, n)
+}
+
+fn brotli.zeros(x: brotli.Tools, i: i64, end: i64) -> brotli.Tools
+  where 0 <= i, end <= 32768 decreases end - i {
+  if i < end { brotli.zeros(brotli.set_map(x, i, 0), i + 1, end) } else { x }
+}
+
+// The numbers in a map from `i` to `end`, with the code at `at`. Up to `runs` a symbol says how many zeros come.
+fn brotli.numbers(
+  x: brotli.Tools, p: i64, ref s: Str, at: i64, i: i64, end: i64, runs: i64
+) -> brotli.Stepped
+  where 0 <= i, end <= 32768 decreases end - i {
+  if i < end {
+    let v = inflate.peek(s, p);
+    let e = brotli.found(x, at, v);
+    let bits = i64.and(e, 15);
+    let symbol = i64.shr_u(e, 8);
+    if symbol == 0 || runs < symbol {
+      let number = if symbol == 0 { 0 } else { symbol - runs };
+      brotli.numbers(brotli.set_map(x, i, number), p + bits, s, at, i + 1, end, runs)
+    } else {
+      let more = i64.and(symbol, 31);
+      let n = i64.shl(1, more) + i64.and(i64.shr_u(v, bits), i64.shl(1, more) - 1);
+      let q = p + bits + more;
+      if 0 < n && n <= end - i {
+        brotli.numbers(brotli.zeros(x, i, i + n), q, s, at, i + n, end, runs)
+      } else {
+        brotli.Stepped.stepped(x, q, 5)
+      }
+    }
+  } else {
+    brotli.Stepped.stepped(x, p, 0)
+  }
+}
+
+fn brotli.count_up(l: Bytes(1024), i: i64) -> Bytes(1024) where 0 <= i decreases 256 - i {
+  if i < 256 { brotli.count_up(Bytes.set(l, i, i), i + 1) } else { l }
+}
+
+// Moves the first `i` bytes one place on.
+fn brotli.push(l: Bytes(1024), i: i64) -> Bytes(1024) where i < 1024 decreases i {
+  if 0 < i {
+    let c = l[i - 1];
+    brotli.push(Bytes.set(l, i, c), i - 1)
+  } else {
+    l
+  }
+}
+
+type brotli.Listed : Own { listed(maps: I32s(32768), l: Bytes(1024)) }
+
+// Each number says where in a list the right one is, which goes to the front then.
+fn brotli.to_front(maps: I32s(32768), l: Bytes(1024), i: i64, end: i64) -> brotli.Listed
+  where 0 <= i, end <= 32768 decreases end - i {
+  if i < end {
+    let k = i64.and(maps[i], 255);
+    let c = l[k];
+    let l = Bytes.set(brotli.push(l, k), 0, c);
+    brotli.to_front(I32s.set(maps, i, c), l, i + 1, end)
+  } else {
+    brotli.Listed.listed(maps, l)
+  }
+}
+
+// A map of `size` numbers, at `from`. `k`: 0 for literals, 1 for distances.
+fn brotli.map(x: brotli.Tools, p: i64, ref s: Str, from: i64, size: i64, k: i64) -> brotli.Stepped
+  where 0 <= from, 0 <= size, from + size <= 32768, from <= 32768, size <= 32768, 0 <= k, k < 2 {
+  let v = inflate.peek(s, p);
+  let codes = brotli.small(v);
+  let p = p + brotli.small_bits(v);
+  let x = brotli.set(x, 32 + k, codes);
+  if codes < 2 {
+    brotli.then(brotli.zeros(x, from, from + size), 9 + k, p)
+  } else {
+    let v = inflate.peek(s, p);
+    let runs = if i64.and(v, 1) == 0 { 0 } else { 1 + i64.and(i64.shr_u(v, 1), 15) };
+    let p = if runs == 0 { p + 1 } else { p + 5 };
+    let at = brotli.get(x, 35);
+    let coded(x, p, _, good) = brotli.code(s, x, p, codes + runs, at);
+    if good {
+      let stepped(x, p, why) = brotli.numbers(x, p, s, at, from, from + size, runs);
+      if why != 0 {
+        brotli.Stepped.stepped(x, p, why)
+      } else if i64.and(inflate.peek(s, p), 1) == 1 {
+        let tools(n, t, maps, near, l, w, r) = x;
+        let listed(maps, l) = brotli.to_front(maps, brotli.count_up(l, 0), from, from + size);
+        brotli.then(brotli.Tools.tools(n, t, maps, near, l, w, r), 9 + k, p + 1)
+      } else {
+        brotli.then(x, 9 + k, p + 1)
+      }
+    } else {
+      brotli.Stepped.stepped(x, p, 5)
+    }
+  }
+}
+
+// The numbers in a map become places in `t`; the codes they count begin with the one `first`.
+fn brotli.placed(maps: I32s(32768), i: i64, end: i64, first: i64) -> I32s(32768)
+  where 0 <= i, end <= 32768 decreases end - i {
+  if i < end {
+    let at = maps[i64.and(18432 + first + maps[i], 32767)];
+    brotli.placed(I32s.set(maps, i, at), i + 1, end, first)
+  } else {
+    maps
+  }
+}
+
+fn brotli.all_same(ref maps: I32s(32768), i: i64, end: i64, x: i64) -> Bool
+  where 0 <= i, end <= 32768 decreases end - i {
+  if i < end { maps[i] == x && brotli.all_same(maps, i + 1, end, x) } else { true }
+}
+
+fn brotli.alike(maps: I32s(32768), i: i64, n: i64) -> I32s(32768)
+  where 0 <= i, n <= 256 decreases n - i {
+  if i < n {
+    let same = brotli.all_same(maps, 64 * i, 64 * i + 64, maps[64 * i]);
+    brotli.alike(I32s.set(maps, 17920 + i, if same { 1 } else { 0 }), i + 1, n)
+  } else {
+    maps
+  }
+}
+
+fn brotli.count_on(maps: I32s(32768), i: i64, n: i64) -> I32s(32768)
+  where 0 <= i, n <= 256 decreases n - i {
+  if i < n { brotli.count_on(I32s.set(maps, 17408 + i, i), i + 1, n) } else { maps }
+}
+
+// All codes are read: the numbers of codes become their places.
+fn brotli.ready(x: brotli.Tools, p: i64) -> brotli.Stepped {
+  let tools(n, t, maps, near, l, w, r) = x;
+  let literals = i64.and(r[9], 511);
+  let commands = i64.and(r[10], 511);
+  let distances = i64.and(r[11], 511);
+  let codes = i64.and(r[32], 511);
+  if literals <= 256 && commands <= 256 && distances <= 256 {
+    let maps = brotli.placed(maps, 0, 64 * literals, 0);
+    let maps = brotli.placed(maps, 16384, 16384 + 4 * distances, codes + commands);
+    let maps = brotli.placed(brotli.count_on(maps, 0, commands), 17408, 17408 + commands, codes);
+    let maps = brotli.alike(maps, 0, literals);
+    let r = Array.set(Array.set(brotli.for_literals(r, maps, 0), 24, maps[17408]), 27, 0);
+    brotli.then(brotli.Tools.tools(n, t, maps, near, l, w, r), 11, p)
+  } else {
+    brotli.Stepped.stepped(brotli.Tools.tools(n, t, maps, near, l, w, r), p, 5)
+  }
+}
+
+// The next one of the codes: those for literals first, then those for commands, and those for distances.
+fn brotli.next_code(x: brotli.Tools, p: i64, ref s: Str) -> brotli.Stepped {
+  let k = brotli.get(x, 34);
+  let literals = brotli.get(x, 32);
+  let commands = literals + brotli.get(x, 10);
+  let all = commands + brotli.get(x, 33);
+  if all <= k {
+    brotli.ready(x, p)
+  } else {
+    let size = if k < literals {
+      256
+    } else {
+      if k < commands { 704 } else { 16 + brotli.get(x, 19) + i64.shl(48, brotli.get(x, 18)) }
+    };
+    let at = brotli.get(x, 35);
+    let coded(x, q, used, good) = brotli.code(s, x, p, size, at);
+    if good && q <= 8 * Str.len(s) {
+      let x = brotli.set_map(x, 18432 + k, at);
+      brotli.then(brotli.set(brotli.set(x, 35, used), 34, k + 1), 10, q)
+    } else {
+      brotli.Stepped.stepped(x, q, 5)
+    }
+  }
+}
+
+// ----- In pieces -----
+
+// The next bit of the input is `p`, and `at` bytes are in the buffer. `whole`: everything stays there. No more than `most` bytes are wanted.
+type brotli.Stream : Own {
+  stream(
+    x: brotli.Tools, input: Str, p: i64, ended: Bool, cap: i64, b: Bytes(cap), at: i64, whole: Bool,
+    most: i64
+  ),
+}
+
+fn brotli.reason(why: i64) -> Str {
+  if why == 2 {
+    "the data ends too early"
+  } else if why == 3 {
+    "it needs too much memory"
+  } else if why == 4 {
+    "a header is wrong"
+  } else if why == 5 {
+    "a code is wrong"
+  } else if why == 6 {
+    "a distance is wrong"
+  } else {
+    if why == 7 { "a length is wrong" } else { "something after the end" }
+  }
+}
+
+fn brotli.unpacking() -> brotli.Stream {
+  brotli.Stream.stream(brotli.tools(), "", 0, false, 0, Bytes.new(0, 0), 0, false, 0)
+}
+
+fn brotli.free(u: brotli.Stream) -> Unit {
+  let stream(x, input, _, _, cap, b, _, _, _) = u;
+  let _ = brotli.free_tools(x);
+  let _ = Str.drop(input);
+  Bytes.drop(b)
+}
+
+fn brotli.feed(u: brotli.Stream, s: Str) -> brotli.Stream {
+  let stream(x, input, p, ended, cap, b, at, whole, most) = u;
+  let input = stream.behind(input, i64.shr_u(p, 3), s);
+  brotli.Stream.stream(x, input, i64.and(p, 7), ended, cap, b, at, whole, most)
+}
+
+fn brotli.end(u: brotli.Stream) -> brotli.Stream {
+  let stream(x, input, p, _, cap, b, at, whole, most) = u;
+  brotli.Stream.stream(x, input, p, true, cap, b, at, whole, most)
+}
+
+// How far unpacking came. `why` as in `brotli.run`, and -1 if it can go on.
+type brotli.Turned : Own { turned(u: brotli.Stream, why: i64) }
+
+// Bytes as they are.
+fn brotli.raw(u: brotli.Stream, stop: i64) -> brotli.Turned {
+  let stream(x, input, p, ended, cap, b, at, whole, most) = u;
+  let left = brotli.get(x, 36);
+  let from = i64.shr_u(p, 3);
+  let have = Str.len(input) - from;
+  let room = stop + 1 - at;
+  let k = if left < have { left } else { have };
+  let k = if k < room { k } else { room };
+  if 0 < k && k <= 0x100000000 && 0 <= from && k <= Str.len(input) - from && 0 <= at
+    && at <= cap - 40 - k {
+    let b = lz.bring(b, input, from, at, k);
+    let last = brotli.get(x, 37);
+    let x = brotli.set(x, 36, left - k);
+    let x = if left == k { brotli.set(x, 38, if last == 1 { 13 } else { 1 }) } else { x };
+    let why = if left == k { -1 } else { if k == room { 1 } else { 2 } };
+    brotli.Turned.turned(
+      brotli.Stream.stream(x, input, p + 8 * k, ended, cap, b, at + k, whole, most), why
+    )
+  } else {
+    brotli.Turned.turned(
+      brotli.Stream.stream(x, input, p, ended, cap, b, at, whole, most),
+      if room <= 0 { 1 } else { 2 }
+    )
+  }
+}
+
+fn brotli.with_codes(u: brotli.Stream, stop: i64) -> brotli.Turned {
+  let stream(x, input, p, ended, cap, b, at, whole, most) = u;
+  let tools(n, t, maps, near, l, w, r) = x;
+  let total = 8 * Str.len(input);
+  let left = r[36];
+  let last = r[37];
+  if 1 <= n && 0 <= at && at <= cap && 0 <= p && p <= total && total <= 0x1000000000000000
+    && 0 <= stop && stop <= cap - 640 && cap <= 0x1000000000000000 {
+    let run(b, r, to, q, left, why) = brotli.go_on(
+      input, total, t, n - 1, maps, near, b, r, at, stop, p, left
+    );
+    let r = Array.set(r, 36, left);
+    let r = if why == 0 { Array.set(r, 38, if last == 1 { 13 } else { 1 }) } else { r };
+    let x = brotli.Tools.tools(n, t, maps, near, l, w, r);
+    brotli.Turned.turned(
+      brotli.Stream.stream(x, input, q, ended, cap, b, to, whole, most),
+      if why == 0 { -1 } else { why }
+    )
+  } else {
+    let x = brotli.Tools.tools(n, t, maps, near, l, w, r);
+    brotli.Turned.turned(brotli.Stream.stream(x, input, p, ended, cap, b, at, whole, most), 1)
+  }
+}
+
+// One step: 0 how far copies reach, 1 the head of a part of the data, 2 something to pass over, 3 bytes as they are, 4 to 6 the types
+// of blocks, 7 how things are written, 8 and 9 the maps, 10 a code, 11 commands, 12 the end, 13 the last bits before it.
+fn brotli.step(u: brotli.Stream, stop: i64) -> brotli.Turned {
+  let k = brotli.get(u.x, 38);
+  if k == 11 {
+    brotli.with_codes(u, stop)
+  } else if k == 3 {
+    brotli.raw(u, stop)
+  } else {
+    let stream(x, input, p, ended, cap, b, at, whole, most) = u;
+    let total = 8 * Str.len(input);
+    if k == 2 {
+      let left = brotli.get(x, 36);
+      let have = i64.shr_u(total - p, 3);
+      let some = if left < have { left } else { have };
+      let last = brotli.get(x, 37);
+      let x = brotli.set(x, 36, left - some);
+      let x = if left == some { brotli.set(x, 38, if last == 1 { 12 } else { 1 }) } else { x };
+      brotli.Turned.turned(
+        brotli.Stream.stream(x, input, p + 8 * some, ended, cap, b, at, whole, most),
+        if left == some { -1 } else { 2 }
+      )
+    } else if k == 12 {
+      let more = p < total;
+      brotli.Turned.turned(
+        brotli.Stream.stream(x, input, p, ended, cap, b, at, whole, most),
+        if more { 8 } else { if ended { 0 } else { 2 } }
+      )
+    } else {
+      let stepped(x, q, why) = if k == 0 {
+        brotli.window(x, p, input)
+      } else if k == 1 {
+        brotli.head(x, p, input)
+      } else if 4 <= k && k < 7 {
+        brotli.types(x, p, input, k - 4)
+      } else if k == 7 {
+        brotli.manners(x, p, input)
+      } else if k < 10 {
+        let n = brotli.get(x, 9);
+        let m = brotli.get(x, 11);
+        if k == 8 {
+          brotli.map(x, p, input, 0, 64 * i64.and(n, 511), 0)
+        } else {
+          brotli.map(x, p, input, 16384, 4 * i64.and(m, 511), 1)
+        }
+      } else if k == 10 {
+        brotli.next_code(x, p, input)
+      } else {
+        let good = brotli.even(input, p);
+        if good { brotli.then(x, 12, i64.and(p + 7, -8)) } else { brotli.Stepped.stepped(x, p, 4) }
+      };
+      if total < q {
+        // The step is taken again when there is more, and it has changed nothing that it needs.
+        brotli.Turned.turned(
+          brotli.Stream.stream(brotli.set(x, 38, k), input, p, ended, cap, b, at, whole, most), 2
+        )
+      } else {
+        brotli.Turned.turned(
+          brotli.Stream.stream(x, input, q, ended, cap, b, at, whole, most),
+          if why == 0 { -1 } else { why }
+        )
+      }
+    }
+  }
+}
+
+// Goes on until there is something to say. Every turn uses up a bit or goes on to the next step, so `turns` does not run out.
+fn brotli.turns(u: brotli.Stream, stop: i64, turns: i64) -> brotli.Turned decreases turns {
+  let turned(u, why) = brotli.step(u, stop);
+  if why == -1 && 0 < turns {
+    brotli.turns(u, stop, turns - 1)
+  } else {
+    brotli.Turned.turned(u, if why == -1 { 4 } else { why })
+  }
+}
+
+// The output comes in pieces of 128 kB, or as much as the input gives. What is wrong is said at once, also if some came out before.
+fn brotli.next(u: brotli.Stream) -> stream.Step(brotli.Stream) {
+  let stream(x, input, p, ended, cap, b, at, whole, most) = u;
+  let far = brotli.get(x, 31);
+  let coming = 8 * Str.len(input) - p;
+  let small = i64.shr_u(coming, 1);
+  // It may go 640 bytes further, which is 128 kB then.
+  let max = if small < 130432 { if small < 4096 { 4096 } else { small } } else { 130432 };
+  let room(cap, b, at) = lz.room(cap, b, at, far, max + 640);
+  let u = brotli.Stream.stream(x, input, p, ended, cap, b, at, whole, most);
+  let turned(u, why) = brotli.turns(u, at + max, 2 * coming + 64);
+  let now = u.at;
+  if 0 <= at && at < now && now <= u.cap && now - at <= 0x100000000 && why <= 2 {
+    let piece = text.append_bytes("", u.cap, u.b, at, now - at);
+    stream.Step.some(u, piece)
+  } else if why == 2 && !u.ended {
+    stream.Step.wants(u)
+  } else {
+    let _ = brotli.free(u);
+    if why == 0 { stream.Step.done() } else { stream.Step.bad(brotli.reason(why)) }
+  }
+}
+
+// ----- A text at once -----
+
+fn brotli.all(u: brotli.Stream, most: i64, turns: i64) -> stream.Unpacked(most) decreases turns {
+  let stream(x, input, p, ended, cap, b, at, whole, _) = u;
+  let stop = if most < cap - 640 { most } else { cap - 640 };
+  let steps = 2 * (8 * Str.len(input) - p) + 64;
+  let turned(u, why) = brotli.turns(
+    brotli.Stream.stream(x, input, p, ended, cap, b, at, whole, most), stop, steps
+  );
+  if most < u.at {
+    let _ = brotli.free(u);
+    stream.Unpacked.too_long()
+  } else if why == 0 {
+    let stream(x, input, _, _, now, b, at, _, _) = u;
+    let _ = brotli.free_tools(x);
+    let _ = Str.drop(input);
+    let s = text.truncate(Bytes.to_str(b), at);
+    if Str.len(s) <= most with fits {
+      stream.Unpacked.ok(s)
+    } else {
+      let _ = Str.drop(s);
+      stream.Unpacked.too_long()
+    }
+  } else if why == 1 && 0 < turns {
+    let stream(x, input, p, ended, now, b, at, whole, _) = u;
+    let more = 2 * now + 4096;
+    let buffer(next, b) = lz.grow(b, at, if more < most + 700 { more } else { most + 700 });
+    brotli.all(brotli.Stream.stream(x, input, p, ended, next, b, at, whole, most), most, turns - 1)
+  } else {
+    let _ = brotli.free(u);
+    stream.Unpacked.bad(brotli.reason(why))
+  }
+}
+
+// The text that was packed as `s`, if it has `most` bytes or fewer.
+fn brotli.decompress(ref s: Str, most: i64) -> stream.Unpacked(most) {
+  let n = Str.len(s);
+  let guess = 4 * n + 4096;
+  let most_now = if most < 0 {
+    0
+  } else {
+    if 0x100000000000 < most { 0x100000000000 } else { most }
+  };
+  let size = if guess < most_now + 700 { guess } else { most_now + 700 };
+  let size = if size < 700 { 700 } else { size };
+  brotli.all(
+    brotli.Stream.stream(
+      brotli.tools(), text.slice(s, 0, n), 0, true, size, Bytes.new(size, 0), 0, true, most
+    ),
+    most, 64
+  )
+}
+
+proc brotli.unpack_file(ref from: io.Handle, ref to: io.Handle) -> stream.Moved {
+  stream.through(brotli.unpacking(), from, to, brotli.feed, brotli.end, brotli.next, brotli.free)
+}

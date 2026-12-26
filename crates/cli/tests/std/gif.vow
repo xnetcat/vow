@@ -1,0 +1,189 @@
+// `std/gif.vow`: small files, each thing that can be wrong, and the limit. `peer/gif.mjs` compares it with a slow decoder, on random and
+// damaged files.
+import "std/gif.vow";
+import "std/image.vow";
+import "std/text.vow";
+
+// Red, green, blue and white, in two rows.
+fn four() -> Str {
+  "GIF89a\x02\0\x02\0\x81\0\0\xff\0\0\0\xff\0\0\0\xff\xff\xff\xff,\0\0\0\0\x02\0\x02\0\0\x02\x03D4\x05\0;"
+}
+
+proc is(ref p: image.Image, x: i64, y: i64, c: i64) -> Bool { image.get(p, x, y) == c }
+
+proc test.a_picture() -> Bool {
+  let s = four();
+  let r = gif.read(s, 4);
+  Str.drop(s);
+  match r {
+    ok(p) => {
+      let good = p.width == 2 && p.height == 2 && is(p, 0, 0, 0xff0000ff) && is(p, 1, 0, 0x00ff00ff)
+        && is(p, 0, 1, 0x0000ffff) && is(p, 1, 1, 0xffffffff);
+      image.free(p);
+      good
+    },
+    too_large => false,
+    bad(why) => {
+      Str.drop(why);
+      false
+    },
+  }
+}
+
+// The rows come as 0, 4, 2, 1, 3.
+proc test.rows_in_four_turns() -> Bool {
+  match gif.read(
+    "GIF89a\x01\0\x05\0\x81\0\0\xff\0\0\0\xff\0\0\0\xff\xff\xff\xff,\0\0\0\0\x01\0\x05\0@\x02\x03D4P\0;",
+    5
+  ) {
+    ok(p) => {
+      let good = is(p, 0, 0, 0xff0000ff) && is(p, 0, 4, 0x00ff00ff) && is(p, 0, 2, 0x0000ffff)
+        && is(p, 0, 1, 0xffffffff) && is(p, 0, 3, 0xff0000ff);
+      image.free(p);
+      good
+    },
+    too_large => false,
+    bad(why) => {
+      Str.drop(why);
+      false
+    },
+  }
+}
+
+// The reason why a file is no picture, `large`, or nothing.
+proc wrong(ref s: Str, most: i64, ref want: Str) -> Bool {
+  let why = match gif.read(s, most) {
+    ok(p) => {
+      image.free(p);
+      ""
+    },
+    too_large => "large",
+    bad(why) => why,
+  };
+  let good = Str.eq(why, want);
+  Str.drop(why);
+  good
+}
+
+proc test.damaged() -> Bool {
+  let s = four();
+  let cut = text.slice(s, 0, Str.len(s) - 3);
+  let good = wrong(s, 3, "large") && wrong(cut, 4, "the file ends too early");
+  Str.drop(cut);
+  Str.drop(s);
+  good && wrong("", 9, "no GIF file") && wrong("GIF89", 9, "the file ends too early")
+    && wrong("GIF89a\0\0\x01\0\0\0\0;", 9, "no GIF file")
+    && wrong("GIF89a\x01\0\x01\0\0\0\0;", 9, "no picture")
+    && wrong("GIF89a\x01\0\x01\0\0\0\0?", 9, "a block of an unknown kind")
+  // Two pixels of four, a word that stands for nothing yet, and a size for words that there is not.
+  && wrong(
+    "GIF89a\x02\0\x02\0\x81\0\0\xff\0\0\0\xff\0\0\0\xff\xff\xff\xff,\0\0\0\0\x02\0\x02\0\0\x02\x02D\x0a\0",
+    9, "too few pixels"
+  )
+    && wrong(
+      "GIF89a\x02\0\x02\0\x81\0\0\xff\0\0\0\xff\0\0\0\xff\xff\xff\xff,\0\0\0\0\x02\0\x02\0\0\x02\x02\xc4\x0b\0",
+      9, "a code is wrong"
+    )
+    && wrong(
+      "GIF89a\x01\0\x01\0\x81\0\0\xff\0\0\0\xff\0\0\0\xff\xff\xff\xff,\0\0\0\0\x01\0\x01\0\0\x01\x012\0",
+      9, "a code is wrong"
+    )
+}
+
+// A few bytes that claim 65535 x 65535 pixels take no memory for them.
+proc test.a_large_claim() -> Bool {
+  wrong(
+    "GIF89a\x01\0\x01\0\x81\0\0\xff\0\0\0\xff\0\0\0\xff\xff\xff\xff,\0\0\0\0\xff\xff\xff\xff\0\x02\x02D\x0a\0",
+    9000000000, "large"
+  )
+    && wrong(
+      "GIF89a\x01\0\x01\0\x81\0\0\xff\0\0\0\xff\0\0\0\xff\xff\xff\xff,\0\0\0\0@\x9c@\x9c\0\x02\x02D\x0a\0",
+      9000000000, "too few pixels"
+    )
+}
+
+type Shown : Own { shown(m: gif.Next, good: Bool) }
+
+// The next picture and its time, and the three pixels of the canvas.
+proc then(ref s: Str, m: gif.Next, wait: i64, a: i64, b: i64, c: i64, good: Bool) -> Shown {
+  match m {
+    frame(m) => {
+      let same = m.wait == wait && is(m.canvas, 0, 0, a) && is(m.canvas, 1, 0, b)
+        && is(m.canvas, 2, 0, c);
+      Shown.shown(gif.next(s, m), good && same)
+    },
+    done(m) => Shown.shown(gif.Next.done(m), false),
+    too_large => Shown.shown(gif.Next.too_large, false),
+    bad(why) => Shown.shown(gif.Next.bad(why), false),
+  }
+}
+
+// Four pictures. The second leaves a pixel as it was, and its place is empty afterwards; what the third one covers comes back.
+proc test.an_animation() -> Bool {
+  let s = "GIF89a\x03\0\x01\0\x81\0\0\xff\0\0\0\xff\0\0\0\xff\xff\xff\xff!\xff\x0bNETSCAPE2.0\x03\x01\x02\0\0!\xf9\x04\x04\x05\0\0\0,\0\0\0\0\x03\0\x01\0\0\x02\x02\x04P\0!\xf9\x04\x09\x07\0\x03\0,\0\0\0\0\x02\0\x01\0\0\x02\x02\xcc\x0a\0!\xf9\x04\x0c\0\0\0\0,\x02\0\0\0\x01\0\x01\0\0\x02\x02T\x01\0!\xf9\x04\0\x01\0\0\0,\x01\0\0\0\x01\0\x01\0\0\x02\x02\\\x01\0;";
+  let red = 0xff0000ff;
+  let good = match gif.open(s, 3) {
+    ok(m) => {
+      let shown(m, good) = then(s, gif.next(s, m), 50, red, red, red, true);
+      let shown(m, good) = then(s, m, 70, 0x00ff00ff, red, red, good);
+      let shown(m, good) = then(s, m, 0, 0, 0, 0x0000ffff, good);
+      let shown(m, good) = then(s, m, 10, 0, 0xffffffff, red, good);
+      match m {
+        done(m) => {
+          let loops = m.loops;
+          gif.free(m);
+          good && loops == 3
+        },
+        frame(m) => {
+          gif.free(m);
+          false
+        },
+        too_large => false,
+        bad(why) => {
+          Str.drop(why);
+          false
+        },
+      }
+    },
+    too_large => false,
+    bad(why) => {
+      Str.drop(why);
+      false
+    },
+  };
+  Str.drop(s);
+  good
+}
+
+// A text is a picture, too: what stands in front of it says nothing about the next one.
+proc test.a_text_between() -> Bool {
+  let s = "GIF89a\x03\0\x01\0\x81\0\0\xff\0\0\0\xff\0\0\0\xff\xff\xff\xff!\xf9\x04\x05\x0a\0\0\0!\x01\x0c\0\0\0\0\x03\0\x01\0\x08\x08\x01\0\x01a\0,\0\0\0\0\x03\0\x01\0\0\x02\x02\x04P\0;";
+  let red = 0xff0000ff;
+  let good = match gif.open(s, 3) {
+    ok(m) => {
+      let shown(m, good) = then(s, gif.next(s, m), 0, red, red, red, true);
+      match m {
+        done(m) => {
+          gif.free(m);
+          good
+        },
+        frame(m) => {
+          gif.free(m);
+          false
+        },
+        too_large => false,
+        bad(why) => {
+          Str.drop(why);
+          false
+        },
+      }
+    },
+    too_large => false,
+    bad(why) => {
+      Str.drop(why);
+      false
+    },
+  };
+  Str.drop(s);
+  good
+}

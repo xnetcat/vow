@@ -1,0 +1,278 @@
+// Natural numbers, for proofs about sums and products that no `i64` holds. `import "std/laws/natural.vow";`
+//
+// `natural.of(x)` is the number `x`. `natural.Less` and `natural.Ordered` say how two of them stand, and `natural.of_add` and
+// `natural.of_mul` that an `i64` that does not overflow is right.
+
+import "std/eq.vow";
+
+// ----- Natural numbers -----
+
+type natural.N { zero, succ(n: natural.N) }
+
+fn natural.add(a: natural.N, b: natural.N) -> natural.N {
+  match a {
+    zero => b,
+    succ(n) => natural.N.succ(natural.add(n, b)),
+  }
+}
+
+fn natural.mul(a: natural.N, b: natural.N) -> natural.N {
+  match a {
+    zero => natural.N.zero,
+    succ(n) => natural.add(b, natural.mul(n, b)),
+  }
+}
+
+fn natural.add_zero(a: natural.N) -> Eq(natural.N, natural.add(a, natural.N.zero), a) { auto }
+fn natural.add_succ(a: natural.N, b: natural.N) -> Eq(
+  natural.N, natural.add(a, natural.N.succ(b)), natural.N.succ(natural.add(a, b))
+) {
+  auto
+}
+fn natural.add_swap(a: natural.N, b: natural.N) -> Eq(
+  natural.N, natural.add(a, b), natural.add(b, a)
+) {
+  auto
+}
+fn natural.add_group(a: natural.N, b: natural.N, c: natural.N) -> Eq(
+  natural.N, natural.add(natural.add(a, b), c), natural.add(a, natural.add(b, c))
+) {
+  auto
+}
+fn natural.mul_zero(a: natural.N) -> Eq(natural.N, natural.mul(a, natural.N.zero), natural.N.zero) {
+  auto
+}
+fn natural.add_middle(a: natural.N, b: natural.N, c: natural.N) -> Eq(
+  natural.N, natural.add(a, natural.add(b, c)), natural.add(b, natural.add(a, c))
+) {
+  auto
+}
+fn natural.mul_add(a: natural.N, b: natural.N, c: natural.N) -> Eq(
+  natural.N, natural.mul(a, natural.add(b, c)), natural.add(natural.mul(a, b), natural.mul(a, c))
+) {
+  auto
+}
+fn natural.before(a: natural.N) -> natural.N {
+  match a {
+    zero => natural.N.zero,
+    succ(n) => n,
+  }
+}
+
+fn natural.add_cancel(
+  a: natural.N, b: natural.N, c: natural.N, h: Eq(natural.N, natural.add(a, b), natural.add(a, c))
+) -> Eq(natural.N, b, c) {
+  (
+    match a as a returns (h: Eq(natural.N, natural.add(a, b), natural.add(a, c))) -> Eq(
+      natural.N, b, c
+    ) {
+      zero => fn(h: Eq(natural.N, b, c)) => h,
+      succ(n) => fn(
+        h: Eq(natural.N, natural.N.succ(natural.add(n, b)), natural.N.succ(natural.add(n, c)))
+      ) => natural.add_cancel(
+        n, b, c,
+        eq.cong(
+          natural.N, natural.N, natural.before, natural.N.succ(natural.add(n, b)),
+          natural.N.succ(natural.add(n, c)), h
+        ),
+      ),
+    }
+  )(h)
+}
+
+fn natural.add_four(a: natural.N, b: natural.N, c: natural.N, d: natural.N) -> Eq(
+  natural.N, natural.add(natural.add(a, b), natural.add(c, d)),
+  natural.add(natural.add(a, c), natural.add(b, d))
+) {
+  auto
+}
+
+// The number `x`, and 0 for one below 0.
+fn natural.of(x: i64) -> natural.N decreases x {
+  if 0 < x { natural.N.succ(natural.of(x - 1)) } else { natural.N.zero }
+}
+
+fn natural.of_zero(ghost x: i64, ghost is: x <= 0) -> Eq(natural.N, natural.of(x), natural.N.zero) {
+  ghost let _ = natural.of.unfold(x);
+  auto
+}
+
+fn natural.of_next(ghost x: i64, ghost is: 0 < x) -> Eq(
+  natural.N, natural.of(x), natural.N.succ(natural.of(x - 1))
+) {
+  ghost let _ = natural.of.unfold(x);
+  auto
+}
+
+// Sums and products of numbers that fit are those of natural numbers.
+fn natural.of_add(
+  ghost x: i64, ghost y: i64, ghost xlo: 0 <= x, ghost ylo: 0 <= y,
+  ghost fits: x <= 9223372036854775807 - y
+) -> Eq(natural.N, natural.of(x + y), natural.add(natural.of(x), natural.of(y))) decreases x {
+  ghost let is: Eq(natural.N, natural.of(x + y), natural.add(natural.of(x), natural.of(y))) = if 0
+    < x {
+    ghost let less = natural.of_add(x - 1, y, auto, ylo);
+    ghost let a = natural.of_next(x);
+    ghost let b = natural.of_next(x + y);
+    ghost let same: Eq(i64, x + y - 1, x - 1 + y) = auto;
+    auto
+  } else {
+    ghost let a = natural.of_zero(x);
+    ghost let same: Eq(i64, x + y, y) = auto;
+    auto
+  };
+  auto
+}
+
+fn natural.of_mul(
+  ghost x: i64, ghost y: i64, ghost xlo: 0 <= x, ghost ylo: 0 <= y, ghost xhi: x <= 2147483648,
+  ghost yhi: y <= 2147483648
+) -> Eq(natural.N, natural.of(x * y), natural.mul(natural.of(x), natural.of(y))) decreases x {
+  ghost let is: Eq(natural.N, natural.of(x * y), natural.mul(natural.of(x), natural.of(y))) = if 0
+    < x {
+    ghost let less = natural.of_mul(x - 1, y, auto, ylo, auto, yhi);
+    ghost let a = natural.of_next(x);
+    ghost let small: 0 <= (x - 1) * y && (x - 1) * y <= 4611686018427387904 = auto;
+    ghost let b = natural.of_add(y, (x - 1) * y);
+    ghost let same: Eq(i64, x * y, y + (x - 1) * y) = auto;
+    auto
+  } else {
+    ghost let a = natural.of_zero(x);
+    ghost let b = natural.of_zero(x * y);
+    auto
+  };
+  auto
+}
+
+fn natural.is_zero(a: natural.N) -> Bool {
+  match a {
+    zero => true,
+    succ(n) => false,
+  }
+}
+
+// Nothing is larger than itself.
+fn natural.not_more(
+  ghost h: natural.N, ghost w: natural.N,
+  ghost same: Eq(natural.N, natural.add(h, natural.N.succ(w)), h)
+) -> Eq(Bool, true, false) {
+  ghost let none = natural.add_cancel(
+    h, natural.N.succ(w), natural.N.zero,
+    eq.trans(
+      natural.N, natural.add(h, natural.N.succ(w)), h, natural.add(h, natural.N.zero), same,
+      eq.sym(natural.N, natural.add(h, natural.N.zero), h, natural.add_zero(h))
+    ),
+  );
+  ghost let r: Eq(
+    Bool, natural.is_zero(natural.N.succ(w)), natural.is_zero(natural.N.zero)
+  ) = eq.cong(natural.N, Bool, natural.is_zero, natural.N.succ(w), natural.N.zero, none);
+  auto
+}
+
+// ----- Comparing -----
+
+// `a` is less than `b`: by `w` and one.
+type natural.Less(a: natural.N, b: natural.N) {
+  less(ghost w: natural.N, ghost is: Eq(natural.N, b, natural.add(a, natural.N.succ(w)))),
+}
+
+fn natural.shift_less(a: natural.N, w: natural.N, x: natural.N) -> Eq(
+  natural.N, natural.add(natural.add(a, natural.N.succ(w)), x),
+  natural.add(natural.add(a, x), natural.N.succ(w))
+) {
+  auto
+}
+
+// What `-1`, `0` and `1` say about two numbers.
+type natural.Ordered(a: natural.N, b: natural.N, c: i64) {
+  less(ghost is: Eq(i64, c, -1), by: natural.Less(a, b)),
+  same(ghost is: Eq(i64, c, 0), ghost by: Eq(natural.N, a, b)),
+  more(ghost is: Eq(i64, c, 1), by: natural.Less(b, a)),
+}
+
+fn natural.less_more(
+  ghost a: natural.N, ghost b: natural.N, ghost x: natural.N, by: natural.Less(a, b)
+) -> natural.Less(natural.add(a, x), natural.add(b, x)) {
+  let less(w, is) = by;
+  ghost let s = natural.shift_less(a, w, x);
+  natural.Less.less(w, auto)
+}
+
+fn natural.less_same(
+  ghost a: natural.N, ghost b: natural.N, ghost a2: natural.N, ghost b2: natural.N,
+  ghost ae: Eq(natural.N, a, a2), ghost be: Eq(natural.N, b, b2), by: natural.Less(a, b)
+) -> natural.Less(a2, b2) {
+  let less(w, is) = by;
+  natural.Less.less(w, auto)
+}
+
+// ----- `bigint.of` -----
+
+fn natural.of_base(
+  ghost x: i64, ghost y: i64, ghost xlo: 0 <= x, ghost ylo: 0 <= y, ghost xhi: x <= 268435456,
+  ghost yhi: y <= 34359738367
+) -> Eq(natural.N, natural.of(x * y), natural.mul(natural.of(x), natural.of(y))) decreases x {
+  ghost let is: Eq(natural.N, natural.of(x * y), natural.mul(natural.of(x), natural.of(y))) = if 0
+    < x {
+    ghost let less = natural.of_base(x - 1, y, auto, ylo, auto, yhi);
+    ghost let a = natural.of_next(x);
+    ghost let small: 0 <= (x - 1) * y && (x - 1) * y <= 9223372002495037440 = auto;
+    ghost let b = natural.of_add(y, (x - 1) * y);
+    ghost let same: Eq(i64, x * y, y + (x - 1) * y) = auto;
+    auto
+  } else {
+    ghost let a = natural.of_zero(x);
+    ghost let b = natural.of_zero(x * y);
+    auto
+  };
+  auto
+}
+
+fn natural.on_no(c: Bool, ghost x: natural.N, ghost y: natural.N, no: Eq(Bool, c, false)) -> Eq(
+  natural.N, if c { x } else { y }, y
+) {
+  match c as b returns (ghost e: Eq(Bool, b, false)) -> Eq(natural.N, if b { x } else { y }, y) {
+    true => fn(ghost e) => auto,
+    false => fn(ghost e) => auto,
+  } (no)
+}
+
+fn natural.on_yes(c: Bool, ghost x: natural.N, ghost y: natural.N, yes: Eq(Bool, c, true)) -> Eq(
+  natural.N, if c { x } else { y }, x
+) {
+  match c as b returns (ghost e: Eq(Bool, b, true)) -> Eq(natural.N, if b { x } else { y }, x) {
+    true => fn(ghost e) => auto,
+    false => fn(ghost e) => auto,
+  } (yes)
+}
+
+fn natural.ordered_same(
+  ghost a: natural.N, ghost b: natural.N, ghost a2: natural.N, ghost b2: natural.N, ghost c: i64,
+  ghost ae: Eq(natural.N, a, a2), ghost be: Eq(natural.N, b, b2), by: natural.Ordered(a, b, c)
+) -> natural.Ordered(a2, b2, c) {
+  match by {
+    less(is, by) => natural.Ordered.less(is, natural.less_same(a, b, a2, b2, ae, be, by)),
+    same(is, by) => natural.Ordered.same(is, auto),
+    more(is, by) => natural.Ordered.more(is, natural.less_same(b, a, b2, a2, be, ae, by)),
+  }
+}
+
+// Numbers that are the same are compared as such.
+fn natural.ordered_zero(
+  ghost a: natural.N, ghost b: natural.N, ghost c: i64, by: natural.Ordered(a, b, c),
+  ghost same: Eq(natural.N, a, b)
+) -> c == 0 {
+  match by {
+    less(is, by) => {
+      let less(w, sum) = by;
+      ghost let no = natural.not_more(a, w, auto);
+      auto
+    },
+    same(is, by) => auto,
+    more(is, by) => {
+      let less(w, sum) = by;
+      ghost let no = natural.not_more(b, w, auto);
+      auto
+    },
+  }
+}

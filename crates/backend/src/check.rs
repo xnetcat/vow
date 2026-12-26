@@ -74,6 +74,8 @@ pub(crate) struct Uses {
     pub(crate) secret: u8,
     /// Operations on vectors.
     pub(crate) simd: bool,
+    /// The host can end the program (`Options::stoppable`): not from the program, but from who builds it.
+    pub(crate) turns: bool,
     /// Calls of C.
     pub(crate) foreign: bool,
 }
@@ -93,6 +95,7 @@ impl Uses {
             sync: self.sync || other.sync,
             secret: self.secret | other.secret,
             simd: self.simd || other.simd,
+            turns: self.turns || other.turns,
             foreign: self.foreign || other.foreign,
         }
     }

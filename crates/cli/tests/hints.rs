@@ -67,7 +67,7 @@ fn constructs_of_other_languages() {
         ("type C { red, green } fn f(a: C) -> Bool { a == C.red }", "`derive (eq)`"),
         ("fn f(ref s: Str) -> i64 { Str.len(ref s) }", "a call says nothing about lending"),
         ("import \"std/option.vow\"; fn f() -> option.Option(i64) { option.Option.none }", "write `option.Option.none()`"),
-        ("type P { at(x: i64) } fn f() -> P { at(1) }", "a constructor has its type in front: `P.at`"),
+        ("type P { at(x: i64) } fn f() -> P { at(1) }", "a constructor has its type in front: `P.at`\n"),
         ("fn g() -> i64 { 1 } fn f() -> i64 { main.g() }", "`g` is there without a name in front"),
         (
             "import \"std/vec.vow\"; proc d(s: Str) { Str.drop(s) } proc f(v: vec.Vec(Str)) { vec.free_all(v, d) }",
@@ -230,7 +230,14 @@ fn every_command_has_help_and_an_example() {
             c.example.replace("7:3", "2:7").replace("vow new app", "vow new other").split(' ').skip(1).map(String::from).collect();
         let done = run(&app, &args.iter().map(String::as_str).collect::<Vec<_>>());
         // The language server ends with 1 when its input ends without the word for it.
-        assert_eq!(done.status, Some(i32::from(c.name == "lsp")), "{}: {}{}", c.example, done.stdout, done.stderr);
+        // `vow update` leaves what cargo built alone, before it asks the network for anything.
+        let status = match c.name {
+            "lsp" => 1,
+            "update" => 2,
+            "profile" if !cfg!(all(target_os = "linux", target_arch = "x86_64")) => 2,
+            _ => 0,
+        };
+        assert_eq!(done.status, Some(status), "{}: {}{}", c.example, done.stdout, done.stderr);
     }
 }
 

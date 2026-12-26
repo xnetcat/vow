@@ -1,0 +1,1720 @@
+// What the vector operations do, for proofs. `import "std/laws/simd.vow";`
+//
+// A vector is a list of numbers, its lanes, and every operation of `std/simd.vow` and `std/simd32.vow` is a function of lists: the table
+// `simd.says` has what lane `i` of a result is. Thirteen axioms say that the 295 functions do that: two for the operations, two that a
+// vector is its lanes, two for what a lane can hold, six for loads and stores, and one for `bits`. A program that does not import
+// this file assumes nothing about them.
+//
+// The table and the functions can both be run, and `crates/cli/tests/simd_laws.rs` compares them for every entry.
+
+import "std/simd.vow";
+import "std/simd32.vow";
+import "std/eq.vow";
+
+// ----- The types of vectors -----
+
+type simd.Ints { u8x16, i16x8, i32x4, i64x2, u8x32, i16x16, i32x8, i64x4 }
+
+type simd.Floats { f32x4, f64x2, f32x8, f64x4 }
+
+fn simd.OfInts(k: simd.Ints) -> Type {
+  match k {
+    u8x16 => simd.u8x16,
+    i16x8 => simd.i16x8,
+    i32x4 => simd.i32x4,
+    i64x2 => simd.i64x2,
+    u8x32 => simd32.u8x32,
+    i16x16 => simd32.i16x16,
+    i32x8 => simd32.i32x8,
+    i64x4 => simd32.i64x4,
+  }
+}
+
+fn simd.OfFloats(k: simd.Floats) -> Type {
+  match k {
+    f32x4 => simd.f32x4,
+    f64x2 => simd.f64x2,
+    f32x8 => simd32.f32x8,
+    f64x4 => simd32.f64x4,
+  }
+}
+
+// How many numbers there are.
+fn simd.lanes(k: simd.Ints) -> i64 {
+  match k {
+    u8x16 => 16,
+    i16x8 => 8,
+    i32x4 => 4,
+    i64x2 => 2,
+    u8x32 => 32,
+    i16x16 => 16,
+    i32x8 => 8,
+    i64x4 => 4,
+  }
+}
+
+fn simd.float_lanes(k: simd.Floats) -> i64 {
+  match k {
+    f32x4 => 4,
+    f64x2 => 2,
+    f32x8 => 8,
+    f64x4 => 4,
+  }
+}
+
+// The bits of a number.
+fn simd.size(k: simd.Ints) -> i64 {
+  match k {
+    u8x16 => 8,
+    i16x8 => 16,
+    i32x4 => 32,
+    i64x2 => 64,
+    u8x32 => 8,
+    i16x16 => 16,
+    i32x8 => 32,
+    i64x4 => 64,
+  }
+}
+
+// 16 bytes have 2 to the power of this many numbers.
+fn simd.block(k: simd.Ints) -> i64 {
+  match k {
+    u8x16 => 4,
+    i16x8 => 3,
+    i32x4 => 2,
+    i64x2 => 1,
+    u8x32 => 4,
+    i16x16 => 3,
+    i32x8 => 2,
+    i64x4 => 1,
+  }
+}
+
+fn simd.float_block(k: simd.Floats) -> i64 {
+  match k {
+    f32x4 => 2,
+    f64x2 => 1,
+    f32x8 => 2,
+    f64x4 => 1,
+  }
+}
+
+// Other vectors with as many bytes: with numbers twice as large, half as large, of one byte, and with floats of the same size. Where
+// there are none it is `k`.
+fn simd.wide(k: simd.Ints) -> simd.Ints {
+  match k {
+    u8x16 => simd.Ints.i16x8,
+    i16x8 => simd.Ints.i32x4,
+    i32x4 => simd.Ints.i64x2,
+    i64x2 => simd.Ints.i64x2,
+    u8x32 => simd.Ints.i16x16,
+    i16x16 => simd.Ints.i32x8,
+    i32x8 => simd.Ints.i64x4,
+    i64x4 => simd.Ints.i64x4,
+  }
+}
+
+fn simd.narrow(k: simd.Ints) -> simd.Ints {
+  match k {
+    u8x16 => simd.Ints.u8x16,
+    i16x8 => simd.Ints.u8x16,
+    i32x4 => simd.Ints.i16x8,
+    i64x2 => simd.Ints.i32x4,
+    u8x32 => simd.Ints.u8x32,
+    i16x16 => simd.Ints.u8x32,
+    i32x8 => simd.Ints.i16x16,
+    i64x4 => simd.Ints.i32x8,
+  }
+}
+
+fn simd.bytes(k: simd.Ints) -> simd.Ints {
+  match k {
+    u8x16 => simd.Ints.u8x16,
+    i16x8 => simd.Ints.u8x16,
+    i32x4 => simd.Ints.u8x16,
+    i64x2 => simd.Ints.u8x16,
+    u8x32 => simd.Ints.u8x32,
+    i16x16 => simd.Ints.u8x32,
+    i32x8 => simd.Ints.u8x32,
+    i64x4 => simd.Ints.u8x32,
+  }
+}
+
+fn simd.floats(k: simd.Ints) -> simd.Floats {
+  match k {
+    u8x16 => simd.Floats.f32x4,
+    i16x8 => simd.Floats.f32x4,
+    i32x4 => simd.Floats.f32x4,
+    i64x2 => simd.Floats.f64x2,
+    u8x32 => simd.Floats.f32x8,
+    i16x16 => simd.Floats.f32x8,
+    i32x8 => simd.Floats.f32x8,
+    i64x4 => simd.Floats.f64x4,
+  }
+}
+
+fn simd.mask(k: simd.Floats) -> simd.Ints {
+  match k {
+    f32x4 => simd.Ints.i32x4,
+    f64x2 => simd.Ints.i64x2,
+    f32x8 => simd.Ints.i32x8,
+    f64x4 => simd.Ints.i64x4,
+  }
+}
+
+fn simd.other_float(k: simd.Floats) -> simd.Floats {
+  match k {
+    f32x4 => simd.Floats.f64x2,
+    f64x2 => simd.Floats.f32x4,
+    f32x8 => simd.Floats.f64x4,
+    f64x4 => simd.Floats.f32x8,
+  }
+}
+
+// The vectors of half as many bytes and of twice as many.
+fn simd.half(k: simd.Ints) -> simd.Ints {
+  match k {
+    u8x16 => simd.Ints.u8x16,
+    i16x8 => simd.Ints.i16x8,
+    i32x4 => simd.Ints.i32x4,
+    i64x2 => simd.Ints.i64x2,
+    u8x32 => simd.Ints.u8x16,
+    i16x16 => simd.Ints.i16x8,
+    i32x8 => simd.Ints.i32x4,
+    i64x4 => simd.Ints.i64x2,
+  }
+}
+
+fn simd.double(k: simd.Ints) -> simd.Ints {
+  match k {
+    u8x16 => simd.Ints.u8x32,
+    i16x8 => simd.Ints.i16x16,
+    i32x4 => simd.Ints.i32x8,
+    i64x2 => simd.Ints.i64x4,
+    u8x32 => simd.Ints.u8x32,
+    i16x16 => simd.Ints.i16x16,
+    i32x8 => simd.Ints.i32x8,
+    i64x4 => simd.Ints.i64x4,
+  }
+}
+
+fn simd.float_half(k: simd.Floats) -> simd.Floats {
+  match k {
+    f32x4 => simd.Floats.f32x4,
+    f64x2 => simd.Floats.f64x2,
+    f32x8 => simd.Floats.f32x4,
+    f64x4 => simd.Floats.f64x2,
+  }
+}
+
+fn simd.float_double(k: simd.Floats) -> simd.Floats {
+  match k {
+    f32x4 => simd.Floats.f32x8,
+    f64x2 => simd.Floats.f64x4,
+    f32x8 => simd.Floats.f32x8,
+    f64x4 => simd.Floats.f64x4,
+  }
+}
+
+// ----- Lanes -----
+
+// The number in lane `i`, or 0 where there is no such lane.
+fn simd.at(k: simd.Ints) -> (v: simd.OfInts(k), i: i64) -> i64 {
+  match k as k returns (v: simd.OfInts(k), i: i64) -> i64 {
+    u8x16 => fn(v: simd.u8x16, i: i64) => if 0 <= i && i < 16 { simd.u8x16.lane(v, i) } else { 0 },
+    i16x8 => fn(v: simd.i16x8, i: i64) => if 0 <= i && i < 8 { simd.i16x8.lane(v, i) } else { 0 },
+    i32x4 => fn(v: simd.i32x4, i: i64) => if 0 <= i && i < 4 { simd.i32x4.lane(v, i) } else { 0 },
+    i64x2 => fn(v: simd.i64x2, i: i64) => if 0 <= i && i < 2 { simd.i64x2.lane(v, i) } else { 0 },
+    u8x32 => fn(v: simd32.u8x32, i: i64) => if 0 <= i && i < 32 {
+      simd32.u8x32.lane(v, i)
+    } else {
+      0
+    },
+    i16x16 => fn(v: simd32.i16x16, i: i64) => if 0 <= i && i < 16 {
+      simd32.i16x16.lane(v, i)
+    } else {
+      0
+    },
+    i32x8 => fn(v: simd32.i32x8, i: i64) => if 0 <= i && i < 8 {
+      simd32.i32x8.lane(v, i)
+    } else {
+      0
+    },
+    i64x4 => fn(v: simd32.i64x4, i: i64) => if 0 <= i && i < 4 {
+      simd32.i64x4.lane(v, i)
+    } else {
+      0
+    },
+  }
+}
+
+fn simd.float_at(k: simd.Floats) -> (v: simd.OfFloats(k), i: i64) -> f64 {
+  match k as k returns (v: simd.OfFloats(k), i: i64) -> f64 {
+    f32x4 => fn(v: simd.f32x4, i: i64) => if 0 <= i && i < 4 { simd.f32x4.lane(v, i) } else { 0.0 },
+    f64x2 => fn(v: simd.f64x2, i: i64) => if 0 <= i && i < 2 { simd.f64x2.lane(v, i) } else { 0.0 },
+    f32x8 => fn(v: simd32.f32x8, i: i64) => if 0 <= i && i < 8 {
+      simd32.f32x8.lane(v, i)
+    } else {
+      0.0
+    },
+    f64x4 => fn(v: simd32.f64x4, i: i64) => if 0 <= i && i < 4 {
+      simd32.f64x4.lane(v, i)
+    } else {
+      0.0
+    },
+  }
+}
+
+// ----- Numbers -----
+
+// The low bits of `x` that a lane has.
+fn simd.low(k: simd.Ints, x: i64) -> i64 {
+  if simd.size(k) == 8 {
+    i64.and(x, 255)
+  } else if simd.size(k) == 16 {
+    i64.shr_s(i64.shl(x, 48), 48)
+  } else if simd.size(k) == 32 {
+    i64.shr_s(i64.shl(x, 32), 32)
+  } else {
+    x
+  }
+}
+
+fn simd.rounded(k: simd.Floats, x: f64) -> f64 {
+  if simd.float_block(k) == 2 { F32s.round(x) } else { x }
+}
+
+// The bits of the lane `x` as a number without a sign.
+fn simd.unsigned(k: simd.Ints, x: i64) -> i64 {
+  if simd.size(k) == 16 {
+    i64.and(x, 65535)
+  } else if simd.size(k) == 32 {
+    i64.and(x, 4294967295)
+  } else {
+    x
+  }
+}
+
+// The nearest number that fits.
+fn simd.nearest(k: simd.Ints, x: i64) -> i64 {
+  let least = if simd.size(k) == 8 { 0 } else if simd.size(k) == 16 { -32768 } else { -2147483648 };
+  let most = if simd.size(k) == 8 { 255 } else if simd.size(k) == 16 { 32767 } else { 2147483647 };
+  if x < least { least } else if most < x { most } else { x }
+}
+
+// Whether the highest bit of the lane `x` is 1.
+fn simd.top(k: simd.Ints, x: i64) -> Bool { if simd.size(k) == 8 { 127 < x } else { x < 0 } }
+
+// All bits of a lane 1 or all 0.
+fn simd.all(k: simd.Ints, is: Bool) -> i64 { if is { simd.low(k, -1) } else { 0 } }
+
+type simd.One { not, shl(by: i64), shr_u(by: i64), shr_s(by: i64) }
+
+fn simd.one(k: simd.Ints, f: simd.One, x: i64) -> i64 {
+  match f {
+    not => simd.low(k, i64.xor(x, -1)),
+    shl(by) => simd.low(k, i64.shl(x, i64.and(by, simd.size(k) - 1))),
+    shr_u(by) => simd.low(k, i64.shr_u(simd.unsigned(k, x), i64.and(by, simd.size(k) - 1))),
+    shr_s(by) => i64.shr_s(x, i64.and(by, simd.size(k) - 1)),
+  }
+}
+
+type simd.Two { add, sub, mul, add_sat, sub_sat, min, max, eq, lt, and, or, xor }
+
+fn simd.two(k: simd.Ints, f: simd.Two, x: i64, y: i64) -> i64 {
+  match f {
+    add => simd.low(k, x + y),
+    sub => simd.low(k, x - y),
+    mul => simd.low(k, x * y),
+    add_sat => simd.nearest(k, x + y),
+    sub_sat => simd.nearest(k, x - y),
+    min => if x < y { x } else { y },
+    max => if x < y { y } else { x },
+    eq => simd.all(k, x == y),
+    lt => simd.all(k, x < y),
+    and => i64.and(x, y),
+    or => i64.or(x, y),
+    xor => i64.xor(x, y),
+  }
+}
+
+type simd.FloatOne { neg, abs, sqrt }
+
+fn simd.float_one(k: simd.Floats, f: simd.FloatOne, x: f64) -> f64 {
+  match f {
+    neg => f64.neg(x),
+    abs => f64.abs(x),
+    sqrt => simd.rounded(k, f64.sqrt(x)),
+  }
+}
+
+type simd.FloatTwo { add, sub, mul, div, min, max }
+
+fn simd.float_two(k: simd.Floats, f: simd.FloatTwo, x: f64, y: f64) -> f64 {
+  match f {
+    add => simd.rounded(k, x +. y),
+    sub => simd.rounded(k, x -. y),
+    mul => simd.rounded(k, x *. y),
+    div => simd.rounded(k, x /. y),
+    min => f64.min(x, y),
+    max => f64.max(x, y),
+  }
+}
+
+type simd.Compare { eq, lt, le }
+
+fn simd.compare(f: simd.Compare, x: f64, y: f64) -> Bool {
+  match f {
+    eq => x ==. y,
+    lt => x <. y,
+    le => x <=. y,
+  }
+}
+
+// ----- Operations -----
+
+// An operation with its arguments, whose result is a vector of whole numbers.
+type simd.Op(k: simd.Ints) {
+  splat(x: i64),
+  with_lane(v: simd.OfInts(k), at: i64, x: i64),
+  one(f: simd.One, v: simd.OfInts(k)),
+  two(f: simd.Two, a: simd.OfInts(k), b: simd.OfInts(k)),
+  compare(f: simd.Compare, a: simd.OfFloats(simd.floats(k)), b: simd.OfFloats(simd.floats(k))),
+  select(mask: simd.OfInts(k), a: simd.OfInts(k), b: simd.OfInts(k)),
+  shuffle(v: simd.OfInts(k), at: simd.OfInts(k)),
+  narrow(a: simd.OfInts(simd.wide(k)), b: simd.OfInts(simd.wide(k))),
+  widen(hi: Bool, v: simd.OfInts(simd.narrow(k))),
+  of_bytes(v: simd.OfInts(simd.bytes(k))),
+  bytes_of(from: simd.Ints, v: simd.OfInts(from)),
+  part(hi: Bool, v: simd.OfInts(simd.double(k))),
+  join(lo: simd.OfInts(simd.half(k)), hi: simd.OfInts(simd.half(k))),
+  make(a: i64, b: i64),
+}
+
+// The same for floats.
+type simd.FloatOp(k: simd.Floats) {
+  splat(x: f64),
+  with_lane(v: simd.OfFloats(k), at: i64, x: f64),
+  one(f: simd.FloatOne, v: simd.OfFloats(k)),
+  two(f: simd.FloatTwo, a: simd.OfFloats(k), b: simd.OfFloats(k)),
+  select(mask: simd.OfInts(simd.mask(k)), a: simd.OfFloats(k), b: simd.OfFloats(k)),
+  narrow(a: simd.OfFloats(simd.other_float(k)), b: simd.OfFloats(simd.other_float(k))),
+  widen(hi: Bool, v: simd.OfFloats(simd.other_float(k))),
+  part(hi: Bool, v: simd.OfFloats(simd.float_double(k))),
+  join(lo: simd.OfFloats(simd.float_half(k)), hi: simd.OfFloats(simd.float_half(k))),
+  of_ints(v: simd.OfInts(simd.mask(k))),
+}
+
+// Where lane `i` of a `narrow` comes from, in 16 bytes with `2^b` numbers: from the first vector in the first half of the lanes, and
+// each 16 bytes for themselves.
+fn simd.from_first(b: i64, i: i64) -> Bool { i64.and(i, i64.shl(1, b) - 1) < i64.shl(1, b - 1) }
+
+fn simd.from_lane(b: i64, i: i64) -> i64 {
+  i64.shl(i64.shr_u(i, b), b - 1) + i64.and(i, i64.shl(1, b - 1) - 1)
+}
+
+// Where lane `i` of a `widen` comes from: the lower or the upper half of each 16 bytes.
+fn simd.widen_from(b: i64, hi: Bool, i: i64) -> i64 {
+  i64.shl(i64.shr_u(i, b), b + 1) + i64.and(i, i64.shl(1, b) - 1)
+    + (if hi { i64.shl(1, b) } else { 0 })
+}
+
+// The number of the bytes `f(i) .. f(i + n - 1)`, the lowest first.
+fn simd.of_bytes(f: (i: i64) -> i64, i: i64, n: i64) -> i64 {
+  let two = f(i) + i64.shl(f(i + 1), 8);
+  let four = if 2 < n { two + i64.shl(f(i + 2) + i64.shl(f(i + 3), 8), 16) } else { two };
+  if 4 < n {
+    four
+      + i64.shl(f(i + 4) + i64.shl(f(i + 5) + i64.shl(f(i + 6) + i64.shl(f(i + 7), 8), 8), 8), 32)
+  } else {
+    four
+  }
+}
+
+// ----- The table -----
+
+// What is in lane `i` of the result of an operation.
+fn simd.says(k: simd.Ints, op: simd.Op(k), i: i64) -> i64 {
+  match op {
+    splat(x) => simd.low(k, x),
+    with_lane(v, at, x) => if i == at { simd.low(k, x) } else { simd.at(k)(v, i) },
+    one(f, v) => simd.one(k, f, simd.at(k)(v, i)),
+    two(f, a, b) => simd.two(k, f, simd.at(k)(a, i), simd.at(k)(b, i)),
+    compare(f, a, b) => simd.all(
+      k, simd.compare(f, simd.float_at(simd.floats(k))(a, i), simd.float_at(simd.floats(k))(b, i))
+    ),
+    select(mask, a, b) => if simd.top(k, simd.at(k)(mask, i)) {
+      simd.at(k)(a, i)
+    } else {
+      simd.at(k)(b, i)
+    },
+    shuffle(v, at) => if simd.at(k)(at, i) < 16 {
+      simd.at(k)(v, i64.and(i, -16) + simd.at(k)(at, i))
+    } else {
+      0
+    },
+    narrow(a, b) => simd.nearest(
+      k,
+      simd.at(simd.wide(k))(
+        if simd.from_first(simd.block(k), i) { a } else { b }, simd.from_lane(simd.block(k), i)
+      ),
+    ),
+    widen(hi, v) => simd.at(simd.narrow(k))(v, simd.widen_from(simd.block(k), hi, i)),
+    of_bytes(v) => simd.low(
+      k,
+      simd.of_bytes(
+        fn(j: i64) => simd.at(simd.bytes(k))(v, j), i * i64.shr_u(simd.size(k), 3),
+        i64.shr_u(simd.size(k), 3)
+      ),
+    ),
+    bytes_of(from, v) => i64.and(
+      i64.shr_u(
+        simd.at(from)(v, i64.shr_u(i, 4 - simd.block(from))),
+        8 * i64.and(i, i64.shr_u(simd.size(from), 3) - 1)
+      ),
+      255
+    ),
+    part(hi, v) => simd.at(simd.double(k))(v, if hi { i + simd.lanes(k) } else { i }),
+    join(lo, hi) => if i < simd.lanes(simd.half(k)) {
+      simd.at(simd.half(k))(lo, i)
+    } else {
+      simd.at(simd.half(k))(hi, i - simd.lanes(simd.half(k)))
+    },
+    make(a, b) => if i == 0 { a } else { b },
+  }
+}
+
+fn simd.float_says(k: simd.Floats, op: simd.FloatOp(k), i: i64) -> f64 {
+  match op {
+    splat(x) => simd.rounded(k, x),
+    with_lane(v, at, x) => if i == at { simd.rounded(k, x) } else { simd.float_at(k)(v, i) },
+    one(f, v) => simd.float_one(k, f, simd.float_at(k)(v, i)),
+    two(f, a, b) => simd.float_two(k, f, simd.float_at(k)(a, i), simd.float_at(k)(b, i)),
+    select(mask, a, b) => if simd.at(simd.mask(k))(mask, i) < 0 {
+      simd.float_at(k)(a, i)
+    } else {
+      simd.float_at(k)(b, i)
+    },
+    narrow(a, b) => simd.rounded(
+      k,
+      simd.float_at(simd.other_float(k))(
+        if simd.from_first(simd.float_block(k), i) { a } else { b },
+        simd.from_lane(simd.float_block(k), i)
+      ),
+    ),
+    widen(hi, v) => simd.float_at(simd.other_float(k))(
+      v, simd.widen_from(simd.float_block(k), hi, i)
+    ),
+    part(hi, v) => simd.float_at(simd.float_double(k))(
+      v, if hi { i + simd.float_lanes(k) } else { i }
+    ),
+    join(lo, hi) => if i < simd.float_lanes(simd.float_half(k)) {
+      simd.float_at(simd.float_half(k))(lo, i)
+    } else {
+      simd.float_at(simd.float_half(k))(hi, i - simd.float_lanes(simd.float_half(k)))
+    },
+    of_ints(v) => simd.rounded(k, f64.from_i64(simd.at(simd.mask(k))(v, i))),
+  }
+}
+
+// ----- The functions -----
+
+// Whether there is a function for `op`: not every type has every operation.
+fn simd.has(k: simd.Ints) -> (op: simd.Op(k)) -> Bool {
+  match k as k returns (op: simd.Op(k)) -> Bool {
+    u8x16 => fn(op: simd.Op(simd.Ints.u8x16)) => match op {
+      splat(x) => true,
+      with_lane(v, at, x) => 0 <= at && at < 16,
+      one(f, v) => match f {
+        not => true,
+        shl(by) => true,
+        shr_u(by) => true,
+        _ => false,
+      },
+      two(f, a, b) => match f {
+        add => true,
+        sub => true,
+        add_sat => true,
+        sub_sat => true,
+        min => true,
+        max => true,
+        eq => true,
+        lt => true,
+        and => true,
+        or => true,
+        xor => true,
+        _ => false,
+      },
+      select(mask, a, b) => true,
+      shuffle(v, at) => true,
+      narrow(a, b) => true,
+      bytes_of(from, v) => match from {
+        i16x8 => true,
+        i32x4 => true,
+        i64x2 => true,
+        _ => false,
+      },
+      part(hi, v) => true,
+      _ => false,
+    },
+    i16x8 => fn(op: simd.Op(simd.Ints.i16x8)) => match op {
+      splat(x) => true,
+      with_lane(v, at, x) => 0 <= at && at < 8,
+      one(f, v) => true,
+      two(f, a, b) => true,
+      select(mask, a, b) => true,
+      narrow(a, b) => true,
+      widen(hi, v) => true,
+      of_bytes(v) => true,
+      part(hi, v) => true,
+      _ => false,
+    },
+    i32x4 => fn(op: simd.Op(simd.Ints.i32x4)) => match op {
+      splat(x) => true,
+      with_lane(v, at, x) => 0 <= at && at < 4,
+      one(f, v) => true,
+      two(f, a, b) => match f {
+        add => true,
+        sub => true,
+        mul => true,
+        min => true,
+        max => true,
+        eq => true,
+        lt => true,
+        and => true,
+        or => true,
+        xor => true,
+        _ => false,
+      },
+      compare(f, a, b) => true,
+      select(mask, a, b) => true,
+      widen(hi, v) => true,
+      of_bytes(v) => true,
+      part(hi, v) => true,
+      _ => false,
+    },
+    i64x2 => fn(op: simd.Op(simd.Ints.i64x2)) => match op {
+      splat(x) => true,
+      with_lane(v, at, x) => 0 <= at && at < 2,
+      one(f, v) => match f {
+        not => true,
+        shl(by) => true,
+        shr_u(by) => true,
+        _ => false,
+      },
+      two(f, a, b) => match f {
+        add => true,
+        sub => true,
+        eq => true,
+        lt => true,
+        and => true,
+        or => true,
+        xor => true,
+        _ => false,
+      },
+      compare(f, a, b) => true,
+      select(mask, a, b) => true,
+      widen(hi, v) => true,
+      of_bytes(v) => true,
+      part(hi, v) => true,
+      make(a, b) => true,
+      _ => false,
+    },
+    u8x32 => fn(op: simd.Op(simd.Ints.u8x32)) => match op {
+      splat(x) => true,
+      with_lane(v, at, x) => 0 <= at && at < 32,
+      one(f, v) => match f {
+        not => true,
+        shl(by) => true,
+        shr_u(by) => true,
+        _ => false,
+      },
+      two(f, a, b) => match f {
+        add => true,
+        sub => true,
+        add_sat => true,
+        sub_sat => true,
+        min => true,
+        max => true,
+        eq => true,
+        lt => true,
+        and => true,
+        or => true,
+        xor => true,
+        _ => false,
+      },
+      select(mask, a, b) => true,
+      shuffle(v, at) => true,
+      narrow(a, b) => true,
+      bytes_of(from, v) => match from {
+        i16x16 => true,
+        i32x8 => true,
+        i64x4 => true,
+        _ => false,
+      },
+      join(lo, hi) => true,
+      _ => false,
+    },
+    i16x16 => fn(op: simd.Op(simd.Ints.i16x16)) => match op {
+      splat(x) => true,
+      with_lane(v, at, x) => 0 <= at && at < 16,
+      one(f, v) => true,
+      two(f, a, b) => true,
+      select(mask, a, b) => true,
+      narrow(a, b) => true,
+      widen(hi, v) => true,
+      of_bytes(v) => true,
+      join(lo, hi) => true,
+      _ => false,
+    },
+    i32x8 => fn(op: simd.Op(simd.Ints.i32x8)) => match op {
+      splat(x) => true,
+      with_lane(v, at, x) => 0 <= at && at < 8,
+      one(f, v) => true,
+      two(f, a, b) => match f {
+        add => true,
+        sub => true,
+        mul => true,
+        min => true,
+        max => true,
+        eq => true,
+        lt => true,
+        and => true,
+        or => true,
+        xor => true,
+        _ => false,
+      },
+      compare(f, a, b) => true,
+      select(mask, a, b) => true,
+      widen(hi, v) => true,
+      of_bytes(v) => true,
+      join(lo, hi) => true,
+      _ => false,
+    },
+    i64x4 => fn(op: simd.Op(simd.Ints.i64x4)) => match op {
+      splat(x) => true,
+      with_lane(v, at, x) => 0 <= at && at < 4,
+      one(f, v) => match f {
+        not => true,
+        shl(by) => true,
+        shr_u(by) => true,
+        _ => false,
+      },
+      two(f, a, b) => match f {
+        add => true,
+        sub => true,
+        eq => true,
+        lt => true,
+        and => true,
+        or => true,
+        xor => true,
+        _ => false,
+      },
+      compare(f, a, b) => true,
+      select(mask, a, b) => true,
+      widen(hi, v) => true,
+      of_bytes(v) => true,
+      join(lo, hi) => true,
+      _ => false,
+    },
+  }
+}
+
+// The result of an operation, by the function for it.
+fn simd.run(k: simd.Ints) -> (op: simd.Op(k)) -> simd.OfInts(k) {
+  match k as k returns (op: simd.Op(k)) -> simd.OfInts(k) {
+    u8x16 => fn(op: simd.Op(simd.Ints.u8x16)) => match op {
+      splat(x) => simd.u8x16.splat(x),
+      with_lane(v, at, x) => if 0 <= at && at < 16 { simd.u8x16.with_lane(v, at, x) } else { v },
+      one(f, v) => match f {
+        not => simd.u8x16.not(v),
+        shl(by) => simd.u8x16.shl(v, by),
+        shr_u(by) => simd.u8x16.shr_u(v, by),
+        _ => simd.u8x16.splat(0),
+      },
+      two(f, a, b) => match f {
+        add => simd.u8x16.add(a, b),
+        sub => simd.u8x16.sub(a, b),
+        add_sat => simd.u8x16.add_sat(a, b),
+        sub_sat => simd.u8x16.sub_sat(a, b),
+        min => simd.u8x16.min(a, b),
+        max => simd.u8x16.max(a, b),
+        eq => simd.u8x16.eq(a, b),
+        lt => simd.u8x16.lt(a, b),
+        and => simd.u8x16.and(a, b),
+        or => simd.u8x16.or(a, b),
+        xor => simd.u8x16.xor(a, b),
+        _ => simd.u8x16.splat(0),
+      },
+      select(mask, a, b) => simd.u8x16.select(mask, a, b),
+      shuffle(v, at) => simd.u8x16.shuffle(v, at),
+      narrow(a, b) => simd.u8x16.narrow(a, b),
+      bytes_of(from, v) => (
+        match from as from returns (v: simd.OfInts(from)) -> simd.u8x16 {
+          i16x8 => fn(v: simd.i16x8) => simd.i16x8.bytes(v),
+          i32x4 => fn(v: simd.i32x4) => simd.i32x4.bytes(v),
+          i64x2 => fn(v: simd.i64x2) => simd.i64x2.bytes(v),
+          u8x16 => fn(v: simd.u8x16) => simd.u8x16.splat(0),
+          u8x32 => fn(v: simd32.u8x32) => simd.u8x16.splat(0),
+          i16x16 => fn(v: simd32.i16x16) => simd.u8x16.splat(0),
+          i32x8 => fn(v: simd32.i32x8) => simd.u8x16.splat(0),
+          i64x4 => fn(v: simd32.i64x4) => simd.u8x16.splat(0),
+        }
+      )(v),
+      part(hi, v) => if hi { simd32.u8x32.hi(v) } else { simd32.u8x32.lo(v) },
+      _ => simd.u8x16.splat(0),
+    },
+    i16x8 => fn(op: simd.Op(simd.Ints.i16x8)) => match op {
+      splat(x) => simd.i16x8.splat(x),
+      with_lane(v, at, x) => if 0 <= at && at < 8 { simd.i16x8.with_lane(v, at, x) } else { v },
+      one(f, v) => match f {
+        not => simd.i16x8.not(v),
+        shl(by) => simd.i16x8.shl(v, by),
+        shr_u(by) => simd.i16x8.shr_u(v, by),
+        shr_s(by) => simd.i16x8.shr_s(v, by),
+      },
+      two(f, a, b) => match f {
+        add => simd.i16x8.add(a, b),
+        sub => simd.i16x8.sub(a, b),
+        mul => simd.i16x8.mul(a, b),
+        add_sat => simd.i16x8.add_sat(a, b),
+        sub_sat => simd.i16x8.sub_sat(a, b),
+        min => simd.i16x8.min(a, b),
+        max => simd.i16x8.max(a, b),
+        eq => simd.i16x8.eq(a, b),
+        lt => simd.i16x8.lt(a, b),
+        and => simd.i16x8.and(a, b),
+        or => simd.i16x8.or(a, b),
+        xor => simd.i16x8.xor(a, b),
+      },
+      select(mask, a, b) => simd.i16x8.select(mask, a, b),
+      narrow(a, b) => simd.i16x8.narrow(a, b),
+      widen(hi, v) => if hi { simd.i16x8.widen_hi(v) } else { simd.i16x8.widen_lo(v) },
+      of_bytes(v) => simd.i16x8.of_bytes(v),
+      part(hi, v) => if hi { simd32.i16x16.hi(v) } else { simd32.i16x16.lo(v) },
+      _ => simd.i16x8.splat(0),
+    },
+    i32x4 => fn(op: simd.Op(simd.Ints.i32x4)) => match op {
+      splat(x) => simd.i32x4.splat(x),
+      with_lane(v, at, x) => if 0 <= at && at < 4 { simd.i32x4.with_lane(v, at, x) } else { v },
+      one(f, v) => match f {
+        not => simd.i32x4.not(v),
+        shl(by) => simd.i32x4.shl(v, by),
+        shr_u(by) => simd.i32x4.shr_u(v, by),
+        shr_s(by) => simd.i32x4.shr_s(v, by),
+      },
+      two(f, a, b) => match f {
+        add => simd.i32x4.add(a, b),
+        sub => simd.i32x4.sub(a, b),
+        mul => simd.i32x4.mul(a, b),
+        min => simd.i32x4.min(a, b),
+        max => simd.i32x4.max(a, b),
+        eq => simd.i32x4.eq(a, b),
+        lt => simd.i32x4.lt(a, b),
+        and => simd.i32x4.and(a, b),
+        or => simd.i32x4.or(a, b),
+        xor => simd.i32x4.xor(a, b),
+        _ => simd.i32x4.splat(0),
+      },
+      compare(f, a, b) => match f {
+        eq => simd.f32x4.eq(a, b),
+        lt => simd.f32x4.lt(a, b),
+        le => simd.f32x4.le(a, b),
+      },
+      select(mask, a, b) => simd.i32x4.select(mask, a, b),
+      widen(hi, v) => if hi { simd.i32x4.widen_hi(v) } else { simd.i32x4.widen_lo(v) },
+      of_bytes(v) => simd.i32x4.of_bytes(v),
+      part(hi, v) => if hi { simd32.i32x8.hi(v) } else { simd32.i32x8.lo(v) },
+      _ => simd.i32x4.splat(0),
+    },
+    i64x2 => fn(op: simd.Op(simd.Ints.i64x2)) => match op {
+      splat(x) => simd.i64x2.splat(x),
+      with_lane(v, at, x) => if 0 <= at && at < 2 { simd.i64x2.with_lane(v, at, x) } else { v },
+      one(f, v) => match f {
+        not => simd.i64x2.not(v),
+        shl(by) => simd.i64x2.shl(v, by),
+        shr_u(by) => simd.i64x2.shr_u(v, by),
+        _ => simd.i64x2.splat(0),
+      },
+      two(f, a, b) => match f {
+        add => simd.i64x2.add(a, b),
+        sub => simd.i64x2.sub(a, b),
+        eq => simd.i64x2.eq(a, b),
+        lt => simd.i64x2.lt(a, b),
+        and => simd.i64x2.and(a, b),
+        or => simd.i64x2.or(a, b),
+        xor => simd.i64x2.xor(a, b),
+        _ => simd.i64x2.splat(0),
+      },
+      compare(f, a, b) => match f {
+        eq => simd.f64x2.eq(a, b),
+        lt => simd.f64x2.lt(a, b),
+        le => simd.f64x2.le(a, b),
+      },
+      select(mask, a, b) => simd.i64x2.select(mask, a, b),
+      widen(hi, v) => if hi { simd.i64x2.widen_hi(v) } else { simd.i64x2.widen_lo(v) },
+      of_bytes(v) => simd.i64x2.of_bytes(v),
+      part(hi, v) => if hi { simd32.i64x4.hi(v) } else { simd32.i64x4.lo(v) },
+      make(a, b) => simd.i64x2.make(a, b),
+      _ => simd.i64x2.splat(0),
+    },
+    u8x32 => fn(op: simd.Op(simd.Ints.u8x32)) => match op {
+      splat(x) => simd32.u8x32.splat(x),
+      with_lane(v, at, x) => if 0 <= at && at < 32 { simd32.u8x32.with_lane(v, at, x) } else { v },
+      one(f, v) => match f {
+        not => simd32.u8x32.not(v),
+        shl(by) => simd32.u8x32.shl(v, by),
+        shr_u(by) => simd32.u8x32.shr_u(v, by),
+        _ => simd32.u8x32.splat(0),
+      },
+      two(f, a, b) => match f {
+        add => simd32.u8x32.add(a, b),
+        sub => simd32.u8x32.sub(a, b),
+        add_sat => simd32.u8x32.add_sat(a, b),
+        sub_sat => simd32.u8x32.sub_sat(a, b),
+        min => simd32.u8x32.min(a, b),
+        max => simd32.u8x32.max(a, b),
+        eq => simd32.u8x32.eq(a, b),
+        lt => simd32.u8x32.lt(a, b),
+        and => simd32.u8x32.and(a, b),
+        or => simd32.u8x32.or(a, b),
+        xor => simd32.u8x32.xor(a, b),
+        _ => simd32.u8x32.splat(0),
+      },
+      select(mask, a, b) => simd32.u8x32.select(mask, a, b),
+      shuffle(v, at) => simd32.u8x32.shuffle(v, at),
+      narrow(a, b) => simd32.u8x32.narrow(a, b),
+      bytes_of(from, v) => (
+        match from as from returns (v: simd.OfInts(from)) -> simd32.u8x32 {
+          i16x16 => fn(v: simd32.i16x16) => simd32.i16x16.bytes(v),
+          i32x8 => fn(v: simd32.i32x8) => simd32.i32x8.bytes(v),
+          i64x4 => fn(v: simd32.i64x4) => simd32.i64x4.bytes(v),
+          u8x16 => fn(v: simd.u8x16) => simd32.u8x32.splat(0),
+          i16x8 => fn(v: simd.i16x8) => simd32.u8x32.splat(0),
+          i32x4 => fn(v: simd.i32x4) => simd32.u8x32.splat(0),
+          i64x2 => fn(v: simd.i64x2) => simd32.u8x32.splat(0),
+          u8x32 => fn(v: simd32.u8x32) => simd32.u8x32.splat(0),
+        }
+      )(v),
+      join(lo, hi) => simd32.u8x32.join(lo, hi),
+      _ => simd32.u8x32.splat(0),
+    },
+    i16x16 => fn(op: simd.Op(simd.Ints.i16x16)) => match op {
+      splat(x) => simd32.i16x16.splat(x),
+      with_lane(v, at, x) => if 0 <= at && at < 16 { simd32.i16x16.with_lane(v, at, x) } else { v },
+      one(f, v) => match f {
+        not => simd32.i16x16.not(v),
+        shl(by) => simd32.i16x16.shl(v, by),
+        shr_u(by) => simd32.i16x16.shr_u(v, by),
+        shr_s(by) => simd32.i16x16.shr_s(v, by),
+      },
+      two(f, a, b) => match f {
+        add => simd32.i16x16.add(a, b),
+        sub => simd32.i16x16.sub(a, b),
+        mul => simd32.i16x16.mul(a, b),
+        add_sat => simd32.i16x16.add_sat(a, b),
+        sub_sat => simd32.i16x16.sub_sat(a, b),
+        min => simd32.i16x16.min(a, b),
+        max => simd32.i16x16.max(a, b),
+        eq => simd32.i16x16.eq(a, b),
+        lt => simd32.i16x16.lt(a, b),
+        and => simd32.i16x16.and(a, b),
+        or => simd32.i16x16.or(a, b),
+        xor => simd32.i16x16.xor(a, b),
+      },
+      select(mask, a, b) => simd32.i16x16.select(mask, a, b),
+      narrow(a, b) => simd32.i16x16.narrow(a, b),
+      widen(hi, v) => if hi { simd32.i16x16.widen_hi(v) } else { simd32.i16x16.widen_lo(v) },
+      of_bytes(v) => simd32.i16x16.of_bytes(v),
+      join(lo, hi) => simd32.i16x16.join(lo, hi),
+      _ => simd32.i16x16.splat(0),
+    },
+    i32x8 => fn(op: simd.Op(simd.Ints.i32x8)) => match op {
+      splat(x) => simd32.i32x8.splat(x),
+      with_lane(v, at, x) => if 0 <= at && at < 8 { simd32.i32x8.with_lane(v, at, x) } else { v },
+      one(f, v) => match f {
+        not => simd32.i32x8.not(v),
+        shl(by) => simd32.i32x8.shl(v, by),
+        shr_u(by) => simd32.i32x8.shr_u(v, by),
+        shr_s(by) => simd32.i32x8.shr_s(v, by),
+      },
+      two(f, a, b) => match f {
+        add => simd32.i32x8.add(a, b),
+        sub => simd32.i32x8.sub(a, b),
+        mul => simd32.i32x8.mul(a, b),
+        min => simd32.i32x8.min(a, b),
+        max => simd32.i32x8.max(a, b),
+        eq => simd32.i32x8.eq(a, b),
+        lt => simd32.i32x8.lt(a, b),
+        and => simd32.i32x8.and(a, b),
+        or => simd32.i32x8.or(a, b),
+        xor => simd32.i32x8.xor(a, b),
+        _ => simd32.i32x8.splat(0),
+      },
+      compare(f, a, b) => match f {
+        eq => simd32.f32x8.eq(a, b),
+        lt => simd32.f32x8.lt(a, b),
+        le => simd32.f32x8.le(a, b),
+      },
+      select(mask, a, b) => simd32.i32x8.select(mask, a, b),
+      widen(hi, v) => if hi { simd32.i32x8.widen_hi(v) } else { simd32.i32x8.widen_lo(v) },
+      of_bytes(v) => simd32.i32x8.of_bytes(v),
+      join(lo, hi) => simd32.i32x8.join(lo, hi),
+      _ => simd32.i32x8.splat(0),
+    },
+    i64x4 => fn(op: simd.Op(simd.Ints.i64x4)) => match op {
+      splat(x) => simd32.i64x4.splat(x),
+      with_lane(v, at, x) => if 0 <= at && at < 4 { simd32.i64x4.with_lane(v, at, x) } else { v },
+      one(f, v) => match f {
+        not => simd32.i64x4.not(v),
+        shl(by) => simd32.i64x4.shl(v, by),
+        shr_u(by) => simd32.i64x4.shr_u(v, by),
+        _ => simd32.i64x4.splat(0),
+      },
+      two(f, a, b) => match f {
+        add => simd32.i64x4.add(a, b),
+        sub => simd32.i64x4.sub(a, b),
+        eq => simd32.i64x4.eq(a, b),
+        lt => simd32.i64x4.lt(a, b),
+        and => simd32.i64x4.and(a, b),
+        or => simd32.i64x4.or(a, b),
+        xor => simd32.i64x4.xor(a, b),
+        _ => simd32.i64x4.splat(0),
+      },
+      compare(f, a, b) => match f {
+        eq => simd32.f64x4.eq(a, b),
+        lt => simd32.f64x4.lt(a, b),
+        le => simd32.f64x4.le(a, b),
+      },
+      select(mask, a, b) => simd32.i64x4.select(mask, a, b),
+      widen(hi, v) => if hi { simd32.i64x4.widen_hi(v) } else { simd32.i64x4.widen_lo(v) },
+      of_bytes(v) => simd32.i64x4.of_bytes(v),
+      join(lo, hi) => simd32.i64x4.join(lo, hi),
+      _ => simd32.i64x4.splat(0),
+    },
+  }
+}
+
+// Whether there is a function for `op`: not every type has every operation.
+fn simd.float_has(k: simd.Floats) -> (op: simd.FloatOp(k)) -> Bool {
+  match k as k returns (op: simd.FloatOp(k)) -> Bool {
+    f32x4 => fn(op: simd.FloatOp(simd.Floats.f32x4)) => match op {
+      splat(x) => true,
+      with_lane(v, at, x) => 0 <= at && at < 4,
+      one(f, v) => true,
+      two(f, a, b) => true,
+      select(mask, a, b) => true,
+      narrow(a, b) => true,
+      part(hi, v) => true,
+      of_ints(v) => true,
+      _ => false,
+    },
+    f64x2 => fn(op: simd.FloatOp(simd.Floats.f64x2)) => match op {
+      splat(x) => true,
+      with_lane(v, at, x) => 0 <= at && at < 2,
+      one(f, v) => true,
+      two(f, a, b) => true,
+      select(mask, a, b) => true,
+      widen(hi, v) => true,
+      part(hi, v) => true,
+      _ => false,
+    },
+    f32x8 => fn(op: simd.FloatOp(simd.Floats.f32x8)) => match op {
+      splat(x) => true,
+      with_lane(v, at, x) => 0 <= at && at < 8,
+      one(f, v) => true,
+      two(f, a, b) => true,
+      select(mask, a, b) => true,
+      narrow(a, b) => true,
+      join(lo, hi) => true,
+      of_ints(v) => true,
+      _ => false,
+    },
+    f64x4 => fn(op: simd.FloatOp(simd.Floats.f64x4)) => match op {
+      splat(x) => true,
+      with_lane(v, at, x) => 0 <= at && at < 4,
+      one(f, v) => true,
+      two(f, a, b) => true,
+      select(mask, a, b) => true,
+      widen(hi, v) => true,
+      join(lo, hi) => true,
+      _ => false,
+    },
+  }
+}
+
+// The result of an operation, by the function for it.
+fn simd.float_run(k: simd.Floats) -> (op: simd.FloatOp(k)) -> simd.OfFloats(k) {
+  match k as k returns (op: simd.FloatOp(k)) -> simd.OfFloats(k) {
+    f32x4 => fn(op: simd.FloatOp(simd.Floats.f32x4)) => match op {
+      splat(x) => simd.f32x4.splat(x),
+      with_lane(v, at, x) => if 0 <= at && at < 4 { simd.f32x4.with_lane(v, at, x) } else { v },
+      one(f, v) => match f {
+        neg => simd.f32x4.neg(v),
+        abs => simd.f32x4.abs(v),
+        sqrt => simd.f32x4.sqrt(v),
+      },
+      two(f, a, b) => match f {
+        add => simd.f32x4.add(a, b),
+        sub => simd.f32x4.sub(a, b),
+        mul => simd.f32x4.mul(a, b),
+        div => simd.f32x4.div(a, b),
+        min => simd.f32x4.min(a, b),
+        max => simd.f32x4.max(a, b),
+      },
+      select(mask, a, b) => simd.f32x4.select(mask, a, b),
+      narrow(a, b) => simd.f32x4.narrow(a, b),
+      part(hi, v) => if hi { simd32.f32x8.hi(v) } else { simd32.f32x8.lo(v) },
+      of_ints(v) => simd.f32x4.of_ints(v),
+      _ => simd.f32x4.splat(0.0),
+    },
+    f64x2 => fn(op: simd.FloatOp(simd.Floats.f64x2)) => match op {
+      splat(x) => simd.f64x2.splat(x),
+      with_lane(v, at, x) => if 0 <= at && at < 2 { simd.f64x2.with_lane(v, at, x) } else { v },
+      one(f, v) => match f {
+        neg => simd.f64x2.neg(v),
+        abs => simd.f64x2.abs(v),
+        sqrt => simd.f64x2.sqrt(v),
+      },
+      two(f, a, b) => match f {
+        add => simd.f64x2.add(a, b),
+        sub => simd.f64x2.sub(a, b),
+        mul => simd.f64x2.mul(a, b),
+        div => simd.f64x2.div(a, b),
+        min => simd.f64x2.min(a, b),
+        max => simd.f64x2.max(a, b),
+      },
+      select(mask, a, b) => simd.f64x2.select(mask, a, b),
+      widen(hi, v) => if hi { simd.f64x2.widen_hi(v) } else { simd.f64x2.widen_lo(v) },
+      part(hi, v) => if hi { simd32.f64x4.hi(v) } else { simd32.f64x4.lo(v) },
+      _ => simd.f64x2.splat(0.0),
+    },
+    f32x8 => fn(op: simd.FloatOp(simd.Floats.f32x8)) => match op {
+      splat(x) => simd32.f32x8.splat(x),
+      with_lane(v, at, x) => if 0 <= at && at < 8 { simd32.f32x8.with_lane(v, at, x) } else { v },
+      one(f, v) => match f {
+        neg => simd32.f32x8.neg(v),
+        abs => simd32.f32x8.abs(v),
+        sqrt => simd32.f32x8.sqrt(v),
+      },
+      two(f, a, b) => match f {
+        add => simd32.f32x8.add(a, b),
+        sub => simd32.f32x8.sub(a, b),
+        mul => simd32.f32x8.mul(a, b),
+        div => simd32.f32x8.div(a, b),
+        min => simd32.f32x8.min(a, b),
+        max => simd32.f32x8.max(a, b),
+      },
+      select(mask, a, b) => simd32.f32x8.select(mask, a, b),
+      narrow(a, b) => simd32.f32x8.narrow(a, b),
+      join(lo, hi) => simd32.f32x8.join(lo, hi),
+      of_ints(v) => simd32.f32x8.of_ints(v),
+      _ => simd32.f32x8.splat(0.0),
+    },
+    f64x4 => fn(op: simd.FloatOp(simd.Floats.f64x4)) => match op {
+      splat(x) => simd32.f64x4.splat(x),
+      with_lane(v, at, x) => if 0 <= at && at < 4 { simd32.f64x4.with_lane(v, at, x) } else { v },
+      one(f, v) => match f {
+        neg => simd32.f64x4.neg(v),
+        abs => simd32.f64x4.abs(v),
+        sqrt => simd32.f64x4.sqrt(v),
+      },
+      two(f, a, b) => match f {
+        add => simd32.f64x4.add(a, b),
+        sub => simd32.f64x4.sub(a, b),
+        mul => simd32.f64x4.mul(a, b),
+        div => simd32.f64x4.div(a, b),
+        min => simd32.f64x4.min(a, b),
+        max => simd32.f64x4.max(a, b),
+      },
+      select(mask, a, b) => simd32.f64x4.select(mask, a, b),
+      widen(hi, v) => if hi { simd32.f64x4.widen_hi(v) } else { simd32.f64x4.widen_lo(v) },
+      join(lo, hi) => simd32.f64x4.join(lo, hi),
+      _ => simd32.f64x4.splat(0.0),
+    },
+  }
+}
+
+// ----- Vectors and arrays -----
+
+// The array that a vector is loaded from.
+fn simd.Array(k: simd.Ints, n: i64) -> Own {
+  match k {
+    u8x16 => Bytes(n),
+    i16x8 => I16s(n),
+    i32x4 => I32s(n),
+    i64x2 => Array(i64, n),
+    u8x32 => Bytes(n),
+    i16x16 => I16s(n),
+    i32x8 => I32s(n),
+    i64x4 => Array(i64, n),
+  }
+}
+
+// Element `i`.
+fn simd.element(k: simd.Ints, n: i64, i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> (
+  ref a: simd.Array(k, n)
+) -> i64 {
+  match k as k returns (ref a: simd.Array(k, n)) -> i64 {
+    u8x16 => fn(ref a: Bytes(n)) => Bytes.get(n, a, i, lo, hi),
+    i16x8 => fn(ref a: I16s(n)) => I16s.get(n, a, i, lo, hi),
+    i32x4 => fn(ref a: I32s(n)) => I32s.get(n, a, i, lo, hi),
+    i64x2 => fn(ref a: Array(i64, n)) => Array.get(i64, n, a, i, lo, hi),
+    u8x32 => fn(ref a: Bytes(n)) => Bytes.get(n, a, i, lo, hi),
+    i16x16 => fn(ref a: I16s(n)) => I16s.get(n, a, i, lo, hi),
+    i32x8 => fn(ref a: I32s(n)) => I32s.get(n, a, i, lo, hi),
+    i64x4 => fn(ref a: Array(i64, n)) => Array.get(i64, n, a, i, lo, hi),
+  }
+}
+
+fn simd.load(k: simd.Ints, n: i64, i: i64, ghost lo: 0 <= i, ghost hi: i <= n - simd.lanes(k)) -> (
+  ref a: simd.Array(k, n)
+) -> simd.OfInts(k) {
+  (
+    match k as k returns (ghost hi: i <= n - simd.lanes(k)) -> (ref a: simd.Array(k, n))
+      -> simd.OfInts(k) {
+        u8x16 => fn(ghost hi: i <= n - 16) => fn(ref a: Bytes(n)) => simd.u8x16.load(
+          n, a, i, lo, hi
+        ),
+        i16x8 => fn(ghost hi: i <= n - 8) => fn(ref a: I16s(n)) => simd.i16x8.load(n, a, i, lo, hi),
+        i32x4 => fn(ghost hi: i <= n - 4) => fn(ref a: I32s(n)) => simd.i32x4.load(n, a, i, lo, hi),
+        i64x2 => fn(ghost hi: i <= n - 2) => fn(ref a: Array(i64, n)) => simd.i64x2.load(
+          n, a, i, lo, hi
+        ),
+        u8x32 => fn(ghost hi: i <= n - 32) => fn(ref a: Bytes(n)) => simd32.u8x32.load(
+          n, a, i, lo, hi
+        ),
+        i16x16 => fn(ghost hi: i <= n - 16) => fn(ref a: I16s(n)) => simd32.i16x16.load(
+          n, a, i, lo, hi
+        ),
+        i32x8 => fn(ghost hi: i <= n - 8) => fn(ref a: I32s(n)) => simd32.i32x8.load(
+          n, a, i, lo, hi
+        ),
+        i64x4 => fn(ghost hi: i <= n - 4) => fn(ref a: Array(i64, n)) => simd32.i64x4.load(
+          n, a, i, lo, hi
+        ),
+      }
+  )(hi)
+}
+
+fn simd.store(k: simd.Ints, n: i64, i: i64, ghost lo: 0 <= i, ghost hi: i <= n - simd.lanes(k)) -> (
+  a: simd.Array(k, n), v: simd.OfInts(k)
+) -> simd.Array(k, n) {
+  (
+    match k as k returns (ghost hi: i <= n - simd.lanes(k))
+      -> (a: simd.Array(k, n), v: simd.OfInts(k)) -> simd.Array(k, n) {
+      u8x16 => fn(ghost hi: i <= n - 16) => fn(a: Bytes(n), v: simd.u8x16) => simd.u8x16.store(
+        n, a, i, v, lo, hi
+      ),
+      i16x8 => fn(ghost hi: i <= n - 8) => fn(a: I16s(n), v: simd.i16x8) => simd.i16x8.store(
+        n, a, i, v, lo, hi
+      ),
+      i32x4 => fn(ghost hi: i <= n - 4) => fn(a: I32s(n), v: simd.i32x4) => simd.i32x4.store(
+        n, a, i, v, lo, hi
+      ),
+      i64x2 => fn(ghost hi: i <= n - 2) => fn(a: Array(i64, n), v: simd.i64x2) => simd.i64x2.store(
+        n, a, i, v, lo, hi
+      ),
+      u8x32 => fn(ghost hi: i <= n - 32) => fn(a: Bytes(n), v: simd32.u8x32) => simd32.u8x32.store(
+        n, a, i, v, lo, hi
+      ),
+      i16x16 => fn(ghost hi: i <= n - 16) => fn(
+        a: I16s(n), v: simd32.i16x16
+      ) => simd32.i16x16.store(n, a, i, v, lo, hi),
+      i32x8 => fn(ghost hi: i <= n - 8) => fn(a: I32s(n), v: simd32.i32x8) => simd32.i32x8.store(
+        n, a, i, v, lo, hi
+      ),
+      i64x4 => fn(ghost hi: i <= n - 4) => fn(
+        a: Array(i64, n), v: simd32.i64x4
+      ) => simd32.i64x4.store(n, a, i, v, lo, hi),
+    }
+  )(hi)
+}
+
+fn simd.FloatArray(k: simd.Floats, n: i64) -> Own {
+  match k {
+    f32x4 => F32s(n),
+    f64x2 => Array(f64, n),
+    f32x8 => F32s(n),
+    f64x4 => Array(f64, n),
+  }
+}
+
+// Element `i`.
+fn simd.float_element(k: simd.Floats, n: i64, i: i64, ghost lo: 0 <= i, ghost hi: i < n) -> (
+  ref a: simd.FloatArray(k, n)
+) -> f64 {
+  match k as k returns (ref a: simd.FloatArray(k, n)) -> f64 {
+    f32x4 => fn(ref a: F32s(n)) => F32s.get(n, a, i, lo, hi),
+    f64x2 => fn(ref a: Array(f64, n)) => Array.get(f64, n, a, i, lo, hi),
+    f32x8 => fn(ref a: F32s(n)) => F32s.get(n, a, i, lo, hi),
+    f64x4 => fn(ref a: Array(f64, n)) => Array.get(f64, n, a, i, lo, hi),
+  }
+}
+
+fn simd.float_load(
+  k: simd.Floats, n: i64, i: i64, ghost lo: 0 <= i, ghost hi: i <= n - simd.float_lanes(k)
+) -> (ref a: simd.FloatArray(k, n)) -> simd.OfFloats(k) {
+  (
+    match k as k returns (ghost hi: i <= n - simd.float_lanes(k)) -> (ref a: simd.FloatArray(k, n))
+      -> simd.OfFloats(k) {
+        f32x4 => fn(ghost hi: i <= n - 4) => fn(ref a: F32s(n)) => simd.f32x4.load(n, a, i, lo, hi),
+        f64x2 => fn(ghost hi: i <= n - 2) => fn(ref a: Array(f64, n)) => simd.f64x2.load(
+          n, a, i, lo, hi
+        ),
+        f32x8 => fn(ghost hi: i <= n - 8) => fn(ref a: F32s(n)) => simd32.f32x8.load(
+          n, a, i, lo, hi
+        ),
+        f64x4 => fn(ghost hi: i <= n - 4) => fn(ref a: Array(f64, n)) => simd32.f64x4.load(
+          n, a, i, lo, hi
+        ),
+      }
+  )(hi)
+}
+
+fn simd.float_store(
+  k: simd.Floats, n: i64, i: i64, ghost lo: 0 <= i, ghost hi: i <= n - simd.float_lanes(k)
+) -> (a: simd.FloatArray(k, n), v: simd.OfFloats(k)) -> simd.FloatArray(k, n) {
+  (
+    match k as k returns (ghost hi: i <= n - simd.float_lanes(k))
+      -> (a: simd.FloatArray(k, n), v: simd.OfFloats(k)) -> simd.FloatArray(k, n) {
+      f32x4 => fn(ghost hi: i <= n - 4) => fn(a: F32s(n), v: simd.f32x4) => simd.f32x4.store(
+        n, a, i, v, lo, hi
+      ),
+      f64x2 => fn(ghost hi: i <= n - 2) => fn(a: Array(f64, n), v: simd.f64x2) => simd.f64x2.store(
+        n, a, i, v, lo, hi
+      ),
+      f32x8 => fn(ghost hi: i <= n - 8) => fn(a: F32s(n), v: simd32.f32x8) => simd32.f32x8.store(
+        n, a, i, v, lo, hi
+      ),
+      f64x4 => fn(ghost hi: i <= n - 4) => fn(
+        a: Array(f64, n), v: simd32.f64x4
+      ) => simd32.f64x4.store(n, a, i, v, lo, hi),
+    }
+  )(hi)
+}
+
+// The highest bits of all lanes.
+fn simd.bits(k: simd.Ints) -> (v: simd.OfInts(k)) -> i64 {
+  match k as k returns (v: simd.OfInts(k)) -> i64 {
+    u8x16 => fn(v: simd.u8x16) => simd.u8x16.bits(v),
+    i16x8 => fn(v: simd.i16x8) => simd.i16x8.bits(v),
+    i32x4 => fn(v: simd.i32x4) => simd.i32x4.bits(v),
+    i64x2 => fn(v: simd.i64x2) => simd.i64x2.bits(v),
+    u8x32 => fn(v: simd32.u8x32) => simd32.u8x32.bits(v),
+    i16x16 => fn(v: simd32.i16x16) => simd32.i16x16.bits(v),
+    i32x8 => fn(v: simd32.i32x8) => simd32.i32x8.bits(v),
+    i64x4 => fn(v: simd32.i64x4) => simd32.i64x4.bits(v),
+  }
+}
+// ----- The axioms -----
+
+// Lane `i` of a result is what the table says.
+axiom simd.run_is: (ghost k: simd.Ints) -> (ghost op: simd.Op(k))
+  -> (ghost is: Eq(Bool, simd.has(k)(op), true)) -> (ghost i: i64) -> (ghost lo: 0 <= i)
+  -> (ghost hi: i < simd.lanes(k)) -> Eq(i64, simd.at(k)(simd.run(k)(op), i), simd.says(k, op, i));
+
+axiom simd.float_run_is: (ghost k: simd.Floats) -> (ghost op: simd.FloatOp(k))
+  -> (ghost is: Eq(Bool, simd.float_has(k)(op), true)) -> (ghost i: i64) -> (ghost lo: 0 <= i)
+  -> (ghost hi: i < simd.float_lanes(k))
+  -> Eq(f64, simd.float_at(k)(simd.float_run(k)(op), i), simd.float_says(k, op, i));
+
+// Vectors with the same lanes are the same vector.
+axiom simd.ext: (ghost k: simd.Ints) -> (ghost a: simd.OfInts(k)) -> (ghost b: simd.OfInts(k))
+  -> (
+    ghost same: (ghost i: i64) -> (ghost lo: 0 <= i) -> (ghost hi: i < simd.lanes(k))
+      -> Eq(i64, simd.at(k)(a, i), simd.at(k)(b, i))
+  ) -> Eq(simd.OfInts(k), a, b);
+
+axiom simd.float_ext: (ghost k: simd.Floats) -> (ghost a: simd.OfFloats(k))
+  -> (ghost b: simd.OfFloats(k))
+  -> (
+    ghost same: (ghost i: i64) -> (ghost lo: 0 <= i) -> (ghost hi: i < simd.float_lanes(k))
+      -> Eq(f64, simd.float_at(k)(a, i), simd.float_at(k)(b, i))
+  ) -> Eq(simd.OfFloats(k), a, b);
+
+// A lane is a number that fits.
+axiom simd.at_low: (ghost k: simd.Ints) -> (ghost v: simd.OfInts(k)) -> (ghost i: i64)
+  -> Eq(i64, simd.low(k, simd.at(k)(v, i)), simd.at(k)(v, i));
+
+axiom simd.float_at_rounded: (ghost k: simd.Floats) -> (ghost v: simd.OfFloats(k)) -> (ghost i: i64)
+  -> (ghost lo: 0 <= i) -> (ghost hi: i < simd.float_lanes(k))
+  -> Eq(f64, simd.rounded(k, simd.float_at(k)(v, i)), simd.float_at(k)(v, i));
+
+// Loading takes the elements from `i` on, and storing puts the lanes there.
+axiom simd.load_is: (ghost k: simd.Ints) -> (ghost n: i64) -> (ghost a: simd.Array(k, n))
+  -> (ghost i: i64) -> (ghost lo: 0 <= i) -> (ghost hi: i <= n - simd.lanes(k)) -> (ghost j: i64)
+  -> (ghost lo2: 0 <= j) -> (ghost hi2: j < simd.lanes(k)) -> (ghost lo3: 0 <= i + j)
+  -> (ghost hi3: i + j < n)
+  -> Eq(i64, simd.at(k)(simd.load(k, n, i, lo, hi)(a), j), simd.element(k, n, i + j, lo3, hi3)(a));
+
+axiom simd.float_load_is: (ghost k: simd.Floats) -> (ghost n: i64)
+  -> (ghost a: simd.FloatArray(k, n)) -> (ghost i: i64) -> (ghost lo: 0 <= i)
+  -> (ghost hi: i <= n - simd.float_lanes(k)) -> (ghost j: i64) -> (ghost lo2: 0 <= j)
+  -> (ghost hi2: j < simd.float_lanes(k)) -> (ghost lo3: 0 <= i + j) -> (ghost hi3: i + j < n)
+  -> Eq(
+    f64, simd.float_at(k)(simd.float_load(k, n, i, lo, hi)(a), j),
+    simd.float_element(k, n, i + j, lo3, hi3)(a)
+  );
+
+axiom simd.store_is: (ghost k: simd.Ints) -> (ghost n: i64) -> (ghost a: simd.Array(k, n))
+  -> (ghost v: simd.OfInts(k)) -> (ghost i: i64) -> (ghost lo: 0 <= i)
+  -> (ghost hi: i <= n - simd.lanes(k)) -> (ghost j: i64) -> (ghost lo2: 0 <= j)
+  -> (ghost hi2: j < n)
+  -> Eq(
+    i64, simd.element(k, n, j, lo2, hi2)(simd.store(k, n, i, lo, hi)(a, v)),
+    if i <= j && j < i + simd.lanes(k) {
+      simd.at(k)(v, j - i)
+    } else {
+      simd.element(k, n, j, lo2, hi2)(a)
+    },
+  );
+
+axiom simd.float_store_is: (ghost k: simd.Floats) -> (ghost n: i64)
+  -> (ghost a: simd.FloatArray(k, n)) -> (ghost v: simd.OfFloats(k)) -> (ghost i: i64)
+  -> (ghost lo: 0 <= i) -> (ghost hi: i <= n - simd.float_lanes(k)) -> (ghost j: i64)
+  -> (ghost lo2: 0 <= j) -> (ghost hi2: j < n)
+  -> Eq(
+    f64, simd.float_element(k, n, j, lo2, hi2)(simd.float_store(k, n, i, lo, hi)(a, v)),
+    if i <= j && j < i + simd.float_lanes(k) {
+      simd.float_at(k)(v, j - i)
+    } else {
+      simd.float_element(k, n, j, lo2, hi2)(a)
+    },
+  );
+
+// The bytes of a string.
+axiom simd.load_str_16: (ghost s: Str) -> (ghost i: i64) -> (ghost lo: 0 <= i)
+  -> (ghost hi: i <= Str.len(s) - 16) -> (ghost j: i64) -> (ghost lo2: 0 <= j)
+  -> (ghost hi2: j < 16)
+  -> Eq(i64, simd.at(simd.Ints.u8x16)(simd.u8x16.load_str(s, i, lo, hi), j), Str.at(s, i + j));
+
+axiom simd.load_str_32: (ghost s: Str) -> (ghost i: i64) -> (ghost lo: 0 <= i)
+  -> (ghost hi: i <= Str.len(s) - 32) -> (ghost j: i64) -> (ghost lo2: 0 <= j)
+  -> (ghost hi2: j < 32)
+  -> Eq(i64, simd.at(simd.Ints.u8x32)(simd32.u8x32.load_str(s, i, lo, hi), j), Str.at(s, i + j));
+
+// Bit `j` of `bits` is the highest bit of lane `j`, and the bits above the lanes are 0.
+axiom simd.bits_is: (ghost k: simd.Ints) -> (ghost v: simd.OfInts(k)) -> (ghost j: i64)
+  -> (ghost lo: 0 <= j) -> (ghost hi: j < 64)
+  -> Eq(Bool, i64.and(simd.bits(k)(v), i64.shl(1, j)) == 0, !simd.top(k, simd.at(k)(v, j)));
+
+// ----- Masks -----
+
+fn simd.few(k: simd.Ints) -> Eq(Bool, 0 < simd.lanes(k) && simd.lanes(k) <= 32, true) {
+  match k as k returns Eq(Bool, 0 < simd.lanes(k) && simd.lanes(k) <= 32, true) {
+    u8x16 => auto,
+    i16x8 => auto,
+    i32x4 => auto,
+    i64x2 => auto,
+    u8x32 => auto,
+    i16x16 => auto,
+    i32x8 => auto,
+    i64x4 => auto,
+  }
+}
+
+// `bits` of a mask is 0 where no lane is chosen.
+fn simd.none(
+  ghost k: simd.Ints, ghost v: simd.OfInts(k), ghost no: simd.bits(k)(v) == 0, ghost j: i64,
+  ghost lo: 0 <= j, ghost hi: j < simd.lanes(k)
+) -> Eq(Bool, simd.top(k, simd.at(k)(v, j)), false) {
+  ghost let few = simd.few(k);
+  ghost let is = simd.bits_is(k, v, j, lo);
+  auto
+}
+
+// Beyond the lanes there is 0.
+fn simd.beyond(
+  k: simd.Ints, ghost v: simd.OfInts(k), ghost j: i64, ghost hi: simd.lanes(k) <= j
+) -> Eq(i64, simd.at(k)(v, j), 0) {
+  (
+    match k as k returns (ghost v: simd.OfInts(k)) -> (ghost hi: simd.lanes(k) <= j) -> Eq(
+      i64, simd.at(k)(v, j), 0
+    ) {
+      u8x16 => fn(ghost v: simd.u8x16) => fn(ghost hi: 16 <= j) => auto,
+      i16x8 => fn(ghost v: simd.i16x8) => fn(ghost hi: 8 <= j) => auto,
+      i32x4 => fn(ghost v: simd.i32x4) => fn(ghost hi: 4 <= j) => auto,
+      i64x2 => fn(ghost v: simd.i64x2) => fn(ghost hi: 2 <= j) => auto,
+      u8x32 => fn(ghost v: simd32.u8x32) => fn(ghost hi: 32 <= j) => auto,
+      i16x16 => fn(ghost v: simd32.i16x16) => fn(ghost hi: 16 <= j) => auto,
+      i32x8 => fn(ghost v: simd32.i32x8) => fn(ghost hi: 8 <= j) => auto,
+      i64x4 => fn(ghost v: simd32.i64x4) => fn(ghost hi: 4 <= j) => auto,
+    }
+  )(v)(hi)
+}
+
+fn simd.top_0(k: simd.Ints) -> Eq(Bool, simd.top(k, 0), false) {
+  match k as k returns Eq(Bool, simd.top(k, 0), false) {
+    u8x16 => auto,
+    i16x8 => auto,
+    i32x4 => auto,
+    i64x2 => auto,
+    u8x32 => auto,
+    i16x16 => auto,
+    i32x8 => auto,
+    i64x4 => auto,
+  }
+}
+
+// Else `i64.ctz` of it is the first lane that is chosen: there is one,
+fn simd.first_in(
+  k: simd.Ints, ghost v: simd.OfInts(k), ghost some: simd.bits(k)(v) != 0
+) -> i64.ctz(simd.bits(k)(v)) < simd.lanes(k) {
+  ghost let c = i64.ctz(simd.bits(k)(v));
+  ghost let r = i64.ctz_range(simd.bits(k)(v));
+  ghost let one = i64.ctz_is(simd.bits(k)(v), c);
+  ghost let is = simd.bits_is(k, v, c);
+  ghost let zero = simd.top_0(k);
+  ghost let small: c < simd.lanes(k) = if simd.lanes(k) <= c with far {
+    ghost let out = simd.beyond(k, v, c, far);
+    ghost let same: Eq(Bool, simd.top(k, simd.at(k)(v, c)), simd.top(k, 0)) = eq.cong(
+      i64, Bool, fn(x: i64) => simd.top(k, x), simd.at(k)(v, c), 0, out
+    );
+    auto
+  } else {
+    auto
+  };
+  auto
+}
+
+// it is chosen,
+fn simd.first_is(
+  ghost k: simd.Ints, ghost v: simd.OfInts(k), ghost some: simd.bits(k)(v) != 0
+) -> Eq(Bool, simd.top(k, simd.at(k)(v, i64.ctz(simd.bits(k)(v)))), true) {
+  ghost let c = i64.ctz(simd.bits(k)(v));
+  ghost let r = i64.ctz_range(simd.bits(k)(v));
+  ghost let one = i64.ctz_is(simd.bits(k)(v), c);
+  ghost let is = simd.bits_is(k, v, c);
+  auto
+}
+
+// and none before it is.
+fn simd.before_first(
+  ghost k: simd.Ints, ghost v: simd.OfInts(k), ghost j: i64, ghost lo: 0 <= j,
+  ghost hi: j < i64.ctz(simd.bits(k)(v)), ghost hi2: j < 64
+) -> Eq(Bool, simd.top(k, simd.at(k)(v, j)), false) {
+  ghost let one = i64.ctz_is(simd.bits(k)(v), j, lo, hi2);
+  ghost let is = simd.bits_is(k, v, j, lo, hi2);
+  auto
+}
+
+// ----- A byte in a string -----
+
+// Lane `j` of the mask that says where the 16 bytes from `i` on are `b`.
+fn simd.u8x16.eq_byte(
+  ghost s: Str, ghost i: i64, ghost lo: 0 <= i, ghost hi: i <= Str.len(s) - 16, ghost b: i64,
+  ghost byte: 0 <= b && b < 256, ghost j: i64, ghost lo2: 0 <= j, ghost hi2: j < 16
+) -> Eq(
+  Bool,
+  simd.top(
+    simd.Ints.u8x16,
+    simd.at(simd.Ints.u8x16)(
+      simd.u8x16.eq(simd.u8x16.load_str(s, i, lo, hi), simd.u8x16.splat(b)), j
+    ),
+  ),
+  Str.at(s, i + j) == b
+) {
+  ghost let v = simd.u8x16.load_str(s, i, lo, hi);
+  ghost let mask = simd.run_is(
+    simd.Ints.u8x16,
+    simd.Op.two(simd.Two.eq, simd.u8x16.load_str(s, i, lo, hi), simd.u8x16.splat(b)), auto, j, lo2,
+    hi2
+  );
+  ghost let all = simd.run_is(simd.Ints.u8x16, simd.Op.splat(b), auto, j, lo2, hi2);
+  ghost let from = simd.load_str_16(s, i, lo, hi, j, lo2, hi2);
+  auto
+}
+
+// If no bit is 1, `b` is none of the 16 bytes.
+fn simd.u8x16.no_byte(
+  ghost s: Str, ghost i: i64, ghost lo: 0 <= i, ghost hi: i <= Str.len(s) - 16, ghost b: i64,
+  ghost byte: 0 <= b && b < 256,
+  ghost no: simd.u8x16.bits(simd.u8x16.eq(simd.u8x16.load_str(s, i, lo, hi), simd.u8x16.splat(b)))
+    == 0,
+  ghost j: i64, ghost lo2: i <= j, ghost hi2: j < i + 16
+) -> Eq(Bool, Str.at(s, j) == b, false) {
+  ghost let is = simd.u8x16.eq_byte(s, i, lo, hi, b, byte, j - i);
+  ghost let no = simd.none(
+    simd.Ints.u8x16, simd.u8x16.eq(simd.u8x16.load_str(s, i, lo, hi), simd.u8x16.splat(b)), no,
+    j - i
+  );
+  auto
+}
+
+// Else the lowest one is at the first `b`.
+fn simd.u8x16.first_byte(
+  ghost s: Str, ghost i: i64, ghost lo: 0 <= i, ghost hi: i <= Str.len(s) - 16, ghost b: i64,
+  ghost byte: 0 <= b && b < 256,
+  ghost some: simd.u8x16.bits(simd.u8x16.eq(simd.u8x16.load_str(s, i, lo, hi), simd.u8x16.splat(b)))
+    != 0,
+) -> Eq(
+  Bool,
+  i64.ctz(simd.u8x16.bits(simd.u8x16.eq(simd.u8x16.load_str(s, i, lo, hi), simd.u8x16.splat(b))))
+    < 16
+    && Str.at(
+      s,
+      i
+        + i64.ctz(
+          simd.u8x16.bits(simd.u8x16.eq(simd.u8x16.load_str(s, i, lo, hi), simd.u8x16.splat(b)))
+        ),
+    ) == b,
+  true
+) {
+  ghost let r = i64.ctz_range(
+    simd.u8x16.bits(simd.u8x16.eq(simd.u8x16.load_str(s, i, lo, hi), simd.u8x16.splat(b)))
+  );
+  ghost let few = simd.first_in(
+    simd.Ints.u8x16, simd.u8x16.eq(simd.u8x16.load_str(s, i, lo, hi), simd.u8x16.splat(b)), some
+  );
+  ghost let is = simd.first_is(
+    simd.Ints.u8x16, simd.u8x16.eq(simd.u8x16.load_str(s, i, lo, hi), simd.u8x16.splat(b)), some
+  );
+  ghost let same = simd.u8x16.eq_byte(
+    s, i, lo, hi, b, byte,
+    i64.ctz(simd.u8x16.bits(simd.u8x16.eq(simd.u8x16.load_str(s, i, lo, hi), simd.u8x16.splat(b)))),
+    auto, few
+  );
+  auto
+}
+
+fn simd.u8x16.no_byte_before(
+  ghost s: Str, ghost i: i64, ghost lo: 0 <= i, ghost hi: i <= Str.len(s) - 16, ghost b: i64,
+  ghost byte: 0 <= b && b < 256,
+  ghost some: simd.u8x16.bits(simd.u8x16.eq(simd.u8x16.load_str(s, i, lo, hi), simd.u8x16.splat(b)))
+    != 0,
+  ghost j: i64, ghost lo2: i <= j,
+  ghost hi2: j
+    < i
+      + i64.ctz(
+        simd.u8x16.bits(simd.u8x16.eq(simd.u8x16.load_str(s, i, lo, hi), simd.u8x16.splat(b)))
+      ),
+) -> Eq(Bool, Str.at(s, j) == b, false) {
+  ghost let r = i64.ctz_range(
+    simd.u8x16.bits(simd.u8x16.eq(simd.u8x16.load_str(s, i, lo, hi), simd.u8x16.splat(b)))
+  );
+  ghost let few = simd.first_in(
+    simd.Ints.u8x16, simd.u8x16.eq(simd.u8x16.load_str(s, i, lo, hi), simd.u8x16.splat(b)), some
+  );
+  ghost let is = simd.u8x16.eq_byte(s, i, lo, hi, b, byte, j - i);
+  ghost let no = simd.before_first(
+    simd.Ints.u8x16, simd.u8x16.eq(simd.u8x16.load_str(s, i, lo, hi), simd.u8x16.splat(b)), j - i
+  );
+  auto
+}
+
+// Lane `j` of the mask that says where the 32 bytes from `i` on are `b`.
+fn simd.u8x32.eq_byte(
+  ghost s: Str, ghost i: i64, ghost lo: 0 <= i, ghost hi: i <= Str.len(s) - 32, ghost b: i64,
+  ghost byte: 0 <= b && b < 256, ghost j: i64, ghost lo2: 0 <= j, ghost hi2: j < 32
+) -> Eq(
+  Bool,
+  simd.top(
+    simd.Ints.u8x32,
+    simd.at(simd.Ints.u8x32)(
+      simd32.u8x32.eq(simd32.u8x32.load_str(s, i, lo, hi), simd32.u8x32.splat(b)), j
+    ),
+  ),
+  Str.at(s, i + j) == b
+) {
+  ghost let v = simd32.u8x32.load_str(s, i, lo, hi);
+  ghost let mask = simd.run_is(
+    simd.Ints.u8x32,
+    simd.Op.two(simd.Two.eq, simd32.u8x32.load_str(s, i, lo, hi), simd32.u8x32.splat(b)), auto, j,
+    lo2, hi2
+  );
+  ghost let all = simd.run_is(simd.Ints.u8x32, simd.Op.splat(b), auto, j, lo2, hi2);
+  ghost let from = simd.load_str_32(s, i, lo, hi, j, lo2, hi2);
+  auto
+}
+
+// If no bit is 1, `b` is none of the 32 bytes.
+fn simd.u8x32.no_byte(
+  ghost s: Str, ghost i: i64, ghost lo: 0 <= i, ghost hi: i <= Str.len(s) - 32, ghost b: i64,
+  ghost byte: 0 <= b && b < 256,
+  ghost no: simd32.u8x32.bits(
+    simd32.u8x32.eq(simd32.u8x32.load_str(s, i, lo, hi), simd32.u8x32.splat(b))
+  ) == 0,
+  ghost j: i64, ghost lo2: i <= j, ghost hi2: j < i + 32
+) -> Eq(Bool, Str.at(s, j) == b, false) {
+  ghost let is = simd.u8x32.eq_byte(s, i, lo, hi, b, byte, j - i);
+  ghost let no = simd.none(
+    simd.Ints.u8x32, simd32.u8x32.eq(simd32.u8x32.load_str(s, i, lo, hi), simd32.u8x32.splat(b)),
+    no, j - i
+  );
+  auto
+}
+
+// Else the lowest one is at the first `b`.
+fn simd.u8x32.first_byte(
+  ghost s: Str, ghost i: i64, ghost lo: 0 <= i, ghost hi: i <= Str.len(s) - 32, ghost b: i64,
+  ghost byte: 0 <= b && b < 256,
+  ghost some: simd32.u8x32.bits(
+    simd32.u8x32.eq(simd32.u8x32.load_str(s, i, lo, hi), simd32.u8x32.splat(b))
+  ) != 0,
+) -> Eq(
+  Bool,
+  i64.ctz(
+    simd32.u8x32.bits(simd32.u8x32.eq(simd32.u8x32.load_str(s, i, lo, hi), simd32.u8x32.splat(b)))
+  ) < 32
+    && Str.at(
+      s,
+      i
+        + i64.ctz(
+          simd32.u8x32.bits(
+            simd32.u8x32.eq(simd32.u8x32.load_str(s, i, lo, hi), simd32.u8x32.splat(b))
+          ),
+        ),
+    ) == b,
+  true
+) {
+  ghost let r = i64.ctz_range(
+    simd32.u8x32.bits(simd32.u8x32.eq(simd32.u8x32.load_str(s, i, lo, hi), simd32.u8x32.splat(b)))
+  );
+  ghost let few = simd.first_in(
+    simd.Ints.u8x32, simd32.u8x32.eq(simd32.u8x32.load_str(s, i, lo, hi), simd32.u8x32.splat(b)),
+    some
+  );
+  ghost let is = simd.first_is(
+    simd.Ints.u8x32, simd32.u8x32.eq(simd32.u8x32.load_str(s, i, lo, hi), simd32.u8x32.splat(b)),
+    some
+  );
+  ghost let same = simd.u8x32.eq_byte(
+    s, i, lo, hi, b, byte,
+    i64.ctz(
+      simd32.u8x32.bits(simd32.u8x32.eq(simd32.u8x32.load_str(s, i, lo, hi), simd32.u8x32.splat(b)))
+    ),
+    auto, few
+  );
+  auto
+}
+
+fn simd.u8x32.no_byte_before(
+  ghost s: Str, ghost i: i64, ghost lo: 0 <= i, ghost hi: i <= Str.len(s) - 32, ghost b: i64,
+  ghost byte: 0 <= b && b < 256,
+  ghost some: simd32.u8x32.bits(
+    simd32.u8x32.eq(simd32.u8x32.load_str(s, i, lo, hi), simd32.u8x32.splat(b))
+  ) != 0,
+  ghost j: i64, ghost lo2: i <= j,
+  ghost hi2: j
+    < i
+      + i64.ctz(
+        simd32.u8x32.bits(
+          simd32.u8x32.eq(simd32.u8x32.load_str(s, i, lo, hi), simd32.u8x32.splat(b))
+        ),
+      ),
+) -> Eq(Bool, Str.at(s, j) == b, false) {
+  ghost let r = i64.ctz_range(
+    simd32.u8x32.bits(simd32.u8x32.eq(simd32.u8x32.load_str(s, i, lo, hi), simd32.u8x32.splat(b)))
+  );
+  ghost let few = simd.first_in(
+    simd.Ints.u8x32, simd32.u8x32.eq(simd32.u8x32.load_str(s, i, lo, hi), simd32.u8x32.splat(b)),
+    some
+  );
+  ghost let is = simd.u8x32.eq_byte(s, i, lo, hi, b, byte, j - i);
+  ghost let no = simd.before_first(
+    simd.Ints.u8x32, simd32.u8x32.eq(simd32.u8x32.load_str(s, i, lo, hi), simd32.u8x32.splat(b)),
+    j - i
+  );
+  auto
+}

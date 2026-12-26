@@ -1,0 +1,162 @@
+import "std/checksum.vow";
+import "std/deflate.vow";
+import "std/encoding.vow";
+import "std/gzip.vow";
+import "std/image.vow";
+import "std/option.vow";
+import "std/png.vow";
+import "std/text.vow";
+
+// `ok` and the bytes of the picture, or why not. The text is freed.
+fn told(s: Str, most: i64) -> Str {
+  let r = png.read(s, most);
+  let _ = Str.drop(s);
+  match r {
+    ok(p) => {
+      let b = image.bytes(p);
+      let _ = image.free(p);
+      let h = encoding.hex(b);
+      let _ = Str.drop(b);
+      h
+    },
+    too_large => "too large",
+    bad(why) => why,
+  }
+}
+
+fn is(s: Str, ref want: Str) -> Bool {
+  let r = Str.eq(s, want);
+  let _ = Str.drop(s);
+  r
+}
+
+// A file with these numbers in its header, some chunks, the rows and an end.
+fn file(ref head: Str, ref more: Str, ref rows: Str) -> Str {
+  let z = gzip.zlib(rows, gzip.Level.fast);
+  let out = png.chunk("\x89PNG\x0d\x0a\x1a\x0a", "IHDR", head, 0, Str.len(head));
+  let out = png.data(Str.concat(out, more), z, 0);
+  let _ = Str.drop(z);
+  png.chunk(out, "IEND", "", 0, 0)
+}
+
+proc test.a_file_byte_by_byte() -> Bool {
+  // Two pixels of red, green and blue, as another program wrote them.
+  let s = match encoding.unhex(
+    "89504e470d0a1a0a0000000d4948445200000002000000010802000000 7b40e8dd"
+  ) {
+    ok(s) => s,
+    bad(_) => "",
+  };
+  let bad = Str.len(s) == 0;
+  Str.drop(s);
+  let a = is(
+    told(
+      file(
+        "\x00\x00\x00\x02\x00\x00\x00\x01\x08\x02\x00\x00\x00", "", "\x00\x01\x02\x03\x04\x05\x06"
+      ),
+      2
+    ),
+    "010203ff040506ff"
+  );
+  bad && a
+}
+
+// The filters of the standard, on two rows of two grey pixels.
+proc filtered(f: i64, a: i64, b: i64, ref want: Str) -> Bool {
+  let rows = text.push_byte("\x00\x0a\x1e", f);
+  let rows = text.push_byte(text.push_byte(rows, a), b);
+  let s = file("\x00\x00\x00\x02\x00\x00\x00\x02\x08\x00\x00\x00\x00", "", rows);
+  Str.drop(rows);
+  is(told(s, 4), want)
+}
+
+proc test.filters() -> Bool {
+  // Above are 10 and 30; every row below is 20 and 60.
+  let want = "0a0a0aff1e1e1eff141414ff3c3c3cff";
+  let r = filtered(0, 20, 60, want) && filtered(1, 20, 40, want) && filtered(2, 10, 30, want)
+    && filtered(3, 15, 35, want) && filtered(4, 10, 30, want);
+  let wrong = filtered(5, 0, 0, "a filter that does not exist");
+  Str.drop(want);
+  r && wrong
+}
+
+proc test.limits() -> Bool {
+  let head = "\x00\x01\x00\x00\x00\x01\x00\x00\x08\x06\x00\x00\x00";
+  let s = file(head, "", "");
+  let size = match png.size(s) {
+    some(s) => s.width == 65536 && s.height == 65536,
+    none => false,
+  };
+  let t = Str.clone(s);
+  Str.drop(head);
+  let large = is(told(s, 4294967295), "too large");
+  let few = is(told(t, 4294967296), "too few pixels");
+  size && large && few
+}
+
+proc test.what_is_wrong() -> Bool {
+  let head = "\x00\x00\x00\x02\x00\x00\x00\x01\x08\x00\x00\x00\x00";
+  let good = file(head, "", "\x00\x01\x02");
+  let n = Str.len(good);
+  let cut = is(told(text.slice(good, 0, n - 1), 9), "the file ends too early");
+  let short = is(told(text.slice(good, 0, 20), 9), "the file ends too early");
+  let other = is(told("GIF89a", 9), "no PNG file");
+  let changed = text.push_byte(text.slice(good, 0, 20), 1);
+  let changed = text.append_range(changed, good, 21, n);
+  let sum = is(told(changed, 9), "no PNG file");
+  Str.drop(good);
+  let many = is(told(file(head, "", "\x00\x01\x02\x03"), 9), "too many pixels");
+  let few = is(told(file(head, "", "\x00\x01"), 9), "too few pixels");
+  Str.drop(head);
+  let unknown = png.chunk("", "ABCD", "", 0, 0);
+  let must = is(
+    told(file("\x00\x00\x00\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00", unknown, "\x00\x01"), 9),
+    "a chunk that has to be understood and is not known"
+  );
+  Str.drop(unknown);
+  let palette = is(
+    told(file("\x00\x00\x00\x01\x00\x00\x00\x01\x08\x03\x00\x00\x00", "", "\x00\x01"), 9),
+    "no palette"
+  );
+  cut && short && other && sum && many && few && must && palette
+}
+
+// A colour that the palette does not have is black.
+proc test.palette() -> Bool {
+  let more = png.chunk("", "PLTE", "\x01\x02\x03\x04\x05\x06", 0, 6);
+  let more = png.chunk(more, "tRNS", "\x07", 0, 1);
+  let s = file("\x00\x00\x00\x03\x00\x00\x00\x01\x02\x03\x00\x00\x00", more, "\x00\x1f");
+  Str.drop(more);
+  is(told(s, 9), "01020307040506ff000000ff")
+}
+
+// What `png.write` makes of a picture: the depth and the colour type.
+proc kind(p: image.Image) -> i64 {
+  let s = png.write(p, gzip.Level.usual);
+  let k = 100 * text.byte_at(s, 24) + text.byte_at(s, 25);
+  let same = match png.read(s, 1000000) {
+    ok(q) => {
+      let r = image.equal(p, q);
+      image.free(q);
+      r
+    },
+    too_large => false,
+    bad(why) => {
+      Str.drop(why);
+      false
+    },
+  };
+  Str.drop(s);
+  image.free(p);
+  if same { k } else { -1 }
+}
+
+proc test.the_smallest_kind_is_written() -> Bool {
+  kind(image.new(9, 3, 0x12345678)) == 103
+    && kind(image.draw(9, 3, fn(x: i64, y: i64) => image.rgb(i64.div(x, 3), y, 7))) == 403
+    && kind(image.draw(9, 3, fn(x: i64, y: i64) => image.rgba(x, y, 7, x))) == 803
+    && kind(image.draw(64, 3, fn(x: i64, y: i64) => image.rgb(x, x, x))) == 800
+    && kind(image.draw(64, 9, fn(x: i64, y: i64) => image.rgba(x, x, x, 250 - y))) == 804
+    && kind(image.draw(64, 9, fn(x: i64, y: i64) => image.rgb(x, y, x))) == 802
+    && kind(image.draw(64, 9, fn(x: i64, y: i64) => image.rgba(x, y, x, 200))) == 806
+}

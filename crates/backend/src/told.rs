@@ -66,7 +66,7 @@ fn number(f: RtFn) -> u32 {
         RtFn::Fill => 3,
         RtFn::Thread(r) => THREADS + r as u32,
         RtFn::Sys(op) => SYSTEM + op as u32,
-        RtFn::Host(_) => unreachable!("native programs have no imports but those of C"),
+        RtFn::Host(_) | RtFn::Fuel | RtFn::Turn => unreachable!("only made for Wasm"),
     }
 }
 

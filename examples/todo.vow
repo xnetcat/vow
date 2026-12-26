@@ -1,0 +1,96 @@
+// A list of things to do in a file, with a command line that is a type (`std/cli.vow`):
+// `vow run examples/todo.vow -- add "water the plants" --priority high`, then `list`, `done 1` and `--help`.
+
+import "std/cli.vow";
+import "std/fs.vow";
+
+type Priority { low, normal, high } derive (cli, show)
+
+type Command : Own {
+  // Adds something to do.
+  add(
+    what: Str, // What is to be done.
+    priority: Priority @short("p") @default(Priority.normal), // How much it matters.
+  ),
+  // Shows what is to be done.
+  list(
+    all: Bool @short("a"), // Also what is done.
+    most: option.Option(i64) @short("n") @value("COUNT"), // No more than this.
+  ),
+  // Marks one as done.
+  done(number: i64) where 1 <= number, // Its number in the list.
+} derive (free, cli)
+
+// Keeps a list of things to do.
+type Todo : Own {
+  todo(
+    file: Str @short("f") @env("TODO_FILE") @default("todo.txt"), // Where the list is.
+    command: Command,
+  ),
+} @version("1.0") derive (free, cli)
+
+// The lines of the file, or none when it is not there.
+proc lines(ref file: Str) -> vec.Vec(Str) {
+  match fs.read(file) {
+    ok(s) => {
+      let v = text.to_vec(text.lines(s));
+      Str.drop(s);
+      v
+    },
+    error(code) => vec.new(),
+  }
+}
+
+proc save(ref file: Str, lines: vec.Vec(Str)) -> i64 {
+  let all = for l in lines with all: Str = "" { std.push_newline(Str.concat(all, l)) };
+  vec.free_all(lines, Str.drop);
+  let r = fs.write(file, all);
+  Str.drop(all);
+  match r {
+    ok => 0,
+    error(code) => {
+      io.eprint_line(io.message(code));
+      1
+    },
+  }
+}
+
+proc show(ref file: Str, all: Bool, most: i64) -> i64 {
+  let lines = lines(file);
+  for i in 0..vec.len(lines) with shown: i64 = 0 {
+    let done = text.starts_with(lines[i], "x ");
+    if shown < most && (all || !done) {
+      print_line($"{i + 1}. {lines[i]}");
+      shown + 1
+    } else {
+      shown
+    }
+  }
+  vec.free_all(lines, Str.drop);
+  0
+}
+
+proc mark(ref file: Str, i: i64) -> i64 {
+  let lines = lines(file);
+  if i in 0..vec.len(lines) {
+    let line = Str.concat("x ", lines[i]);
+    let taken(lines, old) = vec.swap(lines, i, line);
+    Str.drop(old);
+    save(file, lines)
+  } else {
+    vec.free_all(lines, Str.drop);
+    io.eprint_line($"there is no number {i + 1}");
+    1
+  }
+}
+
+proc main() -> i64 {
+  let ok(o) = Todo.read() else { stop(status) => status };
+  let status = match ref o.command {
+    add(what, priority) => save(o.file, vec.push(lines(o.file), $"{what} ({priority})")),
+    list(all, most) => show(o.file, all, option.or(most, 1000000)),
+    done(number) => mark(o.file, number - 1),
+  };
+  Todo.free(o);
+  status
+}

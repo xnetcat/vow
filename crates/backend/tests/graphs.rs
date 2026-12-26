@@ -834,7 +834,9 @@ fn check(seeds: std::ops::Range<u64>) {
                 let want = other.unwrap_or_else(|e| panic!("seed {}: interpret: {}", seed, e));
                 let optimized = |checks| vow_backend::optimized_wasm(&p, checks).unwrap_or_else(|e| panic!("seed {}: {}", seed, e));
                 let plain = emit_wasm_with(&p, false).unwrap_or_else(|e| panic!("seed {}: {}", seed, e));
-                Some((*seed, calls, want, [optimized(true), optimized(false), plain]))
+                let options = Options { stoppable: true, small: seed % 2 == 0, ..Options::default() };
+                let counting = vow_backend::optimized_wasm_with(&p, &options).unwrap_or_else(|e| panic!("seed {}: {}", seed, e));
+                Some((*seed, calls, want, [optimized(true), optimized(false), counting, plain]))
             }
         }
     });
@@ -845,7 +847,7 @@ fn check(seeds: std::ops::Range<u64>) {
             runs.iter().flat_map(|(_, calls, _, modules)| modules.iter().map(|m| (m.clone(), calls.clone()))).collect();
         let mut got = run_wasm_sessions_in(engine, &jobs).into_iter();
         for (seed, calls, want, _) in &runs {
-            for how in ["with tests of addresses", "without", "plain"] {
+            for how in ["with tests of addresses", "without", "counting", "plain"] {
                 let r = got.next().expect("a run for each module");
                 let (_, session) = r.unwrap_or_else(|e| panic!("seed {} {} under {}: {}", seed, how, engine, e));
                 assert!(

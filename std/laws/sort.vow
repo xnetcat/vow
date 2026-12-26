@@ -1,0 +1,3200 @@
+// What the sorts of `std/sort.vow` do to a vector. `import "std/laws/sort.vow";`
+//
+// `sort.vec_moves` and `sort.stable_moves` say that the result has the same elements, each once: they
+// give a `sort.Moves`, by which the element at `i` was at `place(i)` before. `sort.vec_ordered` and
+// `sort.stable_ordered` say that an element may stand before all behind it, when the comparison is a
+// total preorder (`sort.Preorder`). `sort.stable_keeps` says of `sort.stable` that of two elements
+// that may both stand before the other, the one in front was in front before, for vectors of up to
+// 2^40 elements.
+//
+// The proof of the last is about the places only: what is at a position after some exchanges came from
+// `sort.place`. In the order "by the comparison, and by the place where both may stand first" the
+// insertions, the binary search and the exchange of two parts are those of a merge sort, step by step.
+
+import "std/eq.vow";
+import "std/sort.vow";
+import "std/vec.vow";
+
+// ----- Where an element came from -----
+
+// The position before the exchange of `i` and `j`, among `n`, of what is at `k` after it.
+fn sort.from(n: i64, i: i64, j: i64, k: i64) -> i64 {
+  if 0 <= i && i < n && 0 <= j && j < n { sort.other(i, j, k) } else { k }
+}
+
+// The position before all exchanges of `s` of what is at `k` after them.
+fn sort.place(n: i64, s: sort.Swaps, k: i64) -> i64 {
+  match s {
+    start => k,
+    then(before, i, j) => sort.place(n, before, sort.from(n, i, j, k)),
+  }
+}
+
+fn sort.from_in(n: i64, i: i64, j: i64, k: i64) -> 0 <= sort.from(n, i, j, k)
+  && sort.from(n, i, j, k) < n
+  where 0 <= k, k < n {
+  auto
+}
+
+fn sort.from_one(n: i64, i: i64, j: i64, k: i64, l: i64) -> k == l
+  where sort.from(n, i, j, k) == sort.from(n, i, j, l) {
+  auto
+}
+
+// It is one of the `n` positions,
+fn sort.place_in(n: i64, s: sort.Swaps, k: i64) -> 0 <= sort.place(n, s, k)
+  && sort.place(n, s, k) < n
+  where 0 <= k, k < n {
+  match s {
+    start => auto,
+    then(before, i, j) => {
+      ghost let one = sort.from_in(n, i, j, k);
+      sort.place_in(n, before, sort.from(n, i, j, k))
+    },
+  }
+}
+
+// and no two elements come from the same.
+fn sort.place_one(n: i64, s: sort.Swaps, k: i64, l: i64) -> (
+  ghost is: sort.place(n, s, k) == sort.place(n, s, l)
+) -> k == l {
+  match s {
+    start => fn(ghost is) => auto,
+    then(before, i, j) => fn(ghost is) => {
+      ghost let one = sort.place_one(n, before, sort.from(n, i, j, k), sort.from(n, i, j, l))(is);
+      sort.from_one(n, i, j, k, l)
+    },
+  }
+}
+
+fn sort.place_same(n: i64, s: sort.Swaps, k: i64, l: i64, ghost is: k == l) -> sort.place(n, s, k)
+  == sort.place(n, s, l) {
+  ghost let e: Eq(i64, k, l) = auto;
+  ghost let same = eq.cong(i64, i64, fn(k: i64) => sort.place(n, s, k), k, l, e);
+  auto
+}
+
+// ----- Orders of positions -----
+
+fn sort.Pairs() -> Type { (p: i64, q: i64) -> Bool }
+
+// `r` is a total preorder of the positions below `n`.
+type sort.Ranks(n: i64, r: sort.Pairs()) {
+  ranks(
+    ghost total: (
+      p: i64, q: i64, ghost pi: 0 <= p && p < n, ghost qi: 0 <= q && q < n,
+      ghost no: Eq(Bool, r(p, q), false)
+    ) -> Eq(Bool, r(q, p), true),
+    ghost trans: (
+      p: i64, q: i64, t: i64, ghost pi: 0 <= p && p < n, ghost qi: 0 <= q && q < n,
+      ghost ti: 0 <= t && t < n, ghost pq: Eq(Bool, r(p, q), true),
+      ghost qt: Eq(Bool, r(q, t), true)
+    ) -> Eq(Bool, r(p, t), true),
+  ),
+}
+
+// The order that a stable sort makes: by `r`, and where both may stand first, by the position.
+fn sort.first_of(r: sort.Pairs(), p: i64, q: i64) -> Bool { r(p, q) && (!r(q, p) || p <= q) }
+
+fn sort.first_trans(
+  n: i64, r: sort.Pairs(), ghost ranks: sort.Ranks(n, r), p: i64, q: i64, t: i64,
+  ghost pi: 0 <= p && p < n, ghost qi: 0 <= q && q < n, ghost ti: 0 <= t && t < n,
+  ghost pq: sort.first_of(r, p, q), ghost qt: sort.first_of(r, q, t)
+) -> sort.first_of(r, p, t) {
+  ghost let pt = ranks.trans(p, q, t, pi, qi, ti, auto, auto);
+  if r(t, p) {
+    ghost let tq = ranks.trans(t, p, q, ti, pi, qi, auto, auto);
+    ghost let qp = ranks.trans(q, t, p, qi, ti, pi, auto, auto);
+    auto
+  } else {
+    auto
+  }
+}
+
+fn sort.first_self(
+  n: i64, r: sort.Pairs(), ghost ranks: sort.Ranks(n, r), p: i64, ghost pi: 0 <= p && p < n
+) -> sort.first_of(r, p, p) {
+  if r(p, p) {
+    auto
+  } else {
+    ghost let is = ranks.total(p, p, pi, pi, auto);
+    auto
+  }
+}
+
+fn sort.first_same(
+  r: sort.Pairs(), p: i64, q: i64, p2: i64, q2: i64, ghost is: sort.first_of(r, p2, q2)
+) -> sort.first_of(r, p, q)
+  where pp: p == p2, qq: q == q2 {
+  ghost let a: Eq(i64, p, p2) = auto;
+  ghost let b: Eq(i64, q, q2) = auto;
+  auto
+}
+
+// What may not stand first stands last.
+fn sort.first_not(
+  n: i64, r: sort.Pairs(), ghost ranks: sort.Ranks(n, r), p: i64, q: i64, ghost pi: 0 <= p && p < n,
+  ghost qi: 0 <= q && q < n
+) -> sort.first_of(r, q, p)
+  where !r(p, q) {
+  ghost let is = ranks.total(p, q, pi, qi, auto);
+  auto
+}
+
+// ----- Parts of the container -----
+
+// The elements from `lo` to `hi` are in the order of a stable sort.
+type sort.Run(n: i64, r: sort.Pairs(), s: sort.Swaps, lo: i64, hi: i64) {
+  run(
+    ghost at: (i: i64, j: i64, ghost il: lo <= i, ghost ij: i <= j, ghost jh: j < hi)
+      -> sort.first_of(r, sort.place(n, s, i), sort.place(n, s, j)),
+  ),
+}
+
+// Those from `lo` to `m` were in front of those from `m` to `hi`.
+type sort.Apart(n: i64, s: sort.Swaps, lo: i64, m: i64, hi: i64) {
+  apart(
+    ghost at: (
+      i: i64, j: i64, ghost il: lo <= i, ghost im: i < m, ghost mj: m <= j, ghost jh: j < hi
+    ) -> sort.place(n, s, i) < sort.place(n, s, j),
+  ),
+}
+
+// `x` is a position from `lo` to `hi` when `k` is one, and `k` elsewhere.
+fn sort.inside(lo: i64, hi: i64, k: i64, x: i64) -> Bool {
+  if lo <= k && k < hi { lo <= x && x < hi } else { x == k }
+}
+
+// What is at `k` in `t` was at `x` in `s`.
+type sort.Came(n: i64, s: sort.Swaps, t: sort.Swaps, lo: i64, hi: i64, k: i64) {
+  came(
+    x: i64, ghost is: sort.place(n, t, k) == sort.place(n, s, x),
+    ghost here: sort.inside(lo, hi, k, x)
+  ),
+}
+
+// `t` is `s` after exchanges among the positions from `lo` to `hi`.
+type sort.Goes(n: i64, s: sort.Swaps, t: sort.Swaps, lo: i64, hi: i64) {
+  goes(ghost at: (k: i64) -> sort.Came(n, s, t, lo, hi, k)),
+}
+
+fn sort.goes_none(n: i64, s: sort.Swaps, lo: i64, hi: i64) -> sort.Goes(n, s, s, lo, hi) {
+  sort.Goes.goes(n, s, s, lo, hi, fn(k) => sort.Came.came(n, s, s, lo, hi, k, k))
+}
+
+fn sort.goes_then(
+  n: i64, s: sort.Swaps, t: sort.Swaps, u: sort.Swaps, lo: i64, hi: i64, a: i64, b: i64, c: i64,
+  d: i64, ghost st: sort.Goes(n, s, t, a, b), ghost tu: sort.Goes(n, t, u, c, d)
+) -> sort.Goes(n, s, u, lo, hi)
+  where lo <= a, b <= hi, lo <= c, d <= hi {
+  sort.Goes.goes(n, s, u, lo, hi, fn(k) => {
+    let came(x, is, here) = tu.at(k);
+    let came(y, is2, here2) = st.at(x);
+    sort.Came.came(n, s, u, lo, hi, k, y)
+  })
+}
+
+// Elements that are not touched stay in order,
+fn sort.run_still(
+  n: i64, r: sort.Pairs(), s: sort.Swaps, t: sort.Swaps, a: i64, b: i64, lo: i64, hi: i64,
+  ghost goes: sort.Goes(n, s, t, a, b), ghost run: sort.Run(n, r, s, lo, hi)
+) -> sort.Run(n, r, t, lo, hi)
+  where hi <= a || b <= lo {
+  sort.Run.run(n, r, t, lo, hi, fn(i, j, ghost il, ghost ij, ghost jh) => {
+    let came(x, is, here) = goes.at(i);
+    let came(y, is2, here2) = goes.at(j);
+    ghost let xi: x == i = auto;
+    ghost let yj: y == j = auto;
+    ghost let was = run.at(x, y, auto, auto, auto);
+    auto
+  })
+}
+
+// Two runs, of which every element of the first may stand before every one of the second, are one.
+fn sort.run_join(
+  n: i64, r: sort.Pairs(), t: sort.Swaps, lo: i64, m: i64, hi: i64,
+  ghost one: sort.Run(n, r, t, lo, m), ghost two: sort.Run(n, r, t, m, hi),
+  ghost cross: (
+    i: i64, j: i64, ghost il: lo <= i, ghost im: i < m, ghost mj: m <= j, ghost jh: j < hi
+  ) -> sort.first_of(r, sort.place(n, t, i), sort.place(n, t, j)),
+) -> sort.Run(n, r, t, lo, hi) {
+  sort.Run.run(n, r, t, lo, hi, fn(i, j, ghost il, ghost ij, ghost jh) => {
+    if j < m {
+      ghost let is = one.at(i, j, auto, auto, auto);
+      auto
+    } else if m <= i {
+      ghost let is = two.at(i, j, auto, auto, auto);
+      auto
+    } else {
+      ghost let is = cross(i, j, auto, auto, auto, auto);
+      auto
+    }
+  })
+}
+
+// ----- Two parts change places -----
+
+// Where what is at `k` was before the positions from `a` to `m` and those from `m` to `b` changed places.
+fn sort.turn(a: i64, m: i64, b: i64, k: i64) -> i64 {
+  if a <= k && k < a + b - m { k + m - a } else if a + b - m <= k && k < b { k - b + m } else { k }
+}
+
+type sort.Turned(n: i64, s: sort.Swaps, t: sort.Swaps, a: i64, m: i64, b: i64) {
+  turned(ghost at: (k: i64) -> sort.place(n, t, k) == sort.place(n, s, sort.turn(a, m, b, k))),
+}
+
+fn sort.turned_to(
+  n: i64, s: sort.Swaps, t: sort.Swaps, a: i64, m: i64, b: i64,
+  ghost is: sort.Turned(n, s, t, a, m, b), k: i64, x: i64,
+  ghost to: Eq(i64, sort.turn(a, m, b, k), x)
+) -> sort.place(n, t, k) == sort.place(n, s, x) {
+  ghost let there = Eq.elim(
+    i64, sort.turn(a, m, b, k), x,
+    fn(y: i64, ghost e: Eq(i64, sort.turn(a, m, b, k), y)) => Eq(
+      Bool, sort.place(n, t, k) == sort.place(n, s, y), true
+    ),
+    to, is.at(k)
+  );
+  auto
+}
+
+fn sort.turned_goes(
+  n: i64, s: sort.Swaps, t: sort.Swaps, a: i64, m: i64, b: i64, lo: i64, hi: i64,
+  ghost is: sort.Turned(n, s, t, a, m, b)
+) -> sort.Goes(n, s, t, lo, hi)
+  where 0 <= lo, lo <= a, a <= m, m <= b, b <= hi, hi <= n, n <= 1099511627776 {
+  sort.Goes.goes(
+    n, s, t, lo, hi, fn(k) => sort.Came.came(n, s, t, lo, hi, k, sort.turn(a, m, b, k), is.at(k))
+  )
+}
+
+// What the merge of two runs knows when it has found the border and has turned the parts between.
+type sort.Split(
+  n: i64, r: sort.Pairs(), s: sort.Swaps, lo: i64, m: i64, hi: i64, half: i64, start: i64
+) {
+  split(
+    ghost low: lo <= start && start <= m && start <= half, ghost high: half + m - start <= hi,
+    // The last of the first part that stays in front may stand before the first of the second part that stays behind,
+    ghost keep: (ghost sl: lo < start, ghost eh: half + m - start < hi)
+      -> Eq(Bool, r(sort.place(n, s, start - 1), sort.place(n, s, half + m - start)), true),
+    // and the first that goes behind may not stand before the last that goes in front.
+    ghost pass: (ghost sm: start < m, ghost sh: start < half)
+      -> Eq(Bool, r(sort.place(n, s, start), sort.place(n, s, half + m - start - 1)), false),
+  ),
+}
+
+type sort.Halves(
+  n: i64, r: sort.Pairs(), t: sort.Swaps, lo: i64, a: i64, half: i64, b: i64, hi: i64
+) {
+  halves(
+    ghost one: sort.Run(n, r, t, lo, a), ghost two: sort.Run(n, r, t, a, half),
+    ghost three: sort.Run(n, r, t, half, b), ghost four: sort.Run(n, r, t, b, hi),
+    ghost left: sort.Apart(n, t, lo, a, half), ghost right: sort.Apart(n, t, half, b, hi),
+    ghost cross: (
+      i: i64, j: i64, ghost il: lo <= i, ghost im: i < half, ghost mj: half <= j, ghost jh: j < hi
+    ) -> sort.first_of(r, sort.place(n, t, i), sort.place(n, t, j)),
+  ),
+}
+
+// A run whose elements came from a run, in the same order.
+fn sort.run_moved(
+  n: i64, r: sort.Pairs(), s: sort.Swaps, t: sort.Swaps, a: i64, m: i64, b: i64,
+  ghost is: sort.Turned(n, s, t, a, m, b), lo: i64, hi: i64, c: i64, d: i64, by: i64,
+  ghost run: sort.Run(n, r, s, c, d),
+  ghost turns: (k: i64, ghost kl: lo <= k, ghost kh: k < hi) -> sort.turn(a, m, b, k) == k + by
+) -> sort.Run(n, r, t, lo, hi)
+  where c <= lo + by, hi + by <= d, -1099511627776 <= by, by <= 1099511627776, 0 <= lo,
+    hi <= 1099511627776, 0 <= c, d <= 1099511627776 {
+  sort.Run.run(n, r, t, lo, hi, fn(i, j, ghost il, ghost ij, ghost jh) => {
+    ghost let ti = turns(i, auto, auto);
+    ghost let tj = turns(j, auto, auto);
+    ghost let ai = sort.turned_to(is, i, i + by, auto);
+    ghost let aj = sort.turned_to(is, j, j + by, auto);
+    sort.first_same(
+      r, sort.place(n, t, i), sort.place(n, t, j), sort.place(n, s, i + by),
+      sort.place(n, s, j + by), run.at(i + by, j + by, auto, auto, auto)
+    )
+  })
+}
+
+// `first_of` along a run up to `p`, over the border to `q`, and along the other run.
+fn sort.over(
+  n: i64, r: sort.Pairs(), ghost ranks: sort.Ranks(n, r), a: i64, p: i64, q: i64, b: i64,
+  ghost ai: 0 <= a && a < n, ghost pi: 0 <= p && p < n, ghost qi: 0 <= q && q < n,
+  ghost bi: 0 <= b && b < n, ghost ap: sort.first_of(r, a, p), ghost pq: sort.first_of(r, p, q),
+  ghost qb: sort.first_of(r, q, b)
+) -> sort.first_of(r, a, b) {
+  sort.first_trans(
+    n, r, ranks, a, q, b, ai, qi, bi, sort.first_trans(n, r, ranks, a, p, q, ai, pi, qi, ap, pq), qb
+  )
+}
+
+// What stays in front may stand before what stays behind,
+fn sort.keep_cross(
+  n: i64, r: sort.Pairs(), ghost ranks: sort.Ranks(n, r), s: sort.Swaps, lo: i64, m: i64, hi: i64,
+  half: i64, start: i64, ghost one: sort.Run(n, r, s, lo, m), ghost two: sort.Run(n, r, s, m, hi),
+  ghost apart: sort.Apart(n, s, lo, m, hi),
+  ghost split: sort.Split(n, r, s, lo, m, hi, half, start), i: i64, j: i64
+) -> sort.first_of(r, sort.place(n, s, i), sort.place(n, s, j))
+  where 0 <= lo, hi <= n, n <= 1099511627776, lo <= m, m <= hi, lo <= half, half <= hi, lo <= i,
+    i < start, half + m - start <= j, j < hi {
+  ghost let low = split.low;
+  ghost let high = split.high;
+  ghost let is = split.keep(auto, auto);
+  ghost let far = apart.at(start - 1, half + m - start, auto, auto, auto, auto);
+  sort.over(
+    n, r, ranks, sort.place(n, s, i), sort.place(n, s, start - 1),
+    sort.place(n, s, half + m - start), sort.place(n, s, j), sort.place_in(n, s, i),
+    sort.place_in(n, s, start - 1), sort.place_in(n, s, half + m - start), sort.place_in(n, s, j),
+    one.at(i, start - 1, auto, auto, auto), auto, two.at(half + m - start, j, auto, auto, auto)
+  )
+}
+
+// and what comes to the front before what goes behind.
+fn sort.pass_cross(
+  n: i64, r: sort.Pairs(), ghost ranks: sort.Ranks(n, r), s: sort.Swaps, lo: i64, m: i64, hi: i64,
+  half: i64, start: i64, ghost one: sort.Run(n, r, s, lo, m), ghost two: sort.Run(n, r, s, m, hi),
+  ghost split: sort.Split(n, r, s, lo, m, hi, half, start), i: i64, j: i64
+) -> sort.first_of(r, sort.place(n, s, j), sort.place(n, s, i))
+  where 0 <= lo, hi <= n, n <= 1099511627776, lo <= m, m <= hi, lo <= half, half <= hi, start <= i,
+    i < m, m <= j, j < half + m - start {
+  ghost let low = split.low;
+  ghost let high = split.high;
+  ghost let is = split.pass(auto, auto);
+  ghost let turn = sort.first_not(
+    n, r, ranks, sort.place(n, s, start), sort.place(n, s, half + m - start - 1),
+    sort.place_in(n, s, start), sort.place_in(n, s, half + m - start - 1)
+  );
+  sort.over(
+    n, r, ranks, sort.place(n, s, j), sort.place(n, s, half + m - start - 1),
+    sort.place(n, s, start), sort.place(n, s, i), sort.place_in(n, s, j),
+    sort.place_in(n, s, half + m - start - 1), sort.place_in(n, s, start), sort.place_in(n, s, i),
+    two.at(j, half + m - start - 1, auto, auto, auto), turn, one.at(start, i, auto, auto, auto)
+  )
+}
+
+// Every element of the first half may stand before every one of the second.
+fn sort.halves_cross(
+  n: i64, r: sort.Pairs(), ghost ranks: sort.Ranks(n, r), s: sort.Swaps, t: sort.Swaps, lo: i64,
+  m: i64, hi: i64, half: i64, start: i64, ghost one: sort.Run(n, r, s, lo, m),
+  ghost two: sort.Run(n, r, s, m, hi), ghost apart: sort.Apart(n, s, lo, m, hi),
+  ghost split: sort.Split(n, r, s, lo, m, hi, half, start),
+  ghost is: sort.Turned(n, s, t, start, m, half + m - start), i: i64, j: i64
+) -> sort.first_of(r, sort.place(n, t, i), sort.place(n, t, j))
+  where 0 <= lo, hi <= n, n <= 1099511627776, lo <= m, m <= hi, lo <= half, half <= hi, lo <= i,
+    i < half, half <= j, j < hi {
+  ghost let low = split.low;
+  ghost let high = split.high;
+  if i < start {
+    ghost let a = sort.turned_to(n, s, t, start, m, half + m - start, is, i, i);
+    if j < half + m - start {
+      ghost let b = sort.turned_to(
+        n, s, t, start, m, half + m - start, is, j, j + (m - (half + m - start))
+      );
+      sort.first_same(
+        r, sort.place(n, t, i), sort.place(n, t, j), sort.place(n, s, i),
+        sort.place(n, s, j + (m - (half + m - start))),
+        one.at(i, j + (m - (half + m - start)), auto, auto, auto)
+      )
+    } else {
+      ghost let b = sort.turned_to(n, s, t, start, m, half + m - start, is, j, j);
+      sort.first_same(
+        r, sort.place(n, t, i), sort.place(n, t, j), sort.place(n, s, i), sort.place(n, s, j),
+        sort.keep_cross(n, r, ranks, s, lo, m, hi, half, start, one, two, apart, split, i, j)
+      )
+    }
+  } else {
+    ghost let a = sort.turned_to(n, s, t, start, m, half + m - start, is, i, i + (m - start));
+    if j < half + m - start {
+      ghost let b = sort.turned_to(
+        n, s, t, start, m, half + m - start, is, j, j + (m - (half + m - start))
+      );
+      sort.first_same(
+        r, sort.place(n, t, i), sort.place(n, t, j), sort.place(n, s, i + (m - start)),
+        sort.place(n, s, j + (m - (half + m - start))),
+        sort.pass_cross(
+          n, r, ranks, s, lo, m, hi, half, start, one, two, split, j + (m - (half + m - start)),
+          i + (m - start)
+        ),
+      )
+    } else {
+      ghost let b = sort.turned_to(n, s, t, start, m, half + m - start, is, j, j);
+      sort.first_same(
+        r, sort.place(n, t, i), sort.place(n, t, j), sort.place(n, s, i + (m - start)),
+        sort.place(n, s, j), two.at(i + (m - start), j, auto, auto, auto)
+      )
+    }
+  }
+}
+
+// Where the elements of `t` came from, part by part.
+fn sort.turn_first(a: i64, m: i64, b: i64, k: i64) -> sort.turn(a, m, b, k) == k + (m - a)
+  where 0 <= a, a <= m, m <= b, b <= 1099511627776, a <= k, k < a + b - m {
+  auto
+}
+
+fn sort.turn_second(a: i64, m: i64, b: i64, k: i64) -> sort.turn(a, m, b, k) == k + (m - b)
+  where 0 <= a, a <= m, m <= b, b <= 1099511627776, a + b - m <= k, k < b {
+  auto
+}
+
+fn sort.turn_out(a: i64, m: i64, b: i64, k: i64) -> sort.turn(a, m, b, k) == k + 0
+  where 0 <= a, a <= m, m <= b, b <= 1099511627776, k < a || b <= k {
+  auto
+}
+
+fn sort.halves(
+  n: i64, r: sort.Pairs(), ghost ranks: sort.Ranks(n, r), s: sort.Swaps, t: sort.Swaps, lo: i64,
+  m: i64, hi: i64, half: i64, start: i64, ghost one: sort.Run(n, r, s, lo, m),
+  ghost two: sort.Run(n, r, s, m, hi), ghost apart: sort.Apart(n, s, lo, m, hi),
+  ghost split: sort.Split(n, r, s, lo, m, hi, half, start),
+  ghost is: sort.Turned(n, s, t, start, m, half + m - start)
+) -> sort.Halves(n, r, t, lo, start, half, half + m - start, hi)
+  where 0 <= lo, hi <= n, n <= 1099511627776, lo <= m, m <= hi, lo <= half, half <= hi {
+  ghost let low = split.low;
+  ghost let high = split.high;
+  sort.Halves.halves(
+    n, r, t, lo, start, half, half + m - start, hi,
+    sort.run_moved(
+      n, r, s, t, start, m, half + m - start, is, lo, start, lo, m, 0, one,
+      fn(k, ghost kl, ghost kh) => sort.turn_out(start, m, half + m - start, k)
+    ),
+    sort.run_moved(
+      n, r, s, t, start, m, half + m - start, is, start, half, m, hi, m - start, two,
+      fn(k, ghost kl, ghost kh) => sort.turn_first(start, m, half + m - start, k)
+    ),
+    sort.run_moved(
+      n, r, s, t, start, m, half + m - start, is, half, half + m - start, lo, m,
+      m - (half + m - start), one,
+      fn(k, ghost kl, ghost kh) => sort.turn_second(start, m, half + m - start, k)
+    ),
+    sort.run_moved(
+      n, r, s, t, start, m, half + m - start, is, half + m - start, hi, m, hi, 0, two,
+      fn(k, ghost kl, ghost kh) => sort.turn_out(start, m, half + m - start, k)
+    ),
+    sort.Apart.apart(n, t, lo, start, half, fn(i, j, ghost il, ghost im, ghost mj, ghost jh) => {
+      ghost let a = sort.turned_to(n, s, t, start, m, half + m - start, is, i, i);
+      ghost let b = sort.turned_to(n, s, t, start, m, half + m - start, is, j, j + (m - start));
+      ghost let c = apart.at(i, j + (m - start), auto, auto, auto, auto);
+      auto
+    }),
+    sort.Apart.apart(
+      n, t, half, half + m - start, hi, fn(i, j, ghost il, ghost im, ghost mj, ghost jh) => {
+        ghost let a = sort.turned_to(
+          n, s, t, start, m, half + m - start, is, i, i + (m - (half + m - start))
+        );
+        ghost let b = sort.turned_to(n, s, t, start, m, half + m - start, is, j, j);
+        ghost let c = apart.at(i + (m - (half + m - start)), j, auto, auto, auto, auto);
+        auto
+      },
+    ),
+    fn(i, j, ghost il, ghost im, ghost mj, ghost jh) => sort.halves_cross(
+      n, r, ranks, s, t, lo, m, hi, half, start, one, two, apart, split, is, i, j
+    ),
+  )
+}
+
+// ----- What a merge makes -----
+
+type sort.Merged(n: i64, r: sort.Pairs(), s: sort.Swaps, t: sort.Swaps, lo: i64, hi: i64) {
+  merged(ghost goes: sort.Goes(n, s, t, lo, hi), ghost run: sort.Run(n, r, t, lo, hi)),
+}
+
+// Two halves in order, each merged on its own, are the whole in order.
+fn sort.merged(
+  n: i64, r: sort.Pairs(), s: sort.Swaps, t: sort.Swaps, u: sort.Swaps, v: sort.Swaps, lo: i64,
+  half: i64, hi: i64, ghost st: sort.Goes(n, s, t, lo, hi),
+  ghost tu: sort.Merged(n, r, t, u, lo, half), ghost uv: sort.Merged(n, r, u, v, half, hi),
+  ghost cross: (
+    i: i64, j: i64, ghost il: lo <= i, ghost im: i < half, ghost mj: half <= j, ghost jh: j < hi
+  ) -> sort.first_of(r, sort.place(n, t, i), sort.place(n, t, j)),
+) -> sort.Merged(n, r, s, v, lo, hi)
+  where lo <= half, half <= hi {
+  sort.Merged.merged(
+    n, r, s, v, lo, hi,
+    sort.goes_then(
+      n, s, t, v, lo, hi, lo, hi, lo, hi, st,
+      sort.goes_then(n, t, u, v, lo, hi, lo, half, half, hi, tu.goes, uv.goes)
+    ),
+    sort.run_join(
+      n, r, v, lo, half, hi, sort.run_still(n, r, u, v, half, hi, lo, half, uv.goes, tu.run),
+      uv.run, fn(i, j, ghost il, ghost im, ghost mj, ghost jh) => {
+        let came(x, is, here) = uv.goes.at(i);
+        let came(y, is2, here2) = uv.goes.at(j);
+        let came(x3, is3, here3) = tu.goes.at(i);
+        let came(y4, is4, here4) = tu.goes.at(y);
+        ghost let xi: Eq(i64, x, i) = auto;
+        ghost let same = eq.cong(i64, i64, fn(k: i64) => sort.place(n, u, k), x, i, xi);
+        ghost let yy: Eq(i64, y4, y) = auto;
+        ghost let same2 = eq.cong(i64, i64, fn(k: i64) => sort.place(n, t, k), y4, y, yy);
+        sort.first_same(
+          r, sort.place(n, v, i), sort.place(n, v, j), sort.place(n, t, x3), sort.place(n, t, y),
+          cross(x3, y, auto, auto, auto, auto)
+        )
+      },
+    ),
+  )
+}
+
+// ----- Insertion -----
+
+// The elements from `lo` to `top` are in order but for the one at `j`, which moves down: it may stand before those above it, and was
+// behind those below it.
+type sort.Sift(n: i64, r: sort.Pairs(), s: sort.Swaps, lo: i64, j: i64, top: i64) {
+  sift(
+    ghost others: (
+      i: i64, k: i64, ghost il: lo <= i, ghost ik: i <= k, ghost kt: k <= top, ghost ij: i != j,
+      ghost kj: k != j
+    ) -> sort.first_of(r, sort.place(n, s, i), sort.place(n, s, k)),
+    ghost above: (k: i64, ghost jk: j < k, ghost kt: k <= top)
+      -> sort.first_of(r, sort.place(n, s, j), sort.place(n, s, k)),
+    ghost older: (k: i64, ghost lk: lo <= k, ghost kj: k < j)
+      -> sort.place(n, s, k) < sort.place(n, s, j),
+  ),
+}
+
+fn sort.sift_start(
+  n: i64, r: sort.Pairs(), s: sort.Swaps, lo: i64, j: i64, ghost run: sort.Run(n, r, s, lo, j),
+  ghost older: (k: i64, ghost lk: lo <= k, ghost kj: k < j)
+    -> sort.place(n, s, k) < sort.place(n, s, j),
+) -> sort.Sift(n, r, s, lo, j, j) {
+  sort.Sift.sift(
+    n, r, s, lo, j, j,
+    fn(i, k, ghost il, ghost ik, ghost kt, ghost ij, ghost kj) => run.at(i, k, auto, auto, auto),
+    fn(k, ghost jk, ghost kt) => {
+      ghost let no: false = auto;
+      auto
+    },
+    older
+  )
+}
+
+fn sort.sift_end(
+  n: i64, r: sort.Pairs(), ghost ranks: sort.Ranks(n, r), s: sort.Swaps, lo: i64, j: i64, top: i64,
+  ghost sift: sort.Sift(n, r, s, lo, j, top),
+  ghost last: (ghost lj: lo < j) -> Eq(Bool, r(sort.place(n, s, j - 1), sort.place(n, s, j)), true)
+) -> sort.Run(n, r, s, lo, top + 1)
+  where 0 <= lo, lo <= j, j <= top, top < n {
+  sort.Run.run(n, r, s, lo, top + 1, fn(i, k, ghost il, ghost ik, ghost kt) => {
+    if i == j {
+      if k == j {
+        sort.first_same(
+          r, sort.place(n, s, i), sort.place(n, s, k), sort.place(n, s, i), sort.place(n, s, i),
+          sort.first_self(n, r, ranks, sort.place(n, s, i), sort.place_in(n, s, i)), auto,
+          sort.place_same(n, s, k, i)
+        )
+      } else {
+        sort.first_same(
+          r, sort.place(n, s, i), sort.place(n, s, k), sort.place(n, s, j), sort.place(n, s, k),
+          sift.above(k, auto, auto), sort.place_same(n, s, i, j)
+        )
+      }
+    } else if k == j {
+      ghost let old = sift.older(j - 1, auto, auto);
+      ghost let is = last(auto);
+      ghost let near: sort.first_of(r, sort.place(n, s, j - 1), sort.place(n, s, j)) = auto;
+      sort.first_same(
+        r, sort.place(n, s, i), sort.place(n, s, k), sort.place(n, s, i), sort.place(n, s, j),
+        sort.first_trans(
+          n, r, ranks, sort.place(n, s, i), sort.place(n, s, j - 1), sort.place(n, s, j),
+          sort.place_in(n, s, i), sort.place_in(n, s, j - 1), sort.place_in(n, s, j),
+          sift.others(i, j - 1, auto, auto, auto, auto, auto), near
+        ),
+        auto, sort.place_same(n, s, k, j)
+      )
+    } else {
+      sift.others(i, k, auto, auto, auto, auto, auto)
+    }
+  })
+}
+
+// Where what is at `k` was before the exchange of `j - 1` and `j`.
+fn sort.step_place(
+  n: i64, s: sort.Swaps, j: i64, k: i64, x: i64
+) -> sort.place(n, sort.Swaps.then(s, j - 1, j), k) == sort.place(n, s, x)
+  where 0 < j, j < n, x == (if k == j - 1 { j } else if k == j { j - 1 } else { k }) {
+  sort.place_same(n, s, sort.from(n, j - 1, j, k), x)
+}
+
+fn sort.sift_step(
+  n: i64, r: sort.Pairs(), ghost ranks: sort.Ranks(n, r), s: sort.Swaps, lo: i64, j: i64, top: i64,
+  ghost sift: sort.Sift(n, r, s, lo, j, top),
+  ghost no: !r(sort.place(n, s, j - 1), sort.place(n, s, j))
+) -> sort.Sift(n, r, sort.Swaps.then(s, j - 1, j), lo, j - 1, top)
+  where 0 <= lo, lo < j, j <= top, top < n {
+  sort.Sift.sift(
+    n, r, sort.Swaps.then(s, j - 1, j), lo, j - 1, top, fn(
+      i, k, ghost il, ghost ik, ghost kt, ghost ij, ghost kj
+    ) => {
+      let i2 = if i == j { j - 1 } else { i };
+      let k2 = if k == j { j - 1 } else { k };
+      sort.first_same(
+        r, sort.place(n, sort.Swaps.then(s, j - 1, j), i),
+        sort.place(n, sort.Swaps.then(s, j - 1, j), k), sort.place(n, s, i2), sort.place(n, s, k2),
+        sift.others(i2, k2, auto, auto, auto, auto, auto), sort.step_place(n, s, j, i, i2),
+        sort.step_place(n, s, j, k, k2)
+      )
+    },
+    fn(k, ghost jk, ghost kt) => if k == j {
+      sort.first_same(
+        r, sort.place(n, sort.Swaps.then(s, j - 1, j), j - 1),
+        sort.place(n, sort.Swaps.then(s, j - 1, j), k), sort.place(n, s, j),
+        sort.place(n, s, j - 1),
+        sort.first_not(
+          n, r, ranks, sort.place(n, s, j - 1), sort.place(n, s, j), sort.place_in(n, s, j - 1),
+          sort.place_in(n, s, j), no
+        ),
+        sort.step_place(n, s, j, j - 1, j), sort.step_place(n, s, j, k, j - 1)
+      )
+    } else {
+      sort.first_same(
+        r, sort.place(n, sort.Swaps.then(s, j - 1, j), j - 1),
+        sort.place(n, sort.Swaps.then(s, j - 1, j), k), sort.place(n, s, j), sort.place(n, s, k),
+        sift.above(k, auto, auto), sort.step_place(n, s, j, j - 1, j),
+        sort.step_place(n, s, j, k, k)
+      )
+    },
+    fn(k, ghost lk, ghost kj) => {
+      ghost let a = sort.step_place(n, s, j, k, k);
+      ghost let b = sort.step_place(n, s, j, j - 1, j);
+      ghost let c = sift.older(k, auto, auto);
+      auto
+    },
+  )
+}
+
+// An exchange of two positions from `lo` to `hi`.
+fn sort.goes_step(
+  n: i64, s: sort.Swaps, i: i64, j: i64, lo: i64, hi: i64
+) -> sort.Goes(n, s, sort.Swaps.then(s, i, j), lo, hi)
+  where lo <= i, i < hi, lo <= j, j < hi {
+  sort.Goes.goes(
+    n, s, sort.Swaps.then(s, i, j), lo, hi,
+    fn(k) => sort.Came.came(n, s, sort.Swaps.then(s, i, j), lo, hi, k, sort.from(n, i, j, k))
+  )
+}
+
+// ----- What the functions of the sort do with positions -----
+
+fn sort.exchanged_is(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost i: i64, ghost j: i64
+) -> Eq(
+  sort.Swaps, sort.exchanged(C, size, test, swap, th, c0, n, s, i, j).swaps,
+  sort.Swaps.then(s.swaps, i, j)
+)
+  where 0 <= i, i < n, 0 <= j, j < n {
+  ghost let is: Eq(
+    sort.Swaps, sort.exchanged(C, size, test, swap, th, c0, n, s, i, j).swaps,
+    sort.Swaps.then(s.swaps, i, j)
+  ) = match s { moved(c, sized, swaps, from) => refl(sort.Swaps, sort.Swaps.then(swaps, i, j)) };
+  eq.trans(
+    sort.Swaps, sort.exchanged(C, size, test, swap, th, c0, n, s, i, j).swaps,
+    sort.Swaps.then(s.swaps, i, j), sort.Swaps.then(s.swaps, i, j), is,
+    refl(sort.Swaps, sort.Swaps.then(s.swaps, i, j))
+  )
+}
+
+fn sort.exchanged_place(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost i: i64, ghost j: i64, ghost k: i64
+) -> sort.place(n, sort.exchanged(C, size, test, swap, th, c0, n, s, i, j).swaps, k)
+  == sort.place(n, s.swaps, sort.from(n, i, j, k))
+  where 0 <= i, i < n, 0 <= j, j < n {
+  ghost let is = eq.cong(
+    sort.Swaps, i64, fn(x: sort.Swaps) => sort.place(n, x, k),
+    sort.exchanged(C, size, test, swap, th, c0, n, s, i, j).swaps, sort.Swaps.then(s.swaps, i, j),
+    sort.exchanged_is(C, size, test, swap, th, c0, n, s, i, j)
+  );
+  auto
+}
+
+// Where what is at `k` was before the `count` positions from `i` on and those from `j` on changed places.
+fn sort.crossed(i: i64, j: i64, count: i64, k: i64) -> i64 {
+  if i <= k && k < i + count {
+    k + (j - i)
+  } else if j <= k && k < j + count {
+    k - (j - i)
+  } else {
+    k
+  }
+}
+
+fn sort.crossed_step(
+  ghost n: i64, i: i64, j: i64, count: i64, k: i64
+) -> sort.from(n, i, j, sort.crossed(i + 1, j + 1, count - 1, k)) == sort.crossed(i, j, count, k)
+  where 0 < count, 0 <= i, i + count <= j, j + count <= n, n <= 1099511627776, i <= 1099511627776,
+    j <= 1099511627776, count <= 1099511627776 {
+  auto
+}
+
+// What is true of the exchanges of one is true of those of the other.
+fn sort.same_place(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost t: sort.Moved(C, size, th.after, c0, n),
+  ghost is: Eq(sort.Moved(C, size, th.after, c0, n), s, t), ghost k: i64
+) -> sort.place(n, s.swaps, k) == sort.place(n, t.swaps, k) {
+  ghost let e = eq.cong(
+    sort.Moved(C, size, th.after, c0, n), i64,
+    fn(x: sort.Moved(C, size, th.after, c0, n)) => sort.place(n, x.swaps, k), s, t, is
+  );
+  auto
+}
+
+fn sort.trade_step(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost i: i64, ghost j: i64, ghost count: i64
+) -> Eq(
+  sort.Moved(C, size, th.after, c0, n), sort.trade(C, size, test, swap, th, c0, n, s, i, j, count),
+  sort.trade(
+    C, size, test, swap, th, c0, n, sort.exchanged(C, size, test, swap, th, c0, n, s, i, j), i + 1,
+    j + 1, count - 1
+  ),
+)
+  where 0 < count, 0 <= i, i < n, 0 <= j, j < n {
+  ghost let is = sort.trade.unfold(C, size, test, swap, th, c0, n, s, i, j, count);
+  auto
+}
+
+fn sort.trade_none(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost i: i64, ghost j: i64, ghost count: i64
+) -> Eq(
+  sort.Moved(C, size, th.after, c0, n), sort.trade(C, size, test, swap, th, c0, n, s, i, j, count),
+  s
+)
+  where count <= 0 {
+  ghost let is = sort.trade.unfold(C, size, test, swap, th, c0, n, s, i, j, count);
+  auto
+}
+
+fn sort.trade_place(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), i: i64, j: i64, count: i64, ghost k: i64
+) -> sort.place(n, sort.trade(C, size, test, swap, th, c0, n, s, i, j, count).swaps, k)
+  == sort.place(n, s.swaps, sort.crossed(i, j, count, k))
+  where 0 <= count, 0 <= i, i + count <= j, j + count <= n, n <= 1099511627776, i <= 1099511627776,
+    j <= 1099511627776, count <= 1099511627776 decreases count {
+  if 0 < count {
+    ghost let is = sort.same_place(
+      C, size, test, swap, th, c0, n, sort.trade(C, size, test, swap, th, c0, n, s, i, j, count),
+      sort.trade(
+        C, size, test, swap, th, c0, n, sort.exchanged(C, size, test, swap, th, c0, n, s, i, j),
+        i + 1, j + 1, count - 1
+      ),
+      sort.trade_step(C, size, test, swap, th, c0, n, s, i, j, count), k
+    );
+    ghost let rest = sort.trade_place(
+      C, size, test, swap, th, c0, n, sort.exchanged(C, size, test, swap, th, c0, n, s, i, j),
+      i + 1, j + 1, count - 1, k
+    );
+    ghost let one = sort.exchanged_place(
+      C, size, test, swap, th, c0, n, s, i, j, sort.crossed(i + 1, j + 1, count - 1, k)
+    );
+    ghost let x = sort.place_same(
+      n, s.swaps, sort.from(n, i, j, sort.crossed(i + 1, j + 1, count - 1, k)),
+      sort.crossed(i, j, count, k), sort.crossed_step(n, i, j, count, k)
+    );
+    auto
+  } else {
+    ghost let is = sort.same_place(
+      C, size, test, swap, th, c0, n, sort.trade(C, size, test, swap, th, c0, n, s, i, j, count), s,
+      sort.trade_none(C, size, test, swap, th, c0, n, s, i, j, count), k
+    );
+    ghost let x = sort.place_same(n, s.swaps, k, sort.crossed(i, j, count, k));
+    auto
+  }
+}
+
+fn sort.turn_big(
+  m: i64, i: i64, j: i64, k: i64
+) -> sort.crossed(m - i, m, j, sort.turn(m - (i - j), m, m + j, k)) == sort.turn(m - i, m, m + j, k)
+  where 0 < j, j < i, i <= m, m <= 1099511627776, m + j <= 1099511627776 {
+  auto
+}
+
+fn sort.turn_small(
+  m: i64, i: i64, j: i64, k: i64
+) -> sort.crossed(m - i, m + j - i, i, sort.turn(m - i, m, m + (j - i), k))
+  == sort.turn(m - i, m, m + j, k)
+  where 0 < i, i <= j, i <= m, m <= 1099511627776, m + j <= 1099511627776, j <= 1099511627776 {
+  auto
+}
+
+fn sort.rotate_none(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost m: i64, ghost i: i64, ghost j: i64
+) -> Eq(
+  sort.Moved(C, size, th.after, c0, n),
+  sort.rotate(C, size, test, swap, th, c0, n, s, m, i, j, lo, jo, ij, no), s
+)
+  where lo: 0 <= i, jo: 0 <= j, ij: i <= n - j, no: 0 <= n, i == 0 || j == 0 {
+  ghost let is = sort.rotate.unfold(C, size, test, swap, th, c0, n, s, m, i, j, lo, jo, ij, no);
+  auto
+}
+
+fn sort.rotate_big(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost m: i64, ghost i: i64, ghost j: i64
+) -> Eq(
+  sort.Moved(C, size, th.after, c0, n),
+  sort.rotate(C, size, test, swap, th, c0, n, s, m, i, j, lo, jo, ij, no),
+  sort.rotate(
+    C, size, test, swap, th, c0, n, sort.trade(C, size, test, swap, th, c0, n, s, m - i, m, j), m,
+    i - j, j
+  ),
+)
+  where lo: 0 <= i, jo: 0 <= j, ij: i <= n - j, no: 0 <= n, 0 < j, j < i {
+  ghost let is = sort.rotate.unfold(C, size, test, swap, th, c0, n, s, m, i, j, lo, jo, ij, no);
+  auto
+}
+
+fn sort.rotate_small(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost m: i64, ghost i: i64, ghost j: i64
+) -> Eq(
+  sort.Moved(C, size, th.after, c0, n),
+  sort.rotate(C, size, test, swap, th, c0, n, s, m, i, j, lo, jo, ij, no),
+  sort.rotate(
+    C, size, test, swap, th, c0, n,
+    sort.trade(C, size, test, swap, th, c0, n, s, m - i, m + j - i, i), m, i, j - i
+  ),
+)
+  where lo: 0 <= i, jo: 0 <= j, ij: i <= n - j, no: 0 <= n, 0 < i, i <= j {
+  ghost let is = sort.rotate.unfold(C, size, test, swap, th, c0, n, s, m, i, j, lo, jo, ij, no);
+  auto
+}
+
+fn sort.rotate_place(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), m: i64, i: i64, j: i64, k: i64
+) -> sort.place(n, sort.rotate(C, size, test, swap, th, c0, n, s, m, i, j, lo, jo, ij, no).swaps, k)
+  == sort.place(n, s.swaps, sort.turn(m - i, m, m + j, k))
+  where lo: 0 <= i, jo: 0 <= j, ij: i <= n - j, no: 0 <= n, n <= 1099511627776, i <= m,
+    m <= n - j decreases i + j {
+  if i == 0 || j == 0 {
+    ghost let is = sort.same_place(
+      C, size, test, swap, th, c0, n,
+      sort.rotate(C, size, test, swap, th, c0, n, s, m, i, j, lo, jo, ij, no), s,
+      sort.rotate_none(C, size, test, swap, th, c0, n, s, m, i, j, lo, jo, ij, no), k
+    );
+    ghost let x = sort.place_same(n, s.swaps, k, sort.turn(m - i, m, m + j, k));
+    auto
+  } else if j < i {
+    ghost let is = sort.same_place(
+      C, size, test, swap, th, c0, n,
+      sort.rotate(C, size, test, swap, th, c0, n, s, m, i, j, lo, jo, ij, no),
+      sort.rotate(
+        C, size, test, swap, th, c0, n, sort.trade(C, size, test, swap, th, c0, n, s, m - i, m, j),
+        m, i - j, j
+      ),
+      sort.rotate_big(C, size, test, swap, th, c0, n, s, m, i, j, lo, jo, ij, no), k
+    );
+    ghost let rest = sort.rotate_place(
+      C, size, test, swap, th, c0, n, sort.trade(C, size, test, swap, th, c0, n, s, m - i, m, j), m,
+      i - j, j, k
+    );
+    ghost let one = sort.trade_place(
+      C, size, test, swap, th, c0, n, s, m - i, m, j, sort.turn(m - (i - j), m, m + j, k)
+    );
+    ghost let x = sort.place_same(
+      n, s.swaps, sort.crossed(m - i, m, j, sort.turn(m - (i - j), m, m + j, k)),
+      sort.turn(m - i, m, m + j, k), sort.turn_big(m, i, j, k)
+    );
+    auto
+  } else {
+    ghost let is = sort.same_place(
+      C, size, test, swap, th, c0, n,
+      sort.rotate(C, size, test, swap, th, c0, n, s, m, i, j, lo, jo, ij, no),
+      sort.rotate(
+        C, size, test, swap, th, c0, n,
+        sort.trade(C, size, test, swap, th, c0, n, s, m - i, m + j - i, i), m, i, j - i
+      ),
+      sort.rotate_small(C, size, test, swap, th, c0, n, s, m, i, j, lo, jo, ij, no), k
+    );
+    ghost let rest = sort.rotate_place(
+      C, size, test, swap, th, c0, n,
+      sort.trade(C, size, test, swap, th, c0, n, s, m - i, m + j - i, i), m, i, j - i, k
+    );
+    ghost let one = sort.trade_place(
+      C, size, test, swap, th, c0, n, s, m - i, m + j - i, i, sort.turn(m - i, m, m + (j - i), k)
+    );
+    ghost let x = sort.place_same(
+      n, s.swaps, sort.crossed(m - i, m + j - i, i, sort.turn(m - i, m, m + (j - i), k)),
+      sort.turn(m - i, m, m + j, k), sort.turn_small(m, i, j, k)
+    );
+    auto
+  }
+}
+
+fn sort.parts_do(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost a: i64, ghost m: i64, ghost b: i64
+) -> Eq(
+  sort.Moved(C, size, th.after, c0, n), sort.swap_parts(C, size, test, swap, th, c0, n, s, a, m, b),
+  sort.rotate(C, size, test, swap, th, c0, n, s, m, m - a, b - m)
+)
+  where 0 <= a, a < m, m < b, b <= n, n <= 1099511627776 {
+  auto
+}
+
+fn sort.parts_none(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost a: i64, ghost m: i64, ghost b: i64
+) -> Eq(
+  sort.Moved(C, size, th.after, c0, n), sort.swap_parts(C, size, test, swap, th, c0, n, s, a, m, b),
+  s
+)
+  where a == m || m == b {
+  auto
+}
+
+fn sort.parts_turned(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), a: i64, m: i64, b: i64
+) -> sort.Turned(
+  n, s.swaps, sort.swap_parts(C, size, test, swap, th, c0, n, s, a, m, b).swaps, a, m, b
+)
+  where 0 <= a, a <= m, m <= b, b <= n, n <= 1099511627776 {
+  sort.Turned.turned(
+    n, s.swaps, sort.swap_parts(C, size, test, swap, th, c0, n, s, a, m, b).swaps, a, m, b, fn(
+      k
+    ) => {
+      if a < m && m < b {
+        ghost let e = sort.same_place(
+          C, size, test, swap, th, c0, n,
+          sort.swap_parts(C, size, test, swap, th, c0, n, s, a, m, b),
+          sort.rotate(C, size, test, swap, th, c0, n, s, m, m - a, b - m),
+          sort.parts_do(C, size, test, swap, th, c0, n, s, a, m, b), k
+        );
+        ghost let is = sort.rotate_place(C, size, test, swap, th, c0, n, s, m, m - a, b - m, k);
+        ghost let x = sort.place_same(
+          n, s.swaps, sort.turn(m - (m - a), m, m + (b - m), k), sort.turn(a, m, b, k)
+        );
+        auto
+      } else {
+        ghost let e = sort.same_place(
+          C, size, test, swap, th, c0, n,
+          sort.swap_parts(C, size, test, swap, th, c0, n, s, a, m, b), s,
+          sort.parts_none(C, size, test, swap, th, c0, n, s, a, m, b), k
+        );
+        ghost let x = sort.place_same(n, s.swaps, k, sort.turn(a, m, b, k));
+        auto
+      }
+    },
+  )
+}
+
+// ----- What a comparison says of the places -----
+
+// `th.rel_after` for exchanges of any two numbers: where they are no positions, nothing happens.
+type sort.Total(
+  C: Own, size: (c: C) -> i64, test: sort.Test(size), swap: sort.Swap(size),
+  th: sort.Theory(C, size, test, swap), n: i64
+) {
+  total(
+    ghost at: (
+      ghost c: C, ghost i: i64, ghost j: i64, ghost a: i64, ghost b: i64,
+      ghost sized: Eq(i64, size(c), n), ghost ai: 0 <= a && a < n, ghost bi: 0 <= b && b < n
+    )
+      -> Eq(
+        Bool, th.rel(th.after(c, i, j), a, b),
+        th.rel(c, sort.from(n, i, j, a), sort.from(n, i, j, b))
+      ),
+  ),
+}
+
+fn sort.apply_size(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64, s: sort.Swaps,
+  ghost is: Eq(i64, size(c0), n)
+) -> size(sort.apply(C, th.after, c0, s)) == n {
+  match s {
+    start => auto,
+    then(before, i, j) => {
+      ghost let one = th.size_after(sort.apply(C, th.after, c0, before), i, j);
+      ghost let rest = sort.apply_size(C, size, test, swap, th, c0, n, before, is);
+      auto
+    },
+  }
+}
+
+fn sort.rel_place(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost total: sort.Total(C, size, test, swap, th, n), s: sort.Swaps, ghost a: i64, ghost b: i64,
+  ghost is: Eq(i64, size(c0), n)
+) -> th.rel(sort.apply(C, th.after, c0, s), a, b)
+  == th.rel(c0, sort.place(n, s, a), sort.place(n, s, b))
+  where 0 <= a, a < n, 0 <= b, b < n {
+  match s {
+    start => auto,
+    then(before, i, j) => {
+      ghost let len = sort.apply_size(C, size, test, swap, th, c0, n, before, is);
+      ghost let ai = sort.from_in(n, i, j, a);
+      ghost let bi = sort.from_in(n, i, j, b);
+      ghost let one = total.at(sort.apply(C, th.after, c0, before), i, j, a, b, auto, auto, auto);
+      ghost let rest = sort.rel_place(
+        C, size, test, swap, th, c0, n, total, before, sort.from(n, i, j, a), sort.from(n, i, j, b),
+        is
+      );
+      auto
+    },
+  }
+}
+
+fn sort.may_place(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost total: sort.Total(C, size, test, swap, th, n), ghost is: Eq(i64, size(c0), n), ghost c: C,
+  ghost sized: Eq(i64, size(c), n), ghost swaps: sort.Swaps,
+  ghost from: Eq(C, sort.apply(th.after, c0, swaps), c), ghost i: i64, ghost j: i64
+) -> sort.may(C, size, test, c, n, i, j)
+  == th.rel(c0, sort.place(n, swaps, i), sort.place(n, swaps, j))
+  where 0 <= i, i < n, 0 <= j, j < n {
+  ghost let a = sort.rel_place(C, size, test, swap, th, c0, n, total, swaps, i, j, is);
+  ghost let b = eq.cong(
+    C, Bool, fn(x: C) => th.rel(x, i, j), sort.apply(th.after, c0, swaps), c, from
+  );
+  ghost let t = th.test_is(c, i, j, auto, auto, auto, auto);
+  auto
+}
+
+// The binary search ends between a pair that may stand in this order, or the start, and one that may not, or the end.
+type sort.Border(
+  C: Own, size: (c: C) -> i64, test: sort.Test(size), c: C, n: i64, sized: Eq(i64, size(c), n),
+  lo: i64, hi: i64, last: i64, at: i64
+) {
+  border(
+    ghost low: lo <= at, ghost high: at <= hi,
+    ghost yes: (ghost some: lo < at)
+      -> Eq(Bool, sort.may(C, size, test, c, n, at - 1, last - (at - 1)), true),
+    ghost no: (ghost some: at < hi) -> Eq(Bool, sort.may(C, size, test, c, n, at, last - at), false)
+  ),
+}
+
+fn sort.back_one(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost c: C, ghost n: i64,
+  ghost sized: Eq(i64, size(c), n), ghost mid: i64, ghost last: i64,
+  ghost is: Eq(Bool, sort.may(C, size, test, c, n, mid, last - mid), true)
+) -> Eq(Bool, sort.may(C, size, test, c, n, mid + 1 - 1, last - (mid + 1 - 1)), true) {
+  ghost let there = Eq.elim(
+    i64, mid, mid + 1 - 1,
+    fn(x: i64, ghost e: Eq(i64, mid, x)) => Eq(
+      Bool, sort.may(C, size, test, c, n, x, last - x), true
+    ),
+    auto, is
+  );
+  auto
+}
+
+fn sort.border_same(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost c: C, ghost n: i64,
+  ghost sized: Eq(i64, size(c), n), ghost lo: i64, ghost hi: i64, ghost last: i64, ghost at: i64,
+  ghost to: i64, ghost is: sort.Border(C, size, test, c, n, sized, lo, hi, last, at),
+  ghost same: Eq(i64, at, to)
+) -> sort.Border(C, size, test, c, n, sized, lo, hi, last, to) {
+  ghost let there = Eq.elim(
+    i64, at, to,
+    fn(x: i64, ghost e: Eq(i64, at, x)) => sort.Border(C, size, test, c, n, sized, lo, hi, last, x),
+    same, is
+  );
+  sort.Border.border(
+    C, size, test, c, n, sized, lo, hi, last, to, there.low, there.high, there.yes, there.no
+  )
+}
+
+fn sort.border_right(
+  ghost C: Own, ghost size: (c: C) -> i64, test: sort.Test(size), ref c: C, n: i64,
+  ghost sized: Eq(i64, size(c), n), ghost from: i64, ghost to: i64, lo: i64, hi: i64, last: i64,
+  ghost yes: (ghost some: from < lo)
+    -> Eq(Bool, sort.may(C, size, test, c, n, lo - 1, last - (lo - 1)), true),
+  ghost no: (ghost some: hi < to) -> Eq(Bool, sort.may(C, size, test, c, n, hi, last - hi), false)
+) -> sort.Border(
+  C, size, test, c, n, sized, from, to, last, sort.border(C, size, test, c, n, lo, hi, last)
+)
+  where 0 <= from, from <= lo, lo <= hi, hi <= to, to <= 1099511627776 decreases hi - lo {
+  ghost let is = sort.border.unfold(C, size, test, c, n, lo, hi, last, sized);
+  if lo < hi {
+    let mid = lo + i64.shr_u(hi - lo, 1);
+    ghost let mid_in: lo <= mid && mid < hi = auto;
+    if sort.may(C, size, test, c, n, mid, last - mid) with yes_mid {
+      sort.border_same(
+        C, size, test, c, n, sized, from, to, last,
+        sort.border(C, size, test, c, n, mid + 1, hi, last),
+        sort.border(C, size, test, c, n, lo, hi, last),
+        sort.border_right(
+          C, size, test, c, n, sized, from, to, mid + 1, hi, last,
+          fn(ghost some) => sort.back_one(C, size, test, c, n, sized, mid, last, yes_mid), no
+        ),
+      )
+    } else {
+      sort.border_same(
+        C, size, test, c, n, sized, from, to, last, sort.border(C, size, test, c, n, lo, mid, last),
+        sort.border(C, size, test, c, n, lo, hi, last),
+        sort.border_right(
+          C, size, test, c, n, sized, from, to, lo, mid, last, yes, fn(ghost some) => auto
+        ),
+      )
+    }
+  } else {
+    ghost let end: Eq(i64, lo, hi) = auto;
+    ghost let no_lo: (ghost some: lo < to)
+      -> Eq(Bool, sort.may(C, size, test, c, n, lo, last - lo), false) = Eq.elim(
+        i64, hi, lo,
+        fn(x: i64, ghost e: Eq(i64, hi, x)) => (ghost some: x < to) -> Eq(
+          Bool, sort.may(C, size, test, c, n, x, last - x), false
+        ),
+        auto, no
+      );
+    sort.border_same(
+      C, size, test, c, n, sized, from, to, last, lo,
+      sort.border(C, size, test, c, n, lo, hi, last),
+      sort.Border.border(C, size, test, c, n, sized, from, to, last, lo, auto, auto, yes, no_lo)
+    )
+  }
+}
+
+// ----- The merge -----
+
+// What the binary search found, in places.
+fn sort.found(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost total: sort.Total(C, size, test, swap, th, n), ghost is: Eq(i64, size(c0), n),
+  ghost s: sort.Moved(C, size, th.after, c0, n), lo: i64, m: i64, hi: i64, half: i64,
+  ghost from: i64, ghost to: i64, ghost start: i64,
+  ghost border: sort.Border(C, size, test, s.c, n, s.sized, from, to, half + m - 1, start)
+) -> sort.Split(n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps, lo, m, hi, half, start)
+  where 0 <= lo, lo < m, m < hi, hi <= n, n <= 1099511627776, lo <= half, half < hi,
+    hi + lo - 1 <= half + half, half + half <= hi + lo,
+    from == (if m > half { half + m - hi } else { lo }), to == (if m > half { half } else { m }) {
+  ghost let low = border.low;
+  ghost let high = border.high;
+  sort.Split.split(
+    n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps, lo, m, hi, half, start, auto, auto, fn(
+      ghost sl, ghost eh
+    ) => {
+      ghost let yes = border.yes(auto);
+      ghost let is = sort.may_place(
+        C, size, test, swap, th, c0, n, total, is, s.c, s.sized, s.swaps, s.from, start - 1,
+        half + m - 1 - (start - 1)
+      );
+      ghost let x = sort.place_same(n, s.swaps, half + m - 1 - (start - 1), half + m - start);
+      ghost let xe: Eq(
+        i64, sort.place(n, s.swaps, half + m - 1 - (start - 1)),
+        sort.place(n, s.swaps, half + m - start)
+      ) = auto;
+      auto
+    },
+    fn(ghost sm, ghost sh) => {
+      ghost let no = border.no(auto);
+      ghost let is = sort.may_place(
+        C, size, test, swap, th, c0, n, total, is, s.c, s.sized, s.swaps, s.from, start,
+        half + m - 1 - start
+      );
+      ghost let x = sort.place_same(n, s.swaps, half + m - 1 - start, half + m - start - 1);
+      ghost let xe: Eq(
+        i64, sort.place(n, s.swaps, half + m - 1 - start),
+        sort.place(n, s.swaps, half + m - start - 1)
+      ) = auto;
+      auto
+    },
+  )
+}
+
+fn sort.split_is(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost total: sort.Total(C, size, test, swap, th, n), ghost is: Eq(i64, size(c0), n),
+  ghost s: sort.Moved(C, size, th.after, c0, n), lo: i64, m: i64, hi: i64, half: i64
+) -> sort.Split(
+  n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps, lo, m, hi, half,
+  sort.start(C, size, test, s.c, n, lo, m, hi, half, s.sized)
+)
+  where 0 <= lo, lo < m, m < hi, hi <= n, n <= 1099511627776, lo <= half, half < hi,
+    hi + lo - 1 <= half + half, half + half <= hi + lo {
+  if m > half {
+    sort.found(
+      C, size, test, swap, th, c0, n, total, is, s, lo, m, hi, half, half + m - hi, half,
+      sort.start(C, size, test, s.c, n, lo, m, hi, half, s.sized), sort.border_same(
+        C, size, test, s.c, n, s.sized, half + m - hi, half, half + m - 1,
+        sort.border(C, size, test, s.c, n, half + m - hi, half, half + m - 1),
+        sort.start(C, size, test, s.c, n, lo, m, hi, half, s.sized), sort.border_right(
+          C, size, test, s.c, n, s.sized, half + m - hi, half, half + m - hi, half, half + m - 1,
+          fn(ghost some) => {
+            ghost let no: false = auto;
+            auto
+          },
+          fn(ghost some) => {
+            ghost let no: false = auto;
+            auto
+          },
+        ),
+      ),
+    )
+  } else {
+    sort.found(
+      C, size, test, swap, th, c0, n, total, is, s, lo, m, hi, half, lo, m,
+      sort.start(C, size, test, s.c, n, lo, m, hi, half, s.sized), sort.border_same(
+        C, size, test, s.c, n, s.sized, lo, m, half + m - 1,
+        sort.border(C, size, test, s.c, n, lo, m, half + m - 1),
+        sort.start(C, size, test, s.c, n, lo, m, hi, half, s.sized), sort.border_right(
+          C, size, test, s.c, n, s.sized, lo, m, lo, m, half + m - 1, fn(ghost some) => {
+            ghost let no: false = auto;
+            auto
+          },
+          fn(ghost some) => {
+            ghost let no: false = auto;
+            auto
+          },
+        ),
+      ),
+    )
+  }
+}
+
+fn sort.second_of(
+  ghost T: Own, ghost a: Bool, ghost b: Bool, ghost x: T, ghost y: T, ghost z: T
+) -> Eq(T, (if a { if b { x } else { y } } else { z }), y)
+  where a, !b {
+  auto
+}
+
+fn sort.merge_none_of(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64, ghost c: C,
+  ghost sized: Eq(i64, size(c), n), ghost swaps: sort.Swaps,
+  ghost from: Eq(C, sort.apply(th.after, c0, swaps), c), ghost lo: i64, ghost m: i64, ghost hi: i64
+) -> Eq(
+  sort.Moved(C, size, th.after, c0, n),
+  sort.merge(
+    C, size, test, swap, th, c0, n,
+    sort.Moved.moved(C, size, th.after, c0, n, c, sized, swaps, from), lo, m, hi
+  ),
+  sort.Moved.moved(C, size, th.after, c0, n, c, sized, swaps, from)
+)
+  where 0 <= lo, lo < m, m < hi, hi <= n, sort.may(C, size, test, c, n, m - 1, m, sized) {
+  ghost let e = sort.merge.unfold(
+    C, size, test, swap, th, c0, n,
+    sort.Moved.moved(C, size, th.after, c0, n, c, sized, swaps, from), lo, m, hi
+  );
+  auto
+}
+
+fn sort.merge_none(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost lo: i64, ghost m: i64, ghost hi: i64
+) -> Eq(
+  sort.Moved(C, size, th.after, c0, n), sort.merge(C, size, test, swap, th, c0, n, s, lo, m, hi), s
+)
+  where 0 <= lo, lo < m, m < hi, hi <= n, may: sort.may(C, size, test, s.c, n, m - 1, m, s.sized) {
+  ghost let is: Eq(
+    sort.Moved(C, size, th.after, c0, n), sort.merge(C, size, test, swap, th, c0, n, s, lo, m, hi),
+    s
+  ) = (
+    match s as s returns (ghost may: sort.may(C, size, test, s.c, n, m - 1, m, s.sized))
+      -> Eq(
+        sort.Moved(C, size, th.after, c0, n),
+        sort.merge(C, size, test, swap, th, c0, n, s, lo, m, hi), s
+      ) {
+        moved(c, sized, swaps, from) => fn(ghost may) => sort.merge_none_of(
+          C, size, test, swap, th, c0, n, c, sized, swaps, from, lo, m, hi
+        ),
+      }
+  )(may);
+  eq.trans(
+    sort.Moved(C, size, th.after, c0, n), sort.merge(C, size, test, swap, th, c0, n, s, lo, m, hi),
+    s, s, is, refl(sort.Moved(C, size, th.after, c0, n), s)
+  )
+}
+
+fn sort.merge_step_of(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64, ghost c: C,
+  ghost sized: Eq(i64, size(c), n), ghost swaps: sort.Swaps,
+  ghost from: Eq(C, sort.apply(th.after, c0, swaps), c), ghost lo: i64, ghost m: i64, ghost hi: i64
+) -> Eq(
+  sort.Moved(C, size, th.after, c0, n),
+  sort.merge(
+    C, size, test, swap, th, c0, n,
+    sort.Moved.moved(C, size, th.after, c0, n, c, sized, swaps, from), lo, m, hi
+  ),
+  sort.merge(
+    C, size, test, swap, th, c0, n,
+    sort.merge(
+      C, size, test, swap, th, c0, n,
+      sort.swap_parts(
+        C, size, test, swap, th, c0, n,
+        sort.Moved.moved(C, size, th.after, c0, n, c, sized, swaps, from),
+        sort.start(C, size, test, c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), sized), m,
+        lo + i64.shr_u(hi - lo, 1) + m
+          - sort.start(C, size, test, c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), sized),
+      ),
+      lo, sort.start(C, size, test, c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), sized),
+      lo + i64.shr_u(hi - lo, 1)
+    ),
+    lo + i64.shr_u(hi - lo, 1),
+    lo + i64.shr_u(hi - lo, 1) + m
+      - sort.start(C, size, test, c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), sized),
+    hi
+  ),
+)
+  where 0 <= lo, lo < m, m < hi, hi <= n, !sort.may(C, size, test, c, n, m - 1, m, sized) {
+  ghost let e = sort.merge.unfold(
+    C, size, test, swap, th, c0, n,
+    sort.Moved.moved(C, size, th.after, c0, n, c, sized, swaps, from), lo, m, hi
+  );
+  eq.trans(
+    e,
+    sort.second_of(
+      sort.Moved(C, size, th.after, c0, n), 0 <= lo && lo < m && m < hi && hi <= n,
+      sort.may(C, size, test, c, n, m - 1, m, sized),
+      sort.Moved.moved(C, size, th.after, c0, n, c, sized, swaps, from),
+      sort.merge(
+        C, size, test, swap, th, c0, n,
+        sort.merge(
+          C, size, test, swap, th, c0, n,
+          sort.swap_parts(
+            C, size, test, swap, th, c0, n,
+            sort.Moved.moved(C, size, th.after, c0, n, c, sized, swaps, from),
+            sort.start(C, size, test, c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), sized), m,
+            lo + i64.shr_u(hi - lo, 1) + m
+              - sort.start(C, size, test, c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), sized),
+          ),
+          lo, sort.start(C, size, test, c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), sized),
+          lo + i64.shr_u(hi - lo, 1)
+        ),
+        lo + i64.shr_u(hi - lo, 1),
+        lo + i64.shr_u(hi - lo, 1) + m
+          - sort.start(C, size, test, c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), sized),
+        hi
+      ),
+      sort.Moved.moved(C, size, th.after, c0, n, c, sized, swaps, from)
+    ),
+  )
+}
+
+fn sort.merge_step(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost lo: i64, ghost m: i64, ghost hi: i64
+) -> Eq(
+  sort.Moved(C, size, th.after, c0, n), sort.merge(C, size, test, swap, th, c0, n, s, lo, m, hi),
+  sort.merge(
+    C, size, test, swap, th, c0, n,
+    sort.merge(
+      C, size, test, swap, th, c0, n,
+      sort.swap_parts(
+        C, size, test, swap, th, c0, n, s,
+        sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized), m,
+        lo + i64.shr_u(hi - lo, 1) + m
+          - sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized),
+      ),
+      lo, sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized),
+      lo + i64.shr_u(hi - lo, 1)
+    ),
+    lo + i64.shr_u(hi - lo, 1),
+    lo + i64.shr_u(hi - lo, 1) + m
+      - sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized),
+    hi
+  ),
+)
+  where 0 <= lo, lo < m, m < hi, hi <= n, may: !sort.may(C, size, test, s.c, n, m - 1, m, s.sized) {
+  ghost let is: Eq(
+    sort.Moved(C, size, th.after, c0, n), sort.merge(C, size, test, swap, th, c0, n, s, lo, m, hi),
+    sort.merge(
+      C, size, test, swap, th, c0, n,
+      sort.merge(
+        C, size, test, swap, th, c0, n,
+        sort.swap_parts(
+          C, size, test, swap, th, c0, n, s,
+          sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized), m,
+          lo + i64.shr_u(hi - lo, 1) + m
+            - sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized),
+        ),
+        lo, sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized),
+        lo + i64.shr_u(hi - lo, 1)
+      ),
+      lo + i64.shr_u(hi - lo, 1),
+      lo + i64.shr_u(hi - lo, 1) + m
+        - sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized),
+      hi
+    ),
+  ) = (
+    match s as s returns (ghost may: !sort.may(C, size, test, s.c, n, m - 1, m, s.sized))
+      -> Eq(
+        sort.Moved(C, size, th.after, c0, n),
+        sort.merge(C, size, test, swap, th, c0, n, s, lo, m, hi),
+        sort.merge(
+          C, size, test, swap, th, c0, n,
+          sort.merge(
+            C, size, test, swap, th, c0, n,
+            sort.swap_parts(
+              C, size, test, swap, th, c0, n, s,
+              sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized), m,
+              lo + i64.shr_u(hi - lo, 1) + m
+                - sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized),
+            ),
+            lo, sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized),
+            lo + i64.shr_u(hi - lo, 1)
+          ),
+          lo + i64.shr_u(hi - lo, 1),
+          lo + i64.shr_u(hi - lo, 1) + m
+            - sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized),
+          hi
+        ),
+      ) {
+        moved(c, sized, swaps, from) => fn(ghost may) => sort.merge_step_of(
+          C, size, test, swap, th, c0, n, c, sized, swaps, from, lo, m, hi
+        ),
+      }
+  )(may);
+  eq.trans(
+    sort.Moved(C, size, th.after, c0, n), sort.merge(C, size, test, swap, th, c0, n, s, lo, m, hi),
+    sort.merge(
+      C, size, test, swap, th, c0, n,
+      sort.merge(
+        C, size, test, swap, th, c0, n,
+        sort.swap_parts(
+          C, size, test, swap, th, c0, n, s,
+          sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized), m,
+          lo + i64.shr_u(hi - lo, 1) + m
+            - sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized),
+        ),
+        lo, sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized),
+        lo + i64.shr_u(hi - lo, 1)
+      ),
+      lo + i64.shr_u(hi - lo, 1),
+      lo + i64.shr_u(hi - lo, 1) + m
+        - sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized),
+      hi
+    ),
+    sort.merge(
+      C, size, test, swap, th, c0, n,
+      sort.merge(
+        C, size, test, swap, th, c0, n,
+        sort.swap_parts(
+          C, size, test, swap, th, c0, n, s,
+          sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized), m,
+          lo + i64.shr_u(hi - lo, 1) + m
+            - sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized),
+        ),
+        lo, sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized),
+        lo + i64.shr_u(hi - lo, 1)
+      ),
+      lo + i64.shr_u(hi - lo, 1),
+      lo + i64.shr_u(hi - lo, 1) + m
+        - sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized),
+      hi
+    ),
+    is,
+    refl(
+      sort.Moved(C, size, th.after, c0, n),
+      sort.merge(
+        C, size, test, swap, th, c0, n,
+        sort.merge(
+          C, size, test, swap, th, c0, n,
+          sort.swap_parts(
+            C, size, test, swap, th, c0, n, s,
+            sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized), m,
+            lo + i64.shr_u(hi - lo, 1) + m
+              - sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized),
+          ),
+          lo, sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized),
+          lo + i64.shr_u(hi - lo, 1)
+        ),
+        lo + i64.shr_u(hi - lo, 1),
+        lo + i64.shr_u(hi - lo, 1) + m
+          - sort.start(C, size, test, s.c, n, lo, m, hi, lo + i64.shr_u(hi - lo, 1), s.sized),
+        hi
+      ),
+    ),
+  )
+}
+
+fn sort.merge_out(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost lo: i64, ghost m: i64, ghost hi: i64
+) -> Eq(
+  sort.Moved(C, size, th.after, c0, n), sort.merge(C, size, test, swap, th, c0, n, s, lo, m, hi), s
+)
+  where m <= lo || hi <= m {
+  ghost let e = sort.merge.unfold(C, size, test, swap, th, c0, n, s, lo, m, hi);
+  auto
+}
+
+fn sort.apart_still(
+  n: i64, s: sort.Swaps, t: sort.Swaps, a: i64, b: i64, lo: i64, m: i64, hi: i64,
+  ghost goes: sort.Goes(n, s, t, a, b), ghost apart: sort.Apart(n, s, lo, m, hi)
+) -> sort.Apart(n, t, lo, m, hi)
+  where hi <= a || b <= lo {
+  sort.Apart.apart(n, t, lo, m, hi, fn(i, j, ghost il, ghost im, ghost mj, ghost jh) => {
+    let came(x, is, here) = goes.at(i);
+    let came(y, is2, here2) = goes.at(j);
+    ghost let xi: x == i = auto;
+    ghost let yj: y == j = auto;
+    ghost let was = apart.at(x, y, auto, auto, auto, auto);
+    auto
+  })
+}
+
+// Two runs of which the last element of one may stand before the first of the other.
+fn sort.run_over(
+  n: i64, r: sort.Pairs(), ghost ranks: sort.Ranks(n, r), s: sort.Swaps, lo: i64, m: i64, hi: i64,
+  ghost one: sort.Run(n, r, s, lo, m), ghost two: sort.Run(n, r, s, m, hi),
+  ghost apart: sort.Apart(n, s, lo, m, hi),
+  ghost near: Eq(Bool, r(sort.place(n, s, m - 1), sort.place(n, s, m)), true)
+) -> sort.Merged(n, r, s, s, lo, hi)
+  where 0 <= lo, lo < m, m < hi, hi <= n, n <= 1099511627776 {
+  sort.Merged.merged(
+    n, r, s, s, lo, hi, sort.goes_none(n, s, lo, hi), sort.run_join(
+      n, r, s, lo, m, hi, one, two, fn(i, j, ghost il, ghost im, ghost mj, ghost jh) => {
+        ghost let far = apart.at(m - 1, m, auto, auto, auto, auto);
+        sort.over(
+          n, r, ranks, sort.place(n, s, i), sort.place(n, s, m - 1), sort.place(n, s, m),
+          sort.place(n, s, j), sort.place_in(n, s, i), sort.place_in(n, s, m - 1),
+          sort.place_in(n, s, m), sort.place_in(n, s, j), one.at(i, m - 1, auto, auto, auto), auto,
+          two.at(m, j, auto, auto, auto)
+        )
+      },
+    ),
+  )
+}
+
+// What is so of one container is so of an equal one.
+fn sort.merged_same(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64, ghost r: sort.Pairs(),
+  ghost s: sort.Swaps, ghost t: sort.Moved(C, size, th.after, c0, n),
+  ghost u: sort.Moved(C, size, th.after, c0, n), ghost lo: i64, ghost hi: i64,
+  ghost same: Eq(sort.Moved(C, size, th.after, c0, n), u, t),
+  ghost is: sort.Merged(n, r, s, t.swaps, lo, hi)
+) -> sort.Merged(n, r, s, u.swaps, lo, hi) {
+  ghost let there = Eq.elim(
+    sort.Moved(C, size, th.after, c0, n), t, u,
+    fn(
+      x: sort.Moved(C, size, th.after, c0, n),
+      ghost e: Eq(sort.Moved(C, size, th.after, c0, n), t, x)
+    ) => sort.Merged(n, r, s, x.swaps, lo, hi),
+    eq.sym(sort.Moved(C, size, th.after, c0, n), u, t, same), is
+  );
+  sort.Merged.merged(n, r, s, u.swaps, lo, hi, there.goes, there.run)
+}
+
+fn sort.merge_alone(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64, r: sort.Pairs(),
+  ghost s: sort.Moved(C, size, th.after, c0, n), lo: i64, m: i64, hi: i64,
+  ghost one: sort.Run(n, r, s.swaps, lo, m), ghost two: sort.Run(n, r, s.swaps, m, hi)
+) -> sort.Merged(
+  n, r, s.swaps, sort.merge(C, size, test, swap, th, c0, n, s, lo, m, hi).swaps, lo, hi
+)
+  where lo <= m, m <= hi, m <= lo || hi <= m {
+  ghost let all = sort.merged_same(
+    C, size, test, swap, th, c0, n, r, s.swaps, s,
+    sort.merge(C, size, test, swap, th, c0, n, s, lo, m, hi), lo, hi,
+    sort.merge_out(C, size, test, swap, th, c0, n, s, lo, m, hi), sort.Merged.merged(
+      n, r, s.swaps, s.swaps, lo, hi, sort.goes_none(n, s.swaps, lo, hi), sort.run_join(
+        n, r, s.swaps, lo, m, hi, one, two, fn(i, j, ghost il, ghost im, ghost mj, ghost jh) => {
+          ghost let no: false = auto;
+          auto
+        },
+      ),
+    ),
+  );
+  sort.Merged.merged(
+    n, r, s.swaps, sort.merge(C, size, test, swap, th, c0, n, s, lo, m, hi).swaps, lo, hi, all.goes,
+    all.run
+  )
+}
+
+fn sort.merge_is(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost total: sort.Total(C, size, test, swap, th, n),
+  ghost ranks: sort.Ranks(n, (fn(p: i64, q: i64) => th.rel(c0, p, q))),
+  ghost is: Eq(i64, size(c0), n), ghost s: sort.Moved(C, size, th.after, c0, n), lo: i64, m: i64,
+  hi: i64, ghost one: sort.Run(n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps, lo, m),
+  ghost two: sort.Run(n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps, m, hi),
+  ghost apart: sort.Apart(n, s.swaps, lo, m, hi)
+) -> sort.Merged(
+  n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps,
+  sort.merge(C, size, test, swap, th, c0, n, s, lo, m, hi).swaps, lo, hi
+)
+  where 0 <= lo, lo <= m, m <= hi, hi <= n, n <= 1099511627776 decreases hi - lo {
+  ghost let all: sort.Merged(
+    n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps,
+    sort.merge(C, size, test, swap, th, c0, n, s, lo, m, hi).swaps, lo, hi
+  ) = if lo == m || m == hi {
+    sort.merge_alone(
+      C, size, test, swap, th, c0, n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s, lo, m, hi, one,
+      two
+    )
+  } else if sort.may(C, size, test, s.c, n, m - 1, m, s.sized) {
+    ghost let near = sort.may_place(
+      C, size, test, swap, th, c0, n, total, is, s.c, s.sized, s.swaps, s.from, m - 1, m
+    );
+    sort.merged_same(
+      C, size, test, swap, th, c0, n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps, s,
+      sort.merge(C, size, test, swap, th, c0, n, s, lo, m, hi), lo, hi,
+      sort.merge_none(C, size, test, swap, th, c0, n, s, lo, m, hi),
+      sort.run_over(
+        n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), ranks, s.swaps, lo, m, hi, one, two, apart,
+        auto
+      ),
+    )
+  } else {
+    let half = lo + i64.shr_u(hi - lo, 1);
+    let start = sort.start(C, size, test, s.c, n, lo, m, hi, half, s.sized);
+    let t = sort.swap_parts(C, size, test, swap, th, c0, n, s, start, m, half + m - start);
+    let u = sort.merge(C, size, test, swap, th, c0, n, t, lo, start, half);
+    ghost let mid: hi + lo - 1 <= half + half && half + half <= hi + lo = auto;
+    ghost let split = sort.split_is(C, size, test, swap, th, c0, n, total, is, s, lo, m, hi, half);
+    ghost let low = split.low;
+    ghost let high = split.high;
+    ghost let turned = sort.parts_turned(
+      C, size, test, swap, th, c0, n, s, start, m, half + m - start
+    );
+    ghost let h = sort.halves(
+      n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), ranks, s.swaps, t.swaps, lo, m, hi, half, start,
+      one, two, apart, split, turned
+    );
+    ghost let left = sort.merge_is(
+      C, size, test, swap, th, c0, n, total, ranks, is, t, lo, start, half, h.one, h.two, h.left
+    );
+    ghost let right = sort.merge_is(
+      C, size, test, swap, th, c0, n, total, ranks, is, u, half, half + m - start, hi,
+      sort.run_still(
+        n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), t.swaps, u.swaps, lo, half, half,
+        half + m - start, left.goes, h.three
+      ),
+      sort.run_still(
+        n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), t.swaps, u.swaps, lo, half, half + m - start,
+        hi, left.goes, h.four
+      ),
+      sort.apart_still(
+        n, t.swaps, u.swaps, lo, half, half, half + m - start, hi, left.goes, h.right
+      ),
+    );
+    sort.merged_same(
+      C, size, test, swap, th, c0, n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps,
+      sort.merge(C, size, test, swap, th, c0, n, u, half, half + m - start, hi),
+      sort.merge(C, size, test, swap, th, c0, n, s, lo, m, hi), lo, hi,
+      sort.merge_step(C, size, test, swap, th, c0, n, s, lo, m, hi),
+      sort.merged(
+        n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps, t.swaps, u.swaps,
+        sort.merge(C, size, test, swap, th, c0, n, u, half, half + m - start, hi).swaps, lo, half,
+        hi, sort.turned_goes(n, s.swaps, t.swaps, start, m, half + m - start, lo, hi, turned), left,
+        right, h.cross
+      ),
+    )
+  };
+  sort.Merged.merged(
+    n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps,
+    sort.merge(C, size, test, swap, th, c0, n, s, lo, m, hi).swaps, lo, hi, all.goes, all.run
+  )
+}
+
+// ----- Short runs -----
+
+fn sort.insert_stop(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost lo: i64, ghost j: i64
+) -> Eq(
+  sort.Moved(C, size, th.after, c0, n), sort.insert(C, size, test, swap, th, c0, n, s, lo, j, p, q),
+  s
+)
+  where p: 0 <= lo, q: j < n, lt: lo < j, test(s.c, j - 1, j, auto, auto, auto, auto) {
+  ghost let e = sort.insert.unfold(C, size, test, swap, th, c0, n, s, lo, j, p, q);
+  auto
+}
+
+fn sort.insert_end(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost lo: i64, ghost j: i64
+) -> Eq(
+  sort.Moved(C, size, th.after, c0, n), sort.insert(C, size, test, swap, th, c0, n, s, lo, j, p, q),
+  s
+)
+  where p: 0 <= lo, q: j < n, j <= lo {
+  ghost let e = sort.insert.unfold(C, size, test, swap, th, c0, n, s, lo, j, p, q);
+  auto
+}
+
+fn sort.insert_go(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost lo: i64, ghost j: i64
+) -> Eq(
+  sort.Moved(C, size, th.after, c0, n), sort.insert(C, size, test, swap, th, c0, n, s, lo, j, p, q),
+  sort.insert(
+    C, size, test, swap, th, c0, n, sort.exchanged(C, size, test, swap, th, c0, n, s, j - 1, j), lo,
+    j - 1
+  ),
+)
+  where p: 0 <= lo, q: j < n, lt: lo < j, !test(s.c, j - 1, j, auto, auto, auto, auto) {
+  ghost let e = sort.insert.unfold(C, size, test, swap, th, c0, n, s, lo, j, p, q);
+  auto
+}
+
+fn sort.insert_is(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost total: sort.Total(C, size, test, swap, th, n),
+  ghost ranks: sort.Ranks(n, (fn(p: i64, q: i64) => th.rel(c0, p, q))),
+  ghost is: Eq(i64, size(c0), n), ghost s: sort.Moved(C, size, th.after, c0, n), lo: i64, j: i64,
+  top: i64, ghost sift: sort.Sift(n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps, lo, j, top)
+) -> sort.Merged(
+  n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps,
+  sort.insert(C, size, test, swap, th, c0, n, s, lo, j).swaps, lo, top + 1
+)
+  where 0 <= lo, lo <= j, j <= top, top < n, n <= 1099511627776 decreases j - lo {
+  ghost let all: sort.Merged(
+    n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps,
+    sort.insert(C, size, test, swap, th, c0, n, s, lo, j).swaps, lo, top + 1
+  ) = if j <= lo {
+    sort.merged_same(
+      C, size, test, swap, th, c0, n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps, s,
+      sort.insert(C, size, test, swap, th, c0, n, s, lo, j), lo, top + 1,
+      sort.insert_end(C, size, test, swap, th, c0, n, s, lo, j), sort.Merged.merged(
+        n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps, s.swaps, lo, top + 1,
+        sort.goes_none(n, s.swaps, lo, top + 1), sort.sift_end(
+          n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), ranks, s.swaps, lo, j, top, sift, fn(
+            ghost lj
+          ) => {
+            ghost let no: false = auto;
+            auto
+          },
+        ),
+      ),
+    )
+  } else {
+    ghost let near = sort.may_place(
+      C, size, test, swap, th, c0, n, total, is, s.c, s.sized, s.swaps, s.from, j - 1, j
+    );
+    if test(s.c, j - 1, j, auto, auto, auto, auto) {
+      sort.merged_same(
+        C, size, test, swap, th, c0, n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps, s,
+        sort.insert(C, size, test, swap, th, c0, n, s, lo, j), lo, top + 1,
+        sort.insert_stop(C, size, test, swap, th, c0, n, s, lo, j),
+        sort.Merged.merged(
+          n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps, s.swaps, lo, top + 1,
+          sort.goes_none(n, s.swaps, lo, top + 1),
+          sort.sift_end(
+            n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), ranks, s.swaps, lo, j, top, sift,
+            fn(ghost lj) => auto
+          ),
+        ),
+      )
+    } else {
+      let t = sort.exchanged(C, size, test, swap, th, c0, n, s, j - 1, j);
+      ghost let e: Eq(sort.Swaps, sort.Swaps.then(s.swaps, j - 1, j), t.swaps) = eq.sym(
+        sort.Swaps, t.swaps, sort.Swaps.then(s.swaps, j - 1, j),
+        sort.exchanged_is(C, size, test, swap, th, c0, n, s, j - 1, j)
+      );
+      ghost let next: sort.Sift(
+        n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), t.swaps, lo, j - 1, top
+      ) = Eq.elim(
+        sort.Swaps, sort.Swaps.then(s.swaps, j - 1, j), t.swaps,
+        fn(
+          x: sort.Swaps, ghost e: Eq(sort.Swaps, sort.Swaps.then(s.swaps, j - 1, j), x)
+        ) => sort.Sift(n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), x, lo, j - 1, top),
+        e,
+        sort.sift_step(
+          n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), ranks, s.swaps, lo, j, top, sift, auto
+        ),
+      );
+      ghost let goes: sort.Goes(n, s.swaps, t.swaps, lo, top + 1) = Eq.elim(
+        sort.Swaps, sort.Swaps.then(s.swaps, j - 1, j), t.swaps,
+        fn(
+          x: sort.Swaps, ghost e: Eq(sort.Swaps, sort.Swaps.then(s.swaps, j - 1, j), x)
+        ) => sort.Goes(n, s.swaps, x, lo, top + 1),
+        e, sort.goes_step(n, s.swaps, j - 1, j, lo, top + 1)
+      );
+      ghost let rest = sort.insert_is(
+        C, size, test, swap, th, c0, n, total, ranks, is, t, lo, j - 1, top, next
+      );
+      sort.merged_same(
+        C, size, test, swap, th, c0, n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps,
+        sort.insert(C, size, test, swap, th, c0, n, t, lo, j - 1),
+        sort.insert(C, size, test, swap, th, c0, n, s, lo, j), lo, top + 1,
+        sort.insert_go(C, size, test, swap, th, c0, n, s, lo, j),
+        sort.Merged.merged(
+          n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps,
+          sort.insert(C, size, test, swap, th, c0, n, t, lo, j - 1).swaps, lo, top + 1,
+          sort.goes_then(
+            n, s.swaps, t.swaps, sort.insert(C, size, test, swap, th, c0, n, t, lo, j - 1).swaps,
+            lo, top + 1, lo, top + 1, lo, top + 1, goes, rest.goes
+          ),
+          rest.run
+        ),
+      )
+    }
+  };
+  sort.Merged.merged(
+    n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps,
+    sort.insert(C, size, test, swap, th, c0, n, s, lo, j).swaps, lo, top + 1, all.goes, all.run
+  )
+}
+
+// The elements from `lo` to `hi` are where they were at the start.
+type sort.Home(n: i64, s: sort.Swaps, lo: i64, hi: i64) {
+  home(ghost at: (k: i64, ghost kl: lo <= k, ghost kh: k < hi) -> sort.place(n, s, k) == k),
+}
+
+fn sort.home_still(
+  n: i64, s: sort.Swaps, t: sort.Swaps, a: i64, b: i64, lo: i64, hi: i64,
+  ghost goes: sort.Goes(n, s, t, a, b), ghost home: sort.Home(n, s, lo, hi)
+) -> sort.Home(n, t, lo, hi)
+  where hi <= a || b <= lo {
+  sort.Home.home(n, t, lo, hi, fn(k, ghost kl, ghost kh) => {
+    let came(x, is, here) = goes.at(k);
+    ghost let xk: x == k = auto;
+    ghost let was = home.at(x, auto, auto);
+    auto
+  })
+}
+
+// What was at home from `lo` to `hi` stays from `lo` to `hi`.
+fn sort.home_in(
+  n: i64, s: sort.Swaps, t: sort.Swaps, lo: i64, hi: i64, ghost goes: sort.Goes(n, s, t, lo, hi),
+  ghost home: sort.Home(n, s, lo, hi), k: i64
+) -> lo <= sort.place(n, t, k) && sort.place(n, t, k) < hi
+  where lo <= k, k < hi {
+  ghost let one = goes.at(k);
+  ghost let was = home.at(one.x, auto, auto);
+  auto
+}
+
+fn sort.all_go(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost lo: i64, ghost hi: i64, ghost i: i64
+) -> Eq(
+  sort.Moved(C, size, th.after, c0, n),
+  sort.insert_all(C, size, test, swap, th, c0, n, s, lo, hi, i, p, q, h),
+  sort.insert_all(
+    C, size, test, swap, th, c0, n, sort.insert(C, size, test, swap, th, c0, n, s, lo, i), lo, hi,
+    i + 1
+  ),
+)
+  where p: 0 <= lo, q: lo <= i, h: hi <= n, i < hi {
+  ghost let e = sort.insert_all.unfold(C, size, test, swap, th, c0, n, s, lo, hi, i, p, q, h);
+  auto
+}
+
+fn sort.all_end(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost lo: i64, ghost hi: i64, ghost i: i64
+) -> Eq(
+  sort.Moved(C, size, th.after, c0, n),
+  sort.insert_all(C, size, test, swap, th, c0, n, s, lo, hi, i, p, q, h), s
+)
+  where p: 0 <= lo, q: lo <= i, h: hi <= n, hi <= i {
+  ghost let e = sort.insert_all.unfold(C, size, test, swap, th, c0, n, s, lo, hi, i, p, q, h);
+  auto
+}
+
+fn sort.all_is(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost total: sort.Total(C, size, test, swap, th, n),
+  ghost ranks: sort.Ranks(n, (fn(p: i64, q: i64) => th.rel(c0, p, q))),
+  ghost is: Eq(i64, size(c0), n), ghost s: sort.Moved(C, size, th.after, c0, n), lo: i64, hi: i64,
+  i: i64, ghost run: sort.Run(n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps, lo, i),
+  ghost home: sort.Home(n, s.swaps, i, hi),
+  ghost low: (k: i64, ghost kl: lo <= k, ghost kh: k < i) -> sort.place(n, s.swaps, k) < i
+) -> sort.Merged(
+  n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps,
+  sort.insert_all(C, size, test, swap, th, c0, n, s, lo, hi, i).swaps, lo, hi
+)
+  where 0 <= lo, lo <= i, i <= hi, hi <= n, n <= 1099511627776 decreases hi - i {
+  ghost let all: sort.Merged(
+    n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps,
+    sort.insert_all(C, size, test, swap, th, c0, n, s, lo, hi, i).swaps, lo, hi
+  ) = if i < hi {
+    let t = sort.insert(C, size, test, swap, th, c0, n, s, lo, i);
+    ghost let here = home.at(i, auto, auto);
+    ghost let one = sort.insert_is(
+      C, size, test, swap, th, c0, n, total, ranks, is, s, lo, i, i, sort.sift_start(
+        n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps, lo, i, run, fn(
+          k, ghost kl, ghost kh
+        ) => {
+          ghost let less = low(k, auto, auto);
+          auto
+        },
+      ),
+    );
+    ghost let rest = sort.all_is(
+      C, size, test, swap, th, c0, n, total, ranks, is, t, lo, hi, i + 1, one.run,
+      sort.home_still(
+        n, s.swaps, t.swaps, lo, i + 1, i + 1, hi, one.goes,
+        sort.Home.home(n, s.swaps, i + 1, hi, fn(k, ghost kl, ghost kh) => home.at(k, auto, auto))
+      ),
+      fn(k, ghost kl, ghost kh) => {
+        let came(x, is, here2) = one.goes.at(k);
+        if x < i {
+          ghost let less = low(x, auto, auto);
+          auto
+        } else {
+          ghost let xi: Eq(i64, x, i) = auto;
+          ghost let same = eq.cong(i64, i64, fn(k: i64) => sort.place(n, s.swaps, k), x, i, xi);
+          auto
+        }
+      },
+    );
+    sort.merged_same(
+      C, size, test, swap, th, c0, n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps,
+      sort.insert_all(C, size, test, swap, th, c0, n, t, lo, hi, i + 1),
+      sort.insert_all(C, size, test, swap, th, c0, n, s, lo, hi, i), lo, hi,
+      sort.all_go(C, size, test, swap, th, c0, n, s, lo, hi, i),
+      sort.Merged.merged(
+        n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps,
+        sort.insert_all(C, size, test, swap, th, c0, n, t, lo, hi, i + 1).swaps, lo, hi,
+        sort.goes_then(
+          n, s.swaps, t.swaps,
+          sort.insert_all(C, size, test, swap, th, c0, n, t, lo, hi, i + 1).swaps, lo, hi, lo,
+          i + 1, lo, hi, one.goes, rest.goes
+        ),
+        rest.run
+      ),
+    )
+  } else {
+    ghost let end: Eq(i64, i, hi) = auto;
+    sort.merged_same(
+      C, size, test, swap, th, c0, n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps, s,
+      sort.insert_all(C, size, test, swap, th, c0, n, s, lo, hi, i), lo, hi,
+      sort.all_end(C, size, test, swap, th, c0, n, s, lo, hi, i),
+      sort.Merged.merged(
+        n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps, s.swaps, lo, hi,
+        sort.goes_none(n, s.swaps, lo, hi),
+        Eq.elim(
+          i64, i, hi,
+          fn(x: i64, ghost e: Eq(i64, i, x)) => sort.Run(
+            n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps, lo, x
+          ),
+          end, run
+        ),
+      ),
+    )
+  };
+  sort.Merged.merged(
+    n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps,
+    sort.insert_all(C, size, test, swap, th, c0, n, s, lo, hi, i).swaps, lo, hi, all.goes, all.run
+  )
+}
+
+// ----- The whole sort -----
+
+fn sort.keeping_few(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost lo: i64, ghost hi: i64
+) -> Eq(
+  sort.Moved(C, size, th.after, c0, n),
+  sort.keeping(C, size, test, swap, th, c0, n, s, lo, hi, p, q, h),
+  sort.insert_all(C, size, test, swap, th, c0, n, s, lo, hi, lo)
+)
+  where p: 0 <= lo, q: lo <= hi, h: hi <= n, hi - lo < 18 {
+  ghost let e = sort.keeping.unfold(C, size, test, swap, th, c0, n, s, lo, hi, p, q, h);
+  auto
+}
+
+fn sort.keeping_many(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost lo: i64, ghost hi: i64
+) -> Eq(
+  sort.Moved(C, size, th.after, c0, n),
+  sort.keeping(C, size, test, swap, th, c0, n, s, lo, hi, p, q, h),
+  sort.merge(
+    C, size, test, swap, th, c0, n,
+    sort.keeping(
+      C, size, test, swap, th, c0, n,
+      sort.keeping(C, size, test, swap, th, c0, n, s, lo, lo + i64.shr_u(hi - lo, 1)),
+      lo + i64.shr_u(hi - lo, 1), hi
+    ),
+    lo, lo + i64.shr_u(hi - lo, 1), hi
+  ),
+)
+  where p: 0 <= lo, q: lo <= hi, h: hi <= n, 18 <= hi - lo, n <= 1099511627776 {
+  ghost let e = sort.keeping.unfold(C, size, test, swap, th, c0, n, s, lo, hi, p, q, h);
+  auto
+}
+
+fn sort.keeping_is(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost total: sort.Total(C, size, test, swap, th, n),
+  ghost ranks: sort.Ranks(n, (fn(p: i64, q: i64) => th.rel(c0, p, q))),
+  ghost is: Eq(i64, size(c0), n), ghost s: sort.Moved(C, size, th.after, c0, n), lo: i64, hi: i64,
+  ghost home: sort.Home(n, s.swaps, lo, hi)
+) -> sort.Merged(
+  n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps,
+  sort.keeping(C, size, test, swap, th, c0, n, s, lo, hi, p, q, h).swaps, lo, hi
+)
+  where p: 0 <= lo, q: lo <= hi, h: hi <= n, n <= 1099511627776 decreases hi - lo {
+  ghost let all: sort.Merged(
+    n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps,
+    sort.keeping(C, size, test, swap, th, c0, n, s, lo, hi, p, q, h).swaps, lo, hi
+  ) = if hi - lo < 18 {
+    sort.merged_same(
+      C, size, test, swap, th, c0, n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps,
+      sort.insert_all(C, size, test, swap, th, c0, n, s, lo, hi, lo),
+      sort.keeping(C, size, test, swap, th, c0, n, s, lo, hi, p, q, h), lo, hi,
+      sort.keeping_few(C, size, test, swap, th, c0, n, s, lo, hi, p, q, h), sort.all_is(
+        C, size, test, swap, th, c0, n, total, ranks, is, s, lo, hi, lo, sort.Run.run(
+          n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps, lo, lo, fn(
+            i, j, ghost il, ghost ij, ghost jh
+          ) => {
+            ghost let no: false = auto;
+            auto
+          },
+        ),
+        home, fn(k, ghost kl, ghost kh) => {
+          ghost let no: false = auto;
+          auto
+        },
+      ),
+    )
+  } else {
+    let mid = lo + i64.shr_u(hi - lo, 1);
+    ghost let mid_in: lo < mid && mid < hi = auto;
+    let t = sort.keeping(C, size, test, swap, th, c0, n, s, lo, mid);
+    let u = sort.keeping(C, size, test, swap, th, c0, n, t, mid, hi);
+    ghost let one = sort.keeping_is(
+      C, size, test, swap, th, c0, n, total, ranks, is, s, lo, mid,
+      sort.Home.home(n, s.swaps, lo, mid, fn(k, ghost kl, ghost kh) => home.at(k, auto, auto))
+    );
+    ghost let home2 = sort.home_still(
+      n, s.swaps, t.swaps, lo, mid, mid, hi, one.goes,
+      sort.Home.home(n, s.swaps, mid, hi, fn(k, ghost kl, ghost kh) => home.at(k, auto, auto))
+    );
+    ghost let two = sort.keeping_is(
+      C, size, test, swap, th, c0, n, total, ranks, is, t, mid, hi, home2
+    );
+    ghost let apart = sort.Apart.apart(
+      n, u.swaps, lo, mid, hi, fn(i, j, ghost il, ghost im, ghost mj, ghost jh) => {
+        ghost let a = sort.home_in(
+          n, s.swaps, t.swaps, lo, mid, one.goes,
+          sort.Home.home(n, s.swaps, lo, mid, fn(k, ghost kl, ghost kh) => home.at(k, auto, auto)),
+          i
+        );
+        ghost let b = sort.home_in(n, t.swaps, u.swaps, mid, hi, two.goes, home2, j);
+        let came(x, is, here) = two.goes.at(i);
+        ghost let xi: Eq(i64, x, i) = auto;
+        ghost let same = eq.cong(i64, i64, fn(k: i64) => sort.place(n, t.swaps, k), x, i, xi);
+        auto
+      },
+    );
+    ghost let last = sort.merge_is(
+      C, size, test, swap, th, c0, n, total, ranks, is, u, lo, mid, hi,
+      sort.run_still(
+        n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), t.swaps, u.swaps, mid, hi, lo, mid, two.goes,
+        one.run
+      ),
+      two.run, apart
+    );
+    sort.merged_same(
+      C, size, test, swap, th, c0, n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps,
+      sort.merge(C, size, test, swap, th, c0, n, u, lo, mid, hi),
+      sort.keeping(C, size, test, swap, th, c0, n, s, lo, hi, p, q, h), lo, hi,
+      sort.keeping_many(C, size, test, swap, th, c0, n, s, lo, hi, p, q, h),
+      sort.Merged.merged(
+        n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps,
+        sort.merge(C, size, test, swap, th, c0, n, u, lo, mid, hi).swaps, lo, hi,
+        sort.goes_then(
+          n, s.swaps, t.swaps, sort.merge(C, size, test, swap, th, c0, n, u, lo, mid, hi).swaps, lo,
+          hi, lo, mid, lo, hi, one.goes,
+          sort.goes_then(
+            n, t.swaps, u.swaps, sort.merge(C, size, test, swap, th, c0, n, u, lo, mid, hi).swaps,
+            lo, hi, mid, hi, lo, hi, two.goes, last.goes
+          ),
+        ),
+        last.run
+      ),
+    )
+  };
+  sort.Merged.merged(
+    n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), s.swaps,
+    sort.keeping(C, size, test, swap, th, c0, n, s, lo, hi, p, q, h).swaps, lo, hi, all.goes,
+    all.run
+  )
+}
+
+// Nothing is in order: every element stands before the one in front of it.
+fn sort.falls(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost total: sort.Total(C, size, test, swap, th, n), ghost is: Eq(i64, size(c0), n), m: i64,
+  ghost mp: 0 < m, ghost all: Eq(Bool, sort.falling(C, size, test, c0, n, m, mp, is), true), k: i64
+) -> Eq(Bool, th.rel(c0, k - 1, k), false)
+  where m <= k, k < n decreases n - m {
+  ghost let e = sort.falling.unfold(C, size, test, c0, n, m, mp, is);
+  ghost let t = th.test_is(c0, m - 1, m, auto, auto, auto, auto);
+  if m == k {
+    ghost let no: Eq(Bool, th.rel(c0, m - 1, m), false) = auto;
+    ghost let mk: Eq(i64, m, k) = auto;
+    ghost let there = Eq.elim(
+      i64, m, k, fn(x: i64, ghost e: Eq(i64, m, x)) => Eq(Bool, th.rel(c0, x - 1, x), false), mk, no
+    );
+    auto
+  } else {
+    ghost let there = sort.falls(C, size, test, swap, th, c0, n, total, is, m + 1, auto, auto, k);
+    auto
+  }
+}
+
+fn sort.falls_far(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost ranks: sort.Ranks(n, (fn(p: i64, q: i64) => th.rel(c0, p, q))),
+  ghost near: (k: i64, ghost kl: 0 < k, ghost kh: k < n) -> Eq(Bool, th.rel(c0, k - 1, k), false),
+  i: i64, j: i64
+) -> th.rel(c0, j, i) && !th.rel(c0, i, j)
+  where 0 <= i, i < j, j < n decreases j {
+  ghost let one = near(j, auto, auto);
+  ghost let turn = ranks.total(j - 1, j, auto, auto, auto);
+  if i == j - 1 {
+    ghost let ij: Eq(i64, j - 1, i) = auto;
+    ghost let there: th.rel(c0, j, i)
+      && !th.rel(c0, i, j) = Eq.elim(
+        i64, j - 1, i,
+        fn(x: i64, ghost e: Eq(i64, j - 1, x)) => Eq(
+          Bool, th.rel(c0, j, x) && !th.rel(c0, x, j), true
+        ),
+        ij, auto
+      );
+    auto
+  } else {
+    ghost let rest = sort.falls_far(C, size, test, swap, th, c0, n, ranks, near, i, j - 1);
+    ghost let ji = ranks.trans(j, j - 1, i, auto, auto, auto, auto, auto);
+    ghost let not: !th.rel(c0, i, j) = if th.rel(c0, i, j) {
+      ghost let bad = ranks.trans(i, j, j - 1, auto, auto, auto, auto, auto);
+      auto
+    } else {
+      auto
+    };
+    auto
+  }
+}
+
+fn sort.mirror(i: i64, j: i64, k: i64) -> i64 { if i <= k && k <= j { i + j - k } else { k } }
+
+fn sort.reverse_go(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost i: i64, ghost j: i64
+) -> Eq(
+  sort.Moved(C, size, th.after, c0, n), sort.reverse(C, size, test, swap, th, c0, n, s, i, j, p, q),
+  sort.reverse(
+    C, size, test, swap, th, c0, n, sort.exchanged(C, size, test, swap, th, c0, n, s, i, j), i + 1,
+    j - 1
+  ),
+)
+  where p: 0 <= i, q: j < n, i < j {
+  ghost let e = sort.reverse.unfold(C, size, test, swap, th, c0, n, s, i, j, p, q);
+  auto
+}
+
+fn sort.reverse_end(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost i: i64, ghost j: i64
+) -> Eq(
+  sort.Moved(C, size, th.after, c0, n), sort.reverse(C, size, test, swap, th, c0, n, s, i, j, p, q),
+  s
+)
+  where p: 0 <= i, q: j < n, j <= i {
+  ghost let e = sort.reverse.unfold(C, size, test, swap, th, c0, n, s, i, j, p, q);
+  auto
+}
+
+fn sort.reverse_place(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), i: i64, j: i64, k: i64
+) -> sort.place(n, sort.reverse(C, size, test, swap, th, c0, n, s, i, j).swaps, k)
+  == sort.place(n, s.swaps, sort.mirror(i, j, k))
+  where 0 <= i, j < n, i <= j + 1, n <= 1099511627776 decreases j - i + 1 {
+  if i < j {
+    ghost let e = sort.same_place(
+      C, size, test, swap, th, c0, n, sort.reverse(C, size, test, swap, th, c0, n, s, i, j),
+      sort.reverse(
+        C, size, test, swap, th, c0, n, sort.exchanged(C, size, test, swap, th, c0, n, s, i, j),
+        i + 1, j - 1
+      ),
+      sort.reverse_go(C, size, test, swap, th, c0, n, s, i, j), k
+    );
+    ghost let rest = sort.reverse_place(
+      C, size, test, swap, th, c0, n, sort.exchanged(C, size, test, swap, th, c0, n, s, i, j),
+      i + 1, j - 1, k
+    );
+    ghost let one = sort.exchanged_place(
+      C, size, test, swap, th, c0, n, s, i, j, sort.mirror(i + 1, j - 1, k)
+    );
+    ghost let x = sort.place_same(
+      n, s.swaps, sort.from(n, i, j, sort.mirror(i + 1, j - 1, k)), sort.mirror(i, j, k)
+    );
+    auto
+  } else {
+    ghost let e = sort.same_place(
+      C, size, test, swap, th, c0, n, sort.reverse(C, size, test, swap, th, c0, n, s, i, j), s,
+      sort.reverse_end(C, size, test, swap, th, c0, n, s, i, j), k
+    );
+    ghost let x = sort.place_same(n, s.swaps, k, sort.mirror(i, j, k));
+    auto
+  }
+}
+
+fn sort.run_same(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64, ghost r: sort.Pairs(),
+  ghost t: sort.Moved(C, size, th.after, c0, n), ghost u: sort.Moved(C, size, th.after, c0, n),
+  ghost lo: i64, ghost hi: i64, ghost same: Eq(sort.Moved(C, size, th.after, c0, n), u, t),
+  ghost is: sort.Run(n, r, t.swaps, lo, hi)
+) -> sort.Run(n, r, u.swaps, lo, hi) {
+  ghost let there = Eq.elim(
+    sort.Moved(C, size, th.after, c0, n), t, u,
+    fn(
+      x: sort.Moved(C, size, th.after, c0, n),
+      ghost e: Eq(sort.Moved(C, size, th.after, c0, n), t, x)
+    ) => sort.Run(n, r, x.swaps, lo, hi),
+    eq.sym(sort.Moved(C, size, th.after, c0, n), u, t, same), is
+  );
+  sort.Run.run(n, r, u.swaps, lo, hi, there.at)
+}
+
+fn sort.reversed_is(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost total: sort.Total(C, size, test, swap, th, n),
+  ghost ranks: sort.Ranks(n, (fn(p: i64, q: i64) => th.rel(c0, p, q))),
+  ghost is: Eq(i64, size(c0), n), ghost pos: 0 <= n,
+  ghost falling: Eq(Bool, sort.falling(C, size, test, c0, n, 1, auto, is), true),
+  ghost s: sort.Moved(C, size, th.after, c0, n),
+  ghost start: Eq(sort.Swaps, s.swaps, sort.Swaps.start)
+) -> sort.Run(
+  n, (fn(p: i64, q: i64) => th.rel(c0, p, q)),
+  sort.reverse(C, size, test, swap, th, c0, n, s, 0, n - 1).swaps, 0, n
+)
+  where n <= 1099511627776 {
+  sort.Run.run(
+    n, (fn(p: i64, q: i64) => th.rel(c0, p, q)),
+    sort.reverse(C, size, test, swap, th, c0, n, s, 0, n - 1).swaps, 0, n, fn(
+      i, j, ghost il, ghost ij, ghost jh
+    ) => {
+      ghost let a = sort.reverse_place(C, size, test, swap, th, c0, n, s, 0, n - 1, i);
+      ghost let b = sort.reverse_place(C, size, test, swap, th, c0, n, s, 0, n - 1, j);
+      ghost let ha = eq.cong(
+        sort.Swaps, i64, fn(x: sort.Swaps) => sort.place(n, x, sort.mirror(0, n - 1, i)), s.swaps,
+        sort.Swaps.start, start
+      );
+      ghost let hb = eq.cong(
+        sort.Swaps, i64, fn(x: sort.Swaps) => sort.place(n, x, sort.mirror(0, n - 1, j)), s.swaps,
+        sort.Swaps.start, start
+      );
+      ghost let all: sort.first_of(
+        (fn(p: i64, q: i64) => th.rel(c0, p, q)),
+        sort.place(n, sort.reverse(C, size, test, swap, th, c0, n, s, 0, n - 1).swaps, i),
+        sort.place(n, sort.reverse(C, size, test, swap, th, c0, n, s, 0, n - 1).swaps, j)
+      ) = sort.first_same(
+        (fn(p: i64, q: i64) => th.rel(c0, p, q)),
+        sort.place(n, sort.reverse(C, size, test, swap, th, c0, n, s, 0, n - 1).swaps, i),
+        sort.place(n, sort.reverse(C, size, test, swap, th, c0, n, s, 0, n - 1).swaps, j),
+        n - 1 - i, n - 1 - j, if i == j {
+          ghost let self = sort.first_self(
+            n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), ranks, n - 1 - i
+          );
+          ghost let ij: Eq(i64, n - 1 - i, n - 1 - j) = auto;
+          auto
+        } else {
+          ghost let far = sort.falls_far(
+            C, size, test, swap, th, c0, n, ranks,
+            fn(k, ghost kl, ghost kh) => sort.falls(
+              C, size, test, swap, th, c0, n, total, is, 1, auto, falling, k
+            ),
+            n - 1 - j, n - 1 - i
+          );
+          auto
+        },
+      );
+      auto
+    },
+  )
+}
+
+// What `sort.arrange` makes is in the order of a stable sort.
+fn sort.arrange_is(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost total: sort.Total(C, size, test, swap, th, n),
+  ghost ranks: sort.Ranks(n, (fn(p: i64, q: i64) => th.rel(c0, p, q))),
+  ghost is: Eq(i64, size(c0), n)
+) -> sort.Run(
+  n, (fn(p: i64, q: i64) => th.rel(c0, p, q)),
+  sort.arrange(C, size, test, swap, th, c0, n, true, is, pos).swaps, 0, n
+)
+  where pos: 0 <= n, n <= 1099511627776 {
+  ghost let s = sort.Moved.moved(C, size, th.after, c0, n, c0, is, sort.Swaps.start, refl(C, c0));
+  ghost let all: sort.Run(
+    n, (fn(p: i64, q: i64) => th.rel(c0, p, q)),
+    sort.arrange(C, size, test, swap, th, c0, n, true, is, pos).swaps, 0, n
+  ) = if sort.falling(C, size, test, c0, n, 1) {
+    sort.run_same(
+      C, size, test, swap, th, c0, n, (fn(p: i64, q: i64) => th.rel(c0, p, q)),
+      sort.reverse(C, size, test, swap, th, c0, n, s, 0, n - 1),
+      sort.arrange(C, size, test, swap, th, c0, n, true, is, pos), 0, n, auto,
+      sort.reversed_is(
+        C, size, test, swap, th, c0, n, total, ranks, is, auto, auto, s,
+        refl(sort.Swaps, sort.Swaps.start)
+      ),
+    )
+  } else {
+    sort.run_same(
+      C, size, test, swap, th, c0, n, (fn(p: i64, q: i64) => th.rel(c0, p, q)),
+      sort.keeping(C, size, test, swap, th, c0, n, s, 0, n),
+      sort.arrange(C, size, test, swap, th, c0, n, true, is, pos), 0, n, auto,
+      (
+        sort.keeping_is(
+          C, size, test, swap, th, c0, n, total, ranks, is, s, 0, n,
+          sort.Home.home(n, s.swaps, 0, n, fn(k, ghost kl, ghost kh) => auto)
+        )
+      ).run,
+    )
+  };
+  sort.Run.run(
+    n, (fn(p: i64, q: i64) => th.rel(c0, p, q)),
+    sort.arrange(C, size, test, swap, th, c0, n, true, is, pos).swaps, 0, n, all.at
+  )
+}
+
+// ----- The look at the result -----
+
+// Whether a look found the order.
+fn sort.saw(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost rel: sort.Rel(C), ghost c: C,
+  look: sort.Checked(C, size, rel, c)
+) -> Bool {
+  match look {
+    yes(ordered) => true,
+    no => false,
+  }
+}
+
+fn sort.rising_all(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64, ghost c: C,
+  ghost near: (k: i64, ghost kl: 0 < k, ghost kh: k < n) -> Eq(Bool, th.rel(c, k - 1, k), true),
+  m: i64, ghost mp: 0 < m, ghost sized: Eq(i64, size(c), n)
+) -> sort.rising(C, size, test, c, n, m, mp) decreases n - m {
+  ghost let e = sort.rising.unfold(C, size, test, c, n, m, mp);
+  if m < n {
+    ghost let one = near(m, auto, auto);
+    ghost let t = th.test_is(c, m - 1, m, auto, auto, auto, auto);
+    ghost let rest = sort.rising_all(C, size, test, swap, th, c0, n, c, near, m + 1, auto, sized);
+    auto
+  } else {
+    auto
+  }
+}
+
+fn sort.answer_saw(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost rel: sort.Rel(C), ghost c: C, ghost b: Bool,
+  ghost means: (ghost yes: b)
+    -> (
+      ghost laws: sort.Laws(C, size, rel), i: i64, j: i64, ghost ilo: 0 <= i, ghost ij: i <= j,
+      ghost jhi: j < size(c)
+    ) -> Eq(Bool, rel(c, i, j), true),
+  ghost is: b
+) -> sort.saw(C, size, rel, c, sort.answer(C, size, rel, c, b, means)) {
+  ghost let saw: sort.saw(C, size, rel, c, sort.answer(C, size, rel, c, b, means)) = (
+    match b as z
+      returns (
+        ghost means: (ghost yes: Eq(Bool, z, true))
+          -> (
+            ghost laws: sort.Laws(C, size, rel), i: i64, j: i64, ghost ilo: 0 <= i,
+            ghost ij: i <= j, ghost jhi: j < size(c)
+          ) -> Eq(Bool, rel(c, i, j), true)
+      ) -> (ghost is: Eq(Bool, z, true)) -> Eq(
+      Bool, sort.saw(C, size, rel, c, sort.answer(C, size, rel, c, z, means)), true
+    ) {
+      true => fn(ghost means, ghost is) => refl(Bool, true),
+      false => fn(ghost means, ghost is) => is,
+    }
+  )(means, is);
+  auto
+}
+
+fn sort.check_saw(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64, ghost c: C,
+  ghost near: (k: i64, ghost kl: 0 < k, ghost kh: k < n) -> Eq(Bool, th.rel(c, k - 1, k), true),
+  ghost sized: Eq(i64, size(c), n)
+) -> sort.saw(C, size, th.rel, c, sort.check(C, size, test, swap, th, c, n, sized)) {
+  ghost let all = sort.rising_all(C, size, test, swap, th, c0, n, c, near, 1, auto, sized);
+  sort.answer_saw(
+    C, size, th.rel, c, sort.rising(C, size, test, c, n, 1),
+    fn(ghost all) => fn(ghost laws, i, j, ghost ilo, ghost ij, ghost jhi) => sort.risen(
+      C, size, test, swap, th, c, n, sized,
+      fn(k, ghost kl, ghost kh) => sort.rises(C, size, test, swap, th, c, n, sized, all, k), laws,
+      i, j
+    ),
+    all
+  )
+}
+
+fn sort.settle_is(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64, ghost c: C,
+  ghost sized: Eq(i64, size(c), n), ghost swaps: sort.Swaps,
+  ghost from: Eq(C, sort.apply(th.after, c0, swaps), c),
+  ghost look: sort.Checked(C, size, th.rel, c), ghost pos: 0 <= n, ghost is: Eq(i64, n, size(c0)),
+  ghost saw: sort.saw(C, size, th.rel, c, look)
+) -> Eq(
+  sort.Swaps,
+  sort.settle(C, size, test, swap, th, c0, n, c, sized, swaps, from, look, pos, is).swaps, swaps
+) {
+  ghost let e: Eq(
+    sort.Swaps,
+    sort.settle(C, size, test, swap, th, c0, n, c, sized, swaps, from, look, pos, is).swaps, swaps
+  ) = (
+    match look as k returns (ghost saw: sort.saw(C, size, th.rel, c, k)) -> Eq(
+      sort.Swaps,
+      sort.settle(C, size, test, swap, th, c0, n, c, sized, swaps, from, k, pos, is).swaps, swaps
+    ) {
+      yes(ordered) => fn(ghost saw) => refl(sort.Swaps, swaps),
+      no => fn(ghost saw) => auto,
+    }
+  )(saw);
+  eq.trans(
+    sort.Swaps,
+    sort.settle(C, size, test, swap, th, c0, n, c, sized, swaps, from, look, pos, is).swaps, swaps,
+    swaps, e, refl(sort.Swaps, swaps)
+  )
+}
+
+// `sort.finish` changes nothing that is in order,
+fn sort.finish_of(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64, ghost c: C,
+  ghost sized: Eq(i64, size(c), n), ghost swaps: sort.Swaps,
+  ghost from: Eq(C, sort.apply(th.after, c0, swaps), c), ghost pos: 0 <= n,
+  ghost is: Eq(i64, n, size(c0)),
+  ghost near: (k: i64, ghost kl: 0 < k, ghost kh: k < n) -> Eq(Bool, th.rel(c, k - 1, k), true)
+) -> Eq(
+  sort.Swaps,
+  sort.finish(
+    C, size, test, swap, th, c0, n,
+    sort.Moved.moved(C, size, th.after, c0, n, c, sized, swaps, from), pos, is
+  ).swaps,
+  swaps
+) {
+  sort.settle_is(
+    C, size, test, swap, th, c0, n, c, sized, swaps, from,
+    sort.check(C, size, test, swap, th, c, n, sized), pos, is,
+    sort.check_saw(C, size, test, swap, th, c0, n, c, near, sized)
+  )
+}
+
+fn sort.finish_is(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost s: sort.Moved(C, size, th.after, c0, n), ghost pos: 0 <= n, ghost is: Eq(i64, n, size(c0)),
+  ghost near: (k: i64, ghost kl: 0 < k, ghost kh: k < n) -> Eq(Bool, th.rel(s.c, k - 1, k), true)
+) -> Eq(sort.Swaps, sort.finish(C, size, test, swap, th, c0, n, s, pos, is).swaps, s.swaps) {
+  ghost let e: Eq(
+    sort.Swaps, sort.finish(C, size, test, swap, th, c0, n, s, pos, is).swaps, s.swaps
+  ) = (
+    match s as s
+      returns (
+        ghost near: (k: i64, ghost kl: 0 < k, ghost kh: k < n)
+          -> Eq(Bool, th.rel(s.c, k - 1, k), true)
+      )
+      -> Eq(sort.Swaps, sort.finish(C, size, test, swap, th, c0, n, s, pos, is).swaps, s.swaps) {
+        moved(c, sized, swaps, from) => fn(ghost near) => sort.finish_of(
+          C, size, test, swap, th, c0, n, c, sized, swaps, from, pos, is, near
+        ),
+      }
+  )(near);
+  eq.trans(
+    sort.Swaps, sort.finish(C, size, test, swap, th, c0, n, s, pos, is).swaps, s.swaps, s.swaps, e,
+    refl(sort.Swaps, s.swaps)
+  )
+}
+
+fn sort.run_finish(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost total: sort.Total(C, size, test, swap, th, n),
+  ghost ranks: sort.Ranks(n, (fn(p: i64, q: i64) => th.rel(c0, p, q))),
+  ghost is: Eq(i64, size(c0), n), ghost pos: 0 <= n
+) -> sort.Run(
+  n, (fn(p: i64, q: i64) => th.rel(c0, p, q)),
+  sort.finish(
+    C, size, test, swap, th, c0, n, sort.arrange(C, size, test, swap, th, c0, n, true, is, pos)
+  ).swaps,
+  0, n
+)
+  where n <= 1099511627776 {
+  ghost let s = sort.arrange(C, size, test, swap, th, c0, n, true, is, pos);
+  ghost let run = sort.arrange_is(C, size, test, swap, th, c0, n, total, ranks, is, pos);
+  ghost let e = sort.finish_is(
+    C, size, test, swap, th, c0, n, s, auto, auto, fn(k, ghost kl, ghost kh) => {
+      ghost let one = run.at(k - 1, k, auto, auto, auto);
+      ghost let near = sort.may_place(
+        C, size, test, swap, th, c0, n, total, is, s.c, s.sized, s.swaps, s.from, k - 1, k
+      );
+      ghost let t = th.test_is(s.c, k - 1, k, auto, auto, auto, auto);
+      auto
+    },
+  );
+  ghost let all = Eq.elim(
+    sort.Swaps, s.swaps, sort.finish(C, size, test, swap, th, c0, n, s).swaps,
+    fn(x: sort.Swaps, ghost e: Eq(sort.Swaps, s.swaps, x)) => sort.Run(
+      n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), x, 0, n
+    ),
+    eq.sym(sort.Swaps, sort.finish(C, size, test, swap, th, c0, n, s).swaps, s.swaps, e), run
+  );
+  sort.Run.run(
+    n, (fn(p: i64, q: i64) => th.rel(c0, p, q)),
+    sort.finish(C, size, test, swap, th, c0, n, s).swaps, 0, n, all.at
+  )
+}
+
+// and so all that `sort.run` makes is in the order of a stable sort.
+fn sort.run_look(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), ghost c0: C, n: i64,
+  ghost total: sort.Total(C, size, test, swap, th, n),
+  ghost ranks: sort.Ranks(n, (fn(p: i64, q: i64) => th.rel(c0, p, q))),
+  ghost laws: sort.Laws(C, size, th.rel), ghost is: Eq(i64, size(c0), n), ghost pos: 0 <= n,
+  ghost look: sort.Checked(C, size, th.rel, c0)
+) -> sort.Run(
+  n, (fn(p: i64, q: i64) => th.rel(c0, p, q)),
+  sort.run_from(C, size, test, swap, th, c0, n, true, look, is, pos).swaps, 0, n
+)
+  where n <= 1099511627776 {
+  ghost let all: sort.Run(
+    n, (fn(p: i64, q: i64) => th.rel(c0, p, q)),
+    sort.run_from(C, size, test, swap, th, c0, n, true, look, is, pos).swaps, 0, n
+  ) = match look as k returns sort.Run(
+    n, (fn(p: i64, q: i64) => th.rel(c0, p, q)),
+    sort.run_from(C, size, test, swap, th, c0, n, true, k, is, pos).swaps, 0, n
+  ) {
+    yes(ordered) => sort.Run.run(
+      n, (fn(p: i64, q: i64) => th.rel(c0, p, q)), sort.Swaps.start, 0, n, fn(
+        i, j, ghost il, ghost ij, ghost jh
+      ) => {
+        ghost let one = ordered(laws, i, j, auto, auto, auto);
+        auto
+      },
+    ),
+    no => sort.run_finish(C, size, test, swap, th, c0, n, total, ranks, is, pos),
+  };
+  sort.Run.run(
+    n, (fn(p: i64, q: i64) => th.rel(c0, p, q)),
+    sort.run_from(C, size, test, swap, th, c0, n, true, look, is, pos).swaps, 0, n, all.at
+  )
+}
+
+// ----- Vectors -----
+
+fn sort.after_none(
+  ghost C: Own, ghost T: Own, ghost size: (c: C) -> i64, ghost le: sort.Compare(T),
+  ghost get: sort.Get(C, T, size), ghost swap: sort.Swap(size), ghost c: C, ghost i: i64,
+  ghost j: i64
+) -> Eq(C, sort.defs(C, T, size, le, get, swap).after(c, i, j), c)
+  where !(0 <= i && i < size(c) && 0 <= j && j < size(c)) {
+  auto
+}
+
+fn sort.total_by(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost th: sort.Theory(C, size, test, swap), n: i64,
+  ghost none: (
+    ghost c: C, ghost i: i64, ghost j: i64,
+    ghost out: !(0 <= i && i < size(c) && 0 <= j && j < size(c))
+  ) -> Eq(C, th.after(c, i, j), c),
+) -> sort.Total(C, size, test, swap, th, n) {
+  sort.Total.total(
+    C, size, test, swap, th, n, fn(
+      ghost c, ghost i, ghost j, ghost a, ghost b, ghost sized, ghost ai, ghost bi
+    ) => {
+      ghost let is: th.rel(th.after(c, i, j), a, b) == th.rel(
+        c, sort.from(n, i, j, a), sort.from(n, i, j, b)
+      ) = if 0 <= i && i < n && 0 <= j && j < n {
+        ghost let one = th.rel_after(c, i, j, auto, auto, auto, auto, a, b, auto, auto, auto, auto);
+        ghost let ea: Eq(i64, sort.other(i, j, a), sort.from(n, i, j, a)) = auto;
+        ghost let eb: Eq(i64, sort.other(i, j, b), sort.from(n, i, j, b)) = auto;
+        ghost let x = eq.cong(
+          i64, Bool, fn(x: i64) => th.rel(c, x, sort.other(i, j, b)), sort.other(i, j, a),
+          sort.from(n, i, j, a), ea
+        );
+        ghost let y = eq.cong(
+          i64, Bool, fn(x: i64) => th.rel(c, sort.from(n, i, j, a), x), sort.other(i, j, b),
+          sort.from(n, i, j, b), eb
+        );
+        auto
+      } else {
+        ghost let one = eq.cong(
+          C, Bool, fn(x: C) => th.rel(x, a, b), th.after(c, i, j), c, none(c, i, j, auto)
+        );
+        auto
+      };
+      auto
+    },
+  )
+}
+
+fn sort.total_of(
+  ghost C: Own, ghost T: Own, ghost size: (c: C) -> i64, ghost le: sort.Compare(T),
+  ghost get: sort.Get(C, T, size), ghost test: sort.Test(size), ghost swap: sort.Swap(size),
+  ghost cells: sort.Cells(C, T, size, le, get, test, swap), n: i64
+) -> sort.Total(C, size, test, swap, sort.theory(C, T, size, le, get, test, swap, cells), n) {
+  sort.total_by(
+    C, size, test, swap, sort.theory(C, T, size, le, get, test, swap, cells), n,
+    fn(ghost c, ghost i, ghost j, ghost out) => sort.after_none(C, T, size, le, get, swap, c, i, j)
+  )
+}
+
+fn sort.ranks_of(
+  ghost C: Own, ghost size: (c: C) -> i64, ghost rel: sort.Rel(C),
+  ghost laws: sort.Laws(C, size, rel), ghost c: C, n: i64, ghost is: Eq(i64, size(c), n)
+) -> sort.Ranks(n, (fn(p: i64, q: i64) => rel(c, p, q))) {
+  sort.Ranks.ranks(
+    n, (fn(p: i64, q: i64) => rel(c, p, q)),
+    fn(p, q, ghost pi, ghost qi, ghost no) => laws.total(c, p, q, auto, auto, auto, auto, no),
+    fn(p, q, t, ghost pi, ghost qi, ghost ti, ghost pq, ghost qt) => laws.trans(
+      c, p, q, t, auto, auto, auto, auto, auto, auto, pq, qt
+    ),
+  )
+}
+
+// The same for vectors.
+fn sort.vec_run_is(
+  ghost T: Own, ref v: vec.Vec(T), le: sort.Compare(T), ghost order: sort.Preorder(T, le)
+) -> sort.Run(
+  vec.len(v), (fn(p: i64, q: i64) => sort.vec_defs(T, le).rel(v, p, q)),
+  sort.vec_run(T, v, le, true).swaps, 0, vec.len(v)
+)
+  where vec.len(v) <= 1099511627776 {
+  ghost let laws = sort.laws(
+    vec.Vec(T), T, fn(c) => vec.len(c), le,
+    (fn(c, i, ghost lo, ghost hi) => vec.at(T, c, i, lo, hi)),
+    (
+      fn(c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+        T, c, i, j, ilo, ihi, jlo, jhi
+      )
+    ),
+    order
+  );
+  ghost let look = sort.check(
+    vec.Vec(T), fn(c) => vec.len(c),
+    (
+      fn(ref c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
+        vec.at(T, c, i, ilo, ihi), vec.at(T, c, j, jlo, jhi)
+      )
+    ),
+    (
+      fn(c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+        T, c, i, j, ilo, ihi, jlo, jhi
+      )
+    ),
+    sort.theory(
+      vec.Vec(T), T, fn(c) => vec.len(c), le,
+      (fn(c, i, ghost lo, ghost hi) => vec.at(T, c, i, lo, hi)),
+      (
+        fn(ref c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
+          vec.at(T, c, i, ilo, ihi), vec.at(T, c, j, jlo, jhi)
+        )
+      ),
+      (
+        fn(c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+          T, c, i, j, ilo, ihi, jlo, jhi
+        )
+      ),
+      sort.vec_cells(T, le)
+    ),
+    v, vec.len(v)
+  );
+  sort.run_look(
+    vec.Vec(T), fn(c) => vec.len(c),
+    (
+      fn(ref c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
+        vec.at(T, c, i, ilo, ihi), vec.at(T, c, j, jlo, jhi)
+      )
+    ),
+    (
+      fn(c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+        T, c, i, j, ilo, ihi, jlo, jhi
+      )
+    ),
+    sort.theory(
+      vec.Vec(T), T, fn(c) => vec.len(c), le,
+      (fn(c, i, ghost lo, ghost hi) => vec.at(T, c, i, lo, hi)),
+      (
+        fn(ref c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
+          vec.at(T, c, i, ilo, ihi), vec.at(T, c, j, jlo, jhi)
+        )
+      ),
+      (
+        fn(c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+          T, c, i, j, ilo, ihi, jlo, jhi
+        )
+      ),
+      sort.vec_cells(T, le)
+    ),
+    v, vec.len(v),
+    sort.total_of(
+      vec.Vec(T), T, fn(c) => vec.len(c), le,
+      (fn(c, i, ghost lo, ghost hi) => vec.at(T, c, i, lo, hi)),
+      (
+        fn(ref c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
+          vec.at(T, c, i, ilo, ihi), vec.at(T, c, j, jlo, jhi)
+        )
+      ),
+      (
+        fn(c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+          T, c, i, j, ilo, ihi, jlo, jhi
+        )
+      ),
+      sort.vec_cells(T, le), vec.len(v)
+    ),
+    sort.ranks_of(vec.Vec(T), fn(c) => vec.len(c), sort.vec_defs(T, le).rel, laws, v, vec.len(v)),
+    laws, auto, auto, look
+  )
+}
+
+// ----- The elements -----
+
+fn sort.exchange_do(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost j: i64
+) -> Eq(vec.Vec(T), sort.exchange(T, v, i, j), vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi))
+  where ilo: 0 <= i, ihi: i < vec.len(v), jlo: 0 <= j, jhi: j < vec.len(v) {
+  auto
+}
+
+fn sort.exchange_none(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost j: i64
+) -> Eq(vec.Vec(T), sort.exchange(T, v, i, j), v)
+  where !(0 <= i && i < vec.len(v) && 0 <= j && j < vec.len(v)) {
+  auto
+}
+
+// Equal vectors have equal elements.
+fn sort.at_same(
+  ghost T: Own, ghost u: vec.Vec(T), ghost w: vec.Vec(T), ghost is: Eq(vec.Vec(T), u, w),
+  ghost k: i64, ghost l: i64, ghost kl: Eq(i64, k, l), ghost lo: 0 <= k, ghost hi: k < vec.len(u),
+  ghost lo2: 0 <= l, ghost hi2: l < vec.len(w)
+) -> Eq(T, vec.at(T, u, k, lo, hi), vec.at(T, w, l, lo2, hi2)) {
+  ghost let a: Eq(T, vec.at(T, u, k, lo, hi), vec.at(T, w, k, lo)) = Eq.elim(
+    vec.Vec(T), u, w,
+    fn(x: vec.Vec(T), ghost e: Eq(vec.Vec(T), u, x)) => (ghost h: k < vec.len(x)) -> Eq(
+      T, vec.at(T, u, k, lo, hi), vec.at(T, x, k, lo, h)
+    ),
+    is, fn(ghost h) => vec.at_irrel(T, u, k, lo, hi, lo, h)
+  )(auto);
+  eq.trans(
+    T, vec.at(T, u, k, lo, hi), vec.at(T, w, k, lo), vec.at(T, w, l, lo2, hi2), a,
+    sort.vec_at(T, w, k, l, kl, lo, auto, lo2, hi2)
+  )
+}
+
+fn sort.exchange_len(ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost j: i64) -> vec.len(
+  sort.exchange(T, v, i, j)
+) == vec.len(v) {
+  ghost let is: vec.len(sort.exchange(T, v, i, j)) == vec.len(v) = if 0 <= i && i < vec.len(v)
+    && 0 <= j && j < vec.len(v) {
+    ghost let one = eq.cong(
+      vec.Vec(T), i64, fn(x: vec.Vec(T)) => vec.len(x), sort.exchange(T, v, i, j),
+      vec.exchange(T, v, i, j), sort.exchange_do(T, v, i, j)
+    );
+    ghost let two = (sort.vec_cells(T, fn(ref x: T, ref y: T) => true)).size_swap(
+      v, i, j, auto, auto, auto, auto
+    );
+    auto
+  } else {
+    ghost let one = eq.cong(
+      vec.Vec(T), i64, fn(x: vec.Vec(T)) => vec.len(x), sort.exchange(T, v, i, j), v,
+      sort.exchange_none(T, v, i, j)
+    );
+    auto
+  };
+  auto
+}
+
+fn sort.exchange_at(
+  ghost T: Own, ghost v: vec.Vec(T), i: i64, j: i64, k: i64, ghost lo: 0 <= k,
+  ghost hi: k < vec.len(sort.exchange(T, v, i, j)), ghost lo2: 0 <= sort.from(vec.len(v), i, j, k),
+  ghost hi2: sort.from(vec.len(v), i, j, k) < vec.len(v)
+) -> Eq(
+  T, vec.at(T, sort.exchange(T, v, i, j), k, lo, hi),
+  vec.at(T, v, sort.from(vec.len(v), i, j, k), lo2, hi2)
+) {
+  ghost let len = sort.exchange_len(T, v, i, j);
+  ghost let is: Eq(
+    T, vec.at(T, sort.exchange(T, v, i, j), k, lo, hi),
+    vec.at(T, v, sort.from(vec.len(v), i, j, k), lo2, hi2)
+  ) = if 0 <= i && i < vec.len(v) && 0 <= j && j < vec.len(v) {
+    ghost let len2 = (sort.vec_cells(T, fn(ref x: T, ref y: T) => true)).size_swap(
+      v, i, j, auto, auto, auto, auto
+    );
+    eq.trans(
+      T, vec.at(T, sort.exchange(T, v, i, j), k, lo, hi),
+      vec.at(T, vec.exchange(T, v, i, j), k, lo),
+      vec.at(T, v, sort.from(vec.len(v), i, j, k), lo2, hi2),
+      sort.at_same(
+        T, sort.exchange(T, v, i, j), vec.exchange(T, v, i, j), sort.exchange_do(T, v, i, j), k, k,
+        auto, lo, hi, lo
+      ),
+      sort.vec_moved(
+        T, v, i, j, auto, auto, auto, auto, k, lo, auto, auto, sort.from(vec.len(v), i, j, k), lo2,
+        hi2
+      ),
+    )
+  } else {
+    sort.at_same(
+      T, sort.exchange(T, v, i, j), v, sort.exchange_none(T, v, i, j), k,
+      sort.from(vec.len(v), i, j, k), auto, lo, hi, lo2, hi2
+    )
+  };
+  eq.trans(
+    T, vec.at(T, sort.exchange(T, v, i, j), k, lo, hi),
+    vec.at(T, v, sort.from(vec.len(v), i, j, k), lo2, hi2),
+    vec.at(T, v, sort.from(vec.len(v), i, j, k), lo2, hi2), is,
+    refl(T, vec.at(T, v, sort.from(vec.len(v), i, j, k), lo2, hi2))
+  )
+}
+
+fn sort.apply_len(ghost T: Own, ghost v: vec.Vec(T), s: sort.Swaps) -> vec.len(
+  sort.apply(vec.Vec(T), sort.exchange(T), v, s)
+) == vec.len(v) {
+  match s {
+    start => auto,
+    then(before, i, j) => {
+      ghost let rest = sort.apply_len(T, v, before);
+      ghost let one = sort.exchange_len(
+        T, sort.apply(vec.Vec(T), sort.exchange(T), v, before), i, j
+      );
+      auto
+    },
+  }
+}
+
+fn sort.apply_at(ghost T: Own, ref v: vec.Vec(T), s: sort.Swaps, k: i64) -> (ghost lo: 0 <= k)
+  -> (ghost hi: k < vec.len(sort.apply(vec.Vec(T), sort.exchange(T), v, s)))
+  -> (ghost lo2: 0 <= sort.place(vec.len(v), s, k))
+  -> (ghost hi2: sort.place(vec.len(v), s, k) < vec.len(v))
+  -> Eq(
+    T, vec.at(T, sort.apply(vec.Vec(T), sort.exchange(T), v, s), k, lo, hi),
+    vec.at(T, v, sort.place(vec.len(v), s, k), lo2, hi2)
+  ) {
+  match s {
+    start => fn(ghost lo, ghost hi, ghost lo2, ghost hi2) => vec.at_irrel(
+      T, v, k, lo, hi, lo2, hi2
+    ),
+    then(before, i, j) => fn(ghost lo, ghost hi, ghost lo2, ghost hi2) => {
+      ghost let u = sort.apply(vec.Vec(T), sort.exchange(T), v, before);
+      ghost let len = sort.apply_len(T, v, before);
+      ghost let len2 = sort.exchange_len(T, u, i, j);
+      ghost let in = sort.from_in(vec.len(v), i, j, k);
+      ghost let same: Eq(
+        i64, sort.from(vec.len(u), i, j, k), sort.from(vec.len(v), i, j, k)
+      ) = auto;
+      ghost let is: Eq(
+        T, vec.at(T, sort.exchange(T, u, i, j), k, lo, hi),
+        vec.at(T, v, sort.place(vec.len(v), before, sort.from(vec.len(v), i, j, k)), lo2, hi2)
+      ) = eq.trans(
+        T, vec.at(T, sort.exchange(T, u, i, j), k, lo, hi),
+        vec.at(T, u, sort.from(vec.len(u), i, j, k)),
+        vec.at(T, v, sort.place(vec.len(v), before, sort.from(vec.len(v), i, j, k)), lo2, hi2),
+        sort.exchange_at(T, u, i, j, k, lo, hi),
+        eq.trans(
+          T, vec.at(T, u, sort.from(vec.len(u), i, j, k)),
+          vec.at(T, u, sort.from(vec.len(v), i, j, k)),
+          vec.at(T, v, sort.place(vec.len(v), before, sort.from(vec.len(v), i, j, k)), lo2, hi2),
+          sort.vec_at(T, u, sort.from(vec.len(u), i, j, k), sort.from(vec.len(v), i, j, k), same),
+          sort.apply_at(T, v, before, sort.from(vec.len(v), i, j, k))(auto, auto, lo2, hi2)
+        ),
+      );
+      eq.trans(
+        T, vec.at(T, sort.exchange(T, u, i, j), k, lo, hi),
+        vec.at(T, v, sort.place(vec.len(v), before, sort.from(vec.len(v), i, j, k)), lo2, hi2),
+        vec.at(T, v, sort.place(vec.len(v), before, sort.from(vec.len(v), i, j, k)), lo2, hi2), is,
+        refl(
+          T, vec.at(T, v, sort.place(vec.len(v), before, sort.from(vec.len(v), i, j, k)), lo2, hi2)
+        ),
+      )
+    },
+  }
+}
+
+// ----- Laws for programs -----
+
+// `w` holds the elements of `v`, each once: what is at `i` was at `place(i)`.
+type sort.Moves(T: Own, v: vec.Vec(T), w: vec.Vec(T), place: (i: i64) -> i64) {
+  moves(
+    ghost len: vec.len(w) == vec.len(v),
+    ghost inside: (i: i64, ghost lo: 0 <= i, ghost hi: i < vec.len(w))
+      -> 0 <= place(i) && place(i) < vec.len(v),
+    ghost one: (i: i64, j: i64, ghost same: place(i) == place(j)) -> i == j,
+    ghost from: (
+      i: i64, ghost lo: 0 <= i, ghost hi: i < vec.len(w), ghost plo: 0 <= place(i),
+      ghost phi: place(i) < vec.len(v)
+    ) -> Eq(T, vec.at(T, w, i, lo, hi), vec.at(T, v, place(i), plo, phi)),
+  ),
+}
+
+// What `sort.sorted` and `sort.stable_sorted` give is such a one.
+fn sort.sorted_moves(
+  ghost T: Own, ref v: vec.Vec(T), ghost le: sort.Compare(T), ghost s: sort.Sorted(T, le, v)
+) -> sort.Moves(T, v, s.value, fn(i) => sort.place(vec.len(v), s.swaps, i)) {
+  ghost let len: vec.len(s.value) == vec.len(v) = auto;
+  sort.Moves.moves(
+    T, v, s.value, fn(i) => sort.place(vec.len(v), s.swaps, i), len,
+    fn(i, ghost lo, ghost hi) => sort.place_in(vec.len(v), s.swaps, i),
+    fn(i, j, ghost same) => sort.place_one(vec.len(v), s.swaps, i, j)(same), fn(
+      i, ghost lo, ghost hi, ghost plo, ghost phi
+    ) => {
+      ghost let u = sort.apply(vec.Vec(T), sort.exchange(T), v, s.swaps);
+      ghost let ulen = sort.apply_len(T, v, s.swaps);
+      ghost let is = eq.trans(
+        T, vec.at(T, s.value, i, lo, hi), vec.at(T, u, i, lo),
+        vec.at(T, v, sort.place(vec.len(v), s.swaps, i), plo, phi),
+        sort.at_same(T, s.value, u, eq.sym(vec.Vec(T), u, s.value, s.same), i, i, auto, lo, hi, lo),
+        sort.apply_at(T, v, s.swaps, i)(lo, auto, plo, phi)
+      );
+      eq.trans(
+        T, vec.at(T, s.value, i, lo, hi),
+        vec.at(T, v, sort.place(vec.len(v), s.swaps, i), plo, phi),
+        vec.at(T, v, sort.place(vec.len(v), s.swaps, i), plo, phi), is,
+        refl(T, vec.at(T, v, sort.place(vec.len(v), s.swaps, i), plo, phi))
+      )
+    },
+  )
+}
+
+fn sort.vec_moves(ghost T: Own, ref v: vec.Vec(T), ghost le: sort.Compare(T)) -> sort.Moves(
+  T, v, sort.vec(T, v, le), fn(i) => sort.place(vec.len(v), sort.sorted(T, v, le).swaps, i)
+) {
+  sort.sorted_moves(T, v, le, sort.sorted(T, v, le))
+}
+
+fn sort.stable_moves(ghost T: Own, ref v: vec.Vec(T), ghost le: sort.Compare(T)) -> sort.Moves(
+  T, v, sort.stable(T, v, le),
+  fn(i) => sort.place(vec.len(v), sort.stable_sorted(T, v, le).swaps, i)
+) {
+  sort.sorted_moves(T, v, le, sort.stable_sorted(T, v, le))
+}
+
+// The elements are in order,
+fn sort.vec_ordered(
+  ghost T: Own, ghost v: vec.Vec(T), ghost le: sort.Compare(T), ghost order: sort.Preorder(T, le),
+  ghost i: i64, ghost j: i64
+) -> Eq(
+  Bool, le(vec.at(T, sort.vec(T, v, le), i, ilo, ihi), vec.at(T, sort.vec(T, v, le), j, jlo, jhi)),
+  true
+)
+  where ilo: 0 <= i, ihi: i < vec.len(sort.vec(T, v, le)), jlo: 0 <= j,
+    jhi: j < vec.len(sort.vec(T, v, le)), ij: i <= j {
+  ghost let is = (sort.sorted(T, v, le)).ordered(order, i, j, ilo, ihi, jlo, jhi, ij);
+  eq.trans(
+    Bool,
+    le(vec.at(T, sort.vec(T, v, le), i, ilo, ihi), vec.at(T, sort.vec(T, v, le), j, jlo, jhi)),
+    true, true, is, refl(Bool, true)
+  )
+}
+
+fn sort.stable_ordered(
+  ghost T: Own, ghost v: vec.Vec(T), ghost le: sort.Compare(T), ghost order: sort.Preorder(T, le),
+  ghost i: i64, ghost j: i64
+) -> Eq(
+  Bool,
+  le(vec.at(T, sort.stable(T, v, le), i, ilo, ihi), vec.at(T, sort.stable(T, v, le), j, jlo, jhi)),
+  true
+)
+  where ilo: 0 <= i, ihi: i < vec.len(sort.stable(T, v, le)), jlo: 0 <= j,
+    jhi: j < vec.len(sort.stable(T, v, le)), ij: i <= j {
+  ghost let is = (sort.stable_sorted(T, v, le)).ordered(order, i, j, ilo, ihi, jlo, jhi, ij);
+  eq.trans(
+    Bool,
+    le(
+      vec.at(T, sort.stable(T, v, le), i, ilo, ihi), vec.at(T, sort.stable(T, v, le), j, jlo, jhi)
+    ),
+    true, true, is, refl(Bool, true)
+  )
+}
+
+fn sort.le_same(
+  ghost T: Own, ghost le: sort.Compare(T), ghost a: T, ghost b: T, ghost c: T, ghost d: T,
+  ghost ac: Eq(T, a, c), ghost bd: Eq(T, b, d), ghost is: Eq(Bool, le(b, a), true)
+) -> Eq(Bool, le(d, c), true) {
+  ghost let x = eq.cong(T, Bool, fn(x: T) => le(b, x), a, c, ac);
+  ghost let y = eq.cong(T, Bool, fn(x: T) => le(x, c), b, d, bd);
+  auto
+}
+
+fn sort.first_back(
+  ghost r: sort.Pairs(), ghost p: i64, ghost q: i64, ghost first: sort.first_of(r, p, q),
+  ghost back: Eq(Bool, r(q, p), true)
+) -> p <= q {
+  auto
+}
+
+// The exchanges of `sort.vec_run` are those of what it is made into.
+fn sort.same_swaps(
+  ghost T: Own, ghost v: vec.Vec(T), ghost le: sort.Compare(T),
+  ghost done: sort.Done(
+    vec.Vec(T), fn(v) => vec.len(v), sort.vec_defs(T, le).rel, sort.vec_defs(T, le).after, v
+  ),
+) -> Eq(sort.Swaps, sort.sorted_from(T, v, le, done).swaps, done.swaps) {
+  ghost let is: Eq(sort.Swaps, sort.sorted_from(T, v, le, done).swaps, done.swaps) = match done {
+    done(w, sized, swaps, same, ordered) => refl(sort.Swaps, swaps),
+  };
+  eq.trans(
+    sort.Swaps, sort.sorted_from(T, v, le, done).swaps, done.swaps, done.swaps, is,
+    refl(sort.Swaps, done.swaps)
+  )
+}
+
+// Of two elements where the second may also stand before the first, `sort.stable` leaves the one in front that was in front.
+fn sort.keeps_of(
+  ghost T: Own, ref v: vec.Vec(T), le: sort.Compare(T), ghost order: sort.Preorder(T, le),
+  ghost p: i64, ghost q: i64, ghost plo: 0 <= p, ghost phi: p < vec.len(v), ghost qlo: 0 <= q,
+  ghost qhi: q < vec.len(v),
+  ghost first: sort.first_of((fn(p: i64, q: i64) => sort.vec_defs(T, le).rel(v, p, q)), p, q),
+  ghost back: Eq(Bool, le(vec.at(T, v, q, qlo, qhi), vec.at(T, v, p, plo, phi)), true)
+) -> p <= q {
+  ghost let is = sort.rel_is(
+    vec.Vec(T), T, fn(c) => vec.len(c), le,
+    (fn(c, i, ghost lo, ghost hi) => vec.at(T, c, i, lo, hi)),
+    (
+      fn(c, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+        T, c, i, j, ilo, ihi, jlo, jhi
+      )
+    ),
+    v, q, p, qlo, qhi, plo, phi
+  );
+  ghost let qp: Eq(Bool, sort.vec_defs(T, le).rel(v, q, p), true) = eq.trans(
+    Bool, sort.vec_defs(T, le).rel(v, q, p),
+    le(vec.at(T, v, q, qlo, qhi), vec.at(T, v, p, plo, phi)), true, is, back
+  );
+  sort.first_back((fn(p: i64, q: i64) => sort.vec_defs(T, le).rel(v, p, q)), p, q, first, qp)
+}
+
+fn sort.run_sorted(
+  ghost T: Own, ref v: vec.Vec(T), le: sort.Compare(T),
+  ghost done: sort.Done(
+    vec.Vec(T), fn(v) => vec.len(v), sort.vec_defs(T, le).rel, sort.vec_defs(T, le).after, v
+  ),
+  ghost run: sort.Run(
+    vec.len(v), (fn(p: i64, q: i64) => sort.vec_defs(T, le).rel(v, p, q)), done.swaps, 0, vec.len(v)
+  ),
+) -> sort.Run(
+  vec.len(v), (fn(p: i64, q: i64) => sort.vec_defs(T, le).rel(v, p, q)),
+  sort.sorted_from(T, v, le, done).swaps, 0, vec.len(v)
+) {
+  ghost let all = Eq.elim(
+    sort.Swaps, done.swaps, sort.sorted_from(T, v, le, done).swaps,
+    fn(x: sort.Swaps, ghost e: Eq(sort.Swaps, done.swaps, x)) => sort.Run(
+      vec.len(v), (fn(p: i64, q: i64) => sort.vec_defs(T, le).rel(v, p, q)), x, 0, vec.len(v)
+    ),
+    eq.sym(
+      sort.Swaps, sort.sorted_from(T, v, le, done).swaps, done.swaps,
+      sort.same_swaps(T, v, le, done)
+    ),
+    run
+  );
+  sort.Run.run(
+    vec.len(v), (fn(p: i64, q: i64) => sort.vec_defs(T, le).rel(v, p, q)),
+    sort.sorted_from(T, v, le, done).swaps, 0, vec.len(v), all.at
+  )
+}
+
+fn sort.stable_run(
+  ghost T: Own, ref v: vec.Vec(T), le: sort.Compare(T), ghost order: sort.Preorder(T, le)
+) -> sort.Run(
+  vec.len(v), (fn(p: i64, q: i64) => sort.vec_defs(T, le).rel(v, p, q)),
+  sort.stable_sorted(T, v, le).swaps, 0, vec.len(v)
+)
+  where vec.len(v) <= 1099511627776 {
+  sort.run_sorted(T, v, le, sort.vec_run(T, v, le, true), sort.vec_run_is(T, v, le, order))
+}
+
+fn sort.sorted_keeps(
+  ghost T: Own, ref v: vec.Vec(T), le: sort.Compare(T), ghost order: sort.Preorder(T, le),
+  ghost s: sort.Sorted(T, le, v),
+  ghost run: sort.Run(
+    vec.len(v), (fn(p: i64, q: i64) => sort.vec_defs(T, le).rel(v, p, q)), s.swaps, 0, vec.len(v)
+  ),
+  i: i64, j: i64, ghost ilo: 0 <= i, ghost ihi: i < vec.len(s.value), ghost jlo: 0 <= j,
+  ghost jhi: j < vec.len(s.value), ghost ij: i < j,
+  ghost back: Eq(Bool, le(vec.at(T, s.value, j, jlo, jhi), vec.at(T, s.value, i, ilo, ihi)), true)
+) -> sort.place(vec.len(v), s.swaps, i) < sort.place(vec.len(v), s.swaps, j) {
+  ghost let moves = sort.sorted_moves(T, v, le, s);
+  ghost let len = moves.len;
+  ghost let first = run.at(i, j, auto, auto, auto);
+  ghost let pi = moves.inside(i, ilo, ihi);
+  ghost let pj = moves.inside(j, jlo, jhi);
+  ghost let ai = moves.from(i, ilo, ihi, auto, auto);
+  ghost let aj = moves.from(j, jlo, jhi, auto, auto);
+  ghost let less = sort.keeps_of(
+    T, v, le, order, sort.place(vec.len(v), s.swaps, i), sort.place(vec.len(v), s.swaps, j), auto,
+    auto, auto, auto, first,
+    sort.le_same(
+      T, le, vec.at(T, s.value, i, ilo, ihi), vec.at(T, s.value, j, jlo, jhi),
+      vec.at(T, v, sort.place(vec.len(v), s.swaps, i)),
+      vec.at(T, v, sort.place(vec.len(v), s.swaps, j)), ai, aj, back
+    ),
+  );
+  ghost let is: sort.place(vec.len(v), s.swaps, i) < sort.place(
+    vec.len(v), s.swaps, j
+  ) = if sort.place(vec.len(v), s.swaps, i) == sort.place(vec.len(v), s.swaps, j) {
+    ghost let no = moves.one(i, j, auto);
+    auto
+  } else {
+    auto
+  };
+  auto
+}
+
+// and `sort.stable` leaves of two elements that may both stand before the other the one in front that was in front.
+fn sort.stable_keeps(
+  ghost T: Own, ref v: vec.Vec(T), le: sort.Compare(T), ghost order: sort.Preorder(T, le), i: i64,
+  j: i64
+) -> sort.place(vec.len(v), sort.stable_sorted(T, v, le).swaps, i)
+  < sort.place(vec.len(v), sort.stable_sorted(T, v, le).swaps, j)
+  where ilo: 0 <= i, ihi: i < vec.len(sort.stable(T, v, le)), jlo: 0 <= j,
+    jhi: j < vec.len(sort.stable(T, v, le)), ij: i < j,
+    back: Eq(
+      Bool,
+      le(
+        vec.at(T, sort.stable(T, v, le), j, jlo, jhi), vec.at(T, sort.stable(T, v, le), i, ilo, ihi)
+      ),
+      true
+    ), room: vec.len(v) <= 1099511627776 {
+  sort.sorted_keeps(
+    T, v, le, order, sort.stable_sorted(T, v, le), sort.stable_run(T, v, le, order), i, j, ilo, ihi,
+    jlo, jhi, ij, back
+  )
+}

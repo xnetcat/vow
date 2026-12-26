@@ -1,0 +1,659 @@
+// tar files, read and written a piece at a time. `import "std/tar.vow";`
+//
+// Read are ustar, the headers of POSIX 2001 (pax) and those of GNU for long names and large numbers, and the format of before them.
+// Written is ustar, with a pax header where a name or a number does not fit.
+//
+// Proved: a file in an archive that is written has as many bytes as its header says, no name leads out of the directory, all places are
+// in bounds and every call ends.
+
+import "std/io.vow";
+import "std/text.vow";
+import "std/option.vow";
+import "std/path.vow";
+import "std/stream.vow";
+import "std/archive.vow";
+
+// ----- Reading -----
+
+// What headers of their own say about the next entry, if `about`: `size` is -1 and `modified` is `tar.none()` if they do not say it, and there
+// may be no name. `all`: the time for all entries without one of their own, or `tar.none()`.
+type tar.More : Own {
+  more(name: Str, target: Str, size: i64, modified: i64, all: i64, about: Bool),
+}
+
+// `phase`: 0 in front of a header, 1 in the data of an entry, 2 behind the end of the archive, 3 to 5 in a header about the next entry
+// (pax, a long name, a long target), 6 in one about all that follow. `left`: how many bytes of it are to come, `pad`: how many zeros
+// behind them.
+type tar.Reader : Own {
+  reader(input: Str, i: i64, ended: Bool, phase: i64, left: i64, pad: i64, m: tar.More),
+}
+
+// What `tar.next` answers: an entry begins, bytes of it, its end. After `done` and `bad` the reader is gone.
+type tar.Event : Own {
+  entry(r: tar.Reader, e: archive.Entry),
+  data(r: tar.Reader, piece: Str),
+  finished(r: tar.Reader),
+  wants(r: tar.Reader),
+  done,
+  bad(why: Str),
+}
+
+// What a number cannot be.
+fn tar.none() -> i64 { -9223372036854775808 }
+
+// In the place of a time: that of the header itself counts, whatever was said for all entries.
+fn tar.its_own() -> i64 { -9223372036854775807 }
+
+fn tar.nothing(all: i64) -> tar.More { tar.More.more("", "", -1, tar.none(), all, false) }
+
+fn tar.reader() -> tar.Reader { tar.Reader.reader("", 0, false, 0, 0, 0, tar.nothing(tar.none())) }
+
+fn tar.free_more(m: tar.More) -> Unit {
+  let more(name, target, _, _, _, _) = m;
+  let _ = Str.drop(name);
+  Str.drop(target)
+}
+
+fn tar.free(r: tar.Reader) -> Unit {
+  let reader(input, _, _, _, _, _, m) = r;
+  let _ = Str.drop(input);
+  tar.free_more(m)
+}
+
+fn tar.feed(r: tar.Reader, s: Str) -> tar.Reader {
+  let reader(input, i, ended, phase, left, pad, m) = r;
+  tar.Reader.reader(stream.behind(input, i, s), 0, ended, phase, left, pad, m)
+}
+
+fn tar.end(r: tar.Reader) -> tar.Reader {
+  let reader(input, i, _, phase, left, pad, m) = r;
+  tar.Reader.reader(input, i, true, phase, left, pad, m)
+}
+
+// The number in digits to the base 8 in `s[i .. end]`, between spaces and in front of a zero; 0 if there is none.
+fn tar.octal(ref s: Str, i: i64, end: i64, n: i64, begun: Bool) -> i64 decreases end - i {
+  let b = text.byte_at(s, i);
+  if end <= i || b <= 0 || (b == ' ' && begun) {
+    n
+  } else if b == ' ' {
+    tar.octal(s, i + 1, end, n, false)
+  } else {
+    if '0' <= b && b <= '7' { tar.octal(s, i + 1, end, 8 * n + b - '0', true) } else { tar.none() }
+  }
+}
+
+// The number in `s[i .. end]`, the highest byte first, behind the `n` that were read.
+fn tar.bytes(ref s: Str, i: i64, end: i64, n: i64) -> i64 where 0 <= i decreases end - i {
+  if i < end {
+    if n < 0x40000000000000 && -0x40000000000000 < n {
+      tar.bytes(s, i + 1, end, 256 * n + text.byte_at(s, i))
+    } else {
+      tar.none()
+    }
+  } else {
+    n
+  }
+}
+
+// A number of a header, or `tar.none()`: digits, or behind a byte from 128 on, as GNU writes large ones, bytes.
+fn tar.number(ref s: Str, i: i64, end: i64) -> i64 where 0 <= i {
+  let b = text.byte_at(s, i);
+  if b < 128 {
+    tar.octal(s, i, end, 0, false)
+  } else {
+    tar.bytes(s, i + 1, end, if b == 255 { -1 } else { i64.and(b, 63) })
+  }
+}
+
+// The text in `s[i .. end]` up to the first zero.
+fn tar.text(ref s: Str, i: i64, end: i64) -> Str {
+  match text.find_byte(s, 0, i) {
+    none => text.slice(s, i, end),
+    some(j) => text.slice(s, i, if j < end { j } else { end }),
+  }
+}
+
+// The sum of the 512 bytes from `i` on, with spaces for the sum itself. Some old programs took bytes from 128 on for negative.
+fn tar.sum(ref s: Str, i: i64, k: i64, n: i64, signed: Bool) -> i64 where 0 <= k decreases 512 - k {
+  if k < 512 {
+    let b = text.byte_at(s, i + k);
+    let b = if 148 <= k && k < 156 { 32 } else { if signed && 127 < b { b - 256 } else { b } };
+    tar.sum(s, i, k + 1, n + b, signed)
+  } else {
+    n
+  }
+}
+
+fn tar.zeros(ref s: Str, i: i64, end: i64) -> Bool where 0 <= i decreases end - i {
+  if i < end {
+    if text.byte_at(s, i) == 0 { tar.zeros(s, i + 1, end) } else { false }
+  } else {
+    true
+  }
+}
+
+fn tar.only_digits(ref s: Str, i: i64) -> Bool decreases Str.len(s) - i {
+  if i < Str.len(s) { text.is_digit(text.byte_at(s, i)) && tar.only_digits(s, i + 1) } else { true }
+}
+
+// The number that begins at `i`.
+fn tar.seconds(ref s: Str, i: i64, n: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let b = s[i];
+    if text.is_digit(b) && n < 100000000000000000 {
+      tar.seconds(s, i + 1, 10 * n + b - '0')
+    } else {
+      n
+    }
+  } else {
+    n
+  }
+}
+
+// The seconds in `value`, such as `-5` or `1700000000.25`, without what is behind the point; `tar.none()` if it is no time.
+fn tar.time(ref value: Str) -> i64 {
+  let n = Str.len(value);
+  let end = match text.find_byte(value, '.', 0) {
+    none => n,
+    some(i) => i,
+  };
+  let whole = text.slice(value, 0, end);
+  let r = match text.parse_i64(whole) {
+    none => tar.none(),
+    some(x) => if end < n && !tar.only_digits(value, end + 1) || x <= tar.its_own() {
+      tar.none()
+    } else {
+      x
+    },
+  };
+  let _ = Str.drop(whole);
+  r
+}
+
+// `why`: 0, or what `tar.reason` says.
+type tar.Told : Own { told(m: tar.More, why: i64) }
+
+fn tar.reason(why: i64) -> Str {
+  if why == 1 {
+    "a pax header is wrong"
+  } else {
+    if why == 2 {
+      "a pax header for all entries that is not read here"
+    } else {
+      "a file with holes in the format of GNU"
+    }
+  }
+}
+
+// `m` with what the record `key=value` says, about the next entry or, if `every`, about all that follow. An empty value takes back what was
+// said. Keys that change nothing in an `archive.Entry`, such as `comment`, are passed over.
+fn tar.told(m: tar.More, ref key: Str, value: Str, every: Bool) -> tar.Told {
+  let more(name, target, size, modified, all, about) = m;
+  let holes = text.starts_with(key, "GNU.sparse.");
+  match key {
+    "path" => {
+      let _ = Str.drop(name);
+      tar.Told.told(
+        tar.More.more(value, target, size, modified, all, about), if every { 2 } else { 0 }
+      )
+    },
+    "linkpath" => {
+      let _ = Str.drop(target);
+      tar.Told.told(
+        tar.More.more(name, value, size, modified, all, about), if every { 2 } else { 0 }
+      )
+    },
+    "size" => {
+      let empty = Str.len(value) == 0;
+      let n = match text.parse_i64(value) {
+        some(n) => n,
+        none => -1,
+      };
+      let _ = Str.drop(value);
+      tar.Told.told(
+        tar.More.more(name, target, n, modified, all, about),
+        if every { 2 } else { if n < 0 && !empty { 1 } else { 0 } }
+      )
+    },
+    "mtime" => {
+      let empty = Str.len(value) == 0;
+      let n = tar.time(value);
+      let _ = Str.drop(value);
+      let m = if every {
+        tar.More.more(name, target, size, modified, n, about)
+      } else {
+        tar.More.more(name, target, size, if empty { tar.its_own() } else { n }, all, about)
+      };
+      tar.Told.told(m, if n == tar.none() && !empty { 1 } else { 0 })
+    },
+    _ => {
+      let _ = Str.drop(value);
+      tar.Told.told(
+        tar.More.more(name, target, size, modified, all, about), if holes { 3 } else { 0 }
+      )
+    },
+  }
+}
+
+// The records `LENGTH KEY=VALUE\n` in `s[i .. end]`; the length counts all of the record.
+fn tar.records(ref s: Str, i: i64, end: i64, m: tar.More, every: Bool) -> tar.Told
+  decreases end - i {
+  if end <= i {
+    tar.Told.told(m, if i == end { 0 } else { 1 })
+  } else {
+    let n = tar.seconds(s, if 0 <= i { i } else { 0 }, 0);
+    let space = match text.find_byte(s, ' ', i) {
+      none => end,
+      some(j) => j,
+    };
+    let equals = match text.find_byte(s, '=', i) {
+      none => end,
+      some(j) => j,
+    };
+    let next = i + n;
+    if 0 < n && n <= end - i && space < equals && equals < next
+      && text.byte_at(s, next - 1) == '\n' {
+      let key = text.slice(s, space + 1, equals);
+      let told(m, why) = tar.told(m, key, text.slice(s, equals + 1, next - 1), every);
+      let _ = Str.drop(key);
+      if why == 0 { tar.records(s, next, end, m, every) } else { tar.Told.told(m, why) }
+    } else {
+      tar.Told.told(m, 1)
+    }
+  }
+}
+
+type tar.Turned : Own { again(r: tar.Reader), gives(e: tar.Event) }
+
+fn tar.wrong(r: tar.Reader, why: Str) -> tar.Turned {
+  let _ = tar.free(r);
+  tar.Turned.gives(tar.Event.bad(why))
+}
+
+fn tar.lacks(r: tar.Reader) -> tar.Turned {
+  if r.ended {
+    tar.wrong(r, "the data ends too early")
+  } else {
+    tar.Turned.gives(tar.Event.wants(r))
+  }
+}
+
+// The name in the header at `i`: ustar has a first part of it at another place.
+fn tar.name(ref s: Str, i: i64) -> Str {
+  let name = tar.text(s, i, i + 100);
+  let ustar = "ustar\x00";
+  let long = text.matches_at(s, ustar, i + 257) && text.byte_at(s, i + 345) != 0;
+  let _ = Str.drop(ustar);
+  if long {
+    let first = tar.text(s, i + 345, i + 500);
+    let all = text.append_range(Str.push(first, '/'), name, 0, Str.len(name));
+    let _ = Str.drop(name);
+    all
+  } else {
+    name
+  }
+}
+
+// What the letter `t` of a header stands for. A name that ends with `/` was the only sign of a directory once.
+fn tar.kind(t: i64, ref name: Str) -> archive.Kind {
+  if t == '5' {
+    archive.Kind.directory
+  } else if t == '2' {
+    archive.Kind.link
+  } else if t == '1' {
+    archive.Kind.hard_link
+  } else if ('3' <= t && t <= '6') || ('A' <= t && t <= 'Z') {
+    archive.Kind.other
+  } else {
+    if text.byte_at(name, Str.len(name) - 1) == '/' {
+      archive.Kind.directory
+    } else {
+      archive.Kind.file
+    }
+  }
+}
+
+fn tar.up(n: i64) -> i64 { i64.and(0 - n, 511) }
+
+// How long a header about the next entry may be.
+fn tar.most() -> i64 { 1048576 }
+
+fn tar.at_header(r: tar.Reader) -> tar.Turned {
+  let reader(input, i, ended, phase, left, pad, m) = r;
+  let have = Str.len(input) - i;
+  if have <= 0 && ended && !m.about {
+    let _ = tar.free(tar.Reader.reader(input, i, ended, phase, left, pad, m));
+    tar.Turned.gives(tar.Event.done)
+  } else if have < 512 || i < 0 {
+    tar.lacks(tar.Reader.reader(input, i, ended, phase, left, pad, m))
+  } else if text.byte_at(input, i) == 0 && tar.zeros(input, i, i + 512) {
+    let early = m.about;
+    let r = tar.Reader.reader(input, i + 512, ended, 2, 0, 0, m);
+    if early { tar.wrong(r, "the data ends too early") } else { tar.Turned.again(r) }
+  } else {
+    let sum = tar.octal(input, i + 148, i + 156, 0, false);
+    let size = tar.number(input, i + 124, i + 136);
+    let t = text.byte_at(input, i + 156);
+    let t = if t == 0 { '0' } else { t };
+    if sum != tar.sum(input, i, 0, 0, false) && sum != tar.sum(input, i, 0, 0, true) {
+      tar.wrong(
+        tar.Reader.reader(input, i, ended, phase, left, pad, m),
+        "no such format, or a damaged header"
+      )
+    } else if t == 'x' || t == 'g' || t == 'L' || t == 'K' {
+      let phase = if t == 'x' {
+        3
+      } else {
+        if t == 'L' { 4 } else { if t == 'K' { 5 } else { 6 } }
+      };
+      let r = tar.Reader.reader(input, i + 512, ended, phase, size, tar.up(size), m);
+      if size < 0 || tar.most() < size {
+        tar.wrong(r, "a header is too long")
+      } else {
+        tar.Turned.again(r)
+      }
+    } else if t == 'S' {
+      tar.wrong(
+        tar.Reader.reader(input, i, ended, phase, left, pad, m),
+        "a file with holes in the format of GNU"
+      )
+    } else {
+      let more(name, target, size2, modified, all, _) = m;
+      let name = if Str.len(name) == 0 {
+        let _ = Str.drop(name);
+        tar.name(input, i)
+      } else {
+        name
+      };
+      let target = if Str.len(target) == 0 {
+        let _ = Str.drop(target);
+        tar.text(input, i + 157, i + 257)
+      } else {
+        target
+      };
+      let kind = tar.kind(t, name);
+      let size = if size2 == -1 { size } else { size2 };
+      // Only a file has data. Old archives give a length for a directory, too, or for a link that of the file.
+      let left = match kind {
+        file => size,
+        other => size,
+        _ => 0,
+      };
+      let mode = tar.number(input, i + 100, i + 108);
+      let time = tar.number(input, i + 136, i + 148);
+      let time = if modified == tar.none() && all != tar.none() {
+        all
+      } else if modified == tar.none() || modified == tar.its_own() {
+        if time == tar.none() { 0 } else { time }
+      } else {
+        modified
+      };
+      let e = archive.Entry.entry(name, kind, left, i64.and(mode, 4095), time, target);
+      let r = tar.Reader.reader(input, i + 512, ended, 1, left, tar.up(left), tar.nothing(all));
+      if size < 0 || 0x4000000000000000 < size {
+        let _ = archive.free(e);
+        tar.wrong(r, "a length is wrong")
+      } else {
+        tar.Turned.gives(tar.Event.entry(r, e))
+      }
+    }
+  }
+}
+
+fn tar.in_data(r: tar.Reader) -> tar.Turned {
+  let reader(input, i, ended, phase, left, pad, m) = r;
+  let have = Str.len(input) - i;
+  if 0 < left {
+    if 0 < have {
+      let n = if have < left { have } else { left };
+      if i == 0 && n == have {
+        tar.Turned.gives(
+          tar.Event.data(tar.Reader.reader("", 0, ended, phase, left - n, pad, m), input)
+        )
+      } else {
+        let piece = text.slice(input, i, i + n);
+        tar.Turned.gives(
+          tar.Event.data(tar.Reader.reader(input, i + n, ended, phase, left - n, pad, m), piece)
+        )
+      }
+    } else {
+      tar.lacks(tar.Reader.reader(input, i, ended, phase, left, pad, m))
+    }
+  } else if have < pad {
+    tar.lacks(tar.Reader.reader(input, i, ended, phase, left, pad, m))
+  } else {
+    tar.Turned.gives(tar.Event.finished(tar.Reader.reader(input, i + pad, ended, 0, 0, 0, m)))
+  }
+}
+
+fn tar.in_more(r: tar.Reader) -> tar.Turned {
+  let reader(input, i, ended, phase, left, pad, m) = r;
+  if Str.len(input) - i < left + pad {
+    tar.lacks(tar.Reader.reader(input, i, ended, phase, left, pad, m))
+  } else {
+    let told(m, why) = if phase == 3 {
+      tar.records(input, i, i + left, m, false)
+    } else if phase == 6 {
+      tar.records(input, i, i + left, m, true)
+    } else {
+      let name = tar.text(input, i, i + left);
+      if phase == 4 {
+        tar.told(m, "path", name, false)
+      } else {
+        tar.told(m, "linkpath", name, false)
+      }
+    };
+    let more(name, target, size, modified, all, about) = m;
+    let m = tar.More.more(name, target, size, modified, all, about || phase != 6);
+    let r = tar.Reader.reader(input, i + left + pad, ended, 0, 0, 0, m);
+    if why == 0 { tar.Turned.again(r) } else { tar.wrong(r, tar.reason(why)) }
+  }
+}
+
+fn tar.turned(r: tar.Reader) -> tar.Turned {
+  let phase = r.phase;
+  if phase == 0 {
+    tar.at_header(r)
+  } else if phase == 1 {
+    tar.in_data(r)
+  } else if phase == 2 {
+    // Behind the end there may be more zeros, and the rest of a tape.
+    let reader(input, i, ended, phase, left, pad, m) = r;
+    let _ = Str.drop(input);
+    let r = tar.Reader.reader("", 0, ended, phase, left, pad, m);
+    if ended {
+      let _ = tar.free(r);
+      tar.Turned.gives(tar.Event.done)
+    } else {
+      tar.Turned.gives(tar.Event.wants(r))
+    }
+  } else {
+    tar.in_more(r)
+  }
+}
+
+// A turn uses up 512 bytes or changes the phase, so `turns` does not run out.
+fn tar.go(r: tar.Reader, turns: i64) -> tar.Event decreases turns {
+  match tar.turned(r) {
+    gives(e) => e,
+    again(r) => if 0 < turns {
+      tar.go(r, turns - 1)
+    } else {
+      let _ = tar.free(r);
+      tar.Event.bad("no such format, or a damaged header")
+    },
+  }
+}
+
+// The next thing in the archive. Bytes of an entry that nobody wants are thrown away as they come.
+fn tar.next(r: tar.Reader) -> tar.Event {
+  let turns = Str.len(r.input) + 4;
+  tar.go(r, turns)
+}
+
+// ----- Writing -----
+
+// An archive in the making: `left` bytes of the last file are still to come. `pad`: how many zeros then.
+type tar.Writer(left: i64) : Own { writer(out: Str, pad: i64) }
+
+fn tar.writer() -> tar.Writer(0) { tar.Writer.writer(0, "", 0) }
+
+fn tar.push_zeros(s: Str, n: i64) -> Str decreases n {
+  if 0 < n { tar.push_zeros(Str.push(s, 0), n - 1) } else { s }
+}
+
+fn tar.push_octal(s: Str, n: i64, digits: i64) -> Str decreases digits {
+  if 0 < digits {
+    tar.push_octal(Str.push(s, 48 + i64.and(i64.shr_u(n, 3 * digits - 3), 7)), n, digits - 1)
+  } else {
+    s
+  }
+}
+
+// `s` in a field of `size` bytes, cut if it is longer.
+fn tar.push_field(out: Str, ref s: Str, from: i64, to: i64, size: i64) -> Str {
+  let to = if to - from <= size { to } else { from + size };
+  tar.push_zeros(text.append_range(out, s, from, to), size - (to - from))
+}
+
+// Where a name of more than 100 bytes can be parted: behind a `/` with at most 155 bytes before it and 100 after it; -1 if nowhere.
+fn tar.part(ref name: Str, i: i64) -> i64 decreases i {
+  if i <= 0 || Str.len(name) - i - 1 > 100 {
+    -1
+  } else {
+    if i <= 155 && text.byte_at(name, i) == '/' && i + 1 < Str.len(name) {
+      i
+    } else {
+      tar.part(name, i - 1)
+    }
+  }
+}
+
+fn tar.digits(n: i64) -> i64 {
+  let s = $"{n}";
+  let k = Str.len(s);
+  let _ = Str.drop(s);
+  k
+}
+
+// A pax record. Its length counts the digits of its length.
+fn tar.push_record(out: Str, ref key: Str, value: Str) -> Str {
+  let n = Str.len(key) + Str.len(value) + 3;
+  let k = n + tar.digits(n);
+  let all = n + tar.digits(k);
+  let line = $"{all} {key}={value}\n";
+  let _ = Str.drop(value);
+  let out = text.append_range(out, line, 0, Str.len(line));
+  let _ = Str.drop(line);
+  out
+}
+
+// The 512 bytes in front of the data.
+fn tar.push_header(
+  out: Str, ref name: Str, size: i64, mode: i64, modified: i64, t: i64, ref target: Str
+) -> Str {
+  let n = Str.len(name);
+  let part = if n <= 100 { -1 } else { tar.part(name, 155) };
+  let h = tar.push_field("", name, part + 1, n, 100);
+  let h = Str.push(tar.push_octal(h, i64.and(mode, 4095), 7), 0);
+  let h = text.append_range(h, "0000000\x000000000\x00", 0, 16);
+  let h = Str.push(tar.push_octal(h, size, 11), 0);
+  let h = Str.push(tar.push_octal(h, modified, 11), 0);
+  let h = text.push_byte(text.append_range(h, "        ", 0, 8), t);
+  let h = tar.push_field(h, target, 0, Str.len(target), 100);
+  let h = tar.push_zeros(text.append_range(h, "ustar\x0000", 0, 8), 80);
+  let h = tar.push_zeros(tar.push_field(h, name, 0, if part < 0 { 0 } else { part }, 155), 12);
+  let sum = Str.push(Str.push(tar.push_octal("", tar.sum(h, 0, 0, 0, false), 6), 0), ' ');
+  let out = text.append_range(out, h, 0, 148);
+  let out = text.append_range(out, sum, 0, 8);
+  let out = text.append_range(out, h, 156, 512);
+  let _ = Str.drop(sum);
+  let _ = Str.drop(h);
+  out
+}
+
+fn tar.begin(
+  ghost left: i64, w: tar.Writer(left), ref name: Str, size: i64, mode: i64, modified: i64, t: i64,
+  ref target: Str, next: i64
+) -> tar.Writer(next) {
+  let writer(out, pad) = w;
+  let out = tar.push_zeros(out, pad);
+  let n = Str.len(name);
+  let long = 100 < n && tar.part(name, 155) < 0;
+  let more = if long { tar.push_record("", "path", Str.clone(name)) } else { "" };
+  let more = if 100 < Str.len(target) {
+    tar.push_record(more, "linkpath", Str.clone(target))
+  } else {
+    more
+  };
+  let much = 0x1ffffffff < size;
+  let more = if much { tar.push_record(more, "size", $"{size}") } else { more };
+  let odd = modified < 0 || 0x1ffffffff < modified;
+  let more = if odd { tar.push_record(more, "mtime", $"{modified}") } else { more };
+  let m = Str.len(more);
+  let out = if 0 < m {
+    let out = tar.push_header(out, "pax", m, 420, 0, 'x', "");
+    tar.push_zeros(text.append_range(out, more, 0, m), tar.up(m))
+  } else {
+    out
+  };
+  let _ = Str.drop(more);
+  let out = tar.push_header(
+    out, name, if much { 0 } else { size }, mode, if odd { 0 } else { modified }, t, target
+  );
+  tar.Writer.writer(next, out, tar.up(size))
+}
+
+// Begins a file with `size` bytes, which `tar.data` has to give before the next entry begins. `mode`: its permissions, such as 420 (644 to
+// the base 8); `modified`: seconds since 1970.
+fn tar.file(
+  ghost left: i64, w: tar.Writer(left), ref name: archive.Name, size: i64, mode: i64, modified: i64
+) -> tar.Writer(size)
+  where left == 0, 0 <= size {
+  tar.begin(w, name.s, size, mode, modified, '0', "", size)
+}
+
+fn tar.directory(
+  ghost left: i64, w: tar.Writer(left), ref name: archive.Name, mode: i64, modified: i64
+) -> tar.Writer(0)
+  where left == 0 {
+  let s = Str.push(Str.clone(name.s), '/');
+  let w = tar.begin(w, s, 0, mode, modified, '5', "", 0);
+  let _ = Str.drop(s);
+  w
+}
+
+// A symbolic link to `target`.
+fn tar.link(
+  ghost left: i64, w: tar.Writer(left), ref name: archive.Name, ref target: Str, modified: i64
+) -> tar.Writer(0)
+  where left == 0 {
+  tar.begin(w, name.s, 0, 511, modified, '2', target, 0)
+}
+
+// The next bytes of the file: the first `n` of `s`.
+fn tar.data(ghost left: i64, w: tar.Writer(left), ref s: Str, n: i64) -> tar.Writer(left - n)
+  where 0 <= n, n <= Str.len(s), n <= left {
+  let writer(out, pad) = w;
+  tar.Writer.writer(left - n, text.append_range(out, s, 0, n), pad)
+}
+
+// The file has all of its bytes. The other functions see that for themselves; this is for a `Writer(0)` in a loop or in a type.
+fn tar.end_file(ghost left: i64, w: tar.Writer(left)) -> tar.Writer(0) where left == 0 {
+  let writer(out, pad) = w;
+  tar.Writer.writer(0, out, pad)
+}
+
+type tar.Taken(left: i64) : Own { taken(w: tar.Writer(left), piece: Str) }
+
+// What was made so far, to be written away.
+fn tar.take(ghost left: i64, w: tar.Writer(left)) -> tar.Taken(left) {
+  let writer(out, pad) = w;
+  tar.Taken.taken(tar.Writer.writer(left, "", pad), out)
+}
+
+// The end of the archive: the last bytes.
+fn tar.finish(ghost left: i64, w: tar.Writer(left)) -> Str where left == 0 {
+  let writer(out, pad) = w;
+  tar.push_zeros(out, pad + 1024)
+}

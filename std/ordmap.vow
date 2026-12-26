@@ -12,8 +12,11 @@
 // going through the tree. A node has a number of children one larger than that of its keys, or none.
 //
 // What is proved, for every `le`: no access is out of bounds, everything is freed once, every function
-// ends, and the size of the nodes. What is tested only: that a key that is in the map is found and
-// another is not, and that the keys come in order.
+// ends, the size of the nodes, that the key at the place that `ordmap.find` gives is the one that was looked for
+// (`ordmap.find_is`), and that `floor`, `ceiling`, `below` and `above` give a key on their side of it
+// (`ordmap.floor_is` and so on). The search among the keys of a node finds the place that divides them, which among keys
+// in order divides all of them (`ordmap.cut_is`). What is tested only: that a key that is in the map is found, and that
+// the keys come in order.
 
 import "std/eq.vow";
 import "std/option.vow";
@@ -136,20 +139,37 @@ fn ordmap.len(
 
 // ----- Finding -----
 
-type ordmap.Index(n: i64) { index(i: i64, ghost lo: 0 <= i, ghost hi: i <= n) }
+// Whether key `i` is `left` of `key`. What stands before the first key is, and what stands after the last one is not.
+fn ordmap.left_at(
+  ghost K: Own, left: (ref x: K, ref key: K) -> Bool, ref keys: vec.Vec(K), ref key: K, i: i64
+) -> Bool {
+  if 0 <= i && i < vec.len(keys) { left(keys[i], key) } else { i < 0 }
+}
+
+// A place that divides `keys`: the key before it is `left` of `key`, and the one at it is not.
+type ordmap.Index(K: Own, left: (ref x: K, ref key: K) -> Bool, keys: vec.Vec(K), key: K) {
+  index(
+    i: i64, ghost lo: 0 <= i, ghost hi: i <= vec.len(keys),
+    ghost before: ordmap.left_at(K, left, keys, key, i - 1),
+    ghost after: !ordmap.left_at(K, left, keys, key, i)
+  ),
+}
 
 // The same as `ordmap.cut`, by halves: the answers of `left` choose numbers here and no branch, so that each look at a key waits
 // for the one before.
 fn ordmap.search(
   ghost K: Own, left: (ref x: K, ref key: K) -> Bool, ref keys: vec.Vec(K), ref key: K, lo: i64,
   hi: i64
-) -> ordmap.Index(vec.len(keys))
-  where 0 <= lo, lo <= hi, hi <= vec.len(keys) decreases hi - lo {
+) -> ordmap.Index(K, left, keys, key)
+  where 0 <= lo, lo <= hi, hi <= vec.len(keys), before: ordmap.left_at(K, left, keys, key, lo - 1),
+    after: !ordmap.left_at(K, left, keys, key, hi) decreases hi - lo {
   if lo < hi {
     let mid = lo + i64.shr_u(hi - lo, 1);
     if left(keys[mid], key) {
+      ghost let is: ordmap.left_at(K, left, keys, key, mid) = auto;
       ordmap.search(left, keys, key, mid + 1, hi)
     } else {
+      ghost let is: !ordmap.left_at(K, left, keys, key, mid) = auto;
       ordmap.search(left, keys, key, lo, mid)
     }
   } else {
@@ -157,19 +177,22 @@ fn ordmap.search(
   }
 }
 
-// The number of keys that are `left` of `key`, which are the first ones: at least `lo` and at most `hi`.
+// A place that divides the keys from `lo` to `hi`: those before it are `left` of `key`, when the keys are in order.
 //
 // It goes by eights first. The keys of a node take several lines of the cache, and here the processor guesses the
 // way and reads the next ones already, where halves alone would wait for the memory at every step.
 fn ordmap.cut(
   ghost K: Own, left: (ref x: K, ref key: K) -> Bool, ref keys: vec.Vec(K), ref key: K, lo: i64,
   hi: i64
-) -> ordmap.Index(vec.len(keys))
-  where 0 <= lo, lo <= hi, hi <= vec.len(keys) decreases hi - lo {
+) -> ordmap.Index(K, left, keys, key)
+  where 0 <= lo, lo <= hi, hi <= vec.len(keys), before: ordmap.left_at(K, left, keys, key, lo - 1),
+    after: !ordmap.left_at(K, left, keys, key, hi) decreases hi - lo {
   if lo < hi - 7 {
     if left(keys[lo + 7], key) {
+      ghost let is: ordmap.left_at(K, left, keys, key, lo + 7) = auto;
       ordmap.cut(left, keys, key, lo + 8, hi)
     } else {
+      ghost let is: !ordmap.left_at(K, left, keys, key, lo + 7) = auto;
       ordmap.search(left, keys, key, lo, lo + 7)
     }
   } else {
@@ -177,17 +200,38 @@ fn ordmap.cut(
   }
 }
 
+// Among keys in order the place divides all of them: exactly those before it are `left` of `key`. In order means here that a key
+// before one that is `left` of `key` is so, too.
+fn ordmap.cut_is(
+  ghost K: Own, ghost left: (ref x: K, ref key: K) -> Bool, ghost keys: vec.Vec(K), ghost key: K,
+  ghost at: ordmap.Index(K, left, keys, key),
+  ghost sorted: (ghost a: i64) -> (ghost b: i64) -> (ghost ab: a <= b)
+    -> (ghost is: ordmap.left_at(K, left, keys, key, b)) -> ordmap.left_at(K, left, keys, key, a),
+  ghost k: i64
+) -> Eq(Bool, ordmap.left_at(K, left, keys, key, k), k < at.i) {
+  ghost let is: Eq(Bool, ordmap.left_at(K, left, keys, key, k), k < at.i) = if k < at.i with less {
+    ghost let was = sorted(k, at.i - 1, auto, at.before);
+    auto
+  } else if ordmap.left_at(K, left, keys, key, k) with wrong {
+    ghost let was = sorted(at.i, k, auto, wrong);
+    auto
+  } else {
+    auto
+  };
+  auto
+}
+
 // The number of keys before `key`.
 fn ordmap.lower(
   ghost K: Own, le: (ref x: K, ref y: K) -> Bool, ref keys: vec.Vec(K), ref key: K
-) -> ordmap.Index(vec.len(keys)) {
+) -> ordmap.Index(K, fn(ref x: K, ref y: K) => !le(y, x), keys, key) {
   ordmap.cut(fn(ref x: K, ref y: K) => !le(y, x), keys, key, 0, vec.len(keys))
 }
 
 // The number of keys before `key` or the same.
 fn ordmap.upper(
   ghost K: Own, le: (ref x: K, ref y: K) -> Bool, ref keys: vec.Vec(K), ref key: K
-) -> ordmap.Index(vec.len(keys)) {
+) -> ordmap.Index(K, le, keys, key) {
   ordmap.cut(le, keys, key, 0, vec.len(keys))
 }
 
@@ -214,22 +258,40 @@ fn ordmap.read(
   }
 }
 
+// Whether the key at a place is `key`: each of the two may come before the other. Of no place it is true.
+fn ordmap.is_at(
+  ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, ref m: ordmap.Map(K, V, le),
+  ref key: K, p: ordmap.Place(K, V, le, m)
+) -> Bool {
+  match p {
+    absent => true,
+    at(j, i) => le(m.nodes[j].keys[i], key) && le(key, m.nodes[j].keys[i]),
+  }
+}
+
+// A place where `key` is.
+type ordmap.Found(
+  K: Own, V: Own, le: (ref x: K, ref y: K) -> Bool, m: ordmap.Map(K, V, le), key: K
+) {
+  found(p: ordmap.Place(K, V, le, m), ghost is: ordmap.is_at(K, V, le, m, key, p)),
+}
+
 // Looks for `key` in node `j` and below it, in at most `left` more nodes.
 fn ordmap.find_in(
   ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, ref m: ordmap.Map(K, V, le),
   ref key: K, j: i64, left: i64
-) -> ordmap.Place(K, V, le, m) decreases left {
+) -> ordmap.Found(K, V, le, m, key) decreases left {
   if 0 <= j && j < vec.len(m.nodes) {
     let index(i) = ordmap.lower(le, m.nodes[j].keys, key);
     if i < vec.len(m.nodes[j].keys) && le(m.nodes[j].keys[i], key) {
-      ordmap.Place.at(j, i)
+      ordmap.Found.found(ordmap.Place.at(K, V, le, m, j, i))
     } else if i < vec.len(m.nodes[j].kids) && 0 < left {
       ordmap.find_in(m, key, m.nodes[j].kids[i], left - 1)
     } else {
-      ordmap.Place.absent()
+      ordmap.Found.found(ordmap.Place.absent(K, V, le, m))
     }
   } else {
-    ordmap.Place.absent()
+    ordmap.Found.found(ordmap.Place.absent(K, V, le, m))
   }
 }
 
@@ -238,7 +300,15 @@ fn ordmap.find(
   ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, ref m: ordmap.Map(K, V, le),
   ref key: K
 ) -> ordmap.Place(K, V, le, m) {
-  ordmap.find_in(m, key, m.root, m.height)
+  ordmap.find_in(m, key, m.root, m.height).p
+}
+
+// The key at the place that `ordmap.find` gives is `key`, whatever `le` is.
+fn ordmap.find_is(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost m: ordmap.Map(K, V, le),
+  ghost key: K
+) -> ordmap.is_at(K, V, le, m, key, ordmap.find(K, V, le, m, key)) {
+  auto
 }
 
 fn ordmap.has(
@@ -305,19 +375,45 @@ fn ordmap.last(
   ordmap.edge(K, V, le, m, true, m.root, ordmap.Place.absent(), m.height)
 }
 
+// Whether the key at a place is `side` of `key`, or is not when `next`. Of no place it is true.
+fn ordmap.beside(
+  ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, ref m: ordmap.Map(K, V, le),
+  side: (ref x: K, ref key: K) -> Bool, next: Bool, ref key: K, p: ordmap.Place(K, V, le, m)
+) -> Bool {
+  match p {
+    absent => true,
+    at(j, i) => if next { !side(m.nodes[j].keys[i], key) } else { side(m.nodes[j].keys[i], key) },
+  }
+}
+
+// A place of which that is true.
+type ordmap.Beside(
+  K: Own, V: Own, le: (ref x: K, ref y: K) -> Bool, m: ordmap.Map(K, V, le),
+  side: (ref x: K, ref key: K) -> Bool, next: Bool, key: K
+) {
+  beside(p: ordmap.Place(K, V, le, m), ghost is: ordmap.beside(K, V, le, m, side, next, key, p)),
+}
+
 // The last of the keys that are `side` of `key`, or the first of the others when `next`.
 fn ordmap.near(
   ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, ref m: ordmap.Map(K, V, le),
   side: (ref x: K, ref key: K) -> Bool, next: Bool, ref key: K, j: i64,
-  best: ordmap.Place(K, V, le, m), left: i64
-) -> ordmap.Place(K, V, le, m) decreases left {
+  best: ordmap.Beside(K, V, le, m, side, next, key), left: i64
+) -> ordmap.Beside(K, V, le, m, side, next, key) decreases left {
   if 0 <= j && j < vec.len(m.nodes) {
     let n = vec.len(m.nodes[j].keys);
-    let index(c) = ordmap.cut(side, m.nodes[j].keys, key, 0, n);
+    let index(c, clo, chi, before, after) = ordmap.cut(side, m.nodes[j].keys, key, 0, n);
     let i = if next { c } else { c - 1 };
-    let best = if 0 <= i && i < n { ordmap.Place.at(K, V, le, m, j, i) } else { best };
+    ghost let on: Eq(
+      Bool, ordmap.left_at(K, side, m.nodes[j].keys, key, if next { c } else { c - 1 }), !next
+    ) = if next { auto } else { auto };
+    let best = if 0 <= i && i < n {
+      ordmap.Beside.beside(K, V, le, m, side, next, key, ordmap.Place.at(K, V, le, m, j, i))
+    } else {
+      best
+    };
     if c < vec.len(m.nodes[j].kids) && 0 < left {
-      ordmap.near(side, next, key, m.nodes[j].kids[c], best, left - 1)
+      ordmap.near(K, V, le, m, side, next, key, m.nodes[j].kids[c], best, left - 1)
     } else {
       best
     }
@@ -326,12 +422,22 @@ fn ordmap.near(
   }
 }
 
+fn ordmap.nearest(
+  ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, ref m: ordmap.Map(K, V, le),
+  side: (ref x: K, ref key: K) -> Bool, next: Bool, ref key: K
+) -> ordmap.Beside(K, V, le, m, side, next, key) {
+  ordmap.near(
+    K, V, le, m, side, next, key, m.root,
+    ordmap.Beside.beside(K, V, le, m, side, next, key, ordmap.Place.absent(K, V, le, m)), m.height
+  )
+}
+
 // The last key that is `key` or before it.
 fn ordmap.floor(
   ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, ref m: ordmap.Map(K, V, le),
   ref key: K
 ) -> ordmap.Place(K, V, le, m) {
-  ordmap.near(K, V, le, m, le, false, key, m.root, ordmap.Place.absent(), m.height)
+  ordmap.nearest(K, V, le, m, le, false, key).p
 }
 
 // The first key that is `key` or after it.
@@ -339,9 +445,7 @@ fn ordmap.ceiling(
   ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, ref m: ordmap.Map(K, V, le),
   ref key: K
 ) -> ordmap.Place(K, V, le, m) {
-  ordmap.near(
-    K, V, le, m, fn(ref x, ref y) => !le(y, x), true, key, m.root, ordmap.Place.absent(), m.height
-  )
+  ordmap.nearest(K, V, le, m, fn(ref x, ref y) => !le(y, x), true, key).p
 }
 
 // The last key before `key`.
@@ -349,9 +453,7 @@ fn ordmap.below(
   ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, ref m: ordmap.Map(K, V, le),
   ref key: K
 ) -> ordmap.Place(K, V, le, m) {
-  ordmap.near(
-    K, V, le, m, fn(ref x, ref y) => !le(y, x), false, key, m.root, ordmap.Place.absent(), m.height
-  )
+  ordmap.nearest(K, V, le, m, fn(ref x, ref y) => !le(y, x), false, key).p
 }
 
 // The first key after `key`.
@@ -359,7 +461,40 @@ fn ordmap.above(
   ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, ref m: ordmap.Map(K, V, le),
   ref key: K
 ) -> ordmap.Place(K, V, le, m) {
-  ordmap.near(K, V, le, m, le, true, key, m.root, ordmap.Place.absent(), m.height)
+  ordmap.nearest(K, V, le, m, le, true, key).p
+}
+
+// The four give a key on the side of `key` that their names say, whatever `le` is. That it is the nearest one is tested.
+fn ordmap.floor_is(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost m: ordmap.Map(K, V, le),
+  ghost key: K
+) -> ordmap.beside(K, V, le, m, le, false, key, ordmap.floor(K, V, le, m, key)) {
+  auto
+}
+
+fn ordmap.ceiling_is(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost m: ordmap.Map(K, V, le),
+  ghost key: K
+) -> ordmap.beside(
+  K, V, le, m, fn(ref x: K, ref y: K) => !le(y, x), true, key, ordmap.ceiling(K, V, le, m, key)
+) {
+  auto
+}
+
+fn ordmap.below_is(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost m: ordmap.Map(K, V, le),
+  ghost key: K
+) -> ordmap.beside(
+  K, V, le, m, fn(ref x: K, ref y: K) => !le(y, x), false, key, ordmap.below(K, V, le, m, key)
+) {
+  auto
+}
+
+fn ordmap.above_is(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost m: ordmap.Map(K, V, le),
+  ghost key: K
+) -> ordmap.beside(K, V, le, m, le, true, key, ordmap.above(K, V, le, m, key)) {
+  auto
 }
 
 // ----- Going through a map -----

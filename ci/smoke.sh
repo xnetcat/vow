@@ -11,6 +11,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 tar -xzf "$archive" -C "$work"
 cd "$work"
+for file in LICENSE LICENSE-brotli; do
+  [ -s "$file" ] || { echo "smoke: the archive has no $file" >&2; exit 1; }
+done
 
 vow() {
   env -i HOME="$work" PATH=/usr/bin:/bin "$work/vow" "$@"

@@ -38,3 +38,41 @@ fn put(v: vec.Vec(i64), x: i64) -> i64 {
 }
 
 proc test.of_any() -> Bool { put(vec.new(i64), 6) == 6 }
+
+// As a recursion that is no loop this ended the stack.
+proc test.a_long_prefix() -> Bool {
+  let v = loop (v: vec.Vec(i64) = vec.new()) -> vec.Vec(i64) {
+    if vec.len(v) < 3000000 { continue(vec.push(v, vec.len(v))) } else { break(v) }
+  };
+  let ok = if 2999999 <= vec.len(v) {
+    let p = vec.prefix(v, 2999999);
+    let n = vec.len(p);
+    let last = if 2999998 < vec.len(p) { p[2999998] } else { 0 };
+    vec.drop(p);
+    n == 2999999 && last == 2999998
+  } else {
+    false
+  };
+  vec.drop(v);
+  ok
+}
+
+// The laws of `vec.swap(..).rest` say it of `vec.put`, too.
+fn put_is(
+  ghost v: vec.Vec(i64), ghost i: i64, ghost x: i64, ghost lo: 0 <= i, ghost hi: i < vec.len(v)
+) -> Eq(i64, vec.len(vec.put(i64, v, i, x, lo, hi)), vec.len(v)) {
+  vec.len_put(i64, v, i, x, lo, hi)
+}
+
+proc test.put_replaces_one_element() -> Bool {
+  let v = vec.push(vec.push(vec.new(i64), 5), 6);
+  if 1 < vec.len(v) with hi {
+    let w = vec.put(v, 1, 9);
+    let ok = if 1 < vec.len(w) { w[0] == 5 && w[1] == 9 } else { false };
+    vec.drop(w);
+    ok
+  } else {
+    vec.drop(v);
+    false
+  }
+}

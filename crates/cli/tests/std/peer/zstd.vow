@@ -1,0 +1,25 @@
+import "streams.vow";
+import "std/zstd.vow";
+
+fn level(k: i64) -> zstd.Level { if k == '1' { zstd.Level.fast } else { zstd.Level.usual } }
+
+// `u`: `a` unpacked, if it has `b` bytes or fewer; `1` and `2`: packed at a level; the same behind an `s` as a stream that is fed in
+// pieces of `b` bytes.
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let n = streams.number(b);
+  let how = text.byte_at(op, 0);
+  let r = if how == 'u' {
+    streams.shown(n, zstd.decompress(a, n))
+  } else if how != 's' {
+    streams.hex(zstd.compress(a, level(how)))
+  } else {
+    let how = text.byte_at(op, 1);
+    let u = if how == 'u' { zstd.unpacking() } else { zstd.packing(level(how)) };
+    streams.through(u, a, n, zstd.feed, zstd.end, zstd.next, zstd.free)
+  };
+  Str.drop(a);
+  Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

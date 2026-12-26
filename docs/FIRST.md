@@ -65,14 +65,15 @@ vow run main.vow
 vow test
 ```
 
-`vow new` makes a directory with a program, a file of functions, a test for them, and notes for a coding agent. The commands you need most:
+`vow new` makes a directory with a program, a file of functions, a test for them, and notes for a coding agent. `vow new greeter --cli`, `--server` and `--page` begin with more ([Tools](TOOLS.md)).
+The commands you need most:
 
 | Command | |
 |---|---|
 | `vow check main.vow` | checks and builds nothing; takes a fraction of a second |
 | `vow run main.vow` | checks, builds and starts |
 | `vow build main.vow -o greeter` | makes an executable that you can copy to another computer |
-| `vow test` | runs the tests ([Tests](TESTING.md)) |
+| `vow test` | runs the tests ([Tests](TESTING.md)); with `--watch` again after each change |
 | `vow fmt main.vow` | puts the file into the usual layout |
 
 Next: [A tour in ten steps](TOUR.md), or the [cookbook](COOKBOOK.md).

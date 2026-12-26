@@ -1,0 +1,47 @@
+// `std/checksum.vow`: known answers. `peer/checksum.mjs` compares every length up to 700 with sums made byte by byte.
+import "std/checksum.vow";
+
+proc test.crc() -> Bool {
+  checksum.crc32("123456789") == 0xcbf43926 && checksum.crc32("") == 0
+    && checksum.crc64("123456789") == -7395533204333446662 && checksum.crc64("") == 0
+    && checksum.crc32c("123456789") == 0xe3069283 && checksum.crc32c("") == 0
+}
+
+// RFC 3720, B.4: 32 bytes of zeros and of ones.
+proc test.crc_of_iscsi() -> Bool {
+  checksum.crc32c(
+    "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+  ) == 0x8a9136aa
+    && checksum.crc32c(
+      "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff",
+    ) == 0x62a8ab43
+}
+
+proc test.adler() -> Bool {
+  checksum.adler32("Wikipedia") == 0x11e60398 && checksum.adler32("") == 1
+}
+
+proc test.xxhash() -> Bool {
+  checksum.xxh32("", 0) == 0x02cc5d05 && checksum.xxh32("abc", 0) == 0x32d153ff
+    && checksum.xxh64("", 0) == -1205034819632174695
+    && checksum.xxh64("abc", 0) == 4952883123889572249
+}
+
+// A sum goes on where the last one ended.
+proc test.in_parts() -> Bool {
+  let s = "The quick brown fox jumps over the lazy dog, and then once more over the lazy dog";
+  let n = Str.len(s);
+  let good = loop (i: i64 = 0) -> Bool {
+    if i <= n {
+      let x = checksum.xxh64_add(checksum.xxh64_add(checksum.xxh64_start(7), s, 0, i), s, i, n);
+      let same = checksum.xxh64_end(x) == checksum.xxh64(s, 7)
+        && checksum.crc32_more(checksum.crc32_more(0, s, 0, i), s, i, n) == checksum.crc32(s)
+        && checksum.adler32_more(checksum.adler32_more(1, s, 0, i), s, i, n) == checksum.adler32(s);
+      if same { continue(i + 1) } else { break(false) }
+    } else {
+      break(true)
+    }
+  };
+  Str.drop(s);
+  good
+}

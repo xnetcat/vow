@@ -1,0 +1,450 @@
+// Reads GIF files, single pictures and animations. `import "std/gif.vow";`
+//
+//   gif.read(s, most)     the first picture
+//   gif.open(s, most)     an animation, and `gif.next(s, m)` its next picture, which is `m.canvas` for `m.wait` milliseconds
+//
+// Proved: that all places are in bounds and that every call ends. Tested: the pictures, against a slow decoder in JavaScript.
+
+import "std/image.vow";
+import "std/inflate.vow";
+import "std/lz.vow";
+import "std/option.vow";
+import "std/text.vow";
+
+type gif.Read(most: i64) : Own {
+  ok(p: image.Image) where fits: p.width * p.height <= most,
+  too_large,
+  bad(why: Str),
+}
+
+type gif.Size { size(width: i64, height: i64) }
+
+fn gif.reason(why: i64) -> Str {
+  if why == 1 {
+    "no GIF file"
+  } else if why == 2 {
+    "the file ends too early"
+  } else if why == 3 {
+    "a block of an unknown kind"
+  } else if why == 4 {
+    "a code is wrong"
+  } else {
+    if why == 5 { "too few pixels" } else { "no picture" }
+  }
+}
+
+// The two bytes from `i` on, the lowest first, and 0 for those that are not there.
+fn gif.number(ref s: Str, i: i64) -> i64 { i64.and(inflate.peek(s, 8 * i), 65535) }
+
+fn gif.byte(ref s: Str, i: i64) -> i64 { if 0 <= i && i < Str.len(s) { s[i] } else { 0 } }
+
+// How large the picture is, or `none` if `s` does not begin like a GIF file. The first 13 bytes are enough.
+fn gif.size(ref s: Str) -> option.Option(gif.Size) {
+  let w = gif.number(s, 6);
+  let h = gif.number(s, 8);
+  if 13 <= Str.len(s) && (text.starts_with(s, "GIF89a") || text.starts_with(s, "GIF87a")) && 0 < w
+    && 0 < h {
+    option.Option.some(gif.Size.size(w, h))
+  } else {
+    option.Option.none(gif.Size)
+  }
+}
+
+// ----- Pixels -----
+
+// Where unpacking is: `at` pixels are there. `why` as in `gif.reason`, or 0.
+type gif.Pixels(cap: i64) : Own { pixels(b: Bytes(cap), t: I32s(8192), at: i64, why: i64) }
+
+// How many bits a word has at first, if `clear` is the number for beginning anew: 4 to 256.
+fn gif.bits(clear: i64) -> i64 {
+  if clear < 32 {
+    if clear < 8 { 3 } else { if clear < 16 { 4 } else { 5 } }
+  } else if clear < 128 {
+    if clear < 64 { 6 } else { 7 }
+  } else {
+    if clear < 256 { 8 } else { 9 }
+  }
+}
+
+// Unpacks up to `end` numbers of colours (LZW). A word stands for a text that came before, and `t` says where it begins and, from 4096 on, how
+// long it is. The words below `clear` stand for themselves; `clear` begins anew, and the word after it is the end. `next`: the first word
+// that has no text yet, which gets the last text (at `from`, `n` long) and one more pixel. `p`: the next bit; `size`: how many bits a word has.
+fn gif.unpack(
+  ref s: Str, total: i64, ghost cap: i64, b: Bytes(cap), t: I32s(8192), at: i64, end: i64,
+  clear: i64, next: i64, size: i64, from: i64, n: i64, p: i64
+) -> gif.Pixels(cap)
+  where 0 <= at, 0 <= end, end <= cap - 4200, end <= 0x7fffffff, 0 <= p, 0 <= total,
+    total <= 0x1000000000000000, 1 <= size, size <= 12 decreases total - p + 16 {
+  if end <= at {
+    gif.Pixels.pixels(b, t, at, 0)
+  } else if total - size < p {
+    gif.Pixels.pixels(b, t, at, 5)
+  } else {
+    let c = i64.and(inflate.peek(s, p), i64.shl(1, size) - 1);
+    let q = p + size;
+    if c == clear {
+      gif.unpack(s, total, cap, b, t, at, end, clear, clear + 2, gif.bits(clear), 0, 0, q)
+    } else if c == clear + 1 {
+      gif.Pixels.pixels(b, t, at, 5)
+    } else {
+      let new = 0 < n && next < 4096;
+      let t = if new {
+        inflate.put(inflate.put(t, i64.and(next, 4095), from), 4096 + i64.and(next, 4095), n + 1)
+      } else {
+        t
+      };
+      let next = if new { next + 1 } else { next };
+      let size = if new && next == i64.shl(1, size) && size < 12 { size + 1 } else { size };
+      if c < clear {
+        gif.unpack(
+          s, total, cap, Bytes.set(b, at, i64.and(c, 255)), t, at + 1, end, clear, next, size, at,
+          1, q
+        )
+      } else {
+        let far = at - t[i64.and(c, 4095)];
+        let k = t[4096 + i64.and(c, 4095)];
+        if c < next && 0 < far && far <= at && 0 < k && k <= 4097 {
+          let b = lz.copy(b, far, at, k);
+          gif.unpack(s, total, cap, b, t, at + k, end, clear, next, size, at, k, q)
+        } else {
+          gif.Pixels.pixels(b, t, at, 4)
+        }
+      }
+    }
+  }
+}
+
+// ----- The canvas -----
+
+// How a picture lies upon the canvas, and whether its rows are in four turns: every 8th, those in the middle, and so on.
+type gif.Place { place(x: i64, y: i64, width: i64, height: i64, laced: Bool) }
+
+// Where the row `k` belongs.
+fn gif.row(k: i64, height: i64, laced: Bool) -> i64 {
+  let a = i64.shr_u(height + 7, 3);
+  let b = i64.shr_u(height + 3, 3);
+  let c = i64.shr_u(height + 1, 2);
+  if !laced {
+    k
+  } else if k < a {
+    8 * k
+  } else if k < a + b {
+    8 * (k - a) + 4
+  } else {
+    if k < a + b + c { 4 * (k - a - b) + 2 } else { 2 * (k - a - b - c) + 1 }
+  }
+}
+
+// `n` pixels to `to`, the numbers of which are at `from`. The colours are in `t`; `clear`: a number that leaves what is there.
+fn gif.colour(
+  ghost m: i64, q: Bytes(m), to: i64, ghost cap: i64, ref b: Bytes(cap), from: i64, n: i64,
+  ref t: Array(i64, 256), clear: i64
+) -> Bytes(m)
+  where 0 <= to, to <= m, 0 <= from, from <= cap, 0 <= n, n <= 65536, 4 * n <= m - to,
+    n <= cap - from decreases n {
+  if 0 < n {
+    let c = b[from];
+    let q = if c == clear { q } else { image.store(q, to, t[c]) };
+    gif.colour(m, q, to + 4, cap, b, from + 1, n - 1, t, clear)
+  } else {
+    q
+  }
+}
+
+// The rows from `k` on, as far as they are on the canvas.
+fn gif.draw(
+  ghost cap: i64, p: image.Image, ref b: Bytes(cap), o: gif.Place, k: i64, ref t: Array(i64, 256),
+  clear: i64
+) -> image.Image
+  where 0 <= k decreases o.height - k {
+  let place(x, y, width, height, laced) = o;
+  if k < height {
+    let image(w, h, size, q) = p;
+    let line = y + gif.row(k, height, laced);
+    let n = if width < w - x { width } else { w - x };
+    let from = k * width;
+    let to = 4 * (line * w + x);
+    let q = if 0 < n && n <= 65536 && 0 <= line && line < h && 0 <= from && from <= Bytes.len(b)
+      && n <= Bytes.len(b) - from && 0 <= to && to <= size && 4 * n <= size - to {
+      gif.colour(q, to, cap, b, from, n, t, clear)
+    } else {
+      q
+    };
+    gif.draw(cap, image.Image.image(w, h, size, q), b, o, k + 1, t, clear)
+  } else {
+    p
+  }
+}
+
+// `r` or, if there is none, nothing at the place `x`, `y` of the canvas, row by row.
+fn gif.lay(p: image.Image, ref r: image.Image, x: i64, y: i64, i: i64, j: i64) -> image.Image
+  where 0 <= i, i <= r.width, 0 <= j, j < r.height decreases (r.height - j) * 1048577 - i {
+  if i < r.width {
+    gif.lay(image.set(p, x + i, y + j, image.get(r, i, j)), r, x, y, i + 1, j)
+  } else if j + 1 < r.height {
+    gif.lay(p, r, x, y, 0, j + 1)
+  } else {
+    p
+  }
+}
+
+// ----- An animation -----
+
+// `canvas`: the picture as it is now, to be shown for `wait` milliseconds. `loops`: how often everything is shown, 0 for ever, and 1 if the
+// file does not say. `i`: the next byte; `colours`: where the palette for all is, `count` of them; `most` pixels are allowed. `under`: what
+// goes back to the place `x`, `y` before the next picture is drawn.
+type gif.Movie : Own {
+  movie(
+    canvas: image.Image, wait: i64, loops: i64, i: i64, colours: i64, count: i64, most: i64,
+    under: option.Owned(image.Image), x: i64, y: i64
+  ),
+}
+
+type gif.Opened : Own { ok(m: gif.Movie), too_large, bad(why: Str) }
+
+fn gif.nothing(p: option.Owned(image.Image)) -> Unit {
+  match p {
+    none => Unit.unit,
+    some(p) => image.free(p),
+  }
+}
+
+fn gif.free(m: gif.Movie) -> Unit {
+  let movie(canvas, _, _, _, _, _, _, under, _, _) = m;
+  let _ = image.free(canvas);
+  gif.nothing(under)
+}
+
+// The file `s`, if it has `most` pixels or fewer. Its canvas is transparent until `gif.next` draws the first picture.
+fn gif.open(ref s: Str, most: i64) -> gif.Opened {
+  match gif.size(s) {
+    none => gif.Opened.bad(
+      gif.reason(if Str.len(s) < 13 && text.starts_with(s, "GIF8") { 2 } else { 1 })
+    ),
+    some(z) => {
+      let w = z.width;
+      let h = z.height;
+      let flags = gif.byte(s, 10);
+      let count = if 128 <= flags { i64.shl(2, i64.and(flags, 7)) } else { 0 };
+      if 1 <= w && w <= 65535 && 1 <= h && h <= 65535 && w * h <= most {
+        gif.Opened.ok(
+          gif.Movie.movie(
+            image.new(w, h, 0), 0, 1, 13 + 3 * count, 13, count, most,
+            option.Owned.none(image.Image), 0, 0
+          ),
+        )
+      } else {
+        gif.Opened.too_large
+      }
+    },
+  }
+}
+
+// What stands in front of a picture: how long it is shown, a number that is no colour or -1, and what happens to it afterwards.
+type gif.Control { control(wait: i64, clear: i64, after: i64) }
+
+// Behind the pieces of a block from `i` on, or -1 if the file ends before.
+fn gif.skip(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let n = s[i];
+    if n == 0 { i + 1 } else { if n < Str.len(s) - i { gif.skip(s, i + 1 + n) } else { -1 } }
+  } else {
+    -1
+  }
+}
+
+// The same pieces, one behind the other.
+fn gif.gather(ref s: Str, i: i64, out: Str) -> Str where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let n = s[i];
+    if 0 < n && n < Str.len(s) - i {
+      gif.gather(s, i + 1 + n, text.append_range(out, s, i + 1, i + 1 + n))
+    } else {
+      out
+    }
+  } else {
+    out
+  }
+}
+
+fn gif.palette(ref s: Str, i: i64, count: i64, k: i64, t: Array(i64, 256)) -> Array(i64, 256)
+  where 0 <= k decreases count - k {
+  if k < count && k < 256 {
+    let c = image.rgb(
+      gif.byte(s, i + 3 * k), gif.byte(s, i + 3 * k + 1), gif.byte(s, i + 3 * k + 2)
+    );
+    gif.palette(s, i, count, k + 1, Array.set(t, k, c))
+  } else {
+    t
+  }
+}
+
+type gif.Next : Own { frame(m: gif.Movie), done(m: gif.Movie), too_large, bad(why: Str) }
+
+fn gif.wrong(m: gif.Movie, why: i64) -> gif.Next {
+  let _ = gif.free(m);
+  gif.Next.bad(gif.reason(why))
+}
+
+// What the last picture leaves behind is put right.
+fn gif.cleared(m: gif.Movie) -> gif.Movie {
+  let movie(canvas, wait, loops, i, colours, count, most, under, x, y) = m;
+  let canvas = match under {
+    none => canvas,
+    some(p) => {
+      let canvas = if 0 < p.height { gif.lay(canvas, p, x, y, 0, 0) } else { canvas };
+      let _ = image.free(p);
+      canvas
+    },
+  };
+  gif.Movie.movie(
+    canvas, wait, loops, i, colours, count, most, option.Owned.none(image.Image), x, y
+  )
+}
+
+// The picture whose block begins at `i`, behind the byte for its kind.
+fn gif.picture(ref s: Str, m: gif.Movie, c: gif.Control, i: i64) -> gif.Next {
+  let m = gif.cleared(m);
+  let x = gif.number(s, i);
+  let y = gif.number(s, i + 2);
+  let w = gif.number(s, i + 4);
+  let h = gif.number(s, i + 6);
+  let flags = gif.byte(s, i + 8);
+  let own = if 128 <= flags { i64.shl(2, i64.and(flags, 7)) } else { 0 };
+  let j = i + 9 + 3 * own;
+  let bits = gif.byte(s, j);
+  let end = if 0 <= j && j < Str.len(s) { gif.skip(s, j + 1) } else { -1 };
+  if end < 0 {
+    gif.wrong(m, 2)
+  } else if bits < 2 || 8 < bits {
+    gif.wrong(m, 4)
+  } else if w < 1 || h < 1 {
+    gif.wrong(m, 5)
+  } else if m.most < w * h || 0x7fffffff < w * h {
+    let _ = gif.free(m);
+    gif.Next.too_large
+  } else {
+    let data = gif.gather(s, j + 1, "");
+    let n = w * h;
+    let total = 8 * Str.len(data);
+    // A word has two bits at least and stands for 4097 pixels at most.
+    if i64.shr_u(n, 11) <= total && 0 <= n && n <= 0x7fffffff && total <= 0x1000000000000000 {
+      let clear = i64.shl(1, bits);
+      let pixels(b, t, at, why) = gif.unpack(
+        data, total, n + 4200, Bytes.new(n + 4200, 0), I32s.new(8192, 0), 0, n, clear, clear + 2,
+        bits + 1, 0, 0, 0
+      );
+      let _ = I32s.drop(t);
+      let _ = Str.drop(data);
+      if why != 0 {
+        let _ = Bytes.drop(b);
+        gif.wrong(m, why)
+      } else {
+        let movie(canvas, _, loops, _, colours, count, most, under, _, _) = m;
+        let control(wait, clear, after) = c;
+        let under = if after == 2 && 1 <= w && 1 <= h {
+          let _ = gif.nothing(under);
+          option.Owned.some(image.new(w, h, 0))
+        } else if after == 3 {
+          let _ = gif.nothing(under);
+          option.Owned.some(image.crop(canvas, x, y, w, h))
+        } else {
+          under
+        };
+        let black = Array.new(256, 255);
+        let t = if 0 < own {
+          gif.palette(s, i + 9, own, 0, black)
+        } else {
+          gif.palette(s, colours, count, 0, black)
+        };
+        let o = gif.Place.place(x, y, w, h, i64.and(flags, 64) != 0);
+        let canvas = gif.draw(canvas, b, o, 0, t, clear);
+        let _ = Array.drop(t);
+        let _ = Bytes.drop(b);
+        gif.Next.frame(gif.Movie.movie(canvas, wait, loops, end, colours, count, most, under, x, y))
+      }
+    } else {
+      let _ = Str.drop(data);
+      gif.wrong(m, 5)
+    }
+  }
+}
+
+fn gif.has(ref s: Str, i: i64, ref name: Str) -> Bool {
+  let n = Str.len(name);
+  0 <= i && n <= Str.len(s) - i && text.common(s, i, name, 0, n) == n
+}
+
+fn gif.often(m: gif.Movie, n: i64) -> gif.Movie {
+  let movie(canvas, wait, _, i, colours, count, most, under, x, y) = m;
+  // The file counts the times after the first one.
+  gif.Movie.movie(
+    canvas, wait, if n == 0 { 0 } else { n + 1 }, i, colours, count, most, under, x, y
+  )
+}
+
+fn gif.blocks(ref s: Str, m: gif.Movie, c: gif.Control, i: i64) -> gif.Next
+  where 0 <= i decreases Str.len(s) - i {
+  let kind = gif.byte(s, i);
+  if Str.len(s) <= i {
+    gif.wrong(m, 2)
+  } else if kind == 0x2c {
+    gif.picture(s, m, c, i + 1)
+  } else if kind == 0x3b {
+    let movie(canvas, wait, loops, _, colours, count, most, under, x, y) = m;
+    gif.Next.done(gif.Movie.movie(canvas, wait, loops, i, colours, count, most, under, x, y))
+  } else if kind == 0x21 {
+    let label = gif.byte(s, i + 1);
+    let end = if i < Str.len(s) - 2 { gif.skip(s, i + 2) } else { -1 };
+    if end <= i || Str.len(s) < end {
+      gif.wrong(m, 2)
+    } else if label == 0xf9 && gif.byte(s, i + 2) == 4 {
+      let flags = gif.byte(s, i + 3);
+      let clear = if i64.and(flags, 1) == 1 { gif.byte(s, i + 6) } else { -1 };
+      let after = i64.and(i64.shr_u(flags, 2), 7);
+      let c = gif.Control.control(10 * gif.number(s, i + 4), clear, after);
+      gif.blocks(s, m, c, end)
+    } else {
+      // How often: the program that wrote this first is in the name of the block.
+      let named = label == 0xff && gif.has(s, i + 3, "NETSCAPE2.0");
+      let often = named && gif.byte(s, i + 14) == 3 && gif.byte(s, i + 15) == 1;
+      let m = if often { gif.often(m, gif.number(s, i + 16)) } else { m };
+      // A text, 1, is a picture, too, though it is not drawn: what stood in front of it was for it.
+      gif.blocks(s, m, if label == 1 { gif.Control.control(0, -1, 0) } else { c }, end)
+    }
+  } else {
+    gif.wrong(m, 3)
+  }
+}
+
+// Goes on to the next picture of the file `s`, the one that `m` was opened with. `done`: there are no more.
+fn gif.next(ref s: Str, m: gif.Movie) -> gif.Next {
+  let i = m.i;
+  if 0 <= i { gif.blocks(s, m, gif.Control.control(0, -1, 0), i) } else { gif.wrong(m, 2) }
+}
+
+// The first picture, if it has `most` pixels or fewer.
+fn gif.read(ref s: Str, most: i64) -> gif.Read(most) {
+  match gif.open(s, most) {
+    too_large => gif.Read.too_large(most),
+    bad(why) => gif.Read.bad(why),
+    ok(m) => match gif.next(s, m) {
+      too_large => gif.Read.too_large(most),
+      bad(why) => gif.Read.bad(why),
+      done(m) => {
+        let _ = gif.free(m);
+        gif.Read.bad(gif.reason(6))
+      },
+      frame(m) => {
+        let movie(canvas, _, _, _, _, _, _, under, _, _) = m;
+        let _ = gif.nothing(under);
+        if canvas.width * canvas.height <= most with fits {
+          gif.Read.ok(canvas)
+        } else {
+          let _ = image.free(canvas);
+          gif.Read.too_large(most)
+        }
+      },
+    },
+  }
+}
