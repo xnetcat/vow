@@ -110,9 +110,9 @@ The files are those of SQLite 3, in both directions, with a rollback journal or 
   A subquery in `update` sees the table as it was before the statement, where the C library shows it rows that are changed already. When several rows of
   `update .. from` match, SQLite does not say which one counts, and it can be another one here.
 - **Other results:** the last digits of a sum of real numbers; `sum` is an error when the whole numbers go over 64 bits, also when a real one follows; `1 or abs(-9223372036854775808)` is 1 and
-  no error; dates before the year 0 are null; `substr` with positions near the greatest number; `like` and `glob` on text that is not UTF-8; `printf('%.0f', 1.6)` is 2, as in SQLite 3.46, and
-  digits behind the 17th that `!` asks for; the numbers of new rows after the greatest one was used; the order of rows without `order by`, and what depends on it: which row wins when
-  `update .. from` finds several, and which of `1` and `1.0` or `a` and `A` stands for a group. `insert or fail` and `insert or rollback` are errors, and so is a function that this module
+  no error; dates before the year 0 are null; `substr` with positions near the greatest number; `like` and `glob` on text that is not UTF-8; `printf('%.0f', 1.6)` is 2 (1 in
+  SQLite 3.45.1), and digits behind the 17th that `!` asks for; the numbers of new rows after the greatest one was used; the order of rows without `order by`, and what depends on it: which of `1` and `1.0`
+  or `a` and `A` stands for a group. `insert or fail` and `insert or rollback` are errors, and so is a function that this module
   does not have, such as `degrees`.
 - **Two errors of SQLite 3.45.1 are not here:** `1 in (select a from t)` is null when `t` has a null and no 1, also with an index on `a desc` (0 there), and `pragma integrity_check` does not
   complain about a `not null` column with a default that `alter table` added.

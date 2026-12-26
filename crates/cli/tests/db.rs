@@ -247,9 +247,10 @@ fn a_link_leads_to_the_files_beside_the_database() {
         std::fs::create_dir(dir.path("real")).expect("directory");
         copy_data(&format!("{name}.db"), &dir.path("real/a.db"));
         copy_data(&format!("{name}.db{end}"), &dir.path(&format!("real/a.db{end}")));
-        // A link to a link, each relative to where it stands.
+        // A link to a link by way of a directory that is one too, each relative to where it stands.
+        symlink("real", dir.path("other")).expect("link");
         symlink("a.db", dir.path("real/b.db")).expect("link");
-        symlink("real/b.db", dir.path("c.db")).expect("link");
+        symlink("other/b.db", dir.path("c.db")).expect("link");
         assert_eq!(sql(Target::Native, &dir, "c.db", READ), ROWS, "{name}");
     }
     let dir = Dir::new("link");
@@ -371,7 +372,7 @@ fn a_chain_that_leads_back_is_damage() {
     let free = (u32_at(32) as usize - 1) * 512;
     let number = |at: usize| (at as u32 / 512 + 1).to_be_bytes();
     let first_cell = leaf + usize::from(u16::from_be_bytes([whole[leaf + 8], whole[leaf + 9]]));
-    let cases: [(&str, usize, Vec<u8>); 13] = [
+    let cases: [(&str, usize, Vec<u8>); 14] = [
         ("more cells than fit", leaf + 3, vec![0xff, 0xff]),
         ("a cell outside of the page", leaf + 8, vec![0xff, 0xff]),
         ("a cell in the head", leaf + 8, vec![0, 1]),
@@ -381,7 +382,9 @@ fn a_chain_that_leads_back_is_damage() {
         ("a hole where a cell is", leaf + 1, whole[leaf + 8..leaf + 10].to_vec()),
         ("bytes lost that are not", leaf + 7, vec![whole[leaf + 7] + 3]),
         ("a record with a long head", first_cell + 2, vec![120]),
-        ("a long row that leads back", chain, number(chain).to_vec()),
+        // The pages of the row are there in reverse: this is its last one, and the next one leads to it.
+        ("a long row that goes on behind its end", chain, number(chain).to_vec()),
+        ("a long row that leads back", chain + 512, number(chain + 512).to_vec()),
         ("free pages that lead back", free, number(free).to_vec()),
         ("a tree that contains itself", inner + 8, number(inner).to_vec()),
         ("a page of no kind", leaf, vec![77]),

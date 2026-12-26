@@ -889,25 +889,38 @@ mod tests {
         assert_eq!(codes(&read(&source, None, 2).expect("loads")), ["E4002"]);
     }
 
-    /// The names that a file of the library declares.
-    fn declared(file: &str, text: &str) -> Vec<String> {
-        let mut globals = vow_syntax::Globals::with_builtins();
-        let options = vow_syntax::ParseOptions { allow_builtin: true, visible: None };
-        for (i, (_, t)) in crate::STD_FILES.iter().enumerate() {
-            vow_syntax::parse_file(&mut globals, i as u32, t, &options).expect("parses");
+    /// The files of the library and the names that each declares: those that a program can import, and those that show a page in a
+    /// window. Each of the two is read as one program, so a name that two files of it have is an error here.
+    fn declared() -> Vec<(&'static str, Vec<String>)> {
+        let mut out = Vec::new();
+        for modules in [crate::STD_MODULES, crate::WINDOW_MODULES] {
+            let d = Dir::new("declared");
+            // The path of a module that may import all others.
+            let root = d.write("std/ui/desk.vow", &modules.iter().map(|(f, _)| format!("import \"std/{f}\";\n")).collect::<String>());
+            let l = load_to_read(&root, None, crate::FIRST_USER_FILE, &|_| None).expect("loads");
+            assert_eq!(codes(&l), [""; 0]);
+            let mut globals = vow_syntax::Globals::with_builtins();
+            let options = vow_syntax::ParseOptions { allow_builtin: true, visible: None };
+            for (i, (_, t)) in crate::STD_FILES.iter().enumerate() {
+                vow_syntax::parse_file(&mut globals, i as u32, t, &options).expect("parses");
+            }
+            for &f in &l.order {
+                let x = l.file(f).expect("file");
+                let decls = vow_syntax::parse_file(&mut globals, f, &x.text, &options).unwrap_or_else(|e| panic!("{}: {e:?}", x.path));
+                if let Some((file, _)) = modules.iter().find(|(f, _)| x.path == format!("<std>/{f}")) {
+                    out.push((*file, decls.iter().flat_map(|d| d.names()).map(|n| n.to_string()).collect()));
+                }
+            }
         }
-        let decls = vow_syntax::parse_file(&mut globals, crate::FIRST_USER_FILE, text, &options);
-        decls.unwrap_or_else(|e| panic!("{file}: {e:?}")).iter().flat_map(|d| d.names()).map(|n| n.to_string()).collect()
+        assert_eq!(out.len(), crate::STD_MODULES.len() + crate::WINDOW_MODULES.len());
+        out
     }
 
     /// The first parts of the names that the module `file` may declare (LANGUAGE.md 4.2): `X` for `X.vow` and `D/X.vow`, and
     /// also `D` when `D/X.vow` is a part of the module `D.vow`.
     fn own_prefixes(file: &str) -> Vec<&str> {
-        let mut out = vec![crate::module_name(file)];
-        if file == "ui/window.vow" {
-            // Another `ui/dom.vow`, with the same names, for a page in a window.
-            return vec!["dom"];
-        }
+        // Another `ui/dom.vow`, with the same names, for a page in a window.
+        let mut out = vec![if file == "ui/window.vow" { "dom" } else { crate::module_name(file) }];
         if let Some((dir, _)) = file.split_once('/') {
             if crate::STD_MODULES.iter().any(|(f, _)| f.strip_suffix(".vow") == Some(dir)) {
                 out.push(dir);
@@ -919,18 +932,26 @@ mod tests {
     /// Module `NAME.vow` declares only `NAME` and `NAME.*`, and imports only other modules.
     #[test]
     fn library_modules_keep_to_their_own_names() {
+        let mut imported = std::collections::HashSet::new();
         for (file, text) in crate::STD_MODULES {
             for i in vow_syntax::imports(0, text).expect("imports parse") {
                 assert!(i.path.starts_with(LIBRARY), "{file} imports {}", i.path);
+                imported.insert(i.path.to_string());
+            }
+        }
+        for (file, _) in crate::STD_MODULES {
+            // It is checked with what it imports, so only a module that no other one imports needs a program of its own.
+            if imported.contains(&format!("{LIBRARY}{file}")) {
+                continue;
             }
             let d = Dir::new("names");
             let root = d.write("main.vow", &format!("import \"std/{file}\";\nproc main() -> i64 {{ 0 }}\n"));
             let c = crate::check_loaded(crate::new_checker(true, true), &load(&root, None, crate::FIRST_USER_FILE).expect("loads"));
             assert!(c.ok(), "{file}: {:?}", c.diags);
         }
-        for (file, text) in crate::STD_MODULES.iter().chain(crate::WINDOW_MODULES) {
+        for (file, names) in declared() {
             let own = own_prefixes(file);
-            for n in declared(file, text) {
+            for n in names {
                 assert!(own.contains(&n.split('.').next().unwrap_or("")), "{file} declares {n}, and may only declare {own:?}");
             }
         }
@@ -942,19 +963,20 @@ mod tests {
     fn no_two_library_modules_have_one_name() {
         let mut names: HashMap<String, &str> = HashMap::new();
         let mut owners: HashMap<String, &str> = HashMap::new();
-        for (file, text) in crate::STD_MODULES.iter().chain(crate::WINDOW_MODULES) {
-            if *file == "ui/window.vow" {
+        for (file, own) in declared() {
+            // It has the names of `ui/dom.vow`.
+            if file == "ui/window.vow" {
                 continue;
             }
-            for n in declared(file, text) {
+            for n in own {
+                if let Some(other) = names.insert(n.clone(), file) {
+                    panic!("{other} and {file} both declare {n}");
+                }
                 let first = n.split('.').next().unwrap_or("").to_string();
                 // `sqlite/page.vow` is a part of `sqlite.vow` when it declares `sqlite.*`.
                 let part = file.strip_prefix("laws/").unwrap_or(file);
                 let whole = part.split_once('/').map_or(part, |(dir, _)| if dir == first { dir } else { part });
                 let whole = whole.strip_suffix(".vow").unwrap_or(whole);
-                if let Some(other) = names.insert(n.clone(), file) {
-                    panic!("{other} and {file} both declare {n}");
-                }
                 let owner = *owners.entry(first.clone()).or_insert(whole);
                 // Keys of the keyboard are never in one program with those of cryptography: no program can import `ui/keys.vow`.
                 assert!(owner == whole || first == "keys", "{owner} and {whole} both declare names that begin with `{first}.`");

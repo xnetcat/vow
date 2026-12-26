@@ -49,7 +49,7 @@ proc sqlite.audit_chain(
         break(a)
       }
     } else {
-      break(a)
+      break(if n == 0 { a } else { sqlite.note(a, $"page {n} is behind the end of a long row") })
     }
   }
 }
