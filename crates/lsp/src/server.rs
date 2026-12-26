@@ -632,11 +632,16 @@ impl<W: Write> Server<'_, W> {
         }
     }
 
+    /// Whether `canon` is a file of the library that [`Self::uri`] wrote. The directory with them can be behind a link.
+    fn is_copy(&self, canon: &Path) -> bool {
+        self.session.engine.host().library_dir().is_some_and(|d| canon.starts_with(identity(&d)))
+    }
+
     /// Tells the client what the analysis of `root` found.
     fn publish(&mut self, root: &Path) {
         let Some(analysis) = self.session.engine.analysis(root).cloned() else { return };
         // A copy of the library is no program of the user's.
-        let library = self.session.engine.host().library_dir().is_some_and(|d| root.starts_with(d));
+        let library = self.is_copy(root);
         let mut by_file: BTreeMap<PathBuf, Vec<Said>> = BTreeMap::new();
         for d in analysis.diags.iter().filter(|_| !library) {
             let Some(file) = analysis.loaded.files.iter().find(|f| f.file == d.span.file).filter(|f| !f.library) else { continue };
@@ -691,7 +696,7 @@ impl<W: Write> Server<'_, W> {
 
     /// What `vow lint` finds in the open file `path` as it is now.
     fn findings(&mut self, path: &Path, stop: Stop) -> Result<&[Finding], lint::Refused> {
-        let library = self.session.engine.host().library_dir().is_some_and(|d| path.starts_with(d));
+        let library = self.is_copy(path);
         let Some(text) = self.session.engine.text(path).filter(|_| !library).cloned() else { return Ok(&[]) };
         if self.linted.get(path).is_none_or(|(of, _)| *of != text) {
             let rules = lint::RULES.iter().filter(|r| !r.asked).map(|r| r.name).collect();

@@ -1573,6 +1573,23 @@ fn places_in_other_files() {
     c.shut_down();
 }
 
+/// The copies of the library are known when the user's cache is behind a link, whose name no canonical path has.
+#[test]
+#[cfg(unix)]
+fn a_cache_behind_a_link() {
+    let dir = directory("link");
+    std::fs::create_dir_all(dir.join("cache")).expect("a directory");
+    std::os::unix::fs::symlink(dir.join("cache"), dir.join("link")).expect("a link");
+    let mut c = Client::start(&dir, ALL, &[("XDG_CACHE_HOME", dir.join("link").to_str().expect("a path"))]);
+    let text = "import \"std/list.vow\";\nfn f(l: list.List(i64)) -> i64 { 1 }\n";
+    let uri = c.open(&dir.join("new.vow"), text);
+    let found = c.request("textDocument/definition", &c.at(&uri, text.find("List(").expect("the type"), "")).expect("an answer");
+    let path = vow_lsp::server::path_of(found.items()[0].get("uri").as_str().expect("a URI")).expect("a path");
+    let copy = c.open(&path, "fn broken");
+    assert!(c.diagnostics(&copy).is_empty());
+    c.shut_down();
+}
+
 /// What a `vow.pkg` does not allow is shown where the program reaches it, as `vow check` says it, and the
 /// file numbers of the session, which has other files open, do not matter.
 #[test]
