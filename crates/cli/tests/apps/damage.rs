@@ -429,10 +429,11 @@ fn a_copy_that_fails_half_way_keeps_the_whole_one() {
     std::fs::set_permissions(p.files.join("shut"), std::fs::Permissions::from_mode(0o755)).expect("rights");
 }
 
-/// `vdiff --apply` makes an empty file for a new one, and then puts the content in its place. If that fails it takes away the empty one, and no other.
+/// `vdiff --apply` makes an empty file for a new one, and then puts the content in its place. If that fails it says what is there, and removes nothing: what
+/// has the name can be of another program.
 #[test]
 #[cfg(target_os = "linux")]
-fn vdiff_takes_back_only_its_own_file() {
+fn vdiff_removes_no_file_after_a_failure() {
     let p = Place::new("own", &["vdiff"]);
     p.write("p", "--- /dev/null\n+++ new\n@@ -0,0 +1 @@\n+first\n", 0o644);
     let new = p.files.join("new");
@@ -456,8 +457,10 @@ fn vdiff_takes_back_only_its_own_file() {
         });
         let err = std::fs::read_to_string(&said).expect("what it said");
         assert!(done && err.contains("vdiff: new: No such file or directory\n"), "{err}");
-        assert_eq!((status, new.exists()), (Some(2), another), "{err}");
-        assert_eq!(err.contains("vdiff: new is a file that another program put there, and stays\n"), another, "{err}");
+        assert_eq!((status, new.exists()), (Some(2), true), "{err}");
+        assert_eq!(err.contains("vdiff: new is a file that another program put there\n"), another, "{err}");
+        assert_eq!(err.contains("vdiff: new may be an empty file that was made for this patch; it can go\n"), !another, "{err}");
+        std::fs::remove_file(&new).expect("to remove it");
     }
 }
 
