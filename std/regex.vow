@@ -3203,15 +3203,30 @@ fn regex.heads_from(
   }
 }
 
+// Whether a match can begin only where a line does: no byte leads from the states behind a byte that is no line feed, 2 and 3, to one in which something is
+// under way. Then the line feeds are what is looked for.
+fn regex.only_lines(n: i64, ref t: I32s(n), b: i64, all: i64) -> Bool
+  where 0 <= b decreases 256 - b {
+  b >= 256 || !regex.leaves(t, b, 2, all) && regex.only_lines(t, b + 1, all)
+}
+
+fn regex.is_line_feed(ref heads: vec.Vec(i64)) -> Bool {
+  regex.number_at(heads, 0, -1) == 10 && regex.number_at(heads, 1, -1) == 10
+}
+
 // With 16 also for the bytes from `i` on of the rows of the states 2 to 5 that are in `heads` and lead to one of them: behind them such bytes are looked for
-// once more. `i` is 1024 or less from the end of these rows, `left`.
+// once more. If these are the line feeds, 16 is for all others at the beginning of a line. `i` is 1024 or less from the end of these rows, `left`.
 fn regex.stopping(n: i64, t: I32s(n), ref heads: vec.Vec(i64), i: i64, left: i64) -> I32s(n)
   where 0 <= i decreases left {
   let at = 512 + i;
   if 0 < left && i < 1024 && at < n {
     let b = i64.and(i, 255);
     let x = t[at];
-    let head = regex.in_heads(heads, 0, b);
+    let head = if regex.is_line_feed(heads) {
+      512 <= i && b != 10
+    } else {
+      regex.in_heads(heads, 0, b)
+    };
     let t = if head && 512 <= x && x < 1536 && i64.and(x, 255) == 0 {
       I32s.set(t, at, x + 16)
     } else {
@@ -3531,16 +3546,24 @@ fn regex.with_ahead(m: i64, r: regex.Regex, ref c: regex.Classes) -> regex.Regex
     let _ = Array.drop(stack);
     let heads = regex.heads_from(table, regex.waiting(r), c.cuts, 0, -1, vec.new());
     let heads = if 6 < vec.len(heads) { vec.truncate(heads, 0, fn(x) => Unit.unit) } else { heads };
-    let table = if r.looks { regex.stopping(n, table, heads, 0, 1024) } else { table };
     let regex(
       code, ranges, names, groups, empty, looks, first, sources, runs, ahead, back, words
     ) = r;
     let _ = regex.free_aheads(ahead);
     let run = regex.run_of(n, table, ends, looks || empty);
     let pins = regex.pins_of(code, ranges);
+    let heads = if looks && vec.len(pins) == 0 && regex.only_lines(n, table, 0, 4) {
+      vec.push(vec.push(vec.truncate(heads, 0, fn(x) => Unit.unit), 10), 10)
+    } else {
+      heads
+    };
     regex.Regex.regex(
       code, ranges, names, groups, empty, looks, first, sources, runs,
-      regex.Aheads.aheads(ends, n, table, heads, pins, run, true), back, words
+      regex.Aheads.aheads(
+        ends, n, if looks { regex.stopping(n, table, heads, 0, 1024) } else { table }, heads, pins,
+        run, true
+      ),
+      back, words
     )
   } else {
     let _ = vec.drop(ends);
@@ -4604,7 +4627,9 @@ fn regex.read_on(
     regex.Near.near(word, i, finds)
   };
   // The bytes with which a match can begin are looked for 32 at a time.
+  // A line that begins here is not to be passed over when only line feeds are looked for.
   let skipping = 0 < skips && at <= Str.len(s) - 32
+    && !(r.looks && 1024 <= regex.waiting_at(r, s, at) && regex.is_line_feed(r.ahead.heads))
     && (0 < vec.len(r.ahead.pins) || 0 < vec.len(r.ahead.heads));
   let to = if !idle || !skipping {
     at
