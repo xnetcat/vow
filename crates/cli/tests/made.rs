@@ -947,6 +947,10 @@ CALLS}
         // The pages of this server, programs, and pages that the program names.
         ("", "POST", pay, &["host: shop.example", "origin: https://Shop.example"], "", "[paid 7 100000] 200"),
         ("", "POST", pay, &["host: 127.0.0.1:9", "origin: https://shop.example", "sec-fetch-site: same-origin"], "", "[paid 7 100000] 200"),
+        // A page without TLS is one of this site only on this machine, or when the program says so.
+        ("", "POST", pay, &["host: shop.example", "origin: http://shop.example"], "", "403"),
+        ("", "POST", pay, &["host: 127.0.0.1:9", "origin: http://127.0.0.1:9"], "", "[paid 7 100000] 200"),
+        ("http://shop.example", "POST", pay, &["host: shop.example", "origin: http://shop.example"], "", "[paid 7 100000] 200"),
         ("", "POST", pay, &["host: shop.example"], "", "[paid 7 100000] 200"),
         ("", "POST", "/add", &["host: h", "Content-Type: Application/JSON; charset=utf-8"], "{\\\"name\\\":\\\"x\\\"}", "[x] 200"),
         ("", "GET", "/pay/7", &["host: shop.example", "origin: http://evil.example", "sec-fetch-site: cross-site"], "", "[shown 7] 200"),

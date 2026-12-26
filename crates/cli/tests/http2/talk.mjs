@@ -137,6 +137,13 @@ if (parts.includes("server")) {
   // A proxy with TLS may be in front of a server without it, so both forms of the name are its own.
   for (const [from, want] of [[url, "own"], [url.replace("http:", "https:"), "own"], ["http://other.test", "another"], ["null", "another"]])
     for (const v of versions("--http2-prior-knowledge")) same(`${v}: a page from ${from}`, await curl(v, "-H", `origin: ${from}`, `${url}/own`), want);
+  // Under a name that the server was not told it could be the site of that page: with its `origin` and without one.
+  for (const [host, own, named] of [["other.test", "another", "another"], ["127.0.0.1", "own", "another"], ["shop.test", "another", "own"], ["localhost.other.test", "another", "another"]])
+    for (const more of [[], ["-H", `origin: http://${host}:${s.port}`]])
+      for (const v of versions("--http2-prior-knowledge")) {
+        same(`${v}: asked as ${host} ${more}`, await curl(v, "-H", `host: ${host}:${s.port}`, ...more, `${url}/own`), own);
+        same(`${v}: asked as ${host} ${more}, by a server with a name`, await curl(v, "-H", `host: ${host}:${s.port}`, ...more, `${url}/named`), named);
+      }
   const nowhere = windows ? "NUL" : "/dev/null";
   if (curlHasTwo) same("curl: two on one connection", await curl("--http2-prior-knowledge", "-w", "%{http_version} %{num_connects};", "-o", nowhere, `${url}/a`, "-o", nowhere, `${url}/b`), "2 1;2 0;");
   fs.writeFileSync(`${dir}/big`, bytes(2000000));
@@ -340,6 +347,9 @@ if (parts.includes("wrong")) {
     ["more padding than frame", frame(1, 13, 1, Buffer.concat([Buffer.from([200]), fields(get)])), 1], ["padding of DATA", [frame(1, 4, 1, fields(post)), frame(0, 8, 1, Buffer.from([4, 1, 2, 3]))], 1],
     ["padding without its length", [frame(1, 4, 1, fields(post)), frame(0, 8, 1)], 1], ["no block", frame(1, 5, 1, Buffer.from([0x80])), 9], ["a table that is too large", frame(1, 5, 1, Buffer.from([0x3f, 0xe2, 0x1f])), 9],
     ["a window of 0", frame(8, 0, 0, u32(0)), 1], ["a window over the largest number", frame(8, 0, 0, u32(0x7fffffff)), 3], ["WINDOW_UPDATE of 3 bytes", frame(8, 0, 0, Buffer.alloc(3)), 6],
+    // The setting counts for the streams that are there, too.
+    ["INITIAL_WINDOW_SIZE that makes the window of a stream too large", [frame(1, 4, 1, fields(post)), frame(8, 0, 1, u32(0x7fffffff - 65535)), frame(4, 0, 0, setting(4, 65536))], 3],
+    ["INITIAL_WINDOW_SIZE that makes it too large later", [frame(4, 0, 0, setting(4, 0)), frame(1, 4, 1, fields(post)), frame(8, 0, 1, u32(0x7ffffff0)), frame(4, 0, 0, setting(4, 16))], 3],
     ["INITIAL_WINDOW_SIZE too large", frame(4, 0, 0, setting(4, 0x80000000)), 3], ["MAX_FRAME_SIZE too small", frame(4, 0, 0, setting(5, 100)), 1], ["MAX_FRAME_SIZE too large", frame(4, 0, 0, setting(5, 16777216)), 1],
     ["ENABLE_PUSH 2", frame(4, 0, 0, setting(2, 2)), 1], ["PRIORITY of 4 bytes", frame(2, 0, 1, Buffer.alloc(4)), 6],
   ];
@@ -362,6 +372,7 @@ if (parts.includes("wrong")) {
     ["a length without its body", field({ ...post, "content-length": "5" }), [400]], ["more body than the length", [frame(1, 4, 1, fields({ ...post, "content-length": "2" })), frame(0, 1, 1, Buffer.from("abc"))], [400]],
     ["trailers that do not end", [frame(1, 4, 1, fields(post)), frame(1, 4, 1, fields({ "x-a": "1" }))], 1], ["trailers with a colon", [frame(1, 4, 1, fields(post)), frame(1, 5, 1, fields({ ":path": "/" }))], [400]],
     ["a window of 0 for a stream", [frame(1, 4, 1, fields(post)), frame(8, 0, 1, u32(0))], 1], ["a window over the largest number for a stream", [frame(1, 4, 1, fields(post)), frame(8, 0, 1, u32(0x7fffffff))], 3],
+    ["the largest window for a stream", [frame(1, 4, 1, fields(post)), frame(8, 0, 1, u32(0x7fffffff - 65535)), frame(4, 0, 0, setting(4, 65535)), frame(0, 1, 1)], [200]],
     ["padding, and a priority", frame(1, 45, 1, Buffer.concat([Buffer.from([3]), u32(0x80000003), Buffer.from([16]), fields(get), Buffer.alloc(3)])), [200]],
     ["frames nobody knows", [frame(77, 255, 1, Buffer.from("abc")), frame(1, 5, 1, fields(get))], [200]], ["a block in three pieces", [frame(1, 1, 1, fields(get).subarray(0, 10)), frame(9, 0, 1, fields(get).subarray(10, 20)), frame(9, 4, 1, fields(get).subarray(20))], [200]],
     ["fields of 70000 bytes", [frame(1, 1, 1, fields(get)), ...Array.from({ length: 4 }, (_, i) => frame(9, i === 3 ? 4 : 0, 1, Buffer.concat(Array.from({ length: 60 }, () => fields({ "x-a": "a".repeat(120) }))))), ], [431]],

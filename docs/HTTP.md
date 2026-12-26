@@ -103,7 +103,19 @@ proc main() -> i64 {
 A new cookie is for the whole site, over TLS only (browsers make an exception for `localhost`), out of reach of scripts,
 and not sent with a form of another site. `cookie.Cookie` has fields for all of this. `cookie.secret()` is a random name
 for a session. `cookie.gone(name)` takes a cookie away. A value may have visible ASCII without `"`, `,`, `;` and `\`;
-another one makes the answer a 500 and is never sent. Write other texts with `encoding.percent`.
+another one makes the answer a 500 and is never sent. Write other texts with `encoding.percent`. The answer is a 500, too, for a
+cookie that browsers would throw away: one whose name begins with `__Secure-` and that is not `secure`, one with `__Host-` that has
+a `domain` or another path than `/`, one with `cookie.Site.none` that is not `secure`, and one whose name and value have more than 4096
+bytes together.
+
+## Pages of other sites
+
+A page of any site can make a browser send requests to any server, with the cookies of that server, and it can have its own name
+lead to this machine once it is loaded; the browser then shows it the answers. Ask `http.is_own(w, q)` before every answer that is
+not for everybody. It is true for a request that asks for this server as `localhost`, `127.0.0.1` or `[::1]`, and whose `origin`, if it
+has one, is this server. **A server that others reach under a name has to give it**: `http.is_own_as(w, q, "shop.example, localhost")`, with commas between
+the names and without ports; behind a proxy that is the name which the proxy sends. `websocket.accept`, `wire.answer`, `mcp.respond` and
+`site.is_own` have the same rule, and `websocket.accept_to`, `wire.answer_to`, `mcp.at` and `site.is_own_as` take the names.
 
 ## Bodies in pieces
 
@@ -178,8 +190,10 @@ proc main() -> i64 {
   `cookie` and `host` do not go along. After too many the error is `too many symbolic links`. A server with TLS that sends
   the client on to an address without, `http://`, is not followed: the result is `downgrade(c, url)` with that address.
   `client.allow_http(c)` follows it.
-- **Cookies** that servers set are sent back to them, by the rules of browsers, as long as the client lives. It has no
-  list of the domains under which anybody can register a name.
+- **Cookies** that servers set are sent back to them, by the rules of browsers (RFC 6265bis), as long as the client lives, and
+  for 400 days at most. An answer without TLS neither sets nor deletes nor hides a cookie that is `Secure`. A cookie for a domain without a dot,
+  such as `com`, is not kept, but there is no list of the other domains under which anybody can register a name, such as `co.uk`. The client
+  keeps 3000 cookies, and 100 of one domain; those that are `Secure` go last.
 - **gzip** is asked for and unpacked. The limit for the body holds for the unpacked one.
 - **Proxies**: `client.via(c, "http://proxy:3128", "localhost, .example.org")`, or `client.with_env(c)` for `http_proxy`,
   `https_proxy` and `no_proxy`. `https://` goes through a tunnel, so that the proxy sees the name of the server and

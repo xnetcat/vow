@@ -224,6 +224,33 @@ proc test.inner_declarations_end() -> Bool {
   ) && names("<a><b xmlns:p='u'/><p:c/></a>", "none")
 }
 
+proc written(s: Str, ref want: Str) -> Bool {
+  let x = xml.Node.element(
+    "a", vec.new(), vec.push(vec.new(xml.Node), xml.Node.instruction("i", s))
+  );
+  let s = xml.to_str(x);
+  xml.Node.free(x);
+  let again = match xml.parse(s) {
+    ok(x) => {
+      let r = xml.to_str(x);
+      xml.Node.free(x);
+      r
+    },
+    error(e) => "none",
+  };
+  let good = s == want && again == want;
+  if !good { print_line($"{s} {again}") }
+  Str.drop(s);
+  Str.drop(again);
+  good
+}
+
+// The text of an instruction begins behind the white space: there is no other way to write one, so writing twice gives the same.
+proc test.the_text_of_an_instruction() -> Bool {
+  written(" \t\r\n a b ", "<a><?i a b ?></a>") && written(" ", "<a><?i?></a>")
+    && written("a", "<a><?i a?></a>")
+}
+
 // What is no character of XML is replaced, wherever it stands.
 proc test.what_xml_does_not_have() -> Bool {
   let bad = "a\x01\xff\u{ffff}\u{fffe}\u{fffd}\xe4b\u{e4}\r\n";

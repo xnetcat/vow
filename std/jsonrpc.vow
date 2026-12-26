@@ -521,7 +521,7 @@ type jsonrpc.Frame { message(from: i64, to: i64), more, bad }
 fn jsonrpc.length_in(ref s: Str, i: i64, end: i64, n: i64) -> i64 where 0 <= i decreases end - i {
   if i < end {
     let stop = option.or(i64, text.find(s, "\r\n", i), end);
-    let colon = option.or(i64, text.find_byte(s, ':', i), stop);
+    let colon = option.or(i64, text.find_byte_in(s, ':', i, stop), stop);
     let n = if text.part_same(text.part(s, i, colon), "Content-Length") {
       let x = option.or(i64, text.part_i64(text.part_trim(text.part(s, colon + 1, stop))), -2);
       if x < 0 || (n != -1 && n != x) { -2 } else { x }

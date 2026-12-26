@@ -3,7 +3,7 @@
 // A server answers a request of `std/http.vow` with it:
 //
 //     proc answer(w: http.Waiting, q: http.Request) -> http.Step {
-//       match websocket.accept(w, q, "") {
+//       match websocket.accept(w, q, "") {                    // `websocket.accept_to` for a server that has a name
 //         refused(c) => http.Step.go(c),                       // the client has been told why
 //         ok(c) => { talk(c); http.Step.left },
 //       }
@@ -886,10 +886,10 @@ proc websocket.fault(ref q: http.Request, minor: i64) -> i64 {
 }
 
 proc websocket.accept_as(
-  w: http.Waiting, q: http.Request, ref protocols: Str, anyone: Bool
+  w: http.Waiting, q: http.Request, ref protocols: Str, allowed: Bool
 ) -> websocket.Accepted {
   let fault = if http.is_two(w.i) { 426 } else { websocket.fault(q, w.minor) };
-  let fault = if fault == 0 && !anyone && !http.is_own(w, q) { 403 } else { fault };
+  let fault = if fault == 0 && !allowed { 403 } else { fault };
   if fault == 0 {
     let key = http.get(q.headers, "sec-websocket-key", "");
     let theirs = http.get(q.headers, "sec-websocket-protocol", "");
@@ -930,16 +930,29 @@ proc websocket.accept_as(
   }
 }
 
+// `websocket.accept` for a server with the names `hosts`: `"shop.example, localhost"`, with commas between them and without ports.
+proc websocket.accept_to(
+  ref hosts: Str, w: http.Waiting, q: http.Request, ref protocols: Str
+) -> websocket.Accepted {
+  let own = http.is_own_as(w, q, hosts);
+  websocket.accept_as(w, q, protocols, own)
+}
+
 // Makes a WebSocket of a connection whose client asks for one. `protocols`: those that the server speaks, the best first, with
 // commas between them, or empty. The first one that the client knows, too, is chosen, see `websocket.protocol`; if there is none the client
 // decides whether it goes on.
 //
-// A page of another site is refused: a browser would let it connect and send what it keeps for this server along
-// with it. `websocket.accept_any` lets everybody in, for servers that ask for more than cookies.
+// A page of another site is refused with 403: a browser would let it connect and send what it keeps for this server along
+// with it. The server is asked as `localhost`, `127.0.0.1` or `[::1]`; under every other name, which could be that of another site, the answer is
+// 403, too. `websocket.accept_to` is for a server that has a name. `websocket.accept_any` lets everybody in, for servers that ask for more than
+// cookies.
 //
 // Afterwards `answer` returns `http.Step.left`, or `http.Turn.left(s)`.
 proc websocket.accept(w: http.Waiting, q: http.Request, ref protocols: Str) -> websocket.Accepted {
-  websocket.accept_as(w, q, protocols, false)
+  let hosts = http.local_names();
+  let r = websocket.accept_to(hosts, w, q, protocols);
+  Str.drop(hosts);
+  r
 }
 
 proc websocket.accept_any(

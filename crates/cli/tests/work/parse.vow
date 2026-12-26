@@ -1,0 +1,152 @@
+// `parse WHAT` reads the standard input with one parser of the library and prints a number that depends on all of it. `work.rs` counts the steps.
+import "std/content.vow";
+import "std/cookie.vow";
+import "std/env.vow";
+import "std/jsonrpc.vow";
+import "std/multipart.vow";
+import "std/sse.vow";
+import "std/url.vow";
+
+proc size(v: option.Owned(Str)) -> i64 {
+  match v {
+    none => -1,
+    some(s) => {
+      let n = Str.len(s);
+      Str.drop(s);
+      n
+    },
+  }
+}
+
+proc asked(ref s: Str) -> i64 {
+  match http.query(s, "last") {
+    none => -1,
+    some(v) => {
+      let n = Str.len(v);
+      Str.drop(v);
+      n
+    },
+  }
+}
+
+proc events(ref s: Str) -> i64 {
+  loop (at: i64 = 0, n: i64 = 0) -> i64 {
+    match sse.next(s, at) {
+      none => break(n),
+      some(name, id, data, retry, next) => {
+        let n = n + 1 + Str.len(data);
+        Str.drop(name);
+        Str.drop(id);
+        Str.drop(data);
+        continue(next, n)
+      },
+    }
+  }
+}
+
+proc frames(ref s: Str) -> i64 {
+  loop (at: i64 = 0, n: i64 = 0) -> i64 {
+    match jsonrpc.unframe(s, at, 1000000) {
+      message(from, to) => continue(to, n + 1),
+      more => break(n),
+      bad => break(-1),
+    }
+  }
+}
+
+proc jar(ref s: Str) -> i64 {
+  let j = cookie.hear(cookie.jar(), "example.org", "/", true, s);
+  let given = cookie.given(j, "example.org", "/", true);
+  let n = Str.len(given);
+  Str.drop(given);
+  cookie.empty(j);
+  n
+}
+
+proc request(s: Str, name: Str) -> http.Request {
+  http.Request.mk(
+    "GET", "/", 1,
+    http.Headers.cons(name, s, http.Headers.cons("host", "localhost", http.Headers.nil)), ""
+  )
+}
+
+proc fitted(s: Str, name: Str) -> i64 {
+  let q = request(s, name);
+  // Long enough to be worth packing, so the field is read.
+  let body = loop (b: Str = "body") -> Str {
+    if Str.len(b) < 4000 {
+      let c = Str.clone(b);
+      continue(std.append(b, c))
+    } else {
+      break(b)
+    }
+  };
+  let hs = http.add(http.add(http.Headers.nil, "etag", "\"x\""), "content-type", "text/plain");
+  let r = content.fit(q, http.Response.mk(200, hs, body));
+  http.drop_request(q);
+  let n = 1000 * r.status + Str.len(r.body);
+  http.drop_response(r);
+  n
+}
+
+proc parts(ref s: Str) -> i64 {
+  match multipart.read("multipart/form-data; boundary=x", s, 1000000) {
+    bad(why) => {
+      Str.drop(why);
+      -1
+    },
+    ok(v) => {
+      let n = vec.len(v);
+      vec.free_all(v, multipart.Part.free);
+      n
+    },
+  }
+}
+
+proc fields(ref s: Str) -> i64 {
+  match url.fields(s) {
+    ok(v) => {
+      let n = vec.len(v);
+      url.free_fields(v);
+      n
+    },
+    bad(at) => -1,
+  }
+}
+
+proc run(ref what: Str, s: Str) -> i64 {
+  match what {
+    "accept" => fitted(s, "accept-encoding"),
+    "tags" => fitted(s, "if-none-match"),
+    "ranges" => fitted(s, "range"),
+    _ => {
+      let n = match what {
+        "cookie.find" => size(cookie.find(s, "last")),
+        "cookie.hear" => jar(s),
+        "sse" => events(s),
+        "frames" => frames(s),
+        "parts" => parts(s),
+        "fields" => fields(s),
+        "query" => asked(s),
+        _ => -2,
+      };
+      Str.drop(s);
+      n
+    },
+  }
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let what = text.nth(args, 0, "");
+  text.drop_list(args);
+  let r = match io.read_stdin() {
+    error(code) => code,
+    ok(s) => {
+      print_line($"{run(what, s)}");
+      0
+    },
+  };
+  Str.drop(what);
+  r
+}

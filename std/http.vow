@@ -715,6 +715,9 @@ proc http.any_lists(ref hs: http.Headers, ref name: Str, ref what: Str) -> Bool 
   }
 }
 
+// The names of this machine for itself. A server that is not told its names is asked by these, and no page of another site can have one of them.
+fn http.local_names() -> Str { "localhost, 127.0.0.1, [::1]" }
+
 // Whether `q` asks for this server by one of the names `hosts`, which have commas between them and no ports: `"shop.example, [::1]"`.
 //
 // A page of another site can have its own name lead to this machine once it is loaded. For the browser this server is then the site of that page,
@@ -1583,6 +1586,16 @@ proc http.pump(i: http.In) -> http.Sent {
   }
 }
 
+// Gives the connection one frame, without its head in `body`. Frees `body`.
+proc http.framed(i: http.In, h: http2.Head, body: Str) -> http.More {
+  let head(length, kind, flags, id) = h;
+  let i = http.change(
+    i, proc(c) => http2.receive(c, http2.Head.head(length, kind, flags, id), body, time.monotonic())
+  );
+  Str.drop(body);
+  http.More.some(i)
+}
+
 // Reads one frame.
 proc http.hear(i: http.In) -> http.More {
   let new = match i.w {
@@ -1591,23 +1604,14 @@ proc http.hear(i: http.In) -> http.More {
     secure(t) => false,
     until(soft, hard, p, w) => false,
   };
-  let ahead(i, had) = http.take_ahead(i);
   let most = if new { 24 } else { 9 };
-  let more = Str.len(had) - most;
   // What is ahead is a part of the frame, or its head with a part of the rest.
-  let body = if 0 < more { text.slice(had, most, Str.len(had)) } else { "" };
-  let start = if 0 < more { text.truncate(had, most) } else { had };
-  let missing = most - Str.len(start);
-  let ok(i, s) = http.exactly(i, start, missing) else {
-    bad(i, problem) => {
-      Str.drop(body);
-      http.More.bad(i, problem)
-    },
-  };
+  let ahead(i, s) = http.take_ahead(i);
+  let missing = most - Str.len(s);
+  let ok(i, s) = http.exactly(i, s, missing) else { bad(i, problem) => http.More.bad(i, problem) };
   if new {
     let right = http.is_exactly(s, http2.preface());
     Str.drop(s);
-    Str.drop(body);
     http.More.some(
       http.change(
         i,
@@ -1621,26 +1625,32 @@ proc http.hear(i: http.In) -> http.More {
   } else {
     let head(length, kind, flags, id) = http2.read_head(s);
     // One that is too long is refused before it is read.
-    let missing = if http2.frame_limit() < length { 0 } else { length - Str.len(body) };
-    match http.exactly(i, body, missing) {
-      bad(i, problem) => if problem == http.later() {
-        let ahead(i, part) = http.take_ahead(i);
-        http.More.bad(http.put_ahead(i, http.put(s, part)), problem)
-      } else {
-        Str.drop(s);
-        http.More.bad(i, problem)
-      },
-      ok(i, body) => {
-        Str.drop(s);
-        let i = http.change(
-          i,
-          proc(c) => http2.receive(
-            c, http2.Head.head(length, kind, flags, id), body, time.monotonic()
-          ),
-        );
-        Str.drop(body);
-        http.More.some(i)
-      },
+    let left = if http2.frame_limit() < length { 0 } else { length };
+    if most < Str.len(s) {
+      // It was cut off before, and goes on where it is: to move what is there for each piece that comes would take more time than there are bytes.
+      let missing = most + left - Str.len(s);
+      match http.exactly(i, s, missing) {
+        bad(i, problem) => http.More.bad(i, problem),
+        ok(i, s) => {
+          let body = text.slice(s, most, Str.len(s));
+          Str.drop(s);
+          http.framed(i, http2.Head.head(length, kind, flags, id), body)
+        },
+      }
+    } else {
+      match http.exactly(i, "", left) {
+        bad(i, problem) => if problem == http.later() {
+          let ahead(i, part) = http.take_ahead(i);
+          http.More.bad(http.put_ahead(i, http.put(s, part)), problem)
+        } else {
+          Str.drop(s);
+          http.More.bad(i, problem)
+        },
+        ok(i, body) => {
+          Str.drop(s);
+          http.framed(i, http2.Head.head(length, kind, flags, id), body)
+        },
+      }
     }
   }
 }
@@ -1809,20 +1819,30 @@ proc http.once(old: Str, s: Str) -> http.Once {
 
 type http.Split : Own { ok(l: http.Line, hs: http.Headers), bad }
 
+// `s` and the values of `hs`, with `"; "` between them. Frees `hs`.
+proc http.crumbled(s: Str, hs: http.Headers) -> Str {
+  match hs {
+    nil => s,
+    cons(name, value, rest) => {
+      Str.drop(name);
+      http.crumbled(http.put(if Str.len(s) == 0 { s } else { http.put(s, "; ") }, value), rest)
+    },
+  }
+}
+
 // The fields of a message, which come with the last one first. Those with a colon have to be before the others. Pieces of a cookie are put
 // together: every other reader expects one.
 proc http.split(fs: hpack.Fields) -> http.Split {
   loop (
     fs: hpack.Fields = fs, l: http.Line = http.Line.mk("", "", "", "", ""),
-    hs: http.Headers = http.Headers.nil, crumbs: Str = "", good: Bool = true, first: Bool = false
+    hs: http.Headers = http.Headers.nil, crumbs: http.Headers = http.Headers.nil, good: Bool = true,
+    first: Bool = false
   ) -> http.Split {
     match fs {
       nil => {
-        let hs = if Str.len(crumbs) == 0 {
-          Str.drop(crumbs);
-          hs
-        } else {
-          http.Headers.cons("cookie", crumbs, hs)
+        let hs = match crumbs {
+          nil => hs,
+          cons(name, value, rest) => http.Headers.cons(name, http.crumbled(value, rest), hs),
         };
         if good {
           break(http.Split.ok(l, hs))
@@ -1889,14 +1909,8 @@ proc http.split(fs: hpack.Fields) -> http.Split {
       } else {
         let good = good && !first && http.is_field(name, value);
         if http.is_exactly(name, "cookie") {
-          Str.drop(name);
-          let crumbs = if Str.len(crumbs) == 0 {
-            Str.drop(crumbs);
-            value
-          } else {
-            http.put(http.put(value, "; "), crumbs)
-          };
-          continue(rest, l, hs, crumbs, good, first)
+          // The one before the others comes last.
+          continue(rest, l, hs, http.Headers.cons(name, value, crumbs), good, first)
         } else {
           continue(rest, l, http.Headers.cons(name, value, hs), crumbs, good, first)
         }
@@ -3549,11 +3563,9 @@ proc http.finish_with(t: http.Stream, trailers: http.Headers) -> http.Conn {
 // Ends the answer.
 proc http.finish(t: http.Stream) -> http.Conn { http.finish_with(t, http.Headers.nil) }
 
-// Whether the request comes from a page of this server, or from none (a program, an address that was typed): a page of any
-// site can make a browser send a form here, with what the browser keeps for this server. For a request that changes
-// something, this must be true. A page that came without TLS is none of a server with TLS, also under the same name: on its way anybody could have
+// `http.is_own` for a server with the names `hosts`, with commas between them and without ports: `"shop.example, localhost"`. A page that came without TLS is none of a server with TLS, also under the same name: on its way anybody could have
 // changed it. A server without TLS cannot tell, since a proxy with TLS may be in front of it.
-proc http.is_own(ref w: http.Waiting, ref q: http.Request) -> Bool {
+proc http.is_own_as(ref w: http.Waiting, ref q: http.Request, ref hosts: Str) -> Bool {
   let from = http.get(q.headers, "origin", "");
   let to = http.get(q.headers, "host", "");
   let given = http.count(q.headers, "origin");
@@ -3564,7 +3576,18 @@ proc http.is_own(ref w: http.Waiting, ref q: http.Request) -> Bool {
   Str.drop(to);
   Str.drop(plain);
   Str.drop(secure);
-  given == 0 || (given == 1 && same)
+  (given == 0 || given == 1 && same) && http.is_asked_as(q, hosts)
+}
+
+// Whether the request asks for this server as `localhost`, `127.0.0.1` or `[::1]`, and comes from a page of this server or from none (a program, an
+// address that was typed). A page of any site can make a browser send a form here, with what the browser keeps for this server, and can have its own
+// name lead here (see `http.is_asked_as`). Ask this before every answer that is not for everybody, also to a `GET`. A server with a name of its
+// own takes `http.is_own_as`.
+proc http.is_own(ref w: http.Waiting, ref q: http.Request) -> Bool {
+  let hosts = http.local_names();
+  let r = http.is_own_as(w, q, hosts);
+  Str.drop(hosts);
+  r
 }
 
 // ----- Targets -----
@@ -3616,11 +3639,7 @@ proc http.query(ref target: Str, ref name: Str) -> http.Maybe {
       break(http.Maybe.none)
     } else {
       let end = option.or(text.find_byte(target, '&', at), Str.len(target));
-      // Only up to `end`: a search to the end of the target for each parameter would make
-      // `?a&a&a..` take time that grows with the square of its length.
-      let equals = loop (k: i64 = at) -> i64 {
-        if k < end && text.byte_at(target, k) != '=' { continue(k + 1) } else { break(k) }
-      };
+      let equals = option.or(text.find_byte_in(target, '=', at, end), end);
       let key = http.decoded_part(text.part(target, at, equals), true);
       let same = match key {
         none => false,

@@ -58,6 +58,9 @@ proc wire.host_of(ref origin: Str) -> Str {
 
 // Whether a page of this site sent `q`, or no page at all. A browser says where a request comes from, in headers that a page cannot set. `sites` has
 // other origins that may, with spaces between them: `https://app.example.com`.
+//
+// Not every browser says it. Then a page is one of this site when it has the same host and came over TLS, or from this machine: what comes without TLS
+// anybody on its way can have changed. A site without TLS stands in `sites` itself: `http://shop.lan`.
 proc wire.is_ours(ref q: http.Request, ref sites: Str) -> Bool {
   let origin = http.get(q.headers, "origin", "");
   let from = http.get(q.headers, "sec-fetch-site", "");
@@ -66,7 +69,10 @@ proc wire.is_ours(ref q: http.Request, ref sites: Str) -> Bool {
   let named = for s in list with r: Bool = false { r || text.same_ignoring_case(s, origin) };
   vec.free_all(list, Str.drop);
   let own = wire.host_of(origin);
-  let same = 0 < Str.len(own) && text.same_ignoring_case(own, host);
+  let here = http.local_names();
+  let same = 0 < Str.len(own) && text.same_ignoring_case(own, host)
+    && (text.starts_with(origin, "https://") || http.is_asked_as(q, here));
+  Str.drop(here);
   let r = if Str.len(origin) == 0 && Str.len(from) == 0 {
     true
   } else if 1 < http.count(q.headers, "origin") {
@@ -131,7 +137,10 @@ proc wire.answer(
   ref q: http.Request,
   route: proc(ref method: Str, ref target: Str, ref body: Str) -> option.Owned(api.Reply)
 ) -> option.Owned(http.Response) {
-  wire.answer_to("localhost, 127.0.0.1, [::1]", "", q, route)
+  let hosts = http.local_names();
+  let r = wire.answer_to(hosts, "", q, route);
+  Str.drop(hosts);
+  r
 }
 
 // ----- A client -----

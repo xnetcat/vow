@@ -1379,9 +1379,10 @@ terminal and a page for one such type.
 
 - 403: any request whose `host`, without the port, is not a name of the server. A page can have its own name lead to this machine once it is loaded; the browser then takes the
   server for the site of the page and shows it every answer. **A server that others reach under a name has to give it**, with `wire.answer_to("shop.example", "", q, route)`; behind a
-  proxy that is the name which the proxy sends. For an own router there is `http.is_asked_as(q, hosts)`.
+  proxy that is the name which the proxy sends. For an own router there is `http.is_own_as(w, q, hosts)`, which also looks at the origin.
 - 415: a body that does not say that it is `application/json`, which a form cannot say.
-- 403: anything but a `GET` or `HEAD` whose `origin` is not that of the server (`host`), or that a browser marks as `sec-fetch-site: cross-site` or `same-site`. A program such as `curl` sends neither header and is
+- 403: anything but a `GET` or `HEAD` whose `origin` is not that of the server (`host`), or that a browser marks as `sec-fetch-site: cross-site` or `same-site`. When the browser does not
+  mark it, an origin with `http://` counts only under the names of this machine: a server without TLS that others reach under a name gives itself as one of `sites`, `"http://shop.lan"`. A program such as `curl` sends neither header and is
   answered. For pages of `sites` to read the answers, the program has to add the headers for that and to answer `OPTIONS`.
 
 A `GET` comes through from everywhere, so a call that changes something is a `@post`, `@put`, `@patch` or `@delete`, never a `@get`. `Shop.route` itself sees no headers and tests none of this.
