@@ -1,0 +1,556 @@
+// The orders of GNU sort: which of two lines stands before the other one.
+import "std/float.vow";
+import "std/option.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// One `-k`, or the options without it. `kind`: 0 for texts, or the letter of the option (`n g h M V`). `first`, `skip`: the field and
+// the bytes before the key, or -1 for the whole line. `last`, `count`: those where it ends; -1 for the end of the line. `left`,
+// `right`: blanks before the beginning and the end do not count (`b`). `fold`, `words`, `seen`: `-f`, `-d` and `-i`.
+type vsort.Key {
+  key(
+    first: i64, skip: i64, last: i64, count: i64, kind: i64, back: Bool, left: Bool, right: Bool,
+    fold: Bool, words: Bool, seen: Bool
+  ),
+}
+
+// `tab`: the byte between fields, or -1. `whole`: lines are compared as they are and nothing else. `last`: lines with the same keys are compared as
+// they are. `back`: in the opposite order. `end`: the byte behind each line.
+// `skip`: so many bytes at the beginning are the same in all lines, if there is no key.
+type vsort.Order : Own {
+  order(
+    keys: vec.Vec(vsort.Key), tab: i64, whole: Bool, last: Bool, back: Bool, unique: Bool, end: i64,
+    skip: i64
+  ),
+}
+
+// A line of a text: from byte `at` up to `end`. `key`: a number for its first key; the line with the lower one comes first.
+type vsort.Line { line(key: i64, at: i64, end: i64) }
+
+type vsort.Part { part(from: i64, to: i64) }
+
+fn vsort.is_blank(b: i64) -> Bool { b == ' ' || b == 9 || b == 10 }
+
+fn vsort.is_letter(b: i64) -> Bool { 'a' <= text.lower_byte(b) && text.lower_byte(b) <= 'z' }
+
+// The first byte from `i` on, before `end`, that is blank, or with `no` that is not.
+proc vsort.skip(ref s: Str, i: i64, end: i64, blank: Bool) -> i64 {
+  loop (i: i64 = i) -> i64 {
+    if i < end && vsort.is_blank(text.byte_at(s, i)) == blank { continue(i + 1) } else { break(i) }
+  }
+}
+
+proc vsort.to_tab(ref s: Str, i: i64, end: i64, tab: i64) -> i64 {
+  loop (i: i64 = i) -> i64 {
+    if i < end && text.byte_at(s, i) != tab { continue(i + 1) } else { break(i) }
+  }
+}
+
+// Where the key `k` of the line stands.
+proc vsort.part_of(ref o: vsort.Order, ref s: Str, l: vsort.Line, k: vsort.Key) -> vsort.Part {
+  let end = l.end;
+  let from = loop (i: i64 = l.at, n: i64 = k.first) -> i64 {
+    if n <= 0 || end <= i {
+      break(i)
+    } else if 0 <= o.tab {
+      let j = vsort.to_tab(s, i, end, o.tab);
+      continue(if j < end { j + 1 } else { j }, n - 1)
+    } else {
+      continue(vsort.skip(s, vsort.skip(s, i, end, true), end, false), n - 1)
+    }
+  };
+  let from = if k.left { vsort.skip(s, from, end, true) } else { from };
+  let from = if k.skip < end - from { from + std.max(k.skip, 0) } else { end };
+  let to = if k.last < 0 {
+    end
+  } else {
+    let i = loop (i: i64 = l.at, n: i64 = if k.count == 0 { k.last + 1 } else { k.last }) -> i64 {
+      if n <= 0 || end <= i {
+        break(i)
+      } else if 0 <= o.tab {
+        let j = vsort.to_tab(s, i, end, o.tab);
+        continue(if j < end && (1 < n || k.count != 0) { j + 1 } else { j }, n - 1)
+      } else {
+        continue(vsort.skip(s, vsort.skip(s, i, end, true), end, false), n - 1)
+      }
+    };
+    if k.count == 0 {
+      i
+    } else {
+      let i = if k.right { vsort.skip(s, i, end, true) } else { i };
+      if k.count < end - i { i + k.count } else { end }
+    }
+  };
+  vsort.Part.part(from, std.max(from, to))
+}
+
+// ----- Texts -----
+
+proc vsort.compare_bytes(ref s: Str, i: i64, n: i64, ref t: Str, j: i64, m: i64) -> i64 {
+  let least = std.min(n, m);
+  if 0 <= i && 0 <= j && 0 <= least && i <= Str.len(s) - least && j <= Str.len(t) - least {
+    let same = text.common(s, i, t, j, least);
+    if same < least { text.byte_at(s, i + same) - text.byte_at(t, j + same) } else { n - m }
+  } else {
+    n - m
+  }
+}
+
+// The first byte from `i` on, before `end`, that counts, as it counts: its place times 256 and it; -1 if there is none.
+proc vsort.next(ref s: Str, i: i64, end: i64, k: vsort.Key) -> i64 {
+  loop (i: i64 = i) -> i64 {
+    if end <= i {
+      break(-1)
+    } else {
+      let b = text.byte_at(s, i);
+      if k.words && !vsort.is_blank(b) && !vsort.is_letter(b) && !text.is_digit(b)
+        || k.seen && !k.words && (b < 32 || 126 < b) {
+        continue(i + 1)
+      } else {
+        break(i * 256 + (if k.fold && 'a' <= b && b <= 'z' { b - 32 } else { b }))
+      }
+    }
+  }
+}
+
+proc vsort.compare_chosen(
+  ref s: Str, a: vsort.Part, ref t: Str, b: vsort.Part, k: vsort.Key
+) -> i64 {
+  loop (i: i64 = a.from, j: i64 = b.from) -> i64 {
+    let x = vsort.next(s, i, a.to, k);
+    let y = vsort.next(t, j, b.to, k);
+    if x < 0 || y < 0 {
+      break(if 0 <= x { 1 } else if 0 <= y { -1 } else { 0 })
+    } else {
+      let p = i64.and(x, 255);
+      let q = i64.and(y, 255);
+      if p != q { break(p - q) } else { continue(i64.shr_u(x, 8) + 1, i64.shr_u(y, 8) + 1) }
+    }
+  }
+}
+
+// ----- Numbers -----
+
+// A number in a text: whether it is below zero, where its digits begin without zeros in front, how many there are before the point, and
+// where those behind it begin and end, without zeros at the end.
+type vsort.Digits { digits(minus: Bool, at: i64, count: i64, from: i64, to: i64) }
+
+proc vsort.digits_end(ref s: Str, i: i64, end: i64) -> i64 {
+  loop (i: i64 = i) -> i64 {
+    if i < end && text.is_digit(text.byte_at(s, i)) { continue(i + 1) } else { break(i) }
+  }
+}
+
+proc vsort.digits_at(ref s: Str, p: vsort.Part) -> vsort.Digits {
+  let i = vsort.skip(s, p.from, p.to, true);
+  let minus = i < p.to && text.byte_at(s, i) == '-';
+  let at = loop (i: i64 = if minus { i + 1 } else { i }) -> i64 {
+    if i < p.to && text.byte_at(s, i) == '0' { continue(i + 1) } else { break(i) }
+  };
+  let end = vsort.digits_end(s, at, p.to);
+  let point = end < p.to && text.byte_at(s, end) == '.';
+  let from = if point { end + 1 } else { end };
+  let last = if point { vsort.digits_end(s, from, p.to) } else { end };
+  let to = loop (i: i64 = last) -> i64 {
+    if from < i && text.byte_at(s, i - 1) == '0' { continue(i - 1) } else { break(i) }
+  };
+  let zero = at == end && from == to;
+  vsort.Digits.digits(minus && !zero, at, end - at, from, to)
+}
+
+proc vsort.compare_digits(ref s: Str, a: vsort.Digits, ref t: Str, b: vsort.Digits) -> i64 {
+  if a.minus != b.minus {
+    if a.minus { -1 } else { 1 }
+  } else {
+    let r = if a.count != b.count {
+      a.count - b.count
+    } else {
+      let r = vsort.compare_bytes(s, a.at, a.count, t, b.at, b.count);
+      if r != 0 {
+        r
+      } else {
+        vsort.compare_bytes(s, a.from, a.to - a.from, t, b.from, b.to - b.from)
+      }
+    };
+    if a.minus { -r } else { r }
+  }
+}
+
+// Thousandths of the number, cut off; all numbers from 10^14 on are the same.
+proc vsort.rough(ref s: Str, d: vsort.Digits) -> i64 {
+  let whole = if 14 < d.count {
+    100000000000000
+  } else {
+    loop (i: i64 = 0, x: i64 = 0) -> i64 {
+      if i < d.count { continue(i + 1, x * 10 + text.byte_at(s, d.at + i) - '0') } else { break(x) }
+    }
+  };
+  let x = loop (i: i64 = 0, x: i64 = whole) -> i64 {
+    if i < 3 {
+      let digit = if d.from + i < d.to { text.byte_at(s, d.from + i) - '0' } else { 0 };
+      continue(i + 1, x * 10 + digit)
+    } else {
+      break(x)
+    }
+  };
+  let x = if 14 < d.count { 100000000000000000 } else { x };
+  if d.minus { -x } else { x }
+}
+
+// What `-h` looks at first: 1 for K, 2 for M and so on, below zero for a negative number.
+proc vsort.unit(ref s: Str, p: vsort.Part, d: vsort.Digits) -> i64 {
+  if d.count == 0 && d.from == d.to {
+    0
+  } else {
+    let i = vsort.digits_end(s, d.at, p.to);
+    let i = if i < p.to && text.byte_at(s, i) == '.' {
+      vsort.digits_end(s, i + 1, p.to)
+    } else {
+      i
+    };
+    let b = if i < p.to { text.byte_at(s, i) } else { 0 };
+    let n = if b == 'k' {
+      1
+    } else {
+      match text.find_byte("KMGTPEZYRQ", b, 0) {
+        some(k) => k + 1,
+        none => 0,
+      }
+    };
+    if d.minus { -n } else { n }
+  }
+}
+
+fn vsort.lowest() -> i64 { -9223372036854775807 - 1 }
+
+// The number at the beginning of a text as `-g` orders it: what is no number first, then what is not a number, then the others.
+proc vsort.general(ref s: Str, p: vsort.Part) -> i64 {
+  let from = vsort.skip(s, p.from, p.to, true);
+  let i = if from < p.to && (text.byte_at(s, from) == '-' || text.byte_at(s, from) == '+') {
+    from + 1
+  } else {
+    from
+  };
+  let a = vsort.digits_end(s, i, p.to);
+  let b = if a < p.to && text.byte_at(s, a) == '.' { vsort.digits_end(s, a + 1, p.to) } else { a };
+  let some = i < a || a + 1 < b;
+  let end = if some && b < p.to && text.lower_byte(text.byte_at(s, b)) == 'e' {
+    let c = text.byte_at(s, b + 1);
+    let e = if b + 1 < p.to && (c == '-' || c == '+') { b + 2 } else { b + 1 };
+    let f = vsort.digits_end(s, e, p.to);
+    if e < f { f } else { b }
+  } else {
+    b
+  };
+  let minus = from < i && text.byte_at(s, from) == '-';
+  let word = if some { "" } else { text.slice(s, i, std.min(i + 3, p.to)) };
+  let nan = text.same_ignoring_case(word, "nan");
+  let inf = text.same_ignoring_case(word, "inf");
+  Str.drop(word);
+  if nan {
+    vsort.lowest() + 1
+  } else if !some && !inf {
+    vsort.lowest()
+  } else {
+    let bits = if inf {
+      f64.to_bits(float.inf())
+    } else {
+      // Zeros around the point, which `float.parse` wants to see.
+      let digits = Str.concat(text.append_range("0", s, i, b), if b == a + 1 { "0" } else { "" });
+      let digits = text.append_range(digits, s, b, end);
+      let x = option.or(float.parse(digits), 0.0);
+      Str.drop(digits);
+      f64.to_bits(x)
+    };
+    if minus { -bits } else { bits }
+  }
+}
+
+// 1 to 12 for a text that begins with the name of a month in English, 0 for others.
+proc vsort.month(ref s: Str, p: vsort.Part) -> i64 {
+  let i = vsort.skip(s, p.from, p.to, true);
+  if p.to < i + 3 {
+    0
+  } else {
+    let names = "janfebmaraprmayjunjulaugsepoctnovdec";
+    let r = loop (k: i64 = 0) -> i64 {
+      if k == 12 {
+        break(0)
+      } else {
+        let same = text.lower_byte(text.byte_at(s, i)) == text.byte_at(names, 3 * k)
+          && text.lower_byte(text.byte_at(s, i + 1)) == text.byte_at(names, 3 * k + 1)
+          && text.lower_byte(text.byte_at(s, i + 2)) == text.byte_at(names, 3 * k + 2);
+        if same { break(k + 1) } else { continue(k + 1) }
+      }
+    };
+    Str.drop(names);
+    r
+  }
+}
+
+// ----- Versions -----
+
+fn vsort.weight(ref s: Str, i: i64, end: i64) -> i64 {
+  let b = text.byte_at(s, i);
+  if end <= i {
+    -1
+  } else if text.is_digit(b) {
+    0
+  } else if vsort.is_letter(b) {
+    b
+  } else if b == '~' {
+    -2
+  } else {
+    b + 256
+  }
+}
+
+fn vsort.digit_at(ref s: Str, i: i64, end: i64) -> Bool {
+  i < end && text.is_digit(text.byte_at(s, i))
+}
+
+// Texts and numbers by turns, the numbers by their value.
+proc vsort.compare_turns(ref s: Str, a: vsort.Part, ref t: Str, b: vsort.Part) -> i64 {
+  loop (i: i64 = a.from, j: i64 = b.from) -> i64 {
+    if a.to <= i && b.to <= j {
+      break(0)
+    } else if i < a.to && !vsort.digit_at(s, i, a.to) || j < b.to && !vsort.digit_at(t, j, b.to) {
+      let x = vsort.weight(s, i, a.to);
+      let y = vsort.weight(t, j, b.to);
+      if x != y { break(x - y) } else { continue(i + 1, j + 1) }
+    } else {
+      let from = loop (i: i64 = i) -> i64 {
+        if i < a.to && text.byte_at(s, i) == '0' { continue(i + 1) } else { break(i) }
+      };
+      let to = loop (j: i64 = j) -> i64 {
+        if j < b.to && text.byte_at(t, j) == '0' { continue(j + 1) } else { break(j) }
+      };
+      let p = vsort.digits_end(s, from, a.to);
+      let q = vsort.digits_end(t, to, b.to);
+      if p - from != q - to {
+        break((p - from) - (q - to))
+      } else {
+        let r = vsort.compare_bytes(s, from, p - from, t, to, q - to);
+        if r != 0 { break(r) } else { continue(p, q) }
+      }
+    }
+  }
+}
+
+// The end of a name without its endings, such as `.tar.gz`.
+proc vsort.stem(ref s: Str, p: vsort.Part) -> i64 {
+  loop (i: i64 = p.from, stem: i64 = p.from) -> i64 {
+    if p.to <= i {
+      break(stem)
+    } else {
+      let i = i + 1;
+      let end = loop (i: i64 = i) -> i64 {
+        let b = text.byte_at(s, i + 1);
+        if i + 1 < p.to && text.byte_at(s, i) == '.' && (vsort.is_letter(b) || b == '~') {
+          continue(
+            loop (i: i64 = i + 2) -> i64 {
+              let b = text.byte_at(s, i);
+              if i < p.to && (vsort.is_letter(b) || text.is_digit(b) || b == '~') {
+                continue(i + 1)
+              } else {
+                break(i)
+              }
+            },
+          )
+        } else {
+          break(i)
+        }
+      };
+      continue(end, i)
+    }
+  }
+}
+
+fn vsort.dots(ref s: Str, p: vsort.Part) -> i64 {
+  let n = p.to - p.from;
+  if n == 0 {
+    0
+  } else if text.byte_at(s, p.from) != '.' {
+    4
+  } else if n == 1 {
+    1
+  } else if n == 2 && text.byte_at(s, p.from + 1) == '.' {
+    2
+  } else {
+    3
+  }
+}
+
+proc vsort.compare_versions(ref s: Str, a: vsort.Part, ref t: Str, b: vsort.Part) -> i64 {
+  let x = vsort.dots(s, a);
+  let y = vsort.dots(t, b);
+  if x != y || x < 3 {
+    x - y
+  } else {
+    let i = vsort.stem(s, a);
+    let j = vsort.stem(t, b);
+    let r = vsort.compare_turns(s, vsort.Part.part(a.from, i), t, vsort.Part.part(b.from, j));
+    if r != 0 || i == a.to && j == b.to { r } else { vsort.compare_turns(s, a, t, b) }
+  }
+}
+
+// ----- Lines -----
+
+// The first eight bytes of a text as a number, with zeros behind the end.
+proc vsort.first_bytes(ref s: Str, i: i64, to: i64) -> i64 {
+  let x = if 0 <= i && i <= Str.len(s) - 8 {
+    let x = text.swapped(text.word(s, i));
+    let n = to - i;
+    if 8 <= n { x } else if n <= 0 { 0 } else { i64.and(x, i64.shl(-1, 64 - 8 * n)) }
+  } else {
+    loop (k: i64 = 0, x: i64 = 0) -> i64 {
+      if k < 8 {
+        continue(k + 1, x * 256 + (if i + k < to { text.byte_at(s, i + k) } else { 0 }))
+      } else {
+        break(x)
+      }
+    }
+  };
+  i64.xor(x, vsort.lowest())
+}
+
+// The bytes of the key `p` that count, as they count.
+proc vsort.chosen(ref s: Str, p: vsort.Part, k: vsort.Key) -> Str {
+  loop (i: i64 = p.from, r: Str = "") -> Str {
+    let x = vsort.next(s, i, p.to, k);
+    if x < 0 { break(r) } else { continue(i64.shr_u(x, 8) + 1, text.push_byte(r, i64.and(x, 255))) }
+  }
+}
+
+// Whether numbers and versions are read from a changed copy of the key.
+fn vsort.is_changed(k: vsort.Key) -> Bool { k.kind != 0 && (k.fold || k.words || k.seen) }
+
+// The number for the key `k` in `p`.
+proc vsort.number_of(ref s: Str, p: vsort.Part, k: vsort.Key) -> i64 {
+  if k.kind == 'n' {
+    vsort.rough(s, vsort.digits_at(s, p))
+  } else if k.kind == 'h' {
+    let d = vsort.digits_at(s, p);
+    vsort.unit(s, p, d) * 288230376151711744 + vsort.rough(s, d)
+  } else if k.kind == 'g' {
+    vsort.general(s, p)
+  } else if k.kind == 'M' {
+    vsort.month(s, p)
+  } else if k.kind == 'V' || k.words || k.seen {
+    0
+  } else if k.fold {
+    let first = text.slice(s, p.from, std.min(p.from + 8, p.to));
+    let x = loop (i: i64 = 0, x: i64 = 0) -> i64 {
+      if i < 8 {
+        let b = std.max(text.byte_at(first, i), 0);
+        continue(i + 1, x * 256 + (if 'a' <= b && b <= 'z' { b - 32 } else { b }))
+      } else {
+        break(x)
+      }
+    };
+    Str.drop(first);
+    i64.xor(x, vsort.lowest())
+  } else {
+    vsort.first_bytes(s, p.from, p.to)
+  }
+}
+
+// The number of a line for its first key.
+proc vsort.number(ref o: vsort.Order, ref s: Str, l: vsort.Line) -> i64 {
+  if vec.len(o.keys) == 0 {
+    let x = vsort.first_bytes(s, l.at + o.skip, l.end);
+    if o.back { -1 - x } else { x }
+  } else {
+    let k = o.keys[0];
+    let p = vsort.part_of(o, s, l, k);
+    let x = if vsort.is_changed(k) {
+      let c = vsort.chosen(s, p, k);
+      let x = vsort.number_of(c, vsort.Part.part(0, Str.len(c)), k);
+      Str.drop(c);
+      x
+    } else {
+      vsort.number_of(s, p, k)
+    };
+    if k.back { -1 - x } else { x }
+  }
+}
+
+proc vsort.compare_kind(ref s: Str, p: vsort.Part, ref t: Str, q: vsort.Part, k: vsort.Key) -> i64 {
+  if k.kind == 0 {
+    if k.words || k.seen || k.fold {
+      vsort.compare_chosen(s, p, t, q, k)
+    } else {
+      vsort.compare_bytes(s, p.from, p.to - p.from, t, q.from, q.to - q.from)
+    }
+  } else if k.kind == 'V' {
+    vsort.compare_versions(s, p, t, q)
+  } else if k.kind == 'g' {
+    let x = vsort.general(s, p);
+    let y = vsort.general(t, q);
+    if x < y { -1 } else if y < x { 1 } else { 0 }
+  } else if k.kind == 'M' {
+    vsort.month(s, p) - vsort.month(t, q)
+  } else {
+    let x = vsort.digits_at(s, p);
+    let y = vsort.digits_at(t, q);
+    let by = if k.kind == 'h' { vsort.unit(s, p, x) - vsort.unit(t, q, y) } else { 0 };
+    if by != 0 { by } else { vsort.compare_digits(s, x, t, y) }
+  }
+}
+
+// Below 0 if line `a` of `s` stands before line `b` of `t` by the keys, above 0 if behind, and 0 if the keys are the same.
+proc vsort.compare_keys(
+  ref o: vsort.Order, ref s: Str, a: vsort.Line, ref t: Str, b: vsort.Line
+) -> i64 {
+  if a.key != b.key {
+    if a.key < b.key { -1 } else { 1 }
+  } else if vec.len(o.keys) == 0 {
+    // The first eight bytes are the same.
+    let i = a.at + o.skip;
+    let j = b.at + o.skip;
+    let n = a.end - i;
+    let m = b.end - j;
+    let r = if n <= 8 || m <= 8 {
+      n - m
+    } else {
+      vsort.compare_bytes(s, i + 8, n - 8, t, j + 8, m - 8)
+    };
+    if o.back { -r } else { r }
+  } else {
+    loop (i: i64 = 0) -> i64 where 0 <= i {
+      if vec.len(o.keys) <= i {
+        break(0)
+      } else {
+        let k = o.keys[i];
+        let p = vsort.part_of(o, s, a, k);
+        let q = vsort.part_of(o, t, b, k);
+        let r = if vsort.is_changed(k) {
+          let c = vsort.chosen(s, p, k);
+          let d = vsort.chosen(t, q, k);
+          let r = vsort.compare_kind(
+            c, vsort.Part.part(0, Str.len(c)), d, vsort.Part.part(0, Str.len(d)), k
+          );
+          Str.drop(c);
+          Str.drop(d);
+          r
+        } else {
+          vsort.compare_kind(s, p, t, q, k)
+        };
+        if r != 0 { break(if k.back { -r } else { r }) } else { continue(i + 1) }
+      }
+    }
+  }
+}
+
+// The same, and the bytes of the lines when the keys are the same.
+proc vsort.compare(
+  ref o: vsort.Order, ref s: Str, a: vsort.Line, ref t: Str, b: vsort.Line
+) -> i64 {
+  let r = vsort.compare_keys(o, s, a, t, b);
+  if r != 0 || !o.last {
+    r
+  } else {
+    let r = vsort.compare_bytes(s, a.at, a.end - a.at, t, b.at, b.end - b.at);
+    if o.back { -r } else { r }
+  }
+}

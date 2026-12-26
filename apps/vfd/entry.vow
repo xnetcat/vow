@@ -1,0 +1,330 @@
+// What an entry has to be so that it is printed, and how it is printed.
+import "pkg:walk/glob.vow";
+import "pkg:walk/walk.vow";
+import "std/calendar.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/json.vow";
+import "std/regex.vow";
+import "std/text.vow";
+
+// ----- Sizes and times -----
+
+// `least`: the lowest that fits, `most`: the highest.
+type vfd.Range { range(least: i64, most: i64) }
+
+type vfd.Limit { bad, limit(r: vfd.Range) }
+
+fn vfd.last() -> i64 { 9223372036854775807 }
+
+fn vfd.number_end(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) && text.is_digit(s[i]) { vfd.number_end(s, i + 1) } else { i }
+}
+
+// `a * b`, or the last number there is.
+fn vfd.times(a: i64, b: i64) -> i64 {
+  if a < 0 || b <= 0 { 0 } else if i64.div(vfd.last(), b) < a { vfd.last() } else { a * b }
+}
+
+// The bytes of a unit such as `k`, `kb` or `KiB`; 0 if it is none.
+fn vfd.unit(ref s: Str) -> i64 {
+  let n = Str.len(s);
+  let c = text.lower_byte(text.byte_at(s, 0));
+  let two = n == 1 || n == 2 && text.lower_byte(text.byte_at(s, 1)) == 'b';
+  let power = if c == 'k' {
+    1
+  } else if c == 'm' {
+    2
+  } else if c == 'g' {
+    3
+  } else if c == 't' {
+    4
+  } else {
+    0
+  };
+  let binary = !two && text.lower_byte(text.byte_at(s, 1)) == 'i'
+    && (n == 2 || n == 3 && text.lower_byte(text.byte_at(s, 2)) == 'b');
+  if c == 'b' && n == 1 {
+    1
+  } else if power == 0 || !two && !binary {
+    0
+  } else if power == 1 {
+    if binary { 1024 } else { 1000 }
+  } else if power == 2 {
+    if binary { 1048576 } else { 1000000 }
+  } else if power == 3 {
+    if binary { 1073741824 } else { 1000000000 }
+  } else if binary {
+    1099511627776
+  } else {
+    1000000000000
+  }
+}
+
+// `+10k`, `-1mi` or `512b`.
+fn vfd.size(ref s: Str) -> vfd.Limit {
+  let sign = text.byte_at(s, 0);
+  let from = if sign == '+' || sign == '-' { 1 } else { 0 };
+  let end = vfd.number_end(s, from);
+  let digits = text.slice(s, from, end);
+  let name = text.slice(s, end, Str.len(s));
+  let n = text.parse_i64(digits);
+  let unit = vfd.unit(name);
+  let _ = Str.drop(digits);
+  let _ = Str.drop(name);
+  match n {
+    none => vfd.Limit.bad,
+    some(n) => if unit == 0 {
+      vfd.Limit.bad
+    } else {
+      let n = vfd.times(n, unit);
+      vfd.Limit.limit(
+        if sign == '+' {
+          vfd.Range.range(n, vfd.last())
+        } else if sign == '-' {
+          vfd.Range.range(0, n)
+        } else {
+          vfd.Range.range(n, n)
+        },
+      )
+    },
+  }
+}
+
+// The seconds of a unit such as `d` or `weeks`; 0 if it is none.
+fn vfd.seconds(ref s: Str) -> i64 {
+  if s == "s" || s == "sec" || s == "secs" || s == "second" || s == "seconds" {
+    1
+  } else if s == "m" || s == "min" || s == "mins" || s == "minute" || s == "minutes" {
+    60
+  } else if s == "h" || s == "hr" || s == "hrs" || s == "hour" || s == "hours" {
+    3600
+  } else if s == "d" || s == "day" || s == "days" {
+    86400
+  } else if s == "w" || s == "week" || s == "weeks" {
+    604800
+  } else if s == "M" || s == "month" || s == "months" {
+    2630016
+  } else if s == "y" || s == "year" || s == "years" {
+    31557600
+  } else {
+    0
+  }
+}
+
+fn vfd.letters_end(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) && 'a' <= text.lower_byte(s[i]) && text.lower_byte(s[i]) <= 'z' {
+    vfd.letters_end(s, i + 1)
+  } else {
+    i
+  }
+}
+
+fn vfd.spaces_end(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) && s[i] == ' ' { vfd.spaces_end(s, i + 1) } else { i }
+}
+
+// The nanoseconds of `1d 12h` or `2weeks`; -1 if it is no such text.
+proc vfd.duration(ref s: Str) -> i64 {
+  loop (i: i64 = 0, sum: i64 = 0) -> i64 {
+    if i < 0 || Str.len(s) <= i {
+      break(if Str.len(s) == 0 { -1 } else { sum })
+    } else {
+      let end = vfd.number_end(s, i);
+      let from = vfd.spaces_end(s, std.max(end, 0));
+      let to = vfd.letters_end(s, std.max(from, 0));
+      let digits = text.slice(s, i, end);
+      let name = text.slice(s, from, to);
+      let n = option.or(text.parse_i64(digits), -1);
+      let unit = vfd.seconds(name);
+      Str.drop(digits);
+      Str.drop(name);
+      if n < 0 || unit == 0 {
+        break(-1)
+      } else {
+        let ns = vfd.times(vfd.times(n, unit), 1000000000);
+        continue(
+          vfd.spaces_end(s, std.max(to, 0)),
+          if vfd.last() - ns < sum { vfd.last() } else { sum + ns }
+        )
+      }
+    }
+  }
+}
+
+type vfd.When { bad, at(ns: i64) }
+
+// The moment that `s` means: so long before `now`, or a date in UTC, with a time and a zone or without.
+proc vfd.when(ref s: Str, now: i64) -> vfd.When {
+  let ns = vfd.duration(s);
+  if 0 <= ns {
+    vfd.When.at(if now < ns { 0 } else { now - ns })
+  } else {
+    let full = if Str.len(s) == 10 {
+      json.push_all(Str.clone(s), "T00:00:00Z")
+    } else if Str.len(s) == 19 {
+      Str.push(Str.clone(s), 'Z')
+    } else {
+      Str.clone(s)
+    };
+    let m = calendar.parse(full);
+    Str.drop(full);
+    match m {
+      none => vfd.When.bad,
+      some(m) => match calendar.ns(m) {
+        none => vfd.When.bad,
+        some(ns) => vfd.When.at(ns),
+      },
+    }
+  }
+}
+
+// ----- Names -----
+
+type vfd.Pattern : Own {
+  any,
+  expression(r: regex.Regex),
+  // One of them fits the whole name; `fold`: they are in small letters, and so is what they are compared with.
+  globs(v: vec.Vec(Str), fold: Bool),
+}
+
+proc vfd.free_pattern(p: vfd.Pattern) {
+  match p {
+    any => {},
+    expression(r) => {
+      let _ = regex.free(r);
+    },
+    globs(v, _) => {
+      let _ = vec.free_all(v, Str.drop);
+    },
+  }
+}
+
+fn vfd.some_glob(ref v: vec.Vec(Str), ref s: Str, i: i64) -> Bool
+  where 0 <= i decreases vec.len(v) - i {
+  i < vec.len(v) && (walk.glob.matches(v[i], s) || vfd.some_glob(v, s, i + 1))
+}
+
+fn vfd.fits(ref p: vfd.Pattern, ref s: Str) -> Bool {
+  match p {
+    any => true,
+    expression(r) => regex.is_match(r, s),
+    globs(v, fold) => if fold {
+      let small = walk.lower(s);
+      let r = vfd.some_glob(v, small, 0);
+      let _ = Str.drop(small);
+      r
+    } else {
+      vfd.some_glob(v, s, 0)
+    },
+  }
+}
+
+fn vfd.all_fit(ref v: vec.Vec(vfd.Pattern), ref s: Str, i: i64) -> Bool
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { vfd.fits(v[i], s) && vfd.all_fit(v, s, i + 1) } else { true }
+}
+
+// Whether `path` ends with a dot and one of these texts in small letters, and has something before them behind `base`.
+fn vfd.has_extension(ref v: vec.Vec(Str), ref path: Str, base: i64, i: i64) -> Bool
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    let from = Str.len(path) - Str.len(v[i]);
+    base < from && {
+      let end = text.slice(path, from, Str.len(path));
+      let same = text.same_ignoring_case(end, v[i]);
+      let _ = Str.drop(end);
+      same
+    }
+      || vfd.has_extension(v, path, base, i + 1)
+  } else {
+    false
+  }
+}
+
+// ----- Colours -----
+
+// The codes of one kind of entries (`di`), or of the names with an ending (`*.rs`).
+type vfd.Color : Own { color(what: Str, codes: Str) } derive (free)
+
+// `00;01;34` as `1;34`: what is printed before ends with a 0 anyway.
+proc vfd.codes(ref s: Str) -> Str {
+  loop (i: i64 = 0, r: Str = "") -> Str {
+    if Str.len(s) <= i {
+      break(r)
+    } else {
+      let end = option.or(text.find_byte(s, ';', i), Str.len(s));
+      let from = loop (j: i64 = i) -> i64 {
+        if j < end && text.byte_at(s, j) == '0' { continue(j + 1) } else { break(j) }
+      };
+      if from == end {
+        continue(end + 1, r)
+      } else {
+        let r = if 0 < Str.len(r) { Str.push(r, ';') } else { r };
+        continue(end + 1, text.append_range(r, s, from, end))
+      }
+    }
+  }
+}
+
+// What `LS_COLORS` says.
+proc vfd.colors(ref s: Str) -> vec.Vec(vfd.Color) {
+  loop (i: i64 = 0, v: vec.Vec(vfd.Color) = vec.new()) -> vec.Vec(vfd.Color) {
+    if Str.len(s) <= i {
+      break(v)
+    } else {
+      let end = option.or(text.find_byte(s, ':', i), Str.len(s));
+      let part = text.slice(s, i, end);
+      let v = match text.find_byte(part, '=', 0) {
+        none => v,
+        some(k) => {
+          let codes = text.slice(part, k + 1, Str.len(part));
+          let clean = vfd.codes(codes);
+          Str.drop(codes);
+          vec.push(v, vfd.Color.color(text.slice(part, 0, k), clean))
+        },
+      };
+      Str.drop(part);
+      continue(end + 1, v)
+    }
+  }
+}
+
+fn vfd.default_colors() -> Str { "di=1;34:ln=1;36:pi=33:so=1;35:bd=1;33:cd=1;33:ex=1;32:" }
+
+// The place of the last colour for `what`, or -1.
+fn vfd.color_of(ref v: vec.Vec(vfd.Color), ref what: Str, i: i64) -> i64
+  where i <= vec.len(v) decreases i {
+  if 0 < i {
+    if Str.eq(v[i - 1].what, what) { i - 1 } else { vfd.color_of(v, what, i - 1) }
+  } else {
+    -1
+  }
+}
+
+fn vfd.color_of_name(ref v: vec.Vec(vfd.Color), ref path: Str, i: i64) -> i64
+  where i <= vec.len(v) decreases i {
+  if 0 < i {
+    let n = Str.len(v[i - 1].what);
+    let same = 1 < n && text.byte_at(v[i - 1].what, 0) == '*' && n - 1 <= Str.len(path) && {
+      let end = text.slice(path, Str.len(path) - n + 1, Str.len(path));
+      let mine = text.slice(v[i - 1].what, 1, n);
+      let same = text.same_ignoring_case(end, mine);
+      let _ = Str.drop(end);
+      let _ = Str.drop(mine);
+      same
+    };
+    if same { i - 1 } else { vfd.color_of_name(v, path, i - 1) }
+  } else {
+    -1
+  }
+}
+
+fn vfd.push_colored(r: Str, ref v: vec.Vec(vfd.Color), k: i64, ref s: Str) -> Str {
+  if 0 <= k && k < vec.len(v) && 0 < Str.len(v[k].codes) && 0 < Str.len(s) {
+    let r = Str.push(Str.concat(json.push_all(r, "\u{1b}["), v[k].codes), 'm');
+    json.push_all(Str.concat(r, s), "\u{1b}[0m")
+  } else {
+    Str.concat(r, s)
+  }
+}

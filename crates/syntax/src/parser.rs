@@ -1069,10 +1069,11 @@ impl<'a> Parser<'a> {
         }
         let mut ends = Ends::Unsaid;
         if self.at_word(ENDS) || self.at_word(FOREVER) {
-            let word = self.span();
+            let (word, found) = (self.span(), if self.at_word(ENDS) { ENDS } else { FOREVER });
             let (says, measure) = self.end()?;
             if kind == FnKind::Total {
-                let d = Diag::new(codes::ENDS_ON_FN, word, "a `fn` that says whether it ends: expected `{` to start the body");
+                let message = format!("a `fn` that says whether it ends: expected `{{` to start the body, found `{found}`");
+                let d = Diag::new(codes::ENDS_ON_FN, word, message);
                 self.diags.push(d.note("hint: every `fn` ends; one that calls itself may need `decreases` with a measure"));
             } else {
                 (ends, decreases) = (says, measure);
@@ -2209,8 +2210,9 @@ impl<'a> Parser<'a> {
                 (_, Some(m)) => Rounds::By(Box::new(m)),
                 (Ends::Forever, None) => Rounds::Forever,
                 (_, None) => {
-                    let d = Diag::new(codes::ENDS_WITHOUT_MEASURE, word, "a loop that `ends`: expected `ends by` and what gets smaller");
-                    self.diags.push(d);
+                    let found = self.cur().describe();
+                    let message = format!("a loop that `ends`: expected `by` and what gets smaller after `ends`, found {found}");
+                    self.diags.push(Diag::new(codes::ENDS_WITHOUT_MEASURE, word, message));
                     Rounds::Unsaid
                 }
             }
