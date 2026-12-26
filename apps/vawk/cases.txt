@@ -2684,3 +2684,66 @@ run
 status	0
 run	-f	gone
 status	2
+# In a class `[`, `&&`, `--` and `~~` are characters or a range. In std/regex.vow they combine classes.
+run	{ print gsub(/[[]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	1 a-b <[>c&d] ~e~ x]y &&--~~ aei]xyz]
+status	0
+run	{ print gsub(/[]]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	4 a-b [c&d<]> ~e~ x<]>y &&--~~ aei<]>xyz<]>
+status	0
+run	{ print gsub(/[[&~]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	8 a-b <[>c<&>d] <~>e<~> x]y <&><&>--<~><~> aei]xyz]
+status	0
+run	{ print gsub(/[&&]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	3 a-b [c<&>d] ~e~ x]y <&><&>--~~ aei]xyz]
+status	0
+run	{ print gsub(/[a&&b]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	6 <a>-<b> [c<&>d] ~e~ x]y <&><&>--~~ <a>ei]xyz]
+status	0
+run	{ print gsub(/[~~a]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	6 <a>-b [c&d] <~>e<~> x]y &&--<~><~> <a>ei]xyz]
+status	0
+run	{ print gsub(/[+--]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	3 a<->b [c&d] ~e~ x]y &&<-><->~~ aei]xyz]
+status	0
+run	{ print gsub(/[--a]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	10 <a><->b <[>c&d<]> ~e~ x<]>y &&<-><->~~ <a>ei<]>xyz<]>
+status	0
+run	{ print gsub(/[a--]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+status	1
+run	{ print gsub(/[a-z&&[^aeiou]]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	4 a-b [c&<d]> ~e~ <x]>y &&--~~ ae<i]>xy<z]>
+status	0
+run	{ print gsub(/[a-z--[aeiou]]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+status	1
+run	{ print gsub(/[a-z~~[aeiou]]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	4 a-b [c&<d]> ~e~ <x]>y &&--~~ ae<i]>xy<z]>
+status	0
+run	{ print gsub(/[^[&~-]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	22 <a>-<b>< >[<c>&<d><]>< >~<e>~< ><x><]><y>< >&&--~~< ><a><e><i><]><x><y><z><]>
+status	0
+run	{ print gsub(/[[:alpha:]&&[:punct:]]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	28 <a><-><b> <[><c><&><d><]> <~><e><~> <x><]><y> <&><&><-><-><~><~> <a><e><i><]><x><y><z><]>
+status	0
+run	{ print gsub(/[a[bc]]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	0 a-b [c&d] ~e~ x]y &&--~~ aei]xyz]
+status	0
+run	{ print gsub(/[]a[]/, "<&>"), $0 }
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	7 <a>-b <[>c&d<]> ~e~ x<]>y &&--~~ <a>ei<]>xyz<]>
+status	0

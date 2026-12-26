@@ -1847,3 +1847,13 @@ out	 three
 out	 four
 out	 five
 status	0
+# ours: classes of std/regex.vow combine others, which those of Python do not.
+run	[a-z&&[^aeiou]]	<$0>
+in	abc [a&&b] e\n
+out	a<b><c> [a&&<b>] e
+status	0
+# ours: with -F they are text.
+run	-F	[a&&b]	x
+in	abc [a&&b] e\n
+out	abc x e
+status	0

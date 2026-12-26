@@ -3315,3 +3315,132 @@ run	-E	s/([^,]*)*\\1$/<&|\\1>/
 in	abababababababababababababababababababababababababababababababababababababababab\n
 out	<abababababababababababababababababababababababababababababababababababababababab|ab>
 status	0
+# In a class `[`, `&&`, `--` and `~~` are characters or a range. In std/regex.vow they combine classes.
+run	s/[[]/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	a-b <[>c&d] ~e~ x]y &&--~~ aei]xyz]
+status	0
+run	-E	s/([[])+/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	a-b <[>c&d] ~e~ x]y &&--~~ aei]xyz]
+status	0
+run	s/[]]/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	a-b [c&d<]> ~e~ x<]>y &&--~~ aei<]>xyz<]>
+status	0
+run	-E	s/([]])+/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	a-b [c&d<]> ~e~ x<]>y &&--~~ aei<]>xyz<]>
+status	0
+run	s/[[&~]/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	a-b <[>c<&>d] <~>e<~> x]y <&><&>--<~><~> aei]xyz]
+status	0
+run	-E	s/([[&~])+/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	a-b <[>c<&>d] <~>e<~> x]y <&&>--<~~> aei]xyz]
+status	0
+run	s/[&&]/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	a-b [c<&>d] ~e~ x]y <&><&>--~~ aei]xyz]
+status	0
+run	-E	s/([&&])+/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	a-b [c<&>d] ~e~ x]y <&&>--~~ aei]xyz]
+status	0
+run	s/[a&&b]/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	<a>-<b> [c<&>d] ~e~ x]y <&><&>--~~ <a>ei]xyz]
+status	0
+run	-E	s/([a&&b])+/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	<a>-<b> [c<&>d] ~e~ x]y <&&>--~~ <a>ei]xyz]
+status	0
+run	s/[~~a]/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	<a>-b [c&d] <~>e<~> x]y &&--<~><~> <a>ei]xyz]
+status	0
+run	-E	s/([~~a])+/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	<a>-b [c&d] <~>e<~> x]y &&--<~~> <a>ei]xyz]
+status	0
+run	s/[+--]/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	a<->b [c&d] ~e~ x]y &&<-><->~~ aei]xyz]
+status	0
+run	-E	s/([+--])+/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	a<->b [c&d] ~e~ x]y &&<-->~~ aei]xyz]
+status	0
+run	s/[--a]/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	<a><->b <[>c&d<]> ~e~ x<]>y &&<-><->~~ <a>ei<]>xyz<]>
+status	0
+run	-E	s/([--a])+/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	<a->b <[>c&d<]> ~e~ x<]>y &&<-->~~ <a>ei<]>xyz<]>
+status	0
+run	s/[a--]/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+err	sed: -e expression #1, char 13: Invalid range end
+status	1
+run	-E	s/([a--])+/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+err	sed: -e expression #1, char 16: Invalid range end
+status	1
+run	s/[a-z&&[^aeiou]]/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	a-b [c&<d]> ~e~ <x]>y &&--~~ ae<i]>xy<z]>
+status	0
+run	-E	s/([a-z&&[^aeiou]])+/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	a-b [c&<d]> ~e~ <x]>y &&--~~ ae<i]>xy<z]>
+status	0
+run	s/[a-z--[aeiou]]/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+err	sed: -e expression #1, char 22: Invalid range end
+status	1
+run	-E	s/([a-z--[aeiou]])+/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+err	sed: -e expression #1, char 25: Invalid range end
+status	1
+run	s/[a-z~~[aeiou]]/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	a-b [c&<d]> ~e~ <x]>y &&--~~ ae<i]>xy<z]>
+status	0
+run	-E	s/([a-z~~[aeiou]])+/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	a-b [c&<d]> ~e~ <x]>y &&--~~ ae<i]>xy<z]>
+status	0
+run	s/[^[&~-]/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	<a>-<b>< >[<c>&<d><]>< >~<e>~< ><x><]><y>< >&&--~~< ><a><e><i><]><x><y><z><]>
+status	0
+run	-E	s/([^[&~-])+/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	<a>-<b >[<c>&<d] >~<e>~< x]y >&&--~~< aei]xyz]>
+status	0
+run	s/[[:alpha:]&&[:punct:]]/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	<a><-><b> <[><c><&><d><]> <~><e><~> <x><]><y> <&><&><-><-><~><~> <a><e><i><]><x><y><z><]>
+status	0
+run	-E	s/([[:alpha:]&&[:punct:]])+/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	<a-b> <[c&d]> <~e~> <x]y> <&&--~~> <aei]xyz]>
+status	0
+run	s/[a[bc]]/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]
+status	0
+run	-E	s/([a[bc]])+/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]
+status	0
+run	s/[]a[]/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	<a>-b <[>c&d<]> ~e~ x<]>y &&--~~ <a>ei<]>xyz<]>
+status	0
+run	-E	s/([]a[])+/<&>/g
+in	a-b [c&d] ~e~ x]y &&--~~ aei]xyz]\n
+out	<a>-b <[>c&d<]> ~e~ x<]>y &&--~~ <a>ei<]>xyz<]>
+status	0
