@@ -133,6 +133,17 @@ fn query.say_at(from: i64, to: i64, rest: said.Text) -> said.Text {
   said.Text.at(1, from, to, said.Text.text("`", said.Text.quote(1, from, to, rest)))
 }
 
+// For `json`, `jsonb` and types that this check does not know. PostgreSQL compares values of `jsonb`, and of `json` it does not.
+fn query.say_no_order(from: i64, to: i64) -> said.Text {
+  query.say_at(
+    from, to,
+    said.Text.text(
+      "`: values of this type are not compared, sorted, grouped or made distinct here; write `cast(.. as text)`",
+      said.Text.end
+    ),
+  )
+}
+
 fn query.told(v: query.Verdict) -> said.Text {
   match v {
     good => said.Text.end,
@@ -213,6 +224,8 @@ fn query.told(v: query.Verdict) -> said.Text {
           said.Text.text(query.kind_name(have), said.Text.text(" does not fit here", said.Text.end))
         ),
       )
+    } else if query.base(have) == query.base(want) && 11 <= query.base(have) {
+      query.say_no_order(from, to)
     } else {
       query.say_at(
         from, to,
@@ -236,13 +249,7 @@ fn query.told(v: query.Verdict) -> said.Text {
         "`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`", said.Text.end
       ),
     ),
-    no_order(from, to) => query.say_at(
-      from, to,
-      said.Text.text(
-        "`: PostgreSQL cannot compare two values of this type, so they are not sorted, grouped or made distinct here; write `cast(.. as text)`",
-        said.Text.end
-      ),
-    ),
+    no_order(from, to) => query.say_no_order(from, to),
     needs_as(from, to) => query.say_at(
       from, to,
       said.Text.text("`: for PostgreSQL write `as` before the name of a column", said.Text.end)

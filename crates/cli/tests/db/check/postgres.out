@@ -140,6 +140,16 @@ select tag from items where tag = ?
     good uuid?
 select data from items where data = ?
     `data = ?`: json and a text do not fit together
+select id from items where data = data
+    `data = data`: values of this type are not compared, sorted, grouped or made distinct here; write `cast(.. as text)`
+select id from items order by data
+    `data`: values of this type are not compared, sorted, grouped or made distinct here; write `cast(.. as text)`
+select data from items group by data
+    `data`: values of this type are not compared, sorted, grouped or made distinct here; write `cast(.. as text)`
+select distinct data from items
+    `data`: values of this type are not compared, sorted, grouped or made distinct here; write `cast(.. as text)`
+select id from items where cast(data as text) = ? order by cast(data as text)
+    good big
 select raw from items where raw = ?
     good blob?
 select a, count(*) from empty

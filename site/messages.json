@@ -8,6 +8,10 @@
   "message": "prog.vow:2:39: error[E2035]: the arithmetic solver could not prove `hi`, argument 4 of `Str.byte`\n  |\n2 |   if 0 <= i && i + 1 < Str.len(s) { s[i] } else { 0 }\n  |                                       ^\n  = goal: i < Str.len(s)\n  = fact: 0 <= i && i + 1 < Str.len(s)\n  = fact: Str.len_nonneg: 0 <= Str.len(s)\n  = the goal is false, and the facts hold, when i = 9223372036854775807, Str.len(s) = 0\n  = `i + 1` does not fit into an `i64` then: it wraps around to -9223372036854775808\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 4"
  },
  {
+  "program": "import \"std/query.vow\";\n\nconst SHOP: Str = \"\"\"\ncreate table users(id integer primary key, email text not null, name text);\n\"\"\";\n\nfn shop() -> query.Schema { query.sqlite(SHOP) }\n\nproc rename(ref c: sql.Conn, id: i64, name: Str) -> sql.Count {\n  query.exec(c, shop(), \"update users set nme = ? where id = ?\", query.int(query.text(query.none(), name), id))\n}",
+  "message": "prog.vow:10:43: error[E2035]: `nme`: the table has no such column; it has id, email, name\n   |\n10 |   query.exec(c, shop(), \"update users set nme = ? where id = ?\", query.int(query.text(query.none(), name), id))\n   |                                           ^^^\n  = used at prog.vow:10:111"
+ },
+ {
   "program": "fn largest(a: i64, b: i64) -> i64 {\n  if a < b { return b; }\n  a\n}",
   "message": "prog.vow:2:21: error[E0100]: expected `;` or `}`, found identifier `b`\n  |\n2 |   if a < b { return b; }\n  |                     ^\n  = hint: the last expression of a block is its value, without `;` after it; there is no `return`"
  },
@@ -134,6 +138,10 @@
  {
   "program": "import \"std/vec.vow\";\ntype P : Own { p(name: Str) }\nfn drop_p(x: P) -> Unit { match x { p(name) => Str.drop(name) } }\nproc bad(x: P) -> i64 {\n  Str.len(x.name)\n}\nproc main() -> i64 { 0 }",
   "message": "prog.vow:4:10: error[E2503]: `x` is never consumed\n  |\n4 | proc bad(x: P) -> i64 {\n  |          ^^^^\n  = variable: x\n  = its scope, the body, ends here: 5:17\n  = hint: take it apart with a `match` that consumes its linear fields, return it or pass it on"
+ },
+ {
+  "program": "import \"std/said.vow\";\n\nfn even(n: i64) -> Bool decreases n { if 1 < n { even(n - 2) } else { n == 0 } }\n\nfn even.says(n: i64) -> said.Text { said.Text.number(n, said.Text.text(\" is odd\", said.Text.end)) }\n\nfn half(n: i64) -> i64 where even(n) { i64.div(n, 2) }\n\nfn three() -> i64 { half(7) }              // 7 is odd",
+  "message": "prog.vow:9:27: error[E2035]: 7 is odd\n  |\n9 | fn three() -> i64 { half(7) }              // 7 is odd\n  |                           ^"
  },
  {
   "program": "import \"std/list.vow\";\n\n// The numbers of `l` that are at least `least`.\nproc count(ref l: list.List(i64), least: i64) -> i64 where h: 0 <= least {\n  let all = list.len(i64, l);\n  ?\n}",

@@ -1,0 +1,97 @@
+// Checked queries whose rows are types with `derive (row)`: names in quotes with capitals, a column without a type, and texts of `@column`.
+import "std/query.vow";
+import "std/row.vow";
+import "std/sqlite.vow";
+
+const HERE: Str = """
+create table items(
+  id integer primary key, "fullName" text not null, level text not null default 'a b', score real,
+  active boolean not null default 1, raw blob, more, parent integer references items(id)
+);
+""";
+
+fn here() -> query.Schema { query.sqlite(HERE) }
+
+// The same table in PostgreSQL.
+const THERE: Str = """
+create table items(
+  id bigint primary key, "fullName" text not null, level text not null default 'a b', score double precision,
+  active boolean not null default true, raw bytea, more jsonb, parent bigint references items(id)
+);
+""";
+
+fn there() -> query.Schema { query.postgres(THERE) }
+
+type Item : Own {
+  item(
+    id: i64 @column("primary key"),
+    fullName: Str @column("unique collate nocase"),
+    level: Str @column("default 'a b' check (level <> '{')"),
+    score: option.Option(f64),
+    active: Bool @default(true),
+    raw: option.Owned(sql.Blob),
+    more: sql.Value,
+    parent: option.Option(i64) @column("references items(id)"),
+  ),
+} derive (free, row)
+
+const ASK: Str = "select more, id, \"fullName\", level, score, active, raw, parent from items where id < ? order by id desc";
+
+proc of_item(x: Item) {
+  let item(id, name, level, score, active, raw, more, parent) = x;
+  let half = match score {
+    none => false,
+    some(s) => s ==. 0.5,
+  };
+  let up = option.or(parent, 0);
+  print_line($"{id} {name} {level} {half} {active} {more} {up}");
+  Str.drop(name);
+  Str.drop(level);
+  option.Owned.free(raw, sql.Blob.free);
+  sql.Value.free(more)
+}
+
+proc work(ref c: sql.Conn) -> sql.Done {
+  sql.script(c, HERE)?;
+  query.exec(
+    c, here(),
+    "insert into items(\"fullName\", score, more) values (?, 0.5, '007'), ('Bob', null, null)",
+    query.text(query.none(), "Ada")
+  )?;
+  query.exec(c, here(), "update items set parent = 1, active = 0 where id = 2", query.none())?;
+  let all = query.all(
+    c, here(), ASK, query.int(query.none(), 9), Item.columns(), Item.of_row, Item.free
+  )?;
+  vec.drain(all, of_item); // the last one first
+  sql.Done.ok
+}
+
+// It fits the types of PostgreSQL as well. The connection is to SQLite, so it is not asked.
+proc elsewhere(ref c: sql.Conn) -> sql.First(Item) {
+  query.first(c, there(), ASK, query.int(query.none(), 9), Item.columns(), Item.of_row)
+}
+
+proc main() -> i64 {
+  let c = sqlite.memory();
+  let r = work(c);
+  match elsewhere(c) {
+    ok(found) => match found {
+      none => print_line("none"),
+      some(x) => of_item(x),
+    },
+    error(e) => {
+      print_line("another database");
+      sql.Error.free(e)
+    },
+  }
+  sql.close(c);
+  match r {
+    ok => 0,
+    error(e) => {
+      let s = sql.message(e);
+      print_line(Str.clone(s));
+      Str.drop(s);
+      1
+    },
+  }
+}

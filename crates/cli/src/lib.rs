@@ -636,6 +636,12 @@ pub fn check_tests(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Chec
     check_parsed(checker, parsed)
 }
 
+/// Moves what is said about a part of a string into its literal.
+fn point_inside(diags: &mut [Diag], sources: &[Source]) {
+    let texts: Vec<_> = sources.iter().map(|s| inside::Source { path: &s.path, text: &s.text }).collect();
+    diags.iter_mut().for_each(|d| inside::point(d, &texts));
+}
+
 fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     let Parsed { sources, diags, decls, derived, packages, foreign, libraries } = parsed;
     let made_by = effects::made_by(&derived);
@@ -657,8 +663,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
             Err(wrong) => diags = wrong,
         }
     }
-    let texts: Vec<_> = sources.iter().map(|s| inside::Source { path: &s.path, text: &s.text }).collect();
-    diags.iter_mut().for_each(|d| inside::point(d, &texts));
+    point_inside(&mut diags, &sources);
     // The rules for `main` (LANGUAGE.md 9.1), if the file has one, and those of the host
     // interface (9.4) for every `extern` and `export`, reachable or not, so that a program
     // that checks is not refused for them by `build`.

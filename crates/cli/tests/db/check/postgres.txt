@@ -70,6 +70,11 @@ Q	select day from items where day = ?	t2020-01-01
 Q	select day from items where day > 1
 Q	select tag from items where tag = ?	ta
 Q	select data from items where data = ?	ta
+Q	select id from items where data = data
+Q	select id from items order by data
+Q	select data from items group by data
+Q	select distinct data from items
+Q	select id from items where cast(data as text) = ? order by cast(data as text)	t
 Q	select raw from items where raw = ?	xff
 Q	select a, count(*) from empty
 Q	select max(b), count(*) from empty

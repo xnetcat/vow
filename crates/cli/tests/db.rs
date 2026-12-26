@@ -1329,6 +1329,22 @@ fn checked_queries_run() {
     }
 }
 
+/// Rows with `derive (row)`: names with capitals, a field that takes every value, and texts of `@column` behind the types. The same type fits a table
+/// of PostgreSQL with `bigint`, `double precision`, `boolean` and `bytea`.
+#[test]
+fn checked_queries_of_derived_rows() {
+    let dir = Dir::new("query-rows");
+    for target in TARGETS {
+        let ran = if target == Target::Wasm {
+            in_node("query_rows", &[], b"", &dir)
+        } else {
+            db("query_rows").run(target, &[""; 0], b"", &dir.0)
+        };
+        let want = "1 Ada a b true true text(\"007\") 0\n2 Bob a b false false null 1\nanother database\n";
+        assert_eq!((ran.status, ran.text()), (Some(0), want), "{target:?}");
+    }
+}
+
 // ----- Files ----------------------------------------------------------------------------
 
 /// `fs.resize`, `fs.lock` and `fs.find_lock` with two handles of one file.

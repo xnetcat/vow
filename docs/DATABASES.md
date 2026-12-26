@@ -138,6 +138,7 @@ With `name` it compiles. `query.all` and `query.first` also compare the columns 
 
 ```vow
 import "std/query.vow";
+import "std/row.vow";
 import "std/sqlite.vow";
 
 const SHOP: Str = """
@@ -146,15 +147,7 @@ create table users(id integer primary key, email text not null, name text);
 
 fn shop() -> query.Schema { query.sqlite(SHOP) }
 
-type User : Own { user(id: i64, email: Str) } derive (free)
-
-fn User.columns() -> Str { "id integer not null, email text not null" }
-
-proc User.of_row(ref r: sql.Rows, row: i64) -> sql.As(User) {
-  let id = sql.field(r, row, 0, sql.read_int)?;
-  let email = sql.field(r, row, 1, sql.read_str)?;
-  sql.As.ok(User.user(id, email))
-}
+type User : Own { user(id: i64, email: Str) } derive (free, row)
 
 proc work(ref c: sql.Conn) -> sql.Done {
   sql.script(c, SHOP)?;
@@ -185,18 +178,26 @@ Parameters are given with their types: `query.int`, `query.real`, `query.text`, 
 a column that is `not null`. The schema, the query and the row type have to be known to the compiler: a literal, a `const`, or a function without parameters. Write the schema as
 such a function, as `shop` above: it is computed once for all queries of the file.
 
+A type written by hand works as one with `derive (row)`. In `T.columns()` only `integer`, `real`, `text` and `blob` are types, with `not null` directly behind them. A column without a
+type, which is a field of type `sql.Value`, takes every value and null. What stands behind the type, such as `primary key` or `check (..)`, does not count. For PostgreSQL a row's
+`integer` takes `smallint`, `integer`, `bigint` and `boolean` of the table, `real` takes these numbers, `real` and `double precision`, `blob` takes `bytea`, and `text` takes
+`numeric`, dates, times, `uuid` and `json` too.
+
 `query.postgres(text)` checks for PostgreSQL. Each of the two dialects accepts only the functions and types that its database has. A query that was checked for one is an error of the kind
 `unsupported` on a connection to the other, and is not sent.
+
+In PostgreSQL a parameter has one type for the whole statement, which the server finds from its first use. `? between a and b` and `? in (a, b)` with columns that are not texts
+need `cast(? as bigint)` or the like. Values of `json` and `jsonb` are not compared, sorted or grouped in a checked query; `cast(data as text)` is.
 
 The compiler computes `query.verdict`, a function of the texts, and both of its checkers do. No database runs for it.
 
 **It refuses** `union`, `with`, window functions, `alter table` in the schema, functions that it does not know, and a text and a number in one `case`, `coalesce` or comparison. In a schema for SQLite it also
-refuses computed columns and `on conflict` at a column. `sql.all` takes such a query, and errors come when it runs.
+refuses computed columns and `on conflict` at a column. A schema with two tables of one name, or two columns of one name in a table, is refused as well. `sql.all` takes such a query, and errors come when it runs.
 
 **It does not see**
 
 - whether the database has these tables. Make them from the same text, with `sql.script` or a step of `sql.migrate`;
-- whether rows keep to `check`, unique columns and foreign keys, whether a sum goes over 64 bits, and whether a text can be cast to a date in PostgreSQL. These stay errors when the program runs;
+- whether rows keep to `check`, unique columns and foreign keys, whether a sum goes over 64 bits, and whether a text is a date or a uuid in PostgreSQL. These stay errors when the program runs;
 - what other programs wrote into a table of SQLite that is not `strict`: such a column takes values of any type. `sql.read_int` gives an error for a text in an `integer` column (`n: a whole number is expected and a text is there`).
 
 **Compile time.** `vow check` without a cache, with both checkers, on one core of a busy x86-64 machine. A table has 7 columns and 250 bytes of text. A program that only

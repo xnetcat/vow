@@ -31,7 +31,8 @@ use crate::load::Loaded;
 use crate::remember::COMPILER;
 use crate::statements::Said;
 use crate::{
-    assumption, compared, outside_package, record_assumptions, Checked, Checking, PackageAssumptions, Source, STD_FILES, STD_PREFIX,
+    assumption, compared, outside_package, point_inside, record_assumptions, Checked, Checking, PackageAssumptions, Source, STD_FILES,
+    STD_PREFIX,
 };
 
 type Hash = [u8; 32];
@@ -376,6 +377,7 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
         let derived = compared::made(derived.values());
         said = compared::compare(dir, &sources, &all, &units, checker.env(), derived, parse).ok_or(NOT_COMPARED)?;
     }
+    point_inside(&mut diags, &sources);
     if diags.is_empty() {
         diags.extend(vow_lower::check_interface(checker.env()));
     }

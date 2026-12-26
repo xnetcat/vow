@@ -329,7 +329,7 @@ type query.Verdict {
   needs_as(from: i64, to: i64),
   // PostgreSQL: nothing says what type this parameter has.
   untyped(from: i64, to: i64),
-  // PostgreSQL: two values of this type cannot be compared, and so they are not sorted, grouped or made distinct.
+  // PostgreSQL: values of `json`, `jsonb` and types not known here are not compared, and so they are not sorted, grouped or made distinct.
   no_order(from: i64, to: i64),
   // Another number of values or arguments is wanted.
   count(from: i64, to: i64, have: i64, want: i64),

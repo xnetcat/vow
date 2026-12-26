@@ -235,6 +235,14 @@ fn wrong_calls_say_what_is_wrong() {
         std::fs::write(file("calls.out"), &out).expect("write");
     }
     assert_eq!(out, std::fs::read_to_string(file("calls.out")).unwrap_or_default());
+    // With a cache a program is checked file by file, and what was checked is known the next time. The places are the same.
+    let dir = Dir::new("calls");
+    std::fs::copy(file("calls.vow"), dir.0.join("calls.vow")).expect("copied");
+    for time in 1..=2 {
+        let cache = dir.0.join("cache");
+        let ran = run(Command::new(vow).args(["check", "calls.vow"]).env("VOW_CACHE_DIR", cache).current_dir(&dir.0), b"");
+        assert_eq!(format!("{}{}", ran.lossy(), String::from_utf8_lossy(&ran.stderr)), out, "run {time} with a cache");
+    }
 }
 
 /// The words that std/query/words.vow knows have numbers, which stand in its texts and once more as constants. A word has one number, and
