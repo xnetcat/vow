@@ -85,6 +85,18 @@ fn regex.free_states(x: regex.States) -> Unit {
   I16s.drop(table)
 }
 
+// For groups that are found in one pass, see `regex.one_of`; `n` is 0 if there is no such table.
+type regex.One : Own { one(n: i64, table: I32s(n), acts: vec.Vec(i64), fins: vec.Vec(i64)) }
+
+fn regex.no_one() -> regex.One { regex.One.one(0, I32s.new(0, 0), vec.new(), vec.new()) }
+
+fn regex.free_one(x: regex.One) -> Unit {
+  let one(_, table, acts, fins) = x;
+  let _ = vec.drop(acts);
+  let _ = vec.drop(fins);
+  I32s.drop(table)
+}
+
 // The same for the one that reads ahead. `ends`: 1 for a state if a match ends where the text ends with it. `heads`: if every
 // byte with which a match can begin is in one of three ranges or fewer, the lowest and the highest byte of each. `pins`: nothing, or three places in
 // every match, see `regex.pins_of`. `run`: if the matches are the longest runs of bytes of a class, how many bytes a run has at least, and then four
@@ -92,16 +104,19 @@ fn regex.free_states(x: regex.States) -> Unit {
 type regex.Aheads : Own {
   aheads(
     ends: vec.Vec(i64), n: i64, table: I32s(n), heads: vec.Vec(i64), pins: vec.Vec(i64),
-    run: vec.Vec(i64), full: Bool
+    run: vec.Vec(i64), one: regex.One, full: Bool
   ),
 }
 
 fn regex.no_aheads() -> regex.Aheads {
-  regex.Aheads.aheads(vec.new(), 0, I32s.new(0, 0), vec.new(), vec.new(), vec.new(), false)
+  regex.Aheads.aheads(
+    vec.new(), 0, I32s.new(0, 0), vec.new(), vec.new(), vec.new(), regex.no_one(), false
+  )
 }
 
 fn regex.free_aheads(x: regex.Aheads) -> Unit {
-  let aheads(ends, n, table, heads, pins, run, _) = x;
+  let aheads(ends, n, table, heads, pins, run, one, _) = x;
+  let _ = regex.free_one(one);
   let _ = vec.drop(pins);
   let _ = vec.drop(run);
   let _ = vec.drop(ends);
@@ -3528,6 +3543,251 @@ fn regex.pins_of(ref code: vec.Vec(regex.Inst), ref ranges: vec.Vec(regex.Range)
   }
 }
 
+// ----- Groups in one pass -----
+//
+// Often a byte says which way a match goes on: in `(\\w+)=(\\d+)` a letter stays in the first group and a `=` ends it. If that is so at every place, there is
+// one way through a match, and a table says for each place and byte where it goes on and which positions are noted before the byte. The places are
+// the first instruction and those where ranges lead. They have the rows from 1 on in the table; row 0 is for no way.
+//
+// `acts` has pairs of a slot and the number of the pair that is noted, too, or 0. `fins`: for each row the pairs of the way to the end of the match,
+// and 1 more, or 0 if there is no such way.
+
+type regex.Ones(m: i64) : Own {
+  ones(
+    // The row of each instruction, or 0; and the instructions of the rows, with one in front that does not count.
+    rows: Array(i64, m),
+    roots: vec.Vec(i64), n: i64, table: I32s(n), acts: vec.Vec(i64), fins: vec.Vec(i64), good: Bool
+  ),
+}
+
+fn regex.row_of(m: i64, x: regex.Ones(m), i: i64) -> regex.Ones(m) {
+  if 0 <= i && i < m && x.rows[i] == 0 {
+    let ones(rows, roots, n, table, acts, fins, good) = x;
+    let k = vec.len(roots);
+    let rows = Array.set(rows, i, k);
+    regex.Ones.ones(rows, vec.push(roots, i), n, table, acts, fins, good && k < 64)
+  } else {
+    x
+  }
+}
+
+// `x` for the bytes from `b` to `hi` in the row at `row`, none of which may have an entry.
+fn regex.one_range(m: i64, x: regex.Ones(m), row: i64, b: i64, hi: i64, to: i64) -> regex.Ones(m)
+  where 0 <= b decreases hi - b + 1 {
+  let at = row + b;
+  if b <= hi && hi <= 255 {
+    let ones(rows, roots, n, table, acts, fins, good) = x;
+    if 0 <= at && at < n && 0 <= to && to < 65536 {
+      let free = table[at] == 0;
+      regex.one_range(
+        m, regex.Ones.ones(rows, roots, n, I32s.set(table, at, to), acts, fins, good && free), row,
+        b + 1, hi, to
+      )
+    } else {
+      regex.Ones.ones(rows, roots, n, table, acts, fins, false)
+    }
+  } else {
+    x
+  }
+}
+
+fn regex.one_ranges(
+  m: i64, ref ranges: vec.Vec(regex.Range), x: regex.Ones(m), row: i64, e: i64, end: i64, act: i64
+) -> regex.Ones(m) decreases end - e {
+  if 0 <= e && e < end && e < vec.len(ranges) {
+    let range(lo, hi, to, _) = ranges[e];
+    let x = regex.row_of(m, x, to);
+    let next = if 0 <= to && to < m { x.rows[to] } else { 0 };
+    let x = if 0 <= lo && 0 < next && next < 64 {
+      regex.one_range(m, x, row, lo, hi, 256 * next + act)
+    } else {
+      let ones(rows, roots, n, table, acts, fins, _) = x;
+      regex.Ones.ones(rows, roots, n, table, acts, fins, false)
+    };
+    regex.one_ranges(m, ranges, x, row, e + 1, end, act)
+  } else {
+    x
+  }
+}
+
+// Follows the ways from the instructions on `stack`, each with the number of what is noted before it, to those that take a byte. `seen`: `id` for
+// the ones that were visited in this row.
+fn regex.one_ways(
+  m: i64, ref code: vec.Vec(regex.Inst), ref ranges: vec.Vec(regex.Range), looks: Bool,
+  x: regex.Ones(m), id: i64, seen: vec.Vec(i64), stack: vec.Vec(i64), left: i64
+) -> regex.Ones(m) decreases left {
+  let popped = vec.len(stack);
+  if popped < 2 || left <= 0 || !x.good {
+    let _ = vec.drop(seen);
+    let _ = vec.drop(stack);
+    let ones(rows, roots, n, table, acts, fins, good) = x;
+    regex.Ones.ones(rows, roots, n, table, acts, fins, good && popped < 2)
+  } else {
+    let act = regex.number_at(stack, popped - 1, 0);
+    let i = regex.number_at(stack, popped - 2, -1);
+    let stack = vec.truncate(stack, popped - 2, fn(x) => Unit.unit);
+    if i < 0 || vec.len(code) <= i {
+      regex.one_ways(
+        m, code, ranges, looks, x, id, seen, vec.truncate(stack, 0, fn(x) => Unit.unit), 0
+      )
+    } else if regex.number_at(seen, i, 0) == id {
+      // With a condition on the way the first one need not be the right one.
+      let ones(rows, roots, n, table, acts, fins, good) = x;
+      regex.one_ways(
+        m, code, ranges, looks, regex.Ones.ones(rows, roots, n, table, acts, fins, good && !looks),
+        id, seen, stack, left - 1
+      )
+    } else {
+      let seen = regex.set_number(seen, i, id);
+      match code[i] {
+        jump(to) => regex.one_ways(
+          m, code, ranges, looks, x, id, seen, vec.push(vec.push(stack, to), act), left - 1
+        ),
+        split(a, b) => regex.one_ways(
+          m, code, ranges, looks, x, id, seen,
+          vec.push(vec.push(vec.push(vec.push(stack, b), act), a), act), left - 1
+        ),
+        look(_, to) => regex.one_ways(
+          m, code, ranges, looks, x, id, seen, vec.push(vec.push(stack, to), act), left - 1
+        ),
+        save(slot, to) => {
+          let ones(rows, roots, n, table, acts, fins, good) = x;
+          let k = i64.div(vec.len(acts), 2);
+          let acts = vec.push(vec.push(acts, slot), act);
+          regex.one_ways(
+            m, code, ranges, looks,
+            regex.Ones.ones(rows, roots, n, table, acts, fins, good && k < 256), id, seen,
+            vec.push(vec.push(stack, to), k), left - 1
+          )
+        },
+        set(e, end) => regex.one_ways(
+          m, code, ranges, looks, regex.one_ranges(m, ranges, x, 256 * id, e, end, act), id, seen,
+          stack, left - 1
+        ),
+        done => {
+          let ones(rows, roots, n, table, acts, fins, good) = x;
+          regex.one_ways(
+            m, code, ranges, looks,
+            regex.Ones.ones(rows, roots, n, table, acts, regex.set_number(fins, id, act + 1), good),
+            id, seen, stack, left - 1
+          )
+        },
+      }
+    }
+  }
+}
+
+// Makes the rows from `id` on.
+fn regex.one_rows(
+  m: i64, ref code: vec.Vec(regex.Inst), ref ranges: vec.Vec(regex.Range), looks: Bool,
+  x: regex.Ones(m), id: i64, left: i64
+) -> regex.Ones(m) decreases left {
+  if left <= 0 || !x.good || vec.len(x.roots) <= id {
+    x
+  } else {
+    let stack = vec.push(vec.push(i64, vec.new(), regex.number_at(x.roots, id, -1)), 0);
+    let x = regex.one_ways(
+      m, code, ranges, looks, x, id, regex.fill(vec.new(), m, 0), stack, 4 * m + 4
+    );
+    regex.one_rows(m, code, ranges, looks, x, id + 1, left - 1)
+  }
+}
+
+// The first `size` entries of `t`.
+fn regex.shorter(n: i64, ref t: I32s(n), k: i64, size: i64, to: I32s(size)) -> I32s(size)
+  where 0 <= k decreases size - k {
+  if k < size && k < n { regex.shorter(t, k + 1, size, I32s.set(to, k, t[k])) } else { to }
+}
+
+// The table for the groups of the program, if there is one way through each match.
+fn regex.one_of(
+  ref code: vec.Vec(regex.Inst), ref ranges: vec.Vec(regex.Range), looks: Bool
+) -> regex.One {
+  let m = vec.len(code);
+  if m <= 1000 {
+    let x = regex.Ones.ones(
+      Array.new(m, 0), vec.push(i64, vec.new(), -1), 16384, I32s.new(16384, 0),
+      vec.push(vec.push(i64, vec.new(), -1), 0), regex.fill(vec.new(), 64, 0), true
+    );
+    let ones(rows, roots, n, table, acts, fins, good) = regex.one_rows(
+      m, code, ranges, looks, regex.row_of(m, x, 0), 1, 64
+    );
+    let _ = Array.drop(rows);
+    let k = vec.len(roots);
+    let _ = vec.drop(roots);
+    if good {
+      let size = if k <= 8 { 2048 } else if k <= 16 { 4096 } else { 16384 };
+      let small = regex.shorter(n, table, 0, size, I32s.new(size, 0));
+      let _ = I32s.drop(table);
+      regex.One.one(size, small, acts, fins)
+    } else {
+      regex.free_one(regex.One.one(n, table, acts, fins));
+      regex.no_one()
+    }
+  } else {
+    regex.no_one()
+  }
+}
+
+fn regex.clear(c: i64, caps: Array(i64, c), i: i64) -> Array(i64, c) where 0 <= i decreases c - i {
+  if i < c { regex.clear(Array.set(caps, i, -1), i + 1) } else { caps }
+}
+
+fn regex.put_slot(c: i64, caps: Array(i64, c), slot: i64, p: i64) -> Array(i64, c) {
+  if 0 <= slot && slot < c { Array.set(caps, slot, p) } else { caps }
+}
+
+// Notes position `p` in the slots of pair `k` and those that go with it.
+fn regex.note_acts(
+  c: i64, ref acts: vec.Vec(i64), k: i64, p: i64, caps: Array(i64, c), left: i64
+) -> Array(i64, c) decreases left {
+  if 0 < k && 0 < left {
+    let caps = regex.put_slot(c, caps, regex.number_at(acts, 2 * k, -1), p);
+    regex.note_acts(c, acts, regex.number_at(acts, 2 * k + 1, 0), p, caps, left - 1)
+  } else {
+    caps
+  }
+}
+
+// Goes along a match from `p` to `to` from the place with the row that `x` leads to. `row`: behind it, 0 if there is no such way.
+type regex.OneWay(c: i64) : Own { way(caps: Array(i64, c), row: i64) }
+
+fn regex.one_way(
+  ghost n: i64, c: i64, ref t: I32s(n), mask: i64, ref acts: vec.Vec(i64), ref s: Str, p: i64,
+  to: i64, x: i64, caps: Array(i64, c)
+) -> regex.OneWay(c)
+  where 0 <= mask, mask <= n - 256, 0 <= p, to <= Str.len(s) decreases to - p {
+  if p < to {
+    let x = t[i64.and(x, mask) + s[p]];
+    let k = i64.and(x, 255);
+    regex.one_way(
+      n, c, t, mask, acts, s, p + 1, to, x,
+      if k == 0 { caps } else { regex.note_acts(c, acts, k, p, caps, 256) }
+    )
+  } else {
+    regex.OneWay.way(caps, i64.shr_u(x, 8))
+  }
+}
+
+// The groups of the match from `from` to `to`; `row` is 0 if there is no table or no way, and then there is nothing in `caps`.
+fn regex.one_groups(
+  c: i64, ref r: regex.Regex, ref s: Str, from: i64, to: i64, caps: Array(i64, c)
+) -> regex.OneWay(c)
+  where 0 <= from, to <= Str.len(s) {
+  if 256 <= r.ahead.one.n {
+    let way(caps, row) = regex.one_way(
+      r.ahead.one.n, c, r.ahead.one.table, r.ahead.one.n - 256, r.ahead.one.acts, s, from, to, 256,
+      regex.clear(caps, 0)
+    );
+    let fin = regex.number_at(r.ahead.one.fins, row, 0);
+    regex.OneWay.way(
+      regex.note_acts(c, r.ahead.one.acts, fin - 1, to, caps, 256), if fin == 0 { 0 } else { row }
+    )
+  } else {
+    regex.OneWay.way(caps, 0)
+  }
+}
+
 // With all states of the automaton that reads ahead in `r`, if they are few.
 fn regex.with_ahead(m: i64, r: regex.Regex, ref c: regex.Classes) -> regex.Regex
   where 0 <= m && m <= 100000 {
@@ -3561,7 +3821,7 @@ fn regex.with_ahead(m: i64, r: regex.Regex, ref c: regex.Classes) -> regex.Regex
       code, ranges, names, groups, empty, looks, first, sources, runs,
       regex.Aheads.aheads(
         ends, n, if looks { regex.stopping(n, table, heads, 0, 1024) } else { table }, heads, pins,
-        run, true
+        run, if 1 < groups { regex.one_of(code, ranges, looks) } else { regex.no_one() }, true
       ),
       back, words
     )
@@ -4225,10 +4485,6 @@ type regex.Found(n: i64) {
   some(from: i64, to: i64) where ok: 0 <= from && from <= to && to <= n,
 }
 
-fn regex.clear(c: i64, caps: Array(i64, c), i: i64) -> Array(i64, c) where 0 <= i decreases c - i {
-  if i < c { regex.clear(Array.set(caps, i, -1), i + 1) } else { caps }
-}
-
 type regex.Passed(m: i64, c: i64, n: i64) : Own {
   passed(q: regex.Search(m), caps: Array(i64, c), found: regex.Found(n)),
 }
@@ -4262,6 +4518,8 @@ type regex.Finder(m: i64) : Own {
   // `word`, `finds`, `skips`: as for `regex.near_word` and `regex.end_from`. `idle`: the bytes read behind the ends of matches.
   ahead(a: regex.Ahead(m), b: regex.Machine(m), word: i64, finds: i64, skips: i64, idle: i64),
   all(q: regex.Search(m)),
+  // All states are in the expression, and so are the groups if they are asked for.
+  quick(word: i64, finds: i64, skips: i64, idle: i64),
 }
 
 fn regex.free_finder(ghost m: i64, x: regex.Finder(m)) -> Unit {
@@ -4271,6 +4529,7 @@ fn regex.free_finder(ghost m: i64, x: regex.Finder(m)) -> Unit {
       regex.free_machine(b)
     },
     all(q) => regex.free_search(q),
+    quick(_, _, _, _) => Unit.unit,
   }
 }
 
@@ -4297,7 +4556,7 @@ fn regex.first_skips(ref r: regex.Regex) -> i64 {
   }
 }
 
-fn regex.finder(m: i64, ref r: regex.Regex) -> regex.Finder(m) where 0 <= m && m <= 100000 {
+fn regex.slow_finder(m: i64, ref r: regex.Regex) -> regex.Finder(m) where 0 <= m && m <= 100000 {
   let b = if r.back.full {
     let depth = 3 * m + 3;
     regex.Machine.machine(
@@ -4308,6 +4567,22 @@ fn regex.finder(m: i64, ref r: regex.Regex) -> regex.Finder(m) where 0 <= m && m
     regex.fresh_back(r, regex.machine(m))
   };
   regex.Finder.ahead(regex.ahead_for(m, r), b, -1, 1000, regex.first_skips(r), 0)
+}
+
+// The bytes of the word if the expression is one word and nothing else, else 0.
+fn regex.plain(ref r: regex.Regex) -> i64 {
+  if 0 < vec.len(r.words) { match r.words[0] { words(_, _, plain, _) => plain } } else { 0 }
+}
+
+// `c`: two for each group, or 0 if they are not asked for.
+fn regex.finder(m: i64, ref r: regex.Regex, c: i64) -> regex.Finder(m) where 0 <= m && m <= 100000 {
+  let quick = r.ahead.full && r.back.full
+    && (if c == 0 { regex.plain(r) == 0 } else { c == 2 || 0 < r.ahead.one.n });
+  if quick {
+    regex.Finder.quick(-1, 1000, regex.first_skips(r), 0)
+  } else {
+    regex.slow_finder(m, r)
+  }
 }
 
 // ----- Where a match ends -----
@@ -4928,9 +5203,27 @@ fn regex.groups_of(
   )
 }
 
-// The bytes of the word if the expression is one word and nothing else, else 0.
-fn regex.plain(ref r: regex.Regex) -> i64 {
-  if 0 < vec.len(r.words) { match r.words[0] { words(_, _, plain, _) => plain } } else { 0 }
+// A match, or `to` -1 if there is none, and what `regex.quick` has to know for the next one. `idle`: how many bytes behind the ends of matches were read;
+// when that is much more than the text has, another way has to go on.
+type regex.Quick { quick(from: i64, to: i64, word: i64, finds: i64, skips: i64, idle: i64) }
+
+// The first match that starts at `i` or later, as `regex.next`, if all states are in `r`.
+fn regex.quick_next(
+  ref r: regex.Regex, ref s: Str, i: i64, last: i64, word: i64, finds: i64, skips: i64, idle: i64,
+  left: i64
+) -> regex.Quick decreases left {
+  let hit(end, from, stop, word, finds, skips) = regex.quick(r, s, i, word, finds, skips, 0);
+  let idle = idle + (stop - end);
+  if end < 0 || Str.len(s) < end {
+    regex.Quick.quick(0, -1, word, finds, skips, 0)
+  } else {
+    let at = if i <= from && from <= end { from } else { regex.quick_start(r, s, i, end) };
+    if at == end && at == last && 0 < left {
+      regex.quick_next(r, s, at + 1, -1, word, finds, skips, idle, left - 1)
+    } else {
+      regex.Quick.quick(at, if 0 <= at && at <= end { end } else { -1 }, word, finds, skips, idle)
+    }
+  }
 }
 
 type regex.Next(m: i64, c: i64, n: i64) : Own {
@@ -4947,6 +5240,34 @@ fn regex.next(
     all(q) => {
       let passed(q, caps, found) = regex.next_noted(r, s, q, i, last, caps, left);
       regex.Next.next(m, c, Str.len(s), regex.Finder.all(q), caps, found)
+    },
+    quick(word, finds, skips, idle) => {
+      let quick(from, to, word, finds, skips, idle) = if idle <= Str.len(s) + 4096 {
+        regex.quick_next(r, s, i, last, word, finds, skips, idle, Str.len(s) + 2)
+      } else {
+        regex.Quick.quick(0, -2, word, finds, skips, idle)
+      };
+      let q = regex.Finder.quick(m, word, finds, skips, idle);
+      if 0 <= from && from <= to && to <= Str.len(s) {
+        let way(caps, row) = if c <= 0 {
+          regex.OneWay.way(caps, 1)
+        } else if c == 2 {
+          regex.OneWay.way(regex.put_slot(c, regex.put_slot(c, caps, 0, from), 1, to), 1)
+        } else {
+          regex.one_groups(c, r, s, from, to, caps)
+        };
+        if row != 0 || left <= 0 {
+          regex.Next.next(m, c, Str.len(s), q, caps, regex.Found.some(from, to))
+        } else {
+          let _ = regex.free_finder(q);
+          regex.next(r, s, regex.slow_finder(m, r), i, last, caps, left - 1)
+        }
+      } else if to == -2 && 0 < left {
+        let _ = regex.free_finder(q);
+        regex.next(r, s, regex.Finder.all(regex.search_all(m, r, s)), i, last, caps, left - 1)
+      } else {
+        regex.Next.next(m, c, Str.len(s), q, caps, regex.Found.none())
+      }
     },
     ahead(a, b, word, finds, skips, idle) => {
       let plain = if c == 0 { regex.plain(r) } else { 0 };
@@ -5034,29 +5355,6 @@ fn regex.find_from(
         v
       }
     },
-  }
-}
-
-// A match, or `to` -1 if there is none, and what `regex.quick` has to know for the next one. `idle`: how many bytes behind the ends of matches were read;
-// when that is much more than the text has, another way has to go on.
-type regex.Quick { quick(from: i64, to: i64, word: i64, finds: i64, skips: i64, idle: i64) }
-
-// The first match that starts at `i` or later, as `regex.next`, if all states are in `r`.
-fn regex.quick_next(
-  ref r: regex.Regex, ref s: Str, i: i64, last: i64, word: i64, finds: i64, skips: i64, idle: i64,
-  left: i64
-) -> regex.Quick decreases left {
-  let hit(end, from, stop, word, finds, skips) = regex.quick(r, s, i, word, finds, skips, 0);
-  let idle = idle + (stop - end);
-  if end < 0 || Str.len(s) < end {
-    regex.Quick.quick(0, -1, word, finds, skips, 0)
-  } else {
-    let at = if i <= from && from <= end { from } else { regex.quick_start(r, s, i, end) };
-    if at == end && at == last && 0 < left {
-      regex.quick_next(r, s, at + 1, -1, word, finds, skips, idle, left - 1)
-    } else {
-      regex.Quick.quick(at, if 0 <= at && at <= end { end } else { -1 }, word, finds, skips, idle)
-    }
   }
 }
 
@@ -5183,7 +5481,7 @@ fn regex.find_all(ref r: regex.Regex, ref s: Str) -> vec.Vec(regex.Span) {
       regex.find_quick(r, s, 0, -1, -1, 1000, skips, 0, vec.new(), left)
     }
   } else if m <= 100000 {
-    regex.find_from(r, s, regex.finder(m, r), 0, -1, Array.new(0, 0), vec.new(), left)
+    regex.find_from(r, s, regex.finder(m, r, 0), 0, -1, Array.new(0, 0), vec.new(), left)
   } else {
     vec.new()
   }
@@ -5194,7 +5492,7 @@ fn regex.find_after(ref r: regex.Regex, ref s: Str, from: i64) -> regex.Found(St
   let m = vec.len(r.code);
   if m <= 100000 {
     let next(q, caps, found) = regex.next(
-      r, s, regex.finder(m, r), from, -1, Array.new(0, 0), Str.len(s) + 2
+      r, s, regex.finder(m, r, 0), from, -1, Array.new(0, 0), Str.len(s) + 2
     );
     let _ = regex.free_finder(q);
     let _ = Array.drop(caps);
@@ -5289,7 +5587,7 @@ fn regex.captures(ref r: regex.Regex, ref s: Str, from: i64) -> vec.Vec(i64) {
   let c = 2 * r.groups;
   if m <= 100000 && 0 <= c {
     let next(q, caps, found) = regex.next(
-      r, s, regex.finder(m, r), from, -1, Array.new(c, -1), Str.len(s) + 2
+      r, s, regex.finder(m, r, c), from, -1, Array.new(c, -1), Str.len(s) + 2
     );
     let _ = regex.free_finder(q);
     let v = match found {
@@ -5351,7 +5649,7 @@ fn regex.fold(
   let c = 2 * r.groups;
   if m <= 100000 && 0 <= c {
     regex.fold_from(
-      r, s, regex.finder(m, r), 0, -1, Array.new(c, -1), vec.new(), start, f, Str.len(s) + 1
+      r, s, regex.finder(m, r, c), 0, -1, Array.new(c, -1), vec.new(), start, f, Str.len(s) + 1
     )
   } else {
     start
@@ -5395,7 +5693,9 @@ fn regex.each_after(
 ) -> A {
   let m = vec.len(r.code);
   if m <= 100000 {
-    regex.each_from(r, s, regex.finder(m, r), from, -1, Array.new(0, 0), start, f, Str.len(s) + 1)
+    regex.each_from(
+      r, s, regex.finder(m, r, 0), from, -1, Array.new(0, 0), start, f, Str.len(s) + 1
+    )
   } else {
     start
   }
@@ -5449,7 +5749,7 @@ fn regex.each_groups(
   let c = 2 * r.groups;
   if m <= 100000 && 0 <= c {
     regex.each_groups_from(
-      r, s, regex.finder(m, r), from, -1, Array.new(c, -1), vec.new(), start, f, Str.len(s) + 1
+      r, s, regex.finder(m, r, c), from, -1, Array.new(c, -1), vec.new(), start, f, Str.len(s) + 1
     )
   } else {
     start
