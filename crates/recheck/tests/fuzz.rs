@@ -760,7 +760,9 @@ fn fuzz_short() {
 fn fuzz_interfaces() {
     const OPS_HERE: &[&str] =
         &["replace-subterm", "swap-args", "change-global", "other-member", "other-member", "other-law", "change-mult"];
-    let programs = corpus().into_iter().filter(|p| p.name == "std" || p.name.ends_with("programs/interfaces.vow")).collect();
+    // The name is a path, with `\` on Windows.
+    let programs: Vec<_> = corpus().into_iter().filter(|p| p.name == "std" || p.name.ends_with("interfaces.vow")).collect();
+    assert_eq!(programs.len(), 2, "the library and the program with interfaces");
     let rep = campaign_with(programs, OPS_HERE, 4_000, 0x5EED_0002);
     print(&rep);
     let bad = unexplained(&rep);
