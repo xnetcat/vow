@@ -6,8 +6,8 @@ vow-cli:test:e2e	334
 vow-syntax:test:robust	291
 vow-cli:test:db	230
 vow-cli:lib:vow_cli	229
+vow-cli:test:stdlib	195
 vow-backend:test:par	174
-vow-cli:test:stdlib	170
 vow-cli:test:parallel	150
 vow-cli:test:crypto	136
 vow-lower:test:strangers	127
