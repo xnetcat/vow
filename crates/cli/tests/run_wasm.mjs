@@ -17,6 +17,7 @@ const { instance } = await WebAssembly.instantiate(bytes, {
       out.push(Buffer.from(new Uint8Array(memory.buffer, Number(addr) >>> 0, Number(len) >>> 0)));
     },
     abort: (code) => { throw new Error(`vow abort ${code}`); },
+    tick: () => {},
     sys: systemCalls({
       memory: () => memory.buffer,
       output: (stream, data) => { if (stream === 1) out.push(Buffer.from(data)); else writeSync(2, data); },

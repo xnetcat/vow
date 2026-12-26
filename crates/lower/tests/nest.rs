@@ -5,14 +5,14 @@
 mod common;
 
 use common::*;
-use vow_backend::{Interpreter, Options, Target};
+use vow_backend::{Interpreter, Options};
 use vow_lower::{lower_counted, Nesting};
 
 /// Lowers `src`, runs it, and compares what was active with what `Nesting` says. Returns that and the most that was active, for the
 /// function that a name of the lowered program starts with.
 fn counted(files: &[&str]) -> Vec<(String, u64, u64)> {
     let env = check_files(files).unwrap_or_else(|d| panic!("check failed: {d:#?}"));
-    let (p, Nesting { nested, origins }) = lower_counted(&env, Target::X86_64Linux).unwrap_or_else(|d| panic!("lower failed: {d:#?}"));
+    let (p, Nesting { nested, origins }) = lower_counted(&env).unwrap_or_else(|d| panic!("lower failed: {d:#?}"));
     assert_eq!((nested.len(), origins.len()), (p.funcs.len(), p.funcs.len()));
     let mut it = Interpreter::new(&p).expect("valid program");
     it.count_active();

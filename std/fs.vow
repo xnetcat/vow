@@ -242,7 +242,7 @@ proc fs.write_and_close(opened: io.Open, ref s: Str) -> io.Done {
 }
 
 // Makes `s` the contents of the file. After an error the file may have a part of `s`: to
-// replace a file in one step, write a new one beside it and `fs.rename` it.
+// replace a file in one step, write a new one beside it, `fs.sync_path` it, and `fs.rename` it.
 proc fs.write(ref path: Str, ref s: Str) -> io.Done { fs.write_and_close(fs.create(path), s) }
 
 // Adds `s` to the end of the file, which is made when it is missing.
@@ -359,6 +359,19 @@ proc fs.sync(ref h: io.Handle) -> io.Done {
         break(io.Done.error(code))
       },
     }
+  }
+}
+
+// `fs.sync` for a file or a directory by its path. What was written to a file is on the disk after it, by whomever; that a file
+// was made, renamed or removed is after one of its directory.
+proc fs.sync_path(ref path: Str) -> io.Done {
+  let h = fs.open(path)?;
+  match fs.sync(h) {
+    ok => io.close(h),
+    error(code) => {
+      io.close(h);
+      io.Done.error(code)
+    },
   }
 }
 
@@ -544,4 +557,5 @@ service fs.Files {
   remove(ref path: Str) -> io.Done = fs.remove,
   rename(ref from: Str, ref to: Str) -> io.Done = fs.rename,
   list(ref path: Str) -> fs.Names = fs.list,
+  sync(ref path: Str) -> io.Done = fs.sync_path,
 }

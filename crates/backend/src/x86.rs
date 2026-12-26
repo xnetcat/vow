@@ -298,6 +298,7 @@ pub(crate) fn emit(
     library: Option<&Library>,
     nested: &Nested,
 ) -> Result<Native, BackendError> {
+    crate::symbols::restart();
     let layout = &validated.layout;
     let uses = validated.uses;
     let mut asm = Asm::default();
@@ -402,11 +403,13 @@ pub(crate) fn emit(
     let mut frames = Frames::new(program, usize::MAX);
     for (index, func) in program.funcs.iter().enumerate() {
         asm.bind(func_labels[index]);
+        let start = asm.code.len();
         let mut gen = FuncGen::new(program, layout, &mut asm, &func_labels, rt, uses, &records, FuncId(index as u32), func);
         let frame = gen
             .generate(&validated.resources[index])
             .map_err(|e| BackendError { kind: e.kind, message: format!("function {} ({}): {}", index, func.name, e.message) })?;
         frames.add_plain(index, frame, program);
+        crate::symbols::function(program, index, start, asm.code.len(), 0);
     }
 
     if let (Some(t), false) = (threads, records.targets.is_empty()) {

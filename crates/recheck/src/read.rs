@@ -519,7 +519,8 @@ impl<'s> Reader<'s> {
                         _ => false,
                     },
                 };
-            if depth == 0 && end && matches!(self.peek(), Tok::Word(w) if FIRST.contains(w)) {
+            let bench = self.is_word("bench") && matches!(self.toks.get(self.at + 1).map(|t| &t.tok), Some(Tok::Text(_)));
+            if depth == 0 && end && (bench || matches!(self.peek(), Tok::Word(w) if FIRST.contains(w))) {
                 return;
             }
             match self.peek() {
@@ -549,6 +550,25 @@ impl<'s> Reader<'s> {
                 let name = self.named()?;
                 let f = self.function(word == "proc", export)?;
                 let span = self.span(from);
+                self.skip_body()?;
+                return Ok(Some(Statement { name, says: Says::Function(f), span }));
+            }
+            // `bench "name" { .. }` is a proc with this name (docs/TOOLS.md).
+            "bench" => {
+                let text = self.text()?;
+                self.name = format!("bench \"{}\"", String::from_utf8_lossy(&text));
+                let ret = Some(Expr::Name(vec!["Bool"]));
+                let f = Function {
+                    is_proc: true,
+                    export,
+                    params: Vec::new(),
+                    ret,
+                    needs: Vec::new(),
+                    decreases: None,
+                    ends: Ends::Unsaid,
+                    link: Link::Body,
+                };
+                let (name, span) = (self.name.clone(), self.span(from));
                 self.skip_body()?;
                 return Ok(Some(Statement { name, says: Says::Function(f), span }));
             }

@@ -1,0 +1,229 @@
+// What somebody who cannot see the screen is told about it: the picture as a list of parts with a role, a name and a value. Nothing of a system is in here: `std/ui/macread.vow` gives
+// the parts to macOS.
+
+import "std/text.vow";
+import "std/vec.vow";
+import "std/ui/look.vow";
+import "std/ui/draw.vow";
+import "std/ui/stage.vow";
+import "std/ui/layout.vow";
+import "std/ui/paint.vow";
+import "std/ui/edit.vow";
+import "std/ui/view.vow";
+
+// `id`: a number that stays the same for the same thing. `parent`: the place in the list of the part around it, or -1. `role`: the number of a `draw.Role`, or 100 for text by itself.
+// `value`: the text in a field, or a value in words. `about`: more about it, or why something is wrong. `hint`: what an empty field shows.
+// `can`: 1 it can be pressed, 2 it can have the focus, 4 it takes text, 8 it opens and shuts, 16 it can be chosen, 32 it has a number.
+// `is`: two bits for each `draw.Is`: 0 unknown, 1 no, 2 yes, 3 partly. `n`, `least`, `most`: the number of a slider and of progress; `level`: of a heading or a branch. `box`: where it is, in 64ths of a pixel.
+type reader.Part : Own {
+  part(
+    node: i64, id: i64, parent: i64, role: i64, name: Str, value: Str, about: Str, hint: Str,
+    kind: i64, can: i64, is: i64, n: i64, least: i64, most: i64, level: i64, box: layout.Box
+  ),
+}
+fn reader.free(p: reader.Part) -> Unit {
+  match p {
+    part(
+      node, id, parent, role, name, value, about, hint, kind, can, is, n, least, most, level, box
+    ) => {
+      Str.drop(name);
+      Str.drop(value);
+      Str.drop(about);
+      Str.drop(hint)
+    },
+  }
+}
+fn reader.TEXT() -> i64 { 100 }
+
+// What can be used, or is chosen: a box with one of these in it is not read as one piece.
+fn reader.is_own(role: i64) -> Bool {
+  (3 <= role && role <= 9) || role == 24 || role == 27 || role == 30 || role == 37 || role == 41
+}
+fn reader.is_whole(ref v: vec.Vec(draw.Node), i: i64, end: i64) -> Bool decreases end - i {
+  if i < 0 || end <= i || vec.len(v) <= i {
+    true
+  } else if v[i].kind == 2 && reader.is_own(v[i].role) {
+    false
+  } else {
+    reader.is_whole(v, i + 1, end)
+  }
+}
+
+fn reader.states(ghost M: Type, ref d: draw.Draw(M), n: draw.Node) -> i64 {
+  let bits = fn(what: draw.Is) => i64.shl(stage.is(d, n, what) + 1, 2 * draw.is_number(what));
+  i64.or(
+    i64.or(
+      i64.or(bits(draw.Is.checked), bits(draw.Is.chosen)),
+      i64.or(bits(draw.Is.open), bits(draw.Is.off))
+    ),
+    i64.or(
+      i64.or(bits(draw.Is.busy), i64.or(bits(draw.Is.wrong), bits(draw.Is.needed))),
+      i64.or(
+        i64.or(bits(draw.Is.modal), i64.or(bits(draw.Is.pressed), bits(draw.Is.upright))),
+        i64.or(bits(draw.Is.current), i64.or(bits(draw.Is.locked), bits(draw.Is.rising)))
+      ),
+    ),
+  )
+}
+fn reader.state(ref p: reader.Part, what: draw.Is) -> i64 {
+  i64.and(i64.shr_u(p.is, 2 * draw.is_number(what)), 3) - 1
+}
+
+// The text of the box that this one names with the fact `kind`.
+fn reader.other(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), n: draw.Node, kind: i64
+) -> Str {
+  let by = stage.fact(d, n, kind, 0);
+  let k = if Str.len(by) == 0 { -1 } else { stage.with_fact(d, v, -1, 3, by, 0) };
+  Str.drop(by);
+  if 0 <= k && k < vec.len(v) { stage.words(d, v, k + 1, v[k].next, "") } else { "" }
+}
+
+fn reader.first_of(a: Str, b: Str) -> Str {
+  if Str.len(a) == 0 {
+    Str.drop(a);
+    b
+  } else {
+    Str.drop(b);
+    a
+  }
+}
+
+// A text in a line with others has a place of its own; one that is alone has that of its box.
+fn reader.text_box(ref v: view.View, i: i64, around: i64) -> layout.Box {
+  let b = layout.get_box(v.w.boxes, i);
+  if 0 < b.w && 0 < b.h { b } else { layout.get_box(v.w.boxes, around) }
+}
+
+proc reader.box(
+  ghost M: Type, ref d: draw.Draw(M), ref v: view.View, i: i64, n: draw.Node, parent: i64,
+  whole: Bool
+) -> reader.Part {
+  let is = reader.states(d, n);
+  let on = fn(what: draw.Is) => i64.and(i64.shr_u(is, 2 * draw.is_number(what)), 3);
+  let usable = on(draw.Is.off) != 2;
+  let named = whole || !stage.is_named_by_text(n.role) || n.role == 9 || n.role == 32
+    || n.role == 33;
+  let name = if named {
+    stage.name(d, v.nodes, i)
+  } else {
+    // What is in it is read by itself.
+    stage.fact(d, n, 1, 0)
+  };
+  let field = n.role == 9;
+  let kind = if !field {
+    0
+  } else if 0 <= view.has_fact(d, n, 16, 1) {
+    1
+  } else if 0 <= view.has_fact(d, n, 16, 4) {
+    4
+  } else if 0 <= view.has_fact(d, n, 16, 7) {
+    7
+  } else {
+    0
+  };
+  let value = if field {
+    match view.shown(d, v, i) {
+      shown(s, at, from, mark, end, x, y, hint) => if hint {
+        Str.drop(s);
+        ""
+      } else {
+        s
+      },
+    }
+  } else {
+    stage.fact(d, n, 10, 0)
+  };
+  let many = -9223372036854775807;
+  let has = stage.number(d, n, draw.Has.value, many);
+  let bit = fn(yes: Bool, b: i64) => if yes { b } else { 0 };
+  let presses = (3 <= n.role && n.role <= 7) || n.role == 24 || n.role == 27 || n.role == 30
+    || n.role == 41 || (n.role == 37 && on(draw.Is.chosen) != 0) || n.role == 9;
+  let can = bit(usable && presses, 1) + bit(stage.focusable(d, v.nodes, i), 2)
+    + bit(usable && field && on(draw.Is.locked) != 2, 4) + bit(on(draw.Is.open) != 0, 8)
+    + bit(on(draw.Is.chosen) != 0, 16) + bit(has != many, 32);
+  reader.Part.part(
+    i, view.id(v, i), parent, n.role, name, value,
+    reader.first_of(stage.fact(d, n, 2, 0), reader.other(d, v.nodes, n, 5)),
+    if field { stage.fact(d, n, 15, 0) } else { "" }, kind, can, is,
+    if has == many { 0 } else { has }, stage.number(d, n, draw.Has.least, 0),
+    stage.number(d, n, draw.Has.most, 100), stage.number(d, n, draw.Has.level, 1),
+    layout.get_box(v.w.boxes, i)
+  )
+}
+
+// The parts that can be read now, each after the one around it: with a dialog that has to be answered first, only what is in it.
+proc reader.parts(ghost M: Type, ref d: draw.Draw(M), ref v: view.View) -> vec.Vec(reader.Part) {
+  let modal = stage.modal(d, v.nodes, 0, -1);
+  let from = std.max(modal, 0);
+  let end = if modal < 0 { vec.len(v.nodes) } else { layout.next_of(v.nodes, modal) };
+  // `around`: the places in the list of the parts that are around the node, the innermost last, and where each of them ends.
+  loop (
+    out: vec.Vec(reader.Part) = vec.new(reader.Part), i: i64 = from,
+    around: vec.Vec(i64) = vec.new(i64), ends: vec.Vec(i64) = vec.new(i64)
+  ) -> vec.Vec(reader.Part) where 0 <= i {
+    if end <= i || vec.len(v.nodes) <= i {
+      vec.drop(around);
+      vec.drop(ends);
+      break(out)
+    } else {
+      let last = vec.len(ends) - 1;
+      if 0 <= last && view.at(ends, last, 0) <= i {
+        continue(
+          out, i, vec.truncate(around, last, fn(x) => Unit.unit),
+          vec.truncate(ends, last, fn(x) => Unit.unit)
+        )
+      } else {
+        let n = v.nodes[i];
+        let parent = view.at(around, last, -1);
+        let next = std.max(layout.next_of(v.nodes, i), i + 1);
+        if n.kind != 2 {
+          let s = stage.words(d, v.nodes, i, i + 1, "");
+          if text.trimmed_from(s, Str.len(s)) == 0 || Str.len(s) == 0 {
+            Str.drop(s);
+            continue(out, i + 1, around, ends)
+          } else {
+            let p = reader.Part.part(
+              i, view.id(v, i), parent, reader.TEXT(), s, "", "", "", 0, 0, 0, 0, 0, 0, 0,
+              reader.text_box(v, i, n.parent)
+            );
+            continue(vec.push(out, p), i + 1, around, ends)
+          }
+        } else if n.role == 44 || (n.role == 46 && !stage.focusable(d, v.nodes, i)) {
+          continue(out, next, around, ends)
+        } else if n.role == 0 || n.role == 36 {
+          continue(out, i + 1, around, ends)
+        } else {
+          let whole = n.role == 9 || n.role == 42 || n.role == 43
+            || (
+              n.role != 37 && stage.is_named_by_text(n.role)
+                && reader.is_whole(v.nodes, i + 1, next)
+            );
+          let p = reader.box(d, v, i, n, parent, whole);
+          let at = vec.len(out);
+          if (n.role == 42 || n.role == 43) && Str.len(p.name) == 0 {
+            // A picture that nobody has described decorates.
+            reader.free(p);
+            continue(out, next, around, ends)
+          } else if whole {
+            continue(vec.push(out, p), next, around, ends)
+          } else {
+            continue(vec.push(out, p), i + 1, vec.push(around, at), vec.push(ends, next))
+          }
+        }
+      }
+    }
+  }
+}
+
+// The place of the first part with this role and name, or -1.
+fn reader.find(ref v: vec.Vec(reader.Part), role: i64, ref name: Str, i: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if vec.len(v) <= i {
+    -1
+  } else if (role < 0 || v[i].role == role) && Str.eq(v[i].name, name) {
+    i
+  } else {
+    reader.find(v, role, name, i + 1)
+  }
+}

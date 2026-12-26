@@ -1,0 +1,49 @@
+// Serves the page in `out`, which `vow build main.vow --target web -o out` makes, at http://127.0.0.1:8080/, or at the port
+// after `vow run serve.vow --`.
+import "std/env.vow";
+import "std/site.vow";
+import "NAME.vow";
+
+// The page with its first view in it, which is there before the program is.
+proc answer(ref s: site.Site, ref q: http.Request) -> http.Response {
+  let path = http.path(q.target);
+  let r = match path {
+    "/" => site.page(s, "", NAME.first(), ""),
+    _ => match site.file(s, path) { some(r) => r, none => http.text(404, "not found\n") }
+  };
+  Str.drop(path);
+  r
+}
+
+proc respond(w: http.Waiting, q: http.Request) -> http.Step {
+  let r = match site.open("out") {
+    ok(s) => {
+      let r = answer(s, q);
+      site.free(s);
+      r
+    }
+    failed(why) => http.text(500, why),
+  };
+  http.drop_request(q);
+  http.Step.go(http.respond(w, r))
+}
+
+proc fail(code: i64) -> i64 {
+  io.eprint_line(io.message(code));
+  1
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => fail(code) };
+  let port = text.nth(args, 0, "8080");
+  text.drop_list(args);
+  let ok(l) = net.listen(net.local(option.or(text.parse_i64(port), -1))) else {
+    error(code) => {
+      Str.drop(port);
+      fail(code)
+    }
+  };
+  print_line($"http://127.0.0.1:{port}/");
+  Str.drop(port);
+  match http.serve(l, 8, http.limits(), respond) { ok => 0, error(code) => fail(code) }
+}
