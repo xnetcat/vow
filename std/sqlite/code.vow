@@ -285,7 +285,15 @@ fn sqlite.is_row_name(ref name: Str) -> Bool {
 
 // ----- Which rows an expression is about -----
 
+// A query has at most so many tables, one for each bit, as in the C library.
+fn sqlite.most_tables() -> i64 { 64 }
+
 fn sqlite.bit(slot: i64) -> i64 { i64.shl(1, slot) }
+
+// The bits of all slots before this one.
+fn sqlite.bits_before(slot: i64) -> i64 {
+  if slot < sqlite.most_tables() { sqlite.bit(slot) - 1 } else { -1 }
+}
 
 fn sqlite.captured(ref plans: vec.Vec(sqlite.Plan), n: i64) -> i64 {
   if n in 0..vec.len(plans) { vec.len(plans[n].captures) } else { 0 }
