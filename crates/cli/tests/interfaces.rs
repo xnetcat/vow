@@ -186,6 +186,28 @@ fn runs(text: &str) -> String {
     run(&[("main.vow", text)]).unwrap_or_else(|e| panic!("{e}\n{text}"))
 }
 
+/// A type parameter without `ghost` is the error, not the function for its condition, which stands behind it.
+#[test]
+fn a_type_that_is_no_ghost() {
+    let of = |ty: &str, bound: &str, body: &str| {
+        let text = format!("{SIZE}instance Size(i64) {{ fn size(u) {{ 8 }} }}\nproc g({ty}: T) -> i64{bound} {{ {body} }}\nproc main() -> i64 {{ g(i64, 5) - 8 }}\n");
+        run(&[("main.vow", &text)])
+    };
+    let bounded = |ty: &str| of(ty, " where T: Size", "Size.size(T, Unit.unit)");
+    for (ty, kind) in [("T: Type, x", "Type"), ("T: Own, ref x", "Own")] {
+        for err in [of(ty, "", "8"), bounded(ty)].map(|r| r.expect_err("a type at run time")) {
+            assert!(err.contains("main.vow:4:8: error[E3006]: parameter `T` of `g` has a universe type"), "{err}");
+            assert!(
+                err.contains(&format!("= type: {kind}"))
+                    && err.contains(&format!("hint: write `ghost T: {kind}`"))
+                    && err.contains("1 error(s)"),
+                "{err}"
+            );
+        }
+    }
+    assert_eq!(bounded("ghost T: Type, x"), Ok(String::new()));
+}
+
 /// `A.B.C.size` can be the member of `B.C` for `A` and that of `C` for `A.B`. Only the instance that is written is one.
 #[test]
 fn names_with_dots_are_no_instance_of_another_type() {
