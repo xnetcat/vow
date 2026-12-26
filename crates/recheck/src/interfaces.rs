@@ -12,12 +12,17 @@
 
 use std::iter::Peekable;
 
-use vow_core::{Decl, FnDecl, FnKind, Mult, Name, Param, Term, TermRef};
+use vow_core::{Decl, FnDecl, FnKind, Mult, Name, Param, Span, Term, TermRef};
 
-use crate::env::{apps, global, spine};
-use crate::member::{asked_of, short};
+use crate::env::{apps, global, spine, var};
+use crate::machine::Machine;
+use crate::member::{asked_of, is_of_values, short};
 use crate::read::{Asked, Expr, Instance, Interface, Member, Says, Statement};
 use crate::statement::{same_mult, Look, Means, Said, Statements, MOST_LAYERS};
+use crate::FUEL;
+
+/// What stands, with a number, for an argument that is still an expression. No program has a name like that.
+const GIVEN: &str = "%given";
 
 /// A member with its interface and its name in the program, `I.m`.
 #[derive(Clone)]
@@ -418,19 +423,74 @@ where
     /// Whether `e` is written as the type whose member `head` is. The function of an instance has `first` as its first
     /// arguments: the parameters of the type, each with what is asked of it behind it.
     fn is_written_type_of(&mut self, e: &'p Expr<'s>, head: &Head, first: &[TermRef]) -> bool {
-        match head {
+        let (of, member) = match head {
             Head::Function(name) => {
-                let (Some((Made::Instance(_, i), _)), Some(params)) = (self.all.made(name), self.parameter_names(name)) else {
+                let (Some((Made::Instance(full, i), _)), Some(params)) = (self.all.made(name), self.parameter_names(name)) else {
                     return false;
                 };
                 let of_type = first.iter().zip(&params).filter(|(_, p)| !is_hidden(p)).map(|(a, _)| a.clone()).collect::<Vec<_>>();
-                self.same(e, &apps(global(&i.of), &of_type))
+                (apps(global(&i.of), &of_type), full.name.clone())
             }
             Head::Level(level) => {
-                let Expr::Name(path) = e else { return false };
-                let [name] = path.as_slice() else { return false };
-                let of = self.members.iter().find(|h| h.level == *level).map(|h| h.of);
-                matches!(self.variable(name), Some(Means::Variable(l)) if Some(l) == of)
+                let Some(h) = self.members.iter().find(|h| h.level == *level) else { return false };
+                let (of, member) = (h.of, h.member.clone());
+                let Some(idx) = self.depth.checked_sub(of + 1).and_then(|i| u32::try_from(i).ok()) else { return false };
+                (var(idx), member)
+            }
+        };
+        // A refinement has the function of the type of its values.
+        if is_of_values(&member) {
+            if let Some((values, given)) = self.written_values(e) {
+                return self.is_filled(&values, &given, &of);
+            }
+        }
+        self.same(e, &of)
+    }
+
+    /// For the refinement `e`, `P(a, b)`: the type of its values, where [`given`] stands for each argument, and the arguments.
+    fn written_values(&self, e: &'p Expr<'s>) -> Option<(TermRef, Vec<&'p Expr<'s>>)> {
+        let (path, given) = match e {
+            Expr::Name(path) => (path, Vec::new()),
+            Expr::Call(f, args) => match &**f {
+                Expr::Name(path) => (path, args.iter().collect()),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if path.len() == 1 && self.variable(path[0]).is_some() {
+            return None;
+        }
+        let name = path.join(".");
+        let params = &self.refinement(&name)?.params;
+        let of_parameter = |(i, p): (usize, &Param)| {
+            let named = |e: &&&'p Expr<'s>| matches!(e, Expr::Named(n, _) if **n == *p.name);
+            match given.iter().find(named) {
+                Some(Expr::Named(_, e)) => Some(&**e),
+                _ => given.get(i).copied().filter(|e| !matches!(e, Expr::Named(..))),
+            }
+        };
+        let args: Vec<_> = params.iter().enumerate().map(of_parameter).collect::<Option<_>>()?;
+        let places: Vec<TermRef> = (0..args.len()).map(|i| global(&format!("{GIVEN}{i}"))).collect();
+        (given.len() == args.len()).then_some(())?;
+        Some((self.values_of(&apps(global(&name), &places))?, args))
+    }
+
+    /// Whether `t` is `ty` with the arguments `given` at their places. An argument that `ty` does not mention changes nothing
+    /// about which member it is.
+    fn is_filled(&mut self, ty: &TermRef, given: &[&'p Expr<'s>], t: &TermRef) -> bool {
+        let ((head, a), (of, b)) = (spine(ty), spine(t));
+        match (&*head, &*of) {
+            (Term::Global { name, .. }, _) if name.starts_with(GIVEN) => {
+                let place = name[GIVEN.len()..].parse::<usize>().ok().and_then(|i| given.get(i));
+                a.is_empty() && place.is_some_and(|e| self.same(e, t))
+            }
+            (Term::Global { name: x, .. }, Term::Global { name: y, .. }) => {
+                x == y && a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| self.is_filled(a, given, b))
+            }
+            (Term::Int { value: x, .. }, Term::Int { value: y, .. }) => x == y,
+            _ => {
+                self.unsure.push("the type of the values of a refinement, which is computed".into());
+                true
             }
         }
     }
@@ -467,17 +527,22 @@ where
     /// Whether `t` is the member `full` of the type `ty`: a parameter, or the function of an instance, which gets
     /// what it needs for the parameters of the type first. When the text does not say which type `ty` is, that is noted.
     fn is_member_value(&mut self, t: &TermRef, ty: &TermRef, full: &str) -> bool {
-        let (mut t, mut inside) = (t.clone(), 0usize);
-        while let Term::Lam { body, .. } = &*t.clone() {
-            (t, inside) = (body.clone(), inside + 1);
+        let values = if is_of_values(full) { self.values_of(ty) } else { None };
+        if matches!(&**t, Term::Lam { .. }) {
+            // What is called is the member: `fn(a, b) => f(a, b)`, and for a refinement `f(a.self, b.self)` with that of the
+            // type of its values.
+            let Some(f) = self.of_the_values(t) else { return false };
+            return self.is_member_value(&f, values.as_ref().unwrap_or(ty), full);
         }
-        let level = |idx: u32, inside: usize| (self.depth + inside).checked_sub(idx as usize + 1);
+        if values.is_some() {
+            return false;
+        }
         let of = self.named_type(ty, MOST_LAYERS);
-        let law = short(&t);
-        let head = law.as_ref().map_or_else(|| spine(&t).0, |l| global(&l.name));
+        let law = short(t);
+        let head = law.as_ref().map_or_else(|| spine(t).0, |l| global(&l.name));
         match (&*head, of) {
             (Term::Var { idx, .. }, of) => {
-                let level_of = level(*idx, inside);
+                let level_of = self.depth.checked_sub(*idx as usize + 1);
                 let Some(h) = self.members.iter().find(|h| Some(h.level) == level_of && h.member == full) else { return false };
                 matches!(of, Some((Named::Level(l), _)) if l == h.of)
             }
@@ -491,13 +556,8 @@ where
                     Some(_) => return false,
                     None => {
                         let Some(params) = self.parameter_names(name) else { return false };
-                        let (first, count) = (spine(&t).1, params.len().saturating_sub(found.member.params.len()));
-                        // Those of the function itself are the variables of the lambda around it.
-                        let first: Vec<TermRef> = first.into_iter().take(count).collect();
-                        if first.len() != count {
-                            return false;
-                        }
-                        if inside == 0 && !self.members_fit(name, &first) {
+                        let first = spine(t).1;
+                        if first.len() != params.len().saturating_sub(found.member.params.len()) || !self.members_fit(name, &first) {
                             return false;
                         }
                         first.into_iter().zip(&params).filter(|(_, p)| !is_hidden(p)).map(|(a, _)| a).collect()
@@ -505,11 +565,10 @@ where
                 };
                 match of {
                     Some((Named::Global(d), of)) => {
-                        let same = |l: &Self, (x, y): (&TermRef, &TermRef)| l.same_type((x, inside), (y, 0), MOST_LAYERS);
                         if *d != *i.of || of.len() != args.len() {
                             return false;
                         }
-                        let all: Vec<_> = args.iter().zip(&of).map(|p| same(self, p)).collect();
+                        let all: Vec<_> = args.iter().zip(&of).map(|(x, y)| self.same_type(x, y, MOST_LAYERS)).collect();
                         if !all.contains(&Some(false)) && all.contains(&None) {
                             self.unsure.push(format!("the type whose `{full}` is meant, which is computed"));
                         }
@@ -524,6 +583,41 @@ where
             }
             _ => false,
         }
+    }
+
+    /// The type of the values of `ty`, when that is a refinement (5.11), or a refinement of one.
+    fn values_of(&self, ty: &TermRef) -> Option<TermRef> {
+        let mut values = None;
+        let mut at = ty.clone();
+        for _ in 0..MOST_LAYERS {
+            let Some((Named::Global(name), args)) = self.named_type(&at, MOST_LAYERS) else { break };
+            let Some(d) = self.refinement(&name) else { break };
+            let Some(of) = self.field_types(&args, &d.ctors[0]).into_iter().next().flatten() else { break };
+            at = of.clone();
+            values = Some(of);
+        }
+        values
+    }
+
+    /// `f` of `fn(a, b) => f(a.self, b.self)`, where each argument is the variable of its place, or read through it.
+    fn of_the_values(&self, t: &TermRef) -> Option<TermRef> {
+        let (mut body, mut n) = (t.clone(), 0u32);
+        while let Term::Lam { body: b, .. } = &*body.clone() {
+            (body, n) = (b.clone(), n + 1);
+        }
+        for i in 0..n {
+            let Term::App { fun, arg, .. } = &*body.clone() else { return None };
+            let mut arg = arg.clone();
+            while let Some(of) = self.refined(&arg) {
+                arg = of;
+            }
+            if !matches!(&*arg, Term::Var { idx, .. } if *idx == i) {
+                return None;
+            }
+            body = fun.clone();
+        }
+        let core = self.all.known.try_borrow().ok()?;
+        Machine::new(&core.globals, FUEL, Span::NONE).outside(&body, n).ok()?
     }
 
     /// The type that `ty` names, looked up through functions that give a type: a variable or a type of the program, with its
@@ -547,16 +641,14 @@ where
         }
     }
 
-    /// Whether two types are the same, each inside of so many binders that this does not know; `None` when that has to be
-    /// computed.
-    fn same_type(&self, (a, x): (&TermRef, usize), (b, y): (&TermRef, usize), left: usize) -> Option<bool> {
+    /// Whether two types are the same; `None` when that has to be computed.
+    fn same_type(&self, a: &TermRef, b: &TermRef, left: usize) -> Option<bool> {
         if let (Term::Var { idx: i, .. }, Term::Var { idx: j, .. }) = (&**a, &**b) {
-            let (i, j) = ((*i as usize).checked_sub(x), (*j as usize).checked_sub(y));
-            let has_value = |i: Option<usize>| {
-                let level = i.and_then(|i| self.depth.checked_sub(i + 1));
+            let has_value = |i: u32| {
+                let level = self.depth.checked_sub(i as usize + 1);
                 level.is_none_or(|l| matches!(self.values.get(l), Some(Some(_))))
             };
-            return if i == j { Some(true) } else { (!has_value(i) && !has_value(j)).then_some(false) };
+            return if i == j { Some(true) } else { (!has_value(*i) && !has_value(*j)).then_some(false) };
         }
         let global = |t: &TermRef| matches!(&*spine(t).0, Term::Global { .. });
         if !global(a) || !global(b) {
@@ -566,7 +658,7 @@ where
         if m != n || p.len() != q.len() {
             return Some(false);
         }
-        let all: Vec<_> = p.iter().zip(&q).map(|(a, b)| self.same_type((a, x), (b, y), left)).collect();
+        let all: Vec<_> = p.iter().zip(&q).map(|(a, b)| self.same_type(a, b, left)).collect();
         if all.contains(&Some(false)) {
             return Some(false);
         }

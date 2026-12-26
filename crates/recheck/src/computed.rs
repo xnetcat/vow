@@ -16,6 +16,7 @@ use vow_core::{Arm, Decl, Motive, Mult, Name, Span, Term, TermRef};
 
 use crate::env::*;
 use crate::machine::{Ctx, Entry, Machine, R};
+use crate::member::recorded;
 use crate::own::type_of;
 use crate::read::{Binder, Expr};
 use crate::statement::{arguments, at_variable, found, is_refinement, same_mult, Look, Means, Path, Written, MOST_LAYERS};
@@ -251,8 +252,8 @@ where
             Expr::Two(op, a, b) => {
                 let (a, b) = (self.value(m, ctx, a)?, self.value(m, ctx, b)?);
                 match crate::statement::operator(op) {
-                    Some((name, true)) => apps(global(name), &[b, a]),
-                    Some((name, false)) => apps(global(name), &[a, b]),
+                    Some((name, true)) => operation(m, ctx, name, b, a),
+                    Some((name, false)) => operation(m, ctx, name, a, b),
                     None => match *op {
                         "&&" => choice(a, None, b, boolean(false)),
                         "||" => choice(a, None, boolean(true), b),
@@ -265,8 +266,8 @@ where
             }
             Expr::Within { value, lo, hi, closed } => {
                 let (x, lo, hi) = (self.value(m, ctx, value)?, self.value(m, ctx, lo)?, self.value(m, ctx, hi)?);
-                let to = apps(global(if *closed { I64_LE } else { I64_LT }), &[x.clone(), hi]);
-                choice(apps(global(I64_LE), &[lo, x]), None, to, boolean(false))
+                let to = operation(m, ctx, if *closed { I64_LE } else { I64_LT }, x.clone(), hi);
+                choice(operation(m, ctx, I64_LE, lo, x), None, to, boolean(false))
             }
             Expr::Among(value, bytes) => {
                 let x = self.value(m, ctx, value)?;
@@ -460,7 +461,7 @@ fn data_of(m: &Machine, ty: &TermRef) -> Option<(Rc<vow_core::DataDecl>, Vec<Ter
 
 /// The value of `t` when its type is a refinement (5.11), or a refinement of one. With a `field` it is enough that the type
 /// has this field.
-fn unrefined(m: &Machine, ctx: &mut Ctx, mut t: TermRef, field: Option<&str>) -> TermRef {
+pub(crate) fn unrefined(m: &Machine, ctx: &mut Ctx, mut t: TermRef, field: Option<&str>) -> TermRef {
     for _ in 0..MOST_LAYERS {
         let Ok(ty) = type_of(m, ctx, &t).and_then(|ty| m.whnf(ctx, &ty)) else { break };
         let Some((d, _)) = data_of(m, &ty).filter(|(d, _)| is_refinement(d)) else { break };
@@ -492,26 +493,64 @@ fn fitted(m: &Machine, ctx: &mut Ctx, t: TermRef, want: &TermRef) -> TermRef {
     }
 }
 
-/// `a == b`, by the type of `a` (3.7).
-fn equality(m: &Machine, ctx: &mut Ctx, a: TermRef, b: TermRef) -> TermRef {
-    let Ok(ty) = type_of(m, ctx, &a).and_then(|ty| m.whnf(ctx, &ty)) else { return hole() };
-    let Term::Global { name: of, .. } = &*spine(&ty).0 else { return hole() };
-    let f = match &**of {
-        I64 => I64_EQ.to_string(),
-        BOOL => STD_EQ_BOOL.to_string(),
-        STR => STR_EQ.to_string(),
-        of => format!("{of}.eq"),
+/// What the operator of `i64` with the name `name` is for `a` and `b`, by the type of `a` (5.12).
+fn operation(m: &Machine, ctx: &mut Ctx, name: &str, a: TermRef, b: TermRef) -> TermRef {
+    let (member, turned) = match name {
+        I64_ADD => ("std.Add.add", false),
+        I64_SUB => ("std.Sub.sub", false),
+        I64_MUL => ("std.Mul.mul", false),
+        I64_LE => ("std.Ord.le", false),
+        I64_LT => ("std.Ord.le", true),
+        _ => return apps(global(name), &[a, b]),
     };
-    let Some(g) = m.g.get(f.as_str()) else { return hole() };
+    let Ok(ty) = type_of(m, ctx, &a).and_then(|ty| m.whnf(ctx, &ty)) else { return hole() };
+    let f = match &*spine(&ty).0 {
+        Term::Global { name: of, .. } if &**of == I64 => return apps(global(name), &[a, b]),
+        Term::Global { name: of, .. } if &**of == STR && member == "std.Ord.le" => STD_LE_STR.into(),
+        Term::Global { name: of, .. } if &**of == BOOL && member == "std.Ord.le" => STD_LE_BOOL.into(),
+        Term::Global { name: of, .. } => match recorded(m.g, of, member) {
+            Some(f) => f,
+            None => return hole(),
+        },
+        _ => return hole(),
+    };
+    // `a < b` is `!(b <= a)`.
+    let args = if turned { [b, a] } else { [a, b] };
+    let call = by_values(m, ctx, &f, &args);
+    if turned {
+        app(global("std.not"), call)
+    } else {
+        call
+    }
+}
+
+/// The call of `f` with `args`, its last arguments; those before them follow from these, or are holes.
+fn by_values(m: &Machine, ctx: &mut Ctx, f: &str, args: &[TermRef]) -> TermRef {
+    let Some(g) = m.g.get(f) else { return hole() };
     let (mut n, mut ty) = (0usize, &g.ty);
     while let Term::Pi { cod, .. } = &**ty {
         n += 1;
         ty = cod;
     }
-    let args = [a, b];
-    let mut all = following(m, ctx, &f, n.saturating_sub(2), &args);
-    all.extend(args);
-    apps(global(&f), &all)
+    let mut all = following(m, ctx, f, n.saturating_sub(args.len()), args);
+    all.extend_from_slice(args);
+    apps(global(f), &all)
+}
+
+/// `a == b`, by the type of `a` (3.7).
+fn equality(m: &Machine, ctx: &mut Ctx, a: TermRef, b: TermRef) -> TermRef {
+    let Ok(ty) = type_of(m, ctx, &a).and_then(|ty| m.whnf(ctx, &ty)) else { return hole() };
+    let Term::Global { name: of, .. } = &*spine(&ty).0 else { return hole() };
+    let f = match &**of {
+        I64 => I64_EQ.into(),
+        BOOL => STD_EQ_BOOL.into(),
+        STR => STR_EQ.into(),
+        of => match recorded(m.g, of, "std.Equal.eq") {
+            Some(f) if !m.g.contains_key(format!("{of}.eq").as_str()) => f,
+            _ => Name::from(format!("{of}.eq")),
+        },
+    };
+    by_values(m, ctx, &f, &[a, b])
 }
 
 /// The field `name` of `of`: a match with one arm that is this field (6.4). Its type can mention the fields before it.

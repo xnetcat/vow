@@ -197,6 +197,8 @@ pub(crate) struct Checker<'g> {
     pub(crate) in_proc: bool,
     /// Checking the value of a `const`, which the compiler has to compute.
     pub(crate) in_constant: bool,
+    /// Whether an operand could not be told to be a number, which is an error that stays ([`Checker::as_number`]).
+    pub(crate) no_number: bool,
     /// Number of lambdas around the current term.
     pub(crate) lam_depth: u32,
     /// The loops around the current term, innermost last.
@@ -274,6 +276,7 @@ impl<'g> Checker<'g> {
             diags: Vec::new(),
             in_proc,
             in_constant: false,
+            no_number: false,
             lam_depth: 0,
             loops: Vec::new(),
             proc_uses: 0,
@@ -1234,7 +1237,7 @@ impl<'g> Checker<'g> {
         let t = &*t;
         let Term::Match { scrut, eq_name, motive, arms, borrow: lent, span, .. } = t else { return Err(()) };
         let (se, sty) = self.infer(ctx, scrut, mode, Pos::Place)?;
-        let borrow = self.borrows(ctx, &se) || (*lent && self.lends_whole(ctx, scrut, (&se, &sty), mode)?);
+        let borrow = self.borrows(ctx, &se) || (*lent && self.lends_whole(ctx, (scrut, arms), (&se, &sty), mode)?);
         let first = match arms.as_slice() {
             [a] if &*a.ctor == WITH => {
                 let of = self.unrefined(&sty);

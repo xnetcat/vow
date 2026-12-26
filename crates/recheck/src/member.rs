@@ -16,9 +16,11 @@ use vow_core::{Decl, Mult, Name, Span, Term, TermRef};
 
 use crate::check::{err, Checker, Mode, Pos};
 use crate::codes::*;
+use crate::computed::unrefined;
 use crate::decl_terms;
 use crate::env::*;
 use crate::machine::{Ctx, R};
+use crate::statement::is_refinement;
 
 /// The member that a parameter with this name is for. Only the parser makes a name with a dot.
 pub(crate) fn asked(name: &str) -> Option<&str> {
@@ -32,6 +34,12 @@ pub(crate) fn asked(name: &str) -> Option<&str> {
 /// its name, too, and there is no parameter with the name of the service before it.
 pub(crate) fn asked_of<'n>(name: &'n str, of: &str) -> Option<&'n str> {
     name.strip_prefix(of)?.strip_prefix('.')
+}
+
+/// Whether a refinement (5.11) has the member `member` of the type of its values, and none of its own. Not `std.Add.add`,
+/// which gives a value for which nobody has shown the condition.
+pub(crate) fn is_of_values(member: &str) -> bool {
+    matches!(member.rsplit_once('.'), Some(("std.Ord" | "std.Equal" | "std.Show", _)))
 }
 
 /// Whether the variable `idx` is the parameter for a member of a type parameter.
@@ -172,7 +180,10 @@ impl Checker<'_> {
         match &*head {
             Term::Var { idx, .. } if args.is_empty() => Ok(Self::of_variable(ctx, *idx, member)),
             Term::Global { name, .. } => {
-                let Some(f) = recorded(self.m.g, name, member) else { return Ok(None) };
+                let Some(f) = recorded(self.m.g, name, member) else {
+                    let values = if is_of_values(member) { self.values_of(ctx, ty)? } else { None };
+                    return values.map_or(Ok(None), |of| self.of_values(ctx, ty, &of, member, proof));
+                };
                 if proof && self.parameters(&f).iter().any(|(m, p)| *m == Mult::Ghost && asked(p).is_some()) {
                     let names = self.rests_on(ctx, &f, &args)?;
                     let whole = app(apps(global(&f), &args), mk(Term::LeftOut { span: vow_core::Span::NONE }));
@@ -183,6 +194,64 @@ impl Checker<'_> {
             }
             _ => Ok(None),
         }
+    }
+
+    /// The type of the values of `ty`, when that is a refinement, or a refinement of one.
+    fn values_of(&self, ctx: &Ctx, ty: &TermRef) -> R<Option<TermRef>> {
+        let (mut head, mut args) = self.head_of(ctx, ty)?;
+        let mut values = None;
+        loop {
+            let Term::Global { name, .. } = &*head else { return Ok(values) };
+            let Some(Kind::Data { decl, .. }) = self.m.g.get(name).map(|g| &g.kind) else { return Ok(values) };
+            if !is_refinement(decl) || args.len() != decl.params.len() {
+                return Ok(values);
+            }
+            self.m.tick(1)?;
+            let of = self.m.rebind(&decl.ctors[0].fields[0].ty, &args, 0)?;
+            (head, args) = self.head_of(ctx, &of)?;
+            values = Some(of);
+        }
+    }
+
+    /// The member `member` of the refinement `ty`, whose values are of the type `of`: `fn(a, b) => V.std.Ord.le(a.self, b.self)`.
+    fn of_values(&mut self, ctx: &mut Ctx, ty: &TermRef, of: &TermRef, member: &str, proof: bool) -> R<Option<TermRef>> {
+        let Some(f) = self.member(ctx, of, member, proof)? else { return Ok(None) };
+        // Its type is that of the function of the interface, for this type and the members before.
+        let Some(mut rest) = self.m.g.get(member).map(|g| g.ty.clone()) else { return Ok(None) };
+        while let Term::Pi { mult, name, cod, .. } = &*rest.clone() {
+            let arg = match asked(name) {
+                None => ty.clone(),
+                // No type mentions a proof, or the member itself.
+                Some(m) if *mult == Mult::Ghost || m == member => global(vow_core::builtins::UNIT_UNIT),
+                Some(m) => match self.member(ctx, ty, m, false)? {
+                    Some(t) => t,
+                    None => return Ok(None),
+                },
+            };
+            rest = self.m.subst1(cod, &arg)?;
+            if asked(name) == Some(member) {
+                break;
+            }
+        }
+        let refinement = self.head_of(ctx, ty)?.0;
+        let mut binders = Vec::new();
+        while let Term::Pi { mult, name, dom, cod, .. } = &*rest.clone() {
+            binders.push((*mult, name.clone(), dom.clone()));
+            ctx.e.push(crate::machine::Entry { name: name.clone(), ty: dom.clone(), mult: *mult, def: None });
+            rest = cod.clone();
+        }
+        let n = binders.len();
+        let mut body = self.m.shift(&f, u32::try_from(n).unwrap_or(u32::MAX));
+        for ((_, _, dom), idx) in binders.iter().zip((0..u32::try_from(n).unwrap_or(u32::MAX)).rev()) {
+            let is_value = matches!((&*spine(dom).0, &*refinement),
+                (Term::Global { name: a, .. }, Term::Global { name: b, .. }) if a == b);
+            let arg = if is_value { unrefined(&self.m, ctx, var(idx), None) } else { var(idx) };
+            body = body.map(|b| app(b, arg));
+        }
+        ctx.pop(n);
+        let span = vow_core::Span::NONE;
+        let lambda = binders.into_iter().rev().fold(body?, |body, (mult, name, dom)| mk(Term::Lam { mult, name, dom, body, span }));
+        Ok(Some(lambda))
     }
 
     /// The call of the member `name` for the type with the parameters `of`, without the arguments of its own.
@@ -225,7 +294,8 @@ impl Checker<'_> {
                     continue;
                 }
                 seen.push((TermRef::clone(ty), m.to_string()));
-                let (head, args) = self.head_of(ctx, ty)?;
+                let values = if is_of_values(m) { self.values_of(ctx, ty)? } else { None };
+                let (head, args) = self.head_of(ctx, values.as_ref().unwrap_or(ty))?;
                 let Term::Global { name, .. } = &*head else { continue };
                 let Some(f) = recorded(self.m.g, name, m) else { continue };
                 if !out.contains(&f) {

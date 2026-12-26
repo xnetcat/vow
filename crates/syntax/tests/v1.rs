@@ -455,10 +455,14 @@ fn the_interfaces_of_the_operators_are_found_in_a_text() {
         ("std.not(std.Equal.eq(a, b))", "std.Equal"),
         ("std.Mul", "std.Mul"),
         ("// std.Show", "std.Show"),
+        ("where T: std . Ord {", "std . Ord"),
+        ("std\n  .Add", "std\n  .Add"),
     ] {
         assert_eq!(named(src).as_deref(), Some(name), "{src}");
     }
-    for src in ["", "std.", "std.Order", "my.std.Ord", "xstd.Ord", "std.Ord_x", "Ord", "std.ord", "é.std.Ord", "std.é"] {
+    for src in
+        ["", "std.", "std.Order", "my.std.Ord", "xstd.Ord", "std.Ord_x", "Ord", "std.ord", "é.std.Ord", "std.é", "std Ord", "std . x.Ord"]
+    {
         assert_eq!(named(src), None, "{src}");
     }
 }

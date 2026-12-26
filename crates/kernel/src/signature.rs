@@ -41,8 +41,8 @@ pub(crate) fn is_no_value(t: &Term) -> bool {
     matches!(t, Term::Global { name, span } if &**name == UNIT_UNIT && span.start == span.end && *span != Span::NONE)
 }
 
-/// What to write instead of an operator on `i64` when an operand has the type `actual`.
-fn operand_hint(head: &Term, actual: &str) -> Option<String> {
+/// What to write instead of an operator on `i64` when the operand with the number `operand` has the type `actual`.
+fn operand_hint(head: &Term, actual: &str, operand: usize) -> Option<String> {
     let Term::Global { name, .. } = head else { return None };
     let hint = match actual {
         _ if !name.starts_with("i64.") => return None,
@@ -56,6 +56,12 @@ fn operand_hint(head: &Term, actual: &str) -> Option<String> {
         _ => None,
     };
     if let (None, Some(i)) = (hint, operator(name)) {
+        // `3 < x` and `-x`: no instance helps.
+        if operand > 0 {
+            return Some(format!(
+                "hint: the first operand is a number, so this one has to be a number, too; with an instance of `{i}` the operator stands between two values of `{actual}`"
+            ));
+        }
         return Some(format!(
             "hint: this operator is for numbers and for types with an instance of `{i}`: `instance {i}({actual}) {{ .. }}` beside the type, or `where {actual}: {i}` if it is a type parameter"
         ));
@@ -138,7 +144,7 @@ impl Checker<'_> {
             }
             None => {
                 let actual = self.diags.last().and_then(|d| d.notes.iter().find_map(|n| n.strip_prefix("actual: ")));
-                let Some(hint) = actual.and_then(|a| operand_hint(head, a)) else { return };
+                let Some(hint) = actual.and_then(|a| operand_hint(head, a, i)) else { return };
                 hint.to_string()
             }
         };

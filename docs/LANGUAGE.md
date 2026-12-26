@@ -1268,7 +1268,8 @@ proc main() { print_line($"{least(4, 3)} {least(Seat.at(1, 2), Seat.at(0, 5)).ro
 4. **One instance.** `D` is the name of a type. There is at most one `instance I(D)` in a program (`E1125`), and it stands in the file of `I` or
    in the file of `D` (`E1124`). So who sees both sees the instance too, no import changes which one it is, and a second order for a type
    is a type of its own or an argument (6). The name of the type decides: `I.f` for a `Pair(i64, Str)` is `Pair.I.f`, with what this asks for `i64` and `Str`.
-   Nothing is searched or tried and given up. A refinement type (5.11) is a type of its own here; another name of a type is not.
+   Nothing is searched or tried and given up. A refinement type (5.11) is a type of its own for the interfaces of a program, but not for those of
+   the library below; another name of a type is none anywhere.
    When the arguments of a call have two types with an instance each, as a `Month` and an `i64` can, the call says which it means:
    `least(Month, m, 2)`. The order of the arguments never decides (`E1127`). The two types can also be inside of arguments: in the result of a
    function, in a call such as `id(2)`, in a constructor.
@@ -1301,12 +1302,19 @@ them has that module without an import, so a program that needs none of them doe
 | `std.Add`, `std.Sub`, `std.Mul` | `add`, `sub`, `mul`, without laws | `a + b`, `a - b`, `a * b` |
 | `std.Show` | `show`, to `Str` | `$"{a}"`, for a type without `D.show` |
 
-`i64` has all of them, `Bool` and `Str` have `std.Ord` and `std.Show`, `Bool` `std.Equal` too. `f64` has none: with a NaN `<=.` is not total. An operator for numbers stays
-the builtin, also for a refinement of `i64`. For `Str` and `Bool` `a <= b` is `std.le_str(a, b)` and `std.le_bool(a, b)`, in every program; their instances have the same functions. With `where T: std.Ord` a function can write `a <= b` for a `T`; both operands are lent.
+`i64` has all of them, `Bool` and `Str` have `std.Ord`, `std.Equal` and `std.Show`. `f64` has none: with a NaN `<=.` is not total. The type of the first operand says which
+operator it is, however the operand is written. An operator for numbers stays the builtin. For `Str` and `Bool` `a <= b` is `std.le_str(a, b)` and `std.le_bool(a, b)`, in every program; their instances have the same functions. With `where T: std.Ord` a function can write `a <= b` for a `T`; both operands are lent.
+The value of a `const` can have the operators of numbers, `Str` and `Bool`; one that calls the function of an instance is `E1105`.
+
+**Refinements** have these operators from the type of their values, and never others: for `type P = V where ..` `p <= q` compares the two `V`s, and so does a function with `where T: std.Ord`
+that is called for `P`. The laws of `V` hold for fewer values, too. An `instance std.Ord(P)` would be a second meaning, so it is an error (`E1123`) that names the type to write it for. The
+same holds for a refinement of `i64`, and `p[i]` is `V.at`. A type with another order is a type around `V`: `type Down { of(v: V) }`.
 
 **`by derive`.** `instance std.Ord(D) by derive` compares the constructors in their order and then the fields from the first to the last, each by its own
 `std.Ord`. `instance std.Equal(D) by derive` takes the `D.eq` of `derive (eq)`. The laws are proved from those of the fields. `D` cannot contain itself or have more than 24
-constructors, and an order needs that there is no `D.le` yet (`E1129`). For an interface of a program `by derive` takes the functions `D.f` that the type has.
+constructors, unless none has a field that is compared, and the squares of the numbers of fields of its constructors are at most 2,500 in sum: 50 fields of one constructor, or 10 of each of 24. An order needs that there is no `D.le` yet (`E1129`).
+A type with `derive (eq)` and a field `Box(P)` for a refinement `P` has a `D.eq` that calls `P.eq`, for which these laws are not proved: write the field as `Box(V)`, or leave `derive (eq)` out and write the instance by hand. An
+instance for a type that has a `D.eq` can also call it, `fn eq(a, b) { D.eq(a, b) }`, and prove the laws by hand; any other function is an error (`E1126`). For an interface of a program `by derive` takes the functions `D.f` that the type has.
 
 ```vow
 type Name : Own { of(last: Str, first: Str, age: i64) }
@@ -1493,7 +1501,7 @@ so in `body` `auto` knows `a <= i` and `i < b`. `a` and `b` are computed once, b
   of `body`. The whole has the last `s` as its value. `where` adds conditions that hold at the start of every round; `i` and `s` may stand in them, and `i` is `b` at the end.
 - `for x in v { body }` goes through the elements of an `Array`, `vec.Vec`, `Str`, `Bytes`, `I32s`, `I16s` or `F32s`, or of a type `D` with `D.at` (3.7) and
   `fn D.len(a: D) -> i64`: those from 0 to `D.len(v)`, which has to give the conditions of `D.at`. An element that may be copied is, one of a linear type is
-  another name for `v[i]` (7.3), so `body` can look at it and not consume it. `v` has to be a variable or a part of one (`E0125`).
+  another name for `v[i]` (7.3), so `body` can look at it and not consume it. A `D.at` that makes a new value of a linear type in each call has nothing to lend (`E1101`): count with `for i in 0..n` there. `v` has to be a variable or a part of one (`E0125`).
 - `continue()` goes on with the next number and `continue(s)` with this value, `break()` and `break(s)` end the loop (`E0124` for more values).
   They stand in tail positions, as in a `loop`.
 
@@ -2662,7 +2670,7 @@ code is missing here):
 | `E1090` | A `derive` that makes something it may not: a name that is not below that of the type, an `axiom`, an `extern`, an `import` |
 | `E1091` | A name in what a `derive` made that means a field, a constructor or a variable, but also something that the `derive` sees or that the type means by it |
 | `E1100` | `==` or `!=` between values of a type that has no function for it |
-| `E1101` | `match ref` on a new value, which nothing would free |
+| `E1101` | `match ref` on a new value, which nothing would free, or a `for` over elements that are such values |
 | `E1102` | The name of a constructor used as `other => ..` for the rest |
 | `E1103` | `with { .. }` on a value whose type does not have exactly one constructor |
 | `E1104` | A value for which the condition of a refinement type is not known, or false |
@@ -2670,7 +2678,7 @@ code is missing here):
 | `E1120` | An interface that is not about one type, asks for nothing, or has a member twice, without a name or without parameters |
 | `E1121` | Something that is no interface after `instance`, or after `T:` in a `where` |
 | `E1122` | `where T: Name` for something that is no type parameter, or in a declaration that cannot ask for it |
-| `E1123` | An instance for something that is no type, or for only some of the types that a type with parameters makes |
+| `E1123` | An instance for something that is no type, or for only some of the types that a type with parameters makes; one of `std.Ord` and the like for a refinement |
 | `E1124` | An instance that is neither in the file of its interface nor in that of its type |
 | `E1125` | A second instance of an interface for a type |
 | `E1126` | An instance that lacks a function or an instance that its interface asks for, or has a member that does not fit |
@@ -3099,14 +3107,14 @@ fn std.cmp_ends(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> E
 fn std.cmp_str_from_sign(ref a: Str, ref b: Str, i: i64, ghost lo: 0 <= i) -> std.cmp_str_from(a, b, i, lo) == -std.cmp_str_from(b, a, i, lo) decreases Str.len(a) - i  // the other way round `std.cmp_str` has the other sign
 fn std.cmp_str_from_trans(ref a: Str, ref b: Str, ref c: Str, i: i64, ghost lo: 0 <= i) -> std.cmp_str_from(a, c, i, lo) <= 0 where ab: std.cmp_str_from(a, b, i, lo) <= 0, bc: std.cmp_str_from(b, c, i, lo) <= 0 decreases Str.len(a) - i  // `std.cmp_str` is transitive
 fn std.or_true(ghost p: Bool) -> p || true  // a part of the proofs of `by derive` (5.12), like those that follow
-fn std.clause(ghost goal: Bool, ghost x: Bool, ghost y: Bool, ghost p: goal || !x || !y, ghost h: x, ghost k: y) -> goal  // a law from its clause and its conditions
+fn std.clause(ghost goal: Bool, ghost x: Bool, ghost y: Bool, ghost p: !x || !y || goal, ghost h: x, ghost k: y) -> goal  // a law from its clause and its conditions
 fn std.order_by(ab: Bool, ba: Bool, rest: Bool) -> Bool  // the order of two values from that of their first fields, both ways, and that of the rest
 fn std.ordered(ab: Bool, ba: Bool, bc: Bool, cb: Bool, ac: Bool, ca: Bool) -> Bool  // whether the six comparisons of three values are those of an order
 fn std.order_clause(ghost T: Own, ref a: T, ref b: T, ref c: T) -> !std.Ord.le(a, b) || !std.Ord.le(b, c) || std.Ord.le(a, c) where T: std.Ord  // `le_trans` as a clause
 fn std.order_of(ghost T: Own, ghost a: T, ghost b: T, ghost c: T) -> std.ordered(std.Ord.le(a, b), std.Ord.le(b, a), std.Ord.le(b, c), std.Ord.le(c, b), std.Ord.le(a, c), std.Ord.le(c, a)) where T: std.Ord  // those of an instance of `std.Ord` are
 fn std.order_first(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost xy: Bool, ghost yx: Bool, ghost yz: Bool, ghost zy: Bool, ghost xz: Bool, ghost zx: Bool, ghost p: std.ordered(ab, ba, bc, cb, ac, ca), ghost q: std.ordered(xy, yx, yz, zy, xz, zx)) -> std.ordered(std.order_by(ab, ba, xy), std.order_by(ba, ab, yx), std.order_by(bc, cb, yz), std.order_by(cb, bc, zy), std.order_by(ac, ca, xz), std.order_by(ca, ac, zx))  // so are those with one more field in front
 fn std.order_total(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.ordered(ab, ba, bc, cb, ac, ca)) -> ab || ba  // one of two values is at most the other
-fn std.order_step(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.ordered(ab, ba, bc, cb, ac, ca)) -> ac || !ab || !bc  // transitivity, as a clause
+fn std.order_step(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.ordered(ab, ba, bc, cb, ac, ca)) -> !ab || !bc || ac  // transitivity, as a clause
 fn std.both(p: Bool, q: Bool) -> Bool  // `p && q`
 fn std.both_hold(ghost p: Bool, ghost q: Bool, ghost x: p, ghost y: q) -> std.both(p, q)  // `p && q` from both
 fn std.same(ab: Bool, ba: Bool, bc: Bool, cb: Bool, ac: Bool, ca: Bool) -> Bool  // whether the six comparisons of three values are those of an equality
@@ -3114,8 +3122,8 @@ fn std.same_sides(ghost T: Own, ref a: T, ref b: T) -> std.eq_bool(std.Equal.eq(
 fn std.same_clause(ghost T: Own, ref a: T, ref b: T, ref c: T) -> !std.Equal.eq(a, b) || !std.Equal.eq(b, c) || std.Equal.eq(a, c) where T: std.Equal  // `eq_trans` as a clause
 fn std.same_of(ghost T: Own, ghost a: T, ghost b: T, ghost c: T) -> std.same(std.Equal.eq(a, b), std.Equal.eq(b, a), std.Equal.eq(b, c), std.Equal.eq(c, b), std.Equal.eq(a, c), std.Equal.eq(c, a)) where T: std.Equal  // those of an instance of `std.Equal` are
 fn std.same_both(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost xy: Bool, ghost yx: Bool, ghost yz: Bool, ghost zy: Bool, ghost xz: Bool, ghost zx: Bool, ghost p: std.same(ab, ba, bc, cb, ac, ca), ghost q: std.same(xy, yx, yz, zy, xz, zx)) -> std.same(std.both(ab, xy), std.both(ba, yx), std.both(bc, yz), std.both(cb, zy), std.both(ac, xz), std.both(ca, zx))  // so are those of two fields together
-fn std.same_sym(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.same(ab, ba, bc, cb, ac, ca)) -> ba || !ab || !true  // symmetry, as a clause
-fn std.same_step(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.same(ab, ba, bc, cb, ac, ca)) -> ac || !ab || !bc  // transitivity, as a clause
+fn std.same_sym(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.same(ab, ba, bc, cb, ac, ca)) -> !ab || !true || ba  // symmetry, as a clause
+fn std.same_step(ghost ab: Bool, ghost ba: Bool, ghost bc: Bool, ghost cb: Bool, ghost ac: Bool, ghost ca: Bool, ghost p: std.same(ab, ba, bc, cb, ac, ca)) -> !ab || !bc || ac  // transitivity, as a clause
 ```
 
 ### Floats (`std/builtins.vow`)

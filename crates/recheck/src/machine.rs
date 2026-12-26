@@ -84,6 +84,11 @@ fn hole() -> TermRef {
     mk(Term::Hole { span: Span::NONE })
 }
 
+/// What the name after `with` stands for in the arm that a `match` on `val` takes.
+fn is_itself(ty: Option<TermRef>, val: &TermRef) -> TermRef {
+    mk(Term::Refl { ty: ty.unwrap_or_else(hole), val: val.clone(), span: Span::NONE })
+}
+
 impl<'g> Machine<'g> {
     pub fn new(g: &'g Globals, fuel: u64, span: Span) -> Self {
         Machine {
@@ -599,6 +604,27 @@ impl<'g> Machine<'g> {
         }
     }
 
+    /// `rebind(body, vals, 0)`, but a `match` on one of the values that is written as a constructor becomes its arm, with the
+    /// fields as further values. The other arms are not used, and for a type with many constructors they are most of the work.
+    fn opened(&self, body: &TermRef, mut vals: Vec<TermRef>) -> R<TermRef> {
+        let mut body = body;
+        while let Term::Match { scrut, scrut_ty, eq_name, arms, .. } = &**body {
+            let Term::Var { idx, .. } = &**scrut else { break };
+            let Some(value) = vals.len().checked_sub(*idx as usize + 1).and_then(|i| vals.get(i)).cloned() else { break };
+            let Some((data, ci, args)) = self.ctor_app(&value) else { break };
+            let Some(c) = data.ctors.get(ci) else { break };
+            let Some(arm) = arms.iter().find(|a| a.ctor == c.name && a.binders.len() == c.fields.len()) else { break };
+            self.tick(1)?;
+            let ty = scrut_ty.as_ref().filter(|_| eq_name.is_some()).map(|t| self.rebind(t, &vals, 0)).transpose()?;
+            vals.extend_from_slice(&args[data.params.len()..]);
+            if eq_name.is_some() {
+                vals.push(is_itself(ty, &value));
+            }
+            body = &arm.body;
+        }
+        self.rebind(body, &vals, 0)
+    }
+
     fn int_of(&self, ctx: &Ctx, t: &TermRef) -> R<Option<i64>> {
         Ok(match &*self.whnf(ctx, t)? {
             Term::Int { value, .. } => Some(*value),
@@ -619,7 +645,7 @@ impl<'g> Machine<'g> {
                         return Ok(None);
                     }
                 }
-                let b = self.rebind(body, &args[..*arity], 0)?;
+                let b = self.opened(body, args[..*arity].to_vec())?;
                 Ok(Some(apps(b, &args[*arity..])))
             }
             Kind::Length => {
@@ -682,10 +708,9 @@ impl<'g> Machine<'g> {
                 }
                 let mut vals: Vec<TermRef> = args[data.params.len()..].to_vec();
                 if eq_name.is_some() {
-                    let ty = scrut_ty.clone().unwrap_or_else(hole);
-                    vals.push(mk(Term::Refl { ty, val: scrut.clone(), span: Span::NONE }));
+                    vals.push(is_itself(scrut_ty.clone(), scrut));
                 }
-                Some(self.rebind(&arm.body, &vals, 0)?)
+                Some(self.opened(&arm.body, vals)?)
             }
             Term::EqElim { proof, base, .. } => matches!(&*self.whnf(ctx, proof)?, Term::Refl { .. }).then(|| base.clone()),
             _ => None,

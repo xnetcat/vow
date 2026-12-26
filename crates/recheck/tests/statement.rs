@@ -9,6 +9,7 @@ use vow_core::foreign::{CArg, CType, Foreign};
 use vow_core::{DataDecl, Decl, Link, Sort, Span};
 use vow_kernel::Env;
 use vow_recheck::statement::{words, Statements};
+use vow_recheck::Rechecker;
 use vow_syntax::{parse_file_expanding, Globals, ParseOptions};
 
 /// Files that were parsed and checked, with their texts and what `derive` wrote.
@@ -727,6 +728,12 @@ fn types_that_are_computed() {
          fn P.eq(a: P, b: P) -> Bool {{ a.x == b.x }} fn is(a: i64, b: i64) -> Bool {{ a == b }} "
     );
     let short = short.as_str();
+    // The operators of a type with instances, and of the two builtin types that have an order.
+    let instances = format!(
+        "{op} type V {{ v(x: i64) }} instance std.Ord(V) by derive instance std.Equal(V) {{ fn eq(a, b) {{ a.x == b.x }} }} \
+         instance std.Add(V) {{ fn add(a, b) {{ V.v(a.x + b.x) }} }} "
+    );
+    let instances = instances.as_str();
     let by = "fn By(ghost n: i64, k: Vek(n)) -> Type { (a: Vek(n)) -> i64 } type Vek(n: i64) { v(x: i64) } ".to_string();
     // A type is declared before it is used.
     let by = by.split_once("type").map(|(f, t)| format!("type{t} {f}")).expect("both");
@@ -797,6 +804,11 @@ fn types_that_are_computed() {
         (short, "(l: Low, f: Op(l.x == 1))", &["(l: Low, f: Op(l.y == 1))"]),
         (short, "(b: Bool, f: Op(b == true))", &["(b: Bool, f: Op(b == false))", "(b: Bool, f: Op(b != true))"]),
         (short, "(f: Op(is(P.p(1, 2).y, 2)))", &["(f: Op(is(P.p(1, 2).x, 2)))"]),
+        (instances, "(a: V, b: V, f: Op(a < b))", &["(a: V, b: V, f: Op(b < a))", "(a: V, b: V, f: Op(a <= b))", "(a: V, b: V, f: Op(a == b))"]),
+        (instances, "(a: V, b: V, f: Op(a in b..a))", &["(a: V, b: V, f: Op(a in b..=a))", "(a: V, b: V, f: Op(b in b..a))"]),
+        (instances, "(a: V, b: V, f: Op(a + b == b))", &["(a: V, b: V, f: Op(b + a == b))", "(a: V, b: V, f: Op(a + b != b))"]),
+        (op, "(a: Bool, b: Bool, f: Op(a < b))", &["(a: Bool, b: Bool, f: Op(b < a))", "(a: Bool, b: Bool, f: Op(a <= b))"]),
+        (op, "(ghost a: Str, ghost b: Str, ghost f: Op(a <= b))", &["(ghost a: Str, ghost b: Str, ghost f: Op(b <= a))"]),
         (op, "(ghost h: Eq((x: Op(true)) -> i64, fn(x: Op(true)) => 1, fn(x) => 1))", &["(ghost h: Eq((x: Op(true)) -> i64, fn(x: Op(false)) => 1, fn(x) => 1))"]),
     ]
     .iter()
@@ -1411,6 +1423,190 @@ instance std.Ord(Name) by derive
             ("std.Ord(Name) by derive", "std.Equal(Name) by derive"),
         ],
     );
+}
+
+/// A refinement has the functions of the type of its values, and the text says which type that is.
+#[test]
+fn members_of_a_refinement() {
+    changes(
+        "type V { v(x: i64) }
+instance std.Ord(V) by derive
+type P = V where 0 < self.x
+type Two(A: Own, B: Own) : Own { two(a: A, b: B) }
+instance std.Ord(Two(A: Own, B: Own)) where A: std.Ord, B: std.Ord by derive
+type G(A: Own, B: Own, n: i64) : Own = Two(A, B) where true
+fn first(ghost T: Own, ref p: T, ref q: T) -> Bool where T: std.Ord { p <= q }
+fn a(p: P, q: P) -> i64 where std.Ord.le(P, p, q) { 1 }
+fn b(r: P, s: P) -> i64 where first(P, r, s) { 1 }
+fn c(t: P, u: P) -> i64 where first(t, u) { 1 }
+fn d(v: P, w: P) -> i64 where v in w..=w { 1 }
+fn e(ref g: G(P, i64, 3), ref h: G(P, i64, 3)) -> i64 where std.Ord.le(G(P, i64, 3), g, h) { 1 }
+fn f(ghost A: Own, ref k: G(A, i64, 3), ref l: G(A, i64, 3)) -> i64 where A: std.Ord, std.Ord.le(G(A, i64, 3), k, l) { 1 }
+",
+        &[
+            ("std.Ord.le(P, p, q)", "std.Ord.le(P, q, p)"),
+            ("std.Ord.le(P, p, q)", "std.Ord.le(i64, p, q)"),
+            ("std.Ord.le(P, p, q)", "std.Ord.le(G(P, P, 3), p, q)"),
+            ("first(P, r, s)", "first(V, r, s)"),
+            ("first(P, r, s)", "first(P, s, r)"),
+            ("first(t, u)", "first(u, t)"),
+            ("first(t, u)", "t <= u"),
+            ("v in w..=w", "v in w..w"),
+            ("std.Ord.le(G(P, i64, 3), g, h)", "std.Ord.le(G(V, i64, 3), g, h)"),
+            ("std.Ord.le(G(P, i64, 3), g, h)", "std.Ord.le(G(i64, P, 3), g, h)"),
+            ("std.Ord.le(G(P, i64, 3), g, h)", "std.Ord.le(P, g, h)"),
+            ("std.Ord.le(G(A, i64, 3), k, l)", "std.Ord.le(G(i64, i64, 3), k, l)"),
+            ("std.Ord.le(G(A, i64, 3), k, l)", "std.Ord.le(A, k, l)"),
+        ],
+    );
+}
+
+/// What the table below has for each type.
+const TYPES: &str = "type V { v(x: i64) }
+instance std.Add(V) { fn add(a, b) { V.v(a.x + b.x) } }
+instance std.Sub(V) { fn sub(a, b) { V.v(a.x - b.x) } }
+instance std.Mul(V) { fn mul(a, b) { V.v(a.x * b.x) } }
+instance std.Ord(V) by derive
+instance std.Equal(V) { fn eq(a, b) { a.x == b.x } }
+instance std.Show(V) { fn show(a) { Str.from_i64(a.x) } }
+type Low = i64 where self < 100
+type P = V where self.x < 100
+fn V.at(v: V, i: i64) -> V where 0 <= i { V.v(v.x + i) }
+";
+
+/// Where an operator can stand, and for which types.
+#[derive(Clone, Copy, PartialEq)]
+enum Form {
+    /// It gives a number or a truth value.
+    Plain,
+    /// It needs `+`, `-` or `*`, which `Str` and `Bool` do not have.
+    Arithmetic,
+    /// It makes a string, which something has to own.
+    Text,
+    /// It looks at an element.
+    Index,
+}
+
+/// Every operator in every place for every type: it is accepted where 5.12 says so, and then both checkers accept it and
+/// the second reader finds what the text says.
+#[test]
+fn every_operator_for_every_type_in_every_place() {
+    use Form::{Arithmetic, Index, Plain, Text};
+    let forms = [
+        ("a < b", Plain),
+        ("a <= b", Plain),
+        ("a > b", Plain),
+        ("a >= b", Plain),
+        ("a == b", Plain),
+        ("a != b", Plain),
+        ("a in b..c", Plain),
+        ("a in b..=c", Plain),
+        ("!(a in b..c)", Plain),
+        ("a <= b && b < c || a == c", Plain),
+        ("(a < b) == (b < c)", Plain),
+        ("(if d { a } else { b }) < c", Plain),
+        ("(if d { a } else { b }) == c", Plain),
+        ("(if d { a } else { b }) in b..=c", Plain),
+        ("a + b == b", Arithmetic),
+        ("b == a + b", Arithmetic),
+        ("(a + b) == b", Arithmetic),
+        ("a + b == b + a", Arithmetic),
+        ("a - b != a * b", Arithmetic),
+        ("a + b < b", Arithmetic),
+        ("b < a + b", Arithmetic),
+        ("a - b - c <= a * b * c", Arithmetic),
+        ("(a + b) * c in b..c", Arithmetic),
+        ("a in b..=b + c", Arithmetic),
+        ("(if d { a } else { b }) + a == c", Arithmetic),
+        ("(if d { a } else { b }) * a < c", Arithmetic),
+        ("a + (if d { a } else { b }) == c", Arithmetic),
+        ("(match d { true => a + b, false => b }) - c == c", Arithmetic),
+        ("$\"{a}\" == $\"{b}\"", Text),
+        ("$\"{a} {b}\" < $\"{c}\"", Text),
+        ("a[1] == b", Index),
+        ("a[1] + b <= b[2] - a", Index),
+        ("a[1][2] in b..c[0]", Index),
+    ];
+    // The type, its values in a constant, and what comes before the parameters and after them.
+    let types = [
+        ("i64", ["1", "2", "3"], "", ""),
+        ("Low", ["1", "2", "3"], "", ""),
+        ("V", ["V.v(1)", "V.v(2)", "V.v(3)"], "", ""),
+        ("P", ["V.v(1)", "V.v(2)", "V.v(3)"], "", ""),
+        ("Str", ["\"a\"", "\"b\"", "\"c\""], "", ""),
+        ("Bool", ["false", "true", "true"], "", ""),
+        ("T", [""; 3], "ghost T: Type, ", "T: std.Ord, T: std.Equal, T: std.Show, T: std.Add, T: std.Sub, T: std.Mul"),
+    ];
+    // `text` with the letters a, b, c and d replaced where they are words.
+    let with = |text: &str, values: &[&str]| {
+        let mut out = String::new();
+        for part in text.split_inclusive(|c: char| !c.is_alphanumeric()) {
+            let word = part.trim_end_matches(|c: char| !c.is_alphanumeric());
+            let value = ["a", "b", "c", "d"].iter().position(|v| *v == word).map_or(word, |i| values[i]);
+            out += value;
+            out += &part[word.len()..];
+        }
+        out
+    };
+    let table = |(ty, values, before, bounds): (&str, [&str; 3], &str, &str)| {
+        let mut c = base();
+        c.add(TYPES, false);
+        let by = if ty == "Str" { "ref " } else { "" };
+        let params = format!("{before}{by}a: {ty}, {by}b: {ty}, {by}c: {ty}, d: Bool");
+        let only = if bounds.is_empty() { String::new() } else { format!(" where {bounds}") };
+        let and = if bounds.is_empty() { String::new() } else { format!("{bounds}, ") };
+        let mut text = String::new();
+        for (n, (form, kind)) in forms.iter().enumerate() {
+            let has = match kind {
+                Plain | Text => true,
+                Arithmetic => !matches!(ty, "Str" | "Bool"),
+                Index => matches!(ty, "V" | "P"),
+            };
+            let mut cases = vec![
+                (has, format!("fn cond{n}({params}) -> i64 where {and}{form} {{ 1 }}\n")),
+                (has, format!("fn law{n}({params}) -> Eq(Bool, {form}, {form}){only} {{ refl(Bool, {form}) }}\n")),
+                // The branch would move a borrowed string.
+                (
+                    has && *kind != Text && !(ty == "Str" && form.contains("if ")),
+                    format!("fn body{n}({params}) -> Bool{only} {{ {form} }}\n"),
+                ),
+            ];
+            if bounds.is_empty() {
+                let sort = if ty == "Str" { " : Own" } else { "" };
+                cases.push((has, format!("type D{n}{sort} {{ d(a: {ty}, b: {ty}, c: {ty}, d: Bool, ghost h: {form}) }}\n")));
+                let value = with(form, &[values[0], values[1], values[2], "true"]);
+                // An instance computes, and so does a branch.
+                let known = !["if ", "match "].iter().any(|w| form.contains(w)) && !matches!(ty, "V" | "P");
+                // Of a range the values have to be numbers that are written there.
+                if !form.contains(" in ") {
+                    cases.push((has && known && *kind != Text, format!("const C{n}: Bool = {value};\n")));
+                }
+            }
+            for (accepted, case) in cases {
+                let r = c.clone().try_add(&case, false);
+                assert_eq!(r.is_ok(), accepted, "{ty}: {case}{r:?}");
+                if accepted {
+                    text += &case;
+                }
+            }
+        }
+        c.add(&text, false);
+        let mut found = c.against(&c.texts);
+        // What is in a string is not read a second time.
+        found.retain(|d| !d.ends_with(": a text with values"));
+        assert_eq!(found, [""; 0], "{ty}");
+        let mut second = Rechecker::new();
+        for name in &c.names {
+            let d = c.env.decl(name).expect("it was checked");
+            second.add(d).unwrap_or_else(|e| panic!("{ty}, {name}: {e:?}"));
+        }
+    };
+    std::thread::scope(|threads| {
+        for row in types {
+            let table = &table;
+            threads.spawn(move || vow_kernel::with_big_stack(|| table(row)));
+        }
+    });
 }
 
 /// The order of strings and of `Bool` is there without an instance (5.12).

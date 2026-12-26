@@ -549,7 +549,7 @@ impl Notes<'_> {
             let (file, mut change) = (span.file, Change::default());
             change.before(span.start, file, vec![Piece::Found(span, Slot::Element)]);
             change.replace(a.span.end, i.span.start, file, vec![", ".into()]);
-            change.replace(i.span.end, span.end, file, vec![", auto, auto)".into()]);
+            change.replace(i.span.end, span.end, file, vec![Piece::Found(span, Slot::Facts)]);
             self.add(change);
         }
     }
@@ -767,7 +767,7 @@ fn is_operand(e: &Expr) -> bool {
             | ExprKind::At { .. }
             | ExprKind::Bool(_)
     );
-    written(e) && (one || short::is_number(e))
+    written(e) && (one || short::is_arithmetic(e))
 }
 
 /// `a <= b` or `a < b`, however it is written: `a`, `b`, and whether they can be equal.

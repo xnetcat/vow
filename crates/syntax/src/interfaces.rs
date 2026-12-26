@@ -28,6 +28,7 @@ use vow_core::builtins::{GlobalKind, BOOL, I64};
 use vow_core::{Diag, FnKind, Mult, Span};
 
 use crate::ast::*;
+use crate::derive::Shape;
 use crate::implied;
 use crate::services::{absolute, at, call, named, shown, Copy, Recorder};
 use crate::similar::similar;
@@ -683,8 +684,38 @@ pub(crate) fn members(i: &Instance, env: &Env, diags: &mut Vec<Diag>) -> Vec<Mad
         );
         return Vec::new();
     }
+    if globals.refines(of).is_some() && is_operated(&i.interface.name) {
+        let mut base = of.as_str();
+        while let Some(next) = globals.refines(base) {
+            base = next;
+        }
+        let interface = &i.interface.name;
+        let message =
+            format!("`{of}` is a refinement of `{base}`: expected an instance of `{interface}` for `{base}`, found one for `{of}`");
+        let d = Diag::new(codes::INSTANCE_TYPE, i.of.span, message).note(format!(
+            "an operator takes a value of `{of}` for the `{base}` in it, so another `{interface}` would be used only at times"
+        ));
+        diags.push(if globals.instances.contains_key(&(interface.clone(), base.to_string())) {
+            d.note(format!(
+                "hint: `{base}` has this instance, and `{of}` uses it: leave this one out; for another one declare a type around `{base}`"
+            ))
+        } else {
+            d.note(format!("hint: write `instance {interface}({base}) {{ .. }}`, which `{of}` uses, too"))
+        });
+        return Vec::new();
+    }
+    let has = |interface: &str| {
+        let mut at = Some(of.as_str());
+        while let Some(t) = at {
+            if globals.instances.contains_key(&(interface.to_string(), t.to_string())) {
+                return true;
+            }
+            at = globals.refines(t).filter(|_| is_operated(interface));
+        }
+        false
+    };
     for above in &interface.above {
-        if !globals.instances.contains_key(&(above.clone(), of.clone())) {
+        if !has(above) {
             let d = Diag::new(
                 codes::INSTANCE_MEMBER,
                 i.interface.span,
@@ -736,7 +767,7 @@ pub(crate) fn members(i: &Instance, env: &Env, diags: &mut Vec<Diag>) -> Vec<Mad
     if let Some(at) = &i.derive {
         let refused = |message: String| Diag::new(codes::INSTANCE_DERIVE, at.span, message);
         match i.derived_text(globals) {
-            Ok(text) => made = text.map(|t| i.with(&t, at.span)),
+            Ok(text) => made = text.map(|(t, shape)| i.with(&t, shape, at.span)),
             Err(message) => diags.push(refused(message).note("hint: write the function between `{` and `}`")),
         }
         let failed = diags.len() > before;
@@ -762,9 +793,11 @@ pub(crate) fn members(i: &Instance, env: &Env, diags: &mut Vec<Diag>) -> Vec<Mad
         // What an operator calls must not depend on which of two functions there are.
         for w in i.members.iter().filter(|w| OPERATED.contains(&(i.interface.name.as_str(), w.name.name.as_str()))) {
             let has = format!("{of}.{}", w.name.name);
-            if globals.kind(&has).is_some() {
+            if globals.kind(&has).is_some() && !is_call_of(&w.body, &has, &w.params) {
                 let message = format!("`{of}` has the function `{has}` already: expected `by derive`, which takes it, found another one");
-                diags.push(Diag::new(codes::INSTANCE_MEMBER, w.name.span, message));
+                let names = w.params.iter().map(|p| shown(&p.name)).collect::<Vec<_>>().join(", ");
+                let hint = format!("hint: or call it, and prove the laws by hand: `{{ {has}({names}) }}`");
+                diags.push(Diag::new(codes::INSTANCE_MEMBER, w.name.span, message).note(hint));
             }
         }
         let missing: Vec<&str> =
@@ -793,6 +826,23 @@ pub(crate) fn members(i: &Instance, env: &Env, diags: &mut Vec<Diag>) -> Vec<Mad
     mine.into_iter().map(|m| i.member(m, interface, copies, derived.remove(m.name()))).collect()
 }
 
+/// Whether `body` is `f(a, b)` for the parameters `a, b`.
+fn is_call_of(body: &Expr, f: &str, params: &[Ident]) -> bool {
+    match &body.kind {
+        ExprKind::Block(b) => b.stmts.is_empty() && is_call_of(&b.tail, f, params),
+        ExprKind::Call { .. } => crate::derive::head(body).is_some_and(|(name, args)| {
+            let is_param = |(a, p): (&&Expr, &Ident)| matches!(&a.kind, ExprKind::Name(n) if *n == p.name);
+            name == f && args.len() == params.len() && args.iter().zip(params).all(is_param)
+        }),
+        _ => false,
+    }
+}
+
+/// Whether an operator calls a member of the interface `name`.
+fn is_operated(name: &str) -> bool {
+    name.strip_prefix("std.").is_some_and(|n| crate::OPERATED.contains(&n))
+}
+
 /// The members that an operator uses only when the type has no function with this name of its own.
 const OPERATED: [(&str, &str); 2] = [("std.Equal", "eq"), ("std.Show", "show")];
 
@@ -819,8 +869,8 @@ impl Derived {
 }
 
 impl Instance {
-    /// The members that `by derive` writes, or why it cannot.
-    fn derived_text(&self, globals: &Globals) -> Result<Option<String>, String> {
+    /// The members that `by derive` writes for a type with this shape, or why it cannot.
+    fn derived_text<'g>(&self, globals: &'g Globals) -> Result<Option<(String, &'g Shape)>, String> {
         let of = &self.of.name;
         let Some(shape) = globals.type_info(of).and_then(|t| t.shape.as_ref()) else { return Ok(None) };
         let cannot =
@@ -830,25 +880,24 @@ impl Instance {
             "std.Ord" if globals.kind(&format!("{of}.le")).is_some() => {
                 Err(format!("`{of}` has an order already: expected none, as `by derive` compares the fields, found `{of}.le`"))
             }
-            "std.Ord" => deriving::order(shape).map(Some).map_err(cannot),
+            "std.Ord" => deriving::order(shape).map(|t| Some((t, shape))).map_err(cannot),
             "std.Equal" => {
                 let exact = format!("{of}.eq_true");
                 let there = self.params.is_empty() && globals.kind(&exact).is_some();
-                deriving::same(shape, there.then_some(exact.as_str())).map_err(cannot)
+                deriving::same(shape, there.then_some(exact.as_str())).map(|t| t.map(|t| (t, shape))).map_err(cannot)
             }
             _ => Ok(None),
         }
     }
 
-    /// This instance with the members that `text` has. `fact_1` and `fact_2` in it, names that nobody has written, become
-    /// names of the compiler.
-    fn with(&self, text: &str, span: Span) -> Instance {
+    /// This instance with the members that `text` has, which [`deriving`] wrote for a type with this shape.
+    fn with(&self, text: &str, shape: &Shape, span: Span) -> Instance {
         let mut tokens = lexer::lex(span.file, &format!("instance I(D) {{ {text} }}"), &mut Vec::new());
         for t in &mut tokens {
             t.span = span;
             if let lexer::Tok::Ident(name) = &mut t.tok {
-                if matches!(name.as_str(), "fact_1" | "fact_2") {
-                    name.insert(0, '%');
+                if let Some(meant) = deriving::meant(name, shape) {
+                    *name = meant;
                 }
             }
         }

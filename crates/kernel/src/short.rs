@@ -26,7 +26,7 @@ use crate::codes::*;
 use crate::globals::Kind;
 use crate::instances::{about, asked_of, instance, mark};
 use crate::needed::mentions;
-use crate::operators::{EQUAL, SHOW};
+use crate::operators::{operands, place_of, Before, EQUAL, SHOW};
 use crate::pretty::render;
 use crate::procs::proc_result;
 use crate::term_util::{global, has_hole, has_var, mk, spine, walk};
@@ -715,8 +715,8 @@ impl Checker<'_> {
         mode: Mode,
     ) -> R<(TermRef, V, String, usize)> {
         let found = self.infer(ctx, a, mode, Pos::Place)?;
-        let indexed = |_: &Checker, ty: &V| matches!(&**ty, Val::Neu(Head::Global(n), _) if INDEXED.iter().any(|(t, _)| *t == &**n));
-        let (ae, aty) = self.look_through(ctx, found, &indexed, a.span(), mode, Pos::Place)?;
+        // A value of a refinement type is the value in it, whether the refinement has such a function or not.
+        let (ae, aty) = self.look_through(ctx, found, &|me, ty| me.refined(ty).is_none(), a.span(), mode, Pos::Place)?;
         if is_hole(&aty) {
             return Err(());
         }
@@ -791,15 +791,23 @@ impl Checker<'_> {
         args.extend((0..facts).map(|_| mk(Term::Auto { span: i.span() })));
         let r = self.call_of(ctx, &f, args, vec![(ae, aty.clone())], span, mode, pos)?;
         self.find(span, Slot::Element, |me| me.started(ctx, &f, &r.0, of));
+        self.find(span, Slot::Facts, |_| (format!("{})", ", auto".repeat(facts)), false));
         Ok(r)
     }
 
     /// `a == b`: the call of the function that compares two values of the type of `a`. A value of a refinement type
     /// is the value in it, whether the refinement has an `eq` or not: nothing remembers that one was missing.
     fn equal(&mut self, ctx: &mut Ctx, [a, b]: &[TermRef; 2], span: Span, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
-        // What a block or a branch gives is a value of its own, never a place.
-        let place = if matches!(&**a, Term::Let { .. } | Term::Match { .. }) { Pos::Other } else { Pos::Place };
-        let found = self.infer(ctx, a, mode, place)?;
+        let before = Before { errors: self.diags.len(), converted: self.converted.len(), uses: self.proc_uses, depth: ctx.depth() };
+        let found = match self.infer(ctx, a, mode, place_of(a)) {
+            Ok(found) => found,
+            // Beside `x + 1` it can be a number.
+            Err(()) if operands(b).is_some() => {
+                return self
+                    .as_number(ctx, before, |me, ctx| me.call_of(ctx, I64_EQ, vec![a.clone(), b.clone()], Vec::new(), span, mode, pos))
+            }
+            Err(()) => return Err(()),
+        };
         let (ae, aty) = self.look_through(ctx, found, &|me, ty| me.refined(ty).is_none(), span, mode, Pos::Place)?;
         if is_hole(&aty) {
             return Err(());
@@ -813,13 +821,8 @@ impl Checker<'_> {
             Some(BOOL) => (STD_EQ_BOOL.to_string(), 0),
             Some(STR) => (STR_EQ.to_string(), 0),
             Some(of) if self.in_constant => {
-                // It may compute anything.
-                let message = "expected a value that is known when the program is compiled, found one that a function computes";
-                self.diags.push(
-                    Diag::new(E_CONSTANT, span, message)
-                        .note(format!("here `==` calls `{of}.eq`; in a `const` it compares numbers, truth values and texts")),
-                );
-                return Err(());
+                let f = if self.has_member(ctx, &aty, EQUAL) { format!("{of}.{EQUAL}") } else { format!("{of}.eq") };
+                return self.computes_in_constant("==", &f, span);
             }
             Some(of) => match self.function_of(of, "eq", 2, span) {
                 (f, Some(n)) => (f, n - 2),
@@ -913,9 +916,7 @@ impl Checker<'_> {
         pos: Pos,
     ) -> R<(TermRef, V)> {
         let be = self.check(ctx, buf, &vglobal(STR), mode, Pos::Other)?;
-        // What a block or a branch gives is a value of its own, never a place.
-        let place = if matches!(&**x, Term::Let { .. } | Term::Match { .. }) { Pos::Other } else { Pos::Place };
-        let found = self.infer(ctx, x, mode, place)?;
+        let found = self.infer(ctx, x, mode, place_of(x))?;
         let (xe, xty) = self.look_through(ctx, found, &|me, ty| me.refined(ty).is_none(), x.span(), mode, Pos::Place)?;
         if is_hole(&xty) {
             return Err(());

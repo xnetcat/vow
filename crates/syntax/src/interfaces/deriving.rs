@@ -6,8 +6,11 @@
 //! the six comparisons of three values go together, and `std.order_first` or `std.same_both` puts
 //! that of a field in front of that of the fields after it. The text goes through both checkers like
 //! that of a person, so a mistake here is an error and not a false law.
+//!
+//! A type can have a constructor with any name, `a0` and `fact_1` too. So the text calls constructor `n` `ctor_n`, and
+//! [`meant`] gives each variable a name that no file can have.
 
-use vow_core::builtins::BOOL;
+use vow_core::builtins::{BOOL, REFINED};
 
 use crate::derive::Shape;
 
@@ -39,22 +42,42 @@ const TWO: [&str; 3] = ["a", "b", "b"];
 /// The pairs of three values in the order of the parameters of the lemmas.
 const PAIRS: [(usize, usize); 6] = [(0, 1), (1, 0), (1, 2), (2, 1), (0, 2), (2, 0)];
 
-/// The constructor with variables for the fields that are compared.
-fn pattern(name: &str, fields: &[bool], value: &str) -> String {
-    let vars: Vec<String> = fields.iter().enumerate().map(|(i, used)| if *used { format!("{value}{i}") } else { "_".into() }).collect();
+/// What the word `word` of the text stands for in the program: a constructor of `shape`, or a variable. `None` for every
+/// other word, which is a word of the language or the name of something in the library.
+pub(super) fn meant(word: &str, shape: &Shape) -> Option<String> {
+    if let Some(n) = word.strip_prefix("ctor_") {
+        return Some(shape.ctors.get(n.parse::<usize>().ok()?)?.0.clone());
+    }
+    let is_field = |v: &str| word.strip_prefix(v).is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
+    (matches!(word, "p" | "fact_1" | "fact_2") || THREE.into_iter().any(is_field)).then(|| format!("%{word}"))
+}
+
+/// The constructor `ctor` with variables for the fields that are compared, if `used`. For a refinement it is the value in
+/// it, which its functions and those of the instance both compare: a proof has to look there even where it needs no value,
+/// or a comparison whose arm says `true` would wait for it.
+fn pattern(shape: &Shape, ctor: usize, used: bool, value: &str) -> String {
+    let var = |(i, is_compared): (usize, &bool)| {
+        let layers = shape.layers.get(ctor).and_then(|l| l.get(i)).copied().unwrap_or(0);
+        let inside = if used { format!("{value}{i}") } else { "_".into() };
+        if *is_compared {
+            (0..layers).fold(inside, |v, _| format!("{REFINED}({v}, _)"))
+        } else {
+            "_".into()
+        }
+    };
+    let vars: Vec<String> = shape.ctors[ctor].1.iter().enumerate().map(var).collect();
     if vars.is_empty() {
-        name.to_string()
+        format!("ctor_{ctor}")
     } else {
-        format!("{name}({})", vars.join(", "))
+        format!("ctor_{ctor}({})", vars.join(", "))
     }
 }
 
 /// `match x { C1(..) => arm(0), .. }`, where an arm that uses no variable has none.
 fn matched(shape: &Shape, value: &str, arm: impl Fn(usize) -> (bool, String)) -> String {
-    let arms = shape.ctors.iter().enumerate().map(|(i, (name, fields))| {
+    let arms = (0..shape.ctors.len()).map(|i| {
         let (used, text) = arm(i);
-        let fields: Vec<bool> = fields.iter().map(|f| *f && used).collect();
-        format!("{} => {text}", pattern(name, &fields, value))
+        format!("{} => {text}", pattern(shape, i, used, value))
     });
     format!("match {value} {{ {} }}", arms.collect::<Vec<_>>().join(", "))
 }
@@ -115,24 +138,27 @@ fn of_two(shape: &Shape, words: &Words, lemma: &str) -> String {
     })
 }
 
-/// The proof of `ac || !ab || !bc`, for the comparisons of three values. A comparison of two with different
-/// constructors is `true` or `false`, so that most are plain.
+/// The proof of `!ab || !bc || ac`, for the comparisons of three values. A comparison of two with different constructors is
+/// `true` or `false`, so that most are plain. Where `ab` is false there is no `match` of `c`: that is half of the work for
+/// an order, and nearly all of it for an equality.
 fn of_three(shape: &Shape, words: &Words) -> String {
     let order = words.both == ORDER.both;
+    let has_fields = |ctor: usize| !compared(shape, ctor).is_empty();
     matched(shape, "a", |i| {
         let fields = compared(shape, i);
-        let some = !fields.is_empty();
         let second = matched(shape, "b", |k| {
+            if if order { i > k } else { i != k } {
+                return plain();
+            }
             let third = matched(shape, "c", |l| match () {
-                () if !some || order && i < l => plain(),
-                () if i == k && k == l => (true, words.law(words.step, &fields, THREE)),
-                () if i == l => (true, format!("std.or_true({})", words.all(&fields, "a", "c"))),
-                () if i == k => (true, format!("std.or_true(!{})", words.all(&fields, "a", "b"))),
+                () if i == k && k == l && has_fields(k) => (true, words.law(words.step, &fields, THREE)),
+                () if i == k && k != l && has_fields(k) => (true, format!("std.or_true(!{})", words.all(&fields, "a", "b"))),
+                () if i != k && k == l && has_fields(k) => (true, format!("std.or_true(!{})", words.all(&compared(shape, k), "b", "c"))),
                 () => plain(),
             });
-            (some && i == k, third)
+            (has_fields(k), third)
         });
-        (some, second)
+        (has_fields(i), second)
     })
 }
 
@@ -143,7 +169,7 @@ fn clause(words: &Words, (goal, x, y): (&str, &str, &str), facts: &str, proof: &
         _ => format!("{}({}, {})", words.member, &pair[..1], &pair[1..]),
     };
     let (goal, x, y) = (compare(goal), compare(x), compare(y));
-    format!("ghost let p: ({goal} || !{x} || !{y}) = {proof}; std.clause({goal}, {x}, {y}, p, {facts})")
+    format!("ghost let p: (!{x} || !{y} || {goal}) = {proof}; std.clause({goal}, {x}, {y}, p, {facts})")
 }
 
 /// Whether the laws can be proved in the way of this module; `short` says that no proof goes through all constructors.

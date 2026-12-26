@@ -7,9 +7,10 @@
 //! comes out is checked like one from the source.
 
 use vow_core::builtins::*;
-use vow_core::{Span, Term, TermRef};
+use vow_core::{Diag, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, R};
+use crate::codes::E_CONSTANT;
 use crate::pretty::{render, written};
 use crate::term_util::{mk, spine};
 use crate::value::{is_hole, vglobal, Head, Val, V};
@@ -19,6 +20,8 @@ const OPERATORS: &[(&str, &str)] =
     &[(I64_ADD, "std.Add.add"), (I64_SUB, "std.Sub.sub"), (I64_MUL, "std.Mul.mul"), (I64_LE, ORDER), (I64_LT, ORDER)];
 const ORDER: &str = "std.Ord.le";
 const NOT: &str = "std.not";
+/// How they are written.
+const WRITTEN: &[(&str, &str)] = &[(I64_ADD, "+"), (I64_SUB, "-"), (I64_MUL, "*"), (I64_LE, "<="), (I64_LT, "<")];
 pub(crate) const EQUAL: &str = "std.Equal.eq";
 pub(crate) const SHOW: &str = "std.Show.show";
 
@@ -28,14 +31,23 @@ pub(crate) fn operator(name: &str) -> Option<&'static str> {
     Some(member.rsplit_once('.')?.0)
 }
 
+/// How far the checker was before it looked at an operand.
+pub(crate) struct Before {
+    pub errors: usize,
+    pub converted: usize,
+    pub uses: u64,
+    pub depth: usize,
+}
+
 impl Checker<'_> {
-    /// Whether the type of `a` has to be looked at: not that of a number, which most operands are, and not that of
-    /// something that needs to know which type is expected.
-    fn may_have_instance(&self, ctx: &Ctx, a: &Term) -> bool {
+    /// Whether the type of `a` has to be looked at: not that of a number, which most operands are. What a block and a
+    /// branch give is looked at where they end; `inside` is how many variables of theirs are around `a`.
+    fn may_have_instance(&self, ctx: &Ctx, a: &Term, inside: usize) -> bool {
         match a {
             Term::Var { idx, .. } => {
-                let at = ctx.depth().checked_sub(*idx as usize + 1);
-                !at.and_then(|l| ctx.tys.get(l)).is_some_and(|ty| matches!(&**ty, Val::Neu(Head::Global(n), _) if &**n == I64))
+                let Some(idx) = (*idx as usize).checked_sub(inside) else { return true };
+                let at = ctx.depth().checked_sub(idx + 1);
+                !at.and_then(|l| ctx.tys.get(l)).is_some_and(|ty| is_number(&self.unrefined(ty)))
             }
             Term::App { .. } | Term::Global { .. } => match spine(a).0 {
                 Term::Global { name, .. } => {
@@ -46,12 +58,20 @@ impl Checker<'_> {
                                 vow_core::Decl::Extern(e) => &e.ret,
                                 _ => return false,
                             };
-                            matches!(&**ret, Term::Global { name, .. } if &**name == I64)
+                            is_number_type(ret)
                         })
                 }
                 _ => true,
             },
-            Term::Field { .. } | Term::ByType { .. } | Term::Str { .. } => true,
+            Term::Let { body, .. } => self.may_have_instance(ctx, body, inside + 1),
+            Term::Match { arms, eq_name, .. } => {
+                let equation = usize::from(eq_name.is_some());
+                arms.iter().all(|a| self.may_have_instance(ctx, &a.body, inside + a.binders.len() + equation))
+            }
+            Term::Loop { ret, .. } => !is_number_type(ret),
+            Term::Field { .. } | Term::ByType { .. } | Term::Str { .. } | Term::EqElim { .. } => true,
+            // Says nothing about the type of the branch.
+            Term::Continue { .. } | Term::Break { .. } => inside > 0,
             _ => false,
         }
     }
@@ -94,21 +114,61 @@ impl Checker<'_> {
 
     /// Whether `t` is a call of an operator of `i64` that may be one for another type.
     pub(crate) fn may_be_operator(&self, ctx: &Ctx, t: &Term) -> bool {
-        operands(t).is_some_and(|(_, _, a, _)| self.may_have_instance(ctx, a))
+        operands(t).is_some_and(|(_, _, a, _)| self.may_have_instance(ctx, a, 0))
     }
 
     /// The type of the call `t` of an operator, whose first operand says for which type it is. An operand that is
     /// itself an operator comes back here, so this has nothing on the stack that it can do without.
     #[inline(never)]
     pub(crate) fn infer_operator(&mut self, ctx: &mut Ctx, t: &Term, goal: Option<V>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        let before = Before { errors: self.diags.len(), converted: self.converted.len(), uses: self.proc_uses, depth: ctx.depth() };
         let given = match operands(t) {
-            Some((_, _, a, _)) => vec![self.infer(ctx, a, mode, Pos::Place)?],
+            Some((_, _, a, _)) => match self.infer(ctx, a, mode, place_of(a)) {
+                Ok(found) => vec![found],
+                Err(()) => return self.as_number(ctx, before, |me, ctx| me.infer_ready(ctx, t, goal, (Vec::new(), Vec::new()), mode, pos)),
+            },
             None => Vec::new(),
         };
         if given.first().is_some_and(|(_, ty)| is_number(ty)) {
             return self.infer_ready(ctx, t, goal, (given, Vec::new()), mode, pos);
         }
         self.operator_of(ctx, t, (goal, given), mode, pos)
+    }
+
+    /// The type of an operand cannot be told by itself, as that of `std.absurd(e)`, or of an `if` with a `Month` and a `0`:
+    /// `check` looks at it where a number is expected. When that fails too, the errors are those from before.
+    #[inline(never)]
+    pub(crate) fn as_number(
+        &mut self,
+        ctx: &mut Ctx,
+        before: Before,
+        check: impl FnOnce(&mut Self, &mut Ctx) -> R<(TermRef, V)>,
+    ) -> R<(TermRef, V)> {
+        // After an error that stays, nothing is looked at twice: it could be in an operand of an operand.
+        if self.no_number {
+            return Err(());
+        }
+        let said = self.diags.split_off(before.errors);
+        self.converted.truncate(before.converted);
+        self.proc_uses = before.uses;
+        ctx.pop(ctx.depth() - before.depth);
+        let r = check(self, ctx);
+        if r.is_err() {
+            self.no_number = true;
+            self.diags.truncate(before.errors);
+            self.diags.extend(said);
+        }
+        r
+    }
+
+    /// The error for an operator in the value of a `const` that is a call of the function `f`, which may compute anything.
+    pub(crate) fn computes_in_constant<T>(&mut self, operator: &str, f: &str, span: Span) -> R<T> {
+        let message = "expected a value that is known when the program is compiled, found one that a function computes";
+        self.diags.push(
+            Diag::new(E_CONSTANT, span, message)
+                .note(format!("here `{operator}` calls `{f}`; in a `const` an operator is for numbers, truth values and texts")),
+        );
+        Err(())
     }
 
     /// [`Checker::infer_operator`] when the first operand, in `given`, does not have the type `i64` as it is.
@@ -154,6 +214,10 @@ impl Checker<'_> {
         if !self.has_member(ctx, &aty, member) {
             return self.infer_ready(ctx, t, goal, (Vec::new(), Vec::new()), mode, pos);
         }
+        if let (true, Val::Neu(Head::Global(of), _)) = (self.in_constant, &*aty) {
+            let written = WRITTEN.iter().find(|(n, _)| matches!(&**name, Term::Global { name, .. } if &**name == *n));
+            return self.computes_in_constant(written.map_or("", |w| w.1), &format!("{of}.{member}"), t.span());
+        }
         if !less {
             let (e, ty, _) = self.call_member(ctx, (&aty, member), vec![first, second], span, (mode, pos))?;
             return Ok((e, ty));
@@ -164,7 +228,7 @@ impl Checker<'_> {
 }
 
 /// The operator that `t` calls, the member that it is for another type, and its operands.
-fn operands(t: &Term) -> Option<(&TermRef, &'static str, &TermRef, &TermRef)> {
+pub(crate) fn operands(t: &Term) -> Option<(&TermRef, &'static str, &TermRef, &TermRef)> {
     let Term::App { fun, arg: b, .. } = t else { return None };
     let Term::App { fun: head, arg: a, .. } = &**fun else { return None };
     let Term::Global { name, .. } = &**head else { return None };
@@ -179,6 +243,19 @@ fn order_of(ty: &V) -> Option<&'static str> {
         Val::Neu(Head::Global(n), _) if &**n == BOOL => Some(STD_LE_BOOL),
         _ => None,
     }
+}
+
+/// Where the operand `a` stands: what a block or a branch gives is a value of its own, never a place.
+pub(crate) fn place_of(a: &Term) -> Pos {
+    if matches!(a, Term::Let { .. } | Term::Match { .. } | Term::Loop { .. }) {
+        Pos::Other
+    } else {
+        Pos::Place
+    }
+}
+
+fn is_number_type(ty: &Term) -> bool {
+    matches!(ty, Term::Global { name, .. } if &**name == I64)
 }
 
 fn is_number(ty: &V) -> bool {

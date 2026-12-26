@@ -10,7 +10,7 @@ use vow_core::{Decl, MemberOf, Span, Term, TermRef};
 use vow_kernel::Env;
 use vow_recheck::statement::Statements;
 use vow_recheck::Rechecker;
-use vow_syntax::{parse_file, Globals, ParseOptions};
+use vow_syntax::{parse_file, parse_file_expanding, Globals, ParseOptions};
 
 /// Instances that no type tells apart: `size` and `twice` do not mention `T`.
 const SIZES: &str =
@@ -726,4 +726,235 @@ fn deep(x: {ty}) -> {ty} {{ all(x, {value}) }}\n",
         assert_eq!(hidden("P.R.l3"), ["A.R.f3", "A.R.l3", "B.R.f2", "B.R.l2"]);
         assert_eq!(hidden("all").len(), 16);
     });
+}
+
+/// `type B(A: Own, C: Own) { k0(f0: A, f1: C), .. }` with `std.Ord` or `std.Equal` by derive.
+fn wide(ctors: usize, fields: usize, interface: &str) -> String {
+    let fields = |i: usize| (0..fields).map(|j| format!("f{j}: {}", ["A", "C"][(i + j) % 2])).collect::<Vec<_>>().join(", ");
+    let ctors = (0..ctors).map(|i| format!("k{i}({})", fields(i))).collect::<Vec<_>>().join(", ");
+    let eq = if interface == "std.Equal" { " derive (eq)" } else { "" };
+    format!("type B(A: Own, C: Own) : Own {{ {ctors} }}{eq}\ninstance {interface}(B(A: Own, C: Own)) where A: {interface}, C: {interface} by derive\n")
+}
+
+/// The largest types that `by derive` takes: what the kernel accepts, the second checker has to have the steps for. With 24
+/// constructors of four fields it gave up.
+#[test]
+fn the_largest_derived_instances_are_within_the_limits() {
+    std::thread::scope(|threads| {
+        for (ctors, fields, interface) in
+            [(24, 4, "std.Ord"), (24, 10, "std.Ord"), (24, 10, "std.Equal"), (1, 50, "std.Ord"), (1, 50, "std.Equal")]
+        {
+            threads.spawn(move || {
+                vow_kernel::with_big_stack(|| {
+                    let p = program(&wide(ctors, fields, interface));
+                    let mut rc = Rechecker::new();
+                    let mut most = 0;
+                    for d in &p.decls {
+                        rc.add(d).unwrap_or_else(|e| panic!("{ctors} constructors with {fields} fields, {}: {e:?}", d.name()));
+                        most = most.max(rc.steps());
+                    }
+                    println!("{interface}, {ctors} constructors with {fields} fields: {most} steps");
+                    assert!(most < vow_recheck::FUEL / 2);
+                });
+            });
+        }
+    });
+}
+
+/// Whether both checkers accept `text`, and the second reader finds what it says; or the codes of the first errors.
+fn check(text: &str) -> Result<(), String> {
+    let mut sources = std_sources();
+    sources.push((text.to_string(), false));
+    let (mut globals, mut env, mut rc, mut decls) = (Globals::with_builtins(), Env::new(), Rechecker::new(), Vec::new());
+    let codes = |ds: Vec<vow_core::Diag>| ds.iter().map(|d| d.code).collect::<Vec<_>>().join(" ");
+    let mut written = Vec::new();
+    for (file, (src, allow_builtin)) in (0..).zip(&sources) {
+        let options = ParseOptions { allow_builtin: *allow_builtin, visible: None };
+        let (parsed, derived) = parse_file_expanding(&mut globals, file, src, &options).map_err(codes)?;
+        written.extend(derived);
+        for d in parsed {
+            let d = env.check_decl(&d).map_err(codes)?;
+            rc.add(&d).map_err(|e| format!("the second checker: {}", codes(e)))?;
+            decls.push(d);
+        }
+    }
+    let mut statements = Statements::default();
+    (0..).zip(&sources).for_each(|(file, (src, _))| statements.read(file, src));
+    written.iter().for_each(|d| statements.read_derived(d.span, &d.text));
+    let declared = |n: &str| env.decl(n);
+    for d in &decls {
+        statements.compare(d, &declared).map_err(|e| format!("the second reader: {}", codes(e)))?;
+    }
+    Ok(())
+}
+
+/// Checks each text on threads of its own, and compares what comes out.
+fn all(cases: &[(&str, Result<(), &str>)]) {
+    std::thread::scope(|threads| {
+        for (text, wanted) in cases {
+            threads.spawn(move || {
+                vow_kernel::with_big_stack(|| {
+                    assert_eq!(check(text), wanted.map_err(str::to_string), "{text}");
+                });
+            });
+        }
+    });
+}
+
+/// The type of an operand says which operator it is, and not how the operand is written.
+#[test]
+fn an_operand_of_any_form() {
+    let v = "type V { v(x: i64) } instance std.Ord(V) by derive instance std.Add(V) { fn add(a, b) { V.v(a.x + b.x) } }
+instance std.Equal(V) { fn eq(a, b) { a.x == b.x } }
+fn of(ghost T: Type, a: T) -> T { a }
+fn f(c: Bool, a: V, b: V) -> V { (if c { a } else { b }) + a }
+fn g(c: Bool, a: V, b: V) -> Bool { (match c { true => a, false => b }) <= a && ({ let x = a; x }) < b && (a with { x = 3 }) >= b }
+fn h(a: V, b: V) -> Bool { of(a) + b == b && of(a) < of(b) && a + b + a == ({ let c = a; c + b }) }
+fn k(a: V, b: V) -> i64 where a + b == b + a, a in b..a + a { 1 }
+type W { w(v: V) }
+fn W.at(w: W, i: i64) -> V where 0 <= i { w.v }
+fn l(w: W) -> Bool { w[0] + w[1] <= (if w.v < w[2] { w[3] } else { w.v }) }
+";
+    // Numbers stay numbers, also where the type of an operand is known only from what is around it.
+    let numbers = "type N = i64 where 0 < self
+fn a(e: std.Empty) -> i64 { std.absurd(e) + 1 }
+fn b(e: std.Empty) -> Bool { std.absurd(e) < 1 }
+fn c(c: Bool, e: std.Empty) -> i64 { (if c { std.absurd(e) } else { 2 }) * 3 }
+fn d(c: Bool, n: N) -> i64 { (if c { n } else { 0 }) * 3 + (match c { true => { let x: N = n; x }, false => 4 }) }
+fn e(c: Bool, e: std.Empty) -> Bool { std.absurd(e) == 1 + 2 }
+";
+    all(&[(v, Ok(())), (numbers, Ok(()))]);
+}
+
+/// The names in what `by derive` writes are none that a type of the program can have.
+#[test]
+fn a_derived_instance_beside_any_names() {
+    let of = |ctors: &str| {
+        format!(
+            "type C {{ {ctors} }} derive (eq) instance std.Ord(C) by derive instance std.Equal(C) by derive
+type W {{ w(a0: C, b0: C), a(p: C), b1(x: i64), ctor_0, std(k: i64, fact_1: C) }} derive (eq)
+instance std.Ord(W) by derive instance std.Equal(W) by derive\n"
+        )
+    };
+    let texts = ["c0, c1", "fact_1, fact_2", "a0, b1, c, p, ctor_1", "a, b"].map(of);
+    all(&texts.each_ref().map(|t| (t.as_str(), Ok(()))));
+}
+
+/// A refinement has the operators and the instances of the type of its values, and no others.
+#[test]
+fn one_meaning_for_the_values_of_a_refinement() {
+    let v = "type V { v(x: i64) } derive (eq)
+instance std.Ord(V) by derive instance std.Equal(V) by derive instance std.Show(V) { fn show(a) { $\"v{a.x}\" } }
+instance std.Add(V) { fn add(a, b) { V.v(a.x + b.x) } }
+type P = V where 0 < self.x derive (eq)
+type Q = P where true derive (eq)
+type N = i64 where 0 < self derive (eq)
+";
+    let uses = format!(
+        "{v}
+fn first(ghost T: Own, ref p: T, ref q: T) -> Bool where T: std.Ord {{ p <= q }}
+fn same(ghost T: Own, ref p: T, ref q: T) -> Bool where T: std.Equal {{ p == q }}
+fn text(ghost T: Own, ref p: T) -> Str where T: std.Show {{ $\"<{{p}}>\" }}
+fn total(ghost T: Own, ghost p: T, ghost q: T) -> std.Ord.le(p, q) || std.Ord.le(q, p) where T: std.Ord {{ std.Ord.le_total(p, q); auto }}
+fn law(p: Q, q: Q) -> first(p, q) || first(q, p) {{ ghost let r = total(p, q); auto }}
+fn is_the_operator(p: Q, q: Q) -> Eq(Bool, first(p, q), p <= q) {{ auto }}
+fn is_that_of_the_value(p: P, q: P, v: V) -> Eq(Bool, same(p, q), same(V, p, q)) where v == p {{ auto }}
+fn numbers(m: N, n: N) -> Eq(Bool, first(m, n), m <= n) {{ auto }}
+fn sum(p: P, q: P) -> V {{ p + q }}
+fn small(p: P, q: P) -> i64 where std.Ord.le(p, q), first(P, p, q), std.Ord.le(P, p, q), p in q..=q {{ 1 }}
+type W {{ w(p: P, n: N), z(q: Q) }} derive (eq)
+instance std.Ord(W) by derive instance std.Equal(W) by derive
+type Two(A: Own) : Own {{ two(a: A, b: A) }}
+instance std.Ord(Two(A: Own)) where A: std.Ord by derive
+fn nested(ref a: Two(Q), ref b: Two(Q)) -> Bool {{ first(a, b) }}
+type S {{ s(x: V) }}
+fn S.at(s: S, i: i64) -> V where 0 <= i {{ s.x }}
+type T = S where 0 < self.x.x
+fn at(t: T) -> Bool {{ t[1] == t[2] }}
+type Below(n: i64) = i64 where self in 0..n
+type Up(n: i64) = V where n < self.x
+type G(A: Own) : Own = Two(A) where true
+type H(A: Own, n: i64) : Own = G(Two(A)) where true
+type Z(A: Own) : Own = A where true
+fn below(p: Below(9), q: Below(9)) -> i64 where std.Ord.le(Below(9), p, q), first(Below(n = 9), p, q), p < q {{ 1 }}
+fn up(p: Up(9), q: Up(9)) -> i64 where std.Ord.le(Up(9), p, q), first(Up(9), p, q), p < q {{ 1 }}
+fn any(ghost A: Own, ref p: H(A, 3), ref q: H(A, 3)) -> i64 where A: std.Ord, std.Ord.le(H(A, 3), p, q), first(p, q), p < q {{ 1 }}
+fn itself(ghost A: Own, ref p: Z(A), ref q: Z(A)) -> i64 where A: std.Ord, std.Ord.le(Z(A), p, q), first(p, q) {{ 1 }}
+fn one(ref p: G(P), ref q: G(P)) -> i64 where std.Ord.le(G(P), p, q), first(G(P), p, q) {{ 1 }}
+"
+    );
+    let own = |i: &str| format!("{v}instance {i} {{ fn le(a, b) {{ true }} }}\n");
+    let (p, q, n) = (own("std.Ord(P)"), own("std.Ord(Q)"), own("std.Ord(N)"));
+    let show = format!("{v}instance std.Show(Q) {{ fn show(a) {{ $\"q\" }} }}\n");
+    // An interface without an operator may tell the two apart.
+    let other = format!("{v}interface Size(T: Own) {{ fn size(ref a: T) -> i64; }} instance Size(V) {{ fn size(a) {{ 1 }} }} instance Size(P) {{ fn size(a) {{ 2 }} }}\n");
+    let refused = Err("E1123");
+    all(&[(&uses, Ok(())), (&p, refused), (&q, refused), (&n, refused), (&show, refused), (&other, Ok(()))]);
+}
+
+/// The member for a refinement is that of its values, for the two in their order: nothing else can stand in its place.
+#[test]
+fn nothing_else_is_the_member_of_a_refinement() {
+    vow_kernel::with_big_stack(|| {
+        let p = program(
+            "type V { v(x: i64) }
+instance std.Ord(V) by derive
+fn V.other(a: V, b: V) -> Bool { true }
+type P = V where 0 < self.x
+fn first(ghost T: Own, ref p: T, ref q: T) -> Bool where T: std.Ord { p <= q }
+fn use(p: P, q: P) -> Bool { first(p, q) }\n",
+        );
+        let (last, before) = p.decls.split_last().expect("some");
+        assert_eq!(accepted(before, last), (true, true));
+        // `fn(a, b) => f(a.self, b.self)` with another body.
+        let forged = |new: &dyn Fn(TermRef, Vec<TermRef>) -> TermRef| {
+            let member = |t: &TermRef| {
+                let Term::Lam { mult, name, dom, body, span } = &**t else { panic!("a function: {t:?}") };
+                let Term::Lam { mult: m, name: n, dom: d, body: inner, span: s } = &**body else { panic!("of two: {t:?}") };
+                let (f, args) = spine(inner);
+                let inner = mk(Term::Lam { mult: *m, name: n.clone(), dom: d.clone(), body: new(f, args), span: *s });
+                mk(Term::Lam { mult: *mult, name: name.clone(), dom: dom.clone(), body: inner, span: *span })
+            };
+            let new = with_arguments(&body(last), "first", &|args| args[1] = member(&args[1]));
+            accepted(before, &with_body(last, new))
+        };
+        assert_eq!(forged(&|f, args| app(f, &args)), (true, true));
+        assert_eq!(forged(&|f, args| app(f, &[args[1].clone(), args[0].clone()])), (false, false), "turned");
+        assert_eq!(forged(&|f, args| app(f, &[args[0].clone(), args[0].clone()])), (false, false), "one of them twice");
+        assert_eq!(forged(&|_, args| app(gl("V.other"), &args)), (false, false), "another function");
+        assert_eq!(forged(&|_, _| gl("Bool.true")), (false, false), "no function at all");
+        let bare = with_arguments(&body(last), "first", &|args| args[1] = gl("V.std.Ord.le"));
+        assert_eq!(accepted(before, &with_body(last, bare)), (false, false), "that of the values as it is");
+    });
+}
+
+/// What the function of an instance computes is no constant, whichever operator calls it; the operators of `Str` and `Bool`
+/// need no instance.
+#[test]
+fn an_operator_in_a_constant() {
+    let v = "type V { v(x: i64) } derive (eq) instance std.Ord(V) by derive instance std.Add(V) { fn add(a, b) { a } }\n";
+    let of = |value: &str| format!("{v}const C: {value};\n");
+    let refused =
+        ["Bool = V.v(1) < V.v(2)", "Bool = V.v(1) <= V.v(2)", "Bool = V.v(1) == V.v(2)", "Bool = V.v(1) != V.v(2)", "V = V.v(1) + V.v(2)"];
+    let refused = refused.map(of);
+    let accepted = ["Bool = 1 < 2", "Bool = \"a\" < \"b\"", "Bool = true <= false", "Bool = \"a\" == \"b\""].map(of);
+    let cases = refused.iter().map(|t| (t.as_str(), Err("E1105"))).chain(accepted.iter().map(|t| (t.as_str(), Ok(()))));
+    all(&cases.collect::<Vec<_>>());
+}
+
+/// `Str` has every instance that its operators need, so a type around it can have them by derive; and an instance may call the
+/// function that a type has already.
+#[test]
+fn strings_and_functions_that_are_there() {
+    let text = "type D : Own { d(s: Str, n: i64) } derive (eq)
+instance std.Equal(D) by derive instance std.Ord(D) by derive
+fn same(ghost T: Own, ref p: T, ref q: T) -> Bool where T: std.Equal { p == q }
+fn f(ref a: Str, ref b: Str, ref d: D) -> Bool { same(a, b) && same(d, d) }
+fn g(ghost a: Str, ghost b: Str) -> Eq(Bool, same(a, b), a == b) { auto }
+type V { v(x: i64, y: i64) }
+fn V.eq(a: V, b: V) -> Bool { a.x == b.x }
+instance std.Equal(V) { fn eq(a, b) { V.eq(a, b) } law eq_refl(a) { auto } }
+";
+    let another = "type V { v(x: i64) } fn V.eq(a: V, b: V) -> Bool { a.x == b.x } instance std.Equal(V) { fn eq(a, b) { V.eq(b, a) } }\n";
+    all(&[(text, Ok(())), (another, Err("E1126"))]);
 }

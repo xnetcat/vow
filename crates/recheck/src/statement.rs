@@ -746,7 +746,7 @@ where
     }
 
     /// `m` in `m.self`, for a `m` of a refinement type.
-    fn refined(&self, t: &TermRef) -> Option<TermRef> {
+    pub(crate) fn refined(&self, t: &TermRef) -> Option<TermRef> {
         let Term::Match { scrut, scrut_ty: Some(ty), eq_name: None, arms, .. } = &**t else { return None };
         let ([arm], (head, _)) = (arms.as_slice(), spine(ty)) else { return None };
         let (Term::Global { name, .. }, Term::Var { idx: 1, .. }) = (&*head, &*arm.body) else { return None };
@@ -943,7 +943,7 @@ where
     }
 
     /// The types of the fields of `c` in a value whose type has the arguments `args`, each under the fields before it.
-    fn field_types(&self, args: &[TermRef], c: &CtorDecl) -> Vec<Option<TermRef>> {
+    pub(crate) fn field_types(&self, args: &[TermRef], c: &CtorDecl) -> Vec<Option<TermRef>> {
         let Ok(core) = self.all.known.try_borrow() else { return vec![None; c.fields.len()] };
         let m = Machine::new(&core.globals, FUEL, Span::NONE);
         let of = |j: usize| {
@@ -1370,15 +1370,12 @@ where
         })
     }
 
-    /// `value in lo..hi`: `lo <= value && value < hi`.
+    /// `value in lo..hi`: `lo <= value && value < hi`, each what it is for the type of the values.
     fn within_range(&mut self, value: &'p Expr<'s>, (lo, hi, closed): (&'p Expr<'s>, &'p Expr<'s>, bool), t: &TermRef) -> bool {
         let Some((first, equation, second, no)) = two_arms(t) else { return false };
-        let from = operands(first, I64_LE).is_some_and(|(x, y)| self.same(lo, x) && self.same(value, y));
-        from && is_global(no, BOOL_FALSE)
-            && self.under_equation(equation, None, |l| {
-                let to = operands(second, if closed { I64_LE } else { I64_LT });
-                to.is_some_and(|(x, y)| l.same(value, x) && l.same(hi, y))
-            })
+        self.operator("<=", lo, value, first)
+            && is_global(no, BOOL_FALSE)
+            && self.under_equation(equation, None, |l| l.operator(if closed { "<=" } else { "<" }, value, hi, second))
     }
 
     /// `value in "ab"`: `value == 'a' || value == 'b'`.

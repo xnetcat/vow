@@ -230,6 +230,7 @@ pub(crate) fn resolve_items(
                 let own = implied::complete(&mut [&mut *d], globals, vis, &later, notes.at(src), members, diags);
                 // Its conditions are known as such now.
                 let read_with = derive::read_with(&d, &|n| globals.type_info(n));
+                let layers = derive::layers(&d, &|n| globals.refines(n).map(str::to_string));
                 let words = match &*d {
                     ast::Decl::Data { derives, refines, .. } if *refines || !derives.is_empty() => Some((d.clone(), derives.clone())),
                     _ => None,
@@ -253,7 +254,10 @@ pub(crate) fn resolve_items(
                     }
                 }
                 globals.insert_own(own);
-                if let Some((n, i)) = ty {
+                if let Some((n, mut i)) = ty {
+                    if let Some(shape) = &mut i.shape {
+                        shape.layers = layers;
+                    }
                     globals.insert_type(n, derive::TypeInfo { read_with, ..i });
                 }
                 if let Some(d) = test.filter(|_| diags.len() == before) {

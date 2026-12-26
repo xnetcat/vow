@@ -17,7 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use vow_core::builtins::{GlobalKind, BOOL, SPECIAL_EQ};
+use vow_core::builtins::{GlobalKind, BOOL, REFINED, REFINED_VALUE, SPECIAL_EQ};
 use vow_core::{Diag, Mult, Sort, Span};
 
 use crate::ast::{self, Attr, Expr, ExprKind, Param, Place};
@@ -52,6 +52,8 @@ pub(crate) struct TypeInfo {
     pub read_with: Vec<usize>,
     /// The constructors, where the declaration shows them.
     pub shape: Option<Shape>,
+    /// The name of the type of which it is a refinement (5.11).
+    pub refines: Option<String>,
 }
 
 /// What a comparison has to know about the constructors of a type.
@@ -59,6 +61,8 @@ pub(crate) struct TypeInfo {
 pub(crate) struct Shape {
     /// Their names, and which fields are compared: not ghost ones and proofs, of which two are always the same.
     pub ctors: Vec<(String, Vec<bool>)>,
+    /// How many refinements (5.11) are around the value of each field: one for a `Month`.
+    pub layers: Vec<Vec<usize>>,
     /// Whether a field contains a value of the type itself.
     pub within: bool,
     /// Whether the word `eq` stands after the type.
@@ -72,6 +76,7 @@ fn shape(name: &str, ctors: &[ast::Ctor], derives: &[ast::Ident]) -> Shape {
     }
     Shape {
         ctors: ctors.iter().map(|c| (c.name.name.clone(), c.fields.iter().map(compared).collect())).collect(),
+        layers: Vec::new(),
         within: ctors.iter().flat_map(|c| &c.fields).any(|f| holds(&f.ty, name)),
         eq: derives.iter().any(|w| w.name == "eq"),
     }
@@ -102,7 +107,27 @@ pub(crate) fn type_info(d: &ast::Decl) -> Option<(&str, TypeInfo)> {
         ast::Decl::Data { ctors, derives, .. } => Some(shape(&name.name, ctors, derives)),
         _ => None,
     };
-    Some((&name.name, TypeInfo { linear, params: param_sorts(params), read_with: Vec::new(), shape }))
+    // However it is written: the kernel takes each such type for one.
+    let refines = match d {
+        ast::Decl::Data { ctors, .. } => match ctors.as_slice() {
+            [c] if c.name.name == REFINED => match c.fields.as_slice() {
+                [value, cond] if value.name.name == REFINED_VALUE && value.mult != Mult::Ghost && cond.mult == Mult::Ghost => {
+                    Some(head(&value.ty).map_or_else(String::new, |(of, _)| of.to_string()))
+                }
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    };
+    Some((&name.name, TypeInfo { linear, params: param_sorts(params), read_with: Vec::new(), shape, refines }))
+}
+
+/// [`Shape::layers`] of the type that `d` declares, where `refines` says of which type a type is a refinement.
+pub(crate) fn layers(d: &ast::Decl, refines: &dyn Fn(&str) -> Option<String>) -> Vec<Vec<usize>> {
+    let ast::Decl::Data { ctors, .. } = d else { return Vec::new() };
+    let around = |f: &Param| std::iter::successors(head(&f.ty).and_then(|(of, _)| refines(of)), |of| refines(of)).count();
+    ctors.iter().map(|c| c.fields.iter().map(around).collect()).collect()
 }
 
 /// [`TypeInfo::read_with`] of the type that `d` declares, where `known` gives that of a type declared before it.
@@ -340,7 +365,7 @@ impl Ctor<'_> {
 }
 
 /// The name at the head of a type and its arguments.
-fn head(ty: &Expr) -> Option<(&str, Vec<&Expr>)> {
+pub(crate) fn head(ty: &Expr) -> Option<(&str, Vec<&Expr>)> {
     match &ty.kind {
         ExprKind::Name(n) => Some((n, Vec::new())),
         ExprKind::Call { callee, groups } => match &callee.kind {
@@ -936,6 +961,11 @@ impl<'a> Gen<'a> {
                             }
                             None => format!("`{h}` is built in; write the function for `{}` by hand", self.data),
                         },
+                    ),
+                    // The instance has a function of its own, which only operators call.
+                    None if op == Op::Show && self.globals.instances.contains_key(&("std.Show".to_string(), h.to_string())) => (
+                        "which does not exist",
+                        format!("declare the function `{name}` and write `instance std.Show({h}) by derive`, which takes it, or write `{}.show` by hand", self.data),
                     ),
                     None => (
                         "which does not exist",

@@ -923,6 +923,10 @@ mod tests {
             paths(&format!("fn f(T: Type, a: T, b: T) -> Bool where T: std.Ord {{ a <= b }}\n{main}")),
             ["operators.vow", "main.vow"]
         );
+        assert_eq!(
+            paths(&format!("fn f(T: Own, ref a: T) -> Bool where T: std . Ord {{ a <= a }}\n{main}")),
+            ["operators.vow", "main.vow"]
+        );
         d.write("other.vow", "type S { s }\ninstance std.Show(S) { fn show(a) { $\"s\" } }\n");
         assert_eq!(paths(&format!("import \"other.vow\";\n{main}")), ["operators.vow", "other.vow", "main.vow"]);
         // Its own text names them, too.

@@ -168,6 +168,27 @@ fn expand_shows_what_is_filled_in() {
     }
 }
 
+/// `a[i]` in full has a proof for each condition of `D.at`, so none where it has none, and what is written checks.
+#[test]
+fn expand_counts_the_conditions_of_an_element() {
+    let types = "type A { a(x: i64) }
+type B { b(x: i64) }
+fn A.at(s: A, i: i64) -> i64 { i }
+fn B.at(s: B, i: i64) -> i64 where 0 <= i, i < 9, s.x < 5 { i }
+";
+    let dir = TempDir::new("instance-element");
+    write(&dir, &[("main.vow", &format!("{types}fn f(s: A) -> i64 {{ s[2] }}\nfn g(s: B) -> i64 where s.x < 5 {{ s[2] }}\n"))]);
+    let out = vow(&["expand", s(&dir.path("main.vow"))]).stdout;
+    let lines: Vec<&str> = out.lines().filter(|l| l.starts_with("fn f") || l.starts_with("fn g")).collect();
+    assert_eq!(
+        lines,
+        ["fn f(s: A) -> i64 { A.at(s, 2) }", "fn g(s: B, ghost _: Eq(Bool, s.x < 5, true)) -> i64 { B.at(s, 2, auto, auto, auto) }",],
+        "{out}"
+    );
+    let whole = format!("{types}{}\nproc main() -> i64 {{ f(A.a(1)) }}\n", lines.join("\n"));
+    assert!(!check(&whole).contains("error"), "{}", check(&whole));
+}
+
 /// Each line after the types is refused, with this message.
 fn each_refused(types: &str, lines: &[(&str, &str, &str)]) {
     for (line, code, says) in lines {
@@ -209,6 +230,41 @@ fn C.len(x: C) -> i64 { 4 }
     );
 }
 
+/// Where an instance is there or would not help, the message does not ask for one, and it speaks of what the program says.
+#[test]
+fn messages_name_the_way_out() {
+    let types = "type V { v(x: i64) }
+instance std.Ord(V) by derive
+instance std.Show(V) { fn show(a) { \"v\" } }
+type P = V where 0 < self.x
+type S : Own { s(x: i64) }
+fn S.len(ref s: S) -> i64 { 3 }
+fn S.at(ref s: S, i: i64) -> V { V.v(i) }
+type D : Own { d(t: Str) }
+type E : Own { e(x: i64) }
+fn E.len(ref s: E) -> i64 { 3 }
+fn E.at(ref s: E, i: i64) -> D { D.d(Str.from_i64(i)) }
+fn low(a: V, b: V) -> i64 where a <= b { 1 }
+";
+    each_refused(
+        types,
+        &[
+            ("fn f(a: V) -> Bool { 3 < a }", "E2002", "the first operand is a number, so this one has to be a number, too"),
+            ("fn f(a: V) -> V { -a }", "E2002", "the first operand is a number"),
+            ("type W { w(v: V) } derive (show)", "E1041", "`instance std.Show(V) by derive`, which takes it"),
+            (
+                "proc f(ref s: E) -> i64 { for x in s with n: i64 = 0 { n + Str.len(x.t) } }",
+                "E1101",
+                "a new value of the owned type `D` in each round",
+            ),
+            ("proc f(ref s: S) -> i64 { for x in s with t: i64 = 0 { t + low(V.v(5), x) } }", "E2035", "goal: 5 <= round\n"),
+            ("instance std.Ord(P) by derive", "E1123", "`V` has this instance, and `P` uses it: leave this one out"),
+            ("instance std.Mul(P) { fn mul(a, b) { a } }", "E1123", "write `instance std.Mul(V) { .. }`, which `P` uses, too"),
+            ("fn f(ghost T: Type, x: T) -> i64 where T: std.Equal { 1 }\nfn g(p: P) -> i64 { f(p) }", "E1128", "std.Equal(V)"),
+        ],
+    );
+}
+
 /// `by derive` says once what is missing, and does not make a second order.
 #[test]
 fn what_cannot_be_derived() {
@@ -240,6 +296,35 @@ fn derived_for_an_interface_of_a_program() {
     assert_eq!(out.status, Some(7), "{}", out.stderr);
     refused(&format!("{interface}fn Box.size(b: Box) -> i64 {{ b.n }}\ninstance Size(Box) by derive\n"), "E20", &["size_low"]);
     refused(&format!("{interface}instance Size(Box) by derive\n"), "E1129", &["size"]);
+}
+
+/// What a refinement of a refinement, and types of it, give at run time.
+#[test]
+fn a_refinement_runs_with_the_instances_of_its_values() {
+    let text = "type V { v(x: i64) } derive (eq)
+instance std.Ord(V) by derive
+instance std.Equal(V) by derive
+instance std.Show(V) { fn show(a) { $\"v{a.x}\" } }
+type P = V where 0 < self.x derive (eq)
+type Q = P where true derive (eq)
+fn first(ghost T: Own, ref p: T, ref q: T) -> Bool where T: std.Ord { p <= q }
+fn same(ghost T: Own, ref p: T, ref q: T) -> Bool where T: std.Equal { p == q }
+fn text(ghost T: Own, ref p: T) -> Str where T: std.Show { $\"<{p}>\" }
+type W { w(p: P, n: i64), z(q: Q) } derive (eq)
+instance std.Ord(W) by derive
+instance std.Equal(W) by derive
+type Two(A: Own) : Own { two(a: A, b: A) }
+instance std.Ord(Two(A: Own)) where A: std.Ord by derive
+fn big(ref a: Two(Q), ref b: Two(Q)) -> Bool { first(a, b) }
+proc main() {
+  let p: P = V.v(3); let q: P = V.v(4); let r: Q = p; let s: Q = q;
+  print_line($\"{first(p, q)} {first(q, p)} {same(r, r)} {same(r, s)} {std.Ord.le(q, p)} {text(r)} {p} {W.w(p, 1) < W.z(r)}\");
+  let a = Two.two(r, s); let b = Two.two(r, r);
+  print_line($\"{big(a, b)} {big(b, a)} {std.Ord.le(b, a)}\");
+  match a { two(_, _) => {} } match b { two(_, _) => {} }
+}
+";
+    assert_eq!(runs(text), "true false true false false <v3> v3 true\nfalse true true\n");
 }
 
 const SIZE: &str = "interface Size(T: Own) { fn size(u: Unit) -> i64; }\nfn sized(ghost T: Own, ref x: T) -> i64 where T: Size { Size.size(T, Unit.unit) }\n";

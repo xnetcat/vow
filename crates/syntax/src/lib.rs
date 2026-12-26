@@ -174,6 +174,11 @@ impl Globals {
         self.map.get(name).map(|(k, _)| *k)
     }
 
+    /// The name of the type of which `name` is a refinement; empty when that is no name.
+    pub(crate) fn refines(&self, name: &str) -> Option<&str> {
+        self.types.get(name)?.refines.as_deref()
+    }
+
     /// Whether `name` is an interface, whichever file declared it. It has no [`Globals::kind`]: only its members are globals.
     pub fn is_interface(&self, name: &str) -> bool {
         self.interfaces.contains_key(name)
@@ -376,11 +381,12 @@ pub const OPERATORS: &str = "std/operators.vow";
 /// [`OPERATORS`] without an import. In a comment it counts, too; that is only a module more.
 pub fn names_operators(src: &str) -> Option<Range<usize>> {
     let part = |c: char| c.is_alphanumeric() || c == '_';
-    src.match_indices("std.").find_map(|(at, before)| {
-        let rest = &src[at + before.len()..];
+    src.match_indices("std").find_map(|(at, _)| {
+        // `std . Ord` is the same name.
+        let rest = src[at + "std".len()..].trim_start().strip_prefix('.')?.trim_start();
         let word = &rest[..rest.find(|c| !part(c)).unwrap_or(rest.len())];
         let whole = !src[..at].ends_with(|c| part(c) || c == '.');
-        (whole && OPERATED.contains(&word)).then(|| at..at + before.len() + word.len())
+        (whole && OPERATED.contains(&word)).then(|| at..src.len() - rest.len() + word.len())
     })
 }
 

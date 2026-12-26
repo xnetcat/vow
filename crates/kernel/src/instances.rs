@@ -33,6 +33,9 @@ use crate::short::{left_out, Asking};
 use crate::term_util::{mk, spine, unshift, walk};
 use crate::value::{vbad, Ev, Head, Val, V};
 
+/// The interfaces that operators call.
+const OPERATED: [&str; 6] = ["std.Ord", "std.Equal", "std.Show", "std.Add", "std.Sub", "std.Mul"];
+
 /// How many characters of a type are shown when the steps run out.
 const MOST_SHOWN: usize = 60;
 
@@ -64,6 +67,13 @@ pub(crate) fn asked(name: &str) -> Option<&str> {
 /// parameter with a dot in its name, too, but behind no parameter with the name of the service.
 pub(crate) fn asked_of<'n>(name: &'n str, of: &str) -> Option<&'n str> {
     name.strip_prefix(of)?.strip_prefix('.')
+}
+
+/// Whether a refinement `P` of `V` has the member `member` of `V`: the values of `P` are values of `V`, and what is true of
+/// all of these is true of them. Not so for `std.Add.add`, whose result need not be a `P`. No instance of an interface of
+/// the operators is for a refinement, so what is found does not depend on one that is missing.
+pub(crate) fn is_of_values(member: &str) -> bool {
+    ["std.Ord.", "std.Equal.", "std.Show."].iter().any(|i| member.starts_with(i))
 }
 
 /// The member `member` of the instance for the type `of`: its name in the program.
@@ -218,6 +228,11 @@ impl Ev<'_> {
                 }
                 continue;
             };
+            let mut of: V = V::clone(of);
+            while let Some(base) = self.refined(&of).filter(|_| is_of_values(member)) {
+                of = base;
+            }
+            let of = &of;
             let Val::Neu(Head::Global(d), sp) = &**of else { continue };
             self.budget.charge(1 + seen.len() as u64);
             if self.budget.spent() || seen.iter().any(|(v, m)| Rc::ptr_eq(v, of) && **m == *member) {
@@ -289,10 +304,47 @@ impl Checker<'_> {
                     }
                     return self.whole(ctx, &name, sp, span);
                 }
+                if is_of_values(member) && self.refined(ty).is_some() {
+                    return self.of_values(ctx, ty, member, for_proof, span);
+                }
             }
             _ => {}
         }
         self.no_instance(ctx, ty, member, span)
+    }
+
+    /// The member `member` for the refinement `ty`: `fn(a, b) => V.std.Ord.le(a.self, b.self)`, with the member of the type
+    /// of its values.
+    #[inline(never)]
+    fn of_values(&mut self, ctx: &Ctx, ty: &V, member: &str, for_proof: bool, span: Span) -> R<TermRef> {
+        let base = self.unrefined(ty);
+        let of = self.member_of(ctx, &base, member, for_proof, span)?;
+        // The type that it has to have: that of the function of the interface, for this type and its members.
+        let Some(mut rest) = self.ev.g.get(member).map(|g| g.ty.clone()) else { return Err(()) };
+        let mut law = false;
+        while let Val::Pi(m, p, _, c) = &*rest {
+            let v = match asked(p) {
+                Some(own) if own == member => {
+                    law = *m == Mult::Ghost;
+                    vbad()
+                }
+                // No type mentions a proof.
+                Some(_) if *m == Mult::Ghost => vbad(),
+                Some(before) => {
+                    let before = self.member_of(ctx, ty, before, false, span)?;
+                    self.eval(ctx, &before)
+                }
+                None => ty.clone(),
+            };
+            let is_last = asked(p) == Some(member);
+            let next = self.ev.inst(c, v);
+            rest = next;
+            if is_last {
+                break;
+            }
+        }
+        let lambda = self.expanded(ctx, &of, &rest)?;
+        self.check(&mut ctx.clone(), &lambda, &rest, if law { Mode::Ghost } else { Mode::Runtime }, Pos::Other)
     }
 
     /// The function `name` of an instance with the parameters `args` of its type and all members it asks for.
@@ -477,6 +529,17 @@ impl Checker<'_> {
             Val::Neu(Head::Var(_), sp) if sp.is_empty() => {
                 format!("hint: `{shown}` is any type here; ask for one that has it: `where {shown}: {interface}`")
             }
+            Val::Neu(Head::Global(_), _) if OPERATED.contains(&interface) && self.refined(ty).is_some() => {
+                let base = self.unrefined(ty);
+                let base = self.show(ctx, &base);
+                if is_of_values(member) {
+                    format!(
+                        "hint: write `instance {interface}({base}) {{ .. }}`: `{shown}` is a refinement of `{base}` and has what that has"
+                    )
+                } else {
+                    format!("hint: `{shown}` is a refinement of `{base}`, and what `{member}` gives need not be one; ask for `{base}`: `f({base}, ..)`")
+                }
+            }
             Val::Neu(Head::Global(d), sp) => {
                 let of = if sp.is_empty() { d.to_string() } else { format!("{d}(..)") };
                 format!("hint: write `instance {interface}({of}) {{ .. }}` in the file of `{d}` or in that of `{interface}`, before this")
@@ -521,7 +584,14 @@ impl Checker<'_> {
         } else {
             (self.infer(ctx, args[0].0, Mode::Ghost, Pos::Other)?.0, Vec::new())
         };
-        let ty = self.eval(ctx, &of);
+        let mut ty = self.eval(ctx, &of);
+        // For values of a refinement it is the function for the values in them, and these are read again.
+        let ready = if is_of_values(name) && self.refined(&ty).is_some() {
+            ty = self.unrefined(&ty);
+            Vec::new()
+        } else {
+            ready
+        };
         let f = self.member(ctx, &ty, name, false, *span)?;
         let own = spine(&f).1.len();
         let call = args.iter().skip(1 + marks).fold(f, |fun, (arg, span)| mk(Term::App { fun, arg: (*arg).clone(), span: *span }));

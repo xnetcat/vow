@@ -134,7 +134,7 @@ fn from_instances(parsed: &Parsed, d: &Decl, shown: &str) -> Vec<(u32, String)> 
         let ty = |i: usize| {
             let p = &f.params[i];
             let ghost = if p.mult == Mult::Ghost { "ghost " } else { "" };
-            format!("{ghost}{}: {}", p.name, vow_kernel::pretty(&p.ty, &names[..i]))
+            format!("{ghost}{}: {}", vow_core::shown::name(&p.name), vow_kernel::pretty(&p.ty, &names[..i]))
         };
         let given: Vec<usize> = (0..names.len()).filter(|i| is_member(f, &names[*i])).collect();
         let source = parsed.sources.get(f.span.file as usize).map_or("", |s| s.text.as_str());
