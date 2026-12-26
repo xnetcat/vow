@@ -437,26 +437,31 @@ words are short, and its time goes into the table.
 In the library, `std/search.vow` looks for a word in 0.2 cycles for each byte and for several words in 0.5 to 0.8.
 `std/encoding.vow` makes base64 and hexadecimal digits, reads them and checks UTF-8 32 bytes at a time, `std/csv.vow` looks for the
 ends of fields and `std/json.vow` goes over strings and white space 16 at a time. `std/regex.vow` looks for the words that every match
-must have, or for the bytes with which one can begin if they are in three ranges or fewer, until that saves less than it costs.
-Cycles for each byte of 4 MB of C headers, in the library before 25 December 2026, now, and in the crate `regex` 1 of Rust (for bytes,
-without Unicode):
+must have, for places that few bytes fit, or for the bytes with which one can begin if they are in three ranges or fewer, until that
+saves less than it costs. It finds the runs of one class 64 bytes at a time.
+Cycles for each byte of 4 MB of C headers (`include/` of Linux 6.8, the first files in the order of their names), in the library before
+27 December 2026, now, and in the crate `regex` 1.13 of Rust (for bytes, without Unicode). They are the least of 3 runs on a machine with other work, and
+differ by up to a fifth from one measurement to the next:
 
 | Expression | before | now | Rust |
 |---|---:|---:|---:|
-| `define` | 6.0 | 0.73 | 0.67 |
-| `(?i)struct` | 0.68 | 0.29 | 0.59 |
-| `[a-z]+_lock\(` | 0.13 | 0.11 | 0.21 |
-| `unlikely\|likely\|barrier` | 0.23 | 0.21 | 0.35 |
-| `\bint\b` | 5.5 | 1.4 | 1.2 |
-| `struct\s+\w+\s*\*` | 0.66 | 0.30 | 0.30 |
-| `(?m)^#define\s+\w+` | 18.8 | 3.7 | 3.6 |
-| `[A-Z][a-z]+ [A-Z][a-z]+` | 13.6 | 8.8 | 6.3 |
-| `[0-9]+` | 15.0 | 8.6 | 4.5 |
-| `"[^"]*"` | 22.9 | 7.5 | 6.2 |
-| `/\*[^*]*\*/` | 14.9 | 1.9 | 1.8 |
-| `\s+$` | 11.2 | 8.4 | 0.07 |
+| `define` | 5.1 | 0.61 | 0.83 |
+| `(?i)struct` | 1.5 | 0.62 | 1.3 |
+| `[a-z]+_lock\(` | 0.08 | 0.09 | 0.15 |
+| `unlikely\|likely\|barrier` | 0.22 | 0.23 | 0.33 |
+| `\bint\b` | 1.2 | 0.35 | 0.82 |
+| `struct\s+\w+\s*\*` | 1.9 | 0.99 | 0.97 |
+| `(?m)^#define\s+\w+` | 14.0 | 6.0 | 7.7 |
+| `[A-Z][a-z]+ [A-Z][a-z]+` | 8.0 | 8.9 | 6.3 |
+| `[0-9]+` | 24.2 | 6.2 | 10.7 |
+| `\w+` | 60.5 | 17.9 | 34.3 |
+| `"[^"]*"` | 0.32 | 0.34 | 0.17 |
+| `/\*[^*]*\*/` | 2.0 | 0.97 | 1.2 |
+| `0x[0-9a-f]{8}\b` | 0.29 | 0.38 | 0.20 |
+| `(?m)\s+$` | 9.5 | 8.6 | 6.8 |
+| `\s+$` | 8.1 | less than 0.01 | less than 0.01 |
 
-For the last one Rust reads backwards from the end of the text, where every match has to end; `std/regex.vow` does not. Reading 8 MB of JSON
+Reading 8 MB of JSON
 took 24% fewer cycles when it got vectors. [`apps`](../apps/README.md) has a `grep` and a `jq` that are made of this, measured against ripgrep and jq.
 
 ## Limits

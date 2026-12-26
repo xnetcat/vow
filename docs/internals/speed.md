@@ -348,7 +348,11 @@ The library, 25 December 2026:
   and began each time by following the steps that take no byte, which do not depend on the byte either. With classes of bytes, and those steps once for
   each state, compiling takes 0.2 to 0.6 of the instructions of the version with one automaton.
 - A credit for searches in `regex` that is never given back when it is used up: `(?m)^#define\s+\w+` took 2.4 times as long, because lines with matches come
-  in blocks. Now searching stops for 4096 bytes.
+  in blocks. Now searching stops for 16384 bytes.
+- **An element of a vector is loaded whole**, also for one field of it. `r.words[0].plain` for each match took 240 instructions, because the element has
+  ten vectors of 32 bytes in it. What a loop needs of such an element is now taken out once in front of it (`regex.find_word`), or noted elsewhere when
+  the expression is compiled (`last` in `regex.Aheads`).
+- A conditional move for the place where a match may begin, in place of a jump: more cycles, because every byte then waits for the one before it.
 
 Sorting:
 
