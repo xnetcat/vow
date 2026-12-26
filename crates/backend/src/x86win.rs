@@ -557,7 +557,7 @@ mod tests {
     /// Every operation that is a call of the system is in `system.rt`, or is named as missing.
     #[test]
     fn no_operation_is_forgotten() {
-        let module = Module::read(text(), true);
+        let module = lang::Module::read(text(), true);
         for row in vow_ir::SYS_TABLE.iter().filter(|r| r.op < SysOp::Processor) {
             let there = module.functions.contains_key(&format!("sys_{:?}", row.op).to_lowercase());
             assert!(there != MISSING.contains(&row.op), "{}", row.name);
