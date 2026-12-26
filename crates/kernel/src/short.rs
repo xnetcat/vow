@@ -502,6 +502,8 @@ impl Checker<'_> {
             Form::Show { floats } => self.shown_value(ctx, args, (false, floats), span, mode, pos),
             Form::Take { floats } => self.shown_value(ctx, args, (true, floats), span, mode, pos),
             Form::Equal => self.equal(ctx, args, span, mode, pos),
+            // Not through here: `infer_term` goes to it by itself, with less on the stack.
+            Form::Arith { op, prove } => self.arithmetic(ctx, (op, prove), args, span, mode, pos),
         }
     }
 

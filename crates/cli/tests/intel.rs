@@ -139,6 +139,22 @@ fn a_full_stack() {
     }
 }
 
+/// A sum that does not fit, after some output.
+#[test]
+fn a_sum_that_does_not_fit() {
+    if !can() {
+        return;
+    }
+    let dir = TempDir::new("intel");
+    let file = dir.path("sum.vow");
+    std::fs::write(&file, "proc next(n: i64) { print_line(n); print_line(n + 1); }\nproc main() { next(1); next(9223372036854775807); }\n")
+        .expect("write");
+    both(&dir, &file, &[], |out| {
+        assert_eq!((out.status, &out.stdout[..]), (Some(134), "1\n2\n9223372036854775807\n"));
+        assert!(out.stderr.ends_with("sum.vow:1:47: the sum does not fit into an `i64`\n"), "{}", out.stderr);
+    });
+}
+
 /// Programs that start others, and one that holds a terminal and ends in every way: `term.rs` has the same for this machine.
 #[test]
 fn programs_and_terminals() {

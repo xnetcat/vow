@@ -51,7 +51,7 @@ proc walk(steps: i64, size: i64) -> i64 {
   loop (i: i64 = 0, sum: i64 = 0, d: deque.Deque(i64) = d) -> i64 {
     if i < steps && 0 < deque.len(d) {
       let popped(d, x) = deque.pop_front(d);
-      continue(i + 1, i64.xor(sum * 3, x), deque.push_back(d, x + i))
+      continue(i + 1, i64.xor(sum *% 3, x), deque.push_back(d, x + i))
     } else {
       deque.free(d, fn(x) => Unit.unit);
       break(sum)

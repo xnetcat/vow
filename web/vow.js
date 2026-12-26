@@ -96,8 +96,9 @@
  * something you did not declare; you declare an import it does not have, or one twice; a dotted key
  * fits two imports; a declared export is missing or takes a different number of parameters; a type
  * name is unknown. The program's
- * `abort(code)` throws a VowAbort (an Error with `.code`, a number), and so does running out of memory (134) and a recursion
- * that is too deep for the engine's stack (139, with the engine's error as `.cause`). What an import throws comes out as it is. After an abort or any exception
+ * `abort(code)` throws a VowAbort (an Error with `.code`, a number, and `.reason`, which sum did not fit and where), and so does
+ * running out of memory (134) and a recursion that is too deep for the engine's stack (139, with the engine's error as `.cause`).
+ * What an import throws comes out as it is. After an abort or any exception
  * thrown from inside an import, the instance has stopped midway, with memory in any state: every later call
  * of an export throws, and there is nothing to do but to load the program again.
  *
@@ -121,11 +122,24 @@ const STACK_OVERFLOW = 139;
 const TOO_DEEP = "stack overflow: the recursion is too deep";
 
 export class VowAbort extends Error {
-  constructor(code, options) {
-    super(code === STACK_OVERFLOW ? TOO_DEEP : `vow program aborted with code ${code}${code === OUT_OF_MEMORY ? " (out of memory)" : ""}`, options);
+  constructor(code, { reason, ...options } = {}) {
+    const why = reason ? `: ${reason}` : code === OUT_OF_MEMORY ? " (out of memory)" : "";
+    super(code === STACK_OVERFLOW ? TOO_DEEP : `vow program aborted with code ${code}${why}`, options);
     this.name = "VowAbort";
     this.code = code;
+    this.reason = reason;
   }
+}
+
+/**
+ * What a program gave to `abort`: the code, and above its lowest eight bits the address of a message or 0. The
+ * message has its length there and its bytes from 16 further on. `at(addr, len)` are bytes of the memory.
+ */
+export function aborted(given, at) {
+  const code = Number(BigInt.asUintN(8, given)), text = Number(given >> 8n);
+  if (text === 0) return { code };
+  const length = new DataView(at(text, 8).slice().buffer).getUint32(0, true);
+  return { code, message: new TextDecoder().decode(at(text + 16, length).slice()).trimEnd() };
 }
 
 // The engine's own error for a stack that is full: of V8, of JavaScriptCore, and of Firefox, which has a class for it.
@@ -392,8 +406,8 @@ const wordAt = (at, address) => { const b = at(address, 8); return new DataView(
 function nativeEnd(error) {
   error = named(error);
   if (error instanceof VowAbort) {
-    const text = { [OUT_OF_MEMORY]: "out of memory\n", [STACK_OVERFLOW]: `${TOO_DEEP}\n` }[error.code];
-    return [Number(BigInt.asUintN(8, BigInt(error.code))), text ?? ""];
+    const says = error.reason ?? { [OUT_OF_MEMORY]: "out of memory", [STACK_OVERFLOW]: TOO_DEEP }[error.code];
+    return [Number(BigInt.asUintN(8, BigInt(error.code))), says ? `${says}\n` : ""];
   }
   if (error?.name === "VowNoThread") return [OUT_OF_MEMORY, "cannot start a thread\n"];
   if (error instanceof WebAssembly.RuntimeError) return [132, `${error.message}\n`];
@@ -887,7 +901,10 @@ export async function loadVow(source, options = {}) {
     vow: {
       print_i64: outside((v) => written(() => (output ? output(1, new TextEncoder().encode(`${v}\n`)) : stdout(`${v}\n`)))),
       print_bytes: outside((addr, len) => written(() => put(1, at(addr >>> 0, len >>> 0).slice()))),
-      abort: (code) => { throw new VowAbort(fromWasm.i64(code)); },
+      abort: (given) => {
+        const { code, message } = aborted(isI64(given), at);
+        throw new VowAbort(code, { reason: message });
+      },
       sys: outside(system),
       tick,
       ...secretWords,

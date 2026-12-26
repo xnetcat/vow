@@ -132,7 +132,7 @@ fn mix(x: i64) -> i64 {
   i64.xor(x, i64.shl(x, 17))
 }
 proc pause(seed: i64) -> i64 {
-  let r = i64.and(mix((seed * 7919) + 12345), 65535);
+  let r = i64.and(mix((seed *% 7919) +% 12345), 65535);
   if r < 200 {
     match time.sleep(r * 100) { ok => 0, error(code) => 0 }
   } else {
@@ -175,7 +175,7 @@ proc grow(depth: i64, seed: i64) -> Str {{
 }}
 proc sum(ref s: Str) -> i64 {{
   loop (i: i64 = 0, h: i64 = 7) -> i64 {{
-    if i < Str.len(s) with more {{ continue(i + 1, (h * 31) + text.byte_at(s, i)) }} else {{ break(h) }}
+    if i < Str.len(s) with more {{ continue(i + 1, (h *% 31) +% text.byte_at(s, i)) }} else {{ break(h) }}
   }}
 }}
 proc rounds(n: i64, h: i64) -> i64 {{
@@ -404,9 +404,9 @@ fn the_end_of_main_ends_the_program() {
     let src = "
 import \"std/chan.vow\";
 import \"std/time.vow\";
-proc spin(n: i64) -> Unit { loop (i: i64 = n) -> Unit { if i == 0 { break(Unit.unit) } else { continue(i64.or(i * 3, 1)) } } }
+proc spin(n: i64) -> Unit { loop (i: i64 = n) -> Unit { if i == 0 { break(Unit.unit) } else { continue(i64.or(i *% 3, 1)) } } }
 proc talk(n: i64) -> Unit { loop (i: i64 = n) -> Unit { if i == 0 { break(Unit.unit) } else { std.print_line(\"abcdefghijklmnopqrstuvwxyz\"); continue(i) } } }
-proc churn(n: i64) -> Unit { loop (i: i64 = n) -> Unit { if i == 0 { break(Unit.unit) } else { let s = Str.from_i64(i); Str.drop(s); continue(i64.or(i * 3, 1)) } } }
+proc churn(n: i64) -> Unit { loop (i: i64 = n) -> Unit { if i == 0 { break(Unit.unit) } else { let s = Str.from_i64(i); Str.drop(s); continue(i64.or(i *% 3, 1)) } } }
 proc wait(r: chan.Receiver(i64)) -> Unit { match chan.recv(i64, r) { closed => Unit.unit, got(x) => io.print_i64(x) }; chan.drop(i64, r) }
 proc main() -> i64 {
   match chan.new(i64, 1, auto) { ends(s, r) => {

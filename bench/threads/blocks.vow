@@ -17,7 +17,7 @@ proc buffer(x: i64) -> vec.Vec(i64) {
 }
 
 proc sum(ref v: vec.Vec(i64)) -> i64 {
-  if 1 < vec.len(v) with some { vec.at(v, 0) + vec.at(v, 1) } else { 0 }
+  if 1 < vec.len(v) with some { vec.at(v, 0) +% vec.at(v, 1) } else { 0 }
 }
 
 proc job(k: i64) -> i64 {
@@ -37,7 +37,7 @@ proc job(k: i64) -> i64 {
       let i = i64.and(x, 63);
       if 0 <= i && i < vec.len(v) with some {
         let taken(v, old) = vec.swap(v, i, buffer(x));
-        let s = s + sum(old);
+        let s = s +% sum(old);
         vec.drop(old);
         continue(n - 1, x, s, v)
       } else {
@@ -49,5 +49,5 @@ proc job(k: i64) -> i64 {
 
 proc main() {
   let none = Unit.unit;
-  io.print_i64(par.fold(none, 0, 64, 1, 0, proc(ref none, k) => job(k), fn(a, b) => a + b))
+  io.print_i64(par.fold(none, 0, 64, 1, 0, proc(ref none, k) => job(k), fn(a, b) => a +% b))
 }

@@ -16,9 +16,9 @@ import "std/zstd_unpack.vow";
 // many literals, from bit 20 on the length of the copy, from bit 40 on its distance. The literals behind the last one begin at `from`.
 type zstd_pack.Scan : Own { scan(h: I32s(131072), q: Array(i64, 43776), n: i64, from: i64) }
 
-fn zstd_pack.hash5(x: i64) -> i64 { i64.shl(x, 24) * -7046029254386353131 }
+fn zstd_pack.hash5(x: i64) -> i64 { i64.shl(x, 24) *% -7046029254386353131 }
 
-fn zstd_pack.hash8(x: i64) -> i64 { x * -7046029254386353131 }
+fn zstd_pack.hash8(x: i64) -> i64 { x *% -7046029254386353131 }
 
 // Where the hash `p` stands: in 65536 entries for eight bytes, in as many for five, or in 32768 if there are only those for five.
 fn zstd_pack.slot8(p: i64) -> i64 { i64.and(i64.shr_u(p, 48), 65535) }

@@ -45,12 +45,12 @@ fn sha2.most(a: i64, b: i64, c: i64) -> i64 { i64.or(i64.and(a, b), i64.and(c, i
 // What a round adds to `d`, and what it adds to that to make the new `a`. `x` is the word of the
 // message and the constant of the round.
 fn sha2.first256(e: i64, f: i64, g: i64, h: i64, x: i64) -> i64 {
-  h + x + sha2.choice(e, f, g)
-    + i64.xor(i64.xor(word.turn32(e, 6), word.turn32(e, 11)), word.turn32(e, 25))
+  h +% x +% sha2.choice(e, f, g)
+    +% i64.xor(i64.xor(word.turn32(e, 6), word.turn32(e, 11)), word.turn32(e, 25))
 }
 
 fn sha2.second256(a: i64, b: i64, c: i64) -> i64 {
-  sha2.most(a, b, c) + i64.xor(i64.xor(word.turn32(a, 2), word.turn32(a, 13)), word.turn32(a, 22))
+  sha2.most(a, b, c) +% i64.xor(i64.xor(word.turn32(a, 2), word.turn32(a, 13)), word.turn32(a, 22))
 }
 
 fn sha2.eight256(
@@ -58,36 +58,36 @@ fn sha2.eight256(
 ) -> sha2.State {
   let mk(a, b, c, d, e, f, g, h) = s;
   let t = sha2.first256(e, f, g, h, x0);
-  let d = word.low32(d + t);
-  let h = word.low32(t + sha2.second256(a, b, c));
+  let d = word.low32(d +% t);
+  let h = word.low32(t +% sha2.second256(a, b, c));
   let t = sha2.first256(d, e, f, g, x1);
-  let c = word.low32(c + t);
-  let g = word.low32(t + sha2.second256(h, a, b));
+  let c = word.low32(c +% t);
+  let g = word.low32(t +% sha2.second256(h, a, b));
   let t = sha2.first256(c, d, e, f, x2);
-  let b = word.low32(b + t);
-  let f = word.low32(t + sha2.second256(g, h, a));
+  let b = word.low32(b +% t);
+  let f = word.low32(t +% sha2.second256(g, h, a));
   let t = sha2.first256(b, c, d, e, x3);
-  let a = word.low32(a + t);
-  let e = word.low32(t + sha2.second256(f, g, h));
+  let a = word.low32(a +% t);
+  let e = word.low32(t +% sha2.second256(f, g, h));
   let t = sha2.first256(a, b, c, d, x4);
-  let h = word.low32(h + t);
-  let d = word.low32(t + sha2.second256(e, f, g));
+  let h = word.low32(h +% t);
+  let d = word.low32(t +% sha2.second256(e, f, g));
   let t = sha2.first256(h, a, b, c, x5);
-  let g = word.low32(g + t);
-  let c = word.low32(t + sha2.second256(d, e, f));
+  let g = word.low32(g +% t);
+  let c = word.low32(t +% sha2.second256(d, e, f));
   let t = sha2.first256(g, h, a, b, x6);
-  let f = word.low32(f + t);
-  let b = word.low32(t + sha2.second256(c, d, e));
+  let f = word.low32(f +% t);
+  let b = word.low32(t +% sha2.second256(c, d, e));
   let t = sha2.first256(f, g, h, a, x7);
-  let e = word.low32(e + t);
-  let a = word.low32(t + sha2.second256(b, c, d));
+  let e = word.low32(e +% t);
+  let a = word.low32(t +% sha2.second256(b, c, d));
   sha2.State.mk(a, b, c, d, e, f, g, h)
 }
 
 fn sha2.sum256(s: sha2.State, t: sha2.State) -> sha2.State {
   sha2.State.mk(
-    word.low32(s.a + t.a), word.low32(s.b + t.b), word.low32(s.c + t.c), word.low32(s.d + t.d),
-    word.low32(s.e + t.e), word.low32(s.f + t.f), word.low32(s.g + t.g), word.low32(s.h + t.h)
+    word.low32(s.a +% t.a), word.low32(s.b +% t.b), word.low32(s.c +% t.c), word.low32(s.d +% t.d),
+    word.low32(s.e +% t.e), word.low32(s.f +% t.f), word.low32(s.g +% t.g), word.low32(s.h +% t.h)
   )
 }
 
@@ -96,44 +96,44 @@ fn sha2.sum256(s: sha2.State, t: sha2.State) -> sha2.State {
 proc sha2.rounds256(ref w: Array(i64, 80), start: sha2.State) -> sha2.State {
   let s = start;
   let s = sha2.eight256(
-    s, sha2.at(w, 0) + 1116352408, sha2.at(w, 1) + 1899447441, sha2.at(w, 2) + 3049323471,
-    sha2.at(w, 3) + 3921009573, sha2.at(w, 4) + 961987163, sha2.at(w, 5) + 1508970993,
-    sha2.at(w, 6) + 2453635748, sha2.at(w, 7) + 2870763221
+    s, sha2.at(w, 0) +% 1116352408, sha2.at(w, 1) +% 1899447441, sha2.at(w, 2) +% 3049323471,
+    sha2.at(w, 3) +% 3921009573, sha2.at(w, 4) +% 961987163, sha2.at(w, 5) +% 1508970993,
+    sha2.at(w, 6) +% 2453635748, sha2.at(w, 7) +% 2870763221
   );
   let s = sha2.eight256(
-    s, sha2.at(w, 8) + 3624381080, sha2.at(w, 9) + 310598401, sha2.at(w, 10) + 607225278,
-    sha2.at(w, 11) + 1426881987, sha2.at(w, 12) + 1925078388, sha2.at(w, 13) + 2162078206,
-    sha2.at(w, 14) + 2614888103, sha2.at(w, 15) + 3248222580
+    s, sha2.at(w, 8) +% 3624381080, sha2.at(w, 9) +% 310598401, sha2.at(w, 10) +% 607225278,
+    sha2.at(w, 11) +% 1426881987, sha2.at(w, 12) +% 1925078388, sha2.at(w, 13) +% 2162078206,
+    sha2.at(w, 14) +% 2614888103, sha2.at(w, 15) +% 3248222580
   );
   let s = sha2.eight256(
-    s, sha2.at(w, 16) + 3835390401, sha2.at(w, 17) + 4022224774, sha2.at(w, 18) + 264347078,
-    sha2.at(w, 19) + 604807628, sha2.at(w, 20) + 770255983, sha2.at(w, 21) + 1249150122,
-    sha2.at(w, 22) + 1555081692, sha2.at(w, 23) + 1996064986
+    s, sha2.at(w, 16) +% 3835390401, sha2.at(w, 17) +% 4022224774, sha2.at(w, 18) +% 264347078,
+    sha2.at(w, 19) +% 604807628, sha2.at(w, 20) +% 770255983, sha2.at(w, 21) +% 1249150122,
+    sha2.at(w, 22) +% 1555081692, sha2.at(w, 23) +% 1996064986
   );
   let s = sha2.eight256(
-    s, sha2.at(w, 24) + 2554220882, sha2.at(w, 25) + 2821834349, sha2.at(w, 26) + 2952996808,
-    sha2.at(w, 27) + 3210313671, sha2.at(w, 28) + 3336571891, sha2.at(w, 29) + 3584528711,
-    sha2.at(w, 30) + 113926993, sha2.at(w, 31) + 338241895
+    s, sha2.at(w, 24) +% 2554220882, sha2.at(w, 25) +% 2821834349, sha2.at(w, 26) +% 2952996808,
+    sha2.at(w, 27) +% 3210313671, sha2.at(w, 28) +% 3336571891, sha2.at(w, 29) +% 3584528711,
+    sha2.at(w, 30) +% 113926993, sha2.at(w, 31) +% 338241895
   );
   let s = sha2.eight256(
-    s, sha2.at(w, 32) + 666307205, sha2.at(w, 33) + 773529912, sha2.at(w, 34) + 1294757372,
-    sha2.at(w, 35) + 1396182291, sha2.at(w, 36) + 1695183700, sha2.at(w, 37) + 1986661051,
-    sha2.at(w, 38) + 2177026350, sha2.at(w, 39) + 2456956037
+    s, sha2.at(w, 32) +% 666307205, sha2.at(w, 33) +% 773529912, sha2.at(w, 34) +% 1294757372,
+    sha2.at(w, 35) +% 1396182291, sha2.at(w, 36) +% 1695183700, sha2.at(w, 37) +% 1986661051,
+    sha2.at(w, 38) +% 2177026350, sha2.at(w, 39) +% 2456956037
   );
   let s = sha2.eight256(
-    s, sha2.at(w, 40) + 2730485921, sha2.at(w, 41) + 2820302411, sha2.at(w, 42) + 3259730800,
-    sha2.at(w, 43) + 3345764771, sha2.at(w, 44) + 3516065817, sha2.at(w, 45) + 3600352804,
-    sha2.at(w, 46) + 4094571909, sha2.at(w, 47) + 275423344
+    s, sha2.at(w, 40) +% 2730485921, sha2.at(w, 41) +% 2820302411, sha2.at(w, 42) +% 3259730800,
+    sha2.at(w, 43) +% 3345764771, sha2.at(w, 44) +% 3516065817, sha2.at(w, 45) +% 3600352804,
+    sha2.at(w, 46) +% 4094571909, sha2.at(w, 47) +% 275423344
   );
   let s = sha2.eight256(
-    s, sha2.at(w, 48) + 430227734, sha2.at(w, 49) + 506948616, sha2.at(w, 50) + 659060556,
-    sha2.at(w, 51) + 883997877, sha2.at(w, 52) + 958139571, sha2.at(w, 53) + 1322822218,
-    sha2.at(w, 54) + 1537002063, sha2.at(w, 55) + 1747873779
+    s, sha2.at(w, 48) +% 430227734, sha2.at(w, 49) +% 506948616, sha2.at(w, 50) +% 659060556,
+    sha2.at(w, 51) +% 883997877, sha2.at(w, 52) +% 958139571, sha2.at(w, 53) +% 1322822218,
+    sha2.at(w, 54) +% 1537002063, sha2.at(w, 55) +% 1747873779
   );
   let s = sha2.eight256(
-    s, sha2.at(w, 56) + 1955562222, sha2.at(w, 57) + 2024104815, sha2.at(w, 58) + 2227730452,
-    sha2.at(w, 59) + 2361852424, sha2.at(w, 60) + 2428436474, sha2.at(w, 61) + 2756734187,
-    sha2.at(w, 62) + 3204031479, sha2.at(w, 63) + 3329325298
+    s, sha2.at(w, 56) +% 1955562222, sha2.at(w, 57) +% 2024104815, sha2.at(w, 58) +% 2227730452,
+    sha2.at(w, 59) +% 2361852424, sha2.at(w, 60) +% 2428436474, sha2.at(w, 61) +% 2756734187,
+    sha2.at(w, 62) +% 3204031479, sha2.at(w, 63) +% 3329325298
   );
   sha2.sum256(start, s)
 }
@@ -156,7 +156,7 @@ proc sha2.schedule256(ref b: Bytes(128), from: i64, w: Array(i64, 80)) -> Array(
       let y = sha2.at(w, t - 2);
       let s0 = i64.xor(i64.xor(word.turn32(x, 7), word.turn32(x, 18)), i64.shr_u(x, 3));
       let s1 = i64.xor(i64.xor(word.turn32(y, 17), word.turn32(y, 19)), i64.shr_u(y, 10));
-      let x = word.low32(s0 + s1 + sha2.at(w, t - 16) + sha2.at(w, t - 7));
+      let x = word.low32(s0 + s1 +% sha2.at(w, t - 16) +% sha2.at(w, t - 7));
       continue(t + 1, Array.set(w, t, x))
     } else {
       break(w)
@@ -167,12 +167,12 @@ proc sha2.schedule256(ref b: Bytes(128), from: i64, w: Array(i64, 80)) -> Array(
 // ----- Words of 64 bits -----
 
 fn sha2.first512(e: i64, f: i64, g: i64, h: i64, x: i64) -> i64 {
-  h + x + sha2.choice(e, f, g)
-    + i64.xor(i64.xor(word.turn(e, 14), word.turn(e, 18)), word.turn(e, 41))
+  h +% x +% sha2.choice(e, f, g)
+    +% i64.xor(i64.xor(word.turn(e, 14), word.turn(e, 18)), word.turn(e, 41))
 }
 
 fn sha2.second512(a: i64, b: i64, c: i64) -> i64 {
-  sha2.most(a, b, c) + i64.xor(i64.xor(word.turn(a, 28), word.turn(a, 34)), word.turn(a, 39))
+  sha2.most(a, b, c) +% i64.xor(i64.xor(word.turn(a, 28), word.turn(a, 34)), word.turn(a, 39))
 }
 
 fn sha2.eight512(
@@ -180,35 +180,35 @@ fn sha2.eight512(
 ) -> sha2.State {
   let mk(a, b, c, d, e, f, g, h) = s;
   let t = sha2.first512(e, f, g, h, x0);
-  let d = d + t;
-  let h = t + sha2.second512(a, b, c);
+  let d = d +% t;
+  let h = t +% sha2.second512(a, b, c);
   let t = sha2.first512(d, e, f, g, x1);
-  let c = c + t;
-  let g = t + sha2.second512(h, a, b);
+  let c = c +% t;
+  let g = t +% sha2.second512(h, a, b);
   let t = sha2.first512(c, d, e, f, x2);
-  let b = b + t;
-  let f = t + sha2.second512(g, h, a);
+  let b = b +% t;
+  let f = t +% sha2.second512(g, h, a);
   let t = sha2.first512(b, c, d, e, x3);
-  let a = a + t;
-  let e = t + sha2.second512(f, g, h);
+  let a = a +% t;
+  let e = t +% sha2.second512(f, g, h);
   let t = sha2.first512(a, b, c, d, x4);
-  let h = h + t;
-  let d = t + sha2.second512(e, f, g);
+  let h = h +% t;
+  let d = t +% sha2.second512(e, f, g);
   let t = sha2.first512(h, a, b, c, x5);
-  let g = g + t;
-  let c = t + sha2.second512(d, e, f);
+  let g = g +% t;
+  let c = t +% sha2.second512(d, e, f);
   let t = sha2.first512(g, h, a, b, x6);
-  let f = f + t;
-  let b = t + sha2.second512(c, d, e);
+  let f = f +% t;
+  let b = t +% sha2.second512(c, d, e);
   let t = sha2.first512(f, g, h, a, x7);
-  let e = e + t;
-  let a = t + sha2.second512(b, c, d);
+  let e = e +% t;
+  let a = t +% sha2.second512(b, c, d);
   sha2.State.mk(a, b, c, d, e, f, g, h)
 }
 
 fn sha2.sum512(s: sha2.State, t: sha2.State) -> sha2.State {
   sha2.State.mk(
-    s.a + t.a, s.b + t.b, s.c + t.c, s.d + t.d, s.e + t.e, s.f + t.f, s.g + t.g, s.h + t.h
+    s.a +% t.a, s.b +% t.b, s.c +% t.c, s.d +% t.d, s.e +% t.e, s.f +% t.f, s.g +% t.g, s.h +% t.h
   )
 }
 
@@ -216,64 +216,64 @@ fn sha2.sum512(s: sha2.State, t: sha2.State) -> sha2.State {
 proc sha2.rounds512(ref w: Array(i64, 80), start: sha2.State) -> sha2.State {
   let s = start;
   let s = sha2.eight512(
-    s, sha2.at(w, 0) + 4794697086780616226, sha2.at(w, 1) + 8158064640168781261,
-    sha2.at(w, 2) - 5349999486874862801, sha2.at(w, 3) - 1606136188198331460,
-    sha2.at(w, 4) + 4131703408338449720, sha2.at(w, 5) + 6480981068601479193,
-    sha2.at(w, 6) - 7908458776815382629, sha2.at(w, 7) - 6116909921290321640
+    s, sha2.at(w, 0) +% 4794697086780616226, sha2.at(w, 1) +% 8158064640168781261,
+    sha2.at(w, 2) -% 5349999486874862801, sha2.at(w, 3) -% 1606136188198331460,
+    sha2.at(w, 4) +% 4131703408338449720, sha2.at(w, 5) +% 6480981068601479193,
+    sha2.at(w, 6) -% 7908458776815382629, sha2.at(w, 7) -% 6116909921290321640
   );
   let s = sha2.eight512(
-    s, sha2.at(w, 8) - 2880145864133508542, sha2.at(w, 9) + 1334009975649890238,
-    sha2.at(w, 10) + 2608012711638119052, sha2.at(w, 11) + 6128411473006802146,
-    sha2.at(w, 12) + 8268148722764581231, sha2.at(w, 13) - 9160688886553864527,
-    sha2.at(w, 14) - 7215885187991268811, sha2.at(w, 15) - 4495734319001033068
+    s, sha2.at(w, 8) -% 2880145864133508542, sha2.at(w, 9) +% 1334009975649890238,
+    sha2.at(w, 10) +% 2608012711638119052, sha2.at(w, 11) +% 6128411473006802146,
+    sha2.at(w, 12) +% 8268148722764581231, sha2.at(w, 13) -% 9160688886553864527,
+    sha2.at(w, 14) -% 7215885187991268811, sha2.at(w, 15) -% 4495734319001033068
   );
   let s = sha2.eight512(
-    s, sha2.at(w, 16) - 1973867731355612462, sha2.at(w, 17) - 1171420211273849373,
-    sha2.at(w, 18) + 1135362057144423861, sha2.at(w, 19) + 2597628984639134821,
-    sha2.at(w, 20) + 3308224258029322869, sha2.at(w, 21) + 5365058923640841347,
-    sha2.at(w, 22) + 6679025012923562964, sha2.at(w, 23) + 8573033837759648693
+    s, sha2.at(w, 16) -% 1973867731355612462, sha2.at(w, 17) -% 1171420211273849373,
+    sha2.at(w, 18) +% 1135362057144423861, sha2.at(w, 19) +% 2597628984639134821,
+    sha2.at(w, 20) +% 3308224258029322869, sha2.at(w, 21) +% 5365058923640841347,
+    sha2.at(w, 22) +% 6679025012923562964, sha2.at(w, 23) +% 8573033837759648693
   );
   let s = sha2.eight512(
-    s, sha2.at(w, 24) - 7476448914759557205, sha2.at(w, 25) - 6327057829258317296,
-    sha2.at(w, 26) - 5763719355590565569, sha2.at(w, 27) - 4658551843659510044,
-    sha2.at(w, 28) - 4116276920077217854, sha2.at(w, 29) - 3051310485924567259,
-    sha2.at(w, 30) + 489312712824947311, sha2.at(w, 31) + 1452737877330783856
+    s, sha2.at(w, 24) -% 7476448914759557205, sha2.at(w, 25) -% 6327057829258317296,
+    sha2.at(w, 26) -% 5763719355590565569, sha2.at(w, 27) -% 4658551843659510044,
+    sha2.at(w, 28) -% 4116276920077217854, sha2.at(w, 29) -% 3051310485924567259,
+    sha2.at(w, 30) +% 489312712824947311, sha2.at(w, 31) +% 1452737877330783856
   );
   let s = sha2.eight512(
-    s, sha2.at(w, 32) + 2861767655752347644, sha2.at(w, 33) + 3322285676063803686,
-    sha2.at(w, 34) + 5560940570517711597, sha2.at(w, 35) + 5996557281743188959,
-    sha2.at(w, 36) + 7280758554555802590, sha2.at(w, 37) + 8532644243296465576,
-    sha2.at(w, 38) - 9096487096722542874, sha2.at(w, 39) - 7894198246740708037
+    s, sha2.at(w, 32) +% 2861767655752347644, sha2.at(w, 33) +% 3322285676063803686,
+    sha2.at(w, 34) +% 5560940570517711597, sha2.at(w, 35) +% 5996557281743188959,
+    sha2.at(w, 36) +% 7280758554555802590, sha2.at(w, 37) +% 8532644243296465576,
+    sha2.at(w, 38) -% 9096487096722542874, sha2.at(w, 39) -% 7894198246740708037
   );
   let s = sha2.eight512(
-    s, sha2.at(w, 40) - 6719396339535248540, sha2.at(w, 41) - 6333637450476146687,
-    sha2.at(w, 42) - 4446306890439682159, sha2.at(w, 43) - 4076793802049405392,
-    sha2.at(w, 44) - 3345356375505022440, sha2.at(w, 45) - 2983346525034927856,
-    sha2.at(w, 46) - 860691631967231958, sha2.at(w, 47) + 1182934255886127544
+    s, sha2.at(w, 40) -% 6719396339535248540, sha2.at(w, 41) -% 6333637450476146687,
+    sha2.at(w, 42) -% 4446306890439682159, sha2.at(w, 43) -% 4076793802049405392,
+    sha2.at(w, 44) -% 3345356375505022440, sha2.at(w, 45) -% 2983346525034927856,
+    sha2.at(w, 46) -% 860691631967231958, sha2.at(w, 47) +% 1182934255886127544
   );
   let s = sha2.eight512(
-    s, sha2.at(w, 48) + 1847814050463011016, sha2.at(w, 49) + 2177327727835720531,
-    sha2.at(w, 50) + 2830643537854262169, sha2.at(w, 51) + 3796741975233480872,
-    sha2.at(w, 52) + 4115178125766777443, sha2.at(w, 53) + 5681478168544905931,
-    sha2.at(w, 54) + 6601373596472566643, sha2.at(w, 55) + 7507060721942968483
+    s, sha2.at(w, 48) +% 1847814050463011016, sha2.at(w, 49) +% 2177327727835720531,
+    sha2.at(w, 50) +% 2830643537854262169, sha2.at(w, 51) +% 3796741975233480872,
+    sha2.at(w, 52) +% 4115178125766777443, sha2.at(w, 53) +% 5681478168544905931,
+    sha2.at(w, 54) +% 6601373596472566643, sha2.at(w, 55) +% 7507060721942968483
   );
   let s = sha2.eight512(
-    s, sha2.at(w, 56) + 8399075790359081724, sha2.at(w, 57) + 8693463985226723168,
-    sha2.at(w, 58) - 8878714635349349518, sha2.at(w, 59) - 8302665154208450068,
-    sha2.at(w, 60) - 8016688836872298968, sha2.at(w, 61) - 6606660893046293015,
-    sha2.at(w, 62) - 4685533653050689259, sha2.at(w, 63) - 4147400797238176981
+    s, sha2.at(w, 56) +% 8399075790359081724, sha2.at(w, 57) +% 8693463985226723168,
+    sha2.at(w, 58) -% 8878714635349349518, sha2.at(w, 59) -% 8302665154208450068,
+    sha2.at(w, 60) -% 8016688836872298968, sha2.at(w, 61) -% 6606660893046293015,
+    sha2.at(w, 62) -% 4685533653050689259, sha2.at(w, 63) -% 4147400797238176981
   );
   let s = sha2.eight512(
-    s, sha2.at(w, 64) - 3880063495543823972, sha2.at(w, 65) - 3348786107499101689,
-    sha2.at(w, 66) - 1523767162380948706, sha2.at(w, 67) - 757361751448694408,
-    sha2.at(w, 68) + 500013540394364858, sha2.at(w, 69) + 748580250866718886,
-    sha2.at(w, 70) + 1242879168328830382, sha2.at(w, 71) + 1977374033974150939
+    s, sha2.at(w, 64) -% 3880063495543823972, sha2.at(w, 65) -% 3348786107499101689,
+    sha2.at(w, 66) -% 1523767162380948706, sha2.at(w, 67) -% 757361751448694408,
+    sha2.at(w, 68) +% 500013540394364858, sha2.at(w, 69) +% 748580250866718886,
+    sha2.at(w, 70) +% 1242879168328830382, sha2.at(w, 71) +% 1977374033974150939
   );
   let s = sha2.eight512(
-    s, sha2.at(w, 72) + 2944078676154940804, sha2.at(w, 73) + 3659926193048069267,
-    sha2.at(w, 74) + 4368137639120453308, sha2.at(w, 75) + 4836135668995329356,
-    sha2.at(w, 76) + 5532061633213252278, sha2.at(w, 77) + 6448918945643986474,
-    sha2.at(w, 78) + 6902733635092675308, sha2.at(w, 79) + 7801388544844847127
+    s, sha2.at(w, 72) +% 2944078676154940804, sha2.at(w, 73) +% 3659926193048069267,
+    sha2.at(w, 74) +% 4368137639120453308, sha2.at(w, 75) +% 4836135668995329356,
+    sha2.at(w, 76) +% 5532061633213252278, sha2.at(w, 77) +% 6448918945643986474,
+    sha2.at(w, 78) +% 6902733635092675308, sha2.at(w, 79) +% 7801388544844847127
   );
   sha2.sum512(start, s)
 }
@@ -288,7 +288,7 @@ proc sha2.schedule512(ref b: Bytes(128), w: Array(i64, 80)) -> Array(i64, 80) {
       let y = sha2.at(w, t - 2);
       let s0 = i64.xor(i64.xor(word.turn(x, 1), word.turn(x, 8)), i64.shr_u(x, 7));
       let s1 = i64.xor(i64.xor(word.turn(y, 19), word.turn(y, 61)), i64.shr_u(y, 6));
-      let x = s0 + s1 + sha2.at(w, t - 16) + sha2.at(w, t - 7);
+      let x = s0 +% s1 +% sha2.at(w, t - 16) +% sha2.at(w, t - 7);
       continue(t + 1, Array.set(w, t, x))
     } else {
       break(w)
@@ -380,7 +380,7 @@ proc sha2.add_part(h: sha2.Hasher, ref t: Str, from: i64, len: i64) -> sha2.Hash
   ) -> sha2.Hasher where 0 <= have, have < 128, 0 <= at, 0 <= left, left <= Str.len(t) - at {
     if left < 128 - have {
       let b = word.put_text(b, have, t, at, left);
-      break(sha2.Hasher.mk(kind, s, b, w, have + left, total + len))
+      break(sha2.Hasher.mk(kind, s, b, w, have + left, total +% len))
     } else if 256 <= left && have == 0 && kind == 256 && hard.has(hard.sha256()) {
       let n = 128 * i64.shr_u(left, 7);
       if 0 < n && n <= left {
@@ -438,9 +438,9 @@ proc sha2.finish(h: sha2.Hasher) -> Str {
   };
   let mk(s, b, w) = k;
   let mk(s, b, w) = if (if short { over || have < 56 } else { false }) {
-    sha2.mix_half(sha2.Work.mk(s, word.store_high(b, 56, 8 * total), w), 0)
+    sha2.mix_half(sha2.Work.mk(s, word.store_high(b, 56, 8 *% total), w), 0)
   } else {
-    sha2.mix(kind, sha2.Work.mk(s, word.store_high(b, 120, 8 * total), w))
+    sha2.mix(kind, sha2.Work.mk(s, word.store_high(b, 120, 8 *% total), w))
   };
   ct.wipe(b);
   ct.wipe_words(w);

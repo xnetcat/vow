@@ -30,7 +30,7 @@ proc look_up(n: i64, s: State) -> State {
         none => 0,
         some(k) => k,
       };
-      continue(i + 1, next(x), i64.xor(sum * 3, a + b), m)
+      continue(i + 1, next(x), i64.xor(sum *% 3, a + b), m)
     } else {
       break(State.state(m, x, sum))
     }
@@ -44,7 +44,7 @@ proc ranges(n: i64, s: State) -> State {
       let k = i64.shr_u(x, 8);
       let to = k + 1000;
       let a = ordmap.fold_range(i64, i64, i64, up, m, k, to, 0, fn(a, k, v) => a + k + v);
-      continue(i + 1, next(x), i64.xor(sum * 3, a), m)
+      continue(i + 1, next(x), i64.xor(sum *% 3, a), m)
     } else {
       break(State.state(m, x, sum))
     }
@@ -70,6 +70,6 @@ proc main() {
   let state(m, x, sum) = remove(500000, ranges(100000, look_up(1000000, fill(1000000))));
   io.print_i64(sum);
   io.print_i64(ordmap.len(i64, i64, up, m));
-  io.print_i64(ordmap.fold(i64, i64, i64, up, m, 0, fn(a, k, v) => i64.xor(a * 3, k + v)));
+  io.print_i64(ordmap.fold(i64, i64, i64, up, m, 0, fn(a, k, v) => i64.xor(a *% 3, k + v)));
   ordmap.free(i64, i64, up, m, fn(k) => Unit.unit, fn(v) => Unit.unit);
 }

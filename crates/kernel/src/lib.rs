@@ -30,6 +30,7 @@ mod hash;
 mod hidden;
 mod laws;
 mod look;
+mod overflow;
 mod passing;
 mod place;
 mod pretty;
@@ -395,6 +396,15 @@ impl Env {
             span: Span::NONE,
         });
         let divop = pi(Mult::Many, "a", i64t(), pi(Mult::Many, "b", i64t(), pi(Mult::Ghost, "nz", nz, i64t())));
+        // `fits : Eq(Bool, i64.add_fits(a, b), true)`.
+        let exact = |fits: &str| {
+            let fits = app(app(global(fits), var(1)), var(0));
+            let fits = mk(Term::Eq { ty: global(BOOL), lhs: fits, rhs: global(BOOL_TRUE), span: Span::NONE });
+            pi(Mult::Many, "a", i64t(), pi(Mult::Many, "b", i64t(), pi(Mult::Ghost, "fits", fits, i64t())))
+        };
+        let overflowing = OVERFLOWING.iter().flat_map(|o| {
+            [(o.fits, Op::Fits(o.op), binop(BOOL)), (o.exact, Op::Exact(o.op), exact(o.fits)), (o.or_stop, Op::OrStop(o.op), binop(I64))]
+        });
         let ops = [
             (I64_ADD, Op::Add, binop(I64)),
             (I64_SUB, Op::Sub, binop(I64)),
@@ -412,7 +422,7 @@ impl Env {
             (I64_LE, Op::Le, binop(BOOL)),
             (I64_CTZ, Op::Ctz, pi(Mult::Many, "a", i64t(), i64t())),
         ];
-        for (name, op, ty) in ops {
+        for (name, op, ty) in ops.into_iter().chain(overflowing) {
             let ty = Ev::new(&env.globals).eval(&[], &ty);
             env.globals.insert(name.into(), Global { ty, kind: Kind::Builtin(op), decl: None, checked: true });
         }
@@ -820,6 +830,7 @@ impl Env {
         ck.quiet = how.quiet;
         ck.in_constant = f.constant;
         ck.again = how.again;
+        ck.states = !is_proc && matches!(**ret, Val::Eq(..));
         ck.passing.known = alive;
         ck.passing.shown = self.watch.as_ref().map(|_| Vec::new());
         ck.rec = f

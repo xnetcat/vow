@@ -38,7 +38,7 @@ pub mod web;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use vow_backend::symbols::{Place, Symbol};
-use vow_core::{Decl, Diag, Link, Span};
+use vow_core::{Decl, Diag, Link, Overflow, Span};
 use vow_kernel::Env;
 use vow_syntax::{parse_file, parse_file_expanding, Derived, Globals, ParseOptions};
 
@@ -51,6 +51,188 @@ pub const STD_PATH: &str = "<std>/std.vow";
 /// The standard library in load order, as `(path, text)`. It is parsed with `builtin`
 /// declarations allowed and checked before every program.
 pub const STD_FILES: &[(&str, &str)] = &[(STD_BUILTINS_PATH, STD_BUILTINS_SOURCE), (STD_PATH, STD_SOURCE)];
+/// The library's files with sums that are tested when the program runs, since the checker has not shown that they fit
+/// (docs/LANGUAGE.md 5.13). In all others `+`, `-` and `*` are proved, and one that is not is an error.
+const TESTED: &[&str] = &[
+    "api.vow",
+    "api/wire.vow",
+    "archive.vow",
+    "arena.vow",
+    "args.vow",
+    "bench.vow",
+    "bigint.vow",
+    "blake3.vow",
+    "brotli.vow",
+    "calendar.vow",
+    "cbor.vow",
+    "cells.vow",
+    "checksum.vow",
+    "cli.vow",
+    "client.vow",
+    "content.vow",
+    "cookie.vow",
+    "cron.vow",
+    "crypto/der.vow",
+    "crypto/mlkem.vow",
+    "crypto/ocsp.vow",
+    "crypto/pem.vow",
+    "crypto/sha1.vow",
+    "crypto/x509.vow",
+    "csv.vow",
+    "dates.vow",
+    "decimal.vow",
+    "deflate.vow",
+    "deque.vow",
+    "derive.vow",
+    "diff.vow",
+    "disk.vow",
+    "encoding.vow",
+    "env.vow",
+    "fake.vow",
+    "fft.vow",
+    "float.vow",
+    "fs.vow",
+    "fuzzy.vow",
+    "gen.vow",
+    "gif.vow",
+    "grammar.vow",
+    "graph.vow",
+    "gzip.vow",
+    "heap.vow",
+    "hpack.vow",
+    "html.vow",
+    "http.vow",
+    "http2.vow",
+    "image.vow",
+    "inflate.vow",
+    "io.vow",
+    "jpeg.vow",
+    "json.vow",
+    "jsonrpc.vow",
+    "jwt.vow",
+    "kv.vow",
+    "laws/bigint.vow",
+    "laws/simd.vow",
+    "laws/sort.vow",
+    "laws/table.vow",
+    "list.vow",
+    "log.vow",
+    "lz.vow",
+    "lz4.vow",
+    "math.vow",
+    "matrix.vow",
+    "mcp.vow",
+    "md.vow",
+    "mdtables.vow",
+    "model.vow",
+    "msgpack.vow",
+    "multipart.vow",
+    "net.vow",
+    "ordmap.vow",
+    "pack.vow",
+    "path.vow",
+    "peer.vow",
+    "png.vow",
+    "postgres.vow",
+    "process.vow",
+    "prompt.vow",
+    "protobuf.vow",
+    "pty.vow",
+    "rational.vow",
+    "redis.vow",
+    "regex.vow",
+    "row.vow",
+    "rrule.vow",
+    "search.vow",
+    "semver.vow",
+    "site.vow",
+    "snappy.vow",
+    "sort.vow",
+    "sql.vow",
+    "sqlite.vow",
+    "sqlite/bind.vow",
+    "sqlite/change.vow",
+    "sqlite/define.vow",
+    "sqlite/edit.vow",
+    "sqlite/page.vow",
+    "sqlite/pager.vow",
+    "sqlite/parse.vow",
+    "sqlite/run.vow",
+    "sqlite/schema.vow",
+    "sqlite/sound.vow",
+    "sqlite/tree.vow",
+    "sqlite/value.vow",
+    "sse.vow",
+    "stats.vow",
+    "stream.vow",
+    "table.vow",
+    "tar.vow",
+    "task.vow",
+    "term.vow",
+    "text.vow",
+    "time.vow",
+    "tls.vow",
+    "toml.vow",
+    "tui.vow",
+    "tui/placed.vow",
+    "ui.vow",
+    "ui/built.vow",
+    "ui/chart.vow",
+    "ui/desk.vow",
+    "ui/dom.vow",
+    "ui/draw.vow",
+    "ui/edit.vow",
+    "ui/face.vow",
+    "ui/fonts.vow",
+    "ui/keymap.vow",
+    "ui/keys.vow",
+    "ui/kit.vow",
+    "ui/layout.vow",
+    "ui/linux.vow",
+    "ui/look.vow",
+    "ui/mac.vow",
+    "ui/macfonts.vow",
+    "ui/macread.vow",
+    "ui/motion.vow",
+    "ui/paint.vow",
+    "ui/picture.vow",
+    "ui/reader.vow",
+    "ui/shell.vow",
+    "ui/socket.vow",
+    "ui/stage.vow",
+    "ui/truetype.vow",
+    "ui/valid.vow",
+    "ui/view.vow",
+    "ui/wayland.vow",
+    "ui/window.vow",
+    "ui/x11.vow",
+    "unicode.vow",
+    "unitables.vow",
+    "url.vow",
+    "vt.vow",
+    "watch.vow",
+    "websocket.vow",
+    "xml.vow",
+    "xz.vow",
+    "yaml.vow",
+    "zip.vow",
+    "zone.vow",
+    "zones.vow",
+    "zstd.vow",
+    "zstd_pack.vow",
+    "zstd_unpack.vow",
+];
+
+/// What `+`, `-` and `*` do in the library's file `path` when a result may not be an `i64`.
+pub fn library_overflow(path: &str) -> Overflow {
+    let name = path.strip_prefix("<std>/").unwrap_or(path);
+    if TESTED.contains(&name) {
+        Overflow::Trap
+    } else {
+        Overflow::Prove
+    }
+}
+
 /// The modules that show a page in a window (`vow run --window`), which no program can import: they call the system.
 pub static WINDOW_MODULES: &[(&str, &str)] = &[
     ("ui/window.vow", include_str!("../../../std/ui/window.vow")),
@@ -237,6 +419,15 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("trie.vow", include_str!("../../../std/trie.vow")),
     ("bloom.vow", include_str!("../../../std/bloom.vow")),
     ("fuzzy.vow", include_str!("../../../std/fuzzy.vow")),
+    ("u8.vow", include_str!("../../../std/u8.vow")),
+    ("u16.vow", include_str!("../../../std/u16.vow")),
+    ("u32.vow", include_str!("../../../std/u32.vow")),
+    ("u64.vow", include_str!("../../../std/u64.vow")),
+    ("i8.vow", include_str!("../../../std/i8.vow")),
+    ("i16.vow", include_str!("../../../std/i16.vow")),
+    ("i32.vow", include_str!("../../../std/i32.vow")),
+    ("i128.vow", include_str!("../../../std/i128.vow")),
+    ("usize.vow", include_str!("../../../std/usize.vow")),
     ("checksum.vow", include_str!("../../../std/checksum.vow")),
     ("stream.vow", include_str!("../../../std/stream.vow")),
     ("inflate.vow", include_str!("../../../std/inflate.vow")),
@@ -511,10 +702,29 @@ pub struct PackageAssumptions {
     pub externs: Vec<String>,
 }
 
+/// The place `at` in the text of the file at `path`, for [`Checked::place`].
+pub(crate) fn place_in(path: &str, text: &str, at: Span) -> String {
+    let pos = render::position(text, at.start as usize);
+    let name = match path.strip_prefix("<std>/") {
+        Some(module) => format!("std/{module}"),
+        None => path.rsplit(['/', '\\']).next().unwrap_or_default().to_string(),
+    };
+    format!("{name}:{}:{}", pos.line, pos.col)
+}
+
+/// `main.vow:12:9`, for a program to say where it ended itself. Without the way to the file, so that the
+/// executable does not depend on where it was built.
+impl vow_lower::Places for Checked {
+    fn place(&self, at: Span) -> String {
+        let Some(source) = self.sources.get(at.file as usize) else { return String::from("vow") };
+        place_in(&source.path, &source.text, at)
+    }
+}
+
 impl Checked {
     /// The program, for [`vow_lower`].
     pub fn given(&self) -> vow_lower::Given<'_> {
-        vow_lower::Given { env: self.checker.env(), own: Some(&self.own_files) }
+        vow_lower::Given { env: self.checker.env(), own: Some(&self.own_files), at: Some(self) }
     }
 
     pub fn ok(&self) -> bool {
@@ -587,8 +797,9 @@ fn parse_for(loaded: &load::Loaded, tests: bool, cache: Option<vow_cache::Cache>
     let mut packages: BTreeMap<String, PackageAssumptions> = BTreeMap::new();
     let mut foreign = Vec::new();
     if diags.is_empty() {
-        for (i, (_, text)) in STD_FILES.iter().enumerate() {
+        for (i, (path, text)) in STD_FILES.iter().enumerate() {
             let options = ParseOptions { allow_builtin: true, visible: None };
+            globals.set_overflow(i as u32, library_overflow(path));
             match parse_file_expanding(&mut globals, i as u32, text, &options) {
                 Ok((ds, texts)) => {
                     derived.extend(texts);
@@ -607,6 +818,7 @@ fn parse_for(loaded: &load::Loaded, tests: bool, cache: Option<vow_cache::Cache>
             let Some(f) = loaded.file(file) else { continue };
             let visible: HashSet<u32> = (0..STD_FILES.len() as u32).chain(loaded.transitive_imports(file)).collect();
             let options = ParseOptions { allow_builtin: f.library, visible: Some(&visible) };
+            globals.set_overflow(file, f.overflow());
             match parse_file_expanding(&mut globals, file, &f.text, &options) {
                 Ok((ds, texts)) => {
                     derived.extend(texts);
@@ -633,7 +845,7 @@ fn parse_for(loaded: &load::Loaded, tests: bool, cache: Option<vow_cache::Cache>
 /// The rules about the whole of a program whose declarations are right, for each way of checking one. `own`: the files of the user.
 /// `window`: it was loaded with its window ([`load::load_window`]); a program may have a proc with the name of that start itself.
 pub(crate) fn check_whole(env: &vow_kernel::Env, own: &HashSet<u32>, window: bool) -> Vec<Diag> {
-    vow_lower::check_whole(vow_lower::Given { env, own: Some(own) }, window.then_some(load::WINDOW_START))
+    vow_lower::check_whole(vow_lower::Given { env, own: Some(own), at: None }, window.then_some(load::WINDOW_START))
 }
 
 /// Parses the standard library and the loaded files, then checks every declaration in

@@ -56,8 +56,8 @@ fn bloom.clone(ref b: bloom.Filter) -> bloom.Filter {
 
 // Spreads the bits of a number, as SplitMix64 does. `table.mix` has a secret in it that is another one in each run.
 fn bloom.mix(x: i64) -> i64 {
-  let x = i64.xor(x, i64.shr_u(x, 30)) * -4658895280553007687;
-  let x = i64.xor(x, i64.shr_u(x, 27)) * -7723592293110705685;
+  let x = i64.xor(x, i64.shr_u(x, 30)) *% -4658895280553007687;
+  let x = i64.xor(x, i64.shr_u(x, 27)) *% -7723592293110705685;
   i64.xor(x, i64.shr_u(x, 31))
 }
 
@@ -93,7 +93,7 @@ fn bloom.put(b: bloom.Filter, h: i64) -> bloom.Filter {
 }
 
 fn bloom.mark(b: bloom.Filter, h: i64, step: i64, left: i64) -> bloom.Filter decreases left {
-  if 0 < left { bloom.mark(bloom.put(b, h), h + step, step, left - 1) } else { b }
+  if 0 < left { bloom.mark(bloom.put(b, h), h +% step, step, left - 1) } else { b }
 }
 
 fn bloom.add(b: bloom.Filter, ref s: Str) -> bloom.Filter {
@@ -109,7 +109,7 @@ fn bloom.test(ref b: bloom.Filter, h: i64) -> Bool {
 
 fn bloom.marked(ref b: bloom.Filter, h: i64, step: i64, left: i64) -> Bool decreases left {
   if 0 < left {
-    if bloom.test(b, h) { bloom.marked(b, h + step, step, left - 1) } else { false }
+    if bloom.test(b, h) { bloom.marked(b, h +% step, step, left - 1) } else { false }
   } else {
     true
   }

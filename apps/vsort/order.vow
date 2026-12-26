@@ -405,7 +405,7 @@ proc vsort.first_bytes(ref s: Str, i: i64, to: i64) -> i64 {
   } else {
     loop (k: i64 = 0, x: i64 = 0) -> i64 {
       if k < 8 {
-        continue(k + 1, x * 256 + (if i + k < to { text.byte_at(s, i + k) } else { 0 }))
+        continue(k + 1, x *% 256 +% (if i + k < to { text.byte_at(s, i + k) } else { 0 }))
       } else {
         break(x)
       }
@@ -443,7 +443,7 @@ proc vsort.number_of(ref s: Str, p: vsort.Part, k: vsort.Key) -> i64 {
     let x = loop (i: i64 = 0, x: i64 = 0) -> i64 {
       if i < 8 {
         let b = std.max(text.byte_at(first, i), 0);
-        continue(i + 1, x * 256 + (if 'a' <= b && b <= 'z' { b - 32 } else { b }))
+        continue(i + 1, x *% 256 +% (if 'a' <= b && b <= 'z' { b - 32 } else { b }))
       } else {
         break(x)
       }

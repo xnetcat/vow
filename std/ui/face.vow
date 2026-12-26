@@ -103,7 +103,7 @@ proc face.tidy(f: face.Faces) -> face.Faces {
 }
 
 fn face.mix(h: i64, x: i64) -> i64 {
-  let y = (i64.xor(h, x)) * -7046029254386353131;
+  let y = (i64.xor(h, x)) *% -7046029254386353131;
   i64.xor(y, i64.shr_u(y, 29))
 }
 fn face.hash(ref s: Str, i: i64, to: i64, h: i64) -> i64 decreases to - i {

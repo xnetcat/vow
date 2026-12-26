@@ -12,7 +12,7 @@ use vow_kernel::{Look, Variable};
 use vow_syntax::{Derived, Tok, Token, DERIVE_WORDS, RETURNED};
 
 use crate::engine::{Engine, Loaded, Stage};
-use crate::names::{Binder, Names, Role, SiteKind, Use, UseKind};
+use crate::names::{Binder, Names, Role, Site, SiteKind, Use, UseKind};
 use crate::outline::range;
 use crate::program::{FileView, Made, Reference, Target, Types, View};
 use crate::reach::Uncovered;
@@ -399,6 +399,11 @@ impl Session {
             if let Some((u, meaning)) = own.and_then(|(u, _)| Some((u, names.c_word(u)?))) {
                 return Ok(Some(Hover { range: u.at(), code: u.path.clone(), declaration: false, comment: format!("{meaning}.") }));
             }
+            if let Some((range, site)) = names.itself(at) {
+                let code = format!("self: {}", names.refined(site.item).unwrap_or_default());
+                let comment = format!("The value that the condition of `{}` is about.", site.name);
+                return Ok(Some(Hover { range, code, declaration: false, comment }));
+            }
             let typed = own.zip(self.view(path)).and_then(|((u, _), v)| {
                 let primitive = v.primitive(&u.path).map(|t| format!("{}: {t}", u.path));
                 Some((u.at(), primitive.or_else(|| operations(&v, &names, &u.path))?))
@@ -476,7 +481,12 @@ impl Session {
             let file = self.imported(&view, path, import);
             return Ok(file.map(|f| Place { canon: f.canon.clone(), names: f.names.clone(), range: 0..0 }).into_iter().collect());
         }
-        let Some((view, found)) = self.named(path, at, stop)? else { return Ok(Vec::new()) };
+        let Some((view, found)) = self.named(path, at, stop)? else {
+            // `self` in the condition of a type stands for a value of the type.
+            let root = view.root();
+            let place = |(_, site): (_, &Site)| Place { canon: root.canon.clone(), names: root.names.clone(), range: site.at.clone() };
+            return Ok(root.names.itself(at).map(place).into_iter().collect());
+        };
         let (view, found) =
             if found.targets.is_empty() { self.results_of_c(path, at, stop)?.unwrap_or((view, found)) } else { (view, found) };
         let mut places: Vec<Place> = found.targets.iter().map(|t| self.place(&view, *t)).collect();

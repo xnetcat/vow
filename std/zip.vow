@@ -19,11 +19,11 @@ import "std/stream.vow";
 import "std/gzip.vow";
 import "std/archive.vow";
 
-// The number in the `k` bytes from `i` on, the lowest first; zeros for bytes that are not there.
+// The number in the `k` bytes from `i` on, the lowest first; zeros for bytes that are not there. One of eight bytes may be negative.
 fn zip.number(ref s: Str, i: i64, k: i64) -> i64 decreases k {
   if 0 < k {
     let b = text.byte_at(s, i);
-    (if b < 0 { 0 } else { b }) + 256 * zip.number(s, i + 1, k - 1)
+    (if b < 0 { 0 } else { b }) +% 256 *% zip.number(s, i + 1, k - 1)
   } else {
     0
   }
@@ -147,7 +147,7 @@ fn zip.place(ref s: Str, from: i64) -> zip.Place {
   let size = if large { zip.number(s, j + 40, 8) } else { size };
   let at = if large { zip.number(s, j + 48, 8) } else { at };
   let end = from + (if large { j } else { i });
-  let shift = end - size - at;
+  let shift = end -% size -% at;
   if i < 0 {
     zip.no_place("no zip file, or the end of one is missing")
   } else if disks != 0 && disks != 0xffffffff {
@@ -239,8 +239,8 @@ fn zip.entries(
     } else {
       i64.and(mode, 4095)
     };
-    let place = shift + at;
-    let need = 30 + n + packed;
+    let place = shift +% at;
+    let need = 30 + n +% packed;
     let good = 0 <= size && 0 <= packed && 0 <= at && 0 <= place && place <= limit - 30 - n
       && packed <= limit - 30 - n - place;
     let v = vec.push(
@@ -574,7 +574,7 @@ fn zip.push_fields(
   let out = deflate.push_bytes(out, version + 65536 * flags + 0x100000000 * method, 6);
   let out = deflate.push_bytes(deflate.push_bytes(out, dos, 4), crc, 4);
   deflate.push_bytes(
-    deflate.push_bytes(out, packed + 0x100000000 * i64.and(size, 0xffffffff), 8),
+    deflate.push_bytes(out, packed +% 0x100000000 *% i64.and(size, 0xffffffff), 8),
     name + 65536 * extra, 4
   )
 }

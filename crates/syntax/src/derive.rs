@@ -28,6 +28,7 @@ use crate::{Globals, Vis};
 mod given;
 mod making;
 mod property;
+mod wraps;
 pub(crate) use given::{given, place, plain};
 pub(crate) use property::property;
 pub use property::CASE;
@@ -696,28 +697,7 @@ impl<'a> Gen<'a> {
         if let ExprKind::Holds(e) = &ty.kind {
             return format!("{SPECIAL_EQ}({BOOL}, {}, true)", self.ty(e, names));
         }
-        let text = self.src.get(ty.span.start as usize..ty.span.end as usize).unwrap_or("");
-        let mut out = String::new();
-        let mut at = 0;
-        let mut after_dot = false;
-        let tokens = lexer::lex(0, text, &mut Vec::new());
-        for (k, t) in tokens.iter().enumerate() {
-            if t.tok == Tok::Eof {
-                break;
-            }
-            // What lies between tokens, comments among it, is one space at most.
-            let (start, end) = (t.span.start as usize, t.span.end as usize);
-            if at < start && at > 0 {
-                out.push(' ');
-            }
-            match &t.tok {
-                Tok::Ident(n) if !after_dot && names.contains_key(n) && !self.is_global_path(&tokens[k..]) => out += &names[n],
-                _ => out += &text[start..end],
-            }
-            after_dot = t.tok == Tok::Dot;
-            at = end;
-        }
-        out
+        wraps::written(self.src, ty, names, false, &|rest| self.is_global_path(rest))
     }
 
     /// Whether the name in front of `tokens` is the first part of a global such as `shop.Order`: then it does not mean the field `shop`.
@@ -1323,11 +1303,11 @@ impl<'a> Gen<'a> {
                 (false, _) if c.is_bare() => format!("    {pattern} => \"{name}\",\n"),
                 (false, _) => format!("    {pattern} => {{ let {out_var} = \"{name}\"; {text}Str.push({out_var}, ')') }},\n"),
                 (true, Some(l)) => {
-                    let rest = self.own_call("show_onto", &[&out_var, &self.field_var("x", c.fields[l].name), &format!("{open} + 1")]);
+                    let rest = self.own_call("show_onto", &[&out_var, &self.field_var("x", c.fields[l].name), &format!("{open} +% 1")]);
                     format!("    {pattern} => {{ let {out_var} = Str.concat({out_var}, \"{name}\"); {text}{rest} }},\n")
                 }
                 (true, None) => {
-                    let more = if c.is_bare() { "" } else { " + 1" };
+                    let more = if c.is_bare() { "" } else { " +% 1" };
                     format!("    {pattern} => {{ let {out_var} = Str.concat({out_var}, \"{name}\"); {text}std.close({out_var}, {open}{more}) }},\n")
                 }
             };
@@ -1440,11 +1420,11 @@ impl<'a> Gen<'a> {
                 return String::new();
             }
             // A condition is tested; `auto` then has it. Any other equation `auto` proves as it is.
-            let Some((shown, value)) = self.tested(f.ty, &Names::new()) else { return self.read(c, i + 1, held, names) };
+            let Some((shown, value)) = self.tested(f.ty, &Names::new(), false) else { return self.read(c, i + 1, held, names) };
             let shown = shown.replace('\\', "\\\\").replace('"', "\\\"");
             let not = if value { "" } else { "not " };
             let no = failed(held, &format!("\"this does not hold: {not}{shown}\""));
-            let test = self.tested(f.ty, names).map_or(String::new(), |t| t.0);
+            let test = self.tested(f.ty, names, true).map_or(String::new(), |t| t.0);
             let rest = self.read(c, i + 1, held, names);
             return match value {
                 true => format!("  if {test} {{\n{rest}\n  }} else {no}"),
@@ -1610,12 +1590,12 @@ impl<'a> Gen<'a> {
         let (Some(f), Some(cond)) = (c.fields.first(), c.fields.get(1)) else { return String::new() };
         let var = self.field_var("x", f.name);
         let names = Names::from([(f.name.to_string(), var.clone())]);
-        let Some((test, value)) = self.tested(cond.ty, &names) else {
+        let Some((test, value)) = self.tested(cond.ty, &names, true) else {
             let message = format!("{}: its condition is no test that a program can make", self.cannot());
             self.error(codes::DERIVE_PROOF, cond.span, message, "a condition is a `Bool`".into());
             return String::new();
         };
-        let shown = self.tested(cond.ty, &Names::new()).map_or(String::new(), |t| t.0).replace('\\', "\\\\").replace('"', "\\\"");
+        let shown = self.tested(cond.ty, &Names::new(), false).map_or(String::new(), |t| t.0).replace('\\', "\\\\").replace('"', "\\\"");
         let refused = refused(&format!("{}{shown}", if value { "" } else { "not " }));
         let free = if self.is_linear(f.ty) { self.one(Op::Free, f, &names, &["x"]).text + "; " } else { String::new() };
         let made = format!("{{ {given}{}) }}", self.build(self.data, c.name, &[var, "auto".into()]));

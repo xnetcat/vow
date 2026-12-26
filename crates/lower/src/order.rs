@@ -128,7 +128,7 @@ pub(crate) fn by_hand(env: &Env) -> Vec<Diag> {
 }
 
 /// The tests and measurements in the files of the user that run without arguments.
-pub(crate) fn tests<'a>(Given { env, own }: Given<'a>) -> Vec<&'a str> {
+pub(crate) fn tests<'a>(Given { env, own, .. }: Given<'a>) -> Vec<&'a str> {
     let named = |f: &FnDecl| f.name.starts_with("test.") || f.name.starts_with("bench \"");
     let runs = |f: &&FnDecl| f.kind == FnKind::Proc && f.params.is_empty() && named(f) && own.is_none_or(|own| own.contains(&f.span.file));
     let gives_bool = |f: &&FnDecl| matches!(&*env.normalize(&f.ret), Term::Global { name, .. } if &**name == BOOL);

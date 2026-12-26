@@ -14,7 +14,7 @@
 #![allow(dead_code)]
 
 use std::collections::HashSet;
-use vow_core::{Decl, Diag, Form, Link, Mult, Param, Sort, Term};
+use vow_core::{Arith, Decl, Diag, Form, Link, Mult, Param, Sort, Term};
 use vow_syntax::{parse_file, Globals, ParseOptions};
 
 /// The standard library's builtin declarations.
@@ -136,6 +136,9 @@ pub fn term(t: &Term, names: &mut Vec<String>) -> String {
                 Form::Take { floats: false } => "Take",
                 Form::Take { floats: true } => "TakeAll",
                 Form::Equal => "Equal",
+                Form::Arith { op: Arith::Add, .. } => "Sum",
+                Form::Arith { op: Arith::Sub, .. } => "Difference",
+                Form::Arith { op: Arith::Mul, .. } => "Product",
             };
             format!("({form} {} {})", term(a, names), term(b, names))
         }

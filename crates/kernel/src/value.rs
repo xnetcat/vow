@@ -20,8 +20,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64, STR, STR_BYTE, STR_LEN};
-use vow_core::{canonical_f64, Arm, Decl, Link, Motive, Mult, Name, Span, Term, TermRef};
+use vow_core::builtins::{Overflowing, BOOL_FALSE, BOOL_TRUE, I64, OVERFLOWING, STR, STR_BYTE, STR_LEN};
+use vow_core::{canonical_f64, Arith, Arm, Decl, Link, Motive, Mult, Name, Span, Term, TermRef};
 
 use crate::globals::{Global, Globals, Kind, Op};
 use crate::look::{Finds, Watch};
@@ -238,6 +238,8 @@ pub(crate) struct Ev<'g> {
     memo: RefCell<Memo>,
     /// Term nodes `quote` may still produce.
     fuel: Cell<usize>,
+    /// How deep (`Budget::depth`) `quote_small` may go now.
+    deepest: Cell<u32>,
     /// Set during `folding`: the values that have a name, by address, with the level
     /// of the variable. Its caller keeps those values alive.
     named: RefCell<Option<HashMap<usize, usize>>>,
@@ -267,7 +269,14 @@ impl<'g> Ev<'g> {
 
     /// An evaluator drawing on `budget`, shared with others working on one declaration.
     pub fn with_budget(g: &'g Globals, budget: Rc<Budget>) -> Self {
-        Ev { g, memo: RefCell::new((HashSet::new(), Vec::new())), fuel: Cell::new(0), named: RefCell::new(None), budget }
+        Ev {
+            g,
+            memo: RefCell::new((HashSet::new(), Vec::new())),
+            fuel: Cell::new(0),
+            deepest: Cell::new(u32::MAX),
+            named: RefCell::new(None),
+            budget,
+        }
     }
 
     /// The value of `t`; an ill-formed value once the budget is spent.
@@ -446,6 +455,13 @@ impl<'g> Ev<'g> {
                     return v;
                 }
             }
+            // Both are the operation itself: the one has a proof beside it, which no value depends on, and when
+            // the other stops the program there is no value to speak of.
+            Some(Kind::Builtin(op @ (Op::Exact(of) | Op::OrStop(of)))) if sp.len() == op.arity() => {
+                let mut operands = sp;
+                operands.truncate(2);
+                return self.unfold(overflowing(*of).wraps.into(), operands);
+            }
             Some(Kind::Builtin(op)) if sp.len() == op.arity() => {
                 if let Some(v) = compute(*op, &sp) {
                     return v;
@@ -499,6 +515,15 @@ impl<'g> Ev<'g> {
         let saved = self.fuel.replace(limit);
         let r = self.q(d, v);
         self.fuel.set(saved);
+        r
+    }
+
+    /// `quote_max` for a value that is nested at most `levels` deep: a look at one that may be large, from somewhere with little stack
+    /// left.
+    pub fn quote_small(&self, d: usize, v: &V, limit: usize, levels: u32) -> Option<TermRef> {
+        let saved = self.deepest.replace(self.budget.depth.get().saturating_add(levels));
+        let r = self.quote_max(d, v, limit);
+        self.deepest.set(saved);
         r
     }
 
@@ -569,7 +594,7 @@ impl<'g> Ev<'g> {
     }
 
     fn q(&self, d: usize, v: &V) -> Option<TermRef> {
-        if !self.budget.enter() {
+        if self.budget.depth.get() > self.deepest.get() || !self.budget.enter() {
             return None;
         }
         let t = self.q_here(d, v);
@@ -817,8 +842,26 @@ fn compute(op: Op, sp: &[V]) -> Option<V> {
         Op::Eq => Some(vbool(a == b)),
         Op::Lt => Some(vbool(a < b)),
         Op::Le => Some(vbool(a <= b)),
-        Op::Ctz => None,
+        Op::Fits(op) => Some(vbool(
+            match op {
+                Arith::Add => a.checked_add(b),
+                Arith::Sub => a.checked_sub(b),
+                Arith::Mul => a.checked_mul(b),
+            }
+            .is_some(),
+        )),
+        // `unfold` does not come here with these.
+        Op::Ctz | Op::Exact(_) | Op::OrStop(_) => None,
     }
+}
+
+/// The functions of `op`.
+pub(crate) fn overflowing(op: Arith) -> &'static Overflowing {
+    &OVERFLOWING[match op {
+        Arith::Add => 0,
+        Arith::Sub => 1,
+        Arith::Mul => 2,
+    }]
 }
 
 #[cfg(test)]

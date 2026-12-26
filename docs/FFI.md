@@ -303,7 +303,7 @@ Rust, Python and Swift need the same care, so wrap the functions in a type of th
   there are threads.
 - The library uses the stack of the thread that calls it. A recursion that is too deep hits the guard page of that stack, and the process ends.
   `vow check --stack series.vow` says how many bytes each function needs at most, so a host can give its threads enough. A function that calls C has no such number.
-- When memory runs out (status 134), or a condition is false, the whole process ends. So it does when a library that was built with `--cpu avx2` is called on a processor
+- When memory runs out or a sum does not fit into an `i64` (status 134), or a condition is false, the whole process ends. So it does when a library that was built with `--cpu avx2` is called on a processor
   without AVX2 (status 134). It ends at once, because other threads may wait for the library: handlers of `atexit` and destructors do not run, and what
   the host holds back in its `stdio` is lost. What the library printed is written.
 - An exception, a `longjmp`, `pthread_exit` or the cancellation of a thread must not pass through a function of the library, and a signal handler must not call one.

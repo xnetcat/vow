@@ -31,7 +31,7 @@
 //! same or do not touch.
 
 use crate::a64low;
-use crate::mir::{Cfg, Class as Kind, Elem, FBinOp, FUnOp, Fun, Inst, Lists, Map, Op, Term, Until, WideOp, B, NONE, V};
+use crate::mir::{BinOp, Cfg, Class as Kind, Elem, FBinOp, FUnOp, Fun, Inst, Lists, Map, Op, Term, Until, WideOp, B, NONE, V};
 use std::collections::{BTreeMap, BinaryHeap};
 
 pub(crate) const RAX: u8 = 0;
@@ -423,6 +423,7 @@ fn clobbers(i: &Inst, m: &Machine, calls: &dyn Fn(&Inst) -> Set) -> (Set, Until)
         Inst::FBin { op: FBinOp::Min | FBinOp::Max, .. } | Inst::FUn { op: FUnOp::Nearest, .. } => (1 << FTEMP, Until::End),
         Inst::FUn { op: FUnOp::Floor | FUnOp::Ceil | FUnOp::Trunc, .. } => (1 << FTEMP | 1 << RAX, Until::End),
         Inst::Bin { op, b: Op::V(_), .. } if op.is_shift() => (1 << RCX, Until::End),
+        Inst::Fits { op, .. } if *op != BinOp::Sub => (1 << RAX, Until::Clobber),
         Inst::Div { .. } | Inst::MulHi { .. } | Inst::MulHigh { .. } => (1 << RAX | 1 << RDX, Until::Clobber),
         Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. } => (calls(i), Until::Clobber),
         Inst::StoreAs { elem: Elem::F32, .. } => (1 << FTEMP, Until::Clobber),
@@ -432,6 +433,22 @@ fn clobbers(i: &Inst, m: &Machine, calls: &dyn Fn(&Inst) -> Set) -> (Set, Until)
         Inst::Lanes { op, args, .. } => (crate::x86opt::lanes::clobbers(*op, args), Until::End),
         _ => (0, Until::Start),
     }
+}
+
+/// The results of tested sums ([`Inst::tested_sum`]) that nothing reads. They get no register, and x86-64 computes the
+/// sum in RAX for its test.
+fn tested_only(f: &Fun, order: &[B]) -> Vec<V> {
+    let insts = || order.iter().flat_map(|b| &f.blocks[*b as usize].insts);
+    let mut unread: Vec<V> = insts().filter_map(Inst::tested_sum).collect();
+    if unread.is_empty() {
+        return unread;
+    }
+    let mut read = vec![false; f.nv as usize];
+    insts().for_each(|i| i.uses(|v| read[v as usize] = true));
+    order.iter().for_each(|b| f.blocks[*b as usize].term.uses(|v| read[v as usize] = true));
+    unread.retain(|v| !read[*v as usize]);
+    unread.sort_unstable();
+    unread
 }
 
 /// Assigns locations. `order` is the order of the code, `calls` the registers a call
@@ -445,6 +462,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
         start[b as usize] = next;
         next += f.blocks[b as usize].insts.len() as u32 + 2;
     }
+    let unread = if m.arm64 { Vec::new() } else { tested_only(f, order) };
     // Definitions, uses and their weights.
     let mut def_pos = vec![NONE; nv];
     let mut def_block = vec![NONE; nv];
@@ -515,7 +533,10 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
                 Inst::Wide { op: WideOp::Const(x, y), dst, .. } => constant[*dst as usize] = Some(Loc::P(*x, *y)),
                 _ => {}
             }
-            let (mask, until) = clobbers(i, m, calls);
+            let (mask, until) = match i.tested_sum() {
+                Some(dst) if unread.binary_search(&dst).is_ok() => (1 << RAX, Until::Clobber),
+                _ => clobbers(i, m, calls),
+            };
             if mask != 0 {
                 fixed.list.push((4 * number + 1, 4 * number + until as u32, mask));
                 fixed.calls.push(if moved { w + SIZE } else { u64::MAX });
@@ -529,7 +550,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
             };
             match i {
                 _ if m.arm64 => a64low::hints(f, i, m, hint),
-                Inst::Bin { op, dst, a, b } => {
+                Inst::Bin { op, dst, a, b } | Inst::Exact { op, dst, a, b, .. } => {
                     if let Op::V(x) = a {
                         hint(*a, Hint::Same(*dst));
                         hint(Op::V(*dst), Hint::Same(*x));

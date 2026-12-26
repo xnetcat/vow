@@ -639,7 +639,7 @@ fn op(n: i64) -> arms.Op {
 export proc arms.run(seed: i64, turns: i64) -> i64 {
   loop (i: i64 = 0, x: i64 = seed) -> i64 {
     if i < turns {
-      continue(i + 1, match op(i64.and(x, 7)) { a => x * 3 + 1, b => x + 11, c => i64.xor(x, i), d => x - i * 5, e => x * 5 + 2, f => x * 7 + i })
+      continue(i + 1, match op(i64.and(x, 7)) { a => x *% 3 +% 1, b => x +% 11, c => i64.xor(x, i), d => x -% i * 5, e => x *% 5 +% 2, f => x *% 7 +% i })
     } else { break(x) }
   }
 }

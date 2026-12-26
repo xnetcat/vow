@@ -447,7 +447,7 @@ fn checksum.p4() -> i64 { -8796714831421723037 }
 fn checksum.p5() -> i64 { 2870177450012600261 }
 
 fn checksum.round64(sum: i64, x: i64) -> i64 {
-  checksum.turn64(sum + x * checksum.p2(), 31) * checksum.p1()
+  checksum.turn64(sum +% x *% checksum.p2(), 31) *% checksum.p1()
 }
 
 fn checksum.stripes64(ref s: Str, i: i64, end: i64, a: i64, b: i64, c: i64, d: i64) -> checksum.Four
@@ -465,7 +465,7 @@ fn checksum.stripes64(ref s: Str, i: i64, end: i64, a: i64, b: i64, c: i64, d: i
 
 fn checksum.xxh64_start(seed: i64) -> checksum.Xx {
   checksum.Xx.xx(
-    seed + checksum.p1() + checksum.p2(), seed + checksum.p2(), seed, seed - checksum.p1(), "",
+    seed +% checksum.p1() +% checksum.p2(), seed +% checksum.p2(), seed, seed -% checksum.p1(), "",
     seed, 0
   )
 }
@@ -503,17 +503,17 @@ fn checksum.last64(ref s: Str, i: i64, end: i64, h: i64) -> i64
     if i <= end - 8 {
       let k = checksum.round64(0, text.word(s, i));
       checksum.last64(
-        s, i + 8, end, checksum.turn64(i64.xor(h, k), 27) * checksum.p1() + checksum.p4()
+        s, i + 8, end, checksum.turn64(i64.xor(h, k), 27) *% checksum.p1() +% checksum.p4()
       )
     } else if i <= end - 4 {
       let x = s[i] + 256 * s[i + 1] + 65536 * s[i + 2] + 16777216 * s[i + 3];
       checksum.last64(
         s, i + 4, end,
-        checksum.turn64(i64.xor(h, x * checksum.p1()), 23) * checksum.p2() + checksum.p3()
+        checksum.turn64(i64.xor(h, x *% checksum.p1()), 23) *% checksum.p2() +% checksum.p3()
       )
     } else {
       checksum.last64(
-        s, i + 1, end, checksum.turn64(i64.xor(h, s[i] * checksum.p5()), 11) * checksum.p1()
+        s, i + 1, end, checksum.turn64(i64.xor(h, s[i] *% checksum.p5()), 11) *% checksum.p1()
       )
     }
   } else {
@@ -522,22 +522,22 @@ fn checksum.last64(ref s: Str, i: i64, end: i64, h: i64) -> i64
 }
 
 fn checksum.merge64(h: i64, x: i64) -> i64 {
-  i64.xor(h, checksum.round64(0, x)) * checksum.p1() + checksum.p4()
+  i64.xor(h, checksum.round64(0, x)) *% checksum.p1() +% checksum.p4()
 }
 
 fn checksum.xxh64_end(x: checksum.Xx) -> i64 {
   let xx(a, b, c, d, held, seed, count) = x;
   let h = if count < 32 {
-    seed + checksum.p5()
+    seed +% checksum.p5()
   } else {
-    let h = checksum.turn64(a, 1) + checksum.turn64(b, 7) + checksum.turn64(c, 12)
-      + checksum.turn64(d, 18);
+    let h = checksum.turn64(a, 1) +% checksum.turn64(b, 7) +% checksum.turn64(c, 12)
+      +% checksum.turn64(d, 18);
     checksum.merge64(checksum.merge64(checksum.merge64(checksum.merge64(h, a), b), c), d)
   };
-  let h = checksum.last64(held, 0, Str.len(held), h + count);
+  let h = checksum.last64(held, 0, Str.len(held), h +% count);
   let _ = Str.drop(held);
-  let h = i64.xor(h, i64.shr_u(h, 33)) * checksum.p2();
-  let h = i64.xor(h, i64.shr_u(h, 29)) * checksum.p3();
+  let h = i64.xor(h, i64.shr_u(h, 33)) *% checksum.p2();
+  let h = i64.xor(h, i64.shr_u(h, 29)) *% checksum.p3();
   i64.xor(h, i64.shr_u(h, 32))
 }
 
@@ -548,7 +548,7 @@ fn checksum.xxh64(ref s: Str, seed: i64) -> i64 {
 
 // Only the low 32 bits of the sums and of `x` count.
 fn checksum.round32(sum: i64, x: i64) -> i64 {
-  checksum.turn_loose(sum + x * 2246822519, 13) * 2654435761
+  checksum.turn_loose(sum +% x *% 2246822519, 13) *% 2654435761
 }
 
 fn checksum.stripes32(ref s: Str, i: i64, end: i64, a: i64, b: i64, c: i64, d: i64) -> checksum.Four
@@ -567,8 +567,8 @@ fn checksum.stripes32(ref s: Str, i: i64, end: i64, a: i64, b: i64, c: i64, d: i
 
 fn checksum.xxh32_start(seed: i64) -> checksum.Xx {
   checksum.Xx.xx(
-    checksum.low32(seed + 2654435761 + 2246822519), checksum.low32(seed + 2246822519),
-    checksum.low32(seed), checksum.low32(seed - 2654435761), "", seed, 0
+    checksum.low32(seed +% 2654435761 +% 2246822519), checksum.low32(seed +% 2246822519),
+    checksum.low32(seed), checksum.low32(seed -% 2654435761), "", seed, 0
   )
 }
 
@@ -605,11 +605,11 @@ fn checksum.last32(ref s: Str, i: i64, end: i64, h: i64) -> i64
     if i <= end - 4 {
       let x = s[i] + 256 * s[i + 1] + 65536 * s[i + 2] + 16777216 * s[i + 3];
       checksum.last32(
-        s, i + 4, end, checksum.low32(checksum.turn32(h + x * 3266489917, 17) * 668265263)
+        s, i + 4, end, checksum.low32(checksum.turn32(h +% x *% 3266489917, 17) * 668265263)
       )
     } else {
       checksum.last32(
-        s, i + 1, end, checksum.low32(checksum.turn32(h + s[i] * 374761393, 11) * 2654435761)
+        s, i + 1, end, checksum.low32(checksum.turn32(h +% s[i] *% 374761393, 11) *% 2654435761)
       )
     }
   } else {
@@ -620,14 +620,14 @@ fn checksum.last32(ref s: Str, i: i64, end: i64, h: i64) -> i64
 fn checksum.xxh32_end(x: checksum.Xx) -> i64 {
   let xx(a, b, c, d, held, seed, count) = x;
   let h = if count < 16 {
-    seed + 374761393
+    seed +% 374761393
   } else {
     checksum.turn32(a, 1) + checksum.turn32(b, 7) + checksum.turn32(c, 12) + checksum.turn32(d, 18)
   };
-  let h = checksum.last32(held, 0, Str.len(held), checksum.low32(h + count));
+  let h = checksum.last32(held, 0, Str.len(held), checksum.low32(h +% count));
   let _ = Str.drop(held);
-  let h = checksum.low32(i64.xor(h, i64.shr_u(h, 15)) * 2246822519);
-  let h = checksum.low32(i64.xor(h, i64.shr_u(h, 13)) * 3266489917);
+  let h = checksum.low32(i64.xor(h, i64.shr_u(h, 15)) *% 2246822519);
+  let h = checksum.low32(i64.xor(h, i64.shr_u(h, 13)) *% 3266489917);
   i64.xor(h, i64.shr_u(h, 16))
 }
 

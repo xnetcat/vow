@@ -88,7 +88,7 @@ and that file is imported. Words are carried out from left to right, and `d.func
 | Part | What it is |
 |---|---|
 | `d.name`, `d.params`, `d.owned` | the name, the parameters and whether the type is linear (`: Own`) |
-| `d.ctors` | the constructors: `name`, `fields`, `fact` (the condition after `where`, as text), `doc`, `attrs`, `at` |
+| `d.ctors` | the constructors: `name`, `fields`, `fact` (the condition after `where`, as text for code that tests it: with `+%` for `+`, [because it wraps](LANGUAGE.md#513-sums-that-do-not-fit)), `doc`, `attrs`, `at` |
 | `c.fields` | the fields: `name`, `ty`, `erased` (a `ghost` field), `doc`, `attrs`, `at` |
 | `f.ty` | a type: `text` as it is written, `name` (`vec.Vec` of `vec.Vec(Str)`), `args`, `owned` |
 | `d.refines` | the type is written `type T = i64 where ..`; it has one constructor with the field `self` |
@@ -156,6 +156,8 @@ variables need the names of the fields, and `derive.mentions(c.fact, f.name)` sa
 - **The `derive` does not end.** All `derive`s of a program have 100 million steps together, and each has 64 MiB of memory; what needs more is stopped (`E1086`). A step is a
   call, a round of a loop or one operation, so copying a long text costs what it takes. `cli` needs up to half a million for a type, `api` and `soa` 2 to 4 million for a large one. All 100 million
   take about 6 seconds. An editor gives them 15 million after each change, about a second, and what is in the cache costs it nothing.
+- **A sum does not fit.** The setting `overflow` of the package that declares the `derive` holds in its functions, as in a program. One that stops is `E1086` and
+  names the place of the sum. In what is made, the setting of the package with the type holds.
 
 ## What it cannot do
 

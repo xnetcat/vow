@@ -222,7 +222,7 @@ export function gather({ module, layout, put, processors, state, ended, patience
     const text = new TextDecoder().decode(new Uint8Array(common.buffer, WHY, common[LENGTH]).slice());
     const { main, abort, noThread: none, patience: over, name, message, stack } = JSON.parse(text);
     if (main !== undefined) return [new Error("`main` has returned"), BigInt(main)];
-    if (abort !== undefined) return [new VowAbort(Number(abort))];
+    if (abort !== undefined) return [new VowAbort(abort.code, { reason: abort.message })];
     if (over !== undefined) return [impatient(over)];
     if (none) return [noThread("there is no room for another thread")];
     const error = new (name === "RuntimeError" ? WebAssembly.RuntimeError : name === "RangeError" ? RangeError : Error)(message);

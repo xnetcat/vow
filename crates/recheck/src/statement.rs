@@ -787,7 +787,9 @@ where
             Expr::Minus(a) => match (&**a, &**t) {
                 (Expr::Int(n), Term::Int { value, .. }) => n.wrapping_neg() == *value,
                 (Expr::Float(x), Term::Float { bits, .. }) => (-x).to_bits() == *bits,
-                _ => operands(t, I64_SUB).is_some_and(|(z, b)| matches!(&**z, Term::Int { value: 0, .. }) && self.same(a, b)),
+                _ => computed(t, I64_SUB)
+                    .or_else(|| operands(t, I64_SUB))
+                    .is_some_and(|(z, b)| matches!(&**z, Term::Int { value: 0, .. }) && self.same(a, b)),
             },
             Expr::Arrow(params, to) => self.arrows(params, t, &mut |l, t| l.same(to, t)),
             Expr::Proc(params, to) => self.arrows(params, t, &mut |l, t| l.proc_result(to.as_deref(), t)),
@@ -1304,7 +1306,8 @@ where
                 None => return false,
             },
         };
-        let Some((x, y)) = operands(t, name) else { return false };
+        let tested = if matches!(op, "+" | "-" | "*") { computed(t, name) } else { None };
+        let Some((x, y)) = tested.or_else(|| operands(t, name)) else { return false };
         let (x, y) = if swapped { (y, x) } else { (x, y) };
         self.same(a, x) && self.same(b, y)
     }
@@ -1521,6 +1524,16 @@ fn operands<'t>(t: &'t TermRef, name: &str) -> Option<(&'t TermRef, &'t TermRef)
     is_global(fun, name).then_some((a, b))
 }
 
+/// The same where the value of a constant is computed: with a proof that the result of `wraps` fits, which the second checker has
+/// looked at, or with a test (5.13). Both are equal to `wraps` by definition.
+fn computed<'t>(t: &'t TermRef, wraps: &str) -> Option<(&'t TermRef, &'t TermRef)> {
+    let of = OVERFLOWING.iter().find(|of| of.wraps == wraps)?;
+    operands(t, of.or_stop).or_else(|| match &**t {
+        Term::App { fun, .. } => operands(fun, of.exact),
+        _ => None,
+    })
+}
+
 /// The parts of a match on a `Bool`: what it looks at, the name of its equation, and the arms for true and false.
 fn two_arms(t: &TermRef) -> Option<(&TermRef, Option<&Name>, &TermRef, &TermRef)> {
     let Term::Match { scrut, eq_name, arms, .. } = &**t else { return None };
@@ -1554,9 +1567,10 @@ pub(crate) fn at_variable<'t>(pattern: &Term, idx: u32, ty: &'t TermRef, inside:
 /// The function of an operator (3.3), and whether it takes the operands the other way round.
 pub(crate) fn operator(op: &str) -> Option<(&'static str, bool)> {
     Some(match op {
-        "+" => (I64_ADD, false),
-        "-" => (I64_SUB, false),
-        "*" => (I64_MUL, false),
+        // Nothing is computed in a statement, so a sum that does not fit is the one that wraps around (5.13).
+        "+" | "+%" => (I64_ADD, false),
+        "-" | "-%" => (I64_SUB, false),
+        "*" | "*%" => (I64_MUL, false),
         "<" => (I64_LT, false),
         "<=" => (I64_LE, false),
         ">" => (I64_LT, true),

@@ -8,7 +8,7 @@ use std::rc::Rc;
 use vow_arith::{Expr, Fact, Rel};
 use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, EACH, F64, I64, I64_EQ, I64_LE, I64_LT, LENGTH, OPERAND, STR, WITH};
 use vow_core::rewrite::Slot;
-use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, Name, Rounds, Run, Sort, Span, Term, TermRef};
+use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, Form, LoopVar, Motive, Mult, Name, Rounds, Run, Sort, Span, Term, TermRef};
 
 use crate::auto::{self, Atoms};
 use crate::bound::Deep;
@@ -286,6 +286,13 @@ pub(crate) struct Checker<'g> {
     pub(crate) searching: bool,
     /// Whether this only finds out if the declaration checks: an `auto` that fails then needs no notes.
     pub(crate) quiet: bool,
+    /// Whether what is being checked is a proof: it does not run, so no number in it can be too large.
+    pub(crate) states: bool,
+    /// The last sum that was tested or proved to fit, as it was elaborated, and its value: it may be an operand of the next one, which
+    /// stands under the same variables.
+    pub(crate) sum: Option<(TermRef, V)>,
+    /// What became of the first argument of the next call, if it was checked before the call (`overflow.rs`).
+    pub(crate) checked: Option<R<TermRef>>,
     /// Whether the declaration was tried before (`Env::check_proof`).
     pub(crate) again: bool,
     /// The questions of a search that the solver did not answer with the work it may do.
@@ -380,6 +387,9 @@ impl<'g> Checker<'g> {
             in_laws: 0,
             searching: false,
             quiet: false,
+            states: false,
+            sum: None,
+            checked: None,
             again: false,
             open_questions: Cell::new(0),
             tried: None,
@@ -787,6 +797,7 @@ impl<'g> Checker<'g> {
             Term::Loop { .. } => self.loop_(ctx, t, mode, pos),
             Term::Continue { .. } | Term::Break { .. } => self.jump(ctx, t, None, mode),
             Term::Field { scrut, field, span } => self.field(ctx, scrut, field, *span, mode, pos),
+            Term::ByType { form: Form::Arith { op, prove }, args, span } => self.arithmetic(ctx, (*op, *prove), args, *span, mode, pos),
             Term::ByType { form, args, span } => self.by_type(ctx, *form, args, *span, mode, pos),
             // The parser writes it only as an argument and as the type of a parameter of a lambda.
             Term::LeftOut { span } => self.err(E_LEFT_OUT, *span, "nothing says what is left out here"),
@@ -949,6 +960,7 @@ impl<'g> Checker<'g> {
     /// with their types (short.rs).
     pub(crate) fn infer_call(&mut self, ctx: &mut Ctx, t: &Term, given: Vec<(TermRef, V)>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         let goal = self.expected.take();
+        let mut first = self.checked.take();
         let (head, args) = spine(t);
         let nargs = args.len();
         let rec = match head {
@@ -1030,9 +1042,10 @@ impl<'g> Checker<'g> {
                     }
                     let am = if *m == Mult::Ghost { Mode::Ghost } else { mode };
                     let apos = if *m == Mult::Ref || (assembles && *m == Mult::Linear) { Pos::Place } else { Pos::Other };
-                    let checked = match ready.get(i) {
-                        Some(e) => Ok(e.clone()),
-                        None => self.check_arg(ctx, arg, dom, am, apos),
+                    let checked = match (first.take(), ready.get(i)) {
+                        (Some(r), _) => r,
+                        (None, Some(e)) => Ok(e.clone()),
+                        (None, None) => self.check_arg(ctx, arg, dom, am, apos),
                     };
                     let ae = match checked {
                         Ok(ae) => {

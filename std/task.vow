@@ -99,7 +99,7 @@ proc task.left(ref s: task.Stop) -> i64 {
     if until == task.never() {
       until
     } else {
-      let left = until - time.monotonic();
+      let left = std.sat_sub(until, time.monotonic());
       if left < 0 { 0 } else { left }
     }
   }
@@ -151,7 +151,7 @@ proc task.ready(ref s: task.Stop, ref h: io.Handle, writing: Bool, ns: i64) -> i
     if left == 0 {
       break(io.Done.error(io.stopped()))
     } else {
-      let more = if end == task.never() { end } else { end - time.monotonic() };
+      let more = if end == task.never() { end } else { std.sat_sub(end, time.monotonic()) };
       if more <= 0 {
         break(io.Done.error(io.timed_out()))
       } else {
@@ -173,7 +173,7 @@ proc task.sleep(ref s: task.Stop, ns: i64) -> Bool {
     if left == 0 {
       break(false)
     } else {
-      let more = end - time.monotonic();
+      let more = std.sat_sub(end, time.monotonic());
       if ns <= 0 {
         break(true)
       } else if more <= 0 {
