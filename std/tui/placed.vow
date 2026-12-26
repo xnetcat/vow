@@ -1,0 +1,1580 @@
+// Where the boxes of `std/ui/draw.vow` lie in a field of character cells. `std/tui.vow` shows them; this file only computes. `import "std/tui/placed.vow";`
+//
+// A page counts in pixels. Here 9 of them are a column and 18 are a row, so a terminal with 80 columns is a window 720 pixels wide. Room above and below
+// something counts from 16 pixels on, and what can be used, such as a button or a field, is one row high whatever it asks for.
+//
+// The tree is a list in which every box stands before what is in it (`draw.flat`). That makes four passes: how each box looks; from the end, how
+// wide its content is; from the start, how wide it gets to be; from the end, how high it is then; and from the start, where it stands.
+
+import "std/cells.vow";
+import "std/ui/draw.vow";
+import "std/ui/look.vow";
+import "std/ui/stage.vow";
+import "std/unicode.vow";
+
+const placed.COLUMN: i64 = 9;
+const placed.ROW: i64 = 18;
+
+// What a node is shown as.
+const placed.GONE: i64 = 0; // not at all: it is a part of the picture that something else stands for
+const placed.TEXT: i64 = 1;
+const placed.BOX: i64 = 2;
+const placed.WORDS: i64 = 3; // a paragraph with boxes in its lines
+const placed.INSIDE: i64 = 4; // one of these boxes, or a text in it
+const placed.MARK: i64 = 5; // the box to tick of a check, a switch or a radio button
+const placed.BAR: i64 = 6;
+const placed.SLIDE: i64 = 7;
+const placed.FIELD: i64 = 8;
+const placed.ICON: i64 = 9;
+const placed.DRAWING: i64 = 10;
+const placed.PICTURE: i64 = 11;
+const placed.RULE: i64 = 12;
+
+// `lo`, `hi`: the least width that its content needs, and the width that it wants; for a text in `WORDS` where it begins and ends in the text of all. `top` to `left`: the
+// room between its edge and its content. `lines`: the sides with a line, 1 above, 2 right, 4 below, 8 left. `tall`: the height that it wants. `on`: the line of a
+// row that wraps. `ink`, `marks`, `words`: how the text in it looks. `x0` to `y1`: what of the screen it may cover. `layer`: 1 beside something, 2 above everything, 3 a
+// dialog. `id` is the same for the same box in the next picture. `scrolled`: how many rows are above what is seen, at most `most`. `part`: how much of it is there, in percent.
+// `must`: a height that is given, or -1. `up`: how many rows it is moved after the placed. `inner`: how high its content is. `unit`: in a box that shows only a part of a long list how many pixels high the program
+// takes a line for, and `per` how many rows one has here; the program is told how far it is scrolled in pixels of its own.
+type placed.Box {
+  box(
+    parent: i64, next: i64, role: i64, kind: i64, l: look.Look, lo: i64, hi: i64, x: i64, y: i64,
+    w: i64, h: i64, top: i64, right: i64, bottom: i64, left: i64, lines: i64, tall: i64, gap: i64,
+    between: i64, on: i64, ink: i64, marks: i64, words: i64, x0: i64, y0: i64, x1: i64, y1: i64,
+    layer: i64, id: i64, scrolled: i64, most: i64, part: i64, must: i64, up: i64, inner: i64,
+    unit: i64, per: i64
+  ),
+}
+
+// How far a box is scrolled. `reach`: what `draw.reach` said the last time. `told`, `tall`: how far and how high it was when the program was told last, in pixels, or -1.
+type placed.Scroll { scroll(id: i64, rows: i64, reach: i64, told: i64, tall: i64) }
+
+// `texts`: what is written in each text and each paragraph.
+type placed.Plan : Own {
+  plan(boxes: vec.Vec(placed.Box), texts: vec.Vec(Str), columns: i64, rows: i64),
+}
+
+fn placed.nothing() -> placed.Box {
+  placed.Box.box(
+    -1, 0, 0, 0, look.plain(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 100, -1, 0, 0, 0, 1
+  )
+}
+
+fn placed.at(ref v: vec.Vec(placed.Box), i: i64) -> placed.Box {
+  if 0 <= i && i < vec.len(v) { v[i] } else { placed.nothing() }
+}
+
+fn placed.put(v: vec.Vec(placed.Box), i: i64, b: placed.Box) -> vec.Vec(placed.Box) {
+  if 0 <= i && i < vec.len(v) { vec.set(v, i, b) } else { v }
+}
+
+proc placed.free(p: placed.Plan) {
+  let plan(boxes, texts, columns, rows) = p;
+  vec.drop(boxes);
+  vec.free_all(texts, Str.drop)
+}
+
+fn placed.div(a: i64, b: i64) -> i64 { if 0 < b { i64.div(a, b) } else { 0 } }
+
+// Pixels as columns, as rows, and as rows of empty room.
+fn placed.across(px: i64) -> i64 { i64.div(2 * px + 9, 18) }
+fn placed.down(px: i64) -> i64 { i64.div(px + 9, 18) }
+fn placed.room(px: i64) -> i64 { i64.div(px + 2, 18) }
+
+// A length of a look in cells, or -1 when it says nothing and -2 for as much as the content needs. `around`: the size of the box around, or -1.
+fn placed.length(x: i64, around: i64, window: i64, rows: Bool) -> i64 {
+  let n = look.bits(x, 0, 28);
+  match look.bits(x, 28, 4) {
+    1 => if rows { placed.down(n) } else { placed.across(n) },
+    2 => if around < 0 { -1 } else { i64.div(around * n + 5000, 10000) },
+    3 => i64.div(window * n + 5000, 10000),
+    4 => -2,
+    5 => if rows { -1 } else { i64.div(n + 99, 100) },
+    _ => -1,
+  }
+}
+
+// ----- Texts -----
+
+// Whether at `i` is a character of ASCII that takes one column and that nothing is added to.
+fn placed.is_plain(ref s: Str, i: i64) -> Bool where 0 <= i, i < Str.len(s) {
+  s[i] in 32..127 && text.byte_at(s, i + 1) < 128
+}
+
+// How many columns the bytes from `from` to `end` take.
+proc placed.width(ref s: Str, from: i64, end: i64) -> i64 {
+  loop (i: i64 = std.max(0, from), n: i64 = 0) -> i64 where 0 <= i {
+    if i < end && i < Str.len(s) {
+      if placed.is_plain(s, i) {
+        continue(i + 1, n + 1)
+      } else {
+        let next = unicode.cluster_end(s, i);
+        if next <= i { break(n) } else { continue(next, n + cells.width(s, i, next)) }
+      }
+    } else {
+      break(n)
+    }
+  }
+}
+
+fn placed.is_space(b: i64) -> Bool { b == 32 || b == 9 || b == 10 || b == 13 }
+
+// The text between `from` and `end` with one space for all spaces and line ends in a row, added to `out`.
+fn placed.squeeze(out: Str, ref s: Str, i: i64, end: i64) -> Str
+  where 0 <= i decreases Str.len(s) - i {
+  if i < end && i < Str.len(s) {
+    let b = s[i];
+    let n = Str.len(out);
+    let out = if !placed.is_space(b) {
+      Str.push(out, b)
+    } else if 0 < n && text.byte_at(out, n - 1) == ' ' {
+      out
+    } else {
+      Str.push(out, ' ')
+    };
+    placed.squeeze(out, s, i + 1, end)
+  } else {
+    out
+  }
+}
+
+proc placed.skip_spaces(ref s: Str, from: i64) -> i64 {
+  loop (i: i64 = std.max(0, from)) -> i64 {
+    if text.byte_at(s, i) == 32 { continue(i + 1) } else { break(i) }
+  }
+}
+
+fn placed.trim_end(ref s: Str, from: i64, end: i64) -> i64 where 0 <= from decreases end - from {
+  if from < end && end <= Str.len(s) {
+    if text.byte_at(s, end - 1) == 32 { placed.trim_end(s, from, end - 1) } else { end }
+  } else {
+    end
+  }
+}
+
+// Where the line that begins at `from` ends, and where the next one begins; -1 when there is none.
+type placed.Line { line(end: i64, next: i64) }
+
+// The line of `s` that begins at `from` and has room for `width` columns. `kept`: spaces and line ends stay. It is broken after a space, a hyphen or a
+// wide character, and in a word only when the word alone is too long.
+proc placed.line_from(ref s: Str, from: i64, width: i64, kept: Bool) -> placed.Line {
+  loop (i: i64 = std.max(0, from), n: i64 = 0, end: i64 = -1, next: i64 = -1) -> placed.Line
+    where 0 <= i {
+    if i < Str.len(s) {
+      let b = s[i];
+      let to = if placed.is_plain(s, i) { i + 1 } else { unicode.cluster_end(s, i) };
+      if b == 10 && kept {
+        break(placed.Line.line(i, i + 1))
+      } else if to <= i {
+        break(placed.Line.line(i, -1))
+      } else if b == 32 {
+        // A space at the end of a line takes no room.
+        continue(to, n + 1, i, if kept { to } else { placed.skip_spaces(s, to) })
+      } else {
+        let w = cells.width(s, i, to);
+        if width < n + w && from < i {
+          break(if from < end { placed.Line.line(end, next) } else { placed.Line.line(i, i) })
+        } else if w == 2 || b == '-' {
+          continue(to, n + w, to, to)
+        } else {
+          continue(to, n + w, end, next)
+        }
+      }
+    } else {
+      break(placed.Line.line(i, -1))
+    }
+  }
+}
+
+// The lines of `s` in a box that is `width` columns wide: where each begins and where it ends. `kept`: as it is written. `one`: all of it in one line.
+proc placed.broken(ref s: Str, width: i64, one: Bool, kept: Bool, most: i64) -> vec.Vec(i64) {
+  let n = Str.len(s);
+  let width = std.max(1, width);
+  if one {
+    let from = if kept { 0 } else { placed.skip_spaces(s, 0) };
+    let end = if kept { n } else { placed.trim_end(s, 0, n) };
+    vec.push(vec.push(vec.new(i64), from), std.max(from, end))
+  } else {
+    loop (v: vec.Vec(i64) = vec.new(), from: i64 = 0) -> vec.Vec(i64) where 0 <= from {
+      let from = std.max(from, if kept { from } else { placed.skip_spaces(s, from) });
+      let line(end, next) = placed.line_from(s, from, width, kept);
+      let last = 0 < most && 2 * most <= vec.len(v) + 2;
+      if last && 0 <= next && next < n {
+        break(vec.push(vec.push(v, from), n))
+      } else {
+        let shown = if kept { end } else { placed.trim_end(s, std.max(0, from), end) };
+        let v = vec.push(vec.push(v, from), std.max(from, shown));
+        if next <= from || (n <= next && !(kept && text.byte_at(s, n - 1) == 10)) {
+          break(v)
+        } else {
+          continue(v, next)
+        }
+      }
+    }
+  }
+}
+
+// The width of the longest word, and of all.
+type placed.Widths { widths(lo: i64, hi: i64) }
+
+proc placed.widths_of(ref s: Str, one: Bool, kept: Bool) -> placed.Widths {
+  let n = Str.len(s);
+  if one {
+    let from = if kept { 0 } else { placed.skip_spaces(s, 0) };
+    let all = placed.width(s, from, if kept { n } else { placed.trim_end(s, 0, n) });
+    placed.Widths.widths(all, all)
+  } else {
+    loop (i: i64 = 0, word: i64 = 0, lo: i64 = 0, line: i64 = 0, hi: i64 = 0) -> placed.Widths
+      where 0 <= i {
+      if i < n {
+        let b = s[i];
+        let to = if b < 128 && text.byte_at(s, i + 1) < 128 {
+          i + 1
+        } else {
+          unicode.cluster_end(s, i)
+        };
+        if b == 10 && kept {
+          continue(i + 1, 0, std.max(lo, word), 0, std.max(hi, line))
+        } else if b == 32 {
+          continue(i + 1, 0, std.max(lo, word), line + 1, hi)
+        } else if to <= i {
+          break(placed.Widths.widths(std.max(lo, word), std.max(hi, line)))
+        } else {
+          let w = cells.width(s, i, to);
+          continue(
+            to, if w == 2 { 0 } else { word + w }, std.max(lo, std.max(word + w, w)), line + w,
+            std.max(hi, line + w)
+          )
+        }
+      } else {
+        break(placed.Widths.widths(std.max(lo, word), hi))
+      }
+    }
+  }
+}
+
+fn placed.is_one(words: i64) -> Bool { look.bits(words, 23, 1) == 1 }
+fn placed.is_kept(words: i64) -> Bool { look.bits(words, 28, 1) == 1 }
+fn placed.most_lines(words: i64) -> i64 { look.bits(words, 19, 4) }
+
+// ----- How a node looks -----
+
+// The number `k` of the look of the box at `at`, or 0.
+fn placed.look_at(ref body: Str, at: i64) -> look.Look {
+  let mask = look.bits(draw.word(body, at + 8), 32, 16);
+  let n = fn(k: i64) => if look.bits(mask, k, 1) == 0 {
+    0
+  } else {
+    draw.word(body, at + 16 + 8 * draw.ones(look.bits(mask, 0, k), 16))
+  };
+  look.Look.look(
+    n(0), n(1), n(2), n(3), n(4), n(5), n(6), n(7), n(8), n(9), n(10), n(11), n(12), n(13)
+  )
+}
+
+fn placed.mode(l: look.Look) -> i64 { look.bits(l.flow, 0, 3) }
+fn placed.share(l: look.Look) -> i64 { look.bits(l.flow, 13, 4) }
+fn placed.scrolls(l: look.Look) -> Bool { look.bits(l.flow, 11, 1) == 1 }
+fn placed.cuts(l: look.Look) -> Bool { look.bits(l.flow, 10, 3) != 0 }
+
+// What is one row high: a button, a link, a check, a switch, a radio button, a field, a tab, an entry of a menu and the head of a column.
+fn placed.is_control(role: i64) -> Bool { role in 3..10 || role == 27 || role == 30 || role == 38 }
+
+// What is one of many below each other, whose line between them would take a row of its own.
+fn placed.is_one_of(role: i64) -> Bool { role == 23 || role == 24 || role in 37..40 || role == 41 }
+
+proc placed.has_text(ref v: vec.Vec(draw.Node), i: i64) -> Bool {
+  let end = if 0 <= i && i < vec.len(v) { v[i].next } else { 0 };
+  loop (j: i64 = i + 1) -> Bool {
+    if 0 <= j && j < end && j < vec.len(v) {
+      if v[j].kind == 1 { break(true) } else { continue(j + 1) }
+    } else {
+      break(false)
+    }
+  }
+}
+
+proc placed.has_box(ref v: vec.Vec(draw.Node), i: i64) -> Bool {
+  let end = if 0 <= i && i < vec.len(v) { v[i].next } else { 0 };
+  loop (j: i64 = i + 1) -> Bool {
+    if 0 <= j && j < end && j < vec.len(v) {
+      if v[j].kind == 2 { break(true) } else { continue(j + 1) }
+    } else {
+      break(false)
+    }
+  }
+}
+
+proc placed.kind_of(
+  ref v: vec.Vec(draw.Node), i: i64, n: draw.Node, p: placed.Box, l: look.Look, layer: i64
+) -> i64 {
+  let role = n.role;
+  let in_check = p.role in 5..8;
+  if layer != 0 {
+    placed.BOX
+  } else if p.kind == placed.WORDS || p.kind == placed.INSIDE {
+    placed.INSIDE
+  } else if p.kind != placed.BOX && 0 <= n.parent {
+    placed.GONE
+  } else if n.kind == 1 {
+    placed.TEXT
+  } else if role == 45 {
+    placed.BAR
+  } else if role == 8 {
+    placed.SLIDE
+  } else if role == 9 {
+    placed.FIELD
+  } else if role == 42 {
+    placed.PICTURE
+  } else if role == 46 {
+    placed.RULE
+  } else if role == 43 {
+    if placed.length(l.size, -1, 0, false) in 0..3 { placed.ICON } else { placed.DRAWING }
+  } else if in_check && !placed.has_text(v, i) {
+    placed.MARK
+  } else {
+    if (role == 1 || role == 2) && placed.mode(l) == 0 && placed.has_box(v, i) {
+      placed.WORDS
+    } else {
+      placed.BOX
+    }
+  }
+}
+
+// A colour of a look as one of a terminal. `other`: what it is when the look says nothing. The colours of the page and of its text are those of the terminal.
+fn placed.colour(ref t: look.Theme, dark: Bool, c: i64, paper: Bool, other: i64) -> i64 {
+  let name = if look.bits(c, 0, 8) == 0 { look.bits(c, 24, 8) } else { -1 };
+  if c == 0 || name == 0 {
+    other
+  } else if (name == 1 && paper) || (name == 5 && !paper) {
+    0
+  } else {
+    let x = look.resolve(t, dark, c);
+    let part = look.bits(x, 0, 8);
+    let below = look.resolve(t, dark, look.ground());
+    let mix = fn(at: i64) => i64.div(
+      look.bits(x, at, 8) * part + look.bits(below, at, 8) * (255 - part), 255
+    );
+    if part == 0 { other } else { cells.rgb(mix(24), mix(16), mix(8)) }
+  }
+}
+
+fn placed.weigh(old: i64, new: i64, at: i64, n: i64) -> i64 {
+  let x = look.bits(new, at, n);
+  if x == 0 { old } else { look.put(old, at, n, x) }
+}
+
+// How words look in a box in which nothing else is said than in the one around it.
+fn placed.words_in(old: i64, new: i64) -> i64 {
+  let w = placed.weigh(placed.weigh(placed.weigh(old, new, 0, 5), new, 5, 10), new, 15, 2);
+  let w = placed.weigh(placed.weigh(placed.weigh(w, new, 17, 2), new, 19, 4), new, 23, 1);
+  placed.weigh(
+    placed.weigh(placed.weigh(placed.weigh(w, new, 25, 1), new, 26, 1), new, 27, 1), new, 28, 1
+  )
+}
+
+fn placed.marks_of(words: i64, role: i64, before: i64) -> i64 {
+  let bold = 550 <= look.bits(words, 5, 10) || role == 2;
+  let on = fn(bit: i64, mark: i64) => if look.bits(words, bit, 1) == 1 { mark } else { 0 };
+  let marks = i64.or(
+    if bold { cells.BOLD } else { 0 },
+    i64.or(on(25, cells.UNDERLINED), i64.or(on(26, cells.STRUCK), on(27, cells.SLANTED)))
+  );
+  i64.or(marks, i64.and(before, cells.DIM))
+}
+
+fn placed.mix(a: i64, b: i64) -> i64 {
+  let x = i64.mul(i64.xor(a, i64.mul(b + 1, -7046029254386353131)), -4417276706812531889);
+  i64.xor(x, i64.shr_u(x, 29))
+}
+
+fn placed.hash(ref s: Str, i: i64, h: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) { placed.hash(s, i + 1, placed.mix(h, s[i])) } else { h }
+}
+
+// A fact about where a box is or how large, in thousandths, or `other`.
+proc placed.put_at(
+  ghost M: Type, ref d: draw.Draw(M), n: draw.Node, which: i64, other: i64
+) -> i64 {
+  if n.kind == 2 && 0 <= n.scope && n.scope < vec.len(d.back.store) {
+    let at = draw.fact_of(d.back.store[n.scope].body, n.at, 13, which);
+    if at < 0 {
+      other
+    } else {
+      f64.to_i64(1000.0 *. f64.from_bits(draw.fact_number(d.back.store[n.scope].body, at)))
+    }
+  } else {
+    other
+  }
+}
+
+// The same in whole pixels.
+proc placed.px_at(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, which: i64, other: i64) -> i64 {
+  i64.div(
+    cells.between(-1000000000000, placed.put_at(d, n, which, other * 1000), 1000000000000), 1000
+  )
+}
+
+// How high a line is in the numbers of a box that shows only a part of a long list (`draw.long`), or 0.
+proc placed.unit_of(ghost M: Type, ref d: draw.Draw(M), n: draw.Node) -> i64 {
+  if !(0 <= n.scope && n.scope < vec.len(d.back.store)) {
+    0
+  } else {
+    let at = draw.fact_of(d.back.store[n.scope].body, n.at, 12, 12);
+    let does = draw.fact_small(d.back.store[n.scope].body, at);
+    let by = if at < 0 || i64.and(does, 4) == 0 {
+      0
+    } else {
+      draw.word(d.back.store[n.scope].body, at + 16 + 8 * i64.and(does, 1))
+    };
+    if by < 64 { 0 } else { i64.div(by, 8) }
+  }
+}
+
+// Node `i` before anything is known about its size. Everything before it is done.
+proc placed.begun(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), ref done: vec.Vec(placed.Box),
+  i: i64, dark: Bool
+) -> placed.Box {
+  let none = placed.nothing();
+  if !(0 <= i && i < vec.len(v)) {
+    none
+  } else {
+    let n = v[i];
+    let p = placed.at(done, n.parent);
+    if n.kind == 1 {
+      let kind = placed.kind_of(v, i, n, p, look.plain(), 0);
+      none with {
+        parent = n.parent,
+        next = n.next,
+        kind = kind,
+        ink = p.ink,
+        marks = p.marks,
+        words = p.words,
+        part = p.part,
+        id = placed.mix(p.id, n.index),
+      }
+    } else if !(0 <= n.scope && n.scope < vec.len(d.back.store)) {
+      none with { parent = n.parent, next = n.next }
+    } else {
+      let l = placed.look_at(d.back.store[n.scope].body, n.at);
+      let layer = if n.role == 31 {
+        3
+      } else if 0 <= stage.which_of(d, n, 26) {
+        2
+      } else {
+        if 0 <= stage.which_of(d, n, 19) { 1 } else { 0 }
+      };
+      let kind = placed.kind_of(v, i, n, p, l, layer);
+      let role = n.role;
+      let words = placed.words_in(p.words, l.words);
+      let key = stage.number_or(d, n, 24, 0, n.index);
+      let name = stage.fact(d, n, 3, 0);
+      let id = placed.hash(
+        name, 0, placed.mix(placed.mix(p.id, if Str.len(name) == 0 { key } else { 0 }), role)
+      );
+      Str.drop(name);
+      let ink = placed.colour(d.back.theme, dark, look.bits(l.paint, 32, 32), false, p.ink);
+      let faded = look.bits(l.shape, 20, 8);
+      let seen = cells.between(0, placed.put_at(d, n, 6, 1000), 1000);
+      let part = if faded == 0 { 100 } else { faded - 1 };
+      let part = i64.div(part * seen, 1000);
+      let marks = placed.marks_of(words, role, p.marks);
+      let marks = if part < 70 || stage.is(d, n, draw.Is.off) == 1 {
+        i64.or(marks, cells.DIM)
+      } else {
+        marks
+      };
+      let space = d.back.theme.space;
+      let px = fn(w: i64, at: i64, bits: i64) => i64.div(look.bits(w, at, bits) * space, 100);
+      // A line around a box is one of characters, when there is room for it: not around what is one row high.
+      let edge = fn(k: i64) => look.bits(l.edge, 32 + 4 * k, 4) != 0;
+      let sides = (if edge(0) { 1 } else { 0 }) + (if edge(1) { 2 } else { 0 })
+        + (if edge(2) { 4 } else { 0 }) + (if edge(3) { 8 } else { 0 });
+      let tall = placed.length(look.bits(l.size, 32, 32), -1, 100, true);
+      let line_ink = placed.colour(
+        d.back.theme, dark, look.bits(l.edge, 0, 32), false,
+        if look.bits(l.edge, 0, 32) == 0 { -1 } else { -2 }
+      );
+      let lines = if layer == 3 {
+        15
+      } else if line_ink == -1 || kind != placed.BOX || placed.is_control(role)
+        || placed.is_one_of(role) || tall in 0..3 {
+        0
+      } else {
+        sides
+      };
+      let line = fn(bit: i64) => if i64.and(lines, bit) == 0 { 0 } else { 1 };
+      let small = placed.is_control(role);
+      let above = if small { 0 } else { placed.room(px(l.pad, 0, 16)) };
+      let below = if small { 0 } else { placed.room(px(l.pad, 32, 16)) };
+      let mode = placed.mode(l);
+      let wide_gap = fn(at: i64) => {
+        let g = px(l.flow, at, 12);
+        if g == 0 { 0 } else { std.max(1, placed.across(g)) }
+      };
+      let own = look.bits(l.flow, 22, 1) == 1;
+      let gap = if mode == 1 { placed.room(px(l.flow, 24, 12)) } else { wide_gap(24) };
+      let between = placed.room(px(l.flow, if own { 36 } else { 24 }, 12));
+      none with {
+        parent = n.parent,
+        next = n.next,
+        role = role,
+        kind = kind,
+        l = l,
+        id = id,
+        top = above + line(1),
+        right = placed.across(px(l.pad, 16, 16)) + line(2)
+          + (if placed.scrolls(l) && kind == placed.BOX { 1 } else { 0 }),
+        bottom = below + line(4),
+        left = placed.across(px(l.pad, 48, 16)) + line(8),
+        lines = lines,
+        gap = gap,
+        between = between,
+        unit = placed.unit_of(d, n),
+        ink = ink,
+        marks = marks,
+        words = words,
+        layer = layer,
+        part = i64.div(p.part * part, 100),
+      }
+    }
+  }
+}
+
+// ----- How wide -----
+
+// What stands in the box around it: neither a layer nor something that is shown by another.
+fn placed.stands(b: placed.Box) -> Bool {
+  b.layer == 0 && b.kind != placed.GONE && b.kind != placed.INSIDE
+}
+
+// The least and the largest width of a box, and the width that its look or its facts say: -1 when they do not.
+type placed.Wide { wide(is: i64, least: i64, most: i64) }
+
+fn placed.wide_of(
+  ref w: vec.Vec(i64), i: i64, b: placed.Box, around: i64, window: i64
+) -> placed.Wide {
+  let own = cells.get(w, 2 * i);
+  let is = if own < 0 {
+    placed.length(look.bits(b.l.size, 0, 32), around, window, false)
+  } else {
+    own
+  };
+  let is = if b.kind == placed.MARK {
+    3
+  } else if 0 <= is && 4 < b.kind {
+    std.max(1, is)
+  } else {
+    is
+  };
+  let least = placed.length(look.bits(b.l.wide, 0, 32), around, window, false);
+  let most = placed.length(look.bits(b.l.wide, 32, 32), around, window, false);
+  placed.Wide.wide(is, std.max(0, least), if most < 0 { 1000000 } else { most })
+}
+
+fn placed.clamp(w: placed.Wide, n: i64) -> i64 { std.max(w.least, std.min(n, w.most)) }
+
+// The least width and the one that it wants, from what is in it.
+proc placed.wants(
+  ref b: vec.Vec(placed.Box), ref own: vec.Vec(i64), i: i64, texts: placed.Widths, window: i64
+) -> placed.Box {
+  let me = placed.at(b, i);
+  let mode = placed.mode(me.l);
+  let sides = me.left + me.right;
+  let inside = match me.kind {
+    1 => texts,
+    3 => texts,
+    5 => placed.Widths.widths(3, 3),
+    6 => placed.Widths.widths(4, 20),
+    7 => placed.Widths.widths(5, 20),
+    8 => placed.Widths.widths(4, 20),
+    9 => placed.Widths.widths(1, 1),
+    10 => placed.Widths.widths(4, 30),
+    11 => texts,
+    12 => placed.Widths.widths(1, 1),
+    2 => {
+      let all = loop (
+        j: i64 = i + 1, lo: i64 = 0, hi: i64 = 0, n: i64 = 0, one: i64 = 0
+      ) -> placed.Wide {
+        if j < me.next && i < j {
+          let c = placed.at(b, j);
+          let next = std.max(j + 1, c.next);
+          if placed.stands(c) {
+            if mode == 2 {
+              let wraps = look.bits(me.l.flow, 9, 1) == 1;
+              continue(next, if wraps { std.max(lo, c.lo) } else { lo + c.lo }, hi + c.hi, n + 1, 0)
+            } else {
+              continue(next, std.max(lo, c.lo), std.max(hi, c.hi), n + 1, 0)
+            }
+          } else {
+            continue(next, lo, hi, n, one)
+          }
+        } else {
+          break(placed.Wide.wide(n, lo, hi))
+        }
+      };
+      let gaps = if all.is < 2 { 0 } else { (all.is - 1) * me.gap };
+      if mode == 2 {
+        placed.Widths.widths(
+          all.least + (if look.bits(me.l.flow, 9, 1) == 1 { 0 } else { gaps }), all.most + gaps
+        )
+      } else if mode == 4 {
+        let least = placed.across(look.bits(me.l.area, 0, 16));
+        let k = if 0 < least {
+          std.max(1, all.is)
+        } else {
+          std.max(1, look.bits(me.l.flow, 48, 8))
+        };
+        let one = std.max(least, all.most);
+        placed.Widths.widths(
+          if 0 < least { std.max(least, all.least) } else { k * all.least + (k - 1) * me.gap },
+          k * one + (k - 1) * me.gap
+        )
+      } else {
+        placed.Widths.widths(all.least, all.most)
+      }
+    },
+    _ => placed.Widths.widths(0, 0),
+  };
+  let lo = if placed.cuts(me.l) { 0 } else { inside.lo };
+  let w = placed.wide_of(own, i, me, -1, window);
+  let hi = placed.clamp(w, if w.is < 0 { inside.hi + sides } else { w.is });
+  let lo = placed.clamp(w, if w.is < 0 { lo + sides } else { std.min(lo + sides, w.is) });
+  me with { lo = std.min(lo, hi), hi = hi }
+}
+
+// Whether child `c` of `me` is as wide as there is room, and not as its content.
+fn placed.stretches(me: placed.Box, c: placed.Box) -> Bool {
+  let own = look.bits(c.l.flow, 18, 3);
+  let across = look.bits(me.l.flow, 3, 3);
+  if placed.mode(me.l) == 0 && c.role in 3..8 {
+    false
+  } else if own != 0 {
+    own == 5
+  } else {
+    across == 0
+  }
+}
+
+// The width of `c`, which stands in `room` columns with nothing beside it.
+fn placed.alone(
+  ref own: vec.Vec(i64), j: i64, me: placed.Box, c: placed.Box, room: i64, window: i64
+) -> i64 {
+  let w = placed.wide_of(own, j, c, room, window);
+  let n = if 0 <= w.is {
+    w.is
+  } else if w.is != -2 && placed.stretches(me, c) {
+    room
+  } else {
+    std.min(c.hi, room)
+  };
+  placed.clamp(w, n)
+}
+
+fn placed.floor(c: placed.Box, w: placed.Wide, base: i64) -> i64 {
+  if look.bits(c.l.flow, 17, 1) == 1 {
+    base
+  } else if placed.share(c.l) != 0 || placed.cuts(c.l) {
+    std.min(base, w.least)
+  } else {
+    std.min(base, std.max(c.lo, w.least))
+  }
+}
+
+type placed.Sum { sum(wide: i64, n: i64, shares: i64, slack: i64) }
+
+// The columns of the children on line `k` of the row `i`, what they share, and how much narrower they can be.
+proc placed.line_sum(
+  ref b: vec.Vec(placed.Box), ref own: vec.Vec(i64), i: i64, k: i64, room: i64, window: i64
+) -> placed.Sum {
+  let me = placed.at(b, i);
+  loop (j: i64 = i + 1, s: placed.Sum = placed.Sum.sum(0, 0, 0, 0)) -> placed.Sum {
+    if j < me.next && i < j {
+      let c = placed.at(b, j);
+      let next = std.max(j + 1, c.next);
+      if placed.stands(c) && c.on == k {
+        let w = placed.wide_of(own, j, c, room, window);
+        continue(
+          next,
+          placed.Sum.sum(
+            s.wide + c.w, s.n + 1, s.shares + placed.share(c.l),
+            s.slack + c.w - placed.floor(c, w, c.w)
+          ),
+        )
+      } else {
+        continue(next, s)
+      }
+    } else {
+      break(s)
+    }
+  }
+}
+
+// Gives the children of a row their widths.
+proc placed.row_widths(
+  b: vec.Vec(placed.Box), ref own: vec.Vec(i64), i: i64, window: i64
+) -> vec.Vec(placed.Box) {
+  let me = placed.at(b, i);
+  let room = std.max(0, me.w - me.left - me.right);
+  let wraps = look.bits(me.l.flow, 9, 1) == 1;
+  // What each wants, and its line.
+  let b = loop (b: vec.Vec(placed.Box) = b, j: i64 = i + 1, at: i64 = 0, k: i64 = 0) -> vec.Vec(
+    placed.Box
+  ) {
+    if j < me.next && i < j {
+      let c = placed.at(b, j);
+      let next = std.max(j + 1, c.next);
+      if placed.stands(c) {
+        let w = placed.wide_of(own, j, c, room, window);
+        let n = if 0 <= w.is {
+          w.is
+        } else {
+          if placed.share(c.l) != 0 { if wraps { c.lo } else { 0 } } else { c.hi }
+        };
+        let n = placed.clamp(w, n);
+        let over = wraps && 0 < at && room < at + me.gap + n;
+        let c = c with { w = n, on = if over { k + 1 } else { k } };
+        let at = if over || at == 0 { n } else { at + me.gap + n };
+        continue(placed.put(b, j, c), next, std.max(1, at), c.on)
+      } else {
+        continue(b, next, at, k)
+      }
+    } else {
+      break(b)
+    }
+  };
+  loop (b: vec.Vec(placed.Box) = b, k: i64 = 0) -> vec.Vec(placed.Box) {
+    let s = placed.line_sum(b, own, i, k, room, window);
+    if s.n == 0 {
+      break(b)
+    } else {
+      let free = room - s.wide - (s.n - 1) * me.gap;
+      let b = loop (b: vec.Vec(placed.Box) = b, j: i64 = i + 1, done: i64 = 0) -> vec.Vec(
+        placed.Box
+      ) {
+        if j < me.next && i < j && free != 0 {
+          let c = placed.at(b, j);
+          let next = std.max(j + 1, c.next);
+          if placed.stands(c) && c.on == k {
+            if 0 < free {
+              let part = placed.share(c.l);
+              let to = placed.div(free * (done + part), s.shares);
+              let w = placed.clamp(
+                placed.wide_of(own, j, c, room, window),
+                c.w + to - placed.div(free * done, s.shares)
+              );
+              continue(placed.put(b, j, c with { w = w }), next, done + part)
+            } else {
+              let cut = std.min(0 - free, s.slack);
+              let part = c.w - placed.floor(c, placed.wide_of(own, j, c, room, window), c.w);
+              let to = placed.div(cut * (done + part), s.slack);
+              continue(
+                placed.put(b, j, c with { w = c.w - to + placed.div(cut * done, s.slack) }), next,
+                done + part
+              )
+            }
+          } else {
+            continue(b, next, done)
+          }
+        } else {
+          break(b)
+        }
+      };
+      continue(b, k + 1)
+    }
+  }
+}
+
+fn placed.grid_columns(me: placed.Box, room: i64) -> i64 {
+  let least = placed.across(look.bits(me.l.area, 0, 16));
+  if 0 < least {
+    std.max(1, placed.div(room + me.gap, least + me.gap))
+  } else {
+    std.max(1, look.bits(me.l.flow, 48, 8))
+  }
+}
+
+// Where column `k` of `n` begins in `room` columns.
+fn placed.grid_at(room: i64, gap: i64, n: i64, k: i64) -> i64 {
+  placed.div(std.max(0, room - gap * (n - 1)) * k, n) + gap * k
+}
+
+// The width of child `c`, which is number `k`, of a box that is no row; -1 when somebody else gives it one.
+fn placed.width_in(
+  ref own: vec.Vec(i64), j: i64, me: placed.Box, c: placed.Box, k: i64, window: i64
+) -> i64 {
+  let mode = placed.mode(me.l);
+  let room = std.max(0, me.w - me.left - me.right);
+  let around = if c.layer == 0 { room } else { window };
+  let w = placed.wide_of(own, j, c, around, window);
+  if c.layer != 0 {
+    let n = placed.clamp(w, if 0 <= w.is { w.is } else { c.hi });
+    std.min(
+      window, if c.layer == 1 && cells.get(own, 2 * j + 1) >= 48 { std.max(n, me.w) } else { n }
+    )
+  } else if !placed.stands(c) || me.kind != placed.BOX || mode == 2 {
+    -1
+  } else if mode == 4 {
+    let n = placed.grid_columns(me, room);
+    let at = i64.rem(k, std.max(1, n));
+    let wide = std.max(
+      1, placed.grid_at(room, me.gap, n, at + 1) - placed.grid_at(room, me.gap, n, at) - me.gap
+    );
+    std.min(wide, placed.alone(own, j, me, c, wide, window))
+  } else if mode == 3 {
+    let placed = look.bits(c.l.area, 58, 1) == 1 && look.bits(c.l.area, 60, 2) != 0;
+    placed.clamp(w, if 0 <= w.is { w.is } else { if placed { std.min(c.hi, room) } else { room } })
+  } else {
+    placed.alone(own, j, me, c, room, window)
+  }
+}
+
+// Gives everything directly in box `i` its width.
+proc placed.widths(b: vec.Vec(placed.Box), ref own: vec.Vec(i64), i: i64, window: i64) -> vec.Vec(
+  placed.Box
+) {
+  let me = placed.at(b, i);
+  let row = me.kind == placed.BOX && placed.mode(me.l) == 2;
+  let columns = if placed.mode(me.l) == 4 {
+    placed.grid_columns(me, me.w - me.left - me.right)
+  } else {
+    0
+  };
+  let b = if row { placed.row_widths(b, own, i, window) } else { b };
+  loop (b: vec.Vec(placed.Box) = b, j: i64 = i + 1, k: i64 = 0) -> vec.Vec(placed.Box) {
+    if j < me.next && i < j {
+      let c = placed.at(b, j);
+      let w = placed.width_in(own, j, me, c, k, window);
+      let on = if 0 < columns { placed.div(k, columns) } else { c.on };
+      continue(
+        placed.put(b, j, c with { w = if w < 0 { c.w } else { w }, on = on }),
+        std.max(j + 1, c.next), if placed.stands(c) { k + 1 } else { k }
+      )
+    } else {
+      break(b)
+    }
+  }
+}
+
+// ----- How high -----
+
+fn placed.tall_of(
+  ref own: vec.Vec(i64), i: i64, c: placed.Box, around: i64, window: i64
+) -> placed.Wide {
+  let put = cells.get(own, 2 * i + 1);
+  let own_height = if 1000 <= put { put - 1000 } else { -1 };
+  let is = if own_height < 0 {
+    placed.length(look.bits(c.l.size, 32, 32), around, window, true)
+  } else {
+    own_height
+  };
+  // What is shown as one sign or line needs a row, however thin it is in a page.
+  let is = if 0 <= is && 4 < c.kind { std.max(1, is) } else { is };
+  let is = if 0 <= c.must {
+    c.must
+  } else if placed.is_control(c.role) || c.kind == placed.MARK || look.bits(c.l.flow, 21, 1) == 1 {
+    -1
+  } else {
+    is
+  };
+  let least = placed.length(look.bits(c.l.tall, 0, 32), around, window, true);
+  let most = placed.length(look.bits(c.l.tall, 32, 32), around, window, true);
+  placed.Wide.wide(
+    is, if placed.is_control(c.role) || 0 <= c.must { 0 } else { std.max(0, least) },
+    if most < 0 || 0 <= c.must { 1000000000 } else { std.max(1, most) }
+  )
+}
+
+// How many boxes stand directly in box `i`.
+proc placed.count(ref b: vec.Vec(placed.Box), i: i64) -> i64 {
+  let me = placed.at(b, i);
+  loop (j: i64 = i + 1, n: i64 = 0) -> i64 {
+    if j < me.next && i < j {
+      let c = placed.at(b, j);
+      continue(std.max(j + 1, c.next), if placed.stands(c) { n + 1 } else { n })
+    } else {
+      break(n)
+    }
+  }
+}
+
+// In a long list, box `i` is as high as all of its lines, and `lines` is the box with those that are drawn. Each takes as many rows as the highest
+// of them needs. `high`: the pixels that the program gives to all.
+proc placed.long(b: vec.Vec(placed.Box), i: i64, high: i64, top: i64) -> vec.Vec(placed.Box) {
+  let me = placed.at(b, i);
+  let p = placed.at(b, me.parent);
+  let lines = placed.at(b, i + 1);
+  let per = loop (j: i64 = i + 2, n: i64 = 1) -> i64 {
+    if j < lines.next && i < j {
+      let c = placed.at(b, j);
+      continue(std.max(j + 1, c.next), std.max(n, if placed.stands(c) { c.inner } else { 0 }))
+    } else {
+      break(n)
+    }
+  };
+  let b = loop (b: vec.Vec(placed.Box) = b, j: i64 = i + 2) -> vec.Vec(placed.Box) {
+    if j < lines.next && i < j {
+      let c = placed.at(b, j);
+      continue(placed.put(b, j, c with { must = per, tall = per }), std.max(j + 1, c.next))
+    } else {
+      break(b)
+    }
+  };
+  let n = placed.div(high, p.unit);
+  let b = placed.put(
+    b, i + 1, lines with { up = placed.div(top, p.unit) * per, tall = per * placed.count(b, i + 1) }
+  );
+  let b = placed.put(b, i, me with { must = n * per, tall = n * per });
+  placed.put(b, me.parent, placed.at(b, me.parent) with { per = per })
+}
+
+// The height that box `i` wants, now that its width and the heights of all in it are known.
+proc placed.high(
+  ref b: vec.Vec(placed.Box), ref own: vec.Vec(i64), ref texts: vec.Vec(Str), i: i64,
+  field_lines: i64, window: i64
+) -> i64 {
+  let me = placed.at(b, i);
+  let mode = placed.mode(me.l);
+  let inside = if me.kind == placed.TEXT || me.kind == placed.WORDS {
+    if 0 <= i && i < vec.len(texts) {
+      let v = placed.broken(
+        texts[i], me.w - me.left - me.right, placed.is_one(me.words), placed.is_kept(me.words),
+        placed.most_lines(me.words)
+      );
+      let n = i64.div(vec.len(v), 2);
+      vec.drop(v);
+      n
+    } else {
+      1
+    }
+  } else if me.kind == placed.FIELD {
+    std.max(1, field_lines)
+  } else if me.kind == placed.DRAWING {
+    4
+  } else if me.kind != placed.BOX {
+    if me.kind == placed.GONE || me.kind == placed.INSIDE { 0 } else { 1 }
+  } else {
+    // Rows and grids have lines, whose heights are added up; the others count each child as a line, and a stack as one.
+    let lines = mode == 2 || mode == 4;
+    let gap = if lines { me.between } else { me.gap };
+    loop (j: i64 = i + 1, all: i64 = 0, line: i64 = 0, on: i64 = 0, n: i64 = 0) -> i64 {
+      if j < me.next && i < j {
+        let c = placed.at(b, j);
+        let next = std.max(j + 1, c.next);
+        if !placed.stands(c) {
+          continue(next, all, line, on, n)
+        } else if mode == 3 {
+          continue(next, 0, std.max(line, c.tall), 0, n + 1)
+        } else if lines && c.on == on {
+          continue(next, all, std.max(line, c.tall), on, n + 1)
+        } else if n == 0 {
+          continue(next, 0, c.tall, c.on, 1)
+        } else {
+          continue(next, all + line + gap, c.tall, c.on, n + 1)
+        }
+      } else {
+        break(all + line)
+      }
+    }
+  };
+  inside + me.top + me.bottom
+}
+
+// ----- Where -----
+
+// Where something of `size` begins in `room`. `how`: 0 and 1 at the start, 2 in the middle, 3 at the end.
+fn placed.begins(room: i64, size: i64, how: i64) -> i64 {
+  match how {
+    2 => std.max(0, i64.div(room - size, 2)),
+    3 => std.max(0, room - size),
+    _ => 0,
+  }
+}
+
+type placed.Span { span(from: i64, high: i64) }
+
+// Stands `c` at a place in the box around it, and says what of the screen it can cover.
+fn placed.stand(me: placed.Box, c: placed.Box, x: i64, y: i64, w: i64, h: i64) -> placed.Box {
+  c with {
+    x = x,
+    y = y,
+    w = w,
+    h = h,
+    x0 = std.max(me.x0, me.x),
+    y0 = std.max(me.y0, me.y),
+    x1 = std.min(me.x1, me.x + me.w),
+    y1 = std.min(me.y1, me.y + me.h),
+  }
+}
+
+type placed.Column { column(fixed: i64, n: i64, shares: i64, wants: i64, slack: i64) }
+
+// Whether a box in a column gives way when there is not room for all.
+fn placed.gives_way(c: placed.Box) -> Bool {
+  look.bits(c.l.flow, 17, 1) == 0
+    && (
+      placed.scrolls(c.l) || look.bits(c.l.flow, 12, 1) == 1 || placed.share(c.l) != 0
+        || c.kind == placed.DRAWING
+    )
+}
+
+// How high `c` is in a box with `room` rows, by what it says or by its content.
+fn placed.height_of(ref own: vec.Vec(i64), j: i64, c: placed.Box, room: i64, window: i64) -> i64 {
+  let w = placed.tall_of(own, j, c, room, window);
+  placed.clamp(w, if w.is < 0 { c.tall } else { w.is })
+}
+
+proc placed.stand_column(
+  b: vec.Vec(placed.Box), ref own: vec.Vec(i64), i: i64, window: i64
+) -> vec.Vec(placed.Box) {
+  let me = placed.at(b, i);
+  let flows = placed.mode(me.l) == 0;
+  let gap = if flows { 0 } else { me.gap };
+  let wide = std.max(0, me.w - me.left - me.right);
+  let room = std.max(0, me.h - me.top - me.bottom);
+  let s = loop (
+    j: i64 = i + 1, s: placed.Column = placed.Column.column(0, 0, 0, 0, 0)
+  ) -> placed.Column {
+    if j < me.next && i < j {
+      let c = placed.at(b, j);
+      let next = std.max(j + 1, c.next);
+      if placed.stands(c) {
+        let h = placed.height_of(own, j, c, room, window);
+        let share = if flows { 0 } else { placed.share(c.l) };
+        continue(
+          next,
+          placed.Column.column(
+            if share == 0 { s.fixed + h } else { s.fixed }, s.n + 1, s.shares + share, s.wants + h,
+            if share == 0 && placed.gives_way(c) { s.slack + h } else { s.slack }
+          ),
+        )
+      } else {
+        continue(next, s)
+      }
+    } else {
+      break(s)
+    }
+  };
+  let gaps = std.max(0, s.n - 1) * gap;
+  let free = room - gaps - s.fixed;
+  let scrolls = placed.scrolls(me.l);
+  // Without enough room, those that scroll or are cut off get less.
+  let short = if free < 0 && !scrolls && !flows { std.min(0 - free, s.slack) } else { 0 };
+  let used = gaps + (if 0 < s.shares { room - gaps } else { s.wants - short });
+  let along = look.bits(me.l.flow, 6, 3);
+  let begin = if 0 < s.shares || flows {
+    0
+  } else if along == 1 {
+    placed.begins(room, used, 2)
+  } else {
+    placed.begins(room, used, if along == 2 { 3 } else { 0 })
+  };
+  let apart = if along == 3 && 0 == s.shares && 1 < s.n && !flows {
+    std.max(0, room - used)
+  } else {
+    0
+  };
+  let content = if 0 < s.shares && !scrolls { room } else { gaps + s.wants };
+  let most = if scrolls || me.parent < 0 { std.max(0, content - room) } else { 0 };
+  let me = me with { most = most, scrolled = cells.between(0, me.scrolled, most) };
+  let b = placed.put(b, i, me);
+  let top = me.y + me.top;
+  loop (
+    b: vec.Vec(placed.Box) = b, j: i64 = i + 1, y: i64 = top + begin - me.scrolled, k: i64 = 0,
+    shared: i64 = 0, given: i64 = 0
+  ) -> vec.Vec(placed.Box) {
+    if j < me.next && i < j {
+      let c = placed.at(b, j);
+      let next = std.max(j + 1, c.next);
+      if placed.stands(c) {
+        let share = if flows { 0 } else { placed.share(c.l) };
+        let wants = placed.height_of(own, j, c, room, window);
+        let gives = if share == 0 && 0 < short && placed.gives_way(c) { wants } else { 0 };
+        let h = if share == 0 {
+          wants - placed.div(short * (given + gives), s.slack) + placed.div(short * given, s.slack)
+        } else if scrolls && free < s.wants - s.fixed {
+          wants
+        } else {
+          let free = std.max(0, free);
+          placed.div(free * (shared + share), s.shares) - placed.div(free * shared, s.shares)
+        };
+        let how = if look.bits(c.l.flow, 18, 3) in 1..4 {
+          look.bits(c.l.flow, 18, 3)
+        } else if flows {
+          0
+        } else {
+          look.bits(me.l.flow, 3, 3)
+        };
+        let x = me.x + me.left + placed.begins(wide, c.w, how);
+        let space = if 0 < apart {
+          placed.div(apart * (k + 1), s.n - 1) - placed.div(apart * k, s.n - 1)
+        } else {
+          0
+        };
+        // What stays at the top of what scrolls.
+        let at = if look.bits(c.l.flow, 21, 1) == 1 && scrolls { std.max(y, top) } else { y };
+        let b = placed.put(b, j, placed.stand(me, c, x, at, c.w, h));
+        continue(b, next, y + h + gap + space, k + 1, shared + share, given + gives)
+      } else {
+        continue(b, next, y, k, shared, given)
+      }
+    } else {
+      break(b)
+    }
+  }
+}
+
+// The height of line `k` of a row or a grid.
+proc placed.line_height(
+  ref b: vec.Vec(placed.Box), ref own: vec.Vec(i64), i: i64, k: i64, room: i64, window: i64
+) -> i64 {
+  let me = placed.at(b, i);
+  loop (j: i64 = i + 1, h: i64 = -1) -> i64 {
+    if j < me.next && i < j {
+      let c = placed.at(b, j);
+      let next = std.max(j + 1, c.next);
+      if placed.stands(c) && c.on == k {
+        let w = placed.tall_of(own, j, c, room, window);
+        continue(next, std.max(h, placed.clamp(w, if w.is < 0 { c.tall } else { w.is })))
+      } else {
+        continue(next, h)
+      }
+    } else {
+      break(h)
+    }
+  }
+}
+
+// Whether what is in a box can be seen though the box is lower than that: it scrolls, or it is meant to be cut off.
+fn placed.yields(c: placed.Box) -> Bool { placed.scrolls(c.l) || look.bits(c.l.flow, 12, 1) == 1 }
+
+// The height that a single line needs so that all in it can be seen.
+proc placed.unyielding(
+  ref b: vec.Vec(placed.Box), ref own: vec.Vec(i64), i: i64, room: i64, window: i64
+) -> i64 {
+  let me = placed.at(b, i);
+  loop (j: i64 = i + 1, h: i64 = 0) -> i64 {
+    if j < me.next && i < j {
+      let c = placed.at(b, j);
+      let next = std.max(j + 1, c.next);
+      continue(
+        next,
+        if placed.stands(c) && !placed.yields(c) {
+          std.max(h, placed.height_of(own, j, c, room, window))
+        } else {
+          h
+        },
+      )
+    } else {
+      break(h)
+    }
+  }
+}
+
+proc placed.stand_lines(
+  b: vec.Vec(placed.Box), ref own: vec.Vec(i64), i: i64, window: i64
+) -> vec.Vec(placed.Box) {
+  let me = placed.at(b, i);
+  let grid = placed.mode(me.l) == 4;
+  let wide = std.max(0, me.w - me.left - me.right);
+  let room = std.max(0, me.h - me.top - me.bottom);
+  let n = placed.grid_columns(me, wide);
+  let across = look.bits(me.l.flow, 3, 3);
+  let along = look.bits(me.l.flow, 6, 3);
+  let one = placed.line_height(b, own, i, 1, room, window) < 0;
+  // One line is as high as the box. Only when that is to scroll does it get what its content needs.
+  let scrolls = placed.scrolls(me.l);
+  let least = if one && scrolls { placed.unyielding(b, own, i, room, window) } else { 0 };
+  let content = if one {
+    least
+  } else if scrolls || me.parent < 0 {
+    loop (k: i64 = 0, all: i64 = 0) -> i64 {
+      let high = placed.line_height(b, own, i, k, room, window);
+      if high < 0 {
+        break(all)
+      } else {
+        continue(k + 1, all + high + (if 0 < k { me.between } else { 0 }))
+      }
+    }
+  } else {
+    0
+  };
+  let most = std.max(0, content - room);
+  let me = me with { most = most, scrolled = cells.between(0, me.scrolled, most) };
+  let b = placed.put(b, i, me);
+  loop (b: vec.Vec(placed.Box) = b, k: i64 = 0, y: i64 = me.y + me.top - me.scrolled) -> vec.Vec(
+    placed.Box
+  ) {
+    let high = placed.line_height(b, own, i, k, room, window);
+    if high < 0 {
+      break(b)
+    } else {
+      let high = if one { std.max(room, least) } else { high };
+      let s = placed.line_sum(b, own, i, k, wide, window);
+      let used = s.wide + (s.n - 1) * me.gap;
+      let left = std.max(0, wide - used);
+      let begin = if grid {
+        0
+      } else if along == 1 {
+        i64.div(left, 2)
+      } else if along == 2 {
+        left
+      } else {
+        0
+      };
+      let b = loop (
+        b: vec.Vec(placed.Box) = b, j: i64 = i + 1, x: i64 = begin, at: i64 = 0
+      ) -> vec.Vec(placed.Box) {
+        if j < me.next && i < j {
+          let c = placed.at(b, j);
+          let next = std.max(j + 1, c.next);
+          if placed.stands(c) && c.on == k {
+            let w = placed.tall_of(own, j, c, high, window);
+            let own_place = look.bits(c.l.flow, 18, 3);
+            let how = if own_place == 0 { across } else { own_place };
+            let fits = 0 <= w.is || (how in 1..5);
+            let h = placed.clamp(
+              w,
+              if 0 <= w.is {
+                w.is
+              } else {
+                if fits { std.min(c.tall, std.max(high, 1)) } else { high }
+              },
+            );
+            let h = if placed.is_control(c.role) || c.kind == placed.MARK || c.kind == placed.ICON {
+              std.min(h, std.max(1, c.tall))
+            } else {
+              h
+            };
+            let down = placed.begins(high, h, if how == 4 { 0 } else { how });
+            let x = if grid { placed.grid_at(wide, me.gap, n, at) } else { x };
+            let b = placed.put(b, j, placed.stand(me, c, me.x + me.left + x, y + down, c.w, h));
+            let space = if along == 3 && 1 < s.n && !grid {
+              placed.div(left * (at + 1), s.n - 1) - placed.div(left * at, s.n - 1)
+            } else {
+              0
+            };
+            continue(b, next, x + c.w + me.gap + space, at + 1)
+          } else {
+            continue(b, next, x, at)
+          }
+        } else {
+          break(b)
+        }
+      };
+      continue(b, k + 1, y + high + me.between)
+    }
+  }
+}
+
+// Where a box in a stack begins, from the top of the stack, and how high it is.
+fn placed.stacked(
+  ref own: vec.Vec(i64), j: i64, c: placed.Box, room: i64, least: i64, window: i64
+) -> placed.Span {
+  let is = look.bits(c.l.area, 58, 1) == 1;
+  let down = if is { look.bits(c.l.area, 62, 2) } else { 0 };
+  let dy = if is { look.bits(c.l.area, 32, 16) - 32768 } else { 0 };
+  let w = placed.tall_of(own, j, c, room, window);
+  let h = placed.clamp(
+    w, if 0 <= w.is { w.is } else { if down == 0 { std.max(room, least) } else { c.tall } }
+  );
+  placed.Span.span(placed.begins(room, h, down) + placed.down(dy), h)
+}
+
+proc placed.stand_stack(
+  b: vec.Vec(placed.Box), ref own: vec.Vec(i64), i: i64, window: i64
+) -> vec.Vec(placed.Box) {
+  let me = placed.at(b, i);
+  let wide = std.max(0, me.w - me.left - me.right);
+  let room = std.max(0, me.h - me.top - me.bottom);
+  let scrolls = placed.scrolls(me.l);
+  let least = fn(c: placed.Box) => if scrolls && !placed.yields(c) { c.tall } else { 0 };
+  let content = loop (j: i64 = i + 1, all: i64 = 0) -> i64 {
+    if (scrolls || me.parent < 0) && j < me.next && i < j {
+      let c = placed.at(b, j);
+      let s = placed.stacked(own, j, c, room, least(c), window);
+      continue(
+        std.max(j + 1, c.next), if placed.stands(c) { std.max(all, s.from + s.high) } else { all }
+      )
+    } else {
+      break(all)
+    }
+  };
+  let most = std.max(0, content - room);
+  let me = me with { most = most, scrolled = cells.between(0, me.scrolled, most) };
+  let b = placed.put(b, i, me);
+  loop (b: vec.Vec(placed.Box) = b, j: i64 = i + 1) -> vec.Vec(placed.Box) {
+    if j < me.next && i < j {
+      let c = placed.at(b, j);
+      let next = std.max(j + 1, c.next);
+      if placed.stands(c) {
+        let placed = look.bits(c.l.area, 58, 1) == 1;
+        let across = if placed { look.bits(c.l.area, 60, 2) } else { 0 };
+        let dx = if placed { look.bits(c.l.area, 16, 16) - 32768 } else { 0 };
+        let s = placed.stacked(own, j, c, room, least(c), window);
+        let x = me.x + me.left + placed.begins(wide, c.w, across) + placed.across(dx);
+        let y = me.y + me.top - me.scrolled + s.from;
+        continue(placed.put(b, j, placed.stand(me, c, x, y, c.w, s.high)), next)
+      } else {
+        continue(b, next)
+      }
+    } else {
+      break(b)
+    }
+  }
+}
+
+// Stands a layer: beside the box around it, on the other side when there is no room; or above everything.
+fn placed.stand_layer(
+  me: placed.Box, c: placed.Box, facts: i64, columns: i64, rows: i64
+) -> placed.Box {
+  let h = std.min(c.tall, rows);
+  let w = std.min(c.w, columns);
+  let x = if c.layer == 1 {
+    let side = i64.and(facts, 15);
+    let along = i64.and(i64.shr_u(facts, 4), 3);
+    if side < 2 {
+      if along == 1 {
+        me.x + i64.div(me.w - w, 2)
+      } else if along == 2 {
+        me.x + me.w - w
+      } else {
+        me.x
+      }
+    } else {
+      let right = me.x + me.w;
+      let left = me.x - w;
+      if side == 2 {
+        if columns < right + w && 0 <= left { left } else { right }
+      } else {
+        if left < 0 { right } else { left }
+      }
+    }
+  } else if c.layer == 2 {
+    placed.begins(columns, w, i64.and(facts, 3))
+  } else {
+    placed.begins(columns, w, 2)
+  };
+  let y = if c.layer == 1 {
+    let side = i64.and(facts, 15);
+    if side < 2 {
+      let below = me.y + me.h;
+      let above = me.y - h;
+      if side == 0 {
+        if rows < below + h && 0 <= above { above } else { below }
+      } else {
+        if above < 0 { below } else { above }
+      }
+    } else {
+      me.y
+    }
+  } else if c.layer == 2 {
+    placed.begins(rows, h, i64.and(i64.shr_u(facts, 2), 3))
+  } else {
+    placed.begins(rows, h, 2)
+  };
+  c with {
+    x = cells.between(0, x, columns - w),
+    y = cells.between(0, y, rows - h),
+    w = w,
+    h = h,
+    x0 = 0,
+    y0 = 0,
+    x1 = columns,
+    y1 = rows,
+  }
+}
+
+// ----- All of it -----
+
+// Moves a box to where `draw.at` puts it after the placed.
+proc placed.moved(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, b: placed.Box) -> placed.Box {
+  let dx = placed.across(placed.px_at(d, n, 3, 0));
+  let dy = if 0 <= b.must || b.up != 0 { b.up } else { placed.down(placed.px_at(d, n, 4, 0)) };
+  if dx == 0 && dy == 0 { b } else { b with { x = b.x + dx, y = b.y + dy } }
+}
+
+fn placed.scroll_of(ref v: vec.Vec(placed.Scroll), id: i64, i: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if v[i].id == id { v[i].rows } else { placed.scroll_of(v, id, i + 1) }
+  } else {
+    0
+  }
+}
+
+// The texts of a paragraph with boxes in it, one after the other; each is told where its own begins and ends.
+type placed.Written : Own { written(b: vec.Vec(placed.Box), s: Str) }
+
+proc placed.body_text(
+  ghost M: Type, ref d: draw.Draw(M), n: draw.Node, out: Str, kept: Bool
+) -> Str {
+  if n.kind == 1 && 0 <= n.scope && n.scope < vec.len(d.back.store) {
+    let end = n.at + draw.size(draw.word(d.back.store[n.scope].body, n.at));
+    if kept {
+      text.append_range(out, d.back.store[n.scope].body, n.at + 8, end)
+    } else if 0 <= n.at + 8 {
+      placed.squeeze(out, d.back.store[n.scope].body, n.at + 8, end)
+    } else {
+      out
+    }
+  } else {
+    out
+  }
+}
+
+// A box in a text, such as a link, has the bytes of all that is in it.
+proc placed.around_text(b: vec.Vec(placed.Box), i: i64) -> vec.Vec(placed.Box) {
+  let end = placed.at(b, i).next;
+  loop (b: vec.Vec(placed.Box) = b, j: i64 = i + 1) -> vec.Vec(placed.Box) {
+    if j < end && i < j {
+      let c = placed.at(b, j);
+      let last = placed.at(b, c.next - 1);
+      continue(if j + 1 < c.next { placed.put(b, j, c with { hi = last.hi }) } else { b }, j + 1)
+    } else {
+      break(b)
+    }
+  }
+}
+
+proc placed.write(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), b: vec.Vec(placed.Box), i: i64
+) -> placed.Written {
+  let me = placed.at(b, i);
+  if !(0 <= i && i < vec.len(v))
+    || !(me.kind == placed.TEXT || me.kind == placed.WORDS || me.kind == placed.PICTURE) {
+    placed.Written.written(b, "")
+  } else if me.kind == placed.TEXT {
+    placed.Written.written(b, placed.body_text(d, v[i], "", placed.is_kept(me.words)))
+  } else if me.kind == placed.PICTURE {
+    let name = stage.fact(d, v[i], 1, 0);
+    let s = $"[{name}]";
+    Str.drop(name);
+    placed.Written.written(b, s)
+  } else {
+    loop (b: vec.Vec(placed.Box) = b, s: Str = "", j: i64 = i + 1) -> placed.Written where 0 <= j {
+      if j < me.next && j < vec.len(v) {
+        let from = Str.len(s);
+        let s = placed.body_text(d, v[j], s, placed.is_kept(me.words));
+        let c = placed.at(b, j);
+        let to = Str.len(s);
+        continue(placed.put(b, j, c with { lo = from, hi = to }), s, j + 1)
+      } else {
+        break(placed.Written.written(placed.around_text(b, i), s))
+      }
+    }
+  }
+}
+
+// What the facts of a box say about its size: for each box its width or -1, and its height + 1000, or for a layer where it stands, or 0.
+proc placed.own_sizes(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), ref b: vec.Vec(placed.Box)
+) -> vec.Vec(i64) {
+  for i in 0..vec.len(v) with out: vec.Vec(i64) = vec.with_capacity(2 * vec.len(v)) {
+    let n = v[i];
+    if n.kind != 2 {
+      vec.push(vec.push(out, -1), 0)
+    } else {
+      let w = placed.px_at(d, n, 1, -1);
+      let h = placed.px_at(d, n, 2, -1);
+      let layer = placed.at(b, i).layer;
+      let other = if layer == 1 {
+        stage.which_of(d, n, 19)
+      } else if layer == 2 {
+        stage.which_of(d, n, 26)
+      } else {
+        0
+      };
+      let out = vec.push(out, if w < 0 { -1 } else { placed.across(w) });
+      vec.push(out, if h < 0 { other } else { 1000 + placed.down(h) })
+    }
+  }
+}
+
+// Lays out the picture for a screen of this size.
+proc placed.plan(
+  ghost M: Type, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node),
+  ref scrolls: vec.Vec(placed.Scroll), columns: i64, rows: i64
+) -> placed.Plan {
+  let n = vec.len(v);
+  let dark = draw.in_dark(d);
+  let b = for i in 0..n with b: vec.Vec(placed.Box) = vec.with_capacity(n) {
+    let x = placed.begun(d, v, b, i, dark);
+    let rows = if placed.scrolls(x.l) || i == 0 { placed.scroll_of(scrolls, x.id, 0) } else { 0 };
+    vec.push(b, x with { scrolled = rows })
+  };
+  let own = placed.own_sizes(d, v, b);
+  let made = for i in 0..n
+    with made: placed.Plan = placed.Plan.plan(b, vec.with_capacity(n), columns, rows) {
+    let plan(b, texts, columns, rows) = made;
+    let written(b, s) = placed.write(d, v, b, i);
+    placed.Plan.plan(b, vec.push(texts, s), columns, rows)
+  };
+  let plan(b, texts, columns, rows) = made;
+  let b = for k in 0..n with b: vec.Vec(placed.Box) = b {
+    let i = n - 1 - k;
+    let me = placed.at(b, i);
+    let w = if 0 <= i && i < vec.len(texts)
+      && (me.kind == placed.TEXT || me.kind == placed.WORDS || me.kind == placed.PICTURE) {
+      placed.widths_of(texts[i], placed.is_one(me.words), placed.is_kept(me.words))
+    } else {
+      placed.Widths.widths(0, 0)
+    };
+    if me.kind == placed.INSIDE || me.kind == placed.GONE {
+      b
+    } else {
+      let x = placed.wants(b, own, i, w, columns);
+      placed.put(b, i, x)
+    }
+  };
+  let root = placed.at(b, 0);
+  let b = placed.put(b, 0, root with { w = columns });
+  let b = for i in 0..n with b: vec.Vec(placed.Box) = b { placed.widths(b, own, i, columns) };
+  let b = for k in 0..n with b: vec.Vec(placed.Box) = b {
+    let i = n - 1 - k;
+    let lines = if placed.at(b, i).kind == placed.FIELD && 0 <= i && i < vec.len(v) {
+      stage.field_lines(d, v[i])
+    } else {
+      1
+    };
+    let h = placed.high(b, own, texts, i, lines, rows);
+    let x = placed.at(b, i);
+    let w = placed.tall_of(own, i, x, -1, rows);
+    let b = placed.put(
+      b, i, x with { inner = h, tall = placed.clamp(w, if w.is < 0 { h } else { w.is }) }
+    );
+    let p = placed.at(b, x.parent);
+    let long = 0 < p.unit && placed.scrolls(p.l) && placed.mode(x.l) == 3 && i + 1 < x.next;
+    if !(long && 0 <= i && i + 1 < vec.len(v)) {
+      b
+    } else {
+      placed.long(b, i, placed.px_at(d, v[i], 2, 0), placed.px_at(d, v[i + 1], 4, 0))
+    }
+  };
+  let root = placed.at(b, 0);
+  let b = placed.put(b, 0, root with { h = rows, x1 = columns, y1 = rows });
+  let b = for i in 0..n with b: vec.Vec(placed.Box) = b {
+    let me = placed.at(b, i);
+    let me = if me.layer != 0 {
+      placed.stand_layer(placed.at(b, me.parent), me, cells.get(own, 2 * i + 1), columns, rows)
+    } else {
+      me
+    };
+    let me = if 0 <= i && i < vec.len(v) { placed.moved(d, v[i], me) } else { me };
+    let b = placed.put(b, i, me);
+    if me.kind != placed.BOX {
+      b
+    } else {
+      match placed.mode(me.l) {
+        2 => placed.stand_lines(b, own, i, rows),
+        3 => placed.stand_stack(b, own, i, rows),
+        4 => placed.stand_lines(b, own, i, rows),
+        _ => placed.stand_column(b, own, i, rows),
+      }
+    }
+  };
+  vec.drop(own);
+  placed.Plan.plan(b, texts, columns, rows)
+}

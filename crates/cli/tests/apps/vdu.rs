@@ -39,8 +39,8 @@ fn vdu_holds_out() {
         assert_eq!(say(&["-sb", "b", "c"]), ("0\tb\n7\tc\n".into(), expected.into(), Some(1)));
     }
     std::fs::set_permissions(files.join("b"), PermissionsExt::from_mode(0o755)).expect("rights");
-    // Directories inside of each other, as many as a path has room for.
-    let deep = files.join("deep").join("d/".repeat(1500));
+    // Directories inside of each other, as many as a path has room for: 4,096 bytes on Linux and 1,024 on macOS.
+    let deep = files.join("deep").join("d/".repeat(if cfg!(target_os = "macos") { 400 } else { 1500 }));
     std::fs::create_dir_all(&deep).expect("directories");
     std::fs::write(deep.join("end"), "12345").expect("a file");
     assert_eq!(say(&["-sb", "deep"]), ("5\tdeep\n".into(), String::new(), Some(0)));

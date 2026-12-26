@@ -1133,7 +1133,8 @@ where
         let prim = PrimOp::Sys(op);
         for (arg, &addr) in op.row().args.iter().zip(args) {
             let extent = match arg {
-                SysArg::Int | SysArg::Is(_) => continue,
+                SysArg::Short if i32::try_from(addr).is_err() => return Ok(-22), // EINVAL
+                SysArg::Int | SysArg::Short | SysArg::Is(_) => continue,
                 SysArg::Text => {
                     let start = self.range(prim, addr, 1)?.start;
                     if !self.state.memory[start..].contains(&0) {
@@ -1196,6 +1197,19 @@ where
         let result = self.sys(SysOp::Sleep, args)?;
         let ns = self.state.world.take_back(before);
         if result == 0 {
+            self.waits();
+            self.state.rest(ns)?;
+        }
+        Ok(result)
+    }
+
+    /// Waiting for many files. When nothing came, others run for that long: one of them may be what this thread waits for, and a thread that
+    /// waits in a loop would never let them.
+    fn watches(&mut self, args: &[i64]) -> R<i64> {
+        let before = self.state.world.monotonic();
+        let result = self.sys(SysOp::Watch, args)?;
+        if result == 0 {
+            let ns = self.state.world.take_back(before);
             self.waits();
             self.state.rest(ns)?;
         }
@@ -1335,6 +1349,7 @@ where
             }
             PrimOp::Abort => return Err(Halt::Abort(a)),
             PrimOp::Sys(SysOp::Sleep) if self.acts.is_some() => Value::Int(self.sleeps(&ints[..args.len()])?),
+            PrimOp::Sys(SysOp::Watch) => Value::Int(self.watches(&ints[..args.len()])?),
             PrimOp::Sys(op) => Value::Int(self.sys(op, &ints[..args.len()])?),
             _ => return Err(bug("float primitive").into()),
         })
