@@ -441,7 +441,7 @@ fn search.word_from(ref s: Str, ref w: Str, fold: Bool, p: search.Pair, i: i64) 
   let at = search.skip_pair(s, i, p);
   if search.stands(s, w, fold, at) {
     at
-  } else if i <= at && at < Str.len(s) {
+  } else if i <= at && at < Str.len(s) - p.b {
     search.word_from(s, w, fold, p, at + 1)
   } else {
     -1
@@ -453,7 +453,7 @@ fn search.words_from(ref s: Str, ref words: vec.Vec(Str), fold: Bool, t: search.
   let at = search.skip_words(s, i, t);
   if search.one_stands(s, words, fold, at, 0) {
     at
-  } else if i <= at && at < Str.len(s) {
+  } else if i <= at && at < Str.len(s) - t.at {
     search.words_from(s, words, fold, t, at + 1)
   } else {
     -1

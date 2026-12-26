@@ -4615,6 +4615,12 @@ type regex.Read { read(i: i64, row: i64, start: i64, end: i64, from: i64, x: i64
 // A place and the state there, or what the table says that leads to it.
 type regex.Past(lo: i64, stop: i64) { past(i: i64, row: i64) where ok: lo <= i && i <= stop }
 
+// What the table says for byte `i` in the state that `x` leads to.
+fn regex.step(ghost n: i64, ref t: I32s(n), mask: i64, x: i64, ref s: Str, i: i64) -> i64
+  where 0 <= mask, mask <= n - 256, 0 <= i, i < Str.len(s) {
+  t[i64.and(x, mask) + s[i]]
+}
+
 // Reads from byte `i` on as long as the table says nothing but which state is next, four bytes in one round. This is a loop of its own so that the
 // state stays in a register.
 fn regex.past(
@@ -4623,19 +4629,19 @@ fn regex.past(
   where 0 <= mask, mask <= n - 256, 0 <= lo, lo <= i, i <= stop,
     stop <= Str.len(s) decreases stop - i {
   if i < stop - 3 {
-    let x = t[i64.and(row, mask) + s[i]];
+    let x = regex.step(t, mask, row, s, i);
     if i64.and(x, 255) != 0 {
       regex.Past.past(i, row)
     } else {
-      let y = t[i64.and(x, mask) + s[i + 1]];
+      let y = regex.step(t, mask, x, s, i + 1);
       if i64.and(y, 255) != 0 {
         regex.Past.past(i + 1, x)
       } else {
-        let z = t[i64.and(y, mask) + s[i + 2]];
+        let z = regex.step(t, mask, y, s, i + 2);
         if i64.and(z, 255) != 0 {
           regex.Past.past(i + 2, y)
         } else {
-          let w = t[i64.and(z, mask) + s[i + 3]];
+          let w = regex.step(t, mask, z, s, i + 3);
           if i64.and(w, 255) != 0 {
             regex.Past.past(i + 3, z)
           } else {
@@ -4656,7 +4662,7 @@ fn regex.run(
 ) -> regex.Read
   where 0 <= mask, mask <= n - 256, 0 <= i, stop <= Str.len(s) decreases stop - i {
   if i < stop {
-    let x = t[i64.and(row, mask) + s[i]];
+    let x = regex.step(t, mask, row, s, i);
     let more = i64.and(x, 255);
     if more == 0 {
       let past(j, x) = regex.past(n, i + 1, t, mask, s, i + 1, stop, x);
@@ -4901,6 +4907,41 @@ type regex.Pause {
   ),
 }
 
+// The row behind those of the states in which nothing is under way.
+fn regex.ready(ref r: regex.Regex) -> i64 { if r.looks { 1536 } else { 768 } }
+
+fn regex.has_heads(ref r: regex.Regex) -> Bool {
+  0 < vec.len(r.ahead.pins) || 0 < vec.len(r.ahead.heads)
+}
+
+// Where to read on, and `word`, `finds` and `skips` as in `regex.Pause`.
+type regex.Seek { seek(to: i64, word: i64, finds: i64, skips: i64) }
+
+// The first place from `i` on where a match can begin, as far as the words and the bytes with which it can begin say.
+fn regex.seek(
+  ref r: regex.Regex, ref s: Str, i: i64, word: i64, finds: i64, skips: i64
+) -> regex.Seek {
+  let near(word, at, finds) = if 0 < vec.len(r.words) {
+    regex.near_word(r, s, i, word, finds)
+  } else {
+    regex.Near.near(word, i, finds)
+  };
+  // A line that begins here is not to be passed over when only line feeds are looked for.
+  if skips <= 0 || Str.len(s) - 32 < at || !regex.has_heads(r)
+    || (r.looks && 1024 <= regex.waiting_at(r, s, at) && regex.is_line_feed(r.ahead.heads)) {
+    regex.Seek.seek(at, word, finds, skips)
+  } else {
+    // These bytes are looked for 32 at a time.
+    let to = if 0 < vec.len(r.ahead.pins) {
+      regex.skip_pins(s, at, r.ahead.pins)
+    } else {
+      regex.skip(s, at, r.ahead.heads)
+    };
+    let left = regex.saved(skips, to - at, 16);
+    regex.Seek.seek(to, word, finds, if left <= 0 { -regex.pause } else { left })
+  }
+}
+
 // Reads on from byte `i` in the state `row / 256`, with the table `t`, until a match has ended for good, there is none, or the table has no entry.
 // `block`: 0, or, if it is enough to know that there is a match, after how many bytes to ask whether one has ended; twice as many the
 // next time, up to 256.
@@ -4910,31 +4951,13 @@ fn regex.read_on(
 ) -> regex.Pause
   where 0 <= i decreases left {
   let worded = 0 < vec.len(r.words);
-  let ready = if r.looks { 1536 } else { 768 };
+  let ready = regex.ready(r);
   // Nothing is under way: what was read so far is in no match.
   let idle = 512 <= row && row < ready;
-  let near(word, at, finds) = if idle && worded {
-    regex.near_word(r, s, i, word, finds)
+  let seek(to, word, finds, skips) = if idle {
+    regex.seek(r, s, i, word, finds, skips)
   } else {
-    regex.Near.near(word, i, finds)
-  };
-  // The bytes with which a match can begin are looked for 32 at a time.
-  // A line that begins here is not to be passed over when only line feeds are looked for.
-  let skipping = 0 < skips && at <= Str.len(s) - 32
-    && !(r.looks && 1024 <= regex.waiting_at(r, s, at) && regex.is_line_feed(r.ahead.heads))
-    && (0 < vec.len(r.ahead.pins) || 0 < vec.len(r.ahead.heads));
-  let to = if !idle || !skipping {
-    at
-  } else if 0 < vec.len(r.ahead.pins) {
-    regex.skip_pins(s, at, r.ahead.pins)
-  } else {
-    regex.skip(s, at, r.ahead.heads)
-  };
-  let skips = if idle && skipping {
-    let left = regex.saved(skips, to - at, 16);
-    if left <= 0 { -regex.pause } else { left }
-  } else {
-    skips
+    regex.Seek.seek(i, word, finds, skips)
   };
   if worded && word < 0 || to < 0 || left <= 0 || n < 256 {
     regex.Pause.pause(i, row, start, end, from, 256, word, finds, skips)
@@ -4950,7 +4973,7 @@ fn regex.read_on(
     };
     let read(j, row, start, end, from, x) = regex.run_part(
       t, s, to, stop, block, skips, row, start, end, from,
-      if skipping || worded && word < to { ready } else { 512 }
+      if worded && word < to || 0 < skips && regex.has_heads(r) { ready } else { 512 }
     );
     let skips = regex.rested(skips, j - to);
     if j < 0 || 0 <= x && x < 512 || 0 < block && 0 <= end || Str.len(s) <= j {
