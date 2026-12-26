@@ -39,6 +39,7 @@ use derive::TypeInfo;
 use implied::{Gives, Implied, Names, Own};
 use notes::Noted;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 use vow_core::builtins::{GlobalKind, BUILTINS, I64_DIV, I64_EQ, I64_LE, I64_LT, I64_REM, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL};
 use vow_core::rewrite::Change;
@@ -359,6 +360,23 @@ pub fn imports(file: u32, src: &str) -> Result<Vec<Import>, Vec<Diag>> {
         diags.sort_by_key(|d| (d.span.start, d.span.end));
         Err(diags)
     }
+}
+
+/// The interfaces that the operators call, which are in [`OPERATORS`].
+const OPERATED: [&str; 6] = ["Ord", "Equal", "Show", "Add", "Sub", "Mul"];
+/// The module of the library that a file imports by naming one of its interfaces.
+pub const OPERATORS: &str = "std/operators.vow";
+
+/// Where `src` names an interface that the operators call, such as `std.Ord`: a file that does has the module
+/// [`OPERATORS`] without an import. In a comment it counts, too; that is only a module more.
+pub fn names_operators(src: &str) -> Option<Range<usize>> {
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    src.match_indices("std.").find_map(|(at, before)| {
+        let rest = &src[at + before.len()..];
+        let word = &rest[..rest.find(|c| !part(c)).unwrap_or(rest.len())];
+        let whole = !src[..at].ends_with(|c| part(c) || c == '.');
+        (whole && OPERATED.contains(&word)).then(|| at..at + before.len() + word.len())
+    })
 }
 
 /// The part of `src` that says what [`imports`] returns: the text up to the end of the last import.

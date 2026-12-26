@@ -30,7 +30,9 @@ use vow_core::builtins::UNFOLD_SUFFIX;
 use vow_core::rewrite::Found;
 use vow_core::{Decl, Diag, Name, Span};
 use vow_kernel::{sha256, Look, Proofs};
-use vow_syntax::{import_section, parse_file_partly, Budget, DeriveFile, Derived, Derives, Globals, ParseOptions, DERIVE_MODULE};
+use vow_syntax::{
+    import_section, names_operators, parse_file_partly, Budget, DeriveFile, Derived, Derives, Globals, ParseOptions, DERIVE_MODULE,
+};
 
 use crate::disk;
 use crate::host::{Host, Program, Rules};
@@ -773,7 +775,11 @@ impl Engine {
             match self.open.get(canon) {
                 _ if file.fixed => Some(None),
                 Some(d) if Rc::ptr_eq(&d.text, &file.text) || d.text == file.text => Some(None),
-                Some(d) => (import_section(&d.text) == import_section(&file.text)).then(|| Some(d.text.clone())),
+                Some(d) => {
+                    let same = import_section(&d.text) == import_section(&file.text)
+                        && names_operators(&d.text).is_some() == names_operators(&file.text).is_some();
+                    same.then(|| Some(d.text.clone()))
+                }
                 // It was open, or it changed on disk.
                 None if file.stamp.is_some() && file.stamp == stamp(canon) => Some(None),
                 None => None,

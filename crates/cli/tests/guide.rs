@@ -713,7 +713,7 @@ fn without_literals(line: &str) -> String {
 fn the_reference_lists_every_standard_library_declaration_with_its_signature() {
     let reference = reference();
     let lines: Vec<&str> = reference.lines().collect();
-    for (file, at_least) in [("std/builtins.vow", 44), ("std/std.vow", 24)] {
+    for (file, at_least) in [("std/builtins.vow", 44), ("std/std.vow", 24), ("std/operators.vow", 20)] {
         let source = std::fs::read_to_string(root().join(file)).expect("std file");
         let decls = declarations(&source);
         let keywords = source.lines().filter(|l| ["builtin ", "fn ", "proc ", "type ", "axiom "].iter().any(|k| l.starts_with(k))).count();

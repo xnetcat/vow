@@ -56,9 +56,10 @@ pub static WINDOW_MODULES: &[(&str, &str)] = &[
 ];
 /// The modules of the standard library that a program gets only when it imports them, as
 /// `import "std/NAME.vow";`: the file's name in `std/` and its text. A module `NAME.vow`
-/// declares only names `NAME.*` (or `NAME`), may contain `builtin` declarations, and
+/// declares only names `NAME.*` (or `NAME`; `operators.vow` declares names `std.*`), may contain `builtin` declarations, and
 /// imports other modules the same way.
 pub static STD_MODULES: &[(&str, &str)] = &[
+    ("operators.vow", include_str!("../../../std/operators.vow")),
     ("option.vow", include_str!("../../../std/option.vow")),
     ("float.vow", include_str!("../../../std/float.vow")),
     ("simd.vow", include_str!("../../../std/simd.vow")),

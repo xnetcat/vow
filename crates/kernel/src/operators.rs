@@ -133,17 +133,33 @@ impl Checker<'_> {
         if is_number(&aty) {
             return self.infer_ready(ctx, t, goal, (given, Vec::new()), mode, pos);
         }
+        let less = matches!(&**name, Term::Global { name, .. } if &**name == I64_LT);
+        // `a < b` is `!(b <= a)`.
+        let turn = |le: TermRef| {
+            let not = mk(Term::Global { name: NOT.into(), span });
+            (mk(Term::App { fun: not, arg: le, span: t.span() }), vglobal(BOOL))
+        };
+        let (first, second) = ((a.clone(), Some(ae)), (b.clone(), None));
+        // These have an order also in a program without the interfaces, which are in a module of their own.
+        if let Some(le) = order_of(&aty).filter(|_| member == ORDER) {
+            let (operands, place) = if less { ([second, first], Pos::Other) } else { ([first, second], pos) };
+            let mut ready = Vec::new();
+            let call = operands.into_iter().fold(mk(Term::Global { name: le.into(), span }), |fun, (arg, done)| {
+                ready.push(done);
+                mk(Term::App { fun, arg, span })
+            });
+            let (e, ty) = self.infer_ready(ctx, &call, None, (Vec::new(), ready), mode, place)?;
+            return Ok(if less { turn(e) } else { (e, ty) });
+        }
         if !self.has_member(ctx, &aty, member) {
             return self.infer_ready(ctx, t, goal, (Vec::new(), Vec::new()), mode, pos);
         }
-        let (a, b) = ((a.clone(), Some(ae)), (b.clone(), None));
-        if !matches!(&**name, Term::Global { name, .. } if &**name == I64_LT) {
-            let (e, ty, _) = self.call_member(ctx, (&aty, member), vec![a, b], span, (mode, pos))?;
+        if !less {
+            let (e, ty, _) = self.call_member(ctx, (&aty, member), vec![first, second], span, (mode, pos))?;
             return Ok((e, ty));
         }
-        // `a < b` is `!(b <= a)`.
-        let (le, _, _) = self.call_member(ctx, (&aty, member), vec![b, a], span, (mode, Pos::Other))?;
-        Ok((mk(Term::App { fun: mk(Term::Global { name: NOT.into(), span }), arg: le, span: t.span() }), vglobal(BOOL)))
+        let (e, _, _) = self.call_member(ctx, (&aty, member), vec![second, first], span, (mode, Pos::Other))?;
+        Ok(turn(e))
     }
 }
 
@@ -154,6 +170,15 @@ fn operands(t: &Term) -> Option<(&TermRef, &'static str, &TermRef, &TermRef)> {
     let Term::Global { name, .. } = &**head else { return None };
     let (_, member) = OPERATORS.iter().find(|(n, _)| *n == &**name)?;
     Some((head, member, a, b))
+}
+
+/// The function of `<=` for the values of `Str` and `Bool`.
+fn order_of(ty: &V) -> Option<&'static str> {
+    match &**ty {
+        Val::Neu(Head::Global(n), _) if &**n == STR => Some(STD_LE_STR),
+        Val::Neu(Head::Global(n), _) if &**n == BOOL => Some(STD_LE_BOOL),
+        _ => None,
+    }
 }
 
 fn is_number(ty: &V) -> bool {

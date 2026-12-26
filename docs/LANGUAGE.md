@@ -547,7 +547,8 @@ The file given on the command line is the root and must contain `main`; it can a
 
 ### 4.2 The standard library
 
-`std/builtins.vow` and `std/std.vow` are always loaded. Every other module is imported by name:
+`std/builtins.vow` and `std/std.vow` are always loaded, and `std/operators.vow` for a file that names one of its interfaces, such as `std.Ord` (5.12). Every
+other module is imported by name:
 `import "std/fs.vow";` loads a file that is part of the compiler (a file in a directory `std` of
 your own is `./std/fs.vow`; an unknown module is `E4002`). Every name a module `NAME.vow`
 declares is `NAME` or starts with `NAME.`, and the prefix `std` is reserved (`E1011`). A module
@@ -1290,7 +1291,8 @@ proc main() { print_line($"{least(4, 3)} {least(Seat.at(1, 2), Seat.at(0, 5)).ro
    function of an instance is called without members, `Pair.Rank.le(p, q)`. Without
    `where` a function takes its operations as before, as named parameters (5.5): that is better where a second order is common.
 
-**The interfaces of the library** are what operators call when the first operand is not a number:
+**The interfaces of the library** are what operators call when the first operand is not a number. They are in `std/operators.vow`. A file that names one of
+them has that module without an import, so a program that needs none of them does not check their laws:
 
 | Interface | Functions and laws | Used by |
 |---|---|---|
@@ -1300,7 +1302,7 @@ proc main() { print_line($"{least(4, 3)} {least(Seat.at(1, 2), Seat.at(0, 5)).ro
 | `std.Show` | `show`, to `Str` | `$"{a}"`, for a type without `D.show` |
 
 `i64` has all of them, `Bool` and `Str` have `std.Ord` and `std.Show`, `Bool` `std.Equal` too. `f64` has none: with a NaN `<=.` is not total. An operator for numbers stays
-the builtin, also for a refinement of `i64`. With `where T: std.Ord` a function can write `a <= b` for a `T`; both operands are lent.
+the builtin, also for a refinement of `i64`. For `Str` and `Bool` `a <= b` is `std.le_str(a, b)` and `std.le_bool(a, b)`, in every program; their instances have the same functions. With `where T: std.Ord` a function can write `a <= b` for a `T`; both operands are lent.
 
 **`by derive`.** `instance std.Ord(D) by derive` compares the constructors in their order and then the fields from the first to the last, each by its own
 `std.Ord`. `instance std.Equal(D) by derive` takes the `D.eq` of `derive (eq)`. The laws are proved from those of the fields. `D` cannot contain itself or have more than 24
@@ -3075,12 +3077,22 @@ fn std.cmp_bool(a: Bool, b: Bool) -> i64  // the same; `false` comes first
 fn std.cmp_float(a: f64, b: f64) -> i64  // the same; a NaN comes last
 fn std.cmp_str_from(ref a: Str, ref b: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases Str.len(a) - i  // the next one, from byte `i` on
 fn std.cmp_str(ref a: Str, ref b: Str) -> i64  // the same, by the values of the bytes
+fn std.le_str(ref a: Str, ref b: Str) -> Bool  // `a <= b` for strings: `std.cmp_str(a, b) <= 0`
+fn std.le_bool(a: Bool, b: Bool) -> Bool  // `a <= b` for `Bool`: `false` comes first
 fn std.append(out: Str, s: Str) -> Str  // `out` and then `s`, which is freed
 fn std.close(out: Str, n: i64) -> Str decreases n  // appends `n` closing brackets
 fn std.show_bool(b: Bool) -> Str  // `true` or `false`
 fn std.show_digit(out: Str, d: i64) -> Str  // appends the last hexadecimal digit of `d`
 fn std.show_from(out: Str, ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Str decreases Str.len(s) - i  // the next one, from byte `i` on
 fn std.show_str(ref s: Str) -> Str  // `s` as a literal of the language, with its quotes
+```
+
+### The interfaces of the operators (`std/operators.vow`)
+
+`std.Equal`, `std.Ord`, `std.Show`, `std.Add`, `std.Sub`, `std.Mul` and their instances are described in 5.12. These functions are the proofs behind them; a program
+seldom calls one.
+
+```text
 fn std.cmp_step(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(i64, std.cmp_str_from(a, b, i, lo), std.cmp_str_from(a, b, i + 1, auto)) where ha: i < Str.len(a), hb: i < Str.len(b), Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb)  // `std.cmp_str_from` where the bytes at `i` are equal
 fn std.cmp_differ(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(i64, std.cmp_str_from(a, b, i, lo), std.cmp_int(Str.byte(a, i, lo, ha), Str.byte(b, i, lo, hb))) where ha: i < Str.len(a), hb: i < Str.len(b), !(Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb))  // `std.cmp_str_from` where the bytes at `i` differ
 fn std.cmp_ends(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(i64, std.cmp_str_from(a, b, i, lo), if i < Str.len(b) { -1 } else if i < Str.len(a) { 1 } else { 0 }) where !(i < Str.len(a) && i < Str.len(b))  // `std.cmp_str_from` where one of the two ends at `i`

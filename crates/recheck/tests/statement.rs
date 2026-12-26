@@ -76,7 +76,7 @@ impl Checked {
 
 /// The library that the programs below use.
 fn base() -> Checked {
-    Checked::library(&["builtins", "std", "eq", "option", "vec"])
+    Checked::library(&["builtins", "std", "operators", "eq", "option", "vec"])
 }
 
 /// `text` is equal to what was checked for it, and each text of `changed` is not.
@@ -1409,6 +1409,29 @@ instance std.Ord(Name) by derive
             ("s[2] == t[2]", "s[2] == s[2]"),
             ("s[2] == t[2]", "s[2] == t[1]"),
             ("std.Ord(Name) by derive", "std.Equal(Name) by derive"),
+        ],
+    );
+}
+
+/// The order of strings and of `Bool` is there without an instance (5.12).
+#[test]
+fn the_order_of_strings_and_truth_values() {
+    changes(
+        "fn le(ref a: Str, ref b: Str) -> Eq(Bool, a <= b, std.cmp_str(a, b) <= 0) { auto }
+fn gt(ref c: Str, ref d: Str) -> Eq(Bool, c > d, !(std.cmp_str(c, d) <= 0)) { auto }
+fn bools(e: Bool, f: Bool) -> Eq(Bool, e < f, !std.le_bool(f, e)) { auto }
+fn trans(ref g: Str, ref h: Str, ref i: Str) -> g <= i where p: g <= h, q: h <= i { std.Ord.le_trans(Str, g, h, i, p, q) }
+",
+        &[
+            ("Eq(Bool, a <= b, ", "Eq(Bool, b <= a, "),
+            ("Eq(Bool, a <= b, ", "Eq(Bool, a < b, "),
+            ("Eq(Bool, a <= b, ", "Eq(Bool, a == b, "),
+            ("Eq(Bool, c > d, ", "Eq(Bool, c < d, "),
+            ("Eq(Bool, c > d, ", "Eq(Bool, c >= d, "),
+            ("Eq(Bool, e < f, ", "Eq(Bool, f < e, "),
+            ("Eq(Bool, e < f, ", "Eq(Bool, e <= f, "),
+            ("-> g <= i", "-> i <= g"),
+            ("p: g <= h", "p: g < h"),
         ],
     );
 }

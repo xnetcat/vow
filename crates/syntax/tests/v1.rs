@@ -446,6 +446,23 @@ fn imports_api() {
     assert_eq!(ok("import \"a.vow\"; import \"b.vow\"; fn f() -> i64 { 0 }"), "fn f() -> i64 = 0");
 }
 
+/// Whole names only; in a comment it counts.
+#[test]
+fn the_interfaces_of_the_operators_are_found_in_a_text() {
+    let named = |src: &str| vow_syntax::names_operators(src).map(|at| src[at].to_string());
+    for (src, name) in [
+        ("where T: std.Ord {", "std.Ord"),
+        ("std.not(std.Equal.eq(a, b))", "std.Equal"),
+        ("std.Mul", "std.Mul"),
+        ("// std.Show", "std.Show"),
+    ] {
+        assert_eq!(named(src).as_deref(), Some(name), "{src}");
+    }
+    for src in ["", "std.", "std.Order", "my.std.Ord", "xstd.Ord", "std.Ord_x", "Ord", "std.ord", "é.std.Ord", "std.é"] {
+        assert_eq!(named(src), None, "{src}");
+    }
+}
+
 #[test]
 fn the_import_section_is_what_the_imports_are() {
     let long = format!("// {}\nimport \"a.vow\"; // b\nfn f", "x\n// ".repeat(900));

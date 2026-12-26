@@ -431,7 +431,14 @@ impl Loader<'_> {
     fn enter(&mut self, path: String, text: String, canon: PathBuf, library: bool, package: Option<FilePackage>) -> u32 {
         let file = self.number(self.loaded.files.len());
         let imports = match vow_syntax::imports(file, &text) {
-            Ok(is) => is,
+            Ok(mut is) => {
+                let itself = library && path.strip_prefix("<std>/") == vow_syntax::OPERATORS.strip_prefix(LIBRARY);
+                if let Some(at) = vow_syntax::names_operators(&text).filter(|_| !itself) {
+                    let span = Span::new(file, at.start as u32, at.end as u32);
+                    is.push(vow_syntax::Import { path: vow_syntax::OPERATORS.to_string(), span });
+                }
+                is
+            }
             Err(ds) => {
                 self.loaded.diags.extend(ds);
                 Vec::new()
@@ -889,12 +896,33 @@ mod tests {
         assert_eq!(codes(&read(&source, None, 2).expect("loads")), ["E4002"]);
     }
 
+    /// Whoever names an interface of the operators has the module with them, and nobody else.
+    #[test]
+    fn the_interfaces_of_the_operators_come_when_they_are_named() {
+        let d = Dir::new("operators");
+        let paths = |text: &str| -> Vec<String> {
+            let l = load(&d.write("main.vow", text), None, crate::FIRST_USER_FILE).expect("loads");
+            assert!(l.diags.is_empty(), "{:?}", l.diags);
+            l.order.iter().filter_map(|f| Some(l.file(*f)?.path.rsplit('/').next()?.to_string())).collect()
+        };
+        let main = "proc main() -> i64 { 0 }\n";
+        assert_eq!(paths(&format!("fn f(ref a: Str, ref b: Str) -> Bool {{ a <= b }}\n{main}")), ["main.vow"]);
+        assert_eq!(
+            paths(&format!("fn f(T: Type, a: T, b: T) -> Bool where T: std.Ord {{ a <= b }}\n{main}")),
+            ["operators.vow", "main.vow"]
+        );
+        d.write("other.vow", "type S { s }\ninstance std.Show(S) { fn show(a) { $\"s\" } }\n");
+        assert_eq!(paths(&format!("import \"other.vow\";\n{main}")), ["operators.vow", "other.vow", "main.vow"]);
+        // Its own text names them, too.
+        assert_eq!(paths(&format!("import \"std/operators.vow\";\n{main}")), ["operators.vow", "main.vow"]);
+    }
+
     /// Module `NAME.vow` declares only `NAME` and `NAME.*`, so that two modules can never
-    /// clash, and imports only other modules.
+    /// clash, and imports only other modules. The interfaces of the operators are part of `std`, whose names no other file has.
     #[test]
     fn library_modules_keep_to_their_own_names() {
         for (file, text) in crate::STD_MODULES {
-            let prefix = crate::module_name(file);
+            let prefix = if *file == "operators.vow" { crate::STD_PREFIX } else { crate::module_name(file) };
             for i in vow_syntax::imports(0, text).expect("imports parse") {
                 assert!(i.path.starts_with(LIBRARY), "{file} imports {}", i.path);
             }

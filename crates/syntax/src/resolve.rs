@@ -651,7 +651,9 @@ impl<'a> Resolver<'a> {
             let message = format!("`{}` would hide what `{i}` gives the operators: expected another name, or `by derive` in that instance after this function, found a second one", id.name);
             self.error(codes::INSTANCE_HIDDEN, id.span, message);
             false
-        } else if let Some(prefix) = self.globals.reserved_prefix(&id.name).filter(|_| !self.globals.is_member(&id.name)) {
+        } else if let Some(prefix) =
+            self.globals.reserved_prefix(&id.name).filter(|_| !self.allow_builtin && !self.globals.is_member(&id.name))
+        {
             let prefix = prefix.to_string();
             self.error(
                 codes::RESERVED_PREFIX,

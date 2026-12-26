@@ -1297,6 +1297,12 @@ where
     /// The call `member(a, b)` of an interface of the library, which an operator stands for (5.12).
     fn by_instance(&mut self, member: [&str; 3], a: &'p Expr<'s>, b: &'p Expr<'s>, t: &TermRef) -> bool {
         let (head, args) = spine(t);
+        // Those of `Str` and `Bool` have names of their own.
+        if let (["std", "Ord", "le"], Term::Global { name, .. }, [x, y]) = (member, &*head, args.as_slice()) {
+            if [STD_LE_STR, STD_LE_BOOL].contains(&&**name) {
+                return self.same(a, x) && self.same(b, y);
+            }
+        }
         self.member_call(&member, (&[], &[a, b]), (&head, &args)) == Some(true)
     }
 

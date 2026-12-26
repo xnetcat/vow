@@ -48,7 +48,7 @@ fn parse_all(sources: &[(String, bool)]) -> Result<Vec<Vec<Decl>>, Vec<Diag>> {
 }
 
 pub fn std_sources() -> Vec<(String, bool)> {
-    vec![(read(&repo().join("std/builtins.vow")), true), (read(&repo().join("std/std.vow")), true)]
+    ["builtins", "std", "operators"].map(|m| (read(&repo().join(format!("std/{m}.vow"))), true)).to_vec()
 }
 
 /// Parses and kernel-checks std plus `p`. Retries parsing (files may be mid-edit).

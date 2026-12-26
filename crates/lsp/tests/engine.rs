@@ -278,6 +278,21 @@ fn edits_in_the_imports() {
     }
 }
 
+/// The interfaces of the operators come with the first name of one, and go with the last.
+#[test]
+fn an_interface_of_the_operators_is_named_and_no_more() {
+    let path = directory("operators").join("main.vow");
+    let start = "type S { s(n: i64) }\n";
+    let instance = "instance std.Ord(S) by derive\n";
+    let end = "fn f(a: S, b: S) -> Bool { a <= b }\nfn g(ref a: Str, ref b: Str) -> Bool { a <= b }\n";
+    let mut session = Session::new();
+    for (middle, wrong) in [("", 1), (instance, 0), ("", 1), (instance, 0)] {
+        session.set(&path, &format!("{start}{middle}{end}"));
+        session.compare(&path, middle);
+        assert_eq!(session.said(&path).len(), wrong, "{middle}: {:#?}", session.said(&path));
+    }
+}
+
 /// What a `?` or `auto` finds by its name counts from when it is written, and nothing is said about
 /// its absence while it is there and broken.
 #[test]
