@@ -24,6 +24,7 @@ fn inst(does: Does, args: &[Value], results: &[Value]) -> Inst {
         results: results.to_vec(),
         compares: false,
         loose: 0,
+        count: None,
         same: None,
         beside: 0,
     }
