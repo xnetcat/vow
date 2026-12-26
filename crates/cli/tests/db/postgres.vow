@@ -1,0 +1,159 @@
+// pgsh ADDRESS: each line is a statement with its parameters after tabs, `i:5`, `r:1.5`, `t:text`, `x:00ff`, `n:`, or a command with a `\` in front.
+import "std/postgres.vow";
+import "std/env.vow";
+import "std/io.vow";
+proc value(ref s: Str) -> sql.Value {
+  let k = text.byte_at(s, 0);
+  let r = text.slice(s, 2, Str.len(s));
+  if k == 'i' {
+    let n = option.or(text.parse_i64(r), 0);
+    Str.drop(r);
+    sql.Value.int(n)
+  } else if k == 'r' {
+    let x = option.or(float.parse(r), 0.0);
+    Str.drop(r);
+    sql.Value.real(x)
+  } else if k == 'x' {
+    let v = match encoding.unhex(r) {
+      ok(b) => sql.Value.blob(b),
+      bad(at) => sql.Value.null,
+    };
+    Str.drop(r);
+    v
+  } else if k == 't' {
+    sql.Value.text(r)
+  } else {
+    Str.drop(r);
+    sql.Value.null
+  }
+}
+proc error(e: sql.Error) {
+  let s = sql.message(e);
+  print_line($"error: {s}");
+  Str.drop(s)
+}
+proc show(a: sql.Answer) {
+  match a {
+    error(e) => error(e),
+    ok(r) => {
+      for row in 0..r.count {
+        let line = for k in 0..vec.len(r.names) with out: Str = "" {
+          let v = sql.cell(r, row, k);
+          let s = sql.Value.show(v);
+          sql.Value.free(v);
+          std.append(if 0 < k { Str.concat(out, " | ") } else { out }, s)
+        };
+        print_line(Str.clone(line));
+        Str.drop(line)
+      }
+      print_line($"{r.count} rows, {r.changed} changed");
+      sql.Rows.free(r)
+    },
+  }
+}
+proc said(d: sql.Done) {
+  match d {
+    ok => print_line("ok"),
+    error(e) => error(e),
+  }
+}
+proc counted(d: sql.Count) {
+  match d {
+    ok(n) => print_line($"{n} in"),
+    error(e) => error(e),
+  }
+}
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let address = text.nth(args, 0, "");
+  text.drop_list(args);
+  let set = postgres.parse(address);
+  Str.drop(address);
+  let ok(o) = set else {
+    error(why) => {
+      print_line($"error: {why}");
+      Str.drop(why);
+      2
+    },
+  };
+  let ok(p) = postgres.connect(o) else {
+    error(e) => {
+      error(e);
+      1
+    },
+  };
+  let c = postgres.sql(p);
+  let input = match io.read_stdin() {
+    ok(s) => s,
+    error(code) => "",
+  };
+  let lines = text.to_vec(text.lines(input));
+  Str.drop(input);
+  for i in 0..vec.len(lines) {
+    let w = text.to_vec(text.split(lines[i], "\t"));
+    let n = vec.len(w);
+    let q = if 0 < vec.len(w) { Str.clone(w[0]) } else { "" };
+    let a = if 1 < vec.len(w) { Str.clone(w[1]) } else { "" };
+    if q == "\\begin" {
+      show(sql.ask(c, sql.Ask.begin(true)))
+    } else if q == "\\commit" {
+      show(sql.ask(c, sql.Ask.commit))
+    } else if q == "\\rollback" {
+      show(sql.ask(c, sql.Ask.rollback))
+    } else if q == "\\check" {
+      show(sql.ask(c, sql.Ask.check))
+    } else if q == "\\script" {
+      said(sql.script(c, a))
+    } else if q == "\\listen" {
+      said(postgres.listen(p, a))
+    } else if q == "\\notify" {
+      said(postgres.notify(p, a, "hello"))
+    } else if q == "\\wait" {
+      match postgres.wait(p, 1000000 * option.or(text.parse_i64(a), 0)) {
+        some(x) => {
+          print_line($"heard {x.channel}: {x.value}");
+          postgres.Notice.free(x)
+        },
+        none => print_line("heard nothing"),
+        error(e) => error(e),
+      }
+    } else if q == "\\copyout" {
+      match postgres.copy_out(p, a) {
+        ok(s) => {
+          print(Str.clone(s));
+          Str.drop(s)
+        },
+        error(e) => error(e),
+      }
+    } else if q == "\\copyin" {
+      let n = if 2 < vec.len(w) { option.or(text.parse_i64(w[2]), 0) } else { 0 };
+      let rows = for j in 0..n with v: vec.Vec(vec.Vec(sql.Value)) = vec.new() {
+        vec.push(
+          v,
+          vec.push(
+            vec.push(
+              vec.push(
+                vec.push(vec.new(sql.Value), sql.Value.int(j)), sql.Value.text($"a\\b\tc\nd {j}")
+              ),
+              sql.Value.blob("\0\\x")
+            ),
+            if i64.and(j, 1) == 0 { sql.Value.null } else { sql.Value.real(0.1) }
+          ),
+        )
+      };
+      counted(postgres.copy(p, a, "id integer, name text, data blob, x real", rows))
+    } else if q != "" {
+      let args = for j in 1..vec.len(w) with v: vec.Vec(sql.Value) = vec.new() {
+        vec.push(v, value(w[j]))
+      };
+      show(sql.run(c, q, args))
+    }
+    Str.drop(q);
+    Str.drop(a);
+    vec.free_all(w, Str.drop)
+  }
+  vec.free_all(lines, Str.drop);
+  sql.close(c);
+  postgres.close(p);
+  0
+}

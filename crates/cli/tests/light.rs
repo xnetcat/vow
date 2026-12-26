@@ -1205,6 +1205,7 @@ type Q { q(a: P, n: i64) }
 type G(T: Type) { g(a: T, b: i64) }
 type R { r(lo: i64, hi: i64) where lo <= hi }
 type L : Own { l(items: vec.Vec(i64), n: i64) }
+type O : Own { o(p: P, s: Str) }
 type B : Own { b(l: L, p: P) }
 type Row : Own { row(name: Str, n: i64) }
 type V : Own { v(p: P, q: Q, s: Str) }
@@ -1371,28 +1372,14 @@ fn new_fields_in_full() {
             "fn t(v: V) -> V { v with { q = v.q with { a = v.q.a with { x = v.q.a.y } } } }",
             "fn t(v: V) -> V { match v { v(p, q, s) => V.v(p, Q.q({ let old2 = q.a; P.p(old2.y, old2.y) }, q.n), s) } }",
         ),
-        // One without an owner in one that has one: what is left of it is that of the field.
-        (
-            "fn t(v: V, n: i64) -> V { v with { p = v.p with { x = n } } }",
-            "fn t(v: V, n: i64) -> V { match v { v(p, q, s) => V.v(P.p(n, p.y), q, s) } }",
-        ),
-        (
-            "fn t(v: V) -> V { v with { q = v.q with { n = 1 }, p = v.p with { y = v.q.n } } }",
-            "fn t(v: V) -> V { match v { v(p, q, s) => V.v(P.p(p.x, q.n), Q.q(q.a, 1), s) } }",
-        ),
-        // The new value reads the old one, and there are three of them.
-        (
-            "fn t(v: V) -> V { v with { p = v.p with { y = v.p.x + v.p.y } } }",
-            "fn t(v: V) -> V { match v { v(p, q, s) => V.v(P.p(p.x, p.x + p.y), q, s) } }",
-        ),
-        (
-            "fn t(v: V) -> V { v with { q = v.q with { a = v.q.a with { x = v.q.a.y } } } }",
-            "fn t(v: V) -> V { match v { v(p, q, s) => V.v(p, Q.q({ let old2 = q.a; P.p(old2.y, old2.y) }, q.n), s) } }",
-        ),
         // The inner one uses a field that the outer one takes out.
         (
             "fn t(b: B, n: i64) -> B { b with { p = b.p with { x = n } } }",
             "fn t(b: B, n: i64) -> B { match b { b(l, p) => B.b(l, P.p(n, p.y)) } }",
+        ),
+        (
+            "fn t(o: O) -> O { o with { p = o.p with { x = o.p.y, y = o.p.x } } }",
+            "fn t(o: O) -> O { match o { o(p, s) => O.o(P.p(p.y, p.x), s) } }",
         ),
     ] {
         in_full_is(short, long);

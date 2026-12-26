@@ -54,7 +54,7 @@ pub static WINDOW_MODULES: &[(&str, &str)] = &[
     ("ui/macfonts.vow", include_str!("../../../std/ui/macfonts.vow")),
     ("ui/macread.vow", include_str!("../../../std/ui/macread.vow")),
     ("ui/mac.vow", include_str!("../../../std/ui/mac.vow")),
-    ("ui/wire.vow", include_str!("../../../std/ui/wire.vow")),
+    ("ui/socket.vow", include_str!("../../../std/ui/socket.vow")),
     ("ui/keys.vow", include_str!("../../../std/ui/keys.vow")),
     ("ui/keymap.vow", include_str!("../../../std/ui/keymap.vow")),
     ("ui/desk.vow", include_str!("../../../std/ui/desk.vow")),
@@ -63,9 +63,10 @@ pub static WINDOW_MODULES: &[(&str, &str)] = &[
     ("ui/linux.vow", include_str!("../../../std/ui/linux.vow")),
 ];
 /// The modules of the standard library that a program gets only when it imports them, as
-/// `import "std/NAME.vow";`: the file's name in `std/` and its text. A module `NAME.vow`
-/// declares only names `NAME.*` (or `NAME`), may contain `builtin` declarations, and
-/// imports other modules the same way.
+/// `import "std/NAME.vow";`: the file's name in `std/` and its text. A module `NAME.vow` or
+/// `DIR/NAME.vow` declares only names `NAME.*` (or `NAME`), and a part `DIR/X.vow` of the module
+/// `DIR.vow` also `DIR.*`. No two modules declare one name; tests in load.rs hold this. A module may
+/// contain `builtin` declarations, and imports other modules the same way.
 pub static STD_MODULES: &[(&str, &str)] = &[
     ("option.vow", include_str!("../../../std/option.vow")),
     ("float.vow", include_str!("../../../std/float.vow")),
@@ -231,7 +232,6 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("bloom.vow", include_str!("../../../std/bloom.vow")),
     ("fuzzy.vow", include_str!("../../../std/fuzzy.vow")),
     ("checksum.vow", include_str!("../../../std/checksum.vow")),
-    ("blake3.vow", include_str!("../../../std/blake3.vow")),
     ("stream.vow", include_str!("../../../std/stream.vow")),
     ("inflate.vow", include_str!("../../../std/inflate.vow")),
     ("deflate.vow", include_str!("../../../std/deflate.vow")),
@@ -251,6 +251,26 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("png.vow", include_str!("../../../std/png.vow")),
     ("jpeg.vow", include_str!("../../../std/jpeg.vow")),
     ("gif.vow", include_str!("../../../std/gif.vow")),
+    ("sql.vow", include_str!("../../../std/sql.vow")),
+    ("disk.vow", include_str!("../../../std/disk.vow")),
+    ("sqlite/page.vow", include_str!("../../../std/sqlite/page.vow")),
+    ("sqlite/pager.vow", include_str!("../../../std/sqlite/pager.vow")),
+    ("sqlite/tree.vow", include_str!("../../../std/sqlite/tree.vow")),
+    ("sqlite/parse.vow", include_str!("../../../std/sqlite/parse.vow")),
+    ("sqlite/value.vow", include_str!("../../../std/sqlite/value.vow")),
+    ("sqlite/code.vow", include_str!("../../../std/sqlite/code.vow")),
+    ("sqlite/bind.vow", include_str!("../../../std/sqlite/bind.vow")),
+    ("sqlite/run.vow", include_str!("../../../std/sqlite/run.vow")),
+    ("sqlite/schema.vow", include_str!("../../../std/sqlite/schema.vow")),
+    ("sqlite/change.vow", include_str!("../../../std/sqlite/change.vow")),
+    ("sqlite/edit.vow", include_str!("../../../std/sqlite/edit.vow")),
+    ("sqlite/define.vow", include_str!("../../../std/sqlite/define.vow")),
+    ("sqlite/sound.vow", include_str!("../../../std/sqlite/sound.vow")),
+    ("sqlite.vow", include_str!("../../../std/sqlite.vow")),
+    ("kv.vow", include_str!("../../../std/kv.vow")),
+    ("peer.vow", include_str!("../../../std/peer.vow")),
+    ("postgres.vow", include_str!("../../../std/postgres.vow")),
+    ("redis.vow", include_str!("../../../std/redis.vow")),
 ];
 /// The name of the module `file`: `sha2` for `crypto/sha2.vow`. What it declares starts with it.
 pub fn module_name(file: &str) -> &str {

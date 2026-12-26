@@ -1,0 +1,160 @@
+// A crash after every change of the disk while a store is written and copied: crash_kv LATER SEEDS TURNS DIES. With DIES only the
+// program ends there, with nothing synced that was not, another one goes on, and the power fails after a few changes of that one.
+import "std/kv.vow";
+import "std/env.vow";
+fn ok(d: kv.Done) -> Bool {
+  match d {
+    ok => true,
+    error(e) => false,
+  }
+}
+proc sized(n: i64) -> Str {
+  for i in 0..n with s: Str = "" { text.push_byte(s, 'a' + i64.and(i, 15)) }
+}
+proc change(j: i64) -> kv.Batch {
+  let a = $"{j}";
+  let b = $"key {i64.rem(j * 7, 5)}";
+  let c = $"key {i64.rem(j * 3 + 1, 5)}";
+  let v = sized(i64.and(j * 811, 255));
+  let r = kv.set(kv.unset(kv.set(kv.batch(), "n", a), c), b, v);
+  Str.drop(a);
+  Str.drop(b);
+  Str.drop(c);
+  Str.drop(v);
+  r
+}
+// The last batch that was reported.
+proc work(ref w: disk.World, later: Bool, from: i64, n: i64) -> i64 {
+  match kv.open_on(disk.fake(w, "s")) {
+    error(e) => from - 1,
+    ok(db) => {
+      let r = loop (j: i64 = from) -> i64 {
+        if j < from + n {
+          let good = ok(
+            if later && i64.rem(j, 3) != 0 {
+              kv.write_later(db, change(j))
+            } else {
+              kv.write(db, change(j))
+            },
+          );
+          if good {
+            if i64.rem(j, 4) == 2 {
+              kv.compact(db);
+            }
+            continue(j + 1)
+          } else {
+            break(j - 1)
+          }
+        } else {
+          break(j - 1)
+        }
+      };
+      kv.close(db);
+      r
+    },
+  }
+}
+proc dump(ref w: disk.World) -> Str {
+  match kv.open_on(disk.fake(w, "s")) {
+    error(e) => kv.message(e),
+    ok(db) => {
+      let r = match kv.from(db, "", 1000) {
+        error(e) => kv.message(e),
+        ok(v) => {
+          let s = vec.fold(
+            v, "",
+            fn(s, ref p) => Str.concat(
+              Str.concat(Str.concat(Str.concat(s, p.key), "="), p.value), ";"
+            ),
+          );
+          vec.free_all(v, kv.Pair.free);
+          s
+        },
+      };
+      kv.close(db);
+      r
+    },
+  }
+}
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let ws = text.nth(args, 0, "0");
+  let ss = text.nth(args, 1, "1");
+  let ts = text.nth(args, 2, "9");
+  let ds = text.nth(args, 3, "0");
+  text.drop_list(args);
+  let later = ws == "1";
+  let seeds = option.or(text.parse_i64(ss), 1);
+  let turns = option.or(text.parse_i64(ts), 9);
+  Str.drop(ws);
+  Str.drop(ss);
+  Str.drop(ts);
+  let dies = ds == "1";
+  Str.drop(ds);
+  let all = {
+    let w = disk.world();
+    work(w, later, 1, turns);
+    let n = disk.changes(w);
+    disk.world_drop(w);
+    n
+  };
+  // What the store has after 0, 1, .. batches.
+  let model = for j in 0..turns + 4 with v: vec.Vec(Str) = vec.new(Str) {
+    let w = disk.world();
+    work(w, false, 1, j);
+    let s = dump(w);
+    disk.world_drop(w);
+    vec.push(v, s)
+  };
+  print_line($"{all} changes");
+  let bad = for n in 0..all + 1 with bad: i64 = 0 {
+    for seed in 0..seeds with bad: i64 = bad {
+      let w = disk.world();
+      disk.stop_after(w, n);
+      let done = work(w, later, 1, turns);
+      let done = if dies {
+        // What it says is done has to be there too, and what it found.
+        disk.stop_after(w, if seed == 0 { -1 } else { i64.rem(seed * 5 + n, 11) });
+        std.max(done, work(w, false, done + 1, 1))
+      } else {
+        done
+      };
+      disk.crash(w, seed * 1000003 + n);
+      if i64.and(seed, 1) == 1 {
+        disk.stop_after(w, i64.and(seed * 7 + n, 7));
+        Str.drop(dump(w));
+        disk.crash(w, seed + n)
+      }
+      let s = dump(w);
+      let low = if later { done - i64.rem(done, 3) } else { done };
+      let found = loop (j: i64 = std.max(0, low)) -> i64 {
+        if j <= done + 1 && j in 0..vec.len(model) {
+          if model[j] == s { break(j) } else { continue(j + 1) }
+        } else {
+          break(-1)
+        }
+      };
+      if found < 0 {
+        let t = text.slice(s, 0, 80);
+        print_line($"after change {n}, seed {seed}: {done} done, found `{t}`");
+        Str.drop(t)
+      }
+      Str.drop(s);
+      let good = if 0 <= found {
+        let after = work(w, false, found + 1, 2);
+        let s = dump(w);
+        let g = after == found + 2 && after in 0..vec.len(model) && model[after] == s;
+        if !g { print_line($"after change {n}, seed {seed}: went on from {found} to {after}") }
+        Str.drop(s);
+        g
+      } else {
+        false
+      };
+      disk.world_drop(w);
+      if good { bad } else { bad + 1 }
+    }
+  };
+  vec.free_all(model, Str.drop);
+  print_line($"{bad} wrong");
+  if bad == 0 { 0 } else { 1 }
+}
