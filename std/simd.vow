@@ -18,8 +18,8 @@
 //   widen_lo widen_hi the lower or the upper half of the lanes, in lanes twice as large
 //   bytes of_bytes    the same 16 bytes, the lowest byte of a number first
 //
-// Trusted: that they do what docs/VECTORS.md says. Nothing is assumed about them in proofs, so what a program computes with
-// vectors is tested and not proved; that it stays within its arrays is proved.
+// Trusted: that they do what docs/VECTORS.md says. What they do is known in proofs to a program that imports
+// `std/laws/simd.vow`; that a program stays within its arrays is always proved.
 
 builtin type simd.u8x16 : Type;
 builtin type simd.i16x8 : Type;

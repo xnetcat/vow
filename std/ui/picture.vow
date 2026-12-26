@@ -1,0 +1,104 @@
+// Pictures of an interface without a window, for tests and for files. `import "std/ui/picture.vow";`
+//
+//   let c = picture.of(state, show, 640, 400, 2.0, false, face.built());     // 1280 by 800 pixels, in daylight
+//   let png = picture.png(c);
+//   fs.write("window.png", png)
+//
+// With `face.built` the picture is the same byte for byte on every system. Nothing moves in it: all that goes somewhere is there.
+
+import "std/text.vow";
+import "std/fun.vow";
+import "std/gzip.vow";
+import "std/ui/look.vow";
+import "std/ui/draw.vow";
+import "std/ui/paint.vow";
+import "std/ui/face.vow";
+import "std/ui/view.vow";
+
+// Draws what is in `d` for a window of `width` by `height` pixels, each `scale` pixels of the picture wide.
+proc picture.drawn(
+  ghost M: Type, ref d: draw.Draw(M), width: i64, height: i64, now: view.Now,
+  letters: fun.Proc(face.Order, face.Answer)
+) -> paint.Canvas {
+  let v = view.arrange(d, view.new(face.new(letters, now.scale)), width, height, now);
+  let v = view.record(d, v, now);
+  let side = fn(n: i64) => std.min(
+    std.max(f64.to_i64(f64.from_i64(n) *. now.scale +. 0.5), 1), 16384
+  );
+  let c = paint.canvas(side(width), side(height), 255);
+  let all = paint.all(c);
+  match view.paint(d, v, c, all) {
+    painted(v, c) => {
+      view.free(v);
+      c
+    },
+  }
+}
+
+// The same for a state and the function that shows it.
+proc picture.of(
+  ghost S: Own, ghost M: Type, ref s: S, show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M),
+  width: i64, height: i64, scale: f64, dark: Bool, letters: fun.Proc(face.Order, face.Answer)
+) -> paint.Canvas {
+  let d = draw.ready(draw.new(M), 0, width, height, if dark { 3 } else { 2 });
+  let d = draw.frame(d, fn(d) => show(d, s));
+  let c = picture.drawn(d, width, height, view.still(scale), letters);
+  draw.free(d);
+  c
+}
+
+// ----- PNG -----
+
+fn picture.word(s: Str, x: i64) -> Str {
+  let b = fn(at: i64) => i64.and(i64.shr_u(x, at), 255);
+  Str.push(Str.push(Str.push(Str.push(s, b(24)), b(16)), b(8)), b(0))
+}
+fn picture.part(out: Str, body: Str) -> Str {
+  let sum = gzip.crc32(body);
+  let out = picture.word(Str.concat(picture.word(out, Str.len(body) - 4), body), sum);
+  Str.drop(body);
+  out
+}
+
+fn picture.three(n: i64, b: Bytes(n), j: i64, r: i64, g: i64, l: i64) -> Bytes(n) {
+  if 0 <= j && j < n - 2 {
+    Bytes.set(
+      Bytes.set(Bytes.set(b, j, i64.and(r, 255)), j + 1, i64.and(g, 255)), j + 2, i64.and(l, 255)
+    )
+  } else {
+    b
+  }
+}
+
+// The rows of the picture, each after the byte 1: every colour is the difference to the one at its left.
+proc picture.rows(ref c: paint.Canvas) -> Str {
+  let long = 1 + 3 * std.max(c.w, 0);
+  let size = std.max(long * std.max(c.h, 0), 0);
+  let out = loop (b: Bytes(size) = Bytes.new(size, 1), y: i64 = 0, x: i64 = 0) -> Bytes(size) {
+    if c.h <= y {
+      break(b)
+    } else if c.w <= x {
+      continue(b, y + 1, 0)
+    } else {
+      let i = (y * c.w + x) * 4;
+      let j = y * long + 1 + 3 * x;
+      let old = fn(k: i64) => if 0 < x && 0 <= k && k < c.n { c.px[k] } else { 0 };
+      let less = fn(k: i64) => if 0 <= k && k < c.n { c.px[k] - old(k - 4) } else { 0 };
+      continue(picture.three(size, b, j, less(i + 2), less(i + 1), less(i)), y, x + 1)
+    }
+  };
+  Bytes.to_str(out)
+}
+
+// The canvas as a file of the format PNG.
+proc picture.png(ref c: paint.Canvas) -> Str {
+  let rows = picture.rows(c);
+  let small = gzip.zlib(rows, gzip.Level.usual);
+  Str.drop(rows);
+  let out = picture.word(picture.word("", 2303741511), 218765834);
+  let head = picture.word(picture.word("IHDR", c.w), c.h);
+  let head = Str.push(Str.push(Str.push(Str.push(Str.push(head, 8), 2), 0), 0), 0);
+  let data = Str.concat("IDAT", small);
+  Str.drop(small);
+  picture.part(picture.part(picture.part(out, head), data), "IEND")
+}

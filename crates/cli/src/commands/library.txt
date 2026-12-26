@@ -1,6 +1,7 @@
 # What `vow guide MODULE` shows of a module of the library: the names that programs use, in the order of the module. A name is
 # without its module. Of a module without a line here everything is shown but laws. A test looks up every name.
 args: program flag option number positional positional_number required optional many preset help parse read has get int ints texts count stop free
+api: derive schema Request Reply Answer Call refusal
 bigint: Int of parse text to_i64 add sub mul div rem pow pow_mod gcd compare eq neg abs sign is_zero clone free
 calendar: Date Moment is_date date_of weekday add_months days ns at of_ns add_seconds compare text parse date_text parse_date http parse_http
 chan: Sender Receiver Ends new clone_sender clone_receiver send put recv close stop drop
@@ -38,6 +39,7 @@ semver: parse text compare free
 set: Set new len has add insert remove free fold each to_vec of_vec union intersection difference subset same
 shared: Cell Did new clone use read drop
 site: Site read open file page is_own free
+soa: derive
 sort: vec stable array sorted stable_sorted both str_le
 sums: array dot vec vec_dot
 table: Inserted Removed Place

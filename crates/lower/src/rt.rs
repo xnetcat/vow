@@ -228,12 +228,12 @@ pub(crate) fn mul(a: Expr, b: Expr) -> Expr {
 }
 
 /// Division by a non-zero constant.
-fn div(a: Expr, b: i64) -> Expr {
+pub(crate) fn div(a: Expr, b: i64) -> Expr {
     debug_assert!(b != 0);
     prim(PrimOp::Div, vec![a, int(b)])
 }
 
-fn rem(a: Expr, b: i64) -> Expr {
+pub(crate) fn rem(a: Expr, b: i64) -> Expr {
     debug_assert!(b != 0);
     prim(PrimOp::Rem, vec![a, int(b)])
 }
@@ -274,7 +274,7 @@ pub(crate) fn if_(cond: Expr, then: Expr, els: Expr, result: Ty) -> Expr {
     Expr::If { cond: Box::new(cond), then: Box::new(then), els: Box::new(els), result }
 }
 
-fn and(a: Expr, b: i64) -> Expr {
+pub(crate) fn and(a: Expr, b: i64) -> Expr {
     prim(PrimOp::And, vec![a, int(b)])
 }
 
@@ -357,7 +357,7 @@ fn pop_quick(fb: &mut Fb, slow: FuncId, total: Expr) -> Expr {
     })
 }
 
-fn ne0(a: Expr, then: Expr, els: Expr, ty: Ty) -> Expr {
+pub(crate) fn ne0(a: Expr, then: Expr, els: Expr, ty: Ty) -> Expr {
     if_(eq(a, int(0)), els, then, ty)
 }
 
@@ -471,6 +471,8 @@ pub(crate) struct FnTable {
     pub threaded: bool,
     /// It gives memory back to the system in pieces of this size, a power of two, or 0: it does not ([`back`]).
     pub gives_back: i64,
+    /// Nobody is there who could read what a failure says: a component has no standard error.
+    pub silent: bool,
     /// The functions of [`FnTable::box_fn`].
     boxes: HashMap<FuncId, TypeId>,
 }
