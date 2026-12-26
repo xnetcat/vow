@@ -139,17 +139,17 @@ Vow stores a value whole, with the messages in it, in at most 1,000 slots of 8 b
 
 | | | time | instructions | cycles | kernel | memory | output |
 |---|---|--:|--:|--:|--:|--:|---|
-| 500 messages with 12 fields each | vproto | 47 ms | 231 M | 105 M | 62 M | 7 MB | the same |
-|  | protoc --cpp_out | 1,501 ms | 8,591 M | 4,982 M | 630 M | 128 MB | 0 bytes |
+| 500 messages with 12 fields each | vproto | 65 ms | 230 M | 101 M | 63 M | 7 MB | the same |
+|  | protoc --cpp_out | 1,722 ms | 8,592 M | 4,973 M | 637 M | 128 MB | 0 bytes |
 
 ### The code
 
 | | | time | instructions | cycles | kernel | memory | output |
 |---|---|--:|--:|--:|--:|--:|---|
-| 50 MB: 320,000 orders are read and counted | vproto | 518 ms | 2,995 M | 1,374 M | 523 M | 255 MB | the same |
-|  | protoc, C++ | 637 ms | 3,418 M | 1,491 M | 860 M | 316 MB | 7 bytes |
-| they are read and written again | vproto | 680 ms | 4,393 M | 2,080 M | 574 M | 256 MB | the same |
-|  | protoc, C++ | 785 ms | 4,128 M | 1,917 M | 987 M | 316 MB | 50,000,064 bytes |
+| 50 MB: 320,000 orders are read and counted | vproto | 582 ms | 2,995 M | 1,434 M | 559 M | 255 MB | the same |
+|  | protoc, C++ | 688 ms | 3,418 M | 1,456 M | 927 M | 316 MB | 7 bytes |
+| they are read and written again | vproto | 845 ms | 4,393 M | 2,140 M | 595 M | 256 MB | the same |
+|  | protoc, C++ | 975 ms | 4,128 M | 2,119 M | 1,057 M | 316 MB | 50,000,064 bytes |
 
 For the 500 messages `vproto` writes 4.7 MB of Vow and `protoc` 29 MB of C++, which has more in it, such as reflection.
 

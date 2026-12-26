@@ -271,9 +271,12 @@ fn use_all(made: &str) -> String {
     format!("import \"made.vow\";\nimport \"std/vec.vow\";\n{procs}proc main() -> i64 {{\n{calls}  0\n}}\n")
 }
 
+/// Files with their names, the first of which is given to `vproto`, and options for it.
+type Job = (Vec<(String, String)>, Vec<String>);
+
 /// `vproto` and then `vow check` for each of the jobs, four at a time: the files of a job stand in a directory of its own. What does not check, or is
 /// refused although `may_fail` is not set.
-fn check_all(exe: &Path, files: &Path, jobs: &[(Vec<(String, String)>, Vec<String>)], may_fail: bool) -> usize {
+fn check_all(exe: &Path, files: &Path, jobs: &[Job], may_fail: bool) -> usize {
     let next = AtomicUsize::new(0);
     let refused = AtomicUsize::new(0);
     let work = || loop {
@@ -542,7 +545,7 @@ fn what_vproto_writes_for_random_files_checks() {
     let words = ["clone", "eq", "cmp", "hash", "show", "json", "gen"];
     let job = |seed: usize| {
         let mut dice = Dice(0x9e37_79b9_7f4a_7c15 ^ (seed as u64 + 1).wrapping_mul(0x2545_f491_4f6c_dd1d));
-        let large = seed % 4 == 0;
+        let large = seed.is_multiple_of(4);
         let mut options = Vec::new();
         if dice.below(4) == 0 {
             options.extend(["--name".to_string(), dice.of(&["a", "x", "vec", "type", "a_", "shop.read"]).to_string()]);
