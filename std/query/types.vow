@@ -86,7 +86,7 @@ fn query.compares(a: i64, b: i64) -> Bool {
   let x = query.base(a);
   let y = query.base(b);
   if x == 5 || y == 5 {
-    x == 5 && !(i64.and(b, 64) != 0) || y == 5 && !(i64.and(a, 64) != 0)
+    x != 11 && y != 11 && (x == 5 && i64.and(b, 64) == 0 || y == 5 && i64.and(a, 64) == 0)
   } else if query.is_loose(a) && query.is_loose(b) {
     x == 3 && y == 3
   } else if query.is_loose(a) {
@@ -149,6 +149,12 @@ fn query.sum_of(a: i64, b: i64) -> i64 {
 // The type of a value on its own, as in a result: a text in quotes is one, and a parameter of another type has none in PostgreSQL.
 fn query.alone(k: i64) -> i64 {
   if query.is_loose(k) { if query.base(k) == 3 { i64.and(k, 31) } else { -1 } } else { k }
+}
+
+// The type of `case` or `coalesce` when all its values were read: in PostgreSQL texts in quotes and nulls alone make a text, which is no date
+// any more. -1 for a parameter that would become one.
+fn query.settled(post: Bool, k: i64) -> i64 {
+  if !post { k } else if query.base(k) == 5 { 19 } else { query.alone(k) }
 }
 
 // ----- The names of types -----

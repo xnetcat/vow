@@ -236,6 +236,13 @@ fn query.told(v: query.Verdict) -> said.Text {
         "`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`", said.Text.end
       ),
     ),
+    no_order(from, to) => query.say_at(
+      from, to,
+      said.Text.text(
+        "`: PostgreSQL cannot compare two values of this type, so they are not sorted, grouped or made distinct here; write `cast(.. as text)`",
+        said.Text.end
+      ),
+    ),
     needs_as(from, to) => query.say_at(
       from, to,
       said.Text.text("`: for PostgreSQL write `as` before the name of a column", said.Text.end)
@@ -293,7 +300,7 @@ fn query.told(v: query.Verdict) -> said.Text {
         "the row type gives `",
         said.Text.quote(
           2, from, to,
-          said.Text.text("` none of the types integer, real, text, blob and any", said.Text.end)
+          said.Text.text("` none of the types integer, real, text and blob", said.Text.end)
         ),
       ),
     ),

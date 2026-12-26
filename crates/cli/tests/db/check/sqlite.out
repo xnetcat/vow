@@ -375,7 +375,7 @@ select id, name from users => name text, id integer not null
 select id from users => id real not null
     good int
 select total from orders => total any not null
-    good real
+    the row type gives `total any` none of the types integer, real, text and blob
 select id from users => id integer not null, name text
     the row type reads `name`, and the query has no such column
 select id, name from users => id integer not null
@@ -387,15 +387,15 @@ select null as x => x text
 select null as x => x text not null
     the row type reads `x text not null`, and the column of the query may be null
 select id from users => id
-    the row type gives `id` none of the types integer, real, text, blob and any
+    good int
 select id from users => id thing
-    the row type gives `id` none of the types integer, real, text, blob and any
+    the row type gives `id thing` none of the types integer, real, text and blob
 select id from users => id integer not
-    the row type reads `not`, and the query has no such column
+    good int
 select id from users => ,
     the row type reads `,`, and the query has no such column
 select paid as ok from orders => ok boolean not null
-    the row type gives `ok` none of the types integer, real, text, blob and any
+    the row type gives `ok boolean` none of the types integer, real, text and blob
 select * from kinds
     good int? int? int? int? int? int? int? int? int? int? text? text? text? text? text? blob? real? real? real? real? int? any? any? any? int? any? any? any? any? any? any? any? int? any?
 create table t(a integer, a text)
@@ -488,3 +488,63 @@ create table t(a integer primary key on conflict replace)
     schema: 37 0
 select a from t
     the schema is not understood at `on`, byte 37
+select id, name from items => "id" integer not null primary key, "name" text not null
+    good int text
+select id, name from items =>  "NAME" text,id integer 
+    good int text
+select id as "userId", name as "a""b" from items => "userId" integer not null, "a""b" text
+    good int text
+select id as "userId" from items => "userid" integer not null
+    good int
+select id as "userId" from items => userID integer not null
+    good int
+select id as x, name as "X" from items => "x" integer
+    good int text
+select name as "X", id as x from items => "x" integer
+    the row type reads `"x" integer`, and the column of the query is a text
+select id as "nameWithMoreThanEightLetters" from items => "NAMEWITHMORETHANEIGHTLETTERS" integer
+    good int
+select id as "select" from items => "select" integer
+    good int
+select id as "Ä" from items => "Ä" integer
+    good int
+select id as "Ä" from items => "ä" integer
+    the row type reads `"ä"`, and the query has no such column
+select id, note from items => "id", "note"
+    good int text?
+select id, note from items => "note" primary key, "id" default 'a b'
+    good int text?
+select id, note from items => "note" not null, "id" check (id <> '{')
+    good int text?
+select id from items => "id" intger not null
+    the row type gives `"id" intger` none of the types integer, real, text and blob
+select id from items => "id" any
+    the row type gives `"id" any` none of the types integer, real, text and blob
+select id from items => "id" "integer"
+    the row type gives `"id" "integer"` none of the types integer, real, text and blob
+select note from items => "note" text not null
+    the row type reads `"note" text not null`, and the column of the query may be null
+select note from items => "note" text check (note is not null)
+    good text?
+select note from items => "note" text default 'not null' not null
+    good text?
+select id, note from items => "id" integer not null check (id & 1 <> '{'), "note" text collate nocase
+    good int text?
+select id, note from items => "id" integer not null check (id & 1 <> '{'), "note" real collate nocase
+    the row type reads `"note" real`, and the column of the query is a text
+select id, note from items => "id" integer not null references keep(id), "nope" text unique
+    the row type reads `"nope"`, and the query has no such column
+select id from items => "id"
+    good int
+select id from items => "id
+    the row type reads `"`, and the query has no such column
+select id from items => [id] integer
+    the row type reads `[id]`, and the query has no such column
+select id from items => "" integer
+    the row type reads `"`, and the query has no such column
+select id from items => id integer,
+    good int
+select id from items => , id integer
+    the row type reads `,`, and the query has no such column
+select id from items => 'id' integer
+    the row type reads `'id'`, and the query has no such column

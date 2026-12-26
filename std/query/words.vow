@@ -106,6 +106,25 @@ fn query.same(a: query.Word, b: query.Word) -> Bool {
   if a.key == b.key { query.same_parts(a.more, b.more) } else { false }
 }
 
+// Eight letters with small ones for the capital ones, all at once: a byte from 65 to 90 gets the bit 32.
+fn query.small_letters(n: i64) -> i64 {
+  let low = i64.and(n, 9187201950435737471);
+  let capital = i64.xor(low + 4557430888798830399, low + 2676586395008836901);
+  let plain = i64.xor(i64.and(n, -9187201950435737472), -9187201950435737472);
+  i64.or(n, i64.shr_u(i64.and(i64.and(capital, plain), -9187201950435737472), 2))
+}
+
+fn query.small_parts(p: query.Parts) -> query.Parts {
+  match p {
+    nil => p,
+    part(n, rest) => query.Parts.part(query.small_letters(n), query.small_parts(rest)),
+  }
+}
+
+fn query.small_word(w: query.Word) -> query.Word {
+  query.Word.word(query.small_letters(w.key), query.small_parts(w.more))
+}
+
 // Letters or digits in one number. `i`: the next byte, `over`: it is behind the last one.
 type query.Eaten { eaten(i: i64, n: i64, over: Bool) }
 

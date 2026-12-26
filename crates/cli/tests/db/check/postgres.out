@@ -305,11 +305,11 @@ select max(b) from empty where a = 1 order by a
 select max(b) from empty where a = 1 having max(b) > 'a'
     `having` cannot stand here: it is a word of SQL, and a name only in quotes
 select a, b, c, d from t => a integer not null, b boolean not null, c text, d real
-    the row type gives `b` none of the types integer, real, text, blob and any
+    the row type gives `b boolean` none of the types integer, real, text and blob
 select b from t => b integer not null
     good bool
 select a from t => a boolean not null
-    the row type gives `a` none of the types integer, real, text, blob and any
+    the row type gives `a boolean` none of the types integer, real, text and blob
 select d from t => d real not null
     the row type reads `d real not null`, and the column of the query may be null
 select * from kinds
@@ -400,3 +400,63 @@ select a from t
     good int?
 select a from t
     good int
+select id, name from items => "id" integer not null primary key, "name" text not null
+    good big text
+select id, name from items =>  "NAME" text,id integer 
+    good big text
+select id as "userId", name as "a""b" from items => "userId" integer not null, "a""b" text
+    good big text
+select id as "userId" from items => "userid" integer not null
+    good big
+select id as "userId" from items => userID integer not null
+    good big
+select id as x, name as "X" from items => "x" integer
+    good big text
+select name as "X", id as x from items => "x" integer
+    the row type reads `"x" integer`, and the column of the query is a text
+select id as "nameWithMoreThanEightLetters" from items => "NAMEWITHMORETHANEIGHTLETTERS" integer
+    good big
+select id as "select" from items => "select" integer
+    good big
+select id as "Ä" from items => "Ä" integer
+    good big
+select id as "Ä" from items => "ä" integer
+    the row type reads `"ä"`, and the query has no such column
+select id, note from items => "id", "note"
+    good big text?
+select id, note from items => "note" primary key, "id" default 'a b'
+    good big text?
+select id, note from items => "note" not null, "id" check (id <> '{')
+    good big text?
+select id from items => "id" intger not null
+    the row type gives `"id" intger` none of the types integer, real, text and blob
+select id from items => "id" any
+    the row type gives `"id" any` none of the types integer, real, text and blob
+select id from items => "id" "integer"
+    the row type gives `"id" "integer"` none of the types integer, real, text and blob
+select note from items => "note" text not null
+    the row type reads `"note" text not null`, and the column of the query may be null
+select note from items => "note" text check (note is not null)
+    good text?
+select note from items => "note" text default 'not null' not null
+    good text?
+select id, note from items => "id" integer not null check (id & 1 <> '{'), "note" text collate nocase
+    good big text?
+select id, note from items => "id" integer not null check (id & 1 <> '{'), "note" real collate nocase
+    the row type reads `"note" real`, and the column of the query is a text
+select id, note from items => "id" integer not null references keep(id), "nope" text unique
+    the row type reads `"nope"`, and the query has no such column
+select id from items => "id"
+    good big
+select id from items => "id
+    the row type reads `"`, and the query has no such column
+select id from items => [id] integer
+    the row type reads `[id]`, and the query has no such column
+select id from items => "" integer
+    the row type reads `"`, and the query has no such column
+select id from items => id integer,
+    good big
+select id from items => , id integer
+    the row type reads `,`, and the query has no such column
+select id from items => 'id' integer
+    the row type reads `'id'`, and the query has no such column

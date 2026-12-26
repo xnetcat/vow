@@ -219,3 +219,34 @@ P	create table t(a integer generated always as (1) stored)
 Q	select a from t
 P	create table t(a integer primary key on conflict replace)
 Q	select a from t
+P	create table items(id bigserial primary key, name text not null, qty integer not null, price double precision, cost numeric(10, 2), note varchar(20), day date, at timestamptz not null default now(), ok boolean not null default true, tag uuid, data jsonb, raw bytea); create table lines(id serial primary key, item bigint not null references items(id), n integer not null default 1, who text); create table empty(a integer not null, b text not null); create table keyed(id text primary key, v integer); create table twokeys(a integer, b integer not null, c text, primary key(a, b), unique(c))
+Q	select id, name from items	="id" integer not null primary key, "name" text not null
+Q	select id, name from items	= "NAME" text,id integer 
+Q	select id as "userId", name as "a""b" from items	="userId" integer not null, "a""b" text
+Q	select id as "userId" from items	="userid" integer not null
+Q	select id as "userId" from items	=userID integer not null
+Q	select id as x, name as "X" from items	="x" integer
+Q	select name as "X", id as x from items	="x" integer
+Q	select id as "nameWithMoreThanEightLetters" from items	="NAMEWITHMORETHANEIGHTLETTERS" integer
+Q	select id as "select" from items	="select" integer
+Q	select id as "Ä" from items	="Ä" integer
+Q	select id as "Ä" from items	="ä" integer
+Q	select id, note from items	="id", "note"
+Q	select id, note from items	="note" primary key, "id" default 'a b'
+Q	select id, note from items	="note" not null, "id" check (id <> '{')
+Q	select id from items	="id" intger not null
+Q	select id from items	="id" any
+Q	select id from items	="id" "integer"
+Q	select note from items	="note" text not null
+Q	select note from items	="note" text check (note is not null)
+Q	select note from items	="note" text default 'not null' not null
+Q	select id, note from items	="id" integer not null check (id & 1 <> '{'), "note" text collate nocase
+Q	select id, note from items	="id" integer not null check (id & 1 <> '{'), "note" real collate nocase
+Q	select id, note from items	="id" integer not null references keep(id), "nope" text unique
+Q	select id from items	="id"
+Q	select id from items	="id
+Q	select id from items	=[id] integer
+Q	select id from items	="" integer
+Q	select id from items	=id integer,
+Q	select id from items	=, id integer
+Q	select id from items	='id' integer

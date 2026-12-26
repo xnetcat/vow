@@ -313,22 +313,27 @@ fn a_large_schema_and_long_queries() {
     assert_eq!(d.message, "`nam`: the table `c` has no such column; it has id, email, name, balance, created_at, country_code, parent_id");
 }
 
-/// What a row type can say of a column, with the kinds of values that `sql.read_int` and so on take.
-const READ: [(&str, &str); 5] = [("integer", "i"), ("real", "ir"), ("text", "t"), ("blob", "x"), ("any", "irtx")];
+/// What a row type can say of a column, with the kinds of values that `sql.read_int` and so on take. Without a type it is a `sql.Value`.
+const READ: [(&str, &str); 5] = [("integer", "i"), ("real", "ir"), ("text", "t"), ("blob", "x"), ("", "irtx")];
 
 struct Asked {
     /// The number of the schema, whose values can have other types than their columns.
     schema: String,
     odd: bool,
+    post: bool,
     query: String,
     kinds: Vec<i64>,
     /// What a row type may say of the first column with a name that is alone.
     says: Option<(usize, &'static str, bool)>,
 }
 
-/// The kinds of the values that a column of this type can have.
-fn letters(kind: i64) -> &'static str {
+/// The kinds of the values that a column of this type can have. In PostgreSQL a truth value is 1 or 0, and what std/postgres.vow has no
+/// type for is a text.
+fn letters(kind: i64, post: bool) -> &'static str {
     match kind & 15 {
+        6 | 8 if post => "i",
+        2 if post => "r",
+        7 | 9.. if post => "t",
         0 => "irtx",
         1 => "i",
         2 => "ir",
@@ -344,21 +349,43 @@ fn of_the_data(e: &str) -> bool {
     ["unique constraint failed", "unique:", "integer overflow", "out of range"].iter().any(|w| e.contains(w))
 }
 
-fn random_queries(seeds: std::ops::Range<u64>, each: usize) -> (usize, usize) {
+/// The same for PostgreSQL, for the query `q`. A cast of a text can fail, and so can a text beside a date.
+fn of_the_data_there(e: &str, q: &str) -> bool {
+    let known = [
+        "duplicate key value",
+        "out of range",
+        "division by zero",
+        "square root of a negative number",
+        "negative substring length",
+        "value too long for type",
+        "field overflow",
+        "more than one row returned by a subquery",
+        "must not be negative",
+        "cannot affect row a second time",
+    ];
+    let of = |types: &[&str]| types.iter().any(|t| e.contains(&format!("invalid input syntax for type {t}")));
+    known.iter().any(|w| e.contains(w))
+        || of(&["date", "timestamp", "uuid", "json"])
+        || q.contains("cast(") && e.contains("invalid input syntax for type")
+}
+
+/// Random queries that the check accepts, on std/sqlite.vow and the C library, or on the PostgreSQL server at `there`.
+fn random_queries(seeds: std::ops::Range<u64>, each: usize, there: Option<&str>) -> (usize, usize) {
+    let post = there.is_some();
     let start = std::time::Instant::now();
     let mut check = Check::new();
     let ready = start.elapsed();
     let (mut input, mut asked, mut all) = (String::new(), Vec::new(), 0);
     for seed in seeds {
         let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-        let odd = r.one_in(4);
-        let schema = random::schema(&mut r, odd);
-        check.schema(&schema.text, false);
+        let odd = !post && r.one_in(4);
+        let schema = random::schema(&mut r, odd, post);
+        check.schema(&schema.text, post);
         assert_eq!(parts(&check.told).0, "query.Told.told", "{}", schema.text);
         input.push_str(&format!("S {}{}\n", schema.text, schema.rows));
         for _ in 0..each {
             all += 1;
-            let mut w = Writer::new(&mut r, &schema.tables);
+            let mut w = Writer::new(&mut r, &schema.tables, post);
             let q = w.statement();
             let params = w.params;
             let given: Vec<i64> = params.iter().map(|p| given(p)).collect();
@@ -368,7 +395,7 @@ fn random_queries(seeds: std::ops::Range<u64>, each: usize) -> (usize, usize) {
             if let (Some(_), Some(at)) = (kinds.first(), q.find(" as z0")) {
                 let _ = at;
                 let (ty, _) = READ[r.below(READ.len())];
-                let strict = r.one_in(2);
+                let strict = !ty.is_empty() && r.one_in(2);
                 let columns = format!("z0 {ty}{}", if strict { " not null" } else { "" });
                 if check.ask(&q, &given, &columns).is_ok() {
                     says = Some((0, ty, strict));
@@ -381,16 +408,18 @@ fn random_queries(seeds: std::ops::Range<u64>, each: usize) -> (usize, usize) {
             }
             input.push_str(&line);
             input.push('\n');
-            asked.push(Asked { schema: format!("{seed}: {}{}", schema.text, schema.rows), odd, query: line, kinds, says });
+            asked.push(Asked { schema: format!("{seed}: {}{}", schema.text, schema.rows), odd, post, query: line, kinds, says });
         }
     }
     let asking = start.elapsed();
     let dir = Dir::new("sql-check");
-    let ours = program("crates/cli/tests/db/queries.vow").run::<&str>(Target::Native, &[], input.as_bytes(), &dir.0);
-    assert_eq!(ours.status, Some(0), "{}", String::from_utf8_lossy(&ours.stderr));
-    let mut both = vec![("std/sqlite.vow".to_string(), String::from_utf8_lossy(&ours.stdout).into_owned())];
+    let ours = program("crates/cli/tests/db/queries.vow").run(Target::Native, there.as_slice(), input.as_bytes(), &dir.0);
+    assert_eq!(ours.status, Some(0), "{}{}", ours.lossy(), String::from_utf8_lossy(&ours.stderr));
+    let mut both =
+        vec![(if post { "PostgreSQL" } else { "std/sqlite.vow" }.to_string(), String::from_utf8_lossy(&ours.stdout).into_owned())];
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/db/queries.py");
     match Command::new("python3").arg("-c").arg("import sqlite3").output() {
+        _ if post => {}
         Ok(o) if o.status.success() => {
             let real = run(Command::new("python3").arg("-W").arg("ignore").arg(script).env("PYTHONUTF8", "1"), input.as_bytes());
             assert_eq!(real.status, Some(0), "{}", String::from_utf8_lossy(&real.stderr));
@@ -426,7 +455,8 @@ fn fault(a: &Asked, answer: &str) -> Option<String> {
     if let Some(e) = answer.strip_prefix("E ") {
         // A column for whole numbers that is not strict can hold 1.5, which no row can have for its number.
         let odd = a.odd && ["datatype mismatch", "the number of a row is a whole number"].iter().any(|w| e.contains(w));
-        return (!odd && !of_the_data(e)).then(|| "it does not run".to_string());
+        let data = if a.post { of_the_data_there(e, &a.query) } else { of_the_data(e) };
+        return (!odd && !data).then(|| "it does not run".to_string());
     }
     for row in answer.trim_start_matches('R').split(" ;").filter(|r| !r.is_empty()) {
         let cells: Vec<&str> = row.split_whitespace().collect();
@@ -439,7 +469,7 @@ fn fault(a: &Asked, answer: &str) -> Option<String> {
         }
         for (k, (cell, kind)) in cells.iter().zip(&a.kinds).enumerate() {
             let c = &cell[..1];
-            if !(if c == "n" { kind & 16 != 0 || kind & 15 == 5 } else { letters(*kind).contains(c) }) {
+            if !(if c == "n" { kind & 16 != 0 || kind & 15 == 5 } else { letters(*kind, a.post).contains(c) }) {
                 return Some(format!("column {k} is {cell}"));
             }
         }
@@ -454,12 +484,28 @@ fn fault(a: &Asked, answer: &str) -> Option<String> {
     None
 }
 
-/// With `VOW_QUERY_SEEDS=FROM..TO` for a longer run.
-#[test]
-fn what_is_accepted_runs() {
+/// `VOW_QUERY_SEEDS=FROM..TO`, for a longer run.
+fn seeds() -> std::ops::Range<u64> {
     let range = std::env::var("VOW_QUERY_SEEDS").unwrap_or_else(|_| "0..12".into());
     let (from, to) = range.split_once("..").expect("FROM..TO");
-    let (good, all) = random_queries(from.parse().expect("FROM")..to.parse().expect("TO"), 100);
+    from.parse().expect("FROM")..to.parse().expect("TO")
+}
+
+#[test]
+fn what_is_accepted_runs() {
+    let (good, all) = random_queries(seeds(), 100, None);
     println!("{good} of {all} queries were accepted, and ran");
     assert!(good * 5 > all, "only {good} of {all} random queries are accepted");
+}
+
+/// The same on a real server, when `VOW_TEST_POSTGRES` names one as in `db.rs`. It uses a schema `vow_check` there.
+#[test]
+fn what_is_accepted_runs_on_postgres() {
+    let Ok(address) = std::env::var("VOW_TEST_POSTGRES") else {
+        eprintln!("VOW_TEST_POSTGRES is not set: no real Postgres server was asked");
+        return;
+    };
+    let (good, all) = random_queries(seeds(), 100, Some(&address));
+    println!("{good} of {all} queries were accepted by the check for PostgreSQL, and ran");
+    assert!(good * 8 > all, "only {good} of {all} random queries are accepted");
 }
