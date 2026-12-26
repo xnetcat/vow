@@ -949,6 +949,18 @@ fn sqlite.is_plain_statement(ref x: sqlite.Statement) -> Bool {
   }
 }
 
+// A zero ends the text of a statement for the C library. In the text of a table it would end that, and no program could open the file.
+fn sqlite.without_zero(p: sqlite.Parser, ref words: Str) -> sqlite.Parser {
+  match text.find_byte(words, 0, 0) {
+    none => p,
+    some(at) => if sqlite.good(p) {
+      sqlite.complain(p, "the text of a query has a zero in it") with { at = at }
+    } else {
+      p
+    },
+  }
+}
+
 // Runs one statement. `keep`: its plan is remembered.
 proc sqlite.answer_query(
   st: sqlite.State, words: Str, args: vec.Vec(sql.Value), keep: Bool
@@ -959,7 +971,7 @@ proc sqlite.answer_query(
     vec.new(sqlite.Asking)
   } else {
     let parsed(p, x) = sqlite.parse(words);
-    vec.push(vec.new(sqlite.Asking), sqlite.Asking.asking(p, x))
+    vec.push(vec.new(sqlite.Asking), sqlite.Asking.asking(sqlite.without_zero(p, words), x))
   };
   let bad = vec.fold(asked, -1, fn(n, ref a) => if sqlite.good(a.p) { n } else { a.p.at });
   let plain = vec.fold(asked, false, fn(b, ref a) => sqlite.is_plain_statement(a.x));

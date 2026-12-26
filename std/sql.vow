@@ -287,21 +287,15 @@ fn sql.quoted_from(out: Str, ref name: Str, i: i64) -> Str
   where 0 <= i decreases Str.len(name) - i {
   if i < Str.len(name) {
     let b = name[i];
-    // A zero byte ends the text of a query in Postgres; no database has a name with one.
-    let out = if b == 0 {
-      out
-    } else if b == '"' {
-      Str.concat(out, "\"\"")
-    } else {
-      text.push_byte(out, b)
-    };
+    let out = if b == '"' { Str.concat(out, "\"\"") } else { text.push_byte(out, b) };
     sql.quoted_from(out, name, i + 1)
   } else {
     Str.push(out, '"')
   }
 }
 
-// `name` as SQL writes a name, whatever is in it: `"a ""b"""`.
+// `name` as SQL writes a name, whatever is in it: `"a ""b"""`. No database has a name with a zero byte. It stays in the text, and the
+// query is refused: without it the name would be that of something else.
 fn sql.quoted(ref name: Str) -> Str { sql.quoted_from("\"", name, 0) }
 
 // Whether a byte belongs to a name that stands without quotes. Bytes from 128 on are letters of UTF-8.

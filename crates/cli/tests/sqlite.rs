@@ -513,3 +513,22 @@ fn a_value_that_is_a_little_too_long_is_not_made() {
         assert_eq!(ask(long), want, "{long}");
     }
 }
+
+/// `sql.quoted` left a zero byte out, so one name became another, and SQLite took a text with one: no other program could open the file.
+#[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
+fn a_zero_in_a_name_is_refused() {
+    let dir = Dir::new("zero");
+    let ran = program("crates/cli/tests/db/zero.vow").run(Target::Native, &["a.db"], b"", &dir.0);
+    assert_eq!(ran.lossy(), "0 changed\n1 changed\n\"a\0\"\"b\"\nrefused\nab|1\n");
+    for made in [
+        "create table \"x\0y\"(a);",
+        "create table u(a default 'x\0y');",
+        "create view v as select 1 /* \0 */;",
+        "alter table ab rename to \"c\0\";",
+    ] {
+        let got = shell(&dir, "a.db", made);
+        assert!(got.starts_with("Error: wrong: the text of a query has a zero in it (line 1, column "), "{got}");
+    }
+    is_whole(&dir, "a.db", "names with a zero");
+}

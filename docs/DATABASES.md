@@ -49,7 +49,7 @@ proc main() -> i64 {
 ```
 
 A value is a `sql.Value`: `null`, `int`, `real`, `text` or `blob`. Values are parameters, `?` or `?1`, and never become part of the text of a
-query. A name that a program chooses, such as that of a table, goes through `sql.quoted`.
+query. A name that a program chooses, such as that of a table, goes through `sql.quoted`. One with a zero byte in it stays as it is, and both databases refuse the query.
 
 A type is a row when it has `T.columns`, `T.to_row` and `T.of_row`. `derive (row)` makes them ([`LIBRARY.md`](LIBRARY.md#stdrowvow)), and the first lines of `std/sql.vow` describe them for those who write them by hand. The columns of a query are found by their names,
 in any order. A missing column, a value of another type and an unexpected `null` are errors with the name of the column.
@@ -113,13 +113,16 @@ with `provide`. A test gives it `sql.pool_of(sqlite.memory())`.
 The files are those of SQLite 3, in both directions, with a rollback journal or a write-ahead log. SQL has joins, subqueries, common table expressions, `union`, groups,
 `returning`, `on conflict`, foreign keys, `check`, views, `alter table`, savepoints, and indexes on expressions or on some of the rows.
 
-- **Not supported**, each with an error that says so: triggers, window functions, `right join`, tables `without rowid`, virtual tables such as full text search, and
-  text in UTF-16.
+- **Not supported**, each with an error that says so: triggers, window functions, `right join` and `full join`, tables `without rowid`, virtual tables such as full text search, temporary tables, columns that are
+  worked out from others (`generated always as`), `on conflict` at a column or a key of `create table` (say it in the statement), JSON, `vacuum`, `reindex`, `analyze`, `explain`, `attach`, files with `auto_vacuum`, which
+  can only be read, and text in UTF-16.
+- **Limits** are those of the C library: 1,000,000,000 bytes in a value, 1000 operators in each other (`a or b or c` has two), 64 tables in a join and 2000 columns. Brackets and subqueries can stand in each other about 50 times.
+- **Time zones.** `localtime` and `utc` use the zone that the variable `TZ` or the file `/etc/localtime` names. When that cannot be read it is an error, where the C library takes UTC. An index or a `check` cannot use them.
 - **Other than in the C library:** foreign keys are checked unless `pragma foreign_keys = off`, and a missing parameter is an error. `begin exclusive` is `begin immediate`:
   others can read until the commit.
   When several rows of `update .. from` match, SQLite does not say which one counts, and it can be another one here.
 - **Other results:** the last digits of a sum of real numbers; `sum` is an error when the whole numbers go over 64 bits, also when a real one follows; `1 or abs(-9223372036854775808)` is 1 and
-  no error; `substr` with positions near the greatest number; `like` and `glob` on text that is not UTF-8; `printf('%.0f', 1.6)` is 2 (1 in
+  no error; `substr` with positions near the greatest number; `like` and `glob` on text that is not UTF-8, and on blobs where the C library was built to leave these out, as in Debian and Ubuntu; `printf('%.0f', 1.6)` is 2 (1 in
   SQLite 3.45.1), and digits behind the 17th that `!` asks for; the numbers of new rows after the greatest one was used; the order of rows without `order by`, and what depends on it: which of `1` and `1.0`
   or `a` and `A` stands for a group. `insert or fail` and `insert or rollback` are errors, and so is a function that this module
   does not have, such as `degrees`.

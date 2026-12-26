@@ -16,3 +16,5 @@
 - SQLite: a chain like `a = 1 or a = 2 or ..` with thousands of parts and a join of 64 tables ended the program. The limits are those of the C library now, each with an error: 1000 operators in each other, and 64 tables (it was 60).
 - SQLite: a value has at most 1,000,000,000 bytes, and what would be longer is the error `string or blob too big` before memory is taken for it. `replace` in a statement of 70 bytes took 40 GB, and `zeroblob(2000000000)`
   gave half of what was asked for, without an error.
+- `sql.quoted` keeps a zero byte in a name, and the databases refuse the query. It left the byte out, so `"a\0b"` named the table `ab`. SQLite also took a text with a zero byte: in `create table` it made a file that no other
+  program could open.
