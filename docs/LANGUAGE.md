@@ -549,7 +549,7 @@ The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, 
 ([`LIBRARY.md`](LIBRARY.md)), `zone`, `dates`, `cron`, `unicode`, `yaml`, `pack`, `msgpack`, `cbor`, `protobuf`, `xml`, `jwt`, `rational`, `matrix`, `stats`, `fft`, `graph`, `lru`, `trie`, `bloom`, `fuzzy`, `rrule`, `grammar`, `jsonrpc`
 ([`DATA.md`](DATA.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
 ([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`
-([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), `sql`, `sqlite`, `postgres`, `query`, `redis`, `kv`, `disk`, `wire`
+([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), `sql`, `sqlite`, `postgres`, `query`, `redis`, `kv`, `disk`, `peer`
 ([`DATABASES.md`](DATABASES.md)), and those in the directory `ui` ([`UI.md`](UI.md)).
 
 ### 4.3 Packages

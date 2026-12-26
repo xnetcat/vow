@@ -9,7 +9,7 @@
 | `std/redis.vow` | Redis |
 | `std/kv.vow` | keys and values in one file, without SQL |
 
-All of them are written in Vow; no library of C is loaded. `vow guide sqlite` lists the functions of a module with their types. `std/disk.vow` and `std/wire.vow` are parts that several of them use. The examples are checked by
+All of them are written in Vow; no library of C is loaded. `vow guide sqlite` lists the functions of a module with their types. `std/disk.vow` and `std/peer.vow` are parts that several of them use. The examples are checked by
 `crates/cli/tests/guide.rs`, and what each module is tested against is in `crates/cli/tests/db.rs`.
 
 ## A database in a file

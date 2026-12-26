@@ -28,7 +28,7 @@ import "std/map.vow";
 import "std/sql.vow";
 import "std/time.vow";
 import "std/url.vow";
-import "std/wire.vow";
+import "std/peer.vow";
 
 // ----- Where to -----
 
@@ -206,7 +206,7 @@ type postgres.Notice : Own { notice(channel: Str, value: Str, from: i64) } deriv
 // a text. `next`: the next such number.
 type postgres.State : Own {
   state(
-    w: wire.Wire, tx: i64, known: map.Map(i64), next: i64, notes: deque.Deque(postgres.Notice),
+    w: peer.Peer, tx: i64, known: map.Map(i64), next: i64, notes: deque.Deque(postgres.Notice),
     wait: i64
   ),
 }
@@ -216,16 +216,16 @@ type postgres.Conn : Own { conn(s: shared.Cell(postgres.State)) }
 
 type postgres.Opened : Own { ok(c: postgres.Conn), error(e: sql.Error) }
 
-proc postgres.on_wire(s: postgres.State, f: proc(w: wire.Wire) -> wire.Wire) -> postgres.State {
+proc postgres.on_wire(s: postgres.State, f: proc(w: peer.Peer) -> peer.Peer) -> postgres.State {
   let state(w, tx, known, next, notes, wait) = s;
   postgres.State.state(f(w), tx, known, next, notes, wait)
 }
 
-fn postgres.fine(ref s: postgres.State) -> Bool { wire.fine(s.w) }
+fn postgres.fine(ref s: postgres.State) -> Bool { peer.fine(s.w) }
 
 proc postgres.send(s: postgres.State, m: Str) -> postgres.State {
   let state(w, tx, known, next, notes, wait) = s;
-  let w = wire.send(w, m);
+  let w = peer.send(w, m);
   Str.drop(m);
   postgres.State.state(w, tx, known, next, notes, wait)
 }
@@ -254,18 +254,18 @@ fn postgres.message(out: Str, kind: i64, body: Str) -> Str {
   out
 }
 
-fn postgres.get2(ref w: wire.Wire, i: i64) -> i64 {
-  i64.or(i64.shl(wire.byte(w, i), 8), wire.byte(w, i + 1))
+fn postgres.get2(ref w: peer.Peer, i: i64) -> i64 {
+  i64.or(i64.shl(peer.byte(w, i), 8), peer.byte(w, i + 1))
 }
 
-fn postgres.get4(ref w: wire.Wire, i: i64) -> i64 {
+fn postgres.get4(ref w: peer.Peer, i: i64) -> i64 {
   let n = i64.or(i64.shl(postgres.get2(w, i), 16), postgres.get2(w, i + 2));
   if 2147483648 <= n { n - 4294967296 } else { n }
 }
 
 // Where the text that begins at `i` ends, at most `end`.
-fn postgres.name_end(ref w: wire.Wire, i: i64, end: i64) -> i64 decreases end - i {
-  if 0 <= i && i < end && wire.byte(w, i) != 0 { postgres.name_end(w, i + 1, end) } else { i }
+fn postgres.name_end(ref w: peer.Peer, i: i64, end: i64) -> i64 decreases end - i {
+  if 0 <= i && i < end && peer.byte(w, i) != 0 { postgres.name_end(w, i + 1, end) } else { i }
 }
 
 // ----- Errors of the server -----
@@ -299,12 +299,12 @@ fn postgres.kind_of(ref code: Str) -> sql.Kind {
 }
 
 // The part `kind` of an error, whose fields begin at `i`; "" when there is none.
-proc postgres.part(ref w: wire.Wire, kind: i64, i: i64, end: i64) -> Str {
+proc postgres.part(ref w: peer.Peer, kind: i64, i: i64, end: i64) -> Str {
   loop (i: i64 = i) -> Str {
-    let k = wire.byte(w, i);
+    let k = peer.byte(w, i);
     if i < end && 0 < k {
       let to = postgres.name_end(w, i + 1, end);
-      if k == kind { break(wire.piece(w, i + 1, to)) } else { continue(to + 1) }
+      if k == kind { break(peer.piece(w, i + 1, to)) } else { continue(to + 1) }
     } else {
       break("")
     }
@@ -314,7 +314,7 @@ proc postgres.part(ref w: wire.Wire, kind: i64, i: i64, end: i64) -> Str {
 // `code`: the five characters of SQLSTATE.
 type postgres.Fault : Own { fault(code: Str, e: sql.Error) }
 
-proc postgres.fault_at(ref w: wire.Wire, i: i64, end: i64) -> postgres.Fault {
+proc postgres.fault_at(ref w: peer.Peer, i: i64, end: i64) -> postgres.Fault {
   let code = postgres.part(w, 'C', i, end);
   let what = postgres.part(w, 'M', i, end);
   let more = postgres.part(w, 'D', i, end);
@@ -396,7 +396,7 @@ fn postgres.cell(kind: i64, s: Str) -> sql.Value {
 type postgres.Heads : Own { heads(names: vec.Vec(Str), kinds: vec.Vec(i64), good: Bool) }
 
 // The columns that a message describes.
-proc postgres.heads(ref w: wire.Wire, end: i64) -> postgres.Heads {
+proc postgres.heads(ref w: peer.Peer, end: i64) -> postgres.Heads {
   let n = postgres.get2(w, 5);
   loop (
     k: i64 = 0, i: i64 = 7, names: vec.Vec(Str) = vec.new(Str), kinds: vec.Vec(i64) = vec.new(i64)
@@ -404,7 +404,7 @@ proc postgres.heads(ref w: wire.Wire, end: i64) -> postgres.Heads {
     if k < n {
       let to = postgres.name_end(w, i, end);
       if to + 19 <= end {
-        let names = vec.push(names, wire.piece(w, i, to));
+        let names = vec.push(names, peer.piece(w, i, to));
         continue(k + 1, to + 19, names, vec.push(kinds, postgres.get4(w, to + 7)))
       } else {
         break(postgres.Heads.heads(names, kinds, false))
@@ -419,7 +419,7 @@ type postgres.Cells : Own { cells(cells: vec.Vec(sql.Value), good: Bool) }
 
 // Adds one row. `good`: whether the message is what it should be.
 proc postgres.row(
-  ref w: wire.Wire, end: i64, ref kinds: vec.Vec(i64), cells: vec.Vec(sql.Value)
+  ref w: peer.Peer, end: i64, ref kinds: vec.Vec(i64), cells: vec.Vec(sql.Value)
 ) -> postgres.Cells {
   let n = postgres.get2(w, 5);
   loop (k: i64 = 0, i: i64 = 7, cells: vec.Vec(sql.Value) = cells) -> postgres.Cells where 0 <= k {
@@ -433,7 +433,7 @@ proc postgres.row(
         let kind = if k in 0..vec.len(kinds) { kinds[k] } else { 0 };
         continue(
           k + 1, i + 4 + size,
-          vec.push(cells, postgres.cell(kind, wire.piece(w, i + 4, i + 4 + size)))
+          vec.push(cells, postgres.cell(kind, peer.piece(w, i + 4, i + 4 + size)))
         )
       } else {
         break(postgres.Cells.cells(cells, false))
@@ -445,8 +445,8 @@ proc postgres.row(
 }
 
 // The number at the end of `INSERT 0 5` or `UPDATE 3`; 0 for statements that change no rows.
-proc postgres.changed(ref w: wire.Wire, end: i64) -> i64 {
-  let tag = wire.piece(w, 5, postgres.name_end(w, 5, end));
+proc postgres.changed(ref w: peer.Peer, end: i64) -> i64 {
+  let tag = peer.piece(w, 5, postgres.name_end(w, 5, end));
   let words = text.to_vec(text.split(tag, " "));
   let n = vec.len(words);
   let counts = 0 < n && vec.len(words) == n
@@ -469,28 +469,28 @@ type postgres.Next : Own { next(s: postgres.State, size: i64) }
 
 proc postgres.next(s: postgres.State) -> postgres.Next {
   let state(w, tx, known, next, notes, wait) = s;
-  let w = wire.need(w, 5);
+  let w = peer.need(w, 5);
   let size = postgres.get4(w, 1);
   let good = 4 <= size && size <= 1073741820;
-  let w = if !wire.fine(w) {
+  let w = if !peer.fine(w) {
     w
   } else if good {
-    wire.need(w, size + 1)
+    peer.need(w, size + 1)
   } else {
-    wire.with_code(w, io.malformed())
+    peer.with_code(w, io.malformed())
   };
-  let size = if wire.fine(w) { size + 1 } else { 0 };
+  let size = if peer.fine(w) { size + 1 } else { 0 };
   postgres.Next.next(postgres.State.state(w, tx, known, next, notes, wait), size)
 }
 
 fn postgres.skip(s: postgres.State, n: i64) -> postgres.State {
   let state(w, tx, known, next, notes, wait) = s;
-  postgres.State.state(wire.skip(w, n), tx, known, next, notes, wait)
+  postgres.State.state(peer.skip(w, n), tx, known, next, notes, wait)
 }
 
 fn postgres.malformed(s: postgres.State) -> postgres.State {
   let state(w, tx, known, next, notes, wait) = s;
-  postgres.State.state(wire.with_code(w, io.malformed()), tx, known, next, notes, wait)
+  postgres.State.state(peer.with_code(w, io.malformed()), tx, known, next, notes, wait)
 }
 
 fn postgres.with_tx(s: postgres.State, tx: i64) -> postgres.State {
@@ -498,10 +498,10 @@ fn postgres.with_tx(s: postgres.State, tx: i64) -> postgres.State {
   postgres.State.state(w, tx, known, next, notes, wait)
 }
 
-fn postgres.notice_at(ref w: wire.Wire, end: i64) -> postgres.Notice {
+fn postgres.notice_at(ref w: peer.Peer, end: i64) -> postgres.Notice {
   let a = postgres.name_end(w, 9, end);
   let b = postgres.name_end(w, a + 1, end);
-  postgres.Notice.notice(wire.piece(w, 9, a), wire.piece(w, a + 1, b), postgres.get4(w, 5))
+  postgres.Notice.notice(peer.piece(w, 9, a), peer.piece(w, a + 1, b), postgres.get4(w, 5))
 }
 
 fn postgres.add_notice(s: postgres.State, x: postgres.Notice) -> postgres.State {
@@ -517,7 +517,7 @@ proc postgres.collect(g: postgres.Got, how: postgres.How) -> postgres.Got {
   loop (g: postgres.Got = g) -> postgres.Got {
     let got(s, names, kinds, cells, count, changed, out, faults, parsed, undone) = g;
     let next(s, size) = postgres.next(s);
-    let k = wire.byte(s.w, 0);
+    let k = peer.byte(s.w, 0);
     if size == 0 {
       break(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, parsed, undone))
     } else if k == 'D' {
@@ -527,7 +527,7 @@ proc postgres.collect(g: postgres.Got, how: postgres.How) -> postgres.Got {
         postgres.Got.got(s, names, kinds, cells, count + 1, changed, out, faults, parsed, undone)
       )
     } else if k == 'Z' {
-      let tx = wire.byte(s.w, 5);
+      let tx = peer.byte(s.w, 5);
       let s = postgres.with_tx(postgres.skip(s, size), tx);
       break(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, parsed, undone))
     } else if k == 'T' {
@@ -541,7 +541,7 @@ proc postgres.collect(g: postgres.Got, how: postgres.How) -> postgres.Got {
       )
     } else if k == 'C' {
       let more = postgres.changed(s.w, size);
-      let tag = wire.piece(s.w, 5, size - 1);
+      let tag = peer.piece(s.w, 5, size - 1);
       let back = tag == "ROLLBACK";
       Str.drop(tag);
       let s = postgres.skip(s, size);
@@ -565,7 +565,7 @@ proc postgres.collect(g: postgres.Got, how: postgres.How) -> postgres.Got {
         postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, parsed, undone)
       )
     } else if k == 'd' {
-      let more = wire.piece(s.w, 5, size);
+      let more = peer.piece(s.w, 5, size);
       let s = postgres.skip(s, size);
       continue(
         postgres.Got.got(
@@ -788,7 +788,7 @@ proc postgres.answer_login(
   s: postgres.State, x: postgres.Step, size: i64, ref o: postgres.Options
 ) -> postgres.Turn {
   let kind = postgres.get4(s.w, 5);
-  let body = wire.piece(s.w, 9, size);
+  let body = peer.piece(s.w, 9, size);
   let s = postgres.skip(s, size);
   let fail = fn(s: postgres.State, why: Str) => postgres.Turn.error(
     s, sql.fault(sql.Kind.refused, why)
@@ -810,7 +810,7 @@ proc postgres.answer_login(
     }
   } else if kind == 3 {
     postgres.Step.free(x);
-    if wire.is_secure(s.w) {
+    if peer.is_secure(s.w) {
       let s = postgres.send(s, postgres.message("", 'p', postgres.push_name("", o.password)));
       postgres.Turn.next(s, postgres.Step.over)
     } else {
@@ -885,7 +885,7 @@ proc postgres.login(s: postgres.State, ref o: postgres.Options) -> postgres.Ente
     s: postgres.State = s, x: postgres.Step = postgres.Step.fresh, in: Bool = false
   ) -> postgres.Entered {
     let next(s, size) = postgres.next(s);
-    let k = wire.byte(s.w, 0);
+    let k = peer.byte(s.w, 0);
     if size == 0 {
       postgres.Step.free(x);
       let e = postgres.lost(s.w.code);
@@ -903,7 +903,7 @@ proc postgres.login(s: postgres.State, ref o: postgres.Options) -> postgres.Ente
       }
     } else if k == 'Z' && in {
       postgres.Step.free(x);
-      let tx = wire.byte(s.w, 5);
+      let tx = peer.byte(s.w, 5);
       break(postgres.Entered.ok(postgres.with_tx(postgres.skip(s, size), tx)))
     } else if (k == 'S' || k == 'K') && in || k == 'N' {
       continue(postgres.skip(s, size), x, in)
@@ -917,31 +917,31 @@ proc postgres.login(s: postgres.State, ref o: postgres.Options) -> postgres.Ente
 fn postgres.has_zero(ref s: Str) -> Bool { option.is_some(text.find_byte(s, 0, 0)) }
 
 // Asks for TLS and goes on with it.
-proc postgres.secured(w: wire.Wire, ref o: postgres.Options) -> wire.Wire {
+proc postgres.secured(w: peer.Peer, ref o: postgres.Options) -> peer.Peer {
   let m = postgres.push4(postgres.push4("", 8), 80877103);
-  let w = wire.need(wire.send(w, m), 1);
+  let w = peer.need(peer.send(w, m), 1);
   Str.drop(m);
-  if wire.byte(w, 0) == 'S' {
+  if peer.byte(w, 0) == 'S' {
     match if o.roots == "" { tls.system_roots() } else { tls.roots(o.roots) } {
-      error(code) => wire.with_code(w, code),
+      error(code) => peer.with_code(w, code),
       ok(roots) => {
-        let w = wire.secure(wire.skip(w, 1), o.host, roots, o.wait);
+        let w = peer.secure(peer.skip(w, 1), o.host, roots, o.wait);
         x509.drop(roots);
         w
       },
     }
   } else {
     // `N`: the server has no TLS.
-    wire.with_code(w, io.no_protocol())
+    peer.with_code(w, io.no_protocol())
   }
 }
 
 proc postgres.free_state(s: postgres.State) {
   let state(w, _, known, _, notes, _) = s;
   let bye = postgres.message("", 'X', "");
-  let w = if wire.fine(w) { wire.send(w, bye) } else { w };
+  let w = if peer.fine(w) { peer.send(w, bye) } else { w };
   Str.drop(bye);
-  wire.close(w);
+  peer.close(w);
   map.free(known, fn(n) => Unit.unit);
   deque.free(notes, postgres.Notice.free)
 }
@@ -953,7 +953,7 @@ proc postgres.connect(o: postgres.Options) -> postgres.Opened {
   let r = if zero {
     postgres.Opened.error(sql.fault(sql.Kind.wrong, "a name or the password has a zero in it"))
   } else {
-    match wire.dial(o.host, o.port, o.wait) {
+    match peer.dial(o.host, o.port, o.wait) {
       error(code) => {
         let why = io.message(code);
         let s = $"{o.host}:{o.port}: {why}";
@@ -1544,16 +1544,16 @@ proc postgres.wait(ref c: postgres.Conn, wait: i64) -> postgres.Heard {
             postgres.State.state(w, tx, known, next, notes, wait), postgres.Heard.some(x)
           )
         )
-      } else if !wire.fine(w) {
+      } else if !peer.fine(w) {
         let e = postgres.lost(w.code);
         break(
           shared.Did.did(
             postgres.State.state(w, tx, known, next, notes, wait), postgres.Heard.error(e)
           )
         )
-      } else if 5 <= wire.held(w) && size < wire.held(w) {
+      } else if 5 <= peer.held(w) && size < peer.held(w) {
         let s = postgres.State.state(w, tx, known, next, notes, wait);
-        let k = wire.byte(s.w, 0);
+        let k = peer.byte(s.w, 0);
         if size < 4 {
           continue(postgres.malformed(s))
         } else if k == 'A' {
@@ -1575,7 +1575,7 @@ proc postgres.wait(ref c: postgres.Conn, wait: i64) -> postgres.Heard {
             )
           )
         } else {
-          continue(postgres.State.state(wire.more_for(w, left, wait), tx, known, next, notes, wait))
+          continue(postgres.State.state(peer.more_for(w, left, wait), tx, known, next, notes, wait))
         }
       }
     }

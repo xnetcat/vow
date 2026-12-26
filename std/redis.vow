@@ -17,7 +17,7 @@ import "std/shared.vow";
 import "std/sql.vow";
 import "std/time.vow";
 import "std/url.vow";
-import "std/wire.vow";
+import "std/peer.vow";
 
 // `said`: the server refuses this command, and the connection goes on. `lost`: the connection is over.
 type redis.Error : Own { said(why: Str), lost(code: i64), address(why: Str) } derive (free, clone)
@@ -70,7 +70,7 @@ type redis.Heard : Own { some(channel: Str, value: Str), none, error(e: redis.Er
 // What came on a channel.
 type redis.Note : Own { note(channel: Str, value: Str) } derive (free)
 
-type redis.State : Own { state(w: wire.Wire, notes: deque.Deque(redis.Note), wait: i64) }
+type redis.State : Own { state(w: peer.Peer, notes: deque.Deque(redis.Note), wait: i64) }
 
 type redis.Conn : Own { conn(s: shared.Cell(redis.State)) }
 
@@ -106,43 +106,43 @@ fn redis.push_command(out: Str, ref v: vec.Vec(Str)) -> Str {
 
 // ----- Answers -----
 
-type redis.Line : Own { line(w: wire.Wire, s: Str) }
+type redis.Line : Own { line(w: peer.Peer, s: Str) }
 
 // Takes a line without its end. At most 64 kilobytes: longer texts are sent with their length.
-proc redis.line(w: wire.Wire) -> redis.Line {
-  loop (w: wire.Wire = w, i: i64 = 0) -> redis.Line {
-    let b = wire.byte(w, i);
+proc redis.line(w: peer.Peer) -> redis.Line {
+  loop (w: peer.Peer = w, i: i64 = 0) -> redis.Line {
+    let b = peer.byte(w, i);
     if b < 0 {
-      if 65536 < i || !wire.fine(w) {
-        let w = wire.with_code(w, io.malformed());
+      if 65536 < i || !peer.fine(w) {
+        let w = peer.with_code(w, io.malformed());
         break(redis.Line.line(w, ""))
       } else {
-        continue(wire.need(w, i + 1), i)
+        continue(peer.need(w, i + 1), i)
       }
     } else if b == '\r' {
-      let w = wire.need(w, i + 2);
-      let s = wire.piece(w, 0, i);
-      let w = if wire.byte(w, i + 1) == '\n' { w } else { wire.with_code(w, io.malformed()) };
-      break(redis.Line.line(wire.skip(w, i + 2), s))
+      let w = peer.need(w, i + 2);
+      let s = peer.piece(w, 0, i);
+      let w = if peer.byte(w, i + 1) == '\n' { w } else { peer.with_code(w, io.malformed()) };
+      break(redis.Line.line(peer.skip(w, i + 2), s))
     } else {
       continue(w, i + 1)
     }
   }
 }
 
-type redis.Read : Own { read(w: wire.Wire, v: redis.Value) }
+type redis.Read : Own { read(w: peer.Peer, v: redis.Value) }
 
-proc redis.broken(w: wire.Wire) -> redis.Read {
-  redis.Read.read(wire.with_code(w, io.malformed()), redis.Value.null)
+proc redis.broken(w: peer.Peer) -> redis.Read {
+  redis.Read.read(peer.with_code(w, io.malformed()), redis.Value.null)
 }
 
 rec {
   // Reads one answer. `deep`: how many lists may still stand in each other. After an error the answer is `null` or a part.
-  proc redis.read(w: wire.Wire, deep: i64) -> redis.Read {
-    let w = wire.need(w, 1);
-    let kind = wire.byte(w, 0);
-    let line(w, s) = redis.line(wire.skip(w, 1));
-    if !wire.fine(w) {
+  proc redis.read(w: peer.Peer, deep: i64) -> redis.Read {
+    let w = peer.need(w, 1);
+    let kind = peer.byte(w, 0);
+    let line(w, s) = redis.line(peer.skip(w, 1));
+    if !peer.fine(w) {
       Str.drop(s);
       redis.Read.read(w, redis.Value.null)
     } else if kind == '+' || kind == '(' {
@@ -183,10 +183,10 @@ rec {
           if w.most - 2 < n {
             redis.broken(w)
           } else {
-            let w = wire.need(w, n + 2);
-            let good = wire.byte(w, n) == '\r' && wire.byte(w, n + 1) == '\n';
-            let s = wire.piece(w, if kind == '=' { 4 } else { 0 }, n);
-            let w = wire.skip(if good { w } else { wire.with_code(w, io.malformed()) }, n + 2);
+            let w = peer.need(w, n + 2);
+            let good = peer.byte(w, n) == '\r' && peer.byte(w, n + 1) == '\n';
+            let s = peer.piece(w, if kind == '=' { 4 } else { 0 }, n);
+            let w = peer.skip(if good { w } else { peer.with_code(w, io.malformed()) }, n + 2);
             redis.Read.read(w, if kind == '!' { redis.Value.error(s) } else { redis.Value.text(s) })
           }
         } else if kind == '*' || kind == '~' || kind == '>' || kind == '%' {
@@ -204,11 +204,11 @@ rec {
     }
   }
 
-  proc redis.items(w: wire.Wire, n: i64, deep: i64) -> redis.Read {
+  proc redis.items(w: peer.Peer, n: i64, deep: i64) -> redis.Read {
     loop (
-      w: wire.Wire = w, i: i64 = 0, v: vec.Vec(redis.Value) = vec.new(redis.Value)
+      w: peer.Peer = w, i: i64 = 0, v: vec.Vec(redis.Value) = vec.new(redis.Value)
     ) -> redis.Read {
-      if i < n && wire.fine(w) {
+      if i < n && peer.fine(w) {
         let read(w, x) = redis.read(w, deep);
         continue(w, i + 1, vec.push(v, x))
       } else {
@@ -267,10 +267,10 @@ type redis.Told : Own { told(s: redis.State, v: redis.Value) }
 // The next answer that is none of these; they are kept for `redis.wait`.
 proc redis.next(s: redis.State) -> redis.Told {
   let state(w, notes, wait) = s;
-  loop (w: wire.Wire = w, notes: deque.Deque(redis.Note) = notes) -> redis.Told {
+  loop (w: peer.Peer = w, notes: deque.Deque(redis.Note) = notes) -> redis.Told {
     let read(w, v) = redis.read(w, 64);
     match redis.kept(v) {
-      note(x) => if wire.fine(w) {
+      note(x) => if peer.fine(w) {
         continue(w, deque.push_back(notes, x))
       } else {
         break(
@@ -282,11 +282,11 @@ proc redis.next(s: redis.State) -> redis.Told {
   }
 }
 
-fn redis.fine(ref s: redis.State) -> Bool { wire.fine(s.w) }
+fn redis.fine(ref s: redis.State) -> Bool { peer.fine(s.w) }
 
 proc redis.send(s: redis.State, m: Str) -> redis.State {
   let state(w, notes, wait) = s;
-  let w = wire.send(w, m);
+  let w = peer.send(w, m);
   Str.drop(m);
   redis.State.state(w, notes, wait)
 }
@@ -406,7 +406,7 @@ proc redis.together(ref c: redis.Conn, commands: vec.Vec(vec.Vec(Str))) -> redis
 
 proc redis.free_state(s: redis.State) {
   let state(w, notes, wait) = s;
-  wire.close(w);
+  peer.close(w);
   deque.free(notes, redis.Note.free)
 }
 
@@ -430,14 +430,14 @@ fn redis.options(ref host: Str) -> redis.Options {
 }
 
 proc redis.connect(o: redis.Options) -> redis.Opened {
-  let r = match wire.dial(o.host, o.port, o.wait) {
+  let r = match peer.dial(o.host, o.port, o.wait) {
     error(code) => redis.Opened.error(redis.Error.lost(code)),
     ok(w) => {
       let w = if o.tls {
         match if o.roots == "" { tls.system_roots() } else { tls.roots(o.roots) } {
-          error(code) => wire.with_code(w, code),
+          error(code) => peer.with_code(w, code),
           ok(roots) => {
-            let w = wire.secure(w, o.host, roots, o.wait);
+            let w = peer.secure(w, o.host, roots, o.wait);
             x509.drop(roots);
             w
           },
@@ -656,16 +656,16 @@ proc redis.wait(ref c: redis.Conn, wait: i64) -> redis.Heard {
         let popped(notes, x) = deque.pop_front(notes);
         let note(channel, value) = x;
         break(shared.Did.did(redis.State.state(w, notes, usual), redis.Heard.some(channel, value)))
-      } else if !wire.fine(w) {
+      } else if !peer.fine(w) {
         let e = redis.Error.lost(w.code);
         break(shared.Did.did(redis.State.state(w, notes, usual), redis.Heard.error(e)))
-      } else if 0 < wire.held(w) {
+      } else if 0 < peer.held(w) {
         // Its beginning is there, so the rest is on the way.
         let read(w, v) = redis.read(w, 64);
         match redis.kept(v) {
           note(x) => continue(
             redis.State.state(
-              w, if wire.fine(w) {
+              w, if peer.fine(w) {
                 deque.push_back(notes, x)
               } else {
                 redis.Note.free(x);
@@ -684,7 +684,7 @@ proc redis.wait(ref c: redis.Conn, wait: i64) -> redis.Heard {
         if left <= 0 {
           break(shared.Did.did(redis.State.state(w, notes, usual), redis.Heard.none))
         } else {
-          continue(redis.State.state(wire.more_for(w, left, usual), notes, usual))
+          continue(redis.State.state(peer.more_for(w, left, usual), notes, usual))
         }
       }
     }
