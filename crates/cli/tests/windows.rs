@@ -553,8 +553,8 @@ mod here {
         let dir = Dir::new("variables");
         for target in [Target::Native, Target::Plain] {
             let mut c = p.command(target);
-            c.args(["http_proxy", "HTTP_PROXY", "Http_Proxy", "all_proxy", "ALL_PROXY"]);
-            c.env("http_proxy", "a").env_remove("all_proxy").env("ALL_PROXY", "b").current_dir(&dir.0);
+            c.args(["vow_small", "VOW_SMALL", "Vow_Small", "vow_large", "VOW_LARGE"]);
+            c.env("vow_small", "a").env("VOW_LARGE", "b").current_dir(&dir.0);
             assert_eq!(run(&mut c, b"").text(), "a\na\nmissing\nmissing\nb\n", "{target:?}");
         }
     }
@@ -874,8 +874,9 @@ mod here {
         let p = program("crates/cli/tests/outside/unsupported.vow");
         for target in [Target::Native, Target::Plain] {
             let ran = run(&mut p.command(target), b"s3cret\n");
-            let want = super::unsupported(25, "Password: [s3cret]");
-            assert_eq!((ran.text(), ran.status), (&want[..], Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+            let asked = String::from_utf8_lossy(&ran.stderr);
+            assert_eq!((ran.text(), ran.status), (&super::unsupported(25, "[s3cret]")[..], Some(0)), "{target:?}: {asked}");
+            assert!(asked.starts_with("Password: "), "{target:?}: {asked}");
         }
         let c = console::Console::start(&p.build(Target::Native), "");
         c.shows("open: 38");
