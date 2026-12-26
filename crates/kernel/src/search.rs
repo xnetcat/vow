@@ -32,7 +32,7 @@ use crate::closure::{Arg, Closure, Function, Need, Role, Why};
 use crate::globals::{Global, Kind};
 use crate::hash::term_bytes;
 use crate::laws::Law;
-use crate::term_util::{global, mk, shift, spine, tree_size, unshift, var, walk};
+use crate::term_util::{global, made_binders, mk, shift, spine, tree_size, unshift, var, walk};
 use crate::unfold_name;
 use crate::value::{Budget, Head, Val, V};
 
@@ -884,7 +884,7 @@ impl<'s, 'g> Search<'s, 'g> {
             let made = Rc::new(Val::Neu(Head::Global(format!("{data}.{}", ctor.name).into()), fields));
             ctx.push_var("_".into(), Mult::Ghost, Rc::new(Val::Eq(s.tyv.clone(), s.v.clone(), made)));
             let body = self.prove(&ctx, goal, nested)?;
-            let binders = ctor.fields.iter().map(|f| f.name.clone()).collect();
+            let binders = made_binders(&ctor.fields, &body, 1);
             arms.push(Arm { ctor: ctor.name.clone(), binders, mults: Vec::new(), body, span: self.span });
         }
         let says = c.write(goal)?;
