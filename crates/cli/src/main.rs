@@ -4,7 +4,6 @@
 //! started.
 
 use std::ffi::OsString;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -662,7 +661,9 @@ fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts, found: &Foun
 
 /// Prints what [`report`] made.
 fn show(ran: &Ran) {
-    let _ = std::io::stderr().lock().write_all(ran.err.as_bytes());
+    if !ran.err.is_empty() {
+        complain!("{}", ran.err.strip_suffix('\n').unwrap_or(&ran.err));
+    }
     if !ran.out.is_empty() {
         say!("{}", ran.out);
     }

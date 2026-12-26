@@ -1,5 +1,6 @@
 //! A project that somebody else wrote: what the commands that only look at it do not do. `vow check`, `vow lint`, `vow fmt`, `vow doc`,
-//! `vow query` and `vow mcp` show nothing of a file that the project only points to, and run nothing of it.
+//! `vow query` and `vow mcp` show nothing of a file that the project only points to, run nothing of it, and pass nothing of it on to the
+//! terminal.
 // Not on Windows: this makes symbolic links.
 #![cfg(unix)]
 
@@ -300,4 +301,90 @@ fn commands_that_look_run_nothing() {
     }
     p.mcp("in", "test", &["a.vow"]);
     assert_eq!(ran(), ["by-test"]);
+}
+
+/// The bytes with which a terminal is told to do something.
+const COMMANDS: &str = "\x1b]52;c;ZWNobwo=\x07\x1b[2K\r\u{9b}2J\u{202e}";
+
+/// No name, source or output of a project gets to the terminal as a command to it.
+#[test]
+fn a_project_says_nothing_to_the_terminal() {
+    let p = Project::new("strange-screen");
+    let name = format!("b{COMMANDS}\n.vow");
+    p.put("in/vow.pkg", PKG);
+    let bad = format!("proc main() {{ nope }} // {COMMANDS}\n");
+    p.put(&format!("in/{name}"), &bad);
+    p.put("in/import.vow", &format!("import \"{COMMANDS}.vow\";\nproc main() {{}}\n"));
+    p.put("in/comment.vow", &format!("// {COMMANDS}\nfn c.one() -> i64 {{ 1 }} // {COMMANDS}\n"));
+    p.put("in/test.vow", &format!("import \"std/io.vow\";\nproc test.a() -> Bool {{ io.print(\"{COMMANDS}\"); false }}\n"));
+    p.put("manifest/vow.pkg", &format!("{PKG}dep {COMMANDS} path \"x\"\n"));
+    p.put("manifest/a.vow", MAIN);
+    p.put("missing/vow.pkg", &format!("{PKG}dep x path \"{COMMANDS}\"\n"));
+    p.put("missing/vow.lock", &format!("lock 1\n{COMMANDS}\n"));
+    p.put("missing/a.vow", MAIN);
+    let name = &*name;
+    for (dir, args) in [
+        ("in", &["check", name][..]),
+        ("in", &["check", name, "--json"]),
+        ("in", &["lint", name]),
+        ("in", &["lint"]),
+        ("in", &["fmt", name]),
+        ("in", &["expand", name]),
+        ("in", &["expand", "comment.vow"]),
+        ("in", &["query", "comment.vow", "--symbols"]),
+        ("in", &["query", "comment.vow", "--at", "2:4"]),
+        ("in", &["query", "comment.vow", "--at", "2:4", "--json"]),
+        ("in", &["query", name, "--symbols"]),
+        ("in", &["effects", name]),
+        ("in", &["build", name]),
+        ("in", &["test", "test.vow"]),
+        ("in", &["test", "test.vow", "--json"]),
+        ("in", &["doc"]),
+        ("in", &["check", "import.vow"]),
+        ("in", &["check", COMMANDS]),
+        ("in", &[COMMANDS]),
+        ("manifest", &["check", "a.vow"]),
+        ("manifest", &["fetch"]),
+        ("missing", &["check", "a.vow"]),
+        ("missing", &["fetch"]),
+    ] {
+        let o = p.vow(dir, args);
+        let said = format!("{}{}", o.stdout, o.stderr);
+        assert!(!said.is_empty() || ["fmt", "expand"].contains(&args[0]), "{args:?} says nothing");
+        let bad: Vec<char> = said.chars().filter(|c| vow_core::shown::is_command(*c)).collect();
+        assert!(bad.is_empty(), "{args:?}: {bad:?} in {said:?}");
+    }
+    // It is shown all the same, in one place for each character: the mark is under the name that is wrong.
+    p.put("in/wrong.vow", "proc main() { nope }\n");
+    let o = p.vow("in", &["check", name]);
+    let shown = "b␛]52;c;ZWNobwo=␇␛[2K␍\u{fffd}2J\u{fffd}";
+    assert!(o.stderr.starts_with(&format!("{shown}␊.vow:1:15: error[E1001]")), "{}", o.stderr);
+    let at = |line: &str| line.split(" | ").nth(1).map(|l| l.chars().take_while(|c| *c != 'n' && *c != '^').count()).filter(|n| *n > 0);
+    let places: Vec<Option<usize>> = o.stderr.lines().skip(2).take(2).map(at).collect();
+    assert!(places[1] == Some(14), "{places:?} {}", o.stderr);
+}
+
+/// Everything is printed by `say.rs`. A command that prints in another way is added here, if what it prints is its own.
+#[test]
+fn nothing_is_printed_in_another_way() {
+    let known = ["say.rs", "commands/lsp.rs", "commands/mcp.rs", "commands/watch.rs", "commands/bench.rs", "commands/test.rs"];
+    let dir = root().join("crates/cli/src");
+    let mut todo = vec![dir.clone()];
+    while let Some(at) = todo.pop() {
+        for e in std::fs::read_dir(at).expect("a directory").flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                todo.push(path);
+                continue;
+            }
+            let name = s(path.strip_prefix(&dir).expect("inside")).to_string();
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let ours = text.split("#[cfg(test)]").next().unwrap_or_default();
+            for (n, line) in ours.lines().enumerate().filter(|_| name.ends_with(".rs")) {
+                let prints = ["println!(", "print!(", "io::stdout()", "io::stderr()"].iter().any(|w| line.contains(w));
+                let guarded = line.contains("Printer(") || line.contains("Stdio::from(") || line.contains(".is_terminal()");
+                assert!(!prints || guarded || known.contains(&&*name), "{name}:{}: {line}", n + 1);
+            }
+        }
+    }
 }
