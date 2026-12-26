@@ -112,6 +112,9 @@ const READ: u32 = 1;
 const WRITE: u32 = 2;
 const EXECUTE: u32 = 4;
 
+/// What the system gives the first thread if the file does not ask for any size and nobody lowered the limit (`ulimit -s`).
+const USUAL_STACK: u64 = 8 << 20;
+
 /// Where the code of a shared library is, which is loaded at any address: like that of an executable, counted from 0.
 pub(crate) fn library_code(libraries: &[String], name: &str) -> u64 {
     code_start(libraries) + round_up(load_size(name), 16)
@@ -134,6 +137,8 @@ struct Plan {
     /// The zeros: address (from the end of the pointers for ARM64), size, name, name of the section, and whether they
     /// can be touched from the start.
     zeros: Vec<Zeros>,
+    /// The bytes that the first thread needs, if that is known, or 0.
+    stack: u64,
     /// For a shared library: the name by which others find it, and its functions with their addresses, sorted.
     offers: Option<(String, Vec<(String, u64)>)>,
 }
@@ -146,8 +151,8 @@ struct Zeros {
 }
 
 /// An executable of this code, which starts at its first byte, with a pointer to each function of
-/// `imports` and `state` bytes of zeros behind them.
-pub(crate) fn executable(code: &[u8], imports: &Imports, state: u64) -> Vec<u8> {
+/// `imports` and `state` bytes of zeros behind them. The first thread needs `stack` bytes, if that is known.
+pub(crate) fn executable(code: &[u8], imports: &Imports, state: u64, stack: u64) -> Vec<u8> {
     // As the loader finds it: the sizes are those of the segments in front.
     let text = data_address(&imports.libraries, code.len() as u64);
     let state = Zeros { name: "__DATA", at: text + POINTERS, size: round_up(state, PAGE), usable: true };
@@ -159,6 +164,7 @@ pub(crate) fn executable(code: &[u8], imports: &Imports, state: u64) -> Vec<u8> 
         pointers: |end| end,
         linked: |end, zeros| end + POINTERS + zeros,
         zeros: vec![state],
+        stack,
         offers: None,
     };
     file(code, imports, &plan)
@@ -176,6 +182,7 @@ pub(crate) fn library(code: &[u8], imports: &Imports, state: u64, name: &str, sy
         pointers: |end| end,
         linked: |end, zeros| end + POINTERS + zeros,
         zeros: vec![Zeros { name: "__DATA", at: text + POINTERS, size: round_up(state, PAGE), usable: true }],
+        stack: 0,
         offers: Some((name.into(), symbols)),
     };
     file(code, imports, &plan)
@@ -247,7 +254,7 @@ fn exports(symbols: &[(String, u64)]) -> Vec<u8> {
 }
 
 /// The same for x86-64, with the zeros where `x86mac.rs` has them. `memory`: also the linear memory.
-pub(crate) fn executable_x86_64(code: &[u8], imports: &Imports, memory: bool) -> Vec<u8> {
+pub(crate) fn executable_x86_64(code: &[u8], imports: &Imports, memory: bool, stack: u64) -> Vec<u8> {
     let first = (x86c::POINTERS + x86c::ROOM) as u64;
     let state = (x86mac::STATE as u64 + x86mac::STATE_SIZE).next_multiple_of(PAGE);
     let heap = x86opt::HEAP as u64;
@@ -266,6 +273,7 @@ pub(crate) fn executable_x86_64(code: &[u8], imports: &Imports, memory: bool) ->
         pointers: |_| x86c::POINTERS as u64,
         linked: |_, _| x86c::POINTERS as u64 + (16 << 20),
         zeros,
+        stack,
         offers: None,
     };
     file(code, imports, &plan)
@@ -424,7 +432,10 @@ fn file(code: &[u8], imports: &Imports, plan: &Plan) -> Vec<u8> {
     command(0x1B, &|c| c.0.extend(&id[..16]));
     command(0x32, &|c| c.u32s(&[1, OLDEST, OLDEST, 0])); // LC_BUILD_VERSION, for macOS
     if front == 1 {
-        command(0x8000_0028, &|c| c.u64s(&[start, 0])); // LC_MAIN, with a stack of the usual size
+        // LC_MAIN. Without a size the system goes by the limit, which may be lower than what is needed. Nobody gets less than
+        // usual: functions of the system want room, too.
+        let stack = if plan.stack > 0 { round_up(plan.stack.max(USUAL_STACK), PAGE) } else { 0 };
+        command(0x8000_0028, &|c| c.u64s(&[start, stack]));
     }
     // LC_LOAD_DYLIB: no particular version
     for l in libraries {

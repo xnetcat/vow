@@ -616,7 +616,8 @@ fn paths_without_links() {
     std::fs::create_dir_all(here.join("a/b/c")).expect("directories");
     std::fs::create_dir_all(here.join("x/y")).expect("directories");
     std::fs::write(here.join("a/b/f"), "").expect("a file");
-    let long = format!("{}a/b", "./".repeat(1500));
+    // On macOS a link holds 1023 bytes at most.
+    let long = format!("{}a/b", "./".repeat(if cfg!(target_os = "macos") { 400 } else { 1500 }));
     let absolute = text(&here.join("a/b/../b/c"));
     let links = [
         ("a/up", ".."),
@@ -656,7 +657,12 @@ fn paths_without_links() {
         for name in &names {
             // Joined to a directory, an empty path would be the directory.
             let full = if name.is_empty() { Path::new("").to_path_buf() } else { real.join(name) };
-            want += &format!("\n{}\n{}", shown(full.canonicalize()), shown(std::fs::read_link(&full)));
+            // On macOS Rust's library goes on past a file, where the system itself says that it is no directory.
+            let real = match cfg!(target_os = "macos") && name.starts_with("a/b/f/") {
+                true => Err(io::Error::from_raw_os_error(20)),
+                false => full.canonicalize(),
+            };
+            want += &format!("\n{}\n{}", shown(real), shown(std::fs::read_link(&full)));
         }
         for target in TARGETS {
             for pwd in ["/", "", &text(&run_in)] {
