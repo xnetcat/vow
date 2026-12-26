@@ -650,7 +650,7 @@ mod tests {
         for (i, (kind, word, _)) in Kind::ALL.into_iter().enumerate() {
             assert_eq!((kind as usize, kind.word(), Kinds::named(word)), (i, word, Some(Kinds::of(&[kind]))));
         }
-        assert_eq!(Kinds::every().words().split(' ').count(), 13);
+        assert_eq!(Kinds::every().words().split(' ').count(), Kind::ALL.len());
         assert_eq!((Kinds::named("files").map(Kinds::words), Kinds::named("none")), (Some("read-files write-files".into()), None));
     }
 }
