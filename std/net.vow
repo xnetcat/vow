@@ -273,40 +273,33 @@ fn net.show(a: net.Address) -> Str {
 
 // Four numbers from 0 to 255 with dots between them, and nothing else. A number has no zero
 // before it: some programs read those as octal.
-proc net.parse_v4(ref s: Str) -> option.Option(i64) {
-  loop (at: i64 = 0, part: i64 = 0, ip: i64 = 0) -> option.Option(i64) {
-    let end = if part == 3 { Str.len(s) } else { option.or(text.find_byte(s, '.', at), 0 - 1) };
-    let piece = text.part(s, at, end);
-    let n = text.part_len(piece);
-    let value = option.or(text.part_i64(piece), 0 - 1);
-    // `-0` is the number 0 as well, and nothing of an address.
-    let first = text.part_byte(piece, 0);
-    let good = if end < at {
-      false
-    } else if n < 1 {
-      false
-    } else if 3 < n {
-      false
-    } else if !text.is_digit(first) {
-      false
-    } else if first == '0' {
-      n == 1
-    } else if value < 0 {
-      false
-    } else {
-      value < 256
-    };
-    if good {
-      if part == 3 {
-        break(option.Option.some(ip * 256 + value))
+proc net.part_v4(ref s: text.Part) -> option.Option(i64) {
+  // `n` is the number so far, or -1 before its first digit.
+  loop (i: i64 = 0, part: i64 = 0, n: i64 = -1, ip: i64 = 0) -> option.Option(i64) where 0 <= i {
+    if i < text.part_len(s) {
+      let b = s[i];
+      if text.is_digit(b) {
+        let next = if n < 0 { b - '0' } else { n * 10 + b - '0' };
+        if n == 0 || 255 < next {
+          break(option.Option.none())
+        } else {
+          continue(i + 1, part, next, ip)
+        }
+      } else if b == '.' && 0 <= n && part < 3 {
+        continue(i + 1, part + 1, -1, ip * 256 + n)
       } else {
-        continue(end + 1, part + 1, ip * 256 + value)
+        break(option.Option.none())
       }
+    } else if part == 3 && 0 <= n {
+      break(option.Option.some(ip * 256 + n))
     } else {
       break(option.Option.none())
     }
   }
 }
+
+// The same for a whole text.
+proc net.parse_v4(ref s: Str) -> option.Option(i64) { net.part_v4(text.whole(s)) }
 
 type net.V6 { none, some(high: i64, low: i64) }
 
@@ -326,11 +319,10 @@ proc net.parse_groups(ref s: Str, from: i64, to: i64) -> net.Groups {
     loop (at: i64 = from, count: i64 = 0, high: i64 = 0, low: i64 = 0) -> net.Groups {
       let colon = option.or(text.find_byte(s, ':', at), to);
       let end = if colon < to { colon } else { to };
-      let piece = text.slice(s, at, end);
-      let dotted = if end == to { net.parse_v4(piece) } else { option.Option.none() };
-      let value = option.or(text.parse_hex(piece), 0 - 1);
-      let n = Str.len(piece);
-      Str.drop(piece);
+      let piece = text.part(s, at, end);
+      let dotted = if end == to { net.part_v4(piece) } else { option.Option.none() };
+      let value = option.or(text.part_hex(piece), 0 - 1);
+      let n = text.part_len(piece);
       match dotted {
         some(ip) => {
           let some(high, low) = net.shift_in(high, low, i64.shr_u(ip, 16)) else {
