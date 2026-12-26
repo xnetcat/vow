@@ -220,12 +220,26 @@ proc vjq.eval.negated(ref src: Str, m: vjq.value.Memory, v: i64) -> vjq.value.Ma
 
 // ----- Input -----
 
+// Whether `input` has no value left. With `-n -s` all of the text is one, and `next` is -1 until it was read.
+proc vjq.eval.ended(ref src: Str, ref m: vjq.value.Memory) -> Bool {
+  let at = m.run.next;
+  0 <= at && Str.len(src) <= (if m.run.raw { at } else { vjq.read.blank(src, at) })
+}
+
 // The next value of the text, for `input`.
 proc vjq.eval.input(ref src: Str, m: vjq.value.Memory) -> vjq.value.Made {
-  let at = if m.run.raw { m.run.next } else { vjq.read.blank(src, m.run.next) };
-  if Str.len(src) <= at {
+  if vjq.eval.ended(src, m) {
     vjq.more.failed(m, "break")
+  } else if m.run.next < 0 {
+    let step(m, v, at, wrong) = vjq.print.whole(src, m);
+    let m = m with { run = m.run with { next = Str.len(src) } };
+    if wrong == 0 {
+      vjq.more.ok(m, v)
+    } else {
+      vjq.more.failed(m, vjq.print.placed(vjq.read.reason(wrong), src, at))
+    }
   } else {
+    let at = if m.run.raw { m.run.next } else { vjq.read.blank(src, m.run.next) };
     let step(m, v, end, wrong) = vjq.print.next(src, m, at);
     let m = m with { run = m.run with { next = if wrong == 0 { end } else { Str.len(src) } } };
     if wrong == 0 {
@@ -1077,8 +1091,7 @@ rec {
         let pool = vjq.value.pool_size(m);
         let tape = vjq.value.tape_size(m);
         loop (m: vjq.value.Memory = m) -> vjq.value.Memory {
-          let at = if m.run.raw { m.run.next } else { vjq.read.blank(src, m.run.next) };
-          if m.error != 0 || Str.len(src) <= at {
+          if m.error != 0 || vjq.eval.ended(src, m) {
             break(m)
           } else {
             let made(m, v) = vjq.eval.input(src, m);

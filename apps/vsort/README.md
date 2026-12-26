@@ -22,7 +22,7 @@ What is different from `sort`:
 - `-R`, `--files0-from`, `--parallel`, `--batch-size`, `--compress-program`, `--debug`, `--sort=WORD` and `--check=WORD` are missing.
 - Errors are said in other words, on the standard error.
 
-`cases.txt` has 273 command lines with what `sort` 9.4 printed for them, and random texts with random options, 8,000 of them, gave the same output but for the
+`cases.txt` has 288 command lines with what `sort` 9.4 printed for them, and random texts with random options, 8,000 of them, gave the same output but for the
 numbers of `-g` above.
 
 ## Speed

@@ -69,6 +69,16 @@ proc test.named_classes() -> Bool {
     )
 }
 
+// Classes in classes, and what is in both, in the first alone, in one of them. What must be found is what the crate `regex` of Rust finds.
+proc test.sets() -> Bool {
+  found("[a-z&&[^aeiou]]+", "abcde", "1-4") && found("[\\w--[a-z]]+", "abC1_d", "2-5")
+    && found("[a-c~~b-d]+", "abcd", "0-1 3-4") && found("[a[bc]]+", "xabcx", "1-4")
+    && found("[^[b]]+", "abc", "0-1 2-3") && found("[^a-c&&b-d]+", "abcd", "0-1 3-4")
+    && found("[a-z--b--d]+", "abcde", "0-1 2-3 4-5") && found("[[a-d]&&[c-z]x]+", "abcdx", "2-4")
+    && found("[&&]", "&a", "") && found("[a&]+", "a&b", "0-2") && found("[a-]+", "a-b", "0-2")
+    && found("[]-a]+", "]^_`ab", "0-1 4-5") && found("(?i)[a-z&&[^b]]+", "aBc", "0-1 2-3")
+}
+
 // The matches from byte `from` on, the next one from the beginning of the next line.
 fn first_of_lines(ref p: Str, ref s: Str, from: i64) -> Str {
   let r = made(p);
@@ -315,12 +325,30 @@ proc refused(p: Str) -> Bool {
   bad
 }
 
+// A class that is not closed is a mistake and never one with a `[` in it.
+proc test.sets_not_closed() -> Bool {
+  let bad = fn(ref p: Str) => {
+    let s = spans(p, "[");
+    let r = text.starts_with(s, "bad ");
+    let u = Str.drop(s);
+    r
+  };
+  bad("[[]") && bad("[a[b]") && bad("[a&&[b]") && bad("[[[a]") && found("[\\[]", "a[", "1-2")
+}
+
 proc test.hostile_syntax() -> Bool {
   let deep = Str.concat(times("(", 2000), "a");
   let closed = times(")*", 2000);
   let deep = Str.concat(deep, closed);
   Str.drop(closed);
-  !refused(deep) && refused(times("(", 300000)) && refused(times("[", 300000))
+  let ends = times("]", 251);
+  let most = text.append_range(times("[a", 250), ends, 0, 250);
+  let more = Str.concat(times("[a", 251), ends);
+  Str.drop(ends);
+  let depth = !refused(most);
+  let depth = refused(more) && depth;
+  !refused(deep) && depth && refused(times("(", 300000)) && refused(times("[", 300000))
+    && refused(times("[a&&", 300000)) && refused(times("[^", 300000))
     && refused(times("a|", 300000)) && refused(times("(?i", 100000)) && refused(times("\\", 300001))
     && refused(times("(?:a{9}){9}", 100000)) && refused(times("x{99999}", 1000))
     && refused(times("[^é]", 100000)) && !refused(times("(?<a>b)", 1))

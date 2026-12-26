@@ -472,8 +472,8 @@ fn vgrep.line(
 }
 
 fn vgrep.json_line(
-  p: vgrep.Put, ref name: Str, ref s: Str, ref v: vec.Vec(i64), from: i64, next: i64, i: i64,
-  end: i64, mark: i64, number: i64, offset: i64
+  ref o: vgrep.Options, p: vgrep.Put, ref name: Str, ref s: Str, ref v: vec.Vec(i64), from: i64,
+  next: i64, i: i64, end: i64, mark: i64, number: i64, offset: i64
 ) -> vgrep.Put {
   let put(out, marks, at) = p;
   let out = json.push_all(
@@ -486,7 +486,11 @@ fn vgrep.json_line(
   );
   let out = json.push_all(vgrep.put_text(out, name, 0, Str.len(name)), ",\"lines\":");
   let out = json.push_all(vgrep.put_text(out, s, from, next), ",\"line_number\":");
-  let p = vgrep.put_number(vgrep.Put.put(out, marks, at), number);
+  let p = if o.numbers {
+    vgrep.put_number(vgrep.Put.put(out, marks, at), number)
+  } else {
+    vgrep.Put.put(json.push_all(out, "null"), marks, at)
+  };
   let put(out, marks, at) = p;
   let out = json.push_all(
     vgrep.put_named(out, ",\"absolute_offset\":", offset), ",\"submatches\":["
@@ -512,7 +516,7 @@ fn vgrep.print(
   let end = if i < count { vgrep.first_span(spans, to + 1, i, count) } else { i };
   let offset = p.at.base + from;
   let p = if o.show == 3 {
-    vgrep.json_line(p, name, s, spans, from, next, i, end, mark, number, offset)
+    vgrep.json_line(o, p, name, s, spans, from, next, i, end, mark, number, offset)
   } else if o.replaces && i < end {
     let l = vgrep.replaced(s, spans, made, from, to, i, end, vgrep.Line.line("", vec.new()));
     let p = vgrep.line(
@@ -598,9 +602,10 @@ fn vgrep.found(
     let at = p.at with {
       lines = p.at.lines + 1,
       left = left,
-      owed = o.after,
+      // With all lines printed, none follows the last one that was wanted.
+      owed = if left == 0 && o.all { 0 } else { o.after },
       last = p.at.base + next,
-      stop = left == 0 && (o.after == 0 || !shows),
+      stop = left == 0 && (o.after == 0 || o.all || !shows),
     };
     p with { at = at }
   }

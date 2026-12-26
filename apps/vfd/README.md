@@ -1,6 +1,6 @@
 # vfd
 
-`vfd [OPTION...] [PATTERN] [DIRECTORY...]` finds files and directories by their names. It prints what fd 9.0 prints: 184 command lines are compared with it byte for byte.
+`vfd [OPTION...] [PATTERN] [DIRECTORY...]` finds files and directories by their names. It prints what fd 9.0 prints: 220 command lines are compared with it byte for byte.
 
 ```console
 $ vfd zone                        # names with "zone" in them, as an expression; without a capital letter in it, `Zone` too
@@ -26,6 +26,9 @@ What is different from fd:
 - `-t x` takes files that anybody may run; fd asks whether this user may.
 - Colours are those of `LS_COLORS`, or those of GNU `ls` without it; fd has its own set for that.
 - A name that is not UTF-8 is compared and printed byte for byte.
+- An expression with `(?x)`, `(?U)` or `\pL` is refused.
+- A glob whose braces stand for more than a million characters, such as `{a,b}` 20 times, is refused, or counts nothing in a `.gitignore`.
+- Rules are read from files of at most 16 MB. A `.gitignore` that is a pipe or a device has none; fd waits for it.
 - Errors are said in other words.
 
 ## Speed

@@ -64,17 +64,11 @@ proc vjq.complain(
   let file = vjq.value.file_at(m.run.files, at - 1, 0);
   let from = vjq.value.file_from(m.run.files, file);
   let name = vjq.value.file_name(m.run.files, file);
-  let feeds = m.run.out.feeds;
-  let counted = m.run.out.counted;
   let end = match text.find_byte(src, 10, at) {
     some(k) => k + 1,
     none => Str.len(src),
   };
-  let n = if from <= counted && counted <= end {
-    feeds + search.count(src, 10, counted, end)
-  } else {
-    search.count(src, 10, from, end)
-  };
+  let n = vjq.more.feeds(src, m, from, end);
   let line = if Str.len(name) == 0 {
     json.push_all("vjq: error (at <unknown>)", name)
   } else {
@@ -130,7 +124,9 @@ proc vjq.emit(ref p: vjq.Program, ref src: Str, m: vjq.value.Memory, x: i64) -> 
     } else {
       json.push_all(" (not a string): ", s)
     };
-    let at = m.run.next;
+    // Behind a line there is its line feed already.
+    let at = if m.run.raw { m.run.next - 1 } else { m.run.next };
+    let at = if at < 0 { 0 } else { at };
     vjq.complain(m, src, at, 5, why)
   }
 }
@@ -175,33 +171,14 @@ proc vjq.run(
   }
 }
 
-// All values as one array, or all lines as one string.
-proc vjq.together(ref p: vjq.Program, ref src: Str, m: vjq.value.Memory) -> vjq.value.Memory {
-  let n = Str.len(src);
-  if m.run.raw {
-    let made(m, v) = vjq.value.of_text(m, vjq.more.clean(Str.clone(src)));
-    vjq.emit(p, src, m with { run = m.run with { next = n } }, v)
+// The program once, for all of the text.
+proc vjq.together(ref p: vjq.Program, ref src: Str, m: vjq.value.Memory) -> vjq.Ran {
+  let step(m, v, at, wrong) = vjq.print.whole(src, m);
+  if wrong != 0 {
+    vjq.Ran.ran(vjq.not_json(m, src, at, wrong), at, true)
   } else {
-    let ran(m, _, wrong) = loop (
-      i: i64 = vjq.read.blank(src, 0), m: vjq.value.Memory = m
-    ) -> vjq.Ran {
-      if n <= i {
-        break(vjq.Ran.ran(m, i, false))
-      } else {
-        let step(m, v, at, wrong) = vjq.print.next(src, m, i);
-        if wrong != 0 {
-          break(vjq.Ran.ran(vjq.not_json(m, src, at, wrong), at, true))
-        } else {
-          continue(vjq.read.blank(src, at), vjq.read.push(m, v))
-        }
-      }
-    };
-    if wrong {
-      m
-    } else {
-      let made(m, v) = vjq.read.pack(m, 0, false);
-      vjq.emit(p, src, m with { run = m.run with { next = n } }, v)
-    }
+    let n = Str.len(src);
+    vjq.Ran.ran(vjq.emit(p, src, m with { run = m.run with { next = n } }, v), n, false)
   }
 }
 
@@ -285,9 +262,7 @@ proc vjq.try_pieces(
 }
 
 // All of the text of a file.
-proc vjq.text(
-  ref p: vjq.Program, how: vjq.Options, ref src: Str, m: vjq.value.Memory
-) -> vjq.value.Memory {
+proc vjq.text(ref p: vjq.Program, how: vjq.Options, ref src: Str, m: vjq.value.Memory) -> vjq.Ran {
   let n = Str.len(src);
   let first = if text.matches_at(src, "\u{feff}", 0) { 3 } else { 0 };
   let size = 131072;
@@ -296,9 +271,7 @@ proc vjq.text(
   let split = 2 * size < n && p.g.uses == 0 && !how.lines && !how.status
     && i64.and(how.style, 8) == 0;
   // `at`: all before is done.
-  let m = loop (
-    at: i64 = first, m: vjq.value.Memory = m, pieces: Bool = split
-  ) -> vjq.value.Memory {
+  let r = loop (at: i64 = first, m: vjq.value.Memory = m, pieces: Bool = split) -> vjq.Ran {
     // One piece shows whether there are lines at all.
     let line = if pieces { vjq.line_after(src, at + 1) } else { 0 };
     let probe = if pieces && line < at + size {
@@ -314,8 +287,7 @@ proc vjq.text(
     };
     if !probe {
       let m = if pieces { vjq.value.reserve(m, i64.div(n, 8)) } else { m };
-      let ran(m, _, _) = vjq.run(p, src, m, at, n, false);
-      break(m)
+      break(vjq.run(p, src, m, at, n, false))
     } else {
       let hi = if i64.div(n - at, size) + 1 < count { i64.div(n - at, size) + 1 } else { count };
       let v = vjq.try_pieces(p, how, src, name, m.pool, m.tape, at, size, 0, hi);
@@ -342,11 +314,15 @@ proc vjq.text(
       };
       vec.drain(v, proc(p) => vjq.free_piece(p));
       let next = if done == 0 { at } else { vjq.line_after(src, at + done * size) };
-      if m.run.out.lost != 0 || n <= next { break(m) } else { continue(next, m, done == hi) }
+      if m.run.out.lost != 0 || n <= next {
+        break(vjq.Ran.ran(m, next, false))
+      } else {
+        continue(next, m, done == hi)
+      }
     }
   };
   Str.drop(name);
-  m
+  r
 }
 
 // ----- Files -----
@@ -370,26 +346,39 @@ proc vjq.read_file(ref path: Str) -> io.Text {
   if Str.len(path) == 0 { io.read_stdin() } else { fs.read(path) }
 }
 
-proc vjq.unread(ref path: Str, code: i64) {
+// `r`, and a line that says why a file could not be read.
+proc vjq.unread_too(r: Str, ref path: Str, code: i64) -> Str {
   let s = if Str.len(path) == 0 { "the standard input" } else { Str.clone(path) };
-  let line = json.push_all(json.push_all("vjq: error: could not open ", s), ": ");
-  io.eprint_line(json.push_all(line, io.message(code)))
+  let line = json.push_all(json.push_all(json.push_all(r, "vjq: error: could not open "), s), ": ");
+  Str.push(json.push_all(line, io.message(code)), 10)
 }
 
-type vjq.Read : Own { read(s: Str, files: vec.Vec(vjq.value.File), missing: Bool) }
+proc vjq.unread(ref path: Str, code: i64) {
+  let s = vjq.unread_too("", path, code);
+  io.eprint_str(s);
+  Str.drop(s);
+}
+
+// `missing`: a file in front of the others could not be read. `later`: what there is to say about those that cannot be read behind some text,
+// if the program gets that far.
+type vjq.Read : Own { read(s: Str, files: vec.Vec(vjq.value.File), missing: Bool, later: Str) }
 
 fn vjq.shown(ref path: Str) -> Str { if Str.len(path) == 0 { "<stdin>" } else { Str.clone(path) } }
 
-// The texts of all files, one after the other.
-proc vjq.read_all(ref paths: vec.Vec(Str)) -> vjq.Read {
+// The texts of all files, one after the other. `files`: what stands before the first of them.
+proc vjq.read_all(ref paths: vec.Vec(Str), files: vec.Vec(vjq.value.File)) -> vjq.Read {
   loop (
-    i: i64 = 0, s: Str = "", files: vec.Vec(vjq.value.File) = vec.new(), missing: Bool = false
+    i: i64 = 0, s: Str = "", files: vec.Vec(vjq.value.File) = files, missing: Bool = false,
+    later: Str = ""
   ) -> vjq.Read {
     if 0 <= i && i < vec.len(paths) {
       match vjq.read_file(paths[i]) {
-        error(code) => {
+        error(code) => if Str.len(s) == 0 {
           vjq.unread(paths[i], code);
-          continue(i + 1, s, files, true)
+          continue(i + 1, s, files, true, later)
+        } else {
+          let later = vjq.unread_too(later, paths[i], code);
+          continue(i + 1, s, files, missing, later)
         },
         ok(t) => {
           let s = if 0 < Str.len(s) && text.byte_at(s, Str.len(s) - 1) != 10 {
@@ -407,16 +396,16 @@ proc vjq.read_all(ref paths: vec.Vec(Str)) -> vjq.Read {
             Str.drop(t);
             r
           };
-          continue(i + 1, r, vec.push(files, file), missing)
+          continue(i + 1, r, vec.push(files, file), missing, later)
         },
       }
     } else {
-      break(vjq.Read.read(s, files, missing))
+      break(vjq.Read.read(s, files, missing, later))
     }
   }
 }
 
-// Runs the program for all files. The status is 2 if one of them could not be read.
+// Runs the program for all files, up to the first that is not JSON. The status is 2 if one of them could not be read.
 proc vjq.files(
   ref p: vjq.Program, how: vjq.Options, ref paths: vec.Vec(Str), m: vjq.value.Memory
 ) -> vjq.value.Memory {
@@ -424,36 +413,46 @@ proc vjq.files(
   let tape = vjq.value.tape_size(m);
   let top = vjq.eval.top(m);
   if how.nothing || how.slurp || p.g.uses != 0 {
-    // Without `input` and its like nobody reads what `-n` leaves out.
-    let read(s, files, missing) = if how.nothing && p.g.uses == 0 {
-      vjq.Read.read("", vec.new(), false)
+    // With `-n` nothing was read before the first `input`, and there is no name.
+    let first = if how.nothing {
+      vec.push(vjq.value.File, vec.new(), vjq.value.File.file("", -1))
     } else {
-      vjq.read_all(paths)
+      vec.new()
     };
-    let files = if how.nothing {
-      vjq.value.free_files(files);
-      vec.push(vjq.value.File, vec.new(), vjq.value.File.file("", 0))
+    // Without `input` and its like nobody reads what `-n` leaves out.
+    let read(s, files, missing, later) = if how.nothing && p.g.uses == 0 {
+      vjq.Read.read("", first, false, "")
     } else {
-      files
+      vjq.read_all(paths, first)
     };
     let m = vjq.with_files(m, files);
-    let m = if how.nothing {
-      vjq.emit(p, s, m, 0)
+    let n = Str.len(s);
+    let ran(m, at, wrong) = if how.nothing {
+      let next = if how.slurp { -1 } else { 0 };
+      let m = vjq.emit(p, s, m with { run = m.run with { next = next } }, 0);
+      let at = m.run.next;
+      vjq.Ran.ran(m, at, false)
     } else if how.slurp {
       vjq.together(p, s, m)
     } else {
-      let ran(m, _, _) = vjq.run(p, s, m, 0, Str.len(s), false);
-      m
+      vjq.run(p, s, m, 0, n, false)
     };
     Str.drop(s);
-    if missing && !m.run.out.halted {
-      m with { run = m.run with { out = m.run.out with { status = 2 } } }
+    // As in jq, a file is not looked for when the program ended before it.
+    let all = !wrong && !m.run.out.halted && n <= at;
+    let missing = missing || all && 0 < Str.len(later);
+    let m = if all {
+      let m = vjq.flush(m);
+      io.eprint_str(later);
+      m
     } else {
       m
-    }
+    };
+    Str.drop(later);
+    if missing { m with { run = m.run with { out = m.run.out with { status = 2 } } } } else { m }
   } else {
     loop (i: i64 = 0, m: vjq.value.Memory = m, missing: Bool = false) -> vjq.value.Memory {
-      if 0 <= i && i < vec.len(paths) && m.run.out.lost == 0 {
+      if 0 <= i && i < vec.len(paths) && m.run.out.lost == 0 && !m.run.out.halted {
         match vjq.read_file(paths[i]) {
           error(code) => {
             let m = vjq.flush(m);
@@ -464,9 +463,12 @@ proc vjq.files(
             let files = vec.push(
               vjq.value.File, vec.new(), vjq.value.File.file(vjq.shown(paths[i]), 0)
             );
-            let m = vjq.text(p, how, s, vjq.with_files(m, files));
+            let ran(m, _, wrong) = vjq.text(p, how, s, vjq.with_files(m, files));
             Str.drop(s);
-            continue(i + 1, vjq.cleared(m, pool, tape, top), missing)
+            // Nobody knows what the values behind the mistake are, and the other files do not count.
+            continue(
+              if wrong { vec.len(paths) } else { i + 1 }, vjq.cleared(m, pool, tape, top), missing
+            )
           },
         }
       } else {

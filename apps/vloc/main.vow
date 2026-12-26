@@ -501,7 +501,7 @@ proc vloc.start(options: vec.Vec(posix.Option), rest: vec.Vec(Str)) -> i64 {
     let rules = !has("I");
     let w = walk.Options.options(
       has("H"), rules, rules, rules, rules, has("L"), 1000000000, false, globs, vec.new(), some,
-      vec.new(), vec.new(), vec.new(), "", false, task.share(c.stop)
+      vec.new(), vec.new(), vec.new(), "", false, task.share(c.stop), 0, ""
     );
     let by_file = has("by-file");
     let form = if has("csv") {

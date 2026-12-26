@@ -25,7 +25,7 @@ $ vjq -r '.rows[] | [.id, .name, .price] | @csv' orders.json
 The options are those of jq: `-n -s -R -r -j --raw-output0 -a -c --tab --indent -S -C -M --unbuffered -f -e --arg --argjson --slurpfile --rawfile --args --jsonargs`.
 On a screen it prints in the colours of jq, unless `NO_COLOR` is set.
 
-Results, most messages of errors and the exit status are those of jq (package 1.7.1-3ubuntu0.24.04.4): 840 command lines are compared byte for byte. A number that
+Results, most messages of errors and the exit status are those of jq (package 1.7.1-3ubuntu0.24.04.4): 880 command lines are compared byte for byte. A number that
 is only passed on or compared keeps all its digits. A filter that is wrong stops vjq before anything is read, with the status 3 and the
 place: ``vjq: error in the filter at byte 4: `foo/0` is not in vjq``.
 
@@ -36,6 +36,7 @@ place: ``vjq: error in the filter at byte 4: `foo/0` is not in vjq``.
 - Expressions are those of [`std/regex.vow`](../../docs/LIBRARY.md#stdregexvow): no `(?=..)`, no `\1`, and `\w`, `\d` and the flag `i` are for ASCII. A search takes linear time.
 - `1 | repeat(. * 2)` gives 1, 2, 4, 8, .. as the manual has it; the package of Ubuntu gives 2, 2, 2, ..
 - A text has to be JSON as RFC 8259 has it. jq also takes `nan`, `01`, `.5`, `5.` and `+1`. What is wrong with a text is said in other words, with the line and the column.
+- `index`, `rindex` and `indices` of a text count characters, as jq 1.8 does; jq 1.7 counts bytes.
 - Values can be 10,000 deep, in jq 256. Parentheses, brackets and functions of a filter can be 256 deep. A function that calls itself can do so some 1,000 times before its first call has ended, in jq some 100,000 times;
   beyond that an error says so. A call at the end of a function does not count. In a module (`--target wasm`) it is as deep as the stack of the engine goes.
 - `reduce` and `foreach` with several values at the start, as in `reduce .[] as $x (0, 10; . + $x)`, go through the input for each of them. jq 1.7 has lost it after the first: `Cannot iterate over null`.

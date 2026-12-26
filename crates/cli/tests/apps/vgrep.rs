@@ -17,6 +17,54 @@ fn vgrep_prints_what_ripgrep_prints() {
     let (out, _, status) = say(&["-l", "fn"], &files.join("sub/x"));
     assert_eq!((out.as_str(), status), ("y/m.c\n", Some(0)));
 
+    // Which directories are around is what the system says, and not `PWD`, which may lead to other rules, or be missing.
+    let other = top.path("other");
+    std::fs::create_dir_all(other.join(".git")).expect("a directory");
+    std::fs::write(other.join(".gitignore"), "y\n").expect("a file");
+    std::os::unix::fs::symlink(files.join("sub/x"), top.path("link")).expect("a link");
+    for pwd in [Some(other.as_path()), Some(Path::new("")), Some(Path::new("/nowhere")), None] {
+        for dir in [files.join("sub/x"), top.path("link")] {
+            let mut command = Command::new(&exe);
+            match pwd {
+                Some(pwd) => command.env("PWD", pwd),
+                None => command.env_remove("PWD"),
+            };
+            let (out, _, status) = self::say(&mut command, &["-l", "fn"], b"", &dir);
+            assert_eq!((out.as_str(), status), ("y/m.c\n", Some(0)), "{pwd:?}");
+        }
+        // The rules around what a link leads to, and not those around the link.
+        let mut command = Command::new(&exe);
+        command.env("PWD", pwd.unwrap_or(Path::new("/")));
+        let (out, _, _) = self::say(&mut command, &["-l", "fn", "../link", "../files/sub/../sub/x"], b"", &other);
+        assert_eq!(out, "../link/y/m.c\n../files/sub/../sub/x/y/m.c\n", "{pwd:?}");
+    }
+
+    // In a worktree of git `.git` is a file; the names to leave out are in the directory of the repository that it leads to.
+    let tree = top.path("tree");
+    std::fs::create_dir_all(tree.join("in")).expect("a directory");
+    let own = files.join(".git/worktrees/tree");
+    std::fs::create_dir_all(&own).expect("a directory");
+    std::fs::write(own.join("commondir"), "../..\n").expect("a file");
+    std::fs::write(tree.join(".git"), format!("gitdir: {}\n", s(&own))).expect("a file");
+    for name in ["excluded", "open", "in/excluded", "in/open"] {
+        std::fs::write(tree.join(name), "fn\n").expect("a file");
+    }
+    assert_eq!(say(&["-l", "fn"], &tree).0, "in/open\nopen\n");
+    assert_eq!(say(&["-l", "fn"], &tree.join("in")).0, "open\n");
+
+    // An expression has to be one by itself, and not only between the brackets that -w, -x and a second -e put around it.
+    for args in [&["-w", "a)|(b"][..], &["-x", "a)|(b"], &["-e", "a)|(b", "-e", "c"], &["-e", "c", "-e", "a)|(b"]] {
+        let (out, err, status) = say(args, &files);
+        assert_eq!((out.as_str(), status), ("", Some(2)), "{args:?}");
+        assert!(err.starts_with("vgrep: the expression is wrong at byte 1: "), "{args:?}: {err}");
+    }
+    let (_, err, _) = say(&["-w", "-e", "ok", "-e", "[a"], &files);
+    assert_eq!(err, "vgrep: the expression is wrong at byte 0: this [ is not closed\n");
+    let (_, err, _) = say(&["-g", "[z-a]", "fn"], &files);
+    assert_eq!(err, "vgrep: error parsing glob '[z-a]': invalid range; 'z' > 'a'\n");
+    // The names of files are no JSON, and there is no summary of a search either.
+    assert_eq!(say(&["--files", "--json", "sub/a.o"], &files).0, "sub/a.o\n");
+
     // Errors are named, and the rest is searched all the same.
     let (out, err, status) = say(&["half", "missing", "code/one.vow", "."], &files.join("text"));
     assert_eq!(status, Some(2));
@@ -84,6 +132,14 @@ fn vgrep_searches_large_files_in_pieces() {
     let at = text.find("half 159007").expect("the last one");
     assert!(say(&["-bo", "half", "large"]).0.ends_with(&format!("\n{at}:half\n")));
 
+    // The mark at the beginning counts nowhere, also in the pieces after the first.
+    std::fs::write(files.join("marked"), format!("\u{feff}{text}")).expect("a file");
+    for args in [&["-nbo", "half"][..], &["-c", "^ *1$"], &["-nB1", "half"], &["-c", ""]] {
+        let of = |name: &str| say(&[args, &[name]].concat()).0;
+        assert_eq!(of("marked"), of("large"), "{args:?}");
+    }
+    std::fs::remove_file(files.join("marked")).expect("removed");
+
     // A zero byte near the end: in a directory the search ends there and says so, as in a file that is named.
     let mut late = text.into_bytes();
     let last = late.len() - 3;
@@ -144,6 +200,52 @@ fn vgrep_and_what_is_around_it() {
         let ran = Command::new(&exe).args(["half", "a"]).current_dir(&files).stdout(full).output().expect("start");
         assert_eq!((String::from_utf8_lossy(&ran.stderr).as_ref(), ran.status.code()), ("vgrep: the output: no space left\n", Some(2)));
     }
+
+    // Braces and brackets that somebody wrote to stop the program: such a rule of a file counts nothing, the one behind it does.
+    let hostile = files.join("hostile");
+    std::fs::create_dir_all(&hostile).expect("a directory");
+    for name in ["kept", "left"] {
+        std::fs::write(hostile.join(name), "half\n").expect("a file");
+    }
+    let many = 300_000;
+    let nested = "{".repeat(many) + &"}".repeat(many);
+    for rule in ["{kept,x}".repeat(40), nested, format!("{{{}}}{}", "kept,".repeat(many), "y".repeat(many)), "[".repeat(many)] {
+        std::fs::write(hostile.join(".ignore"), rule + "\nleft\n").expect("a file");
+        assert_eq!(say(&mut Command::new(&exe), &["half"], b"", &hostile), ("kept:half\n".into(), String::new(), Some(0)));
+    }
+    // What is no file of an ordinary size has no rules: a pipe that nobody writes to, a device without an end, 17 MB.
+    let set = |name: &str, what: &str| {
+        let ran = Command::new("sh").args(["-c", &format!("rm -rf {name}; {what} {name}")]).current_dir(&hostile).status();
+        assert!(ran.expect("start").success(), "{what} {name}");
+    };
+    set(".git", "mkdir -p x/info; echo left > x/info/exclude; echo 'gitdir: x' >");
+    set("x/commondir", "mkfifo");
+    for what in ["mkfifo", "ln -s /dev/zero", "ln -s x/commondir", "mkdir", "truncate -s 17825792"] {
+        if what.starts_with("truncate") && cfg!(target_os = "macos") {
+            continue;
+        }
+        for name in [".ignore", ".gitignore", ".rgignore"] {
+            set(name, what);
+        }
+        let (out, _, status) = say(&mut Command::new(&exe), &["half"], b"", &hostile);
+        assert_eq!((out.as_str(), status), ("kept:half\nleft:half\n", Some(0)), "{what}");
+        for name in [".ignore", ".gitignore", ".rgignore"] {
+            set(name, "rm -rf .ignore .gitignore .rgignore; : >");
+        }
+    }
+    // A link to a file with rules counts, as elsewhere.
+    set("rules", "echo left >");
+    set(".ignore", "ln -s rules");
+    assert_eq!(say(&mut Command::new(&exe), &["half"], b"", &hostile).0, "kept:half\n");
+
+    let glob = "{a,b}".repeat(40);
+    let (out, err, status) = say(&mut Command::new(&exe), &["-g", &glob, "half"], b"", &hostile);
+    assert_eq!((out.as_str(), status), ("", Some(2)));
+    assert_eq!(err, format!("vgrep: error parsing glob '{glob}': the braces stand for too many globs\n"));
+    std::fs::write(hostile.join("pattern"), "[".repeat(many)).expect("a file");
+    let (_, err, status) = say(&mut Command::new(&exe), &["-f", "pattern", "kept"], b"", &hostile);
+    assert_eq!((status, err.contains("more than 250 classes in each other")), (Some(2), true), "{err}");
+
     // The match is the one that Perl finds; ripgrep 14.1 finds `foo` alone.
     assert_eq!(say(&mut Command::new(&exe), &["-o", "zz.*foo|fo+"], b"zz foo\n", &files).0, "zz foo\n");
 }

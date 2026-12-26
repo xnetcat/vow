@@ -1151,10 +1151,6 @@ impl Runtime {
             SysOp::Fsync => self.svc(asm, 82),
             SysOp::Fchmod => self.svc(asm, 52),
             SysOp::Fchown => self.svc(asm, 55),
-            SysOp::Readlink => {
-                at_current(asm, 3);
-                self.svc(asm, 78); // readlinkat
-            }
             SysOp::Rename => {
                 asm.put(mov(3, 1));
                 asm.put(mov(1, 0));
@@ -1206,6 +1202,11 @@ impl Runtime {
             SysOp::Sigmask => self.svc(asm, 135),
             SysOp::Sigwait => self.svc(asm, 137),
             SysOp::Discard => self.svc(asm, 233),
+            SysOp::Getcwd => self.svc(asm, 17),
+            SysOp::Readlink => {
+                at_current(asm, 3);
+                self.svc(asm, 78); // readlinkat
+            }
         }
     }
 

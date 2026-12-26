@@ -325,3 +325,80 @@ fn a_dependency_answers_for_what_its_derive_made() {
     let out = vow_in(&dir, "app", &["check", "main.vow"]);
     assert_eq!(out.status, Some(0), "{}", out.stderr);
 }
+
+/// The module that calls C for a window is no module of a program, wherever the program lies: `vow check` lets who edits the
+/// library read its sources, and nothing that makes code or runs it goes by the path.
+#[cfg(unix)]
+#[test]
+fn a_path_like_the_library_gives_no_rights() {
+    let dir = TempDir::new("effects");
+    let text = "import \"std/ui/wire.vow\";\nproc main() -> i64 { wire.exit(7); 0 }\nproc test.t() -> Bool { true }\n";
+    put(&dir, "std/ui/desk.vow", text);
+    std::os::unix::fs::symlink(dir.path("std/ui/desk.vow"), dir.path("link.vow")).expect("a link");
+    let checked = vow_in(&dir, ".", &["check", "std/ui/desk.vow"]);
+    assert_eq!(checked.status, Some(0), "{}", checked.stderr);
+    for file in ["std/ui/desk.vow", "link.vow"] {
+        for command in [
+            &["run"] as &[&str],
+            &["run", "--window"],
+            &["build", "-o", "out"],
+            &["build", "--window", "-o", "out"],
+            &["build", "--target", "web", "-o", "out"],
+            &["build", "--target", "linux-x86_64", "-o", "out"],
+            &["test"],
+            &["effects"],
+            &["effects", "--window"],
+            &["expand"],
+        ] {
+            let args: Vec<&str> = command[..1].iter().chain([&file]).chain(&command[1..]).copied().collect();
+            let out = vow_in(&dir, ".", &args);
+            assert!(out.status != Some(0) && out.status != Some(7), "{args:?}: {:?}", out.status);
+            let said = format!("{}{}", out.stdout, out.stderr);
+            assert!(said.contains("E4002") && said.contains("has no module `std/ui/wire.vow`"), "{args:?}: {said}");
+            assert!(!dir.path("out").exists(), "{args:?}");
+        }
+    }
+}
+
+/// `--window` gives a program what it calls no proc for, so an `allow` has to name it.
+#[cfg(unix)]
+#[test]
+fn a_window_is_a_kind() {
+    let dir = TempDir::new("effects");
+    put(&dir, "app/main.vow", include_str!("ui/window.vow"));
+    let vow = |args: &[&str]| vow_in(&dir, "app", args);
+    let package = |allow: &str| put(&dir, "app/vow.pkg", &format!("package app\nversion 0.1.0\n{allow}\n"));
+    // As a page it calls the browser, by the `extern proc`s of std/ui.vow.
+    package("allow host");
+    assert_eq!(vow(&["check", "main.vow"]).status, Some(0));
+    package("allow none");
+    for command in [&["check"] as &[&str], &["run"], &["build", "-o", "out"], &["build", "--target", "linux-arm64", "-o", "out"]] {
+        let args: Vec<&str> = [command[0], "--window", "main.vow"].iter().chain(&command[1..]).copied().collect();
+        let out = vow(&args);
+        assert!(out.status != Some(0) && !dir.path("app/out").exists(), "{args:?}");
+        for part in [
+            "error[E5050]: package `app` reaches `window`, which is not allowed",
+            "connects to any address for `ui.fetch`, reads and writes files, uses the clipboard and starts other programs",
+            "vow.pkg:3 says `allow none`; add `window` there if it is meant",
+        ] {
+            assert!(out.stderr.contains(part), "{args:?}: {}", out.stderr);
+        }
+    }
+    for allow in ["allow output window", "allow window clock output", ""] {
+        package(allow);
+        let out = vow(&["check", "--window", "main.vow"]);
+        assert_eq!(out.status, Some(0), "{allow}: {}", out.stderr);
+    }
+    // `host` is about what the program calls itself.
+    package("allow host network files output");
+    assert_eq!(vow(&["check", "--window", "main.vow"]).status, Some(1));
+    // It says what is reached, allowed or not, and only for a window.
+    let said = vow(&["effects", "--window", "main.vow"]).stdout;
+    assert!(said.ends_with("window.start: window\n  window: window.start\n"), "{said}");
+    assert!(!vow(&["effects", "main.vow"]).stdout.contains("window"), "{said}");
+    let json = vow(&["effects", "--window", "--json", "main.vow"]).stdout;
+    assert!(json.contains(r#"{"name":"window.start","reaches":[{"kind":"window","#), "{json}");
+    put(&dir, "app/other.vow", "proc main() -> i64 { 0 }\n");
+    let out = vow(&["effects", "--window", "other.vow"]);
+    assert!(out.status == Some(1) && out.stderr.contains("E3058"), "{}", out.stderr);
+}

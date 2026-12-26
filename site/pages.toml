@@ -386,6 +386,13 @@ from = ["docs/LANGUAGE.md#Tools"]
 
 [[page]]
 group = "Tools"
+title = "Work on a package"
+url = "tools"
+about = "vow new, and checks and tests that run again after each change."
+from = ["docs/TOOLS.md"]
+
+[[page]]
+group = "Tools"
 title = "Editors"
 url = "editors"
 about = "The language server in VS Code, Neovim, Helix, Zed and others."

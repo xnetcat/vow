@@ -125,12 +125,13 @@ const BUILTINS: &[Builtin] = &[
     op("fs.sync_once", 1, 1, SysOp::Fsync, &[V(0)], Done),
     op("fs.set_mode_once", 2, 2, SysOp::Fchmod, &[V(0), V(1)], Done),
     op("fs.set_owner_once", 3, 3, SysOp::Fchown, &[V(0), V(1), V(2)], Done),
-    op("fs.read_link_once", 10, 3, SysOp::Readlink, &[Data(0, 0), Data(1, 0), V(2)], Read(1, 2)),
     op("fs.rename_once", 10, 2, SysOp::Rename, &[Data(0, 0), Data(1, 0)], Done),
     op("fs.mkdir_once", 6, 2, SysOp::Mkdir, &[Data(0, 0), V(1)], Done),
     op("fs.rmdir_once", 5, 1, SysOp::Rmdir, &[Data(0, 0)], Done),
     op("fs.unlink_once", 5, 1, SysOp::Unlink, &[Data(0, 0)], Done),
     op("fs.entries_once", 6, 3, SysOp::Getdents, &[V(0), Data(1, 0), V(2)], Read(1, 2)),
+    op("fs.current_once", 5, 2, SysOp::Getcwd, &[Data(0, 0), V(1)], Read(0, 1)),
+    op("fs.read_link_once", 10, 3, SysOp::Readlink, &[Data(0, 0), Data(1, 0), V(2)], Read(1, 2)),
     op("time.clock_once", 2, 2, SysOp::ClockGettime, &[V(0), Data(1, 0)], Filled(1)),
     op("time.wait_once", 1, 1, SysOp::Sleep, &[K(1), K(1), Data(0, 0), K(0)], Done),
     op("random.fill_once", 7, 3, SysOp::Getrandom, &[At(0, 1), V(2), K(0)], Read(0, 2)),
@@ -309,6 +310,8 @@ impl Lowerer<'_> {
             let out = l.outcome(b.name, give, want, span)?;
             Ok(match &b.how {
                 Op(op, args, give) => {
+                    l.concurrency.socket |= *op == SysOp::Socket;
+                    l.concurrency.opens |= *op == SysOp::Open;
                     let args = args.iter().map(|a| operand(*a, &v)).collect();
                     let handle = matches!(give, Handle).then(|| l.fns.handle());
                     let e = perform(cx, *op, args, *give, handle, &out, &v);
@@ -461,7 +464,7 @@ impl FnTable {
     }
 
     /// `rt.copy_bytes(dst, src, end) -> Unit`: as `rt.copy`, byte by byte.
-    fn copy_bytes(&mut self) -> FuncId {
+    pub(crate) fn copy_bytes(&mut self) -> FuncId {
         self.memo("rt.copy_bytes", |_, me| {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
             let (d, s, end) = (fb.p(0), fb.p(1), fb.p(2));

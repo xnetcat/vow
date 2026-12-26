@@ -1,25 +1,28 @@
 // Patterns for paths as in `.gitignore`: `*` and `?` for anything but a `/`, `[a-z]` and `[!a]`, a backslash before what stands
 // for itself, and `**` between slashes for any number of directories.
+import "std/encoding.vow";
 import "std/text.vow";
 
 // What a class at a place comes to: whether it has the byte, and where it ends; -1 if it does not end.
 type walk.glob.Class { class(has: Bool, next: i64) }
 
-// The members of a class from `i` on. `first`: a `]` here is a member.
-fn walk.glob.class_from(ref p: Str, i: i64, x: i64, first: Bool, has: Bool) -> walk.glob.Class
+// The members of a class from `i` on. `first`: a `]` here is a member. `has`: whether `x` is one of those before the last, which go from
+// `lo` to `hi`. `dash`: a `-` came after that one, so that it goes on up to the next member. A backslash is a member like others.
+fn walk.glob.class_from(
+  ref p: Str, i: i64, x: i64, first: Bool, has: Bool, lo: i64, hi: i64, dash: Bool
+) -> walk.glob.Class
   where 0 <= i decreases Str.len(p) - i {
   if i < Str.len(p) {
     let c = p[i];
+    let last = lo <= x && x <= hi;
     if c == ']' && !first {
-      walk.glob.Class.class(has, i + 1)
+      walk.glob.Class.class(has || last || dash && x == '-', i + 1)
+    } else if dash {
+      walk.glob.class_from(p, i + 1, x, false, has, lo, c, false)
+    } else if c == '-' && !first {
+      walk.glob.class_from(p, i + 1, x, false, has, lo, hi, true)
     } else {
-      let at = if c == '\\' && i < Str.len(p) - 1 { i + 1 } else { i };
-      let a = text.byte_at(p, at);
-      if at < Str.len(p) - 2 && text.byte_at(p, at + 1) == '-' && text.byte_at(p, at + 2) != ']' {
-        walk.glob.class_from(p, at + 3, x, false, has || a <= x && x <= text.byte_at(p, at + 2))
-      } else {
-        walk.glob.class_from(p, at + 1, x, false, has || x == a)
-      }
+      walk.glob.class_from(p, i + 1, x, false, has || last, c, c, false)
     }
   } else {
     walk.glob.Class.class(false, -1)
@@ -31,12 +34,86 @@ fn walk.glob.class_at(ref p: Str, i: i64, x: i64) -> walk.glob.Class {
   let not = text.byte_at(p, i + 1) == '!' || text.byte_at(p, i + 1) == '^';
   let from = if not { i + 2 } else { i + 1 };
   let class(has, next) = if 0 <= from {
-    walk.glob.class_from(p, from, x, true, false)
+    walk.glob.class_from(p, from, x, true, false, 1, 0, false)
   } else {
     walk.glob.Class.class(false, -1)
   };
   walk.glob.Class.class(if not { !has } else { has }, next)
 }
+
+// Where a character ends that begins at `i`, and which one it is; a byte that begins none stands alone.
+type walk.glob.Char { char(c: i64, next: i64) }
+
+fn walk.glob.char_at(ref p: Str, i: i64) -> walk.glob.Char {
+  if i < 0 {
+    walk.glob.Char.char(-1, i + 1)
+  } else {
+    match encoding.char_at(p, i) {
+      char(c, n) => walk.glob.Char.char(c, i + n),
+      bad(_) => walk.glob.Char.char(text.byte_at(p, i), i + 1),
+      done => walk.glob.Char.char(-1, i + 1),
+    }
+  }
+}
+
+// What is wrong with the class whose members go on at `i`, or an empty text. `lo` and `dash` as above.
+fn walk.glob.class_fault(ref p: Str, i: i64, first: Bool, lo: i64, dash: Bool, left: i64) -> Str
+  decreases left {
+  let char(c, next) = walk.glob.char_at(p, i);
+  if left <= 0 || c < 0 {
+    "unclosed character class; missing ']'"
+  } else if c == ']' && !first {
+    ""
+  } else if dash {
+    if c < lo {
+      let s = text.push_char("invalid range; '", lo);
+      let s = Str.concat(s, "' > '");
+      Str.push(text.push_char(s, c), 39)
+    } else {
+      walk.glob.class_fault(p, next, false, lo, false, left - 1)
+    }
+  } else if c == '-' && !first {
+    walk.glob.class_fault(p, next, false, lo, true, left - 1)
+  } else {
+    walk.glob.class_fault(p, next, false, c, false, left - 1)
+  }
+}
+
+// What is wrong with the pattern from `i` on, or an empty text. `open`: how many braces are.
+fn walk.glob.fault_from(ref p: Str, i: i64, open: i64, left: i64) -> Str decreases left {
+  let c = text.byte_at(p, i);
+  if left <= 0 || c < 0 {
+    if 0 < open {
+      "unclosed alternate group; missing '}' (maybe escape '{' with '[{]'?)"
+    } else {
+      ""
+    }
+  } else if c == '\\' {
+    if i + 1 < Str.len(p) {
+      walk.glob.fault_from(p, i + 2, open, left - 1)
+    } else {
+      "dangling '\\'"
+    }
+  } else if c == '[' {
+    let class(_, next) = walk.glob.class_at(p, i, 0);
+    let not = text.byte_at(p, i + 1) == '!' || text.byte_at(p, i + 1) == '^';
+    let why = walk.glob.class_fault(
+      p, if not { i + 2 } else { i + 1 }, true, 0, false, Str.len(p) + 1
+    );
+    if Str.len(why) != 0 {
+      why
+    } else {
+      let _ = Str.drop(why);
+      walk.glob.fault_from(p, next, open, left - 1)
+    }
+  } else {
+    let open = if c == '{' { open + 1 } else if c == '}' && 0 < open { open - 1 } else { open };
+    walk.glob.fault_from(p, i + 1, open, left - 1)
+  }
+}
+
+// What is wrong with a pattern, in the words of ripgrep and fd, or an empty text.
+fn walk.glob.fault(ref p: Str) -> Str { walk.glob.fault_from(p, 0, 0, Str.len(p) + 1) }
 
 // Whether two stars at `i` stand alone between slashes.
 fn walk.glob.is_deep(ref p: Str, i: i64) -> Bool {

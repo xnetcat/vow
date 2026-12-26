@@ -199,7 +199,7 @@ proc vfd.accepts(ref c: vfd.Job, ref path: Str, at: walk.Place) -> Bool {
       } else if text.byte_at(path, 0) == '/' {
         Str.clone(path)
       } else {
-        let from = if text.starts_with(path, "./") { 2 } else { 0 };
+        let from = c.cut + (if text.matches_at(path, "./", c.cut) { 2 } else { 0 });
         text.append_range(Str.push(Str.clone(c.here), '/'), path, from, Str.len(path))
       };
       let r = vfd.all_fit(c.patterns, name, 0);
@@ -321,22 +321,40 @@ proc vfd.complain(s: Str) -> i64 {
   1
 }
 
-// Whether a letter in `p` is a capital one, but for those behind a `\`.
+// Whether a letter in `p` is a capital one.
 fn vfd.has_capital(ref p: Str, i: i64) -> Bool where 0 <= i decreases Str.len(p) - i {
-  if i < Str.len(p) {
-    let c = p[i];
-    if c == '\\' && i < Str.len(p) - 1 {
-      vfd.has_capital(p, i + 2)
-    } else {
-      'A' <= c && c <= 'Z' || vfd.has_capital(p, i + 1)
-    }
-  } else {
-    false
-  }
+  i < Str.len(p) && ('A' <= p[i] && p[i] <= 'Z' || vfd.has_capital(p, i + 1))
 }
 
-fn vfd.some_capital(ref v: vec.Vec(Str), i: i64) -> Bool where 0 <= i decreases vec.len(v) - i {
-  i < vec.len(v) && (vfd.has_capital(v[i], 0) || vfd.some_capital(v, i + 1))
+fn vfd.is_capital(c: i64) -> Bool { 'A' <= c && c <= 'Z' }
+
+// Whether one of the texts asks for a capital letter, `how` as below. As in fd, an expression does if one of its ranges of characters begins
+// or ends with one: `\x46` and `\w` do, `.` and the name of a group do not.
+proc vfd.some_capital(ref v: vec.Vec(Str), how: i64) -> Bool {
+  loop (i: i64 = 0) -> Bool where 0 <= i {
+    if vec.len(v) <= i {
+      break(false)
+    } else {
+      let has = if how != 0 {
+        vfd.has_capital(v[i], 0)
+      } else {
+        match regex.compile_with(v[i], false, false) {
+          bad(_, why) => {
+            Str.drop(why);
+            false
+          },
+          ok(r) => {
+            let has = vec.fold(
+              r.ranges, false, fn(has, ref x) => has || vfd.is_capital(x.lo) || vfd.is_capital(x.hi)
+            );
+            regex.free(r);
+            has
+          },
+        }
+      };
+      if has { break(true) } else { continue(i + 1) }
+    }
+  }
 }
 
 // `fault`: what is wrong, or nothing.
@@ -352,7 +370,17 @@ proc vfd.patterns_of(texts: vec.Vec(Str), how: i64, fold: Bool) -> vfd.Patterns 
       continue(i + 1, x)
     } else {
       let patterns(v, fault) = x;
-      if how == 1 {
+      let why = if how == 1 { walk.ignore.glob_fault(texts[i]) } else { "" };
+      let bad = Str.len(why) != 0;
+      let fault = if bad {
+        json.push_all(json.push_all(fault, $"error parsing glob '{texts[i]}': "), why)
+      } else {
+        Str.drop(why);
+        fault
+      };
+      if bad {
+        continue(i + 1, vfd.Patterns.patterns(v, fault))
+      } else if how == 1 {
         let v = vec.push(
           v,
           vfd.Pattern.globs(
@@ -539,28 +567,32 @@ proc vfd.extensions(texts: vec.Vec(Str)) -> vec.Vec(Str) {
   r
 }
 
-type vfd.Going : Own { going(c: vfd.Job, k: vfd.Sink, good: i64) }
+// `here` as in `vfd.Job`, and what is wrong, or nothing.
+type vfd.Found : Own { found(here: Str, fault: Str) }
+
+type vfd.Going : Own { going(c: vfd.Job, w: walk.Options, k: vfd.Sink, good: i64) }
 
 // Goes through the directories `paths`, or through the current one, and prints.
 proc vfd.run(
-  c: vfd.Job, ref w: walk.Options, ref paths: vec.Vec(Str), ref dir: Str, absolute: Bool,
-  dotted: Bool, one: Bool
+  c: vfd.Job, w: walk.Options, ref paths: vec.Vec(Str), ref dir: Str, absolute: Bool, dotted: Bool,
+  one: Bool
 ) -> i64 {
   match io.stdout() {
     error(code) => {
       vfd.free_job(c);
+      walk.free_options(w);
       vfd.complain($"the output cannot be written: {code}")
     },
     ok(h) => {
       let fresh = vfd.Sink.sink(option.Owned.some(io.writer(h)), vec.new(), 0, "");
       let all = std.max(vec.len(paths), 1);
-      let going(c, k, good) = loop (
-        i: i64 = 0, g: vfd.Going = vfd.Going.going(c, fresh, 0)
+      let going(c, w, k, good) = loop (
+        i: i64 = 0, g: vfd.Going = vfd.Going.going(c, w, fresh, 0)
       ) -> vfd.Going where 0 <= i {
         if all <= i || task.stopped(g.c.stop) {
           break(g)
         } else {
-          let going(c, k, good) = g;
+          let going(c, w, k, good) = g;
           let given = if i < vec.len(paths) { Str.clone(paths[i]) } else { "" };
           let there = if Str.len(dir) == 0 { Str.clone(given) } else { fs.join(dir, given) };
           let place = if Str.len(there) == 0 { "." } else { Str.clone(there) };
@@ -581,9 +613,19 @@ proc vfd.run(
             Str.drop(there);
             let k = k with { errors = json.push_all(k.errors, $"vfd: {given} is no directory\n") };
             Str.drop(given);
-            continue(i + 1, vfd.Going.going(c, k, good))
+            continue(i + 1, vfd.Going.going(c, w, k, good))
           } else {
-            let root = if absolute { walk.absolute(there) } else { Str.clone(there) };
+            let root = if absolute {
+              match walk.absolute(there) {
+                ok(root) => root,
+                error(code) => {
+                  io.eprint_line(json.push_all($"vfd: {there}: ", io.message(code)));
+                  Str.clone(there)
+                },
+              }
+            } else {
+              Str.clone(there)
+            };
             // What was given in front of `given` is not printed.
             let cut = if absolute || Str.len(dir) == 0 || text.byte_at(given, 0) == '/' {
               0
@@ -597,6 +639,16 @@ proc vfd.run(
               colored, separator, _, old, end, limit, quiet, prune, _, loud, stop
             ) = c;
             Str.drop(old);
+            // As in fd, `--exclude` sees the paths from the first directory on.
+            let seen = if good != 0 {
+              Str.clone(w.root)
+            } else if absolute {
+              Str.clone(root)
+            } else {
+              text.slice(given, if text.starts_with(given, "./") { 2 } else { 0 }, Str.len(given))
+            };
+            let w = w with { front = cut, root = Str.concat(text.clear(w.root), seen) };
+            Str.drop(seen);
             let c = vfd.Job.job(
               patterns, extensions, full, here, kinds, exe, empty, least, sizes, times, colors,
               colored, separator, cut, front, end, limit, quiet, prune, device, loud, stop
@@ -608,13 +660,13 @@ proc vfd.run(
             Str.drop(root);
             Str.drop(there);
             Str.drop(given);
-            continue(i + 1, vfd.Going.going(c, k, good + 1))
+            continue(i + 1, vfd.Going.going(c, w, k, good + 1))
           }
         }
       };
-      let sink(w, held, count, errors) = k;
+      let sink(out, held, count, errors) = k;
       vfd.free_texts(held);
-      let code = match w {
+      let code = match out {
         none => 0,
         some(w) => match io.finish(w) {
           ok => 0,
@@ -625,6 +677,7 @@ proc vfd.run(
       Str.drop(errors);
       let quiet = c.quiet;
       vfd.free_job(c);
+      walk.free_options(w);
       if code != 0 && code != io.broken_pipe() {
         vfd.complain(json.push_all("the output: ", io.message(code)))
       } else if good == 0 || quiet && count == 0 {
@@ -759,7 +812,6 @@ proc main() -> i64 {
       let rules = !args.has(a, no_rules) && !everything;
       let git = rules && !args.has(a, no_git);
       let full = args.has(a, full);
-      let fold = args.has(a, fold) || !args.has(a, exact) && !vfd.some_capital(texts, 0);
       let how = if args.has(a, expression) {
         0
       } else if args.has(a, plain) {
@@ -769,6 +821,7 @@ proc main() -> i64 {
       } else {
         0
       };
+      let fold = args.has(a, fold) || !args.has(a, exact) && !vfd.some_capital(texts, how);
       // Somebody forgot the pattern: a name has no slash.
       let slashed = !full && 0 < vec.len(texts) && text.contains(texts[0], "/")
         && fs.exists(texts[0]);
@@ -797,6 +850,21 @@ proc main() -> i64 {
       )
         where 0 <= i {
         if i < vec.len(excluded) { continue(i + 1, vfd.rule(v, excluded[i])) } else { break(v) }
+      };
+      let fault = loop (i: i64 = 0, fault: Str = fault) -> Str where 0 <= i {
+        if i < vec.len(excluded) {
+          let s = Str.concat("!", excluded[i]);
+          let why = walk.ignore.fault(s);
+          Str.drop(s);
+          let fault = if Str.len(why) != 0 && Str.len(fault) == 0 {
+            json.push_all(fault, "Malformed exclude pattern: ")
+          } else {
+            fault
+          };
+          continue(i + 1, json.push_all(fault, why))
+        } else {
+          break(fault)
+        }
       };
       vfd.free_texts(excluded);
       let globs = if git { vfd.rule(globs, ".git/") } else { globs };
@@ -836,7 +904,18 @@ proc main() -> i64 {
       };
       let dir = args.or(a, dir, "");
       let absolute = args.has(a, absolute);
-      let here = if full { walk.absolute(dir) } else { "" };
+      let found = if full { walk.absolute(dir) } else { io.Text.ok("") };
+      let found(here, fault) = match found {
+        ok(here) => if here == "/" {
+          Str.drop(here);
+          vfd.Found.found("", fault)
+        } else {
+          vfd.Found.found(here, fault)
+        },
+        error(code) => vfd.Found.found(
+          "", json.push_all(json.push_all(fault, "the current directory: "), io.message(code))
+        ),
+      };
       let types = i64.and(set, 65535);
       let types = if types == 0 && i64.and(set, 65536) != 0 {
         i64.shl(1, fs.file())
@@ -852,7 +931,8 @@ proc main() -> i64 {
       let w = walk.Options.options(
         args.has(a, hidden) || everything, rules, !args.has(a, no_parent), git, rules,
         args.has(a, follow), if 0 <= same { same } else { args.int(a, most, 1000000000) }, false,
-        globs, vec.new(), false, vec.new(), vec.new(), extra, ".fdignore", true, task.share(stop)
+        globs, vec.new(), false, vec.new(), vec.new(), extra, ".fdignore", true, task.share(stop),
+        0, ""
       );
       let c = vfd.Job.job(
         patterns, vfd.extensions(args.texts(a, extensions)), full, here, types,
@@ -867,6 +947,7 @@ proc main() -> i64 {
       args.free_result(a);
       let status = if 0 < Str.len(fault) {
         vfd.free_job(c);
+        walk.free_options(w);
         vfd.complain(Str.clone(fault))
       } else {
         vfd.run(c, w, paths, dir, absolute, dotted, one)
@@ -874,7 +955,6 @@ proc main() -> i64 {
       Str.drop(fault);
       Str.drop(dir);
       vfd.free_texts(paths);
-      walk.free_options(w);
       status
     },
   }

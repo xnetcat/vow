@@ -441,7 +441,7 @@ proc vjq.run.index(ref src: Str, m: vjq.value.Memory, v: i64, k: i64) -> vjq.val
       vjq.run.element(m, v, i)
     };
     vjq.value.Made.made(m, r)
-  } else if t == 0 && (u == 4 || u == 3 || u == 0) {
+  } else if t == 0 && (u == 4 || u == 3) {
     vjq.value.Made.made(m, vjq.value.null())
   } else {
     let s = json.push_all(json.push_all("Cannot index ", vjq.value.kind_name(v)), " with ");
@@ -1108,6 +1108,13 @@ proc vjq.run.length(ref src: Str, m: vjq.value.Memory, v: i64) -> vjq.value.Made
   }
 }
 
+// Whether there is `nan` from `i` on and nothing else, in letters of any size and with a sign or without.
+proc vjq.run.says_nan(ref s: Str, i: i64) -> Bool {
+  let i = if text.byte_at(s, i) == '-' { i + 1 } else { i };
+  text.lower_byte(text.byte_at(s, i)) == 'n' && text.lower_byte(text.byte_at(s, i + 1)) == 'a'
+    && text.lower_byte(text.byte_at(s, i + 2)) == 'n' && vjq.read.blank(s, i + 3) == Str.len(s)
+}
+
 // The number that a string has between white space, as it is written there.
 proc vjq.run.to_number(ref src: Str, m: vjq.value.Memory, v: i64) -> vjq.value.Made {
   if vjq.value.is_number(v) {
@@ -1132,6 +1139,8 @@ proc vjq.run.to_number(ref src: Str, m: vjq.value.Memory, v: i64) -> vjq.value.M
       )
     } else if whole {
       vjq.value.Made.made(m, r)
+    } else if vjq.run.says_nan(s, from) {
+      vjq.value.of_float(m, vjq.value.nan())
     } else {
       vjq.value.Made.made(vjq.run.fail_one(src, m, v, " cannot be parsed as a number"), 0)
     };

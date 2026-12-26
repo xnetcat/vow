@@ -8,6 +8,7 @@ What is different from `wc`:
 - `-L` counts one column for every character beyond ASCII; `wc` counts two for Chinese ones and none for accents that stand alone.
 - Characters that Unicode has not assigned count as part of a word.
 - The locale is always UTF-8. In the locale `C`, `wc -m` counts bytes.
+- A name with a line feed is printed in quotes, as `wc` does it. If there is a `'` in it before the line feed, `wc` puts two more quotes in front, which mean nothing.
 - Errors are said in other words, on the standard error.
 
 ## Speed

@@ -1,7 +1,7 @@
 use super::*;
 
 /// What vjq says to a program that it does not run: the byte, and what is wrong there.
-const REFUSED: [(&str, u32, &str); 47] = [
+const REFUSED: [(&str, u32, &str); 46] = [
     ("1 as", 4, "the program ends too early"),
     ("$x", 0, "`$x` has no value here"),
     ("import \"a\" as a;1", 0, "`import` is not in vjq"),
@@ -41,7 +41,6 @@ const REFUSED: [(&str, u32, &str); 47] = [
     ("break $x", 6, "there is no `label $x`"),
     ("try", 3, "the program ends too early"),
     ("1 +", 3, "the program ends too early"),
-    ("@foo", 0, "`@foo` is not in vjq"),
     ("def f($a; g): 1; f(1)", 17, "`f/1` is not in vjq"),
     (". as [$a] ?// $b | $c", 19, "`$c` has no value here"),
     (".a = 1 = 2", 7, "`=` is not expected here"),
@@ -99,6 +98,28 @@ fn vjq_does_more(command: &(impl Fn() -> Command + Sync), files: &Path, step: us
     let (out, err, status) = say(&["-c", ".", "missing", "two.json"], b"");
     assert_eq!((out.as_str(), status), ("1\n[2]\n{\"a\":3}\n", Some(2)));
     assert_eq!(err, "vjq: error: could not open missing: no such file or directory\n");
+
+    // A mistake in a file is the end: the files behind it do not count, and are not even looked for.
+    std::fs::write(files.join("bad.json"), "0 }").expect("a file");
+    for (args, printed, status) in [
+        (&["-c", ".", "two.json", "bad.json", "two.json"][..], "1\n[2]\n{\"a\":3}\n0\n", 5),
+        (&["empty", "bad.json", "two.json"], "", 5),
+        (&["-c", ".", "bad.json", "missing"], "0\n", 5),
+        (&["-c", ".", "missing", "bad.json", "two.json"], "0\n", 2),
+        (&["-c", "[.,input_line_number]", "bad.json", "two.json"], "[0,0]\n", 5),
+        (&["-c", "input_filename", "bad.json", "missing", "two.json"], "\"bad.json\"\n", 5),
+        (&["-cs", ".", "bad.json", "two.json"], "", 5),
+        (&["-nc", "[inputs]", "bad.json", "two.json"], "", 5),
+        (&["-nc", "-s", "try input catch 7", "bad.json"], "7\n", 0),
+    ] {
+        let (out, err, got) = say(args, b"");
+        assert_eq!((out.as_str(), got), (printed, Some(status)), "{args:?}: {err}");
+        assert_eq!(err.contains("missing"), args[..3].contains(&"missing"), "{args:?}: {err}");
+    }
+
+    // The lines of a long text are counted once, not again for each of its values.
+    let many: String = (1..=150_000).map(|n| format!("{n}\n")).collect();
+    assert_eq!(say(&["-n", "last(inputs | [., input_line_number] | @json)"], many.as_bytes()).0, "\"[150000,150000]\"\n");
 
     // An option that is wrong stops before anything is read.
     for (args, why) in [

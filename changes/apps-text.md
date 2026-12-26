@@ -12,5 +12,4 @@
 
 ### Library
 
-- **`blake3`** makes BLAKE3 sums, of a text at once or of its parts.
-- `fs.set_mode` and `fs.set_owner` change the permissions and the owner of an open file. `fs.read_link` says where a symbolic link points.
+- `fs.set_mode` and `fs.set_owner` change the permissions and the owner of an open file.

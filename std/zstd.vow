@@ -1,0 +1,554 @@
+// Zstandard (RFC 8878), which packs better than gzip and is unpacked faster. `import "std/zstd.vow";`
+//
+// `zstd.compress(text, level)` and `zstd.decompress(text, most)`, and streams with the functions of `std/stream.vow` for data that comes
+// in pieces. Every frame that the program `zstd` writes is read, but for those that need a dictionary.
+//
+// Proved: that all places are in bounds and that every call ends. Tested: what comes out, against libzstd.
+
+import "std/io.vow";
+import "std/text.vow";
+import "std/simd.vow";
+import "std/lz.vow";
+import "std/checksum.vow";
+import "std/stream.vow";
+import "std/zstd_unpack.vow";
+import "std/zstd_pack.vow";
+
+fn zstd.reason(why: i64) -> Str {
+  if why == 1 {
+    "the data ends too early"
+  } else if why == 2 {
+    "a length is wrong"
+  } else if why == 3 {
+    "a copy from before the beginning"
+  } else if why == 4 || why == 5 {
+    "a table is wrong"
+  } else if why == 6 {
+    "a stream of bits is wrong"
+  } else if why == 7 {
+    "it needs a dictionary"
+  } else if why == 8 {
+    "it needs too much memory"
+  } else {
+    if why == 9 { "the checksum is wrong" } else { "no such format" }
+  }
+}
+
+// ----- Unpacking -----
+
+// What the header of a frame says. `sum`: whether a checksum follows the last block; `max`: the most that a block may have; `total`: how
+// long everything is, or -1.
+type zstd.Head { head(sum: Bool, max: i64, window: i64, total: i64) }
+
+// `phase`: 0 in front of a frame, 1 in front of a block, 2 behind the last one, 3 in something to skip, of which `left` bytes are to
+// come. `size`: what came out of this frame; `any`: whether there was a frame. Up to `most` bytes a copy may reach back. `whole`: nothing
+// is given away and `b` has everything; this frame begins at `from` there.
+type zstd.In : Own {
+  in(
+    input: Str, i: i64, ended: Bool, phase: i64, left: i64, any: Bool, most: i64, h: zstd.Head,
+    x: checksum.Xx, size: i64, z: zstd_unpack.State, cap: i64, b: Bytes(cap), at: i64, whole: Bool,
+    from: i64
+  ),
+}
+
+// How much work packing is: `fast` for what goes over a network or is packed often, `usual` for the rest.
+type zstd.Level { fast, usual }
+
+// `input` from `start` on is to be packed; `gone` bytes before it are not there any more. `phase`: 0 before the header, 1 after it, 2
+// behind the end.
+type zstd.Out : Own {
+  out(
+    long: Bool, t: zstd_pack.Tools, input: Str, start: i64, gone: i64, ended: Bool, phase: i64,
+    x: checksum.Xx
+  ),
+}
+
+type zstd.Stream : Own { unpacks(x: zstd.In), packs(x: zstd.Out) }
+
+fn zstd.long(level: zstd.Level) -> Bool {
+  match level {
+    fast => false,
+    usual => true,
+  }
+}
+
+fn zstd.packing(level: zstd.Level) -> zstd.Stream {
+  zstd.Stream.packs(
+    zstd.Out.out(zstd.long(level), zstd_pack.new(), "", 0, 0, false, 0, checksum.xxh64_start(0))
+  )
+}
+
+// For frames that need up to `window` bytes of what came before at hand, which is also about the memory that this takes.
+fn zstd.unpacking_within(window: i64) -> zstd.Stream {
+  zstd.Stream.unpacks(
+    zstd.In.in(
+      "", 0, false, 0, 0, false, window, zstd.Head.head(false, 0, 0, -1), checksum.xxh64_start(0),
+      0, zstd_unpack.new(), 0, Bytes.new(0, 0), 0, false, 0
+    ),
+  )
+}
+
+// With 128 MB at most, as the program `zstd` has it. A stream gets this much memory only when so much data came out.
+fn zstd.unpacking() -> zstd.Stream { zstd.unpacking_within(0x8000000) }
+
+fn zstd.free_in(x: zstd.In) -> Unit {
+  let in(input, _, _, _, _, _, _, _, x, _, z, cap, b, _, _, _) = x;
+  let _ = Str.drop(input);
+  let _ = checksum.drop(x);
+  let _ = zstd_unpack.drop(z);
+  Bytes.drop(b)
+}
+
+fn zstd.free_out(x: zstd.Out) -> Unit {
+  let out(_, t, input, _, _, _, _, x) = x;
+  let _ = zstd_pack.free(t);
+  let _ = Str.drop(input);
+  checksum.drop(x)
+}
+
+fn zstd.free(u: zstd.Stream) -> Unit {
+  match u {
+    unpacks(x) => zstd.free_in(x),
+    packs(x) => zstd.free_out(x),
+  }
+}
+
+fn zstd.feed(u: zstd.Stream, s: Str) -> zstd.Stream {
+  match u {
+    unpacks(x) => {
+      let in(input, i, ended, phase, left, any, most, h, x, size, z, cap, b, at, whole, from) = x;
+      zstd.Stream.unpacks(
+        zstd.In.in(
+          stream.behind(input, i, s), 0, ended, phase, left, any, most, h, x, size, z, cap, b, at,
+          whole, from
+        ),
+      )
+    },
+    packs(x) => {
+      let out(long, t, input, start, gone, ended, phase, x) = x;
+      zstd.Stream.packs(
+        zstd.Out.out(long, t, stream.behind(input, 0, s), start, gone, ended, phase, x)
+      )
+    },
+  }
+}
+
+fn zstd.end(u: zstd.Stream) -> zstd.Stream {
+  match u {
+    unpacks(x) => {
+      let in(input, i, _, phase, left, any, most, h, x, size, z, cap, b, at, whole, from) = x;
+      zstd.Stream.unpacks(
+        zstd.In.in(input, i, true, phase, left, any, most, h, x, size, z, cap, b, at, whole, from)
+      )
+    },
+    packs(x) => {
+      let out(long, t, input, start, gone, _, phase, x) = x;
+      zstd.Stream.packs(zstd.Out.out(long, t, input, start, gone, true, phase, x))
+    },
+  }
+}
+
+type zstd.Turned : Own { again(x: zstd.In), gives(r: stream.Step(zstd.Stream)) }
+
+fn zstd.wrong(x: zstd.In, why: i64) -> zstd.Turned {
+  let _ = zstd.free_in(x);
+  zstd.Turned.gives(stream.Step.bad(zstd.reason(why)))
+}
+
+fn zstd.lacks(x: zstd.In) -> zstd.Turned {
+  if x.ended {
+    zstd.wrong(x, 1)
+  } else {
+    zstd.Turned.gives(stream.Step.wants(zstd.Stream.unpacks(x)))
+  }
+}
+
+// The number in the `k` bytes from `i` on, the lowest first.
+fn zstd.number(ref s: Str, i: i64, k: i64) -> i64 {
+  let x = zstd_unpack.word(s, i);
+  if k == 8 { x } else { i64.and(x, i64.shl(1, 8 * k) - 1) }
+}
+
+fn zstd.at_frame(x: zstd.In) -> zstd.Turned {
+  let in(input, i, ended, phase, left, any, most, h, x, size, z, cap, b, at, whole, from) = x;
+  let have = Str.len(input) - i;
+  let magic = zstd.number(input, i, 4);
+  let flags = text.byte_at(input, i + 4);
+  let single = i64.and(flags, 32) != 0;
+  let k1 = if single { 0 } else { 1 };
+  let k2 = i64.shr_u(i64.shl(1, i64.and(flags, 3)), 1);
+  let k3 = i64.shl(1, i64.shr_u(flags, 6));
+  let k3 = if k3 == 1 && !single { 0 } else { k3 };
+  let n = 5 + k1 + k2 + k3;
+  if have <= 0 && ended && any {
+    let _ = zstd.free_in(
+      zstd.In.in(input, i, ended, phase, left, any, most, h, x, size, z, cap, b, at, whole, from)
+    );
+    zstd.Turned.gives(stream.Step.done())
+  } else if have < 4 {
+    zstd.lacks(
+      zstd.In.in(input, i, ended, phase, left, any, most, h, x, size, z, cap, b, at, whole, from)
+    )
+  } else if i64.shr_u(magic, 4) == 0x184d2a5 {
+    if have < 8 {
+      zstd.lacks(
+        zstd.In.in(input, i, ended, phase, left, any, most, h, x, size, z, cap, b, at, whole, from)
+      )
+    } else {
+      let left = zstd.number(input, i + 4, 4);
+      zstd.Turned.again(
+        zstd.In.in(input, i + 8, ended, 3, left, true, most, h, x, size, z, cap, b, at, whole, from)
+      )
+    }
+  } else if magic != 0xfd2fb528 || (4 < have && i64.and(flags, 8) != 0) {
+    zstd.wrong(
+      zstd.In.in(input, i, ended, phase, left, any, most, h, x, size, z, cap, b, at, whole, from),
+      10
+    )
+  } else if have < 5 || have < n {
+    zstd.lacks(
+      zstd.In.in(input, i, ended, phase, left, any, most, h, x, size, z, cap, b, at, whole, from)
+    )
+  } else {
+    let w = text.byte_at(input, i + 5);
+    let part = i64.shl(1, 7 + i64.shr_u(w, 3));
+    let total = if k3 == 0 {
+      -1
+    } else {
+      zstd.number(input, i + 5 + k1 + k2, k3) + (if k3 == 2 { 256 } else { 0 })
+    };
+    let window = if single { total } else { 8 * part + part * i64.and(w, 7) };
+    let dictionary = zstd.number(input, i + 5 + k1, k2) != 0;
+    let max = if window < 131072 { window } else { 131072 };
+    let _ = checksum.drop(x);
+    let x = zstd.In.in(
+      input, i + n, ended, 1, 0, true, most,
+      zstd.Head.head(i64.and(flags, 4) != 0, max, window, total), checksum.xxh64_start(0), 0,
+      zstd_unpack.again(z), cap, b, if whole { at } else { 0 }, whole, if whole { at } else { 0 }
+    );
+    if dictionary {
+      zstd.wrong(x, 7)
+    } else if k3 != 0 && total < 0 {
+      // More than anything has, and -1 would say that there is no length.
+      zstd.wrong(x, 2)
+    } else if window < 0 || (!whole && most < window) {
+      zstd.wrong(x, 8)
+    } else {
+      zstd.Turned.again(x)
+    }
+  }
+}
+
+fn zstd.same(ghost cap: i64, b: Bytes(cap), v: simd.u8x16, at: i64, end: i64) -> Bytes(cap)
+  where 0 <= at, end <= cap - 16, end <= 0x100000000000 decreases end - at + 16 {
+  if at < end { zstd.same(simd.u8x16.store(b, at, v), v, at + 16, end) } else { b }
+}
+
+// Room for `max` bytes more behind the `at` that are there, if everything is to stay. `total`: what the frame says of its length, or -1; `n`:
+// how long the input is. A frame that says very much for its length gets no more than twice what it had, and none gets more than is allowed,
+// `most`, and one block.
+fn zstd.more(
+  cap: i64, b: Bytes(cap), at: i64, from: i64, total: i64, max: i64, n: i64, most: i64
+) -> lz.Room {
+  let need = at + max + 128;
+  if need <= cap {
+    lz.Room.room(cap, b, at)
+  } else {
+    let all = if total <= 1024 * n { from + total + 131200 } else { 0 };
+    let size = if 2 * cap < all { all } else { 2 * cap };
+    let size = if size - 131200 < most { size } else { most + 131200 };
+    let buffer(now, b) = lz.grow(cap, b, at, if size < need { need } else { size });
+    lz.Room.room(now, b, at)
+  }
+}
+
+fn zstd.at_block(x: zstd.In) -> zstd.Turned {
+  let in(input, i, ended, phase, left, any, most, h, x, size, z, cap, b, at, whole, from) = x;
+  let head(_, max, window, total) = h;
+  let have = Str.len(input) - i;
+  let word = zstd.number(input, i, 3);
+  let kind = i64.and(i64.shr_u(word, 1), 3);
+  let n = i64.shr_u(word, 3);
+  let all = 3 + (if kind == 1 { 1 } else { n });
+  if have < 3 {
+    zstd.lacks(
+      zstd.In.in(input, i, ended, phase, left, any, most, h, x, size, z, cap, b, at, whole, from)
+    )
+  } else if max < n || kind == 3 {
+    zstd.wrong(
+      zstd.In.in(input, i, ended, phase, left, any, most, h, x, size, z, cap, b, at, whole, from),
+      if kind == 3 { 10 } else { 2 }
+    )
+  } else if have < all {
+    zstd.lacks(
+      zstd.In.in(input, i, ended, phase, left, any, most, h, x, size, z, cap, b, at, whole, from)
+    )
+  } else {
+    let room(now, b, at) = if whole {
+      zstd.more(cap, b, at, from, total, max, Str.len(input), most)
+    } else {
+      lz.room(cap, b, at, window, max)
+    };
+    let phase = if i64.and(word, 1) == 1 { 2 } else { 1 };
+    let j = i + 3;
+    if 0 <= i && 0 <= at && from <= at && 0 <= from && 0 <= n && n <= 131072
+      && j <= Str.len(input) - (if kind == 1 { 1 } else { n }) && at <= now - 40 - n
+      && now <= 0x100000000000 {
+      let block(z, b, to, why) = if kind == 0 {
+        zstd_unpack.Block.block(z, lz.bring(b, input, j, at, n), at + n, 0)
+      } else if kind == 1 {
+        let v = simd.u8x16.splat(text.byte_at(input, j));
+        zstd_unpack.Block.block(z, zstd.same(b, v, at, at + n), at + n, 0)
+      } else {
+        zstd_unpack.block(
+          z, input, j, j + n, now, b,
+          if 0 <= from && 0 <= window && window < at - from { at - window } else { from }, at, max
+        )
+      };
+      if why != 0 {
+        zstd.wrong(
+          zstd.In.in(
+            input, i, ended, phase, left, any, most, h, x, size, z, now, b, at, whole, from
+          ),
+          why
+        )
+      } else if at < to && to <= now {
+        // The sum needs the bytes as a text, too.
+        let piece = if h.sum || !whole { text.append_bytes("", now, b, at, to - at) } else { "" };
+        let x = if h.sum { checksum.xxh64_add(x, piece, 0, to - at) } else { x };
+        let size = size + to - at;
+        let x = zstd.In.in(
+          input, i + all, ended, phase, left, any, most, h, x, size, z, now, b, to, whole, from
+        );
+        if whole {
+          let _ = Str.drop(piece);
+          zstd.Turned.again(x)
+        } else {
+          zstd.Turned.gives(stream.Step.some(zstd.Stream.unpacks(x), piece))
+        }
+      } else {
+        zstd.Turned.again(
+          zstd.In.in(
+            input, i + all, ended, phase, left, any, most, h, x, size, z, now, b, at, whole, from
+          ),
+        )
+      }
+    } else {
+      zstd.wrong(
+        zstd.In.in(input, i, ended, phase, left, any, most, h, x, size, z, now, b, at, whole, from),
+        2
+      )
+    }
+  }
+}
+
+// Behind the last block of a frame.
+fn zstd.at_end(x: zstd.In) -> zstd.Turned {
+  let in(input, i, ended, phase, left, any, most, h, x, size, z, cap, b, at, whole, from) = x;
+  let head(sum, _, _, total) = h;
+  if sum && Str.len(input) - i < 4 {
+    zstd.lacks(
+      zstd.In.in(input, i, ended, phase, left, any, most, h, x, size, z, cap, b, at, whole, from)
+    )
+  } else {
+    let is = i64.and(checksum.xxh64_end(x), 0xffffffff);
+    let good = !sum || is == zstd.number(input, i, 4);
+    let i = if sum { i + 4 } else { i };
+    let x = zstd.In.in(
+      input, i, ended, 0, 0, any, most, h, checksum.xxh64_start(0), 0, z, cap, b,
+      if whole { at } else { 0 }, whole, if whole { at } else { 0 }
+    );
+    if good && (total == -1 || total == size) {
+      zstd.Turned.again(x)
+    } else {
+      zstd.wrong(x, if good { 2 } else { 9 })
+    }
+  }
+}
+
+fn zstd.skipping(x: zstd.In) -> zstd.Turned {
+  let in(input, i, ended, phase, left, any, most, h, x, size, z, cap, b, at, whole, from) = x;
+  let have = Str.len(input) - i;
+  if left <= have {
+    zstd.Turned.again(
+      zstd.In.in(input, i + left, ended, 0, 0, any, most, h, x, size, z, cap, b, at, whole, from)
+    )
+  } else {
+    zstd.lacks(
+      zstd.In.in(
+        input, i + have, ended, phase, left - have, any, most, h, x, size, z, cap, b, at, whole,
+        from
+      ),
+    )
+  }
+}
+
+fn zstd.turned(x: zstd.In) -> zstd.Turned {
+  let phase = x.phase;
+  if phase == 0 {
+    zstd.at_frame(x)
+  } else if phase == 1 {
+    zstd.at_block(x)
+  } else {
+    if phase == 2 { zstd.at_end(x) } else { zstd.skipping(x) }
+  }
+}
+
+// Every turn uses up a byte or changes the phase, so `turns` does not run out.
+fn zstd.next_in(x: zstd.In, turns: i64) -> stream.Step(zstd.Stream) decreases turns {
+  match zstd.turned(x) {
+    gives(r) => r,
+    again(x) => if 0 < turns {
+      zstd.next_in(x, turns - 1)
+    } else {
+      let _ = zstd.free_in(x);
+      stream.Step.bad(zstd.reason(10))
+    },
+  }
+}
+
+// ----- Packing -----
+
+// The distance that a copy may have, and 1/8 as many entries for hashes: 512 kB, or 2 MB.
+fn zstd.window(long: Bool) -> i64 { if long { 0x200000 } else { 0x80000 } }
+
+// Packs what there is when it is 256 kB, or the last of it.
+fn zstd.next_out(x: zstd.Out) -> stream.Step(zstd.Stream) {
+  let out(long, t, input, start, gone, ended, phase, x) = x;
+  let n = Str.len(input);
+  let end = if ended { n } else { start + i64.and(n - start, -131072) };
+  let window = zstd.window(long);
+  if phase == 2 {
+    let _ = zstd.free_out(zstd.Out.out(long, t, input, start, gone, ended, phase, x));
+    stream.Step.done()
+  } else if 0 <= start && start <= end && end <= n && end <= 0x1000000000000000
+    && (ended || 262144 <= n - start) {
+    // The header: a checksum follows, and how far copies reach.
+    let head = if phase == 0 {
+      if long { "\x28\xb5\x2f\xfd\x04\x58" } else { "\x28\xb5\x2f\xfd\x04\x48" }
+    } else {
+      ""
+    };
+    let x = checksum.xxh64_add(x, input, start, end);
+    let packed(t, piece) = zstd_pack.blocks(t, input, long, gone, window, start, end, ended, head);
+    if ended {
+      let sum = checksum.xxh64_end(x);
+      let x = zstd.Out.out(long, t, input, end, gone, true, 2, checksum.xxh64_start(0));
+      stream.Step.some(zstd.Stream.packs(x), deflate.push_bytes(piece, sum, 4))
+    } else {
+      // What no copy can reach goes away when there is as much of it as may stay.
+      let away = if 2 * window < end { end - window } else { 0 };
+      let input = if 0 < away { stream.behind(input, away, "") } else { input };
+      let x = zstd.Out.out(long, t, input, end - away, gone + away, false, 1, x);
+      stream.Step.some(zstd.Stream.packs(x), piece)
+    }
+  } else {
+    stream.Step.wants(zstd.Stream.packs(zstd.Out.out(long, t, input, start, gone, ended, phase, x)))
+  }
+}
+
+fn zstd.next(u: zstd.Stream) -> stream.Step(zstd.Stream) {
+  match u {
+    unpacks(x) => {
+      let turns = 4 * Str.len(x.input) + 16;
+      zstd.next_in(x, turns)
+    },
+    packs(x) => zstd.next_out(x),
+  }
+}
+
+// `s` as one frame, which says how long it is and has a checksum.
+fn zstd.compress(ref s: Str, level: zstd.Level) -> Str {
+  let n = Str.len(s);
+  let long = zstd.long(level);
+  let head = "\x28\xb5\x2f\xfd";
+  // One segment if a copy may reach all of it, or how far copies reach.
+  let window = zstd.window(long);
+  let one = n <= window;
+  let flags = 4 + (if one { 32 } else { 0 });
+  let head = if one {
+    if n < 256 {
+      deflate.push_bytes(head, flags + 256 * n, 2)
+    } else {
+      if n < 65792 {
+        deflate.push_bytes(head, flags + 64 + 256 * (n - 256), 3)
+      } else {
+        deflate.push_bytes(head, flags + 128 + 256 * n, 5)
+      }
+    }
+  } else {
+    let shape = if long { 0x58 } else { 0x48 };
+    if n < 0x100000000 {
+      deflate.push_bytes(head, flags + 128 + 256 * shape + 65536 * n, 6)
+    } else {
+      deflate.push_bytes(deflate.push_bytes(head, flags + 192 + 256 * shape, 2), n, 8)
+    }
+  };
+  let packed(t, out) = if n <= 0x1000000000000000 {
+    zstd_pack.blocks(zstd_pack.new(), s, long, 0, window, 0, n, true, head)
+  } else {
+    zstd_pack.Packed.packed(zstd_pack.new(), head)
+  };
+  let _ = zstd_pack.free(t);
+  deflate.push_bytes(out, checksum.xxh64(s, 0), 4)
+}
+
+fn zstd.all(x: zstd.In, most: i64, turns: i64) -> stream.Unpacked(most) decreases turns {
+  if most < x.at {
+    let _ = zstd.free_in(x);
+    stream.Unpacked.too_long()
+  } else if x.phase == 0 && x.any && Str.len(x.input) <= x.i {
+    let in(input, _, _, _, _, _, _, _, x, _, z, cap, b, at, _, _) = x;
+    let _ = Str.drop(input);
+    let _ = checksum.drop(x);
+    let _ = zstd_unpack.drop(z);
+    let s = text.truncate(Bytes.to_str(b), at);
+    if Str.len(s) <= most with fits {
+      stream.Unpacked.ok(s)
+    } else {
+      let _ = Str.drop(s);
+      stream.Unpacked.too_long()
+    }
+  } else {
+    match zstd.turned(x) {
+      again(x) => if 0 < turns {
+        zstd.all(x, most, turns - 1)
+      } else {
+        let _ = zstd.free_in(x);
+        stream.Unpacked.bad(zstd.reason(10))
+      },
+      gives(r) => match r {
+        bad(why) => stream.Unpacked.bad(why),
+        some(u, piece) => {
+          let _ = Str.drop(piece);
+          let _ = zstd.free(u);
+          stream.Unpacked.bad(zstd.reason(10))
+        },
+        wants(u) => {
+          let _ = zstd.free(u);
+          stream.Unpacked.bad(zstd.reason(1))
+        },
+        done => stream.Unpacked.bad(zstd.reason(10)),
+      },
+    }
+  }
+}
+
+// The text of all frames in `s`, if it has `most` bytes or fewer.
+fn zstd.decompress(ref s: Str, most: i64) -> stream.Unpacked(most) {
+  let n = Str.len(s);
+  let x = zstd.In.in(
+    text.slice(s, 0, n), 0, true, 0, 0, false,
+    if most < 0x100000000000 { most } else { 0x100000000000 }, zstd.Head.head(false, 0, 0, -1),
+    checksum.xxh64_start(0), 0, zstd_unpack.new(), 0, Bytes.new(0, 0), 0, true, 0
+  );
+  zstd.all(x, most, 4 * n + 16)
+}
+
+proc zstd.pack_file(level: zstd.Level, ref from: io.Handle, ref to: io.Handle) -> stream.Moved {
+  stream.through(zstd.packing(level), from, to, zstd.feed, zstd.end, zstd.next, zstd.free)
+}
+
+proc zstd.unpack_file(ref from: io.Handle, ref to: io.Handle) -> stream.Moved {
+  stream.through(zstd.unpacking(), from, to, zstd.feed, zstd.end, zstd.next, zstd.free)
+}

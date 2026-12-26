@@ -2280,3 +2280,263 @@ out	size
 out	top
 out	\x1b[1;36mup\x1b[0m
 status	0
+
+# Globs for paths below a directory that is named, broken globs, and when small and large letters differ.
+
+run	-E	/b	.	a
+out	a/size
+out	a/top
+out	a/up
+status	0
+
+run	-E	a/b	.	a
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+status	0
+
+run	-E	b/c	.	a
+out	a/b/
+out	a/size
+out	a/top
+out	a/up
+status	0
+
+run	-E	/b
+out	-dash
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+
+run	-E	a/b
+out	-dash
+out	UPPER/
+out	UPPER/Lower.Rs
+out	UPPER/lib.RS
+out	a/
+out	a/size
+out	a/top
+out	a/up
+out	a.b
+out	caf\xc3\xa9.txt
+out	dead
+out	empty/
+out	exact.bin
+out	flink
+out	inner/
+out	inner/a.gz
+out	inner/a.md
+out	inner/deep/
+out	inner/deep/a.log
+out	keep.gz
+out	large.bin
+out	link
+out	n
+out	l
+out	sp ace/
+out	sp ace/f.rs
+out	src/
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+
+run	-E	/b	.	a	src
+out	a/size
+out	a/top
+out	a/up
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+
+run	-E	/main.c	.	a	src
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+
+run	-E	/src	.	a	src
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	src/[x].c
+out	src/main.c
+out	src/main.h
+status	0
+
+run	-E	src/main.c	.	a	src
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+out	src/[x].c
+out	src/main.h
+status	0
+
+run	-E	c	.	a/b
+status	0
+
+run	-E	/c	.	a/b	a
+out	a/b/
+out	a/size
+out	a/top
+out	a/up
+status	0
+
+run	-E	/b	.	./a
+out	./a/size
+out	./a/top
+out	./a/up
+status	0
+
+run	--base-directory	a	-E	/b
+out	size
+out	top
+out	up
+status	0
+
+run	--base-directory	a	-E	/c	.	b
+status	0
+
+run	--base-directory	a	-E	b/c
+out	b/
+out	size
+out	top
+out	up
+status	0
+
+run	--base-directory	a	-p	a/b/c
+out	b/c/
+out	b/c/Y.TXT
+status	0
+
+run	--base-directory	a	-p	a/a
+status	0
+
+run	-E	!	.	a
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+status	0
+
+run	-E	/	.	a
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+status	0
+
+run	-E	{}	.	a
+out	a/b/
+out	a/b/c/
+out	a/b/c/Y.TXT
+out	a/size
+out	a/top
+out	a/up
+status	0
+
+run	-E	[z-a]
+status	1
+
+run	-E	[ab
+status	1
+
+run	-E	a\\
+status	1
+
+run	-E	{a,b
+status	1
+
+run	-g	[z-a]
+status	1
+
+run	-g	{a
+status	1
+
+run	-g	{a,}
+out	a/
+status	0
+
+run	[[:upper:]]ower
+out	UPPER/Lower.Rs
+status	0
+
+run	\\w+ower
+out	UPPER/Lower.Rs
+status	0
+
+run	\\x4cower
+out	UPPER/Lower.Rs
+status	0
+
+run	(?P<X>l)ower
+out	UPPER/Lower.Rs
+status	0
+
+run	[@-Z]ower
+out	UPPER/Lower.Rs
+status	0
+
+run	[^K]ower
+out	UPPER/Lower.Rs
+status	0
+
+run	\\Sower
+out	UPPER/Lower.Rs
+status	0
+
+run	-F	\\L
+status	0
+
+run	[a-z&&[^m]]ain
+status	0

@@ -306,7 +306,7 @@ fn texts_agree_with_rust() {
     assert_eq!(result, 0);
     compare(it.output(), "interpreter");
     let dir = Dir::new("texts");
-    for target in TARGETS {
+    for target in WITH_WASI {
         let ran = p.run::<&str>(target, &[], input.as_bytes(), &dir.0);
         assert_eq!(ran.status, Some(0), "{target:?}");
         compare(&ran.stdout, &format!("{target:?}"));
@@ -498,6 +498,12 @@ fn some_name(rng: &mut Rng) -> Vec<u8> {
 /// in the interpreter's world: also for names that are odd, too long, or not there.
 #[test]
 fn files_agree_with_rust() {
+    compare_files(&TARGETS, |name| name);
+    // Node takes `a/..` out of a path without looking whether there is an `a`.
+    compare_files(&[Target::Wasi], |name| if name.contains(&b'.') { b"a".to_vec() } else { name });
+}
+
+fn compare_files(targets: &[Target], change: impl Fn(Vec<u8>) -> Vec<u8>) {
     const OPERATIONS: [&str; 14] =
         ["read", "write", "append", "new", "patch", "copy", "rename", "mkdir", "mkdirs", "remove", "rmdir", "list", "stat", "exists"];
     let mut rng = Rng(11);
@@ -505,10 +511,10 @@ fn files_agree_with_rust() {
     let mut operations = Vec::new();
     for _ in 0..4000 {
         let op = *rng.pick(&OPERATIONS);
-        let a = some_name(&mut rng);
+        let a = change(some_name(&mut rng));
         let b = match op {
             // (The model cannot say which of two errors comes first when `b` is empty.)
-            "copy" | "rename" => Some(some_name(&mut rng)).filter(|b| !b.is_empty()).unwrap_or(b"b".to_vec()),
+            "copy" | "rename" => Some(change(some_name(&mut rng))).filter(|b| !b.is_empty()).unwrap_or(b"b".to_vec()),
             _ => (0..rng.below(6)).map(|_| rng.next() as u8).collect(),
         };
         let _ = writeln!(input, "{op} {} {}", encode(&a), encode(&b));
@@ -531,21 +537,25 @@ fn files_agree_with_rust() {
     let own_errors = cfg!(target_os = "macos");
     let compare = |got: &[&str], what: &str, any_error: bool| {
         assert_eq!(got.len(), want.len(), "{what}");
+        let mut wrong = String::new();
         for (i, (g, w)) in got.iter().zip(&want).enumerate() {
             // `c/` where `c` is a file: Rust says that it exists, the library that it is no directory.
             let alike = operations[i].0 == "mkdirs" && [g, &&w[..]].iter().all(|r| ["17", "20"].contains(r));
             let error = |r: &str| r.parse::<u32>().is_ok();
             let alike = alike || any_error && error(g) && error(w);
-            assert!(alike || g == w, "{what}: operation {i}, `{}`: {g} and not {w}", input.lines().nth(i).unwrap_or("?"));
+            if !alike && g != w {
+                let _ = writeln!(wrong, "operation {i}, `{}`: {g} and not {w}", input.lines().nth(i).unwrap_or("?"));
+            }
         }
+        assert!(wrong.is_empty(), "{what}:\n{wrong}");
     };
     compare(&world, "interpreter", own_errors);
-    for target in TARGETS {
+    for &target in targets {
         let dir = Dir::new("files");
         let ran = p.run::<&str>(target, &[], input.as_bytes(), &dir.0);
         assert_eq!(ran.status, Some(0), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
         let got: Vec<&str> = ran.text().lines().collect();
-        if own_errors && target != Target::Wasm {
+        if own_errors && matches!(target, Target::Native | Target::Plain) {
             let differs = got.iter().zip(&world).position(|(g, w)| g != w);
             let line = |i: usize| format!("operation {i}, `{}`: {} and not {}", input.lines().nth(i).unwrap_or("?"), got[i], world[i]);
             assert_eq!((got.len(), differs.map(line)), (world.len(), None), "{target:?}");
@@ -589,38 +599,96 @@ fn the_mode_and_the_owner_of_an_open_file() {
         let ran = p.run(target, &args, b"", &dir.0);
         assert_eq!((ran.status, ran.text()), (Some(0), &want[..]), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
     }
+
+    // WASI has neither: every call is the error 38, "function not implemented", and the file stays as it is. What the library refuses comes first.
+    let dir = Dir::new("modes-wasi");
+    let ran = p.run(Target::Wasi, &args, b"", &dir.0);
+    let want = "38 0 38 0\n".repeat(modes.len()) + &"22\n".repeat(6) + "38\n";
+    assert_eq!((ran.status, ran.text()), (Some(0), &want[..]), "{}", String::from_utf8_lossy(&ran.stderr));
 }
 
+/// Where a program runs, and paths without links, are what the system says, whatever `PWD` is. Rust's library says the same.
 #[test]
-fn what_a_symbolic_link_says() {
-    use std::os::unix::fs::symlink;
-    let long = ["n".repeat(200), "ü".repeat(100)].join("/");
-    let longest = "x/".repeat(500) + "x";
-    let names = ["to-file", "to-nothing", "to-directory", "long", "longest", "file", "directory", "nothing", "file/x", "to-link", ""];
-    let p = program("crates/cli/tests/outside/links.vow");
-    let (it, result) = p.interpret(|w| {
-        w.add_file("/file", "");
-        w.set_args(&["links", "file", "nothing"]);
-    });
-    // There are no links in the interpreter's world.
-    assert_eq!((result, &*String::from_utf8_lossy(it.output())), (0, "error 22\nerror 2\n"));
-    for target in TARGETS {
-        let dir = Dir::new("links");
-        std::fs::write(dir.0.join("file"), "x").expect("write");
-        std::fs::create_dir(dir.0.join("directory")).expect("mkdir");
-        for (name, says) in
-            [("to-file", "file"), ("to-nothing", "../no such\nfile"), ("to-directory", "directory/"), ("long", &long), ("longest", &longest), ("to-link", "to-file")]
-        {
-            symlink(says, dir.0.join(name)).expect("symlink");
-        }
-        let ran = p.run(target, &names, b"", &dir.0);
-        let want = names.map(|n| match std::fs::read_link(dir.0.join(n)) {
-            Ok(to) => format!("{} {}\n", to.as_os_str().len(), to.display()),
-            // An empty name would be the directory of the test.
-            Err(e) => format!("error {}\n", if n.is_empty() { 2 } else { e.raw_os_error().unwrap_or(0) }),
-        });
-        assert_eq!((ran.status, ran.text()), (Some(0), &want.concat()[..]), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+fn paths_without_links() {
+    let dir = Dir::new("paths");
+    let text = |path: &Path| path.to_str().expect("a text").to_string();
+    let here = dir.0.canonicalize().expect("a path").join("files");
+    std::fs::create_dir_all(here.join("a/b/c")).expect("directories");
+    std::fs::create_dir_all(here.join("x/y")).expect("directories");
+    std::fs::write(here.join("a/b/f"), "").expect("a file");
+    let long = format!("{}a/b", "./".repeat(1500));
+    let absolute = text(&here.join("a/b/../b/c"));
+    let links = [
+        ("a/up", ".."),
+        ("a/b/far", "../../x/y"),
+        ("x/y/back", "../../a/b/far"),
+        ("x/round", "round"),
+        ("x/one", "two"),
+        ("x/two", "one"),
+        ("x/none", "nowhere"),
+        ("x/slash", "../a//b/"),
+        ("x/long", &long),
+        ("x/root", &absolute),
+        ("link", "a/b"),
+    ];
+    for (path, to) in links {
+        std::os::unix::fs::symlink(to, here.join(path)).expect("a link");
     }
+    // One link after the other, as many as Linux follows, and one more.
+    for i in 0..42 {
+        let to = if i == 0 { "../a".to_string() } else { format!("l{}", i - 1) };
+        std::os::unix::fs::symlink(to, here.join(format!("x/l{i}"))).expect("a link");
+    }
+    // The third name is empty.
+    let names =
+        ". ..  / // /.. a/b/f a/b/f/ a/b/f/.. a/b/f/. a/b/far a/b/far/.. a/b/far/../y/back x/round x/one x/none x/none/.. x/slash/c \
+                 x/long/f x/root/.. x/root/../far/../../a link link/ link/../b x/l39 x/l41 a/up/a/up/a/./b//c/ missing missing/.. \
+                 a/b/c/../../../../files/x";
+    let names: Vec<&str> = names.split(' ').collect();
+    let shown = |r: io::Result<std::path::PathBuf>| match r {
+        Ok(path) => text(&path),
+        Err(e) => format!("error {}", e.raw_os_error().expect("a number")),
+    };
+    let p = program("crates/cli/tests/outside/paths.vow");
+    for run_in in [here.clone(), here.join("link"), here.join("x/root")] {
+        let real = run_in.canonicalize().expect("a path");
+        let mut want = shown(Ok(real.clone()));
+        for name in &names {
+            // Joined to a directory, an empty path would be the directory.
+            let full = if name.is_empty() { Path::new("").to_path_buf() } else { real.join(name) };
+            want += &format!("\n{}\n{}", shown(full.canonicalize()), shown(std::fs::read_link(&full)));
+        }
+        for target in TARGETS {
+            for pwd in ["/", "", &text(&run_in)] {
+                let ran = run(p.command(target).args(&names).current_dir(&run_in).env("PWD", pwd), b"");
+                assert_eq!(ran.status, Some(0), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+                // (What runs a module prints the result behind it.)
+                let got = ran.text().trim_end().trim_end_matches("\nmain: 0").to_string();
+                // Which of the errors it is, macOS and Rust's library say in another way.
+                let plain = |all: &str| match cfg!(target_os = "macos") {
+                    true => all.lines().map(|l| if l.starts_with("error") { "error" } else { l }).collect::<Vec<_>>().join("\n"),
+                    false => all.to_string(),
+                };
+                assert_eq!(plain(&got), plain(&want), "{target:?} in {}", run_in.display());
+            }
+        }
+    }
+    // The directory was removed: that is an error, and neither an empty text nor what `PWD` says.
+    for target in [Target::Native, Target::Plain] {
+        let exe = p.build(target);
+        let script = format!("mkdir gone; cd gone; rmdir ../gone; exec {} . ..", exe.display());
+        let ran = run(std::process::Command::new("sh").arg("-c").arg(script).current_dir(&here), b"");
+        let printed = ran.text();
+        assert_eq!(ran.status, Some(0), "{target:?}: {printed}");
+        assert!(printed.lines().next().is_some_and(|l| l.starts_with("error ")), "{target:?}: {printed}");
+        assert!(!printed.lines().any(|l| l.starts_with('/')), "{target:?}: {printed}");
+    }
+    // In the world of the interpreter there are no links.
+    let (it, _) = p.interpret(|w| {
+        w.add_file("/a", "");
+        w.set_args(&["paths", ".", "a", "b", "/"]);
+    });
+    assert_eq!(String::from_utf8_lossy(it.output()), "/\n/\nerror 22\n/a\nerror 22\nerror 2\nerror 2\n/\nerror 22\n");
 }
 
 // ----- Lines -----
@@ -698,7 +766,7 @@ fn lines_through_a_reader_and_a_writer() {
                 check(result, it.output(), it.world().file("/out"), "interpreter");
             }
         }
-        for target in TARGETS {
+        for target in WITH_WASI {
             for path in ["-", "out"] {
                 let ran = p.run(target, &[&most, path], input, &dir.0);
                 let file = std::fs::read(dir.path("out")).ok().filter(|_| path == "out");
@@ -712,7 +780,7 @@ fn lines_through_a_reader_and_a_writer() {
 #[test]
 fn slow_input() {
     let p = program("crates/cli/tests/outside/lines.vow");
-    for target in TARGETS {
+    for target in WITH_WASI {
         let mut child = p.command(target).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().expect("start");
         let mut to = child.stdin.take().expect("stdin");
         for piece in ["one\ntw", "o", "\n", "\nfour", "", " and more"] {
@@ -755,7 +823,7 @@ fn exact_numbers_of_bytes() {
         assert_eq!(String::from_utf8_lossy(it.output()), want);
     }
     let dir = Dir::new("exact");
-    for target in TARGETS {
+    for target in WITH_WASI {
         assert_eq!(p.run::<&str>(target, &[], input.as_bytes(), &dir.0).text(), want, "{target:?}");
     }
 }
@@ -791,9 +859,50 @@ fn times_of_files() {
     } else {
         assert!(far > 0, "this file system keeps no time after the year 2262");
     }
-    for target in TARGETS {
+    for target in WITH_WASI {
         let ran = program("crates/cli/tests/outside/files.vow").run::<&str>(target, &[], input.as_bytes(), &dir.0);
         assert_eq!(ran.text(), want, "{target:?}");
+    }
+}
+
+/// Who starts a program can give it streams that do not block: what is written there arrives whole though nobody reads it for a while, and to
+/// wait for input is no error. (A native program gets the system's error 11 where there is no input yet, as one in C does.)
+#[test]
+fn streams_that_do_not_block() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    let text = "import \"std/io.vow\";\nproc main() -> i64 {\n  match io.read_stdin() {\n    error(code) => code,\n    ok(s) => {\n      io.print_str(s);\n      \
+                Str.drop(s);\n      for i in 0..30000 { io.print_i64(i); }\n      0\n    },\n  }\n}\n";
+    let p = source("nonblocking.vow", text);
+    let want = "late\n".to_string() + &(0..30_000).map(|i| format!("{i}\n")).collect::<String>();
+    // As `vow.js` writes by itself, when nobody gives it an `output`.
+    let script = "const { loadVow } = await import(process.argv[1]); const app = await loadVow((await import('node:fs')).readFileSync(process.argv[2])); \
+                  process.exitCode = await app.main();";
+    let mut alone = std::process::Command::new("node");
+    alone.args(["--input-type=module", "-e", script]).arg(root().join("web/vow.js")).arg(p.build(Target::Loaded));
+    let commands =
+        [("native", p.command(Target::Native)), ("plain", p.command(Target::Plain)), ("WASI", p.command(Target::Wasi)), ("vow.js", alone)];
+    for (what, mut command) in commands {
+        let ends = || {
+            let (ours, theirs) = UnixStream::pair().expect("a pair");
+            theirs.set_nonblocking(true).expect("not to block");
+            (ours, std::process::Stdio::from(OwnedFd::from(theirs)))
+        };
+        let ((to, stdin), (mut from, stdout)) = (ends(), ends());
+        let mut to = Some(to);
+        let mut give = || to.take().map(|mut to| to.write_all(b"late\n").unwrap_or_else(|e| panic!("{what}: {e}")));
+        if matches!(what, "native" | "plain") {
+            give();
+        }
+        let mut child = command.stdin(stdin).stdout(stdout).spawn().expect("start");
+        drop(command); // which has their ends, too
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        give();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let mut got = String::new();
+        from.read_to_string(&mut got).expect("read");
+        assert_eq!(wait(&mut child, std::time::Duration::from_secs(60)), Some(0), "{what}: {} bytes", got.len());
+        assert!(got == want, "{what}: {} bytes and not {}", got.len(), want.len());
     }
 }
 
@@ -926,7 +1035,7 @@ fn arguments_environment_clocks_and_large_files() {
     let p = program("crates/cli/tests/outside/environment.vow");
     let want = "a\n\nx y\n\u{fc}\n--\na=b\n\nmissing\n0\n0\nend\n";
     let dir = Dir::new("environment");
-    for target in TARGETS {
+    for target in WITH_WASI {
         let ran = run(
             p.command(target)
                 .args(["a", "", "x y", "\u{fc}", "--"])
@@ -999,7 +1108,7 @@ fn odd_files() {
     if !linux {
         println!("skipped: a file of the system without a size, and /dev/full, which only Linux has");
     }
-    for target in TARGETS {
+    for target in WITH_WASI {
         let ran = wc.run(target, &["/dev/stdin", "empty", "/dev/null"], b"a b\n", &dir.0);
         assert_eq!((ran.status, ran.text()), (Some(0), "1 2 4 /dev/stdin\n0 0 0 empty\n0 0 0 /dev/null\n1 2 4 total\n"), "{target:?}");
         let ran = wc.run(target, &["."], b"", &dir.0);
@@ -1049,7 +1158,7 @@ fn examples_agree_with_the_tools_of_the_system() {
     let names: Vec<&str> = names.iter().map(|n| &n[..]).collect();
     let wc = program("examples/wc.vow");
     let grep = program("examples/grep.vow");
-    for target in TARGETS {
+    for target in WITH_WASI {
         for files in [&names[..], &names[..1], &names[3..7], &[]] {
             // The same but for the width of the columns.
             let columns = |ran: &Ran| ran.text().lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>();

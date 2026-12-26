@@ -624,7 +624,7 @@ proc vreplace.start(options: vec.Vec(posix.Option), rest: vec.Vec(Str)) -> i64 {
         let rules = !has("I");
         let w = walk.Options.options(
           has("H"), rules, rules, rules, rules, false, 1000000000, false, globs, vec.new(), some,
-          vec.new(), vec.new(), vec.new(), "", false, task.share(c.stop)
+          vec.new(), vec.new(), vec.new(), "", false, task.share(c.stop), 0, ""
         );
         vec.free_all(options, posix.Option.free);
         let status = if vec.len(rest) == 2 {

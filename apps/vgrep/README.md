@@ -30,8 +30,15 @@ On a screen it prints colours, headings and the numbers of lines, as ripgrep doe
 - Not there: `-P`, `-U`, `-z`, `-E`, `--pre`, `--type-add`, `--colors`, `--hyperlink-format`, `-j`, and a configuration file. `taskset` keeps it to fewer processors.
 - An option with a value can only come once, and of options that contradict each other the order does not count: `-N` wins over `-n`, `-s` over `-i`,
   `-x` over `-w`.
+- Many words, as `-F -f words` has them, are one expression, which ends with "the expression is too large" from about 1,000 words on and gets slow
+  before that. ripgrep takes any number of them.
+- With `-w` and `-x` and with several `-e` each expression has to be complete by itself: `a)|(b` is refused.
+- An expression can have `(?i)`, `(?m)`, `(?s)`, but not `(?x)`, `(?U)` or `\pL`; these are refused with an error.
 - Files in UTF-16 are taken for binary files. In a directory a file with a zero byte in its first 4 MB is left out;
   behind that, what was found before is printed with the warning of ripgrep. There the limit is 64 KB. With `-l` both stop at the first match.
+- A rule in a `.gitignore` that is no glob counts nothing, without a message. Braces can be in each other, which ripgrep 14.1 refuses. A
+  glob whose braces stand for more than a million characters, such as `{a,b}` 20 times, is refused, or counts nothing in a file.
+- Rules are read from files of at most 16 MB. A `.gitignore` that is a pipe or a device has none; ripgrep waits for it.
 - `core.excludesFile` of git is not read. A rule with a path in a `.gitignore` above the directory where the search
   begins holds there, as in git; in ripgrep 14.1 it does not.
 - `zz.*foo|fo+` finds all of `zz foo`, as in Perl; ripgrep 14.1 finds `foo`.

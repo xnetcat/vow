@@ -389,7 +389,8 @@ proc vbat.marks(ref old: Str, ref new: Str) -> Str {
 }
 
 proc vbat.changed(ref path: Str, ref s: Str) -> Str {
-  let full = walk.absolute(path);
+  // As in bat, the file to which a link leads.
+  let ok(full) = walk.absolute(path) else { error(_) => "" };
   let r = match vbat.indexed(full) {
     none => "",
     some(old) => {

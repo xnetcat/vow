@@ -3,6 +3,7 @@
 // Whatever is not as expected ends with `none`: a file without marks is better than one with wrong ones.
 import "std/fs.vow";
 import "std/gzip.vow";
+import "std/inflate.vow";
 import "std/option.vow";
 import "std/text.vow";
 import "std/vec.vow";
@@ -236,13 +237,8 @@ proc vbat.inflated(ref s: Str, from: i64, size: i64) -> Str {
   if i64.rem(head, 31) != 0 || i64.and(head, 3872) != 2048 || size < 0 || vbat.most() < size {
     ""
   } else {
-    let z = gzip.padded(s);
-    let both(t, st) = gzip.start(
-      z, gzip.new_tools(), gzip.limit(size), size, from + 2, 8 * Str.len(s)
-    );
-    gzip.free_tools(t);
-    Str.drop(z);
-    let state(_, b, at, _, why) = st;
+    let all(st, cap, b, at, _, why) = gzip.start(s, size, size, from + 2);
+    inflate.free(st);
     let r = text.truncate(Bytes.to_str(b), at);
     if why == 0 && Str.len(r) == size {
       r
