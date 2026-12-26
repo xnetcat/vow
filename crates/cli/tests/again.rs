@@ -864,9 +864,9 @@ fn what_the_library_derives_is_up_to_date() {
     ];
     let steps = [
         ("mark.vow", "Mark.column_integer", "Mark.column_text", true),
-        ("mark.vow", "Mark.column_text", "Mark.other", true),
+        ("mark.vow", "Mark.column_text", "Mark.column_real", true),
         ("user.vow", "mark: Mark", "mark: Mark @rename(\"points\")", true),
-        ("mark.vow", "Mark.of_value", "Mark.from", false),
+        ("mark.vow", "Mark.column_real", "Mark.other", false),
     ];
     step_by_step("again-row", &files, &steps, &[&["run", "main.vow"]]);
     let files = [

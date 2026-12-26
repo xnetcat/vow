@@ -7,7 +7,7 @@ type Level { low, high @rename("HIGH") } derive (row, show, eq)
 
 type Port = i64 where self in 1..65536 derive (row, show, eq)
 
-// Types of the program with functions written by hand: one says what its column is, the other does not.
+// Types of the program with functions written by hand.
 type Cents { cents(n: i64) } derive (eq, show)
 
 fn Cents.column_integer() -> Str { "integer" }
@@ -21,10 +21,14 @@ fn Cents.of_value(ref v: sql.Value) -> sql.As(Cents) {
 
 type Mark { mark(n: i64) } derive (eq, show)
 
-fn Mark.to_value(x: Mark) -> sql.Value { sql.of_int(x.n) }
+fn Mark.column_text() -> Str { "text" }
 
-fn Mark.of_value(ref v: sql.Value) -> sql.As(Mark) {
-  let n = sql.read_int(v)?;
+proc Mark.to_value(x: Mark) -> sql.Value { sql.Value.text($"m{x.n}") }
+
+proc Mark.of_value(ref v: sql.Value) -> sql.As(Mark) {
+  let s = sql.read_str(v)?;
+  let n = Str.len(s);
+  Str.drop(s);
   sql.As.ok(Mark.mark(n))
 }
 
@@ -93,7 +97,7 @@ proc says(k: i64, v: sql.Value, ref want: Str) -> Bool {
 // together when the program runs.
 fn the_columns_are_a_literal() -> Eq(
   Str, User.columns(),
-  "id integer not null primary key, full_name text not null, score real, active integer, level text check (level <> '{'), port integer, photo blob not null, nick text, more any not null, pay integer not null, mark any",
+  "\"id\" integer not null primary key, \"full_name\" text not null, \"score\" real, \"active\" integer, \"level\" text check (level <> '{'), \"port\" integer, \"photo\" blob not null, \"nick\" text, \"more\", \"pay\" integer not null, \"mark\" text",
 ) {
   auto
 }
@@ -101,7 +105,7 @@ fn the_columns_are_a_literal() -> Eq(
 proc test.the_columns() -> Bool {
   let s = User.columns();
   let r = s
-    == "id integer not null primary key, full_name text not null, score real, active integer, level text check (level <> '{'), port integer, photo blob not null, nick text, more any not null, pay integer not null, mark any";
+    == "\"id\" integer not null primary key, \"full_name\" text not null, \"score\" real, \"active\" integer, \"level\" text check (level <> '{'), \"port\" integer, \"photo\" blob not null, \"nick\" text, \"more\", \"pay\" integer not null, \"mark\" text";
   Str.drop(s);
   r
 }
@@ -195,7 +199,7 @@ proc test.a_cell_that_does_not_fit() -> Bool {
     && says(4, sql.Value.text("high"), "level: \"high\" is none of low, HIGH")
     && says(5, sql.Value.int(0), "port: this does not hold")
     && says(6, sql.Value.text("x"), "photo: ") && says(9, sql.Value.null, "pay: ")
-    && says(10, sql.Value.text("x"), "mark: ")
+    && says(10, sql.Value.int(3), "mark: ")
 }
 
 proc test.names_that_are_in_the_way() -> Bool {
@@ -250,4 +254,151 @@ proc test.a_default_is_not_a_field() -> Bool {
   Str.drop(a);
   Str.drop(b);
   r
+}
+
+// ----- What a database makes of the values -----
+
+type Zip : Own { zip(s: Str) } derive (free, eq)
+
+fn Zip.column_text() -> Str { "text" }
+
+fn Zip.to_value(ref x: Zip) -> sql.Value { sql.of_str(x.s) }
+
+fn Zip.of_value(ref v: sql.Value) -> sql.As(Zip) {
+  let s = sql.read_str(v)?;
+  sql.As.ok(Zip.zip(s))
+}
+
+// Choices that are owned, choices with a condition, and a condition on a type whose functions are procs.
+type Mood : Own { calm, wild } derive (free, eq, row)
+
+const LIMIT: i64 = 3;
+
+type State { blocked where false, ready, few where LIMIT < 9 } derive (eq, show, row)
+
+type Long = Mark where 1 < self.n derive (eq, show, row)
+
+// Words of SQL, words that only one database has, and a name with a capital, which are all names of columns.
+type Wide : Own {
+  wide(
+    order: i64 @column("primary key"),
+    raw: sql.Value,
+    zip: Zip,
+    mood: Mood,
+    maybe: option.Owned(Mood),
+    state: State,
+    long: Long,
+    userId: i64,
+    raise: i64 @rename("autoincrement"),
+    left: i64,
+    select: i64,
+    system_user: f64,
+  ),
+} derive (free, eq, row)
+
+proc made(ref c: sql.Conn) -> sql.Done {
+  let columns = Wide.columns();
+  let table = $"create table wide({columns})";
+  Str.drop(columns);
+  let r = sql.script(c, table);
+  Str.drop(table);
+  r
+}
+
+proc says_no(e: sql.Error) -> Bool {
+  let s = sql.message(e);
+  io.eprint_line(Str.clone(s));
+  Str.drop(s);
+  false
+}
+
+// Whether a row with `raw` and `zip` is the same behind the database.
+proc is_kept(ref c: sql.Conn, n: i64, raw: sql.Value, zip: Str) -> Bool {
+  let x = Wide.wide(
+    n, raw, Zip.zip(zip), Mood.wild, option.Owned.some(Mood.calm), State.ready, Mark.mark(2), 7, 8,
+    9, 10, 0.1
+  );
+  let id = sql.insert(c, "wide", Wide.columns(), Wide.to_row(x));
+  let where_ = sql.bind(sql.none(), sql.of_int(n));
+  let q = "select * from wide where \"order\" = ?";
+  let found = sql.first(c, q, where_, Wide.columns(), Wide.of_row);
+  Str.drop(q);
+  let r = match id {
+    ok(n) => true,
+    error(e) => says_no(e),
+  };
+  let r = match found {
+    error(e) => says_no(e),
+    ok(found) => match found {
+      none => false,
+      some(y) => {
+        let same = Wide.eq(x, y);
+        Wide.free(y);
+        r && same
+      },
+    },
+  };
+  if !r { io.eprint_line($"row {n} is another one") }
+  Wide.free(x);
+  r
+}
+
+proc test.every_value_is_kept() -> Bool {
+  let c = sqlite.memory();
+  let there = match made(c) {
+    ok => true,
+    error(e) => says_no(e),
+  };
+  let parts = text.to_vec(text.split("007|01234|1.0|1e3| 12 |12345678901234567890||x", "|"));
+  let r = for i in 0..vec.len(parts) with r: Bool = there {
+    is_kept(c, i, sql.of_str(parts[i]), Str.clone(parts[i])) && r
+  };
+  vec.free_all(parts, Str.drop);
+  let real = is_kept(c, 100, sql.Value.real(3.0), "");
+  let int = is_kept(c, 101, sql.Value.int(3), "");
+  let null = is_kept(c, 102, sql.Value.null, "");
+  let blob = is_kept(c, 103, sql.Value.blob("1"), "");
+  sql.close(c);
+  r && real && int && null && blob
+}
+
+proc state_of(s: Str) -> Str {
+  let v = sql.Value.text(s);
+  let r = match State.of_value(v) {
+    ok(x) => $"{x}",
+    error(why) => why,
+  };
+  sql.Value.free(v);
+  r
+}
+
+proc test.a_choice_with_a_condition() -> Bool {
+  let blocked = state_of("blocked");
+  let ready = state_of("ready");
+  let few = state_of("few");
+  let other = state_of("other");
+  let r = blocked == "this does not hold: false" && ready == "ready" && few == "few"
+    && other == "\"other\" is none of blocked, ready, few";
+  if !r { io.eprint_line($"{blocked}, {ready}, {few}, {other}") }
+  Str.drop(blocked);
+  Str.drop(ready);
+  Str.drop(few);
+  Str.drop(other);
+  r
+}
+
+// The names of a list of columns, in quotes or not.
+proc test.names_in_quotes() -> Bool {
+  let v = sql.names(
+    "\"id\" bigint, b double precision not null,\"a \"\"c, d\"\"\", \"é\" text, last"
+  );
+  let s = for name in v with s: Str = "" { std.append(s, $"{name}|") };
+  vec.free_all(v, Str.drop);
+  let r = s == "id|b|a \"c, d\"|é|last|";
+  if !r { io.eprint_line(Str.clone(s)) }
+  Str.drop(s);
+  let open = sql.names("\"a, b");
+  let r2 = vec.len(open) == 1;
+  vec.free_all(open, Str.drop);
+  r && r2
 }

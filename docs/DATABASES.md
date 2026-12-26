@@ -52,6 +52,21 @@ query. A name that a program chooses, such as that of a table, goes through `sql
 A type is a row when it has `T.columns`, `T.to_row` and `T.of_row`. `derive (row)` makes them ([`LIBRARY.md`](LIBRARY.md#stdrowvow)), and the first lines of `std/sql.vow` describe them for those who write them by hand. The columns of a query are found by their names,
 in any order. A missing column, a value of another type and an unexpected `null` are errors with the name of the column.
 
+### A table for a type
+
+`T.columns()` can stand in a `create table` of SQLite: `$"create table users({columns})"`. PostgreSQL has other types, so write the table by hand there, with the same names in quotes. `T.to_row` and `T.of_row` are for both.
+
+| Field | SQLite, `T.columns()` | PostgreSQL |
+|---|---|---|
+| `i64` | `integer` | `bigint`; an `integer` has 4 bytes, and a larger number is an error |
+| `f64` | `real` | `double precision`; **a `real` has 4 bytes, and the other digits are lost without an error** |
+| `Bool` | `integer` | `boolean` |
+| `Str`, a type of choices | `text` | `text` |
+| `sql.Blob` | `blob` | `bytea` |
+| `sql.Value` | no type: it keeps every value as it is | the type that you need |
+
+A table of SQLite that is `strict` wants a type for each column: write `any` for a `sql.Value` there. In a table that is not, `any` makes a number of the text `007`.
+
 | Function | What it does |
 |---|---|
 | `sql.exec(c, q, args)` | runs one statement; how many rows it changed |

@@ -1171,7 +1171,7 @@ proc read(ref names: Str, cells: vec.Vec(sql.Value)) {
   sql.Rows.free(rows)
 }
 
-// prints: id integer not null primary key, full_name text not null, level text, score real
+// prints: "id" integer not null primary key, "full_name" text not null, "level" text, "score" real
 // prints: 7 Ann admin
 // prints: this does not hold: 0 < Str.len(name)
 proc main() {
@@ -1189,15 +1189,25 @@ proc main() {
 
 | Made for `User` | What it is |
 |---|---|
-| `User.columns()` | the columns with their types, for a `create table` and for `sql.all` |
+| `User.columns()` | the columns with their types, for a `create table` of SQLite, and for `sql.all`, `sql.first` and `sql.insert` of every database |
 | `User.to_row(x)` | the fields as `sql.Value`s, for `sql.insert` |
 | `User.of_row(rows, i)` | row `i`, or why it is no `User`: the column and what was expected |
 
 `i64` and `Bool` are `integer`, `f64` is `real`, `Str` is `text`, `sql.Blob` is `blob`. An `option.Option` or `option.Owned` may be null, and any other column is `not null`. With `@default(e)` it may
-be null, and is then `e`. A type of choices is a text, and a type such as `type Port = i64 where ..` a number that is tested; both have `derive (row)`, too. A type of your own can be a field when it
-has `T.to_value(x)` and `T.of_value(v)`; its column is `any`, or what the name of a function says: `T.column_integer`, `T.column_real`, `T.column_text` or `T.column_blob`. `@rename("x")` is another name for a column or a choice, and `@column("unique")` stands behind the type of the column.
+be null, and is then `e`. A type of choices is a text, and a type such as `type Port = i64 where ..` a number that is tested; both have `derive (row)`, too. `@rename("x")` is another name for a column or a
+choice, and `@column("unique")` stands behind the type of the column. A condition after `where` is tested when a row is read.
 
-A name that is a word of SQL, such as `order`, does not compile: `@rename` gives another one. So no name has to be quoted. A condition after `where` is tested when a row is read.
+A type of your own can be a field when it has `T.to_value(x)`, `T.of_value(v)` and a function whose name says what its column is: `T.column_integer`, `T.column_real`, `T.column_text` or `T.column_blob`, as in
+`fn Zip.column_text() -> Str { "text" }`. It has to be the kind of value that `T.to_value` gives: SQLite makes the number 1234 of the text `01234` in a column that is `integer`. The column of a
+`sql.Value` has no type, so it keeps every value as it is, and may be null.
+
+**For PostgreSQL**, `User.columns()` is not what a `create table` needs: `real` and `integer` have 4 bytes there, so that an `f64` loses digits without an error. [`DATABASES.md`](DATABASES.md#a-table-for-a-type)
+says what to write.
+
+Every column stands in quotes in `User.columns()` and in `sql.insert`, so a word of SQL such as `order` can be a name, and `userId` keeps its capital. In a query of your own you write such a name in quotes:
+`select "order" from ..`, and with PostgreSQL also one with capitals. PostgreSQL has columns `ctid`, `xmin`, `xmax`, `cmin`, `cmax` and `tableoid` of its own in every table, and cuts names at 63 bytes.
+
+SQLite has no `NaN`: it keeps null for it, which a column `not null` refuses and an `option.Option(f64)` reads as `none`.
 
 ### `std/api.vow`, `std/api/wire.vow` and `std/api/page.vow`
 
