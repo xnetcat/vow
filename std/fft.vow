@@ -164,7 +164,7 @@ fn fft.short(n: i64, s: fft.Signal(n)) -> fft.Signal(n) where 0 <= n {
   s
 }
 
-fn fft.is_power(n: i64) -> Bool { i64.and(n, n - 1) == 0 }
+fn fft.is_power(n: i64) -> Bool { i64.and(n, n -% 1) == 0 }
 
 type fft.Size = i64 where 0 < self
 

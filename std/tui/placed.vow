@@ -412,7 +412,10 @@ proc placed.put_at(
 // The same in whole pixels.
 proc placed.px_at(ghost M: Type, ref d: draw.Draw(M), n: draw.Node, which: i64, other: i64) -> i64 {
   i64.div(
-    cells.between(-1000000000000, placed.put_at(d, n, which, other * 1000), 1000000000000), 1000
+    cells.between(
+      -1000000000000, placed.put_at(d, n, which, std.sat_mul(other, 1000)), 1000000000000
+    ),
+    1000
   )
 }
 

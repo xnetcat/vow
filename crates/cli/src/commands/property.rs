@@ -512,7 +512,8 @@ fn replay(asking: &mut Asking, choices: &[u64], mut report: Report) -> Outcome {
     Outcome { failure, stdout, stderr, report }
 }
 
-#[cfg(test)]
+// Without `sh`, as on Windows, there is nothing here to start.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::process::Command;

@@ -464,18 +464,18 @@ fn sqlite.is_wide(a: i64, b: i64) -> Bool {
   } else if b == -1 {
     a == -9223372036854775808
   } else {
-    let r = a * b;
+    let r = a *% b;
     if b == 0 { false } else { i64.div(r, b) != a }
   }
 }
 
 fn sqlite.add_wide(a: i64, b: i64) -> Bool {
-  let r = a + b;
+  let r = a +% b;
   i64.and(i64.xor(a, r), i64.xor(b, r)) < 0
 }
 
 fn sqlite.sub_wide(a: i64, b: i64) -> Bool {
-  let r = a - b;
+  let r = a -% b;
   i64.and(i64.xor(a, b), i64.xor(a, r)) < 0
 }
 
@@ -974,7 +974,8 @@ proc sqlite.moment(ref args: vec.Vec(sql.Value), i: i64) -> sqlite.When {
     match t {
       never => break(sqlite.When.never),
       at(ms) => if k in 0..vec.len(args) {
-        if sql.is_null(args[k]) {
+        // One step is less than 10^17, so a sum of them fits.
+        if sql.is_null(args[k]) || !(ms in - 4000000000000000000..4000000000000000000) {
           break(sqlite.When.never)
         } else {
           let m = sqlite.text_of(args[k]);
@@ -1450,7 +1451,7 @@ proc sqlite.in_base(n: i64, base: i64, big: Bool) -> Str {
     // The half of it is not negative.
     let half = i64.shr_u(n, 1);
     let up = i64.div(half, std.max(1, i64.shr_s(base, 1)));
-    let digit = n - up * base;
+    let digit = n -% up *% base;
     let letter = if digit < 10 {
       '0' + digit
     } else if big {
@@ -1609,7 +1610,7 @@ proc sqlite.directive(
   if c == 'd' || c == 'i' || c == 'r' {
     let n = sqlite.arg_int(args, k);
     let sign = if n < 0 { "-" } else if x.sign == 0 { "" } else { text.push_byte("", x.sign) };
-    let digits = sqlite.in_base(if n < 0 { -n } else { n }, 10, false);
+    let digits = sqlite.in_base(if n < 0 { 0 -% n } else { n }, 10, false);
     let end = Str.len(digits);
     let last = text.byte_at(digits, end - 1);
     let digits = if c != 'r' {

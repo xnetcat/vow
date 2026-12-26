@@ -22,3 +22,5 @@
 ### The standard library
 
 - `option.try_add`, `option.try_sub` and `option.try_mul` give an `Option`, `std.sat_add`, `std.sat_sub` and `std.sat_mul` the nearest number that fits.
+- `std/sqlite.vow`: `order by .. limit 9223372036854775807 offset 1` gives the rows and not none, and a very large negative `pragma cache_size` is a
+  large cache and not the smallest.

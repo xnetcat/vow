@@ -101,7 +101,7 @@ proc postgres.with_setting(o: postgres.Options, ref name: Str, value: Str) -> po
     let s = option.or(text.parse_i64(value), -1);
     Str.drop(value);
     let o = postgres.Options.options(
-      host, port, user, password, database, tls, roots, s * 1000000000, wait, program
+      host, port, user, password, database, tls, roots, std.sat_mul(s, 1000000000), wait, program
     );
     if 0 <= s && s <= 1000000 {
       postgres.Settings.ok(o)
@@ -1139,7 +1139,11 @@ proc postgres.numbered(ref q: Str) -> Str {
           if text.is_digit(text.byte_at(q, j)) { continue(j + 1) } else { break(j) }
         };
         let digits = text.slice(q, i + 1, to);
-        let own = if to == i + 1 { k + 1 } else { option.or(text.parse_i64(digits), 0) };
+        let own = if to == i + 1 {
+          std.sat_add(k, 1)
+        } else {
+          option.or(text.parse_i64(digits), 0)
+        };
         Str.drop(digits);
         continue(to, std.max(k, own), std.append(out, $"${own}"))
       } else {
@@ -1613,7 +1617,7 @@ type postgres.Heard : Own { some(x: postgres.Notice), none, error(e: sql.Error) 
 // The next thing that somebody said, or `none` when nobody said anything for `wait` nanoseconds. Other threads that use the
 // connection wait as long.
 proc postgres.wait(ref c: postgres.Conn, wait: i64) -> postgres.Heard {
-  let until = time.monotonic() + wait;
+  let until = time.after(time.monotonic(), wait);
   shared.use(c.s, until, proc(s, until) => {
     loop (s: postgres.State = s) -> shared.Did(postgres.State, postgres.Heard) {
       let state(w, tx, known, next, notes) = s;

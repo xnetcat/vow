@@ -298,7 +298,7 @@ proc gcm.hard_key(size: i64, ref s: Str) -> gcm.Key {
   let keys = loop (
     i: i64 = size, keys: Bytes(240) = keys, none: Bytes(240) = Bytes.new(240, 0), part: i64 = 0,
     round: i64 = 1
-  ) -> Bytes(240) {
+  ) -> Bytes(240) where 0 <= part && part <= i {
     if i < end {
       let last = gcm.word_of(keys, i - 1);
       let subbed(none, t) = if part == 0 {
@@ -310,7 +310,7 @@ proc gcm.hard_key(size: i64, ref s: Str) -> gcm.Key {
       };
       let t = if part == 0 { i64.xor(t, round) } else { t };
       let round = if part == 0 {
-        if round == 128 { 27 } else { i64.and(2 * round, 255) }
+        if round == 128 { 27 } else { i64.and(2 *% round, 255) }
       } else {
         round
       };
@@ -421,7 +421,7 @@ proc gcm.hard_tag(
   let sum = gcm.hard_absorb(Bytes.new(16, 0), powers, a, 0, m);
   Bytes.drop(a);
   let sum = gcm.hard_absorb(sum, powers, b, from, len);
-  let last = word.store_high(word.store_high(Bytes.new(16, 0), 0, 8 * m), 8, 8 * len);
+  let last = word.store_high(word.store_high(Bytes.new(16, 0), 0, 8 *% m), 8, 8 *% len);
   let sum = hard.done(hard.multiply_once(sum, powers, last, 0, 16));
   Bytes.drop(last);
   let c = gcm.counter(nonce, 1);

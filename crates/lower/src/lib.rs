@@ -689,7 +689,7 @@ fn lower_with(
     if let (Start::Page, Some(d)) = (start, par::page_waits(&program, &l.waits)) {
         return Err(vec![d]);
     }
-    let given = Given { env, own: view.own };
+    let given = Given { env, own: view.own, at: view.at };
     let left = order::turn_leaves(given, &program, &l.fns.in_memory, &l.sources);
     if let Some(d) = left.or_else(|| order::turn_in_turn(given, &program, &l.sources.made)) {
         return Err(vec![d]);

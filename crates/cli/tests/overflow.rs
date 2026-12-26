@@ -397,7 +397,7 @@ fn a_library_for_c() {
 fn every_target_is_built() {
     let dir = files("overflow-targets", &[("main.vow", GROWS)]);
     let (main, to) = (dir.path("main.vow"), dir.path("out"));
-    for target in ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64", "wasm"] {
+    for target in ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64", "windows-x86_64", "wasm"] {
         for options in [&[][..], &["--no-opt"]] {
             let args = ["build", s(&main), "--target", target, "-o", s(&to), "--no-cache"];
             let built = vow(&[&args[..], options].concat());
