@@ -596,3 +596,21 @@ fn a_question_mark_in_a_function() {
         assert!(code == "E2062" && said.contains("the measure of `H.free` is smaller here than that of `work`"), "{code} {said}");
     }
 }
+
+/// Where one member has an error, what the others say about their end is looked at with the calls that nobody wrote, too.
+#[test]
+fn an_error_in_one_member_makes_none_in_another() {
+    let src = "type H : Own { h(n: i64) }
+        type R { ok(n: i64), error(code: i64) }
+        proc get(n: i64) -> R { if n < 5 { R.ok(n) } else { R.error(n) } }
+        rec {
+          proc work(n: i64) -> R ends { let x = H.h(n); let v = get(n)?; let h(k) = x; R.ok(v) }
+          proc bad(n: i64) -> i64 { \"x\" }
+          proc H.free(x: H) { let h(n) = x; }
+        }";
+    let Err((code, said)) = elaborate(src) else { panic!("accepted") };
+    assert!(code == "E2002" && said.matches("code: ").count() == 1, "{said}");
+    let m = both(&src.replace("\"x\"", "n"));
+    let ends = m.decls.last().expect("the group").fns().map(|f| f.ends).collect::<Vec<_>>();
+    assert_eq!(ends, [vow_core::Ends::Always; 3]);
+}

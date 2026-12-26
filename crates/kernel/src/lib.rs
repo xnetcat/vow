@@ -1073,17 +1073,23 @@ impl Env {
         let measured = open.iter().filter_map(|o| Some((o.sig.name.clone(), o.sig.params.len(), o.sig.decreases.clone()?)));
         let measured: Vec<(Name, usize, TermRef)> = measured.collect();
         // Only a call that can come back needs a smaller measure. Which can is read from the bodies as they were written; but `x == y`
-        // may be a call of `A.eq` and a `?` one of `H.free`, which are only there afterwards. So the bodies are checked again until no member calls another one that nobody knew of.
-        // Each time there is a call more, and there are finitely many.
+        // may be a call of `A.eq` and a `?` one of `H.free`, which are only there afterwards. So the bodies are checked again until
+        // all measures were asked for that the calls in them need. Each time it is one more, and there are finitely many.
         let mut calls = ends::Group::new(&r.members().collect::<Vec<_>>());
+        let asked = |calls: &ends::Group| -> Vec<Vec<(Name, usize, TermRef)>> {
+            let others = |o: &Open| {
+                let circle = if o.sig.decreases.is_some() { calls.circle(&o.sig.name) } else { HashSet::new() };
+                measured.iter().filter(|(n, ..)| *n != o.sig.name && circle.contains(n)).cloned().collect()
+            };
+            open.iter().map(others).collect()
+        };
+        let mut others = asked(&calls);
         let shown = self.watch.as_ref().map_or(0, |w| w.passed.borrow().len());
         let (mut members, mut group) = loop {
             let mut members = Vec::new();
-            for o in &open {
+            for (o, others) in open.iter().zip(&others) {
                 let checked = self.on_own_budget(o.sig.span, |env| {
-                    let circle = calls.circle(&o.sig.name);
-                    let others = measured.iter().filter(|(n, ..)| *n != o.sig.name && circle.contains(n)).cloned().collect();
-                    let elab = env.check_body(o.clone(), Attempt { group: others, ..Attempt::new(env.budget.clone()) })?;
+                    let elab = env.check_body(o.clone(), Attempt { group: others.clone(), ..Attempt::new(env.budget.clone()) })?;
                     env.check_ownership(&elab)?;
                     Ok(elab)
                 });
@@ -1092,14 +1098,20 @@ impl Env {
                     Err(ds) => diags.extend(ds),
                 }
             }
-            if !diags.is_empty() {
-                break (members, calls);
-            }
             // As everybody reads it who gets the finished group.
             let group = ends::Group::new(&members.iter().collect::<Vec<_>>());
-            if !calls.add(&group) {
+            calls.add(&group);
+            if !diags.is_empty() {
+                // One failed. What the others say about their end is looked at with all calls that are known.
+                break (members, calls);
+            }
+            let now = asked(&calls);
+            let many = |all: &[Vec<(Name, usize, TermRef)>]| all.iter().map(|o| o.len()).collect::<Vec<_>>();
+            // There are only more calls than before, so as many are the same.
+            if many(&now) == many(&others) {
                 break (members, group);
             }
+            others = now;
             // The next time finds the same `?` again.
             if let Some(w) = &self.watch {
                 w.passed.borrow_mut().truncate(shown);
