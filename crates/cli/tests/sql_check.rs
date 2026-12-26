@@ -4,7 +4,14 @@
 //! The check is evaluated here by the kernel, as it is when a program is compiled. A program cannot run it: its values are recursive and
 //! not linear.
 
+mod outside;
+#[path = "db/random.rs"]
+mod random;
+
+use outside::{program, run, Dir, Target};
+use random::{Rng, Writer};
 use std::path::PathBuf;
+use std::process::Command;
 use std::rc::Rc;
 
 use vow_core::{Span, Term, TermRef};
@@ -210,4 +217,153 @@ fn queries_for_sqlite() {
 #[test]
 fn queries_for_postgres() {
     answers_of("postgres");
+}
+
+/// What a row type can say of a column, with the kinds of values that `sql.read_int` and so on take.
+const READ: [(&str, &str); 5] = [("integer", "i"), ("real", "ir"), ("text", "t"), ("blob", "x"), ("any", "irtx")];
+
+struct Asked {
+    /// The number of the schema, whose values can have other types than their columns.
+    schema: String,
+    odd: bool,
+    query: String,
+    kinds: Vec<i64>,
+    /// What a row type may say of the first column with a name that is alone.
+    says: Option<(usize, &'static str, bool)>,
+}
+
+/// The kinds of the values that a column of this type can have.
+fn letters(kind: i64) -> &'static str {
+    match kind & 15 {
+        0 => "irtx",
+        1 => "i",
+        2 => "ir",
+        3 => "t",
+        4 => "x",
+        _ => "",
+    }
+}
+
+/// An answer that the data gave and not the query: a key that is there already, or a sum that is too large.
+fn of_the_data(e: &str) -> bool {
+    let e = e.to_lowercase();
+    ["unique constraint failed", "unique:", "integer overflow", "out of range"].iter().any(|w| e.contains(w))
+}
+
+fn random_queries(seeds: std::ops::Range<u64>, each: usize) -> (usize, usize) {
+    let start = std::time::Instant::now();
+    let mut check = Check::new();
+    let ready = start.elapsed();
+    let (mut input, mut asked, mut all) = (String::new(), Vec::new(), 0);
+    for seed in seeds {
+        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let odd = r.one_in(4);
+        let schema = random::schema(&mut r, odd);
+        check.schema(&schema.text, false);
+        assert_eq!(parts(&check.told).0, "query.Told.told", "{}", schema.text);
+        input.push_str(&format!("S {}{}\n", schema.text, schema.rows));
+        for _ in 0..each {
+            all += 1;
+            let mut w = Writer::new(&mut r, &schema.tables);
+            let q = w.statement();
+            let params = w.params;
+            let given: Vec<i64> = params.iter().map(|p| given(p)).collect();
+            let Ok(kinds) = check.ask(&q, &given, "") else { continue };
+            // The row type of a program: a name that the first column gets, with a type that the check accepts.
+            let mut says = None;
+            if let (Some(_), Some(at)) = (kinds.first(), q.find(" as z0")) {
+                let _ = at;
+                let (ty, _) = READ[r.below(READ.len())];
+                let strict = r.one_in(2);
+                let columns = format!("z0 {ty}{}", if strict { " not null" } else { "" });
+                if check.ask(&q, &given, &columns).is_ok() {
+                    says = Some((0, ty, strict));
+                }
+            }
+            let mut line = format!("Q {q}");
+            for p in &params {
+                let small = p[..1].to_lowercase();
+                line.push_str(&if p.len() == 1 { "\tN".to_string() } else { format!("\t{small}{}", &p[1..]) });
+            }
+            input.push_str(&line);
+            input.push('\n');
+            asked.push(Asked { schema: format!("{seed}: {}{}", schema.text, schema.rows), odd, query: line, kinds, says });
+        }
+    }
+    let asking = start.elapsed();
+    let dir = Dir::new("sql-check");
+    let ours = program("crates/cli/tests/db/queries.vow").run::<&str>(Target::Native, &[], input.as_bytes(), &dir.0);
+    assert_eq!(ours.status, Some(0), "{}", String::from_utf8_lossy(&ours.stderr));
+    let mut both = vec![("std/sqlite.vow".to_string(), String::from_utf8_lossy(&ours.stdout).into_owned())];
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/db/queries.py");
+    match Command::new("python3").arg("-c").arg("import sqlite3").output() {
+        Ok(o) if o.status.success() => {
+            let real = run(Command::new("python3").arg("-W").arg("ignore").arg(script).env("PYTHONUTF8", "1"), input.as_bytes());
+            assert_eq!(real.status, Some(0), "{}", String::from_utf8_lossy(&real.stderr));
+            let text = String::from_utf8_lossy(&real.stdout).into_owned();
+            let (version, answers) = text.split_once('\n').expect("a version");
+            both.push((version.to_string(), answers.to_string()));
+        }
+        _ => eprintln!("python3 with sqlite3 is not installed: the queries run on std/sqlite.vow alone"),
+    }
+    println!("{ready:?} until the check was read, {asking:?} with all questions, {:?} with all answers", start.elapsed());
+    let mut faults = Vec::new();
+    for (by, text) in &both {
+        let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with("schema: ")).collect();
+        for l in text.lines().filter(|l| l.starts_with("schema: ")) {
+            faults.push(format!("{by}: {l}"));
+        }
+        assert_eq!(lines.len(), asked.len(), "{by}");
+        for (a, answer) in asked.iter().zip(&lines) {
+            if let Some(why) = fault(a, answer) {
+                faults.push(format!("{by}: {why}\n  {}\n  {:?}\n  {answer}\n  in {}", a.query, a.kinds, a.schema));
+            }
+        }
+    }
+    faults.sort_by_key(String::len);
+    let many = faults.len();
+    faults.truncate(12);
+    assert!(many == 0, "{many} faults in {} queries of {all}:\n{}", asked.len(), faults.join("\n"));
+    (asked.len(), all)
+}
+
+/// What is wrong with `answer`, a line of queries.vow or queries.py.
+fn fault(a: &Asked, answer: &str) -> Option<String> {
+    if let Some(e) = answer.strip_prefix("E ") {
+        return (!of_the_data(e)).then(|| "it does not run".to_string());
+    }
+    for row in answer.trim_start_matches('R').split(" ;").filter(|r| !r.is_empty()) {
+        let cells: Vec<&str> = row.split_whitespace().collect();
+        if cells.len() != a.kinds.len() {
+            return Some(format!("a row has {} columns", cells.len()));
+        }
+        // Where a column holds what is not of its type, nobody knows the type of a result.
+        if a.odd {
+            continue;
+        }
+        for (k, (cell, kind)) in cells.iter().zip(&a.kinds).enumerate() {
+            let c = &cell[..1];
+            if !(if c == "n" { kind & 16 != 0 || kind & 15 == 5 } else { letters(*kind).contains(c) }) {
+                return Some(format!("column {k} is {cell}"));
+            }
+        }
+        if let Some((k, ty, strict)) = a.says {
+            let takes = READ.iter().find(|r| r.0 == ty).expect("a type").1;
+            let c = &cells[k][..1];
+            if !(if c == "n" { !strict } else { takes.contains(c) }) {
+                return Some(format!("the row type says {ty} and gets {}", cells[k]));
+            }
+        }
+    }
+    None
+}
+
+/// With `VOW_QUERY_SEEDS=FROM..TO` for a longer run.
+#[test]
+fn what_is_accepted_runs() {
+    let range = std::env::var("VOW_QUERY_SEEDS").unwrap_or_else(|_| "0..40".into());
+    let (from, to) = range.split_once("..").expect("FROM..TO");
+    let (good, all) = random_queries(from.parse().expect("FROM")..to.parse().expect("TO"), 100);
+    println!("{good} of {all} queries were accepted, and ran");
+    assert!(good * 5 > all, "only {good} of {all} random queries are accepted");
 }

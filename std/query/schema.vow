@@ -189,7 +189,7 @@ fn query.generated_rule(post: Bool, always: Bool, st: query.Col, i: query.Toks) 
     query.Col.col(u.next, st.kind, st.null, true, always, st.main, st.alone, false)
   } else if query.is(t, query.AS) && query.is_sign(u, '(') {
     query.Col.col(
-      query.closed(u.next), if post { st.kind } else { 0 }, st.null, true, true, st.main, st.alone,
+      query.closed(u.next), st.kind, st.null, true, true, st.main, st.alone,
       false
     )
   } else {
@@ -226,7 +226,9 @@ fn query.col_step(post: Bool, counts: Bool, st: query.Col) -> query.Col {
     } else {
       query.go_to(st, t.next)
     }
-  } else if t.kind == 0 || t.kind == query.BAD {
+  } else if t.kind == 0 || t.kind == query.BAD
+    || !post && (query.is(t, query.GENERATED) || query.is(t, query.AS) || query.is(t, query.ON) && query.is(u, query.CONFLICT)) {
+    // std/sqlite.vow has no columns that are computed and no `on conflict` in a table.
     query.Col.col(st.i, st.kind, st.null, st.own, st.fixed, st.main, st.alone, true)
   } else if t.code == query.NOT {
     if query.is(u, query.IS_NULL) {

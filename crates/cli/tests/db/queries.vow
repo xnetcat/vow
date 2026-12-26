@@ -1,0 +1,138 @@
+// Runs queries on the SQLite of the library and says what kinds of values come back, for the generated test in sql_check.rs. Lines of
+// standard input, with tabs between the fields:
+//
+//   S SQL            a new empty database, on which SQL is run
+//   Q QUERY VALUE .. a query, in a transaction that is taken back. VALUE: `i5`, `r2.5`, `tabc`, `b1`, `xab`; `N` is null
+//
+// It answers a `Q` with one line: `E MESSAGE`, or `R` and the rows with a space before each cell and ` ;` behind each row. A cell is `n`,
+// `i5`, `r`, `tabc` or `xab`, where bytes that are no letters are left out.
+import "std/sqlite.vow";
+import "std/float.vow";
+import "std/io.vow";
+
+proc plain(ref s: Str) -> Str {
+  for i in 0..Str.len(s) with out: Str = "" {
+    let b = text.byte_at(s, i);
+    if b in '0'..='9' || b in 'a'..='z' || b in 'A'..='Z' { text.push_byte(out, b) } else { out }
+  }
+}
+
+proc value(ref s: Str) -> sql.Value {
+  let c = text.byte_at(s, 0);
+  let of = text.slice(s, 1, Str.len(s));
+  if c == 't' {
+    sql.Value.text(of)
+  } else if c == 'x' {
+    sql.Value.blob(of)
+  } else {
+    let v = if c == 'r' {
+      match float.parse(of) {
+        none => sql.Value.null,
+        some(x) => sql.Value.real(x),
+      }
+    } else if c == 'N' {
+      sql.Value.null
+    } else {
+      match text.parse_i64(of) {
+        none => sql.Value.null,
+        some(n) => sql.Value.int(n),
+      }
+    };
+    Str.drop(of);
+    v
+  }
+}
+
+proc cell(out: Str, ref v: sql.Value) -> Str {
+  match v {
+    null => std.append(out, " n"),
+    int(n) => std.append(out, $" i{n}"),
+    real(x) => std.append(out, " r"),
+    text(s) => std.append(std.append(out, " t"), plain(s)),
+    blob(s) => std.append(std.append(out, " x"), plain(s)),
+  }
+}
+
+proc failed(e: sql.Error) -> Str {
+  let s = sql.message(e);
+  let all = $"E {s}";
+  Str.drop(s);
+  all
+}
+
+proc run(ref c: sql.Conn, ref q: Str, values: vec.Vec(sql.Value)) -> Str {
+  match sql.run(c, q, values) {
+    error(e) => failed(e),
+    ok(r) => {
+      let wide = vec.len(r.names);
+      let out = for row in 0..r.count with out: Str = "R" {
+        let out = for k in 0..wide with out: Str = out {
+          let v = sql.cell(r, row, k);
+          let out = cell(out, v);
+          sql.Value.free(v);
+          out
+        };
+        std.append(out, " ;")
+      };
+      sql.Rows.free(r);
+      out
+    },
+  }
+}
+
+proc ask(ref c: sql.Conn, ref l: Str) {
+  let parts = text.to_vec(text.split(l, "\t"));
+  let values = for i in 1..vec.len(parts) with v: vec.Vec(sql.Value) = vec.new() {
+    vec.push(v, value(parts[i]))
+  };
+  if 0 < vec.len(parts) {
+    let begun = run(c, "begin", vec.new());
+    Str.drop(begun);
+    let s = run(c, parts[0], values);
+    let back = run(c, "rollback", vec.new());
+    Str.drop(back);
+    print_line(s);
+    Str.drop(s)
+  } else {
+    sql.free_values(values)
+  };
+  vec.free_all(parts, Str.drop)
+}
+
+proc line(c: sql.Conn, ref l: Str) -> sql.Conn {
+  let rest = text.slice(l, 2, Str.len(l));
+  let c = if text.byte_at(l, 0) == 'S' {
+    sql.close(c);
+    let c = sqlite.memory();
+    match sql.script(c, rest) {
+      ok => Unit.unit,
+      error(e) => {
+        let s = failed(e);
+        print_line($"schema: {s}");
+        Str.drop(s)
+      },
+    };
+    c
+  } else {
+    ask(c, rest);
+    c
+  };
+  Str.drop(rest);
+  c
+}
+
+proc main() -> i64 {
+  match io.read_stdin() {
+    error(code) => code,
+    ok(s) => {
+      let lines = text.to_vec(text.lines(s));
+      Str.drop(s);
+      let c = for i in 0..vec.len(lines) with c: sql.Conn = sqlite.memory() {
+        if Str.len(lines[i]) == 0 { c } else { line(c, lines[i]) }
+      };
+      vec.free_all(lines, Str.drop);
+      sql.close(c);
+      0
+    },
+  }
+}

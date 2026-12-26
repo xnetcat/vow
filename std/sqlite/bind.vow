@@ -2723,6 +2723,58 @@ rec {
     }
   }
 
+  // `group by 2`: column number `k` of the result, where `*` is as many as it stands for.
+  proc sqlite.bind_number(
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder,
+    ref v: vec.Vec(sqlite.Item), k: i64
+  ) -> sqlite.Coded {
+    loop (i: i64 = 0, left: i64 = k - 1, b: sqlite.Binder = b) -> sqlite.Coded where 0 <= i {
+      if i < vec.len(v) && 0 <= left {
+        let many = match v[i] {
+          star => true,
+          star_of(table) => true,
+          item(e, alias, words) => false,
+        };
+        if many {
+          let table = match v[i] {
+            star_of(table) => Str.clone(table),
+            _ => "",
+          };
+          let items(b, codes, names) = sqlite.all_columns(b, table, vec.new(), vec.new());
+          Str.drop(table);
+          vec.free_all(names, Str.drop);
+          let wide = vec.len(codes);
+          let c = if left in 0..vec.len(codes) {
+            sqlite.Code.clone(codes[left])
+          } else {
+            sqlite.no_code()
+          };
+          vec.drain(codes, sqlite.Code.free);
+          if left < wide {
+            break(sqlite.Coded.coded(b, c))
+          } else {
+            sqlite.Code.free(c);
+            continue(i + 1, left - wide, b)
+          }
+        } else if left == 0 {
+          match v[i] {
+            item(e, alias, words) => break(sqlite.bind_expr(s, q, b, e)),
+            _ => break(sqlite.Coded.coded(b, sqlite.no_code())),
+          }
+        } else {
+          continue(i + 1, left - 1, b)
+        }
+      } else {
+        break(
+          sqlite.Coded.coded(
+            sqlite.refuse(b, sql.Kind.wrong, $"`group by {k}`: there is no such column"),
+            sqlite.no_code()
+          )
+        )
+      }
+    }
+  }
+
   proc sqlite.bind_groups(
     ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, n: i64
   ) -> sqlite.Codes {
@@ -2742,20 +2794,9 @@ rec {
             lit(v) => if sqlite.is_int(v) { sqlite.int_of(v) } else { 0 },
             _ => 0,
           };
-          if k - 1 in 0..vec.len(q[n].items) {
-            let coded(b, c) = match q[n].items[k - 1] {
-              item(e, alias, words) => sqlite.bind_expr(s, q, b, e),
-              _ => sqlite.Coded.coded(
-                sqlite.refuse(b, sql.Kind.wrong, "`group by` with a number is about one column"),
-                sqlite.no_code()
-              ),
-            };
+          if number {
+            let coded(b, c) = sqlite.bind_number(s, q, b, q[n].items, k);
             continue(i + 1, b, vec.push(out, c))
-          } else if number {
-            continue(
-              i + 1, sqlite.refuse(b, sql.Kind.wrong, $"`group by {k}`: there is no such column"),
-              out
-            )
           } else {
             let coded(b, c) = sqlite.bind_expr(s, q, b, q[n].group[i]);
             continue(i + 1, b, vec.push(out, c))

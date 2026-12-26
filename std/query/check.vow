@@ -1700,6 +1700,35 @@ fn query.is_limit(e: query.Env, t: query.Tok) -> Bool {
     || t.kind == query.PARAM && query.is_whole(query.base(k)) && !query.may_null(k) && 0 < t.code
 }
 
+// The names of the select `deep` alone: SQLite finds no others in `group by` and `order by`.
+fn query.inner(sc: query.Scope, deep: i64) -> query.Scope {
+  match sc {
+    nil => sc,
+    entry(n, cols, main, null, d, apart, rest) => if d < deep {
+      query.Scope.nil
+    } else {
+      query.Scope.entry(n, cols, main, null, d, apart, query.inner(rest, deep))
+    },
+    alias(n, kind, sums, d, rest) => if d < deep {
+      query.Scope.nil
+    } else {
+      query.Scope.alias(n, kind, sums, d, query.inner(rest, deep))
+    },
+    mark(what, d, by, rest) => if d < deep {
+      query.Scope.nil
+    } else {
+      query.Scope.mark(what, d, by, query.inner(rest, deep))
+    },
+  }
+}
+
+fn query.has_sums(outs: query.Outs) -> Bool {
+  match outs {
+    nil => false,
+    out(n, sums, kind, table, bit, main, rest) => sums || query.has_sums(rest),
+  }
+}
+
 fn query.do_parts(
   e: query.Env, s: query.Look, sc: query.Scope, outs: query.Outs, step: i64, behind: query.Toks,
   i: query.Toks, seen: i64, rest: query.Work
@@ -1718,13 +1747,22 @@ fn query.do_parts(
       query.go(behind, 0, seen, then(2))
     } else {
       query.go(
-        u.next, 0, seen, query.Work.order(query.plain(sc), outs, true, false, then(2))
+        u.next, 0, seen,
+        query.Work.order(query.plain(query.inner(sc, s.deep)), outs, true, false, then(2))
       )
     }
   } else if query.is(t, query.HAVING) && step == 2 {
     query.go(t.next, 0, seen, query.Work.expr(sc, 1, query.Work.holds(t.from, then(3))))
   } else if query.is(t, query.ORDER) && by && step < 4 {
-    query.go(u.next, 0, seen, query.Work.order(sc, outs, false, s.distinct, then(4)))
+    // SQLite knows `count` and the like here when they stand before it, too.
+    let names = if e.post {
+      sc
+    } else if query.is_there(s.group) || query.has_sums(outs) {
+      query.inner(sc, s.deep)
+    } else {
+      query.plain(query.inner(sc, s.deep))
+    };
+    query.go(u.next, 0, seen, query.Work.order(names, outs, false, s.distinct, then(4)))
   } else if query.is(t, query.LIMIT) && step < 5 || query.is(t, query.OFFSET) && (step == 5
     || e.post && step < 5) {
     if query.is_limit(e, u) {
@@ -1997,6 +2035,18 @@ fn query.has_key(keys: query.Keys, bits: i64) -> Bool {
   }
 }
 
+// Whether `main` is the number of the row in SQLite, which it does not find in the key `bits` of several columns.
+fn query.has_number(cols: query.Cols, main: i64, bits: i64) -> Bool {
+  match cols {
+    nil => false,
+    col(n, kind, bit, note, rest) => if bit != 0 && bit == main {
+      query.has_bits(note, 4) && bits != main && query.has_bits(bits, main)
+    } else {
+      query.has_number(rest, main, bits)
+    },
+  }
+}
+
 fn query.do_conflict(
   e: query.Env, sc: query.Scope, cols: query.Cols, keys: query.Keys, main: i64, i: query.Toks,
   seen: i64, rest: query.Work
@@ -2013,7 +2063,8 @@ fn query.do_conflict(
     query.go(i, 0, seen, rest)
   } else if !query.is(u, query.CONFLICT) {
     query.odd(u)
-  } else if target && (names.state != 1 || !query.has_key(keys, names.bits)) {
+  } else if target && (names.state != 1 || !query.has_key(keys, names.bits)
+    || !e.post && query.has_number(cols, main, names.bits)) {
     query.stop(query.Verdict.no_key(a.from, query.last(query.closed(a.next))))
   } else if !query.is(do_, query.DO) {
     query.odd(do_)
