@@ -7,3 +7,6 @@
   the number of another. A row that a foreign key changes or takes away during the statement is looked at again.
 - SQLite: an index that names a column twice, `on t(b, b)`, hid rows from `where b = ..`, from joins and from `delete`.
 - SQLite: the first number for a new row after negative ones is the greatest plus one, as in SQLite. It was 1.
+- SQLite: a text in quotes that stands alone in an index, a `primary key` or a `unique` is the name of a column, as in the C library. `create index i on t('abc')` made a file that the C library could not open.
+  An index like `on t('email')`, where the column is there, had the text in it and not the column: drop it and create it again. `create` also refuses the other schemas that Vow took and the C library cannot
+  read: expressions in `primary key` and `unique`, `rowid` and `t.a` in an index, `decimal(x)`, and more than 2,000 columns. Files that have one are still read, and `drop index` now drops an index that cannot be read.

@@ -289,7 +289,9 @@ proc sqlite.create_index_on(
 ) {
   let read(x, of, why) = sqlite.read_index(s, words);
   let k = sqlite.rel_named(s, table);
-  let bad = sqlite.is_wrong(w, why) || sqlite.is_wrong(w, sqlite.unchangeable(s, table));
+  let many = sqlite.most_columns() < vec.len(x.terms);
+  let bad = sqlite.is_wrong(w, why) || sqlite.is_wrong(w, sqlite.unchangeable(s, table))
+    || many && sqlite.is_wrong(w, $"an index has at most {sqlite.most_columns()} columns");
   if !bad && k in 0..vec.len(s.rels) {
     let root = sqlite.new_tree(w.db, false);
     let x = x with { root = root };
@@ -326,10 +328,36 @@ proc sqlite.clear_named(ref w: sqlite.Work, ref kind: Str, ref name: Str) {
   sqlite.Held.free(rows)
 }
 
+// Whether the file has an index `name` that a `create index` made. The schema does not know those that cannot be read.
+proc sqlite.has_index(ref w: sqlite.Work, ref name: Str) -> Bool {
+  let none = vec.new(sql.Value);
+  let rows = sqlite.read_table(w.db, 1, 5, none);
+  vec.free(none);
+  let has = for i in 0..rows.count with has: Bool = false {
+    let a = sqlite.cell_text(rows, i, 0);
+    let b = sqlite.cell_text(rows, i, 1);
+    let words = sqlite.cell_text(rows, i, 4);
+    let here = a == "index" && words != "" && text.same_ignoring_case(b, name);
+    Str.drop(a);
+    Str.drop(b);
+    Str.drop(words);
+    has || here
+  };
+  sqlite.Held.free(rows);
+  has
+}
+
 proc sqlite.drop_named(
   ref w: sqlite.Work, ref s: sqlite.Schema, ref kind: Str, ref name: Str, maybe: Bool, foreign: Bool
 ) {
   let is = sqlite.kind_named(s, name);
+  // To drop an index that cannot be read is what makes its table usable again.
+  let is = if is == "" && kind == "index" && sqlite.has_index(w, name) {
+    Str.drop(is);
+    "index"
+  } else {
+    is
+  };
   let low = sqlite.lower(name);
   let own = text.starts_with(low, "sqlite_");
   Str.drop(low);
@@ -690,6 +718,10 @@ proc sqlite.add_column_to(
     Str.drop(rest);
     if twice {
       sqlite.wrong(w, $"`{table}` has a column `{t.columns[0].name}` already")
+    } else if sqlite.most_columns() <= n {
+      sqlite.wrong(w, $"a table has at most {sqlite.most_columns()} columns")
+    } else if !sqlite.is_type(t.columns[0].kind) {
+      sqlite.wrong(w, $"`{t.columns[0].kind}` is no type: numbers stand in its brackets")
     } else if 0 < vec.len(t.keys) {
       sqlite.wrong(w, "a column that is added later cannot be a key or unique")
     } else {
