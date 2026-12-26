@@ -1731,11 +1731,8 @@ fn every_operator_for_every_type_in_every_place() {
             let mut cases = vec![
                 (has, format!("fn cond{n}({params}) -> i64 where {and}{form} {{ 1 }}\n")),
                 (has, format!("fn law{n}({params}) -> Eq(Bool, {form}, {form}){only} {{ refl(Bool, {form}) }}\n")),
-                // The branch would move a borrowed string.
-                (
-                    has && *kind != Text && !(ty == "Str" && form.contains("if ")),
-                    format!("fn body{n}({params}) -> Bool{only} {{ {form} }}\n"),
-                ),
+                // A branch lends a string that is borrowed.
+                (has && *kind != Text, format!("fn body{n}({params}) -> Bool{only} {{ {form} }}\n")),
             ];
             if bounds.is_empty() {
                 let sort = if ty == "Str" { " : Own" } else { "" };
