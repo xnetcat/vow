@@ -405,7 +405,7 @@ mod here {
                     // `C:` alone is the directory that was used last on that disk for Windows, and the disk here.
                     let full = if *name == "C:" { r"C:\".into() } else { run_in.join(name) };
                     // Windows takes `f/..` for nothing, whatever `f` is.
-                    let gone = ["", "a/b/f/..", "missing/.."].contains(name);
+                    let gone = name.is_empty() || name.strip_suffix("/..").is_some_and(|front| !run_in.join(front).is_dir());
                     let place = format!("{name:?} in {}, {target:?}: {got:?}", run_in.display());
                     match std::fs::canonicalize(&full) {
                         Ok(p) if !gone => assert_eq!(got[0], ours(&p), "{place}"),

@@ -15,7 +15,7 @@ A program does the same as on the other targets. What of Windows shows through:
 | `/dev/null`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr` | work as elsewhere |
 | `/a` | is `a` on the disk that the program runs on, and `//a` is the same. `\\server\share\a` is on another machine. |
 | Permissions | only "read-only" of the owner's write permission. `fs.sync_path` of a file that is read-only gives the error 13: Windows lets only those store a file who may write to it. Sync it before, by the handle that wrote it (`fs.sync`). |
-| Links | `fs.link_metadata` sees them, and removing one leaves what it leads to. A junction is one, too. A disk that is mounted in a directory is none: `fs.read_link` gives the error 22 for it. |
+| Links | `fs.link_metadata` sees them, and removing one leaves what it leads to. A junction is one, too. The size of a link is 0; on Linux it is the length of what is written in it. A disk that is mounted in a directory is none: `fs.read_link` gives the error 22 for it. |
 | `fs.current_dir`, `fs.real_path`, `fs.read_link` | give paths with `/` between the names: `C:/a` and `\\server/share/a`. `fs.disk_end` says where the disk or the machine ends in one. `fs.real_path` takes what `fs.open` takes, also `src\a` and `\\?\C:\a`. |
 | The environment | has names in capitals: `PATH`, also where Windows has `Path` |
 | Arguments | are split as `CommandLineToArgvW` and the C library do; no `*` is replaced |
