@@ -1083,6 +1083,40 @@ proc test.at_the_end_of_the_text() -> Bool {
     && count("\\s+$", " ", 1000000, "a") == 0 && count("\\s+$", " a", 500000, " ") == 1
 }
 
+// Three matches that end where lines do, the last at the end of the text, with so many bytes before them and between them.
+proc at_line_ends(k: i64, gap: i64) -> Bool {
+  let before = times("0", k);
+  let between = times("0", gap);
+  let s = $"{before}  \n{between} \n0\n ";
+  Str.drop(before);
+  Str.drop(between);
+  let r = made("(?m) +$");
+  let v = regex.find_all(r, s);
+  let ok = vec.len(v) == 3 && v[0].from == k && v[0].to == k + 2 && v[1].from == k + 3 + gap
+    && v[1].to == k + 4 + gap && v[2].from == k + 7 + gap && v[2].to == Str.len(s);
+  vec.drop(v);
+  regex.free(r);
+  Str.drop(s);
+  ok
+}
+
+proc test.at_the_ends_of_lines() -> Bool {
+  let ok = all_ways("(?m)[a-z]+$", "ab c\n\nd e\nf", "3-4 8-9 10-11")
+    && all_ways("(?m)[a-z]+$", "ab \nc1", "") && all_ways("(?m)[a-z]*$", "ab\n\n1", "0-2 3-3 5-5")
+    && all_ways("(?m)^.*$", "ab\n\nc\n", "0-2 3-3 4-5 6-6")
+  // These can go on behind a line feed.
+  && all_ways("(?m)a[^b]*$", "xa\nc b\na", "1-2 7-8") && all_ways("(?m)a[^b]*$", "xa\nc\n b", "1-4")
+    && all_ways("(?m)\\s+$", "a \n \n b ", "1-4 7-8")
+    && all_ways("(?m)a\n?$", "a\n\na\nb", "0-2 3-4");
+  loop (k: i64 = 0) -> Bool {
+    if ok && k < 140 {
+      if at_line_ends(k, i64.rem(k * 31, 97)) { continue(k + 1) } else { break(false) }
+    } else {
+      break(ok)
+    }
+  }
+}
+
 fn parts_from(ref s: Str, ref g: vec.Vec(i64), k: i64, out: Str) -> Str
   where 0 <= k decreases vec.len(g) - k {
   if 2 * k < vec.len(g) && k < vec.len(g) {
