@@ -333,7 +333,7 @@ impl CachedEnv {
     fn added(&mut self, names: &[Name], decl: &Decl) -> Option<Hash> {
         let mut b = self.revisions(names).0.to_vec();
         for n in names {
-            b.extend(self.place(n, decl.span().file)?);
+            b.extend(self.law_place(n, decl.span().file)?);
         }
         Some(sha256(&b))
     }

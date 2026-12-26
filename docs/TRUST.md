@@ -4,7 +4,7 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 9,466 lines | accept a false proof, if the second checker does too |
+| `crates/kernel`, the type checker | 9,477 lines | accept a false proof, if the second checker does too |
 | the search for proofs, in `crates/kernel` too (not trusted) | 2,467 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 434 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
 | `crates/recheck`, the second checker | 7,131 lines | written separately; it checks every declaration that the first one accepts |
@@ -87,7 +87,7 @@ declaration, but for a mistake in `crates/cache` or in `units.rs`, `compared.rs`
 - **Numbers wrap around.** An overflow that only makes a number wrong is accepted, unless the program states a bound for it.
 - **A `proc` may not end**, unless it says `ends`: then both checkers proved that it does a finite number of steps, which leaves waiting for a channel or a
   socket for ever ([`LANGUAGE.md`](LANGUAGE.md) 5.12). One that says `forever` goes on only in loops with that word. `vow check --ends` lists the others, and `vow check --stack` says which recursion has no bound. A `fn` always ends. `vow test --schedules` runs a test in many
-  orders of its threads and finds deadlocks.
+  orders of its threads and finds deadlocks. `vow check --waits` lists where threads could wait for each other's locks, channels, cells and tokens in a circle, and says what it does not look at; that the list is complete is not checked a second time.
 - **Only what is stated is proved.** If a type says that the result is not less than either argument, a function that returns one more than both is accepted.
 - **The outside world.** What a file holds or a server answers is never a fact. Test it.
 - **The cryptography** is tested against OpenSSL and has not been audited. [TLS](TLS.md) says what it rests on.

@@ -1,7 +1,7 @@
 //! The diagnostic codes of the driver itself. `E4xxx` codes come from loading the files
 //! of a program (LANGUAGE.md 4.1) and from its packages (E4010 to E4089); the `E3xxx` codes here are about the chosen target;
 //! `E5050` is about what a program may reach, and `E5070` about what a test may in many orders of its threads.
-//! `E2700` and `E2701` are about the stack a program needs (`vow check --stack`).
+//! `E2700` and `E2701` are about the stack a program needs (`vow check --stack`), `E2709` about locks in an order.
 //! Codes are stable: never reuse or renumber one.
 
 /// An import that leads, through any chain of imports, back to the importing file.

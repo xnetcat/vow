@@ -2332,7 +2332,7 @@ used, `vow` takes that right away. If they can write to a cache with another nam
 ## 10. Tools
 
 ```sh
-vow check FILE [--window] [--ends] [--stack [--most BYTES]] [--json] [--watch] [--no-cache] [--no-recheck]
+vow check FILE [--window] [--ends] [--waits] [--stack [--most BYTES]] [--json] [--watch] [--no-cache] [--no-recheck]
 vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64|windows-x86_64] [-o OUT] [--window] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols] [--no-cache] [--no-recheck]
 vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads] [--small]
@@ -2391,6 +2391,26 @@ goes on `forever`: `serve` (t.vow:2:1): it has a loop that goes on `forever` (t.
 
 `--json` adds `ends`, a list of `{"name", "ends", "file", "line", "column", "open"}`: `ends` is `ends`, `forever` or `unknown`, and `open` has every such place as
 `{"what", "forever", "file", "line", "column"}`.
+
+### `vow check --waits`
+
+Lists where the program's files wait for another thread without a place in an order ([`THREADS.md`](THREADS.md) 4, `std/order.vow`), with the way
+to the operation that waits:
+
+```text
+2 places wait without a place in an order, so threads may wait for each other in a circle:
+  `keep` (t.vow:9:11): chan.recv
+  `count` (t.vow:21:1): shared.use -> shared.take_out -> chan.recv
+```
+
+If there is none, it says that every wait for a lock, a channel, a cell or a token has its place in an order, so that no threads wait for each
+other in a circle there. It looks at what `main` reaches, and with `--window` at what the window of a page does.
+
+A second list has the places that wait for something outside of the program while the thread may have a lock of `std/order.vow`: a
+connection, bytes from a socket, a file or a terminal. Who is to send them may need that lock.
+
+The last line says what is not looked at: a loop that asks again and again (`task.stopped`), writing, other processes, C,
+and what is waited for outside without a lock. `--json` adds `waits`, a list of `{"name", "file", "line", "column", "way", "outside"}`.
 
 ### `vow check --stack`
 
@@ -2933,6 +2953,9 @@ code is missing here):
 | `E2705` | A loop that says `ends` without a measure |
 | `E2706` | The second checker: a claim that a proc ends without a reason |
 | `E2707` | The second checker: a loop whose rounds do not get smaller as is claimed |
+| `E2708` | An `order.run` that a thread may reach inside of another one |
+| `E2709` | A turn or a lock of `std/order.vow` that a program makes itself |
+| `E2710` | A turn of `order.run` that is given to another thread or kept |
 | `E3001` | The program has no `main`; only a WebAssembly module may have `export`s alone |
 | `E3002` | `main` is not `proc main() -> i64` |
 | `E3003` | A function used at run time other than by passing it as an argument and calling it |

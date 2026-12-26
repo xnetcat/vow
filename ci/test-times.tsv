@@ -63,6 +63,7 @@ vow-cache:test:equivalence	33
 vow-lower:test:passing	31
 vow-lower:test:sorting	31
 vow-backend:test:turns	31
+vow-cli:test:order	36
 vow-cli:test:websocket	31
 vow-cli:test:v1	30
 vow-cli:test:window	55

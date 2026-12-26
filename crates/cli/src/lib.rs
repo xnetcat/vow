@@ -23,6 +23,7 @@ pub mod ends;
 pub mod load;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod measure;
+pub mod order;
 pub mod pkg;
 pub mod remember;
 pub mod render;
@@ -188,6 +189,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("fun.vow", include_str!("../../../std/fun.vow")),
     ("hash.vow", include_str!("../../../std/hash.vow")),
     ("shared.vow", include_str!("../../../std/shared.vow")),
+    ("order.vow", include_str!("../../../std/order.vow")),
     ("md.vow", include_str!("../../../std/md.vow")),
     ("mdtables.vow", include_str!("../../../std/mdtables.vow")),
     ("toml.vow", include_str!("../../../std/toml.vow")),
@@ -311,6 +313,8 @@ pub const FIRST_USER_FILE: u32 = STD_FILES.len() as u32;
 pub trait DeclChecker {
     /// Checks one declaration; same contract as [`Env::check_decl`].
     fn check_decl(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>>;
+    /// Same as [`Env::place`].
+    fn place(&mut self, checked: &Decl, at: Span);
     /// The environment of everything checked so far.
     fn env(&self) -> &Env;
     /// How many declarations were taken from a cache instead of being checked.
@@ -342,6 +346,10 @@ impl DeclChecker for Env {
         Env::check_decl(self, decl)
     }
 
+    fn place(&mut self, checked: &Decl, at: Span) {
+        Env::place(self, checked, at);
+    }
+
     fn env(&self) -> &Env {
         self
     }
@@ -358,6 +366,10 @@ impl DeclChecker for Env {
 impl DeclChecker for vow_cache::CachedEnv {
     fn check_decl(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
         vow_cache::CachedEnv::check_decl(self, decl)
+    }
+
+    fn place(&mut self, checked: &Decl, at: Span) {
+        vow_cache::CachedEnv::place(self, checked, at);
     }
 
     fn env(&self) -> &Env {
@@ -609,6 +621,12 @@ fn parse_for(loaded: &load::Loaded, tests: bool, cache: Option<vow_cache::Cache>
     Parsed { sources, diags, decls, derived, packages, foreign, libraries: loaded.ffi.clone() }
 }
 
+/// The rules about the whole of a program whose declarations are right, for each way of checking one. `own`: the files of the user.
+pub(crate) fn check_whole(env: &vow_kernel::Env, own: &HashSet<u32>) -> Vec<Diag> {
+    let window = env.decl(load::WINDOW_START).map(|_| load::WINDOW_START);
+    vow_lower::check_whole(env, &|file| own.contains(&file), window)
+}
+
 /// Parses the standard library and the loaded files, then checks every declaration in
 /// order. Nothing is checked when loading or parsing reported an error. When every
 /// declaration checks, the type of `main` (if there is one) and the signatures of `extern`s
@@ -654,9 +672,11 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     }
     // The rules for `main` (LANGUAGE.md 9.1), if the file has one, and those of the host
     // interface (9.4) for every `extern` and `export`, reachable or not, so that a program
-    // that checks is not refused for them by `build`.
+    // that checks is not refused for them by `build`. And those of `std/order.vow`.
     if diags.is_empty() {
-        diags.extend(vow_lower::check_interface(checker.env()));
+        let env = checker.env();
+        let own: HashSet<u32> = decls.iter().filter(|(user, _)| *user).map(|(_, d)| d.span().file).collect();
+        diags.extend(check_whole(env, &own));
     }
     let (axioms, laws) = axioms_used(checker.env(), &own);
     let packages = packages.into_values().collect();
@@ -706,7 +726,7 @@ impl Checking {
             return None;
         }
         // The only call to the checker.
-        let checked = vow_syntax::check_made(decl, from, |d| checker.check_decl(d));
+        let checked = vow_syntax::check_made(decl, from, checker, |c, d| c.check_decl(d), |c, d, at| c.place(d, at));
         let elaborated = match checked {
             Ok(d) => Some(d),
             Err(ds) => {
