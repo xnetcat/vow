@@ -216,7 +216,8 @@ pattern := "_" | IDENT | IDENT "(" pattern,* ")" | "true" | "false" | "-"? INT |
   `_`: `auto` still uses it when it is a fact (3.6). A ghost number says more than that something
   holds, and keeps its place in the pattern.
 - A variable of a pattern that is not used and has the name of a constructor without fields of
-  that type is `E2083`: `cons(x, nil)` would match every list.
+  that type is `E2083`: `cons(x, nil)` would match every list. Only patterns in the program count: a field `left: Way`
+  may be read and replaced when `Way` has a constructor `left`.
 - `let C(x, y) = e;` is for a type with one constructor. With more,
   `let C(x, y) = e else { arms };` has an arm for each other constructor (one without fields is
   written `let ok() = e else ..`). Such an arm is the value of the whole block, like a `return`
@@ -2149,9 +2150,11 @@ and the symbol. Whether the function in C is as the text says, nobody checks.
 The language server and the playground do not make this comparison.
 
 Accepted declarations are
-cached in `.vow-cache` (or `$VOW_CACHE_DIR`), keyed by the sources of both checkers; whoever can
-write there can make a program "check", and `--no-cache` checks everything from scratch.
-[`TRUST.md`](TRUST.md) lists all that is trusted.
+cached in `.vow-cache` (or `$VOW_CACHE_DIR`), keyed by the sources of both checkers, and so are whole
+files and whole runs. Only entries that were written with your key count, so a `.vow-cache` that came with
+somebody else's files is not used; `$VOW_CACHE_KEY` can hold a key for CI. `--no-cache` checks
+everything from scratch. If others can write to the cache or to a directory in it, that is not used, and `vow` says so.
+[TRUST.md](TRUST.md) says what is remembered, where the key is, and lists all that is trusted.
 
 ## 10. Tools
 
@@ -2287,6 +2290,8 @@ options, the limits on time and memory with those of `ulimit`, and `--cases` and
 changes nothing. These tests always run:
 
 - one that reaches the system (4.4) other than by printing, so also one with threads or a clock;
+- one that asks for something that can be another each time though it does nothing: `process.id`, a pipe, the size of a terminal, or what the processor
+  can do (`std/crypto/hard.vow`);
 - one with a hash in its hands (`T.hash`, `std/hash.vow`, `table.hash_str`, `html.key_text`, the slots of a table), which is another number in each process.
   Using the maps and sets, whose results do not depend on it, is fine;
 - one that failed the last time, and all with `--rerun`, `--no-cache` or `--replay`;
@@ -2295,7 +2300,7 @@ changes nothing. These tests always run:
 The lines before the last say why tests ran again: which declarations changed, that one failed the last time, or what makes it always
 run ([`TOOLS.md`](TOOLS.md)). `vow test --watch` runs again after each change of a file.
 
-Results are kept in the cache directory, `$VOW_CACHE_DIR` or `.vow-cache`, which is trusted like the checked declarations there. An entry that is damaged counts as none.
+Results are kept in the cache directory, `$VOW_CACHE_DIR` or `.vow-cache`, which is trusted like the checked declarations there. An entry that is damaged, or was written with the key of somebody else, counts as none.
 
 **A test with parameters** is a property: it has to hold for all values, and `vow test` makes 200 (`--cases N`) of them.
 

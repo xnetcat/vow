@@ -50,10 +50,11 @@ mod uses;
 mod value;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use vow_core::builtins::*;
+use vow_core::later::Later;
 use vow_core::{
     AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, Mult, Name, Param, RecDecl, Sort, Span, Term, TermRef,
     TypeConstDecl,
@@ -80,7 +81,8 @@ pub use stack::with_big_stack;
 #[derive(Clone)]
 pub struct Env {
     globals: Globals,
-    axioms: Vec<Name>,
+    /// Each with the number of axioms that [`Env::assume_later`] had given when it was declared.
+    axioms: Vec<(usize, Name)>,
     /// Names the kernel declared itself: the `f.unfold` lemma of each `decreases` function.
     derived: HashSet<Name>,
     tainted: bool,
@@ -287,10 +289,10 @@ pub struct Binding {
 }
 
 impl Env {
-    /// An environment containing the builtins of LANGUAGE.md section 5.2.
-    pub fn new() -> Env {
-        let mut env = Env {
-            globals: HashMap::new(),
+    /// An environment that has not even the builtins.
+    fn empty() -> Env {
+        Env {
+            globals: Globals::default(),
             axioms: Vec::new(),
             derived: HashSet::new(),
             tainted: false,
@@ -298,7 +300,12 @@ impl Env {
             watch: None,
             finds: None,
             ownership: None,
-        };
+        }
+    }
+
+    /// An environment containing the builtins of LANGUAGE.md section 5.2.
+    pub fn new() -> Env {
+        let mut env = Env::empty();
         let i64g = Global { ty: Rc::new(Val::Type(0)), kind: Kind::Opaque, decl: None, checked: true };
         env.globals.insert(I64.into(), i64g);
         // `proc : (T: Own) -> Type(0)`, about which nothing else is known.
@@ -376,7 +383,7 @@ impl Env {
         let r = if deepest > stack::MAX_NESTING {
             let msg = format!("terms nested {deepest} deep; the kernel supports {}", stack::MAX_NESTING);
             Err(vec![Diag::new(E_TOO_DEEP, decl.span(), msg)])
-        } else if self.globals.contains_key(&**decl.name()) {
+        } else if self.globals.contains_key(decl.name()) {
             Err(vec![redeclared(decl.name(), decl.span())])
         } else {
             match decl {
@@ -410,6 +417,12 @@ impl Env {
         stack::on_big_stack(|| assume::assume_decl(self, elaborated))
     }
 
+    /// **Trusted.** Takes the declarations of `from` as checked before all others, as [`Env::assume_decl`] does, but
+    /// each only when it is first asked for. For an environment that has none yet.
+    pub fn assume_later(&mut self, from: Rc<dyn Later>) {
+        self.globals.after(from);
+    }
+
     /// Whether any declaration failed to check.
     pub fn has_errors(&self) -> bool {
         self.tainted
@@ -433,7 +446,7 @@ impl Env {
     /// Whether `name` is a builtin or a declaration that checked completely. A name
     /// registered only by its signature after a failure is not.
     pub fn is_checked(&self, name: &str) -> bool {
-        self.globals.get(name).is_some_and(|g| g.checked)
+        self.globals.is_checked(name)
     }
 
     /// For a recursive `fn`, the index of its structurally decreasing parameter.
@@ -447,7 +460,12 @@ impl Env {
     /// Names of the axioms declared so far. Builtin and extern declarations and derived
     /// lemmas are not axioms.
     pub fn axioms(&self) -> Vec<Name> {
-        self.axioms.clone()
+        let before = self.globals.before().map(|b| b.axioms()).unwrap_or_default();
+        vow_core::later::in_order(&before, &self.axioms)
+    }
+
+    fn has_axiom(&mut self, name: &Name) {
+        self.axioms.push((self.globals.before().map_or(0, |b| b.axioms().len()), name.clone()));
     }
 
     /// Whether `name` was declared by the kernel itself rather than by a declaration: the
@@ -455,18 +473,36 @@ impl Env {
     /// the well-founded recursion the kernel checked, not assumed.
     pub fn is_derived(&self, name: &str) -> bool {
         self.derived.contains(name)
+            || self.globals.before().is_some_and(|b| {
+                let of = name.strip_suffix(UNFOLD_SUFFIX).filter(|_| b.place(name).is_some());
+                of.and_then(|f| self.decl(f)).is_some_and(|d| matches!(d, Decl::Fn(f) if f.decreases.is_some() && *f.name != *name))
+            })
     }
 
     /// Every declaration that checked completely, once each (not once per constructor or
     /// derived lemma), sorted by name. Read only: lowering uses it to find `export`s and
     /// `extern`s that `main` does not reach.
     pub fn decls(&self) -> Vec<&Decl> {
+        self.with_before(|b| b.names())
+    }
+
+    /// Those of [`Env::decls`] that the host sees, `extern` and `export`: the interface of a program.
+    pub fn linked(&self) -> Vec<&Decl> {
+        let mut out = self.with_before(|b| b.linked());
+        out.retain(|d| matches!(d, Decl::Extern(_)) || matches!(d, Decl::Fn(f) if f.export));
+        out
+    }
+
+    /// Every declaration that was checked here, and those that `names` lists of the ones before.
+    fn with_before(&self, names: fn(&dyn Later) -> Vec<&Name>) -> Vec<&Decl> {
         let mut out: Vec<&Decl> = self
             .globals
             .iter()
             .filter(|(name, g)| g.checked && g.decl.as_ref().is_some_and(|d| **d.name() == ***name))
             .filter_map(|(_, g)| g.decl.as_deref())
             .collect();
+        let before = self.globals.before().map(names).unwrap_or_default();
+        out.extend(before.into_iter().filter_map(|n| self.decl(n)));
         out.sort_by(|a, b| a.name().cmp(b.name()));
         out
     }
@@ -476,7 +512,7 @@ impl Env {
     fn param_mults(&self, name: &str) -> Option<Vec<Mult>> {
         let g = self.globals.get(name)?;
         let of = |ps: &[Param]| ps.iter().map(|p| p.mult).collect::<Vec<_>>();
-        if self.derived.contains(name) {
+        if self.is_derived(name) {
             return match g.decl.as_deref() {
                 Some(Decl::Fn(f)) => Some(vec![Mult::Ghost; f.params.len()]),
                 _ => None,
@@ -595,7 +631,7 @@ impl Env {
         self.within_budget(a.span)?;
         let g = Global { ty, kind: Kind::Axiom, decl: Some(Rc::new(elab.clone())), checked: true };
         self.globals.insert(a.name.clone(), g);
-        self.axioms.push(a.name.clone());
+        self.has_axiom(&a.name);
         Ok(elab)
     }
 
@@ -835,7 +871,7 @@ impl Env {
             return Err(vec![Diag::new(E_DECREASES, f.span, "only a fn may have a `decreases` measure")]);
         }
         let lemma = f.decreases.as_ref().map(|_| unfold_name(&f.name));
-        if let Some(l) = lemma.as_ref().filter(|l| self.globals.contains_key(&***l)) {
+        if let Some(l) = lemma.as_ref().filter(|l| self.globals.contains_key(l)) {
             return Err(vec![redeclared(l, f.span)]);
         }
         let signed = self.check_signature(f)?;
@@ -896,7 +932,7 @@ impl Env {
             if f.decreases.is_some() {
                 return Err(vec![Diag::new(E_DECREASES, f.span, "only a fn may have a `decreases` measure")]);
             }
-            if !names.insert(&f.name) || self.globals.contains_key(&*f.name) {
+            if !names.insert(&f.name) || self.globals.contains_key(&f.name) {
                 return Err(vec![redeclared(&f.name, f.span)]);
             }
         }

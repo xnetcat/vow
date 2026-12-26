@@ -1490,6 +1490,13 @@ fn what_an_action_changes_checks() {
         ("fn g() -> i64 { 1 }\nfn f() -> i64 { g + g }\n", Some("fn g() -> i64 { 1 }\nfn f() -> i64 { g() + g }\n")),
         ("fn f() -> S { S.none() }\n", Some("fn f() -> S { S.none }\n")),
         ("fn f(s: S) -> i64 { match s { S.none => 1, _ => 2 } }\n", Some("fn f(s: S) -> i64 { match s { none => 1, _ => 2 } }\n")),
+        // `none` is a constructor of the type of the field, and `size` a constant: neither can be a variable of a pattern.
+        (
+            "const size: i64 = 3;\ntype O { some(none: S, size: i64, k: i64), nothing }\nfn f(o: O) -> i64 { match o { nothing => 0 } }\n",
+            Some(
+                "const size: i64 = 3;\ntype O { some(none: S, size: i64, k: i64), nothing }\nfn f(o: O) -> i64 { match o { nothing => 0, some(none1, size1, k) => ? } }\n",
+            ),
+        ),
     ];
     for (text, expected) in cases {
         let text = format!("{shape}{text}");
