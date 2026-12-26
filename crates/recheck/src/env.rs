@@ -1,8 +1,10 @@
 //! The global environment of the rechecker and the small term constructors it uses.
 
-use std::collections::HashMap;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use vow_core::later::{brings, Later};
 use vow_core::{DataDecl, Mult, Name, Param, Sort, Span, Term, TermRef};
 
 /// A primitive operation of LANGUAGE.md 5.2, computed on literals.
@@ -96,7 +98,107 @@ pub(crate) struct Global {
     pub kind: Kind,
 }
 
-pub(crate) type Globals = HashMap<Name, Global, Fast>;
+type Table = HashMap<Name, Global, Fast>;
+
+/// What is declared: `own` by this rechecker, beside what it had when [`Globals::stored`] was called and the
+/// declarations of `later`, each of which gets into `seen` when somebody asks for one of its names.
+#[derive(Clone, Default)]
+pub(crate) struct Globals {
+    own: Rc<Table>,
+    stored: Option<Stored>,
+}
+
+#[derive(Clone)]
+struct Stored {
+    /// Tables that can be looked at beside `later`: that of a new rechecker, and for a declaration that is taken in also
+    /// the one of the rechecker that takes it in. Not those of declarations that wait for this one: they come after it.
+    known: Vec<Rc<Table>>,
+    later: Rc<dyn Later>,
+    /// By [`Later::place`]. Holds `None` where there is nothing to be had.
+    seen: Rc<Vec<OnceCell<Option<Global>>>>,
+    /// The declarations that are being taken in must not find themselves.
+    taking: Rc<RefCell<HashSet<usize>>>,
+}
+
+impl Globals {
+    pub fn stored(&mut self, later: Rc<dyn Later>) {
+        let seen = Rc::new(vec![OnceCell::new(); later.places()]);
+        // They stay in `own`, too: what is asked for most is found at once.
+        self.stored = Some(Stored { known: vec![self.own.clone()], later, seen, taking: Rc::default() });
+    }
+
+    /// The names in `later` of what was believed there without a proof.
+    pub fn assumed(&self) -> Vec<&Name> {
+        self.stored.as_ref().map(|s| s.later.assumed()).unwrap_or_default()
+    }
+
+    /// How many there are, or 0 where a declaration of `later` is taken in, which is among them.
+    pub fn assumed_so_far(&self) -> usize {
+        self.stored.as_ref().filter(|s| s.taking.borrow().is_empty()).map_or(0, |s| s.later.assumed().len())
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Global> {
+        if let Some(g) = self.own.get(name) {
+            return Some(g);
+        }
+        let s = self.stored.as_ref()?;
+        s.known(name).or_else(|| s.take(s.find(name)?, &self.own))
+    }
+
+    pub fn contains_key(&self, name: &str) -> bool {
+        self.own.contains_key(name) || self.stored.as_ref().is_some_and(|s| s.known(name).is_some() || s.find(name).is_some())
+    }
+
+    pub fn insert(&mut self, name: Name, g: Global) {
+        Rc::make_mut(&mut self.own).insert(name, g);
+    }
+
+    pub fn remove(&mut self, name: &str) {
+        Rc::make_mut(&mut self.own).remove(name);
+    }
+
+    pub fn get_mut(&mut self, name: &str) -> Option<&mut Global> {
+        Rc::make_mut(&mut self.own).get_mut(name)
+    }
+}
+
+impl Stored {
+    fn find(&self, name: &str) -> Option<usize> {
+        self.later.place(name).filter(|p| !self.taking.borrow().contains(p))
+    }
+
+    fn known(&self, name: &str) -> Option<&Global> {
+        self.known.iter().find_map(|t| t.get(name))
+    }
+
+    /// What is at `place`. A declaration that nobody asked for yet is assumed first, where all others are declared: `own`
+    /// too, on which it can depend.
+    fn take(&self, place: usize, own: &Rc<Table>) -> Option<&Global> {
+        let cell = self.seen.get(place)?;
+        if cell.get().is_none() {
+            if let Some(decl) = self.later.decl(place) {
+                let places: Vec<usize> = brings(&decl).iter().filter_map(|n| self.later.place(n)).collect();
+                // In a long chain of declarations each is taken in while the next one waits.
+                let first = self.taking.borrow().is_empty();
+                let known = self.known.iter().chain(first.then_some(own)).cloned().collect();
+                let around = Globals { own: Rc::default(), stored: Some(Stored { known, ..self.clone() }) };
+                self.taking.borrow_mut().extend(&places);
+                let taken = crate::assumed(around, &decl).map(|g| Rc::unwrap_or_clone(g.own));
+                places.iter().for_each(|p| _ = self.taking.borrow_mut().remove(p));
+                for (name, g) in taken.unwrap_or_default() {
+                    if let Some(cell) = self.later.place(&name).and_then(|p| self.seen.get(p)) {
+                        // Never filled already, or with the same.
+                        let _ = cell.set(Some(g));
+                    }
+                }
+                if cell.get().is_none() {
+                    self.later.refused(place);
+                }
+            }
+        }
+        cell.get_or_init(|| None).as_ref()
+    }
+}
 
 /// A cheap multiplicative hasher for the rechecker's own tables (names and pointers),
 /// where flooding resistance is not needed.

@@ -178,7 +178,7 @@ pub enum Extent {
 }
 
 /// One row of the table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Row {
     pub op: SysOp,
     /// The name of the system call.

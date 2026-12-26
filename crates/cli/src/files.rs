@@ -20,9 +20,7 @@ pub fn write_file(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
         let mut f = std::fs::OpenOptions::new().write(true).truncate(true).open(path)?;
         return f.write_all(bytes);
     }
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let name = path.file_name().ok_or_else(|| std::io::Error::other("output path has no file name"))?;
-    let tmp = dir.join(format!(".{}.{}.tmp", name.to_string_lossy(), std::process::id()));
+    let tmp = beside(path)?;
     let r = (|| {
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp)?;
         f.write_all(bytes)?;
@@ -35,4 +33,18 @@ pub fn write_file(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     r
+}
+
+/// Whether [`write_file`] may put a file in the place of `path`, which is one.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn can_replace(path: &Path) -> bool {
+    beside(path).and_then(|tmp| std::fs::File::create_new(&tmp).and_then(|_| std::fs::remove_file(tmp))).is_ok()
+}
+
+/// The name of the temporary file for `path`.
+#[cfg(not(target_arch = "wasm32"))]
+fn beside(path: &Path) -> std::io::Result<std::path::PathBuf> {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let name = path.file_name().ok_or_else(|| std::io::Error::other("output path has no file name"))?;
+    Ok(dir.join(format!(".{}.{}.tmp", name.to_string_lossy(), std::process::id())))
 }
