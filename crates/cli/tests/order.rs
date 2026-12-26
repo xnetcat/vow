@@ -344,7 +344,7 @@ fn a_window_is_looked_at_too() {
     let with = |more: &str| {
         let imports = "import \"std/order.vow\"; import \"std/chan.vow\"; import \"std/fun.vow\";";
         let calls = "ask => { let _ = called(); ui.done(Model, Msg, s with { asks = true }) },";
-        format!("{imports}\n{}\n{more}\n", page.replace(ask, calls))
+        format!("{imports}\n{}", page.replace(ask, calls).replace("proc update(", &format!("{more}\nproc update(")))
     };
     let waits = |text: &str| on(text, &["check", "--window", "--waits"]);
     let out = waits(&page);
