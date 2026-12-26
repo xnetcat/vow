@@ -730,6 +730,12 @@ fn a_journal_that_is_over_stops_nobody() {
         assert_eq!(theirs.ask("insert into t values(1)"), "[]");
         assert_eq!(dir.path("a.db-journal").exists(), mode != "delete", "{mode}");
         assert_eq!(ask("select count(*) from t;"), "0\n1\n", "{mode}");
+        // Beside somebody who reads there is no exclusive lock, with which a journal could be taken away.
+        assert_eq!(theirs.ask("begin"), "[]");
+        assert_eq!(theirs.ask("select x from t"), "[(1,)]");
+        assert_eq!(ask("select count(*) from t;"), "0\n1\n", "{mode}, beside a reader");
+        assert_eq!(theirs.ask("commit"), "[]");
+        assert_eq!(dir.path("a.db-journal").exists(), mode != "delete", "{mode}");
         // Somebody who writes and has not touched the file yet does not stop who reads.
         assert_eq!(theirs.ask("begin immediate"), "[]");
         assert_eq!(theirs.ask("insert into t values(2)"), "[]");
