@@ -72,16 +72,8 @@ use vow_ir::{FuncId, Program};
 
 mod lanes;
 
-/// What is in front of the memory, relative to its address: its size, the size minus 7 (what
-/// the address of a word has to be below), the bytes that can be used, those reserved, and
-/// the words of the secret.
-pub(crate) const SIZE_7: i64 = -8;
-pub(crate) const SIZE: i64 = -16;
-pub(crate) const COMMITTED: i64 = -24;
-pub(crate) const RESERVED: i64 = -32;
-pub(crate) const SECRET: i64 = -32 - 8 * vow_ir::SECRET_WORDS as i64;
-/// Whether the heap still asks for large pages: see `large.rs`.
-pub(crate) const WISH: i64 = SECRET - 8;
+/// What is in front of the memory, relative to its address.
+pub(crate) use crate::state::arm::{COMMITTED, RESERVED, SECRET, SIZE, SIZE_7, WISH};
 
 /// The most bytes of code without the optimising passes. `validate` keeps programs below
 /// `MAX_PROGRAM_BYTES` by what the plain code for x86-64 takes at most; with four times that, a

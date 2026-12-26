@@ -34,6 +34,7 @@ use crate::check::Uses;
 use crate::elfdyn::{self, Machine};
 use crate::library::{Code, Data, Kind, Library, Ref};
 use crate::stack::StackUse;
+use crate::state::arm::FRONT;
 use crate::x86par::Records;
 use crate::{a64c, a64mac, a64par, elf, foreign, large, macho, object, BackendError, Target};
 use vow_ir::{Extent, Program, Row, SysArg, SysOp, SECRET_WORDS, SYS_TABLE};
@@ -44,9 +45,6 @@ pub(crate) enum Os {
     Mac,
 }
 
-/// How much is reserved in front of the memory for [`SIZE`] and its neighbours: a page of the
-/// largest size there is.
-const FRONT: i64 = 1 << 16;
 /// The memory grows by multiples of this, which is a multiple of the size of a page.
 const CHUNK: i64 = 1 << 16;
 /// The most bytes reserved for it.

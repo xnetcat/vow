@@ -92,6 +92,7 @@ use crate::near;
 use crate::ra::*;
 use crate::simd::lanewise::{self, Has};
 use crate::stack::{self, Frames, Native, Nested, StackUse};
+use crate::state::x86 as state;
 use crate::x86::{self, Asm, Label};
 use crate::x86par::{self, Around, Records, Threads};
 use crate::x86rt::{self, Labels};
@@ -118,16 +119,14 @@ const CC_L: u8 = 0xC;
 /// The linear memory's address: above the largest program (`MAX_PROGRAM_BYTES` from
 /// 0x40_0000), low enough for `mopt::disp_ok` displacements to fit in 31 bits with it.
 pub(crate) const HEAP: i32 = 0x2000_0000;
-/// The writable segment, a page below the memory. Its first 40 bytes are here, and
-/// `x86rt.rs` keeps the output buffer in front of it and its state from offset 64 on.
-pub(crate) const STATE: i32 = HEAP - 0x1000;
-/// Bytes of address space reserved, bytes committed, the size, and the size minus 7.
-pub(crate) const RESERVED: Rm = Rm::Abs(STATE);
-pub(crate) const COMMITTED: Rm = Rm::Abs(STATE + 8);
-pub(crate) const SIZE: Rm = Rm::Abs(STATE + 16);
-pub(crate) const SIZE_7: Rm = Rm::Abs(STATE + 24);
+/// Bytes of address space reserved, bytes committed, the size, and the size minus 7. These and all other words in the writable page
+/// below the memory are in the table of `state.rs`; `x86rt.rs` keeps the output buffer in front of that page.
+pub(crate) const RESERVED: Rm = Rm::Abs(state::RESERVED);
+pub(crate) const COMMITTED: Rm = Rm::Abs(state::COMMITTED);
+pub(crate) const SIZE: Rm = Rm::Abs(state::SIZE);
+pub(crate) const SIZE_7: Rm = Rm::Abs(state::SIZE_7);
 /// Whether the heap still asks for large pages: see `large.rs`.
-const WISH: Rm = Rm::Abs(STATE + 32);
+const WISH: Rm = Rm::Abs(state::WISH);
 
 /// The sign bit of a float.
 const SIGN: u64 = 1 << 63;
@@ -2947,13 +2946,9 @@ mod tests {
         let cases: [(&Make, &[u8], &[u8]); 5] = [
             (&|b| mov_r_rm(b, RAX, HERE), &[], &[0x49, 0x8B, 0x41, 0x10]),
             (&|b| mov_r_rm(b, XMM0, HERE), &[0xF2], &[0x41, 0x0F, 0x10, 0x41, 0x10]),
-            (&|b| mov_r_rm(b, RAX, Rm::Abs(STATE)), &[], &[0x48, 0x8B, 0x04, 0x25, 0, 0xF0, 0xFF, 0x1F]),
+            (&|b| mov_r_rm(b, RAX, RESERVED), &[], &[0x48, 0x8B, 0x04, 0x25, 0, 0xF0, 0xFF, 0x1F]),
             (&|b| vex(b, true, false, Form(0, 1, 0x28), XMM0, 0, HERE), &[], &[0xC4, 0xC1, 0x7C, 0x28, 0x41, 0x10]),
-            (
-                &|b| vex(b, true, false, Form(0, 1, 0x28), XMM0, 0, Rm::Abs(STATE)),
-                &[],
-                &[0xC5, 0xFC, 0x28, 0x04, 0x25, 0, 0xF0, 0xFF, 0x1F],
-            ),
+            (&|b| vex(b, true, false, Form(0, 1, 0x28), XMM0, 0, RESERVED), &[], &[0xC5, 0xFC, 0x28, 0x04, 0x25, 0, 0xF0, 0xFF, 0x1F]),
         ];
         for (f, first, rest) in cases {
             assert_eq!(here(false, f), [first, rest].concat());

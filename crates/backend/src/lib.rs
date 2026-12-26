@@ -101,6 +101,7 @@ mod simd;
 mod slp;
 mod split;
 pub mod stack;
+mod state;
 mod strength;
 pub mod symbols;
 mod thin;
