@@ -14,15 +14,15 @@ proc put(ref root: Str, ref name: Str) {
         match fs.write(file, "in") {
           ok => std.print_line("wrote"),
           error(code) => std.print_line($"cannot write: {code}"),
-        };
+        }
         Str.drop(file)
       } else {
         std.print_line("outside")
-      };
+      }
       Str.drop(front);
       Str.drop(real)
     },
-  };
+  }
   Str.drop(whole)
 }
 
@@ -32,7 +32,11 @@ proc main() -> i64 {
     ok(v) => match v {
       nil => 2,
       cons(top, names) => match fs.real_path(top) {
-        error(code) => { Str.drop(top); text.drop_list(names); code },
+        error(code) => {
+          Str.drop(top);
+          text.drop_list(names);
+          code
+        },
         ok(root) => {
           Str.drop(top);
           loop (v: text.List = names) -> Unit {
@@ -44,7 +48,7 @@ proc main() -> i64 {
                 continue(rest)
               },
             }
-          };
+          }
           Str.drop(root);
           0
         },

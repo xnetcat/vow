@@ -541,6 +541,21 @@ mod here {
             for a in args {
                 assert_eq!(lines.next(), Some(a), "{target:?}: {printed}");
             }
+            assert_eq!(lines.next(), Some("dä=x"), "{target:?}: {printed}");
+        }
+    }
+
+    /// A variable is found by its own name and in capitals. `client.with_env` asks for `http_proxy`, and `HTTP_PROXY`
+    /// is no answer to that: in a CGI program it is a header of the client.
+    #[test]
+    fn the_names_of_variables() {
+        let p = program("crates/cli/tests/outside/variables.vow");
+        let dir = Dir::new("variables");
+        for target in [Target::Native, Target::Plain] {
+            let mut c = p.command(target);
+            c.args(["http_proxy", "HTTP_PROXY", "Http_Proxy", "all_proxy", "ALL_PROXY"]);
+            c.env("http_proxy", "a").env_remove("all_proxy").env("ALL_PROXY", "b").current_dir(&dir.0);
+            assert_eq!(run(&mut c, b"").text(), "a\na\nmissing\nmissing\nb\n", "{target:?}");
         }
     }
 

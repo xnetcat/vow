@@ -1737,28 +1737,34 @@ fn split_arguments(from, to) {
   }
 }
 
-// The environment. Windows does not care about capitals in a name (`Path`), so all names have capitals here. It also has
-// the directory of each drive there, under names that start with `=`.
+// The environment. Windows does not care about capitals in a name, and a program asks for one name: so a variable is
+// there under its own name (`Path`, `http_proxy`), and after that in capitals (`PATH`) if those are others. Windows also
+// has the directory of each drive there, under names that start with `=`.
 fn environment() {
   let all = GetEnvironmentStringsW();
   if all == 0 { return 0; }
   let end = all;
   while u16[end] { end = end + 2 * wide_length(end) + 2; }
   let units = (end - all) / 2;
-  let to = allocate(3 * units + 16);
+  let to = allocate(6 * units + 16);
   if to {
     let n = 0;
     let at = all;
     while u16[at] {
       let size = wide_length(at) + 1;
       if u16[at] != '=' {
+        n = n + bytes_of(at, size, to + 8 + n);
         let k = bytes_of(at, size, to + 8 + n);
         let c = to + 8 + n;
+        let other = 0;
         while u8[c] && u8[c] != '=' {
-          if u8[c] >= 'a' && u8[c] <= 'z' { u8[c] = u8[c] - 32; }
+          if u8[c] >= 'a' && u8[c] <= 'z' {
+            u8[c] = u8[c] - 32;
+            other = 1;
+          }
           c = c + 1;
         }
-        n = n + k;
+        if other { n = n + k; }
       }
       at = at + 2 * size;
     }
