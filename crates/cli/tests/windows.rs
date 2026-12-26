@@ -426,9 +426,8 @@ mod here {
         symlink_dir("targets", dir.path("nowhere_too")).expect("a link");
         let input = "new nowhere x\nnew nowhere%5ftoo x\nmkdir nowhere%5ftoo\nlist %2e\nwrite nowhere y\nread target\n";
         let want = "17\n17\n17\nok nowhere,nowhere%5ftoo,\nok\nok y\n";
-        for got in files(input, &dir.0).into_iter().take(1) {
-            assert_eq!(got, want);
-        }
+        let ran = program("crates/cli/tests/outside/files.vow").run::<&str>(Target::Native, &[], input.as_bytes(), &dir.0);
+        assert_eq!(ran.text(), want);
     }
 
     /// A console, a program in it, and somebody who types.
