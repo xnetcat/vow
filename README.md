@@ -8,7 +8,7 @@ exactly once. It finds most of these proofs itself, and it writes executables fo
 
 It is made for code that AI agents write: when something cannot be proved, the message says what, and for which values it is false.
 
-Version 0.1.0 is the first release. Expect errors in the compiler; nobody outside of the project has audited it.
+This is version 0.2.0. Expect errors in the compiler; nobody outside of the project has audited it.
 
 ## Install
 
