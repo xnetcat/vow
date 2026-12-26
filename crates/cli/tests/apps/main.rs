@@ -119,15 +119,15 @@ fn name(field: &str) -> std::ffi::OsString {
     possible(&String::from_utf8(plain(field)).expect("a name")).into()
 }
 
-/// The name that a file gets on Windows, whose names have no control characters, none of `<>:"\|?*`, and no space at the end; `nul` is a device.
+/// The name that a file gets on Windows, whose names have no control characters and none of `<>:"\|?*`.
 fn possible(path: &str) -> String {
     let forbidden = |c: char| c.is_ascii_control() || "<>:\"\\|?*".contains(c);
-    let mut to = path.replace(forbidden, "~");
-    if to.ends_with(' ') || to == "nul" {
-        to.pop();
-        to.push('~');
-    }
-    to
+    path.replace(forbidden, "~")
+}
+
+/// Whether Windows has no such file: `nul` is a device, and no name ends with a space. With another name the `.gitignore` for `vgrep` would not mean it.
+fn missing(path: &str) -> bool {
+    path == "nul" || path.ends_with(' ')
 }
 
 /// Makes the link `path`.
@@ -153,10 +153,12 @@ fn cases(tool: &str, dir: &Path) -> Vec<Case> {
     for (i, line) in text.lines().enumerate().filter(|(_, line)| !line.starts_with('#')) {
         let (kind, rest) = line.split_once('\t').unwrap_or((line, ""));
         if kind == "file" {
-            let (path, content) = rest.split_once('\t').expect("a path and a text");
-            let path = dir.join(name(path));
+            let (field, content) = rest.split_once('\t').expect("a path and a text");
+            let path = dir.join(name(field));
             std::fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
-            std::fs::write(path, plain(content)).expect("a file");
+            if !(cfg!(windows) && missing(field)) {
+                std::fs::write(path, plain(content)).expect("a file");
+            }
         } else if kind == "dir" {
             std::fs::create_dir_all(dir.join(name(rest))).expect("a directory");
         } else if kind == "link" {
@@ -247,7 +249,7 @@ fn unsaid(tool: &str) -> (Vec<String>, Vec<String>) {
     for (path, _) in &files {
         let last = path.rsplit('/').next().expect("a name");
         let known = matches!(tool, "vfd" | "vdu") && possible(&path.replace('\n', "~")) == path.replace('\n', "~");
-        if possible(path) != *path && !known {
+        if missing(path) || possible(path) != *path && !known {
             names.extend([last.to_string(), last.replace('\\', "\\\\").replace('\n', "\\n")]);
             names.push(last.replace('\\', "\\\\").replace('"', "\\\"").replace('\x1b', "\\033"));
         }

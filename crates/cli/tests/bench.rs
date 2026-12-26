@@ -160,7 +160,9 @@ fn a_slower_program_is_found() {
 fn whole_programs_are_compared() {
     let dir = TempDir::new("bench-programs");
     let slow = "i=0; while [ $i -lt 60000 ]; do i=$((i+1)); done";
-    let out = bench(&dir, &["--seconds", "0.5", "--json", "--", "sh", "-c", "true", "--", "sh", "-c", slow]);
+    // `sh` takes 30 ms to start on Windows, and the first time half a second: with five samples that one alone leaves the answer open.
+    let seconds = if cfg!(windows) { "2" } else { "0.5" };
+    let out = bench(&dir, &["--seconds", seconds, "--json", "--", "sh", "-c", "true", "--", "sh", "-c", slow]);
     assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
     // Windows counts the time of a processor in steps of 16 ms.
     let least = if cfg!(windows) { ">=" } else { ">" };
