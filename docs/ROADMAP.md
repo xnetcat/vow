@@ -45,9 +45,9 @@ links. The order within a part is not a schedule.
 
 ## The library
 
-- **`regex` knows no letters beyond ASCII** in the classes `\w` and `(?i)`. `std/unicode.vow` has what it needs for them.
-- **`regex` reads forwards only.** Where every match ends at the end of the text (`\s+$`), Rust's crate begins there and takes a hundredth of
-  the time. Expressions without a word, with bytes at the beginning that are everywhere (`[0-9]+`), take up to 1.9 times what Rust's take.
+- **`regex` has no `\b` for the words of all languages.** With `(?u)` `\w`, `\d`, `\s` and `(?i)` know them; there `\b` is an error.
+- **`regex` leaves its loop for each place where a match may begin.** Where most of them come to nothing and no word helps, as in `(?m)\s+$` and
+  `[A-Z][a-z]+ [A-Z][a-z]+`, it takes 1.3 to 2 times the cycles of Rust's crate. `is_match` of a short text takes 130 to 380 instructions.
 - **`deque` is two vectors back to back**, not a ring, and takes 1.2 to 1.4 times what Rust's takes for a queue. A ring has empty places, and
   `vec` has no value for one.
 - **Digits are appended one at a time**, and the length of the text goes through memory for each. Writing numbers as JSON takes 1.5 (whole) to

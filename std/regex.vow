@@ -11,9 +11,11 @@
 //   \b{start}  \b{end}                     where a word begins, where it ends
 //   \b{start-half}  \b{end-half}           where no letter of a word stands before, or behind
 //   (?i)  (?m)  (?s)  (?i:a)  (?-i)         small letters for capitals; `^` and `$` at lines; `.` for line feeds, too
+//   (?u)  (?u:\w)  (?iu)                  the digits, letters and spaces of all languages in `\d`, `\w`, `\s` and with `i`
 //   \n \t \r \f \v \x41 \x{1F600} \u00E9 \.  characters
-// Digits, letters and spaces are those of ASCII in `\d`, `\w`, `\s`, `\b` and `(?i)`. Looking ahead or back and
-// referring to a group (`\1`) take more than linear time and are errors.
+// Without `(?u)` digits, letters and spaces are those of ASCII in `\d`, `\w`, `\s`, `\b` and `(?i)`. Under `(?u)` `\b` is an error, which
+// says that `(?-u:\b)` is that of ASCII. `[[:alpha:]]` and the like are always ASCII. Looking ahead or back and referring to a group
+// (`\1`) take more than linear time and are errors.
 //
 // The match is the first one, and of those the one that Perl, Python and JavaScript find: the first alternative that
 // leads to a match. They differ among themselves where a round of a repetition can match nothing. Here, as in Rust,
@@ -21,14 +23,21 @@
 // `(b?|a)*` all of `ba`. A match of nothing right after another match does not count, as in Rust and Go. In a text
 // that is not UTF-8, no `.` and no class takes a byte that is wrong.
 //
-// A search reads the text with an automaton whose states are lists of places in the expression, in the order in which they are
-// preferred, until none is left: then the match ends at the last place where one could. A second automaton reads back from there to
-// find where it starts. Few states are made when the expression is compiled, many only when the text needs them. Only where
-// it reads much further than the matches go, as `a.*z|a` does in a text without a `z`, does another way take over: it reads
-// all of the text once from its end, notes a state for each byte, and then goes along the matches. So all matches of an
-// expression together take linear time.
-// When every match has one of a few words in it, as those of `[a-z]+_(get|put)` have, only what is around the places with
-// these words is read, and they are found with vectors (std/search.vow), some 20 to 50 times as fast.
+// A search reads the text once, forwards, with an automaton whose states are lists of places in the expression, in the order in which
+// they are preferred, until none is left: then the match ends at the last place where one could. If it has few states, a table of them
+// is made when the expression is compiled. It also says at which byte a match begins that is still under way, and only if two of them
+// can be under way at once does a second automaton read back from the end to find the start. With more states, both make them when the
+// text needs them. Only where they read much further than the matches go, as `a.*z|a` does in a text without a `z`, does another way
+// take over: it reads all of the text once from its end, notes a state for each byte, and then goes along the matches. So all matches
+// of an expression together take linear time.
+//
+// What saves reading, with vectors (std/search.vow), until it costs more than it saves:
+//   - one of a few words that every match has, as `_get` and `_put` in `[a-z]+_(get|put)`
+//   - up to three places of a match that few bytes fit, looked at together, as `0`, `x` and a digit in `0x[0-9a-f]{8}`
+//   - the bytes that a match can begin with; the beginning of a line, if it has to begin there
+//   - the end of the text, or of a line, if every match ends there, as those of `\s+$`: it is read back from there
+// The matches of one class, as `\w+` and `[a-z]{3,}`, are found 64 bytes at a time. Where only one way leads through a match, groups are
+// noted while it is read once; else a machine goes over the match alone.
 // An expression becomes 20000 instructions at most; a longer one is an error.
 //
 // Proved: that everything ends; that every place in a vector, a table and the text is within its bounds; and that `find`
@@ -92,7 +101,7 @@ type regex.One : Own { one(n: i64, table: I32s(n), acts: vec.Vec(i64), fins: vec
 fn regex.no_one() -> regex.One { regex.One.one(0, I32s.new(0, 0), vec.new(), vec.new()) }
 
 fn regex.free_one(x: regex.One) -> Unit {
-  let one(_, table, acts, fins) = x;
+  let one(n, table, acts, fins) = x;
   let _ = vec.drop(acts);
   let _ = vec.drop(fins);
   I32s.drop(table)
@@ -101,7 +110,7 @@ fn regex.free_one(x: regex.One) -> Unit {
 // The same for the one that reads ahead. `ends`: 1 for a state if a match ends where the text ends with it. `heads`: if every
 // byte with which a match can begin is in one of three ranges or fewer, the lowest and the highest byte of each. `pins`: nothing, or three places in
 // every match, see `regex.pins_of`. `last`: 1 if matches end at the end of the text only, 2 if they end at the ends of lines only and nothing
-// else has to be looked for, else 0. `run`: if the matches are the longest runs of bytes of a class, how many bytes a run has at least, and then four
+// else has to be looked for, 3 if the expression is one word, else 0. `run`: if the matches are the longest runs of bytes of a class, how many bytes a run has at least, and then four
 // ranges, as in `heads`, of which some may be the same.
 type regex.Aheads : Own {
   aheads(
@@ -4005,6 +4014,11 @@ fn regex.is_plain(ref r: regex.Regex, ref x: search.Search) -> Bool {
   }
 }
 
+fn regex.only_word(a: regex.Aheads) -> regex.Aheads {
+  let aheads(ends, n, table, heads, pins, run, one, last, full) = a;
+  regex.Aheads.aheads(ends, n, table, heads, pins, run, one, 3, full)
+}
+
 // With `only` as `plain` in the words if the word is a match: an expression that has no match at all can have a word, too.
 // Nothing else sets it, so that it is 0 where the states were not made.
 fn regex.with_plain(r: regex.Regex, only: i64) -> regex.Regex {
@@ -4016,6 +4030,7 @@ fn regex.with_plain(r: regex.Regex, only: i64) -> regex.Regex {
   let regex(
     code, ranges, names, groups, empty, looks, first, sources, runs, ahead, back, words
   ) = r;
+  let ahead = if 0 < plain { regex.only_word(ahead) } else { ahead };
   let words = if 0 < vec.len(words) {
     let taken(rest, w) = vec.pop(words);
     let words(x, before, _, ends) = w;
@@ -5272,6 +5287,25 @@ fn regex.line_end(
   }
 }
 
+// The next match for `r.ahead.last`.
+fn regex.quick_last(
+  ref r: regex.Regex, ref s: Str, i: i64, word: i64, finds: i64, skips: i64
+) -> regex.Hit {
+  if r.ahead.last == 3 {
+    // Where the word is there is a match.
+    let near(at, _, _) = regex.near_word(r, s, i, -1, 1000);
+    let end = if at < 0 { -1 } else { at +% regex.plain(r) };
+    regex.Hit.hit(end, at, end, at, finds, skips)
+  } else if r.ahead.last == 2 {
+    regex.line_end(r, s, i, word, finds, skips)
+  } else {
+    // Only what is in front of the end of the text is read.
+    let end = Str.len(s);
+    let from = regex.quick_start(r, s, i, end);
+    regex.Hit.hit(if from < 0 { -1 } else { end }, from, end, word, finds, skips)
+  }
+}
+
 // The first match that starts at `i` or later, with a `block` one of the places where it can end, if all states are in `r`.
 fn regex.quick(
   ref r: regex.Regex, ref s: Str, i: i64, word: i64, finds: i64, skips: i64, block: i64
@@ -5281,18 +5315,8 @@ fn regex.quick(
   } else if i == 0 && !regex.is_place(r, s, 0)
     && regex.nothing_first(r.ahead.n, r.ahead.table, r, s) {
     regex.Hit.hit(0, 0, 0, word, finds, skips)
-  } else if 0 < regex.plain(r) {
-    // Where the word is there is a match.
-    let at = search.place(r.words[0].x, s, i);
-    let end = if at < 0 { -1 } else { at +% regex.plain(r) };
-    regex.Hit.hit(end, at, end, at, finds, skips)
-  } else if r.ahead.last == 2 && r.back.full {
-    regex.line_end(r, s, i, word, finds, skips)
-  } else if r.ahead.last == 1 && r.back.full {
-    // Only what is in front of the end of the text is read.
-    let end = Str.len(s);
-    let from = regex.quick_start(r, s, i, end);
-    regex.Hit.hit(if from < 0 { -1 } else { end }, from, end, word, finds, skips)
+  } else if 0 < r.ahead.last && r.back.full {
+    regex.quick_last(r, s, i, word, finds, skips)
   } else {
     let row = regex.waiting_at(r, s, i);
     let worded = 0 < vec.len(r.words);

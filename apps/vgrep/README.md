@@ -25,7 +25,8 @@ On a screen it prints colours, headings and the numbers of lines, as ripgrep doe
 
 ## Different from ripgrep
 
-- `\w`, `\d`, `\s`, `\b` and `-i` are for ASCII; in ripgrep for all of Unicode.
+- `\w`, `\d`, `\s`, `\b` and `-w` are for ASCII; in ripgrep for all of Unicode. `(?u)` in the expression makes the first three those of all
+  languages. `-i` and `-S` are for the letters of all languages, except that `k` and `s` do not find `K` (Kelvin) and `ſ`.
 - The files always come in the order of their names, which in ripgrep takes `--sort path` and one processor.
 - Not there: `-P`, `-U`, `-z`, `-E`, `--pre`, `--type-add`, `--colors`, `--hyperlink-format`, `-j`, and a configuration file. `taskset` keeps it to fewer processors.
 - An option with a value can only come once, and of options that contradict each other the order does not count: `-N` wins over `-n`, `-s` over `-i`,
