@@ -219,7 +219,7 @@ proc wire.back_first(ghost T: Own, v: vec.Vec(T)) -> vec.Vec(T) {
 
 // ----- Other processes -----
 
-extern "C" proc wire.children(signal: c.is(17), how: c.is(1)) -> c.address = "c" "signal";
+extern "C" proc wire.wait_for(pid: c.int, status: c.null, how: c.is(0)) -> c.int = "c" "waitpid";
 extern "C" proc wire.fork() -> c.int = "c" "fork";
 extern "C" proc wire.exit(code: c.int) = "c" "_exit";
 
@@ -234,6 +234,28 @@ extern "C" proc wire.read_some(
   ghost n: i64, fd: c.int, b: c.inout(Bytes(n)), many: c.size
 ) -> c.long
   where 0 <= many && many <= n = "c" "read";
+
+// Goes on in a process of its own as well, and says there that it is that one. Nobody has to wait for it: its parent ends at once, and is
+// waited for here. (Without that, by ignoring SIGCHLD, the program would not learn how those end that it starts itself.)
+proc wire.apart() -> Bool {
+  let child = wire.fork();
+  if child == 0 {
+    if wire.fork() != 0 { wire.exit(0) }
+    true
+  } else {
+    if 0 < child {
+      // A signal can end the wait early.
+      loop (left: i64 = 100) -> Unit {
+        if left <= 0 || 0 <= wire.wait_for(wire.int(child)) {
+          break(Unit.unit)
+        } else {
+          continue(left - 1)
+        }
+      }
+    }
+    false
+  }
+}
 
 proc wire.write_all(to: i64, ref s: Str) -> Bool {
   loop (s: Str = Str.clone(s)) -> Bool {
