@@ -569,8 +569,11 @@ fn compare_files(targets: &[Target], change: impl Fn(Vec<u8>) -> Vec<u8>) {
 fn the_mode_and_the_owner_of_an_open_file() {
     use std::os::unix::fs::{fchown, MetadataExt, PermissionsExt};
     // macOS refuses some of the higher bits, depending on the group of the directory.
-    let modes: &[u32] =
-        if cfg!(target_os = "macos") { &[0, 0o600, 0o666, 0o4755] } else { &[0, 0o600, 0o644, 0o664, 0o666, 0o775, 0o4755, 0o2755, 0o2644, 0o7777] };
+    let modes: &[u32] = if cfg!(target_os = "macos") {
+        &[0, 0o600, 0o666, 0o4755]
+    } else {
+        &[0, 0o600, 0o644, 0o664, 0o666, 0o775, 0o4755, 0o2755, 0o2644, 0o7777]
+    };
     let model = Dir::new("modes-model");
     let mut want = String::new();
     for mode in modes {

@@ -232,14 +232,8 @@ fn say(tool: &mut Command, args: &[&str], input: &[u8], dir: &Path) -> (String, 
 /// Runs a tool whose output nobody reads any more after ten bytes: it has to end soon, and to say nothing. Its status.
 #[cfg(unix)]
 fn unread(tool: &mut Command, args: &[&str], dir: &Path) -> Option<i32> {
-    let mut child = tool
-        .args(args)
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start");
+    let mut child =
+        tool.args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start");
     child.stdout.take().expect("an output").read_exact(&mut [0; 10]).expect("ten bytes");
     let start = std::time::Instant::now();
     while child.try_wait().expect("a child").is_none() {
