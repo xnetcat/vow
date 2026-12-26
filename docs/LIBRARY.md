@@ -2180,7 +2180,8 @@ Samples of 16 bits become the nearest of 8. Gamma, colour profiles, animation an
 picture of any size: `most` is compared with the claim, and memory is only taken once all rows are there, or for JPEG once the file is long enough for its blocks.
 A GIF file may lay a small picture on a large canvas, so `gif.open` takes four bytes for each pixel of the canvas at once: `most` is the only limit there.
 
-A JPEG file that is cut or damaged is an error, where other programs show half a picture. Arithmetic coding, 12 bits and lossless JPEG are not read, and how the
+A progressive JPEG file brings each bit of a number once, which are at most 882 scans for each component, and each scan goes over the whole picture: 12 kB took
+2.5 s for 1000 by 1000 pixels. A JPEG file that is cut or damaged is an error, where other programs show half a picture. Arithmetic coding, 12 bits and lossless JPEG are not read, and how the
 camera was held (Exif) is not looked at. JPEG has no alpha: `jpeg.write` lays a picture with some upon white.
 GIF files are not written, and WebP is neither read nor written.
 
