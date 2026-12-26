@@ -275,7 +275,11 @@ fn the_example_with_commands() {
     assert_eq!(run(&["--file", s(&dir.path("no")), "list"]), said(0, "", ""));
     assert_eq!(run(&["--version"]), said(0, "todo 1.0\n", ""));
     assert_eq!(std::fs::read_to_string(&list).expect("the list"), "x water the plants (high)\nsleep (normal)\n");
-    // What bash offers for the last word.
+    // What bash offers for the last word. The `bash` that Windows finds first is the one of its Linux, which may not be there.
+    if cfg!(windows) {
+        println!("skipped: completions in bash");
+        return;
+    }
     let ask = r#"eval "$("$TODO" --completions bash)"
 c() { COMP_WORDS=("$@"); COMP_CWORD=$(($#-1)); COMPREPLY=(); _todo; echo "${COMPREPLY[*]}"; }
 c todo ""; c todo a; c todo -f add ""; c todo add x --p; c todo add x -p ""; c todo list -"#;

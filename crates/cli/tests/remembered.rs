@@ -645,6 +645,15 @@ proc two() -> i64 { par let a = deepest(3), b = deepest(4); a + b }
 proc test.threads() -> Bool { two() == 7 }
 "#,
     );
+    if cfg!(windows) {
+        // There the number comes in a variable, and nothing shows the files of a process.
+        let count = r#"match fs.list("/dev/fd") { ok(a) => count(a, 0) == 4, error(_) => false }"#;
+        assert!(text.contains(count));
+        text = text.replace(
+            count,
+            r#"match env.var("VOW_TEST_NUMBER") { missing => true, value(s) => { Str.drop(s); false }, error(_) => false }"#,
+        );
+    }
     // As many as one choice after the other would nest too deep for.
     text.extend((0..150).map(|i| format!("proc test.n{i}() -> Bool {{ io.print_i64({i}); {i} >= 0 }}\n")));
     write(&dir, "t.vow", &text);

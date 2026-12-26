@@ -53,7 +53,9 @@ fn no_path_leads_out_of_a_directory() {
     std::fs::write(dir.path("secret"), "secret").expect("write");
     #[cfg(unix)]
     std::os::unix::fs::symlink("../secret", dir.path("in/link")).expect("link");
-    let paths = ["../secret", "./../secret", "x/../../secret", "link", "/../secret", "..", "../"];
+    // Without the link its name is one like any other.
+    let link = if cfg!(unix) { "link" } else { ".." };
+    let paths = ["../secret", "./../secret", "x/../../secret", link, "/../secret", "..", "../"];
     let input: String = paths
         .iter()
         .flat_map(|p| [format!("read {p} \n"), format!("write {p} x\n"), format!("remove {p} \n"), format!("rename {p} got\n")])

@@ -98,6 +98,7 @@ fn nothing_is_open_after_the_end() {
 /// Every program of a process hears a signal, and when the last one that asked for signals is done with them, the next one ends the process. So does
 /// one that comes after the first and before that.
 #[test]
+#[cfg(unix)]
 fn signals_of_several_programs() {
     let mut p = apps("signals");
     assert_eq!((p.line(), p.line()), ("ready".into(), "ready".into()));

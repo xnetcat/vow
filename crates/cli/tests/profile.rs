@@ -327,7 +327,7 @@ fn symbols_are_added_behind_the_same_program() {
         assert!(with.starts_with(&without), "{target} {plain}: the program itself is another one");
     }
     let out = vow_in(&dir, &["build", "b.vow", "--symbols", "-o", "b"]);
-    if cfg!(target_os = "macos") {
+    if !cfg!(target_os = "linux") {
         assert!(out.status == Some(2) && out.stderr.contains("--symbols is an option of the targets"), "{}", out.stderr);
         return;
     }
