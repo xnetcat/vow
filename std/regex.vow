@@ -110,7 +110,7 @@ fn regex.free_one(x: regex.One) -> Unit {
 // The same for the one that reads ahead. `ends`: 1 for a state if a match ends where the text ends with it. `heads`: if every
 // byte with which a match can begin is in one of three ranges or fewer, the lowest and the highest byte of each. `pins`: nothing, or three places in
 // every match, see `regex.pins_of`. `last`: 1 if matches end at the end of the text only, 2 if they end at the ends of lines only and nothing
-// else has to be looked for, 3 if the expression is one word, else 0. `run`: if the matches are the longest runs of bytes of a class, how many bytes a run has at least, and then four
+// else has to be looked for, 2 more than its bytes if the expression is one word, else 0. `run`: if the matches are the longest runs of bytes of a class, how many bytes a run has at least, and then four
 // ranges, as in `heads`, of which some may be the same.
 type regex.Aheads : Own {
   aheads(
@@ -4014,9 +4014,9 @@ fn regex.is_plain(ref r: regex.Regex, ref x: search.Search) -> Bool {
   }
 }
 
-fn regex.only_word(a: regex.Aheads) -> regex.Aheads {
+fn regex.only_word(a: regex.Aheads, plain: i64) -> regex.Aheads {
   let aheads(ends, n, table, heads, pins, run, one, last, full) = a;
-  regex.Aheads.aheads(ends, n, table, heads, pins, run, one, 3, full)
+  regex.Aheads.aheads(ends, n, table, heads, pins, run, one, 2 +% plain, full)
 }
 
 // With `only` as `plain` in the words if the word is a match: an expression that has no match at all can have a word, too.
@@ -4030,7 +4030,7 @@ fn regex.with_plain(r: regex.Regex, only: i64) -> regex.Regex {
   let regex(
     code, ranges, names, groups, empty, looks, first, sources, runs, ahead, back, words
   ) = r;
-  let ahead = if 0 < plain { regex.only_word(ahead) } else { ahead };
+  let ahead = if 0 < plain { regex.only_word(ahead, plain) } else { ahead };
   let words = if 0 < vec.len(words) {
     let taken(rest, w) = vec.pop(words);
     let words(x, before, _, ends) = w;
@@ -5291,10 +5291,10 @@ fn regex.line_end(
 fn regex.quick_last(
   ref r: regex.Regex, ref s: Str, i: i64, word: i64, finds: i64, skips: i64
 ) -> regex.Hit {
-  if r.ahead.last == 3 {
+  if 3 <= r.ahead.last {
     // Where the word is there is a match.
     let near(at, _, _) = regex.near_word(r, s, i, -1, 1000);
-    let end = if at < 0 { -1 } else { at +% regex.plain(r) };
+    let end = if at < 0 { -1 } else { at +% (r.ahead.last -% 2) };
     regex.Hit.hit(end, at, end, at, finds, skips)
   } else if r.ahead.last == 2 {
     regex.line_end(r, s, i, word, finds, skips)
@@ -5701,13 +5701,32 @@ fn regex.runs_on(
   }
 }
 
+// The places of the word `w` from byte `i` on. Its search `p` is taken out of the expression once for all of them.
+fn regex.find_word(
+  ref s: Str, ref w: Str, fold: Bool, p: search.Pair, i: i64, v: vec.Vec(regex.Span)
+) -> vec.Vec(regex.Span)
+  where 0 <= i decreases Str.len(s) - i {
+  let at = search.skip_pair(s, i, p);
+  let ok = search.stands(s, w, fold, at);
+  let to = if ok { at +% Str.len(w) } else { at + 1 };
+  let v = if ok { vec.push(v, regex.Span.span(at, to)) } else { v };
+  if i < to && at < Str.len(s) - p.b { regex.find_word(s, w, fold, p, to, v) } else { v }
+}
+
 // All matches in `s`, from the first to the last, none of which has a byte of another one.
 fn regex.find_all(ref r: regex.Regex, ref s: Str) -> vec.Vec(regex.Span) {
   let m = vec.len(r.code);
   let left = Str.len(s) + 1;
   if regex.is_quick_with(r, 0) {
     let skips = regex.first_skips(r);
-    if 0 < vec.len(r.ahead.run) {
+    if 2 < r.ahead.last && 0 < vec.len(r.words) {
+      match r.words[0] {
+        words(x, _, _, _) => match x {
+          one(w, fold, p) => regex.find_word(s, w, fold, p, 0, vec.new()),
+          _ => regex.find_quick(r, s, 0, -1, -1, 1000, skips, 0, vec.new(), left),
+        },
+      }
+    } else if 0 < vec.len(r.ahead.run) {
       let least = regex.number_at(r.ahead.run, 0, 1);
       let ran(v, i, open) = regex.runs_on(
         s, 0, -1, least, regex.lanes_of(r.ahead.run, 1), vec.new()
@@ -5950,6 +5969,28 @@ fn regex.each_quick(
   }
 }
 
+// As `regex.each`, for the word `w`.
+fn regex.each_word(
+  ghost A: Own, ref s: Str, ref w: Str, fold: Bool, p: search.Pair, i: i64, acc: A,
+  f: (acc: A, ref s: Str, from: i64, to: i64) -> regex.On(A)
+) -> A
+  where 0 <= i decreases Str.len(s) - i {
+  let at = search.skip_pair(s, i, p);
+  if search.stands(s, w, fold, at) {
+    let to = at +% Str.len(w);
+    let on(acc, next) = f(acc, s, at, to);
+    if i < next && to <= next && next < Str.len(s) {
+      regex.each_word(s, w, fold, p, next, acc, f)
+    } else {
+      acc
+    }
+  } else if i <= at && at < Str.len(s) - p.b {
+    regex.each_word(s, w, fold, p, at + 1, acc, f)
+  } else {
+    acc
+  }
+}
+
 // Goes through the matches that start at byte `from` or later without their groups, and on from where `f` says: to the next line, say,
 // or to the end.
 fn regex.each_after(
@@ -5958,7 +5999,18 @@ fn regex.each_after(
 ) -> A {
   let m = vec.len(r.code);
   if regex.is_quick_with(r, 0) {
-    regex.each_quick(r, s, from, -1, -1, 1000, regex.first_skips(r), 0, start, f, Str.len(s) + 1)
+    if 0 <= from && 2 < r.ahead.last && 0 < vec.len(r.words) {
+      match r.words[0] {
+        words(x, _, _, _) => match x {
+          one(w, fold, p) => regex.each_word(s, w, fold, p, from, start, f),
+          _ => regex.each_quick(
+            r, s, from, -1, -1, 1000, regex.first_skips(r), 0, start, f, Str.len(s) + 1
+          ),
+        },
+      }
+    } else {
+      regex.each_quick(r, s, from, -1, -1, 1000, regex.first_skips(r), 0, start, f, Str.len(s) + 1)
+    }
   } else if m <= 100000 {
     regex.each_from(
       r, s, regex.finder(m, r, 0), from, -1, Array.new(0, 0), start, f, Str.len(s) + 1

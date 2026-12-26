@@ -438,6 +438,11 @@ fn without_words(r: regex.Regex, tables: Bool) -> regex.Regex {
   ) = r;
   let u = vec.free_all(regex.Words, words, regex.free_words);
   if tables {
+    // Nor is an expression one word then.
+    let aheads(ends, n, table, heads, pins, run, one, last, full) = ahead;
+    let ahead = regex.Aheads.aheads(
+      ends, n, table, heads, pins, run, one, if 2 < last { 0 } else { last }, full
+    );
     regex.Regex.regex(
       code, ranges, names, groups, empty, looks, first, sources, runs, ahead, back,
       vec.new(regex.Words)
@@ -1081,6 +1086,40 @@ proc test.at_the_end_of_the_text() -> Bool {
     && all_ways("^a*$", "aaa", "0-3") && all_ways("^a*$", "", "0-0") && all_ways("^a*$", "ab", "")
     && all_ways("b$", "abb", "2-3") && all_ways("\\bb$", "ab b", "3-4")
     && count("\\s+$", " ", 1000000, "a") == 0 && count("\\s+$", " a", 500000, " ") == 1
+}
+
+// One word: each match begins behind the one before it, at any distance.
+proc test.one_word_many_times() -> Bool {
+  let ok = all_ways("abc", "abcabc xabcab", "0-3 3-6 8-11")
+    && all_ways("(?i)aBc", "ABCabc xAbC", "0-3 3-6 8-11") && all_ways("aa", "aaaaa", "0-2 2-4")
+    && all_ways("é", "aéé", "1-3 3-5") && all_ways("abc", "ab", "");
+  loop (k: i64 = 0) -> Bool {
+    if ok && k < 130 {
+      let gap = times("a", k);
+      let s = $"{gap}ab{gap}ab";
+      Str.drop(gap);
+      let r = made("ab");
+      let v = regex.find_all(r, s);
+      let same = vec.len(v) == 2 && v[0].from == k && v[1].from == 2 * k + 2;
+      vec.drop(v);
+      // The search goes on where the function says, here one byte further than the match.
+      let n = regex.each(
+        r, s, 0, fn(n: i64, ref s: Str, a: i64, b: i64) => regex.On.on(i64, n + 1, b + 1)
+      );
+      let one = regex.each(
+        r, s, 0, fn(n: i64, ref s: Str, a: i64, b: i64) => regex.On.on(i64, n + 1, -1)
+      );
+      regex.free(r);
+      Str.drop(s);
+      if same && one == 1 && n == (if k == 0 { 1 } else { 2 }) {
+        continue(k + 1)
+      } else {
+        break(false)
+      }
+    } else {
+      break(ok)
+    }
+  }
 }
 
 // Three matches that end where lines do, the last at the end of the text, with so many bytes before them and between them.
