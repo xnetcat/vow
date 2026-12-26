@@ -910,7 +910,7 @@ impl World {
             2 => self.files[file].len() as i64,
             _ => return Err(EINVAL),
         };
-        let from = base.checked_add(start).filter(|f| *f >= 0).ok_or(EINVAL)?;
+        let from = Some(base.checked_add(start).ok_or(EOVERFLOW)?).filter(|f| *f >= 0).ok_or(EINVAL)?;
         let (from, to) = match len {
             0 => (from, i64::MAX),
             1.. => (from, from.checked_add(len - 1).ok_or(EOVERFLOW)?),
@@ -952,7 +952,10 @@ impl World {
             // Neighbours of one kind are one lock.
             let mut new = Lock { file, open, from, to, write: kind == 1 };
             kept.retain(|l| {
-                let next = l.open == open && l.file == file && l.write == new.write && (l.to.checked_add(1) == Some(from) || to.checked_add(1) == Some(l.from));
+                let next = l.open == open
+                    && l.file == file
+                    && l.write == new.write
+                    && (l.to.checked_add(1) == Some(from) || to.checked_add(1) == Some(l.from));
                 if next {
                     new = Lock { from: new.from.min(l.from), to: new.to.max(l.to), ..new };
                 }

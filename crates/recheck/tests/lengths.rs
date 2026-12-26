@@ -4,9 +4,11 @@
 
 mod common;
 
+use std::rc::Rc;
+
 use common::std_sources;
 use common::terms::{int, map_terms, rewrite};
-use vow_core::{Decl, Term};
+use vow_core::{Decl, Term, TermRef};
 use vow_kernel::Env;
 use vow_recheck::Rechecker;
 use vow_syntax::{parse_file, Globals, ParseOptions};
@@ -180,7 +182,58 @@ fn there_is_no_byte_outside_of_a_literal() {
     let outside =
         "fn f(ghost lo: 0 <= 3, ghost hi: 3 < Str.len(\"abc\")) -> Eq(i64, Str.byte(\"abc\", 3, lo, hi), Str.byte(\"abc\", 3, lo, hi)) \
                    { refl(i64, Str.byte(\"abc\", 3, lo, hi)) }";
-    both(outside);
+    let decls = both(outside);
+    // The second checker by itself says nothing about such a byte either, neither 0 nor the last one.
+    for b in [0, 99] {
+        let wrong = map_terms(&decls[0], &mut |t| {
+            // Each is the whole call with its four arguments, on the right of the equation and in its proof.
+            let whole = |t: &TermRef| matches!(head_and_args(t), (h, n) if n == 4 && matches!(&*h, Term::Global { name, .. } if &**name == "Str.byte"));
+            rewrite(t, &mut |t| match &**t {
+                Term::Eq { ty, lhs, rhs, span } if whole(rhs) => {
+                    Some(Rc::new(Term::Eq { ty: ty.clone(), lhs: lhs.clone(), rhs: int(b), span: *span }))
+                }
+                Term::Refl { ty, val, span } if whole(val) => Some(Rc::new(Term::Refl { ty: ty.clone(), val: int(b), span: *span })),
+                _ => None,
+            })
+        });
+        let (_, _, mut rc) = with_std("").unwrap();
+        assert_eq!(rc.add(&wrong).expect_err("no byte is there")[0].code, "E2602", "{b}");
+    }
+}
+
+fn head_and_args(t: &TermRef) -> (TermRef, usize) {
+    match &**t {
+        Term::App { fun, .. } => {
+            let (h, n) = head_and_args(fun);
+            (h, n + 1)
+        }
+        _ => (t.clone(), 0),
+    }
+}
+
+/// `Str.byte` has four parameters for both checkers, two of them proofs that a program does not have when it runs, and only
+/// lends the text.
+#[test]
+fn a_byte_takes_four_arguments() {
+    let given = "(ref s: Str, i: i64, ghost lo: 0 <= i, ghost hi: i < Str.len(s))";
+    let decls = both(&format!("fn f{given} -> i64 {{ Str.byte(s, i, lo, hi) }}"));
+    both(&format!("fn f{given} -> i64 {{ Str.byte(s, i, lo, hi) + Str.byte(s, i, lo, hi) }}"));
+    let owned = "(s: Str, i: i64, ghost lo: 0 <= i, ghost hi: i < Str.len(s))";
+    // The text is still there afterwards, so somebody has to take it.
+    rejected(&format!("fn f{owned} -> i64 {{ Str.byte(s, i, lo, hi) }}"), "E2503");
+    both(&format!("fn f{owned} -> i64 {{ let b = Str.byte(s, i, lo, hi); let _ = Str.drop(s); b }}"));
+    // A call without its proofs is a function, and no number.
+    let short = map_terms(&decls[0], &mut |t| {
+        rewrite(t, &mut |t| match &**t {
+            Term::App { fun, .. } if head_and_args(t).1 == 4 => Some(match &**fun {
+                Term::App { fun, .. } => fun.clone(),
+                _ => fun.clone(),
+            }),
+            _ => None,
+        })
+    });
+    let (_, _, mut rc) = with_std("").unwrap();
+    assert!(rc.add(&short).is_err(), "two arguments");
 }
 
 /// `Str.byte` computes only when it is the builtin that reads strings.

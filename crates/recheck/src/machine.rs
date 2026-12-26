@@ -1038,3 +1038,97 @@ pub(crate) fn arm_binders(a: &Arm, has_eq: bool) -> u32 {
 fn same_float(x: u64, y: u64) -> bool {
     x == y || (f64::from_bits(x).is_nan() && f64::from_bits(y).is_nan())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vow_core::{LoopVar, Run};
+
+    const S: Span = Span::NONE;
+
+    fn int(value: i64) -> TermRef {
+        mk(Term::Int { value, span: S })
+    }
+    fn var(idx: u32) -> TermRef {
+        mk(Term::Var { idx, span: S })
+    }
+    fn global(name: &str) -> TermRef {
+        mk(Term::Global { name: name.into(), span: S })
+    }
+    fn ap(fun: TermRef, arg: TermRef) -> TermRef {
+        mk(Term::App { fun, arg, span: S })
+    }
+    fn let_(val: TermRef, body: TermRef) -> TermRef {
+        mk(Term::Let { mult: Mult::Many, name: "x".into(), ty: None, val, body, span: S, run: Run::Here })
+    }
+    fn lam(body: TermRef) -> TermRef {
+        mk(Term::Lam { mult: Mult::Many, name: "x".into(), dom: global(I64), body, span: S })
+    }
+
+    /// `ask`, a proc with a body, and `sys`, one without; `pure`, a function that nobody knows.
+    fn globals() -> Globals {
+        let mut g = Globals::default();
+        for (name, kind) in [
+            ("ask", Kind::Proc { arity: 1, body: true }),
+            ("sys", Kind::Proc { arity: 1, body: false }),
+            ("pure", Kind::BuiltinFn { arity: 1 }),
+        ] {
+            g.insert(name.into(), Global { ty: global(I64), kind });
+        }
+        g
+    }
+
+    /// A `let` is only replaced by its value when running it does nothing: a proc or a loop in it, however deep, keeps it.
+    #[test]
+    fn a_let_that_acts_is_not_replaced() {
+        let g = globals();
+        let m = Machine::new(&g, 100_000, S);
+        let v = LoopVar { mult: Mult::Many, name: "i".into(), ty: global(I64), init: int(0), span: S };
+        let round = mk(Term::Loop { vars: vec![v], ret: global(I64), body: mk(Term::Break { value: int(7), span: S }), span: S });
+        let acts = [
+            ap(global("ask"), int(1)),
+            ap(global("sys"), int(1)),
+            round.clone(),
+            ap(global("pure"), ap(global("ask"), int(1))),
+            ap(global("pure"), round),
+            let_(int(1), ap(global("sys"), var(0))),
+            lam(ap(global("ask"), var(0))),
+            global("ask"),
+        ];
+        for (i, val) in acts.into_iter().enumerate() {
+            let t = let_(val.clone(), int(3));
+            // Twice, as the second answer comes from what was kept.
+            for _ in 0..2 {
+                assert!(matches!(&*m.whnf(&Ctx::default(), &t).unwrap(), Term::Let { .. }), "value {i}");
+            }
+            // One that is shared by a value that acts and one that does not.
+            let both = let_(ap(global("pure"), int(1)), let_(val, int(3)));
+            assert!(matches!(&*m.whnf(&Ctx::default(), &both).unwrap(), Term::Let { .. }), "value {i}");
+        }
+        for val in [int(1), ap(global("pure"), int(1)), lam(var(0)), let_(int(1), var(0))] {
+            assert!(matches!(&*m.whnf(&Ctx::default(), &let_(val, int(3))).unwrap(), Term::Int { value: 3, .. }));
+        }
+    }
+
+    /// Only a term without free variables means the same everywhere: one node with a variable, reduced where the variable is 1 and
+    /// then where it is 2.
+    #[test]
+    fn what_has_a_free_variable_is_not_kept() {
+        let g = globals();
+        let m = Machine::new(&g, 100_000, S);
+        let place = |value: i64| {
+            let mut ctx = Ctx::default();
+            ctx.push("a".into(), global(I64), Mult::Many);
+            ctx.e[0].def = Some(int(value));
+            ctx
+        };
+        let choice = |on: TermRef| ap(lam(var(0)), on);
+        for t in [choice(var(0)), let_(var(0), var(0)), choice(let_(int(5), var(1)))] {
+            for value in [1, 2, 1] {
+                let r = m.whnf(&place(value), &t).unwrap();
+                assert!(matches!(&*r, Term::Int { value: v, .. } if *v == value), "{r:?} where the variable is {value}");
+            }
+            assert!(!matches!(&*m.whnf(&Ctx::default(), &t).unwrap_or(int(0)), Term::Int { value: 1 | 2, .. }));
+        }
+    }
+}
