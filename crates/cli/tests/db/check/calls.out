@@ -1,0 +1,66 @@
+calls.vow:35:32: error[E2035]: `nam`: the table `users` has no such column; it has id, email, age
+   |
+35 |   query.run(c, shop(), "select nam from users", query.none())
+   |                                ^^^
+  = used at calls.vow:35:61
+calls.vow:39:40: error[E2035]: `"é"`: the table `users` has no such column; it has id, email, age
+   |
+39 |   query.run(c, shop(), "select 'a\tb', \"é\", nam from users", query.none())
+   |                                        ^^^^
+  = used at calls.vow:39:76
+calls.vow:43:27: error[E2035]: `user`: the schema has no such table; it has users
+   |
+43 |   let q = "select id from user";
+   |                           ^^^^
+  = used at calls.vow:44:39
+calls.vow:14:8: error[E2035]: `emial`: the table `users` has no such column; it has id, email, age
+   |
+14 |        emial
+   |        ^^^^^
+  = used at calls.vow:47:92
+calls.vow:53:3: error[E2035]: the query, its schema and the row type have to be known while the program is compiled: each is a literal, a `const` or a function without parameters; for two queries write two calls
+   |
+53 |   )
+   |   ^
+calls.vow:57:99: error[E2035]: the number of parameters of the query is 2, and the number of values is 1
+   |
+57 |   query.run(c, shop(), "select id from users where age = ? and id = ?", query.int(query.none(), 1))
+   |                                                                                                   ^
+calls.vow:61:74: error[E2035]: the number of parameters of the query is 0, and the number of values is 1
+   |
+61 |   query.run(c, shop(), "select id from users", query.int(query.none(), 1))
+   |                                                                          ^
+calls.vow:65:43: error[E2035]: `age = ?`: a text and a whole number do not fit together
+   |
+65 |   query.exec(c, shop(), "update users set age = ? where id = 1", query.text(query.none(), "old"))
+   |                                           ^^^^^^^
+  = used at calls.vow:65:97
+calls.vow:69:38: error[E2035]: a new row needs a value for the column `email`, which is `not null` and has no default
+   |
+69 |   query.exec(c, shop(), "insert into users(id, age) values (1, 2)", query.none())
+   |                                      ^^^^^^^^^^^^^^
+  = used at calls.vow:69:81
+calls.vow:26:50: error[E2035]: the row type reads `age integer not null`, and the column of the query may be null
+   |
+26 | fn User.columns() -> Str { "id integer not null, age integer not null" }
+   |                                                  ^^^^^^^^^^^^^^^^^^^^
+  = used at calls.vow:75:3
+calls.vow:79:33: error[E2035]: `ifnull`: this check knows no such function for this database
+   |
+79 |   query.run(c, there(), "select ifnull(age, 0) from users", query.none())
+   |                                 ^^^^^^
+  = used at calls.vow:79:73
+calls.vow:83:57: error[E2035]: the schema changes a table that it made before, at `alter`, its byte 27
+   |
+83 |   query.run(c, broken(), "select a from t", query.none())
+   |                                                         ^
+calls.vow:86:97: error[E2035]: the query, its schema and the row type have to be known while the program is compiled: each is a literal, a `const` or a function without parameters; for two queries write two calls
+   |
+86 | proc not_known(ref c: sql.Conn, ref q: Str) -> sql.Answer { query.run(c, shop(), q, query.none()) }
+   |                                                                                                 ^
+calls.vow:89:60: error[E2035]: the query, its schema and the row type have to be known while the program is compiled: each is a literal, a `const` or a function without parameters; for two queries write two calls
+   |
+89 |   query.run(c, schema, "select id from users", query.none())
+   |                                                            ^
+14 error(s)
+more: vow guide E2035

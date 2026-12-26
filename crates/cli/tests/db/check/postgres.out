@@ -177,7 +177,7 @@ select id from items order by 'a'
 select id from items order by ?
     `?` cannot stand here
 select id from items order by 2
-    the number of values is 2, and what is wanted is 1
+    `2`: the number of columns of the result is 1
 select id from items limit ? offset ?
     good big
 select id from items offset ?
@@ -304,3 +304,11 @@ select max(b) from empty where a = 1 order by a
     `a` stands beside a function over many rows, and `group by` does not name it
 select max(b) from empty where a = 1 having max(b) > 'a'
     `having` cannot stand here: it is a word of SQL, and a name only in quotes
+select a, b, c, d from t => a integer not null, b boolean not null, c text, d real
+    the row type gives `b` none of the types integer, real, text, blob and any
+select b from t => b integer not null
+    good bool
+select a from t => a boolean not null
+    the row type gives `a` none of the types integer, real, text, blob and any
+select d from t => d real not null
+    the row type reads `d real not null`, and the column of the query may be null

@@ -152,3 +152,8 @@ Q	select length('a'), lower(?), trim('a', ?), substr(name, ?, ?) from items	tx	t
 Q	select max(b) from empty where a = 1
 Q	select max(b) from empty where a = 1 order by a
 Q	select max(b) from empty where a = 1 having max(b) > 'a'
+P	create table t(a integer not null, b boolean not null, c text, d double precision)
+Q	select a, b, c, d from t	=a integer not null, b boolean not null, c text, d real
+Q	select b from t	=b integer not null
+Q	select a from t	=a boolean not null
+Q	select d from t	=d real not null

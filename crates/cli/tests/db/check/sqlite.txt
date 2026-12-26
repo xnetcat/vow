@@ -136,3 +136,67 @@ Q	select sum(id) + count(*) * 2 from items where id < 3
 Q	select id from items where (select count(*) from lines where item = items.id) > 1
 Q	select max(b), a from empty where a = 1 order by a
 Q	select max(b) from empty where a in (select b from keyed)
+L	create table users(id integer primary key, email text not null unique, name text, age integer not null); create table if not exists orders(id integer primary key, user_id integer not null references users(id) on delete cascade, total real not null check (total > 0), note text, paid integer not null default 0, unique(user_id, total)); create index by_user on orders(user_id);
+Q	select id, email, name from users where email = ?	ta	=id integer not null, email text not null, name text
+Q	SELECT Id FROM Users WHERE NAME IS NULL;	=id integer not null
+Q	select count(*) as n, sum(total) as s from orders where user_id = ?1 or paid = ?1	i1	=n integer not null, s real
+Q	select u.name, max(o.total) as top from users u join orders o on o.user_id = u.id group by u.id having count(*) > ? order by top desc limit ?	i1	i1	=top real
+Q	select o.note, (select name from users where id = o.user_id) as who from orders as o where o.total between ? and ?	r1.5	r1.5	=who text
+Q	insert into users(email, age) values (?, ?), ('b', 2) on conflict(email) do update set age = excluded.age + users.age returning id	ta	i1	=id integer not null
+Q	insert into orders(user_id, total) select id, 1.5 from users where age in (1, 2, ?)	i1
+Q	update orders set note = coalesce(note, '') || ?, paid = 1 where id = ?	ta	i1
+Q	delete from users where not exists (select 1 from orders where user_id = users.id)
+Q	select case when age > 9 then 'old' else name end as x from users order by 1	=x text
+Q	select nme from users
+Q	select u.nme from users u
+Q	select users.id from users u
+Q	select id from user
+Q	select id from users, orders
+Q	select frob(id) from users
+Q	update users set nme = 'x'
+Q	insert into users(email, agee) values('a', 1)
+Q	select id from users where id in (select user_id from orders where emale = 'x')
+Q	select id from users where email = ?	i1
+Q	select id from users where age = 'x'
+Q	insert into users(email, age) values('a', 'b')
+Q	update users set age = ?	ta
+Q	select lower(email) + 1 from users
+Q	insert into users(email, age) values(?, null)	ta
+Q	update users set email = name
+Q	select name from users	=name text not null
+Q	select u.email from orders o left join users u on u.id = o.user_id	=email text not null
+Q	select max(age) as m from users	=m integer not null
+Q	insert into users(email) values('a')
+Q	insert into users(email, age) values('a')
+Q	insert into users(email, age) values('a', 1, 2)
+Q	insert into users(email, age, email) values('a', 1, 'b')
+Q	insert into orders(user_id, total) select id from users
+Q	select id from users where id = ?
+Q	select id from users where id = ?	i1	i1
+Q	select id from users where id in (select id, email from users)
+Q	select id from users order by 2
+Q	select id from users where count(*) > 1
+Q	select id from users	=email text not null
+Q	select id, email from users	=email integer not null
+Q	select id from users where
+Q	select id frm users
+Q	select id from users; drop table users
+Q	select 'x from users
+Q	select id from users union select 1
+Q	selekt id from users
+Q	
+Q	select id, name from users	=id integer not null, name text
+Q	select id, name from users	=id integer, name text
+Q	select id, name from users	=name text, id integer not null
+Q	select id from users	=id real not null
+Q	select total from orders	=total any not null
+Q	select id from users	=id integer not null, name text
+Q	select id, name from users	=id integer not null
+Q	select age * 1.0 as x from users	=x integer
+Q	select null as x	=x text
+Q	select null as x	=x text not null
+Q	select id from users	=id
+Q	select id from users	=id thing
+Q	select id from users	=id integer not
+Q	select id from users	=,
+Q	select paid as ok from orders	=ok boolean not null

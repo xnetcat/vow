@@ -32,12 +32,12 @@ const MOST_LOOKED_AT: u32 = 10_000;
 pub(crate) enum Stop {
     /// A variable without a value, an axiom, a proc, a builtin: nothing that is computed here.
     Stuck,
-    Out(Diag),
+    Out(Box<Diag>),
 }
 
 impl From<Diag> for Stop {
     fn from(d: Diag) -> Stop {
-        Stop::Out(d)
+        Stop::Out(Box::new(d))
     }
 }
 
@@ -80,24 +80,37 @@ struct Scope {
     outer: usize,
 }
 
-/// The variables that were bound at one place: `last` is the innermost one, if it stands alone, and `before` are the others, the innermost
-/// last.
+/// The variables that were bound at one place, and those around them.
 struct Bound {
-    last: Option<Later>,
-    before: Vec<Later>,
+    here: Here,
     rest: Option<Rc<Bound>>,
 }
 
-impl Scope {
-    fn with(self, value: Later) -> Scope {
-        Scope { bound: Some(Rc::new(Bound { last: Some(value), before: Vec::new(), rest: self.bound })), outer: self.outer }
-    }
+/// The innermost variable comes last.
+enum Here {
+    One(Later),
+    /// The arguments of a call.
+    Args(Vec<Later>),
+    /// The fields of a constructor.
+    Fields(Rc<[Later]>),
+}
 
-    fn with_all(self, before: Vec<Later>) -> Scope {
-        if before.is_empty() {
+impl Here {
+    fn all(&self) -> &[Later] {
+        match self {
+            Here::One(v) => std::slice::from_ref(v),
+            Here::Args(v) => v,
+            Here::Fields(v) => v,
+        }
+    }
+}
+
+impl Scope {
+    fn with(self, here: Here) -> Scope {
+        if here.all().is_empty() {
             return self;
         }
-        Scope { bound: Some(Rc::new(Bound { last: None, before, rest: self.bound })), outer: self.outer }
+        Scope { bound: Some(Rc::new(Bound { here, rest: self.bound })), outer: self.outer }
     }
 }
 
@@ -120,7 +133,14 @@ struct Eval<'m, 'g> {
     outer: RefCell<HashMap<usize, Later, Fast>>,
     /// `false` and `true`, once they were asked for.
     truth: [OnceCell<Val>; 2],
+    /// The fields of a constructor that has none.
+    none: Rc<[Later]>,
+    /// Globals that were asked for, each at a place that its name has by its address, which no other name can get while it is held here.
+    recent: RefCell<Vec<Option<(Name, &'g Global)>>>,
 }
+
+/// The places of `Eval::recent`, a power of two.
+const RECENT: usize = 1024;
 
 /// The value of `t`, a call of a function or a `match` that gives a whole number or a truth value, if all variables in it have
 /// known values. `None` if it is no such term or if something in it is not computed here.
@@ -128,13 +148,13 @@ pub(crate) fn value(m: &Machine, ctx: &Ctx, t: &TermRef) -> R<Option<TermRef>> {
     if m.stuck.get() >= MOST_STUCK || !gives_literal(m, t) || !known(m, ctx, t)? {
         return Ok(None);
     }
-    let e = Eval { m, ctx, outer: RefCell::default(), truth: Default::default() };
+    let e = Eval { m, ctx, outer: RefCell::default(), truth: Default::default(), none: Rc::new([]), recent: RefCell::default() };
     match e.eval(Scope { bound: None, outer: ctx.len() }, t.clone()) {
         Ok(Val::Int(value)) => Ok(Some(mk(Term::Int { value, span: Span::NONE }))),
         Ok(Val::Ctor { data, index, .. }) if &*data.name == BOOL => {
             Ok(data.ctors.get(index).map(|c| global(if &*c.name == "true" { BOOL_TRUE } else { BOOL_FALSE })))
         }
-        Err(Stop::Out(d)) => Err(d),
+        Err(Stop::Out(d)) => Err(*d),
         Ok(_) | Err(Stop::Stuck) => {
             m.stuck.set(m.stuck.get() + 1);
             Ok(None)
@@ -197,7 +217,7 @@ fn constant(m: &Machine, body: &TermRef, kept: &Kept) -> Option<Later> {
     // It has steps of its own, so that it is the same whoever asks first. The stack is that of the one who asks.
     let mut own = Machine::new(m.g, FUEL, m.span.get());
     own.depth = m.depth.clone();
-    let e = Eval { m: &own, ctx: &Ctx::default(), outer: RefCell::default(), truth: Default::default() };
+    let e = Eval { m: &own, ctx: &Ctx::default(), outer: RefCell::default(), truth: Default::default(), none: Rc::new([]), recent: RefCell::default() };
     let v = match e.eval(Scope::default(), body.clone()) {
         Ok(v) => Some(is(v)).filter(|v| e.finish(v, 0, &Cell::new(0))),
         Err(Stop::Out(d)) if d.code == E_TOO_DEEP => return None,
@@ -206,30 +226,63 @@ fn constant(m: &Machine, body: &TermRef, kept: &Kept) -> Option<Later> {
     kept.0.get_or_init(|| v).clone()
 }
 
-impl Eval<'_, '_> {
+impl<'g> Eval<'_, 'g> {
+    fn global(&self, name: &Name) -> Option<&'g Global> {
+        let place = (Rc::as_ptr(name).cast::<u8>() as usize >> 4) % RECENT;
+        if let Some(Some((n, g))) = self.recent.borrow().get(place) {
+            if Rc::ptr_eq(n, name) {
+                return Some(g);
+            }
+        }
+        let g = self.m.g.get(name)?;
+        let mut recent = self.recent.borrow_mut();
+        recent.resize(RECENT, None);
+        recent[place] = Some((name.clone(), g));
+        Some(g)
+    }
+
     fn later(&self, scope: &Scope, t: &TermRef) -> V<Later> {
         Ok(match &**t {
             Term::Var { idx, .. } => self.variable(scope, *idx)?,
             Term::Int { value, .. } => is(Val::Int(*value)),
             Term::Str { bytes, .. } => is(Val::Str(bytes.clone())),
             Term::Global { .. } => Rc::new(RefCell::new(State::Wait(Scope::default(), t.clone()))),
+            Term::App { fun, arg: second, .. } => match self.at_hand(scope, fun, second) {
+                Some(v) => is(v),
+                None => Rc::new(RefCell::new(State::Wait(scope.clone(), t.clone()))),
+            },
             _ => Rc::new(RefCell::new(State::Wait(scope.clone(), t.clone()))),
         })
+    }
+
+    /// The value of `i + 1` and its like, `fun` applied to `second`, where the variables have been computed already: that is less work
+    /// than to put it off.
+    fn at_hand(&self, scope: &Scope, fun: &Term, second: &Term) -> Option<Val> {
+        let Term::App { fun, arg: first, .. } = fun else { return None };
+        let Term::Global { name, .. } = &**fun else { return None };
+        let number = |t: &Term| match t {
+            Term::Int { value, .. } => Some(*value),
+            Term::Var { idx, .. } => match &*self.variable(scope, *idx).ok()?.borrow() {
+                State::Is(Val::Int(n)) => Some(*n),
+                _ => None,
+            },
+            _ => None,
+        };
+        let (a, b) = (number(first)?, number(second)?);
+        match &self.global(name)?.kind {
+            Kind::Prim(op) if op.arity() == 2 => self.compute(*op, a, b).ok(),
+            _ => None,
+        }
     }
 
     fn variable(&self, scope: &Scope, idx: u32) -> V<Later> {
         let mut at = &scope.bound;
         let mut left = idx as usize;
         while let Some(b) = at {
-            if let Some(v) = &b.last {
-                if left == 0 {
-                    return Ok(v.clone());
-                }
-                left -= 1;
-            }
-            match b.before.len().checked_sub(left + 1) {
-                Some(i) => return b.before.get(i).cloned().ok_or(Stop::Stuck),
-                None => left -= b.before.len(),
+            let here = b.here.all();
+            match here.len().checked_sub(left + 1) {
+                Some(i) => return here.get(i).cloned().ok_or(Stop::Stuck),
+                None => left -= here.len(),
             }
             at = &b.rest;
         }
@@ -251,6 +304,47 @@ impl Eval<'_, '_> {
         let v = self.eval(scope, t)?;
         l.replace(State::Is(v.clone()));
         Ok(v)
+    }
+
+    /// The value of the call `t` of the builtin `name` with `count` arguments. It needs the numbers and strings among them in any case, so
+    /// nothing is put off. `None` if it is no such call.
+    fn builtin(&self, scope: &Scope, name: &Name, count: usize, t: &Term) -> V<Option<Val>> {
+        let Term::App { fun, arg: last, .. } = t else { return Ok(None) };
+        Ok(Some(match (&self.global(name).ok_or(Stop::Stuck)?.kind, &**fun) {
+            (Kind::Prim(op), Term::App { arg: first, .. }) if op.arity() == 2 && count == 2 => {
+                let (a, b) = (self.number(scope, first)?, self.number(scope, last)?);
+                self.compute(*op, a, b)?
+            }
+            (Kind::Length, _) if count == 1 => length(&self.literal(scope, last)?)?,
+            (Kind::ByteAt, Term::App { fun, .. }) if count == 4 => {
+                let Term::App { fun, arg: i, .. } = &**fun else { return Ok(None) };
+                let Term::App { arg: s, .. } = &**fun else { return Ok(None) };
+                byte_at(&self.literal(scope, s)?, self.number(scope, i)?)?
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    fn at_once(&self, scope: &Scope, t: &TermRef) -> V<Val> {
+        match &**t {
+            Term::Int { value, .. } => Ok(Val::Int(*value)),
+            Term::Var { idx, .. } => self.force(&self.variable(scope, *idx)?),
+            _ => self.eval(scope.clone(), t.clone()),
+        }
+    }
+
+    fn number(&self, scope: &Scope, t: &TermRef) -> V<i64> {
+        match self.at_once(scope, t)? {
+            Val::Int(n) => Ok(n),
+            _ => Err(Stop::Stuck),
+        }
+    }
+
+    fn literal(&self, scope: &Scope, t: &TermRef) -> V<Rc<[u8]>> {
+        match self.at_once(scope, t)? {
+            Val::Str(s) => Ok(s),
+            _ => Err(Stop::Stuck),
+        }
     }
 
     fn int(&self, l: &Later) -> V<i64> {
@@ -286,12 +380,21 @@ impl Eval<'_, '_> {
             self.m.tick(1)?;
             let next = match &*t {
                 Term::App { fun, arg, .. } => {
+                    if args.is_empty() {
+                        let (head, count) = head(&t);
+                        if let Term::Global { name, .. } = head {
+                            if let Some(v) = self.builtin(&scope, name, count, &t)? {
+                                return Ok(v);
+                            }
+                        }
+                        args.reserve_exact(count);
+                    }
                     args.push(self.later(&scope, arg)?);
                     fun.clone()
                 }
                 Term::Lam { body, .. } => match args.pop() {
                     Some(a) => {
-                        scope = scope.with(a);
+                        scope = scope.with(Here::One(a));
                         body.clone()
                     }
                     None => return Ok(Val::Lam(scope, body.clone())),
@@ -301,7 +404,7 @@ impl Eval<'_, '_> {
                         return Err(Stop::Stuck);
                     }
                     let v = self.later(&scope, val)?;
-                    scope = scope.with(v);
+                    scope = scope.with(Here::One(v));
                     body.clone()
                 }
                 Term::Match { scrut, eq_name, arms, .. } => {
@@ -315,9 +418,9 @@ impl Eval<'_, '_> {
                     if arm.binders.len() != fields.len() {
                         return Err(Stop::Stuck);
                     }
-                    scope = scope.with_all(fields.to_vec());
+                    scope = scope.with(Here::Fields(fields));
                     if eq_name.is_some() {
-                        scope = scope.with(is(Val::Refl));
+                        scope = scope.with(Here::One(is(Val::Refl)));
                     }
                     arm.body.clone()
                 }
@@ -358,7 +461,7 @@ impl Eval<'_, '_> {
     fn apply(&self, v: Val, args: &mut Vec<Later>) -> V<Applied> {
         match v {
             Val::Lam(scope, body) => Ok(match args.pop() {
-                Some(a) => Applied::Body(scope.with(a), body),
+                Some(a) => Applied::Body(scope.with(Here::One(a)), body),
                 None => Applied::Done(Val::Lam(scope, body)),
             }),
             Val::Part(name, given) => self.call(&name, &given, args),
@@ -367,8 +470,31 @@ impl Eval<'_, '_> {
         }
     }
 
+    fn compute(&self, op: Prim, a: i64, b: i64) -> V<Val> {
+        let int = |n: i64| Ok(Val::Int(n));
+        match op {
+            Prim::Add => int(a.wrapping_add(b)),
+            Prim::Sub => int(a.wrapping_sub(b)),
+            Prim::Mul => int(a.wrapping_mul(b)),
+            Prim::Div | Prim::Rem if b == 0 => Err(Stop::Stuck),
+            Prim::Div => int(a.wrapping_div(b)),
+            Prim::Rem => int(a.wrapping_rem(b)),
+            Prim::And => int(a & b),
+            Prim::Or => int(a | b),
+            Prim::Xor => int(a ^ b),
+            // The low six bits of the count say how far to shift.
+            Prim::ShiftLeft => int(a << (b & 63)),
+            Prim::ShiftRight => int(((a as u64) >> (b & 63)) as i64),
+            Prim::ShiftRightSigned => int(a >> (b & 63)),
+            Prim::Eq => self.boolean(a == b),
+            Prim::Lt => self.boolean(a < b),
+            Prim::Le => self.boolean(a <= b),
+            Prim::TrailingZeros => Err(Stop::Stuck),
+        }
+    }
+
     fn call(&self, name: &Name, given: &[Later], args: &mut Vec<Later>) -> V<Applied> {
-        let kind = &self.m.g.get(name).ok_or(Stop::Stuck)?.kind;
+        let kind = &self.global(name).ok_or(Stop::Stuck)?.kind;
         let arity = match kind {
             Kind::Fn { arity, body: Some(_), .. } => *arity,
             Kind::Ctor { data, index } => data.params.len() + data.ctors.get(*index).ok_or(Stop::Stuck)?.fields.len(),
@@ -394,7 +520,6 @@ impl Eval<'_, '_> {
         } else {
             given.iter().cloned().chain(args.drain(from..).rev()).collect()
         };
-        let int = |n: i64| Ok(Val::Int(n));
         let v = match kind {
             Kind::Fn { body: Some(body), rec_arg, kept, .. } => {
                 if let Some(p) = rec_arg {
@@ -406,42 +531,20 @@ impl Eval<'_, '_> {
                         return self.force(&v).and_then(|v| self.apply(v, args));
                     }
                 }
-                return Ok(Applied::Body(Scope::default().with_all(mine), body.clone()));
+                return Ok(Applied::Body(Scope::default().with(Here::Args(mine)), body.clone()));
             }
             Kind::Ctor { data, index } => {
-                Ok(Val::Ctor { data: data.clone(), index: *index, fields: mine[data.params.len()..].iter().cloned().collect() })
+                let fields = &mine[data.params.len()..];
+                let fields = if fields.is_empty() { self.none.clone() } else { fields.iter().cloned().collect() };
+                Ok(Val::Ctor { data: data.clone(), index: *index, fields })
             }
-            Kind::Length => int(i64::try_from(self.text(&mine[0])?.len()).map_err(|_| Stop::Stuck)?),
-            Kind::ByteAt => {
-                let i = usize::try_from(self.int(&mine[1])?).map_err(|_| Stop::Stuck)?;
-                int(i64::from(*self.text(&mine[0])?.get(i).ok_or(Stop::Stuck)?))
-            }
-            Kind::Prim(Prim::TrailingZeros) => int(match self.int(&mine[0])? {
+            Kind::Length => length(&self.text(&mine[0])?),
+            Kind::ByteAt => byte_at(&self.text(&mine[0])?, self.int(&mine[1])?),
+            Kind::Prim(Prim::TrailingZeros) => Ok(Val::Int(match self.int(&mine[0])? {
                 0 => 64,
                 n => i64::from(n.trailing_zeros()),
-            }),
-            Kind::Prim(op) => {
-                let (a, b) = (self.int(&mine[0])?, self.int(&mine[1])?);
-                match op {
-                    Prim::Add => int(a.wrapping_add(b)),
-                    Prim::Sub => int(a.wrapping_sub(b)),
-                    Prim::Mul => int(a.wrapping_mul(b)),
-                    Prim::Div | Prim::Rem if b == 0 => Err(Stop::Stuck),
-                    Prim::Div => int(a.wrapping_div(b)),
-                    Prim::Rem => int(a.wrapping_rem(b)),
-                    Prim::And => int(a & b),
-                    Prim::Or => int(a | b),
-                    Prim::Xor => int(a ^ b),
-                    // The low six bits of the count say how far to shift.
-                    Prim::ShiftLeft => int(a << (b & 63)),
-                    Prim::ShiftRight => int(((a as u64) >> (b & 63)) as i64),
-                    Prim::ShiftRightSigned => int(a >> (b & 63)),
-                    Prim::Eq => self.boolean(a == b),
-                    Prim::Lt => self.boolean(a < b),
-                    Prim::Le => self.boolean(a <= b),
-                    Prim::TrailingZeros => Err(Stop::Stuck),
-                }
-            }
+            })),
+            Kind::Prim(op) => self.compute(*op, self.int(&mine[0])?, self.int(&mine[1])?),
             _ => Err(Stop::Stuck),
         }?;
         if args.is_empty() {
@@ -463,6 +566,24 @@ impl Eval<'_, '_> {
             _ => false,
         }
     }
+}
+
+fn length(s: &[u8]) -> V<Val> {
+    i64::try_from(s.len()).map(Val::Int).map_err(|_| Stop::Stuck)
+}
+
+fn byte_at(s: &[u8], i: i64) -> V<Val> {
+    let byte = usize::try_from(i).ok().and_then(|i| s.get(i)).ok_or(Stop::Stuck)?;
+    Ok(Val::Int(i64::from(*byte)))
+}
+
+/// What the call `t` calls, and with how many arguments.
+fn head(mut t: &Term) -> (&Term, usize) {
+    let mut n = 0;
+    while let Term::App { fun, .. } = t {
+        (t, n) = (&**fun, n + 1);
+    }
+    (t, n)
 }
 
 enum Applied {

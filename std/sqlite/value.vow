@@ -2089,7 +2089,12 @@ proc sqlite.call_plain(f: sqlite.F, ref args: vec.Vec(sql.Value)) -> sql.Value {
 proc sqlite.call_numbers(f: sqlite.F, ref args: vec.Vec(sql.Value)) -> sql.Value {
   let v = vec.clone_with(args, proc(ref x) => match x {
     blob(s) => sql.Value.null,
-    _ => sqlite.apply(sql.Value.clone(x), sqlite.Affinity.numeric),
+    // `floor(2.0)` and `floor('2.0')` are real numbers.
+    text(s) => {
+      let n = sqlite.scan_number(s);
+      if n.all && n.from < n.to { sqlite.of_scan(s, n) } else { sql.Value.null }
+    },
+    _ => sql.Value.clone(x),
   });
   let good = vec.fold(v, true, fn(b, ref x) => b && (sqlite.is_int(x) || sqlite.is_real(x)));
   let r = if good { sqlite.call_plain(f, v) } else { sql.Value.null };

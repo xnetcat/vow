@@ -20,7 +20,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64, STR, STR_BYTE, STR_LEN};
+use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, I64, STR, STR_BYTE, STR_LEN};
 use vow_core::{canonical_f64, Arm, Decl, Link, Motive, Mult, Name, Span, Term, TermRef};
 
 use crate::globals::{Global, Globals, Kept, Kind, Op};
@@ -264,7 +264,18 @@ pub(crate) struct Ev<'g> {
     pub budget: Rc<Budget>,
     /// `false` and `true`.
     bools: [Name; 2],
+    /// Globals that were asked for, each at a place that its name has by its address: a loop asks for the same few again and again. The
+    /// name is held here, so that no other one can get its address.
+    recent: RefCell<Vec<Option<(Name, &'g Global)>>>,
+    /// Empty lists that were used and can be used again.
+    spare: RefCell<Vec<Vec<V>>>,
 }
+
+/// The places of `Ev::recent`, a power of two.
+const RECENT: usize = 1024;
+
+/// The most lists in `Ev::spare`, and the largest one.
+const SPARE: usize = 64;
 
 /// The most `let`s that [`only_auto`] looks behind, more than a proof by the solver has laws. A longer proof is evaluated as it stands.
 const MAX_BEHIND: usize = 64;
@@ -290,12 +301,47 @@ impl<'g> Ev<'g> {
     /// An evaluator drawing on `budget`, shared with others working on one declaration.
     pub fn with_budget(g: &'g Globals, budget: Rc<Budget>) -> Self {
         let bools = [BOOL_FALSE.into(), BOOL_TRUE.into()];
-        Ev { g, memo: RefCell::new((HashSet::new(), Vec::new())), fuel: Cell::new(0), named: RefCell::new(None), budget, bools }
+        Ev { g, memo: RefCell::new((HashSet::new(), Vec::new())), fuel: Cell::new(0), named: RefCell::new(None), budget, bools, recent: RefCell::default(), spare: RefCell::default() }
     }
 
     /// The value of `t`; an ill-formed value once the budget is spent.
+    fn global(&self, name: &Name) -> Option<&'g Global> {
+        let place = (Rc::as_ptr(name).cast::<u8>() as usize >> 4) % RECENT;
+        if let Some(Some((n, g))) = self.recent.borrow().get(place) {
+            if Rc::ptr_eq(n, name) {
+                return Some(g);
+            }
+        }
+        let g = self.g.get(name)?;
+        let mut recent = self.recent.borrow_mut();
+        recent.resize(RECENT, None);
+        recent[place] = Some((name.clone(), g));
+        Some(g)
+    }
+
+    /// An empty list, to be given back by `done`.
+    fn list(&self) -> Vec<V> {
+        self.spare.borrow_mut().pop().unwrap_or_else(|| Vec::with_capacity(16))
+    }
+
+    fn done(&self, mut list: Vec<V>) {
+        list.clear();
+        let mut spare = self.spare.borrow_mut();
+        if spare.len() < SPARE && (1..=SPARE).contains(&list.capacity()) {
+            spare.push(list);
+        }
+    }
+
     pub fn eval(&self, env: &[V], t: &Term) -> V {
-        self.eval_in(&mut Here { outer: env, own: Vec::new() }, t)
+        self.eval_with(env, self.list(), t)
+    }
+
+    /// `own`: the values of the innermost variables, behind those of `outer`.
+    fn eval_with(&self, outer: &[V], own: Vec<V>, t: &Term) -> V {
+        let mut env = Here { outer, own };
+        let v = self.eval_in(&mut env, t);
+        self.done(env.own);
+        v
     }
 
     fn eval_in(&self, env: &mut Here, t: &Term) -> V {
@@ -311,7 +357,7 @@ impl<'g> Ev<'g> {
         match t {
             Term::Var { idx, .. } => env.get(*idx as usize).cloned().unwrap_or_else(vbad),
             Term::Global { name, .. } => self.unfold(name.clone(), Vec::new()),
-            Term::App { fun, arg, .. } => self.eval_call(env, fun, arg),
+            Term::App { .. } => self.boxed(self.eval_call(env, t)),
             Term::Int { value, .. } => Rc::new(Val::Int(*value)),
             Term::Str { bytes, .. } => Rc::new(Val::Str(bytes.clone())),
             Term::Auto { .. } => Rc::new(Val::Neu(Head::Auto, Vec::new())),
@@ -326,8 +372,19 @@ impl<'g> Ev<'g> {
                 v
             }
             Term::Match { scrut, eq_name, arms, .. } => {
-                let s = self.eval_in(env, scrut);
+                let s = self.got(env, scrut);
                 let before = env.own.len();
+                if let Got::Truth(b) = s {
+                    if let Some(arm) = arms.iter().find(|a| &*a.ctor == if b { "true" } else { "false" }) {
+                        if eq_name.is_some() {
+                            env.own.push(self.fact(b));
+                        }
+                        let v = self.eval_in(env, &arm.body);
+                        env.own.truncate(before);
+                        return v;
+                    }
+                }
+                let s = self.boxed(s);
                 if let Some(body) = self.reduce_match(env, &s, eq_name.is_some(), arms) {
                     drop(s);
                     let v = self.eval_in(env, body);
@@ -340,36 +397,98 @@ impl<'g> Ev<'g> {
         }
     }
 
-    /// The call `fun(arg)`. The arguments of a global are gathered before it is looked at, so that a call of five arguments does not
-    /// go by way of five values.
-    fn eval_call(&self, env: &mut Here, fun: &Term, arg: &Term) -> V {
-        let (mut head, mut count) = (fun, 1);
+    /// The same as `eval_in`, but a number or a truth value that a builtin computes is not made a value of its own.
+    fn got(&self, env: &mut Here, t: &Term) -> Got {
+        let easy = match t {
+            Term::Int { value, .. } => Some(Got::Int(*value)),
+            Term::Var { idx, .. } => env.get(*idx as usize).map(|v| if let Val::Int(n) = &**v { Got::Int(*n) } else { Got::Other(v.clone()) }),
+            Term::App { .. } => None,
+            _ => return Got::Other(self.eval_in(env, t)),
+        };
+        if !self.budget.enter() {
+            return Got::Other(vbad());
+        }
+        let v = easy.unwrap_or_else(|| self.eval_call(env, t));
+        self.budget.leave();
+        v
+    }
+
+    fn boxed(&self, got: Got) -> V {
+        match got {
+            Got::Int(n) => Rc::new(Val::Int(n)),
+            Got::Truth(b) => Rc::new(Val::Neu(Head::Global(self.bools[usize::from(b)].clone()), Vec::new())),
+            Got::Other(v) => v,
+        }
+    }
+
+    /// The proof that `b` is `b`, for the arm of a match that names the equation.
+    fn fact(&self, b: bool) -> V {
+        Rc::new(Val::Refl(vglobal(BOOL), self.boxed(Got::Truth(b))))
+    }
+
+    /// The call `t`. The arguments of a global are gathered before it is looked at, so that a call of five arguments does not go by way
+    /// of five values.
+    fn eval_call(&self, env: &mut Here, t: &Term) -> Got {
+        let Term::App { fun, arg, .. } = t else { return Got::Other(vbad()) };
+        let (mut head, mut count) = (&**fun, 1);
         while let Term::App { fun, .. } = head {
             (head, count) = (&**fun, count + 1);
         }
         let Term::Global { name, .. } = head else {
             let f = self.eval_in(env, fun);
             let a = self.eval_in(env, arg);
-            return self.apply(&f, a);
+            return Got::Other(self.apply(&f, a));
         };
-        let mut args = Vec::with_capacity(count);
-        args.push(self.eval_in(env, arg));
-        let mut rest = fun;
-        while let Term::App { fun, arg, .. } = rest {
-            args.push(self.eval_in(env, arg));
-            rest = fun;
+        let kind = self.global(name).map(|g| &g.kind);
+        let (arity, computes) = match kind {
+            Some(Kind::Fn { arity, body, .. }) => (*arity, body.is_some()),
+            Some(Kind::Builtin(op)) => (op.arity(), true),
+            _ => (count, false),
+        };
+        let mut args = if computes { self.list() } else { Vec::with_capacity(count) };
+        match (kind, &**fun) {
+            (Some(Kind::Builtin(op)), Term::App { arg: first, .. }) if arity == 2 && count == 2 => {
+                let (a, b) = (self.got(env, first), self.got(env, arg));
+                if let (Some(a), Some(b)) = (a.number(), b.number()) {
+                    if let Some(v) = computed(*op, a, b) {
+                        self.done(args);
+                        return v;
+                    }
+                }
+                args.extend([self.boxed(a), self.boxed(b)]);
+            }
+            (Some(Kind::Fn { body: None, .. }), _) if count == 1 && &**name == STR_LEN => {
+                let s = self.eval_in(env, arg);
+                if let Some(n) = self.length(name, &s) {
+                    return Got::Int(n);
+                }
+                args.push(s);
+            }
+            (Some(Kind::Fn { body: None, .. }), Term::App { fun: rest, arg: low, .. }) if count == 4 && &**name == STR_BYTE => {
+                let Term::App { fun: rest, arg: i, .. } = &**rest else { return Got::Other(vbad()) };
+                let Term::App { arg: s, .. } = &**rest else { return Got::Other(vbad()) };
+                let (s, i) = (self.eval_in(env, s), self.got(env, i));
+                // It does not rely on the two proofs.
+                if let Some(b) = i.number().and_then(|i| self.byte(name, &s, i)) {
+                    return Got::Int(b);
+                }
+                args.extend([s, self.boxed(i), self.eval_in(env, low), self.eval_in(env, arg)]);
+            }
+            _ => {
+                args.push(self.eval_in(env, arg));
+                let mut rest = fun;
+                while let Term::App { fun, arg, .. } = &**rest {
+                    args.push(self.eval_in(env, arg));
+                    rest = fun;
+                }
+                args.reverse();
+            }
         }
-        args.reverse();
-        let arity = match self.g.get(name).map(|g| &g.kind) {
-            Some(Kind::Fn { arity, .. }) => *arity,
-            Some(Kind::Builtin(op)) => op.arity(),
-            _ => count,
-        };
         if arity >= count {
-            return self.unfold(name.clone(), args);
+            return Got::Other(self.unfold(name.clone(), args));
         }
         let more = args.split_off(arity);
-        more.into_iter().fold(self.unfold(name.clone(), args), |f, a| self.apply(&f, a))
+        Got::Other(more.into_iter().fold(self.unfold(name.clone(), args), |f, a| self.apply(&f, a)))
     }
 
     /// The terms that a computation seldom meets.
@@ -435,7 +554,7 @@ impl<'g> Ev<'g> {
     /// and number of parameters.
     fn as_ctor<'v>(&self, v: &'v Val) -> Option<(&'g Name, &'g Name, usize, &'v [V])> {
         let Val::Neu(Head::Global(c), args) = v else { return None };
-        match self.g.get(c).map(|g| &g.kind) {
+        match self.global(c).map(|g| &g.kind) {
             Some(Kind::Ctor { data, bare, params, fields }) if args.len() == params + fields => Some((data, bare, *params, args)),
             _ => None,
         }
@@ -469,11 +588,13 @@ impl<'g> Ev<'g> {
     }
 
     pub fn inst(&self, c: &Clo, v: V) -> V {
-        self.eval_in(&mut Here { outer: &c.env, own: vec![v] }, &c.body)
+        self.inst_n(c, &[v])
     }
 
     pub fn inst_n(&self, c: &Clo, vs: &[V]) -> V {
-        self.eval_in(&mut Here { outer: &c.env, own: vs.to_vec() }, &c.body)
+        let mut own = self.list();
+        own.extend_from_slice(vs);
+        self.eval_with(&c.env, own, &c.body)
     }
 
     pub fn apply(&self, f: &V, a: V) -> V {
@@ -493,7 +614,7 @@ impl<'g> Ev<'g> {
 
     /// `name` applied to `sp`, unfolded when the rules allow it.
     fn unfold(&self, name: Name, sp: Vec<V>) -> V {
-        match self.g.get(&name).map(|g| &g.kind) {
+        match self.global(&name).map(|g| &g.kind) {
             Some(Kind::Fn { arity, body: Some(body), rec_arg, kept }) if sp.len() == *arity => {
                 let go = match rec_arg {
                     None => true,
@@ -512,32 +633,38 @@ impl<'g> Ev<'g> {
                     if let Some(Val::Neu(Head::Match(m), rest)) = Rc::get_mut(&mut v) {
                         if let (Some(m), true) = (Rc::get_mut(m), rest.is_empty()) {
                             m.call = Some((name, sp));
+                            return v;
                         }
                     }
+                    self.done(sp);
                     return v;
                 }
             }
             Some(Kind::Builtin(op)) if sp.len() == op.arity() => {
-                if let Some(v) = self.compute(*op, &sp) {
-                    return v;
+                let number = |v: &V| if let Val::Int(n) = &**v { Some(*n) } else { None };
+                let v = match &sp[..] {
+                    // 64 for 0.
+                    [a] => number(a).map(|a| Got::Int(i64::from(a.trailing_zeros()))),
+                    // Division has a proof behind the two numbers, which this does not rely on.
+                    [a, b, ..] => number(a).zip(number(b)).and_then(|(a, b)| computed(*op, a, b)),
+                    _ => None,
+                };
+                if let Some(v) = v {
+                    self.done(sp);
+                    return self.boxed(v);
                 }
             }
             Some(Kind::Fn { body: None, .. }) if &*name == STR_LEN => {
-                let literal = sp.first().and_then(|s| if let Val::Str(bytes) = &**s { Some(bytes.len()) } else { None });
-                if let Some(n) = literal.and_then(|n| i64::try_from(n).ok()) {
-                    if sp.len() == 1 && self.g.get(&name).is_some_and(measures_strings) {
-                        return Rc::new(Val::Int(n));
-                    }
+                if let Some(n) = sp.first().filter(|_| sp.len() == 1).and_then(|s| self.length(&name, s)) {
+                    return Rc::new(Val::Int(n));
                 }
             }
             Some(Kind::Fn { body: None, .. }) if &*name == STR_BYTE => {
                 // The string, the position and two proofs, which this does not rely on.
                 if let [s, i, _, _] = &sp[..] {
-                    if let (Val::Str(bytes), Val::Int(i)) = (&**s, &**i) {
-                        let byte = usize::try_from(*i).ok().and_then(|i| bytes.get(i)).copied();
-                        if let Some(b) = byte.filter(|_| self.g.get(&name).is_some_and(reads_strings)) {
-                            return Rc::new(Val::Int(i64::from(b)));
-                        }
+                    let i = if let Val::Int(i) = &**i { Some(*i) } else { None };
+                    if let Some(b) = i.and_then(|i| self.byte(&name, s, i)) {
+                        return Rc::new(Val::Int(b));
                     }
                 }
             }
@@ -546,37 +673,17 @@ impl<'g> Ev<'g> {
         Rc::new(Val::Neu(Head::Global(name), sp))
     }
 
-    /// Computes a saturated `i64` builtin on literals. Division and remainder by zero stay
-    /// stuck: they are only reachable with a false proof of non-zeroness.
-    fn compute(&self, op: Op, sp: &[V]) -> Option<V> {
-        let int = |n: i64| Some(Rc::new(Val::Int(n)));
-        let truth = |b: bool| Rc::new(Val::Neu(Head::Global(self.bools[usize::from(b)].clone()), Vec::new()));
-        if let (Op::Ctz, [a]) = (op, sp) {
-            // 64 for 0.
-            return if let Val::Int(a) = &**a { int(i64::from(a.trailing_zeros())) } else { None };
-        }
-        let (Val::Int(a), Val::Int(b)) = (&*sp[0], &*sp[1]) else { return None };
-        let (a, b) = (*a, *b);
-        match op {
-            Op::Add => int(a.wrapping_add(b)),
-            Op::Sub => int(a.wrapping_sub(b)),
-            Op::Mul => int(a.wrapping_mul(b)),
-            Op::Div if b != 0 => int(a.wrapping_div(b)),
-            Op::Rem if b != 0 => int(a.wrapping_rem(b)),
-            Op::Div | Op::Rem => None,
-            Op::And => int(a & b),
-            Op::Or => int(a | b),
-            Op::Xor => int(a ^ b),
-            // The count modulo 64: `as u32` keeps its low 32 bits, and `wrapping_sh*` the low
-            // six of those.
-            Op::Shl => int(a.wrapping_shl(b as u32)),
-            Op::ShrU => int((a as u64).wrapping_shr(b as u32) as i64),
-            Op::ShrS => int(a.wrapping_shr(b as u32)),
-            Op::Eq => Some(truth(a == b)),
-            Op::Lt => Some(truth(a < b)),
-            Op::Le => Some(truth(a <= b)),
-            Op::Ctz => None,
-        }
+    /// The length of the string `s`, if it is a literal and `name` is the builtin that asks for it.
+    fn length(&self, name: &Name, s: &V) -> Option<i64> {
+        let Val::Str(bytes) = &**s else { return None };
+        i64::try_from(bytes.len()).ok().filter(|_| self.global(name).is_some_and(measures_strings))
+    }
+
+    /// Its byte number `i`, likewise.
+    fn byte(&self, name: &Name, s: &V, i: i64) -> Option<i64> {
+        let Val::Str(bytes) = &**s else { return None };
+        let byte = bytes.get(usize::try_from(i).ok()?)?;
+        self.global(name).is_some_and(reads_strings).then_some(i64::from(*byte))
     }
 
     /// The value of a function without parameters and with this body, if that is a value of data alone and not too large to
@@ -894,6 +1001,46 @@ impl<'g> Ev<'g> {
             _ => false,
         }
     }
+}
+
+/// The result of a computation with a number or a truth value that has no place of its own.
+enum Got {
+    Int(i64),
+    Truth(bool),
+    Other(V),
+}
+
+impl Got {
+    fn number(&self) -> Option<i64> {
+        match self {
+            Got::Int(n) => Some(*n),
+            Got::Other(v) => if let Val::Int(n) = &**v { Some(*n) } else { None },
+            Got::Truth(_) => None,
+        }
+    }
+}
+
+/// Computes an `i64` builtin of two numbers. Division and remainder by zero stay stuck: they are only reachable with a false proof of
+/// non-zeroness.
+fn computed(op: Op, a: i64, b: i64) -> Option<Got> {
+    Some(match op {
+        Op::Add => Got::Int(a.wrapping_add(b)),
+        Op::Sub => Got::Int(a.wrapping_sub(b)),
+        Op::Mul => Got::Int(a.wrapping_mul(b)),
+        Op::Div if b != 0 => Got::Int(a.wrapping_div(b)),
+        Op::Rem if b != 0 => Got::Int(a.wrapping_rem(b)),
+        Op::And => Got::Int(a & b),
+        Op::Or => Got::Int(a | b),
+        Op::Xor => Got::Int(a ^ b),
+        // The count modulo 64: `as u32` keeps its low 32 bits, and `wrapping_sh*` the low six of those.
+        Op::Shl => Got::Int(a.wrapping_shl(b as u32)),
+        Op::ShrU => Got::Int((a as u64).wrapping_shr(b as u32) as i64),
+        Op::ShrS => Got::Int(a.wrapping_shr(b as u32)),
+        Op::Eq => Got::Truth(a == b),
+        Op::Lt => Got::Truth(a < b),
+        Op::Le => Got::Truth(a <= b),
+        Op::Div | Op::Rem | Op::Ctz => return None,
+    })
 }
 
 /// Whether `g`, declared as `Str.len`, is the builtin of that name: `(ref s: Str) -> i64`. A

@@ -110,7 +110,8 @@ fn gave_up(budget: &Budget, span: Span) -> Vec<Diag> {
         budget.limit(),
         value::DEPTH_LIMIT
     );
-    vec![Diag::new(E_GAVE_UP, span, msg)]
+    let diag = Diag::new(E_GAVE_UP, span, msg);
+    vec![vow_core::diag::WHEN_IT_IS_TOO_MUCH.iter().fold(diag, |d, hint| d.note(*hint))]
 }
 
 fn redeclared(name: &str, span: Span) -> Diag {

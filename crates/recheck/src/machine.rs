@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, I64};
+use vow_core::diag::WHEN_IT_IS_TOO_MUCH;
 use vow_core::{Arm, Diag, Motive, Mult, Name, Span, Term, TermRef};
 
 use crate::codes::*;
@@ -117,7 +118,8 @@ impl<'g> Machine<'g> {
     pub fn tick(&self, n: u64) -> R<()> {
         let f = self.fuel.get();
         if f < n {
-            return Err(Diag::new(E_GAVE_UP, self.span.get(), "reduction budget exhausted; gave up, not verified"));
+            let diag = Diag::new(E_GAVE_UP, self.span.get(), "reduction budget exhausted; gave up, not verified");
+            return Err(WHEN_IT_IS_TOO_MUCH.iter().fold(diag, |d, hint| d.note(*hint)));
         }
         self.fuel.set(f - n);
         Ok(())

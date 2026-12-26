@@ -394,8 +394,8 @@ type sql.Conn : Own { conn(dialect: sql.Dialect, ask: fun.Proc(sql.Ask, sql.Answ
 
 // A connection over a driver with the state `S`.
 proc sql.conn(
-  ghost S: Own, dialect: sql.Dialect, state: S, answer: proc(s: S, a: sql.Ask) -> shared.Did(S, sql.Answer),
-  free: proc(s: S)
+  ghost S: Own, dialect: sql.Dialect, state: S,
+  answer: proc(s: S, a: sql.Ask) -> shared.Did(S, sql.Answer), free: proc(s: S)
 ) -> sql.Conn {
   sql.Conn.conn(
     dialect,

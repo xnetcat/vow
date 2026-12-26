@@ -12,10 +12,16 @@ use crate::value::{Head, Val, V};
 const MOST_PIECES: usize = 2000;
 
 impl Checker<'_> {
-    /// The message for `goal`, when it says that a call of a function with a `says` is true, and where it points.
+    /// The message for `goal`, when it says that a call of a function with a `says` is true, and where it points: a call that the kernel
+    /// does not compute, or one whose value depends on what is not known.
     pub(crate) fn said(&self, goal: &V) -> Option<(String, Option<Inside>)> {
         let Val::Eq(_, call, truth) = &**goal else { return None };
-        let Val::Neu(Head::Global(f), args) = &**call else { return None };
+        let (f, args) = match &**call {
+            Val::Neu(Head::Global(f), args) => (f, args),
+            // A call that came to a match on something that is not known here.
+            Val::Neu(Head::Match(m), none) if none.is_empty() => m.call.as_ref().map(|(f, args)| (f, args))?,
+            _ => return None,
+        };
         if !matches!(&**truth, Val::Neu(Head::Global(t), none) if &**t == BOOL_TRUE && none.is_empty()) {
             return None;
         }

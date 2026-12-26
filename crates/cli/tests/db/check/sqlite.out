@@ -203,7 +203,7 @@ select (select max(n) from lines where item = items.id) from items
 select exists (select 1 from lines) from items
     good int
 select id from items order by 2
-    the number of values is 2, and what is wanted is 1
+    `2`: the number of columns of the result is 1
 select id from items order by 1
     good int
 select id x from items order by x, name
@@ -270,3 +270,129 @@ select max(b), a from empty where a = 1 order by a
     good text? int?
 select max(b) from empty where a in (select b from keyed)
     `a in (select b from keyed)`: a whole number and a text do not fit together
+select id, email, name from users where email = ? => id integer not null, email text not null, name text
+    good int text text?
+SELECT Id FROM Users WHERE NAME IS NULL; => id integer not null
+    good int
+select count(*) as n, sum(total) as s from orders where user_id = ?1 or paid = ?1 => n integer not null, s real
+    good int real?
+select u.name, max(o.total) as top from users u join orders o on o.user_id = u.id group by u.id having count(*) > ? order by top desc limit ? => top real
+    good text? real
+select o.note, (select name from users where id = o.user_id) as who from orders as o where o.total between ? and ? => who text
+    good text? text?
+insert into users(email, age) values (?, ?), ('b', 2) on conflict(email) do update set age = excluded.age + users.age returning id => id integer not null
+    good int
+insert into orders(user_id, total) select id, 1.5 from users where age in (1, 2, ?)
+    good
+update orders set note = coalesce(note, '') || ?, paid = 1 where id = ?
+    good
+delete from users where not exists (select 1 from orders where user_id = users.id)
+    good
+select case when age > 9 then 'old' else name end as x from users order by 1 => x text
+    good text?
+select nme from users
+    `nme`: the table `users` has no such column; it has id, email, name, age
+select u.nme from users u
+    `nme`: the table `u` has no such column; it has id, email, name, age
+select users.id from users u
+    `users`: the query has no such table; it has u
+select id from user
+    `user`: the schema has no such table; it has users, orders
+select id from users, orders
+    `id`: more than one table has such a column; write the name of the table before it
+select frob(id) from users
+    `frob`: this check knows no such function for this database
+update users set nme = 'x'
+    `nme`: the table has no such column; it has id, email, name, age
+insert into users(email, agee) values('a', 1)
+    `agee`: the table has no such column; it has id, email, name, age
+select id from users where id in (select user_id from orders where emale = 'x')
+    `emale`: no table of the query has such a column
+select id from users where email = ?
+    `email = ?`: a text and a whole number do not fit together
+select id from users where age = 'x'
+    `age = 'x'`: a whole number and a text do not fit together
+insert into users(email, age) values('a', 'b')
+    `'b'`: a text and a whole number do not fit together
+update users set age = ?
+    `age = ?`: a text and a whole number do not fit together
+select lower(email) + 1 from users
+    `lower(email) + 1`: a text and a whole number do not fit together
+insert into users(email, age) values(?, null)
+    `null` may be null, and the column `age` is `not null`
+update users set email = name
+    `email = name` may be null, and the column `email` is `not null`
+select name from users => name text not null
+    the row type reads `name text not null`, and the column of the query may be null
+select u.email from orders o left join users u on u.id = o.user_id => email text not null
+    the row type reads `email text not null`, and the column of the query may be null
+select max(age) as m from users => m integer not null
+    the row type reads `m integer not null`, and the column of the query may be null
+insert into users(email) values('a')
+    a new row needs a value for the column `age`, which is `not null` and has no default
+insert into users(email, age) values('a')
+    the number of values is 1, and what is wanted is 2
+insert into users(email, age) values('a', 1, 2)
+    the number of values is 3, and what is wanted is 2
+insert into users(email, age, email) values('a', 1, 'b')
+    `email` stands here for the second time
+insert into orders(user_id, total) select id from users
+    the number of values is 1, and what is wanted is 2
+select id from users where id = ?
+    the number of parameters of the query is 1, and the number of values is 0
+select id from users where id = ?
+    the number of parameters of the query is 1, and the number of values is 2
+select id from users where id in (select id, email from users)
+    the number of values is 2, and what is wanted is 1
+select id from users order by 2
+    `2`: the number of columns of the result is 1
+select id from users where count(*) > 1
+    `count` is a function over many rows and cannot be used here
+select id from users => email text not null
+    the row type reads `email`, and the query has no such column
+select id, email from users => email integer not null
+    the row type reads `email integer`, and the column of the query is a text
+select id from users where
+    the query ends too early
+select id frm users
+    `id`: there is no table here that could have such a column
+select id from users; drop table users
+    `drop` cannot stand here: it is a word of SQL, and a name only in quotes
+select 'x from users
+    `'` cannot stand here
+select id from users union select 1
+    `union` cannot stand here: it is a word of SQL, and a name only in quotes
+selekt id from users
+    `selekt` cannot stand here
+
+    the query ends too early
+select id, name from users => id integer not null, name text
+    good int text?
+select id, name from users => id integer, name text
+    good int text?
+select id, name from users => name text, id integer not null
+    good int text?
+select id from users => id real not null
+    good int
+select total from orders => total any not null
+    good real
+select id from users => id integer not null, name text
+    the row type reads `name`, and the query has no such column
+select id, name from users => id integer not null
+    good int text?
+select age * 1.0 as x from users => x integer
+    the row type reads `x integer`, and the column of the query is a real number
+select null as x => x text
+    good null?
+select null as x => x text not null
+    the row type reads `x text not null`, and the column of the query may be null
+select id from users => id
+    the row type gives `id` none of the types integer, real, text, blob and any
+select id from users => id thing
+    the row type gives `id` none of the types integer, real, text, blob and any
+select id from users => id integer not
+    the row type reads `not`, and the query has no such column
+select id from users => ,
+    the row type reads `,`, and the query has no such column
+select paid as ok from orders => ok boolean not null
+    the row type gives `ok` none of the types integer, real, text, blob and any

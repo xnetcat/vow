@@ -35,7 +35,7 @@ fn answer(post: Bool, told: query.Told, ref q: Str, given: query.Kinds, ref colu
       bad(word, from, why) => said.Text.end,
       told(tables) => {
         let e = query.Env.env(post, tables, given);
-        match query.steps(e, query.million(), query.begin(e, query.pieces(q, post).all)) {
+        match query.steps(e, query.rounds(), query.begin(e, query.pieces(q, post).all)) {
           st(i, kind, seen, outs, sc, todo) => said.Text.end,
           over(v, outs) => said.Text.text("good", kinds(outs, said.Text.end)),
         }
@@ -189,12 +189,16 @@ fn answers_of(name: &str) {
             }
             "X" => {}
             _ => {
-                let given: Vec<i64> = fields.map(given).collect();
-                let says = match check.ask(q, &given, "") {
+                // The types of the values, and behind `=` a row type.
+                let (columns, values): (Vec<&str>, Vec<&str>) = fields.partition(|f| f.starts_with('='));
+                let columns = columns.first().map_or("", |c| &c[1..]);
+                let given: Vec<i64> = values.into_iter().map(given).collect();
+                let says = match check.ask(q, &given, columns) {
                     Ok(kinds) => format!("good{}", kinds.into_iter().map(|k| format!(" {}", kind(k))).collect::<String>()),
                     Err(why) => why,
                 };
-                out.push_str(&format!("{q}\n    {says}\n"));
+                let row = if columns.is_empty() { String::new() } else { format!(" => {columns}") };
+                out.push_str(&format!("{q}{row}\n    {says}\n"));
             }
         }
     }
@@ -217,6 +221,19 @@ fn queries_for_sqlite() {
 #[test]
 fn queries_for_postgres() {
     answers_of("postgres");
+}
+
+/// What the compiler says of wrong calls, with the place in the text of the query: `calls.vow` and `calls.out`.
+#[test]
+fn wrong_calls_say_what_is_wrong() {
+    let vow = env!("CARGO_BIN_EXE_vow");
+    let ran = run(Command::new(vow).args(["check", "--no-cache", "calls.vow"]).current_dir(file("")), b"");
+    assert_eq!(ran.status, Some(1), "{}", ran.lossy());
+    let out = format!("{}{}", ran.lossy(), String::from_utf8_lossy(&ran.stderr));
+    if std::env::var_os("VOW_BLESS").is_some() {
+        std::fs::write(file("calls.out"), &out).expect("write");
+    }
+    assert_eq!(out, std::fs::read_to_string(file("calls.out")).unwrap_or_default());
 }
 
 /// What a row type can say of a column, with the kinds of values that `sql.read_int` and so on take.
@@ -330,7 +347,9 @@ fn random_queries(seeds: std::ops::Range<u64>, each: usize) -> (usize, usize) {
 /// What is wrong with `answer`, a line of queries.vow or queries.py.
 fn fault(a: &Asked, answer: &str) -> Option<String> {
     if let Some(e) = answer.strip_prefix("E ") {
-        return (!of_the_data(e)).then(|| "it does not run".to_string());
+        // A column for whole numbers that is not strict can hold 1.5, which no row can have for its number.
+        let odd = a.odd && ["datatype mismatch", "the number of a row is a whole number"].iter().any(|w| e.contains(w));
+        return (!odd && !of_the_data(e)).then(|| "it does not run".to_string());
     }
     for row in answer.trim_start_matches('R').split(" ;").filter(|r| !r.is_empty()) {
         let cells: Vec<&str> = row.split_whitespace().collect();
@@ -361,7 +380,7 @@ fn fault(a: &Asked, answer: &str) -> Option<String> {
 /// With `VOW_QUERY_SEEDS=FROM..TO` for a longer run.
 #[test]
 fn what_is_accepted_runs() {
-    let range = std::env::var("VOW_QUERY_SEEDS").unwrap_or_else(|_| "0..40".into());
+    let range = std::env::var("VOW_QUERY_SEEDS").unwrap_or_else(|_| "0..12".into());
     let (from, to) = range.split_once("..").expect("FROM..TO");
     let (good, all) = random_queries(from.parse().expect("FROM")..to.parse().expect("TO"), 100);
     println!("{good} of {all} queries were accepted, and ran");

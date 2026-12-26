@@ -45,6 +45,12 @@ pub struct Diag {
     pub inside: Option<Inside>,
 }
 
+/// What to do about a declaration that takes a checker more steps than it has.
+pub const WHEN_IT_IS_TOO_MUCH: [&str; 2] = [
+    "hint: put a large value that depends on no argument, such as the schema of a database, into a `fn` without parameters: it is computed once",
+    "hint: write what is left as several declarations, a long function as shorter ones and a long query as two: each declaration has all the steps",
+];
+
 /// The bytes `from..to` of the string `text`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Inside {

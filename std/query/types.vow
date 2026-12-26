@@ -122,13 +122,7 @@ fn query.either(a: i64, b: i64) -> i64 {
   } else if x == 0 || y == 0 {
     null
   } else if query.is_number(x) && query.is_number(y) {
-    if x == 2 || y == 2 {
-      2 + null
-    } else if x == 7 || y == 7 {
-      7 + null
-    } else {
-      8 + null
-    }
+    if x == 2 || y == 2 { 2 + null } else if x == 7 || y == 7 { 7 + null } else { 8 + null }
   } else {
     -1
   }
@@ -154,11 +148,7 @@ fn query.sum_of(a: i64, b: i64) -> i64 {
 
 // The type of a value on its own, as in a result: a text in quotes is one, and a parameter of another type has none in PostgreSQL.
 fn query.alone(k: i64) -> i64 {
-  if query.is_loose(k) {
-    if query.base(k) == 3 { i64.and(k, 31) } else { -1 }
-  } else {
-    k
-  }
+  if query.is_loose(k) { if query.base(k) == 3 { i64.and(k, 31) } else { -1 } } else { k }
 }
 
 // ----- The names of types -----
@@ -184,9 +174,7 @@ fn query.letters_step(ref s: Str, st: query.Letters) -> query.Letters {
   query.Letters.letters(last, st.i + 1, i64.or(st.bits, bit))
 }
 
-fn query.letters_steps(
-  ref s: Str, to: i64, t: query.Tree, st: query.Letters
-) -> query.Letters {
+fn query.letters_steps(ref s: Str, to: i64, t: query.Tree, st: query.Letters) -> query.Letters {
   match t {
     leaf => if st.i < to { query.letters_step(s, st) } else { st },
     two(a, b) => {

@@ -57,6 +57,14 @@ fn query.right(ref q: Str, ref columns: Str, v: query.Verdict) -> Bool {
   }
 }
 
+// For a verdict that is not known: something that it depends on is not.
+fn query.right.says(ref q: Str, ref columns: Str, v: query.Verdict) -> said.Text {
+  said.Text.text(
+    "the query, its schema and the row type have to be known while the program is compiled: each is a literal, a `const` or a function without parameters; for two queries write two calls",
+    said.Text.end
+  )
+}
+
 // ----- Asking -----
 
 // The values of the parameters, with their types in the type.
@@ -168,7 +176,7 @@ fn query.stranger(schema: query.Schema) -> sql.Error {
       "the query was checked for PostgreSQL, and the connection is to another database"
     } else {
       "the query was checked for SQLite, and the connection is to another database"
-    }
+    },
   )
 }
 
@@ -206,9 +214,7 @@ proc query.all(
   args: query.Args(kinds), columns: Str, read: proc(ref r: sql.Rows, row: i64) -> sql.As(T),
   free: proc(x: T)
 ) -> sql.All(T)
-  where query.right(
-    q, columns, query.verdict(schema.post, schema.all, q, kinds, columns)
-  ) {
+  where query.right(q, columns, query.verdict(schema.post, schema.all, q, kinds, columns)) {
   if query.speaks(c, schema) {
     sql.all(c, q, query.values(args), columns, read, free)
   } else {
@@ -223,9 +229,7 @@ proc query.first(
   ghost T: Own, ghost kinds: query.Kinds, ref c: sql.Conn, schema: query.Schema, ref q: Str,
   args: query.Args(kinds), columns: Str, read: proc(ref r: sql.Rows, row: i64) -> sql.As(T)
 ) -> sql.First(T)
-  where query.right(
-    q, columns, query.verdict(schema.post, schema.all, q, kinds, columns)
-  ) {
+  where query.right(q, columns, query.verdict(schema.post, schema.all, q, kinds, columns)) {
   if query.speaks(c, schema) {
     sql.first(c, q, query.values(args), columns, read)
   } else {
