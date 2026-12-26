@@ -1,0 +1,304 @@
+// Tries of programs that start others. The first argument says what to do.
+import "std/encoding.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/process.vow";
+import "std/pty.vow";
+import "std/task.vow";
+import "std/time.vow";
+
+fn code(r: io.Done) -> i64 {
+  match r {
+    ok => 0,
+    error(code) => code,
+  }
+}
+
+proc unhex(ref s: Str) -> Str {
+  match encoding.unhex(s) {
+    ok(s) => s,
+    bad(at) => "",
+  }
+}
+
+proc show(o: process.Output) {
+  match o {
+    ok(end, out, errors) => {
+      let a = encoding.hex(out);
+      let b = encoding.hex(errors);
+      print_line($"{end} .{a} .{b}");
+      Str.drop(a);
+      Str.drop(b);
+      Str.drop(out);
+      Str.drop(errors)
+    },
+    error(code) => print_line($"error {code}"),
+  }
+}
+
+proc part(ref s: Str) -> Str {
+  let x = text.slice(s, 1, Str.len(s));
+  let r = unhex(x);
+  Str.drop(x);
+  r
+}
+
+// `.program .dir .argument ..`, each in hexadecimal digits: one line for each program.
+proc line(s: Str) {
+  let v = text.to_vec(text.split(s, " "));
+  Str.drop(s);
+  if 2 <= vec.len(v) {
+    let c = process.dir(process.command(part(v[0])), part(v[1]));
+    let c = for i in 2..vec.len(v) with c: process.Command = c { process.arg(c, part(v[i])) };
+    show(process.output(c))
+  } else {
+    print_line("which program?")
+  }
+  io.flush();
+  vec.free_all(v, Str.drop)
+}
+
+proc each() {
+  match io.stdin() {
+    error(code) => print_line(code),
+    ok(h) => {
+      loop (r: io.Reader = io.reader(h)) -> Unit {
+        match io.read_line(r) {
+          line(r, s) => {
+            let t = text.trim(s);
+            Str.drop(s);
+            line(t);
+            continue(r)
+          },
+          end(r) => {
+            io.close_reader(r);
+            break(Unit.unit)
+          },
+          error(r, code) => {
+            io.close_reader(r);
+            break(Unit.unit)
+          },
+        }
+      }
+    },
+  }
+}
+
+proc again(ref exe: Str, what: Str) -> process.Command {
+  process.arg(process.command(Str.clone(exe)), what)
+}
+
+proc pause() {
+  print_line("ready");
+  io.flush();
+  match io.stdin() {
+    error(code) => Unit.unit,
+    ok(h) => {
+      match io.read_once(h, Bytes.new(8, 0), 0, 1) {
+        ok(b, n) => Bytes.drop(b),
+        error(b, code) => Bytes.drop(b),
+      }
+      io.close(h);
+    },
+  }
+}
+
+// Every way to start a program and to fail at it, `n` times.
+proc children(ref exe: Str, n: i64) {
+  for i in 0..n {
+    process.run(process.pipes(process.arg(again(exe, "echo"), "x")));
+    process.run(process.command("C:/no/such"));
+    process.run(process.command("C:/Windows/win.ini"));
+    process.run(process.dir(again(exe, "echo"), "C:/no/such"));
+    process.run(process.arg(process.pipes(process.group(again(exe, "echo"))), "a\0b"));
+    match process.start(process.group(process.pipes(again(exe, "sleep")))) {
+      ok(c) => {
+        process.signal_group(c, process.kill());
+        process.wait(c);
+      },
+      error(code) => print_line(code),
+    }
+    match process.start(process.session(process.pipes(again(exe, "echo")))) {
+      ok(c) => {
+        process.wait(c);
+      },
+      error(code) => print_line(code),
+    }
+    let name = "locks.txt";
+    match fs.open_with(name, 66, 438) {
+      ok(h) => {
+        fs.lock(h, fs.Lock.read, 0, 100);
+        fs.lock(h, fs.Lock.none, 30, 10);
+        fs.lock(h, fs.Lock.write, 50, 10);
+        io.close(h);
+      },
+      error(code) => print_line(code),
+    }
+    Str.drop(name)
+  }
+}
+
+proc rest(h: io.Handle) -> Str {
+  let s = match io.read_onto(h, "", 4095) {
+    ok(s, count) => s,
+    error(s, code) => s,
+  };
+  io.close(h);
+  s
+}
+
+// `n` terminals one after the other: how many had all that the program wrote.
+proc terminals(ref exe: Str, n: i64) -> i64 {
+  for i in 0..n with good: i64 = 0 {
+    match pty.start(process.arg(process.arg(again(exe, "echo"), "begin"), "end"), 80, 25) {
+      error(code) => {
+        print_line($"pty {code}");
+        good
+      },
+      ok(p) => {
+        let pty(outside, child, screen, over) = p;
+        vt.Screen.free(screen);
+        let s = rest(outside);
+        let end = process.wait(child);
+        // `end` in hexadecimal digits
+        let mark = "656e64";
+        let has = option.is_some(text.find(s, mark, 0));
+        Str.drop(mark);
+        if !has || !process.is_fine(end) {
+          let h = encoding.hex(s);
+          print_line($"{i} {end} {h}");
+          Str.drop(h)
+        }
+        Str.drop(s);
+        if has { good + 1 } else { good }
+      },
+    }
+  }
+}
+
+// The window is closed as soon as the program was started.
+proc closed(ref exe: Str, n: i64) {
+  for i in 0..n {
+    match pty.start(again(exe, "sleep"), 80, 25) {
+      error(code) => print_line($"pty {code}"),
+      ok(p) => {
+        let pty(outside, child, screen, over) = p;
+        vt.Screen.free(screen);
+        io.close(outside);
+        let end = process.wait(child);
+        if end != process.End.killed(1) { print_line(end) }
+      },
+    }
+  }
+}
+
+proc show_bad(o: process.Output) {
+  match o {
+    ok(end, out, errors) => {
+      if !process.is_fine(end) || out != "78\n" { print_line($"bad {end} {out}") }
+      Str.drop(out);
+      Str.drop(errors)
+    },
+    error(code) => print_line($"error {code}"),
+  }
+}
+
+// Programs that are started by several threads at once. One that had the pipe of another would keep it open for 4 seconds.
+proc threads(ref exe: Str, n: i64) {
+  let begin = time.monotonic();
+  let v = task.all(
+    n, 8, proc(i) => {
+      if i64.rem(i, 8) == 0 {
+        match process.start(process.pipes(again(exe, "nap"))) {
+          ok(c) => {
+            process.wait(c);
+          },
+          error(code) => print_line(code),
+        }
+        0
+      } else {
+        let begin = time.monotonic();
+        show_bad(process.output(process.arg(again(exe, "echo"), "x")));
+        time.monotonic() - begin
+      }
+    }
+  );
+  let most = for x in v with m: i64 = 0 { std.max(x, m) };
+  vec.drop(v);
+  print_line($"threads: the slowest took {i64.div(most, 1000000)} ms, all {i64.div(time.monotonic() - begin, 1000000)} ms")
+}
+
+proc echo(ref v: vec.Vec(Str)) {
+  let s = for i in 1..vec.len(v) with s: Str = "" {
+    let h = encoding.hex(v[i]);
+    let s = Str.concat(std.append(s, if i == 1 { "" } else { " " }), h);
+    Str.drop(h);
+    s
+  };
+  std.print_line(s)
+}
+
+// Removes the variables whose names follow, and shows what the program gets.
+proc without(ref exe: Str, ref v: vec.Vec(Str)) {
+  let c = for i in 2..vec.len(v) with c: process.Command = again(exe, "variables") {
+    process.without_env(c, Str.clone(v[i]))
+  };
+  show(process.output(c))
+}
+
+proc variables() {
+  let path = "/proc/self/environ";
+  match env.strings(path) {
+    ok(l) => {
+      let s = text.join(l, "\n");
+      text.drop_list(l);
+      std.print_line(s)
+    },
+    error(code) => print_line(code),
+  }
+  Str.drop(path)
+}
+
+proc main() -> i64 {
+  let ok(l) = env.args() else { error(code) => code };
+  let v = text.to_vec(l);
+  let what = if 0 < vec.len(v) { Str.clone(v[0]) } else { "" };
+  let exe = if 1 < vec.len(v) { Str.clone(v[1]) } else { "" };
+  let n = if 2 < vec.len(v) { option.or(text.parse_i64(v[2]), 1) } else { 1 };
+  match what {
+    "each" => each(),
+    "echo" => echo(v),
+    "children" => {
+      children(exe, n);
+      pause();
+      children(exe, n);
+      pause()
+    },
+    "terminals" => {
+      print_line(terminals(exe, n));
+      pause();
+      print_line(terminals(exe, n));
+      pause()
+    },
+    "closed" => {
+      closed(exe, n);
+      pause();
+      closed(exe, n);
+      pause()
+    },
+    "threads" => threads(exe, n),
+    "without" => without(exe, v),
+    "variables" => variables(),
+    "sleep" => {
+      time.sleep(60000000000);
+    },
+    "nap" => {
+      time.sleep(4000000000);
+    },
+    _ => print_line("what?"),
+  }
+  Str.drop(what);
+  Str.drop(exe);
+  vec.free_all(v, Str.drop);
+  0
+}

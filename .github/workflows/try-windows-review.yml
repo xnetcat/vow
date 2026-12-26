@@ -1,0 +1,34 @@
+name: Try
+on:
+  push:
+    branches: [try/windows-review]
+permissions:
+  contents: read
+concurrency:
+  group: try-windows-review
+  cancel-in-progress: true
+env:
+  RUST_TOOLCHAIN: "1.100.1"
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+      - run: cargo build -p vow-cli
+      - name: Programs
+        run: |
+          mkdir -p try/bin && cp target/debug/vow.exe try/bin/
+          for p in run sh; do try/bin/vow.exe build "try/$p.vow" -o "try/bin/$p.exe"; done
+          cmd //c ver
+      - run: python try/drive.py $(cat try/parts.txt)
