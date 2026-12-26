@@ -87,6 +87,12 @@ fn vec() {
     passes("ip");
 }
 
+/// Searches of several modules that may not go on beyond their part of a text.
+#[test]
+fn searches() {
+    passes("searches");
+}
+
 /// The keys and the colours of a terminal. The rest of `std/term.vow` needs one: `tests/term.rs`.
 #[test]
 fn term() {

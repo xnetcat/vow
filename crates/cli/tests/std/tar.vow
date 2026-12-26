@@ -240,3 +240,34 @@ proc test.holes() -> Bool {
     "a file with holes in the format of GNU"
   )
 }
+
+// Many headers without any zero take no more time than others: a search through all that follows would need minutes here.
+proc test.many_headers_without_a_zero() -> Bool {
+  let name = repeated("n", 100, "");
+  let one = $"{name}0000644                 00000000000 00000000000 0071445 0";
+  let one = repeated("L", 100, one);
+  let one = repeated(" ", 512 - 265, Str.concat(one, "ustar   "));
+  let s = repeated(one, 120000, "");
+  Str.drop(one);
+  Str.drop(name);
+  let n = loop (r: tar.Reader = tar.feed(tar.reader(), s), n: i64 = 0) -> i64 {
+    match tar.next(r) {
+      entry(r, e) => {
+        archive.free(e);
+        continue(r, n + 1)
+      },
+      data(r, piece) => {
+        Str.drop(piece);
+        continue(r, n)
+      },
+      finished(r) => continue(r, n),
+      wants(r) => continue(tar.end(r), n),
+      done => break(n),
+      bad(why) => {
+        Str.drop(why);
+        break(-1)
+      },
+    }
+  };
+  n == 120000
+}

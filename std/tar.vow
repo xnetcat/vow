@@ -107,10 +107,7 @@ fn tar.number(ref s: Str, i: i64, end: i64) -> i64 where 0 <= i {
 
 // The text in `s[i .. end]` up to the first zero.
 fn tar.text(ref s: Str, i: i64, end: i64) -> Str {
-  match text.find_byte(s, 0, i) {
-    none => text.slice(s, i, end),
-    some(j) => text.slice(s, i, if j < end { j } else { end }),
-  }
+  text.slice(s, i, option.or(text.find_byte_until(s, 0, i, end), end))
 }
 
 // The sum of the 512 bytes from `i` on, with spaces for the sum itself. Some old programs took bytes from 128 on for negative.
@@ -242,15 +239,10 @@ fn tar.records(ref s: Str, i: i64, end: i64, m: tar.More, every: Bool) -> tar.To
     tar.Told.told(m, if i == end { 0 } else { 1 })
   } else {
     let n = tar.seconds(s, if 0 <= i { i } else { 0 }, 0);
-    let space = match text.find_byte(s, ' ', i) {
-      none => end,
-      some(j) => j,
-    };
-    let equals = match text.find_byte(s, '=', i) {
-      none => end,
-      some(j) => j,
-    };
-    let next = i + n;
+    // Only in this record, which may be one of many.
+    let next = if n <= end - i { i + n } else { i };
+    let space = option.or(text.find_byte_until(s, ' ', i, next), end);
+    let equals = option.or(text.find_byte_until(s, '=', i, next), end);
     if 0 < n && n <= end - i && space < equals && equals < next
       && text.byte_at(s, next - 1) == '\n' {
       let key = text.slice(s, space + 1, equals);
