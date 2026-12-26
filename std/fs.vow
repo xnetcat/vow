@@ -449,8 +449,7 @@ proc fs.read_link(ref path: Str) -> io.Text {
 // The end of the disk or the machine with which a path from the root on begins on Windows: 2 for `C:/a`, and for `\\server/share/a` the last
 // `/`. 0 for any other path, and so for all that `fs.current_dir` and `fs.real_path` give elsewhere.
 fn fs.disk_end(ref p: Str) -> i64 {
-  let first = text.lower_byte(text.byte_at(p, 0));
-  if 'a' <= first && first <= 'z' && text.byte_at(p, 1) == ':' {
+  if path.has_disk(p) {
     2
   } else if text.starts_with(p, "\\\\") {
     let n = Str.len(p);

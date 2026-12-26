@@ -19,7 +19,7 @@ vow build apps/vgrep/main.vow -o vgrep                                          
 A program with one of these names that is there already and did not come from `install.sh` stays as it is, and `install.sh` says so;
 `--tools --force` replaces it.
 
-They are native programs for Linux and macOS, on x86-64 and ARM64, without libraries of the system. What a tool can reach is in its `vow.pkg`:
+They are native programs for Linux and macOS, on x86-64 and ARM64, without libraries of the system, and for Windows on x86-64. What a tool can reach is in its `vow.pkg`:
 `vgrep` has `allow read-files environment arguments clock threads input output`, so the compiler refuses a version of it that writes files or opens connections.
 
 ## The parts of a tool

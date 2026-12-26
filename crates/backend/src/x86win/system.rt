@@ -1294,12 +1294,22 @@ fn sys_getcwd(to, size) {
   let n = GetCurrentDirectoryW(UNITS, units);
   if n == 0 { return failure(); }
   if n >= UNITS { return -ENAMETOOLONG; }
-  let from = with_slashes(units);
-  let bytes = WideCharToMultiByte(UTF8, 0, from, -1, 0, 0, 0, 0);
-  if bytes > 4096 { return -ENAMETOOLONG; }
-  if below(size, bytes) { return -ERANGE; }
-  WideCharToMultiByte(UTF8, 0, from, -1, to, bytes, 0, 0);
+  let whole = text_of(with_slashes(units));
+  if whole == 0 { return -ENOMEM; }
+  let bytes = length(whole) + 1;
+  let e = 0;
+  if bytes > 4096 { e = -ENAMETOOLONG; } else if below(size, bytes) { e = -ERANGE; } else { copy(to, whole, bytes); }
+  free(whole);
+  if e { return e; }
   return bytes;
+}
+
+// The text of a name with a zero behind it, in memory of its own, or 0.
+fn text_of(from) {
+  let count = wide_length(from) + 1;
+  let whole = allocate(3 * count);
+  if whole { bytes_of(from, count, whole); }
+  return whole;
 }
 
 // A path that Windows gives, as programs have them: `C:/a` for `C:\a`, `\\?\C:\a` and `\??\C:\a`, and `\\server/share/a`. Where it begins now.
@@ -1349,12 +1359,10 @@ fn sys_readlink(text, to, size) {
   u16[from + u16[data + 10]] = 0;
   from = with_slashes(from);
   if u16[from] == '/' && u16[from + 2] == '?' || u16[from] == '\' && u16[from + 4] == '?' { return -EINVAL; }
-  let bytes = WideCharToMultiByte(UTF8, 0, from, -1, 0, 0, 0, 0);
-  let whole = allocate(bytes);
+  let whole = text_of(from);
   if whole == 0 { return -ENOMEM; }
-  WideCharToMultiByte(UTF8, 0, from, -1, whole, bytes, 0, 0);
   // As on Linux what does not fit is cut off.
-  bytes = least(bytes - 1, size);
+  let bytes = least(length(whole), size);
   copy(to, whole, bytes);
   free(whole);
   return bytes;

@@ -13,7 +13,7 @@ irm https://raw.githubusercontent.com/xnetcat/vow/main/install.ps1 | iex
 vow --version
 ```
 
-[`install.ps1`](../install.ps1) does the same and puts `vow.exe` into `%LOCALAPPDATA%\Programs\Vow`, which it adds to your `PATH`. It needs no administrator. Vow needs no other compiler and no linker.
+[`install.ps1`](../install.ps1) does the same and puts `vow.exe` into `%LOCALAPPDATA%\Programs\Vow`, which it adds to your `PATH`. It needs no administrator. With `$env:VOW_TOOLS = 1` before it the tools of [`apps/`](../apps/README.md) come with it. Vow needs no other compiler and no linker.
 
 If the second line says that there is no such command, `~/.local/bin` is not in your `PATH`. Add this to `~/.bashrc` or `~/.zshrc` and open a new terminal:
 
