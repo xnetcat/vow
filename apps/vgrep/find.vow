@@ -8,11 +8,12 @@ import "std/task.vow";
 import "std/time.vow";
 
 // What all branches read. `stop`: nobody wants more.
-type vgrep.Job : Own { job(r: regex.Regex, o: vgrep.Options, stop: task.Stop) }
+type vgrep.Job : Own { job(r: regex.Regex, words: vgrep.Words, o: vgrep.Options, stop: task.Stop) }
 
 proc vgrep.free_job(c: vgrep.Job) {
-  let job(r, o, stop) = c;
+  let job(r, words, o, stop) = c;
   regex.free(r);
+  vgrep.free_words(words);
   vgrep.free_options(o);
   task.drop(stop);
 }
@@ -494,7 +495,7 @@ proc vgrep.stream(
             } else {
               let x = if skip { vgrep.begun_at(x, from) } else { x };
               let x = vgrep.search(
-                c.r, c.o, vgrep.hushed(x, c.o.show == 0 && 0 <= now), name, s, from, end
+                c.r, c.words, c.o, vgrep.hushed(x, c.o.show == 0 && 0 <= now), name, s, from, end
               );
               let now = if single && x.p.at.lines != 0 {
                 vgrep.zero_in(c, s, from, end, base, zero)
