@@ -2255,7 +2255,7 @@ pub(crate) fn emit(
     let (on_fault, end_of_handler) = (asm.label(), asm.label());
     let mut data = Vec::new();
     let moves = asm.foreign.is_none() && mac.is_none();
-    let segment = x86rt::segment(&uses, uses.memory || uses.secret != 0 || threads.is_some());
+    let segment = x86rt::segment(&uses, uses.memory || uses.crypt() || uses.secret != 0 || threads.is_some());
     let origin = if asm.foreign.is_some() { x86c::code_address(&asm, segment.is_some()) } else { x86::code_address(segment.is_some()) };
 
     if library.is_some() {
@@ -2276,6 +2276,9 @@ pub(crate) fn emit(
         data = x86::emit_data(&mut asm, program, moves, |asm, at| address(asm, RDI, i64::from(HEAP) + at));
     }
     x86rt::emit_draw_secret(&mut asm, &uses);
+    if uses.crypt() {
+        crate::crypt::x86::emit_detect(&mut asm);
+    }
     if detect {
         vector::x86::emit_detect(&mut asm);
     }

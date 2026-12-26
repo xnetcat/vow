@@ -6,6 +6,7 @@
 // do not fit in a string. The time depends on the length of the message only.
 
 import "std/crypto/ct.vow";
+import "std/crypto/hard.vow";
 import "std/text.vow";
 
 // The hash so far: eight words, of 32 bits for SHA-256 and 64 for the others.
@@ -319,12 +320,42 @@ fn sha2.block(kind: i64) -> i64 { if kind == 256 { 64 } else { 128 } }
 // What the rounds work on: the hash so far, a block or two of the message, and the schedule.
 type sha2.Work : Own { mk(s: sha2.State, b: Bytes(128), w: Array(i64, 80)) }
 
-// The hash after the 64 bytes of the buffer from `from` on, for SHA-256.
-proc sha2.mix_half(k: sha2.Work, from: i64) -> sha2.Work where 0 <= from, from <= 64 {
+// The state of SHA-256 as `std/crypto/hard.vow` has it, and back.
+fn sha2.packed(s: sha2.State) -> Bytes(32) {
+  let mk(a, b, c, d, e, f, g, h) = s;
+  let two = fn(x: i64, y: i64) => i64.or(word.low32(x), i64.shl(y, 32));
+  let r = word.store(word.store(Bytes.new(32, 0), 0, two(a, b)), 8, two(c, d));
+  word.store(word.store(r, 16, two(e, f)), 24, two(g, h))
+}
+
+proc sha2.unpacked(r: Bytes(32)) -> sha2.State {
+  let ab = word.load(r, 0);
+  let cd = word.load(r, 8);
+  let ef = word.load(r, 16);
+  let gh = word.load(r, 24);
+  ct.wipe(r);
+  sha2.State.mk(
+    word.low32(ab), i64.shr_u(ab, 32), word.low32(cd), i64.shr_u(cd, 32), word.low32(ef),
+    i64.shr_u(ef, 32), word.low32(gh), i64.shr_u(gh, 32)
+  )
+}
+
+// The hash after the 64 bytes of the buffer from `from` on, for SHA-256, with what every processor has.
+proc sha2.plain_half(k: sha2.Work, from: i64) -> sha2.Work where 0 <= from, from <= 64 {
   let mk(s, b, w) = k;
   let w = sha2.schedule256(b, from, w);
   let s = sha2.rounds256(w, s);
   sha2.Work.mk(s, b, w)
+}
+
+proc sha2.mix_half(k: sha2.Work, from: i64) -> sha2.Work where 0 <= from, from <= 64 {
+  if hard.has(hard.sha256()) {
+    let mk(s, b, w) = k;
+    let r = hard.done(hard.digest_once(sha2.packed(s), b, from, 64));
+    sha2.Work.mk(sha2.unpacked(r), b, w)
+  } else {
+    sha2.plain_half(k, from)
+  }
 }
 
 // The hash after all 128 bytes: two blocks for SHA-256, one for the others.
@@ -350,6 +381,15 @@ proc sha2.add_part(h: sha2.Hasher, ref t: Str, from: i64, len: i64) -> sha2.Hash
     if left < 128 - have {
       let b = word.put_text(b, have, t, at, left);
       break(sha2.Hasher.mk(kind, s, b, w, have + left, total + len))
+    } else if 256 <= left && have == 0 && kind == 256 && hard.has(hard.sha256()) {
+      let n = 128 * i64.shr_u(left, 7);
+      if 0 < n && n <= left {
+        let r = hard.done(hard.digest_text_once(sha2.packed(s), t, at, n));
+        continue(sha2.unpacked(r), b, w, 0, at + n, left - n)
+      } else {
+        // Never.
+        break(sha2.Hasher.mk(kind, s, b, w, 0, total))
+      }
     } else {
       let n = 128 - have;
       let b = word.put_text(b, have, t, at, n);

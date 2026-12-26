@@ -1,0 +1,251 @@
+// The other side for `talk.mjs`: a server over HTTP (`serve PORT`) and over stdin (`stdio`), and a client of the server at an address
+// (`ask URL`) and of one behind a connection whose messages are lines (`lines PORT`).
+import "std/mcp.vow";
+import "std/env.vow";
+
+// ----- The server -----
+
+type Sum {
+  sum(
+    // The first one.
+    a: i64,
+    b: i64
+  )
+    where 0 <= a && a <= 1000,
+} derive (json, schema)
+
+type Total { total(sum: i64) } derive (json, schema)
+
+type Steps { steps(n: i64) where 0 <= n && n <= 100000 } derive (json, schema)
+
+type Word : Own {
+  word(s: Str, times: i64) where 0 <= times && times <= 100000,
+} derive (free, json, schema)
+
+type Name : Own { name(name: Str) } derive (free, json, schema)
+
+proc add(ref x: mcp.Call, q: Sum) -> mcp.Result { mcp.value(Total.to_json(Total.total(q.a + q.b))) }
+
+// Tells each step, and says how far it came when nobody listens any more.
+proc slow(ref x: mcp.Call, q: Steps) -> mcp.Result {
+  loop (i: i64 = 0) -> mcp.Result where 0 <= i {
+    if task.stopped(x.stop) {
+      io.eprint_line($"stopped at {i}");
+      break(mcp.Result.failed("stopped"))
+    } else if i < q.n {
+      time.sleep(5000000);
+      mcp.progress(x, f64.from_i64(i + 1), f64.from_i64(q.n), "");
+      continue(i + 1)
+    } else {
+      break(mcp.text("done"))
+    }
+  }
+}
+
+proc repeat(ref x: mcp.Call, q: Word) -> mcp.Result {
+  let word(s, times) = q;
+  let out = loop (i: i64 = 0, out: Str = "") -> Str where 0 <= i {
+    if i < times { continue(i + 1, http.put(out, Str.clone(s))) } else { break(out) }
+  };
+  Str.drop(s);
+  mcp.text(out)
+}
+
+proc greet(ref x: mcp.Call) -> mcp.Result {
+  match mcp.answer(x, "name", Name.from_json) {
+    none => mcp.Result.ask("name", "Who are you?", Name.schema(), "asked once"),
+    no => mcp.text("Then not."),
+    wrong(why) => mcp.Result.failed(why),
+    yes(a) => {
+      let name(name) = a;
+      let s = $"Good day, {name} ({x.state})";
+      Str.drop(name);
+      mcp.text(s)
+    },
+  }
+}
+
+proc tools() -> mcp.Server {
+  let s = mcp.server("peer", "1.2.3", "For tests.");
+  let s = mcp.tool(
+    s, "add", "Adds.", Sum.schema(), Sum.from_json, Unit.unit,
+    proc(ref e: Unit, ref x: mcp.Call, q: Sum) => add(x, q), proc(e: Unit) => e
+  );
+  let s = mcp.header(mcp.gives(mcp.only_reads(s), Total.schema()), "a", "First");
+  let s = mcp.tool(
+    s, "slow", "Takes time.", Steps.schema(), Steps.from_json, Unit.unit,
+    proc(ref e: Unit, ref x: mcp.Call, q: Steps) => slow(x, q), proc(e: Unit) => e
+  );
+  let s = mcp.tool(
+    s, "repeat", "Repeats.", Word.schema(), Word.from_json, Unit.unit,
+    proc(ref e: Unit, ref x: mcp.Call, q: Word) => repeat(x, q), proc(e: Unit) => e
+  );
+  let s = mcp.header(s, "s", "Word");
+  let s = mcp.bare_tool(
+    s, "greet", "Asks.", Unit.unit, proc(ref e: Unit, ref x: mcp.Call) => greet(x),
+    proc(e: Unit) => e
+  );
+  let s = mcp.resource(
+    s, "test:///one", "one", "The only one.", "text/plain", Unit.unit, proc(
+      ref e: Unit, uri: Str
+    ) => {
+      Str.drop(uri);
+      mcp.Read.text("text/plain", "eins")
+    },
+    proc(e: Unit) => e
+  );
+  mcp.prompt(
+    s, "ask", "Asks after somebody.", Name.schema(), Name.from_json, Unit.unit, proc(
+      ref e: Unit, a: Name
+    ) => {
+      let name(name) = a;
+      let s = $"Who is {name}?";
+      Str.drop(name);
+      mcp.say(s)
+    },
+    proc(e: Unit) => e
+  )
+}
+
+// ----- The client -----
+
+// Prints what came, and gives the client back when it can go on.
+proc shown(what: Str, g: mcp.Got) -> option.Owned(mcp.Client) {
+  match g {
+    ok(c, result) => {
+      print_line($"{what}: {json.push("", result)}");
+      json.free(result);
+      Str.drop(what);
+      option.Owned.some(c)
+    },
+    refused(c, code, why, data) => {
+      print_line($"{what}: refused {code} {why}");
+      Str.drop(what);
+      Str.drop(why);
+      json.free(data);
+      option.Owned.some(c)
+    },
+    lost(code) => {
+      print_line($"{what}: lost, {io.message(code)}");
+      Str.drop(what);
+      option.Owned.none()
+    },
+  }
+}
+
+proc args_of(ref s: Str) -> json.Value {
+  match json.parse(s) {
+    ok(v) => v,
+    error(e) => json.object(),
+  }
+}
+
+// Lines of stdin: `tools`, or a method and its parameters.
+proc talk(c: mcp.Client) {
+  let ok(h) = io.stdin() else { error(code) => mcp.close(c) };
+  loop (r: io.Reader = io.reader(h), c: mcp.Client = c) -> Unit {
+    match io.read_line_max(r, 1000000) {
+      end(r) => {
+        io.close_reader(r);
+        break(mcp.close(c))
+      },
+      error(r, code) => {
+        io.close_reader(r);
+        break(mcp.close(c))
+      },
+      line(r, s) => {
+        let at = option.or(text.find_byte(s, ' ', 0), Str.len(s));
+        let method = text.slice(s, 0, at);
+        let rest = text.slice(s, at, Str.len(s));
+        Str.drop(s);
+        let got = if Str.eq(method, "tools") {
+          mcp.tools(c)
+        } else if Str.eq(method, "tools/call") {
+          let taken(p, args) = json.take(args_of(rest), "arguments");
+          let name = json.str(p, "name", "");
+          json.free(p);
+          mcp.call(c, name, args)
+        } else {
+          mcp.request(c, Str.clone(method), args_of(rest))
+        };
+        Str.drop(rest);
+        match shown(method, got) {
+          none => {
+            io.close_reader(r);
+            break(Unit.unit)
+          },
+          some(c) => continue(r, c),
+        }
+      },
+    }
+  }
+}
+
+proc begun(c: mcp.Connected) {
+  match c {
+    ok(c) => {
+      print_line($"connected: {c.version} {json.push("", c.about)}");
+      talk(c)
+    },
+    refused(code, why) => {
+      print_line($"refused {code} {why}");
+      Str.drop(why)
+    },
+    error(code) => {
+      print_line($"error: {io.message(code)}");
+
+    },
+  }
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let what = text.nth(args, 0, "");
+  let where = text.nth(args, 1, "");
+  text.drop_list(args);
+  let port = option.or(text.parse_i64(where), 0);
+  let r = if Str.eq(what, "serve") {
+    Str.drop(where);
+    match net.listen(net.local(port)) {
+      ok(l) => {
+        print_line("ready");
+        mcp.serve_http(l, 8, http.limits(), Unit.unit, proc(ref u: Unit) => tools())
+      },
+      error(code) => io.Done.error(code),
+    }
+  } else if Str.eq(what, "ask") {
+    begun(
+      mcp.connect(
+        where, "peer", "1", http.Headers.cons("authorization", "Bearer x", http.Headers.nil),
+        http.limits()
+      ),
+    );
+    io.Done.ok
+  } else if Str.eq(what, "lines") {
+    Str.drop(where);
+    match net.connect(net.local(port), 5000000000) {
+      ok(h) => match net.share_once(h) {
+        ok(again) => {
+          begun(mcp.connect_lines(io.reader(h), again, "peer", "1"));
+          io.Done.ok
+        },
+        error(code) => {
+          io.close(h);
+          io.Done.error(code)
+        },
+      },
+      error(code) => io.Done.error(code),
+    }
+  } else {
+    Str.drop(where);
+    mcp.serve_stdio(Unit.unit, 4, proc(ref u: Unit) => tools())
+  };
+  Str.drop(what);
+  match r {
+    ok => 0,
+    error(code) => {
+      io.eprint_line(io.message(code));
+      1
+    },
+  }
+}

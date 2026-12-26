@@ -197,6 +197,7 @@ export function sockets({ file, add, at, words, oserr }) {
     f.done = undefined;
     const u = f.datagrams = dgram.createSocket({ type: f.family === 6 ? "udp6" : "udp4", ipv6Only: f.only6 ?? false, reuseAddr: f.reuse ?? false });
     u.on("message", (data, from) => {
+      if (f.peer && !same(f.peer, from)) return;
       if (f.size + cost(data) > DATAGRAMS) return;
       f.size += cost(data);
       f.queue.push({ data, from: { family: from.family, host: from.address, port: from.port } });
@@ -215,7 +216,7 @@ export function sockets({ file, add, at, words, oserr }) {
 
   function connect(h, addr, len) {
     const f = socketOf(h);
-    if (!f.stream) throw oserr("EOPNOTSUPP");
+    if (!f.stream) return peerOf(f, address(addr, len));
     if (f.socket && !f.connecting) {
       broken(f);
       throw oserr("EISCONN");
@@ -246,6 +247,14 @@ export function sockets({ file, add, at, words, oserr }) {
       return f.connecting ? undefined : 0;
     }, "EINPROGRESS");
   }
+  /** A socket for datagrams that is connected takes them from there alone, and what is written to it goes there. */
+  async function peerOf(f, to) {
+    if (to.family !== f.family) throw oserr("EAFNOSUPPORT");
+    if (!f.datagrams) await bindAt(f, f.family === 6 ? "::" : "0.0.0.0", 0);
+    f.peer = to;
+    return 0;
+  }
+  const same = (a, b) => a.port === b.port && groups2(a.host).join() === groups2(b.address).join();
   const groups2 = (host) => (host.includes(":") ? groups(host) : host.split(".").map(Number));
 
   function accept(h) {
@@ -316,25 +325,28 @@ export function sockets({ file, add, at, words, oserr }) {
     if (family !== f.family) throw oserr("EAFNOSUPPORT");
     if (port === 0) throw oserr("EINVAL");
     if (!f.datagrams) await bindAt(f, family === 6 ? "::" : "0.0.0.0", 0);
-    return new Promise((resolve, reject) => {
-      f.datagrams.send(bytes, port, host, (e) => (e ? reject(oserr(e.code ?? "EIO")) : resolve(bytes.length)));
-    });
+    return datagram(f, bytes, { host, port });
   }
+  const datagram = (f, bytes, { host, port }) => new Promise((resolve, reject) => {
+    f.datagrams.send(bytes, port, host, (e) => (e ? reject(oserr(e.code ?? "EIO")) : resolve(bytes.length)));
+  });
   async function receiveFrom(h, addr, len, flags, from, size) {
     const f = socketOf(h);
     if (f.stream) return receive(f, target(addr, len));
     if (!f.datagrams) await bindAt(f, f.family === 6 ? "::" : "0.0.0.0", 0);
-    return soon(f, IN, () => {
-      broken(f);
-      const next = f.queue.shift();
-      if (!next) return undefined;
-      f.size -= cost(next.data);
-      const n = Math.min(next.data.length, Number(len));
-      at(addr, n).set(next.data.subarray(0, n));
-      named(from, size, next.from);
-      return n;
-    });
+    return next(f, target(addr, len), (x) => named(from, size, x));
   }
+  /** Takes the next datagram, and tells `from` who sent it. */
+  const next = (f, to, from) => soon(f, IN, () => {
+    broken(f);
+    const first = f.queue.shift();
+    if (!first) return undefined;
+    f.size -= cost(first.data);
+    const n = Math.min(first.data.length, to.length);
+    to.fresh().set(first.data.subarray(0, n));
+    from(first.from);
+    return n;
+  });
   /** Where to read to. The memory may have grown before something arrives. */
   const target = (addr, len) => ({ length: Number(len), fresh: () => at(addr, len) });
 
@@ -482,6 +494,11 @@ export function sockets({ file, add, at, words, oserr }) {
   return {
     operations: {
       7: (addr, n, ms) => poll(addr, 2, Number(ms)),
+      271: (addr, size, time) => {
+        const w = words(time, 16), ms = Number(w.getBigInt64(0, true)) * 1000 + Math.ceil(Number(w.getBigInt64(8, true)) / 1e6);
+        if (ms < 0) throw oserr("EINVAL");
+        return poll(addr, Number(size) / 8, Math.min(ms, 2 ** 31 - 1));
+      },
       14: mask,
       16: (h, what, addr) => {
         const f = file(h);
@@ -519,10 +536,14 @@ export function sockets({ file, add, at, words, oserr }) {
     read: (f, addr, len) => {
       const to = target(addr, len);
       if (f.kind === "pipe") return fromPipe(f, to);
-      if (!f.stream) throw oserr("EINVAL");
-      return receive(f, to);
+      if (!f.stream && !f.peer) throw oserr("EINVAL");
+      return f.stream ? receive(f, to) : next(f, to, () => {});
     },
-    write: (f, addr, len) => (f.kind === "pipe" ? toPipe : send)(f, at(addr, len).slice()),
+    write: (f, addr, len) => {
+      const bytes = at(addr, len).slice();
+      if (f.kind === "pipe") return toPipe(f, bytes);
+      return f.peer ? datagram(f, bytes, f.peer) : send(f, bytes);
+    },
     close,
     /** The program has ended: nothing waits any more, and what was sent goes out. */
     over() {
