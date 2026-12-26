@@ -33,6 +33,7 @@ use crate::cabi::Imports;
 use crate::check::Uses;
 use crate::elfdyn::{self, Machine};
 use crate::library::{Code, Data, Kind, Library, Ref};
+use crate::stack::StackUse;
 use crate::x86par::Records;
 use crate::{a64c, a64mac, a64par, elf, foreign, macho, object, BackendError, Target};
 use vow_ir::{Extent, Program, Row, SysArg, SysOp, SECRET_WORDS, SYS_TABLE};
@@ -148,6 +149,8 @@ pub(crate) struct Runtime {
     pub(crate) imports: Imports,
     /// What a program that calls C has besides.
     pub(crate) foreign: a64c::Foreign,
+    /// Where the bytes are that the stack of each thread but the first needs, or 0 (`stack.rs`). In a program with threads.
+    pub(crate) thread_stack: Label,
 }
 
 /// `x` rounded up to a multiple of `to`, a power of two.
@@ -193,7 +196,8 @@ impl Runtime {
             sys,
         };
         let imports = foreign::imports(if way.os == Os::Mac { Target::Arm64Macos } else { Target::Arm64Linux });
-        Runtime { way, uses: *uses, checks, labels, shared: a64mac::Shared::new(asm), imports, foreign: a64c::Foreign::new(asm) }
+        let (shared, foreign, thread_stack) = (a64mac::Shared::new(asm), a64c::Foreign::new(asm), asm.label());
+        Runtime { way, uses: *uses, checks, labels, shared, imports, foreign, thread_stack }
     }
 
     /// The code for threads.
@@ -325,6 +329,12 @@ impl Runtime {
         asm.bind(after);
     }
 
+    /// Writes the `x2` bytes at `x1` to standard error.
+    pub(crate) fn write_error(&mut self, asm: &mut Asm) {
+        asm.mov_imm(0, 2);
+        self.sys(asm, WRITE);
+    }
+
     /// Writes out what is held back, where the program ends. With threads no other one can add to it or end
     /// the program from here on, the latter `always` or only if there is output.
     pub(crate) fn flush_last(&self, asm: &mut Asm, always: bool) {
@@ -367,8 +377,9 @@ impl Runtime {
     // -----------------------------------------------------------------------------------
     // The start
 
-    /// The entry point: sets everything up, calls `main` and ends with its result.
-    pub(crate) fn start(&mut self, asm: &mut Asm, program: &Program, main: Label) {
+    /// The entry point: sets everything up, calls `main` and ends with its result. `stack`: the bytes that `main` needs, if the
+    /// system may give it less.
+    pub(crate) fn start(&mut self, asm: &mut Asm, program: &Program, main: Label, stack: u64) {
         let (handler, data) = (asm.label(), asm.label());
         if self.way.library {
             self.start_library(asm, program, data);
@@ -387,6 +398,13 @@ impl Runtime {
         }
         asm.put(mov(29, ZR));
         self.handle_faults(asm, handler);
+        if self.linux() && self.has_threads() {
+            // What it reads is on the stack that the kernel made: before there may be another one.
+            a64par::single_instructions(self, asm);
+        }
+        if stack > 0 {
+            self.own_stack(asm, stack);
+        }
         if self.uses.prints() || [SysOp::Write, SysOp::Sendto].iter().any(|op| self.uses.has_sys(*op)) {
             // A write to a closed pipe or connection is an error, not the end.
             asm.mov_imm(9, 1); // SIG_IGN
@@ -511,6 +529,34 @@ impl Runtime {
             self.function(asm, "_sigaction");
         }
         asm.add_imm(SP, SP, 32);
+    }
+
+    /// Goes on with a stack of `size` bytes of its own for `main` if the system may give less, as `x86opt::emit_main_stack` does.
+    /// Nothing after it finds what the kernel put on the stack.
+    fn own_stack(&mut self, asm: &mut Asm, size: u64) {
+        let stay = asm.label();
+        asm.mov_imm(20, size as i64);
+        asm.add_imm(SP, SP, -16);
+        asm.mov_imm(0, 3); // RLIMIT_STACK
+        asm.add_imm(1, SP, 0);
+        self.svc(asm, 163); // getrlimit
+        asm.put(load(Mem::X, 9, SP, 0));
+        asm.add_imm(SP, SP, 16);
+        asm.put(a64::extract(false, 9, 9, 1, 63)); // half of it
+        asm.put(a64::cmp(20, 9));
+        asm.jump_if(Cc::Ls, stay);
+        asm.add_imm(1, 20, a64par::GUARD);
+        self.map(asm, 0); // PROT_NONE
+        asm.jump_if(Cc::Hs, stay);
+        asm.add_imm(21, 0, a64par::GUARD);
+        asm.put(mov(0, 21));
+        asm.put(mov(1, 20));
+        asm.mov_imm(2, 3); // PROT_READ | PROT_WRITE
+        self.protect(asm);
+        asm.jump_not_zero(0, stay);
+        asm.put(a64::add(9, 21, 20));
+        asm.add_imm(SP, 9, 0);
+        asm.bind(stay);
     }
 
     /// Has the system call `handler`, on a stack of its own, for the first access to an
@@ -1245,7 +1291,12 @@ impl Runtime {
     }
 
     /// The whole executable: `asm` has all code. `Err`: this is more than `most` bytes.
-    pub(crate) fn finish(self, asm: Asm, most: u64, library: Option<&Library>) -> Result<Vec<u8>, BackendError> {
+    /// With how much stack its threads need, for the code that makes the stacks.
+    pub(crate) fn finish(self, mut asm: Asm, most: u64, library: Option<&Library>, need: &StackUse) -> Result<Vec<u8>, BackendError> {
+        if self.has_threads() {
+            asm.bind(self.thread_stack);
+            asm.bytes(&need.for_the_code());
+        }
         let state = self.foreign_state() + self.foreign.state();
         if 8 * self.imports.functions.len() as u64 + elfdyn::dynamic_size(&self.imports) > POINTERS || self.imports.libraries.len() > 200 {
             return Err(BackendError::limit(format!("the program uses more than {} functions of C", POINTERS / 8)));
@@ -1275,7 +1326,7 @@ impl Runtime {
             }
             Os::Mac => {
                 let code = asm.finish_with(macho::code_address(libraries), most, |size| macho::data_address(libraries, size), &[])?.code;
-                Ok(macho::executable(&code, &self.imports, state))
+                Ok(macho::executable(&code, &self.imports, state, need.for_main()))
             }
         }
     }

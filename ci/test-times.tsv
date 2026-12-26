@@ -45,6 +45,7 @@ vow-recheck:test:timing	46
 vow-cli:test:mutants	45
 vow-cli:test:kit	43
 vow-arith:test:equations	40
+vow-backend:test:stack	40
 vow-backend:test:pressure	39
 vow-cli:test:statements	38
 vow-backend:test:fours	38

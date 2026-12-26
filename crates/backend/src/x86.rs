@@ -83,7 +83,10 @@ use crate::float;
 use crate::layout::Layout;
 use crate::ra::RSP;
 use crate::resources::Resources;
-use crate::x86opt::{alu_imm, based, emit_complain, emit_fault_handler, emit_handle_faults, mov_r_imm, mov_r_rm, mov_rm_r, Rm};
+use crate::stack::{Frames, Native, Nested};
+use crate::x86opt::{
+    alu_imm, based, emit_complain, emit_fault_handler, emit_handle_faults, emit_main_stack, mov_r_imm, mov_r_rm, mov_rm_r, Rm,
+};
 use crate::x86par::{self, Around, Records, Routine, Threads};
 use crate::x86rt::{self, Labels, Place};
 use crate::{x86c, x86mac, BackendError, Library};
@@ -293,7 +296,8 @@ pub(crate) fn emit(
     validated: &Validated,
     mac: Option<x86mac::Settings>,
     library: Option<&Library>,
-) -> Result<Vec<u8>, BackendError> {
+    nested: &Nested,
+) -> Result<Native, BackendError> {
     crate::symbols::restart();
     let layout = &validated.layout;
     let uses = validated.uses;
@@ -332,6 +336,9 @@ pub(crate) fn emit(
         x86c::setup(&mut asm, &uses, &rt.io, None);
     } else {
         emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
+        if nested.main > 0 {
+            emit_main_stack(&mut asm, nested.main);
+        }
         x86rt::emit_ignore_sigpipe(&mut asm, &uses);
     }
     if uses.memory {
@@ -393,17 +400,21 @@ pub(crate) fn emit(
         emit_fill(&mut asm, rt.fault, size, base);
     }
 
+    let mut frames = Frames::new(program, usize::MAX);
     for (index, func) in program.funcs.iter().enumerate() {
         asm.bind(func_labels[index]);
         let start = asm.code.len();
         let mut gen = FuncGen::new(program, layout, &mut asm, &func_labels, rt, uses, &records, FuncId(index as u32), func);
-        gen.generate(&validated.resources[index])
+        let frame = gen
+            .generate(&validated.resources[index])
             .map_err(|e| BackendError { kind: e.kind, message: format!("function {} ({}): {}", index, func.name, e.message) })?;
+        frames.add_plain(index, frame, program);
         crate::symbols::function(program, index, start, asm.code.len(), 0);
     }
 
     if let (Some(t), false) = (threads, records.targets.is_empty()) {
-        emit_run(&mut asm, t.run, program, layout, &records, &func_labels)?;
+        let frame = emit_run(&mut asm, t.run, program, layout, &records, &func_labels)?;
+        frames.add_run(frame, &records.targets);
     }
 
     if program.calls_c() {
@@ -415,14 +426,16 @@ pub(crate) fn emit(
     }
     let segment = x86rt::segment(&uses, uses.secret != 0 || threads.is_some());
     emit_data_bytes(&mut asm, program, &data, moves.then(|| code_address(segment.is_some())));
+    let need = nested.need(&frames, program, crate::x86opt::routines(mac.is_some() || library.is_some()));
+    crate::x86opt::emit_thread_stack(&mut asm, &need, threads);
     if let Some(library) = library {
-        return x86c::finish_library(asm, library);
+        return Ok((x86c::finish_library(asm, library)?, need));
     }
     if asm.foreign.is_some() {
-        return x86c::finish(asm, segment, uses.memory);
+        return Ok((x86c::finish(asm, segment, uses.memory, need.for_main())?, need));
     }
     let code = asm.finish()?;
-    Ok(elf_with_bss(&code, segment))
+    Ok((elf_with_bss(&code, segment), need))
 }
 
 /// `mmap(0, rbx, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0)` into
@@ -707,7 +720,8 @@ fn emit_grow(asm: &mut Asm, abort_134: Label) {
     asm.bytes(&[0xC3]); // ret
 }
 
-/// `run(edi = which, rsi = record)`: makes the call in a record and writes its results there.
+/// `run(edi = which, rsi = record)`: makes the call in a record and writes its results there. Returns the size of its
+/// largest frame.
 fn emit_run(
     asm: &mut Asm,
     run: Label,
@@ -715,7 +729,8 @@ fn emit_run(
     layout: &Layout,
     records: &Records,
     func_labels: &[Label],
-) -> Result<(), BackendError> {
+) -> Result<u64, BackendError> {
+    let mut most = 0;
     asm.bind(run);
     let labels: Vec<Label> = records.targets.iter().map(|_| asm.label()).collect();
     for (i, l) in labels.iter().enumerate() {
@@ -731,6 +746,7 @@ fn emit_run(
         // The record, above the arguments and the results.
         let slots = i64::from(params) + i64::from(results);
         let frame = disp(slots + 1 + (slots & 1), 8)?;
+        most = most.max(frame as u64 + 8);
         asm.bind(l);
         alu_imm(asm, 5, Rm::R(RSP), frame);
         asm.store(Mem::Rsp(disp(slots, 0)?), RSI);
@@ -747,7 +763,7 @@ fn emit_run(
         alu_imm(asm, 0, Rm::R(RSP), frame);
         asm.bytes(&[0xC3]); // ret
     }
-    Ok(())
+    Ok(most)
 }
 
 /// Where an IR local's slots live.
@@ -826,8 +842,9 @@ impl<'a> FuncGen<'a> {
     }
 
     /// The function's code. The frame is sized from `bounds`, which `validate` measured;
-    /// using more than it would be a bug in `resources`, reported as an internal error.
-    fn generate(&mut self, bounds: &Resources) -> Result<(), BackendError> {
+    /// using more than it would be a bug in `resources`, reported as an internal error. Returns its bytes, with the
+    /// return address.
+    fn generate(&mut self, bounds: &Resources) -> Result<u64, BackendError> {
         let start = self.asm.code.len();
         let mut frame = u64::from(self.local_slots) + bounds.temps + bounds.out;
         frame += frame % 2;
@@ -858,7 +875,7 @@ impl<'a> FuncGen<'a> {
                 self.temps_used, bounds.temps, self.out_used, bounds.out, bytes, bounds.x86_bytes
             )));
         }
-        Ok(())
+        Ok(frame_bytes as u64 + 16)
     }
 
     fn param(&self, slot: u32) -> Result<Mem, BackendError> {
