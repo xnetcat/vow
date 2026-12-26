@@ -55,6 +55,7 @@ mod host;
 mod kept;
 mod library;
 mod narrow;
+mod nest;
 mod par;
 mod rt;
 mod schedule;
@@ -95,6 +96,7 @@ pub use schedule::Site;
 
 use built::Built;
 use funcs::{ends_in_eq, ends_in_universe, FuncVal, Template};
+pub use nest::{Nesting, Origin};
 use rt::FnTable;
 use schedule::Sites;
 use term::{app, free_vars, global, is_closed, key, map_free, mk, shift, spine, subst_params, var};
@@ -207,7 +209,7 @@ pub fn lower_wasm(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
 /// (`wasi.rs`), and a program with a `main` exports `_start`.
 pub fn lower_wasi(env: &Env) -> Result<Program, Vec<Diag>> {
     let view = View { exports: true, threads: ALONE, holes: true, outside: Outside::Wasi };
-    let (program, _, has, _) = on_big_stack(|| lower_all(env, view, Start::Main, None))?;
+    let Lowered { program, has, .. } = on_big_stack(|| lower_places(env, view, Start::Main, None, false))?;
     match has {
         Concurrency { spawn: false, channel: false, socket: false, .. } => Ok(program),
         Concurrency { socket: true, spawn: false, channel: false, .. } => Err(vec![lacks(wasi::NO_SOCKETS)]),
@@ -218,7 +220,7 @@ pub fn lower_wasi(env: &Env) -> Result<Program, Vec<Diag>> {
 /// Lowers the exports of a program as a component with this name (`component.rs`), and says what it has and needs.
 pub fn lower_component(env: &Env, name: &str) -> Result<(Program, World), Vec<Diag>> {
     let view = View { exports: true, threads: ALONE, holes: true, outside: Outside::Component(name) };
-    let (program, _, has, world) = on_big_stack(|| lower_all(env, view, Start::Exports, None))?;
+    let Lowered { program, has, world, .. } = on_big_stack(|| lower_places(env, view, Start::Exports, None, false))?;
     if has.spawn || has.channel {
         return Err(vec![lacks("a component has no threads, which `spawn` and channels need")]);
     }
@@ -254,6 +256,12 @@ pub fn lower_library(env: &Env) -> Result<Program, Vec<Diag>> {
     on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::None, holes: true, outside: Outside::Vow }, Start::Library))
 }
 
+/// [`lower_library`], and how deep the calls of the program go.
+pub fn lower_library_counted(env: &Env) -> Result<(Program, Nesting), Vec<Diag>> {
+    let view = View { exports: true, threads: Threads::None, holes: true, outside: Outside::Vow };
+    on_big_stack(|| lower_places(env, view, Start::Library, None, true).map(|l| (l.program, l.nesting)))
+}
+
 /// Lowers the program that runs one test (`vow test`) on a native target: its `main`
 /// calls `name`, a `proc` without parameters returning `Bool` in `env`, and returns `pass` or
 /// `fail`. The program's own `main`, if it has one, is not part of it.
@@ -277,7 +285,22 @@ pub fn lower_tests(env: &Env, names: &[&str], pass: i64, fail: i64) -> Result<Pr
 pub fn lower_schedules(env: &Env, name: &str, pass: i64, fail: i64, library: &[u32]) -> Result<(Program, Vec<Site>), Vec<Diag>> {
     let start = Start::Test(TestEntry { names: &[name], pass, fail });
     let view = View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow };
-    on_big_stack(|| lower_places(env, view, start, Some(library)))
+    on_big_stack(|| lower_places(env, view, start, Some(library), false).map(|l| (l.program, l.places)))
+}
+
+/// [`lower_for`] for a native target, and how deep the calls of the program go.
+pub fn lower_counted(env: &Env) -> Result<(Program, Nesting), Vec<Diag>> {
+    count_native(env, Start::Main)
+}
+
+/// [`lower_tests`], and how deep the calls of the program go.
+pub fn lower_tests_counted(env: &Env, names: &[&str], pass: i64, fail: i64) -> Result<(Program, Nesting), Vec<Diag>> {
+    count_native(env, Start::Test(TestEntry { names, pass, fail }))
+}
+
+fn count_native(env: &Env, start: Start) -> Result<(Program, Nesting), Vec<Diag>> {
+    let view = View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow };
+    on_big_stack(|| lower_places(env, view, start, None, true).map(|l| (l.program, l.nesting)))
 }
 
 /// Where a program starts.
@@ -379,16 +402,24 @@ pub fn check_interface(env: &Env) -> Vec<Diag> {
 }
 
 fn lower_here(env: &Env, view: View<'_>, start: Start) -> Result<Program, Vec<Diag>> {
-    lower_places(env, view, start, None).map(|(program, _)| program)
+    lower_places(env, view, start, None, false).map(|l| l.program)
 }
 
-/// The program, which names the places in the list if `library` is there.
-fn lower_places(env: &Env, view: View<'_>, start: Start, library: Option<&[u32]>) -> Result<(Program, Vec<Site>), Vec<Diag>> {
-    lower_all(env, view, start, library).map(|(program, places, ..)| (program, places))
+/// A lowered program, and what else was found out about it.
+struct Lowered {
+    program: Program,
+    /// The places it names.
+    places: Vec<Site>,
+    /// What it has of threads.
+    has: Concurrency,
+    /// Empty if nobody asked.
+    nesting: Nesting,
+    /// What it is as a component.
+    world: Option<World>,
 }
 
-/// [`lower_places`], and what the program has of threads.
-fn lower_all(env: &Env, view: View<'_>, start: Start, library: Option<&[u32]>) -> Result<Lowered, Vec<Diag>> {
+/// The program names the places in the list if `library` is there. `count`: how deep its calls go is found out.
+fn lower_places(env: &Env, view: View<'_>, start: Start, library: Option<&[u32]>, count: bool) -> Result<Lowered, Vec<Diag>> {
     let exports: Vec<&str> = match view.exports {
         true => env.linked().into_iter().filter(|d| matches!(d, Decl::Fn(f) if f.export)).map(|d| &**d.name()).collect(),
         false => Vec::new(),
@@ -405,19 +436,15 @@ fn lower_all(env: &Env, view: View<'_>, start: Start, library: Option<&[u32]>) -
     };
     let built = Rc::new(Built::of(env, first, &exports));
     let sites = || library.map(Sites::new);
-    let lowered = lower_with(env, view, start, &built, false, sites())?;
-    if view.threads.needed(lowered.2) {
+    let lowered = lower_with(env, view, start, &built, false, sites(), count)?;
+    if view.threads.needed(lowered.has) {
         // Only now is it known that the program needs the allocator for threads.
-        return lower_with(env, view, start, &built, true, sites());
+        return lower_with(env, view, start, &built, true, sites(), count);
     }
     Ok(lowered)
 }
 
-/// The program, the places it names, what it has of threads, and what it is as a component.
-type Lowered = (Program, Vec<Site>, Concurrency, Option<World>);
-
-/// Lowers it all. `threaded`: it allocates as a program must whose
-/// memory threads share.
+/// `threaded`: the program allocates as one must whose memory threads share.
 fn lower_with(
     env: &Env,
     view: View<'_>,
@@ -425,6 +452,7 @@ fn lower_with(
     built: &Rc<Built>,
     threaded: bool,
     sites: Option<Sites>,
+    count: bool,
 ) -> Result<Lowered, Vec<Diag>> {
     let mut l = Lowerer::new(env);
     l.sites = sites;
@@ -462,6 +490,7 @@ fn lower_with(
         return Err(l.diags);
     }
     let mut filled = if view.holes { holes::fill(&mut l.fns, &l.types, &l.imports) } else { Vec::new() };
+    l.sources.made.extend(l.fns.tries().map(|(id, n)| (id, nest::Made::Runtime(n))));
     let world = match view.outside {
         Outside::Vow => None,
         Outside::Wasi => {
@@ -492,7 +521,11 @@ fn lower_with(
         }
     }
     match checked {
-        Ok(()) => Ok((program, places, has, world)),
+        Ok(()) => {
+            let same: Vec<_> = filled.iter().map(holes::Filled::versions).collect();
+            let nesting = if count { Lowerer::nesting(env, &l.sources, &l.templates, &program, &same) } else { Nesting::default() };
+            Ok(Lowered { program, places, has, nesting, world })
+        }
         Err(e) if e.kind == vow_backend::ErrorKind::Limit => {
             Err(vec![Diag::new(E_LIMIT, main_span, "the program exceeds a backend implementation limit").note(e.message)])
         }
@@ -714,6 +747,8 @@ struct Lowerer<'e> {
     /// function, the place and the name of what is called.
     lowering: Option<FuncId>,
     waits: Vec<(FuncId, Span, String)>,
+    /// What each function is made for.
+    sources: nest::Sources,
     main_span: Span,
     /// The constructors that the program can build; `None` when nothing is lowered.
     built: Option<Rc<Built>>,
@@ -1017,6 +1052,7 @@ impl<'e> Lowerer<'e> {
             concurrency: Concurrency::default(),
             lowering: None,
             waits: Vec::new(),
+            sources: nest::Sources::default(),
             main_span: Span::NONE,
             built: None,
             stored: stored::Stored::default(),
@@ -1744,6 +1780,7 @@ impl<'e> Lowerer<'e> {
         let id = self.fns.reserve();
         let pos = passed(&params);
         self.sigs.insert(id, Rc::new(Sig { body: f.body.clone(), span: f.span, entries, params, locals, ret, name }));
+        self.sources.made.insert(id, nest::Made::For(f.name.clone(), funcs.iter().flatten().map(|v| v.template).collect()));
         self.func_by_key.insert(key, id);
         self.queue.push_back(id);
         Ok((id, pos))
@@ -2341,6 +2378,9 @@ impl<'e> Lowerer<'e> {
             }
         });
         let id = self.fns.reserve();
+        if let Some(f) = self.lowering {
+            self.sources.made.insert(id, nest::Made::Loop(f));
+        }
         cx.loops += 1;
         let name = format!("{}.loop{}", cx.name, cx.loops);
         let mut locals: Vec<Ty> = var_info.iter().filter(|(r, _)| *r).map(|(_, rt)| ir(*rt)).collect();

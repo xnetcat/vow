@@ -13,6 +13,7 @@ use vow_cli::commands::{guide, help, remote};
 use vow_cli::effects::Effects;
 use vow_cli::files::write_file;
 use vow_cli::json::Json;
+use vow_cli::stack::Report;
 use vow_cli::{
     build, build_window, build_with_symbols, cache_dir, check_loaded, commands, complain, component, disk, host, library, load,
     new_checker, new_checker_with, render, say, web, Checked, DeclChecker, Target, FIRST_USER_FILE, NO_HOST,
@@ -51,6 +52,9 @@ struct Args {
     no_simd: bool,
     cpu: Option<Cpu>,
     threads: bool,
+    /// `vow check`: say how much stack the program needs, and how much it may.
+    stack: bool,
+    most: Option<u64>,
     /// For `--target wasm` and `web`: the smallest module.
     small: bool,
     /// For `--target wasm`: the host can end the program while it computes. A page always can.
@@ -108,6 +112,8 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         no_simd: false,
         cpu: None,
         threads: false,
+        stack: false,
+        most: None,
         small: false,
         stoppable: false,
         loader: false,
@@ -129,6 +135,11 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
             "--json" if cmd != Cmd::Run => args.json = true,
             "--no-cache" => args.no_cache = true,
             "--no-recheck" => args.no_recheck = true,
+            "--stack" if cmd == Cmd::Check => args.stack = true,
+            "--most" if cmd == Cmd::Check => {
+                let most = it.next().ok_or("--most needs a value: a number of bytes, as in 65536 or 64K")?;
+                args.most = Some(bytes(most).ok_or_else(|| format!("`{most}` is no number of bytes, as in 65536, 64K or 8M"))?);
+            }
             "--no-opt" if cmd != Cmd::Check => args.no_opt = true,
             "--no-simd" if cmd != Cmd::Check => args.no_simd = true,
             "--cpu" if cmd != Cmd::Check => {
@@ -154,6 +165,10 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
                     Some(t) => known(t).ok_or_else(|| format!("unknown target `{t}`; expected {TARGETS}"))?,
                     None => return Err("--target needs a value".into()),
                 });
+            }
+            "--target" if argv.iter().any(|a| a == "--stack") => {
+                let why = "it is about the program for this machine, and a WebAssembly module runs on the stack of its host";
+                return Err(format!("--stack takes no --target: {why}"));
             }
             "--emit" if cmd == Cmd::Build => {
                 let name = it.next().ok_or("--emit needs a value")?;
@@ -197,6 +212,9 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
     }
     if (args.no_simd || args.no_opt) && args.cpu.is_some() {
         return Err("--cpu chooses vector instructions, and --no-simd and --no-opt use none".into());
+    }
+    if args.most.is_some() && !args.stack {
+        return Err("--most is an option of --stack".into());
     }
     let target = args.target.or(Target::host());
     if args.cpu == Some(Cpu::Avx2) && target != Some(Target::LinuxX86_64) {
@@ -345,17 +363,26 @@ fn run() -> ExitCode {
             web::explain_window(&mut checked, &loaded);
         }
         checked.code = again.as_ref().and_then(|_| vow_cli::code::Code::open(&cache_dir()));
-        make(&args, &checked, page.as_ref()).map(|made| (checked, made))
+        let mut made = make(&args, &checked, page.as_ref())?;
+        let mut deep = None;
+        if args.stack && checked.ok() {
+            let (diags, found) = stack(&args, &checked)?;
+            deep = found;
+            if !diags.is_empty() {
+                made = Err(diags);
+            }
+        }
+        Ok((checked, made, deep))
     };
     let whole = || make(check_loaded(checker(&args), &loaded));
     let made = match in_units(&args, &loaded).map(make) {
         // Lowering reads more declarations than checking does.
-        Some(Ok((checked, _))) if vow_cli::units::damaged(&cache_dir(), &checked) => whole(),
+        Some(Ok((checked, ..))) if vow_cli::units::damaged(&cache_dir(), &checked) => whole(),
         Some(made) => made,
         None => whole(),
     };
-    let (checked, made) = match made {
-        Ok(both) => both,
+    let (checked, made, deep) = match made {
+        Ok(all) => all,
         Err(status) => return status,
     };
     if let Some(remote::Program { address, digest, .. }) = far.filter(|_| checked.ok()) {
@@ -364,12 +391,12 @@ fn run() -> ExitCode {
     }
     let diags = made.as_ref().err().unwrap_or(&checked.diags);
     let c = &checked.checker;
-    let (out, err) = report(&args, &checked, diags, (c.reused(), c.rechecked()));
+    let (out, err) = report(&args, &checked, diags, (c.reused(), c.rechecked()), deep.as_ref());
     let mut ran = Ran { ok: diags.is_empty(), out, err, inputs, files: Vec::new() };
     if let (Some(again), Some(asked)) = (&again, &asked) {
         // The next run finds in the cache what this one put there, and says so.
         let left = (c.reused() + c.rechecked().unwrap_or(0)).saturating_sub(c.kept());
-        let (out, err) = report(&args, &checked, diags, (c.kept(), c.rechecked().map(|_| left)));
+        let (out, err) = report(&args, &checked, diags, (c.kept(), c.rechecked().map(|_| left)), deep.as_ref());
         let kept = Ran { out, err, files: made.unwrap_or_default(), ..ran.clone() };
         again.keep(asked, &kept);
         ran.files = kept.files;
@@ -404,7 +431,7 @@ fn again(args: &Args, page: Option<&(Part, Part)>) -> Option<Again> {
         Cmd::Run => "run",
     };
     let options = format!("{command} {:?} {} {} {:?}", target, args.json, args.no_recheck, options(args));
-    let more = format!("{} {} {} {:?}", args.window, args.symbols, args.loader, Target::host());
+    let more = format!("{} {} {} {} {:?} {:?}", args.window, args.symbols, args.loader, args.stack, args.most, Target::host());
     let mut conditions = vec![args.file.clone().into_bytes(), options.into_bytes(), more.into_bytes()];
     if let Some(target) = target.filter(|t| args.loader || *t == Target::Component) {
         conditions.push(output_stem(args, target).into_bytes());
@@ -475,6 +502,34 @@ fn in_units(args: &Args, loaded: &load::Loaded) -> Option<Checked> {
     vow_cli::units::check(&cache_dir(), loaded, !args.no_recheck).ok()
 }
 
+/// `65536`, `64K`, `8M` or `1G` as a number.
+fn bytes(s: &str) -> Option<u64> {
+    let (digits, unit) = match s.as_bytes().last()? {
+        b'K' => (&s[..s.len() - 1], 1 << 10),
+        b'M' => (&s[..s.len() - 1], 1 << 20),
+        b'G' => (&s[..s.len() - 1], 1 << 30),
+        _ => (s, 1),
+    };
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u64>().ok()?.checked_mul(unit)
+}
+
+/// What `vow check --stack` finds in a program that is right, and what is wrong with it. An error of another kind has been said.
+fn stack(args: &Args, c: &Checked) -> Result<(Vec<Diag>, Option<Report>), ExitCode> {
+    // Without a native target here the numbers are those of another machine.
+    let target = Target::host().unwrap_or(Target::LinuxX86_64);
+    if !args.window && web::is_page(c) {
+        complain!("vow: this is a page, which runs on the stack of the browser; `vow check --window --stack` is about its window");
+        return Err(ExitCode::from(2));
+    }
+    Ok(match Report::of(c, target, args.window) {
+        Ok(found) => (args.most.map_or(Vec::new(), |most| found.check(most)), Some(found)),
+        Err(diags) => (diags, None),
+    })
+}
+
 /// How many declarations were taken from the cache and how many the second checker checked, if it runs.
 type Counts = (usize, Option<usize>);
 
@@ -509,10 +564,11 @@ fn pairs(list: &[(String, String)], key: &'static str) -> Json {
     Json::Arr(list.iter().map(|(name, s)| Json::Obj(vec![("name", Json::str(name.clone())), (key, Json::str(s.clone()))])).collect())
 }
 
-/// The diagnostics and the summary (text) or the JSON document, for standard output and standard error.
-fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts) -> (String, String) {
+/// The diagnostics and the summary (text) or the JSON document, for standard output and standard error. `stack`: what `vow check --stack`
+/// found.
+fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts, stack: Option<&Report>) -> (String, String) {
     if args.json {
-        let doc = Json::Obj(vec![
+        let mut doc = vec![
             ("ok", Json::Bool(diags.is_empty())),
             ("diagnostics", Json::Arr(diags.iter().map(|d| render::json(d, &c.sources, &args.file)).collect())),
             ("declarations", Json::Num(c.declarations as i64)),
@@ -540,8 +596,9 @@ fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts) -> (String, 
                 ),
             ),
             ("foreign", Json::Arr(c.foreign.iter().map(assumed).collect())),
-        ]);
-        return (doc.encode(), String::new());
+        ];
+        doc.extend(stack.map(|s| ("stack", s.json(c))));
+        return (Json::Obj(doc).encode(), String::new());
     }
     let mut err = String::new();
     for d in diags {
@@ -556,6 +613,9 @@ fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts) -> (String, 
             }
             for (name, what) in &c.said.unread {
                 out.push_str(&format!("\nnot compared with its file: `{name}` ({what})"));
+            }
+            if let Some(s) = stack {
+                out.push_str(&format!("\n{}", s.text(c).trim_end()));
             }
             return (out, err);
         }

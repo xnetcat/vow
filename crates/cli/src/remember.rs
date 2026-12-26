@@ -30,7 +30,7 @@ use vow_cache::Shelf;
 use vow_core::sha256::sha256;
 use vow_core::{Decl, FnDecl, Link, Name, Term};
 
-use crate::effects::{function, mentions, Effects, Kind, Kinds, Mention};
+use crate::effects::{function, mentions, Effects, Kind, Kinds, Mention, ANSWERS};
 use crate::{load, Checked};
 
 /// The compiler this is, its library included.
@@ -45,6 +45,9 @@ const LAST_DIR: &str = "last-1";
 const LAST: &[u8; 8] = b"VOWLAST1";
 
 pub type Key = [u8; 32];
+
+/// Says what the processor can do.
+const MACHINE: &str = "hard.processor_once";
 
 /// What is kept of a test that passed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -99,6 +102,8 @@ impl Passed {
 pub enum Always {
     /// It reaches the system: these kinds, but for those that do no harm.
     Reaches(Kinds),
+    /// It asks the system something that no kind is about ([`ANSWERS`]).
+    System,
     /// It can have a hash in its hands.
     Hashes,
     /// It reaches a declaration that was not checked.
@@ -303,6 +308,10 @@ impl<'a> Contents<'a> {
         Contents { checked, effects: Effects::new(checked, loaded), known: RefCell::default() }
     }
 
+    fn is_library(&self, name: &Name) -> bool {
+        self.checked.checker.env().decl(name).is_some_and(|d| self.effects.is_library(d.span().file))
+    }
+
     fn content(&self, d: &Decl) -> Content {
         if let Some(c) = self.known.borrow().get(d.name()) {
             return c.clone();
@@ -350,6 +359,14 @@ impl<'a> Contents<'a> {
         if r.kinds().with(harmless) != harmless {
             return Err(Always::Reaches(r.kinds().without(harmless)));
         }
+        // Which way the library computes a sum depends on the processor, and the sum does not. A user who asks for it can do anything with it.
+        let env = self.checked.checker.env();
+        let asks = |by: &Name, n: &Name| {
+            ANSWERS.contains(&&**n) && (&**n != MACHINE || !self.is_library(by)) || n.starts_with("hard.") && !self.is_library(by)
+        };
+        if r.procs.iter().any(|by| env.decl(by).is_some_and(|d| self.content(d).1.iter().any(|n| asks(by, n)))) {
+            return Err(Always::System);
+        }
         let mut lends = false;
         for n in &r.procs {
             match hashes(&self.effects, self.checked, n) {
@@ -360,7 +377,6 @@ impl<'a> Contents<'a> {
         }
         // What the library does with hashes depends on them if values that are equal have different ones.
         // What `derive` makes sees to that, but not what a user wrote for a field.
-        let env = self.checked.checker.env();
         let fits = |n: &Name| {
             let f = env.decl(n).and_then(|d| function(d, n));
             !(n.ends_with(".eq") || n.ends_with(".hash")) || !f.is_some_and(|f| written(&self.effects, self.checked, f))

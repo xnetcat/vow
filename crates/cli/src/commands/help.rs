@@ -121,10 +121,10 @@ const COMMON: &[&str] = &["--json", "--no-cache", "--no-recheck", "--no-opt", "-
 pub const ALL: &[Command] = &[
     Command {
         name: "check",
-        usage: "  vow check FILE [--window] [--json] [--watch] [--no-cache] [--no-recheck]",
+        usage: "  vow check FILE [--window] [--stack [--most BYTES]] [--json] [--watch] [--no-cache] [--no-recheck]",
         about: "Checks a program and builds nothing. FILE is its root file; the files it imports are loaded with it.
 Exit status: 0 it is right, 1 diagnostics, 2 usage or IO error.",
-        options: &["--window", "--json", "--watch", "--no-cache", "--no-recheck"],
+        options: &["--window", "--stack", "--most", "--json", "--watch", "--no-cache", "--no-recheck"],
         example: "vow check prog.vow",
     },
     Command {
@@ -274,6 +274,14 @@ error it prints a program that has it, and its repair; for a module of the libra
 with the types; for a function, such as `vec.push`, all that is said about it.",
         options: &["--list"],
         example: "vow guide proofs",
+    },
+    Command {
+        name: "mcp",
+        usage: "  vow mcp [DIR] [--timeout SECONDS]",
+        about: "Gives a coding agent check, query, expand, guide and test as tools of the Model Context Protocol, over standard input and
+output, for the files in DIR; docs/AGENT_SETUP.md says how a client starts it. A call may take 600 seconds, or --timeout.",
+        options: &[],
+        example: "vow mcp",
     },
     Command {
         name: "update",

@@ -72,6 +72,13 @@ pub(crate) struct Filled {
     before: Func,
 }
 
+impl Filled {
+    /// The second version and the first.
+    pub(crate) fn versions(&self) -> (FuncId, FuncId) {
+        (self.to, self.id)
+    }
+}
+
 /// Takes the second versions back: of the functions of which one version is in `over`, or of all.
 /// A computed field becomes a local, so a function with many large values can grow out of what
 /// the backends have room for.

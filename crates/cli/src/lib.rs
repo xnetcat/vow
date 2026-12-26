@@ -26,6 +26,7 @@ pub mod remember;
 pub mod render;
 pub mod say;
 pub mod shrink;
+pub mod stack;
 pub mod statements;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod units;
@@ -83,6 +84,11 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("io.vow", include_str!("../../../std/io.vow")),
     ("fs.vow", include_str!("../../../std/fs.vow")),
     ("env.vow", include_str!("../../../std/env.vow")),
+    ("process.vow", include_str!("../../../std/process.vow")),
+    ("pty.vow", include_str!("../../../std/pty.vow")),
+    ("term.vow", include_str!("../../../std/term.vow")),
+    ("cells.vow", include_str!("../../../std/cells.vow")),
+    ("vt.vow", include_str!("../../../std/vt.vow")),
     ("time.vow", include_str!("../../../std/time.vow")),
     ("random.vow", include_str!("../../../std/random.vow")),
     ("net.vow", include_str!("../../../std/net.vow")),
@@ -114,11 +120,15 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("ui/shell.vow", include_str!("../../../std/ui/shell.vow")),
     ("ui/reader.vow", include_str!("../../../std/ui/reader.vow")),
     ("ui/stage.vow", include_str!("../../../std/ui/stage.vow")),
+    ("tui/placed.vow", include_str!("../../../std/tui/placed.vow")),
+    ("tui.vow", include_str!("../../../std/tui.vow")),
+    ("prompt.vow", include_str!("../../../std/prompt.vow")),
     ("ui/dom.vow", include_str!("../../../std/ui/dom.vow")),
     ("json.vow", include_str!("../../../std/json.vow")),
     ("site.vow", include_str!("../../../std/site.vow")),
     ("chan.vow", include_str!("../../../std/chan.vow")),
     ("par.vow", include_str!("../../../std/par.vow")),
+    ("crypto/hard.vow", include_str!("../../../std/crypto/hard.vow")),
     ("crypto/word.vow", include_str!("../../../std/crypto/word.vow")),
     ("laws/bigint.vow", include_str!("../../../std/laws/bigint.vow")),
     ("laws/intmap.vow", include_str!("../../../std/laws/intmap.vow")),
@@ -129,11 +139,15 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("laws/table.vow", include_str!("../../../std/laws/table.vow")),
     ("crypto/ct.vow", include_str!("../../../std/crypto/ct.vow")),
     ("crypto/sha2.vow", include_str!("../../../std/crypto/sha2.vow")),
+    ("crypto/sha1.vow", include_str!("../../../std/crypto/sha1.vow")),
     ("crypto/hmac.vow", include_str!("../../../std/crypto/hmac.vow")),
     ("crypto/hkdf.vow", include_str!("../../../std/crypto/hkdf.vow")),
     ("crypto/chacha.vow", include_str!("../../../std/crypto/chacha.vow")),
     ("crypto/f25519.vow", include_str!("../../../std/crypto/f25519.vow")),
     ("crypto/x25519.vow", include_str!("../../../std/crypto/x25519.vow")),
+    ("crypto/ed25519.vow", include_str!("../../../std/crypto/ed25519.vow")),
+    ("crypto/sha3.vow", include_str!("../../../std/crypto/sha3.vow")),
+    ("crypto/mlkem.vow", include_str!("../../../std/crypto/mlkem.vow")),
     ("crypto/mont.vow", include_str!("../../../std/crypto/mont.vow")),
     ("crypto/ec.vow", include_str!("../../../std/crypto/ec.vow")),
     ("crypto/ecdsa.vow", include_str!("../../../std/crypto/ecdsa.vow")),
@@ -141,6 +155,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("crypto/der.vow", include_str!("../../../std/crypto/der.vow")),
     ("crypto/pem.vow", include_str!("../../../std/crypto/pem.vow")),
     ("crypto/x509.vow", include_str!("../../../std/crypto/x509.vow")),
+    ("crypto/ocsp.vow", include_str!("../../../std/crypto/ocsp.vow")),
     ("crypto/aes.vow", include_str!("../../../std/crypto/aes.vow")),
     ("crypto/gcm.vow", include_str!("../../../std/crypto/gcm.vow")),
     ("crypto/aead.vow", include_str!("../../../std/crypto/aead.vow")),
@@ -179,6 +194,16 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("bench.vow", include_str!("../../../std/bench.vow")),
     ("model.vow", include_str!("../../../std/model.vow")),
     ("task.vow", include_str!("../../../std/task.vow")),
+    ("websocket.vow", include_str!("../../../std/websocket.vow")),
+    ("sse.vow", include_str!("../../../std/sse.vow")),
+    ("mcp.vow", include_str!("../../../std/mcp.vow")),
+    ("watch.vow", include_str!("../../../std/watch.vow")),
+    ("content.vow", include_str!("../../../std/content.vow")),
+    ("multipart.vow", include_str!("../../../std/multipart.vow")),
+    ("cookie.vow", include_str!("../../../std/cookie.vow")),
+    ("client.vow", include_str!("../../../std/client.vow")),
+    ("hpack.vow", include_str!("../../../std/hpack.vow")),
+    ("http2.vow", include_str!("../../../std/http2.vow")),
     ("zone.vow", include_str!("../../../std/zone.vow")),
     ("zones.vow", include_str!("../../../std/zones.vow")),
     ("dates.vow", include_str!("../../../std/dates.vow")),
@@ -899,10 +924,10 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
     }
     if target == Target::Wasi {
         let program = vow_lower::lower_wasi(checked.checker.env())?;
-        return emit(checked, program, target, options);
+        return emit_module(checked, &program, target, options);
     }
-    let program = vow_lower::lower_for(checked.checker.env(), target.backend())?;
-    emit(checked, program, target, options)
+    let (program, nesting) = vow_lower::lower_counted(checked.checker.env())?;
+    native_code(checked, program, &nesting, target, options)
 }
 
 /// The module that opens windows on `target`.
@@ -926,7 +951,7 @@ pub fn build_wasm(checked: &Checked, options: &vow_backend::Options) -> Result<V
     }
     let env = checked.checker.env();
     let program = vow_lower::lower_wasm(env, options.threads)?;
-    let mut bytes = emit(checked, program, Target::Wasm, options)?;
+    let mut bytes = emit_module(checked, &program, Target::Wasm, options)?;
     web::describe_exports(&mut bytes, &vow_lower::interface(env));
     Ok(bytes)
 }
@@ -956,43 +981,89 @@ pub fn build_tests(
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let program = vow_lower::lower_tests(checked.checker.env(), names, i64::from(pass), i64::from(fail))?;
-    emit(checked, program, target, options)
+    let (program, nesting) = vow_lower::lower_tests_counted(checked.checker.env(), names, i64::from(pass), i64::from(fail))?;
+    native_code(checked, program, &nesting, target, options)
 }
 
-/// Emits the lowered program of a checked one.
-fn emit(checked: &Checked, program: vow_ir::Program, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
-    emit_by(checked, program, target, options, |program, options| {
-        let make = || match target {
-            Target::Wasm | Target::Wasi | Target::Component => vow_backend::emit_wasm(program, options),
-            native => vow_backend::emit_native(program, options, native.backend()),
-        };
-        match &checked.code {
-            Some(code) => code.get_or(&code::key(program, target, options), make),
-            None => make(),
-        }
+/// The code of `program`, which was made before or which `make` makes. Everything that it depends on is in `program` and `options`.
+fn kept(
+    checked: &Checked,
+    program: &vow_ir::Program,
+    target: Target,
+    options: &vow_backend::Options,
+    make: impl FnOnce() -> Result<Vec<u8>, vow_backend::BackendError>,
+) -> Result<Vec<u8>, vow_backend::BackendError> {
+    match &checked.code {
+        Some(code) => code.get_or(&code::key(program, target, options), make),
+        None => make(),
+    }
+}
+
+/// [`emit_native`] for who asks for the code alone.
+fn native_code(
+    checked: &Checked,
+    program: vow_ir::Program,
+    nesting: &vow_lower::Nesting,
+    target: Target,
+    options: &vow_backend::Options,
+) -> Result<Vec<u8>, Vec<Diag>> {
+    native_by(checked, program, nesting, target, options, |program, options| {
+        // `options` have the depths of `nesting`, which decide how large the stacks are.
+        kept(checked, program, target, options, || Ok(vow_backend::emit_native_and_stack(program, options, target.backend())?.0))
     })
 }
 
-fn emit_by(
+/// Emits the lowered program of a checked one for `target`, a native one, and says how much stack it needs. Its calls go as deep as
+/// `nesting` says.
+fn emit_native(
     checked: &Checked,
-    mut program: vow_ir::Program,
+    program: vow_ir::Program,
+    nesting: &vow_lower::Nesting,
     target: Target,
     options: &vow_backend::Options,
-    emitter: impl FnOnce(&vow_ir::Program, &vow_backend::Options) -> Result<Vec<u8>, vow_backend::BackendError>,
-) -> Result<Vec<u8>, Vec<Diag>> {
-    let wasm = target.is_wasm();
-    if let Some(import) = program.imports.iter().find(|i| i.c.is_some() == wasm) {
-        let missing = if wasm { foreign::no_c } else { extern_without_host };
-        return Err(vec![missing(checked, target, &import.module, &import.name)]);
+) -> Result<(Vec<u8>, vow_backend::StackUse), Vec<Diag>> {
+    native_by(checked, program, nesting, target, options, |program, options| {
+        vow_backend::emit_native_and_stack(program, options, target.backend())
+    })
+}
+
+/// What `with` emits for a native target. No other way leads there, so every program has the stacks that `nesting` asks for.
+fn native_by<T>(
+    checked: &Checked,
+    mut program: vow_ir::Program,
+    nesting: &vow_lower::Nesting,
+    target: Target,
+    options: &vow_backend::Options,
+    with: impl FnOnce(&vow_ir::Program, &vow_backend::Options) -> Result<T, vow_backend::BackendError>,
+) -> Result<T, Vec<Diag>> {
+    if let Some(import) = program.imports.iter().find(|i| i.c.is_none()) {
+        return Err(vec![extern_without_host(checked, target, &import.module, &import.name)]);
     }
     foreign::find_libraries(checked, &mut program, target)?;
+    let options = vow_backend::Options { nested: nesting.nested.clone(), ..options.clone() };
+    emit(checked, &options, |options| with(&program, options))
+}
+
+/// Emits the lowered program of a checked one as a WebAssembly module for `target`.
+fn emit_module(checked: &Checked, program: &vow_ir::Program, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
+    if let Some(import) = program.imports.iter().find(|i| i.c.is_some()) {
+        return Err(vec![foreign::no_c(checked, target, &import.module, &import.name)]);
+    }
+    emit(checked, options, |options| kept(checked, program, target, options, || vow_backend::emit_wasm(program, options)))
+}
+
+/// What `with` emits for a checked program.
+fn emit<T>(
+    checked: &Checked,
+    options: &vow_backend::Options,
+    with: impl FnOnce(&vow_backend::Options) -> Result<T, vow_backend::BackendError>,
+) -> Result<T, Vec<Diag>> {
     let options = vow_backend::Options { bounds_checks: options.bounds_checks || checked.declares_axioms(), ..options.clone() };
     if checked.checker.damaged().is_some() {
         // The caller starts anew, and this is of a program that is not whole.
         return Err(Vec::new());
     }
-    emitter(&program, &options).map_err(|e| {
+    with(&options).map_err(|e| {
         vec![match e.kind {
             vow_backend::ErrorKind::Unsupported => {
                 Diag::new(codes::E_UNSUPPORTED_ON_TARGET, Span::NONE, format!("not supported on this target: {}", e.message))
@@ -1027,7 +1098,7 @@ pub fn build_with_symbols(
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let program = vow_lower::lower_for(checked.checker.env(), target.backend())?;
+    let (program, nesting) = vow_lower::lower_counted(checked.checker.env())?;
     let mut lines: HashMap<&str, Place> = HashMap::new();
     for (name, span) in checked.user_decls.iter().flat_map(Decl::named) {
         if let Some(source) = checked.sources.get(span.file as usize) {
@@ -1036,11 +1107,8 @@ pub fn build_with_symbols(
         }
     }
     let own = if apart { lines.keys().map(|n| n.to_string()).collect() } else { HashSet::new() };
-    let mut symbols = Vec::new();
-    let bytes = emit_by(checked, program, target, options, |program, options| {
-        let (bytes, all) = vow_backend::symbols::emit(program, options, target.backend(), &own)?;
-        symbols = all;
-        Ok(bytes)
+    let (bytes, symbols) = native_by(checked, program, &nesting, target, options, |program, options| {
+        vow_backend::symbols::emit(program, options, target.backend(), &own)
     })?;
     let place = |s: &Symbol| vow_backend::symbols::declaration(&s.name, |n| lines.contains_key(n)).map(|n| lines[n].clone());
     let places = symbols.iter().map(place).collect();

@@ -12,12 +12,15 @@ type keys.Key : Own {
   ec(bits: i64, d: Str),
   // From 2048 to 4096 bits.
   rsa(k: rsa.Key),
+  // Ed25519: 32 bytes.
+  ed(seed: Str),
 }
 
 fn keys.clone(ref k: keys.Key) -> keys.Key {
   match k {
     ec(bits, d) => keys.Key.ec(bits, Str.clone(d)),
     rsa(k) => keys.Key.rsa(rsa.clone_key(k)),
+    ed(seed) => keys.Key.ed(Str.clone(seed)),
   }
 }
 
@@ -25,6 +28,7 @@ proc keys.drop(k: keys.Key) {
   match k {
     ec(bits, d) => ct.wipe_text(d),
     rsa(k) => rsa.drop_key(k),
+    ed(seed) => ct.wipe_text(seed),
   }
 }
 
@@ -147,6 +151,12 @@ proc keys.read_rsa(ref s: Str, from: i64, to: i64) -> keys.Read {
   }
 }
 
+// CurvePrivateKey ::= OCTET STRING (RFC 8410)
+proc keys.read_ed(ref s: Str, from: i64, to: i64) -> keys.Read {
+  let ok(t, a, b) = der.only(s, 4, from, to) else { bad => keys.Read.bad };
+  if b - a == 32 { keys.Read.ok(keys.Key.ed(keys.part(s, a, b))) } else { keys.Read.bad }
+}
+
 // PrivateKeyInfo ::= SEQUENCE { INTEGER 0, AlgorithmIdentifier, OCTET STRING, [0] attributes OPTIONAL }
 proc keys.read_any(ref s: Str) -> keys.Read {
   let ok(t, a, b) = der.only(s, 48, 0, Str.len(s)) else { bad => keys.Read.bad };
@@ -156,6 +166,8 @@ proc keys.read_any(ref s: Str) -> keys.Read {
   let kind = x509.kind(s, a1, b1);
   if kind == 1 {
     keys.read_rsa(s, a2, b2)
+  } else if kind == 25519 {
+    keys.read_ed(s, a2, b2)
   } else if kind == 0 {
     keys.Read.bad
   } else {
@@ -201,6 +213,16 @@ proc keys.belongs(ref k: keys.Key, ref s: Str, c: x509.Cert) -> Bool {
         ok(point) => {
           let ok = der.is(s, c.key.from, c.key.to, point);
           Str.drop(point);
+          ok
+        },
+      }
+    ),
+    ed(seed) => c.kind == 25519 && (
+      match ed25519.public(seed) {
+        bad_key => false,
+        ok(p) => {
+          let ok = der.is(s, c.key.from, c.key.to, p);
+          Str.drop(p);
           ok
         },
       }

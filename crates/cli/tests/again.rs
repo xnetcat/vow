@@ -847,6 +847,102 @@ fn what_the_library_derives_is_up_to_date() {
         ("book.vow", "derive (json, free)", "derive (free)", false),
     ];
     step_by_step("again-api", &files, &steps, &[&["run", "main.vow"]]);
+    // A schema has the comments of the type in it.
+    let files = [
+        ("book.vow", "import \"std/json.vow\";\n\n// A book.\ntype Book : Own {\n  book(\n    id: i64, // Its number.\n  ),\n} derive (json, schema, free)\n"),
+        ("main.vow", "import \"book.vow\";\n\nproc main() { std.print_line(json.to_str(Book.schema())); }\n"),
+    ];
+    let steps = [
+        ("book.vow", "// A book.", "// A book of ours.", true),
+        ("book.vow", "// Its number.", "// Its number here.", true),
+        ("book.vow", "json, schema, free", "json, free", false),
+    ];
+    step_by_step("again-schema", &files, &steps, &[&["run", "main.vow"]]);
+}
+
+/// How deep a function can call itself comes from its `where` and `decreases`, also when these were checked in an earlier run. It decides how much
+/// stack a program needs, and whether the program looks at the stack while it runs.
+#[test]
+fn the_depth_of_a_recursion_is_up_to_date() {
+    let fib = "import \"std/io.vow\";\n\nfn fib(n: i64) -> i64 where n <= 25 decreases n {\n  if n < 2 { n } else { fib(n - 1) + i64.xor(fib(n - 2), n) }\n}\n";
+    let main = "import \"fib.vow\";\n\nproc main() -> i64 { io.print_i64(fib(9)); 0 }\n";
+    let steps = [
+        ("fib.vow", "n <= 25", "n <= 24", true),
+        ("main.vow", "fib(9)", "fib(8)", true),
+        ("fib.vow", "n <= 24", "n <= 2400", true),
+        ("fib.vow", "n <= 2400", "n <= 7", false),
+        ("fib.vow", "n <= 7", "n <= 8", true),
+    ];
+    let commands: [&[&str]; 3] =
+        [&["check", "main.vow", "--stack"], &["build", "main.vow", "-o", "built"], &["check", "main.vow", "--stack", "--most", "200000"]];
+    step_by_step("again-depth", &[("fib.vow", fib), ("main.vow", main)], &steps, &commands[..2]);
+    // Another program in the same cache first, then a bound that is too much for the stack that is asked for.
+    let dir = TempDir::new("again-most");
+    let cache = dir.path("cache");
+    std::fs::write(dir.path("main.vow"), main).expect("write");
+    for (bound, status) in [("25", 0), ("240000", 1), ("25", 0), ("240000", 1)] {
+        std::fs::write(dir.path("fib.vow"), fib.replace("25", bound)).expect("write");
+        let all = same_without_cache(&dir.0, &cache, commands[2], bound);
+        assert_eq!(all.0, Some(status), "{bound}: {}{}", all.1, all.2);
+    }
+}
+
+/// What a program reaches is the same whether its files were checked now or in an earlier run, also for the operations that have no kind.
+#[test]
+fn the_effects_of_what_is_remembered_are_the_same() {
+    let dir = TempDir::new("again-effects");
+    let cache = dir.path("cache");
+    let lib = "import \"std/process.vow\";\nimport \"std/term.vow\";\nimport \"std/net.vow\";\nimport \"std/crypto/sha2.vow\";\n\n\
+               proc lib.go(on: Bool) -> Bool { on && process.is_fine(process.run(process.command(\"true\"))) }\n\n\
+               proc lib.me() -> i64 { process.id() }\n\nproc lib.sum(ref s: Str) -> Str { sha2.of(256, s) }\n";
+    std::fs::write(dir.path("lib.vow"), lib).expect("write");
+    let mut said = Vec::new();
+    for (i, body) in ["print(lib.me());", "print(lib.go(true));", "print(lib.sum(\"a\"));", "print(term.shows());"].iter().enumerate() {
+        let main = format!("import \"lib.vow\";\nimport \"std/term.vow\";\n\nproc main() {{ {body} }}\n");
+        std::fs::write(dir.path("main.vow"), main).expect("write");
+        for args in [&["effects", "main.vow"][..], &["effects", "main.vow", "--json"]] {
+            let all = seen(&dir.0, &cache, args);
+            assert_eq!(all.0, Some(0), "{body}: {}{}", all.1, all.2);
+            // Now all of the program is known, then nothing.
+            assert_eq!(seen(&dir.0, &cache, args), all, "{args:?} once more: {body}");
+            assert_eq!(
+                seen(&dir.0, &dir.path(&format!("empty-{i}-{}", args.len())), args),
+                all,
+                "{args:?} with nothing remembered: {body}"
+            );
+            said.push(all.1);
+        }
+    }
+    let starts: Vec<bool> = said.iter().map(|s| s.contains("programs")).collect();
+    assert_eq!(starts, [false, false, true, true, false, false, false, false], "{said:?}");
+}
+
+/// `vow mcp` lets a program import only what is in its directory. A run that was allowed more does not answer for it, nor the other way round.
+#[test]
+fn what_may_be_imported_is_asked_again() {
+    let dir = TempDir::new("again-only-in");
+    let cache = dir.path("cache");
+    let inside = dir.path("inside");
+    std::fs::create_dir(&inside).expect("mkdir");
+    let inside = inside.canonicalize().expect("a path");
+    std::fs::write(dir.path("lib.vow"), "fn one() -> i64 { 1 }\n").expect("write");
+    std::fs::write(inside.join("main.vow"), "import \"../lib.vow\";\n\nproc main() { print(one()); }\n").expect("write");
+    for args in [&["check", "main.vow"][..], &["build", "main.vow", "-o", "built"], &["check", "main.vow", "--json"]] {
+        let run = |only: Option<&Path>, more: &[&str]| {
+            let mut c = Command::new(vow_bin());
+            c.args(args).args(more).current_dir(&inside).env(vow_cli::CACHE_DIR_VAR, &cache).env_remove(vow_cli::load::ONLY_IN_VAR);
+            only.map(|d| c.env(vow_cli::load::ONLY_IN_VAR, d));
+            let out = run_cmd(&mut c, Duration::from_secs(120));
+            (out.status, plain(&out.stdout), plain(&out.stderr))
+        };
+        for _ in 0..2 {
+            for (only, status) in [(None, 0), (Some(&*inside), 1), (inside.parent(), 0)] {
+                let (with, without) = (run(only, &[]), run(only, &["--no-cache"]));
+                assert_eq!(with, without, "{args:?} in {only:?}");
+                assert_eq!(with.0, Some(status), "{args:?} in {only:?}: {}{}", with.1, with.2);
+            }
+        }
+    }
 }
 
 /// What the `derive`s of a program may do together does not depend on what of it is known: the answers of files that did not
@@ -897,6 +993,12 @@ fn no_command_gets_the_answer_of_another() {
     let build = |more: &[&'static str]| [&["build", "p.vow"], more].concat();
     let mut commands: Vec<Vec<&str>> = vec![
         vec!["check", "p.vow"],
+        vec!["check", "p.vow", "--json"],
+        vec!["check", "p.vow", "--stack"],
+        vec!["check", "p.vow", "--stack", "--json"],
+        vec!["check", "p.vow", "--stack", "--most", "1"],
+        vec!["check", "p.vow", "--stack", "--most", "1048576"],
+        vec!["check", "page.vow", "--window", "--stack"],
         vec!["check", "p.vow", "--window"],
         vec!["check", "page.vow"],
         vec!["check", "page.vow", "--window"],

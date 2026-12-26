@@ -142,6 +142,8 @@ pub(crate) struct State<'h> {
     world: World,
     /// Set once the program aborted; it then accepts no more calls.
     aborted: Option<i64>,
+    /// For each function how many of its calls are active, and how many were at most, if somebody asked.
+    active: Option<Vec<(u64, u64)>>,
     secret: [i64; SECRET_WORDS as usize],
     /// Set by [`Interpreter::watch_heap`].
     watch: Option<Box<Watch>>,
@@ -216,6 +218,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
                 host: None,
                 world: World::new(),
                 aborted: None,
+                active: None,
                 secret: DEFAULT_SECRET,
                 watch: None,
             },
@@ -230,6 +233,16 @@ impl<'p, 'h> Interpreter<'p, 'h> {
     /// The calls that are left of what `set_fuel` gave, which measures the work done.
     pub fn fuel(&self) -> u64 {
         self.state.fuel
+    }
+
+    /// Counts from now on how many calls of each function are active at once, for [`Interpreter::deepest`].
+    pub fn count_active(&mut self) {
+        self.state.active = Some(vec![(0, 0); self.program.funcs.len()]);
+    }
+
+    /// The most calls of each function that were active at once, those of all threads together.
+    pub fn deepest(&self) -> Vec<u64> {
+        self.state.active.iter().flatten().map(|a| a.1).collect()
     }
 
     /// Bounds the work from now on. Every call, every round of a loop and every primitive operation is a step, so copying costs what
@@ -425,6 +438,7 @@ fn run_with_threads(
         host: None,
         world: World::new(),
         aborted: None,
+        active: None,
         secret: state.secret,
         watch: None,
     };
@@ -700,6 +714,18 @@ where
     }
 
     fn call(&mut self, fid: FuncId, args: Vec<Value>) -> R<Value> {
+        let f = fid.0 as usize;
+        if let Some(a) = self.state.active.as_mut().map(|a| &mut a[f]) {
+            *a = (a.0 + 1, a.1.max(a.0 + 1));
+        }
+        let r = self.call_announced(fid, args);
+        if let Some(a) = self.state.active.as_mut().map(|a| &mut a[f]) {
+            a.0 -= 1;
+        }
+        r
+    }
+
+    fn call_announced(&mut self, fid: FuncId, args: Vec<Value>) -> R<Value> {
         if self.state.watch.as_ref().is_some_and(|w| !w.inside) {
             if let Some(act) = Act::of(&self.program.funcs[fid.0 as usize].name) {
                 return self.call_allocator(act, fid, args);
@@ -1107,7 +1133,8 @@ where
         let prim = PrimOp::Sys(op);
         for (arg, &addr) in op.row().args.iter().zip(args) {
             let extent = match arg {
-                SysArg::Int | SysArg::Is(_) => continue,
+                SysArg::Short if i32::try_from(addr).is_err() => return Ok(-22), // EINVAL
+                SysArg::Int | SysArg::Short | SysArg::Is(_) => continue,
                 SysArg::Text => {
                     let start = self.range(prim, addr, 1)?.start;
                     if !self.state.memory[start..].contains(&0) {
@@ -1170,6 +1197,19 @@ where
         let result = self.sys(SysOp::Sleep, args)?;
         let ns = self.state.world.take_back(before);
         if result == 0 {
+            self.waits();
+            self.state.rest(ns)?;
+        }
+        Ok(result)
+    }
+
+    /// Waiting for many files. When nothing came, others run for that long: one of them may be what this thread waits for, and a thread that
+    /// waits in a loop would never let them.
+    fn watches(&mut self, args: &[i64]) -> R<i64> {
+        let before = self.state.world.monotonic();
+        let result = self.sys(SysOp::Watch, args)?;
+        if result == 0 {
+            let ns = self.state.world.take_back(before);
             self.waits();
             self.state.rest(ns)?;
         }
@@ -1309,6 +1349,7 @@ where
             }
             PrimOp::Abort => return Err(Halt::Abort(a)),
             PrimOp::Sys(SysOp::Sleep) if self.acts.is_some() => Value::Int(self.sleeps(&ints[..args.len()])?),
+            PrimOp::Sys(SysOp::Watch) => Value::Int(self.watches(&ints[..args.len()])?),
             PrimOp::Sys(op) => Value::Int(self.sys(op, &ints[..args.len()])?),
             _ => return Err(bug("float primitive").into()),
         })

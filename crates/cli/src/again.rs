@@ -201,9 +201,9 @@ impl Again {
         for part in [DIR, COMPILER] {
             put(&mut b, part.as_bytes());
         }
-        // What names of files are relative to, and where fetched packages are.
+        // What names of files are relative to, where fetched packages are, and which files may be read at all.
         put_path(&mut b, &std::env::current_dir().ok()?);
-        for name in [crate::pkg::tree::PKG_DIR_VAR, "XDG_CACHE_HOME", "HOME"] {
+        for name in [crate::pkg::tree::PKG_DIR_VAR, crate::load::ONLY_IN_VAR, "XDG_CACHE_HOME", "HOME"] {
             put_path(&mut b, Path::new(&std::env::var_os(name).unwrap_or_default()));
         }
         for part in conditions {
