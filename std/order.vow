@@ -195,14 +195,18 @@ type order.Made(S: Own, A: Own) : Own { made(s: S, x: A), end }
 //
 // An end contains the turn from before it was taken, so what holds for a turn holds for an end: it stays on its thread (E2710). Ends are given
 // back in the opposite order in which they were taken. `order.start` gives the last ones to a new thread.
+//
+// What the documentation (docs/THREADS.md 4) does not name is for this file alone: the compiler refuses it elsewhere (E2709).
 
 // The level from which a turn is for a thread that had one from `k` on and owes something at the level `owes` since.
 fn order.above(k: i64, owes: i64) -> i64 {
-  if k < owes { owes + 1 } else { if k == 9223372036854775807 { k } else { k + 1 } }
+  let top = if k < owes { owes } else { k };
+  if top == 9223372036854775807 { top } else { top + 1 }
 }
 
-// Whether a channel may have the level. The two highest numbers are left out, so that `order.above` is always higher than what it is about.
-fn order.fits(level: i64) -> Bool { level < 9223372036854775806 }
+// Whether a turn may be for the levels from `k` on after an end was taken. `order.above` stays at the highest number, and a turn there could not
+// tell the ends apart that were taken since. So nobody gets that far: below it, each end raises the turn.
+fn order.fits(k: i64) -> Bool { k < 9223372036854775807 }
 
 // Something that a thread holds and owes `owes` for. `back` is the level of its turn before that.
 type order.End(X: Own, owes: i64, back: i64) : Own { end(x: X, before: order.Turn(back)) }
@@ -269,7 +273,7 @@ proc order.open(
   ghost T: Own, ghost value: i64, ghost room: i64, ghost k: i64, c: order.Channel(T, value, room),
   turn: order.Turn(k), n: i64
 ) -> order.Opened(order.Out(T, value, room), order.In(T, value, room), value, room, k)
-  where 0 < n, order.fits(value), order.fits(room) {
+  where 0 < n, order.fits(order.above(order.above(k, value), room)) {
   let ends(s, r) = chan.new(T, n);
   order.opens(
     order.Out(T, value, room), order.In(T, value, room), value, room, k, turn,
@@ -337,7 +341,8 @@ proc order.recv_for(
 proc order.more_senders(
   ghost T: Own, ghost value: i64, ghost room: i64, ghost back: i64, ghost k: i64,
   ref s: order.Sender(T, value, room, back), turn: order.Turn(k)
-) -> order.More(order.Out(T, value, room), value, k) {
+) -> order.More(order.Out(T, value, room), value, k)
+  where order.fits(order.above(k, value)) {
   let end(o, before) = s;
   let out(c) = o;
   match turn {
@@ -354,7 +359,8 @@ proc order.more_senders(
 proc order.more_receivers(
   ghost T: Own, ghost value: i64, ghost room: i64, ghost back: i64, ghost k: i64,
   ref r: order.Receiver(T, value, room, back), turn: order.Turn(k)
-) -> order.More(order.In(T, value, room), room, k) {
+) -> order.More(order.In(T, value, room), room, k)
+  where order.fits(order.above(k, room)) {
   let end(o, before) = r;
   let in(c) = o;
   match turn {
@@ -426,7 +432,7 @@ proc order.open_requests(
   ghost Q: Own, ghost A: Own, ghost value: i64, ghost room: i64, ghost k: i64,
   c: order.Requests(Q, A, value, room), turn: order.Turn(k), n: i64
 ) -> order.Opened(order.Asks(Q, A, value, room), order.Answers(Q, A, value, room), value, room, k)
-  where 0 < n, order.fits(value), order.fits(room) {
+  where 0 < n, order.fits(order.above(order.above(k, value), room)) {
   let ends(s, r) = chan.new(order.Question(Q, A), n);
   order.opens(
     order.Asks(Q, A, value, room), order.Answers(Q, A, value, room), value, room, k, turn,
@@ -507,7 +513,8 @@ proc order.reply(
 proc order.more_askers(
   ghost Q: Own, ghost A: Own, ghost value: i64, ghost room: i64, ghost back: i64, ghost k: i64,
   ref s: order.Asker(Q, A, value, room, back), turn: order.Turn(k)
-) -> order.More(order.Asks(Q, A, value, room), value, k) {
+) -> order.More(order.Asks(Q, A, value, room), value, k)
+  where order.fits(order.above(k, value)) {
   let end(o, before) = s;
   let asks(c) = o;
   match turn {
@@ -526,7 +533,8 @@ proc order.more_askers(
 proc order.more_answerers(
   ghost Q: Own, ghost A: Own, ghost value: i64, ghost room: i64, ghost back: i64, ghost k: i64,
   ref r: order.Answerer(Q, A, value, room, back), turn: order.Turn(k)
-) -> order.More(order.Answers(Q, A, value, room), room, k) {
+) -> order.More(order.Answers(Q, A, value, room), room, k)
+  where order.fits(order.above(k, room)) {
   let end(o, before) = r;
   let answers(c) = o;
   match turn {
@@ -575,7 +583,8 @@ proc order.swap(
   ghost X: Own, ghost Y: Own, ghost one: i64, ghost two: i64, ghost back: i64,
   x: order.End(X, one, back), y: order.End(Y, two, order.above(back, one)),
   turn: order.Turn(order.above(order.above(back, one), two))
-) -> order.Swapped(X, Y, one, two, back) {
+) -> order.Swapped(X, Y, one, two, back)
+  where order.fits(order.above(order.above(back, two), one)) {
   let end(x, before) = x;
   let end(y, between) = y;
   match turn {

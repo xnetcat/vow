@@ -15,6 +15,16 @@ const WAITS: [(&str, &str); 4] = [
     ("order.next", "until there is a question, so until a thread asks one or gives its sender back"),
     ("order.ask", "until the answer is there, so until a thread takes the question and answers it"),
 ];
+/// The calls with which a thread takes ends, or orders those that it has.
+const TAKE: [&str; 7] = [
+    "order.open",
+    "order.open_requests",
+    "order.more_senders",
+    "order.more_receivers",
+    "order.more_askers",
+    "order.more_answerers",
+    "order.swap",
+];
 /// The calls that take the ends of the thread that it took last.
 const GIVE_BACK: [&str; 8] =
     ["order.close", "order.stop", "order.close_asker", "order.stop_answerer", "order.start", "order.start2", "order.start3", "order.swap"];
@@ -100,13 +110,15 @@ fn level(text: &str) -> Option<i64> {
 }
 
 /// The ends that a thread holds whose turn is for the levels from `turn` on, the one taken last in front, down to the turn `until`. A
-/// variable stays in scope after it was used, so the levels say which of them are still there.
+/// variable stays in scope after it was used, so the levels say which of them are still there. Each variable is one end at most, so this
+/// ends whatever the levels are.
 fn held(scope: &[Variable], mut turn: i64, until: i64) -> Vec<End> {
+    let mut left: Vec<End> = scope.iter().rev().filter_map(End::read).collect();
     let mut out: Vec<End> = Vec::new();
     while turn > until {
-        let Some(e) = scope.iter().rev().filter_map(End::read).find(|e| e.above() == turn) else { break };
-        turn = e.back;
-        out.push(e);
+        let Some(i) = left.iter().position(|e| e.above() == turn) else { break };
+        turn = left[i].back;
+        out.push(left.remove(i));
     }
     out
 }
@@ -183,6 +195,18 @@ pub fn explain_levels(env: &Env, decl: &Decl, diags: Vec<Diag>) -> Vec<Diag> {
                     // That a comparison of two numbers is false says less.
                     d.message = message;
                     d.notes = notes;
+                } else if let Some(call) = before(&calls, d.span).filter(|c| TAKE.contains(&&**c.name)) {
+                    if d.message.contains("order.fits(") {
+                        d.notes.push(format!(
+                            "`{}` gives a turn above the level of each end and above the turn from before, and that has to stay below 9223372036854775807",
+                            call.name
+                        ));
+                        d.notes.push(
+                            "hint: take lower levels for the channel, or for the lock around it; for a `ghost k` that nobody knows, a condition such as \
+                             `where k < 1000000` is enough"
+                                .to_string(),
+                        );
+                    }
                 }
             }
             E_MISMATCH => d.notes.extend(out_of_turn(env, decl, &calls, &d).into_iter().flatten()),
@@ -193,10 +217,15 @@ pub fn explain_levels(env: &Env, decl: &Decl, diags: Vec<Diag>) -> Vec<Diag> {
     diags.into_iter().map(one).collect()
 }
 
+/// The call whose condition was left out at `at`: the last one that ends before it.
+fn before<'c, 't>(calls: &'c [Call<'t>], at: Span) -> Option<&'c Call<'t>> {
+    let end = |c: &&Call| c.args.last().map(|a| a.span().end).filter(|e| *e <= at.start && c.at.file == at.file);
+    calls.iter().filter(|c| end(c).is_some()).max_by_key(end)
+}
+
 /// For a call that would wait below what the thread owes, with its condition left out at `at`: the message, and what it means.
 fn waits(env: &Env, decl: &Decl, calls: &[Call], at: Span) -> Option<(String, Vec<String>)> {
-    let end = |c: &&Call| c.args.last().map(|a| a.span().end).filter(|e| *e <= at.start && c.at.file == at.file);
-    let call = calls.iter().filter(|c| end(c).is_some()).max_by_key(end)?;
+    let call = before(calls, at)?;
     let (name, until) = WAITS.iter().find(|(n, _)| *n == &**call.name)?;
     let scope = call.scope(env, decl)?;
     let given: Vec<&Variable> = call.args.iter().filter_map(|a| variable(&scope, a)).collect();
@@ -237,6 +266,8 @@ fn waits(env: &Env, decl: &Decl, calls: &[Call], at: Span) -> Option<(String, Ve
         return Some((message, notes));
     }
     held.retain(|e| *e != x);
+    // It sends to somebody and receives from somebody, which may be the same thread.
+    let other_way = held.iter().find(|e| e.sends != x.sends).map(|e| e.name.clone());
     let them = if held.is_empty() { "this one".to_string() } else { names(&held) };
     let raise = format!("hint: `{which} = {needed}` or more for the channel of `{}` is right if", x.name);
     notes.push(match (*name, x.sends) {
@@ -250,6 +281,13 @@ fn waits(env: &Env, decl: &Decl, calls: &[Call], at: Span) -> Option<(String, Ve
             if sends { "send with `order.put`, which never waits" } else { "receive with `order.recv_for`, which waits for a limited time" }
         ),
     });
+    if let Some(other) = other_way.filter(|_| *name != "order.ask") {
+        notes.push(format!(
+            "if `{}` and `{other}` lead to the same thread, and the two go back and forth, no levels are right for both: let one ask with `order.ask` \
+             and the other one answer (`order.requests`), or `order.call` a server of `order.serve`",
+            x.name
+        ));
+    }
     Some((message, notes))
 }
 

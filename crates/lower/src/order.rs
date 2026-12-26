@@ -20,7 +20,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use vow_backend::stack::Called;
 use vow_core::builtins::BOOL;
-use vow_core::{Diag, FnDecl, FnKind, Name, Span, Term};
+use vow_core::{Decl, Diag, FnDecl, FnKind, Name, Span, Term};
 use vow_ir::{Expr, FuncId, Program, Ty, TypeId};
 use vow_kernel::Env;
 
@@ -119,46 +119,124 @@ fn called_back(program: &Program, e: &Expr) -> Vec<FuncId> {
     all.flat_map(|i| i.entries()).map(|e| e.func).collect()
 }
 
-/// What only `std/order.vow` may use: a turn, a lock from a cell or an end of a channel that is made elsewhere has any level its maker
-/// writes. The procs among them make turns. Whoever makes an `order.Server` can ask one that nobody answers for.
-const ITS_OWN: [&str; 13] = [
-    "order.Turn.turn",
-    "order.Lock.lock",
-    "order.Row.row",
-    INSIDE,
-    "order.End.end",
-    "order.Server.server",
-    "order.hold",
-    BEGIN[0],
-    BEGIN[1],
-    BEGIN[2],
-    "order.produce",
-    "order.step",
-    "order.reduce",
+/// The procs, functions and constructors of `std/order.vow` that a program may use: those that docs/THREADS.md 4 names. All others are for
+/// that file alone, so one that is added there is refused elsewhere until it stands here. Among them are what makes a turn, a lock from a
+/// cell or an end from a channel, each with any level its maker writes.
+const FOR_USE: [&str; 58] = [
+    // Locks.
+    "order.run",
+    "order.new",
+    "order.clone",
+    "order.drop",
+    "order.use",
+    "order.row",
+    "order.clone_row",
+    "order.drop_row",
+    "order.use_at",
+    "order.both",
+    "order.Back.back",
+    "order.Did.did",
+    "order.Two.two",
+    // Channels.
+    "order.channel",
+    "order.requests",
+    "order.above",
+    "order.fits",
+    "order.Sender",
+    "order.Receiver",
+    "order.Asker",
+    "order.Answerer",
+    "order.open",
+    "order.open_requests",
+    "order.send",
+    "order.put",
+    "order.send_for",
+    "order.recv",
+    "order.recv_for",
+    "order.ask",
+    "order.next",
+    "order.reply",
+    "order.more_senders",
+    "order.more_receivers",
+    "order.more_askers",
+    "order.more_answerers",
+    "order.close",
+    "order.stop",
+    "order.close_asker",
+    "order.stop_answerer",
+    "order.swap",
+    "order.start",
+    "order.start2",
+    "order.start3",
+    // Results. Whoever puts one together has the ends and the turn that are in it.
+    "order.Opened.opened",
+    "order.More.more",
+    "order.Swapped.swapped",
+    "order.Reply.answer",
+    "order.Reply.refused",
+    "order.Reply.lost",
+    "order.Next.closed",
+    "order.Next.got",
+    // Shapes.
+    "order.pool",
+    "order.pipe",
+    "order.serve",
+    "order.call",
+    "order.Made.made",
+    "order.Made.end",
+    "order.Answer.answer",
 ];
-/// The types whose values only `std/order.vow` may take apart: an end has the turn from before it in it, a
-/// question that waits for its answer has the receiver, and a server the sender, which could be kept.
-const CLOSED: [&str; 3] = ["order.End", "order.Debt", "order.Server"];
+
+/// [`FOR_USE`], for the test that compares it with the documentation.
+pub fn for_use() -> &'static [&'static str] {
+    &FOR_USE
+}
+
+/// Types without a constructor for use whose values may be taken apart: a turn is gone then, and the cell of a lock is one like any other,
+/// which [`waits`] lists.
+const OPEN: [&str; 3] = ["order.Turn", "order.Lock", "order.Row"];
+
+/// Whether a value of the type `name` may be taken apart outside of `std/order.vow`: if one may be made there, or it is [`OPEN`]. An end has
+/// the turn from before it in it, and a question that waits for its answer has the receiver.
+fn open(name: &str) -> bool {
+    OPEN.contains(&name) || FOR_USE.iter().any(|n| n.strip_prefix(name).is_some_and(|rest| rest.starts_with('.')))
+}
 
 /// Whether the program has `std/order.vow`, and not only names like those in it.
 pub(crate) fn used(p: Given) -> bool {
     [RUN, INSIDE].iter().all(|n| p.of_library(n))
 }
 
-/// The errors for turns and locks that are made anywhere but in the file with `order.run`. Whose the other files are does not matter, nor
-/// whether somebody wrote the declaration or a `derive` made it.
+/// The errors for what is used of the file with `order.run` anywhere else and is not [`FOR_USE`]. Whose the other files are does not matter,
+/// nor whether somebody wrote the declaration or a `derive` made it.
 pub(crate) fn by_hand(env: &Env) -> Vec<Diag> {
     let home = env.decl(RUN).map(|d| d.span().file);
+    let decls = env.decls();
+    // By the file: a program may have names like these itself.
+    let at_home = |d: &&Decl| Some(d.span().file) == home;
+    let mut inside: HashSet<String> = HashSet::new();
+    let mut closed: HashSet<&str> = HashSet::new();
+    for d in decls.iter().map(|d| &**d).filter(at_home) {
+        match d {
+            Decl::Data(d) => {
+                inside.extend(d.ctors.iter().map(|c| format!("{}.{}", d.name, c.name)));
+                closed.extend((!open(&d.name)).then_some(&*d.name));
+            }
+            d => inside.extend(d.fns().map(|f| f.name.to_string()).chain([d.name().to_string()])),
+        }
+    }
+    inside.retain(|n| !FOR_USE.contains(&&**n));
     let mut out = Vec::new();
-    for f in env.decls().iter().flat_map(|d| d.fns()).filter(|f| Some(f.span.file) != home) {
+    for f in decls.iter().map(|d| &**d).filter(|d| !at_home(d)).flat_map(|d| d.fns()) {
         mentions(f, &mut |m, span| match m {
-            Mention::Global(name, _) if ITS_OWN.contains(&&**name) => {
-                let msg = format!("`{name}` outside of `std/order.vow`: nothing shows that its level is right");
+            Mention::Global(name, _) if inside.contains(&**name) => {
+                let msg =
+                    format!("`{name}` outside of `std/order.vow`: it is for that file alone, and nothing shows that a level is right here");
                 let hint = "hint: `order.run` gives a thread its turn, `order.new` and `order.row` make locks, `order.open` makes the \
                                 ends of a channel, and `order.start` a thread that gets some";
                 out.push(err(E_ORDER_BY_HAND, span, msg).note(hint));
             }
-            Mention::Opened(name, ..) if CLOSED.contains(&&**name) => {
+            Mention::Opened(name, ..) if closed.contains(&**name) => {
                 let msg = format!("an `{name}` is taken apart outside of `std/order.vow`: what is in it would have no level");
                 let hint = "hint: `order.close` and `order.stop` give an end of a channel back, `order.start` gives it to a new thread, \
                                 and `order.reply` answers a question";
@@ -347,12 +425,20 @@ pub(crate) fn turn_in_turn(p: Given, program: &Program, sources: &Sources) -> Op
                     .map(|f| format!("`{}`", program.funcs[f.0 as usize].name));
                 let names: Vec<String> = names.collect();
                 let between = || way.iter().skip(1).filter(|f| !runs(f) && !starts(f));
+                // In the user's text, if some of it is on the way: a proc of the library that is passed a function says little.
+                let theirs = |f: &FuncId| {
+                    let own = p.own?;
+                    let names = sources.decls(*f);
+                    let found = names.iter().filter_map(|n| span_of(p.env, n)).find(|s| own.contains(&s.file));
+                    found
+                };
                 // A lambda has the place of the declaration in which it is, if there is only one.
                 let around = |f: &FuncId| match &sources.decls(*f).into_iter().collect::<Vec<_>>()[..] {
                     [n] => span_of(p.env, n),
                     _ => None,
                 };
-                let span = between().find_map(|f| written(p.env, made, *f)).or_else(|| between().find_map(around));
+                let span = between().find_map(theirs);
+                let span = span.or_else(|| between().find_map(|f| written(p.env, made, *f))).or_else(|| between().find_map(around));
                 let name = |f: FuncId| match made.get(&f) {
                     Some(Made::For(name, _)) => name.to_string(),
                     _ => RUN.to_string(),

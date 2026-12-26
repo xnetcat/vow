@@ -765,7 +765,10 @@ fn an_end_stays_on_its_thread() {
     let out = on(&with_ends("", ""), &["check"]);
     assert_eq!(out.status, Some(0), "{}", out.stderr);
     let pass = |how: &str| {
-        let more = format!("proc same(ghost T: Own, x: T) -> T {{ x }}\nproc pass(ghost T: Own, x: T) -> T {{ {how} }}");
+        let more = format!("proc same(ghost T: Own, x: T) -> T {{ x }}
+proc never(ghost T: Own, x: T) {{ never(x) }}
+proc one(ghost T: Own, r: chan.Receiver(T)) -> T {{ match chan.recv(r) {{ got(x) => {{ chan.finish(r, proc(x) => never(x)); x }}, closed => one(r) }} }}
+proc pass(ghost T: Own, x: T) -> T {{ {how} }}");
         with_ends(&more, "let r = pass(r);")
     };
     // A call and a branch for which the thread waits are on it.
@@ -774,9 +777,9 @@ fn an_end_stays_on_its_thread() {
         assert_eq!(out.status, Some(0), "{how}: {}", out.stderr);
     }
     for how in [
-        "let ends(a, b) = chan.new(T, 1); task.give(a, x); chan.close(a); order.result(b)",
-        "let v = vec.push(vec.new(T), x); let taken(v, x) = vec.pop(v); vec.drain(v, proc(x) => order.never(x)); x",
-        "let c = shared.new(x); let ends(a, b) = chan.new(T, 1); shared.drop(c, proc(x) => task.give(a, x)); chan.close(a); order.result(b)",
+        "let ends(a, b) = chan.new(T, 1); task.give(a, x); chan.close(a); one(b)",
+        "let v = vec.push(vec.new(T), x); let taken(v, x) = vec.pop(v); vec.drain(v, proc(x) => never(x)); x",
+        "let c = shared.new(x); let ends(a, b) = chan.new(T, 1); shared.drop(c, proc(x) => task.give(a, x)); chan.close(a); one(b)",
     ] {
         let err = refused(&pass(how), "E2710");
         assert!(err.contains("an end of a channel with one in it"), "{err}");
@@ -843,6 +846,29 @@ proc f(s: My(0)) -> order.Turn(0) { match s { end(o, before) => { let asks(c) = 
 }",
             "order.begin",
         ),
+        // Two sides that nobody holds yet, and the turn of a thread that would hold them: `order.opens` asks for no level that fits.
+        ("proc f() -> order.Sides(i64, 5, 0) { order.sides(i64, 5, 0, 1) }", "order.sides"),
+        (
+            "proc f(ghost X: Own, x: X, y: X, turn: order.Turn(0)) -> order.Opened(X, X, 9223372036854775807, 0, 0) {
+  order.opens(X, X, 9223372036854775807, 0, 0, turn, x, y)
+}",
+            "order.opens",
+        ),
+        ("proc f(c: chan.Sender(i64)) -> order.Out(i64, 1, 2) { order.Out.out(i64, 1, 2, c) }", "order.Out.out"),
+        ("proc f(c: chan.Receiver(i64)) -> order.In(i64, 1, 2) { order.In.in(i64, 1, 2, c) }", "order.In.in"),
+        ("proc f(c: chan.Sender(order.Question(i64, i64))) -> order.Asks(i64, i64, 1, 2) { order.Asks.asks(i64, i64, 1, 2, c) }", "order.Asks.asks"),
+        (
+            "proc f(c: chan.Receiver(order.Question(i64, i64))) -> order.Answers(i64, i64, 1, 2) { order.Answers.answers(i64, i64, 1, 2, c) }",
+            "order.Answers.answers",
+        ),
+        ("proc f(to: chan.Sender(i64)) -> order.Question(i64, i64) { order.Question.question(1, to) }", "order.Question.question"),
+        // `order.reply` would send to a channel of the program, which may be full.
+        (
+            "proc f(to: chan.Sender(i64), r: order.Answerer(i64, i64, 1, 2, 0)) -> order.Answerer(i64, i64, 1, 2, 0) {
+  order.reply(order.Debt.debt(i64, i64, 1, 2, 0, to, r), 1)
+}",
+            "order.Debt.debt",
+        ),
         ("proc f(to: chan.Sender(i64)) { order.produce(0, order.Out.out(i64, -1, -1, to), proc(n: i64) => order.Made.end()) }", "order.produce"),
         ("proc f(a: chan.Receiver(i64), b: chan.Sender(i64)) { order.step(order.In.in(i64, -10, -20, a), order.Out.out(i64, -12, -18, b), proc(n) => n) }", "order.step"),
         ("proc f(a: chan.Receiver(i64), b: chan.Sender(i64)) { order.reduce(order.In.in(i64, -1, -1, a), 0, proc(n, m) => n, b) }", "order.reduce"),
@@ -890,6 +916,16 @@ proc deep() -> i64 { order.run(0, proc(u, turn) => order.Back.back(sum(), turn))
         let err = refused(&text, "E2708");
         assert!(err.contains(what) && err.contains("the way there: ") && err.contains("t.vow:"), "{what}: {err}");
     }
+    // The error is at the user's text, also where a proc of the library calls the function in which it happens.
+    let through = "import \"std/par.vow\";
+proc one(turn: order.Turn(0)) -> order.Back(i64, 0) {
+  par.each(0, 0, 10, 1, proc(ref c, i) => {
+    let _ = order.pool(1, 2, proc(n) => if n < 5 { order.Made.made(n + 1, n) } else { order.Made.end() }, proc(n) => n, 0, proc(a, b) => a + b);
+  });
+  order.Back.back(0, turn)
+}";
+    let err = refused(&whole(through, "order.run(0, proc(u, turn) => one(turn))"), "E2708");
+    assert!(err.lines().next().is_some_and(|l| l.contains("t.vow:3:1: ")) && err.contains("`par.each(i64)`"), "{err}");
     // The other way round, with a lock in a worker and in the clients of a server.
     let turned = "proc one(ref l: order.Lock(i64, 0), n: i64) -> i64 {
   order.run(n, proc(n, turn) => order.use(turn, l, n, proc(s, n, turn) => order.Did.did(s + n, s, turn)))
@@ -905,33 +941,364 @@ proc deep() -> i64 { order.run(0, proc(u, turn) => order.Back.back(sum(), turn))
     assert_eq!(out.status, Some(0), "{}", out.stderr);
 }
 
-/// The highest levels wrap around when one is added, so no channel has them.
+/// Two ends that share a turn could go back in any order. So a turn stays below the highest number: where the next end would bring it there,
+/// nobody takes one, whether the channel or a lock around it has the high level.
 #[test]
-fn a_level_does_not_wrap_around() {
-    let of = |value: &str| {
+fn a_turn_does_not_reach_the_top() {
+    let run = |body: &str| {
         format!(
             "import \"std/order.vow\";
-proc main() -> i64 {{
-  order.run(0, proc(u, turn) => {{
-    let opened(s, r, turn) = order.open(order.channel(i64, value = {value}, room = 0), turn, 1);
-    let turn = order.stop(r, turn, proc(x) => Unit.unit);
-    order.Back.back(0, order.close(s, turn))
-  }})
+proc f(ref l: order.Lock(i64, 9223372036854775806)) -> i64 {{
+  order.run(0, proc(u, turn) => {{ {body} order.Back.back(0, turn) }})
 }}
+proc main() -> i64 {{ 0 }}
 "
         )
     };
-    let out = on(&of("9223372036854775805"), &["check"]);
-    assert_eq!(out.status, Some(0), "{}", out.stderr);
-    for value in ["9223372036854775806", "9223372036854775807"] {
-        refused(&of(value), "E2035");
-        refused(
-            &of(value)
-                .replace("order.open(order.channel(i64,", "order.open_requests(order.requests(i64, i64,")
-                .replace("stop(r", "stop_answerer(r")
-                .replace("close(s", "close_asker(s"),
-            "E2035",
+    let give = "let turn = order.stop(r, turn, proc(x) => Unit.unit); let turn = order.close(s, turn);";
+    let of = |value: &str, more: &str| {
+        run(&format!("let opened(s, r, turn) = order.open(order.channel(i64, value = {value}, room = 0), turn, 1); {more} {give}"))
+    };
+    let accepted = |text: &str| {
+        let out = on(text, &["check"]);
+        assert_eq!(out.status, Some(0), "{text}\n{}", out.stderr);
+    };
+    let top = |text: &str| {
+        let err = refused(text, "E2035");
+        assert!(err.contains("could not prove `order.fits(") && err.contains("has to stay below 9223372036854775807"), "{err}");
+    };
+    let requests = |text: &str| {
+        text.replace("order.open(order.channel(i64,", "order.open_requests(order.requests(i64, i64,")
+            .replace("stop(", "stop_answerer(")
+            .replace("close(", "close_asker(")
+            .replace("more_senders", "more_askers")
+            .replace("more_receivers", "more_answerers")
+    };
+    let sender = "let more(t, turn) = order.more_senders(s, turn); let turn = order.close(t, turn);";
+    let receiver = "let more(t, turn) = order.more_receivers(r, turn); let turn = order.stop(t, turn, proc(x) => Unit.unit);";
+    for kind in [&|t: &str| t.to_string(), &requests as &dyn Fn(&str) -> String] {
+        // The turn after both ends is two above the level of the first one.
+        accepted(&kind(&of("9223372036854775804", "")));
+        for value in ["9223372036854775805", "9223372036854775806", "9223372036854775807"] {
+            top(&kind(&of(value, "")));
+        }
+        for more in [sender, receiver] {
+            accepted(&kind(&of("9223372036854775803", more)));
+            top(&kind(&of("9223372036854775804", more)));
+        }
+        // In a lock at the top.
+        for more in [sender, receiver, "let opened(a, b, turn) = order.open(order.channel(i64, value = 1, room = 0), turn, 1); let turn = order.stop(b, turn, proc(x) => Unit.unit); let turn = order.close(a, turn);"] {
+            let body = format!("let back(u, turn) = order.use(turn, l, 0, proc(x, u, turn) => {{ {more} order.Did.did(x, 0, turn) }});");
+            top(&kind(&of("1", &body)));
+        }
+        // The order of two ends may be what brings it there.
+        let swap = |value: &str| {
+            kind(&run(&format!(
+                "let opened(s, r, turn) = order.open(order.channel(i64, value = {value}, room = 0), turn, 1);
+    let swapped(r, s, turn) = order.swap(s, r, turn);
+    let swapped(s, r, turn) = order.swap(r, s, turn); {give}"
+            )))
+        };
+        accepted(&swap("9223372036854775804"));
+        top(&swap("9223372036854775805"));
+    }
+    let up = |room: &str| {
+        let more = "proc turned(s: order.Sender(i64, 0, ROOM, 0), r: order.Receiver(i64, 0, ROOM, 1), turn: order.Turn(order.above(1, ROOM))) -> order.Turn(0) {
+  let swapped(r, s, turn) = order.swap(s, r, turn);
+  order.stop(r, order.close(s, turn), proc(x) => Unit.unit)
+}";
+        run("").replace("proc main", &format!("{}\nproc main", more.replace("ROOM", room)))
+    };
+    accepted(&up("9223372036854775804"));
+    top(&up("9223372036854775805"));
+    // For any `k` below some number.
+    let any = |k: &str| {
+        format!(
+            "import \"std/order.vow\";
+proc f(ghost k: i64, ref s: order.Sender(i64, 2, 1, 0), turn: order.Turn(k)) -> order.Turn(k) where 0 <= k{k} {{
+  let more(e, turn) = order.more_senders(s, turn);
+  order.close(e, turn)
+}}
+proc main() -> i64 {{ 0 }}
+"
+        )
+    };
+    accepted(&any(", k < 1000000"));
+    top(&any(""));
+}
+
+/// The first channel of this program had the turn at the highest number, so the ends of the second one did not raise it, went back before
+/// those of the first one, and `order.recv` waited for ever for the thread that called it.
+#[test]
+fn attack_ends_that_share_a_turn() {
+    let text = "import \"std/order.vow\";
+proc main() -> i64 {
+  order.run(0, proc(u, turn) => {
+    let opened(s0, r0, turn) = order.open(order.channel(i64, value = 9223372036854775805, room = 0), turn, 1);
+    let opened(s, r, turn) = order.open(order.channel(i64, value = 1, room = 0), turn, 1);
+    let turn = order.close(s0, order.stop(r0, turn, proc(x) => Unit.unit));
+    match order.recv(r, turn) { got(x) => Unit.unit, closed => Unit.unit }
+    let opened(s1, r1, turn) = order.open(order.channel(i64, value = 9223372036854775805, room = 0), turn, 1);
+    let turn = order.close(s, order.stop(r, turn, proc(x) => Unit.unit));
+    order.Back.back(0, order.close(s1, order.stop(r1, turn, proc(x) => Unit.unit)))
+  })
+}
+";
+    refused(text, "E2035");
+}
+
+/// The hint for a wait in a lock at the top looks for the ends that the thread has, and came to an end that did not raise the turn.
+#[test]
+fn a_hint_comes_to_an_end_at_the_top() {
+    for level in ["9223372036854775805", "9223372036854775806"] {
+        let text = format!(
+            "import \"std/order.vow\";
+proc go(ref l: order.Lock(i64, {level})) -> i64 {{
+  order.run(0, proc(u, turn) => {{
+    let opened(s0, r0, turn) = order.open(order.channel(i64, value = 5, room = 0), turn, 1);
+    let back(u, turn) = order.use(turn, l, 0, proc(x, u, turn) => {{
+      let more(s, turn) = order.more_senders(s0, turn);
+      match order.recv(r0, turn) {{ got(x) => Unit.unit, closed => Unit.unit }}
+      order.Did.did(x, 0, order.close(s0, turn))
+    }});
+    order.Back.back(0, order.close(s0, order.stop(r0, turn, proc(x) => Unit.unit)))
+  }})
+}}
+proc take(s: order.Sender(i64, 1, 0, 9223372036854775807), r: order.Receiver(i64, 1, 0, 9223372036854775807), turn: order.Turn(9223372036854775807)) {{
+  match order.recv(r, turn) {{ got(x) => Unit.unit, closed => Unit.unit }}
+  match order.stop(r, order.close(s, turn), proc(x) => Unit.unit) {{ turn => Unit.unit }}
+}}
+proc main() -> i64 {{ 0 }}
+"
         );
+        let (send, done) = std::sync::mpsc::channel();
+        let run = std::thread::spawn(move || send.send(refused(&text, "E2035")));
+        let err = done.recv_timeout(std::time::Duration::from_secs(60)).expect("the compiler does not end");
+        assert!(err.contains("`order.recv(r, ..)` waits at level 1"), "{err}");
+        run.join().expect("a run").expect("an answer");
+    }
+}
+
+/// Both branches of `order.both` have the turn that was given, and no lower one.
+#[test]
+fn a_branch_has_the_turn_that_was_given() {
+    let of = |own: i64, first: &str, second: &str| {
+        format!(
+            "import \"std/order.vow\";
+proc f(ref a: order.Lock(i64, 3), ref b: order.Lock(i64, {own})) -> i64 {{
+  order.run(0, proc(u, turn) => order.use(turn, a, 0, proc(x, u, turn) => {{
+    let back(two, turn) = order.both(turn, 0, 0, proc(u, turn) => {{ {first} }}, proc(u, turn) => {{ {second} }});
+    let two(p, q) = two;
+    order.Did.did(x, p + q, turn)
+  }}))
+}}
+proc main() -> i64 {{ 0 }}
+"
+        )
+    };
+    let (take, not) = ("order.use(turn, b, 0, proc(y, u, turn) => order.Did.did(y, 1, turn))", "order.Back.back(1, turn)");
+    for (first, second) in [(take, not), (not, take), (take, take)] {
+        let out = on(&of(4, first, second), &["check"]);
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        refused(&of(3, first, second), "E2035");
+        refused(&of(0, first, second), "E2035");
+    }
+}
+
+/// The turn after `order.swap`, and that of a new thread, are above both ends.
+#[test]
+fn a_turn_after_a_swap_and_in_a_new_thread() {
+    // The turn that `with` names is right if this compiles: after `s` at 4 and `r` at 9.
+    let swapped = |turn: i64, first: i64| {
+        format!(
+            "import \"std/order.vow\";
+proc f(s: order.Sender(i64, 4, 9, 0), r: order.Receiver(i64, 4, 9, 5), turn: order.Turn(10)) -> order.Swapped(
+  order.Out(i64, 4, 9), order.In(i64, 4, 9), 4, 9, 0
+) {{ order.swap(s, r, turn) }}
+proc keep(r: order.Receiver(i64, 4, 9, 0), s: order.Sender(i64, 4, 9, {first})) {{ keep(r, s) }}
+proc g(s: order.Sender(i64, 4, 9, 0), r: order.Receiver(i64, 4, 9, 5), turn: order.Turn(10)) -> order.Turn({turn}) {{
+  let swapped(r, s, turn) = f(s, r, turn);
+  keep(r, s);
+  turn
+}}
+proc main() -> i64 {{ 0 }}
+"
+        )
+    };
+    let out = on(&swapped(11, 10), &["check"]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    for (turn, first) in [(10, 10), (5, 10), (0, 10), (11, 0), (11, 9)] {
+        refused(&swapped(turn, first), "E2002");
+    }
+    // `f` of `order.start`, `start2` and `start3` gets a turn above all of its ends, whatever this thread had before.
+    let ends = [("s", "order.Sender(i64, 4, 9", 4), ("r", "order.Receiver(i64, 4, 9", 9), ("t", "order.Sender(i64, 2, 7", 2)];
+    for n in 1..=3 {
+        let started = |low: i64| {
+            let (mut before, mut turn, mut params, mut names) = (6, 0, String::new(), String::new());
+            for (name, ty, owes) in &ends[..n] {
+                params += &format!("{name}: {ty}, {before}), ");
+                names += &format!("{name}, ");
+                before = before.max(*owes) + 1;
+                turn = turn.max(*owes) + 1;
+            }
+            let turn = turn - low;
+            let proc = ["start", "start2", "start3"][n - 1];
+            let each =
+                |of: &str| ["A", "B", "C"][..n].iter().map(|t| of.replace('T', t).replace('x', &t.to_lowercase())).collect::<String>();
+            let (types, owned, owns) = (each("ghost T: Own, "), each("x: T, "), each("x, "));
+            format!(
+                "import \"std/order.vow\";
+proc go({types}ghost k: i64, {owned}turn: order.Turn(k)) -> order.Turn(0) {{ go({owns}turn) }}
+proc f({params}turn: order.Turn({before})) -> order.Turn(6) {{
+  order.{proc}({names}turn, 0, proc({names}u, turn) => {{ let same: order.Turn({turn}) = turn; go({names}same) }})
+}}
+proc main() -> i64 {{ 0 }}
+"
+            )
+        };
+        let out = on(&started(0), &["check"]);
+        assert_eq!(out.status, Some(0), "{}\n{}", started(0), out.stderr);
+        refused(&started(1), "E2002");
+    }
+}
+
+/// Each condition of a proc that waits, just right and one too low, and each proc that gives an end back, for the last one and for another.
+#[test]
+fn every_condition_at_its_border() {
+    let mut text = String::from("import \"std/order.vow\";\n");
+    let mut wrong = Vec::new();
+    let mut line = 1;
+    let mut add = |right: bool, proc: String| {
+        line += 1;
+        text += &proc.replace("NAME", &format!("line{line}"));
+        text.push('\n');
+        if !right {
+            wrong.push(line);
+        }
+    };
+    let sent = "sent => Unit.unit, refused(x) => Unit.unit";
+    let kinds = [
+        ("Sender(i64", true, format!("match order.send(e, turn, 1) {{ {sent} }}"), "close(e, turn)", false),
+        (
+            "Receiver(i64",
+            false,
+            "match order.recv(e, turn) { got(x) => Unit.unit, closed => Unit.unit }".into(),
+            "stop(e, turn, proc(x) => Unit.unit)",
+            false,
+        ),
+        (
+            "Asker(i64, i64",
+            true,
+            "match order.ask(e, turn, 1) { answer(a) => Unit.unit, refused(q) => Unit.unit, lost => Unit.unit }".into(),
+            "close_asker(e, turn)",
+            true,
+        ),
+        (
+            "Answerer(i64, i64",
+            false,
+            "let e = match order.next(e, turn) { closed(r) => r, got(q, d) => order.reply(d, q) };".into(),
+            "stop_answerer(e, turn, proc(x) => Unit.unit)",
+            false,
+        ),
+    ];
+    for (ty, sends, wait, back, asks) in kinds {
+        // The thread owes 4, and then 7 for `e`, at which it waits at `at`.
+        for at in 0..10 {
+            let (value, room) = if sends { (7, at) } else { (at, 7) };
+            add(
+                at >= if asks { 8 } else { 5 },
+                format!("proc NAME(b: order.Sender(i64, 4, 9, 0), e: order.{ty}, {value}, {room}, 5), turn: order.Turn(8)) -> order.Turn(0) {{ {wait} let turn = order.{back}; order.close(b, turn) }}"),
+            );
+            // Now `e` is not the last one.
+            add(
+                at >= 9,
+                format!("proc NAME(e: order.{ty}, {value}, {room}, 0), b: order.Sender(i64, 4, 9, 8), turn: order.Turn(9)) -> order.Turn(0) {{ {wait} let turn = order.close(b, turn); order.{back} }}"),
+            );
+            // In a branch, which has the turn of the thread.
+            if !ty.starts_with("Answerer") {
+                for (one, other) in [(wait.as_str(), ""), ("", wait.as_str())] {
+                    add(
+                        at >= 9,
+                        format!("proc NAME(ref e: order.{ty}, {value}, {room}, 0), turn: order.Turn(9)) -> order.Turn(9) {{ let back(two, turn) = order.both(turn, 0, 0, proc(u, turn) => {{ {one} order.Back.back(0, turn) }}, proc(u, turn) => {{ {other} order.Back.back(0, turn) }}); let two(a, b) = two; turn }}"),
+                    );
+                }
+            }
+        }
+        // The turn after `e` alone is 8, and after another end 9 or, for one like it, one more.
+        for turn in [7, 8, 9] {
+            add(turn == 8, format!("proc NAME(e: order.{ty}, 7, 7, 0), turn: order.Turn({turn})) -> order.Turn(0) {{ order.{back} }}"));
+        }
+    }
+    for turn in 0..5 {
+        for lock in ["order.use(turn, l, 0", "order.use_at(turn, r, 1, 0"] {
+            add(
+                turn <= 3,
+                format!("proc NAME(ref l: order.Lock(i64, 3), ref r: order.Row(i64, 2, 2), turn: order.Turn({turn})) -> order.Back(i64, {turn}) {{ {lock}, proc(x, u, turn: order.Turn(4)) => order.Did.did(x, 0, turn)) }}"),
+            );
+        }
+    }
+    text += "proc main() -> i64 { 0 }\n";
+    let out = on(&text, &["check"]);
+    let lines = out.stderr.lines().filter(|l| l.contains(": error["));
+    let found: Vec<usize> =
+        lines.map(|l| l.split("t.vow:").nth(1).and_then(|l| l.split(':').next()?.parse().ok()).expect("a line")).collect();
+    assert!(wrong.len() > 100 && line - wrong.len() > 30, "{line} {}", wrong.len());
+    let differs = (2..=line).find(|l| found.contains(l) != wrong.contains(l));
+    assert_eq!(
+        differs.and_then(|l| text.lines().nth(l - 1)),
+        None,
+        "refused: {}\n{}",
+        !differs.is_some_and(|l| wrong.contains(&l)),
+        out.stderr
+    );
+}
+
+/// Everything in `std/order.vow` is either named in docs/THREADS.md and for use, or refused elsewhere.
+#[test]
+fn what_the_page_does_not_name_is_not_for_use() {
+    let text = std::fs::read_to_string(root().join("std/order.vow")).unwrap();
+    let page = std::fs::read_to_string(root().join("docs/THREADS.md")).unwrap();
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let named = |name: &str| page.match_indices(name).any(|(i, _)| !page[i + name.len()..].starts_with(word));
+    // The declarations, and the constructors of each type.
+    let (mut all, mut of): (Vec<String>, Option<String>) = (Vec::new(), None);
+    for l in text.lines() {
+        let start = ["proc ", "fn ", "type "].iter().find_map(|w| Some((*w, l.strip_prefix(w)?)));
+        if let Some((kind, rest)) = start {
+            let name: String = rest.chars().take_while(|c| word(*c) || *c == '.').collect();
+            of = None;
+            if kind == "type " {
+                of = Some(name.clone());
+            } else {
+                all.push(name);
+            }
+        }
+        let Some(ty) = &of else { continue };
+        // `type .. { a(..), b }` on one line, or a line for each.
+        let body = if start.is_some() { l.split_once(") : Own {").or(l.split_once(") {")).map_or("", |b| b.1) } else { l.trim_start() };
+        let mut depth = 0;
+        for part in body.split_inclusive([',', '(', ')', '}']) {
+            let name: String = part.trim_start().chars().take_while(|c| word(*c)).collect();
+            if depth == 0 && !name.is_empty() && (start.is_some() || l.starts_with("  ") && !l.starts_with("   ")) && name != "where" {
+                all.push(format!("{ty}.{name}"));
+            }
+            depth += i32::from(part.ends_with('(')) - i32::from(part.ends_with(')'));
+        }
+        if l == "}" || l.ends_with(" }") {
+            of = None;
+        }
+    }
+    for known in
+        ["order.Turn.turn", "order.Made.end", "order.PoolPart.work", "order.Reply.lost", "order.begin3", "order.hold", "order.Next.got"]
+    {
+        assert!(all.iter().any(|n| n == known), "{known} is not among {all:?}");
+    }
+    let list = vow_lower::order_for_use();
+    for name in &all {
+        assert_eq!(named(name), list.contains(&&**name), "`{name}`: named in docs/THREADS.md, and for use in crates/lower/src/order.rs");
+    }
+    for name in list {
+        assert!(all.iter().any(|n| n == name), "`{name}` is for use, and not there");
     }
 }
 
@@ -1002,6 +1369,10 @@ proc main() -> i64 {{
     // What the hint says is enough.
     let out = on(&work(6), &["check"]);
     assert_eq!(out.status, Some(0), "{}", out.stderr);
+    // The same with two threads that go back and forth, where no level helps.
+    let other = "if `jobs` and `done` lead to the same thread, and the two go back and forth, no levels are right for both: let one ask with `order.ask` \
+                 and the other one answer (`order.requests`), or `order.call` a server of `order.serve`";
+    says(&work(4), "E2035", &[other]);
     // 3. A question while the thread has something that the server may wait for.
     let ask = |room: i64| {
         ends(&format!(

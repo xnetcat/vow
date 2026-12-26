@@ -504,7 +504,7 @@ lock of account 4 first. For one and the same account nothing is to do, and no b
 | `order.run(A, R, a, f) -> R` | `f(a, turn)` with a turn for all levels from 0 on. `f` returns `order.Back.back(r, turn)` |
 | `order.use(.., turn, ref l, a, f) -> order.Back(R, k)` | waits for the lock, and calls `f(s, a, turn)` with its value and a turn for the levels above it. `f` returns `order.Did.did(s, r, turn)`: the value for the lock, the result, and the turn |
 | `order.use_at(.., turn, ref row, i, a, f)` | the same for lock `i` of a row |
-| `order.both(.., turn, a, b, f, g)` | `f(a, turn)` and `g(b, turn)` as a `par let`, each with a turn |
+| `order.both(.., turn, a, b, f, g)` | `f(a, turn)` and `g(b, turn)` as a `par let`, each with a turn like the one that is given. Each returns `order.Back.back`, and the result has both in `order.Two.two(p, q)` |
 | `order.clone`, `order.clone_row`, `order.drop`, `order.drop_row` | handles for other threads, as those of a cell |
 
 When the levels are constants, there is no more to it than their order:
@@ -534,8 +534,9 @@ proc both(ref a: order.Lock(i64, 1), ref b: order.Lock(i64, 2)) -> i64 {
    A thread that nobody waits for (`spawn`) begins with none and may have its own. One that `order.start` starts has a turn already, and so may have no other.
    The procs without a level (`order.pool` ..) may not be there either.
 3. **The turn is linear.** `order.use` consumes it and gives it back at its end, so `f` cannot use the one from outside (`E2509`), only the one that it gets.
-4. **Nothing by hand.** `order.Turn.turn`, `order.Lock.lock`, `order.Row.row`, `order.inside` and `order.End.end` are for `std/order.vow` alone (`E2709`), and for no other file and no
-   declaration that a `derive` makes. So are the procs that it makes threads and ends with, and nobody else takes an end, an open question or an `order.Server` apart.
+4. **Nothing by hand.** A program may use what this page names of `std/order.vow`. The rest is for that file alone (`E2709`), and for no other file and no
+   declaration that a `derive` makes: the constructors of a turn, a lock, an end and an open question, and the procs that make threads and ends from a channel.
+   A value of a type whose constructor is not named here is not taken apart either, but for a turn, which is gone then, and a lock, whose cell has no level any more. A test goes through all declarations of the file and compares them with this page.
 
 `E2708` and `E2710` are found where a thread begins: at `main`, a test, a `bench`, an `export` and the window of a page. A proc that none of these calls is not looked at.
 Every command that checks says them, and so do the editor and the compiler in a page. Of a test with parameters only `vow test` says them, which makes its arguments.
@@ -571,6 +572,7 @@ To hold an end is therefore a debt, as to hold a lock is. So a channel has two l
 3. **`order.ask` waits at `room`**, for room and for the answer. Nothing is left out there: while a thread waits for an answer, the channel can be empty again.
 4. **A question comes out together with the receiver**, which is back when it is answered. So nobody receives again before the answer.
 5. **The end taken last is given back first.** Each raises the turn by one at least, and giving it back gives back the turn from before.
+   Where an end would bring the turn to 9223372036854775807, the highest number, the program does not compile.
 6. **An end stays on the thread that has it.** Another thread gets ends when it starts, and begins with a turn above what it owes for them.
 
 An end has the turn from before it in it. So what holds for a turn holds for an end, without a rule of its own: it cannot go into a cell, a channel, a list or a `spawn`
@@ -623,17 +625,18 @@ proc main() -> i64 {
 
 | Name | |
 |---|---|
-| `order.channel(T, value = v, room = r)`, `order.requests(Q, A, value = v, room = r)` | what a channel carries, and its levels: numbers below 9223372036854775806 |
+| `order.channel(T, value = v, room = r)`, `order.requests(Q, A, value = v, room = r)` | what a channel carries, and its levels |
 | `order.open(c, turn, n)`, `order.open_requests(c, turn, n)` | `order.Opened.opened(sender, receiver, turn)`: both ends of a new channel with room for `n`, the receiver taken last |
 | `order.send(ref s, ref turn, x)`, `order.recv(ref r, ref turn)` | as `chan.send` and `chan.recv` |
-| `order.put(ref s, x)`, `order.send_for(ref s, ns, x)`, `order.recv_for(ref r, ns)` | without a turn: `put` never waits, and the others for `ns` nanoseconds at most. The results are those of `task.send` and `task.recv` |
-| `order.ask(ref s, ref turn, q)` | `answer(a)`, `refused(q)` if every receiver is gone, or `lost` if the last one went before it answered |
-| `order.next(r, ref turn)`, `order.reply(debt, a)` | the next question with a debt, `got(q, debt)`, or `closed(r)`; the answer, which gives back `r` |
-| `order.more_senders`, `more_receivers`, `more_askers`, `more_answerers` | `order.More.more(end, turn)`: one more end of the same kind |
+| `order.put(ref s, x)`, `order.send_for(ref s, ns, x)`, `order.recv_for(ref r, ns)` | without a turn: `put` never waits, and the others for `ns` nanoseconds at most, whatever the thread owes. With a long time, such as 9223372036854775807 (292 years), that is a wait without a level, and `vow check --waits` does not list it. The results are those of `task.send` and `task.recv` |
+| `order.ask(ref s, ref turn, q)` | `order.Reply.answer(a)`, `order.Reply.refused(q)` if every receiver is gone, or `order.Reply.lost` if the last one went before it answered |
+| `order.next(r, ref turn)`, `order.reply(debt, a)` | the next question with a debt, `order.Next.got(q, debt)`, or `order.Next.closed(r)`; the answer, which gives back `r` |
+| `order.more_senders`, `order.more_receivers`, `order.more_askers`, `order.more_answerers` | `order.More.more(end, turn)`: one more end of the same kind |
 | `order.close(s, turn)`, `order.stop(r, turn, free)`, `order.close_asker`, `order.stop_answerer` | give back the end taken last; the result is the turn from before |
 | `order.swap(x, y, turn)` | `order.Swapped.swapped(y, x, turn)`: the two ends taken last, in the other order |
-| `order.start(x, turn, a, f)`, `start2(x, y, ..)`, `start3(x, y, z, ..)` | a new thread that gets the one, two or three ends taken last: `f(x, a, turn)` returns the turn after it has given them back |
-| `order.Sender(T, v, r, back)`, `Receiver`, `Asker(Q, A, v, r, back)`, `Answerer` | the types of the ends. `back` is the level of the turn from before, 0 for the first end of a thread |
+| `order.start(x, turn, a, f)`, `order.start2(x, y, ..)`, `order.start3(x, y, z, ..)` | a new thread that gets the one, two or three ends taken last: `f(x, a, turn)` returns the turn after it has given them back |
+| `order.Sender(T, v, r, back)`, `order.Receiver(T, v, r, back)`, `order.Asker(Q, A, v, r, back)`, `order.Answerer(Q, A, v, r, back)` | the types of the ends. `back` is the level of the turn from before, 0 for the first end of a thread |
+| `order.above(k, owes)`, `order.fits(k)` | the level of the turn after an end that owes `owes`, one above the higher of the two; and whether a turn may have that level. A proc for any `k` that takes an end needs a condition such as `where 0 <= k, k < 1000000` |
 
 **Choosing levels.** Put a number on every wait so that what a thread waits for is above all that it holds. In a chain of channels `value` falls from the first to the last,
 and `room` rises. Leave gaps: each end raises the turn by one at least, so a thread with three ends can wait only at 3 or above, but for the end taken last.
@@ -659,6 +662,7 @@ proc run(
   = it waits until there is a value, so until a thread sends one or gives its sender back: level 1 is the `value` of the channel
   = meanwhile other threads may wait for this one: for room in the channel of `results` at level 0 and for a value from `jobs` at level 4
   = hint: `value = 5` or more for the channel of `results` is right if no thread at its other side waits for `jobs`; ..
+  = if `results` and `jobs` lead to the same thread, and the two go back and forth, no levels are right for both: let one ask with `order.ask` ..
 ```
 
 **Right programs that are refused**, and what to write instead. The rule looks at who holds what, and does not count values.
@@ -666,13 +670,14 @@ proc run(
 | Refused | Instead |
 |---|---|
 | One thread sends all jobs and then reads the results. It goes well only as long as jobs and results fit into the channels | `order.pool`, where the two are different threads. By hand: `order.start` for the reader. Or `order.put`, which gives the job back when there is no room |
-| Two threads that first both send and then both receive. It goes well if each channel has room for the value | One of them asks and the other one answers: `order.call`, or `order.ask` and `order.next` |
+| Two threads that go back and forth over two channels, or that first both send and then both receive. It goes well if each channel has room for the value | One of them asks and the other one answers: `order.call`, or `order.ask` and `order.next` |
 | A server that collects questions and answers them later, in another order | `order.serve` with the open questions in its state: the answer is a number, and the client asks for the result of that number |
 
 Refused are also a worker that gives jobs to its own queue (`task.jobs` counts what is open), a channel as a pool of things that are given back (a row of locks), and
 an end that is sent to a thread that already runs.
 
-**Why no threads wait in a circle.** By rule 6 the ends that a thread holds are those it took, and by rules 1 and 5 its turn is above what it owes for each of them. Suppose that some threads
+**Why no threads wait in a circle.** By rule 6 the ends that a thread holds are those it took. By rule 5 each of them raised the turn, so no two of them are from the same turn: only the one taken
+last can go back, and "taken last" in rule 2 is said of one end. So by rule 1 its turn is above what it owes for each of them. Suppose that some threads
 wait for each other for ever, each at locks, channels and questions of this kind. Take one that waits at the highest level, `l`.
 It waits for a lock: who has it owes `l`, so it waits above `l`, and that cannot be.
 It waits for a value: the channel is empty, and a thread that waits, too, holds a sender and owes `l`. That one waits above `l`, which cannot be, or by rule 2 for room in this channel, which is empty.
@@ -680,6 +685,7 @@ It waits for room: the same with a receiver, and a channel that is full.
 It waits for an answer. If a thread has taken the question, it holds the receiver by rule 4, owes `l`, and waits above `l`; it cannot wait for the next question. If the question is still in
 the channel, whoever holds a receiver owes `l`, and it does not wait for a value of a channel that has one.
 A thread that waits for branches (`par let`, a group) goes on when they end. A branch has no turn, or one from `order.both` that is above all that the waiting thread owes. So one of the branches is the thread to look at.
+If somebody waits for the end that the thread took last, a branch does not wait at that end itself, by rule 2: the channel is not both full and empty.
 
 **The shapes have such levels inside**, below 0. They are in the types of what each thread gets, so both sides of a channel have the same ones, and the kernel checks them where `std/order.vow` calls `order.send` and `order.recv`. So an `order.run` in one of their functions
 waits above all that the thread owes. `order.serve` and `order.call` have no levels. A client waits for its server, and a server for a question, for servers around it, and for what it starts itself.
@@ -690,20 +696,21 @@ the outermost one waits for none.
 
 | | |
 |---|---|
-| Rules 2 and 3, at each call | the kernel, and the second checker: they are conditions of the procs |
+| Rules 2 and 3, at each call, and that a turn stays below the highest number | the kernel, and the second checker: they are conditions of the procs |
 | Rules 1, 4 and 5 | the kernel, and the second checker: they are in the types of the ends |
 | Rule 6, a shape in an `order.run`, and that nobody else makes or opens an end | the compiler alone (`E2710`, `E2708`, `E2709`) |
 | That the six rules are enough | the argument above, which no machine has checked, and a model that looks for a program against it |
-| That the conditions in the library are the rules of the model | a test: 300 random calls, which the compiler accepts or refuses as the model says |
+| That the conditions in the library are the rules of the model | tests: each condition at its border for each proc, and 200 random programs, which the compiler accepts or refuses as the model says and which then run in 20 orders each |
 
 **The model** (`crates/cli/tests/order_model.rs`) makes random programs that keep the rules, runs each in every order of its threads, and looks for a state in which some wait and nobody goes on.
-It has found none in 6,000,000 programs. Each part of the rules left out by itself gives programs that stop so: the level of a value, of room, of an answer or of a lock; that the
-exception is only for the end taken last, and not for `order.ask`; that a question holds the receiver; the order in which ends are given back.
+It has found none in 1,200,000 programs, of which 59 were too large to be tried to the end. Each part of the rules left out by itself gives programs that stop so: the level of a value, of room, of an answer or of a lock; that the
+exception is only for the end taken last, and not for `order.ask`; that a question holds the receiver; the order in which ends are given back; that a turn stays below the highest number; the turn of a branch of
+`order.both`, after `order.swap`, and of a new thread.
 The tests run 40,000 programs each time, and the many with `cargo test -p vow-cli --test order_model -- --ignored`.
 
-- **It covers** two or three threads with one to three ends each, one to three channels with room for one or two values, up to two locks, levels from 0 to 7, and up to five steps in a thread: a wait, with one more
-  wait while a question is open, or an end that is given back.
-- **It does not cover** more than that, loops and branches, threads that start later (each has its ends from the beginning), `order.both`, `order.swap`, waits with a limit of time, and the shapes. `vow test --schedules` has
+- **It covers** up to five threads, three channels with room for one or two values and two locks, and all procs for locks and ends in the tables above. Half of the programs or more begin with one thread that has nothing, opens channels and
+  starts the others, in up to 12 steps; in the rest two or three threads have one to three ends from the beginning. Levels are from 0 to 7, and in a part of the programs also near both ends of `i64`.
+- **It does not cover** more than that, loops and branches of the program, and the shapes. `vow test --schedules` has
   run small examples of the shapes: a server with two questions in all 576 orders of its threads, and a pool, a pipeline and two clients at once in 2,000 orders each, which are not all.
 - **It cannot show** that no larger program goes wrong. For that there is only the argument.
 

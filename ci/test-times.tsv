@@ -105,7 +105,7 @@ vow-cli:test:effects	10
 vow-lower:test:hashes	10
 vow-cli:test:far	10
 vow-backend:test:conditions	9
-vow-cli:test:order_model	12
+vow-cli:test:order_model	30
 vow-cli:test:orders	9
 vow-lower:test:nested_random	9
 vow-lsp:test:names	9

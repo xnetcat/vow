@@ -103,7 +103,7 @@ pub use schedule::Site;
 use built::Built;
 use funcs::{ends_in_eq, ends_in_universe, FuncVal, Template};
 pub use nest::{Nesting, Origin};
-pub use order::Wait;
+pub use order::{for_use as order_for_use, Wait};
 use rt::FnTable;
 use schedule::Sites;
 use term::{app, free_vars, global, is_closed, key, map_free, mk, shift, spine, subst_params, var};
