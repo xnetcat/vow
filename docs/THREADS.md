@@ -498,6 +498,84 @@ It also lists where a thread waits for a connection or for bytes while it may ha
 Locks that C takes are not looked at, and neither is a script that calls an `export` of a WebAssembly module while a thread has its turn.
 A thread that never gives a lock back, since its `f` goes on for ever, lets the others wait: `ends` (LANGUAGE.md 5.12) is the claim against that.
 
+### Channels in the order (draft, nothing of it is built)
+
+**What waits for whom.** A thread that waits at a channel waits for the threads that hold the other end:
+
+| It waits in | until | so it waits for whoever holds |
+|---|---|---|
+| `recv`, the channel is empty | a value comes, or the last sender is closed | a sender |
+| `send`, the channel is full | a value is taken, or the last receiver is stopped | a receiver |
+| `ask`: a request that has a sender for its answer in it | it is answered | a receiver of the requests |
+
+To hold an end is therefore a debt, as to hold a lock is: who has a sender owes a value or its closing, who has a receiver owes room and answers.
+
+**Rule.** A channel has two levels in its type, `value` and `room`. Who holds a sender owes `value`, who holds a receiver owes `room`. A turn is for the levels
+above all that its thread owes, locks included.
+
+1. `recv` waits at the level `value`, `send` at `room`. The turn must allow it. What the thread owes for *this* end does not count, if it is the one taken last: a full channel
+   has nobody who waits for a value, and an empty one nobody who waits for room.
+2. `ask` waits at `room`, for room and for the answer. Nothing is left out there: while a thread waits for an answer, the channel can be empty again.
+3. A request comes out together with the receiver, which is back when it is answered. So nobody receives again before the answer.
+4. Ends are given back in the opposite order in which they were taken. Each raises the turn, and giving it back gives back the turn from before.
+5. An end stays on the thread that has it. Another thread gets one when it starts, and begins with a turn above what it owes for its ends.
+
+**Why no threads wait in a circle.** Take a thread that waits at the highest level, `l`. If it waits for a value, a thread that holds a sender owes `l`. By rule 1 that one waits above `l`, which cannot be, or at
+the same channel for room, which is not full. The same goes for room and an empty channel. If it waits for an answer, the request is in the channel, and then all who hold a receiver wait elsewhere, above `l`; or one has taken it and holds the receiver
+until it answers, so it waits above `l`, too. Locks are held for something above them already. A `join` (`par let`, a group) waits for branches whose turns are for the levels above what the waiting thread owes, so one of them is the thread to look at.
+Two branches of a `par let` get no ends of one channel, because they may run one after the other.
+
+**Time and several channels.** A wait with a limit of time ends by itself and needs no level. A `task.Stop` without one is a wait for whoever stops it, so it has none here and
+stays in the list of `vow check --waits`. The library has no `select`. One that waits for several channels would need the turn for *one* of them, the highest: it goes on when that one does.
+
+**What right programs look like**, with levels as `value/room`:
+
+| Shape | |
+|---|---|
+| Pipeline of `n` stages | accepted: `value` falls from stage to stage, and `room` rises |
+| Pool of workers | accepted, if one thread gives the jobs and another one reads the results. One thread that sends all jobs and then reads is refused: the workers wait for room for results, and so nobody takes jobs. With a limit of room that nobody waits for (`order.put`, which gives the value back when the channel is full) it is accepted |
+| Request with a channel for the answer | accepted, with `value < room`. A server that asks another one is accepted, two that ask each other are refused |
+| Server that is told to stop | accepted, as a message, by closing the senders, or with a limit of time. The one who tells it must give its sender back before it waits for the server's end |
+| `examples/workers.vow` | accepted (levels put in by hand): log 0/4, done 1/0, jobs 4/3 |
+
+**What right programs are refused:**
+- Two threads that first both send and then both receive. With room it goes well; the rule does not count values. One of them has to begin, or it is a request.
+- A server that collects requests and answers them later, in another order.
+- A worker that gives jobs to its own queue. `task.jobs` is for that: it counts what is open.
+- A channel as a pool of things that are given back (`std/sql.vow`): every user holds both ends. That is a lock or a row of locks.
+- Ends in a list or in a cell, and ends that are sent to a thread that already runs, other than the sender for an answer.
+- A diamond, one thread to two and both to a fourth, if all four channels wait for room. That is a real deadlock.
+
+**Three ways to have it**
+
+| | A. ends with a turn in them, in `std/order.vow` | B. A without `room`: a full channel gives the value back | C. a rule about who holds a sender, in both checkers |
+|---|---|---|---|
+| New in the kernel | nothing | nothing | debts of values in both checkers: through data, function values, procs and `spawn` |
+| New in the compiler | names for E2709 and `--waits` | the same | a sort or an effect, and it changes signatures |
+| The user writes | two levels for a channel | one | levels, and debts in signatures |
+| Waits for room | yes | no: a pipeline has no brake | yes |
+| Old programs | unchanged | unchanged | every `chan.Sender` in a type would need an answer |
+
+**A is the proposal.** The trick is that an end contains the turn from before, so what holds for a turn holds for it without a new rule: it cannot go into a cell, a channel, a list or a `spawn` (`E2710`), it is used once, and who
+puts it away can never give the turn back that its proc has to return.
+
+```text
+type order.Sender(T: Own, value: i64, room: i64, back: i64, top: i64) : Own { sender(end: chan.Sender(T), before: order.Turn(back)) }
+order.open(turn(k), n)     -> both ends and a turn           a channel with room for n
+order.start(turn, ends, a, f) -> the turn from before        a new thread, whose f gets a, one or more ends and a turn
+order.send(turn(k), ref s, x)   where k <= room  || (k == top && back <= room)
+order.put(ref s, x)                                          never waits: sent, or the value back
+order.recv(turn(k), ref r)      where k <= value || (k == top && back <= value)
+order.ask(turn(k), ref s, q)    where k <= room
+order.next(turn, r) -> the question and a debt, which holds r; order.answer(debt, x) -> r and the turn
+order.close(turn(top), s), order.stop(turn(top), r, free) -> turn(back)
+```
+
+**Who says it.** A wrong level is the unproved condition of the call (`E2035`), as for a lock. That names two numbers. So the compiler adds a note for these procs: "waits for a value of `jobs` (level 2), and the thread holds
+a sender of `results` (level 3) that another thread may be waiting for". The levels are in the types, the names in the call.
+
+**What is not in it.** Nothing says that a thread that owes something and does not wait ever pays: a loop that goes on for ever keeps its sender. `ends` is the claim for that.
+
 ### Servers: `http.serve`
 
 `http.serve(l, threads, limits, answer)` takes connections from the listener `l` on `threads` threads and answers the
