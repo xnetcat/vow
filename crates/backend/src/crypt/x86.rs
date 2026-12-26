@@ -5,12 +5,12 @@
 
 use super::{AES, ENOSYS, K, MOST_ROUNDS, POLY, SHA256};
 use crate::ra::*;
+use crate::state::x86::PROCESSOR;
 use crate::x86::{Asm, Label};
-use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, Rm, LEA, STATE};
+use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, Rm, LEA};
 use vow_ir::SysOp;
 
-/// What `Processor` gives, for the whole run.
-const HAS: Rm = Rm::Abs(STATE + 40);
+const HAS: Rm = Rm::Abs(PROCESSOR);
 
 const CC_B: u8 = 0x2;
 const CC_E: u8 = 0x4;

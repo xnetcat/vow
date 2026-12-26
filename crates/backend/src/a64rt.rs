@@ -34,8 +34,9 @@ use crate::check::Uses;
 use crate::elfdyn::{self, Machine};
 use crate::library::{Code, Data, Kind, Library, Ref};
 use crate::stack::StackUse;
+use crate::state::arm::FRONT;
 use crate::x86par::Records;
-use crate::{a64c, a64mac, a64par, crypt, elf, foreign, macho, object, BackendError, Target};
+use crate::{a64c, a64mac, a64par, crypt, elf, foreign, large, macho, object, BackendError, Target};
 use vow_ir::{Extent, Program, Row, SysArg, SysOp, SECRET_WORDS, SYS_TABLE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,9 +45,6 @@ pub(crate) enum Os {
     Mac,
 }
 
-/// How much is reserved in front of the memory for [`SIZE`] and its neighbours: a page of the
-/// largest size there is.
-const FRONT: i64 = 1 << 16;
 /// The memory grows by multiples of this, which is a multiple of the size of a page.
 const CHUNK: i64 = 1 << 16;
 /// The most bytes reserved for it.
@@ -857,6 +855,10 @@ impl Runtime {
         asm.mov_imm(2, 3); // PROT_READ | PROT_WRITE
         self.sys(asm, MPROTECT);
         asm.jump_not_zero(0, no_memory);
+        if self.linux() {
+            // A call of the system leaves the other registers as they were.
+            large::look_arm(asm);
+        }
         back(asm, 13, LR, 16);
         asm.put(pair(true, 9, 11, SP, 32, Step::After));
         asm.put(store(Mem::X, 13, MEMORY, COMMITTED));

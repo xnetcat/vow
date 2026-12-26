@@ -39,31 +39,30 @@
 use crate::check::Uses;
 use crate::crypt;
 use crate::ra::*;
+use crate::state::x86 as state;
 use crate::x86::{self, Asm, Label};
 use crate::x86c;
 use crate::x86mac;
-use crate::x86opt::{address, alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, HEAP, LEA, SIZE, STATE};
+use crate::x86opt::{address, alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, HEAP, LEA, SIZE};
 use crate::x86par::{self, Threads};
 use vow_ir::{Extent, Row, SysArg, SysOp, SYS_TABLE};
 
 /// Bytes of output held back at most.
 pub(crate) const BUFFER: i32 = 1 << 16;
 /// Where they are: in front of the state page.
-const BYTES: i32 = STATE - BUFFER;
+const BYTES: i32 = state::segment(BUFFER).0;
 /// How many bytes are held back.
-const HELD: Rm = Rm::Abs(STATE + 64);
+const HELD: Rm = Rm::Abs(state::HELD);
 /// 0: not known yet; [`HOLD`] or [`DIRECT`].
-const MODE: Rm = Rm::Abs(STATE + 72);
+const MODE: Rm = Rm::Abs(state::MODE);
 const HOLD: i32 = 1;
 const DIRECT: i32 = 2;
 /// A `struct pollfd`.
-const POLL: i32 = STATE + 80;
+const POLL: i32 = state::POLL;
 /// Where the kernel describes a terminal (`struct termios`, 36 bytes).
-const TERMINAL: i32 = STATE + 128;
+const TERMINAL: i32 = state::TERMINAL;
 
-/// The secret, away from what is written while the program runs (`x86par.rs` uses the state
-/// page up to offset 1024).
-const SECRET: i32 = STATE + 1024;
+const SECRET: i32 = state::SECRET;
 
 /// Where word `k` of the secret is.
 pub(crate) fn secret(k: u8) -> Rm {
@@ -114,11 +113,8 @@ const EINTR: i32 = 4;
 /// The writable segment of a program: its address and size, if it has one. `state`: it
 /// needs the state page for something else than output.
 pub(crate) fn segment(uses: &Uses, state: bool) -> Option<(u64, u64)> {
-    if uses.prints() {
-        Some((BYTES as u64, BUFFER as u64 + 4096))
-    } else {
-        state.then_some((STATE as u64, 4096))
-    }
+    let (at, size) = state::segment(if uses.prints() { BUFFER } else { 0 });
+    (state || uses.prints()).then_some((at as u64, size as u64))
 }
 
 /// Labels of the routines here.
