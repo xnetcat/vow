@@ -12,8 +12,9 @@ use crate::value::{Budget, Head, Val, STEP_LIMIT, V};
 /// The steps for a message, which the declaration does not pay.
 const SAYS_LIMIT: u64 = STEP_LIMIT;
 
-/// The most pieces of a message.
+/// The most pieces of a message, and the most bytes: a piece can quote all of a long text.
 const MOST_PIECES: usize = 2000;
+const MOST_BYTES: usize = 65_536;
 
 impl Checker<'_> {
     /// The message for `goal`, when it says that a call of a function with a `says` is true, and where it points: a call that the kernel
@@ -57,41 +58,48 @@ impl Checker<'_> {
         };
         // Blanks at the end are no part of what is meant.
         let trimmed = |s: &[u8], from: usize, to: usize| {
-            let part = s.get(from..to)?;
-            Some(from + part.iter().rposition(|b| !b.is_ascii_whitespace()).map_or(0, |i| i + 1))
+            let blanks = s.get(from..to)?.iter().rev().take(MOST_BYTES).take_while(|b| b.is_ascii_whitespace()).count();
+            Some(to - blanks)
         };
         let (mut out, mut inside) = (Vec::new(), None);
+        let add = |out: &mut Vec<u8>, more: &[u8]| (more.len() <= MOST_BYTES - out.len()).then(|| out.extend_from_slice(more));
         for _ in 0..MOST_PIECES {
             let now = left.clone();
             let Val::Neu(Head::Global(piece), fields) = &*now else { return None };
             let rest = match (&**piece, &fields[..]) {
-                ("said.Text.end", []) => return Some((String::from_utf8_lossy(&out).into_owned(), inside)),
+                ("said.Text.end", []) => {
+                    let place = |(which, from, to): (V, usize, usize)| {
+                        Some(Box::new(Inside { text: text(&which)?.to_vec(), from, to, argument: given(&which) }))
+                    };
+                    return Some((String::from_utf8_lossy(&out).into_owned(), inside.and_then(place)));
+                }
                 ("said.Text.text", [s, rest]) => {
                     let Val::Str(s) = &**s else { return None };
-                    out.extend_from_slice(s);
+                    add(&mut out, s)?;
                     rest
                 }
                 ("said.Text.number", [n, rest]) => {
                     let Val::Int(n) = &**n else { return None };
-                    out.extend(n.to_string().bytes());
+                    add(&mut out, n.to_string().as_bytes())?;
                     rest
                 }
                 ("said.Text.letters", [n, rest]) => {
                     let Val::Int(n) = &**n else { return None };
-                    out.extend(n.to_be_bytes().into_iter().skip_while(|b| *b == 0));
+                    let letters = n.to_be_bytes();
+                    add(&mut out, &letters[letters.iter().take_while(|b| **b == 0).count()..])?;
                     rest
                 }
                 ("said.Text.quote", [which, from, to, rest]) => {
                     let (from, to) = place(from, to)?;
                     let text = text(which)?;
-                    out.extend_from_slice(text.get(from..trimmed(&text, from, to)?)?);
+                    add(&mut out, text.get(from..trimmed(&text, from, to)?)?)?;
                     rest
                 }
                 ("said.Text.at", [which, from, to, rest]) => {
                     let (from, to) = place(from, to)?;
                     let text = text(which)?;
                     let to = trimmed(&text, from, to)?;
-                    inside = Some(Box::new(Inside { text: text.to_vec(), from, to, argument: given(which) }));
+                    inside = Some((which.clone(), from, to));
                     rest
                 }
                 _ => return None,

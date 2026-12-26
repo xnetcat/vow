@@ -92,3 +92,9 @@ proc not_known_schema(ref c: sql.Conn, schema: query.Schema) -> sql.Answer {
 proc right(ref c: sql.Conn) -> sql.Answer {
   query.run(c, shop(), "select id from users where age = ?", query.int(query.none(), 7))
 }
+
+// A value has the type that is said of it.
+fn a_null_as_a_number() -> query.Args(query.Kinds.and(1, query.Kinds.nil)) { query.push(query.none(), 1, sql.Value.null) }
+fn a_number_as_a_text() -> query.Args(query.Kinds.and(3, query.Kinds.nil)) { query.push(query.none(), 3, sql.Value.int(1)) }
+fn no_type() -> query.Args(query.Kinds.and(145, query.Kinds.nil)) { query.push(query.none(), 145, sql.Value.null) }
+fn a_null() -> query.Args(query.Kinds.and(17, query.Kinds.nil)) { query.push(query.none(), 17, sql.Value.null) }

@@ -1059,7 +1059,11 @@ fn query.is_like(k: i64) -> Bool {
 // The type that `cast` gives, or -1.
 fn query.cast_type(post: Bool, code: i64) -> i64 {
   if post {
-    if code == 97 || code == 98 || query.post_type(code) == 12 { -1 } else { query.post_type(code) }
+    if code == 97 || code == 98 || query.post_type(code) == 12 || code == 144 {
+      -1
+    } else {
+      query.post_type(code)
+    }
   } else if 80 <= code && code <= 83 {
     1
   } else if code == 84 || code == 85 {
@@ -1219,7 +1223,7 @@ fn query.do_signs(
 fn query.can_join(post: Bool, a: i64, b: i64) -> Bool {
   let x = query.base(a);
   let y = query.base(b);
-  if x == 4 || y == 4 || x == 11 || y == 11 {
+  if x == 4 || y == 4 || x == 11 || y == 11 || x == 14 || y == 14 {
     false
   } else if !post {
     true

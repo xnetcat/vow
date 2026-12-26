@@ -41,6 +41,9 @@ const query.OTHER: i64 = 12;
 // `interval`, how long something takes.
 const query.SPAN: i64 = 13;
 
+// An array, or `bit`, `tsvector` and `tsquery`: `||` between these makes one more of them and no text. It comes as a text.
+const query.LIST: i64 = 14;
+
 const query.NULLS: i64 = 16;
 
 const query.LOOSE: i64 = 32;
@@ -72,7 +75,7 @@ fn query.goes(a: i64, b: i64) -> Bool {
   if y == 0 || x == 5 {
     true
   } else if x == y {
-    x != 12 || query.is_loose(a)
+    x != 12 && x != 14 || query.is_loose(a)
   } else if x == 1 || x == 8 {
     y == 1 || y == 8 || y == 2 || y == 7
   } else if x == 2 || x == 7 {
@@ -89,7 +92,9 @@ fn query.compares(a: i64, b: i64) -> Bool {
   let x = query.base(a);
   let y = query.base(b);
   if x == 5 || y == 5 {
-    x != 11 && y != 11 && (x == 5 && i64.and(b, 64) == 0 || y == 5 && i64.and(a, 64) == 0)
+    // Some of the types that are not known have no `=`.
+    (x < 11 || x == 13) && (y < 11 || y == 13)
+      && (x == 5 && i64.and(b, 64) == 0 || y == 5 && i64.and(a, 64) == 0)
   } else if query.is_loose(a) && query.is_loose(b) {
     x == 3 && y == 3
   } else if query.is_loose(a) {
@@ -285,6 +290,8 @@ fn query.post_type(code: i64) -> i64 {
     11
   } else if code == query.INTERVAL {
     13
+  } else if code == 144 {
+    14
   } else {
     12
   }

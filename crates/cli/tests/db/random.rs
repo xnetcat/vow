@@ -36,6 +36,9 @@ pub enum Kind {
     Uuid,
     Json,
     Span,
+    List,
+    /// One that the check has no name for.
+    Other,
 }
 
 use Kind::*;
@@ -78,7 +81,7 @@ const TYPES: [(&str, Kind); 11] = [
     ("boolean", Int),
 ];
 
-const TYPES_THERE: [(&str, Kind); 19] = [
+const TYPES_THERE: [(&str, Kind); 22] = [
     ("integer", Int),
     ("int4", Int),
     ("bigint", Int),
@@ -98,6 +101,27 @@ const TYPES_THERE: [(&str, Kind); 19] = [
     ("jsonb", Json),
     ("json", Json),
     ("interval", Span),
+    ("integer[]", List),
+    ("text array", List),
+    ("inet", Other),
+];
+
+/// Defaults for any column of SQLite, whatever its type: the value goes in as it is when it does not become one of that type.
+const DEFAULTS: [&str; 14] = [
+    "('bad')",
+    "(('b'))",
+    "('12')",
+    "(-5)",
+    "(- (-5))",
+    "((1.5))",
+    "(-'b')",
+    "(x'61')",
+    "(datetime('now'))",
+    "(unixepoch())",
+    "(hex('a'))",
+    "((lower('ABC')))",
+    "(current_timestamp)",
+    "(length('ab'))",
 ];
 
 /// A value of the kind as SQL writes it. `odd`: any value that SQLite takes for such a column.
@@ -112,6 +136,8 @@ fn literal(r: &mut Rng, kind: Kind, odd: bool) -> String {
         Time => r.pick(&["'2020-01-02'", "'1999-12-31'", "current_date"]).to_string(),
         Uuid => "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'".into(),
         Span => r.pick(&["interval '1 day'", "interval '-2 hours'", "interval '0'"]).to_string(),
+        List => r.pick(&["'{}'", "'{1,2}'", "'{3}'"]).to_string(),
+        Other => r.pick(&["'10.0.0.1'", "'10.1.0.0/16'"]).to_string(),
         Json => r.pick(&["'{}'", "'[1, 2]'", "'3'", "'{\"a\": \"b\"}'"]).to_string(),
         _ => r.pick(&["x''", "x'61'", "x'3132'"]).to_string(),
     }
@@ -144,10 +170,20 @@ pub fn schema(r: &mut Rng, odd: bool, post: bool) -> Schema {
             let at = table.cols.len();
             if r.one_in(3) {
                 let v = if post && kind == Blob { "'\\x61'".into() } else { literal(r, kind, false) };
+                let v = match r.below(6) {
+                    0 => format!("({v})"),
+                    1 => format!("(({v}))"),
+                    2 => "(null)".into(),
+                    3 if !post && matches!(kind, Int | Real | Any) => {
+                        r.pick(&["(1 + 2)", "(abs(-3))", "(strftime('%s', 'now'))"]).to_string()
+                    }
+                    3 | 4 if !post => r.pick(&DEFAULTS).to_string(),
+                    _ => v,
+                };
                 part.push_str(&format!(" default {v}"));
-                col.own = true;
+                col.own = v != "(null)";
             }
-            if r.one_in(2) {
+            if !part.ends_with("(null)") && r.one_in(2) {
                 part.push_str(" not null");
                 col.null = false;
             }
@@ -184,9 +220,16 @@ pub fn schema(r: &mut Rng, odd: bool, post: bool) -> Schema {
         text.push_str(&format!("create table {}({}); ", table.name, parts.join(", ")));
         // One table in four stays empty.
         for _ in 0..if r.one_in(4) { 0 } else { 1 + r.below(4) } {
-            let names: Vec<&str> = table.cols.iter().map(|c| &*c.name).collect();
-            let values: Vec<String> = table
-                .cols
+            // Now and then without the columns that have a value of their own.
+            let mut cols: Vec<&Col> = table.cols.iter().collect();
+            if r.one_in(2) {
+                cols.retain(|c| !c.own);
+            }
+            if cols.is_empty() {
+                cols.extend(&table.cols);
+            }
+            let names: Vec<&str> = cols.iter().map(|c| &*c.name).collect();
+            let values: Vec<String> = cols
                 .iter()
                 .map(|c| {
                     let row = c.name == "id" || c.kind == Int && c.own;
@@ -233,7 +276,8 @@ impl<'a> Writer<'a> {
             Exact => self.r.pick(&["i2", "r1.5", "t1.5"]),
             Time => "t2020-01-02",
             Uuid => "ta0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
-            Json => "t{}",
+            Json | List => "t{}",
+            Other => "t10.0.0.1",
             Span => "t3 days",
             _ => self.r.pick(&["xa", "x12"]),
         };
@@ -502,6 +546,7 @@ impl<'a> Writer<'a> {
                     self.cast(e, to)
                 }
             },
+            List | Other => self.expr(kind, 0),
             Uuid => {
                 let e = self.expr(Uuid, 0);
                 self.cast(e, "uuid")
@@ -537,7 +582,7 @@ impl<'a> Writer<'a> {
 
     fn any(&mut self) -> Kind {
         let all: &[Kind] = if self.post {
-            &[Int, Int, Real, Text, Text, Blob, Bool, Exact, Time, Uuid, Json, Span]
+            &[Int, Int, Real, Text, Text, Blob, Bool, Exact, Time, Uuid, Json, Span, List, Other]
         } else {
             &[Int, Int, Real, Text, Text, Blob, Any]
         };

@@ -468,7 +468,8 @@ type sql.All(T: Own) : Own { ok(rows: vec.Vec(T)), error(e: sql.Error) }
 
 type sql.First(T: Own) : Own { ok(found: option.Owned(T)), error(e: sql.Error) }
 
-// All rows of a query as values of `T`. The columns are found by their names.
+// All rows of a query as values of `T`. The columns are found by their names. The statement has run before its rows are read: when one with
+// `returning` gives an error of the kind `mismatch`, what it wrote is there. `sql.within` undoes that. `sql.first` does the same.
 proc sql.all(
   ghost T: Own, ref c: sql.Conn, ref q: Str, args: vec.Vec(sql.Value), columns: Str,
   read: proc(ref r: sql.Rows, row: i64) -> sql.As(T), free: proc(x: T)

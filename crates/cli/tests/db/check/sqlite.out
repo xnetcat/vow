@@ -566,3 +566,27 @@ select a from t
     `std/sqlite.vow` has no tables `without rowid`; leave these words out, at `without`, byte 46
 select a from t
     good text?
+select a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p from d
+    good any any int any text int text any? any any int int real text any int
+select a from d => a integer not null
+    the row type reads `a integer`, and the column of the query is a value of any type
+select c from d => c integer not null
+    good int
+select d from d => d integer not null
+    the row type reads `d integer`, and the column of the query is a value of any type
+select e from d => e text not null
+    good text
+select f from d => f integer not null
+    good int
+select g from d => g text not null
+    good text
+select j from d => j integer not null
+    the row type reads `j integer`, and the column of the query is a value of any type
+select k from d => k integer not null
+    good int
+select m from d => m real not null
+    good real
+select n from d => n text not null
+    good text
+insert into d(id) values (1)
+    a new row needs a value for the column `l`, which is `not null` and has no default

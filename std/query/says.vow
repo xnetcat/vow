@@ -127,6 +127,8 @@ fn query.kind_name(k: i64) -> Str {
     "a type that this check does not know"
   } else if b == 13 {
     "an interval"
+  } else if b == 14 {
+    "an array, `bit`, `tsvector` or `tsquery`"
   } else {
     "a value of any type"
   }

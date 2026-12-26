@@ -671,6 +671,9 @@ fn quoted(
         (i, ok) = l.first(file, src, diags);
     }
     loop {
+        if let Some(places) = &mut places {
+            places.push((out.len(), i));
+        }
         if let Some(l) = &lines {
             if i >= l.end {
                 i = l.close;
@@ -686,9 +689,6 @@ fn quoted(
                 (i, ok) = (next, ok && good);
                 continue;
             }
-        }
-        if let Some(places) = &mut places {
-            places.push((out.len(), i));
         }
         let Some(&b) = bytes.get(i) else {
             diags.push(Diag::new(
