@@ -20,6 +20,7 @@ import "std/fs.vow";
 import "std/regex.vow";
 import "std/task.vow";
 import "std/time.vow";
+import "std/unicode.vow";
 
 // Whether something is piped into the program.
 proc vgrep.has_input() -> Bool {
@@ -65,11 +66,17 @@ fn vgrep.has_capital(ref p: Str, plain: Bool, i: i64, left: i64) -> Bool decreas
     false
   } else if 'A' <= c && c <= 'Z' {
     true
+  } else if 127 < c {
+    match encoding.char_at(p, i) {
+      char(c, n) => unicode.is_upper(c) || vgrep.has_capital(p, plain, i + n, left - 1),
+      bad(_) => vgrep.has_capital(p, plain, i + 1, left - 1),
+      done => false,
+    }
   } else if plain {
     vgrep.has_capital(p, plain, i + 1, left - 1)
   } else if c == '\\' {
     match regex.escape_at(p, i + 1) {
-      char(c, j) => 'A' <= c && c <= 'Z' || vgrep.has_capital(p, plain, j, left - 1),
+      char(c, j) => unicode.is_upper(c) || vgrep.has_capital(p, plain, j, left - 1),
       kind(_, j) => vgrep.has_capital(p, plain, j, left - 1),
       look(_, j) => vgrep.has_capital(p, plain, j, left - 1),
       back => vgrep.has_capital(p, plain, i + 2, left - 1),
@@ -158,12 +165,21 @@ proc vgrep.is_word(ref p: Str, plain: Bool) -> Bool {
   }
 }
 
-// Whether the expressions are words, and so many that words.vow finds them faster than one expression.
-proc vgrep.are_words(ref v: vec.Vec(Str), plain: Bool) -> Bool {
+// Whether `s` has a byte that is not ASCII at `i` or later.
+fn vgrep.is_foreign(ref s: Str, i: i64) -> Bool where 0 <= i decreases Str.len(s) - i {
+  i < Str.len(s) && (127 < s[i] || vgrep.is_foreign(s, i + 1))
+}
+
+// Whether the expressions are words, and so many that words.vow finds them faster than one expression. With `fold` it knows the letters of ASCII only.
+proc vgrep.are_words(ref v: vec.Vec(Str), plain: Bool, fold: Bool) -> Bool {
   vgrep.few() < vec.len(v)
     && loop (i: i64 = 0) -> Bool where 0 <= i {
       if i < vec.len(v) {
-        if vgrep.is_word(v[i], plain) { continue(i + 1) } else { break(false) }
+        if vgrep.is_word(v[i], plain) && !(fold && vgrep.is_foreign(v[i], 0)) {
+          continue(i + 1)
+        } else {
+          break(false)
+        }
       } else {
         break(true)
       }
@@ -783,12 +799,16 @@ proc main() -> i64 {
         std.print_line(t);
         0
       } else {
-        let many = vgrep.are_words(patterns, plain);
+        let many = vgrep.are_words(patterns, plain, fold);
         let r = if many {
           regex.compile("")
         } else if plain || vec.len(patterns) == 1 && how == 0 || vgrep.all_whole(patterns) {
           let p = vgrep.joined(patterns, plain, how);
-          let r = regex.compile_with(p, fold, true);
+          let r = if fold {
+            regex.compile_folded(p, true)
+          } else {
+            regex.compile_with(p, false, true)
+          };
           Str.drop(p);
           r
         } else {
