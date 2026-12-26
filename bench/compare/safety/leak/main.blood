@@ -1,0 +1,11 @@
+// A cycle cannot be built from boxes. A shared value has to be released, and here it is not.
+namespace prog
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let sum: u64 = 0
+    for _ in 0..200u64 {
+        let a = Shared.new(Vec.filled<u8>(1048576, 1))
+        sum += 1
+    }
+    std.sys.Stdio.write_out("$sum\n")?
+}

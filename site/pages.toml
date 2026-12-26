@@ -452,6 +452,13 @@ from = ["bench/safety/README.md"]
 
 [[page]]
 group = "Internals"
+title = "Vow and other languages"
+url = "compare"
+about = "Speed, size, compilers, mistakes and features next to Blood, Rust, C, Python and Rattle, beginning with where Vow is behind."
+from = ["docs/COMPARE.md"]
+
+[[page]]
+group = "Internals"
 title = "Benchmarks"
 url = "benchmarks"
 about = "Speed, size and memory against C, Rust, C#, JavaScript and Python, with what Vow loses."

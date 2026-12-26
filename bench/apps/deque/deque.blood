@@ -1,0 +1,43 @@
+// The same with `std.VecDeque` of Blood.
+namespace deque
+
+@derive(Copy)
+struct Pair { at: i64, value: i64 }
+
+fn next(x: i64) -> i64 { (x * 1366 + 150889) % 714025 }
+
+fn sliding(n: i64, width: i64) -> i64 {
+    let d = std.VecDeque.new<Pair>()
+    let x: i64 = 5
+    let sum: i64 = 0
+    for i in 0..n {
+        x = next(x)
+        while true {
+            let smaller = if d.back() is .Some(b) { b.value <= x } else { false }
+            if !smaller { break }
+            let _ = d.pop_back()
+        }
+        d.push_back(Pair { at: i, value: x })
+        let first = Pair { at: i, value: x }
+        if d.front() is .Some(p) { first = Pair { at: p.at, value: p.value } }
+        if first.at <= i - width { let _ = d.pop_front() }
+        sum += first.value
+    }
+    sum
+}
+
+fn walk(steps: i64, size: i64) -> i64 {
+    let d = std.VecDeque.new<i64>()
+    for i in 0..size { d.push_back(i) }
+    let sum: i64 = 0
+    for i in 0..steps {
+        let .Some(x) = d.pop_front() else { break }
+        sum = sum.wrapping_mul(3) ^ x
+        d.push_back(x.wrapping_add(i))
+    }
+    sum
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${sliding(20000000, 1000)}\n${walk(50000000, 1000)}\n${walk(20000000, 1000000)}\n")?
+}

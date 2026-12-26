@@ -1,0 +1,11 @@
+namespace prog
+
+fn work(mut counts: Vec<u64>) { for i in 0..20000000u64 { counts[i % 4] += 1 } }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let counts = Vec.filled<u64>(4, 0)
+    provide { std.tasks.PoolTasks } {
+        let _ = all { work(mut counts), work(mut counts) }
+    }
+    std.sys.Stdio.write_out("${counts[0] + counts[1] + counts[2] + counts[3]}\n")?
+}

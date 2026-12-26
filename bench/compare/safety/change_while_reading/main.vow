@@ -1,0 +1,10 @@
+import "std/vec.vow";
+
+proc grow(ref first: vec.Vec(i64), v: vec.Vec(i64)) -> vec.Vec(i64) { vec.push(v, vec.len(first)) }
+
+proc main() {
+  let v = vec.push(vec.new(i64), 1);
+  let v = grow(v, v);
+  io.print_i64(vec.len(v));
+  vec.drop(v);
+}

@@ -1,0 +1,6 @@
+namespace prog
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let count = std.os.args().len()
+    std.sys.Stdio.write_out("${100 / count}\n")?
+}

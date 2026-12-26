@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 
 BENCH = os.path.dirname(os.path.abspath(__file__))
@@ -22,7 +23,7 @@ APPS_DIR = os.path.join(BENCH, "apps")
 APPS = ["sieve", "matmul", "json", "wordcount", "vm", "trees", "queens", "life", "editdist", "path",
         "nbody", "mandelbrot", "wc", "maps", "sorting", "blur", "saxpy"]
 LANGS = ["vow", "vow-wasm", "c-O2", "c-O3", "c-tuned", "c-native", "gcc-O2", "rust", "rust-tuned", "cs", "node", "bun", "deno",
-         "python", "c-wasm", "vow-tuned", "c-O3-native", "vow-tuned-wasm", "c-wasm-simd", "c-tuned-wasm", "vow-simd"]
+         "python", "c-wasm", "vow-tuned", "c-O3-native", "vow-tuned-wasm", "c-wasm-simd", "c-tuned-wasm", "vow-simd", "blood"]
 # The tuned ports: NAME.EXT where there is one, else the plain port.
 TUNED = {"vow-tuned": "tuned.vow", "vow-tuned-wasm": "tuned.vow", "rust-tuned": "tuned.rs", "c-tuned": "tuned.c",
          "c-native": "tuned.c", "c-tuned-wasm": "tuned.c", "vow-simd": "simd.vow"}
@@ -32,6 +33,7 @@ MACOS = sys.platform == "darwin"
 # The native target of this machine.
 NATIVE = "macos-arm64" if MACOS else "linux-arm64" if platform.machine() == "aarch64" else "linux-x86_64"
 VOW = os.path.abspath(os.environ.get("VOW", os.path.join(ROOT, "target", "release", "vow")))
+BLOOD = os.path.abspath(os.environ["BLOOD"]) if "BLOOD" in os.environ else shutil.which("blood")
 WASM_LOADER = os.path.join(ROOT, "crates", "cli", "tests", "run_wasm.mjs")
 
 # C for Wasm: the few functions of the C library that the apps use, as there is none for it.
@@ -92,6 +94,7 @@ FLAGS = {
     "c-wasm": "clang -O2 --target=wasm32 -mbulk-memory, wasm/libc.c; node run_wasm.mjs",
     "vow-tuned": f"vow build --target {NATIVE} --no-cache, NAME.tuned.vow (NAME.vow where there is none)",
     "vow-simd": f"vow build --target {NATIVE} --no-cache, NAME.simd.vow (NAME.vow where there is none)",
+    "blood": "blood build (overflow checked, for x86-64-v3 on x86-64, as is its default), its cache empty",
     "c-O3-native": "clang -O3 -march=native",
     "vow-tuned-wasm": "vow build --target wasm --no-cache, NAME.tuned.vow (NAME.vow where there is none); node run_wasm.mjs",
     "c-wasm-simd": "clang -O3 --target=wasm32 -mbulk-memory -msimd128, wasm/libc.c; node run_wasm.mjs",
@@ -136,11 +139,11 @@ def port(app, lang, ext):
     return source(app, ext if lang not in TUNED or untuned(app, lang) else TUNED[lang])
 
 
-def timed(command, cwd):
+def timed(command, cwd, env=ENV):
     """Runs a build command; returns (CPU seconds of it and its children, its output)."""
     log = os.path.join(cwd, "build.log")
     with open(log, "wb") as out:
-        process = subprocess.Popen(command, cwd=cwd, env=ENV, stdout=out, stderr=out)
+        process = subprocess.Popen(command, cwd=cwd, env=env, stdout=out, stderr=out)
         _, status, usage = os.wait4(process.pid, 0)
         process.returncode = os.waitstatus_to_exitcode(status)
     with open(log, "rb") as f:
@@ -202,6 +205,13 @@ def build(app, lang, out, arguments):
     elif lang in ("rust", "rust-tuned"):
         command = ["rustc", "--edition", "2021", "--crate-name", app, "-C", "opt-level=3", port(app, lang, "rs"), "-o", binary]
         run = [binary]
+    elif lang == "blood":
+        # Blood builds packages.
+        with open(os.path.join(directory, "package.blood"), "w") as f:
+            f.write(f'Package {{ name: "{app}", version: "0.1.0" }}\n')
+        shutil.copy(source(app, "blood"), directory)
+        command = [BLOOD, "build", f"{app}.main", "-o", binary]
+        run = [binary]
     elif lang == "cs":
         project = os.path.join(directory, f"{app}.csproj")
         with open(project, "w") as f:
@@ -233,10 +243,12 @@ def build(app, lang, out, arguments):
 
     compile_seconds = None
     if command:
-        compile_seconds, _ = timed(command, directory)
+        # What an earlier build left in Blood's cache is not used. It has to be outside of the checkout.
+        with tempfile.TemporaryDirectory(prefix="vow-bench-") as cache:
+            compile_seconds, _ = timed(command, directory, dict(ENV, BLOOD_CACHE_DIR=cache) if lang == "blood" else ENV)
         size = os.path.getsize(binary)
     result = {"run": run + arguments, "compile_cpu_s": compile_seconds, "binary_bytes": size}
-    native = lang.startswith(("c-", "gcc-", "rust")) and lang not in ENGINES
+    native = lang.startswith(("c-", "gcc-", "rust", "blood")) and lang not in ENGINES
     if size is not None and native:  # Vow's has no symbols
         result["stripped_bytes"] = stripped_size(binary, directory)
     return result
@@ -256,11 +268,11 @@ MACOS_EVENTS = {"cycles elapsed": ("cycles", 1), "instructions retired": ("instr
                 "maximum resident set size": ("rss_kb", 1 / 1024)}
 
 
-def measure_macos(lang, command, scratch):
+def measure_macos(lang, command, scratch, accept=(0,)):
     """The same, with cycles and instructions of the kernel for the process, too."""
     log = os.path.join(scratch, "time.txt")
     done = subprocess.run(["/usr/bin/time", "-l", "-o", log] + command, cwd=scratch, env=ENV, capture_output=True, timeout=RUN_TIMEOUT)
-    if done.returncode != 0:
+    if done.returncode not in accept:
         raise RuntimeError(f"{' '.join(command)} exited {done.returncode}: {done.stderr.decode(errors='replace')[-2000:]}")
     sample = {}
     with open(log) as f:
@@ -277,17 +289,17 @@ def measure_macos(lang, command, scratch):
     return sample, program_output(lang, done.stdout)
 
 
-def measure(lang, command, scratch):
-    """One run: user-mode cycles and instructions, user seconds, peak RSS, output."""
+def measure(lang, command, scratch, accept=(0,)):
+    """One run: user-mode cycles and instructions, user seconds, peak RSS, output. `accept`: the exit statuses that are no failure."""
     os.makedirs(scratch, exist_ok=True)
     if MACOS:
-        return measure_macos(lang, command, scratch)
+        return measure_macos(lang, command, scratch, accept)
     stats = os.path.join(scratch, "perf.csv")
     memory = os.path.join(scratch, "rss.txt")
     full = ["perf", "stat", "-x", ",", "-o", stats, "-e", "cycles:u,instructions:u,user_time", "--",
             "/usr/bin/time", "-o", memory, "-f", "%M"] + command
     done = subprocess.run(full, cwd=scratch, env=ENV, capture_output=True, timeout=RUN_TIMEOUT)
-    if done.returncode != 0:
+    if done.returncode not in accept:
         raise RuntimeError(f"{' '.join(command)} exited {done.returncode}: {done.stderr.decode(errors='replace')[-2000:]}")
     sample = {}
     with open(stats) as f:
@@ -418,6 +430,8 @@ def versions(langs):
         if shutil.which(command[0]):
             done = subprocess.run(command, capture_output=True, text=True, env=ENV)
             found[name] = (done.stdout or done.stderr).strip().split("\n")[0]
+    if "blood" in langs:
+        found["blood"] = subprocess.run([BLOOD, "--version"], capture_output=True, text=True, env=ENV).stdout.strip()
     if any(lang.startswith("vow") for lang in langs):
         with open(VOW, "rb") as f:
             digest = hashlib.sha256(f.read()).hexdigest()
@@ -454,7 +468,7 @@ def main():
         sys.exit("--runs must be at least 1")
     out = os.path.abspath(args.out)
 
-    missing = [l for l in langs if l in NEEDS and not shutil.which(NEEDS[l])]
+    missing = [l for l in langs if (l in NEEDS and not shutil.which(NEEDS[l])) or (l == "blood" and not BLOOD)]
     if missing:
         print(f"skipped, not installed: {', '.join(missing)}", file=sys.stderr)
         langs = [l for l in langs if l not in missing]

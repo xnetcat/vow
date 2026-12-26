@@ -1,0 +1,31 @@
+// Sorts five million numbers, three times, each time others.
+import "std/sort.vow";
+import "std/vec.vow";
+
+proc round(seed: i64) -> i64 {
+  let v = loop (i: i64 = 0, x: i64 = seed, v: vec.Vec(i64) = vec.new()) -> vec.Vec(i64) {
+    if i < 5000000 {
+      let x = x * 6364136223846793005 + 1442695040888963407;
+      continue(i + 1, x, vec.push(v, i64.shr_u(x, 20)))
+    } else {
+      break(v)
+    }
+  };
+  let v = sort.vec(v, fn(ref a, ref b) => a <= b);
+  let h = loop (i: i64 = 0, h: i64 = 0) -> i64 {
+    if 0 <= i && i < vec.len(v) { continue(i + 1, h * 31 + v[i]) } else { break(h) }
+  };
+  vec.drop(v);
+  h
+}
+
+proc main() -> i64 {
+  loop (k: i64 = 1) -> i64 {
+    if k <= 3 {
+      io.print_i64(round(k));
+      continue(k + 1)
+    } else {
+      break(0)
+    }
+  }
+}

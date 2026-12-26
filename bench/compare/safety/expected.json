@@ -1,0 +1,202 @@
+{
+ "oob_read": {
+  "blood": "stopped at run time",
+  "c": "silently wrong",
+  "c-sanitized": "stopped at run time",
+  "python": "stopped at run time",
+  "rust": "stopped at run time",
+  "vow": "compile error E2035"
+ },
+ "oob_write": {
+  "blood": "stopped at run time",
+  "c": "silently wrong",
+  "c-sanitized": "reported, continued",
+  "python": "stopped at run time",
+  "rust": "stopped at run time",
+  "vow": "compile error E2035"
+ },
+ "use_after_free": {
+  "blood": "compile error use_after_move",
+  "c": "silently wrong",
+  "c-sanitized": "stopped at run time",
+  "python": "cannot be written",
+  "rust": "compile error E0382",
+  "vow": "compile error E2501"
+ },
+ "double_free": {
+  "blood": "compile error use_after_move",
+  "c": "stopped at run time",
+  "c-sanitized": "stopped at run time",
+  "python": "cannot be written",
+  "rust": "compile error E0382",
+  "vow": "compile error E2502"
+ },
+ "leak": {
+  "blood": "compile error linear_not_consumed",
+  "c": "not noticed",
+  "c-sanitized": "stopped at run time",
+  "python": "not noticed",
+  "rust": "not noticed",
+  "vow": "compile error E2503"
+ },
+ "null": {
+  "blood": "compile error non_exhaustive_match",
+  "c": "silently wrong",
+  "c-sanitized": "stopped at run time",
+  "python": "stopped at run time",
+  "rust": "stopped at run time",
+  "vow": "compile error E2017"
+ },
+ "div_zero": {
+  "blood": "stopped at run time",
+  "c": "stopped at run time",
+  "c-sanitized": "stopped at run time",
+  "python": "stopped at run time",
+  "rust": "stopped at run time",
+  "vow": "compile error E2035"
+ },
+ "overflow_index": {
+  "blood": "stopped at run time",
+  "c": "silently wrong",
+  "c-sanitized": "stopped at run time",
+  "python": "cannot be written",
+  "rust": "stopped at run time",
+  "vow": "compile error E2035"
+ },
+ "overflow_value": {
+  "blood": "stopped at run time",
+  "c": "silently wrong",
+  "c-sanitized": "reported, continued",
+  "python": "cannot be written",
+  "rust": "silently wrong",
+  "vow": "silently wrong"
+ },
+ "missing_case": {
+  "blood": "compile error non_exhaustive_match",
+  "c": "silently wrong",
+  "c-sanitized": "silently wrong",
+  "python": "silently wrong",
+  "rust": "compile error E0004",
+  "vow": "compile error E2017"
+ },
+ "recursion": {
+  "blood": "stopped at run time",
+  "c": "silently wrong",
+  "c-sanitized": "stopped at run time",
+  "python": "stopped at run time",
+  "rust": "silently wrong",
+  "vow": "not noticed"
+ },
+ "loop": {
+  "blood": "not noticed",
+  "c": "silently wrong",
+  "c-sanitized": "not noticed",
+  "python": "not noticed",
+  "rust": "not noticed",
+  "vow": "not noticed"
+ },
+ "data_race": {
+  "blood": "compile error worker_violation",
+  "c": "silently wrong",
+  "c-sanitized": "silently wrong",
+  "python": "silently wrong",
+  "rust": "compile error E0499",
+  "vow": "compile error E2502"
+ },
+ "wrong_algorithm": {
+  "blood": "stopped at run time",
+  "c": "stopped at run time",
+  "c-sanitized": "stopped at run time",
+  "python": "stopped at run time",
+  "rust": "stopped at run time",
+  "vow": "compile error E2035"
+ },
+ "uninit": {
+  "blood": "cannot be written",
+  "c": "silently wrong",
+  "c-sanitized": "silently wrong",
+  "python": "stopped at run time",
+  "rust": "compile error E0381",
+  "vow": "cannot be written"
+ },
+ "dangling_view": {
+  "blood": "compile error view_escapes",
+  "c": "silently wrong",
+  "c-sanitized": "stopped at run time",
+  "python": "cannot be written",
+  "rust": "compile error E0515",
+  "vow": "cannot be written"
+ },
+ "change_while_reading": {
+  "blood": "compile error aliased_loop_source",
+  "c": "silently wrong",
+  "c-sanitized": "stopped at run time",
+  "python": "silently wrong",
+  "rust": "compile error E0502",
+  "vow": "compile error E2507"
+ },
+ "narrowing": {
+  "blood": "silently wrong",
+  "c": "silently wrong",
+  "c-sanitized": "silently wrong",
+  "python": "stopped at run time",
+  "rust": "silently wrong",
+  "vow": "compile error E2035"
+ },
+ "ignored_error": {
+  "blood": "compile error unhandled_failure",
+  "c": "silently wrong",
+  "c-sanitized": "silently wrong",
+  "python": "stopped at run time",
+  "rust": "silently wrong",
+  "vow": "silently wrong"
+ },
+ "deep_recursion": {
+  "blood": "stopped at run time",
+  "c": "stopped at run time",
+  "c-sanitized": "stopped at run time",
+  "python": "stopped at run time",
+  "rust": "stopped at run time",
+  "vow": "stopped at run time"
+ },
+ "deadlock": {
+  "blood": "not noticed",
+  "c": "not noticed",
+  "c-sanitized": "not noticed",
+  "python": "not noticed",
+  "rust": "not noticed",
+  "vow": "not noticed"
+ },
+ "closed_file": {
+  "blood": "compile error use_after_move",
+  "c": "silently wrong",
+  "c-sanitized": "silently wrong",
+  "python": "stopped at run time",
+  "rust": "compile error E0382",
+  "vow": "compile error E2501"
+ },
+ "file_left_open": {
+  "blood": "compile error linear_not_consumed",
+  "c": "not noticed",
+  "c-sanitized": "not noticed",
+  "python": "cannot be written",
+  "rust": "cannot be written",
+  "vow": "compile error E2503"
+ },
+ "utf8_cut": {
+  "blood": "stopped at run time",
+  "c": "silently wrong",
+  "c-sanitized": "silently wrong",
+  "python": "cannot be written",
+  "rust": "stopped at run time",
+  "vow": "silently wrong"
+ },
+ "reversed_slice": {
+  "blood": "stopped at run time",
+  "c": "stopped at run time",
+  "c-sanitized": "stopped at run time",
+  "python": "silently wrong",
+  "rust": "stopped at run time",
+  "vow": "silently wrong"
+ }
+}

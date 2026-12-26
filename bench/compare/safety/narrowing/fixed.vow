@@ -1,0 +1,11 @@
+proc input() -> i64 {
+  loop (i: i64 = 0) -> i64 { if i < 300 { continue(i + 1) } else { break(i) } }
+}
+
+proc main() {
+  let header = Bytes.new(1, 0);
+  let n = input();
+  let header = if 0 <= n && n < 256 { Bytes.set(header, 0, n) } else { header };
+  io.print_i64(Bytes.get(header, 0));
+  Bytes.drop(header);
+}
