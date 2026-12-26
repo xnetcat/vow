@@ -1,0 +1,24 @@
+-- An index made for rows that are there: in one run over many pages, with long entries, and unique.
+create table a(id integer primary key, n int, s text);
+insert into a(n, s) with recursive k(i) as (select 1 union all select i + 1 from k where i < 3000) select i * 7919 % 3001, 'row ' || (i % 700) from k;
+insert into a(n, s) values (-1, replace(hex(zeroblob(4000)), '0', 'z')), (null, replace(hex(zeroblob(900)), '0', 'a')), (null, null);
+create index a_n on a(n);
+create index a_s on a(s desc, n);
+create unique index a_u on a(n);
+create unique index a_twice on a(s);
+create unique index a_twice on a(s, n);
+pragma integrity_check;
+select n, length(s) from a where n < 5 order by n;
+select count(*), min(n), max(n) from a where s = 'row 5';
+select id, n from a where s = 'row 5' and n > 2000 order by n;
+insert into a(n) values (77);
+insert into a(n) values (null);
+insert into a(n, s) values (5000, 'row 5');
+delete from a where n % 2 = 0;
+pragma integrity_check;
+select count(*) from a where n > 0;
+create unique index a_same on a(n is null);
+drop index a_n;
+create index a_n on a(n) where n > 2990;
+select n from a where n > 2990 order by n desc;
+pragma integrity_check;

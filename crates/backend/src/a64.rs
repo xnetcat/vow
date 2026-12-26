@@ -72,6 +72,9 @@ pub(crate) enum Cc {
     /// Negative, and not. After `fcmp`: less, and its opposite, which holds for a NaN.
     Mi = 4,
     Pl = 5,
+    /// The exact result has a sign bit too many, and not.
+    Vs = 6,
+    Vc = 7,
     /// Without sign: greater, and at most. After `fcmp` `Ls` is at most, and `Hi` its
     /// opposite, which holds for a NaN.
     Hi = 8,
@@ -87,6 +90,8 @@ impl Cc {
         match self {
             Cc::Eq => Cc::Ne,
             Cc::Ne => Cc::Eq,
+            Cc::Vs => Cc::Vc,
+            Cc::Vc => Cc::Vs,
             Cc::Hs => Cc::Lo,
             Cc::Lo => Cc::Hs,
             Cc::Mi => Cc::Pl,

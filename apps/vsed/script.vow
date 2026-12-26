@@ -1,0 +1,931 @@
+// The script: from its text to a list of commands.
+import "pkg:posix/posix.vow";
+import "std/fs.vow";
+import "std/map.vow";
+
+// ----- Commands -----
+
+type vsed.Addr {
+  none,
+  line(n: i64),
+  step(first: i64, step: i64),
+  last,
+  regex(re: i64),
+  plus(n: i64),
+  multiple(n: i64),
+}
+
+// `op` is the letter. `x` and `y` are numbers of a text, a file, a substitution, the exit status or the command to go on with, by the
+// kind of the command. `pair`: the number of the range, whose state the machine keeps.
+type vsed.Cmd { cmd(op: i64, a: vsed.Addr, b: vsed.Addr, not: Bool, x: i64, y: i64, pair: i64) }
+
+// The parts `first..last` are what comes for a match. `print`: how often `p` was given. `file`: where it is written to, or -1.
+type vsed.Sub { sub(re: i64, first: i64, last: i64, nth: i64, all: Bool, print: i64, file: i64) }
+
+// A text, the group `k`, or a change of the size of letters: `L`, `U`, `E`, `l`, `u`.
+type vsed.Part { text(k: i64), group(k: i64), size(how: i64) }
+
+type vsed.Jump { jump(cmd: i64, name: i64) }
+
+// What a regular expression was made of. `text` is its text.
+type vsed.Source { source(text: i64, fold: Bool, lines: Bool, extended: Bool) }
+
+// Files that are written to are in `files`; number 0 is the output and number 1 the errors.
+type vsed.Program : Own {
+  program(
+    cmds: vec.Vec(vsed.Cmd), regs: vec.Vec(posix.Regex), texts: vec.Vec(Str),
+    subs: vec.Vec(vsed.Sub), parts: vec.Vec(vsed.Part), files: vec.Vec(Str), labels: map.Map(i64),
+    jumps: vec.Vec(vsed.Jump), open: vec.Vec(i64), pairs: i64, sources: vec.Vec(vsed.Source)
+  ),
+}
+
+fn vsed.empty() -> vsed.Program {
+  let files = vec.push(vec.push(vec.new(Str), "/dev/stdout"), "/dev/stderr");
+  vsed.Program.program(
+    vec.new(), vec.new(), vec.new(), vec.new(), vec.new(), files, map.new(i64), vec.new(),
+    vec.new(), 0, vec.new()
+  )
+}
+
+fn vsed.free(p: vsed.Program) -> Unit {
+  match p {
+    program(cmds, regs, texts, subs, parts, files, labels, jumps, open, _, sources) => {
+      let _ = vec.drop(sources);
+      let _ = vec.drop(cmds);
+      let _ = vec.free_all(regs, posix.free);
+      let _ = vec.free_all(texts, Str.drop);
+      let _ = vec.drop(subs);
+      let _ = vec.drop(parts);
+      let _ = vec.free_all(files, Str.drop);
+      let _ = map.free(labels, fn(n) => Unit.unit);
+      let _ = vec.drop(jumps);
+      vec.drop(open)
+    },
+  }
+}
+
+// `lines`: whether the flag `M` means something. Lines that end with a zero byte have no other lines in them.
+type vsed.How { how(extended: Bool, posix: Bool, sandbox: Bool, utf8: Bool, lines: Bool) }
+
+// `why` is "" as long as there is no error; then `i` is how much of the script was read. `at`: no place in the script is to blame.
+type vsed.Step : Own { step(p: vsed.Program, i: i64, why: Str, nowhere: Bool) }
+
+fn vsed.on(p: vsed.Program, i: i64) -> vsed.Step { vsed.Step.step(p, i, "", false) }
+fn vsed.wrong(p: vsed.Program, i: i64, why: Str) -> vsed.Step { vsed.Step.step(p, i, why, false) }
+
+fn vsed.add_text(p: vsed.Program, s: Str) -> vsed.Program {
+  p with { texts = vec.push(p.texts, s) }
+}
+
+// ----- Pieces of the script -----
+
+fn vsed.is_blank(b: i64) -> Bool { b == ' ' || b in 9..=13 && b != 10 }
+
+fn vsed.skip_blanks(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) { if vsed.is_blank(s[i]) { vsed.skip_blanks(s, i + 1) } else { i } } else { i }
+}
+
+fn vsed.blanks(ref s: Str, i: i64) -> i64 { if 0 <= i { vsed.skip_blanks(s, i) } else { i } }
+
+type vsed.Number { number(n: i64, next: i64) }
+
+fn vsed.number(ref s: Str, i: i64, n: i64) -> vsed.Number where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let d = s[i] - '0';
+    if d in 0..10 {
+      vsed.number(s, i + 1, if n < 100000000000000000 { 10 * n + d } else { n })
+    } else {
+      vsed.Number.number(n, i)
+    }
+  } else {
+    vsed.Number.number(n, i)
+  }
+}
+
+fn vsed.number_at(ref s: Str, i: i64) -> vsed.Number {
+  if 0 <= i { vsed.number(s, i, 0) } else { vsed.Number.number(0, i) }
+}
+
+type vsed.Cut : Own { cut(s: Str, next: i64), endless(at: i64) }
+
+// The end of the set `[..]` whose content begins at `i`: the place of its `]`, or -1.
+proc vsed.set_end(ref s: Str, i: i64) -> i64 {
+  let i = if text.byte_at(s, i) == '^' { i + 1 } else { i };
+  loop (i: i64 = if text.byte_at(s, i) == ']' { i + 1 } else { i }) -> i64 {
+    let c = text.byte_at(s, i);
+    let d = text.byte_at(s, i + 1);
+    if c < 0 || c == 10 {
+      break(-1)
+    } else if c == ']' {
+      break(i)
+    } else if c == '[' && (d == ':' || d == '.' || d == '=') {
+      let end = loop (k: i64 = i + 2) -> i64 {
+        let b = text.byte_at(s, k);
+        if b < 0 || b == 10 {
+          break(-1)
+        } else if b == d && text.byte_at(s, k + 1) == ']' {
+          break(k + 2)
+        } else {
+          continue(k + 1)
+        }
+      };
+      if end < 0 { break(-1) } else { continue(end) }
+    } else {
+      continue(i + 1)
+    }
+  }
+}
+
+// What stands from `i` on before the next `end`. A backslash in front of `end` goes away. In an expression the ends inside of a set do not
+// count, and `\n` is a line feed.
+proc vsed.until(ref s: Str, i: i64, end: i64, expression: Bool) -> vsed.Cut {
+  loop (i: i64 = i, r: Str = "", set: i64 = -1) -> vsed.Cut {
+    let c = text.byte_at(s, i);
+    let d = text.byte_at(s, i + 1);
+    if c < 0 || c == 10 {
+      Str.drop(r);
+      break(vsed.Cut.endless(i))
+    } else if c == '\\' && i != set {
+      if d < 0 {
+        Str.drop(r);
+        break(vsed.Cut.endless(i + 1))
+      } else if d == end && (expression || d != '&') {
+        continue(i + 2, text.push_byte(r, d), if set == i + 1 { -1 } else { set })
+      } else if i < set {
+        continue(i + 1, text.push_byte(r, c), set)
+      } else if d == 10 {
+        continue(i + 2, text.push_byte(r, d), set)
+      } else if expression && d == 'n' {
+        continue(i + 2, text.push_byte(r, 10), set)
+      } else {
+        continue(i + 2, text.push_byte(text.push_byte(r, c), d), set)
+      }
+    } else if c == end && set <= i {
+      break(vsed.Cut.cut(r, i + 1))
+    } else if expression && c == '[' && set < i {
+      let set = vsed.set_end(s, i + 1);
+      if set < 0 {
+        // Without its end the expression has none, either.
+        Str.drop(r);
+        break(vsed.Cut.endless(option.or(text.find_byte(s, 10, i), Str.len(s))))
+      } else {
+        continue(i + 1, text.push_byte(r, c), set)
+      }
+    } else {
+      continue(i + 1, text.push_byte(r, c), set)
+    }
+  }
+}
+
+// What a backslash and the byte at `i` stand for in a text: a byte and the place after it. `b` is -1 when it is only the byte itself.
+type vsed.Escape { escape(b: i64, next: i64) }
+
+fn vsed.escape(ref s: Str, i: i64) -> vsed.Escape {
+  let c = text.byte_at(s, i);
+  match (
+    if c == 'w' || c == 'W' || c == 's' || c == 'S' || c == 'b' || c == 'B' {
+      posix.Token.trailing
+    } else {
+      posix.escape(s, i, 0)
+    }
+  ) {
+    char(b, _, next) => vsed.Escape.escape(b, next),
+    _ => vsed.Escape.escape(-1, i + 1),
+  }
+}
+
+// ----- Texts, files and labels -----
+
+// The text of `a`, `c` and `i` from `i` on, up to the end of the line that has no backslash there.
+proc vsed.text(ref s: Str, i: i64) -> vsed.Cut {
+  loop (i: i64 = i, r: Str = "") -> vsed.Cut {
+    let c = text.byte_at(s, i);
+    if c < 0 || c == 10 {
+      break(vsed.Cut.cut(text.push_byte(r, 10), i + 1))
+    } else if c == '\\' {
+      if text.byte_at(s, i + 1) < 0 {
+        continue(i + 1, r)
+      } else {
+        let x = vsed.escape(s, i + 1);
+        continue(x.next, text.push_byte(r, if x.b < 0 { text.byte_at(s, i + 1) } else { x.b }))
+      }
+    } else {
+      continue(i + 1, text.push_byte(r, c))
+    }
+  }
+}
+
+fn vsed.is_label_end(b: i64) -> Bool { b < 0 || b == 10 || b == ';' || vsed.is_blank(b) }
+
+fn vsed.label_end(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    if vsed.is_label_end(s[i]) { i } else { vsed.label_end(s, i + 1) }
+  } else {
+    i
+  }
+}
+
+fn vsed.line_end(ref s: Str, i: i64) -> i64 { option.or(text.find_byte(s, 10, i), Str.len(s)) }
+
+type vsed.File : Own { file(p: vsed.Program, n: i64) }
+
+// The number of the file `name` among those that are written to.
+proc vsed.file(p: vsed.Program, name: Str) -> vsed.File {
+  let n = for i in 0..vec.len(p.files) with n: i64 = -1 {
+    if p.files[i] == name { break(i) } else { n }
+  };
+  if 0 <= n {
+    Str.drop(name);
+    vsed.File.file(p, n)
+  } else {
+    let n = vec.len(p.files);
+    vsed.File.file(p with { files = vec.push(p.files, name) }, n)
+  }
+}
+
+// ----- Expressions -----
+
+type vsed.Regex : Own { regex(p: vsed.Program, n: i64), wrong(p: vsed.Program, why: Str) }
+
+// Number -1 is the last expression that was used.
+proc vsed.regex(
+  p: vsed.Program, s: Str, how: vsed.How, fold: Bool, lines: Bool, find: Bool
+) -> vsed.Regex {
+  if Str.len(s) == 0 {
+    Str.drop(s);
+    if fold || lines {
+      vsed.Regex.wrong(p, "cannot specify modifiers on empty regexp")
+    } else {
+      vsed.Regex.regex(p, -1)
+    }
+  } else {
+    let r = posix.compile_for(
+      s,
+      posix.Options.options(
+        if how.extended { 1 } else { 0 }, fold, lines && how.lines, how.utf8, how.posix, false
+      ),
+      find
+    );
+    match r {
+      error(why) => {
+        Str.drop(s);
+        vsed.Regex.wrong(p, why)
+      },
+      ok(r) => {
+        let n = vec.len(p.regs);
+        let from = vsed.Source.source(vec.len(p.texts), fold, lines && how.lines, how.extended);
+        let p = vsed.add_text(p, s);
+        vsed.Regex.regex(
+          p with { regs = vec.push(p.regs, r), sources = vec.push(p.sources, from) }, n
+        )
+      },
+    }
+  }
+}
+
+// ----- Addresses -----
+
+// `none` when no address begins at `i`.
+type vsed.Address : Own {
+  address(p: vsed.Program, a: vsed.Addr, next: i64),
+  wrong(p: vsed.Program, i: i64, why: Str),
+}
+
+type vsed.Flags { flags(next: i64, fold: Bool, lines: Bool) }
+
+proc vsed.address(
+  p: vsed.Program, ref s: Str, i: i64, how: vsed.How, second: Bool
+) -> vsed.Address {
+  let c = text.byte_at(s, i);
+  if text.is_digit(c) {
+    let number(n, next) = vsed.number_at(s, i);
+    let k = vsed.blanks(s, next);
+    if text.byte_at(s, k) == '~' && !how.posix {
+      let number(step, next) = vsed.number_at(s, vsed.blanks(s, k + 1));
+      vsed.Address.address(
+        p, if step == 0 { vsed.Addr.line(n) } else { vsed.Addr.step(n, step) }, next
+      )
+    } else {
+      vsed.Address.address(p, vsed.Addr.line(n), next)
+    }
+  } else if (c == '+' || c == '~') && second && !how.posix {
+    let number(n, next) = vsed.number_at(s, vsed.blanks(s, i + 1));
+    if next == vsed.blanks(s, i + 1) {
+      vsed.Address.wrong(p, i + 1, "expected number")
+    } else {
+      vsed.Address.address(
+        p, if c == '+' { vsed.Addr.plus(n) } else { vsed.Addr.multiple(n) }, next
+      )
+    }
+  } else if c == '$' {
+    vsed.Address.address(p, vsed.Addr.last, i + 1)
+  } else if c == '/' || c == '\\' {
+    let start = if c == '/' { i + 1 } else { i + 2 };
+    match (
+      if text.byte_at(s, start - 1) < 0 {
+        vsed.Cut.endless(i + 1)
+      } else {
+        vsed.until(s, start, text.byte_at(s, start - 1), true)
+      }
+    ) {
+      endless(at) => vsed.Address.wrong(p, at, "unterminated address regex"),
+      cut(re, next) => {
+        let flags = loop (i: i64 = next, fold: Bool = false, lines: Bool = false) -> vsed.Flags {
+          let c = text.byte_at(s, i);
+          if c == 'I' && !how.posix {
+            continue(i + 1, true, lines)
+          } else if c == 'M' && !how.posix {
+            continue(i + 1, fold, true)
+          } else if vsed.is_blank(c) {
+            continue(i + 1, fold, lines)
+          } else {
+            break(vsed.Flags.flags(i, fold, lines))
+          }
+        };
+        match vsed.regex(p, re, how, flags.fold, flags.lines, false) {
+          wrong(p, why) => vsed.Address.wrong(p, flags.next, why),
+          regex(p, n) => vsed.Address.address(p, vsed.Addr.regex(n), flags.next),
+        }
+      },
+    }
+  } else {
+    vsed.Address.address(p, vsed.Addr.none, i)
+  }
+}
+
+fn vsed.is_none(a: vsed.Addr) -> Bool {
+  match a {
+    none => true,
+    _ => false,
+  }
+}
+
+// ----- Substitution -----
+
+// The parts of what replaces a match, at the end of those of the program; the greatest number of a group in them.
+type vsed.Parts : Own { parts(p: vsed.Program, most: i64) }
+
+proc vsed.parts(p: vsed.Program, ref s: Str, posix: Bool) -> vsed.Parts {
+  let add: proc(p: vsed.Program, lit: Str) -> vsed.Program = proc(
+    p: vsed.Program, lit: Str
+  ) => if Str.len(lit) == 0 {
+    Str.drop(lit);
+    p
+  } else {
+    let n = vec.len(p.texts);
+    p with { texts = vec.push(p.texts, lit), parts = vec.push(p.parts, vsed.Part.text(n)) }
+  };
+  loop (i: i64 = 0, p: vsed.Program = p, lit: Str = "", most: i64 = 0) -> vsed.Parts {
+    let c = text.byte_at(s, i);
+    let d = text.byte_at(s, i + 1);
+    if c < 0 {
+      break(vsed.Parts.parts(add(p, lit), most))
+    } else if c == '&' {
+      let p = add(p, lit);
+      continue(i + 1, p with { parts = vec.push(p.parts, vsed.Part.group(0)) }, "", most)
+    } else if c == '\\' && text.is_digit(d) {
+      let p = add(p, lit);
+      continue(
+        i + 2, p with { parts = vec.push(p.parts, vsed.Part.group(d - '0')) }, "",
+        std.max(most, d - '0')
+      )
+    } else if c == '\\' && !posix && (d == 'L' || d == 'U' || d == 'E' || d == 'l' || d == 'u') {
+      let p = add(p, lit);
+      continue(i + 2, p with { parts = vec.push(p.parts, vsed.Part.size(d)) }, "", most)
+    } else if c == '\\' && 0 <= d {
+      let x = vsed.escape(s, i + 1);
+      continue(x.next, p, text.push_byte(lit, if x.b < 0 { d } else { x.b }), most)
+    } else {
+      continue(i + 1, p, text.push_byte(lit, c), most)
+    }
+  }
+}
+
+type vsed.SubFlags : Own {
+  ok(
+    p: vsed.Program, next: i64, fold: Bool, lines: Bool, all: Bool, nth: i64, print: i64, file: i64
+  ),
+  wrong(p: vsed.Program, i: i64, why: Str),
+}
+
+proc vsed.sub_flags(p: vsed.Program, ref s: Str, i: i64, how: vsed.How) -> vsed.SubFlags {
+  loop (
+    p: vsed.Program = p, i: i64 = i, fold: Bool = false, lines: Bool = false, all: Bool = false,
+    nth: i64 = 0, print: i64 = 0
+  ) -> vsed.SubFlags {
+    let c = text.byte_at(s, i);
+    if c < 0 || c == 10 || c == ';' {
+      break(vsed.SubFlags.ok(p, i + 1, fold, lines, all, nth, print, -1))
+    } else if c == '}' || c == '#' {
+      break(vsed.SubFlags.ok(p, i, fold, lines, all, nth, print, -1))
+    } else if (c == 'i' || c == 'I') && !how.posix {
+      continue(p, i + 1, true, lines, all, nth, print)
+    } else if (c == 'm' || c == 'M') && !how.posix {
+      continue(p, i + 1, fold, true, all, nth, print)
+    } else if c == 'e' && !how.posix {
+      break(
+        vsed.SubFlags.wrong(
+          p, i + 1, "the flag `e' is not supported: a program in Vow cannot start another one"
+        )
+      )
+    } else if c == 'p' {
+      if 0 < print {
+        break(vsed.SubFlags.wrong(p, i + 1, "multiple `p' options to `s' command"))
+      } else {
+        continue(p, i + 1, fold, lines, all, nth, print + 1)
+      }
+    } else if c == 'g' {
+      if all {
+        break(vsed.SubFlags.wrong(p, i + 1, "multiple `g' options to `s' command"))
+      } else {
+        continue(p, i + 1, fold, lines, true, nth, print)
+      }
+    } else if c == 'w' {
+      let from = vsed.blanks(s, i + 1);
+      let end = vsed.line_end(s, from);
+      if how.sandbox {
+        break(vsed.SubFlags.wrong(p, i + 1, "e/r/w commands disabled in sandbox mode"))
+      } else if end <= from {
+        break(vsed.SubFlags.wrong(p, from, "missing filename in r/R/w/W commands"))
+      } else {
+        let file(p, n) = vsed.file(p, text.slice(s, from, end));
+        break(vsed.SubFlags.ok(p, end + 1, fold, lines, all, nth, print, n))
+      }
+    } else if text.is_digit(c) {
+      let number(n, next) = vsed.number_at(s, i);
+      if 0 < nth {
+        break(vsed.SubFlags.wrong(p, i + 1, "multiple number options to `s' command"))
+      } else if n == 0 {
+        break(vsed.SubFlags.wrong(p, next, "number option to `s' command may not be zero"))
+      } else {
+        continue(p, next, fold, lines, all, n, print)
+      }
+    } else if vsed.is_blank(c) {
+      continue(p, i + 1, fold, lines, all, nth, print)
+    } else {
+      break(vsed.SubFlags.wrong(p, i + 1, "unknown option to `s'"))
+    }
+  }
+}
+
+// The `s` at `i - 1`; it adds the command `x`.
+proc vsed.substitution(
+  p: vsed.Program, ref s: Str, i: i64, how: vsed.How, x: vsed.Cmd
+) -> vsed.Step {
+  let end = text.byte_at(s, i);
+  let endless = "unterminated `s' command";
+  if end < 0 || end == 10 || end == '\\' {
+    vsed.wrong(p, if end < 0 { i } else { i + 1 }, endless)
+  } else {
+    match vsed.until(s, i + 1, end, true) {
+      endless(at) => vsed.wrong(p, at, endless),
+      cut(re, next) => match vsed.until(s, next, end, false) {
+        endless(at) => {
+          Str.drop(re);
+          vsed.wrong(p, at, endless)
+        },
+        cut(by, next) => {
+          Str.drop(endless);
+          let first = vec.len(p.parts);
+          let parts(p, most) = vsed.parts(p, by, how.posix);
+          Str.drop(by);
+          let last = vec.len(p.parts);
+          match vsed.sub_flags(p, s, next, how) {
+            wrong(p, i, why) => {
+              Str.drop(re);
+              vsed.wrong(p, i, why)
+            },
+            ok(p, next, fold, lines, all, nth, print, file) => {
+              let read = std.min(next, Str.len(s));
+              match vsed.regex(p, re, how, fold, lines, true) {
+                wrong(p, why) => vsed.wrong(p, read, why),
+                regex(p, n) => {
+                  let groups = if n in 0..vec.len(p.regs) {
+                    match ref p.regs[n] { regex(_, _, _, _, _, _, k, _, _, _, _) => k }
+                  } else {
+                    9
+                  };
+                  if groups < most {
+                    vsed.wrong(p, read, $"invalid reference \\{most} on `s' command's RHS")
+                  } else {
+                    let sub = vsed.Sub.sub(n, first, last, std.max(nth, 1), all, print, file);
+                    let k = vec.len(p.subs);
+                    vsed.on(
+                      p with {
+                        subs = vec.push(p.subs, sub),
+                        cmds = vec.push(p.cmds, x with { x = k }),
+                      },
+                      next
+                    )
+                  }
+                },
+              }
+            },
+          }
+        },
+      },
+    }
+  }
+}
+
+// ----- y -----
+
+// The characters of one side of `y`: `\\`, `\n` and what the texts have, too.
+proc vsed.letters(ref s: Str, utf8: Bool) -> vec.Vec(i64) {
+  loop (i: i64 = 0, v: vec.Vec(i64) = vec.new()) -> vec.Vec(i64) {
+    if Str.len(s) <= i {
+      break(v)
+    } else if text.byte_at(s, i) == '\\' && i + 1 < Str.len(s) {
+      let x = vsed.escape(s, i + 1);
+      if 0 <= x.b {
+        continue(x.next, vec.push(v, x.b))
+      } else {
+        let c = posix.char_at(s, i + 1, utf8);
+        continue(c.next, vec.push(v, c.c))
+      }
+    } else {
+      let c = posix.char_at(s, i, utf8);
+      continue(c.next, vec.push(v, c.c))
+    }
+  }
+}
+
+// `y`: a text of the characters in pairs, each as three bytes.
+proc vsed.pairs(ref a: Str, ref b: Str, utf8: Bool) -> option.Owned(Str) {
+  let x = vsed.letters(a, utf8);
+  let y = vsed.letters(b, utf8);
+  let r = if vec.len(x) != vec.len(y) {
+    option.Owned.none(Str)
+  } else {
+    let push = fn(r: Str, c: i64) => text.push_byte(
+      text.push_byte(text.push_byte(r, i64.shr_u(c, 16)), i64.shr_u(c, 8)), c
+    );
+    option.Owned.some(
+      for i in 0..vec.len(x) with r: Str = "" {
+        if i < vec.len(y) { push(push(r, x[i]), y[i]) } else { r }
+      },
+    )
+  };
+  vec.drop(x);
+  vec.drop(y);
+  r
+}
+
+proc vsed.exchange(p: vsed.Program, ref s: Str, i: i64, how: vsed.How, x: vsed.Cmd) -> vsed.Step {
+  let end = text.byte_at(s, i);
+  let endless = "unterminated `y' command";
+  if end < 0 || end == 10 || end == '\\' {
+    vsed.wrong(p, if end < 0 { i } else { i + 1 }, endless)
+  } else {
+    match vsed.until(s, i + 1, end, false) {
+      endless(at) => vsed.wrong(p, at, endless),
+      cut(a, next) => match vsed.until(s, next, end, false) {
+        endless(at) => {
+          Str.drop(a);
+          vsed.wrong(p, at, endless)
+        },
+        cut(b, next) => {
+          Str.drop(endless);
+          let pairs = vsed.pairs(a, b, how.utf8);
+          Str.drop(a);
+          Str.drop(b);
+          match pairs {
+            none => vsed.wrong(p, next, "strings for `y' command are different lengths"),
+            some(t) => {
+              let k = vec.len(p.texts);
+              let p = vsed.add_text(p, t);
+              vsed.on(p with { cmds = vec.push(p.cmds, x with { x = k }) }, next)
+            },
+          }
+        },
+      },
+    }
+  }
+}
+
+// ----- A command -----
+
+// After a command there may be blanks, and then something has to end it. A `}` stays.
+proc vsed.ended(step: vsed.Step, ref s: Str) -> vsed.Step {
+  let step(p, i, why, nowhere) = step;
+  if 0 < Str.len(why) {
+    vsed.Step.step(p, i, why, nowhere)
+  } else {
+    let k = vsed.blanks(s, i);
+    let c = text.byte_at(s, k);
+    if c < 0 || c == '}' || c == '#' {
+      vsed.Step.step(p, k, why, nowhere)
+    } else if c == 10 || c == ';' {
+      vsed.Step.step(p, k + 1, why, nowhere)
+    } else {
+      Str.drop(why);
+      vsed.wrong(p, k + 1, "extra characters after command")
+    }
+  }
+}
+
+fn vsed.add(p: vsed.Program, x: vsed.Cmd, i: i64) -> vsed.Step {
+  vsed.on(p with { cmds = vec.push(p.cmds, x) }, i)
+}
+
+type vsed.Back : Own { back(v: vec.Vec(i64), x: i64) }
+
+fn vsed.pop(v: vec.Vec(i64)) -> vsed.Back {
+  if 0 < vec.len(v) {
+    let taken(v, x) = vec.pop(v);
+    vsed.Back.back(v, x)
+  } else {
+    vsed.Back.back(v, -1)
+  }
+}
+
+// The command at `i`, after its addresses and `!`.
+proc vsed.command(p: vsed.Program, ref s: Str, i: i64, how: vsed.How, x: vsed.Cmd) -> vsed.Step {
+  let op = text.byte_at(s, i);
+  let next = i + 1;
+  let x = x with { op = op };
+  let plain = !vsed.is_none(x.a);
+  if op < 0 || op == 10 || op == ';' {
+    vsed.wrong(p, std.min(next, Str.len(s)), "missing command")
+  } else if how.posix
+    && (
+      op == 'F' || op == 'z' || op == 'Q' || op == 'R' || op == 'T' || op == 'W' || op == 'e'
+        || op == 'v'
+    ) {
+    let c = text.slice(s, i, next);
+    let why = $"unknown command: `{c}'";
+    Str.drop(c);
+    vsed.wrong(p, next, why)
+  } else if how.posix && !vsed.is_none(x.b)
+    && (op == '=' || op == 'a' || op == 'i' || op == 'l' || op == 'r') {
+    vsed.wrong(p, next, "command only uses one address")
+  } else if op == '#' {
+    if plain {
+      vsed.wrong(p, next, "comments don't accept any addresses")
+    } else {
+      vsed.on(p, vsed.line_end(s, next) + 1)
+    }
+  } else if op == ':' {
+    let from = vsed.blanks(s, next);
+    let end = if 0 <= from { vsed.label_end(s, from) } else { from };
+    if plain {
+      vsed.wrong(p, next, ": doesn't want any addresses")
+    } else if end <= from {
+      vsed.wrong(p, from, "\":\" lacks a label")
+    } else {
+      let name = text.slice(s, from, end);
+      let n = vec.len(p.cmds);
+      let p = p with { labels = map.set(p.labels, name, n) };
+      Str.drop(name);
+      vsed.ended(vsed.on(p, end), s)
+    }
+  } else if op == '{' {
+    let n = vec.len(p.cmds);
+    vsed.add(p with { open = vec.push(p.open, n) }, x, next)
+  } else if op == '}' {
+    if vec.len(p.open) == 0 {
+      vsed.wrong(p, next, "unexpected `}'")
+    } else if plain {
+      vsed.wrong(p, next, "} doesn't want any addresses")
+    } else {
+      let program(cmds, regs, texts, subs, parts, files, labels, jumps, open, pairs, sources) = p;
+      let n = vec.len(cmds);
+      let back(open, k) = vsed.pop(open);
+      let cmds = if k in 0..n { vec.set(cmds, k, cmds[k] with { x = n }) } else { cmds };
+      vsed.ended(
+        vsed.on(
+          vsed.Program.program(
+            cmds, regs, texts, subs, parts, files, labels, jumps, open, pairs, sources
+          ),
+          next
+        ),
+        s
+      )
+    }
+  } else if op == 'a' || op == 'i' || op == 'c' {
+    let k = vsed.blanks(s, next);
+    let c = text.byte_at(s, k);
+    if c < 0 || how.posix && c != '\\' {
+      vsed.wrong(p, std.min(k + 1, Str.len(s)), "expected \\ after `a', `c' or `i'")
+    } else {
+      let after = vsed.blanks(s, k + 1);
+      let from = if c != '\\' {
+        k
+      } else if text.byte_at(s, after) == 10 {
+        after + 1
+      } else {
+        k + 1
+      };
+      if Str.len(s) <= from && c == '\\' {
+        // Without a text it does nothing but what `c` deletes.
+        let k = vec.len(p.texts);
+        vsed.add(vsed.add_text(p, ""), x with { x = k }, from)
+      } else {
+        match vsed.text(s, from) {
+          endless(at) => vsed.wrong(p, at, "missing command"),
+          cut(t, next) => {
+            let k = vec.len(p.texts);
+            vsed.add(vsed.add_text(p, t), x with { x = k }, next)
+          },
+        }
+      }
+    }
+  } else if op == 'r' || op == 'R' || op == 'w' || op == 'W' {
+    let from = vsed.blanks(s, next);
+    let end = vsed.line_end(s, from);
+    if how.sandbox {
+      vsed.wrong(p, next, "e/r/w commands disabled in sandbox mode")
+    } else if end <= from {
+      vsed.wrong(p, from, "missing filename in r/R/w/W commands")
+    } else {
+      let name = text.slice(s, from, end);
+      if op == 'r' {
+        let k = vec.len(p.texts);
+        vsed.add(vsed.add_text(p, name), x with { x = k }, end + 1)
+      } else if op == 'R' {
+        // Every such command with the same file takes the next line of it.
+        let known = for i in 0..vec.len(p.cmds) with known: i64 = -1 {
+          let y = p.cmds[i];
+          if y.op == 'R' && y.x in 0..vec.len(p.texts) {
+            if p.texts[y.x] == name { break(y.x) } else { known }
+          } else {
+            known
+          }
+        };
+        let k = if known < 0 { vec.len(p.texts) } else { known };
+        vsed.add(vsed.add_text(p, name), x with { x = k }, end + 1)
+      } else {
+        let file(p, k) = vsed.file(p, name);
+        vsed.add(p, x with { x = k }, end + 1)
+      }
+    }
+  } else if op == 'b' || op == 't' || op == 'T' {
+    let from = vsed.blanks(s, next);
+    let end = if 0 <= from { vsed.label_end(s, from) } else { from };
+    let name = text.slice(s, from, end);
+    let c = text.byte_at(name, 0);
+    // `b}` ends a block, as `b;` ends a command.
+    let cut = option.or(text.find_byte(name, '}', 0), Str.len(name));
+    let end = from + cut;
+    let name = text.truncate(name, cut);
+    let n = vec.len(p.cmds);
+    if Str.len(name) == 0 {
+      Str.drop(name);
+      vsed.ended(vsed.add(p, x with { x = -1 }, end), s)
+    } else {
+      let k = vec.len(p.texts);
+      let p = vsed.add_text(p with { jumps = vec.push(p.jumps, vsed.Jump.jump(n, k)) }, name);
+      vsed.ended(vsed.add(p, x, end), s)
+    }
+  } else if op == 's' {
+    vsed.substitution(p, s, next, how, x)
+  } else if op == 'y' {
+    vsed.ended(vsed.exchange(p, s, next, how, x), s)
+  } else if op == 'q' || op == 'Q' || op == 'l' || op == 'L' {
+    if (op == 'q' || op == 'Q') && !vsed.is_none(x.b) {
+      vsed.wrong(p, next, "command only uses one address")
+    } else if op == 'L' {
+      vsed.wrong(p, next, "unknown command: `L'")
+    } else {
+      let number(n, end) = vsed.number_at(s, vsed.blanks(s, next));
+      let none = how.posix || end == vsed.blanks(s, next);
+      let end = if how.posix { next } else { end };
+      vsed.ended(vsed.add(p, x with { x = if none && op == 'l' { -1 } else { n } }, end), s)
+    }
+  } else if op == '=' || op == 'd' || op == 'D' || op == 'F' || op == 'g' || op == 'G' || op == 'h'
+    || op == 'H' || op == 'n' || op == 'N' || op == 'p' || op == 'P' || op == 'x' || op == 'z' {
+    vsed.ended(vsed.add(p, x, next), s)
+  } else if op == 'v' {
+    let from = vsed.blanks(s, next);
+    let end = if 0 <= from { vsed.label_end(s, from) } else { from };
+    let number(major, dot) = vsed.number_at(s, from);
+    let number(minor, _) = vsed.number_at(s, dot + 1);
+    if 4 < major || major == 4 && 9 < minor {
+      vsed.wrong(p, end, "expected newer version of sed")
+    } else {
+      vsed.ended(vsed.on(p, end), s)
+    }
+  } else if op == 'e' {
+    vsed.wrong(
+      p, next, "the command `e' is not supported: a program in Vow cannot start another one"
+    )
+  } else {
+    let c = posix.char_at(s, i, true);
+    let shown = text.slice(s, i, c.next);
+    let why = $"unknown command: `{shown}'";
+    Str.drop(shown);
+    vsed.wrong(p, next, why)
+  }
+}
+
+// ----- The script -----
+
+// Addresses, `!` and a command from `i` on.
+proc vsed.item(p: vsed.Program, ref s: Str, i: i64, how: vsed.How) -> vsed.Step {
+  match vsed.address(p, s, i, how, false) {
+    wrong(p, i, why) => vsed.wrong(p, i, why),
+    address(p, a, next) => {
+      let k = vsed.blanks(s, next);
+      let two = !vsed.is_none(a) && text.byte_at(s, k) == ',';
+      let from = vsed.blanks(s, k + 1);
+      match (
+        if two {
+          vsed.address(p, s, from, how, true)
+        } else {
+          vsed.Address.address(p, vsed.Addr.none, k)
+        }
+      ) {
+        wrong(p, i, why) => vsed.wrong(p, i, why),
+        address(p, b, next) => {
+          if two && vsed.is_none(b) {
+            vsed.wrong(p, std.min(from + 1, Str.len(s)), "unexpected `,'")
+          } else {
+            let zero = match a {
+              line(n) => n == 0,
+              _ => false,
+            };
+            let fits = match b {
+              regex(_) => !how.posix,
+              _ => false,
+            };
+            let k = vsed.blanks(s, next);
+            let not = text.byte_at(s, k) == '!';
+            let c = if not { vsed.blanks(s, k + 1) } else { k };
+            if zero && !fits {
+              vsed.wrong(p, std.min(k + 1, Str.len(s)), "invalid usage of line address 0")
+            } else if not && text.byte_at(s, c) == '!' {
+              vsed.wrong(p, c + 1, "multiple `!'s")
+            } else {
+              let n = p.pairs;
+              let x = vsed.Cmd.cmd(0, a, b, not, -1, 0, if two { n } else { -1 });
+              vsed.command(p with { pairs = if two { n + 1 } else { n } }, s, c, how, x)
+            }
+          }
+        },
+      }
+    },
+  }
+}
+
+fn vsed.gaps(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    if vsed.is_blank(s[i]) || s[i] == 10 || s[i] == ';' { vsed.gaps(s, i + 1) } else { i }
+  } else {
+    i
+  }
+}
+
+type vsed.Linked : Own { linked(cmds: vec.Vec(vsed.Cmd), why: Str) }
+
+// The whole script. The numbers of the commands to go on with are filled in at the end.
+proc vsed.parse(ref s: Str, how: vsed.How) -> vsed.Step {
+  let done = loop (p: vsed.Program = vsed.empty(), i: i64 = 0) -> vsed.Step {
+    let i = if 0 <= i { vsed.gaps(s, i) } else { Str.len(s) };
+    if Str.len(s) <= i {
+      break(vsed.on(p, i))
+    } else {
+      let step(p, i, why, nowhere) = vsed.item(p, s, i, how);
+      if Str.len(why) == 0 {
+        Str.drop(why);
+        continue(p, i)
+      } else {
+        break(vsed.Step.step(p, i, why, nowhere))
+      }
+    }
+  };
+  let step(p, i, why, nowhere) = done;
+  if 0 < Str.len(why) {
+    vsed.Step.step(p, i, why, nowhere)
+  } else if 0 < vec.len(p.open) {
+    Str.drop(why);
+    vsed.wrong(p, 0, "unmatched `{'")
+  } else {
+    let program(cmds, regs, texts, subs, parts, files, labels, jumps, open, pairs, sources) = p;
+    let r = loop (k: i64 = 0, cmds: vec.Vec(vsed.Cmd) = cmds, why: Str = why) -> vsed.Linked
+      where 0 <= k {
+      if k < vec.len(jumps) {
+        let j = jumps[k];
+        if j.name in 0..vec.len(texts) && j.cmd in 0..vec.len(cmds) {
+          let to = map.get(labels, texts[j.name], -1);
+          if to < 0 {
+            Str.drop(why);
+            break(vsed.Linked.linked(cmds, $"can't find label for jump to `{texts[j.name]}'"))
+          } else {
+            continue(k + 1, vec.set(cmds, j.cmd, cmds[j.cmd] with { x = to }), why)
+          }
+        } else {
+          continue(k + 1, cmds, why)
+        }
+      } else {
+        break(vsed.Linked.linked(cmds, why))
+      }
+    };
+    let linked(cmds, why) = r;
+    vsed.Step.step(
+      vsed.Program.program(
+        cmds, regs, texts, subs, parts, files, labels, jumps, open, pairs, sources
+      ),
+      i, why, true
+    )
+  }
+}

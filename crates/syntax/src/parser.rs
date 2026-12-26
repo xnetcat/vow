@@ -16,7 +16,7 @@ use crate::patterns::{self, Case, Pattern, Spent};
 use crate::Import;
 use std::rc::Rc;
 use vow_core::builtins::{BOOL, I64, PROC, REFINED, REFINED_VALUE, UNIT, UNIT_UNIT};
-use vow_core::{Diag, FnKind, Link, Mult, Sort, Span};
+use vow_core::{Diag, Ends, FnKind, Link, Mult, Sort, Span};
 
 /// The deepest the parser recurses (parentheses, blocks, arms, `->`, unary `-`, ...).
 /// Operator chains, argument lists and block statements are parsed with loops into flat
@@ -63,6 +63,7 @@ pub enum HeaderKind {
         params: u32,
     },
     Service,
+    Interface,
 }
 
 /// The word before conditions. Not a keyword: it stands only where no name can.
@@ -76,6 +77,16 @@ const ONE_CONDITION_OF_OPERATION: &str =
     "hint: an operation has one condition after `where`; join several with `&&`, or write them as parameters `ghost h: c`";
 /// Starts the services of a proc. Not a keyword.
 const NEEDS: &str = "needs";
+/// These start a declaration where a name follows. None is a keyword.
+const SERVICE: &str = "service";
+const INTERFACE: &str = "interface";
+const INSTANCE: &str = "instance";
+/// A member of an interface that is proved. Not a keyword.
+const LAW: &str = "law";
+/// `ends` and `ends by m`, of a proc; the second one of a loop too.
+const ENDS: &str = "ends";
+const BY: &str = "by";
+const FOREVER: &str = "forever";
 
 /// `let pattern = value else { others };`.
 struct LetPattern {
@@ -202,7 +213,8 @@ pub(crate) fn header_of(d: &Decl) -> Header {
     let (name, kind) = match d {
         Decl::Fn { name, constant: true, decreases, .. } => (name, HeaderKind::Const { table: decreases.is_some() }),
         Decl::Fn { name, kind, params, decreases, .. } => {
-            (name, HeaderKind::Fn { kind: *kind, params: count(params.len()), decreases: decreases.is_some() })
+            let decreases = decreases.is_some() && *kind == FnKind::Total;
+            (name, HeaderKind::Fn { kind: *kind, params: count(params.len()), decreases })
         }
         Decl::Extern { name, kind, params, .. } => (name, HeaderKind::Fn { kind: *kind, params: count(params.len()), decreases: false }),
         Decl::Data { name, params, ctors, .. } => {
@@ -212,6 +224,9 @@ pub(crate) fn header_of(d: &Decl) -> Header {
         Decl::TypeConst { name, params, .. } => (name, HeaderKind::TypeConst { params: count(params.len()) }),
         Decl::Axiom { name, .. } => (name, HeaderKind::Axiom),
         Decl::Service { name, .. } => (name, HeaderKind::Service),
+        Decl::Interface { name, .. } => (name, HeaderKind::Interface),
+        // Never in a group, which is the only place that asks.
+        Decl::Instance(i) => (&i.of, HeaderKind::Interface),
         Decl::Foreign { name, what, .. } => (name, foreign_header(what)),
     };
     Header { name: name.name.clone(), kind }
@@ -258,7 +273,7 @@ pub fn parse_noting(toks: &[Token], diags: &mut Vec<Diag>) -> (Vec<Item>, Vec<Pa
                 p.pos = start + 1;
                 p.recover_import();
             }
-        } else if is_decl_start(p.cur()) || p.at_service() || p.at_bench() || p.at_const() {
+        } else if is_decl_start(p.cur()) || p.at_named() || p.at_bench() || p.at_const() {
             match p.whole_decl() {
                 Ok(d) => items.push(Item::Decl(Box::new(d))),
                 Err(header) => items.push(Item::Failed(header)),
@@ -267,7 +282,7 @@ pub fn parse_noting(toks: &[Token], diags: &mut Vec<Diag>) -> (Vec<Item>, Vec<Pa
             p.group(&mut items);
         } else {
             p.error_expected(
-                "a declaration (`type`, `fn`, `proc`, `rec`, `service`, `const`, `bench`, `axiom`, `extern`, `export` or `builtin`)",
+                "a declaration (`type`, `fn`, `proc`, `rec`, `service`, `interface`, `instance`, `const`, `bench`, `axiom`, `extern`, `export` or `builtin`)",
             );
             p.pos = start + 1;
             p.recover();
@@ -327,7 +342,7 @@ impl<'a> Parser<'a> {
             && !self.at(&Tok::Import)
             && !is_decl_start(self.cur())
             && !self.at_group()
-            && !self.at_service()
+            && !self.at_named()
             && !self.at_bench()
             && !self.at_const()
         {
@@ -450,7 +465,7 @@ impl<'a> Parser<'a> {
         let mut open = 0usize;
         while !self.at(&Tok::Eof) {
             match self.cur() {
-                Tok::Ident(_) if self.at_group() || self.at_service() || self.at_bench() || (open == 0 && self.at_const()) => return,
+                Tok::Ident(_) if self.at_group() || self.at_named() || self.at_bench() || (open == 0 && self.at_const()) => return,
                 Tok::LBrace => {
                     open += 1;
                     self.pos += 1;
@@ -467,17 +482,17 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Whether a group `rec { proc NAME ..` starts here. `rec` alone may be a variable, as in
+    /// Whether a group `rec { proc NAME ..` or `rec { fn NAME ..` starts here. `rec` alone may be a variable, as in
     /// `match rec { .. }`.
     fn at_group(&self) -> bool {
-        let member = matches!((self.peek(2), self.peek(3)), (Tok::Export, _) | (Tok::Proc, Tok::Ident(_)));
+        let member = matches!((self.peek(2), self.peek(3)), (Tok::Export, _) | (Tok::Proc | Tok::Fn, Tok::Ident(_)));
         self.at_word("rec") && *self.peek(1) == Tok::LBrace && member
     }
 
-    /// Whether `service NAME` starts here. Elsewhere `service` is a name, which no other name
-    /// follows.
-    fn at_service(&self) -> bool {
-        self.at_word("service") && matches!(self.peek(1), Tok::Ident(_))
+    /// Whether `service NAME`, `interface NAME` or `instance NAME` starts here. Elsewhere these
+    /// words are names, which no other name follows.
+    fn at_named(&self) -> bool {
+        [SERVICE, INTERFACE, INSTANCE].iter().any(|w| self.at_word(w)) && matches!(self.peek(1), Tok::Ident(_))
     }
 
     /// Whether `bench "name"` starts here. Elsewhere `bench` is a name, which no text follows.
@@ -523,7 +538,13 @@ impl<'a> Parser<'a> {
         self.passed = 0;
         self.header = None;
         self.spent = Spent::default();
+        let members = self.at_word(INTERFACE) || self.at_word(INSTANCE);
         self.decl().map_err(|()| {
+            if members {
+                self.pos = start + 1;
+                self.over_members();
+                return self.header.take();
+            }
             // Step over the declaration's keywords so that recovery does not stop at the `fn`
             // of the same `export fn NAME`, or at the `proc` of `extern "C" proc NAME`.
             let keyword = match (&self.tok_at(start).tok, &self.tok_at(start + 1).tok) {
@@ -538,21 +559,35 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `"rec" "{" (export? proc)+ "}"`, at `rec`. If something in it is wrong, each member is a
+    /// Steps over the rest of an interface or an instance: its members start like declarations.
+    fn over_members(&mut self) {
+        let next = |p: &Self| is_decl_start(p.cur()) || p.at_named() || p.at_bench() || p.at_const() || p.at_group();
+        while !matches!(self.cur(), Tok::Eof | Tok::LBrace) && !next(self) {
+            self.bump();
+        }
+        if self.eat(Tok::LBrace) {
+            self.pos = self.closing_brace();
+            self.eat(Tok::RBrace);
+        }
+        self.recover();
+    }
+
+    /// `"rec" "{" ((export? proc)+ | (export? fn)+) "}"`, at `rec`. If something in it is wrong, each member is a
     /// failed declaration: no body can be checked without the signatures of all.
     fn group(&mut self, items: &mut Vec<Item>) {
         let start = self.bump();
-        if self.expect(Tok::LBrace, "`{` to start the group of procs").is_err() {
+        if self.expect(Tok::LBrace, "`{` to start the group").is_err() {
             return self.recover();
         }
         // An error in a member must not reach the declarations after the group.
         let end = self.closing_brace();
         let (mut members, mut failed, mut stray) = (Vec::new(), false, false);
+        let mut first = None;
         while self.pos < end {
             let export = self.at(&Tok::Export);
             let kind = if export { self.peek(1) } else { self.cur() };
             if !is_decl_start(kind) {
-                let expected = if export { "`proc` after `export`" } else { "a proc or `}`" };
+                let expected = if export { "`proc` or `fn` after `export`" } else { "a proc, a `fn` or `}`" };
                 // Once: what follows is most likely more of the same.
                 if !stray {
                     self.error_expected(expected);
@@ -562,15 +597,13 @@ impl<'a> Parser<'a> {
                 self.bump();
                 self.recover();
             } else {
-                if *kind != Tok::Proc {
-                    self.diags.push(
-                        Diag::new(
-                            codes::GROUP_MEMBER,
-                            self.span(),
-                            format!("a `rec` group holds only procs: expected `proc` or `export proc`, found {}", kind.describe()),
-                        )
-                        .note("only procs may call each other; declare everything else before the group"),
-                    );
+                let wanted = first.get_or_insert_with(|| if *kind == Tok::Fn { Tok::Fn } else { Tok::Proc }).clone();
+                if *kind != wanted {
+                    let (one, all) = if wanted == Tok::Fn { ("fn", "`fn`s") } else { ("proc", "procs") };
+                    let msg = format!("a `rec` group of {all}: expected `{one}` or `export {one}`, found {}", kind.describe());
+                    let note =
+                        "a group holds procs that call each other, or `fn`s with a measure that do; declare everything else before it";
+                    self.diags.push(Diag::new(codes::GROUP_MEMBER, self.span(), msg).note(note));
                     failed = true;
                 }
                 match self.whole_decl() {
@@ -583,10 +616,10 @@ impl<'a> Parser<'a> {
             }
             self.pos = self.pos.min(end);
         }
-        if self.expect(Tok::RBrace, "a proc or `}`").is_err() {
+        if self.expect(Tok::RBrace, "a proc, a `fn` or `}`").is_err() {
             failed = true;
         } else if members.is_empty() && !failed {
-            let message = "an empty `rec` group: expected at least one proc, found `}`";
+            let message = "an empty `rec` group: expected at least one proc or `fn`, found `}`";
             self.diags.push(Diag::new(codes::GROUP_MEMBER, self.since(start), message));
             failed = true;
         }
@@ -632,7 +665,9 @@ impl<'a> Parser<'a> {
             Tok::Axiom => self.axiom_decl(),
             Tok::Extern => self.extern_decl(),
             Tok::Builtin => self.builtin_decl(),
-            _ if self.at_service() => self.service_decl(),
+            _ if self.at_named() && self.at_word(SERVICE) => self.service_decl(),
+            _ if self.at_named() && self.at_word(INTERFACE) => self.interface_decl(),
+            _ if self.at_named() => self.instance_decl(),
             _ if self.at_bench() => self.bench_decl(),
             _ if self.at_const() => self.const_decl(),
             _ => self.fail("a declaration"),
@@ -834,25 +869,179 @@ impl<'a> Parser<'a> {
         self.bump();
         loop {
             out.push(self.condition()?);
-            if !self.eat(Tok::Comma) || matches!(self.cur(), Tok::LBrace | Tok::Decreases | Tok::Semi | Tok::Assign) || self.at_word(NEEDS)
-            {
+            if !self.eat(Tok::Comma) || self.after_conditions() {
                 return Ok(out);
             }
         }
     }
 
+    /// Whether what stands here follows on conditions that end with a comma. `ends` and `forever` can be the names of variables.
+    fn after_conditions(&self) -> bool {
+        let body = matches!(self.peek(1), Tok::LBrace);
+        matches!(self.cur(), Tok::LBrace | Tok::Decreases | Tok::Semi | Tok::Assign)
+            || self.at_word(NEEDS)
+            || self.at_word(ENDS) && (body || matches!(self.peek(1), Tok::Ident(n) if n == BY))
+            || self.at_word(FOREVER) && body
+            || self.at_by()
+    }
+
     /// `("->" expr)?` after the parameters of a function. A proc without it gives a `Unit`; the
     /// parser is then at the empty place where the type is.
-    fn result(&mut self, kind: FnKind) -> P<Expr> {
+    fn result(&mut self, kind: FnKind) -> P<(Option<Lends>, Expr)> {
         if kind == FnKind::Proc && !self.at(&Tok::Arrow) {
-            return Ok(self.unit());
+            return Ok((None, self.unit()));
         }
         self.expect(Tok::Arrow, "`->`")?;
-        self.expr()
+        let lends = self.lends()?;
+        Ok((lends, self.expr()?))
+    }
+
+    /// The result of what cannot lend one.
+    fn owned_result(&mut self, kind: FnKind, what: &str) -> P<Expr> {
+        let (lends, ret) = self.result(kind)?;
+        if let Some(l) = lends {
+            let msg = format!("{what} cannot lend its result: expected a type, found keyword `ref`");
+            self.diags.push(
+                Diag::new(codes::LENDS, l.span, msg).note("hint: only a `fn` or a `proc` that Vow programs call has a result `-> ref T`"),
+            );
+        }
+        Ok(ret)
+    }
+
+    /// `("ref" ("(" IDENT ("," IDENT)* ")")?)?` before the type of a result. The parentheses are those of the
+    /// type when nothing follows them.
+    fn lends(&mut self) -> P<Option<Lends>> {
+        if !self.at(&Tok::Ref) {
+            return Ok(None);
+        }
+        let start = self.bump();
+        let mut n = 1;
+        while matches!((self.peek(n), self.peek(n + 1)), (Tok::Ident(_), Tok::Comma)) {
+            n += 2;
+        }
+        let named = self.at(&Tok::LParen)
+            && matches!((self.peek(n), self.peek(n + 1)), (Tok::Ident(_), Tok::RParen))
+            && match self.peek(n + 2) {
+                Tok::Ident(w) => w != WHERE && w != NEEDS,
+                Tok::LParen => true,
+                _ => false,
+            };
+        let mut of = Vec::new();
+        if named {
+            self.bump();
+            loop {
+                of.push(self.ident("a parameter")?);
+                if !self.eat(Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RParen, "`,` or `)`")?;
+        }
+        Ok(Some(Lends { of, span: self.since(start) }))
     }
 
     fn unit(&self) -> Expr {
         Expr { kind: ExprKind::Global(UNIT), span: Span::new(self.span().file, self.prev_end, self.prev_end) }
+    }
+
+    /// Whether `by derive` stands here. Elsewhere `by` is a name, which no other name follows.
+    fn at_by(&self) -> bool {
+        self.at_word(BY) && matches!(self.peek(1), Tok::Ident(w) if w == "derive")
+    }
+
+    /// `"interface" path params where? "{" member* "}"`,
+    /// `member ::= ("fn" | "law") IDENT params "->" expr where? (";" | block)`.
+    fn interface_decl(&mut self) -> P<Decl> {
+        let start = self.bump();
+        let name = self.path("the name of the interface")?;
+        self.header = Some(Header { name: name.name.clone(), kind: HeaderKind::Interface });
+        let params = self.param_list(true, true, Some("a parameter of an interface"))?;
+        let bounds = self.conditions()?;
+        self.expect(Tok::LBrace, if bounds.is_empty() { "`where` or `{`" } else { "`{`" })?;
+        let mut members = Vec::new();
+        while !self.at(&Tok::RBrace) {
+            let from = self.span();
+            let law = self.member_word()?;
+            let name = self.ident("the name of the member")?;
+            let mut params = self.param_list(true, true, None)?;
+            let ret = self.owned_result(FnKind::Total, "a member of an interface")?;
+            params.extend(self.conditions()?);
+            let body = match self.cur() {
+                Tok::LBrace => Some(self.block()?),
+                Tok::Semi => {
+                    self.bump();
+                    None
+                }
+                _ => return self.fail("`where`, `;`, or `{` to start what an instance without it gets"),
+            };
+            members.push(Member { law, name, params, ret, body, span: self.since(from) });
+        }
+        self.bump();
+        Ok(Decl::Interface { name, params, bounds, members, span: self.since(start) })
+    }
+
+    /// `"fn"` or `"law"` before a member. Whether it is a law.
+    fn member_word(&mut self) -> P<bool> {
+        let law = self.at_word(LAW);
+        if !law && !self.at(&Tok::Fn) {
+            return self.fail("a member (`fn` or `law`) or `}`");
+        }
+        self.bump();
+        Ok(law)
+    }
+
+    /// `"instance" path "(" path params? ","? ")" where? ("by" "derive" ";"? | "{" written* "}")`,
+    /// `written ::= ("fn" | "law") IDENT "(" (IDENT ("," IDENT)* ","?)? ")" ("decreases" expr)? block`.
+    fn instance_decl(&mut self) -> P<Decl> {
+        let start = self.bump();
+        let interface = self.path("the name of an interface")?;
+        self.expect(Tok::LParen, "`(` and the type")?;
+        let of = self.path("a type")?;
+        let params = if self.at(&Tok::LParen) { self.param_list(false, true, Some("a parameter of an instance"))? } else { Vec::new() };
+        self.eat(Tok::Comma);
+        self.expect(Tok::RParen, if params.is_empty() { "`(` or `)`" } else { "`)`" })?;
+        let bounds = self.conditions()?;
+        let mut out = Instance { interface, of, params, bounds, derive: None, members: Vec::new(), span: start };
+        if self.at_by() {
+            self.bump();
+            if !self.at_word("derive") {
+                return self.fail("`derive`");
+            }
+            out.derive = Some(self.ident("`derive`")?);
+            out.span = self.since(start);
+            self.eat(Tok::Semi);
+            return Ok(Decl::Instance(Box::new(out)));
+        }
+        self.expect(Tok::LBrace, if out.bounds.is_empty() { "`where`, `by derive` or `{`" } else { "`by derive` or `{`" })?;
+        while !self.at(&Tok::RBrace) {
+            let from = self.span();
+            let law = self.member_word()?;
+            let name = self.ident("the name of the member")?;
+            self.expect(Tok::LParen, "`(`")?;
+            let mut params = Vec::new();
+            while !self.at(&Tok::RParen) {
+                params.push(self.ident("the name of a parameter")?);
+                if self.at(&Tok::Colon) {
+                    return self.fail("`,` or `)` (the interface says the types)");
+                }
+                if !self.eat(Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RParen, "`,` or `)`")?;
+            let mut decreases = None;
+            if self.eat(Tok::Decreases) {
+                decreases = Some(self.expr()?);
+            }
+            if !self.at(&Tok::LBrace) {
+                return self.fail("`decreases` or `{` to start the body (the interface says the result)");
+            }
+            let body = self.block()?;
+            out.members.push(Written { law, name, params, decreases, body, span: self.since(from) });
+        }
+        self.bump();
+        out.span = self.since(start);
+        Ok(Decl::Instance(Box::new(out)))
     }
 
     /// `"service" path params? "{" op ("," op)* ","? "}"`,
@@ -894,7 +1083,7 @@ impl<'a> Parser<'a> {
     fn operation(&mut self, first: bool) -> P<Op> {
         let name = self.ident(if first { "an operation, such as `now() -> i64`" } else { "an operation or `}`" })?;
         let mut params = self.param_list(true, true, None)?;
-        let ret = self.result(FnKind::Proc)?;
+        let ret = self.owned_result(FnKind::Proc, "an operation of a service")?;
         if self.at_word(WHERE) {
             self.bump();
             params.push(self.condition()?);
@@ -949,6 +1138,20 @@ impl<'a> Parser<'a> {
             needs.clear();
         }
         Ok(needs)
+    }
+
+    /// `"ends" ("by" expr)? | "forever"`.
+    fn end(&mut self) -> P<(Ends, Option<Expr>)> {
+        if self.at_word(FOREVER) {
+            self.bump();
+            return Ok((Ends::Forever, None));
+        }
+        self.bump();
+        if !self.at_word(BY) {
+            return Ok((Ends::Always, None));
+        }
+        self.bump();
+        Ok((Ends::Always, Some(self.expr()?)))
     }
 
     /// `"provide" given ("," given)* block`,
@@ -1019,9 +1222,9 @@ impl<'a> Parser<'a> {
         self.header =
             Some(Header { name: name.name.clone(), kind: HeaderKind::Fn { kind, params: count(params.len()), decreases: false } });
         let main = kind == FnKind::Proc && !self.at(&Tok::Arrow) && name.name == "main";
-        let ret = match self.result(kind)? {
-            Expr { span, .. } if main => Expr { kind: ExprKind::Global(I64), span },
-            ret => ret,
+        let (lends, ret) = match self.result(kind)? {
+            (_, Expr { span, .. }) if main => (None, Expr { kind: ExprKind::Global(I64), span }),
+            result => result,
         };
         params.extend(self.conditions()?);
         if let Some(Header { kind: HeaderKind::Fn { params: n, .. }, .. }) = &mut self.header {
@@ -1033,12 +1236,14 @@ impl<'a> Parser<'a> {
             let kw = self.bump();
             let measure = self.expr()?;
             if kind == FnKind::Proc {
-                self.diags.push(Diag::new(
-                    codes::DECREASES_ON_PROC,
-                    kw,
-                    "`decreases` on a proc: expected `{` to start the body (only a `fn` has a \
-                     measure), found keyword `decreases`",
-                ));
+                self.diags.push(
+                    Diag::new(
+                        codes::DECREASES_ON_PROC,
+                        kw,
+                        "`decreases` on a proc: expected `{` to start the body (only a `fn` says `decreases`), found keyword `decreases`",
+                    )
+                    .note("hint: a proc that ends says `ends by` with the same measure"),
+                );
             } else {
                 decreases = Some(measure);
                 if let Some(Header { kind: HeaderKind::Fn { decreases: d, .. }, .. }) = &mut self.header {
@@ -1046,20 +1251,33 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        let mut ends = Ends::Unsaid;
+        if self.at_word(ENDS) || self.at_word(FOREVER) {
+            let (word, found) = (self.span(), if self.at_word(ENDS) { ENDS } else { FOREVER });
+            let (says, measure) = self.end()?;
+            if kind == FnKind::Total {
+                let message = format!("a `fn` that says whether it ends: expected `{{` to start the body, found `{found}`");
+                let d = Diag::new(codes::ENDS_ON_FN, word, message);
+                self.diags.push(d.note("hint: every `fn` ends; one that calls itself may need `decreases` with a measure"));
+            } else {
+                (ends, decreases) = (says, measure);
+            }
+        }
         if !self.at(&Tok::LBrace) {
             let whole = ret.span.start == ret.span.end;
             return self.fail(match kind {
                 _ if self.at_word(WHERE) && !needs.is_empty() => "`{` to start the body (`where` comes before `needs`)",
                 FnKind::Total if decreases.is_none() => "`where`, `decreases` or `{` to start the body",
-                FnKind::Proc if !needs.is_empty() => "`{` to start the body",
-                FnKind::Proc if whole => "`->`, `where`, `needs` or `{` to start the body",
-                FnKind::Proc => "`where`, `needs` or `{` to start the body",
+                FnKind::Proc if ends != Ends::Unsaid => "`{` to start the body",
+                FnKind::Proc if !needs.is_empty() => "`ends`, `forever` or `{` to start the body",
+                FnKind::Proc if whole => "`->`, `where`, `needs`, `ends`, `forever` or `{` to start the body",
+                FnKind::Proc => "`where`, `needs`, `ends`, `forever` or `{` to start the body",
                 FnKind::Total => "`{` to start the body",
             });
         }
         self.exit = main;
         let body = self.block()?;
-        Ok(Decl::Fn { kind, name, params, ret, decreases, body, export, needs, constant: false, span: self.since(start) })
+        Ok(Decl::Fn { kind, name, params, ret, lends, decreases, ends, body, export, needs, constant: false, span: self.since(start) })
     }
 
     /// `"const" path ":" expr "=" (expr | list) ";"`, `list = "[" (expr ",")* "]"`, at `const`.
@@ -1079,7 +1297,20 @@ impl<'a> Parser<'a> {
         };
         self.expect(Tok::Semi, "`;`")?;
         let (kind, params, span) = (FnKind::Total, Vec::new(), self.since(start));
-        Ok(Decl::Fn { kind, name, params, ret, decreases, body, export: false, needs: Vec::new(), constant: true, span })
+        Ok(Decl::Fn {
+            kind,
+            name,
+            params,
+            ret,
+            lends: None,
+            decreases,
+            ends: Ends::Unsaid,
+            body,
+            export: false,
+            needs: Vec::new(),
+            constant: true,
+            span,
+        })
     }
 
     /// `[a, b, c]`, the value of a constant of the type `ty`, `vec.Table(T, n)`. An `n` that is `_`
@@ -1164,7 +1395,9 @@ impl<'a> Parser<'a> {
             name,
             params: Vec::new(),
             ret: Expr { kind: ExprKind::Global(BOOL), span: at },
+            lends: None,
             decreases: None,
+            ends: Ends::Unsaid,
             body,
             export: false,
             needs: Vec::new(),
@@ -1193,7 +1426,7 @@ impl<'a> Parser<'a> {
             name: name.name.clone(),
             kind: HeaderKind::Fn { kind: FnKind::Proc, params: count(params.len()), decreases: false },
         });
-        let ret = self.result(FnKind::Proc)?;
+        let ret = self.owned_result(FnKind::Proc, "a function of the host")?;
         self.expect(
             Tok::Assign,
             if ret.span.start == ret.span.end { "`->`, or `=` and the host module and name" } else { "`=` and the host module and name" },
@@ -1206,6 +1439,7 @@ impl<'a> Parser<'a> {
             name,
             params,
             ret,
+            lends: None,
             link: Link::Import { module: Rc::from(module), name: Rc::from(item) },
             span: self.since(start),
         })
@@ -1250,7 +1484,7 @@ impl<'a> Parser<'a> {
             name: name.name.clone(),
             kind: HeaderKind::Fn { kind: FnKind::Proc, params: count(params.len()), decreases: false },
         });
-        let ret = self.result(FnKind::Proc)?;
+        let ret = self.owned_result(FnKind::Proc, "a function of C")?;
         params.extend(self.conditions()?);
         self.expect(Tok::Assign, "`=`, the library and the name in C (two string literals)")?;
         let library = self.utf8_string("the library (a string literal)", "the name of a library")?;
@@ -1283,10 +1517,10 @@ impl<'a> Parser<'a> {
         let mut params = self.param_list(true, true, None)?;
         self.header =
             Some(Header { name: name.name.clone(), kind: HeaderKind::Fn { kind, params: count(params.len()), decreases: false } });
-        let ret = self.result(kind)?;
+        let (lends, ret) = self.result(kind)?;
         params.extend(self.conditions()?);
         self.expect(Tok::Semi, "`;` (a builtin has no body)")?;
-        Ok(Decl::Extern { kind, name, params, ret, link: Link::Builtin, span: self.since(start) })
+        Ok(Decl::Extern { kind, name, params, ret, lends, link: Link::Builtin, span: self.since(start) })
     }
 
     fn axiom_decl(&mut self) -> P<Decl> {
@@ -1450,7 +1684,7 @@ impl<'a> Parser<'a> {
             // Only a lambda leaves out a type.
             return self.fail("`=>` and a body (in a type each parameter is written `x: T`)");
         }
-        let ret = self.result(FnKind::Proc)?;
+        let ret = self.owned_result(FnKind::Proc, "a `proc` type")?;
         if self.at_word(WHERE) {
             self.bump();
             params.push(self.condition()?);
@@ -1471,6 +1705,9 @@ impl<'a> Parser<'a> {
             Tok::Le => BinOp::Le,
             Tok::Gt => BinOp::Gt,
             Tok::Ge => BinOp::Ge,
+            Tok::PlusWraps => BinOp::AddWraps,
+            Tok::MinusWraps => BinOp::SubWraps,
+            Tok::StarWraps => BinOp::MulWraps,
             Tok::PlusDot => BinOp::AddF,
             Tok::MinusDot => BinOp::SubF,
             Tok::StarDot => BinOp::MulF,
@@ -2157,11 +2394,29 @@ impl<'a> Parser<'a> {
         self.expect(Tok::Arrow, "`->` and the loop's result type")?;
         let ret = self.expr()?;
         vars.extend(self.loop_conditions(start)?);
+        let ends = if self.at_word(ENDS) || self.at_word(FOREVER) {
+            let word = self.span();
+            match self.end()? {
+                (_, Some(m)) => Rounds::By(Box::new(m)),
+                (Ends::Forever, None) => Rounds::Forever,
+                (_, None) => {
+                    let found = self.cur().describe();
+                    let message = format!("a loop that `ends`: expected `by` and what gets smaller after `ends`, found {found}");
+                    self.diags.push(Diag::new(codes::ENDS_WITHOUT_MEASURE, word, message));
+                    Rounds::Unsaid
+                }
+            }
+        } else {
+            Rounds::Unsaid
+        };
         if !self.at(&Tok::LBrace) {
-            return self.fail("`where` or `{` to start the loop body");
+            return self.fail(match ends {
+                Rounds::Unsaid => "`where`, `ends by`, `forever` or `{` to start the loop body",
+                Rounds::By(_) | Rounds::Forever => "`{` to start the loop body",
+            });
         }
         let body = self.block()?;
-        Ok(Expr { kind: ExprKind::Loop { vars, ret: Box::new(ret), body: Box::new(body) }, span: self.since(start) })
+        Ok(Expr { kind: ExprKind::Loop { vars, ret: Box::new(ret), ends, body: Box::new(body) }, span: self.since(start) })
     }
 
     /// `for IDENT in lo..hi`, or `in v`, `(with IDENT: T = e)? (where condition,+)? { .. }`.
@@ -2181,7 +2436,7 @@ impl<'a> Parser<'a> {
             Over::Each(of)
         };
         let carried = if self.eat(Tok::With) { Some(self.loop_var()?) } else { None };
-        if let Some(v) = carried.as_ref().filter(|v| v.ghost) {
+        if let Some(v) = carried.as_ref().filter(|v| v.mult == Mult::Ghost) {
             self.diags.push(Diag::new(codes::UNEXPECTED_TOKEN, v.span, "after `with` in a `for`: expected a value, found a `ghost` one"));
         }
         let conditions = self.loop_conditions(start)?;
@@ -2196,7 +2451,7 @@ impl<'a> Parser<'a> {
     /// What a `where` says is true when the loop starts, too.
     fn loop_conditions(&mut self, start: Span) -> P<Vec<LoopVar>> {
         let as_variable = |c: Param| LoopVar {
-            ghost: true,
+            mult: Mult::Ghost,
             name: c.name,
             init: Expr { kind: ExprKind::Auto, span: Span::new(start.file, c.span.end, c.span.end) },
             ty: c.ty,
@@ -2205,14 +2460,12 @@ impl<'a> Parser<'a> {
         Ok(self.conditions()?.into_iter().map(as_variable).collect())
     }
 
-    /// `IDENT ":" expr "=" expr` or `"ghost" IDENT ":" expr ("=" expr)?`: a fact that `auto`
+    /// `"ref"? IDENT ":" expr "=" expr` or `"ghost" IDENT ":" expr ("=" expr)?`: a fact that `auto`
     /// proves when the loop starts needs no initial value.
     fn loop_var(&mut self) -> P<LoopVar> {
         let start = self.span();
-        if self.at(&Tok::Ref) {
-            self.ref_not_allowed("a loop variable");
-        }
-        let ghost = self.eat(Tok::Ghost);
+        let lent = self.eat(Tok::Ref);
+        let ghost = !lent && self.eat(Tok::Ghost);
         let name = self.ident(if ghost { "a variable name" } else { "a loop variable or `)`" })?;
         self.expect(Tok::Colon, "`:`")?;
         let ty = self.expr()?;
@@ -2222,7 +2475,12 @@ impl<'a> Parser<'a> {
             self.expect(Tok::Assign, "`=` and the initial value")?;
             self.expr()?
         };
-        Ok(LoopVar { ghost, name, ty, init, span: self.since(start) })
+        let mult = match (lent, ghost) {
+            (true, _) => Mult::Ref,
+            (_, true) => Mult::Ghost,
+            _ => Mult::Many,
+        };
+        Ok(LoopVar { mult, name, ty, init, span: self.since(start) })
     }
 
     fn lambda(&mut self) -> P<Expr> {

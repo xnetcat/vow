@@ -1,0 +1,647 @@
+// The files of a folder, and what is in the chosen one beside them.
+//
+//   vow build examples/tui/files.vow -o out/files && out/files [FOLDER]
+//   vow test examples/tui/files.vow
+//
+// Enter opens a folder and Backspace goes up. `n` makes a folder, `r` gives another name, `Delete` asks and removes, `.` shows hidden files, `q` ends.
+// Nothing is written over: a name that is taken is an error, and only an empty folder is removed.
+import "std/fs.vow";
+import "std/sort.vow";
+import "std/tui.vow";
+import "std/ui/kit.vow";
+import "std/ui/stage.vow";
+
+type File : Own { file(name: Str, folder: Bool, size: i64) } derive (free)
+
+type Asks { nothing, folder, name, remove } derive (eq)
+
+// `dir` is the folder that `files` are in. `next`: the one whose list is on its way, or empty; until it is there nothing is opened, named or removed.
+// `after`: the name of the file to choose when the list has come. `round`: how many lists have come.
+type Model : Own {
+  model(
+    dir: Str, next: Str, files: vec.Vec(File), chosen: i64, hidden: Bool, inside: Str, asks: Asks,
+    text: Str, wrong: Str, after: Str, round: i64
+  ),
+}
+
+type Msg {
+  listed,
+  lost,
+  choose(place: i64),
+  looked,
+  open,
+  up,
+  ask(what: Asks),
+  typed,
+  give,
+  did,
+  failed,
+  hide,
+  quit,
+}
+
+fn free_model(s: Model) -> Unit {
+  match s {
+    model(dir, next, files, chosen, hidden, inside, asks, text, wrong, after, round) => {
+      Str.drop(dir);
+      Str.drop(next);
+      vec.free_all(files, File.free);
+      Str.drop(inside);
+      Str.drop(text);
+      Str.drop(wrong);
+      Str.drop(after)
+    },
+  }
+}
+
+// ----- Paths -----
+
+fn joined(ref dir: Str, ref name: Str) -> Str {
+  if text.ends_with(dir, "/") { $"{dir}{name}" } else { $"{dir}/{name}" }
+}
+
+fn slash_before(ref s: Str, i: i64) -> i64 decreases i {
+  if i <= 0 { -1 } else if text.byte_at(s, i - 1) == '/' { i - 1 } else { slash_before(s, i - 1) }
+}
+
+fn parent(ref dir: Str) -> Str {
+  let i = slash_before(dir, Str.len(dir));
+  if i <= 0 { "/" } else { text.slice(dir, 0, i) }
+}
+fn last_name(ref dir: Str) -> Str {
+  text.slice(dir, slash_before(dir, Str.len(dir)) + 1, Str.len(dir))
+}
+
+// ----- The state -----
+
+// What stands between the parts of an answer: no name of a file has this byte in it.
+fn end() -> Str { "\0" }
+
+fn before(ref a: File, ref b: File) -> Bool {
+  if a.folder == b.folder { text.compare(a.name, b.name) < 0 } else { a.folder }
+}
+
+// `d` or `f`, the size, a space and the name, for each file.
+proc files_of(ref s: Str, hidden: Bool) -> vec.Vec(File) {
+  let nul = end();
+  let all = text.to_vec(text.split(s, nul));
+  Str.drop(nul);
+  let v = for i in 0..vec.len(all) with v: vec.Vec(File) = vec.new() {
+    match text.find_byte(all[i], ' ', 0) {
+      none => v,
+      some(k) => if !hidden && text.byte_at(all[i], k + 1) == '.' {
+        v
+      } else {
+        let size = text.slice(all[i], 1, k);
+        let n = option.or(text.parse_i64(size), 0);
+        Str.drop(size);
+        vec.push(
+          v,
+          File.file(text.slice(all[i], k + 1, Str.len(all[i])), text.byte_at(all[i], 0) == 'd', n)
+        )
+      },
+    }
+  };
+  vec.free_all(all, Str.drop);
+  sort.vec(v, fn(ref a, ref b) => before(a, b))
+}
+
+fn place_of(ref v: vec.Vec(File), ref name: Str, i: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if Str.eq(v[i].name, name) { i } else { place_of(v, name, i + 1) }
+  } else {
+    -1
+  }
+}
+
+fn chosen_name(ref s: Model) -> Str {
+  if 0 <= s.chosen && s.chosen < vec.len(s.files) { Str.clone(s.files[s.chosen].name) } else { "" }
+}
+fn is_folder(ref s: Model) -> Bool {
+  if 0 <= s.chosen && s.chosen < vec.len(s.files) { s.files[s.chosen].folder } else { false }
+}
+
+fn chosen_path(ref s: Model) -> Str {
+  let name = chosen_name(s);
+  let path = joined(s.dir, name);
+  Str.drop(name);
+  path
+}
+
+fn loads(ref s: Model) -> Bool { 0 < Str.len(s.next) }
+
+// Goes to another folder, in which the file `after` is chosen, as soon as its list has come.
+fn goes(s: Model, dir: Str, after: Str) -> ui.Step(Model, Msg) {
+  let s = s with {
+    next = {
+      Str.drop(s.next);
+      Str.clone(dir)
+    },
+    after = {
+      Str.drop(s.after);
+      after
+    },
+  };
+  ui.custom(ui.done(Model, Msg, s), "list", "list", dir, Msg.listed, Msg.lost)
+}
+
+fn looks(s: Model) -> ui.Step(Model, Msg) {
+  let s = s with {
+    inside = {
+      Str.drop(s.inside);
+      ""
+    },
+  };
+  if s.chosen < 0 {
+    ui.done(Model, Msg, s)
+  } else {
+    let path = chosen_path(s);
+    ui.custom(ui.done(Model, Msg, s), "look", "look", path, Msg.looked, Msg.looked)
+  }
+}
+
+fn says(s: Model, what: Str) -> Model {
+  s with {
+    wrong = {
+      Str.drop(s.wrong);
+      what
+    },
+  }
+}
+
+fn keeps(s: Model, what: Str) -> Model {
+  s with {
+    text = {
+      Str.drop(s.text);
+      what
+    },
+  }
+}
+
+proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
+  let s = Model.model(Str.clone(data), "", vec.new(), -1, false, "", Asks.nothing, "", "", "", 0);
+  ui.focus(goes(s, Str.clone(data), ""), "files")
+}
+
+proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
+  match m {
+    listed => {
+      let files = files_of(input.text, s.hidden);
+      let at = place_of(files, s.after, 0);
+      let chosen = if 0 <= at { at } else { std.min(0, vec.len(files) - 1) };
+      looks(
+        says(
+          s with {
+            dir = {
+              Str.drop(s.dir);
+              s.next
+            },
+            next = "",
+            files = {
+              vec.free_all(s.files, File.free);
+              files
+            },
+            chosen = chosen,
+            round = s.round + 1,
+          },
+          ""
+        ),
+      )
+    },
+    // A folder that cannot be read: it stays where the list is from.
+    lost => {
+      let s = s with {
+        next = {
+          Str.drop(s.next);
+          ""
+        },
+      };
+      ui.done(says(s, Str.clone(input.text)))
+    },
+    choose(i) => looks(s with { chosen = i }),
+    looked => ui.done(
+      s with {
+        inside = {
+          Str.drop(s.inside);
+          Str.clone(input.text)
+        },
+      },
+    ),
+    open => if is_folder(s) && !loads(s) {
+      let path = chosen_path(s);
+      goes(s, path, "")
+    } else {
+      ui.done(s)
+    },
+    // Twice in a row goes up two folders.
+    up => {
+      let from = if loads(s) { Str.clone(s.next) } else { Str.clone(s.dir) };
+      let here = last_name(from);
+      let dir = parent(from);
+      Str.drop(from);
+      goes(s, dir, here)
+    },
+    ask(what) => if loads(s) && what != Asks.nothing {
+      ui.done(s)
+    } else {
+      let name = chosen_name(s);
+      let some = 0 < Str.len(name);
+      let s = says(
+        s with { asks = if some || what == Asks.folder { what } else { Asks.nothing } }, ""
+      );
+      if what == Asks.name {
+        ui.done(keeps(s, name))
+      } else {
+        Str.drop(name);
+        ui.done(keeps(s, ""))
+      }
+    },
+    typed => ui.done(keeps(s, Str.clone(input.text))),
+    give => {
+      let what = s.asks;
+      let path = chosen_path(s);
+      let new = joined(s.dir, s.text);
+      let nul = end();
+      let kind = match what {
+        folder => "folder",
+        name => "name",
+        remove => "remove",
+        nothing => "",
+      };
+      let said = match what {
+        folder => Str.clone(new),
+        remove => Str.clone(path),
+        _ => $"{path}{nul}{new}",
+      };
+      Str.drop(path);
+      Str.drop(new);
+      Str.drop(nul);
+      let named = 0 < Str.len(s.text) && !option.is_some(text.find_byte(s.text, '/', 0))
+        && !option.is_some(text.find_byte(s.text, 0, 0));
+      if loads(s) {
+        Str.drop(kind);
+        Str.drop(said);
+        ui.done(s)
+      } else if what == Asks.nothing || (what != Asks.remove && !named) {
+        Str.drop(kind);
+        Str.drop(said);
+        ui.done(says(s, "A name has at least one letter and no / in it."))
+      } else {
+        ui.custom(ui.done(Model, Msg, s), "do", kind, said, Msg.did, Msg.failed)
+      }
+    },
+    did => {
+      let name = Str.clone(s.text);
+      let dir = Str.clone(s.dir);
+      goes(keeps(s with { asks = Asks.nothing }, ""), dir, name)
+    },
+    failed => ui.done(says(s, Str.clone(input.text))),
+    hide => {
+      let name = if loads(s) { Str.clone(s.after) } else { chosen_name(s) };
+      let dir = if loads(s) { Str.clone(s.next) } else { Str.clone(s.dir) };
+      goes(s with { hidden = !s.hidden }, dir, name)
+    },
+    quit => tui.quit(ui.done(Model, Msg, s)),
+  }
+}
+
+// ----- The picture -----
+
+fn size(n: i64) -> Str {
+  if n < 10000 {
+    $"{n} B"
+  } else if n < 10240000 {
+    $"{i64.shr_s(n, 10)} K"
+  } else {
+    $"{i64.shr_s(n, 20)} M"
+  }
+}
+
+fn list(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  let id = "files";
+  let n = vec.len(s.files);
+  let d = kit.list(
+    d, "files", "Files", n, 36, 0, s.chosen, fn(x) => Msg.choose(x.i), fn(
+      d, from, to
+    ) => draw.each_in(
+      d, "files", s.files, from, to, fn(ref f) => 0,
+      fn(i, ref f) => (s.round * 1048576 + i) * 2 + (if i == s.chosen { 1 } else { 0 }), fn(
+        d, i, ref f
+      ) => kit.line(d, id, i, n, 36, i == s.chosen, Msg.choose(i), fn(d) => {
+        let l = look.lines(look.grow(look.plain()), 1);
+        let d = draw.says(
+          d, draw.Role.none, if f.folder { look.strong(look.colour(l, look.accent())) } else { l },
+          f.name
+        );
+        draw.words(
+          d, look.colour(look.rigid(look.plain()), look.faint()),
+          if f.folder { "folder" } else { size(f.size) }
+        )
+      }),
+    ),
+  );
+  Str.drop(id);
+  d
+}
+
+fn inside(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  let t = draw.stop(
+    draw.name(
+      draw.open(d, draw.Role.region, look.pad_xy(look.grow(look.scroll(look.col(0))), 9, 0)),
+      "What is in it"
+    ),
+  );
+  draw.within(
+    t, fn(d) => draw.says(d, draw.Role.none, look.as_written(look.code(look.plain())), s.inside)
+  )
+}
+
+fn asked(d: draw.Draw(Msg), ref s: Model, title: Str, label: Str) -> draw.Draw(Msg) {
+  let d = kit.dialog(
+    d, "ask", title, Msg.ask(Asks.nothing), fn(d) => draw.within(
+      draw.on(draw.open(d, draw.Role.form, look.col(9)), draw.On.submit, Msg.give), fn(d) => {
+        let f = kit.asks("name", "Name");
+        let d = kit.field(
+          d, if Str.len(s.wrong) == 0 { f } else { kit.wrong(f, Str.clone(s.wrong)) }, s.text,
+          Msg.typed
+        );
+        kit.answers(d, fn(d) => kit.button(d, kit.Kind.main, Str.clone(label), Msg.give))
+      },
+    ),
+  );
+  Str.drop(label);
+  d
+}
+
+fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  let t = draw.open(d, draw.Role.main, look.tall(look.col(0), look.of_window(100)));
+  let t = draw.on_key(
+    draw.on_key(draw.on_key(t, "Enter", Msg.open), "Backspace", Msg.up), "q", Msg.quit
+  );
+  let t = draw.on_key(
+    draw.on_key(draw.on_key(t, "n", Msg.ask(Asks.folder)), "r", Msg.ask(Asks.name)), "Delete",
+    Msg.ask(Asks.remove)
+  );
+  let d = draw.within(draw.on(draw.on_key(t, ".", Msg.hide), draw.On.twice, Msg.open), fn(d) => {
+    let d = draw.says(
+      d, draw.Role.heading, look.strong(look.lines(look.pad_xy(look.plain(), 9, 0), 1)), s.dir
+    );
+    let d = kit.split(
+      d, "split", "Width of the list", 360, 180, 900, fn(d) => list(d, s), fn(d) => inside(d, s)
+    );
+    let l = look.lines(look.pad_xy(look.plain(), 9, 0), 1);
+    if Str.len(s.wrong) == 0 {
+      draw.words(
+        d, look.colour(l, look.faint()),
+        "Enter opens · Backspace up · n new · r name · Delete · . hidden · q ends"
+      )
+    } else {
+      draw.says(d, draw.Role.alert, look.colour(l, look.bad()), s.wrong)
+    }
+  });
+  match s.asks {
+    nothing => d,
+    folder => asked(d, s, "A new folder", "Make it"),
+    name => asked(d, s, "Another name", "Rename"),
+    remove => {
+      let name = chosen_name(s);
+      let title = $"Remove {name}?";
+      Str.drop(name);
+      kit.confirm(
+        d, "remove", title, "It does not go into a bin: it is gone.", Msg.ask(Asks.nothing),
+        "Remove", Msg.give
+      )
+    },
+  }
+}
+
+// ----- Outside -----
+
+// What an error of the system means here.
+fn reason(code: i64) -> Str {
+  match code {
+    1 => "this is not allowed",
+    2 => "it is not there",
+    13 => "this is not allowed",
+    17 => "this name is taken",
+    39 => "the folder is not empty",
+    66 => "the folder is not empty",
+    _ => $"error {code}",
+  }
+}
+
+proc after(r: io.Done) -> tui.Answer {
+  match r {
+    ok => tui.Answer.ok(""),
+    error(code) => tui.Answer.failed(reason(code)),
+  }
+}
+
+proc entry(ref dir: Str, ref name: Str) -> Str {
+  let path = joined(dir, name);
+  let e = match fs.metadata(path) {
+    ok(kind, size, mode, modified) => if kind == fs.directory() {
+      $"d0 {name}\0"
+    } else {
+      $"f{size} {name}\0"
+    },
+    error(code) => $"f0 {name}\0",
+  };
+  Str.drop(path);
+  e
+}
+
+proc list_of(ref dir: Str) -> tui.Answer {
+  match fs.list(dir) {
+    error(code) => {
+      let why = reason(code);
+      let s = $"{dir}: {why}";
+      Str.drop(why);
+      tui.Answer.failed(s)
+    },
+    ok(names) => {
+      let v = text.to_vec(names);
+      let s = for i in 0..vec.len(v) with s: Str = "" {
+        let e = entry(dir, v[i]);
+        let s = Str.concat(s, e);
+        Str.drop(e);
+        s
+      };
+      vec.free_all(v, Str.drop);
+      tui.Answer.ok(s)
+    },
+  }
+}
+
+// The beginning of a file. What is no text is not shown as one, and only files are read: a pipe would never end.
+proc beginning(ref path: Str) -> tui.Answer {
+  match fs.metadata(path) {
+    error(code) => tui.Answer.failed(reason(code)),
+    ok(kind, size, mode, modified) => if kind == fs.directory() {
+      tui.Answer.ok("(Enter opens this folder.)")
+    } else if kind != fs.file() {
+      tui.Answer.ok("(This is no file.)")
+    } else {
+      match fs.open(path) {
+        error(code) => tui.Answer.failed(reason(code)),
+        ok(h) => {
+          let got = io.read(h, Bytes.new(65536, 0), 0, 65536);
+          io.close(h);
+          match got {
+            error(b, code) => {
+              Bytes.drop(b);
+              tui.Answer.failed(reason(code))
+            },
+            ok(b, count) => {
+              let s = text.append_bytes("", 65536, b, 0, count);
+              Bytes.drop(b);
+              if option.is_some(text.find_byte(s, 0, 0)) {
+                Str.drop(s);
+                tui.Answer.ok("(This is no text.)")
+              } else {
+                tui.Answer.ok(s)
+              }
+            },
+          }
+        },
+      }
+    },
+  }
+}
+
+proc does(kind: Str, said: Str) -> tui.Answer {
+  let answer = match kind {
+    "list" => list_of(said),
+    "look" => beginning(said),
+    "folder" => after(fs.create_dir(said)),
+    "remove" => match fs.remove(said) {
+      ok => tui.Answer.ok(""),
+      // Linux says 21 for a folder, macOS 1.
+      error(code) => if code == 21 || code == 1 {
+        after(fs.remove_dir(said))
+      } else {
+        tui.Answer.failed(reason(code))
+      },
+    },
+    _ => match text.find_byte(said, 0, 0) {
+      none => tui.Answer.failed(""),
+      some(i) => {
+        let from = text.slice(said, 0, i);
+        let to = text.slice(said, i + 1, Str.len(said));
+        // The system would put the file in the place of another one with this name. A program that makes one between the two calls loses it:
+        // `std/fs.vow` has no way to give a name only if it is free.
+        let r = match fs.link_metadata(to) {
+          error(code) => if code == 2 {
+            after(fs.rename(from, to))
+          } else {
+            tui.Answer.failed(reason(code))
+          },
+          _ => tui.Answer.failed(reason(17)),
+        };
+        Str.drop(from);
+        Str.drop(to);
+        r
+      },
+    },
+  };
+  Str.drop(kind);
+  Str.drop(said);
+  answer
+}
+
+proc main() -> i64 {
+  let first = match env.args() {
+    error(code) => "",
+    ok(names) => {
+      let s = text.nth(names, 0, "");
+      text.drop_list(names);
+      s
+    },
+  };
+  let dir = if Str.len(first) == 0 {
+    Str.drop(first);
+    term.var("PWD")
+  } else {
+    first
+  };
+  let dir = if Str.len(dir) == 0 {
+    Str.drop(dir);
+    "."
+  } else {
+    dir
+  };
+  match tui.run_as("", does, dir, "", init, update, show) {
+    ended(s) => {
+      free_model(s);
+      0
+    },
+    error(code) => {
+      io.eprint_str("files: this needs a terminal\n");
+      1
+    },
+  }
+}
+
+// ----- Tests -----
+
+proc act(s: stage.Stage(Model, Msg), a: stage.Act) -> stage.Stage(Model, Msg) {
+  stage.act(s, a, update, show)
+}
+
+proc test.folders_are_opened_and_files_renamed() -> Bool {
+  let dir = "/home";
+  let s = stage.begin(init(dir, dir), show);
+  Str.drop(dir);
+  let s = act(s, stage.answer("list", true, "f12 b.txt\0d0 pictures\0f3 .hidden\0f20000 a\nb\0"));
+  let s = act(s, stage.answer("look", true, "x"));
+  let s = act(s, stage.sees(draw.Role.choice, "pictures folder"));
+  let s = act(s, stage.key("Enter"));
+  let s = act(s, stage.answer("list", true, ""));
+  let s = act(s, stage.reads("/home/pictures"));
+  let s = act(s, stage.key("Backspace"));
+  let s = act(s, stage.answer("list", true, "f12 b.txt\0d0 pictures\0"));
+  let s = act(s, stage.key("ArrowDown"));
+  let s = act(s, stage.answer("look", true, "Hello"));
+  let s = act(s, stage.reads("Hello"));
+  let s = act(s, stage.key("r"));
+  let s = act(s, stage.write("Name", "x/y"));
+  let s = act(s, stage.press(draw.Role.button, "Rename"));
+  let s = act(s, stage.reads("A name has at least one letter and no / in it."));
+  let s = act(s, stage.write("Name", "c.txt"));
+  let s = act(s, stage.press(draw.Role.button, "Rename"));
+  let s = act(s, stage.answer("do", true, ""));
+  let s = act(s, stage.answer("list", true, "f12 c.txt\0d0 pictures\0"));
+  let s = act(s, stage.sees(draw.Role.choice, "c.txt 12 B"));
+  let s = act(s, stage.key("Delete"));
+  stage.end(act(s, stage.reads("Remove c.txt?")), fn(s) => free_model(s))
+}
+
+// Until the list of the next folder is there, the names are those of this one, and nothing is done to them.
+proc test.a_folder_that_comes_late_or_never() -> Bool {
+  let dir = "/home";
+  let s = stage.begin(init(dir, dir), show);
+  Str.drop(dir);
+  let s = act(s, stage.answer("list", true, "d0 sub\0f3 b.txt\0"));
+  let s = act(s, stage.answer("look", true, ""));
+  let s = act(s, stage.key("Enter"));
+  let s = act(s, stage.reads("/home"));
+  let s = act(s, stage.misses(draw.Role.heading, "/home/sub"));
+  let s = act(s, stage.key("Delete"));
+  let s = act(s, stage.misses(draw.Role.button, "Remove"));
+  let s = act(s, stage.key("r"));
+  let s = act(s, stage.misses(draw.Role.field, "Name"));
+  let s = act(s, stage.answer("list", false, "/home/sub: this is not allowed"));
+  let s = act(s, stage.reads("/home/sub: this is not allowed"));
+  let s = act(s, stage.sees(draw.Role.heading, "/home"));
+  let s = act(s, stage.key("Delete"));
+  let s = act(s, stage.reads("Remove sub?"));
+  let s = act(s, stage.press(draw.Role.button, "Remove"));
+  let s = act(s, stage.answer("do", true, ""));
+  let s = act(s, stage.answer("list", true, "f3 b.txt\0"));
+  // Up twice before anything has come.
+  let s = act(s, stage.answer("look", true, "x"));
+  let s = act(s, stage.key("Backspace"));
+  let s = act(s, stage.answer("list", true, "d0 home\0"));
+  stage.end(act(s, stage.sees(draw.Role.heading, "/")), fn(s) => free_model(s))
+}

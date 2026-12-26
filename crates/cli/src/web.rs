@@ -155,6 +155,8 @@ const THREADS: (&str, &str) = ("// ----- Threads -----\n", "export async functio
 const SYSTEM: (&str, &str) = ("// ----- The outside world -----\n", THREADS.0);
 /// And this one draws the secret of the hash maps (`vow.secret0` ..), for pages with maps.
 const SECRET: (&str, &str) = ("// ----- The secret -----\n", SYSTEM.0);
+/// The function of the loader that a worker needs, too.
+const ABORTED: &str = "export function aborted(";
 /// The part of `web/vow-ui.js` for pages of std/ui/dom.vow.
 const KIT: (&str, &str) = ("// ----- Pages of std/ui/dom.vow -----\n", "// ----- A page -----\n");
 
@@ -194,7 +196,7 @@ pub fn page(checked: &Checked, options: &vow_backend::Options, script: bool) -> 
         return Err(checked.diags.clone());
     }
     let interface = vow_lower::interface(checked.checker.env());
-    let program = vow_lower::lower_page(checked.checker.env(), options.threads)?;
+    let program = vow_lower::lower_page(checked.given(), options.threads)?;
     let mut problems: Vec<Diag> = page_problem(&interface).into_iter().collect();
     if !script {
         problems.extend(program.imports.iter().filter(|i| i.module != UI).map(|i| no_script(checked, &i.module, &i.name)));
@@ -203,7 +205,7 @@ pub fn page(checked: &Checked, options: &vow_backend::Options, script: bool) -> 
         return Err(problems);
     }
     let options = vow_backend::Options { stoppable: true, ..options.clone() };
-    let mut module = crate::emit(checked, program, Target::Wasm, &options)?;
+    let mut module = crate::emit_module(checked, &program, Target::Wasm, &options)?;
     describe_exports(&mut module, &interface);
     Ok(module)
 }
@@ -225,6 +227,12 @@ pub fn explain_window(checked: &mut Checked, loaded: &load::Loaded) {
             .note("a page that is written in HTML, with std/ui.vow, needs a browser");
         checked.diags.push(d);
     }
+}
+
+/// Whether a program without a `main` has the exports of a page.
+pub fn is_page(checked: &Checked) -> bool {
+    let env = checked.checker.env();
+    env.decl("main").is_none() && env.decl("page.start").is_some() && page_problem(&vow_lower::interface(env)).is_none()
 }
 
 /// A page needs its three exports (std/ui.vow), with these parameters and results.
@@ -347,7 +355,9 @@ fn worker(uses_system: bool) -> String {
         (Some(a), Some(b)) if uses_system => &LOADER[a..b],
         _ => "const systemCalls = () => undefined;\n",
     };
-    smaller(&format!("{system}\n{}", WORKER.replace("import { systemCalls } from \"./vow.js\";\n", "")))
+    let aborted = LOADER.find(ABORTED).map(|a| &LOADER[a..]).unwrap_or_default();
+    let aborted = &aborted[..aborted.find("\n}\n").map_or(0, |end| end + 3)];
+    smaller(&format!("{system}\n{aborted}\n{}", WORKER.replace("import { aborted, systemCalls } from \"./vow.js\";\n", "")))
 }
 
 /// `js` without comments, indentation, empty lines and `export`. It is meant for the files in `web/`, in which
@@ -492,6 +502,7 @@ mod tests {
         }
         assert_eq!(threads.matches("new URL(\"./worker.0123456789abcdef.js\", import.meta.url)").count(), 2);
         assert!(threads.contains("function gather(") && !all[0].contains("function gather("));
+        assert!([worker(true), worker(false)].iter().all(|w| w.matches("function aborted(").count() == 1));
         assert!(worker(true).contains("function systemCalls(") && !worker(false).contains("function systemCalls("));
         let draws = |js: &str| js.matches("getRandomValues").count();
         assert_eq!(all.map(|js| draws(&js)), [2, 1, 1, 0], "random numbers for the system and for the secret, each when it is used");

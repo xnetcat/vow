@@ -229,6 +229,7 @@ impl Decoder<'_> {
             }
             _ if w & 0xFF00_0010 == 0x5400_0000 => {
                 self.s.when = outcome(bits(w, 0, 4));
+                self.s.over = Some(bits(w, 0, 4)).filter(|code| code & !1 == 6).map(|code| code == 6);
                 Flow::Branch(self.relative(signed(w, 5, 19)))
             }
             _ if w & 0x7E00_0000 == 0x3400_0000 => {

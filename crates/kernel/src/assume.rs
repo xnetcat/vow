@@ -11,13 +11,13 @@
 //!   completely, and the declaration mentions itself only where `check_decl` allows it
 //!   (a data type in its constructors' fields, a `fn` or `proc` in its own body, a member
 //!   of a group in every body of the group);
-//! - the terms are no deeper than `check_decl` accepts, contain no hole, and have every
-//!   annotation the checker fills in (`Let.ty`, `Match.scrut_ty`, `Match.motive`);
+//! - the terms are no deeper than `check_decl` accepts, contain no hole and no short form
+//!   but that of a law of an instance, and have every annotation the checker fills in (`Let.ty`, `Match.scrut_ty`, `Match.motive`);
 //! - a data type's (or builtin type's) universe level is in range, an imported function
 //!   is a proc, and a `decreases` measure is on a `fn` whose lemma name is free;
 //! - a recursive `fn` has a structurally decreasing parameter, recomputed with the
 //!   kernel's own structural check (needed anyway, because unfolding depends on it);
-//! - every member of a group is a proc without a measure.
+//! - every member of a group is a proc without a measure, or every one is a `fn` with one.
 //!   A `fn` with a `decreases` measure is not re-checked (the solver's verdict is
 //!   believed); it never unfolds and its `f.unfold` lemma is declared again.
 //!
@@ -28,13 +28,14 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use vow_core::{Decl, Diag, FnKind, Link, Name, Sort, Span, Term};
+use vow_core::{Decl, Diag, FnDecl, FnKind, Link, Name, Sort, Span, Term};
 
 use crate::codes::*;
-use crate::globals::{former, Global, Kind};
+use crate::globals::{former, Global, Globals, Kind};
+use crate::instances::{is_recorded, whole_short_law};
 use crate::term_util::{app, collect_globals, global, pis, var, walk};
 use crate::value::Ev;
-use crate::{hash, redeclared, sort_term, stack, structural, unfold_lemma, unfold_name, Env};
+use crate::{group_member, hash, redeclared, sort_term, stack, structural, unfold_lemma, unfold_name, Env};
 
 fn refuse(code: &'static str, span: Span, msg: impl Into<String>) -> Diag {
     Diag::new(code, span, msg)
@@ -61,9 +62,20 @@ fn mentioned<'a>(terms: impl IntoIterator<Item = &'a Term>) -> BTreeSet<Name> {
     set
 }
 
-/// The first node of `t` that `check_decl` never produces in an elaborated declaration.
-fn unelaborated(t: &Term) -> Option<&'static str> {
+/// A node in the terms of `decl` that `check_decl` never produces. The one field access and the one argument left out that
+/// it does produce are those of a law in short, of a member that is recorded as one (instances.rs).
+pub(crate) fn unelaborated(g: &Globals, decl: &Decl) -> Option<&'static str> {
+    let is_own = |name: &str, member: &str| {
+        let own = decl.fns().find(|f| *f.name == *name).and_then(|f| f.member.as_ref());
+        own.is_some_and(|m| *m.member == *member) || is_recorded(g, name, member)
+    };
+    hash::decl_terms(decl).into_iter().find_map(|t| unelaborated_in(t, &is_own))
+}
+
+fn unelaborated_in(t: &Term, is_member: &dyn Fn(&str, &str) -> bool) -> Option<&'static str> {
     let mut found = None;
+    // Every law in short has one argument that is left out. All others are too many.
+    let (mut laws, mut left_out) = (0u64, 0u64);
     walk(t, 0, &mut |n, _| {
         if found.is_some() {
             return;
@@ -76,13 +88,29 @@ fn unelaborated(t: &Term) -> Option<&'static str> {
             Term::Match { arms, .. } if arms.iter().any(|a| a.mults.len() != a.binders.len()) => {
                 Some("a `match` arm without its multiplicities")
             }
+            Term::Field { .. } if whole_short_law(n).is_some_and(|(name, member)| is_member(name, member)) => {
+                laws += 1;
+                None
+            }
             Term::Field { .. } => Some("a field access"),
-            Term::LeftOut { .. } => Some("an argument that is left out"),
+            Term::LeftOut { .. } => {
+                left_out += 1;
+                None
+            }
             Term::ByType { .. } => Some("a call without its function"),
             _ => None,
         };
     });
-    found
+    found.or((left_out != laws).then_some("an argument that is left out"))
+}
+
+/// The globals that `decl` brings, registered in an environment that has `globals` and nothing else. `None` if it is refused.
+pub(crate) fn alone(globals: Globals, decl: &Decl) -> Option<Globals> {
+    stack::on_big_stack(|| {
+        let mut env = Env { globals, ..Env::empty() };
+        assume_decl(&mut env, decl).ok()?;
+        Some(env.globals)
+    })
 }
 
 pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
@@ -96,11 +124,11 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
     }
     let mut own = BTreeSet::new();
     for n in decl.names() {
-        if env.globals.contains_key(&**n) || !own.insert(n.clone()) {
+        if env.globals.contains_key(n) || !own.insert(n.clone()) {
             return Err(redeclared(n, span));
         }
     }
-    if let Some(what) = terms.iter().find_map(|t| unelaborated(t)) {
+    if let Some(what) = unelaborated(&env.globals, decl) {
         return Err(refuse(E_INTERNAL, span, format!("`{name}` is not elaborated: it contains {what}")));
     }
     // Every mentioned global must have checked completely. The declaration itself (and
@@ -135,7 +163,7 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
         if own.contains(g) {
             return Err(refuse(E_UNKNOWN_GLOBAL, span, format!("`{name}` mentions `{g}` before it is declared")));
         }
-        if !env.is_checked(g) {
+        if !env.globals.is_checked(g) {
             return Err(refuse(E_UNKNOWN_GLOBAL, span, format!("`{name}` depends on `{g}`, which is not checked")));
         }
     }
@@ -144,23 +172,20 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
             let ty = eval_type(env, span, &a.ty)?;
             let g = Global { ty, kind: Kind::Axiom, decl: Some(Rc::new(decl.clone())), checked: true };
             env.globals.insert(a.name.clone(), g);
-            env.axioms.push(a.name.clone());
+            env.has_axiom(&a.name);
         }
         Decl::Fn(f) => {
             let arity = f.params.len();
-            let lemma = f.decreases.as_ref().map(|_| unfold_name(&f.name));
-            if f.decreases.is_some() && f.kind != FnKind::Total {
-                return Err(refuse(E_DECREASES, span, "only a fn may have a `decreases` measure"));
-            }
-            if let Some(l) = lemma.as_ref().filter(|l| env.globals.contains_key(&***l)) {
+            let lemma = f.has_unfold().then(|| unfold_name(&f.name));
+            if let Some(l) = lemma.as_ref().filter(|l| env.globals.contains_key(l)) {
                 return Err(redeclared(l, span));
             }
             let ty = eval_type(env, span, &pis(&f.params, false, f.ret.clone()))?;
             let kind = match f.kind {
-                FnKind::Proc => Kind::Proc { arity },
-                FnKind::Total if lemma.is_some() => Kind::Fn { arity, body: None, rec_arg: None },
+                FnKind::Proc => Kind::Proc { arity, group: None },
+                FnKind::Total if lemma.is_some() => Kind::Fn { arity, body: None, rec_arg: None, group: None },
                 FnKind::Total => match structural::find_rec_arg(&f.name, arity, &f.body) {
-                    Ok(rec_arg) => Kind::Fn { arity, body: Some(f.body.clone()), rec_arg },
+                    Ok(rec_arg) => Kind::Fn { arity, body: Some(f.body.clone()), rec_arg, group: None },
                     Err(()) => {
                         let msg = format!("cannot show that `{}` terminates", f.name);
                         return Err(refuse(E_TERMINATION, span, msg));
@@ -184,14 +209,38 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
             }
         }
         Decl::Rec(r) => {
-            if let Some(f) = r.members().find(|f| f.kind != FnKind::Proc || f.decreases.is_some()) {
-                return Err(refuse(E_REC_MEMBER, f.span, format!("`{}` in a `rec` group is no proc", f.name)));
+            let mut lemmas = BTreeSet::new();
+            for f in r.members() {
+                group_member(r, f)?;
+                let lemma = unfold_name(&f.name);
+                if f.has_unfold() && (env.globals.contains_key(&lemma) || own.contains(&lemma) || !lemmas.insert(lemma.clone())) {
+                    return Err(redeclared(&lemma, span));
+                }
             }
             let types = r.members().map(|f| eval_type(env, span, &pis(&f.params, false, f.ret.clone())));
+            let group = Rc::new(crate::ends::Group::new(&r.members().collect::<Vec<_>>()));
             for (f, ty) in r.members().zip(types.collect::<Result<Vec<_>, _>>()?) {
-                let kind = Kind::Proc { arity: f.params.len() };
+                let arity = f.params.len();
+                let group = Some(group.clone());
+                let kind = match f.kind {
+                    FnKind::Proc => Kind::Proc { arity, group },
+                    FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None, group },
+                };
                 let g = Global { ty, kind, decl: Some(Rc::new(Decl::Fn(f.clone()))), checked: true };
                 env.globals.insert(f.name.clone(), g);
+            }
+            let measured: Vec<&FnDecl> = r.members().filter(|f| f.has_unfold()).collect();
+            let types: Result<Vec<_>, _> = measured.iter().map(|f| eval_type(env, span, &unfold_lemma(f))).collect();
+            let types = types.inspect_err(|_| {
+                for f in r.members() {
+                    env.globals.remove(&f.name);
+                }
+            })?;
+            for (f, ty) in measured.into_iter().zip(types) {
+                let lemma = unfold_name(&f.name);
+                let g = Global { ty, kind: Kind::Opaque, decl: Some(Rc::new(Decl::Fn(f.clone()))), checked: true };
+                env.globals.insert(lemma.clone(), g);
+                env.derived.insert(lemma);
             }
         }
         Decl::Extern(e) => {
@@ -201,8 +250,8 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
             let arity = e.params.len();
             let ty = eval_type(env, span, &pis(&e.params, false, e.ret.clone()))?;
             let kind = match e.kind {
-                FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None },
-                FnKind::Proc => Kind::Proc { arity },
+                FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None, group: None },
+                FnKind::Proc => Kind::Proc { arity, group: None },
             };
             let g = Global { ty, kind, decl: Some(Rc::new(decl.clone())), checked: true };
             env.globals.insert(e.name.clone(), g);
@@ -244,8 +293,8 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
             };
             let carried = structural::carried(d, &|n| former(&env.globals, n));
             let rc = Rc::new(decl.clone());
-            for (c, ty) in d.ctors.iter().zip(ctor_tys) {
-                let kind = Kind::Ctor { data: d.name.clone(), bare: c.name.clone(), params: np, fields: c.fields.len() };
+            for (at, (c, ty)) in d.ctors.iter().zip(ctor_tys).enumerate() {
+                let kind = Kind::Ctor { data: d.name.clone(), bare: c.name.clone(), at, params: np, fields: c.fields.len() };
                 let name: Name = format!("{}.{}", d.name, c.name).into();
                 env.globals.insert(name, Global { ty, kind, decl: Some(rc.clone()), checked: true });
             }

@@ -1,0 +1,3194 @@
+# The output is that of GNU sort 9.4: see ../cases.py.
+
+like	env	LC_ALL=C	sort
+
+file	words	pear\napple\nfig\nApple\n\nbanana\n apple\nfig\nfigs\nzebra
+file	numbers	10\n9\n-3\n+4\n 7\n007\n1.5\n1.50\n-0\n0\nx\n\n1e3\n-3.25\n99999999999999999999\n99999999999999999998\n.5\n-.5\n0.49999\n
+file	units	1K\n2M\n1024\n1G\n3K\n0K\n-1K\n-2M\n5\n1.5K\n1k\n2T\n512\n10M\n
+file	months	mar 1\nJAN 2\nfoo\n Dec 3\nApril\nfeb\nmay\nJune\nju\n\n
+file	versions	a-1.10.tar.gz\na-1.9.tar.gz\na-1.9~rc1.tar.gz\na-1.9.1\n.hidden\n..\n.\na\na.b\na1\na01\na001\na10b2\na10b10\nfile1.txt\nfile10.txt\nfile2.txt\nlib.so.6\nlib.so.6.1\n\nA\n~\n1.0\n1.00\n1\n
+file	table	ann,30,1.5\nbo,7,22\ncy,30,-4\nann,100,0\nbo,7,3\n,,\ndee,8\n
+file	blanks	b  2 x\na 10 y\nc\x091 z\n  a 3 w\nb 2 x\n
+file	zero	b\x00a\x00\nc\x00a\x00
+file	nul	a\x00b\na\na\x00\na\x00a\n
+file	empty	
+file	one	x
+file	long	aaaaaaaab\naaaaaaaa\naaaaaaaaa\naaaaaaab\naaaaaaaaaaaaaaaaa\naaaaaaaaaaaaaaaab\n
+file	high	\xc3\xa9\nz\ne\n\xc3\x80\n\xe4\xb8\xad\n~\n\xff\n\x80\n
+
+run	words
+out	
+out	 apple
+out	Apple
+out	apple
+out	banana
+out	fig
+out	fig
+out	figs
+out	pear
+out	zebra
+status	0
+run	-r	words
+out	zebra
+out	pear
+out	figs
+out	fig
+out	fig
+out	banana
+out	apple
+out	Apple
+out	 apple
+out	
+status	0
+run	-u	words
+out	
+out	 apple
+out	Apple
+out	apple
+out	banana
+out	fig
+out	figs
+out	pear
+out	zebra
+status	0
+run	-f	words
+out	
+out	 apple
+out	Apple
+out	apple
+out	banana
+out	fig
+out	fig
+out	figs
+out	pear
+out	zebra
+status	0
+run	-fu	words
+out	
+out	 apple
+out	apple
+out	banana
+out	fig
+out	figs
+out	pear
+out	zebra
+status	0
+run	-f	-s	words
+out	
+out	 apple
+out	apple
+out	Apple
+out	banana
+out	fig
+out	fig
+out	figs
+out	pear
+out	zebra
+status	0
+run	-r	-s	-f	words
+out	zebra
+out	pear
+out	figs
+out	fig
+out	fig
+out	banana
+out	apple
+out	Apple
+out	 apple
+out	
+status	0
+run	-b	words
+out	
+out	Apple
+out	 apple
+out	apple
+out	banana
+out	fig
+out	fig
+out	figs
+out	pear
+out	zebra
+status	0
+run	-d	words
+out	
+out	 apple
+out	Apple
+out	apple
+out	banana
+out	fig
+out	fig
+out	figs
+out	pear
+out	zebra
+status	0
+run	-i	words
+out	
+out	 apple
+out	Apple
+out	apple
+out	banana
+out	fig
+out	fig
+out	figs
+out	pear
+out	zebra
+status	0
+run	-n	numbers
+out	-3.25
+out	-3
+out	-.5
+out	
+out	+4
+out	-0
+out	0
+out	x
+out	0.49999
+out	.5
+out	1e3
+out	1.5
+out	1.50
+out	 7
+out	007
+out	9
+out	10
+out	99999999999999999998
+out	99999999999999999999
+status	0
+run	-nr	numbers
+out	99999999999999999999
+out	99999999999999999998
+out	10
+out	9
+out	007
+out	 7
+out	1.50
+out	1.5
+out	1e3
+out	.5
+out	0.49999
+out	x
+out	0
+out	-0
+out	+4
+out	
+out	-.5
+out	-3
+out	-3.25
+status	0
+run	-nu	numbers
+out	-3.25
+out	-3
+out	-.5
+out	+4
+out	0.49999
+out	.5
+out	1e3
+out	1.5
+out	 7
+out	9
+out	10
+out	99999999999999999998
+out	99999999999999999999
+status	0
+run	-ns	numbers
+out	-3.25
+out	-3
+out	-.5
+out	+4
+out	-0
+out	0
+out	x
+out	
+out	0.49999
+out	.5
+out	1e3
+out	1.5
+out	1.50
+out	 7
+out	007
+out	9
+out	10
+out	99999999999999999998
+out	99999999999999999999
+status	0
+run	-n	-s	-r	numbers
+out	99999999999999999999
+out	99999999999999999998
+out	10
+out	9
+out	 7
+out	007
+out	1.5
+out	1.50
+out	1e3
+out	.5
+out	0.49999
+out	+4
+out	-0
+out	0
+out	x
+out	
+out	-.5
+out	-3
+out	-3.25
+status	0
+run	-g	numbers
+out	
+out	x
+out	-3.25
+out	-3
+out	-.5
+out	-0
+out	0
+out	0.49999
+out	.5
+out	1.5
+out	1.50
+out	+4
+out	 7
+out	007
+out	9
+out	10
+out	1e3
+out	99999999999999999998
+out	99999999999999999999
+status	0
+run	-gu	numbers
+out	x
+out	-3.25
+out	-3
+out	-.5
+out	-0
+out	0.49999
+out	.5
+out	1.5
+out	+4
+out	 7
+out	9
+out	10
+out	1e3
+out	99999999999999999999
+status	0
+run	-h	units
+out	-2M
+out	-1K
+out	0K
+out	5
+out	512
+out	1024
+out	1K
+out	1k
+out	1.5K
+out	3K
+out	2M
+out	10M
+out	1G
+out	2T
+status	0
+run	-hr	units
+out	2T
+out	1G
+out	10M
+out	2M
+out	3K
+out	1.5K
+out	1k
+out	1K
+out	1024
+out	512
+out	5
+out	0K
+out	-1K
+out	-2M
+status	0
+run	-n	units
+out	-2M
+out	-1K
+out	0K
+out	1G
+out	1K
+out	1k
+out	1.5K
+out	2M
+out	2T
+out	3K
+out	5
+out	10M
+out	512
+out	1024
+status	0
+run	-M	months
+out	
+out	foo
+out	ju
+out	JAN 2
+out	feb
+out	mar 1
+out	April
+out	may
+out	June
+out	 Dec 3
+status	0
+run	-Mr	months
+out	 Dec 3
+out	June
+out	may
+out	April
+out	mar 1
+out	feb
+out	JAN 2
+out	ju
+out	foo
+out	
+status	0
+run	-V	versions
+out	
+out	.
+out	..
+out	.hidden
+out	~
+out	1
+out	1.0
+out	1.00
+out	A
+out	a
+out	a.b
+out	a001
+out	a01
+out	a1
+out	a10b2
+out	a10b10
+out	a-1.9~rc1.tar.gz
+out	a-1.9.tar.gz
+out	a-1.9.1
+out	a-1.10.tar.gz
+out	file1.txt
+out	file2.txt
+out	file10.txt
+out	lib.so.6
+out	lib.so.6.1
+status	0
+run	-Vr	versions
+out	lib.so.6.1
+out	lib.so.6
+out	file10.txt
+out	file2.txt
+out	file1.txt
+out	a-1.10.tar.gz
+out	a-1.9.1
+out	a-1.9.tar.gz
+out	a-1.9~rc1.tar.gz
+out	a10b10
+out	a10b2
+out	a1
+out	a01
+out	a001
+out	a.b
+out	a
+out	A
+out	1.00
+out	1.0
+out	1
+out	~
+out	.hidden
+out	..
+out	.
+out	
+status	0
+run	-Vu	versions
+out	
+out	.
+out	..
+out	.hidden
+out	~
+out	1
+out	1.0
+out	A
+out	a
+out	a.b
+out	a1
+out	a10b2
+out	a10b10
+out	a-1.9~rc1.tar.gz
+out	a-1.9.tar.gz
+out	a-1.9.1
+out	a-1.10.tar.gz
+out	file1.txt
+out	file2.txt
+out	file10.txt
+out	lib.so.6
+out	lib.so.6.1
+status	0
+run	-V	numbers
+out	
+out	.5
+out	0
+out	0.49999
+out	1e3
+out	1.5
+out	1.50
+out	007
+out	9
+out	10
+out	99999999999999999998
+out	99999999999999999999
+out	x
+out	 7
+out	+4
+out	-0
+out	-3
+out	-3.25
+out	-.5
+status	0
+run	-n	versions
+out	
+out	.
+out	..
+out	.hidden
+out	A
+out	a
+out	a-1.10.tar.gz
+out	a-1.9.1
+out	a-1.9.tar.gz
+out	a-1.9~rc1.tar.gz
+out	a.b
+out	a001
+out	a01
+out	a1
+out	a10b10
+out	a10b2
+out	file1.txt
+out	file10.txt
+out	file2.txt
+out	lib.so.6
+out	lib.so.6.1
+out	~
+out	1
+out	1.0
+out	1.00
+status	0
+run	-t,	-k1,1	table
+out	,,
+out	ann,100,0
+out	ann,30,1.5
+out	bo,7,22
+out	bo,7,3
+out	cy,30,-4
+out	dee,8
+status	0
+run	-t,	-k1,1	-s	table
+out	,,
+out	ann,30,1.5
+out	ann,100,0
+out	bo,7,22
+out	bo,7,3
+out	cy,30,-4
+out	dee,8
+status	0
+run	-t,	-k2	table
+out	,,
+out	ann,100,0
+out	cy,30,-4
+out	ann,30,1.5
+out	bo,7,22
+out	bo,7,3
+out	dee,8
+status	0
+run	-t,	-k2,2	table
+out	,,
+out	ann,100,0
+out	ann,30,1.5
+out	cy,30,-4
+out	bo,7,22
+out	bo,7,3
+out	dee,8
+status	0
+run	-t,	-k2,2n	table
+out	,,
+out	bo,7,22
+out	bo,7,3
+out	dee,8
+out	ann,30,1.5
+out	cy,30,-4
+out	ann,100,0
+status	0
+run	-t,	-k2,2nr	-k3,3g	table
+out	ann,100,0
+out	cy,30,-4
+out	ann,30,1.5
+out	dee,8
+out	bo,7,3
+out	bo,7,22
+out	,,
+status	0
+run	-t,	-k2nr,2	-k1,1r	table
+out	ann,100,0
+out	cy,30,-4
+out	ann,30,1.5
+out	dee,8
+out	bo,7,22
+out	bo,7,3
+out	,,
+status	0
+run	-t,	-k3,3	-r	table
+out	bo,7,3
+out	bo,7,22
+out	ann,30,1.5
+out	ann,100,0
+out	cy,30,-4
+out	dee,8
+out	,,
+status	0
+run	-t,	-k3,3	-k2n	table
+out	,,
+out	dee,8
+out	cy,30,-4
+out	ann,100,0
+out	ann,30,1.5
+out	bo,7,22
+out	bo,7,3
+status	0
+run	-t,	-k5	table
+out	,,
+out	ann,100,0
+out	ann,30,1.5
+out	bo,7,22
+out	bo,7,3
+out	cy,30,-4
+out	dee,8
+status	0
+run	-t,	-k1.2,1.2	table
+out	,,
+out	dee,8
+out	ann,100,0
+out	ann,30,1.5
+out	bo,7,22
+out	bo,7,3
+out	cy,30,-4
+status	0
+run	-t,	-k1.2	table
+out	,,
+out	dee,8
+out	ann,100,0
+out	ann,30,1.5
+out	bo,7,22
+out	bo,7,3
+out	cy,30,-4
+status	0
+run	-t,	-k1.2,1.0	table
+out	,,
+out	dee,8
+out	ann,100,0
+out	ann,30,1.5
+out	bo,7,22
+out	bo,7,3
+out	cy,30,-4
+status	0
+run	-t,	-k2.1,3.1	table
+out	,,
+out	ann,100,0
+out	cy,30,-4
+out	ann,30,1.5
+out	bo,7,22
+out	bo,7,3
+out	dee,8
+status	0
+run	-t,	-k2,1	table
+out	,,
+out	ann,100,0
+out	ann,30,1.5
+out	bo,7,22
+out	bo,7,3
+out	cy,30,-4
+out	dee,8
+status	0
+run	-t,	-u	-k1,1	table
+out	,,
+out	ann,30,1.5
+out	bo,7,22
+out	cy,30,-4
+out	dee,8
+status	0
+run	-t,	-n	-k2,2	-k3,3	table
+out	,,
+out	bo,7,3
+out	bo,7,22
+out	dee,8
+out	cy,30,-4
+out	ann,30,1.5
+out	ann,100,0
+status	0
+run	-t,	-n	-k2,2	-k3,3r	table
+out	,,
+out	bo,7,3
+out	bo,7,22
+out	dee,8
+out	ann,30,1.5
+out	cy,30,-4
+out	ann,100,0
+status	0
+run	-t	1	-k2	table
+out	,,
+out	bo,7,22
+out	bo,7,3
+out	cy,30,-4
+out	dee,8
+out	ann,30,1.5
+out	ann,100,0
+status	0
+run	-ta	table	-k	2
+out	,,
+out	bo,7,22
+out	bo,7,3
+out	cy,30,-4
+out	dee,8
+out	ann,100,0
+out	ann,30,1.5
+status	0
+run	-k2	blanks
+out	c\t1 z
+out	b  2 x
+out	a 10 y
+out	b 2 x
+out	  a 3 w
+status	0
+run	-k2,2	blanks
+out	c\t1 z
+out	b  2 x
+out	a 10 y
+out	b 2 x
+out	  a 3 w
+status	0
+run	-k2b	blanks
+out	c\t1 z
+out	a 10 y
+out	b  2 x
+out	b 2 x
+out	  a 3 w
+status	0
+run	-k2b,2	blanks
+out	c\t1 z
+out	a 10 y
+out	b  2 x
+out	b 2 x
+out	  a 3 w
+status	0
+run	-k2n	blanks
+out	c\t1 z
+out	b  2 x
+out	b 2 x
+out	  a 3 w
+out	a 10 y
+status	0
+run	-k2nb,2b	blanks
+out	c\t1 z
+out	b  2 x
+out	b 2 x
+out	  a 3 w
+out	a 10 y
+status	0
+run	-b	-k2,2	blanks
+out	c\t1 z
+out	a 10 y
+out	b  2 x
+out	b 2 x
+out	  a 3 w
+status	0
+run	-k1.2	blanks
+out	c\t1 z
+out	b  2 x
+out	a 10 y
+out	b 2 x
+out	  a 3 w
+status	0
+run	-k1.2b	blanks
+out	c\t1 z
+out	b  2 x
+out	a 10 y
+out	b 2 x
+out	  a 3 w
+status	0
+run	-k2.2b,2.3b	blanks
+out	  a 3 w
+out	b  2 x
+out	b 2 x
+out	c\t1 z
+out	a 10 y
+status	0
+run	-k3	blanks
+out	  a 3 w
+out	b  2 x
+out	b 2 x
+out	a 10 y
+out	c\t1 z
+status	0
+run	-k2,2n	-k1,1b	blanks
+out	c\t1 z
+out	b  2 x
+out	b 2 x
+out	  a 3 w
+out	a 10 y
+status	0
+run	-z	zero
+out	
+out-	c\x00a\x00a\x00b\x00
+status	0
+run	-zr	zero
+out	b\x00a\x00a\x00
+out-	c\x00
+status	0
+run	nul
+out	a
+out	a\x00
+out	a\x00a
+out	a\x00b
+status	0
+run	-u	nul
+out	a
+out	a\x00
+out	a\x00a
+out	a\x00b
+status	0
+run	empty
+status	0
+run	one
+out	x
+status	0
+run	empty	one
+out	x
+status	0
+run	one	empty	words
+out	
+out	 apple
+out	Apple
+out	apple
+out	banana
+out	fig
+out	fig
+out	figs
+out	pear
+out	x
+out	zebra
+status	0
+run	words	one	words
+out	
+out	
+out	 apple
+out	 apple
+out	Apple
+out	Apple
+out	apple
+out	apple
+out	banana
+out	banana
+out	fig
+out	fig
+out	fig
+out	fig
+out	figs
+out	figs
+out	pear
+out	pear
+out	x
+out	zebra
+out	zebra
+status	0
+run	-u	words	words
+out	
+out	 apple
+out	Apple
+out	apple
+out	banana
+out	fig
+out	figs
+out	pear
+out	zebra
+status	0
+run	-m	empty	one
+out	x
+status	0
+run	-m	one	one
+out	x
+out	x
+status	0
+run	long
+out	aaaaaaaa
+out	aaaaaaaaa
+out	aaaaaaaaaaaaaaaaa
+out	aaaaaaaaaaaaaaaab
+out	aaaaaaaab
+out	aaaaaaab
+status	0
+run	-r	long
+out	aaaaaaab
+out	aaaaaaaab
+out	aaaaaaaaaaaaaaaab
+out	aaaaaaaaaaaaaaaaa
+out	aaaaaaaaa
+out	aaaaaaaa
+status	0
+run	-u	long	long
+out	aaaaaaaa
+out	aaaaaaaaa
+out	aaaaaaaaaaaaaaaaa
+out	aaaaaaaaaaaaaaaab
+out	aaaaaaaab
+out	aaaaaaab
+status	0
+run	high
+out	e
+out	z
+out	~
+out	\x80
+out	\xc3\x80
+out	\xc3\xa9
+out	\xe4\xb8\xad
+out	\xff
+status	0
+run	-r	high
+out	\xff
+out	\xe4\xb8\xad
+out	\xc3\xa9
+out	\xc3\x80
+out	\x80
+out	~
+out	z
+out	e
+status	0
+run	-f	high
+out	e
+out	z
+out	~
+out	\x80
+out	\xc3\x80
+out	\xc3\xa9
+out	\xe4\xb8\xad
+out	\xff
+status	0
+run	-c	words
+status	1
+run	-C	words
+status	1
+run	-c	long
+status	1
+run	-c	-n	numbers
+status	1
+run	-C	empty
+status	0
+run	-c	one
+status	0
+run	-c	-r	-u	high
+status	1
+run	none
+status	2
+run	words	none
+status	2
+run	-
+in	3\n10\n2\nx\n
+out	10
+out	2
+out	3
+out	x
+status	0
+run	-n	-
+in	3\n10\n2\nx\n
+out	x
+out	2
+out	3
+out	10
+status	0
+run	-	words
+in	3\n10\n2\nx\n
+out	
+out	 apple
+out	10
+out	2
+out	3
+out	Apple
+out	apple
+out	banana
+out	fig
+out	fig
+out	figs
+out	pear
+out	x
+out	zebra
+status	0
+run	--reverse	words
+out	zebra
+out	pear
+out	figs
+out	fig
+out	fig
+out	banana
+out	apple
+out	Apple
+out	 apple
+out	
+status	0
+run	--numeric-sort	numbers
+out	-3.25
+out	-3
+out	-.5
+out	
+out	+4
+out	-0
+out	0
+out	x
+out	0.49999
+out	.5
+out	1e3
+out	1.5
+out	1.50
+out	 7
+out	007
+out	9
+out	10
+out	99999999999999999998
+out	99999999999999999999
+status	0
+run	--key=2,2	--field-separator=,	table
+out	,,
+out	ann,100,0
+out	ann,30,1.5
+out	cy,30,-4
+out	bo,7,22
+out	bo,7,3
+out	dee,8
+status	0
+run	--key	2	-t	,	table
+out	,,
+out	ann,100,0
+out	cy,30,-4
+out	ann,30,1.5
+out	bo,7,22
+out	bo,7,3
+out	dee,8
+status	0
+run	-S	1M	words
+out	
+out	 apple
+out	Apple
+out	apple
+out	banana
+out	fig
+out	fig
+out	figs
+out	pear
+out	zebra
+status	0
+run	-S	1b	long	words
+out	
+out	 apple
+out	Apple
+out	aaaaaaaa
+out	aaaaaaaaa
+out	aaaaaaaaaaaaaaaaa
+out	aaaaaaaaaaaaaaaab
+out	aaaaaaaab
+out	aaaaaaab
+out	apple
+out	banana
+out	fig
+out	fig
+out	figs
+out	pear
+out	zebra
+status	0
+run	-k	0	words
+status	2
+run	-k	1.0	words
+status	2
+run	-k	1,x	words
+status	2
+run	-k	1q	words
+status	2
+run	-n	-M	words
+status	2
+run	-k1nM	words
+status	2
+run	-S	x	words
+status	2
+run	-t	ab	words
+status	2
+run	-f	-i	-u	-t1	-z	-C
+in	\n
+status	0
+run	-f	-d	-k1
+in	:9999999999999999999v1.tar.gz2G999999999999999999910\nabcdefghi2b0.0001\n\n0.0001\x00Dec %10K2\n  inf\n
+out	
+out	  inf
+out	0.0001\x00Dec %10K2
+out	:9999999999999999999v1.tar.gz2G999999999999999999910
+out	abcdefghi2b0.0001
+status	0
+run	-r	-k4,2V
+in	\x0a
+out	
+status	0
+run	-i	-ta
+in	inf\nabcdefgh\nDec \n_\n\n\n\n\nabcdefgh\n%\nb\n..\n\n\nabcdefgh\n1.50\n+\n\n.tar.gz\n9999999999999999999\n\n\n\n\n\nM\n..\n\n\n\n\n\n\nabcdefgh\n\n\n%\n10\n\n-3\nv1\n\n.tar.gz\n10\n\n\n\n1.50\n\n\n\n\n1.9\n\na\njan\n\n\n\n\x01\n
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	\x01
+out	%
+out	%
+out	+
+out	-3
+out	..
+out	..
+out	.tar.gz
+out	.tar.gz
+out	1.50
+out	1.50
+out	1.9
+out	10
+out	10
+out	9999999999999999999
+out	Dec 
+out	M
+out	_
+out	a
+out	abcdefgh
+out	abcdefgh
+out	abcdefgh
+out	abcdefgh
+out	b
+out	inf
+out	jan
+out	v1
+status	0
+run	-k4g
+in	1\nv1\n1\n\n:\n
+out	
+out	1
+out	1
+out	:
+out	v1
+status	0
+run	-b	-t:
+in	0.0001\nA\n\n\n\n\n\n1.50\n\n\nM\nb\n\nab\n\nB\n\n1.50\n\n\n\n\x00\n1\n1.9\n+\nb\n  \n\n\nDec \n\nB\n\n\n\n\n_\n\n\n\na\nA\n\n1.50\n\xc3\xa9\n\nab\n\nB\n+\n\x00\n\nDec \n\xc3\xa9\n\n10\n\n2G\n\n\n\n\n-3\n\n\n1.10\n\n00\naB\n\n\n\n\x09\n;\njan\n;\n\n\n;\n\n\n\n\n\n\n\n1\n-3\n+\n\n\n\n2G\n\ninf\n\n\n\n2G\n\n\x00\n\n\n-inf\n..\n0.0001\n\x09\n\n\n\n\n2G\nA\n\n\n1.50\n2G\n\n\naB\nab\nab\n\n\n..\n00\nab\n\n2G\nDec \n\n\n\n\nB\n\n2\n\n\x00\n2\n10\n\n\n\n1.9\n10\n;\n\nB\n1e3\n\n00\n\x09\n-
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	\t
+out	\t
+out	\t
+out	  
+out	\x00
+out	\x00
+out	\x00
+out	\x00
+out	+
+out	+
+out	+
+out	-
+out	-3
+out	-3
+out	-inf
+out	..
+out	..
+out	0.0001
+out	0.0001
+out	00
+out	00
+out	00
+out	1
+out	1
+out	1.10
+out	1.50
+out	1.50
+out	1.50
+out	1.50
+out	1.9
+out	1.9
+out	10
+out	10
+out	10
+out	1e3
+out	2
+out	2
+out	2G
+out	2G
+out	2G
+out	2G
+out	2G
+out	2G
+out	;
+out	;
+out	;
+out	;
+out	A
+out	A
+out	A
+out	B
+out	B
+out	B
+out	B
+out	B
+out	Dec 
+out	Dec 
+out	Dec 
+out	M
+out	_
+out	a
+out	aB
+out	aB
+out	ab
+out	ab
+out	ab
+out	ab
+out	ab
+out	b
+out	b
+out	inf
+out	jan
+out	\xc3\xa9
+out	\xc3\xa9
+status	0
+run	-r	-f	-k2.5bg
+in	aB\n
+out	aB
+status	0
+run	-i	-k3bM,4.0b	-t:
+in	:\n9999999999999999999Dec v1\n
+out	9999999999999999999Dec v1
+out	:
+status	0
+run	-r	-d	-i	-k2.4rn	-C
+in	\nM
+status	1
+run	-V	-k3.3,3.5	-k3	-k1.4ibM,4
+in	_1.9x.tar.gzB\nxK-MaB+-infFEB\n
+status	2
+run	-f	-C
+in	\n
+status	0
+run	-r	-k1.3d	-c
+in	\n
+status	0
+run	-t:
+in	A1:\n\nb\n1.9\n\n\n\n\n007B\n\x09%\n1e30071e3\n \n1.9M\n~\n\nx\n0.0001\n\n\n00\n1.10..\n\n\n-;\n-\x00b\nFEB\n\n\n\n\n9999999999999999999janFEB\n\n\n\n:\nnan\x00-\n1.999999999999999999991\n  007\n\nx\x092G\n-3aB\x01\n9999999999999999999%B\n%;\n\n\n\xc3\xa9..\n\na_\nabcdefghi\x00..\n; \n\n\n..\nnan\n10\nv1\n-jan\na\xc3\xa900\nM\x00\xc3\xa9\n
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	\t%
+out	 
+out	  007
+out	%;
+out	-\x00b
+out	-3aB\x01
+out	-;
+out	-jan
+out	..
+out	0.0001
+out	00
+out	007B
+out	1.10..
+out	1.9
+out	1.999999999999999999991
+out	1.9M
+out	10
+out	1e30071e3
+out	9999999999999999999%B
+out	9999999999999999999janFEB
+out	:
+out	; 
+out	A1:
+out	FEB
+out	M\x00\xc3\xa9
+out	a_
+out	abcdefghi\x00..
+out	a\xc3\xa900
+out	b
+out	nan
+out	nan\x00-
+out	v1
+out	x
+out	x\t2G
+out	~
+out	\xc3\xa9..
+status	0
+run	-s	-n	-t 	-c
+in	\x0a
+status	0
+run	-f	-s	-n	-k1V,1g	-k3.3h,3.2V	-k3M,1.5n
+in	+\n\n
+status	2
+run	-r	-d	-g	-k2bdh,4
+in	\n
+status	2
+run	-i
+in	-inf\n-3\x00..\n-inf  10:\n1.9..\x00nan:-3\n1.50b_abcdefgha..a\n.tar.gz1.502G10abcdefgha  1.9\n\n1.9nan-inf10a\n-31.9\n\x09\n\x00b__-3\nb:1-inf-inf\x00\n2G_1.50.5Dec \n1.9.5-310a..\n1\x00\n  \x00abcdefgh\ninf.tar.gz\x00\n10Dec abcdefgh\x00inf  \n.5_-3_-inf\n  :
+out	
+out	\t
+out	  :
+out	  \x00abcdefgh
+out	-3\x00..
+out	-31.9
+out	-inf
+out	-inf  10:
+out	.5_-3_-inf
+out	.tar.gz1.502G10abcdefgha  1.9
+out	1\x00
+out	1.50b_abcdefgha..a
+out	1.9..\x00nan:-3
+out	1.9.5-310a..
+out	1.9nan-inf10a
+out	10Dec abcdefgh\x00inf  
+out	2G_1.50.5Dec 
+out	b:1-inf-inf\x00
+out	\x00b__-3
+out	inf.tar.gz\x00
+status	0
+run	-s	-h	-k1.5,3	-t:
+in	\n
+out	
+status	0
+run	-k4.2i,2V	-t;	-C
+in	..:1.91.9\nFEB-1.10.5;\nnanAFEBab1.10inf:.\naB_\n\n
+status	1
+run	-d	-i	-V	-k4bf	-k4	-c
+in	-3\n\n
+status	1
+run	-d	-i	-b	-u	-t:	-c
+in	01e310FEB0\x00nanba-inf\x00\x09-inf0\xc3\xa9A2\x00\x0110%Dec \x00b\x00nan_
+status	0
+run	-k3riM,2.0in	-C
+in	nan1.50-3-3-3-3xab\nnannan\x01ab\njan1.50nan\nnan\nxabnanjannan..jan\n
+status	2
+run	-u	-k2.1n	-k4.1h
+in	\n
+out	
+status	0
+run	-t 	-z
+in	:-3+ +.1.9\n1.100
+out	:-3+ +.1.9
+out-	1.100\x00
+status	0
+run	-r	-i	-n	-k4	-t 
+in	\x0a
+status	2
+run	-r	-f	-V	-t 
+in	\n
+out	
+status	0
+run	-r	-t:
+in	\x00\n10\n\n\n2\n\n\n\n  \n\n\nx\n\n.5\n2G\n+\n;\n  \n\n1.10\n
+out	x
+out	;
+out	2G
+out	2
+out	10
+out	1.10
+out	.5
+out	+
+out	  
+out	  
+out	\x00
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+status	0
+run	-i	-b	-n	-t1
+in	00\n\n\nA\n\nabcdefgh\n\nA\n-inf\n\n\n\nA\n00\n\nA\n\n1e3\n-inf\n\n\n1e3\n\nabcdefgh\n1e3\n00\n1e3\nA\n\nabcdefgh\n\n00\nA\nabcdefgh\n\n00\n1e3\n-inf\n\nA\n\n\n\n1e3\n\n1e3\nA\n\n\n-inf\nabcdefgh\n\n00\n\n-inf\n\nA\n\n00\n\n
+status	2
+run	-k3.4rih,4.2g	-k2rn,3.4h	-k2,4.4M
+in	\n.tar.gz\n.tar.gz00\n007a\n\n
+status	2
+run	-k2.5bd	-t:
+in	\n
+out	
+status	0
+run	-s	-n	-k1bdn,4.1r
+in	\n
+status	2
+run	-n	-k2.2n,2f
+in	00-3-\xc3\xa91.50~M-3\nM~\xc3\xa9:\n999999999999999999900-\nnan\ninf00\xc3\xa9inf\xc3\xa9\x09inf-3\ninfnan~.5-31.50\nMnan\njanM.5\x09~\n-:inf-1.50\n;~;\njan00\n-3~;inf\n\x09..\n1.50jannanM-inf;;\n-;9999999999999999999\nnan\xc3\xa9jan\n\x091.50\xc3\xa9nanjan.5\n.5;00jan-3\n00;1.50::\x091.50\n;:nan\njan\xc3\xa900inf-3\n....\n\x09M.5\nnaninf\n-3\x09\n-jan:-3.5\n00-infMnan..\n;;1.50\n00-inf.5
+out	\t..
+out	\t1.50\xc3\xa9nanjan.5
+out	\tM.5
+out	-3\t
+out	-3~;inf
+out	-:inf-1.50
+out	-;9999999999999999999
+out	-jan:-3.5
+out	....
+out	.5;00jan-3
+out	00-3-\xc3\xa91.50~M-3
+out	00-inf.5
+out	00-infMnan..
+out	1.50jannanM-inf;;
+out	999999999999999999900-
+out	;:nan
+out	;;1.50
+out	;~;
+out	Mnan
+out	M~\xc3\xa9:
+out	inf00\xc3\xa9inf\xc3\xa9\tinf-3
+out	infnan~.5-31.50
+out	jan00
+out	janM.5\t~
+out	jan\xc3\xa900inf-3
+out	nan
+out	naninf
+out	nan\xc3\xa9jan
+out	00;1.50::\t1.50
+status	0
+run	-b	-z
+in	_~\n
+out	_~
+out-	\x00
+status	0
+run	-r	-C
+in	1e3\x00
+status	0
+run	-r	-u	-k2.4bf,3.2	-z
+in	\n00\n \n\nab\n\xc3\xa9\n.5\n\xc3\xa9\n\n\n+\n\n\n\n~\n~\n\xc3\xa9\n\n\n\nM\nv1\n_\n\n\n\n1\nK\n0\nM\n\n \n\n\xc3\xa9\n.5\n\n\nDec \n\n\n\nK\n\n00\n\n\n\n\n\n\n\n\nM\n\n\n\n.5\n\n\xc3\xa9\n\n\n \n\n~\n+\n\n0\n\n\n0\n1\nv1\n00\n\n\n1\n1.9\n1\n+\n\n\n\n\n\n\n00\n~\n.5\n\nDec \n00\n0\n\nab\n.5\n \n+\n1.9\n_\n+\n\n0\n\n\n\n\n\n\n\n1\nM\n\n\n\n\n0\n\n00\nDec \n\xc3\xa9\nK\n\n0\n\n\n\n\nab\n1.9\n\n~\nab\n\n\n1.9\nM\nDec \n\nDec \n0\nab\nv1\nDec \n\n00\n0\n\nv1\n\n1.9\n00\n\n\nab\nDec \n\n\n1.9\n
+out	
+out	00
+out	 
+out	
+out	ab
+out	\xc3\xa9
+out	.5
+out	\xc3\xa9
+out	
+out	
+out	+
+out	
+out	
+out	
+out	~
+out	~
+out	\xc3\xa9
+out	
+out	
+out	
+out	M
+out	v1
+out	_
+out	
+out	
+out	
+out	1
+out	K
+out	0
+out	M
+out	
+out	 
+out	
+out	\xc3\xa9
+out	.5
+out	
+out	
+out	Dec 
+out	
+out	
+out	
+out	K
+out	
+out	00
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	M
+out	
+out	
+out	
+out	.5
+out	
+out	\xc3\xa9
+out	
+out	
+out	 
+out	
+out	~
+out	+
+out	
+out	0
+out	
+out	
+out	0
+out	1
+out	v1
+out	00
+out	
+out	
+out	1
+out	1.9
+out	1
+out	+
+out	
+out	
+out	
+out	
+out	
+out	
+out	00
+out	~
+out	.5
+out	
+out	Dec 
+out	00
+out	0
+out	
+out	ab
+out	.5
+out	 
+out	+
+out	1.9
+out	_
+out	+
+out	
+out	0
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	1
+out	M
+out	
+out	
+out	
+out	
+out	0
+out	
+out	00
+out	Dec 
+out	\xc3\xa9
+out	K
+out	
+out	0
+out	
+out	
+out	
+out	
+out	ab
+out	1.9
+out	
+out	~
+out	ab
+out	
+out	
+out	1.9
+out	M
+out	Dec 
+out	
+out	Dec 
+out	0
+out	ab
+out	v1
+out	Dec 
+out	
+out	00
+out	0
+out	
+out	v1
+out	
+out	1.9
+out	00
+out	
+out	
+out	ab
+out	Dec 
+out	
+out	
+out	1.9
+out-	\x00
+status	0
+run	-u	-k4h,2h	-t 	-C
+in	\n\n\nnanab2\n
+status	1
+run	-b	-u	-k3.1g,1.2M	-C
+in	~-1e3\n
+status	2
+run	-u	-n	-k4.5V,3frn	-k1
+in	1.50Aab\x00M2G\x00\x09B  FEB\x09v1\x00b--\x00nan\x00
+status	2
+run	-M	-k2,1n	-C
+in	  \n.51.10\n
+status	0
+run	-r	-d
+in	00\x09\n-janBjan% \na.5a\n\x00\n.5\n
+out	-janBjan% 
+out	a.5a
+out	.5
+out	00\t
+out	\x00
+status	0
+run	-d	-k1.2,3n
+in	\n
+out	
+status	0
+run	-d	-V	-k2biM
+in	inf\x00M\x00\x00  \x0000\x00
+status	2
+run	-b	-u
+in	2G
+out	2G
+status	0
+run	-f	-k1ih	-t:
+in	%;v10071e31A1\nAa%\na;1inf11\n\x090072G007A2G\n1e3\x09\n\n2Gv1:a%v1A007\nv11A%1e3A;2G\nAA\n:1e32G\x09;inf1\n2G;2G;\nAinf:1e3\x09a;\n2G%\nAa\n1a1;infA;\n007;aA1\nA\n%%a0071e3A2G\nA:infainf\n007infAv11v1\n;\n0072G;;\x092G\nv1007v1a007\n;1Av1:2G1inf\ninfa%1e31:\n;:1e3007A1\nv1:\nainfA\n\nAv11007007;\n007inf1e31e3\nA1e3::Ainf2G1\n2G\n\ninfinf2G:%\x091v1\n
+status	2
+run	-r	-u	-k1.4M	-k1h,3V
+in	1e3:\n
+status	2
+run	-d	-i	-h
+in	\n\n\n1e3\n\x00\n1.10\n..\n1.10\n1.10\n\n..\n\n\n\n\n2\n\n-\nv1\n \n\xc3\xa9\nA\n\n\n \nv1\nB\n\n\n00\n..\n\nB\n\x00\n1e3\n\n\n1.10\n.\nabcdefghi\n\njan\n1.10\n\n.tar.gz\nDec \n1.9\n2\n\n+\n\n9999999999999999999\n.\n\n1.9\n\n\n\n\n\n\naB\n\n\n.tar.gz\n\n\n\n\n\na\n\n2\ninf\n\n\n  \n\n\n\n\n\n\nB\n\nB\n\n\n\na\n1e3\nFEB\n~\nabcdefgh\n\n1.9\n\n\n\n\n:\nK\n\njan\n\nabcdefgh\n\n00\n\n\n\n\x00\nB\n\n\n~\n\n~\n1.10\n\n2\n\n:\n\nFEB\nDec \nB\n1\n
+status	2
+run	-b	-k1,1.0fi	-t 
+in	\n
+out	
+status	0
+run	-f	-s	-t1
+in	\n
+out	
+status	0
+run	-b	-s	-k2,4.1	-k1g	-k3rin,2
+in	;K;1010K\xc3\xa9inf\n
+status	2
+run	-M	-k3g,3.0rg	-k2.4,3.3	-k3dM,2	-z
+in	110\n
+status	2
+run	-h	-k2fr,2.1n
+in	\x0a
+out	
+status	0
+run	-h	-k4g,2	-k1.1iV,3	-k4.3frM,3rdg
+in	0\naB\n\n\n  \n0.0001\n0.0001\n\n007\nx\n\n\n\n\n\nx\n\n\n2\n\naB\n\n\n2\n0.0001\n\n\naB\n:\n\na\n007\n\n\n\n\n\n\nx\n\n\n\n\n\nabcdefgh\n007\n\n\n\n\xc3\xa9\n10\n\n\nb\n\n\n\n\n\n\n0.0001\n2\n\n\n10\n007\n\n\n  \nabcdefgh\n10\n\n1.9\n~\n00\n\n9999999999999999999\n\n\n~\n\n\n\n\nx\n..\n+\nabcdefghi\n~\n\n\na\n0\n\n0\n+\n\n\n\n:\n\n9999999999999999999\n\xc3\xa9\n\n2\n:\n\n-3\n\n9999999999999999999\n\n\n\n0.0001\n\n..\n0.0001\n
+status	2
+run	-f	-g	-k1.1V	-k4.2iM,3irn	-k4di	-t:
+in	aB\n20\n10Dec \n\njanDec -\n\nDec :M\nDec \njan:\n\n\x010.0001v1\n\n-\n10;\n0.0001;\n\n\n infDec \n \n001Dec \n10\n\nab\x01\n2\n;v1\nv1M\n\n0000\n\x01v1\n---\nMab\nM\ninf\ninf\n1.10\n10aB\n1.10;~\n\n-\n\n\n::1.10\nv10\x01\ninf\n\njanaB2\n\x01Dec ;\n\n;ab\n10janaB\n\n\n\n\n1.101.101\n\n0.0001aB:\n00\x01ab\n\n v1Dec \n\nMDec M\n\x01v1ab\n\n\n2;ab\nab00:\njan10.0001\nDec M2\n\n2 \n0.0001\n0.00
+status	2
+run	-d	-M
+in	\n
+status	2
+run	-r	-f	-i	-b
+in	1.50\x00\naB\n.\xc3\xa9\n\nb_\n
+out	b_
+out	aB
+out	1.50\x00
+out	.\xc3\xa9
+out	
+status	0
+run	-h	-k4.5n,2M	-k3i	-k1
+in	~\n:\n
+status	2
+run
+in	\n
+out	
+status	0
+run	-n	-k3dbn
+in	\n1e3\n
+status	2
+run	-s	-h	-t:	-C
+in	22abcdefghi2abcdefghi\n22abcdefghjan2K\nK.tar.gzjan100\n1abcdefghi00KK00abcdefgh00\n11\n\xc3\xa9K00002jan\n1\xc3\xa92abcdefgh\n1\n12abcdefghiabcdefghi\xc3\xa9\nabcdefgh1K001\n\nKjan1KK\nabcdefghiabcdefgh200abcdefgh\n.tar.gz\n\xc3\xa9\xc3\xa9KabcdefghKK\njanK\n002.tar.gz002abcdefghi\xc3\xa9.tar.gz\n\n\xc3\xa9.tar.gz2\nK22Kjanabcdefghi\n\xc3\xa9.tar.gz1abcdefgh\nabcdef
+status	1
+run	-r	-i	-b	-h
+in	\n\na\n\n\n\nabcdefghi\n:\n\n\x01\ninf\n\x01\n\n\na\n\naB\n\n\n\n
+status	2
+run	-u
+in	.5Dec \n
+out	.5Dec 
+status	0
+run	-r	-f	-g	-k4dfn,1.4	-k3.5r	-k2.5V,2dbg	-t:
+in	\n\n\n+\nM\n007\n\n\n..\nab\n\n.5\n:\naB\n9999999999999999999\n-\nx\n\n\n\n\n0\n\n\n\n\n00\n\n\n\n\n1.50\n\n~\n_\n\n\n\n\n\xc3\xa9\n\n\n\n-\n\n~\n\n~\n2G\n\naB\n+\n-\n.tar.gz\n\n\n\n.5\nDec \nx\n\n\nb\n.tar.gz\n:\n+\nb\n\n\n\n\n\n\x00\n+\n0.0001\n\n\n\n\n%\n\n\n\xc3\xa9\n\n\n\n\n  \n-inf\n\xc3\xa9\n;\n\n1.50\n\n\n\ninf\n\nx\n1.50\n%\n\nB\n\n\n10\n\n~\nb\n\n\n\x01\n00\n\n\n\naB\n\x01\n\n\n-inf\n0\n+\nM\n+\n  \n9999999999999999999\n2\nv1\n\n:\n\n.5\n-3\n99999
+status	2
+run	-f	-b
+in	\x0a
+out	
+status	0
+run
+in	FEB\n1.10_\n\naBnan1.10\naB+\nnanAnan\nFEB\n.:\n-infaBFEB\n\n-inf10v1\n_..tar.gz\n\n+b\nb\n\nA-.\n99999999999999999990\nnannan\n1.10FEB\n\nMnan\n\nM\n1.9\naBA9999999999999999999\n\nFEBaB  \n-inf\n0.tar.gz\n1.10010\n\x01\nA\x09\nb+A\n\nM1.10\n\n-inf0b\naB\n\n\nA~\nnan:-inf\nnan.tar.gz\n\n  \n\nFEB0\n\n10.\n\n\n\n10-\n:b\n-10\x01\nFEB:nan\n\n\x09\x01M\nA\n\nM\n0nan\n.tar.gz  \x01\n
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	\x01
+out	\t\x01M
+out	  
+out	+b
+out	-10\x01
+out	-inf
+out	-inf0b
+out	-inf10v1
+out	-infaBFEB
+out	.:
+out	.tar.gz  \x01
+out	0.tar.gz
+out	0nan
+out	1.10010
+out	1.10FEB
+out	1.10_
+out	1.9
+out	10-
+out	10.
+out	99999999999999999990
+out	:b
+out	A
+out	A\t
+out	A-.
+out	A~
+out	FEB
+out	FEB
+out	FEB0
+out	FEB:nan
+out	FEBaB  
+out	M
+out	M
+out	M1.10
+out	Mnan
+out	_..tar.gz
+out	aB
+out	aB+
+out	aBA9999999999999999999
+out	aBnan1.10
+out	b
+out	b+A
+out	nan.tar.gz
+out	nan:-inf
+out	nanAnan
+out	nannan
+status	0
+run	-u	-C
+in	K FEB\x00FEB.abcdefgh\x00\x00    \x00  \x00\x00  \x00b1.10\x00\x00\x002GK\x00Kabcdefgh\x00\x00KFEB\x00b.\x00:babcdefgh\x002G.:\x00 abcdefgh\x00\x002G\x00FEBK1.10\x00  \x00\x00FEB:abcdefgh\x00\x00\x00\x00\x00 :\x00\x00K\x00:abcdefgh\x00FEBabcdefgh1.10\x00K1.10FEB\x00:\x00abcdefgh\x00abcdefghFEB1.10\x00\x00  \x00\x00abcdefgh\x00 \x00bKb\x00  b \x00  2G\x00abcdefghabcdefgh  \x00\x00\x00.  :\x002G  FEB\x001.10 1.10\x00FEB\x001.101.10\x001.10\x00\x00:\x00  \x00\x00\x00  K\x00FEB2G
+status	0
+run	-u	-k3dM,2.5M	-c
+in	2GKab%.tar.gz_\x00abcdefgh:-3\x00KB\x00:Dec aB\x01\x00-inf..;%2a_1e3\x00
+status	2
+run	-u	-k3bh
+in	\n
+out	
+status	0
+run	-g	-k1.3rM	-k3.5drV,3.3h	-k1.5	-t:
+in	\nv1\n00\nabcdefgh\nabcdefgh\n\x09\n\n:\n\n0\n\n9999999999999999999\n\n1.50\n\n\n\n\n+\n\n
+status	2
+run	-k1.2V	-ta
+in	jan2G\n2Gjaninfjan\x01\n2G2Ginf.\x01\x01\n1.9-2G1e31e31e3\x012G\njan%..jan1.9.%\n.2G\x01-inf-\x01\x01\n1.91.9.jan\n\x01\n.%1e3\n\n1e3\x01.1e3-jan\ninf2G1.9%\x01\njan1.9jan1e3\n2Ginf%2G\x01inf\n2G1.9.\n--\x01inf\n2Gjanjan.\n-\n\n1.9.1.9\n1e31.9jan2G\njaninf2G\x011e3%.\n\x01%2G%%inf1e32G\ninf.1e31e3-janjan\njan-\n%.\x01\x01\ninf1.91.9\n%1.9\njan1.9\x011.9-1.9.2G\n1e32G-.jan2G\x01\n1e
+out	
+out	
+out	\x01
+out	-
+out	1.9-2G1e31e31e3\x012G
+out	1.9.1.9
+out	1.91.9.jan
+out	%.\x01\x01
+out	%1.9
+out	.2G\x01-inf-\x01\x01
+out	2G1.9.
+out	2G2Ginf.\x01\x01
+out	2Ginf%2G\x01inf
+out	2Gjaninfjan\x01
+out	2Gjanjan.
+out	jan1.9jan1e3
+out	jan1.9\x011.9-1.9.2G
+out	jan2G
+out	janinf2G\x011e3%.
+out	jan%..jan1.9.%
+out	jan-
+out	1e
+out	1e3\x01.1e3-jan
+out	1e31.9jan2G
+out	1e32G-.jan2G\x01
+out	inf1.91.9
+out	inf2G1.9%\x01
+out	inf.1e31e3-janjan
+out	.%1e3
+out	\x01%2G%%inf1e32G
+out	--\x01inf
+status	0
+run	-s	-k2in,1fdg	-t 	-z
+in	-31.10a010M10-3\nM;K.;\n\xc3\xa92\n2GA0071;\nnan\n
+status	2
+run	-i	-s	-u	-k1,2fbg	-k2.1V,2fM
+in	b: FEBx\nFEB: nan2GnanDec 007\nFEB0:\nDec \n:%FEB:FEB: 
+status	2
+run	-r	-d	-i	-b	-k2ig,4.5
+in	v11.9\n
+status	2
+run	-r	-M	-k4n,2	-z
+in	:0.0001.5\x00\xc3\xa9\x00infv1\x00\x00
+out-	\xc3\xa9\x00infv1\x00:0.0001.5\x00\x00
+status	0
+run	-d	-h	-k1.2ih,2g	-t 
+in	00\n%v12G\n\n\n;2G;\n
+status	2
+run	-t;
+in	.5x.5\n\n\n.5x.5\n9999999999999999999.5x\n  \n.5  9999999999999999999\n  x\x01\n\n.5\n  .5\n\x01\x01\n  x  \n\nx\n9999999999999999999\x019999999999999999999\n9999999999999999999  \n\nx.5\n\x01x  \n
+out	
+out	
+out	
+out	
+out	
+out	\x01\x01
+out	\x01x  
+out	  
+out	  .5
+out	  x\x01
+out	  x  
+out	.5
+out	.5  9999999999999999999
+out	.5x.5
+out	.5x.5
+out	9999999999999999999\x019999999999999999999
+out	9999999999999999999  
+out	9999999999999999999.5x
+out	x
+out	x.5
+status	0
+run	-n	-k4.2dg,3.4brg	-k1.4g,4.5g	-z
+in	\n
+status	2
+run	-d	-i	-c
+in	\n
+status	0
+run	-r	-i	-k4.4V	-k1,1.0n	-t1
+in	a.52\nB\n.tar.gzB\n1\n.tar.gzabcdefghi\x09\nx%-inf\nKaBa\n10Dec \nFEB_\n\n:%\n-3%abcdefghi\n\nb\n1.50abcdefghi\nv1\n2G-3\n2G::\n\n\n.5bb\n2G\n007\n%b%\naBB\n%\ninf\n\ninf%\nDec \nB~-3\n:\n+\naB;\n  :\ninf\n\n1.50  \n\nv1\n  \nM\n\n_\ninfnan\nFEB\n  \n1.9abcdefghi\n\n\nabcdefghx  \n-infv1-inf\n1.92GB\nFEB  2\n:-3\n\n0\ninf1.50\nFEB\n-infnan\n\na_.tar.gz\ninf\n007\n.
+out	-3%abcdefghi
+out	x%-inf
+out	v1
+out	v1
+out	infnan
+out	inf1.50
+out	inf%
+out	inf
+out	inf
+out	inf
+out	b
+out	abcdefghx  
+out	a_.tar.gz
+out	aBB
+out	aB;
+out	a.52
+out	_
+out	M
+out	KaBa
+out	FEB_
+out	FEB  2
+out	FEB
+out	FEB
+out	Dec 
+out	B~-3
+out	B
+out	:-3
+out	:%
+out	:
+out	10Dec 
+out	1.9abcdefghi
+out	1.92GB
+out	1.50abcdefghi
+out	1.50  
+out	1
+out	0
+out	.tar.gzabcdefghi\t
+out	.tar.gzB
+out	.
+out	-infv1-inf
+out	-infnan
+out	+
+out	%b%
+out	%
+out	  :
+out	  
+out	  
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	.5bb
+out	2G::
+out	2G-3
+out	2G
+out	007
+out	007
+status	0
+run	-u	-g	-k4,2M
+in	\n
+out	
+status	0
+run	-g	-z
+in	1.10++\nab..\n2\n-32G-\nv1abcdefgh1.10\n
+out	1.10++
+out	ab..
+out	2
+out	-32G-
+out	v1abcdefgh1.10
+out-	\x00
+status	0
+run	-n	-k3.2,4g	-k1.2V,3.1r
+in	\n
+out	
+status	0
+run	-r	-f	-k3g
+in	1.9\n-3\nFEBx1.50\x09.\nb2nan0\n\x09jan\n..FEB\xc3\xa9v1jan\nx..aB;\xc3\xa9\nb1.10;b99999999999999999990\nA%\njan;_..9999999999999999999jan\n-infnan%\na1e3nana007inf%\n%\xc3\xa9abjan\x01-31.10B\n9999999999999999999:A\nv199999999999999999990abcdefgh\n\n10+-3-3~~1.10\nB007\n00B\nv1Mabcdefgh00abcdefghiabcdefghi1e3.\n
+out	x..aB;\xc3\xa9
+out	v1Mabcdefgh00abcdefghiabcdefghi1e3.
+out	v199999999999999999990abcdefgh
+out	jan;_..9999999999999999999jan
+out	b2nan0
+out	b1.10;b99999999999999999990
+out	a1e3nana007inf%
+out	FEBx1.50\t.
+out	B007
+out	A%
+out	9999999999999999999:A
+out	10+-3-3~~1.10
+out	1.9
+out	00B
+out	..FEB\xc3\xa9v1jan
+out	-infnan%
+out	-3
+out	%\xc3\xa9abjan\x01-31.10B
+out	\tjan
+out	
+status	0
+run	-k4fV,3h	-k1.5	-k2.1V,3bg	-t1
+in	\xc3\xa9\n1.10:aB\n~1aB\n0\n\xc3\xa91.9
+status	2
+run	-b	-k1.1M,3h	-k4n,4.1fb	-k1d	-t:	-z
+in	1.10abcdefgh10\n0.0001\n
+status	2
+run	-f	-k2drM
+in	aB\n
+status	2
+run	-M	-k2.4ir	-ta	-c
+in	10.0001A\n
+status	0
+run	-r	-V	-k3h,3.0dM
+in	janjan1.9\n1.9inf\njan007.5\n\n.5\nKa \nKinf\nA.tar.gzb\n-infjan\n\n\n%inf;\n.5\x01\nbjan \nb\nKM~\naBaB\n\x01.tar.gz1.9\na1.91.10\n\n\n\n\nM.tar.gz\n1.9\n:aB\n\n\x09\n\x09A\n.5\n:.5\x09\n\n\xc3\xa9b\nK:\n.5 \naB\n\n\n:\naM\nK\n007\n-infaB.5\n:\n.tar.gzM\n\x09\x01\n~\n\n\x01\n\nA\n.5\n%inf;\n1.9\n\n\n\x01\n1.9.5\ninf\n\x09: 
+status	2
+run	-i	-s	-n	-k4.5dbV,4M
+in	A\naB ;-\n\n;- 2;.tar.gzFEB \nFEB\xc3\xa9FEB007%10\n007aB; %.tar.gz\n\n00710\xc3\xa9 FEB\n\n_\n\n\ninfA2\n\n _- x10-10\n\naB_%aB  \n2\n2%\n -10\naB10 2 007\nxFEB\n:2007\xc3\xa9x\n\n102\n1010inf_ \n ;aB:x_-007\n_2\xc3\xa9_\n:FEB\naB\n%_FEB\xc3\xa9A\n__%\n --;\ninf \n.tar.gz_FEB.tar.gz007.tar.gzaB\n.tar.gz;2\n:.tar.gz_10\n infFEB%007;-;\n\xc3\xa9\xc3\xa9-2aB\n%10inf_%-aB\n102\n 2:2 
+status	2
+run	-f	-k2iM
+in	\n.tar.gz\nv1\n\n.tar.gz\n
+status	2
+run
+in	:b\n
+out	:b
+status	0
+run	-s	-g	-k1M,4id
+in	\x00
+status	2
+run	-k4	-k4	-k3.4n,2.5f	-t;	-c
+in	.5\x00.5\n
+status	0
+run	-b	-k4.2,1fr	-k3,2bM
+in	%\n\n0.000100.5\n\n\n%.5b\n1.50\n\n1.50\n\xc3\xa9\xc3\xa9\n\n1.50%\nb%M\n0.0001~1.50\n\n\n.51.50M\nM.5%\n.5\nM\n0.0001b%\n.5\nM~\n~\xc3\xa9b\nB~\nB\n\n00%\nM00%\n.5\n00.5b\n\xc3\xa91.50\xc3\xa9\n0.0001\n0.0001\xc3\xa900\n\n%0000\n0.0001001.50\n~.5%\nM1.501.50\nb\n~\n\xc3\xa9B\n0.0001b\n\n\n\n~.5.5\n.5\nb%\n.5M\n0.0001\xc3\xa900\n\xc3\xa900\n1.5000\n~~B\nB1.50~\n0.0001\xc3\xa9\n\n.5~b\n\n\xc3\xa9%\n
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	%
+out	%.5b
+out	%0000
+out	.5
+out	.5
+out	.5
+out	.5
+out	.51.50M
+out	.5M
+out	.5~b
+out	0.0001
+out	0.000100.5
+out	0.0001001.50
+out	0.0001b
+out	0.0001b%
+out	0.0001~1.50
+out	0.0001\xc3\xa9
+out	0.0001\xc3\xa900
+out	0.0001\xc3\xa900
+out	00%
+out	00.5b
+out	1.50
+out	1.50
+out	1.50%
+out	1.5000
+out	B
+out	B1.50~
+out	B~
+out	M
+out	M.5%
+out	M00%
+out	M1.501.50
+out	M~
+out	b
+out	b%
+out	b%M
+out	~
+out	~.5%
+out	~.5.5
+out	~~B
+out	~\xc3\xa9b
+out	\xc3\xa9%
+out	\xc3\xa900
+out	\xc3\xa91.50\xc3\xa9
+out	\xc3\xa9B
+out	\xc3\xa9\xc3\xa9
+status	0
+run	-u	-n	-k4n,1rfh	-k1.4,3	-k3M,4.4h	-C
+in	\n\nB\n\nK\n\n\nab\nabcdefgh\n\nnan\n\n\n\n\nx\n\n00\n007\n.5\n2G\n  \nFEB\n\nK\na\n2\n\nx\n\n\n1.9\n\n_\n\n\x01\nabcdefgh\n\nM\n%\n\n\n2\n1e3\n  \n1.9\n\n\n\n0\n\n\n\n\n\n\n1\n\n\nDec \naB\n\x00\n\n\n\na\nx\n\n\n0.0001\n\n-inf\n  \n1.9\n\n\n\nab\n2G\n2\n\x09\n\n\n-inf\n-inf\n\naB\n2\n\n\n9999999999999999999\n\n\n\n\n\x01\nb\n\n\xc3\xa9\n.5\n..\n.\nabcdefghi\n\n..\n\n-inf\nDec \n2G\n\nv1\n\n\n\n  \n\n.tar.gz\n\nFEB\n.tar.gz\n\n\n\n..\n007
+status	2
+run	-f	-s
+in	\n
+out	
+status	0
+run	-k4.4drV
+in	\n\n
+out	
+out	
+status	0
+run	-b	-V	-k2.3i,3r	-t1
+in	b\n\n-inf\n\n\n\ninf\n.\n\n\nK\nnan\n \n1.10\n\nabcdefgh\n00\n\n9999999999999999999\n\n\xc3\xa9\n1.10\nabcdefghi\n  \n9999999999999999999\n\n1.10\n\x09\n\n\n\nDec \n\xc3\xa9\n\nabcdefghi\n\n-3\n\n.\n\n\x01\n1.9\n0.0001\n\n\n0\n.tar.gz\n00\n1\n\n\nB\n~\n\n\n+\n+\n%\n-inf\n\n
+out	1.10
+out	1.10
+out	1.10
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	\x01
+out	\t
+out	 
+out	  
+out	%
+out	+
+out	+
+out	-3
+out	-inf
+out	-inf
+out	.
+out	.
+out	.tar.gz
+out	0
+out	0.0001
+out	00
+out	00
+out	1
+out	1.9
+out	9999999999999999999
+out	9999999999999999999
+out	B
+out	Dec 
+out	K
+out	abcdefgh
+out	abcdefghi
+out	abcdefghi
+out	b
+out	inf
+out	nan
+out	~
+out	\xc3\xa9
+out	\xc3\xa9
+status	0
+run	-r	-z
+in	..5.5\x00\x001.9abcdefghM1.50\x00-:abcdefgh1.9:FEBab2G\x0000M\x011.50\x001.501.50\x0000101.50.5\x00abcdefgh10abab10\x00\x00-  :.5\x00101.9ab\x011.50M-2G\x0000\x00FEB\x001.50\x00abcdefghFEB10.5.00\x00M1.9  .5\x002G2GFEBab-\x00001.9ab\x01.510.5\x00.\x00\x001.502G-.10:abFEB\x00\x01:\x00\x011.50\x01\x00-1.9\x00-.5\x00
+out-	abcdefghFEB10.5.00\x00abcdefgh10abab10\x00M1.9  .5\x00FEB\x002G2GFEBab-\x00101.9ab\x011.50M-2G\x001.9abcdefghM1.50\x001.502G-.10:abFEB\x001.501.50\x001.50\x0000M\x011.50\x0000101.50.5\x00001.9ab\x01.510.5\x0000\x00..5.5\x00.\x00-:abcdefgh1.9:FEBab2G\x00-1.9\x00-.5\x00-  :.5\x00\x01:\x00\x011.50\x01\x00\x00\x00\x00
+status	0
+run	-u	-k4h,3.5M	-C
+in	jan\n\n9999999999999999999\n:\ninf\n0A\n:00  \n\n  nan\n1.9\n\x00007\nB\x09.\n1.10\n\n..tar.gz  \n\n\njaninf\n\n\x00\x09\n..v1\n.tar.gzinf0\n01.9v1\n:1e3\n00\x01x\n2G:M\n0\x01x\n\x01nan\n+:\n10\n2Gx\n\n\nx\nab\n\n  \n+\n\ninf2GA\ninf2Gab\n\n\n\n\nab1e31.9\n007A0\n\x00  1e3\n2G:007\n\n.:\n\n\nab1.10B\n9999999999999999999\n007\nFEB\n2G\n..tar.gzB\n\nabcdefgh2G\n\n\n\x01\n00\n..\n..\n0099999999
+status	2
+run	-V
+in	007a..v1..a..\x00v1..\x00..v1aa\x00007007007a\x00007v1av1007\x00\x00a007aa\x00a\x00007aa......\x00..007a007\x00....007\x00..v1....\x00v1v1a\x00\x00v1aaa007av1007\x00av1..007v1av1a\x00v1007..\x00v1v1a....aa\x00\x00..aav1007007\x00a007v1..\x00av1..av1..v1\x00a007v1..\x00..a\x00..v1..v1..a\x00......a\x00v1aav1\x00007aa007007a..a\x00aaa......av1\x00....007..007007v1\x00v1007v1\x00a007aaa\x00007007
+out	007a..v1..a..\x00v1..\x00..v1aa\x00007007007a\x00007v1av1007\x00\x00a007aa\x00a\x00007aa......\x00..007a007\x00....007\x00..v1....\x00v1v1a\x00\x00v1aaa007av1007\x00av1..007v1av1a\x00v1007..\x00v1v1a....aa\x00\x00..aav1007007\x00a007v1..\x00av1..av1..v1\x00a007v1..\x00..a\x00..v1..v1..a\x00......a\x00v1aav1\x00007aa007007a..a\x00aaa......av1\x00....007..007007v1\x00v1007v1\x00a007aaa\x00007007
+status	0
+run	-V	-k4V,1.3bM	-t:
+in	1.9\n+\n\n\n0.0001\n+\na\n\n\n\n\n\n+\n\n  \n\n00\n\n\n2\n  \nb\n1.50\n\n.tar.gz\n1.9\n\n\nb\n1.9\n\n\n\n1.9\n\n1.50\n1.50\n\n1.50\n\n\n\n00\n+\n.tar.gz\na\n\n\n1.50\n2\n00\n  \n\n:\n\n\n\n\na\n\n  \n\n1.50\n+\n\n\n:\n1.50\n\n\n\n\n.tar.gz\n+\n+\n\n\n2\n\n  \n+\n\n.tar.gz\n1.9\n.tar.gz\n%\n:\n00\n1.9\n\n.tar.gz\n1.50\n\n\n0.0001\n\n\n\n1.50\n  \n\n\n\n.tar.gz\n.tar.gz\n2\n\n1.50\n:\n\n\n.tar.gz\n\n0.0001\n\n+\n1.
+status	2
+run	-s	-k1.3
+in	\x01.tar.gz\n\n
+out	
+out	\x01.tar.gz
+status	0
+run	-d	-u	-V	-t 
+in	\n\n
+out	
+status	0
+run	-t;
+in	aB\n
+out	aB
+status	0
+run	-f	-k1.4g,2bfV	-k4V	-k3.2n,4d	-t1
+in	\n -inf\n:aBaBA-inf%1.50aB\n-inf1.50Dec %aB.tar.gz\nDec .5:1.50:A\n\nDec : .aB.\n:jan-inf.5 .tar.gzA\n%.5jan-inf\n\naB.-inf\n\n1.50\x00jan1.50.5%\n\n\n.5-inf\x00%A.51.50\n.5...5.:\nA:\n:\n%\nA. aB\n aB::.5.tar.gz \n.\n:.tar.gzaB\x001.50-inf.\n:jan%jan.tar.gz.tar.gz.tar.gz\n1.50:A1.50\nA1.50-infA.tar.gz\njan%jan\n-infDec Ajan\x00.tar.gz\n \n
+status	2
+run	-r
+in	-A.\n.tar.gz2Ginf\n\n1\n\n
+out	1
+out	.tar.gz2Ginf
+out	-A.
+out	
+out	
+status	0
+run	-u	-k2,4.3fiV
+in	\n
+out	
+status	0
+run	-f	-i	-h	-k2.3,2.4g	-k4V	-k4,3.1h	-z
+in	.5\n~00\x09 1.9B-\nv1A2G.tar.gz\xc3\xa9\n\n
+out	.5
+out	~00\t 1.9B-
+out	v1A2G.tar.gz\xc3\xa9
+out	
+out-	\x00
+status	0
+run	-b
+in	\n
+out	
+status	0
+run	-f	-M	-k4n,3.1b
+in	1.10b0bb\n\x01\n
+out	\x01
+out	1.10b0bb
+status	0
+run	-f	-k4.1n,1brn	-k4.4h	-k1h	-ta
+in	1e3\nx\n\n\n\n10\n\naB\n\n\n2\n_\n\n\n10\n\nab\n\na\nB\n\n\n..\n\n\n\n1.10\na\n\n\xc3\xa9\n\n\n\n\x09\n\n\n1e3\n\n\n\ninf\nabcdefghi\n\n\n:\n\n1.50\nnan\nv1\nnan\nv1\njan\n\n-\n..\n\n\nb\nabcdefghi\n\n
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	\t
+out	-
+out	..
+out	..
+out	:
+out	B
+out	_
+out	a
+out	a
+out	aB
+out	ab
+out	abcdefghi
+out	abcdefghi
+out	b
+out	inf
+out	jan
+out	nan
+out	nan
+out	v1
+out	v1
+out	x
+out	\xc3\xa9
+out	1e3
+out	1e3
+out	1.10
+out	1.50
+out	2
+out	10
+out	10
+status	0
+run	-i	-b
+in	\nb\n
+out	
+out	b
+status	0
+run	-s	-k4.1V,2	-k2.1ri,4i
+in	A\x00\x00\x00A\x00\x00\x00B\x00;\x00jan\x00A\x00\x00\x00\xc3\xa9\x00nan\x00\x002G\x00\x00\x00\x002G\x00\x00x\x00\x002G\x00\x00v1\x00\x00\x00%\x00\x00\x00Dec \x00\x000\x00\x00v1\x00B\x00+\x001.10\x00\x00\x00\x00\x00Dec \x00A\x00\x09\x00-3\x00\x00.5\x00\x00\x00x\x00\xc3\xa9\x00\x000\x00FEB\x00FEB\x00  \x00\x00%\x00
+out	A\x00\x00\x00A\x00\x00\x00B\x00;\x00jan\x00A\x00\x00\x00\xc3\xa9\x00nan\x00\x002G\x00\x00\x00\x002G\x00\x00x\x00\x002G\x00\x00v1\x00\x00\x00%\x00\x00\x00Dec \x00\x000\x00\x00v1\x00B\x00+\x001.10\x00\x00\x00\x00\x00Dec \x00A\x00\t\x00-3\x00\x00.5\x00\x00\x00x\x00\xc3\xa9\x00\x000\x00FEB\x00FEB\x00  \x00\x00%\x00
+status	0
+run	-k2.4g,3.1rV	-k3idV,4	-k2drM,1	-z	-c
+in	:2G\n-3.5nan\n:\n:x2\n+1.50\n..1.10v1\n\n-inf0\naK\x09\n\xc3\xa91.50\n\n21.9\n1e3a\n.2G\n1.50M-3\n\n0.0001\n:\ninf-;\n\nv1v1a\n1e3\n0.0001-3-\n-inf\n1jan2G\nabcdefgh+a\n\x09.tar.gz\nv1\x01\n0.00011.50\n\naaDec \n007\n\n\n\n.5\n+1.9\x00\n\xc3\xa9nan\n\x00jan\n\x011.10\nK  \n.5b\n\n.5v1_\n\n  1\n\nv1x\n-3+\n.tar.gz1.10\n\n+1e3K\n2:\nDec 0.0001\n1b\x00\n\nabjan:\n:..1.50\nv1\n\x09007-\n\n\n121.10\n\xc3
+status	2
+run	-ta
+in	2G\x09\x00
+out	2G\t\x00
+status	0
+run	-k2g,1.0g	-k2.2fdh,4irh	-k4	-c
+in	janFEBx\n
+status	2
+run	-d	-g	-k1.4	-k3.2,1.1g	-c
+in	FEB:inf\x00infa\n\n\x01inf\x00\njaninfDec infjaninfDec Dec \naa1Dec \x00\x00+\nab1\x00\x011\n1.9.M1.\nFEB\x00M\nFEB1M\ninf\x01M\n;MBabFEBBjan\nainf1.9..11\n1.9+Dec \n.a\x01a\x01\n:ainf;abinf\n.1a:1.9\x00inf\n\x00MinfinfaDec 1.9\n\n1.91.91+\njan.1;+1.9:M\n
+status	2
+run	-g	-t:
+in	\n2G\n
+out	
+out	2G
+status	0
+run	-h	-k2.4	-k1rfg
+in	-3%1.101.100072G\n\x09-a\x01baB\x00\n
+out	-3%1.101.100072G
+out	\t-a\x01baB\x00
+status	0
+run	-u	-h	-k3d
+in	:2\nBab\x09\n~\n0.0001\n2G+\nB:x\nFEB10.\nabcdefgh+abcdefgh\n1.10x2\n0.0001.ab\n\n:10B\n9999999999999999999\nabcdefghA\n\nabFEB\x09\n\n\x09FEB+\nx\n\x09x\n.x\n:2GB\n0.0001.B\n~\n2\nxabcdefgh\n\n\nFEBAabcdefgh\n:+\n:.\n\n.9999999999999999999\x09\n9999999999999999999\n\n\n+2ab\n0.0001FEB2\nBabcdefghA\n+\n\x09B\n\x091.101.10\nabcdefgh \nab\x09+\n\nab\n+\n2G1.10\n2G~ \n\n\n\n\n~
+out	:2
+status	0
+run	-V	-k2h,1.1
+in	\x0a
+out	
+status	0
+run	-b	-g	-k3.2M,1	-k1,3iM
+in	-+\x09  .+\n  -...-+\n.\x09++.\n..\n-+\x09\n-\n\x09\n.  .  +  -\x09\n+.-  \x09-..\n\n\x09..-.\x09\n\x09.+\x09\n\x09  \x09+\n\x09-\x09-\n-+  \n\x09\x09\n--.-\x09+\n.\n  \n  -\n\n  .-\x09\x09..\n\x09+\x09.\x09\x09+\n\x09  \x09\n\x09\n+-+.\n+  +  \n+\x09+\n.\n++--.\x09-\x09\n-  \n\x09\x09\n\x09\n\n\n-\x09  .\n+-  \n-+-  -\n  +\n+\x09\n+    ...\n-  \x09  -.\n.  +-\x09\n\n.\x09\x09\x09.\n.\x09\x09-.\x09\n  ++..\n.\n+\x09-\n\x09+-+.+-.\n\x09\x09+\x09  \n-\x09+\n.-\n+  .+.-  +\n\n+  .\x09\n+.-\x09-\x09\x09\n.  +\n.\n
+status	2
+run	-s	-u	-k4.2irV,3n	-k2.3fdn,2.0h	-t;	-c
+in	M1.10_\n2G.tar.gz:2G_:x\n1.10_\n:aB.tar.gzaB.tar.gz.tar.gzaB:\n2G_x:.tar.gz::2G\nM_.tar.gz:2G.tar.gz_\n1.10\n_\n2G2G_:.tar.gz.tar.gz\nMaB1.10::::_\n.tar.gz\n:aB\n_.tar.gzM1.10_aBx\naB.tar.gz::\n_\naBaBMM.tar.gz1.10:\n__\n1.10.tar.gzM2Gx\n\nMM_:_M2G2G\n
+status	2
+run	-d	-b	-u	-z
+in	0\x00b2GFEBab\na1.9_\n1.50+-3\x00  \x01aB\nabcdefghiinf0ab2\naB+\n.MDec jan\x01-inf\n1.91.10A\ninfaDec -inf.51.10\n\nv1A_1.9.5\x00\nabcdefgh:-infjan\n0.000100.00010\x00\n1.10%2Gab\xc3\xa92~B\nMinf\nFEBFEBab:::0.0001\n.tar.gz--3inf~:_007\nFEB\n12ab1.9-inf10\n\n\n
+out	0\x00
+out	1.10%2Gab\xc3\xa92~B
+out	Minf
+out	FEBFEBab:::0.0001
+out	.tar.gz--3inf~:_007
+out	FEB
+out	12ab1.9-inf10
+out	
+out	
+out	\x00  \x01aB
+out	abcdefghiinf0ab2
+out	aB+
+out	.MDec jan\x01-inf
+out	1.91.10A
+out	infaDec -inf.51.10
+out	
+out	v1A_1.9.5\x00
+out	abcdefgh:-infjan
+out	0.000100.00010\x00b2GFEBab
+out	a1.9_
+out-	1.50+-3\x00
+status	0
+run	-t1
+in	\xc3\xa9infx\n0.0001aaB\n
+out	0.0001aaB
+out	\xc3\xa9infx
+status	0
+run	-V	-k3h,1fr	-k1.3,3b
+in	 \n\n
+out	
+out	 
+status	0
+run	-i	-k1M,4.1dn	-k2b,4.5	-k4.1fbh	-t;	-z
+in	\x00\x00abcdefgh\x00-3\x00\x00\x00\x00\x00\x00007\x00jan\x00\x00\x00jan\x00\x00~\x00\x00:\x00.5\x00\x00\x00.5\x00\x00A\x00a\x00\x001.10\x00.\x00\x00007\x00\x00..\x002\x00\x00\x001.10\x00\x00\x01\x00b\x00\x00\x001.50\x002G\x00\x000\x00\x00\x002\x00:\x00\x001.50\x00\x00.5\x00\x00\x00nan\x002\x001e3\x00\xc3\xa9\x00 \x00\x00abcdefgh\x00007\x00\x00..\x00 \x00B\x00\x00.\x00\x00\x00jan\x00\x00 \x001.50\x00\x00\x00\x001e3\x00~\x00\x00\x00\x09\x0000\x00\x00\x00:\x00%\x00\x00.tar.gz\x00\x00\x00  \x00\x00\x001e3\x00.tar.gz\x00\x002\x00..\x00..\x001\x00\x00\x000.0001\x00aB\x00\x00.\x00M\x001.10\x00\x00\x00\x00\x009999999999999999999\x00\x00007\x00\x00\x00K\x00\x00\x09\x00\x00\x00\x00%\x00007\x00\x00\x001.
+status	2
+run	-r	-i	-b	-M	-k4fdg,1	-k1M,1	-t 	-c
+in	\n1e3\n2G\n:v1\n%\n.5\n%FEB\n%\n\n007\n2\n.5\n0.0001%\n0\n:.tar.gz\n0.0001:\n  \n-3\n-\n1e32\n1e3\n:..K\n~\x09\n\n.50-\nB\n-inf007\n-3\n.\n0\xc3\xa9\n.tar.gzab;\nM\ninf\n\njan1.10FEB\nDec \n\n\n\n101.10\n-1.10jan\n0-abcdefghi\n\x099999999999999999999\n:..jan\nDec :\nnan\n\n\x00M1.50\n1Dec M\nnan1.9\nDec \n-infjan2G\n\n~\nv1\n1.50..\n00abcdefghi\nA~Dec \n\n02Gx\n
+status	2
+run	-r	-i	-b	-u	-k1.5h,4b	-t:
+in	_\n\n.tar.gz\n-inf\n_
+out	_
+status	0
+run
+in	 \x090.0001:abAK\n.
+out	 \t0.0001:abAK
+out	.
+status	0
+run	-r	-f	-s	-u	-M	-k3fh	-k3,4db
+in	::000\x09:1.50\x00
+out	::000\t:1.50\x00
+status	0
+run	-s	-k2.3g	-k4.5M,1rf	-k2n	-t;
+in	0.0001\n\nabcdefghi\n;\n.5\n\n\n\n\n1\n\xc3\xa9\n1e3\n\n:\n\nab\nM\n\n.5\n\n  \n:\n\n\n-inf\n_\n2G\n\n\n\n..\n\n\n10\n10\n.\n\n\nB\n\nb\n\n\x09\n\n\n1e3\n\n\n\n\n\n2G\n0.0001\n\n-inf\n\nb\n\nFEB\n-3\n
+out	0.0001
+out	
+out	abcdefghi
+out	;
+out	.5
+out	
+out	
+out	
+out	
+out	1
+out	\xc3\xa9
+out	1e3
+out	
+out	:
+out	
+out	ab
+out	M
+out	
+out	.5
+out	
+out	  
+out	:
+out	
+out	
+out	-inf
+out	_
+out	2G
+out	
+out	
+out	
+out	..
+out	
+out	
+out	10
+out	10
+out	.
+out	
+out	
+out	B
+out	
+out	b
+out	
+out	\t
+out	
+out	
+out	1e3
+out	
+out	
+out	
+out	
+out	
+out	2G
+out	0.0001
+out	
+out	-inf
+out	
+out	b
+out	
+out	FEB
+out	-3
+status	0
+run	-f	-n	-t:
+in	inf\nab1.500\n_\nFEB\x090.0001\n A-3
+out	 A-3
+out	FEB\t0.0001
+out	_
+out	ab1.500
+out	inf
+status	0
+run	-i	-k4fi,4.3h
+in	9999999999999999999\n
+status	2
+run	-r	-d	-k3
+in	9999999999999999999 +\n.2
+out	9999999999999999999 +
+out	.2
+status	0
+run	-b	-u
+in	\x011.9Dec  \n-:aB~\n
+out	\x011.9Dec  
+out	-:aB~
+status	0
+run	-b	-h	-k3M	-z
+in	\x0a
+out	
+out-	\x00
+status	0
+run
+in	:Dec 1\n.1.101.99999999999999999999+\nxinf1FEBDec v1\n\nv1 FEBabcdefgh-A\x09
+out	
+out	.1.101.99999999999999999999+
+out	:Dec 1
+out	v1 FEBabcdefgh-A\t
+out	xinf1FEBDec v1
+status	0
+run	-k2	-k1df,3g	-k3V
+in	\n\nK\n.\n\n_\n_\n:\n\n00\n:\nK\n\nK\n\n  \n:\n\nM\n\n~\n:\n:\n\n:\n\n\n\n  \n\n\n\n\n\n\n:\n_\n\n\n\n  \n\n..\n:\n:\n\n\n\n\n\n  \n:\n\n:\n:\n.\n  \n:\n\n\n00\n\n~\nM\n\n\n00\n.\n\n..\n\n:\n\n~\n\n:\n\nM\n\nK\nM\n\n.\n\n.\n  \nK\n:\n_\n\n.\n\n..\n_\n\n\n  \n:\n00\n\n\n:\n  \n\n\n:\n~\n\n..\n\nM\n~\n~\n\n\n\n\n\n\n\n\nM\n\n\n\n\n\n:\n  \n..\n\n..\n  \n\n00\n_\n\n:\n\n00\n\n\n\n\n\n~\nM\n..\n00\nM\n:\n\n~\n_\nK\n\n\n~\n\n:\n\n\n  \n:\n\n\n\n.\n..\n\n00\n  \n  \n\nK\n\n\n.\n\n
+status	2
+run	-b	-M	-k4M	-t1
+in	;-infbb\n-inf;jan\n.tar.gzA\n\n0jan;001\n-311.9a01.9FEB\n-3K10007FEB..\nabA\nabcdefghi0AM\naBjan007M1.9.007aB\nM\nK\x011-inf\n..1.9Ab1.9\n_...1.10aBDec ab\nKv1MMabcdefgh1.9abcdefghiK\n\n\n\nabjan\n\n1.9-inf+-3\nabcdefghi-3FEBjan..ab1.9\n001\n-3\nK.tar.gz1.10\n101.910abcdefghav11abcdefghi\n.tar.gz\nFEBjan-30.tar.gz-3\n_..KaBM\n_\nAa
+out	
+out	
+out	
+out	
+out	
+out	-3
+out	-311.9a01.9FEB
+out	-3K10007FEB..
+out	-inf;jan
+out	..1.9Ab1.9
+out	.tar.gz
+out	.tar.gzA
+out	001
+out	0jan;001
+out	1.9-inf+-3
+out	101.910abcdefghav11abcdefghi
+out	;-infbb
+out	Aa
+out	FEBjan-30.tar.gz-3
+out	K\x011-inf
+out	K.tar.gz1.10
+out	Kv1MMabcdefgh1.9abcdefghiK
+out	M
+out	_
+out	_...1.10aBDec ab
+out	_..KaBM
+out	aBjan007M1.9.007aB
+out	abA
+out	abcdefghi-3FEBjan..ab1.9
+out	abcdefghi0AM
+out	abjan
+status	0
+run	-s	-z
+in	ab\n\n.tar.gz\n\nb
+out	ab
+out	
+out	.tar.gz
+out	
+out-	b\x00
+status	0
+run	-d	-k1fn	-t:
+in	\n
+out	
+status	0
+run	-r	-f	-k4.5rfn	-k1g,3M	-k3ih,3.1n
+in	\n.5
+status	2
+run	-k3M	-k3n,2.4	-t:
+in	:..abcdefghiFEB-3\nabcdefghi0.0001.5\n
+out	:..abcdefghiFEB-3
+out	abcdefghi0.0001.5
+status	0
+run	-d	-n	-k3g,1ibg
+in	\n
+status	2
+run	-r	-t;
+in	\n
+out	
+status	0
+run	-k1fdh,3g	-k3ih,3	-k4rb
+in	1.9\n\n.tar.gz\n\n\n
+status	2
+run	-h	-k1.3M	-k3d
+in	\n
+out	
+status	0
+run	-r	-d	-n	-C
+in	%\n 21.1010
+status	2
+run	-d	-n	-k1.4dM,2.1
+in	B\n:\n\n.51.50\n\n+\nKa\n0\n2\n\x00\n:aB\n9999999999999999999:jan\n\n\n  \n\njan\x01\x00\n\x00\n\n-0\n
+status	2
+run	-r	-i	-g	-k1,1g
+in	\nFEB\n1e3\n\n\nK\nab\n\n\x09\n\n\xc3\xa9\nabcdefgh\n\nab\n\n\n.\n\na\n\n\n\n-inf\n\n\n  \nv1\n\n\n\x01\n~\n\n\n\n\n\n9999999999999999999\nb\n_\naB\n\n  \nabcdefgh\n-\n007\n\n\n\n\n  \nK\nabcdefgh\nK\n\xc3\xa9\n1\n\n2\n\n\n2\n007\nab\njan\n-\n~\nFEB\n\n\n1.9\n:\n1e3\nA\n\n\n\n-inf\n1.50\nK\n-inf\n007\nA\n\na\n0\n\n\n1.9\naB\n\nA\n0\njan\n.\n\nb\n\nx\n\n\n\x01\n-\n9999999999999999999\n1e3\n\n\n\n\n\n\n\x09\n1\n\n_\nb\nx\n\n~\n\n\n\n_\n\x09\nab\n\n\n
+out	\xc3\xa9
+out	\xc3\xa9
+out	~
+out	~
+out	~
+out	x
+out	x
+out	v1
+out	jan
+out	jan
+out	b
+out	b
+out	b
+out	abcdefgh
+out	abcdefgh
+out	abcdefgh
+out	ab
+out	ab
+out	ab
+out	ab
+out	aB
+out	aB
+out	a
+out	a
+out	_
+out	_
+out	_
+out	K
+out	K
+out	K
+out	K
+out	FEB
+out	FEB
+out	A
+out	A
+out	A
+out	:
+out	.
+out	.
+out	-
+out	-
+out	-
+out	  
+out	  
+out	  
+out	\t
+out	\t
+out	\t
+out	\x01
+out	\x01
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	-inf
+out	-inf
+out	-inf
+out	0
+out	0
+out	1
+out	1
+out	1.50
+out	1.9
+out	1.9
+out	2
+out	2
+out	007
+out	007
+out	007
+out	1e3
+out	1e3
+out	1e3
+out	9999999999999999999
+out	9999999999999999999
+status	0
+run	-s	-V	-k3dn,3.2if	-k2.5n,1.3
+in	\n-A\n\xc3\xa9\x09\n%A\nK%\n
+status	2
+run	-b	-M	-k3	-k3	-k4.3r,2dV
+in	..B9999999999999999999v1%\n;v10.00019999999999999999999\nA1.9\n9999999999999999999\n0.0001\njan%2G    \n\njan007;\nDec 1.10\n+Dec 9999999999999999999ab\n\x00\x001\nDec K..\n9999999999999999999\n\x00ababcdefghi2G\nDec %v1aBaB00;\n+Dec aB\n007KA%ab;2G\n9999999999999999999007A..abaB1.50\n..1.501.501.10\n.500..;B;\xc3\xa9\nADec \n\nDec \x00-i
+out	
+out	
+out	\x00\x001
+out	\x00ababcdefghi2G
+out	+Dec 9999999999999999999ab
+out	+Dec aB
+out	..1.501.501.10
+out	..B9999999999999999999v1%
+out	.500..;B;\xc3\xa9
+out	0.0001
+out	007KA%ab;2G
+out	9999999999999999999
+out	9999999999999999999
+out	9999999999999999999007A..abaB1.50
+out	;v10.00019999999999999999999
+out	A1.9
+out	ADec 
+out	Dec \x00-i
+out	Dec %v1aBaB00;
+out	Dec 1.10
+out	Dec K..
+out	jan%2G    
+out	jan007;
+status	0
+run	-d
+in	\n\n+\n\n\nA\n\n\n0\n\n\n\nM\n\n;\n\xc3\xa9\n\n..\nA\n\n.tar.gz\n0\n\n\n\x01\n\n\n\n00\n\n;\n.5\n\n..\n\n\n\n\n\n:\n\n;\n\xc3\xa9\nA\n\n..\n\n.\n1\n\na\n.\nA\n\n0.0001\n+\nFEB\n+\n\n\n\n\n\n\n\n9999999999999999999\n9999999999999999999\n\n+\n..\n\n\n1e3\n2\n+\n\n\n\n00\n.\na\nFEB\n\n\na\n\n\n00\n\n\n2\n9999999999999999999\n0.0001\n\n\n0.0001\nabcdefghi\n\n\n2\n\n9999999999999999999\n\n.5\n\n.5\n\n\nnan\n1e3\nFEB\n\n2\n2\n\n\n\n99
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	\x01
+out	+
+out	+
+out	+
+out	+
+out	+
+out	.
+out	.
+out	.
+out	..
+out	..
+out	..
+out	..
+out	:
+out	;
+out	;
+out	;
+out	\xc3\xa9
+out	\xc3\xa9
+out	0
+out	0
+out	00
+out	00
+out	00
+out	0.0001
+out	0.0001
+out	0.0001
+out	1
+out	1e3
+out	1e3
+out	2
+out	2
+out	2
+out	2
+out	2
+out	.5
+out	.5
+out	.5
+out	99
+out	9999999999999999999
+out	9999999999999999999
+out	9999999999999999999
+out	9999999999999999999
+out	A
+out	A
+out	A
+out	A
+out	FEB
+out	FEB
+out	FEB
+out	M
+out	a
+out	a
+out	a
+out	abcdefghi
+out	nan
+out	.tar.gz
+status	0
+run	-f	-d	-V	-k3.4g,4.2	-t1
+in	\n
+out	
+status	0
+run	-i	-g	-k2.4bh,3.3M	-k1rbn,2.2g	-k4.4rM,1.5V
+in	abcdefghi\n_\nv1\n\n\n\n\nM\n\n\n\n2G\n\x01\n0.0001\n\n\n1.50\n.5\n\nnan\naB\n+\n\n2G\n\n\n\n\n\njan\n-inf\n\n\n\x01\n:\n\x01\ninf\n\n.\n\n\n\n2G\n\n.5\n\n:\n\x01\n.5\n\nnan\n\n1.50\nabcdefghi\n  \nb\n\n\n\n\nA\n\n\n\n00\n9999999999999999999\n  \n\n.tar.gz\n\n\n\n..\n\naB\n.\n\nM\naB\n\n\nA\n\n0.0001\nb\n\n_\nM\nabcdefghi\n\n+\n\n..\nb\njan\n\n\n\x01\n\x01\n\nb\n\n\x01\nv1\naB\nM\naB\n \n\nv1\n\nK\n\n.5\n\n\njan\n\n.tar.gz\n\nb\nK\n\n\n.\n\n\n:
+status	2
+run	-d	-u	-k3diM	-k1i,4bg	-t;
+in	\x002G\n..x-3\n
+status	2
+run	-f	-u	-V
+in	2G\n\n.tar.gz\n2G;\n\n
+out	
+out	.tar.gz
+out	2G
+out	2G;
+status	0
+run	-k1.1V,4d	-t 
+in	inf1e3\x00
+out	inf1e3\x00
+status	0
+run	-s	-k2.3
+in	Dec \n\x01x\n\n\n.\n\n1\n\x09abcdefgh\nK.5;\n;\njan\nDec \n\nab_\n\n+\nab.5A\n\n\x09-\n-inf.nan\nnan\n10\n\nb\n\x09nan\n\n  \n\n1.9aB\nabcdefgh\naB-2G\n..\n1e3:\nab\naB.+\nDec 10\nv1.A\n\nK\x09A\nDec \n\n.\n..\nKaB\n;  jan\n\x01_FEB\n\x09\n1e3\nx  A\n\nA\x00.\n\n\n\n.\nA-\n:aB\n9999999999999999999nan\n\n\n
+out	Dec 
+out	\x01x
+out	
+out	
+out	.
+out	
+out	1
+out	\tabcdefgh
+out	K.5;
+out	;
+out	jan
+out	Dec 
+out	
+out	ab_
+out	
+out	+
+out	ab.5A
+out	
+out	\t-
+out	-inf.nan
+out	nan
+out	10
+out	
+out	b
+out	\tnan
+out	
+out	  
+out	
+out	1.9aB
+out	abcdefgh
+out	aB-2G
+out	..
+out	1e3:
+out	ab
+out	aB.+
+out	v1.A
+out	
+out	K\tA
+out	Dec 
+out	
+out	.
+out	..
+out	KaB
+out	\x01_FEB
+out	\t
+out	1e3
+out	
+out	A\x00.
+out	
+out	
+out	
+out	.
+out	A-
+out	:aB
+out	9999999999999999999nan
+out	
+out	
+out	Dec 10
+out	x  A
+out	;  jan
+status	0
+run	-h
+in	10v1001.101e3ab
+out	10v1001.101e3ab
+status	0
+run	-f	-u	-k3r,3.4n	-k3.5fb	-ta	-c
+in	\nx\n-  \nnan:\nx10\xc3\xa9\n
+status	1
+run	-r	-s	-k2g,2.3i	-k4,2rd	-k4V	-C
+in	nan
+status	2
+run	-h
+in	\x0a
+out	
+status	0
+run	-n	-k3.5n
+in	001.50ab\n
+out	001.50ab
+status	0
+run	-r
+in	b\n
+out	b
+status	0
+run	-i	-ta
+in	ainf  \n1.9    AaaFEB\n1.9FEB\n1.9%1.9.tar.gz0.0001..tar.gz\n..  \n0.0001A.0.0001  FEB\n1.9\n%inf.tar.gz1K\n\n.a\x000.0001.tar.gz\n\n11.9\n\n\x00.tar.gzjaninf\n\n\nK\x00inf\nKa0.0001.\n0.0001\x01\x00janinfainf\x01\njan\x01inf.tar.gzA\nFEB.K\nKa  \x001.9\x010.0001.\n%1.9%    \nFEB\n1%jan\x01jan\nFEBAKajan1.9\n1.9A0.0001FEB  ainf.\n\x01\x011.9.tar.gzAFEB  \n1janK\x00
+out	
+out	
+out	
+out	
+out	
+out	%1.9%    
+out	%inf.tar.gz1K
+out	..  
+out	.a\x000.0001.tar.gz
+out	\x00.tar.gzjaninf
+out	0.0001A.0.0001  FEB
+out	0.0001\x01\x00janinfainf\x01
+out	1%jan\x01jan
+out	1.9
+out	1.9    AaaFEB
+out	1.9%1.9.tar.gz0.0001..tar.gz
+out	\x01\x011.9.tar.gzAFEB  
+out	1.9A0.0001FEB  ainf.
+out	1.9FEB
+out	11.9
+out	1janK\x00
+out	FEB
+out	FEB.K
+out	FEBAKajan1.9
+out	Ka  \x001.9\x010.0001.
+out	Ka0.0001.
+out	K\x00inf
+out	ainf  
+out	jan\x01inf.tar.gzA
+status	0
+run	-M
+in	007\n  \n\n\nabcdefghi\n.5\n:\n\n\n\n\n00\n\nDec \n007\n\nabcdefghi\n\nab\n\xc3\xa9\n\n\nB\n  \n-inf\n\n\n1\nab\n_\n\n:\n\naB\n\n\n1e3\n2\n\n\njan\n-inf\nB\njan\n\n..\n007\n;\nab\n_\n\n\n\n00\n\n\n\n\n\n\n
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	
+out	  
+out	  
+out	-inf
+out	-inf
+out	..
+out	.5
+out	00
+out	00
+out	007
+out	007
+out	007
+out	1
+out	1e3
+out	2
+out	:
+out	:
+out	;
+out	B
+out	B
+out	_
+out	_
+out	aB
+out	ab
+out	ab
+out	ab
+out	abcdefghi
+out	abcdefghi
+out	\xc3\xa9
+out	jan
+out	jan
+out	Dec 
+status	0
+run	-r	-s	-k1.4,2h
+in	\n:abcdefgh\x01\n
+out	
+out	:abcdefgh\x01
+status	0
+run
+in	\nnan\n
+out	
+out	nan
+status	0
+
+# Orders that do not go together, but where every key has its own, and options without a meaning.
+
+run	-t		words
+status	2
+
+run	-o		words
+status	2
+
+run	-c	-C	words
+status	2
+
+run	-C	-c	words
+status	2
+
+run	-n	-h	units
+status	2
+
+run	-n	-h	-k1,1	units
+status	2
+
+run	-n	-h	-k1,1n	units
+out	-2M
+out	-1K
+out	0K
+out	1G
+out	1K
+out	1k
+out	1.5K
+out	2M
+out	2T
+out	3K
+out	5
+out	10M
+out	512
+out	1024
+status	0
+
+run	-n	-h	-k1,1h	units
+out	-2M
+out	-1K
+out	0K
+out	5
+out	512
+out	1024
+out	1K
+out	1k
+out	1.5K
+out	3K
+out	2M
+out	10M
+out	1G
+out	2T
+status	0
+
+run	-n	-h	-k1,1r	units
+out	512
+out	5
+out	3K
+out	2T
+out	2M
+out	1k
+out	1K
+out	1G
+out	10M
+out	1024
+out	1.5K
+out	0K
+out	-2M
+out	-1K
+status	0
+
+run	-n	-h	-k1,1b	units
+out	-1K
+out	-2M
+out	0K
+out	1.5K
+out	1024
+out	10M
+out	1G
+out	1K
+out	1k
+out	2M
+out	2T
+out	3K
+out	5
+out	512
+status	0
+
+run	-n	-h	-k1,1n	-k2,2	units
+status	2
+
+run	-n	-M	-V	-k1,1h	units
+out	-2M
+out	-1K
+out	0K
+out	5
+out	512
+out	1024
+out	1K
+out	1k
+out	1.5K
+out	3K
+out	2M
+out	10M
+out	1G
+out	2T
+status	0
+
+run	-d	-n	-k1,1h	units
+out	-2M
+out	-1K
+out	0K
+out	5
+out	512
+out	1024
+out	1K
+out	1k
+out	1.5K
+out	3K
+out	2M
+out	10M
+out	1G
+out	2T
+status	0
+
+run	-c	-o	x	words
+status	2
+
+run	-C	words	words
+status	2

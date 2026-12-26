@@ -71,6 +71,54 @@ fn real_programs_pass_for_every_target_and_the_check_changes_no_byte() {
     });
 }
 
+/// Programs with what the examples have little of: sums that do not fit, products of 128 bits, and procs that end with a call
+/// of another one.
+#[cfg(debug_assertions)]
+fn more_programs(dir: &TempDir) -> Vec<PathBuf> {
+    const SIZE: &str = "proc size(s: Str) -> i64 { let n = Str.len(s); Str.drop(s); n }\n";
+    // `n` is 5, which the compiler does not know.
+    let sums = ["n + 9223372036854775803", "(-9223372036854775804) - n", "n * 2305843009213693952", "9223372036854775803 + n * n"];
+    let stops = sums.iter().map(|sum| {
+        format!(
+            "{SIZE}proc f(n: i64) -> Unit {{ let r = {sum}; print_line(r) }}\n\
+             proc main() {{ print_line(1); f(size(\"xxxxx\")); print_line(2); }}\n"
+        )
+    });
+    let wide = r#"import "std/i128.vow";
+SIZEproc f(n: i64, a: i64, b: i64) -> Unit {
+  loop (i: i64 = 0) -> Unit {
+    if i < n {
+      let p = i128.add_wraps(i128.mul(a -% i, b), i128.mul(b, -7 -% i));
+      print_line(p.high);
+      print_line(p.low);
+      continue(i + 1)
+    } else { break(Unit.unit) }
+  }
+}
+proc main() { let n = size("xxx"); f(n, 9223372036854775807, -3); f(n, -81985529216486896, 1147797409030816545); }
+"#;
+    let ends = r#"SIZEproc last(a: i64, b: i64, c: i64) -> i64 {
+  print_line(a); print_line(b); print_line(c);
+  loop (i: i64 = 0, s: i64 = a) -> i64 { if i < b { print_line(s); continue(i + 1, s *% 3 +% c) } else { break(s) } }
+}
+proc one(a: i64, b: i64) -> i64 { print_line(a); print_line(b); print_line(a -% b); last(b, a, a *% b) }
+proc two(a: i64, b: i64) -> i64 { print_line(b); print_line(a); print_line(b *% b); last(a *% a, b, a) }
+proc main() {
+  let n = size("xxxxx");
+  let x = one(n, 7); let y = two(9, n);
+  print_line(x); print_line(y);
+  let z = two(n, 3); let w = one(4, n);
+  print_line(z -% w);
+}
+"#;
+    let write = |(k, text): (usize, String)| {
+        let path = dir.path(&format!("more-{k}.vow"));
+        std::fs::write(&path, text).expect("write");
+        path
+    };
+    stops.chain([wide, ends].map(|text| text.replace("SIZE", SIZE))).enumerate().map(write).collect()
+}
+
 /// A program that waits for something that does not come is stopped after this. One that computes without end is stopped
 /// much earlier, by the processor time it has used: that does not depend on what else the machine does.
 #[cfg(debug_assertions)]
@@ -80,18 +128,10 @@ const LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 #[test]
 fn it_finds_mistakes_of_the_compiler() {
     let most = std::env::var("VOW_FAULTS").map_or(8, |n| n.parse().expect("a number"));
-    let cases = in_parallel(&examples(), |path| {
-        let text = std::fs::read_to_string(path.with_extension("expected")).expect("read");
-        // The last line is the status.
-        let (output, status) = text.rsplit_once("main: ").expect("main line");
-        let status: i64 = status.trim_end().parse().expect("a number");
-        let right = (output.into(), (status & 0xff) as i32);
-        vow_backend::faults::Case { name: path.display().to_string(), program: lowered(path), right }
-    });
     let dir = TempDir::new("mistakes");
     let files = AtomicUsize::new(0);
     // What it prints goes to a file: a mistake can print without end.
-    let limits = "ulimit -c 0; ulimit -t 2; ulimit -f 20000; exec \"$0\" > \"$0.out\"";
+    let limits = "ulimit -c 0; ulimit -t 2; ulimit -f 20000; exec \"$0\" > \"$0.out\" 2>&1";
     let run = |code: &[u8]| {
         let exe = dir.path(&files.fetch_add(1, Ordering::Relaxed).to_string());
         std::fs::write(&exe, code).expect("write");
@@ -108,28 +148,57 @@ fn it_finds_mistakes_of_the_compiler() {
         (!out.timed_out).then(|| (stdout, out.status.unwrap_or(-1)))
     };
     let host = vow_backend::Target::host().expect("a native target");
+    let programs: Vec<PathBuf> = examples().into_iter().chain(more_programs(&dir)).collect();
+    let cases = in_parallel(&programs, |path| {
+        let program = lowered(path);
+        let code = vow_backend::emit_native(&program, &vow_backend::Options::default(), host).expect("a right program");
+        let right = run(&code).expect("a program that ends");
+        if let Ok(text) = std::fs::read_to_string(path.with_extension("expected")) {
+            // The last line is the status.
+            let (output, status) = text.rsplit_once("main: ").expect("main line");
+            let status: i64 = status.trim_end().parse().expect("a number");
+            assert_eq!(right, (output.into(), (status & 0xff) as i32), "{}", path.display());
+        }
+        vow_backend::faults::Case { name: path.display().to_string(), program, right }
+    });
     let count = vow_backend::faults::count(&cases, host, most, &run);
     println!("{}{} of {} found", count.report, count.found, count.wrong);
     assert!(count.wrong >= 50, "too few faults change something: {}", count.wrong);
     assert!(100 * count.found >= 95 * count.wrong, "{}", count.report);
 }
 
-/// Mistakes in the code of single instructions, for ARM64 on any machine: the programs are not run, but there is hardly a
-/// place where such a mistake changes nothing.
+/// Mistakes in the code of single instructions, for processors and systems that may not be here: the programs are not run,
+/// but there is hardly a place where such a mistake changes nothing.
 #[cfg(debug_assertions)]
 #[test]
-fn it_finds_mistakes_in_instructions_for_arm64() {
+fn it_finds_mistakes_in_instructions_for_arm64_and_windows() {
     use vow_backend::faults::{with, Fault};
+    use vow_backend::Target::{Arm64Linux, X86_64Windows};
     const PLACES: usize = 3;
     let programs: Vec<_> = examples().into_iter().step_by(3).collect();
     let lowered = in_parallel(&programs, |path| lowered(path));
-    let kinds = [Fault::Nothing, Fault::Operand, Fault::Immediate, Fault::Pair, Fault::Args];
-    let counts = in_parallel(&kinds, |fault| {
+    let kinds = [
+        Fault::Nothing,
+        Fault::Operand,
+        Fault::Immediate,
+        Fault::Args,
+        Fault::Unstopped,
+        Fault::Message,
+        Fault::Frame,
+        Fault::Address,
+        Fault::Scale,
+        Fault::Condition,
+        // x86-64 has no instruction that moves two words.
+        Fault::Pair,
+    ];
+    let all = kinds.iter().flat_map(|f| [(*f, Arm64Linux), (*f, X86_64Windows)]);
+    let all: Vec<_> = all.filter(|(f, t)| (*f, *t) != (Fault::Pair, X86_64Windows)).collect();
+    let counts = in_parallel(&all, |(fault, target)| {
         let (mut made, mut found) = (0, 0);
         for (path, program) in programs.iter().zip(&lowered) {
             let build = |at, validate| {
                 let options = vow_backend::Options { validate, ..Default::default() };
-                with(*fault, at, || vow_backend::emit_native(program, &options, vow_backend::Target::Arm64Linux))
+                with(*fault, at, || vow_backend::emit_native(program, &options, *target))
             };
             let (right, places) = build(usize::MAX, false);
             let right = right.expect("a program without a mistake");
@@ -139,16 +208,16 @@ fn it_finds_mistakes_in_instructions_for_arm64() {
                     _ => continue,
                 }
                 match build(at, true).0 {
-                    Ok(_) => println!("not found: {}, {fault:?} {at} of {places}", path.display()),
+                    Ok(_) => println!("not found: {}, {fault:?} {at} of {places} for {target:?}", path.display()),
                     Err(_) => found += 1,
                 }
             }
         }
-        println!("{fault:?}: {found} of {made}");
+        println!("{fault:?} for {target:?}: {found} of {made}");
         (made, found)
     });
-    for (fault, (made, found)) in kinds.iter().zip(counts) {
-        assert!(made >= 20 && 100 * found >= 95 * made, "{fault:?}: {found} of {made}");
+    for ((fault, target), (made, found)) in all.iter().zip(counts) {
+        assert!(made >= 20 && 100 * found >= 95 * made, "{fault:?} for {target:?}: {found} of {made}");
     }
 }
 
@@ -171,6 +240,8 @@ fn the_commands_say_what_was_compared_and_leave_it_out() {
         let [all, seen, unseen] = numbers[..] else { panic!("{said}") };
         assert!(all == seen + unseen && 20 * unseen < all, "{said}");
     }
+    // The second time it could take the program from the cache, and nothing would be compared.
+    assert_eq!(build(&["--target", "linux-arm64"]), build(&["--target", "linux-arm64"]));
     let without = "the machine code was not compared with the program";
     assert!(build(&["--target", "linux-x86_64", "--no-validate"]).contains(without));
     assert!(build(&["--target", "linux-x86_64", "--no-opt"]).contains(without));
@@ -199,4 +270,42 @@ fn a_mistake_of_the_compiler_is_an_error_and_not_a_program() {
     let [d] = &refused[..] else { panic!("{refused:?}") };
     assert_eq!(d.code, "E4120", "{d:?}");
     assert!(d.notes.iter().any(|n| n.contains("--no-validate")), "{d:?}");
+}
+
+/// What the cache has was compared when it was made: a mistake is refused each time, whatever else the cache has, and a
+/// program that was built without the check is another entry.
+#[cfg(debug_assertions)]
+#[test]
+fn what_the_cache_has_was_compared() {
+    use vow_backend::faults::{with, Fault};
+    let path = root().join("examples/bank.vow");
+    let dir = TempDir::new("kept");
+    // A cache that others can write to counts for nothing.
+    #[cfg(unix)]
+    std::fs::set_permissions(&dir.0, std::os::unix::fs::PermissionsExt::from_mode(0o700)).expect("chmod");
+    let build = |at, validate, cache: Option<&Path>| {
+        with(Fault::Nothing, at, || {
+            let loaded = vow_cli::load::load(s(&path), None, vow_cli::FIRST_USER_FILE).expect("read");
+            let mut checked = vow_cli::check_loaded(vow_cli::new_checker(true, false), &loaded);
+            checked.code = cache.and_then(vow_cli::code::Code::open);
+            assert_eq!(checked.code.is_some(), cache.is_some());
+            let options = vow_backend::Options { validate, ..Default::default() };
+            vow_cli::build(&checked, vow_cli::Target::LinuxX86_64, &options)
+        })
+        .0
+        .map_err(|e| e[0].code)
+    };
+    let right = build(usize::MAX, false, None).expect("a program without a mistake");
+    // The compiler writes some code twice and takes the shorter one, so not every place is in the program.
+    let at = (0..100).find(|at| build(*at, false, None).as_ref() != Ok(&right)).expect("a place that is");
+    let build = |at, validate| build(at, validate, Some(&dir.0));
+    let wrong = build(at, false).expect("nobody looks");
+    assert!(right != wrong);
+    for _ in 0..2 {
+        assert_eq!(build(at, true).expect_err("a mistake"), "E4120");
+    }
+    assert!(build(usize::MAX, true).as_ref() == Ok(&right));
+    // Both are kept, each for its own option: now the compiler would do the opposite, and is not asked.
+    assert!(build(at, true) == Ok(right));
+    assert!(build(usize::MAX, false) == Ok(wrong));
 }

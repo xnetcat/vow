@@ -262,6 +262,7 @@ impl Decoder<'_, '_> {
             0x70..=0x7F => {
                 let d = self.c.i8()?;
                 self.s.not_zero = op == 0x75;
+                self.s.over = over(op);
                 self.s.flow = Flow::Branch(self.c.relative(d));
                 Ok(())
             }
@@ -529,6 +530,7 @@ impl Decoder<'_, '_> {
             0x80..=0x8F => {
                 let d = self.c.i32()?;
                 self.s.not_zero = op == 0x85;
+                self.s.over = over(op);
                 self.s.flow = Flow::Branch(self.c.relative(d));
                 Ok(())
             }
@@ -883,6 +885,11 @@ fn flags_of_two(op: u8) -> (Flags, bool) {
         0x05 | 0x38 | 0x3A | 0xA2 | 0xA3 | 0xAF | 0xB0 | 0xB1 | 0xBA..=0xBD | 0xC0 | 0xC1 => (Flags::Lose, false),
         _ => (Flags::Keep, false),
     }
+}
+
+/// Whether a conditional jump asks for an overflow or, `false`, for none.
+fn over(op: u8) -> Option<bool> {
+    Some(op & 15).filter(|c| *c < 2).map(|c| c == 0)
 }
 
 /// Reads the instruction at the start of `bytes`, whose address is `here`. `gs`: addresses relative to that segment are

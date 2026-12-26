@@ -6,9 +6,7 @@
 //! so a test that ends its process, or never ends, is made smaller like any other: the next request
 //! goes to a new process.
 
-use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::thread::JoinHandle;
@@ -171,11 +169,12 @@ impl<'a> Process<'a> {
         command.stdin(Stdio::null()).stdout(output()).stderr(output());
         // Its time is measured here, for each case.
         host::limit(&mut command, settings.memory, u64::from(u32::MAX));
-        host::give(&mut command, requests, answers);
+        let given = host::give(&mut command, requests, answers);
         let mut child = spawn(&mut command)?;
         // Closes the ends that are the child's.
         drop(command);
-        watch.started(child.id());
+        watch.started(&child);
+        given.arrive(&mut child)?;
         let (say, replies) = channel();
         std::thread::spawn(move || {
             let mut from = BufReader::new(from);
@@ -207,8 +206,9 @@ impl<'a> Process<'a> {
                 Err(RecvTimeoutError::Disconnected) => return Err(self.end(Duration::from_secs(1))),
                 Err(RecvTimeoutError::Timeout) => {
                     if let Ok(Some(status)) = self.child.try_wait() {
-                        // Said just before it ended.
-                        return self.replies.recv_timeout(Duration::from_millis(50)).map_err(|_| ended(status));
+                        // Said before it ended. The channel closes behind the last reply, so the time counts only where
+                        // something else holds the pipe; a short one takes the wrong case for the one that failed.
+                        return self.replies.recv_timeout(Duration::from_secs(5)).map_err(|_| ended(status));
                     }
                     if left.is_zero() {
                         return Err(self.stop(End::TimedOut));
@@ -249,12 +249,12 @@ impl<'a> Process<'a> {
 impl Drop for Process<'_> {
     fn drop(&mut self) {
         self.stop(End::Lost);
-        self.watch.ended(self.child.id());
+        self.watch.ended(&self.child);
     }
 }
 
 fn ended(status: std::process::ExitStatus) -> End {
-    match (status.code(), status.signal()) {
+    match host::ended(status) {
         (Some(c), _) => End::Status(c),
         (None, Some(s)) => End::Signal(s),
         (None, None) => End::Lost,
@@ -512,21 +512,25 @@ fn replay(asking: &mut Asking, choices: &[u64], mut report: Report) -> Outcome {
     Outcome { failure, stdout, stderr, report }
 }
 
-/// Holds the numbers 3 to 5 in this process, so that no file has them that a child process still needs
-/// when it gets its own ([`host::give`], [`host::Program`]).
-pub struct Numbers(#[allow(dead_code)] Vec<File>);
+// Without `sh`, as on Windows, there is nothing here to start.
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::process::Command;
 
-impl Numbers {
-    pub fn hold() -> std::io::Result<Numbers> {
-        use std::os::fd::AsRawFd;
-        let mut held = Vec::new();
-        loop {
-            let f = File::open("/dev/null")?;
-            let last = f.as_raw_fd() >= vow_lower::WHICH as i32;
-            held.push(f);
-            if last {
-                return Ok(Numbers(held));
-            }
-        }
+    /// On a busy machine the end of the process is seen before its last replies are.
+    #[test]
+    fn replies_that_come_after_the_end() {
+        let watch = Watch::new();
+        let child = Command::new("sh").args(["-c", "exit 134"]).spawn().expect("sh");
+        let (say, replies) = channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            let _ = say.send(Reply::Passed(0));
+        });
+        let mut process = Process { child, to: None, replies, output: None, watch: &watch };
+        let limit = Duration::from_secs(20);
+        assert!(matches!(process.reply(limit), Ok(Reply::Passed(0))));
+        assert!(matches!(process.reply(limit), Err(End::Status(134))));
     }
 }

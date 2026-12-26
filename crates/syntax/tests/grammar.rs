@@ -48,6 +48,10 @@ fn groups() {
     assert_eq!(ok(&format!("rec {{ {decls} }}")), "rec { proc a(n: i64) -> i64 = (b n@0) proc b(n: i64) -> i64 = (a n@0) }");
     let src = "rec { export proc a() -> i64 { a() } } proc c() -> i64 { a() }";
     assert_eq!(ok(src), "rec { export proc a() -> i64 = a }\nproc c() -> i64 = a");
+    // `fn`s, each with its measure in scope of its own parameters.
+    let src = "rec { fn a(n: i64) -> i64 decreases n { b(1, n) } export fn b(k: i64, m: i64) -> i64 decreases m { a(m) } }";
+    let core = "rec { fn a(n: i64) -> i64 decreases n@0 = (b 1 n@0) export fn b(k: i64, m: i64) -> i64 decreases m@0 = (a m@0) }";
+    assert_eq!(ok(src), core);
     // `rec` is a name like any other, also where a group could start.
     ok("fn rec(n: i64) -> i64 { n } proc f(rec: i64) -> i64 { let rec = rec; rec } rec { proc g() -> i64 { rec(1) } }");
     ok("type rec { mk } proc f(rec: rec) -> i64 { match rec { mk => 1 } } rec { proc rec2() -> i64 { 1 } }");
@@ -118,7 +122,9 @@ fn comparisons_take_arithmetic_operands() {
     };
     same("a - b < c - d", "(a - b) < (c - d)", "(i64.lt (i64.sub a@3 b@2) (i64.sub c@1 d@0))");
     same("a + 1 < b", "(a + 1) < b", "(i64.lt (i64.add a@3 1) b@2)");
-    same("a + b == c", "(a + b) == c", "(i64.eq (i64.add a@3 b@2) c@1)");
+    // By the type of the sum, which can have an instance, unless there is a number in it.
+    same("a + b == c", "(a + b) == c", "(Equal (i64.add a@3 b@2) c@1)");
+    same("a + 1 == c", "(a + 1) == c", "(i64.eq (i64.add a@3 1) c@1)");
     same("0 <= a - 1", "0 <= (a - 1)", "(i64.le 0 (i64.sub a@3 1))");
     same("a * b > c + d", "(a * b) > (c + d)", "(i64.lt (i64.add c@1 d@0) (i64.mul a@3 b@2))");
     same("a + b + c >= d", "(a + b + c) >= d", "(i64.le d@0 (i64.add (i64.add a@3 b@2) c@1))");

@@ -1,12 +1,14 @@
-//! The lengths of strings (docs/LANGUAGE.md 5.6 and 8.2): `Str.len` computes on a literal, in both
-//! checkers and for the builtin alone; `Str.push` and `Str.concat` have laws, which agree with the
+//! The lengths of strings (docs/LANGUAGE.md 5.6 and 8.2): `Str.len` and `Str.byte` compute on a literal, in both
+//! checkers and for the builtins alone; `Str.push` and `Str.concat` have laws, which agree with the
 //! longest string there is; and `auto` finds a law about a function of a call by its name.
 
 mod common;
 
+use std::rc::Rc;
+
 use common::std_sources;
 use common::terms::{int, map_terms, rewrite};
-use vow_core::{Decl, Term};
+use vow_core::{Decl, Term, TermRef};
 use vow_kernel::Env;
 use vow_recheck::Rechecker;
 use vow_syntax::{parse_file, Globals, ParseOptions};
@@ -130,6 +132,130 @@ fn another_function_of_the_name_does_not_compute() {
     // While its own body is checked it computes nothing either.
     let own = "fn Str.len(ref s: Str, n: i64) -> i64 decreases n { if n <= 0 { 0 } else { Str.len(s, n - 1) } }";
     assert!(elaborate(&files(own, &claim.replace("\"abc\"", "\"abc\", 0"))).is_err());
+}
+
+/// Bytes of literals: text, position, byte.
+const BYTES: [(&str, i64, i64); 6] =
+    [(r#""abc""#, 0, 97), (r#""abc""#, 2, 99), (r#""é""#, 1, 0xa9), (r#""\0""#, 0, 0), (r#""\xff""#, 0, 255), (r#""a\"b""#, 1, 34)];
+
+/// `Str.byte` computes on a literal and a number that is a position in it, in both checkers.
+#[test]
+fn a_byte_of_a_literal_is_a_number() {
+    for (s, i, b) in BYTES {
+        both(&format!("fn f() -> Eq(i64, Str.byte({s}, {i}), {b}) {{ refl(i64, {b}) }}"));
+        for wrong in [b - 1, b + 1, b - 256] {
+            rejected(&format!("fn f() -> Eq(i64, Str.byte({s}, {i}), {wrong}) {{ refl(i64, {wrong}) }}"), "E2002");
+        }
+        let (decls, _, rc) = with_std(&format!("fn f() -> Eq(i64, Str.byte({s}, {i}), {b}) {{ refl(i64, {b}) }}")).unwrap();
+        let wrong = map_terms(&decls[0], &mut |t| {
+            rewrite(t, &mut |t| matches!(&**t, Term::Int { value, .. } if *value == b && b != i).then(|| int(b + 1)))
+        });
+        if b != i {
+            assert_eq!(rc.clone().add(&wrong).expect_err("a wrong byte")[0].code, "E2602", "{s} {i}");
+        }
+    }
+    // A function that goes through a literal computes, so a proof about it is `refl`.
+    let count = "type Left { none, more(rest: Left) }
+      fn count(ref s: Str, b: i64, i: i64, left: Left) -> i64 { match left { none => 0,
+        more(rest) => if 0 <= i && i < Str.len(s) { (if s[i] == b { 1 } else { 0 }) + count(s, b, i + 1, rest) } else { 0 } } }
+      fn four(n: Left) -> Left { Left.more(Left.more(Left.more(Left.more(n)))) }";
+    let claim = |n: i64| format!("{count} fn f() -> Eq(i64, count(\"banana\", 'a', 0, four(four(Left.none))), {n}) {{ refl(i64, {n}) }}");
+    both(&claim(3));
+    rejected(&claim(2), "E2002");
+    // Another text, another position: nothing is known.
+    rejected("fn f(ref s: Str, ghost h: 0 < Str.len(s)) -> Eq(i64, Str.byte(s, 0), 97) { refl(i64, 97) }", "E2002");
+    let any = "fn f(i: i64, ghost h: 0 <= i && i < 1)";
+    rejected(&format!("{any} -> Eq(i64, Str.byte(\"a\", i), 97) {{ refl(i64, 97) }}"), "E2002");
+}
+
+/// With a false proof that a position is there, nothing is computed: not the byte of another position, and no panic.
+#[test]
+fn there_is_no_byte_outside_of_a_literal() {
+    for i in ["-1", "3", "4294967296", "9223372036854775807", "-9223372036854775808"] {
+        for b in [0, 97, 99] {
+            let src = format!(
+                "fn f(ghost lo: 0 <= {i}, ghost hi: {i} < Str.len(\"abc\")) -> Eq(i64, Str.byte(\"abc\", {i}, lo, hi), {b}) {{ refl(i64, {b}) }}"
+            );
+            rejected(&src, "E2002");
+        }
+    }
+    let outside =
+        "fn f(ghost lo: 0 <= 3, ghost hi: 3 < Str.len(\"abc\")) -> Eq(i64, Str.byte(\"abc\", 3, lo, hi), Str.byte(\"abc\", 3, lo, hi)) \
+                   { refl(i64, Str.byte(\"abc\", 3, lo, hi)) }";
+    let decls = both(outside);
+    // The second checker by itself says nothing about such a byte either, neither 0 nor the last one.
+    for b in [0, 99] {
+        let wrong = map_terms(&decls[0], &mut |t| {
+            // Each is the whole call with its four arguments, on the right of the equation and in its proof.
+            let whole = |t: &TermRef| matches!(head_and_args(t), (h, n) if n == 4 && matches!(&*h, Term::Global { name, .. } if &**name == "Str.byte"));
+            rewrite(t, &mut |t| match &**t {
+                Term::Eq { ty, lhs, rhs, span } if whole(rhs) => {
+                    Some(Rc::new(Term::Eq { ty: ty.clone(), lhs: lhs.clone(), rhs: int(b), span: *span }))
+                }
+                Term::Refl { ty, val, span } if whole(val) => Some(Rc::new(Term::Refl { ty: ty.clone(), val: int(b), span: *span })),
+                _ => None,
+            })
+        });
+        let (_, _, mut rc) = with_std("").unwrap();
+        assert_eq!(rc.add(&wrong).expect_err("no byte is there")[0].code, "E2602", "{b}");
+    }
+}
+
+fn head_and_args(t: &TermRef) -> (TermRef, usize) {
+    match &**t {
+        Term::App { fun, .. } => {
+            let (h, n) = head_and_args(fun);
+            (h, n + 1)
+        }
+        _ => (t.clone(), 0),
+    }
+}
+
+/// `Str.byte` has four parameters for both checkers, two of them proofs that a program does not have when it runs, and only
+/// lends the text.
+#[test]
+fn a_byte_takes_four_arguments() {
+    let given = "(ref s: Str, i: i64, ghost lo: 0 <= i, ghost hi: i < Str.len(s))";
+    let decls = both(&format!("fn f{given} -> i64 {{ Str.byte(s, i, lo, hi) }}"));
+    both(&format!("fn f{given} -> i64 {{ Str.byte(s, i, lo, hi) + Str.byte(s, i, lo, hi) }}"));
+    let owned = "(s: Str, i: i64, ghost lo: 0 <= i, ghost hi: i < Str.len(s))";
+    // The text is still there afterwards, so somebody has to take it.
+    rejected(&format!("fn f{owned} -> i64 {{ Str.byte(s, i, lo, hi) }}"), "E2503");
+    both(&format!("fn f{owned} -> i64 {{ let b = Str.byte(s, i, lo, hi); let _ = Str.drop(s); b }}"));
+    // A call without its proofs is a function, and no number.
+    let short = map_terms(&decls[0], &mut |t| {
+        rewrite(t, &mut |t| match &**t {
+            Term::App { fun, .. } if head_and_args(t).1 == 4 => Some(match &**fun {
+                Term::App { fun, .. } => fun.clone(),
+                _ => fun.clone(),
+            }),
+            _ => None,
+        })
+    });
+    let (_, _, mut rc) = with_std("").unwrap();
+    assert!(rc.add(&short).is_err(), "two arguments");
+}
+
+/// `Str.byte` computes only when it is the builtin that reads strings.
+#[test]
+fn another_reader_of_the_name_does_not_compute() {
+    const STR: &str = "builtin type Str : Own; builtin fn Str.len(ref s: Str) -> i64;\n";
+    let claim = "fn f(ghost p: Bool, ghost q: Bool) -> Eq(i64, Str.byte(\"abc\", 1, p, q), 98) { refl(i64, 98) }".to_string();
+    let files = |byte: &str, last: &str| [(format!("{STR}{byte}"), true), (last.to_string(), false)];
+    let (right, _, rc) =
+        elaborate(&files("builtin fn Str.byte(ref s: Str, i: i64, ghost p: Bool, ghost q: Bool) -> i64;", &claim)).unwrap();
+    rc.clone().add(&right[0]).unwrap();
+    for byte in [
+        "fn Str.byte(ref s: Str, i: i64, ghost p: Bool, ghost q: Bool) -> i64 { 0 }",
+        "axiom Str.byte: (s: Str, i: i64, p: Bool, q: Bool) -> i64;",
+        "builtin fn Str.byte(ref s: Str, i: i64, ghost p: Bool, ghost q: Bool) -> Bool;",
+        "type Two { two(n: i64) } builtin fn Str.byte(ref s: Str, i: Two, ghost p: Bool, ghost q: Bool) -> i64;",
+        "builtin type Text : Own; builtin fn Str.byte(ref s: Text, i: i64, ghost p: Bool, ghost q: Bool) -> i64;",
+    ] {
+        let (_, mut env, mut rc) = elaborate(&files(byte, "")).unwrap_or_else(|e| panic!("{byte}: {e:?}"));
+        assert!(env.check_decl(&right[0]).is_err(), "the kernel, with {byte}");
+        assert!(rc.add(&right[0]).is_err(), "the second checker, with {byte}");
+    }
 }
 
 const SHORT: &str = "ghost r: Eq(Bool, Str.len(a) < 1000 && Str.len(b) < 1000, true)";
@@ -267,6 +393,37 @@ fn equations_that_double_a_term_do_not_stop_the_search() {
         let start = std::time::Instant::now();
         both(&src);
         assert!(start.elapsed().as_secs() < 60, "{fields} fields, {levels} levels: {:?}", start.elapsed());
+    }
+}
+
+/// An argument that a function uses twice is computed once, in both checkers. Without that these take
+/// 2^60 steps, and a `let` of a value that stands in 2^60 places too.
+#[test]
+fn a_shared_argument_is_computed_once() {
+    let types = "type N { z, s(n: N) }
+      fn many(n: N, x: i64) -> i64 { match n { z => x, s(m) => many(m, x + x) } }
+      fn six(n: N) -> N { N.s(N.s(N.s(N.s(N.s(N.s(n)))))) }
+      fn sixty(u: Unit) -> N { six(six(six(six(six(six(six(six(six(six(N.z)))))))))) }
+      type T { leaf, two(a: T, b: T) }
+      fn grown(n: N, t: T) -> T { match n { z => t, s(m) => grown(m, T.two(t, t)) } }
+      fn left(t: T) -> i64 { match t { leaf => 0, two(a, b) => left(a) + 1 } }";
+    let sum = |n: i64| format!("{types} fn f(u: Unit) -> Eq(i64, many(sixty(u), 1), {n}) {{ match u {{ unit => refl(i64, {n}) }} }}");
+    let closed = |e: &str, n: i64| format!("{types} fn f() -> Eq(i64, {e}, {n}) {{ refl(i64, {n}) }}");
+    rejected(&sum(7), "E2002");
+    for (e, n) in [
+        ("many(sixty(Unit.unit), 1)", 1 << 60),
+        ("left(grown(sixty(Unit.unit), T.leaf))", 60),
+        ("{ let t = grown(sixty(Unit.unit), T.leaf); let u = T.two(t, t); left(u) + left(t) }", 121),
+    ] {
+        let decls = both(&closed(e, n));
+        rejected(&closed(e, n - 1), "E2002");
+        // The second checker says no by itself.
+        let (_, _, mut rc) = with_std("").unwrap();
+        let (last, before) = decls.split_last().unwrap();
+        before.iter().for_each(|d| rc.add(d).unwrap());
+        let wrong =
+            map_terms(last, &mut |t| rewrite(t, &mut |t| matches!(&**t, Term::Int { value, .. } if *value == n).then(|| int(n + 1))));
+        assert_eq!(rc.add(&wrong).expect_err("a wrong number")[0].code, "E2602", "{e}");
     }
 }
 

@@ -1223,6 +1223,11 @@ fn pairs_and_single_numbers_change_places() {
 /// register then holds thousands of them for one instruction each. This once took half a minute.
 #[test]
 fn many_numbers_at_once_compile_fast() {
+    // The program is thousands deep. `vow` has a large stack for all that it does, and Windows gives a test less than this takes.
+    vow_core::stack::with_big_stack(many_numbers_at_once);
+}
+
+fn many_numbers_at_once() {
     let n = 7500;
     let program = on_arrays(ProgramBuilder::new(), |fb, a, b| {
         let read: Vec<(LocalId, Expr)> = (0..n).map(|k| (fb.fresh(Ty::F64), fload(at(&a, k)))).collect();

@@ -21,7 +21,7 @@ fn inst(does: Does, args: &[Value], results: &[Value]) -> Inst {
     Inst {
         does,
         args: args.iter().map(|v| Arg::Value(*v)).collect(),
-        results: results.to_vec(),
+        results: results.to_vec().into(),
         compares: false,
         test: None,
         memory: Memory::Nothing,
@@ -29,6 +29,7 @@ fn inst(does: Does, args: &[Value], results: &[Value]) -> Inst {
         count: None,
         same: None,
         beside: 0,
+        stops: None,
     }
 }
 
@@ -64,8 +65,8 @@ fn simple(number: u32, start: u64, c: &Code, source: Function, at: [Vec<Place>; 
         count: 1,
         from: *from,
         to: *to,
-        args,
-        results,
+        args: List::from(args),
+        results: List::from(results),
     });
     Compiled { number, start, params, results: Some(results), blocks: vec![Some(start)], points: points.collect(), source }
 }
@@ -81,9 +82,12 @@ fn image<'a>(arch: Arch, code: &'a [u8], functions: Vec<Compiled>) -> Image<'a> 
         routines: vec![],
         leaves: vec![],
         stubs: vec![],
+        overflow: None,
+        always: if arch == Arch::Arm64 { vec![28, 29] } else { vec![] },
+        below: if arch == Arch::Arm64 { 0 } else { 128 },
         secret: (None, 0),
         secret_words: 0,
-        memory: 0,
+        memory: (None, 0),
         gs: false,
     }
 }
@@ -259,7 +263,15 @@ fn turns(body: &str, places: [u8; 2]) -> Result<Report, Fault> {
             block(vec![], End::Ret(vec![v(3)])),
         ],
     };
-    let point = |block, first, from, to, args, results| Point { block, first, count: 1, from, to, args, results };
+    let point = |block, first, from, to, args, results| Point {
+        block,
+        first,
+        count: 1,
+        from,
+        to,
+        args: List::from(args),
+        results: List::from(results),
+    };
     let points = vec![
         point(0, 0, head, head, vec![], vec![]),
         point(1, 0, head, turn, vec![Place::Reg(RDI), Place::Const([0, 0])], vec![]),
@@ -305,7 +317,15 @@ fn apart(last: &str) -> Result<Report, Fault> {
             block(vec![], End::Ret(vec![v(2)])),
         ],
     };
-    let point = |block, first, from, to, args, results| Point { block, first, count: 1, from, to, args, results };
+    let point = |block, first, from, to, args, results| Point {
+        block,
+        first,
+        count: 1,
+        from,
+        to,
+        args: List::from(args),
+        results: List::from(results),
+    };
     let points = vec![
         point(0, 0, head, head, vec![], vec![]),
         point(1, 0, head, turn, vec![Place::Reg(RDI), Place::Const([0, 0])], vec![]),
@@ -352,20 +372,29 @@ fn access(text: &str, bytes: u16, load: bool) -> Result<Report, Fault> {
 
 /// The same, in a library if `gs`.
 fn access_in(gs: bool, text: &str, bytes: u16, load: bool) -> Result<Report, Fault> {
+    access_at((None, 0x100), gs, text, bytes, load)
+}
+
+/// The same, in the memory at `memory`. If that is in a register, `p` is 0 and not there.
+fn access_at(memory: (Option<Reg>, i64), gs: bool, text: &str, bytes: u16, load: bool) -> Result<Report, Fault> {
     let c = code(ORIGIN, &[(text, true), ("c3", true)]);
     let (does, results, places) = if load { (Does::Compute, vec![3], reg(&[RAX])) } else { (Does::Effect, vec![], vec![]) };
     let v = Arg::Value;
     let value = (!load && bytes == 8).then_some(v(2));
-    let at = Access { base: v(0), index: v(1), shift: 3, disp: 16, bytes, load, store: !load, value };
-    let mut args = vec![v(0), v(1)];
+    let (base, place) = if memory.0.is_some() { (Arg::Const(0), Place::Const([0; 2])) } else { (v(0), Place::Reg(RDI)) };
+    let at = Access { base, index: v(1), shift: 3, disp: 16, bytes, load, store: !load, value };
+    let mut args = vec![base, v(1)];
     args.extend((!load).then_some(v(2)));
-    let one = Inst { args, results: results.clone(), memory: Memory::Access(Box::new(at)), ..inst(does, &[], &[]) };
+    let one =
+        Inst { args: args.into(), results: results.clone().into(), memory: Memory::Access(Box::new(at)), loose: 1, ..inst(does, &[], &[]) };
     let end = End::Ret(results.iter().map(|r| v(*r)).collect());
     let source = Function { name: "access".into(), words: vec![1; 4], params: vec![0, 1, 2], blocks: vec![block(vec![one], end)] };
-    let from = reg(if load { &[RDI, RSI] } else { &[RDI, RSI, RCX] });
+    let mut from = reg(if load { &[RDI, RSI] } else { &[RDI, RSI, RCX] });
+    from[0] = place;
     let f = simple(0, ORIGIN, &c, source, [reg(&[RDI, RSI, RCX]), places.clone()], vec![[from, places], [vec![], vec![]]]);
     let mut image = image(Arch::X86_64, &c.bytes, vec![f]);
-    (image.memory, image.gs) = (0x100, gs);
+    (image.memory, image.gs) = (memory, gs);
+    image.always.extend(memory.0);
     check(&image)
 }
 
@@ -407,8 +436,15 @@ fn a_comparison_outlasts_an_instruction_with_jumps_inside() {
             (2, 0, vec![], vec![]),
         ];
         let points = places.into_iter().zip(&c.parts);
-        let points =
-            points.map(|((block, first, args, results), (from, to))| Point { block, first, count: 1, from: *from, to: *to, args, results });
+        let points = points.map(|((block, first, args, results), (from, to))| Point {
+            block,
+            first,
+            count: 1,
+            from: *from,
+            to: *to,
+            args: args.into(),
+            results: results.into(),
+        });
         let blocks = [ORIGIN, c.parts[2].0, c.parts[3].0].map(Some).to_vec();
         let f =
             Compiled { number: 0, start: ORIGIN, params: reg(&[0, 1]), results: Some(reg(&[2])), blocks, points: points.collect(), source };
@@ -432,6 +468,21 @@ fn a_copy_of_one_word_to_all_of_a_register_reads_one() {
     load("c4 e2 7d 5a 84 f7 10 01 00 00", 16);
     // vpmovsxdq: four halves of words.
     load("c4 e2 7d 25 84 f7 10 01 00 00", 16);
+}
+
+#[test]
+fn memory_is_relative_to_the_register_that_has_its_address() {
+    let of = |text: &str, load| access_at((Some(15), 0), false, text, 8, load);
+    // mov [r15 + 8 * rsi + 0x10], rcx, and mov rax from there
+    of("49 89 4c f7 10", false).unwrap();
+    of("49 8b 44 f7 10", true).unwrap();
+    // Eight bytes further, without r15, and with r15 scaled and not the operand.
+    for wrong in ["49 89 4c f7 18", "48 89 0c f5 10 00 00 00", "4a 89 4c fe 10"] {
+        fails(of(wrong, false), "writes 8 bytes in memory where the graph does not");
+    }
+    fails(of("48 8b 04 f5 10 00 00 00", true), "reads 8 bytes in memory where the graph does not");
+    // Relative to rdi.
+    fails(of("48 89 4c f7 10", false), "rdi");
 }
 
 #[test]
@@ -547,7 +598,7 @@ fn a_question_in_its_plain_form_has_the_same_answer() {
     for (x, y) in numbers.iter().flat_map(|x| numbers.iter().map(move |y| (*x, *y))) {
         // Which of the two are constants for the validator.
         for known in 0..4 {
-            let mut tokens = Tokens::new();
+            let mut tokens = Tokens::default();
             let mut token = |k, constant: bool| if constant { tokens.of(Kind::Const(k)) } else { tokens.fresh() };
             let (a, b) = (token(x, known & 1 == 1), token(y, known & 2 == 2));
             for (is, and) in ALL.into_iter().flat_map(|is| [(is, false), (is, true)]) {
@@ -567,7 +618,7 @@ fn a_question_in_its_plain_form_has_the_same_answer() {
     }
     assert_eq!(asked, 81 * 4 * 20 * 3);
     // Asked of a constant, too, `test x, x` is `x == 0`.
-    let mut tokens = Tokens::new();
+    let mut tokens = Tokens::default();
     let [x, zero] = [7, 0].map(|k| tokens.of(Kind::Const(k)));
     let forms = [(true, x, x), (false, x, zero)].map(|q| crate::follow::plain(&mut tokens, q, Is::Same));
     assert_eq!(forms[0], forms[1]);
@@ -575,8 +626,8 @@ fn a_question_in_its_plain_form_has_the_same_answer() {
 
 #[test]
 fn what_flags_say_is_lost_where_ways_meet() {
-    let mut tokens = crate::machine::Tokens::new();
-    let mut a = crate::machine::State::new();
+    let mut tokens = crate::machine::Tokens::default();
+    let mut a = crate::machine::State::default();
     let mut b = a.clone();
     (a.test, b.test) = (Some((false, 1, 2)), Some((false, 2, 1)));
     let same = a.clone();
@@ -617,7 +668,7 @@ fn far(is: Option<Is>, more: &str, target: u8, fill: &str) -> Result<Report, Fau
     };
     let back = || block(vec![], End::Ret(vec![Arg::Value(0)]));
     let source = Function { name: "far".into(), words: vec![1], params: vec![0], blocks: vec![block(vec![], end), back(), back()] };
-    let point = |block, from, to, args| Point { block, first: 0, count: 1, from, to, args, results: vec![] };
+    let point = |block, from, to, args| Point { block, first: 0, count: 1, from, to, args: List::from(args), results: List::default() };
     let points = vec![
         point(0, ORIGIN, ORIGIN + 20, vec![Place::Reg(0), Place::Const([0, 0])]),
         point(1, first, first + 4, vec![]),
@@ -675,7 +726,7 @@ fn by_table(jump: &str, at: usize, distances: [i64; 2]) -> Result<Report, Fault>
     let end = End::Switch { arg: Arg::Value(0), edges: vec![edge(1), edge(2)] };
     let back = || block(vec![], End::Ret(vec![Arg::Value(0)]));
     let source = Function { name: "by_table".into(), words: vec![1], params: vec![0], blocks: vec![block(vec![], end), back(), back()] };
-    let point = |block, from, to, args| Point { block, first: 0, count: 1, from, to, args, results: vec![] };
+    let point = |block, from, to, args| Point { block, first: 0, count: 1, from, to, args: List::from(args), results: List::default() };
     let [first, second] = blocks.map(|k| ORIGIN + k);
     let points =
         vec![point(0, ORIGIN, first, reg(&[RDI])), point(1, first + 3, first + 4, vec![]), point(2, second + 3, second + 4, vec![])];
@@ -807,7 +858,7 @@ fn a_constant_is_in_the_code() {
     // rax = rdi + 5, by lea rax, [rdi + 5]; with 6; and by mov eax, 5; add rax, rdi.
     let add = |text| {
         let c = code(ORIGIN, &[(text, true), ("c3", true)]);
-        let i = Inst { args: vec![Arg::Value(0), Arg::Const(5)], ..inst(Does::Compute, &[], &[1]) };
+        let i = Inst { args: vec![Arg::Value(0), Arg::Const(5)].into(), ..inst(Does::Compute, &[], &[1]) };
         let source = Function {
             name: "five".into(),
             words: vec![1; 2],
@@ -833,7 +884,7 @@ fn on_both_ways(arch: Arch, branch: &str, back: &str, y: u8) -> Result<Report, F
     let end = End::Branch { args: vec![Arg::Value(1), Arg::Const(0)], edges: [edge(1), edge(2)], known: false, test: None };
     let ret = || block(vec![], End::Ret(vec![Arg::Value(0)]));
     let source = Function { name: "both".into(), words: vec![1; 2], params: vec![0, 1], blocks: vec![block(vec![], end), ret(), ret()] };
-    let point = |block, from, to, args| Point { block, first: 0, count: 1, from, to, args, results: vec![] };
+    let point = |block, from, to, args| Point { block, first: 0, count: 1, from, to, args: List::from(args), results: List::default() };
     let points = vec![
         point(0, ORIGIN, first, vec![Place::Reg(y), Place::Const([0, 0])]),
         point(1, first, second, vec![]),
@@ -868,7 +919,15 @@ fn pair(text: &str, load: bool, first: i64) -> Result<Report, Fault> {
     let source = Function { name: "pair".into(), words: vec![1; 3], params, blocks: vec![block(insts, end)] };
     let [from, to] = [c.parts[0].0, c.parts[0].1];
     let [args, out] = places;
-    let point = |first, count, from, to, args, results| Point { block: 0, first, count, from, to, args, results };
+    let point = |first, count, from, to, args, results| Point {
+        block: 0,
+        first,
+        count,
+        from,
+        to,
+        args: List::from(args),
+        results: List::from(results),
+    };
     let points = vec![point(0, 2, from, to, args, out), point(2, 1, to, to + 4, vec![], vec![])];
     let f = Compiled { number: 0, start: ORIGIN, params: at, results: Some(results), blocks: vec![Some(ORIGIN)], points, source };
     check(&image(Arch::Arm64, &c.bytes, vec![f]))
@@ -954,10 +1013,18 @@ fn many(values: u32, branches: u32, last: u8) -> Result<Report, Fault> {
     blocks.push(Block { params: (1..new).collect(), insts: vec![], end: on(1) });
     blocks.extend((2..=branches).map(|k| block(vec![], on(k))));
     let next = [new, new].into_iter().chain(2..new - 1).map(v).collect();
-    blocks.push(block(vec![Inst { args: vec![v(1), v(1)], ..inst(Does::Compute, &[], &[new]) }], End::Jump(edge(1, next))));
+    blocks.push(block(vec![Inst { args: vec![v(1), v(1)].into(), ..inst(Does::Compute, &[], &[new]) }], End::Jump(edge(1, next))));
     blocks.push(block(vec![], End::Ret(vec![v(1 + values)])));
     let source = Function { name: "many".into(), words: vec![1; new as usize + 1], params: vec![0], blocks };
-    let point = |block, first, from, to, args, results| Point { block, first, count: 1, from, to, args, results };
+    let point = |block, first, from, to, args, results| Point {
+        block,
+        first,
+        count: 1,
+        from,
+        to,
+        args: List::from(args),
+        results: List::from(results),
+    };
     let mut points = vec![point(0, 0, head, head, vec![], vec![])];
     let test = |k: u32| head + u64::from(k - 1) * one as u64;
     points.extend((1..=branches).map(|k| point(k, 0, test(k), test(k + 1), vec![Place::Reg(RDI), Place::Const([0, 0])], vec![])));
@@ -977,4 +1044,99 @@ fn many_turns_take_no_more_memory_than_a_few() {
     assert!(all.steps > 60 * 100 * 2, "{all:?}");
     assert!(all.tokens < few.tokens + 1000, "{few:?} {all:?}");
     fails(many(8, 3, 6), "result 0 is v9, which is not in rax");
+}
+
+/// `f(x, y) = x + y`, or the product, that ends the program with the message at 0x1234 if the result does not fit. The routine
+/// for that is 0x100 bytes behind the start and takes the address of the message in rdi or x0. `sum`: the code up to the
+/// return, `stub`: what is behind it.
+fn stopping(arch: Arch, differs: bool, sum: &str, stub: &str) -> Result<Report, Fault> {
+    let (back, at, reg_of_text) = match arch {
+        Arch::X86_64 => ("c3", [RDI, RSI, RAX], RDI),
+        Arch::Arm64 => ("c0 03 5f d6", [0, 1, 0], 0),
+    };
+    let i = Inst { stops: Some(Stop { text: 0x1234, differs }), ..inst(Does::Effect, &[0, 1], &[2]) };
+    let c = code(ORIGIN, &[(sum, true), (back, true), (stub, false)]);
+    let [args, result] = [reg(&at[..2]), reg(&at[2..])];
+    let end = End::Ret(vec![Arg::Value(2)]);
+    let source = Function { name: "stops".into(), words: vec![1; 3], params: vec![0, 1], blocks: vec![block(vec![i], end)] };
+    let f = simple(0, ORIGIN, &c, source, [args.clone(), result.clone()], vec![[args, result], [vec![], vec![]]]);
+    check(&Image { overflow: Some((ORIGIN + 0x100, reg_of_text)), ..image(arch, &c.bytes, vec![f]) })
+}
+
+#[test]
+fn a_sum_that_does_not_fit_ends_the_program() {
+    let x86 = |sum, stub| stopping(Arch::X86_64, false, sum, stub);
+    // mov rax, rdi; add rax, rsi; jo +1, and behind the return mov edi, 0x1234; jmp to the routine.
+    let (sum, stub) = ("48 89 f8 48 01 f0 70 01", "bf 34 12 00 00 e9 ed 00 00 00");
+    x86(sum, stub).unwrap();
+    fails(x86("48 89 f8 48 01 f0", stub), "nothing asks whether the result fits");
+    // jno and jc.
+    fails(x86("48 89 f8 48 01 f0 71 01", stub), "it does not end the program where the result does not fit");
+    fails(x86("48 89 f8 48 01 f0 72 01", stub), "it does not ask whether the result fits");
+    // Another message, none, and a jump to something else.
+    fails(x86(sum, "bf 35 12 00 00 e9 ed 00 00 00"), "with another message");
+    fails(x86(sum, "be 34 12 00 00 e9 ed 00 00 00"), "with another message");
+    fails(x86(sum, "bf 34 12 00 00 e9 ed ff ff ff"), "it does not end the program where");
+    // It asks about another sum: add rax, rax, and then lea rax, [rdi + rsi].
+    fails(x86("48 89 f8 48 01 c0 70 05 48 8d 04 37", "bf 34 12 00 00 e9 e9 00 00 00"), "the code does not use operand 1, v1");
+    // It asks about the right one, and the result is something else: mov rax, rdi, and mov rax, rsi.
+    let stub = "bf 34 12 00 00 e9 ea 00 00 00";
+    fails(x86("48 89 f8 48 01 f0 70 04 48 89 f8", stub), "the code does not use operand 1, v1");
+    fails(x86("48 89 f8 48 01 f0 70 04 48 89 f0", stub), "the code does not use operand 0, v0");
+
+    let arm = |sum, stub| stopping(Arch::Arm64, false, sum, stub);
+    // adds x0, x0, x1; b.vs +8, and mov x0, 0x1234; b to the routine.
+    let stub = "80 46 82 d2 3c 00 00 14";
+    arm("00 00 01 ab 46 00 00 54", stub).unwrap();
+    // b.vc, b.ne, and mov x1.
+    fails(arm("00 00 01 ab 47 00 00 54", stub), "it does not end the program where the result does not fit");
+    fails(arm("00 00 01 ab 41 00 00 54", stub), "it does not ask whether the result fits");
+    fails(arm("00 00 01 ab 46 00 00 54", "81 46 82 d2 3c 00 00 14"), "with another message");
+    // b.vc over a jump that goes far: adrp x16; add x16, x16, 0x20; br x16.
+    let nops = "1f 20 03 d5 1f 20 03 d5 80 46 82 d2 37 00 00 14";
+    arm("00 00 01 ab 87 00 00 54 10 00 00 90 10 82 00 91 00 02 1f d6", nops).unwrap();
+    fails(arm("00 00 01 ab 86 00 00 54 10 00 00 90 10 82 00 91 00 02 1f d6", nops), "it does not end the program where");
+    // smulh x16, x0, x1; mul x0, x0, x1; cmp x16, x0, asr 63; b.ne +8
+    let product = |jump: &str| format!("10 7c 41 9b 00 7c 01 9b 1f fe 80 eb {jump} 00 00 54");
+    let stub = "80 46 82 d2 3a 00 00 14";
+    stopping(Arch::Arm64, true, &product("41"), stub).unwrap();
+    // b.vs after the comparison, which says nothing about the product; and b.eq.
+    fails(stopping(Arch::Arm64, true, &product("46"), stub), "it does not ask whether the result fits");
+    fails(stopping(Arch::Arm64, true, &product("40"), stub), "it does not end the program where");
+}
+
+/// On Windows an interrupt may write below the stack pointer, so code that needs a place there moves it down for a while.
+#[test]
+fn what_is_below_where_the_stack_pointer_was_belongs_to_the_code() {
+    let windows = |text: &str| {
+        let at = [RDI, RSI, RAX];
+        let c = code(ORIGIN, &[(text, true), ("c3", true)]);
+        let blocks = vec![block(vec![inst(Does::Compute, &[0, 1], &[2])], End::Ret(vec![Arg::Value(2)]))];
+        let source = Function { name: "low".into(), words: vec![1; 3], params: vec![0, 1], blocks };
+        let args = || reg(&at[..2]);
+        let f = simple(0, ORIGIN, &c, source, [args(), reg(&[RAX])], vec![[args(), reg(&[RAX])], [vec![], vec![]]]);
+        check(&Image { below: 0, always: vec![15], ..image(Arch::X86_64, &c.bytes, vec![f]) })
+    };
+    // mov [rsp - 16], rdi; mov rax, [rsp - 16]; add rax, rsi
+    let red = "48 89 7c 24 f0 48 8b 44 24 f0 48 01 f0";
+    sum(Arch::X86_64, red, [RDI, RSI, RAX]).unwrap();
+    fails(windows(red), "below the end of the stack");
+    // lea rsp, [rsp - 128]; mov [rsp + 0x70], rdi; test rdi, rdi; je +5; mov [rsp + 0x70], rsi; mov rax, [rsp + 0x70];
+    // add rax, rsi; lea rsp, [rsp + 128]
+    let low = "48 8d 64 24 80 48 89 7c 24 70 48 85 ff 74 05 48 89 74 24 70 48 8b 44 24 70 48 01 f0";
+    let up = "48 8d a4 24 80 00 00 00";
+    windows(&format!("{low} {up}")).unwrap();
+    // It does not move back up, or down once more on one of two ways.
+    fails(windows(low), "it returns with the stack pointer moved by -128");
+    let twice = "48 8d 64 24 80 48 85 ff 74 05 48 8d 64 24 80 48 89 f8 48 01 f0";
+    fails(windows(&format!("{twice} {up}")), "it moves the stack pointer on one way");
+    // From a word next to the one it wrote.
+    let other = "48 8d 64 24 80 48 89 7c 24 70 48 8b 44 24 78 48 01 f0";
+    fails(windows(&format!("{other} {up}")), "it reads the stack 8 bytes below the operands, where it has put nothing");
+    // It may read r15, which holds the address of the memory, and may not change it: lea rax, [r15 + rdi]; add rax, rsi, and
+    // with mov r15, rdi behind it.
+    let reads = "49 8d 04 3f 48 01 f0";
+    windows(reads).unwrap();
+    fails(sum(Arch::X86_64, reads, [RDI, RSI, RAX]), "it reads r15, where no operand is");
+    fails(windows(&format!("{reads} 49 89 ff")), "r15 belongs to the caller and is not given back");
 }

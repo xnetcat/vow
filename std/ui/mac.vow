@@ -2145,20 +2145,20 @@ proc mac.run(
   mac.app_delegate(app, helper);
   if !test { mac.menus(app, name) }
   let room = mac.room();
-  let host = mac.Host.host(room, chan.new(mac.State(S, M), 1), chan.new(i64, 4096));
+  let host = mac.Host.host(room, chan.new(mac.State(window.Kept(S), M), 1), chan.new(i64, 4096));
   let state = mac.State.state(
-    window.program(start, step, stop), name, dir, class, vec.new(mac.Window(S, M)), test, lines, 0,
-    false
+    window.program(start, step, stop), name, dir, class, vec.new(mac.Window(window.Kept(S), M)),
+    test, lines, 0, false
   );
   match chan.send(host.state.sender, state) {
     sent => Unit.unit,
     refused(s) => mac.free_state(s),
   }
-  let hosts = vec.push(vec.new(mac.Host(S, M)), host);
+  let hosts = vec.push(vec.new(mac.Host(window.Kept(S), M)), host);
   let title = mac.NAME();
   mac.observe(
     mac.center(), hosts,
-    proc(center, ref data, name, object, info) => mac.heard(S, M, data, object),
+    proc(center, ref data, name, object, info) => mac.heard(window.Kept(S), M, data, object),
     macfonts.text(title)
   );
   Str.drop(title);

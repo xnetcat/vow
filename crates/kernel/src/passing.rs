@@ -19,9 +19,9 @@ use vow_core::builtins::{IO_CLOSE, IO_HANDLE, UNIT, UNIT_UNIT, VEC, VEC_DROP};
 use vow_core::passing::{free as library, FAILURE, SUCCESS, SUCCESSES};
 use vow_core::{Arm, CtorDecl, DataDecl, Decl, Diag, Mult, Name, Run, Span, Term, TermRef};
 
-use crate::check::{written_ctor, Checker, Ctx, Mode, Pos, R};
+use crate::check::{pattern_names, written_ctor, Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
-use crate::globals::Kind;
+use crate::globals::{Globals, Kind};
 use crate::pretty::{render, unique_names};
 use crate::rest::MAX_COPIED;
 use crate::term_util::{has_var, map_free, mk, shift, walk};
@@ -223,7 +223,7 @@ impl Checker<'_> {
             });
             let binders: Vec<Name> = c.fields.iter().map(|f| f.name.clone()).collect();
             if self.passing.shown.is_some() {
-                arms.push(shown_arm(&ctx.names, c, &binders, proof, &body));
+                arms.push(shown_arm(self.ev.g, &ctx.names, c, proof, &body));
             }
             out.push(Arm { ctor: c.name.clone(), binders, mults: Vec::new(), body, span: at });
         }
@@ -240,7 +240,7 @@ impl Checker<'_> {
     /// The constructor of `data` whose value `e?` is.
     fn success(&mut self, ctx: &Ctx, name: &Name, data: &DataDecl, actual: &V, at: Span) -> R<usize> {
         success(name, data).or_else(|why| {
-            let ctors: Vec<String> = data.ctors.iter().map(written_ctor).collect();
+            let ctors: Vec<String> = data.ctors.iter().map(|c| written_ctor(self.ev.g, c)).collect();
             let r = self.no_try(ctx, actual, at, why);
             if let (Some(d), false) = (self.diags.last_mut(), ctors.is_empty()) {
                 d.notes.push(format!("its constructors: {}; use `match` or `let .. else`", ctors.join(", ")));
@@ -273,8 +273,9 @@ impl Checker<'_> {
             }
             _ => "which has no constructors".into(),
         };
-        let ok = data.ctors.iter().enumerate().find(|(i, _)| !others.contains(i)).map_or_else(String::new, |(_, c)| written_ctor(c));
-        let arms: Vec<String> = others.iter().map(|&i| format!("{} => ..", written_ctor(&data.ctors[i]))).collect();
+        let ok =
+            data.ctors.iter().enumerate().find(|(i, _)| !others.contains(i)).map_or_else(String::new, |(_, c)| written_ctor(self.ev.g, c));
+        let arms: Vec<String> = others.iter().map(|&i| format!("{} => ..", written_ctor(self.ev.g, &data.ctors[i]))).collect();
         let d =
             Diag::new(E_TRY_MISMATCH, at, format!("`?` cannot pass on {}: the result type has no such constructor", passed.join(" and ")))
                 .note(format!("passed on: {}", self.show(ctx, actual)))
@@ -327,23 +328,29 @@ impl Checker<'_> {
             let mentioned = |l: &usize| has_var(&success.body, idx(ctx.depth() - l + proof));
             (from..ctx.depth()).filter(|&l| ctx.mults[l] == Mult::Linear).filter(mentioned).collect()
         });
-        let procs = self.in_proc && self.lam_depth == 0 && matches!(pos, Pos::Stmt | Pos::LoopTail);
+        let procs = self.in_proc && self.lam_depth == 0 && (pos == Pos::LoopTail || pos.runs());
         let (mut out, mut ok) = (Vec::new(), true);
         for &level in alive.iter().rev() {
             let ty = ctx.tys[level].clone();
-            let why = match self.free(ctx, &ty, at)? {
-                Ok(Free { proc: Some(p), .. }) if !procs => format!("only the proc `{p}` frees it, which cannot be called here"),
-                Ok(f) if self.fits_here(ctx, level, &f, pos) => {
-                    out.push((level, f));
-                    continue;
+            let (why, notes) = match self.free(ctx, &ty, at)? {
+                Ok(Free { proc: Some(p), .. }) if !procs => {
+                    (format!("only the proc `{p}` frees it, which cannot be called here"), Vec::new())
                 }
-                Ok(_) => format!("what would free a `{}` does not fit here", self.show(ctx, &ty)),
-                Err(why) => why,
+                Ok(f) => match self.fits_here(ctx, level, &f, pos) {
+                    Ok(()) => {
+                        out.push((level, f));
+                        continue;
+                    }
+                    // It calls this function again: nobody wrote that call, so the reason has to say which one it is.
+                    Err(Some(d)) => (d.message, d.notes),
+                    Err(None) => (format!("what would free a `{}` does not fit here", self.show(ctx, &ty)), Vec::new()),
+                },
+                Err(why) => (why, Vec::new()),
             };
             // Without `sure` it may well not be alive.
             if sure {
                 ok = false;
-                self.not_freed(ctx, level, at, why);
+                self.not_freed(ctx, level, at, why, notes);
             }
         }
         self.passing.taken.insert(key, out.iter().rev().map(|(l, _)| *l).collect());
@@ -363,13 +370,14 @@ impl Checker<'_> {
         }
     }
 
-    fn not_freed(&mut self, ctx: &Ctx, level: usize, at: Span, why: String) {
+    fn not_freed(&mut self, ctx: &Ctx, level: usize, at: Span, why: String, notes: Vec<String>) {
         let name = unique_names(&ctx.names)[level].clone();
         let ty = self.show(ctx, &ctx.tys[level]);
-        let d =
+        let mut d =
             Diag::new(E_TRY_NOT_FREED, at, format!("`?` may leave the function here while `{name}` is alive, and cannot free it: {why}"))
-                .note(format!("variable: {name}: {ty}"))
-                .note("consume it before, or write `let .. else` and consume it in its arms");
+                .note(format!("variable: {name}: {ty}"));
+        d.notes.extend(notes);
+        let d = d.note("consume it before, or write `let .. else` and consume it in its arms");
         self.diags.push(d);
     }
 
@@ -510,14 +518,14 @@ impl Checker<'_> {
         out
     }
 
-    /// Whether `f` can stand here for the variable at `level`.
-    fn fits_here(&mut self, ctx: &mut Ctx, level: usize, f: &Free, pos: Pos) -> bool {
+    /// Whether `f` can stand here for the variable at `level`. If not, the reason is given where it is a call that has to get smaller.
+    fn fits_here(&mut self, ctx: &mut Ctx, level: usize, f: &Free, pos: Pos) -> Result<(), Option<Diag>> {
         let term = f.term(ctx.depth() - 1 - level, &|v| v);
         let (errors, uses) = (self.diags.len(), self.proc_uses);
         let r = self.infer(ctx, &term, Mode::Runtime, if pos == Pos::LoopTail { Pos::Stmt } else { pos });
-        self.diags.truncate(errors);
+        let why = self.diags.drain(errors..).find(|d| d.code == E_DECREASES_UNPROVED);
         self.proc_uses = uses;
-        r.is_ok()
+        r.map(|_| ()).map_err(|_| why)
     }
 }
 
@@ -561,8 +569,8 @@ fn success_arm(c: &CtorDecl, arm: &Arm, proof: usize) -> Arm {
 }
 
 /// The arm for `c` with this body as text, in scope of the variables `names`.
-fn shown_arm(names: &[Name], c: &CtorDecl, binders: &[Name], proof: usize, body: &TermRef) -> String {
-    let mut scope: Vec<Name> = names.iter().chain(binders).cloned().collect();
+fn shown_arm(globals: &Globals, names: &[Name], c: &CtorDecl, proof: usize, body: &TermRef) -> String {
+    let mut scope: Vec<Name> = names.iter().cloned().chain(pattern_names(globals, c)).collect();
     scope.extend((0..proof).map(|_| Name::from("_")));
     let mut steps = Vec::new();
     let mut t = body;
@@ -573,7 +581,7 @@ fn shown_arm(names: &[Name], c: &CtorDecl, binders: &[Name], proof: usize, body:
     }
     let result = render(t, &scope);
     let result = if steps.is_empty() { result } else { format!("{{ {}; {result} }}", steps.join("; ")) };
-    format!("{} => {result}", written_ctor(c))
+    format!("{} => {result}", written_ctor(globals, c))
 }
 
 /// The arguments of a data type.

@@ -3,9 +3,10 @@
 //   VOW_PAGES   the most pages of 64 KiB that a module with threads gets
 //   VOW_WEB     a directory with other files instead of those of web/
 //   VOW_LIVE    says at the end what is still allocated
+import { pathToFileURL } from "node:url";
 import { readFileSync, writeSync } from "node:fs";
 
-const { loadVow } = await import(`${process.env.VOW_WEB ?? "../../../web"}/vow.js`);
+const { loadVow } = await import(process.env.VOW_WEB ? pathToFileURL(`${process.env.VOW_WEB}/vow.js`) : "../../../web/vow.js");
 if (process.env.VOW_PAGES) {
   const Memory = WebAssembly.Memory, most = Number(process.env.VOW_PAGES);
   WebAssembly.Memory = function (limits) { return new Memory({ ...limits, maximum: Math.min(limits.maximum, limits.initial + most) }); };

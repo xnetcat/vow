@@ -1,0 +1,894 @@
+select id, email, name from users where id = ?
+    good big text text?
+select * from users where email = ? limit 1
+    good big text text? text bool json time time?
+select count(*) from users
+    good big
+select u.id, count(o.id) as n from users u left join orders o on o.user_id = u.id group by u.id having count(o.id) > 3 order by n desc
+    good big big
+select u.id, u.email, count(o.id) as n from users u left join orders o on o.user_id = u.id group by u.id
+    good big text big
+select p.title, sum(oi.qty * oi.unit) as revenue from order_items oi inner join products p on p.id = oi.product_id group by p.id, p.title order by revenue desc limit 10
+    good text exact
+select id, title from products where active order by id limit ? offset ?
+    good int text
+select id, title from products where title ilike '%' || ? || '%'
+    good int text
+select id from products where category_id in (select id from categories where slug in ('a', 'b', 'c'))
+    good int
+select id from products p where exists (select 1 from order_items oi where oi.product_id = p.id and oi.qty > ?)
+    good int
+select id, case when stock = 0 then 'out' when stock < 5 then 'low' else 'ok' end as state from products
+    good int text
+select id, coalesce(name, email) as shown from users
+    good big text
+select coalesce(sum(total), 0) from orders where status <> 'cancelled'
+    good exact
+select date_trunc('month', placed_at) as month, sum(total) from orders group by 1 order by 1
+    `date_trunc`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select date_trunc('month', placed_at) as month, sum(total) from orders group by month order by month
+    `date_trunc`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select id from orders where placed_at >= now() - interval '30 days'
+    good big
+select id from orders where placed_at > now() - '1 day'::interval
+    good big
+select extract(year from placed_at) from orders
+    `extract`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select to_char(placed_at, 'YYYY-MM') from orders
+    `to_char`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select placed_at::date, count(*) from orders group by placed_at::date
+    `placed_at:`: behind `group by` stand names of columns here, and the numbers of columns of the result, as in `group by 1`
+select avg(stars), min(stars), max(stars) from reviews where product_id = 1
+    good exact? int? int?
+select product_id, round(avg(stars), 1) as a, count(*) from reviews group by product_id having avg(stars) >= 4
+    good int exact big
+insert into users (email, password_hash) values (?, ?) returning id
+    good big
+insert into users (email, password_hash) values (?, ?) returning id, created_at
+    good big time
+insert into product_tags (product_id, tag_id) values (?, ?) on conflict do nothing
+    good
+insert into settings (key, value) values (?, ?) on conflict (key) do update set value = excluded.value
+    good
+insert into settings (key, value) values (?, ?) on conflict (key) do update set value = excluded.value where settings.value is distinct from excluded.value
+    good
+insert into tags (name) values ('a'), ('b'), ('c')
+    good
+insert into product_tags (product_id, tag_id) select p.id, t.id from products p cross join tags t where t.name = 'new'
+    good
+update orders set status = ? where id = ?
+    good
+update products set stock = stock - 1 where id = ? and stock > 0 returning stock
+    good int
+update orders set status = 'shipped', shipped_at = now() where id = ? and shipped_at is null returning id
+    good big
+update orders set total = (select coalesce(sum(qty * unit), 0) from order_items where order_id = orders.id) where id = ?
+    good
+update orders set total = coalesce((select sum(qty * unit) from order_items where order_id = orders.id), 0) where id = ?
+    good
+delete from sessions where expires_at < now()
+    good
+delete from settings where key = ? returning key, value
+    good text text?
+delete from order_items using orders where orders.id = order_items.order_id and orders.status = 'x'
+    good
+select distinct city from addresses order by city
+    good text
+select distinct on (user_id) user_id, id from orders order by user_id, placed_at desc
+    `on` cannot stand here: it is a word of SQL, and a name only in quotes
+select c.title, p.title as parent from categories c left join categories p on p.id = c.parent_id
+    good text text?
+select "group", "when", "Weird Name" from "order log"
+    good text time? text?
+select id /* the key */, email -- its mail
+    `id`: there is no table here that could have such a column
+ from users
+    `from`: this check does not know this here; `sql.run` and its like take a query unchecked
+select o.id, (select count(*) from order_items i where i.order_id = o.id) as lines from orders o
+    good big big
+select id from orders where placed_at between '2024-01-01' and '2024-12-31'
+    good big
+select id from orders where due = '2024-01-01'
+    good big
+select id from orders where due = date '2024-01-01'
+    good big
+select id from orders where due > current_date
+    good big
+select string_agg(name, ', ') from tags
+    `string_agg`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select string_agg(name, ', ' order by name) from tags
+    `string_agg`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select t.name, count(*) from tags t join product_tags pt on pt.tag_id = t.id group by t.name order by 2 desc, 1
+    good text big
+select id from products order by random() limit 5
+    good int
+select price::text from products
+    good text
+select price * 2, weight / 2, stock / 2 from products
+    good exact real? int
+select oi.qty from orders o join order_items oi on oi.order_id = o.id join products p on oi.product_id = p.id left join categories c on c.id = p.category_id where c.slug = 'books'
+    good int
+select id from products where weight > 1.5 and stock >= 10 or not active
+    good int
+select exists(select 1 from users where is_admin)
+    good bool
+select exists(select 1 from users where is_admin = true)
+    good bool
+select prefs->>'theme' from users
+    good text?
+select id from users where prefs->>'theme' = 'dark'
+    good big
+select id from users where prefs @> '{"a": 1}'
+    `@>`: this check does not know this here; `sql.run` and its like take a query unchecked
+select count(distinct user_id) from orders
+    good big
+select count(*) filter (where status = 'paid') from orders
+    good big
+select sum(case when status = 'paid' then total else 0 end) as paid from orders
+    good exact?
+select split_part(email, '@', 2) as domain, count(*) c from users group by domain order by c desc
+    `split_part`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select id from orders where user_id = ? order by placed_at desc, id desc limit 20 for update
+    good big
+select id from orders where user_id = ? for update skip locked limit 1
+    good big
+select p.id, r.a from products p left join (select product_id, avg(stars) as a from reviews group by product_id) r on r.product_id = p.id
+    good int exact?
+with recent as (select id from orders) select count(*) from recent
+    `with`: this check does not know this here; `sql.run` and its like take a query unchecked
+select id, row_number() over (order by id) from users
+    `row_number`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select replace(title, 'a', 'b'), length(title), upper(title), abs(stock) from products
+    good text int text int
+select greatest(stock, 5), least(1, 2) from products
+    `greatest`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select id from users order by name nulls last
+    good big
+select id from sessions s join users u on u.id = s.user_id
+    good big
+insert into addresses (user_id, street, city) values (1, 'a', 'b'), (2, 'c', 'd')
+    good
+insert into categories (slug, title) values ('x', 'y')
+    good
+update users set prefs = '{"a": 1}' where id = 1
+    good
+update users set prefs = cast(? as jsonb) where id = 1
+    good
+select user_id from sessions where token = cast(? as uuid)
+    good big
+select user_id from sessions where token = ?
+    good big
+insert into sessions (token, user_id, expires_at) values (?, 1, now())
+    good
+insert into sessions (token, user_id, expires_at) values (gen_random_uuid(), 1, now() + interval '1 hour')
+    `gen_random_uuid`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+update products set price = price * 1.1 where id = 1
+    good
+update products set price = 5 where id = 1
+    good
+update products set active = not active where id = 1
+    good
+update products set category_id = default where id = 1
+    `default` cannot stand here: it is a word of SQL, and a name only in quotes
+select id from products where id = any(array[1, 2])
+    `any`: this check knows no `any (..)`; write `in (..)`, which does the same behind `=`
+select lower(email) from users where lower(email) = 'a'
+    good text
+select id from users where email ~ '^a'
+    `~`: this check does not know this here; `sql.run` and its like take a query unchecked
+select concat(name, ' ', email), char_length(email) from users
+    `concat`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select nullif(name, '') from users
+    good text?
+select id from products where sku similar to 'a%'
+    `similar`: this check does not know this word of SQL here; `sql.run` and its like take a query unchecked. A name with these letters needs quotes
+select true, null, 'a', 1.5, -3
+    good bool null? text exact int
+select stars + 1, stars::int from reviews
+    good int int
+select id from users u where (select count(*) from orders o where o.user_id = u.id) > 2
+    good big
+select u.id from users u inner join orders o on u.id = o.user_id and o.status = 'new' where u.is_admin is true
+    good big
+select sum(qty) from order_items
+    good big?
+select id from orders fetch first 5 rows only
+    `fetch`: this check does not know this word of SQL here; `sql.run` and its like take a query unchecked. A name with these letters needs quotes
+select u.email, count(o.id) from users u left join orders o on o.user_id = u.id group by o.user_id
+    `email` stands beside a function over many rows, and `group by` does not name it
+select status, id from orders group by status
+    `id` stands beside a function over many rows, and `group by` does not name it
+select id from orders where total = 'abc'
+    `total = 'abc'`: a `numeric` and a text do not fit together
+select id from users where is_admin = 1
+    `is_admin = 1`: a boolean and a whole number do not fit together
+update users set is_admin = 1
+    `is_admin = 1`: a whole number and a boolean do not fit together
+update products set price_gross = 5
+    `price_gross`: the database computes this column, and nobody else writes it
+insert into addresses (id, user_id, street, city) values (1, 1, 'a', 'b')
+    `id`: the database computes this column, and nobody else writes it
+select id from users where email = 5
+    `email = 5`: a text and a whole number do not fit together
+select ifnull(name, 'a') from users
+    `ifnull`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select datetime('now')
+    `datetime`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select name || 1 from users
+    good text?
+select stars from reviews where stars = 'a'
+    `stars = 'a'`: a whole number and a text do not fit together
+select id from products where weight like '5'
+    `weight like '5'`: a real number and a text do not fit together
+select id from users where id = '5a'
+    `id = '5a'`: a whole number of 64 bits and a text do not fit together
+select id from orders where due = 'x'
+    good big
+select sum(name) from users
+    `sum(name)`: a text does not fit here
+select max(is_admin) from users
+    `max(is_admin)`: a boolean does not fit here
+select distinct city from addresses order by zip
+    `zip`: this check does not know this here; `sql.run` and its like take a query unchecked
+select id from users having count(*) > 1
+    `id` stands beside a function over many rows, and `group by` does not name it
+select id from users limit -1
+    `-` cannot stand here
+insert into users(email, password_hash) values ('a', 'b') on conflict (name) do nothing
+    `(name)`: no key of the table has these columns
+insert into users(email, password_hash) values ('a', 'b') on conflict do update set name = 'x'
+    `update`: this check does not know this here; `sql.run` and its like take a query unchecked
+select coalesce(id, 'a') from users
+    `coalesce(id, 'a')`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`
+select case when id = 1 then 1 else 'b' end from users
+    `else 'b'`: a text and a whole number do not fit together
+select id from products where data = 'a' and data = 5
+    `data = 'a'`: a blob and a text do not fit together
+select o.id from orders o where orders.id = 1
+    `orders`: the query has no such table; it has o
+select length(id) from users
+    `length(id)`: a whole number of 64 bits does not fit here
+select round(weight, 2) from products
+    `round(weight, 2)`: a whole number and a real number do not fit together
+select upper(stock) from products
+    `upper(stock)`: a whole number does not fit here
+select 'a' + 1
+    `'a' + 1`: a text and a whole number do not fit together
+select id from users where not id
+    `not id`: a whole number of 64 bits and a boolean do not fit together
+select id from users where id
+    `where id`: a whole number of 64 bits and a boolean do not fit together
+select * from users u join orders o on u.id
+    `on u.id`: a whole number of 64 bits and a boolean do not fit together
+select "Group" from "order log"
+    `"Group"`: the table `order log` has no such column; it has id, group, when, Weird Name
+select Weird Name from "order log"
+    `Weird`: the table `order log` has no such column; it has id, group, when, Weird Name
+select id from users offset 'a'
+    `'a'` cannot stand here
+select count(*) from orders where sum(total) > 1
+    `sum` is a function over many rows and cannot be used here
+insert into users values (1)
+    the number of values is 1, and what is wanted is 8
+select id from users where prefs = '{}' and prefs = 5
+    `prefs = '{}'`: json and a text do not fit together
+update orders set shipped_at = 5
+    `shipped_at = 5`: a whole number and a date or a time do not fit together
+update orders set shipped_at = 'yesterdayy'
+    good
+select substr(id, 1) from users
+    `substr(id,`: a whole number of 64 bits does not fit here
+select token || 'a' = 5 from sessions
+    `token || 'a' = 5`: a text and a whole number do not fit together
+select id from sessions
+    `id`: the table `sessions` has no such column; it has token, user_id, expires_at
+select -name from users
+    `-name`: a text and a real number do not fit together
+delete from users where nme = 1
+    `nme`: the table `users` has no such column; it has id, email, name, password_hash, is_admin, prefs, created_at, updated_at
+select ? + 1
+    good int
+select ?
+    `?`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`
+select coalesce(?, name) from users
+    good text
+select coalesce(?, name) from users
+    `coalesce(?, name)`: a text and a whole number do not fit together
+select id from users where ? = ?1
+    `?1`: for PostgreSQL each parameter stands once and in its order; write `?`
+select id from users where id = ? or name = ?1
+    `?1`: for PostgreSQL each parameter stands once and in its order; write `?`
+select distinct city from addresses order by length(zip)
+    `length`: this check does not know this here; `sql.run` and its like take a query unchecked
+select distinct name from users order by id
+    `id`: this check does not know this here; `sql.run` and its like take a query unchecked
+select upper(email) as e from users where e = 'A'
+    `e`: the table `users` has no such column; it has id, email, name, password_hash, is_admin, prefs, created_at, updated_at
+select upper(email) as e from users group by e having e = 'A'
+    `e` cannot stand here
+select id as name, name from users order by name
+    `name`: more than one table has such a column; write the name of the table before it
+select count(*), id from users
+    `id` stands beside a function over many rows, and `group by` does not name it
+select sum(qty) + qty from order_items
+    `qty` stands beside a function over many rows, and `group by` does not name it
+select u.id from users u, orders o where id = 1
+    `id`: more than one table has such a column; write the name of the table before it
+select 1 from users where 'a'
+    `where 'a'`: a text and a boolean do not fit together
+select id from users where name like null
+    good big
+select id from users where 1
+    `where 1`: a whole number and a boolean do not fit together
+select id from users where id between 1 and 'b'
+    `id between 1 and 'b'`: a whole number of 64 bits and a text do not fit together
+select id from users where id in (1, 'b')
+    `id in (1, 'b'`: a whole number of 64 bits and a text do not fit together
+select id from users where id in (1, name)
+    `id in (1, name`: a whole number of 64 bits and a text do not fit together
+select id from users where (select id from orders) = 1
+    good big
+select id from users where id = (select id, user_id from orders)
+    the number of values is 2, and what is wanted is 1
+select max(1, 2)
+    the number of values is 2, and what is wanted is 1
+select min(prefs) from users
+    `min(prefs)`: json does not fit here
+select distinct prefs from users
+    `prefs`: values of this type are not compared, sorted, grouped or made distinct here; write `cast(.. as text)`
+select prefs from users group by prefs
+    `prefs`: values of this type are not compared, sorted, grouped or made distinct here; write `cast(.. as text)`
+select id from users order by prefs
+    `prefs`: values of this type are not compared, sorted, grouped or made distinct here; write `cast(.. as text)`
+select count(distinct ext) from products
+    good big
+select sum(distinct title) from products
+    `sum(distinct title)`: a text does not fit here
+select abs(title) from products
+    `abs(title)`: a text does not fit here
+select -(-title) from products
+    `-title`: a text and a real number do not fit together
+select id % 2.5 from users
+    good exact
+select weight % 2 from products
+    `weight % 2`: a real number and a whole number do not fit together
+select price % 2 from products
+    good exact
+select stars / 0.5 from reviews
+    good exact
+select id from users limit 1.5
+    `1.5` cannot stand here
+select id from users limit id
+    `id`: this check does not know this here; `sql.run` and its like take a query unchecked
+insert into tags (id) values (1)
+    a new row needs a value for the column `name`, which is `not null` and has no default
+insert into tags (id, name) values (default, 'a'), (2)
+    `default` cannot stand here: it is a word of SQL, and a name only in quotes
+insert into tags (name) select id from tags
+    `select id from tags`: a whole number and a text do not fit together
+insert into tags (name) select name, id from tags
+    the number of values is 2, and what is wanted is 1
+insert into tags (name) values ('a') returning nme
+    `nme`: the table `tags` has no such column; it has id, name
+insert into tags (name) values ((select id from users limit 1))
+    `(select id from users limit 1)`: a whole number of 64 bits and a text do not fit together
+insert into order_items values (1, 2)
+    the number of values is 2, and what is wanted is 4
+insert into settings values ('k')
+    the number of values is 1, and what is wanted is 2
+insert into reviews (product_id, user_id, stars) values (1, 2, 5) on conflict (product_id) do nothing
+    `(product_id)`: no key of the table has these columns
+insert into reviews (product_id, user_id, stars) values (1, 2, 5) on conflict (user_id, product_id) do nothing
+    good
+insert into orders (user_id) values (1) on conflict (user_id) do nothing
+    `(user_id)`: no key of the table has these columns
+insert into settings (key, value) values ('a', 'b') on conflict (key) do update set value = value
+    `value`: more than one table has such a column; write the name of the table before it
+insert into settings (key, value) values ('a', 'b') on conflict (key) do update set key = excluded.kay
+    `kay`: the table `excluded` has no such column; it has key, value
+update settings set value = 'a', value = 'b'
+    `value` stands here for the second time
+update settings set settings.value = 'a'
+    `.` cannot stand here
+update settings s set value = 'a' where settings.key = 'x'
+    `settings`: the query has no such table; it has s
+update tags set id = null
+    `id = null` may be null, and the column `id` is `not null`
+delete from settings s where settings.key = 'a'
+    `settings`: the query has no such table; it has s
+delete from settings returning 1, nope
+    `nope`: the table `settings` has no such column; it has key, value
+select settings.* from settings s
+    `settings`: the query has no such table; it has s
+select u.* from users
+    `u`: the query has no such table; it has users
+select * from users u join users u on true
+    `u` stands here for the second time
+select * from users, users
+    `users` stands here for the second time
+select id from users join orders on users.id = orders.user_id
+    `id`: more than one table has such a column; write the name of the table before it
+select case when 1 then 2 end
+    `when 1`: a whole number and a boolean do not fit together
+select case id when 'a' then 2 end from users
+    `when 'a'`: a text and a whole number of 64 bits do not fit together
+select case id when 1 then prefs else null end from users
+    good json?
+select cast(is_admin as integer) from users
+    good int
+select cast(is_admin as bigint) from users
+    `cast(is_admin as bigint)`: a boolean and a whole number of 64 bits do not fit together
+select cast(created_at as integer) from users
+    `cast(created_at as integer)`: a date or a time and a whole number do not fit together
+select cast('a' as nosuch)
+    `nosuch`: this check does not know this here; `sql.run` and its like take a query unchecked
+select cast(prefs as integer) from users
+    `cast(prefs as integer)`: json and a whole number do not fit together
+select cast(weight as boolean) from products
+    `cast(weight as boolean)`: a real number and a boolean do not fit together
+select created_at + 1 from users
+    `created_at + 1`: a date or a time and a whole number do not fit together
+select created_at - created_at from users
+    `created_at - created_at`: a date or a time and a date or a time do not fit together
+select due - due, due + 1 from orders
+    `due - due`: a date or a time and a date or a time do not fit together
+select due + due from orders
+    `due + due`: a date or a time and a date or a time do not fit together
+select created_at || 'a' from users
+    good text
+select id || name from users
+    good text?
+select id || id from users
+    `id || id`: a whole number of 64 bits and a whole number of 64 bits do not fit together
+select data || 'a' from products
+    `data || 'a'`: a blob and a text do not fit together
+select data = 'a' from products
+    `data = 'a'`: a blob and a text do not fit together
+select is_admin > 1 from users
+    `is_admin > 1`: a boolean and a whole number do not fit together
+select is_admin + 1 from users
+    `is_admin + 1`: a boolean and a whole number do not fit together
+select is_admin = 'maybe' from users
+    `is_admin = 'maybe'`: a boolean and a text do not fit together
+select not name from users
+    `not name`: a text and a boolean do not fit together
+select name is true from users
+    `name is true`: a text and a boolean do not fit together
+select name and true from users
+    `name and true`: a text and a boolean do not fit together
+select length(data), length(price) from products
+    `length(data)`: a blob does not fit here
+select substr(title, 'a') from products
+    `substr(title, 'a')`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`
+select substr(title, 1, 2, 3) from products
+    the number of values is 4, and what is wanted is 3
+select replace(title, 1, 2) from products
+    `replace(title, 1,`: a whole number and a text do not fit together
+select round(price, 1), round(price, weight) from products
+    `round(price, weight)`: a real number and a `numeric` do not fit together
+select round('a')
+    `round('a')`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`
+select avg(created_at) from users
+    `avg(created_at)`: a date or a time does not fit here
+select max(ext) from products
+    `max(ext)`: a uuid does not fit here
+select max(prefs) from users
+    `max(prefs)`: json does not fit here
+select max(data) from products
+    `max(data)`: a blob does not fit here
+select sum(1), avg('a')
+    `avg('a')`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`
+select nullif(id, 'a') from users
+    `nullif(id, 'a')`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`
+select nullif(id, name) from users
+    `nullif(id, name)`: a text and a whole number of 64 bits do not fit together
+select "ID" from users
+    `"ID"`: the table `users` has no such column; it has id, email, name, password_hash, is_admin, prefs, created_at, updated_at
+select 'it''s', "email" from USERS
+    good text text
+select U.ID from users u
+    good big
+select now(1)
+    the number of values is 1, and what is wanted is 0
+select lower(1)
+    `lower(1)`: a whole number does not fit here
+select lower(null), length(null), abs(null)
+    good text? int? real?
+select null = 1, null + 1, null || 'a'
+    good bool? int? text?
+select coalesce(null, null)
+    good text?
+select case when true then null else null end
+    good text?
+select id from users group by id, name order by email
+    good big
+select name from users group by id
+    good text?
+select name from users group by email
+    `name` stands beside a function over many rows, and `group by` does not name it
+select key, value from settings group by key
+    good text text?
+select user_id, product_id, body from reviews group by user_id, product_id
+    `body` stands beside a function over many rows, and `group by` does not name it
+select o.note, u.name from orders o join users u on u.id = o.user_id group by o.id
+    `name` stands beside a function over many rows, and `group by` does not name it
+select 1 from orders group by 2
+    `2`: the number of columns of the result is 1
+select id from users order by 2
+    `2`: the number of columns of the result is 1
+select id from users order by 'a'
+    `'a'` cannot stand here
+select id from users group by 'a'
+    `'a'`: behind `group by` stand names of columns here, and the numbers of columns of the result, as in `group by 1`
+select id, id from users order by id
+    `id`: more than one table has such a column; write the name of the table before it
+select id as a, name as a from users order by a
+    `a`: more than one table has such a column; write the name of the table before it
+select $1
+    `$` cannot stand here
+select id from users where id = 99999999999999999999
+    good big
+select 9999999999999999999 + id from users
+    good exact
+select 5 from users where stock = 1
+    `stock`: the table `users` has no such column; it has id, email, name, password_hash, is_admin, prefs, created_at, updated_at
+select exists(select nope from users)
+    `nope`: no table of the query has such a column
+select 1 where exists (select 1 from users where nope = 1)
+    `nope`: no table of the query has such a column
+select 1 = 1 = 1
+    `=` cannot stand here
+select 1 < 2 < 3
+    `<` cannot stand here
+select a.b.c from users a
+    `b`: the table `a` has no such column; it has id, email, name, password_hash, is_admin, prefs, created_at, updated_at
+select id from public.users
+    `public`: the schema has no such table; it has users, addresses, categories, products, orders, order_items, reviews, tags, product_tags, sessions, order log, settings
+select id from users where id is null = true
+    `=` cannot stand here
+select id from users where not id = 1 is null
+    `is` cannot stand here: it is a word of SQL, and a name only in quotes
+select x.id from (select id from users) as x
+    good big
+select x.id, x.n from (select id, name as n from users) x
+    good big text?
+select x.n from (select count(*) as n from users) as x
+    good big
+select x.count from (select count(*) from users) as x
+    `count`: the table `x` has no such column; it has none
+select x.id from (select id, id from users) as x
+    `x`: two columns of this select have the name `id`; give one of them another name with `as`
+select x.v from (select null as v) as x
+    good text?
+select x.v from (select 'a' as v) as x where x.v = 'a'
+    good text
+select x.v from (select 'a' as v) as x where x.v = 1
+    `x.v = 1`: a text and a whole number do not fit together
+select x.v from (select '1' as v) as x where x.v = 1
+    `x.v = 1`: a text and a whole number do not fit together
+select u.id from users u join (select user_id, sum(total) as t from orders group by user_id) as o on o.user_id = u.id
+    good big
+select u.id from users u join (select user_id from orders where user_id = u.id) as o on o.user_id = u.id
+    `u`: the query has no such table; it has orders
+select x.id from (select id from users) as x group by x.id
+    good big
+select x.id, x.n from (select id, name as n from users) as x group by x.id
+    `n` stands beside a function over many rows, and `group by` does not name it
+select count(*) filter (where total > 5) from orders
+    good big
+select count(*) filter (where 1) from orders
+    `where 1`: a whole number and a boolean do not fit together
+select sum(total) filter (where total > 5) as s from orders
+    good exact?
+select count(*) filter (where count(*) > 1) from orders
+    `count` is a function over many rows and cannot be used here
+select lower(name) filter (where id = 1) from users
+    `filter`: for PostgreSQL write `as` before the name of a column
+select coalesce(sum(total), 0) filter (where id = 1) from orders
+    `filter`: for PostgreSQL write `as` before the name of a column
+select id from users where name is distinct from 'a'
+    good big
+select id from users where name is not distinct from null
+    good big
+select id from users where name is distinct from 5
+    `name is distinct from 5`: a text and a whole number do not fit together
+select id from users where prefs is distinct from null
+    `prefs is distinct from null`: json and null do not fit together
+select id from users where prefs is distinct from prefs
+    `prefs is distinct from prefs`: values of this type are not compared, sorted, grouped or made distinct here; write `cast(.. as text)`
+select id from users where null is distinct from null
+    good big
+select id is 1 from users
+    `1` cannot stand here
+select is_admin is true from users
+    good bool
+select is_admin is not false from users
+    good bool
+select is_admin is not null from users
+    good bool
+select id is true from users
+    `id is true`: a whole number of 64 bits and a boolean do not fit together
+select id = 1 is true from users
+    `is` cannot stand here: it is a word of SQL, and a name only in quotes
+select id is not null is true from users
+    `is` cannot stand here: it is a word of SQL, and a name only in quotes
+select 'a' is true
+    `'a' is true`: a text and a boolean do not fit together
+select 't' is true
+    `'t' is true`: a text and a boolean do not fit together
+select null is true
+    good bool
+select is_admin is unknown from users
+    `unknown`: this check does not know this here; `sql.run` and its like take a query unchecked
+select id::text from users
+    good text
+select id::text::integer from users
+    good int
+select id::nosuch from users
+    `nosuch`: this check does not know this here; `sql.run` and its like take a query unchecked
+select id::varchar(10) from users
+    good text
+select id::numeric(10, 2) from users
+    good exact
+select id::text[] from users
+    `[` cannot stand here
+select -id::text from users
+    `-id::text`: a text and a real number do not fit together
+select - 1::text
+    `- 1::text`: a text and a real number do not fit together
+select (-1)::text
+    good text
+select id + 1::integer from users
+    good big
+select '1'::integer + 1
+    `'1'::integer`: a text and a whole number do not fit together
+select 'x'::integer + 1
+    `'x'::integer`: a text and a whole number do not fit together
+select '1 day'::interval
+    good span
+select ''::interval
+    good span
+select interval '1 day'
+    good span
+select interval 'nonsense'
+    good span
+select interval '1' day
+    `day`: for PostgreSQL write `as` before the name of a column
+select interval '1 day' + interval '2 days'
+    good span
+select interval '1 day' * 2
+    good span
+select interval '1 day' = interval '1 day'
+    `interval '1 day' = interval '1 day'`: values of this type are not compared, sorted, grouped or made distinct here; write `cast(.. as text)`
+select interval '1 day' < 5
+    `interval '1 day' < 5`: an interval and a whole number do not fit together
+select now() + interval '1 day'
+    good time
+select interval '1 day' + now()
+    good time
+select interval '1 day' - now()
+    `interval '1 day' - now()`: an interval and a date or a time do not fit together
+select now() - now()
+    `now() - now()`: a date or a time and a date or a time do not fit together
+select now() - 1
+    `now() - 1`: a date or a time and a whole number do not fit together
+select due + interval '1 day' from orders
+    good time?
+select due - interval '1 day' from orders
+    good time?
+select - interval '1 day'
+    `- interval '1 day'`: an interval and a real number do not fit together
+select sum(interval '1 day'), min(interval '1 day')
+    `sum(interval '1 day')`: an interval does not fit here
+select date '2020-01-01'
+    good time
+select date 'x'
+    good time
+select timestamp '2020-01-01 10:00:00'
+    good time
+select current_date - interval '7 days'
+    good time
+select prefs->>'a' from users
+    good text?
+select prefs->'a' from users
+    good json?
+select prefs->'a'->>'b' from users
+    good text?
+select prefs->0 from users
+    good json?
+select prefs->>0 from users
+    good text?
+select prefs->>'a' = 'b' from users
+    good bool?
+select prefs->>'a' || 'b' from users
+    good text?
+select prefs->>1 + 1 from users
+    good text?
+select prefs->>'a'->>'b' from users
+    `prefs->>'a'->>'b'`: a text and a text do not fit together
+select name->>'a' from users
+    `name->>'a'`: a text and a text do not fit together
+select prefs->>true from users
+    `prefs->>true`: json and a boolean do not fit together
+select prefs->>name from users
+    good text?
+select id from users where prefs->>'a' = 'b' and id = 1
+    good big
+select id from users where prefs->>'a' in ('b')
+    good big
+select id from users where prefs->>'a' like 'b%'
+    good big
+select id from users where (prefs->>'a')::integer > 1
+    good big
+select id from users for update
+    good big
+select id from users for share
+    good big
+select id from users where id = 1 for update of users
+    good big
+select u.id from users u for update of users
+    `for update of users`: rows cannot be locked in a select with `distinct`, `group by` or a function over many rows, nor those of a select in brackets or of a table behind `left join`; `of` names one table
+select u.id from users u for update of u
+    good big
+select u.id from users u for update of u nowait
+    good big
+select u.id from users u for update skip locked
+    good big
+select u.id from users u limit 1 for update skip locked
+    good big
+select u.id from users u for update limit 1
+    good big
+select u.id from users u for update of u skip locked limit 1
+    good big
+select u.id from users u for update skip
+    `skip`: this check does not know this here; `sql.run` and its like take a query unchecked
+select count(*) from users for update
+    `for update`: rows cannot be locked in a select with `distinct`, `group by` or a function over many rows, nor those of a select in brackets or of a table behind `left join`; `of` names one table
+select id from users group by id for update
+    `for update`: rows cannot be locked in a select with `distinct`, `group by` or a function over many rows, nor those of a select in brackets or of a table behind `left join`; `of` names one table
+select distinct id from users for update
+    `for update`: rows cannot be locked in a select with `distinct`, `group by` or a function over many rows, nor those of a select in brackets or of a table behind `left join`; `of` names one table
+select u.id from users u left join orders o on o.user_id = u.id for update
+    `for update`: rows cannot be locked in a select with `distinct`, `group by` or a function over many rows, nor those of a select in brackets or of a table behind `left join`; `of` names one table
+select u.id from users u left join orders o on o.user_id = u.id for update of u
+    good big
+select u.id from users u left join orders o on o.user_id = u.id for update of o
+    `for update of o`: rows cannot be locked in a select with `distinct`, `group by` or a function over many rows, nor those of a select in brackets or of a table behind `left join`; `of` names one table
+select x.id from (select id from users) as x for update
+    `for update`: rows cannot be locked in a select with `distinct`, `group by` or a function over many rows, nor those of a select in brackets or of a table behind `left join`; `of` names one table
+select x.id from (select count(*) as id from users) as x for update
+    `for update`: rows cannot be locked in a select with `distinct`, `group by` or a function over many rows, nor those of a select in brackets or of a table behind `left join`; `of` names one table
+select x.id from (select count(*) as id from users) as x for update of x
+    `for update of x`: rows cannot be locked in a select with `distinct`, `group by` or a function over many rows, nor those of a select in brackets or of a table behind `left join`; `of` names one table
+select 1 for update
+    good int
+select id from users where id in (select user_id from orders for update)
+    good big
+delete from orders using users where users.id = orders.user_id
+    good
+delete from orders using users u where u.id = orders.user_id returning u.id
+    good big
+delete from orders o using users u where u.id = o.user_id returning o.id, u.id
+    good big big
+delete from orders using orders where id = 1
+    `orders` stands here for the second time
+delete from orders using users where id = 1
+    `id`: more than one table has such a column; write the name of the table before it
+update orders set status = u.email from users u where u.id = orders.user_id returning u.id
+    good big
+update orders o set status = u.email from users u where u.id = o.user_id returning o.id, u.id
+    good big big
+update orders o set status = 'a' where orders.id = 1
+    `orders`: the query has no such table; it has o
+update orders set status = u.name from users u where u.id = orders.user_id
+    `status = u.name` may be null, and the column `status` is `not null`
+update orders set status = 'a' from users u join orders o on o.user_id = orders.id
+    `orders`: the query has no such table; it has u, o
+select name collate "C" from users
+    `collate` cannot stand here: it is a word of SQL, and a name only in quotes
+select id from users where name like 'a!%' escape '!'
+    good big
+select id from users where name ilike 'a!%' escape '!'
+    good big
+select id from users where name like 'a!%' escape '!!'
+    `'!!'` cannot stand here
+select id from users where name like 'a!%' escape ''
+    `''` cannot stand here
+select id from users where name like 'a' escape name
+    `name` cannot stand here
+select id from users where name glob 'a*'
+    `glob`: this check does not know this here; `sql.run` and its like take a query unchecked
+insert or ignore into tags (name) values ('a')
+    `or` cannot stand here: it is a word of SQL, and a name only in quotes
+select (select count(*) from orders limit 0) from users
+    good big?
+update products set stock = (select count(*) from order_items limit 0)
+    `stock = (select count(*) from order_items limit 0)` may be null, and the column `stock` is `not null`
+update products set stock = (select count(*) from order_items)
+    good
+update products set stock = (select coalesce(sum(qty), 0) from order_items)
+    good
+select '1'::integer
+    `'1'::integer`: a text and a whole number do not fit together
+select cast('1' as integer)
+    `cast('1' as integer)`: a text and a whole number do not fit together
+select cast(name as integer) from users
+    good int?
+select id : : text from users
+    `:` cannot stand here
+select ('1')::integer
+    `('1')::integer`: a text and a whole number do not fit together
+select cast(id as varchar(10)) from users
+    good text
+select cast(id as numeric(10,2)) from users
+    good exact
+select cast(id as numeric(10,20)) from users
+    good exact
+select cast(id as numeric(2000)) from users
+    `(` cannot stand here
+select cast(id as varchar(0)) from users
+    `(` cannot stand here
+select cast(id as char) from users
+    good text
+select cast(id as char(3)) from users
+    good text
+select cast(id as text(3)) from users
+    `(` cannot stand here
+select cast(id as integer(3)) from users
+    `(` cannot stand here
+select cast(id as numeric()) from users
+    `(` cannot stand here
+select cast(placed_at as timestamptz(3)) from orders
+    good time
+select cast(id as bpchar(3)) from users
+    `bpchar`: this check does not know this here; `sql.run` and its like take a query unchecked
+select cast(id as character(3)) from users
+    good text
+select cast(id as character varying(3)) from users
+    `varying`: this check does not know this here; `sql.run` and its like take a query unchecked
+select now() - ? * interval '1 day'
+    good time
+select now() - ? * interval '1 day'
+    good time
+select id * interval '1 day' from users
+    good span
+select total * interval '1 day' from orders
+    good span
+select weight * interval '1 day' from products
+    good span?
+select interval '1 day' * interval '1 day'
+    `interval '1 day' * interval '1 day'`: values of this type are not compared, sorted, grouped or made distinct here; write `cast(.. as text)`
+select interval '1 day' / 2
+    `interval '1 day' / 2`: an interval and a whole number do not fit together
+select 2 / interval '1 day'
+    `2 / interval '1 day'`: a whole number and an interval do not fit together
+select '2' * interval '1 day'
+    `'2' * interval '1 day'`: a text and an interval do not fit together
+select interval '1 day' + 2
+    `interval '1 day' + 2`: an interval and a whole number do not fit together
+select interval '1 day' * null
+    `interval '1 day' * null`: an interval and null do not fit together
+select true * interval '1 day'
+    `true * interval '1 day'`: a boolean and an interval do not fit together
+select id from users group by lower(name)
+    `lower(`: behind `group by` stand names of columns here, and the numbers of columns of the result, as in `group by 1`
+select lower(name) from users group by lower(name)
+    `lower(`: behind `group by` stand names of columns here, and the numbers of columns of the result, as in `group by 1`
+select lower(name), count(*) from users group by lower(name) order by 1
+    `lower(`: behind `group by` stand names of columns here, and the numbers of columns of the result, as in `group by 1`
+select id::text, count(*) from users group by id::text
+    `id:`: behind `group by` stand names of columns here, and the numbers of columns of the result, as in `group by 1`
+select name ~ 'a' from users
+    `~`: this check does not know this here; `sql.run` and its like take a query unchecked
+select name !~ 'a' from users
+    `!~`: this check does not know this here; `sql.run` and its like take a query unchecked
+select name ~* 'a' from users
+    `~*`: this check does not know this here; `sql.run` and its like take a query unchecked
+select id from users group by id + 1
+    `id +`: behind `group by` stand names of columns here, and the numbers of columns of the result, as in `group by 1`
+select id from users order by id::text
+    good big
+select id from users order by id + 1 desc
+    good big
+select distinct id from users order by id::text
+    `id`: this check does not know this here; `sql.run` and its like take a query unchecked

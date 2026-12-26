@@ -23,6 +23,6 @@ body:
     id: version
     attributes:
       label: Commit or release, and system
-      placeholder: v0.1.0, Linux x86-64
+      placeholder: v0.2.0, Linux x86-64
     validations:
       required: true

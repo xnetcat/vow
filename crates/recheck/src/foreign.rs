@@ -133,7 +133,7 @@ fn fits<'s>(x: &'s str, e: &Expr<'s>) -> Vec<Expr<'s>> {
 }
 
 fn condition(ty: Expr) -> Written {
-    Written { mult: Mult::Ghost, name: "_", ty }
+    Written { mult: Mult::Ghost, name: "_", ty, condition: false }
 }
 
 /// The fields in Vow of a struct with the fields `written` in C. A constructor has one condition.
@@ -167,7 +167,7 @@ impl<'s> Procedure<'s> {
         }
         let own = params.len();
         if let Some(ty) = gives.as_ref().filter(|e| !is(e, UNIT)) {
-            let param = Written { mult: Mult::Many, name: RETURNED, ty: in_vow(ty) };
+            let param = Written { mult: Mult::Many, name: RETURNED, ty: in_vow(ty), condition: false };
             results.insert(0, Back { param, knows: own });
         }
         params.extend(facts);

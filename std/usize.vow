@@ -1,0 +1,11 @@
+// The numbers that can be a length or an index, from 0 to 9223372036854775807, as a type that refines `i64`. `import "std/usize.vow";`
+//
+// `usize.check(x)` tests and gives an `option.Option(usize)`, `usize.sat(x)` is 0 for what is below. What an index of `v` may be is less:
+// that is `i in 0..vec.len(v)`, as a condition of the function that takes it.
+
+import "std/option.vow";
+
+type usize = i64 where 0 <= self
+
+// `x`, or 0 if it is below 0.
+fn usize.sat(x: i64) -> usize { if x < 0 { 0 } else { x } }

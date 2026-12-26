@@ -1,0 +1,101 @@
+// SHA-1 (FIPS 180-4). `import "std/crypto/sha1.vow";`
+//
+// Two different texts with the same hash can be made, so it is not fit for signatures or for telling texts apart
+// that somebody else chose. It is here for old protocols that ask for it, such as the handshake of WebSocket.
+
+import "std/crypto/word.vow";
+import "std/text.vow";
+
+type sha1.State { mk(a: i64, b: i64, c: i64, d: i64, e: i64) }
+
+// The last 16 words of the schedule.
+type sha1.Words : Own { mk(w: Array(i64, 16)) }
+
+fn sha1.left(x: i64, k: i64) -> i64 {
+  word.low32(i64.or(i64.shl(x, k), i64.shr_u(word.low32(x), 32 - k)))
+}
+
+fn sha1.at(ref w: Array(i64, 16), i: i64) -> i64 { w[i64.and(i, 15)] }
+
+// One step of the 80, with the word `x`.
+fn sha1.step(s: sha1.State, t: i64, x: i64) -> sha1.State {
+  let mk(a, b, c, d, e) = s;
+  let f = if t < 20 {
+    i64.or(i64.and(b, c), i64.and(i64.xor(b, 4294967295), d)) + 1518500249
+  } else if t < 40 {
+    i64.xor(i64.xor(b, c), d) + 1859775393
+  } else if t < 60 {
+    i64.or(i64.or(i64.and(b, c), i64.and(b, d)), i64.and(c, d)) + 2400959708
+  } else {
+    i64.xor(i64.xor(b, c), d) + 3395469782
+  };
+  sha1.State.mk(word.low32(sha1.left(a, 5) + f + e + x), a, sha1.left(b, 30), c, d)
+}
+
+// With the 64 bytes of `b` from `at` on.
+proc sha1.block(ghost n: i64, s: sha1.State, ref b: Bytes(n), at: i64) -> sha1.State
+  where 0 <= at, at <= n - 64 {
+  ghost let _ = Bytes.len_nonneg(b);
+  let w = loop (i: i64 = 0, w: Array(i64, 16) = Array.new(16, 0)) -> Array(i64, 16) where 0 <= i {
+    if i < 16 {
+      let p = at + 4 * i;
+      let x = i64.shl(b[p], 24) + i64.shl(b[p + 1], 16) + i64.shl(b[p + 2], 8) + b[p + 3];
+      continue(i + 1, Array.set(w, i, x))
+    } else {
+      break(w)
+    }
+  };
+  let end = loop (t: i64 = 0, w: Array(i64, 16) = w, r: sha1.State = s) -> sha1.State {
+    if t == 80 {
+      Array.drop(w);
+      break(r)
+    } else if t < 16 {
+      let x = sha1.at(w, t);
+      continue(t + 1, w, sha1.step(r, t, x))
+    } else {
+      let x = sha1.left(
+        i64.xor(
+          i64.xor(sha1.at(w, t - 3), sha1.at(w, t - 8)),
+          i64.xor(sha1.at(w, t - 14), sha1.at(w, t - 16))
+        ),
+        1
+      );
+      continue(t + 1, Array.set(w, i64.and(t, 15), x), sha1.step(r, t, x))
+    }
+  };
+  sha1.State.mk(
+    word.low32(s.a + end.a), word.low32(s.b + end.b), word.low32(s.c + end.c),
+    word.low32(s.d + end.d), word.low32(s.e + end.e)
+  )
+}
+
+fn sha1.put(s: Str, x: i64) -> Str {
+  let s = text.push_byte(text.push_byte(s, i64.shr_u(x, 24)), i64.shr_u(x, 16));
+  text.push_byte(text.push_byte(s, i64.shr_u(x, 8)), x)
+}
+
+// The 20 bytes of the hash of `s`. `encoding.hex` writes them as text.
+proc sha1.of(ref s: Str) -> Str {
+  let n = Str.len(s);
+  // A 1, zeros, and the length in bits in the last eight bytes of a block.
+  let filled = loop (p: Str = text.push_byte(Str.clone(s), 128)) -> Str {
+    if i64.and(Str.len(p), 63) == 56 { break(p) } else { continue(text.push_byte(p, 0)) }
+  };
+  let padded = sha1.put(sha1.put(filled, i64.shr_u(n, 29)), word.low32(i64.shl(n, 3)));
+  let size = Str.len(padded);
+  let b = Str.to_bytes(padded);
+  let r = loop (
+    at: i64 = 0,
+    r: sha1.State = sha1.State.mk(1732584193, 4023233417, 2562383102, 271733878, 3285377520)
+  ) -> sha1.State where 0 <= at {
+    if at <= size - 64 {
+      let r = sha1.block(r, b, at);
+      continue(at + 64, r)
+    } else {
+      break(r)
+    }
+  };
+  Bytes.drop(b);
+  let mk(a, b, c, d, e) = r;
+  sha1.put(sha1.put(sha1.put(sha1.put(sha1.put("", a), b), c), d), e)
+}

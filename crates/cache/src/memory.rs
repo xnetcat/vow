@@ -22,7 +22,8 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use vow_core::builtins::{FLOAT_PUSH, INDEXED, STD_APPEND, STD_PUSH_I64, STD_SHOW_BOOL, STR_CONCAT, UNFOLD_SUFFIX};
+use vow_core::builtins::{FLOAT_PUSH, INDEXED, STD_APPEND, STD_PUSH_I64, STD_SHOW_BOOL, STR_CONCAT};
+use vow_core::later::brings;
 use vow_core::{Decl, Diag, FnDecl, Name, RecDecl, Span, Term};
 use vow_kernel::sha256;
 
@@ -30,8 +31,8 @@ use crate::{on_stack_for, ser, stack, CachedEnv, Hash, Sem, INLINE_DEPTH};
 
 /// What the kernel adds to a name to look for another one that no declaration mentions: the laws of
 /// `auto` (LANGUAGE.md 8.2), which are `f_nonneg`, or `f_g` for `f(g(..))`, `D.ext` and the functions that
-/// `$"..{x}.."` finds by a type (3.7). With those that `a[i]` finds, all of them are called laws here.
-const BEHIND_A_TYPE: [&str; 2] = [".len_nonneg", ".show"];
+/// `$"..{x}.."` finds by a type (3.7), and `f.says`, the message of the condition `f`. With those that `a[i]` finds, all of them are called laws here.
+const BEHIND_A_TYPE: [&str; 3] = [".len_nonneg", ".show", ".says"];
 const EXT: &str = ".ext";
 const BY_TYPE: [&str; 5] = [STD_PUSH_I64, STD_APPEND, STD_SHOW_BOOL, FLOAT_PUSH, STR_CONCAT];
 
@@ -45,16 +46,20 @@ pub fn about(name: &str) -> impl Iterator<Item = &str> {
     functions.chain(itself).chain(BEHIND_A_TYPE.iter().filter_map(move |s| name.strip_suffix(s)))
 }
 
-/// For each of the names that the declaration `d` of `name` is about, whether the file `of` that name is that of `d`: the kernel takes
+/// For each of the names that the law `name` is about, whether the file `of` that name is the law's, `here`: the kernel takes
 /// `f_g` for a law about `f` from there, and which of the names it was found by is not known. `D.ext` and `m.ext` are about the type of
-/// the equation that they state; `None` if they do not state one.
-pub(crate) fn beside(name: &str, d: &Decl, of: impl Fn(&str) -> Option<u32>) -> Option<Vec<u8>> {
-    let here = d.span().file;
+/// the equation that their declaration states; `None` if it does not state one.
+pub(crate) fn beside<'a>(
+    name: &str,
+    here: u32,
+    decl: impl FnOnce() -> Option<&'a Decl>,
+    of: impl Fn(&str) -> Option<u32>,
+) -> Option<Vec<u8>> {
     let near = |n: &str| u8::from(of(n) == Some(here));
     if !name.ends_with(EXT) {
         return Some(about(name).map(near).collect());
     }
-    let mut says = match d {
+    let mut says = match decl()? {
         Decl::Fn(f) => &f.ret,
         Decl::Axiom(a) => &a.ty,
         _ => return None,
@@ -172,16 +177,6 @@ fn entry(out: &mut Vec<u8>, name: &str, h: &Hash) {
     out.extend_from_slice(h);
 }
 
-/// The names that `d` declares.
-fn declared(d: &Decl) -> Vec<Name> {
-    let mut out: Vec<Name> = d.names().cloned().collect();
-    if let Decl::Data(d) = d {
-        out.extend(d.ctors.iter().map(|c| Name::from(format!("{}.{}", d.name, c.name))));
-    }
-    out.extend(d.fns().filter(|f| f.decreases.is_some()).map(|f| Name::from(format!("{}{UNFOLD_SUFFIX}", f.name))));
-    out
-}
-
 /// `d` as the kernel has it after its body failed to check: a `fn` or `proc` whose body is a
 /// hole, which the kernel registers by its signature too, or a group of such. Others are
 /// registered by checking them again.
@@ -233,17 +228,14 @@ fn detach(ds: &[Diag], base: Span) -> Option<Rc<[Diag]>> {
     let relative =
         |start: u32, end: u32| (base.start <= start && start <= end && end <= base.end).then(|| (start - base.start, end - base.start));
     let one = |d: &Diag| {
-        let span = match d.span {
-            Span::NONE => Span::NONE,
-            s if s.file == base.file => {
-                let (start, end) = relative(s.start, s.end)?;
-                Span { file: 0, start, end }
-            }
-            _ => return None,
+        let to = |s: Span| match s {
+            Span::NONE => Some(s),
+            s if s.file == base.file => relative(s.start, s.end).map(|(start, end)| Span { file: 0, start, end }),
+            _ => None,
         };
         let ranges = d.code.starts_with("E25");
         let notes = d.notes.iter().map(|n| if ranges { map_ranges(n, &relative) } else { Some(n.clone()) });
-        Some(Diag { span, notes: notes.collect::<Option<_>>()?, ..d.clone() })
+        Diag { notes: notes.collect::<Option<_>>()?, ..d.clone() }.moved(to)
     };
     ds.iter().map(one).collect()
 }
@@ -251,16 +243,16 @@ fn detach(ds: &[Diag], base: Span) -> Option<Rc<[Diag]>> {
 /// The opposite of [`detach`].
 fn attach(ds: &[Diag], base: Span) -> Vec<Diag> {
     let place = |start: u32, end: u32| Some((base.start + start, base.start + end));
+    let to = |s: Span| match s {
+        Span::NONE => Some(s),
+        s => place(s.start, s.end).map(|(start, end)| Span { file: base.file, start, end }),
+    };
     let one = |d: &Diag| {
-        let span = match d.span {
-            Span::NONE => Span::NONE,
-            s => Span { file: base.file, start: base.start + s.start, end: base.start + s.end },
-        };
         let ranges = d.code.starts_with("E25");
         let notes = d.notes.iter().map(|n| if ranges { map_ranges(n, &place).unwrap_or_default() } else { n.clone() });
-        Diag { span, notes: notes.collect(), ..d.clone() }
+        Diag { notes: notes.collect(), ..d.clone() }.moved(to)
     };
-    ds.iter().map(one).collect()
+    ds.iter().filter_map(one).collect()
 }
 
 impl CachedEnv {
@@ -295,10 +287,12 @@ impl CachedEnv {
             sem: self.sem.clone(),
             spans: self.spans.clone(),
             reused: self.reused,
+            stored: self.stored,
             checked: self.checked,
             recall: self.recall.clone(),
             write: self.write,
             frees: self.frees.clone(),
+            units: self.units.clone(),
         })
     }
 
@@ -336,7 +330,7 @@ impl CachedEnv {
     fn added(&mut self, names: &[Name], decl: &Decl) -> Option<Hash> {
         let mut b = self.revisions(names).0.to_vec();
         for n in names {
-            b.extend(self.place(n, decl.span().file)?);
+            b.extend(self.law_place(n, decl.span().file)?);
         }
         Some(sha256(&b))
     }
@@ -435,7 +429,7 @@ impl CachedEnv {
         for i in order {
             let Some(d) = self.recall.as_mut().and_then(|r| r.owed[i].take()) else { continue };
             if let Some(r) = &mut self.recall {
-                for n in declared(&d) {
+                for n in brings(&d) {
                     r.owed_names.remove(&n);
                 }
             }
@@ -503,21 +497,21 @@ impl CachedEnv {
         let is_law = |n: &str| about(n).any(declared_there) || BY_TYPE.contains(&n) || INDEXED.iter().any(|(_, f)| *f == n);
         let laws: Vec<Name> = decl.names().filter(|n| is_law(n)).cloned().collect();
         let file = decl.span().file;
-        for n in declared(decl) {
+        for n in brings(decl) {
             r.files.insert(n, file);
         }
         r.laws.extend(laws.into_iter().map(|n| {
-            let beside = beside(&n, decl, |of| r.files.get(of).copied());
+            let beside = beside(&n, file, || Some(decl), |of| r.files.get(of).copied());
             (n, file, text, beside)
         }));
-        for n in declared(decl) {
+        for n in brings(decl) {
             r.texts.insert(n, text);
         }
     }
 
     fn owe(&mut self, d: Decl) {
         if let Some(r) = &mut self.recall {
-            for n in declared(&d) {
+            for n in brings(&d) {
                 r.owed_names.insert(n, r.owed.len());
             }
             r.owed.push(Some(Rc::new(d)));
@@ -527,7 +521,7 @@ impl CachedEnv {
     fn unsure(&mut self, decl: &Decl, revision: Hash) {
         if let Some(r) = &mut self.recall {
             // A second declaration of a name does not replace the first.
-            for n in declared(decl).into_iter().filter(|n| !self.sem.contains_key(n)) {
+            for n in brings(decl).into_iter().filter(|n| !self.sem.contains_key(n)) {
                 r.unsure.entry(n).or_insert(revision);
             }
         }
@@ -577,6 +571,15 @@ mod tests {
         // What points outside of the declaration cannot be placed again.
         assert!(detach(&[Diag::new("E2502", at(110, 112), "m").note("here: 5..6")], at(100, 200)).is_none());
         assert!(detach(&[Diag::new("E2002", at(90, 95), "m")], at(100, 200)).is_none());
+        // The argument that a message is about moves, too.
+        let about = |argument| {
+            let inside = vow_core::Inside { text: b"ab".to_vec(), from: 0, to: 1, argument: Some(argument) };
+            Diag { inside: Some(Box::new(inside)), ..Diag::new("E2035", at(110, 112), "m") }
+        };
+        let kept = detach(&[about(at(104, 108))], at(100, 200)).unwrap();
+        let place = |d: &Diag| d.inside.as_ref().and_then(|i| i.argument);
+        assert_eq!(place(&attach(&kept, Span { file: 7, start: 40, end: 140 })[0]), Some(Span { file: 7, start: 44, end: 48 }));
+        assert!(detach(&[about(at(90, 95))], at(100, 200)).is_none());
         let none = Diag::new("E2002", Span::NONE, "m");
         assert_eq!(attach(&detach(std::slice::from_ref(&none), at(100, 200)).unwrap(), at(5, 9)), vec![none]);
     }

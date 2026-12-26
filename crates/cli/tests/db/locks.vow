@@ -1,0 +1,80 @@
+// `locks FILE`: the size of a file, and locks between two handles of it.
+import "std/env.vow";
+import "std/fs.vow";
+import "std/option.vow";
+
+proc said(what: Str, d: io.Done) {
+  match d {
+    ok => print_line($"{what}: ok"),
+    error(code) => {
+      let why = io.message(code);
+      print_line($"{what}: {why}");
+      Str.drop(why)
+    },
+  }
+  Str.drop(what)
+}
+
+proc found(what: Str, v: io.Value) {
+  match v {
+    ok(n) => print_line($"{what}: {n}"),
+    error(code) => said(Str.clone(what), io.Done.error(code)),
+  }
+  Str.drop(what)
+}
+
+proc sizes(ref h: io.Handle, ref path: Str) {
+  said("cut", fs.resize(h, 2));
+  said("grow", fs.resize(h, 5));
+  match fs.read(path) {
+    ok(s) => {
+      let zeros = s == "ab\0\0\0";
+      print_line($"{Str.len(s)} bytes, zeros {zeros}");
+      Str.drop(s)
+    },
+    error(code) => said("read", io.Done.error(code)),
+  }
+  said("less than nothing", fs.resize(h, -1))
+}
+
+proc locks(ref a: io.Handle, ref b: io.Handle) {
+  said("a writes 0..9", fs.lock(a, fs.Lock.write, 0, 10));
+  said("b reads 9", fs.lock(b, fs.Lock.read, 9, 1));
+  found("b asks for 9", fs.find_lock(b, fs.Lock.read, 9, 1));
+  said("b writes 10", fs.lock(b, fs.Lock.write, 10, 1));
+  said("a reads 0..9", fs.lock(a, fs.Lock.read, 0, 10));
+  said("b reads 9", fs.lock(b, fs.Lock.read, 9, 1));
+  said("b writes 9", fs.lock(b, fs.Lock.write, 9, 1));
+  said("a gives back", fs.lock(a, fs.Lock.none, 0, 0));
+  said("b writes 9", fs.lock(b, fs.Lock.write, 9, 1));
+  said("a writes all", fs.lock(a, fs.Lock.write, 0, 0));
+  found("a asks for 0..8", fs.find_lock(a, fs.Lock.write, 0, 9))
+}
+
+proc with_both(ref path: Str, a: io.Handle, b: io.Handle) {
+  sizes(a, path);
+  locks(a, b);
+  said("closed", io.close(a));
+  // The locks of `a` end with it.
+  said("b writes 0", fs.lock(b, fs.Lock.write, 0, 1));
+  said("closed", io.close(b))
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let path = text.nth(args, 0, "");
+  text.drop_list(args);
+  said("made", fs.write(path, "abcdef"));
+  match fs.open_with(path, 2, 0) {
+    error(code) => said("open", io.Done.error(code)),
+    ok(a) => match fs.open_with(path, 2, 0) {
+      error(code) => {
+        said("open", io.Done.error(code));
+        said("closed", io.close(a))
+      },
+      ok(b) => with_both(path, a, b),
+    },
+  }
+  Str.drop(path);
+  0
+}

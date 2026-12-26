@@ -1,0 +1,1295 @@
+# The output is that of cloc 1.98 without its first line. Where cloc is wrong about a comment, the case is one of ours.
+
+like	sh	-c	cloc --quiet --hide-rate --skip-uniqueness "$@" 2>/dev/null | sed -e '/^github.com/d' -e '/^cloc|/d' -e '/^--- | ---$/d' -e 's/,"github.com.*//' -e '/^$/d'	cloc
+file	d/a.c	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.h	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/b/a.cpp	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a\x0a
+file	d/b/a.hpp	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.cs	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.java	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.js	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0alet s = `a`;\x0a
+file	d/a.ts	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.go	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.rs	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.swift	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.kt	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.scala	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.dart	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.php	<?php\x0a// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.css	/* a */\x0ab { }\x0a\x0a/* c\x0ad */\x0a
+file	d/a.scss	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.less	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.proto	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.groovy	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.sol	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.zig	// a\x0aconst x = 1;\x0a\x0a
+file	d/a.d	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.mm	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.cu	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.glsl	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.thrift	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.jsx	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.sv	// one\x0a/* two\x0a\x0athree */ int x; /* four */\x0a\x0aint y; // five\x0a   \x0a/* a */ /* b */\x0a#define A\x0a
+file	d/a.sh	#!/bin/sh\x0a# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/a.bash	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/a.zsh	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/a.fish	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/a.py	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a"""doc\x0a\x0amore"""\x0adef f():\x0a    '''one'''\x0a    return 1\x0a
+file	d/a.rb	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a=begin\x0ax\x0a\x0a=end\x0ay\x0a
+file	d/a.pl	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0aprint 1;\x0a
+file	q/g.pl	=pod\x0a\x0ax\x0a\x0a=cut\x0a\x0aprint 1;\x0a
+file	q/h.vb	Rem c\x0ax\x0a
+file	q/i.wat	(; (; a ;)\x0a;) (module)\x0a(; b ;)\x0a
+file	d/a.yaml	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/a.toml	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/Makefile	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/x.mk	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/Dockerfile	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/a.r	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/a.jl	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/a.nim	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/a.nix	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/a.ex	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/a.awk	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/a.tcl	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/CMakeLists.txt	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/a.cmake	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/a.graphql	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/a.tf	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a// x\x0a/* y */\x0a
+file	d/a.properties	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a! x\x0a
+file	d/a.coffee	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/a.bzl	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/a.sed	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/a.cr	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a
+file	d/a.ps1	# one\x0a\x0ax = 1 # two\x0a  # three\x0a\ty\x0a<# a\x0ab #>\x0ac\x0a
+file	d/a.sql	-- one\x0aselect 1\x0a\x0a  -- two\x0a x -- three\x0a
+file	d/a.lua	-- one\x0aselect 1\x0a\x0a  -- two\x0a x -- three\x0a--[[ a\x0ab ]]\x0ac\x0a
+file	d/a.hs	-- one\x0aselect 1\x0a\x0a  -- two\x0a x -- three\x0a{- a\x0a\x0ab -}\x0ac\x0a
+file	d/a.elm	-- one\x0aselect 1\x0a\x0a  -- two\x0a x -- three\x0a
+file	d/a.adb	-- one\x0aselect 1\x0a\x0a  -- two\x0a x -- three\x0a
+file	d/a.vhd	-- one\x0aselect 1\x0a\x0a  -- two\x0a x -- three\x0a
+file	d/a.html	<!-- one\x0a\x0atwo -->\x0a<a>\x0a <!-- three --> <b/>\x0a\x0a</a>
+file	d/a.xml	<!-- one\x0a\x0atwo -->\x0a<a>\x0a <!-- three --> <b/>\x0a\x0a</a>
+file	d/a.svg	<!-- one\x0a\x0atwo -->\x0a<a>\x0a <!-- three --> <b/>\x0a\x0a</a>
+file	d/a.md	<!-- one\x0a\x0atwo -->\x0a<a>\x0a <!-- three --> <b/>\x0a\x0a</a>\x0a# t\x0a
+file	d/a.vue	<!-- one\x0a\x0atwo -->\x0a<a>\x0a <!-- three --> <b/>\x0a\x0a</a>\x0a// x\x0a
+file	d/a.xsd	<!-- one\x0a\x0atwo -->\x0a<a>\x0a <!-- three --> <b/>\x0a\x0a</a>
+file	d/a.erl	% a\x0ab. % c\x0a\x0a
+file	d/a.tex	% a\x0ab % c\x0a\x0a
+file	d/a.f90	! a\x0ax = 1 ! b\x0a\x0a
+file	d/a.ml	(* a\x0ab *)\x0alet x = 1 (* c *)\x0a\x0a
+file	d/a.fs	(* a\x0ab *)\x0alet x = 1\x0a// c\x0a
+file	d/a.pas	{ a\x0ab }\x0ax := 1;\x0a(* c *)\x0a// d\x0a
+file	d/a.clj	; a\x0a(b) ; c\x0a\x0a
+file	d/a.lisp	; a\x0a(b) ; c\x0a#| d\x0ae |#\x0a
+file	d/a.scm	; a\x0a(b) ; c\x0a\x0a
+file	d/a.rkt	; a\x0a(b)\x0a
+file	d/a.vim	" a\x0aset x " b\x0a\x0a
+file	d/a.vb	' a\x0aDim x ' b\x0a\x0a
+file	d/a.bat	rem a\x0a:: b\x0a@echo off\x0a\x0a
+file	d/a.ini	; a\x0a[b]\x0ac=d\x0a\x0a
+file	d/a.wat	;; a\x0a(module)\x0a
+file	d/a.ll	; a\x0aret\x0a
+file	d/a.asm	; a\x0amov x, y ; b\x0a\x0a
+file	d/a.json	{\x0a\x0a}\x0a
+file	d/a.csv	a,b\x0a\x0a1,2\x0a
+file	d/a.txt	a\x0a\x0ab
+file	d/a.rst	a\x0a\x0a.. b\x0a
+file	d/a.diff	+a\x0a-b\x0a\x0a
+file	d/run	#!/usr/bin/env python3\x0a# a\x0ax\x0a
+file	d/run2	#!/bin/bash\x0a# a\x0ax\x0a
+file	d/run3	#! /usr/bin/perl -w\x0a# a\x0ax\x0a
+file	d/plain	no\x0a
+file	d/noend.unknown	x\x0a
+file	d/empty.c	
+file	d/bin.c	a\x00b\x0a
+file	d/crlf.c	// one\x0d\x0a/* two\x0d\x0a\x0d\x0athree */ int x; /* four */\x0d\x0a\x0d\x0aint y; // five\x0d\x0a   \x0d\x0a/* a */ /* b */\x0d\x0a#define A\x0d\x0a
+file	d/s/x.c	\x0a\x0a\x0a
+file	d/s/y.c	int a;
+file	n\x0al.c	a\x0a
+file	k,"m.c	a\x0a
+file	q/a.c	char *s = "/* no";\x0aint x;\x0a// "\x0aint y; /* "\x0a */ char c = '"';\x0a/* z */\x0a
+file	q/b.rs	/* a /* b */\x0ac */\x0alet s = r#"\x0a// text "\x0a"#;\x0alet c = '"'; // d\x0afn f<'a>() {}\x0a// e\x0a
+file	q/c.py	x = """\x0a# text\x0a"""\x0a# c\x0a
+file	q/d.js	let s = `\x0a// text\x0a`;\x0a// c\x0a
+file	q/e.go	s := `\x0a/* text\x0a`\x0a// c\x0a
+file	q/f.lua	x = [[\x0a-- text\x0a]]\x0a-- c\x0a
+file	q/v.vow	// c\x0alet s = """\x0a// text\x0a""";\x0a
+file	i/.git/HEAD	ref: refs/heads/main\x0a
+file	i/.gitignore	out\x0a
+file	i/out/a.c	x\x0a
+file	i/a.c	x\x0ay\x0a
+file	i/.hid/a.c	x\x0a
+file	i/.a.c	x\x0a
+link	i/l.c	a.c
+
+run	--csv	d/a.c
+out	files,language,blank,comment,code
+out	1,C,3,3,3
+out	1,SUM,3,3,3
+status	0
+run	--csv	d/a.h
+out	files,language,blank,comment,code
+out	1,C/C++ Header,6,6,6
+out	1,SUM,6,6,6
+status	0
+run	--csv	d/b/a.cpp
+out	files,language,blank,comment,code
+out	1,C++,4,3,3
+out	1,SUM,4,3,3
+status	0
+run	--csv	d/b/a.hpp
+out	files,language,blank,comment,code
+out	1,C/C++ Header,3,3,3
+out	1,SUM,3,3,3
+status	0
+run	--csv	d/a.cs
+out	files,language,blank,comment,code
+out	1,C#,3,3,3
+out	1,SUM,3,3,3
+status	0
+run	--csv	d/a.java
+out	files,language,blank,comment,code
+out	1,Java,9,9,9
+out	1,SUM,9,9,9
+status	0
+run	--csv	d/a.js
+out	files,language,blank,comment,code
+out	1,JavaScript,3,3,4
+out	1,SUM,3,3,4
+status	0
+run	--csv	d/a.ts
+out	files,language,blank,comment,code
+out	1,TypeScript,3,3,3
+out	1,SUM,3,3,3
+status	0
+run	--csv	d/a.go
+out	files,language,blank,comment,code
+out	1,Go,3,3,3
+out	1,SUM,3,3,3
+status	0
+run	--csv	d/a.rs
+out	files,language,blank,comment,code
+out	1,Rust,3,3,3
+out	1,SUM,3,3,3
+status	0
+run	--csv	d/a.swift
+out	files,language,blank,comment,code
+out	1,Swift,3,3,3
+out	1,SUM,3,3,3
+status	0
+run	--csv	d/a.kt
+out	files,language,blank,comment,code
+out	1,Kotlin,3,3,3
+out	1,SUM,3,3,3
+status	0
+run	--csv	d/a.scala
+out	files,language,blank,comment,code
+out	1,Scala,3,3,3
+out	1,SUM,3,3,3
+status	0
+run	--csv	d/a.dart
+out	files,language,blank,comment,code
+out	1,Dart,3,3,3
+out	1,SUM,3,3,3
+status	0
+run	--csv	d/a.php
+out	files,language,blank,comment,code
+out	1,PHP,3,4,3
+out	1,SUM,3,4,3
+status	0
+run	--csv	d/a.css
+out	files,language,blank,comment,code
+out	1,CSS,1,3,1
+out	1,SUM,1,3,1
+status	0
+run	--csv	d/a.scss
+out	files,language,blank,comment,code
+out	1,SCSS,3,3,3
+out	1,SUM,3,3,3
+status	0
+run	--csv	d/a.less
+out	files,language,blank,comment,code
+out	1,LESS,3,3,3
+out	1,SUM,3,3,3
+status	0
+run	--csv	d/a.proto
+out	files,language,blank,comment,code
+out	1,Protocol Buffers,3,3,3
+out	1,SUM,3,3,3
+status	0
+run	--csv	d/a.groovy
+out	files,language,blank,comment,code
+out	1,Groovy,3,3,3
+out	1,SUM,3,3,3
+status	0
+run	--csv	d/a.sol
+out	files,language,blank,comment,code
+out	1,Solidity,3,3,3
+out	1,SUM,3,3,3
+status	0
+run	--csv	d/a.zig
+out	files,language,blank,comment,code
+out	1,Zig,1,1,1
+out	1,SUM,1,1,1
+status	0
+run	--csv	d/a.d
+out	files,language,blank,comment,code
+out	1,D,3,3,3
+out	1,SUM,3,3,3
+status	0
+run	--csv	d/a.mm
+out	files,language,blank,comment,code
+out	1,Objective-C++,3,3,3
+out	1,SUM,3,3,3
+status	0
+run	--csv	d/a.cu
+out	files,language,blank,comment,code
+out	1,CUDA,3,3,3
+out	1,SUM,3,3,3
+status	0
+run	--csv	d/a.glsl
+out	files,language,blank,comment,code
+out	1,GLSL,3,3,3
+out	1,SUM,3,3,3
+status	0
+run	--csv	d/a.thrift
+out	files,language,blank,comment,code
+out	1,Thrift,3,4,2
+out	1,SUM,3,4,2
+status	0
+run	--csv	d/a.jsx
+out	files,language,blank,comment,code
+out	1,JSX,3,3,3
+out	1,SUM,3,3,3
+status	0
+run	--csv	d/a.sv
+out	files,language,blank,comment,code
+out	1,Verilog-SystemVerilog,3,3,3
+out	1,SUM,3,3,3
+status	0
+run	--csv	d/a.sh
+out	files,language,blank,comment,code
+out	1,Bourne Shell,1,2,3
+out	1,SUM,1,2,3
+status	0
+run	--csv	d/a.bash
+out	files,language,blank,comment,code
+out	1,Bourne Again Shell,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/a.zsh
+out	files,language,blank,comment,code
+out	1,zsh,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/a.fish
+out	files,language,blank,comment,code
+out	1,Fish Shell,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/a.py
+out	files,language,blank,comment,code
+out	1,Python,2,5,4
+out	1,SUM,2,5,4
+status	0
+run	--csv	d/a.rb
+out	files,language,blank,comment,code
+out	1,Ruby,2,5,3
+out	1,SUM,2,5,3
+status	0
+run	--csv	d/a.pl
+out	files,language,blank,comment,code
+out	1,Perl,1,2,3
+out	1,SUM,1,2,3
+status	0
+run	--csv	d/a.yaml
+out	files,language,blank,comment,code
+out	1,YAML,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/a.toml
+out	files,language,blank,comment,code
+out	1,TOML,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/Makefile
+out	files,language,blank,comment,code
+out	1,make,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/x.mk
+out	files,language,blank,comment,code
+out	1,make,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/Dockerfile
+out	files,language,blank,comment,code
+out	1,Dockerfile,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/a.r
+out	files,language,blank,comment,code
+out	1,R,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/a.jl
+out	files,language,blank,comment,code
+out	1,Julia,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/a.nim
+out	files,language,blank,comment,code
+out	1,Nim,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/a.nix
+out	files,language,blank,comment,code
+out	1,Nix,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/a.ex
+out	files,language,blank,comment,code
+out	1,Elixir,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/a.awk
+out	files,language,blank,comment,code
+out	1,awk,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/a.tcl
+out	files,language,blank,comment,code
+out	1,Tcl/Tk,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/CMakeLists.txt
+out	files,language,blank,comment,code
+out	1,CMake,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/a.cmake
+out	files,language,blank,comment,code
+out	1,CMake,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/a.graphql
+out	files,language,blank,comment,code
+out	1,GraphQL,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/a.tf
+out	files,language,blank,comment,code
+out	1,HCL,1,4,2
+out	1,SUM,1,4,2
+status	0
+run	--csv	d/a.properties
+out	files,language,blank,comment,code
+out	1,Properties,1,3,2
+out	1,SUM,1,3,2
+status	0
+run	--csv	d/a.coffee
+out	files,language,blank,comment,code
+out	1,CoffeeScript,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/a.bzl
+out	files,language,blank,comment,code
+out	1,Starlark,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/a.sed
+out	files,language,blank,comment,code
+out	1,sed,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/a.cr
+out	files,language,blank,comment,code
+out	1,Crystal,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/a.ps1
+out	files,language,blank,comment,code
+out	1,PowerShell,1,4,3
+out	1,SUM,1,4,3
+status	0
+run	--csv	d/a.sql
+out	files,language,blank,comment,code
+out	1,SQL,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/a.lua
+out	files,language,blank,comment,code
+out	1,Lua,1,4,3
+out	1,SUM,1,4,3
+status	0
+run	--csv	d/a.hs
+out	files,language,blank,comment,code
+out	1,Haskell,2,4,3
+out	1,SUM,2,4,3
+status	0
+run	--csv	d/a.elm
+out	files,language,blank,comment,code
+out	1,Elm,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/a.adb
+out	files,language,blank,comment,code
+out	1,Ada,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/a.vhd
+out	files,language,blank,comment,code
+out	1,VHDL,1,2,2
+out	1,SUM,1,2,2
+status	0
+run	--csv	d/a.html
+out	files,language,blank,comment,code
+out	1,HTML,2,2,3
+out	1,SUM,2,2,3
+status	0
+run	--csv	d/a.xml
+out	files,language,blank,comment,code
+out	1,XML,2,2,3
+out	1,SUM,2,2,3
+status	0
+run	--csv	d/a.svg
+out	files,language,blank,comment,code
+out	1,SVG,2,2,3
+out	1,SUM,2,2,3
+status	0
+run	--csv	d/a.md
+out	files,language,blank,comment,code
+out	1,Markdown,2,2,4
+out	1,SUM,2,2,4
+status	0
+run	--csv	d/a.vue
+out	files,language,blank,comment,code
+out	1,Vuejs Component,2,3,3
+out	1,SUM,2,3,3
+status	0
+run	--csv	d/a.xsd
+out	files,language,blank,comment,code
+out	1,XSD,2,2,3
+out	1,SUM,2,2,3
+status	0
+run	--csv	d/a.erl
+out	files,language,blank,comment,code
+out	1,Erlang,1,1,1
+out	1,SUM,1,1,1
+status	0
+run	--csv	d/a.tex
+out	files,language,blank,comment,code
+out	1,TeX,1,1,1
+out	1,SUM,1,1,1
+status	0
+run	--csv	d/a.f90
+out	files,language,blank,comment,code
+out	1,Fortran 90,1,1,1
+out	1,SUM,1,1,1
+status	0
+run	--csv	d/a.ml
+out	files,language,blank,comment,code
+out	1,OCaml,1,2,1
+out	1,SUM,1,2,1
+status	0
+run	--csv	d/a.fs
+out	files,language,blank,comment,code
+out	1,F#,0,3,1
+out	1,SUM,0,3,1
+status	0
+run	--csv	d/a.pas
+out	files,language,blank,comment,code
+out	1,Pascal,0,4,1
+out	1,SUM,0,4,1
+status	0
+run	--csv	d/a.clj
+out	files,language,blank,comment,code
+out	1,Clojure,1,1,1
+out	1,SUM,1,1,1
+status	0
+run	--csv	d/a.lisp
+out	files,language,blank,comment,code
+out	1,Lisp,0,3,1
+out	1,SUM,0,3,1
+status	0
+run	--csv	d/a.scm
+out	files,language,blank,comment,code
+out	1,Scheme,1,1,1
+out	1,SUM,1,1,1
+status	0
+run	--csv	d/a.rkt
+out	files,language,blank,comment,code
+out	1,Racket,0,1,1
+out	1,SUM,0,1,1
+status	0
+run	--csv	d/a.vim
+out	files,language,blank,comment,code
+out	1,vim script,1,1,1
+out	1,SUM,1,1,1
+status	0
+run	--csv	d/a.vb
+out	files,language,blank,comment,code
+out	1,Visual Basic .NET,1,1,1
+out	1,SUM,1,1,1
+status	0
+run	--csv	d/a.bat
+out	files,language,blank,comment,code
+out	1,DOS Batch,1,2,1
+out	1,SUM,1,2,1
+status	0
+run	--csv	d/a.ini
+out	files,language,blank,comment,code
+out	1,INI,1,1,2
+out	1,SUM,1,1,2
+status	0
+run	--csv	d/a.wat
+out	files,language,blank,comment,code
+out	1,WebAssembly,0,1,1
+out	1,SUM,0,1,1
+status	0
+run	--csv	d/a.ll
+out	files,language,blank,comment,code
+out	1,LLVM IR,0,1,1
+out	1,SUM,0,1,1
+status	0
+run	--csv	d/a.asm
+out	files,language,blank,comment,code
+out	1,Assembly,1,1,1
+out	1,SUM,1,1,1
+status	0
+run	--csv	d/a.json
+out	files,language,blank,comment,code
+out	1,JSON,1,0,2
+out	1,SUM,1,0,2
+status	0
+run	--csv	d/a.csv
+out	files,language,blank,comment,code
+out	1,CSV,1,0,2
+out	1,SUM,1,0,2
+status	0
+run	--csv	d/a.txt
+out	files,language,blank,comment,code
+out	1,Text,1,0,2
+out	1,SUM,1,0,2
+status	0
+run	--csv	d/a.rst
+out	files,language,blank,comment,code
+out	1,reStructuredText,1,1,1
+out	1,SUM,1,1,1
+status	0
+run	--csv	d/a.diff
+out	files,language,blank,comment,code
+out	1,diff,1,0,2
+out	1,SUM,1,0,2
+status	0
+run	--csv	d/run
+out	files,language,blank,comment,code
+out	1,Python,0,1,2
+out	1,SUM,0,1,2
+status	0
+run	--csv	d/run2
+out	files,language,blank,comment,code
+out	1,Bourne Again Shell,0,1,2
+out	1,SUM,0,1,2
+status	0
+run	--csv	d/run3
+out	files,language,blank,comment,code
+out	1,Perl,0,1,2
+out	1,SUM,0,1,2
+status	0
+run	--csv	d/plain
+status	0
+run	--csv	d/noend.unknown
+status	0
+run	--csv	d/empty.c
+status	0
+run	--csv	d/bin.c
+status	0
+run	--csv	d/crlf.c
+out	files,language,blank,comment,code
+out	1,C,3,3,3
+out	1,SUM,3,3,3
+status	0
+run	--csv	d/s/x.c
+out	files,language,blank,comment,code
+out	1,C,3,0,0
+out	1,SUM,3,0,0
+status	0
+run	--csv	d/s/y.c
+out	files,language,blank,comment,code
+out	1,C,0,0,1
+out	1,SUM,0,0,1
+status	0
+run	d/a.c
+out	-------------------------------------------------------------------------------
+out	Language                     files          blank        comment           code
+out	-------------------------------------------------------------------------------
+out	C                                1              3              3              3
+out	-------------------------------------------------------------------------------
+status	0
+run	--csv	d/a.c	d/a.rs	d/s
+out	files,language,blank,comment,code
+out	3,C,6,3,4
+out	1,Rust,3,3,3
+out	4,SUM,9,6,7
+status	0
+run	--by-file	d/s
+out	-------------------------------------------------------------------------------
+out	File                             blank        comment           code
+out	-------------------------------------------------------------------------------
+out	d/s/y.c                              0              0              1
+out	d/s/x.c                              3              0              0
+out	-------------------------------------------------------------------------------
+out	SUM:                                 3              0              1
+out	-------------------------------------------------------------------------------
+status	0
+run	--by-file	--csv	d/s
+out	language,filename,blank,comment,code
+out	C,d/s/y.c,0,0,1
+out	C,d/s/x.c,3,0,0
+out	SUM,,3,0,1
+status	0
+run	--md	d/a.c	d/a.java
+out	Language|files|blank|comment|code
+out	:-------|-------:|-------:|-------:|-------:
+out	Java|1|9|9|9
+out	C|1|3|3|3
+out	--------|--------|--------|--------|--------
+out	SUM:|2|12|12|12
+status	0
+run	--by-file	d/a.java	d/a.h	d/b/a.cpp
+out	-------------------------------------------------------------------------------
+out	File                             blank        comment           code
+out	-------------------------------------------------------------------------------
+out	d/a.java                             9              9              9
+out	d/a.h                                6              6              6
+out	d/b/a.cpp                            4              3              3
+out	-------------------------------------------------------------------------------
+out	SUM:                                19             18             18
+out	-------------------------------------------------------------------------------
+status	0
+run	--csv	--by-file	d/a.java	d/a.h	d/a.pl
+out	language,filename,blank,comment,code
+out	Java,d/a.java,9,9,9
+out	C/C++ Header,d/a.h,6,6,6
+out	Perl,d/a.pl,1,2,3
+out	SUM,,16,17,18
+status	0
+run	--md	--by-file	d/a.java	d/a.h	d/a.pl
+out	File|blank|comment|code
+out	:-------|-------:|-------:|-------:
+out	d/a.java|9|9|9
+out	d/a.h|6|6|6
+out	d/a.pl|1|2|3
+out	--------|--------|--------|--------
+out	SUM:|16|17|18
+status	0
+run	--csv	d/s	d/a.java	--include-lang=Java
+out	files,language,blank,comment,code
+out	1,Java,9,9,9
+out	1,SUM,9,9,9
+status	0
+run	--csv	d/s	d/a.java	--exclude-lang=Java
+out	files,language,blank,comment,code
+out	2,C,3,0,1
+out	2,SUM,3,0,1
+status	0
+run	d/plain
+status	0
+run	--csv	d/b
+out	files,language,blank,comment,code
+out	1,C++,4,3,3
+out	1,C/C++ Header,3,3,3
+out	2,SUM,7,6,6
+status	0
+# ours
+run	--csv	q/g.pl
+out	files,language,blank,comment,code
+out	1,Perl,3,3,1
+out	1,SUM,3,3,1
+status	0
+# ours
+run	--csv	q/h.vb
+out	files,language,blank,comment,code
+out	1,Visual Basic .NET,0,1,1
+out	1,SUM,0,1,1
+status	0
+# ours
+run	--csv	q/i.wat
+out	files,language,blank,comment,code
+out	1,WebAssembly,0,2,1
+out	1,SUM,0,2,1
+status	0
+# ours
+run	--csv	q/a.c
+out	files,language,blank,comment,code
+out	1,C,0,2,4
+out	1,SUM,0,2,4
+status	0
+# ours
+run	--csv	q/b.rs
+out	files,language,blank,comment,code
+out	1,Rust,0,3,5
+out	1,SUM,0,3,5
+status	0
+# ours
+run	--csv	q/c.py
+out	files,language,blank,comment,code
+out	1,Python,0,1,3
+out	1,SUM,0,1,3
+status	0
+# ours
+run	--csv	q/d.js
+out	files,language,blank,comment,code
+out	1,JavaScript,0,1,3
+out	1,SUM,0,1,3
+status	0
+# ours
+run	--csv	q/e.go
+out	files,language,blank,comment,code
+out	1,Go,0,1,3
+out	1,SUM,0,1,3
+status	0
+# ours
+run	--csv	q/f.lua
+out	files,language,blank,comment,code
+out	1,Lua,0,1,3
+out	1,SUM,0,1,3
+status	0
+# ours
+run	--csv	q/v.vow
+out	files,language,blank,comment,code
+out	1,Vow,0,1,3
+out	1,SUM,0,1,3
+status	0
+# ours
+run	d
+out	-------------------------------------------------------------------------------
+out	Language                     files          blank        comment           code
+out	-------------------------------------------------------------------------------
+out	C/C++ Header                     2              9              9              9
+out	Java                             1              9              9              9
+out	C                                4              9              6              7
+out	Python                           2              2              6              6
+out	Perl                             2              1              3              5
+out	Bourne Again Shell               2              1              3              4
+out	CMake                            2              2              4              4
+out	JavaScript                       1              3              3              4
+out	Markdown                         1              2              2              4
+out	make                             2              2              4              4
+out	Bourne Shell                     1              1              2              3
+out	C#                               1              3              3              3
+out	C++                              1              4              3              3
+out	CUDA                             1              3              3              3
+out	D                                1              3              3              3
+out	Dart                             1              3              3              3
+out	GLSL                             1              3              3              3
+out	Go                               1              3              3              3
+out	Groovy                           1              3              3              3
+out	HTML                             1              2              2              3
+out	Haskell                          1              2              4              3
+out	JSX                              1              3              3              3
+out	Kotlin                           1              3              3              3
+out	LESS                             1              3              3              3
+out	Lua                              1              1              4              3
+out	Objective-C++                    1              3              3              3
+out	PHP                              1              3              4              3
+out	PowerShell                       1              1              4              3
+out	Protocol Buffers                 1              3              3              3
+out	Ruby                             1              2              5              3
+out	Rust                             1              3              3              3
+out	SCSS                             1              3              3              3
+out	SVG                              1              2              2              3
+out	Scala                            1              3              3              3
+out	Solidity                         1              3              3              3
+out	Swift                            1              3              3              3
+out	TypeScript                       1              3              3              3
+out	Verilog-SystemVerilog            1              3              3              3
+out	Vuejs Component                  1              2              3              3
+out	XML                              1              2              2              3
+out	XSD                              1              2              2              3
+out	Ada                              1              1              2              2
+out	CSV                              1              1              0              2
+out	CoffeeScript                     1              1              2              2
+out	Crystal                          1              1              2              2
+out	Dockerfile                       1              1              2              2
+out	Elixir                           1              1              2              2
+out	Elm                              1              1              2              2
+out	Fish Shell                       1              1              2              2
+out	GraphQL                          1              1              2              2
+out	HCL                              1              1              4              2
+out	INI                              1              1              1              2
+out	JSON                             1              1              0              2
+out	Julia                            1              1              2              2
+out	Nim                              1              1              2              2
+out	Nix                              1              1              2              2
+out	Properties                       1              1              3              2
+out	R                                1              1              2              2
+out	SQL                              1              1              2              2
+out	Starlark                         1              1              2              2
+out	TOML                             1              1              2              2
+out	Tcl/Tk                           1              1              2              2
+out	Text                             1              1              0              2
+out	Thrift                           1              3              4              2
+out	VHDL                             1              1              2              2
+out	YAML                             1              1              2              2
+out	awk                              1              1              2              2
+out	diff                             1              1              0              2
+out	sed                              1              1              2              2
+out	zsh                              1              1              2              2
+out	Assembly                         1              1              1              1
+out	CSS                              1              1              3              1
+out	Clojure                          1              1              1              1
+out	DOS Batch                        1              1              2              1
+out	Erlang                           1              1              1              1
+out	F#                               1              0              3              1
+out	Fortran 90                       1              1              1              1
+out	LLVM IR                          1              0              1              1
+out	Lisp                             1              0              3              1
+out	OCaml                            1              1              2              1
+out	Pascal                           1              0              4              1
+out	Racket                           1              0              1              1
+out	Scheme                           1              1              1              1
+out	TeX                              1              1              1              1
+out	Visual Basic .NET                1              1              1              1
+out	WebAssembly                      1              0              1              1
+out	Zig                              1              1              1              1
+out	reStructuredText                 1              1              1              1
+out	vim script                       1              1              1              1
+out	-------------------------------------------------------------------------------
+out	SUM:                            98            165            227            226
+out	-------------------------------------------------------------------------------
+status	0
+# ours
+run	--by-file	d/b	n\x0al.c	k,"m.c
+out	-------------------------------------------------------------------------------
+out	File                             blank        comment           code
+out	-------------------------------------------------------------------------------
+out	d/b/a.cpp                            4              3              3
+out	d/b/a.hpp                            3              3              3
+out	k,"m.c                               0              0              1
+out	n
+out	l.c                                0              0              1
+out	-------------------------------------------------------------------------------
+out	SUM:                                 7              6              8
+out	-------------------------------------------------------------------------------
+status	0
+# ours
+run	--by-file	--csv	n\x0al.c	k,"m.c
+out	language,filename,blank,comment,code
+out	C,"k,""m.c",0,0,1
+out	C,"n
+out	l.c",0,0,1
+out	SUM,,0,0,2
+status	0
+# ours
+run	--by-file	--json	n\x0al.c	k,"m.c
+out	{"k,\\"m.c" :{
+out	  "blank": 0,
+out	  "comment": 0,
+out	  "code": 1,
+out	  "language": "C"},
+out	"n\\nl.c" :{
+out	  "blank": 0,
+out	  "comment": 0,
+out	  "code": 1,
+out	  "language": "C"},
+out	"SUM": {
+out	  "blank": 0,
+out	  "comment": 0,
+out	  "code": 2,
+out	  "nFiles": 2} }
+status	0
+# ours
+run	--json	d/a.c	d/a.py
+out	{"Python" :{
+out	  "nFiles": 1,
+out	  "blank": 2,
+out	  "comment": 5,
+out	  "code": 4},
+out	"C" :{
+out	  "nFiles": 1,
+out	  "blank": 3,
+out	  "comment": 3,
+out	  "code": 3},
+out	"SUM": {
+out	  "blank": 5,
+out	  "comment": 8,
+out	  "code": 7,
+out	  "nFiles": 2} }
+status	0
+# ours
+run	--csv	i
+out	files,language,blank,comment,code
+out	1,C,0,0,2
+out	1,SUM,0,0,2
+status	0
+# ours
+run	--csv	-I	i
+out	files,language,blank,comment,code
+out	2,C,0,0,3
+out	2,SUM,0,0,3
+status	0
+# ours
+run	--csv	-H	i
+out	files,language,blank,comment,code
+out	3,C,0,0,4
+out	3,SUM,0,0,4
+status	0
+# ours
+run	--csv	-L	i
+out	files,language,blank,comment,code
+out	2,C,0,0,4
+out	2,SUM,0,0,4
+status	0
+# ours
+run	--csv	-g	*.py	d
+out	files,language,blank,comment,code
+out	1,Python,2,5,4
+out	1,SUM,2,5,4
+status	0
+# ours
+run	--csv	-g	!*.py	d/b
+out	files,language,blank,comment,code
+out	1,C++,4,3,3
+out	1,C/C++ Header,3,3,3
+out	2,SUM,7,6,6
+status	0
+# ours
+run	--csv	--sort	name	d
+out	files,language,blank,comment,code
+out	1,Ada,1,2,2
+out	1,Assembly,1,1,1
+out	2,Bourne Again Shell,1,3,4
+out	1,Bourne Shell,1,2,3
+out	4,C,9,6,7
+out	1,C#,3,3,3
+out	1,C++,4,3,3
+out	2,C/C++ Header,9,9,9
+out	2,CMake,2,4,4
+out	1,CSS,1,3,1
+out	1,CSV,1,0,2
+out	1,CUDA,3,3,3
+out	1,Clojure,1,1,1
+out	1,CoffeeScript,1,2,2
+out	1,Crystal,1,2,2
+out	1,D,3,3,3
+out	1,DOS Batch,1,2,1
+out	1,Dart,3,3,3
+out	1,Dockerfile,1,2,2
+out	1,Elixir,1,2,2
+out	1,Elm,1,2,2
+out	1,Erlang,1,1,1
+out	1,F#,0,3,1
+out	1,Fish Shell,1,2,2
+out	1,Fortran 90,1,1,1
+out	1,GLSL,3,3,3
+out	1,Go,3,3,3
+out	1,GraphQL,1,2,2
+out	1,Groovy,3,3,3
+out	1,HCL,1,4,2
+out	1,HTML,2,2,3
+out	1,Haskell,2,4,3
+out	1,INI,1,1,2
+out	1,JSON,1,0,2
+out	1,JSX,3,3,3
+out	1,Java,9,9,9
+out	1,JavaScript,3,3,4
+out	1,Julia,1,2,2
+out	1,Kotlin,3,3,3
+out	1,LESS,3,3,3
+out	1,LLVM IR,0,1,1
+out	1,Lisp,0,3,1
+out	1,Lua,1,4,3
+out	1,Markdown,2,2,4
+out	1,Nim,1,2,2
+out	1,Nix,1,2,2
+out	1,OCaml,1,2,1
+out	1,Objective-C++,3,3,3
+out	1,PHP,3,4,3
+out	1,Pascal,0,4,1
+out	2,Perl,1,3,5
+out	1,PowerShell,1,4,3
+out	1,Properties,1,3,2
+out	1,Protocol Buffers,3,3,3
+out	2,Python,2,6,6
+out	1,R,1,2,2
+out	1,Racket,0,1,1
+out	1,Ruby,2,5,3
+out	1,Rust,3,3,3
+out	1,SCSS,3,3,3
+out	1,SQL,1,2,2
+out	1,SVG,2,2,3
+out	1,Scala,3,3,3
+out	1,Scheme,1,1,1
+out	1,Solidity,3,3,3
+out	1,Starlark,1,2,2
+out	1,Swift,3,3,3
+out	1,TOML,1,2,2
+out	1,Tcl/Tk,1,2,2
+out	1,TeX,1,1,1
+out	1,Text,1,0,2
+out	1,Thrift,3,4,2
+out	1,TypeScript,3,3,3
+out	1,VHDL,1,2,2
+out	1,Verilog-SystemVerilog,3,3,3
+out	1,Visual Basic .NET,1,1,1
+out	1,Vuejs Component,2,3,3
+out	1,WebAssembly,0,1,1
+out	1,XML,2,2,3
+out	1,XSD,2,2,3
+out	1,YAML,1,2,2
+out	1,Zig,1,1,1
+out	1,awk,1,2,2
+out	1,diff,1,0,2
+out	2,make,2,4,4
+out	1,reStructuredText,1,1,1
+out	1,sed,1,2,2
+out	1,vim script,1,1,1
+out	1,zsh,1,2,2
+out	98,SUM,165,227,226
+status	0
+# ours
+run	--csv	--sort	files	d/a.c	d/s
+out	files,language,blank,comment,code
+out	3,C,6,3,4
+out	3,SUM,6,3,4
+status	0
+# ours
+run	--csv	--sort	comment	d/a.py	d/a.rb	d/a.pl
+out	files,language,blank,comment,code
+out	1,Python,2,5,4
+out	1,Ruby,2,5,3
+out	1,Perl,1,2,3
+out	3,SUM,5,12,10
+status	0
+# ours
+run	--sort	x	d
+status	1
+# ours
+run	-i	python,C	--csv	d
+out	files,language,blank,comment,code
+out	4,C,9,6,7
+out	2,Python,2,6,6
+out	6,SUM,11,12,13
+status	0
+# ours
+run	-i	nothing	d
+status	1
+# ours
+run	gone	--csv	d/a.c
+out	files,language,blank,comment,code
+out	1,C,3,3,3
+out	1,SUM,3,3,3
+status	1
+# ours
+run
+out	-------------------------------------------------------------------------------
+out	Language                     files          blank        comment           code
+out	-------------------------------------------------------------------------------
+out	C                                8              9              8             15
+out	C/C++ Header                     2              9              9              9
+out	Java                             1              9              9              9
+out	Python                           3              2              7              9
+out	Rust                             2              3              6              8
+out	JavaScript                       2              3              4              7
+out	Go                               2              3              4              6
+out	Lua                              2              1              5              6
+out	Perl                             3              4              6              6
+out	Bourne Again Shell               2              1              3              4
+out	CMake                            2              2              4              4
+out	Markdown                         1              2              2              4
+out	make                             2              2              4              4
+out	Bourne Shell                     1              1              2              3
+out	C#                               1              3              3              3
+out	C++                              1              4              3              3
+out	CUDA                             1              3              3              3
+out	D                                1              3              3              3
+out	Dart                             1              3              3              3
+out	GLSL                             1              3              3              3
+out	Groovy                           1              3              3              3
+out	HTML                             1              2              2              3
+out	Haskell                          1              2              4              3
+out	JSX                              1              3              3              3
+out	Kotlin                           1              3              3              3
+out	LESS                             1              3              3              3
+out	Objective-C++                    1              3              3              3
+out	PHP                              1              3              4              3
+out	PowerShell                       1              1              4              3
+out	Protocol Buffers                 1              3              3              3
+out	Ruby                             1              2              5              3
+out	SCSS                             1              3              3              3
+out	SVG                              1              2              2              3
+out	Scala                            1              3              3              3
+out	Solidity                         1              3              3              3
+out	Swift                            1              3              3              3
+out	TypeScript                       1              3              3              3
+out	Verilog-SystemVerilog            1              3              3              3
+out	Vow                              1              0              1              3
+out	Vuejs Component                  1              2              3              3
+out	XML                              1              2              2              3
+out	XSD                              1              2              2              3
+out	Ada                              1              1              2              2
+out	CSV                              1              1              0              2
+out	CoffeeScript                     1              1              2              2
+out	Crystal                          1              1              2              2
+out	Dockerfile                       1              1              2              2
+out	Elixir                           1              1              2              2
+out	Elm                              1              1              2              2
+out	Fish Shell                       1              1              2              2
+out	GraphQL                          1              1              2              2
+out	HCL                              1              1              4              2
+out	INI                              1              1              1              2
+out	JSON                             1              1              0              2
+out	Julia                            1              1              2              2
+out	Nim                              1              1              2              2
+out	Nix                              1              1              2              2
+out	Properties                       1              1              3              2
+out	R                                1              1              2              2
+out	SQL                              1              1              2              2
+out	Starlark                         1              1              2              2
+out	TOML                             1              1              2              2
+out	Tcl/Tk                           1              1              2              2
+out	Text                             1              1              0              2
+out	Thrift                           1              3              4              2
+out	VHDL                             1              1              2              2
+out	Visual Basic .NET                2              1              2              2
+out	WebAssembly                      2              0              3              2
+out	YAML                             1              1              2              2
+out	awk                              1              1              2              2
+out	diff                             1              1              0              2
+out	sed                              1              1              2              2
+out	zsh                              1              1              2              2
+out	Assembly                         1              1              1              1
+out	CSS                              1              1              3              1
+out	Clojure                          1              1              1              1
+out	DOS Batch                        1              1              2              1
+out	Erlang                           1              1              1              1
+out	F#                               1              0              3              1
+out	Fortran 90                       1              1              1              1
+out	LLVM IR                          1              0              1              1
+out	Lisp                             1              0              3              1
+out	OCaml                            1              1              2              1
+out	Pascal                           1              0              4              1
+out	Racket                           1              0              1              1
+out	Scheme                           1              1              1              1
+out	TeX                              1              1              1              1
+out	Zig                              1              1              1              1
+out	reStructuredText                 1              1              1              1
+out	vim script                       1              1              1              1
+out	-------------------------------------------------------------------------------
+out	SUM:                           111            168            243            257
+out	-------------------------------------------------------------------------------
+status	0
+# ours
+run	--languages
+out	Ada: *.ada, *.adb, *.ads, *.pad
+out	Assembly: *.asm, *.s, *.S
+out	awk: *.awk, *.auk, *.gawk, *.mawk, *.nawk
+out	Bazel: BUILD, WORKSPACE
+out	Bourne Again Shell: *.bash, .bashrc, .bash_profile, .bash_aliases, .bash_logout
+out	Bourne Shell: *.sh, .profile
+out	C: *.c, *.cats, *.ec, *.idc, *.pgc
+out	C#: *.cs
+out	C++: *.C, *.c++, *.c++m, *.cc, *.CC, *.ccm, *.cpp, *.cppm, *.cxx, *.cxxm, *.h++, *.inl, *.ipp, *.ixx, *.pcc, *.tcc, *.tpp
+out	C/C++ Header: *.H, *.h, *.hh, *.hpp, *.hxx
+out	Clojure: *.clj
+out	ClojureScript: *.cljs
+out	CMake: *.cmake, *.cmake.in, CMakeLists.txt
+out	CoffeeScript: *.coffee, *.cakefile
+out	Crystal: *.cr
+out	CSS: *.css
+out	CSV: *.csv
+out	CUDA: *.cu, *.cuh
+out	Cython: *.pxd, *.pxi, *.pyx
+out	D: *.d, *.dd
+out	Dart: *.dart
+out	diff: *.diff, *.patch
+out	Dockerfile: *.dockerfile, Dockerfile
+out	DOS Batch: *.BAT, *.bat, *.BTM, *.btm, *.CMD, *.cmd
+out	Elixir: *.ex, *.exs
+out	Elm: *.elm
+out	Erlang: *.erl, *.hrl
+out	F#: *.fs, *.fsi
+out	Fish Shell: *.fish
+out	Fortran 77: *.F, *.f, *.f77, *.F77, *.for, *.ftn, *.FTN, *.pfo
+out	Fortran 90: *.F90, *.f90
+out	Fortran 95: *.F95, *.f95
+out	GLSL: *.comp, *.fp, *.frag, *.frg, *.fsh, *.geo, *.geom, *.glsl, *.glslf, *.glslv, *.gshader, *.tesc, *.tese, *.vert, *.vrx, *.vsh, *.vshader
+out	Go: *.go
+out	Gradle: *.gradle, *.gradle.kts
+out	GraphQL: *.gql, *.graphql, *.graphqls
+out	Groovy: *.gant, *.groovy
+out	Haskell: *.hs, *.hsc
+out	HCL: *.hcl, *.nomad, *.tf, *.tfvars
+out	HTML: *.htm, *.html, *.html.hl, *.xht
+out	INI: *.buildozer.spec, *.editorconfig, *.ini, *.lektorproject
+out	Java: *.java
+out	JavaScript: *._js, *.bones, *.cjs, *.es6, *.jake, *.jakefile, *.js, *.jsb, *.jscad, *.jsfl, *.jsm, *.jss, *.mjs, *.njs, *.pac, *.sjs, *.ssjs, *.xsjs, *.xsjslib
+out	JSON: *.arcconfig, *.avsc, *.composer.lock, *.geojson, *.gltf, *.har, *.htmlhintrc, *.json, *.json-tmlanguage, *.jsonl, *.mcmeta, *.mcmod.info, *.tern-config, *.tern-project, *.tfstate, *.tfstate.backup, *.topojson, *.watchmanconfig, *.webapp, *.webmanifest, *.yyp
+out	JSX: *.jsx
+out	Julia: *.jl
+out	Kotlin: *.kt, *.ktm, *.kts
+out	LESS: *.less
+out	Lisp: *.asd, *.el, *.lisp, *.lsp, *.cl, *.jl.lisp
+out	LLVM IR: *.ll
+out	Lua: *.lua, *.nse, *.p8, *.pd_lua, *.rbxs, *.wlua
+out	make: *.am, *.Gnumakefile, *.gnumakefile, *.Makefile, *.makefile, *.mk, GNUmakefile, Makefile, makefile
+out	Markdown: *.contents.lr, *.livemd, *.markdown, *.md, *.mdown, *.mdwn, *.mdx, *.mkd, *.mkdn, *.mkdown, *.ronn, *.workbook
+out	Meson: *.meson.build, meson.build
+out	Nim: *.nim, *.nim.cfg, *.nimble, *.nimrod, *.nims
+out	Nix: *.nix
+out	Objective-C++: *.mm
+out	OCaml: *.eliom, *.eliomi, *.ml, *.ml4, *.mli, *.mll, *.mly
+out	Odin: *.odin
+out	OpenCL: *.cl.h
+out	Pascal: *.dpr, *.lpr, *.pas, *.pascal
+out	Perl: *.ack, *.al, *.cpanfile, *.makefile.pl, *.perl, *.ph, *.plh, *.plx, *.pm, *.psgi, *.rexfile, *.pl, *.p6
+out	PHP: *.aw, *.ctp, *.phakefile, *.php, *.php3, *.php4, *.php5, *.php_cs, *.php_cs.dist, *.phps, *.phpt, *.phtml
+out	PowerShell: *.ps1, *.psd1, *.psm1
+out	Properties: *.properties
+out	Protocol Buffers: *.proto
+out	Python: *.buck, *.build.bazel, *.gclient, *.gyp, *.gypi, *.lmi, *.py, *.py3, *.pyde, *.pyi, *.pyp, *.pyt, *.pyw, *.sconscript, *.sconstruct, *.snakefile, *.tac, *.workspace, *.wscript, *.wsgi, *.xpy, SConstruct
+out	R: *.expr-dist, *.R, *.r, *.rd, *.rprofile, *.rsx
+out	Racket: *.rkt, *.rktd, *.rktl, *.scrbl
+out	reStructuredText: *.rest, *.rest.txt, *.rst, *.rst.txt
+out	Ruby: *.appraisals, *.berksfile, *.brewfile, *.builder, *.buildfile, *.capfile, *.dangerfile, *.deliverfile, *.eye, *.fastfile, *.gemfile, *.gemfile.lock, *.gemspec, *.god, *.guardfile, *.irbrc, *.jarfile, *.jbuilder, *.mavenfile, *.mspec, *.podfile, *.podspec, *.pryrc, *.puppetfile, *.rabl, *.rb, *.rbuild, *.rbw, *.rbx, *.ru, *.snapfile, *.thor, *.thorfile, *.vagrantfile, *.watchr, Gemfile, Vagrantfile, Podfile, Brewfile
+out	Rust: *.rs, *.rs.in
+out	Sass: *.sass
+out	Scala: *.kojo, *.sbt, *.scala
+out	Scheme: *.sc, *.sch, *.scm, *.sld, *.sps, *.ss, *.sls
+out	SCSS: *.scss
+out	sed: *.sed
+out	Solidity: *.sol
+out	SQL: *.cql, *.mysql, *.psql, *.SQL, *.sql, *.tab, *.udf, *.viw
+out	Starlark: *.bazel, *.bzl
+out	Svelte: *.svelte
+out	SVG: *.SVG, *.svg
+out	Swift: *.swift
+out	Tcl/Tk: *.itk, *.tcl, *.tk
+out	TeX: *.aux, *.bbx, *.bib, *.bst, *.cbx, *.dtx, *.ins, *.lbx, *.ltx, *.mkii, *.mkiv, *.mkvi, *.sty, *.tex, *.cls
+out	Text: *.text, *.txt
+out	Thrift: *.thrift
+out	TOML: *.toml
+out	TypeScript: *.tsx, *.ts, *.mts, *.cts
+out	Vala: *.vala
+out	Verilog-SystemVerilog: *.sv, *.svh, *.v
+out	VHDL: *.VHD, *.vhd, *.VHDL, *.vhdl, *.vhf, *.vhi, *.vho, *.vhs, *.vht, *.vhw
+out	vim script: *.vim, .vimrc, _vimrc
+out	Visual Basic .NET: *.VB, *.vb, *.vbproj
+out	Vow: *.vow
+out	Vuejs Component: *.vue
+out	WebAssembly: *.wast, *.wat
+out	XML: *.adml, *.admx, *.ant, *.app.config, *.axml, *.classpath, *.csl, *.iml, *.ivy, *.jelly, *.kml, *.launch, *.natvis, *.nuspec, *.osm, *.plist, *.proj, *.props, *.rdf, *.resx, *.rss, *.storyboard, *.targets, *.tmlanguage, *.vcxproj, *.web.config, *.wsf, *.xib, *.xlf, *.xliff, *.XML, *.xml, *.xml.dist, *.xul
+out	XSD: *.XSD, *.xsd
+out	YAML: *.clang-format, *.clang-tidy, *.gemrc, *.glide.lock, *.mir, *.reek, *.rviz, *.sublime-syntax, *.syntax, *.yaml, *.yaml-tmlanguage, *.yml, *.yml.mysql
+out	Zig: *.zig
+out	zsh: *.zsh, .zshrc, .zshenv, .zprofile, .zlogin
+status	0
+# ours
+run	--nope
+status	1
+# ours
+run	--csv	d/plain
+status	0

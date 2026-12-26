@@ -1,6 +1,7 @@
 //! The diagnostic codes of the driver itself. `E4xxx` codes come from loading the files
-//! of a program (LANGUAGE.md 4.1) and from its packages (E4010 to E4069); the `E3xxx` codes here are about the chosen target;
+//! of a program (LANGUAGE.md 4.1) and from its packages (E4010 to E4089); the `E3xxx` codes here are about the chosen target;
 //! `E5050` is about what a program may reach, and `E5070` about what a test may in many orders of its threads.
+//! `E2700` and `E2701` are about the stack a program needs (`vow check --stack`), `E2709` about locks in an order.
 //! Codes are stable: never reuse or renumber one.
 
 /// An import that leads, through any chain of imports, back to the importing file.
@@ -67,6 +68,8 @@ pub const E_NO_LIBRARY: &str = "E4046";
 pub const E_NO_EXPORTS: &str = "E4050";
 /// `vow build --emit` of an `export` whose name cannot be one in C, or is that of another one there.
 pub const E_NAME_IN_C: &str = "E4051";
+/// A program that calls C and is built for Windows.
+pub const E_NO_C_ON_WINDOWS: &str = "E4070";
 /// A `test.` declaration that is not a `proc` returning `Bool`.
 pub const E_NOT_A_TEST: &str = "E4028";
 /// Fetching a git dependency failed.
@@ -80,6 +83,11 @@ pub const E_NOT_ALLOWED: &str = "E5050";
 /// A test that is to run in many orders of its threads (`vow test --schedules`), but reaches files, the network or
 /// something else outside, which are not the same each time.
 pub const E_ORDERS_OUTSIDE: &str = "E5070";
+
+/// `vow check --stack --most N`: a thread for which there is no bound.
+pub const E_STACK_UNBOUNDED: &str = "E2700";
+/// The same: one that may need more than that.
+pub const E_STACK_TOO_LARGE: &str = "E2701";
 
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
@@ -117,6 +125,8 @@ pub const ALL: &[(&str, &str)] = &[
     (E_NO_PAGE, "a program without the exports of a page, built for the web"),
     (E_NOT_ALLOWED, "a program or a dependency that reaches more of the system than an `allow` of `vow.pkg` lists"),
     (E_ORDERS_OUTSIDE, "a test for `vow test --schedules` that reaches the outside world"),
+    (E_STACK_UNBOUNDED, "a thread whose stack has no bound, with `vow check --stack --most`"),
+    (E_STACK_TOO_LARGE, "a thread that may need more stack than `vow check --stack --most` allows"),
     (E_FFI_NOT_ALLOWED, "an `extern \"C\" proc` in a file without a package or in a package without the line `ffi`"),
     (E_FFI_DEPENDENCY, "a dependency that calls C, without `ffi` in its `dep` line"),
     (E_NO_LIBRARY, "a library of C without a file for the target, or with two"),

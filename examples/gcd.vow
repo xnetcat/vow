@@ -2,7 +2,7 @@
 // specification in its result type, which its callers use.
 //
 // - `gcd(a, b)` terminates because the measure `a + b` decreases at each recursive call
-//   and stays non-negative. Arithmetic wraps, so `a + b` could overflow; the
+//   and stays non-negative. In a measure a sum that does not fit wraps around; the
 //   preconditions `a, b < 2^62` rule that out, and the kernel's solver proves both
 //   measure goals at each call with no help.
 // - The result type `Gcd(a, b)` is the specification: `0 < g`, `g <= a`, `g <= b`, and that

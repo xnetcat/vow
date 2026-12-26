@@ -1,0 +1,179 @@
+// A crash after every change of the disk while SQL runs: crash LOG SEEDS TURNS DIES. With DIES only the program ends there, with
+// nothing synced that was not, another one goes on with its files, and the power fails after a few changes of that one.
+import "std/sqlite.vow";
+import "std/env.vow";
+fn sql.is_text(ref v: sql.Value, ref x: Str) -> Bool {
+  match v {
+    text(s) => s == x,
+    null => false,
+    int(n) => false,
+    real(y) => false,
+    blob(b) => false,
+  }
+}
+proc did(ref c: sql.Conn, ref q: Str) -> Bool {
+  match sql.script(c, q) {
+    ok => true,
+    error(e) => {
+      Str.drop(sql.message(e));
+      false
+    },
+  }
+}
+proc number(ref c: sql.Conn, ref q: Str) -> i64 {
+  match sql.number(c, q, sql.none()) {
+    ok(n) => n,
+    error(e) => {
+      let s = sql.message(e);
+      print_line(Str.clone(s));
+      Str.drop(s);
+      -7
+    },
+  }
+}
+// How many transfers were reported as done; -1 if `own` and none of them by this program, that only found them.
+proc work(ref w: disk.World, wal: Bool, n: i64, own: Bool) -> i64 {
+  match sqlite.open_on(disk.fake(w, "a.db")) {
+    error(e) => {
+      Str.drop(sql.message(e));
+      -1
+    },
+    ok(c) => {
+      let mode = if wal { "pragma journal_mode=wal" } else { "pragma journal_mode=delete" };
+      let good = did(c, "pragma busy_timeout=0") && did(c, "pragma page_size=512") && did(c, mode);
+      Str.drop(mode);
+      let made = good
+        && did(
+          c,
+          "begin; create table if not exists acc(id integer primary key, n int not null check(n >= 0), pad text); create table if not exists log(id integer primary key, a int references acc, b int references acc, note text unique); create index if not exists acc_n on acc(n); insert into acc select value, 100, printf('%.*c', value * 90, 'x') from (with recursive v(value) as (select 1 union all select value+1 from v where value<9) select value from v) where not exists(select 1 from acc); commit",
+        );
+      let from = if made { number(c, "select count(*) from log") } else { 0 };
+      let done = if made && 0 <= from {
+        loop (j: i64 = from) -> i64 {
+          if j < from + n {
+            let a = i64.rem(j * 7, 9) + 1;
+            let b = i64.rem(j * 5 + 3, 9) + 1;
+            let q = $"begin immediate; update acc set n = n - 3, pad = substr(pad, 2) where id = {a}; update acc set n = n + 3, pad = pad || '{j}' where id = {b}; insert into log values({j}, {a}, {b}, 'transfer ' || {j}); delete from log where id = -1; commit";
+            let ok = did(c, q);
+            Str.drop(q);
+            if ok { continue(j + 1) } else { break(if own && j == from { -1 } else { j }) }
+          } else {
+            break(j)
+          }
+        }
+      } else {
+        -1
+      };
+      sql.close(c);
+      done
+    },
+  }
+}
+proc state(ref w: disk.World) -> i64 {
+  match sqlite.open_on(disk.fake(w, "a.db")) {
+    error(e) => {
+      let s = sql.message(e);
+      print_line(Str.clone(s));
+      Str.drop(s);
+      -9
+    },
+    ok(c) => {
+      did(c, "pragma busy_timeout=0");
+      let r = if number(c, "select count(*) from sqlite_schema") == 0 {
+        -1
+      } else {
+        let n = number(c, "select count(*) from log");
+        if number(c, "select sum(n) from acc") != 900 {
+          print_line("money is lost");
+          -2
+        } else if number(c, "select count(*) = coalesce(max(id) + 1, 0) from log") != 1 {
+          -3
+        } else if number(
+          c,
+          "select count(*) from log l join acc x on x.id = l.a where l.note = 'transfer ' || l.id"
+        ) != n {
+          -4
+        } else {
+          n
+        }
+      };
+      let ok = match sql.one(c, "pragma integrity_check", sql.none()) {
+        ok(v) => {
+          let good = sql.is_text(v, "ok");
+          sql.Value.free(v);
+          good
+        },
+        error(e) => {
+          let s = sql.message(e);
+          print_line(Str.clone(s));
+          Str.drop(s);
+          false
+        },
+      };
+      sql.close(c);
+      if ok { r } else { -5 }
+    },
+  }
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let ws = text.nth(args, 0, "0");
+  let ss = text.nth(args, 1, "1");
+  let ts = text.nth(args, 2, "4");
+  let ds = text.nth(args, 3, "0");
+  text.drop_list(args);
+  let wal = ws == "1";
+  let seeds = option.or(text.parse_i64(ss), 1);
+  let turns = option.or(text.parse_i64(ts), 6);
+  Str.drop(ws);
+  Str.drop(ss);
+  Str.drop(ts);
+  let dies = ds == "1";
+  Str.drop(ds);
+  let w = disk.world();
+  let d = work(w, wal, turns, false);
+  let all = disk.changes(w);
+  let s = state(w);
+  disk.world_drop(w);
+  print_line($"done {d}, state {s}, {all} changes");
+  let bad = for n in 0..all + 1 with bad: i64 = 0 {
+    for seed in 0..seeds with bad: i64 = bad {
+      let w = disk.world();
+      disk.stop_after(w, n);
+      let done = work(w, wal, turns, false);
+      let done = if dies {
+        disk.stop_after(w, if seed == 0 { -1 } else { i64.rem(seed * 5 + n, 23) });
+        // What it says is done has to be there too.
+        std.max(
+          done, if i64.and(seed, 1) == 0 { work(w, wal, 1, true) } else { std.min(state(w), -1) }
+        )
+      } else {
+        done
+      };
+      disk.crash(w, seed * 1000003 + n);
+      if i64.and(seed, 1) == 1 {
+        disk.stop_after(w, i64.and(seed * 7 + n, 7));
+        state(w);
+        disk.crash(w, seed + n)
+      }
+      let s = state(w);
+      // Before the first commit was reported there may be no tables, or empty ones.
+      // Each program may have ended between a commit and its report.
+      let most = std.max(done, 0) + if dies { 2 } else if done < 0 { 0 } else { 1 };
+      let good = (if done < 0 { -1 } else { done }) <= s && s <= most;
+      let after = if good { work(w, wal, 2, false) } else { 0 };
+      let s2 = if good { state(w) } else { 0 };
+      let fine = good && after == std.max(s, 0) + 2 && s2 == after;
+      if !fine {
+        print_line(
+          $"after change {n}, seed {seed}: {done} done, found {s}, went on to {after}, found {s2}"
+        )
+      }
+      disk.world_drop(w);
+      if fine { bad } else { bad + 1 }
+    }
+  };
+  print_line($"{bad} wrong");
+  if bad == 0 { 0 } else { 1 }
+}

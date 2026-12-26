@@ -11,8 +11,6 @@ links. The order within a part is not a schedule.
   server and the playground do not compare statements.
 - **The value of a first argument that a call leaves out is not compared with the text**, which does not say it. Both checkers check that
   the types fit it (LANGUAGE.md 9.6).
-- **A generic function that gives back a function which borrows is refused only when the program is built** (`E3003`). `vow check` looks at one
-  declaration at a time and accepts the call (LANGUAGE.md 7.2, rule 9).
 - **Lowering and the optimiser are tested, not proved.** They are tested against a reference interpreter
   with random programs; optimised code has no bounds checks, so a mistake can corrupt memory. The allocation of registers, the addresses in memory and the conditions are
   [checked in every build](internals/validate.md). The passes before it, what other machine instructions compute, and that each load and store is in bounds are not yet.
@@ -30,8 +28,10 @@ links. The order within a part is not a schedule.
   another name takes a `ghost let`.
 - **`f.unfold(1, 0)` may not have the type that one writes for it** where `f` calls itself and proves a condition: the proof in its type is not the
   one of a call in the program, and the two are not taken as equal (`E2002`). `auto` proves the same equation.
-- **No equality or order for every type.** `derive` writes them for a type, and containers and sorting take them as arguments; no
-  code can ask for "the" equality of a type parameter.
+- **The library asks for no instances yet.** `derive` writes an equality or an order for a type, and containers and sorting take them as arguments,
+  not by `where T: ..` (LANGUAGE.md 5.14).
+- **`u64` and `i128` have no instances,** so `a < b` and `a + b` are `u64.lt(a, b)` and `u64.try_add(a, b)`, and a function with `where T: std.Ord` does not take them.
+- **`std.Equal by derive` refuses a type with `derive (eq)` and a field `Box(P)`** for a refinement `P` (LANGUAGE.md 5.14 says what to write instead).
 
 ## The language
 
@@ -39,12 +39,10 @@ links. The order within a part is not a schedule.
   type for its environment in the logic, and has not been needed.
 - **Constants are numbers, texts, data and tables.** There is no list in a list and no `Array`. On ARM64, and below 32 KiB on every processor, a
   table is copied when the program starts. The compiler takes about 22 KB of memory for each element of one.
-- **`fn`s that call each other.** Procs do so in a group, `rec { .. }`. For `fn`s it needs one measure for all of them; one
-  function with a parameter that says which one is meant does the same today.
-- **Tail calls between procs** may grow the stack; only a proc's tail calls to itself are loops for certain.
-- **Universe polymorphism, indexed families, traits, other integer types.** Each
-  makes some programs longer or not expressible; none was needed by the programs so far.
-- **An explicit heap cell** is not in the library; recursive data types cover most of its uses.
+- **Narrow numbers in 64 bits.** A field with the type `u8` takes as much room as an `i64`; only `Bytes`, `I16s` and `I32s` hold them in less. `f32` is only in arrays of
+  vectors.
+- **An explicit heap cell, and a shared one that counts its owners,** are not in the library. Recursive data types and `std/arena.vow` cover most of
+  their uses.
 
 ## The library
 
@@ -64,24 +62,28 @@ links. The order within a part is not a schedule.
 
 ## Safety
 
-- **Arithmetic wraps.** An overflow that only makes a number wrong is accepted unless the program states
-  a bound, so a program is exactly as safe from it as its specification.
-- **A `proc` may loop for ever, deadlock or overflow the stack.** A `fn` cannot loop for ever; nothing
-  says the same of a server's loop or of channels. `vow test --schedules` looks for deadlocks in tests, in many orders of the threads or all.
+- **A test is no fact.** `a + b` that may not fit ends the program, but `auto` does not know after it that the sum did fit: say so with
+  `if i64.add_fits(a, b)`. A loop that counts something without a bound keeps its test in each round.
+- **A `proc` may loop for ever unless it says `ends`, may deadlock, and recursion without a bound may overflow the stack.** `vow check --ends`,
+  `--waits` and `--stack` name what has no reason. Locks of `std/order.vow` cannot be waited for in a circle; channels, cells and tokens have no order. Of the 3,453 procs of the library 2,262 have no known end: 682 of them, most in parsers (Markdown, HTTP, SQL, YAML, XML), have a
+  loop without a measure or call themselves, and the others call these. Freeing a channel is among them, so no program with channels ends by proof, and nothing says that a
+  waiting thread is woken. `vow test --schedules` looks for deadlocks in tests, in many orders of the threads or all.
 
 ## Targets
 
-- **No Windows, no BSD.** They need WebAssembly and a host. FreeBSD has its own numbers, structs and errors of system calls and no futex, so it needs a
+- **Windows** ([`internals/windows.md`](internals/windows.md)): a program there cannot call C, and there are no libraries for C. The first thing to settle is `c.long`,
+  which has 64 bits in the proofs and 32 in the C of Microsoft. There is no target for ARM64: `x28` or another register would have to hold the start of
+  the memory, and `system.rt` a second translation. Windows 11 on ARM64 runs the programs for x86-64.
+- **No BSD.** It needs WebAssembly and a host. FreeBSD has its own numbers, structs and errors of system calls and no futex, so it needs a
   translation as macOS has (`a64mac.rs`), and a machine for the tests: GitHub has none.
-- **Libraries for C** ([`FFI.md`](FFI.md#calling-vow-from-c)) have no threads, and there are none for Intel Macs.
+- **Libraries for C** ([`FFI.md`](FFI.md#calling-vow-from-c)) have no threads, and there are none for Intel Macs and Windows.
   An `export` has no structs, arrays or calls back. For more than one linear parameter there is no form either.
 - **32 GiB of memory at most on Intel Macs** ([`internals/macos-x86.md`](internals/macos-x86.md)).
 - **Programs for WASI have neither threads nor sockets**, because preview 1 has no way to start or open them, and **components have no
   streams, files or clocks**: they are for functions. Both would come with the interfaces of WASI 0.2 and 0.3.
 - **WebAssembly is not tested in Firefox**, and Safari only as Playwright's WebKit on a Mac.
-- **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without resumption, client certificates or
-  Ed25519, it does not ask whether a certificate was revoked, and it uses neither the AES nor the SHA instructions
-  of the processor.
+- **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without 0-RTT, a server
+  has one certificate, and a client learns that a certificate was revoked only from the server's own answer.
 - **The stack of a thread in WebAssembly** is chosen by the engine everywhere but in Node. Bun 1.4 can stand still for ever, inside of the engine,
   when a process starts and ends several programs with threads at the same time (about once in 700); one after the other works.
 
@@ -91,13 +93,19 @@ links. The order within a part is not a schedule.
   memory accesses.
 - **Straight-line code is vectorised four numbers at a time only with AVX2.** AVX-512 is not used. Divisions by unknown numbers are
   not vectorised, and floats are only added in another order by `std/sums.vow`.
+- **A quotient of 128 bits takes 64 steps** (`i128.divided`, also for `i128.mul_div`), where x86-64 has one instruction for 128 bits by 64.
 - **The register allocator parts a value's life only at calls.** Between them a value is in one place, and
   what memory holds is read again where two ways meet, if only one of them knows it: the length of a
   string after an append that may have made room.
 - **`trees` gains less from four processors than C and Rust do** (on x86-64), and threads allocate blocks above 256 KB under one lock.
 - **Blocks under 1 KB that a program has freed stay with it** until it allocates more than it ever had; only then are they merged, and only
   free space of 1 MiB in one piece goes back to the system. WebAssembly gives nothing back.
+- **The heap asks for pages of 2 MB, and Linux searches for them while the program waits.** That is what the kernel does for `MADV_HUGEPAGE` with its
+  usual setting (`transparent_hugepage/defrag` is `madvise`). Where the memory is scattered it finds none: on a machine with 9 of 23 GB free, but in pieces
+  of 1 MB at most, `vsort` with 50 MB of words took 13.8 s and 10,300 M cycles in the kernel, and with huge pages switched off for the process 2.4 s and
+  1,300 M. `/proc/buddyinfo` shows such a machine by zeros in its last two columns, and `compact_fail` in `/proc/vmstat` grows while a program runs. The heap could stop asking
+  when it did not get them.
 - **`view` of `std/ui.vow` builds the whole page again.** A small change on a large page costs five to ten times what
   hand-written DOM code costs. `std/ui/draw.vow` skips parts that did not change; `std/html.vow` has no way to say so.
-- **Interfaces of `std/ui/` have windows on macOS and Linux only.** There is no first picture from the server, and
+- **Interfaces of `std/ui/` are on pages, in the terminal, and in windows on macOS and Linux only.** On Windows `--window` is refused. There is no first picture from the server, and
   no field for formatted text or for files ([`UI.md`](UI.md#limits)).

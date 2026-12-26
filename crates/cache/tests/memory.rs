@@ -124,7 +124,13 @@ const SLOTS: &[&[&str]] = &[
         "rec { proc ping(n: size) -> i64 { pong(n - 1) } proc pong(n: i64) -> i64 { 1 } }",
         "rec { proc ping(n: i64) -> Bool { ? } proc pong(m: i64) -> i64 { ? } }",
         "rec { proc ping(n: i64) -> i64 { ping(n) } }",
+        "rec { fn ping(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { pong(n - 1) } } fn pong(n: i64) -> i64 decreases n { if n <= 0 { 1 } else { ping(n - 1) } } }",
+        "rec { fn ping(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { pong(n) } } fn pong(n: i64) -> i64 decreases n { if n <= 0 { 1 } else { ping(n - 1) } } }",
         "",
+    ],
+    &[
+        "fn known(n: i64) -> Eq(i64, pong(n), if n <= 0 { 1 } else { ping(n - 1) }) { pong.unfold(n) }",
+        "fn known(n: i64) -> Eq(i64, ping(0), 0) { ping.unfold(0) }",
     ],
     &[
         "proc play(n: i64) -> i64 { let a = ping(n); pong(a) }",

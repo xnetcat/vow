@@ -3,6 +3,8 @@
 //! deterministic generator). A multi-file fixture is mutated in either of its files. The binary must never panic or
 //! hang, must exit 0 or 1, and must never produce an output from a program whose check
 //! failed.
+// Not on Windows: this limits memory and time with a shell.
+#![cfg(unix)]
 
 mod common;
 use common::*;

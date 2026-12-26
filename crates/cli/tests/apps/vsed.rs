@@ -1,0 +1,155 @@
+use super::*;
+
+/// Lines of many kinds, more than are read at once; some with letters beyond ASCII, some with bytes that are no text.
+fn lines(count: usize, plain: bool) -> Vec<u8> {
+    let words: [&[u8]; 12] = [b"one", b"two", b"", b"b", b"aab", b"x", "é".as_bytes(), "日本".as_bytes(), b"o_n", b"-", b"\t", b"\xff"];
+    let (mut out, mut seed) = (Vec::new(), 7u64);
+    let mut random = |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    for _ in 0..count {
+        for _ in 0..[0, 1, 3, 9][random(4)] {
+            out.extend(words[random(if plain { 6 } else { 12 })]);
+            out.extend([b" ".as_slice(), b""][random(2)]);
+        }
+        out.push(b'\n');
+    }
+    out
+}
+
+#[test]
+fn vsed_prints_what_sed_prints() {
+    let (top, files) = place("vsed");
+    let exe = top.path("vsed");
+    build("vsed", &exe, &[]);
+    compare("vsed", &files, true, 1, || Command::new(&exe));
+    let module = top.path("vsed.wasm");
+    build("vsed", &module, &["--target", "wasm"]);
+    compare("vsed", &files, true, 4, || in_engine("node", &module));
+
+    // A script with one command does many lines at once, and says the same as when it goes line by line.
+    let say = |args: &[&str]| say(&mut Command::new(&exe), args, b"", &files);
+    std::fs::write(files.join("plain"), lines(20_000, true)).expect("a file");
+    std::fs::write(files.join("mixed"), lines(20_000, false)).expect("a file");
+    for expression in [
+        "one",
+        "o*",
+        "^",
+        "$",
+        "^$",
+        " *",
+        "\\s*$",
+        "[^o]*",
+        "\\bo",
+        "\\w*\\b",
+        ".",
+        "..$",
+        "\\(.\\)\\1",
+        "\\(o\\)\\(n\\)*",
+        "\\n",
+        "\\`o",
+        "é",
+    ] {
+        for (quick, slow) in [
+            (format!("s/{expression}/<&>/"), format!("{{s/{expression}/<&>/}}")),
+            (format!("s/{expression}/<&>/g"), format!("{{s/{expression}/<&>/g}}")),
+            (format!("s/{expression}//3g"), format!("{{s/{expression}//3g}}")),
+            (format!("/{expression}/d"), format!("{{/{expression}/d}}")),
+            (format!("/{expression}/!d"), format!("{{/{expression}/!d}}")),
+        ] {
+            for file in ["plain", "mixed"] {
+                assert!(say(&[&quick, file]) == say(&[&slow, file]), "{quick} {file}");
+            }
+        }
+        let quick = say(&["-n", &format!("s/{expression}/<&>/2p"), "mixed"]);
+        assert!(quick == say(&["-n", &format!("{{s/{expression}/<&>/2p}}"), "mixed"]), "{expression}");
+    }
+
+    // One line of 20 MB, and a file without any text in it.
+    let long = "word ".repeat(4_000_000);
+    std::fs::write(files.join("long"), &long).expect("a file");
+    assert!(say(&["s/word/W/g", "long"]).0 == "W ".repeat(4_000_000));
+    assert!(say(&["-E", "s/(w)(o)/\\2\\1/3999999g", "long"]).0.ends_with("word owrd owrd "));
+    let bytes: Vec<u8> = (0..1_000_000u32).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
+    std::fs::write(files.join("bytes"), &bytes).expect("a file");
+    let out = Command::new(&exe).args(["s/a/a/g;s/\\(.\\)x/\\1x/", "bytes"]).current_dir(&files).output().expect("start");
+    assert!(out.stdout == bytes);
+}
+
+#[test]
+#[cfg(unix)]
+fn vsed_changes_files_and_loses_none() {
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+    let (top, files) = place("vsed_edit");
+    let exe = top.path("vsed");
+    build("vsed", &exe, &[]);
+    let say = |args: &[&str]| say(&mut Command::new(&exe), args, b"", &files);
+    let write = |name: &str, text: &str| std::fs::write(files.join(name), text).expect("a file");
+    let read = |name: &str| std::fs::read_to_string(files.join(name)).expect("a file");
+    let names = || {
+        let mut v: Vec<String> =
+            std::fs::read_dir(&files).expect("a directory").map(|e| e.expect("a name").file_name().into_string().expect("text")).collect();
+        v.sort();
+        v
+    };
+
+    write("a", "one\ntwo");
+    write("b\nc", "one\n");
+    std::fs::set_permissions(files.join("a"), std::fs::Permissions::from_mode(0o640)).expect("rights");
+    assert_eq!(say(&["-i.old", "1s/one/1/;$s/$/!/", "a", "b\nc"]), (String::new(), String::new(), Some(0)));
+    assert_eq!((read("a"), read("b\nc")), ("1\ntwo!".into(), "1!\n".into()));
+    assert_eq!((read("a.old"), read("b\nc.old")), ("one\ntwo".into(), "one\n".into()));
+    assert_eq!(std::fs::metadata(files.join("a")).expect("a file").mode() & 0o777, 0o640);
+    assert_eq!(names(), ["a", "a.old", "b\nc", "b\nc.old"]);
+
+    // A link becomes a file, or with --follow-symlinks stays one.
+    symlink("a", files.join("link")).expect("a link");
+    assert_eq!(say(&["-i", "--follow-symlinks", "s/two/2/", "link"]).2, Some(0));
+    assert_eq!(read("a"), "1\n2!");
+    assert!(std::fs::symlink_metadata(files.join("link")).expect("a link").is_symlink());
+    assert_eq!(say(&["-i", "s/2/3/", "link"]).2, Some(0));
+    assert_eq!((read("a"), read("link")), ("1\n2!".into(), "1\n3!".into()));
+    assert!(std::fs::symlink_metadata(files.join("link")).expect("a file").is_file());
+
+    // What cannot be changed is named, and the rest is changed.
+    std::fs::create_dir(files.join("dir")).expect("a directory");
+    let (_, err, status) = say(&["-i", "s/1/one/", "dir", "none", "a"]);
+    assert_eq!(status, Some(4));
+    assert_eq!(err, "vsed: couldn't edit dir: not a regular file\nvsed: can't read none: No such file or directory\n");
+    assert_eq!(read("a"), "one\n2!");
+
+    // Killed at any time, it leaves the old text or the new one.
+    let old = "one word and another\n".repeat(400_000);
+    let new = old.replace("word", "WORD");
+    for wait in [0, 3, 10, 20, 40, 80] {
+        write("big", &old);
+        let mut child = Command::new(&exe).args(["-i", "s/word/WORD/", "big"]).current_dir(&files).spawn().expect("start");
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+        let _ = child.kill();
+        let _ = child.wait();
+        let now = read("big");
+        assert!(now == old || now == new, "after {wait} ms there are {} bytes", now.len());
+    }
+
+    // A script that never ends does when nobody reads what it prints.
+    for script in [":a;p;ba", ":a;=;ba", ":a;l;ba", ":a;i\\\nx\nba", ":a;w /dev/stdout\nba", ":a;R big\nN;P;ba"] {
+        for option in ["-n", "-u"] {
+            assert_eq!(unread(&mut Command::new(&exe), &[option, script, "big"], &files), Some(4), "{option} {script}");
+        }
+    }
+
+    // Nobody reads what it prints, and the disk is full.
+    let mut child =
+        Command::new(&exe).args(["p", "big"]).current_dir(&files).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start");
+    let mut first = [0; 10];
+    child.stdout.take().expect("an output").read_exact(&mut first).expect("ten bytes");
+    let out = child.wait_with_output().expect("the end");
+    assert_eq!((String::from_utf8_lossy(&out.stderr).as_ref(), out.status.success()), ("", false));
+    if cfg!(target_os = "linux") {
+        let full = std::fs::OpenOptions::new().write(true).open("/dev/full").expect("a device");
+        let out = Command::new(&exe).args(["p", "a"]).current_dir(&files).stdout(full).stderr(Stdio::piped()).output().expect("start");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "vsed: couldn't write: No space left on device\n");
+        assert_eq!(out.status.code(), Some(4));
+    }
+}

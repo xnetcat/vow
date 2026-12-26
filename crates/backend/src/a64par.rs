@@ -78,8 +78,8 @@ pub(crate) const GUARD: i64 = 128 << 10;
 const MAX_STACK: i64 = 256 << 20;
 /// The largest size of a page there is.
 const PAGE: i64 = 1 << 16;
-/// What [`probe`] makes sure of: more than the functions of libSystem called here need.
-const ROOM: i64 = 16 << 10;
+/// What [`probe`] makes sure of: more than the functions of libSystem called here need. `stack.rs` counts it, and what is pushed before.
+pub(crate) const ROOM: i64 = 16 << 10;
 
 // What all threads share, by its place in the state: the list of blocks, whether the pool was started,
 // and words that threads change often, each in a cache line of its own.
@@ -350,9 +350,6 @@ pub(crate) fn last_output(rt: &Runtime, asm: &mut Asm) {
 /// At the start of the program, after the memory was set up: the block of the first thread.
 pub(crate) fn start(rt: &mut Runtime, asm: &mut Asm) {
     let t = rt.threads();
-    if rt.linux() {
-        single_instructions(rt, asm);
-    }
     asm.mov_imm(1, t.bytes());
     rt.map(asm, 3); // PROT_READ | PROT_WRITE
     asm.jump_if(Cc::Hs, t.no_thread);
@@ -382,8 +379,8 @@ pub(crate) fn start(rt: &mut Runtime, asm: &mut Asm) {
 }
 
 /// Sets [`SINGLE`] from what the kernel put above the stack: the number of the arguments, these, 0, the environment, 0, and then
-/// pairs of a number and a value up to one with the number 0.
-fn single_instructions(rt: &Runtime, asm: &mut Asm) {
+/// pairs of a number and a value up to one with the number 0. `sp` is as it was when the program began.
+pub(crate) fn single_instructions(rt: &Runtime, asm: &mut Asm) {
     const AT_HWCAP: u64 = 16;
     const HWCAP_ATOMICS: u64 = 1 << 8;
     let (environment, pairs, done) = (asm.label(), asm.label(), asm.label());
@@ -463,7 +460,11 @@ pub(crate) fn routines(rt: &mut Runtime, asm: &mut Asm) {
     }
     asm.bind(t.no_thread);
     rt.flush_last(asm, false);
-    rt.complain(asm, b"cannot start a thread\n");
+    // `StackUse::for_the_code`: how long the text is, and the text.
+    asm.address(9, rt.thread_stack);
+    asm.put(load(Mem::X, 2, 9, 8));
+    asm.add_imm(1, 9, 16);
+    rt.write_error(asm);
     asm.mov_imm(0, 134);
     rt.exit(asm);
 }
@@ -766,8 +767,12 @@ fn blocks(rt: &mut Runtime, asm: &mut Asm) {
     asm.put(mov(0, 19));
     asm.jump(out);
 
-    // The stack: as large as that of the first thread may become.
+    // The stack: as large as it has to be, if that is known, else as that of the first thread may become.
     asm.bind(new);
+    let known = asm.label();
+    asm.address(9, rt.thread_stack);
+    asm.put(load(Mem::X, 20, 9, 0));
+    asm.jump_not_zero(20, known);
     asm.mov_imm(0, 3); // RLIMIT_STACK
     asm.add_imm(1, SP, 0);
     if rt.linux() {
@@ -781,6 +786,7 @@ fn blocks(rt: &mut Runtime, asm: &mut Asm) {
     asm.put(a64::select(Else::Same, 20, 20, 9, Cc::Lo));
     asm.add_imm(20, 20, PAGE - 1);
     asm.put(a64::logic_imm(Logic::And, 20, 20, -PAGE as u64));
+    asm.bind(known);
     asm.add_imm(1, 20, GUARD + t.bytes());
     rt.map(asm, 0); // PROT_NONE
     asm.jump_if(Cc::Hs, failed);

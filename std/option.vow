@@ -35,3 +35,18 @@ fn option.free(ghost T: Own, o: option.Owned(T), drop: (x: T) -> Unit) -> Unit {
     some(value) => drop(value),
   }
 }
+
+// ----- Sums that may not fit -----
+
+// `a + b`, `a - b` and `a * b`, or nothing if that is no `i64`.
+fn option.try_add(a: i64, b: i64) -> option.Option(i64) {
+  if i64.add_fits(a, b) { option.Option.some(a + b) } else { option.Option.none() }
+}
+
+fn option.try_sub(a: i64, b: i64) -> option.Option(i64) {
+  if i64.sub_fits(a, b) { option.Option.some(a - b) } else { option.Option.none() }
+}
+
+fn option.try_mul(a: i64, b: i64) -> option.Option(i64) {
+  if i64.mul_fits(a, b) { option.Option.some(a * b) } else { option.Option.none() }
+}

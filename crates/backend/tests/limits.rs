@@ -148,6 +148,7 @@ fn every_entry_point_handles_the_nesting_limit_on_a_small_stack() {
     });
 }
 
+#[cfg(unix)]
 #[test]
 fn print_exits_nonzero_when_stdout_is_unusable() {
     in_both_modes(|| {

@@ -1,0 +1,839 @@
+// Searches files, the input and directories, and prints what is found in the order of the names.
+import "print.vow";
+import "pkg:walk/walk.vow";
+import "std/fs.vow";
+import "std/io.vow";
+import "std/par.vow";
+import "std/task.vow";
+import "std/time.vow";
+
+// What all branches read. `stop`: nobody wants more.
+type vgrep.Job : Own { job(r: regex.Regex, words: vgrep.Words, o: vgrep.Options, stop: task.Stop) }
+
+proc vgrep.free_job(c: vgrep.Job) {
+  let job(r, words, o, stop) = c;
+  regex.free(r);
+  vgrep.free_words(words);
+  vgrep.free_options(o);
+  task.drop(stop);
+}
+
+// `lines` and `matches` in `searches` files of `bytes` bytes, `found` of which had one. `printed`: how many bytes were printed for
+// them. `ns`: the time.
+type vgrep.Stats {
+  stats(searches: i64, found: i64, bytes: i64, printed: i64, lines: i64, matches: i64, ns: i64),
+}
+
+fn vgrep.no_stats() -> vgrep.Stats { vgrep.Stats.stats(0, 0, 0, 0, 0, 0, 0) }
+
+fn vgrep.both(a: vgrep.Stats, b: vgrep.Stats) -> vgrep.Stats {
+  vgrep.Stats.stats(
+    a.searches + b.searches, a.found + b.found, a.bytes + b.bytes, a.printed + b.printed,
+    a.lines + b.lines, a.matches + b.matches, a.ns + b.ns
+  )
+}
+
+// ----- Where the output goes -----
+
+// The first branch writes, and the others hold what they have to print until those before them are ready. `any`: something was printed;
+// `gap`: what came first wants to be kept apart from what is before it. `errors`: what went wrong, in lines. `buffer`: for reading.
+type vgrep.Sink : Own {
+  sink(
+    w: option.Owned(io.Writer), held: vec.Vec(Str), any: Bool, gap: Bool, errors: Str,
+    stats: vgrep.Stats, buffer: Str
+  ),
+}
+
+proc vgrep.fresh(ref c: vgrep.Job) -> vgrep.Sink {
+  vgrep.Sink.sink(option.Owned.none(), vec.new(), false, false, "", vgrep.no_stats(), "")
+}
+
+fn vgrep.free_texts(v: vec.Vec(Str)) -> Unit { vec.free_all(v, fn(s) => Str.drop(s)) }
+
+// Prints `s`. A program behind a pipe that does not listen any more stops everything.
+proc vgrep.emit(ref c: vgrep.Job, k: vgrep.Sink, ref s: Str) -> vgrep.Sink {
+  let sink(w, held, any, gap, errors, stats, buffer) = k;
+  match w {
+    some(w) => {
+      let w = io.put(w, s);
+      if w.code != 0 { task.stop(c.stop) }
+      vgrep.Sink.sink(option.Owned.some(w), held, any, gap, errors, stats, buffer)
+    },
+    none => {
+      let n = vec.len(held);
+      let held = if 0 < n && Str.len(held[n - 1]) < 65536 {
+        let taken(held, last) = vec.pop(held);
+        vec.push(held, Str.concat(last, s))
+      } else {
+        vec.push(held, Str.clone(s))
+      };
+      vgrep.Sink.sink(option.Owned.none(), held, any, gap, errors, stats, buffer)
+    },
+  }
+}
+
+// What stands between the lines of two files.
+proc vgrep.between(ref c: vgrep.Job, k: vgrep.Sink) -> vgrep.Sink {
+  if c.o.heading {
+    vgrep.emit(c, k, "\n")
+  } else {
+    let line = Str.push(Str.clone(c.o.separator), 10);
+    let k = vgrep.emit(c, k, line);
+    Str.drop(line);
+    k
+  }
+}
+
+// What `b` holds is printed after `a`.
+proc vgrep.join(ref c: vgrep.Job, a: vgrep.Sink, b: vgrep.Sink) -> vgrep.Sink {
+  let sink(w, held, any, gap, errors, stats, buffer) = b;
+  Str.drop(buffer);
+  // Only the first branch has one.
+  match w {
+    none => {},
+    some(w) => {
+      let _ = io.finish(w);
+    },
+  }
+  let a = if a.any && any && gap { vgrep.between(c, a) } else { a };
+  let first = if a.any { a.gap } else { gap };
+  let a = a with {
+    any = a.any || any,
+    gap = first,
+    errors = json.push_all(a.errors, errors),
+    stats = vgrep.both(a.stats, stats),
+  };
+  if option.has(a.w) {
+    let a = loop (i: i64 = 0, a: vgrep.Sink = a) -> vgrep.Sink where 0 <= i {
+      if i < vec.len(held) { continue(i + 1, vgrep.emit(c, a, held[i])) } else { break(a) }
+    };
+    vgrep.free_texts(held);
+    a
+  } else {
+    let sink(w, own, any, gap, errors, stats, buffer) = a;
+    let own = if vec.len(own) == 0 {
+      vgrep.free_texts(own);
+      held
+    } else {
+      loop (i: i64 = 0, held: vec.Vec(Str) = held, own: vec.Vec(Str) = own) -> vec.Vec(Str)
+        where 0 <= i {
+        if i < vec.len(held) {
+          let taken(held, s) = vec.swap(held, i, "");
+          continue(i + 1, held, vec.push(own, s))
+        } else {
+          vgrep.free_texts(held);
+          break(own)
+        }
+      }
+    };
+    vgrep.Sink.sink(w, own, any, gap, errors, stats, buffer)
+  }
+}
+
+proc vgrep.failed(k: vgrep.Sink, ref name: Str, code: i64) -> vgrep.Sink {
+  let why = if code == walk.in_circles() {
+    "a link that leads to where it is in"
+  } else {
+    io.message(code)
+  };
+  let line = $"vgrep: {name}: {why}\n";
+  Str.drop(why);
+  k with { errors = json.push_all(k.errors, line) }
+}
+
+// ----- What is said about a file -----
+
+fn vgrep.put_time(out: Str, ns: i64) -> Str {
+  let out = vgrep.put_named(
+    vgrep.put_named(out, "{\"secs\":", i64.div(ns, 1000000000)), ",\"nanos\":",
+    i64.rem(ns, 1000000000)
+  );
+  let out = vgrep.put_named(out, ",\"human\":\"", i64.div(ns, 1000000000));
+  json.push_all(
+    time.push_padded(Str.push(out, '.'), i64.div(i64.rem(ns, 1000000000), 1000), 6), "s\"}"
+  )
+}
+
+// The first message of `--json` about a file.
+fn vgrep.begun(ref name: Str) -> Str {
+  json.push_all(
+    vgrep.put_text("{\"type\":\"begin\",\"data\":{\"path\":", name, 0, Str.len(name)), "}}\n"
+  )
+}
+
+// And the last one.
+fn vgrep.ended(ref name: Str, zero: i64, t: vgrep.Stats) -> Str {
+  let r = json.push_all(
+    vgrep.put_text("{\"type\":\"end\",\"data\":{\"path\":", name, 0, Str.len(name)),
+    ",\"binary_offset\":"
+  );
+  let r = json.push_all(
+    if zero < 0 { json.push_all(r, "null") } else { std.push_i64(r, zero) },
+    ",\"stats\":{\"elapsed\":"
+  );
+  let r = vgrep.put_named(
+    vgrep.put_time(r, t.ns), ",\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":",
+    t.bytes
+  );
+  let r = vgrep.put_named(
+    vgrep.put_named(r, ",\"bytes_printed\":", t.printed), ",\"matched_lines\":", t.lines
+  );
+  json.push_all(vgrep.put_named(r, ",\"matches\":", t.matches), "}}}\n")
+}
+
+// Prints lines of the file `name`, and what stands above them if they are the first ones.
+proc vgrep.deliver(
+  ref c: vgrep.Job, k: vgrep.Sink, ref name: Str, opened: Bool, ref s: Str
+) -> vgrep.Sink {
+  if Str.len(s) == 0 {
+    k
+  } else {
+    let k = if opened {
+      k
+    } else {
+      let gap = c.o.show == 0 && (c.o.heading || c.o.apart && vgrep.has_context(c.o) && !c.o.all);
+      let k = if k.any && gap {
+        vgrep.between(c, k)
+      } else {
+        k with { gap = if k.any { k.gap } else { gap } }
+      };
+      if c.o.show == 3 || c.o.heading && c.o.names {
+        let head = if c.o.show == 3 {
+          vgrep.begun(name)
+        } else {
+          Str.push(vgrep.put_name("", name, c.o.color), if c.o.null { 0 } else { 10 })
+        };
+        let k = vgrep.emit(c, k, head);
+        let n = Str.len(head);
+        Str.drop(head);
+        let stats = k.stats with { printed = k.stats.printed + n };
+        k with { stats = stats }
+      } else {
+        k
+      }
+    };
+    let k = vgrep.emit(c, k, s);
+    let stats = k.stats with { printed = k.stats.printed + Str.len(s) };
+    k with { any = true, stats = stats }
+  }
+}
+
+// `zero`: the place of the first zero byte, or -1. `given`: the file was left because of it. `code`: why reading ended, or 0.
+type vgrep.Read : Own {
+  read(k: vgrep.Sink, p: vgrep.Put, zero: i64, given: Bool, bytes: i64, code: i64),
+}
+
+// Prints what is still to be said about a file. `printed`: how many bytes were printed before it. `start`: when the search began.
+proc vgrep.close(
+  ref c: vgrep.Job, x: vgrep.Read, ref name: Str, printed: i64, start: i64
+) -> vgrep.Sink {
+  let read(k, p, zero, given, bytes, code) = x;
+  let k = if code == 0 { k } else { vgrep.failed(k, name, code) };
+  let at = p.at;
+  if given {
+    vgrep.free_put(p);
+    // What was printed before the zero byte came has to be explained, or closed.
+    let t = vgrep.Stats.stats(
+      1, 1, bytes, k.stats.printed - printed, at.lines, if c.o.invert { 0 } else { at.matches },
+      if start == 0 { 0 } else { time.monotonic() - start }
+    );
+    let line = if !at.opened {
+      ""
+    } else if c.o.show == 0 {
+      let s = if c.o.names { json.push_all(vgrep.put_name("", name, c.o.color), ": ") } else { "" };
+      json.push_all(
+        vgrep.put_named(
+          s,
+          "WARNING: stopped searching binary file after match (found \"\\0\" byte around offset ",
+          zero
+        ),
+        ")\n"
+      )
+    } else if c.o.show == 3 {
+      vgrep.ended(
+        name, zero,
+        vgrep.Stats.stats(
+          1, 1, bytes, k.stats.printed - printed, at.lines, if c.o.invert { 0 } else { at.matches },
+          if start == 0 { 0 } else { time.monotonic() - start }
+        ),
+      )
+    } else {
+      ""
+    };
+    let k = if Str.len(line) == 0 { k } else { vgrep.emit(c, k, line) };
+    Str.drop(line);
+    if at.opened { k with { stats = vgrep.both(k.stats, t with { printed = 0 }) } } else { k }
+  } else {
+    let k = vgrep.deliver(c, k, name, at.opened, p.out);
+    vgrep.free_put(p);
+    let show = c.o.show;
+    let line = if at.lines != 0 && show == 1 || at.lines == 0 && show == 4 {
+      Str.push(vgrep.put_name("", name, c.o.color), if c.o.null { 0 } else { 10 })
+    } else if show == 2 && (0 < at.lines || c.o.zero) {
+      let s = if c.o.names {
+        Str.push(vgrep.put_name("", name, c.o.color), if c.o.null { 0 } else { ':' })
+      } else {
+        ""
+      };
+      Str.push(std.push_i64(s, if c.o.each && !c.o.invert { at.matches } else { at.lines }), 10)
+    } else if show == 0 && 0 <= zero && 0 < at.lines {
+      let s = if c.o.names { json.push_all(vgrep.put_name("", name, c.o.color), ": ") } else { "" };
+      json.push_all(
+        vgrep.put_named(s, "binary file matches (found \"\\0\" byte around offset ", zero), ")\n"
+      )
+    } else {
+      ""
+    };
+    let k = if Str.len(line) == 0 { k } else { vgrep.emit(c, k, line) };
+    Str.drop(line);
+    if show == 5 && 0 < at.lines && !c.o.stats { task.stop(c.stop) }
+    let found = 0 < at.lines;
+    let t = vgrep.Stats.stats(
+      1, if found { 1 } else { 0 }, bytes, k.stats.printed - printed, at.lines,
+      if c.o.invert { 0 } else { at.matches }, if start == 0 { 0 } else { time.monotonic() - start }
+    );
+    let k = if show == 3 && found {
+      let last = vgrep.ended(name, zero, t);
+      let k = vgrep.emit(c, k, last);
+      Str.drop(last);
+      k
+    } else {
+      k
+    };
+    if show == 3 && !found {
+      k
+    } else {
+      k with { stats = vgrep.both(k.stats, t with { printed = 0 }) }
+    }
+  }
+}
+
+// ----- Reading -----
+
+type vgrep.Both : Own { both(k: vgrep.Sink, p: vgrep.Put) }
+
+// Prints what is held back.
+proc vgrep.push_out(k: vgrep.Sink) -> vgrep.Sink {
+  let sink(w, held, any, gap, errors, stats, buffer) = k;
+  let w = match w {
+    some(w) => option.Owned.some(io.push_out(w)),
+    none => option.Owned.none(io.Writer),
+  };
+  vgrep.Sink.sink(w, held, any, gap, errors, stats, buffer)
+}
+
+fn vgrep.room() -> i64 { 262144 }
+
+// The place behind the last line feed of `s` between `lo` and `i`, or -1.
+fn vgrep.after_last(ref s: Str, i: i64, lo: i64) -> i64 {
+  let at = vgrep.line_start(s, i, lo);
+  if at == lo && (at < 1 || text.byte_at(s, at - 1) != 10) { -1 } else { at }
+}
+
+// `s` without its first `n` bytes.
+proc vgrep.drop_front(s: Str, n: i64) -> Str {
+  if Str.len(s) <= n {
+    text.clear(s)
+  } else if n <= 0 {
+    s
+  } else {
+    let rest = text.slice(s, n, Str.len(s));
+    let s = Str.concat(text.clear(s), rest);
+    Str.drop(rest);
+    s
+  }
+}
+
+fn vgrep.moved_spans(
+  ref v: vec.Vec(i64), ref made: Str, n: i64, i: i64, x: vec.Vec(i64)
+) -> vec.Vec(i64)
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) - 2 {
+    let x = if n <= v[i] {
+      vec.push(vec.push(vec.push(x, v[i] - n), v[i + 1] - n), v[i + 2])
+    } else {
+      x
+    };
+    vgrep.moved_spans(v, made, n, i + 3, x)
+  } else {
+    x
+  }
+}
+
+// The state for a text whose first `n` bytes are taken away.
+fn vgrep.moved(ref o: vgrep.Options, x: vgrep.Out, ref s: Str, n: i64) -> vgrep.Out {
+  let out(p, spans, made) = x;
+  let at = p.at;
+  let number = if o.numbers { at.number + search.count(s, 10, at.counted, n) } else { at.number };
+  let at = at with {
+    base = at.base + n,
+    number = number,
+    counted = 0,
+    done = at.done - n,
+    cursor = at.cursor - n,
+  };
+  let p = p with { at = at };
+  if vec.len(spans) == 0 {
+    vgrep.Out.out(p, spans, made)
+  } else {
+    let v = vgrep.moved_spans(spans, made, n, 0, vec.new());
+    let _ = vec.drop(spans);
+    vgrep.Out.out(p, v, made)
+  }
+}
+
+// How a text is read. `named`: it was an argument, and not found in a directory. `live`: it is printed as it comes. `size`: that of a file
+// that will not have more, or -1. `skip`: the first line belongs to somebody else. `hi`: the last line that counts begins before this
+// place.
+type vgrep.How { how(named: Bool, live: Bool, size: i64, skip: Bool, hi: i64) }
+
+fn vgrep.far() -> i64 { 4611686018427387904 }
+
+// `s` is the buffer for the next file.
+// The first line, which ends before `from`, belongs to somebody else.
+fn vgrep.begun_at(x: vgrep.Out, from: i64) -> vgrep.Out {
+  let out(p, spans, made) = x;
+  let at = p.at with { counted = from, cursor = from };
+  vgrep.Out.out(p with { at = at }, spans, made)
+}
+
+proc vgrep.read_all(
+  ref o: vgrep.Options, k: vgrep.Sink, s: Str, x: vgrep.Out, zero: i64, given: Bool, bytes: i64,
+  code: i64
+) -> vgrep.Read {
+  let out(p, spans, made) = x;
+  // The lines of a piece are counted to its end, for the pieces after it.
+  let p = if p.at.marking && o.numbers && p.at.counted < p.at.cursor {
+    let at = p.at with { number = p.at.number + search.count(s, 10, p.at.counted, p.at.cursor) };
+    p with { at = at }
+  } else {
+    p
+  };
+  vec.drop(spans);
+  Str.drop(made);
+  let sink(w, held, any, gap, errors, stats, old) = k;
+  Str.drop(old);
+  let k = vgrep.Sink.sink(w, held, any, gap, errors, stats, text.clear(s));
+  vgrep.Read.read(k, p, zero, given, bytes, code)
+}
+
+// The place of the first zero byte in the file, which is `zero` if it is known; else one between `from` and `end` in `s`, or -1.
+fn vgrep.zero_in(ref c: vgrep.Job, ref s: Str, from: i64, end: i64, base: i64, zero: i64) -> i64 {
+  if c.o.binary < 2 && zero < 0 {
+    let at = option.or(search.byte(s, 0, from), -1);
+    if at < 0 || end <= at { -1 } else { base + at }
+  } else {
+    zero
+  }
+}
+
+fn vgrep.hushed(x: vgrep.Out, hush: Bool) -> vgrep.Out {
+  let out(p, spans, made) = x;
+  let at = p.at with { hush = hush };
+  vgrep.Out.out(p with { at = at }, spans, made)
+}
+
+// Searches what comes from `h`, a piece of whole lines after the other. The U+FEFF that may stand at the beginning of a file belongs to no line,
+// and no offset counts it.
+proc vgrep.stream(
+  ref c: vgrep.Job, k: vgrep.Sink, ref h: io.Handle, ref name: Str, how: vgrep.How, base: i64,
+  marking: Bool
+) -> vgrep.Read {
+  let sink(w, held, any, gap, errors, stats, buffer) = k;
+  let k = vgrep.Sink.sink(w, held, any, gap, errors, stats, "");
+  // `from`: where the lines begin that were not searched; `old`: there is no line feed between it and there.
+  loop (
+    s: Str = text.clear(buffer), x: vgrep.Out = vgrep.no_out(vgrep.start(c.o, base, marking)),
+    k: vgrep.Sink = k, from: i64 = 0, old: i64 = 0, skip: Bool = how.skip, zero: i64 = -1,
+    first: Bool = base == 0 && !how.skip
+  ) -> vgrep.Read {
+    match io.read_text_once(h, s, vgrep.room()) {
+      error(s, code) => {
+        if code == io.interrupted() {
+          continue(s, x, k, from, old, skip, zero, first)
+        } else {
+          let bytes = x.p.at.base;
+          break(vgrep.read_all(c.o, k, s, x, zero, false, bytes, code))
+        }
+      },
+      ok(s, count) => if first && count != 0 && Str.len(s) < 3 && text.starts_with("\u{feff}", s) {
+        continue(s, x, k, from, old, skip, zero, true)
+      } else {
+        let s = if first && text.starts_with(s, "\u{feff}") { vgrep.drop_front(s, 3) } else { s };
+        let n = Str.len(s);
+        let base = x.p.at.base;
+        let all = count == 0 || 0 < how.size && how.size <= base + n;
+        let from = if skip { option.or(text.find_byte(s, 10, 0), -2) + 1 } else { from };
+        if from < 0 && !all {
+          // The first line, which belongs to somebody else, is longer than this.
+          let x = vgrep.moved(c.o, x, s, n);
+          continue(text.clear(s), x, k, 0, 0, true, zero, false)
+        } else if from < 0 || how.hi <= base + from {
+          break(vgrep.read_all(c.o, k, s, x, zero, false, base + n, 0))
+        } else if !all && !how.live && how.hi == vgrep.far() && n < vgrep.room() {
+          // Most files end here, and then the search needs to be begun only once.
+          continue(s, x, k, from, from, false, zero, false)
+        } else {
+          let last = all || how.hi <= base + n;
+          let old = std.max(old, from);
+          let end = if all {
+            n
+          } else if last {
+            option.or(text.find_byte(s, 10, std.max(old, how.hi - 1 - base)), -2) + 1
+          } else {
+            vgrep.after_last(s, n, old)
+          };
+          if end < 0 {
+            // The line is longer.
+            continue(s, x, k, from, n, false, zero, false)
+          } else {
+            // A text of one piece is only looked through for a zero byte if there is something in it.
+            let single = all && base == 0 && !x.p.at.printed && c.o.show != 4;
+            let now = if single { -1 } else { vgrep.zero_in(c, s, from, end, base, zero) };
+            if 0 <= now && c.o.binary == 0 && !how.named {
+              break(vgrep.read_all(c.o, k, s, x, now, true, now, 0))
+            } else {
+              let x = if skip { vgrep.begun_at(x, from) } else { x };
+              let x = vgrep.search(
+                c.r, c.words, c.o, vgrep.hushed(x, c.o.show == 0 && 0 <= now), name, s, from, end
+              );
+              let now = if single && x.p.at.lines != 0 {
+                vgrep.zero_in(c, s, from, end, base, zero)
+              } else {
+                now
+              };
+              if single && 0 <= now && c.o.binary == 0 && !how.named {
+                break(vgrep.read_all(c.o, k, s, x, now, true, now, 0))
+              } else {
+                let out(p, spans, made) = x;
+                // All of a text of one piece is binary, or nothing.
+                let p = if single && 0 <= now && c.o.show == 0 {
+                  let at = p.at;
+                  let put(out, marks, _) = p;
+                  vgrep.Put.put(text.clear(out), vec.truncate(marks, 0, fn(x) => Unit.unit), at)
+                } else {
+                  p
+                };
+                let x = vgrep.Out.out(p, spans, made);
+                let stop = x.p.at.stop;
+                if last || stop {
+                  let bytes = if 0 <= now && c.o.show == 3 {
+                    now
+                  } else if stop && 0 <= c.o.limit {
+                    x.p.at.last
+                  } else {
+                    base + end
+                  };
+                  break(vgrep.read_all(c.o, k, s, x, now, false, bytes, 0))
+                } else {
+                  let out(p, spans, made) = x;
+                  let size = Str.len(p.out);
+                  let safe = how.live || how.named && !marking || 2 <= c.o.binary && !marking;
+                  let both(k, p) = if safe && 0 < size && (how.live || 65536 <= size) {
+                    let put(out, marks, at) = p;
+                    let k = vgrep.deliver(c, k, name, at.opened, out);
+                    let k = if how.live { vgrep.push_out(k) } else { k };
+                    vgrep.Both.both(
+                      k, vgrep.Put.put(text.clear(out), marks, at with { opened = true })
+                    )
+                  } else {
+                    vgrep.Both.both(k, p)
+                  };
+                  let x = vgrep.Out.out(p, spans, made);
+                  let keep = if 0 < c.o.before {
+                    std.min(vgrep.lines_before(s, end, c.o.before, std.max(0, x.p.at.done)), end)
+                  } else {
+                    end
+                  };
+                  let x = vgrep.moved(c.o, x, s, keep);
+                  let s = vgrep.drop_front(s, keep);
+                  if task.stopped(c.stop) {
+                    break(vgrep.read_all(c.o, k, s, x, now, false, base + end, 0))
+                  } else {
+                    continue(s, x, k, end - keep, end - keep, false, now, false)
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+    }
+  }
+}
+
+// ----- Large files -----
+
+// How many bytes one processor searches, and how many such pieces are held at once.
+fn vgrep.grain() -> i64 { 4194304 }
+fn vgrep.round() -> i64 { 64 }
+
+// The text with the numbers of its lines, of which the first one is `first`.
+fn vgrep.numbered(
+  ref out: Str, ref marks: vec.Vec(i64), first: i64, from: i64, i: i64, r: Str
+) -> Str
+  where 0 <= i decreases vec.len(marks) - i {
+  if i < vec.len(marks) - 1 {
+    let at = marks[i];
+    let r = std.push_i64(text.append_range(r, out, from, at), first + marks[i + 1]);
+    vgrep.numbered(out, marks, first, at, i + 2, r)
+  } else {
+    text.append_range(r, out, from, Str.len(out))
+  }
+}
+
+proc vgrep.no_piece(ref c: vgrep.Job, k: vgrep.Sink, code: i64) -> vgrep.Read {
+  vgrep.Read.read(k, vgrep.nothing(vgrep.start(c.o, 0, true)), -1, false, 0, code)
+}
+
+// The bytes from `lo` to `hi` of what is behind the first `front` bytes of a file.
+proc vgrep.piece(
+  ref c: vgrep.Job, ref path: Str, named: Bool, lo: i64, hi: i64, front: i64
+) -> vgrep.Read {
+  let k = vgrep.fresh(c);
+  if task.stopped(c.stop) {
+    vgrep.no_piece(c, k, 0)
+  } else {
+    match fs.open(path) {
+      error(code) => vgrep.no_piece(c, k, code),
+      ok(h) => {
+        // One byte more in front: if that is a line feed, a line begins at `lo`.
+        let base = std.max(0, lo - 1);
+        let r = match fs.seek(h, if lo == 0 { 0 } else { base + front }) {
+          error(code) => vgrep.no_piece(c, k, code),
+          ok(_) => vgrep.stream(
+            c, k, h, path, vgrep.How.how(named, false, -1, 0 < lo, hi), base, true
+          ),
+        };
+        io.close(h);
+        r
+      },
+    }
+  }
+}
+
+proc vgrep.free_read(x: vgrep.Read) {
+  let read(k, p, _, _, _, _) = x;
+  vgrep.free_put(p);
+  let sink(w, held, _, _, errors, _, buffer) = k;
+  match w {
+    none => {},
+    some(w) => {
+      let _ = io.finish(w);
+    },
+  }
+  vgrep.free_texts(held);
+  Str.drop(errors);
+  Str.drop(buffer);
+}
+
+proc vgrep.reversed(v: vec.Vec(vgrep.Read)) -> vec.Vec(vgrep.Read) {
+  loop (v: vec.Vec(vgrep.Read) = v, r: vec.Vec(vgrep.Read) = vec.new()) -> vec.Vec(vgrep.Read) {
+    if 0 < vec.len(v) {
+      let taken(v, x) = vec.pop(v);
+      continue(v, vec.push(r, x))
+    } else {
+      vec.drain(v, proc(x) => vgrep.free_read(x));
+      break(r)
+    }
+  }
+}
+
+proc vgrep.poured(a: vec.Vec(vgrep.Read), b: vec.Vec(vgrep.Read)) -> vec.Vec(vgrep.Read) {
+  loop (b: vec.Vec(vgrep.Read) = vgrep.reversed(b), a: vec.Vec(vgrep.Read) = a) -> vec.Vec(
+    vgrep.Read
+  ) {
+    if 0 < vec.len(b) {
+      let taken(b, x) = vec.pop(b);
+      continue(b, vec.push(a, x))
+    } else {
+      vec.drain(b, proc(x) => vgrep.free_read(x));
+      break(a)
+    }
+  }
+}
+
+// The state of a file after some of its pieces. `zero`, `given`, `bytes` and `code` as in `Read`.
+type vgrep.Sum : Own {
+  sum(k: vgrep.Sink, at: vgrep.At, zero: i64, given: Bool, bytes: i64, code: i64),
+}
+
+proc vgrep.add_piece(ref c: vgrep.Job, a: vgrep.Sum, x: vgrep.Read, ref name: Str) -> vgrep.Sum {
+  let sum(k, at, zero, given, bytes, code) = a;
+  let read(k2, p, zero2, given2, bytes2, code2) = x;
+  let sink(w, held, _, _, errors, _, buffer) = k2;
+  match w {
+    none => {},
+    some(w) => {
+      let _ = io.finish(w);
+    },
+  }
+  vgrep.free_texts(held);
+  Str.drop(errors);
+  Str.drop(buffer);
+  let put(out, marks, b) = p;
+  let enough = vgrep.one_is_enough(c.o) || at.hush;
+  let r = if given || code != 0 || at.lines != 0 && enough || at.stop {
+    vgrep.Sum.sum(k, at, zero, given, bytes, code)
+  } else if given2 || code2 != 0 {
+    vgrep.Sum.sum(k, at, if given2 { zero2 } else { zero }, given2, bytes, code2)
+  } else {
+    let k = if at.hush {
+      k
+    } else if vec.len(marks) == 0 {
+      vgrep.deliver(c, k, name, at.opened, out)
+    } else {
+      let s = vgrep.numbered(out, marks, at.number, 0, 0, "");
+      let k = vgrep.deliver(c, k, name, at.opened, s);
+      Str.drop(s);
+      k
+    };
+    vgrep.Sum.sum(
+      k,
+      at with {
+        number = at.number + b.number,
+        lines = at.lines + b.lines,
+        matches = at.matches + b.matches,
+        opened = at.opened || 0 < Str.len(out),
+        hush = at.hush || 0 <= zero2 && c.o.show == 0,
+      },
+      if zero < 0 { zero2 } else { zero }, false, bytes2, 0
+    )
+  };
+  Str.drop(out);
+  vec.drop(marks);
+  r
+}
+
+// A file of `size` bytes, whose pieces are searched at the same time. `front`: how many bytes at its beginning do not count.
+proc vgrep.in_pieces(
+  ref c: vgrep.Job, k: vgrep.Sink, ref path: Str, size: i64, named: Bool, front: i64
+) -> vgrep.Read {
+  let count = i64.div(size, vgrep.grain());
+  let r = loop (
+    lo: i64 = 0, a: vgrep.Sum = vgrep.Sum.sum(k, vgrep.start(c.o, 0, false), -1, false, 0, 0)
+  ) -> vgrep.Sum {
+    if count <= lo || a.given || a.code != 0 || a.at.lines != 0 && vgrep.one_is_enough(c.o)
+      || task.stopped(c.stop) {
+      break(a)
+    } else {
+      let hi = std.min(lo + vgrep.round(), count);
+      let v = par.blocks(
+        path, lo, hi, 1,
+        proc(ref path, lo, hi) => {
+          vec.push(
+            vec.new(vgrep.Read),
+            vgrep.piece(
+              c, path, named, lo * vgrep.grain(),
+              if hi == count { vgrep.far() } else { hi * vgrep.grain() }, front
+            ),
+          )
+        },
+        proc(a, b) => vgrep.poured(a, b)
+      );
+      let n = vec.len(v);
+      let a = loop (v: vec.Vec(vgrep.Read) = vgrep.reversed(v), a: vgrep.Sum = a) -> vgrep.Sum {
+        if 0 < vec.len(v) {
+          let taken(v, x) = vec.pop(v);
+          continue(v, vgrep.add_piece(c, a, x, path))
+        } else {
+          vec.drain(v, proc(x) => vgrep.free_read(x));
+          break(a)
+        }
+      };
+      continue(hi, a)
+    }
+  };
+  let sum(k, at, zero, given, bytes, code) = r;
+  vgrep.Read.read(k, vgrep.nothing(at), zero, given, bytes, code)
+}
+
+// ----- Files -----
+
+type vgrep.Known { known(plain: Bool, size: i64) }
+
+proc vgrep.in_handle(
+  ref c: vgrep.Job, k: vgrep.Sink, ref h: io.Handle, ref name: Str, named: Bool
+) -> vgrep.Sink {
+  let start = if c.o.show == 3 || c.o.stats { time.monotonic() } else { 0 };
+  let printed = k.stats.printed;
+  let metadata = fs.metadata_of_handle(h);
+  let known(plain, size) = match metadata {
+    ok(kind, size, _, _) => vgrep.Known.known(kind == fs.file(), size),
+    error(_) => vgrep.Known.known(false, 0),
+  };
+  if 0 <= c.o.most && c.o.most < size && plain && !named {
+    k
+  } else {
+    let whole = name != "<stdin>" && plain && 2 * vgrep.grain() <= size && !vgrep.has_context(c.o)
+      && c.o.limit < 0;
+    let x = if whole {
+      let front = match io.read_text_once(h, "", 3) {
+        ok(s, _) => {
+          let r = if text.starts_with(s, "\u{feff}") { 3 } else { 0 };
+          Str.drop(s);
+          r
+        },
+        error(s, _) => {
+          Str.drop(s);
+          0
+        },
+      };
+      vgrep.in_pieces(c, k, name, size, named, front)
+    } else {
+      vgrep.stream(
+        c, k, h, name,
+        vgrep.How.how(named, !plain, if plain { size } else { -1 }, false, vgrep.far()), 0, false
+      )
+    };
+    vgrep.close(c, x, name, printed, start)
+  }
+}
+
+proc vgrep.in_file(ref c: vgrep.Job, k: vgrep.Sink, ref path: Str, named: Bool) -> vgrep.Sink {
+  match fs.open(path) {
+    error(code) => vgrep.failed(k, path, code),
+    ok(h) => {
+      let k = vgrep.in_handle(c, k, h, path, named);
+      io.close(h);
+      k
+    },
+  }
+}
+
+proc vgrep.in_input(ref c: vgrep.Job, k: vgrep.Sink) -> vgrep.Sink {
+  match io.stdin() {
+    error(code) => vgrep.failed(k, "<stdin>", code),
+    ok(h) => {
+      let k = vgrep.in_handle(c, k, h, "<stdin>", true);
+      io.close(h);
+      k
+    },
+  }
+}
+
+// ----- Directories -----
+
+proc vgrep.visit(ref c: vgrep.Job, k: vgrep.Sink, ref path: Str, at: walk.Place) -> vgrep.Sink {
+  if at.kind == fs.file() { vgrep.in_file(c, k, path, false) } else { k }
+}
+
+// The name of a file, for `--files`.
+proc vgrep.name(ref c: vgrep.Job, k: vgrep.Sink, ref path: Str, at: walk.Place) -> vgrep.Sink {
+  let fits = at.kind == fs.file() && (
+    c.o.most < 0 || at.depth == 0 || match fs.metadata(path) {
+      ok(_, size, _, _) => size <= c.o.most,
+      error(_) => true,
+    }
+  );
+  if fits {
+    let line = Str.push(vgrep.put_name("", path, c.o.color), if c.o.null { 0 } else { 10 });
+    let k = if c.o.show == 5 { k } else { vgrep.emit(c, k, line) };
+    Str.drop(line);
+    if c.o.show == 5 { task.stop(c.stop) }
+    let stats = k.stats with { lines = k.stats.lines + 1 };
+    k with { stats = stats }
+  } else {
+    k
+  }
+}

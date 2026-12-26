@@ -38,8 +38,18 @@ fn tested(value: Expr, span: Span, spent: &mut Spent, rest: impl FnOnce(&Expr) -
     Expr { kind: ExprKind::Block(Block { stmts: vec![first], tail }), span }
 }
 
-/// Whether `a == b` is a comparison of numbers whatever the types of names are.
+/// Whether `a == b` is a comparison of numbers whatever the types of names are: `a + b` is one of them only if `a` or `b`
+/// can be nothing else.
 pub fn is_number(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Neg { .. } => true,
+        ExprKind::Binary { operands, .. } => is_arithmetic(e) && operands.iter().any(is_number),
+        _ => false,
+    }
+}
+
+/// Whether `e` is a sum, a difference or a product, or a number.
+pub fn is_arithmetic(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Int(_) | ExprKind::Neg { .. } => true,
         ExprKind::Binary { ops, .. } => ops.iter().all(|(op, _)| op.level() != Level::Comparison),

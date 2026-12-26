@@ -119,6 +119,11 @@ impl Origins {
         words.map(|at| self.word(STACK + at).map_or(nothing, |w| w.from | self.spread)).fold(0, |x, y| x | y)
     }
 
+    /// Whether the code has put something into all words of the stack that these bytes are in.
+    pub(crate) fn has_put(&self, at: i64, bytes: u16) -> bool {
+        self.spread != 0 || (at & !7..at + i64::from(bytes)).step_by(8).all(|at| self.word(STACK + at).is_some())
+    }
+
     /// All words of the stack that are known.
     fn whole_stack(&self) -> Set {
         self.words.iter().filter(|w| on_stack(w.cell)).fold(self.spread, |x, w| x | w.from)

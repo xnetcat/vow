@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use vow_core::builtins::GlobalKind;
-use vow_core::{Decl, Diag, Span};
+use vow_core::{Decl, Diag, Overflow, Span};
 
 use crate::ast::{self, Ident, Place};
 use crate::derive::{given, place, plain as as_given, WORDS};
@@ -113,6 +113,8 @@ pub struct DeriveFile {
     pub path: String,
     pub text: Rc<str>,
     pub library: bool,
+    /// What `+`, `-` and `*` do in it when a result does not fit.
+    pub overflow: Overflow,
     /// The files that it sees, besides those that every program has.
     pub sees: Vec<u32>,
 }
@@ -171,6 +173,8 @@ pub(crate) struct Making {
     pub its: HashSet<u32>,
     /// The names in the expressions and conditions of the type that mean something outside of it.
     pub meant: HashSet<String>,
+    /// The paths in the type that read a field of a field ([`crate::derive::field_paths`]).
+    pub fields: HashSet<String>,
     /// Where the conditions of the type are in the text, or parts of them, and the fields that they are about.
     conditions: Vec<(std::ops::Range<usize>, Rc<HashSet<String>>)>,
     pub data: String,
@@ -215,7 +219,7 @@ fn conditions(d: &ast::Decl, src: &str, text: &str) -> Vec<(std::ops::Range<usiz
 }
 
 /// Every name in the text at `span` with all its parts, as `a.b` in `a.b(c)`, but not that of a field behind something else.
-fn names_in(src: &str, span: Span, out: &mut Vec<String>) {
+pub(crate) fn names_in(src: &str, span: Span, out: &mut Vec<String>) {
     let text = src.get(span.start as usize..span.end as usize).unwrap_or("");
     let tokens = lexer::lex(0, text, &mut Vec::new());
     let word = |i: usize| match tokens.get(i).map(|t| &t.tok) {
@@ -285,8 +289,15 @@ pub(crate) struct Made {
     pub options: Vec<String>,
 }
 
-/// What the word `word` makes for `d`, a type as the parser gives it.
-pub(crate) fn make(globals: &mut Globals, d: &ast::Decl, word: &Ident, file: File, diags: &mut Vec<Diag>) -> Option<Made> {
+/// What the word `word` makes for `d`, a type as the parser gives it. `fields`: see [`Making`].
+pub(crate) fn make(
+    globals: &mut Globals,
+    d: &ast::Decl,
+    word: &Ident,
+    fields: &HashSet<String>,
+    file: File,
+    diags: &mut Vec<Diag>,
+) -> Option<Made> {
     let ast::Decl::Data { name, .. } = d else { return None };
     let (vis, before) = (file.vis, diags.len());
     let function = function(&word.name);
@@ -332,8 +343,8 @@ pub(crate) fn make(globals: &mut Globals, d: &ast::Decl, word: &Ident, file: Fil
     let seen: Option<HashSet<u32>> = vis.visible.map(|v| v.union(&its).copied().collect());
     let vis = Vis { file: vis.file, visible: seen.as_ref() };
     let meant = meant(d, &word.name, head, file.src, globals, file.vis);
-    let conditions = if meant.is_empty() { Vec::new() } else { conditions(d, file.src, text) };
-    let making = Making { its, meant, conditions, data: name.name.clone() };
+    let conditions = if meant.is_empty() && fields.is_empty() { Vec::new() } else { conditions(d, file.src, text) };
+    let making = Making { its, meant, fields: fields.clone(), conditions, data: name.name.clone() };
     let mut inner = Vec::new();
     let decls = declarations(globals, &of, vis, making, &mut inner, diags);
     for x in &mut diags[before..] {
@@ -341,8 +352,13 @@ pub(crate) fn make(globals: &mut Globals, d: &ast::Decl, word: &Ident, file: Fil
     }
     let options = head.trim_start_matches('+').split_whitespace().map(plain).collect();
     let moved = decls.iter().map(|d| vow_core::place::at(d, word.span)).collect();
-    let made = Some(InPlace(decls.into()));
-    inner.iter_mut().for_each(|i: &mut Derived| i.span = word.span);
+    let exact = |ds: &[Decl], by| InPlace(ds.iter().map(|d| vow_core::place::in_file(d, MADE_FILE, word.span.file, by)).collect());
+    let made = Some(exact(&decls, MADE_AT));
+    for i in &mut inner {
+        i.span = word.span;
+        // They are that far on already.
+        i.made = i.made.take().map(|m| exact(&m.0, 0));
+    }
     let by = Some((function, from));
     let derived = Derived { data: name.name.clone(), word: word.name.clone(), span: word.span, text: text.to_string(), made, inner, by };
     Some(Made { decls: moved, derived, options })
@@ -408,9 +424,35 @@ fn placed(mut d: Diag, word: &str, data: &str, at: Span, text: &str) -> Diag {
     let line = text.as_bytes()[..start].iter().filter(|b| **b == b'\n').count();
     let shown = text.lines().nth(line).unwrap_or("").trim();
     d.span = at;
+    d.inside = None;
     d.notes.insert(0, format!("in line {} of what `derive ({word})` made for `{data}`: {}", line + 1, cut(&plain(shown), 160)));
     d.notes.push("`vow expand` prints all of it".into());
     d
+}
+
+/// Where the positions in a made text begin, for the checkers. They are in the file with the `derive`, so that whoever asks in which file a
+/// declaration is gets that one, behind the end of any text.
+const MADE_AT: u32 = 1 << 31;
+
+/// `s`, if it is such a position in `file`, in the made text.
+fn from_made(s: Span, file: u32) -> Span {
+    match s.file == file && s.start >= MADE_AT {
+        true => Span::new(MADE_FILE, s.start - MADE_AT, s.end.max(MADE_AT) - MADE_AT),
+        false => s,
+    }
+}
+
+/// `note` with a line and a column for each `START..END` that is a place in the made text `text`.
+fn with_lines(note: &str, text: &str) -> String {
+    let words = note.split_inclusive(|c: char| !c.is_ascii_digit() && c != '.');
+    let one = |word: &str| {
+        let range = word.trim_end_matches(|c: char| !c.is_ascii_digit());
+        let start = range.split_once("..")?.0.parse::<u32>().ok()?.checked_sub(MADE_AT)?;
+        let before = text.get(..(start as usize).min(text.len()))?;
+        let column = before.lines().next_back().filter(|_| !before.ends_with('\n')).map_or(0, |l| l.chars().count()) + 1;
+        Some(format!("line {}, column {column} of what was made{}", before.matches('\n').count() + 1, &word[range.len()..]))
+    };
+    words.map(|w| one(w).unwrap_or_else(|| w.to_string())).collect()
 }
 
 /// The first `most` characters of `line`.
@@ -422,18 +464,32 @@ fn cut(line: &str, most: usize) -> String {
 }
 
 /// Checks `decl` with `check`. When it is one of `from`, which a `derive` of the program made, `check` gets it with its
-/// positions in the made text, and an error says which line it is.
-pub fn check_made(decl: &Decl, from: Option<&Derived>, check: impl FnOnce(&Decl) -> Result<Decl, Vec<Diag>>) -> Result<Decl, Vec<Diag>> {
+/// positions in the made text, and an error says which line it is. What `checker` keeps of it has them too, until `place` puts it at the
+/// `derive`, where the rest of the program finds it. So it does not matter whether it was checked or known.
+pub fn check_made<C: ?Sized>(
+    decl: &Decl,
+    from: Option<&Derived>,
+    checker: &mut C,
+    check: impl FnOnce(&mut C, &Decl) -> Result<Decl, Vec<Diag>>,
+    place: impl FnOnce(&mut C, &Decl, Span),
+) -> Result<Decl, Vec<Diag>> {
     let exact = from.and_then(|f| f.made.as_ref()?.0.iter().find(|d| d.name() == decl.name()));
-    let told = |d: Diag| match from {
-        Some(f) if d.span.file == MADE_FILE => placed(d, &f.word, &f.data, f.span, &f.text),
-        // Nothing else has a position in such a text to show.
-        None if d.span.file == MADE_FILE => Diag { span: decl.span(), ..d },
-        Some(f) => d.note(crate::derived_note(&f.word)),
-        None => d,
+    let told = |mut d: Diag| {
+        d.span = from_made(d.span, decl.span().file);
+        match from {
+            Some(f) if d.span.file == MADE_FILE => {
+                d.notes.iter_mut().for_each(|n| *n = with_lines(n, &f.text));
+                placed(d, &f.word, &f.data, f.span, &f.text)
+            }
+            Some(f) => d.note(crate::derived_note(&f.word)),
+            None => d,
+        }
     };
-    match (check(exact.unwrap_or(decl)), exact) {
-        (Ok(d), Some(_)) => Ok(vow_core::place::at(&d, decl.span())),
+    match (check(checker, exact.unwrap_or(decl)), exact) {
+        (Ok(d), Some(_)) => {
+            place(checker, &d, decl.span());
+            Ok(vow_core::place::at(&d, decl.span()))
+        }
         (Ok(d), None) => Ok(d),
         (Err(found), _) => Err(found.into_iter().map(told).collect()),
     }
@@ -461,7 +517,8 @@ fn declarations(globals: &mut Globals, of: &Of, vis: Vis, making: Making, inner:
     }
     let was = globals.making.replace(Rc::new(making));
     let tested = globals.tested.take();
-    let out = resolve_items(globals, items, File { src: of.text, vis, allow_builtin: false }, &mut Noted::default(), inner, diags);
+    let out =
+        resolve_items(globals, items, File { src: of.text, vis, allow_builtin: false, own: None }, &mut Noted::default(), inner, diags);
     (globals.making, globals.tested) = (was, tested);
     out
 }
@@ -483,6 +540,8 @@ fn allowed(of: &Of, d: &ast::Decl, diags: &mut Vec<Diag>) {
             (name, None)
         }
         ast::Decl::Service { name, .. } => (name, None),
+        ast::Decl::Interface { name, .. } => (name, Some("an `interface`")),
+        ast::Decl::Instance(i) => (&i.interface, Some("an `instance`")),
     };
     let below = name.name.strip_prefix(of.data).is_some_and(|rest| rest.starts_with('.'));
     if let Some(what) = what {

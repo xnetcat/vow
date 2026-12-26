@@ -488,3 +488,40 @@ proc main() -> i64 {
 }";
     in_planned_orders("naps", &files(&format!("{PRELUDE}{src}")), 200, "21\n");
 }
+
+/// Threads look at parts of what the one that started them owns, and it frees that when they are done.
+#[test]
+fn threads_look_at_views() {
+    let src = "
+type Both : Own { both(a: Str, b: Str) }
+fn second(ref b: Both) -> ref Str { b.b }
+proc size(ref s: task.Stop, ref p: text.Part) -> i64 { if task.stopped(s) { 0 } else { text.part_len(p) } }
+proc main() -> i64 {
+  let x = Both.both(Str.concat(\"ab\", \"c\"), Str.concat(\"one two\", \" three\"));
+  let p = text.part(second(x), 4, 13);
+  let v = task.all(i64, 4, 2, proc(i: i64) => text.part_len(text.part_of(p, i, 9)) * 10 + (if text.part_byte(p, i) == 'o' { 1 } else { 0 }));
+  let n = loop (i: i64 = 0, n: i64 = 0) -> i64 where 0 <= i { if i < vec.len(v) { continue(i + 1, n * 100 + v[i]) } else { break(n) } };
+  vec.drop(v);
+  line(n);
+  let s = task.new();
+  par let a = size(s, p), b = size(s, text.part_of(p, 0, 3));
+  task.drop(s);
+  let both(k, l) = x;
+  Str.drop(k); Str.drop(l);
+  line(a * 10 + b);
+  0
+}";
+    in_all_orders("views", 60, src, "90807160\n93\n");
+    // Not when a thread goes on after it.
+    let refused = |body: &str, code: &str| {
+        let src = format!("{PRELUDE}proc look(ref p: text.Part) -> Unit {{ line(text.part_len(p)) }}\nproc main() -> i64 {{ let x = Str.concat(\"a\", \"b\"); let p = text.whole(x); {body} 0 }}");
+        let found = match check_files(&files(&src)) {
+            Err(d) => d,
+            Ok(env) => vow_lower::lower(&env).err().unwrap_or_else(|| panic!("not refused: {body}")),
+        };
+        assert!(found.iter().any(|d| d.code == code), "{body}\n{found:#?}");
+    };
+    refused("spawn look(p); Str.drop(x);", "E2533");
+    refused("Str.drop(x); task.start(2, proc(i: i64) => look(p));", "E2510");
+    refused("par let a = look(p), b = free(x);", "E2532");
+}

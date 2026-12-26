@@ -86,6 +86,29 @@ connection at a time, and give the same answer of 13 bytes. `http/load.c` is the
 wall time, which include the client, and the CPU time of the server alone. On macOS one run (`--runs 1`)
 takes most of the 16,384 ports there are for connections, and they are free again after half a minute.
 
+```sh
+python3 bench/http/run.py --many --runs 3   # many connections at once; Linux, clang and Node
+```
+
+`http/many.vow` is `http.serve` with 8 threads and `http/many.mjs` is `node:http` with 8 processes. `http/many.c` asks both
+over connections that stay open, each of which sends its next request when it has the answer. `idle` are connections
+that are open besides and ask only at the beginning and the end. `silent` counts connections that never got an answer.
+
+| Connections | Idle | | Requests/s | CPU of the server per request, us | Slowest of 100, ms | Silent | Memory, MB |
+|---:|---:|---|---:|---:|---:|---:|---:|
+| 16 | 0 | Vow | 9,548 | 62 | 18 | 0 | 2 |
+| | | Node | 961 | 728 | 258 | 0 | 576 |
+| 64 | 0 | Vow | 8,539 | 65 | 78 | 0 | 2 |
+| | | Node | 1,206 | 746 | 385 | 0 | 583 |
+| 1000 | 0 | Vow | 3,596 | 121 | 670 | 0 | 2 |
+| | | Node | 1,228 | 1,205 | 1,870 | 524 | 597 |
+| 64 | 2000 | Vow | 1,898 | 345 | 191 | 0 | 3 |
+| | | Node | 229 | 6,725 | 304 | 1,593 | 592 |
+
+This is the middle of 3 runs of 2 seconds on 8 processors that also ran the client and other builds (load average 28 to 42), so
+the rates say what is left under such a load and vary by a factor of three between runs. The CPU time in the last two rows contains
+opening the 2000 idle connections.
+
 ## The page in a browser
 
 `web/run.mjs` measures the table of js-framework-benchmark in a headless Chromium: Vow with `std/ui.vow`, the same

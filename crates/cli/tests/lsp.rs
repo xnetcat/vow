@@ -1,4 +1,6 @@
 //! `vow lsp`, spoken to as an editor does.
+// Not on Windows: this makes symbolic links.
+#![cfg(unix)]
 
 #[path = "lsp/client.rs"]
 mod client;
@@ -157,6 +159,8 @@ fn every_request_on_every_file() {
                         // The results of a function of C are declared with it.
                         let part =
                             part || (written == vow_syntax::GOT && names.sites.iter().any(|s| s.name == *found && names.is_c(s.item)));
+                        // `self` in the condition of a type is a value of the type.
+                        let part = part || names.itself(at).is_some_and(|(_, t)| t.name == *found);
                         // What a `derive` of the program made is at the word that made it.
                         let word = c.bytes(&there, place.get("range"));
                         let part = part || Names::of(there.as_str().into()).clauses.iter().any(|c| c.words.iter().any(|w| w.1 == word));
@@ -405,6 +409,27 @@ fn groups() {
     assert_eq!(labels("Out.out(o.value, o.done)", "o.|"), ["value", "done"]);
     assert_eq!(labels("Out.out(o.value, o.done) } }", "o.|\n"), ["value", "done"]);
     assert_eq!(labels("odd(n - 1);", "od| ;"), ["odd"]);
+    // A measure with braces belongs to the signature.
+    let long = "fn odd(m: i64) -> Out decreases if m < 0 { 0 } else { m }";
+    let text = format!(
+        "type Out {{ out(value: i64, done: Bool) }}\nrec {{\n  fn even(n: i64) -> Out decreases if n < 0 {{ 0 }} else {{ n }} {{ \
+         if n <= 0 {{ Out.out(0, true) }} else {{ let o = odd(n - 1); Out.out(o.value, o.done) }} }}\n  \
+         {long} {{ if m <= 0 {{ Out.out(1, false) }} else {{ even(m - 1) }} }}\n}}\n"
+    );
+    c.set(&uri, &text);
+    assert_eq!(c.diagnostics(&uri), []);
+    for (word, want) in [("odd(n - 1)", long), ("m: i64", "m: i64"), ("n: i64", "n: i64"), ("m }", "m: i64")] {
+        let found = c.request("textDocument/hover", &c.at(&uri, text.find(word).expect("the word"), "")).expect("an answer");
+        let found = found.at(&["contents", "value"]).as_str().unwrap_or_default();
+        assert!(found.contains(want), "{word}: {found}");
+    }
+    for (from, to) in [("Out.out(o.value, o.done)", "o.|"), ("Out.out(o.value, o.done) } }", "o.|\n")] {
+        let (text, at) = cursor(&text.replace(from, to));
+        c.set(&uri, &text);
+        let found = c.request("textDocument/completion", &c.at(&uri, at, "")).expect("an answer");
+        let labels: Vec<_> = found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label")).collect();
+        assert_eq!(labels, ["value", "done"]);
+    }
     c.shut_down();
 }
 
@@ -441,6 +466,31 @@ proc test.keep() -> Bool {
   n + provide Clock { now() => 1, sleep(ns) => { ns; io.Done.ok } } { pause(1) } == 0
 }
 ";
+
+/// `self` in the condition of a type: its type, what it stands for, and where that is declared. Elsewhere it is a name like others.
+#[test]
+fn the_value_of_a_condition() {
+    let text = "type Small = i64 where 0 <= self && self < 10;\n\ntype Name(n: i64) : Own = Str where Str.len(self) <= n\n\n\
+                type app.Pair { of(self: i64, b: i64) where self < b }\n\nproc main() {}\n";
+    let dir = directory("itself");
+    let mut c = Client::start(&dir, ALL, &[]);
+    let uri = c.open(&dir.join("a.vow"), text);
+    assert_eq!(c.diagnostics(&uri), []);
+    for (word, ty, of) in [("self && self", "self: i64", "Small"), ("self < 10", "self: i64", "Small"), ("self) <=", "self: Str", "Name")] {
+        let at = text.find(word).expect("the word");
+        for at in [at, at + 2, at + 4] {
+            let hover = c.request("textDocument/hover", &c.at(&uri, at, "")).expect("an answer");
+            let hover = hover.at(&["contents", "value"]).as_str().unwrap_or_default().to_string();
+            assert!(hover.contains(ty) && hover.contains(&format!("the condition of `{of}`")), "{word}: {hover}");
+            let place = c.request("textDocument/definition", &c.at(&uri, at, "")).expect("an answer");
+            let places: Vec<&str> = place.items().iter().map(|p| &text[c.bytes(text, p.get("range"))]).collect();
+            assert_eq!(places, [of], "{word}");
+        }
+    }
+    let field = c.request("textDocument/hover", &c.at(&uri, text.find("self < b").expect("the word"), "")).expect("an answer");
+    let field = field.at(&["contents", "value"]).as_str().unwrap_or_default().to_string();
+    assert!(field.contains("self: i64") && !field.contains("condition"), "{field}");
+}
 
 /// A service is a declaration, and its operations are members of it, wherever they are named.
 #[test]
@@ -559,8 +609,8 @@ fn derived_functions() {
         found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string()).collect::<Vec<_>>()
     };
     assert_eq!(labels("(eq, cmp, show)", "(|)"), vow_syntax::DERIVE_WORDS);
-    assert_eq!(labels("(eq, cmp, show)", "(eq, |, show)"), ["free", "clone", "cmp", "hash", "json", "gen"]);
-    assert_eq!(labels("(eq, cmp, show)", "(eq, s|"), ["show"]);
+    assert_eq!(labels("(eq, cmp, show)", "(eq, |, show)"), ["free", "clone", "cmp", "hash", "json", "gen", "schema"]);
+    assert_eq!(labels("(eq, cmp, show)", "(eq, s|"), ["show", "schema"]);
     let functions = labels("Point.eq(p, Point.point(1, 2))", "Point.|");
     assert_eq!(functions.iter().filter(|f| ["eq", "cmp", "show", "point"].contains(&f.as_str())).count(), 4, "{functions:?}");
     assert!(!functions.iter().any(|f| f == "clone"), "{functions:?}");
@@ -1490,6 +1540,13 @@ fn what_an_action_changes_checks() {
         ("fn g() -> i64 { 1 }\nfn f() -> i64 { g + g }\n", Some("fn g() -> i64 { 1 }\nfn f() -> i64 { g() + g }\n")),
         ("fn f() -> S { S.none() }\n", Some("fn f() -> S { S.none }\n")),
         ("fn f(s: S) -> i64 { match s { S.none => 1, _ => 2 } }\n", Some("fn f(s: S) -> i64 { match s { none => 1, _ => 2 } }\n")),
+        // `none` is a constructor of the type of the field, and `size` a constant: neither can be a variable of a pattern.
+        (
+            "const size: i64 = 3;\ntype O { some(none: S, size: i64, k: i64), nothing }\nfn f(o: O) -> i64 { match o { nothing => 0 } }\n",
+            Some(
+                "const size: i64 = 3;\ntype O { some(none: S, size: i64, k: i64), nothing }\nfn f(o: O) -> i64 { match o { nothing => 0, some(none1, size1, k) => ? } }\n",
+            ),
+        ),
     ];
     for (text, expected) in cases {
         let text = format!("{shape}{text}");
@@ -1570,6 +1627,44 @@ fn places_in_other_files() {
         !symbols.items().is_empty() && symbols.items().iter().all(|s| s.get("name").as_str().is_some_and(|n| n.contains("area"))),
         "{symbols:?}"
     );
+    c.shut_down();
+}
+
+/// The copies of the library are known when the user's cache is behind a link, whose name no canonical path has.
+#[test]
+#[cfg(unix)]
+fn a_cache_behind_a_link() {
+    let dir = directory("link");
+    std::fs::create_dir_all(dir.join("cache")).expect("a directory");
+    std::os::unix::fs::symlink(dir.join("cache"), dir.join("link")).expect("a link");
+    let mut c = Client::start(&dir, ALL, &[("XDG_CACHE_HOME", dir.join("link").to_str().expect("a path"))]);
+    let text = "import \"std/list.vow\";\nfn f(l: list.List(i64)) -> i64 { 1 }\n";
+    let uri = c.open(&dir.join("new.vow"), text);
+    let found = c.request("textDocument/definition", &c.at(&uri, text.find("List(").expect("the type"), "")).expect("an answer");
+    let path = vow_lsp::server::path_of(found.items()[0].get("uri").as_str().expect("a URI")).expect("a path");
+    let copy = c.open(&path, "fn broken");
+    assert!(c.diagnostics(&copy).is_empty());
+    c.shut_down();
+}
+
+/// A message about a query points into the text of the query as that of `vow check` does (`wrong_calls_say_where` in sql_check.rs), also
+/// after an edit that moves it.
+#[test]
+fn a_wrong_query_is_shown_in_its_text() {
+    let path = repository().join("crates/cli/tests/db/check/places.vow");
+    let text = std::fs::read_to_string(&path).expect("a file");
+    let mut c = Client::start(&repository(), "{}", &[]);
+    let uri = c.open(&path, &text);
+    for text in [text.clone(), format!("// é𝕏\n\n{}", text.replace("select nme", "select   nme"))] {
+        c.set(&uri, &text);
+        let ours = c.diagnostics(&uri);
+        let ours = said(&c, &path, &text, &ours);
+        let theirs = shown(&text, &path, fresh(&path, &path.to_string_lossy(), &HashMap::from([(path.clone(), text.clone())]), false));
+        let places = |all: &[Said]| all.iter().map(|d| (d.code.clone(), d.range)).collect::<Vec<_>>();
+        assert_eq!(places(&ours), places(&theirs));
+        let wrong = ours.iter().filter(|d| text[d.range.0 as usize..d.range.1 as usize] == *"nme").count();
+        assert_eq!((ours.len(), wrong), (20, 5), "{ours:#?}");
+    }
     c.shut_down();
 }
 

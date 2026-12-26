@@ -6,9 +6,10 @@ mod common;
 use common::{read, repo};
 use std::rc::Rc;
 use vow_core::foreign::{CArg, CType, Foreign};
-use vow_core::{DataDecl, Decl, Link, Sort, Span};
+use vow_core::{DataDecl, Decl, FnDecl, Link, Sort, Span, Term};
 use vow_kernel::Env;
 use vow_recheck::statement::{words, Statements};
+use vow_recheck::Rechecker;
 use vow_syntax::{parse_file_expanding, Globals, ParseOptions};
 
 /// Files that were parsed and checked, with their texts and what `derive` wrote.
@@ -76,7 +77,7 @@ impl Checked {
 
 /// The library that the programs below use.
 fn base() -> Checked {
-    Checked::library(&["builtins", "std", "eq", "option", "vec"])
+    Checked::library(&["builtins", "std", "operators", "eq", "option", "vec"])
 }
 
 /// `text` is equal to what was checked for it, and each text of `changed` is not.
@@ -109,6 +110,79 @@ fn the_library_says_what_was_checked() {
     vow_kernel::with_big_stack(|| {
         let c = Checked::library(&["builtins", "std", "eq", "option", "vec", "sort"]);
         assert_eq!(c.against(&c.texts), Vec::<String>::new());
+    });
+}
+
+/// The members of a group of `fn`s, and what each of them decreases.
+#[test]
+fn the_members_of_a_group() {
+    let b = "fn b(m: i64) -> i64 decreases m { if 0 < m { a(m - 1) } else { 1 } }";
+    let with = |a: &str| format!("rec {{ {a} {b} }}");
+    let body = "{ if 0 < n { b(n - 1) } else { 0 } }";
+    let others: Vec<String> = [
+        format!("fn a(n: i64, k: i64) -> i64 decreases n {body}"),
+        format!("fn a(n: i64) -> Bool decreases n {body}"),
+        format!("export fn a(n: i64) -> i64 decreases n {body}"),
+        format!("proc a(n: i64) -> i64 {body}"),
+        format!("fn c(n: i64) -> i64 decreases n {body}"),
+        format!("fn a(n: i64) -> i64 decreases 2 * n {body}"),
+    ]
+    .iter()
+    .map(|a| with(a))
+    .chain([with("")])
+    .collect();
+    pairs(&[(&with(&format!("fn a(n: i64) -> i64 decreases n {body}")), &others.iter().map(String::as_str).collect::<Vec<_>>())]);
+}
+
+/// Of which parameters the result is a part (LANGUAGE.md 7.5). A caller relies on it.
+#[test]
+fn what_a_result_is_a_part_of() {
+    pairs(&[
+        (
+            "fn f(ref a: Str, ref b: Str) -> ref(a) Str { a }",
+            &[
+                "fn f(ref a: Str, ref b: Str) -> Str { a }",
+                "fn f(ref a: Str, ref b: Str) -> ref Str { a }",
+                "fn f(ref a: Str, ref b: Str) -> ref(b) Str { a }",
+                "fn f(ref a: Str, ref b: Str) -> ref(a, b) Str { a }",
+                "fn f(ref b: Str, ref a: Str) -> ref(a) Str { a }",
+            ],
+        ),
+        ("fn f(ref a: Str, n: i64, ref b: Str) -> ref(a, b) Str { a }", &["fn f(ref a: Str, n: i64, ref b: Str) -> ref(b) Str { a }"]),
+        ("proc f(ref a: Str, ref b: Str) -> ref Str { b }", &["proc f(ref a: Str, ref b: Str) -> ref(b) Str { b }"]),
+        ("fn f(ref a: Str) -> Str { Str.clone(a) }", &["fn f(ref a: Str) -> ref Str { Str.clone(a) }"]),
+        (
+            "proc f(ref a: Str, ref b: Str, n: i64) -> ref(a) Str ends by n { a }",
+            &[
+                "proc f(ref a: Str, ref b: Str, n: i64) -> ref(b) Str ends by n { a }",
+                "proc f(ref a: Str, ref b: Str, n: i64) -> ref(a) Str ends by n + 1 { a }",
+                "proc f(ref a: Str, ref b: Str, n: i64) -> ref(a) Str ends { a }",
+                "proc f(ref a: Str, ref b: Str, n: i64) -> Str ends by n { a }",
+                "proc f(ref a: Str, ref b: Str, n: i64) ends by n { a }",
+            ],
+        ),
+    ]);
+}
+
+/// A proc without a result gives `Unit` and `main` a status, and neither lends anything: what was checked has to say both.
+#[test]
+fn no_result_is_not_lent() {
+    vow_kernel::with_big_stack(|| {
+        let base = base();
+        for (name, other) in [("main", "Unit"), ("g", "i64")] {
+            let mut c = base.clone();
+            c.add(&format!("proc {name}(ref a: Str) {{ }}"), false);
+            assert_eq!(c.against(&c.texts), Vec::<String>::new());
+            let mut s = Statements::default();
+            (0..).zip(&c.texts).for_each(|(file, text)| s.read(file, text));
+            let declared = |n: &str| c.env.decl(n);
+            let Some(Decl::Fn(f)) = c.env.decl(name) else { panic!("`{name}` is a proc") };
+            let found = |f: FnDecl| s.compare(&Decl::Fn(f), &declared).err().unwrap_or_default().iter().map(|d| d.code).collect::<Vec<_>>();
+            assert_eq!(found(f.clone()), [""; 0], "{name}");
+            assert_eq!(found(FnDecl { lends: Some(vec![0]), ..f.clone() }), ["E4109"], "{name}");
+            let ret = Rc::new(Term::Global { name: other.into(), span: Span::NONE });
+            assert_eq!(found(FnDecl { ret, ..f.clone() }), ["E4109"], "{name}");
+        }
     });
 }
 
@@ -151,6 +225,26 @@ fn parameters_conditions_and_results() {
                 "fn down(n: i64) -> i64 decreases n + 1 { if n <= 0 { 0 } else { down(n - 1) } }",
             ],
         ),
+        (
+            "proc f(n: i64) -> i64 ends { n }",
+            &["proc f(n: i64) -> i64 forever { n }", "proc f(n: i64) -> i64 ends by n { n }", "fn f(n: i64) -> i64 { n }"],
+        ),
+        (
+            "proc f(n: i64) -> i64 ends by n { if n <= 0 { 0 } else { f(n - 1) } }",
+            &[
+                "proc f(n: i64) -> i64 { if n <= 0 { 0 } else { f(n - 1) } }",
+                "proc f(n: i64) -> i64 ends { if n <= 0 { 0 } else { f(n - 1) } }",
+                "proc f(n: i64) -> i64 ends by n + 1 { if n <= 0 { 0 } else { f(n - 1) } }",
+                "proc f(n: i64) -> i64 forever { if n <= 0 { 0 } else { f(n - 1) } }",
+            ],
+        ),
+        (
+            "proc f() forever { loop () -> Unit forever { continue() } }",
+            &[
+                "proc f() ends { loop () -> Unit forever { continue() } }",
+                "proc f() -> i64 forever { loop () -> Unit forever { continue() } }",
+            ],
+        ),
     ]);
 }
 
@@ -173,6 +267,18 @@ fn operators_bind_as_the_reference_says() {
                 "axiom test.b : (a: i64, b: i64, c: i64) -> Eq(Bool, a + b * c < c && (a < b || b == c), true);",
                 "axiom test.b : (a: i64, b: i64, c: i64) -> Eq(Bool, a + b * c < c || a < b && b == c, true);",
                 "axiom test.b : (a: i64, b: i64, c: i64) -> Eq(Bool, a + b * c > c && a < b || b == c, true);",
+            ],
+        ),
+        // The signs that wrap around bind as those without `%`.
+        (
+            "axiom test.w : (a: i64, b: i64, c: i64) -> Eq(i64, a +% b *% c - a -% 1, a - b);",
+            &[
+                "axiom test.w : (a: i64, b: i64, c: i64) -> Eq(i64, (a +% b) *% c - a -% 1, a - b);",
+                "axiom test.w : (a: i64, b: i64, c: i64) -> Eq(i64, a -% b *% c - a -% 1, a - b);",
+                "axiom test.w : (a: i64, b: i64, c: i64) -> Eq(i64, a +% b *% c + a -% 1, a - b);",
+                "axiom test.w : (a: i64, b: i64, c: i64) -> Eq(i64, a +% b *% c - (a -% 1), a - b);",
+                "axiom test.w : (a: i64, b: i64, c: i64) -> Eq(i64, a +% b *% c - a +% 1, a - b);",
+                "axiom test.w : (a: i64, b: i64, c: i64) -> Eq(i64, a +% b +% c - a -% 1, a - b);",
             ],
         ),
         (
@@ -393,6 +499,66 @@ fn a_field_or_a_function_of_another_file() {
     });
 }
 
+/// 3.5: a path with the name of a declaration means that only behind it, and before it the field.
+#[test]
+fn a_field_with_the_name_of_what_is_declared_later() {
+    let a = "type A { a(n: i64, m: i64) }\n";
+    let of = |t: &str| format!("{a}{t}");
+    // Each with others that say another thing, by another field or by another order.
+    let cases = [
+        // A constructor of the type itself.
+        (
+            "type T { n(T: A, ghost h: 0 <= T.n) }",
+            vec!["type T { n(T: A, ghost h: 0 <= T.m) }", "fn T.m(k: i64) -> i64 { k }\ntype T { n(T: A, ghost h: 0 <= T.m) }"],
+        ),
+        (
+            "type T { m(k: i64), n(T: A) where 0 <= T.n && T.m <= 3 }",
+            vec!["type T { m(k: i64), n(T: A) where 0 <= T.m && T.m <= 3 }", "type T { m(k: i64), n(T: A) where 0 <= T.n && T.n <= 3 }"],
+        ),
+        ("type T(T: A) { n(ghost h: 0 <= T.n) }", vec!["type T(T: A) { n(ghost h: 0 <= T.m) }"]),
+        // The law itself.
+        ("axiom a.n : (a: A) -> 0 <= a.n;", vec!["axiom a.n : (a: A) -> 0 <= a.m;"]),
+        // The function itself, in its parameters, its result and its measure.
+        (
+            "fn g.n(g: A, ghost h: 0 <= g.n) -> Eq(Bool, 0 <= g.n, true) decreases g.n { auto }",
+            vec![
+                "fn g.n(g: A, ghost h: 0 <= g.m) -> Eq(Bool, 0 <= g.n, true) decreases g.n { auto }",
+                "fn g.n(g: A, ghost h: 0 <= g.n) -> Eq(Bool, 0 <= g.m, true) decreases g.n { auto }",
+                "fn g.n(g: A, ghost h: 0 <= g.n) -> Eq(Bool, 0 <= g.n, true) decreases g.m { auto }",
+            ],
+        ),
+        // Later in the file: a function, a constructor, and the law that a measure makes.
+        (
+            "fn f(g: A, ghost h: 0 <= g.n) -> i64 { 0 }\nfn g.n(k: i64) -> i64 { k }",
+            vec![
+                "fn g.n(k: i64) -> i64 { k }\nfn f(g: A, ghost h: 0 <= g.n) -> i64 { 0 }",
+                "fn f(g: A, ghost h: 0 <= g.m) -> i64 { 0 }\nfn g.n(k: i64) -> i64 { k }",
+            ],
+        ),
+        (
+            "type U { u(T: A, ghost h: 0 <= T.n) }\ntype T { n(k: i64) }",
+            vec!["type T { n(k: i64) }\ntype U { u(T: A, ghost h: 0 <= T.n) }"],
+        ),
+        (
+            "type R { r(unfold: i64) }\ntype B { b(n: R) }\nfn f(g: B, ghost h: 0 <= g.n.unfold) -> i64 { 0 }\nfn g.n(k: i64) -> i64 decreases k { if k <= 0 { 0 } else { g.n(k - 1) } }",
+            vec!["type R { r(unfold: i64) }\ntype B { b(n: R) }\nfn g.n(k: i64) -> i64 decreases k { if k <= 0 { 0 } else { g.n(k - 1) } }\nfn f(g: B, ghost h: 0 <= g.n.unfold) -> i64 { 0 }"],
+        ),
+        // A function that is there comes first (3.5), and so does the type itself.
+        (
+            "fn g.n(k: i64) -> i64 { k }\nfn f(g: A, ghost h: g.n(2) <= g.m) -> i64 { 0 }",
+            vec!["fn f(g: A, ghost h: g.n(2) <= g.m) -> i64 { 0 }\nfn g.n(k: i64) -> i64 { k }"],
+        ),
+        (
+            "type t.S { s(t: A), more(t: A, rest: t.S) }",
+            vec!["type t.S { s(t: A), more(t: A, rest: t.n) }"],
+        ),
+    ];
+    let texts: Vec<(String, Vec<String>)> = cases.iter().map(|(t, o)| (of(t), o.iter().map(|o| of(o)).collect())).collect();
+    let others: Vec<Vec<&str>> = texts.iter().map(|(_, o)| o.iter().map(String::as_str).collect()).collect();
+    let all: Vec<(&str, &[&str])> = texts.iter().zip(&others).map(|((t, _), o)| (t.as_str(), o.as_slice())).collect();
+    pairs(&all);
+}
+
 /// 3.7: a name is that of the parameter at its place, and moves nothing.
 #[test]
 fn names_of_arguments() {
@@ -479,6 +645,7 @@ fn every_form_that_a_statement_can_have() {
         "fn f(x: option.Option(i64), ghost h: Eq(option.Option(i64), x, option.Option.none())) -> i64 { 1 }",
         "type B(ghost n: i64) : Own { b(ghost lo: 0 <= n, d: Bytes(n)) } fn f(ghost n: i64, b: B(n)) -> B(n) { b }",
         "rec { proc a(x: i64) -> i64 { if x < 1 { 0 } else { b(x - 1) } } export proc b(y: i64) -> i64 { a(y) } }",
+        "rec { fn a(x: i64) -> i64 decreases x { if x < 1 { 0 } else { b(x - 1) } } export fn b(y: i64) -> i64 decreases y { if 0 < y { a(y - 1) } else { 1 } } }",
         "type C { c(a: i64, b: i64) where a < b, d(n: i64) where ok: 0 < n } derive(eq)",
         "fn f(n: i64, m: i64) -> Eq(i64, (fn(n: i64) => n + m)(n), n + m) { refl(i64, n + m) }",
         "type Big(T: Type(1)) : Type(1) { big(t: T) } fn f(x: Big(Type)) -> Type { match x { big(t) => t } }",
@@ -727,6 +894,12 @@ fn types_that_are_computed() {
          fn P.eq(a: P, b: P) -> Bool {{ a.x == b.x }} fn is(a: i64, b: i64) -> Bool {{ a == b }} "
     );
     let short = short.as_str();
+    // The operators of a type with instances, and of the two builtin types that have an order.
+    let instances = format!(
+        "{op} type V {{ v(x: i64) }} instance std.Ord(V) by derive instance std.Equal(V) {{ fn eq(a, b) {{ a.x == b.x }} }} \
+         instance std.Add(V) {{ fn add(a, b) {{ V.v(a.x + b.x) }} }} "
+    );
+    let instances = instances.as_str();
     let by = "fn By(ghost n: i64, k: Vek(n)) -> Type { (a: Vek(n)) -> i64 } type Vek(n: i64) { v(x: i64) } ".to_string();
     // A type is declared before it is used.
     let by = by.split_once("type").map(|(f, t)| format!("type{t} {f}")).expect("both");
@@ -797,6 +970,11 @@ fn types_that_are_computed() {
         (short, "(l: Low, f: Op(l.x == 1))", &["(l: Low, f: Op(l.y == 1))"]),
         (short, "(b: Bool, f: Op(b == true))", &["(b: Bool, f: Op(b == false))", "(b: Bool, f: Op(b != true))"]),
         (short, "(f: Op(is(P.p(1, 2).y, 2)))", &["(f: Op(is(P.p(1, 2).x, 2)))"]),
+        (instances, "(a: V, b: V, f: Op(a < b))", &["(a: V, b: V, f: Op(b < a))", "(a: V, b: V, f: Op(a <= b))", "(a: V, b: V, f: Op(a == b))"]),
+        (instances, "(a: V, b: V, f: Op(a in b..a))", &["(a: V, b: V, f: Op(a in b..=a))", "(a: V, b: V, f: Op(b in b..a))"]),
+        (instances, "(a: V, b: V, f: Op(a + b == b))", &["(a: V, b: V, f: Op(b + a == b))", "(a: V, b: V, f: Op(a + b != b))"]),
+        (op, "(a: Bool, b: Bool, f: Op(a < b))", &["(a: Bool, b: Bool, f: Op(b < a))", "(a: Bool, b: Bool, f: Op(a <= b))"]),
+        (op, "(ghost a: Str, ghost b: Str, ghost f: Op(a <= b))", &["(ghost a: Str, ghost b: Str, ghost f: Op(b <= a))"]),
         (op, "(ghost h: Eq((x: Op(true)) -> i64, fn(x: Op(true)) => 1, fn(x) => 1))", &["(ghost h: Eq((x: Op(true)) -> i64, fn(x: Op(false)) => 1, fn(x) => 1))"]),
     ]
     .iter()
@@ -1246,6 +1424,377 @@ fn bodies_with_every_short_form_are_skipped() {
     assert!(s.written("B").is_some() && s.written("b").is_some());
 }
 
+/// `text` is equal to what was checked for it, and no text is that comes out when one of `changes` is made in it.
+fn changes(text: &str, changes: &[(&str, &str)]) {
+    let made: Vec<String> = changes
+        .iter()
+        .map(|(old, new)| {
+            assert_eq!(text.matches(old).count(), 1, "`{old}` has to be there once");
+            text.replace(old, new)
+        })
+        .collect();
+    pairs(&[(text, &made.iter().map(String::as_str).collect::<Vec<_>>())]);
+}
+
+/// What stands for the members of an interface has the types that the interface says (5.14).
+#[test]
+fn interfaces_and_instances() {
+    changes(
+        "interface Same(T: Own) { fn eq(ref a: T, ref b: T) -> Bool; law eq_refl(a: T) -> eq(a, a); }
+interface Rank(T: Own) where T: Same {
+  fn le(ref a: T, ref b: T) -> Bool;
+  law le_total(a: T, b: T) -> le(a, b) || le(b, a);
+  law le_trans(a: T, b: T, c: T) -> Rank.le(a, c) where le(a, b), h: le(b, c);
+  fn below(ref a: T, ref b: T) -> Bool { !le(b, a) }
+  law le_self(d: T) -> le(d, d) { le_total(d, d); auto }
+}
+type Seat { at(row: i64, col: i64) }
+instance Same(Seat) { fn eq(a, b) { a.row == b.row && a.col == b.col } }
+instance Rank(Seat) { fn le(p, q) { p.row < q.row || p.row == q.row && p.col <= q.col } }
+instance Same(i64) { fn eq(a, b) { a == b } }
+instance Rank(i64) { fn le(a, b) { a <= b } fn below(a, b) { a < b } }
+type Pair(A: Own, B: Own) : Own { of(a: A, b: B) }
+instance Same(Pair(A: Own, B: Own)) where A: Same, B: Same { fn eq(x, y) { Same.eq(x.a, y.a) && Same.eq(x.b, y.b) } }
+type Many { none, more(first: i64, rest: Many) }
+instance Same(Many) {
+  fn eq(v, w) { match v { none => match w { none => true, more(_, _) => false }, more(a, b) => match w { none => false, more(c, d) => a == c && eq(b, d) } } }
+  law eq_refl(v) { match v { none => auto, more(_, r) => { eq_refl(r); auto } } }
+}
+interface Down(T: Own) { fn down(ref k: T, v: i64) -> i64; }
+instance Down(i64) { fn down(v, k) decreases k { if 0 < k { down(v, k - 1) } else { v } } }
+fn least(ghost T: Type, a: T, b: T) -> T where T: Rank { if Rank.le(a, b) { a } else { b } }
+fn is_least(ghost T: Type, a: T, b: T) -> Rank.le(least(a, b), b) where T: Rank { Rank.le_self(b); auto }
+fn seats(a: Seat, b: Seat) -> Rank.le(least(a, b), b) where s: Same.eq(a, b) { is_least(a, b) }
+fn pairs(ref a: Pair(i64, Seat), ref b: Pair(i64, Seat)) -> Same.eq(a, a) where Same.eq(a, b) { auto }
+",
+        &[
+            // The interface.
+            ("law eq_refl(a: T) -> eq(a, a)", "law eq_refl(a: T) -> !eq(a, a)"),
+            ("law le_total(a: T, b: T) -> le(a, b) || le(b, a)", "law le_total(a: T, b: T) -> le(a, b)"),
+            ("law le_total(a: T, b: T) -> le(a, b) || le(b, a)", "law le_total(a: T, b: T) -> eq(a, b) || le(b, a)"),
+            ("law le_total(a: T, b: T) -> le(a, b) || le(b, a)", "law le_total(a: T, b: T) -> le(a, b) || Same.eq(b, a)"),
+            ("Rank.le(a, c)", "Rank.le(c, a)"),
+            (" where le(a, b), h: le(b, c)", ""),
+            ("h: le(b, c)", "h: le(c, b)"),
+            ("fn below(ref a: T, ref b: T) -> Bool", "fn below(ref a: T, b: T) -> Bool"),
+            ("fn below(ref a: T, ref b: T) -> Bool", "fn below(ref a: T, ref b: T) -> i64"),
+            ("fn below(ref a: T, ref b: T) -> Bool { !le(b, a) }", "fn below(ref a: T, ref b: T) -> Bool;"),
+            ("law le_self(d: T) -> le(d, d) { le_total(d, d); auto }", ""),
+            ("law le_self(d: T) -> le(d, d)", "law le_self(d: T) -> le_total(d, d)"),
+            ("interface Rank(T: Own) where T: Same", "interface Rank(T: Own)"),
+            ("interface Rank(T: Own)", "interface Rank(T: Type)"),
+            ("law le_trans", "fn le_trans"),
+            // The instances.
+            ("instance Same(i64) { fn eq(a, b) { a == b } }", ""),
+            ("instance Rank(Seat)", "instance Rank(Many)"),
+            ("instance Rank(Seat)", "instance Same(Seat)"),
+            ("fn le(p, q)", "fn le(q, p)"),
+            ("fn le(p, q)", "law le(p, q)"),
+            ("instance Same(Pair(A: Own, B: Own)) where A: Same, B: Same", "instance Same(Pair(A: Own, B: Own)) where A: Same"),
+            ("instance Same(Pair(A: Own, B: Own)) where A: Same, B: Same", "instance Same(Pair(A: Own, B: Own)) where A: Down, B: Same"),
+            ("instance Same(Pair(A: Own, B: Own))", "instance Same(Pair(B: Own, A: Own))"),
+            ("fn down(v, k) decreases k", "fn down(v, k) decreases v"),
+            ("fn down(v, k) decreases k", "fn down(v, k)"),
+            // What asks for them.
+            ("fn least(ghost T: Type, a: T, b: T) -> T where T: Rank", "fn least(ghost T: Type, a: T, b: T) -> T"),
+            ("fn least(ghost T: Type, a: T, b: T) -> T where T: Rank", "fn least(ghost T: Type, a: T, b: T) -> T where T: Same"),
+            ("fn is_least(ghost T: Type, a: T, b: T) -> Rank.le(least(a, b), b)", "fn is_least(ghost T: Type, a: T, b: T) -> Rank.le(b, least(a, b))"),
+            ("fn is_least(ghost T: Type, a: T, b: T) -> Rank.le(least(a, b), b)", "fn is_least(ghost T: Type, a: T, b: T) -> Rank.below(least(a, b), b)"),
+            ("fn is_least(ghost T: Type, a: T, b: T) -> Rank.le(least(a, b), b)", "fn is_least(ghost T: Type, a: T, b: T) -> Same.eq(least(a, b), b)"),
+            ("where s: Same.eq(a, b)", "where s: Rank.le(a, b)"),
+            ("where s: Same.eq(a, b)", "where s: Same.eq(b, a)"),
+            ("-> Same.eq(a, a) where", "-> Same.eq(a, b) where"),
+        ],
+    );
+}
+
+/// The text of an interface sees nothing of the place where a parameter for it stands.
+#[test]
+fn the_names_of_an_interface_are_its_own() {
+    changes(
+        "type A { a }
+type B { b }
+interface Of(T: Own) { fn one(ref x: T, y: A) -> B; law same(x: T, A: B) -> Eq(B, one(x, A.a), A); }
+type Box(A: Own, le: i64) : Own { of(a: A) }
+instance Of(Box(A: Own, le: i64)) { fn one(x, T) { B.b } law same(x, y) { match y { b => refl(B, B.b) } } }
+fn f(ghost A: Own, ghost T: Own, ref one: T, y: B) -> B where T: Of, A: Of { y }
+fn g(ghost T: Own, ref x: T, same: A) -> Eq(B, Of.one(x, same), Of.one(T, x, y = same)) where T: Of { refl(B, Of.one(x, same)) }
+",
+        &[
+            ("fn one(ref x: T, y: A) -> B", "fn one(ref x: T, y: B) -> B"),
+            ("fn one(ref x: T, y: A) -> B", "fn one(ref x: T, y: T) -> B"),
+            ("fn one(ref x: T, y: A) -> B", "fn one(ref x: A, y: A) -> B"),
+            ("where T: Of, A: Of", "where A: Of"),
+            ("Of.one(T, x, y = same)", "Of.one(T, x, x = same)"),
+            ("Of.one(T, x, y = same)", "Of.one(A, x, y = same)"),
+        ],
+    );
+}
+
+/// Operators, `==` and `a[i]` are the functions that the instances and the file of the type have for them (3.7, 5.14).
+#[test]
+fn operators_through_instances() {
+    changes(
+        "type V { v(x: i64) }
+instance std.Add(V) { fn add(a, b) { V.v(a.x + b.x) } }
+instance std.Sub(V) { fn sub(a, b) { V.v(a.x - b.x) } }
+instance std.Mul(V) { fn mul(a, b) { V.v(a.x * b.x) } }
+instance std.Ord(V) { fn le(a, b) { a.x <= b.x } }
+instance std.Equal(V) { fn eq(a, b) { a.x == b.x } }
+type Span { of(from: i64) }
+fn Span.at(s: Span, i: i64) -> i64 where 0 <= i, i < 9 { i }
+fn add(a: V, b: V) -> Eq(V, a + b, V.v(a.x + b.x)) { auto }
+fn sub(a: V, b: V) -> Eq(V, a - b, V.v(a.x - b.x)) { auto }
+fn mul(a: V, b: V) -> Eq(V, a * b, V.v(a.x * b.x)) { auto }
+fn le(a: V, b: V) -> a <= b where a.x < b.x { auto }
+fn ge(c: V, d: V) -> c >= d where d.x < c.x { auto }
+fn lt(e: V, f: V) -> e < f where e.x < f.x { auto }
+fn gt(g: V, h: V) -> g > h where h.x < g.x { auto }
+fn eq(k: V, l: V) -> k == l where k.x == l.x { auto }
+fn ne(m: V, n: V) -> m != n where m.x < n.x { auto }
+fn any(ghost T: Type, p: T, q: T) -> p <= q || q <= p where T: std.Ord { std.Ord.le_total(p, q); auto }
+fn same(ghost T: Type, r: T) -> r == r where T: std.Equal { std.Equal.eq_refl(r); auto }
+fn at(s: Span, t: Span) -> s[2] == t[2] { auto }
+type Name : Own { of(last: Str, age: i64) }
+instance std.Ord(Name) by derive
+",
+        &[
+            ("Eq(V, a + b, ", "Eq(V, a - b, "),
+            ("Eq(V, a + b, ", "Eq(V, b + a, "),
+            ("Eq(V, a - b, ", "Eq(V, a * b, "),
+            ("Eq(V, a - b, ", "Eq(V, b - a, "),
+            ("Eq(V, a * b, ", "Eq(V, a + b, "),
+            ("-> a <= b", "-> a < b"),
+            ("-> a <= b", "-> b <= a"),
+            ("-> a <= b", "-> a >= b"),
+            ("-> a <= b", "-> a == b"),
+            ("-> c >= d", "-> c > d"),
+            ("-> c >= d", "-> c <= d"),
+            ("-> e < f", "-> e <= f"),
+            ("-> e < f", "-> f < e"),
+            ("-> e < f", "-> e > f"),
+            ("-> e < f", "-> f <= e"),
+            ("-> g > h", "-> g < h"),
+            ("-> g > h", "-> g >= h"),
+            ("-> k == l", "-> k != l"),
+            ("-> k == l", "-> l == k"),
+            ("-> k == l", "-> k <= l"),
+            ("-> m != n", "-> m == n"),
+            ("-> m != n", "-> m < n"),
+            ("-> p <= q || q <= p", "-> p <= q || p <= q"),
+            ("-> p <= q || q <= p", "-> p < q || q <= p"),
+            ("-> r == r", "-> r != r"),
+            ("s[2] == t[2]", "s[2] == s[2]"),
+            ("s[2] == t[2]", "s[2] == t[1]"),
+            ("std.Ord(Name) by derive", "std.Equal(Name) by derive"),
+        ],
+    );
+}
+
+/// A refinement has the functions of the type of its values, and the text says which type that is.
+#[test]
+fn members_of_a_refinement() {
+    changes(
+        "type V { v(x: i64) }
+instance std.Ord(V) by derive
+type P = V where 0 < self.x
+type Two(A: Own, B: Own) : Own { two(a: A, b: B) }
+instance std.Ord(Two(A: Own, B: Own)) where A: std.Ord, B: std.Ord by derive
+type G(A: Own, B: Own, n: i64) : Own = Two(A, B) where true
+fn first(ghost T: Own, ref p: T, ref q: T) -> Bool where T: std.Ord { p <= q }
+fn a(p: P, q: P) -> i64 where std.Ord.le(P, p, q) { 1 }
+fn b(r: P, s: P) -> i64 where first(P, r, s) { 1 }
+fn c(t: P, u: P) -> i64 where first(t, u) { 1 }
+fn d(v: P, w: P) -> i64 where v in w..=w { 1 }
+fn e(ref g: G(P, i64, 3), ref h: G(P, i64, 3)) -> i64 where std.Ord.le(G(P, i64, 3), g, h) { 1 }
+fn f(ghost A: Own, ref k: G(A, i64, 3), ref l: G(A, i64, 3)) -> i64 where A: std.Ord, std.Ord.le(G(A, i64, 3), k, l) { 1 }
+",
+        &[
+            ("std.Ord.le(P, p, q)", "std.Ord.le(P, q, p)"),
+            ("std.Ord.le(P, p, q)", "std.Ord.le(i64, p, q)"),
+            ("std.Ord.le(P, p, q)", "std.Ord.le(G(P, P, 3), p, q)"),
+            ("first(P, r, s)", "first(V, r, s)"),
+            ("first(P, r, s)", "first(P, s, r)"),
+            ("first(t, u)", "first(u, t)"),
+            ("first(t, u)", "t <= u"),
+            ("v in w..=w", "v in w..w"),
+            ("std.Ord.le(G(P, i64, 3), g, h)", "std.Ord.le(G(V, i64, 3), g, h)"),
+            ("std.Ord.le(G(P, i64, 3), g, h)", "std.Ord.le(G(i64, P, 3), g, h)"),
+            ("std.Ord.le(G(P, i64, 3), g, h)", "std.Ord.le(P, g, h)"),
+            ("std.Ord.le(G(A, i64, 3), k, l)", "std.Ord.le(G(i64, i64, 3), k, l)"),
+            ("std.Ord.le(G(A, i64, 3), k, l)", "std.Ord.le(A, k, l)"),
+        ],
+    );
+}
+
+/// What the table below has for each type.
+const TYPES: &str = "type V { v(x: i64) }
+instance std.Add(V) { fn add(a, b) { V.v(a.x + b.x) } }
+instance std.Sub(V) { fn sub(a, b) { V.v(a.x - b.x) } }
+instance std.Mul(V) { fn mul(a, b) { V.v(a.x * b.x) } }
+instance std.Ord(V) by derive
+instance std.Equal(V) { fn eq(a, b) { a.x == b.x } }
+instance std.Show(V) { fn show(a) { Str.from_i64(a.x) } }
+type Low = i64 where self < 100
+type P = V where self.x < 100
+fn V.at(v: V, i: i64) -> V where 0 <= i { V.v(v.x + i) }
+";
+
+/// Where an operator can stand, and for which types.
+#[derive(Clone, Copy, PartialEq)]
+enum Form {
+    /// It gives a number or a truth value.
+    Plain,
+    /// It needs `+`, `-` or `*`, which `Str` and `Bool` do not have.
+    Arithmetic,
+    /// It makes a string, which something has to own.
+    Text,
+    /// It looks at an element.
+    Index,
+}
+
+/// Every operator in every place for every type: it is accepted where 5.14 says so, and then both checkers accept it and
+/// the second reader finds what the text says.
+#[test]
+fn every_operator_for_every_type_in_every_place() {
+    use Form::{Arithmetic, Index, Plain, Text};
+    let forms = [
+        ("a < b", Plain),
+        ("a <= b", Plain),
+        ("a > b", Plain),
+        ("a >= b", Plain),
+        ("a == b", Plain),
+        ("a != b", Plain),
+        ("a in b..c", Plain),
+        ("a in b..=c", Plain),
+        ("!(a in b..c)", Plain),
+        ("a <= b && b < c || a == c", Plain),
+        ("(a < b) == (b < c)", Plain),
+        ("(if d { a } else { b }) < c", Plain),
+        ("(if d { a } else { b }) == c", Plain),
+        ("(if d { a } else { b }) in b..=c", Plain),
+        ("a + b == b", Arithmetic),
+        ("b == a + b", Arithmetic),
+        ("(a + b) == b", Arithmetic),
+        ("a + b == b + a", Arithmetic),
+        ("a - b != a * b", Arithmetic),
+        ("a + b < b", Arithmetic),
+        ("b < a + b", Arithmetic),
+        ("a - b - c <= a * b * c", Arithmetic),
+        ("(a + b) * c in b..c", Arithmetic),
+        ("a in b..=b + c", Arithmetic),
+        ("(if d { a } else { b }) + a == c", Arithmetic),
+        ("(if d { a } else { b }) * a < c", Arithmetic),
+        ("a + (if d { a } else { b }) == c", Arithmetic),
+        ("(match d { true => a + b, false => b }) - c == c", Arithmetic),
+        ("$\"{a}\" == $\"{b}\"", Text),
+        ("$\"{a} {b}\" < $\"{c}\"", Text),
+        ("a[1] == b", Index),
+        ("a[1] + b <= b[2] - a", Index),
+        ("a[1][2] in b..c[0]", Index),
+    ];
+    // The type, its values in a constant, and what comes before the parameters and after them.
+    let types = [
+        ("i64", ["1", "2", "3"], "", ""),
+        ("Low", ["1", "2", "3"], "", ""),
+        ("V", ["V.v(1)", "V.v(2)", "V.v(3)"], "", ""),
+        ("P", ["V.v(1)", "V.v(2)", "V.v(3)"], "", ""),
+        ("Str", ["\"a\"", "\"b\"", "\"c\""], "", ""),
+        ("Bool", ["false", "true", "true"], "", ""),
+        ("T", [""; 3], "ghost T: Type, ", "T: std.Ord, T: std.Equal, T: std.Show, T: std.Add, T: std.Sub, T: std.Mul"),
+    ];
+    // `text` with the letters a, b, c and d replaced where they are words.
+    let with = |text: &str, values: &[&str]| {
+        let mut out = String::new();
+        for part in text.split_inclusive(|c: char| !c.is_alphanumeric()) {
+            let word = part.trim_end_matches(|c: char| !c.is_alphanumeric());
+            let value = ["a", "b", "c", "d"].iter().position(|v| *v == word).map_or(word, |i| values[i]);
+            out += value;
+            out += &part[word.len()..];
+        }
+        out
+    };
+    let table = |(ty, values, before, bounds): (&str, [&str; 3], &str, &str)| {
+        let mut c = base();
+        c.add(TYPES, false);
+        let by = if ty == "Str" { "ref " } else { "" };
+        let params = format!("{before}{by}a: {ty}, {by}b: {ty}, {by}c: {ty}, d: Bool");
+        let only = if bounds.is_empty() { String::new() } else { format!(" where {bounds}") };
+        let and = if bounds.is_empty() { String::new() } else { format!("{bounds}, ") };
+        let mut text = String::new();
+        for (n, (form, kind)) in forms.iter().enumerate() {
+            let has = match kind {
+                Plain | Text => true,
+                Arithmetic => !matches!(ty, "Str" | "Bool"),
+                Index => matches!(ty, "V" | "P"),
+            };
+            let mut cases = vec![
+                (has, format!("fn cond{n}({params}) -> i64 where {and}{form} {{ 1 }}\n")),
+                (has, format!("fn law{n}({params}) -> Eq(Bool, {form}, {form}){only} {{ refl(Bool, {form}) }}\n")),
+                // A branch lends a string that is borrowed.
+                (has && *kind != Text, format!("fn body{n}({params}) -> Bool{only} {{ {form} }}\n")),
+            ];
+            if bounds.is_empty() {
+                let sort = if ty == "Str" { " : Own" } else { "" };
+                cases.push((has, format!("type D{n}{sort} {{ d(a: {ty}, b: {ty}, c: {ty}, d: Bool, ghost h: {form}) }}\n")));
+                let value = with(form, &[values[0], values[1], values[2], "true"]);
+                // An instance computes, and so does a branch.
+                let known = !["if ", "match "].iter().any(|w| form.contains(w)) && !matches!(ty, "V" | "P");
+                // Of a range the values have to be numbers that are written there.
+                if !form.contains(" in ") {
+                    cases.push((has && known && *kind != Text, format!("const C{n}: Bool = {value};\n")));
+                }
+            }
+            for (accepted, case) in cases {
+                let r = c.clone().try_add(&case, false);
+                assert_eq!(r.is_ok(), accepted, "{ty}: {case}{r:?}");
+                if accepted {
+                    text += &case;
+                }
+            }
+        }
+        c.add(&text, false);
+        let mut found = c.against(&c.texts);
+        // What is in a string is not read a second time.
+        found.retain(|d| !d.ends_with(": a text with values"));
+        assert_eq!(found, [""; 0], "{ty}");
+        let mut second = Rechecker::new();
+        for name in &c.names {
+            let d = c.env.decl(name).expect("it was checked");
+            second.add(d).unwrap_or_else(|e| panic!("{ty}, {name}: {e:?}"));
+        }
+    };
+    std::thread::scope(|threads| {
+        for row in types {
+            let table = &table;
+            threads.spawn(move || vow_kernel::with_big_stack(|| table(row)));
+        }
+    });
+}
+
+/// The order of strings and of `Bool` is there without an instance (5.14).
+#[test]
+fn the_order_of_strings_and_truth_values() {
+    changes(
+        "fn le(ref a: Str, ref b: Str) -> Eq(Bool, a <= b, std.cmp_str(a, b) <= 0) { auto }
+fn gt(ref c: Str, ref d: Str) -> Eq(Bool, c > d, !(std.cmp_str(c, d) <= 0)) { auto }
+fn bools(e: Bool, f: Bool) -> Eq(Bool, e < f, !std.le_bool(f, e)) { auto }
+fn trans(ref g: Str, ref h: Str, ref i: Str) -> g <= i where p: g <= h, q: h <= i { std.Ord.le_trans(Str, g, h, i, p, q) }
+",
+        &[
+            ("Eq(Bool, a <= b, ", "Eq(Bool, b <= a, "),
+            ("Eq(Bool, a <= b, ", "Eq(Bool, a < b, "),
+            ("Eq(Bool, a <= b, ", "Eq(Bool, a == b, "),
+            ("Eq(Bool, c > d, ", "Eq(Bool, c < d, "),
+            ("Eq(Bool, c > d, ", "Eq(Bool, c >= d, "),
+            ("Eq(Bool, e < f, ", "Eq(Bool, f < e, "),
+            ("Eq(Bool, e < f, ", "Eq(Bool, e <= f, "),
+            ("-> g <= i", "-> i <= g"),
+            ("p: g <= h", "p: g < h"),
+        ],
+    );
+}
+
 /// `bench "name" { .. }` is a proc without parameters whose name is in quotes.
 #[test]
 fn measurements() {
@@ -1472,4 +2021,30 @@ fn a_strange_declaration_for_c_is_named() {
         let mut s = Statements::default();
         s.read(0, &FOREIGN[..end]);
     }
+}
+
+/// Only the result of a `main` without one is not as in the file: the status 0.
+#[test]
+fn a_main_without_a_result() {
+    pairs(&[
+        ("proc main() ends { }", &["proc main() forever { }", "proc main() ends by 1 { }", "proc main() -> Bool ends { true }"]),
+        ("proc main() ends by 1 { }", &["proc main() ends by 2 { }", "proc main() ends { }", "proc main() { }"]),
+        (
+            "proc main(n: i64) { }",
+            &["proc main(n: Bool) { }", "proc main(k: i64) { }", "proc main() { }", "proc main(n: i64) where 0 <= n { }"],
+        ),
+    ]);
+}
+
+/// A comma may stand after the last condition.
+#[test]
+fn a_comma_after_the_last_condition() {
+    pairs(&[
+        ("fn f(n: i64) -> i64 where 0 <= n, { n }", &["fn f(n: i64) -> i64 where 1 <= n, { n }"]),
+        ("fn f(n: i64) -> i64 where 0 <= n, decreases n { n }", &["fn f(n: i64) -> i64 where 0 <= n, decreases n + 1 { n }"]),
+        ("proc f(n: i64) -> i64 where 0 <= n, ends by n { n }", &["proc f(n: i64) -> i64 where 0 <= n, ends by n + 1 { n }"]),
+        ("proc f(n: i64) -> i64 where 0 <= n, ends { n }", &["proc f(n: i64) -> i64 where 0 <= n, forever { n }"]),
+        ("proc f(n: i64) -> i64 where 0 <= n, forever { n }", &["proc f(n: i64) -> i64 where 0 <= n, ends { n }"]),
+        ("fn f(ends: i64) -> i64 where 0 <= ends, ends < 9, { ends }", &["fn f(ends: i64) -> i64 where 0 <= ends, ends < 8, { ends }"]),
+    ]);
 }

@@ -1,0 +1,819 @@
+// Searches files for regular expressions, and prints what ripgrep prints:
+//
+//   vow build apps/vgrep/main.vow -o vgrep
+//   ./vgrep [OPTION...] EXPRESSION [PATH...]
+//
+// A directory is searched with all below it, on all processors, but for hidden files, files with a zero byte, and those that
+// `.gitignore`, `.ignore` and `.rgignore` leave out. Without a path it reads what is piped into it, or else the current directory.
+// The files come in the order of their names, as from `rg --sort path`, whatever is faster. The status is 0 if a line matches,
+// 1 if none does and 2 after an error.
+//
+// The words that every match must have are looked for with vectors in the whole text of a file (std/regex.vow); lines are
+// only made where a match is.
+import "find.vow";
+import "types.vow";
+import "pkg:walk/ignore.vow";
+import "pkg:walk/walk.vow";
+import "std/args.vow";
+import "std/encoding.vow";
+import "std/fs.vow";
+import "std/regex.vow";
+import "std/task.vow";
+import "std/time.vow";
+
+// Whether something is piped into the program.
+proc vgrep.has_input() -> Bool {
+  match io.stdin() {
+    error(_) => false,
+    ok(h) => {
+      let r = match fs.metadata_of_handle(h) {
+        ok(kind, _, _, _) => kind == fs.file() || kind == fs.pipe() || kind == fs.socket(),
+        error(_) => false,
+      };
+      io.close(h);
+      r
+    },
+  }
+}
+
+// Whether somebody reads the output on a screen: it is a device, and not the one that forgets everything.
+proc vgrep.on_screen() -> Bool {
+  match io.stdout() {
+    error(_) => false,
+    ok(h) => {
+      let r = match fs.metadata_of_handle(h) {
+        ok(kind, _, _, _) => kind == fs.character_device() && match fs.leads_elsewhere(
+          "/dev/null", h
+        ) {
+          ok => true,
+          error(_) => false,
+        },
+        error(_) => false,
+      };
+      io.close(h);
+      r
+    },
+  }
+}
+
+// ----- Expressions -----
+
+// Whether a letter in the expression `p` from `i` on is a capital one, but for `\W` and the like and the names of groups. `plain`: `p` is a text.
+fn vgrep.has_capital(ref p: Str, plain: Bool, i: i64, left: i64) -> Bool decreases left {
+  let c = text.byte_at(p, i);
+  if left <= 0 || c < 0 {
+    false
+  } else if 'A' <= c && c <= 'Z' {
+    true
+  } else if plain {
+    vgrep.has_capital(p, plain, i + 1, left - 1)
+  } else if c == '\\' {
+    match regex.escape_at(p, i + 1) {
+      char(c, j) => 'A' <= c && c <= 'Z' || vgrep.has_capital(p, plain, j, left - 1),
+      kind(_, j) => vgrep.has_capital(p, plain, j, left - 1),
+      look(_, j) => vgrep.has_capital(p, plain, j, left - 1),
+      back => vgrep.has_capital(p, plain, i + 2, left - 1),
+      bad => vgrep.has_capital(p, plain, i + 2, left - 1),
+    }
+  } else if text.matches_at(p, "(?P<", i) || text.matches_at(p, "(?<", i) {
+    let end = option.or(text.find_byte(p, '>', std.max(i, 0)), Str.len(p));
+    vgrep.has_capital(p, plain, end, left - 1)
+  } else {
+    vgrep.has_capital(p, plain, i + 1, left - 1)
+  }
+}
+
+// `fault`: what is wrong with the arguments, or nothing.
+type vgrep.Patterns : Own { patterns(v: vec.Vec(Str), fault: Str) }
+
+// The lines of a file, each of which is an expression.
+proc vgrep.lines_of(x: vgrep.Patterns, ref path: Str) -> vgrep.Patterns {
+  match if path == "-" { io.read_stdin() } else { fs.read(path) } {
+    error(code) => {
+      x with { fault = json.push_all(json.push_all(x.fault, $"{path}: "), io.message(code)) }
+    },
+    ok(s) => {
+      let patterns(v, fault) = x;
+      let v = loop (i: i64 = 0, v: vec.Vec(Str) = v) -> vec.Vec(Str) {
+        if i < Str.len(s) {
+          let end = vgrep.line_end(s, i);
+          let to = if text.byte_at(s, end - 1) == 13 && i < end { end - 1 } else { end };
+          continue(end + 1, vec.push(v, text.slice(s, i, to)))
+        } else {
+          break(v)
+        }
+      };
+      Str.drop(s);
+      vgrep.Patterns.patterns(v, fault)
+    },
+  }
+}
+
+// `how`: 0 a match can stand anywhere, 1 only between words, 2 only as a whole line. `plain`: the texts are no expressions.
+proc vgrep.joined(ref v: vec.Vec(Str), plain: Bool, how: i64) -> Str {
+  let one = vec.len(v) == 1;
+  let r = loop (i: i64 = 0, r: Str = "") -> Str where 0 <= i {
+    if i < vec.len(v) {
+      let r = if i == 0 { r } else { Str.push(r, '|') };
+      let p = if plain { regex.escape(v[i]) } else { Str.clone(v[i]) };
+      let r = if one {
+        Str.concat(r, p)
+      } else {
+        Str.push(Str.concat(json.push_all(r, "(?:"), p), ')')
+      };
+      Str.drop(p);
+      continue(i + 1, r)
+    } else {
+      break(r)
+    }
+  };
+  if vec.len(v) == 0 {
+    // Nothing is at the end of a word and not there.
+    Str.drop(r);
+    "\\b\\B"
+  } else if how == 0 {
+    r
+  } else {
+    let s = Str.concat(if how == 1 { "\\b{start-half}(?:" } else { "^(?:" }, r);
+    Str.drop(r);
+    json.push_all(s, if how == 1 { ")\\b{end-half}" } else { ")$" })
+  }
+}
+
+// So many words are still one expression, which finds up to a dozen with vectors.
+fn vgrep.few() -> i64 { 20 }
+
+// Whether `p` is a text to find as it is. `plain`: it is no expression. One that is not UTF-8 is an error, which the expression says.
+proc vgrep.is_word(ref p: Str, plain: Bool) -> Bool {
+  encoding.is_utf8(p) && loop (i: i64 = 0) -> Bool where 0 <= i {
+    if i < Str.len(p) {
+      let b = p[i];
+      let special = "\\.+*?()|[]{}^$";
+      let is_special = !plain && option.is_some(text.find_byte(special, b, 0));
+      Str.drop(special);
+      if b == 10 || is_special { break(false) } else { continue(i + 1) }
+    } else {
+      break(0 < i)
+    }
+  }
+}
+
+// Whether the expressions are words, and so many that words.vow finds them faster than one expression.
+proc vgrep.are_words(ref v: vec.Vec(Str), plain: Bool) -> Bool {
+  vgrep.few() < vec.len(v)
+    && loop (i: i64 = 0) -> Bool where 0 <= i {
+      if i < vec.len(v) {
+        if vgrep.is_word(v[i], plain) { continue(i + 1) } else { break(false) }
+      } else {
+        break(true)
+      }
+    }
+}
+
+proc vgrep.complain(s: Str) -> i64 {
+  io.eprint_line(json.push_all("vgrep: ", s));
+  2
+}
+
+// Whether each of the expressions is one by itself: between brackets of ours, `a)|(b` would be, too.
+proc vgrep.all_whole(ref v: vec.Vec(Str)) -> Bool {
+  loop (i: i64 = 0) -> Bool where 0 <= i {
+    if vec.len(v) <= i {
+      break(true)
+    } else if !text.contains(v[i], "(") && !text.contains(v[i], ")") && !text.contains(v[i], "[")
+      && !text.contains(v[i], "\\") {
+      continue(i + 1)
+    } else {
+      match regex.compile_with(v[i], false, true) {
+        ok(r) => {
+          regex.free(r);
+          continue(i + 1)
+        },
+        bad(_, why) => {
+          Str.drop(why);
+          break(false)
+        },
+      }
+    }
+  }
+}
+
+// Says which of the expressions is wrong, and where.
+proc vgrep.wrong(ref v: vec.Vec(Str), at: i64, why: Str) -> i64 {
+  loop (i: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(v) {
+      match regex.compile_with(v[i], false, true) {
+        ok(r) => {
+          regex.free(r);
+          continue(i + 1)
+        },
+        bad(at, why2) => {
+          Str.drop(why);
+          let s = Str.push($"the expression is wrong at byte {at}", ':');
+          break(vgrep.complain(json.push_all(Str.push(s, 32), why2)))
+        },
+      }
+    } else {
+      break(vgrep.complain(json.push_all("the expression is wrong: ", why)))
+    }
+  }
+}
+
+// ----- Arguments -----
+
+// A number with K, M or G behind it; -1 if it is none.
+fn vgrep.size(ref s: Str) -> i64 {
+  let n = Str.len(s);
+  let last = text.byte_at(s, n - 1);
+  let times = if last == 'K' {
+    1024
+  } else if last == 'M' {
+    1048576
+  } else if last == 'G' {
+    1073741824
+  } else {
+    1
+  };
+  let digits = text.slice(s, 0, if times == 1 { n } else { n - 1 });
+  let r = option.or(text.parse_i64(digits), -1);
+  let _ = Str.drop(digits);
+  if 0 <= r && r < 4294967296 { r * times } else { -1 }
+}
+
+// The rules that come of names or globs, and what is wrong with those, or nothing.
+type vgrep.Types : Own { types(v: vec.Vec(walk.ignore.Rule), fault: Str) }
+
+// The rules of the globs of the command line.
+proc vgrep.rules_of(globs: vec.Vec(Str), folded: Bool, fault: Str) -> vgrep.Types {
+  let r = loop (
+    i: i64 = 0, v: vec.Vec(walk.ignore.Rule) = vec.new(), fault: Str = fault
+  ) -> vgrep.Types where 0 <= i {
+    if i < vec.len(globs) {
+      let s = if folded { walk.lower(globs[i]) } else { Str.clone(globs[i]) };
+      let v = walk.ignore.add(v, s, 0, 0, "");
+      let why = walk.ignore.fault(globs[i]);
+      Str.drop(s);
+      continue(
+        i + 1, v, if Str.len(fault) == 0 {
+          Str.drop(fault);
+          why
+        } else {
+          Str.drop(why);
+          fault
+        },
+      )
+    } else {
+      break(vgrep.Types.types(v, fault))
+    }
+  };
+  vgrep.free_texts(globs);
+  r
+}
+
+// Whether one of the globs does not begin with `!`.
+fn vgrep.takes_some(ref v: vec.Vec(walk.ignore.Rule), i: i64) -> Bool
+  where 0 <= i decreases vec.len(v) - i {
+  i < vec.len(v) && (!v[i].keeps || vgrep.takes_some(v, i + 1))
+}
+
+proc vgrep.types_of(names: vec.Vec(Str), fault: Str) -> vgrep.Types {
+  let t = vgrep.types();
+  let r = loop (
+    i: i64 = 0, v: vec.Vec(walk.ignore.Rule) = vec.new(), fault: Str = fault
+  ) -> vgrep.Types where 0 <= i {
+    if i < vec.len(names) {
+      let typed(known, v) = vgrep.with_type(t, names[i], v);
+      let fault = if known {
+        fault
+      } else {
+        json.push_all(
+          json.push_all(json.push_all(fault, "there is no type "), Str.clone(names[i])),
+          "; --type-list prints them all"
+        )
+      };
+      continue(i + 1, v, fault)
+    } else {
+      break(vgrep.Types.types(v, fault))
+    }
+  };
+  vgrep.free_texts(names);
+  Str.drop(t);
+  r
+}
+
+// The rules in the files `paths`.
+proc vgrep.rules_in_files(paths: vec.Vec(Str), fault: Str) -> vgrep.Types {
+  let r = loop (
+    i: i64 = 0, v: vec.Vec(walk.ignore.Rule) = vec.new(), fault: Str = fault
+  ) -> vgrep.Types where 0 <= i {
+    if i < vec.len(paths) {
+      match fs.read(paths[i]) {
+        error(code) => {
+          let fault = json.push_all(json.push_all(fault, Str.clone(paths[i])), ": ");
+          continue(i + 1, v, json.push_all(fault, io.message(code)))
+        },
+        ok(s) => {
+          let v = walk.ignore.add(v, s, 0, 0, "");
+          Str.drop(s);
+          continue(i + 1, v, fault)
+        },
+      }
+    } else {
+      break(vgrep.Types.types(v, fault))
+    }
+  };
+  vgrep.free_texts(paths);
+  r
+}
+
+// ----- The search -----
+
+// Searches everything below `path`, or prints the names with `files`.
+proc vgrep.below(
+  ref c: vgrep.Job, ref w: walk.Options, k: vgrep.Sink, ref path: Str, files: Bool
+) -> vgrep.Sink {
+  walk.below(
+    c, w, k, path, vgrep.fresh,
+    proc(ref c, k, ref path, at) => {
+      if files { vgrep.name(c, k, path, at) } else { vgrep.visit(c, k, path, at) }
+    },
+    proc(ref _c, ref _path, _at) => true, vgrep.failed, proc(a, b) => vgrep.join(c, a, b)
+  )
+}
+
+proc vgrep.in_paths(
+  ref c: vgrep.Job, ref w: walk.Options, k: vgrep.Sink, ref paths: vec.Vec(Str), files: Bool
+) -> vgrep.Sink {
+  if vec.len(paths) == 0 {
+    if !files && vgrep.has_input() { vgrep.in_input(c, k) } else { vgrep.below(c, w, k, "", files) }
+  } else {
+    loop (i: i64 = 0, k: vgrep.Sink = k) -> vgrep.Sink where 0 <= i {
+      if i < vec.len(paths) && !task.stopped(c.stop) {
+        let k = if paths[i] == "-" && !files {
+          vgrep.in_input(c, k)
+        } else {
+          match fs.metadata(paths[i]) {
+            error(code) => vgrep.failed(k, paths[i], code),
+            ok(kind, _, _, _) => if kind == fs.directory() {
+              vgrep.below(c, w, k, paths[i], files)
+            } else if files {
+              vgrep.name(c, k, paths[i], walk.Place.place(fs.file(), 0, false))
+            } else {
+              vgrep.in_file(c, k, paths[i], true)
+            },
+          }
+        };
+        continue(i + 1, k)
+      } else {
+        break(k)
+      }
+    }
+  }
+}
+
+// The last message of `--json`.
+fn vgrep.summary(t: vgrep.Stats, ns: i64) -> Str {
+  let s = json.push_all(
+    vgrep.put_time("{\"data\":{\"elapsed_total\":", ns), ",\"stats\":{\"bytes_printed\":"
+  );
+  let s = vgrep.put_named(std.push_i64(s, t.printed), ",\"bytes_searched\":", t.bytes);
+  let s = vgrep.put_time(json.push_all(s, ",\"elapsed\":"), t.ns);
+  let s = vgrep.put_named(
+    vgrep.put_named(s, ",\"matched_lines\":", t.lines), ",\"matches\":", t.matches
+  );
+  let s = vgrep.put_named(
+    vgrep.put_named(s, ",\"searches\":", t.searches), ",\"searches_with_match\":", t.found
+  );
+  json.push_all(s, "}},\"type\":\"summary\"}\n")
+}
+
+fn vgrep.put_seconds(s: Str, ns: i64, what: Str) -> Str {
+  let s = Str.push(std.push_i64(s, i64.div(ns, 1000000000)), '.');
+  json.push_all(time.push_padded(s, i64.div(i64.rem(ns, 1000000000), 1000), 6), what)
+}
+
+// What `--stats` prints.
+fn vgrep.told(t: vgrep.Stats, ns: i64) -> Str {
+  let line = fn(s: Str, n: i64, what: Str) => json.push_all(std.push_i64(s, n), what);
+  let s = line("\n", t.matches, " matches\n");
+  let s = line(s, t.lines, " matched lines\n");
+  let s = line(s, t.found, " files contained matches\n");
+  let s = line(s, t.searches, " files searched\n");
+  let s = line(s, t.printed, " bytes printed\n");
+  let s = line(s, t.bytes, " bytes searched\n");
+  vgrep.put_seconds(vgrep.put_seconds(s, t.ns, " seconds spent searching\n"), ns, " seconds\n")
+}
+
+// Searches everything and prints it. The status of the program.
+proc vgrep.run(
+  ref c: vgrep.Job, ref w: walk.Options, ref paths: vec.Vec(Str), files: Bool, quiet: Bool
+) -> i64 {
+  let start = time.monotonic();
+  match io.stdout() {
+    error(code) => vgrep.complain($"the output cannot be written: {code}"),
+    ok(h) => {
+      let sink(old, held, any, gap, errors, stats, buffer) = vgrep.fresh(c);
+      match old {
+        none => {},
+        some(w) => {
+          let _ = io.finish(w);
+        },
+      }
+      let k = vgrep.Sink.sink(
+        option.Owned.some(io.writer(h)), held, any, gap, errors, stats, buffer
+      );
+      let k = if c.o.limit == 0 { k } else { vgrep.in_paths(c, w, k, paths, files) };
+      let took = time.monotonic() - start;
+      let last = if c.o.show == 3 && !files {
+        vgrep.summary(k.stats, took)
+      } else if c.o.stats && !files {
+        vgrep.told(k.stats, took)
+      } else {
+        ""
+      };
+      let k = vgrep.emit(c, k, last);
+      Str.drop(last);
+      let sink(w, held, _, _, errors, stats, buffer) = k;
+      vgrep.free_texts(held);
+      Str.drop(buffer);
+      let code = match w {
+        none => 0,
+        some(w) => match io.finish(w) {
+          ok => 0,
+          error(code) => code,
+        },
+      };
+      let failed = 0 < Str.len(errors);
+      if !quiet { io.eprint_str(errors) }
+      Str.drop(errors);
+      let found = if c.o.show == 4 { stats.found < stats.searches } else { 0 < stats.lines };
+      if code != 0 && code != io.broken_pipe() {
+        vgrep.complain(json.push_all("the output: ", io.message(code)))
+      } else if failed && !(c.o.show == 5 && found) {
+        2
+      } else if found {
+        0
+      } else {
+        1
+      }
+    },
+  }
+}
+
+type vgrep.Split : Own { split(paths: vec.Vec(Str), expressions: vec.Vec(Str)) }
+
+proc vgrep.turned(v: vec.Vec(Str)) -> vec.Vec(Str) {
+  loop (v: vec.Vec(Str) = v, r: vec.Vec(Str) = vec.new()) -> vec.Vec(Str) {
+    if 0 < vec.len(v) {
+      let taken(v, x) = vec.pop(v);
+      continue(v, vec.push(r, x))
+    } else {
+      vgrep.free_texts(v);
+      break(r)
+    }
+  }
+}
+
+fn vgrep.some_capital(ref v: vec.Vec(Str), plain: Bool, i: i64) -> Bool
+  where 0 <= i decreases vec.len(v) - i {
+  i < vec.len(v)
+    && (vgrep.has_capital(v[i], plain, 0, Str.len(v[i]) + 1) || vgrep.some_capital(v, plain, i + 1))
+}
+
+proc vgrep.first_is_directory(ref paths: vec.Vec(Str)) -> Bool {
+  0 < vec.len(paths) && match fs.metadata(paths[0]) {
+    ok(kind, _, _, _) => kind == fs.directory(),
+    error(_) => false,
+  }
+}
+
+fn vgrep.is_there(ref a: args.Result, key: args.Text) -> Bool {
+  let v = args.get(a, key);
+  let r = option.has(v);
+  let _ = option.free(v, Str.drop);
+  r
+}
+
+proc main() -> i64 {
+  let p = args.program("vgrep", "Searches files for a regular expression, line by line.");
+  // What to look for.
+  let added(p, expressions) = args.option(
+    p, "regexp", "e", "EXPRESSION", "What to look for; several are alternatives."
+  );
+  let p = args.many(p);
+  let added(p, sources) = args.option(
+    p, "file", "f", "FILE",
+    "Reads expressions from FILE, one in each line; - is the standard input."
+  );
+  let p = args.many(p);
+  let added(p, plain) = args.flag(
+    p, "fixed-strings", "F", "The expressions are texts to find as they are."
+  );
+  let added(p, fold) = args.flag(
+    p, "ignore-case", "i", "Small and capital letters (of ASCII) are the same."
+  );
+  let added(p, smart) = args.flag(
+    p, "smart-case", "S", "The same, unless an expression has a capital letter."
+  );
+  let added(p, exact) = args.flag(
+    p, "case-sensitive", "s", "Small and capital letters differ; so it is without this, too."
+  );
+  let added(p, word) = args.flag(
+    p, "word-regexp", "w", "A match has no letter of a word before it or behind it."
+  );
+  let added(p, whole) = args.flag(p, "line-regexp", "x", "A match is a whole line.");
+  let added(p, invert) = args.flag(p, "invert-match", "v", "Finds the lines without a match.");
+  let added(p, limit) = args.number(
+    p, "max-count", "m", "N", 0, 4611686018427387904, "Finds at most N lines in each file."
+  );
+  let added(p, as_text) = args.flag(
+    p, "text", "a", "Searches files with zero bytes as if they were text."
+  );
+  let added(p, binary) = args.flag(
+    p, "binary", "", "Says whether files with zero bytes in directories match."
+  );
+  // What to print.
+  let added(p, numbers) = args.flag(p, "line-number", "n", "Prints the number of each line.");
+  let added(p, unnumbered) = args.flag(p, "no-line-number", "N", "Prints no numbers.");
+  let added(p, named) = args.flag(
+    p, "with-filename", "H", "Prints the name of the file with each line."
+  );
+  let added(p, unnamed) = args.flag(p, "no-filename", "I", "Prints no names.");
+  let added(p, heading) = args.flag(p, "heading", "", "Prints the name of a file above its lines.");
+  let added(p, no_heading) = args.flag(p, "no-heading", "", "Prints it with each line.");
+  let added(p, column) = args.flag(
+    p, "column", "", "Prints where in the line the first match begins."
+  );
+  let added(p, offset) = args.flag(
+    p, "byte-offset", "b", "Prints at which byte of the file the line begins."
+  );
+  let added(p, only) = args.flag(
+    p, "only-matching", "o", "Prints the matches alone, one in each line."
+  );
+  let added(p, by) = args.option(
+    p, "replace", "r", "TEXT",
+    "Prints TEXT instead of each match; $1 and ${name} are what the groups have."
+  );
+  let added(p, after) = args.number(
+    p, "after-context", "A", "N", 0, 1000000, "Prints N lines after each match, too."
+  );
+  let added(p, before) = args.number(
+    p, "before-context", "B", "N", 0, 1000000, "Prints N lines before each match, too."
+  );
+  let added(p, around) = args.number(
+    p, "context", "C", "N", 0, 1000000, "Prints N lines before and after each match, too."
+  );
+  let added(p, separator) = args.option(
+    p, "context-separator", "", "TEXT", "Prints TEXT between lines that do not follow each other."
+  );
+  let p = args.preset(p, "--");
+  let added(p, joined) = args.flag(p, "no-context-separator", "", "Prints nothing there.");
+  let added(p, all) = args.flag(p, "passthru", "", "Prints the other lines, too.");
+  let added(p, count) = args.flag(
+    p, "count", "c", "Prints only how many lines of each file match."
+  );
+  let added(p, each) = args.flag(
+    p, "count-matches", "", "Prints only how many matches there are in each file."
+  );
+  let added(p, zero) = args.flag(p, "include-zero", "", "Prints it for files without any, too.");
+  let added(p, names) = args.flag(
+    p, "files-with-matches", "l", "Prints only the names of the files with a match."
+  );
+  let added(p, others) = args.flag(
+    p, "files-without-match", "", "Prints only the names of the files without a match."
+  );
+  let added(p, quiet) = args.flag(p, "quiet", "q", "Prints nothing, and stops at the first match.");
+  let added(p, as_json) = args.flag(p, "json", "", "Prints every match as a line of JSON.");
+  let added(p, vim) = args.flag(
+    p, "vimgrep", "", "Prints a line for each match, with all that an editor needs to go there."
+  );
+  let added(p, trim) = args.flag(p, "trim", "", "Prints no spaces at the beginning of a line.");
+  let added(p, widest) = args.number(
+    p, "max-columns", "M", "N", 0, 1000000000, "Prints no lines of more than N bytes."
+  );
+  let added(p, preview) = args.flag(
+    p, "max-columns-preview", "", "Prints the first N characters of them."
+  );
+  let added(p, null) = args.flag(p, "null", "0", "Prints a zero byte after each name.");
+  let added(p, color) = args.option(
+    p, "color", "", "WHEN", "Prints in colours: auto (on a screen), always or never."
+  );
+  let p = args.preset(p, "auto");
+  let added(p, pretty) = args.flag(
+    p, "pretty", "p", "The same as --color always --heading --line-number."
+  );
+  let added(p, stats) = args.flag(
+    p, "stats", "", "Prints at the end how much was searched and found."
+  );
+  let added(p, silent) = args.flag(
+    p, "no-messages", "", "Does not say which files cannot be read."
+  );
+  // Where to look.
+  let added(p, globs) = args.option(
+    p, "glob", "g", "GLOB", "Searches files that fit; with ! before it, those that do not."
+  );
+  let p = args.many(p);
+  let added(p, iglobs) = args.option(
+    p, "iglob", "", "GLOB", "The same for small and capital letters alike."
+  );
+  let p = args.many(p);
+  let added(p, types) = args.option(p, "type", "t", "TYPE", "Searches files of this type.");
+  let p = args.many(p);
+  let added(p, nots) = args.option(p, "type-not", "T", "TYPE", "Leaves out files of this type.");
+  let p = args.many(p);
+  let added(p, listed) = args.flag(p, "type-list", "", "Prints all types.");
+  let added(p, files) = args.flag(
+    p, "files", "", "Prints the names of the files that would be searched."
+  );
+  let added(p, hidden) = args.flag(p, "hidden", ".", "Searches hidden files and directories.");
+  let added(p, follow) = args.flag(p, "follow", "L", "Follows links.");
+  let added(p, depth) = args.number(
+    p, "max-depth", "d", "N", 0, 1000000, "Goes N directories deep."
+  );
+  let added(p, most) = args.option(
+    p, "max-filesize", "", "N", "Leaves out files of more than N bytes; K, M and G may follow."
+  );
+  let added(p, extra) = args.option(
+    p, "ignore-file", "", "FILE", "Reads more rules about files to leave out."
+  );
+  let p = args.many(p);
+  let added(p, no_rules) = args.flag(
+    p, "no-ignore", "", "Reads no rules about files to leave out."
+  );
+  let added(p, no_git) = args.flag(p, "no-ignore-vcs", "", "Not those of git.");
+  let added(p, no_dot) = args.flag(p, "no-ignore-dot", "", "Not those in .ignore and .rgignore.");
+  let added(p, no_parent) = args.flag(
+    p, "no-ignore-parent", "", "Not those of the directories above."
+  );
+  let added(p, less) = args.flag(
+    p, "unrestricted", "u",
+    "The same as --no-ignore; twice also --hidden, three times also --binary."
+  );
+  let added(p, order) = args.option(
+    p, "sort", "", "path", "The order of the files, which is always that of their names."
+  );
+  let added(p, back) = args.option(p, "sortr", "", "path", "The opposite order.");
+  let added(p, paths) = args.positional(
+    p, "EXPRESSION PATH",
+    "What to look for (without -e and -f), files and directories; - is the standard input."
+  );
+  let p = args.many(args.optional(p));
+  match args.read(p) {
+    stop(status) => status,
+    ok(a) => {
+      let paths = args.texts(a, paths);
+      let own = args.texts(a, expressions);
+      let read = args.texts(a, sources);
+      let files = args.has(a, files);
+      let list = args.has(a, listed);
+      // Without -e and -f the first argument is the expression.
+      let first = vec.len(own) + vec.len(read) == 0 && !files && !list;
+      let missing = first && vec.len(paths) == 0;
+      // From the end, where the first one can be taken.
+      let paths = vgrep.turned(paths);
+      let x = if first && 0 < vec.len(paths) {
+        let taken(paths, expression) = vec.pop(paths);
+        vgrep.Split.split(vgrep.turned(paths), vec.push(own, expression))
+      } else {
+        vgrep.Split.split(vgrep.turned(paths), own)
+      };
+      let split(paths, own) = x;
+      let fault = if missing { "there is no expression to look for; see --help" } else { "" };
+      let patterns(patterns, fault) = loop (
+        i: i64 = 0, x: vgrep.Patterns = vgrep.Patterns.patterns(own, fault)
+      ) -> vgrep.Patterns where 0 <= i {
+        if i < vec.len(read) { continue(i + 1, vgrep.lines_of(x, read[i])) } else { break(x) }
+      };
+      vgrep.free_texts(read);
+      let json_too = args.has(a, as_json);
+      let screen = args.has(a, pretty) || vgrep.on_screen();
+      let when = args.or(a, color, "auto");
+      let colors = args.has(a, pretty) || when == "always" || when == "ansi"
+        || when == "auto" && screen;
+      let show = if json_too {
+        3
+      } else if args.has(a, quiet) {
+        5
+      } else if args.has(a, names) {
+        1
+      } else if args.has(a, others) {
+        4
+      } else if args.has(a, count) || args.has(a, each) {
+        2
+      } else {
+        0
+      };
+      let vimgrep = args.has(a, vim);
+      let columns = args.has(a, column) || vimgrep;
+      let dirs = 1 < vec.len(paths) || vgrep.first_is_directory(paths)
+        || vec.len(paths) == 0 && (files || !vgrep.has_input());
+      let context = args.int(a, around, 0);
+      let everything = args.has(a, all);
+      let replaces = vgrep.is_there(a, by) && !json_too;
+      let count_all = args.has(a, each) || args.has(a, count) && args.has(a, only);
+      let stat = args.has(a, stats);
+      let widest = args.int(a, widest, -1);
+      let most_text = args.or(a, most, "");
+      let largest = if Str.len(most_text) == 0 { -1 } else { vgrep.size(most_text) };
+      let bad_size = 0 < Str.len(most_text) && largest < 0;
+      Str.drop(most_text);
+      let less = args.count(a, less);
+      let stop = task.new();
+      let o = vgrep.Options.options(
+        show, count_all,
+        colors && show == 0 || json_too || stat || replaces
+          || count_all && 0 <= args.int(a, limit, -1)
+          || show == 0 && (args.has(a, only) || columns),
+        !args.has(a, unnumbered) && (json_too || args.has(a, numbers) || columns || screen),
+        args.has(a, named) || dirs && !args.has(a, unnamed) || vimgrep && !args.has(a, unnamed),
+        !vimgrep && !args.has(a, no_heading) && (args.has(a, heading) || screen), colors, columns,
+        args.has(a, offset), args.has(a, null), args.has(a, trim), args.has(a, invert),
+        args.has(a, only), vimgrep, everything,
+        if everything { 2305843009213693952 } else { args.int(a, before, context) },
+        if everything { 2305843009213693952 } else { args.int(a, after, context) },
+        args.int(a, limit, -1), if widest == 0 { -1 } else { widest }, args.has(a, preview),
+        args.has(a, zero),
+        if args.has(a, as_text) { 2 } else if args.has(a, binary) || 2 < less { 1 } else { 0 },
+        stat, replaces, args.or(a, by, ""), !args.has(a, joined) && !everything,
+        args.or(a, separator, "--"), largest
+      );
+      let types(globs, fault) = vgrep.rules_of(args.texts(a, globs), false, fault);
+      let types(folded, fault) = vgrep.rules_of(args.texts(a, iglobs), true, fault);
+      let some = vgrep.takes_some(globs, 0) || vgrep.takes_some(folded, 0);
+      let types(extra, fault) = vgrep.rules_in_files(args.texts(a, extra), fault);
+      let types(yes, fault) = vgrep.types_of(args.texts(a, types), fault);
+      let types(no, fault) = vgrep.types_of(args.texts(a, nots), fault);
+      let order = args.or(a, order, "path");
+      let back_order = args.or(a, back, "path");
+      let fault = json.push_all(
+        fault,
+        if bad_size {
+          "--max-filesize is a number, and K, M or G may follow"
+        } else if order != "path" || back_order != "path" {
+          "files can only be sorted by path"
+        } else if when != "auto" && when != "always" && when != "never" && when != "ansi" {
+          "--color is auto, always or never"
+        } else {
+          ""
+        },
+      );
+      Str.drop(order);
+      Str.drop(back_order);
+      Str.drop(when);
+      let w = walk.Options.options(
+        args.has(a, hidden) || 1 < less, !args.has(a, no_rules) && less == 0,
+        !args.has(a, no_parent), !args.has(a, no_git), !args.has(a, no_dot), args.has(a, follow),
+        args.int(a, depth, 1000000000), vgrep.is_there(a, back), globs, folded, some, yes, no,
+        extra, ".rgignore", false, task.share(stop), 0, ""
+      );
+      let how = if args.has(a, whole) { 2 } else if args.has(a, word) { 1 } else { 0 };
+      let plain = args.has(a, plain);
+      let fold = !args.has(a, exact)
+        && (args.has(a, fold) || args.has(a, smart) && !vgrep.some_capital(patterns, plain, 0));
+      let silent = args.has(a, silent);
+      args.free_result(a);
+      let status = if 0 < Str.len(fault) {
+        vgrep.free_options(o);
+        task.drop(stop);
+        vgrep.complain(Str.clone(fault))
+      } else if list {
+        vgrep.free_options(o);
+        task.drop(stop);
+        let t = vgrep.types();
+        std.print_line(t);
+        0
+      } else {
+        let many = vgrep.are_words(patterns, plain);
+        let r = if many {
+          regex.compile("")
+        } else if plain || vec.len(patterns) == 1 && how == 0 || vgrep.all_whole(patterns) {
+          let p = vgrep.joined(patterns, plain, how);
+          let r = regex.compile_with(p, fold, true);
+          Str.drop(p);
+          r
+        } else {
+          regex.Compiled.bad(0, "")
+        };
+        match r {
+          bad(at, why) => {
+            vgrep.free_options(o);
+            task.drop(stop);
+            vgrep.wrong(patterns, at, why)
+          },
+          ok(r) => {
+            let words = if many { vgrep.words(patterns, fold, how) } else { vgrep.no_words() };
+            let c = vgrep.Job.job(r, words, o, stop);
+            let status = vgrep.run(c, w, paths, files, silent);
+            vgrep.free_job(c);
+            status
+          },
+        }
+      };
+      Str.drop(fault);
+      vgrep.free_texts(patterns);
+      vgrep.free_texts(paths);
+      walk.free_options(w);
+      status
+    },
+  }
+}

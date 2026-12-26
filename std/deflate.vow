@@ -52,11 +52,11 @@ fn deflate.short(i: i64) -> i64 { i64.and(i, 65535) - 32768 }
 fn deflate.back(i: i64, e: i64) -> i64 { i64.and(i - e - 32768, 65535) }
 
 fn deflate.hash(x: i64) -> i64 {
-  i64.and(i64.shr_u(i64.shl(x, 32) * -7046029254386353131, 49), 32767)
+  i64.and(i64.shr_u(i64.shl(x, 32) *% -7046029254386353131, 49), 32767)
 }
 
 fn deflate.hash3(x: i64) -> i64 {
-  32768 + i64.and(i64.shr_u(i64.shl(x, 40) * -7046029254386353131, 49), 32767)
+  32768 + i64.and(i64.shr_u(i64.shl(x, 40) *% -7046029254386353131, 49), 32767)
 }
 
 // Enters the place `i`. `last` and `short`: the places with the same hashes before it.
@@ -630,9 +630,9 @@ fn deflate.write_symbols(
       let ea = i64.and(i64.shr_u(a, 4), 15);
       let kb = i64.and(b, 15);
       let eb = i64.and(i64.shr_u(b, 4), 15);
-      let first = i64.or(i64.shr_u(a, 8), i64.shl(i64.and(length, i64.shl(1, ea) - 1), ka));
+      let first = i64.or(i64.shr_u(a, 8), i64.shl(i64.and(length, i64.shl(1, ea) -% 1), ka));
       let second = i64.or(
-        i64.shr_u(b, 8), i64.shl(i64.and(i64.and(x, 32767), i64.shl(1, eb) - 1), kb)
+        i64.shr_u(b, 8), i64.shl(i64.and(i64.and(x, 32767), i64.shl(1, eb) -% 1), kb)
       );
       let w = i64.or(first, i64.shl(second, ka + ea));
       let k = ka + ea + kb + eb;

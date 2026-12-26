@@ -6,13 +6,14 @@
 //
 // A certificate that says something critical that is not understood here is refused, and so is every
 // signature with SHA-1 or MD5 and every RSA key below 2048 bits. Whether a certificate was revoked is
-// not asked.
+// not asked here, but in `std/crypto/ocsp.vow`.
 //
 // Whoever sends certificates chooses how many names, limits and issuers there are to compare, so all of it has
 // a bound: see `x509.Budget`.
 
 import "std/crypto/der.vow";
 import "std/crypto/ecdsa.vow";
+import "std/crypto/ed25519.vow";
 import "std/crypto/pem.vow";
 import "std/crypto/rsa.vow";
 import "std/net.vow";
@@ -31,13 +32,16 @@ type x509.Extensions {
     depth: i64,
     // The bits of what the key may be used for, the first as 128, or -1 when nothing is said.
     usage: i64,
-    // 1 for servers, 2 for clients, 4 for anything, together; or -1 when nothing is said.
+    // 1 for servers, 2 for clients, 4 for anything, 8 for answers whether others were revoked, together; or -1 when
+    // nothing is said.
     purpose: i64,
     // The names, and the limits on the names in certificates below: the permitted and the excluded ones.
     names: x509.Range,
     permitted: x509.Range, excluded: x509.Range,
     // Something critical was not understood.
     strange: Bool,
+    // Whoever shows it has to show as well that it was not revoked ("must staple").
+    staple: Bool,
   ),
 }
 
@@ -48,7 +52,7 @@ type x509.Cert {
     all: x509.Range,
     signed: x509.Range,
     // How it is signed (as in TLS: 1025, 1281, 1537 for RSA with SHA-256, SHA-384 and SHA-512, 1027, 1283
-    // and 1539 for ECDSA with them, 0 for something else), and the signature.
+    // and 1539 for ECDSA with them, 2055 for Ed25519, 0 for something else), and the signature.
     scheme: i64,
     signature: x509.Range, issuer: x509.Range, subject: x509.Range,
     // Whether these two are the same.
@@ -56,7 +60,7 @@ type x509.Cert {
     // Seconds since 1970 began.
     from: i64,
     to: i64,
-    // 1 for RSA, 256 and 384 for the curves, 0 for something else; and the key itself.
+    // 1 for RSA, 256 and 384 for the curves, 25519 for Ed25519, 0 for something else; and the key itself.
     kind: i64,
     key: x509.Range, more: x509.Extensions
   ),
@@ -82,6 +86,8 @@ fn x509.scheme(ref s: Str, from: i64, to: i64) -> i64 {
     1283
   } else if der.is(s, from, to, "\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x04") {
     1539
+  } else if der.is(s, from, to, "\x06\x03\x2b\x65\x70") {
+    2055
   } else {
     0
   }
@@ -99,6 +105,8 @@ fn x509.kind(ref s: Str, from: i64, to: i64) -> i64 {
     s, from, to, "\x06\x07\x2a\x86\x48\xce\x3d\x02\x01\x06\x05\x2b\x81\x04\x00\x22"
   ) {
     384
+  } else if der.is(s, from, to, "\x06\x03\x2b\x65\x70") {
+    25519
   } else {
     0
   }
@@ -119,30 +127,52 @@ fn x509.bits(ref s: Str, i: der.Item) -> x509.Range {
 type x509.Extended { ok(e: x509.Extensions), bad }
 
 fn x509.with_ca(e: x509.Extensions, ca: Bool, depth: i64) -> x509.Extensions {
-  let mk(version, a, b, usage, purpose, names, permitted, excluded, strange) = e;
-  x509.Extensions.mk(version, ca, depth, usage, purpose, names, permitted, excluded, strange)
+  let mk(version, a, b, usage, purpose, names, permitted, excluded, strange, staple) = e;
+  x509.Extensions.mk(
+    version, ca, depth, usage, purpose, names, permitted, excluded, strange, staple
+  )
 }
 fn x509.with_usage(e: x509.Extensions, usage: i64) -> x509.Extensions {
-  let mk(version, ca, depth, u, purpose, names, permitted, excluded, strange) = e;
-  x509.Extensions.mk(version, ca, depth, usage, purpose, names, permitted, excluded, strange)
+  let mk(version, ca, depth, u, purpose, names, permitted, excluded, strange, staple) = e;
+  x509.Extensions.mk(
+    version, ca, depth, usage, purpose, names, permitted, excluded, strange, staple
+  )
 }
 fn x509.with_purpose(e: x509.Extensions, purpose: i64) -> x509.Extensions {
-  let mk(version, ca, depth, usage, p, names, permitted, excluded, strange) = e;
-  x509.Extensions.mk(version, ca, depth, usage, purpose, names, permitted, excluded, strange)
+  let mk(version, ca, depth, usage, p, names, permitted, excluded, strange, staple) = e;
+  x509.Extensions.mk(
+    version, ca, depth, usage, purpose, names, permitted, excluded, strange, staple
+  )
 }
 fn x509.with_names(e: x509.Extensions, names: x509.Range) -> x509.Extensions {
-  let mk(version, ca, depth, usage, purpose, n, permitted, excluded, strange) = e;
-  x509.Extensions.mk(version, ca, depth, usage, purpose, names, permitted, excluded, strange)
+  let mk(version, ca, depth, usage, purpose, n, permitted, excluded, strange, staple) = e;
+  x509.Extensions.mk(
+    version, ca, depth, usage, purpose, names, permitted, excluded, strange, staple
+  )
 }
 fn x509.with_limits(
   e: x509.Extensions, permitted: x509.Range, excluded: x509.Range
 ) -> x509.Extensions {
-  let mk(version, ca, depth, usage, purpose, names, p, x, strange) = e;
-  x509.Extensions.mk(version, ca, depth, usage, purpose, names, permitted, excluded, strange)
+  let mk(version, ca, depth, usage, purpose, names, p, x, strange, staple) = e;
+  x509.Extensions.mk(
+    version, ca, depth, usage, purpose, names, permitted, excluded, strange, staple
+  )
 }
 fn x509.with_strange(e: x509.Extensions) -> x509.Extensions {
-  let mk(version, ca, depth, usage, purpose, names, permitted, excluded, strange) = e;
-  x509.Extensions.mk(version, ca, depth, usage, purpose, names, permitted, excluded, true)
+  let mk(version, ca, depth, usage, purpose, names, permitted, excluded, strange, staple) = e;
+  x509.Extensions.mk(version, ca, depth, usage, purpose, names, permitted, excluded, true, staple)
+}
+
+fn x509.with_staple(e: x509.Extensions) -> x509.Extensions {
+  let mk(version, ca, depth, usage, purpose, names, permitted, excluded, strange, staple) = e;
+  x509.Extensions.mk(version, ca, depth, usage, purpose, names, permitted, excluded, strange, true)
+}
+
+// Those of a certificate that has none.
+fn x509.no_extensions(version: i64) -> x509.Extensions {
+  x509.Extensions.mk(
+    version, false, -1, -1, -1, x509.nothing(), x509.nothing(), x509.nothing(), false, false
+  )
 }
 
 // BasicConstraints ::= SEQUENCE { cA BOOLEAN DEFAULT FALSE, pathLenConstraint INTEGER OPTIONAL }
@@ -195,10 +225,25 @@ proc x509.read_purpose(ref s: Str, from: i64, to: i64, e: x509.Extensions) -> x5
         2
       } else if der.is(s, a1, b1, "\x55\x1d\x25\x00") {
         4
+      } else if der.is(s, a1, b1, "\x2b\x06\x01\x05\x05\x07\x03\x09") {
+        8
       } else {
         0
       };
       continue(b1, i64.or(all, one))
+    }
+  }
+}
+
+// TLSFeature ::= SEQUENCE OF INTEGER (RFC 7633). 5 is the extension with the answer whether it was revoked.
+proc x509.read_features(ref s: Str, from: i64, to: i64, e: x509.Extensions) -> x509.Extended {
+  let ok(t, a, b) = der.only(s, 48, from, to) else { bad => x509.Extended.bad };
+  loop (at: i64 = a, e: x509.Extensions = e) -> x509.Extended {
+    if at == b {
+      break(x509.Extended.ok(e))
+    } else {
+      let ok(t1, a1, b1) = der.expect(s, 2, at, b) else { bad => break(x509.Extended.bad) };
+      continue(b1, if der.is(s, a1, b1, "\x05") { x509.with_staple(e) } else { e })
     }
   }
 }
@@ -333,6 +378,8 @@ proc x509.extension(
     x509.read_limits(s, from, to, e)
   } else if which == 37 {
     x509.read_purpose(s, from, to, e)
+  } else if der.is(s, a, b, "\x2b\x06\x01\x05\x05\x07\x01\x18") {
+    x509.read_features(s, from, to, e)
   }
   // Policies may be critical: none is asked for, so every one will do.
   else if critical && which != 32 {
@@ -450,9 +497,7 @@ proc x509.read(ref s: Str, from: i64, to: i64) -> x509.Read {
   let key = x509.bits(s, der.only(s, 3, b11, b10));
   // Two numbers that nobody uses, [1] and [2], then the extensions, [3].
   let next = if 1 < version { x509.past(s, 130, x509.past(s, 129, b10, b1), b1) } else { b10 };
-  let e = x509.Extensions.mk(
-    version, false, -1, -1, -1, x509.nothing(), x509.nothing(), x509.nothing(), false
-  );
+  let e = x509.no_extensions(version);
   let read = if next == b1 {
     x509.Extended.ok(e)
   } else if version == 3 {
@@ -488,10 +533,22 @@ fn x509.empty() -> x509.Pool { x509.Pool.mk("", vec.new()) }
 
 fn x509.count(ref p: x509.Pool) -> i64 { vec.len(p.certs) }
 
+fn x509.cert(ref p: x509.Pool, i: i64) -> option.Option(x509.Cert) {
+  if 0 <= i {
+    if i < vec.len(p.certs) { option.Option.some(p.certs[i]) } else { option.Option.none() }
+  } else {
+    option.Option.none()
+  }
+}
+
 fn x509.drop(p: x509.Pool) -> Unit {
   let mk(s, certs) = p;
   Str.drop(s);
   vec.drop(certs)
+}
+
+fn x509.clone(ref p: x509.Pool) -> x509.Pool {
+  x509.Pool.mk(Str.clone(p.s), vec.clone(p.certs, fn(ref c) => c))
 }
 
 type x509.Added : Own { ok(p: x509.Pool), bad(p: x509.Pool) }
@@ -790,12 +847,17 @@ proc x509.within_limits(
 // ----- Signatures -----
 
 // Whether `sig` is a signature of `message` with the key of the certificate `c`, made as `scheme` says
-// (see `x509.Cert`; 2052, 2053 and 2054 are RSA with PSS and SHA-256, SHA-384 and SHA-512).
+// (see `x509.Cert`; 2055 is Ed25519, 2052, 2053 and 2054 are RSA with PSS and SHA-256, SHA-384 and SHA-512).
 proc x509.signed_by(scheme: i64, ref s: Str, c: x509.Cert, ref message: Str, ref sig: Str) -> Bool {
   let pss = i64.shr_u(scheme, 8) == 8;
   let which = if pss { i64.and(scheme, 255) } else { i64.shr_u(scheme, 8) };
   let how = if pss { 1 } else { i64.and(scheme, 255) };
-  if which < 4 || 6 < which || (how != 1 && how != 3) {
+  if scheme == 2055 {
+    let key = text.slice(s, c.key.from, c.key.to);
+    let ok = c.kind == 25519 && ed25519.verify(key, message, sig);
+    Str.drop(key);
+    ok
+  } else if which < 4 || 6 < which || (how != 1 && how != 3) {
     false
   } else {
     let hash = if which == 4 { 256 } else if which == 5 { 384 } else { 512 };
@@ -829,7 +891,7 @@ proc x509.signed_by(scheme: i64, ref s: Str, c: x509.Cert, ref message: Str, ref
           },
         },
       }
-    } else if how == 3 && 1 < c.kind {
+    } else if how == 3 && (c.kind == 256 || c.kind == 384) {
       let point = text.slice(s, c.key.from, c.key.to);
       let raw = der.signature(sig, 0, Str.len(sig), ec.size(c.kind));
       let ok = ecdsa.verify(c.kind, point, digest, raw);
@@ -926,14 +988,6 @@ fn x509.usable(c: x509.Cert, now: i64, purpose: i64, use: i64) -> x509.Checked {
 
 proc x509.same_range(ref s: Str, a: x509.Range, ref t: Str, b: x509.Range) -> Bool {
   der.same(s, a.from, a.to, t, b.from, b.to)
-}
-
-fn x509.cert(ref p: x509.Pool, i: i64) -> option.Option(x509.Cert) {
-  if 0 <= i {
-    if i < vec.len(p.certs) { option.Option.some(p.certs[i]) } else { option.Option.none() }
-  } else {
-    option.Option.none()
-  }
 }
 
 // The way up from the certificate of the other side: the numbers of `count` certificates in the pool, 6
@@ -1103,6 +1157,13 @@ proc x509.climb(
   }
 }
 
+proc x509.leads(ref sent: x509.Pool, ref roots: x509.Pool, purpose: i64, now: i64) -> x509.Checked {
+  match x509.climb(sent, roots, x509.Path.mk(0, 1), now, purpose, x509.budget()) {
+    found => x509.Checked.fine,
+    lost(why, left) => x509.Checked.wrong(why),
+  }
+}
+
 // Whether the first certificate of `sent` is one for `host` that leads, by others of `sent`, to one of
 // `roots`, and may be used for the purpose 1 (by a server) or 2 (by a client) at the time `now`,
 // in seconds since 1970 began.
@@ -1113,13 +1174,19 @@ proc x509.check(
   match x509.usable(c, now, purpose, 128) {
     wrong(why) => x509.Checked.wrong(why),
     fine => if x509.is_for(sent.s, c, host) {
-      match x509.climb(sent, roots, x509.Path.mk(0, 1), now, purpose, x509.budget()) {
-        found => x509.Checked.fine,
-        lost(why, left) => x509.Checked.wrong(why),
-      }
+      x509.leads(sent, roots, purpose, now)
     } else {
       x509.Checked.wrong(x509.Why.wrong_name)
     },
+  }
+}
+
+// The same for a client, which has no name that one could compare: whoever trusts `roots` looks at the certificate itself.
+proc x509.verify_client(ref sent: x509.Pool, ref roots: x509.Pool, now: i64) -> x509.Checked {
+  let some(c) = x509.cert(sent, 0) else { none => x509.Checked.wrong(x509.Why.unreadable) };
+  match x509.usable(c, now, 2, 128) {
+    wrong(why) => x509.Checked.wrong(why),
+    fine => x509.leads(sent, roots, 2, now),
   }
 }
 

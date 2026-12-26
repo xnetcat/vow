@@ -2,9 +2,11 @@
 
 /// The name `name` of a variable in a term, without the `%` of one that the program does not write:
 /// the front end puts it before the names of its own (a value moved to its sequence point, a part of a
-/// pattern without a name), so that nothing takes them for the program's.
+/// pattern without a name), so that nothing takes them for the program's. One that has a number as well, such as `%%round%7`
+/// for the count of a `for`, is shown as the word.
 pub fn name(name: &str) -> &str {
-    name.strip_prefix('%').unwrap_or(name)
+    let name = name.strip_prefix('%').unwrap_or(name);
+    name.strip_prefix('%').and_then(|n| n.split_once('%')).map_or(name, |(word, _)| word)
 }
 
 /// `text`, in which each `Eq(Bool, e, true)` is written as the condition `e` that it is

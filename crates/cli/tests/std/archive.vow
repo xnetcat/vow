@@ -19,3 +19,11 @@ proc test.names() -> Bool {
     && becomes("/etc/passwd", "refused") && becomes("..", "refused") && becomes("../a", "refused")
     && becomes("a/../../b", "refused") && becomes("a\x00b", "refused")
 }
+
+// On every system, also where `\` and `:` are characters like others.
+proc test.names_of_windows() -> Bool {
+  becomes("..\\a", "refused") && becomes("a\\b", "refused") && becomes("sub/..\\..\\a", "refused")
+    && becomes("\\x", "refused") && becomes("\\\\server\\share", "refused") && becomes("C:/x", "refused")
+    && becomes("C:x", "refused") && becomes("./c:/x", "refused") && becomes("a/../C:/x", "refused")
+    && becomes("12:30/log", "12:30/log") && becomes("a/C:", "a/C:")
+}

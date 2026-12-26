@@ -84,7 +84,8 @@ fn a_program_from_an_address() {
     std::fs::write(dir.path("in/vow.pkg"), "package in\nversion 0.1.0\nfs none\n").expect("write");
     let at_home = |path: &str| {
         let mut c = Command::new(vow_bin());
-        c.args(["run", &format!("{base}{path}")]).current_dir(dir.path("in")).env("TMPDIR", &temp).env(vow_cli::CACHE_DIR_VAR, &cache);
+        c.args(["run", &format!("{base}{path}")]).current_dir(dir.path("in")).env(vow_cli::CACHE_DIR_VAR, &cache);
+        c.envs(["TMPDIR", "TMP", "TEMP"].map(|v| (v, &temp)));
         run_cmd(&mut c, LIMIT)
     };
     for path in ["/up.vow", "/beside.vow", "/package.vow"] {
@@ -98,15 +99,18 @@ fn a_program_from_an_address() {
     }
     assert_eq!(at_home("/a/prog.vow").stdout, "from afar\n");
     assert!(!cache.exists() && std::fs::read_dir(&temp).expect("it reads").count() == 1);
-    // `wget` can be led from https to http.
-    let tools = dir.path("tools");
-    std::fs::create_dir(&tools).expect("a directory");
-    write_executable(&tools.join("wget"), format!("#!/bin/sh\n: > '{}'\n", dir.path("called").display()).as_bytes());
-    for args in [&["run", "https://example.org/x.vow"][..], &["update", "--check"]] {
-        let out = run_cmd(Command::new(vow_bin()).args(args).env("PATH", &tools), LIMIT);
-        assert!(out.status != Some(0) && out.stderr.contains("needs `curl`"), "{args:?}: {:?} {}", out.status, out.stderr);
+    // `wget` can be led from https to http. Windows has a `curl` of its own, which is found without `PATH`.
+    #[cfg(unix)]
+    {
+        let tools = dir.path("tools");
+        std::fs::create_dir(&tools).expect("a directory");
+        write_executable(&tools.join("wget"), format!("#!/bin/sh\n: > '{}'\n", dir.path("called").display()).as_bytes());
+        for args in [&["run", "https://example.org/x.vow"][..], &["update", "--check"]] {
+            let out = run_cmd(Command::new(vow_bin()).args(args).env("PATH", &tools), LIMIT);
+            assert!(out.status != Some(0) && out.stderr.contains("needs `curl`"), "{args:?}: {:?} {}", out.status, out.stderr);
+        }
+        assert!(!dir.path("called").exists());
     }
-    assert!(!dir.path("called").exists());
     let right = run(&format!("/a/prog.vow#sha256={}", digest(PROGRAM.as_bytes())), &[]);
     assert_eq!(right.stdout, "from afar\n", "{}", right.stderr);
     for (path, status, says) in [
@@ -144,18 +148,36 @@ fn a_program_from_an_address() {
 }
 
 /// An archive with a `vow` that says it has this version.
+#[cfg(unix)]
 fn archive(dir: &Path, version: &str) -> Vec<u8> {
     archive_of(dir, version, &format!("echo 'vow {version}'"))
 }
 
+/// The same for Windows, which starts no scripts.
+#[cfg(windows)]
+fn archive(dir: &Path, version: &str) -> Vec<u8> {
+    let text = format!("proc main() {{ print_line(\"vow {version}\") }}\n");
+    let checked = vow_cli::check_program(vow_cli::new_checker(true, false), "p.vow", &text);
+    let exe = vow_cli::build(&checked, vow_cli::Target::WindowsX86_64, &vow_backend::Options::default());
+    packed(dir, version, &exe.unwrap_or_else(|d| panic!("{d:?}")))
+}
+
 /// An archive with a `vow` that does this.
+#[cfg(unix)]
 fn archive_of(dir: &Path, name: &str, does: &str) -> Vec<u8> {
+    packed(dir, name, format!("#!/bin/sh\n{does}\n").as_bytes())
+}
+
+/// The name of the program in an archive, and where it is installed.
+const VOW: &str = if cfg!(windows) { "vow.exe" } else { "vow" };
+
+/// An archive with this `vow`.
+fn packed(dir: &Path, name: &str, vow: &[u8]) -> Vec<u8> {
     let at = dir.join(format!("made-{name}"));
     std::fs::create_dir_all(&at).expect("a directory");
-    let file = at.join("vow");
-    std::fs::write(&file, format!("#!/bin/sh\n{does}\n")).expect("write");
+    std::fs::write(at.join(VOW), vow).expect("write");
     // As it may come: who may start it is for the update to say.
-    let made = Command::new("tar").args(["-czf"]).arg(at.join("a.tar.gz")).arg("-C").arg(&at).arg("vow").status().expect("tar");
+    let made = Command::new("tar").args(["-czf", "a.tar.gz", VOW]).current_dir(&at).status().expect("tar");
     assert!(made.success());
     std::fs::read(at.join("a.tar.gz")).expect("the archive")
 }
@@ -164,11 +186,13 @@ fn archive_of(dir: &Path, name: &str, does: &str) -> Vec<u8> {
 fn archive_name() -> String {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", arch) => format!("vow-{arch}-unknown-linux-musl.tar.gz"),
+        ("windows", arch) => format!("vow-{arch}-pc-windows-msvc.tar.gz"),
         (_, arch) => format!("vow-{arch}-apple-darwin.tar.gz"),
     }
 }
 
 /// A release of this archive, with `lines` lines about it in SHA256SUMS.
+#[cfg(unix)]
 fn release_of(bytes: Vec<u8>, lines: usize) -> String {
     let name = archive_name();
     let sum: String = vow_kernel::sha256(&bytes).iter().map(|b| format!("{b:02x}")).collect();
@@ -186,15 +210,19 @@ fn an_update_replaces_the_executable() {
         let sum = if wrong { "0".repeat(64) } else { digest(&bytes) };
         serve(vec![("/SHA256SUMS".into(), format!("{sum}  {name}\n").into_bytes()), (format!("/{name}"), bytes)])
     };
-    let exe = dir.path("bin/vow");
+    let exe = dir.path("bin").join(VOW);
     std::fs::create_dir_all(exe.parent().expect("a directory")).expect("a directory");
     let update = |base: &str, args: &[&str]| {
         // A copy: the update replaces it.
         copy_executable(Path::new(&vow_bin()), &exe);
         let out = run_cmd(Command::new(&exe).arg("update").args(args).env("VOW_BASE_URL", base), LIMIT);
         let now = run_cmd(Command::new(&exe).arg("--version"), LIMIT).stdout;
-        let left = std::fs::read_dir(exe.parent().expect("a directory")).expect("it reads").count();
-        assert_eq!(left, 1, "something is left beside it");
+        let left = std::fs::read_dir(exe.parent().expect("a directory")).expect("it reads");
+        let left: Vec<String> = left.map(|e| e.expect("an entry").file_name().to_string_lossy().into_owned()).collect();
+        // Windows does not remove a program that runs: the next update does.
+        let old = usize::from(cfg!(windows) && now != format!("vow {own}\n"));
+        assert_eq!(left.len(), 1 + old, "something is left beside it: {left:?}");
+        assert_eq!(left.iter().filter(|n| n.starts_with(".vow.") && n.ends_with(".old")).count(), old, "{left:?}");
         (out, now)
     };
     let same = format!("vow {own}\n");
@@ -230,7 +258,7 @@ fn an_update_replaces_the_executable() {
         ("old/debug", &["old/debug/deps/x", "old/debug/.fingerprint/x"], "built by cargo"),
         ("home/bin", &["home/.crates.toml"], "installed by cargo"),
     ] {
-        let exe = dir.path(at).join("vow");
+        let exe = dir.path(at).join(VOW);
         for file in beside.iter().map(|f| dir.path(f)).chain([exe.clone()]) {
             std::fs::create_dir_all(file.parent().expect("a directory")).expect("a directory");
             std::fs::write(file, "").expect("it writes");
@@ -247,6 +275,7 @@ fn an_update_replaces_the_executable() {
 }
 
 /// The mode of the executable, what killed updates left, a sum that is there twice, and a `vow` that something else installed.
+#[cfg(unix)]
 #[test]
 fn an_update_leaves_things_in_order() {
     use std::os::unix::fs::PermissionsExt;
@@ -335,6 +364,7 @@ fn an_update_leaves_things_in_order() {
 }
 
 /// A new `vow` that does not end is given up, also when it leaves somebody behind who holds its output.
+#[cfg(unix)]
 #[test]
 fn an_update_does_not_wait_for_ever() {
     let dir = TempDir::new("update-hangs");
@@ -350,6 +380,7 @@ fn an_update_does_not_wait_for_ever() {
 }
 
 /// `install.sh` where there is no `curl`: a `wget` that is led to http does not follow, and one that is led to https does.
+#[cfg(unix)]
 #[test]
 fn the_script_follows_only_https() {
     let dir = TempDir::new("install");
@@ -422,6 +453,7 @@ cat '{served}'/"${{url##*/}}" > "$out"
 }
 
 /// What bash offers for a line, sorted: files come in the order of the directory, and bash sorts what it shows.
+#[cfg(unix)]
 fn offered(script: &Path, words: &[&str]) -> Vec<String> {
     let words: Vec<String> = words.iter().map(|w| format!("'{w}'")).collect();
     let line = format!(
@@ -437,6 +469,7 @@ fn offered(script: &Path, words: &[&str]) -> Vec<String> {
     all
 }
 
+#[cfg(unix)]
 #[test]
 fn shells_complete_commands_options_and_files() {
     let dir = TempDir::new("completions");

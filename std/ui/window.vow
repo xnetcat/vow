@@ -18,23 +18,47 @@ import "std/ui/draw.vow";
 import "std/ui/face.vow";
 import "std/ui/shell.vow";
 
-type dom.Page(S: Own, M: Type) : Own { page(p: shell.Shell(S, M)) }
+// The state of the program in a block of the heap, so that it is one word here: a field of a recursive type is a pointer (`docs/LANGUAGE.md`, 9.3). The
+// functions of a window have the state in up to thirty variables, and each has a place in the frame, which would limit how large a state may be.
+type window.Held(S: Own, K: Own) : Own { held(s: S) }
+type window.Kept(S: Own) : Own { kept(p: window.Held(S, window.Kept(S))) }
+
+fn window.keep(ghost S: Own, s: S) -> window.Kept(S) {
+  window.Kept.kept(window.Held.held(S, window.Kept(S), s))
+}
+fn window.state(ghost S: Own, s: window.Kept(S)) -> S {
+  match s { kept(p) => match p { held(s) => s } }
+}
+fn window.next(ghost S: Own, ghost M: Type, s: ui.Step(S, M)) -> ui.Step(window.Kept(S), M) {
+  match s { step(state, effects) => ui.Step.step(window.keep(state), effects) }
+}
+
+type dom.Page(S: Own, M: Type) : Own { page(p: shell.Shell(window.Kept(S), M)) }
 
 proc dom.start(
   ghost S: Own, ghost M: Type, data: Str, url: Str,
   init: proc(ref data: Str, ref url: Str) -> ui.Step(S, M)
 ) -> dom.Page(S, M) {
-  dom.Page.page(shell.start(data, url, init, face.built()))
+  dom.Page.page(
+    shell.start(data, url, proc(ref data, ref url) => window.next(init(data, url)), face.built())
+  )
 }
 proc dom.step(
   ghost S: Own, ghost M: Type, p: dom.Page(S, M), event: Str,
   update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
   show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> dom.Page(S, M) {
-  match p { page(p) => dom.Page.page(shell.step(p, event, update, show)) }
+  match p {
+    page(p) => dom.Page.page(
+      shell.step(
+        p, event, proc(s, m, ref input) => window.next(update(window.state(s), m, input)),
+        fn(d, ref s) => show(d, s.p.s)
+      ),
+    ),
+  }
 }
 proc dom.stop(ghost S: Own, ghost M: Type, p: dom.Page(S, M), free: proc(s: S)) {
-  match p { page(p) => shell.free(p, free) }
+  match p { page(p) => shell.free(p, proc(s) => free(window.state(s))) }
 }
 
 // ----- What a program is asked by its window -----
@@ -51,22 +75,22 @@ type window.Program(S: Own, M: Type) : Own {
 proc window.program(
   ghost S: Own, ghost M: Type, start: proc(data: Str, url: Str) -> dom.Page(S, M),
   step: proc(p: dom.Page(S, M), event: Str) -> dom.Page(S, M), stop: proc(p: dom.Page(S, M))
-) -> window.Program(S, M) {
+) -> window.Program(window.Kept(S), M) {
   window.Program.program(
     fun.new(
-      Unit, Str, shell.Shell(S, M), Unit.unit,
+      Unit, Str, shell.Shell(window.Kept(S), M), Unit.unit,
       proc(ref e, url) => match start("", url) { page(p) => p }, proc(e) => Unit.unit
     ),
     fun.new(
-      Unit, window.Next(S, M), shell.Shell(S, M), Unit.unit,
+      Unit, window.Next(window.Kept(S), M), shell.Shell(window.Kept(S), M), Unit.unit,
       proc(ref e, a) => match a {
         next(p, event) => match step(dom.Page.page(p), event) { page(p) => p },
       },
       proc(e) => Unit.unit
     ),
     fun.new(
-      Unit, shell.Shell(S, M), Unit, Unit.unit, proc(ref e, p) => stop(dom.Page.page(p)),
-      proc(e) => Unit.unit
+      Unit, shell.Shell(window.Kept(S), M), Unit, Unit.unit,
+      proc(ref e, p) => stop(dom.Page.page(p)), proc(e) => Unit.unit
     ),
   )
 }

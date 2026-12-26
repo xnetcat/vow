@@ -82,6 +82,23 @@ fn a_program_that_cannot_be_read_has_no_hash() {
     }
 }
 
+/// The rules about a whole program hold here as they do for `vow check`.
+#[test]
+fn a_program_with_two_turns_is_refused() {
+    let mut play = Play::new();
+    let texts = [
+        include_str!("../../cli/tests/rejected/E2708_turn_in_turn.vow"),
+        include_str!("../../cli/tests/rejected/E2709_turn_by_hand.vow"),
+        include_str!("../../cli/tests/rejected/E2710_turn_leaves.vow"),
+    ];
+    for (program, code) in texts.into_iter().zip(["E2708", "E2709", "E2710"]) {
+        let said = check(&mut play, program);
+        assert_eq!((said.get("ok").as_bool(), codes(&said)), (Some(false), vec![code]), "{said:?}");
+        let (said, module) = play.build(false, &Options { vectors: true, pages: None });
+        assert!(module.is_none() && codes(&value(&said)) == [code], "{program}");
+    }
+}
+
 #[test]
 fn a_goal_that_is_not_proved_comes_as_data() {
     let mut play = Play::new();

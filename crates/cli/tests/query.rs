@@ -24,10 +24,15 @@ proc sizes(ref l: list.List(i64), s: Size) -> i64 {
 }
 ";
 
-fn file(name: &str, text: &str) -> PathBuf {
+/// The directory of the files. Whoever comes first makes it: the tests run at the same time, and not each of them has a file.
+fn dir() -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("query");
     std::fs::create_dir_all(&dir).expect("a directory");
-    let path = dir.join(name);
+    dir
+}
+
+fn file(name: &str, text: &str) -> PathBuf {
+    let path = dir().join(name);
     std::fs::write(&path, text).expect("a file");
     path
 }
@@ -35,7 +40,8 @@ fn file(name: &str, text: &str) -> PathBuf {
 /// The status, the output and the errors of `vow query` in the directory of the files.
 fn query(args: &[&str]) -> (i32, String, String) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_vow"));
-    c.arg("query").args(args).current_dir(Path::new(env!("CARGO_TARGET_TMPDIR")).join("query")).env("VOW_CACHE_DIR", "/dev/null/none");
+    let dir = dir();
+    c.arg("query").args(args).current_dir(&dir).env("VOW_CACHE_DIR", dir.join("cache"));
     let out = c.output().expect("vow runs");
     let text = |b: Vec<u8>| String::from_utf8(b).expect("text");
     (out.status.code().expect("a status"), text(out.stdout), text(out.stderr))
@@ -121,6 +127,35 @@ fn the_declarations_of_a_file() {
     // The library is asked by the path of the import, from everywhere.
     let found = json(&["std/list.vow", "--symbols", "--json"]);
     assert!(found.get("symbols").items().iter().any(|s| s.get("name").as_str() == Some("list.push")));
+}
+
+/// An instance is listed as what it is for, also with conditions, by `derive` and among declarations that are not finished.
+#[test]
+fn the_instances_of_a_file() {
+    let text = "interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; }
+type P(A: Type) { p(a: A) }
+// The first one counts.
+instance Rank(P(A: Type)) where A: Rank { fn le(a, b) { Rank.le(a.a, b.a) } }
+type S { s }
+instance std.Ord(S) by derive
+instance Rank(
+proc main() { }
+";
+    file("instances.vow", text);
+    let (_, out, _) = query(&["instances.vow", "--symbols"]);
+    assert!(out.contains("\n// The first one counts.\n4: instance Rank(P(A: Type))\n5: type S { s }\n6: instance std.Ord(S)\n"), "{out}");
+    let found = json(&["instances.vow", "--symbols", "--json"]);
+    let all =
+        found.get("symbols").items().iter().map(|s| (s.get("name").as_str().expect("a name"), s.get("kind").as_str().expect("a kind")));
+    let wanted = [
+        ("Rank", "interface"),
+        ("P", "type"),
+        ("Rank(P(A: Type))", "instance"),
+        ("S", "type"),
+        ("std.Ord(S)", "instance"),
+        ("main", "proc"),
+    ];
+    assert_eq!(all.collect::<Vec<_>>(), wanted);
 }
 
 /// The scope has the names that the program can write there, and what is proved without a name. It has
@@ -309,4 +344,22 @@ fn the_reference_shows_real_answers() {
         asked += 1;
     }
     assert_eq!(asked, 2);
+}
+
+/// A path that reads a field names no function that is declared later, and no constructor of the type around it.
+#[test]
+fn a_field_before_a_function_with_its_name() {
+    let text = "type A { a(len: i64) }
+fn f(ring: A) -> i64 where 0 <= ring.len { 0 }
+fn ring.len(ring: A) -> i64 where 0 <= ring.len { ring.len(ring) }
+type T { len(T: A) where 0 <= T.len }
+";
+    file("later.vow", text);
+    let declared = |at: &str| {
+        let (_, out, _) = query(&["later.vow", "--at", at]);
+        out.lines().find_map(|l| l.strip_prefix("declared: ")).unwrap_or(&out).to_string()
+    };
+    for (at, place) in [("2:39", "1:12"), ("3:46", "1:12"), ("3:57", "3:4"), ("4:33", "1:12")] {
+        assert_eq!(declared(at), format!("later.vow:{place}"), "at {at}");
+    }
 }

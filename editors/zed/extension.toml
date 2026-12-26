@@ -1,6 +1,6 @@
 id = "vow"
 name = "Vow"
-version = "0.1.0"
+version = "0.2.0"
 schema_version = 1
 authors = ["The Vow authors"]
 description = "The Vow programming language, with `vow lsp`"
