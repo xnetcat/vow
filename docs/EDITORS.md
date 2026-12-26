@@ -7,7 +7,7 @@
 From a clone, link the extension into the folder of extensions and restart VS Code:
 
 ```sh
-ln -s "$PWD/editors/vscode" ~/.vscode/extensions/xnetcat.vow-0.1.0
+ln -s "$PWD/editors/vscode" ~/.vscode/extensions/xnetcat.vow-0.2.0
 ```
 
 Set `vow.path` if `vow` is not in the `PATH` of VS Code; a workspace that you do not trust cannot set it. "Vow: Restart the language server" is a
