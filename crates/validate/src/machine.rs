@@ -592,7 +592,7 @@ impl State {
         }
         self.may_write(at, end, around)?;
         // Half a word that joins the other half.
-        if let (4, Item::Const(k)) = (bytes, from) {
+        if let (4, Item::Const(k), 0 | 4) = (bytes, from, at & 7) {
             let (word, upper) = (at & !7, at & 7 == 4);
             let other = self.stack.get(word).map(|t| tokens.kind(t));
             self.forget(at, end);

@@ -95,6 +95,14 @@ pub const EVERYWHERE: usize = usize::MAX - 1;
 pub fn with<R: Send>(fault: Fault, at: usize, make: impl FnOnce() -> R + Send) -> (R, usize) {
     // The compiler stays on a thread with enough stack, and the plan belongs to that one.
     vow_core::stack::with_big_stack(|| {
+        /// The compiler may panic, and the thread may go on.
+        struct Back;
+        impl Drop for Back {
+            fn drop(&mut self) {
+                PLAN.set((None, 0, 0));
+            }
+        }
+        let _back = Back;
         PLAN.set((Some(fault), at, 0));
         let made = make();
         (made, PLAN.replace((None, 0, 0)).2)
@@ -324,4 +332,18 @@ fn one_kind(fault: Fault, programs: &[Case], target: Target, most: usize, run: &
     }
     let report = format!("{fault:?}: {found} of {wrong} found; {refused} of {harmless} that change nothing refused\n{missed}");
     Count { wrong, found, report }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_compiler_that_panics_leaves_no_fault_behind() {
+        vow_core::stack::with_big_stack(|| {
+            let stops = || with(Fault::Load, EVERYWHERE, || assert!(!here(Fault::Load), "the fault"));
+            assert!(std::panic::catch_unwind(stops).is_err());
+            assert!(!here(Fault::Load));
+        });
+    }
 }

@@ -1,8 +1,18 @@
 # The check of the machine code
 
 `crates/validate` compares the finished machine code of a program with the graph that the register allocator was
-given. It runs in every build for x86-64 and ARM64: programs for Linux, macOS and Windows, programs that call C, and libraries. If the two do not fit, the build ends with `E4120` and writes
+given. It does so for x86-64 and ARM64, for programs for Linux, macOS and Windows, programs that call C, and libraries. If the two do not fit, the build ends with `E4120` and writes
 nothing.
+
+What is not compared:
+
+- a build with `--no-validate`;
+- WebAssembly, where the engine allocates registers;
+- x86-64 with `--no-opt`, where values are on the stack only;
+- a program for x86-64 with a function that is too large for the optimising code generator, which has a limit of a million instructions and one for the size of a stack frame and of the
+  program: all of it is made as with `--no-opt` then.
+
+In each of these cases `vow build --counts` says that the code was not compared, and why.
 
 It shares no code with `crates/backend`. It has types of its own for the graph, decoders of its own for both
 machines, and works out by itself which registers a call destroys. `crates/backend/src/told.rs` fills in what it asks for.
@@ -80,12 +90,13 @@ ways all lead to the same block needs no comparison.
 - **The runtime.** That a call goes to the right routine is checked, not what the routine does. The code between a program and C belongs to it. In a library, distances to its
   data are filled in after the check.
 - **What sets the overflow flag.** That it is an instruction with all operands is checked, not that it adds.
-- **WebAssembly**, where the engine allocates registers, and `--no-opt` for x86-64, where values are on the stack only.
+- **The builds that are listed at the start.**
 
 ## With the cache
 
 `vow build` and `vow run` keep the finished program under a key that has the version of the compiler, the lowered program and all options, `--no-validate` among them. A program is kept only
-if the check has accepted it, so one that comes from the cache was compared when it was made. One that was built with `--no-validate` is another entry, and a build without that option does not take
+if the check has accepted it, or if it is one of those that are not compared at all, such as with a function that is too large. So one that comes from the cache was compared when it was made if a
+build without the cache would compare it. One that was built with `--no-validate` is another entry, and a build without that option does not take
 it. The same goes for the results that `vow test` remembers. `--counts` makes the program again, as there is nothing to count otherwise. What protects the files of the cache themselves is in
 [TRUST.md](../TRUST.md).
 
@@ -105,7 +116,7 @@ not know the values with other names. It changes no byte of any program in `std/
 The check has a limit of its own: in `crates/backend/tests/bench.rs` a build of 3,000 functions with it may take 1.75 times the processor time of one without.
 
 `vow build --counts` prints how many instructions were compared, and how many constants were found in the code. The number of constants that were not compared is
-that of the exceptions above.
+that of the exceptions above. With `--json` it prints neither.
 
 When the validator refuses a program that is right, `vow build --no-validate` builds it. That is a bug of the validator: it does not know an instruction or
-a way to write code. The message has the function, the block, the instruction and the address.
+a way to write code. The message has the function and the address, and the block and the instruction if it is about one.

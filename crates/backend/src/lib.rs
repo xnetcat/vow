@@ -742,5 +742,12 @@ mod tests {
         let plain = Options { optimize: false, ..options.clone() };
         assert!(emit_wasm(&large, &options).unwrap() == emit_wasm(&large, &plain).unwrap());
         assert!(emit_elf_x86_64(&large, &options).unwrap() == emit_elf_x86_64(&large, &plain).unwrap());
+        // `vow build --counts` says whether the machine code was compared, and the plain emitter's is not.
+        static COUNTS: Counts = Counts::new(Compared::NOTHING);
+        let counting = Options { counts: Some(&COUNTS), ..options.clone() };
+        emit_elf_x86_64(&large, &counting).unwrap();
+        assert_eq!(COUNTS.lock().unwrap().functions, 0);
+        emit_elf_x86_64(&small, &counting).unwrap();
+        assert_eq!(COUNTS.lock().unwrap().functions, 1);
     }
 }
