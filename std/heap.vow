@@ -683,25 +683,21 @@ fn heap.order.below_first(
   ghost of: Eq(i64, heap.above(j), i)
 ) -> heap.rel(T, le, v, heap.below(T, le, n, v, i, len, lo, hi), j) {
   ghost let left: i64 = 2 * i + 1;
-  ghost let is: heap.rel(T, le, v, heap.below(T, le, n, v, i, len, lo, hi), j) = if left < n - 1 {
+  ghost let b: i64 = heap.below(T, le, n, v, i, len, lo, hi);
+  ghost let is: heap.rel(T, le, v, b, j) = if left < n - 1 {
     if le(vec.at(v, left), vec.at(v, left + 1)) with h {
       ghost let r = eq.trans(
         heap.order.in(
           T, le, v, left, left + 1, vec.at(v, left), vec.at(v, left + 1), auto, auto, auto, auto,
-          auto, auto
+          refl(T, vec.at(v, left)), refl(T, vec.at(v, left + 1))
         ),
         h
       );
-      ghost let b: Eq(i64, heap.below(T, le, n, v, i, len, lo, hi), left) = auto;
+      ghost let at: Eq(i64, b, left) = auto;
       if j == left {
-        heap.order.at(
-          T, le, v, left, left, heap.below(T, le, n, v, i, len, lo, hi), j, auto, auto,
-          heap.order.same(T, le, o, v, left)
-        )
+        heap.order.at(T, le, v, left, left, b, j, auto, auto, heap.order.same(T, le, o, v, left))
       } else {
-        heap.order.at(
-          T, le, v, left, left + 1, heap.below(T, le, n, v, i, len, lo, hi), j, auto, auto, r
-        )
+        heap.order.at(T, le, v, left, left + 1, b, j, auto, auto, r)
       }
     } else {
       ghost let r = heap.order.total(
@@ -709,30 +705,24 @@ fn heap.order.below_first(
         eq.trans(
           heap.order.in(
             T, le, v, left, left + 1, vec.at(v, left), vec.at(v, left + 1), auto, auto, auto, auto,
-            auto, auto
+            refl(T, vec.at(v, left)), refl(T, vec.at(v, left + 1))
           ),
           h
         ),
       );
-      ghost let b: Eq(i64, heap.below(T, le, n, v, i, len, lo, hi), left + 1) = auto;
+      ghost let at: Eq(i64, b, left + 1) = auto;
       if j == left {
-        heap.order.at(
-          T, le, v, left + 1, left, heap.below(T, le, n, v, i, len, lo, hi), j, auto, auto, r
-        )
+        heap.order.at(T, le, v, left + 1, left, b, j, auto, auto, r)
       } else {
         heap.order.at(
-          T, le, v, left + 1, left + 1, heap.below(T, le, n, v, i, len, lo, hi), j, auto, auto,
-          heap.order.same(T, le, o, v, left + 1)
+          T, le, v, left + 1, left + 1, b, j, auto, auto, heap.order.same(T, le, o, v, left + 1)
         )
       }
     }
   } else {
-    ghost let b: Eq(i64, heap.below(T, le, n, v, i, len, lo, hi), left) = auto;
+    ghost let at: Eq(i64, b, left) = auto;
     if j == left {
-      heap.order.at(
-        T, le, v, left, left, heap.below(T, le, n, v, i, len, lo, hi), j, auto, auto,
-        heap.order.same(T, le, o, v, left)
-      )
+      heap.order.at(T, le, v, left, left, b, j, auto, auto, heap.order.same(T, le, o, v, left))
     } else {
       auto
     }
