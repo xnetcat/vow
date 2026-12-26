@@ -68,16 +68,21 @@ impl Checker<'_> {
 
     /// Values of the variables that make `s` false.
     fn refuted(&self, s: &Statement) -> Option<Vec<(String, String)>> {
+        self.for_a_note(|budget| self.refuted_within(s, budget))
+    }
+
+    fn refuted_within(&self, s: &Statement, budget: Rc<Budget>) -> Option<Vec<(String, String)>> {
         let (running, numbers) = self.that_run(s);
-        self.for_a_note(|budget| {
-            let ck = Checker::with_budget(running.as_ref().unwrap_or(self.ev.g), false, budget).for_search();
-            let mut tried = 0;
-            (1..4).find_map(|depth| {
-                let mut env = Vec::new();
-                ck.refute(s, &mut env, (depth, &numbers), &mut tried).then(|| {
-                    let shown = env.iter().zip(&s.names).filter(|(v, _)| !matches!(&***v, Val::Refl(..)));
-                    shown.filter_map(|(v, n)| Some((n.to_string(), render(&*ck.ev.quote(0, &ck.as_written(v))?, &[])))).collect()
-                })
+        let globals = running.as_ref().unwrap_or(self.ev.g);
+        let ck = Checker::with_budget(globals, false, budget).for_search();
+        // The values are small, and all of them are shown, also when finding them took all steps.
+        let shows = Checker::with_budget(globals, false, Budget::new(NOTES_LIMIT));
+        let mut tried = 0;
+        (1..4).find_map(|depth| {
+            let mut env = Vec::new();
+            ck.refute(s, &mut env, (depth, &numbers), &mut tried).then(|| {
+                let shown = env.iter().zip(&s.names).filter(|(v, _)| !matches!(&***v, Val::Refl(..)));
+                shown.filter_map(|(v, n)| Some((n.to_string(), render(&*shows.ev.quote(0, &shows.as_written(v))?, &[])))).collect()
             })
         })
     }
@@ -135,7 +140,8 @@ impl Checker<'_> {
         let Some(ty) = s.tys.get(env.len()) else {
             let Val::Eq(_, x, y) = &*self.ev.eval(env, &s.goal) else { return false };
             let mut seen = HashSet::new();
-            return self.closed(x, &mut seen) && self.closed(y, &mut seen) && !self.ev.conv(0, x, y);
+            // Without steps nothing is the same as anything, which says nothing about the goal.
+            return self.closed(x, &mut seen) && self.closed(y, &mut seen) && !self.ev.conv(0, x, y) && !self.ev.budget.spent();
         };
         for v in self.values(&self.ev.eval(env, ty), size) {
             *tried += 1;
@@ -474,4 +480,58 @@ fn written(f: &FnDecl, params: usize) -> String {
     let conditions: Vec<String> = (params..names.len()).map(shown).collect();
     let conditions = if conditions.is_empty() { String::new() } else { format!(" where {}", conditions.join(", ")) };
     format!("`fn {}({}) -> {}{conditions} {{ auto }}`", f.name, vars.join(", "), says(&f.ret, &names))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Env;
+    use vow_syntax::{parse_file, Globals as Names, ParseOptions};
+
+    const ADD: &str = "type N { zero, succ(n: N) } fn add(a: N, b: N) -> N { match a { zero => b, succ(n) => N.succ(add(n, b)) } }\n";
+
+    /// The environment after `src`, and the statement of its last `fn`.
+    fn stated(src: &str) -> (Env, Statement) {
+        let (mut names, mut env) = (Names::with_builtins(), Env::new());
+        let builtins = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/builtins.vow")).expect("std/builtins.vow");
+        let mut last = None;
+        for (file, text) in [&*builtins, src].into_iter().enumerate() {
+            let options = ParseOptions { allow_builtin: file == 0, visible: None };
+            for d in parse_file(&mut names, file as u32, text, &options).unwrap_or_else(|e| panic!("{e:?}")) {
+                last = env.check_decl(&d).ok();
+            }
+        }
+        let Some(Decl::Fn(f)) = last else { panic!("the last declaration does not check") };
+        let tys: Vec<TermRef> = f.params.iter().map(|p| p.ty.clone()).collect();
+        (env, Statement { names: f.params.iter().map(|p| p.name.clone()).collect(), params: tys.len(), tys, goal: f.ret })
+    }
+
+    /// The values that make `s` false, found with at most `steps`, and whether all were taken.
+    fn within(env: &Env, s: &Statement, steps: u64) -> (Option<Vec<(String, String)>>, bool) {
+        let budget = Budget::new(steps);
+        let found = Checker::new(&env.globals, false).refuted_within(s, budget.clone());
+        (found, budget.spent())
+    }
+
+    /// Whatever step is the last one, a true goal is not said to be false: `auto` would stop looking for a proof.
+    #[test]
+    fn no_goal_is_false_because_the_steps_run_out() {
+        let (env, s) = stated(&format!("{ADD}fn law(a: N, b: N, c: N) -> Eq(N, add(add(a, b), c), add(a, add(b, c))) {{ auto }}"));
+        for steps in 0..3000 {
+            assert_eq!(within(&env, &s, steps).0, None, "with {steps} steps");
+        }
+        assert!(within(&env, &s, 3000).1, "the goal takes more steps than were tried");
+    }
+
+    /// A goal that is false is either not said to be, or with all its values.
+    #[test]
+    fn a_goal_that_is_false_is_shown_with_all_values() {
+        let (env, mut s) = stated(&format!("{ADD}fn law(a: N, b: N) -> Eq(N, add(N.succ(a), b), N.succ(add(a, b))) {{ auto }}"));
+        let Term::Eq { ty, lhs, span, .. } = &*s.goal else { panic!("an equation") };
+        s.goal = mk(Term::Eq { ty: ty.clone(), lhs: lhs.clone(), rhs: mk(Term::Var { idx: 0, span: *span }), span: *span });
+        let all = |v: &str| Some(vec![("a".to_string(), v.to_string()), ("b".to_string(), v.to_string())]);
+        let found: Vec<_> = (0..200).map(|steps| within(&env, &s, steps).0).collect();
+        assert_eq!((found[0].clone(), found[199].clone()), (None, all("N.zero")));
+        assert!(found.iter().all(|f| f.is_none() || *f == all("N.zero")), "{found:?}");
+    }
 }

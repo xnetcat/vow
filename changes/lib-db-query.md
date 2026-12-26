@@ -7,3 +7,4 @@
 
 - `f.says` beside a condition `f` is its message when it is not proved (`std/said.vow`).
 - The value of a function without parameters is computed once for a file in both checkers, and not once for each use.
+- A true goal is no longer said to be false, and its proof given up, when the search for a counterexample runs out of steps in its last comparison.
