@@ -95,6 +95,11 @@ links. The order within a part is not a schedule.
 - **`trees` gains less from four processors than C and Rust do** (on x86-64), and threads allocate blocks above 256 KB under one lock.
 - **Blocks under 1 KB that a program has freed stay with it** until it allocates more than it ever had; only then are they merged, and only
   free space of 1 MiB in one piece goes back to the system. WebAssembly gives nothing back.
+- **The heap asks for pages of 2 MB, and Linux searches for them while the program waits.** That is what the kernel does for `MADV_HUGEPAGE` with its
+  usual setting (`transparent_hugepage/defrag` is `madvise`). Where the memory is scattered it finds none: on a machine with 9 of 23 GB free, but in pieces
+  of 1 MB at most, `vsort` with 50 MB of words took 13.8 s and 10,300 M cycles in the kernel, and with huge pages switched off for the process 2.4 s and
+  1,300 M. `/proc/buddyinfo` shows such a machine by zeros in its last two columns, and `compact_fail` in `/proc/vmstat` grows while a program runs. The heap could stop asking
+  when it did not get them.
 - **`view` of `std/ui.vow` builds the whole page again.** A small change on a large page costs five to ten times what
   hand-written DOM code costs. `std/ui/draw.vow` skips parts that did not change; `std/html.vow` has no way to say so.
 - **Interfaces of `std/ui/` have windows on macOS and Linux only.** There is no first picture from the server, and
