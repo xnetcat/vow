@@ -812,7 +812,16 @@ proc vdiff.apply_patch(ref patch: Str, how: vdiff.Apply) -> i64 {
       let done = if !ready {
         if 0 < Str.len(c.temp) { fs.remove(c.temp) } else { io.Done.ok }
       } else if c.new {
-        posix.replace(c.temp, c.path, false)
+        // The disk can take two names of new files for the same one, as `A` and `a` on macOS.
+        let taken = if c.old {
+          false
+        } else {
+          match posix.link_state(c.path) {
+            state(_, _, _, _, _, _, _) => true,
+            none(_) => false,
+          }
+        };
+        if taken { io.Done.error(io.exists()) } else { posix.replace(c.temp, c.path, false) }
       } else if c.old {
         fs.remove(c.path)
       } else {

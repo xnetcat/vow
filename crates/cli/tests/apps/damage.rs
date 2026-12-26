@@ -256,6 +256,24 @@ fn vdiff_changes_only_regular_files_of_the_directory() {
     assert!(inside.join("l").symlink_metadata().expect("the link").is_symlink());
 }
 
+/// Two new files whose names differ in capitals alone. Most disks of macOS take them for one: then the second does not take the place of the first.
+#[test]
+fn vdiff_makes_no_new_file_over_another_one() {
+    let p = Place::new("capitals", &["vdiff"]);
+    p.write("Probe", "", 0o644);
+    let one = p.files.join("probe").exists();
+    let patch = "--- /dev/null\n+++ A.txt\n@@ -0,0 +1 @@\n+first\n--- /dev/null\n+++ a.txt\n@@ -0,0 +1 @@\n+second\n";
+    let (_, err, status) = say(Command::new(p.top.path("vdiff")).arg("--apply"), &[], patch.as_bytes(), &p.files);
+    assert_eq!(p.read("A.txt"), "first\n");
+    if one {
+        assert!(err.starts_with("vdiff: a.txt: File exists\nvdiff: a.txt stays as it is; its new content is in .vdiff"), "{err}");
+        let left = err.trim_end().rsplit(' ').next().expect("a name");
+        assert_eq!((p.read(left).as_str(), status), ("second\n", Some(2)));
+    } else {
+        assert_eq!((p.read("a.txt").as_str(), err.as_str(), status), ("second\n", "", Some(0)));
+    }
+}
+
 #[test]
 fn vdiff_does_what_a_patch_of_git_says_without_lines() {
     let p = Place::new("git_patch", &["vdiff"]);
