@@ -5,6 +5,8 @@ use std::rc::Rc;
 
 use vow_core::{DataDecl, Mult, Name, Param, Sort, Span, Term, TermRef};
 
+use crate::eval::Kept;
+
 /// A primitive operation of LANGUAGE.md 5.2, computed on literals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Prim {
@@ -64,6 +66,8 @@ pub(crate) enum Kind {
         rec_arg: Option<usize>,
         /// A `const`: without parameters, and its value belongs to the program (3.7).
         constant: bool,
+        /// Its value, for one without parameters.
+        kept: Kept,
     },
     /// A `builtin fn` with this many parameters: total, and never unfolds.
     BuiltinFn {
@@ -212,7 +216,7 @@ pub(crate) fn for_children<'a>(t: &'a Term, f: &mut dyn FnMut(&'a Term)) {
 }
 
 /// The direct subterms of `t`, each with the number of variables that `t` binds in it.
-pub(crate) fn for_children_under<'a>(t: &'a Term, f: &mut dyn FnMut(&'a Term, usize)) {
+pub(crate) fn for_children_under<'a>(t: &'a Term, f: &mut dyn FnMut(&'a TermRef, usize)) {
     match t {
         Term::Var { .. }
         | Term::Global { .. }
@@ -292,7 +296,7 @@ pub(crate) fn var_occurs(t: &Term, idx: usize) -> bool {
         if matches!(t, Term::Var { idx: i, .. } if usize::try_from(*i).ok() == Some(idx)) {
             return true;
         }
-        for_children_under(t, &mut |c, bound| stack.push((c, idx + bound)));
+        for_children_under(t, &mut |c, bound| stack.push((&**c, idx + bound)));
     }
     false
 }

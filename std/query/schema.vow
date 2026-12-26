@@ -1,0 +1,568 @@
+// Reads the text of a schema, for std/query.vow: `import "std/query/schema.vow";`
+
+import "std/query/words.vow";
+import "std/query/types.vow";
+
+// The columns of a table. `bit`: its place as a bit, 0 from the 63rd on. `note`: 1 when a row can be inserted without it, 2 when the
+// database computes it, so that nobody can write it, 4 when its type is `integer` and nothing else.
+type query.Cols {
+  nil,
+  col(name: query.Word, kind: i64, bit: i64, note: i64, rest: query.Cols),
+}
+
+// The columns that are unique together, as bits.
+type query.Keys { nil, key(cols: i64, rest: query.Keys) }
+
+// `main`: the columns of the primary key.
+type query.Tables {
+  nil,
+  table(name: query.Word, cols: query.Cols, keys: query.Keys, main: i64, rest: query.Tables),
+}
+
+// What the text of a schema says. It is computed once: every query is checked against this value and not against the text. `post`: it is
+// for PostgreSQL. `bad`: the word at `from` is not understood (`why` is 0), or it changes a table that stands before it (1).
+type query.Schema {
+  schema(post: Bool, tables: query.Tables),
+  bad(word: query.Word, from: i64, why: i64),
+}
+
+// ----- Columns and tables by their names -----
+
+// A column, `kind` is -1 when there is none.
+type query.Found { found(kind: i64, bit: i64, note: i64) }
+
+fn query.col(cols: query.Cols, name: query.Word) -> query.Found {
+  match cols {
+    nil => query.Found.found(-1, 0, 0),
+    col(n, kind, bit, note, rest) => if query.same(n, name) {
+      query.Found.found(kind, bit, note)
+    } else {
+      query.col(rest, name)
+    },
+  }
+}
+
+fn query.has_bits(bits: i64, b: i64) -> Bool { i64.and(bits, b) != 0 }
+
+fn query.turn_cols(cols: query.Cols, out: query.Cols) -> query.Cols {
+  match cols {
+    nil => out,
+    col(n, kind, bit, note, rest) => query.turn_cols(rest, query.Cols.col(n, kind, bit, note, out)),
+  }
+}
+
+fn query.turn_tables(ts: query.Tables, out: query.Tables) -> query.Tables {
+  match ts {
+    nil => out,
+    table(n, cols, keys, main, rest) => query.turn_tables(
+      rest, query.Tables.table(n, cols, keys, main, out)
+    ),
+  }
+}
+
+fn query.has_table(ts: query.Tables, name: query.Word) -> Bool {
+  match ts {
+    nil => false,
+    table(n, cols, keys, main, rest) => if query.same(n, name) {
+      true
+    } else {
+      query.has_table(rest, name)
+    },
+  }
+}
+
+// One more unique key of the table `name`.
+fn query.add_key(ts: query.Tables, name: query.Word, key: i64) -> query.Tables {
+  match ts {
+    nil => ts,
+    table(n, cols, keys, main, rest) => if query.same(n, name) {
+      query.Tables.table(n, cols, query.Keys.key(key, keys), main, rest)
+    } else {
+      query.Tables.table(n, cols, keys, main, query.add_key(rest, name, key))
+    },
+  }
+}
+
+fn query.cols_of(ts: query.Tables, name: query.Word) -> query.Cols {
+  match ts {
+    nil => query.Cols.nil,
+    table(n, cols, keys, main, rest) => if query.same(n, name) {
+      cols
+    } else {
+      query.cols_of(rest, name)
+    },
+  }
+}
+
+// ----- Going past what does not matter -----
+
+// `deep`: how many brackets are open.
+type query.Pass { pass(i: query.Toks, deep: i64, over: Bool) }
+
+// Up to a `;` and, outside of other brackets, up to a closing bracket when `stop` is 1 or 2, and up to a comma when it is 2. It stands
+// at it then.
+fn query.pass_step(stop: i64, st: query.Pass) -> query.Pass {
+  let t = query.tok(st.i);
+  if t.kind == 0 || t.kind == query.BAD || query.is_sign(t, ';') {
+    query.Pass.pass(st.i, 0, true)
+  } else if t.kind != query.SIGN {
+    query.Pass.pass(t.next, st.deep, false)
+  } else if t.code == '(' {
+    query.Pass.pass(t.next, st.deep + 1, false)
+  } else if st.deep == 0 && (t.code == ')' && 0 < stop || t.code == ',' && stop == 2) {
+    query.Pass.pass(st.i, 0, true)
+  } else {
+    query.Pass.pass(t.next, if t.code == ')' { st.deep - 1 } else { st.deep }, false)
+  }
+}
+
+fn query.pass_steps(stop: i64, t: query.Tree, st: query.Pass) -> query.Pass {
+  match t {
+    leaf => query.pass_step(stop, st),
+    two(a, b) => {
+      let st = query.pass_steps(stop, a, st);
+      if st.over { st } else { query.pass_steps(stop, b, st) }
+    },
+  }
+}
+
+fn query.pass(i: query.Toks, stop: i64) -> query.Toks {
+  query.pass_steps(stop, query.million(), query.Pass.pass(i, 0, false)).i
+}
+
+// Behind the bracket that closes the one before `i`.
+fn query.closed(i: query.Toks) -> query.Toks {
+  let t = query.tok(query.pass(i, 1));
+  if query.is_sign(t, ')') { t.next } else { t.here }
+}
+
+// ----- Columns -----
+
+// What the rules behind the name and the type of a column say. `null`: it may be null. `own`: it has a value when none is given. `fixed`:
+// nobody can write it. `main`, `alone`: `primary key` and `unique` stand there.
+type query.Col {
+  col(
+    i: query.Toks, kind: i64, null: Bool, own: Bool, fixed: Bool, main: Bool, alone: Bool, over: Bool
+  ),
+}
+
+// The type of a value that is written in a schema without brackets, or -1.
+fn query.literal(t: query.Tok) -> i64 {
+  if t.kind == query.WHOLE || query.is(t, query.TRUE) || query.is(t, query.FALSE) {
+    1
+  } else if t.kind == query.POINT {
+    2
+  } else if t.kind == query.QUOTE || query.is(t, query.CURRENT_DATE)
+    || query.is(t, query.CURRENT_TIME) || query.is(t, query.CURRENT_TIMESTAMP) {
+    3
+  } else if t.kind == query.HEX {
+    4
+  } else {
+    -1
+  }
+}
+
+// Behind `default`. In SQLite the value of a default goes into a column of another type as it is, so that the column can hold everything. A
+// default in brackets is taken for one of the right type.
+fn query.default_rule(post: Bool, st: query.Col, i: query.Toks) -> query.Col {
+  let t = query.tok(i);
+  let v = if query.is_sign(t, '-') || query.is_sign(t, '+') { query.tok(t.next) } else { t };
+  let k = query.literal(v);
+  let kind = if post || k < 0 || query.goes(k, st.kind) || st.kind == 3 && k < 3 {
+    st.kind
+  } else {
+    0
+  };
+  let own = !query.is(t, query.IS_NULL);
+  let next = if query.is_sign(t, '(') { query.closed(t.next) } else { v.next };
+  query.Col.col(next, kind, st.null, own, st.fixed, st.main, st.alone, false)
+}
+
+// `generated always as ..`, `generated by default as identity` and `as (..)`; `i` is behind `generated always` or `generated by default`.
+fn query.generated_rule(post: Bool, always: Bool, st: query.Col, i: query.Toks) -> query.Col {
+  let t = query.tok(i);
+  let u = query.tok(t.next);
+  if query.is(t, query.AS) && query.is(u, query.IDENTITY) {
+    query.Col.col(u.next, st.kind, st.null, true, always, st.main, st.alone, false)
+  } else if query.is(t, query.AS) && query.is_sign(u, '(') {
+    query.Col.col(
+      query.closed(u.next), if post { st.kind } else { 0 }, st.null, true, true, st.main, st.alone,
+      false
+    )
+  } else {
+    query.Col.col(t.here, st.kind, st.null, st.own, st.fixed, st.main, st.alone, false)
+  }
+}
+
+fn query.go_to(st: query.Col, i: query.Toks) -> query.Col {
+  query.Col.col(i, st.kind, st.null, st.own, st.fixed, st.main, st.alone, false)
+}
+
+// `primary key`. `counts`: the type is `integer` and nothing else, which numbers the rows in SQLite. Any other primary key may be null there.
+fn query.primary_rule(post: Bool, counts: Bool, st: query.Col, i: query.Toks) -> query.Col {
+  let key = query.tok(i);
+  let t = query.tok(key.next);
+  let numbers = !post && counts && !query.is(t, query.DESC);
+  query.Col.col(
+    key.next, st.kind, if post || numbers { false } else { st.null }, st.own || numbers, st.fixed,
+    true, st.alone, false
+  )
+}
+
+// One rule of a column.
+fn query.col_step(post: Bool, counts: Bool, st: query.Col) -> query.Col {
+  let t = query.tok(st.i);
+  let u = query.tok(t.next);
+  if t.kind == query.SIGN {
+    if t.code == '(' {
+      query.go_to(st, query.closed(t.next))
+    } else if t.code == ',' || t.code == ')' || t.code == ';' {
+      query.Col.col(st.i, st.kind, st.null, st.own, st.fixed, st.main, st.alone, true)
+    } else if t.code == '[' {
+      query.Col.col(t.next, 12, st.null, st.own, st.fixed, st.main, st.alone, false)
+    } else {
+      query.go_to(st, t.next)
+    }
+  } else if t.kind == 0 || t.kind == query.BAD {
+    query.Col.col(st.i, st.kind, st.null, st.own, st.fixed, st.main, st.alone, true)
+  } else if t.code == query.NOT {
+    if query.is(u, query.IS_NULL) {
+      query.Col.col(u.next, st.kind, false, st.own, st.fixed, st.main, st.alone, false)
+    } else {
+      query.go_to(st, u.next)
+    }
+  } else if t.code == query.PRIMARY {
+    query.primary_rule(post, counts, st, t.next)
+  } else if t.code == query.UNIQUE {
+    query.Col.col(t.next, st.kind, st.null, st.own, st.fixed, st.main, true, false)
+  } else if t.code == query.DEFAULT {
+    query.default_rule(post, st, t.next)
+  } else if t.code == query.GENERATED {
+    let v = query.tok(u.next);
+    if query.is(u, query.BY) {
+      query.generated_rule(post, false, st, v.next)
+    } else {
+      query.generated_rule(post, true, st, u.next)
+    }
+  } else if t.code == query.AS {
+    query.generated_rule(post, true, st, st.i)
+  } else if t.code == query.ON {
+    // `on delete set null`, `on conflict replace`.
+    let v = query.tok(u.next);
+    query.go_to(st, if query.is(v, query.SET) { query.tok(v.next).next } else { v.next })
+  } else if t.code == query.CONSTRAINT || t.code == query.COLLATE || t.code == query.REFERENCES {
+    query.go_to(st, u.next)
+  } else {
+    query.go_to(st, t.next)
+  }
+}
+
+fn query.col_steps(post: Bool, counts: Bool, t: query.Tree, st: query.Col) -> query.Col {
+  match t {
+    leaf => query.col_step(post, counts, st),
+    two(a, b) => {
+      let st = query.col_steps(post, counts, a, st);
+      if st.over { st } else { query.col_steps(post, counts, b, st) }
+    },
+  }
+}
+
+// The name of a type: words up to one that begins a rule. `n`: how many there were, `code`: that of the first one, `bits` as in
+// `query.type_bits`.
+type query.Typed { typed(i: query.Toks, n: i64, code: i64, bits: i64, over: Bool) }
+
+fn query.type_steps(ref s: Str, t: query.Tree, st: query.Typed) -> query.Typed {
+  match t {
+    leaf => {
+      let w = query.tok(st.i);
+      if query.is_name(w) && w.code != query.GENERATED {
+        query.Typed.typed(
+          w.next, st.n + 1, if st.n == 0 { w.code } else { st.code },
+          i64.or(st.bits, query.type_bits(s, w)), false
+        )
+      } else {
+        query.Typed.typed(st.i, st.n, st.code, st.bits, true)
+      }
+    },
+    two(a, b) => {
+      let st = query.type_steps(s, a, st);
+      if st.over { st } else { query.type_steps(s, b, st) }
+    },
+  }
+}
+
+// ----- Tables -----
+
+// Reading the columns and rules of a table. `cols`: the last column first. `next`: the bit of the next column. `state`: 0 while there is
+// more, 1 behind the closing bracket, 2 when `i` is not understood.
+type query.Body {
+  body(i: query.Toks, cols: query.Cols, keys: query.Keys, main: i64, next: i64, state: i64),
+}
+
+fn query.spoil(st: query.Body, i: query.Toks) -> query.Body {
+  query.Body.body(i, st.cols, st.keys, st.main, st.next, 2)
+}
+
+// Behind a column or a rule: a comma or the closing bracket.
+fn query.body_ends(
+  i: query.Toks, cols: query.Cols, keys: query.Keys, main: i64, next: i64
+) -> query.Body {
+  let t = query.tok(i);
+  let state = if query.is_sign(t, ',') {
+    0
+  } else if query.is_sign(t, ')') {
+    1
+  } else {
+    2
+  };
+  query.Body.body(if state == 2 { i } else { t.next }, cols, keys, main, next, state)
+}
+
+fn query.add_col(
+  name: query.Word, c: query.Col, exact: Bool, st: query.Body
+) -> query.Body {
+  let note = (if c.own { 1 } else { 0 }) + (if c.fixed { 2 } else { 0 }) + (if exact { 4 } else { 0 });
+  let cols = query.Cols.col(name, query.if_null(c.kind, c.null), st.next, note, st.cols);
+  let keys = if (c.main || c.alone) && st.next != 0 {
+    query.Keys.key(st.next, st.keys)
+  } else {
+    st.keys
+  };
+  query.body_ends(c.i, cols, keys, if c.main { st.next } else { st.main }, i64.shl(st.next, 1))
+}
+
+fn query.read_col(ref s: Str, post: Bool, name: query.Tok, st: query.Body) -> query.Body {
+  let typed = query.type_steps(
+    s, query.grown(query.Tree.leaf), query.Typed.typed(name.next, 0, 0, 0, false)
+  );
+  let exact = typed.n == 1 && typed.code == query.INTEGER;
+  let serial = post && (typed.code == 97 || typed.code == 98);
+  let kind = if post { query.post_type(typed.code) } else { query.lite_type(typed.bits) };
+  let c = query.col_steps(
+    post, exact, query.thousand(),
+    query.Col.col(typed.i, kind, !serial, serial, false, false, false, false)
+  );
+  query.add_col(name.word, c, exact, st)
+}
+
+// The columns that names in brackets mean, as bits. `state`: 0 while there is more, 1 behind the closing bracket, 2 when something else
+// than names of columns with a bit of their own stands there.
+type query.Names { names(i: query.Toks, bits: i64, state: i64) }
+
+fn query.names_step(cols: query.Cols, st: query.Names) -> query.Names {
+  let t = query.tok(st.i);
+  let u = query.tok(t.next);
+  let c = query.col(cols, t.word);
+  if !query.is_name(t) || c.bit == 0 || query.has_bits(st.bits, c.bit) {
+    query.Names.names(st.i, 0, 2)
+  } else if query.is_sign(u, ',') {
+    query.Names.names(u.next, i64.or(st.bits, c.bit), 0)
+  } else if query.is_sign(u, ')') {
+    query.Names.names(u.next, i64.or(st.bits, c.bit), 1)
+  } else {
+    query.Names.names(st.i, 0, 2)
+  }
+}
+
+fn query.names_steps(cols: query.Cols, t: query.Tree, st: query.Names) -> query.Names {
+  match t {
+    leaf => query.names_step(cols, st),
+    two(a, b) => {
+      let st = query.names_steps(cols, a, st);
+      if st.state == 0 { query.names_steps(cols, b, st) } else { st }
+    },
+  }
+}
+
+// `i`: behind the opening bracket.
+fn query.names(cols: query.Cols, i: query.Toks) -> query.Names {
+  let st = query.names_steps(
+    cols, query.grown(query.twice(query.Tree.leaf)), query.Names.names(i, 0, 0)
+  );
+  if st.state == 1 { st } else { query.Names.names(i, 0, 2) }
+}
+
+// What a rule `primary key (..)` says about the columns in `main`.
+fn query.with_main(post: Bool, cols: query.Cols, main: i64) -> query.Cols {
+  match cols {
+    nil => cols,
+    col(n, kind, bit, note, rest) => {
+      let rest = query.with_main(post, rest, main);
+      if !query.has_bits(main, bit) {
+        query.Cols.col(n, kind, bit, note, rest)
+      } else if post {
+        query.Cols.col(n, i64.and(kind, 15), bit, note, rest)
+      } else if main == bit && query.has_bits(note, 4) {
+        query.Cols.col(n, i64.and(kind, 15), bit, i64.or(note, 1), rest)
+      } else {
+        query.Cols.col(n, kind, bit, note, rest)
+      }
+    },
+  }
+}
+
+// `primary key (..)` or `unique (..)`, `i`: behind the bracket.
+fn query.key_rule(post: Bool, primary: Bool, i: query.Toks, st: query.Body) -> query.Body {
+  let names = query.names(st.cols, i);
+  let end = query.pass(i, 1);
+  let next = query.pass(query.tok(end).next, 2);
+  if names.state != 1 {
+    query.body_ends(next, st.cols, st.keys, st.main, st.next)
+  } else {
+    query.body_ends(
+      next, if primary { query.with_main(post, st.cols, names.bits) } else { st.cols },
+      query.Keys.key(names.bits, st.keys), if primary { names.bits } else { st.main }, st.next
+    )
+  }
+}
+
+// One column or one rule.
+fn query.body_step(ref s: Str, post: Bool, st: query.Body) -> query.Body {
+  let first = query.tok(st.i);
+  let t = if query.is(first, query.CONSTRAINT) {
+    query.tok(query.tok(first.next).next)
+  } else {
+    first
+  };
+  let u = query.tok(t.next);
+  let v = query.tok(u.next);
+  if query.is(t, query.PRIMARY) && query.is_sign(v, '(') {
+    query.key_rule(post, true, v.next, st)
+  } else if query.is(t, query.UNIQUE) && query.is_sign(u, '(') {
+    query.key_rule(post, false, u.next, st)
+  } else if query.is(t, query.UNIQUE) || query.is(t, query.CHECK) || query.is(t, query.FOREIGN)
+    || post && query.is(t, query.EXCLUDE) {
+    query.body_ends(query.pass(t.next, 2), st.cols, st.keys, st.main, st.next)
+  } else if query.is_name(first) {
+    query.read_col(s, post, first, st)
+  } else {
+    query.spoil(st, st.i)
+  }
+}
+
+fn query.body_steps(ref s: Str, post: Bool, t: query.Tree, st: query.Body) -> query.Body {
+  match t {
+    leaf => query.body_step(s, post, st),
+    two(a, b) => {
+      let st = query.body_steps(s, post, a, st);
+      if st.state == 0 { query.body_steps(s, post, b, st) } else { st }
+    },
+  }
+}
+
+// ----- Statements -----
+
+// `tables`: the last one first. `state`: 0 while there is more, 1 at the end, 2 when `i` is not understood, 3 when it changes a table.
+type query.Read { read(i: query.Toks, tables: query.Tables, state: i64) }
+
+fn query.read_table(ref s: Str, post: Bool, i: query.Toks, st: query.Read) -> query.Read {
+  let t = query.tok(i);
+  let name = if query.is(t, query.IF) {
+    query.tok(query.tok(query.tok(t.next).next).next)
+  } else {
+    t
+  };
+  let open = query.tok(name.next);
+  if !query.is_name(name) {
+    query.Read.read(name.here, st.tables, 2)
+  } else if !query.is_sign(open, '(') {
+    query.Read.read(open.here, st.tables, 2)
+  } else {
+    let body = query.body_steps(
+      s, post, query.thousand(), query.Body.body(open.next, query.Cols.nil, query.Keys.nil, 0, 1, 0)
+    );
+    let after = query.tok(body.i);
+    if body.state != 1 || query.is(after, query.INHERITS) || query.is(after, query.WITHOUT)
+      || after.kind == query.BAD {
+      query.Read.read(body.i, st.tables, 2)
+    } else {
+      query.Read.read(
+        query.pass(body.i, 0),
+        query.Tables.table(
+          name.word, query.turn_cols(body.cols, query.Cols.nil), body.keys, body.main, st.tables
+        ),
+        0
+      )
+    }
+  }
+}
+
+// `create unique index .. on t (a, b)`, `i`: behind `index`. One on expressions or on some of the rows is passed over.
+fn query.read_index(i: query.Toks, st: query.Read) -> query.Read {
+  let t = query.tok(i);
+  let name = if query.is(t, query.IF) {
+    query.tok(query.tok(query.tok(t.next).next).next)
+  } else {
+    t
+  };
+  let on = if query.is(name, query.ON) { name } else { query.tok(name.next) };
+  let of = query.tok(on.next);
+  let open = query.tok(of.next);
+  let names = query.names(query.cols_of(st.tables, of.word), open.next);
+  let last = query.tok(names.i);
+  let whole = query.is(on, query.ON) && query.is_sign(open, '(') && names.state == 1
+    && (last.kind == 0 || query.is_sign(last, ';'));
+  query.Read.read(
+    query.pass(i, 0),
+    if whole { query.add_key(st.tables, of.word, names.bits) } else { st.tables }, 0
+  )
+}
+
+// One statement. What does not make or change a table is passed over.
+fn query.read_step(ref s: Str, post: Bool, st: query.Read) -> query.Read {
+  let t = query.tok(st.i);
+  let u = query.tok(t.next);
+  let v = query.tok(u.next);
+  if t.kind == 0 {
+    query.Read.read(st.i, st.tables, 1)
+  } else if t.kind == query.BAD {
+    query.Read.read(st.i, st.tables, 2)
+  } else if query.is_sign(t, ';') {
+    query.Read.read(t.next, st.tables, 0)
+  } else if query.is(t, query.CREATE) && query.is(u, query.TABLE) {
+    query.read_table(s, post, u.next, st)
+  } else if query.is(t, query.CREATE) && query.is(u, query.UNIQUE) {
+    query.read_index(v.next, st)
+  } else if query.is(t, query.CREATE) && query.is(u, query.TEMP) || query.is(t, query.ALTER) {
+    query.Read.read(st.i, st.tables, 3)
+  } else if query.is(t, query.DROP) {
+    // One that makes room for a table that comes later is well.
+    let name = if query.is(v, query.IF) { query.tok(query.tok(v.next).next) } else { v };
+    if query.is(u, query.TABLE) && !query.has_table(st.tables, name.word) {
+      query.Read.read(query.pass(st.i, 0), st.tables, 0)
+    } else {
+      query.Read.read(st.i, st.tables, 3)
+    }
+  } else {
+    query.Read.read(query.pass(st.i, 0), st.tables, 0)
+  }
+}
+
+fn query.read_steps(ref s: Str, post: Bool, t: query.Tree, st: query.Read) -> query.Read {
+  match t {
+    leaf => query.read_step(s, post, st),
+    two(a, b) => {
+      let st = query.read_steps(s, post, a, st);
+      if st.state == 0 { query.read_steps(s, post, b, st) } else { st }
+    },
+  }
+}
+
+fn query.read(ref s: Str, post: Bool) -> query.Schema {
+  let st = query.read_steps(
+    s, post, query.million(), query.Read.read(query.pieces(s, post).all, query.Tables.nil, 0)
+  );
+  if st.state == 1 {
+    query.Schema.schema(post, query.turn_tables(st.tables, query.Tables.nil))
+  } else {
+    let t = query.tok(st.i);
+    query.Schema.bad(t.word, t.from, if st.state == 3 { 1 } else { 0 })
+  }
+}
+
+// The schema in the text `s` for SQLite. Give it a function without parameters, `fn shop() -> query.Schema { query.sqlite(SHOP) }`: the
+// compiler computes that once, and each query is checked against its value.
+fn query.sqlite(ref s: Str) -> query.Schema { query.read(s, false) }
+
+// The same for PostgreSQL.
+fn query.postgres(ref s: Str) -> query.Schema { query.read(s, true) }

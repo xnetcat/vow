@@ -23,7 +23,7 @@ use std::rc::Rc;
 use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64, STR, STR_BYTE, STR_LEN};
 use vow_core::{canonical_f64, Arm, Decl, Link, Motive, Mult, Name, Span, Term, TermRef};
 
-use crate::globals::{Global, Globals, Kind, Op};
+use crate::globals::{Global, Globals, Kept, Kind, Op};
 use crate::look::{Finds, Watch};
 use crate::search::Searches;
 use crate::term_util::{app, global, mk, var};
@@ -135,6 +135,10 @@ pub(crate) const STEP_LIMIT: u64 = 20_000_000;
 /// the limit keeps the recursion within the kernel thread's stack, on top of a checker
 /// recursing through a term nested `stack::MAX_NESTING` deep.
 pub(crate) const DEPTH_LIMIT: u32 = 100_000;
+
+/// The most parts and the deepest nesting of the value of a constant that is kept.
+const MOST_PARTS: u32 = 400_000;
+const DEEPEST: u32 = 4_000;
 
 /// The work left to one declaration. Shared by every evaluator working on it; once
 /// `spent`, evaluation returns ill-formed values, conversion fails and quotation gives
@@ -428,12 +432,17 @@ impl<'g> Ev<'g> {
     /// `name` applied to `sp`, unfolded when the rules allow it.
     fn unfold(&self, name: Name, sp: Vec<V>) -> V {
         match self.g.get(&name).map(|g| &g.kind) {
-            Some(Kind::Fn { arity, body: Some(body), rec_arg }) if sp.len() == *arity => {
+            Some(Kind::Fn { arity, body: Some(body), rec_arg, kept }) if sp.len() == *arity => {
                 let go = match rec_arg {
                     None => true,
                     Some(i) => sp.get(*i).is_some_and(|a| self.is_ctor_app(a)),
                 };
                 if go {
+                    if *arity == 0 {
+                        if let Some(v) = self.constant(body, kept) {
+                            return v;
+                        }
+                    }
                     let mut v = self.eval(&sp, body);
                     // Only a match made by this very evaluation is marked: a value that is
                     // also reachable from elsewhere (an argument the function returned)
@@ -475,6 +484,35 @@ impl<'g> Ev<'g> {
         Rc::new(Val::Neu(Head::Global(name), sp))
     }
 
+    /// The value of a function without parameters and with this body, if that is a value of data alone and not too large to
+    /// keep. It is computed once, with steps of its own, so that it is the same whoever asks first.
+    fn constant(&self, body: &Term, kept: &Kept) -> Option<V> {
+        if let Some(known) = kept.get() {
+            return known.clone();
+        }
+        let own = Ev::new(self.g);
+        // The stack is that of the one who asks.
+        own.budget.depth.set(self.budget.depth.get());
+        let v = own.eval(&[], body);
+        if own.budget.spent() && own.budget.left.get() > 0 {
+            return None;
+        }
+        let keep = !own.budget.spent() && own.is_data(&v, 0, &Cell::new(0));
+        kept.get_or_init(|| keep.then_some(v)).clone()
+    }
+
+    /// Whether `v` is made of constructors, numbers and strings alone, at most `MOST_PARTS` of them.
+    fn is_data(&self, v: &V, deep: u32, parts: &Cell<u32>) -> bool {
+        parts.set(parts.get() + 1);
+        if deep > DEEPEST || parts.get() > MOST_PARTS {
+            return false;
+        }
+        match &**v {
+            Val::Int(_) | Val::Str(_) => true,
+            v => self.as_ctor(v).is_some_and(|(_, _, params, args)| args[params..].iter().all(|a| self.is_data(a, deep + 1, parts))),
+        }
+    }
+
     /// Whether `v` is a function that conversion should eta-expand: a lambda, or a
     /// partially applied non-recursive `fn` (which unfolds once saturated).
     fn lamlike(&self, v: &Val) -> bool {
@@ -482,7 +520,7 @@ impl<'g> Ev<'g> {
             Val::Lam(..) => true,
             Val::Neu(Head::Global(n), sp) => matches!(
                 self.g.get(n).map(|g| &g.kind),
-                Some(Kind::Fn { arity, body: Some(_), rec_arg: None }) if sp.len() < *arity
+                Some(Kind::Fn { arity, body: Some(_), rec_arg: None, .. }) if sp.len() < *arity
             ),
             _ => false,
         }

@@ -14,6 +14,7 @@ use vow_core::{Arm, Diag, Motive, Mult, Name, Span, Term, TermRef};
 
 use crate::codes::*;
 use crate::env::*;
+use crate::eval;
 
 pub(crate) type R<T> = Result<T, Diag>;
 
@@ -70,7 +71,9 @@ impl Drop for Guard {
 pub(crate) struct Machine<'g> {
     pub g: &'g Globals,
     fuel: Cell<u64>,
-    depth: Rc<Cell<u32>>,
+    pub depth: Rc<Cell<u32>>,
+    /// How many terms `eval::value` could not compute.
+    pub stuck: Cell<u32>,
     pub span: Cell<Span>,
     /// `fv(t)` and `acts(t)`, by node: one more than the largest free index (0 when closed), and
     /// whether it mentions a proc or a loop. The term is kept alive so that its address is not
@@ -94,6 +97,7 @@ impl<'g> Machine<'g> {
             g,
             fuel: Cell::new(fuel),
             depth: Rc::new(Cell::new(0)),
+            stuck: Cell::new(0),
             span: Cell::new(span),
             fv_memo: RefCell::new(HashMap::default()),
             closed: RefCell::default(),
@@ -160,7 +164,7 @@ impl<'g> Machine<'g> {
     }
 
     /// What [`Machine::opaque_value`] says. It looks once at a part that stands in many places.
-    fn acts(&self, t: &TermRef) -> R<bool> {
+    pub fn acts(&self, t: &TermRef) -> R<bool> {
         Ok(self.seen(t)?.1)
     }
 
@@ -716,6 +720,9 @@ impl<'g> Machine<'g> {
 
     /// Weak-head normal form.
     pub fn whnf(&self, ctx: &Ctx, t: &TermRef) -> R<TermRef> {
+        if let Some(v) = eval::value(self, ctx, t)? {
+            return Ok(v);
+        }
         let mut steps = Vec::new();
         let r = self.reduce(ctx, t, &mut steps)?;
         let mut closed = self.closed.borrow_mut();

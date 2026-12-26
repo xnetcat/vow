@@ -39,6 +39,9 @@ impl Op {
     }
 }
 
+/// The value of a function without parameters, once somebody asked for it; `None` when it is not kept (`Ev::constant`).
+pub(crate) type Kept = Rc<std::cell::OnceCell<Option<V>>>;
+
 #[derive(Clone)]
 pub(crate) enum Kind {
     /// A data type with this many parameters. Its constructors are in `Global::decl`.
@@ -49,7 +52,8 @@ pub(crate) enum Kind {
     /// A total function. `body` is `None` while the body is being checked or when it
     /// failed to check: then the function never unfolds. `rec_arg` is the structurally
     /// decreasing parameter of a recursive function.
-    Fn { arity: usize, body: Option<TermRef>, rec_arg: Option<usize> },
+    /// `kept`: its value, for one without parameters.
+    Fn { arity: usize, body: Option<TermRef>, rec_arg: Option<usize>, kept: Kept },
     /// A procedure. Never unfolds.
     Proc { arity: usize },
     /// A user axiom.

@@ -10,7 +10,7 @@ use vow_core::{Decl, FnDecl, FnKind, Mult, Name, Param, Span, Term, TermRef};
 
 use crate::auto::is_global;
 use crate::check::{Checker, Ctx};
-use crate::globals::{Global, Globals, Kind};
+use crate::globals::{Global, Globals, Kept, Kind};
 use crate::pretty::{render, unique_names};
 use crate::refine::is_refinement;
 use crate::search::{By, Induction, Left};
@@ -121,7 +121,7 @@ impl Checker<'_> {
                 }
                 todo.push_back(f.body.clone());
                 if f.decreases.is_some() {
-                    let kind = Kind::Fn { arity: *arity, body: Some(f.body.clone()), rec_arg: None };
+                    let kind = Kind::Fn { arity: *arity, body: Some(f.body.clone()), rec_arg: None, kept: Kept::default() };
                     let runs = Global { ty: g.ty.clone(), kind, decl: g.decl.clone(), checked: true };
                     out.get_or_insert_with(|| self.ev.g.clone()).insert(name.clone(), runs);
                 }
