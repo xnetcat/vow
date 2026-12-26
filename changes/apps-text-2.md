@@ -9,4 +9,4 @@
 - A type with more than about 1,000 constructors can be stored: in a vector, an array or a recursive type it was `E3012`.
 - `vdiff --apply` makes a new file only where there is none when it gets to it. A file that came into being since the patch was read stays as it is, the message says where the new content is,
   and the status is 2. `vdiff` first makes an empty file under the name and then puts the content in its place: what another program puts there between these two steps is replaced. If the
-  second step fails, `vdiff` removes the empty file, if that is still the one that it made; another one stays, and a message says so.
+  second step fails, `vdiff` removes nothing and says what is there: its empty file, or one of another program.

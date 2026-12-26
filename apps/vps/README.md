@@ -15,7 +15,7 @@ $ vps -e f -o pid,args            # a tree
 $ vps aux --sort=-rss | head      # what has the most memory
 ```
 
-- It takes options of all three kinds: `-ef`, `aux` and `--sort`, and in any order.
+- It takes options of all three kinds: `-ef`, `aux` and `--sort`, and in any order. `-u` without a name is `u`: at the end, and before a long option or `-p` (`vps -u --pid 1`).
 - Which processes: `-e -A -a -d -N a x g r T`, and lists for `-p --ppid -C -u -U -g -G -s -t`. A number alone is a process.
 - What about them: `-f -F -l -j -y`, `u l j`, `-o` and `-O` with 92 columns (`vps L`), titles and widths, `-H`, `f`, `--sort`, `k`, `c`, `h`, `w`, `--cols`.
 - `--proc DIR` reads another directory in place of `/proc`: that of a container, or one that was copied.

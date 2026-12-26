@@ -57,6 +57,9 @@ fn vproto.struct() -> Str {
   "syntax=\"proto3\";package google.protobuf;message Struct{map<string,Value> fields=1;}message Value{oneof kind{NullValue null_value=1;double number_value=2;string string_value=3;bool bool_value=4;Struct struct_value=5;ListValue list_value=6;}}message ListValue{repeated Value values=1;}enum NullValue{NULL_VALUE=0;}"
 }
 
+// The name in an `import`, and the place behind it.
+type vproto.Named : Own { named(name: Str, to: i64) }
+
 // The names in the `import` lines of a file.
 proc vproto.imports(ref s: Str) -> vec.Vec(Str) {
   loop (v: vec.Vec(Str) = vec.new(), i: i64 = 0, depth: i64 = 0, first: Bool = true) -> vec.Vec(
@@ -68,12 +71,26 @@ proc vproto.imports(ref s: Str) -> vec.Vec(Str) {
     } else if depth == 0 && first && protobuf.is_word(s, t, "import") {
       let next = protobuf.next(s, t.to);
       let next = if next.kind == 1 { protobuf.next(s, next.to) } else { next };
-      let v = if next.kind == 3 {
-        vec.push(v, text.slice(s, next.from + 1, next.to - 1))
+      // Texts behind each other are one.
+      let named(name, to) = loop (
+        name: Str = "", t: protobuf.Token = next, to: i64 = t.to
+      ) -> vproto.Named {
+        if t.kind == 3 {
+          let part = protobuf.unquoted(s, t.from, t.to);
+          let name = Str.concat(name, part);
+          Str.drop(part);
+          continue(name, protobuf.next(s, t.to), t.to)
+        } else {
+          break(vproto.Named.named(name, to))
+        }
+      };
+      let v = if 0 < Str.len(name) {
+        vec.push(v, name)
       } else {
+        Str.drop(name);
         v
       };
-      continue(v, next.to, depth, false)
+      continue(v, to, depth, false)
     } else if protobuf.is_sign(s, t, '{') {
       continue(v, t.to, depth + 1, true)
     } else if protobuf.is_sign(s, t, '}') {
@@ -103,14 +120,17 @@ proc vproto.package(ref s: Str) -> Str {
   }
 }
 
-// Whether two paths are the same but for `.`, `..` and slashes.
-fn vproto.same_file(ref a: Str, ref b: Str) -> Bool {
-  let x = path.normal(a);
-  let y = path.normal(b);
-  let same = x == y;
-  let _ = Str.drop(x);
-  let _ = Str.drop(y);
-  same
+// Text that is the same for two paths of one file: its device and its number there, or the path without `.`, `..` and slashes twice where the system does
+// not tell them.
+proc vproto.key(ref p: Str) -> Str {
+  match posix.file_state(p) {
+    state(_, _, _, _, device, inode, _) => if inode != 0 {
+      $"{device} {inode}"
+    } else {
+      path.normal(p)
+    },
+    none(_) => path.normal(p),
+  }
 }
 
 // The path of an imported file, or "": beside the file that imports it, where vproto was started, and in the directories of `-I`.
@@ -154,14 +174,33 @@ fn vproto.no_files(paths: vec.Vec(Str), texts: vec.Vec(Str), why: Str) -> vproto
   vproto.Files.wrong(why)
 }
 
-proc vproto.has_path(ref paths: vec.Vec(Str), ref p: Str) -> Bool {
-  for x in paths with r: Bool = false { r || vproto.same_file(x, p) }
+// Adds a file, if it is not there under another path. `keys`: see `vproto.key`, one for each path.
+proc vproto.add_path(paths: vec.Vec(Str), keys: vec.Vec(Str), p: Str) -> vproto.Files {
+  let key = vproto.key(p);
+  if (for x in keys with r: Bool = false { r || x == key }) {
+    Str.drop(key);
+    Str.drop(p);
+    vproto.Files.ok(paths, keys)
+  } else {
+    vproto.Files.ok(vec.push(paths, p), vec.push(keys, key))
+  }
 }
 
-proc vproto.load(paths: vec.Vec(Str), ref dirs: vec.Vec(Str)) -> vproto.Files {
-  loop (paths: vec.Vec(Str) = paths, texts: vec.Vec(Str) = vec.new(), i: i64 = 0) -> vproto.Files
-    where 0 <= i {
+proc vproto.load(given: vec.Vec(Str), ref dirs: vec.Vec(Str)) -> vproto.Files {
+  let first = for p in given with r: vproto.Files = vproto.Files.ok(vec.new(), vec.new()) {
+    match r {
+      wrong(why) => vproto.Files.wrong(why),
+      ok(paths, keys) => vproto.add_path(paths, keys, Str.clone(p)),
+    }
+  };
+  vec.free_all(given, Str.drop);
+  let ok(paths, keys) = first else { wrong(why) => vproto.Files.wrong(why) };
+  loop (
+    paths: vec.Vec(Str) = paths, keys: vec.Vec(Str) = keys, texts: vec.Vec(Str) = vec.new(),
+    i: i64 = 0
+  ) -> vproto.Files where 0 <= i {
     if vec.len(paths) <= i {
+      vec.free_all(keys, Str.drop);
       break(vproto.Files.ok(paths, texts))
     } else {
       let by = Str.clone(paths[i]);
@@ -176,37 +215,28 @@ proc vproto.load(paths: vec.Vec(Str), ref dirs: vec.Vec(Str)) -> vproto.Files {
           let r = $"{by}: {why}";
           Str.drop(why);
           Str.drop(by);
+          vec.free_all(keys, Str.drop);
           break(vproto.no_files(paths, texts, r))
         },
         ok(s) => {
           let names = vproto.imports(s);
           let texts = vec.push(texts, s);
-          let found = for name in names with r: vproto.Files = vproto.Files.ok(paths, vec.new()) {
+          let found = for name in names with r: vproto.Files = vproto.Files.ok(paths, keys) {
             match r {
               wrong(why) => vproto.Files.wrong(why),
-              ok(paths, none) => {
+              ok(paths, keys) => {
                 let p = vproto.find(dirs, by, name);
                 if 0 < Str.len(p) {
-                  if vproto.has_path(paths, p) {
-                    Str.drop(p);
-                    vproto.Files.ok(paths, none)
-                  } else {
-                    vproto.Files.ok(vec.push(paths, p), none)
-                  }
+                  vproto.add_path(paths, keys, p)
                 } else {
                   Str.drop(p);
                   if name == "google/protobuf/struct.proto" {
-                    let paths = if vproto.has_path(paths, name) {
-                      paths
-                    } else {
-                      vec.push(paths, Str.clone(name))
-                    };
-                    vproto.Files.ok(paths, none)
+                    vproto.add_path(paths, keys, Str.clone(name))
                   } else if text.starts_with(name, "google/protobuf/") {
-                    vproto.Files.ok(paths, none)
+                    vproto.Files.ok(paths, keys)
                   } else {
                     vproto.no_files(
-                      paths, none,
+                      paths, keys,
                       $"{by}: the file {name}, which it imports, is not there; -I DIR says where to look",
                     )
                   }
@@ -221,10 +251,7 @@ proc vproto.load(paths: vec.Vec(Str), ref dirs: vec.Vec(Str)) -> vproto.Files {
               vec.free_all(texts, Str.drop);
               break(vproto.Files.wrong(why))
             },
-            ok(paths, none) => {
-              vec.free_all(none, Str.drop);
-              continue(paths, texts, i + 1)
-            },
+            ok(paths, keys) => continue(paths, keys, texts, i + 1),
           }
         },
       }
