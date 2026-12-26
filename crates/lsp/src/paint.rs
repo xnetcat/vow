@@ -75,6 +75,8 @@ pub fn words(view: &View) -> Vec<Word> {
         let kind = match &t.tok {
             // Names come below; these are words of the language only at one place.
             Tok::Ident(w) if w == "derive" && names.clauses.iter().any(|c| c.keyword == at) => Kind::Keyword,
+            // An option.
+            Tok::Ident(_) if i > 0 && names.tokens[i - 1].tok == Tok::At => Kind::Operator,
             Tok::Ident(_) if names.wheres.binary_search_by_key(&at.start, |w| w.start).is_ok() => Kind::Keyword,
             Tok::Ident(w) if w == "rec" && names.items.iter().any(|i| i.group.as_ref().is_some_and(|g| g.start == at.start)) => {
                 Kind::Keyword
@@ -112,7 +114,7 @@ pub fn words(view: &View) -> Vec<Word> {
         out.push((start..s.at.end, of_site(s.kind), true));
     }
     let of_binder = |role: Role| match role {
-        Role::Parameter => Kind::Parameter,
+        Role::Parameter | Role::Result(_) => Kind::Parameter,
         Role::Field(_) => Kind::Field,
         Role::Variable | Role::Pattern | Role::Proof => Kind::Variable,
     };
@@ -148,6 +150,9 @@ pub fn words(view: &View) -> Vec<Word> {
                             out.extend(u.parts[n..].iter().map(|p| (p.clone(), Kind::Field, false)));
                         } else if view.printing(view.root, &u.path).is_some() {
                             out.push((u.at(), Kind::Function, false));
+                        } else if names.c_word(u).is_some() {
+                            out.extend(before(Kind::Module));
+                            out.push((u.parts[last].clone(), Kind::Type, false));
                         }
                     }
                 }

@@ -219,6 +219,11 @@ several times as long, because it merges in place: O(n log n) comparisons, O(n l
 have both, sort with `sort.vec` by a number of the place last, with `sort.both`.) `sort.stable_sorted`
 gives the same proofs as `sort.sorted`; that equal elements keep their order is tested, not proved.
 
+`sort.by_key(v, key)` sorts by the number that `key` gives for each element, `sort.by_key(players, fn(ref p) => p.score)`, the
+smallest first; for the largest first give `-1 - p.score`. From a thousand elements on it looks at the digits of the numbers
+instead of comparing them, which takes about four fifths of the time of `sort.vec` for five million random numbers. It works in
+place, with memory for a few lists of 256 numbers, and is not stable. `sort.sorted_by_key` gives the proofs of `sort.sorted`.
+
 `sort.sorted(T, v, le)` does the same and also gives the proofs, as ghost fields of
 `sort.Sorted(T, le, v)`: `value` is the result; `len`, its length is that of `v`; `swaps` and `same`, it
 is `v` after a list of exchanges of two elements, so it holds the same elements; `ordered`, for a
@@ -944,6 +949,94 @@ proc main() {
   args.free(p);
 }
 ```
+
+### `std/cli.vow`
+
+A type is the command line of a program: `derive (cli)` writes the functions that read it ([how a `derive` works](DERIVE.md)). `std/args.vow` below it is for arguments that are
+only known when the program runs.
+
+```vow
+import "std/cli.vow";
+
+type Format { png, jpeg @alias("jpg"), webp } derive (cli, show)
+
+// Makes pictures smaller.
+type Resize : Own {
+  resize(
+    input: Str, // The picture.
+    width: i64 @short("w") @value("PIXELS") @default(640), // The new width.
+    format: Format @default(Format.png), // What it is written as.
+    title: option.Owned(Str), // A text for it.
+    tags: vec.Vec(Str) @name("tag"), // A word to write into it.
+    verbose: Bool @short("v"), // Says what it does.
+  )
+    where 1 <= width && width <= 10000,
+} @version("1.2") derive (free, show, cli)
+
+// prints: resize("a.png", 80, jpeg, none, ["x", "y"], true)
+// prints: this does not hold: 1 <= width
+// prints: unknown option "--widht", did you mean `--width`?
+// prints: --format: "gif" is none of png, jpeg, webp
+proc told(ref line: Str) {
+  match Resize.parse(text.split(line, " ")) {
+    ok(o) => {
+      print_line(o);
+      Resize.free(o);
+    },
+    help(s) => std.print(s),
+    error(why) => std.print_line(why),
+  }
+}
+
+proc main() {
+  told("a.png -vw 80 --format=jpg --tag x --tag y");
+  told("a.png -w 0");
+  told("a.png --widht 80");
+  told("a.png --format gif");
+}
+```
+
+A program begins with `let ok(o) = Resize.read() else { stop(status) => status };`. `Resize.read()` takes the arguments of the program. When there is no value it has said why: `--help` and `--version` on
+the standard output with the status 0, and what is wrong on the standard error with the status 2.
+
+| Function | What it does |
+|---|---|
+| `T.read()` | Reads the arguments of the program: `ok(value)` or `stop(status)`. |
+| `T.parse(list)` | The same for a list, without printing: `ok(value)`, `help(text)` or `error(why)`. |
+| `T.help()` | The help text. |
+| `T.completions(shell)` | A script for `bash`, `zsh` or `fish`. The program prints it for `--completions bash`, and `eval "$(resize --completions bash)"` turns it on. |
+
+**What a field is.** One that has to be there is an argument in its place. One that may be missing is an option `--name`:
+
+| Type of the field | On the command line |
+|---|---|
+| `Str`, `i64`, `f64`, a type of choices, a refinement type | `INPUT`; with `@default(e)` an option `--name VALUE` |
+| `Bool` | `--name`; with `@default(true)` it is `--no-name` |
+| `option.Option(T)`, `option.Owned(T)` | `--name VALUE`, `none` when it is missing |
+| `vec.Vec(T)` | `--name VALUE`, as often as one likes |
+| a type with several constructors that have fields | the rest of the line is one of its commands |
+
+A type whose constructors have no fields is one of choices, and a type `T = i64 where ..` is a number that is tested. Both need `derive (cli)`, too. Another type can be a field when it has a function
+`fn T.cli_value(ref s: Str) -> cli.As(T)`, which returns `ok(value)` or `error("is no date")`.
+
+**Commands.** Each constructor of a type with several is a command, and its comment is the help text for it. A last field with such a type makes commands with options before them, and commands can have commands:
+`examples/todo.vow` is a whole program. An error names the command, and `todo add --help` shows what it takes.
+
+**Options** for the `derive`:
+
+| Option | Where | What it does |
+|---|---|---|
+| `@name("x")` | all | another name than that in the program; `dry_run` is `--dry-run` without it |
+| `@version("1.2")` | the type | `--version` |
+| `@short("w")` | a field | `-w`, and makes it an option |
+| `@default(e)` | a field | the value when it is missing, any expression of its type; the help text shows it |
+| `@value("PIXELS")` | a field | what stands for the value in the help text |
+| `@env("PORT")` | a field | takes the variable of the environment when it is missing |
+| `@count` | a field of the type `i64` | how often it is there: `-vvv` is 3 |
+| `@arg`, `@option` | a field | an argument in its place, or an option, whatever its type is |
+| `@command` | a field | its type is one of commands, where that cannot be seen from the type |
+| `@alias("rm", "del")` | a constructor | other names of a command or a choice |
+| `@hidden` | a field, a constructor | is not in the help text and the completions |
 
 ### `std/log.vow`
 

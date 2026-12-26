@@ -667,7 +667,7 @@ impl Env {
         }
         let ty = ck.ev.eval(&[], &pis(&params, false, ret.clone()));
         let retv = ck.eval(&ctx, &ret);
-        ck.lent_result(&ctx, (&f.lends, &params), &retv, f.ret.span().to(f.span))?;
+        ck.lent_result(&ctx, (&f.lends, &params, f.export), &retv, f.ret.span().to(f.span))?;
         let kind = match f.kind {
             FnKind::Proc => Kind::Proc { arity },
             FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None },
@@ -1008,7 +1008,7 @@ impl Env {
     }
 
     fn check_extern(&mut self, e: &ExternDecl) -> Result<Decl, Vec<Diag>> {
-        if matches!(e.link, Link::Import { .. }) && e.kind != FnKind::Proc {
+        if e.link != Link::Builtin && e.kind != FnKind::Proc {
             return Err(vec![Diag::new(E_EXTERN_LINK, e.span, "a function implemented by the host must be a proc")]);
         }
         let mut ck = Checker::with_budget(&self.globals, false, self.budget.clone());
@@ -1026,7 +1026,7 @@ impl Env {
         }
         let ty = ck.ev.eval(&[], &pis(&params, false, ret.clone()));
         let retv = ck.eval(&ctx, &ret);
-        ck.lent_result(&ctx, (&e.lends, &params), &retv, e.ret.span())?;
+        ck.lent_result(&ctx, (&e.lends, &params, e.link != Link::Builtin), &retv, e.ret.span())?;
         let arity = params.len();
         // Neither kind ever unfolds: a total one is a `fn` without a body. `Ev::unfold` computes the
         // length of a string literal.

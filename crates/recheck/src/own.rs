@@ -123,8 +123,15 @@ struct Called {
 /// The anchors that a call borrows until it returns.
 type Held = Vec<(u32, Span)>;
 
-/// The levels of the anchors of what is lent, in any order.
+/// The levels of the anchors of what is lent, each of them once: a view that is made of itself twice, line after line, has no more.
 type Anchors = Vec<u32>;
+
+/// Adds the anchors `more` to `to`.
+fn join(to: &mut Anchors, more: &[u32]) {
+    to.extend(more);
+    to.sort_unstable();
+    to.dedup();
+}
 
 /// A loop around a term.
 struct Round<'a> {
@@ -402,7 +409,7 @@ impl<'g, 'a> Owner<'g, 'a> {
                 let lent = self.loops.last().is_some_and(|l| l.gives.is_some());
                 let (uses, anchors) = self.end(value, lent)?;
                 if let Some(gives) = self.loops.last_mut().and_then(|l| l.gives.as_mut()) {
-                    gives.extend(anchors);
+                    join(gives, &anchors);
                 }
                 Ok(uses)
             }
@@ -513,7 +520,7 @@ impl<'g, 'a> Owner<'g, 'a> {
                 if let Kind::Ctor { data, index } = &g.kind {
                     match data.ctors.get(*index) {
                         Some(c) if data.params.len() + c.fields.len() == args.len() => {
-                            self.assembled(t.span(), data, &c.fields, &args[data.params.len()..])?
+                            self.assembled(t.span(), &data.name, &c.fields, &args[data.params.len()..])?
                         }
                         _ => return Ok(None),
                     }
@@ -542,11 +549,14 @@ impl<'g, 'a> Owner<'g, 'a> {
         Ok(Some((uses, anchors)))
     }
 
-    /// A value of `data` put together from views for its linear `fields`. It has to have no block of its own, which
-    /// nothing would free: one is made only for a type that has itself inside.
-    fn assembled(&mut self, span: Span, data: &vow_core::DataDecl, fields: &[vow_core::Param], args: &[&'a TermRef]) -> R<(Uses, Anchors)> {
-        if data.ctors.iter().flat_map(|c| &c.fields).any(|f| crate::termination::mentions(&f.ty, &data.name)) {
-            return self.refuse(E_OWN_VIEW, span, format!("a view of `{}`, whose values may be blocks of the heap", data.name));
+    /// A value of the type `data` put together from views for its linear `fields`. None of them may be in a block of its own,
+    /// which nothing would free. One is made around a field whose type names `data`, however deep, as `List(Expr)` does in
+    /// `Expr`, and around nothing else: the other constructors of such a type, as `num(n: i64)` beside `add(a: Expr, b: Expr)`,
+    /// are their fields side by side. (`vec.Vec(Expr)` needs none, but is refused with the rest.) The declaration tells it all:
+    /// what a parameter stands for was made before, by itself. What is ghost is not there at run time.
+    fn assembled(&mut self, span: Span, data: &str, fields: &[vow_core::Param], args: &[&'a TermRef]) -> R<(Uses, Anchors)> {
+        if fields.iter().any(|f| f.mult != Mult::Ghost && crate::termination::mentions(&f.ty, data)) {
+            return self.refuse(E_OWN_VIEW, span, format!("a new `{data}` as a view, with a field in a block of the heap"));
         }
         let mut uses = Uses::default();
         let mut anchors = Anchors::new();
@@ -560,7 +570,7 @@ impl<'g, 'a> Owner<'g, 'a> {
                 Mult::Linear | Mult::Ref => {
                     let (lent, more) = self.end(a, true)?;
                     uses = self.then(uses, lent)?;
-                    anchors.extend(more);
+                    join(&mut anchors, &more);
                 }
             }
         }
@@ -621,7 +631,7 @@ impl<'g, 'a> Owner<'g, 'a> {
                     uses = self.then(uses, lent)?;
                     held.extend(anchors.iter().map(|l| (*l, a.span())));
                     if let (Some(part), true) = (&mut part, of.is_some_and(|of| of.contains(&level(i)))) {
-                        part.extend(anchors);
+                        join(part, &anchors);
                     }
                 }
                 Mult::Many if how.complete && how.lends => match self.lent_function(a)? {
@@ -920,7 +930,7 @@ impl<'g, 'a> Owner<'g, 'a> {
             }
             let (mut uses, of) = self.end(&a.body, lent)?;
             self.close(a.binders.len() + usize::from(eq_name.is_some()), &mut uses, &of)?;
-            anchors.extend(of);
+            join(&mut anchors, &of);
             all = Some(match all {
                 Some(before) => self.either(before, uses, a.span)?,
                 None => uses,

@@ -2,7 +2,7 @@
 
 Vow is a programming language written by AI agents. Every program is checked by a small
 dependent type theory before it is compiled, and proofs are ordinary terms of that theory.
-The compiler emits WebAssembly modules and executables for x86-64 Linux, ARM64 Linux and ARM64 macOS
+The compiler emits WebAssembly modules and executables for Linux and macOS, on x86-64 and ARM64
 directly, with no external toolchain. There is no garbage collector.
 
 This document is the contract between the parser, the checkers and the backends. To learn to
@@ -17,6 +17,7 @@ own document:
 | [`THREADS.md`](THREADS.md) | `par let`, `spawn`, channels, `std/shared.vow`, `std/par.vow`, servers, stopping and groups (`std/task.vow`), and why they are sound; tests in every order of the threads |
 | [`VECTORS.md`](VECTORS.md) | which loops become vector loops, arrays of narrow numbers |
 | [`WEB.md`](WEB.md) | pages in the browser, JSON, the server's part |
+| [`FFI.md`](FFI.md) | calling C: libraries of the system, structs, handles, calls back, Objective-C; libraries for C, Rust, Python and Swift |
 | [`UI.md`](UI.md) | interfaces from controls, and tests of them |
 | [`internals/`](internals/) | how threads share the runtime, the vector pass, the Wasm emitter, speed of the library |
 
@@ -72,7 +73,7 @@ Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-st
   with a meaning only where 3.2 puts them, so are `for` and `in`, `derive` is one only after a type and `where` only after
   what its conditions belong to (3.1).
 - Punctuation: `( ) [ ] { } , ; : . -> => = == != < <= > >= + - * ! && || ? ` and the float operators
-  `+. -. *. /. ==. !=. <. <=. >. >=.`, and `..` `..=` in a range.
+  `+. -. *. /. ==. !=. <. <=. >. >=.`, and `..` `..=` in a range. `@` starts an option of a type (3.1).
 
 ## 3. Grammar
 
@@ -85,10 +86,11 @@ file     := import* (decl | group)*
 import   := "import" STRING ";"
 decl     := type_decl | fn_decl | const_decl | service_decl | axiom_decl | extern_decl | builtin_decl
 group    := "rec" "{" (("export"? "proc" ..)+ | ("export"? "fn" ..)+) "}"          each member as in fn_decl
-type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" derive?
-              | "type" path params? (":" sort)? "=" expr "where" condition ";"? derive?      a refinement, 5.11
-derive       := "derive" "(" IDENT,+ ")"
-ctor         := IDENT ("(" param,+ ")")? ("where" condition)?
+type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" option* derive?
+              | "type" path params? (":" sort)? "=" expr "where" condition ";"? option* derive?      a refinement, 5.11
+derive       := "derive" "(" path,+ ")"
+option       := "@" path ("(" expr,* ")")?                    for a word of `derive`, 5.8; also behind the type of a param of a ctor
+ctor         := IDENT ("(" param,+ ")")? option* ("where" condition)?
 sort         := "Type" ("(" INT ")")? | "Own"
 fn_decl      := "export"? "fn" path "(" param,* ")" "->" lent? expr where? ("decreases" expr)? block
               | "export"? "proc" path "(" param,* ")" ("->" lent? expr)? where? ("needs" need,+)? block
@@ -98,9 +100,11 @@ op           := IDENT "(" param,* ")" ("->" expr)? ("where" condition)? ("=" pat
 need         := path ("(" expr,+ ")")?
 axiom_decl   := "axiom" path ":" expr ";"
 extern_decl  := "extern" "proc" path "(" param,* ")" ("->" expr)? "=" STRING STRING ";"
+              | "extern" "\"C\"" "proc" path "(" param,* ")" ("->" expr)? where? "=" STRING STRING ";"
+              | "extern" "\"C\"" "type" path ("{" ctor "}" | ";")
 builtin_decl := "builtin" ("fn" | "proc") path "(" param,* ")" ("->" lent? expr)? where? ";"
-lent         := "ref" ("(" IDENT,+ ")")?                 the result is a part of these parameters, 7.5
               | "builtin" "type" path params? ":" sort ";"
+lent         := "ref" ("(" IDENT,+ ")")?                 the result is a part of these parameters, 7.5
 where        := "where" condition,+
 condition    := (IDENT ":")? expr
 params       := "(" param,+ ")"
@@ -558,11 +562,14 @@ comments. In this order, with the `dep` lines sorted by name:
 package NAME
 version MAJOR.MINOR.PATCH
 allow KIND..
+ffi
+link NAME macos "FILE" linux "FILE"
 dep NAME path "RELATIVE/DIRECTORY"
-dep NAME git "URL" rev COMMIT allow KIND..
+dep NAME git "URL" rev COMMIT allow KIND.. ffi
 ```
 
-The `allow` line, and the `allow` at the end of any `dep` line, may be missing (4.4).
+The `allow` line, and the `allow` at the end of any `dep` line, may be missing (4.4). `ffi` allows the package, or a dependency, to call
+C, and a `link` line says which file a library is on a system ([`FFI.md`](FFI.md)); both may be missing.
 
 `NAME` is `[a-z][a-z0-9_]*`, at most 64 characters, and not a keyword, `std`, `test`, `main`, a
 standard library module or a first segment of a standard library name. `COMMIT` is the full 40
@@ -852,6 +859,8 @@ proof.
   compiler implements them (9.3). They are not listed as axioms.
 - `extern proc p(params) -> R = "module" "name";` introduces an opaque procedure implemented by the
   host (9.4). A program cannot declare an `extern fn`.
+- `extern "C" proc p(params) -> R where .. = "library" "function";` calls a function of C, and `extern "C" type T;` is a pointer from C.
+  Their signatures are assumed, and `vow check` lists them ([`FFI.md`](FFI.md)).
 - `export` marks a `fn` or `proc` as callable by the host (9.4).
 - `axiom name: T;` assumes an inhabitant of `T`. Axioms are listed in the check report.
 - **Arrays, byte buffers and strings** are declared in `std/builtins.vow`: `Array(T, n)`,
@@ -1017,6 +1026,9 @@ proc main() -> i64 {
 `ref` is there when `T` is linear. `vow expand FILE` prints what is written for the types of a file. It is checked by
 both checkers like the rest of the program, so nothing about `derive` has to be trusted.
 
+Any other word is a function that the program imports. `derive (cli)` with `import "std/cli.vow";` calls `cli.derive`, and `derive (shop.table)`, with a dot, `shop.table`
+itself. It runs while the file is read, gets the type as data and gives the text of the functions. [`DERIVE.md`](DERIVE.md) says how to write one, and items 9 and 10 below what it may do.
+
 1. **By name.** Nothing is looked up: a field of a type `D` calls `D.eq`, whoever wrote it, and the error `E1041` names the
    field and the function when there is none. For the types of the library it is the function that the module
    has, such as `vec.eq`, `map.clone`, `Str.drop` or `decimal.compare` (by value, so 1.50 is equal to 1.5). A field of a function type cannot be compared, hashed or shown (`E1042`).
@@ -1044,7 +1056,16 @@ both checkers like the rest of the program, so nothing about `derive` has to be 
 7. **JSON.** A type with one constructor is an object with its fields. With several, a constructor without fields is its name, a string, and
    another one an object with one member, `{"circle": {"r": 1.0}}`. `option.Option` and `option.Owned` are the value or `null`, so
    an option of an option does not come back as it was. Members that the type does not have are ignored; one that is missing is
-   an error, unless it is an option. The error says where, as in the program above.
+   an error, unless it is an option or has a `@default`. The error says where, as in the program above.
+8. **Options.** `@name` or `@name(arguments)` behind the type of a field, behind a constructor before its `where`, or behind the whole type tells the words of the clause
+   something. `json` reads `@rename("userId")` for the name of a field or a constructor in the text, `@omit_empty` for a field that is left out
+   when it is an empty text, `vec.Vec` or option, and is empty when it is missing, and `@default(e)` for the value of a field that is missing. `@json.rename("x")` is for
+   `json` alone. An option that no word reads there is `E1089`.
+9. **A word of the program** is a `fn` or `proc` with the type `(ref d: derive.Data) -> derive.Made`, from another file (`E1085`). It runs in the interpreter, where all of a program have 100 million steps together, with
+   64 MiB (`E1086`), and cannot reach the system (`E1087`). So the answer for a type is always the same. When it refuses a type, that is `E1088` at the part
+   that does not fit.
+10. **What such a word makes** has names that start with `T.`, and is no `axiom`, `extern`, `export`, `builtin` or `import` (`E1090`). It sees what its own file sees and what the file of the type sees.
+   Where a field or a constructor has the name of a function of its file, or of something that an option of the type means, that is `E1091`. An error in the text is reported at the word, with the line of the text.
 
 ### 5.9 Functions that call each other
 
@@ -1812,8 +1833,9 @@ What this leaves out, and why:
 
 - A view is not a new kind of type. A `T` whose values may be copied needs no view, since the function gives the value (`E2551`).
 - `vec.Part(T)` and `text.Part` are views of a run of elements or bytes, made with a constructor (2): a vector and two bounds, proved to be
-  inside of it. A type of your own works the same way, as long as none of its values has a value of the same type inside. Those
-  are blocks on the heap, which nobody would free (`E2552`).
+  inside of it. A type of your own works the same way. Only a constructor with a field whose type names the type itself makes no
+  view: that field is a block on the heap, which nobody would free (`E2552`). So with `type Expr : Own { num(n: i64), add(a: Expr, b: Expr) }`
+  `Expr.num(1)` can be a view, `Expr.add(x, y)` cannot. Ghost fields do not count.
 - A new value inside a view would have no owner: `if b { p.a } else { Str.from_i64(1) }` is `E2506`.
 - A view cannot be changed. To change a part, take it out, change it and put it back (`vec.replace`, `x with { f = e }`).
 - A function `-> ref T` is called by its name and with all its arguments (`E2051`); a function type has no such arrow.
@@ -1821,7 +1843,7 @@ What this leaves out, and why:
 - In types and proofs the arrow means nothing: `longer(p)` is the text.
 
 **Why it is sound.** By induction on the form, what a view shows is stored in its anchors, is static data, or is held in registers that
-show such parts: constructors of types without themselves inside allocate nothing. An anchor that is owned is consumed at
+show such parts: a constructor allocates only for a field that has its own type inside, and such a one is no view. An anchor that is owned is consumed at
 most once, and no use of the view comes after that (4). An anchor that is a `ref` parameter is owned by a caller, who keeps it
 as long as the call and, by the signature, as long as its result (3). A loop cannot consume what is outside of it, so the
 anchors of its `ref` variables are there in every round (4). No anchor leaves its scope (5). A view is never
@@ -2105,16 +2127,19 @@ Lowering (`crates/lower`) does this:
   may have type `i64`, `f64`, `Bool`, `Str`, `ref Str`, and at most one of a linear type (`T` or
   `ref T`); its result `i64`, `f64`, `Bool`, `Unit`, `Str` or a linear type. No export may be named
   `memory` or begin with `vow.`. Otherwise the declaration is `E3015` (`E3055`, `E3056`, `E3057`).
-  Exports are compiled even when `main` does not reach them. A `Bool` parameter is normalised on
+  Exports are compiled even when `main` does not reach them. The host proves nothing, so a condition
+  (`where`) of an export is tested when it is called, and the program ends with status 133 if it is
+  false. A condition that no program can test is `E4048`, except in a library for C. A `Bool` parameter is normalised on
   entry: any non-zero value the host passes is `true`. How JavaScript passes strings and linear
   values is in [`WEB.md`](WEB.md).
 - `vow check` reports these errors for every `extern` and `export`, reached from `main` or not, and
   whatever the build target.
 - The module exports its memory as `memory` whenever it has one.
+- `vow build --emit obj|lib|shared` makes a library for C of the exports ([`FFI.md`](FFI.md#calling-vow-from-c)).
 
 ### 9.5 Targets and optimisation
 
-| | `linux-x86_64` | `linux-arm64`, `macos-arm64` | `wasm` in Node | `wasm` in a browser |
+| | `linux-x86_64` | `linux-arm64`, `macos-arm64`, `macos-x86_64` | `wasm` in Node | `wasm` in a browser |
 |---|---|---|---|---|
 | Streams, arguments, environment | yes | yes | yes | those given to `loadVow` |
 | Files and directories | yes | yes | yes | `io.unsupported()` |
@@ -2122,15 +2147,17 @@ Lowering (`crates/lower`) does this:
 | Waiting | yes | yes | yes | in a worker |
 | Sockets, so `net` and `http` | yes | yes | `io.unsupported()` | `io.unsupported()` |
 | `extern proc` | `E3900` when reached | `E3900` when reached | yes | yes |
-| `export` | no effect | no effect | yes | yes |
+| `extern "C" proc` ([`FFI.md`](FFI.md)) | yes, without threads | yes, on Linux without threads | `E3900` when reached | `E3900` when reached |
+| `export` | in a library (`--emit`) | in a library, but not for `macos-x86_64` | yes | yes |
 | `spawn`, channels | yes | yes | in workers | in workers, on a page that may share memory |
 | `par let` | in threads | in threads | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
 
 Every target can be built on every machine. Without `--target`, `vow build` makes a program for the
-machine it runs on, as `vow run` and `vow test` do. An executable for Linux is static. One for
-macOS needs macOS 11 or later, uses only `libSystem`, and has an ad-hoc signature, which the system
+machine it runs on, as `vow run` and `vow test` do. An executable for Linux is static, unless it calls C. One for
+macOS needs macOS 11 or later, uses only `libSystem` and the libraries of C that it names, and has an ad-hoc signature, which the system
 demands of every program for ARM64; a changed byte in it makes the system refuse to start it.
-[`internals/arm64.md`](internals/arm64.md) lists the few things of macOS that show through.
+[`internals/arm64.md`](internals/arm64.md) lists the few things of macOS that show through. On an Intel Mac the memory of a program
+grows to 32 GiB at most ([`internals/macos-x86.md`](internals/macos-x86.md)).
 
 `vow build --target web` writes a page: the module, the JavaScript that runs it and `index.html`
 ([`WEB.md`](WEB.md)). A WebAssembly module needs an engine with multi-value functions, saturating
@@ -2180,6 +2207,10 @@ table for `_` itself, and compares the names of arguments with the declaration. 
 a refinement type or out of it (5.11), the text says nothing. The comparison looks through the change, because the value
 is the same and both checkers check the types.
 
+Of an `extern "C"` declaration ([`FFI.md`](FFI.md)) three things are compared with the text: the terms, the type `NAME.Result`, and
+what C is told, which is no term: the width and the sign of each number, which pointers are lent and which C keeps, the library
+and the symbol. Whether the function in C is as the text says, nobody checks.
+
 The language server and the playground do not make this comparison.
 
 Accepted declarations are
@@ -2191,7 +2222,8 @@ write there can make a program "check", and `--no-cache` checks everything from 
 
 ```sh
 vow check FILE [--json] [--no-cache] [--no-recheck]
-vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--loader] [--no-cache] [--no-recheck]
+vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--loader] [--no-cache] [--no-recheck]
+vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--cpu native|avx2]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads]
 vow run FILE [--no-opt] [--no-simd] [--cpu native|avx2] [--no-cache] [--no-recheck] [-- ARG...]
 vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--rerun]
@@ -2347,10 +2379,10 @@ ok   t.vow: test.many (1000 orders, not all)
 FAIL t.vow: test.two_ways: a deadlock: both threads wait for ever
 ```
 
-Below the last line are the steps that lead there, who waits for what and who has it, and a line that does it again: `vow test t.vow --filter test.two_ways --order 1:1`.
+Below the last line are a drawing with a column for each thread, the steps that lead there, who waits for what and who has it, and a line that does it again: `vow test t.vow --filter test.two_ways --order 1:1`.
 `--order` runs one test in the one order that a failure printed. Tests without threads and channels, and those with parameters, run as always. One with threads that reaches the outside world is `E5070`: give it
 fakes (5.10). `--timeout` ends the search for a test, after which it has passed in the orders so far. With `--json`, `orders` is `null` for a test that ran as always, and else
-`{"orders", "all", "stopped", "seed", "failed"}`; `failed` is `null` or `{"names", "steps": [{"number", "text"}], "waiting", "changes", "fewest", "tried", "order", "again"}`.
+`{"orders", "all", "stopped", "seed", "failed"}`; `failed` is `null` or `{"names", "threads", "drawing", "steps": [{"number", "thread", "does", "waits", "starts", "text"}], "waiting", "changes", "fewest", "tried", "order", "again"}`.
 [`THREADS.md`](THREADS.md), section 8, has an example, how it works and what it does not show.
 
 ### `vow effects`
@@ -2535,7 +2567,7 @@ code is missing here):
 | `E1014` | Continue with the wrong number of arguments |
 | `E1015` | A global declared in a file that is not imported |
 | `E1016` | A `proc(..) => ..` as the value of a `let` without a type |
-| `E1040` | A word after `derive` that is none of `free`, `clone`, `eq`, `cmp`, `hash`, `show`, `json` and `gen`, or one that comes twice |
+| `E1040` | A word after `derive` that is none of `free`, `clone`, `eq`, `cmp`, `hash`, `show`, `json` and `gen` and no function of an imported file, or one that comes twice |
 | `E1041` | A function of a type that is needed and that is not there, or has other parameters: one that a derived one would call, or the `gen` of a parameter of a test, which `import "std/gen.vow";` or `derive (gen)` gives |
 | `E1042` | A field whose type has no name to call a function by, such as a function type |
 | `E1043` | `derive (json)` or `derive (gen)` for a type with a ghost field that nothing could prove |
@@ -2553,6 +2585,13 @@ code is missing here):
 | `E1070` | A `}` in a text with values `$".."` that ends no value |
 | `E1071` | A `where` with something that is not a condition |
 | `E1072` | A second condition after the `where` of a constructor, which would be a constructor |
+| `E1085` | A word after `derive` whose function has another type than `(ref d: derive.Data) -> derive.Made`, or is declared in the file that uses it |
+| `E1086` | A `derive` that cannot run, does not end, needs too much memory, stops with an error or makes too much text |
+| `E1087` | A `derive` that could reach the system: files, the clock, output, threads; says which way |
+| `E1088` | A type for which a `derive` says that it cannot be used, or an option with other arguments than it wants |
+| `E1089` | An option `@name` that no word of the `derive` reads there, that is there twice, or that does not fit its field |
+| `E1090` | A `derive` that makes something it may not: a name that is not below that of the type, an `axiom`, an `extern`, an `import` |
+| `E1091` | A name in what a `derive` made that means a field, a constructor or a variable, but also something that the `derive` sees or that the type means by it |
 | `E1100` | `==` or `!=` between values of a type that has no function for it |
 | `E1101` | `match ref` on a new value, which nothing would free |
 | `E1102` | The name of a constructor used as `other => ..` for the rest |
@@ -2638,7 +2677,7 @@ code is missing here):
 | `E2549` | Malformed input: the declaration was not elaborated by the kernel as expected |
 | `E2550` | `-> ref` on a function that has no such `ref` parameter, or on one that is exported or comes from outside |
 | `E2551` | `-> ref T` where a `T` may be copied |
-| `E2552` | A view put together with a constructor whose values may be in blocks of the heap |
+| `E2552` | A view put together with a constructor that has a field of its own type, which is in a block of the heap |
 | `E2553` | A view goes where something that it is a part of is not known or not there any more |
 | `E2560` | The second checker: a view that is `E2552` or `E2553` |
 | `E2600` | Internal failure of the rechecker (a bug in it); the declaration is not verified |
@@ -2703,7 +2742,7 @@ code is missing here):
 | `E3057` | An `export` function with a name that belongs to the runtime (`vow.*`) |
 | `E3058` | A program without the exports `page.start`, `page.step` and `page.stop`, or with ones that do not fit together, built with `--target web` |
 | `E3060` | A page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait |
-| `E3900` | An `extern proc` in a program built for a native target |
+| `E3900` | An `extern proc` in a program built for a native target, or an `extern "C" proc` in one built for WebAssembly |
 | `E3999` | Lowering produced an invalid program (a compiler bug) |
 | `E4001` | An import cycle |
 | `E4002` | An imported file that does not exist or cannot be read |
@@ -2731,6 +2770,16 @@ code is missing here):
 | `E4027` | A declaration in a package file outside the package's names |
 | `E4028` | A `test.` declaration that is not a `proc` returning `Bool` |
 | `E4029` | Fetching a git dependency failed |
+| `E4040` | An `extern "C"` in a file whose package does not say `ffi` |
+| `E4041` | A dependency that calls C, without `ffi` on its `dep` line |
+| `E4042` | A type in an `extern "C"` that has no counterpart in C there, or a name that is there twice or is that of a type |
+| `E4043` | A proof that an `extern "C"` wants from C, or gives to it |
+| `E4044` | What cannot be the name of a function of C or of a library |
+| `E4045` | A proc for C that uses a variable from outside, or a `c.data(T)` that is not one word |
+| `E4046` | A library of C with no file, or with two, on this target |
+| `E4048` | An `export` of a WebAssembly module with a condition that cannot be tested while it runs |
+| `E4050` | A library (`vow build --emit`) of a program without an `export` |
+| `E4051` | An `export` whose name cannot be one in C, that has the same one there as another, or that has one of the C library |
 | `E4100` | Second ownership checker: a variable, or a part of it, is used after it was consumed |
 | `E4101` | Second ownership checker: a linear variable is not consumed on some path through its scope |
 | `E4102` | Second ownership checker: the arms of a match consume different variables |
@@ -2757,7 +2806,7 @@ code is missing here):
 - In `auto`: a more general statement for an induction than the one that was asked (8.3), division by a number that may be
   negative, products of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock, against endless loops in a `proc` and against stack overflow.
-- Native targets other than x86-64 Linux, ARM64 Linux and ARM64 macOS; sockets in WebAssembly.
+- Native targets other than Linux and macOS on x86-64 and ARM64; sockets in WebAssembly.
 
 ## Reference: every operator, builtin and form
 

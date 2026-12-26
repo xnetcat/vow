@@ -77,6 +77,7 @@ pub mod codes;
 mod computed;
 mod env;
 mod facts;
+mod foreign;
 mod hidden;
 mod machine;
 mod own;
@@ -419,7 +420,7 @@ impl Core {
     }
 
     fn check_extern(&mut self, e: &ExternDecl) -> R<()> {
-        if matches!(e.link, Link::Import { .. }) && e.kind != FnKind::Proc {
+        if e.link != Link::Builtin && e.kind != FnKind::Proc {
             return err(E_EXTERN_FN, e.span, "a function implemented by the host must be a proc");
         }
         {
@@ -427,7 +428,7 @@ impl Core {
             let mut ctx = Ctx::default();
             params(&mut ck, &mut ctx, &e.params, true)?;
             let sort = ck.check_type(&mut ctx, &e.ret)?;
-            lent_result(&e.lends, &e.params, sort, matches!(e.link, Link::Import { .. }), e.span)?;
+            lent_result(&e.lends, &e.params, sort, e.link != Link::Builtin, e.span)?;
         }
         let kind = extern_kind(e);
         self.globals.insert(e.name.clone(), Global { ty: pis(&e.params, false, e.ret.clone()), kind, lends: e.lends.clone() });
@@ -557,7 +558,7 @@ impl Core {
                 self.assumptions.push(a.name.to_string());
             }
             Decl::Extern(e) => {
-                if matches!(e.link, Link::Import { .. }) && e.kind != FnKind::Proc {
+                if e.link != Link::Builtin && e.kind != FnKind::Proc {
                     return err(E_EXTERN_FN, e.span, "a function implemented by the host must be a proc");
                 }
                 let kind = extern_kind(e);
@@ -748,12 +749,12 @@ impl Core {
     }
 }
 
-/// `-> ref T`: a part of at least one parameter, all of them `ref`, and of a type `T` with an owner. Not of what
-/// the host calls, which knows nothing of borrowing.
-fn lent_result(lends: &Lends, params: &[Param], sort: Sort, export: bool, span: Span) -> R<()> {
+/// `-> ref T`: a part of at least one parameter, all of them `ref`, and of a type `T` with an owner. `host`:
+/// the function is called by the host or by C, or is one of theirs. They know nothing of borrowing, so there is no view.
+fn lent_result(lends: &Lends, params: &[Param], sort: Sort, host: bool, span: Span) -> R<()> {
     let Some(of) = lends else { return Ok(()) };
     let lent = |i: &u32| params.get(*i as usize).is_some_and(|p| p.mult == Mult::Ref);
-    if export || sort != Sort::Own || of.is_empty() || !of.iter().all(lent) {
+    if host || sort != Sort::Own || of.is_empty() || !of.iter().all(lent) {
         return err(E_REF, span, "`-> ref` of what cannot be a part of the parameters it names");
     }
     Ok(())

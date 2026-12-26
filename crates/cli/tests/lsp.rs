@@ -139,7 +139,8 @@ fn every_request_on_every_file() {
                     // Nor `m` of `provide S = m`, whose operations are.
                     let module =
                         |u: &Use| matches!(u.kind, UseKind::Path { variable: None }) && names.provided.iter().any(|p| p.1 == u.path);
-                    let own = u.is_some_and(|u| primitives.iter().any(|p| p.0 == u.path) || module(u));
+                    // Nor `c.int` and the like.
+                    let own = u.is_some_and(|u| primitives.iter().any(|p| p.0 == u.path) || module(u) || names.c_word(u).is_some());
                     assert_eq!(definition.items().len(), usize::from(!own), "{}: {:?}", what("definition", at), u);
                     // The file is there, and has the name there.
                     for place in definition.items() {
@@ -153,6 +154,9 @@ fn every_request_on_every_file() {
                             written.split('.').any(|p| Some(p.to_string()) == last(found) || derived(found).iter().any(|f| f.0 == p));
                         // `print(x)` goes to the function that writes the text of `x`.
                         let part = part || (["print", "print_line"].contains(&&*written) && found.contains(".print"));
+                        // The results of a function of C are declared with it.
+                        let part =
+                            part || (written == vow_syntax::GOT && names.sites.iter().any(|s| s.name == *found && names.is_c(s.item)));
                         assert!(part, "`{found}` in {}: {}: {u:?}", file.display(), what("definition", at));
                     }
                 }
@@ -563,6 +567,83 @@ fn derived_functions() {
     c.shut_down();
 }
 
+/// The same for a `derive` that the program imports: its word, what it made, and what is wrong with a type that it refuses.
+#[test]
+fn functions_that_a_derive_of_the_program_makes() {
+    let dir = directory("made");
+    let label = "import \"std/derive.vow\";\n\n// Names it.\nproc label.derive(ref d: derive.Data) -> derive.Made {\n  \
+        if 1 < vec.len(d.ctors) { derive.Made.wrong(d.ctors[1].at, \"one is enough\") } else {\n    \
+        derive.Made.made(\"ctor.to(text)\", $\"fn {d.name}.label() -> Str {{ \\\"{d.name}\\\" }}\\n\")\n  }\n}\n";
+    std::fs::write(dir.join("label.vow"), label).expect("a file");
+    let text = "import \"label.vow\";\n\ntype A { a @to(\"b\") } derive (label)\n\nfn f() -> Str { A.label() }\n";
+    let mut c = Client::start(&dir, ALL, &[]);
+    let uri = c.open(&dir.join("a.vow"), text);
+    assert_eq!(c.diagnostics(&uri), []);
+    let labels = |c: &mut Client, from: &str, to: &str| {
+        // What was made is known once a text was looked at that has it.
+        c.set(&uri, text);
+        c.diagnostics(&uri);
+        let (text, at) = cursor(&text.replacen(from, to, 1));
+        c.set(&uri, &text);
+        let found = c.request("textDocument/completion", &c.at(&uri, at, "")).expect("an answer");
+        found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(labels(&mut c, "(label)", "(l|)"), ["label"]);
+    assert_eq!(labels(&mut c, "A.label()", "A.|"), ["a", "label"]);
+    // Each change of the type runs it again.
+    let said = |c: &mut Client, from: &str, to: &str| -> Vec<String> {
+        c.set(&uri, &text.replacen(from, to, 1));
+        let all = c.diagnostics(&uri);
+        all.iter().map(|d| format!("{} {}", d.get("code").as_str().unwrap_or(""), d.get("message").as_str().unwrap_or(""))).collect()
+    };
+    let refused = said(&mut c, "a @to(\"b\")", "a, b");
+    assert!(refused.iter().any(|m| m.starts_with("E1088 cannot derive `label` for `A`: one is enough")), "{refused:?}");
+    let refused = said(&mut c, "@to", "@is");
+    assert!(refused.iter().any(|m| m.starts_with("E1089 ")), "{refused:?}");
+    assert_eq!(said(&mut c, "A", "A"), Vec::<String>::new());
+    c.shut_down();
+}
+
+/// Types whose `derive` never ends, or ends late, leave the editor usable: an answer comes in seconds, also while they are tried.
+#[test]
+fn derives_that_do_not_end() {
+    let dir = directory("endless");
+    let w = "import \"std/derive.vow\";\nproc w.derive(ref d: derive.Data) -> derive.Made { loop (i: i64 = 0) -> derive.Made { continue(i + 1) } }\n";
+    std::fs::write(dir.join("w.vow"), w).expect("a file");
+    let types: String = (0..40).map(|i| format!("type T{i} {{ a }} derive (w)\n")).collect();
+    let text = format!("import \"w.vow\";\n{types}fn f(number: i64) -> i64 {{ number }}\n");
+    let mut c = Client::start(&dir, ALL, &[]);
+    let start = std::time::Instant::now();
+    let uri = c.open(&dir.join("a.vow"), &text);
+    let all = c.diagnostics(&uri);
+    let first = start.elapsed();
+    let endless = all.iter().filter(|d| d.get("code").as_str() == Some("E1086")).count();
+    assert_eq!(endless, 40, "{all:?}");
+    // A second on a machine that does nothing else.
+    assert!(first < std::time::Duration::from_secs(30), "{first:?}");
+    // The next changes run them no more.
+    let start = std::time::Instant::now();
+    for i in 0..10 {
+        c.set(&uri, &format!("{text}// {i}\n"));
+        assert_eq!(c.diagnostics(&uri).len(), all.len());
+    }
+    assert!(start.elapsed() < first.max(std::time::Duration::from_secs(5)) * 2, "{first:?}, then {:?}", start.elapsed());
+    // While new ones run there are answers, also to a request that is not wanted any more.
+    let start = std::time::Instant::now();
+    for i in 0..10 {
+        let text = text.replace("{ a }", &format!("{{ a{i} }}"));
+        c.set(&uri, &text);
+        let id = c.ask("textDocument/hover", &c.at(&uri, text.rfind("number").expect("a name"), ""));
+        c.notify("$/cancelRequest", &format!(r#"{{"id":{id}}}"#));
+        let _ = c.answer(id);
+    }
+    assert!(start.elapsed() < std::time::Duration::from_secs(30), "{:?}", start.elapsed());
+    let at = text.rfind("number").expect("a name");
+    c.set(&uri, &text);
+    assert!(c.request("textDocument/hover", &c.at(&uri, at, "")).is_ok());
+    c.shut_down();
+}
+
 #[test]
 fn completion() {
     let dir = directory("completion");
@@ -806,6 +887,118 @@ fn short_forms() {
     c.shut_down();
 }
 
+/// What `extern "C"` declares, the words that only it knows, and the results that no text declares.
+#[test]
+fn functions_of_c() {
+    let dir = directory("foreign");
+    std::fs::write(dir.join("vow.pkg"), "package m\nversion 0.1.0\nffi\nlink m macos \"/usr/lib/libSystem.B.dylib\" linux \"libm.so.6\"\n")
+        .expect("a file");
+    let path = dir.join("a.vow");
+    let mut c = Client::start(&dir, r#"{"textDocument":{"hover":{"contentFormat":["plaintext"]}}}"#, &[]);
+    let c_part = "extern \"C\" type m.T;\n// Two parts.\nextern \"C\" proc m.split(x: c.double, whole: c.out(c.double)) -> c.double = \"m\" \"modf\";\n";
+    let used = "proc f(x: f64) -> f64 { let got(part, whole) = m.split(x); part }\nfn g(r: m.split.Result) -> i64 { 1 }\n";
+    let text = format!("{c_part}{used}");
+    let uri = c.open(&path, &text);
+    assert!(c.diagnostics(&uri).is_empty(), "{:?}", c.diagnostics(&uri));
+    let symbols = c.request("textDocument/documentSymbol", &c.about(&uri, "")).expect("symbols");
+    let names: Vec<_> = symbols.items().iter().filter_map(|s| s.get("name").as_str()).collect();
+    assert_eq!(names, ["m.T", "m.split", "f", "g"]);
+    let at = |what: &str| text.find(what).expect("it is there");
+    let split = "extern \"C\" proc m.split(x: c.double, whole: c.out(c.double)) -> c.double = \"m\" \"modf\"\n\nTwo parts.";
+    for (what, says) in [
+        ("c.double", "c.double\n\n`double` in C, an `f64` in Vow."),
+        ("c.out", "c.out\n\na pointer to room for a value that comes back; the caller passes nothing."),
+        ("m.split(x);", split),
+        ("got(", split),
+        ("m.split.Result", split),
+    ] {
+        let found = c.request("textDocument/hover", &c.at(&uri, at(what), "")).expect("an answer");
+        assert_eq!(found.at(&["contents", "value"]).as_str(), Some(says), "{what}");
+    }
+    let place = c.request("textDocument/definition", &c.at(&uri, at("got("), "")).expect("an answer");
+    assert_eq!(c.bytes(&text, place.items()[0].get("range")), at("m.split")..at("m.split") + "m.split".len());
+    // The type of the results goes with the name, and `got` is a word of the language.
+    let new = c.request("textDocument/rename", &c.at(&uri, at("m.split"), r#","newName":"m.parts""#)).expect("an edit");
+    assert_eq!(c.edited(&new)[&uri], text.replace("m.split", "m.parts"));
+    assert!(c.request("textDocument/rename", &c.at(&uri, at("got("), r#","newName":"have""#)).is_err());
+    let mut labels = |more: &str| -> Vec<String> {
+        let (text, at) = cursor(&format!("{c_part}{more}"));
+        c.set(&uri, &text);
+        let found = c.request("textDocument/completion", &c.at(&uri, at, "")).expect("an answer");
+        found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string()).collect()
+    };
+    assert_eq!(labels("extern \"C\" proc m.g(x: c.u|"), ["uchar", "ushort", "uint", "ulong"]);
+    assert_eq!(labels("proc g(x: c.u|"), Vec::<String>::new());
+    c.shut_down();
+}
+
+/// The fields of what a function of C gives, which are its parameters and `result`.
+#[test]
+fn results_of_c() {
+    let dir = directory("results");
+    std::fs::write(dir.join("vow.pkg"), "package m\nversion 0.1.0\nffi\nlink m macos \"/usr/lib/libSystem.B.dylib\" linux \"libm.so.6\"\n")
+        .expect("a file");
+    let c_part = "extern \"C\" proc m.split(x: c.double, whole: c.out(c.double)) -> c.double = \"m\" \"modf\";\n";
+    let used = "type Other { of(whole: i64, result: i64) }
+proc f(x: f64) -> f64 { let r = m.split(x); f64.add(r.whole, r.result) }
+proc g(x: f64) -> f64 { m.split(x).whole }
+fn h(o: Other, r: m.split.Result) -> i64 { let s = r with { whole = 1.0 }; o.whole + o.result }
+";
+    let text = format!("{c_part}{used}");
+    let mut c = Client::start(&dir, r#"{"textDocument":{"hover":{"contentFormat":["plaintext"]}}}"#, &[]);
+    let uri = c.open(&dir.join("a.vow"), &text);
+    assert!(c.diagnostics(&uri).is_empty(), "{:?}", c.diagnostics(&uri));
+    let at = |what: &str| text.find(what).expect("it is there") + what.rfind('.').map_or(0, |i| i + 1);
+    for (what, says) in [
+        ("whole: c", "whole: c.out(c.double)"),
+        ("r.whole", "whole: f64"),
+        ("r.result", "result: f64"),
+        (").whole", "whole: f64"),
+        ("o.whole", "whole: i64"),
+        ("o.result", "result: i64"),
+    ] {
+        let place = if what == "whole: c" { text.find(what).expect("it is there") } else { at(what) };
+        let found = c.request("textDocument/hover", &c.at(&uri, place, "")).expect("an answer");
+        assert_eq!(found.at(&["contents", "value"]).as_str(), Some(says), "{what}");
+    }
+    // The declaration of a field is the parameter, and that of `result` the function.
+    let declared = |c: &mut Client, what: &str| {
+        let place = c.request("textDocument/definition", &c.at(&uri, at(what), "")).expect("an answer");
+        let range = c.bytes(&text, place.items()[0].get("range"));
+        text[range].to_string() + if place.items().len() == 1 { "" } else { " and more" }
+    };
+    assert_eq!(declared(&mut c, "r.whole"), "whole");
+    assert_eq!(declared(&mut c, "r.result"), "m.split");
+    // Every use of the field goes with the parameter, from both ends, and nothing else.
+    let new =
+        text.replace("whole: c", "part: c").replace("r.whole", "r.part").replace(").whole", ").part").replace("{ whole =", "{ part =");
+    for place in [text.find("whole: c").expect("it is there"), at("r.whole"), at(").whole")] {
+        let edit = c.request("textDocument/rename", &c.at(&uri, place, r#","newName":"part""#)).expect("an edit");
+        assert_eq!(c.edited(&edit)[&uri], new);
+        let found =
+            c.request("textDocument/references", &c.at(&uri, place, r#","context":{"includeDeclaration":true}"#)).expect("an answer");
+        assert_eq!(found.items().len(), 4);
+    }
+    let edit = c.request("textDocument/rename", &c.at(&uri, at("o.whole"), r#","newName":"part""#)).expect("an edit");
+    assert_eq!(c.edited(&edit)[&uri], text.replace("of(whole", "of(part").replace("o.whole", "o.part"));
+    let edit = c.request("textDocument/rename", &c.at(&uri, at("o.result"), r#","newName":"rest""#)).expect("an edit");
+    assert_eq!(c.edited(&edit)[&uri], text.replace(", result: i64", ", rest: i64").replace("o.result", "o.rest"));
+    // `result` is a word of the language, and no two fields have one name.
+    assert!(c.request("textDocument/rename", &c.at(&uri, at("r.result"), r#","newName":"part""#)).is_err());
+    assert!(c.request("textDocument/rename", &c.at(&uri, at("r.whole"), r#","newName":"result""#)).is_err());
+    let mut labels = |more: &str| -> Vec<String> {
+        let (text, at) = cursor(&format!("{c_part}{more}"));
+        c.set(&uri, &text);
+        let found = c.request("textDocument/completion", &c.at(&uri, at, "")).expect("an answer");
+        found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string()).collect()
+    };
+    assert_eq!(labels("proc f(x: f64) -> f64 { let r = m.split(x); r.|"), ["result", "whole"]);
+    assert_eq!(labels("proc f(x: f64) -> f64 { let r = m.split(x); r.wh|"), ["whole"]);
+    assert_eq!(labels("proc f(x: f64) -> f64 { m.split(x).|"), ["result", "whole"]);
+    assert_eq!(labels("proc f(x: f64) -> f64 { let r = m.split(x); match r { |"), ["got(result, whole)"]);
+    c.shut_down();
+}
+
 /// Everything in the examples that can be renamed: afterwards the compiler says the same.
 #[test]
 fn renaming_keeps_the_program() {
@@ -816,6 +1009,7 @@ fn renaming_keeps_the_program() {
         "examples/workspace/packages/shapes/shapes.vow",
         "examples/ledger/lib/account.vow",
         "examples/services.vow",
+        "examples/sqlite/sqlite.vow",
     ];
     at_once(&names, |n, name| {
         let path = repository().join(name);

@@ -6,7 +6,8 @@ use common::*;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 use vow_core::builtins::GlobalKind;
-use vow_syntax::{codes, parse_file, Globals, ParseOptions};
+use vow_core::Diag;
+use vow_syntax::{codes, parse_file, DeriveCall, Derives, Globals, ParseOptions};
 
 static SEEN: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
 
@@ -410,7 +411,7 @@ fn every_code_is_documented_and_unique() {
         assert!(!desc.is_empty() && !desc.contains('\n'));
         assert!(
             code.len() == 5
-                && (code.starts_with("E0") || code.starts_with("E1") || [codes::PAR_EARLIER_RESULT, codes::LENDS].contains(code))
+                && (["E0", "E1", "E404"].iter().any(|s| code.starts_with(s)) || [codes::PAR_EARLIER_RESULT, codes::LENDS].contains(code))
         );
     }
 }
@@ -444,6 +445,8 @@ fn lent_result_errors() {
     only("E2550", "fn t(ref a: Nat) -> ref(a, a) Nat { a }");
     only("E2550", "export fn t(ref a: Nat) -> ref Nat { a }");
     only("E2550", "extern proc t(ref a: Nat) -> ref Nat = \"m\" \"t\";");
+    only("E2550", "extern \"C\" proc t(ref a: c.string) -> ref c.string = \"c\" \"t\";");
+    only("E2550", "extern \"C\" proc t(f: proc(ref a: c.string) -> ref c.int) = \"c\" \"t\";");
     only("E2550", "service s { get(ref a: Nat) -> ref Nat }");
     only("E0100", "fn t(ref a: Nat) -> ref() Nat { a }");
     only("E0100", "fn t(f: (ref a: Nat) -> ref Nat) -> i64 { 0 }");
@@ -481,6 +484,44 @@ fn derive_errors() {
         assert!(diags.iter().any(|d| d.code == code), "expected {code} for {src:?}, got:\n{}", render(&diags));
         SEEN.lock().unwrap().insert(code);
     }
+}
+
+/// Gives the same answer for each type.
+struct Says(&'static str);
+
+impl Derives for Says {
+    fn run(&self, _: &DeriveCall) -> Result<String, Vec<Diag>> {
+        Ok(self.0.to_string())
+    }
+}
+
+/// A `derive` of the program: what is wrong with it, with its answer or with an option.
+#[test]
+fn errors_of_a_derive_of_the_program() {
+    let library = "type derive.Data { data } type derive.Made { made }";
+    let words = "fn size() -> i64 { 1 } fn w.derive(ref d: derive.Data) -> derive.Made { derive.Made.made } fn two.derive(a: i64, b: i64) -> i64 { a }";
+    let runs = |answer: Option<&'static str>, src: &str| {
+        let mut globals = Globals::with_builtins();
+        globals.run_derives_with(answer.map(|a| std::rc::Rc::new(Says(a)) as std::rc::Rc<dyn Derives>));
+        parse_file(&mut globals, 0, library, &LIBRARY).expect("the types");
+        parse_file(&mut globals, 1, words, &LIBRARY).expect("the functions");
+        parse_file(&mut globals, 2, src, &LIBRARY)
+    };
+    let user = "type A { a(size: i64 @x) } derive (w)";
+    for (code, answer, src) in [
+        ("E1085", Some("+\n"), "type A { a } derive (two)"),
+        ("E1086", None, "type A { a } derive (w)"),
+        ("E1088", Some("!9\nno"), "type A { a } derive (w)"),
+        ("E1089", Some("+\n"), user),
+        ("E1090", Some("+field.x\nfn other() -> i64 { 1 }\n"), user),
+        ("E1091", Some("+field.x\nfn A.f(ref a: A) -> i64 { match a { a(size) => size() } }\n"), user),
+    ] {
+        let diags = runs(answer, src).expect_err(src);
+        assert!(diags.iter().any(|d| d.code == code), "expected {code} for {src:?}, got:\n{}", render(&diags));
+        SEEN.lock().unwrap().insert(code);
+    }
+    let made = runs(Some("+field.x\nfn A.f() -> i64 { size() }\n"), user).unwrap_or_else(|d| panic!("{}", render(&d)));
+    assert!(made.iter().any(|d| &**d.name() == "A.f"));
 }
 
 /// Types and tests for which no values can be made. What a test cannot have is only an error
@@ -700,6 +741,102 @@ proc c(n: i64) -> i64 needs Fake {{ b(n) }}"
     );
 }
 
+#[test]
+fn foreign_errors() {
+    let e = |code, src: &str| only(code, &format!("extern \"C\" type H; {src}"));
+    let t = |params: &str| e("E4042", &format!("extern \"C\" proc f({params}) = \"c\" \"f\";"));
+    // Types without a counterpart in C.
+    let m = t("n: Nat");
+    assert!(m.contains("`n`"), "{m}");
+    t("n: Pair(i64, i64)");
+    t("n: Bytes(4)");
+    t("s: c.string");
+    t("ref n: c.int");
+    t("ref h: option.Owned(H)");
+    t("n: c.is(five())");
+    t("n: c.in(Nat)");
+    t("n: c.out(Nat)");
+    t("n: c.out(Bytes(4))");
+    t("n: c.inout(Nat)");
+    t("n: c.inout(c.string)");
+    // One name for two results.
+    t("result: c.out(c.int), a: c.out(c.int), a: c.out(c.int)");
+    e("E4042", "extern \"C\" proc f() -> Nat = \"c\" \"f\";");
+    e("E4042", "extern \"C\" proc f(result: c.out(c.int)) -> c.int = \"c\" \"f\";");
+    // What stands for the dots.
+    t("dots: c.rest, n: c.int");
+    t("n: c.int, dots: c.rest, more: c.rest");
+    let m = t("n: c.int, dots: c.rest, x: c.float");
+    assert!(m.contains("`c.double`"), "{m}");
+    // Procs that C calls.
+    t("f: proc(n: Nat) -> c.int");
+    t("f: proc(n: c.int) -> Nat");
+    t("f: proc(n: c.int) -> c.string");
+    t("f: proc(s: c.string) -> c.int");
+    // Structs.
+    e("E4042", "extern \"C\" type S { s(n: Nat) }");
+    e("E4042", "extern \"C\" type S { s(h: H) }");
+    e("E4042", "extern \"C\" type S { s }");
+    // What does not parse is reported once, and does not hide what comes after it.
+    for broken in ["proc f(n: ) = \"c\" \"f\";", "type S { s(n: ) }", "5;"] {
+        e("E0100", &format!("extern \"C\" {broken} extern \"C\" type R; fn r(ref x: R) -> i64 {{ 1 }}"));
+    }
+    // A promise that C cannot keep.
+    let p = |src: &str| e("E4043", src);
+    p("extern \"C\" proc f(n: c.int) -> n < 5 = \"c\" \"f\";");
+    p("extern \"C\" proc f(n: c.int, p: Eq(i64, n, 5)) = \"c\" \"f\";");
+    p("extern \"C\" proc f(n: c.int) -> Eq(i64, 0, 1) = \"c\" \"f\";");
+    p("extern \"C\" proc f(f: proc(ghost n: i64) -> c.int) = \"c\" \"f\";");
+    p("extern \"C\" type S { s(n: c.int, ghost p: Eq(i64, n, 5)) }");
+    // Memory that C gives is what the caller gave, and nothing in its type is up to C.
+    p("extern \"C\" proc f(ghost n: i64) -> c.data(Array(i64, n)) = \"c\" \"f\";");
+    p("extern \"C\" proc f() -> c.data(Array(i64, 1000)) = \"c\" \"f\";");
+    p("extern \"C\" proc f(ghost T: Own, g: proc(ref d: c.data(T)) -> Unit) = \"c\" \"f\";");
+    p("extern \"C\" proc f(ghost T: Own, ref d: c.data(T), g: proc(d: c.data(T)) -> Unit) = \"c\" \"f\";");
+    p("extern \"C\" proc f(ghost n: i64, d: c.data(Array(i64, n)), g: proc(n: c.int, ref d: c.data(Array(i64, n))) -> Unit) = \"c\" \"f\";");
+    // A type of the program with the name of the one in the library.
+    e("E4042", "type option.Owned(T: Own) : Own { none(ghost p: Eq(Bool, 1 <= 0, true)), some(value: T) } extern \"C\" proc f() -> option.Owned(H) = \"c\" \"f\";");
+    // C may write any number, and not every type takes any.
+    t("ghost n: i64, d: c.inout(Array(Bool, n))");
+    t("ghost T: Type, ghost n: i64, d: c.inout(Array(T, n))");
+    e(
+        "E4042",
+        "type B { b(x: i64, ghost p: Eq(Bool, x < 3, true)) } extern \"C\" proc f(ghost n: i64, d: c.inout(Array(B, n))) = \"c\" \"f\";",
+    );
+    // No name in a declaration takes the place of another, or of a type that the generated declaration mentions.
+    let m = t("x: c.uint, x: c.int");
+    assert!(m.contains("`x` twice"), "{m}");
+    t("ghost n: i64, n: c.int");
+    t("f: proc(x: c.uint, x: c.int) -> Unit");
+    e("E4042", "extern \"C\" type S { s(x: c.uint, x: c.int) }");
+    for name in ["i64", "Bool", "f64", "Unit", "Str", "Bytes", "Array", "I32s", "I16s", "F32s", "Eq", "H"] {
+        for ty in ["Unit", "c.int", "c.bool", "c.double", "H", "option.Owned(H)", "option.Owned(c.string)"] {
+            e("E4042", &format!("extern \"C\" proc f(ghost {name}: Type) -> {ty} = \"c\" \"f\";"));
+        }
+        t(&format!("ghost n: i64, {name}: c.int, b: c.inout(Bytes(n))"));
+        t(&format!("f: proc({name}: c.int) -> Unit"));
+        e("E4042", &format!("extern \"C\" type S {{ s({name}: c.uint) }}"));
+    }
+    // Names.
+    let n = |library: &str, symbol: &str| e("E4044", &format!("extern \"C\" proc f(n: c.int) = \"{library}\" \"{symbol}\";"));
+    n("c", "");
+    n("c", "a b");
+    n("c", "vow.library");
+    n("c", "a.b");
+    n("c", "4a");
+    n("c", "-[Class]");
+    n("", "f");
+    n("/usr/lib/libz.dylib", "f");
+    n("../z", "f");
+    // There is no `derive` that could read an option.
+    e("E1089", "extern \"C\" type S { s(x: c.int @default(1)) }");
+    e("E1089", "extern \"C\" type S { s(x: c.int) @name(\"t\") }");
+    // Messages: without an object, and with the wrong number of arguments.
+    e("E4042", "extern \"C\" proc f(n: c.int) = \"Foundation\" \"-[NSString length]\";");
+    e("E4042", "extern \"C\" proc f(ref h: H, n: c.int) = \"Foundation\" \"-[NSString length]\";");
+    e("E4042", "extern \"C\" proc f() -> H = \"Foundation\" \"+[NSString stringWithInt:]\";");
+}
+
 /// Test order is not guaranteed, so this test reruns every error test itself and then
 /// checks that together they trigger every code in `codes::ALL`.
 #[test]
@@ -721,15 +858,19 @@ fn every_code_is_exercised() {
     par_let_errors();
     lent_result_errors();
     derive_errors();
+    errors_of_a_derive_of_the_program();
     property_errors();
     group_errors();
     short_form_errors();
     service_errors();
     service_syntax_and_name_errors();
+    foreign_errors();
     // Its places are tested in `tests/hoist.rs`.
     only("E1058", "proc t(x: i64) -> i64 { let a = if x < 1 { p(x)? } else { 2 }; a }");
     only("E1016", "proc t() -> i64 { let g = proc(x: i64) => x; 0 }");
-    let seen = SEEN.lock().unwrap().clone();
+    let mut seen = SEEN.lock().unwrap().clone();
+    // What runs a `derive` finds it: `crates/cli/tests/made.rs`.
+    seen.insert("E1087");
     let all: BTreeSet<&str> = codes::ALL.iter().map(|(c, _)| *c).collect();
     assert_eq!(seen, all);
 }

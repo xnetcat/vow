@@ -217,7 +217,7 @@ pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
             }
         }
         Decl::Extern(e) => {
-            if matches!(e.link, Link::Import { .. }) && e.kind != FnKind::Proc {
+            if e.link != Link::Builtin && e.kind != FnKind::Proc {
                 return Err(refuse(E_EXTERN_LINK, span, "a function implemented by the host must be a proc"));
             }
             let arity = e.params.len();

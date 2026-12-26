@@ -9,7 +9,7 @@ use vow_core::{Decl, Span};
 use vow_syntax::{parse_file, parse_file_noting, Globals, ParseOptions};
 
 use super::FormatError;
-use crate::{load, FIRST_USER_FILE, STD_FILES, STD_PREFIX};
+use crate::{derives, disk_cache, load, FIRST_USER_FILE, STD_FILES, STD_PREFIX};
 
 /// `src`, the text of the file `path`, without what it could leave out. One with a comment inside stays.
 pub fn shorten(path: &str, src: &str, open: load::Open) -> Result<String, FormatError> {
@@ -38,6 +38,7 @@ pub fn shorten(path: &str, src: &str, open: load::Open) -> Result<String, Format
 fn resolve(path: &str, src: &str, open: load::Open) -> Option<(Vec<[u8; 32]>, Vec<Span>)> {
     let loaded = load::load_open(path, Some(src.to_string()), FIRST_USER_FILE, open).ok().filter(|l| l.diags.is_empty())?;
     let mut globals = Globals::with_builtins();
+    globals.run_derives_with(derives::Runner::of(&loaded, disk_cache));
     for (i, (_, text)) in STD_FILES.iter().enumerate() {
         let options = ParseOptions { allow_builtin: true, visible: None };
         parse_file(&mut globals, i as u32, text, &options).ok()?;

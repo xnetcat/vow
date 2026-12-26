@@ -45,7 +45,7 @@ use vow_core::{Arm, Decl, Diag, FnDecl, FnKind, LoopVar, Mult, Name, Param, Run,
 pub enum Built {
     /// Its fields side by side.
     InPlace,
-    /// It may be in a block of the heap: a value of its type may have another inside.
+    /// A field of it may be in a block of the heap: one whose type has the type of the value inside.
     InBlocks,
 }
 
@@ -1017,9 +1017,20 @@ impl<'a> Checker<'a> {
         };
         let mut mults = Vec::new();
         let (mut f, mut n) = (f, n);
+        // The types of the variables that are bound on the way.
+        let mut bound: Vec<Option<&Term>> = Vec::new();
         loop {
             f = match f {
-                Term::Let { body, .. } => body,
+                Term::Let { ty, body, .. } => {
+                    bound.push(ty.as_deref());
+                    body
+                }
+                Term::Var { idx, .. } => {
+                    if let Some(ty) = bound.iter().rev().nth(*idx as usize).copied().flatten() {
+                        arrows(ty, &mut mults);
+                    }
+                    break;
+                }
                 Term::App { .. } => {
                     let (head, args) = spine(f);
                     n += args.len();

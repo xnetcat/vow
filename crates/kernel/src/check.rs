@@ -402,10 +402,12 @@ impl<'g> Checker<'g> {
     }
 
     /// For a value of the type `actual` where one of `expected` is wanted: the functions of one parameter that
-    /// make the one out of the other. Only those that say so in their name (`text.to_vec`, `Str.from_i64`): a
-    /// `Str.len` makes a number out of a text, too, and is not what was meant.
+    /// make the one out of the other. Only those that say so in their name (`text.to_vec`, `Str.from_i64`, and `text.whole`
+    /// for a slice): a `Str.len` makes a number out of a text, too, and is not what was meant.
     pub(crate) fn conversion(&self, ctx: &Ctx, expected: &V, actual: &V) -> Option<String> {
-        let says = |n: &str| n.rsplit('.').next().is_some_and(|last| ["to_", "from_", "of_"].iter().any(|p| last.starts_with(p)));
+        let says = |n: &str| {
+            n.rsplit('.').next().is_some_and(|last| last == "whole" || ["to_", "from_", "of_"].iter().any(|p| last.starts_with(p)))
+        };
         let fits = |name: &Name| {
             let g = self.ev.g.get(name).filter(|g| matches!(g.kind, Kind::Proc { .. } | Kind::Fn { .. } | Kind::Builtin(_)))?;
             let Val::Pi(m, _, from, to) = &*g.ty else { return None };
@@ -1514,7 +1516,9 @@ impl<'g> Checker<'g> {
                 _ => Mult::Many,
             };
             let after = arm.binders.len() - mults.len() - 1 + usize::from(m.eq_name.is_some());
-            if !has_var(&arm.body, u32::try_from(after).unwrap_or(u32::MAX)) && self.looks_like_constructor(x, &fty, arm).is_err() {
+            // `x.id` and `x with { .. }` have an arm with the names of all fields, and a field can be called like a choice.
+            let unused = *x != f.name && !has_var(&arm.body, u32::try_from(after).unwrap_or(u32::MAX));
+            if unused && self.looks_like_constructor(x, &fty, arm).is_err() {
                 ctx.pop(ctx.depth() - base);
                 return Err(());
             }

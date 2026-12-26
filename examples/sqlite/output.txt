@@ -1,0 +1,4 @@
+1: buy bread
+2: it's a "quote"; drop table notes
+2: notes in all
+no answer: no such column: missing

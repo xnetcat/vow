@@ -71,6 +71,10 @@ rec {
 }
 // The call has a name, or is a statement.
 proc named(n: i64) -> i64 { if n == 0 { 7 } else { let r = named(n - 1); r } }
+rec {
+  proc twice(n: i64) -> i64 { if n == 0 { 8 } else { let r = other(n - 1); let q = r; let t = q; t } }
+  proc other(n: i64) -> i64 { let q = { let r = twice(n); r }; q }
+}
 proc counts(n: i64) { if n == 0 { io.print_str(" ") } else { counts(n - 1); } }
 // A loop at the end that goes back to the proc itself.
 proc rounds(n: i64, sum: i64) -> i64 {
@@ -88,10 +92,12 @@ proc main() -> i64 {
   counts(10000000);
   let n = named(10000000);
   io.print_i64(n);
+  let n = twice(10000000);
+  io.print_i64(n);
   0
 }"#;
-    assert_eq!(compiled(&check(src)), "odd text pong5000001\n 7\n");
-    assert_eq!(joined(src).len(), 4);
+    assert_eq!(compiled(&check(src)), "odd text pong5000001\n 7\n8\n");
+    assert_eq!(joined(src).len(), 5);
 }
 
 /// The arguments are evaluated in their order, before any parameter changes; what is not a tail call stays a call.
@@ -266,10 +272,11 @@ fn value(r: &mut Rng, ty: &str, ps: &[&str], deep: u32) -> String {
 /// Groups of procs with parameters of any types, that end with calls of each other, in every place where one may stand.
 #[test]
 fn random_groups() {
-    for case in 0..12u64 {
+    for case in 0..15u64 {
         let r = &mut Rng(0x9E37_79B9 + case * 7919);
         let mut src = String::from("type P { p(a: i64, b: Bool, c: i64) }\n");
-        let n = 2 + r.below(5) as usize;
+        // The last ones have as many states as a real machine.
+        let n = if case < 12 { 2 + r.below(5) as usize } else { 12 * (case as usize - 10) };
         let procs: Vec<Vec<&str>> = (0..n).map(|_| (0..r.below(6)).map(|_| *r.pick(&TYPES)).collect()).collect();
         let call = |r: &mut Rng, ps: &[&str], fuel: &str| {
             let g = r.below(n as u64) as usize;

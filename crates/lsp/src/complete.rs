@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use vow_core::builtins::{SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL, UNFOLD_SUFFIX};
 use vow_kernel::Look;
-use vow_syntax::{tree_text, Derived, Tok, Token, DERIVE_WORDS};
+use vow_syntax::{tree_text, Derived, Tok, Token, C_WORDS, DERIVE_WORDS, GOT};
 
 use crate::names::{derived, Names, Role, SiteKind, UseKind};
 use crate::outline::{self, range};
@@ -314,7 +314,22 @@ impl Session {
                 let functions: Vec<String> = derived(w).iter().filter(|f| f.1).map(|f| format!("{owner}.{}", f.0)).collect();
                 Completion { label: w.to_string(), kind: Kind::Word, detail: functions.join(", "), comment: String::new() }
             });
-            return Ok(Some(Completions { range: start..at, items: items.collect() }));
+            // `cli` for a `cli.derive` of another file.
+            let mut items: Vec<Completion> = items.collect();
+            for f in view.visible(view.root).filter(|f| *f != view.root) {
+                let names = &view.files[f].names;
+                for site in names.sites.iter().filter(|s| matches!(s.kind, SiteKind::Fn | SiteKind::Proc)) {
+                    let Some(word) = site.name.strip_suffix(".derive").filter(|w| !w.contains('.') && w.starts_with(&text[start..at]))
+                    else {
+                        continue;
+                    };
+                    if clause.words.iter().all(|(there, _)| there != word) {
+                        let comment = names.comment_above(names.items[site.item].span.start);
+                        items.push(Completion { label: word.to_string(), kind: Kind::Word, detail: site.name.clone(), comment });
+                    }
+                }
+            }
+            return Ok(Some(Completions { range: start..at, items }));
         }
         let Some((u, part)) = names.use_at(start + 1) else { return Ok(None) };
         if names_parameter(&names, start) {
@@ -322,8 +337,14 @@ impl Session {
         }
         let texts: HashMap<u32, Rc<[Derived]>> =
             view.files.iter().filter_map(|f| Some((f.file, self.engine.derived_before(path, f.file)?))).collect();
-        let written = |f: &FileView, data: &str| written(texts.get(&f.file).map_or(&[], |t| t), data);
-        let globals = |prefix: &str| globals(&view, prefix, u.at().start, &written);
+        let of = |f: &FileView| texts.get(&f.file).map_or(&[][..], |t| t);
+        let written = |f: &FileView, data: &str| written(of(f), data);
+        // Of a word that is not built in only its text says what it writes.
+        let made = |f: &FileView| {
+            let own = of(f).iter().filter(|d| !DERIVE_WORDS.contains(&d.word.as_str()));
+            own.flat_map(|d| crate::session::written(std::slice::from_ref(d), &d.data)).collect::<Vec<_>>()
+        };
+        let globals = |prefix: &str| globals(&view, prefix, u.at().start, &written, &made);
         let mut items = match &u.kind {
             UseKind::Constructor if part == 0 => {
                 let Some(m) = names.matches.iter().filter(|m| m.arms.contains(&start)).min_by_key(|m| m.arms.len()) else {
@@ -379,6 +400,13 @@ impl Session {
                 }
                 // Behind a variable a constant cannot be reached.
                 items.extend(globals(&prefix).into_iter().filter(|g| variable.is_none() || g.kind != Kind::Site(SiteKind::Const)));
+                // `c.int` and the others, in `extern "C"`.
+                if names.item_at(start).is_some_and(|i| names.is_c(i)) {
+                    items.extend(C_WORDS.iter().filter_map(|(word, meaning)| {
+                        let label = word.strip_prefix(prefix.as_str())?.to_string();
+                        Some(Completion { label, kind: Kind::Word, detail: meaning.to_string(), comment: String::new() })
+                    }));
+                }
                 items
             }
             UseKind::Path { .. } => {
@@ -491,13 +519,23 @@ fn parameters(label: &str) -> Vec<Range<usize>> {
 type Written<'a> = &'a dyn Fn(&FileView, &str) -> Vec<(String, String)>;
 
 /// The names under `prefix` that can be used in the root of `view`, before byte `at`. `written`
-/// tells what a file derives for a type.
-fn globals(view: &View, prefix: &str, at: usize, written: Written) -> Vec<Completion> {
+/// tells what a file derives for a type, and `made` all that a `derive` of the program made in a file.
+fn globals(view: &View, prefix: &str, at: usize, written: Written, made: &dyn Fn(&FileView) -> Vec<(String, String)>) -> Vec<Completion> {
     let mut out: Vec<Completion> = Vec::new();
     let mut modules = std::collections::BTreeSet::new();
     let mut known = std::collections::HashSet::new();
     for f in view.visible(view.root) {
         let names = &view.files[f].names;
+        for (name, detail) in made(&view.files[f]) {
+            let label = name.strip_prefix(prefix).filter(|l| !l.contains('.'));
+            // In its own file it is there after the type.
+            let type_end = || names.sites.iter().filter(|s| name.starts_with(&s.name)).map(|s| names.items[s.item].span.end).max();
+            let there = f != view.root || type_end().is_some_and(|end| end <= at);
+            if let Some(label) = label.filter(|l| there && known.insert(l.to_string())) {
+                let kind = Kind::Site(SiteKind::Derived { certain: true });
+                out.push(Completion { label: label.to_string(), kind, detail, comment: String::new() });
+            }
+        }
         for site in &names.sites {
             // What is declared further down cannot be used yet, but for a function in its own body,
             // and the procs of a group.
@@ -580,6 +618,16 @@ fn data_site(view: &View, data: &str) -> Option<(usize, usize)> {
 
 /// The constructors of `data`: each name, and the pattern with its fields.
 pub fn constructors(view: &View, data: &str) -> Vec<(String, Completion)> {
+    if let Some((f, s)) = view.giver(data) {
+        let names = &view.files[f].names;
+        let results = names.results(names.sites[s].item);
+        let fields: Vec<&str> = results.iter().map(|r| r.0).collect();
+        let typed: Vec<String> = results.iter().map(|(name, ty)| format!("{name}: {ty}")).collect();
+        let shown = |fields: String| format!("{GOT}({fields})");
+        let kind = Kind::Site(SiteKind::Constructor);
+        let got = Completion { label: shown(fields.join(", ")), kind, detail: shown(typed.join(", ")), comment: String::new() };
+        return if results.is_empty() { Vec::new() } else { vec![(GOT.to_string(), got)] };
+    }
     let Some((f, s)) = data_site(view, data) else { return Vec::new() };
     let names = &view.files[f].names;
     let item = names.sites[s].item;
@@ -596,6 +644,16 @@ pub fn constructors(view: &View, data: &str) -> Vec<(String, Completion)> {
 
 /// The fields of `data`, if it has one constructor.
 fn fields(view: &View, data: &str) -> Vec<Completion> {
+    if let Some((f, s)) = view.giver(data) {
+        let names = &view.files[f].names;
+        let shown = names.results(names.sites[s].item).into_iter().map(|(name, ty)| Completion {
+            label: name.to_string(),
+            kind: Kind::Field,
+            detail: format!("{name}: {ty}"),
+            comment: String::new(),
+        });
+        return shown.collect();
+    }
     let Some((f, s)) = data_site(view, data) else { return Vec::new() };
     let names = &view.files[f].names;
     let item = names.sites[s].item;

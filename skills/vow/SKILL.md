@@ -102,6 +102,7 @@ The last lines of the message have numbers: the case that was forgotten. In this
 | [proofs](references/proofs.md), [invariants](references/invariants.md) | an E2035 or E2037, a precondition, a loop in a loop |
 | [http](references/http.md), [page](references/page.md) | a server, a page |
 | [threads](references/threads.md) | work on several threads |
+| [c](references/c.md) | calls of C, libraries for other languages |
 | [tests](references/tests.md) | tests, a fake clock or disk, packages |
 | [types](references/types.md), [short](references/short.md) | numbers and operators; what a call may leave out |
 | [loop](references/loop.md), [diagnostics](references/diagnostics.md), [limits](references/limits.md) | the commands, error codes, what there is not |

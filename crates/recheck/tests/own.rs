@@ -643,6 +643,17 @@ fn a_function_returns_a_part_of_what_it_borrows() {
         ("ok", "fn f(a: Str, b: Str) -> Str { let x = key(a, b); Str.drop(b); let n = length(x); Str.drop(a); Str.from_i64(n) }"),
         ("ok", "proc f(ref v: vec.Vec(Str)) -> ref Str { let n = vec.len(v); loop (i: i64 = 0) -> Str where 0 <= i { if i < n { if length(v[i]) == 3 { break(v[i]) } else { continue(i + 1) } } else { break(\"\") } } }"),
         ("ok", "rec { proc f(ref p: Pair, n: i64) -> ref Str { if n < 1 { p.a } else { g(p, n - 1) } } proc g(ref p: Pair, n: i64) -> ref Str { f(p, n) } }"),
+        // A function that is a block with a name at its end: the type of the name says which arguments are ghost.
+        ("ok", "type Q { q(n: i64, ghost g: (a: Str) -> i64) } fn f() -> Q { ({ let x = Q.q; x(1) })(fn(a: Str) => 1) }"),
+        ("E4101", "type Q { q(n: i64, g: (a: Str) -> i64) } fn f() -> Q { ({ let x = Q.q; x(1) })(fn(a: Str) => 1) }"),
+        // Only a field of the type itself is in a block.
+        ("ok", "fn f(ref a: Str) -> ref List { List.nil }"),
+        ("ok", "type E : Own { num(n: i64), add(a: E, b: E) } type P : Own { ok(e: E, n: i64), none } fn f(ref s: Str, n: i64) -> ref P { if n < 0 { P.none } else { P.ok(E.num(n), n) } }"),
+        ("ok", "type G : Own { z, g(s: Str, ghost o: G) } fn f(ref a: Str) -> ref G { G.g(a, G.z) }"),
+        ("E2560", "type E : Own { num(n: i64), add(a: E, b: E) } fn f(ref e: E) -> ref E { E.add(e, e) }"),
+        ("E2560", "type S(E: Own) : Own { skip, set(e: E) } type C : Own { stop, one(s: S(C)) } fn f(ref a: Str) -> ref C { C.one(S.skip()) }"),
+        ("ok", "type S(E: Own) : Own { skip, set(e: E) } type C : Own { stop, one(s: S(C)) } fn f(ref a: Str) -> ref S(C) { S.set(C.stop) }"),
+        ("E2560", "type T : Own { tip, many(all: vec.Vec(T)) } fn f(ref v: vec.Vec(T)) -> ref T { T.many(v) }"),
         // What it says is in the signature, also for the one who knows better.
         ("E4100", "fn f(a: Str, b: Str) -> i64 { let x = longer(a, b); Str.drop(b); let n = length(x); Str.drop(a); n }"),
         // A new value, or something that is not named, is none.
@@ -715,6 +726,9 @@ fn a_view_does_not_outlive_what_it_is_a_part_of() {
         ("E2560", "proc f(n: i64) -> i64 { let x = loop (p: Pair = new(n)) -> Str { break(p.a) }; length(x) }"),
         ("E4100", "proc f(n: i64) -> i64 { let x = loop (p: Pair = new(n)) -> Str { let y = p.a; free(p); break(y) }; length(x) }"),
         ("E4102", "proc f(n: i64) -> i64 { let x = loop (i: i64 = 0) -> Str { let p = new(i); if i < n { free(p); continue(i + 1) } else { break(p.a) } }; length(x) }"),
+        // Every path leaves by a `break`, which takes the part with it. (Nobody frees the owner either, which would be the next thing to say.)
+        ("E2560", "proc f(n: i64) -> i64 { let x = loop (i: i64 = 0) -> Str { let p = new(i); break(p.a) }; length(x) }"),
+        ("E2560", "proc f(n: i64) -> i64 { let x = loop (i: i64 = 0) -> Str { match new(i) { pair(a, b) => { Str.drop(b); break(longer(a, a)) } } }; length(x) }"),
     ]);
 }
 
@@ -769,6 +783,59 @@ fn a_function_that_borrows_is_not_in_what_a_call_returns() {
     ];
     let cases: Vec<(&str, String)> = cases.iter().map(|(c, s)| (*c, format!("{decls} {s}"))).collect();
     all(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
+}
+
+/// A data type computes the types of its fields, so with one argument it has a function in it and with another it has not. Both checkers
+/// looked into it once, with the arguments that came first.
+#[test]
+fn a_type_is_another_one_with_other_arguments() {
+    let decls = "fn G(n: i64) -> Type { if n == 0 { (a: i64) -> i64 } else { i64 } }
+        type A(n: i64) : Type { a(x: G(n)) }
+        type In(T: Type) : Type { in(x: T, n: i64) }
+        type Of(n: i64) : Type { end, of(a: A(n), next: Of(n)) }
+        type Next(n: i64) : Type { next(a: A(1), b: Of(n + 1)) }
+        type Two : Type { two(p: A(1), q: A(0)) }
+        type Same : Type { same(p: A(1), q: A(1), r: A(2 - 1)) }
+        type Far : Type { far(p: A(1), q: In(In(A(0)))) }
+        type Deep : Type { deep(k: i64, p: In(A(1)), q: A(1)) }
+        rec {
+          fn Fun(n: i64) -> Type decreases n { if n <= 0 { (a: i64) -> i64 } else { Num(n - 1) } }
+          fn Num(n: i64) -> Type decreases n { if n <= 0 { i64 } else { Fun(n - 1) } }
+        }
+        type Turn(n: i64) : Type { turn(x: Fun(n)) }
+        type Lists : Type { lists(p: In(i64), q: In(Bool), r: In(In(i64))) }";
+    let call = |ty: &str| {
+        format!("{decls} proc g(f: (a: i64) -> i64) -> {ty} {{ g(f) }} proc f(ref s: Str) -> i64 {{ let r = g(fn(a: i64) => a + Str.len(s)); 0 }}")
+    };
+    let cases = [
+        ("E4107", call("A(0)")),
+        ("ok", call("A(1)")),
+        // Computed by functions of a group.
+        ("E4107", call("Turn(2)")),
+        ("E4107", call("Two")),
+        ("E4107", call("Far")),
+        ("ok", call("Same")),
+        // The second `A(1)` stands under fewer variables than the first.
+        ("ok", call("Deep")),
+        ("ok", call("Lists")),
+        ("ok", call("Of(1)")),
+        ("E4107", call("Of(0)")),
+        ("E4107", call("Next(-1)")),
+        // Nothing is known of the arguments that come second, so `Of(2)` counts as one that may have a function.
+        ("E4107", call("Next(1)")),
+    ];
+    all(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
+}
+
+/// Each line makes a view out of the one before in two ways. The list of what it is a part of got twice as long with each: 24 lines
+/// took a gigabyte.
+#[test]
+fn a_view_of_a_view_has_no_more_owners() {
+    let line = "let p = if length(p) < 9 { longer(p, p) } else { p }; let p = match both(p, p) { pair(a, b) => longer(a, b) };";
+    let round = "loop (ref x: Str = p, i: i64 = 0) -> Str { if i < 3 { continue(longer(x, p), i + 1) } else if i < 4 { break(p) } else { break(x) } }";
+    let start = std::time::Instant::now();
+    views(&[("ok", &format!("proc f(ref s: Str) -> i64 {{ let p = s; {} let p = {round}; length(p) }}", line.repeat(200)))]);
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
 }
 
 /// A constant is a place that nobody owns (3.7, 7.3).

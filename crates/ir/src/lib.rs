@@ -155,6 +155,7 @@
 //! - `vow_backend::validate` enforces these invariants and the size limits in
 //!   `vow_backend::limits`. A program it accepts compiles on both targets.
 
+pub mod foreign;
 mod simd;
 mod sys;
 
@@ -207,6 +208,18 @@ pub struct Program {
 pub const INITIAL_MEMORY: i64 = 65536;
 
 impl Program {
+    /// The functions that are called from outside, besides `main`: the exports, and those that a function
+    /// of C gets.
+    pub fn entries(&self) -> impl Iterator<Item = FuncId> + '_ {
+        let given = self.imports.iter().filter_map(|i| i.c.as_ref()).flat_map(|c| c.entries());
+        self.exports.iter().map(|e| e.func).chain(given.map(|e| e.func))
+    }
+
+    /// Whether it calls C.
+    pub fn calls_c(&self) -> bool {
+        self.imports.iter().any(|i| i.c.is_some())
+    }
+
     /// The size in bytes of the linear memory when the program starts: a multiple of
     /// `INITIAL_MEMORY`, and the least one that holds the data.
     pub fn initial_memory(&self) -> i64 {
@@ -224,8 +237,11 @@ pub struct Import {
     pub name: String,
     /// `I64`, `F64` or `Bool` only.
     pub params: Vec<Ty>,
-    /// `I64`, `F64`, `Bool` or `Unit`.
+    /// `I64`, `F64`, `Bool` or `Unit`; of a function of C also a type with one constructor that has
+    /// what it gives.
     pub ret: Ty,
+    /// For a function of C: `module` is the library, as the program names it.
+    pub c: Option<Box<foreign::Foreign>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

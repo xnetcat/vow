@@ -28,6 +28,7 @@ vow-lower:test:schedule	88
 vow-backend:test:loops	87
 vow-cli:test:io	80
 vow-backend:test:vector_shapes	74
+vow-cli:test:made	45
 vow-cli:test:guide	71
 vow-cli:test:short	67
 vow-backend:test:simd	61
@@ -39,7 +40,7 @@ vow-recheck:test:types	51
 vow-backend:test:shapes	48
 vow-backend:test:limits	46
 vow-recheck:test:timing	46
-vow-cli:test:mutants	45
+vow-cli:test:mutants	75
 vow-cli:test:kit	43
 vow-arith:test:equations	40
 vow-backend:test:pressure	39
@@ -59,6 +60,7 @@ vow-cli:test:tls	28
 vow-backend:test:states	27
 vow-cli:test:robust	26
 vow-lower:test:derive	25
+vow-cli:test:library	25
 vow-recheck:test:search	25
 vow-arith:test:compare	23
 vow-cli:test:rename	22

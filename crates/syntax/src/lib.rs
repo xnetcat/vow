@@ -13,12 +13,14 @@ pub mod codes;
 mod constant;
 mod depth;
 mod derive;
+mod foreign;
 mod habits;
 mod hoist;
 mod implied;
 mod lexer;
 mod lines;
 mod long;
+mod made;
 mod notes;
 mod par;
 mod parser;
@@ -44,7 +46,12 @@ use vow_core::{Decl, Diag};
 
 pub use depth::MAX_CORE_DEPTH;
 pub use derive::{CASE as PROPERTY, WORDS as DERIVE_WORDS};
+pub use foreign::{C_WORDS, GOT, RESULT, RETURNED};
 pub use lexer::{passes_on, Tok, Token};
+pub use made::{
+    check_made, function as derive_function, not_one as not_a_derive, Budget, DeriveCall, DeriveFile, Derives, InPlace, Stop,
+    DERIVE_MODULE, MADE_FILE, MOST_MADE, MOST_STEPS, MOST_STEPS_IN_EDITOR,
+};
 pub use notes::Wanted;
 pub use parser::{MAX_LEVEL, MAX_NESTING};
 
@@ -73,6 +80,14 @@ pub struct Globals {
     tested: Option<u32>,
     /// The files of the standard library.
     library: HashSet<u32>,
+    /// What runs a `derive` of the program.
+    derives: made::Runner,
+    /// The files that a file sees, for those that see `derive.Data`.
+    sees: HashMap<u32, Rc<HashSet<u32>>>,
+    /// What is resolved is what a `derive` of the program made, which sees these files.
+    making: Option<Rc<made::Making>>,
+    /// The types that an `extern "C" type` declared.
+    foreign: HashMap<String, foreign::Known>,
     /// What `const` declares. A use of it looks like one of a variable or of its field.
     constants: HashSet<String>,
 }
@@ -104,6 +119,10 @@ impl Globals {
             needs: HashMap::new(),
             tested: None,
             library: HashSet::new(),
+            derives: made::Runner::default(),
+            sees: HashMap::new(),
+            making: None,
+            foreign: HashMap::new(),
             constants: HashSet::new(),
         }
     }
@@ -113,6 +132,11 @@ impl Globals {
     /// docs/LANGUAGE.md, `vow test`).
     pub fn run_tests_of(&mut self, file: u32) {
         self.tested = Some(file);
+    }
+
+    /// From now on, words after `derive` that are not built in run with `runner`. Without one they are errors.
+    pub fn run_derives_with(&mut self, runner: Option<Rc<dyn Derives>>) {
+        self.derives.0 = runner;
     }
 
     /// Reserves the first path segment `segment`: from now on, declaring `segment` or
@@ -346,7 +370,29 @@ pub struct Derived {
     /// The word in the source, which is also the position of all that was derived.
     pub span: Span,
     pub text: String,
+    /// The declarations, when a `derive` of the program made them.
+    pub made: Option<InPlace>,
+    /// What the words of the language stand for in types that such a `derive` made. Their declarations are in `made`, too, and
+    /// their position is `span`.
+    pub inner: Vec<Derived>,
+    /// The function of the program that made them, and the file that declares it.
+    pub by: Option<(String, u32)>,
 }
+
+impl Derived {
+    /// This text and those in it.
+    pub fn all(&self) -> impl Iterator<Item = &Derived> {
+        std::iter::once(self).chain(&self.inner)
+    }
+
+    /// The names of what a `derive` of the program made.
+    pub fn names(&self) -> impl Iterator<Item = &vow_core::Name> {
+        self.made.iter().flat_map(|m| m.0.iter()).flat_map(Decl::names)
+    }
+}
+
+/// What a `derive` of the program gets.
+const DERIVE_TYPE: &str = "derive.Data";
 
 /// The [`Derived::word`] of what runs a test with parameters.
 pub const TEST_WORD: &str = "test";
@@ -479,6 +525,9 @@ fn parse_file_noted(
         globals.library.remove(&file);
     }
     let vis = Vis { file, visible: options.visible };
+    if let Some(seen) = options.visible.filter(|_| globals.visible_kind(DERIVE_TYPE, vis).is_some()) {
+        globals.sees.insert(file, Rc::new(seen.clone()));
+    }
     let mut decls = resolve::resolve_items(
         globals,
         items,

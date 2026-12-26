@@ -149,8 +149,8 @@ fn may_be_function(m: &Machine, ctx: &mut Ctx, t: &TermRef, open: &mut Vec<vow_c
 }
 
 /// Whether a value of the type `t` may have a function in it that is not ghost: `t` is a function type, or an argument
-/// of it or the type of a field has one. `open` are the data types that are looked into.
-fn has_function(m: &Machine, ctx: &mut Ctx, t: &TermRef, open: &mut Vec<vow_core::Name>) -> R<bool> {
+/// of it or the type of a field has one. `open` are the data types that are looked into, with their arguments.
+fn has_function(m: &Machine, ctx: &mut Ctx, t: &TermRef, open: &mut Vec<Opened>) -> R<bool> {
     if may_be_function(m, ctx, t, &mut Vec::new())? {
         return Ok(true);
     }
@@ -162,16 +162,63 @@ fn has_function(m: &Machine, ctx: &mut Ctx, t: &TermRef, open: &mut Vec<vow_core
     }
     let Term::Global { name, .. } = &*head else { return Ok(false) };
     let Some(Kind::Data { decl, .. }) = m.g.get(&**name).map(|g| &g.kind) else { return Ok(false) };
-    if open.contains(name) {
-        return Ok(false);
+    // The same type with other arguments may be another one inside: `type A(n: i64) : Type { a(x: G(n)) }`, where `G(n)` computes a type.
+    // The second time, the look is at variables in place of the arguments. It finds each function that some argument leads to, and there
+    // is no third one, whatever the type does with its arguments on the way down.
+    let mut same = Vec::new();
+    for o in open.iter().filter(|o| o.data == *name) {
+        same.push(o.has(m, ctx, &args)?);
     }
-    open.push(name.clone());
+    let unknown = match same[..] {
+        [] => false,
+        [false] => true,
+        _ => return Ok(false),
+    };
+    open.push(Opened { data: name.clone(), args: args.clone(), under: ctx.len() });
+    if !unknown {
+        return any_field(m, ctx, decl, &args, open);
+    }
+    let n = args.len();
+    bind(ctx, n);
+    let args: Vec<TermRef> = (0..n as u32).rev().map(var).collect();
+    let found = any_field(m, ctx, decl, &args, open);
+    ctx.pop(n);
+    found
+}
+
+/// A data type that [`has_function`] looks into: its arguments are terms under `under` variables.
+struct Opened {
+    data: vow_core::Name,
+    args: Vec<TermRef>,
+    under: usize,
+}
+
+impl Opened {
+    /// Whether these are its arguments. Both are compared under as many variables as the one with more of them has.
+    fn has(&self, m: &Machine, ctx: &mut Ctx, args: &[TermRef]) -> R<bool> {
+        let (now, all) = (ctx.len(), ctx.len().max(self.under));
+        let by = |from: usize| u32::try_from(all - from).unwrap_or(u32::MAX);
+        bind(ctx, all - now);
+        let mut same = Ok(true);
+        for (a, b) in self.args.iter().zip(args) {
+            same = m.shift(a, by(self.under)).and_then(|a| m.conv(ctx, &a, &m.shift(b, by(now))?));
+            if !matches!(same, Ok(true)) {
+                break;
+            }
+        }
+        ctx.pop(all - now);
+        same
+    }
+}
+
+/// Whether a field of the data type `decl` with the arguments `args` may have a function in it.
+fn any_field(m: &Machine, ctx: &mut Ctx, decl: &vow_core::DataDecl, args: &[TermRef], open: &mut Vec<Opened>) -> R<bool> {
     for c in &decl.ctors {
         let around = ctx.len();
         let mut found = false;
         for (i, f) in (0..).zip(&c.fields) {
             let mut vals = Vec::with_capacity(args.len() + c.fields.len());
-            for a in &args {
+            for a in args {
                 vals.push(m.shift(a, i)?);
             }
             vals.extend((0..i).rev().map(var));

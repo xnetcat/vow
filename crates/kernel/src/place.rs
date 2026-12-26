@@ -186,10 +186,21 @@ impl<'g> Checker<'g> {
     }
 
     /// `-> ref T` for a function with the parameters `params` and the result type `ret`, in scope of them: only
-    /// what has an owner can be lent.
-    pub(crate) fn lent_result(&self, ctx: &Ctx, (lends, params): (&Lends, &[Param]), ret: &V, span: Span) -> Result<(), Vec<Diag>> {
+    /// what has an owner can be lent. `host`: the other side is no Vow program, which would neither know how long it may
+    /// use a view nor keep to it: the function is an `export`, or one of the host or of C.
+    pub(crate) fn lent_result(
+        &self,
+        ctx: &Ctx,
+        (lends, params, host): (&Lends, &[Param], bool),
+        ret: &V,
+        span: Span,
+    ) -> Result<(), Vec<Diag>> {
         let Some(of) = lends else { return Ok(()) };
         let error = |code, msg: String| Diag::new(code, span, msg);
+        // The parser refuses it (`E2550`), so this is a mistake of who made the declaration.
+        if host {
+            return Err(vec![error(E_INTERNAL, "a view as the result of a function between Vow and its host or C".into())]);
+        }
         if !self.is_linear(ctx, ret) {
             let d = error(E_LENDS_COPY, "`-> ref T` needs a type whose values have an owner".into());
             return Err(vec![d

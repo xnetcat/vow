@@ -9,7 +9,7 @@
 
 use crate::ast::*;
 use crate::codes;
-use crate::derive;
+use crate::foreign::Declared;
 use crate::habits;
 use crate::lexer::{Tok, Token};
 use crate::patterns::{self, Case, Pattern, Spent};
@@ -70,6 +70,7 @@ const WHERE: &str = "where";
 
 const ONE_CONDITION: &str =
     "hint: a constructor has one condition after `where`; join several with `&&`, or write them as fields `ghost h: c`";
+const OPTIONS_FIRST: &str = "hint: the options of a constructor stand before its `where`: `add(n: i64) @name(\"x\") where 0 < n`";
 /// The same for the operation of a service.
 const ONE_CONDITION_OF_OPERATION: &str =
     "hint: an operation has one condition after `where`; join several with `&&`, or write them as parameters `ghost h: c`";
@@ -116,6 +117,9 @@ struct Parser<'a> {
     diags: &'a mut Vec<Diag>,
     nesting: u32,
     header: Option<Header>,
+    /// The options behind the parts of the type being parsed, and the constructor whose fields these are.
+    attrs: Vec<Attr>,
+    field_of: Option<usize>,
     /// The names alone in the patterns so far.
     names: Vec<PatternName>,
     /// What the patterns of the declaration being parsed have used up.
@@ -189,7 +193,7 @@ fn list(ty: &Expr, mut elements: Vec<Expr>, span: Span) -> Expr {
 }
 
 /// What stays known of a declaration that is given up after it was parsed.
-fn header_of(d: &Decl) -> Header {
+pub(crate) fn header_of(d: &Decl) -> Header {
     let (name, kind) = match d {
         Decl::Fn { name, constant: true, decreases, .. } => (name, HeaderKind::Const { table: decreases.is_some() }),
         Decl::Fn { name, kind, params, decreases, .. } => {
@@ -203,8 +207,17 @@ fn header_of(d: &Decl) -> Header {
         Decl::TypeConst { name, params, .. } => (name, HeaderKind::TypeConst { params: count(params.len()) }),
         Decl::Axiom { name, .. } => (name, HeaderKind::Axiom),
         Decl::Service { name, .. } => (name, HeaderKind::Service),
+        Decl::Foreign { name, what, .. } => (name, foreign_header(what)),
     };
     Header { name: name.name.clone(), kind }
+}
+
+fn foreign_header(d: &Declared) -> HeaderKind {
+    match d {
+        Declared::Opaque => HeaderKind::TypeConst { params: 0 },
+        Declared::Struct(c) => HeaderKind::Data { params: 0, ctors: vec![(c.name.name.clone(), count(c.fields.len()))] },
+        Declared::Proc { params, .. } => HeaderKind::Fn { kind: FnKind::Proc, params: count(params.len()), decreases: false },
+    }
 }
 
 /// Parses the imports at the top of the file and stops at the first other token. Returns
@@ -267,6 +280,8 @@ impl<'a> Parser<'a> {
             diags,
             nesting: 0,
             header: None,
+            attrs: Vec::new(),
+            field_of: None,
             names: Vec::new(),
             spent: Spent::default(),
             exit: false,
@@ -491,10 +506,14 @@ impl<'a> Parser<'a> {
         self.spent = Spent::default();
         self.decl().map_err(|()| {
             // Step over the declaration's keywords so that recovery does not stop at the `fn`
-            // of the same `export fn NAME`.
-            let prefixed = matches!(self.tok_at(start).tok, Tok::Export | Tok::Extern | Tok::Builtin)
-                && matches!(self.tok_at(start + 1).tok, Tok::Fn | Tok::Proc | Tok::Type);
-            self.pos = start + if prefixed { 2 } else { 1 };
+            // of the same `export fn NAME`, or at the `proc` of `extern "C" proc NAME`.
+            let keyword = match (&self.tok_at(start).tok, &self.tok_at(start + 1).tok) {
+                (Tok::Extern, Tok::Str(_)) => start + 2,
+                (Tok::Export | Tok::Extern | Tok::Builtin, _) => start + 1,
+                _ => start,
+            };
+            let there = keyword > start && matches!(self.tok_at(keyword).tok, Tok::Fn | Tok::Proc | Tok::Type);
+            self.pos = if there { keyword + 1 } else { start + 1 };
             self.recover();
             self.header.take()
         })
@@ -624,6 +643,7 @@ impl<'a> Parser<'a> {
 
     fn type_decl(&mut self) -> P<Decl> {
         let start = self.bump();
+        self.attrs.clear();
         let name = self.path("a type name")?;
         let params = if self.at(&Tok::LParen) { self.param_list(false, true, Some("a data type parameter"))? } else { Vec::new() };
         self.header = Some(Header { name: name.name.clone(), kind: HeaderKind::Data { params: count(params.len()), ctors: Vec::new() } });
@@ -638,7 +658,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             let at = self.span();
-            let c = match self.ctor(ctors.last()) {
+            let c = match self.ctor(ctors.last(), ctors.len()) {
                 // It has no name.
                 Err(()) if self.span() == at => return self.one_condition(ctors.last().into_iter()),
                 c => c?,
@@ -658,8 +678,10 @@ impl<'a> Parser<'a> {
         self.bump();
         let span = self.since(start);
         // Not a keyword: nothing but a declaration can stand here, and none starts with a name.
+        self.attributes(Place::Type)?;
         let derives = if self.at_word("derive") { self.derives()? } else { Vec::new() };
-        Ok(Decl::Data { name, params, sort, ctors, refines: false, derives, span })
+        let attrs = std::mem::take(&mut self.attrs);
+        Ok(Decl::Data { name, params, sort, ctors, refines: false, derives, attrs, span })
     }
 
     /// `base where condition` after `type T =`: the type with the constructor `of(self: base) where condition`.
@@ -682,37 +704,52 @@ impl<'a> Parser<'a> {
         let ctors = vec![Ctor { name: Ident { name: REFINED.into(), span: at }, fields, span }];
         let span = self.since(start);
         self.eat(Tok::Semi);
+        self.attributes(Place::Type)?;
         let derives = if self.at_word("derive") { self.derives()? } else { Vec::new() };
-        Ok(Decl::Data { name, params, sort, ctors, refines: true, derives, span })
+        let attrs = std::mem::take(&mut self.attrs);
+        Ok(Decl::Data { name, params, sort, ctors, refines: true, derives, attrs, span })
     }
 
     /// Fails, and says that a constructor has one condition when one of `ctors`, those before the
     /// error, has one.
     fn one_condition<'c, T>(&mut self, mut ctors: impl Iterator<Item = &'c Ctor>) -> P<T> {
+        let option = self.at(&Tok::At);
         if let (Some(d), true) = (self.diags.last_mut(), ctors.any(|c| condition(&c.fields).is_some())) {
-            d.notes.push(ONE_CONDITION.into());
+            d.notes.push(if option { OPTIONS_FIRST } else { ONE_CONDITION }.into());
         }
         Err(())
     }
 
-    /// `"derive" "(" IDENT ("," IDENT)* ","? ")"`.
+    /// `("@" path ("(" (expr ("," expr)* ","?)? ")")?)*`, behind `on`.
+    fn attributes(&mut self, on: Place) -> P<()> {
+        while self.at(&Tok::At) {
+            let start = self.bump();
+            let name = self.path("the name of an option, such as `default`")?;
+            let mut args = Vec::new();
+            if self.eat(Tok::LParen) {
+                while !self.at(&Tok::RParen) {
+                    args.push(self.expr()?);
+                    if !self.eat(Tok::Comma) {
+                        break;
+                    }
+                }
+                self.expect(Tok::RParen, "`,` or `)`")?;
+            }
+            self.attrs.push(Attr { on, name, args, span: self.since(start) });
+        }
+        Ok(())
+    }
+
+    /// `"derive" "(" path ("," path)* ","? ")"`.
     fn derives(&mut self) -> P<Vec<Ident>> {
         self.bump();
         self.expect(Tok::LParen, "`(`")?;
         let mut words: Vec<Ident> = Vec::new();
         while !(self.at(&Tok::RParen) && !words.is_empty()) {
-            let word = self.ident("a word such as `free` or `eq`")?;
-            let known = derive::WORDS.contains(&word.name.as_str());
-            if !known || words.iter().any(|w| w.name == word.name) {
-                let found = if known { "again" } else { "" };
-                self.diags.push(
-                    Diag::new(
-                        codes::DERIVE_WORD,
-                        word.span,
-                        format!("cannot derive this: expected each of the words once, found `{}` {found}", word.name).trim_end(),
-                    )
-                    .note(format!("the words are {}", derive::WORDS.map(|w| format!("`{w}`")).join(", "))),
-                );
+            let word = self.path("a word such as `free` or `eq`")?;
+            if words.iter().any(|w| w.name == word.name) {
+                let message = format!("cannot derive this: expected each of the words once, found `{}` again", word.name);
+                self.diags.push(Diag::new(codes::DERIVE_WORD, word.span, message).note(crate::made::words_note()));
             }
             words.push(word);
             if !self.eat(Tok::Comma) {
@@ -723,10 +760,14 @@ impl<'a> Parser<'a> {
         Ok(words)
     }
 
-    /// `IDENT ("(" param,+ ")")? ("where" condition)?`, after the constructor `before`.
-    fn ctor(&mut self, before: Option<&Ctor>) -> P<Ctor> {
+    /// `IDENT ("(" (param attribute*),+ ")")? attribute* ("where" condition)?`, constructor number `at`, after the constructor `before`.
+    fn ctor(&mut self, before: Option<&Ctor>, at: usize) -> P<Ctor> {
         let name = self.ident("a constructor name or `}`")?;
-        let mut fields = if self.at(&Tok::LParen) { self.param_list(false, true, Some("a constructor field"))? } else { Vec::new() };
+        self.field_of = Some(at);
+        let fields = if self.at(&Tok::LParen) { self.param_list(false, true, Some("a constructor field")) } else { Ok(Vec::new()) };
+        self.field_of = None;
+        let mut fields = fields?;
+        self.attributes(Place::Ctor(at))?;
         // `at(x: i64, ok: Bool) where 0 <= x, ok`: this would silently be a constructor `ok`.
         let field = before.filter(|b| condition(&b.fields).is_some() && b.fields.iter().any(|f| f.name.name == name.name));
         if let (Some(b), true) = (field, fields.is_empty()) {
@@ -772,7 +813,8 @@ impl<'a> Parser<'a> {
         self.bump();
         loop {
             out.push(self.condition()?);
-            if !self.eat(Tok::Comma) || matches!(self.cur(), Tok::LBrace | Tok::Decreases | Tok::Semi) || self.at_word(NEEDS) {
+            if !self.eat(Tok::Comma) || matches!(self.cur(), Tok::LBrace | Tok::Decreases | Tok::Semi | Tok::Assign) || self.at_word(NEEDS)
+            {
                 return Ok(out);
             }
         }
@@ -1106,6 +1148,9 @@ impl<'a> Parser<'a> {
     /// `"extern" "proc" path params ("->" expr)? "=" STRING STRING ";"`.
     fn extern_decl(&mut self) -> P<Decl> {
         let start = self.bump();
+        if matches!(self.cur(), Tok::Str(_)) {
+            return self.foreign_decl(start);
+        }
         if !self.at(&Tok::Proc) {
             return self.fail(if self.at(&Tok::Fn) {
                 "`proc` after `extern` (an extern is always a proc)"
@@ -1137,6 +1182,54 @@ impl<'a> Parser<'a> {
             link: Link::Import { module: Rc::from(module), name: Rc::from(item) },
             span: self.since(start),
         })
+    }
+
+    /// After `extern`: `"C"` and then `"type" path ";"`, `"type" path "{" ctor "}"`, or
+    /// `"proc" path params ("->" expr)? where? "=" STRING STRING ";"`.
+    fn foreign_decl(&mut self, start: Span) -> P<Decl> {
+        if !matches!(self.cur(), Tok::Str(s) if s == b"C") {
+            return self.fail("`\"C\"`, `type` or `proc` after `extern`");
+        }
+        self.bump();
+        if self.at(&Tok::Type) {
+            let end = (1..).find(|n| !matches!(self.peek(*n), Tok::Ident(_) | Tok::Dot)).unwrap_or(1);
+            if self.peek(end) == &Tok::Semi {
+                self.bump();
+                let name = self.path("a type name")?;
+                self.bump();
+                return Ok(Decl::Foreign { name, what: Declared::Opaque, span: self.since(start) });
+            }
+            let from = self.span();
+            let Decl::Data { name, params, sort, mut ctors, derives, attrs, .. } = self.type_decl()? else { return Err(()) };
+            let span = self.since(start);
+            if ctors.len() != 1 || !params.is_empty() || !derives.is_empty() || sort != Sort::Type(0) {
+                let d = Diag::new(codes::FOREIGN_TYPE, from.to(span), format!("`{}` is no struct of C", name.name));
+                self.diags.push(d.note("a struct is `extern \"C\" type NAME { ctor(field: c.int, ..) }`: one constructor, no parameters, no sort and no `derive`"));
+                return Err(());
+            }
+            for a in attrs {
+                let message = format!("expected no option in a struct of C, which has no `derive` to read it, found `@{}`", a.name.name);
+                self.diags.push(Diag::new(codes::DERIVE_OPTION, a.span, message));
+            }
+            return Ok(Decl::Foreign { name, what: Declared::Struct(ctors.remove(0)), span });
+        }
+        if !self.at(&Tok::Proc) {
+            return self.fail("`proc` or `type` after `extern \"C\"`");
+        }
+        self.bump();
+        let name = self.path("a procedure name")?;
+        let mut params = self.param_list(true, true, None)?;
+        self.header = Some(Header {
+            name: name.name.clone(),
+            kind: HeaderKind::Fn { kind: FnKind::Proc, params: count(params.len()), decreases: false },
+        });
+        let ret = self.owned_result(FnKind::Proc, "a function of C")?;
+        params.extend(self.conditions()?);
+        self.expect(Tok::Assign, "`=`, the library and the name in C (two string literals)")?;
+        let library = self.utf8_string("the library (a string literal)", "the name of a library")?;
+        let symbol = self.utf8_string("the name in C (a string literal)", "a name in C")?;
+        self.expect(Tok::Semi, "`;`")?;
+        Ok(Decl::Foreign { name, what: Declared::Proc { params, ret, library, symbol }, span: self.since(start) })
     }
 
     /// `"builtin" "fn" path params "->" expr where? ";"`, the same with `proc`, or
@@ -1194,7 +1287,13 @@ impl<'a> Parser<'a> {
             if self.at(&Tok::RParen) && ((params.is_empty() && allow_empty) || (!params.is_empty() && allow_trailing)) {
                 break;
             }
+            // Only those of the constructor itself have options, not those of a function type in it.
+            let field_of = self.field_of.take();
             params.push(self.param(no_ref, untyped)?);
+            if let Some(ctor) = field_of {
+                self.attributes(Place::Field(ctor, params.len() - 1))?;
+                self.field_of = field_of;
+            }
             if !self.eat(Tok::Comma) {
                 break;
             }

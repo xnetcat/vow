@@ -16,8 +16,12 @@
   finds nothing, also when another value has its place.
 - `std/semver.vow`, `std/url.vow`, `std/http.vow` and `std/net.vow` look at parts of texts where they made copies. Comparing two versions
   takes 49 % fewer instructions, reading the fields of a form 32 %, a list in a header 65 %, an IPv4 address 37 %.
+- `http.digits` and `semver.compare_words` take a `text.Part` where they took a `Str`. For a whole text write `http.digits(text.whole(s))`, which
+  copies nothing; the message about the wrong type says so.
 
 ### Repaired
 
+- Both ownership checkers know which arguments are ghost when the function that is called is a block with a name at its end. The first one took them
+  for code that runs, and refused correct programs.
 - `vow check` accepted a generic call that gives back a function which borrows (`same(fn(x: i64) => x + Str.len(s))`), and only
-  `vow build` refused it. It is `E2509` now.
+  `vow build` refused it. It is `E2509` now, also when only one of the arguments of a type (`A(0)`, not `A(1)`) makes a place for a function in it.

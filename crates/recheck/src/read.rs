@@ -8,6 +8,7 @@
 use vow_core::builtins::{REFINED, REFINED_VALUE};
 use vow_core::{Mult, Span};
 
+use crate::foreign::{structure, Procedure};
 use crate::text;
 
 /// An expression as it is written.
@@ -141,11 +142,30 @@ pub(crate) enum Value<'s> {
 #[derive(Clone, Debug)]
 pub(crate) enum Says<'s> {
     Function(Function<'s>),
-    Data { params: Vec<Param<'s>>, sort: Sort, ctors: Vec<(&'s str, Vec<Param<'s>>)> },
-    BuiltinType { params: Vec<Param<'s>>, sort: Sort },
+    Data {
+        params: Vec<Param<'s>>,
+        sort: Sort,
+        ctors: Vec<(&'s str, Vec<Param<'s>>)>,
+        /// The fields as C has them, of a struct in `extern "C"`.
+        of_c: Option<Vec<Param<'s>>>,
+    },
+    /// `extern "C" type NAME;`
+    Opaque,
+    /// `extern "C" proc`
+    Procedure(Procedure<'s>),
+    BuiltinType {
+        params: Vec<Param<'s>>,
+        sort: Sort,
+    },
     Axiom(Expr<'s>),
-    Constant { ty: Expr<'s>, value: Value<'s> },
-    Service { params: Vec<Param<'s>>, ops: Vec<Operation<'s>> },
+    Constant {
+        ty: Expr<'s>,
+        value: Value<'s>,
+    },
+    Service {
+        params: Vec<Param<'s>>,
+        ops: Vec<Operation<'s>>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -189,9 +209,9 @@ struct Token<'s> {
 }
 
 /// Longer ones first.
-const SIGNS: [&str; 38] = [
+const SIGNS: [&str; 39] = [
     "==.", "!=.", "<=.", ">=.", "..=", "..", "->", "=>", "==", "!=", "<=", ">=", "<.", ">.", "+.", "-.", "*.", "/.", "&&", "||", "(", ")",
-    "[", "]", "{", "}", ",", ";", ":", ".", "=", "<", ">", "+", "-", "*", "!", "?",
+    "[", "]", "{", "}", ",", ";", ":", ".", "=", "<", ">", "+", "-", "*", "!", "?", "@",
 ];
 
 /// The number that starts at `at`, and where it ends.
@@ -489,6 +509,8 @@ impl<'s> Reader<'s> {
             let end = self.at > from
                 && match &self.toks[self.at - 1].tok {
                     Tok::Sign("}" | ";" | ")") => true,
+                    // `extern "C" proc`
+                    Tok::Text(_) if self.at >= 2 && self.toks[self.at - 2].tok == Tok::Word("extern") => false,
                     // The condition of a refinement can end with anything. In it no name stands behind these words.
                     Tok::Word("if" | "match" | "in" | "export" | "extern" | "builtin") | Tok::Sign(_) => false,
                     _ => match self.toks.get(self.at + 1).map(|t| &t.tok) {
@@ -567,6 +589,10 @@ impl<'s> Reader<'s> {
                 self.need(";")?;
                 (name, Says::Axiom(ty))
             }
+            "extern" if matches!(self.peek(), Tok::Text(b) if b == b"C") => {
+                self.at += 1;
+                self.foreign()?
+            }
             "extern" => {
                 if !self.word("proc") {
                     return self.unread("an `extern` that is no proc");
@@ -599,6 +625,36 @@ impl<'s> Reader<'s> {
             }
         };
         Ok(Some(Statement { name, says, span: self.span(from) }))
+    }
+
+    /// After `extern "C"` (docs/FFI.md).
+    fn foreign(&mut self) -> R<(String, Says<'s>)> {
+        if self.word("type") {
+            let name = self.named()?;
+            if self.sign(";") {
+                return Ok((name, Says::Opaque));
+            }
+            let mut says = self.data()?;
+            let Says::Data { ctors, of_c, .. } = &mut says else { return self.unread("something else than a struct of C") };
+            let [(_, fields)] = ctors.as_mut_slice() else { return self.unread("a struct of C with more than one constructor") };
+            let written = std::mem::take(fields);
+            *fields = structure(&written);
+            *of_c = Some(written);
+            return Ok((name, says));
+        }
+        if !self.word("proc") {
+            return self.unread("an `extern \"C\"` that is no type and no proc");
+        }
+        let name = self.named()?;
+        self.need("(")?;
+        let params = self.list(")", Self::param)?;
+        let gives = if self.sign("->") { Some(self.expr()?) } else { None };
+        let mut conditions = Vec::new();
+        self.conditions(&mut conditions)?;
+        self.need("=")?;
+        let of = (self.text()?, self.text()?);
+        self.need(";")?;
+        Ok((name, Says::Procedure(Procedure::new(params, gives, conditions, of))))
     }
 
     fn named(&mut self) -> R<String> {
@@ -716,6 +772,23 @@ impl<'s> Reader<'s> {
         }
     }
 
+    /// The options for `derive`, `@name(..)`, behind a field, a constructor or a type (5.8). They say nothing about the type.
+    fn options(&mut self) -> R<()> {
+        while self.sign("@") {
+            self.path()?;
+            if self.is_sign("(") {
+                self.skip()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn field(&mut self) -> R<Param<'s>> {
+        let field = self.param()?;
+        self.options()?;
+        Ok(field)
+    }
+
     fn data(&mut self) -> R<Says<'s>> {
         let params = self.params_if_any()?;
         let sort = if self.sign(":") { self.sort()? } else { Sort::Type(0) };
@@ -732,18 +805,20 @@ impl<'s> Reader<'s> {
             self.need("{")?;
             self.list("}", |r| {
                 let name = r.identifier()?;
-                let mut fields = r.params_if_any()?;
+                let mut fields = if r.sign("(") { r.list(")", Self::field)? } else { Vec::new() };
+                r.options()?;
                 if r.word("where") {
                     fields.push(r.condition()?);
                 }
                 Ok((name, fields))
             })?
         };
+        self.options()?;
         if self.is_word("derive") && self.sign_after("(") {
             self.at += 1;
             self.skip()?;
         }
-        Ok(Says::Data { params, sort, ctors })
+        Ok(Says::Data { params, sort, ctors, of_c: None })
     }
 
     fn operation(&mut self) -> R<Operation<'s>> {

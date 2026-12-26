@@ -240,7 +240,7 @@ fn native_targets_reject_imports_with_the_unsupported_kind() {
         }
         // Declaring an import is enough, even if nothing calls it.
         let mut p = main_only(|_| int(0));
-        p.imports.push(Import { module: "env".into(), name: "unused".into(), params: vec![], ret: Ty::Unit });
+        p.imports.push(Import { module: "env".into(), name: "unused".into(), params: vec![], ret: Ty::Unit, c: None });
         assert_eq!(emit_executable(&p).unwrap_err().kind, ErrorKind::Unsupported);
         emit_wasm(&p).unwrap();
 

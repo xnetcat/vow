@@ -20,6 +20,7 @@ use vow_core::{Arm, CtorDecl, DataDecl, Decl, Diag, FnDecl, FnKind, Lends, Link,
 use crate::codes::*;
 use crate::computed::*;
 use crate::env::{spine, var};
+use crate::foreign::RESULT;
 use crate::machine::Machine;
 use crate::read::{self, Binder, Expr, Function, Operation, Origin, Says, Statement, Value};
 use crate::FUEL;
@@ -73,6 +74,18 @@ impl<'s> Statements<'s> {
         self.all.get(name).map(|s| s.span)
     }
 
+    pub(crate) fn says(&self, name: &str) -> Option<&Says<'s>> {
+        self.all.get(name).map(|s| &s.says)
+    }
+
+    /// The declaration that says what `name` is. Only the type of the results of an `extern "C" proc` has another name.
+    fn source<'n>(&self, name: &'n str) -> &'n str {
+        match name.rsplit_once('.') {
+            Some((of, RESULT)) if !self.all.contains_key(name) => of,
+            _ => name,
+        }
+    }
+
     fn service(&self, name: &str) -> Option<(&[Written<'s>], &[Operation<'s>])> {
         match &self.all.get(name)?.says {
             Says::Service { params, ops } => Some((params, ops)),
@@ -112,7 +125,10 @@ impl<'s> Statements<'s> {
             unsure.extend(l.unsure.into_iter().map(|what| Unread { span: s.span, name: name.to_string(), what }));
         };
         match decl {
-            Decl::Data(d) => look(&d.name, d.span, &|l, s| l.data(d, s)),
+            Decl::Data(d) => look(self.source(&d.name), d.span, &|l, s| match &s.says {
+                Says::Procedure(p) => l.record(p, d),
+                _ => l.data(d, s),
+            }),
             Decl::Fn(_) | Decl::Rec(_) => {
                 for f in decl.fns() {
                     // The real operation `S.op` of a service `S` is written in `S`.
@@ -127,9 +143,13 @@ impl<'s> Statements<'s> {
                 _ => Err("the law".into()),
             }),
             Decl::Extern(e) => look(&e.name, e.span, &|l, s| {
+                if let (Says::Procedure(p), Link::C(c)) = (&s.says, &e.link) {
+                    return l.procedure(p, e, c);
+                }
                 let Says::Function(f) = &s.says else { return Err("the kind of the declaration".into()) };
                 let link = match &e.link {
                     Link::Builtin => f.link == read::Link::Builtin,
+                    Link::C(_) => false,
                     Link::Import { module, name } => f.link == read::Link::Host(module.as_bytes().into(), name.as_bytes().into()),
                 };
                 if !link || f.is_proc != (e.kind == FnKind::Proc) {
@@ -139,6 +159,7 @@ impl<'s> Statements<'s> {
             }),
             Decl::TypeConst(t) => look(&t.name, t.span, &|l, s| match &s.says {
                 Says::BuiltinType { params, sort } if same_sort(*sort, t.sort) => l.params(params, &t.params),
+                Says::Opaque if t.sort == Sort::Own && t.params.is_empty() => Ok(()),
                 _ => Err("the kind of the declaration".into()),
             }),
         }
@@ -158,7 +179,8 @@ impl<'s> Statements<'s> {
                 _ => &[],
             };
             let operations = real.iter().filter(|o| o.real.is_some()).map(|o| format!("{}.{}", s.name, o.name));
-            for name in std::iter::once(s.name.clone()).chain(operations) {
+            let results = matches!(&s.says, Says::Procedure(p) if p.has_record()).then(|| format!("{}.{RESULT}", s.name));
+            for name in std::iter::once(s.name.clone()).chain(operations).chain(results) {
                 if declared(&name).is_none() {
                     out.push(Diag::new(E_NO_STATEMENT, s.span, format!("`{name}` is in the file and was not checked")));
                 }
@@ -236,7 +258,7 @@ const MOST_LOOKED: u32 = 200_000;
 /// The most refinements of refinements.
 pub(crate) const MOST_LAYERS: usize = 32;
 
-type Said = Result<(), String>;
+pub(crate) type Said = Result<(), String>;
 
 /// Whether `t` is what the kernel puts where nobody wrote a proof and the solver was enough: `auto`, or `refl` for a fact about
 /// literals, after the laws that it takes into account (8.1). The second checker has verified that it proves the condition.
@@ -312,7 +334,7 @@ where
 
     // ----- declarations -------------------------------------------------------------
 
-    fn params(&mut self, written: &'p [Written<'s>], core: &[Param]) -> Said {
+    pub(crate) fn params(&mut self, written: &'p [Written<'s>], core: &[Param]) -> Said {
         if written.len() != core.len() {
             return Err(format!("it has {} parameters and not {}", core.len(), written.len()));
         }
@@ -558,7 +580,7 @@ where
     }
 
     fn data(&mut self, d: &DataDecl, s: &'p Statement<'s>) -> Said {
-        let Says::Data { params, sort, ctors } = &s.says else { return Err("the kind of the declaration".into()) };
+        let Says::Data { params, sort, ctors, .. } = &s.says else { return Err("the kind of the declaration".into()) };
         if !same_sort(*sort, d.sort) {
             return Err("its sort".into());
         }
@@ -1090,6 +1112,7 @@ where
         let of = |s: &'p Statement<'s>| -> Option<(Vec<&'p Written<'s>>, usize, Option<&'p Expr<'s>>)> {
             match &s.says {
                 Says::Function(f) => Some((f.params.iter().collect(), 0, f.ret.as_ref())),
+                Says::Procedure(f) => Some((f.params.iter().collect(), 0, None)),
                 Says::Axiom(ty) => {
                     let (mut params, mut ty) = (Vec::new(), ty);
                     while let Expr::Arrow(more, to) = ty {
@@ -1103,12 +1126,22 @@ where
             }
         };
         let all = self.all;
-        all.all.get(name).and_then(of).or_else(|| {
+        all.all.get(name).and_then(of).or_else(|| self.of_results(name)).or_else(|| {
             let (data, ctor) = name.rsplit_once('.')?;
             let Says::Data { params, ctors, .. } = &all.all.get(data)?.says else { return None };
             let fields = &ctors.iter().find(|(c, _)| *c == ctor)?.1;
             Some((params.iter().chain(fields).collect(), params.len(), None))
         })
+    }
+
+    /// The same for the type of the results of an `extern "C" proc`, or its constructor.
+    fn of_results(&self, name: &str) -> Option<(Vec<&'p Written<'s>>, usize, Option<&'p Expr<'s>>)> {
+        let Some(Decl::Data(d)) = (self.declared)(name) else { return None };
+        let all = self.all;
+        let Says::Procedure(p) = all.says(all.source(&d.name))? else { return None };
+        let of: Vec<_> = p.of_record(d)?.into_iter().map(|i| &p.params[i]).collect();
+        let (n, fields) = (of.len(), if *d.name == *name { &[] } else { p.results.as_slice() });
+        Some((of.into_iter().chain(fields.iter().map(|r| &r.param)).collect(), n, None))
     }
 
     /// Whether a value of the type `ty` shows the variable `name`.
