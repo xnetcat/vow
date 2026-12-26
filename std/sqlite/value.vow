@@ -601,6 +601,22 @@ fn sqlite.negative(ref v: sql.Value) -> sql.Value {
   r
 }
 
+// A text or a blob has at most so many bytes, as in the C library. What a function or `||` would make is measured before it is made.
+fn sqlite.most_bytes() -> i64 { 1000000000 }
+
+fn sqlite.too_big() -> Str { "string or blob too big" }
+
+// The bytes of a value as a text; those of a number are few.
+fn sqlite.bytes_of(ref v: sql.Value) -> i64 {
+  match v {
+    null => 0,
+    int(n) => 20,
+    real(x) => 24,
+    text(s) => Str.len(s),
+    blob(s) => Str.len(s),
+  }
+}
+
 fn sqlite.concat(ref a: sql.Value, ref b: sql.Value) -> sql.Value {
   if sql.is_null(a) || sql.is_null(b) {
     sql.Value.null
@@ -1389,7 +1405,8 @@ proc sqlite.measure(ref f: Str, i: i64, ref args: vec.Vec(sql.Value), k: i64) ->
 // 1,000,000,000 bytes is null.
 proc sqlite.format(ref args: vec.Vec(sql.Value)) -> sql.Value {
   let f = sqlite.some_of(sqlite.arg_text(args, 0), -1, false);
-  let most = 1000000000;
+  // The C library has a zero behind the text, and gives null for one that is too long.
+  let most = sqlite.most_bytes() - 1;
   let r = loop (i: i64 = 0, k: i64 = 1, out: Str = "") -> sql.Value {
     let b = text.byte_at(f, i);
     if most < Str.len(out) {
@@ -1425,6 +1442,9 @@ proc sqlite.format(ref args: vec.Vec(sql.Value)) -> sql.Value {
         text.contains(has, "#"), text.contains(has, "!"), sign,
         if width < 0 { -width } else { width }, if dot && places < 0 { -places } else { places }
       );
+      // A real number has at most so many places there.
+      let real = text.byte_at(f, e) in "feEgG";
+      let x = if real { x with { places = std.min(x.places, 100000000) } } else { x };
       Str.drop(has);
       if most < x.width || most < x.places {
         Str.drop(out);
@@ -1519,6 +1539,74 @@ fn sqlite.is_least(ref args: vec.Vec(sql.Value)) -> Bool {
     }
   } else {
     false
+  }
+}
+
+// How often `what` is in `s`.
+proc sqlite.times_in(ref s: Str, ref what: Str) -> i64 {
+  loop (i: i64 = 0, n: i64 = 0) -> i64 {
+    match text.find(s, what, i) {
+      some(at) => if Str.len(what) == 0 { break(0) } else { continue(at + Str.len(what), n + 1) },
+      none => break(n),
+    }
+  }
+}
+
+// How many bytes more a blob or a text has when it is quoted, without what stands around it.
+proc sqlite.quotes_in(ref v: sql.Value) -> i64 {
+  match v {
+    text(s) => {
+      let quote = "'";
+      let n = sqlite.times_in(s, quote);
+      Str.drop(quote);
+      n - 1
+    },
+    blob(s) => Str.len(s) + 1,
+    _ => 0,
+  }
+}
+
+fn sqlite.arg_bytes(ref args: vec.Vec(sql.Value), i: i64) -> i64 {
+  if i in 0..vec.len(args) { sqlite.bytes_of(args[i]) } else { 0 }
+}
+
+// Whether the result of a function would have more bytes than a value may have. Some leave room for a zero behind it.
+proc sqlite.is_too_big(f: sqlite.F, ref args: vec.Vec(sql.Value)) -> Bool {
+  let most = sqlite.most_bytes();
+  let size = sqlite.arg_bytes(args, 0);
+  match f {
+    zeroblob => most < sqlite.arg_int(args, 0),
+    randomblob => most < sqlite.arg_int(args, 0),
+    hex => most <= 2 * size,
+    quote => if 2 * size + 4 < most || !(0 in 0..vec.len(args)) {
+      false
+    } else {
+      most <= size + 3 + sqlite.quotes_in(args[0])
+    },
+    replace => {
+      let from = sqlite.arg_bytes(args, 1);
+      let to = sqlite.arg_bytes(args, 2);
+      if size <= most && (size + 1) * to <= most - size {
+        false
+      } else {
+        let s = sqlite.arg_text(args, 0);
+        let what = sqlite.arg_text(args, 1);
+        let by = sqlite.arg_text(args, 2);
+        let n = sqlite.times_in(s, what);
+        let r = most < Str.len(s) + n * (Str.len(by) - Str.len(what));
+        Str.drop(s);
+        Str.drop(what);
+        Str.drop(by);
+        r && 0 < from
+      }
+    },
+    concat => most < vec.fold(args, 0, fn(n, ref v) => n + sqlite.bytes_of(v)),
+    concat_ws => {
+      let all = vec.fold(args, 0, fn(n, ref v) => if sql.is_null(v) { n } else { n + 1 });
+      let sum = vec.fold(args, 0, fn(n, ref v) => n + sqlite.bytes_of(v));
+      most < sum + std.max(0, all - 3) * size
+    },
+    _ => false,
   }
 }
 
@@ -1740,7 +1828,7 @@ proc sqlite.trim_call(ref args: vec.Vec(sql.Value), left: Bool, right: Bool) -> 
 
 // Random bytes, null when the system has none to give.
 proc sqlite.random_bytes(n: i64) -> sql.Value {
-  loop (n: i64 = text.clamp(n, 1, 1000000000), out: Str = "") -> sql.Value {
+  loop (n: i64 = std.max(1, n), out: Str = "") -> sql.Value {
     if 0 < n {
       match random.seed() {
         ok(x) => continue(n - 8, sqlite.push_big(out, x, std.min(n, 8))),
@@ -1870,7 +1958,7 @@ proc sqlite.call(
     rtrim => sqlite.trim_call(args, false, true),
     random => sqlite.any_number(),
     randomblob => sqlite.random_bytes(sqlite.arg_int(args, 0)),
-    zeroblob => sql.Value.blob(sqlite.zeros(text.clamp(sqlite.arg_int(args, 0), 0, 1000000000))),
+    zeroblob => sql.Value.blob(sqlite.zeros(std.max(0, sqlite.arg_int(args, 0)))),
     format => if sqlite.arg_null(args, 0) { sql.Value.null } else { sqlite.format(args) },
     printf => if sqlite.arg_null(args, 0) { sql.Value.null } else { sqlite.format(args) },
     pi => sql.Value.real(math.pi()),

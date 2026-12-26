@@ -988,12 +988,16 @@ proc sqlite.add_value(
           avg => sqlite.Counted.counted(sqlite.add_number(a with { n = a.n + 1 }, args[0]), false),
           group_concat => {
             let acc(n, kind, whole, sum, rest, wide, best, joined, seen) = a;
-            let joined = if n == 0 || vec.len(args) < 2 {
+            let between = if n == 0 { 0 } else { sqlite.arg_bytes(args, 1) };
+            let size = Str.len(joined) + between + sqlite.bytes_of(args[0]);
+            // It stays too long, whatever comes after it.
+            let wide = wide || sqlite.most_bytes() <= size;
+            let joined = if wide || n == 0 || vec.len(args) < 2 {
               joined
             } else {
               std.append(joined, sqlite.text_of(args[1]))
             };
-            let joined = std.append(joined, sqlite.text_of(args[0]));
+            let joined = if wide { joined } else { std.append(joined, sqlite.text_of(args[0])) };
             sqlite.Counted.counted(
               sqlite.Acc.acc(n + 1, kind, whole, sum, rest, wide, best, joined, seen), false
             )
@@ -1063,7 +1067,8 @@ proc sqlite.sum_result(ref w: sqlite.Work, a: sqlite.Acc, kind: sqlite.Sum) -> s
       let acc(n, kind, whole, sum, rest, wide, best, joined, seen) = a;
       sql.Value.free(best);
       vec.free_all(seen, fn(m) => map.free(m, fn(x: i64) => Unit.unit));
-      if n == 0 {
+      if wide { sqlite.set_fault(w.db, sql.Kind.full, sqlite.too_big()) }
+      if n == 0 || wide {
         Str.drop(joined);
         sql.Value.null
       } else {
@@ -1518,7 +1523,12 @@ rec {
       concat(a, b) => {
         let x = sqlite.eval(w, plans, f, a);
         let y = sqlite.eval(w, plans, f, b);
-        let r = sqlite.concat(x, y);
+        let r = if sqlite.most_bytes() < sqlite.bytes_of(x) + sqlite.bytes_of(y) {
+          sqlite.set_fault(w.db, sql.Kind.full, sqlite.too_big());
+          sql.Value.null
+        } else {
+          sqlite.concat(x, y)
+        };
         sql.Value.free(x);
         sql.Value.free(y);
         r
@@ -1565,7 +1575,12 @@ rec {
             if func == sqlite.F.abs && sqlite.is_least(v) {
               sqlite.set_fault(w.db, sql.Kind.wrong, "`abs` of the least number is too great")
             }
-            let r = sqlite.call(func, v, w.facts, by);
+            let r = if sqlite.is_too_big(func, v) {
+              sqlite.set_fault(w.db, sql.Kind.full, sqlite.too_big());
+              sql.Value.null
+            } else {
+              sqlite.call(func, v, w.facts, by)
+            };
             sqlite.free_values(v);
             r
           }
