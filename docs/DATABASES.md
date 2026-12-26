@@ -224,15 +224,15 @@ it knows `::type`, `is true` and `is false`, `->` and `->>`, `interval '1 day'` 
 - what other programs wrote into a table of SQLite that is not `strict`: such a column takes values of any type. `sql.read_int` gives an error for a text in an `integer` column (`n: a whole number is expected and a text is there`).
 
 **Compile time.** `vow check` without a cache, with both checkers, on one core of a busy x86-64 machine. A table has 7 columns and 250 bytes of text. A program that only
-imports `std/sql.vow` takes 0.6 s.
+imports `std/sql.vow` takes 0.7 s.
 
 | Schema | Queries | Time | Memory |
 |---|---|---|---|
-| 3 tables | 1 of 200 bytes | 0.8 s | 46 MB |
-| 3 tables | 21 of 200 bytes | 0.9 s | 46 MB |
-| 100 tables | 1 of 200 bytes | 1.2 s | 63 MB |
-| 100 tables | 20 of 2,000 bytes | 2.9 s | 65 MB |
-| 400 tables | 1 of 200 bytes | 2.9 s | 126 MB |
+| 3 tables | 1 of 200 bytes | 1.2 s | 49 MB |
+| 3 tables | 21 of 200 bytes | 1.4 s | 48 MB |
+| 100 tables | 1 of 200 bytes | 1.7 s | 65 MB |
+| 100 tables | 20 of 2,000 bytes | 3.4 s | 66 MB |
+| 400 tables | 1 of 200 bytes | 3.5 s | 124 MB |
 
 What a declaration may take is limited (`LANGUAGE.md` 3.8), and each one with a query pays for the schema. The limit is at 420 such tables, 107,000 bytes of text. A query over it is `E2038`. Give a large database one
 schema for each group of tables that queries join, and put many queries into functions of their own.
