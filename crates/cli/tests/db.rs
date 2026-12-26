@@ -573,6 +573,23 @@ fn files_beside_a_database_have_its_mode() {
             assert_eq!(case("modes", "a.db", &dir).text(), format!(" {want}\n{beside}"), "{kind}");
         }
     }
+    // Two users of one group share a database, and one of them has a umask of 077.
+    let strict = |dir: &Dir, program: &str, args: &[&str], input: &[u8]| {
+        let mut shell = Command::new("sh");
+        shell.args(["-c", "umask 077; exec \"$0\" \"$@\""]).arg(db(program).command(Target::Native).get_program()).args(args);
+        run(shell.current_dir(&dir.0), input)
+    };
+    let of = |dir: &Dir, name: &str| dir.path(name).metadata().expect(name).permissions().mode() & 0o777;
+    let dir = Dir::new("umask");
+    assert_eq!(strict(&dir, "sh", &["a.db"], b"pragma journal_mode=wal; create table t(x); insert into t values(1);").text(), "wal\n");
+    assert_eq!(of(&dir, "a.db"), 0o600, "a new database is as the umask says");
+    std::fs::set_permissions(dir.path("a.db"), std::fs::Permissions::from_mode(0o664)).expect("mode");
+    assert_eq!(strict(&dir, "cases", &["modes", "a.db"], b"").text(), " 664\n-wal 664\n");
+    // The other file of a store, and the one for its lock.
+    std::fs::write(dir.path("s"), b"").expect("write");
+    std::fs::set_permissions(dir.path("s"), std::fs::Permissions::from_mode(0o664)).expect("mode");
+    assert_eq!(strict(&dir, "kv", &["s"], b"s a 1\nc\ng a\n").text(), "1\n");
+    assert_eq!([of(&dir, "s-b"), of(&dir, "s-lock")], [0o664; 2]);
 }
 
 /// A step that breaks a rule of the schema is an error, and not one that another process ran.

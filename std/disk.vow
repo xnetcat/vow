@@ -372,6 +372,17 @@ proc disk.add_slot(
   }
 }
 
+// A file that was just made beside the first one gets the mode `mode` of that one also where the umask took something away: another
+// user who may write the database could not open its log. Whoever may not do that has made no file here.
+proc disk.share(ref h: io.Handle, mode: i64) {
+  match fs.metadata_of_handle(h) {
+    ok(kind, size, now, modified) => if size == 0 && i64.and(now, 511) != mode {
+      fs.set_mode(h, mode);
+    },
+    error(code) => Unit.unit,
+  }
+}
+
 // Opens the file whose name is that of the disk and `name`, to read and to write; with `create` it is made when it is not
 // there. A file that cannot be written is opened to read only: writing to it is an error then.
 proc disk.open(d: disk.Disk, ref name: Str, create: Bool) -> disk.Opened {
@@ -380,15 +391,21 @@ proc disk.open(d: disk.Disk, ref name: Str, create: Bool) -> disk.Opened {
   let r = match ref place {
     system => {
       // A file beside the first one is for the same people. When the first one cannot be there, nothing is made beside it.
+      // -1: it is not there yet.
       let first = match fs.metadata(base) {
         ok(kind, size, mode, modified) => io.Value.ok(i64.and(mode, 511)),
-        error(code) => if code == io.not_found() { io.Value.ok(420) } else { io.Value.error(code) },
+        error(code) => if code == io.not_found() { io.Value.ok(-1) } else { io.Value.error(code) },
       };
       // O_RDWR, and O_CREAT.
       let r = match first {
         error(code) => io.Open.error(code),
-        ok(mode) => match fs.open_with(path, if create { 66 } else { 2 }, mode) {
-          ok(h) => io.Open.ok(h),
+        ok(mode) => match fs.open_with(
+          path, if create { 66 } else { 2 }, if mode < 0 { 420 } else { mode }
+        ) {
+          ok(h) => {
+            if create && name != "" && 0 <= mode { disk.share(h, mode) }
+            io.Open.ok(h)
+          },
           error(code) => if code == io.denied() || code == 30 {
             // A file that is not there and may not be made is about the rights.
             match fs.open(path) {

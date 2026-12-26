@@ -125,7 +125,8 @@ The files are those of SQLite 3, in both directions, with a rollback journal or 
 - **Several processes.** They can use one file, also together with programs that use the C library. One writes at a time. In the mode `wal` readers wait for each other too, because
   the shared memory of SQLite is not used. `pragma busy_timeout = 5000` says how many milliseconds to wait. For the same reason a program with the C library that has a file in the mode
   `wal` open keeps this module out, for reading too: the answer is `busy` until it closes the file. With a rollback journal both take turns.
-- **Files beside the database** (`-journal`, `-wal`) have the mode of the database, less what the umask of the process takes away. A symbolic link is followed first, so they stand beside the
+- **Files beside the database** (`-journal`, `-wal`) have the mode of the database, whatever the umask of the process is. When root writes a database of another user, they belong to root, where the C library gives them to
+  that user. A symbolic link is followed first, so they stand beside the
   file that it leads to.
 - **Memory.** A transaction keeps the pages that it changed in memory until it commits, about three times their size: an update of 100,000 pages of 4096 bytes took 1.2 GB. Divide a larger one.
 - **Speed.** Slower than the C library, most of all when writing. Instructions on a table of 200,000 rows, as a multiple of what the shell of SQLite 3.45.1 needs: sorting 0.5,
