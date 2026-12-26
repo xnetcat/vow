@@ -209,6 +209,7 @@ it knows `::type`, `is true` and `is false`, `->` and `->>`, `interval '1 day'` 
 | `distinct on (..)` | `min` or `max` with `group by` |
 | `like '..' escape ?`, `limit 1 + 1` | a letter in quotes; a number or a parameter |
 | a function that it does not know, such as `group_concat`, `json_extract`, `date_trunc`, `extract`, `to_char`, `string_agg`, `greatest`, `gen_random_uuid` | the same in Vow, on the rows |
+| for SQLite `->` and `->>` | `std/sqlite.vow` does not have them; `std/json.vow` on the text |
 | in PostgreSQL `~`, `similar to`, `@>`, `collate`, arrays | `like` |
 | in PostgreSQL `current_date - 7`, `now() - created_at` | `current_date - interval '7 days'`; the difference in Vow |
 | in PostgreSQL `cast('1' as integer)` | `1` |
