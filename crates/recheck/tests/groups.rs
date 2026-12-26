@@ -132,6 +132,48 @@ fn both_accept_groups() {
     }
 }
 
+/// What a `?` frees is a call that nobody wrote. `rest` is the rest of a group with it: `H.free` calls `work` again, and `work` calls
+/// `H.free` only in this way.
+fn freed_by_a_question_mark(free: &str, work: &str, value: &str) -> String {
+    format!(
+        "type H : Own {{ h(n: i64) }}
+         type R {{ ok(n: i64), error(code: i64) }}
+         proc get(n: i64) -> R {{ if n < 5 {{ R.ok(n) }} else {{ R.error(n) }} }}
+         rec {{
+           proc H.free(x: H) {free} {{
+             let h(n) = x;
+             if 0 < n {{ match work(n - 1) {{ ok(k) => Unit.unit, error(c) => Unit.unit }} }}
+           }}
+           proc work(n: i64) -> R {work} {{
+             if n <= 0 {{ R.ok(0) }} else {{ let x = H.h({value}); let v = get(n)?; let h(k) = x; R.ok(v) }}
+           }}
+         }}"
+    )
+}
+
+#[test]
+fn a_question_mark_frees_through_a_member() {
+    use vow_core::Ends;
+    // Without a measure, with one that gets smaller around the circle, and where nothing leads back.
+    let ends = |src: &str| {
+        let m = both(src);
+        let said = ["H.free", "work"].map(|n| m.decls.iter().flat_map(Decl::fns).find(|f| &*f.name == n).expect("a member").ends);
+        // The same when each is a proc of its own, which `vow check --ends` reads.
+        assert_eq!(said.map(|e| e == Ends::Always), ["H.free", "work"].map(|n| m.env.endless(n).is_empty()), "{src}");
+        said
+    };
+    assert_eq!(ends(&freed_by_a_question_mark("", "", "n - 1")), [Ends::Unsaid; 2]);
+    assert_eq!(ends(&freed_by_a_question_mark("ends by x.n", "ends by n", "n - 1")), [Ends::Always; 2]);
+    let line = freed_by_a_question_mark("", "ends by n", "n")
+        .replace("match work(n - 1) { ok(k) => Unit.unit, error(c) => Unit.unit }", "Unit.unit");
+    assert_eq!(ends(&line), [Ends::Always; 2]);
+    // Only the call that nobody wrote closes the circle, and nothing gets smaller there; then only one member has a measure.
+    let free = freed_by_a_question_mark("ends by x.n", "ends by n", "n");
+    rejects(&free, "E2062");
+    rejects(&freed_by_a_question_mark("", "ends by n", "n - 1"), "E2702");
+    rejects(&freed_by_a_question_mark("ends by x.n", "", "n - 1"), "E2702");
+}
+
 /// A member is a proc: it may not end, so nothing that has to be true may rest on one.
 #[test]
 fn what_the_kernel_refuses() {

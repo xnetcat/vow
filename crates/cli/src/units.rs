@@ -378,9 +378,9 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
         said = compared::compare(dir, &sources, &all, &units, checker.env(), derived, parse).ok_or(NOT_COMPARED)?;
     }
     point_inside(&mut diags, &sources);
+    let own_files: HashSet<u32> = files.iter().filter(|f| !f.library).map(|f| f.number).collect();
     if diags.is_empty() {
-        let own: HashSet<u32> = files.iter().filter(|f| !f.library).map(|f| f.number).collect();
-        diags.extend(crate::check_whole(checker.env(), &own));
+        diags.extend(crate::check_whole(checker.env(), &own_files, loaded.is_window()));
     }
     if let Some(d) = units.damaged() {
         folder.forget(&d.unit);
@@ -404,6 +404,7 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
         axioms: text(axioms),
         laws: text(library_axioms),
         user_decls: crate::UserDecls::new(Box::new(all)),
+        own_files,
         packages: packages.into_values().collect(),
         derived: made,
         made_by: made_here,

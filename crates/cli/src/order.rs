@@ -1,8 +1,6 @@
 //! `vow check --waits`: threads that wait for each other without an order (docs/THREADS.md 4). What `std/order.vow` may not be used for is
 //! found by `vow_lower::check_whole`.
 
-use std::collections::BTreeSet;
-
 use vow_core::{Diag, Span};
 use vow_lower::Wait;
 
@@ -23,9 +21,7 @@ pub struct Report {
 impl Report {
     /// For a checked program with a `main`, or for a page with its `window` (`load::load_window`).
     pub fn of(checked: &Checked, window: bool) -> Result<Report, Vec<Diag>> {
-        let own: BTreeSet<u32> = checked.user_decls.iter().map(|d| d.span().file).collect();
-        let library: Vec<u32> = (0..checked.sources.len() as u32).filter(|f| !own.contains(f)).collect();
-        Ok(Report { waits: vow_lower::waits(checked.checker.env(), window.then_some(WINDOW_START), &library)? })
+        Ok(Report { waits: vow_lower::waits(checked.given(), window.then_some(WINDOW_START))? })
     }
 
     pub fn text(&self, checked: &Checked) -> String {

@@ -1124,8 +1124,8 @@ impl Engine {
         if diags.is_empty() {
             if let Some(state) = stages.last().and_then(|s| s.state.borrow().as_ref().map(|s| s.checker.env().clone())) {
                 // The same call as in `vow check`.
-                let own = |file: u32| loaded.files.iter().any(|f| f.file == file && !f.library);
-                diags = vow_lower::check_whole(&state, &own, None);
+                let own = loaded.files.iter().filter(|f| !f.library).map(|f| f.file).collect();
+                diags = vow_lower::check_whole(vow_lower::Given { env: &state, own: Some(&own) }, None);
                 if diags.is_empty() {
                     let derived: Vec<&Derived> = stages.iter().flat_map(|s| &*s.report.derived).collect();
                     diags = program.rules.limits(&state, &|file| loaded.number(file), &derived);
