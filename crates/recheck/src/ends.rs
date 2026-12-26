@@ -96,7 +96,7 @@ pub(crate) fn check(g: &Globals, m: &Machine, f: &FnDecl, group: &[&FnDecl], cir
         let what = match t {
             Term::Loop { ends: Rounds::Unsaid, .. } => Some("a loop without a measure".to_string()),
             Term::Loop { ends: Rounds::Forever, .. } if f.ends == Ends::Always => Some("a loop that goes on for ever".to_string()),
-            Term::Global { name, .. } => match (group.iter().find(|o| o.name == *name), g.get(&**name).map(|g| &g.kind)) {
+            Term::Global { name, .. } => match (group.iter().find(|o| o.name == *name), g.get(name).map(|g| &g.kind)) {
                 (Some(o), _) if circle.iter().any(|c| c.name == o.name) && !bounded(o) => {
                     Some(format!("a call of `{name}` in a circle without a measure"))
                 }

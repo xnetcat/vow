@@ -12,7 +12,8 @@
 //! Not compared: the bodies of functions. The text that `derive` writes is compared like a file; that it is the
 //! right text for the type is for the reader of `vow expand`.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 
 use vow_core::builtins::*;
 use vow_core::{Arm, CtorDecl, DataDecl, Decl, Diag, Ends, FnDecl, FnKind, Link, Mult, Name, Param, Sort, Span, Term, TermRef};
@@ -32,6 +33,8 @@ pub struct Statements<'s> {
     all: HashMap<String, Statement<'s>>,
     unread: Vec<Unread>,
     pub(crate) known: Known,
+    /// The names that were looked for since [`Statements::start`].
+    asked: RefCell<BTreeSet<String>>,
 }
 
 /// Finds a checked declaration by its name, or by that of one of its constructors.
@@ -39,7 +42,7 @@ pub type Declared<'d> = &'d dyn Fn(&str) -> Option<&'d Decl>;
 
 impl Default for Statements<'_> {
     fn default() -> Self {
-        Statements { all: HashMap::new(), unread: Vec::new(), known: no_declarations() }
+        Statements { all: HashMap::new(), unread: Vec::new(), known: no_declarations(), asked: RefCell::default() }
     }
 }
 
@@ -74,20 +77,51 @@ impl<'s> Statements<'s> {
         self.all.get(name).map(|s| s.span)
     }
 
+    /// The statement of `name`. All that a comparison learns from the texts goes through here.
+    fn find(&self, name: &str) -> Option<&Statement<'s>> {
+        let mut asked = self.asked.borrow_mut();
+        if !asked.contains(name) {
+            asked.insert(name.to_string());
+        }
+        self.all.get(name)
+    }
+
+    /// Forgets what the comparisons so far have learned of the declarations. What they say of a file between two calls
+    /// of this depends on what the file says, on its declarations, on what `declared` answers and on the statements of
+    /// the names in [`Statements::asked`].
+    pub fn start(&self) {
+        self.known.replace(no_declarations().into_inner());
+        self.asked.take();
+    }
+
+    /// The names whose statements were looked for since [`Statements::start`], those that have none included.
+    pub fn asked(&self) -> BTreeSet<String> {
+        self.asked.borrow().clone()
+    }
+
+    /// The hash of all that each statement of the file number `file` says, but not of its place.
+    pub fn marks(&self, file: u32) -> Vec<(String, [u8; 32])> {
+        let of_file = self.all.values().filter(|s| s.span.file == file);
+        // `Debug` leaves nothing out.
+        let mut out: Vec<_> = of_file.map(|s| (s.name.clone(), vow_core::sha256::sha256(format!("{:?}", s.says).as_bytes()))).collect();
+        out.sort();
+        out
+    }
+
     pub(crate) fn says(&self, name: &str) -> Option<&Says<'s>> {
-        self.all.get(name).map(|s| &s.says)
+        self.find(name).map(|s| &s.says)
     }
 
     /// The declaration that says what `name` is. Only the type of the results of an `extern "C" proc` has another name.
     fn source<'n>(&self, name: &'n str) -> &'n str {
         match name.rsplit_once('.') {
-            Some((of, RESULT)) if !self.all.contains_key(name) => of,
+            Some((of, RESULT)) if self.find(name).is_none() => of,
             _ => name,
         }
     }
 
     fn service(&self, name: &str) -> Option<(&[Written<'s>], &[Operation<'s>])> {
-        match &self.all.get(name)?.says {
+        match &self.find(name)?.says {
             Says::Service { params, ops } => Some((params, ops)),
             _ => None,
         }
@@ -110,7 +144,7 @@ impl<'s> Statements<'s> {
         let mut wrong = Vec::new();
         let mut unsure = Vec::new();
         let mut look = |name: &str, span: Span, what: What<'_, 'p, 's>| {
-            let Some(s) = self.all.get(name) else {
+            let Some(s) = self.find(name) else {
                 if !self.unread.iter().any(|u| u.name == name) {
                     let msg = format!("`{name}` was checked, and no declaration of this name is in the file");
                     wrong.push(Diag::new(E_NO_STATEMENT, span, msg));
@@ -132,7 +166,7 @@ impl<'s> Statements<'s> {
             Decl::Fn(_) | Decl::Rec(_) => {
                 for f in decl.fns() {
                     // The real operation `S.op` of a service `S` is written in `S`.
-                    match f.name.rsplit_once('.').filter(|(of, _)| !self.all.contains_key(&*f.name) && self.service(of).is_some()) {
+                    match f.name.rsplit_once('.').filter(|(of, _)| self.find(&f.name).is_none() && self.service(of).is_some()) {
                         Some((of, op)) => look(of, f.span, &|l, _| l.real(f, of, op)),
                         None => look(&f.name, f.span, &|l, s| l.function(f, s)),
                     }
@@ -172,8 +206,13 @@ impl<'s> Statements<'s> {
 
     /// The declarations of the files that are not among the checked ones.
     pub fn missing(&self, declared: Declared) -> Vec<Diag> {
+        self.missing_of(declared, |_| true)
+    }
+
+    /// Those of the files whose numbers `of` accepts.
+    pub fn missing_of(&self, declared: Declared, of: impl Fn(u32) -> bool) -> Vec<Diag> {
         let mut out = Vec::new();
-        for s in self.all.values() {
+        for s in self.all.values().filter(|s| of(s.span.file)) {
             let real = match &s.says {
                 Says::Service { ops, .. } => ops.as_slice(),
                 _ => &[],
@@ -811,7 +850,7 @@ where
 
     /// Whether the declaration `name` is in the file of this statement.
     fn is_here(&self, name: &str) -> bool {
-        let of = |name: &str| self.all.all.get(name).map(|s| s.span.file == self.file);
+        let of = |name: &str| self.all.find(name).map(|s| s.span.file == self.file);
         of(name).or_else(|| of(name.rsplit_once('.')?.0)).unwrap_or(false)
     }
 
@@ -1121,9 +1160,9 @@ where
             }
         };
         let all = self.all;
-        all.all.get(name).and_then(of).or_else(|| self.of_results(name)).or_else(|| {
+        all.find(name).and_then(of).or_else(|| self.of_results(name)).or_else(|| {
             let (data, ctor) = name.rsplit_once('.')?;
-            let Says::Data { params, ctors, .. } = &all.all.get(data)?.says else { return None };
+            let Says::Data { params, ctors, .. } = &all.find(data)?.says else { return None };
             let fields = &ctors.iter().find(|(c, _)| *c == ctor)?.1;
             Some((params.iter().chain(fields).collect(), params.len(), None))
         })
@@ -1182,7 +1221,7 @@ where
     /// Whether a value of the type `name(..)` shows the arguments: of a data type or a builtin type, and of a `fn` that is
     /// another name for a type which shows all its parameters.
     fn shows_arguments(&self, name: &str) -> bool {
-        if matches!(self.all.all.get(name).map(|s| &s.says), Some(Says::Data { .. } | Says::BuiltinType { .. })) {
+        if matches!(self.all.find(name).map(|s| &s.says), Some(Says::Data { .. } | Says::BuiltinType { .. })) {
             return true;
         }
         // The body is not read a second time. It says here only what a call may leave out, and the arguments that were

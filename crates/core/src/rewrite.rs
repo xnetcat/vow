@@ -115,15 +115,15 @@ impl Taken<'_> {
     }
 }
 
+/// Whether `name` is a word of `text` that does not follow a `.`.
+fn mentions(text: &str, name: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(at, _)| !text[at + name.len()..].starts_with(word) && !text[..at].ends_with(|c| word(c) || c == '.'))
+}
+
 /// A name for the field `f` in a pattern around `inside`, places in `src`: `f`, or with a number when that is a variable there.
 fn binder(src: &str, f: &str, inside: &[Span]) -> String {
-    let word = |c: char| c.is_alphanumeric() || c == '_';
-    let used = |n: &str| {
-        inside
-            .iter()
-            .filter_map(|s| src.get(s.start as usize..s.end as usize))
-            .any(|t| t.match_indices(n).any(|(at, _)| !t[at + n.len()..].starts_with(word) && !t[..at].ends_with(|c| word(c) || c == '.')))
-    };
+    let used = |n: &str| inside.iter().filter_map(|s| src.get(s.start as usize..s.end as usize)).any(|t| mentions(t, n));
     let numbered = (1..).map(|i| format!("{f}{i}"));
     std::iter::once(f.to_string()).chain(numbered).find(|n| !used(n)).unwrap_or_default()
 }
@@ -248,22 +248,28 @@ impl New {
         if first {
             out.push_str(&format!("{{ let {} = {}; ", self.name, source(self.value)?));
         }
-        if old.is_none() {
-            let of = if first { self.name.clone() } else { source(self.value)? };
-            let names: Vec<String> = fields.iter().map(|f| binder(src, f.split(' ').next().unwrap_or(f), &self.new)).collect();
-            out.push_str(&format!("match {of} {{ {ctor}({}) => ", names.join(", ")));
-        }
-        out.push_str(call);
-        for (i, f) in fields.iter().enumerate() {
-            let value = match (f.split_once(' '), &old) {
+        let of = match old {
+            None if first => self.name.clone(),
+            None => source(self.value)?,
+            Some(_) => String::new(),
+        };
+        let mut values = Vec::new();
+        for f in fields {
+            values.push(match (f.split_once(' '), &old) {
                 (Some((_, "auto")), _) => "auto".to_string(),
                 (Some((_, new)), _) => source(*self.new.get(new.parse::<usize>().ok()?)?)?,
                 (None, Some(old)) => format!("{old}.{f}"),
                 (None, None) => binder(src, f, &self.new),
-            };
-            out.push_str(&format!("{}{value}", if i == 0 { "" } else { ", " }));
+            });
         }
-        out.push(')');
+        let values = values.join(", ");
+        if old.is_none() {
+            // An unused variable could have the name of a constructor, which a pattern may not have.
+            let name = |f: &&str| Some(binder(src, f.split(' ').next()?, &self.new)).filter(|n| mentions(&values, n));
+            let names: Vec<String> = fields.iter().map(|f| name(f).unwrap_or_else(|| "_".into())).collect();
+            out.push_str(&format!("match {of} {{ {ctor}({}) => ", names.join(", ")));
+        }
+        out.push_str(&format!("{call}{values})"));
         out.push_str(if old.is_none() { " }" } else { "" });
         out.push_str(if first { " }" } else { "" });
         Some(())
@@ -390,6 +396,11 @@ mod tests {
         assert_eq!(parts, "match l { l(items1, n, _) => L.l(items1, f(items, n), auto) }");
         assert_eq!(found("place\nl\tL.l(\titems\tn 0").as_deref(), Some("L.l(l.items, f(items, l.n))"));
         assert_eq!(found("value\nl\tL.l(\titems\tn 0").as_deref(), Some("{ let old = l; L.l(old.items, f(items, old.n)) }"));
+        // An old value that the new one does not use has no name: `n` could be a constructor.
+        let mut alone = Change::default();
+        alone.replace(0, src.len() as u32, 0, vec![Piece::New(of.clone())]).replace(new.start, new.end, 0, vec!["7".into()]);
+        let parts = apply(src, whole(src), &[&alone], &|_, _| Some("parts\nl\tL.l(\titems\tn 0".to_string()));
+        assert_eq!(parts.as_deref(), Some("match l { l(items1, _) => L.l(items1, 7) }"));
         // What it does not say is no text, and neither is a new value that is not there.
         assert_eq!(found("place"), None);
         assert_eq!(found("place\nl\tL.l(\tn 7"), None);

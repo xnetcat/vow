@@ -35,7 +35,8 @@ fn file(name: &str, text: &str) -> PathBuf {
 /// The status, the output and the errors of `vow query` in the directory of the files.
 fn query(args: &[&str]) -> (i32, String, String) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_vow"));
-    c.arg("query").args(args).current_dir(Path::new(env!("CARGO_TARGET_TMPDIR")).join("query")).env("VOW_CACHE_DIR", "/dev/null/none");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("query");
+    c.arg("query").args(args).current_dir(&dir).env("VOW_CACHE_DIR", dir.join("cache"));
     let out = c.output().expect("vow runs");
     let text = |b: Vec<u8>| String::from_utf8(b).expect("text");
     (out.status.code().expect("a status"), text(out.stdout), text(out.stderr))
