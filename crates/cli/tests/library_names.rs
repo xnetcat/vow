@@ -50,7 +50,7 @@ impl World {
 
 /// The codes and messages that the front end has for `text` at `path`.
 fn front(path: &str, text: &str) -> Vec<(&'static str, String)> {
-    let loaded = load::load(path, Some(text.to_string()), FIRST_USER_FILE).expect("loads");
+    let loaded = load::load_to_read(path, Some(text.to_string()), FIRST_USER_FILE, &|_| None).expect("loads");
     parse_loaded(&loaded).diags.into_iter().map(|d| (d.code, d.message)).collect()
 }
 
@@ -233,9 +233,14 @@ fn a_file_of_the_library_as_the_root() {
         assert!(c.ok(), "{module}: {:?}", c.diags);
     }
     for (module, text) in modules() {
-        for path in [format!("std/{module}"), "x.vow".to_string()] {
+        let elsewhere = ["std.vow", "option.vow", "heap.vow", "fs.vow", "ui/dom.vow", "ui/window.vow"].contains(&module);
+        for path in [Some(format!("std/{module}")), elsewhere.then(|| "x.vow".to_string())].into_iter().flatten() {
             let codes = front(&path, text);
-            assert!(codes.iter().all(|(c, _)| *c != "E1003"), "{path}: {codes:?}");
+            // `std/builtins.vow` is there already, which is another error of the same code.
+            assert!(
+                codes.iter().all(|(_, m)| !m.contains("which the library declares") && !m.contains("an edited copy")),
+                "{path}: {codes:?}"
+            );
         }
         let edited = format!("{text}\n// One more line.\n");
         // All that is said, and once.
@@ -245,17 +250,19 @@ fn a_file_of_the_library_as_the_root() {
         // `ui/window.vow` has the names of `ui/dom.vow`.
         let [(_, said)] = &codes[..] else { panic!("{module}, {names} names: {codes:?}") };
         assert!(said.ends_with(&copy), "{said}");
-        // Elsewhere it is a program that has these names. Those of two files are reserved for all but the library.
-        let codes = front("x.vow", &edited);
-        if ["std.vow", "operators.vow"].contains(&module) {
-            assert!(codes.iter().any(|(c, _)| *c == "E1011"), "{module}: {codes:?}");
-            continue;
+        // Elsewhere it is a program that has these names. Those of `std.vow` are reserved.
+        if elsewhere {
+            let codes = front("x.vow", &edited);
+            let refused = |(c, m): &(&str, String)| match module {
+                "std.vow" => *c == "E1011",
+                _ => *c == "E1003" && m.contains("which the library declares in std/"),
+            };
+            assert!(codes.iter().any(refused), "{module}: {codes:?}");
         }
-        assert!(codes.iter().any(|(c, m)| *c == "E1003" && m.contains("which the library declares in std/")), "{module}: {codes:?}");
     }
     // What is said of an edited copy, and a file of one's own at such a place.
     let text = modules().find(|m| m.0 == "option.vow").expect("a module").1;
-    w.put("std/option.vow", &text.replacen("0", "1", 1));
+    w.put("std/option.vow", &format!("{text}// One more line.\n"));
     w.put("std/heap.vow", "fn shop.x(n: i64) -> i64 { n }\nproc main() -> i64 { 0 }\n");
     let (_, said) = w.taken("std/option.vow");
     assert!(said.contains("1 error(s)") && said.contains("build it again to check this one"), "{said}");

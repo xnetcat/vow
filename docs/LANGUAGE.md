@@ -3111,7 +3111,7 @@ code is missing here):
 | `E0128` | The name of a constant in a pattern, which does not compare with it |
 | `E1001` | A name that is not a local or an earlier global |
 | `E1002` | `_` referenced or used where a real name is required |
-| `E1003` | A declaration name that is already declared |
+| `E1003` | A declaration name that is already declared, or that the library has |
 | `E1004` | Two constructors with the same name in one type |
 | `E1005` | Two binders with the same name in one match arm |
 | `E1006` | A zero-parameter fn or proc used other than as `f()` |
