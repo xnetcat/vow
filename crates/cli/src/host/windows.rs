@@ -10,6 +10,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 type Handle = *mut c_void;
 
 const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+const JOB_OBJECT_LIMIT_PROCESS_MEMORY: u32 = 0x100;
 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
 const DUPLICATE_SAME_ACCESS: u32 = 2;
 
@@ -32,6 +33,7 @@ extern "system" {
     fn CreateJobObjectW(security: *const c_void, name: *const u16) -> Handle;
     fn SetInformationJobObject(job: Handle, class: u32, limits: *const Limits, size: u32) -> i32;
     fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
+    fn TerminateJobObject(job: Handle, status: u32) -> i32;
     fn SetConsoleCtrlHandler(handler: Option<extern "system" fn(u32) -> i32>, add: i32) -> i32;
     fn GetCurrentProcess() -> Handle;
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
@@ -44,6 +46,11 @@ struct Job(OwnedHandle);
 
 impl Job {
     fn new() -> Option<Job> {
+        Job::with(Limits::default())
+    }
+
+    /// With these limits, too.
+    fn with(limits: Limits) -> Option<Job> {
         // SAFETY: the calls read `limits`, which has the layout and the size that they are told, and nothing else; a
         // handle that is not null is this function's own.
         unsafe {
@@ -52,7 +59,7 @@ impl Job {
                 return None;
             }
             let job = OwnedHandle::from_raw_handle(job);
-            let limits = Limits { flags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, ..Limits::default() };
+            let limits = Limits { flags: limits.flags | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, ..limits };
             let size = size_of::<Limits>() as u32;
             let set = SetInformationJobObject(job.as_raw_handle(), JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, &limits, size);
             (set != 0).then_some(Job(job))
@@ -101,6 +108,32 @@ pub const LIMITS_MEMORY: bool = false;
 
 /// Nothing to do before a test starts: its time is measured by `vow test`, and [`Watch`] ends it.
 pub fn limit(_command: &mut Command, _memory: u64, _seconds: u64) {}
+
+/// A process and what it starts: they end together, at the latest with this value, and each has at most so many bytes of memory. The
+/// system has no limit for a file.
+pub struct Group(Option<Job>);
+
+impl Group {
+    pub fn new(_command: &mut Command, memory: u64, _seconds: u64, _file: u64) -> Group {
+        let memory = usize::try_from(memory).unwrap_or(usize::MAX);
+        Group(Job::with(Limits { flags: JOB_OBJECT_LIMIT_PROCESS_MEMORY, memory: [memory, 0, 0, 0], ..Limits::default() }))
+    }
+
+    /// `child` is the process. What it started before this is not in the group: it has just begun.
+    pub fn started(&self, child: &Child) {
+        if let Some(job) = &self.0 {
+            job.add(child);
+        }
+    }
+
+    /// Ends all of them at once.
+    pub fn ask_to_end(&self, _child: &Child) {
+        if let Some(job) = &self.0 {
+            // SAFETY: the handle is open.
+            unsafe { TerminateJobObject(job.0.as_raw_handle(), 1) };
+        }
+    }
+}
 
 /// The stack of a program is a part of its file here, and nothing else is inherited.
 pub fn inherited_limits() -> [u64; 4] {
@@ -247,4 +280,76 @@ impl OneProcessor {
     }
 
     pub fn again(&mut self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read};
+    use std::time::{Duration, Instant};
+
+    const MEMORY: u64 = 1 << 30;
+    /// Longer than any of these tests.
+    const LONG: &str = "ping -n 600 127.0.0.1";
+
+    /// Starts `script` in a group, and waits until what it starts has said something.
+    fn started(script: &str) -> (Group, Child, impl BufRead) {
+        let mut c = Command::new("cmd");
+        c.args(["/d", "/c", script]).stdin(Stdio::null()).stdout(Stdio::piped());
+        let group = Group::new(&mut c, MEMORY, 0, 0);
+        let mut child = c.spawn().expect("cmd runs");
+        group.started(&child);
+        let mut out = BufReader::new(child.stdout.take().expect("a pipe"));
+        let mut said = String::new();
+        while !said.contains("127.0.0.1") {
+            assert!(out.read_line(&mut said).expect("text") > 0, "it ended: {said}");
+        }
+        (group, child, out)
+    }
+
+    /// The end of the pipe comes when nobody can write to it any more.
+    fn ends(mut out: impl Read) {
+        let start = Instant::now();
+        out.read_to_end(&mut Vec::new()).expect("read");
+        assert!(start.elapsed() < Duration::from_secs(300), "something of it still ran");
+    }
+
+    #[test]
+    fn a_group_ends_with_what_it_started() {
+        let (group, mut child, out) = started(LONG);
+        group.ask_to_end(&child);
+        assert!(!child.wait().expect("wait").success());
+        ends(out);
+        // The first process is gone, and what it left behind ends with the group.
+        let (group, mut child, out) = started(&format!("start /b {LONG}"));
+        child.wait().expect("wait");
+        drop(group);
+        ends(out);
+    }
+
+    /// The process of the next test, when that has started it.
+    #[test]
+    fn takes_memory() {
+        if std::env::var_os("VOW_TEST_TAKES").is_some() {
+            // By now it is in the group.
+            std::thread::sleep(Duration::from_secs(2));
+            let much = std::hint::black_box(vec![1u8; 600 << 20]);
+            println!("took {}", much.len());
+        }
+    }
+
+    #[test]
+    fn a_group_has_limited_memory() {
+        let took = |memory: u64| {
+            let mut c = Command::new(std::env::current_exe().expect("a name"));
+            c.args(["--exact", "host::tests::takes_memory", "--nocapture"]).env("VOW_TEST_TAKES", "1");
+            c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+            let group = Group::new(&mut c, memory, 0, 0);
+            let child = c.spawn().expect("it starts");
+            group.started(&child);
+            let out = child.wait_with_output().expect("wait");
+            String::from_utf8_lossy(&out.stdout).contains("took 629145600")
+        };
+        assert!(took(MEMORY) && !took(300 << 20));
+    }
 }

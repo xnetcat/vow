@@ -26,6 +26,7 @@ pub mod load;
 pub mod measure;
 pub mod order;
 pub mod pkg;
+pub mod pool;
 pub mod remember;
 pub mod render;
 pub mod say;
@@ -157,6 +158,7 @@ const TESTED: &[&str] = &[
     "sqlite/change.vow",
     "sqlite/define.vow",
     "sqlite/edit.vow",
+    "sqlite/moment.vow",
     "sqlite/page.vow",
     "sqlite/pager.vow",
     "sqlite/parse.vow",
@@ -287,6 +289,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("eq.vow", include_str!("../../../std/eq.vow")),
     ("vec.vow", include_str!("../../../std/vec.vow")),
     ("sort.vow", include_str!("../../../std/sort.vow")),
+    ("sorted.vow", include_str!("../../../std/sorted.vow")),
     ("list.vow", include_str!("../../../std/list.vow")),
     ("table.vow", include_str!("../../../std/table.vow")),
     ("map.vow", include_str!("../../../std/map.vow")),
@@ -363,6 +366,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("args.vow", include_str!("../../../std/args.vow")),
     ("regex.vow", include_str!("../../../std/regex.vow")),
     ("regextab.vow", include_str!("../../../std/regextab.vow")),
+    ("ntt.vow", include_str!("../../../std/ntt.vow")),
     ("bigint.vow", include_str!("../../../std/bigint.vow")),
     ("decimal.vow", include_str!("../../../std/decimal.vow")),
     ("csv.vow", include_str!("../../../std/csv.vow")),
@@ -459,6 +463,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("sqlite/pager.vow", include_str!("../../../std/sqlite/pager.vow")),
     ("sqlite/tree.vow", include_str!("../../../std/sqlite/tree.vow")),
     ("sqlite/parse.vow", include_str!("../../../std/sqlite/parse.vow")),
+    ("sqlite/moment.vow", include_str!("../../../std/sqlite/moment.vow")),
     ("sqlite/value.vow", include_str!("../../../std/sqlite/value.vow")),
     ("sqlite/code.vow", include_str!("../../../std/sqlite/code.vow")),
     ("sqlite/bind.vow", include_str!("../../../std/sqlite/bind.vow")),

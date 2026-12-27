@@ -45,7 +45,8 @@ jobs:
           components: clippy rustfmt
           cache: clippy
       - run: ci/format.sh
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # `--locked`: also that `Cargo.lock` is what the manifests ask for.
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
   test:
     name: test (${{ matrix.shard }}/5)

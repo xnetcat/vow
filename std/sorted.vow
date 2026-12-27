@@ -1,0 +1,1364 @@
+// Vectors in the order of their type. `import "std/sorted.vow";`
+//
+//     let v = sorted.vec(vec.push(vec.push(vec.new(i64), 3), 1));    // 1, 3
+//
+// The order is that of `std.Ord`. `sorted.vec(v)` gives the vector and `sorted.sort(v)` also the proof: a `sort.Sorted`, the same that
+// `sort.sorted` of std/sort.vow gives, so what follows from the one follows from the other. A type needs an `instance sorted.Order(D) {}`
+// beside its `std.Ord`. `i64`, `u8` to `u32`, `i8` to `i32`, `usize`, `Bool` and `Str` have one; `sorted.u64` is for `u64`.
+//
+// Numbers are not compared with each other. A few thousand of them go through two passes, each of which puts every number where the
+// count of those with a smaller digit says: from the vector to one buffer, to another, and back. The two digits are the highest bits in
+// which the numbers differ, and what they leave open is put in order afterwards. More than 32768 are parted by eight bits first, in
+// their place. So the memory for it is at most 512 KiB, however long the vector is. Fewer than 80 are compared.
+//
+// Equal numbers cannot be told apart, so this order is also the stable one. For values that are equal and different, `sort.stable` keeps
+// the order in which they stood, and `sorted.vec` does not.
+//
+// How the result is known to be right: each step keeps, for every number, how often it is in the vector (`sorted.many`). A pass writes
+// only to places that it has looked at and found empty, and if one is not, it stops with the vector as it was. From equal
+// counts follows a list of exchanges that leads from the old vector to the new one (`sorted.way`), and that is what `sort.Sorted` asks for.
+// The order itself is looked at in the end; if it were wrong, a heapsort would follow.
+
+import "std/sort.vow";
+import "std/vec.vow";
+import "std/eq.vow";
+import "std/i8.vow";
+import "std/i16.vow";
+import "std/i32.vow";
+import "std/u8.vow";
+import "std/u16.vow";
+import "std/u32.vow";
+import "std/u64.vow";
+import "std/usize.vow";
+
+fn sorted.one(b: Bool) -> i64 { if b { 1 } else { 0 } }
+
+fn sorted.one_same(ghost a: i64, ghost b: i64, ghost y: i64) -> sorted.one(a == y)
+  == sorted.one(b == y)
+  where a == b {
+  auto
+}
+
+fn sorted.same_at(ghost f: (i: i64) -> i64, ghost a: i64, ghost b: i64) -> f(a) == f(b)
+  where is: Eq(i64, a, b) {
+  ghost let e = eq.cong(i64, i64, f, a, b, is);
+  auto
+}
+
+// How many of the `k` places from `lo` on have the number `y`.
+fn sorted.many(f: (i: i64) -> i64, lo: i64, k: i64, y: i64) -> i64 decreases k {
+  if 0 < k { sorted.many(f, lo, k - 1, y) +% sorted.one(f(lo +% k -% 1) == y) } else { 0 }
+}
+
+// One place more.
+fn sorted.many_next(
+  ghost f: (i: i64) -> i64, ghost lo: i64, ghost k: i64, ghost y: i64
+) -> sorted.many(f, lo, k + 1, y) == sorted.many(f, lo, k, y) + sorted.one(f(lo + k) == y)
+  where 0 <= k, k <= 1099511627776 {
+  ghost let _ = sorted.many.unfold(f, lo, k + 1, y);
+  ghost let _ = eq.cong(i64, i64, fn(j) => sorted.many(f, lo, j, y), k + 1 - 1, k, auto);
+  ghost let _ = sorted.same_at(f, lo + (k + 1) - 1, lo + k);
+  auto
+}
+
+fn sorted.many_in(ghost f: (i: i64) -> i64, ghost lo: i64, k: i64, ghost y: i64) -> 0
+  <= sorted.many(f, lo, k, y) && sorted.many(f, lo, k, y) <= k
+  where 0 <= k decreases k {
+  ghost let _ = sorted.many.unfold(f, lo, k, y);
+  if 0 < k {
+    ghost let _ = sorted.many_in(f, lo, k - 1, y);
+    auto
+  } else {
+    auto
+  }
+}
+
+fn sorted.many_same(
+  ghost f: (i: i64) -> i64, ghost g: (i: i64) -> i64, ghost lo: i64, k: i64, ghost y: i64,
+  ghost same: (ghost i: i64, ghost a: lo <= i, ghost b: i < lo + k) -> f(i) == g(i)
+) -> sorted.many(f, lo, k, y) == sorted.many(g, lo, k, y)
+  where 0 <= lo, lo <= 1099511627776, k <= 1099511627776 decreases k {
+  ghost let _ = sorted.many.unfold(f, lo, k, y);
+  ghost let _ = sorted.many.unfold(g, lo, k, y);
+  if 0 < k {
+    ghost let _ = sorted.many_same(
+      f, g, lo, k - 1, y, fn(ghost i, ghost a, ghost b) => same(i, a, auto)
+    );
+    ghost let _ = same(lo + k - 1, auto, auto);
+    auto
+  } else {
+    auto
+  }
+}
+
+// `g` is `f` with `x` at `p`.
+fn sorted.many_set(
+  ghost f: (i: i64) -> i64, ghost g: (i: i64) -> i64, lo: i64, k: i64, ghost y: i64, p: i64,
+  ghost x: i64, ghost there: g(p) == x,
+  ghost other: (ghost i: i64, ghost ne: !(i == p)) -> f(i) == g(i)
+) -> sorted.many(g, lo, k, y)
+  == sorted.many(f, lo, k, y) - sorted.one(f(p) == y) + sorted.one(x == y)
+  where 0 <= lo, lo <= 1099511627776, k <= 1099511627776, lo <= p, p < lo + k decreases k {
+  ghost let _ = sorted.many.unfold(f, lo, k, y);
+  ghost let _ = sorted.many.unfold(g, lo, k, y);
+  if 0 < k {
+    if p == lo + k - 1 with e {
+      ghost let _ = sorted.many_same(
+        f, g, lo, k - 1, y, fn(ghost i, ghost a, ghost b) => other(i, auto)
+      );
+      ghost let u: f(lo + k - 1) == f(p) = sorted.same_at(f, lo + k - 1, p);
+      ghost let w: g(lo + k - 1) == g(p) = sorted.same_at(g, lo + k - 1, p);
+      auto
+    } else {
+      ghost let _ = sorted.many_set(f, g, lo, k - 1, y, p, x, there, other);
+      ghost let _ = other(lo + k - 1, auto);
+      auto
+    }
+  } else {
+    auto
+  }
+}
+
+fn sorted.many_all(
+  ghost f: (i: i64) -> i64, ghost lo: i64, k: i64, ghost y: i64, ghost z: i64,
+  ghost all: (ghost i: i64, ghost a: lo <= i, ghost b: i < lo + k) -> f(i) == z
+) -> sorted.many(f, lo, k, y) == (if z == y { k } else { 0 })
+  where 0 <= lo, lo <= 1099511627776, 0 <= k, k <= 1099511627776 decreases k {
+  ghost let _ = sorted.many.unfold(f, lo, k, y);
+  if 0 < k {
+    ghost let _ = sorted.many_all(
+      f, lo, k - 1, y, z, fn(ghost i, ghost a, ghost b) => all(i, a, auto)
+    );
+    ghost let _ = all(lo + k - 1, auto, auto);
+    auto
+  } else {
+    auto
+  }
+}
+
+// ----- Places of vectors and arrays, for all numbers -----
+
+fn sorted.look(ghost T: Type, to: (x: T) -> i64, ref v: vec.Vec(T), i: i64) -> i64 {
+  if 0 <= i && i < vec.len(v) { to(v[i]) } else { 0 }
+}
+fn sorted.see(ghost T: Type, to: (x: T) -> i64, n: i64, ref a: Array(T, n), i: i64) -> i64 {
+  if 0 <= i && i < n { to(a[i]) } else { 0 }
+}
+
+fn sorted.look_is(
+  ghost T: Type, to: (x: T) -> i64, ghost v: vec.Vec(T), ghost i: i64
+) -> sorted.look(T, to, v, i) == to(vec.at(v, i))
+  where 0 <= i, i < vec.len(v) {
+  auto
+}
+
+fn sorted.look_set(
+  ghost T: Type, to: (x: T) -> i64, ghost v: vec.Vec(T), ghost p: i64, ghost x: T
+) -> sorted.look(T, to, vec.set(v, p, x), p) == to(x)
+  where 0 <= p, p < vec.len(v) {
+  ghost let l = vec.len_put(T, v, p, x);
+  ghost let a = vec.at_put_same(T, v, p, x);
+  ghost let _ = vec.set_is(T, v, p, x);
+  auto
+}
+fn sorted.look_put(
+  ghost T: Type, to: (x: T) -> i64, ref v: vec.Vec(T), ghost p: i64, ghost x: T, j: i64
+) -> sorted.look(T, to, v, j) == sorted.look(T, to, vec.swap(v, p, x).rest, j)
+  where 0 <= p, p < vec.len(v), !(j == p) {
+  ghost let l = vec.len_put(T, v, p, x);
+  if 0 <= j && j < vec.len(v) with h {
+    ghost let a = vec.at_put_other(T, v, p, x, auto, auto, j);
+    auto
+  } else {
+    auto
+  }
+}
+// Equal vectors have equal numbers.
+fn sorted.look_eq(
+  ghost T: Type, to: (x: T) -> i64, ghost v: vec.Vec(T), ghost w: vec.Vec(T),
+  ghost is: Eq(vec.Vec(T), v, w), ghost j: i64
+) -> sorted.look(T, to, v, j) == sorted.look(T, to, w, j) {
+  ghost let e = eq.cong(
+    vec.Vec(T), i64, fn(ref z: vec.Vec(T)) => sorted.look(T, to, z, j), v, w, is
+  );
+  auto
+}
+fn sorted.look_else(
+  ghost T: Type, to: (x: T) -> i64, ref v: vec.Vec(T), ghost p: i64, ghost x: T, j: i64
+) -> sorted.look(T, to, v, j) == sorted.look(T, to, vec.set(v, p, x), j)
+  where 0 <= p, p < vec.len(v), !(j == p) {
+  ghost let a = sorted.look_put(T, to, v, p, x, j);
+  ghost let b = sorted.look_eq(
+    T, to, vec.set(v, p, x), vec.swap(v, p, x).rest, vec.set_is(T, v, p, x), j
+  );
+  auto
+}
+fn sorted.see_set(
+  ghost T: Type, to: (x: T) -> i64, ghost n: i64, ghost a: Array(T, n), ghost p: i64, ghost x: T
+) -> sorted.see(T, to, n, Array.set(a, p, x), p) == to(x)
+  where 0 <= p, p < n {
+  auto
+}
+fn sorted.see_else(
+  ghost T: Type, to: (x: T) -> i64, n: i64, ghost a: Array(T, n), ghost p: i64, ghost x: T, j: i64
+) -> sorted.see(T, to, n, a, j) == sorted.see(T, to, n, Array.set(a, p, x), j)
+  where 0 <= p, p < n, !(j == p) {
+  if 0 <= j && j < n { auto } else { auto }
+}
+
+// ----- From equal numbers of everything to a list of exchanges -----
+
+fn sorted.exchange_is(
+  ghost T: Type, to: (x: T) -> i64, ghost v: vec.Vec(T), ghost i: i64, ghost j: i64,
+  ghost ilo: 0 <= i, ghost ihi: i < vec.len(v), ghost jlo: 0 <= j, ghost jhi: j < vec.len(v),
+  ghost jhi2: j < vec.len(vec.set(v, i, vec.at(v, j)))
+) -> Eq(
+  vec.Vec(T), vec.exchange(v, i, j),
+  vec.set(T, vec.set(v, i, vec.at(v, j)), j, vec.at(v, i), jlo, jhi2)
+) {
+  ghost let l = vec.len_put(T, v, i, vec.at(v, j), ilo, ihi);
+  ghost let a = vec.exchange_is(T, v, i, j, ilo, ihi, jlo, jhi);
+  ghost let b = vec.set_is(T, v, i, vec.at(v, j), ilo, ihi);
+  ghost let c = vec.set_is(T, vec.set(v, i, vec.at(v, j)), j, vec.at(v, i), jlo, jhi2);
+  auto
+}
+
+fn sorted.exchange_look(
+  ghost T: Type, to: (x: T) -> i64, ref v: vec.Vec(T), i: i64, j: i64, k: i64
+) -> sorted.look(T, to, vec.exchange(v, i, j), k) == sorted.look(T, to, v, sort.other(i, j, k))
+  where 0 <= i, i < vec.len(v), 0 <= j, j < vec.len(v) {
+  ghost let l = vec.len_set(T, v, i, vec.at(v, j));
+  ghost let is = sorted.exchange_is(T, to, v, i, j);
+  ghost let gone = sorted.look_eq(
+    T, to, vec.exchange(v, i, j), vec.set(vec.set(v, i, vec.at(v, j)), j, vec.at(v, i)), is, k
+  );
+  ghost let vj = sorted.look_is(T, to, v, j);
+  ghost let vi = sorted.look_is(T, to, v, i);
+  if k == j {
+    ghost let _ = sorted.look_set(T, to, vec.set(v, i, vec.at(v, j)), j, vec.at(v, i));
+    ghost let _ = sorted.same_at(
+      fn(a) => sorted.look(T, to, vec.set(vec.set(v, i, vec.at(v, j)), j, vec.at(v, i)), a), k, j
+    );
+    ghost let _ = sorted.same_at(fn(a) => sorted.look(T, to, v, a), sort.other(i, j, k), i);
+    auto
+  } else {
+    ghost let _ = sorted.look_else(T, to, vec.set(v, i, vec.at(v, j)), j, vec.at(v, i), k);
+    if k == i {
+      ghost let _ = sorted.look_set(T, to, v, i, vec.at(v, j));
+      ghost let _ = sorted.same_at(
+        fn(a) => sorted.look(T, to, vec.set(v, i, vec.at(v, j)), a), k, i
+      );
+      ghost let _ = sorted.same_at(fn(a) => sorted.look(T, to, v, a), sort.other(i, j, k), j);
+      auto
+    } else {
+      ghost let _ = sorted.look_else(T, to, v, i, vec.at(v, j), k);
+      ghost let _ = sorted.same_at(fn(a) => sorted.look(T, to, v, a), sort.other(i, j, k), k);
+      auto
+    }
+  }
+}
+
+fn sorted.exchange_len(
+  ghost T: Type, to: (x: T) -> i64, ghost v: vec.Vec(T), ghost i: i64, ghost j: i64
+) -> vec.len(vec.exchange(v, i, j)) == vec.len(v)
+  where 0 <= i, i < vec.len(v), 0 <= j, j < vec.len(v) {
+  ghost let _ = vec.len_exchange(T, v, i, j);
+  auto
+}
+
+// An exchange leaves as many of each number.
+fn sorted.exchange_many(
+  ghost T: Type, to: (x: T) -> i64, ref v: vec.Vec(T), i: i64, j: i64, k: i64, ghost y: i64
+) -> sorted.many(fn(a) => sorted.look(T, to, vec.exchange(v, i, j), a), 0, k, y)
+  == sorted.many(fn(a) => sorted.look(T, to, v, a), 0, k, y)
+  where 0 <= i, i < k, 0 <= j, j < k, k <= vec.len(v), k <= 1099511627776 {
+  ghost let x: i64 = sorted.look(T, to, v, i);
+  ghost let z: i64 = sorted.look(T, to, v, j);
+  // First only `i` changes.
+  ghost let f: (a: i64) -> i64 = fn(a) => sorted.look(T, to, v, a);
+  ghost let g: (a: i64) -> i64 = fn(a) => if a == i { z } else { sorted.look(T, to, v, a) };
+  ghost let h: (a: i64) -> i64 = fn(a) => sorted.look(T, to, vec.exchange(v, i, j), a);
+  ghost let one = sorted.many_set(f, g, 0, k, y, i, z, auto, fn(ghost a, ghost ne) => auto);
+  ghost let at = sorted.exchange_look(T, to, v, i, j, j);
+  ghost let _ = sorted.same_at(fn(a) => sorted.look(T, to, v, a), sort.other(i, j, j), i);
+  ghost let gj: g(j) == z = if i == j { auto } else { auto };
+  ghost let two = sorted.many_set(g, h, 0, k, y, j, x, auto, fn(ghost a, ghost ne) => {
+    ghost let _ = sorted.exchange_look(T, to, v, i, j, a);
+    ghost let _: sorted.look(T, to, v, sort.other(i, j, a)) == g(a) = if a == i {
+      ghost let _ = sorted.same_at(fn(b) => sorted.look(T, to, v, b), sort.other(i, j, a), j);
+      auto
+    } else {
+      ghost let _ = sorted.same_at(fn(b) => sorted.look(T, to, v, b), sort.other(i, j, a), a);
+      auto
+    };
+    auto
+  });
+  auto
+}
+
+type sorted.Found(f: (i: i64) -> i64, k: i64, y: i64) {
+  at(p: i64, ghost lo: 0 <= p, ghost hi: p < k, ghost is: f(p) == y),
+}
+
+fn sorted.find(f: (i: i64) -> i64, k: i64, y: i64) -> sorted.Found(f, k, y)
+  where 0 <= k, some: 0 < sorted.many(f, 0, k, y) decreases k {
+  ghost let _ = sorted.many.unfold(f, 0, k, y);
+  if 0 < k {
+    if f(k - 1) == y with h {
+      sorted.Found.at(f, k, y, k - 1)
+    } else {
+      let at(p) = sorted.find(f, k - 1, y);
+      sorted.Found.at(f, k, y, p)
+    }
+  } else {
+    sorted.Found.at(f, k, y, 0)
+  }
+}
+
+// Two values with the same number are the same.
+fn sorted.Alone(T: Type, to: (x: T) -> i64) -> Type {
+  (ghost a: T, ghost b: T, ghost is: to(a) == to(b)) -> Eq(T, a, b)
+}
+
+fn sorted.same_all(
+  ghost T: Type, to: (x: T) -> i64, ghost alone: sorted.Alone(T, to), ghost v: vec.Vec(T),
+  ghost w: vec.Vec(T), ghost len: Eq(i64, vec.len(v), vec.len(w)),
+  ghost all: (ghost i: i64) -> sorted.look(T, to, v, i) == sorted.look(T, to, w, i)
+) -> Eq(vec.Vec(T), v, w) {
+  vec.ext(T, v, w, len, fn(ghost i, ghost lo, ghost hi, ghost hi2) => {
+    ghost let _ = all(i);
+    ghost let _ = sorted.look_is(T, to, v, i);
+    ghost let _ = sorted.look_is(T, to, w, i);
+    alone(vec.at(T, v, i, lo, hi), vec.at(T, w, i, lo, hi2), auto)
+  })
+}
+
+// The exchanges that make `w` of `v`.
+type sorted.Way(T: Type, to: (x: T) -> i64, v: vec.Vec(T), w: vec.Vec(T)) {
+  way(ghost s: sort.Swaps, ghost is: Eq(vec.Vec(T), sort.apply(sort.exchange(T), v, s), w)),
+}
+
+// The same exchange again.
+fn sorted.exchange_back(
+  ghost T: Type, to: (x: T) -> i64, ghost alone: sorted.Alone(T, to), ghost w: vec.Vec(T),
+  ghost p: i64, ghost q: i64, ghost u: vec.Vec(T), ghost ulen: Eq(i64, vec.len(u), vec.len(w)),
+  ghost plo: 0 <= p, ghost phi: p < vec.len(w), ghost qlo: 0 <= q, ghost qhi: q < vec.len(w),
+  ghost is: Eq(vec.Vec(T), u, vec.exchange(w, p, q))
+) -> Eq(vec.Vec(T), sort.exchange(T, u, p, q), w) {
+  ghost let a: Eq(vec.Vec(T), sort.exchange(T, u, p, q), vec.exchange(u, p, q)) = auto;
+  ghost let l = sorted.exchange_len(T, to, u, p, q);
+  ghost let b: Eq(vec.Vec(T), vec.exchange(u, p, q), w) = sorted.same_all(
+    T, to, alone, vec.exchange(u, p, q), w, auto, fn(ghost i) => {
+      ghost let _ = sorted.exchange_look(T, to, u, p, q, i);
+      ghost let _ = sorted.exchange_look(T, to, w, p, q, sort.other(p, q, i));
+      ghost let _ = sorted.look_eq(T, to, u, vec.exchange(w, p, q), is, sort.other(p, q, i));
+      ghost let _ = sorted.same_at(
+        fn(b) => sorted.look(T, to, w, b), sort.other(p, q, sort.other(p, q, i)), i
+      );
+      auto
+    },
+  );
+  eq.trans(vec.Vec(T), sort.exchange(T, u, p, q), vec.exchange(u, p, q), w, a, b)
+}
+
+fn sorted.way(
+  ghost T: Type, to: (x: T) -> i64, ghost alone: sorted.Alone(T, to), ref v: vec.Vec(T),
+  ref w: vec.Vec(T), k: i64, ghost vlen: k <= vec.len(v),
+  ghost len: Eq(i64, vec.len(v), vec.len(w)),
+  ghost rest: (ghost i: i64, ghost lo: k <= i)
+    -> sorted.look(T, to, v, i) == sorted.look(T, to, w, i),
+  ghost counts: (ghost y: i64)
+    -> sorted.many(fn(a) => sorted.look(T, to, v, a), 0, k, y)
+      == sorted.many(fn(a) => sorted.look(T, to, w, a), 0, k, y),
+) -> sorted.Way(T, to, v, w)
+  where 0 <= k, k <= 1099511627776 decreases k {
+  if 0 < k {
+    ghost let y: i64 = sorted.look(T, to, v, k - 1);
+    ghost let _ = sorted.many.unfold(fn(a) => sorted.look(T, to, v, a), 0, k, y);
+    ghost let _ = sorted.many_in(fn(a) => sorted.look(T, to, v, a), 0, k - 1, y);
+    ghost let _ = counts(y);
+    ghost let f = sorted.find(fn(a) => sorted.look(T, to, w, a), k, y);
+    ghost let p: i64 = f.p;
+    ghost let lo: 0 <= p = f.lo;
+    ghost let hi: p < k = f.hi;
+    ghost let u: vec.Vec(T) = vec.exchange(w, p, k - 1);
+    ghost let ul: vec.len(u) == vec.len(w) = sorted.exchange_len(T, to, w, p, k - 1);
+    ghost let last: sorted.look(T, to, u, k - 1) == y = {
+      ghost let _ = sorted.exchange_look(T, to, w, p, k - 1, k - 1);
+      ghost let _ = sorted.same_at(
+        fn(b) => sorted.look(T, to, w, b), sort.other(p, k - 1, k - 1), p
+      );
+      ghost let _ = f.is;
+      auto
+    };
+    ghost let r = sorted.way(
+      T, to, alone, v, u, k - 1, auto, auto, fn(ghost i, ghost at) => {
+        if i == k - 1 {
+          ghost let _ = sorted.same_at(fn(b) => sorted.look(T, to, u, b), i, k - 1);
+          ghost let _ = sorted.same_at(fn(b) => sorted.look(T, to, v, b), i, k - 1);
+          auto
+        } else {
+          ghost let _ = rest(i, auto);
+          ghost let _ = sorted.exchange_look(T, to, w, p, k - 1, i);
+          ghost let _ = sorted.same_at(
+            fn(b) => sorted.look(T, to, w, b), sort.other(p, k - 1, i), i
+          );
+          auto
+        }
+      },
+      fn(ghost z) => {
+        ghost let _ = counts(z);
+        ghost let _ = sorted.exchange_many(T, to, w, p, k - 1, k, z);
+        ghost let _ = sorted.many.unfold(fn(a) => sorted.look(T, to, v, a), 0, k, z);
+        ghost let _ = sorted.many.unfold(fn(a) => sorted.look(T, to, u, a), 0, k, z);
+        ghost let _ = sorted.same_at(fn(b) => sorted.look(T, to, u, b), 0 + k - 1, k - 1);
+        ghost let _ = sorted.same_at(fn(b) => sorted.look(T, to, v, b), 0 + k - 1, k - 1);
+        auto
+      },
+    );
+    sorted.Way.way(
+      T, to, v, w, sort.Swaps.then(r.s, p, k - 1),
+      eq.trans(
+        vec.Vec(T), sort.exchange(T, sort.apply(sort.exchange(T), v, r.s), p, k - 1),
+        sort.exchange(T, u, p, k - 1), w,
+        eq.cong(
+          vec.Vec(T), vec.Vec(T), fn(z) => sort.exchange(T, z, p, k - 1),
+          sort.apply(sort.exchange(T), v, r.s), u, r.is
+        ),
+        sorted.exchange_back(
+          T, to, alone, w, p, k - 1, u, auto, auto, auto, auto, auto, refl(vec.Vec(T), u)
+        ),
+      ),
+    )
+  } else {
+    sorted.Way.way(
+      T, to, v, w, sort.Swaps.start,
+      sorted.same_all(
+        T, to, alone, v, w, len, fn(ghost i) => if 0 <= i { rest(i, auto) } else { auto }
+      ),
+    )
+  }
+}
+
+// ----- What runs -----
+
+// `n` numbers that are those of `from` in some order.
+type sorted.Kept(T: Type, to: (x: T) -> i64, from: vec.Vec(T), n: i64) : Own {
+  kept(
+    v: vec.Vec(T), ghost len: vec.len(v) == n,
+    ghost same: (ghost y: i64)
+      -> sorted.many(fn(a) => sorted.look(T, to, v, a), 0, n, y)
+        == sorted.many(fn(a) => sorted.look(T, to, from, a), 0, n, y),
+  ),
+}
+
+// How many bits a number without a sign has.
+fn sorted.width(x: i64, w: i64) -> i64 where 0 <= w decreases 64 - w {
+  if w < 64 && !(i64.shr_u(x, w) == 0) { sorted.width(x, w + 1) } else { w }
+}
+
+type sorted.Ends { ends(least: i64, most: i64) }
+
+fn sorted.ends(
+  ghost T: Type, to: (x: T) -> i64, ref v: vec.Vec(T), i: i64, hi: i64, a: i64, b: i64
+) -> sorted.Ends
+  where 0 <= i, hi <= vec.len(v) decreases hi - i {
+  if i < hi {
+    let x = to(v[i]);
+    sorted.ends(T, to, v, i + 1, hi, if x < a { x } else { a }, if b < x { x } else { b })
+  } else {
+    sorted.Ends.ends(a, b)
+  }
+}
+
+// ----- Exchanges -----
+
+fn sorted.exchange(
+  ghost T: Type, to: (x: T) -> i64, ghost from: vec.Vec(T), n: i64, s: sorted.Kept(T, to, from, n),
+  i: i64, j: i64
+) -> sorted.Kept(T, to, from, n)
+  where 0 <= i, i < n, 0 <= j, j < n, n <= 1099511627776 {
+  let kept(v, len, same) = s;
+  sorted.Kept.kept(
+    T, to, from, n, vec.exchange(v, i, j), {
+      ghost let _ = sorted.exchange_len(T, to, v, i, j);
+      auto
+    },
+    fn(ghost y) => {
+      ghost let _ = same(y);
+      ghost let _ = sorted.exchange_many(T, to, v, i, j, n, y);
+      auto
+    },
+  )
+}
+
+// ----- Counting -----
+
+fn sorted.digit(x: i64, min: i64, s: i64, z: i64) -> i64 { i64.and(i64.shr_u(x -% min, s), z -% 1) }
+
+fn sorted.clear(ghost z: i64, c: Array(i64, z), i: i64, m: i64) -> Array(i64, z)
+  where 0 <= i, m <= z decreases m - i {
+  if i < m { sorted.clear(Array.set(c, i, 0), i + 1, m) } else { c }
+}
+
+fn sorted.starts(ghost z: i64, c: Array(i64, z), i: i64, m: i64, at: i64) -> Array(i64, z)
+  where 0 <= i, m <= z decreases m - i {
+  if i < m {
+    let k = c[i];
+    sorted.starts(Array.set(c, i, at), i + 1, m, at +% k)
+  } else {
+    c
+  }
+}
+
+type sorted.Two(z: i64) : Own { two(a: Array(i64, z), b: Array(i64, z)) }
+
+// How often each value of two digits comes.
+fn sorted.count(
+  ghost T: Type, to: (x: T) -> i64, ghost z: i64, ref v: vec.Vec(T), i: i64, hi: i64, min: i64,
+  s: i64, t: i64, mask: i64, a: Array(i64, z), b: Array(i64, z)
+) -> sorted.Two(z)
+  where 0 <= i, hi <= vec.len(v), 0 <= mask, mask < z decreases hi - i {
+  if i < hi {
+    let x = to(v[i]) -% min;
+    let d = i64.and(i64.shr_u(x, s), mask);
+    let e = i64.and(i64.shr_u(x, t), mask);
+    let m = a[d];
+    let k = b[e];
+    sorted.count(
+      T, to, z, v, i + 1, hi, min, s, t, mask, Array.set(a, d, m +% 1), Array.set(b, e, k +% 1)
+    )
+  } else {
+    sorted.Two.two(a, b)
+  }
+}
+
+// ----- From one place to another -----
+
+// The first `k` places of `b` have the numbers that `f` has at the `k` places from `lo` on, and the others are 0. Or two came to one place.
+type sorted.Out(
+  T: Type, to: (x: T) -> i64, e: T, m: i64, z: i64, f: (i: i64) -> i64, lo: i64, k: i64
+) : Own {
+  out(
+    b: Array(T, m), c: Array(i64, z),
+    ghost same: (ghost y: i64)
+      -> sorted.many(fn(a) => sorted.see(T, to, m, b, a), 0, k, y) == sorted.many(f, lo, k, y),
+    ghost rest: (ghost j: i64, ghost at: k <= j, ghost end: j < m)
+      -> sorted.see(T, to, m, b, j) == to(e),
+  ),
+  stuck(b: Array(T, m), c: Array(i64, z)),
+}
+
+// Reads a number of what is sorted.
+fn sorted.Read(T: Type, C: Own, size: (c: C) -> i64) -> Type {
+  (ref c: C, i: i64, ghost lo: 0 <= i, ghost hi: i < size(c)) -> T
+}
+
+// Puts the numbers from `lo + i` to `lo + k` where `c` says, each on a place that has a 0.
+fn sorted.deal(
+  ghost T: Type, to: (x: T) -> i64, e: T, ghost C: Own, ghost size: (c: C) -> i64,
+  read: sorted.Read(T, C, size), ref c: C, ghost f: (i: i64) -> i64, lo: i64, i: i64, k: i64,
+  min: i64, s: i64, mask: i64, ghost m: i64, ghost z: i64, b: Array(T, m), at: Array(i64, z),
+  ghost is: (ghost j: i64, ghost a: 0 <= j, ghost b: j < size(c)) -> to(read(c, j, a, b)) == f(j),
+  ghost same: (ghost y: i64)
+    -> sorted.many(fn(a) => sorted.see(T, to, m, b, a), 0, k, y) + (if to(e) == y { i } else { 0 })
+      == sorted.many(f, lo, i, y) + (if to(e) == y { k } else { 0 }),
+  ghost rest: (ghost j: i64, ghost a: k <= j, ghost end: j < m)
+    -> sorted.see(T, to, m, b, j) == to(e),
+) -> sorted.Out(T, to, e, m, z, f, lo, k)
+  where 0 <= lo, 0 <= i, i <= k, k <= m, k <= 1099511627776, lo <= 1099511627776, lo + k <= size(c),
+    0 <= mask, mask < z decreases k - i {
+  if i < k {
+    let x = read(c, lo + i, auto, auto);
+    let d = i64.and(i64.shr_u(to(x) -% min, s), mask);
+    let p = at[d];
+    if 0 <= p && p < k {
+      if to(b[p]) == to(e) {
+        sorted.deal(
+          T, to, e, C, size, read, c, f, lo, i + 1, k, min, s, mask, m, z, Array.set(b, p, x),
+          Array.set(at, d, p + 1), is, fn(ghost y) => {
+            ghost let _ = same(y);
+            ghost let _ = sorted.many_set(
+              fn(a) => sorted.see(T, to, m, b, a),
+              fn(a) => sorted.see(T, to, m, Array.set(b, p, x), a), 0, k, y, p, to(x),
+              sorted.see_set(T, to, m, b, p, x),
+              fn(ghost j, ghost ne) => sorted.see_else(T, to, m, b, p, x, j)
+            );
+            ghost let _ = sorted.many_next(f, lo, i, y);
+            ghost let _ = is(lo + i, auto, auto);
+            ghost let _: sorted.see(T, to, m, b, p) == to(e) = auto;
+            auto
+          },
+          fn(ghost j, ghost a, ghost end) => {
+            ghost let _ = rest(j, a, end);
+            ghost let _ = sorted.see_else(T, to, m, b, p, x, j);
+            auto
+          },
+        )
+      } else {
+        sorted.Out.stuck(T, to, e, m, z, f, lo, k, b, at)
+      }
+    } else {
+      sorted.Out.stuck(T, to, e, m, z, f, lo, k, b, at)
+    }
+  } else {
+    sorted.Out.out(
+      T, to, e, m, z, f, lo, k, b, at, fn(ghost y) => {
+        ghost let _ = same(y);
+        auto
+      },
+      rest
+    )
+  }
+}
+
+// Places that all have `e`.
+type sorted.Clean(T: Type, to: (x: T) -> i64, e: T, m: i64) : Own {
+  clean(
+    b: Array(T, m),
+    ghost all: (ghost j: i64, ghost a: 0 <= j, ghost end: j < m)
+      -> sorted.see(T, to, m, b, j) == to(e),
+  ),
+}
+
+fn sorted.zero(
+  ghost T: Type, to: (x: T) -> i64, e: T, ghost m: i64, b: Array(T, m), i: i64, k: i64,
+  ghost below: (ghost j: i64, ghost at: 0 <= j, ghost a: j < i)
+    -> sorted.see(T, to, m, b, j) == to(e),
+  ghost above: (ghost j: i64, ghost a: k <= j, ghost end: j < m)
+    -> sorted.see(T, to, m, b, j) == to(e),
+) -> sorted.Clean(T, to, e, m)
+  where 0 <= i, k <= m decreases k - i {
+  if i < k {
+    sorted.zero(
+      T, to, e, m, Array.set(b, i, e), i + 1, k, fn(ghost j, ghost at, ghost a) => if j == i {
+        ghost let _ = sorted.see_set(T, to, m, b, i, e);
+        ghost let _ = sorted.same_at(fn(h) => sorted.see(T, to, m, Array.set(b, i, e), h), j, i);
+        auto
+      } else {
+        ghost let _ = below(j, at, auto);
+        ghost let _ = sorted.see_else(T, to, m, b, i, e, j);
+        auto
+      },
+      fn(ghost j, ghost a, ghost end) => {
+        ghost let _ = above(j, a, end);
+        ghost let _ = sorted.see_else(T, to, m, b, i, e, j);
+        auto
+      },
+    )
+  } else {
+    sorted.Clean.clean(
+      T, to, e, m, b,
+      fn(ghost j, ghost a, ghost end) => if j < i { below(j, a, auto) } else { above(j, auto, end) }
+    )
+  }
+}
+
+// Puts the first `k` places of `b` back to `lo` and behind it. `v0` is what stood there.
+fn sorted.back(
+  ghost T: Type, to: (x: T) -> i64, ghost from: vec.Vec(T), ghost n: i64, ghost v0: vec.Vec(T),
+  v: vec.Vec(T), ghost m: i64, ref b: Array(T, m), lo: i64, j: i64, k: i64,
+  ghost len: vec.len(v) == n,
+  ghost same: (ghost y: i64)
+    -> sorted.many(fn(a) => sorted.look(T, to, v, a), 0, n, y)
+      + sorted.many(fn(a) => sorted.look(T, to, v0, a), lo, j, y)
+      == sorted.many(fn(a) => sorted.look(T, to, from, a), 0, n, y)
+        + sorted.many(fn(a) => sorted.see(T, to, m, b, a), 0, j, y),
+  ghost rest: (ghost i: i64, ghost a: lo + j <= i)
+    -> sorted.look(T, to, v, i) == sorted.look(T, to, v0, i),
+  ghost took: (ghost y: i64)
+    -> sorted.many(fn(a) => sorted.see(T, to, m, b, a), 0, k, y)
+      == sorted.many(fn(a) => sorted.look(T, to, v0, a), lo, k, y),
+) -> sorted.Kept(T, to, from, n)
+  where 0 <= lo, lo <= 1099511627776, 0 <= j, j <= k, k <= m, k <= 1099511627776, lo + k <= n,
+    n <= 1099511627776 decreases k - j {
+  if j < k {
+    let x = b[j];
+    sorted.back(
+      T, to, from, n, v0, vec.set(v, lo + j, x), m, b, lo, j + 1, k, {
+        ghost let _ = vec.len_set(T, v, lo + j, x);
+        auto
+      },
+      fn(ghost y) => {
+        ghost let _ = same(y);
+        ghost let _ = sorted.many_set(
+          fn(a) => sorted.look(T, to, v, a), fn(a) => sorted.look(T, to, vec.set(v, lo + j, x), a),
+          0, n, y, lo + j, to(x), sorted.look_set(T, to, v, lo + j, x),
+          fn(ghost i, ghost ne) => sorted.look_else(T, to, v, lo + j, x, i)
+        );
+        ghost let _ = rest(lo + j, auto);
+        ghost let _ = sorted.many_next(fn(a) => sorted.look(T, to, v0, a), lo, j, y);
+        ghost let _ = sorted.many_next(fn(a) => sorted.see(T, to, m, b, a), 0, j, y);
+        ghost let _ = sorted.same_at(fn(a) => sorted.see(T, to, m, b, a), 0 + j, j);
+        ghost let _ = sorted.one_same(
+          sorted.look(T, to, v, lo + j), sorted.look(T, to, v0, lo + j), y
+        );
+        ghost let _ = sorted.one_same(sorted.see(T, to, m, b, 0 + j), to(x), y);
+        auto
+      },
+      fn(ghost i, ghost a) => {
+        ghost let _ = rest(i, auto);
+        ghost let _ = sorted.look_else(T, to, v, lo + j, x, i);
+        auto
+      },
+      took
+    )
+  } else {
+    sorted.Kept.kept(T, to, from, n, v, len, fn(ghost y) => {
+      ghost let _ = same(y);
+      ghost let _ = took(y);
+      auto
+    })
+  }
+}
+
+// ----- Few numbers -----
+
+fn sorted.sunk(
+  ghost T: Type, to: (x: T) -> i64, ghost from: vec.Vec(T), ghost n: i64, v: vec.Vec(T), j: i64,
+  x: T, ghost len: vec.len(v) == n,
+  ghost hole: (ghost y: i64)
+    -> sorted.many(fn(a) => sorted.look(T, to, v, a), 0, n, y)
+      - sorted.one(sorted.look(T, to, v, j) == y) + sorted.one(to(x) == y)
+      == sorted.many(fn(a) => sorted.look(T, to, from, a), 0, n, y),
+) -> sorted.Kept(T, to, from, n)
+  where 0 <= j, j < n, n <= 1099511627776 {
+  sorted.Kept.kept(
+    T, to, from, n, vec.set(v, j, x), {
+      ghost let _ = vec.len_set(T, v, j, x);
+      auto
+    },
+    fn(ghost y) => {
+      ghost let _ = hole(y);
+      ghost let _ = sorted.many_set(
+        fn(a) => sorted.look(T, to, v, a), fn(a) => sorted.look(T, to, vec.set(v, j, x), a), 0, n,
+        y, j, to(x), sorted.look_set(T, to, v, j, x),
+        fn(ghost i, ghost ne) => sorted.look_else(T, to, v, j, x, i)
+      );
+      auto
+    },
+  )
+}
+
+// Moves the numbers above `x` up by one place, from `j` down, and puts `x` there. What is at `j` is one too many.
+fn sorted.sink(
+  ghost T: Type, to: (x: T) -> i64, ghost from: vec.Vec(T), ghost n: i64, v: vec.Vec(T), lo: i64,
+  j: i64, x: T, ghost len: vec.len(v) == n,
+  ghost hole: (ghost y: i64)
+    -> sorted.many(fn(a) => sorted.look(T, to, v, a), 0, n, y)
+      - sorted.one(sorted.look(T, to, v, j) == y) + sorted.one(to(x) == y)
+      == sorted.many(fn(a) => sorted.look(T, to, from, a), 0, n, y),
+) -> sorted.Kept(T, to, from, n)
+  where 0 <= lo, lo <= j, j < n, n <= 1099511627776 decreases j {
+  if lo < j {
+    let up = v[j - 1];
+    if to(x) < to(up) {
+      sorted.sink(
+        T, to, from, n, vec.set(v, j, up), lo, j - 1, x, {
+          ghost let _ = vec.len_set(T, v, j, up);
+          auto
+        },
+        fn(ghost y) => {
+          ghost let _ = hole(y);
+          ghost let _ = sorted.many_set(
+            fn(a) => sorted.look(T, to, v, a), fn(a) => sorted.look(T, to, vec.set(v, j, up), a), 0,
+            n, y, j, to(up), sorted.look_set(T, to, v, j, up),
+            fn(ghost i, ghost ne) => sorted.look_else(T, to, v, j, up, i)
+          );
+          ghost let _ = sorted.look_else(T, to, v, j, up, j - 1);
+          ghost let _ = sorted.look_is(T, to, v, j - 1);
+          auto
+        },
+      )
+    } else {
+      sorted.sunk(T, to, from, n, v, j, x, len, hole)
+    }
+  } else {
+    sorted.sunk(T, to, from, n, v, j, x, len, hole)
+  }
+}
+
+// Sorts from `lo` to `hi`, where those before `i` are in order.
+fn sorted.insert(
+  ghost T: Type, to: (x: T) -> i64, ghost from: vec.Vec(T), ghost n: i64,
+  s: sorted.Kept(T, to, from, n), lo: i64, i: i64, hi: i64
+) -> sorted.Kept(T, to, from, n)
+  where 0 <= lo, lo < i, hi <= n, n <= 1099511627776 decreases hi - i {
+  if i < hi {
+    let x = s.v[i];
+    if to(s.v[i - 1]) <= to(x) {
+      sorted.insert(T, to, from, n, s, lo, i + 1, hi)
+    } else {
+      let kept(v, len, same) = s;
+      let s = sorted.sink(T, to, from, n, v, lo, i, x, len, fn(ghost y) => {
+        ghost let _ = same(y);
+        ghost let _ = sorted.look_is(T, to, v, i);
+        auto
+      });
+      sorted.insert(T, to, from, n, s, lo, i + 1, hi)
+    }
+  } else {
+    s
+  }
+}
+
+// The first place of the numbers around `i` whose bits from `s` on are `q`, and the first one behind them.
+fn sorted.first(
+  ghost T: Type, to: (x: T) -> i64, ref v: vec.Vec(T), lo: i64, i: i64, min: i64, s: i64, q: i64
+) -> i64
+  where 0 <= lo, i <= vec.len(v) decreases i {
+  if lo < i {
+    if i64.shr_u(to(v[i - 1]) -% min, s) == q {
+      sorted.first(T, to, v, lo, i - 1, min, s, q)
+    } else {
+      i
+    }
+  } else {
+    i
+  }
+}
+fn sorted.last(
+  ghost T: Type, to: (x: T) -> i64, ref v: vec.Vec(T), i: i64, hi: i64, min: i64, s: i64, q: i64
+) -> i64
+  where 0 <= i, hi <= vec.len(v) decreases hi - i {
+  if i < hi {
+    if i64.shr_u(to(v[i]) -% min, s) == q { sorted.last(T, to, v, i + 1, hi, min, s, q) } else { i }
+  } else {
+    i
+  }
+}
+
+type sorted.Rest(T: Type, to: (x: T) -> i64, from: vec.Vec(T), n: i64) : Own {
+  rest(s: sorted.Kept(T, to, from, n), todo: vec.Vec(sort.Range)),
+}
+
+// Goes through numbers that are in order by their bits from `s` on. Those that differ only in the others are sorted if they are few, else put on the list.
+fn sorted.mend(
+  ghost T: Type, to: (x: T) -> i64, ghost from: vec.Vec(T), ghost n: i64,
+  k: sorted.Kept(T, to, from, n), todo: vec.Vec(sort.Range), lo: i64, i: i64, hi: i64, min: i64,
+  s: i64
+) -> sorted.Rest(T, to, from, n)
+  where 0 <= lo, lo < i, hi <= n, n <= 1099511627776 decreases hi - i {
+  if i < hi {
+    let x = to(k.v[i]);
+    if to(k.v[i - 1]) <= x {
+      sorted.mend(T, to, from, n, k, todo, lo, i + 1, hi, min, s)
+    } else {
+      let q = i64.shr_u(x -% min, s);
+      let a = sorted.first(T, to, k.v, lo, i, min, s, q);
+      let e = sorted.last(T, to, k.v, i + 1, hi, min, s, q);
+      if 0 <= a && a < e && i < e && e <= hi {
+        if e - a <= 24 {
+          sorted.mend(
+            T, to, from, n, sorted.insert(T, to, from, n, k, a, a + 1, e), todo, lo, e, hi, min, s
+          )
+        } else {
+          sorted.mend(T, to, from, n, k, vec.push(todo, sort.Range.range(a, e)), lo, e, hi, min, s)
+        }
+      } else {
+        sorted.mend(T, to, from, n, k, todo, lo, i + 1, hi, min, s)
+      }
+    }
+  } else {
+    sorted.Rest.rest(T, to, from, n, k, todo)
+  }
+}
+
+// Numbers, what is still to be done, and room: two times `m` places that are 0, and two counters for each digit.
+type sorted.Work(T: Type, to: (x: T) -> i64, e: T, from: vec.Vec(T), n: i64, m: i64, z: i64) : Own {
+  work(
+    s: sorted.Kept(T, to, from, n), todo: vec.Vec(sort.Range), a: sorted.Clean(T, to, e, m),
+    b: sorted.Clean(T, to, e, m), c: Array(i64, z), d: Array(i64, z)
+  ),
+}
+
+fn sorted.clean_all(
+  ghost T: Type, to: (x: T) -> i64, e: T, m: i64, b: Array(T, m)
+) -> sorted.Clean(T, to, e, m)
+  where 0 <= m {
+  sorted.zero(
+    T, to, e, m, b, 0, m, fn(ghost j, ghost at, ghost a) => auto,
+    fn(ghost j, ghost a, ghost end) => auto
+  )
+}
+
+fn sorted.mask_in(ghost z: i64, ghost t: i64) -> std.max(1, std.min(z, t)) - 1 < z where 0 < z {
+  auto
+}
+
+// From `lo` to `hi` by two digits, the lower one first.
+fn sorted.digits(
+  ghost T: Type, to: (x: T) -> i64, e: T, ghost from: vec.Vec(T), ghost n: i64, m: i64, z: i64,
+  w: sorted.Work(T, to, e, from, n, m, z), lo: i64, hi: i64, plus: i64
+) -> sorted.Work(T, to, e, from, n, m, z)
+  where 0 <= lo, lo < hi, hi <= n, hi - lo <= m, n <= 1099511627776, 0 < z, z <= 1099511627776 {
+  let work(s, todo, a, b, c, d) = w;
+  let ends(min, max) = sorted.ends(T, to, s.v, lo, hi, 9223372036854775807, -9223372036854775808);
+  if max <= min {
+    sorted.Work.work(T, to, e, from, n, m, z, s, todo, a, b, c, d)
+  } else {
+    let k = hi - lo;
+    let bits = sorted.width(max -% min, 0);
+    let w = std.max(1, std.min(sorted.width(z - 1, 0), i64.shr_u(sorted.width(k, 0) +% plus, 1)));
+    let size = std.max(1, std.min(z, i64.shl(1, w)));
+    let mask = size - 1;
+    ghost let small: mask < z = sorted.mask_in(z, i64.shl(1, w));
+    let s1 = std.max(0, bits -% 2 *% w);
+    let s2 = std.min(63, s1 +% w);
+    let two(c, d) = sorted.count(
+      T, to, z, s.v, lo, hi, min, s1, s2, mask, sorted.clear(z, c, 0, size),
+      sorted.clear(z, d, 0, size)
+    );
+    let c = sorted.starts(z, c, 0, size, 0);
+    let d = sorted.starts(z, d, 0, size, 0);
+    let kept(v, len, same) = s;
+    let clean(a, a0) = a;
+    let one = sorted.deal(
+      T, to, e, vec.Vec(T), fn(v) => vec.len(v),
+      fn(ref v, i, ghost il, ghost ih) => vec.at(T, v, i, il, ih), v,
+      fn(i) => sorted.look(T, to, v, i), lo, 0, k, min, s1, mask, m, z, a, c,
+      fn(ghost j, ghost jl, ghost jh) => auto, fn(ghost y) => {
+        ghost let _ = sorted.many_all(
+          fn(h) => sorted.see(T, to, m, a, h), 0, k, y, to(e),
+          fn(ghost i, ghost il, ghost ih) => a0(i, il, auto)
+        );
+        ghost let _ = sorted.many.unfold(fn(i) => sorted.look(T, to, v, i), lo, 0, y);
+        auto
+      },
+      fn(ghost j, ghost at, ghost end) => a0(j, auto, end)
+    );
+    match one {
+      stuck(a, c) => sorted.Work.work(
+        T, to, e, from, n, m, z, sorted.Kept.kept(T, to, from, n, v, len, same), todo,
+        sorted.clean_all(T, to, e, m, a), b, c, d
+      ),
+      out(a, c, a1, ar) => {
+        let clean(b, b0) = b;
+        let two = sorted.deal(
+          T, to, e, Array(T, m), fn(x) => m,
+          fn(ref x, i, ghost il, ghost ih) => Array.get(T, m, x, i, il, ih), a,
+          fn(i) => sorted.see(T, to, m, a, i), 0, 0, k, min, s2, mask, m, z, b, d,
+          fn(ghost j, ghost jl, ghost jh) => auto, fn(ghost y) => {
+            ghost let _ = sorted.many_all(
+              fn(h) => sorted.see(T, to, m, b, h), 0, k, y, to(e),
+              fn(ghost i, ghost il, ghost ih) => b0(i, il, auto)
+            );
+            ghost let _ = sorted.many.unfold(fn(i) => sorted.see(T, to, m, a, i), 0, 0, y);
+            auto
+          },
+          fn(ghost j, ghost at, ghost end) => b0(j, auto, end)
+        );
+        match two {
+          stuck(b, d) => sorted.Work.work(
+            T, to, e, from, n, m, z, sorted.Kept.kept(T, to, from, n, v, len, same), todo,
+            sorted.clean_all(T, to, e, m, a), sorted.clean_all(T, to, e, m, b), c, d
+          ),
+          out(b, d, b1, br) => {
+            let s = sorted.back(
+              T, to, from, n, v, v, m, b, lo, 0, k, len, fn(ghost y) => {
+                ghost let _ = same(y);
+                ghost let _ = sorted.many.unfold(fn(i) => sorted.look(T, to, v, i), lo, 0, y);
+                ghost let _ = sorted.many.unfold(fn(i) => sorted.see(T, to, m, b, i), 0, 0, y);
+                auto
+              },
+              fn(ghost i, ghost at) => auto, fn(ghost y) => {
+                ghost let _ = a1(y);
+                ghost let _ = b1(y);
+                auto
+              },
+            );
+            let rest(s, todo) = sorted.mend(T, to, from, n, s, todo, lo, lo + 1, hi, min, s1);
+            sorted.Work.work(
+              T, to, e, from, n, m, z, s, todo,
+              sorted.zero(T, to, e, m, a, 0, k, fn(ghost j, ghost at, ghost a) => auto, ar),
+              sorted.zero(T, to, e, m, b, 0, k, fn(ghost j, ghost at, ghost a) => auto, br), c, d
+            )
+          },
+        }
+      },
+    }
+  }
+}
+
+// ----- Many numbers -----
+
+fn sorted.tally(
+  ghost T: Type, to: (x: T) -> i64, ghost z: i64, ref v: vec.Vec(T), i: i64, hi: i64, min: i64,
+  s: i64, c: Array(i64, z)
+) -> Array(i64, z)
+  where 0 <= i, hi <= vec.len(v), 256 <= z decreases hi - i {
+  if i < hi {
+    let d = i64.and(i64.shr_u(to(v[i]) -% min, s), 255);
+    let k = c[d];
+    sorted.tally(T, to, z, v, i + 1, hi, min, s, Array.set(c, d, k +% 1))
+  } else {
+    c
+  }
+}
+
+fn sorted.copied(ghost z: i64, ref a: Array(i64, z), b: Array(i64, 256), d: i64) -> Array(i64, 256)
+  where 0 <= d, 256 <= z decreases 256 - d {
+  if d < 256 { sorted.copied(a, Array.set(b, d, a[d]), d + 1) } else { b }
+}
+
+type sorted.Split(T: Type, to: (x: T) -> i64, from: vec.Vec(T), n: i64, z: i64) : Own {
+  split(s: sorted.Kept(T, to, from, n), next: Array(i64, z)),
+}
+
+// Exchanges each number from `i` to `hi` with the next one of the part that it belongs to.
+fn sorted.split_from(
+  ghost T: Type, to: (x: T) -> i64, ghost from: vec.Vec(T), n: i64, ghost z: i64,
+  s: sorted.Kept(T, to, from, n), next: Array(i64, z), i: i64, hi: i64, min: i64, t: i64
+) -> sorted.Split(T, to, from, n, z)
+  where 0 <= i, hi <= n, n <= 1099511627776, 256 <= z decreases hi - i {
+  if i < hi {
+    let d = i64.and(i64.shr_u(to(s.v[i]) -% min, t), 255);
+    let j = next[d];
+    if 0 <= j && j < n {
+      sorted.split_from(
+        T, to, from, n, z, sorted.exchange(T, to, from, n, s, i, j), Array.set(next, d, j + 1),
+        i + 1, hi, min, t
+      )
+    } else {
+      sorted.Split.split(T, to, from, n, z, s, next)
+    }
+  } else {
+    sorted.Split.split(T, to, from, n, z, s, next)
+  }
+}
+
+// Each round but 256 of them brings a number into its part, so there are at most `left` more.
+fn sorted.split(
+  ghost T: Type, to: (x: T) -> i64, ghost from: vec.Vec(T), n: i64, ghost z: i64,
+  s: sorted.Kept(T, to, from, n), next: Array(i64, z), ref starts: Array(i64, 256), d: i64, hi: i64,
+  min: i64, t: i64, left: i64
+) -> sorted.Split(T, to, from, n, z)
+  where 0 <= d, hi <= n, n <= 1099511627776, left <= 1099511627776,
+    256 <= z decreases left + (256 - d) {
+  if d < 256 && 0 < left {
+    let i = next[d];
+    let end = if d < 255 { starts[d + 1] } else { hi };
+    if 0 <= i && i < end && end <= hi {
+      let split(s, next) = sorted.split_from(T, to, from, n, z, s, next, i, end, min, t);
+      sorted.split(T, to, from, n, z, s, next, starts, d, hi, min, t, left - 1)
+    } else {
+      sorted.split(T, to, from, n, z, s, next, starts, d + 1, hi, min, t, left)
+    }
+  } else {
+    sorted.Split.split(T, to, from, n, z, s, next)
+  }
+}
+
+// The parts with more than one number.
+fn sorted.parts(
+  todo: vec.Vec(sort.Range), ref starts: Array(i64, 256), d: i64, hi: i64
+) -> vec.Vec(sort.Range)
+  where d < 256 decreases d + 1 {
+  if 0 <= d {
+    let lo = starts[d];
+    let end = if d < 255 { starts[d + 1] } else { hi };
+    sorted.parts(
+      if lo < end -% 1 { vec.push(todo, sort.Range.range(lo, end)) } else { todo }, starts, d - 1,
+      hi
+    )
+  } else {
+    todo
+  }
+}
+
+fn sorted.halve(
+  ghost T: Type, to: (x: T) -> i64, e: T, ghost from: vec.Vec(T), n: i64, m: i64, z: i64,
+  w: sorted.Work(T, to, e, from, n, m, z), lo: i64, hi: i64
+) -> sorted.Work(T, to, e, from, n, m, z)
+  where 0 <= lo, lo < hi, hi <= n, n <= 1099511627776, 256 <= z {
+  let work(s, todo, a, b, c, d) = w;
+  let ends(min, max) = sorted.ends(T, to, s.v, lo, hi, 9223372036854775807, -9223372036854775808);
+  if max <= min {
+    sorted.Work.work(T, to, e, from, n, m, z, s, todo, a, b, c, d)
+  } else {
+    let t = std.max(0, sorted.width(max -% min, 0) -% 8);
+    let c = sorted.starts(
+      z, sorted.tally(T, to, z, s.v, lo, hi, min, t, sorted.clear(z, c, 0, 256)), 0, 256, lo
+    );
+    let starts = sorted.copied(z, c, Array.new(256, 0), 0);
+    let split(s, c) = sorted.split(T, to, from, n, z, s, c, starts, 0, hi, min, t, hi - lo);
+    let todo = sorted.parts(todo, starts, 255, hi);
+    let _ = Array.drop(starts);
+    sorted.Work.work(T, to, e, from, n, m, z, s, todo, a, b, c, d)
+  }
+}
+
+// Does what is on the list. A part is looked at once for each eight bits at most, so `rounds` is never used up.
+fn sorted.each(
+  ghost T: Type, to: (x: T) -> i64, e: T, ghost from: vec.Vec(T), n: i64, m: i64, z: i64,
+  w: sorted.Work(T, to, e, from, n, m, z), plus: i64, rounds: i64
+) -> sorted.Kept(T, to, from, n)
+  where n <= 1099511627776, 256 <= z, z <= 1099511627776 decreases rounds {
+  let work(s, todo, a, b, c, d) = w;
+  if 0 < vec.len(todo) && 0 < rounds {
+    let removed(todo, r) = vec.take_last(todo);
+    let lo = r.lo;
+    let hi = r.hi;
+    if 0 <= lo && lo < hi && hi <= n {
+      if hi - lo <= 24 {
+        sorted.each(
+          T, to, e, from, n, m, z,
+          sorted.Work.work(
+            T, to, e, from, n, m, z, sorted.insert(T, to, from, n, s, lo, lo + 1, hi), todo, a, b,
+            c, d
+          ),
+          plus, rounds - 1
+        )
+      } else if hi - lo <= m {
+        sorted.each(
+          T, to, e, from, n, m, z,
+          sorted.digits(
+            T, to, e, from, n, m, z, sorted.Work.work(T, to, e, from, n, m, z, s, todo, a, b, c, d),
+            lo, hi, plus
+          ),
+          plus, rounds - 1
+        )
+      } else {
+        sorted.each(
+          T, to, e, from, n, m, z,
+          sorted.halve(
+            T, to, e, from, n, m, z, sorted.Work.work(T, to, e, from, n, m, z, s, todo, a, b, c, d),
+            lo, hi
+          ),
+          plus, rounds - 1
+        )
+      }
+    } else {
+      sorted.each(
+        T, to, e, from, n, m, z, sorted.Work.work(T, to, e, from, n, m, z, s, todo, a, b, c, d),
+        plus, rounds - 1
+      )
+    }
+  } else {
+    let _ = vec.drop(todo);
+    let clean(a) = a;
+    let clean(b) = b;
+    let _ = Array.drop(a);
+    let _ = Array.drop(b);
+    let _ = Array.drop(c);
+    let _ = Array.drop(d);
+    s
+  }
+}
+
+// `from` with exchanges, for any type.
+type sorted.Turned(T: Own, from: vec.Vec(T)) : Own {
+  turned(
+    v: vec.Vec(T), ghost len: Eq(i64, vec.len(v), vec.len(from)), ghost swaps: sort.Swaps,
+    ghost is: Eq(vec.Vec(T), sort.apply(sort.exchange(T), from, swaps), v)
+  ),
+}
+
+fn sorted.of_kept(
+  ghost T: Type, to: (x: T) -> i64, ghost alone: sorted.Alone(T, to), ghost from: vec.Vec(T),
+  ghost n: i64, ghost size: vec.len(from) == n, s: sorted.Kept(T, to, from, n)
+) -> sorted.Turned(T, from)
+  where 0 <= n, n <= 1099511627776 {
+  let kept(v, len, same) = s;
+  ghost let way = sorted.way(
+    T, to, alone, from, v, n, auto, auto, fn(ghost i, ghost a) => auto, fn(ghost y) => {
+      ghost let _ = same(y);
+      auto
+    },
+  );
+  sorted.Turned.turned(T, from, v, auto, way.s, way.is)
+}
+
+// Brings values in order by their numbers. Nothing is proved about the order here.
+fn sorted.arrange_by(
+  ghost T: Type, to: (x: T) -> i64, ghost alone: sorted.Alone(T, to), v: vec.Vec(T), m: i64,
+  plus: i64
+) -> sorted.Turned(T, v)
+  where 0 <= m, m <= 1099511627776, vec.len(v) <= 1099511627776, 0 < vec.len(v) {
+  let n = vec.len(v);
+  let e: T = v[0];
+  let z = if n < 4096 { 256 } else { 2048 };
+  let new = Array.new(m, e);
+  let new2 = Array.new(m, e);
+  ghost let from: vec.Vec(T) = v;
+  let w = sorted.Work.work(
+    T, to, e, from, n, m, z, sorted.Kept.kept(T, to, from, n, v, auto, fn(ghost y) => auto),
+    vec.new(sort.Range),
+    sorted.Clean.clean(T, to, e, m, new, fn(ghost j, ghost a, ghost end) => auto),
+    sorted.Clean.clean(T, to, e, m, new2, fn(ghost j, ghost a, ghost end) => auto), Array.new(z, 0),
+    Array.new(z, 0)
+  );
+  // `digits` and `halve` are called from here and from `each`, which keeps them functions of their own: with one more
+  // loop around them their numbers do not fit into the registers.
+  let w = if n <= m {
+    sorted.digits(T, to, e, from, n, m, z, w, 0, n, plus)
+  } else {
+    sorted.halve(T, to, e, from, n, m, z, w, 0, n)
+  };
+  sorted.of_kept(
+    T, to, alone, from, n, auto, sorted.each(T, to, e, from, n, m, z, w, plus, 8 * n + 64)
+  )
+}
+
+// ----- Every order -----
+
+// Sorts `v` with what `arrange` makes of it, if that is in order, and else with a heapsort. What is in order already stays, and what is
+// in the opposite order is turned round.
+fn sorted.by(
+  ghost T: Own, v: vec.Vec(T), le: sort.Compare(T), arrange: (v: vec.Vec(T)) -> sorted.Turned(T, v)
+) -> sort.Sorted(T, le, v) {
+  let n = vec.len(v);
+  ghost let v0: vec.Vec(T) = v;
+  ghost let th = sort.theory(
+    vec.Vec(T), T, fn(w) => vec.len(w), le, fn(w, i, ghost lo, ghost hi) => vec.at(T, w, i, lo, hi),
+    fn(ref w, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
+      vec.at(T, w, i, ilo, ihi), vec.at(T, w, j, jlo, jhi)
+    ),
+    fn(w, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => vec.exchange(
+      T, w, i, j, ilo, ihi, jlo, jhi
+    ),
+    sort.vec_cells(T, le)
+  );
+  let done: sort.Done(
+    vec.Vec(T), fn(v) => vec.len(v), sort.vec_defs(T, le).rel, sort.vec_defs(T, le).after, v0
+  ) = match sort.check(th, v, n) {
+    yes(ordered) => sort.Done.done(
+      vec.Vec(T), fn(v) => vec.len(v), th.rel, th.after, v0, v, auto, sort.Swaps.start,
+      refl(vec.Vec(T), v), ordered
+    ),
+    no => if sort.falling(
+      vec.Vec(T), fn(v) => vec.len(v),
+      fn(ref w, i, j, ghost ilo, ghost ihi, ghost jlo, ghost jhi) => le(
+        vec.at(T, w, i, ilo, ihi), vec.at(T, w, j, jlo, jhi)
+      ),
+      v, n, 1
+    ) {
+      sort.finish(
+        th, v0, n,
+        sort.reverse(
+          th, v0, n,
+          sort.Moved.moved(
+            vec.Vec(T), fn(v) => vec.len(v), th.after, v0, n, v, auto, sort.Swaps.start,
+            refl(vec.Vec(T), v)
+          ),
+          0, n - 1
+        ),
+      )
+    } else {
+      let turned(w, len, swaps, is) = arrange(v);
+      sort.finish(
+        th, v0, n,
+        sort.Moved.moved(vec.Vec(T), fn(v) => vec.len(v), th.after, v0, n, w, auto, swaps, is)
+      )
+    },
+  };
+  sort.sorted_from(T, v0, le, done)
+}
+
+// Brings `v` in order by comparing.
+fn sorted.compared(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T)) -> sorted.Turned(T, v) {
+  ghost let v0: vec.Vec(T) = v;
+  let sorted(w, len, swaps, is) = sort.sorted(v, le);
+  sorted.Turned.turned(T, v0, w, auto, swaps, is)
+}
+
+// Brings `v` in order by its numbers, or by comparing them where that is faster.
+fn sorted.numbered(
+  ghost T: Type, v: vec.Vec(T), to: (x: T) -> i64, ghost alone: sorted.Alone(T, to)
+) -> sorted.Turned(T, v) {
+  let n = vec.len(v);
+  if n < 80 || 1099511627776 < n {
+    sorted.compared(v, fn(ref x, ref y) => to(x) <= to(y))
+  } else {
+    sorted.arrange_by(T, to, alone, v, std.min(32768, n), 6)
+  }
+}
+
+// A type whose vectors `sorted.vec` can bring in order. `instance sorted.Order(D) {}` is enough for one that has a `std.Ord`: then two values
+// are compared at a time. An instance with an `arrange` of its own can be faster. It need not be right: the order is looked at
+// afterwards, and what is not in order is sorted by comparing.
+interface sorted.Order(T: Own) where T: std.Ord {
+  fn arrange(v: vec.Vec(T)) -> sorted.Turned(T, v) {
+    sorted.compared(v, fn(ref x, ref y) => std.Ord.le(x, y))
+  }
+}
+
+instance sorted.Order(i64) {
+  fn arrange(v) { sorted.numbered(i64, v, fn(x) => x, fn(ghost a, ghost b, ghost is) => auto) }
+}
+instance sorted.Order(i8) {
+  fn arrange(v) { sorted.numbered(i8, v, fn(x) => x, fn(ghost a, ghost b, ghost is) => auto) }
+}
+instance sorted.Order(i16) {
+  fn arrange(v) { sorted.numbered(i16, v, fn(x) => x, fn(ghost a, ghost b, ghost is) => auto) }
+}
+instance sorted.Order(i32) {
+  fn arrange(v) { sorted.numbered(i32, v, fn(x) => x, fn(ghost a, ghost b, ghost is) => auto) }
+}
+instance sorted.Order(u8) {
+  fn arrange(v) { sorted.numbered(u8, v, fn(x) => x, fn(ghost a, ghost b, ghost is) => auto) }
+}
+instance sorted.Order(u16) {
+  fn arrange(v) { sorted.numbered(u16, v, fn(x) => x, fn(ghost a, ghost b, ghost is) => auto) }
+}
+instance sorted.Order(u32) {
+  fn arrange(v) { sorted.numbered(u32, v, fn(x) => x, fn(ghost a, ghost b, ghost is) => auto) }
+}
+instance sorted.Order(usize) {
+  fn arrange(v) { sorted.numbered(usize, v, fn(x) => x, fn(ghost a, ghost b, ghost is) => auto) }
+}
+instance sorted.Order(Bool) {}
+instance sorted.Order(Str) {}
+
+fn sorted.order_total(
+  ghost T: Own, ghost x: T, ghost y: T, ghost no: Eq(Bool, std.Ord.le(x, y), false)
+) -> Eq(Bool, std.Ord.le(y, x), true)
+  where T: std.Ord {
+  ghost let _ = std.Ord.le_total(x, y);
+  auto
+}
+
+// That the order of a type is one, which `ordered` of `sort.Sorted` asks for.
+fn sorted.order(ghost T: Own) -> sort.Preorder(T, fn(ref x, ref y) => std.Ord.le(x, y))
+  where T: std.Ord {
+  sort.Preorder.preorder(
+    T, fn(ref x, ref y) => std.Ord.le(x, y), fn(x, y, ghost no) => sorted.order_total(T, x, y, no),
+    fn(x, y, z, ghost xy, ghost yz) => std.Ord.le_trans(T, x, y, z, xy, yz)
+  )
+}
+
+// `v` in the order of its type, with the proof.
+fn sorted.sort(
+  ghost T: Own, v: vec.Vec(T)
+) -> sort.Sorted(T, fn(ref x, ref y) => std.Ord.le(x, y), v)
+  where T: sorted.Order {
+  sorted.by(v, fn(ref x, ref y) => std.Ord.le(x, y), fn(v) => sorted.Order.arrange(v))
+}
+
+// `v` in the order of its type.
+fn sorted.vec(ghost T: Own, v: vec.Vec(T)) -> vec.Vec(T) where T: sorted.Order {
+  let sorted(w, len, swaps) = sorted.sort(v);
+  w
+}
+
+// ----- `u64` -----
+
+// Numbers without a sign in order: they are those with a sign in order when the highest bit is the other way round.
+fn sorted.flip(x: u64) -> i64 { i64.xor(x.bits, -9223372036854775808) }
+fn sorted.flip_alone(ghost a: u64, ghost b: u64, ghost is: sorted.flip(a) == sorted.flip(b)) -> Eq(
+  u64, a, b
+) {
+  auto
+}
+fn sorted.u64_sort(v: vec.Vec(u64)) -> sort.Sorted(u64, fn(x, y) => u64.le(x, y), v) {
+  sorted.by(
+    v, fn(x, y) => u64.le(x, y),
+    fn(v) => sorted.numbered(
+      u64, v, sorted.flip, fn(ghost a, ghost b, ghost is) => sorted.flip_alone(a, b, is)
+    ),
+  )
+}
+fn sorted.u64(v: vec.Vec(u64)) -> vec.Vec(u64) {
+  let sorted(w, len, swaps) = sorted.u64_sort(v);
+  w
+}

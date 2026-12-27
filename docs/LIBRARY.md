@@ -297,6 +297,47 @@ asks for: `sort.i64_order()`, `sort.str_order()`, `sort.key_order(T, key)` for t
 that `key` gives, and `sort.both_order(T, first, second, a, b)` for two keys. `examples/records.vow`
 uses one.
 
+### `std/sorted.vow`
+
+`sorted.vec(v)` sorts by the `std.Ord` of the type, without a comparison as an argument, and `sorted.sort(v)` also gives the proofs of
+`sort.sorted`, a `sort.Sorted`. `i64`, `u8` to `u32`, `i8` to `i32`, `usize`, `Bool` and `Str` are ready for it; another type needs
+`instance sorted.Order(D) {}` beside its `std.Ord`. `sorted.u64(v)` sorts a `vec.Vec(u64)`. `sorted.order(T)` is the `sort.Preorder` that
+`ordered` asks for.
+
+Whole numbers are placed by their digits. Per number that takes, in cycles (random numbers, x86-64):
+
+| numbers | `sort.vec` | `sorted.vec` | `sort_unstable` of Rust |
+|---:|---:|---:|---:|
+| 48 | 38 | 38 | 28 |
+| 256 | 58 | 27 | 32 |
+| 1,000 | 62 | 22 | 40 |
+| 10,000 | 66 | 21 | 41 |
+| 1,000,000 | 90 | 34 | 65 |
+
+It takes up to 512 KiB of memory for the time of the call. Take `sort.vec` for numbers with few different values: random zeros and ones
+cost it 6 to 9 cycles each and `sorted.vec` 12 to 29. Numbers that spread like powers of two (`1 << r` for random `r`) are the worst case of
+`sorted.vec`, with up to about 125 cycles each, several times those of `sort.vec`. For equal values that can be told apart it does not keep the order; `sort.stable` does.
+
+```vow
+import "std/sorted.vow";
+
+type Player : Own { player(score: i64, name: Str) }
+instance std.Ord(Player) by derive
+instance sorted.Order(Player) {}
+
+// prints: 1 3 9
+// prints: Al
+proc main() {
+  let v = sorted.vec(vec.push(vec.push(vec.push(vec.new(i64), 9), 1), 3));
+  if vec.len(v) == 3 { print_line($"{v[0]} {v[1]} {v[2]}") }
+  vec.drop(v);
+  let w = vec.push(vec.push(vec.new(Player), Player.player(7, "Bo")), Player.player(5, "Al"));
+  let w = sorted.vec(w);
+  if 0 < vec.len(w) { print_line(w[0].name) }
+  vec.free_all(w, fn(p) => match p { player(score, name) => Str.drop(name) });
+}
+```
+
 ## 3. More containers
 
 | Module | What it is | A step takes |
@@ -942,7 +983,8 @@ proc main() {
 }
 ```
 
-`examples/pi.vow` calculates digits of pi.
+`examples/pi.vow` calculates digits of pi. Products of more than about 220,000 bits go through an exact transform (`std/ntt.vow`), and so do shorter ones, from
+80,000 bits on, where their length suits it. So a million digits are multiplied, divided, read and printed in well under a second.
 
 `std/laws/bigint.vow` has proofs that `of`, `add`, `sub`, `neg` and `compare` are right, for programs that prove something about
 their own numbers. There a number is worth `bigint.above(a)` less `bigint.below(a)`, two natural numbers of `std/laws/natural.vow`:

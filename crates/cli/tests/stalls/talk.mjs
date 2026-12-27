@@ -4,9 +4,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import tls from "node:tls";
-import readline from "node:readline";
 import { Duplex } from "node:stream";
-import { memory, spawn } from "../outside/children.mjs";
+import { begin, memory, spawn } from "../outside/children.mjs";
 
 const [peer] = process.argv.slice(2);
 const parts = (process.env.PARTS ?? "stalls,drips,cuts,end,goodbye,memory,fields").split(",");
@@ -14,16 +13,13 @@ const dir = process.env.DIR;
 let checks = 0, wrong = 0;
 const check = (what, yes, saw) => { checks++; if (process.env.LOUD) console.error(what, JSON.stringify(saw)?.slice(0, 200)); if (!yes) { wrong++; console.log(`WRONG ${what}: ${JSON.stringify(saw)}`.slice(0, 1200)); } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const freePort = () => new Promise((r) => { const s = net.createServer(); s.listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => r(port)); }); });
 
 const windows = process.platform === "win32";
 const cert = `${dir}/cert.pem`, key = `${dir}/key.pem`;
 execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "30", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", cert], { stdio: "ignore" });
 
 async function serve({ threads = 2, wait = 20000, total = 60000, secure = false, until = false } = {}) {
-  const port = await freePort();
-  const p = spawn(peer, [port, threads, wait, total, ...(secure ? [cert, key] : [])].map(String), { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, ...(until ? { UNTIL: "1" } : {}) } });
-  await new Promise((r) => readline.createInterface({ input: p.stdout }).once("line", r));
+  const { p, port } = await begin((port) => spawn(peer, [port, threads, wait, total, ...(secure ? [cert, key] : [])].map(String), { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, ...(until ? { UNTIL: "1" } : {}) } }));
   return { p, port, secure, over: new Promise((r) => p.on("exit", r)), stop: () => p.kill() };
 }
 
