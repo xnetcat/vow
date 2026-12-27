@@ -1,0 +1,8 @@
+// Where `ui.store` keeps a text in a terminal.
+import "std/tui.vow";
+
+proc main() {
+  let path = tui.file("app", "a b");
+  print_line($"[{path}]");
+  Str.drop(path)
+}
