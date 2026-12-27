@@ -18,6 +18,7 @@ What is different from `sort`:
 - The order is always that of the bytes, as `sort` has it with `LC_ALL=C`. `-M` knows the English names of the months.
 - `-g` reads numbers as an `f64`. GNU sort has 80 bits on x86-64: it tells numbers apart that differ after the 16th digit, and `1e310` from `inf`. Hexadecimal numbers
   are 0 here.
+- With `-o` and an input of the same name, both have to be the same file still when the input is opened; otherwise that is an error.
 - `-m` sorts the files, although they are in order already.
 - `-R`, `--files0-from`, `--parallel`, `--batch-size`, `--compress-program`, `--debug`, `--sort=WORD` and `--check=WORD` are missing.
 - Errors are said in other words, on the standard error.

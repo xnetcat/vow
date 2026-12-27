@@ -63,6 +63,24 @@ fn no_message_has_what_a_terminal_obeys() {
     });
 }
 
+/// Each tool with a wrong option that is no UTF-8: a control character of one byte, one of two, and the first byte of a character without its rest.
+#[cfg(unix)]
+#[test]
+fn a_wrong_option_is_not_obeyed() {
+    use std::os::unix::ffi::OsStrExt;
+    let (top, files) = place("options");
+    with_tools(&top, &tools(), |tool, exe| {
+        for option in [&b"--q\x9b2J\xff"[..], b"--q\xc2\x9b2J\xc3"] {
+            let mut command = Command::new(exe);
+            command.arg(std::ffi::OsStr::from_bytes(option)).arg("x").current_dir(&files).stdin(Stdio::null());
+            let out = command.output().expect("start");
+            assert!(!out.status.success(), "{tool}");
+            let err = String::from_utf8(out.stderr).unwrap_or_else(|e| panic!("{tool}: {:?}", e.as_bytes()));
+            assert!(!err.is_empty() && obeyed(&err).is_empty(), "{tool}: {err:?}");
+        }
+    });
+}
+
 /// The tools that print the names of files, on a terminal and into a pipe, where a name has to stay what it is.
 #[cfg(unix)]
 #[test]
@@ -119,7 +137,7 @@ fn no_name_on_a_terminal_is_obeyed() {
     std::fs::write(files.join(&down), "b\na\n").expect("a file");
     let patch = format!("--- a/{odd}\n+++ b/{odd}\n@@ -1 +1 @@\n-a = 1\n+a = 3\n");
     // What is behind the name of a tool: its arguments, its input, and whether it prints the name as it is into a pipe.
-    let work: [(&str, &[&str], &str, bool); 24] = [
+    let work: [(&str, &[&str], &str, bool); 25] = [
         ("vbat", &["--paging=never", &odd], "", false),
         ("vbat", &["--paging=never", "--color=never", "--decorations=always", "--style=header", &odd], "", false),
         ("vdiff", &["-q", "f", &odd], "", true),
@@ -144,6 +162,7 @@ fn no_name_on_a_terminal_is_obeyed() {
         ("vsort", &["-c", &down], "", false),
         ("vwc", &[&odd], "", true),
         ("vwc", &["-l", &odd, "f"], "", true),
+        ("vsed", &["-n", "F", &odd], "", true),
     ];
     let mut some: Vec<String> = work.iter().map(|w| w.0.to_string()).collect();
     some.dedup();

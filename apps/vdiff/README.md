@@ -23,8 +23,9 @@ of context less (`--fuzz N`), as `patch` does and with the same messages. `--rev
 `--strip N` leaves out the first N directories of the names; without it, `a/` and `b/` of git go.
 
 The new texts are written beside the files and to the disk before the first one gets its name. If one hunk does not fit, no file is changed. If it is stopped
-between two files, each file has its old text or its new one. A new file is empty for a moment: if it is stopped then, an empty file stays. The owner and all rights stay ([more](../README.md#files-that-a-tool-writes-again)). A name that is absolute, leads out of the directory with `..`, is a link or goes
+between two files, each file has its old text or its new one. A new file is empty for a moment: if it is stopped then, an empty file stays. The owner and the rights stay ([more](../README.md#files-that-a-tool-writes-again)). A name that is absolute, leads out of the directory with `..`, is a link or goes
 through one, or is no regular file is refused. Parts for the same file under two spellings, `f` and `./f`, are done one after the other.
+A file that somebody changes after it was read stays as it is.
 Of the patches of git it does empty files that come or go, and changes of the permissions, too.
 
 What is different from GNU diff and patch:

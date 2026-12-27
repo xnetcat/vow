@@ -507,8 +507,8 @@ proc vawk.replaced(
         posix.free_matches(all);
         break(vawk.Changed.changed(text.append_range(out, s, copied, size), n))
       },
-      span(a, b) => if a == b && a == end {
-        // An empty match right behind another one does not count.
+      span(a, b) => if a == b && a == end && which == 0 {
+        // An empty match right behind one that was replaced does not count.
         let next = if a < size { std.max(posix.char_at(s, a, true).next, a + 1) } else { a + 1 };
         continue(out, next, copied, n, seen, -1, all)
       } else {
