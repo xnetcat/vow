@@ -1,6 +1,7 @@
 // The functions of SQL about dates and times. They follow the C library step by step, because a query or an index that it made has to
 // find the same values here: `2023-02-30` is the second of March, `24:00` stays what it is, and a year is one of -4713 to 9999.
 
+import "std/fs.vow";
 import "std/zone.vow";
 import "std/sqlite/value.vow";
 
@@ -21,8 +22,17 @@ fn sqlite.is_here(ref x: sqlite.Here) -> Bool {
   }
 }
 
-// The zone that the variable `TZ` or `/etc/localtime` names. Without either it is UTC, as in the C library; but one that is there and
-// cannot be read is no reason to take another.
+// The zone in the file at `path`. Without that file it is UTC, as in the C library; but one that is there and cannot be read is no reason
+// to take another.
+proc sqlite.zone_at(ref path: Str) -> zone.Opened {
+  match zone.of_path(path) {
+    ok(z) => zone.Opened.ok(z),
+    missing => if fs.exists(path) { zone.Opened.broken } else { zone.Opened.ok(zone.utc()) },
+    broken => zone.Opened.broken,
+  }
+}
+
+// The zone that the variable `TZ` names, or else `/etc/localtime`.
 proc sqlite.find_here() -> sqlite.Here {
   let r = match env.var("TZ") {
     value(s) => {
@@ -30,11 +40,7 @@ proc sqlite.find_here() -> sqlite.Here {
       Str.drop(s);
       r
     },
-    _ => match zone.of_path("/etc/localtime") {
-      missing => zone.Opened.ok(zone.utc()),
-      ok(z) => zone.Opened.ok(z),
-      broken => zone.Opened.broken,
-    },
+    _ => sqlite.zone_at("/etc/localtime"),
   };
   match r {
     ok(z) => sqlite.Here.zone(z),
@@ -727,12 +733,29 @@ fn sqlite.time_place(f: sqlite.F) -> i64 {
   }
 }
 
+// Whether `s` is `w`, which has only small letters, up to its first zero byte, where these functions stop reading.
+fn sqlite.is_word_in(ref s: Str, ref w: Str) -> Bool {
+  let n = Str.len(w);
+  sqlite.same_letters(s, 0, w, 0) && (Str.len(s) == n || text.byte_at(s, n) == 0)
+}
+
+// The same for a value.
 fn sqlite.is_word(ref v: sql.Value, ref w: Str) -> Bool {
   match v {
-    text(s) => text.same_ignoring_case(s, w),
-    blob(s) => text.same_ignoring_case(s, w),
+    text(s) => sqlite.is_word_in(s, w),
+    blob(s) => sqlite.is_word_in(s, w),
     _ => false,
   }
+}
+
+// Whether a word behind the time names the zone of this machine. `i`: where to begin.
+fn sqlite.has_zone(ref args: vec.Vec(sql.Value), i: i64) -> Bool
+  where 0 <= i decreases vec.len(args) - i {
+  i < vec.len(args)
+    && (
+      sqlite.is_word(args[i], "localtime") || sqlite.is_word(args[i], "utc")
+        || sqlite.has_zone(args, i + 1)
+    )
 }
 
 // What a call needs to know that is not in its arguments: 0 nothing, 1 the present, 2 the zone of this machine, 3 both.
@@ -742,10 +765,7 @@ fn sqlite.needed(f: sqlite.F, ref args: vec.Vec(sql.Value)) -> i64 {
     let x = args[i];
     let now = sqlite.is_word(x, "now") || sqlite.is_word(x, "subsec")
       || sqlite.is_word(x, "subsecond");
-    let zone = !sql.is_null(x)
-      && vec.fold(
-        args, false, fn(b, ref v) => b || sqlite.is_word(v, "localtime") || sqlite.is_word(v, "utc")
-      );
+    let zone = !sql.is_null(x) && sqlite.has_zone(args, i + 1);
     (if now { 1 } else { 0 }) + if zone { 2 } else { 0 }
   } else {
     1

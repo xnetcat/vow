@@ -18,6 +18,11 @@ fn in_c(dir: &Dir, file: &str, text: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
 }
 
+/// Whether the C library is there in the version that the answers are from. An older one does not know all functions.
+fn same_version(dir: &Dir) -> bool {
+    in_c(dir, "version.db", "select sqlite_version()").as_deref() == Some("3.45.1\n")
+}
+
 /// Both find nothing wrong with the file.
 fn is_whole(dir: &Dir, file: &str, what: &str) {
     assert_eq!(shell(dir, file, "pragma integrity_check;"), "ok\n", "{what}");
@@ -169,7 +174,7 @@ fn answers(text: &str, want: &str) {
     let dir = Dir::new("answers");
     let got: String = shell(&dir, "", text).split_inclusive('\n').map(|l| if l.starts_with("Error: ") { "Error\n" } else { l }).collect();
     assert_eq!(got, want, "{text}");
-    if !want.contains("Error") && in_c(&dir, "version.db", "select sqlite_version()").as_deref() == Some("3.45.1\n") {
+    if !want.contains("Error") && same_version(&dir) {
         assert_eq!(in_c(&dir, "c.db", text).as_deref(), Some(want), "the C library: {text}");
     }
 }
@@ -439,6 +444,13 @@ fn dates_are_those_of_the_c_library() {
         ("date('2024-01-01', 'weekday 7')", "NULL"),
         ("date('2024-01-01', null)", "NULL"),
         ("quote(julianday('10:28'))", "2.45154493611111119e+06"),
+        // The functions read a text up to its first zero byte.
+        ("datetime('now' || char(0)) > '2020'", "1"),
+        ("unixepoch('NOW' || char(0) || 'x') > 1e9", "1"),
+        ("unixepoch('subsec' || char(0)) > 1e9", "1"),
+        ("date('now ')", "NULL"),
+        ("datetime('2024-06-01 12:00', 'utc' || char(0) || 'x')", "2024-06-01 10:00:00"),
+        ("datetime('2024-06-01 12:00', 'LocalTime' || char(0))", "2024-06-01 14:00:00"),
     ];
     let dir = Dir::new("dates");
     let ask: String = cases.iter().map(|(call, _)| format!("select {call};\n")).collect();
@@ -453,11 +465,16 @@ fn dates_are_those_of_the_c_library() {
     let mut vow = program("crates/cli/tests/db/sh.vow").command(Target::Native);
     let ran = run(vow.arg("a.db").current_dir(&dir.0).env("TZ", "/no/such/zone"), b"select date('2024-01-01', 'utc');");
     assert_eq!(ran.lossy(), "Error: unsupported: the time zone of this machine cannot be read, which `localtime` and `utc` need\n");
+    // The same for `/etc/localtime`, when it is there and cannot be read.
+    let ran = program("crates/cli/tests/db/zone_at.vow").run(Target::Native, &[], b"", &dir.0);
+    assert_eq!(ran.lossy(), "1 0\n");
     // What is another value tomorrow, or on another machine, is not for an index or a check.
     let table = "create table t(a); insert into t values('2024-01-01');";
     for (made, on) in [
         ("create index i on t(date(a, 'localtime'));", "the time zone"),
         ("create index i on t(date(a, 'UTC'));", "the time zone"),
+        ("create index i on t(strftime('%d', a, 'utc' || char(0)));", "the time zone"),
+        ("create index i on t(date('now' || char(0)));", "the time"),
         ("create index i on t(a) where date('now') > a;", "the time"),
         ("create index i on t(a, unixepoch('subsec'));", "the time"),
         ("create table u(a check (a < datetime(a, 'localtime'))); insert into u values('2024-01-01');", "the time zone"),
@@ -470,7 +487,13 @@ fn dates_are_those_of_the_c_library() {
     let dir = Dir::new("lasting");
     let made = "create index i on t(date(a), strftime('%k %l %J', a)); insert into t values('2023-02-30'),('-4713-11-24 12:00'),(0),('x');";
     assert_eq!(shell(&dir, "a.db", &format!("{table} {made} select count(*) from t where date(a) = '2023-03-02';")), "1\n");
-    is_whole(&dir, "a.db", made);
+    if same_version(&dir) {
+        is_whole(&dir, "a.db", made);
+    }
+    // These words are a format and a time here, and name no zone.
+    let made = "create index j on t(strftime('utc', a), strftime('localtime %d', a), date('utc'), strftime('now', a));";
+    assert_eq!(shell(&dir, "b.db", &format!("{table} {made}")), "");
+    is_whole(&dir, "b.db", made);
 }
 
 /// The limits of the C library for what is deep or wide. A long chain of operators ended the program, and so did a join of 64 tables.
