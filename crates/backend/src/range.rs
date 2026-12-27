@@ -672,7 +672,7 @@ impl<'a> Walk<'a> {
         if let Some(d) = i.dst() {
             self.now[d as usize] = r;
         }
-        if let Some((addr, _)) = i.access() {
+        if let Some(addr) = i.address() {
             self.accessed(addr);
         }
     }

@@ -508,6 +508,22 @@ mod tests {
         assert_eq!(sum(LoadLen, Load64), [1, 0]);
     }
 
+    /// A length that was just written, or read as an ordinary word, is not read again, and the other way round.
+    #[test]
+    fn what_is_known_of_a_word_is_known_of_a_length() {
+        let left = |first: Expr, ty: Ty, then: Expr| {
+            let body = Expr::Let { local: LocalId(0), val: Box::new(first), body: Box::new(then) };
+            let f = Func { name: "f".into(), params: 0, locals: vec![ty], ret: Ty::I64, body };
+            let f = optimised(vec![f], Expr::Call { func: FuncId(0), args: vec![] });
+            f.blocks.iter().flat_map(|b| &b.insts).filter(|i| matches!(i, Inst::Load { wide: true, .. } | Inst::LoadAs { .. })).count()
+        };
+        let read = |op: PrimOp| prim(op, vec![Expr::Int(8)]);
+        assert_eq!(left(prim(Store64, vec![Expr::Int(8), byte(any(16))]), Ty::Unit, read(LoadLen)), 1, "only the byte's word");
+        for (a, b) in [(Load64, LoadLen), (LoadLen, Load64), (LoadLen, LoadLen)] {
+            assert_eq!(left(read(a), Ty::I64, prim(Xor, vec![local(0), prim(Mul, vec![read(b), Expr::Int(3)])])), 1, "{a:?}, {b:?}");
+        }
+    }
+
     #[test]
     fn branches_that_are_decided_go() {
         let ways = |limit: i64| {

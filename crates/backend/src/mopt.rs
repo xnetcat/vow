@@ -154,7 +154,9 @@ pub(crate) const ANY_EFFECT: Effects = Effects { writes: true, grows: true };
 /// The effects of `i`, given those of the functions.
 fn effects(i: &Inst, funcs: &[Effects]) -> Effects {
     match i {
-        Inst::Store { .. } | Inst::StoreAs { .. } | Inst::Update { .. } => Effects { writes: true, grows: false },
+        Inst::Store { .. } | Inst::StoreAs { .. } | Inst::StoreShared { .. } | Inst::Update { .. } => {
+            Effects { writes: true, grows: false }
+        }
         Inst::Vector { kernel, .. } => Effects { writes: kernel.writes, grows: false },
         Inst::Call { func, .. } => funcs[*func as usize],
         Inst::Rt { f: RtFn::Grow, .. } => Effects { writes: false, grows: true },
@@ -190,6 +192,8 @@ thread_local! {
 /// [`MAX_CHECKED`] instructions of a program: enough for every test program, and large
 /// programs still compile in reasonable time.
 pub(crate) fn check(f: &Fun, what: &str) {
+    #[cfg(test)]
+    tests::watch(f, what);
     if cfg!(debug_assertions) {
         let left = UNCHECKED.get().checked_sub(f.size());
         if let Some(left) = left {
@@ -1147,11 +1151,13 @@ impl Numberer<'_> {
             },
             Inst::Load { wide, dst, addr } => Simple::Inst(Inst::Load { wide, dst, addr: self.plain_addr(addr) }),
             Inst::LoadAs { elem, dst, addr } => Simple::Inst(Inst::LoadAs { elem, dst, addr: self.plain_addr(addr) }),
+            Inst::LoadShared { dst, addr } => Simple::Inst(Inst::LoadShared { dst, addr: self.plain_addr(addr) }),
+            Inst::StoreShared { addr, val } => Simple::Inst(Inst::StoreShared { addr: self.plain_addr(addr), val }),
             Inst::StoreAs { elem, addr, val } => {
                 // The store rounds.
                 let val = match self.def(val) {
                     Some(Inst::FUn { op: FUnOp::Narrow, a, .. }) if elem == Elem::F32 => *a,
-                    _ if matches!(elem, Elem::F32 | Elem::Shared) => val,
+                    _ if elem == Elem::F32 => val,
                     _ => self.low_bits(val, 8 * elem.bytes()),
                 };
                 Simple::Inst(Inst::StoreAs { elem, addr: self.plain_addr(addr), val })
@@ -1273,7 +1279,8 @@ impl Numberer<'_> {
                 }
                 Inst::MemSize { dst } => self.size = Some(Op::V(*dst)),
                 // Read again each time.
-                Inst::Own { .. } => {}
+                Inst::Own { .. } | Inst::LoadShared { .. } => {}
+                Inst::StoreShared { addr, .. } => self.wrote(Elem::Word, addr),
                 Inst::Store { wide, addr, val } => {
                     self.wrote(Elem::of(*wide), addr);
                     if *wide || self.bound(*val) <= 255 {
@@ -1283,8 +1290,8 @@ impl Numberer<'_> {
                 Inst::StoreAs { elem, addr, val } => {
                     self.wrote(*elem, addr);
                     // What is read back is the value if it fits. A float was rounded.
-                    if *elem == Elem::Shared || *elem != Elem::F32 && self.bound(*val) <= elem.range().1 as u64 {
-                        self.remember(Known { addr: *addr, elem: elem.plain(), val: *val });
+                    if *elem != Elem::F32 && self.bound(*val) <= elem.range().1 as u64 {
+                        self.remember(Known { addr: *addr, elem: *elem, val: *val });
                     }
                 }
                 Inst::Check { .. } | Inst::Fits { .. } => self.insert(key(&inst), Op::I(0)),
@@ -2734,8 +2741,8 @@ fn needed_values(f: &Fun, cfg: &Cfg) -> Vec<bool> {
         block.term.uses(|v| needed[v as usize] = true);
         for i in block.insts.iter().rev() {
             match i {
-                Inst::Load { .. } | Inst::LoadAs { .. } => {}
-                Inst::Store { val, .. } | Inst::StoreAs { val, .. } => {
+                Inst::Load { .. } | Inst::LoadAs { .. } | Inst::LoadShared { .. } => {}
+                Inst::Store { val, .. } | Inst::StoreAs { val, .. } | Inst::StoreShared { val, .. } => {
                     if let Op::V(v) = val {
                         needed[*v as usize] = true;
                     }
@@ -3142,7 +3149,13 @@ fn lower(f: &mut Fun, traits: &Traits) {
                 }
                 _ => {}
             }
-            if let Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::LoadAs { addr, .. } | Inst::StoreAs { addr, .. } = &mut i {
+            if let Inst::Load { addr, .. }
+            | Inst::Store { addr, .. }
+            | Inst::LoadAs { addr, .. }
+            | Inst::StoreAs { addr, .. }
+            | Inst::LoadShared { addr, .. }
+            | Inst::StoreShared { addr, .. } = &mut i
+            {
                 if addresses {
                     *addr = lo.address(*addr);
                 }
@@ -3280,7 +3293,13 @@ fn legalize(f: &mut Fun) {
                         }
                     }
                 },
-                Inst::Lea { addr, .. } | Inst::Load { addr, .. } | Inst::LoadAs { addr, .. } => x.addr(addr),
+                Inst::Lea { addr, .. } | Inst::Load { addr, .. } | Inst::LoadAs { addr, .. } | Inst::LoadShared { addr, .. } => {
+                    x.addr(addr)
+                }
+                Inst::StoreShared { addr, val } => {
+                    x.addr(addr);
+                    x.immediate(val);
+                }
                 Inst::Store { wide, addr, val } => {
                     x.addr(addr);
                     match (wide, &mut *val) {
@@ -3303,7 +3322,6 @@ fn legalize(f: &mut Fun) {
                         (Elem::I32, Op::I(k)) => *k = i64::from(*k as i32),
                         // The number that is stored, by its bits.
                         (Elem::F32, Op::F(k)) => (*elem, *val) = (Elem::I32, Op::I(i64::from(float::to_f32(*k) as i32))),
-                        (Elem::Shared, _) => x.immediate(val),
                         _ => {}
                     }
                 }
@@ -3983,6 +4001,121 @@ pub(crate) fn splice(f: &mut Fun, b: B, i: usize, callee: &Fun) -> B {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type Watcher = Box<dyn FnMut(&Fun, &str)>;
+
+    thread_local! {
+        static WATCHER: std::cell::RefCell<Option<Watcher>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Shows the graph after each pass to the test that asked for it.
+    pub(super) fn watch(f: &Fun, what: &str) {
+        WATCHER.with_borrow_mut(|w| w.iter_mut().for_each(|w| w(f, what)));
+    }
+
+    /// All passes on `f` for each target with instructions for such words, and `look` after each pass.
+    fn after_each_pass(f: &Fun, look: fn(&Fun, &str)) {
+        for traits in [Traits::x86(false, 6), Traits::x86(true, 6), Traits::arm64(false), Traits::arm64(true)] {
+            let mut f = f.clone();
+            verify(&f, "the program");
+            look(&f, "the program");
+            WATCHER.set(Some(Box::new(look)));
+            simplify(&mut f, &[]);
+            finish(&mut f, &[], &traits);
+            WATCHER.set(None);
+            look(&f, "all passes");
+        }
+    }
+
+    /// Whether some way around a loop has no instruction that `is` holds for.
+    fn a_round_without(f: &Fun, is: fn(&Inst) -> bool) -> bool {
+        fn goes_round(f: &Fun, b: B, is: fn(&Inst) -> bool, seen: &mut [u8]) -> bool {
+            match seen[b as usize] {
+                1 => return true,
+                2 => return false,
+                _ => seen[b as usize] = 1,
+            }
+            let block = &f.blocks[b as usize];
+            let round = !block.insts.iter().any(is) && block.term.edges().any(|e| goes_round(f, e.to, is, seen));
+            seen[b as usize] = 2;
+            round
+        }
+        Cfg::new(f).rpo.iter().any(|b| goes_round(f, *b, is, &mut vec![0; f.blocks.len()]))
+    }
+
+    /// The least and the most instructions that `is` holds for on a way from the block `b` to an end; without loops.
+    fn on_a_way(f: &Fun, b: B, is: fn(&Inst) -> bool) -> (usize, usize) {
+        let block = &f.blocks[b as usize];
+        let here = block.insts.iter().filter(|i| is(i)).count();
+        let ways: Vec<_> = block.term.edges().map(|e| on_a_way(f, e.to, is)).collect();
+        let least = ways.iter().map(|w| w.0).min().unwrap_or(0);
+        (here + least, here + ways.iter().map(|w| w.1).max().unwrap_or(0))
+    }
+
+    fn asks(i: &Inst) -> bool {
+        matches!(i, Inst::LoadShared { .. })
+    }
+
+    /// `loop (n = 0) { if flag { break(n) } else { continue(n + same) } }`, which writes nothing: it asks for the flag in every round,
+    /// whatever the passes do, though a load of a word that is not shared moves in front of it.
+    #[test]
+    fn a_loop_goes_on_asking_a_word_that_threads_share() {
+        let mut f = Fun::default();
+        let [p, n, flag, same, up, out] = [(); 6].map(|()| f.fresh());
+        f.params = vec![p];
+        let to = |to: B, args: Vec<Op>| Edge { to, args };
+        let at = |disp: i64| Addr { disp, ..Addr::of(Op::V(p)) };
+        f.add_block(vec![], vec![], Term::Jmp(to(1, vec![Op::I(0)])));
+        let body = vec![Inst::Load { wide: true, dst: same, addr: at(32) }, Inst::LoadShared { dst: flag, addr: at(8) }];
+        let stopped = Cond::cmp(Cc::Ne, Op::V(flag), Op::I(0));
+        f.add_block(vec![n], body, Term::Br { cond: stopped, t: to(3, vec![Op::V(n)]), f: to(2, vec![]) });
+        let sum = Inst::Bin { op: BinOp::Add, dst: up, a: Op::V(n), b: Op::V(same) };
+        f.add_block(vec![], vec![sum], Term::Jmp(to(1, vec![Op::V(up)])));
+        f.add_block(vec![out], vec![], Term::Ret(vec![Op::V(out)]));
+        after_each_pass(&f, |f, what| {
+            assert!(!Cfg::new(f).loops.is_empty() && !a_round_without(f, asks), "after {what}: {f:?}");
+            if what == "second hoist" {
+                assert!(a_round_without(f, |i| matches!(i, Inst::Load { .. })), "the other load stays in the loop: {f:?}");
+            }
+        });
+    }
+
+    /// Two reads of such a word are two, also behind a write of it, and every write of it stays: the same one twice, too.
+    #[test]
+    fn each_access_to_a_word_that_threads_share_stays() {
+        let mut f = Fun::default();
+        let [p, a, b, c, d, x, y, z] = [(); 8].map(|()| f.fresh());
+        f.params = vec![p];
+        let at = Addr { disp: 8, ..Addr::of(Op::V(p)) };
+        let ask = |dst: V| Inst::LoadShared { dst, addr: at };
+        let tell = |k: i64| Inst::StoreShared { addr: at, val: Op::I(k) };
+        let bin = |op: BinOp, dst: V, a: V, b: V| Inst::Bin { op, dst, a: Op::V(a), b: Op::V(b) };
+        let last = Inst::Load { wide: true, dst: d, addr: at };
+        let body = vec![ask(a), ask(b), tell(1), ask(c), tell(1), tell(1), tell(2), last];
+        let sums = [bin(BinOp::Sub, x, a, b), bin(BinOp::Mul, y, x, c), bin(BinOp::Xor, z, y, d)];
+        f.add_block(vec![], body.into_iter().chain(sums).collect(), Term::Ret(vec![Op::V(z)]));
+        after_each_pass(&f, |f, what| {
+            let tells = |i: &Inst| matches!(i, Inst::StoreShared { .. });
+            assert_eq!((on_a_way(f, 0, asks), on_a_way(f, 0, tells)), ((3, 3), (4, 4)), "after {what}: {f:?}");
+        });
+    }
+
+    /// `if other { shared } else { plain }`, both at one address, which is therefore known to be there: the word is asked on the
+    /// one side only, and what the other load found is not taken for it.
+    #[test]
+    fn a_word_that_threads_share_is_asked_where_the_program_says() {
+        let mut f = Fun::default();
+        let [p, other, plain, shared, out] = [(); 5].map(|()| f.fresh());
+        f.params = vec![p, other];
+        let to = |to: B, args: Vec<Op>| Edge { to, args };
+        let at = Addr { disp: 8, ..Addr::of(Op::V(p)) };
+        let chosen = Cond::cmp(Cc::Ne, Op::V(other), Op::I(0));
+        let first = Inst::Load { wide: true, dst: plain, addr: at };
+        f.add_block(vec![], vec![first], Term::Br { cond: chosen, t: to(1, vec![]), f: to(2, vec![Op::V(plain)]) });
+        f.add_block(vec![], vec![Inst::LoadShared { dst: shared, addr: at }], Term::Jmp(to(2, vec![Op::V(shared)])));
+        f.add_block(vec![out], vec![], Term::Ret(vec![Op::V(out)]));
+        after_each_pass(&f, |f, what| assert_eq!(on_a_way(f, 0, asks), (0, 1), "after {what}: {f:?}"));
+    }
 
     /// Next to every multiple of `d` that can go wrong first: the smallest, the largest and
     /// some between.

@@ -568,6 +568,21 @@ pub(crate) enum Inst {
         addr: Addr,
         val: Op,
     },
+    /// Reads the 64 bits of an integer that another thread may write meanwhile (`PrimOp::LoadWord`). In WebAssembly
+    /// this and the next are a [`Routine`].
+    ///
+    /// They are instructions of their own, and [`Inst::access`] does not know them, so that a pass that moves, joins, forwards or
+    /// drops loads and stores leaves them alone. Each happens where the program has it and as often: what one read gives
+    /// says nothing about the next. Only a read whose value nobody uses may go.
+    LoadShared {
+        dst: V,
+        addr: Addr,
+    },
+    /// Writes such a word (`PrimOp::StoreWord`).
+    StoreShared {
+        addr: Addr,
+        val: Op,
+    },
     /// A loop in vector instructions (`vector.rs`). The operands and results are those that
     /// [`Kernel`] describes, all of them integers.
     Vector {
@@ -668,10 +683,6 @@ pub(crate) enum Elem {
     Word,
     /// Two of them.
     Pair,
-    /// The 64 bits of an integer that another thread may read or write meanwhile
-    /// (`PrimOp::LoadWord`). An instruction of its own moves it, and passes that join, reorder or drop
-    /// stores (`slp.rs`, `vector.rs`, `unroll::overwritten`) do not touch it or move anything across it.
-    Shared,
     /// Two pairs, for a [`Class::Quad`].
     Quad,
     /// A word that is a length (`PrimOp::LoadLen`), from 0 to [`vow_ir::MAX_LEN`]. Only until the tests of sums are looked at:
@@ -685,7 +696,7 @@ impl Elem {
             Elem::U8 => 1,
             Elem::I16 => 2,
             Elem::I32 | Elem::F32 => 4,
-            Elem::Word | Elem::Shared | Elem::Length => 8,
+            Elem::Word | Elem::Length => 8,
             Elem::Pair => 16,
             Elem::Quad => 32,
         }
@@ -710,9 +721,9 @@ impl Elem {
         }
     }
 
-    /// What is known of one of the two is known of the other.
+    /// What is known of a word is known of a length, and the other way round.
     pub(crate) fn plain(self) -> Elem {
-        if matches!(self, Elem::Shared | Elem::Length) {
+        if self == Elem::Length {
             Elem::Word
         } else {
             self
@@ -726,7 +737,7 @@ impl Elem {
             Elem::I16 => (i16::MIN.into(), i16::MAX.into()),
             Elem::I32 => (i32::MIN.into(), i32::MAX.into()),
             Elem::Length => (0, vow_ir::MAX_LEN),
-            Elem::F32 | Elem::Word | Elem::Pair | Elem::Shared | Elem::Quad => (i64::MIN, i64::MAX),
+            Elem::F32 | Elem::Word | Elem::Pair | Elem::Quad => (i64::MIN, i64::MAX),
         }
     }
 }
@@ -783,7 +794,9 @@ impl Inst {
             }
             Inst::MulHi { a, .. } => f(*a, Until::Clobber, true),
             Inst::Ctz { a, .. } => f(*a, Until::Start, true),
-            Inst::Lea { addr: a, .. } | Inst::Load { addr: a, .. } | Inst::LoadAs { addr: a, .. } => addr(a, Until::Start, &mut f),
+            Inst::Lea { addr: a, .. } | Inst::Load { addr: a, .. } | Inst::LoadAs { addr: a, .. } | Inst::LoadShared { addr: a, .. } => {
+                addr(a, Until::Start, &mut f)
+            }
             Inst::Set { cond, .. } => {
                 f(cond.a, Until::Start, true);
                 f(cond.b, Until::Start, false);
@@ -827,7 +840,10 @@ impl Inst {
                 f(*a, Until::Start, true);
                 addr(m, Until::Start, &mut f);
             }
-            Inst::Store { addr: a, val, .. } | Inst::StoreAs { addr: a, val, .. } | Inst::Update { addr: a, val, .. } => {
+            Inst::Store { addr: a, val, .. }
+            | Inst::StoreAs { addr: a, val, .. }
+            | Inst::StoreShared { addr: a, val }
+            | Inst::Update { addr: a, val, .. } => {
                 addr(a, Until::Start, &mut f);
                 f(*val, Until::Start, false);
             }
@@ -882,7 +898,9 @@ impl Inst {
                 f(b);
             }
             Inst::MulHi { a, .. } | Inst::Ctz { a, .. } => f(a),
-            Inst::Lea { addr: a, .. } | Inst::Load { addr: a, .. } | Inst::LoadAs { addr: a, .. } => addr(a, &mut f),
+            Inst::Lea { addr: a, .. } | Inst::Load { addr: a, .. } | Inst::LoadAs { addr: a, .. } | Inst::LoadShared { addr: a, .. } => {
+                addr(a, &mut f)
+            }
             Inst::Set { cond, .. } => {
                 f(&mut cond.a);
                 f(&mut cond.b);
@@ -904,7 +922,10 @@ impl Inst {
                 f(a);
                 addr(m, &mut f);
             }
-            Inst::Store { addr: a, val, .. } | Inst::StoreAs { addr: a, val, .. } | Inst::Update { addr: a, val, .. } => {
+            Inst::Store { addr: a, val, .. }
+            | Inst::StoreAs { addr: a, val, .. }
+            | Inst::StoreShared { addr: a, val }
+            | Inst::Update { addr: a, val, .. } => {
                 addr(a, &mut f);
                 f(val);
             }
@@ -923,7 +944,12 @@ impl Inst {
         match self {
             Inst::Call { rets, .. } | Inst::Vector { rets, .. } => rets.iter().for_each(|r| f(*r)),
             Inst::Rt { ret, .. } => ret.iter().for_each(|r| f(*r)),
-            Inst::Store { .. } | Inst::StoreAs { .. } | Inst::Update { .. } | Inst::Check { .. } | Inst::Fits { .. } => {}
+            Inst::Store { .. }
+            | Inst::StoreAs { .. }
+            | Inst::StoreShared { .. }
+            | Inst::Update { .. }
+            | Inst::Check { .. }
+            | Inst::Fits { .. } => {}
             _ => f(self.dst().expect("the others have one result")),
         }
     }
@@ -952,12 +978,14 @@ impl Inst {
             | Inst::Own { dst }
             | Inst::Secret { dst, .. }
             | Inst::LoadAs { dst, .. }
+            | Inst::LoadShared { dst, .. }
             | Inst::Wide { dst, .. }
             | Inst::Arm { dst, .. }
             | Inst::Lanes { dst, .. }
             | Inst::MemSize { dst } => Some(*dst),
             Inst::Store { .. }
             | Inst::StoreAs { .. }
+            | Inst::StoreShared { .. }
             | Inst::Update { .. }
             | Inst::Check { .. }
             | Inst::Fits { .. }
@@ -990,11 +1018,17 @@ impl Inst {
             | Inst::Own { dst }
             | Inst::Secret { dst, .. }
             | Inst::LoadAs { dst, .. }
+            | Inst::LoadShared { dst, .. }
             | Inst::Wide { dst, .. }
             | Inst::Arm { dst, .. }
             | Inst::Lanes { dst, .. }
             | Inst::MemSize { dst } => f(dst),
-            Inst::Store { .. } | Inst::StoreAs { .. } | Inst::Update { .. } | Inst::Check { .. } | Inst::Fits { .. } => {}
+            Inst::Store { .. }
+            | Inst::StoreAs { .. }
+            | Inst::StoreShared { .. }
+            | Inst::Update { .. }
+            | Inst::Check { .. }
+            | Inst::Fits { .. } => {}
             Inst::Call { rets, .. } | Inst::Vector { rets, .. } => rets.iter_mut().for_each(f),
             Inst::Rt { ret, .. } => ret.iter_mut().for_each(f),
         }
@@ -1026,12 +1060,20 @@ impl Inst {
         }
     }
 
-    /// Where a load or store of one value is, and what it moves.
+    /// Where a load or store of one value is, and what it moves. Not for a [`Inst::LoadShared`] or [`Inst::StoreShared`].
     pub(crate) fn access(&self) -> Option<(&Addr, Elem)> {
         match self {
             Inst::Load { wide, addr, .. } | Inst::Store { wide, addr, .. } => Some((addr, Elem::of(*wide))),
             Inst::LoadAs { elem, addr, .. } | Inst::StoreAs { elem, addr, .. } => Some((addr, *elem)),
             _ => None,
+        }
+    }
+
+    /// The address of a load or store, also of a word that threads share.
+    pub(crate) fn address(&self) -> Option<&Addr> {
+        match self {
+            Inst::LoadShared { addr, .. } | Inst::StoreShared { addr, .. } => Some(addr),
+            i => i.access().map(|(addr, _)| addr),
         }
     }
 
@@ -1041,6 +1083,7 @@ impl Inst {
             self,
             Inst::Store { .. }
                 | Inst::StoreAs { .. }
+                | Inst::StoreShared { .. }
                 | Inst::Update { .. }
                 | Inst::Check { .. }
                 | Inst::Fits { .. }
@@ -2004,11 +2047,11 @@ impl Builder<'_> {
             PrimOp::LoadWord if self.records.wasm => Inst::Rt { f: RtFn::Thread(Routine::LoadWord), args: a, ret: Some(dst) },
             PrimOp::LoadWord => {
                 self.check(a[0], true)?;
-                Inst::LoadAs { elem: Elem::Shared, dst, addr: Addr::of(a[0]) }
+                Inst::LoadShared { dst, addr: Addr::of(a[0]) }
             }
             PrimOp::StoreWord => {
                 self.check(a[0], true)?;
-                self.push(Inst::StoreAs { elem: Elem::Shared, addr: Addr::of(a[0]), val: a[1] })?;
+                self.push(Inst::StoreShared { addr: Addr::of(a[0]), val: a[1] })?;
                 return Ok(vec![]);
             }
             PrimOp::LoadLen => {
@@ -2488,6 +2531,8 @@ fn well_classed(f: &Fun, i: &Inst) -> bool {
         Inst::FBinMem { a, addr: m, .. } => is(a, Float) && addr(m) && dst(Float),
         Inst::LoadAs { elem, addr: a, .. } => addr(a) && dst(elem.class()),
         Inst::StoreAs { elem, addr: a, val } => addr(a) && is(val, elem.class()),
+        Inst::LoadShared { addr: a, .. } => addr(a) && dst(Int),
+        Inst::StoreShared { addr: a, val } => addr(a) && is(val, Int),
         Inst::Vector { kernel, args, rets } => {
             args.len() == kernel.args()
                 && rets.len() == kernel.rets()

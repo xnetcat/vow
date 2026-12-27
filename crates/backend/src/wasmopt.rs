@@ -961,8 +961,8 @@ impl Select<'_> {
                     Elem::I16 => op::I64_LOAD16_S,
                     Elem::I32 => op::I64_LOAD32_S,
                     Elem::F32 => op::F32_LOAD,
-                    Elem::U8 | Elem::Word | Elem::Pair | Elem::Shared | Elem::Quad | Elem::Length => {
-                        unreachable!("an `Inst::Load`, a pair or a `Routine`")
+                    Elem::U8 | Elem::Word | Elem::Pair | Elem::Quad | Elem::Length => {
+                        unreachable!("an `Inst::Load` or a pair")
                     }
                 };
                 self.access(op, offset, vec![at], Some(*dst));
@@ -973,8 +973,8 @@ impl Select<'_> {
                     Elem::I16 => op::I64_STORE16,
                     Elem::I32 => op::I64_STORE32,
                     Elem::F32 => op::F32_STORE,
-                    Elem::U8 | Elem::Word | Elem::Pair | Elem::Shared | Elem::Quad | Elem::Length => {
-                        unreachable!("an `Inst::Store`, a pair or a `Routine`")
+                    Elem::U8 | Elem::Word | Elem::Pair | Elem::Quad | Elem::Length => {
+                        unreachable!("an `Inst::Store` or a pair")
                     }
                 };
                 let val = self.wide(*val);
@@ -990,6 +990,7 @@ impl Select<'_> {
             Inst::Secret { dst, word } => self.put(Code::GlobalGet(self.idx.secret(*word)), Order::Pure, vec![], vec![*dst]),
             Inst::Own { dst } => self.put(Code::GlobalGet(self.idx.threads().own), Order::Read, vec![], vec![*dst]),
             Inst::Arm { .. } => unreachable!("only made for ARM64"),
+            Inst::LoadShared { .. } | Inst::StoreShared { .. } => unreachable!("a `Routine` here"),
             Inst::Call { func, args, rets } => {
                 let args = args.iter().map(|a| self.wide(*a)).collect();
                 self.put(Code::Call(self.idx.funcs[*func as usize]), Order::Effect, args, rets.clone());
