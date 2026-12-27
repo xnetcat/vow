@@ -2,7 +2,7 @@
 
 ## Not released yet
 
-### What has to be changed in a program from 0.2.0 or 0.2.1
+### What has to be changed in a program from 0.2.0 to 0.2.2
 
 - **A sum, difference or product that does not fit into an `i64`** ends the program; before, it wrapped around. Where it is meant to wrap, write
   `+%`, `-%` or `*%`, or put `overflow wrap` into `vow.pkg`.
@@ -90,6 +90,112 @@
 - `std/i128.vow`: the exact product of two `i64`, its quotients and its text. `i128.mul_div(a, b, d)` is `a * b / d` also where `a * b` is no `i64`.
 - `net.parse_v4` reads an address in one pass, with 62 % fewer instructions. `net.parse_v6` and the size of an HTTP chunk look at parts of the text where
   they made copies, with 40 % and 45 % fewer. `net.part_v4` and `text.part_hex` read an address and a hexadecimal number from a `text.Part`.
+
+## 0.2.2 (27 December 2026)
+
+Repairs of mistakes that we found by attacking the compiler, its tools and the library ourselves. Some are serious. Please update, and build programs again that use
+SQLite or the network, that unpack deflate (gzip, zip, PNG), or whose loops ask `task.flag`.
+
+### What has to be changed in a program from 0.2.1
+
+- Run `vow fetch` once more in a project with dependencies: what is built from a package is now proved to be what its commit has, and older versions kept less than that needs.
+- **A server that others reach under a name has to say it**, and nothing tells you before the first request gets a 403. `websocket.accept`, `site.is_own` and
+  `http.is_own` are true now only for requests to `localhost`, `127.0.0.1` and `[::1]`, as `wire.answer` and `mcp.respond` already were. Write
+  `websocket.accept_to("shop.example", w, q, "")`, `site.is_own_as(w, q, "shop.example")` and `http.is_own_as(w, q, "shop.example")`, with commas between
+  several names and without ports. Behind a proxy it is the name that the proxy sends.
+- `http.is_own` and all that ask it, and `wire.answer`: a `GET` for a picture, a script or a frame in a page of another site is none of the server's own, and neither is a `GET` of a script there.
+  Following a link is allowed as before. Answer what other sites may show, such as a logo, before you ask. With `wire.answer_to` give the origins whose scripts may read.
+- Ask `site.is_own` before every answer that is not for everybody, also to a `GET`. If your server began as `vow new --server` or `vow new --page`, take the check over from a new one.
+- `wire.answer_to` on a server without TLS that others reach under a name: a browser that does not send `sec-fetch-site` is refused there unless the server gives its own address as one
+  of `sites`, `"http://shop.lan"`.
+- `cookie.text` and the answers of `std/http.vow`: a cookie that browsers throw away is an error (the answer is a 500) and not sent in vain. That is one with `__Secure-` or `cookie.Site.none`
+  that is not `secure`, one with `__Host-` that has a `domain` or another path than `/`, and one of more than 4096 bytes.
+- `tls.begin` has a fourth parameter, `strict`. Write `false` for what it did before. `tls.Session.mk` has one field more, `checked`: 0 if nothing is known.
+- `zip.Entry` has a new field `raw`: the name that programs see which do not know the field for names in UTF-8, or `""` if it is the same.
+- SQLite: drop and create again an index on a date, or on a name in quotes such as `on t('email')`, that an older version made, and make tables with `unique('email')` or `primary key('email')` anew (see below).
+
+### Security
+
+- `vow check`, `vow doc`, `vow lint`, `vow test` and `vow mcp` printed lines of a file outside of the project when its `vow.pkg`, its `vow.lock`, the
+  `vow.pkg` of a dependency or an imported file was a symbolic link to it. A manifest and a lock are now read only from the directory of
+  their package, an import only from a file whose name ends in `.vow`, and `vow mcp` reads nothing outside of its directory, a `vow.pkg` above it
+  included. What is read is the file that was judged, also when a link takes its place meanwhile.
+- `vow check`, `lint`, `fmt` and every other command that takes a file printed lines of any file to which that file was a symbolic link, and `vow fmt` and
+  `vow lint --fix` rewrote it. A link is now followed only to a file whose name ends in `.vow`, and nothing is written through one that leads out of the project.
+- `vow doc`, `vow build` and `vow profile` without `-o` wrote to where a link of the project led. They ask for `-o` now.
+- `vow doc` and `vow doc --check` ran every example in the comments as a program with all rights of the user. One that reaches files, the network, the
+  environment, other programs or C, or that rests on an `axiom` of the project, is now checked and not run; the output says how many and why, and `--run-examples` runs them.
+  `docs/TRUST.md` lists which commands run what is in a project.
+- Control characters in the names, sources and test output of a project reached the terminal as they were. They are now shown as signs, such as `␛`.
+- A `vow.lock` that recorded the hash of another package made a build take that package from the cache of fetched packages, though address and commit were those of
+  `vow.pkg`. A build now proves from the commit that the files are its own.
+- A small git repository could make `vow fetch` take all memory, and a server could send without end, or nothing at all. All are given up early.
+- `vow fetch` took a package with two paths that differ only in their capitals, which no build on Windows or macOS could use. It is refused everywhere.
+
+### The compiler and the tools
+
+- A loop that asks `task.flag` or `task.stopped` and writes nothing hears that it is to stop. In optimised native programs it read the word once, in
+  front of its first round, and ran on for ever or to its own end. WebAssembly and `--no-opt` were right.
+- `vsed -i`, `vreplace`, `vtoml set`, `del` and `fmt`, `vdiff --apply` and `vproto -o` leave the access rights of a file as they were. The new file has the access list of the old
+  one (POSIX ACL, the ACL of macOS, the DACL of Windows) and none that only its directory gave it, its owner, its group, setuid and setgid, and on Linux and macOS its extended
+  attributes, all before anything is written to it. Before, the list was lost, and with it the owning group or somebody in the list of the directory could read a file that was closed to them.
+- Where a new file cannot have all of that, for example because the old one belongs to somebody else, the old one is written over, and if it would lose something by that or may not be
+  written, it stays as it is and the tool says so. Before, it became a file of whoever ran the tool.
+- What these tools read, whose rights they take and what they write over is one and the same file. If something else has its name when the new one is complete, or somebody changed it, that stays as it is and the tool says so. Before, what they wrote over
+  or whose rights they took could be another file than the one they read. `vsort -o` opens its file before it reads, and writes into that one. If one of its inputs cannot be opened, it makes no file.
+- `install.ps1` stopped with "used by another process" when Windows or a virus scanner still had the new `vow.exe` open. It now tries again for five seconds;
+  the old version stays when that is not enough.
+- On Windows, `vow` said of a file that an editor replaced at that very moment that it is a link to a file whose name does not end in `.vow`. It reads the new file now.
+
+### The standard library
+
+- **`gzip`, `zip`, `png` and all else that unpacks deflate**: a block whose first literal, length and distance together take 50 to 55 bits could be unpacked
+  wrongly. With a checksum, as in gzip, zlib, zip and PNG files, that was an error; `gzip.inflate` for data without a header gave wrong bytes. No packer that we
+  tried writes such blocks, but they are valid.
+- SQLite: `create`, `alter` and `drop table` damaged a database when the text of a table was longer than a page: the list of unused pages or the number of pages was wrong afterwards. A file with one long table
+  whose table was dropped could not be opened by the C library. Neither happens now, and `pragma integrity_check` sees the second kind.
+- SQLite: a file with `auto_vacuum` is never written, as the documentation says. The first statement on a new connection did write to it, and damaged it.
+- SQLite: `update` works out the new values of a row when its turn comes, as SQLite does, and not all of them first. After `update or replace t set id = id + 1, n = n + 1` a row had the name of one row and
+  the number of another. A row that a foreign key changes or takes away during the statement is looked at again.
+- SQLite: an index that names a column twice, `on t(b, b)`, hid rows from `where b = ..`, from joins and from `delete`.
+- SQLite: the first number for a new row after negative ones is the greatest plus one, as in SQLite. It was 1.
+- SQLite: a text in quotes that stands alone in an index, a `primary key` or a `unique` is the name of a column, as in the C library. `create index i on t('abc')` made a file that the C library could not open.
+  An index like `on t('email')`, where the column is there, had the text in it and not the column: drop it and create it again. A table with `unique('email')` or `primary key('email')` that an older version made misses
+  rows in the same way: create a new table and copy the rows with `insert into .. select`.
+- SQLite: `create table`, `create index`, `create view` and `alter table` refuse what the C library does not take. Each of these made a file that it could not open: a type like `varchar(10)` in a column added to a `strict`
+  table, `strict strict`, names like `if`, `left`, `cast` and `nothing` where they are none, `default abs(1)` without brackets, expressions in `primary key` and `unique`, `rowid` and `t.a` in an index, `decimal(x)` for a column or in a `cast`, a
+  foreign key of one column to two, more than 2,000 columns in a table, a key or an index, and more than 500 selects joined by `union`. `alter table` reads what it wrote as a new `create table` before it is done. Files
+  that have one of these are still read, and `drop index` now drops an index that cannot be read. `default abc` is the text `abc`, `t window` and `t 'x'` name a table, and `constraint c` may stand alone, as in the C library.
+- SQLite: `default -9223372036854775808` is that whole number. It was the real number -9.2e18. `pragma table_info` tells a default in brackets without them, as the C library does.
+- SQLite: a table that is looked up by `in (..)` is gone through in the order of the values, as in the C library, and not in that of the list. An `update` with a subquery about the same table can see the difference.
+- SQLite: `alter table .. rename` finds a name in single quotes, as in `references t('a')` or `on 't'(a)`. It stayed the old one, so that a foreign key was about a column that is not there.
+- SQLite: the functions of dates give what the C library gives. `date('2023-02-30')` was null and is `2023-03-02`; the modifier `utc` did nothing; `localtime`, `%k`, `%l` and years before 0 were null;
+  `subsec` was ignored; `unixepoch` took any text. `localtime` and `utc` use the zone of `TZ` or `/etc/localtime`, and an error says so when it cannot be read. An index or a check with them is refused, as one with `now` is.
+  `now` is one moment for a whole statement. An index on a date that an older version wrote can have other values: `reindex` is not there, so drop it and create it again.
+- SQLite: a chain like `a = 1 or a = 2 or ..` with thousands of parts and a join of 64 tables ended the program. The limits are those of the C library now, each with an error: 1000 operators in each other, and 64 tables (it was 60).
+- SQLite: a value has at most 1,000,000,000 bytes, and what would be longer is the error `string or blob too big` before memory is taken for it. `replace` in a statement of 70 bytes took 40 GB, and `zeroblob(2000000000)`
+  gave half of what was asked for, without an error.
+- `sql.quoted` keeps a zero byte in a name, and the databases refuse the query. It left the byte out, so `"a\0b"` named the table `ab`. SQLite also took a text with a zero byte: in `create table` it made a file that no other
+  program could open.
+- WebSockets and `is_own` believed that a request came from a page of this server when it named the same host twice. The host has to be one of the server's own names now. The servers
+  of `vow new` ask it for every request.
+- `http.is_own` takes `origin: https://shop.example` with `host: shop.example:443`, as some proxies write it, and port 80 without TLS.
+- The cookies of the HTTP client follow RFC 6265bis: a cookie with a new value keeps its place among the others, an answer without TLS neither replaces nor deletes nor hides a cookie that is `Secure`, `__Secure-` and `__Host-` hold what they
+  promise, `SameSite=None` needs `Secure`, a cookie for a domain without a dot is not kept, dates are read as browsers read them, a cookie lives for 400 days at most and has 4096 bytes at
+  most, and a client keeps 3000 of them, 100 for one domain.
+- Reading takes time in proportion to the bytes, whatever they say and in however many pieces they come. It did not for long events in `std/sse.vow`, for cookies, for `content.wanted`,
+  `http.query` and the head of a message in `std/jsonrpc.vow`, for the cookies and cut frames of HTTP/2, and for long answers in `redis.wait`.
+- With `strict`, `std/tls.vow` goes on with an old session only as long as the server's proof is good that its certificate was not revoked. Before, it did not ask for one then.
+- HTTP/2: a setting that makes the window of a stream larger than 2^31 - 1 ends the connection with `FLOW_CONTROL_ERROR`, as RFC 9113 says.
+- `page.start` gets what `site.page` wrote for it, or `""`, also when an element or a heading of the page has the id `vow-data`.
+- `html.attr` refuses a name such as `xlink:a:b`, for which a browser throws an error. `std/xml.vow` writes an instruction without the white space at the beginning of its text, which no
+  reader gives back.
+- `text.find_byte_until(s, b, from, to)` looks for a byte in a part of a text.
+- **`zip`**: `zip.open` reads the whole directory of an archive. It believed the number of entries in the end record, so a file with another number
+  there had fewer entries than for other programs. An archive that contradicts itself, so that programs could see different files in it, is refused
+  and the message says where: two ends, two directories, another number of entries, or an entry that is not what the directory says.
+- **`yaml`**: names, tags and empty values that come through an alias count for the limit, too, and all documents of a text share it.
+- `fs.copy_access`, `fs.attributes`, `fs.attribute`, `fs.set_attribute` and `fs.remove_attribute`: access lists and extended attributes of open files.
 
 ## 0.2.1 (26 December 2026)
 
