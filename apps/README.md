@@ -40,9 +40,11 @@ set there by themselves.
 
 ## Names on a terminal
 
-A name of a file, or a line of a patch, can hold what a terminal obeys: it can set its title, move the cursor or hide text. In messages, and in the names that a tool prints on a terminal,
-each control character stands as `?`, also those from U+0080 to U+009F and bytes that are no UTF-8. In a pipe or a file a name that belongs to the output is what it is. The lines
-that a tool prints from a file are not changed.
+A name of a file can hold what a terminal obeys: it can set its title, move the cursor or hide text. In messages, and in the names that a tool adds to what it prints on a terminal,
+each control character stands as `?`, also those from U+0080 to U+009F and bytes that are no UTF-8. In a pipe or a file such a name is what it is. Marks that turn the direction
+of the text are no control characters, and stay.
+
+What a tool prints from a file is not changed, nor is what your own program for `vjq`, `vawk` or `vsed` prints, such as `print FILENAME`; only the command `F` of `vsed` counts as a name.
 
 ## Files that a tool writes again
 

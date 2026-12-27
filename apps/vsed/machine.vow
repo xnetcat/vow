@@ -848,6 +848,12 @@ proc vsed.substitute(
 // How the script ended for a line. `next`: with the next line, after printing the text or not; `again`: with the same text; `quit`: it is all over.
 type vsed.End { next(print: Bool), again, quit(status: i64, print: Bool) }
 
+// The name of a file as `F` prints it: into an edited file, a pipe and other files as it is.
+proc vsed.push_name(ref name: Str, edits: Bool) -> Str {
+  let plain = Str.len(name) <= posix.plain_end(name, 0);
+  posix.push_name("", name, !plain && !edits && posix.on_screen())
+}
+
 type vsed.Turn : Own { turn(m: vsed.Machine, end: vsed.End) }
 
 // The text and what is in `spare` change their places, and the old text goes away.
@@ -991,9 +997,12 @@ proc vsed.run(m: vsed.Machine, ref p: vsed.Program, ref o: vsed.Options) -> vsed
           },
           'F' => {
             let n = m.files.name;
-            let s = text.push_byte(
-              if n in 0..vec.len(m.files.names) { Str.clone(m.files.names[n]) } else { "-" }, o.end
-            );
+            let s = if n in 0..vec.len(m.files.names) {
+              vsed.push_name(m.files.names[n], o.edit)
+            } else {
+              "-"
+            };
+            let s = text.push_byte(s, o.end);
             let m = m with { out = vsed.write_raw(m.out, s, o.end) };
             Str.drop(s);
             continue(m, next)

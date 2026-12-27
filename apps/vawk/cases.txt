@@ -3135,3 +3135,27 @@ run	BEGIN {print and(-1, 2)}
 status	2
 run	BEGIN {print lshift(1)}
 status	1
+
+run	{ print gensub(/a*/, "<&>", 1) }
+in	aab;b\n
+out	<aa>b;b
+status	0
+run	{ print gensub(/a*/, "<&>", 2) }
+in	aab;b\n
+out	aa<>b;b
+status	0
+run	{ print gensub(/a*/, "<&>", 3) }
+in	aab;b\n
+out	aab<>;b
+status	0
+run	{ print gensub(/a*/, "<&>", 4) }
+in	aab;b\n
+out	aab;<>b
+status	0
+run	{ print gensub(/a*/, "<&>", 5) }
+in	aab;b\n
+out	aab;b<>
+status	0
+run	BEGIN { print gensub(/b*/, "-", 3, "abc") }
+out	ab-c
+status	0

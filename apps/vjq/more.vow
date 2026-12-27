@@ -1143,10 +1143,11 @@ proc vjq.more.gmtime(ref src: Str, m: vjq.value.Memory, x: i64) -> vjq.value.Mad
     vjq.more.failed(m, "gmtime() requires numeric inputs")
   } else {
     let t = vjq.value.number(src, m, x);
-    let whole = f64.floor(t);
+    // As in jq: the whole seconds are cut off towards 0, and the rest is counted from the number below. Before 1970 these are two numbers.
+    let whole = f64.trunc(t);
     // As in the C library, a year is a number of 32 bits, counted from 1900.
     if -67768040609740800.0 <=. whole && whole <. 67768036191676800.0 {
-      vjq.more.broken(m, vjq.run.whole(whole), t -. whole)
+      vjq.more.broken(m, vjq.run.whole(whole), t -. f64.floor(t))
     } else {
       vjq.more.failed(m, "error converting number of seconds since epoch to datetime")
     }
