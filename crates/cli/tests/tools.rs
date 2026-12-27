@@ -184,6 +184,7 @@ fn varc_replaces_only_with_what_is_complete() {
     // What is to be packed is not there, is a file, or cannot be read: nothing is written.
     std::fs::create_dir(top.path("closed")).expect("a directory");
     write("closed/one", b"one");
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut sources = vec![("typo", "no such file or directory"), ("from/one", "not a directory")];
     #[cfg(unix)]
     {

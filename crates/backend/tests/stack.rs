@@ -372,7 +372,8 @@ fn what_windows_takes_of_a_stack() {
     let dir = scratch_path("taken", "d");
     std::fs::create_dir_all(&dir).expect("directory");
     let at = dir.clone();
-    let things: Vec<(&str, Box<dyn FnOnce() + Send>)> = vec![
+    type Thing = Box<dyn FnOnce() + Send>;
+    let things: Vec<(&str, Thing)> = vec![
         ("nothing", Box::new(|| {})),
         (
             "files",

@@ -73,6 +73,8 @@ proc main() -> i64 {
     c.ready(h, "nothing", 500000000);
     c.ready(h, "a long line", 60000000000);
     c.piece(h);
+    c.ready(h, "a longer line", 60000000000);
+    c.piece(h);
     c.ready(h, "the rest", 500000000);
     c.piece(h);
     c.ready(h, "nothing more", 500000000);
