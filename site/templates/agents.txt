@@ -1,6 +1,6 @@
 # Vow: from nothing to a program that runs
 
-1. Install. It is one program, for Linux and macOS, and goes into ~/.local/bin:
+1. Install. It is one program and goes into ~/.local/bin (this is for Linux and macOS; on Windows run install.ps1 of the same place):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/xnetcat/vow/main/install.sh | sh
