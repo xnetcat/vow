@@ -1524,3 +1524,15 @@ proc main() {
     );
 }
 
+/// A function with fewer parameters than the one that is wanted: the message is about these, and not about a call that nobody wrote.
+#[test]
+fn a_function_that_takes_too_little() {
+    let before = "fn sq(x: i64) -> i64 { x * x }\nproc ask(x: i64) -> i64 { x }\nproc each(n: i64, f: proc(i: i64, ghost l: 0 <= i) -> i64 where i < n) -> i64 { if 0 < n { f(0, auto, auto) } else { 0 } }\n";
+    for (f, word) in [("sq", "fn"), ("ask", "proc")] {
+        let out = errors(&format!("{before}proc f() -> i64 {{ each(3, {f}) }}\nproc main() {{}}\n"));
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(out[0].1 == "E2007" && out[0].2.contains("takes 1 parameter, and a function of 3 is wanted here"), "{out:?}");
+        assert!(out[0].2.contains(&format!("hint: write `{word}(i, ghost _, ghost _) => {f}(i)`")), "{out:?}");
+        prints(&format!("{before}proc main() {{ print_line(each(3, {word}(i, ghost _, ghost _) => {f}(i))); }}\n"), "0\n");
+    }
+}

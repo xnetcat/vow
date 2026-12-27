@@ -129,6 +129,7 @@ impl Checker<'_> {
         if !matches!(*t, Val::Pi(..)) || self.is_proc_type(ctx.depth(), &t) {
             return Ok(None);
         }
+        self.enough_parameters(ctx, arg, &t, dom)?;
         self.expanded(ctx, arg, dom).map(Some)
     }
 
