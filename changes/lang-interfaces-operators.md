@@ -1,5 +1,0 @@
-- `+`, `-`, `*`, `<`, `<=`, `>`, `>=`, `==` and `$"{x}"` work for every type with an instance of `std.Add`, `std.Sub`, `std.Mul`, `std.Ord`, `std.Equal` or `std.Show`, and in a function with `where T: std.Ord`. An order has to be total and transitive, or the program does not compile.
-- A refinement type uses the instances of the type of its values, so `p <= q` means the same in every function. An instance of these interfaces for the refinement itself is an error.
-- `instance std.Ord(D) by derive` and `instance std.Equal(D) by derive` write the comparison of all fields with the proofs of its laws.
-- `for x in v` and `v[i]` work for a type `D` with functions `D.len` and `D.at`. An `at` with the result `-> ref T` lends the element.
-- The editor shows no errors in the files of the library when the cache of the user is behind a symbolic link.

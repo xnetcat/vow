@@ -65,7 +65,7 @@ A test that reads files, starts threads or can have a hash in its hands always r
 | `always` | what is in `because` can make it end differently each time: a word of `vow effects`, `hashes`, or `system` |
 | `asked` | `--rerun`, `--no-cache`, `--replay` or `--schedules` asked for it |
 
-The site of Vow is the largest package here: 3700 lines, 1770 declarations with those of the library, 26 tests, of which 9 read files. On a machine with
+Measured on 26 December 2026 on the site of Vow, the largest package here, then 3700 lines, 1770 declarations with those of the library and 26 tests, of which 9 read files. On a machine with
 8 threads that had other work to do, medians of 5 runs of the first and 3 of the second:
 
 | | `vow check build.vow` | `vow test tests.vow` |
@@ -340,7 +340,7 @@ cannot be read, or there are more than 5000 entries, it is the same. `--rule` wi
 `--json` prints `{"ok", "diagnostics", "findings": [{"rule", "message", "file", "line", "col", "end_line", "end_col", "notes", "fix"}], "fixed": [{"file", "fixes"}]}`. `fix` is `null` or
 `{"title", "edits": [{"line", "col", "end_line", "end_col", "text"}]}`. When a file does not check, `diagnostics` has the errors as in `vow check --json`.
 
-Trying takes time: 0.1 s for the file above, 2 s for `std/html.vow` with 1365 lines, and 48 s for `std/ui.vow` with 1219, where one long proc has conditions that `auto` needs seconds
+Trying takes time. On 26 December 2026 it took 0.1 s for the file above, 2 s for `std/html.vow`, then 1365 lines, and 48 s for `std/ui.vow`, then 1219, where one long proc has conditions that `auto` needs seconds
 for (a machine with 8 threads, half of which `vow lint` uses, that had other work to do).
 
 ## A program from an address
