@@ -17,15 +17,16 @@
 //!   never needs their value.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use vow_core::builtins::{Overflowing, BOOL, BOOL_FALSE, BOOL_TRUE, I64, OVERFLOWING, STR, STR_BYTE, STR_LEN};
 use vow_core::{canonical_f64, Arith, Arm, Decl, Link, Motive, Mult, Name, Span, Term, TermRef};
 
-use crate::globals::{Constant, Global, Globals, Kind, Op};
+use crate::globals::{Constant, Fast, Global, Globals, Kind, Op};
 use crate::instances::{is_member, is_member_name, Law};
 use crate::look::{Finds, Watch};
+use crate::same::{Sieve, Table};
 use crate::search::Searches;
 use crate::term_util::{app, global, mk, var};
 
@@ -46,7 +47,7 @@ pub(crate) struct Here<'e> {
 
 impl Here<'_> {
     /// The value of the variable with de Bruijn index `idx`.
-    fn get(&self, idx: usize) -> Option<&V> {
+    pub(crate) fn get(&self, idx: usize) -> Option<&V> {
         let from_end = |of: &[V], i: usize| of.len().checked_sub(i + 1);
         match idx.checked_sub(self.own.len()) {
             None => self.own.get(from_end(&self.own, idx)?),
@@ -72,6 +73,13 @@ pub(crate) enum Val {
     /// A float literal, by its canonical bits. No operation on `f64` reduces, not even on
     /// literals: a stuck call is a neutral like any other.
     Float(u64),
+}
+
+impl Val {
+    /// Whether this is the variable of the level `l` itself.
+    pub(crate) fn is_variable(&self, l: usize) -> bool {
+        matches!(self, Val::Neu(Head::Var(of), sp) if *of == l && sp.is_empty())
+    }
 }
 
 #[derive(Clone)]
@@ -101,6 +109,10 @@ pub(crate) struct Stuck {
     /// function and its arguments. It says nothing new, only how to write the same value
     /// down shortly (`quote_folded`).
     pub call: Option<(Name, Vec<V>)>,
+    /// Whether the call took an arm of another `match` before it came to this one. Then the `match` says more than the call.
+    pub decided: bool,
+    /// The last call that came to this one before any took an arm, if `call` is another. This `match` is the value of that one, too.
+    pub inner: Option<Box<(Name, Vec<V>)>>,
     pub scrut: V,
     pub scrut_ty: V,
     pub eq_name: Option<Name>,
@@ -139,8 +151,12 @@ pub(crate) fn is_hole(v: &Val) -> bool {
 /// form; beyond this limit the kernel reports `E2025` instead of running out of memory.
 pub(crate) const QUOTE_LIMIT: usize = 1_000_000;
 
-/// Pointer pairs proved convertible, with the values pinned so addresses stay unique.
-type Memo = (HashSet<(usize, usize)>, Vec<(V, V)>);
+/// The most nodes that `quote` makes for the elaborated declaration, which holds them all. Those of a type that stands in it several times
+/// count once (`same.rs`). It is deterministic, as the steps are. The largest in the library has 55,000.
+pub(crate) const KEPT_LIMIT: usize = 1_000_000;
+
+/// Pointer pairs compared, whether they are convertible, and the values, pinned so addresses stay unique.
+type Memo = HashMap<(usize, usize), (bool, V, V), Fast>;
 
 /// Steps that one declaration may take: one per call of `eval`, `conv` and `quote` on a
 /// value, and one per environment entry copied into a closure (so the memory those copies can hold is bounded by the budget
@@ -276,8 +292,17 @@ impl Budget {
         steps <= self.left.get() && self.depth.get().saturating_add(levels) <= DEPTH_LIMIT
     }
 
+    /// What `f` gives, and how many levels it went down from here.
+    pub fn measured<T>(&self, f: impl FnOnce() -> T) -> (T, u32) {
+        let before = self.deepest.replace(self.depth.get());
+        let r = f();
+        let levels = self.deepest.get() - self.depth.get();
+        self.deepest.set(self.deepest.get().max(before));
+        (r, levels)
+    }
+
     /// As if `levels` more had been entered, and left again.
-    fn deep(&self, levels: u32) {
+    pub fn deep(&self, levels: u32) {
         let depth = self.depth.get().saturating_add(levels);
         if depth > DEPTH_LIMIT {
             self.spent.set(true);
@@ -317,11 +342,18 @@ impl Budget {
     }
 }
 
+/// What the comparison of two values comes to.
+enum Same<'v> {
+    Is(bool),
+    /// They are equal if these two are, and unequal if these are.
+    If(&'v V, &'v V),
+}
+
 pub(crate) struct Ev<'g> {
     pub g: &'g Globals,
-    /// Pairs of values proved convertible during the current top-level `conv` call, by
-    /// address. The values themselves are kept alive in the vector so that an address
-    /// cannot be reused by another value while it is in the set.
+    /// Pairs of values that the current top-level `conv` call compared, by
+    /// address. The values themselves are kept alive with them so that an address
+    /// cannot be reused by another value while it is in the table.
     memo: RefCell<Memo>,
     /// Term nodes `quote` may still produce.
     fuel: Cell<usize>,
@@ -330,6 +362,14 @@ pub(crate) struct Ev<'g> {
     /// Set during `folding`: the values that have a name, by address, with the level
     /// of the variable. Its caller keeps those values alive.
     named: RefCell<Option<HashMap<usize, usize>>>,
+    /// Set during `opening`: a call that took an arm before it came to a stop is written as what it came to.
+    open: Cell<bool>,
+    /// Whether there was one, or was one that could have been.
+    pub opened: Cell<bool>,
+    /// The nodes that `q` may still make. One of a type that was written before is not made again.
+    may_make: Cell<usize>,
+    /// The same for all that `quote_kept` still writes.
+    may_keep: Cell<usize>,
     pub budget: Rc<Budget>,
     /// `false` and `true`.
     bools: [Name; 2],
@@ -341,6 +381,9 @@ pub(crate) struct Ev<'g> {
     /// The values of functions without parameters that were asked for, `None` for one that is not kept, and how many parts they have.
     kept: RefCell<HashMap<Name, Option<V>>>,
     parts: Cell<u32>,
+    /// The types that were written (same.rs), and the addresses of their terms.
+    pub(crate) same: RefCell<Table>,
+    pub(crate) sieve: Sieve,
 }
 
 /// The places of `Ev::recent`, a power of two.
@@ -351,6 +394,17 @@ const SPARE: usize = 64;
 
 /// The most `let`s that [`only_auto`] looks behind, more than a proof by the solver has laws. A longer proof is evaluated as it stands.
 const MAX_BEHIND: usize = 64;
+
+/// Whether the first `match` in the function body `t`, if there is one, is the one that `m` is.
+fn starts_at(mut t: &Term, m: &Stuck) -> bool {
+    loop {
+        match t {
+            Term::Let { body, .. } => t = body,
+            Term::Match { arms, .. } => return matches!((&arms[..], &m.arms[..]), ([a, ..], [b, ..]) if Rc::ptr_eq(&a.body, &b.body.body)),
+            _ => return true,
+        }
+    }
+}
 
 /// Whether `t` is `auto` behind ghost `let`s: what the solver proved, with the laws that it used. It has the same value in every
 /// environment, whatever the laws are.
@@ -375,21 +429,27 @@ impl<'g> Ev<'g> {
         let bools = [BOOL_FALSE.into(), BOOL_TRUE.into()];
         Ev {
             g,
-            memo: RefCell::new((HashSet::new(), Vec::new())),
+            memo: RefCell::default(),
             fuel: Cell::new(0),
             deepest: Cell::new(u32::MAX),
             named: RefCell::new(None),
+            open: Cell::new(false),
+            opened: Cell::new(false),
+            may_make: Cell::new(usize::MAX),
+            may_keep: Cell::new(KEPT_LIMIT),
             budget,
             bools,
             recent: RefCell::default(),
             spare: RefCell::default(),
             kept: RefCell::default(),
             parts: Cell::new(0),
+            same: RefCell::default(),
+            sieve: Sieve::default(),
         }
     }
 
     /// The value of `t`; an ill-formed value once the budget is spent.
-    fn global(&self, name: &Name) -> Option<&'g Global> {
+    pub(crate) fn global(&self, name: &Name) -> Option<&'g Global> {
         let place = (Rc::as_ptr(name).cast::<u8>() as usize >> 4) % RECENT;
         if let Some(Some((n, g))) = self.recent.borrow().get(place) {
             if Rc::ptr_eq(n, name) {
@@ -441,7 +501,10 @@ impl<'g> Ev<'g> {
         match t {
             Term::Var { idx, .. } => env.get(*idx as usize).cloned().unwrap_or_else(vbad),
             Term::Global { name, .. } => self.unfold(name.clone(), Vec::new()),
-            Term::App { .. } => self.boxed(self.eval_call(env, t)),
+            Term::App { .. } => match self.value_once(env, t) {
+                Some(v) => v,
+                None => self.boxed(self.eval_call(env, t)),
+            },
             Term::Int { value, .. } => Rc::new(Val::Int(*value)),
             Term::Str { bytes, .. } => Rc::new(Val::Str(bytes.clone())),
             Term::Auto { .. } => Rc::new(Val::Neu(Head::Auto, Vec::new())),
@@ -627,6 +690,8 @@ impl<'g> Ev<'g> {
         };
         let stuck = Stuck {
             call: None,
+            decided: false,
+            inner: None,
             borrow: *borrow,
             scrut,
             scrut_ty: self.eval_in(env, st),
@@ -734,7 +799,11 @@ impl<'g> Ev<'g> {
                     // could otherwise be made to contain itself.
                     if let Some(Val::Neu(Head::Match(m), rest)) = Rc::get_mut(&mut v) {
                         if let (Some(m), true) = (Rc::get_mut(m), rest.is_empty()) {
-                            m.call = Some((name, sp));
+                            let inner = m.call.replace((name, sp));
+                            if !m.decided && !starts_at(body, m) {
+                                m.decided = true;
+                                m.inner = inner.map(Box::new);
+                            }
                             return v;
                         }
                     }
@@ -900,6 +969,19 @@ impl<'g> Ev<'g> {
         r
     }
 
+    /// What `write` writes with `quote`, for the elaborated declaration. `None` also when that has more than `KEPT_LIMIT` nodes then.
+    pub fn quote_kept(&self, write: impl FnOnce() -> Option<TermRef>) -> Option<TermRef> {
+        let saved = self.may_make.replace(self.may_keep.get());
+        let r = write();
+        self.may_keep.set(self.may_make.replace(saved));
+        r
+    }
+
+    /// Whether `quote_kept` gives nothing more.
+    pub fn kept_too_much(&self) -> bool {
+        self.may_keep.get() == 0
+    }
+
     /// `quote_max` for a value that is nested at most `levels` deep: a look at one that may be large, from somewhere with little stack
     /// left.
     pub fn quote_small(&self, d: usize, v: &V, limit: usize, levels: u32) -> Option<TermRef> {
@@ -955,6 +1037,17 @@ impl<'g> Ev<'g> {
         r
     }
 
+    /// Runs `f`, which is within `folding`. In it, a call that took an arm of a `match` before it came to a stop at another is written as that
+    /// one, with its parts still written shortly: `eq(P.p(a, b), P.p(c, d))` as `eq(a, c) && eq(b, d)`, and not as all that the two calls
+    /// in it stand for. If the arm is a call that took none, it is written as that: `eq(P.q(a), P.q(b))` as `eq(a, b)`. `opened` says
+    /// afterwards whether there was such a call; without one `f` gives what it gives without this.
+    pub fn opening<T>(&self, f: impl FnOnce() -> T) -> T {
+        self.open.set(true);
+        let r = f();
+        self.open.set(false);
+        r
+    }
+
     /// The variable or the call that `v` is written as during `folding`.
     fn folded(&self, d: usize, v: &V) -> Option<Option<TermRef>> {
         let named = self.named.borrow();
@@ -964,7 +1057,14 @@ impl<'g> Ev<'g> {
             return Some(Some(var(u32::try_from(d - 1 - l).unwrap_or(u32::MAX))));
         }
         let Val::Neu(Head::Match(m), sp) = &**v else { return None };
-        let (name, args) = m.call.as_ref()?;
+        let mut call = m.call.as_ref()?;
+        if m.decided {
+            self.opened.set(true);
+            if self.open.get() {
+                call = m.inner.as_deref()?;
+            }
+        }
+        let (name, args) = call;
         let mut t = global(name);
         for a in args.iter().chain(sp) {
             match self.q(d, a) {
@@ -987,8 +1087,12 @@ impl<'g> Ev<'g> {
     fn q_here(&self, d: usize, v: &V) -> Option<TermRef> {
         let fuel = self.fuel.get().checked_sub(1)?;
         self.fuel.set(fuel);
+        self.may_make.set(self.may_make.get().checked_sub(1)?);
         if let Some(t) = self.folded(d, v) {
             return t;
+        }
+        if let Val::Neu(Head::Global(n), sp) = &**v {
+            return self.quote_call(d, v, n, sp);
         }
         Some(match &**v {
             Val::Type(level) => mk(Term::Type { level: *level, span: Span::NONE }),
@@ -1026,6 +1130,26 @@ impl<'g> Ev<'g> {
             }
             Val::Float(bits) => mk(Term::Float { bits: *bits, span: Span::NONE }),
         })
+    }
+
+    /// `v`, the global `n` applied to `sp`.
+    fn quote_call(&self, d: usize, v: &V, n: &Name, sp: &[V]) -> Option<TermRef> {
+        if sp.is_empty() {
+            return Some(global(n));
+        }
+        if !self.plain_head(n, sp.len()) {
+            return sp.iter().try_fold(global(n), |t, a| Some(app(t, self.q(d, a)?)));
+        }
+        if let Some(s) = self.written_before(d, v) {
+            let (size, levels) = s.extent();
+            if self.budget.depth.get().saturating_add(levels - 1) > self.deepest.get().saturating_add(1) || !self.pay(&s) {
+                return None;
+            }
+            self.fuel.set(self.fuel.get().checked_sub(size as usize - 1)?);
+            return Some(s.term.clone());
+        }
+        let args = sp.iter().map(|a| self.q(d, a)).collect::<Option<Vec<_>>>()?;
+        Some(self.written_once(d, v, n, sp, args))
     }
 
     fn quote_head(&self, d: usize, h: &Head) -> Option<TermRef> {
@@ -1074,9 +1198,7 @@ impl<'g> Ev<'g> {
     /// Definitional equality of two values in a context of `d` variables.
     pub fn conv(&self, d: usize, a: &V, b: &V) -> bool {
         let r = self.conv_in(d, a, b);
-        let mut memo = self.memo.borrow_mut();
-        memo.0.clear();
-        memo.1.clear();
+        self.memo.borrow_mut().clear();
         r
     }
 
@@ -1084,40 +1206,57 @@ impl<'g> Ev<'g> {
     /// the same shared parts would otherwise walk them as trees, which can take
     /// exponential time. Within one top-level call every value reachable here has a
     /// fixed meaning (the fresh variables of a sibling scope are distinct objects), so an
-    /// identical pointer, or a pointer pair already proved equal, is equal.
+    /// identical pointer, or a pointer pair already proved equal, is equal. A pair that is not equal comes again, too, where two calls
+    /// have unequal arguments (`same_call`).
+    ///
+    /// Two calls whose other arguments are equal are equal if their last ones are. Those are compared here and not one level deeper, so a
+    /// number like `succ(succ(..))` or a list takes no stack for its length: a page has little of it.
     fn conv_in(&self, d: usize, a: &V, b: &V) -> bool {
-        if Rc::ptr_eq(a, b) {
-            return true;
-        }
-        let key = (Rc::as_ptr(a) as usize, Rc::as_ptr(b) as usize);
-        if self.memo.borrow().0.contains(&key) {
-            return true;
-        }
-        if !self.budget.enter() {
-            return false;
-        }
-        let r = self.conv_step(d, a, b);
-        self.budget.leave();
-        if r {
-            let mut memo = self.memo.borrow_mut();
-            memo.0.insert(key);
-            memo.1.push((a.clone(), b.clone()));
+        let (mut a, mut b) = (a, b);
+        // The pairs whose answer is that for the one that is compared now.
+        let mut before = Vec::new();
+        let r = loop {
+            if Rc::ptr_eq(a, b) {
+                break true;
+            }
+            let key = (Rc::as_ptr(a) as usize, Rc::as_ptr(b) as usize);
+            if let Some((known, _, _)) = self.memo.borrow().get(&key) {
+                break *known;
+            }
+            if !self.budget.enter() {
+                break false;
+            }
+            let same = self.conv_step(d, a, b);
+            self.budget.leave();
+            match same {
+                Same::Is(r) => {
+                    self.memo.borrow_mut().insert(key, (r, a.clone(), b.clone()));
+                    break r;
+                }
+                Same::If(x, y) => {
+                    before.push((key, a, b));
+                    (a, b) = (x, y);
+                }
+            }
+        };
+        if !before.is_empty() {
+            self.memo.borrow_mut().extend(before.into_iter().map(|(key, a, b)| (key, (r, a.clone(), b.clone()))));
         }
         r
     }
 
-    fn conv_step(&self, d: usize, a: &V, b: &V) -> bool {
+    fn conv_step<'v>(&self, d: usize, a: &'v V, b: &'v V) -> Same<'v> {
         if is_hole(a) || is_hole(b) {
-            return true;
+            return Same::Is(true);
         }
-        if self.same_member(d, a, b) {
-            return true;
+        if self.same_call(d, a, b) {
+            return Same::Is(true);
         }
         if self.lamlike(a) || self.lamlike(b) {
             let x = vvar(d);
-            return self.conv_in(d + 1, &self.apply(a, x.clone()), &self.apply(b, x));
+            return Same::Is(self.conv_in(d + 1, &self.apply(a, x.clone()), &self.apply(b, x)));
         }
-        match (&**a, &**b) {
+        Same::Is(match (&**a, &**b) {
             (Val::Type(i), Val::Type(j)) => i == j,
             (Val::Int(i), Val::Int(j)) => i == j,
             (Val::Own, Val::Own) => true,
@@ -1135,28 +1274,37 @@ impl<'g> Ev<'g> {
             (Val::Eq(a1, x1, y1), Val::Eq(a2, x2, y2)) => self.conv_in(d, a1, a2) && self.conv_in(d, x1, x2) && self.conv_in(d, y1, y2),
             (Val::Refl(a1, x1), Val::Refl(a2, x2)) => self.conv_in(d, a1, a2) && self.conv_in(d, x1, x2),
             (Val::Neu(h1, s1), Val::Neu(h2, s2)) => {
-                s1.len() == s2.len() && self.conv_head(d, h1, h2) && s1.iter().zip(s2).all(|(x, y)| self.conv_in(d, x, y))
+                if s1.len() != s2.len() || !self.conv_head(d, h1, h2) {
+                    return Same::Is(false);
+                }
+                let (Some((x, s1)), Some((y, s2))) = (s1.split_last(), s2.split_last()) else { return Same::Is(true) };
+                if s1.iter().zip(s2).all(|(x, y)| self.conv_in(d, x, y)) {
+                    return Same::If(x, y);
+                }
+                false
             }
             _ => false,
-        }
+        })
     }
 
-    /// Whether `a` and `b` are the same member of an instance with equal arguments. Its body need not be looked at then,
-    /// which for nested types has the body of the next one in it, and so on.
+    /// Whether `a` and `b` are calls of the same function with equal arguments: of a member of an instance, or of one whose body came to a
+    /// stop at a `match`. Then they are equal, and the body need not be looked at. For nested types it has the body of the next one in
+    /// it, and so on. Where this says no, the bodies decide.
     ///
     /// Out of line, like all that only values with members need: `conv_in` is in itself once for each level of a value,
     /// and what it has on the stack decides how deep a value can be in a browser.
     #[inline(never)]
-    fn same_member(&self, d: usize, a: &V, b: &V) -> bool {
-        fn call(v: &Val) -> Option<(&Name, &[V])> {
+    fn same_call(&self, d: usize, a: &V, b: &V) -> bool {
+        // The function, its arguments, and whether the value is what its body came to.
+        fn call(v: &Val) -> Option<(&Name, &[V], bool)> {
             match v {
-                Val::Neu(Head::Global(n), sp) => Some((n, sp)),
-                Val::Neu(Head::Match(m), sp) if sp.is_empty() => m.call.as_ref().map(|(n, sp)| (n, &sp[..])),
+                Val::Neu(Head::Global(n), sp) => Some((n, sp, false)),
+                Val::Neu(Head::Match(m), sp) if sp.is_empty() => m.call.as_ref().map(|(n, sp)| (n, &sp[..], true)),
                 _ => None,
             }
         }
-        let (Some((f, x)), Some((g, y))) = (call(a), call(b)) else { return false };
-        f == g && x.len() == y.len() && is_member(self.g, f) && x.iter().zip(y).all(|(x, y)| self.conv_in(d, x, y))
+        let (Some((f, x, s)), Some((g, y, t))) = (call(a), call(b)) else { return false };
+        f == g && x.len() == y.len() && (s && t || is_member(self.g, f)) && x.iter().zip(y).all(|(x, y)| self.conv_in(d, x, y))
     }
 
     #[inline(never)]
@@ -1320,6 +1468,22 @@ mod tests {
         let last = behind(1, Mult::Ghost, Term::Var { idx: 0, span: Span::NONE });
         assert!(matches!(&*Ev::new(&globals).eval(&[], &last), Val::Int(4950)));
     }
+
+    /// A number like `succ(succ(..))` and a list are as deep as they are long, and a page has little stack.
+    #[test]
+    fn a_long_chain_is_compared_on_one_level() {
+        let globals = crate::Env::new().globals;
+        let chain = |last: i64| (0..1000).fold(Rc::new(Val::Int(last)), |v: V, _| Rc::new(Val::Neu(Head::Global("succ".into()), vec![v])));
+        for (last, equal) in [(1, true), (2, false)] {
+            let ev = Ev::new(&globals);
+            let (a, b) = (chain(1), chain(last));
+            let (same, levels) = ev.budget.measured(|| ev.conv(0, &a, &b));
+            assert_eq!((same, levels), (equal, 1));
+            // Each pair is a step, so a comparison without end is given up.
+            assert!(ev.budget.used() >= 1000, "{}", ev.budget.used());
+        }
+    }
+
     /// Values that are kept have one limit for all of them, and are of the globals where they were computed.
     #[test]
     fn kept_values_are_few_and_of_one_place() {

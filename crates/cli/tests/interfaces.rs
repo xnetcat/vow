@@ -611,7 +611,7 @@ fn a_type_that_is_nested_too_deep() {
         .filter(|l| !l.contains("law "))
         .collect::<Vec<_>>()
         .join("\n");
-    refused(&format!("{both}\n{last}"), "E2038", &["`Rank`", "nested 60 deep", "P(i64, P(i64"]);
+    refused(&format!("{both}\n{last}"), "E2025", &["`Rank`", "nested 60 deep", "P(i64, P(i64"]);
 }
 
 /// The last condition can have a comma behind it, like everywhere.

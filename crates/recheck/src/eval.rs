@@ -13,6 +13,7 @@ use std::rc::Rc;
 use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, I64};
 use vow_core::{DataDecl, Diag, Name, Span, Term, TermRef};
 
+use crate::codes::E_TOO_DEEP;
 use crate::env::*;
 use crate::machine::{in_range, Ctx, Machine, R};
 
@@ -174,6 +175,10 @@ struct Eval<'m, 'g> {
     none: Rc<[Later]>,
     /// Globals that were asked for, each at a place that its name has by its address, which no other name can get while it is held here.
     recent: RefCell<Vec<Option<(Name, &'g Global)>>>,
+    /// Whether an argument that is a number or a truth value is computed before the call. Put off, `f(f(f(x)))` is one argument in the other,
+    /// and the innermost one is as deep as there are calls. Computed at once it may be one that nobody needs, so this is only for a
+    /// term that is too deep the other way.
+    eager: bool,
 }
 
 /// The places of `Eval::recent`, a power of two.
@@ -185,8 +190,16 @@ pub(crate) fn value(m: &Machine, ctx: &Ctx, t: &TermRef) -> R<Option<TermRef>> {
     if m.stuck.get() >= MOST_STUCK || !gives_literal(m, t) || !known(m, ctx, t)? {
         return Ok(None);
     }
-    let e = Eval { m, ctx, outer: RefCell::default(), truth: Default::default(), none: Rc::new([]), recent: RefCell::default() };
-    match e.eval(Scope { bound: None, outer: ctx.len() }, t.clone()) {
+    let run = |eager| {
+        let (outer, recent) = (RefCell::default(), RefCell::default());
+        let e = Eval { m, ctx, outer, truth: Default::default(), none: Rc::new([]), recent, eager };
+        e.eval(Scope { bound: None, outer: ctx.len() }, t.clone())
+    };
+    let first = match run(false) {
+        Err(Stop::Out(d)) if d.code == E_TOO_DEEP => run(true),
+        r => r,
+    };
+    match first {
         Ok(Val::Int(value)) => Ok(Some(mk(Term::Int { value, span: Span::NONE }))),
         Ok(Val::Ctor { data, index, .. }) if &*data.name == BOOL => {
             Ok(data.ctors.get(index).map(|c| global(if &*c.name == "true" { BOOL_TRUE } else { BOOL_FALSE })))
@@ -269,10 +282,23 @@ impl<'g> Eval<'_, 'g> {
             Term::Global { .. } => Rc::new(RefCell::new(State::Wait(Scope::default(), t.clone()))),
             Term::App { fun, arg: second, .. } => match self.at_hand(scope, fun, second) {
                 Some(v) => is(v),
+                None if self.eager && self.gives_number(t) => match self.eval(scope.clone(), t.clone()) {
+                    Ok(v) => is(v),
+                    // Nothing says that it is needed.
+                    Err(Stop::Stuck) => Rc::new(RefCell::new(State::Wait(scope.clone(), t.clone()))),
+                    Err(out) => return Err(out),
+                },
                 None => Rc::new(RefCell::new(State::Wait(scope.clone(), t.clone()))),
             },
             _ => Rc::new(RefCell::new(State::Wait(scope.clone(), t.clone()))),
         })
+    }
+
+    /// Whether `t` is a complete call that gives a number or a truth value.
+    fn gives_number(&self, t: &TermRef) -> bool {
+        let (head, count) = head(t);
+        let Term::Global { name, .. } = head else { return false };
+        matches!(self.global(name).map(|g| &g.kind), Some(Kind::Prim(op)) if op.arity() == count) || gives_literal(self.m, t)
     }
 
     /// The value of `i + 1` and its like, `fun` applied to `second`, where the variables have been computed already: that is less work
@@ -594,7 +620,8 @@ impl<'g> Eval<'_, 'g> {
         if let Some(paid) = paid {
             return paid.map(|v| self.force(&v)).transpose();
         }
-        let known = m.g.constants.get(name);
+        // What is known there took the fuel that it takes when arguments are put off.
+        let known = m.g.constants.get(name).filter(|_| !self.eager);
         let c = match known {
             // Where it does not fit it is computed again, to come to its stop at the same place.
             Some(c) if c.fuel <= m.fuel() && m.reach(c.levels).is_ok() => c,
@@ -629,6 +656,7 @@ impl<'g> Eval<'_, 'g> {
             truth: Default::default(),
             none: Rc::new([]),
             recent: RefCell::default(),
+            eager: self.eager,
         };
         let parts = Cell::new(0);
         let (value, keep) = match e.eval(Scope::default(), body.clone()) {
@@ -643,7 +671,7 @@ impl<'g> Eval<'_, 'g> {
         own.tick(u64::from(parts.get()))?;
         let parts = if keep { parts.get() } else { 0 };
         let c = Constant { value, fuel: fuel - own.fuel(), levels: own.deepest.get() - from, parts };
-        if keep {
+        if keep && !self.eager {
             self.m.g.constants.keep(name, &c, MOST_PARTS);
         }
         Ok(c)
@@ -718,8 +746,8 @@ mod tests {
     fn each_variable_is_found() {
         let g = Globals::default();
         let (m, ctx) = (Machine::new(&g, 1_000, Span::NONE), Ctx::default());
-        let e =
-            Eval { m: &m, ctx: &ctx, outer: RefCell::default(), truth: Default::default(), none: Rc::new([]), recent: RefCell::default() };
+        let (outer, recent) = (RefCell::default(), RefCell::default());
+        let e = Eval { m: &m, ctx: &ctx, outer, truth: Default::default(), none: Rc::new([]), recent, eager: false };
         let (mut scope, mut all, mut next) = (Scope::default(), Vec::new(), 1_u32);
         for place in 0..700 {
             next = next.wrapping_mul(1_103_515_245).wrapping_add(12_345);

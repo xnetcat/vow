@@ -6,6 +6,7 @@ use vow_core::{Diag, Mult, Name, Rounds, Run, Sort, Span, Term, TermRef};
 use crate::codes::*;
 use crate::env::*;
 use crate::facts::{Atoms, Written};
+use crate::known::Types;
 use crate::machine::{arm_binders, Ctx, Entry, Machine, R};
 use crate::member::{asked, asked_of, Known};
 use crate::termination;
@@ -82,6 +83,8 @@ pub(crate) struct Checker<'g> {
     pub effects: u64,
     /// The laws of instances whose types are known (member.rs).
     pub laws: Vec<Known>,
+    /// The types that were checked (known.rs).
+    pub types: Types,
 }
 
 pub(crate) fn err<T>(code: &'static str, span: Span, msg: impl Into<String>) -> R<T> {
@@ -107,7 +110,7 @@ fn looked_at(m: Mult) -> Pos {
 
 impl<'g> Checker<'g> {
     pub fn new(m: Machine<'g>, in_proc: bool) -> Self {
-        Checker { m, in_proc, rec: None, loops: Vec::new(), effects: 0, laws: Vec::new() }
+        Checker { m, in_proc, rec: None, loops: Vec::new(), effects: 0, laws: Vec::new(), types: Types::default() }
     }
 
     pub(crate) fn kind(&self, name: &str) -> Option<&'g Kind> {
@@ -405,6 +408,10 @@ impl<'g> Checker<'g> {
     /// A global or an application, with the proc rules of 5.1 and 5.7 and the
     /// `decreases` obligations of 8.1.
     fn infer_spine(&mut self, ctx: &mut Ctx, t: &TermRef, mode: Mode, pos: Pos) -> R<TermRef> {
+        if let Some(ty) = self.type_known(ctx, t, mode, pos)? {
+            return Ok(ty);
+        }
+        let effects = self.effects;
         let (head, args) = spine(t);
         let mut rec_call = None;
         let mut fty = match &*head {
@@ -471,6 +478,9 @@ impl<'g> Checker<'g> {
         }
         if !args.is_empty() && matches!(&*head, Term::Var { .. }) {
             return self.effect_call(ctx, t, fty, mode, pos);
+        }
+        if !args.is_empty() && self.effects == effects {
+            self.type_found(ctx, t, (&head, &args), mode, pos, &fty)?;
         }
         Ok(fty)
     }
@@ -808,16 +818,22 @@ impl<'g> Checker<'g> {
         let d = ctx.len();
         let mut hyps = Vec::new();
         for l in 0..d {
+            if self.is_named_type(&ctx.e[l].ty) {
+                continue;
+            }
             let ty = self.m.shift(&ctx.e[l].ty, u32::try_from(d - l).unwrap_or(u32::MAX))?;
             hyps.extend(atoms.fact_in(&self.m, ctx, &ty, form)?);
         }
-        Ok(Some(prove(&hyps, &goal)))
+        // Where no call was opened these are the short forms, which were tried.
+        let tried = form == Written::Open && !self.m.opened_a_call();
+        Ok(Some(!tried && prove(&hyps, &goal)))
     }
 
     /// Whether the facts in scope prove `goal` in one of the forms of `facts.rs`, or its two
     /// sides are equal by definition (8.1; the kernel elaborates such an `auto` to `refl`).
     /// `None` when it is not a fact.
     fn proved(&self, ctx: &mut Ctx, goal: &TermRef) -> R<Option<bool>> {
+        self.m.left_a_call();
         for form in [Written::Light, Written::Short] {
             if self.proved_in(ctx, goal, form)? == Some(true) {
                 return Ok(Some(true));
@@ -829,6 +845,9 @@ impl<'g> Checker<'g> {
             if arith && self.m.conv(ctx, lhs, rhs)? {
                 return Ok(Some(true));
             }
+        }
+        if self.m.left_a_call() && self.proved_in(ctx, goal, Written::Open)? == Some(true) {
+            return Ok(Some(true));
         }
         self.proved_in(ctx, goal, Written::Normal)
     }

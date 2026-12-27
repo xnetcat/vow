@@ -11,6 +11,7 @@
 //!
 //! - every global of another file that a declaration mentions, as written or as elaborated, has the semantic hash it had
 //!   then, and those that elaboration found by name are in the same files as what they are about;
+//! - what the checks looked for by name about something in another file has the same answers (`sought.rs`);
 //! - if a `?` stands in the file, the functions `T.free` declared before are the same, with the same hashes.
 //!
 //! That is what the keys of the entries of all its declarations depend on, so a unit is good exactly when all of them would be. The
@@ -30,25 +31,25 @@ use std::rc::Rc;
 
 use vow_core::later::{brings, Later};
 use vow_core::{Decl, Link, Name, Span};
-use vow_kernel::sha256;
+use vow_kernel::{sha256, Questions};
 
 use crate::key::Key;
-use crate::{frees, on_stack_for, ser, shelf, stack, CachedEnv, Hash, INLINE_DEPTH};
+use crate::{frees, on_stack_for, ser, shelf, sought, stack, CachedEnv, Hash, INLINE_DEPTH};
 
-const MAGIC: &[u8; 8] = b"VOWUNIT1";
+const MAGIC: &[u8; 8] = b"VOWUNIT2";
 
 /// The subdirectory for units (`shelf::KINDS`).
-const UNITS: &str = "units-1";
+const UNITS: &str = "units-2";
 
 #[derive(Default)]
-struct Writer(Vec<u8>);
+pub(crate) struct Writer(pub Vec<u8>);
 
 impl Writer {
-    fn u32(&mut self, n: usize) {
+    pub fn u32(&mut self, n: usize) {
         self.0.extend_from_slice(&u32::try_from(n).unwrap_or(u32::MAX).to_le_bytes());
     }
 
-    fn bytes(&mut self, b: &[u8]) {
+    pub fn bytes(&mut self, b: &[u8]) {
         self.u32(b.len());
         self.0.extend_from_slice(b);
     }
@@ -66,7 +67,7 @@ impl Writer {
     }
 }
 
-struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(pub &'a [u8]);
 
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Option<&'a [u8]> {
@@ -75,7 +76,7 @@ impl<'a> Reader<'a> {
         Some(head)
     }
 
-    fn u8(&mut self) -> Option<u8> {
+    pub fn u8(&mut self) -> Option<u8> {
         self.take(1).map(|b| b[0])
     }
 
@@ -92,11 +93,11 @@ impl<'a> Reader<'a> {
         self.take(n)
     }
 
-    fn name(&mut self) -> Option<Name> {
+    pub fn name(&mut self) -> Option<Name> {
         std::str::from_utf8(self.bytes()?).ok().map(Name::from)
     }
 
-    fn list<T>(&mut self, mut one: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
+    pub fn list<T>(&mut self, mut one: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
         let n = self.u32()? as usize;
         // Each takes a byte at least, so a length that is wrong takes no memory.
         if n > self.0.len() {
@@ -147,6 +148,8 @@ struct Known {
     /// How many of `names` are of declarations, not of constructors or lemmas.
     named: usize,
     sem: Hash,
+    /// Which of `names` a search may take for lemmas, and what their statements mean (`sought.rs`).
+    states: Vec<(usize, Hash)>,
     /// Which of [`Unit::laws`] it depends on.
     laws: Vec<u32>,
     /// Its position. That of a group is not the one of its first member.
@@ -173,6 +176,9 @@ pub struct Unit {
     found: Vec<(Name, Vec<u8>)>,
     /// The hash of the functions that a `?` in the file may have found.
     frees: Option<Hash>,
+    /// What was looked for by name about what is in other files, and the hash of what was found there.
+    asked: Questions,
+    answers: Hash,
     laws: Vec<Name>,
     decls: Vec<Known>,
     /// The file, whose elaborated declarations are not looked at yet.
@@ -211,6 +217,7 @@ impl Unit {
         let needs = r.list(|r| Some((r.name()?, r.hash()?)))?;
         let found = r.list(|r| Some((r.name()?, r.bytes()?.to_vec())))?;
         let frees = if r.u8()? == 1 { Some(r.hash()?) } else { None };
+        let (asked, answers) = (sought::read(&mut r)?, r.hash()?);
         let laws = r.list(Reader::name)?;
         let decls = r.list(|r| {
             let is = *Is::ALL.get(usize::from(r.u8()?))?;
@@ -219,16 +226,22 @@ impl Unit {
             let named = r.u32()? as usize;
             let span = Span { file, start: r.u32()?, end: r.u32()? };
             let sem = r.hash()?;
+            let states = r.list(|r| Some((r.u32()? as usize, r.hash()?)))?;
             let which = r.list(Reader::u32)?;
             let size = r.u32()? as usize;
-            let known = Known { is, derived, named: named.min(names.len()), names, sem, laws: which, span, at: (at, size), sum: r.hash()? };
+            let known =
+                Known { is, derived, named: named.min(names.len()), names, sem, states, laws: which, span, at: (at, size), sum: r.hash()? };
             at = at.checked_add(size)?;
             Some(known)
         })?;
-        if !r.0.is_empty() || decls.iter().any(|d| d.names.is_empty() || d.laws.iter().any(|l| *l as usize >= laws.len())) {
+        if !r.0.is_empty()
+            || decls.iter().any(|d| {
+                d.names.is_empty() || d.laws.iter().any(|l| *l as usize >= laws.len()) || d.states.iter().any(|(n, _)| *n >= d.names.len())
+            })
+        {
             return None;
         }
-        Some(Unit { key: *key, sum, file, part, taken, constants, needs, found, frees, laws, decls, bytes })
+        Some(Unit { key: *key, sum, file, part, taken, constants, needs, found, frees, asked, answers, laws, decls, bytes })
     }
 
     pub fn key(&self) -> &[u8] {
@@ -298,6 +311,8 @@ pub struct Units {
     names: HashMap<Name, (usize, usize, usize)>,
     /// By place, the unit and the declaration.
     places: Vec<(usize, usize)>,
+    /// The names that a search may find by their start, sorted: each with its unit and whether it may be a lemma.
+    heads: OnceCell<Vec<(Name, usize, bool)>>,
     /// By unit and declaration.
     read: Vec<Vec<OnceCell<Option<Rc<Decl>>>>>,
     /// The positions of what was checked now, which what is read can refer to.
@@ -322,7 +337,7 @@ impl Units {
         }
         let counts = units.iter().map(|_| Cell::new(false)).collect();
         let read = units.iter().map(|u| u.decls.iter().map(|_| OnceCell::new()).collect()).collect();
-        Some(Units { units, counts, names, places, read, now: RefCell::default(), damaged: RefCell::default() })
+        Some(Units { units, counts, names, places, heads: OnceCell::new(), read, now: RefCell::default(), damaged: RefCell::default() })
     }
 
     pub fn unit(&self, i: usize) -> &Unit {
@@ -378,6 +393,32 @@ impl Units {
     /// The semantic hash of `name`.
     pub(crate) fn sem(&self, name: &str) -> Option<Hash> {
         self.known(name).map(|(_, d)| d.sem)
+    }
+
+    /// What `name` says to a search (`sought.rs`).
+    pub(crate) fn says(&self, name: &str) -> Option<Hash> {
+        let (_, d) = self.known(name)?;
+        let states = d.states.iter().find(|(n, _)| *d.names[*n].0 == *name);
+        Some(states.map_or(d.sem, |(_, h)| *h))
+    }
+
+    /// The names `f_..` of the units that count, each with whether it may be a lemma.
+    pub(crate) fn names_about(&self, f: &str) -> impl Iterator<Item = (Name, bool)> + '_ {
+        let all = self.heads.get_or_init(|| {
+            let mut all = Vec::new();
+            for (u, unit) in self.units.iter().enumerate() {
+                for d in &unit.decls {
+                    let names = d.names[..d.named].iter().enumerate().filter(|(_, (n, _))| sought::has_head(n));
+                    all.extend(names.map(|(i, (n, _))| (n.clone(), u, d.states.iter().any(|(s, _)| *s == i))));
+                }
+            }
+            all.sort_unstable();
+            all
+        });
+        let (start, len) = (format!("{f}_"), f.len());
+        let first = all.partition_point(|(n, ..)| **n < *start);
+        let those = all[first..].iter().take_while(move |(n, ..)| n.starts_with(&start));
+        those.filter(move |(n, u, _)| self.counts[*u].get() && sought::has_head_of(n, len)).map(|(n, _, lemma)| (n.clone(), *lemma))
     }
 
     /// The position of the declaration that has `name`, in a unit that counts or checked now.
@@ -504,7 +545,8 @@ impl CachedEnv {
         let unit = units.unit(i);
         let same = unit.needs.iter().all(|(n, h)| self.dep_hash(n) == Some(*h))
             && unit.frees.is_none_or(|h| self.all_frees() == Some(h))
-            && unit.found.iter().all(|(n, place)| self.law_place(n, unit.file).as_ref() == Some(place));
+            && unit.found.iter().all(|(n, place)| self.law_place(n, unit.file).as_ref() == Some(place))
+            && self.answers(&unit.asked, unit.file, true) == (unit.answers, true);
         if same {
             units.counts[i].set(true);
             self.reused += unit.decls.len();
@@ -573,6 +615,16 @@ impl CachedEnv {
             decls.span(elab.span());
             let sem = self.dep_hash(elab.name())?;
             decls.0.extend_from_slice(&sem);
+            let mut states = Vec::new();
+            for (i, name) in elab.names().enumerate() {
+                if let Some((h, sure)) = self.as_lemma(name) {
+                    states.push((i, sure.then_some(h)?));
+                }
+            }
+            decls.list(&states, |w, (i, h)| {
+                w.u32(*i);
+                w.0.extend_from_slice(h);
+            });
             let which: Vec<usize> = depends.iter().filter_map(|n| laws.binary_search(n).ok()).collect();
             decls.list(&which, |w, l| w.u32(*l));
             decls.u32(body.len());
@@ -599,6 +651,15 @@ impl CachedEnv {
         if passes_on {
             w.0.extend_from_slice(&before?);
         }
+        // What is about something in this file is in this file, and so in the text.
+        let mut asked = self.asked.remove(&c.file).unwrap_or_default();
+        asked.retain(|of, _| !own.contains(of));
+        let (answers, sure) = self.answers(&asked, c.file, true);
+        if !sure {
+            return None;
+        }
+        sought::write(&asked, &mut w);
+        w.0.extend_from_slice(&answers);
         w.list(&laws, |w, n| w.bytes(n.as_bytes()));
         w.0.extend(decls.0);
         let mut out = Writer(MAGIC.to_vec());

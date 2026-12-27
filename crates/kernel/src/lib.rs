@@ -44,9 +44,11 @@ mod refine;
 mod rest;
 mod returned;
 mod said;
+mod same;
 mod search;
 mod short;
 mod signature;
+mod sought;
 mod stack;
 mod structural;
 mod suggest;
@@ -85,6 +87,7 @@ pub use pretty::pretty;
 pub use proofs::{Consumed, Proof, Proofs};
 #[doc(hidden)]
 pub use short::FOR_OWNED;
+pub use sought::{Asked, Questions};
 pub use stack::with_big_stack;
 
 /// The checked declarations so far. A clone shares the terms, so it costs one table.
@@ -120,18 +123,23 @@ fn gave_up(budget: &Budget, span: Span) -> Vec<Diag> {
         budget.limit(),
         value::DEPTH_LIMIT
     );
-    let mut d = Diag::new(E_GAVE_UP, span, msg);
-    let (deep, interface, of) = &*budget.nested.borrow();
-    if *deep >= NESTED {
-        d = d.note(format!("it needs the instance of `{interface}` for a type that is nested {deep} deep: `{of}`")).note(
-            "hint: what such an instance takes grows with each level; declare a type of its own around an inner one, with its own instance"
-                .to_string(),
-        );
-    }
+    let d = deep_instance(budget, Diag::new(E_GAVE_UP, span, msg));
     vec![vow_core::diag::WHEN_IT_IS_TOO_MUCH.iter().fold(d, |d, hint| d.note(*hint))]
 }
 
-/// From how many types in each other on an instance is worth a word when the steps run out.
+/// `d`, which says that something is too much, with the instance for a deeply nested type that can be the reason.
+fn deep_instance(budget: &Budget, d: Diag) -> Diag {
+    let (deep, interface, of) = &*budget.nested.borrow();
+    if *deep < NESTED {
+        return d;
+    }
+    d.note(format!("it needs the instance of `{interface}` for a type that is nested {deep} deep: `{of}`")).note(
+        "hint: what such an instance takes grows with each level; declare a type of its own around an inner one, with its own instance"
+            .to_string(),
+    )
+}
+
+/// From how many types in each other on an instance is worth a word when something is too much.
 const NESTED: usize = 4;
 
 fn redeclared(name: &str, span: Span) -> Diag {
@@ -473,7 +481,14 @@ impl Env {
     /// is a rejection, `E2038`, whatever the checker concluded; nothing evaluated after
     /// the budget ran out is ever registered.
     pub fn check_decl(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
+        self.globals.sought.take();
         stack::on_big_stack(|| self.check_decl_here(decl))
+    }
+
+    /// What the last [`Env::check_decl`] looked for by names that the declaration does not mention. Its result is good only where the
+    /// same is found.
+    pub fn sought(&self) -> Questions {
+        self.globals.sought.take()
     }
 
     /// How many steps the last declaration took, for tests.
