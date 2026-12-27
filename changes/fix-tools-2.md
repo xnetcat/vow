@@ -14,3 +14,4 @@
 - `vow lint --fix` took out an import that another file needed, which imports the fixed one.
 - The hint of `E2002` names what does the same for values with one owner, such as `chan.send` for `chan.put`.
 - The value of an option that looks like an option, such as `--filter "--watch"`, is a value; the tool `test` of `vow mcp` refuses a `filter` that begins with `-`.
+- `vow fetch` counted what a package does not have, such as a submodule, for the limit of 20,000 files. After it gave a server up, an `ssh` could stay for as long as that server said nothing.
