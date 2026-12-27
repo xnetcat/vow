@@ -2,7 +2,7 @@
 
 ## Not released yet
 
-### What has to be changed in a program from 0.2.0 to 0.2.2
+### What has to be changed in a program from 0.2.0, 0.2.1 or 0.2.2
 
 - **A sum, difference or product that does not fit into an `i64`** ends the program; before, it wrapped around. Where it is meant to wrap, write
   `+%`, `-%` or `*%`, or put `overflow wrap` into `vow.pkg`.
@@ -96,7 +96,7 @@
 Repairs of mistakes that we found by attacking the compiler, its tools and the library ourselves. Some are serious. Please update, and build programs again that use
 SQLite or the network, that unpack deflate (gzip, zip, PNG), or whose loops ask `task.flag`.
 
-### What has to be changed in a program from 0.2.1
+### What has to be changed in a program from 0.2.0 or 0.2.1
 
 - Run `vow fetch` once more in a project with dependencies: what is built from a package is now proved to be what its commit has, and older versions kept less than that needs.
 - **A server that others reach under a name has to say it**, and nothing tells you before the first request gets a 403. `websocket.accept`, `site.is_own` and

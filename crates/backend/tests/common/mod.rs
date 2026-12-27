@@ -766,6 +766,7 @@ fn script(engine: &str) -> Command {
     if engine == "deno" {
         c.args(["run", "--allow-read", "--allow-env"]);
     }
+    ends_alone(&mut c, 2 * RUN_LIMIT);
     c
 }
 
@@ -887,7 +888,7 @@ pub fn program(path: &Path) -> Command {
 }
 
 /// The system ends what `command` starts after `limit`, also when the test that would have done it is gone: a program that never ends
-/// takes a processor until somebody finds it.
+/// takes a processor until somebody finds it. The limit goes over to what a shell starts with `exec`.
 #[cfg(unix)]
 pub fn ends_alone(command: &mut Command, limit: std::time::Duration) {
     extern "C" {
@@ -933,6 +934,7 @@ pub fn run_elf_limited(elf: &[u8], limit_kib: Option<u64>) -> Result<(Vec<u8>, i
             Some(kib) => {
                 let mut c = Command::new("sh");
                 c.arg("-c").arg(format!("ulimit -v {} && exec '{}'", kib, path.display()));
+                ends_alone(&mut c, 2 * RUN_LIMIT);
                 c
             }
         };
