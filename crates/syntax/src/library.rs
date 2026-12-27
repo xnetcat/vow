@@ -69,9 +69,10 @@ impl Globals {
             }
             return true;
         }
-        // What belongs to a type that has its error, such as a constructor, gets none of its own.
+        // What belongs to a type that has its error, such as a constructor, gets none of its own. Its name does not stand there as a whole.
+        let written = (span.end - span.start) as usize == name.len();
         let said = |d: &Diag| d.code == codes::DUPLICATE_DECL && d.message.split('`').nth(1).is_some_and(|n| is_under(name, n));
-        if diags.iter().any(said) {
+        if !written && diags.iter().any(said) {
             return true;
         }
         let there = matches!(self.lookup(name, vis), Lookup::Found(_)) || self.is_interface(name);

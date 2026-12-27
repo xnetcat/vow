@@ -669,11 +669,12 @@ fn parse_file_noted(
         derived,
         &mut diags,
     );
-    constants_in_patterns(globals, vis, &names, &mut decls, &mut diags);
     if diags.iter().any(library::is_of_a_copy) {
         // What else is said about its declarations follows from the names that it cannot have.
         let after = diags.split_off(read);
         diags.extend(after.into_iter().filter(library::is_of_a_copy));
+    } else {
+        constants_in_patterns(globals, vis, &names, &mut decls, &mut diags);
     }
     diags.sort_by_key(|d| (d.span.start, d.span.end));
     (decls, diags)

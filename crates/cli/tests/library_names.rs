@@ -273,4 +273,28 @@ fn a_file_of_the_library_as_the_root() {
     let (_, said) = w.taken("std/option.vow");
     assert!(said.contains("1 error(s)") && said.contains("build it again to check this one"), "{said}");
     w.ok(&["check", "std/heap.vow"]);
+    // The parser has errors of its own there, which the constant would take away.
+    let arms = (0..5).map(|i| format!("other.Kind.a{i} => {i}, ")).collect::<String>();
+    let two = format!("const option.limit: i64 = 1;\nfn option.of(n: i64) -> i64 {{ match n {{ {arms}option.limit => 5, _ => 6 }} }}\n");
+    let codes = front("std/option.vow", &format!("{text}{two}"));
+    assert_eq!(codes.iter().filter(|(_, m)| m.contains("an edited copy")).count(), 1, "{codes:?}");
+}
+
+/// A name that stands there itself has its error, also below a type that has one. What the type brings with it has none.
+#[test]
+fn names_below_one_of_the_library() {
+    let own = |text: &str| {
+        let all = front("a.vow", text).into_iter().filter(|(c, _)| *c == "E1003");
+        all.map(|(_, m)| m.split('`').nth(1).expect("a name").to_string()).collect::<Vec<_>>()
+    };
+    let (of, below) = all()
+        .filter(|(n, _)| n.starts_with(|c: char| c.is_ascii_lowercase()) && !n.ends_with(".unfold"))
+        .find_map(|(n, _)| {
+            let of = n.rsplit_once('.')?.0;
+            let is_type = of.rsplit('.').next()?.starts_with(|c: char| c.is_ascii_uppercase());
+            (is_type && module_of(of).is_some() && n.rsplit('.').next()?.starts_with("eq")).then_some((of, n))
+        })
+        .expect("a function that is named after its type");
+    assert_eq!(own(&format!("type {of} {{ one }}\nfn {below}(n: i64) -> i64 {{ n }}\n")), [of, below]);
+    assert_eq!(own("type option.Option { none, some(value: i64) }\n"), ["option.Option"]);
 }
