@@ -214,7 +214,6 @@ fn in_block(block: &mut Block) {
     let mut dead = vec![false; block.insts.len()];
     for (i, dead) in block.insts.iter().zip(&mut dead).rev() {
         match i.access() {
-            Some((_, Elem::Shared)) => later.clear(),
             Some((a, e)) if i.effect() => {
                 let covers = |(b, g): &(Addr, Elem)| {
                     let from = a.disp.checked_sub(b.disp);
@@ -337,7 +336,7 @@ mod tests {
         let addr = Addr { disp: 8, ..Addr::of(Op::V(0)) };
         assert_eq!(left(store(true, 8, 3)), 2);
         assert_eq!(left(Inst::LoadAs { elem: Elem::Word, dst: 1, addr }), 2);
-        assert_eq!(left(Inst::LoadAs { elem: Elem::Shared, dst: 1, addr }), 3);
-        assert_eq!(left(Inst::StoreAs { elem: Elem::Shared, addr, val: Op::I(3) }), 3);
+        assert_eq!(left(Inst::LoadShared { dst: 1, addr }), 3);
+        assert_eq!(left(Inst::StoreShared { addr, val: Op::I(3) }), 3);
     }
 }

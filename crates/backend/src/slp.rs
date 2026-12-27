@@ -115,7 +115,7 @@ impl Order {
             if !i.pure() {
                 needs.extend(fixed);
                 match i.access() {
-                    Some((addr, elem)) if elem != Elem::Shared && accesses.len() < MAX_ACCESSES => {
+                    Some((addr, elem)) if accesses.len() < MAX_ACCESSES => {
                         let writes = i.effect();
                         needs.extend(accesses.iter().copied().filter(|j| {
                             let other = &block.insts[*j as usize];
