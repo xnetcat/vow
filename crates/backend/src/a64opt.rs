@@ -1302,7 +1302,7 @@ fn function(
     #[cfg(debug_assertions)]
     crate::faults::allocation(&mut alloc, named.as_mut(), f.nv, &ARM64);
     #[cfg(debug_assertions)]
-    crate::faults::code(&mut named, f);
+    crate::faults::code(&mut named, f, true);
     let f = named.as_ref().unwrap_or(f);
 
     let mut out = 0usize;

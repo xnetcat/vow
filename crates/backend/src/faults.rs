@@ -175,12 +175,14 @@ pub(crate) fn allocation(a: &mut Alloc, named: Option<&mut Fun>, names: V, m: &M
 }
 
 /// The faults of the code of single instructions. `f` is the function without other names, if there are none.
-pub(crate) fn code(named: &mut Option<Fun>, f: &Fun) {
+pub(crate) fn code(named: &mut Option<Fun>, f: &Fun, arm64: bool) {
     if !matches!(PLAN.get().0, Some(Fault::Address | Fault::Scale | Fault::Condition)) {
         return;
     }
     for b in &mut named.get_or_insert_with(|| f.clone()).blocks {
         for i in &mut b.insts {
+            // A byte has no other scale on ARM64: that bit of the instruction is a shift by 0 there.
+            let scaled = !arm64 || i.access().is_some_and(|(_, elem)| elem.bytes() > 1);
             match i {
                 Inst::Load { addr, .. }
                 | Inst::Store { addr, .. }
@@ -192,7 +194,7 @@ pub(crate) fn code(named: &mut Option<Fun>, f: &Fun) {
                     if here(Fault::Address) {
                         addr.disp += 8;
                     }
-                    if matches!(addr.index, Op::V(_)) && here(Fault::Scale) {
+                    if scaled && matches!(addr.index, Op::V(_)) && here(Fault::Scale) {
                         addr.shift ^= 3;
                     }
                 }
