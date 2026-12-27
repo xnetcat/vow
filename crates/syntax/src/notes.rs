@@ -323,6 +323,10 @@ impl Notes<'_> {
         }
         let mut change = Change::default();
         change.replace(sign.len() as u32, of.start, of.file, vec![format!("{{ {REFINED}({REFINED_VALUE}: ").as_str().into()]);
+        // A type with constructors has no `;` behind it.
+        if let Some(end) = self.next(of.end, ';') {
+            change.replace(end - 1, end, of.file, vec![]);
+        }
         self.add(change);
         self.facts(all, 1, of.start, of.end, None, ") }");
     }

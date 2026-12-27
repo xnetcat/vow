@@ -609,3 +609,14 @@ proc main() {{
     }
 }
 
+/// `type T = A where c;` is written out as a type with a constructor, which has no `;`.
+#[test]
+fn expand_writes_a_refinement_in_full() {
+    let dir = TempDir::new("expand-refinement");
+    let text = "type M = i64 where 0 < self; derive (eq)\ntype N = i64 where self < 9;\ntype O = M where self < 7 derive (eq)\n";
+    std::fs::write(dir.path("a.vow"), text).expect("write");
+    let o = vow(&["expand", s(&dir.path("a.vow"))]);
+    assert_eq!(o.status, Some(0), "{}", o.stderr);
+    assert!(!o.stdout.contains("a bug in vow"), "{}", o.stdout);
+    assert!(o.stdout.contains("{ of(self: i64, ghost _: Eq(Bool, 0 < self, true)) } derive (eq)\n"), "{}", o.stdout);
+}
