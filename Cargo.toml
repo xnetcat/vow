@@ -17,6 +17,10 @@ debug = "line-tables-only"
 [profile.dev.package.vow-backend]
 opt-level = 3
 
+# It follows the code of every program that a test builds.
+[profile.dev.package.vow-validate]
+opt-level = 3
+
 # A sum that wraps around in what decides (is this proved, may this test go) can make a wrong program. A compiler that
 # stops is better, and this costs 0.5 % of its instructions at most.
 [profile.release.package.vow-arith]
