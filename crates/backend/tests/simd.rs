@@ -5,6 +5,7 @@
 mod common;
 use common::vectors::*;
 use common::*;
+use vow_backend::Vectors;
 use vow_ir::{Expr, Lanes, PrimOp, Program, Simd, SimdOp, Ty};
 
 /// Where the operands are: three vectors of 32 bytes, a count and a number for each case.
@@ -213,6 +214,107 @@ fn every_operation_on_every_target() {
         }
     }
     assert!(programs.len() > 300, "{}", programs.len());
+    compare_all(&programs);
+}
+
+/// The vector with these words, two or four, which the compiler knows.
+fn constant(words: &[u64]) -> Expr {
+    let halves = words.chunks(2).map(|w| {
+        let first = simd(SimdOp::Splat, Lanes::I64, false, vec![int(w[0] as i64)]);
+        simd(SimdOp::Set, Lanes::I64, false, vec![first, int(1), int(w[1] as i64)])
+    });
+    let mut halves: Vec<Expr> = halves.collect();
+    if halves.len() == 1 {
+        halves.remove(0)
+    } else {
+        simd(SimdOp::Join, Lanes::U8, true, halves)
+    }
+}
+
+/// All operations on vectors of this kind, each operand in turn being `known`, a constant, and the others from the memory.
+/// More vectors are needed afterwards than there are registers, so on x86-64 many of the constants are read where they are used.
+fn with_a_constant(lanes: Lanes, wide: bool, known: &[u64; 2]) -> Program {
+    const LIVE: i64 = 34;
+    const RESULTS: i64 = 4096;
+    // Another one for each operation: one that all need would stay in a register.
+    let of = |n: usize, wide: bool| {
+        let [x, y] = known.map(|k| k ^ (n as u64) << 16);
+        constant(&[x, y, y ^ 1 << 50, x ^ 1 << 50][..if wide { 4 } else { 2 }])
+    };
+    let from = |k: i64, wide: bool| simd(SimdOp::Load, Lanes::I64, wide, vec![int(AT + 16 * k)]);
+    let mut done = Vec::new();
+    for s in Simd::all().filter(|s| (s.lanes, s.wide) == (lanes, wide)) {
+        let (params, ret) = s.signature();
+        let last = i64::from(lanes.count()) * if wide { 2 } else { 1 } - 1;
+        let places = if matches!(s.op, SimdOp::Get | SimdOp::Set) { 0..=last } else { 3..=3 };
+        for (k, n) in
+            (0..params.len()).filter(|k| matches!(params[*k], Ty::V128 | Ty::V256)).flat_map(|k| places.clone().map(move |n| (k, n)))
+        {
+            let args: Vec<Expr> = params
+                .iter()
+                .enumerate()
+                .map(|(i, ty)| match ty {
+                    Ty::V128 | Ty::V256 if i == k => of(done.len(), *ty == Ty::V256),
+                    Ty::V128 | Ty::V256 => from(i as i64, *ty == Ty::V256),
+                    Ty::I64 if s.op == SimdOp::Store => int(OUT),
+                    Ty::I64 if i == 1 => int(n),
+                    Ty::F64 => prim(PrimOp::FLoad, vec![int(AT)]),
+                    _ => load64(int(AT)),
+                })
+                .collect();
+            done.push((prim(PrimOp::Simd(s), args), ret));
+        }
+    }
+    let mut r = Rng(0xC0);
+    // Ordinary floats, so that no result is a NaN, whose bits nothing says.
+    let data = (0..2 * LIVE + 8).flat_map(|_| [1.5f32, -3.25, 0.5, 7.0][r.below(4)].to_le_bytes().repeat(2)).collect();
+    let mut p = main_only(|fb| {
+        let live: Vec<_> = (0..LIVE).map(|_| fb.fresh(Ty::V128)).collect();
+        let mut out = int(0);
+        for v in live.windows(2) {
+            let sum = simd(SimdOp::Add, Lanes::I64, false, vec![Expr::Local(v[0]), Expr::Local(v[1])]);
+            out = fb.seq(print(simd(SimdOp::Bits, Lanes::U8, false, vec![sum])), out);
+        }
+        // A call would empty the registers, so the results go into the memory first.
+        let place = |k: usize| int(RESULTS + 32 * k as i64);
+        for k in (0..4 * done.len()).rev() {
+            out = fb.seq(print(load64(int(RESULTS + 8 * k as i64))), out);
+        }
+        for (k, (result, ret)) in done.into_iter().enumerate().rev() {
+            let stored = match ret {
+                Ty::Unit => fb.seq(result, store64(place(k), load64(int(OUT + 8)))),
+                Ty::I64 => store64(place(k), result),
+                Ty::F64 => prim(PrimOp::FStore, vec![place(k), result]),
+                ret => simd(SimdOp::Store, Lanes::I64, ret == Ty::V256, vec![place(k), result]),
+            };
+            out = fb.seq(stored, out);
+        }
+        live.iter().rev().zip((0..LIVE).rev()).fold(out, |out, (v, k)| Expr::Let {
+            local: *v,
+            val: Box::new(from(k, false)),
+            body: Box::new(out),
+        })
+    });
+    p.data = vec![(AT, data)];
+    p
+}
+
+/// An instruction does not always need all of a constant: a lane that another one replaces, or that is not taken, is not
+/// in the code. `vow-validate` has to know that, or it refuses the program.
+#[test]
+fn constants_with_two_halves() {
+    // Also ordinary floats, of both sizes, and places for a shuffle.
+    let known = [[0x3FC0_0000_4060_0000, 0x4010_0000_3F80_0000], [0x0307_0105_0200_0604, 0x0B09_0C0A_0F0D_080E]];
+    let shapes = Lanes::ALL.into_iter().flat_map(|l| [(l, false), (l, true)]);
+    let programs: Vec<(String, Program)> =
+        shapes.flat_map(|(l, wide)| known.map(|k| (format!("{l:?}, wide: {wide}, {:x}", k[0]), with_a_constant(l, wide, &k)))).collect();
+    // What does not run here is made, since `vow-validate` looks at it then.
+    for (_, p) in &programs {
+        neon(p, Vectors::Auto);
+        for (vectors, target) in [(Vectors::Avx2, Target::X86_64Linux), (Vectors::Auto, Target::X86_64Windows)] {
+            vow_backend::emit_native(p, &Options { vectors, ..Options::default() }, target).expect("emit");
+        }
+    }
     compare_all(&programs);
 }
 
@@ -938,6 +1040,18 @@ fn a_large_frame_of_vectors() {
         (format!("{n}, wide: {wide}"), p)
     };
     compare_all(&[many(40, true), many(300, false), many(1050, true)]);
+}
+
+#[test]
+fn random_programs_with_vectors_for_every_target() {
+    built_for_all(&(0..200).map(|s| (format!("seed {s}"), random(s, s % 2 == 1))).collect::<Vec<_>>());
+}
+
+/// `VOW_SEEDS=FROM..TO cargo test --release … -- --ignored`
+#[test]
+#[ignore = "as many as asked for"]
+fn more_random_programs_with_vectors_for_every_target() {
+    built_for_all(&seeds().map(|s| (format!("seed {s}"), random(s, s % 2 == 1))).collect::<Vec<_>>());
 }
 
 /// `VOW_SEEDS=FROM..TO cargo test --release … -- --ignored`

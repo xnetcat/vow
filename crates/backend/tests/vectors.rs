@@ -666,6 +666,17 @@ fn random_loops_1() {
     run_batch(1);
 }
 
+#[test]
+fn random_loops_for_every_target() {
+    built_for_all(&(0..200).map(|s| (format!("seed {s}"), random_program(s))).collect::<Vec<_>>());
+}
+
+#[test]
+#[ignore]
+fn chosen_seeds_for_every_target() {
+    built_for_all(&seeds().map(|s| (format!("seed {s}"), random_program(s))).collect::<Vec<_>>());
+}
+
 /// `VOW_SEEDS=from..to`: more seeds, or one failing seed (manual).
 #[test]
 #[ignore]

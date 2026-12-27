@@ -872,6 +872,18 @@ impl Asm {
         self.words.extend(words);
     }
 
+    /// How many instructions there are that need no address.
+    #[cfg(debug_assertions)]
+    pub(crate) fn words(&self) -> usize {
+        self.words.len()
+    }
+
+    /// The last one of them is `nop`, for a mistake on purpose.
+    #[cfg(debug_assertions)]
+    pub(crate) fn forget_last(&mut self) {
+        self.words.last_mut().into_iter().for_each(|w| *w = 0xD503_201F);
+    }
+
     /// Bytes that are no code, with zeros up to a multiple of four.
     pub(crate) fn bytes(&mut self, bytes: &[u8]) {
         self.data.push((self.words.len() as u32, bytes.len().div_ceil(4) as u32));

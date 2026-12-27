@@ -38,6 +38,16 @@ enum Cmd {
     Run,
 }
 
+impl Cmd {
+    fn name(self) -> &'static str {
+        match self {
+            Cmd::Check => "check",
+            Cmd::Build => "build",
+            Cmd::Run => "run",
+        }
+    }
+}
+
 /// The processor that a program may expect.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Cpu {
@@ -158,7 +168,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
             }
             "--no-opt" if cmd != Cmd::Check => args.no_opt = true,
             "--no-simd" if cmd != Cmd::Check => args.no_simd = true,
-            "--no-validate" if cmd != Cmd::Check => args.no_validate = true,
+            "--no-validate" => args.no_validate = true,
             "--cpu" if cmd != Cmd::Check => {
                 args.cpu = Some(match it.next().map(String::as_str) {
                     Some("native") => Cpu::Native,
@@ -233,6 +243,9 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
     }
     if args.most.is_some() && !args.stack {
         return Err("--most is an option of --stack".into());
+    }
+    if args.no_validate && args.cmd == Cmd::Check && !args.stack {
+        return Err("--no-validate is an option of --stack: `vow check` makes machine code for nothing else".into());
     }
     let target = args.target.or(Target::host());
     if args.cpu == Some(Cpu::Avx2) && !matches!(target, Some(Target::LinuxX86_64 | Target::WindowsX86_64)) {
@@ -381,13 +394,14 @@ fn run() -> ExitCode {
             web::explain_window(&mut checked, &loaded);
         }
         checked.code = again.as_ref().and_then(|_| vow_cli::code::Code::open(&cache_dir()));
-        let mut made = make(&args, &mut checked, page.as_ref())?;
+        let around = |diags| commands::help::ways_around(args.cmd.name(), diags);
+        let mut made = make(&args, &mut checked, page.as_ref())?.map_err(around);
         let mut found = Found::default();
         if (args.stack || args.waits) && checked.ok() {
             let (diags, all) = find(&args, &checked)?;
             found = all;
             if !diags.is_empty() {
-                made = Err(diags);
+                made = Err(around(diags));
             }
         }
         Ok((checked, made, found))
@@ -444,11 +458,7 @@ fn again(args: &Args, page: Option<&(Part, Part)>) -> Option<Again> {
         return None;
     }
     let target = args.target.or(if args.cmd == Cmd::Run { Target::host() } else { None });
-    let command = match args.cmd {
-        Cmd::Check => "check",
-        Cmd::Build => "build",
-        Cmd::Run => "run",
-    };
+    let command = args.cmd.name();
     let options = format!("{command} {:?} {} {} {:?}", target, args.json, args.no_recheck, options(args));
     let checks = (args.stack, args.most, args.ends, args.waits);
     let more = format!("{} {} {} {checks:?} {:?}", args.window, args.symbols, args.loader, Target::host());
@@ -551,15 +561,20 @@ fn find(args: &Args, c: &Checked) -> Result<(Vec<Diag>, Found), ExitCode> {
         complain!("vow: this is a page, which a browser runs; `vow check --window --stack` and `--window --waits` are about its window");
         return Err(ExitCode::from(2));
     }
-    let stack = args.stack.then(|| Report::of(c, target, args.window)).transpose();
+    let stack = args.stack.then(|| Report::of(c, target, args.window, !args.no_validate)).transpose();
     let waits = args.waits.then(|| order::Report::of(c, args.window)).transpose();
-    Ok(match (stack, waits) {
-        (Ok(stack), Ok(waits)) => {
-            let diags = stack.as_ref().zip(args.most).map_or(Vec::new(), |(s, most)| s.check(most));
-            (diags, Found { stack, waits })
-        }
-        (Err(diags), _) | (_, Err(diags)) => (diags, Found::default()),
-    })
+    // What one of them finds is right, whatever is wrong for the other.
+    let mut diags = Vec::new();
+    let stack = stack.unwrap_or_else(|wrong| {
+        diags.extend(wrong);
+        None
+    });
+    let waits = waits.unwrap_or_else(|wrong| {
+        diags.extend(wrong);
+        None
+    });
+    diags.extend(stack.as_ref().zip(args.most).map_or(Vec::new(), |(s, most)| s.check(most)));
+    Ok((diags, Found { stack, waits }))
 }
 
 /// How many declarations were taken from the cache and how many the second checker checked, if it runs.
@@ -665,6 +680,9 @@ fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts, found: &Foun
         }
     } else {
         err.push_str(&format!("{} error(s)\n{}", diags.len(), guide::more(diags)));
+        if let Some(w) = &found.waits {
+            return (w.text(c).trim_end().to_string(), err);
+        }
     }
     (String::new(), err)
 }
