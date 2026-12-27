@@ -342,6 +342,13 @@ impl Budget {
     }
 }
 
+/// What the comparison of two values comes to.
+enum Same<'v> {
+    Is(bool),
+    /// They are equal if these two are, and unequal if these are.
+    If(&'v V, &'v V),
+}
+
 pub(crate) struct Ev<'g> {
     pub g: &'g Globals,
     /// Pairs of values that the current top-level `conv` call compared, by
@@ -1201,35 +1208,55 @@ impl<'g> Ev<'g> {
     /// fixed meaning (the fresh variables of a sibling scope are distinct objects), so an
     /// identical pointer, or a pointer pair already proved equal, is equal. A pair that is not equal comes again, too, where two calls
     /// have unequal arguments (`same_call`).
+    ///
+    /// Two calls whose other arguments are equal are equal if their last ones are. Those are compared here and not one level deeper, so a
+    /// number like `succ(succ(..))` or a list takes no stack for its length: a page has little of it.
     fn conv_in(&self, d: usize, a: &V, b: &V) -> bool {
-        if Rc::ptr_eq(a, b) {
-            return true;
+        let (mut a, mut b) = (a, b);
+        // The pairs whose answer is that for the one that is compared now.
+        let mut before = Vec::new();
+        let r = loop {
+            if Rc::ptr_eq(a, b) {
+                break true;
+            }
+            let key = (Rc::as_ptr(a) as usize, Rc::as_ptr(b) as usize);
+            if let Some((known, _, _)) = self.memo.borrow().get(&key) {
+                break *known;
+            }
+            if !self.budget.enter() {
+                break false;
+            }
+            let same = self.conv_step(d, a, b);
+            self.budget.leave();
+            match same {
+                Same::Is(r) => {
+                    self.memo.borrow_mut().insert(key, (r, a.clone(), b.clone()));
+                    break r;
+                }
+                Same::If(x, y) => {
+                    before.push((key, a, b));
+                    (a, b) = (x, y);
+                }
+            }
+        };
+        if !before.is_empty() {
+            self.memo.borrow_mut().extend(before.into_iter().map(|(key, a, b)| (key, (r, a.clone(), b.clone()))));
         }
-        let key = (Rc::as_ptr(a) as usize, Rc::as_ptr(b) as usize);
-        if let Some((known, _, _)) = self.memo.borrow().get(&key) {
-            return *known;
-        }
-        if !self.budget.enter() {
-            return false;
-        }
-        let r = self.conv_step(d, a, b);
-        self.budget.leave();
-        self.memo.borrow_mut().insert(key, (r, a.clone(), b.clone()));
         r
     }
 
-    fn conv_step(&self, d: usize, a: &V, b: &V) -> bool {
+    fn conv_step<'v>(&self, d: usize, a: &'v V, b: &'v V) -> Same<'v> {
         if is_hole(a) || is_hole(b) {
-            return true;
+            return Same::Is(true);
         }
         if self.same_call(d, a, b) {
-            return true;
+            return Same::Is(true);
         }
         if self.lamlike(a) || self.lamlike(b) {
             let x = vvar(d);
-            return self.conv_in(d + 1, &self.apply(a, x.clone()), &self.apply(b, x));
+            return Same::Is(self.conv_in(d + 1, &self.apply(a, x.clone()), &self.apply(b, x)));
         }
-        match (&**a, &**b) {
+        Same::Is(match (&**a, &**b) {
             (Val::Type(i), Val::Type(j)) => i == j,
             (Val::Int(i), Val::Int(j)) => i == j,
             (Val::Own, Val::Own) => true,
@@ -1247,10 +1274,17 @@ impl<'g> Ev<'g> {
             (Val::Eq(a1, x1, y1), Val::Eq(a2, x2, y2)) => self.conv_in(d, a1, a2) && self.conv_in(d, x1, x2) && self.conv_in(d, y1, y2),
             (Val::Refl(a1, x1), Val::Refl(a2, x2)) => self.conv_in(d, a1, a2) && self.conv_in(d, x1, x2),
             (Val::Neu(h1, s1), Val::Neu(h2, s2)) => {
-                s1.len() == s2.len() && self.conv_head(d, h1, h2) && s1.iter().zip(s2).all(|(x, y)| self.conv_in(d, x, y))
+                if s1.len() != s2.len() || !self.conv_head(d, h1, h2) {
+                    return Same::Is(false);
+                }
+                let (Some((x, s1)), Some((y, s2))) = (s1.split_last(), s2.split_last()) else { return Same::Is(true) };
+                if s1.iter().zip(s2).all(|(x, y)| self.conv_in(d, x, y)) {
+                    return Same::If(x, y);
+                }
+                false
             }
             _ => false,
-        }
+        })
     }
 
     /// Whether `a` and `b` are calls of the same function with equal arguments: of a member of an instance, or of one whose body came to a
