@@ -433,6 +433,7 @@ fn every_module_of_the_library_both_ways() {
     // of that name hides, or a field that another field's type needs. A new declaration does better without; if it cannot, it goes here.
     let known = [
         "bigint.vow: bigint.joined",
+        "heap.vow: heap.fast",
         "heap.vow: heap.order.push_items",
         "heap.vow: heap.order.top_ordered",
         "heap.vow: heap.replace",

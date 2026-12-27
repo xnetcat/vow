@@ -1,0 +1,345 @@
+// Products of long numbers by a transform, for `std/bigint.vow`.
+//
+// A product of two numbers is one of polynomials, whose values are the digits, with the carries done afterwards. The transform here takes a polynomial
+// to its values at the powers of one number modulo a prime, where a product is one of each two values. All of it is whole numbers, so
+// nothing is rounded: the coefficients are below `2^18 * 2^42`, and the prime, 2097135 * 2^40 + 1, is larger.
+//
+// Between the steps a value may be up to four times the prime, which still fits an `i64` (Harvey's lazy butterflies). A product with a fixed
+// factor `w` takes the high half of one product and the low halves of two, with `ntt.share(w)` beside `w` (Shoup).
+// Two levels of the transform are done at once. The factors stand in the order that has the bits of the exponent in reverse, so each
+// block of a level has one, and nothing is moved to another place.
+//
+// Proved: that all places are in bounds and that everything ends. That products are right is tested, against Karatsuba's way in
+// `std/bigint.vow` and against Python.
+
+const ntt.prime: i64 = 2305835312632299521;
+const ntt.twice: i64 = 4611670625264599042;
+
+// `x * w` modulo the prime, below twice the prime, for any `x` from 0 on: `s` is `w * 2^64 / prime`, rounded down.
+fn ntt.times(x: i64, w: i64, s: i64) -> i64 { x *% w -% i64.mul_high(s, x) *% ntt.prime }
+
+fn ntt.less(x: i64) -> i64 { if x < ntt.twice { x } else { x -% ntt.twice } }
+
+// `w * 2^64 / prime`, rounded down, for `w` below the prime. `2^125 / prime` is `2^64 + 61572856677030`, so the first guess is at most one
+// too small, and then what is left is the prime or more.
+fn ntt.share(w: i64) -> i64 {
+  let w = i64.shl(w, 3);
+  let q = w +% i64.mul_high(w, 61572856677030);
+  if ntt.prime <= 0 -% q *% ntt.prime { q +% 1 } else { q }
+}
+fn ntt.whole(x: i64) -> i64 { if x < ntt.prime { x } else { x -% ntt.prime } }
+fn ntt.mul(x: i64, w: i64) -> i64 { ntt.whole(ntt.times(x, w, ntt.share(w))) }
+
+type ntt.Factors(t: i64) : Own { factors(w: Array(i64, t), s: Array(i64, t)) }
+
+// `w[m + j] = w[j] * g`
+fn ntt.fill(
+  ghost t: i64, w: Array(i64, t), s: Array(i64, t), m: i64, j: i64, g: i64, gs: i64
+) -> ntt.Factors(t)
+  where 0 <= j, j <= m, 0 < m, m <= t, m <= t - m decreases m - j {
+  if j < m {
+    let x = ntt.whole(ntt.times(w[j], g, gs));
+    ntt.fill(Array.set(w, m + j, x), Array.set(s, m + j, ntt.share(x)), m, j + 1, g, gs)
+  } else {
+    ntt.Factors.factors(w, s)
+  }
+}
+// The entries below `2 m`; `g` has the order `4 m`.
+fn ntt.filled(t: i64, m: i64, g: i64) -> ntt.Factors(t) where 0 <= t decreases m {
+  if 1 <= m && m <= t && m <= t - m {
+    let factors(w, s) = ntt.filled(t, i64.div(m, 2), ntt.mul(g, g));
+    ntt.fill(w, s, m, 0, g, ntt.share(g))
+  } else {
+    ntt.Factors.factors(Array.new(t, 1), Array.new(t, 8))
+  }
+}
+// `g`, of the order `have`, squared until its order is `want`.
+fn ntt.root(g: i64, have: i64, want: i64) -> i64 decreases have {
+  if want < have && 1 < have { ntt.root(ntt.mul(g, g), i64.div(have, 2), want) } else { g }
+}
+fn ntt.factors(n: i64) -> ntt.Factors(i64.div(n, 2)) where 0 <= n {
+  ntt.filled(i64.div(n, 2), i64.div(n, 4), ntt.root(1002090404934487182, 1048576, n))
+}
+
+fn ntt.four(
+  ghost n: i64, a: Array(i64, n), b: i64, q: i64, j: i64, w1: i64, s1: i64, w2: i64, s2: i64,
+  w3: i64, s3: i64
+) -> Array(i64, n)
+  where 0 <= b, 0 <= j, 0 < q, q <= n, n <= 1099511627776, b <= n - 4 * q decreases q - j {
+  if j < q {
+    let p0 = b + j;
+    let p1 = p0 + q;
+    let p2 = p1 + q;
+    let p3 = p2 + q;
+    let x0 = ntt.less(a[p0]);
+    let x1 = ntt.less(a[p1]);
+    let t2 = ntt.times(a[p2], w1, s1);
+    let t3 = ntt.times(a[p3], w1, s1);
+    let y0 = ntt.less(x0 +% t2);
+    let y1 = ntt.times(x1 +% t3, w2, s2);
+    let y2 = ntt.less(x0 -% t2 +% ntt.twice);
+    let y3 = ntt.times(x1 -% t3 +% ntt.twice, w3, s3);
+    let a = Array.set(a, p0, y0 +% y1);
+    let a = Array.set(a, p1, y0 -% y1 +% ntt.twice);
+    let a = Array.set(a, p2, y2 +% y3);
+    let a = Array.set(a, p3, y2 -% y3 +% ntt.twice);
+    ntt.four(a, b, q, j + 1, w1, s1, w2, s2, w3, s3)
+  } else {
+    a
+  }
+}
+fn ntt.fours(
+  n: i64, a: Array(i64, n), t: i64, ref w: Array(i64, t), ref s: Array(i64, t), q: i64, b: i64,
+  i: i64
+) -> Array(i64, n)
+  where 0 <= b, 0 <= i, 0 < q, q <= n, n <= 1099511627776, t <= n decreases n - b {
+  if b <= n - 4 * q && i < t && i + i + 1 < t {
+    let a = ntt.four(a, b, q, 0, w[i], s[i], w[i + i], s[i + i], w[i + i + 1], s[i + i + 1]);
+    ntt.fours(n, a, t, w, s, q, b + 4 * q, i + 1)
+  } else {
+    a
+  }
+}
+fn ntt.two(ghost n: i64, a: Array(i64, n), q: i64, j: i64) -> Array(i64, n)
+  where 0 <= j, 0 < q, q <= n - q, n <= 1099511627776 decreases q - j {
+  if j < q {
+    let x = ntt.less(a[j]);
+    let y = ntt.less(a[j + q]);
+    ntt.two(Array.set(Array.set(a, j, x +% y), j + q, x -% y +% ntt.twice), q, j + 1)
+  } else {
+    a
+  }
+}
+fn ntt.levels(
+  n: i64, a: Array(i64, n), t: i64, ref w: Array(i64, t), ref s: Array(i64, t), h: i64
+) -> Array(i64, n)
+  where n <= 1099511627776, t <= n decreases h {
+  if 4 <= h && h <= n {
+    ntt.levels(n, ntt.fours(n, a, t, w, s, i64.div(h, 4), 0, 0), t, w, s, i64.div(h, 4))
+  } else {
+    a
+  }
+}
+fn ntt.odd(n: i64) -> Bool { i64.and(n, 6148914691236517205) == 0 }
+fn ntt.forward(
+  n: i64, a: Array(i64, n), t: i64, ref w: Array(i64, t), ref s: Array(i64, t)
+) -> Array(i64, n)
+  where 0 <= n, n <= 1099511627776, t <= n {
+  if ntt.odd(n) && 2 <= n {
+    let h = i64.div(n, 2);
+    ntt.levels(n, ntt.two(a, h, 0), t, w, s, h)
+  } else {
+    ntt.levels(n, a, t, w, s, n)
+  }
+}
+
+fn ntt.back(
+  ghost n: i64, a: Array(i64, n), b: i64, q: i64, j: i64, w1: i64, s1: i64, w2: i64, s2: i64,
+  w3: i64, s3: i64
+) -> Array(i64, n)
+  where 0 <= b, 0 <= j, 0 < q, q <= n, n <= 1099511627776, b <= n - 4 * q decreases q - j {
+  if j < q {
+    let p0 = b + j;
+    let p1 = p0 + q;
+    let p2 = p1 + q;
+    let p3 = p2 + q;
+    let y0 = a[p0];
+    let y1 = a[p1];
+    let y2 = a[p2];
+    let y3 = a[p3];
+    let x0 = ntt.less(y0 +% y1);
+    let x1 = ntt.times(y1 -% y0 +% ntt.twice, w2, s2);
+    let x2 = ntt.less(y2 +% y3);
+    let x3 = ntt.times(y3 -% y2 +% ntt.twice, w3, s3);
+    let a = Array.set(a, p0, ntt.less(x0 +% x2));
+    let a = Array.set(a, p1, ntt.less(x1 +% x3));
+    let a = Array.set(a, p2, ntt.times(x2 -% x0 +% ntt.twice, w1, s1));
+    let a = Array.set(a, p3, ntt.times(x3 -% x1 +% ntt.twice, w1, s1));
+    ntt.back(a, b, q, j + 1, w1, s1, w2, s2, w3, s3)
+  } else {
+    a
+  }
+}
+// The factor of block `i` on the way back is minus the inverse, which is factor `k`: the block's in the opposite order among those of its power of two.
+fn ntt.backs(
+  n: i64, a: Array(i64, n), t: i64, ref w: Array(i64, t), ref s: Array(i64, t), q: i64, b: i64,
+  i: i64, k: i64
+) -> Array(i64, n)
+  where 0 <= b, 0 <= i, 0 < q, q <= n, n <= 1099511627776, t <= n decreases n - b {
+  if b <= n - 4 * q && i < t && 0 <= k && k < t && k + k + 1 < t && 1 < t {
+    let a = if i == 0 {
+      ntt.back(a, b, q, 0, 2305835312632299520, -9, 2305835312632299520, -9, w[1], s[1])
+    } else {
+      ntt.back(a, b, q, 0, w[k], s[k], w[k + k + 1], s[k + k + 1], w[k + k], s[k + k])
+    };
+    ntt.backs(
+      n, a, t, w, s, q, b + 4 * q, i + 1, if i64.and(i, i + 1) == 0 { i + i + 1 } else { k - 1 }
+    )
+  } else {
+    a
+  }
+}
+fn ntt.rises(
+  n: i64, a: Array(i64, n), t: i64, ref w: Array(i64, t), ref s: Array(i64, t), q: i64
+) -> Array(i64, n)
+  where n <= 1099511627776, t <= n decreases n - q {
+  if 1 <= q && q <= n && q <= n - 3 * q {
+    ntt.rises(n, ntt.backs(n, a, t, w, s, q, 0, 0, 0), t, w, s, 4 * q)
+  } else {
+    a
+  }
+}
+fn ntt.lower(ghost n: i64, a: Array(i64, n), q: i64, j: i64) -> Array(i64, n)
+  where 0 <= j, 0 < q, q <= n - q, n <= 1099511627776 decreases q - j {
+  if j < q {
+    let x = a[j];
+    let y = a[j + q];
+    ntt.lower(
+      Array.set(Array.set(a, j, ntt.less(x +% y)), j + q, ntt.less(x -% y +% ntt.twice)), q, j + 1
+    )
+  } else {
+    a
+  }
+}
+fn ntt.inverse(
+  n: i64, a: Array(i64, n), t: i64, ref w: Array(i64, t), ref s: Array(i64, t)
+) -> Array(i64, n)
+  where 0 <= n, n <= 1099511627776, t <= n {
+  let a = ntt.rises(n, a, t, w, s, 1);
+  if ntt.odd(n) && 2 <= n { ntt.lower(a, i64.div(n, 2), 0) } else { a }
+}
+
+// `x * y / 2^64` modulo the prime.
+fn ntt.shrunk(x: i64, y: i64) -> i64 {
+  ntt.less(i64.mul_high(x, y) -% i64.mul_high(x *% y *% (2 - ntt.prime), ntt.prime) +% ntt.prime)
+}
+fn ntt.meet(n: i64, a: Array(i64, n), ref b: Array(i64, n), i: i64) -> Array(i64, n)
+  where 0 <= i decreases n - i {
+  if i < n { ntt.meet(n, Array.set(a, i, ntt.shrunk(a[i], b[i])), b, i + 1) } else { a }
+}
+fn ntt.alone(n: i64, a: Array(i64, n), i: i64) -> Array(i64, n) where 0 <= i decreases n - i {
+  if i < n {
+    let x = a[i];
+    ntt.alone(n, Array.set(a, i, ntt.shrunk(x, x)), i + 1)
+  } else {
+    a
+  }
+}
+// `x / n` modulo the prime.
+fn ntt.part(x: i64, n: i64) -> i64 decreases n {
+  if 1 < n {
+    ntt.part(
+      if i64.and(x, 1) == 0 { i64.shr_u(x, 1) } else { i64.shr_u(x +% ntt.prime, 1) }, i64.div(n, 2)
+    )
+  } else {
+    x
+  }
+}
+
+// Three digits of 28 bits are four of 21, and three of 10^8 four of 10^6.
+fn ntt.digit(ghost m: i64, ref d: I32s(m), at: i64, end: i64) -> i64 where 0 <= at, end <= m {
+  if at < end { d[at] } else { 0 }
+}
+fn ntt.points(
+  dec: Bool, n: i64, r: Array(i64, n), ghost m: i64, ref d: I32s(m), at: i64, end: i64, i: i64
+) -> Array(i64, n)
+  where 0 <= at, end <= m, 0 <= i, m <= 1099511627776, n <= 1099511627776 decreases n - i {
+  if at < end && i <= n - 4 {
+    let x = d[at];
+    let y = ntt.digit(d, at + 1, end);
+    let z = ntt.digit(d, at + 2, end);
+    let r = if dec {
+      let p = i64.div(x, 1000000);
+      let q = i64.div(y, 10000);
+      let s = i64.div(z, 100);
+      Array.set(
+        Array.set(
+          Array.set(Array.set(r, i, x - p * 1000000), i + 1, p + (y - q * 10000) * 100), i + 2,
+          q + (z - s * 100) * 10000
+        ),
+        i + 3, s
+      )
+    } else {
+      Array.set(
+        Array.set(
+          Array.set(
+            Array.set(r, i, i64.and(x, 2097151)), i + 1,
+            i64.or(i64.shr_u(x, 21), i64.shl(i64.and(y, 16383), 7))
+          ),
+          i + 2, i64.or(i64.shr_u(y, 14), i64.shl(i64.and(z, 127), 14))
+        ),
+        i + 3, i64.shr_u(z, 7)
+      )
+    };
+    ntt.points(dec, n, r, m, d, at + 3, end, i + 4)
+  } else {
+    r
+  }
+}
+fn ntt.put(m: i64, d: I32s(m), i: i64, x: i64) -> I32s(m) where 0 <= i {
+  if i < m { I32s.set(d, i, i64.and(x, 268435455)) } else { d }
+}
+fn ntt.digits(
+  dec: Bool, n: i64, r: Array(i64, n), m: i64, d: I32s(m), i: i64, at: i64, c: i64, cs: i64,
+  more: i64
+) -> I32s(m)
+  where 0 <= at, 0 <= i, m <= 2199023255552, n <= 1099511627776 decreases n - i {
+  if at < m && i <= n - 4 {
+    let t0 = ntt.whole(ntt.times(r[i], c, cs)) +% more;
+    let q0 = if dec { i64.div(t0, 1000000) } else { i64.shr_u(t0, 21) };
+    let t1 = ntt.whole(ntt.times(r[i + 1], c, cs)) +% q0;
+    let q1 = if dec { i64.div(t1, 1000000) } else { i64.shr_u(t1, 21) };
+    let t2 = ntt.whole(ntt.times(r[i + 2], c, cs)) +% q1;
+    let q2 = if dec { i64.div(t2, 1000000) } else { i64.shr_u(t2, 21) };
+    let t3 = ntt.whole(ntt.times(r[i + 3], c, cs)) +% q2;
+    let q3 = if dec { i64.div(t3, 1000000) } else { i64.shr_u(t3, 21) };
+    let d = if dec {
+      let p0 = t0 -% q0 *% 1000000;
+      let p1 = t1 -% q1 *% 1000000;
+      let p2 = t2 -% q2 *% 1000000;
+      let p3 = t3 -% q3 *% 1000000;
+      let h1 = i64.div(p1, 100);
+      let h2 = i64.div(p2, 10000);
+      let d = ntt.put(m, d, at, p0 +% (p1 -% h1 *% 100) *% 1000000);
+      let d = ntt.put(m, d, at + 1, h1 +% (p2 -% h2 *% 10000) *% 10000);
+      ntt.put(m, d, at + 2, h2 +% p3 *% 100)
+    } else {
+      let d = ntt.put(m, d, at, i64.or(i64.and(t0, 2097151), i64.shl(t1, 21)));
+      let d = ntt.put(m, d, at + 1, i64.or(i64.shr_u(i64.and(t1, 2097151), 7), i64.shl(t2, 14)));
+      ntt.put(m, d, at + 2, i64.or(i64.shr_u(i64.and(t2, 2097151), 14), i64.shl(t3, 7)))
+    };
+    ntt.digits(dec, n, r, m, d, i + 4, at + 3, c, cs, q3)
+  } else {
+    let _ = Array.drop(r);
+    d
+  }
+}
+// The least power of two from `n` on.
+fn ntt.size(n: i64, p: i64) -> i64 decreases 1099511627776 - p {
+  if p < n && 0 < p && p < 549755813888 { ntt.size(n, p + p) } else { p }
+}
+
+// The product of the digits of `a` from `ao` to `ae` and those of `b` from `bo` to `be`, or the square of the first when `alone`.
+fn ntt.product(
+  dec: Bool, m: i64, n: i64, ghost am: i64, ref a: I32s(am), ao: i64, ae: i64, ghost bm: i64,
+  ref b: I32s(bm), bo: i64, be: i64, alone: Bool
+) -> I32s(m)
+  where 0 <= ao, ae <= am, 0 <= bo, be <= bm, am <= 1099511627776, bm <= 1099511627776, 0 <= m,
+    m <= 2199023255552, 0 <= n, n <= 1099511627776 {
+  let t = i64.div(n, 2);
+  let factors(w, s) = ntt.factors(n);
+  let x = ntt.forward(n, ntt.points(dec, n, Array.new(n, 0), am, a, ao, ae, 0), t, w, s);
+  let x = if alone {
+    ntt.alone(n, x, 0)
+  } else {
+    let y = ntt.forward(n, ntt.points(dec, n, Array.new(n, 0), bm, b, bo, be, 0), t, w, s);
+    let x = ntt.meet(n, x, y, 0);
+    let _ = Array.drop(y);
+    x
+  };
+  let x = ntt.inverse(n, x, t, w, s);
+  let _ = Array.drop(w);
+  let _ = Array.drop(s);
+  let c = ntt.part(61572651155448, n);
+  ntt.digits(dec, n, x, m, I32s.new(m, 0), 0, 0, c, ntt.share(c), 0)
+}
