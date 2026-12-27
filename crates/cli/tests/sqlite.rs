@@ -466,7 +466,7 @@ fn dates_are_those_of_the_c_library() {
     let ran = run(vow.arg("a.db").current_dir(&dir.0).env("TZ", "/no/such/zone"), b"select date('2024-01-01', 'utc');");
     assert_eq!(ran.lossy(), "Error: unsupported: the time zone of this machine cannot be read, which `localtime` and `utc` need\n");
     // The same for `/etc/localtime`, when it is there and cannot be read.
-    let ran = program("crates/cli/tests/db/zone_at.vow").run(Target::Native, &[], b"", &dir.0);
+    let ran = program("crates/cli/tests/db/zone_at.vow").run::<&str>(Target::Native, &[], b"", &dir.0);
     assert_eq!(ran.lossy(), "1 0\n");
     // What is another value tomorrow, or on another machine, is not for an index or a check.
     let table = "create table t(a); insert into t values('2024-01-01');";
