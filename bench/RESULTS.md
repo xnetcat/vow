@@ -812,6 +812,48 @@ Twenty times one document of 2.2 to 2.6 MB, against `serde_json` 1 with its `Val
 CSV ten times takes 670 (730 before), and 3407 with the module `csv` of Python, which is written in C.
 `maps` was level with C before and is as it was. [`docs/VECTORS.md`](../docs/VECTORS.md#what-it-brings) has the regular expressions.
 
+## Regular expressions, 27 December 2026
+
+`std/regex.vow` before and after, by the same compiler, and the crate `regex` 1.13.2 of Rust. All matches in the log of 4.7 MB that
+`apps/regex` makes, five times, without making it: millions of instructions, and of cycles as the least of several runs. The machine had a load of
+40 to 60 from other work, so cycles that differ by a tenth say nothing. All programs of a row find the same matches.
+
+| Expression | before | now | Rust |
+|---|---:|---:|---:|
+| `([0-9]{4})-([0-9]{2})-([0-9]{2})` | 435, 131 | 283, 95 | 379, 113 |
+| `[0-9A-Za-z_]+` | 1995, 663 | 242, 85 | 3842, 1127 |
+| `[a-z0-9.]+@[a-z0-9]+\.(com\|org)` | 129, 36 | 96, 38 | 85, 31 |
+| `(?m)^.*ERROR.*$` | 39, 16 | 24, 13 | 191, 155 |
+| `[a-z]+ing\b` | 673, 186 | 652, 203 | 622, 285 |
+| `timeout\|cache\|request [a-z]+` | 845, 262 | 776, 263 | 777, 313 |
+
+Three times the same text with `regex.fold`, which gives the groups, too:
+
+| Expression | before | now |
+|---|---:|---:|
+| `([0-9]{4})-([0-9]{2})-([0-9]{2})` | 939, 202 | 349, 112 |
+| `[a-z]+ing\b` | 1153, 305 | 438, 144 |
+| `\w+@\w+\.com` | 235, 57 | 54, 20 |
+| `\w+` | 6052, 1621 | 1236, 363 |
+
+One `regex.is_match`, in instructions; the last four on a line of a log with 55 bytes:
+
+| Expression and text | before | now |
+|---|---:|---:|
+| `^[a-z]+@[a-z]+\.com$`, `ann@example.com` | 2014 | 241 |
+| `^\d{4}-\d{2}-\d{2}$`, `2025-12-25` | 1451 | 185 |
+| `^[a-z]+$`, `hello` | 145 | 135 |
+| `foo.*bar`, `foo and bar` | 1363 | 181 |
+| `^$`, nothing | 52 | 83 |
+| `timeout\|cache\|request` | 1024 | 558 |
+| `user=(\w+)` | 1304 | 376 |
+| `([0-9]{4})-([0-9]{2})` | 1261 | 136 |
+| `ERROR` | 872 | 151 |
+
+[`docs/VECTORS.md`](../docs/VECTORS.md#what-it-brings) has 15 expressions on C headers. Compiling an expression takes 1.1 to 1.7 times the
+instructions that it took (`(\w+)@(\w+)\.com`: 310,000 for 209,000), because the table for the groups is made then, too. Checking the module without
+a cache takes 18.4 G instructions, and took 16.8 G.
+
 ## Containers, sorting and numbers, 26 December 2026
 
 The library before and after, by the same compiler, on x86-64 with AVX2 and a load of up to 57 from other work. Millions of instructions and of cycles, the least of 2 to 5
