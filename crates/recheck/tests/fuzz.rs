@@ -825,7 +825,9 @@ fn fuzz_shared_types() {
         fn counted(x: i64) -> Eq(i64, count(x), 4 *% x +% 4) { auto }
         ";
     let program = || Program { name: "shared".into(), sources: vec![TEXT.into()], file: false };
-    let whole = vow_kernel::with_big_stack(move || elaborate(&program()).map(|e| (e.kernel_rejected, e.decls.last().map(|d| d.name().to_string()))));
+    let whole = vow_kernel::with_big_stack(move || {
+        elaborate(&program()).map(|e| (e.kernel_rejected, e.decls.last().map(|d| d.name().to_string())))
+    });
     assert_eq!(whole, Some((0, Some("counted".to_string()))), "the program is right");
     const OPS_HERE: &[&str] = &["replace-subterm", "swap-args", "change-global", "change-var", "change-var", "change-int", "alter-motive"];
     // Each declaration gets as many mutants as any other, so the program is there several times.
