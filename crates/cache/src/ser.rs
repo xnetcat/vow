@@ -15,6 +15,8 @@
 //! and refuses nesting deeper than [`MAX_DEPTH`]. Callers run both directions on a big
 //! stack (see `crate::stack`), because both recurse over terms.
 
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use vow_core::foreign::Foreign;
@@ -26,6 +28,15 @@ use vow_core::{
 /// The deepest term nesting the reader accepts. Equal to the kernel's own limit, so
 /// nothing the kernel accepted is refused here.
 pub(crate) const MAX_DEPTH: usize = 20_000;
+
+/// The first bytes of a declaration are written without looking for terms that come again, and as many terms are visited so. Most
+/// declarations end before.
+const SHORT: usize = 2048;
+
+/// Before a term that may come again: it gets the next number.
+const KEEP: u8 = 254;
+/// Before the number of a term that was read.
+const AGAIN: u8 = 255;
 
 /// Finds the declaration (other than the one being written) whose span contains a span.
 pub(crate) type Anchor<'a> = &'a dyn Fn(Span) -> Option<(Name, Span)>;
@@ -52,11 +63,52 @@ pub(crate) struct W<'b> {
     anchor: Option<Anchor<'b>>,
     /// Where the spans go when they are not written between the rest.
     apart: Option<Vec<u8>>,
+    /// The terms that may come again, unless each is to be written out where it stands.
+    twice: Option<Twice>,
+}
+
+/// The terms that something else holds, too. Only those that come again get [`KEEP`] and a number, so that what is written says
+/// nothing about who else held a term: a declaration that was read is written like the one it was read from.
+#[derive(Default)]
+struct Twice {
+    /// Their places in `first`.
+    seen: HashMap<*const Term, usize>,
+    /// Where each was written first, and whether it came again.
+    first: Vec<(usize, bool)>,
+    /// Where the number of one that came again belongs, and its place in `first`.
+    again: Vec<(usize, usize)>,
+}
+
+impl Twice {
+    /// `out` with the numbers and with [`KEEP`].
+    fn finish(self, mut out: Vec<u8>) -> Vec<u8> {
+        if self.again.is_empty() {
+            return out;
+        }
+        let mut next = 0_u32;
+        let mut numbers = Vec::with_capacity(self.first.len());
+        for (_, again) in &self.first {
+            numbers.push(next);
+            next += u32::from(*again);
+        }
+        for (at, n) in self.again {
+            out[at..at + 4].copy_from_slice(&numbers[n].to_le_bytes());
+        }
+        let mut whole = Vec::with_capacity(out.len() + next as usize);
+        let mut from = 0;
+        for (at, _) in self.first.iter().filter(|(_, again)| *again) {
+            whole.extend_from_slice(&out[from..*at]);
+            whole.push(KEEP);
+            from = *at;
+        }
+        whole.extend_from_slice(&out[from..]);
+        whole
+    }
 }
 
 impl<'b> W<'b> {
     pub fn new(out: &'b mut Vec<u8>, base: Base, anchor: Option<Anchor<'b>>) -> W<'b> {
-        W { out, base, anchor, apart: None }
+        W { out, base, anchor, apart: None, twice: None }
     }
 
     fn u8(&mut self, x: u8) {
@@ -272,7 +324,29 @@ impl<'b> W<'b> {
         }
     }
 
-    pub fn term(&mut self, t: &Term) {
+    /// Writes `t`. One that a declaration has in several places is written once, and named by its number in the others: the type of
+    /// `P.p(x, x)` has that of `x` twice, and written as a tree it would double with each such call.
+    pub fn term(&mut self, t: &TermRef) {
+        let long = self.out.len() > SHORT;
+        if let (true, Some(twice), Term::App { .. }, 2..) = (long, &mut self.twice, &**t, Rc::strong_count(t)) {
+            match twice.seen.entry(Rc::as_ptr(t)) {
+                Entry::Occupied(n) => {
+                    let n = *n.get();
+                    twice.first[n].1 = true;
+                    self.out.push(AGAIN);
+                    twice.again.push((self.out.len(), n));
+                    return self.u32(0);
+                }
+                Entry::Vacant(e) => {
+                    e.insert(twice.first.len());
+                    twice.first.push((self.out.len(), false));
+                }
+            }
+        }
+        self.term_here(t);
+    }
+
+    fn term_here(&mut self, t: &Term) {
         match t {
             Term::Var { idx, span } => {
                 self.u8(0);
@@ -457,8 +531,12 @@ impl<'b> W<'b> {
 /// Serialises `d` with spans relative to its own span.
 pub(crate) fn encode_decl(d: &Decl, anchor: Option<Anchor>) -> Vec<u8> {
     let mut out = Vec::new();
-    W::new(&mut out, Base::of(d.span()), anchor).decl(d);
-    out
+    let mut w = W::new(&mut out, Base::of(d.span()), anchor);
+    // The terms are alive while they are written, so an address stands for one of them.
+    w.twice = Some(Twice::default());
+    w.decl(d);
+    let twice = w.twice.take().unwrap_or_default();
+    twice.finish(out)
 }
 
 /// Serialises `d` without its spans, and its spans, relative to its own.
@@ -488,11 +566,15 @@ pub(crate) struct Reader<'a> {
     resolve: Option<Resolver<'a>>,
     depth: usize,
     max_depth: usize,
+    /// The deepest that a term was since this was set.
+    deepest: usize,
+    /// The terms with a number, and how deep each is itself.
+    kept: Vec<(TermRef, usize)>,
 }
 
 impl<'a> Reader<'a> {
     pub fn new(b: &'a [u8], base: Base, resolve: Option<Resolver<'a>>, max_depth: usize) -> Reader<'a> {
-        Reader { b, pos: 0, base, resolve, depth: 0, max_depth: max_depth.min(MAX_DEPTH) }
+        Reader { b, pos: 0, base, resolve, depth: 0, max_depth: max_depth.min(MAX_DEPTH), deepest: 0, kept: Vec::new() }
     }
 
     fn left(&self) -> usize {
@@ -753,10 +835,32 @@ impl<'a> Reader<'a> {
         if self.depth >= self.max_depth {
             return Err(Bad::TooDeep);
         }
+        if self.b.get(self.pos) == Some(&AGAIN) {
+            self.pos += 1;
+            let n = self.u32()? as usize;
+            let (t, height) = self.kept.get(n).cloned().ok_or(Bad::Malformed)?;
+            self.deepest = self.deepest.max(self.depth + height);
+            return if self.deepest > self.max_depth { Err(Bad::TooDeep) } else { Ok(t) };
+        }
+        let keep = self.b.get(self.pos) == Some(&KEEP);
+        let number = self.kept.len();
+        let before = self.deepest;
+        if keep {
+            self.pos += 1;
+            // Its number comes before those of its parts. Until it is read nothing can name it.
+            self.kept.push((Rc::new(Term::Hole { span: Span::NONE }), usize::MAX / 2));
+            self.deepest = 0;
+        }
         self.depth += 1;
+        self.deepest = self.deepest.max(self.depth);
         let t = self.term_here();
         self.depth -= 1;
-        t.map(Rc::new)
+        let t = Rc::new(t?);
+        if keep {
+            self.kept[number] = (t.clone(), self.deepest - self.depth);
+            self.deepest = self.deepest.max(before);
+        }
+        Ok(t)
     }
 
     fn term_here(&mut self) -> R<Term> {
@@ -931,7 +1035,7 @@ pub(crate) fn decode_decl(bytes: &[u8], base: Span, resolve: Option<Resolver>, m
 }
 
 /// The immediate subterms of `t`.
-fn children(t: &Term) -> Vec<&Term> {
+fn children(t: &Term) -> Vec<&TermRef> {
     match t {
         Term::Var { .. }
         | Term::Global { .. }
@@ -944,42 +1048,42 @@ fn children(t: &Term) -> Vec<&Term> {
         | Term::Auto { .. }
         | Term::Float { .. } => vec![],
         Term::Loop { vars, ret, ends, body, .. } => {
-            let mut v: Vec<&Term> = Vec::new();
+            let mut v: Vec<&TermRef> = Vec::new();
             for x in vars {
                 v.push(&x.ty);
                 v.push(&x.init);
             }
             v.push(ret);
-            v.extend(ends.measure().map(|m| &**m));
+            v.extend(ends.measure());
             v.push(body);
             v
         }
-        Term::Continue { args, .. } => args.iter().map(|a| &**a).collect(),
-        Term::Break { value, .. } => vec![&**value],
-        Term::Field { scrut, .. } => vec![&**scrut],
-        Term::ByType { args: [a, b], .. } => vec![&**a, &**b],
-        Term::Pi { dom, cod: b, .. } | Term::Lam { dom, body: b, .. } => vec![&**dom, &**b],
-        Term::App { fun, arg, .. } => vec![&**fun, &**arg],
-        Term::Let { ty, val, body, .. } => ty.iter().chain([val, body]).map(|x| &**x).collect(),
-        Term::Eq { ty, lhs, rhs, .. } => vec![&**ty, &**lhs, &**rhs],
-        Term::Refl { ty, val, .. } => vec![&**ty, &**val],
-        Term::EqElim { ty, lhs, rhs, motive, proof, base, .. } => vec![&**ty, &**lhs, &**rhs, &**motive, &**proof, &**base],
+        Term::Continue { args, .. } => args.iter().collect(),
+        Term::Break { value, .. } => vec![value],
+        Term::Field { scrut, .. } => vec![scrut],
+        Term::ByType { args: [a, b], .. } => vec![a, b],
+        Term::Pi { dom, cod: b, .. } | Term::Lam { dom, body: b, .. } => vec![dom, b],
+        Term::App { fun, arg, .. } => vec![fun, arg],
+        Term::Let { ty, val, body, .. } => ty.iter().chain([val, body]).collect(),
+        Term::Eq { ty, lhs, rhs, .. } => vec![ty, lhs, rhs],
+        Term::Refl { ty, val, .. } => vec![ty, val],
+        Term::EqElim { ty, lhs, rhs, motive, proof, base, .. } => vec![ty, lhs, rhs, motive, proof, base],
         Term::Match { scrut, scrut_ty, motive, arms, .. } => {
-            let mut v: Vec<&Term> = vec![&**scrut];
-            v.extend(scrut_ty.as_deref());
-            v.extend(motive.as_ref().map(|m| &*m.body));
-            v.extend(arms.iter().map(|a| &*a.body));
+            let mut v: Vec<&TermRef> = vec![scrut];
+            v.extend(scrut_ty);
+            v.extend(motive.as_ref().map(|m| &m.body));
+            v.extend(arms.iter().map(|a| &a.body));
             v
         }
     }
 }
 
-fn params(ps: &[Param]) -> Vec<&Term> {
-    ps.iter().map(|p| &*p.ty).collect()
+fn params(ps: &[Param]) -> Vec<&TermRef> {
+    ps.iter().map(|p| &p.ty).collect()
 }
 
 /// The terms of a declaration, as the kernel's `deps` walks them.
-fn decl_terms(d: &Decl) -> Vec<&Term> {
+fn decl_terms(d: &Decl) -> Vec<&TermRef> {
     match d {
         Decl::Data(d) => {
             let mut v = params(&d.params);
@@ -993,7 +1097,7 @@ fn decl_terms(d: &Decl) -> Vec<&Term> {
             for f in d.fns() {
                 v.extend(params(&f.params));
                 v.push(&f.ret);
-                v.extend(f.decreases.as_deref());
+                v.extend(&f.decreases);
                 v.push(&f.body);
             }
             v
@@ -1008,18 +1112,34 @@ fn decl_terms(d: &Decl) -> Vec<&Term> {
     }
 }
 
+/// Calls `f` with the terms of `d` and all in them until it says that it has seen enough. A term that stands in several places comes once.
+fn each<'d>(d: &'d Decl, f: &mut dyn FnMut(&'d Term) -> bool) {
+    let mut seen = HashSet::new();
+    let mut todo = decl_terms(d);
+    let mut visited = 0;
+    while let Some(t) = todo.pop() {
+        visited += 1;
+        let again = visited > SHORT && matches!(&**t, Term::App { .. }) && Rc::strong_count(t) > 1 && !seen.insert(Rc::as_ptr(t));
+        if !again {
+            if f(t) {
+                return;
+            }
+            todo.extend(children(t));
+        }
+    }
+}
+
 /// Global names `d` mentions, sorted and deduplicated, excluding itself (all members of a
 /// group), (for a data type) its own constructors and the forms that nothing declares: exactly `vow_kernel::deps`, computed without recursion and
 /// without a kernel thread.
 pub(crate) fn deps(d: &Decl) -> Vec<Name> {
     let mut set = std::collections::BTreeSet::new();
-    let mut todo = decl_terms(d);
-    while let Some(t) = todo.pop() {
+    each(d, &mut |t| {
         if let Term::Global { name, .. } = t {
             set.insert(name.clone());
         }
-        todo.extend(children(t));
-    }
+        false
+    });
     for n in d.names().map(|n| &**n).chain(vow_core::builtins::FORMS.iter().copied()) {
         set.remove(n);
     }
@@ -1037,12 +1157,11 @@ pub(crate) fn deps(d: &Decl) -> Vec<Name> {
 /// Sorted.
 pub(crate) fn implicit_deps(d: &Decl) -> Vec<Name> {
     let (mut string, mut float) = (false, false);
-    let mut todo = decl_terms(d);
-    while let Some(t) = todo.pop() {
+    each(d, &mut |t| {
         string |= matches!(t, Term::Str { .. });
         float |= matches!(t, Term::Float { .. });
-        todo.extend(children(t));
-    }
+        string && float
+    });
     let mut out = Vec::new();
     if string {
         out.push(Name::from(vow_core::builtins::STR));
@@ -1062,19 +1181,17 @@ pub(crate) fn implicit_deps(d: &Decl) -> Vec<Name> {
 
 /// Whether `d` has a `?` that passes a failure on, as the parser writes it.
 pub(crate) fn passes_on(d: &Decl) -> bool {
-    let mut todo = decl_terms(d);
-    while let Some(t) = todo.pop() {
-        if matches!(t, Term::Match { arms, .. } if arms.iter().any(|a| &*a.ctor == vow_core::passing::SUCCESS)) {
-            return true;
-        }
-        todo.extend(children(t));
-    }
-    false
+    let mut found = false;
+    each(d, &mut |t| {
+        found = matches!(t, Term::Match { arms, .. } if arms.iter().any(|a| &*a.ctor == vow_core::passing::SUCCESS));
+        found
+    });
+    found
 }
 
 /// The deepest nesting of any term in `d`, computed without recursion.
 pub(crate) fn decl_nesting(d: &Decl) -> usize {
-    let mut todo: Vec<(&Term, usize)> = decl_terms(d).into_iter().map(|t| (t, 1)).collect();
+    let mut todo: Vec<(&TermRef, usize)> = decl_terms(d).into_iter().map(|t| (t, 1)).collect();
     let mut deepest = 0;
     while let Some((t, n)) = todo.pop() {
         deepest = deepest.max(n);

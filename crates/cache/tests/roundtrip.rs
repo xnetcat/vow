@@ -606,3 +606,47 @@ fn damaged_encodings_of_every_shape_never_panic() {
     }
     assert!(decoded < 3000, "{decoded}");
 }
+
+/// `f(x, x)` of `f(x, x)` of ..: as a tree it has 2^40 parts.
+fn doubled(levels: usize) -> TermRef {
+    let f = mk(Term::Global { name: "pair".into(), span: Span::NONE });
+    (0..levels).fold(mk(Term::Int { value: 1, span: Span::NONE }), |x, _| {
+        let half = mk(Term::App { fun: f.clone(), arg: x.clone(), span: Span::NONE });
+        mk(Term::App { fun: half, arg: x, span: Span::NONE })
+    })
+}
+
+#[test]
+fn a_term_that_stands_twice_is_written_once() {
+    let of = |body: TermRef| match deep_fn(1) {
+        Decl::Fn(f) => Decl::Fn(vow_core::FnDecl { body, ..f }),
+        d => d,
+    };
+    let few = testing::encode_decl(&of(doubled(10)));
+    let many = testing::encode_decl(&of(doubled(40)));
+    assert!(many.len() - few.len() < 30 * 40, "{} and {} bytes", few.len(), many.len());
+    let back = testing::decode_decl(&many, BASE).expect("decodes");
+    assert_eq!(testing::encode_decl(&back), many);
+    assert_eq!(testing::deps(&back), ["i64".into(), "pair".into()]);
+    // Small enough to be compared as a tree. What else holds the term makes no difference.
+    let d = of(doubled(10));
+    round_trip(&d);
+    let Decl::Fn(f) = &d else { panic!() };
+    let held = f.body.clone();
+    assert_eq!(testing::encode_decl(&d), few);
+    drop(held);
+    // A number that no term has.
+    let numbers: Vec<usize> = (0..few.len() - 4).filter(|i| few[*i] == 255 && few[*i + 1] < 12 && few[*i + 2..*i + 5] == [0; 3]).collect();
+    let with = |at: usize, n: u32| {
+        let mut bytes = few.clone();
+        bytes[at + 1..at + 5].copy_from_slice(&n.to_le_bytes());
+        testing::decode_decl(&bytes, BASE)
+    };
+    assert!(numbers.len() > 4, "{numbers:?}");
+    for at in &numbers {
+        assert!(with(*at, 1000).is_none() && with(*at, u32::MAX).is_none());
+    }
+    // That of a term around it, which would be a term without an end.
+    let around = numbers.iter().filter(|at| few[**at + 1] > 0 && with(**at, u32::from(few[**at + 1]) - 1).is_none());
+    assert!(around.count() > 0);
+}

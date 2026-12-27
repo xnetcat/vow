@@ -83,6 +83,11 @@ impl Drop for Guard {
     }
 }
 
+type Equals = HashMap<(*const Term, *const Term), (TermRef, TermRef), Fast>;
+
+/// What one substitution made of the parts of a term, by node and how many binders are around it.
+type Made = RefCell<HashMap<(*const Term, u32), TermRef, Fast>>;
+
 /// Whether `t` is a `match` or one that is applied to arguments.
 fn is_match(mut t: &TermRef) -> bool {
     while let Term::App { fun, .. } = &**t {
@@ -91,8 +96,23 @@ fn is_match(mut t: &TermRef) -> bool {
     matches!(**t, Term::Match { .. })
 }
 
-/// A comparison that has used more fuel keeps the pairs that it found unequal.
+/// A substitution that has used more fuel keeps what it makes of those that stand in several places: a term can be small and have
+/// more parts than there is memory when it is read as a tree.
+const FEW_PARTS: u64 = 1_000;
+
+/// The same for a comparison, which keeps pairs of terms.
 const FEW_PAIRS: u64 = 64;
+
+/// One substitution (`Machine::rebind`).
+struct Subst<'a> {
+    /// How many variables get a value.
+    n: u32,
+    vals: &'a [TermRef],
+    lift: u32,
+    /// The fuel that there was at its start.
+    fuel: u64,
+    made: Made,
+}
 
 pub(crate) struct Machine<'g> {
     pub g: &'g Globals,
@@ -112,6 +132,8 @@ pub(crate) struct Machine<'g> {
     /// same in every context, and a substitution hands it on without a copy. So an argument that
     /// is used many times is reduced once.
     closed: RefCell<HashMap<*const Term, (TermRef, TermRef), Fast>>,
+    /// Pairs of terms that `syn_eq` found the same, by node, and the terms. What it says holds in every context.
+    equals: RefCell<Equals>,
     /// Pairs that `conv` found unequal in the comparison that runs now, with the number of variables in scope. The terms are kept, so
     /// that no other gets their address.
     unequal: RefCell<Unequal>,
@@ -121,6 +143,8 @@ pub(crate) struct Machine<'g> {
     left_one: Cell<bool>,
     /// Whether `nf_open` opened a call.
     opened_one: Cell<bool>,
+    /// The same for `syn_eq`.
+    syn_eq_from: Cell<u64>,
     /// Which parameters of a global are proofs: see `equal_but_proofs`.
     proofs: RefCell<HashMap<Name, Rc<[bool]>>>,
 }
@@ -146,10 +170,12 @@ impl<'g> Machine<'g> {
             paid: Paid::default(),
             fv_memo: RefCell::new(HashMap::default()),
             closed: RefCell::default(),
+            equals: RefCell::default(),
             unequal: RefCell::default(),
             conv_from: Cell::new(0),
             left_one: Cell::new(false),
             opened_one: Cell::new(false),
+            syn_eq_from: Cell::new(0),
             proofs: RefCell::default(),
         }
     }
@@ -219,7 +245,7 @@ impl<'g> Machine<'g> {
             return Ok(t.clone());
         }
         let n = u32::try_from(vals.len()).map_err(|_| self.internal("too many values"))?;
-        self.rb(t, 0, n, vals, lift)
+        self.rb(t, 0, &Subst { n, vals, lift, fuel: self.fuel.get(), made: Made::default() })
     }
 
     pub fn shift(&self, t: &TermRef, by: u32) -> R<TermRef> {
@@ -356,13 +382,32 @@ impl<'g> Machine<'g> {
         Ok((v, acts))
     }
 
-    fn rb(&self, t: &TermRef, c: u32, n: u32, vals: &[TermRef], lift: u32) -> R<TermRef> {
+    /// `t` below `c` binders of what `s` is for.
+    fn rb(&self, t: &TermRef, c: u32, s: &Subst) -> R<TermRef> {
         let _g = self.enter()?;
         self.tick(1)?;
         if self.fv(t)? <= c {
             return Ok(t.clone());
         }
-        let f = |x: &TermRef, k: u32| self.rb(x, c.saturating_add(k), n, vals, lift);
+        let shared = self.used_since(s.fuel) > FEW_PARTS && Rc::strong_count(t) > 1 && matches!(**t, Term::App { .. });
+        // The term is held by the one that the substitution is made in, so its address stays its own.
+        let key = (Rc::as_ptr(t), c);
+        if shared {
+            if let Some(made) = s.made.borrow().get(&key) {
+                return Ok(made.clone());
+            }
+        }
+        let made = self.rb_parts(t, c, s)?;
+        if shared {
+            s.made.borrow_mut().insert(key, made.clone());
+        }
+        Ok(made)
+    }
+
+    #[inline(always)]
+    fn rb_parts(&self, t: &TermRef, c: u32, s: &Subst) -> R<TermRef> {
+        let Subst { n, vals, lift, .. } = *s;
+        let f = |x: &TermRef, k: u32| self.rb(x, c.saturating_add(k), s);
         let out = match &**t {
             Term::Var { idx, span } => {
                 let j = *idx;
@@ -547,6 +592,7 @@ impl<'g> Machine<'g> {
     /// Syntactic equality up to names, spans and the ownership marks that `conv` ignores as
     /// well (alpha-equivalence on de Bruijn terms).
     pub fn syn_eq(&self, a: &TermRef, b: &TermRef) -> R<bool> {
+        self.syn_eq_from.set(self.fuel.get());
         self.equal(a, b, false)
     }
 
@@ -585,6 +631,25 @@ impl<'g> Machine<'g> {
         if Rc::ptr_eq(a, b) {
             return Ok(true);
         }
+        // Only what stands in several places on both sides can come again. The first parts are compared as they stand.
+        let again = self.used_since(self.syn_eq_from.get()) > FEW_PAIRS
+            && !but_proofs
+            && matches!(**a, Term::App { .. })
+            && Rc::strong_count(a) > 1
+            && Rc::strong_count(b) > 1;
+        let key = (Rc::as_ptr(a), Rc::as_ptr(b));
+        if again && self.equals.borrow().contains_key(&key) {
+            return Ok(true);
+        }
+        let equal = self.equal_parts(a, b, but_proofs)?;
+        if again && equal {
+            self.equals.borrow_mut().insert(key, (a.clone(), b.clone()));
+        }
+        Ok(equal)
+    }
+
+    #[inline(always)]
+    fn equal_parts(&self, a: &TermRef, b: &TermRef, but_proofs: bool) -> R<bool> {
         let _g = self.enter()?;
         self.tick(1)?;
         let e = |x: &TermRef, y: &TermRef| self.equal(x, y, but_proofs);

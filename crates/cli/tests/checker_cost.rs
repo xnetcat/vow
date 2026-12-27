@@ -80,6 +80,54 @@ fn within(name: &str, text: &str, code: Option<&str>, megabytes: i64, thousands:
     assert!(c.megabytes <= megabytes && c.blocks <= thousands, "{name}: {c:?}, and {megabytes} MB and {thousands} thousand are allowed");
 }
 
+const PAIR: &str = "type P(A: Type, B: Type) { p(a: A, b: B) }\n";
+
+/// `let x1 = P.p(x0, x0); let x2 = P.p(x1, x1); ..`, whose types double.
+fn doubling(params: &str, levels: usize) -> String {
+    let lets = |i: usize| format!("  let x{i} = P.p(x{0}, x{0});\n", i - 1);
+    format!("fn f({params}) -> i64 {{\n{}  7\n}}\n", (1..=levels).map(lets).collect::<String>())
+}
+
+#[test]
+fn equal_types_are_kept_once() {
+    // As trees the types of these have 400,000 parts together.
+    within("numbers", &(PAIR.to_string() + &doubling("x0: i64", 16)), None, 30, 2_000);
+    within("a type parameter", &(PAIR.to_string() + &doubling("ghost A: Type, x0: A", 16)), None, 30, 2_000);
+    let instances = "interface Size(T: Type) { fn size(x: T) -> i64; }
+        instance Size(i64) { fn size(x) { 1 } }
+        instance Size(P(A: Type, B: Type)) where A: Size, B: Size { fn size(x) { 2 } }\n";
+    let used = doubling("x0: i64", 12).replace("  7\n", "  Size.size(x12)\n");
+    within("instances", &(PAIR.to_string() + instances + &used), None, 30, 2_000);
+}
+
+/// The steps that one declaration may take count each use of a type as if it was written out. So there is an end, and it does not
+/// take the memory that the types would.
+#[test]
+fn a_declaration_has_a_bound() {
+    let wide: String = (0..100).map(|i| format!("  let y{i} = P.p(x16, x{});\n", i % 16)).collect();
+    let text = PAIR.to_string() + &doubling("x0: i64", 16).replace("  7\n", &(wide + "  7\n"));
+    within("a hundred of them", &text, Some("E2038"), 30, 2_000);
+    within("too large", &(PAIR.to_string() + &doubling("x0: i64", 40)), Some("E2025"), 30, 2_000);
+}
+
+/// Equal parts are only shared where they mean the same: `x` is another variable in each function and each arm.
+#[test]
+fn types_in_other_scopes_are_not_mixed_up() {
+    let text = |last: &str| {
+        format!(
+            "{PAIR}type Q {{ q(n: i64) }}
+            fn f(ghost A: Type, ghost B: Type, a: A, b: B) -> P(P(P(A, B), P(A, B)), P(P(A, B), P(A, B))) {{
+              let x = P.p(a, b); let y = P.p(x, x); P.p(y, y)
+            }}
+            fn g(ghost B: Type, ghost A: Type, b: B, a: A) -> P(P(P({last}), P(A, B)), P(P(A, B), P(A, B))) {{
+              let x = P.p(a, b); let y = P.p(x, x); P.p(y, y)
+            }}"
+        )
+    };
+    assert_eq!(cost(&text("A, B")).codes, [""; 0]);
+    assert!(!cost(&text("B, A")).codes.is_empty());
+}
+
 #[test]
 fn an_interface_with_many_laws_takes_memory_with_their_number() {
     let laws = |n: usize| {

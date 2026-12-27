@@ -26,6 +26,7 @@ use vow_core::{canonical_f64, Arith, Arm, Decl, Link, Motive, Mult, Name, Span, 
 use crate::globals::{Constant, Fast, Global, Globals, Kind, Op};
 use crate::instances::{is_member, is_member_name, Law};
 use crate::look::{Finds, Watch};
+use crate::same::{Sieve, Table};
 use crate::search::Searches;
 use crate::term_util::{app, global, mk, var};
 
@@ -46,7 +47,7 @@ pub(crate) struct Here<'e> {
 
 impl Here<'_> {
     /// The value of the variable with de Bruijn index `idx`.
-    fn get(&self, idx: usize) -> Option<&V> {
+    pub(crate) fn get(&self, idx: usize) -> Option<&V> {
         let from_end = |of: &[V], i: usize| of.len().checked_sub(i + 1);
         match idx.checked_sub(self.own.len()) {
             None => self.own.get(from_end(&self.own, idx)?),
@@ -72,6 +73,13 @@ pub(crate) enum Val {
     /// A float literal, by its canonical bits. No operation on `f64` reduces, not even on
     /// literals: a stuck call is a neutral like any other.
     Float(u64),
+}
+
+impl Val {
+    /// Whether this is the variable of the level `l` itself.
+    pub(crate) fn is_variable(&self, l: usize) -> bool {
+        matches!(self, Val::Neu(Head::Var(of), sp) if *of == l && sp.is_empty())
+    }
 }
 
 #[derive(Clone)]
@@ -278,8 +286,17 @@ impl Budget {
         steps <= self.left.get() && self.depth.get().saturating_add(levels) <= DEPTH_LIMIT
     }
 
+    /// What `f` gives, and how many levels it went down from here.
+    pub fn measured<T>(&self, f: impl FnOnce() -> T) -> (T, u32) {
+        let before = self.deepest.replace(self.depth.get());
+        let r = f();
+        let levels = self.deepest.get() - self.depth.get();
+        self.deepest.set(self.deepest.get().max(before));
+        (r, levels)
+    }
+
     /// As if `levels` more had been entered, and left again.
-    fn deep(&self, levels: u32) {
+    pub fn deep(&self, levels: u32) {
         let depth = self.depth.get().saturating_add(levels);
         if depth > DEPTH_LIMIT {
             self.spent.set(true);
@@ -347,6 +364,9 @@ pub(crate) struct Ev<'g> {
     /// The values of functions without parameters that were asked for, `None` for one that is not kept, and how many parts they have.
     kept: RefCell<HashMap<Name, Option<V>>>,
     parts: Cell<u32>,
+    /// The types that were written (same.rs), and the addresses of their terms.
+    pub(crate) same: RefCell<Table>,
+    pub(crate) sieve: Sieve,
 }
 
 /// The places of `Ev::recent`, a power of two.
@@ -404,11 +424,13 @@ impl<'g> Ev<'g> {
             spare: RefCell::default(),
             kept: RefCell::default(),
             parts: Cell::new(0),
+            same: RefCell::default(),
+            sieve: Sieve::default(),
         }
     }
 
     /// The value of `t`; an ill-formed value once the budget is spent.
-    fn global(&self, name: &Name) -> Option<&'g Global> {
+    pub(crate) fn global(&self, name: &Name) -> Option<&'g Global> {
         let place = (Rc::as_ptr(name).cast::<u8>() as usize >> 4) % RECENT;
         if let Some(Some((n, g))) = self.recent.borrow().get(place) {
             if Rc::ptr_eq(n, name) {
@@ -460,7 +482,10 @@ impl<'g> Ev<'g> {
         match t {
             Term::Var { idx, .. } => env.get(*idx as usize).cloned().unwrap_or_else(vbad),
             Term::Global { name, .. } => self.unfold(name.clone(), Vec::new()),
-            Term::App { .. } => self.boxed(self.eval_call(env, t)),
+            Term::App { .. } => match self.value_once(env, t) {
+                Some(v) => v,
+                None => self.boxed(self.eval_call(env, t)),
+            },
             Term::Int { value, .. } => Rc::new(Val::Int(*value)),
             Term::Str { bytes, .. } => Rc::new(Val::Str(bytes.clone())),
             Term::Auto { .. } => Rc::new(Val::Neu(Head::Auto, Vec::new())),
@@ -1027,6 +1052,9 @@ impl<'g> Ev<'g> {
         if let Some(t) = self.folded(d, v) {
             return t;
         }
+        if let Val::Neu(Head::Global(n), sp) = &**v {
+            return self.quote_call(d, v, n, sp);
+        }
         Some(match &**v {
             Val::Type(level) => mk(Term::Type { level: *level, span: Span::NONE }),
             Val::Own => mk(Term::Own { span: Span::NONE }),
@@ -1063,6 +1091,26 @@ impl<'g> Ev<'g> {
             }
             Val::Float(bits) => mk(Term::Float { bits: *bits, span: Span::NONE }),
         })
+    }
+
+    /// `v`, the global `n` applied to `sp`.
+    fn quote_call(&self, d: usize, v: &V, n: &Name, sp: &[V]) -> Option<TermRef> {
+        if sp.is_empty() {
+            return Some(global(n));
+        }
+        if !self.plain_head(n, sp.len()) {
+            return sp.iter().try_fold(global(n), |t, a| Some(app(t, self.q(d, a)?)));
+        }
+        if let Some(s) = self.written_before(d, v) {
+            let (size, levels) = s.extent();
+            if self.budget.depth.get().saturating_add(levels - 1) > self.deepest.get().saturating_add(1) || !self.pay(&s) {
+                return None;
+            }
+            self.fuel.set(self.fuel.get().checked_sub(size as usize - 1)?);
+            return Some(s.term.clone());
+        }
+        let args = sp.iter().map(|a| self.q(d, a)).collect::<Option<Vec<_>>>()?;
+        Some(self.written_once(d, v, n, sp, args))
     }
 
     fn quote_head(&self, d: usize, h: &Head) -> Option<TermRef> {

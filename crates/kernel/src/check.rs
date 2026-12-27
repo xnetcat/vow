@@ -971,7 +971,28 @@ impl<'g> Checker<'g> {
 
     /// A global or an application, with the proc call rules of sections 6.2 and 6.5.
     fn infer_spine(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        if self.ev.may_be_kept(t) && self.checked.is_none() && self.unwatched() {
+            return self.infer_once(ctx, t, mode, pos);
+        }
         self.infer_call(ctx, t, Vec::new(), mode, pos)
+    }
+
+    /// `infer_spine` of a term that may be one of the types that the evaluator keeps once: what it checked as at a place like this one.
+    #[inline(never)]
+    fn infer_once(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        if let Some(known) = self.ev.typed_once(ctx, t, mode, pos) {
+            self.expected = None;
+            return Ok(known);
+        }
+        let (notes, before) = ((self.diags.len(), self.converted.len()), self.ev.budget.used());
+        let budget = self.ev.budget.clone();
+        let (r, levels) = budget.measured(|| self.infer_call(ctx, t, Vec::new(), mode, pos));
+        let (e, ty) = r?;
+        if notes != (self.diags.len(), self.converted.len()) || budget.spent() {
+            return Ok((e, ty));
+        }
+        let e = self.ev.keep_typed(ctx, t, e, &ty, (mode, pos), (budget.used() - before, levels));
+        Ok((e, ty))
     }
 
     /// `infer_spine` where `given` are the first arguments that are not left out, elaborated,

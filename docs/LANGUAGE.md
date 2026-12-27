@@ -544,6 +544,10 @@ at each use. All that the checker keeps for later declarations has at most 400,0
 too: each cell of a list can have a type of its own.
 A partial call copies the arguments that it was given before, and each one behind the eighth is a step.
 
+A type that stands in several places is kept and checked once, by both checkers. In `let y = P.p(x, x); let z = P.p(y, y);` the type of `z` has that of `x`
+four times, and each such `let` doubles it when it is written out. Every use pays the steps of the type as it is written out. So memory grows with the number of different types,
+and the 20,000,000 steps are the bound for all of them in a declaration. One type that would be longer than 1,000,000 parts when written out is `E2025`.
+
 The second checker has 40,000,000 steps for a declaration (`E2691`), and its steps nest at most 200,000 deep (`E2690`). The message says what to do: split the declaration, or state in between what a
 part of it computes to.
 

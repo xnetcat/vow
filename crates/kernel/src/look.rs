@@ -184,6 +184,11 @@ impl Checker<'_> {
         matches!(self.ev.budget.watch.as_deref(), Some(Watch { notes: Notes::Place { .. }, .. })) && self.in_laws == 0
     }
 
+    /// Whether nobody takes notes of what is checked.
+    pub(crate) fn unwatched(&self) -> bool {
+        self.ev.budget.watch.is_none() && self.ev.budget.finds.is_none()
+    }
+
     fn infer_watched(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         let Some(watch) = self.ev.budget.watch.clone() else { return Err(()) };
         let new = watch.enter(ctx, t, None);
