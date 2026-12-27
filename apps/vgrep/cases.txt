@@ -40,6 +40,7 @@ file	code/two.vow	fn whole(x: i64) -> i64 {\n  x\n}\n\n\n\n\n\nfn last() -> i64 
 file	code/crlf	first\x0d\nsecond half\x0d\n
 file	text/words	caf\xc3\xa9 au lait\nna\xc3\xafve half\n\xffhalf bytes\n"quoted" back\\slash \x08\x0c\x01\x7f\tend half\n
 file	text/empty	
+file	text/foreign	\xc3\xa9\nw01\nw02\nw03\nw04\nw05\nw06\nw07\nw08\nw09\nw10\nw11\nw12\nw13\nw14\nw15\nw16\nw17\nw18\nw19\nw20\nw21\nw22\nw23\nw24\nw25\n
 file	text/feeds	\n\n\n
 file	text/binary	half\n\x00\x01\x02 half\n
 file	code/three.c	int main(void) {\n\tprintf("half %d\\n", half(half(3)));\n    return 0;  /* half-way */\n}\n
@@ -2620,6 +2621,7 @@ out	sub/x/y/m.c
 out	text/binary
 out	text/empty
 out	text/feeds
+out	text/foreign
 out	text/words
 status	0
 
@@ -2700,6 +2702,7 @@ out	sub/x/y/m.c
 out	text/binary
 out	text/empty
 out	text/feeds
+out	text/foreign
 out	text/words
 status	0
 
@@ -2745,6 +2748,7 @@ out	sub/x/y/m.c
 out	text/binary
 out	text/empty
 out	text/feeds
+out	text/foreign
 out	text/words
 out	top
 status	0
@@ -2819,6 +2823,7 @@ out	sub/x/y/m.c
 out	text/binary
 out	text/empty
 out	text/feeds
+out	text/foreign
 out	text/words
 out	top
 status	0
@@ -2853,6 +2858,7 @@ out	sub/x/y/m.c
 out	text/binary
 out	text/empty
 out	text/feeds
+out	text/foreign
 out	text/words
 status	0
 
@@ -2896,6 +2902,7 @@ out	./sub/x/y/m.c
 out	./text/binary
 out	./text/empty
 out	./text/feeds
+out	./text/foreign
 out	./text/words
 status	0
 
@@ -3854,6 +3861,79 @@ out	code/x.py:return
 out	code/x{y:ha
 status	0
 
+# A capital letter beyond ASCII ends -S, and one among many words is found in both sizes.
+run	-S	-n	\xc3\x89
+in	\xc3\x89\n\xc3\xa9\n
+out	1:\xc3\x89
+status	0
+
+run	-S	\xc3\x89
+in	\xc3\xa9\n
+status	1
+
+run	-S	\\x{C9}
+in	\xc3\xa9\n
+status	1
+
+run	-i	-c	-f	text/foreign
+in	\xc3\x89 1\nw07\n\xc3\xa9 2\nW19\n
+out	4
+status	0
+
+# Words that can be nothing, also on empty lines.
+run	-w	-n	x*
+in	foo\n\nbar x\n  \n\n-\nxx\na-b\n
+out	2:
+out	3:bar x
+out	4:  
+out	5:
+out	6:-
+out	7:xx
+status	0
+
+run	-w	-n	-o	x*
+in	foo\n\nbar x\n  \n\n-\nxx\na-b\n
+out	2:
+out	3:x
+out	4:
+out	4:
+out	4:
+out	5:
+out	6:
+out	6:
+out	7:xx
+status	0
+
+run	-w	-n	
+in	a\n\nb\n \n
+out	2:
+out	4: 
+status	0
+
+run	-w	-c	^$
+in	\n\na\n
+out	2
+status	0
+
+run	-w	-v	-n	x?
+in	foo\n\nbar\n-\n
+out	1:foo
+out	3:bar
+status	0
+
+run	-w	-n	foo|
+in	food\n\nfoo\n
+out	2:
+out	3:foo
+status	0
+
+run	-w	-n	--column	-o	x*
+in	\nx y\n\n
+out	1:1:
+out	2:1:x
+out	3:1:
+status	0
+
 # Letters beyond ASCII without regard to case: alone, in a class, by number, and among many words.
 file	.sizes/t	Élan élan\nTHÉ thé\nẞ ß SS\nΣ σ ς\nǆ ǅ Ǆ\nИ и\nЖ\nœ\n日\n
 file	.sizes/w	zz0\nzz1\nzz2\nzz3\nzz4\nzz5\nzz6\nzz7\nzz8\nzz9\nzz10\nzz11\nzz12\nzz13\nzz14\nzz15\nzz16\nzz17\nzz18\nzz19\nzz20\nzz21\né\nи\nσ\n
@@ -3951,4 +4031,62 @@ status	0
 run	-i	-c	k
 in	K\n\xe2\x84\xaa\n
 out	1
+status	0
+# In a search by lines the line is the text: `\A` and `\z` are its ends, and so are `^` and `$` with (?-m).
+run	-c	\\z
+in	abc\ndef\n\na\n
+out	4
+status	0
+run	-c	\\A
+in	abc\ndef\n\na\n
+out	4
+status	0
+run	-n	c\\z
+in	abc\ndef\n\na\n
+out	1:abc
+status	0
+run	-c	\\Ad
+in	abc\ndef\n\na\n
+out	1
+status	0
+run	-n	\\A\\z
+in	abc\ndef\n\na\n
+out	3:
+status	0
+run	-vn	^\\z
+in	abc\ndef\n\na\n
+out	1:abc
+out	2:def
+out	4:a
+status	0
+run	-xn	\\Aa\\z|f
+in	abc\ndef\n\na\n
+out	4:a
+status	0
+run	-n	(?-m)^d
+in	abc\ndef\n\na\n
+out	2:def
+status	0
+run	-on	(?-m:[a-z]$)
+in	abc\ndef\n\na\n
+out	1:c
+out	2:f
+out	4:a
+status	0
+run	-r	<$0>	f\\z
+in	abc\ndef\n\na\n
+out	de<f>
+status	0
+run	-c	-e	\\z	-e	x
+in	abc\ndef\n\na\n
+out	4
+status	0
+# ours: a match of `\A` is printed alone, where ripgrep 14.1 prints the whole line with -o and replaces nothing with -r.
+run	-on	\\Ad
+in	abc\ndef\n\na\n
+out	2:d
+status	0
+run	-r	<$0>	\\A.\\z
+in	abc\ndef\n\na\n
+out	<a>
 status	0
