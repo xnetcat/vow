@@ -6,7 +6,7 @@
 - Where a new file cannot have all of that, for example because the old one belongs to somebody else, the old one is written over, and if it would lose something by that or may not be
   written, it stays as it is and the tool says so. Before, it became a file of whoever ran the tool.
 - What these tools read, whose rights they take and what they write over is one and the same file. If something else has its name when the new one is complete, or somebody changed it, that stays as it is and the tool says so. Before, what they wrote over
-  or whose rights they took could be another file than the one they read. `vsort -o` opens its file before it reads, and writes into that one.
+  or whose rights they took could be another file than the one they read. `vsort -o` opens its file before it reads, and writes into that one. If one of its inputs cannot be opened, it makes no file.
 
 ### The standard library
 

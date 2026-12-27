@@ -67,6 +67,7 @@ What does not hold:
 - Between the last look and the new name there is a moment. What is put at the name then is replaced; a link itself, and not what it leads to. What somebody writes to the old file then is lost.
 - The new file has another time of making. On Windows it does not have the hidden streams and the attributes "hidden" and "system", on macOS not the flags (`chflags`).
 - On macOS an empty new file has the access list that its directory gives until the next two calls of the system have replaced it.
+- In a container, a file with several names that comes from a layer below and belongs to somebody else is refused as changed: overlayfs makes it a file of its own when it is opened to be written.
 - `>` in a program for `vawk`, and `w` in one for `vsed`, open a file by its name, as in a shell.
 
 ## The parts of a tool
