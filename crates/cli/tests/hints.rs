@@ -100,9 +100,17 @@ fn constructs_of_other_languages() {
         (
             "import \"std/map.vow\"; proc f(ref m: map.Map(Str)) -> option.Owned(Str) {\
              map.look(m, \"k\", option.Owned.none(Str), fn(ref v) => option.Owned.some(Str.clone(v))) }",
-            "these have one owner; `vec.free_all` is there for `vec.drop`, and `map.find` for `map.look`",
+            "these have one owner; `map.find` is there for `map.look`",
         ),
         ("import \"std/vec.vow\"; proc f(v: vec.Vec(Str)) { vec.drop(v) }", "these have one owner; `vec.free_all` is there for `vec.drop`"),
+        (
+            "import \"std/chan.vow\"; proc f(ref s: chan.Sender(Str)) { chan.put(s, \"a\"); }",
+            "these have one owner; `chan.send` is there for `chan.put`",
+        ),
+        (
+            "import \"std/chan.vow\"; proc f(r: chan.Receiver(Str)) { chan.drop(r) }",
+            "these have one owner; `chan.finish` is there for `chan.drop`",
+        ),
         // The whole condition at once, not one part of it after the other.
         (
             "proc far(i: i64) -> i64 { 1 } proc f(ref s: Str) -> i64 { loop (i: i64 = 0) -> i64 where 0 <= i {\
@@ -134,6 +142,16 @@ fn constructs_of_other_languages() {
     std::fs::write(&file, src).expect("write");
     let out = vow(&["run", s(&file)]);
     assert_eq!((out.status, out.stdout.ends_with("two\n")), (Some(5), true), "{}{}", out.stdout, out.stderr);
+}
+
+/// What a hint names for values with one owner is there, and so is what it is there for.
+#[test]
+fn the_functions_that_a_hint_names_exist() {
+    let calls: String = vow_kernel::FOR_OWNED.iter().map(|(copied, owned)| format!("  {copied}();\n  {owned}();\n")).collect();
+    let imports = ["chan", "deque", "intmap", "map", "vec"].map(|m| format!("import \"std/{m}.vow\";\n")).concat();
+    let e = refused(&format!("{imports}proc main() {{\n{calls}  vec.nothing_like_it();\n}}\n"));
+    let unknown: Vec<&str> = e.lines().filter(|l| l.contains("error[E1001]")).collect();
+    assert!(unknown.len() == 1 && unknown[0].contains("vec.nothing_like_it"), "{unknown:#?}");
 }
 
 #[test]

@@ -36,10 +36,10 @@ type process.Status : Own { ok(b: Bytes(4), pid: i64), error(b: Bytes(4), code: 
 builtin proc process.pipe_once(b: Bytes(8)) -> process.Ends;
 
 // Starts the program that the first `len` bytes of `d` describe, as `vow_ir::SPAWN_WORDS` says. Safe: the implementation checks
-// that the description lies in these bytes and writes nowhere else, and what is in `d` afterwards is not stated.
+// that the description lies in these bytes and writes nowhere else. It writes addresses there, so nobody gets `d` back: it is freed.
 builtin proc process.start_once(
   d: Str, len: i64, ref input: io.Handle, ref output: io.Handle, ref errors: io.Handle, how: i64
-) -> io.Grown
+) -> io.Value
   where 0 <= len, len <= Str.len(d);
 
 // `wait4(pid, status, options)`. Safe: the status has four bytes.
@@ -598,12 +598,8 @@ proc process.start_with(
             io.close(output);
             io.close(errors);
             match r {
-              ok(d, pid) => {
-                Str.drop(d);
-                process.Started.ok(process.Child.child(pid, to, from, wrong))
-              },
-              error(d, code) => {
-                Str.drop(d);
+              ok(pid) => process.Started.ok(process.Child.child(pid, to, from, wrong)),
+              error(code) => {
                 process.close_some(to);
                 process.close_some(from);
                 process.close_some(wrong);

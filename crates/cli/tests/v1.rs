@@ -561,7 +561,12 @@ fn optimisation_and_programs_that_never_end() {
             let b = vow(&[&["build", s(&p), "--target", native(), "-o", s(&exe)], flags].concat());
             assert_eq!(b.status, Some(0), "{}{}", b.stdout, b.stderr);
             // What ends at all ends in a few milliseconds.
-            let out = run_cmd(&mut std::process::Command::new(&exe), std::time::Duration::from_secs(if want == Never { 2 } else { 60 }));
+            let mut program = std::process::Command::new(&exe);
+            let out = if want == Never {
+                run_until(&mut program, std::time::Duration::from_secs(2))
+            } else {
+                run_cmd(&mut program, std::time::Duration::from_secs(60))
+            };
             let what = format!("{name} {flags:?}: {:?} {} {}", out.status, out.stdout, out.stderr);
             match want {
                 Never => assert!(out.timed_out && !out.stdout.contains('2'), "{what}"),

@@ -19,6 +19,17 @@ impl Command {
         self.about
     }
 
+    /// Whether its help gives the option `name` a value, as in `--filter TEXT`.
+    #[cfg(test)]
+    pub fn takes_value(&self, name: &str) -> bool {
+        self.options.contains(&name)
+            && option(name)
+                .trim_start()
+                .strip_prefix(name)
+                .and_then(|t| t.strip_prefix(' '))
+                .is_some_and(|t| t.starts_with(char::is_uppercase))
+    }
+
     /// The options in its usage, each once.
     pub fn words(&self) -> Vec<&'static str> {
         let mut out: Vec<&str> = Vec::new();

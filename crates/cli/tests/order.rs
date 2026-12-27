@@ -419,6 +419,36 @@ proc go(ref a: order.Lock(i64, 1)) -> i64 {
     assert_eq!(one.get("way").items().len(), 3);
 }
 
+/// Whatever waits is listed with a lock held: the bell of `std/watch.vow`, and a file that has another end, also in a task and when a proc of the
+/// library is passed by its name.
+#[test]
+fn whatever_waits_for_somebody_is_listed() {
+    let listed = |import: &str, before: &str, body: &str| {
+        let go = format!(
+            "{before}\nproc go(ref a: order.Lock(i64, 1)) -> i64 {{\n  order.run(0, proc(u, turn) => order.use(turn, a, 0, proc(x, u, turn) => {{ {body} order.Did.did(x, 0, turn) }}))\n}}"
+        );
+        let out = on(&format!("{import}{}", program(&go)), &["check", "--waits"]);
+        assert_eq!(out.status, Some(0), "{go}\n{}", out.stderr);
+        out.stdout.lines().filter_map(|l| l.strip_prefix("  `")).map(|l| l.rsplit(" -> ").next().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    let bell = "match watch.bell() { error(c) => Unit.unit, ok(b) => { let mk(h) = b; let _ = watch.readable(h, 1000); io.close(h); } }";
+    // To make a bell connects it to itself.
+    assert_eq!(listed("import \"std/watch.vow\"; ", "", bell), ["net.connect_once", "net.watch_once"]);
+    let open = |f: &str| format!("match {f}(\"pipe\") {{ ok(h) => {{ io.close(h); }}, error(c) => Unit.unit }}");
+    let look = format!("proc look(i: i64) {{ {} }}", open("fs.open"));
+    let named = format!("proc through(f: proc(ref p: Str) -> io.Open) {{ {} }}", open("f"));
+    for (before, body) in [
+        ("", open("fs.open")),
+        (&look, "look(1);".into()),
+        (&look, "task.start(2, look);".into()),
+        (&look, "vec.drop(task.all(i64, 2, 0, proc(i) => { look(i); 1 }));".into()),
+        (&named, "through(fs.open);".into()),
+    ] {
+        assert_eq!(listed("import \"std/fs.vow\"; ", before, &body), ["fs.open_once"], "{body}");
+    }
+    assert!(listed("", "", "print(1);").is_empty());
+}
+
 /// The rules are about the library and not about names.
 #[test]
 fn a_program_may_have_such_names_itself() {

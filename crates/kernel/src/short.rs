@@ -111,6 +111,23 @@ struct Dom {
     used: bool,
 }
 
+/// What the library has for values that may be copied, and what it has for those with one owner. Only for a hint.
+pub const FOR_OWNED: [(&str, &str); 13] = [
+    ("vec.drop", "vec.free_all"),
+    ("vec.set", "vec.swap"),
+    ("map.look", "map.find"),
+    ("map.get", "map.find"),
+    ("map.set", "map.insert"),
+    ("map.update", "map.change"),
+    ("intmap.look", "intmap.find"),
+    ("intmap.get", "intmap.find"),
+    ("intmap.set", "intmap.insert"),
+    ("intmap.update", "intmap.change"),
+    ("deque.get", "deque.look"),
+    ("chan.put", "chan.send"),
+    ("chan.drop", "chan.finish"),
+];
+
 impl Checker<'_> {
     /// The parameter after the arguments `vals` of a function of type `ty`.
     fn parameter(&self, ty: &V, vals: impl IntoIterator<Item = V>) -> Option<Dom> {
@@ -351,7 +368,10 @@ impl Checker<'_> {
                     let (name, shown, ty) = (&dom.name, self.show(ctx, &v), self.show(ctx, &dom.ty));
                     let owned = matches!(&*dom.ty, Val::Type(0)) && self.is_linear(ctx, &v);
                     let repair = if owned {
-                        "hint: this is for values that may be copied, and these have one owner; `vec.free_all` is there for `vec.drop`, and `map.find` for `map.look`".to_string()
+                        let called = self.parameter_names(head).map(|(name, _)| name.to_string()).unwrap_or_default();
+                        let other = FOR_OWNED.iter().find(|(copied, _)| *copied == called);
+                        let other = other.map(|(copied, owned)| format!("; `{owned}` is there for `{copied}`")).unwrap_or_default();
+                        format!("hint: this is for values that may be copied, and these have one owner{other}")
                     } else {
                         self.in_full(head, args.len())
                     };

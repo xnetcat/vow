@@ -127,7 +127,7 @@ fn datagrams_with_rust() {
             BufReader::new(child.stdout.take().expect("stdout")).read_line(&mut line).expect("line");
             let ip: IpAddr = if *version == "6" { Ipv6Addr::LOCALHOST.into() } else { Ipv4Addr::LOCALHOST.into() };
             let u = UdpSocket::bind((ip, 0)).expect("bind");
-            u.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+            u.set_read_timeout(Some(PATIENCE)).expect("timeout");
             // This side has the limit of the system, which is 9216 bytes on macOS.
             let sizes = sizes.map(|n: usize| if cfg!(target_os = "macos") { n.min(9216) } else { n });
             let to = SocketAddr::new(ip, line.trim().parse().expect("port"));
@@ -138,7 +138,7 @@ fn datagrams_with_rust() {
                 let (n, from) = datagram(&u, &mut got).expect("receive");
                 assert!(from == to && got[..n] == bytes, "{size} bytes");
             }
-            assert_eq!(wait(&mut child, Duration::from_secs(20)), Some(0));
+            assert_eq!(wait(&mut child, PATIENCE), Some(0));
         }
     }
 }
@@ -154,7 +154,7 @@ fn the_example_echo_server_works() {
         assert!(address.ip().is_loopback());
         let connect = || {
             let c = std::net::TcpStream::connect(address).expect("connect");
-            c.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+            c.set_read_timeout(Some(PATIENCE)).expect("timeout");
             c
         };
         let mut c = connect();
@@ -176,7 +176,7 @@ fn the_example_echo_server_works() {
         let mut s = String::new();
         c.read_to_string(&mut s).expect("read");
         assert_eq!(s, "stop\n");
-        assert_eq!(wait(&mut child, Duration::from_secs(20)), Some(0));
+        assert_eq!(wait(&mut child, PATIENCE), Some(0));
     }
 }
 
@@ -498,7 +498,7 @@ fn a_real_name_server_that_answers_slowly() {
 fn both() -> (UdpSocket, TcpListener) {
     loop {
         let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
-        udp.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        udp.set_read_timeout(Some(PATIENCE)).expect("timeout");
         if let Ok(tcp) = TcpListener::bind(udp.local_addr().expect("address")) {
             return (udp, tcp);
         }

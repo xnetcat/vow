@@ -133,6 +133,9 @@ fn where_the_stack_ends() {
     assert!(failed.is_empty(), "{failed}");
 }
 
+/// How often a case may miss a fault.
+const TRIES: usize = 5;
+
 /// Every step with which the threads wait for each other is needed: a case fails without it.
 #[test]
 fn what_the_host_does_is_needed() {
@@ -196,10 +199,15 @@ fn what_the_host_does_is_needed() {
                     if !engines().contains(&engine) {
                         continue;
                     }
-                    let out = cases(engine, &module, &web, &[case], "0/1", true);
-                    if out.status == Some(0) && !out.timed_out {
+                    // Some of them make a race, which does not go wrong each time.
+                    let found = (0..TRIES)
+                        .map(|_| cases(engine, &module, &web, &[case], "0/1", true))
+                        .find(|out| out.status != Some(0) || out.timed_out);
+                    let Some(out) = found else {
                         *missed.lock().unwrap() += &format!("{case} does not find that {file} is without {from:?}\n");
-                    } else if std::env::var_os("VOW_SHOW").is_some() {
+                        continue;
+                    };
+                    if std::env::var_os("VOW_SHOW").is_some() {
                         eprintln!("{file} {from:?}\n    {}", out.stderr.lines().next().unwrap_or(""));
                     }
                 }
