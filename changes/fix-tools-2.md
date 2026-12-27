@@ -5,13 +5,15 @@
 ### Changed
 
 - `process.start_once` of `std/process.vow` gives an `io.Value` and no longer the description of the program, in which there were addresses. `process.start` and the others are what they were.
-- `vow lint` and the editor give up a file that takes too much work, and say so: `left_out` in the output of `--json`.
+- `vow lint` and the editor give up a file that takes too much work, and say so: `left_out` in the output of `--json`. The command has the status 1 then, and `"ok": false`.
 - The tools in `apps/` have the version of `vow`.
 
 ### Fixed
 
 - `vow lint` and `vow lsp` needed memory with the square of the length of a function, and an editor lost its server.
-- `vow lint --fix` took out an import that another file needed, which imports the fixed one.
+- `vow lint --fix` took out an import that another file needed, which imports the fixed one. Where it cannot know who imports a file, it says that a fix changed a name.
+- `vow lint --fix`, and the fixes in an editor, took out values that can end the program: a sum that nobody uses and that does not fit, also in a `fn` that is called. They
+  stay now, and the finding says why.
 - The hint of `E2002` names what does the same for values with one owner, such as `chan.send` for `chan.put`.
 - The value of an option that looks like an option, such as `--filter "--watch"`, is a value; the tool `test` of `vow mcp` refuses a `filter` that begins with `-`.
 - `vow fetch` counted what a package does not have, such as a submodule, for the limit of 20,000 files. After it gave a server up, an `ssh` could stay for as long as that server said nothing.

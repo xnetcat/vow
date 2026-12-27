@@ -211,7 +211,7 @@ fn buttons_for_what_can_run() {
     c.shut_down();
 }
 
-const WITH_FINDINGS: &str = "fn f(n: i64) -> i64 {\n  let unused = n * 3;\n  let other = n * 4;\n  n + 1\n}\n";
+const WITH_FINDINGS: &str = "fn f(n: i64) -> i64 {\n  let unused = n *% 3;\n  let other = n *% 4;\n  n + 1\n}\n";
 
 /// The codes of the diagnostics of `uri` once there are as many as `count`.
 fn told(c: &mut Client, uri: &str, count: usize) -> Vec<String> {
@@ -246,7 +246,7 @@ fn findings_come_after_opening_and_saving() {
         .expect("actions");
     assert_eq!(one.items().len(), 1);
     let fixed = c.edited(one.items()[0].get("edit"));
-    assert_eq!(fixed[&uri], WITH_FINDINGS.replace("  let unused = n * 3;\n", ""));
+    assert_eq!(fixed[&uri], WITH_FINDINGS.replace("  let unused = n *% 3;\n", ""));
     let all = |c: &mut Client, uri: &str| {
         let text = c.texts[uri].0.clone();
         let params =
@@ -288,6 +288,27 @@ fn findings_come_after_opening_and_saving() {
     std::thread::sleep(std::time::Duration::from_millis(1500));
     c.request("textDocument/documentSymbol", &c.about(&uri, "")).expect("symbols");
     assert!(c.diagnostics(&uri).is_empty());
+    c.shut_down();
+}
+
+/// A sum that may not fit can end the program, so no action takes it out. The finding says so.
+#[test]
+fn no_action_takes_out_what_can_end_the_program() {
+    let dir = directory("lint-stops");
+    let mut c = Client::start_with(&dir, "{}", r#"{"lint":true}"#, &[]);
+    let text = "proc work(n: i64) {\n  let unused = n + n;\n  n * 3;\n  n +% 1;\n  print(1);\n}\n\nproc main() { work(2); }\n";
+    let uri = c.open(&dir.join("a.vow"), text);
+    let start = |s: &str| text.find(s).expect("it is there");
+    let mut asked = |at: usize, only: &str| -> String {
+        let params = c.about(&uri, &format!(r#","range":{},"context":{{"diagnostics":[],"only":["{only}"]}}"#, c.range(text, &(at..at))));
+        format!("{:?}", c.request("textDocument/codeAction", &params).expect("actions").items())
+    };
+    let all = asked(0, "source.fixAll");
+    assert_eq!(all.matches("newText").count(), 2, "{all}");
+    let (unused, product, wraps) =
+        (asked(start("unused"), "quickfix"), asked(start("n * 3"), "quickfix"), asked(start("n +%"), "quickfix"));
+    assert!(unused.contains("Write `_`") && !unused.contains("Remove it"), "{unused}");
+    assert!(product == "[]" && wraps.contains("Remove it"), "{product}\n{wraps}");
     c.shut_down();
 }
 

@@ -28,7 +28,7 @@ use crate::engine::{Analysis, Engine};
 use crate::names::{Names, UseKind};
 use crate::outline;
 use crate::session::{Session, Stop, Stopped};
-use same::{Claim, Same};
+use same::{Answer, Claim, Same};
 
 mod rules;
 mod same;
@@ -88,6 +88,14 @@ pub struct Finding {
     pub fix: Option<Fix>,
 }
 
+impl Finding {
+    /// Whether the fix changes what a file can use that imports this one.
+    pub fn outward(&self) -> bool {
+        // A variable inside is nobody else's.
+        self.fix.as_ref().is_some_and(|x| NOTICED.contains(&self.rule) && (self.rule != "unused-variable" || x.title == PARAMETER))
+    }
+}
+
 /// Why there is nothing to say about a file.
 pub enum Refused {
     Stopped,
@@ -141,7 +149,12 @@ struct Running {
     verdict: Option<Verdict>,
     /// How many fixes of the verdict did not check.
     refused: usize,
+    /// Whether one of them would take out or move what can end the program.
+    stops: bool,
 }
+
+/// Why a finding has no fix, or one that leaves the value where it is.
+const CAN_STOP: &str = "the value stays, for it can end the program: a sum, a difference or a product in it may not fit into an `i64`";
 
 impl Running {
     /// The change to try, or `Err` with what was found.
@@ -156,7 +169,7 @@ impl Running {
         match &self.verdict {
             Some(v) => match v.fixes.get(self.refused) {
                 Some(fix) => Ok(Change { edits: fix.edits.clone(), claims: Some(fix.claim.iter().cloned().collect()) }),
-                None if v.certain => Err(None),
+                None if v.certain && !self.stops => Err(None),
                 None => Err(Some(Box::new(self.finding(None)))),
             },
             None => Err(None),
@@ -164,16 +177,25 @@ impl Running {
     }
 
     fn finding(&self, fix: Option<Fix>) -> Finding {
-        let (message, help) = self.verdict.as_ref().map(|v| (v.message.clone(), v.help.clone())).unwrap_or_default();
+        let (mut message, mut help) = self.verdict.as_ref().map(|v| (v.message.clone(), v.help.clone())).unwrap_or_default();
+        if self.stops {
+            help = Some(CAN_STOP.into());
+            if self.candidate.rule == "no-effect" {
+                message = "nothing uses this value".into();
+            }
+        }
         Finding { rule: self.candidate.rule, at: self.candidate.at.clone(), message, help, fix }
     }
 
     /// Takes the answer to the last trial. A finding when that was a fix that checks.
-    fn answer(&mut self, yes: bool) -> Option<Finding> {
+    fn answer(&mut self, answer: Answer) -> Option<Finding> {
         match &self.verdict {
-            None => self.answers.push(yes),
-            Some(v) if yes => return Some(self.finding(v.fixes.get(self.refused).cloned())),
-            Some(_) => self.refused += 1,
+            None => self.answers.push(answer == Answer::Yes),
+            Some(v) if answer == Answer::Yes => return Some(self.finding(v.fixes.get(self.refused).cloned())),
+            Some(_) => {
+                self.refused += 1;
+                self.stops |= answer == Answer::UnlessItStops;
+            }
         }
         None
     }
@@ -273,6 +295,8 @@ pub struct Looked {
     pub findings: Vec<Finding>,
     /// Whether it was left out, because it would take more than [`MOST_WORK`].
     pub too_much: bool,
+    /// Whether it is there for others to import, and is in no package, so that nobody knows all who do.
+    pub open: bool,
 }
 
 /// What is said of a file with [`Looked::too_much`].
@@ -354,12 +378,16 @@ impl<'s> Trials<'s> {
 
     /// Whether the whole file checks with `change`, and what is left of it does the same.
     fn check(&mut self, change: &Change) -> Result<bool, Stopped> {
+        Ok(self.checks(change)? == Answer::Yes)
+    }
+
+    fn checks(&mut self, change: &Change) -> Result<Answer, Stopped> {
         let after = self.set(&apply(&self.text, &change.edits))?;
         if !after.diags.is_empty() {
-            return Ok(false);
+            return Ok(Answer::No);
         }
-        let Some(claims) = &change.claims else { return Ok(true) };
-        let (Some((before, old)), Some(new)) = (&self.before, self.session.engine.checkers(self.path)) else { return Ok(false) };
+        let Some(claims) = &change.claims else { return Ok(Answer::Yes) };
+        let (Some((before, old)), Some(new)) = (&self.before, self.session.engine.checkers(self.path)) else { return Ok(Answer::No) };
         // Those that a change removes whole.
         let gone = |d: &&Decl| change.edits.iter().any(|(r, new)| new.is_empty() && r.contains(&(d.span().start as usize)));
         let before: Vec<&Decl> = own_decls(before).into_iter().filter(|d| !gone(d)).collect();
@@ -393,7 +421,7 @@ impl<'s> Trials<'s> {
     }
 
     /// For each of `asked`, a unit and changes in it, whether that checks. Many of them are shared out to threads.
-    fn answers(&mut self, asked: &[(usize, Change)]) -> Result<Vec<bool>, Stopped> {
+    fn answers(&mut self, asked: &[(usize, Change)]) -> Result<Vec<Answer>, Stopped> {
         let threads = self.helpers.map_or(1, |h| h.threads.min(asked.len() / FOR_A_THREAD).max(1));
         let Some(helpers) = self.helpers.filter(|_| threads > 1) else { return self.answers_here(asked) };
         let open: Vec<(PathBuf, String)> = {
@@ -433,10 +461,10 @@ impl<'s> Trials<'s> {
     }
 
     /// The same on this thread. What the checkers know of a copy is only kept for those that are checked at once.
-    fn answers_here(&mut self, asked: &[(usize, Change)]) -> Result<Vec<bool>, Stopped> {
+    fn answers_here(&mut self, asked: &[(usize, Change)]) -> Result<Vec<Answer>, Stopped> {
         let mut order: Vec<usize> = (0..asked.len()).collect();
         order.sort_by_key(|n| asked[*n].0);
-        let mut answers = vec![false; asked.len()];
+        let mut answers = vec![Answer::No; asked.len()];
         let mut left = &order[..];
         while !left.is_empty() {
             let mut bytes = 0;
@@ -455,8 +483,8 @@ impl<'s> Trials<'s> {
         Ok(answers)
     }
 
-    fn answers_at_once(&mut self, asked: &[(usize, Change)]) -> Result<Vec<bool>, Stopped> {
-        let mut answers: Vec<Option<bool>> = vec![None; asked.len()];
+    fn answers_at_once(&mut self, asked: &[(usize, Change)]) -> Result<Vec<Answer>, Stopped> {
+        let mut answers: Vec<Option<Answer>> = vec![None; asked.len()];
         let copies: Vec<String> = asked.iter().enumerate().map(|(n, (unit, c))| self.copy(*unit, &c.edits, n)).collect();
         loop {
             // The copies that have no answer yet, each before its unit.
@@ -499,11 +527,11 @@ impl<'s> Trials<'s> {
             let before = answers.iter().flatten().count();
             for (i, n) in open.iter().enumerate() {
                 if wrong.contains(&i) {
-                    answers[*n] = Some(false);
+                    answers[*n] = Some(Answer::No);
                 } else if right.contains(&i) && !unknown.contains(&i) {
                     let (unit, change) = &asked[*n];
                     let Some(claims) = &change.claims else {
-                        answers[*n] = Some(true);
+                        answers[*n] = Some(Answer::Yes);
                         continue;
                     };
                     let (by, at) = (moved[unit], &self.units[*unit].at);
@@ -511,7 +539,11 @@ impl<'s> Trials<'s> {
                     let claims: Vec<Claim> = claims.iter().map(|(r, always)| (r.start + by..r.end + by, *always)).collect();
                     answers[*n] = same.as_mut().map(|s| {
                         s.renamed(format!("{}{n}", self.suffix));
-                        !original.is_empty() && s.all(&original, &within(places[i].clone()), &claims)
+                        if original.is_empty() {
+                            Answer::No
+                        } else {
+                            s.all(&original, &within(places[i].clone()), &claims)
+                        }
                     });
                 }
             }
@@ -519,7 +551,7 @@ impl<'s> Trials<'s> {
                 break;
             }
         }
-        Ok(answers.into_iter().map(|a| a == Some(true)).collect())
+        Ok(answers.into_iter().map(|a| a.unwrap_or(Answer::No)).collect())
     }
 
     /// Asks about each of `candidates`. What is reported checks together, but for findings without a fix.
@@ -528,7 +560,7 @@ impl<'s> Trials<'s> {
         let mut accepted = Change::of([]);
         let mut running: Vec<(usize, Running)> = Vec::new();
         for (unit, candidate) in candidates {
-            let mut one = Running { candidate, answers: Vec::new(), verdict: None, refused: 0 };
+            let mut one = Running { candidate, answers: Vec::new(), verdict: None, refused: 0, stops: false };
             if let Some(unit) = unit {
                 running.push((unit, one));
                 continue;
@@ -536,8 +568,8 @@ impl<'s> Trials<'s> {
             // What stands outside of declarations is about all of them, and so each goes alone.
             while let Ok(change) = one.trial() {
                 let all = accepted.and(&change);
-                let yes = self.check(&if change.claims.is_some() { all.clone() } else { Change { claims: None, ..all.clone() } })?;
-                if let Some(finding) = one.answer(yes) {
+                let answer = self.checks(&if change.claims.is_some() { all.clone() } else { Change { claims: None, ..all.clone() } })?;
+                if let Some(finding) = one.answer(answer) {
                     accepted = all;
                     found.push((one.candidate.outward, finding));
                     break;
@@ -561,8 +593,8 @@ impl<'s> Trials<'s> {
             }
             let answers = self.answers(&asked)?;
             running = Vec::new();
-            for ((unit, mut one), yes) in waiting.into_iter().zip(answers) {
-                match one.answer(yes) {
+            for ((unit, mut one), answer) in waiting.into_iter().zip(answers) {
+                match one.answer(answer) {
                     Some(finding) => inside.entry(unit).or_default().push((one.candidate.outward, finding)),
                     None => running.push((unit, one)),
                 }
@@ -679,8 +711,8 @@ impl<'s> Trials<'s> {
         let all = |f: &[(bool, Finding)]| Change::of(f.iter().map(|(_, f)| f));
         let answers = self.answers(&units.iter().map(|(u, f)| (*u, all(f))).collect::<Vec<_>>())?;
         let mut apart = Vec::new();
-        for ((unit, findings), yes) in units.into_iter().zip(answers) {
-            if yes {
+        for ((unit, findings), answer) in units.into_iter().zip(answers) {
+            if answer == Answer::Yes {
                 out.extend(findings);
             } else {
                 apart.push((unit, Vec::new(), VecDeque::from(findings)));
@@ -691,9 +723,9 @@ impl<'s> Trials<'s> {
             let asked: Vec<(usize, Change)> =
                 apart.iter().map(|(u, good, next)| (*u, all(good).and(&all(&next.as_slices().0[..1])))).collect();
             let answers = self.answers(&asked)?;
-            for ((_, good, next), yes) in apart.iter_mut().zip(answers) {
+            for ((_, good, next), answer) in apart.iter_mut().zip(answers) {
                 let one = next.pop_front();
-                good.extend(one.filter(|_| yes));
+                good.extend(one.filter(|_| answer == Answer::Yes));
             }
             for (_, good, _) in apart.iter_mut().filter(|a| a.2.is_empty()) {
                 out.append(good);
@@ -885,7 +917,7 @@ impl Session {
             self.engine.set_text(&file.path, &file.shown(), text);
             let mut found = match left {
                 Err(Stopped) if too_much => {
-                    out.push(Looked { findings: Vec::new(), too_much });
+                    out.push(Looked { findings: Vec::new(), too_much, open: false });
                     continue;
                 }
                 left => left?,
@@ -894,7 +926,7 @@ impl Session {
                 f.fix = None;
                 f.help = Some(file.others.why());
             }
-            out.push(Looked { findings: found, too_much: false });
+            out.push(Looked { findings: found, too_much: false, open: file.is_open() });
         }
         for path in files {
             self.engine.complete(path, stop).ok_or(Refused::Stopped)?;
@@ -943,7 +975,9 @@ impl Trials<'_> {
             let after = self.complete(&f.path)?;
             let Some(checkers) = self.session.engine.checkers(&f.path).filter(|_| after.diags.is_empty()) else { return Ok(false) };
             // Its text is the same, but a name in it could mean something else now.
-            if !Same::new(checkers.env(), checkers.env(), not_library(&after)).all(&own_decls(&f.analysis), &own_decls(&after), &[]) {
+            if Same::new(checkers.env(), checkers.env(), not_library(&after)).all(&own_decls(&f.analysis), &own_decls(&after), &[])
+                != Answer::Yes
+            {
                 return Ok(false);
             }
         }
@@ -997,12 +1031,9 @@ const NOTICED: [&str; 4] = ["unused-declaration", "unused-import", "could-be-fn"
 impl Others {
     /// Whether the fix of `f` is left to who names its rule.
     fn need(&self, f: &Finding, named: &HashSet<&'static str>) -> bool {
-        // A variable inside is nobody else's.
-        let parameter = f.fix.as_ref().is_some_and(|x| x.title == PARAMETER);
-        let noticed = NOTICED.contains(&f.rule) && (f.rule != "unused-variable" || parameter);
         // Who imports a file has what that imports, too. Of its declarations, the rules leave alone those that are for others.
         let unknown = self.unknown || (self.library && f.rule == "unused-import");
-        (unknown || !self.files.is_empty()) && f.fix.is_some() && noticed && !named.contains(f.rule)
+        (unknown || !self.files.is_empty()) && f.outward() && !named.contains(f.rule)
     }
 
     fn why(&self) -> String {

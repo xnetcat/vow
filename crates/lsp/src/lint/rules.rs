@@ -1,4 +1,22 @@
 //! The rules: what each looks at, what it proposes, and why the changed program does the same.
+//!
+//! What a rule knows is why its fix is a good one. That the program does the same is decided for all of them by [`super::same`], for each declaration that
+//! is left. It has to be so because:
+//!
+//! - `unused-import`: a name means one thing in all files, so what checks without the import has the same declarations;
+//! - `unused-variable`: a new name for a parameter changes no term, and `_` for a variable leaves its value. The value only goes when it has no effect;
+//! - `unused-field`: a name in a pattern becomes `_`, and the match is the same;
+//! - `unused-declaration`: nothing that starts leads to it, and those that are left are the same;
+//! - `no-effect`: the statement has no effect, and nothing sees its value;
+//! - `constant-condition`: the branch that goes never runs, and the condition has no effect;
+//! - `unneeded-fact`: nothing of a `ghost let` runs. A sum elsewhere can lose its proof with it and gets a test, which never fails;
+//! - `needless-copy`: the copy has the value of the original, and to free it has no effect;
+//! - `allocates-in-loop`: the value depends on nothing of the loop, and to make and to free it has no effect, also when no round runs;
+//! - `could-be-fn`: the body is the same, calls no proc and ends;
+//! - `unused-allow`: a comment.
+//!
+//! "No effect" means that no proc is called and that the value cannot end the program: it has no sum with a test, and calls no `fn` that comes to one. The other
+//! rules have no fix.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -46,6 +64,11 @@ impl File {
 
     fn package(&self) -> Option<String> {
         self.number().and_then(|n| self.analysis.loaded.package(n))
+    }
+
+    /// Whether others may import it, and there is no package that would say who.
+    pub fn is_open(&self) -> bool {
+        self.package().is_none() && !self.names.items.iter().any(|i| i.name.as_ref().is_some_and(|n| n.0 == "main"))
     }
 
     /// Whether it is started, and so nothing that is only for others to import.

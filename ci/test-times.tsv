@@ -93,7 +93,7 @@ vow-lower:test:maps	15
 vow-recheck:test:forms	15
 vow-backend:test:across	15
 vow-cli:test:doc	15
-vow-cli:test:lint	60
+vow-cli:test:lint	90
 vow-backend:test:graphs	14
 vow-cli:test:passing	13
 vow-arith:test:fuzz	12

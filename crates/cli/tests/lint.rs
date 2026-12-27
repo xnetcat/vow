@@ -6,8 +6,11 @@ use common::*;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::time::Duration;
 
+#[path = "lint/limits.rs"]
+mod limits;
 #[path = "lint/random.rs"]
 mod random;
 
@@ -19,8 +22,12 @@ struct Ran {
 }
 
 fn ran(args: &[&str], dir: &Path) -> Ran {
+    ran_for(args, dir, 120)
+}
+
+fn ran_for(args: &[&str], dir: &Path, seconds: u64) -> Ran {
     let out =
-        run_cmd(Command::new(vow_bin()).args(args).current_dir(dir).env(vow_cli::CACHE_DIR_VAR, cache_dir()), Duration::from_secs(120));
+        run_cmd(Command::new(vow_bin()).args(args).current_dir(dir).env(vow_cli::CACHE_DIR_VAR, cache_dir()), Duration::from_secs(seconds));
     Ran { code: out.status, stdout: out.stdout, stderr: out.stderr }
 }
 
@@ -136,6 +143,31 @@ fn each_rule_finds_and_fixes() {
             "type Stay { stay(start: i64, nights: i64) where 0 < nights && start + nights <= 365 }\n\ntype Safe { safe(start: i64, nights: i64) where start in 0..366 && nights in 1..366 && start + nights <= 365 }\n\ntype Even = i64 where self * 2 < 10 && self in 0..9;\n\ntype Far = i64 where 3 < self - 5;\n\nproc main() {}\n",
             &["1:63", "7:26"],
             "type Stay { stay(start: i64, nights: i64) where 0 < nights && start + nights <= 365 }\n\ntype Safe { safe(start: i64, nights: i64) where start in 0..366 && nights in 1..366 && start + nights <= 365 }\n\ntype Even = i64 where self * 2 < 10 && self in 0..9;\n\ntype Far = i64 where 3 < self - 5;\n\nproc main() {}\n",
+        ),
+        // What can end the program stays: a sum that nothing shows to fit, in the value or in a function.
+        (
+            "no-effect",
+            "fn far(n: i64) -> i64 { n + n }\n\nfn app(f: i64 -> i64, n: i64) -> i64 { f(n) }\n\nproc p(n: i64, k: i64) {\n  n + 1;\n  let _ = 3 * n;\n  far(n);\n  app(far, n);\n  app(fn(i) => i - n, n);\n  app(fn(i) => i, n);\n  n +% 1;\n  if k in 0..9 { k + 1; print(k) };\n}\n\nproc main() { p(2, 0); }\n",
+            &["6:3", "7:11", "8:3", "9:3", "10:3", "11:3", "12:3", "13:18"],
+            "fn far(n: i64) -> i64 { n + n }\n\nfn app(f: i64 -> i64, n: i64) -> i64 { f(n) }\n\nproc p(n: i64, k: i64) {\n  n + 1;\n  let _ = 3 * n;\n  far(n);\n  app(far, n);\n  app(fn(i) => i - n, n);\n  if k in 0..9 { print(k) };\n}\n\nproc main() { p(2, 0); }\n",
+        ),
+        (
+            "unused-variable",
+            "fn far(n: i64) -> i64 { n + n }\n\nfn app(f: i64 -> i64, n: i64) -> i64 { f(n) }\n\nproc p(n: i64, k: i64) {\n  let a = far(n);\n  let b = app(fn(i) => i, n);\n  let c = if n < 2 { n + n } else { 0 };\n  let d = if n < 2 { n } else { 0 };\n  print(k);\n}\n\nproc main() { p(2, 0); }\n",
+            &["6:7", "7:7", "8:7", "9:7"],
+            "fn far(n: i64) -> i64 { n + n }\n\nfn app(f: i64 -> i64, n: i64) -> i64 { f(n) }\n\nproc p(n: i64, k: i64) {\n  let _ = far(n);\n  let _ = if n < 2 { n + n } else { 0 };\n  print(k);\n}\n\nproc main() { p(2, 0); }\n",
+        ),
+        (
+            "constant-condition",
+            "fn far(n: i64) -> i64 { n + n }\n\nfn app(f: i64 -> i64, n: i64) -> i64 { f(n) }\n\nproc p(n: i64, k: i64) {\n  if n + k == n + k { print(1) } else { print(2) }\n  if n +% k == n +% k { print(1) } else { print(2) }\n}\n\nproc main() { p(2, 0); }\n",
+            &["6:6", "7:6"],
+            "fn far(n: i64) -> i64 { n + n }\n\nfn app(f: i64 -> i64, n: i64) -> i64 { f(n) }\n\nproc p(n: i64, k: i64) {\n  if n + k == n + k { print(1) } else { print(2) }\n  print(1)\n}\n\nproc main() { p(2, 0); }\n",
+        ),
+        (
+            "allocates-in-loop",
+            "fn far(n: i64) -> i64 { n + n }\n\nfn app(f: i64 -> i64, n: i64) -> i64 { f(n) }\n\nproc p(n: i64, k: i64) {\n  for i in 0..k {\n    let s = std.push_i64(Str.clone(\"a\"), n + n);\n    let t = std.push_i64(Str.clone(\"a\"), n);\n    print(s);\n    print(t);\n    Str.drop(s);\n    Str.drop(t);\n  };\n}\n\nproc main() { p(2, 0); }\n",
+            &["7:13", "8:13"],
+            "fn far(n: i64) -> i64 { n + n }\n\nfn app(f: i64 -> i64, n: i64) -> i64 { f(n) }\n\nproc p(n: i64, k: i64) {\n  let t = std.push_i64(Str.clone(\"a\"), n);\nfor i in 0..k {\n    let s = std.push_i64(Str.clone(\"a\"), n + n);\n    print(s);\n    print(t);\n    Str.drop(s);\n  };\nStr.drop(t);\n}\n\nproc main() { p(2, 0); }\n",
         ),
         (
             "unused-allow",
@@ -462,6 +494,72 @@ fn random_programs_do_the_same_after_a_fix() {
     assert!(fixed > 100, "{fixed}");
 }
 
+/// Whether a sum fits decides whether the program goes on: after `--fix` it still ends where it did. `SEED` is for others than these.
+#[test]
+fn a_fix_leaves_what_can_end_the_program() {
+    let first: u64 = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let (fixed, ended, all) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
+    std::thread::scope(|s| {
+        for part in 0..4 {
+            let (fixed, ended, all) = (&fixed, &ended, &all);
+            s.spawn(move || {
+                let seed = first + part;
+                let dir = TempDir::new(&format!("lint-limits-{part}"));
+                let mut procs = limits::procs(seed, 24);
+                // A sum of numbers that never fits is an error (`E1150`): without that proc.
+                let text = loop {
+                    let text = limits::program(&procs);
+                    std::fs::write(dir.path("a.vow"), &text).expect("write");
+                    let out = ran(&["check", "a.vow"], &dir.0);
+                    let errors = format!("{}{}", out.stdout, out.stderr);
+                    let lines = errors.lines().filter_map(|l| l.strip_prefix("a.vow:")?.split(':').next()?.parse::<usize>().ok());
+                    let wrong: Vec<usize> = lines
+                        .filter_map(|l| {
+                            let before: Vec<&str> = text.lines().take(l).collect();
+                            before.iter().rev().find(|l| l.starts_with("proc "))?.strip_prefix("proc p")?.split('(').next()?.parse().ok()
+                        })
+                        .collect();
+                    if out.code == Some(0) {
+                        break text;
+                    }
+                    let count = procs.len();
+                    procs.retain(|p| !wrong.contains(&p.0));
+                    assert!(procs.len() < count, "seed {seed}: {errors}\n{text}");
+                };
+                assert!(procs.len() >= 12, "seed {seed}: only {} procs check", procs.len());
+                let run = |name: &str| -> Vec<(Option<i32>, String, bool)> {
+                    let built = ran(&["build", "a.vow", "-o", name], &dir.0);
+                    assert_eq!(built.code, Some(0), "seed {seed}: {built:?}");
+                    let mut out = Vec::new();
+                    for (p, _) in &procs {
+                        for v in 0..limits::VALUES.len() {
+                            let mut c = Command::new(dir.path(name));
+                            let one = run_cmd(c.args([p.to_string(), v.to_string()]), Duration::from_secs(60));
+                            out.push((one.status, one.stdout, one.stderr.contains("does not fit into an `i64`")));
+                        }
+                    }
+                    out
+                };
+                let before = run("before");
+                let out = lint(&dir.0, &["a.vow", "--fix", "--rule", "all"]);
+                let now = std::fs::read_to_string(dir.path("a.vow")).expect("read");
+                assert!(out.stderr.is_empty(), "seed {seed}: {out:?}\n{text}");
+                let count = out.stdout.lines().find_map(|l| l.strip_prefix("a.vow: ")?.strip_suffix(" fixed")?.parse::<usize>().ok());
+                for (i, (old, new)) in before.iter().zip(run("after")).enumerate() {
+                    let (p, v) = (procs[i / limits::VALUES.len()].0, limits::VALUES[i % limits::VALUES.len()]);
+                    assert_eq!(*old, new, "seed {seed}, p{p}{v:?}:\n{text}\nis now\n{now}");
+                }
+                fixed.fetch_add(count.unwrap_or(0), SeqCst);
+                ended.fetch_add(before.iter().filter(|b| b.2).count(), SeqCst);
+                all.fetch_add(before.len(), SeqCst);
+            });
+        }
+    });
+    let (fixed, ended, all) = (fixed.into_inner(), ended.into_inner(), all.into_inner());
+    println!("{fixed} fixes; {ended} of {all} runs end at a sum");
+    assert!(fixed > 100 && ended > all / 5 && ended < all * 4 / 5, "{fixed} fixes, {ended} of {all}");
+}
+
 /// The examples and the programs of the benchmarks, as they are: after `--fix` they check, and print what they did.
 #[test]
 fn programs_print_the_same_after_a_fix() {
@@ -580,7 +678,20 @@ fn a_file_that_others_import() {
     for name in ["other.vow", "tests/third.vow", "vow.pkg"] {
         std::fs::remove_file(dir.path(name)).expect("it goes");
     }
-    assert!(!left(&["main.vow", "--fix"]).0.contains("helper"));
+    let (text, out) = left(&["main.vow", "--fix"]);
+    assert!(!text.contains("helper") && !out.stdout.contains("without a package"), "{out:?}");
+
+    // Without a package a file in a directory beside it is not found, so it says when a fix changed what that can use.
+    std::fs::create_dir(dir.path("lib")).expect("a directory");
+    for (text, says) in [
+        ("fn helper(n: i64) -> i64 { n }\n\nproc test.one() -> Bool { 1 == 1 }\n", true),
+        ("proc test.one() -> Bool {\n  let x = 1;\n  1 == 1\n}\n", false),
+    ] {
+        put("lib/util.vow", text);
+        let out = lint(&dir.0, &["lib/util.vow", "--fix"]);
+        let last = "lib/util.vow: 1 of them changed a name or an import that a file can use which imports this one";
+        assert!(out.stdout.starts_with("lib/util.vow: 1 fixed\n") && out.stdout.contains(last) == says, "{out:?}");
+    }
 }
 
 /// A long function with something to look at in each line: the memory is that of a check and some copies, and what takes too long is left out.
@@ -607,9 +718,23 @@ fn a_long_function_does_not_take_all_memory() {
                     vow_bin()
                 ));
                 let out = run_cmd(c.current_dir(&dir.0).env(vow_cli::CACHE_DIR_VAR, cache_dir()), Duration::from_secs(600));
-                assert!(matches!(out.status, Some(0 | 1)), "{name}: {:?} {}", out.status, out.stderr);
+                // A file that nobody has looked at is not one with nothing in it.
+                assert_eq!(out.status, Some(i32::from(found != Some(0))), "{name}: {}", out.stderr);
+                assert_eq!(node_json(&out.stdout, "j.ok"), if found == Some(0) { "true" } else { "false" }, "{name}");
                 let count = node_json(&out.stdout, "j.left_out.length ? 'left out' : j.findings.length");
                 assert_eq!(count, found.map_or("left out".into(), |n: usize| n.to_string()), "{name}");
+                if found.is_none() {
+                    std::fs::write(dir.path("b.vow"), "proc main() { print(1); }\n").expect("write");
+                    for (files, last) in
+                        [(&["a.vow"][..], "1 file left out\n"), (&["a.vow", "b.vow"], "nothing found in 1 file; 1 file left out\n")]
+                    {
+                        let out = ran_for(&[&["lint"], files, &["--rule", "no-effect"]].concat(), &dir.0, 600);
+                        assert!(
+                            out.code == Some(1) && out.stdout == last && out.stderr.starts_with("a.vow: this file takes too much work"),
+                            "{out:?}"
+                        );
+                    }
+                }
             });
         }
     });

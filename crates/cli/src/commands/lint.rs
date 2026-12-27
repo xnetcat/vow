@@ -39,6 +39,8 @@ struct File {
     /// Whether it was left out.
     too_much: bool,
     fixed: usize,
+    /// How many of those a file may notice that imports this one, when nobody knows whether there is one.
+    noticed: usize,
 }
 
 fn parse(argv: &[String]) -> Result<Args, Failure> {
@@ -86,7 +88,16 @@ fn list(json: bool) {
 fn read(shown: String) -> Result<File, Failure> {
     let bytes = crate::disk::read_named(&shown).map_err(|e| Failure::Io(format!("cannot read {shown}: {e}")))?;
     let text = String::from_utf8(bytes).map_err(|_| Failure::Io(format!("{shown} is not valid UTF-8")))?;
-    Ok(File { path: identity(Path::new(&shown)), shown, before: text.clone(), text, findings: Vec::new(), too_much: false, fixed: 0 })
+    Ok(File {
+        path: identity(Path::new(&shown)),
+        shown,
+        before: text.clone(),
+        text,
+        findings: Vec::new(),
+        too_much: false,
+        fixed: 0,
+        noticed: 0,
+    })
 }
 
 /// How many entries of directories are looked at for the files that import one.
@@ -202,6 +213,7 @@ pub fn lint(argv: &[String]) -> Result<u8, Failure> {
         };
         let mut changed = false;
         for (f, findings) in files.iter_mut().zip(found) {
+            let open = findings.open;
             (f.findings, f.too_much) = (findings.findings, findings.too_much);
             if args.fix && round + 1 < MAX_ROUNDS {
                 let fixes = f.findings.iter().filter_map(|x| x.fix.as_ref());
@@ -216,6 +228,7 @@ pub fn lint(argv: &[String]) -> Result<u8, Failure> {
                 let formatted = if laid_out { crate::fmt::format_file(&f.shown, &new).ok() } else { None };
                 f.text = formatted.unwrap_or(new);
                 f.fixed += count;
+                f.noticed += f.findings.iter().filter(|x| open && x.outward()).count();
                 changed = true;
             }
         }
@@ -271,11 +284,14 @@ fn report(files: &[File], args: &Args) -> u8 {
         }
     }
     let fixed: usize = files.iter().map(|f| f.fixed).sum();
+    // Nobody has looked at such a file, so nothing is known to be right.
+    let left_out = files.iter().filter(|f| f.too_much).count();
+    let status = left + left_out > 0;
     if args.json {
         let changed = files.iter().filter(|f| f.fixed > 0);
         let changed =
             changed.map(|f| Json::Obj(vec![("file", Json::str(f.shown.clone())), ("fixes", Json::Num(f.fixed as i64))])).collect();
-        let ok = ("ok", Json::Bool(left == 0));
+        let ok = ("ok", Json::Bool(left == 0 && left_out == 0));
         let left_out = files.iter().filter(|f| f.too_much).map(|f| Json::str(f.shown.clone())).collect();
         say!(
             "{}",
@@ -288,23 +304,36 @@ fn report(files: &[File], args: &Args) -> u8 {
             ])
             .encode()
         );
-        return u8::from(left > 0);
+        return u8::from(status);
     }
     for f in files.iter().filter(|f| f.fixed > 0) {
         say!("{}: {} fixed", f.shown, f.fixed);
+        if f.noticed > 0 {
+            say!(
+                "{}: {} of them changed a name or an import that a file can use which imports this one; without a package only the directories below are searched for such files",
+                f.shown,
+                f.noticed
+            );
+        }
     }
     for f in files.iter().filter(|f| f.too_much) {
         complain!("{}: {}", f.shown, lint::TOO_MUCH);
     }
-    let looked = files.iter().filter(|f| !f.too_much).count();
+    let looked = files.len() - left_out;
+    let several = |n: usize| if n == 1 { "" } else { "s" };
     let fixes = files.iter().flat_map(|f| &f.findings).filter(|x| x.fix.is_some()).count();
-    match (left, fixes) {
-        (0, _) if fixed > 0 => {}
-        (0, _) => say!("nothing found in {looked} file{}", if looked == 1 { "" } else { "s" }),
-        (_, 0) => say!("{left} found"),
-        _ => say!("{left} found; `vow lint --fix` takes care of {fixes}"),
+    let found = match (left, fixes) {
+        (0, _) if fixed > 0 || looked == 0 => String::new(),
+        (0, _) => format!("nothing found in {looked} file{}", several(looked)),
+        (_, 0) => format!("{left} found"),
+        _ => format!("{left} found; `vow lint --fix` takes care of {fixes}"),
+    };
+    let out = if left_out > 0 { format!("{left_out} file{} left out", several(left_out)) } else { String::new() };
+    let last: Vec<String> = [found, out].into_iter().filter(|s| !s.is_empty()).collect();
+    if !last.is_empty() {
+        say!("{}", last.join("; "));
     }
-    u8::from(left > 0)
+    u8::from(status)
 }
 
 fn finding(d: &Diag, x: &Finding, source: &[Source]) -> Json {
