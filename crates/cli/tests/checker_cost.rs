@@ -187,3 +187,18 @@ fn a_search_about_many_calls_in_each_other_stays_small() {
     let c = cost(&text);
     assert!(c.megabytes <= 300, "{c:?}");
 }
+
+/// Each sum that has to fit is a goal, and the facts for it are looked for among all variables. One whose type is a data type states none.
+#[test]
+fn a_variable_that_states_nothing_costs_a_sum_nothing() {
+    let with = |variables: usize| {
+        let others: String = (0..variables).map(|i| format!(", p{i}: P(A, P(B, A))")).collect();
+        let sums: String = (1..=100).map(|i| format!("  let x{i} = x{} + 1;\n", i - 1)).collect();
+        cost(&format!(
+            "{PAIR}fn f(ghost A: Type, ghost B: Type, x0: i64{others}) -> i64 where 0 <= x0 && x0 <= 9 {{\n{sums}  x100\n}}\n"
+        ))
+    };
+    let (few, many) = (with(1), with(101));
+    assert!(few.codes.is_empty() && many.codes.is_empty(), "{few:?} {many:?}");
+    assert!(many.blocks <= few.blocks + 100, "{few:?} {many:?}");
+}

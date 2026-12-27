@@ -818,6 +818,9 @@ impl<'g> Checker<'g> {
         let d = ctx.len();
         let mut hyps = Vec::new();
         for l in 0..d {
+            if self.is_named_type(&ctx.e[l].ty) {
+                continue;
+            }
             let ty = self.m.shift(&ctx.e[l].ty, u32::try_from(d - l).unwrap_or(u32::MAX))?;
             hyps.extend(atoms.fact_in(&self.m, ctx, &ty, form)?);
         }

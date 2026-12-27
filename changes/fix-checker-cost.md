@@ -7,6 +7,7 @@
   `auto` that needs a law further up has to name it.
 - **`derive (eq)` on nested types** took twice as much for each level. 14 levels are checked as fast as one.
 - A search for a proof about many calls in each other holds at most 4,000,000 bytes of cases. A file of 700 bytes took more than 3 GB.
+- The second checker passes over variables that state no fact. That is work for each sum whose result has to fit into an `i64`.
 
 ### Fixed
 

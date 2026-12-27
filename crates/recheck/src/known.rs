@@ -44,6 +44,14 @@ impl Checker<'_> {
         matches!(self.kind(name), Some(Kind::Data { .. } | Kind::DataPending | Kind::BuiltinType | Kind::Opaque))
     }
 
+    /// Whether `t` is a data type or a builtin type, or one applied to arguments. That is no fact, and nothing in it can be computed to one.
+    pub(crate) fn is_named_type(&self, mut t: &TermRef) -> bool {
+        while let Term::App { fun, .. } = &**t {
+            t = fun;
+        }
+        self.is_type_name(t)
+    }
+
     /// The type of `t`, if it was found before for variables of the same types.
     pub(crate) fn type_known(&self, ctx: &Ctx, t: &TermRef, mode: Mode, pos: Pos) -> R<Option<TermRef>> {
         if pos != Pos::Other || Rc::strong_count(t) == 1 {
