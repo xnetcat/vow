@@ -1672,6 +1672,40 @@ fn f(ghost A: Own, ref k: G(A, i64, 3), ref l: G(A, i64, 3)) -> i64 where A: std
     );
 }
 
+/// Without a type in front the first value says whose member is meant. A refinement can have an instance of its own of an
+/// interface of the program, and nothing else tells `p` and `p.self` apart.
+#[test]
+fn the_values_say_which_member_is_meant() {
+    changes(
+        "interface Size(T: Type) { fn size(x: T) -> i64; fn of(n: i64, x: T) -> i64; }
+type V { v(x: i64) }
+type P = V where 0 < self.x
+type N = i64 where 0 < self
+type W(A: Type) { w(a: A, p: P) }
+instance Size(V) { fn size(a) { 1 } fn of(n, a) { n } }
+instance Size(P) { fn size(a) { 2 } fn of(n, a) { 0 } }
+instance Size(i64) { fn size(a) { a } fn of(n, a) { a } }
+instance Size(N) { fn size(a) { 5 } fn of(n, a) { a.self } }
+instance Size(W(A: Type)) where A: Size { fn size(a) { Size.size(a.a) } fn of(n, a) { n } }
+fn a(p: P) -> i64 where Size.size(p) == 2 { 1 }
+fn b(q: P) -> i64 where Size.size(q.self) == 1 { 1 }
+fn c(m: N) -> i64 where Size.of(3, m) == 3 { 1 }
+fn d(k: N) -> i64 where Size.of(3, k + 0) == 3 { 1 }
+fn e(w: W(N)) -> i64 where Size.size(w.p) == Size.size(w) { 1 }
+fn f(ghost A: Type, x: W(A)) -> i64 where A: Size, Size.size(x) == Size.size(x.a), Size.size(x.p.self) == 1 { 1 }
+fn g(c: Bool, r: V, v: V) -> i64 where Size.size(if c { r } else { v }) == 1, Size.size(match c { true => r, false => v }) == 1 { 1 }
+",
+        &[
+            ("Size.size(p) == 2", "Size.size(p.self) == 2"),
+            ("Size.size(q.self)", "Size.size(q)"),
+            ("Size.of(3, m)", "Size.of(3, m.self)"),
+            ("Size.of(3, k + 0)", "Size.of(3, k)"),
+            ("Size.size(w.p)", "Size.size(w.p.self)"),
+            ("Size.size(x.p.self)", "Size.size(x.p)"),
+        ],
+    );
+}
+
 /// What the table below has for each type.
 const TYPES: &str = "type V { v(x: i64) }
 instance std.Add(V) { fn add(a, b) { V.v(a.x + b.x) } }

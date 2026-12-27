@@ -2591,7 +2591,7 @@ a refinement type or out of it (5.11), the text says nothing. The comparison loo
 is the same and both checkers check the types.
 
 What an `interface` and an `instance` stand for, and the parameters behind `where T: Name` (5.14), are compared with the types that the
-interface says. So a law that was checked is the law in the file. Which instance a call in a statement takes follows from the type before it, and is compared, too. If that type
+interface says. So a law that was checked is the law in the file. Which instance a call in a statement takes follows from the type before it, or from the first value of that type, and is compared, too. If that type
 has to be computed, the statement is listed as not compared. In every term, in bodies as well, both checkers refuse the function of an instance where it is the argument for another type or member.
 
 Of an `extern "C"` declaration ([`FFI.md`](FFI.md)) three things are compared with the text: the terms, the type `NAME.Result`, and

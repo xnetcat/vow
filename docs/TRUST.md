@@ -22,7 +22,8 @@ Also trusted:
 
 - The parser and what it rewrites, for the bodies of functions. Both checkers see its output, so a mistake there is a mistake for both. The
   statement of each declaration is read again by a second parser and compared with what was checked ([Language](LANGUAGE.md#96-checking-and-trust)).
-  In a body, a direct call of a member of an interface, `Rank.le(a, b)`, is the call of a function like any other: that it is the one of the right type
+  In a statement `Rank.le(a, b)` is compared with the type that is written in front or, without one, with the type of the first value of the type in question.
+  In a body such a call is the call of a function like any other: that it is the one of the right type
   rests on the first checker, as far as the types do not say it. What a function gets for `where T: Rank` is checked by both.
 - What a statement says about a member of an interface for a type that has to be computed, `Rank.le` for `Op(true)`. It is not compared with its file, and
   `vow check` lists it as such.

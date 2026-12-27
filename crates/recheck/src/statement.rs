@@ -302,6 +302,8 @@ pub(crate) struct Look<'p, 's, 'd> {
     equal: Vec<(usize, *const Expr<'s>)>,
     /// How many forms that the text does not show were looked through.
     looked: u32,
+    /// The same count, which never starts again and has the forms that `equal` knows already.
+    pub(crate) passed: u32,
     /// The parameters that stand for members of an interface.
     pub(crate) members: Vec<Hidden>,
     /// The members of the interface whose text is read.
@@ -371,6 +373,7 @@ where
             invented: Vec::new(),
             equal: Vec::new(),
             looked: 0,
+            passed: 0,
             members: Vec::new(),
             about: None,
         }
@@ -698,6 +701,7 @@ where
         if let Some(level) = self.made_up_variable(t) {
             let known = (level, std::ptr::from_ref(e));
             if self.equal.contains(&known) {
+                self.passed += 1;
                 return true;
             }
             self.looks();
@@ -719,6 +723,7 @@ where
     /// Counts a form that is looked through. After too many the rest is reported.
     fn looks(&mut self) -> bool {
         self.looked += 1;
+        self.passed += 1;
         if self.looked == MOST_LOOKED {
             self.unsure.push("a statement with too many forms that stand for others".into());
         }
@@ -1488,7 +1493,7 @@ where
             return true;
         }
         // Nothing of the old value is left, so only its type says which constructor it is.
-        match self.is_value_of(value, &d.name) {
+        match self.is_value_of(value, &d.name, true) {
             Answer::Same => true,
             Answer::Different => false,
             Answer::Unknown => {

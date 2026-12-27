@@ -162,16 +162,18 @@ where
         self.computing(t, None, |_, m, ctx| of_fact(m, ctx, t).unwrap_or(Answer::Unknown)).unwrap_or(Answer::Unknown)
     }
 
-    /// Whether `e` is a value of the data type `data`, or of a refinement of it.
-    pub(crate) fn is_value_of(&mut self, e: &'p Expr<'s>, data: &str) -> Answer {
+    /// Whether `e` is a value of the type with the name `data`, or of a refinement of it if `refined` says so.
+    pub(crate) fn is_value_of(&mut self, e: &'p Expr<'s>, data: &str, refined: bool) -> Answer {
         let answer = self.computing(&global(data), Some(e), |l, m, ctx| {
             let Some(t) = l.term(m, ctx, e) else { return Answer::Different };
             let mut ty = type_of(m, ctx, &t).ok();
             for _ in 0..MOST_LAYERS {
                 let Some(Ok(of)) = ty.take().map(|ty| m.whnf(ctx, &ty)) else { return Answer::Unknown };
+                if matches!(&*spine(&of).0, Term::Global { name, .. } if **name == *data) {
+                    return Answer::Same;
+                }
                 match data_of(m, &of) {
-                    Some((d, _)) if &*d.name == data => return Answer::Same,
-                    Some((d, args)) if is_refinement(&d) => ty = m.rebind(&d.ctors[0].fields[0].ty, &args, 0).ok(),
+                    Some((d, args)) if refined && is_refinement(&d) => ty = m.rebind(&d.ctors[0].fields[0].ty, &args, 0).ok(),
                     Some(_) => return Answer::Different,
                     None if waits(&of) => return Answer::Unknown,
                     None => return Answer::Different,

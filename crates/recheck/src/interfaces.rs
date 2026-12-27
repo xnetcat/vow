@@ -14,9 +14,10 @@ use std::iter::Peekable;
 
 use vow_core::{Decl, FnDecl, FnKind, Mult, Name, Param, Span, Term, TermRef};
 
+use crate::computed::Answer;
 use crate::env::{apps, global, spine, var};
 use crate::machine::Machine;
-use crate::member::{asked_of, is_of_values, short};
+use crate::member::{asked_of, is_of_operators, is_of_values, short};
 use crate::read::{Asked, Expr, Instance, Interface, Member, Says, Statement};
 use crate::statement::{same_mult, Look, Means, Said, Statements, MOST_LAYERS};
 use crate::FUEL;
@@ -385,6 +386,7 @@ where
             }
             _ => return Some(false),
         };
+        let is_known = head.is_some();
         if head.is_some_and(|h| h != found) || args.len() != first + full.member.params.len() {
             return Some(false);
         }
@@ -393,19 +395,50 @@ where
                 return Some(false);
             }
         }
+        // The first value of the type itself says which type is meant. When the comparison looks through a change into a refinement
+        // or out of it (`Self::same`), the value in the text can be of another type than the one that was checked. The interfaces
+        // of the operators have no instance for a refinement, so for them it is the same.
+        let of = |p: &crate::read::Param| matches!(&p.ty, Expr::Name(path) if **path == [full.of.param.name]);
+        let value = full.member.params.iter().position(of).filter(|_| !is_known && !is_of_operators(&full.name));
+        let mut is_through = false;
         let own = &args[first..];
         let facts = full.member.params.iter().rev().take_while(|p| p.condition).count();
         // The type can be written in front, and the facts can be left out.
         let ways = [(0, 0), (0, facts), (1, 0), (1, facts)];
-        Some(ways.iter().enumerate().any(|(n, (ty, out))| {
+        let is_same = ways.iter().enumerate().find(|(n, (ty, out))| {
             let values = own.len() - out;
             given.len() == ty + values
-                && !ways[..n].contains(&(*ty, *out))
+                && !ways[..*n].contains(&(*ty, *out))
                 && (*ty == 0 || self.is_type_of(given[0], &full.name, &found, &args[..first]))
                 && names.iter().all(|(i, n)| i.checked_sub(*ty).and_then(|i| full.member.params.get(i)).is_some_and(|p| p.name == *n))
-                && given[*ty..].iter().zip(own).all(|(e, t)| self.same(e, t))
+                && given[*ty..].iter().zip(own).enumerate().all(|(i, (e, t))| {
+                    let before = self.passed;
+                    let same = self.same(e, t);
+                    is_through |= value == Some(i) && self.passed != before;
+                    same
+                })
                 && own[values..].iter().all(|t| self.proved(t))
-        }))
+        });
+        Some(match (is_same, value, &found) {
+            (None, ..) => false,
+            (Some((_, (0, _))), Some(i), Head::Function(name)) if is_through => self.is_value_for(given[i], &full.name, name),
+            _ => true,
+        })
+    }
+
+    /// Whether `e` is written as a value of the type whose instance has the function `name` as `full`; when that cannot be computed
+    /// it is noted.
+    fn is_value_for(&mut self, e: &'p Expr<'s>, full: &str, name: &str) -> bool {
+        let Some((Made::Instance(_, i), _)) = self.all.made(name) else { return false };
+        let of = i.of.to_string();
+        match self.is_value_of(e, &of, false) {
+            Answer::Same => true,
+            Answer::Different => false,
+            Answer::Unknown => {
+                self.unsure.push(format!("the type whose `{full}` is meant, which is computed"));
+                true
+            }
+        }
     }
 
     /// Whether `e` is written as the type whose member `head` is; when `e` has to be computed, that is noted.
