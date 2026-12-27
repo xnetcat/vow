@@ -1,0 +1,107 @@
+// What the system says about a file, to know it again.
+import "std/fs.vow";
+import "std/text.vow";
+
+// `device` and `inode` say together which file it is, whatever its names are.
+type posix.State {
+  state(kind: i64, mode: i64, uid: i64, gid: i64, device: i64, inode: i64, names: i64),
+  none(code: i64),
+}
+
+proc posix.state_from(r: io.Filled(144)) -> posix.State {
+  match r {
+    ok(b) => {
+      let mode = fs.number(b, 24, 28, 0);
+      let s = posix.State.state(
+        i64.and(i64.shr_u(mode, 12), 15), i64.and(mode, 4095), fs.number(b, 28, 32, 0),
+        fs.number(b, 32, 36, 0), fs.number(b, 0, 8, 0), fs.number(b, 8, 16, 0),
+        fs.number(b, 16, 24, 0)
+      );
+      Bytes.drop(b);
+      s
+    },
+    error(b, code) => {
+      Bytes.drop(b);
+      posix.State.none(code)
+    },
+  }
+}
+
+// Of what the path leads to.
+proc posix.file_state(ref path: Str) -> posix.State {
+  let ok(p, last, lo, hi) = fs.path(path) else { bad => posix.State.none(io.invalid()) };
+  let s = posix.state_from(fs.stat_once(p, fs.stat_buffer(), last, lo, hi));
+  Str.drop(p);
+  s
+}
+
+// The same, except that of a symbolic link it is the link's own.
+proc posix.link_state(ref path: Str) -> posix.State {
+  let ok(p, last, lo, hi) = fs.path(path) else { bad => posix.State.none(io.invalid()) };
+  let s = posix.state_from(fs.lstat_once(p, fs.stat_buffer(), last, lo, hi));
+  Str.drop(p);
+  s
+}
+
+proc posix.handle_state(ref h: io.Handle) -> posix.State {
+  posix.state_from(fs.fstat_once(h, fs.stat_buffer()))
+}
+
+// Which file it is and what it was when this was asked: everything the system says about it, without the time of the last use. "" after an error.
+// It begins with the device and the number of the file, then come the permissions, the owner, the size and the time of the last writing, and at the
+// end the number of names and the time of the last change of anything.
+proc posix.stamp_from(r: io.Filled(144)) -> Str {
+  match r {
+    ok(b) => {
+      let s = for i in 0..16 with s: Str = text.with_capacity(76) { text.push_byte(s, b[i]) };
+      let s = for i in 24..36 with s: Str = s { text.push_byte(s, b[i]) };
+      let s = for i in 48..56 with s: Str = s { text.push_byte(s, b[i]) };
+      let s = for i in 88..104 with s: Str = s { text.push_byte(s, b[i]) };
+      let s = for i in 16..24 with s: Str = s { text.push_byte(s, b[i]) };
+      let s = for i in 104..120 with s: Str = s { text.push_byte(s, b[i]) };
+      Bytes.drop(b);
+      s
+    },
+    error(b, _) => {
+      Bytes.drop(b);
+      ""
+    },
+  }
+}
+
+proc posix.stamp(ref h: io.Handle) -> Str { posix.stamp_from(fs.fstat_once(h, fs.stat_buffer())) }
+
+// Of what stands at `path`: of a link it is the link's own.
+proc posix.stamp_at(ref path: Str) -> Str {
+  let ok(p, last, lo, hi) = fs.path(path) else { bad => "" };
+  let s = posix.stamp_from(fs.lstat_once(p, fs.stat_buffer(), last, lo, hi));
+  Str.drop(p);
+  s
+}
+
+// How many names the file had.
+fn posix.stamp_names(ref s: Str) -> i64 { text.byte_at(s, 52) + 256 * text.byte_at(s, 53) }
+
+fn posix.stamp_is_link(ref s: Str) -> Bool { i64.shr_u(text.byte_at(s, 17), 4) == fs.link() }
+
+fn posix.same_part(ref a: Str, ref b: Str, i: i64, n: i64) -> Bool where 0 <= i decreases n - i {
+  n <= i
+    || 0 <= text.byte_at(a, i) && text.byte_at(a, i) == text.byte_at(b, i)
+      && posix.same_part(a, b, i + 1, n)
+}
+
+// Whether both are of the same file, and nobody wrote to it or changed its permissions or its owner.
+fn posix.is_unwritten(ref a: Str, ref b: Str) -> Bool { posix.same_part(a, b, 0, 52) }
+
+// Whether both are of the same file, and nobody changed it from the first to the second. Of a file with several names the number of names and the
+// time of the last change of anything do not count: they change when another of its names gets a new file.
+fn posix.is_unchanged(ref a: Str, ref b: Str) -> Bool {
+  0 < Str.len(a) && (a == b || 1 < posix.stamp_names(a) && posix.is_unwritten(a, b))
+}
+
+proc posix.is_link(ref path: Str) -> Bool {
+  let s = posix.stamp_at(path);
+  let r = posix.stamp_is_link(s);
+  Str.drop(s);
+  r
+}

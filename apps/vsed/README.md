@@ -26,6 +26,7 @@ What is different from GNU sed:
 - The backup of `-i.old` is a copy with the owner, the rights and the attributes of the file, and a new time; GNU sed renames the old file. So the file is there under its name all the
   time. A file that you cannot copy like that, because it belongs to somebody else, stays as it is with `-i.old`; `-i` writes it over if you may.
 - `-i` keeps setuid, setgid and extended attributes; GNU sed loses them. A file of somebody else stays theirs; GNU sed makes it yours.
+- A file that somebody changes or replaces while `-i` works on it stays as it is then, and the status is 4. GNU sed puts its new file in its place.
 - When nobody reads the output any more, the status is 4, and nothing is said.
 - A group in a repetition with numbers whose last round matches nothing: `echo aab | sed 's/\(a*\)\{1,2\}/[\1]/'` prints `[aa]b` and vsed `[]b`. With `\{0,3\}`
   both print `[]b`. In such a repetition GNU sed also finds `\B`, `\<` and `\>` in wrong places.

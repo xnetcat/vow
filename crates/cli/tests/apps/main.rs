@@ -15,6 +15,8 @@ mod like;
 mod names;
 mod rights;
 #[cfg(unix)]
+mod swapped;
+#[cfg(unix)]
 mod vawk;
 #[cfg(unix)]
 mod vbat;

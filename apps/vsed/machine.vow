@@ -24,13 +24,13 @@ fn vsed.free_options(o: vsed.Options) -> Unit {
 // What is written when the next line is read: `t` a text, `r` a file, `R` a line of a file, which is in `lines`.
 type vsed.Later { later(op: i64, x: i64) }
 
-// The files, and the one that is read. `left` files were not begun, `name` is the number of the one that is read, or -1. `temp` is the
-// new file that takes its place at the end, or "", and `to` its place; for `over` see `posix.Fresh`. `status`: a number below 0 ends the
-// run, and nothing more is put in place.
+// The files, and the one that is read. `left` files were not begun, `name` is the number of the one that is read, or -1. `x` is the new file that
+// takes its place at the end, without a `temp` if there is none, and `old` the file from which that has its rights: see `posix.Fresh`. `status`: a
+// number below 0 ends the run, and nothing more is put in place.
 type vsed.Files : Own {
   files(
-    names: vec.Vec(Str), next: i64, name: i64, src: posix.Source, temp: Str, to: Str, over: Bool,
-    status: i64
+    names: vec.Vec(Str), next: i64, name: i64, src: posix.Source, x: posix.New,
+    old: option.Owned(io.Handle), status: i64
   ),
 }
 
@@ -126,22 +126,20 @@ fn vsed.nowhere() -> posix.Sink { posix.Sink.sink(option.Owned.none(), "", false
 
 // Gives the edited file `path` its new content, after a copy of the old one if there is a suffix. `failed`: an error before that, for which
 // nothing is done, or 0. The error, or 0.
-proc vsed.put_in_place(
-  ref path: Str, ref temp: Str, ref to: Str, over: Bool, failed: i64, ref o: vsed.Options
-) -> i64 {
+proc vsed.put_in_place(ref path: Str, ref x: posix.New, failed: i64, ref o: vsed.Options) -> i64 {
   let kept = if failed != 0 || Str.len(o.suffix) == 0 {
     failed
   } else {
     // Beside the file that changes, which can be the one behind a link. The file keeps its name until the new one takes it.
-    let backup = vsed.backup(to, o.suffix);
-    let code = posix.code(posix.backup(to, backup, "sed"));
+    let backup = vsed.backup(x.to, o.suffix);
+    let code = posix.code(posix.backup(x, backup, "sed"));
     Str.drop(backup);
     code
   };
-  let code = if kept != 0 { kept } else { posix.code(posix.replace(temp, to, over)) };
+  let code = if kept != 0 { kept } else { posix.code(posix.replace(x)) };
   if code != 0 {
     let why = posix.error(code);
-    let more = posix.give_up(temp, over && kept == 0);
+    let more = posix.give_up(x, if kept != 0 { posix.changed() } else { code });
     vsed.complain($"cannot edit {path}: {why}{more}");
     Str.drop(more);
     Str.drop(why);
@@ -149,11 +147,20 @@ proc vsed.put_in_place(
   code
 }
 
+proc vsed.close(h: option.Owned(io.Handle)) {
+  match h {
+    some(h) => {
+      io.close(h);
+    },
+    none => Unit.unit,
+  }
+}
+
 // Ends the file that is read: the edited one gets its place, unless an error ends the run. `lost`: the error of a file of `w`, or 0.
 proc vsed.close_file(
   files: vsed.Files, out: posix.Sink, ref o: vsed.Options, lost: i64
 ) -> vsed.Moved {
-  let files(names, next, name, src, temp, to, over, status) = files;
+  let files(names, next, name, src, x, old, status) = files;
   let code = src.code;
   let held = posix.close_source(src);
   Str.drop(held);
@@ -168,27 +175,32 @@ proc vsed.close_file(
     status
   };
   let src = posix.no_source();
-  if Str.len(temp) == 0 {
-    vsed.Moved.moved(vsed.Files.files(names, next, -1, src, temp, to, over, status), out)
+  if Str.len(x.temp) == 0 {
+    vsed.Moved.moved(vsed.Files.files(names, next, -1, src, x, old, status), out)
   } else {
     let sink(h, held, _, before) = posix.flush(out);
     Str.drop(held);
-    let last = match h {
-      some(h) => posix.done_with(h, to, over, -1, true),
-      none => 0,
+    let finished(x, last) = match h {
+      some(h) => posix.done_with(h, old, x, -1, true),
+      none => {
+        vsed.close(old);
+        posix.Finished.finished(x, 0)
+      },
     };
     let status = if status < 0 || lost != 0 {
-      fs.remove(temp);
+      fs.remove(x.temp);
       if status < 0 { status } else { -4 }
     } else if name in 0..vec.len(names) {
       let failed = if before != 0 { before } else if last != 0 { last } else { code };
-      if vsed.put_in_place(names[name], temp, to, over, failed, o) == 0 { status } else { 4 }
+      if vsed.put_in_place(names[name], x, failed, o) == 0 { status } else { 4 }
     } else {
       status
     };
-    Str.drop(temp);
-    Str.drop(to);
-    vsed.Moved.moved(vsed.Files.files(names, next, -1, src, "", "", false, status), vsed.nowhere())
+    posix.New.free(x);
+    vsed.Moved.moved(
+      vsed.Files.files(names, next, -1, src, posix.no_new(), option.Owned.none(), status),
+      vsed.nowhere()
+    )
   }
 }
 
@@ -201,7 +213,7 @@ proc vsed.next_file(
   files: vsed.Files, out: posix.Sink, ref o: vsed.Options, lost: i64
 ) -> vsed.Moved {
   let moved(files, out) = vsed.close_file(files, out, o, lost);
-  let files(names, next, _, src, temp, to, over, status) = files;
+  let files(names, next, _, src, x, old, status) = files;
   let failed: proc(ref name: Str, code: i64) -> Unit = proc(ref name: Str, code: i64) => {
     let why = posix.error(code);
     vsed.complain($"can't read {name}: {why}");
@@ -209,68 +221,57 @@ proc vsed.next_file(
   };
   if status < 0 {
     let end = vec.len(names);
-    vsed.Moved.moved(vsed.Files.files(names, end, -1, src, temp, to, over, status), out)
+    vsed.Moved.moved(vsed.Files.files(names, end, -1, src, x, old, status), out)
   } else if next in 0..vec.len(names) {
     if names[next] == "-" && !o.edit {
       let src = posix.reuse(src, io.stdin());
-      vsed.Moved.moved(vsed.Files.files(names, next + 1, next, src, temp, to, over, status), out)
+      vsed.Moved.moved(vsed.Files.files(names, next + 1, next, src, x, old, status), out)
     } else {
-      match fs.metadata(names[next]) {
+      match if o.edit { posix.open_regular(names[next]) } else { fs.open(names[next]) } {
         error(code) => {
-          failed(names[next], code);
-          let status = std.max(status, 2);
-          vsed.Moved.moved(vsed.Files.files(names, next + 1, -1, src, temp, to, over, status), out)
+          let status = if o.edit && code == posix.not_regular() {
+            vsed.complain($"couldn't edit {names[next]}: not a regular file");
+            4
+          } else {
+            failed(names[next], code);
+            std.max(status, 2)
+          };
+          vsed.Moved.moved(vsed.Files.files(names, next + 1, -1, src, x, old, status), out)
         },
-        ok(kind, _, _, _) => if o.edit && kind != fs.file() {
-          vsed.complain($"couldn't edit {names[next]}: not a regular file");
-          vsed.Moved.moved(vsed.Files.files(names, next + 1, -1, src, temp, to, over, 4), out)
-        } else {
-          match fs.open(names[next]) {
+        ok(h) => if o.edit {
+          let read = posix.stamp(h);
+          let r = posix.fresh(names[next], "sed", o.follow, 438, read);
+          Str.drop(read);
+          match r {
             error(code) => {
-              failed(names[next], code);
-              let status = std.max(status, 2);
-              vsed.Moved.moved(
-                vsed.Files.files(names, next + 1, -1, src, temp, to, over, status), out
-              )
-            },
-            ok(h) => if o.edit {
-              match posix.fresh(names[next], "sed", o.follow, 438) {
-                error(code) => {
-                  io.close(h);
-                  let why = posix.error(code);
-                  if code < posix.not_kept() {
-                    vsed.complain($"couldn't open temporary file beside {names[next]}: {why}");
-                  } else {
-                    vsed.complain($"cannot edit {names[next]}: {why}");
-                  }
-                  Str.drop(why);
-                  vsed.Moved.moved(
-                    vsed.Files.files(names, next + 1, -1, src, temp, to, over, 4), out
-                  )
-                },
-                ok(new, path, place, over) => {
-                  let src = posix.reuse(src, io.Open.ok(h));
-                  Str.drop(temp);
-                  Str.drop(to);
-                  posix.close_sink(out);
-                  vsed.Moved.moved(
-                    vsed.Files.files(names, next + 1, next, src, path, place, over, status),
-                    posix.sink(new)
-                  )
-                },
+              io.close(h);
+              let why = posix.error(code);
+              if code < posix.not_kept() {
+                vsed.complain($"couldn't open temporary file beside {names[next]}: {why}");
+              } else {
+                vsed.complain($"cannot edit {names[next]}: {why}");
               }
-            } else {
+              Str.drop(why);
+              vsed.Moved.moved(vsed.Files.files(names, next + 1, -1, src, x, old, 4), out)
+            },
+            ok(new, file, y) => {
               let src = posix.reuse(src, io.Open.ok(h));
+              posix.New.free(x);
+              vsed.close(old);
+              posix.close_sink(out);
               vsed.Moved.moved(
-                vsed.Files.files(names, next + 1, next, src, temp, to, over, status), out
+                vsed.Files.files(names, next + 1, next, src, y, file, status), posix.sink(new)
               )
             },
           }
+        } else {
+          let src = posix.reuse(src, io.Open.ok(h));
+          vsed.Moved.moved(vsed.Files.files(names, next + 1, next, src, x, old, status), out)
         },
       }
     }
   } else {
-    vsed.Moved.moved(vsed.Files.files(names, next, -1, src, temp, to, over, status), out)
+    vsed.Moved.moved(vsed.Files.files(names, next, -1, src, x, old, status), out)
   }
 }
 
@@ -294,11 +295,11 @@ proc vsed.has_next(m: vsed.Machine, ref o: vsed.Options, across: Bool) -> vsed.G
     let found = loop (
       files: vsed.Files = files, out: posix.Sink = out, line: i64 = line
     ) -> vsed.Found {
-      let files(names, next, name, src, temp, to, over, status) = files;
+      let files(names, next, name, src, x, old, status) = files;
       // Who reads what is printed sees it before this waits for more.
       let out = if src.ended { out } else { posix.flush(out) };
       let more(src, some) = posix.more(src);
-      let files = vsed.Files.files(names, next, name, src, temp, to, over, status);
+      let files = vsed.Files.files(names, next, name, src, x, old, status);
       if some {
         break(vsed.Found.found(files, out, line, true))
       } else if (0 <= name && o.separate && !across) || vec.len(files.names) <= files.next {
@@ -364,10 +365,10 @@ proc vsed.read(
   let machine(
     s, _, hold, hold_ends, spare, out, outs, files, line, later, lines, _, last, states, readers
   ) = m;
-  let files(names, next, name, src, temp, to, over, status) = files;
+  let files(names, next, name, src, x, old, status) = files;
   let s = if add { text.push_byte(s, o.end) } else { text.clear(s) };
   let line(src, s, _, ends) = posix.line(src, s, o.end);
-  let files = vsed.Files.files(names, next, name, src, temp, to, over, status);
+  let files = vsed.Files.files(names, next, name, src, x, old, status);
   vsed.Machine.machine(
     s, ends, hold, hold_ends, spare, out, outs, files, line + 1, later, lines, false, last, states,
     readers
@@ -1032,11 +1033,11 @@ proc vsed.finish(m: vsed.Machine, ref o: vsed.Options, status: i64) -> i64 {
     }
   };
   let moved(files, out) = vsed.close_file(files, out, o, code);
-  let files(names, _, _, src, temp, to, _, failed) = files;
+  let files(names, _, _, src, x, old, failed) = files;
   vec.free_all(names, Str.drop);
   Str.drop(posix.close_source(src));
-  Str.drop(temp);
-  Str.drop(to);
+  posix.New.free(x);
+  vsed.close(old);
   vec.drop(later);
   vec.free_all(lines, Str.drop);
   vec.drop(states);
@@ -1445,7 +1446,7 @@ proc vsed.quickly(
       s, ends, hold, hold_ends, spare, out, outs, files, line, later, lines, changed, last, states,
       readers
     ) = m;
-    let files(names, next, name, src, temp, to, over, status) = files;
+    let files(names, next, name, src, x, old, status) = files;
     let source(from, held, at, ended, code, piece) = src;
     let sink(h, waiting, open, failed) = out;
     let first = line;
@@ -1473,7 +1474,7 @@ proc vsed.quickly(
     };
     let some(s, spare, waiting, at, line, last, changed) = done;
     let src = posix.Source.source(from, held, at, ended, code, piece);
-    let files = vsed.Files.files(names, next, name, src, temp, to, over, status);
+    let files = vsed.Files.files(names, next, name, src, x, old, status);
     let out = posix.Sink.sink(h, waiting, open, failed);
     let m = vsed.Machine.machine(
       s, ends, hold, hold_ends, spare, out, outs, files, line, later, lines, changed, last, states,

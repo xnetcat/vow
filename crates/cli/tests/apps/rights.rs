@@ -121,6 +121,14 @@ mod linux {
                     assert_eq!(names(&dir), ["f"], "{tool}");
                 }
             }
+            // A list that lets its owner only read, and an attribute, which only somebody who may write can set.
+            let _ = std::fs::remove_file(&f);
+            std::fs::write(&f, "a = 1\n").expect("a file");
+            set(&f, "user.note", b"mine");
+            set(&f, LIST, &list(4, 0));
+            let before = rights(&f);
+            assert_eq!(run(args), fine, "{tool}: a list that lets nobody write");
+            assert_eq!((rights(&f), text(&f)), (before, "a = 2\n".into()), "{tool}");
             if tool == "vsed" {
                 std::fs::write(&f, "a = 1\n").unwrap_or_else(|_| {
                     mode(&f, 0o600);
