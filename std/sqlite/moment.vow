@@ -23,11 +23,11 @@ fn sqlite.is_here(ref x: sqlite.Here) -> Bool {
 }
 
 // The zone in the file at `path`. Without that file it is UTC, as in the C library; but one that is there and cannot be read is no reason
-// to take another.
+// to take another. Windows never has the file: there it says nothing about the zone.
 proc sqlite.zone_at(ref path: Str) -> zone.Opened {
   match zone.of_path(path) {
     ok(z) => zone.Opened.ok(z),
-    missing => if fs.exists(path) { zone.Opened.broken } else { zone.Opened.ok(zone.utc()) },
+    missing => if fs.exists(path) || fs.has_disks() { zone.Opened.broken } else { zone.Opened.ok(zone.utc()) },
     broken => zone.Opened.broken,
   }
 }

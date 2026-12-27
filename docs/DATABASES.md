@@ -253,7 +253,7 @@ The files are those of SQLite 3, in both directions, with a rollback journal or 
   worked out from others (`generated always as`), `on conflict` at a column or a key of `create table` (say it in the statement), JSON, `vacuum`, `reindex`, `analyze`, `explain`, `attach`, files with `auto_vacuum`, which
   can only be read, and text in UTF-16.
 - **Limits** are those of the C library: 1,000,000,000 bytes in a value, 1000 operators in each other (`a or b or c` has two), 64 tables in a join and 2000 columns. Brackets and subqueries can stand in each other about 50 times.
-- **Time zones.** `localtime` and `utc` use the zone that the variable `TZ` or the file `/etc/localtime` names. When that cannot be read it is an error, where the C library takes UTC. An index or a `check` cannot use them.
+- **Time zones.** `localtime` and `utc` use the zone that the variable `TZ` or the file `/etc/localtime` names. When that cannot be read it is an error, where the C library takes UTC. Windows has no such file: set `TZ` to a rule there, such as `CET-1CEST,M3.5.0,M10.5.0/3`. An index or a `check` cannot use them.
 - **Other than in the C library:** foreign keys are checked unless `pragma foreign_keys = off`, and a missing parameter is an error. `begin exclusive` is `begin immediate`:
   others can read until the commit.
   When several rows of `update .. from` match, SQLite does not say which one counts, and it can be another one here.
