@@ -120,18 +120,23 @@ fn gave_up(budget: &Budget, span: Span) -> Vec<Diag> {
         budget.limit(),
         value::DEPTH_LIMIT
     );
-    let mut d = Diag::new(E_GAVE_UP, span, msg);
-    let (deep, interface, of) = &*budget.nested.borrow();
-    if *deep >= NESTED {
-        d = d.note(format!("it needs the instance of `{interface}` for a type that is nested {deep} deep: `{of}`")).note(
-            "hint: what such an instance takes grows with each level; declare a type of its own around an inner one, with its own instance"
-                .to_string(),
-        );
-    }
+    let d = deep_instance(budget, Diag::new(E_GAVE_UP, span, msg));
     vec![vow_core::diag::WHEN_IT_IS_TOO_MUCH.iter().fold(d, |d, hint| d.note(*hint))]
 }
 
-/// From how many types in each other on an instance is worth a word when the steps run out.
+/// `d`, which says that something is too much, with the instance for a deeply nested type that can be the reason.
+fn deep_instance(budget: &Budget, d: Diag) -> Diag {
+    let (deep, interface, of) = &*budget.nested.borrow();
+    if *deep < NESTED {
+        return d;
+    }
+    d.note(format!("it needs the instance of `{interface}` for a type that is nested {deep} deep: `{of}`")).note(
+        "hint: what such an instance takes grows with each level; declare a type of its own around an inner one, with its own instance"
+            .to_string(),
+    )
+}
+
+/// From how many types in each other on an instance is worth a word when something is too much.
 const NESTED: usize = 4;
 
 fn redeclared(name: &str, span: Span) -> Diag {

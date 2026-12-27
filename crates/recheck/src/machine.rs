@@ -1111,6 +1111,9 @@ impl<'g> Machine<'g> {
         Ok(r)
     }
 
+    /// Two terms as deep as a long list go through this once for each level, and a page has little stack. So this is one with `conv_in`,
+    /// and what most levels do not need is a function of its own.
+    #[inline(always)]
     fn conv_parts(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
         if self.same_call(ctx, a, b, true)? {
             return Ok(true);
@@ -1127,22 +1130,22 @@ impl<'g> Machine<'g> {
         let v0 = var(0);
         match (&*a, &*b) {
             (Term::Lam { body: b1, .. }, Term::Lam { body: b2, .. }) => {
-                return self.under(ctx, 1, |c| self.conv_in(c, b1, b2));
+                return self.conv_below(ctx, b1, b2);
             }
             (Term::Lam { body, .. }, _) => {
                 let other = app(self.shift(&b, 1)?, v0);
-                return self.under(ctx, 1, |c| self.conv_in(c, body, &other));
+                return self.conv_below(ctx, body, &other);
             }
             (_, Term::Lam { body, .. }) => {
                 let other = app(self.shift(&a, 1)?, v0);
-                return self.under(ctx, 1, |c| self.conv_in(c, &other, body));
+                return self.conv_below(ctx, &other, body);
             }
             _ => {}
         }
         if self.partial_fn(&a) || self.partial_fn(&b) {
             let x = app(self.shift(&a, 1)?, v0.clone());
             let y = app(self.shift(&b, 1)?, v0);
-            return self.under(ctx, 1, |c| self.conv_in(c, &x, &y));
+            return self.conv_below(ctx, &x, &y);
         }
         Ok(match (&*a, &*b) {
             (Term::Type { level: i, .. }, Term::Type { level: j, .. }) => i == j,
@@ -1151,7 +1154,7 @@ impl<'g> Machine<'g> {
             (Term::Str { bytes: x, .. }, Term::Str { bytes: y, .. }) => x == y,
             (Term::Float { bits: x, .. }, Term::Float { bits: y, .. }) => same_float(*x, *y),
             (Term::Pi { mult: m1, dom: d1, cod: c1, .. }, Term::Pi { mult: m2, dom: d2, cod: c2, .. }) => {
-                same_kind(*m1, *m2) && self.conv_in(ctx, d1, d2)? && self.under(ctx, 1, |c| self.conv_in(c, c1, c2))?
+                same_kind(*m1, *m2) && self.conv_in(ctx, d1, d2)? && self.conv_below(ctx, c1, c2)?
             }
             (Term::Eq { ty: t1, lhs: l1, rhs: r1, .. }, Term::Eq { ty: t2, lhs: l2, rhs: r2, .. }) => {
                 self.conv_in(ctx, t1, t2)? && self.conv_in(ctx, l1, l2)? && self.conv_in(ctx, r1, r2)?
@@ -1160,7 +1163,7 @@ impl<'g> Machine<'g> {
                 self.conv_in(ctx, t1, t2)? && self.conv_in(ctx, v1, v2)?
             }
             (Term::Let { val: v1, body: b1, .. }, Term::Let { val: v2, body: b2, .. }) => {
-                self.conv_in(ctx, v1, v2)? && self.under(ctx, 1, |c| self.conv_in(c, b1, b2))?
+                self.conv_in(ctx, v1, v2)? && self.conv_below(ctx, b1, b2)?
             }
             (
                 Term::App { .. } | Term::Var { .. } | Term::Global { .. } | Term::Match { .. } | Term::EqElim { .. } | Term::Field { .. },
@@ -1182,6 +1185,12 @@ impl<'g> Machine<'g> {
         })
     }
 
+    /// Whether `a` and `b` are equal below one more binder.
+    #[inline(never)]
+    fn conv_below(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
+        self.under(ctx, 1, |c| self.conv_in(c, a, b))
+    }
+
     /// What `t` calls and with which arguments, also where it is a lambda around the call that gets them.
     fn called(&self, t: &TermRef) -> R<(TermRef, Vec<TermRef>)> {
         let (mut head, mut args) = spine(t);
@@ -1198,6 +1207,7 @@ impl<'g> Machine<'g> {
 
     /// Whether `a` and `b` call the same function, or the same `member` of an instance, with equal arguments. Then they are equal. The body of one for
     /// a nested type has that of the next one in it, so it is only looked at when this is not enough.
+    #[inline(never)]
     fn same_call(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef, member: bool) -> R<bool> {
         let ((f, x), (g, y)) = (self.called(a)?, self.called(b)?);
         let (Term::Global { name: f, .. }, Term::Global { name: g, .. }) = (&*f, &*g) else { return Ok(false) };
@@ -1214,6 +1224,7 @@ impl<'g> Machine<'g> {
     }
 
     /// Compares two heads of neutral spines (both already in weak-head normal form).
+    #[inline(never)]
     fn conv_head(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
         Ok(match (&**a, &**b) {
             (Term::Var { idx: i, .. }, Term::Var { idx: j, .. }) => i == j,
@@ -1251,7 +1262,7 @@ impl<'g> Machine<'g> {
                 }
                 match (m1, m2) {
                     (Some(x), Some(y)) => {
-                        if !self.under(ctx, 1, |c| self.conv_in(c, &x.body, &y.body))? {
+                        if !self.conv_below(ctx, &x.body, &y.body)? {
                             return Ok(false);
                         }
                     }

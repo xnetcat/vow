@@ -440,7 +440,8 @@ impl<'g> Checker<'g> {
         }
         let message = format!("written out, the types in this declaration have more than {} parts together", crate::value::KEPT_LIMIT);
         let hint = "hint: write the declaration as several, or give a large type that comes again a name, as a data type of its own";
-        self.diags.push(Diag::new(E_TOO_LARGE, span, message).note(hint));
+        let d = crate::deep_instance(&self.ev.budget, Diag::new(E_TOO_LARGE, span, message));
+        self.diags.push(d.note(hint));
         Err(())
     }
 
