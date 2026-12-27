@@ -547,6 +547,8 @@ is. So there is nothing that looks ahead or back, and no `\1`. The first lines o
 | `regex.each_after(A, r, s, from, start, f)` | The same from the first match on that starts at byte `from` or later. |
 | `regex.each_groups(A, r, s, from, start, f)` | The same with the groups: `f(acc, s, groups)`. |
 | `regex.compile_with(p, fold, lines)` | As `compile`; with `fold` small and capital letters are the same, with `lines` a match is within one line and `^` and `$` are its ends. |
+| `regex.compile_some(p, fold, lines)` | The same without empty matches: where `p` would match nothing, its next way that takes something counts. `x*\|b` finds the `b` in `ab`. |
+| `regex.compile_letters(p, fold, lines, letters)` | `compile_with` without regard to case for more than ASCII: `letters(v, lo, hi)` adds to `v`, with `regex.add(v, a, b)`, the characters that are the same as one of `lo` to `hi`. `unicode.next_same` knows them. |
 | `regex.replace(r, s, by)`, `regex.replace_by(r, s, f)` | Replaces all matches: `by` can have `$1`, `${name}`, `$0` and `$$`; `f` appends what it wants. |
 | `regex.split(r, s)`, `regex.escape(s)` | What stands between the matches; an expression for `s` itself. |
 

@@ -35,8 +35,40 @@ They are native programs for Linux and macOS, on x86-64 and ARM64, without libra
 `vgrep` has `allow read-files environment arguments clock threads input output`, so the compiler refuses a version of it that writes files or opens connections.
 
 On Windows texts are UTF-8 for `vawk` and `vsed`, unless `LC_ALL`, `LC_CTYPE` or `LANG` says something else. A file that is written again stays
-read-only if it was; other permissions Windows does not have. `vfd` and `vgrep` look for your settings in `HOME` and `XDG_CONFIG_HOME`, which are not
+read-only if it was. `vfd` and `vgrep` look for your settings in `HOME` and `XDG_CONFIG_HOME`, which are not
 set there by themselves.
+
+## Names on a terminal
+
+A name of a file can hold what a terminal obeys: it can set its title, move the cursor or hide text. In messages, and in the names that a tool adds to what it prints on a terminal,
+each control character stands as `?`, also those from U+0080 to U+009F and bytes that are no UTF-8. In a pipe or a file such a name is what it is. Marks that turn the direction
+of the text are no control characters, and stay.
+
+What a tool prints from a file is not changed, nor is what your own program for `vjq`, `vawk` or `vsed` prints, such as `print FILENAME`; only the command `F` of `vsed` counts as a name.
+
+## Files that a tool writes again
+
+`vsed -i`, `vreplace`, `vtoml`, `vdiff --apply` and `vproto -o` make a new file beside the old one, and give it the name of the old one when it is complete. The new file has the owner, the
+group, the permissions with setuid and setgid, and the access list of the old one (the ACL of POSIX, of macOS, the DACL of Windows), and none that only its directory gives. On
+Linux and macOS it also has the extended attributes, such as the label of SELinux. It has all of that before anything is written to it.
+
+If a new file cannot have one of these, for example because the old one belongs to somebody else, the old one is written over in its place. The new content is on the disk beside it until that
+is done, for its owner alone. An interruption then can leave the old file cut off, with the whole new content beside it, and its other names have the new content, too. If the old one may not be written, or would lose setuid, setgid or a capability by that, it stays as it is, and the tool says so.
+
+What a tool reads, whose rights the new file gets and what is written over is one and the same file: another one that has its name later does not count. Before the new file takes the name, the tool looks whether that
+file is still there and nobody changed it, its rights or its owner. If not, whatever is at the name stays as it is, the tool says `changed since it was read`, and the status says
+that something failed. GNU sed replaces what is there. For a file that is written over, the tool opens it to write, looks whether it is the same, and only then cuts it off. So a link, another
+file or a pipe that somebody puts there gets nothing of the content.
+
+`vsort -o` writes into the file itself, as GNU sort does. It opens it before it reads, and empties it when everything is sorted. The result goes into that file, whatever has its name by then.
+
+What does not hold:
+
+- Between the last look and the new name there is a moment. What is put at the name then is replaced; a link itself, and not what it leads to. What somebody writes to the old file then is lost.
+- The new file has another time of making. On Windows it does not have the hidden streams and the attributes "hidden" and "system", on macOS not the flags (`chflags`).
+- On macOS an empty new file has the access list that its directory gives until the next two calls of the system have replaced it.
+- In a container, a file with several names that comes from a layer below and belongs to somebody else is refused as changed: overlayfs makes it a file of its own when it is opened to be written.
+- `>` in a program for `vawk`, and `w` in one for `vsed`, open a file by its name, as in a shell.
 
 ## The parts of a tool
 
@@ -59,4 +91,6 @@ ci/package_tools.sh x86_64-unknown-linux-musl dist # the archive of a release wi
 ```
 
 A directory without a `main.vow` is a package that tools share: `walk` has directories, globs and `.gitignore`; `posix` has the regular expressions of
-POSIX with the longest match, options as GNU programs take them, and files that get a new text in one step.
+POSIX with the longest match, options as GNU programs take them, files that get a new text in one step, and what a tool says on a terminal (`shown.vow`).
+
+`python3 ci/apps_test.py TOOL PROGRAM` compares `vjq`, `vawk`, `vsed` and `vdiff` with the programs that they are like on random work; the tests run it where these are there.

@@ -6,6 +6,8 @@
 // The text is cut into pieces, whose lines are put in order on all processors and then merged. What does not fit into the memory is sorted in parts,
 // which wait in files without a name.
 import "order.vow";
+import "pkg:posix/shown.vow";
+import "pkg:posix/stamp.vow";
 import "std/args.vow";
 import "std/env.vow";
 import "std/fs.vow";
@@ -683,14 +685,17 @@ type vsort.Job : Own {
   ),
 }
 
-proc vsort.fail(j: vsort.Job, ref what: Str, code: i64) -> vsort.Job {
+proc vsort.fail_as(j: vsort.Job, ref what: Str, why: Str) -> vsort.Job {
   if 0 < Str.len(j.fault) {
+    Str.drop(why);
     j
   } else {
-    j with {
-      fault = json.push_all(json.push_all(Str.concat(j.fault, what), ": "), io.message(code)),
-    }
+    j with { fault = json.push_all(json.push_all(Str.concat(j.fault, what), ": "), why) }
   }
+}
+
+proc vsort.fail(j: vsort.Job, ref what: Str, code: i64) -> vsort.Job {
+  vsort.fail_as(j, what, io.message(code))
 }
 
 proc vsort.fail_to(j: vsort.Job, ref output: Str, code: i64) -> vsort.Job {
@@ -896,41 +901,100 @@ proc vsort.read_all(j: vsort.Job, s: Str, h: io.Handle, ref name: Str) -> vsort.
 
 proc vsort.open(ref path: Str) -> io.Open { if path == "-" { io.stdin() } else { fs.open(path) } }
 
-// Writes the lines of `s`, and of the parts, in order to `output`, or to the standard output if that has no name.
-proc vsort.finish(j: vsort.Job, s: Str, ref output: Str) -> vsort.Job {
+// Opens the file for the result, and leaves in it what it has: it can be one of those that are read. It is opened before them and stays open, so that
+// the result goes into this file, whatever gets its name meanwhile.
+proc vsort.target(ref output: Str) -> io.Open {
+  if Str.len(output) == 0 { io.stdout() } else { fs.open_with(output, 65, 438) }
+}
+
+// Looks whether the files can be opened, before one for the result is made. A pipe is left alone: who writes to it would lose its reader.
+proc vsort.look(j: vsort.Job, ref files: vec.Vec(Str)) -> vsort.Job {
+  for path in files with j: vsort.Job = j {
+    if path == "-" || !vsort.is_good(j) {
+      j
+    } else {
+      match fs.metadata(path) {
+        error(code) => vsort.fail(j, path, code),
+        ok(kind, _, _, _) => if kind != fs.file() {
+          j
+        } else {
+          match fs.open(path) {
+            error(code) => vsort.fail(j, path, code),
+            ok(h) => {
+              io.close(h);
+              j
+            },
+          }
+        },
+      }
+    }
+  }
+}
+
+// Takes away what is in the file for the result.
+proc vsort.emptied(ref h: io.Handle) -> i64 {
+  let kind = match posix.handle_state(h) {
+    none(_) => -1,
+    state(kind, _, _, _, _, _, _) => kind,
+  };
+  if kind != fs.file() {
+    0
+  } else {
+    match fs.resize(h, 0) {
+      ok => 0,
+      error(code) => code,
+    }
+  }
+}
+
+// Whether the open input `h` with the name `path` is the open file for the result, if that has the same name.
+proc vsort.is_as_named(
+  ref h: io.Handle, ref path: Str, ref target: io.Handle, ref output: Str
+) -> Bool {
+  if path != output || path == "-" {
+    true
+  } else {
+    let a = posix.stamp(h);
+    let b = posix.stamp(target);
+    let same = posix.same_part(a, b, 0, 16);
+    Str.drop(a);
+    Str.drop(b);
+    same
+  }
+}
+
+// Writes the lines of `s`, and of the parts, in order to the open file `h`, whose name is `output`, or "" for the standard output.
+proc vsort.finish(j: vsort.Job, s: Str, h: io.Handle, ref output: Str) -> vsort.Job {
   let lines = if Str.len(s) < 16777216 { 0 } else { vsort.count(s, j.o.end, 0, Str.len(s)) };
   let whole = vec.len(j.parts) == 0 && lines <= i64.div(j.limit, 100);
   let j = if whole { j } else { vsort.spill(j, s, Str.len(s)) };
+  let code = if vsort.is_good(j) && 0 < Str.len(output) { vsort.emptied(h) } else { 0 };
+  let j = if code == 0 { j } else { vsort.fail_to(j, output, code) };
   if !vsort.is_good(j) {
+    io.close(h);
     Str.drop(s);
     j
   } else {
-    let r = match if Str.len(output) == 0 { io.stdout() } else { fs.create(output) } {
-      error(code) => vsort.fail_to(j, output, code),
-      ok(h) => {
-        let w = vsort.Out.out(h, "", 0);
-        let job(o, limit, dir, parts, most, made, fault) = j;
-        let written(w, code) = if whole {
-          vec.drain(parts, proc(h) => {
-            let _ = io.close(h);
-          });
-          vsort.Written.written(vsort.write(o, s, 0, Str.len(s), w), 0)
-        } else {
-          vsort.merged(o, vsort.sources(parts), w)
-        };
-        let j = vsort.Job.job(o, limit, dir, vec.new(), most, made, fault);
-        let j = if code == 0 { j } else { vsort.fail(j, "a part that waits in a file", code) };
-        let code = vsort.close(w);
-        if code == 0 || code == io.broken_pipe() { j } else { vsort.fail_to(j, output, code) }
-      },
+    let w = vsort.Out.out(h, "", 0);
+    let job(o, limit, dir, parts, most, made, fault) = j;
+    let written(w, code) = if whole {
+      vec.drain(parts, proc(h) => {
+        let _ = io.close(h);
+      });
+      vsort.Written.written(vsort.write(o, s, 0, Str.len(s), w), 0)
+    } else {
+      vsort.merged(o, vsort.sources(parts), w)
     };
+    let j = vsort.Job.job(o, limit, dir, vec.new(), most, made, fault);
+    let j = if code == 0 { j } else { vsort.fail(j, "a part that waits in a file", code) };
+    let code = vsort.close(w);
     Str.drop(s);
-    r
+    if code == 0 || code == io.broken_pipe() { j } else { vsort.fail_to(j, output, code) }
   }
 }
 
 proc vsort.complain(s: Str) -> i64 {
-  io.eprint_line(json.push_all("vsort: ", s));
+  posix.complain("vsort", s);
   2
 }
 
@@ -964,10 +1028,8 @@ proc vsort.check(ref o: vsort.Order, ref path: Str, loud: Bool) -> i64 {
         let bad = 0 < n && 0 <= l.end && code == 0 && (0 < r || r == 0 && o.unique);
         if bad || l.end < 0 || code != 0 || vec.len(sources) == 0 {
           if bad && loud && 0 < vec.len(sources) {
-            let line = text.slice(sources[0].s, l.at, l.end + 1);
-            let place = $"vsort: {path}:{n + 1}: disorder: {line}";
-            io.eprint_str(place);
-            Str.drop(place);
+            let line = text.slice(sources[0].s, l.at, l.end);
+            posix.complain("vsort", $"{path}:{n + 1}: disorder: {line}");
             Str.drop(line);
           }
           Str.drop(last);
@@ -1356,23 +1418,32 @@ proc main() -> i64 {
       } else {
         // At least enough for a few lines.
         let j = vsort.Job.job(o, std.max(limit, 262144), dir, vec.new(), 0, 0, "");
-        let read(j, s) = loop (i: i64 = 0, r: vsort.Read = vsort.Read.read(j, "")) -> vsort.Read
-          where 0 <= i {
-          if i < vec.len(files) && vsort.is_good(r.j) {
-            let read(j, s) = r;
-            match vsort.open(files[i]) {
-              error(code) => continue(i + 1, vsort.Read.read(vsort.fail(j, files[i], code), s)),
-              ok(h) => continue(i + 1, vsort.read_all(j, s, h, files[i])),
-            }
-          } else {
-            break(r)
-          }
-        };
-        let j = if vsort.is_good(j) {
-          vsort.finish(j, s, output)
-        } else {
-          Str.drop(s);
-          j
+        let j = if 0 < Str.len(output) { vsort.look(j, files) } else { j };
+        let j = match if vsort.is_good(j) { vsort.target(output) } else { io.Open.error(0) } {
+          error(code) => vsort.fail_to(j, output, code),
+          ok(target) => {
+            let read(j, s) = loop (i: i64 = 0, r: vsort.Read = vsort.Read.read(j, "")) -> vsort.Read
+              where 0 <= i {
+              if i < vec.len(files) && vsort.is_good(r.j) {
+                let read(j, s) = r;
+                match vsort.open(files[i]) {
+                  error(code) => continue(i + 1, vsort.Read.read(vsort.fail(j, files[i], code), s)),
+                  ok(h) => if vsort.is_as_named(h, files[i], target, output) {
+                    continue(i + 1, vsort.read_all(j, s, h, files[i]))
+                  } else {
+                    io.close(h);
+                    let r = vsort.Read.read(
+                      vsort.fail_as(j, files[i], "another file has this name now"), s
+                    );
+                    continue(i + 1, r)
+                  },
+                }
+              } else {
+                break(r)
+              }
+            };
+            vsort.finish(j, s, target, output)
+          },
         };
         let job(o, _, dir, parts, _, _, fault) = j;
         vsort.free_order(o);
