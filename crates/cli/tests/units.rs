@@ -649,3 +649,54 @@ fn a_file_is_compared_again_when_what_it_asked_about_has_changed() {
         assert!(std::fs::read(&first.0).expect("the first entry") == first.1, "the way back from {what}");
     }
 }
+
+/// The answer for a file that did not change is that of a check without a cache when lemmas are new in a file that it imports.
+#[test]
+fn a_lemma_in_a_file_that_is_kept_can_lose_a_proof() {
+    let dir = TempDir::new("units-lemmas");
+    let cache = dir.path("cache");
+    let list = |one: &str| (0..20).map(|i| one.replace('#', &i.to_string())).collect::<Vec<_>>().join(", ");
+    let copy = |f: &str| format!("fn a.{f}(a: a.Nat) -> a.Nat {{ match a {{ zero => a.Nat.zero, succ(k) => a.Nat.succ(a.{f}(k)) }} }}\n");
+    let lemma = |f: &str, to: &str| format!("fn a.f_{f}(a: a.Nat) -> Eq(a.Nat, a.f(a), {to}) {{ auto }}\n");
+    let (params, calls, plain) = (list("x#: a.Nat"), list("a.f(x#)"), list("x#"));
+    let same = lemma("same", "a");
+    // They come before `a.f_same` in the order of the names, in which `auto` takes them.
+    let three = [("a", "a.g(a)"), ("b", "a.h(a)"), ("c", "a.k(a)")].map(|(f, to)| lemma(f, to)).concat();
+    let head = format!("type a.Nat {{ zero, succ(n: a.Nat) }}\n{}", ["f", "g", "h", "k"].map(copy).concat());
+    let b = format!(
+        "import \"a.vow\";\ntype b.Many {{ many({params}) }}\nfn b.goal({params}) -> Eq(b.Many, b.Many.many({calls}), b.Many.many({plain})) {{ auto }}\nfn b.other(n: i64) -> i64 {{ n }}\n"
+    );
+    let put = |name: &str, text: &str| std::fs::write(dir.path(name), text).expect("write");
+    put("b.vow", &b);
+    put("main.vow", "import \"b.vow\";\nproc main() -> i64 { b.other(0) }\n");
+    let said = |a: &str, cache: &Path| {
+        put("a.vow", a);
+        let mut c = Command::new(vow_bin());
+        c.args(["check", "main.vow"]).current_dir(&dir.0).env(vow_cli::CACHE_DIR_VAR, cache);
+        let out = run_cmd(&mut c, Duration::from_secs(120));
+        (out.status, out.stderr)
+    };
+    let good = format!("{head}{same}");
+    let all = {
+        put("a.vow", &good);
+        counts(&dir.0, &cache)
+    };
+    for (what, a, status) in [
+        ("three lemmas", format!("{head}{three}{same}"), 1),
+        ("no lemma", head.clone(), 1),
+        ("three copies of one", format!("{head}{}{same}", ["a", "b", "c"].map(|f| lemma(f, "a.g(a)")).concat()), 0),
+    ] {
+        let warm = said(&a, &cache);
+        assert_eq!(warm.0, Some(status), "{what}: {}", warm.1);
+        assert_eq!(warm, said(&a, &dir.path(&format!("fresh-{}", what.replace(' ', "-")))), "{what}");
+        assert_eq!(said(&good, &cache).0, Some(0), "the way back from {what}");
+        assert_eq!(counts(&dir.0, &cache), (0, all.1), "and nothing is checked then");
+    }
+    // A lemma about something that `b.vow` does not ask for: nothing of it is checked. There is one entry for a text, for the lemmas
+    // that it had last, so this has a cache of its own.
+    let cache = dir.path("another");
+    put("a.vow", &good);
+    assert_eq!(counts(&dir.0, &cache), (all.1, all.1));
+    put("a.vow", &format!("{good}fn a.k_same(a: a.Nat) -> Eq(a.Nat, a.k(a), a) {{ auto }}\n"));
+    assert_eq!(counts(&dir.0, &cache), (1, all.1 + 1));
+}

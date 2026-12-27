@@ -81,9 +81,11 @@
 //! also holds a hash of the globals that the elaboration added, of their meaning and of whether
 //! they are in the file of the declaration or in that of what they are about (only there does
 //! `auto` find a lemma, and a text with values the function `D.show` of a type `D`); when it
-//! differs from what the program declares now, the entry is a miss. (A lemma that is new cannot
-//! make an accepted declaration wrong, and rejected ones are not stored.) A new function `T.free`
-//! can: a `?` that freed the parts of a `T` calls it from then on. So a declaration with a `?`
+//! differs from what the program declares now, the entry is a miss. A lemma that is new cannot
+//! make an accepted declaration wrong, but `auto` tries it within fixed limits and may miss the proof that
+//! it found before. So an entry holds what was looked for by name, too, and is a miss when something else is
+//! found now (`sought.rs`): the cache never decides whether a program is accepted. A new function `T.free`
+//! changes what a declaration means: a `?` that freed the parts of a `T` calls it from then on. So a declaration with a `?`
 //! depends on all of these functions that there are.
 //!
 //! # Robustness
@@ -100,6 +102,7 @@ mod memory;
 mod pack;
 mod ser;
 mod shelf;
+mod sought;
 mod stack;
 mod store;
 mod unit;
@@ -110,7 +113,7 @@ use std::rc::Rc;
 use vow_core::builtins::{BUILTINS, UNFOLD_SUFFIX};
 use vow_core::later::Later;
 use vow_core::{Decl, Diag, FnDecl, FnKind, Name, RecDecl, Span, Term};
-use vow_kernel::{decl_hash, sha256, Env, KERNEL_VERSION};
+use vow_kernel::{decl_hash, sha256, Env, Questions, KERNEL_VERSION};
 
 pub use key::{possible, KEY_VAR};
 pub use memory::{about, Memory};
@@ -286,6 +289,12 @@ pub struct CachedEnv {
     frees: Vec<Name>,
     /// What is known of whole files ([`unit`]).
     units: Option<Rc<Units>>,
+    /// What was declared here and passed the kernel, as a search finds it.
+    here: sought::Here,
+    /// What the check of the last declaration looked for by name, now or when its entry was written.
+    last: Questions,
+    /// The same for all declarations of each file, for its unit.
+    asked: BTreeMap<u32, Questions>,
 }
 
 /// What of `elab` can matter to those that mention it: of a proc, only its signature and whether it ends (`FnDecl::ends`, as the kernel found
@@ -337,6 +346,9 @@ impl CachedEnv {
             write: true,
             frees: Vec::new(),
             units: None,
+            here: BTreeMap::new(),
+            last: Questions::new(),
+            asked: BTreeMap::new(),
         }
     }
 
@@ -350,6 +362,18 @@ impl CachedEnv {
             None => self.check_or_load(decl),
         };
         self.frees.extend(decl.names().filter(|n| frees(n)).cloned());
+        if self.cache.is_some() || self.recall.is_some() {
+            match &result {
+                Ok(elab) => self.found_from_now_on(elab),
+                // The second checker refused what the kernel has now, and finds.
+                Err(_) if decl.names().any(|n| self.env.is_checked(n)) => self.found_from_now_on(decl),
+                Err(_) => {}
+            }
+            let last = std::mem::take(&mut self.last);
+            if self.units.is_some() {
+                sought::join(self.asked.entry(decl.span().file).or_default(), &last);
+            }
+        }
         result
     }
 
@@ -527,6 +551,13 @@ impl CachedEnv {
         Some(sha256(&b))
     }
 
+    /// What an entry of a declaration in `file` holds in place of the hash `added` of the added globals: that, and the answers to
+    /// `asked` now. `None` if something in them did not check.
+    fn found_hash(&mut self, added: Hash, file: u32, asked: &Questions) -> Option<Hash> {
+        let (answers, sure) = self.answers(asked, file, false);
+        sure.then(|| if answers == sought::NOTHING { added } else { sha256(&[added, answers].concat()) })
+    }
+
     /// [`CachedEnv::check_decl`] without the memory.
     fn check_or_load(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
         let mut dep_hashes = if self.cache.is_some() || self.recall.is_some() { self.dep_hashes(decl) } else { None };
@@ -543,7 +574,9 @@ impl CachedEnv {
             }
         }
         self.checked += 1;
-        let elab = self.env.check_decl(decl)?;
+        let checked = self.env.check_decl(decl);
+        self.last = self.env.sought();
+        let elab = checked?;
         if self.second.is_some() {
             if self.has_unverified_dep(decl) || self.has_unverified_dep(&elab) {
                 // The kernel accepted it against a dependency the second checker does not
@@ -560,15 +593,21 @@ impl CachedEnv {
             }
             self.rechecked += 1;
         }
+        let last = std::mem::take(&mut self.last);
         let added = dep_hashes.take().and_then(|ds| self.added_hash(&elab, &ds));
+        let found = added.and_then(|added| self.found_hash(added, elab.span().file, &last));
+        self.last = last;
         if added.is_some() {
             self.record(&elab);
         }
         if let (Some(cache), Some(key), Some(added)) =
-            (self.cache.as_ref().filter(|_| self.write && self.damaged().is_none()), &key, &added)
+            (self.cache.as_ref().filter(|_| self.write && self.damaged().is_none()), &key, &found)
         {
             let anchor = |s: Span| self.anchor(s);
+            let mut asked = unit::Writer::default();
+            sought::write(&self.last, &mut asked);
             let decl = on_stack_for(&elab, || ser::encode_decl(&elab, Some(&anchor)));
+            let decl = [asked.0, decl].concat();
             // The cache is an optimisation: a failed write only costs a later miss.
             self.stored += usize::from(cache.keep(key, added, &decl));
         }
@@ -610,6 +649,9 @@ impl CachedEnv {
         // A redeclaration may hit too; `assume_decl` refuses it and the kernel reports it.
         let entry = cache.entry(key)?;
         let (&added, bytes) = entry.parts()?;
+        let mut rest = unit::Reader(bytes);
+        let asked = sought::read(&mut rest)?;
+        let bytes = rest.0;
         let resolve = |name: &str| self.span_of(name);
         let (base, resolve) = (decl.span(), Some(&resolve as ser::Resolver));
         let (elab, deep) = match ser::decode_decl(bytes, base, resolve, INLINE_DEPTH) {
@@ -617,7 +659,9 @@ impl CachedEnv {
             Err(ser::Bad::TooDeep) => (stack::on_big_stack(|| ser::decode_decl(bytes, base, resolve, ser::MAX_DEPTH)).ok()?, true),
             Err(ser::Bad::Malformed) => return None,
         };
-        let fits = elab.names().eq(decl.names()) && elab.span() == decl.span() && self.added_hash(&elab, deps) == Some(added);
+        let fits = elab.names().eq(decl.names())
+            && elab.span() == decl.span()
+            && self.added_hash(&elab, deps).and_then(|a| self.found_hash(a, elab.span().file, &asked)) == Some(added);
         if fits && self.env.assume_decl(&elab).is_ok() {
             if let Some(second) = self.second.as_mut() {
                 if let Err(ds) = second.assume(&elab) {
@@ -632,6 +676,7 @@ impl CachedEnv {
                     return Some(Err(ds.collect()));
                 }
             }
+            self.last = asked;
             return Some(Ok(elab));
         }
         if deep {
@@ -737,6 +782,11 @@ pub mod testing {
         crate::key::Key::mine(std::path::Path::new(".")).expect("a key")
     }
 
+    /// Of an entry that added nothing and asked nothing.
+    fn nothing_found() -> [u8; 32] {
+        vow_kernel::sha256(&[])
+    }
+
     /// The full serialisation of `d`, spans relative to `d`'s own span.
     pub fn encode_decl(d: &Decl) -> Vec<u8> {
         crate::stack::on_big_stack(|| crate::ser::encode_decl(d, None))
@@ -750,7 +800,7 @@ pub mod testing {
     /// The bytes of an entry file holding `d`, which names no more globals than its source,
     /// under `key`.
     pub fn encode_entry(key: &[u8; 32], d: &Decl) -> Vec<u8> {
-        crate::store::encode_entry(&mine(), key, &vow_kernel::sha256(&[]), &encode_decl(d))
+        crate::store::encode_entry(&mine(), key, &nothing_found(), &[&[0; 4][..], &encode_decl(d)].concat())
     }
 
     /// The dependencies of `d` as the cache computes them (equal to `vow_kernel::deps`).
@@ -760,14 +810,16 @@ pub mod testing {
 
     /// The bytes of an entry file with an arbitrary payload in the place of a declaration.
     pub fn encode_entry_raw(key: &[u8; 32], payload: &[u8]) -> Vec<u8> {
-        crate::store::encode_entry(&mine(), key, &vow_kernel::sha256(&[]), payload)
+        crate::store::encode_entry(&mine(), key, &nothing_found(), &[&[0; 4][..], payload].concat())
     }
 
     /// The declaration in an entry file, as the loader reads it.
     pub fn decode_entry(file: &[u8], key: &[u8; 32], base: Span) -> Option<Decl> {
         crate::stack::on_big_stack(|| {
             let (_, bytes) = crate::store::decode_entry(&mine(), file, key)?;
-            crate::ser::decode_decl(bytes, base, None, crate::ser::MAX_DEPTH).ok()
+            let mut rest = crate::unit::Reader(bytes);
+            crate::sought::read(&mut rest)?;
+            crate::ser::decode_decl(rest.0, base, None, crate::ser::MAX_DEPTH).ok()
         })
     }
 

@@ -2308,7 +2308,7 @@ When neither the facts nor the laws prove a goal that is an equation of any type
 - **Cases.** An open `if` or `match` in the goal is looked at in each of its cases.
 - **Lemmas.** Of every function `f` in the goal or the facts, the lemmas `f_..` whose result is an equation are used, where a law
   may be declared (8.2). Their arguments are found by comparing a call in the result of the lemma with those that are there, or one in its
-  conditions when the result has none, and their conditions have to follow. So `a == b` gives `Eq(T, a, b)` by the `T.eq_true` of `derive (eq)` (5.8). A parameter or a field of the type `(ghost k: i64) -> p(k)` is used like a lemma. For two values of a type
+  conditions when the result has none, and their conditions have to follow. Of several that say the same, one is used. So `a == b` gives `Eq(T, a, b)` by the `T.eq_true` of `derive (eq)` (5.8). A parameter or a field of the type `(ghost k: i64) -> p(k)` is used like a lemma. For two values of a type
   `D`, or of `m.D`, the lemma `D.ext` or `m.ext` that says when they are equal is: `vec.ext` for vectors.
 - **Induction.** The body of a lemma may use the lemma for something smaller: a part of the argument that a function in its
   result recurses on, or arguments for which the measure of such a function decreases.

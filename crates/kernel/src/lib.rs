@@ -47,6 +47,7 @@ mod same;
 mod search;
 mod short;
 mod signature;
+mod sought;
 mod stack;
 mod structural;
 mod suggest;
@@ -83,6 +84,7 @@ pub use look::{Look, Shown, Variable};
 pub use passing::{passes_on, Passed};
 pub use pretty::pretty;
 pub use proofs::{Consumed, Proof, Proofs};
+pub use sought::{Asked, Questions};
 pub use stack::with_big_stack;
 
 /// The checked declarations so far. A clone shares the terms, so it costs one table.
@@ -471,7 +473,14 @@ impl Env {
     /// is a rejection, `E2038`, whatever the checker concluded; nothing evaluated after
     /// the budget ran out is ever registered.
     pub fn check_decl(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
+        self.globals.sought.take();
         stack::on_big_stack(|| self.check_decl_here(decl))
+    }
+
+    /// What the last [`Env::check_decl`] looked for by names that the declaration does not mention. Its result is good only where the
+    /// same is found.
+    pub fn sought(&self) -> Questions {
+        self.globals.sought.take()
     }
 
     /// How many steps the last declaration took, for tests.

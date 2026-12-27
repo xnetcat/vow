@@ -25,14 +25,14 @@ use std::rc::Rc;
 use vow_core::builtins::{FLOAT_PUSH, INDEXED, STD_APPEND, STD_PUSH_I64, STD_SHOW_BOOL, STR_CONCAT};
 use vow_core::later::brings;
 use vow_core::{Decl, Diag, FnDecl, Name, RecDecl, Span, Term};
-use vow_kernel::sha256;
+use vow_kernel::{sha256, Questions};
 
 use crate::{on_stack_for, ser, stack, CachedEnv, Hash, Sem, INLINE_DEPTH};
 
 /// What the kernel adds to a name to look for another one that no declaration mentions: the laws of
 /// `auto` (LANGUAGE.md 8.2), which are `f_nonneg`, or `f_g` for `f(g(..))`, `D.ext` and the functions that
-/// `$"..{x}.."` finds by a type (3.7), and `f.says`, the message of the condition `f`. With those that `a[i]` finds, all of them are called laws here.
-const BEHIND_A_TYPE: [&str; 3] = [".len_nonneg", ".show", ".says"];
+/// `$"..{x}.."` and `a == b` find by a type (3.7), and `f.says`, the message of the condition `f`. With those that `a[i]` finds, all of them are called laws here.
+const BEHIND_A_TYPE: [&str; 4] = [".len_nonneg", ".show", ".says", ".eq"];
 const EXT: &str = ".ext";
 const BY_TYPE: [&str; 5] = [STD_PUSH_I64, STD_APPEND, STD_SHOW_BOOL, FLOAT_PUSH, STR_CONCAT];
 
@@ -98,9 +98,9 @@ struct Kept {
 #[derive(Clone)]
 enum Outcome {
     /// It checked: its elaborated form, the globals that its elaboration added, which
-    /// must still have the revisions that `added` is the hash of, and its semantic hash,
+    /// must still have the revisions that `added` is the hash of, with the answers to what it asked, and its semantic hash,
     /// unless something it depends on failed.
-    Checked { elab: Rc<[u8]>, names: Rc<[Name]>, added: Hash, sem: Option<Hash> },
+    Checked { elab: Rc<[u8]>, names: Rc<[Name]>, asked: Rc<Questions>, added: Hash, sem: Option<Hash> },
     /// It failed: the diagnostics relative to its position, the laws there were, and the names
     /// that the kernel registered by their signatures: of a group, those whose signature is right.
     Failed { diags: Rc<[Diag]>, laws: Hash, registered: Rc<[Name]> },
@@ -132,7 +132,9 @@ impl Memory {
         store.clock += 1;
         let size = 200
             + match &outcome {
-                Outcome::Checked { elab, names, .. } => elab.len() + 40 * names.len(),
+                Outcome::Checked { elab, names, asked, .. } => {
+                    elab.len() + 40 * names.len() + asked.values().map(|a| 100 + 50 * a.names.len()).sum::<usize>()
+                }
                 Outcome::Failed { diags, .. } => {
                     diags.iter().map(|d| 100 + d.message.len() + d.notes.iter().map(|n| 24 + n.len()).sum::<usize>()).sum()
                 }
@@ -168,6 +170,13 @@ pub(crate) struct Recall {
     files: HashMap<Name, u32>,
     /// The declarations that `auto` can find by their name: the file and the text of each, and what `beside` says.
     laws: Vec<(Name, u32, Hash, Option<Vec<u8>>)>,
+}
+
+impl Recall {
+    /// The file of the declaration that has `name`.
+    pub(crate) fn file(&self, name: &str) -> Option<u32> {
+        self.files.get(name).copied()
+    }
 }
 
 /// Appends `h` and what it belongs to.
@@ -293,6 +302,9 @@ impl CachedEnv {
             write: self.write,
             frees: self.frees.clone(),
             units: self.units.clone(),
+            here: self.here.clone(),
+            last: self.last.clone(),
+            asked: self.asked.clone(),
         })
     }
 
@@ -304,7 +316,7 @@ impl CachedEnv {
 
     /// The revision of `name` for the keys of the memory, and whether that is its semantic
     /// hash. A name that nothing declares has one too.
-    fn revision(&mut self, name: &str) -> (Hash, bool) {
+    pub(crate) fn revision(&mut self, name: &str) -> (Hash, bool) {
         if let Some(h) = self.recall.as_ref().and_then(|r| r.unsure.get(name)) {
             return (*h, false);
         }
@@ -326,9 +338,10 @@ impl CachedEnv {
         (sha256(&b), sure)
     }
 
-    /// The hash of the revisions of `names`, which the elaboration of `decl` added, and of where they are.
-    fn added(&mut self, names: &[Name], decl: &Decl) -> Option<Hash> {
+    /// The hash of the revisions of `names`, which the elaboration of `decl` added, of where they are, and of the answers to `asked`.
+    fn added(&mut self, names: &[Name], asked: &Questions, decl: &Decl) -> Option<Hash> {
         let mut b = self.revisions(names).0.to_vec();
+        b.extend(self.answers(asked, decl.span().file, false).0);
         for n in names {
             b.extend(self.law_place(n, decl.span().file)?);
         }
@@ -352,10 +365,11 @@ impl CachedEnv {
         let Some(memory) = self.recall.as_ref().map(|r| r.memory.clone()) else { return self.check_or_load(decl) };
 
         match memory.get(&key) {
-            Some(Outcome::Checked { elab, names: added_names, added, sem }) => {
-                if self.added(&added_names, decl) == Some(added) {
+            Some(Outcome::Checked { elab, names: added_names, asked, added, sem }) => {
+                if self.added(&added_names, &asked, decl) == Some(added) {
                     if let Some(elab) = self.take_over(decl, &elab, sem) {
                         self.know(decl, text, if sem.is_some() { None } else { Some((decl.clone(), key)) });
+                        self.last = (*asked).clone();
                         return Ok(elab);
                     }
                 }
@@ -375,11 +389,12 @@ impl CachedEnv {
                 let mut added_names = ser::deps(elab);
                 added_names.retain(|n| names.binary_search(n).is_err());
                 let sem = if sure { self.dep_hash(decl.name()) } else { None };
-                let added = self.added(&added_names, decl);
+                let asked = Rc::new(self.last.clone());
+                let added = self.added(&added_names, &asked, decl);
                 let anchor = |s: Span| self.anchor(s);
                 let bytes = on_stack_for(elab, || ser::encode_decl(elab, Some(&anchor)));
                 if let Some(added) = added {
-                    memory.put(key, Outcome::Checked { elab: bytes.into(), names: added_names.into(), added, sem });
+                    memory.put(key, Outcome::Checked { elab: bytes.into(), names: added_names.into(), asked, added, sem });
                 }
                 if !sure {
                     self.unsure(decl, key);
@@ -495,7 +510,9 @@ impl CachedEnv {
         let Some(r) = &mut self.recall else { return };
         let declared_there = |n: &str| decl.names().any(|own| &**own == n) || r.texts.contains_key(n) || self.env.global_type(n).is_some();
         let is_law = |n: &str| about(n).any(declared_there) || BY_TYPE.contains(&n) || INDEXED.iter().any(|(_, f)| *f == n);
-        let laws: Vec<Name> = decl.names().filter(|n| is_law(n)).cloned().collect();
+        // A member of an instance is found by the type, too.
+        let of_instance = |n: &str| decl.fns().any(|f| *f.name == *n && f.member.as_ref().is_some_and(|m| m.of.is_some()));
+        let laws: Vec<Name> = decl.names().filter(|n| is_law(n) || of_instance(n)).cloned().collect();
         let file = decl.span().file;
         for n in brings(decl) {
             r.files.insert(n, file);

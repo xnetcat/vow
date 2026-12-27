@@ -4,10 +4,10 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 12,119 lines | accept a false proof, if the second checker does too |
-| the search for proofs, in `crates/kernel` too (not trusted) | 2,621 lines | miss a proof; the kernel and the second checker check each proof that it finds |
+| `crates/kernel`, the type checker | 12,185 lines | accept a false proof, if the second checker does too |
+| the search for proofs, in `crates/kernel` too (not trusted) | 2,637 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 444 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
-| `crates/recheck`, the second checker | 9,503 lines | written separately; it checks every declaration that the first one accepts |
+| `crates/recheck`, the second checker | 9,504 lines | written separately; it checks every declaration that the first one accepts |
 | `crates/arith`, the solver behind `auto` | 3,560 lines | accept a false fact; both checkers use it |
 | `crates/linear`, ownership | 1,555 lines | use after free, double free, a leak, if the second ownership checker does too |
 | the second ownership checker, in `crates/recheck` too | 1,331 lines | nothing alone; both have to accept a program |
@@ -60,6 +60,9 @@ Also trusted:
 - **What a `proc` does is not part of its meaning, but for whether it ends.** A proc never computes in a type, so a declaration that calls one depends on its type, and on what
   the kernel found in its body about its end ([`LANGUAGE.md`](LANGUAGE.md) 5.12): `ends`, `forever` or nothing. Both checkers keep to that; if
   one did not, a change in the body of a proc could go unnoticed by its callers.
+- **What `auto` looked for by name is part of an entry.** It tries the lemmas `f_..` about a function `f` of its goal within fixed limits, so a new one can make it miss a proof
+  that it found before. An entry of a declaration or a file has the names it asked for and the hash of what was found: which lemmas there are, and what they state. When
+  that is different now, the entry does not count, and what you see is what an empty cache gives.
 - **Files are compared by their SHA-256**, not by their times. The hash is of the text that was checked, also when the file changes during the run.
 - **Only what you wrote counts.** Each entry has a code (HMAC-SHA256) that is made with a key of yours: 32 random bytes in a file that only you can read, outside of
   every project. A `.vow-cache` that came with a cloned repository or an archive was written with another key, so nothing in it is used, and your own entries take its

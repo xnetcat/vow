@@ -14,3 +14,8 @@
 - The second checker refused `e18(0) == 262144`, where each `e` calls the one before it twice, with `E2690`. When a computation nests too deep it now computes numbers before the call that they are for.
   Where the limit is still reached, the message says what to do.
 - **The statement of a declaration is compared with its file however long it is.** One with more than 20,000 operators was listed as not compared.
+- **What `vow check` says about a file does not depend on the cache.** `auto` tries the lemmas `f_..` about a function `f` of its goal, up to 64 uses, so three new ones can use up the search
+  before it comes to the one that it needs. The entry of the time before was still taken then: the program passed on one machine and was `E2034` with an empty cache, for example in CI. An entry now holds what
+  was looked for by name, and counts only while the same is found. It was sound before, too: both checkers had checked that proof.
+- `auto` tries one of several lemmas that say the same. Copies used up its search.
+- An editor went on showing that `a == b` or `Rank.le(a, b)` has no function after `T.eq` or the instance was written in front of it.

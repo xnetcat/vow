@@ -2,7 +2,7 @@
 //!
 //! A file is `MAGIC`, then the payload, then the code of both that only the user's key makes (`key.rs`). The payload is
 //! the entry's key, the hash of the globals that elaboration added (see
-//! `CachedEnv::added_hash`) and the serialised elaborated declaration, so a file renamed
+//! `CachedEnv::added_hash`) and of what was found by name, the questions for that (`sought.rs`) and the serialised elaborated declaration, so a file renamed
 //! or copied under another key's name is rejected. Files are written under a unique
 //! temporary name in the same directory and renamed into place, so a reader sees either
 //! no file or a complete one; a file torn by a crash (rename without a data sync) fails
@@ -22,7 +22,7 @@ use crate::shelf;
 /// The number of the entry format and of how keys are made: a change of either is a new one.
 macro_rules! format_number {
     () => {
-        "21"
+        "22"
     };
 }
 
