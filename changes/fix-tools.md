@@ -15,3 +15,5 @@
   `vow.pkg`. A build now proves from the commit that the files are its own. Packages that an earlier version fetched have to be fetched once more: `vow fetch`.
 - A small git repository could make `vow fetch` take all memory, and a server could send without end, or nothing at all. All are given up early.
 - `vow fetch` took a package with two paths that differ only in their capitals, which no build on Windows or macOS could use. It is refused everywhere.
+- `install.ps1` stopped with "used by another process" when Windows or a virus scanner still had the new `vow.exe` open. It now tries again for five seconds;
+  the old version stays when that is not enough.
