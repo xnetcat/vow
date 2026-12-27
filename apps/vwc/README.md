@@ -13,7 +13,7 @@ What is different from `wc`:
 
 ## Speed
 
-The files are made by `apps/walk/generate.py`; `python3 apps/bench.py --size 50 vwc` prints these tables. Medians of three runs on 8 threads of a virtual machine with
+Measured on 26 December 2026. The files are made by `apps/walk/generate.py`; `python3 apps/bench.py --size 50 vwc` prints these tables. Medians of three runs on 8 threads of a virtual machine with
 other work on it, so the instructions say more than the times.
 
 ### A file of 109 MB

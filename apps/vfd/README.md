@@ -33,7 +33,7 @@ What is different from fd:
 
 ## Speed
 
-`python3 apps/bench.py --runs 5 vfd` makes the files and prints this table: medians of 5 runs on 8 threads of a virtual machine with other work on it. `find` has no rules of `.gitignore`
+Measured on 26 December 2026. `python3 apps/bench.py --runs 5 vfd` makes the files and prints this table: medians of 5 runs on 8 threads of a virtual machine with other work on it. `find` has no rules of `.gitignore`
 and prints the directory itself, too, so its output is not the same.
 
 ### A directory with 100,000 files

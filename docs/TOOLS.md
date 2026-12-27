@@ -65,7 +65,7 @@ A test that reads files, starts threads or can have a hash in its hands always r
 | `always` | what is in `because` can make it end differently each time: a word of `vow effects`, `hashes`, or `system` |
 | `asked` | `--rerun`, `--no-cache`, `--replay` or `--schedules` asked for it |
 
-The site of Vow is the largest package here: 3700 lines, 1770 declarations with those of the library, 26 tests, of which 9 read files. On a machine with
+Measured on 26 December 2026 on the site of Vow, the largest package here, then 3700 lines, 1770 declarations with those of the library and 26 tests, of which 9 read files. On a machine with
 8 threads that had other work to do, medians of 5 runs of the first and 3 of the second:
 
 | | `vow check build.vow` | `vow test tests.vow` |
@@ -212,8 +212,19 @@ A block that begins with ```` ```vow ```` is an example, and `vow doc` tries it.
 declarations in it, it is a program of its own; it has to check, its `main` runs, and a block ```` ```text ```` behind it is what it prints. An example that does not hold is [`E5101`](LANGUAGE.md#11-diagnostics) at its place in the
 comment, and nothing is written. `vow doc --check` only checks and tries, for a CI job.
 
+An example is run only if it does nothing outside of its own process: it can print, read a clock, start threads. One that reaches files, the network, the environment, other programs or C
+([the words of `vow effects`](LANGUAGE.md#44-what-a-program-reaches)), or that rests on an `axiom` of the project, is checked and not run, so that whoever makes the pages of a strange project runs nothing that touches
+their files:
+
+```text
+$ vow doc notes.vow --check
+2 declarations in 1 files, 0 of them without a comment; 1 example was tried; 1 was only checked, because it reaches write-files: `--run-examples` runs it, too
+```
+
+`vow doc --run-examples` runs all of them, with your rights. [What is trusted](TRUST.md#which-commands-run-a-program) lists the commands that run what is in a project.
+
 The pages work from a disk and load nothing from elsewhere; `/` goes to the search. `--markdown` writes Markdown. `-o DIR` names another directory than `doc`. What an earlier run wrote is replaced, and a directory with other files is left alone.
-`--json` also prints `{"ok", "title", "examples", "modules": [{"name", "file", "comment", "declarations": [{"name", "kind", "line", "signature", "comment", "derived", "laws", "axioms", "built_in_laws", "reaches"}]}]}`;
+`--json` also prints `{"ok", "title", "examples", "examples_not_run": [{"file", "line", "reaches"}], "modules": [{"name", "file", "comment", "declarations": [{"name", "kind", "line", "signature", "comment", "derived", "laws", "axioms", "built_in_laws", "reaches"}]}]}`;
 `kind` is `type`, `fn`, `proc`, `law`, `axiom` or `service`.
 
 ## Where the time goes
@@ -340,7 +351,7 @@ cannot be read, or there are more than 5000 entries, it is the same. `--rule` wi
 `--json` prints `{"ok", "diagnostics", "findings": [{"rule", "message", "file", "line", "col", "end_line", "end_col", "notes", "fix"}], "fixed": [{"file", "fixes"}]}`. `fix` is `null` or
 `{"title", "edits": [{"line", "col", "end_line", "end_col", "text"}]}`. When a file does not check, `diagnostics` has the errors as in `vow check --json`.
 
-Trying takes time: 0.1 s for the file above, 2 s for `std/html.vow` with 1365 lines, and 48 s for `std/ui.vow` with 1219, where one long proc has conditions that `auto` needs seconds
+Trying takes time. On 26 December 2026 it took 0.1 s for the file above, 2 s for `std/html.vow`, then 1365 lines, and 48 s for `std/ui.vow`, then 1219, where one long proc has conditions that `auto` needs seconds
 for (a machine with 8 threads, half of which `vow lint` uses, that had other work to do).
 
 ## A program from an address

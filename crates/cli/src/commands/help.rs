@@ -39,8 +39,10 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--stack", "--stack       say how much stack each thread needs, and which recursion has no bound"),
     ("--waits", "--waits       say where threads wait for each other without an order, so that they could do it in a circle"),
     ("--most", "--most BYTES  with --stack: more than that, as in 65536 or 64K, is an error"),
-    ("--no-opt", "--no-opt      do not optimise the generated code"),
+    ("--no-opt", "--no-opt      do not optimise the generated code; that for x86-64 is not compared with the program then (E4120)"),
     ("--no-simd", "--no-simd     use no vector instructions: for WebAssembly engines without simd128"),
+    ("--no-validate", "--no-validate do not compare the machine code with the program (E4120)"),
+    ("--counts", "--counts      also print how much of the machine code was compared with the program, and what was not"),
     (
         "--cpu",
         "--cpu C       for x86-64: use the instructions of processor C everywhere, `native` for this machine's or `avx2`.
@@ -108,6 +110,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ("pages", "-o DIR        the directory to write to, not `doc`; one with files that are not from `vow doc` is left alone"),
     ("--markdown", "--markdown    write Markdown and no web pages"),
     ("tries", "--check       write nothing: only check the files and try the examples"),
+    ("--run-examples", "--run-examples   run every example, also one that does something outside of its process: only for a project that you trust"),
     ("symbols", "--symbols     for Linux: with the names of the functions and the lines of their declarations, for perf and gdb"),
     ("--heap", "--heap        count what each function allocates; the program is then built without optimisation"),
     ("profiled", "--seconds S   stop the program after this time, for one that does not end by itself (Ctrl-C does it, too)"),
@@ -120,34 +123,35 @@ const OPTIONS: &[(&str, &str)] = &[
 ];
 
 /// Those that the overview explains.
-const COMMON: &[&str] = &["--json", "--no-cache", "--no-recheck", "--no-opt", "--no-simd", "--cpu", "--target", "--threads", "web", "--"];
+const COMMON: &[&str] =
+    &["--json", "--no-cache", "--no-recheck", "--no-opt", "--no-simd", "--no-validate", "--cpu", "--target", "--threads", "web", "--"];
 
 pub const ALL: &[Command] = &[
     Command {
         name: "check",
-        usage: "  vow check FILE [--window] [--ends] [--waits] [--stack [--most BYTES]] [--json] [--watch] [--no-cache] [--no-recheck]",
-        about: "Checks a program and builds nothing. FILE is its root file; the files it imports are loaded with it.
+        usage: "  vow check FILE|URL [--window] [--ends] [--waits] [--stack [--most BYTES]] [--json] [--watch] [--no-cache] [--no-recheck]",
+        about: "Checks a program and builds nothing. FILE is its root file; the files it imports are loaded with it. URL is as for `vow run`.
 Exit status: 0 it is right, 1 diagnostics, 2 usage or IO error.",
         options: &["--window", "--ends", "--waits", "--stack", "--most", "--json", "--watch", "--no-cache", "--no-recheck"],
         example: "vow check prog.vow",
     },
     Command {
         name: "build",
-        usage: "  vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64|windows-x86_64] [-o OUT] [--window] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols]
+        usage: "  vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64|windows-x86_64] [-o OUT] [--window] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--no-validate] [--counts] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols]
   vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [..]
   vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [..]",
         about: "Checks a program and writes an executable, a library for C, a WebAssembly module or a page.
 Exit status: 0 written, 1 diagnostics, 2 usage or IO error.",
-        options: &["--target", "-o", "--emit", "web", "--window", "--loader", "--threads", "--small", "--stoppable", "symbols", "--no-opt", "--no-simd", "--cpu", "--json", "--no-cache", "--no-recheck"],
+        options: &["--target", "-o", "--emit", "web", "--window", "--loader", "--threads", "--small", "--stoppable", "symbols", "--no-opt", "--no-simd", "--no-validate", "--counts", "--cpu", "--json", "--no-cache", "--no-recheck"],
         example: "vow build prog.vow -o prog",
     },
     Command {
         name: "run",
-        usage: "  vow run FILE|URL [--window] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--cpu native|avx2] [-- ARG...]",
+        usage: "  vow run FILE|URL [--window] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--no-validate] [--cpu native|avx2] [-- ARG...]",
         about: "Checks a program, builds it for this machine and starts it. URL is a program of one file at https://.. and may end in
 `#sha256=` and the digest that it must have; what it can reach of the system is said before it starts, as `vow effects` does.
 Exit status: that of the program (main's result, low 8 bits), 125 if it does not check or build, 126 if FILE cannot be read or the executable cannot be written or started.",
-        options: &["--", "--window", "--no-opt", "--no-simd", "--cpu", "--no-cache", "--no-recheck"],
+        options: &["--", "--window", "--no-opt", "--no-simd", "--no-validate", "--cpu", "--no-cache", "--no-recheck"],
         example: "vow run prog.vow -- input.txt",
     },
     Command {
@@ -176,7 +180,7 @@ program, tests, .gitignore, and AGENTS.md with CLAUDE.md, which tell coding agen
         name: "test",
         usage: "  vow test [FILE...] [--filter TEXT] [--exact] [--json] [--timeout SECONDS] [--memory MIB] [--jobs N]
            [--cases N] [--seed N] [--shrink SECONDS] [--replay CHOICES]
-           [--schedules N] [--order ORDER] [--rerun] [--watch] [--no-cache] [--no-recheck] [--no-opt]",
+           [--schedules N] [--order ORDER] [--rerun] [--watch] [--no-cache] [--no-recheck] [--no-opt] [--no-validate]",
         about: "Runs every `proc test.NAME(..) -> Bool` of the files, without files those of the package here, each in a process of its
 own. `true` passes. One with parameters has to hold for all values: it runs with many, and the smallest that fail are printed.
 With --schedules one with threads runs in many orders of them, and the simplest that fails is told step by step.
@@ -184,7 +188,7 @@ One that passed and cannot end otherwise is not run again, and the output says w
 Exit status: 0 all passed, 1 one failed or a file does not check,
 2 usage or IO error.",
         options: &[
-            "--filter", "--exact", "--timeout", "--memory", "--jobs", "--cases", "--seed", "--shrink", "--replay", "--schedules", "--order", "--rerun", "--watch", "--json", "--no-cache", "--no-recheck", "--no-opt",
+            "--filter", "--exact", "--timeout", "--memory", "--jobs", "--cases", "--seed", "--shrink", "--replay", "--schedules", "--order", "--rerun", "--watch", "--json", "--no-cache", "--no-recheck", "--no-opt", "--no-validate",
         ],
         example: "vow test --filter parse",
     },
@@ -212,12 +216,13 @@ file does not check, 2 usage or IO error.",
     },
     Command {
         name: "doc",
-        usage: "  vow doc [FILE...] [-o DIR] [--markdown] [--check] [--json] [--no-cache]",
+        usage: "  vow doc [FILE...] [-o DIR] [--markdown] [--check] [--run-examples] [--json] [--no-cache]",
         about: "Writes the documentation of the files, without files that of the package here: each declaration with its comment, the laws that
 are proved about it, what it assumes and what it reaches of the system, with links and a search. FILE may be a module of the library,
 such as std/vec.vow, and `std` is all of it. A block ```vow in a comment is an example: it is run, and has to be true.
+One that reaches files, the network, the environment, other programs or C is only checked, unless --run-examples is given.
 Exit status: 0 written, 1 a file does not check or an example does not hold, 2 usage or IO error.",
-        options: &["pages", "--markdown", "tries", "--json", "--no-cache"],
+        options: &["pages", "--markdown", "tries", "--run-examples", "--json", "--no-cache"],
         example: "vow doc -o out/doc",
     },
     Command {

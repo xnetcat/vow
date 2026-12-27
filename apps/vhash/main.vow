@@ -2,6 +2,7 @@
 // cksum.
 import "pkg:posix/files.vow";
 import "pkg:posix/options.vow";
+import "pkg:posix/shown.vow";
 import "std/blake3.vow";
 import "std/crypto/sha2.vow";
 import "std/encoding.vow";
@@ -176,7 +177,7 @@ proc vhash.shown(ref name: Str) -> Str {
   if plain { Str.clone(name) } else { Str.push(vhash.push_escaped("'", name, 0), '\'') }
 }
 
-proc vhash.complain(s: Str) { io.eprint_line(std.append("vhash: ", s)) }
+proc vhash.complain(s: Str) { posix.complain("vhash", s) }
 
 proc vhash.failed(ref name: Str, code: i64) {
   let shown = vhash.shown(name);
@@ -188,7 +189,7 @@ proc vhash.failed(ref name: Str, code: i64) {
 
 // ----- Printing sums -----
 
-type vhash.How { how(kind: i64, length: i64, tag: Bool, zero: Bool) }
+type vhash.How { how(kind: i64, length: i64, tag: Bool, zero: Bool, screen: Bool) }
 
 fn vhash.push_line(out: Str, ref name: Str, ref hex: Str, how: vhash.How) -> Str {
   let odd = !how.zero && vhash.is_odd(name, 0);
@@ -198,7 +199,14 @@ fn vhash.push_line(out: Str, ref name: Str, ref hex: Str, how: vhash.How) -> Str
   } else {
     Str.concat(Str.concat(out, hex), "  ")
   };
-  let out = if odd { vhash.push_escaped(out, name, 0) } else { Str.concat(out, name) };
+  let out = if odd {
+    let s = vhash.push_escaped("", name, 0);
+    let out = posix.push_name(out, s, how.screen);
+    let _ = Str.drop(s);
+    out
+  } else {
+    posix.push_name(out, name, how.screen)
+  };
   let out = if how.tag { Str.concat(Str.concat(out, ") = "), hex) } else { out };
   text.push_byte(out, if how.zero { 0 } else { '\n' })
 }
@@ -584,7 +592,8 @@ proc main() -> i64 {
           if good { 0 } else { 1 }
         } else {
           let how = vhash.How.how(
-            std.max(kind, 0), length, has("tag") && !has("untagged"), has("z")
+            std.max(kind, 0), length, has("tag") && !has("untagged"), has("z"),
+            !has("z") && posix.on_screen()
           );
           vec.free_all(options, posix.Option.free);
           vhash.print(rest, how)

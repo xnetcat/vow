@@ -139,7 +139,7 @@
   <div class="title"><h2>Speed</h2><p>Proofs are gone from the finished program, and so are the checks they replace. The ropes are processor cycles; C from <code>clang -O3</code> is 1.</p></div>
   <div class="bar"><div class="tabs" role="group" aria-label="Where it runs"><button type="button" data-on="x86" aria-pressed="true">x86-64</button><button type="button" data-on="arm" aria-pressed="false">ARM64</button><button type="button" data-on="wasm" aria-pressed="false">WebAssembly</button></div>
     <label class="choose">Program <select aria-label="Program"><option>Mean of all 17</option></select></label></div>
-  <figure><div class="stage full"><canvas aria-hidden="true"></canvas></div><figcaption>The geometric mean of 17 programs. Shorter is faster. On an AMD EPYC, against clang -O3. Tuned by hand means another algorithm or vector instructions; in Vow every proof is still checked.</figcaption></figure>
+  <figure><div class="stage full"><canvas aria-hidden="true"></canvas></div><figcaption>The geometric mean of 17 programs. Shorter is faster. Against clang -O3, measured on 23 to 25 December 2026; x86-64 on an AMD EPYC. Tuned by hand means another algorithm or vector instructions; in Vow every proof is still checked.</figcaption></figure>
   <details><summary>All programs as a table</summary><div class="scroll"></div></details>
 </section>
 

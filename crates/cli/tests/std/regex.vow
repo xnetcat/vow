@@ -960,3 +960,61 @@ proc test.lines() -> Bool {
     && is(lines("\\W", "\n \n-"), " |-|")
     && is(lines("a[\\n]", ""), "bad 4 there is no line feed in a line")
 }
+
+fn push_ends(out: Str, ref g: vec.Vec(i64), i: i64) -> Str where 0 <= i decreases vec.len(g) - i {
+  if i < vec.len(g) && i < 4 {
+    push_ends(Str.push(std.push_i64(out, g[i]), if i == 1 { '|' } else { ' ' }), g, i + 1)
+  } else {
+    out
+  }
+}
+
+// Without empty matches: where each match and its first group begin and end. jq 1.7 says the same of these with the flags `gn`.
+proc some_of(ref p: Str, ref s: Str) -> Str {
+  match regex.compile_some(p, false, false) {
+    bad(_, why) => why,
+    ok(r) => {
+      let out = regex.each_groups(r, s, 0, "", fn(out: Str, ref s: Str, ref g) => {
+        let out = push_ends(out, g, 0);
+        regex.On.on(out, if 1 < vec.len(g) { g[1] } else { -1 })
+      });
+      let ok = regex.is_match(r, s) == (0 < Str.len(out));
+      regex.free(r);
+      if ok { out } else { Str.concat(out, "is_match") }
+    },
+  }
+}
+proc test.no_empty_match() -> Bool {
+  is(some_of("b*", "aabbab"), "2 4|5 6|") && is(some_of("x*|b", "aabbab"), "2 3|3 4|5 6|")
+    && is(some_of("b*?", "abb"), "1 2|2 3|") && is(some_of("(a??)b??", "ab"), "0 1|0 1 1 2|1 1 ")
+    && is(some_of("", "ab"), "") && is(some_of("^|$|\\b", "a b"), "")
+    && is(some_of("(x)?b?", "abxb"), "1 2|-1 -1 2 4|2 3 ") && is(some_of("ab|", "ab"), "0 2|")
+    && is(some_of("\\b(|b+)\\b", "a bb"), "2 4|2 4 ")
+  // About a repetition of what can be nothing jq says something else.
+  && is(some_of("(a*)*", "baab"), "1 3|1 3 ") && is(some_of("(|a)+", "aa"), "0 2|1 2 ")
+}
+
+// Letters beyond ASCII without regard to case, here only É and é.
+fn both_e(v: vec.Vec(regex.Range), lo: i64, hi: i64) -> vec.Vec(regex.Range) {
+  let v = if lo <= 201 && 201 <= hi { regex.add(v, 233, 233) } else { v };
+  if lo <= 233 && 233 <= hi { regex.add(v, 201, 201) } else { v }
+}
+proc finds_letter(ref p: Str, fold: Bool, ref s: Str) -> Bool {
+  match regex.compile_letters(p, fold, false, both_e) {
+    bad(_, why) => {
+      Str.drop(why);
+      false
+    },
+    ok(r) => {
+      let found = regex.is_match(r, s);
+      regex.free(r);
+      found
+    },
+  }
+}
+proc test.more_letters() -> Bool {
+  finds_letter("^é$", true, "É") && finds_letter("^\\x{c9}$", true, "é")
+    && finds_letter("^[à-ê]$", true, "É") && !finds_letter("[^é]", true, "Éé")
+    && finds_letter("(?i:É)", false, "é") && finds_letter("^CAFÉ$", true, "café")
+    && !finds_letter("é", false, "É") && !finds_letter("ü", true, "Ü")
+}

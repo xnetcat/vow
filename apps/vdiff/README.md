@@ -23,8 +23,9 @@ of context less (`--fuzz N`), as `patch` does and with the same messages. `--rev
 `--strip N` leaves out the first N directories of the names; without it, `a/` and `b/` of git go.
 
 The new texts are written beside the files and to the disk before the first one gets its name. If one hunk does not fit, no file is changed. If it is stopped
-between two files, each file has its old text or its new one. A new file is empty for a moment: if it is stopped then, an empty file stays. The permissions, the owner and the group stay. A name that is absolute, leads out of the directory with `..`, is a link or goes
+between two files, each file has its old text or its new one; one that has to be written over can be cut off, with its whole new text beside it. A new file is empty for a moment: if it is stopped then, an empty file stays. The owner and the rights stay ([more](../README.md#files-that-a-tool-writes-again)). A name that is absolute, leads out of the directory with `..`, is a link or goes
 through one, or is no regular file is refused. Parts for the same file under two spellings, `f` and `./f`, are done one after the other.
+A file that somebody changes after it was read stays as it is.
 Of the patches of git it does empty files that come or go, and changes of the permissions, too.
 
 What is different from GNU diff and patch:
@@ -41,7 +42,7 @@ What is different from GNU diff and patch:
 
 ## Speed
 
-`python3 apps/bench.py --runs 3 --size 25 vdiff` prints this table: medians of three runs on a virtual machine with much other work on it, so the
+Measured on 26 December 2026. `python3 apps/bench.py --runs 3 --size 25 vdiff` prints this table: medians of three runs on a virtual machine with much other work on it, so the
 instructions say more than the times. The time of vdiff in the kernel is that for memory: it asks for pages of 2 MB, and this machine has few of them free.
 
 ### A file of 25 MB with 500,000 lines

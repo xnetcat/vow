@@ -49,10 +49,12 @@ const CHANNEL: i64 = 16;
 const EVENT: i64 = 24;
 const ENTRY_BYTES: i64 = 32;
 
-/// `POLLIN` and `POLLOUT`, `O_CLOEXEC`.
+/// `POLLIN` and `POLLOUT`, `O_CLOEXEC`, `O_NONBLOCK`. The last says that no other program gets the pipe: Windows then makes one that a thread can
+/// wait for together with a socket.
 const IN: i64 = 1;
 const OUT: i64 = 4;
 const CLOEXEC: i64 = 0o2_000_000;
+const NONBLOCK: i64 = 0o4_000;
 /// `-EINTR`: a signal came, and nothing else happened.
 const INTERRUPTED: i64 = -4;
 /// The longest that `poll` waits at a time, in milliseconds.
@@ -375,8 +377,9 @@ impl FnTable {
                     if_(lt(prim(PrimOp::Or, vec![a, b]), int(0)), bad, good, Ty::I64)
                 })
             });
-            let make =
-                fb.let_(Ty::I64, sys(SysOp::Pipe, vec![at(&s, PIPE), int(CLOEXEC)]), |_, r| if_(lt(r.clone(), int(0)), r, keep, Ty::I64));
+            let make = fb.let_(Ty::I64, sys(SysOp::Pipe, vec![at(&s, PIPE), int(CLOEXEC | NONBLOCK)]), |_, r| {
+                if_(lt(r.clone(), int(0)), r, keep, Ty::I64)
+            });
             let some = ne0(field(&s, PIPE), ends(&s), make, Ty::I64);
             let some = ne0(flag(&s), int(0), some, Ty::I64);
             let some = fb.let_(Ty::I64, some, |fb, r| fb.seq(unlock(&s), r));

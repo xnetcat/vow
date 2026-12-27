@@ -64,7 +64,7 @@ const POLL: i32 = state::POLL;
 /// Where the kernel describes a terminal (`struct termios`, 36 bytes).
 const TERMINAL: i32 = state::TERMINAL;
 
-const SECRET: i32 = state::SECRET;
+pub(crate) const SECRET: i32 = state::SECRET;
 
 /// Where word `k` of the secret is.
 pub(crate) fn secret(k: u8) -> Rm {
@@ -295,7 +295,7 @@ pub(crate) fn emit_runtime(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place
             x86mac::release(asm, rt.release);
         } else if asm.windows.is_some() {
             asm.bind(rt.release);
-            x86win::unsupported(asm);
+            x86win::release(asm);
         } else {
             asm.bind(rt.release);
             x86proc::emit_release(asm);
@@ -549,6 +549,10 @@ fn perform(asm: &mut Asm, row: &Row, rt: &Labels, place: Place, threads: bool) {
         SysOp::Screen => x86proc::emit_screen(asm),
         SysOp::Hold => x86proc::emit_hold(asm, place, rt.release),
         SysOp::Release => asm.jmp(rt.release),
+        SysOp::CopyAccess => {
+            mov_r_imm(asm, RAX, -38, false); // ENOSYS
+            asm.bytes(&[0xC3]);
+        }
         _ => {
             if row.op == SysOp::Watch {
                 // The size of the entries becomes their number: shr rsi, 3.

@@ -10,9 +10,9 @@ vsed -n '/^BEGIN/,/^END/p' log
 vsed ':a;N;$!ba;s/\n\n*/\n/g' text
 ```
 
-`-i` writes a new file beside the old one, writes it to the disk and gives it the name in one step, so a stop at any time leaves the old text or the new one. The new
-file has the permissions, the owner and the group of the old one; whoever may not give a file away gets one of their own, without setuid and setgid. Access lists and extended
-attributes are not kept, as with GNU sed. After an error while the script runs, a full disk for example, the file stays as it was.
+`-i` writes a new file beside the old one, writes it to the disk and gives it the name in one step, so a stop at any time leaves the old text or the new one, unless the old file has to be written over. The new
+file has the permissions, the owner, the group, the access list and the extended attributes of the old one. Where it cannot have them, the old file is written over or stays as it is
+([more](../README.md#files-that-a-tool-writes-again)). After an error while the script runs, a full disk for example, the file stays as it was.
 
 What is different from GNU sed:
 
@@ -23,8 +23,10 @@ What is different from GNU sed:
 - After an error in the script no file of `w` has been made or emptied.
 - `-i` goes on with the other files after one that is no regular file. The status is 4 all the same. After an error in the script or of a write, no further file is
   changed.
-- The backup of `-i.old` is a copy with the rights and the owner of the file, and a new time; GNU sed renames the old file. So the file is there under its name all the time.
-- `-i` keeps setuid and setgid when it can keep the owner; GNU sed loses them.
+- The backup of `-i.old` is a copy with the owner, the rights and the attributes of the file, and a new time; GNU sed renames the old file. So the file is there under its name all the
+  time. A file that you cannot copy like that, because it belongs to somebody else, stays as it is with `-i.old`; `-i` writes it over if you may.
+- `-i` keeps setuid, setgid and extended attributes; GNU sed loses them. A file of somebody else stays theirs; GNU sed makes it yours.
+- A file that somebody changes or replaces while `-i` works on it stays as it is then, and the status is 4. GNU sed puts its new file in its place.
 - When nobody reads the output any more, the status is 4, and nothing is said.
 - A group in a repetition with numbers whose last round matches nothing: `echo aab | sed 's/\(a*\)\{1,2\}/[\1]/'` prints `[aa]b` and vsed `[]b`. With `\{0,3\}`
   both print `[]b`. In such a repetition GNU sed also finds `\B`, `\<` and `\>` in wrong places.
@@ -33,7 +35,7 @@ What is different from GNU sed:
 
 ## Speed
 
-`python3 apps/bench.py --runs 3 --size 25 vsed` prints this table: medians of three runs on a virtual machine with other work on it, so the instructions
+Measured on 26 December 2026. `python3 apps/bench.py --runs 3 --size 25 vsed` prints this table: medians of three runs on a virtual machine with other work on it, so the instructions
 say more than the times.
 
 ### A file of 20 MB with 500,000 lines

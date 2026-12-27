@@ -117,6 +117,8 @@ const OPTS: Options = Options {
     vectors: Vectors::Auto,
     most_memory: None,
     deletes_itself: false,
+    validate: true,
+    counts: None,
     threads: false,
     nested: Vec::new(),
     small: false,

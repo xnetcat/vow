@@ -20,11 +20,8 @@ fn passes(name: &str) {
         .collect();
     assert_eq!(tests.len(), text.matches("proc test.").count(), "{name}: a test that this function does not see");
     let native = run_cmd(Command::new(vow_bin()).args(["test", s(&file), "--timeout", "100"]), Duration::from_secs(300));
-    // Three tests of `row` open a database of SQLite, and programs for Windows have no locks of files yet.
-    let refused = if cfg!(windows) && name == "row" { 3 } else { 0 };
-    let said = native.stderr.matches("not supported on this target: locks of files").count();
-    assert_eq!((native.status, said), (Some(i32::from(refused > 0)), refused), "{name}:\n{}{}", native.stdout, native.stderr);
-    assert!(native.stdout.contains(&format!("{} passed, 0 failed", tests.len() - refused)), "{name}:\n{}", native.stdout);
+    assert_eq!(native.status, Some(0), "{name}:\n{}{}", native.stdout, native.stderr);
+    assert!(native.stdout.contains(&format!("{} passed, 0 failed", tests.len())), "{name}:\n{}", native.stdout);
 
     let dir = TempDir::new(name);
     let calls: String =
@@ -67,7 +64,7 @@ macro_rules! modules {
     };
 }
 
-modules! { deque heap set intset ordmap encoding url args cli row regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc checksum blake3 inflate deflate lz4 snappy zstd brotli xz archive tar zip image png jpeg gif sort map api soa cells vt tui arena }
+modules! { deque heap set intset ordmap encoding url args cli row regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc checksum blake3 inflate deflate lz4 snappy zstd brotli xz archive tar zip image png jpeg gif sort sorted map api soa cells vt tui arena }
 
 /// The numbers of a fixed width.
 #[test]
@@ -77,6 +74,12 @@ fn widths() {
     }
     passes("widths");
     passes("widths_ends");
+}
+
+/// The transform behind long products, which `tests/std/bigint.vow` tests.
+#[test]
+fn ntt() {
+    adds_nothing_to_trust("ntt");
 }
 
 /// What `auto` knows of `vec.Vec`, whose laws are part of what is trusted.
@@ -179,7 +182,7 @@ fn the_library_text_names_what_is_there() {
         let mut source = std::fs::read_to_string(root().join(format!("std/{module}.vow"))).expect("read");
         source += &std::fs::read_to_string(root().join(format!("std/laws/{module}.vow"))).unwrap_or_default();
         let item = item.split('.').next().unwrap_or(item);
-        let declared = ["fn", "proc", "type", "service", "const"].iter().any(|k| {
+        let declared = ["fn", "proc", "type", "service", "const", "interface"].iter().any(|k| {
             source.lines().any(|l| {
                 l.strip_prefix(&format!("{k} {module}.{item}"))
                     .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))

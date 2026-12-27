@@ -41,7 +41,7 @@ What is different from `cloc`:
 
 ## Speed
 
-`python3 apps/bench.py --runs 2 --size 4 vloc` prints these tables: medians of two runs on a virtual machine with much other work on it, so the
+Measured on 26 December 2026. `python3 apps/bench.py --runs 2 --size 4 vloc` prints these tables: medians of two runs on a virtual machine with much other work on it, so the
 instructions say more than the times. The two differ in the Python files, where cloc counts every text in `"""` as a comment.
 
 ### A directory with 4,000 files

@@ -456,7 +456,9 @@ fn vdiff_removes_no_file_after_a_failure() {
             true
         });
         let err = std::fs::read_to_string(&said).expect("what it said");
-        assert!(done && err.contains("vdiff: new: No such file or directory\n"), "{err}");
+        // It sees that another file is there; without one it finds out that there is nothing to rename.
+        let why = if another { "File exists" } else { "No such file or directory" };
+        assert!(done && err.contains(&format!("vdiff: new: {why}\n")), "{err}");
         assert_eq!((status, new.exists()), (Some(2), true), "{err}");
         assert_eq!(err.contains("vdiff: new is a file that another program put there\n"), another, "{err}");
         assert_eq!(err.contains("vdiff: new may be an empty file that was made for this patch; it can go\n"), !another, "{err}");

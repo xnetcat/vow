@@ -244,7 +244,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn code() -> Vec<u8> {
         let mut asm = x86::Asm::default();
         let go_on = asm.label();
@@ -260,7 +260,7 @@ mod tests {
         asm.finish().expect("code")
     }
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     fn code() -> Vec<u8> {
         let mut asm = a64::Asm::new(a64::Reach::FULL);
         let (go_on, out) = (asm.label(), asm.label());

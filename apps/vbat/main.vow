@@ -4,6 +4,7 @@ import "git.vow";
 import "pkg:posix/files.vow";
 import "pkg:posix/options.vow";
 import "pkg:posix/posix.vow";
+import "pkg:posix/shown.vow";
 import "pkg:vdiff/script.vow";
 import "pkg:vloc/languages.vow";
 import "pkg:walk/walk.vow";
@@ -43,7 +44,7 @@ fn vbat.usage() -> Str { """
   The status is 0, or 1 if a file could not be read.
   """ }
 
-proc vbat.complain(s: Str) { io.eprint_line(std.append("vbat: ", s)) }
+proc vbat.complain(s: Str) { posix.complain("vbat", s) }
 
 type vbat.Range { range(from: i64, to: i64) }
 
@@ -455,14 +456,6 @@ proc vbat.size(n: i64) -> Str {
   }
 }
 
-// `name` as it can stand in one line.
-proc vbat.push_name(out: Str, ref name: Str) -> Str {
-  for i in 0..Str.len(name) with out: Str = out {
-    let b = name[i];
-    if b < 32 || b == 127 { text.push_byte(out, '?') } else { text.push_byte(out, b) }
-  }
-}
-
 proc vbat.head(
   out: Str, ref h: vbat.How, ref title: Str, size: i64, kind: i64, first: Bool
 ) -> Str {
@@ -490,7 +483,7 @@ proc vbat.head(
       let known = title != "";
       let out = if known { std.append(out, "File: ") } else { out };
       let out = if h.color { std.append(out, "\x1b[1m") } else { out };
-      let out = if known { vbat.push_name(out, title) } else { std.append(out, "STDIN") };
+      let out = if known { posix.push_shown(out, title) } else { std.append(out, "STDIN") };
       let out = if h.color { std.append(out, "\x1b[0m") } else { out };
       Str.push(
         std.append(
@@ -770,20 +763,6 @@ proc vbat.wrong_use(why: Str) -> i64 {
   1
 }
 
-proc vbat.on_terminal() -> Bool {
-  match io.stdout() {
-    error(_) => false,
-    ok(h) => {
-      let r = match fs.metadata_of_handle(h) {
-        ok(kind, _, _, _) => kind == fs.character_device(),
-        error(_) => false,
-      };
-      io.close(h);
-      r
-    },
-  }
-}
-
 // Sets the parts of `list`: what is wrong, or "".
 type vbat.Styled : Own { styled(h: vbat.How, wrong: Str) }
 
@@ -900,7 +879,7 @@ proc vbat.start(options: vec.Vec(posix.Option), names: vec.Vec(Str)) -> i64 {
     Str.drop(s);
     if r < 0 || 1000000 < r { -1 } else { r }
   };
-  let terminal = vbat.on_terminal();
+  let terminal = posix.on_screen();
   let columns = posix.variable("COLUMNS");
   let wide = std.max(option.or(text.parse_i64(columns), 80), 1);
   Str.drop(columns);

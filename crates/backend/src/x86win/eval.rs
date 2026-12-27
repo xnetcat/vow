@@ -1,7 +1,7 @@
 //! Runs functions of `system.rt` on every system, for tests: what they compute, and what they make of the answers of
 //! Windows, whose functions the test plays.
 
-use super::lang::{Expr, Module, Statement, Width};
+use super::lang::{Expr, Has, Module, Statement, Width};
 use std::collections::HashMap;
 
 /// The functions of Windows: the memory, the name and the arguments, and the result.
@@ -222,7 +222,7 @@ mod tests {
     use super::*;
 
     fn module() -> Module {
-        Module::read(super::super::text(), true)
+        Module::read(super::super::text(), Has::ALL)
     }
 
     fn no_windows(_: &mut Memory, name: &str, _: &[i64]) -> i64 {
@@ -366,6 +366,11 @@ mod tests {
                 memory.set(args[4], text.as_bytes());
                 text.len() as i64
             }
+            // It gives lines, as every console at first.
+            "GetConsoleMode" => {
+                memory.set(args[1], &7_u32.to_le_bytes());
+                1
+            }
             "AcquireSRWLockExclusive" | "ReleaseSRWLockExclusive" => 0,
             other => panic!("{other}"),
         });
@@ -378,6 +383,55 @@ mod tests {
                 return (all, n, left.count());
             }
             all.extend(m.memory.get(to, n as usize));
+        }
+    }
+
+    /// After a line that is not shown the cursor is where it was, whether Windows begins a new line on the screen or not.
+    #[test]
+    fn a_secret_leaves_the_cursor_where_it_was() {
+        let module = module();
+        // The mode, where the cursor is before and after, and where it is put.
+        for (mode, before, after, put) in [
+            (3, (10, 4), (0, 5), Some((10, 4))),
+            // The window had no line below, so all have moved up.
+            (3, (10, 24), (0, 24), Some((10, 23))),
+            (3, (10, 4), (10, 4), None),
+            (3, (0, 4), (0, 5), None),
+            (7, (10, 4), (0, 5), None),
+        ] {
+            let (mut asked, mut moved) = (0, None);
+            let mut m = Machine::new(&module, |memory, name, args| match name {
+                "GetConsoleMode" => {
+                    memory.set(args[1], &(mode as u32).to_le_bytes());
+                    1
+                }
+                "CreateFileW" => 9,
+                "GetConsoleScreenBufferInfo" => {
+                    let (x, y): (u16, u16) = if asked == 0 { before } else { after };
+                    asked += 1;
+                    memory.set(args[1] + 4, &le(&[x, y]));
+                    1
+                }
+                "SetConsoleCursorPosition" => {
+                    moved = Some((args[1] & 0xFFFF, args[1] >> 16));
+                    1
+                }
+                "ReadConsoleW" => {
+                    memory.set(args[1], &le(&[0x61, 13, 10]));
+                    memory.set(args[3], &3_u32.to_le_bytes());
+                    1
+                }
+                "WideCharToMultiByte" => {
+                    memory.set(args[4], b"a\n");
+                    args[3]
+                }
+                "SetLastError" | "CloseHandle" | "AcquireSRWLockExclusive" | "ReleaseSRWLockExclusive" => 0,
+                other => panic!("{other}"),
+            });
+            let to = m.memory.put(&[0; 16]);
+            assert_eq!(m.call("read_console", &[7, to, 16]), 2);
+            drop(m);
+            assert_eq!(moved, put, "{mode} {before:?} {after:?}");
         }
     }
 
@@ -842,5 +896,100 @@ mod tests {
         for (who, want) in [(0, 1), (-1, 1), (0xFFFF_FFFF, 1), (1, 0), (12345, 0), (-2, 0), (0xFFFF_FFFE, 0)] {
             assert_eq!(m.call("stays", &[who]), want, "{who}");
         }
+    }
+    /// A DACL with these entries, each some bytes, in a descriptor with this control word; `None`: without one. Behind it is what has no meaning.
+    fn descriptor(control: u16, entries: Option<&[&[u8]]>, rest: u8) -> Vec<u8> {
+        let mut d = vec![1, 0];
+        d.extend((control | 0x8004).to_le_bytes());
+        d.extend([0; 12]);
+        d.extend(if entries.is_some() { 24u32 } else { 0 }.to_le_bytes());
+        d.extend([rest; 4]);
+        if let Some(entries) = entries {
+            let of = |e: &&[u8]| [&[0, 0][..], &(4 + e.len() as u16).to_le_bytes(), e].concat();
+            let all: Vec<u8> = entries.iter().flat_map(of).collect();
+            d.extend([2, 0]);
+            d.extend((8 + all.len() as u16 + 4).to_le_bytes());
+            d.extend((entries.len() as u32).to_le_bytes());
+            d.extend(all);
+            d.extend([rest; 4]);
+        }
+        d
+    }
+
+    /// `copy_access` from a file with the first descriptor to one with the second. The answer, and what the second one was given, if anything.
+    /// `keeps`: whether the file system does what it is told.
+    fn copied(from: &[u8], to: &[u8], keeps: bool) -> (i64, Option<Vec<u8>>) {
+        let module = module();
+        let (now, given) = (std::cell::RefCell::new(to.to_vec()), std::cell::RefCell::new(None));
+        let open = std::cell::Cell::new(0);
+        let mut m = Machine::new(&module, |memory, name, args| match name {
+            // Nothing that others could be in the way of: the rights to read and to set the list.
+            "ReOpenFile" => {
+                open.set(open.get() + 1);
+                match (args[0], args[1]) {
+                    (100, 0x20000) => 7,
+                    (200, 0x60000) => 8,
+                    other => panic!("{other:x?}"),
+                }
+            }
+            "CloseHandle" => {
+                open.set(open.get() - 1);
+                1
+            }
+            "GetProcessHeap" | "HeapFree" => 1,
+            // The machine takes the room for its frames back in order, so it is there before.
+            "HeapAlloc" => {
+                assert_eq!(args[2], 0x10040);
+                let at = 32 + 0x10040 * open.get();
+                open.set(open.get() + 1);
+                at
+            }
+            "NtQuerySecurityObject" => {
+                assert_eq!((args[1], args[3]), (4, 0x10040));
+                let d = if args[0] == 7 { from.to_vec() } else { now.borrow().clone() };
+                memory.set(args[2], &d);
+                0
+            }
+            "NtSetSecurityObject" => {
+                assert_eq!((args[0], args[1]), (8, 4));
+                let d = memory.get(args[2], from.len()).to_vec();
+                if keeps {
+                    *now.borrow_mut() = d.clone();
+                }
+                *given.borrow_mut() = Some(d);
+                0
+            }
+            other => panic!("{other}"),
+        });
+        m.memory.put(&vec![0; 5 * 0x10040]);
+        let e = m.call("copy_access", &[100, 200]);
+        drop(m);
+        (e, given.into_inner())
+    }
+
+    /// The second file gets the DACL of the first unless it has it already, and an error says that it did not work.
+    #[test]
+    fn the_access_list_of_another_file() {
+        const PROTECTED: u16 = 0x1000;
+        let (a, b): (&[u8], &[u8]) = (b"\x01\x02\x03\x04", b"\x01\x02\x03\x04\x05\x06\x07\x08");
+        let first = descriptor(0, Some(&[a, b]), 1);
+        assert_eq!(copied(&first, &descriptor(0, Some(&[a, b]), 2), true), (0, None), "the same");
+        let others = [
+            descriptor(PROTECTED, Some(&[a, b]), 1),
+            descriptor(0, Some(&[b, a]), 1),
+            descriptor(0, Some(&[a]), 1),
+            descriptor(0, Some(&[]), 1),
+            descriptor(0, None, 1),
+        ];
+        for other in &others {
+            assert_eq!(copied(&first, other, true), (0, Some(first.clone())));
+            assert_eq!(copied(other, &first, true), (0, Some(other.clone())));
+            assert_eq!(copied(&first, other, false).0, -95);
+        }
+        // No list allows everything, and an empty one nothing.
+        assert_eq!(copied(&others[3], &others[4], true).1, Some(others[3].clone()));
+        // Entries of the directory stay entries of the directory.
+        let (_, given) = copied(&descriptor(0x400, Some(&[a]), 1), &others[4], true);
+        assert_eq!(given, Some(descriptor(0x500, Some(&[a]), 1)));
     }
 }

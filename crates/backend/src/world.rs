@@ -505,6 +505,9 @@ impl World {
                 }
                 Ok(0)
             }
+            // No file here has extended attributes, and `CopyAccess` is as on Linux.
+            SysOp::Getxattr | SysOp::Setxattr | SysOp::Listxattr | SysOp::Removexattr => self.kind(a[0]).and(Err(95)),
+            SysOp::CopyAccess => Err(38),
             SysOp::Rename => self.rename(&text(memory, a[0]), &text(memory, a[1])),
             SysOp::Mkdir => {
                 let place = self.place(&text(memory, a[0]))?;

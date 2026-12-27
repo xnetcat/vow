@@ -4,7 +4,6 @@
 //! started.
 
 use std::ffi::OsString;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -12,7 +11,7 @@ use vow_cli::again::{Again, Ran};
 use vow_cli::commands::{guide, help, remote};
 use vow_cli::effects::Effects;
 use vow_cli::ends;
-use vow_cli::files::{same_file, write_file};
+use vow_cli::files::{own_place, same_file, write_file};
 use vow_cli::json::Json;
 use vow_cli::order;
 use vow_cli::stack::Report;
@@ -55,6 +54,8 @@ struct Args {
     no_recheck: bool,
     no_opt: bool,
     no_simd: bool,
+    no_validate: bool,
+    counts: bool,
     cpu: Option<Cpu>,
     threads: bool,
     /// `vow check`: say how much stack the program needs, and how much it may.
@@ -119,6 +120,8 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         no_recheck: false,
         no_opt: false,
         no_simd: false,
+        no_validate: false,
+        counts: false,
         cpu: None,
         threads: false,
         stack: false,
@@ -155,6 +158,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
             }
             "--no-opt" if cmd != Cmd::Check => args.no_opt = true,
             "--no-simd" if cmd != Cmd::Check => args.no_simd = true,
+            "--no-validate" if cmd != Cmd::Check => args.no_validate = true,
             "--cpu" if cmd != Cmd::Check => {
                 args.cpu = Some(match it.next().map(String::as_str) {
                     Some("native") => Cpu::Native,
@@ -163,6 +167,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
                     None => return Err("--cpu needs a value: native or avx2".into()),
                 });
             }
+            "--counts" if cmd == Cmd::Build => args.counts = true,
             "--threads" if cmd == Cmd::Build => args.threads = true,
             "--window" => args.window = true,
             "--loader" if cmd == Cmd::Build => args.loader = true,
@@ -434,7 +439,8 @@ fn read_part(path: &Option<String>) -> Part {
 /// Where runs like this one are kept: with the same file, command and options.
 fn again(args: &Args, page: Option<&(Part, Part)>) -> Option<Again> {
     let testing = cfg!(debug_assertions) && std::env::var_os(vow_cli::testing::REJECT_VAR).is_some();
-    if args.no_cache || testing {
+    // What is counted is counted while the code is made.
+    if args.no_cache || args.counts || testing {
         return None;
     }
     let target = args.target.or(if args.cmd == Cmd::Run { Target::host() } else { None });
@@ -665,7 +671,9 @@ fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts, found: &Foun
 
 /// Prints what [`report`] made.
 fn show(ran: &Ran) {
-    let _ = std::io::stderr().lock().write_all(ran.err.as_bytes());
+    if !ran.err.is_empty() {
+        complain!("{}", ran.err.strip_suffix('\n').unwrap_or(&ran.err));
+    }
     if !ran.out.is_empty() {
         say!("{}", ran.out);
     }
@@ -725,7 +733,37 @@ fn options(args: &Args) -> vow_backend::Options {
         _ => vow_backend::Vectors::Auto,
     };
     let (threads, small, stoppable) = (args.threads, args.small, args.stoppable);
-    vow_backend::Options { optimize: !args.no_opt, vectors, threads, small, stoppable, ..Default::default() }
+    let counts = args.counts.then_some(&COUNTS);
+    vow_backend::Options {
+        optimize: !args.no_opt,
+        vectors,
+        threads,
+        small,
+        stoppable,
+        validate: !args.no_validate,
+        counts,
+        ..Default::default()
+    }
+}
+
+/// What the check of the machine code has compared, for `--counts`.
+static COUNTS: vow_backend::Counts = vow_backend::Counts::new(vow_backend::Compared::NOTHING);
+
+/// Prints it, if there is a check of what was built.
+fn say_counts(args: &Args) {
+    let Some(c) = COUNTS.lock().ok().filter(|_| args.counts && !args.json) else { return };
+    if c.functions == 0 {
+        let why = match args.target {
+            _ if args.no_validate => "--no-validate leaves that out",
+            Some(target) if target.is_wasm() => "WebAssembly has no registers, which is what the check is for",
+            _ if args.no_opt => "with --no-opt the values of a program for x86-64 are on the stack only",
+            _ => "a function is too large for the optimising code generator, so all of it is made as with --no-opt",
+        };
+        return say!("the machine code was not compared with the program: {why}");
+    }
+    let constants = c.constants + c.unseen;
+    say!("compared {} instructions in {} functions with {} of the machine", c.instructions, c.functions, c.steps);
+    say!("of {constants} constants in them {} are in the code, and {} were not compared", c.constants, c.unseen);
 }
 
 fn mode(target: Target) -> u32 {
@@ -813,6 +851,12 @@ fn deliver(args: &Args, ran: &Ran, there: Option<usize>) -> ExitCode {
         show(ran);
         return ExitCode::from(if args.cmd == Cmd::Run { RUN_NOT_BUILT } else { 1 });
     }
+    if let (Cmd::Build, Some(target), None) = (args.cmd, args.target, &args.out) {
+        if let Err(why) = own_place(&output_path(args, target)) {
+            complain!("vow: {why}");
+            return ExitCode::from(2);
+        }
+    }
     match (args.cmd, args.target) {
         (Cmd::Check, _) => show(ran),
         (Cmd::Run, _) => return start(args, ran),
@@ -829,6 +873,7 @@ fn deliver(args: &Args, ran: &Ran, there: Option<usize>) -> ExitCode {
                     say!("wrote {} ({} bytes)", dir.join(name).display(), bytes.len());
                 }
             }
+            say_counts(args);
         }
         (Cmd::Build, Some(target)) => {
             return match (args.emit, ran.files.as_slice()) {
@@ -862,7 +907,7 @@ fn write(args: &Args, ran: &Ran, target: Target, there: Option<usize>) -> ExitCo
         }
         let second = |text: &[u8]| String::from_utf8_lossy(text).lines().nth(1).map(str::to_string);
         let ours = |old: &[u8]| second(old) == second(text);
-        if path.symlink_metadata().is_ok() && !std::fs::read(&path).is_ok_and(|old| ours(&old)) {
+        if path.symlink_metadata().is_ok_and(|m| !m.is_file() || !std::fs::read(&path).is_ok_and(|old| ours(&old))) {
             complain!("vow: {} is there already and is not from `vow build`; move it, or write the module elsewhere", path.display());
             return ExitCode::from(2);
         }
@@ -885,6 +930,7 @@ fn write(args: &Args, ran: &Ran, target: Target, there: Option<usize>) -> ExitCo
         let beside: String = beside.iter().map(|(name, _)| format!(", and {name} beside it")).collect();
         say!("wrote {} ({} bytes){beside}", out.display(), there.unwrap_or(bytes.len()));
     }
+    say_counts(args);
     ExitCode::SUCCESS
 }
 
@@ -896,7 +942,7 @@ fn write_library(args: &Args, ran: &Ran, (kind, bytes): (library::Kind, &[u8]), 
         return ExitCode::from(2);
     }
     let ours = |old: &[u8]| old.starts_with(library::MARK.as_bytes());
-    if header.symlink_metadata().is_ok() && !std::fs::read(&header).is_ok_and(|old| ours(&old)) {
+    if header.symlink_metadata().is_ok_and(|m| !m.is_file() || !std::fs::read(&header).is_ok_and(|old| ours(&old))) {
         complain!("vow: {} is there already and is not from `vow build`; move it, or write the library elsewhere", header.display());
         return ExitCode::from(2);
     }
@@ -911,6 +957,7 @@ fn write_library(args: &Args, ran: &Ran, (kind, bytes): (library::Kind, &[u8]), 
     if !args.json {
         say!("wrote {} ({} bytes), and {name} beside it", out.display(), bytes.len());
     }
+    say_counts(args);
     ExitCode::SUCCESS
 }
 

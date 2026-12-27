@@ -1271,6 +1271,11 @@ impl Runtime {
             SysOp::Fsync => self.svc(asm, 82),
             SysOp::Fchmod => self.svc(asm, 52),
             SysOp::Fchown => self.svc(asm, 55),
+            SysOp::Getxattr => self.svc(asm, 10),
+            SysOp::Setxattr => self.svc(asm, 7),
+            SysOp::Listxattr => self.svc(asm, 13),
+            SysOp::Removexattr => self.svc(asm, 16),
+            SysOp::CopyAccess => asm.mov_imm(0, -38), // ENOSYS
             SysOp::Rename => {
                 asm.put(mov(3, 1));
                 asm.put(mov(1, 0));

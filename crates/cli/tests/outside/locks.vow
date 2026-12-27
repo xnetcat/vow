@@ -1,0 +1,73 @@
+// Locks of files where Windows differs from Linux and macOS.
+import "std/fs.vow";
+
+fn code(r: io.Done) -> i64 {
+  match r {
+    ok => 0,
+    error(code) => code,
+  }
+}
+
+fn number(r: io.Value) -> i64 {
+  match r {
+    ok(n) => n,
+    error(code) => code,
+  }
+}
+
+proc read(ref h: io.Handle) -> i64 {
+  match io.read_once(h, Bytes.new(8, 0), 0, 5) {
+    ok(b, n) => {
+      Bytes.drop(b);
+      n
+    },
+    error(b, code) => {
+      Bytes.drop(b);
+      code
+    },
+  }
+}
+
+proc both(a: io.Handle, b: io.Handle) {
+  let one = code(fs.lock(a, fs.Lock.write, 0, 10));
+  print_line($"{one} {code(io.write_all(a, "abcde"))}");
+  print_line($"read {read(b)}");
+  print_line($"write {code(io.write_all(b, "x"))}");
+  fs.seek(a, 0);
+  print_line($"own {read(a)}");
+  // A part of it cannot be given back or become `read`, and nothing has changed.
+  let x = code(fs.lock(a, fs.Lock.none, 0, 5));
+  let y = code(fs.lock(a, fs.Lock.read, 5, 5));
+  let z = code(fs.lock(a, fs.Lock.none, 3, 0));
+  print_line($"{x} {y} {z}");
+  // All of it can, at once: nobody gets the bytes in between.
+  print_line(code(fs.lock(a, fs.Lock.read, 0, 10)));
+  // A `read` lock is given back in part.
+  let x = code(fs.lock(a, fs.Lock.none, 3, 4));
+  let y = code(fs.lock(b, fs.Lock.write, 3, 4));
+  let z = code(fs.lock(b, fs.Lock.write, 7, 1));
+  print_line($"{x} {y} {z} {code(fs.lock(b, fs.Lock.read, 7, 0))}");
+  print_line(code(fs.lock(b, fs.Lock.none, 3, 4)));
+  // And becomes `write` in part, if nobody else reads there.
+  let x = code(fs.lock(a, fs.Lock.write, 1, 5));
+  print_line($"{x} {code(fs.lock(a, fs.Lock.write, 7, 2))}");
+  print_line(number(fs.find_lock(a, fs.Lock.write, 0, 1)));
+  let x = number(fs.find_lock(a, fs.Lock.read, 0, 0));
+  print_line($"{x} {number(fs.find_lock(b, fs.Lock.read, 9, 0))}");
+  io.close(a);
+  io.close(b);
+}
+
+proc main() -> i64 {
+  match fs.open_with("f", 66, 438) {
+    error(code) => print_line(code),
+    ok(a) => match fs.open_with("f", 2, 0) {
+      error(code) => {
+        print_line(code);
+        io.close(a);
+      },
+      ok(b) => both(a, b),
+    },
+  }
+  0
+}
