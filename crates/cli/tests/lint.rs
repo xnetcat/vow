@@ -694,6 +694,58 @@ fn a_file_that_others_import() {
     }
 }
 
+/// The texts of the files that could import one are kept only up to a size. Beyond that nobody knows who imports it.
+#[test]
+fn many_long_files_beside_one_are_not_all_read() {
+    let dir = TempDir::new("lint-beside");
+    let main = "fn helper(n: i64) -> i64 { n }\n\nproc main() { print(1); }\n";
+    let fixed = |files: usize| {
+        std::fs::write(dir.path("main.vow"), main).expect("write");
+        for n in 0..files {
+            std::fs::write(dir.path(&format!("f{n}.vow")), format!("{}\n", "/".repeat(9 << 20))).expect("write");
+        }
+        let out = lint(&dir.0, &["main.vow", "--fix", "--rule", "all"]);
+        let gone = !std::fs::read_to_string(dir.path("main.vow")).expect("read").contains("helper");
+        assert_eq!(out.stdout.contains("which files import this one is not known"), !gone, "{out:?}");
+        gone
+    };
+    assert_eq!((fixed(1), fixed(5)), (true, false));
+}
+
+/// To read the program is no trial: a thread may need more work for that than all the trials get, and the file is looked at all the same.
+#[test]
+fn a_thread_may_read_a_program_that_takes_more_than_the_trials() {
+    use vow_lsp::engine::{identity, Engine};
+    let dir = TempDir::new("lint-read");
+    let f = |n| {
+        format!("fn part{n}(x: i64, h: 0 <= x && x < 99) -> i64 {{ let y = (x + {n}) * (x + 7) - x * 3; if y < 5 {{ y + 1 }} else {{ y - x }} }}\n")
+    };
+    std::fs::write(dir.path("many.vow"), (0..900).map(f).collect::<String>()).expect("write");
+    let procs: String = (0..32).map(|n| format!("proc p{n}() {{ {n}; print({n}); }}\n")).collect();
+    let text = format!("import \"many.vow\";\n\n{procs}");
+    let path = identity(&dir.path("main.vow"));
+    let engine = || Engine::new(Box::new(vow_cli::commands::lsp::Driver), None, true);
+    let look = |threads: usize, work: u64| {
+        let mut session = vow_lsp::session::Session::new(engine());
+        session.engine.set_text(&path, &path.to_string_lossy(), text.as_str().into());
+        session.engine.complete(&path, &|| false).expect("nothing stops it");
+        let read = session.engine.effort().get();
+        let helpers = vow_lsp::lint::Helpers { threads, engine: &engine, work };
+        let rules = std::collections::HashSet::from(["no-effect"]);
+        let mut looked = session
+            .lint(std::slice::from_ref(&path), &rules, &Default::default(), &|| false, Some(&helpers))
+            .ok()
+            .expect("it is looked at");
+        let looked = looked.remove(0);
+        (read, session.engine.effort().get() - read, looked.too_much, looked.findings.len())
+    };
+    let (read, trials, too_much, found) = look(4, u64::MAX);
+    assert!(!too_much && found == 32 && trials * 4 < read, "{read} to read, {trials} for the trials, {found} found");
+    let (_, _, too_much, found) = look(4, trials * 2);
+    assert!(!too_much && found == 32, "{found} found");
+    assert!(look(4, trials / 4).2, "this is too much for the trials");
+}
+
 /// A long function with something to look at in each line: the memory is that of a check and some copies, and what takes too long is left out.
 #[test]
 fn a_long_function_does_not_take_all_memory() {

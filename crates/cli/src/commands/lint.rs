@@ -103,11 +103,15 @@ fn read(shown: String) -> Result<File, Failure> {
 /// How many entries of directories are looked at for the files that import one.
 const MAX_BESIDE: usize = 5_000;
 
+/// How many bytes of texts are kept for that. An editor asks again after every change, whatever else is in the directory.
+const MAX_BYTES_BESIDE: usize = 32 << 20;
+
 /// The other `.vow` files of the package of `path`, or without one of its directory and those in it, with their texts. `None` when one
 /// cannot be read or there are too many.
 pub(super) fn beside(path: &Path) -> Option<Vec<(PathBuf, String)>> {
     let package = crate::load::package_dir(path);
     let (mut todo, mut out, mut seen) = (vec![package.as_deref().or(path.parent())?.to_path_buf()], Vec::new(), 0);
+    let mut bytes = 0;
     while let Some(dir) = todo.pop() {
         for entry in std::fs::read_dir(&dir).ok()? {
             let entry = entry.ok()?;
@@ -124,7 +128,13 @@ pub(super) fn beside(path: &Path) -> Option<Vec<(PathBuf, String)>> {
             } else if at.extension().is_some_and(|x| x == "vow") && at != path {
                 // One that is no text, or a link to nowhere, imports nothing.
                 match crate::disk::read(&at) {
-                    Ok(bytes) => out.extend(String::from_utf8(bytes).ok().map(|text| (at, text))),
+                    Ok(text) => {
+                        bytes += text.len();
+                        if bytes > MAX_BYTES_BESIDE {
+                            return None;
+                        }
+                        out.extend(String::from_utf8(text).ok().map(|text| (at, text)));
+                    }
                     Err(_) if at.metadata().is_ok_and(|m| m.is_file()) => return None,
                     Err(_) => {}
                 }
@@ -198,7 +208,7 @@ pub fn lint(argv: &[String]) -> Result<u8, Failure> {
     let engine = || Engine::new(Box::new(Driver), dir.as_deref(), true);
     // Not the whole machine, for an editor and its server are often there, too, and each thread has the program for itself.
     let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4));
-    let helpers = Helpers { threads, engine: &engine };
+    let helpers = Helpers { threads, engine: &engine, work: lint::MOST_WORK };
     let mut session = Session::new(engine());
     let paths: Vec<PathBuf> = files.iter().map(|f| f.path.clone()).collect();
     for round in 0..MAX_ROUNDS {

@@ -1394,15 +1394,21 @@ impl Engine {
             if stop() {
                 return None;
             }
-            let mut steps = 0;
-            if places.iter().any(|p| p.contains(&(d.span().start as usize))) {
+            let steps = if places.iter().any(|p| p.contains(&(d.span().start as usize))) {
                 checker.settle_for(&d);
                 let (wrong, took) = checker.env().refusals(&d);
                 out.extend(wrong);
-                steps = took;
+                took
             } else {
+                let before = checker.checked();
                 let _ = checker.check_decl(&d);
-            }
+                // Mostly the cache has it, and it costs nothing.
+                if checker.checked() > before {
+                    checker.env().steps()
+                } else {
+                    0
+                }
+            };
             self.effort.set(self.effort.get() + steps + STEPS_OF_A_BYTE * u64::from(d.span().end.saturating_sub(d.span().start)));
         }
         Some(out)

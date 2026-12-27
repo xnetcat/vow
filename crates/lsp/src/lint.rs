@@ -307,6 +307,8 @@ pub struct Helpers<'h> {
     pub threads: usize,
     /// An engine for one of them.
     pub engine: &'h (dyn Fn() -> Engine + Sync),
+    /// The work for the trials of one file, such as [`MOST_WORK`].
+    pub work: u64,
 }
 
 /// How many trials are worth a thread, which has to read the program first.
@@ -336,12 +338,13 @@ impl<'s> Trials<'s> {
         names: &Names,
         stop: Stop<'s>,
         helpers: Option<&'s Helpers<'s>>,
+        work: u64,
     ) -> Trials<'s> {
         let mut suffix = "lint".to_string();
         while names.text.contains(&suffix) {
             suffix.push('x');
         }
-        let until = session.engine.effort().get().saturating_add(MOST_WORK);
+        let until = session.engine.effort().get().saturating_add(work);
         let text = names.text.clone();
         Trials {
             session,
@@ -441,8 +444,8 @@ impl<'s> Trials<'s> {
             }
             let names = Names::of(text.into());
             let used = session.engine.effort();
-            let mut trials = Trials::new(&mut session, path, shown.to_string(), &names, &|| false, None);
-            // To read the program is no trial.
+            // To read the program is no trial, and ends as it did in the main thread.
+            let mut trials = Trials::new(&mut session, path, shown.to_string(), &names, &|| false, None, u64::MAX);
             trials.set(text)?;
             let before = used.get();
             (trials.until, trials.at_once) = (before + left, at_once);
@@ -886,11 +889,9 @@ impl Session {
         for (n, file) in whole.iter().enumerate() {
             let shown = file.analysis.loaded.root().map(|f| f.path.clone()).unwrap_or_default();
             let text = file.names.text.clone();
-            let mut trials = Trials::new(self, &file.path, shown, &file.names, stop, helpers);
-            if helpers.is_none() {
-                // Someone waits in an editor, and this runs again after every change.
-                trials.until -= MOST_WORK / 4 * 3;
-            }
+            // Without helpers someone waits in an editor, and this runs again after every change.
+            let work = helpers.map_or(MOST_WORK / 4, |h| h.work);
+            let mut trials = Trials::new(self, &file.path, shown, &file.names, stop, helpers, work);
             trials.before = envs[n].clone().map(|env| (file.analysis.clone(), env));
             let place = |at: usize| trials.units.iter().position(|u| u.at.start <= at && at < u.at.end);
             let candidates = rules::candidates(&whole, n, envs[n].as_ref(), rules);

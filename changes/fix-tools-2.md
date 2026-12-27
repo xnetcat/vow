@@ -17,3 +17,6 @@
 - The hint of `E2002` names what does the same for values with one owner, such as `chan.send` for `chan.put`.
 - The value of an option that looks like an option, such as `--filter "--watch"`, is a value; the tool `test` of `vow mcp` refuses a `filter` that begins with `-`.
 - `vow fetch` counted what a package does not have, such as a submodule, for the limit of 20,000 files. After it gave a server up, an `ssh` could stay for as long as that server said nothing.
+- On Windows, `vow` said of a file that an editor replaced at that very moment that it is a link to a file whose name does not end in `.vow`. It reads the new file now.
+- `vow lint` looked for files that import one, and kept the texts of all the files beside it, however many there were. It gives up after 32 MiB, and then makes no fix that such a file could notice.
+- `vow lint --no-cache` stopped with "the fixes do not check together" for a program that takes minutes to check.

@@ -352,7 +352,7 @@ That a program needs less memory after a fix, or less of the stack, does not cou
 
 When a file that is not looked at imports one that is, what the fix would change for it is reported and stays: declarations that nothing uses, imports, a
 `proc` that could be a `fn`, names of parameters. `vow lint` looks for such files in the package, or without one in the same directory and those in it. If they
-cannot be read, or there are more than 5000 entries, it is the same. `--rule` with the name of the rule makes these fixes, too. A file somewhere else is not found:
+cannot be read, or there are more than 5000 entries or 32 MiB of text, it is the same. `--rule` with the name of the rule makes these fixes, too. A file somewhere else is not found:
 when there is no package, the file has no `main`, and a fix changed something that such a file can use, a line says that.
 
 `--json` prints `{"ok", "diagnostics", "findings": [{"rule", "message", "file", "line", "col", "end_line", "end_col", "notes", "fix"}], "fixed": [{"file", "fixes"}], "left_out": [..]}`. `fix` is `null` or
