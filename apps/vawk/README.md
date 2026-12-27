@@ -35,7 +35,7 @@ What is different from gawk:
 
 ## Speed
 
-`python3 apps/bench.py --runs 3 --size 25 vawk` prints this table: medians of three runs on a virtual machine with other work on it, so the instructions
+Measured on 26 December 2026. `python3 apps/bench.py --runs 3 --size 25 vawk` prints this table: medians of three runs on a virtual machine with other work on it, so the instructions
 say more than the times. mawk counts bytes where vawk and gawk count characters.
 
 ### A file of 20 MB with 500,000 lines

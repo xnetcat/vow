@@ -8,7 +8,7 @@ exactly once. It finds most of these proofs itself, and it writes executables fo
 
 It is made for code that AI agents write: when something cannot be proved, the message says what, and for which values it is false.
 
-This is version 0.2.0. Expect errors in the compiler; nobody outside of the project has audited it.
+This is version 0.2.1. Expect errors in the compiler; nobody outside of the project has audited it.
 
 ## Install
 
@@ -69,12 +69,12 @@ rely on the test that ends such a program. With
 
 | | |
 |---|---|
-| [Proofs](docs/PROOFS.md) | bounds, divisors and what you state about your own types and functions; two separate checkers |
+| [Proofs](docs/PROOFS.md) | bounds, divisors and what you state about your own types and functions, also as laws of an [interface](docs/LANGUAGE.md#514-interfaces-and-instances); two separate checkers |
 | [Memory](docs/TOUR.md#4-who-frees-the-memory) | one owner for each value, checked by the compiler; no garbage collector |
 | [Threads](docs/THREADS.md) | `par let`, tasks, channels and shared values; a data race does not compile |
 | [Files and network](docs/IO.md) | files, TCP, UDP, [TLS 1.3](docs/TLS.md), an [HTTP/1.1 and HTTP/2](docs/HTTP.md) server and client, WebSocket |
 | [Web pages](docs/WEB.md) | a page and its server in one program |
-| [Interfaces](docs/UI.md) | forms, tables, dialogs, dates and charts for pages, and tests of them without a browser |
+| [User interfaces](docs/UI.md) | forms, tables, dialogs, dates and charts for pages, and tests of them without a browser |
 | [The terminal](docs/TERMINAL.md) | the same controls in a terminal, questions of scripts, starting other programs |
 | [C](docs/FFI.md) | calls libraries of C and frameworks of macOS; libraries in Vow for C, Rust, Python and Swift |
 | [Library](docs/LIBRARY.md) | vectors, maps, sorting, JSON, CSV, TOML, Markdown, regular expressions, dates, large numbers, gzip, zstd and other formats, tar, zip, pictures |
@@ -90,7 +90,7 @@ The [cookbook](docs/COOKBOOK.md) has 30 short programs to copy.
 
 - A sum that does not fit into an `i64` ends the program where nothing proves that it fits. With `overflow prove` in `vow.pkg` it does not compile.
 - A loop may run for ever, and threads may wait for each other for ever.
-- There is one integer type, `i64`, and there are no methods or exceptions.
+- Arithmetic is on `i64`: `u8` to `usize` are ranges of it, and `u64` and `i128` are library types without operators. There are no methods or exceptions.
 - Nothing proves what a C library does. WebAssembly in a browser has no sockets. A program for Windows cannot call C yet and has no windows of its own (`--window`). There is no package registry.
 - The cryptography for TLS is written in Vow and tested against OpenSSL, but not audited.
 
@@ -103,7 +103,8 @@ list](docs/TRUST.md) has the size of each, and what a check does not say.
 
 ## Speed
 
-CPU cycles of seventeen programs that print the same bytes in each language, as a geometric mean relative to plain C with `clang -O3`. Lower is faster.
+CPU cycles of seventeen programs that print the same bytes in each language, as a geometric mean relative to plain C with `clang -O3`, measured on 24
+and 25 December 2026 with version 0.1.0. Lower is faster.
 "Tuned" is a second version of each program, written for speed.
 
 | | Vow | Rust | C | Vow, tuned | Rust, tuned | C, tuned |

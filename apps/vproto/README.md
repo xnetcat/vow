@@ -135,7 +135,7 @@ Vow stores a value whole, with the messages in it, in at most 1,000 slots of 8 b
 
 ## Speed
 
-`python3 apps/bench.py vproto` prints these tables: medians of five runs on a virtual machine with eight processors and other work on it. It is protoc 3.21.12; its C++ is built with `g++ -O2`.
+Measured on 26 December 2026. `python3 apps/bench.py vproto` prints these tables: medians of five runs on a virtual machine with eight processors and other work on it. It is protoc 3.21.12; its C++ is built with `g++ -O2`.
 
 ### Writing the code
 
