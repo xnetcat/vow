@@ -169,14 +169,15 @@ mod real {
 
     /// What `ask` says. While another file takes the place of one, Windows refuses that one for a moment, and is asked again.
     fn settled<T>(ask: impl Fn() -> Result<T>) -> Result<T> {
-        for _ in 0..if cfg!(windows) { 20 } else { 0 } {
+        let mut again = if cfg!(windows) { 20 } else { 0 };
+        loop {
             match ask() {
                 // A file that is closed to us says the same, and goes on to.
-                Err(e) if e.raw_os_error() == Some(super::REFUSED) => std::thread::sleep(std::time::Duration::from_millis(1)),
+                Err(e) if again > 0 && e.raw_os_error() == Some(super::REFUSED) => std::thread::sleep(std::time::Duration::from_millis(1)),
                 said => return said,
             }
+            again -= 1;
         }
-        ask()
     }
 
     #[cfg(not(windows))]
