@@ -501,7 +501,7 @@ proc sqlite.kind_text(ref kind: Str) -> Str {
 
 // The rows of `pragma table_info`.
 proc sqlite.table_cells(ref x: sqlite.Rel) -> vec.Vec(sql.Value) {
-  let parsed(p, t) = sqlite.parse(x.text, true);
+  let parsed(p, t) = sqlite.parse(x.text, false);
   sqlite.free_parser(p);
   let out = match t {
     create_table(name, table, maybe, words, select) => {

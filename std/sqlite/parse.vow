@@ -391,6 +391,13 @@ fn sqlite.at2(ref s: Str, ref p: sqlite.Parser, ref a: Str, ref b: Str) -> Bool 
   sqlite.sees(s, p, 0, a) && sqlite.sees(s, p, 1, b)
 }
 
+// Whether the smallest whole number is here. It is not minus the largest: without its sign it is no whole number.
+fn sqlite.at_least(ref s: Str, ref p: sqlite.Parser) -> Bool {
+  let t = sqlite.peek_token(p, 1);
+  sqlite.at(s, p, "-") && t.kind == 4 && t.to - t.from == 19
+    && sqlite.same_letters(s, t.from, "9223372036854775808", 0)
+}
+
 // Goes past `w` if it is here.
 fn sqlite.maybe(ref s: Str, p: sqlite.Parser, ref w: Str) -> sqlite.Parser {
   if sqlite.at(s, p, w) { sqlite.skip(p, 1) } else { p }
@@ -1186,18 +1193,11 @@ rec {
   proc sqlite.unary(ref s: Str, p: sqlite.Parser, depth: i64) -> sqlite.Got {
     if sqlite.deep() < depth {
       sqlite.Got.got(sqlite.complain(p, "this is nested too deeply"), sqlite.null())
+    } else if sqlite.at_least(s, p) {
+      sqlite.Got.got(sqlite.skip(p, 2), sqlite.Expr.lit(sql.Value.int(-9223372036854775808)))
     } else if sqlite.at(s, p, "-") {
-      // The smallest whole number is not minus the largest.
-      let t = sqlite.peek_token(p, 1);
-      let w = if t.kind == 4 { text.slice(s, t.from, t.to) } else { "" };
-      let least = w == "9223372036854775808";
-      Str.drop(w);
-      if least {
-        sqlite.Got.got(sqlite.skip(p, 2), sqlite.Expr.lit(sql.Value.int(-9223372036854775808)))
-      } else {
-        let got(p, e) = sqlite.unary(s, sqlite.skip(p, 1), depth + 1);
-        sqlite.Got.got(sqlite.grown(p), sqlite.Expr.un(sqlite.Unary.neg, e))
-      }
+      let got(p, e) = sqlite.unary(s, sqlite.skip(p, 1), depth + 1);
+      sqlite.Got.got(sqlite.grown(p), sqlite.Expr.un(sqlite.Unary.neg, e))
     } else if sqlite.at(s, p, "+") {
       let got(p, e) = sqlite.unary(s, sqlite.skip(p, 1), depth + 1);
       sqlite.Got.got(sqlite.grown(p), sqlite.Expr.un(sqlite.Unary.plus, e))
@@ -1282,6 +1282,11 @@ rec {
       let got(p, e) = sqlite.expr(s, sqlite.skip(p, 2), 1, depth + 1);
       let typed(p, kind, odd) = sqlite.type_name(s, sqlite.expect(s, p, "as"));
       let to = sqlite.affinity_of(kind);
+      let p = if odd {
+        sqlite.deny(p, $"`{kind}` is no type: numbers stand in its brackets")
+      } else {
+        p
+      };
       Str.drop(kind);
       sqlite.Got.got(sqlite.expect(s, p, ")"), sqlite.Expr.cast(e, to))
     } else if sqlite.at(s, p, "exists") || sqlite.at2(s, p, "not", "exists") {
@@ -1851,6 +1856,7 @@ fn sqlite.add_column(t: sqlite.Table, c: sqlite.Column) -> sqlite.Table {
 // What stands behind `default`: a value, with a sign or without, an expression in brackets, or one word, which is a text. A `collate` or what
 // else follows belongs to the column.
 proc sqlite.default_value(ref s: Str, p: sqlite.Parser) -> sqlite.Got {
+  let least = sqlite.at_least(s, p);
   let less = sqlite.at(s, p, "-");
   let signed = less || sqlite.at(s, p, "+");
   let p = if signed { sqlite.skip(p, 1) } else { p };
@@ -1860,7 +1866,9 @@ proc sqlite.default_value(ref s: Str, p: sqlite.Parser) -> sqlite.Got {
   let value = 3 <= t.kind && t.kind <= 6 || sqlite.at(s, p, "null") || sqlite.is_clock(s, t);
   let word = !signed && !more && !value && !truth
     && (sqlite.at_name(s, p) && !sqlite.is_joining(s, p) || sqlite.at(s, p, "indexed"));
-  if word {
+  if least {
+    sqlite.Got.got(sqlite.skip(p, 1), sqlite.Expr.lit(sql.Value.int(-9223372036854775808)))
+  } else if word {
     let named(p, w) = sqlite.name(s, p);
     sqlite.Got.got(p, sqlite.Expr.lit(sql.Value.text(w)))
   } else {
@@ -1923,10 +1931,12 @@ proc sqlite.column(ref s: Str, p: sqlite.Parser, t: sqlite.Table) -> sqlite.Tabl
       let p = sqlite.expect(s, p, ")");
       continue(p, t, name, kind, collation, not_null, fallback, primary, generated, said)
     } else if sqlite.at(s, p, "default") {
-      let from = sqlite.peek_token(p, 1).from;
+      // `pragma table_info` tells an expression without its brackets.
+      let k = if sqlite.sees(s, p, 1, "(") { 2 } else { 1 };
+      let from = sqlite.peek_token(p, k).from;
       let got(p, e) = sqlite.default_value(s, sqlite.skip(p, 1));
       vec.drain(fallback, sqlite.Expr.free);
-      let said = sqlite.Token.token(1, from, sqlite.peek_token(p, -1).to);
+      let said = sqlite.Token.token(1, from, sqlite.peek_token(p, -k).to);
       continue(p, t, name, kind, collation, not_null, sqlite.one_expr(e), primary, generated, said)
     } else if sqlite.at(s, p, "collate") {
       let collated(p, c) = sqlite.collation(s, sqlite.skip(p, 1));

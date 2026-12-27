@@ -71,9 +71,10 @@ SQLite or the network, that unpack deflate (gzip, zip, PNG), or whose loops ask 
   An index like `on t('email')`, where the column is there, had the text in it and not the column: drop it and create it again. A table with `unique('email')` or `primary key('email')` that an older version made misses
   rows in the same way: create a new table and copy the rows with `insert into .. select`.
 - SQLite: `create table`, `create index`, `create view` and `alter table` refuse what the C library does not take. Each of these made a file that it could not open: a type like `varchar(10)` in a column added to a `strict`
-  table, `strict strict`, names like `if`, `left`, `cast` and `nothing` where they are none, `default abs(1)` without brackets, expressions in `primary key` and `unique`, `rowid` and `t.a` in an index, `decimal(x)`, a
+  table, `strict strict`, names like `if`, `left`, `cast` and `nothing` where they are none, `default abs(1)` without brackets, expressions in `primary key` and `unique`, `rowid` and `t.a` in an index, `decimal(x)` for a column or in a `cast`, a
   foreign key of one column to two, more than 2,000 columns in a table, a key or an index, and more than 500 selects joined by `union`. `alter table` reads what it wrote as a new `create table` before it is done. Files
   that have one of these are still read, and `drop index` now drops an index that cannot be read. `default abc` is the text `abc`, `t window` and `t 'x'` name a table, and `constraint c` may stand alone, as in the C library.
+- SQLite: `default -9223372036854775808` is that whole number. It was the real number -9.2e18. `pragma table_info` tells a default in brackets without them, as the C library does.
 - SQLite: a table that is looked up by `in (..)` is gone through in the order of the values, as in the C library, and not in that of the list. An `update` with a subquery about the same table can see the difference.
 - SQLite: `alter table .. rename` finds a name in single quotes, as in `references t('a')` or `on 't'(a)`. It stayed the old one, so that a foreign key was about a column that is not there.
 - SQLite: the functions of dates give what the C library gives. `date('2023-02-30')` was null and is `2023-03-02`; the modifier `utc` did nothing; `localtime`, `%k`, `%l` and years before 0 were null;

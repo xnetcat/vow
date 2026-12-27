@@ -371,6 +371,13 @@ fn a_new_schema_is_one_that_the_c_library_takes() {
         ("create table t(a); create view v as select raise(a) from t;", false),
         ("create table t(a); create view v as select a from t where raise(a, 1);", false),
         ("create table t(a); create view v as select \"raise\"(a) from t;", true),
+        ("create table t(a check(cast(a as decimal(x)) > 0));", false),
+        ("create table t(a check(cast(a as 'decimal'(x)) > 0));", false),
+        ("create table t(a default (cast(1 as int(x))));", false),
+        ("create table t(a); create index i on t(cast(a as int(x)));", false),
+        ("create table t(a); create index i on t(a) where cast(a as int(x)) > 0;", false),
+        ("create view v as select cast(1 as decimal(x));", false),
+        ("create view v as select cast(1 as decimal(10, -2)), cast(2 as 'x'(3)), cast(3 as \"int(x)\"), cast(4 as ) as d;", true),
         (&format!("create table t({all}, primary key({all}));"), true),
         (&format!("create table t({all}, primary key({more}));"), false),
         (&format!("create table t({all}, unique({more}));"), false),
@@ -390,16 +397,26 @@ fn a_new_schema_is_one_that_the_c_library_takes() {
         "create table t(a, b default abc); insert into t(a) values (1); select b, typeof(b) from t window; select a from t 'x';",
         "abc|text\n1\n",
     );
+    // The smallest whole number is one with its sign only.
+    answers(
+        "create table t(a default -9223372036854775808, b text default -9223372036854775808, c default ( 1 + 2 ), d default (-9223372036854775808), e default - 5, f default +5, g default (3), x);
+         insert into t(x) values(1); select typeof(a), a, b, c, typeof(d), e, f from t; pragma table_info(t);",
+        "integer|-9223372036854775808|-9223372036854775808|3|integer|-5|5\n\
+         0|a||0|-9223372036854775808|0\n1|b|TEXT|0|-9223372036854775808|0\n2|c||0|1 + 2|0\n3|d||0|-9223372036854775808|0\n\
+         4|e||0|- 5|0\n5|f||0|+5|0\n6|g||0|3|0\n7|x||0|NULL|0\n",
+    );
 }
 
 /// A file that has such a text already, as older versions wrote them, can be read, and its rows can go to another table.
 #[test]
 fn a_schema_that_the_c_library_refuses_is_still_read() {
     let dir = Dir::new("old-schema");
-    let made = "create table t(a int) strict, strict; insert into t values(1), (2); create table u(x \"left\"); insert into u values(3);";
+    let made =
+        "create table t(a int) strict, strict; insert into t values(1), (2); create table u(x \"left\", y); insert into u values(3, 4); \
+                create view v as select cast('5x' as int(8)) as z;";
     assert_eq!(shell(&dir, "a.db", made), "");
     let mut bytes = std::fs::read(dir.path("a.db")).unwrap();
-    for (from, to) in [(&b"strict, strict"[..], &b"strict  strict"[..]), (b"x \"left\"", b"x  left ")] {
+    for (from, to) in [(&b"strict, strict"[..], &b"strict  strict"[..]), (b"x \"left\"", b"x  left "), (b"int(8)", b"int(x)")] {
         let at = bytes.windows(from.len()).position(|w| w == from).expect("the text is in the file");
         bytes[at..at + to.len()].copy_from_slice(to);
     }
@@ -407,6 +424,8 @@ fn a_schema_that_the_c_library_refuses_is_still_read() {
     if let Some(c) = in_c(&dir, "a.db", "select * from t") {
         assert!(c.contains("malformed"), "{c}");
     }
+    let columns = shell(&dir, "a.db", "pragma table_info(u); select z from v; drop view v;");
+    assert_eq!(columns, "0|x|left|0|NULL|0\n1|y||0|NULL|0\n5\n");
     let moved = "select sum(a) from t; select x from u; insert into t values(4); create table w as select a from t; drop table t; drop table u; select sum(a) from w;";
     assert_eq!(shell(&dir, "a.db", moved), "3\n3\n7\n");
     is_whole(&dir, "a.db", moved);
