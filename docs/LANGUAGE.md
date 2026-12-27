@@ -536,7 +536,8 @@ type, an operation of a service, an `extern` and a `builtin` without `->`. `proc
 
 Expressions may nest at most 256 deep in the source and a declaration's core term at most 4000
 deep; beyond that is error `E0103`. What follows a `?` in its block is nested in it, so a function
-has at most about 250 of them one after another. Universe levels are at most `u32::MAX - 1`. The kernel
+has at most about 250 of them one after another. The parts of a chain of `&&` or `||` and those of a
+list behind `where` are not nested in each other: there can be some thousands, as far as the depth of the core term goes. Universe levels are at most `u32::MAX - 1`. The kernel
 spends at most a fixed number of evaluation and conversion steps on one declaration
 (20,000,000, and a nesting depth of 100,000); a declaration that needs more is rejected with
 `E2038`, never accepted. A `fn` without parameters is computed once in each declaration that uses it, however often it is used there. Each of these declarations

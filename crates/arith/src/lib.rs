@@ -293,6 +293,10 @@ pub fn prove_within(hyps: &[Fact], goal: &Fact, steps: u64) -> (bool, u64) {
 }
 
 fn counted(bits: u32, hyps: &[Fact], goal: &Fact, steps: u64) -> (bool, u64) {
+    // What satisfies every hypothesis satisfies one that is the goal itself, however large it is.
+    if (2..=64).contains(&bits) && hyps.contains(goal) {
+        return (true, 0);
+    }
     let mut budget = Budget { left: steps };
     let mut part = budget.part(4);
     let given = part.left;

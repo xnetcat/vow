@@ -573,3 +573,39 @@ const SCHEMAS: &[&str] = &[
     r#"{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":99,"description":"The name, as it is written."},"times":{"type":"integer","minimum":1,"maximum":10,"description":"how often"},"mood":{"anyOf":[{"type":"boolean"},{"type":"null"}]},"tags":{"type":"array","items":{"type":"string"}},"more":{"type":"object","additionalProperties":{"type":"number"}},"from":{"type":"integer"},"to":{"type":"integer"},"two":{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"array","items":{"type":"string"}}},"required":["a","b"]}},"required":["name","times","tags","more","from","to","two"],"description":"Whom to greet. It holds: from <= to."}"#,
     r#"{"anyOf":[{"type":"string","enum":["dot"]},{"type":"object","properties":{"circle":{"type":"object","properties":{"r":{"type":"number"}},"required":["r"],"description":"It holds: 0.0 <. r."}},"required":["circle"]}]}"#,
 ];
+
+/// A condition with many parts is long and not deep: it is read, tested and proved in functions, types and what `derive` makes of them.
+#[test]
+fn conditions_with_many_parts() {
+    let dir = TempDir::new("many-parts");
+    for n in [90, 150, 600] {
+        let parts = |of: &str| (0..n).map(|i| format!("{of} != {i}")).collect::<Vec<_>>();
+        let (chain, list, own) = (parts("x").join(" && "), parts("x").join(", "), parts("self").join(" && "));
+        let text = format!(
+            "import \"std/json.vow\";
+type R = i64 where {own} derive (eq, json)
+type T {{ t(x: i64) where {chain} }} derive (eq, json)
+fn f(x: i64) -> i64 where {chain} {{ x }}
+fn g(x: i64) -> i64 where {list} {{ x }}
+proc test(x: i64) -> i64 {{ if {chain} {{ f(x) }} else {{ 0 - 1 }} }}
+fn r(x: R) -> i64 {{ x.self }}
+proc main() {{
+  let n = match R.check(1000) {{ some(r) => r.self, none => 0 }};
+  let m = match R.check(3) {{ some(r) => r.self, none => 0 }};
+  print_line($\"{{f(1000)}} {{g(1000)}} {{test(1001)}} {{test(3)}} {{r(1002)}} {{T.t(1003).x}} {{n}} {{m}}\");
+}}
+"
+        );
+        let file = dir.path("a.vow");
+        std::fs::write(&file, text.replace("import \"std/json.vow\";", "import \"std/json.vow\";\nimport \"std/option.vow\";"))
+            .expect("write");
+        let o = vow(&["run", s(&file)]);
+        assert_eq!(
+            (o.status, o.stdout.as_str()),
+            (Some(0), "1000 1000 1001 -1 1002 1003 1000 0\n"),
+            "{n}: {}",
+            &o.stderr[..o.stderr.len().min(2000)]
+        );
+    }
+}
+
