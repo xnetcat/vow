@@ -552,6 +552,25 @@ fn count_down(ghost l: L) -> Eq(i64, count(Down.down(1), Down.down(2), l), 0) { 
     });
 }
 
+/// A term without variables has one value. If it is not computed, the values that the solver has for it are none that make the goal
+/// false: the program would give 0 here.
+#[test]
+fn a_term_that_is_not_computed_has_no_values() {
+    vow_kernel::with_big_stack(|| {
+        for (goal, term) in [
+            ("fn f() -> f64.to_i64(0.0 /. 0.0) == 0 { auto }", "f64.to_i64(0.0 /. 0.0)"),
+            ("fn f(n: i64) -> f64.to_i64(2.5) == n + 1 where 0 <= n { auto }", "f64.to_i64(2.5)"),
+            ("axiom c.d: (n: i64) -> i64;\nfn f() -> c.d(1) == 0 { auto }", "c.d(1)"),
+        ] {
+            let said = notes(goal).join("\n");
+            assert!(said.contains(&format!("`{term}` is not computed here, so its value is unknown")), "{said}");
+            assert!(said.contains("the solver cannot exclude") && !said.contains("the goal is false when"), "{said}");
+        }
+        let said = notes("fn f(x: f64) -> f64.to_i64(x) == 0 { auto }").join("\n");
+        assert!(said.contains("the goal is false when f64.to_i64(x) = "), "{said}");
+    });
+}
+
 /// What is found out before a search takes no steps of the declaration, however much is in scope.
 #[test]
 fn a_large_scope_costs_no_proof() {

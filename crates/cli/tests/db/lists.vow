@@ -118,7 +118,7 @@ proc ask(ref c: sql.Conn) -> sql.Done {
 }
 
 proc show(ghost k: query.Kinds, a: query.Args(k)) {
-  let args(v) = a;
+  let v = query.values(a);
   for i in 0..vec.len(v) {
     match v[i] {
       text(s) => print_line($"{s}"),

@@ -44,6 +44,44 @@ fn lexer_errors() {
     assert!(m.contains("`10_`"));
 }
 
+/// What an editor shows in another way than it is read is an error, in comments and texts too.
+#[test]
+fn what_an_editor_shows_in_another_way() {
+    // A carriage return ends the line for an editor, so the comment ends there as well, and `x` is one name again.
+    let m = only("E0001", "fn t() -> i64 { // the code of\r 1 }");
+    assert!(m.contains("write `\\r`"), "{m}");
+    only("E0001", "// one\r// two\r// three\rfn t() -> i64 { 1 }\r");
+    only("E0001", "// at the end\r");
+    only("E0001", "fn t() -> i64 { 1 }\r\r\n");
+    only("E0001", "fn t() -> i64 { \"\"\"\n  a\r  b\n  \"\"\" }");
+    for c in (0x2028..=0x202e).chain(0x2066..=0x2069).filter_map(char::from_u32) {
+        let number = format!("{:x}", u32::from(c));
+        for src in [
+            format!("fn t() -> i64 {{ 1 }} // {c}"),
+            format!("fn t() -> i64 {{ \"a{c}b\" }}"),
+            format!("fn t() -> i64 {{ r\"a{c}b\" }}"),
+            format!("fn t() -> i64 {{ \"\"\"\n  a{c}\n  \"\"\" }}"),
+            format!("fn t(x: i64) -> i64 {{ $\"{c}{{x}}\" }}"),
+            format!("fn t() -> i64 {{ 1{c} }}"),
+        ] {
+            let m = only("E0001", &src);
+            assert!(m.contains(&format!("`\\u{{{number}}}`")), "{m}");
+        }
+        // The way out, and neighbours of the characters.
+        ok(&format!("fn t() -> i64 {{ \"a\\u{{{number}}}b\" }} // \u{2027}\u{202f}\u{2065}\u{206a}\u{200f}"));
+    }
+    // Where a block of the search ends.
+    for n in 0..70 {
+        only("E0001", &format!("// {}\u{202e}", "x".repeat(n)));
+        only("E0001", &format!("// {}\rfn t() -> i64 {{ 1 }}", "x".repeat(n)));
+        ok(&format!("// {}\r\nfn t() -> i64 {{ 1 }}", "x".repeat(n)));
+    }
+    let diags = errs("\u{feff}fn t() -> i64 { 1 }");
+    assert!(diags.len() == 1 && diags[0].code == "E0001" && diags[0].message.contains("byte order mark"), "{}", render(&diags));
+    let diags = errs(&"// \u{202e}\n".repeat(1000));
+    assert_eq!(diags.len(), 20);
+}
+
 #[test]
 fn float_literal_errors() {
     for text in ["1.", "1e5", "1.0e", "1.0e+", "1_.0", "1._5", "1.0_", "1__0.0", "1.0e1_", "1.e5", "0.5.", "1.0f64"] {

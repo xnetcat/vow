@@ -9,6 +9,7 @@ pub mod decl;
 pub mod diag;
 pub mod foreign;
 pub mod later;
+pub mod lines;
 pub mod passing;
 pub mod place;
 pub mod rewrite;

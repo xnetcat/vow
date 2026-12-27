@@ -1,5 +1,33 @@
 //! The strings of docs/LANGUAGE.md 2 as [`crate::read`] reads them: `".."`, `r#".."#`, and those of several lines.
 
+/// Whether the line ends with the byte at `i`: LF, or CR that has no LF behind it.
+pub(crate) fn ends_line(src: &[u8], i: usize) -> bool {
+    match src[i] {
+        b'\n' => true,
+        b'\r' => src.get(i + 1).is_none_or(|next| *next != b'\n'),
+        _ => false,
+    }
+}
+
+/// The first character of a file that LANGUAGE.md 2 forbids everywhere, because an editor shows the text with it
+/// in another way than it is read here: where it is, and what it is.
+pub(crate) fn not_as_shown(text: &str) -> Option<(usize, &'static str)> {
+    if text.starts_with('\u{feff}') {
+        return Some((0, "a byte order mark"));
+    }
+    let src = text.as_bytes();
+    // The characters are E2 80 A8 to E2 80 AE and E2 81 A6 to E2 81 A9.
+    (0..src.len()).find_map(|i| match src[i] {
+        b'\r' if ends_line(src, i) => Some((i, "a carriage return without a line feed")),
+        0xe2 => match src.get(i + 1..i + 3)? {
+            [0x80, 0xa8..=0xa9] => Some((i, "a line separator of Unicode")),
+            [0x80, 0xaa..=0xae] | [0x81, 0xa6..=0xa9] => Some((i, "a control of the direction of writing")),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
 /// What the escape after the `\` at `at` stands for, and where it ends.
 fn escape(text: &str, at: usize) -> Option<(Vec<u8>, usize)> {
     let i = at + 2;
@@ -28,7 +56,7 @@ pub(crate) fn literal(text: &str, at: usize) -> Option<(Vec<u8>, usize)> {
     let mut i = at + 1;
     loop {
         match *src.get(i)? {
-            b'\n' => return None,
+            _ if ends_line(src, i) => return None,
             c if c == src[at] => return Some((out, i + 1)),
             b'\\' => {
                 let (bytes, end) = escape(text, i)?;

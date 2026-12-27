@@ -122,7 +122,12 @@ where
     's: 'p,
 {
     /// Runs `f` with a machine for the scope as it is, which knows what `t` and `e` mention.
-    fn computing<T>(&mut self, t: &TermRef, e: Option<&'p Expr<'s>>, f: impl FnOnce(&mut Self, &Machine, &mut Ctx) -> T) -> Option<T> {
+    pub(crate) fn computing<T>(
+        &mut self,
+        t: &TermRef,
+        e: Option<&'p Expr<'s>>,
+        f: impl FnOnce(&mut Self, &Machine, &mut Ctx) -> T,
+    ) -> Option<T> {
         let known = &self.all.known;
         let Ok(mut core) = known.try_borrow_mut() else { return None };
         let mut seen = HashSet::new();
@@ -229,7 +234,7 @@ where
         Some(mk(Term::Pi { mult: p.mult, name: p.name.into(), dom, cod, span: Span::NONE }))
     }
 
-    fn term(&mut self, m: &Machine, ctx: &mut Ctx, e: &'p Expr<'s>) -> Option<TermRef> {
+    pub(crate) fn term(&mut self, m: &Machine, ctx: &mut Ctx, e: &'p Expr<'s>) -> Option<TermRef> {
         let Ok(_deep) = m.enter() else { return Some(hole()) };
         Some(match e {
             Expr::Name(path) => return self.name_term(m, ctx, path),
@@ -682,7 +687,7 @@ fn bare(m: &Machine, ctx: &Ctx, t: &TermRef) -> R<TermRef> {
 }
 
 /// Whether `a`, made from the text, and `b`, which was checked, are equal by definition and have the same marks.
-fn alike(m: &Machine, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<Answer> {
+pub(crate) fn alike(m: &Machine, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<Answer> {
     use Answer::*;
     let _deep = m.enter()?;
     // Which proof it is does not matter; the second checker has verified that it is one.

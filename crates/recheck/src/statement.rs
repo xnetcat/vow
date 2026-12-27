@@ -14,6 +14,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
 use vow_core::builtins::*;
 use vow_core::{Arm, CtorDecl, DataDecl, Decl, Diag, Ends, FnDecl, FnKind, Lends, Link, Mult, Name, Param, Sort, Span, Term, TermRef};
@@ -302,6 +303,12 @@ pub(crate) struct Look<'p, 's, 'd> {
     equal: Vec<(usize, *const Expr<'s>)>,
     /// How many forms that the text does not show were looked through.
     looked: u32,
+    /// The same count, which never starts again and has the forms that `equal` knows already.
+    pub(crate) passed: u32,
+    /// The value that was just taken out of a change into a refinement (`true`) or out of it (`false`).
+    wrapped: Option<(TermRef, bool)>,
+    /// How many types were asked for ([`crate::shown`]).
+    pub(crate) typed: u32,
     /// The parameters that stand for members of an interface.
     pub(crate) members: Vec<Hidden>,
     /// The members of the interface whose text is read.
@@ -371,6 +378,9 @@ where
             invented: Vec::new(),
             equal: Vec::new(),
             looked: 0,
+            passed: 0,
+            wrapped: None,
+            typed: 0,
             members: Vec::new(),
             about: None,
         }
@@ -698,6 +708,7 @@ where
         if let Some(level) = self.made_up_variable(t) {
             let known = (level, std::ptr::from_ref(e));
             if self.equal.contains(&known) {
+                self.passed += 1;
                 return true;
             }
             self.looks();
@@ -710,7 +721,14 @@ where
         if let Some((ctor, value, proof)) = self.refining(t) {
             // The call can be written, too.
             let written = matches!(e, Expr::Call(f, _) if matches!(&**f, Expr::Name(p) if *p.join(".") == *ctor));
-            return (written && self.same_here(e, t)) || (self.looks() && self.proved(&proof) && self.same(e, &value));
+            if written && self.same_here(e, t) {
+                return true;
+            }
+            self.looks();
+            return self.proved(&proof) && {
+                self.wrapped = Some((value.clone(), true));
+                self.same(e, &value)
+            };
         }
         let is_field = matches!(e, Expr::Name(p) if p.last() == Some(&REFINED_VALUE)) || matches!(e, Expr::Field(_, REFINED_VALUE));
         self.through(t, is_field, &mut |l, t| l.same_here(e, t))
@@ -719,6 +737,7 @@ where
     /// Counts a form that is looked through. After too many the rest is reported.
     fn looks(&mut self) -> bool {
         self.looked += 1;
+        self.passed += 1;
         if self.looked == MOST_LOOKED {
             self.unsure.push("a statement with too many forms that stand for others".into());
         }
@@ -726,7 +745,7 @@ where
     }
 
     /// The level of the variable `t`, if a short form has made it up.
-    fn made_up_variable(&self, t: &Term) -> Option<usize> {
+    pub(crate) fn made_up_variable(&self, t: &Term) -> Option<usize> {
         let Term::Var { idx, .. } = t else { return None };
         self.depth.checked_sub(*idx as usize + 1).filter(|level| self.invented.contains(level))
     }
@@ -746,7 +765,10 @@ where
         };
         let Some(next) = next else { return of(self, t) };
         self.looks();
-        (is_field && of(self, t)) || self.through(&next, is_field, of)
+        (is_field && of(self, t)) || {
+            self.wrapped = Some((next.clone(), false));
+            self.through(&next, is_field, of)
+        }
     }
 
     /// Whether `of` accepts the body of `t`, a `let` that a short form has made up.
@@ -779,7 +801,7 @@ where
     }
 
     /// The value and the proof in a call of the constructor of a refinement type, and its name.
-    fn refining(&self, t: &TermRef) -> Option<(Name, TermRef, TermRef)> {
+    pub(crate) fn refining(&self, t: &TermRef) -> Option<(Name, TermRef, TermRef)> {
         let Term::App { .. } = &**t else { return None };
         let (head, args) = spine(t);
         let Term::Global { name, .. } = &*head else { return None };
@@ -835,31 +857,66 @@ where
             Expr::Arrow(params, to) => self.arrows(params, t, &mut |l, t| l.same(to, t)),
             Expr::Proc(params, to) => self.arrows(params, t, &mut |l, t| l.proc_result(to.as_deref(), t)),
             Expr::Lambda(binders, body) => self.lambda(binders, body, t),
-            Expr::Let { ghost, name, ty, val, body } => {
-                let Term::Let { mult, ty: ty2, val: val2, body: body2, .. } = &**t else { return false };
+            Expr::Let { ghost, name, ty, val, body: _ } => {
+                let Term::Let { mult, ty: ty2, val: val2, .. } = &**t else { return false };
                 let same_ty = match (ty, ty2) {
                     (Some(ty), Some(ty2)) => self.same(ty, ty2),
                     // The type of the value, which the second checker has compared.
                     (None, _) => true,
                     (Some(_), None) => false,
                 };
+                let before = self.passed;
                 if *ghost != (*mult == Mult::Ghost) || !same_ty || !self.same(val, val2) {
                     return false;
                 }
-                self.bind(name, ty2.as_ref());
-                *self.values.last_mut().expect("just bound") = Some(val2.clone());
-                let same = self.same(body, body2);
+                // The variable has the type that the text of its value shows, and what is called with it depends on that.
+                if let (None, Some(ty2), true) = (ty, ty2, self.passed != before) {
+                    let answer = self.has_type(val, val2, ty2);
+                    if !self.is_noted(answer, || format!("the type of `{name}`, which is computed")) {
+                        return false;
+                    }
+                }
+                self.ends(e, t, &mut |l, body, t| l.same(body, t))
+            }
+            Expr::If { cond, .. } => {
+                let Some((scrut, ..)) = two_arms(t) else { return false };
+                self.same(cond, scrut) && self.ends(e, t, &mut |l, e, t| l.same(e, t))
+            }
+            Expr::Match { on, returns, arms, .. } => {
+                self.scrutinee(on, returns.as_ref(), arms, t) && self.ends(e, t, &mut |l, e, t| l.same(e, t))
+            }
+        }
+    }
+
+    /// Whether `of` accepts each end of `e`, an `if`, a `match` or a `let`: its arms or its body, in the scope that they have.
+    pub(crate) fn ends(&mut self, e: &'p Expr<'s>, t: &TermRef, of: &mut dyn FnMut(&mut Self, &'p Expr<'s>, &TermRef) -> bool) -> bool {
+        // What is around the whole is around each end.
+        let wrapped = self.wrapped_at(t);
+        let of = &mut |l: &mut Self, e: &'p Expr<'s>, t: &TermRef| {
+            l.wrapped = wrapped.map(|into| (t.clone(), into));
+            of(l, e, t)
+        };
+        match (e, &**t) {
+            (Expr::If { with, yes, no, .. }, _) => {
+                let Some((_, equation, of_true, of_false)) = two_arms(t) else { return false };
+                self.under_equation(equation, *with, |l| of(l, yes, of_true))
+                    && self.under_equation(equation, *with, |l| of(l, no, of_false))
+            }
+            (Expr::Match { on, with, arms, .. }, _) => self.cases(on, *with, arms, t, of),
+            (Expr::Let { name, body, .. }, Term::Let { ty, val, body: core, .. }) => {
+                self.bind(name, ty.as_ref());
+                *self.values.last_mut().expect("just bound") = Some(val.clone());
+                let same = of(self, body, core);
                 self.unbind(1);
                 same
             }
-            Expr::If { cond, with, yes, no } => {
-                let Some((scrut, equation, of_true, of_false)) = two_arms(t) else { return false };
-                self.same(cond, scrut)
-                    && self.under_equation(equation, *with, |l| l.same(yes, of_true))
-                    && self.under_equation(equation, *with, |l| l.same(no, of_false))
-            }
-            Expr::Match { on, with, returns, arms } => self.cases(on, *with, returns.as_ref(), arms, t),
+            _ => false,
         }
+    }
+
+    /// Whether `t` was just taken out of a change into a refinement or out of it.
+    fn wrapped_at(&self, t: &TermRef) -> Option<bool> {
+        self.wrapped.as_ref().filter(|(of, _)| Rc::ptr_eq(of, t)).map(|(_, into)| *into)
     }
 
     /// What `path`, which has more than one part, means (3.5): an earlier declaration that is no constant comes first, then a variable,
@@ -917,7 +974,10 @@ where
         if s.name == self.of.name {
             return s.name != name || !matches!(s.says, Says::Data { .. });
         }
-        s.span.file == self.of.span.file && s.span.start > self.of.span.start && !(s.derived && self.of.derived)
+        // The signatures of a group are read with what is declared before it.
+        let together =
+            s.group.is_some() && s.group == self.of.group && s.derived == self.of.derived && (!s.derived || s.span == self.of.span);
+        s.span.file == self.of.span.file && (together || s.span.start > self.of.span.start && !(s.derived && self.of.derived))
     }
 
     fn path(&mut self, path: &'p [&'s str], t: &TermRef) -> bool {
@@ -1075,9 +1135,10 @@ where
                 return special && names.is_empty();
             }
         }
+        let wrapped = self.wrapped_at(t);
         let (core, args) = spine(t);
         if let Expr::Name(path) = head {
-            if let Some(same) = self.member_call(path, (&names, &given), (&core, &args)) {
+            if let Some(same) = self.member_call(path, (&names, &given), (&core, &args), wrapped) {
                 return same;
             }
         }
@@ -1110,13 +1171,17 @@ where
         if args.len() == given.len() {
             return self.fit(&names, &name, 0) && self.all(&given, &args);
         }
+        let all = args.clone();
         let Some(args) = self.without_members(&name, args) else { return false };
         let (first, facts) = self.left_out(&name, lists.len(), given.len());
         if args.len() != first + given.len() + facts || !self.fit(&names, &name, first) {
             return false;
         }
         let (rest, last) = args[first..].split_at(given.len());
-        last.iter().all(|a| self.proved(a)) && self.all(&given, rest)
+        let before = self.passed;
+        let same = last.iter().all(|a| self.proved(a)) && self.all(&given, rest);
+        let is_through = self.passed != before || wrapped.is_some();
+        same && (first == 0 || !is_through || self.left_out_types((&name, first, wrapped), &given, &all))
     }
 
     /// Whether `names`, each with its place among the written arguments, are those of the parameters of the declaration `name`
@@ -1364,7 +1429,7 @@ where
                 return self.same(a, x) && self.same(b, y);
             }
         }
-        self.member_call(&member, (&[], &[a, b]), (&head, &args)) == Some(true)
+        self.member_call(&member, (&[], &[a, b]), (&head, &args), None) == Some(true)
     }
 
     // ----- operators ----------------------------------------------------------------
@@ -1515,17 +1580,27 @@ where
         }
     }
 
-    fn cases(
+    /// Whether `on` is the value that the match `t` is about, and `returns` its type.
+    fn scrutinee(
         &mut self,
         on: &'p Expr<'s>,
-        with: Option<&'p str>,
         returns: Option<&'p (Option<&'s str>, Box<Expr<'s>>)>,
         written: &'p [read::Arm<'s>],
         t: &TermRef,
     ) -> bool {
-        let Term::Match { scrut, scrut_ty, eq_name, motive, arms, .. } = &**t else { return false };
+        let Term::Match { scrut, scrut_ty, motive, .. } = &**t else { return false };
+        let before = self.passed;
         if !self.same(on, scrut) {
             return false;
+        }
+        // The variables of the arms have the types that the text of the value shows. Without parameters its type has only one name.
+        let binds = written.iter().any(|w| !w.fields.is_empty());
+        let ty = scrut_ty.as_ref().filter(|ty| binds && self.passed != before && matches!(&***ty, Term::App { .. }));
+        if let Some(ty) = ty {
+            let answer = self.has_type_inside(on, scrut, ty);
+            if !self.is_noted(answer, || "the type of the value of a `match`, which is computed".into()) {
+                return false;
+            }
         }
         if let Some((name, ty)) = returns {
             let Some(m) = motive else { return false };
@@ -1536,6 +1611,19 @@ where
                 return false;
             }
         }
+        true
+    }
+
+    /// Whether `of` accepts the arms of the match `t`, for `written`.
+    fn cases(
+        &mut self,
+        on: &'p Expr<'s>,
+        with: Option<&'p str>,
+        written: &'p [read::Arm<'s>],
+        t: &TermRef,
+        of: &mut dyn FnMut(&mut Self, &'p Expr<'s>, &TermRef) -> bool,
+    ) -> bool {
+        let Term::Match { scrut_ty, eq_name, arms, .. } = &**t else { return false };
         // The last arm can have a name for the value, which is none of a constructor (3.4).
         let rest = written.last().filter(|w| w.fields.is_empty() && arms.iter().all(|a| w.ctor.is_some_and(|c| c != &*a.ctor)));
         let rest = rest.and_then(|w| w.ctor);
@@ -1549,7 +1637,7 @@ where
             if let (Some(name), true) = (rest, i + 1 == written.len()) {
                 self.names.push((name, Means::Given(on, around)));
             }
-            let same = self.arm(&written[i], arm, is_rest(i, &written[i]), scrut_ty.as_ref(), (eq_name.as_ref(), with));
+            let same = self.arm(&written[i], arm, is_rest(i, &written[i]), scrut_ty.as_ref(), (eq_name.as_ref(), with), of);
             self.names.truncate(around);
             if !same {
                 return false;
@@ -1565,6 +1653,7 @@ where
         is_rest: bool,
         ty: Option<&TermRef>,
         (equation, with): (Option<&Name>, Option<&'p str>),
+        of: &mut dyn FnMut(&mut Self, &'p Expr<'s>, &TermRef) -> bool,
     ) -> bool {
         // Last fields that are proofs may be left out, and an arm for the rest names none.
         if w.fields.len() > arm.binders.len() || (!is_rest && arm.mults[w.fields.len()..].iter().any(|m| *m != Mult::Ghost)) {
@@ -1579,7 +1668,7 @@ where
         for i in 0..arm.binders.len() {
             self.bind(w.fields.get(i).copied().unwrap_or("_"), types.get(i).cloned().flatten().as_ref());
         }
-        let same = self.under_equation(equation, with, |l| l.same(&w.body, &arm.body));
+        let same = self.under_equation(equation, with, |l| of(l, &w.body, &arm.body));
         self.unbind(arm.binders.len());
         same
     }

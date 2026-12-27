@@ -44,6 +44,12 @@ pub(crate) fn is_of_values(member: &str) -> bool {
     matches!(member.rsplit_once('.'), Some(("std.Ord" | "std.Equal" | "std.Show", _)))
 }
 
+/// Whether `member` is one of an interface that operators and texts stand for, of which a refinement has no instance (5.14).
+pub(crate) fn is_of_operators(member: &str) -> bool {
+    let of = member.rsplit_once('.').map(|(of, _)| of);
+    matches!(of, Some("std.Ord" | "std.Equal" | "std.Show" | "std.Add" | "std.Sub" | "std.Mul"))
+}
+
 /// Whether the variable `idx` is the parameter for a member of a type parameter.
 fn is_parameter(ctx: &Ctx, idx: u32) -> bool {
     let Some(name) = ctx.get(idx).map(|e| e.name.clone()).filter(|n| asked(n).is_some()) else { return false };
