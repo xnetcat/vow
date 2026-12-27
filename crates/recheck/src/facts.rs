@@ -22,9 +22,11 @@
 //! Normal forms can be large, so a first attempt is made with facts in which only the
 //! arithmetic is in the open (`light`), and a second one with facts that are computed but for
 //! the calls that come to a stop at a `match` (`Machine::nf_short`): the kernel has such a form
-//! too, and what it proves with it may be out of reach when the calls are written out. All
+//! too, and what it proves with it may be out of reach when the calls are written out. A third
+//! opens a call that took an arm on its way to the stop (`Machine::nf_open`): `eq` of two pairs is
+//! `eq` of the parts, and the normal form of that doubles with each level of pairs in pairs. All
 //! forms are equal to the normal form by definition, so a proof from them is a proof; but two
-//! atoms that are equal may be written differently in one that is not normal, so when both
+//! atoms that are equal may be written differently in one that is not normal, so when all
 //! fail the normal forms decide. No two forms are mixed in one attempt.
 
 use vow_arith::{Exact, Expr, Fact, Rel};
@@ -43,6 +45,8 @@ pub(crate) enum Written {
     Light,
     /// Computed, but for calls that nothing decides (`Machine::nf_short`).
     Short,
+    /// Computed, and a call is opened when it took an arm of a `match` on its way (`Machine::nf_open`).
+    Open,
     /// In normal form.
     Normal,
 }
@@ -337,6 +341,7 @@ impl Atoms {
         let mut write = |t: &TermRef| match form {
             Written::Light => light(m, ctx, t, 0),
             Written::Short => m.nf_short(ctx, t),
+            Written::Open => m.nf_open(ctx, t),
             Written::Normal => m.nf(ctx, t),
         };
         let (lhs, rhs) = (write(lhs)?, write(rhs)?);

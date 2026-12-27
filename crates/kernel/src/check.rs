@@ -1939,6 +1939,12 @@ impl<'g> Checker<'g> {
         self.folding(ctx, || self.proved_computed(ctx, goal))
     }
 
+    /// The same, where calls that took an arm on their way are opened (`Ev::opening`). The normal form may be out of reach: that of an
+    /// `eq` of nested types doubles with each level.
+    fn proved_opened(&self, ctx: &Ctx, goal: &V) -> bool {
+        self.ev.opened.get() && self.folding(ctx, || self.ev.opening(|| self.proved_computed(ctx, goal)))
+    }
+
     /// Whether the facts in scope prove `goal` when all are in normal form (outside of
     /// `folding`): a call of a function that is not recursive is then what its body computes to.
     fn proved_computed(&self, ctx: &Ctx, goal: &V) -> bool {
@@ -1972,12 +1978,16 @@ impl<'g> Checker<'g> {
                 }
             }
         }
+        self.ev.opened.set(false);
         if self.proved_shortly(ctx, goal) {
             return Ok(e);
         }
         let laws = self.laws(ctx, std::slice::from_ref(goal), false, span);
         if let Some(laws) = self.needed(ctx, &laws, goal, true) {
             return Ok(under_laws(&laws, e, span));
+        }
+        if self.proved_opened(ctx, goal) {
+            return Ok(e);
         }
         let Some(gt) = self.ev.quote(ctx.depth(), goal) else {
             return self.auto_unproved(ctx, &told(ctx, &laws), goal, (&argument, None), span);

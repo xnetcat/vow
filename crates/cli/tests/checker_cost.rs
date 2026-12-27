@@ -113,6 +113,13 @@ fn a_member_has_what_it_names() {
     assert_eq!(cost(&text("auto")).codes.first(), Some(&"E2035"));
 }
 
+#[test]
+fn derived_equality_does_not_double() {
+    let ty = |i: usize| format!("type T{i} {{ a(x: T{0}, y: T{0}), b }} derive (eq)\n", i - 1);
+    let text = format!("type T0 {{ a(x: i64), b }} derive (eq)\n{}", (1..=14).map(ty).collect::<String>());
+    within("14 levels", &text, None, 30, 2_000);
+}
+
 /// `e18(0)` calls `e0` 2^18 times, each time with what the call before gave.
 #[test]
 fn both_checkers_compute_a_long_chain_of_calls() {

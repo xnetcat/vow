@@ -1774,9 +1774,13 @@ and the solver treats what it cannot read as an unknown. The same text is the sa
 unknown never stands for two values. Two unknowns may be equal without the solver knowing; that
 can only make a proof fail, and then the normal forms are tried.
 
-The second checker tries three forms, one after the other: the terms as they stand, where only the
+Between these two forms the kernel tries a third: the short one, in which a call is opened when it came through at least one `match` on its way to the one that nothing
+decides. With `derive (eq)` on nested types `L3.eq(a, b)` is opened to the four calls of `L2.eq` that it makes, and these stay calls where their arguments are variables.
+The normal form has the body of the `eq` of every type below, twice at each level.
+
+The second checker tries four forms, one after the other: the terms as they stand, where only the
 variables that `let` defined are replaced, and only where they are operands; the computed form, in
-which a call that stops at a `match` stays a call; and the normal form. The middle one is what the
+which a call that stops at a `match` stays a call; the opened form; and the normal form. The second one is what the
 kernel reads first, and it is needed: written out, one call that nothing decides becomes a tree of
 `if`s. The obligations of `decreases` are proved in the same way. The forms are never mixed in one
 attempt.

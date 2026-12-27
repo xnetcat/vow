@@ -811,13 +811,16 @@ impl<'g> Checker<'g> {
             let ty = self.m.shift(&ctx.e[l].ty, u32::try_from(d - l).unwrap_or(u32::MAX))?;
             hyps.extend(atoms.fact_in(&self.m, ctx, &ty, form)?);
         }
-        Ok(Some(prove(&hyps, &goal)))
+        // Where no call was opened these are the short forms, which were tried.
+        let tried = form == Written::Open && !self.m.opened_a_call();
+        Ok(Some(!tried && prove(&hyps, &goal)))
     }
 
     /// Whether the facts in scope prove `goal` in one of the forms of `facts.rs`, or its two
     /// sides are equal by definition (8.1; the kernel elaborates such an `auto` to `refl`).
     /// `None` when it is not a fact.
     fn proved(&self, ctx: &mut Ctx, goal: &TermRef) -> R<Option<bool>> {
+        self.m.left_a_call();
         for form in [Written::Light, Written::Short] {
             if self.proved_in(ctx, goal, form)? == Some(true) {
                 return Ok(Some(true));
@@ -829,6 +832,9 @@ impl<'g> Checker<'g> {
             if arith && self.m.conv(ctx, lhs, rhs)? {
                 return Ok(Some(true));
             }
+        }
+        if self.m.left_a_call() && self.proved_in(ctx, goal, Written::Open)? == Some(true) {
+            return Ok(Some(true));
         }
         self.proved_in(ctx, goal, Written::Normal)
     }

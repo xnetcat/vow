@@ -17,13 +17,13 @@
 //!   never needs their value.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use vow_core::builtins::{Overflowing, BOOL, BOOL_FALSE, BOOL_TRUE, I64, OVERFLOWING, STR, STR_BYTE, STR_LEN};
 use vow_core::{canonical_f64, Arith, Arm, Decl, Link, Motive, Mult, Name, Span, Term, TermRef};
 
-use crate::globals::{Constant, Global, Globals, Kind, Op};
+use crate::globals::{Constant, Fast, Global, Globals, Kind, Op};
 use crate::instances::{is_member, is_member_name, Law};
 use crate::look::{Finds, Watch};
 use crate::search::Searches;
@@ -101,6 +101,8 @@ pub(crate) struct Stuck {
     /// function and its arguments. It says nothing new, only how to write the same value
     /// down shortly (`quote_folded`).
     pub call: Option<(Name, Vec<V>)>,
+    /// Whether the call took an arm of another `match` before it came to this one. Then the `match` says more than the call.
+    pub decided: bool,
     pub scrut: V,
     pub scrut_ty: V,
     pub eq_name: Option<Name>,
@@ -139,8 +141,8 @@ pub(crate) fn is_hole(v: &Val) -> bool {
 /// form; beyond this limit the kernel reports `E2025` instead of running out of memory.
 pub(crate) const QUOTE_LIMIT: usize = 1_000_000;
 
-/// Pointer pairs proved convertible, with the values pinned so addresses stay unique.
-type Memo = (HashSet<(usize, usize)>, Vec<(V, V)>);
+/// Pointer pairs compared, whether they are convertible, and the values, pinned so addresses stay unique.
+type Memo = HashMap<(usize, usize), (bool, V, V), Fast>;
 
 /// Steps that one declaration may take: one per call of `eval`, `conv` and `quote` on a
 /// value, and one per environment entry copied into a closure (so the memory those copies can hold is bounded by the budget
@@ -319,9 +321,9 @@ impl Budget {
 
 pub(crate) struct Ev<'g> {
     pub g: &'g Globals,
-    /// Pairs of values proved convertible during the current top-level `conv` call, by
-    /// address. The values themselves are kept alive in the vector so that an address
-    /// cannot be reused by another value while it is in the set.
+    /// Pairs of values that the current top-level `conv` call compared, by
+    /// address. The values themselves are kept alive with them so that an address
+    /// cannot be reused by another value while it is in the table.
     memo: RefCell<Memo>,
     /// Term nodes `quote` may still produce.
     fuel: Cell<usize>,
@@ -330,6 +332,10 @@ pub(crate) struct Ev<'g> {
     /// Set during `folding`: the values that have a name, by address, with the level
     /// of the variable. Its caller keeps those values alive.
     named: RefCell<Option<HashMap<usize, usize>>>,
+    /// Set during `opening`: a call that took an arm before it came to a stop is written as what it came to.
+    open: Cell<bool>,
+    /// Whether there was one, or was one that could have been.
+    pub opened: Cell<bool>,
     pub budget: Rc<Budget>,
     /// `false` and `true`.
     bools: [Name; 2],
@@ -351,6 +357,17 @@ const SPARE: usize = 64;
 
 /// The most `let`s that [`only_auto`] looks behind, more than a proof by the solver has laws. A longer proof is evaluated as it stands.
 const MAX_BEHIND: usize = 64;
+
+/// Whether the first `match` in the function body `t`, if there is one, is the one that `m` is.
+fn starts_at(mut t: &Term, m: &Stuck) -> bool {
+    loop {
+        match t {
+            Term::Let { body, .. } => t = body,
+            Term::Match { arms, .. } => return matches!((&arms[..], &m.arms[..]), ([a, ..], [b, ..]) if Rc::ptr_eq(&a.body, &b.body.body)),
+            _ => return true,
+        }
+    }
+}
 
 /// Whether `t` is `auto` behind ghost `let`s: what the solver proved, with the laws that it used. It has the same value in every
 /// environment, whatever the laws are.
@@ -375,10 +392,12 @@ impl<'g> Ev<'g> {
         let bools = [BOOL_FALSE.into(), BOOL_TRUE.into()];
         Ev {
             g,
-            memo: RefCell::new((HashSet::new(), Vec::new())),
+            memo: RefCell::default(),
             fuel: Cell::new(0),
             deepest: Cell::new(u32::MAX),
             named: RefCell::new(None),
+            open: Cell::new(false),
+            opened: Cell::new(false),
             budget,
             bools,
             recent: RefCell::default(),
@@ -627,6 +646,7 @@ impl<'g> Ev<'g> {
         };
         let stuck = Stuck {
             call: None,
+            decided: false,
             borrow: *borrow,
             scrut,
             scrut_ty: self.eval_in(env, st),
@@ -734,6 +754,7 @@ impl<'g> Ev<'g> {
                     // could otherwise be made to contain itself.
                     if let Some(Val::Neu(Head::Match(m), rest)) = Rc::get_mut(&mut v) {
                         if let (Some(m), true) = (Rc::get_mut(m), rest.is_empty()) {
+                            m.decided |= !starts_at(body, m);
                             m.call = Some((name, sp));
                             return v;
                         }
@@ -955,6 +976,16 @@ impl<'g> Ev<'g> {
         r
     }
 
+    /// Runs `f`, which is within `folding`. In it, a call that took an arm of a `match` before it came to a stop at another is written as that
+    /// one, with its parts still written shortly: `eq(P.p(a, b), P.p(c, d))` as `eq(a, c) && eq(b, d)`, and not as all that the two calls
+    /// in it stand for. `opened` says afterwards whether there was such a call; without one `f` gives what it gives without this.
+    pub fn opening<T>(&self, f: impl FnOnce() -> T) -> T {
+        self.open.set(true);
+        let r = f();
+        self.open.set(false);
+        r
+    }
+
     /// The variable or the call that `v` is written as during `folding`.
     fn folded(&self, d: usize, v: &V) -> Option<Option<TermRef>> {
         let named = self.named.borrow();
@@ -965,6 +996,12 @@ impl<'g> Ev<'g> {
         }
         let Val::Neu(Head::Match(m), sp) = &**v else { return None };
         let (name, args) = m.call.as_ref()?;
+        if m.decided {
+            self.opened.set(true);
+            if self.open.get() {
+                return None;
+            }
+        }
         let mut t = global(name);
         for a in args.iter().chain(sp) {
             match self.q(d, a) {
@@ -1074,9 +1111,7 @@ impl<'g> Ev<'g> {
     /// Definitional equality of two values in a context of `d` variables.
     pub fn conv(&self, d: usize, a: &V, b: &V) -> bool {
         let r = self.conv_in(d, a, b);
-        let mut memo = self.memo.borrow_mut();
-        memo.0.clear();
-        memo.1.clear();
+        self.memo.borrow_mut().clear();
         r
     }
 
@@ -1084,25 +1119,22 @@ impl<'g> Ev<'g> {
     /// the same shared parts would otherwise walk them as trees, which can take
     /// exponential time. Within one top-level call every value reachable here has a
     /// fixed meaning (the fresh variables of a sibling scope are distinct objects), so an
-    /// identical pointer, or a pointer pair already proved equal, is equal.
+    /// identical pointer, or a pointer pair already proved equal, is equal. A pair that is not equal comes again, too, where two calls
+    /// have unequal arguments (`same_call`).
     fn conv_in(&self, d: usize, a: &V, b: &V) -> bool {
         if Rc::ptr_eq(a, b) {
             return true;
         }
         let key = (Rc::as_ptr(a) as usize, Rc::as_ptr(b) as usize);
-        if self.memo.borrow().0.contains(&key) {
-            return true;
+        if let Some((known, _, _)) = self.memo.borrow().get(&key) {
+            return *known;
         }
         if !self.budget.enter() {
             return false;
         }
         let r = self.conv_step(d, a, b);
         self.budget.leave();
-        if r {
-            let mut memo = self.memo.borrow_mut();
-            memo.0.insert(key);
-            memo.1.push((a.clone(), b.clone()));
-        }
+        self.memo.borrow_mut().insert(key, (r, a.clone(), b.clone()));
         r
     }
 
@@ -1110,7 +1142,7 @@ impl<'g> Ev<'g> {
         if is_hole(a) || is_hole(b) {
             return true;
         }
-        if self.same_member(d, a, b) {
+        if self.same_call(d, a, b) {
             return true;
         }
         if self.lamlike(a) || self.lamlike(b) {
@@ -1141,22 +1173,24 @@ impl<'g> Ev<'g> {
         }
     }
 
-    /// Whether `a` and `b` are the same member of an instance with equal arguments. Its body need not be looked at then,
-    /// which for nested types has the body of the next one in it, and so on.
+    /// Whether `a` and `b` are calls of the same function with equal arguments: of a member of an instance, or of one whose body came to a
+    /// stop at a `match`. Then they are equal, and the body need not be looked at. For nested types it has the body of the next one in
+    /// it, and so on. Where this says no, the bodies decide.
     ///
     /// Out of line, like all that only values with members need: `conv_in` is in itself once for each level of a value,
     /// and what it has on the stack decides how deep a value can be in a browser.
     #[inline(never)]
-    fn same_member(&self, d: usize, a: &V, b: &V) -> bool {
-        fn call(v: &Val) -> Option<(&Name, &[V])> {
+    fn same_call(&self, d: usize, a: &V, b: &V) -> bool {
+        // The function, its arguments, and whether the value is what its body came to.
+        fn call(v: &Val) -> Option<(&Name, &[V], bool)> {
             match v {
-                Val::Neu(Head::Global(n), sp) => Some((n, sp)),
-                Val::Neu(Head::Match(m), sp) if sp.is_empty() => m.call.as_ref().map(|(n, sp)| (n, &sp[..])),
+                Val::Neu(Head::Global(n), sp) => Some((n, sp, false)),
+                Val::Neu(Head::Match(m), sp) if sp.is_empty() => m.call.as_ref().map(|(n, sp)| (n, &sp[..], true)),
                 _ => None,
             }
         }
-        let (Some((f, x)), Some((g, y))) = (call(a), call(b)) else { return false };
-        f == g && x.len() == y.len() && is_member(self.g, f) && x.iter().zip(y).all(|(x, y)| self.conv_in(d, x, y))
+        let (Some((f, x, s)), Some((g, y, t))) = (call(a), call(b)) else { return false };
+        f == g && x.len() == y.len() && (s && t || is_member(self.g, f)) && x.iter().zip(y).all(|(x, y)| self.conv_in(d, x, y))
     }
 
     #[inline(never)]

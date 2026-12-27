@@ -26,6 +26,16 @@ pub(crate) const MAX_DEPTH: u32 = 200_000;
 /// How many arms of a `match` are looked at for one step more.
 const ARMS_PER_STEP: usize = 32;
 
+type Unequal = HashMap<(*const Term, *const Term, usize), (TermRef, TermRef), Fast>;
+
+/// How far a term is computed (`Machine::written`).
+#[derive(Clone, Copy)]
+enum Form {
+    Full,
+    Short,
+    Open,
+}
+
 /// One local variable.
 #[derive(Clone, Debug)]
 pub(crate) struct Entry {
@@ -73,6 +83,17 @@ impl Drop for Guard {
     }
 }
 
+/// Whether `t` is a `match` or one that is applied to arguments.
+fn is_match(mut t: &TermRef) -> bool {
+    while let Term::App { fun, .. } = &**t {
+        t = fun;
+    }
+    matches!(**t, Term::Match { .. })
+}
+
+/// A comparison that has used more fuel keeps the pairs that it found unequal.
+const FEW_PAIRS: u64 = 64;
+
 pub(crate) struct Machine<'g> {
     pub g: &'g Globals,
     fuel: Cell<u64>,
@@ -91,6 +112,15 @@ pub(crate) struct Machine<'g> {
     /// same in every context, and a substitution hands it on without a copy. So an argument that
     /// is used many times is reduced once.
     closed: RefCell<HashMap<*const Term, (TermRef, TermRef), Fast>>,
+    /// Pairs that `conv` found unequal in the comparison that runs now, with the number of variables in scope. The terms are kept, so
+    /// that no other gets their address.
+    unequal: RefCell<Unequal>,
+    /// The fuel that there was when the comparison by `conv` that runs now began.
+    conv_from: Cell<u64>,
+    /// Whether `whnf_short` left a call as it is.
+    left_one: Cell<bool>,
+    /// Whether `nf_open` opened a call.
+    opened_one: Cell<bool>,
     /// Which parameters of a global are proofs: see `equal_but_proofs`.
     proofs: RefCell<HashMap<Name, Rc<[bool]>>>,
 }
@@ -116,6 +146,10 @@ impl<'g> Machine<'g> {
             paid: Paid::default(),
             fv_memo: RefCell::new(HashMap::default()),
             closed: RefCell::default(),
+            unequal: RefCell::default(),
+            conv_from: Cell::new(0),
+            left_one: Cell::new(false),
+            opened_one: Cell::new(false),
             proofs: RefCell::default(),
         }
     }
@@ -157,6 +191,11 @@ impl<'g> Machine<'g> {
         }
         self.fuel.set(f - n);
         Ok(())
+    }
+
+    /// The fuel that was used since `then` was left.
+    fn used_since(&self, then: u64) -> u64 {
+        then.wrapping_sub(self.fuel.get())
     }
 
     /// The arm for the constructor `name`, which is mostly at the place `at`, that of the constructor in its type. To look through many
@@ -872,12 +911,54 @@ impl<'g> Machine<'g> {
         }
     }
 
+    /// Whether the body of the function `name` starts with a `match` on a parameter whose argument here is a constructor.
+    fn takes_an_arm(&self, ctx: &Ctx, name: &Name, args: &[TermRef]) -> R<bool> {
+        let Some(Kind::Fn { body: Some(body), arity, .. }) = self.g.get(name).map(|g| &g.kind) else { return Ok(false) };
+        let (mut body, mut bound) = (body, 0);
+        while let Term::Let { body: rest, .. } = &**body {
+            (body, bound) = (rest, bound + 1);
+        }
+        let Term::Match { scrut, .. } = &**body else { return Ok(false) };
+        let Term::Var { idx, .. } = &**scrut else { return Ok(false) };
+        let Some(a) = (arity + bound).checked_sub(*idx as usize + 1).and_then(|i| args.get(..*arity)?.get(i)) else { return Ok(false) };
+        Ok(self.ctor_app(&self.whnf(ctx, a)?).is_some())
+    }
+
+    /// The same as `whnf_short`, but a call that took an arm of one `match` before it came to a stop at another is what it came to:
+    /// `eq(P.p(a, b), P.p(c, d))` is `eq(a, c) && eq(b, d)`. The second value says whether an arm was taken.
+    fn whnf_open(&self, ctx: &Ctx, t: &TermRef) -> R<(TermRef, bool)> {
+        let _g = self.enter()?;
+        let (mut t, mut took) = (self.whnf_short(ctx, t)?, false);
+        loop {
+            self.tick(1)?;
+            let (head, args) = spine(&t);
+            t = match &*head {
+                Term::Global { name, .. } => {
+                    let Some(value) = self.unfold(ctx, name, &args)? else { return Ok((t, took)) };
+                    let arm = self.takes_an_arm(ctx, name, &args)?;
+                    let (value, more) = self.whnf_open(ctx, &value)?;
+                    if is_match(&value) && !arm && !more {
+                        return Ok((t, took));
+                    }
+                    return Ok((value, true));
+                }
+                Term::Match { .. } => match self.step(ctx, &head)? {
+                    Some(next) => {
+                        took = true;
+                        apps(next, &args)
+                    }
+                    None => return Ok((t, took)),
+                },
+                _ => return Ok((t, took)),
+            };
+        }
+    }
+
     /// Weak-head normal form, except that a call of a `fn` that comes to a stop at a `match`,
     /// because nothing decides it, is left as the call; and so is a variable that is defined as
     /// a stuck `match`, but for a number. When functions call one another, it is the last call.
     fn whnf_short(&self, ctx: &Ctx, t: &TermRef) -> R<TermRef> {
         let _g = self.enter()?;
-        let is_match = |t: &TermRef| matches!(&*spine(t).0, Term::Match { .. });
         let mut t = t.clone();
         loop {
             self.tick(1)?;
@@ -903,7 +984,11 @@ impl<'g> Machine<'g> {
                 Term::Global { name, .. } => {
                     let Some(value) = self.unfold(ctx, name, &args)? else { return Ok(t) };
                     let value = self.whnf_short(ctx, &value)?;
-                    return Ok(if is_match(&value) { t } else { value });
+                    if !is_match(&value) {
+                        return Ok(value);
+                    }
+                    self.left_one.set(true);
+                    return Ok(t);
                 }
                 Term::Lam { body, .. } if !args.is_empty() => apps(self.subst1(body, &args[0])?, &args[1..]),
                 _ => match self.step(ctx, &head)? {
@@ -935,37 +1020,64 @@ impl<'g> Machine<'g> {
     /// Definitional equality (LANGUAGE.md 5.4): untyped, by weak-head reduction of both
     /// sides, with eta for functions and any two `auto` proofs equal (8.1).
     pub fn conv(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
+        self.conv_from.set(self.fuel.get());
+        let r = self.conv_in(ctx, a, b);
+        self.unequal.borrow_mut().clear();
+        r
+    }
+
+    /// The same within one comparison. A pair that is not equal is kept until it is over: where two calls have unequal arguments, their
+    /// bodies are compared after them, and those have the arguments in them again. The variables that `under` adds have no
+    /// definition, so in one comparison the number of variables in scope says which scope it is.
+    fn conv_in(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
         let _g = self.enter()?;
         if self.syn_eq(a, b)? {
             return Ok(true);
         }
-        if self.same_member(ctx, a, b)? {
+        let key = (Rc::as_ptr(a), Rc::as_ptr(b), ctx.len());
+        let many = self.used_since(self.conv_from.get()) > FEW_PAIRS;
+        if many && self.unequal.borrow().contains_key(&key) {
+            return Ok(false);
+        }
+        let r = self.conv_parts(ctx, a, b)?;
+        if !r && many && matches!(&**a, Term::App { .. }) {
+            self.unequal.borrow_mut().insert(key, (a.clone(), b.clone()));
+        }
+        Ok(r)
+    }
+
+    fn conv_parts(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
+        if self.same_call(ctx, a, b, true)? {
             return Ok(true);
         }
+        let (was_a, was_b) = (a, b);
         let a = self.whnf(ctx, a)?;
         let b = self.whnf(ctx, b)?;
         if self.syn_eq(&a, &b)? {
             return Ok(true);
         }
+        if is_match(&a) && is_match(&b) && self.same_call(ctx, was_a, was_b, false)? {
+            return Ok(true);
+        }
         let v0 = var(0);
         match (&*a, &*b) {
             (Term::Lam { body: b1, .. }, Term::Lam { body: b2, .. }) => {
-                return self.under(ctx, 1, |c| self.conv(c, b1, b2));
+                return self.under(ctx, 1, |c| self.conv_in(c, b1, b2));
             }
             (Term::Lam { body, .. }, _) => {
                 let other = app(self.shift(&b, 1)?, v0);
-                return self.under(ctx, 1, |c| self.conv(c, body, &other));
+                return self.under(ctx, 1, |c| self.conv_in(c, body, &other));
             }
             (_, Term::Lam { body, .. }) => {
                 let other = app(self.shift(&a, 1)?, v0);
-                return self.under(ctx, 1, |c| self.conv(c, &other, body));
+                return self.under(ctx, 1, |c| self.conv_in(c, &other, body));
             }
             _ => {}
         }
         if self.partial_fn(&a) || self.partial_fn(&b) {
             let x = app(self.shift(&a, 1)?, v0.clone());
             let y = app(self.shift(&b, 1)?, v0);
-            return self.under(ctx, 1, |c| self.conv(c, &x, &y));
+            return self.under(ctx, 1, |c| self.conv_in(c, &x, &y));
         }
         Ok(match (&*a, &*b) {
             (Term::Type { level: i, .. }, Term::Type { level: j, .. }) => i == j,
@@ -974,16 +1086,16 @@ impl<'g> Machine<'g> {
             (Term::Str { bytes: x, .. }, Term::Str { bytes: y, .. }) => x == y,
             (Term::Float { bits: x, .. }, Term::Float { bits: y, .. }) => same_float(*x, *y),
             (Term::Pi { mult: m1, dom: d1, cod: c1, .. }, Term::Pi { mult: m2, dom: d2, cod: c2, .. }) => {
-                same_kind(*m1, *m2) && self.conv(ctx, d1, d2)? && self.under(ctx, 1, |c| self.conv(c, c1, c2))?
+                same_kind(*m1, *m2) && self.conv_in(ctx, d1, d2)? && self.under(ctx, 1, |c| self.conv_in(c, c1, c2))?
             }
             (Term::Eq { ty: t1, lhs: l1, rhs: r1, .. }, Term::Eq { ty: t2, lhs: l2, rhs: r2, .. }) => {
-                self.conv(ctx, t1, t2)? && self.conv(ctx, l1, l2)? && self.conv(ctx, r1, r2)?
+                self.conv_in(ctx, t1, t2)? && self.conv_in(ctx, l1, l2)? && self.conv_in(ctx, r1, r2)?
             }
             (Term::Refl { ty: t1, val: v1, .. }, Term::Refl { ty: t2, val: v2, .. }) => {
-                self.conv(ctx, t1, t2)? && self.conv(ctx, v1, v2)?
+                self.conv_in(ctx, t1, t2)? && self.conv_in(ctx, v1, v2)?
             }
             (Term::Let { val: v1, body: b1, .. }, Term::Let { val: v2, body: b2, .. }) => {
-                self.conv(ctx, v1, v2)? && self.under(ctx, 1, |c| self.conv(c, b1, b2))?
+                self.conv_in(ctx, v1, v2)? && self.under(ctx, 1, |c| self.conv_in(c, b1, b2))?
             }
             (
                 Term::App { .. } | Term::Var { .. } | Term::Global { .. } | Term::Match { .. } | Term::EqElim { .. } | Term::Field { .. },
@@ -995,7 +1107,7 @@ impl<'g> Machine<'g> {
                     return Ok(false);
                 }
                 for (x, y) in s1.iter().zip(&s2) {
-                    if !self.conv(ctx, x, y)? {
+                    if !self.conv_in(ctx, x, y)? {
                         return Ok(false);
                     }
                 }
@@ -1019,17 +1131,17 @@ impl<'g> Machine<'g> {
         Ok((head, args))
     }
 
-    /// Whether `a` and `b` call the same member of an instance with equal arguments. The body of one for a nested type
-    /// has that of the next one in it, so it is only looked at when this is not enough.
-    fn same_member(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
+    /// Whether `a` and `b` call the same function, or the same `member` of an instance, with equal arguments. Then they are equal. The body of one for
+    /// a nested type has that of the next one in it, so it is only looked at when this is not enough.
+    fn same_call(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef, member: bool) -> R<bool> {
         let ((f, x), (g, y)) = (self.called(a)?, self.called(b)?);
         let (Term::Global { name: f, .. }, Term::Global { name: g, .. }) = (&*f, &*g) else { return Ok(false) };
-        let is_member = |n: &Name| matches!(self.g.get(n).map(|g| &g.kind), Some(Kind::Fn { member: Some(_), .. }));
-        if f != g || x.len() != y.len() || !is_member(f) {
+        let is = |n: &Name| matches!(self.g.get(n).map(|g| &g.kind), Some(Kind::Fn { member: m, .. }) if m.is_some() == member);
+        if f != g || x.len() != y.len() || !is(f) {
             return Ok(false);
         }
         for (x, y) in x.iter().zip(&y) {
-            if !self.conv(ctx, x, y)? {
+            if !self.conv_in(ctx, x, y)? {
                 return Ok(false);
             }
         }
@@ -1048,7 +1160,7 @@ impl<'g> Machine<'g> {
                     return Ok(false);
                 }
                 for (x, y) in x.args.iter().zip(&y.args) {
-                    if !self.conv(ctx, x, y)? {
+                    if !self.conv_in(ctx, x, y)? {
                         return Ok(false);
                     }
                 }
@@ -1058,23 +1170,23 @@ impl<'g> Machine<'g> {
                 Term::EqElim { ty: a1, lhs: b1, rhs: c1, motive: d1, proof: e1, base: f1, .. },
                 Term::EqElim { ty: a2, lhs: b2, rhs: c2, motive: d2, proof: e2, base: f2, .. },
             ) => {
-                self.conv(ctx, a1, a2)?
-                    && self.conv(ctx, b1, b2)?
-                    && self.conv(ctx, c1, c2)?
-                    && self.conv(ctx, d1, d2)?
-                    && self.conv(ctx, e1, e2)?
-                    && self.conv(ctx, f1, f2)?
+                self.conv_in(ctx, a1, a2)?
+                    && self.conv_in(ctx, b1, b2)?
+                    && self.conv_in(ctx, c1, c2)?
+                    && self.conv_in(ctx, d1, d2)?
+                    && self.conv_in(ctx, e1, e2)?
+                    && self.conv_in(ctx, f1, f2)?
             }
             (
                 Term::Match { scrut: s1, eq_name: q1, motive: m1, arms: a1, .. },
                 Term::Match { scrut: s2, eq_name: q2, motive: m2, arms: a2, .. },
             ) => {
-                if a1.len() != a2.len() || !self.conv(ctx, s1, s2)? {
+                if a1.len() != a2.len() || !self.conv_in(ctx, s1, s2)? {
                     return Ok(false);
                 }
                 match (m1, m2) {
                     (Some(x), Some(y)) => {
-                        if !self.under(ctx, 1, |c| self.conv(c, &x.body, &y.body))? {
+                        if !self.under(ctx, 1, |c| self.conv_in(c, &x.body, &y.body))? {
                             return Ok(false);
                         }
                     }
@@ -1092,7 +1204,7 @@ impl<'g> Machine<'g> {
                     let proof = q1.is_some() || q2.is_some();
                     let arm = |a: &Arm, has: bool| self.shift(&a.body, u32::from(proof && !has));
                     let (bx, by) = (arm(x, q1.is_some())?, arm(y, q2.is_some())?);
-                    if !self.under(ctx, arm_binders(x, proof) as usize, |c| self.conv(c, &bx, &by))? {
+                    if !self.under(ctx, arm_binders(x, proof) as usize, |c| self.conv_in(c, &bx, &by))? {
                         return Ok(false);
                     }
                 }
@@ -1104,19 +1216,42 @@ impl<'g> Machine<'g> {
 
     /// Full normal form (used for the arithmetic facts of LANGUAGE.md 8.1).
     pub fn nf(&self, ctx: &mut Ctx, t: &TermRef) -> R<TermRef> {
-        self.written(ctx, t, false)
+        self.written(ctx, t, Form::Full)
     }
 
     /// `t` with every part of it in the form of `whnf_short`. It is equal to `t` by definition.
     pub fn nf_short(&self, ctx: &mut Ctx, t: &TermRef) -> R<TermRef> {
-        self.written(ctx, t, true)
+        self.written(ctx, t, Form::Short)
     }
 
-    /// `t` with every part of it in weak-head normal form, or in the short one.
-    fn written(&self, ctx: &mut Ctx, t: &TermRef, short: bool) -> R<TermRef> {
+    /// `t` with every part of it in the form of `whnf_open`. It is equal to `t` by definition.
+    pub fn nf_open(&self, ctx: &mut Ctx, t: &TermRef) -> R<TermRef> {
+        self.written(ctx, t, Form::Open)
+    }
+
+    /// Whether `nf_short` left a call as it is since this was last asked. If not, `nf_open` gives the same.
+    pub fn left_a_call(&self) -> bool {
+        self.left_one.take()
+    }
+
+    /// Whether `nf_open` opened a call since this was last asked. If not, it gave what `nf_short` gives.
+    pub fn opened_a_call(&self) -> bool {
+        self.opened_one.take()
+    }
+
+    /// `t` with every part of it in weak-head normal form, or in one of the short ones.
+    fn written(&self, ctx: &mut Ctx, t: &TermRef, form: Form) -> R<TermRef> {
         let _g = self.enter()?;
-        let go = |c: &mut Ctx, t: &TermRef| self.written(c, t, short);
-        let t = if short { self.whnf_short(ctx, t)? } else { self.whnf(ctx, t)? };
+        let go = |c: &mut Ctx, t: &TermRef| self.written(c, t, form);
+        let t = match form {
+            Form::Full => self.whnf(ctx, t)?,
+            Form::Short => self.whnf_short(ctx, t)?,
+            Form::Open => {
+                let (t, took) = self.whnf_open(ctx, t)?;
+                self.opened_one.set(self.opened_one.get() || took);
+                t
+            }
+        };
         let out = match &*t {
             Term::Var { .. }
             | Term::Global { .. }
