@@ -27,7 +27,11 @@ fn sqlite.is_here(ref x: sqlite.Here) -> Bool {
 proc sqlite.zone_at(ref path: Str) -> zone.Opened {
   match zone.of_path(path) {
     ok(z) => zone.Opened.ok(z),
-    missing => if fs.exists(path) || fs.has_disks() { zone.Opened.broken } else { zone.Opened.ok(zone.utc()) },
+    missing => if fs.exists(path) || fs.has_disks() {
+      zone.Opened.broken
+    } else {
+      zone.Opened.ok(zone.utc())
+    },
     broken => zone.Opened.broken,
   }
 }
