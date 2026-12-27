@@ -46,11 +46,11 @@ On Windows a program cannot call C, lock files (so no SQLite), start other progr
 
 ## Other ways
 
-**Options of the script.** Put them in front of `sh`, behind the `|`: `curl .. | VOW_VERSION=v0.2.1 sh`. In PowerShell set them first: `$env:VOW_VERSION = 'v0.2.1'`.
+**Options of the script.** Put them in front of `sh`, behind the `|`: `curl .. | VOW_VERSION=v0.2.2 sh`. In PowerShell set them first: `$env:VOW_VERSION = 'v0.2.2'`.
 
 | Variable | |
 |---|---|
-| `VOW_VERSION` | the release to install, such as `v0.2.1` |
+| `VOW_VERSION` | the release to install, such as `v0.2.2` |
 | `VOW_INSTALL_DIR` | the directory for `vow` |
 | `VOW_BASE_URL` | the address of the archives and `SHA256SUMS` |
 | `VOW_KEEP_PATH` | `1`: do not change `PATH` (only Windows) |
