@@ -181,11 +181,14 @@ proc posix.loses_rights(ref old: io.Handle, ref h: io.Handle) -> Bool {
   }
 }
 
-// Whether the open file `old`, which is also at `to`, can be written over, and stays what it is then.
-proc posix.can_write_over(ref h: io.Handle, ref old: io.Handle, ref to: Str) -> Bool {
+// Whether this error of opening a file to write says that no file is there: nothing, or (6) a pipe that nobody reads.
+fn posix.is_away(code: i64) -> Bool { code == io.not_found() || code == 6 }
+
+// 0 if the open file `old` can be written over and stays what it is then, `posix.changed()` if it is not at `to` any more, or `posix.not_kept()`.
+proc posix.why_not_over(ref h: io.Handle, ref old: io.Handle, ref to: Str) -> i64 {
   // To write, and `O_NONBLOCK`: a pipe that is there now does not hold the program up.
   match fs.open_with(to, 2049, 0) {
-    error(_) => false,
+    error(code) => if posix.is_away(code) { posix.changed() } else { posix.not_kept() },
     ok(w) => {
       let now = posix.stamp(w);
       let was = posix.stamp(old);
@@ -193,10 +196,16 @@ proc posix.can_write_over(ref h: io.Handle, ref old: io.Handle, ref to: Str) -> 
       Str.drop(now);
       Str.drop(was);
       io.close(w);
-      // The new file has the whole content for a while. Nobody shall read it by what its directory allows; on Linux the mode sees to that.
-      same && !posix.loses_rights(old, h) && match fs.copy_access_once(old, h) {
-        ok => true,
-        error(code) => code == io.unsupported(),
+      if !same {
+        posix.changed()
+      } else if posix.loses_rights(old, h) {
+        posix.not_kept()
+      } else {
+        // The new file has the whole content for a while. Nobody shall read it by what its directory allows; on Linux the mode sees to that.
+        match fs.copy_access_once(old, h) {
+          ok => 0,
+          error(code) => if code == io.unsupported() { 0 } else { posix.not_kept() },
+        }
       }
     },
   }
@@ -307,21 +316,19 @@ proc posix.fresh_over(
 ) -> posix.Fresh {
   match posix.file_beside(beside, word, 384) {
     error(code) => posix.no_fresh(old, to, read, code),
-    ok(h, temp) => if posix.can_write_over(h, old, to) {
+    ok(h, temp) => {
+      let why = posix.why_not_over(h, old, to);
       // Some file systems copy a file when it is opened to be written, which changes the time of the last change.
       let now = posix.stamp(old);
-      let same = posix.is_unwritten(read, now);
-      if same {
+      let why = if why == 0 && !posix.is_unwritten(read, now) { posix.changed() } else { why };
+      if why == 0 {
         Str.drop(read);
         posix.Fresh.ok(h, option.Owned.some(old), posix.New.new(temp, to, true, now, "", ""))
       } else {
         Str.drop(now);
         posix.unmake(h, temp);
-        posix.no_fresh(old, to, read, posix.changed())
+        posix.no_fresh(old, to, read, why)
       }
-    } else {
-      posix.unmake(h, temp);
-      posix.no_fresh(old, to, read, posix.not_kept())
     },
   }
 }
@@ -497,10 +504,7 @@ proc posix.give_back(ref h: io.Handle, mode: i64) -> Bool {
 // Opens the old file again, if it is still there and nobody changed it. `flags`: 0 to read, 1 to write.
 proc posix.open_again(ref path: Str, flags: i64, ref read: Str) -> io.Open {
   match fs.open_with(path, 2048 + flags, 0) {
-    // Nothing is there, or (6) a pipe that nobody reads.
-    error(code) => io.Open.error(
-      if code == io.not_found() || code == 6 { posix.changed() } else { code }
-    ),
+    error(code) => io.Open.error(if posix.is_away(code) { posix.changed() } else { code }),
     ok(h) => {
       let now = posix.stamp(h);
       let same = posix.is_unchanged(read, now);
