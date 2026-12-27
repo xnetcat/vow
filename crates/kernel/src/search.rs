@@ -128,6 +128,14 @@ struct Lemma {
     own: bool,
 }
 
+impl Lemma {
+    /// Its type, up to names.
+    fn statement(&self) -> Vec<u8> {
+        let parts = self.f.params.iter().chain([&self.f.result]).map(|t| term_bytes(t));
+        parts.flat_map(|p| (p.len() as u64).to_le_bytes().into_iter().chain(p)).collect()
+    }
+}
+
 #[derive(Clone)]
 enum Bound {
     Node(usize),
@@ -225,6 +233,8 @@ struct Done {
     told: HashSet<usize, Fast>,
     records: HashSet<usize, Fast>,
     lemmas: Vec<Lemma>,
+    /// What those of `lemmas` say that were found by their names.
+    statements: HashSet<Vec<u8>, Fast>,
     heads: BTreeSet<Name>,
     tried: HashSet<Vec<u8>, Fast>,
     uses: usize,
@@ -565,6 +575,7 @@ impl<'s, 'g> Search<'s, 'g> {
         if new.is_empty() {
             return;
         }
+        new.iter().for_each(|f| self.ck.ev.g.sought.lemmas(f));
         let mut names: Vec<&Name> = Vec::new();
         for law in self.ck.ev.g.names() {
             let last = law.rfind('.').map_or(0, |at| at + 1);
@@ -579,7 +590,12 @@ impl<'s, 'g> Search<'s, 'g> {
             }
         }
         names.sort_unstable();
-        done.lemmas.extend(names.into_iter().filter_map(|n| self.lemma(c, &global(n), false)).collect::<Vec<_>>());
+        for lemma in names.into_iter().filter_map(|n| self.lemma(c, &global(n), false)) {
+            // One that says the same as another adds nothing, and would use up what a search may do.
+            if done.statements.insert(lemma.statement()) {
+                done.lemmas.push(lemma);
+            }
+        }
         done.heads.append(&mut new);
     }
 
@@ -844,7 +860,11 @@ impl<'s, 'g> Search<'s, 'g> {
         let Val::Neu(Head::Global(of), _) = &*c.nodes[l].tyv else { return None };
         // `vec.ext` is about `vec.Vec`.
         let module = of.rfind('.').map_or(&**of, |at| &of[..at]);
-        let law = [format!("{of}.ext"), format!("{module}.ext")].into_iter().find(|law| self.ck.is_law(law, of, self.span))?;
+        let known = |law: &String| {
+            self.ck.ev.g.sought.name(of, law);
+            self.ck.is_law(law, of, self.span)
+        };
+        let law = [format!("{of}.ext"), format!("{module}.ext")].into_iter().find(known)?;
         let lemma = self.lemma(c, &global(&law), false)?;
         let n = lemma.f.params.len();
         let (mut left, mut both) = (Vec::new(), Vec::new());
