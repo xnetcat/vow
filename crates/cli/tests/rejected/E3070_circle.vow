@@ -1,0 +1,8 @@
+// expect: E3070
+// With `compile`, the call of `sum` in `sum.fast` would be one of `sum.fast` again.
+fn sum(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { sum(n - 1) + n } }
+fn sum.rest(n: i64) -> i64 { sum(n) }
+fn sum.fast(n: i64) -> i64 { if n == 1 { 1 } else { sum.rest(n) } }
+compile fn sum.fast_is(n: i64) -> Eq(i64, sum(n), sum.fast(n)) { auto }
+
+proc main() -> i64 { sum(3) }

@@ -105,7 +105,7 @@ impl Lowerer<'_> {
         self.with_args(cx, &args, matches!(op, "get" | "set"), |l, cx, v| {
             Ok(match op {
                 "new" => rt::call(l.fns.narrow_new(kind), v),
-                "len" => rt::prim(PrimOp::Load64, v),
+                "len" => rt::prim(PrimOp::LoadLen, v),
                 "drop" => rt::call(l.fns.free(), v),
                 "get" => rt::prim(kind.load(), vec![at(v[0].clone(), v[1].clone())]),
                 _ => {

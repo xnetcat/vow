@@ -825,7 +825,8 @@ impl<'a> Resolver<'a> {
 
     /// The function `d`, for which [`Resolver::declare_function`] returned `ok`.
     fn function(&mut self, d: ast::Decl, ok: bool) -> Option<FnDecl> {
-        let ast::Decl::Fn { kind, name: id, params, ret, lends, decreases, ends, body, export, needs: _, constant, span } = d else {
+        let ast::Decl::Fn { kind, name: id, params, ret, lends, decreases, ends, body, export, compile, needs: _, constant, span } = d
+        else {
             return None;
         };
         if constant {
@@ -872,6 +873,7 @@ impl<'a> Resolver<'a> {
             lends,
             body,
             export,
+            compile,
             decreases,
             ends,
             constant,

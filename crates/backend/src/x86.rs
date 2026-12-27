@@ -1300,7 +1300,7 @@ impl<'a> FuncGen<'a> {
                 self.asm.modrm_mem(6, a);
                 return Ok(());
             }
-            PrimOp::Load64 | PrimOp::Load8 | PrimOp::FLoad | PrimOp::LoadWord => {
+            PrimOp::Load64 | PrimOp::LoadLen | PrimOp::Load8 | PrimOp::FLoad | PrimOp::LoadWord => {
                 self.asm.load(RAX, a);
                 if op != PrimOp::Load8 {
                     self.asm.bytes(&[0x4C, 0x39, 0xE8]); // cmp rax, r13
@@ -1468,6 +1468,7 @@ impl<'a> FuncGen<'a> {
             | PrimOp::Abort
             | PrimOp::MemSize
             | PrimOp::Load64
+            | PrimOp::LoadLen
             | PrimOp::Load8
             | PrimOp::Fill64
             | PrimOp::Sys(_)

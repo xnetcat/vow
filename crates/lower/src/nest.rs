@@ -8,7 +8,8 @@
 //! # Why the numbers are upper bounds
 //!
 //! A declaration can mention only itself and earlier ones. So the functions of a circle come from declarations of
-//! which one, `g`, is mentioned by no other: the latest. Only code in the text of `g` calls `g`. Take a call of `g` that
+//! which one, `g`, is mentioned by no other: the latest. A function that is replaced (5.15) stands for the one that is called there; no function
+//! needs one that it replaces, so there is a latest one then, too. Only code in the text of `g` calls `g`. Take a call of `g` that
 //! starts while others are active, and the latest of those, `B`. The call was made by `B` itself, one of its loops, or a lambda.
 //!
 //! - If it is `B`'s, the measure is at least 0 and less than that of `B`; that is what `decreases` proved. (The facts
@@ -50,6 +51,7 @@ use vow_core::{Decl, Name, Span};
 use vow_ir::{FuncId, Program};
 use vow_kernel::{Depth, Env};
 
+use super::compile::Replaced;
 use super::funcs::Template;
 use super::jumps::Joined;
 use super::{walk_globals, Lowerer, Slot};
@@ -116,6 +118,7 @@ impl Sources {
 
 struct Nest<'a> {
     env: &'a Env,
+    replaced: &'a Replaced,
     sources: &'a Sources,
     templates: &'a [std::rc::Rc<Template>],
     /// The declarations in whose text each function is, sorted.
@@ -134,7 +137,7 @@ impl Lowerer<'_> {
     /// `program` is what came out of this, and `same` its functions that are second versions, with the first. `joined`: the answer for the program
     /// before tail calls became jumps, and the functions that it has not.
     pub(crate) fn nesting(
-        env: &Env,
+        (env, replaced): (&Env, &Replaced),
         sources: &Sources,
         templates: &[std::rc::Rc<Template>],
         program: &Program,
@@ -159,6 +162,7 @@ impl Lowerer<'_> {
         let succ = succ.collect();
         let mut nest = Nest {
             env,
+            replaced,
             sources: &sources_of,
             templates,
             text: Vec::new(),
@@ -258,14 +262,14 @@ impl Nest<'_> {
         false
     }
 
-    /// Whether the declaration `a` mentions `b`.
+    /// Whether the declaration `a` mentions `b`, or a function that `b` is called for.
     fn mentions(&mut self, a: &Name, b: &Name) -> bool {
-        let env = self.env;
+        let (env, replaced) = (self.env, self.replaced);
         let of = self.mentions.entry(a.clone()).or_insert_with(|| {
             let mut out = HashSet::new();
             if let Some(Decl::Fn(f)) = env.decl(a) {
                 walk_globals(&f.body, &mut |g| {
-                    out.insert(g.into());
+                    out.insert(replaced.get(&g.into()).clone());
                 });
             }
             out

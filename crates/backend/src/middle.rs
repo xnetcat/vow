@@ -148,9 +148,19 @@ pub(crate) fn middle(
     range::calls::find(&mut funs, &roots, &order);
     for (f, i) in funs.iter_mut().zip(0..) {
         let Some(f) = f else { continue };
+        let mut changed = range::drop_checks(f, false);
+        mopt::check(f, "drop_checks");
+        if !traits.small && range::room::run(f) {
+            mopt::check(f, "room");
+            changed = true;
+        }
         // WebAssembly has no flag that says that a sum did not fit.
-        if range::drop_checks(f, matches!(traits.has, Has::Wasm)) {
-            mopt::check(f, "drop_checks");
+        if matches!(traits.has, Has::Wasm) && range::drop_checks(f, true) {
+            mopt::check(f, "drop_checks for wasm");
+            changed = true;
+        }
+        range::plain_lengths(f);
+        if changed {
             mopt::simplify(f, &effects);
             effects[i] = mopt::summarize(f, &effects);
         }

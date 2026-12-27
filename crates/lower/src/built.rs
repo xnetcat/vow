@@ -15,9 +15,10 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, UNIT_UNIT};
-use vow_core::{Decl, Term, TermRef};
+use vow_core::{Decl, Name, Term, TermRef};
 use vow_kernel::Env;
 
+use crate::compile::Replaced;
 use crate::term::spine;
 use crate::walk_globals;
 
@@ -30,15 +31,22 @@ impl Built {
     }
 
     /// For a program that starts with the function `first` and those that the host may call.
-    pub(crate) fn of(env: &Env, first: &[&str], exports: &[&str]) -> Built {
-        let mut s =
-            Scan { env, built: HashSet::new(), seen: HashSet::new(), types: HashSet::new(), waiting: HashMap::new(), queue: Vec::new() };
+    pub(crate) fn of(env: &Env, replaced: &Replaced, first: &[&str], exports: &[&str]) -> Built {
+        let mut s = Scan {
+            env,
+            replaced,
+            built: HashSet::new(),
+            seen: HashSet::new(),
+            types: HashSet::new(),
+            waiting: HashMap::new(),
+            queue: Vec::new(),
+        };
         // What comparisons and statements give.
         for ctor in [BOOL_TRUE, BOOL_FALSE, UNIT_UNIT] {
             s.build(ctor);
         }
         for name in first.iter().chain(exports) {
-            s.global(name);
+            s.global(replaced.get(&Name::from(*name)));
         }
         for name in exports {
             if let Some(Decl::Fn(f)) = env.decl(name) {
@@ -54,6 +62,7 @@ impl Built {
 
 struct Scan<'e> {
     env: &'e Env,
+    replaced: &'e Replaced,
     built: HashSet<String>,
     /// Functions and builtins that were reached, and types whose constructors are all built.
     seen: HashSet<String>,
@@ -163,7 +172,7 @@ impl Scan<'_> {
             Term::Field { scrut, .. } => self.visit(scrut),
             Term::ByType { args, .. } => args.iter().for_each(|a| self.visit(a)),
             Term::EqElim { base, .. } => self.visit(base),
-            Term::Global { name, .. } => self.global(name),
+            Term::Global { name, .. } => self.global(self.replaced.get(name)),
             // Types, proofs and constants: nothing of them is left at run time.
             Term::Pi { .. } | Term::Eq { .. } | Term::Refl { .. } => {}
             Term::Var { .. } | Term::Type { .. } | Term::Int { .. } | Term::Hole { .. } | Term::LeftOut { .. } | Term::Own { .. } => {}
