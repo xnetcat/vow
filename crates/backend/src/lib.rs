@@ -27,7 +27,7 @@
 //! # Growth that fails
 //!
 //! `MemGrow(n)` with `n == 0` yields the size and changes nothing. With `n < 0`, or when
-//! the target cannot provide `n` more bytes, the program ends as `Abort(134)` does. The
+//! the target cannot provide `n` more bytes, it yields -1 and changes nothing. The
 //! point at which memory runs out depends on the target: the interpreter's maximum is
 //! configurable ([`Interpreter::set_max_memory`], 1 GiB by default), Wasm stops at
 //! [`limits::MAX_WASM_MEMORY`] or the engine's limit, Linux at what the kernel grants, and macOS,

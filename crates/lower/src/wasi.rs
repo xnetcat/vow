@@ -246,8 +246,8 @@ impl Wasi<'_> {
                 args.push(int(i64::from(k)));
                 self.secret()
             }
-            // The backend ends the program with the function that is imported here, also where the memory cannot grow.
-            PrimOp::Abort | PrimOp::MemGrow => {
+            // The backend ends the program with the function that is imported here.
+            PrimOp::Abort => {
                 self.import(EXIT);
                 return None;
             }

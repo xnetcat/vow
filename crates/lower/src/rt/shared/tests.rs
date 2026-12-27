@@ -17,6 +17,7 @@ const OVERWRITTEN: i64 = 91;
 const NOT_ZERO: i64 = 92;
 const LEAKED: i64 = 93;
 const TOO_LARGE: i64 = 94;
+const TOO_SMALL: i64 = 96;
 
 /// The table that threads exchange blocks through: a lock, the number of threads that are not
 /// done, and slots with a block or 0.
@@ -66,7 +67,8 @@ fn program(s: &Shape) -> Program {
     program_for(s, 256, false)
 }
 
-/// The same with blocks of `KEPT_LIMIT` bytes and more, of which only the first and the last word are looked at, and none is larger than `spread` says.
+/// The same with blocks of `KEPT_LIMIT` bytes and more, none larger than `spread` says. Of each, two words at the start and the last one that was asked for are
+/// looked at: that one, and not the last one of the block, which would be right for a block that is too small.
 fn sparse(s: &Shape) -> Program {
     program_for(s, 256, true)
 }
@@ -92,12 +94,20 @@ fn program_for(s: &Shape, page: i64, sparse: bool) -> Program {
     let new = t.memo("test.new", |t, _| {
         let mut fb = Fb::new(&[Ty::I64]);
         let n = fb.p(0);
+        if sparse {
+            let size = block_size(&mut fb, n);
+            let body = fb.let_(Ty::I64, size, |fb, size| {
+                fb.let_(Ty::I64, call(alloc, vec![size.clone()]), |fb, p| {
+                    let enough = check(le(size.clone(), size_of(header(p.clone()))), TOO_SMALL);
+                    let last = add(p.clone(), sub(size.clone(), int(16)));
+                    let mark = vec![store(p.clone(), p.clone()), store(add(p.clone(), int(8)), size), store(last, p.clone())];
+                    fb.seqs([vec![enough], mark].concat(), p)
+                })
+            });
+            return fb.finish("test.new", Ty::I64, body);
+        }
         let size = block_size(&mut fb, n);
         let body = t.new_block(&mut fb, call(alloc, vec![size]), |_, fb, p, from| {
-            if sparse {
-                let last = sub(end_of(p.clone()), int(8));
-                return fb.seqs(vec![store(p.clone(), p.clone()), store(last, p.clone())], p);
-            }
             let words = div(sub(end_of(p.clone()), p.clone()), 8);
             let zeros = call(fill, vec![p.clone(), words.clone(), int(0), from.clone()]);
             let seen = call(all_equal, vec![p.clone(), end_of(p.clone()), int(0), int(NOT_ZERO)]);
@@ -111,7 +121,7 @@ fn program_for(s: &Shape, page: i64, sparse: bool) -> Program {
         let p = fb.p(0);
         let is = |at: Expr| check(eq(load(at), p.clone()), OVERWRITTEN);
         let intact = if sparse {
-            fb.seq(is(p.clone()), is(sub(end_of(p.clone()), int(8))))
+            fb.seq(is(p.clone()), is(add(p.clone(), sub(load(add(p.clone(), int(8))), int(16)))))
         } else {
             call(all_equal, vec![p.clone(), end_of(p.clone()), p.clone(), int(OVERWRITTEN)])
         };
@@ -264,7 +274,8 @@ fn check_heap(mem: &[u8], threads: i64) {
         assert!((0..KEPT_CLASSES + 3).all(|k| word(mem, a + KEPT + 8 * k) == 0), "a large block is left in a list");
         a = word(mem, a + NEXT);
     }
-    assert_eq!((word(mem, COMMON_BYTES), word(mem, COMMON_BLOCKS), word(mem, LAST_TRY)), (0, 0, 0), "common blocks are left");
+    assert_eq!((word(mem, COMMON_BYTES), word(mem, COMMON_BLOCKS), word(mem, COMMON_HELD)), (0, 0, 0), "common blocks are left");
+    assert_eq!((word(mem, LAST_TRY), word(mem, MAY_FAIL)), (0, 0), "a request that is not over");
     assert!((0..=COMMON_CLASSES).all(|k| word(mem, COMMON + 8 * k) == 0), "a common block is left in a list");
     // Each thread starts its successor before it gives its area back, and may take long for that: then there are more than two
     // for each of those that run at once. In one of 400 orders of `threads_come_and_go` three threads had eight.
@@ -525,39 +536,49 @@ fn common_blocks() {
     }
 }
 
+#[derive(Clone)]
 enum Step {
-    /// Puts a block of so many bytes in the slots of this range.
+    /// Puts a block of so many bytes, or up to 15 more, in the slots of this range.
     Take(std::ops::Range<i64>, i64),
     /// Frees them.
     Free(std::ops::Range<i64>),
+    /// Frees each of these at this distance, from the first on.
+    FreeEach(i64, std::ops::Range<i64>),
     /// What follows is done by a thread that has no area yet.
     Another,
+    /// The end of `main`: nothing comes after it.
+    Settle,
 }
 use Step::*;
 
-/// The memory that a program has after it took and freed blocks, in KiB.
-fn memory_after(steps: &[Step]) -> i64 {
+/// The size of the table with the slots: not one of a common block.
+const TABLE_BYTES: i64 = 2_100_000;
+
+/// How a program that takes and frees blocks ends if it may have `most` bytes of memory, and its memory then.
+fn steps_within(most: i64, steps: &[Step]) -> (Exit, Vec<u8>) {
     const TABLE: i64 = 32;
     let mut t = FnTable { threaded: true, gives_back: 256, ..FnTable::default() };
     let main = t.reserve();
-    let (alloc, free) = (t.alloc(), t.free());
+    let (alloc, free, settle) = (t.alloc(), t.free(), t.settle());
     let slot = |table: &Expr, k: Expr| add(table.clone(), mul(k, int(8)));
     let each = |t: &mut FnTable, name: &str, one: &dyn Fn(&Fb, Expr) -> Expr| {
         t.memo(name, |_, me| {
-            let mut fb = Fb::new(&[Ty::I64; 4]);
+            let mut fb = Fb::new(&[Ty::I64; 5]);
             let (table, k, end, size) = (fb.p(0), fb.p(1), fb.p(2), fb.p(3));
             let one = one(&fb, slot(&table, k.clone()));
-            let step = fb.seq(one, call(me, vec![table, add(k.clone(), int(1)), end.clone(), size]));
+            let step = fb.seq(one, call(me, vec![table, add(k.clone(), fb.p(4)), end.clone(), size, fb.p(4)]));
             fb.finish(name, Ty::Unit, if_(lt(k, end), step, Expr::Unit, Ty::Unit))
         })
     };
     let take = each(&mut t, "test.take", &|fb, at| store(at, call(alloc, vec![fb.p(3)])));
     let drop = each(&mut t, "test.drop", &|_, at| call(free, vec![load(at)]));
     let mut fb = Fb::new(&[]);
-    let body = fb.let_(Ty::I64, call(alloc, vec![int(COMMON_LIMIT + 1024)]), |fb, table| {
+    let body = fb.let_(Ty::I64, call(alloc, vec![int(TABLE_BYTES)]), |fb, table| {
         let steps = steps.iter().map(|s| match s {
-            Take(k, size) => call(take, vec![table.clone(), int(TABLE + k.start), int(TABLE + k.end), int(str_block(*size))]),
-            Free(k) => call(drop, vec![table.clone(), int(TABLE + k.start), int(TABLE + k.end), int(0)]),
+            Take(k, size) => call(take, vec![table.clone(), int(TABLE + k.start), int(TABLE + k.end), int((*size + 15) & -16), int(1)]),
+            Free(k) => call(drop, vec![table.clone(), int(TABLE + k.start), int(TABLE + k.end), int(0), int(1)]),
+            FreeEach(n, k) => call(drop, vec![table.clone(), int(TABLE + k.start), int(TABLE + k.end), int(0), int(*n)]),
+            Settle => call(settle, vec![]),
             Another => prim(PrimOp::SetOwn, vec![int(0)]),
         });
         let steps = steps.collect();
@@ -568,31 +589,59 @@ fn memory_after(steps: &[Step]) -> i64 {
     let p = Program { types: vec![], funcs, main, imports: vec![], exports: vec![], data: vec![] };
     vow_backend::validate(&p).expect("a valid program");
     let mut it = Interpreter::new(&p).expect("valid program");
-    assert_eq!(it.run_main().expect("runs"), Exit::Return(0));
-    it.memory().len() as i64 >> 10
+    it.set_max_memory(most);
+    let exit = it.run_main().expect("runs");
+    (exit, it.memory().to_vec())
 }
 
-/// Before the memory grows, free blocks are used, whatever size is asked for and whatever kind they are of: a program that may have
-/// no more memory would end there ([`FnTable::more_shared`]).
+/// The memory of a program that may have as much as it wants, at its end.
+fn after(steps: &[Step]) -> Vec<u8> {
+    let (exit, mem) = steps_within(1 << 30, steps);
+    assert_eq!(exit, Exit::Return(0));
+    mem
+}
+
+/// That the steps need `kib` KiB of memory, and at most `more` besides them.
+fn fits(kib: i64, more: i64, steps: &[Step]) {
+    let ends = |kib: i64| steps_within(kib << 10, steps).0;
+    assert_eq!(ends(kib + more), Exit::Return(0), "{kib} KiB and {more}");
+    assert_eq!(ends(kib - 1), Exit::Abort(OOM_STATUS), "the test asks for less than it says");
+}
+
+/// What the areas, the table of the test, and rests of blocks take at most, in KiB.
+const REST: i64 = (TABLE_BYTES >> 10) + 200;
+
+/// A program is not out of memory while there are free blocks that would do, whatever size is asked for and whatever kind they are of
+/// ([`FnTable::more_shared`]).
 #[test]
-fn memory_does_not_grow_while_there_are_free_blocks() {
-    // What the table, one more step of the memory, and areas and rests take at most.
-    const MORE: i64 = 2048 + 1024 + 300;
+fn a_program_is_not_out_of_memory_while_there_are_free_blocks() {
+    const KB: i64 = 1 << 10;
     const MB: i64 = 1 << 20;
-    let fits = |kib: i64, steps: &[Step]| {
-        let has = memory_after(steps);
-        assert!((kib..=kib + MORE).contains(&has), "{has} KiB for {kib}");
-    };
-    // 40 MB stay. Two blocks of 1.9 MB are freed, and six of 1 MB are asked for, by the same thread or by another.
+    // 40 MB stay. Two blocks of 1.9 MB are freed, and three of 1.2 MB are asked for, by the same thread or by another.
     let held = || Take(0..10, 4 * MB);
-    fits(46 * 1024, &[held(), Take(10..12, 19 * MB / 10), Free(10..12), Take(12..18, MB)]);
-    fits(46 * 1024, &[held(), Take(10..12, 19 * MB / 10), Free(10..12), Another, Take(12..18, MB)]);
+    fits(43 * KB, REST + 700, &[held(), Take(10..12, 19 * MB / 10), Free(10..12), Take(12..15, 12 * MB / 10)]);
+    fits(43 * KB, REST + 700, &[held(), Take(10..12, 19 * MB / 10), Free(10..12), Another, Take(12..15, 12 * MB / 10)]);
     // Many of 300 KB, freed by a thread that blocks for ever then.
-    fits(12 * 1024, &[Take(0..40, 300 << 10), Free(0..40), Another, Take(0..10, 12 * MB / 10)]);
+    fits(12 * KB, REST + 900, &[Take(0..40, 300 * KB), Free(0..40), Another, Take(0..10, 12 * MB / 10)]);
     // Those that a thread keeps for itself, for one that it does not.
-    fits(3 * 1024, &[Take(0..60, 50 << 10), Free(0..60), Take(0..1, 29 * MB / 10)]);
+    fits(29 * KB / 10, REST + 300, &[Take(0..60, 50 * KB), Free(0..60), Take(0..1, 29 * MB / 10)]);
     // Small ones, in lists, spares and the store.
-    fits(3 * 1024, &[Take(0..6000, 480), Free(0..6000), Take(0..1, 28 * MB / 10)]);
+    fits(28 * KB / 10, REST + 300, &[Take(0..6000, 480), Free(0..6000), Take(0..1, 28 * MB / 10)]);
+    // Small ones in holes that have no room for a region: 2.3 MB in 40 of them, for 34,000 blocks of 64 bytes.
+    let holes = [Take(0..240, 60_000), FreeEach(6, 0..240), Take(300..34_300, 64)];
+    fits(240 * 60_000 / KB, REST + 200, &holes);
+    // Holes of 102,464 bytes, from two blocks each, for 100,000 bytes, which are rounded up to 106,528.
+    let mut steps: Vec<Step> =
+        (0..40).flat_map(|k| [98_336, 4128, 4128].into_iter().zip(3 * k..).map(|(size, at)| Take(at..at + 1, size))).collect();
+    steps.extend([FreeEach(3, 0..120), FreeEach(3, 1..120), Take(200..240, 100_000)]);
+    fits(40 * (102_464 + 4128) / KB, REST, &steps);
+    // The only hole that is large enough comes after more of its class than are looked at otherwise.
+    let small = |k: i64| Take(2 * k..2 * k + 1, 2_300_000);
+    let apart = |k: i64| Take(2 * k + 1..2 * k + 2, 4000);
+    let mut steps = vec![Take(100..101, 2_400_000), Take(101..102, 4000)];
+    steps.extend((0..12).flat_map(|k| [small(k), apart(k)]));
+    steps.extend([Free(100..101), FreeEach(2, 0..24), Take(200..201, 2_390_000)]);
+    fits((12 * 2_300_000 + 2_400_000) / KB, REST + 200, &steps);
 }
 
 /// Common blocks are used again as they are: the same requests over and over need no more memory, and not the lock of the heap.
@@ -602,7 +651,78 @@ fn common_blocks_are_taken_again() {
     let again: Vec<Step> = (0..20).flat_map(|_| [Free(0..4), Another, Take(0..4, 700_000)]).collect();
     let first = [Take(0..4, 700_000)];
     let all: Vec<Step> = first.into_iter().chain(again).collect();
-    assert_eq!(memory_after(&all), memory_after(&once));
+    assert_eq!(after(&all).len(), after(&once).len());
+}
+
+/// What the common lists have follows from what the program has now, and not from what it had: after a peak it is a few MB, and the heap ends
+/// where the last block is.
+#[test]
+fn common_blocks_go_back_after_a_peak() {
+    const MOST: i64 = 4 << 20;
+    for size in [270_000, 300_000, 1_000_000, 2_000_000] {
+        let n = 80_000_000 / size;
+        let mem = after(&[Take(0..n, size)]);
+        assert!((n * size..n * size + 16 * n + 16).contains(&word(&mem, COMMON_HELD)), "{size}: {}", word(&mem, COMMON_HELD));
+        // While three quarters of them are left, a part of that may be kept.
+        let mem = after(&[Take(0..n, size), FreeEach(4, 0..n)]);
+        let kept = word(&mem, COMMON_BYTES);
+        assert!(kept > MOST / 2 && kept <= n * size / 4, "{size}: {kept}");
+        for freed in [vec![Free(0..n)], vec![FreeEach(2, 0..n), Another, FreeEach(2, 1..n)]] {
+            let mem = after(&[vec![Take(0..n, size)], freed].concat());
+            assert_eq!(word(&mem, COMMON_HELD), 0, "{size}");
+            assert!(word(&mem, COMMON_BYTES) <= MOST, "{size}: {}", word(&mem, COMMON_BYTES));
+            // What is not kept is free for the heap, so its pages go back.
+            let used = word(&mem, HEAP_TOP) - word(&mem, FREE_BYTES);
+            assert!(used < MOST + (REST << 10), "{size}: {used}");
+        }
+    }
+}
+
+/// A common block is at most an eighth larger than what it is given for, and never smaller.
+#[test]
+fn common_blocks_are_not_much_too_large() {
+    for asked in (262_176..2_097_184).step_by(99_984) {
+        for has in [asked - 16, asked, asked + asked / 8, asked + asked / 8 + 32, asked + asked / 4].map(|n| n & -16) {
+            if !(262_176..2_097_184).contains(&has) {
+                continue;
+            }
+            let mem = after(&[Take(0..1, has), Free(0..1), Take(1..2, asked)]);
+            let fits = asked <= has && has <= asked + asked / 8;
+            let left = word(&mem, COMMON_BLOCKS) == 1;
+            assert!(fits || left, "{has} for {asked}");
+            // An eighth can be more than one class further, and those lists are not looked at.
+            assert!(!fits || !left || has > asked + asked / 16, "{has} is not taken for {asked}");
+            assert!(word(&mem, COMMON_HELD) >= asked, "{has} for {asked}");
+        }
+    }
+}
+
+/// Which blocks are common. The numbers are written out, so that a limit that moves is seen.
+#[test]
+fn the_limits_of_common_blocks() {
+    for (size, common) in
+        [(245_792, false), (262_176, true), (262_192, true), (2_097_152, true), (2_097_168, true), (2_097_184, false), (2_097_200, false)]
+    {
+        let mem = after(&[Take(0..1, size), Free(0..1)]);
+        let (n, bytes) = (word(&mem, COMMON_BLOCKS), word(&mem, COMMON_BYTES));
+        assert_eq!((n, bytes), if common { (1, size) } else { (0, 0) }, "{size}");
+        // The first word behind the lists ends the search in the last one.
+        assert_eq!(word(&mem, 5208 + 8 * 24), 0, "{size}");
+    }
+}
+
+/// At the end of `main` the blocks that are left for later are not counted, whichever kind they are of.
+#[test]
+fn kept_blocks_are_not_live_at_the_end() {
+    for size in [48, 5000, 300_000, 1_500_000, 3_000_000] {
+        let live = |steps: &[Step]| {
+            let mem = after(steps);
+            (word(&mem, LIVE_BLOCKS), word(&mem, LIVE_BYTES))
+        };
+        // The table of the test, and what is not freed.
+        assert_eq!(live(&[Take(0..3, size), Free(0..2), Settle]).0, 2, "{size}");
+        assert_eq!(live(&[Take(0..3, size), Free(0..3), Settle]), (1, TABLE_BYTES), "{size}");
+    }
 }
 
 /// Blocks of one size, enough of them that batches move through the store.
@@ -653,7 +773,7 @@ fn neighbours(turns: i64) -> Program {
     let other = t.memo("test.other", |_, me| {
         let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
         let (table, n) = (fb.p(0), fb.p(1));
-        let one = fb.let_(Ty::I64, call(fresh, vec![call(area, vec![]), int(2000)]), |fb, p| {
+        let one = fb.let_(Ty::I64, call(fresh, vec![call(area, vec![]), int(2000), int(2000)]), |fb, p| {
             let gone = call(give, vec![p.clone(), size_of(prim(PrimOp::LoadWord, vec![sub(p, int(8))]))]);
             fb.seq(gone, call(me, vec![table.clone(), sub(n.clone(), int(1))]))
         });

@@ -982,6 +982,33 @@ fn a_function_with_a_parameter_that_calls_leave_out_is_passed() {
     assert!(found.is_empty(), "{found:?}");
 }
 
+/// The lambda that the message suggests has a name of its own for each parameter, none that the function already has.
+#[test]
+fn names_in_a_suggested_lambda_are_free() {
+    let before = "import \"std/vec.vow\";\nfn two(ghost T: Type, v: T, n: i64, n: i64) -> i64 { n }\n\
+                  fn beside(ghost T: Type, x1: T, _: i64, _: i64) -> i64 { x1 }\nfn vec.of(ghost T: Type, vec: T, vec1: i64, n: i64) -> i64 { n }\n\
+                  proc three(g: proc(a: i64, b: i64, c: i64) -> i64) { }\n"
+        .replace("{ x1 }", "{ 1 }");
+    // A call through a variable leaves nothing out, so there is no such lambda.
+    let variable = "proc one(g: proc(a: i64) -> i64) { }\nproc h(v: (ghost T: Type) -> (v: T) -> i64) { one(v) }\n";
+    let found = errors(variable);
+    let [(_, code, text)] = &found[..] else { panic!("{found:?}") };
+    assert!(code == "E2002" && !text.contains("can leave out"), "{text}");
+    for (call, lambda) in [
+        // Two parameters of one name.
+        ("proc h() { three(HERE) }", "proc(v, n, n1) => two(v, n, n1)"),
+        // One without a name, which would get that of another.
+        ("proc h() { three(HERE) }", "proc(x1, x2, x3) => beside(x1, x2, x3)"),
+        // The first part of the function's name, and a number that a later one has.
+        ("proc h() { three(HERE) }", "proc(vec2, vec1, n) => vec.of(vec2, vec1, n)"),
+    ] {
+        let name = lambda.split(['>', '(']).nth(2).expect("a call").trim();
+        wrong(&before, &[(&call.replace("HERE", name), "E2002", &format!("write `{lambda}`"))]);
+        let found = errors(&format!("{before}{}\n", call.replace("HERE", lambda)));
+        assert!(found.is_empty(), "{lambda}: {found:?}");
+    }
+}
+
 /// The place decides, so a name that is wrong there is an error, whatever else it is the name of.
 #[test]
 fn wrong_names_of_arguments() {

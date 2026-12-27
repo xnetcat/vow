@@ -2633,7 +2633,7 @@ pub(crate) fn emit(
     if uses.grow {
         let grow = threads.map_or(rt.grow, |t| x86par::emit_grow(&mut asm, t, &around, rt.grow));
         asm.bind(grow);
-        emit_grow(&mut asm, abort_134);
+        emit_grow(&mut asm);
     }
     if uses.fill {
         asm.bind(rt.fill);
@@ -3325,17 +3325,17 @@ fn reserve(asm: &mut Asm, abort_134: Label, initial: i32) {
     asm.bind(done);
 }
 
-/// `grow(rdi = n) -> rax`: the old size. Clobbers only caller-saved registers.
-fn emit_grow(asm: &mut Asm, abort_134: Label) {
-    let (done, set_size) = (asm.label(), asm.label());
+/// `grow(rdi = n) -> rax`: the old size, or -1 where there is no more memory. Clobbers only caller-saved registers.
+fn emit_grow(asm: &mut Asm) {
+    let (done, set_size, refused) = (asm.label(), asm.label(), asm.label());
     mov_r_rm(asm, RAX, SIZE);
     enc(asm, true, false, &[0x85], RDI, Rm::R(RDI)); // test rdi, rdi
     asm.jcc(CC_E, done);
-    asm.jcc(CC_S, abort_134);
+    asm.jcc(CC_S, refused);
     mov_r_rm(asm, RCX, RESERVED);
     enc(asm, true, false, &[SUB], RCX, Rm::R(RAX)); // room left
     enc(asm, true, false, &[CMP], RDI, Rm::R(RCX));
-    asm.jcc(CC_A, abort_134);
+    asm.jcc(CC_A, refused);
     enc(asm, true, false, &[LEA], R8, Rm::M { base: Some(RAX), index: Some((RDI, 0)), disp: 0 }); // new size
     mov_r_rm(asm, R10, COMMITTED);
     enc(asm, true, false, &[CMP], R8, Rm::R(R10));
@@ -3350,7 +3350,7 @@ fn emit_grow(asm: &mut Asm, abort_134: Label) {
     mov_r_imm(asm, RAX, 10, false);
     x86mac::kernel(asm, 10); // mprotect (preserves r8, r9)
     enc(asm, true, false, &[0x85], RAX, Rm::R(RAX));
-    asm.jcc(CC_NE, abort_134);
+    asm.jcc(CC_NE, refused);
     mov_rm_r(asm, COMMITTED, R9);
     if !x86mac::is_mac(asm) && asm.windows.is_none() {
         large::look(asm, WISH, RESERVED);
@@ -3361,6 +3361,9 @@ fn emit_grow(asm: &mut Asm, abort_134: Label) {
     enc(asm, true, false, &[LEA], RCX, based(R8, -7));
     mov_rm_r(asm, SIZE_7, RCX);
     asm.bind(done);
+    asm.bytes(&[0xC3]);
+    asm.bind(refused);
+    mov_r_imm(asm, RAX, -1, false);
     asm.bytes(&[0xC3]);
 }
 

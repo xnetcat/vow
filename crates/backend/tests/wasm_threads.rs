@@ -402,7 +402,10 @@ fn memory_runs_out() {
     let mut pb = ProgramBuilder::new();
     let (_, join) = finish_and_join(&mut pb);
     let grow = pb.declare("grow", &[], Ty::Unit);
-    pb.define(grow, |fb, _| fb.let_(Ty::I64, mem_grow(int(100_000)), |fb, at| fb.seq(store64(at.clone(), at), call(grow, vec![]))));
+    pb.define(grow, |fb, _| {
+        let more = grow_or_end(fb, int(100_000));
+        fb.let_(Ty::I64, more, |fb, at| fb.seq(store64(at.clone(), at), call(grow, vec![])))
+    });
     let p = main_of(pb, |_| (0..4).map(|_| Expr::Spawn { func: grow, args: vec![] }).chain([call(join, vec![int(4)])]).collect());
     for run in run_with(&p, "\"pages\":300") {
         assert_eq!(run, Ok(Outcome { output: vec![], exit: Exit::Abort(134) }));
@@ -415,7 +418,10 @@ fn memory_runs_out() {
     for asks in [100_000, 1 << 40, -1] {
         let mut pb = ProgramBuilder::new();
         let grow = pb.declare("grow", &[], Ty::Unit);
-        pb.define(grow, |fb, _| fb.let_(Ty::I64, mem_grow(int(asks)), |fb, at| fb.seq(store64(at.clone(), at), call(grow, vec![]))));
+        pb.define(grow, |fb, _| {
+            let more = grow_or_end(fb, int(asks));
+            fb.let_(Ty::I64, more, |fb, at| fb.seq(store64(at.clone(), at), call(grow, vec![])))
+        });
         let module = machine_module(&main_of(pb, |_| vec![lock(), call(grow, vec![])]));
         let mut m = Machine::new(&module, Host::default());
         assert_eq!((m.main(), m.grow_lock()), (End::Abort(134), 0), "{asks}");

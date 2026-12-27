@@ -66,7 +66,7 @@
 //! otherwise. `MemSize` gives its current size. `MemGrow(n)`
 //! with `n > 0` extends it by exactly `n` zero bytes and yields the previous size, which
 //! is the address of the first new byte; `MemGrow(0)` yields the size and changes
-//! nothing; if `n < 0` or the memory cannot grow, the program ends as `Abort(134)` does. `Load64` and `Store64` read and write eight bytes, little endian;
+//! nothing; if `n < 0` or the memory cannot grow, it yields -1 and changes nothing. `Load64` and `Store64` read and write eight bytes, little endian;
 //! `Load8` yields a byte zero-extended and `Store8` stores the low eight bits. `FLoad` and
 //! `FStore` do as `Load64` and `Store64` with the bits of an `F64`. `Load16` and `Load32` yield two
 //! or four bytes sign-extended, `Store16` and `Store32` store the low 16 or 32 bits. `FLoad32` yields

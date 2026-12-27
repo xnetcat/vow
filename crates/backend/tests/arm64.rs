@@ -357,7 +357,7 @@ fn the_memory_has_a_limit() {
     let mut pb = ProgramBuilder::new();
     let more = pb.declare("more", &[], Ty::I64);
     pb.define(more, |fb, _| {
-        let steps = vec![print(mem_grow(int(65536))), store8(sub(mem_size(), int(1)), int(1))];
+        let steps = vec![print(grow_or_end(fb, int(65536))), store8(sub(mem_size(), int(1)), int(1))];
         steps.into_iter().rev().fold(call(more, vec![]), |rest, s| fb.seq(s, rest))
     });
     let p = pb.finish(more);

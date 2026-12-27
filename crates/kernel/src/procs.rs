@@ -7,7 +7,7 @@
 //! type `B`.
 
 use vow_core::builtins::PROC;
-use vow_core::{Mult, Name, Span, Term, TermRef};
+use vow_core::{Mult, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
@@ -152,6 +152,10 @@ impl Checker<'_> {
     /// first parameters are too many, and a call without them is right, the error says so instead: the name of a
     /// function is not a call. Whether such a call is right is not guessed: it is checked.
     pub(crate) fn note_left_out(&mut self, ctx: &mut Ctx, arg: &Term, dom: &V, (mode, pos): (Mode, Pos), before: usize) {
+        // Calls leave out arguments of functions with a name only, and all that is given is behind them.
+        if !matches!(arg, Term::Global { .. }) {
+            return;
+        }
         let Some(ty) = self.type_by_name(ctx, arg) else { return };
         // Each with whether a later type mentions it.
         let parameters = |of: &V| {
@@ -179,8 +183,8 @@ impl Checker<'_> {
             return;
         };
         let left: Vec<String> = has[..more].iter().map(|(_, n, _)| format!("`{n}`")).collect();
-        let name = |(k, (_, n, _)): (usize, &(Mult, Name, bool))| if &**n == "_" { format!("x{k}") } else { n.to_string() };
-        let names: Vec<String> = has[more..].iter().enumerate().map(name).collect();
+        let what = pretty(arg, &ctx.names);
+        let names = names_for(&has[more..].iter().map(|(_, n, _)| &**n).collect::<Vec<_>>(), &what);
         // A lambda says how it takes what is lent or only there for the checker; the call does not.
         let mut binders = Vec::new();
         for n in &names {
@@ -194,7 +198,7 @@ impl Checker<'_> {
         }
         let binders = binders.join(", ");
         let names = names.join(", ");
-        let (left, what) = (left.join(", "), pretty(arg, &ctx.names));
+        let left = left.join(", ");
         let _ = self.mismatch::<()>(ctx, span, dom, &ty);
         self.note_last(format!("hint: only a call can leave out {left}: write `proc({binders}) => {what}({names})`"));
     }
@@ -264,4 +268,24 @@ impl Checker<'_> {
         }
         Ok(out)
     }
+}
+
+/// A name for each parameter of a lambda that calls the function `what`: the parameter's own, unless it has none, an earlier one has it, or
+/// it is a part of `what`, which would mean something else inside of the lambda.
+fn names_for(params: &[&str], what: &str) -> Vec<String> {
+    let inside: Vec<&str> = what.split(|c: char| !(c.is_alphanumeric() || c == '_')).collect();
+    let mut names: Vec<String> = Vec::new();
+    for (k, own) in params.iter().enumerate() {
+        let free = |n: &str| !inside.contains(&n) && !names.iter().any(|m| m == n);
+        let name = if *own != "_" && free(own) {
+            own.to_string()
+        } else {
+            let (base, first) = if *own == "_" { ("x", k) } else { (*own, 1) };
+            let mut numbered = (first..).map(|i| format!("{base}{i}"));
+            // Those that come after it keep theirs, too.
+            numbered.find(|n| free(n) && !params.contains(&n.as_str())).expect("there are enough numbers")
+        };
+        names.push(name);
+    }
+    names
 }
