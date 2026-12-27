@@ -468,6 +468,10 @@ mod tests {
         // `i <= n` always holds: the counter wraps round.
         let always = choice(prim(Le, vec![local(0), local(1)]), again(next(), huge()), local(2));
         assert!(of(always, start(i64::MAX - 9, i64::MAX))[0] > 0);
+        // So it does after one round, wherever it starts, and then there is another one.
+        let far = prim(Add, vec![local(0), Expr::Int(i64::MAX - (1 << 31))]);
+        let few = stop(AddOrStop, local(2), byte(local(0)));
+        assert!(of(choice(below(), again(far, few), local(2)), [any(24), any(8), any(16)])[0] > 0);
         // The counter runs away from its limit.
         let away = || start(5, 3);
         assert!(of(choice(prim(Lt, vec![local(1), local(0)]), again(next(), huge()), local(2)), away())[0] > 0);
@@ -521,5 +525,16 @@ mod tests {
             f.blocks.iter().filter(|b| matches!(b.term, Term::Br { .. })).count()
         };
         assert_eq!([ways(0), ways(255), ways(256)], [0, 1, 0]);
+        // `0 <= x && x < 1000` is one comparison without sign, and `x` may be negative.
+        let x = || prim(Sub, vec![byte(any(8)), Expr::Int(5)]);
+        let small = Box::new(prim(Lt, vec![x(), Expr::Int(1000)]));
+        let from = Box::new(prim(Le, vec![Expr::Int(0), x()]));
+        let inside = Expr::If { cond: from, then: small, els: Box::new(Expr::Bool(false)), result: Ty::Bool };
+        let one = |n: i64| Box::new(prim(Load64, vec![Expr::Int(n)]));
+        let f = optimised(vec![], Expr::If { cond: Box::new(inside), then: one(32), els: one(40), result: Ty::I64 });
+        let asks = |b: &crate::mir::Block| {
+            matches!(b.term, Term::Br { .. }) || b.insts.iter().any(|i| matches!(i, Inst::Select { .. } | Inst::Set { .. }))
+        };
+        assert!(f.blocks.iter().any(asks), "{:?}", f.blocks);
     }
 }
