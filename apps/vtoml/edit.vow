@@ -9,10 +9,7 @@ import "std/vec.vow";
 
 type vtoml.Made : Own { ok(s: Str), missing, wrong(why: Str) }
 
-fn vtoml.line_feed(ref s: Str) -> Str {
-  let i = option.or(text.find_byte(s, '\n', 0), 0);
-  if text.byte_at(s, i - 1) == '\r' { "\r\n" } else { "\n" }
-}
+proc vtoml.line_feed(ref s: Str) -> Str { if vtoml.crlf(s) { "\r\n" } else { "\n" } }
 
 // `s` with `t` in the place of what is between `from` and `to`.
 fn vtoml.with_text(ref s: Str, from: i64, to: i64, ref t: Str) -> Str {

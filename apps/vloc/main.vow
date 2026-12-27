@@ -1,6 +1,7 @@
 // vloc: how many lines of code, comments and nothing there are in files, for each language.
 import "pkg:posix/files.vow";
 import "pkg:posix/options.vow";
+import "pkg:posix/shown.vow";
 import "pkg:walk/walk.vow";
 import "count.vow";
 import "languages.vow";
@@ -31,7 +32,7 @@ fn vloc.usage() -> Str { """
   The status is 0, or 1 if a file could not be read.
   """ }
 
-proc vloc.complain(s: Str) { io.eprint_line(std.append("vloc: ", s)) }
+proc vloc.complain(s: Str) { posix.complain("vloc", s) }
 
 // ----- Reading -----
 
@@ -46,7 +47,7 @@ proc vloc.fresh(ref _c: vloc.Job) -> vloc.Found { vloc.Found.found(vec.new(), ""
 
 proc vloc.failed(r: vloc.Found, ref path: Str, code: i64) -> vloc.Found {
   let why = if code == walk.in_circles() { "a link in a circle" } else { posix.error(code) };
-  let line = $"vloc: {path}: {why}\n";
+  let line = posix.message("vloc", $"{path}: {why}");
   Str.drop(why);
   let r = r with { errors = Str.concat(r.errors, line) };
   Str.drop(line);
@@ -545,6 +546,15 @@ proc vloc.start(options: vec.Vec(posix.Option), rest: vec.Vec(Str)) -> i64 {
     let rows = if by_file { rows } else { vloc.by_language(c, rows) };
     let rows = sort.vec(rows, fn(ref a, ref b) => vloc.before(a, b, key));
     let some = 0 < vec.len(rows);
+    let rows = if by_file && posix.on_screen() {
+      let shown = for x in rows with v: vec.Vec(vloc.Row) = vec.new() {
+        vec.push(v, vloc.Row.row(posix.push_shown("", x.name), x.language, x.files, x.n))
+      };
+      vec.free_all(rows, vloc.Row.free);
+      shown
+    } else {
+      rows
+    };
     let text = vloc.print(c, rows, by_file, form);
     vec.free_all(rows, vloc.Row.free);
     let job(known, takes, stop) = c;

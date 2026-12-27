@@ -4470,3 +4470,116 @@ out	l differ
 out	Only in q1: plain
 out	Files q1/\xc3\xbc and q2/\xc3\xbc differ
 status	1
+
+# Several options at once: tabs in front of lines and inside them, and what is said about the same files.
+file	p1	x\x0ay\x0a
+file	p2	x\x0az\x0a
+file	p3	\x09y\x0a
+file	p4	a\x0ab\x0d\x0ac\x0a
+file	p5	a\x0aB\x0d\x0ac\x0a
+run	--label=x	--label=y	-T	-c	p1	p2
+out	*** x
+out	--- y
+out	***************
+out	*** 1,2 ****
+out	 \tx
+out	!\ty
+out	--- 1,2 ----
+out	 \tx
+out	!\tz
+status	1
+run	--label=x	--label=y	-T	-u	p1	p2
+out	--- x
+out	+++ y
+out	@@ -1,2 +1,2 @@
+out	\tx
+out	-\ty
+out	+\tz
+status	1
+run	-T	p1	p2
+out	2c2
+out	<\ty
+out	---
+out	>\tz
+status	1
+run	-T	-y	p1	p2
+out	x\t\t\t\t\t\t\t\tx
+out	y\t\t\t\t\t\t\t      |\tz
+status	1
+run	-e	-t	one	p3
+out	1c
+out	        y
+out	.
+status	1
+run	--label=x	--label=y	-c	-t	one	p3
+out	*** x
+out	--- y
+out	***************
+out	*** 1 ****
+out	! x
+out	--- 1 ----
+out	!         y
+status	1
+run	--label=x	--label=y	-u	-t	-T	one	p3
+out	--- x
+out	+++ y
+out	@@ -1 +1 @@
+out	-\tx
+out	+\t        y
+status	1
+run	--label=x	--label=y	-u	-t	p4	p5
+out	--- x
+out	+++ y
+out	@@ -1,3 +1,3 @@
+out	 a
+out	-b\x0d
+out	+B\x0d
+out	 c
+status	1
+run	-t	p4	p5
+out	2c2
+out	< b\x0d
+out	---
+out	> B\x0d
+status	1
+run	-e	-i	-s	open	u1
+out	1c
+out	\xc3\x89 A
+out	.
+status	2
+run	-e	-s	open	open
+out	Files open and open are identical
+status	0
+run	-e	-s	p1	p1
+out	Files p1 and p1 are identical
+status	0
+run	-e	-i	-s	open	closed
+status	2
+run	-a	-e	a/bin	b/bin
+out	1c
+out	a\x00c
+out	.
+status	2
+run	-e	a/bin	b/bin
+out	Binary files a/bin and b/bin differ
+status	1
+run	-y	-s	p1	p1
+out	x\t\t\t\t\t\t\t\tx
+out	y\t\t\t\t\t\t\t\ty
+out	Files p1 and p1 are identical
+status	0
+run	-y	-s	-W40	-i	p4	p5
+out	a\t\t\ta
+out	b\x0d\t\t\tB\x0d\t\t\t
+out	c\t\t\tc
+out	Files p4 and p5 are identical
+status	0
+run	-q	--label=x	p1	p2
+out	Files x and p2 differ
+status	1
+run	-s	--label=x	--label=y	p1	p1
+out	Files x and y are identical
+status	0
+run	--label=x	a/bin	b/bin
+out	Binary files x and b/bin differ
+status	1

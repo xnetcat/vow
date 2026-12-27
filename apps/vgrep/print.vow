@@ -1,4 +1,5 @@
 // What `vgrep` prints for the lines that it finds, in the forms of ripgrep.
+import "pkg:posix/shown.vow";
 import "words.vow";
 import "std/encoding.vow";
 import "std/json.vow";
@@ -18,13 +19,14 @@ type vgrep.Options : Own {
     show: i64, each: Bool, spans: Bool, numbers: Bool, names: Bool, heading: Bool, color: Bool,
     column: Bool, offset: Bool, null: Bool, trim: Bool, invert: Bool, only: Bool, vim: Bool,
     all: Bool, before: i64, after: i64, limit: i64, max: i64, preview: Bool, zero: Bool,
-    binary: i64, stats: Bool, replaces: Bool, by: Str, apart: Bool, separator: Str, most: i64
+    binary: i64, stats: Bool, replaces: Bool, by: Str, apart: Bool, separator: Str, most: i64,
+    screen: Bool
   ),
 }
 
 fn vgrep.free_options(o: vgrep.Options) -> Unit {
   let options(
-    _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, by, _, separator, _
+    _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, by, _, separator, _, _
   ) = o;
   let _ = Str.drop(by);
   Str.drop(separator)
@@ -273,11 +275,12 @@ fn vgrep.json_spans(
 
 // ----- What stands before a line -----
 
-fn vgrep.put_name(out: Str, ref name: Str, color: Bool) -> Str {
-  if color {
-    json.push_all(Str.concat(json.push_all(out, "\x1b[0m\x1b[35m"), name), "\x1b[0m")
+fn vgrep.put_name(out: Str, ref name: Str, ref o: vgrep.Options) -> Str {
+  let screen = o.screen && !o.null;
+  if o.color {
+    json.push_all(posix.push_name(json.push_all(out, "\x1b[0m\x1b[35m"), name, screen), "\x1b[0m")
   } else {
-    Str.concat(out, name)
+    posix.push_name(out, name, screen)
   }
 }
 
@@ -298,9 +301,7 @@ fn vgrep.head(
 ) -> vgrep.Put {
   let p = if o.names && !o.heading {
     p with {
-      out = Str.push(
-        vgrep.put_name(p.out, name, o.color), if o.null { 0 } else { i64.and(mark, 255) }
-      ),
+      out = Str.push(vgrep.put_name(p.out, name, o), if o.null { 0 } else { i64.and(mark, 255) }),
     }
   } else {
     p

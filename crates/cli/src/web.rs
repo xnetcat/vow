@@ -419,15 +419,17 @@ fn has(text: &[u8], part: &str) -> bool {
 /// something else, or that cannot be read and so may be, is an error: it would be overwritten.
 fn earlier_page(dir: &Path) -> io::Result<Option<Vec<u8>>> {
     let page = dir.join("index.html");
-    // The name itself, so that a link to a file that is not there counts as someone's, too.
+    let other = || io::Error::other("it has an index.html that `vow build` did not write; choose another -o");
+    // The name itself: a link is someone's, wherever it leads.
     match std::fs::symlink_metadata(&page) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
+        Ok(m) if m.is_symlink() => return Err(other()),
         Ok(_) => {}
     }
     match std::fs::read(&page) {
         Ok(old) if has(&old, GENERATOR) => Ok(Some(old)),
-        Ok(_) => Err(io::Error::other("it has an index.html that `vow build` did not write; choose another -o")),
+        Ok(_) => Err(other()),
         Err(e) => Err(io::Error::new(
             e.kind(),
             format!("it has an index.html that cannot be read ({e}), so it may not be from an earlier `vow build`; choose another -o"),

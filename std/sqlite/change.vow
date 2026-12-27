@@ -1215,7 +1215,23 @@ rec {
               );
               continue(new, old, done)
             } else {
-              continue(new, old, sqlite.remove_row(w, s, k, other, done))
+              let done = sqlite.remove_row(w, s, k, other, done);
+              // What referred to that row changed or went with it, which can be the row in question, too.
+              let there = vec.len(old) != 0;
+              let old = if there {
+                let row = sqlite.row_number(old);
+                sqlite.free_values(old);
+                sqlite.read_row(w.db, s.rels[k], row)
+              } else {
+                old
+              };
+              if there && vec.len(old) == 0 {
+                sqlite.free_values(old);
+                sqlite.free_values(new);
+                break(done)
+              } else {
+                continue(new, old, done)
+              }
             }
           } else {
             if clash == sqlite.Clash.abort {

@@ -20,3 +20,6 @@ vow-lower = { path = "../lower" }
 vow-backend = { path = "../backend" }
 vow-ir = { path = "../ir" }
 vow-lsp = { path = "../lsp" }
+
+[dev-dependencies]
+vow-arith = { path = "../arith" }
