@@ -240,3 +240,112 @@ proc test.holes() -> Bool {
     "a file with holes in the format of GNU"
   )
 }
+
+// What each header says of the length of an entry `T`, behind which is a header of an entry `inner` and then one of `after`.
+fn three(s: Str, ref name: Str, t: i64, size: i64) -> Str {
+  file(file(tar.push_header(s, name, size, 420, 7, t, ""), "inner"), "after")
+}
+
+// Only what has data is followed by some, so that no entry is read over and none is made of data.
+proc test.what_has_no_data() -> Bool {
+  let both = "file inner 0 420 7 :\nfile after 0 420 7 :\n";
+  let other = Str.concat("other T 0 420 7 :\n", both);
+  let wrong = "a length for something that has no data";
+  let good = says(three("", "T", '3', 512), other) && says(three("", "T", '4', 512), other)
+    && says(three("", "T", '6', 512), other) && says(three("", "T", '6', 0), other)
+  // Programs do not agree about these.
+  && says(three("", "T/", '0', 512), wrong) && says(three("", "T/", 0, 512), wrong)
+    && says(three(about("", 'x', record("size", "512")), "T", '6', 0), wrong)
+    && says(three(about("", 'x', record("size", "512")), "T", '5', 0), wrong)
+    && says(three(about("", 'x', record("size", "512")), "T", '1', 0), wrong);
+  Str.drop(both);
+  Str.drop(other);
+  Str.drop(wrong);
+  good
+}
+
+// Programs believe the first or the last of two headers about one entry.
+proc test.two_headers_about_one_entry() -> Bool {
+  let two = "two headers about one entry say different things";
+  let long = fn(out: Str, t: i64, name: Str) => about(out, t, name);
+  let good = says(file(about(long("", 'L', "a"), 'x', record("path", "b")), "c"), two)
+    && says(file(long(about("", 'x', record("path", "b")), 'L', "a"), "c"), two)
+    && says(file(long(long("", 'L', "a"), 'L', "b"), "c"), two)
+    && says(file(about(about("", 'x', record("path", "b")), 'x', record("mtime", "5")), "c"), two)
+    && says(file(about(long("", 'L', "a"), 'x', record("mtime", "5")), "c"), "file a 0 420 5 :\n")
+    && says(file(about(long("", 'L', "a"), 'x', record("path", "a")), "c"), "file a 0 420 7 :\n")
+  // As Solaris wrote it.
+  && says(file(about("", 'X', record("path", "a")), "c"), "file a 0 420 7 :\n");
+  Str.drop(two);
+  good
+}
+
+// A long name is not copied for each of the headers behind it that say nothing of it.
+proc test.many_headers_behind_a_long_name() -> Bool {
+  let long = repeated("n", 1000000, "");
+  let one = about("", 'g', record("comment", "c"));
+  let other = about("", 'K', "to");
+  let s = repeated(one, 40000, about("", 'L', Str.clone(long)));
+  let s = file(repeated(other, 40000, s), "f");
+  Str.drop(one);
+  Str.drop(other);
+  let r = match tar.next(tar.feed(tar.reader(), s)) {
+    entry(r, e) => {
+      let good = Str.eq(e.name, long) && Str.eq(e.target, "to");
+      archive.free(e);
+      let _ = tar.free(r);
+      good
+    },
+    data(r, piece) => {
+      Str.drop(piece);
+      let _ = tar.free(r);
+      false
+    },
+    finished(r) => {
+      let _ = tar.free(r);
+      false
+    },
+    wants(r) => {
+      let _ = tar.free(r);
+      false
+    },
+    done => false,
+    bad(why) => {
+      Str.drop(why);
+      false
+    },
+  };
+  Str.drop(long);
+  r
+}
+
+// Many headers without any zero take no more time than others: a search through all that follows would need minutes here.
+proc test.many_headers_without_a_zero() -> Bool {
+  let name = repeated("n", 100, "");
+  let one = $"{name}0000644                 00000000000 00000000000 0071445 0";
+  let one = repeated("L", 100, one);
+  let one = repeated(" ", 512 - 265, Str.concat(one, "ustar   "));
+  let s = repeated(one, 120000, "");
+  Str.drop(one);
+  Str.drop(name);
+  let n = loop (r: tar.Reader = tar.feed(tar.reader(), s), n: i64 = 0) -> i64 {
+    match tar.next(r) {
+      entry(r, e) => {
+        archive.free(e);
+        continue(r, n + 1)
+      },
+      data(r, piece) => {
+        Str.drop(piece);
+        continue(r, n)
+      },
+      finished(r) => continue(r, n),
+      wants(r) => continue(tar.end(r), n),
+      done => break(n),
+      bad(why) => {
+        Str.drop(why);
+        break(-1)
+      },
+    }
+  };
+  n == 120000
+}
