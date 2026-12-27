@@ -7,8 +7,10 @@
 - `vsed`: a `*` behind `\<`, `\>`, `\b`, `\B`, `` \` `` or `\'` is a character, and so is a `^`.
 - `vdiff`: `-T`, `-t`, `-e`, `-y`, `-s`, `-a` and `--label` together print what GNU diff prints.
 - `vtoml`: `set`, `del` and `fmt` refuse what is no regular file, and `fmt` settles in one pass in files with CRLF.
-- Messages of all tools show names, options and other words of the command line without what a terminal would obey, and names that a tool adds to its output on a terminal, too.
-- `vjq`: `todate`, `strftime` and `gmtime` of a time before 1970 with a fraction give what jq gives. `vawk`: `gensub` with a number counts empty matches as gawk does.
+- Messages of all tools show names, options and other words of the command line without what a terminal would obey, and names that a tool adds to its output on a terminal, too,
+  also on the console of Windows.
+- `vjq`: `todate`, `strftime` and `gmtime` of a time before 1970 with a fraction give what jq gives. `vawk`: `gensub` with a number counts empty matches as gawk does, and the place of
+  `getline a[NR]` and `getline $NR` is that from before the line is read.
 - Four of the tools are compared with jq, gawk, GNU sed and GNU diff on random work in each run of the tests.
 
 ### The standard library

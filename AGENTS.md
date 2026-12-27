@@ -17,6 +17,8 @@ builtin or a diagnostic code), then the parts of [`docs/LANGUAGE.md`](docs/LANGU
 - Before you say it is done: `cargo clippy --workspace --all-targets -- -D warnings`, the tests
   of the crates you changed and of those that depend on them, and real programs built and run
   on every target your change affects. `python3 ci/test.py` runs everything and takes long.
+  For a crate that `cargo tree -p vow-play` names, also `cargo clippy -p vow-play --target
+  wasm32-unknown-unknown -- -D warnings`: the compiler in the browser is neither `unix` nor `windows`.
 - New diagnostic codes go into the table of `docs/LANGUAGE.md`; new keywords and operators into
   `editors/`. Tests check both.
 - Add a test target that takes more than a few seconds to `ci/test-times.tsv`, so that the CI
@@ -30,7 +32,7 @@ Many branches are open at the same time, and one maintainer merges them.
 - Start from a fresh `origin/main`. Keep changes to shared files small: new cases, rows and match arms at the end
   of their list, new code in new files where that is natural, nothing renamed or laid out anew without need.
 - Do not edit `CHANGELOG.md`; write [`changes/BRANCH.md`](changes/README.md). In `docs/ROADMAP.md` delete or correct
-  only the points you changed. `docs/AGENT_GUIDE.md` is full (850 lines): put what it should say
+  only the points you changed. `docs/AGENT_GUIDE.md` is full (a test holds it to 865 lines): put what it should say
   into the pull request under "For the guide", at most ten lines.
 - Use only the diagnostic codes that your task gives you.
 - Heavy commands run as `ci/capped.sh GIB COMMAND ..` (8 for builds and test suites, 2 to 4 for one

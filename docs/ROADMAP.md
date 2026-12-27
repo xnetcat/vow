@@ -1,7 +1,7 @@
 # Roadmap: what is open
 
 Only what Vow does not do yet. What it does is in [`LANGUAGE.md`](LANGUAGE.md) and the documents it
-links. The order within a part is not a schedule.
+links. The order within a part is not a schedule. Times compared with other languages were measured on 23 to 26 December 2026.
 
 ## Trust
 
@@ -11,8 +11,9 @@ links. The order within a part is not a schedule.
   server and the playground do not compare statements.
 - **The value of a first argument that a call leaves out is not compared with the text**, which does not say it. Both checkers check that
   the types fit it (LANGUAGE.md 9.6).
-- **Lowering and the backends are tested, not proved.** They are tested against a reference interpreter
-  with random programs; optimised code has no bounds checks, so a mistake can corrupt memory.
+- **Lowering and the optimiser are tested, not proved.** They are tested against a reference interpreter
+  with random programs; optimised code has no bounds checks, so a mistake can corrupt memory. The allocation of registers is
+  [checked in nearly all builds](internals/validate.md#the-check-of-the-machine-code). The passes before it, what single machine instructions compute, and that each load and store is in bounds are not yet.
 - **What a load, a store and a vector instruction do is taken as true**: 38 axioms. Tests evaluate them in a model or run both sides.
 - **Some properties of the library are only tested**: that `ordmap` keeps its order when a key is put in or taken out, what
   `map.change` does, that a regex finds the leftmost match, that base64, hex, UTF-8, varints and JSON read back what was written, that
@@ -64,8 +65,8 @@ links. The order within a part is not a schedule.
 - **A test is no fact.** `a + b` that may not fit ends the program, but `auto` does not know after it that the sum did fit: say so with
   `if i64.add_fits(a, b)`. A loop that counts something without a bound keeps its test in each round.
 - **A `proc` may loop for ever unless it says `ends`, may deadlock, and recursion without a bound may overflow the stack.** `vow check --ends`,
-  `--waits` and `--stack` name what has no reason. Locks of `std/order.vow` cannot be waited for in a circle; channels, cells and tokens have no order. Of the 3,453 procs of the library 2,262 have no known end: 682 of them, most in parsers (Markdown, HTTP, SQL, YAML, XML), have a
-  loop without a measure or call themselves, and the others call these. Freeing a channel is among them, so no program with channels ends by proof, and nothing says that a
+  `--waits` and `--stack` name what has no reason. Locks and channels of `std/order.vow` cannot be waited for in a circle; `std/chan.vow`, cells and tokens have no order. More than half of the procs of the library have no
+  known end: many, most in parsers (Markdown, HTTP, SQL, YAML, XML), have a loop without a measure or call themselves, and others call these. Freeing a channel is among them, so no program with channels ends by proof, and nothing says that a
   waiting thread is woken. `vow test --schedules` looks for deadlocks in tests, in many orders of the threads or all.
 
 ## Targets

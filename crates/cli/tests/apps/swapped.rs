@@ -302,3 +302,44 @@ fn an_output_of_vsort_is_swapped() {
         }
     }
 }
+
+/// The same in the first moment: the new file has just been made, and the old one was not opened to be written yet.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_that_is_written_over_is_swapped_at_once() {
+    let (top, files) = place("swapped_at_once");
+    if std::fs::metadata("/").expect("metadata").uid() == files.metadata().expect("metadata").uid() {
+        eprintln!("not run: root can write in every directory");
+        return;
+    }
+    let tools: [(&str, &[&str]); 2] = [("vsed", &["-i", "--follow-symlinks", "s/1/2/", "link"]), ("vreplace", &["1", "2", "link"])];
+    let closed = |dir: &Path, mode| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).expect("permissions");
+    for (tool, args) in tools {
+        build(tool, &top.path(tool), &[]);
+        for what in SWAPS {
+            let scene = Scene::new(&files, what);
+            let beside = scene.other.parent().expect("a directory").to_path_buf();
+            std::os::unix::fs::symlink("in/f", beside.join("link")).expect("a link");
+            closed(&scene.dir, 0o555);
+            let said = top.path("said");
+            let mut command = Command::new(top.path(tool));
+            command.args(args).current_dir(&beside).stderr(std::fs::File::create(&said).expect("a file"));
+            let mut done = false;
+            let status = damage::traced(&mut command, |_, _| {
+                if !done && !new_files(&beside).is_empty() {
+                    closed(&scene.dir, 0o755);
+                    scene.swap(what);
+                    closed(&scene.dir, 0o555);
+                    done = true;
+                }
+                true
+            });
+            closed(&scene.dir, 0o755);
+            let err = text_of(&said);
+            assert!(done && status.is_some_and(|s| s != 0), "{tool}: {what}: {status:?}");
+            assert!(err.contains("changed since it was read"), "{tool}: {what}: {err}");
+            scene.check(what, tool);
+            assert_eq!(new_files(&beside), Vec::<String>::new(), "{tool}: {what}");
+        }
+    }
+}

@@ -907,6 +907,30 @@ proc vsort.target(ref output: Str) -> io.Open {
   if Str.len(output) == 0 { io.stdout() } else { fs.open_with(output, 65, 438) }
 }
 
+// Looks whether the files can be opened, before one for the result is made. A pipe is left alone: who writes to it would lose its reader.
+proc vsort.look(j: vsort.Job, ref files: vec.Vec(Str)) -> vsort.Job {
+  for path in files with j: vsort.Job = j {
+    if path == "-" || !vsort.is_good(j) {
+      j
+    } else {
+      match fs.metadata(path) {
+        error(code) => vsort.fail(j, path, code),
+        ok(kind, _, _, _) => if kind != fs.file() {
+          j
+        } else {
+          match fs.open(path) {
+            error(code) => vsort.fail(j, path, code),
+            ok(h) => {
+              io.close(h);
+              j
+            },
+          }
+        },
+      }
+    }
+  }
+}
+
 // Takes away what is in the file for the result.
 proc vsort.emptied(ref h: io.Handle) -> i64 {
   let kind = match posix.handle_state(h) {
@@ -1394,7 +1418,8 @@ proc main() -> i64 {
       } else {
         // At least enough for a few lines.
         let j = vsort.Job.job(o, std.max(limit, 262144), dir, vec.new(), 0, 0, "");
-        let j = match vsort.target(output) {
+        let j = if 0 < Str.len(output) { vsort.look(j, files) } else { j };
+        let j = match if vsort.is_good(j) { vsort.target(output) } else { io.Open.error(0) } {
           error(code) => vsort.fail_to(j, output, code),
           ok(target) => {
             let read(j, s) = loop (i: i64 = 0, r: vsort.Read = vsort.Read.read(j, "")) -> vsort.Read

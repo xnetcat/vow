@@ -61,7 +61,7 @@ proc main() {
 | Property tests | `proptest! { fn f(n in ..) { .. } }` | `proc test.f(n: i64) -> Bool { .. }` |
 | Commands | `cargo test`, `cargo fmt`, `cargo add` | `vow test`, `vow fmt`, `vow add` |
 
-Missing: assignment and `let mut`, methods, iterators, `dyn Trait`, macros, `async`, `unsafe`, integers other than `i64`, calls of C from native code, a package registry (a
+Missing: assignment and `let mut`, methods, iterators (`for` reads any type with `len` and `at`), `dyn Trait`, macros, `async`, `unsafe`, operators on other integers than `i64`, a package registry (a
 dependency is a directory or a git commit). A sum that does not fit ends the program in every build, unless `vow.pkg` says `overflow prove` or `overflow wrap`. Memory leaks only through a channel or a stored function that contains itself.
 
 ## Python
@@ -85,7 +85,7 @@ dependency is a directory or a git commit). A sum that does not fit ends the pro
 | Tools | `pip`, `black`, `mypy` | `vow add`, `vow fmt`, `vow check` |
 
 Missing: classes, exceptions, comprehensions, generators, default values of arguments (`f(a, count = 3)` names one, and it stays at its place), an interactive prompt (the
-[playground](https://xnetcat.github.io/vow/play/) comes closest), calls of Python or C, and anything like NumPy. Memory is freed by you; the compiler finds what you forget.
+[playground](https://xnetcat.github.io/vow/play/) comes closest), calls of Python, and anything like NumPy. C is called with `extern "C"` ([FFI](FFI.md)). Memory is freed by you; the compiler finds what you forget.
 
 ## TypeScript
 
@@ -121,7 +121,7 @@ compiler finds what you forget.
 | Errors | `v, err := f(); if err != nil { return err }` | `let v = f()?;` |
 | Clean up | `defer f.Close()` | `io.close(f)` on every way out; the compiler finds the one you forget |
 | Struct | `type P struct { X int }` | `type P { p(x: i64) }` |
-| Interface | `type Clock interface { Now() time.Time }` | `service Clock { now() -> i64 = real_now }`, `needs Clock`, `provide` |
+| Interface | `type Clock interface { Now() time.Time }` | `service Clock { now() -> i64 = real_now }`, `needs Clock`, `provide`; for a function over many types `interface` |
 | Slice, map | `append(s, x)`, `m[k]` | `vec.push(s, x)`, `map.get(m, k, 0)` |
 | Loop | `for i := 0; i < n; i++` | `for i in 0..n { .. }`, or a `loop` with `i` as its variable |
 | Server | `http.ListenAndServe` | `http.serve(listener, threads, http.limits(), answer)` |
@@ -129,7 +129,7 @@ compiler finds what you forget.
 | Tests | `go test -race`, `-fuzz` | a data race does not compile; tests with parameters |
 | Tools | `go mod`, `gofmt` | `vow.pkg` with a commit for each dependency, `vow fmt` |
 
-Missing: a garbage collector, methods, reflection, `select` over several channels, integers other than `i64`, cgo. Threads are those of the system: thousands of them, not a
+Missing: a garbage collector, methods, reflection, `select` over several channels, operators on other integers than `i64`. C is called with `extern "C"`. Threads are those of the system: thousands of them, not a
 hundred thousand.
 
 ## C
@@ -154,7 +154,7 @@ hundred thousand.
 
 A program calls the C library and others with `extern "C"`, and `vow build --emit` makes a library for C ([FFI](FFI.md)).
 
-Missing: inline assembly, pointer arithmetic, integers other than `i64` in calculations, calls of C on Windows. The compiler finds what valgrind and
+Missing: inline assembly, pointer arithmetic, arithmetic on other integers than `i64` (`u64` has functions), calls of C on Windows. The compiler finds what valgrind and
 the sanitizers find, except an overflow that only makes a number wrong ([Safety](../bench/safety/README.md)).
 
 ## Blood
@@ -179,5 +179,5 @@ is that Vow proves an index and a divisor where Blood traps at run time.
 | Tests | `test "name" (seed: u64, mut random: std.Tape) { assert .. }` | `proc test.name(n: i64) -> Bool { .. }`; the values are made from the types |
 | Names | `namespace shop.cart`, no imports | `import "cart.vow";`, names such as `cart.total` |
 
-Missing: assignment, methods, integers other than `i64`, `defer`, native windows, SQL and calls of C. The [benchmarks](../bench/RESULTS.md) compare Vow with C and Rust,
+Missing: assignment, methods, operators on other integers than `i64`, `defer`, and on Windows, windows and calls of C. SQL is in the library ([Databases](DATABASES.md)). The [benchmarks](../bench/RESULTS.md) compare Vow with C and Rust,
 not with Blood.

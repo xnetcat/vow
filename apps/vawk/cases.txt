@@ -3159,3 +3159,68 @@ status	0
 run	BEGIN { print gensub(/b*/, "-", 3, "abc") }
 out	ab-c
 status	0
+run	BEGIN { while ((getline a[NR]) > 0) ; for (k = 0; k < 5; k++) if (k in a) print k, a[k] }
+in	x\ny\nz\n
+out	0 x
+out	1 y
+out	2 z
+out	3 
+status	0
+run	{ getline $NR; print; print NF }
+in	3\nq\n
+out	q
+out	1
+status	0
+run	function d(  k, s) { for (k = 0; k < 9; k++) if (k in a) s = s "[" k "]=" a[k] ";"; return s } { getline a[NR]; print d(), NR, $0 }
+in	3\nq\n5\n2 7\n
+out	[1]=q; 2 3
+out	[1]=q;[3]=2 7; 4 5
+status	0
+run	function d(  k, s) { for (k = 0; k < 9; k++) if (k in a) s = s "[" k "]=" a[k] ";"; return s } { getline a[FNR + 1]; getline a[FNR]; print d() }
+in	3\nq\n5\n2 7\n
+out	[2]=5;
+out	[2]=5;[4]=;[5]=;
+status	0
+run	{ getline a[NR, 1]; print a[1, 1], NR }
+in	x\ny\n
+out	y 2
+status	0
+run	function d(  k, s) { for (k = 0; k < 9; k++) if (k in a) s = s "[" k "]=" a[k] ";"; return s } { getline a[$1]; print d(), $0 }
+in	3\nq\n5\n2 7\n
+out	[3]=q; 3
+out	[3]=q;[5]=2 7; 5
+status	0
+run	{ getline $NF; print; print NF }
+in	x y\n1 z\nz w v\n
+out	x 1 z
+out	2
+out	z w v
+out	3
+status	0
+run	function d(  k, s) { for (k = 0; k < 9; k++) if (k in a) s = s "[" k "]=" a[k] ";"; return s } function g(k) { getline a[k]; k = 3; return k } { g(NR); print d() }
+in	3\nq\n5\n2 7\n
+out	[1]=q;
+out	[1]=q;[3]=2 7;
+status	0
+run	function d(  k, s) { for (k = 0; k < 9; k++) if (k in a) s = s "[" k "]=" a[k] ";"; return s } { a[NR] = getline; print d(), NR }
+in	3\nq\n5\n2 7\n
+out	[2]=1; 2
+out	[2]=1;[4]=1; 4
+status	0
+run	{ $NR = (getline x); print; print NF }
+in	3\nq\n5\n2 7\n
+out	3 1
+out	2
+out	5   1
+out	4
+status	0
+run	function d(  k, s) { for (k = 0; k < 9; k++) if (k in a) s = s "[" k "]=" a[k] ";"; return s } BEGIN { i = 1; a[i] = i++; print d(), i }
+out	[2]=1; 2
+status	0
+run	BEGIN { $0 = "a b c d"; i = 1; $i = i++; print; print i }
+out	a 1 c d
+out	2
+status	0
+run	function d(  k, s) { for (k = 0; k < 9; k++) if (k in a) s = s "[" k "]=" a[k] ";"; return s } BEGIN { i = 1; a[1] = a[2] = "zz"; sub(/z/, i++, a[i]); print d(), i }
+out	[1]=zz;[2]=1z; 2
+status	0

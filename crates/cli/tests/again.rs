@@ -6,9 +6,13 @@ mod common;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::SystemTime;
 
-use common::{native, root, run_cmd, run_fed, vow_bin, Out, TempDir};
+#[cfg(unix)]
+use common::run_fed;
+use common::{native, root, run_cmd, vow_bin, Out, TempDir};
 
 /// The files of `tests/again`: laws that `auto` finds by their names, constants, a service, `derive`, also with a
 /// function of the program, `?`, a measure.

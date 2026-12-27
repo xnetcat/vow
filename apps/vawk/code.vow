@@ -361,6 +361,18 @@ fn vawk.settled(x: vawk.At) -> vawk.At {
   }
 }
 
+// The same with everything but a constant: a variable such as `NR` can be another one when it is used again. `i`: the node of the value.
+fn vawk.copied(x: vawk.At, ref t: vawk.Tree, i: i64) -> vawk.At {
+  let op = vawk.unwrapped(t, i, 9).op;
+  if op == 'n' || op == 's' {
+    x
+  } else {
+    let at(g, k) = x;
+    let at(g, h) = vawk.hidden(g);
+    vawk.At.at(vawk.emit(g, 3, h, k, 0), h)
+  }
+}
+
 // A field whose number is worked out: one at a time can be the chosen one.
 fn vawk.is_chosen(ref g: vawk.Gen, ref t: vawk.Tree, i: i64) -> Bool {
   vawk.unwrapped(t, i, 9).op == '$' && !vawk.is_simple(g, t, i)
@@ -739,16 +751,16 @@ rec {
   proc vawk.getline(g: vawk.Gen, ref t: vawk.Tree, ref w: vawk.Words, n: vawk.Node) -> vawk.Gen {
     let text = if 0 <= n.a { 1 } else { 0 };
     let g = if 0 <= n.b { vawk.push(g, t, w, n.b) } else { g };
-    // The field or the element is there also when nothing is read, and its place is worked out before.
+    // The field or the element is there also when nothing is read, and its place is worked out before: reading changes `NR`, `FNR` and more.
     let target = vawk.unwrapped(t, n.a, 9);
     let at(g, k) = if n.a < 0 || target.op == 'v' {
       vawk.At.at(g, 0)
     } else if target.op == '[' {
-      let at(g, k) = vawk.settled(vawk.key(g, t, w, target.b));
+      let at(g, k) = vawk.copied(vawk.key(g, t, w, target.b), t, target.b);
       let g = vawk.emit(vawk.emit(g, 40, vawk.place(target.a), k, 0), 2, 0, 0, 0);
       vawk.At.at(g, k)
     } else {
-      let at(g, k) = vawk.settled(vawk.operand(g, t, w, target.a));
+      let at(g, k) = vawk.copied(vawk.operand(g, t, w, target.a), t, target.a);
       vawk.At.at(vawk.emit(g, 54, k, 0, 0), k)
     };
     let g = vawk.emit(g, if 0 <= n.b { 97 } else { 96 }, text, 0, 0);

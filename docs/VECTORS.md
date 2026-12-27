@@ -5,7 +5,7 @@ nothing a program can see but the time it takes. `--no-opt` leaves it out, as it
 of the optimiser. This file says which loops qualify and describes the arrays `I32s`, `I16s` and
 `F32s`, whose declarations are listed at the end of [`LANGUAGE.md`](LANGUAGE.md). Where that is not enough,
 as in a search for a word, a program can [name the vectors itself](#vectors-that-a-program-names). Why the results
-are the same bit for bit, and how it is built, is in [`internals/vectors.md`](internals/vectors.md).
+are the same bit for bit, and how it is built, is in [`internals/vectors.md`](internals/vectors.md). Times on this page were measured on 23 to 26 December 2026 unless it says otherwise.
 
 ## Which loops
 

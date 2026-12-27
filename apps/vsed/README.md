@@ -10,7 +10,7 @@ vsed -n '/^BEGIN/,/^END/p' log
 vsed ':a;N;$!ba;s/\n\n*/\n/g' text
 ```
 
-`-i` writes a new file beside the old one, writes it to the disk and gives it the name in one step, so a stop at any time leaves the old text or the new one. The new
+`-i` writes a new file beside the old one, writes it to the disk and gives it the name in one step, so a stop at any time leaves the old text or the new one, unless the old file has to be written over. The new
 file has the permissions, the owner, the group, the access list and the extended attributes of the old one. Where it cannot have them, the old file is written over or stays as it is
 ([more](../README.md#files-that-a-tool-writes-again)). After an error while the script runs, a full disk for example, the file stays as it was.
 
@@ -35,7 +35,7 @@ What is different from GNU sed:
 
 ## Speed
 
-`python3 apps/bench.py --runs 3 --size 25 vsed` prints this table: medians of three runs on a virtual machine with other work on it, so the instructions
+Measured on 26 December 2026. `python3 apps/bench.py --runs 3 --size 25 vsed` prints this table: medians of three runs on a virtual machine with other work on it, so the instructions
 say more than the times.
 
 ### A file of 20 MB with 500,000 lines

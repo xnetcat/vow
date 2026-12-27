@@ -135,9 +135,13 @@ fn no_name_on_a_terminal_is_obeyed() {
     std::fs::create_dir(files.join("r")).expect("a directory");
     let renew = || std::fs::write(files.join("r").join(&name), "a = 1\n").expect("a file");
     std::fs::write(files.join(&down), "b\na\n").expect("a file");
+    // What `vtoml fmt` would change.
+    let badly = format!("b/{ODD}");
+    std::fs::create_dir(files.join("b")).expect("a directory");
+    std::fs::write(files.join(&badly), "a=1\n").expect("a file");
     let patch = format!("--- a/{odd}\n+++ b/{odd}\n@@ -1 +1 @@\n-a = 1\n+a = 3\n");
     // What is behind the name of a tool: its arguments, its input, and whether it prints the name as it is into a pipe.
-    let work: [(&str, &[&str], &str, bool); 25] = [
+    let work: [(&str, &[&str], &str, bool); 26] = [
         ("vbat", &["--paging=never", &odd], "", false),
         ("vbat", &["--paging=never", "--color=never", "--decorations=always", "--style=header", &odd], "", false),
         ("vdiff", &["-q", "f", &odd], "", true),
@@ -163,6 +167,7 @@ fn no_name_on_a_terminal_is_obeyed() {
         ("vwc", &[&odd], "", true),
         ("vwc", &["-l", &odd, "f"], "", true),
         ("vsed", &["-n", "F", &odd], "", true),
+        ("vtoml", &["fmt", "-c", &badly], "", true),
     ];
     let mut some: Vec<String> = work.iter().map(|w| w.0.to_string()).collect();
     some.dedup();
