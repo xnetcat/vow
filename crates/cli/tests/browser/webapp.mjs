@@ -332,14 +332,18 @@ const parts = {
   async elsewhere() {
     const other = createServer((q, r) => { r.setHeader("content-type", "text/html"); r.end(`<title>Other</title><a href="${server.url}">There</a>`); });
     await new Promise((r) => other.listen(0, "127.0.0.1", r));
-    const page = await newPage();
-    const load = (tag, name, path) => `new Promise((r) => { const e = document.createElement("${tag}"); e.onload = () => r("there"); e.onerror = () => r("refused"); e.${name} = "${new URL(path, server.url)}"; document.body.append(e); })`;
+    // A file that is there: one that is not would be refused, too.
+    const script = `/${readdirSync(SITE).find((f) => f.endsWith(".js"))}`;
+    const load = `new Promise((r) => { const e = document.createElement("script"); e.onload = () => r("there"); e.onerror = () => r("refused"); e.src = "${new URL(script, server.url)}"; document.body.append(e); })`;
+    let page;
     for (const host of ["localhost", "127.0.0.1"]) {
+      // Each with a cache of its own. The files of a page are for everybody and may be kept, and for a browser all ports of a host are one site.
+      page = await newPage();
       await page.goto(`http://${host}:${other.address().port}/`);
-      assert.equal(await page.eval(load("script", "src", "/vow.js")), "refused", `a script in a page of ${host}`);
+      assert.equal(await page.eval(load), "refused", `a script in a page of ${host}`);
       await page.click("a");
       await page.until("document.querySelectorAll('.job, #app *').length > 0 && document.title !== 'Other'");
-      assert.equal(await page.eval(load("script", "src", "/vow.js")), "there", "a script in a page of the server");
+      assert.equal(await page.eval(load), "there", "a script in a page of the server");
     }
     // The refused ones are in the console, as they should be.
     page.errors.length = 0;
