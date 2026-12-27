@@ -161,6 +161,44 @@ fn a_member_has_what_it_names() {
     assert_eq!(cost(&text("auto")).codes.first(), Some(&"E2035"));
 }
 
+/// What is no data type applied to numbers, variables and names is not kept once. The kernel stops when it has written too much of it.
+#[test]
+fn what_is_not_kept_once_has_a_limit() {
+    const N: &str = "type N(n: i64) { n(x: i64) }\n";
+    let sum = |levels| format!("{PAIR}{N}{}", doubling("m: i64, x0: N(m +% 1)", levels));
+    let function = |levels| format!("{PAIR}{}", doubling("m: i64, x0: P(i64, (h: m == 3) -> i64)", levels));
+    within("a sum", &sum(12), None, 150, 5_000);
+    within("a sum, too often", &sum(18), Some("E2025"), 500, 30_000);
+    within("a function type", &function(12), None, 150, 5_000);
+    within("a function type, too often", &function(18), Some("E2025"), 500, 30_000);
+    // Types with many variables are kept.
+    for (many, levels) in [(9, 16), (64, 8)] {
+        let names: Vec<String> = (0..many).map(|i| format!("A{i}")).collect();
+        let ghost: String = names.iter().map(|n| format!("ghost {n}: Type, ")).collect();
+        let lets = doubling(&format!("{ghost}x0: Q({})", names.join(", ")), levels);
+        let text = format!("{PAIR}type Q({}: Type) {{ q(n: i64) }}\n{lets}", names.join(": Type, "));
+        within(&format!("{many} variables"), &text, None, 30, 3_000);
+    }
+}
+
+/// A type that is kept has its variables. Behind a function that is applied, one of them is a number.
+#[test]
+fn a_type_that_is_kept_counts_only_where_its_variables_are_themselves() {
+    let ty = |i: usize| (0..i).fold("N(3)".to_string(), |t, _| format!("P({t}, {t})"));
+    let text = |last: String| {
+        format!(
+            "{PAIR}type N(n: i64) {{ n(x: i64) }}
+             fn t(x: N(3)) -> i64 {{
+               let g = fn(m: i64, x: N(m)) => {{ let a = P.p(x, x); let b = P.p(a, a); P.p(b, b) }};
+               let z: {last} = g(3, x);
+               7
+             }}"
+        )
+    };
+    assert_eq!(cost(&text(ty(3))).codes, [""; 0]);
+    assert_ne!(cost(&text(ty(3).replace('3', "4"))).codes, [""; 0]);
+}
+
 #[test]
 fn derived_equality_does_not_double() {
     let ty = |i: usize| format!("type T{i} {{ a(x: T{0}, y: T{0}), b }} derive (eq)\n", i - 1);

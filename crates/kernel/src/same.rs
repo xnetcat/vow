@@ -26,8 +26,9 @@ use crate::value::{Ev, Head, Here, Val, V};
 /// Smaller types are written and evaluated as they stand: that takes no longer than to look for them.
 const LEAST: u64 = 8;
 
-/// The variables in one type. One with more of them is no plain type here.
-const MOST_VARIABLES: usize = 8;
+/// The variables in one type. One with more of them is no plain type here: each entry lists its own, and in a chain of types that is work
+/// with the square of their number.
+const MOST_VARIABLES: usize = 64;
 
 /// A part of a plain type.
 #[derive(Clone, PartialEq, Eq, Hash)]

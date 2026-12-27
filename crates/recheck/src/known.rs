@@ -18,7 +18,7 @@ use crate::env::*;
 use crate::machine::{Ctx, R};
 
 /// The variables in one type. One with more of them is checked each time.
-const MOST_VARIABLES: usize = 8;
+const MOST_VARIABLES: usize = 64;
 
 /// What a variable is: its type and how it is bound.
 type Bound = (TermRef, Mult);

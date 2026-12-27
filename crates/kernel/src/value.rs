@@ -151,6 +151,10 @@ pub(crate) fn is_hole(v: &Val) -> bool {
 /// form; beyond this limit the kernel reports `E2025` instead of running out of memory.
 pub(crate) const QUOTE_LIMIT: usize = 1_000_000;
 
+/// The most nodes that `quote` makes for the elaborated declaration, which holds them all. Those of a type that stands in it several times
+/// count once (`same.rs`). It is deterministic, as the steps are. The largest in the library has 55,000.
+pub(crate) const KEPT_LIMIT: usize = 1_000_000;
+
 /// Pointer pairs compared, whether they are convertible, and the values, pinned so addresses stay unique.
 type Memo = HashMap<(usize, usize), (bool, V, V), Fast>;
 
@@ -355,6 +359,10 @@ pub(crate) struct Ev<'g> {
     open: Cell<bool>,
     /// Whether there was one, or was one that could have been.
     pub opened: Cell<bool>,
+    /// The nodes that `q` may still make. One of a type that was written before is not made again.
+    may_make: Cell<usize>,
+    /// The same for all that `quote_kept` still writes.
+    may_keep: Cell<usize>,
     pub budget: Rc<Budget>,
     /// `false` and `true`.
     bools: [Name; 2],
@@ -420,6 +428,8 @@ impl<'g> Ev<'g> {
             named: RefCell::new(None),
             open: Cell::new(false),
             opened: Cell::new(false),
+            may_make: Cell::new(usize::MAX),
+            may_keep: Cell::new(KEPT_LIMIT),
             budget,
             bools,
             recent: RefCell::default(),
@@ -952,6 +962,19 @@ impl<'g> Ev<'g> {
         r
     }
 
+    /// What `write` writes with `quote`, for the elaborated declaration. `None` also when that has more than `KEPT_LIMIT` nodes then.
+    pub fn quote_kept(&self, write: impl FnOnce() -> Option<TermRef>) -> Option<TermRef> {
+        let saved = self.may_make.replace(self.may_keep.get());
+        let r = write();
+        self.may_keep.set(self.may_make.replace(saved));
+        r
+    }
+
+    /// Whether `quote_kept` gives nothing more.
+    pub fn kept_too_much(&self) -> bool {
+        self.may_keep.get() == 0
+    }
+
     /// `quote_max` for a value that is nested at most `levels` deep: a look at one that may be large, from somewhere with little stack
     /// left.
     pub fn quote_small(&self, d: usize, v: &V, limit: usize, levels: u32) -> Option<TermRef> {
@@ -1057,6 +1080,7 @@ impl<'g> Ev<'g> {
     fn q_here(&self, d: usize, v: &V) -> Option<TermRef> {
         let fuel = self.fuel.get().checked_sub(1)?;
         self.fuel.set(fuel);
+        self.may_make.set(self.may_make.get().checked_sub(1)?);
         if let Some(t) = self.folded(d, v) {
             return t;
         }

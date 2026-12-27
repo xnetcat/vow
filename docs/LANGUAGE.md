@@ -544,9 +544,12 @@ at each use. All that the checker keeps for later declarations has at most 400,0
 too: each cell of a list can have a type of its own.
 A partial call copies the arguments that it was given before, and each one behind the eighth is a step.
 
-A type that stands in several places is kept and checked once, by both checkers. In `let y = P.p(x, x); let z = P.p(y, y);` the type of `z` has that of `x`
-four times, and each such `let` doubles it when it is written out. Every use pays the steps of the type as it is written out. So memory grows with the number of different types,
-and the 20,000,000 steps are the bound for all of them in a declaration. One type that would be longer than 1,000,000 parts when written out is `E2025`.
+In `let y = P.p(x, x); let z = P.p(y, y);` the type of `z` has that of `x` four times, and each such `let` doubles it when it is written out. Both checkers keep such a type once, however
+often it stands in a declaration, if it is a data type applied to numbers, names, variables (up to 64 different ones) and other types of this kind. Every use pays the steps of the type as it is
+written out. A type with something else in it, such as `N(m +% 1)` or a function type, is written out each time. A type that would be longer than 1,000,000 parts when written out is `E2025`, and so is a
+declaration for which the kernel has to write more than 1,000,000 parts in all, where a type that is kept counts once.
+
+What a computation makes is limited by the steps alone. A declaration that uses up all 20,000,000 can take about 1 GB: with `fn e1(x: i64) -> i64 { e0(x) +% e0(x) }` and so on up to `e22`, a proof about `e22(x)` does.
 
 The second checker has 40,000,000 steps for a declaration (`E2691`), and its steps nest at most 200,000 deep (`E2690`). The message says what to do: split the declaration, or state in between what a
 part of it computes to.
@@ -3153,7 +3156,7 @@ code is missing here):
 | `E2022` | A match goal that cannot be generalised over the scrutinee because other hypotheses mention it |
 | `E2023` | A lambda whose binder multiplicity differs from the expected function type |
 | `E2024` | An Eq.elim motive that does not have type (y: A) -> Eq(A, a, y) -> Type(k) or Own |
-| `E2025` | A normal form the kernel must write out (an inferred let type, a match motive) exceeds its size limit |
+| `E2025` | A normal form the kernel must write out (an inferred let type, a match motive) exceeds its size limit, or all of them in one declaration do |
 | `E2026` | A declaration whose terms are nested more deeply than the kernel supports |
 | `E2027` | A string literal while `Str` is not a declared builtin type with no parameters of sort Own |
 | `E2028` | A data type in Type(n) with a non-ghost field of linear type |

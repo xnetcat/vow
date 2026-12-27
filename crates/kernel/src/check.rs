@@ -428,10 +428,20 @@ impl<'g> Checker<'g> {
 
     /// `quote` that uses only the names of the outermost `outer` variables.
     fn quote_named(&mut self, ctx: &Ctx, outer: usize, v: &V, span: Span) -> R<TermRef> {
-        match self.ev.quote_folded(ctx.depth(), &ctx.env[..outer], &ctx.tys, v) {
+        match self.ev.quote_kept(|| self.ev.quote_folded(ctx.depth(), &ctx.env[..outer], &ctx.tys, v)) {
             Some(t) => Ok(t),
-            None => self.err(E_TOO_LARGE, span, "this normal form is too large for the kernel to write out"),
+            None => self.too_large(span),
         }
+    }
+
+    fn too_large<T>(&mut self, span: Span) -> R<T> {
+        if !self.ev.kept_too_much() {
+            return self.err(E_TOO_LARGE, span, "this normal form is too large for the kernel to write out");
+        }
+        let message = format!("written out, the types in this declaration have more than {} parts together", crate::value::KEPT_LIMIT);
+        let hint = "hint: write the declaration as several, or give a large type that comes again a name, as a data type of its own";
+        self.diags.push(Diag::new(E_TOO_LARGE, span, message).note(hint));
+        Err(())
     }
 
     /// `quote` for a type that must not mention the innermost `k` variables. A folded call
@@ -447,9 +457,9 @@ impl<'g> Checker<'g> {
 
     /// The normal form of `v`, for comparing as text.
     fn normal_form(&mut self, ctx: &Ctx, v: &V, span: Span) -> R<TermRef> {
-        match self.ev.quote(ctx.depth(), v) {
+        match self.ev.quote_kept(|| self.ev.quote(ctx.depth(), v)) {
             Some(t) => Ok(t),
-            None => self.err(E_TOO_LARGE, span, "this normal form is too large for the kernel to write out"),
+            None => self.too_large(span),
         }
     }
 

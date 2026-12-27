@@ -1,8 +1,9 @@
 ### Speed
 
 - **Types that double take memory for the different ones.** `let x1 = P.p(x0, x0); let x2 = P.p(x1, x1); ..` with 18 levels took 890 MB and takes 67 MB; so it is with functions of an
-  instance. Both checkers keep and check a type once that stands in several places, and the cache writes it once. Each use still pays the steps of the whole type, so what is accepted is the same
-  and the steps are a bound for the whole declaration.
+  instance. Both checkers keep and check a type once that stands in several places, and the cache writes it once. Each use still pays the steps of the whole type. This holds for data types
+  applied to numbers, names, variables and other such types. Others, such as `N(m +% 1)` or one with a function type in it, are written out each time, and the kernel writes at most 1,000,000 parts for a declaration: 18 levels of
+  these took 1.5 GB and are now `E2025` at 370 MB.
 - **An interface with many laws** took memory with the square of their number: 3 GB for 800 laws, and then `E2038`. It takes 190 MB. A member has the last 32 laws before it, the members it names and what those name. An
   `auto` that needs a law further up has to name it.
 - **`derive (eq)` on nested types** took two or three times as much for each level, and `auto` failed from about ten levels on. 20 levels take 0.1 s, also when a constructor has one field.
