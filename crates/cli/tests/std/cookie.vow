@@ -282,6 +282,7 @@ proc test.a_new_value() -> Bool {
   let full = vec.len(j.all) == 100 && j.all[0].value == "new";
   let j = told(j, to, "last=1");
   let gone = vec.len(j.all) == 100 && j.all[0].name == "p1";
+  Str.drop(to);
   cookie.empty(j);
   r && full && gone
 }
