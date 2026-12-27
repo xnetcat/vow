@@ -1,5 +1,5 @@
 // Names and messages as every tool shows them. What stands in a file name or in a file must not work on the terminal of who reads it.
-import "std/fs.vow";
+import "std/term.vow";
 import "std/text.vow";
 
 // The end of the bytes from `i` on that print as they are.
@@ -36,25 +36,8 @@ fn posix.push_name(out: Str, ref name: Str, screen: Bool) -> Str {
   if screen { posix.push_shown(out, name) } else { Str.concat(out, name) }
 }
 
-// Whether somebody reads the output on a terminal: it is a device, and not the one that forgets everything.
-proc posix.on_screen() -> Bool {
-  match io.stdout() {
-    error(_) => false,
-    ok(h) => {
-      let r = match fs.metadata_of_handle(h) {
-        ok(kind, _, _, _) => kind == fs.character_device() && match fs.leads_elsewhere(
-          "/dev/null", h
-        ) {
-          ok => true,
-          error(_) => false,
-        },
-        error(_) => false,
-      };
-      io.close(h);
-      r
-    },
-  }
-}
+// Whether somebody reads the output on a terminal.
+proc posix.on_screen() -> Bool { term.shows() }
 
 // The same for a whole line that has names in it.
 proc posix.for_screen(s: Str) -> Str {

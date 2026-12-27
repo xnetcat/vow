@@ -443,7 +443,12 @@ proc vtoml.format(ref files: vec.Vec(Str), only_say: Bool, print: Bool) -> i64 {
           Str.drop(t);
           2
         } else if only_say {
-          let r = if s == t { 0 } else { vtoml.print($"{files[i]}\n") + 1 };
+          let r = if s == t {
+            0
+          } else {
+            let name = posix.push_name("", files[i], posix.on_screen());
+            vtoml.print(Str.push(name, '\n')) + 1
+          };
           Str.drop(s);
           Str.drop(t);
           r

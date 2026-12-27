@@ -1027,6 +1027,7 @@ proc fs.remove_attribute(ref h: io.Handle, ref name: Str) -> io.Done {
 
 // The list of access rights of `from` becomes that of `to`: who else than the owner, the group and the others may do what. It is the ACL of
 // POSIX on Linux, that of macOS, and the DACL on Windows. If `from` has none, `to` has none afterwards, also not one from its directory.
+// Both are files: on Windows a directory is the error `io.invalid()`.
 // `fs.set_owner` comes before it and `fs.set_mode` after it. On Linux the list has the permissions, too, and the bits of the group in a mode are
 // then the most that anybody in the list may do: with the mode alone of such a file, the group could get more than it had.
 proc fs.copy_access(ref from: io.Handle, ref to: io.Handle) -> io.Done {

@@ -151,26 +151,23 @@ mod linux {
         build("vsed", &exe, &[]);
         let f = dir.join("f");
         set(&dir, "system.posix_acl_default", &list(7, 4));
-        std::fs::write(&f, "one line and another\n".repeat(300_000)).expect("a file");
+        std::fs::write(&f, "one line and another\n".repeat(20_000)).expect("a file");
         set(&f, LIST, &list(6, 0));
         let want = rights(&f);
-        let mut child = Command::new(&exe).args(["-i", "s/one/1/", "f"]).current_dir(&dir).spawn().expect("start");
-        let mut seen = 0;
-        while child.try_wait().expect("a child").is_none() {
+        let (mut empty, mut filled) = (0, 0);
+        // It is stopped at each call of the system, so that nothing is missed.
+        let status = damage::traced(Command::new(&exe).args(["-i", "s/one/1/", "f"]).current_dir(&dir), |_, _| {
             for name in names(&dir).iter().filter(|n| n.starts_with("sed")) {
                 let new = dir.join(name);
-                // One look: the mode is read before and after the list, and it may have its name no more.
-                let Ok(first) = new.metadata() else { continue };
+                let m = new.metadata().expect("metadata");
                 let has = get(&new, LIST);
-                let Ok(last) = new.metadata() else { continue };
-                if first.mode() == last.mode() {
-                    assert!(first.mode() & 0o077 == 0 || has == want.3, "{:o} {has:?}", first.mode());
-                    seen += 1;
-                }
+                assert!(m.mode() & 0o077 == 0 || has == want.3, "{:o} {has:?}", m.mode());
+                *(if m.len() == 0 { &mut empty } else { &mut filled }) += 1;
             }
-        }
-        assert!(child.wait().expect("the end").success());
-        assert!(0 < seen, "it was never seen");
+            true
+        });
+        assert_eq!(status, Some(0));
+        assert!(0 < empty && 0 < filled, "it was seen {empty} times without and {filled} times with content");
         assert_eq!(rights(&f), want);
     }
 }

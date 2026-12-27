@@ -53,7 +53,7 @@ group, the permissions with setuid and setgid, and the access list of the old on
 Linux and macOS it also has the extended attributes, such as the label of SELinux. It has all of that before anything is written to it.
 
 If a new file cannot have one of these, for example because the old one belongs to somebody else, the old one is written over in its place. The new content is on the disk beside it until that
-is done, for its owner alone. If the old one may not be written, or would lose setuid, setgid or a capability by that, it stays as it is, and the tool says so.
+is done, for its owner alone. An interruption then can leave the old file cut off, with the whole new content beside it, and its other names have the new content, too. If the old one may not be written, or would lose setuid, setgid or a capability by that, it stays as it is, and the tool says so.
 
 What a tool reads, whose rights the new file gets and what is written over is one and the same file: another one that has its name later does not count. Before the new file takes the name, the tool looks whether that
 file is still there and nobody changed it, its rights or its owner. If not, whatever is at the name stays as it is, the tool says `changed since it was read`, and the status says
