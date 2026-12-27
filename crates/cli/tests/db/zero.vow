@@ -1,0 +1,55 @@
+// `zero FILE`: a name with a zero byte in it is not the name of another table.
+import "std/sqlite.vow";
+import "std/env.vow";
+
+proc print(s: Str) {
+  std.print_line(Str.clone(s));
+  Str.drop(s)
+}
+
+proc done(r: sql.Count) {
+  match r {
+    ok(n) => print($"{n} changed"),
+    error(e) => {
+      sql.Error.free(e);
+      print("refused")
+    },
+  }
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let path = text.nth(args, 0, "");
+  text.drop_list(args);
+  let opened = sqlite.open(path);
+  Str.drop(path);
+  let ok(c) = opened else {
+    error(e) => {
+      sql.Error.free(e);
+      1
+    },
+  };
+  done(sql.exec(c, "create table ab(x)", sql.none()));
+  done(sql.exec(c, "insert into ab values(1)", sql.none()));
+  let odd = "a\0\"b";
+  print(sql.quoted(odd));
+  Str.drop(odd);
+  let name = "a\0b";
+  let q = std.append("delete from ", sql.quoted(name));
+  Str.drop(name);
+  done(sql.exec(c, q, sql.none()));
+  Str.drop(q);
+  match sql.run(c, "select count(*) from ab", sql.none()) {
+    ok(r) => {
+      let v = sql.cell(r, 0, 0);
+      sql.Rows.free(r);
+      match v {
+        int(n) => print($"ab|{n}"),
+        other => sql.Value.free(other),
+      }
+    },
+    error(e) => sql.Error.free(e),
+  }
+  sql.close(c);
+  0
+}

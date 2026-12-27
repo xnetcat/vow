@@ -370,27 +370,31 @@ proc test.what_stands_before_the_data() -> Bool {
   good
 }
 
-// An entry that is called `raw`, and `path` in the field for names in UTF-8, before the data and in the directory.
-fn named(ref raw: Str, ref path: Str, ref front: Str, flags: i64) -> Str {
-  let field = fn(ref path: Str) => {
+// An entry that is called `raw` in the directory and `first` before the data, with `path` and `front` in the field for names in UTF-8.
+fn called(ref raw: Str, ref path: Str, ref first: Str, ref front: Str, flags: i64) -> Str {
+  let field = fn(ref raw: Str, ref path: Str) => {
     let x = deflate.push_bytes("", 0x7075 + 65536 * (Str.len(path) + 5), 4);
     let x = deflate.push_bytes(deflate.push_bytes(x, 1, 1), checksum.crc32(raw), 4);
     text.append_range(x, path, 0, Str.len(path))
   };
-  let a = field(front);
-  let b = field(path);
+  let a = field(first, front);
+  let b = field(raw, path);
   let n = Str.len(raw);
-  let about = fn(s: Str, extra: i64) => zip.push_fields(
+  let about = fn(s: Str, n: i64, extra: i64) => zip.push_fields(
     s, 20, flags, 0, 0x210000, 0, 0, 0, n, extra
   );
-  let s = about("PK\x03\x04", Str.len(a));
-  let s = zip.append(text.append_range(s, raw, 0, n), a);
+  let s = about("PK\x03\x04", Str.len(first), Str.len(a));
+  let s = zip.append(text.append_range(s, first, 0, Str.len(first)), a);
   let at = Str.len(s);
-  let s = about(Str.concat(s, "PK\x01\x02\x14\x00"), Str.len(b));
+  let s = about(Str.concat(s, "PK\x01\x02\x14\x00"), n, Str.len(b));
   let s = deflate.push_bytes(deflate.push_bytes(s, 0, 8), 0, 6);
   let s = zip.append(text.append_range(s, raw, 0, n), b);
   let size = Str.len(s) - at;
   stream.joined(s, end_of(1, size, at, 0))
+}
+
+fn named(ref raw: Str, ref path: Str, ref front: Str, flags: i64) -> Str {
+  called(raw, path, raw, front, flags)
 }
 
 // Python, unzip and 7z know an entry by the name in this field.
@@ -402,4 +406,34 @@ proc test.the_name_in_utf8() -> Bool {
       told(named("raw", "one", "two", 0)),
       "file one 420 315532800:an entry is not what the directory says\n"
     )
+  // Others see the name in front of the field.
+  && is(
+    told(called("good", "safe", "evil", "safe", 0)),
+    "file safe 420 315532800:an entry is not what the directory says\n"
+  )
+    && is(
+      told(called("good", "safe", "safe", "safe", 0)),
+      "file safe 420 315532800:an entry is not what the directory says\n"
+    )
+}
+
+// Fields for another name count for nothing, however many there are.
+proc test.many_names_in_utf8() -> Bool {
+  let raw = for i in 0..9000 with s: Str = "" { Str.push(s, 'r') };
+  let wrong = Str.concat(deflate.push_bytes("", 0x7075 + 65536 * 6, 4), "\x01\x00\x00\x00\x00x");
+  let fields = for i in 0..6000 with s: Str = "" { Str.concat(s, wrong) };
+  Str.drop(wrong);
+  let right = deflate.push_bytes("", 0x7075 + 65536 * 6, 4);
+  let right = deflate.push_bytes(deflate.push_bytes(right, 1, 1), checksum.crc32(raw), 4);
+  let both = zip.append(Str.concat(Str.clone(raw), fields), Str.push(right, 'p'));
+  let names(one, before) = zip.full_name(both, 0, Str.len(raw), Str.len(fields) + 10, 0);
+  let names(other, none) = zip.full_name(both, 0, Str.len(raw), Str.len(fields), 0);
+  let good = is(one, "p") && Str.eq(before, raw) && Str.eq(other, raw) && Str.len(none) == 0;
+  Str.drop(raw);
+  Str.drop(fields);
+  Str.drop(both);
+  Str.drop(before);
+  Str.drop(other);
+  Str.drop(none);
+  good
 }

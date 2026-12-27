@@ -3774,3 +3774,113 @@ run	s/[[=a=]b]/<&>/g
 in	+a*a?a{2}{1}aa^+$*\n
 out	+<a>*<a>?<a>{2}{1}<a><a>^+$*
 status	0
+
+# What finds a place cannot be repeated, and a `^` behind it is a character.
+run	s/\\<*/X/g
+in	a*b cd\n*a\na^b\n^a\na+b
+out	a*b cd
+out	*a
+out	a^b
+out	^a
+out-	a+b
+status	0
+run	s/\\b*/X/g
+in	a*b cd\n*a\na^b\n^a\na+b
+out	aXb cd
+out	*a
+out	a^b
+out	^a
+out-	a+b
+status	0
+run	s/\\>*/X/g
+in	a*b cd\n*a\na^b\n^a\na+b
+out	aXb cd
+out	*a
+out	a^b
+out	^a
+out-	a+b
+status	0
+run	s/\\B*/X/g
+in	a*b cd\n*a\na^b\n^a\na+b
+out	a*b cd
+out	Xa
+out	a^b
+out	^a
+out-	a+b
+status	0
+run	s/\\`*/X/g
+in	a*b cd\n*a\na^b\n^a\na+b
+out	a*b cd
+out	Xa
+out	a^b
+out	^a
+out-	a+b
+status	0
+run	s/\\'*/X/g
+in	a*b cd\n*a\na^b\n^a\na+b
+out	a*b cd
+out	*a
+out	a^b
+out	^a
+out-	a+b
+status	0
+run	s/^*a/X/
+in	a*b cd\n*a\na^b\n^a\na+b
+out	a*b cd
+out	X
+out	a^b
+out	^a
+out-	a+b
+status	0
+run	s/\\<\\*/X/g
+in	a*b cd\n*a\na^b\n^a\na+b
+out	a*b cd
+out	*a
+out	a^b
+out	^a
+out-	a+b
+status	0
+run	s/\\(\\<*b\\)/X/
+in	a*b cd\n*a\na^b\n^a\na+b
+out	a*b cd
+out	*a
+out	a^b
+out	^a
+out-	a+b
+status	0
+run	s/\\<^/X/
+in	a*b cd\n*a\na^b\n^a\na+b
+out	a*b cd
+out	*a
+out	a^b
+out	^a
+out-	a+b
+status	0
+run	s/\\b^/X/
+in	a*b cd\n*a\na^b\n^a\na+b
+out	a*b cd
+out	*a
+out	aXb
+out	^a
+out-	a+b
+status	0
+run	s/^\\<^a/X/
+in	a*b cd\n*a\na^b\n^a\na+b
+out	a*b cd
+out	*a
+out	a^b
+out	^a
+out-	a+b
+status	0
+run	s/\\<\\+/X/
+in	a*b cd\n*a\na^b\n^a\na+b
+out	a*b cd
+out	*a
+out	a^b
+out	^a
+out-	a+b
+status	0
+run	-E	s/\\<*/X/g
+in	a*b cd\n
+err	sed: -e expression #1, char 9: Invalid preceding regular expression
+status	1

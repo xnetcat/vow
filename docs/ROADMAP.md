@@ -28,8 +28,8 @@ links. The order within a part is not a schedule. Times compared with other lang
   another name takes a `ghost let`.
 - **`f.unfold(1, 0)` may not have the type that one writes for it** where `f` calls itself and proves a condition: the proof in its type is not the
   one of a call in the program, and the two are not taken as equal (`E2002`). `auto` proves the same equation.
-- **The library asks for no instances yet.** `derive` writes an equality or an order for a type, and containers and sorting take them as arguments,
-  not by `where T: ..` (LANGUAGE.md 5.14).
+- **Only `std/sorted.vow` asks for an instance.** `derive` writes an equality or an order for a type, and containers and the other sorts take them as
+  arguments, not by `where T: ..` (LANGUAGE.md 5.14).
 - **`u64` and `i128` have no instances,** so `a < b` and `a + b` are `u64.lt(a, b)` and `u64.try_add(a, b)`, and a function with `where T: std.Ord` does not take them.
 - **`std.Equal by derive` refuses a type with `derive (eq)` and a field `Box(P)`** for a refinement `P` (LANGUAGE.md 5.14 says what to write instead).
 
@@ -50,10 +50,12 @@ links. The order within a part is not a schedule. Times compared with other lang
 - **`regex` reads forwards only.** Where every match ends at the end of the text (`\s+$`), Rust's crate begins there and takes a hundredth of
   the time. Expressions without a word, with bytes at the beginning that are everywhere (`[0-9]+`), take up to 1.9 times what Rust's take.
 - **`deque` is two vectors back to back**, not a ring, and takes 1.2 to 1.4 times what Rust's takes for a queue. A ring has empty places, and
-  `vec` has no value for one.
+  `vec` has no value for one. With an `option.Owned` in each place a ring took 1.35 times the cycles of the two vectors and 1.5 times their memory.
 - **Digits are appended one at a time**, and the length of the text goes through memory for each. Writing numbers as JSON takes 1.5 (whole) to
-  2.3 times (floats) what `serde_json` takes. A builtin that appends eight bytes at once would help.
-- **`sort.vec` for numbers** compares two at a time and takes 1.1 to 1.7 times what `sort_unstable` of Rust takes.
+  2.3 times (floats) what `serde_json` takes. A builtin that appends eight bytes at once would help: eight digits made at once and copied with the
+  builtins of today take fewer instructions and as many cycles.
+- **`sort.vec` for numbers** compares two at a time and takes 1.1 to 1.7 times what `sort_unstable` of Rust takes. It gets the order as a function and
+  cannot see that it is the one of the numbers; `sorted.vec` does, and is faster from 80 numbers on. Below that both take 1.3 times what Rust takes.
 - **The search for several words** (`std/search.vow`) looks up tables of 16 bytes, which is one instruction with AVX2, NEON and `simd128` and a
   loop on x86-64 without AVX2: `unlikely|likely|barrier` takes 60 times as long there. Few words could be compared without tables.
 - **`std/fs.vow` opens files by their whole path**, not below an open directory (`openat`, `O_NOFOLLOW`). So
@@ -99,7 +101,8 @@ links. The order within a part is not a schedule. Times compared with other lang
   memory accesses.
 - **Straight-line code is vectorised four numbers at a time only with AVX2.** AVX-512 is not used. Divisions by unknown numbers are
   not vectorised, and floats are only added in another order by `std/sums.vow`.
-- **A quotient of 128 bits takes 64 steps** (`i128.divided`, also for `i128.mul_div`), where x86-64 has one instruction for 128 bits by 64.
+- **A quotient of 128 bits takes two divisions of 64 bits, three when it has more than 64 bits itself, and their corrections** (`i128.divided`, also for `i128.mul_div`), about 130 cycles, where
+  x86-64 has one instruction for 128 bits by 64.
 - **The register allocator parts a value's life only at calls.** Between them a value is in one place, and
   what memory holds is read again where two ways meet, if only one of them knows it: the length of a
   string after an append that may have made room.

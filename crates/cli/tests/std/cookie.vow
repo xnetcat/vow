@@ -1,0 +1,335 @@
+// `std/cookie.vow`: what a client keeps and sends, by RFC 6265bis.
+import "std/cookie.vow";
+
+// What comes: over TLS or not, for this host and path. It frees `j`.
+proc told(j: cookie.Jar, ref from: Str, ref s: Str) -> cookie.Jar {
+  let secure = text.starts_with(from, "https://");
+  let at = if secure { 8 } else { 7 };
+  let slash = option.or(text.find_byte(from, '/', at), Str.len(from));
+  let host = text.slice(from, at, slash);
+  let path = text.slice(from, slash, Str.len(from));
+  let j = cookie.hear(j, host, path, secure, s);
+  Str.drop(host);
+  Str.drop(path);
+  j
+}
+
+proc sent(ref j: cookie.Jar, ref to: Str) -> Str {
+  let secure = text.starts_with(to, "https://");
+  let at = if secure { 8 } else { 7 };
+  let slash = option.or(text.find_byte(to, '/', at), Str.len(to));
+  let host = text.slice(to, at, slash);
+  let path = text.slice(to, slash, Str.len(to));
+  let s = cookie.given(j, host, path, secure);
+  Str.drop(host);
+  Str.drop(path);
+  s
+}
+
+// Whether `want` goes to `to` after the lines of `all`, each an address, a space and what its answer sets.
+proc gives(ref all: Str, ref to: Str, ref want: Str) -> Bool {
+  let j = loop (at: i64 = 0, j: cookie.Jar = cookie.jar()) -> cookie.Jar {
+    if Str.len(all) <= at {
+      break(j)
+    } else {
+      let end = option.or(text.find_byte(all, '\n', at), Str.len(all));
+      let mid = option.or(text.find_byte(all, ' ', at), end);
+      let from = text.slice(all, at, mid);
+      let s = text.slice(all, mid + 1, end);
+      let j = told(j, from, s);
+      Str.drop(from);
+      Str.drop(s);
+      continue(end + 1, j)
+    }
+  };
+  let got = sent(j, to);
+  cookie.empty(j);
+  let same = got == want;
+  if !same { print_line($"{all}\n  to {to}: {got}") }
+  Str.drop(got);
+  same
+}
+
+proc xs(n: i64) -> Str {
+  loop (i: i64 = 0, s: Str = "") -> Str {
+    if i < n { continue(i + 1, Str.push(s, 'x')) } else { break(s) }
+  }
+}
+
+// The same after a server with TLS has set `a=1`.
+proc after(ref more: Str, ref to: Str, ref want: Str) -> Bool {
+  let all = $"https://shop.example/ a=1; Secure; Path=/\n{more}";
+  let r = gives(all, to, want);
+  Str.drop(all);
+  r
+}
+
+// An answer that anybody on the way can have written does not touch what came over TLS.
+proc test.secure_cookies_are_left_alone() -> Bool {
+  let to = "https://shop.example/";
+  let r = after("http://shop.example/ a=2", to, "a=1")
+    && after("http://shop.example/ a=2; Max-Age=0", to, "a=1")
+    && after("http://shop.example/ a=2; Expires=Thu, 01 Jan 1970 00:00:00 GMT", to, "a=1")
+    && after("http://shop.example/ a=2; Domain=shop.example", to, "a=1")
+    && after("http://shop.example/login/x a=2", "https://shop.example/login/x", "a=1")
+    && after("http://www.shop.example/ a=2; Domain=shop.example", to, "a=1")
+    && after("http://shop.example/ b=2", to, "a=1; b=2")
+    && after("http://shop.example/ a=2; Secure", to, "a=1")
+    && after("https://shop.example/ a=2; Path=/", to, "a=2")
+    && after("https://shop.example/ a=2; Path=/; Max-Age=0", to, "");
+  Str.drop(to);
+  // Below another path there is nothing to hide.
+  r
+    && gives(
+      "https://shop.example/ a=1; Secure; Path=/login\nhttp://shop.example/ a=2; Path=/",
+      "https://shop.example/login", "a=1; a=2"
+    )
+    && gives(
+      "https://shop.example/ a=1; Secure; Path=/login\nhttp://shop.example/ a=2; Path=/login/en",
+      "https://shop.example/login/en", "a=1"
+    )
+}
+
+proc test.prefixes() -> Bool {
+  let to = "https://shop.example/";
+  let r = gives("https://shop.example/ __Secure-a=1", to, "")
+    && gives("https://shop.example/ __sEcUrE-a=1", to, "")
+    && gives("https://shop.example/ __Secure-a=1; Secure", to, "__Secure-a=1")
+    && gives("http://shop.example/ __Secure-a=1; Secure", to, "")
+    && gives("https://shop.example/ __Host-a=1; Secure", to, "")
+    && gives("https://shop.example/ __Host-a=1; Secure; Path=/x", "https://shop.example/x", "")
+    && gives("https://shop.example/ __host-a=1; Secure; Path=/; Domain=shop.example", to, "")
+    && gives("https://shop.example/ __Host-a=1; Path=/", to, "")
+    && gives("https://shop.example/ __Host-a=1; Secure; Path=/", to, "__Host-a=1");
+  Str.drop(to);
+  r
+}
+
+proc test.same_site() -> Bool {
+  let to = "https://shop.example/";
+  let r = gives("https://shop.example/ a=1; SameSite=None", to, "")
+    && gives("https://shop.example/ a=1; SameSite=none; Secure", to, "a=1")
+    && gives("https://shop.example/ a=1; SameSite=None; SameSite=Lax", to, "a=1")
+    && gives("https://shop.example/ a=1; SameSite=Lax; SameSite=None", to, "")
+    && gives("https://shop.example/ a=1; SameSite=else", to, "a=1");
+  Str.drop(to);
+  r
+}
+
+proc test.domains() -> Bool {
+  gives("https://shop.example/ a=1; Domain=example", "https://bank.example/", "")
+    && gives("https://shop.example/ a=1; Domain=example", "https://shop.example/", "")
+    && gives("https://shop.example/ a=1; Domain=example.", "https://shop.example/", "")
+    && gives("https://shop.example./ a=1; Domain=example.", "https://bank.example./", "")
+    && gives("https://shop.example/ a=1; Domain=.", "https://shop.example/", "a=1")
+    && gives("https://shop.example/ a=1; Domain=\u{e9}.example", "https://shop.example/", "")
+  // A machine in the same house: only for itself.
+  && gives("http://printer/ a=1; Domain=printer", "http://printer/", "a=1")
+    && gives("http://printer/ a=1; Domain=PRINTER", "http://big.printer/", "")
+    && gives("https://shop.example/ a=1; Domain=.Shop.Example", "https://www.shop.example/", "a=1")
+    && gives("https://shop.example/ a=1", "https://www.shop.example/", "")
+    && gives("https://shop.example/ a=1", "https://SHOP.example/", "a=1")
+    && gives("https://shop.example/ a=1; Domain=www.shop.example", "https://www.shop.example/", "")
+    && gives("https://shop.example/ a=1; Domain=op.example", "https://shop.example/", "")
+  // The last one counts, also when it says nothing.
+  && gives(
+    "https://shop.example/ a=1; Domain=else.example; Domain=", "https://shop.example/", "a=1"
+  ) && gives("http://10.0.0.1/ a=1; Domain=0.0.1", "http://10.0.0.1/", "")
+    && gives("http://10.0.0.1/ a=1; Domain=10.0.0.1", "http://10.0.0.1/", "a=1")
+  // One for a host and one for all under it are two.
+  && gives(
+    "https://shop.example/ a=1\nhttps://shop.example/ a=2; Domain=shop.example",
+    "https://shop.example/", "a=1; a=2"
+  )
+}
+
+proc test.paths() -> Bool {
+  gives("https://shop.example/a/b x=1", "https://shop.example/a/c", "x=1")
+    && gives("https://shop.example/a/b x=1", "https://shop.example/ab", "")
+    && gives("https://shop.example/a/b x=1; Path=c", "https://shop.example/a", "x=1")
+    && gives("https://shop.example/a/b x=1; Path=/z; Path=", "https://shop.example/a", "x=1")
+    && gives("https://shop.example/ x=1; Path=/a", "https://shop.example/abc", "")
+    && gives("https://shop.example/ x=1; Path=/a/", "https://shop.example/a", "")
+    && gives(
+      "https://shop.example/ x=1; Path=/\nhttps://shop.example/ x=2; Path=/a",
+      "https://shop.example/a/b", "x=2; x=1"
+    )
+}
+
+proc date(ref s: Str, want: i64) -> Bool {
+  let got = cookie.date(s);
+  if got != want { print_line($"{s}: {got}") }
+  got == want
+}
+
+proc test.dates() -> Bool {
+  date("Sun, 06 Nov 1994 08:49:37 GMT", 784111777)
+    && date("Sunday, 06-Nov-94 08:49:37 GMT", 784111777)
+    && date("Sun Nov  6 08:49:37 1994", 784111777)
+    && date("Sun, 06-Nov-1994 08:49:37 GMT", 784111777)
+    && date("1994 6 november 8:49:37", 784111777) && date("6 Nov 1994 08:49:37 +0200", 784111777)
+    && date("Thu, 01-Jan-1970 00:00:00 GMT", 0) && date("Mon, 01 Jan 1601 00:00:00 GMT", 0)
+    && date("1 Jan 69 00:00:00", 3124224000) && date("1 Jan 70 00:00:01", 1)
+    && date("29 Feb 2000 00:00:00", 951782400) && date("29 Feb 1900 00:00:00", -1)
+    && date("1 Jan 1600 00:00:00", -1) && date("32 Jan 2000 00:00:00", -1)
+    && date("0 Jan 2000 00:00:00", -1) && date("1 Jan 2000 24:00:00", -1)
+    && date("1 Jan 2000 00:60:00", -1) && date("1 Jan 2000 00:00:60", -1) && date("1 Jan 2000", -1)
+    && date("Jan 2000 00:00:00", -1) && date("1 2000 00:00:00", -1) && date("", -1)
+    && date("1 Jan 20000 00:00:00", -1)
+}
+
+proc is(ref s: Str, want: i64) -> Bool {
+  let got = cookie.age(s, -7);
+  if got != want { print_line($"{s}: {got}") }
+  got == want
+}
+
+proc test.ages() -> Bool {
+  is("60", 60) && is("0", 0) && is("-1", 0) && is("-", -7) && is("", -7) && is("+1", -7)
+    && is("1x", -7) && is("34560001", 34560000) && is("99999999999999999999999999", 34560000)
+    && is("-99999999999999999999999999", 0)
+    && gives(
+      "https://shop.example/ a=1; Max-Age=60; Expires=Thu, 01-Jan-1970 00:00:00 GMT",
+      "https://shop.example/", "a=1"
+    )
+    && gives(
+      "https://shop.example/ a=1\nhttps://shop.example/ a=2; expires=Thu, 01-Jan-1970 00:00:00 GMT",
+      "https://shop.example/", ""
+    )
+}
+
+proc test.four_hundred_days_at_most() -> Bool {
+  let j = told(cookie.jar(), "https://shop.example/", "a=1; Expires=Fri, 01 Jan 2500 00:00:00 GMT");
+  let now = time.floor_div(time.now(), 1000000000);
+  let good = if vec.len(j.all) == 1 {
+    let until = j.all[0].until;
+    now + 34560000 - 60 <= until && until <= now + 34560000
+  } else {
+    false
+  };
+  cookie.empty(j);
+  good
+}
+
+proc of_size(n: i64, ref what: Str) -> Str { std.append($"a={xs(n)}", Str.clone(what)) }
+
+proc kept(s: Str) -> Bool {
+  let j = told(cookie.jar(), "https://shop.example/", s);
+  Str.drop(s);
+  let n = vec.len(j.all);
+  cookie.empty(j);
+  n == 1
+}
+
+proc test.sizes() -> Bool {
+  kept(of_size(4095, "")) && !kept(of_size(4096, ""))
+  // An attribute that is too long is as good as none.
+  && kept(std.append("a=1; Domain=", xs(1025))) && !kept(std.append("a=1; Domain=", xs(1024)))
+    && kept(std.append("a=1; b=", xs(9000))) && !kept("a=1\x01") && !kept("a=1; b=\x7f")
+    && kept("a=1\t2") && !kept("a") && !kept("=1")
+}
+
+proc many(j: cookie.Jar, ref from: Str, ref name: Str, n: i64, ref more: Str) -> cookie.Jar {
+  loop (i: i64 = 0, j: cookie.Jar = j) -> cookie.Jar {
+    if i < n {
+      let s = $"{name}{i}=1{more}";
+      let j = told(j, from, s);
+      Str.drop(s);
+      continue(i + 1, j)
+    } else {
+      break(j)
+    }
+  }
+}
+
+proc count(ref j: cookie.Jar, ref name: Str) -> i64 {
+  let n = for c in j.all with n: i64 = 0 { if text.starts_with(c.name, name) { n + 1 } else { n } };
+  n
+}
+
+// Cookies without `Secure` never push out those with it, and a site has no more than its part.
+proc test.how_many() -> Bool {
+  let j = many(cookie.jar(), "https://shop.example/", "s", 60, "; Secure");
+  let j = many(j, "http://shop.example/", "p", 200, "");
+  let a = count(j, "s") == 60 && count(j, "p") == 40;
+  let j = many(j, "https://shop.example/", "t", 200, "; Secure");
+  let b = count(j, "p") == 0 && count(j, "s") + count(j, "t") == 100;
+  let j = many(j, "http://shop.example/", "p", 5, "");
+  let c = count(j, "p") == 0 && vec.len(j.all) == 100;
+  let j = many(j, "https://other.example/", "o", 3, "");
+  let d = count(j, "o") == 3;
+  cookie.empty(j);
+  a && b && c && d
+}
+
+// A cookie with a new value is as old as it was: it is sent where it was before, and goes when it did.
+proc test.a_new_value() -> Bool {
+  let to = "http://shop.example/";
+  let two = $"{to} a=1\n{to} b=2\n{to} a=3";
+  let more = $"{two}\n{to} c=4\n{to} b=5\n{to} c=6";
+  // One that was taken away is new when it comes again.
+  let again = $"{more}\n{to} a=; max-age=0\n{to} a=7";
+  // The same name with another path is another cookie.
+  let other = $"{again}\n{to} c=8; path=/x";
+  let r = gives(two, to, "a=3; b=2") && gives(more, to, "a=3; b=5; c=6")
+    && gives(again, to, "b=5; c=6; a=7")
+    && gives(other, "http://shop.example/x", "c=8; b=5; c=6; a=7");
+  Str.drop(two);
+  Str.drop(more);
+  Str.drop(again);
+  Str.drop(other);
+  let j = told(many(cookie.jar(), to, "p", 100, ""), to, "p0=new");
+  let full = vec.len(j.all) == 100 && j.all[0].value == "new";
+  let j = told(j, to, "last=1");
+  let gone = vec.len(j.all) == 100 && j.all[0].name == "p1";
+  Str.drop(to);
+  cookie.empty(j);
+  r && full && gone
+}
+
+proc says(c: cookie.Cookie, ref want: Str) -> Bool {
+  let got = match cookie.text(c) {
+    none => "none",
+    some(s) => s,
+  };
+  let same = got == want;
+  if !same { print_line(Str.clone(got)) }
+  Str.drop(got);
+  same
+}
+
+proc made(name: Str, path: Str, domain: Str, secure: Bool, site: cookie.Site) -> cookie.Cookie {
+  cookie.Cookie.cookie(name, "1", path, domain, -1, secure, false, site)
+}
+
+// A server is told of a cookie that no browser would keep.
+proc test.what_a_server_sets() -> Bool {
+  let lax = cookie.Site.lax;
+  says(cookie.gone("__Host-a"), "__Host-a=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax")
+    && says(made("__Host-a", "/x", "", true, lax), "none")
+    && says(made("__Host-a", "/", "shop.example", true, lax), "none")
+    && says(made("__Host-a", "/", "", false, lax), "none")
+    && says(made("__secure-a", "/", "", false, lax), "none")
+    && says(made("a", "/", "", false, cookie.Site.none), "none")
+    && says(made("a", "/", "", true, cookie.Site.none), "a=1; Path=/; Secure; SameSite=None")
+    && says(
+      made("a", "/", "shop.example", false, lax), "a=1; Path=/; Domain=shop.example; SameSite=Lax"
+    ) && says(cookie.new("a", xs(4096)), "none")
+}
+
+proc found(ref s: Str, ref want: Str) -> Bool {
+  match cookie.find(s, "a") {
+    none => want == "none",
+    some(v) => {
+      let same = v == want;
+      Str.drop(v);
+      same
+    },
+  }
+}
+
+proc test.what_a_client_has_sent() -> Bool {
+  found("a=1", "1") && found("b=2; a=1; a=3", "1") && found("b; a = \"1\" ;c", "1")
+    && found("b;a", "none") && found("ab=1; a=b=c", "b=c") && found("", "none")
+    && found(";;=;a=", "") && found("b=a=1", "none")
+}

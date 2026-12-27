@@ -1,0 +1,64 @@
+// Extended attributes and the access list of the file `a`, and of `b`, which gets them. Prints what each call says.
+
+import "std/fs.vow";
+import "std/text.vow";
+
+proc a.done(ref what: Str, r: io.Done) {
+  match r {
+    ok => std.print_line($"{what}: ok"),
+    error(code) => std.print_line($"{what}: {code}"),
+  }
+}
+
+proc a.show(ref what: Str, r: io.Text) {
+  match r {
+    ok(s) => {
+      std.print_line($"{what}: {Str.len(s)} bytes, {s}");
+      Str.drop(s);
+    },
+    error(code) => std.print_line($"{what}: {code}"),
+  }
+}
+
+// Those of a user; the system may have some of its own.
+proc a.list(ref h: io.Handle) {
+  match fs.attributes(h) {
+    error(code) => std.print_line($"list: {code}"),
+    ok(names) => {
+      let names = text.to_vec(names);
+      let n = for name in names with n: i64 = 0 {
+        if text.starts_with(name, "user.") { n + 1 } else { n }
+      };
+      vec.free_all(names, Str.drop);
+      std.print_line($"list: {n}");
+    },
+  }
+}
+
+proc main() -> i64 {
+  let ok(a) = fs.create("a") else { error(code) => code };
+  let ok(b) = fs.create("b") else {
+    error(code) => {
+      io.close(a);
+      code
+    },
+  };
+  a.list(a);
+  a.done("set", fs.set_attribute(a, "user.one", "first"));
+  a.done("empty", fs.set_attribute(a, "user.two", ""));
+  a.done("again", fs.set_attribute(a, "user.one", "1"));
+  a.done("zero", fs.set_attribute(a, "user.\0", "1"));
+  a.list(a);
+  a.show("one", fs.attribute(a, "user.one"));
+  a.show("two", fs.attribute(a, "user.two"));
+  a.show("none", fs.attribute(a, "user.none"));
+  a.show("zero", fs.attribute(a, "user.one\0"));
+  a.done("remove", fs.remove_attribute(a, "user.two"));
+  a.done("gone", fs.remove_attribute(a, "user.two"));
+  a.done("zero", fs.remove_attribute(a, "user.one\0"));
+  a.list(a);
+  a.done("access", fs.copy_access(a, b));
+  io.close(a);
+  io.close(b);
+  0
+}

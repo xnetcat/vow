@@ -1323,6 +1323,24 @@ fn an_address_that_is_wrong_shows_no_password() {
     }
 }
 
+/// An address in which the user or the password was cut off is not one of another server, with that part of the password as the host or the port.
+#[test]
+fn an_address_that_was_cut_leads_nowhere() {
+    let dir = Dir::new("cut");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listen");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let port = listener.local_addr().expect("address").port();
+    for scheme in ["postgres", "redis", "rediss"] {
+        for c in ["#", "?", "/"] {
+            let address = format!("{scheme}://127.0.0.1:{port}{c}geheim@127.0.0.1:1/0");
+            let ran = db(if scheme == "postgres" { "postgres" } else { "redis" }).run(Target::Native, &[&address], b"", &dir.0);
+            let text = String::from_utf8_lossy(&[ran.stdout, ran.stderr].concat()).into_owned();
+            assert!(matches!(ran.status, Some(1 | 2)) && text.contains("%23") && !text.contains("geheim"), "{address}: {text}");
+            assert!(listener.accept().is_err(), "{address}: somebody was asked");
+        }
+    }
+}
+
 /// `?` is a parameter outside of texts, names and comments only, also where a text has backslashes.
 #[test]
 fn where_parameters_are() {

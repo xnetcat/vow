@@ -294,9 +294,7 @@ type mcp.Server : Own {
 
 // `about` tells the model when to use the server at all, or is "".
 fn mcp.server(name: Str, version: Str, about: Str) -> mcp.Server {
-  mcp.Server.server(
-    name, version, about, "localhost, 127.0.0.1, [::1]", vec.new(), vec.new(), vec.new()
-  )
+  mcp.Server.server(name, version, about, http.local_names(), vec.new(), vec.new(), vec.new())
 }
 
 // Under which names, separated by commas, the server is asked over HTTP: from outside of this machine only `hosts`. Without it these are
@@ -1480,7 +1478,7 @@ proc mcp.differs(ref s: mcp.Server, ref hs: http.Headers, ref q: mcp.Request) ->
 
 // Whether the request came under a name of the server and, when a page made it, from a page of the server.
 proc mcp.is_for(ref s: mcp.Server, ref w: http.Waiting, ref q: http.Request) -> Bool {
-  http.is_asked_as(q, s.hosts) && http.is_own(w, q)
+  http.is_own_as(w, q, s.hosts)
 }
 
 fn mcp.is_wrong(status: i64) -> http.Response { http.Response.mk(status, http.Headers.nil, "") }

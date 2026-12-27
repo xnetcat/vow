@@ -869,7 +869,10 @@ rec {
     ref p: Str, i: i64, o: posix.Options, t: posix.Tree, depth: i64
   ) -> posix.Parsed {
     let made(t, none) = posix.node(t, posix.Node.empty);
+    // `first`: nothing that can be repeated is in front of `i`, only places.
     loop (i: i64 = i, t: posix.Tree = t, all: i64 = none, first: Bool = true) -> posix.Parsed {
+      // In the basic syntax a `^` behind a place is a character.
+      let first = first && (o.syntax != 0 || all == none || text.byte_at(p, i) != '^');
       match posix.token(p, i, o, first) {
         end => break(posix.Parsed.ok(t, all, i)),
         bar(_) => break(posix.Parsed.ok(t, all, i)),
@@ -884,9 +887,9 @@ rec {
         _ => match posix.atom(p, i, o, t, depth, first) {
           wrong(why) => break(posix.Parsed.wrong(why)),
           ok(t, x, i) => {
-            // What finds a place cannot be repeated: a `*` after `^` is a character in the basic syntax, and all signs after all of them are in awk.
+            // What finds a place cannot be repeated: a `*` after `^` or `\<` is a character in the basic syntax, as all signs are in awk.
             let look = match posix.node_at(t, x) {
-              look(k) => o.syntax != 0 || k == 1 || k == 3,
+              look(_) => true,
               _ => false,
             };
             let repeated = match posix.token(p, i, o, false) {

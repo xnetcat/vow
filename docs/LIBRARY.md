@@ -297,6 +297,47 @@ asks for: `sort.i64_order()`, `sort.str_order()`, `sort.key_order(T, key)` for t
 that `key` gives, and `sort.both_order(T, first, second, a, b)` for two keys. `examples/records.vow`
 uses one.
 
+### `std/sorted.vow`
+
+`sorted.vec(v)` sorts by the `std.Ord` of the type, without a comparison as an argument, and `sorted.sort(v)` also gives the proofs of
+`sort.sorted`, a `sort.Sorted`. `i64`, `u8` to `u32`, `i8` to `i32`, `usize`, `Bool` and `Str` are ready for it; another type needs
+`instance sorted.Order(D) {}` beside its `std.Ord`. `sorted.u64(v)` sorts a `vec.Vec(u64)`. `sorted.order(T)` is the `sort.Preorder` that
+`ordered` asks for.
+
+Whole numbers are placed by their digits. Per number that takes, in cycles (random numbers, x86-64):
+
+| numbers | `sort.vec` | `sorted.vec` | `sort_unstable` of Rust |
+|---:|---:|---:|---:|
+| 48 | 38 | 38 | 28 |
+| 256 | 58 | 27 | 32 |
+| 1,000 | 62 | 22 | 40 |
+| 10,000 | 66 | 21 | 41 |
+| 1,000,000 | 90 | 34 | 65 |
+
+It takes up to 512 KiB of memory for the time of the call. Take `sort.vec` for numbers with few different values: random zeros and ones
+cost it 6 to 9 cycles each and `sorted.vec` 12 to 29. Numbers that spread like powers of two (`1 << r` for random `r`) are the worst case of
+`sorted.vec`, with up to about 125 cycles each, several times those of `sort.vec`. For equal values that can be told apart it does not keep the order; `sort.stable` does.
+
+```vow
+import "std/sorted.vow";
+
+type Player : Own { player(score: i64, name: Str) }
+instance std.Ord(Player) by derive
+instance sorted.Order(Player) {}
+
+// prints: 1 3 9
+// prints: Al
+proc main() {
+  let v = sorted.vec(vec.push(vec.push(vec.push(vec.new(i64), 9), 1), 3));
+  if vec.len(v) == 3 { print_line($"{v[0]} {v[1]} {v[2]}") }
+  vec.drop(v);
+  let w = vec.push(vec.push(vec.new(Player), Player.player(7, "Bo")), Player.player(5, "Al"));
+  let w = sorted.vec(w);
+  if 0 < vec.len(w) { print_line(w[0].name) }
+  vec.free_all(w, fn(p) => match p { player(score, name) => Str.drop(name) });
+}
+```
+
 ## 3. More containers
 
 | Module | What it is | A step takes |
@@ -506,6 +547,8 @@ is. So there is nothing that looks ahead or back, and no `\1`. The first lines o
 | `regex.each_after(A, r, s, from, start, f)` | The same from the first match on that starts at byte `from` or later. |
 | `regex.each_groups(A, r, s, from, start, f)` | The same with the groups: `f(acc, s, groups)`. |
 | `regex.compile_with(p, fold, lines)` | As `compile`; with `fold` small and capital letters are the same, with `lines` a match is within one line and `^` and `$` are its ends. |
+| `regex.compile_some(p, fold, lines)` | The same without empty matches: where `p` would match nothing, its next way that takes something counts. `x*\|b` finds the `b` in `ab`. |
+| `regex.compile_letters(p, fold, lines, letters)` | `compile_with` without regard to case for more than ASCII: `letters(v, lo, hi)` adds to `v`, with `regex.add(v, a, b)`, the characters that are the same as one of `lo` to `hi`. `unicode.next_same` knows them. |
 | `regex.replace(r, s, by)`, `regex.replace_by(r, s, f)` | Replaces all matches: `by` can have `$1`, `${name}`, `$0` and `$$`; `f` appends what it wants. |
 | `regex.split(r, s)`, `regex.escape(s)` | What stands between the matches; an expression for `s` itself. |
 
@@ -832,7 +875,7 @@ proc main() -> i64 {
 | `gzip.zlib(s, level)`, `gzip.unzlib(s, most)` | The zlib format, as in PNG and in HTTP's `deflate`. |
 | `gzip.deflate(s, level)`, `gzip.inflate(s, most)` | The data without a header and a checksum, as in zip files. |
 | `gzip.checked(s, level)` | `gzip.compress` with a proof: `ok(packed)` has `gzip.gives(packed, s)`, that it unpacks to `s`. |
-| `gzip.packing(format, level)`, `gzip.unpacking(format)` | A stream for data that comes in pieces or does not fit into memory. `format` is `gzip.Format.gzip`, `zlib` or `raw`. It refuses a header of more than 100,000 bytes (a name, a comment), which `gzip.decompress` reads. |
+| `gzip.packing(format, level)`, `gzip.unpacking(format)` | A stream for data that comes in pieces or does not fit into memory. `format` is `gzip.Format.gzip`, `zlib` or `raw`. It refuses a header (a name, a comment) that has not come to its end after 100,000 bytes, which `gzip.decompress` reads. |
 | `gzip.pack_file(from, to, level)`, `gzip.unpack_file(from, to)` | From one open file to another. |
 | `gzip.crc32(s)`, `gzip.adler32(s)` | The checksums, from 0 to 4294967295. More are in `std/checksum.vow` (9). |
 
@@ -913,7 +956,8 @@ proc main() {
 }
 ```
 
-`examples/pi.vow` calculates digits of pi.
+`examples/pi.vow` calculates digits of pi. Products of more than about 220,000 bits go through an exact transform (`std/ntt.vow`), and so do shorter ones, from
+80,000 bits on, where their length suits it. So a million digits are multiplied, divided, read and printed in well under a second.
 
 `std/laws/bigint.vow` has proofs that `of`, `add`, `sub`, `neg` and `compare` are right, for programs that prove something about
 their own numbers. There a number is worth `bigint.above(a)` less `bigint.below(a)`, two natural numbers of `std/laws/natural.vow`:
@@ -1379,12 +1423,14 @@ terminal and a page for one such type.
 
 - 403: any request whose `host`, without the port, is not a name of the server. A page can have its own name lead to this machine once it is loaded; the browser then takes the
   server for the site of the page and shows it every answer. **A server that others reach under a name has to give it**, with `wire.answer_to("shop.example", "", q, route)`; behind a
-  proxy that is the name which the proxy sends. For an own router there is `http.is_asked_as(q, hosts)`.
+  proxy that is the name which the proxy sends. For an own router there is `http.is_own_as(w, q, hosts)`, which also looks at the origin.
 - 415: a body that does not say that it is `application/json`, which a form cannot say.
-- 403: anything but a `GET` or `HEAD` whose `origin` is not that of the server (`host`), or that a browser marks as `sec-fetch-site: cross-site` or `same-site`. A program such as `curl` sends neither header and is
-  answered. For pages of `sites` to read the answers, the program has to add the headers for that and to answer `OPTIONS`.
+- 403: any request whose `origin` is not that of the server (`host`), or that a browser marks as `sec-fetch-site: cross-site` or `same-site`, unless somebody follows a link to here
+  ([`HTTP.md`](HTTP.md#pages-of-other-sites)). When the browser does not mark it, an origin with `http://` counts only under the names of this machine: a server without TLS that others reach under a name gives itself as one of `sites`, `"http://shop.lan"`. A program such as `curl` sends neither header and is
+  answered. For pages of `sites` to read the answers, the program has to add the headers for that and to answer `OPTIONS`. They ask with a script (`fetch`); a picture or a `<script>` in such a
+  page does not say which site it is in, and is refused.
 
-A `GET` comes through from everywhere, so a call that changes something is a `@post`, `@put`, `@patch` or `@delete`, never a `@get`. `Shop.route` itself sees no headers and tests none of this.
+A `GET` comes through from a link in any page, so a call that changes something is a `@post`, `@put`, `@patch` or `@delete`, never a `@get`. `Shop.route` itself sees no headers and tests none of this.
 
 **What JSON cannot say.** With an infinity or a `NaN` in a call nothing is sent: `Shop.call.one` gives `failed(0, ..)`, and `Shop.request` gives a request without a method, which `wire.send` does not send. In the
 answer of a server it is 500. An object with the same member twice is 400, like a field that is twice in a query.

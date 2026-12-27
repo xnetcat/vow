@@ -812,6 +812,33 @@ Twenty times one document of 2.2 to 2.6 MB, against `serde_json` 1 with its `Val
 CSV ten times takes 670 (730 before), and 3407 with the module `csv` of Python, which is written in C.
 `maps` was level with C before and is as it was. [`docs/VECTORS.md`](../docs/VECTORS.md#what-it-brings) has the regular expressions.
 
+## Containers, sorting and numbers, 26 December 2026
+
+The library before and after, by the same compiler, on x86-64 with AVX2 and a load of up to 57 from other work. Millions of instructions and of cycles, the least of 2 to 5
+interleaved runs. All programs of a row print the same.
+
+| | before | now | Rust | now / Rust, cycles |
+|---|---:|---:|---:|---:|
+| `heap` | 3362 / 10880 | 3391 / 6395 | 2064 / 9079 | 0.70 |
+| `ordmap` | 2422 / 9806 | 2490 / 7684 | 1717 / 7526 | 1.02 |
+| 5,000,000 numbers sorted, `sort.vec`, then `sorted.vec` | 3996 / 1686 | 2093 / 594 | 3399 / 1299 | 0.46 |
+| `bigint`, 300,000 bits multiplied | 539 / 165 | 282 / 81 | 393 / 145 | 0.56 |
+| 2,000,000 quotients of 128 by 64 bits | 3884 / 1333 | 443 / 270 | | |
+
+Rust has `BinaryHeap`, `BTreeMap`, `sort_unstable` and the crate `num-bigint`. The cycles of `heap` and `ordmap` are waiting for memory and change by up to a fifth
+between sets of runs. A heap of 300,000 strings takes 1392 million cycles, 2451 before.
+
+A number with a million decimal digits, in millions of instructions:
+
+| | before | now |
+|---|---:|---:|
+| as a power | 821 | 243 |
+| printed | 4368 | 1487 |
+| read | 6934 | 2634 |
+| divided | 2528 | 1195 |
+
+`json.parse` of a number with 20 digits takes 2,200 instructions, 43,350 before. `maps`, `deque` and `sorting` are as they were.
+
 ## Compression, encodings and hashes, 27 December 2026
 
 `std/deflate.vow`, `std/inflate.vow`, `std/encoding.vow`, `std/crypto/sha1.vow`, `std/crypto/sha2.vow` and `std/checksum.vow` before and after, by the

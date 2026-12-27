@@ -5,6 +5,7 @@ length. TIMES=20 in the environment makes 20 times as many damaged ones, SHOW=1 
 import io
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -81,6 +82,15 @@ def toml_read(b):
         return shown(tomllib.loads(b.decode(), parse_float=number))
     except (ValueError, RecursionError):
         return None
+
+
+# What TOML 1.1 has more than 1.0: a time without seconds, `\e` and `\x41`, and `{ .. }` in several lines or with a comma at its end.
+TOML_11 = re.compile(rb"(?<![\d:+-])\d\d:\d\d(?!:\d\d)|\\[ex]|\{")
+
+
+def toml_11(b):
+    """Whether Python can read this text although std/toml.vow, which reads TOML 1.0, is right to refuse it. Python reads 1.1 from 3.15 on."""
+    return sys.version_info >= (3, 15) and TOML_11.search(b) is not None
 
 
 def words(s, *more):
@@ -257,7 +267,10 @@ def zones(rnd, same, times):
 
         def right(got, want=read(b)):
             got = bytes.fromhex(got)
-            return got.startswith(b"error: ") or want is None or all(w in (None, g) for w, g in zip(want, got.split(b"\0"), strict=False))
+            if got.startswith(b"error: "):
+                return True
+            *said, end = got.split(b"\0")
+            return end == b"" and len(said) == len(moments) and (want is None or all(w in (None, g) for w, g in zip(want, said)))
         same("zone", b, " ".join(map(str, moments)), right)
 
 
@@ -265,10 +278,12 @@ def run(rnd, same, program, schemas, zones_fault):
     from yaml_test import value
     times = int(os.environ.get("TIMES", "1"))
 
-    def as_read(read, b):
+    def as_read(read, b, newer=lambda b: False):
         def right(got, want=read(b)):
             got = bytes.fromhex(got)
-            return got.startswith(b"error: ") if want is None else not got.startswith(b"error: ") and read(got) == want
+            if got.startswith(b"error: "):
+                return want is None or newer(b)
+            return want is not None and read(got) == want
         return right
 
     def ends(got):
@@ -278,7 +293,7 @@ def run(rnd, same, program, schemas, zones_fault):
         b = damaged(rnd, rnd.choice(texts), SIGNS["json"], texts)
         same("json", b, "", as_read(json_read, b))
         b = damaged(rnd, b"".join(rnd.choice(TOML) for _ in range(rnd.randrange(1, 6))), SIGNS["toml"], TOML)
-        same("toml", b, "", as_read(toml_read, b))
+        same("toml", b, "", as_read(toml_read, b, toml_11))
         b = damaged(rnd, b"".join(rnd.choice(YAML) for _ in range(rnd.randrange(1, 4))), SIGNS["yaml"], YAML)
         same("yaml", b, "", ends)
     for _ in range(300 * times):

@@ -81,7 +81,8 @@ proc test.what_is_read() -> Bool {
 }
 
 proc test.what_is_wrong() -> Bool {
-  is(run(""), "INPUT is missing") && is(run("a --widht 5"), "unknown option \"--widht\", did you mean `--width`?")
+  is(run(""), "INPUT is missing")
+    && is(run("a --widht 5"), "unknown option \"--widht\", did you mean `--width`?")
     && is(run("a -vz"), "unknown option \"-z\" in \"-vz\"")
     && is(run("a -z"), "unknown option \"-z\"") && is(run("a --width"), "--width needs a value")
     && is(run("a -vw"), "-w needs a value")
@@ -91,6 +92,14 @@ proc test.what_is_wrong() -> Bool {
     && is(run("a --verbose=1"), "--verbose takes no value")
     && is(run("a -w \x1b[2J"), "-w: \"?[2J\" is not a whole number from 1 to 10000")
     && is(run("a --help=1"), "unknown option \"--help\"")
+}
+
+// A control character of two bytes, a byte that is no UTF-8 and the first one of a character without its rest.
+proc test.what_a_terminal_obeys() -> Bool {
+  let s = text.push_byte(text.push_byte("aé\u{9b}2J€", 155), 195);
+  let r = args.quoted("", s);
+  Str.drop(s);
+  is(r, "\"aé?2J€??\"")
 }
 
 proc test.help() -> Bool {
