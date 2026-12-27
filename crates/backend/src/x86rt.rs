@@ -64,7 +64,7 @@ const POLL: i32 = state::POLL;
 /// Where the kernel describes a terminal (`struct termios`, 36 bytes).
 const TERMINAL: i32 = state::TERMINAL;
 
-const SECRET: i32 = state::SECRET;
+pub(crate) const SECRET: i32 = state::SECRET;
 
 /// Where word `k` of the secret is.
 pub(crate) fn secret(k: u8) -> Rm {
@@ -295,7 +295,7 @@ pub(crate) fn emit_runtime(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place
             x86mac::release(asm, rt.release);
         } else if asm.windows.is_some() {
             asm.bind(rt.release);
-            x86win::unsupported(asm);
+            x86win::release(asm);
         } else {
             asm.bind(rt.release);
             x86proc::emit_release(asm);

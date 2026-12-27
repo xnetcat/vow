@@ -985,15 +985,10 @@ fn harmless(op: SysOp) -> Vec<i64> {
         .collect()
 }
 
-/// A program for Windows with one of these is not made (`x86win.rs`).
-fn refused(op: SysOp) -> bool {
-    cfg!(windows) && matches!(op, SysOp::Lock | SysOp::FindLock)
-}
-
 #[test]
 fn every_operation_runs_on_every_target() {
     // `crypt.rs` has the last four, which no system performs.
-    let rows = || SYS_TABLE.iter().filter(|r| r.op < SysOp::Processor && !refused(r.op));
+    let rows = || SYS_TABLE.iter().filter(|r| r.op < SysOp::Processor);
     let mut s = Steps::new();
     for row in rows() {
         s.sys(row.op, &harmless(row.op));
@@ -1059,7 +1054,7 @@ fn calls_of_sys(module: &[u8]) -> Vec<String> {
 fn no_operation_leaves_the_memory() {
     let end = INITIAL_MEMORY;
     let mut jobs: Vec<(String, Program)> = Vec::new();
-    for row in SYS_TABLE.iter().filter(|r| !refused(r.op)) {
+    for row in SYS_TABLE.iter() {
         for (i, a) in row.args.iter().enumerate() {
             let len = match a {
                 SysArg::Int | SysArg::Short | SysArg::Is(_) => continue,
@@ -1391,7 +1386,6 @@ fn writing_to_a_closed_pipe_is_an_error_value() {
 // Other programs
 
 /// What `Spawn` takes: the words, then the texts.
-#[cfg(unix)]
 fn description(path: &str, dir: &str, args: &[&str], env: &[&str]) -> Vec<u8> {
     let count = vow_ir::SPAWN_WORDS as usize + args.len() + env.len() + 2;
     let (mut words, mut texts) = (Vec::new(), Vec::new());
@@ -1461,18 +1455,16 @@ fn a_process_has_no_number_beyond_32_bits() {
     assert_eq!((&there[..refused], &there[refused..]), (&vec![-22; refused][..], &[-3, -10][..]));
     for mode in NATIVE_MODES {
         let here = lines(output(&mut with_own_handles(&install(&p, mode).0)).stdout);
-        // Windows has neither operation yet.
-        let nobody = if cfg!(windows) { [-38, -38] } else { [-3, -10] };
-        assert_eq!((&here[..refused], &here[refused..]), (&vec![-22; refused][..], &nobody[..]), "{mode:?}");
+        assert_eq!((&here[..refused], &here[refused..]), (&vec![-22; refused][..], &[-3, -10][..]), "{mode:?}");
     }
 }
 
 /// A description that is not one is refused before anything is done with it.
-#[cfg(unix)]
 #[test]
 fn damaged_descriptions_of_programs_are_refused() {
     // A text may begin anywhere in the description, whose last byte ends it.
-    let good = description("/bin/sh", "/", &["sh", "-c", "echo started"], &["A=b"]);
+    let (shell, dir) = if cfg!(windows) { ("C:/Windows/System32/cmd.exe", "C:/") } else { ("/bin/sh", "/") };
+    let good = description(shell, dir, &["sh", "-c", "echo started"], &["A=b"]);
     let (words, len) = (10, good.len() as i64);
     let change = |word: usize, to: i64| {
         let mut d = good.clone();
@@ -1522,7 +1514,6 @@ fn damaged_descriptions_of_programs_are_refused() {
 }
 
 /// What does not hold a terminal says why, and leaves nothing that `Release` would end.
-#[cfg(unix)]
 #[test]
 fn only_a_terminal_is_held() {
     let mut s = Steps::new();
@@ -1533,6 +1524,7 @@ fn only_a_terminal_is_held() {
     s.sys(SysOp::Hold, &[3, 9, TEXT, 1, 3]);
     s.sys(SysOp::Hold, &[0, 1, TEXT, 1, 3]);
     s.sys(SysOp::Hold, &[99, 1, TEXT, 1, 3]);
+    s.sys(SysOp::Screen, &[99, BUF, 0]);
     s.sys(SysOp::Screen, &[3, BUF, 0]);
     s.sys(SysOp::Release, &[]);
     let p = s.program(int(0));
@@ -1541,25 +1533,7 @@ fn only_a_terminal_is_held() {
         let text = String::from_utf8(got.stdout).expect("text");
         let lines: Vec<i64> = text.lines().map(|l| l.parse().expect("a number")).collect();
         // `ENOTTY`; macOS has `ENODEV` or another reason for `/dev/null`.
-        assert!(lines.len() == 7 && lines[..6].iter().all(|n| *n < 0) && lines[6] == 0, "{mode:?}: {lines:?}");
-        assert_eq!(lines[1..4], [-22; 3], "{mode:?}");
-    }
-}
-
-/// On Windows what is no console is no terminal, and what is no file has no number.
-#[cfg(windows)]
-#[test]
-fn a_file_is_no_terminal() {
-    let mut s = Steps::new();
-    let name = s.text("/dev/null");
-    s.push(sys(SysOp::Open, vec![int(name), int(2), int(0)]));
-    s.sys(SysOp::Hold, &[3, 1, TEXT, 1, 3]);
-    s.sys(SysOp::Screen, &[3, BUF, 0]);
-    s.sys(SysOp::Hold, &[99, 1, TEXT, 1, 3]);
-    s.sys(SysOp::Screen, &[99, BUF, 0]);
-    let p = s.program(int(0));
-    for mode in NATIVE_MODES {
-        let got = output(&mut with_own_handles(&install(&p, mode).0));
-        assert_eq!(String::from_utf8_lossy(&got.stdout), "-25\n-25\n-9\n-9\n", "{mode:?}");
+        assert!(lines.len() == 8 && lines[..7].iter().all(|n| *n < 0) && lines[7] == 0, "{mode:?}: {lines:?}");
+        assert_eq!((&lines[1..4], &lines[4..6]), (&[-22; 3][..], &[-9; 2][..]), "{mode:?}");
     }
 }

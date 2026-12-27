@@ -116,12 +116,30 @@ proc state(ref w: disk.World) -> i64 {
   }
 }
 
+// A disk, with `old` one that has the journal of a transaction that is over: zeros at its start, and behind them a part that would fill page 1
+// with nonsense if anybody read it.
+proc start(old: Bool) -> disk.World {
+  let w = disk.world();
+  if old {
+    let page = for i in 0..512 with s: Str = "" { Str.push(s, 170) };
+    let head = sqlite.push_u32(sqlite.push_u32(disk.sized("", 512), 3654616569), 547447767);
+    let head = sqlite.push_u32(sqlite.push_u32(sqlite.push_u32(head, 1), 0), 40);
+    let head = disk.sized(sqlite.push_u32(sqlite.push_u32(head, 512), 512), 1024);
+    let s = Str.concat(sqlite.push_u32(head, 1), page);
+    let s = sqlite.push_u32(s, sqlite.journal_sum(page, 0, 512, 0));
+    Str.drop(page);
+    disk.set_content(w, "a.db-journal", s)
+  }
+  w
+}
+
 proc main() -> i64 {
   let ok(args) = env.args() else { error(code) => code };
   let ws = text.nth(args, 0, "0");
   let ss = text.nth(args, 1, "1");
   let ts = text.nth(args, 2, "4");
   let ds = text.nth(args, 3, "0");
+  let os = text.nth(args, 4, "0");
   text.drop_list(args);
   let wal = ws == "1";
   let seeds = option.or(text.parse_i64(ss), 1);
@@ -131,7 +149,9 @@ proc main() -> i64 {
   Str.drop(ts);
   let dies = ds == "1";
   Str.drop(ds);
-  let w = disk.world();
+  let old = os == "1";
+  Str.drop(os);
+  let w = start(old);
   let d = work(w, wal, turns, false);
   let all = disk.changes(w);
   let s = state(w);
@@ -139,7 +159,7 @@ proc main() -> i64 {
   print_line($"done {d}, state {s}, {all} changes");
   let bad = for n in 0..all + 1 with bad: i64 = 0 {
     for seed in 0..seeds with bad: i64 = bad {
-      let w = disk.world();
+      let w = start(old);
       disk.stop_after(w, n);
       let done = work(w, wal, turns, false);
       let done = if dies {

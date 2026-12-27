@@ -121,10 +121,10 @@ impl Frames {
         Frames { made: vec![None; program.funcs.len() + 1], kernels: 0, first_stub, unknown }
     }
 
-    /// For a test of one function that calls no other.
-    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-    pub(crate) fn of_one() -> Frames {
-        Frames { made: vec![None; 2], kernels: 0, first_stub: 2, unknown: Vec::new() }
+    /// For a test of `count` functions that call only each other.
+    #[cfg(all(test, any(debug_assertions, all(target_os = "linux", target_arch = "x86_64"))))]
+    pub(crate) fn of(count: usize) -> Frames {
+        Frames { made: vec![None; count + 1], kernels: 0, first_stub: count + 1, unknown: Vec::new() }
     }
 
     /// Function `index` has this frame and the calls of `f`. One with two versions is added twice.

@@ -404,28 +404,38 @@ fn cpu_time() -> Duration {
     Duration::from_millis(ticks * 10)
 }
 
+/// The least processor time of three runs of `make`, which other work on the machine makes longer.
+fn least_time(make: impl Fn()) -> Duration {
+    let one = || {
+        let start = cpu_time();
+        make();
+        cpu_time() - start
+    };
+    one().min(one()).min(one())
+}
+
 #[test]
 fn compile_time_of_a_few_thousand_functions() {
     let p = many_functions(3000);
     vow_backend::validate(&p).unwrap();
-    let nodes: usize = p.funcs.len();
+    let native = |optimize, validate| {
+        let options = vow_backend::Options { optimize, bounds_checks: true, validate, ..Default::default() };
+        least_time(|| drop(vow_backend::emit_native(&p, &options, host()).unwrap()))
+    };
     let mut report = Vec::new();
+    let mut within = |what: String, took: Duration, limit: Duration| {
+        report.push(format!("{what}: {took:?}"));
+        assert!(took < limit, "{what} took {took:?}, and the limit is {limit:?}");
+    };
     for opt in MODES {
-        for target in ["wasm", "native"] {
-            let mut best = Duration::MAX;
-            for _ in 0..3 {
-                let start = cpu_time();
-                match target {
-                    "wasm" => emit_wasm_with(&p, opt).map(|_| ()).unwrap(),
-                    _ => emit_executable_with(&p, opt).map(|_| ()).unwrap(),
-                }
-                best = best.min(cpu_time() - start);
-            }
-            report.push(format!("{} optimize {}: {:?}", target, opt, best));
-            assert!(best < Duration::from_secs(2), "{} optimize {} took {:?}", target, opt, best);
-        }
+        let wasm = least_time(|| drop(emit_wasm_with(&p, opt).unwrap()));
+        within(format!("wasm optimize {opt}"), wasm, Duration::from_secs(2));
+        within(format!("native optimize {opt}"), native(opt, false), Duration::from_secs(2));
     }
-    eprintln!("compile time for {} functions: {}", nodes, report.join(", "));
+    // Following the code costs a part of what making it does, on every machine. It is about a third here.
+    let made = native(true, false);
+    within("native with the check".into(), native(true, true), made * 7 / 4);
+    eprintln!("compile time for {} functions: {}", p.funcs.len(), report.join(", "));
 }
 
 /// Writes the benchmark executables to `$VOW_DUMP` for inspection (manual).

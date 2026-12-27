@@ -17,6 +17,8 @@ builtin or a diagnostic code), then the parts of [`docs/LANGUAGE.md`](docs/LANGU
 - Before you say it is done: `cargo clippy --workspace --all-targets -- -D warnings`, the tests
   of the crates you changed and of those that depend on them, and real programs built and run
   on every target your change affects. `python3 ci/test.py` runs everything and takes long.
+  For a crate that `cargo tree -p vow-play` names, also `cargo clippy -p vow-play --target
+  wasm32-unknown-unknown -- -D warnings`: the compiler in the browser is neither `unix` nor `windows`.
 - New diagnostic codes go into the table of `docs/LANGUAGE.md`; new keywords and operators into
   `editors/`. Tests check both.
 - Add a test target that takes more than a few seconds to `ci/test-times.tsv`, so that the CI
