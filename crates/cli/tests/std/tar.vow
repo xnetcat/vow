@@ -280,6 +280,45 @@ proc test.two_headers_about_one_entry() -> Bool {
   good
 }
 
+// A long name is not copied for each of the headers behind it that say nothing of it.
+proc test.many_headers_behind_a_long_name() -> Bool {
+  let long = repeated("n", 1000000, "");
+  let one = about("", 'g', record("comment", "c"));
+  let other = about("", 'K', "to");
+  let s = repeated(one, 40000, about("", 'L', Str.clone(long)));
+  let s = file(repeated(other, 40000, s), "f");
+  Str.drop(one);
+  Str.drop(other);
+  let r = match tar.next(tar.feed(tar.reader(), s)) {
+    entry(r, e) => {
+      let good = Str.eq(e.name, long) && Str.eq(e.target, "to");
+      archive.free(e);
+      let _ = tar.free(r);
+      good
+    },
+    data(r, piece) => {
+      Str.drop(piece);
+      let _ = tar.free(r);
+      false
+    },
+    finished(r) => {
+      let _ = tar.free(r);
+      false
+    },
+    wants(r) => {
+      let _ = tar.free(r);
+      false
+    },
+    done => false,
+    bad(why) => {
+      Str.drop(why);
+      false
+    },
+  };
+  Str.drop(long);
+  r
+}
+
 // Many headers without any zero take no more time than others: a search through all that follows would need minutes here.
 proc test.many_headers_without_a_zero() -> Bool {
   let name = repeated("n", 100, "");
