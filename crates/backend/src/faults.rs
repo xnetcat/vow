@@ -315,12 +315,12 @@ pub(crate) fn instruction(i: &Inst) -> Option<Inst> {
     Some(i)
 }
 
-/// Whether the first step of the code of `i` reads all that it is made of: one value, once or twice.
+/// Whether the first step of the code of `i` reads all that it is made of: one value, once or twice. The last one of a conversion
+/// is a jump for numbers that do not fit, which the validator does not look at.
 pub(crate) fn of_one_value(i: &Inst) -> bool {
     let all = crate::told::operands(i, Some);
     let one = all.iter().all(|o| matches!((o, all.first()), (Some(Op::V(a)), Some(Some(Op::V(b)))) if a == b));
-    let computes =
-        matches!(i, Inst::Bin { .. } | Inst::FBin { .. } | Inst::FUn { .. } | Inst::Ctz { .. } | Inst::Conv { .. } | Inst::Arm { .. });
+    let computes = matches!(i, Inst::Bin { .. } | Inst::FBin { .. } | Inst::FUn { .. } | Inst::Ctz { .. } | Inst::Arm { .. });
     computes && one && i.dst().is_some()
 }
 

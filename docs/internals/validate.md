@@ -123,7 +123,8 @@ ways all lead to the same block needs no comparison.
   - `a - b` as `b - a`, a quotient the same way, and a choice with its two sides exchanged where the condition is not compared;
   - one step too many, and of several steps of the same kind all but one missing, such as one of the two `minsd` for the smaller of two floats on x86-64;
   - the numbers in a step: by how much an operand is shifted, and which bits are taken out or put in, inside of an instruction of ARM64 that does two things;
-  - comparisons of floats, and conditions that code with jumps or a loop inside of one instruction works out;
+  - comparisons of floats, and conditions that code with jumps or a loop inside of one instruction works out, also if such a jump is missing: without the one of `f64.to_i64` on x86-64 a
+    number that does not fit gives the wrong end of the integers;
   - the order of lanes of 32 bits and fewer. That there is a step that orders lanes is checked, and of words of 64 bits that `Wide` moves, which goes where;
   - the search in a table with SSE2 (`Act::Steps`), which is a loop, and a constant that fills a vector (`Act::Repeat`): of these only the operands are compared;
   - an instruction with a constant that leaves nothing to compute, such as a sum with 0.

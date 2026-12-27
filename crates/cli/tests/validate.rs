@@ -217,22 +217,24 @@ fn it_finds_a_last_step_that_is_missing() {
     use vow_backend::Target::{Arm64Linux, X86_64Linux, X86_64Windows};
     const LAST: &str = r#"proc size(s: Str) -> i64 { let n = Str.len(s); Str.drop(s); n }
 fn bits(n: i64) -> i64 { i64.ctz(n) *% 100 +% i64.ctz(n +% 8) *% 10 +% i64.ctz(n *% 40) +% n }
-fn squares(n: i64) -> i64 { let a = n +% 1; let b = a *% a; let c = b *% b; a +% b *% 3 +% c *% 5 +% n }
+fn squares(n: i64) -> i64 { let a = n +% 1; let b = a *% a; let c = b *% b; a +% b *% 3 +% c *% 5 +% b *% c +% n }
 fn signs(x: f64) -> f64 {
-  let a = f64.neg(x);
-  let b = f64.abs(a -. 3.0);
-  let c = f64.neg(b *. 0.5);
-  a *. 2.0 +. b *. 3.0 +. c *. 5.0 +. x
+  let a = x +. 1.0;
+  let b = f64.neg(a);
+  let c = f64.abs(a);
+  let d = f64.neg(c);
+  a *. 2.0 +. b *. 3.0 +. c *. 5.0 +. d *. 7.0 +. b *. d
 }
-fn powers(x: f64) -> f64 { let a = x *. x; let b = a *. a; let c = b +. b; x +. a *. 3.0 +. b *. 5.0 +. c *. 7.0 }
+fn powers(x: f64) -> f64 { let a = x *. x; let b = a *. a; let c = b +. b; x +. a *. 3.0 +. b *. 5.0 +. c *. 7.0 +. a *. c }
 proc main() {
   let n = size("xxxxxxxxxxx");
-  let turns = loop (i: i64 = 0, s: i64 = 0) -> i64 {
+  // Else the compiler works it out.
+  print_line(loop (i: i64 = 0, s: i64 = 0) -> i64 {
     if i < n { continue(i + 1, s *% 3 +% bits(i +% s) +% squares(i -% s)) } else { break(s) }
-  };
-  print_line(turns);
-  print_line(f64.to_i64(signs(f64.from_i64(n)) *. 8.0));
-  print_line(f64.to_i64(powers(f64.from_i64(n)) *. 8.0));
+  });
+  print_line(loop (i: i64 = 0, s: f64 = 0.0) -> i64 {
+    if i < n { continue(i + 1, s *. 0.1 +. signs(f64.from_i64(i)) +. powers(s *. 0.01)) } else { break(f64.to_i64(s)) }
+  });
 }
 "#;
     let dir = TempDir::new("last");
