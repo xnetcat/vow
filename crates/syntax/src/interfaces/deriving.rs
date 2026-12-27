@@ -135,7 +135,7 @@ impl Words {
 fn compared(shape: &Shape, ctor: usize) -> Vec<Field> {
     let layers = |i: usize| shape.layers.get(ctor).and_then(|l| l.get(i)).copied().unwrap_or(0);
     let field = |place: usize| Field { place, inside: format!(".{REFINED_VALUE}").repeat(layers(place)) };
-    shape.ctors[ctor].1.iter().enumerate().filter_map(|(i, used)| used.then(|| field(i))).collect()
+    shape.ctors[ctor].1.iter().enumerate().filter(|(_, used)| **used).map(|(i, _)| field(i)).collect()
 }
 
 /// What is true by the constructors alone.

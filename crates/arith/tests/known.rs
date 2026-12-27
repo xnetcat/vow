@@ -107,10 +107,10 @@ fn a_hypothesis_of_any_length() {
     for n in [3, 150, 1500] {
         let fact = long(n);
         assert!(proved(&[lt(a(1), a(2)), fact.clone()], &fact), "{n}");
-        assert!(!proved(&[fact.clone()], &long(n + 1)), "{n}");
-        assert!(!proved(&[fact.clone()], &Fact { holds: false, ..fact.clone() }), "{n}");
+        assert!(!proved(std::slice::from_ref(&fact), &long(n + 1)), "{n}");
+        assert!(!proved(std::slice::from_ref(&fact), &Fact { holds: false, ..fact.clone() }), "{n}");
         assert!(!proved(&[], &fact), "{n}");
     }
     let fact = long(3);
-    assert!(!prove_width(65, &[fact.clone()], &fact));
+    assert!(!prove_width(65, std::slice::from_ref(&fact), &fact));
 }
