@@ -554,9 +554,8 @@ fn gzip.next_out(x: gzip.Out) -> stream.Step(gzip.Stream) {
     } else {
       ""
     };
-    let effort(chain, nice, lazy) = deflate.effort(level);
     let packed(t, w) = deflate.blocks(
-      input, chain, nice, lazy, t, start, -1, ended, deflate.Writer.writer(head, bits, have)
+      input, deflate.effort(level), t, start, start, ended, deflate.Writer.writer(head, bits, have)
     );
     if ended {
       let piece = deflate.flush(w);
