@@ -464,6 +464,28 @@ fn words_that_are_names() {
     }
 }
 
+/// `in (..)` goes through its values in the order of the index, as the C library does, whatever the list or the select has. An `update` sees it.
+#[test]
+fn values_of_in_come_in_their_order() {
+    answers(
+        "create table t(id integer primary key, u unique, v, p); create index i on t(v, u); insert into t values(1, 1, 14, 1), (2, 2, 6, 1);
+         update t set p = (select sum(x.v) from t x where x.p = t.id) where u in (select u from t where v > 3); select id, p from t order by id;",
+        "1|20\n2|NULL\n",
+    );
+    let table = "create table t(id integer primary key, u unique, v, p); create index j on t(v desc); create index k on t(p, v desc);
+         insert into t values(1,1,14,1),(2,2,6,1),(3,9,7,2),(4,5,8,2),(5,'a',1,1),(6,null,9,9);";
+    for (query, want) in [
+        ("select id from t where u in (9, 1, 5)", "1 4 3"),
+        ("select id from t where u in (select u from t where v > 3 order by v desc)", "1 2 4 3"),
+        ("select id from t where id in (4, 2, 1)", "1 2 4"),
+        ("select id from t where u in ('a', 9, 1.0, 1)", "1 3 5"),
+        ("select id from t where v in (6, 14, 8)", "1 4 2"),
+        ("select id from t where p = 1 and v in (1, 14, 6)", "1 2 5"),
+    ] {
+        answers(&format!("{table} {query};"), &want.split(' ').map(|w| format!("{w}\n")).collect::<String>());
+    }
+}
+
 /// A text in single quotes is the name of a column where no text can be: alone in an index, `unique` and `primary key`, in a foreign key,
 /// and where a column begins. `alter table` finds it there, and leaves what is a text.
 #[test]

@@ -1284,6 +1284,26 @@ proc sqlite.once(v: vec.Vec(sql.Value), to: sqlite.Affinity, by: sqlite.Collatio
   }
 }
 
+// The values that a table is looked up by, for `vec.take_last`: the C library goes through them in the order of the index, whatever the
+// list or the select has. That can be seen in rows without `order by`, and in what an `update` finds that it changed before.
+proc sqlite.turned(
+  v: vec.Vec(sql.Value), ref c: sqlite.Code, ref how: sqlite.Access, down: Bool
+) -> vec.Vec(sql.Value) {
+  let by = match c {
+    list(_, _, by) => by,
+    within(_, _, _, by) => by,
+    _ => sqlite.Collation.binary,
+  };
+  let back = down != match how {
+    entry(_, _, orders, same, _, _) => sqlite.order_at(orders, vec.len(same) - 1).down,
+    _ => false,
+  };
+  sort.vec(v, fn(ref a, ref b) => {
+    let c = sqlite.compare(a, b, by);
+    if back { c <= 0 } else { 0 <= c }
+  })
+}
+
 // Whether plan `k` reads the last rows of plan `n`.
 fn sqlite.goes_on(ref plans: vec.Vec(sqlite.Plan), k: i64, n: i64) -> Bool {
   if k in 0..vec.len(plans) {
@@ -2115,7 +2135,7 @@ rec {
       let slot = x.scans[k].slot;
       let r = if 0 < vec.len(x.scans[k].each) {
         let v = sqlite.each_values(w, plans, r.f, x.scans[k].each[0]);
-        let v = sqlite.poured(vec.new(sql.Value), v);
+        let v = sqlite.turned(v, x.scans[k].each[0], x.scans[k].how, x.scans[k].down);
         loop (v: vec.Vec(sql.Value) = v, r: sqlite.Run = r, hit: Bool = false) -> sqlite.Run {
           if 0 < vec.len(v) && !r.stop {
             let removed(v, value) = vec.take_last(v);
